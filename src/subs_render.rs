@@ -11,6 +11,7 @@ use eframe::egui::{
     text::{LayoutJob, TextFormat},
     Align, Color32, FontData, FontDefinitions, FontFamily, FontId, Rect,
 };
+use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
@@ -96,17 +97,71 @@ fn find_face(bold: bool) -> Option<Face> {
         if !family.contains("CJK") || (bold && !style.contains("Bold")) {
             return None;
         }
-        Some(Face { path: file.into(), index: index.trim().parse().unwrap_or(0) })
+        Some(Face { path: file.into(), index: face_index(index) })
     })
 }
 
-/// Read the font file into `defs` under `name`. Returns its path, or `None` when it cannot be read.
+/// Face number from fontconfig's `%{index}`. For variable fonts fontconfig adds
+/// `(named instance + 1) << 16`; the font parser wants only the face number in the low 16 bits.
+fn face_index(s: &str) -> u32 {
+    s.trim().parse::<u32>().unwrap_or(0) & 0xFFFF
+}
+
+/// Map the font file into `defs` under `name`. Falls back to reading it into memory when mmap
+/// fails. Returns its path, or `None` when it cannot be read.
 fn load(defs: &mut FontDefinitions, name: &str, face: Face) -> Option<PathBuf> {
-    let bytes = std::fs::read(&face.path).ok()?;
-    let mut data = FontData::from_owned(bytes);
-    data.index = face.index;
-    defs.font_data.insert(name.to_string(), Arc::new(data));
+    let blob: Arc<dyn AsRef<[u8]> + Send + Sync> = match Mmap::open(&face.path) {
+        Ok(m) => Arc::new(m),
+        Err(e) => {
+            eprintln!("warning: mmap {} failed ({e}); reading it into memory", face.path.display());
+            Arc::new(std::fs::read(&face.path).ok()?)
+        }
+    };
+    defs.font_data.insert(name.to_string(), Arc::new(FontData::from_blob(blob, face.index)));
     Some(face.path)
+}
+
+/// Read-only private mapping of a whole file. Pages are clean and file-backed, so only the pages
+/// the font parser touches count in RSS, and they are shared with other processes using the font.
+struct Mmap {
+    ptr: *mut libc::c_void,
+    len: usize,
+}
+
+// SAFETY: the mapping is read-only and never changes while it lives.
+unsafe impl Send for Mmap {}
+unsafe impl Sync for Mmap {}
+
+impl Mmap {
+    fn open(path: &std::path::Path) -> std::io::Result<Self> {
+        let file = std::fs::File::open(path)?;
+        let len = usize::try_from(file.metadata()?.len()).map_err(std::io::Error::other)?;
+        if len == 0 {
+            return Err(std::io::Error::other("empty file"));
+        }
+        // SAFETY: valid fd and length; the fd can be closed after mmap (dropping `file`).
+        let ptr = unsafe {
+            libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_PRIVATE, file.as_raw_fd(), 0)
+        };
+        if ptr == libc::MAP_FAILED {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(Mmap { ptr, len })
+    }
+}
+
+impl AsRef<[u8]> for Mmap {
+    fn as_ref(&self) -> &[u8] {
+        // SAFETY: `ptr` maps `len` readable bytes until drop.
+        unsafe { std::slice::from_raw_parts(self.ptr.cast::<u8>(), self.len) }
+    }
+}
+
+impl Drop for Mmap {
+    fn drop(&mut self) {
+        // SAFETY: `ptr`/`len` come from a successful mmap and are unmapped once.
+        unsafe { libc::munmap(self.ptr, self.len) };
+    }
 }
 
 /// Draw `cues` inside the `video` rectangle (not the whole window). Cues without `line:` stack
@@ -204,7 +259,9 @@ fn place(video: Rect, cue: &Cue, size: egui::Vec2, placed: &[Rect]) -> Rect {
         let dy = if cue.line.is_some() { o.bottom() - r.top() } else { o.top() - r.bottom() };
         r = r.translate(egui::vec2(0.0, dy));
     }
-    r
+    // Stacking can push a box out of the video; keep it inside even if it then overlaps.
+    let y = r.top().min(video.bottom() - size.y).max(video.top());
+    Rect::from_min_size(egui::pos2(r.left(), y), size)
 }
 
 #[cfg(test)]
@@ -258,6 +315,35 @@ mod tests {
         let t1 = place(video(), &t, SIZE, &[]);
         let t2 = place(video(), &t, SIZE, &[t1]);
         assert_eq!(t2.top(), t1.bottom());
+    }
+
+    #[test]
+    fn many_bottom_cues_stay_inside_video() {
+        let c = cue(None, None, None);
+        let mut placed = Vec::new();
+        for _ in 0..20 {
+            let r = place(video(), &c, SIZE, &placed);
+            placed.push(r);
+        }
+        for r in &placed {
+            assert!(video().contains_rect(*r), "{r:?} outside {:?}", video());
+        }
+    }
+
+    #[test]
+    fn face_index_drops_instance_bits() {
+        assert_eq!(face_index("0"), 0);
+        assert_eq!(face_index("2\n"), 2);
+        assert_eq!(face_index("65536"), 0);
+        assert_eq!(face_index("131073"), 1);
+        assert_eq!(face_index("x"), 0);
+    }
+
+    #[test]
+    fn mmap_reads_file() {
+        let path = std::env::current_exe().unwrap();
+        let m = Mmap::open(&path).unwrap();
+        assert_eq!(m.as_ref(), std::fs::read(&path).unwrap().as_slice());
     }
 
     #[test]

@@ -13,6 +13,7 @@ pub mod player;
 pub mod subs;
 pub mod subs_render;
 pub mod testcontent;
+pub mod ui;
 pub mod video_out;
 
 #[allow(non_camel_case_types, non_snake_case, non_upper_case_globals, dead_code, unnecessary_transmutes, clippy::all)]

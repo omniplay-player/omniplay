@@ -1,0 +1,410 @@
+//! Netflix MSL client (non-Android path). See docs/player/msl.md.
+//! Session keys and cookies are kept in ~/.config/nfplay (mode 600), never logged.
+
+use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, BlockEncryptMut, KeyIvInit};
+use anyhow::{anyhow, bail, Context, Result};
+use base64::engine::general_purpose::{STANDARD as B64, URL_SAFE_NO_PAD as B64URL};
+use base64::Engine;
+use hmac::{Hmac, Mac};
+use rand::{Rng, RngCore};
+use regex::Regex;
+use rsa::{pkcs8::EncodePublicKey, Oaep, RsaPrivateKey};
+use serde_json::{json, Value};
+use std::io::Read;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub const UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/108.0.0.0 Safari/537.36";
+const EP_MANIFEST: &str = "https://www.netflix.com/msl/playapi/cadmium/licensedmanifest/1";
+const EP_LICENSE: &str = "https://www.netflix.com/nq/msl_v1/cadmium/pbo_licenses/%5E1.0.0/router";
+
+pub fn config_dir() -> PathBuf {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap()).join(".config"));
+    base.join("nfplay")
+}
+
+pub fn write_private(path: &PathBuf, data: &[u8]) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::create_dir_all(path.parent().unwrap())?;
+    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
+    std::io::Write::write_all(&mut f, data)?;
+    Ok(())
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs()
+}
+
+pub struct Cookies {
+    pub netflix_id: String,
+    pub secure_netflix_id: String,
+    pub nfvdid: Option<String>,
+}
+
+impl Cookies {
+    pub fn load() -> Result<Self> {
+        let p = config_dir().join("cookies.json");
+        let v: Value = serde_json::from_slice(&std::fs::read(&p).with_context(|| format!("read {} (run `nfplay login`)", p.display()))?)?;
+        let g = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
+        Ok(Cookies {
+            netflix_id: g("NetflixId").ok_or_else(|| anyhow!("NetflixId missing"))?,
+            secure_netflix_id: g("SecureNetflixId").ok_or_else(|| anyhow!("SecureNetflixId missing"))?,
+            nfvdid: g("nfvdid"),
+        })
+    }
+    fn header(&self) -> String {
+        let mut s = format!("NetflixId={}; SecureNetflixId={}", self.netflix_id, self.secure_netflix_id);
+        if let Some(n) = &self.nfvdid {
+            s += &format!("; nfvdid={n}");
+        }
+        s
+    }
+}
+
+/// Values scraped from netflix.com/browse reactContext.
+pub struct Site {
+    pub esn: String,
+    pub build_identifier: String,
+    pub locale: String,
+    pub ui_version: String,
+    pub browser_version: String,
+    pub os_name: String,
+    pub os_version: String,
+    pub client_version: String,
+}
+
+fn unescape_js(s: &str) -> String {
+    // reactContext is a JS literal: \xNN escapes are not valid JSON; turn them into \u00NN.
+    let re = Regex::new(r"\\x([0-9A-Fa-f]{2})").unwrap();
+    re.replace_all(s, "\\u00$1").into_owned()
+}
+
+fn jget<'a>(v: &'a Value, path: &str) -> Option<&'a Value> {
+    path.split('/').try_fold(v, |v, k| v.get(k))
+}
+
+impl Site {
+    pub fn fetch(c: &Cookies) -> Result<Site> {
+        let resp = ureq::get("https://www.netflix.com/browse")
+            .set("User-Agent", UA)
+            .set("Cookie", &c.header())
+            .call()?;
+        let final_url = resp.get_url().to_string();
+        let html = resp.into_string()?;
+        let re = Regex::new(r"(?s)netflix\.reactContext\s*=\s*(.*?);\s*</script>").unwrap();
+        let Some(m) = re.captures(&html) else {
+            bail!("reactContext not found (final URL {final_url}); cookies likely invalid or expired");
+        };
+        let ctx: Value = serde_json::from_str(&unescape_js(&m[1])).context("parse reactContext")?;
+        let models = ctx.get("models").ok_or_else(|| anyhow!("no models"))?;
+        let s = |p: &str| jget(models, p).and_then(Value::as_str).map(str::to_string);
+        if let Some(st) = s("userInfo/data/membershipStatus") {
+            if st != "CURRENT_MEMBER" {
+                bail!("membershipStatus = {st}");
+            }
+        }
+        let core = s("playerModel/data/config/core/assets/core").unwrap_or_default();
+        let client_version = Regex::new(r"-([0-9.]+)\.js")
+            .unwrap()
+            .captures(&core)
+            .map(|c| c[1].to_string())
+            .unwrap_or_else(|| "6.0049.787.911".into());
+        let bi = "playerModel/data/config/core/initParams/browserInfo";
+        Ok(Site {
+            esn: s("esnAccessor/data/esn").ok_or_else(|| anyhow!("no esn in reactContext"))?,
+            build_identifier: s("serverDefs/data/BUILD_IDENTIFIER").unwrap_or_default(),
+            locale: jget(models, "geo/data/preferredLocale/id").and_then(Value::as_str).unwrap_or("en-US").into(),
+            ui_version: s("playerModel/data/config/ui/initParams/uiVersion").unwrap_or_default(),
+            browser_version: s(&format!("{bi}/version")).unwrap_or_default(),
+            os_name: s(&format!("{bi}/os/name")).unwrap_or_default(),
+            os_version: s(&format!("{bi}/os/version")).unwrap_or_default(),
+            client_version,
+        })
+    }
+}
+
+type Aes128CbcEnc = cbc::Encryptor<aes::Aes128>;
+type Aes128CbcDec = cbc::Decryptor<aes::Aes128>;
+
+pub struct Msl {
+    esn: String,
+    enc_key: Vec<u8>,
+    sign_key: Vec<u8>,
+    mastertoken: Value,
+    mt_seq: u64,
+    cookies: Cookies,
+    site: Site,
+}
+
+fn concat_json(body: &str) -> Result<Vec<Value>> {
+    serde_json::Deserializer::from_str(body)
+        .into_iter::<Value>()
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .context("parse MSL response")
+}
+
+fn msg_id() -> u64 {
+    rand::thread_rng().gen_range(0..(1u64 << 52))
+}
+
+fn http_post(url: &str, body: &str, c: &Cookies) -> Result<String> {
+    let resp = ureq::post(url)
+        .set("User-Agent", UA)
+        .set("Content-Type", "text/plain")
+        .set("Accept", "*/*")
+        .set("Cookie", &c.header())
+        .send_string(body);
+    match resp {
+        Ok(r) => Ok(r.into_string()?),
+        Err(ureq::Error::Status(code, r)) => bail!("HTTP {code}: {}", r.into_string().unwrap_or_default().chars().take(300).collect::<String>()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+impl Msl {
+    /// Fresh handshake: new RSA keypair, NONE entity auth with a new ESN.
+    pub fn handshake(cookies: Cookies, site: Site) -> Result<Msl> {
+        // ESN: keep the site prefix (first 2 dash parts), random 30-char tail.
+        let parts: Vec<&str> = site.esn.split('-').collect();
+        let prefix = if parts.len() >= 2 { format!("{}-{}-", parts[0], parts[1]) } else { site.esn.clone() };
+        const AL: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+        let mut rng = rand::thread_rng();
+        let tail: String = (0..30).map(|_| AL[rng.gen_range(0..AL.len())] as char).collect();
+        let esn = format!("{prefix}{tail}");
+
+        let key = RsaPrivateKey::new(&mut rng, 2048)?;
+        let spki = key.to_public_key().to_public_key_der()?;
+        let mid = msg_id();
+        let headerdata = json!({
+            "messageid": mid,
+            "renewable": true,
+            "capabilities": {"languages": [site.locale], "compressionalgos": []},
+            "keyrequestdata": [{
+                "scheme": "ASYMMETRIC_WRAPPED",
+                "keydata": {"publickey": B64.encode(spki.as_bytes()), "mechanism": "JWK_RSA", "keypairid": "rsaKeypairId"}
+            }]
+        });
+        let header = json!({
+            "entityauthdata": {"authdata": {"identity": esn}, "scheme": "NONE"},
+            "headerdata": B64.encode(headerdata.to_string()),
+            "signature": ""
+        });
+        let payload = json!({
+            "payload": B64.encode(json!({"messageid": mid, "data": "", "sequencenumber": 1, "endofmsg": true}).to_string()),
+            "signature": ""
+        });
+        let body = format!("{header}{payload}");
+        let resp = http_post(EP_MANIFEST, &body, &cookies)?;
+        let objs = concat_json(&resp)?;
+        let first = objs.first().ok_or_else(|| anyhow!("empty handshake response"))?;
+        if let Some(e) = first.get("errordata").and_then(Value::as_str) {
+            let e = String::from_utf8_lossy(&B64.decode(e)?).into_owned();
+            bail!("MSL handshake error: {e}");
+        }
+        let hd: Value = serde_json::from_slice(&B64.decode(first["headerdata"].as_str().ok_or_else(|| anyhow!("no headerdata"))?)?)?;
+        let kr = &hd["keyresponsedata"];
+        let unwrap = |field: &str| -> Result<Vec<u8>> {
+            let ct = B64.decode(kr["keydata"][field].as_str().ok_or_else(|| anyhow!("no {field}"))?)?;
+            let jwk: Value = serde_json::from_slice(&key.decrypt(Oaep::new::<sha1::Sha1>(), &ct)?)?;
+            let k = jwk["k"].as_str().ok_or_else(|| anyhow!("jwk without k"))?.trim_end_matches('=');
+            Ok(B64URL.decode(k)?)
+        };
+        let enc_key = unwrap("encryptionkey")?;
+        let sign_key = unwrap("hmackey")?;
+        let mastertoken = kr["mastertoken"].clone();
+        let td: Value = serde_json::from_slice(&B64.decode(mastertoken["tokendata"].as_str().unwrap_or_default())?)?;
+        let mt_seq = td["sequencenumber"].as_u64().unwrap_or(0);
+        Ok(Msl { esn, enc_key, sign_key, mastertoken, mt_seq, cookies, site })
+    }
+
+    pub fn site(&self) -> &Site {
+        &self.site
+    }
+
+    fn envelope(&self, plain: &[u8]) -> String {
+        let mut iv = [0u8; 16];
+        rand::thread_rng().fill_bytes(&mut iv);
+        let ct = Aes128CbcEnc::new_from_slices(&self.enc_key, &iv).unwrap().encrypt_padded_vec_mut::<Pkcs7>(plain);
+        json!({
+            "ciphertext": B64.encode(ct),
+            "keyid": format!("{}_{}", self.esn, self.mt_seq),
+            "sha256": "AA==",
+            "iv": B64.encode(iv)
+        })
+        .to_string()
+    }
+
+    fn sign(&self, s: &str) -> String {
+        let mut m = Hmac::<sha2::Sha256>::new_from_slice(&self.sign_key).unwrap();
+        m.update(s.as_bytes());
+        B64.encode(m.finalize().into_bytes())
+    }
+
+    fn open(&self, env_b64: &str) -> Result<Value> {
+        let env: Value = serde_json::from_slice(&B64.decode(env_b64)?)?;
+        let iv = B64.decode(env["iv"].as_str().unwrap_or_default())?;
+        let ct = B64.decode(env["ciphertext"].as_str().unwrap_or_default())?;
+        let pt = Aes128CbcDec::new_from_slices(&self.enc_key, &iv)
+            .map_err(|e| anyhow!("{e}"))?
+            .decrypt_padded_vec_mut::<Pkcs7>(&ct)
+            .map_err(|e| anyhow!("MSL decrypt: {e}"))?;
+        Ok(serde_json::from_slice(&pt)?)
+    }
+
+    fn query(&self, req_name: &str) -> String {
+        let enc = |s: &str| s.replace('/', "%2F");
+        format!(
+            "?reqAttempt=1&reqName={}&clienttype=akira&uiversion={}&browsername=chrome&browserversion={}&osname={}&osversion={}",
+            enc(req_name),
+            self.site.build_identifier,
+            self.site.browser_version.to_lowercase(),
+            self.site.os_name.to_lowercase(),
+            self.site.os_version
+        )
+    }
+
+    /// Send one MSL request; returns the decoded `result` value.
+    fn request(&self, endpoint: &str, req_name: &str, url: &str, params: Value, echo: &str) -> Result<Value> {
+        let mid = msg_id();
+        let data = json!({
+            "version": 2,
+            "url": url,
+            "id": (SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos() / 10) as u64,
+            "languages": [self.site.locale],
+            "params": params,
+            "echo": echo
+        });
+        let hd = json!({
+            "messageid": mid,
+            "renewable": true,
+            "capabilities": {"languages": [self.site.locale], "compressionalgos": []},
+            "sender": self.esn,
+            "userauthdata": {
+                "scheme": "NETFLIXID",
+                "authdata": {"netflixid": self.cookies.netflix_id, "securenetflixid": self.cookies.secure_netflix_id}
+            }
+        });
+        let henv = self.envelope(hd.to_string().as_bytes());
+        let header = json!({"headerdata": B64.encode(&henv), "signature": self.sign(&henv), "mastertoken": self.mastertoken});
+        let penv = self.envelope(
+            json!({"messageid": mid, "data": B64.encode(data.to_string()), "sequencenumber": 1, "endofmsg": true})
+                .to_string()
+                .as_bytes(),
+        );
+        let payload = json!({"payload": B64.encode(&penv), "signature": self.sign(&penv)});
+        let body = format!("{header}{payload}");
+        let resp = http_post(&format!("{endpoint}{}", self.query(req_name)), &body, &self.cookies)?;
+        let objs = concat_json(&resp)?;
+        let first = objs.first().ok_or_else(|| anyhow!("empty MSL response"))?;
+        if let Some(e) = first.get("errordata").and_then(Value::as_str) {
+            let e = String::from_utf8_lossy(&B64.decode(e)?).into_owned();
+            bail!("MSL error: {e}");
+        }
+        let mut out = Vec::new();
+        for o in objs.iter().filter(|o| o.get("payload").is_some()) {
+            let p = self.open(o["payload"].as_str().unwrap())?;
+            let mut d = B64.decode(p["data"].as_str().unwrap_or_default())?;
+            if p.get("compressionalgo").and_then(Value::as_str) == Some("GZIP") {
+                let mut z = Vec::new();
+                flate2::read::GzDecoder::new(&d[..]).read_to_end(&mut z)?;
+                d = z;
+            }
+            out.extend_from_slice(&d);
+        }
+        let v: Value = serde_json::from_slice(&out).context("parse MSL payload")?;
+        if let Some(e) = v.get("error") {
+            bail!("Netflix error: {e}");
+        }
+        let result = v.get("result").cloned().ok_or_else(|| anyhow!("no result: {}", v.to_string().chars().take(300).collect::<String>()))?;
+        if let Some(e) = result.get(0).and_then(|r| r.get("error")) {
+            bail!("Netflix error: {e}");
+        }
+        Ok(result)
+    }
+
+    pub fn manifest(&self, viewable_id: u64, challenge: &[u8], session_id: &str, xid: &str) -> Result<Value> {
+        let profiles = vec![
+            "heaac-2-dash", "heaac-2hq-dash", "BIF240", "BIF320",
+            "playready-h264mpl30-dash", "playready-h264mpl31-dash", "playready-h264mpl40-dash",
+            "playready-h264hpl22-dash", "playready-h264hpl30-dash", "playready-h264hpl31-dash", "playready-h264hpl40-dash",
+            "h264mpl30-dash-playready-prk-qc", "h264mpl31-dash-playready-prk-qc", "h264mpl40-dash-playready-prk-qc",
+            "webvtt-lssdh-ios8",
+            "vp9-profile0-L21-dash-cenc", "vp9-profile0-L30-dash-cenc", "vp9-profile0-L31-dash-cenc", "vp9-profile0-L40-dash-cenc",
+        ];
+        let ch = B64.encode(challenge);
+        let s = &self.site;
+        let params = json!({
+            "type": "standard",
+            "manifestVersion": "v2",
+            "viewableId": viewable_id,
+            "profiles": profiles,
+            "flavor": "PRE_FETCH",
+            "drmType": "widevine",
+            "drmVersion": 25,
+            "usePsshBox": true,
+            "isBranching": false,
+            "useHttpsStreams": true,
+            "supportsUnequalizedDownloadables": true,
+            "imageSubtitleHeight": 1080,
+            "uiVersion": s.ui_version,
+            "uiPlatform": "SHAKTI",
+            "clientVersion": s.client_version,
+            "platform": s.browser_version,
+            "osVersion": s.os_version,
+            "osName": s.os_name,
+            "supportsPreReleasePin": true,
+            "supportsWatermark": true,
+            "showAllSubDubTracks": false,
+            "videoOutputInfo": [{"type": "DigitalVideoOutputDescriptor", "outputType": "unknown", "supportedHdcpVersions": [], "isHdcpEngaged": false}],
+            "titleSpecificData": {viewable_id.to_string(): {"unletterboxed": true}},
+            "preferAssistiveAudio": false,
+            "isUIAutoPlay": false,
+            "isNonMember": false,
+            "desiredVmaf": "plus_lts",
+            "desiredSegmentVmaf": "plus_lts",
+            "requestSegmentVmaf": false,
+            "supportsPartialHydration": false,
+            "contentPlaygraph": ["start"],
+            "supportsAdBreakHydration": true,
+            "liveMetadataFormat": "INDEXED_SEGMENT_TEMPLATE",
+            "useBetterTextUrls": true,
+            "profileGroups": [{"name": "default", "profiles": profiles}],
+            "challenge": ch,
+            "challenges": {"default": [{"drmSessionId": session_id, "clientTime": now(), "challengeBase64": ch, "xid": xid}]},
+            "licenseType": "standard"
+        });
+        self.request(EP_MANIFEST, "prefetch/licensedManifest", "licensedManifest", params, "")
+    }
+
+    /// Returns (license bytes, releaseLicense href).
+    pub fn license(&self, href: &str, challenge: &[u8], session_id: &str, xid: &str) -> Result<(Vec<u8>, Option<String>)> {
+        let s = &self.site;
+        let params = json!([{
+            "drmSessionId": session_id,
+            "clientTime": now(),
+            "challengeBase64": B64.encode(challenge),
+            "xid": xid,
+            "clientVersion": s.client_version,
+            "platform": s.browser_version,
+            "osVersion": s.os_version,
+            "osName": s.os_name
+        }]);
+        let r = self.request(EP_LICENSE, "license", href, params, "drmSessionId")?;
+        let lic = r[0]["licenseResponseBase64"].as_str().ok_or_else(|| anyhow!("no licenseResponseBase64"))?;
+        let rel = r[0]["links"]["releaseLicense"]["href"].as_str().map(str::to_string);
+        Ok((B64.decode(lic)?, rel))
+    }
+
+    /// Release the license so the account's concurrent-stream slot is freed.
+    pub fn release(&self, href: &str, session_id: &str, xid: &str) -> Result<()> {
+        let params = json!([{"url": href, "params": {"drmSessionId": session_id, "xid": xid}, "echo": "drmSessionId"}]);
+        self.request(EP_LICENSE, "release/license", "/bundle", params, "").map(|_| ())
+    }
+}
+
+pub fn new_xid() -> String {
+    let ns = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos().to_string();
+    ns[..18.min(ns.len())].to_string()
+}

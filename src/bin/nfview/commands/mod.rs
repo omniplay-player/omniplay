@@ -1,0 +1,25 @@
+//! Command list: one command per file, one line per command, alphabetical order.
+use anyhow::{bail, Result};
+
+mod test_audio;
+mod test_subs;
+mod test_video;
+
+type Run = fn(&[String]) -> Result<()>;
+
+const COMMANDS: &[(&str, Run, &str)] = &[
+    ("test-audio", test_audio::run, "[secs]  Sintel audio: CDM decrypt -> libav AAC -> cpal"),
+    ("test-subs", test_subs::run, "[lang]  Sintel WebVTT: parse and print cues"),
+    ("test-video", test_video::run, "[secs]  Sintel 1080p: CDM decode -> wgpu window"),
+];
+
+pub fn run(cmd: &str, args: &[String]) -> Result<()> {
+    if let Some((_, f, _)) = COMMANDS.iter().find(|(n, _, _)| *n == cmd) {
+        return f(args);
+    }
+    eprintln!("usage: nfview <command>");
+    for (n, _, h) in COMMANDS {
+        eprintln!("  {n} {h}");
+    }
+    if cmd == "help" { Ok(()) } else { bail!("unknown command: {cmd}") }
+}

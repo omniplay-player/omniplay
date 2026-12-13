@@ -1,6 +1,7 @@
 #![recursion_limit = "256"]
 //! nfplay library: CDM host, Netflix MSL client, fMP4 handling, playback.
 
+pub mod audio;
 pub mod bench;
 pub mod cdm;
 pub mod ffdec;
@@ -8,6 +9,14 @@ pub mod mp4;
 pub mod msl;
 pub mod netflix;
 pub mod player;
+pub mod subs;
+pub mod testcontent;
+pub mod video_out;
+
+#[allow(non_camel_case_types, non_snake_case, non_upper_case_globals, dead_code, unnecessary_transmutes, clippy::all)]
+pub(crate) mod av_sys {
+    include!(concat!(env!("OUT_DIR"), "/av.rs"));
+}
 
 use std::path::PathBuf;
 

@@ -393,3 +393,62 @@ pub fn avc_to_annexb(data: &mut [u8]) -> Result<bool> {
     }
     Ok(idr)
 }
+
+/// Audio track info: AudioSpecificConfig (from esds), sample rate, timescale.
+pub struct AudioInfo {
+    pub asc: Vec<u8>,
+    pub timescale: u32,
+    pub crypto: Option<TrackCrypto>,
+}
+
+/// Read an MPEG-4 descriptor length (1-4 bytes, 7 bits each).
+fn desc_len(b: &[u8], o: &mut usize) -> usize {
+    let mut n = 0usize;
+    for _ in 0..4 {
+        let c = b[*o];
+        *o += 1;
+        n = (n << 7) | (c & 0x7f) as usize;
+        if c & 0x80 == 0 { break; }
+    }
+    n
+}
+
+pub fn audio_info(moov: &[u8]) -> Result<AudioInfo> {
+    let mut m = moov.to_vec();
+    let n = m.len();
+    let crypto = rewrite_moov(&mut m, 0, n)?;
+    let mut info = AudioInfo { asc: Vec::new(), timescale: 0, crypto };
+    for (t, s, _, e) in children(&m, 8, n) {
+        if &t != b"trak" { continue; }
+        let Some(&(_, ms, mhl, me)) = find(&children(&m, s + 8, e), b"mdia") else { continue };
+        let mdia = children(&m, ms + mhl, me);
+        if let Some(&(_, hs, _, _)) = find(&mdia, b"mdhd") {
+            info.timescale = if m[hs + 8] == 1 { be32(&m, hs + 28) } else { be32(&m, hs + 20) };
+        }
+        let (mut s0, mut e0) = (ms + mhl, me);
+        for p in [b"minf", b"stbl", b"stsd"] {
+            let Some(&(_, cs, hl, ce)) = find(&children(&m, s0, e0), p) else { bail!("no {}", String::from_utf8_lossy(p)) };
+            s0 = cs + hl;
+            e0 = ce;
+        }
+        for (et, es, _, ee) in children(&m, s0 + 8, e0) {
+            if &et != b"mp4a" { continue; }
+            let Some(&(_, ds, _, de)) = find(&children(&m, es + 8 + 28, ee), b"esds") else { continue };
+            // fullbox(4) then ES_Descriptor(0x03) > DecoderConfig(0x04) > DecoderSpecificInfo(0x05)
+            let mut o = ds + 12;
+            while o < de {
+                let tag = m[o];
+                o += 1;
+                let len = desc_len(&m, &mut o);
+                match tag {
+                    0x03 => { let flags = m[o + 2]; o += 3; if flags & 0x80 != 0 { o += 2; } if flags & 0x40 != 0 { o += 1 + m[o] as usize; } if flags & 0x20 != 0 { o += 2; } }
+                    0x04 => o += 13,
+                    0x05 => { info.asc = m[o..o + len].to_vec(); break; }
+                    _ => o += len,
+                }
+            }
+        }
+    }
+    if info.asc.is_empty() { bail!("no AAC AudioSpecificConfig"); }
+    Ok(info)
+}

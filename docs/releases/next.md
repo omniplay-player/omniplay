@@ -10,6 +10,18 @@
 - DEF-EXIT-SEGV 會在切線前合併到 main，所以列進本版。它修的是 `nfplay` 結束時的崩潰。
 - 切線條件：G3-VIDEO、G3-SYNC、G4-RENDER、G5 都已合併到 main。
 
+### 派工順序與風險（lead 意見 7）
+
+```
+G3-VIDEO ─┬─> G3-SYNC ──┬─> G5
+          └─> G4-RENDER ─┘
+```
+
+- G3-VIDEO 合併後，G3-SYNC（swe-5）與 G4-RENDER（swe-4）同時派工。
+- G5 等 G3-SYNC 與 G4-RENDER 都合併後派工。
+- 主要風險：G3-SYNC 是第一次效能量測。CPU 或 PSS 超過 REQ-PLAY-100 時，先查原因，G5 延後，v0.1.0 跟著延後。
+- 測試內容：Sintel 沒有中文字幕，只有 1 條音軌。中文字幕用 G4-RENDER 新增的 `tests/fixtures/subs/zh-Hant.vtt` 驗收。切換音軌用 G5 新增的 Angel One 驗收。
+
 ## 後續版號線（規劃，切線後再寫進上方欄位）
 
 | 版本 | 範圍 | 任務 |

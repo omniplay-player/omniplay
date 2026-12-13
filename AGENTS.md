@@ -2,7 +2,7 @@
 
 本專案用 herdr 多 tab 讓多個 Claude Code agent 分工開發。分工方式參考 oh-my-moda，簡化成本機版。
 
-本機版沒有 GitHub remote 與 CI。build 與測試由 swe 在自己的 worktree 執行。合併由 platform 在主 tree 執行。
+remote 是 GitHub private repo `wusung/netflix-player`，沒有 CI。build 與測試由 swe 在自己的 worktree 執行。合併由 platform 在主 tree 執行。
 
 ## 角色
 
@@ -85,7 +85,8 @@ sa（REQ）→ pm（backlog Pending）→ lead（worktree＋交接單）→ swe-
 - 宣稱完成時，附上真實的指令輸出：`git log -1 --stat`、`cargo build` 結果、測試輸出。
 - 數字（時間、CPU、記憶體、樣本數）從指令輸出複製，不估計。
 - commit 只提交自己改的檔案：`git commit -m "<TaskID>: <說明>" -- <檔案>`。不用 `git add -A`。
-- 禁止的 git 操作：`reset --hard`、`clean`、`stash`、`push`、改寫歷史、刪除分支或 tag。
+- 禁止的 git 操作：`reset --hard`、`clean`、`stash`、改寫歷史、刪除分支或 tag。
+- push：只有 platform 可以執行，而且只在合併、build、test 都通過後執行 `git push origin main`。其他角色不 push。
 - 交接單不清楚時，在 Reply 區寫 `Needs Clarification` 並列出缺少的資訊，再通知派工方。不要猜。
 - 通知別的角色：`herdr agent prompt <pane> "<TaskID> <狀態>，見 <檔案絕對路徑>"`。內容寫在檔案裡，prompt 只放一句。不要 prompt 自己的 pane。
 - 主 tree 的 commit 只提交自己的檔案。backlog 只由 pm commit，需求只由 sa commit，合併只由 platform 執行。

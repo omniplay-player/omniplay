@@ -176,7 +176,7 @@ pub fn play(arg: &str, cdm_path: &str, storage: std::path::PathBuf, mpv_opts: &[
     let res = pick_streams(&manifest).and_then(|p| {
         eprintln!("playing title {}", p.title);
         player::play(
-            h,
+            h.clone(),
             player::Source::CdmDecode { url: p.video, fps: p.fps },
             Some(player::Source::Decrypt(p.audio)),
             p.subs.as_deref(),
@@ -189,6 +189,7 @@ pub fn play(arg: &str, cdm_path: &str, storage: std::path::PathBuf, mpv_opts: &[
             Err(e) => eprintln!("license release failed: {e:#}"),
         }
     }
+    h.shutdown();
     res
 }
 
@@ -197,12 +198,13 @@ pub fn play(arg: &str, cdm_path: &str, storage: std::path::PathBuf, mpv_opts: &[
 pub fn probe(arg: &str, cdm_path: &str, storage: std::path::PathBuf) -> Result<()> {
     let id = parse_id(arg)?;
     let msl = Msl::handshake(Cookies::load()?, Site::fetch(&Cookies::load()?)?)?;
-    let (_h, manifest) = player::spawn_cdm(cdm_path.into(), storage, move |c| {
+    let (h, manifest) = player::spawn_cdm(cdm_path.into(), storage, move |c| {
         c.set_server_certificate(&B64.decode(SERVICE_CERT)?)?;
         let ch = c.license_challenge(&B64.decode(PREINIT_PSSH)?)?;
         let sid = c.session_id().unwrap_or("session").to_string();
         msl.manifest(id, &ch, &sid, &msl::new_xid())
     })?;
+    h.shutdown();
     eprintln!("movieId {} duration {}", manifest["movieId"], manifest["duration"]);
     let p = pick_streams(&manifest)?;
     let mut buf = Vec::new();

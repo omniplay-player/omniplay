@@ -8,7 +8,8 @@ use anyhow::{anyhow, bail, Result};
 use std::collections::HashMap;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 // ---- CDM thread ----------------------------------------------------------
@@ -45,15 +46,20 @@ enum Req {
     InitVideo { w: u32, h: u32, avcc: Vec<u8>, cbcs: bool, reply: SyncSender<Result<()>> },
     /// None = flush. Reply: frames produced (0 or more).
     Decode(Option<SampleMsg>, i64, SyncSender<Result<Vec<cdm::VideoFrame>>>),
+    /// Stop the loop and destroy the CDM on its own thread.
+    Shutdown,
 }
 
 #[derive(Clone)]
-pub struct CdmHandle(Sender<Req>);
+pub struct CdmHandle {
+    tx: Sender<Req>,
+    thread: Arc<Mutex<Option<JoinHandle<()>>>>,
+}
 
 impl CdmHandle {
     fn call<T>(&self, f: impl FnOnce(SyncSender<Result<T>>) -> Req) -> Result<T> {
         let (tx, rx) = mpsc::sync_channel(1);
-        self.0.send(f(tx)).map_err(|_| anyhow!("CDM thread gone"))?;
+        self.tx.send(f(tx)).map_err(|_| anyhow!("CDM thread gone"))?;
         rx.recv().map_err(|_| anyhow!("CDM thread gone"))?
     }
     pub fn decrypt(&self, s: &mp4::EncSample) -> Result<Vec<u8>> {
@@ -65,6 +71,15 @@ impl CdmHandle {
     pub fn decode(&self, s: Option<&mp4::EncSample>, ts: i64) -> Result<Vec<cdm::VideoFrame>> {
         self.call(|tx| Req::Decode(s.map(SampleMsg::from), ts, tx))
     }
+    /// Destroy the CDM and wait for its thread to end. Call this before `main`
+    /// returns: if the CDM is destroyed while `exit()` runs the library's static
+    /// destructors, `nf_cdm_destroy` crashes inside libwidevinecdm (SIGSEGV).
+    /// Clones held by other threads get "CDM thread gone" afterwards.
+    pub fn shutdown(&self) {
+        let Some(j) = self.thread.lock().unwrap().take() else { return };
+        let _ = self.tx.send(Req::Shutdown);
+        let _ = j.join();
+    }
 }
 
 /// Start the CDM thread. `setup` runs on that thread (license exchange).
@@ -75,7 +90,7 @@ where
 {
     let (tx, rx) = mpsc::channel::<Req>();
     let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<R>>(1);
-    std::thread::spawn(move || {
+    let thread = std::thread::spawn(move || {
         let mut c = match Cdm::load(&path, &dir).and_then(|mut c| setup(&mut c).map(|r| (c, r))) {
             Ok((c, r)) => { let _ = ready_tx.send(Ok(r)); c }
             Err(e) => { let _ = ready_tx.send(Err(e)); return; }
@@ -110,6 +125,7 @@ where
                             };
                             let _ = reply.send(res);
                         }
+                        Req::Shutdown => break,
                     }
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => c.pump(),
@@ -119,7 +135,7 @@ where
         c.deinit_video();
     });
     let r = ready_rx.recv()??;
-    Ok((CdmHandle(tx), r))
+    Ok((CdmHandle { tx, thread: Arc::new(Mutex::new(Some(thread))) }, r))
 }
 
 /// Video path for keys restricted to CDM-side decoding: the CDM decrypts and

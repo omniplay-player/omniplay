@@ -8,6 +8,7 @@ use std::cell::RefCell;
 use std::ffi::c_void;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 #[repr(C)]
@@ -118,7 +119,31 @@ pub struct Cdm {
     state: Rc<Shared>,
     next_pid: u32,
     session: Option<String>,
-    _lib: Library,
+}
+
+/// The CDM library, loaded once and never unloaded.
+/// Widevine starts internal threads during Initialize that keep running for
+/// about 1 s, also after `Destroy`. `dlclose` would unmap their code and they
+/// crash (SIGSEGV, DEF-CDM-EARLY-DESTROY). Chrome also keeps the CDM loaded
+/// until the process exits.
+static MODULE: Mutex<Option<(String, &'static Library)>> = Mutex::new(None);
+
+fn module(path: &str) -> Result<&'static Library> {
+    let mut m = MODULE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((p, lib)) = &*m {
+        if p != path {
+            bail!("CDM {p} is already loaded; cannot load {path}");
+        }
+        return Ok(lib);
+    }
+    let lib = unsafe { Library::new(path) }.with_context(|| format!("load {path}"))?;
+    unsafe {
+        let init: libloading::Symbol<unsafe extern "C" fn()> = lib.get(b"InitializeCdmModule_4")?;
+        init();
+    }
+    let lib: &'static Library = Box::leak(Box::new(lib));
+    *m = Some((path.to_string(), lib));
+    Ok(lib)
 }
 
 pub const KEY_USABLE: u32 = 0;
@@ -130,9 +155,7 @@ impl Cdm {
         std::fs::create_dir_all(storage_dir)?;
         let state: Rc<Shared> = Rc::new(RefCell::new(State::default()));
         unsafe {
-            let lib = Library::new(path).with_context(|| format!("load {path}"))?;
-            let init: libloading::Symbol<unsafe extern "C" fn()> = lib.get(b"InitializeCdmModule_4")?;
-            init();
+            let lib = module(path)?;
             let create: libloading::Symbol<*mut c_void> = lib.get(b"CreateCdmInstance")?;
             let cb = HostCb {
                 ctx: Rc::as_ptr(&state) as *mut c_void,
@@ -149,7 +172,7 @@ impl Cdm {
             if h.is_null() {
                 bail!("CreateCdmInstance returned null");
             }
-            let mut c = Cdm { h, state, next_pid: 1, session: None, _lib: lib };
+            let mut c = Cdm { h, state, next_pid: 1, session: None };
             nf_cdm_initialize(c.h, true, true);
             c.wait(|s| s.initialized.is_some())?;
             if c.state.borrow().initialized != Some(true) {

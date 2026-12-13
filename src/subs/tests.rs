@@ -1,0 +1,218 @@
+use super::*;
+
+fn sp(text: &str, italic: bool, bold: bool) -> Span {
+    Span { text: text.to_string(), italic, bold }
+}
+
+fn plain(text: &str) -> Span {
+    sp(text, false, false)
+}
+
+fn one(src: &str) -> Cue {
+    let t = parse(src).unwrap();
+    assert_eq!(t.cues().len(), 1, "expected exactly one cue");
+    t.cues()[0].clone()
+}
+
+#[test]
+fn header_required() {
+    assert!(parse("").is_err());
+    assert!(parse("00:01.000 --> 00:02.000\nhi\n").is_err());
+    assert!(parse("WEBVTTX\n").is_err());
+    assert!(parse("WEBVTT\n").unwrap().cues().is_empty());
+    assert!(parse("WEBVTT - some title\n").is_ok());
+}
+
+#[test]
+fn bom() {
+    let c = one("\u{feff}WEBVTT\n\n00:01.000 --> 00:02.000\nhi\n");
+    assert_eq!(c.lines, vec![vec![plain("hi")]]);
+}
+
+#[test]
+fn x_timestamp_map_header() {
+    let c = one("WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:900000,LOCAL:00:00:00.000\n\n00:01.000 --> 00:02.000\nhi\n");
+    assert_eq!((c.start, c.end), (1.0, 2.0));
+}
+
+#[test]
+fn note_and_style_blocks_skipped() {
+    let src = "WEBVTT\n\nSTYLE\n::cue { color: red }\n\nNOTE this is a comment\n\
+               with 00:00.000 --> 00:01.000 inside\n\nNOTE\nmultiline\n\n\
+               REGION\nid:r1\n\n00:01.000 --> 00:02.000\nhi\n";
+    let c = one(src);
+    assert_eq!(c.lines, vec![vec![plain("hi")]]);
+}
+
+#[test]
+fn cue_id_optional() {
+    let t = parse("WEBVTT\n\n1\n00:01.000 --> 00:02.000\na\n\n00:03.000 --> 00:04.000\nb\n\nid-x\n00:05.000 --> 00:06.000\nc\n").unwrap();
+    let texts: Vec<_> = t.cues().iter().map(|c| c.lines[0][0].text.as_str()).collect();
+    assert_eq!(texts, ["a", "b", "c"]);
+}
+
+#[test]
+fn timestamp_formats() {
+    let c = one("WEBVTT\n\n01:47.250 --> 01:02:03.004\nx\n");
+    assert_eq!(c.start, 107.25);
+    assert_eq!(c.end, 3723.004);
+    let c = one("WEBVTT\n\n100:00:00.000 --> 100:00:01.500\nx\n");
+    assert_eq!((c.start, c.end), (360000.0, 360001.5));
+}
+
+#[test]
+fn bad_timestamp_cue_skipped() {
+    let t = parse("WEBVTT\n\n00:01 --> 00:02.000\nbad\n\n00:61.000 --> 00:62.000\nbad\n\n00:03.000 --> 00:04.000\ngood\n").unwrap();
+    assert_eq!(t.cues().len(), 1);
+    assert_eq!(t.cues()[0].lines[0][0].text, "good");
+}
+
+#[test]
+fn cue_settings() {
+    let c = one("WEBVTT\n\n00:01.000 --> 00:02.000 line:10% position:25.5% align:start size:80%\nx\n");
+    assert_eq!(c.line, Some(10.0));
+    assert_eq!(c.position, Some(25.5));
+    assert_eq!(c.align.as_deref(), Some("start"));
+    // Netflix style: value with alignment suffix.
+    let c = one("WEBVTT\n\n00:01.000 --> 00:02.000 position:50.00%,middle align:middle size:80.00% line:84.67%,end\nx\n");
+    assert_eq!(c.line, Some(84.67));
+    assert_eq!(c.position, Some(50.0));
+    assert_eq!(c.align.as_deref(), Some("middle"));
+    // No settings / non-percentage line number.
+    let c = one("WEBVTT\n\n00:01.000 --> 00:02.000 line:-1\nx\n");
+    assert_eq!((c.line, c.position, c.align), (None, None, None));
+}
+
+#[test]
+fn multiline_text() {
+    let c = one("WEBVTT\n\n00:01.000 --> 00:02.000\nline one\nline two\n");
+    assert_eq!(c.lines, vec![vec![plain("line one")], vec![plain("line two")]]);
+}
+
+#[test]
+fn italic_bold() {
+    let c = one("WEBVTT\n\n00:01.000 --> 00:02.000\na <i>b</i> <b>c</b>\n");
+    assert_eq!(c.lines[0], vec![plain("a "), sp("b", true, false), plain(" "), sp("c", false, true)]);
+}
+
+#[test]
+fn nested_italic_bold() {
+    let c = one("WEBVTT\n\n00:01.000 --> 00:02.000\n<i>a<b>b<i>c</i>d</b>e</i>f\n");
+    assert_eq!(
+        c.lines[0],
+        vec![sp("a", true, false), sp("bcd", true, true), sp("e", true, false), plain("f")]
+    );
+}
+
+#[test]
+fn style_carries_across_lines() {
+    let c = one("WEBVTT\n\n00:01.000 --> 00:02.000\n<i>one\ntwo</i> three\n");
+    assert_eq!(c.lines, vec![vec![sp("one", true, false)], vec![sp("two", true, false), plain(" three")]]);
+}
+
+#[test]
+fn other_tags_stripped() {
+    let c = one("WEBVTT\n\n00:01.000 --> 00:02.000\n<v Bob>Hi <c.yellow.bg_black>there</c></v> <u>u</u><00:01.500>x <i.foo>it</i>\n");
+    assert_eq!(c.lines[0], vec![plain("Hi there ux "), sp("it", true, false)]);
+}
+
+#[test]
+fn unclosed_tag_kept_as_text() {
+    let c = one("WEBVTT\n\n00:01.000 --> 00:02.000\na < b\n");
+    assert_eq!(c.lines[0], vec![plain("a < b")]);
+}
+
+#[test]
+fn entities() {
+    let c = one("WEBVTT\n\n00:01.000 --> 00:02.000\n&amp; &lt;i&gt; &lrm;x&rlm;&nbsp;y &#65;&#x42; &bogus; a&b\n");
+    assert_eq!(c.lines[0], vec![plain("& <i> \u{200e}x\u{200f}\u{a0}y AB &bogus; a&b")]);
+}
+
+#[test]
+fn crlf_and_cr() {
+    let c = one("WEBVTT\r\n\r\n1\r\n00:01.000 --> 00:02.000 line:90%\r\n<i>a</i>\r\nb\r\n");
+    assert_eq!(c.line, Some(90.0));
+    assert_eq!(c.lines, vec![vec![sp("a", true, false)], vec![plain("b")]]);
+    let c = one("WEBVTT\r\r00:01.000 --> 00:02.000\rx\r");
+    assert_eq!(c.lines, vec![vec![plain("x")]]);
+}
+
+#[test]
+fn multiple_blank_lines_between_blocks() {
+    let t = parse("WEBVTT\n\n\n\n00:01.000 --> 00:02.000\na\n\n\n00:03.000 --> 00:04.000\nb").unwrap();
+    assert_eq!(t.cues().len(), 2);
+}
+
+fn track() -> Track {
+    // Out of order on purpose; c overlaps a and b.
+    parse(
+        "WEBVTT\n\n00:05.000 --> 00:07.000\nb\n\n00:01.000 --> 00:03.000\na\n\n\
+         00:02.000 --> 00:06.000\nc\n\n00:10.000 --> 00:11.000\nd\n",
+    )
+    .unwrap()
+}
+
+fn texts(cues: Vec<&Cue>) -> Vec<&str> {
+    cues.iter().map(|c| c.lines[0][0].text.as_str()).collect()
+}
+
+#[test]
+fn sorted_by_start() {
+    let t = track();
+    let starts: Vec<f64> = t.cues().iter().map(|c| c.start).collect();
+    assert_eq!(starts, [1.0, 2.0, 5.0, 10.0]);
+}
+
+#[test]
+fn at_before() {
+    assert!(track().at(0.0).is_empty());
+    assert!(track().at(0.999).is_empty());
+}
+
+#[test]
+fn at_inside() {
+    assert_eq!(texts(track().at(1.5)), ["a"]);
+    assert_eq!(texts(track().at(10.5)), ["d"]);
+}
+
+#[test]
+fn at_boundaries() {
+    let t = track();
+    assert_eq!(texts(t.at(1.0)), ["a"]); // start inclusive
+    assert_eq!(texts(t.at(3.0)), ["c"]); // a's end exclusive
+    assert_eq!(texts(t.at(7.0)), Vec::<&str>::new()); // b's end exclusive
+    assert_eq!(texts(t.at(10.0)), ["d"]);
+    assert!(t.at(11.0).is_empty());
+}
+
+#[test]
+fn at_overlap() {
+    let t = track();
+    assert_eq!(texts(t.at(2.5)), ["a", "c"]);
+    assert_eq!(texts(t.at(5.5)), ["c", "b"]);
+}
+
+#[test]
+fn at_gap_and_after() {
+    let t = track();
+    assert!(t.at(8.0).is_empty());
+    assert!(t.at(12.0).is_empty());
+    assert!(t.at(1e9).is_empty());
+}
+
+#[test]
+fn at_long_cue_spanning_many() {
+    // A long cue must be found even when many short cues start after it.
+    let mut src = String::from("WEBVTT\n\n00:00.000 --> 01:00.000\nlong\n");
+    for i in 1..50 {
+        src += &format!("\n00:{i:02}.000 --> 00:{i:02}.500\ns{i}\n");
+    }
+    let t = parse(&src).unwrap();
+    assert_eq!(texts(t.at(30.2)), ["long", "s30"]);
+    assert_eq!(texts(t.at(55.0)), ["long"]);
+}
+
+#[test]
+fn empty_track_at() {
+    assert!(parse("WEBVTT\n").unwrap().at(1.0).is_empty());
+}

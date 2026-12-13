@@ -216,3 +216,15 @@ fn at_long_cue_spanning_many() {
 fn empty_track_at() {
     assert!(parse("WEBVTT\n").unwrap().at(1.0).is_empty());
 }
+
+#[test]
+fn ruby_annotation_dropped() {
+    let c = one("WEBVTT\n\n00:01.000 --> 00:02.000\n<ruby>漢<rt>ㄏㄢˋ</rt>字<rt>ㄗˋ</rt></ruby>的<i>注<ruby>音<rt>ㄧㄣ</rt></ruby></i>\n");
+    assert_eq!(c.lines, vec![vec![plain("漢字的"), sp("注音", true, false)]]);
+}
+
+#[test]
+fn ruby_unclosed_rt_ends_at_ruby_close() {
+    let c = one("WEBVTT\n\n00:01.000 --> 00:02.000\n<ruby>字<rt>ㄗˋ</ruby>後\n");
+    assert_eq!(c.lines, vec![vec![plain("字後")]]);
+}

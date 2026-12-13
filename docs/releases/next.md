@@ -23,7 +23,7 @@ G3-VIDEO ─┬─> G3-SYNC ─────────────────�
 
 - G3-VIDEO 已合併（73d150d）。G3-VIDEO 合併後，G3-SYNC（swe-5）與 G4-RENDER（swe-4）同時派工。
 - G3-SYNC 已合併（622323e）。G4-RENDER 已合併（1d1424a）。
-- G4-FONTMEM 已合併（68f8682）：PSS 少 30～37 MiB。G5 已派給 swe-7，是本版最後一個未合併的任務。G5 等 G3-SYNC 與 G4-FONTMEM 都合併後派工。
+- G4-FONTMEM 已合併（68f8682）：PSS 少 30～37 MiB。G5 送審中（swe-7，lead 決定 19），是本版最後一個未合併的任務。G5 等 G3-SYNC 與 G4-FONTMEM 都合併後派工。
 - 效能：G3-SYNC 第一次量測通過 REQ-PLAY-100（CPU 27.5%、PSS 276 MiB）。剩餘風險是 G5 接上字幕後的 PSS，G4-FONTMEM 處理。
 - 測試內容：Sintel 沒有中文字幕，只有 1 條音軌。中文字幕用 G4-RENDER 新增的 `tests/fixtures/subs/zh-Hant.vtt` 驗收。切換音軌與 Angel One 移到 G6。
 
@@ -31,7 +31,7 @@ G3-VIDEO ─┬─> G3-SYNC ─────────────────�
 
 | 版本 | 範圍 | 任務 |
 |---|---|---|
-| 0.2.0 | 跳轉與 Netflix 播放 | G6（含切換音軌 REQ-PLAY-060、061）、TD-FRAGSAMPLE-DUR、G7、Q-VTT-TSMAP（G7 實測） |
+| 0.2.0 | 跳轉與 Netflix 播放 | G6（含切換音軌 REQ-PLAY-060、061）、TD-FRAGSAMPLE-DUR、G7、TD-UI-REPAINT、DEF-X11-FS-POS、Q-VTT-TSMAP（G7 實測） |
 | 0.3.0 | 瀏覽 | B0、B1、B2、B3、B4 |
 
 - 瀏覽排在 0.3.0，不直接用 1.0.0。B0 研究可能判定部分功能不可行。1.0.0 等 0.3.0 驗收後再決定。

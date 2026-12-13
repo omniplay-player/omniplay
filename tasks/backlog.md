@@ -4,26 +4,26 @@
 
 狀態值：Pending、In Progress、In Review、Done、Investigating、Open。
 
-REQ 欄對照 `docs/requirements/player.md`。第一個編號寫全名，後面的編號省略 `REQ-PLAY-` 前綴。`—` 表示沒有對應的 REQ。B 階段的需求還沒寫。
+REQ 欄對照 `docs/requirements/player.md`（REQ-PLAY）與 `docs/requirements/browse.md`（REQ-BRW）。第一個編號寫全名，後面的編號省略前綴。`—` 表示沒有對應的 REQ。
 
 ## 任務
 
 | ID | 說明 | 狀態 | 負責 | REQ | 備註 |
 |---|---|---|---|---|---|
 | G0 | 改成 library + 兩個執行檔（`nfplay`、`nfview`），CLI 行為不變 | Done | lead | — | commit 63c956f、c791a76 |
-| G2-AUDIO | G1 + G2：AAC 解碼成 f32 PCM、cpal 輸出與音訊時鐘（`nfview test-audio`） | In Review | swe-1 | —（技術驗收，REQ-PLAY-013 前提） | 分支 commit 864db8e。review：nf-review（w1A:pF），review 單 `handoff/G2-AUDIO-review.md`。驗收：20 秒片段 PCM 與音軌差 0 frame，完整 888 s 差 512 frames，時鐘最大誤差 10.6 ms。AudioOut 限幅移到 G3-SYNC。含 G1。`src/audio.rs` 由 lead 先寫（16a4639），本任務實跑驗證。時鐘誤差 < 50 ms 是元件層技術驗收，由 lead 擁有，不另立 REQ |
+| G2-AUDIO | G1 + G2：AAC 解碼成 f32 PCM、cpal 輸出與音訊時鐘（`nfview test-audio`） | Done | swe-1 | —（技術驗收，REQ-PLAY-013 前提） | 合併 a3c267e（分支 864db8e）。review PASS，見 `handoff/G2-AUDIO-review.md`。驗收：20 秒片段 PCM 與音軌差 0 frame，完整 888 s 差 512 frames，時鐘最大誤差 10.6 ms。AudioOut 限幅移到 G3-SYNC。含 G1。`src/audio.rs` 由 lead 先寫（16a4639），本任務實跑驗證。時鐘誤差 < 50 ms 是元件層技術驗收，由 lead 擁有，不另立 REQ |
 | G3-VIDEO | G3 前半：wgpu 顯示 CDM 解碼畫面，依單調時鐘照 fps 播放（`nfview test-video`） | In Progress | swe-2 | REQ-PLAY-042、110、111、112 | 不含影音同步 |
-| G3-SYNC | G3 後半：畫面依音訊時鐘同步；第一次效能量測，對照 spec 目標表 | Pending | | REQ-PLAY-013、083、100、102、103、110、111、112 | 交接單已預寫（`handoff/G3-SYNC.md`，預定 swe-4）。含 AudioOut callback 限幅（G2-AUDIO 完整播放 peak 1.663）。依賴 G2-AUDIO、G3-VIDEO 合併。CPU 或記憶體超標時先查原因，再做 G4 以後 |
+| G3-SYNC | G3 後半：畫面依音訊時鐘同步；第一次效能量測，對照 spec 目標表 | Pending | | REQ-PLAY-013、083、100、102、103、110、111、112、123、124 | 123（限幅）、124（無音訊退回單調時鐘）依 lead 決定 2 收入，對應交接單驗收條件 10、13（player.md afd82f8）。交接單已預寫（`handoff/G3-SYNC.md`，預定 swe-4）。含 AudioOut callback 限幅（G2-AUDIO 完整播放 peak 1.663）。依賴 G3-VIDEO 合併（G2-AUDIO 已合併）。CPU 或記憶體超標時先查原因，再做 G4 以後 |
 | G4-SUBS | G4 前半：WebVTT 解析與依時間取字幕（`src/subs.rs`） | Done | swe-3 | REQ-PLAY-053、054 | 合併 6952653，測試報告 `docs/test-reports/G4-SUBS.md`（834a380）。cargo test 25 passed。qa PASS，見 `docs/qa/G4-SUBS.md`（10 種語言實測）。只涵蓋解析部分。審查有 7 項不擋合併的建議，見 `handoff/G4-SUBS-review.md` |
 | G4-RENDER | G4 後半：字幕繪製 | Pending | | REQ-PLAY-053、054、055 | 依賴 G4-SUBS、G3-VIDEO。注意 `<ruby>` 的 `<rt>` 處理（審查建議） |
 | G5 | `ui`：控制列、快捷鍵、全螢幕、字幕與音軌選單 | Pending | | REQ-PLAY-002、010～012、030～033、040、041、043、050～052、060～062、070、071、115 | |
 | G6 | 跳轉：sidx 索引、Range 下載、`ResetDecoder` | Pending | | REQ-PLAY-014、020～024、081、082 | 驗收：任意位置跳轉後 1 秒內恢復播放 |
 | G7 | 接 Netflix：登入、manifest、license、release、E123 重試；第二次效能量測（Netflix 1080p） | Pending | | REQ-PLAY-001、080、084、090～092、101、113、114 | Netflix 實測只由 lead／qa 執行 |
-| B0 | 研究目錄 API，寫成 `docs/catalog/api.md` | Pending | | — | 參考 plugin.video.netflix。B1～B4 依 B0 結論決定可行性 |
-| B1 | `catalog`：取得首頁清單、詳細資料、季與集、海報、搜尋、繼續觀看 | Pending | | — | 依賴 B0 |
-| B2 | 海報下載、解碼、磁碟快取、記憶體上限 | Pending | | — | 依賴 B1 |
-| B3 | 首頁、詳細頁、選集、搜尋頁 | Pending | | — | 依賴 B1、B2、G5 |
-| B4 | 觀看進度回報（MSL events） | Pending | | — | 驗收：網頁版「繼續觀看」位置正確 |
+| B0 | 研究目錄 API，寫成 `docs/catalog/api.md` | Pending | | REQ-BRW-001 | 參考 plugin.video.netflix。B1～B4 依 B0 結論決定可行性 |
+| B1 | `catalog`：取得首頁清單、詳細資料、季與集、海報、搜尋、繼續觀看 | Pending | | REQ-BRW-002、003 | 依賴 B0。B0 判定不可行的項目，pm 依結論刪除或修改對應 REQ-BRW |
+| B2 | 海報下載、解碼、磁碟快取、記憶體上限 | Pending | | REQ-BRW-040～043、060、071 | 依賴 B1 |
+| B3 | 首頁、詳細頁、選集、搜尋頁 | Pending | | REQ-BRW-004、010～012、020～022、030～032、061、062、072 | 依賴 B1、B2、G5 |
+| B4 | 觀看進度回報（MSL events） | Pending | | REQ-BRW-023、050～052、070 | 驗收：網頁版「繼續觀看」位置正確 |
 
 ## 缺陷
 
@@ -42,3 +42,6 @@ REQ 欄對照 `docs/requirements/player.md`。第一個編號寫全名，後面�
 | ID | 說明 | 狀態 | 負責 | REQ | 備註 |
 |---|---|---|---|---|---|
 | Q-VTT-TSMAP | Netflix `webvtt-lssdh-ios8` 是否需要套用 `X-TIMESTAMP-MAP` 偏移 | Open | qa | REQ-PLAY-053 | G7 時實測。G4-SUBS 目前不套用偏移 |
+| Q-CACHE-DIR | 海報快取目錄：建議 `~/.cache/nfview/posters/`，並修改 REQ-PLAY-113 允許該目錄 | Done | lead | REQ-BRW-041、REQ-PLAY-113 | lead 決定 3：用 `$XDG_CACHE_HOME/nfview/posters/`（未設定時 `~/.cache/nfview/posters/`）。REQ-PLAY-113 改成允許 3 個目錄（另含 CDM 憑證 `$XDG_DATA_HOME/nfplay/cdm/`），spec 已改（c28203e），待 sa 改 REQ |
+| Q-BRW-LIMITS | 上限數值：磁碟快取 200 MiB、海報記憶體 64 MiB、閒置 CPU 5% 是 sa 提議值，spec 沒有規定 | Done | lead | REQ-BRW-042、043、061 | lead 決定 3：同意提議值。B2 實測後不合理再由 lead 調整 |
+| Q-BRW-CMD | `nfview browse` 指令名稱暫定 | Done | lead | REQ-BRW-010 | lead 決定 3：定案 `nfview browse`、`nfview play <網址或 id>`、`nfview test-play`。待 sa 移除三份文件的「暫定」字樣 |

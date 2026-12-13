@@ -1,5 +1,5 @@
 **版本：** 0.1.0
-**目標任務：** G2-AUDIO G4-SUBS DEF-EXIT-SEGV G3-VIDEO G3-SYNC G4-RENDER G5
+**目標任務：** G2-AUDIO G4-SUBS DEF-EXIT-SEGV DEF-CTRLC-UAF G3-VIDEO G3-SYNC G4-RENDER G5
 **排除：** —
 
 ## v0.1.0 範圍
@@ -7,6 +7,7 @@
 用 `nfview test-play` 在 GUI 播放 Sintel 測試內容：影音同步、字幕、控制列。
 
 - G2-AUDIO、G4-SUBS、DEF-EXIT-SEGV 已合併到 main。切線時一定會在 release 分支上，所以列為目標任務。qa 要用 rc 執行檔重新實測。DEF-EXIT-SEGV 修的是 `nfplay` 結束時的崩潰。
+- DEF-CTRLC-UAF 預計在切線前合併，所以列進本版（lead 決定 9）。只影響 `nfplay` CLI。本版依驗收條件 3（test-play 連按 2 次 Ctrl-C）判定，Netflix 條件 1、2 在 G7 測。
 - 切線條件：G3-VIDEO、G3-SYNC、G4-RENDER、G5 都已合併到 main。
 
 ### 派工順序與風險（lead 意見 7）
@@ -16,7 +17,7 @@ G3-VIDEO ─┬─> G3-SYNC ──┬─> G5
           └─> G4-RENDER ─┘
 ```
 
-- G3-VIDEO 合併後，G3-SYNC（swe-5）與 G4-RENDER（swe-4）同時派工。
+- G3-VIDEO review FAIL，已退回 swe-2 修正（lead 決定 9）。G3-VIDEO 合併後，G3-SYNC（swe-5）與 G4-RENDER（swe-4）同時派工。
 - G5 等 G3-SYNC 與 G4-RENDER 都合併後派工。
 - 主要風險：G3-SYNC 是第一次效能量測。CPU 或 PSS 超過 REQ-PLAY-100 時，先查原因，G5 延後，v0.1.0 跟著延後。
 - 測試內容：Sintel 沒有中文字幕，只有 1 條音軌。中文字幕用 G4-RENDER 新增的 `tests/fixtures/subs/zh-Hant.vtt` 驗收。切換音軌用 G5 新增的 Angel One 驗收。
@@ -25,7 +26,7 @@ G3-VIDEO ─┬─> G3-SYNC ──┬─> G5
 
 | 版本 | 範圍 | 任務 |
 |---|---|---|
-| 0.2.0 | 跳轉與 Netflix 播放 | G6、TD-FRAGSAMPLE-DUR、G7、DEF-CTRLC-UAF、Q-VTT-TSMAP（G7 實測） |
+| 0.2.0 | 跳轉與 Netflix 播放 | G6、TD-FRAGSAMPLE-DUR、G7、Q-VTT-TSMAP（G7 實測） |
 | 0.3.0 | 瀏覽 | B0、B1、B2、B3、B4 |
 
 - 瀏覽排在 0.3.0，不直接用 1.0.0。B0 研究可能判定部分功能不可行。1.0.0 等 0.3.0 驗收後再決定。

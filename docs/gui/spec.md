@@ -138,4 +138,4 @@ mpv 路徑保留在 CLI，作為對照組。
 | 字幕 | 時間與 Netflix 網頁版一致，中文正常顯示 |
 | 效能 | 達到「目標」表中的數字 |
 | license | 結束後 Netflix 沒有殘留的播放名額（立刻再播一次不會出現 E123） |
-| 安全 | 程式執行期間 `~/.config/nfplay` 以外沒有新檔案；log 中沒有 cookie 或金鑰 |
+| 安全 | 程式執行期間，只有下列目錄會出現新檔案：`~/.config/nfplay/`（cookie、MSL 金鑰）、`$XDG_DATA_HOME/nfplay/cdm/`（CDM 裝置憑證，只在第一次佈建時寫入）、`$XDG_CACHE_HOME/nfview/posters/`（海報圖片，第二階段）。log 中沒有 cookie 或金鑰 |

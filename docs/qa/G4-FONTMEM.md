@@ -1,0 +1,96 @@
+# QA 報告：G4-FONTMEM
+
+- **判定：** PASS
+- **版本：** main `76a97db`（合併 commit `68f8682`）。不是 rc。出 rc 後要用 `nfview-rc` 重測。
+- **執行檔：** 改後用主 tree 的 `target/release/nfview`（04:51:19 build，HEAD `2e15adf`，和 `76a97db` 相比只多了 ui 模組骨架）。改前用 `79be28f` 的暫時 build（見下方）。
+- **日期：** 2026-12-14
+- **Netflix 實測：** 不需要。
+
+## 驗收條件結果
+
+| 條件 | 結果 | 證據 |
+|---|---|---|
+| 1. 改後的 `pss_avg` 至少少 25 MiB | PASS | 改前 157 MiB，改後 120 MiB，少 37 MiB |
+| 2. 兩個 `.ttc` 映射的 Rss、Pss | PASS | Regular：Rss 5440 kB，Pss 595 kB。Bold：Rss 2560 kB，Pss 466 kB |
+| 3. 樣式不變 | PASS | 4 張截圖和 G4-RENDER 的描述一致 |
+| 4. `cargo test --lib subs` | PASS | `35 passed; 0 failed`，含 `face_index_drops_instance_bits`、`mmap_reads_file`、`many_bottom_cues_stay_inside_video` |
+| 5. `NFVIEW_NO_CJK_FONT=1` | PASS | 印出警告，rc=0 |
+| 6. `--secs inf`、`--from nan` | PASS | 都印出錯誤訊息，rc=1，沒有 panic |
+| 7. clippy：本任務的檔案沒有新警告 | PASS | `subs_render.rs`、`test_subs_render.rs` 沒有警告 |
+
+## 條件 1、2：PSS 比較
+
+改前的執行檔：
+
+1. 在 scratchpad 建 detached worktree：`git worktree add --detach <路徑> 79be28f`。這不會建立分支。
+2. 執行 `cargo build --release --locked --bin nfview`。
+3. 測完後用 `git worktree remove --force` 刪除。
+
+兩次都在 repo 目錄執行 `./target/release/nfview test-subs-render tests/fixtures/subs/zh-Hant.vtt --secs 40`，第 4 秒起執行 `tools/measure.sh '^\./target/release/nfview test-subs-render' 30`。兩次都 rc=0。
+
+```
+before (79be28f):
+cpu_avg=0.2% cpu_max=1.8% pss_avg=157MiB pss_max=157MiB procs=1 secs=30
+after (main):
+cpu_avg=0.3% cpu_max=1.8% pss_avg=120MiB pss_max=120MiB procs=1 secs=30
+```
+
+量測結束時，改後程序的 `/proc/<pid>/smaps` 中的 `.ttc` 映射：
+
+```
+/usr/share/fonts/noto-cjk/NotoSansCJK-Bold.ttc
+Rss:                2560 kB
+Pss:                 466 kB
+/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc
+Rss:                5440 kB
+Pss:                 595 kB
+```
+
+改前的程序沒有 `.ttc` 映射。字型整個讀進 heap，所以 smaps 裡找不到這兩個檔案。
+
+## 條件 3：樣式
+
+指令：`nfview test-subs-render tests/fixtures/subs/zh-Hant.vtt --at <秒> --secs 3`，第 1.8 秒截視窗。4 次都 rc=0。截圖看完後已刪除。
+
+| `--at` | 標記 | 結果 |
+|---|---|---|
+| 6 | `<b>` | 整句粗體，底部置中 |
+| 9 | `<i><b>` | 整句斜體，「粗斜體」三字是粗斜體 |
+| 11 | `line:5%` | 字幕在畫面區上方，水平置中 |
+| 20 | 重疊 | 2 則都顯示，第 9 則在上，第 8 則在下 |
+
+和 `docs/qa/G4-RENDER.md` 的同 4 項描述一致。
+
+## 條件 5、6
+
+```
+$ NFVIEW_NO_CJK_FONT=1 nfview test-subs-render tests/fixtures/subs/zh-Hant.vtt --at 1 --secs 3
+cues: 14
+warning: no CJK font found (fc-match 'Noto Sans CJK TC'); subtitles use the default font, CJK text shows as boxes
+font: egui default
+t=1.000 cues=[0.500->2.500]
+rc=0
+$ nfview test-subs-render en --secs inf
+Error: --secs must be a finite number, got inf
+rc=1
+$ nfview test-subs-render en --from nan
+Error: --from must be a finite number, got NaN
+rc=1
+```
+
+## 條件 4、7
+
+`cargo test --lib subs_render` 的 8 個測試：
+
+```
+test subs_render::tests::bottom_centered_by_default ... ok
+test subs_render::tests::clean_marks_and_nbsp ... ok
+test subs_render::tests::face_index_drops_instance_bits ... ok
+test subs_render::tests::line_sets_top ... ok
+test subs_render::tests::many_bottom_cues_stay_inside_video ... ok
+test subs_render::tests::overlapping_cues_stack ... ok
+test subs_render::tests::position_and_align ... ok
+test subs_render::tests::mmap_reads_file ... ok
+```
+
+`cargo clippy --lib --bin nfview` 的輸出中，沒有指向 `src/subs_render.rs` 或 `src/bin/nfview/commands/test_subs_render.rs` 的警告。

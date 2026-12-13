@@ -6,8 +6,7 @@
 
 用 `nfview test-play` 在 GUI 播放 Sintel 測試內容：影音同步、字幕、控制列。
 
-- G2-AUDIO、G4-SUBS 已合併到 main。切線時一定會在 release 分支上，所以列為目標任務。qa 要用 rc 執行檔重新實測。
-- DEF-EXIT-SEGV 會在切線前合併到 main，所以列進本版。它修的是 `nfplay` 結束時的崩潰。
+- G2-AUDIO、G4-SUBS、DEF-EXIT-SEGV 已合併到 main。切線時一定會在 release 分支上，所以列為目標任務。qa 要用 rc 執行檔重新實測。DEF-EXIT-SEGV 修的是 `nfplay` 結束時的崩潰。
 - 切線條件：G3-VIDEO、G3-SYNC、G4-RENDER、G5 都已合併到 main。
 
 ### 派工順序與風險（lead 意見 7）

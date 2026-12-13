@@ -1,5 +1,5 @@
 **版本：** 0.1.0
-**目標任務：** G2-AUDIO G4-SUBS DEF-EXIT-SEGV DEF-CTRLC-UAF DEF-CDM-EARLY-DESTROY G3-VIDEO G3-SYNC G4-RENDER G5
+**目標任務：** G2-AUDIO G4-SUBS DEF-EXIT-SEGV DEF-CTRLC-UAF DEF-CDM-EARLY-DESTROY G3-VIDEO G3-SYNC G4-RENDER G4-FONTMEM G5
 **排除：** —
 
 ## v0.1.0 範圍
@@ -9,18 +9,20 @@
 - G2-AUDIO、G4-SUBS、DEF-EXIT-SEGV 已合併到 main。切線時一定會在 release 分支上，所以列為目標任務。qa 要用 rc 執行檔重新實測。DEF-EXIT-SEGV 修的是 `nfplay` 結束時的崩潰。
 - DEF-CTRLC-UAF 預計在切線前合併，所以列進本版（lead 決定 9）。只影響 `nfplay` CLI。本版依驗收條件 3（test-play 連按 2 次 Ctrl-C）判定，Netflix 條件 1、2 在 G7 測。
 - DEF-CDM-EARLY-DESTROY 列進本版（lead 決定 10）：G3-SYNC 與 nfplay 的 setup 失敗路徑都會碰到。已合併（995d6d0）。
-- 切線條件：G3-VIDEO、G3-SYNC、G4-RENDER、G5 都已合併到 main。
+- G4-FONTMEM 列進本版（lead 決定 14）：字型改用 mmap，避免 G5 接上字幕後 PSS 超過 REQ-PLAY-100 的 300 MiB。
+- 切線條件：G3-SYNC、G4-RENDER、G4-FONTMEM、G5 都已合併到 main。
 
-### 派工順序與風險（lead 意見 7）
+### 派工順序與風險（lead 意見 7、決定 14）
 
 ```
-G3-VIDEO ─┬─> G3-SYNC ──┬─> G5
-          └─> G4-RENDER ─┘
+G3-VIDEO ─┬─> G3-SYNC ─────────────────┬─> G5
+          └─> G4-RENDER ─> G4-FONTMEM ─┘
 ```
 
 - G3-VIDEO 已合併（73d150d）。G3-VIDEO 合併後，G3-SYNC（swe-5）與 G4-RENDER（swe-4）同時派工。
-- G5 等 G3-SYNC 與 G4-RENDER 都合併後派工。
-- 主要風險：G3-SYNC 是第一次效能量測。CPU 或 PSS 超過 REQ-PLAY-100 時，先查原因，G5 延後，v0.1.0 跟著延後。
+- G3-SYNC 送審中，G4-RENDER review PASS 待合併。
+- G4-FONTMEM 在 G4-RENDER 合併後派給 swe-4。G5 等 G3-SYNC 與 G4-FONTMEM 都合併後派工。
+- 效能：G3-SYNC 第一次量測通過 REQ-PLAY-100（CPU 27.5%、PSS 276 MiB）。剩餘風險是 G5 接上字幕後的 PSS，G4-FONTMEM 處理。
 - 測試內容：Sintel 沒有中文字幕，只有 1 條音軌。中文字幕用 G4-RENDER 新增的 `tests/fixtures/subs/zh-Hant.vtt` 驗收。切換音軌用 G5 新增的 Angel One 驗收。
 
 ## 後續版號線（規劃，切線後再寫進上方欄位）

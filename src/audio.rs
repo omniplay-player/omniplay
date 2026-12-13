@@ -5,8 +5,9 @@ use crate::av_sys::*;
 use anyhow::{anyhow, bail, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 pub const OUT_RATE: u32 = 48_000;
 pub const OUT_CH: usize = 2;
@@ -114,18 +115,70 @@ pub struct Pcm {
     cap: usize,
     /// Frames (per-channel samples) handed to the device so far.
     played: AtomicU64,
+    /// Where the device clock was at the last callback, for interpolation.
+    at: Mutex<ClockAt>,
+    /// Output latency (callback -> playback) in µs, from the cpal timestamp.
+    latency_us: AtomicU64,
+    /// 0 = no callback yet, 1 = cpal timestamp, 2 = not available (latency 0).
+    latency_src: AtomicU8,
+    /// Largest |sample| sent to the device, after volume and limiting (f32 bits).
+    peak: AtomicU32,
+    /// Largest queue length seen, in frames.
+    queued_max: AtomicUsize,
+    /// Set by `stop`: `push` returns at once instead of waiting.
+    stopped: AtomicBool,
     pub paused: AtomicBool,
     pub volume: Mutex<f32>,
 }
 
+#[derive(Clone, Copy)]
+struct ClockAt {
+    /// `played` before the last callback.
+    base: u64,
+    /// Real frames written by the last callback.
+    n: u64,
+    at: Option<Instant>,
+}
+
 impl Pcm {
-    /// Push samples; blocks while more than `cap` samples are queued.
+    fn new(cap_frames: usize) -> Self {
+        Pcm {
+            q: Mutex::new(VecDeque::new()),
+            space: Condvar::new(),
+            cap: cap_frames * OUT_CH,
+            played: AtomicU64::new(0),
+            at: Mutex::new(ClockAt { base: 0, n: 0, at: None }),
+            latency_us: AtomicU64::new(0),
+            latency_src: AtomicU8::new(0),
+            peak: AtomicU32::new(0),
+            queued_max: AtomicUsize::new(0),
+            stopped: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
+            volume: Mutex::new(1.0),
+        }
+    }
+
+    /// Push samples; blocks while the queue would grow past `cap` (1 s).
+    /// Returns at once after `stop`.
     pub fn push(&self, s: &[f32]) {
         let mut q = self.q.lock().unwrap();
-        while q.len() > self.cap {
-            q = self.space.wait(q).unwrap();
+        while !q.is_empty() && q.len() + s.len() > self.cap {
+            if self.stopped.load(Ordering::SeqCst) {
+                return;
+            }
+            q = self.space.wait_timeout(q, Duration::from_millis(100)).unwrap().0;
+        }
+        if self.stopped.load(Ordering::SeqCst) {
+            return;
         }
         q.extend(s.iter().copied());
+        self.queued_max.fetch_max(q.len() / OUT_CH, Ordering::Relaxed);
+    }
+    /// Wake and release producers blocked in `push`; later pushes are dropped.
+    pub fn stop(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        let _q = self.q.lock().unwrap();
+        self.space.notify_all();
     }
     pub fn clear(&self) {
         self.q.lock().unwrap().clear();
@@ -134,12 +187,77 @@ impl Pcm {
     pub fn queued_frames(&self) -> usize {
         self.q.lock().unwrap().len() / OUT_CH
     }
-    /// Seconds of audio actually played (device clock).
+    /// Largest queue length seen so far, in frames.
+    pub fn queued_max_frames(&self) -> usize {
+        self.queued_max.load(Ordering::Relaxed)
+    }
+    /// Frames handed to the device so far (0 = output has not started).
+    pub fn played_frames(&self) -> u64 {
+        self.played.load(Ordering::Relaxed)
+    }
+    /// Seconds of audio actually heard: frames handed to the device, minus the output
+    /// latency, interpolated with the wall clock since the last callback. Never negative.
     pub fn clock(&self) -> f64 {
-        self.played.load(Ordering::Relaxed) as f64 / OUT_RATE as f64
+        let a = *self.at.lock().unwrap();
+        let Some(at) = a.at else { return 0.0 };
+        let rate = OUT_RATE as f64;
+        let since = at.elapsed().as_secs_f64().min(a.n as f64 / rate);
+        let lat = self.latency_us.load(Ordering::Relaxed) as f64 / 1e6;
+        (a.base as f64 / rate + since - lat).max(0.0)
     }
     pub fn set_clock(&self, secs: f64) {
-        self.played.store((secs * OUT_RATE as f64) as u64, Ordering::Relaxed);
+        let f = (secs * OUT_RATE as f64) as u64;
+        self.played.store(f, Ordering::Relaxed);
+        *self.at.lock().unwrap() = ClockAt { base: f, n: 0, at: Some(Instant::now()) };
+    }
+    /// Output latency in seconds, and whether it came from the cpal timestamp
+    /// (`None` = no callback yet, `Some(false)` = not available, treated as 0).
+    pub fn latency(&self) -> (f64, Option<bool>) {
+        let src = match self.latency_src.load(Ordering::Relaxed) {
+            0 => None,
+            1 => Some(true),
+            _ => Some(false),
+        };
+        (self.latency_us.load(Ordering::Relaxed) as f64 / 1e6, src)
+    }
+    /// Largest |sample| sent to the device (after volume and the ±1.0 limit).
+    pub fn peak(&self) -> f32 {
+        f32::from_bits(self.peak.load(Ordering::Relaxed))
+    }
+
+    /// cpal data callback body.
+    fn fill(&self, out: &mut [f32], info: &cpal::OutputCallbackInfo) {
+        let now = Instant::now();
+        let ts = info.timestamp();
+        match ts.playback.checked_duration_since(ts.callback) {
+            Some(d) if d > Duration::ZERO => {
+                self.latency_us.store(d.as_micros() as u64, Ordering::Relaxed);
+                self.latency_src.store(1, Ordering::Relaxed);
+            }
+            _ => {
+                self.latency_us.store(0, Ordering::Relaxed);
+                self.latency_src.store(2, Ordering::Relaxed);
+            }
+        }
+        if self.paused.load(Ordering::Relaxed) {
+            out.fill(0.0);
+            return;
+        }
+        let vol = *self.volume.lock().unwrap();
+        let mut q = self.q.lock().unwrap();
+        let n = out.len().min(q.len());
+        let mut peak = 0f32;
+        for (o, s) in out.iter_mut().zip(q.drain(..n)) {
+            *o = (s * vol).clamp(-1.0, 1.0);
+            peak = peak.max(o.abs());
+        }
+        out[n..].fill(0.0);
+        drop(q);
+        self.peak.fetch_max(peak.to_bits(), Ordering::Relaxed); // non-negative f32 bits sort like the values
+        let frames = (n / OUT_CH) as u64;
+        let base = self.played.fetch_add(frames, Ordering::Relaxed);
+        *self.at.lock().unwrap() = ClockAt { base, n: frames, at: Some(now) };
+        self.space.notify_all();
     }
 }
 
@@ -158,33 +276,11 @@ impl AudioOut {
             sample_rate: OUT_RATE,
             buffer_size: cpal::BufferSize::Default,
         };
-        let pcm = Arc::new(Pcm {
-            q: Mutex::new(VecDeque::new()),
-            space: Condvar::new(),
-            cap: OUT_RATE as usize * OUT_CH,
-            played: AtomicU64::new(0),
-            paused: AtomicBool::new(false),
-            volume: Mutex::new(1.0),
-        });
+        let pcm = Arc::new(Pcm::new(OUT_RATE as usize));
         let p = pcm.clone();
         let stream = dev.build_output_stream(
             cfg,
-            move |out: &mut [f32], _| {
-                if p.paused.load(Ordering::Relaxed) {
-                    out.fill(0.0);
-                    return;
-                }
-                let vol = *p.volume.lock().unwrap();
-                let mut q = p.q.lock().unwrap();
-                let n = out.len().min(q.len());
-                for (o, s) in out.iter_mut().zip(q.drain(..n)) {
-                    *o = s * vol;
-                }
-                out[n..].fill(0.0);
-                drop(q);
-                p.played.fetch_add((n / OUT_CH) as u64, Ordering::Relaxed);
-                p.space.notify_all();
-            },
+            move |out: &mut [f32], info: &cpal::OutputCallbackInfo| p.fill(out, info),
             |e| eprintln!("[audio] {e}"),
             None,
         )?;

@@ -32,7 +32,7 @@ REQ 欄對照 `docs/requirements/player.md`（REQ-PLAY）與 `docs/requirements/
 | ID | 說明 | 狀態 | 負責 | REQ | 目標版本 | 備註 |
 |---|---|---|---|---|---|---|
 | DEF-EXIT-SEGV | `nfplay test-play` 播完或按 q 結束時 SIGSEGV，留下 core dump | Merged | triage | REQ-PLAY-090 | 0.1.0 | 合併 d5f7a99（修正 commit 9a25925），review PASS（`handoff/DEF-EXIT-SEGV-review.md`）。測試報告 `docs/test-reports/DEF-EXIT-SEGV.md`（2e144ee，已 push）。合併後 qa 依交接單驗收 1、2 實測（vo=gpu 播完與按 q 各 5 次；Netflix 按 q 結束；`coredumpctl list nfplay` 沒有新項目）。license release 不受影響，但 GUI 結束流程會不可靠 |
-| DEF-CTRLC-UAF | `nfplay` 的 ctrlc handler 在 `mpv_terminate_destroy` 後仍使用 mpv handle（use-after-free） | In Progress | triage | — | 0.1.0 | triage 已重現（`MALLOC_PERTURB_=165` 時 3 次 SIGSEGV），修正 commit 6bdd8b7（只改 `src/player.rs`），review PASS（`handoff/DEF-CTRLC-UAF-review.md`），待 platform 合併。review 建議 2 併入 G7，建議 1、3 不處理（lead 決定 10）。目標版本依 lead 決定 9 改為 0.1.0：切線前合併就會在 release 分支上。只影響 nfplay CLI。v0.1.0 的 Done 依驗收條件 3 判定（release 期間連按 2 次 Ctrl-C，exit 130，沒有 core，用 test-play 測）；Netflix 條件 1、2 併入 G7 驗收 |
+| DEF-CTRLC-UAF | `nfplay` 的 ctrlc handler 在 `mpv_terminate_destroy` 後仍使用 mpv handle（use-after-free） | Merged | triage | — | 0.1.0 | triage 已重現（`MALLOC_PERTURB_=165` 時 3 次 SIGSEGV），修正 commit 6bdd8b7（只改 `src/player.rs`），review PASS（`handoff/DEF-CTRLC-UAF-review.md`），合併 5f0e890，等 qa 報告。review 建議 2 併入 G7，建議 1、3 不處理（lead 決定 10）。目標版本依 lead 決定 9 改為 0.1.0：切線前合併就會在 release 分支上。只影響 nfplay CLI。v0.1.0 的 Done 依驗收條件 3 判定（release 期間連按 2 次 Ctrl-C，exit 130，沒有 core，用 test-play 測）；Netflix 條件 1、2 併入 G7 驗收 |
 | DEF-CDM-EARLY-DESTROY | license 失敗後立刻 drop `Cdm` 時 SIGSEGV（3 次 rc=139） | Investigating | triage | — | 0.1.0 | lead 決定 10。交接單 `handoff/DEF-CDM-EARLY-DESTROY.md`。影響 G3-SYNC 與 nfplay 的 setup 失敗路徑，以及 G7 的 license 失敗與 E123 重試路徑。不擋 G3-VIDEO 合併 |
 
 ## 技術債

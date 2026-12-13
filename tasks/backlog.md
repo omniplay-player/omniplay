@@ -11,7 +11,7 @@ REQ 欄對照 `docs/requirements/player.md`（REQ-PLAY）與 `docs/requirements/
 | ID | 說明 | 狀態 | 負責 | REQ | 備註 |
 |---|---|---|---|---|---|
 | G0 | 改成 library + 兩個執行檔（`nfplay`、`nfview`），CLI 行為不變 | Done | lead | — | commit 63c956f、c791a76 |
-| G2-AUDIO | G1 + G2：AAC 解碼成 f32 PCM、cpal 輸出與音訊時鐘（`nfview test-audio`） | Done | swe-1 | —（技術驗收，REQ-PLAY-013 前提） | 合併 a3c267e（分支 864db8e）。review PASS，見 `handoff/G2-AUDIO-review.md`。驗收：20 秒片段 PCM 與音軌差 0 frame，完整 888 s 差 512 frames，時鐘最大誤差 10.6 ms。AudioOut 限幅移到 G3-SYNC。含 G1。`src/audio.rs` 由 lead 先寫（16a4639），本任務實跑驗證。時鐘誤差 < 50 ms 是元件層技術驗收，由 lead 擁有，不另立 REQ |
+| G2-AUDIO | G1 + G2：AAC 解碼成 f32 PCM、cpal 輸出與音訊時鐘（`nfview test-audio`） | Done | swe-1 | —（技術驗收，REQ-PLAY-013 前提） | 合併 a3c267e（分支 864db8e）。review PASS，見 `handoff/G2-AUDIO-review.md`。測試報告 `docs/test-reports/G2-AUDIO.md`（57f0444，已 push）。qa 待實測。驗收：20 秒片段 PCM 與音軌差 0 frame，完整 888 s 差 512 frames，時鐘最大誤差 10.6 ms。AudioOut 限幅移到 G3-SYNC。含 G1。`src/audio.rs` 由 lead 先寫（16a4639），本任務實跑驗證。時鐘誤差 < 50 ms 是元件層技術驗收，由 lead 擁有，不另立 REQ |
 | G3-VIDEO | G3 前半：wgpu 顯示 CDM 解碼畫面，依單調時鐘照 fps 播放（`nfview test-video`） | In Progress | swe-2 | REQ-PLAY-042、110、111、112 | 不含影音同步 |
 | G3-SYNC | G3 後半：畫面依音訊時鐘同步；第一次效能量測，對照 spec 目標表 | Pending | | REQ-PLAY-013、083、100、102、103、110、111、112、123、124 | 123（限幅）、124（無音訊退回單調時鐘）依 lead 決定 2 收入，對應交接單驗收條件 10、13（player.md afd82f8）。交接單已預寫（`handoff/G3-SYNC.md`，預定 swe-4）。含 AudioOut callback 限幅（G2-AUDIO 完整播放 peak 1.663）。依賴 G3-VIDEO 合併（G2-AUDIO 已合併）。CPU 或記憶體超標時先查原因，再做 G4 以後 |
 | G4-SUBS | G4 前半：WebVTT 解析與依時間取字幕（`src/subs.rs`） | Done | swe-3 | REQ-PLAY-053、054 | 合併 6952653，測試報告 `docs/test-reports/G4-SUBS.md`（834a380）。cargo test 25 passed。qa PASS，見 `docs/qa/G4-SUBS.md`（10 種語言實測）。只涵蓋解析部分。審查有 7 項不擋合併的建議，見 `handoff/G4-SUBS-review.md` |
@@ -42,6 +42,6 @@ REQ 欄對照 `docs/requirements/player.md`（REQ-PLAY）與 `docs/requirements/
 | ID | 說明 | 狀態 | 負責 | REQ | 備註 |
 |---|---|---|---|---|---|
 | Q-VTT-TSMAP | Netflix `webvtt-lssdh-ios8` 是否需要套用 `X-TIMESTAMP-MAP` 偏移 | Open | qa | REQ-PLAY-053 | G7 時實測。G4-SUBS 目前不套用偏移 |
-| Q-CACHE-DIR | 海報快取目錄：建議 `~/.cache/nfview/posters/`，並修改 REQ-PLAY-113 允許該目錄 | Done | lead | REQ-BRW-041、REQ-PLAY-113 | lead 決定 3：用 `$XDG_CACHE_HOME/nfview/posters/`（未設定時 `~/.cache/nfview/posters/`）。REQ-PLAY-113 改成允許 3 個目錄（另含 CDM 憑證 `$XDG_DATA_HOME/nfplay/cdm/`），spec 已改（c28203e），待 sa 改 REQ |
+| Q-CACHE-DIR | 海報快取目錄：建議 `~/.cache/nfview/posters/`，並修改 REQ-PLAY-113 允許該目錄 | Done | lead | REQ-BRW-041、REQ-PLAY-113 | lead 決定 3：用 `$XDG_CACHE_HOME/nfview/posters/`（未設定時 `~/.cache/nfview/posters/`）。REQ-PLAY-113 改成允許 3 個目錄（另含 CDM 憑證 `$XDG_DATA_HOME/nfplay/cdm/`），spec 已改（c28203e），REQ 已改（9264e62） |
 | Q-BRW-LIMITS | 上限數值：磁碟快取 200 MiB、海報記憶體 64 MiB、閒置 CPU 5% 是 sa 提議值，spec 沒有規定 | Done | lead | REQ-BRW-042、043、061 | lead 決定 3：同意提議值。B2 實測後不合理再由 lead 調整 |
-| Q-BRW-CMD | `nfview browse` 指令名稱暫定 | Done | lead | REQ-BRW-010 | lead 決定 3：定案 `nfview browse`、`nfview play <網址或 id>`、`nfview test-play`。待 sa 移除三份文件的「暫定」字樣 |
+| Q-BRW-CMD | `nfview browse` 指令名稱暫定 | Done | lead | REQ-BRW-010 | lead 決定 3：定案 `nfview browse`、`nfview play <網址或 id>`、`nfview test-play`。需求文件已移除「暫定」字樣（9264e62） |

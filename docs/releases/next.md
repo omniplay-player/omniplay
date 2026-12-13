@@ -1,0 +1,21 @@
+**版本：** 0.1.0
+**目標任務：** G2-AUDIO G4-SUBS DEF-EXIT-SEGV G3-VIDEO G3-SYNC G4-RENDER G5
+**排除：** —
+
+## v0.1.0 範圍
+
+用 `nfview test-play` 在 GUI 播放 Sintel 測試內容：影音同步、字幕、控制列。
+
+- G2-AUDIO、G4-SUBS 已合併到 main。切線時一定會在 release 分支上，所以列為目標任務。qa 要用 rc 執行檔重新實測。
+- DEF-EXIT-SEGV 會在切線前合併到 main，所以列進本版。它修的是 `nfplay` 結束時的崩潰。
+- 切線條件：G3-VIDEO、G3-SYNC、G4-RENDER、G5 都已合併到 main。
+
+## 後續版號線（規劃，切線後再寫進上方欄位）
+
+| 版本 | 範圍 | 任務 |
+|---|---|---|
+| 0.2.0 | 跳轉與 Netflix 播放 | G6、TD-FRAGSAMPLE-DUR、G7、DEF-CTRLC-UAF、Q-VTT-TSMAP（G7 實測） |
+| 0.3.0 | 瀏覽 | B0、B1、B2、B3、B4 |
+
+- 瀏覽排在 0.3.0，不直接用 1.0.0。B0 研究可能判定部分功能不可行。1.0.0 等 0.3.0 驗收後再決定。
+- 每條版號線切線後，pm 把 `**版本：**` 改成下一個 MINOR，並更新 `**目標任務：**`。

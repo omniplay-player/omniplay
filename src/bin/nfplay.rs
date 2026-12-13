@@ -60,7 +60,9 @@ fn test_play(opts: &[String]) -> Result<()> {
     } else {
         player::Source::Decrypt(format!("{TEST_BASE}v-0576p-1400k-libx264.mp4"))
     };
-    player::play(h, video, Some(player::Source::Decrypt(format!("{TEST_BASE}a-eng-0128k-aac-2c.mp4"))), None, &extra)
+    let r = player::play(h.clone(), video, Some(player::Source::Decrypt(format!("{TEST_BASE}a-eng-0128k-aac-2c.mp4"))), None, &extra);
+    h.shutdown();
+    r
 }
 
 /// Decrypt a local test file (public test content) and count failures; output discarded.

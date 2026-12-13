@@ -1,0 +1,14 @@
+/target
+
+# Secrets: never commit Netflix cookies or MSL session state
+cookies.json
+msl_data.json
+.env
+
+# Media and debug output (frames, dumps, test captures)
+*.mp4
+*.m4a
+*.y4m
+*.wav
+*.png
+*.jpg

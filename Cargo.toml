@@ -1,0 +1,31 @@
+[package]
+name = "nfplay"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+aes = "0.8"
+anyhow = "1.0.105"
+base64 = "0.23.1"
+cbc = "0.1"
+cipher = { version = "0.4", features = ["std", "block-padding"] }
+ctrlc = { version = "3.5.4", features = ["termination"] }
+flate2 = "1.1.11"
+hmac = "0.12"
+libc = "0.2.191"
+libloading = "0.9.1"
+pkcs8 = { version = "0.10", features = ["alloc", "pem"] }
+rand = "0.8"
+regex = "1.13.2"
+rpassword = "7.5.5"
+rsa = { version = "0.9", features = ["sha1", "sha2"] }
+serde_json = "1.0.157"
+sha1 = "0.10"
+sha2 = "0.10"
+spki = { version = "0.7", features = ["alloc"] }
+ureq = "2"
+
+[build-dependencies]
+bindgen = "0.73.2"
+cc = "1.14.0"
+pkg-config = "0.3.34"

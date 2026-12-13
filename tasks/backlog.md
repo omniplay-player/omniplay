@@ -31,7 +31,7 @@ REQ 欄對照 `docs/requirements/player.md`（REQ-PLAY）與 `docs/requirements/
 
 | ID | 說明 | 狀態 | 負責 | REQ | 目標版本 | 備註 |
 |---|---|---|---|---|---|---|
-| DEF-EXIT-SEGV | `nfplay test-play` 播完或按 q 結束時 SIGSEGV，留下 core dump | Merged | triage | REQ-PLAY-090 | 0.1.0 | 合併 d5f7a99（修正 commit 9a25925），review PASS（`handoff/DEF-EXIT-SEGV-review.md`）。合併後 qa 依交接單驗收 1、2 實測（vo=gpu 播完與按 q 各 5 次；Netflix 按 q 結束；`coredumpctl list nfplay` 沒有新項目）。license release 不受影響，但 GUI 結束流程會不可靠 |
+| DEF-EXIT-SEGV | `nfplay test-play` 播完或按 q 結束時 SIGSEGV，留下 core dump | Merged | triage | REQ-PLAY-090 | 0.1.0 | 合併 d5f7a99（修正 commit 9a25925），review PASS（`handoff/DEF-EXIT-SEGV-review.md`）。測試報告 `docs/test-reports/DEF-EXIT-SEGV.md`（2e144ee，已 push）。合併後 qa 依交接單驗收 1、2 實測（vo=gpu 播完與按 q 各 5 次；Netflix 按 q 結束；`coredumpctl list nfplay` 沒有新項目）。license release 不受影響，但 GUI 結束流程會不可靠 |
 | DEF-CTRLC-UAF | `nfplay` 的 ctrlc handler 在 `mpv_terminate_destroy` 後仍使用 mpv handle（use-after-free） | Pending | triage | — | 0.2.0 | lead 決定 6：來自 DEF-EXIT-SEGV review 建議 4。只影響 nfplay CLI（nfview 不用 mpv）。優先度低，排在 G 系列之後。triage 寫修正交接單 |
 
 ## 技術債

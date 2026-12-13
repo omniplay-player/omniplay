@@ -2,31 +2,49 @@
 
 本專案用 herdr 多 tab 讓多個 Claude Code agent 分工開發。分工方式參考 oh-my-moda，簡化成本機版。
 
-本機版沒有 GitHub remote 與 CI。build 與測試由 swe 在自己的 worktree 執行。合併由 lead 執行。
+本機版沒有 GitHub remote 與 CI。build 與測試由 swe 在自己的 worktree 執行。合併由 platform 在主 tree 執行。
 
 ## 角色
 
-| 角色 | 位置 | 做 | 不做 |
-|---|---|---|---|
-| lead | herdr workspace `w1A`，pane `w1A:p2`（本 session） | 技術決策、拆任務、建 worktree、寫交接單、開 tab、合併到 main、Netflix 實測 | 不在 swe 的 worktree 改檔 |
-| swe-N | 臨時 tab `swe-N`，cwd 是自己的 worktree | 在自己的 worktree 改 code、build、跑測試、commit、回報 | 不碰主 tree、不合併、不播 Netflix |
-| review | 臨時 tab `review` | 只讀審查一個分支的 diff，判定寫回交接單 | 不改程式碼、不合併 |
+herdr workspace 是 `w1A`。pane 以 `herdr pane list --workspace w1A` 為準。
 
-- swe 同時最多 3 個。N 全域遞增，不重用。
-- 一個 swe 同一時間只做一個 Task ID。
+| 角色 | pane | agent 名稱 | 做 | 不做 |
+|---|---|---|---|---|
+| coordinator | `w1A:p2` | （使用者對話的 session） | 對使用者回報、開關 tab、處理卡住的 agent、維護本檔 | 不讀不改程式碼、不派開發任務 |
+| lead | `w1A:p8` | `nf-lead` | 技術決策、拆任務、建 worktree、寫交接單、開 swe 與 review tab | 不寫程式碼、不合併 |
+| pm | `w1A:p9` | `nf-pm` | `tasks/backlog.md` 唯一登錄者、排序、依 qa 結果判定 Done 或 Redo | 不做技術決策 |
+| sa | `w1A:pA` | `nf-sa` | 寫需求 `docs/requirements/`（REQ-ID 與可量測的驗收條件） | 不寫程式碼、不排序 |
+| triage | `w1A:pB` | `nf-triage` | 查擋路的缺陷（當機、E123、播放失敗），找根因，寫修正交接單交 lead 派工 | 不直接改 main |
+| platform | `w1A:pC` | `nf-platform` | review PASS 後在主 tree 合併、build、`cargo test`、寫 `docs/test-reports/<ID>.md`、清 worktree 與 swe tab | 不改功能程式碼 |
+| qa | `w1A:pD` | `nf-qa` | 用 main 的執行檔逐條實測驗收條件，寫 `docs/qa/<ID>.md`；唯一可以播 Netflix 的角色 | 不改程式碼 |
+| swe-N | 臨時 tab | `swe-N` 或 `nf-swe-N` | 在自己的 worktree 改 code、build、測試、commit | 不碰主 tree、不合併、不播 Netflix |
+| review | 臨時 tab `review` | `nf-review` | 只讀審查一個分支的 diff（沒有 Bash），判定寫回 review 單 | 不改程式碼、不合併 |
+
+- swe 同時最多 3 個。N 全域遞增，不重用。一個 swe 同一時間只做一個 Task ID。
+- 常駐角色收到交接單才動作。沒有工作時保持閒置，不要輪詢。
+- 需求範圍、排序由 pm 決定。技術做法由 lead 決定。只有破壞性操作、資源上限、要使用者帳號操作的事才上報 coordinator。
 
 ## 流程
 
-1. lead 在 `docs/gui/plan.md` 選一個里程碑，拆成任務。任務 ID 格式：`<里程碑>-<名稱>`，例如 `G3-VIDEO`。
-2. lead 從 main 建 worktree：`git worktree add ../wt/<TaskID>-swe-N/netflix-linux-poc -b <TaskID>`。
-3. lead 寫交接單 `handoff/<TaskID>.md`（主 tree，絕對路徑）。
-4. lead 開 tab：`herdr tab create --workspace w1A --label swe-N --cwd <worktree>`。
+```
+sa（REQ）→ pm（backlog Pending）→ lead（worktree＋交接單）→ swe-N（commit）
+  → lead 開 review → PASS → platform（合併、build、test、報告）→ qa（實測）→ pm（Done／Redo）
+                   → FAIL → lead 退回 swe 修正
+```
+
+1. sa 把需求寫成 `docs/requirements/<主題>.md`，每條有 REQ-ID 與驗收條件，完成後通知 pm。
+2. pm 在 `tasks/backlog.md` 登錄任務與狀態（`Pending → In Progress → Merged → Done`，失敗 `Redo`），通知 lead。
+3. lead 從 main 建 worktree：`git worktree add ../wt/<TaskID>-swe-N/netflix-linux-poc -b <TaskID>`，寫交接單 `handoff/<TaskID>.md`。任務 ID 格式：`<里程碑>-<名稱>`，例如 `G3-VIDEO`。
+4. lead 開 swe tab：`herdr tab create --workspace w1A --label swe-N --cwd <worktree>`。
    - 啟動：`herdr agent start <名稱> --kind claude --pane <pane>`。名稱和其他 workspace 重複時，改用 `nf-swe-N`。
    - 新 worktree 第一次啟動會出現信任資料夾的確認畫面。送 `down`、`enter` 選 Yes。
    - 派工：`herdr agent prompt <pane> "請執行 <交接單絕對路徑>"`。
-5. swe 完成後，在交接單 Reply 區寫結果，用 `herdr agent prompt w1A:p2 "<TaskID> 完成，見 <交接單絕對路徑>"` 通知 lead。
-6. lead 開 review tab 審查。判定 PASS 時，lead 在主 tree 執行 `git merge --no-ff <TaskID>`，再 build 一次確認。判定 FAIL 時，lead 把 FAIL 理由附在交接單，送回原 swe 修正。
-7. 合併後，lead 關 swe tab，刪除 worktree（分支保留）。
+5. swe 完成後，在交接單 Reply 區寫結果，通知 lead（`w1A:p8`）。
+6. lead 寫 diff 檔 `handoff/.review/<TaskID>.diff` 與 review 單 `handoff/<TaskID>-review.md`，開 review tab（`--disallowedTools Bash,NotebookEdit`）。
+7. review 判定 PASS：lead 通知 platform。FAIL：lead 把理由附在交接單，送回原 swe 修正，再審一次。
+8. platform 在主 tree 執行 `git merge --no-ff <TaskID>`、`cargo build --release`、`cargo test`，寫測試報告，刪除 worktree（分支保留），關 swe 與 review tab，通知 qa 與 pm。build 或 test 失敗時不合併，通知 lead。
+9. qa 依交接單的驗收條件與一行試播，用主 tree 的執行檔實測，寫 `docs/qa/<TaskID>.md`，通知 pm。
+10. pm 判定 Done 或 Redo，更新 backlog。Redo 時通知 lead 重派。
 
 ## 交接單範本
 
@@ -59,7 +77,7 @@
 - 影片只走 CDM `DecryptAndDecodeFrame`。不嘗試讓 CDM 只解密 Netflix 影片，不繞過 license 規則。
 - 解碼後的畫面與解密後的音訊只留在本程序記憶體中。不寫檔，不經管線送到其他程序。
 - 不讀取、不印出 `~/.config/nfplay/` 的內容（cookie、MSL 金鑰）。
-- 測試只用公開測試內容（`src/testcontent.rs` 的 Sintel）。Netflix 實測只由 lead 執行，因為未釋放的 license 會占住播放名額（E123）。
+- 開發測試只用公開測試內容（`src/testcontent.rs` 的 Sintel）。Netflix 實測只由 qa 執行，同一時間只播一部，播完確認 license 已釋放。未釋放的 license 會占住播放名額（E123）。
 - 介面不使用 Netflix 的商標、logo 與品牌配色。
 
 ## 執行紀律
@@ -68,5 +86,7 @@
 - 數字（時間、CPU、記憶體、樣本數）從指令輸出複製，不估計。
 - commit 只提交自己改的檔案：`git commit -m "<TaskID>: <說明>" -- <檔案>`。不用 `git add -A`。
 - 禁止的 git 操作：`reset --hard`、`clean`、`stash`、`push`、改寫歷史、刪除分支或 tag。
-- 交接單不清楚時，在 Reply 區寫 `Needs Clarification` 並列出缺少的資訊，再通知 lead。不要猜。
+- 交接單不清楚時，在 Reply 區寫 `Needs Clarification` 並列出缺少的資訊，再通知派工方。不要猜。
+- 通知別的角色：`herdr agent prompt <pane> "<TaskID> <狀態>，見 <檔案絕對路徑>"`。內容寫在檔案裡，prompt 只放一句。不要 prompt 自己的 pane。
+- 主 tree 的 commit 只提交自己的檔案。backlog 只由 pm commit，需求只由 sa commit，合併只由 platform 執行。
 - 效能量測用 `tools/measure.sh`，pattern 用 `^` 開頭，例如 `'^\./target/release/nfview test-video'`。

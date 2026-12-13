@@ -46,6 +46,15 @@ sa（REQ）→ pm（backlog Pending）→ lead（worktree＋交接單）→ swe-
 9. qa 依交接單的驗收條件與一行試播，用主 tree 的執行檔實測，寫 `docs/qa/<TaskID>.md`，通知 pm。
 10. pm 判定 Done 或 Redo，更新 backlog。Redo 時通知 lead 重派。
 
+## 出版
+
+規則正本是 `docs/workflow/release.md`，工具是 `tools/release.py`。重點：
+
+- 功能版從 main 切 `release/vX.Y.0` 一次，切下去就凍結。修正先進 main，再 cherry-pick 到 release 分支。
+- 候選版 `vX.Y.Z-rc.N` 由 platform 用 `tools/release.py rc` 出。qa 用 `~/.local/bin/nfview-rc` 實測。
+- 正式版 `vX.Y.Z` 打在最新 rc 的同一個 commit。條件：每個任務都有對這個 rc 的 qa 報告與 pm 判定，changelog 有該版段落。
+- 版號計畫 `docs/releases/next.md` 與 `docs/changelog.md` 只由 pm 修改。
+
 ## 交接單範本
 
 ```
@@ -86,7 +95,7 @@ sa（REQ）→ pm（backlog Pending）→ lead（worktree＋交接單）→ swe-
 - 數字（時間、CPU、記憶體、樣本數）從指令輸出複製，不估計。
 - commit 只提交自己改的檔案：`git commit -m "<TaskID>: <說明>" -- <檔案>`。不用 `git add -A`。
 - 禁止的 git 操作：`reset --hard`、`clean`、`stash`、改寫歷史、刪除分支或 tag。
-- push：只有 platform 可以執行，而且只在合併、build、test 都通過後執行 `git push origin main`。其他角色不 push。
+- push：只有 platform 可以執行。main 在合併、build、test 都通過後執行 `git push origin main`。release 分支與 `v*` tag 只經 `tools/release.py` push。其他角色不 push。
 - 交接單不清楚時，在 Reply 區寫 `Needs Clarification` 並列出缺少的資訊，再通知派工方。不要猜。
 - 通知別的角色：`herdr agent prompt <pane> "<TaskID> <狀態>，見 <檔案絕對路徑>"`。內容寫在檔案裡，prompt 只放一句。不要 prompt 自己的 pane。
 - 主 tree 的 commit 只提交自己的檔案。backlog 只由 pm commit，需求只由 sa commit，合併只由 platform 執行。

@@ -1,0 +1,113 @@
+# 出版
+
+參考 oh-my-moda 的出版規則（`.claude/skills/oh-my-moda-workflow/reference/release.md`），改成本機版。本專案沒有 CI，所以 build 與 test 在本機的 release worktree 執行。所有出版動作都用 `tools/release.py`，不要手動建立 release 分支或 tag。
+
+## 名詞
+
+| 名詞 | 意思 |
+|---|---|
+| 版號線 | 一個版號的出版範圍。功能版升 MINOR（`0.1.0`、`0.2.0`），hotfix 升 PATCH（`0.1.1`） |
+| `release/vX.Y.0` | 功能版的 release 分支。從 main 切一次，之後不再從 main 重切 |
+| `hotfix/vX.Y.Z` | hotfix 分支。從正式版 tag 建立 |
+| 凍結 | 版號線第一次切分支後，不再收新功能。之後合入 main 的新任務屬於下一條線 |
+| `vX.Y.Z-rc.N` | 候選版：build 與 test 通過，已安裝到本機，等 qa 實測 |
+| `vX.Y.Z` | 正式版：打在最新 rc 的同一個 commit 上 |
+| 開放線 | main 上還沒切進任何版號線的任務 |
+
+## 角色分工
+
+| 角色 | 出版工作 |
+|---|---|
+| pm | 寫版號計畫 `docs/releases/next.md`、寫 `docs/changelog.md`、依 qa 結果判定 Done 或 Redo |
+| platform | 執行 `tools/release.py` 的 cut、pick、revert、rc、promote，commit 出版報告 |
+| qa | 用 rc 執行檔（`~/.local/bin/nfview-rc`、`nfplay-rc`）實測，報告寫明版本 |
+| triage | 處理 `handoff/RELEASE-fail-*-triage.md`（build、test 失敗或 cherry-pick 衝突） |
+| lead | 派修正任務。修正一律先進 main |
+
+## 版號計畫（pm）
+
+`docs/releases/next.md` 的格式：
+
+```
+**版本：** 0.1.0
+**目標任務：** G3-VIDEO G3-SYNC G4-RENDER G5
+**排除：** —
+```
+
+- `**版本：**` 是開放線下一個版號，第三碼必須是 0。
+- `**目標任務：**` 是這一版要包含的任務。全部合併到 main 後，pm 通知 platform 切線。
+- `**排除：**` 列出不出貨的任務 ID。切線時，release.py 在 release 分支上 revert 這些任務的合併。
+- 計畫檔只由 pm 修改，改完要 commit 到 main。release.py 只讀主 tree 的檔案內容。
+
+## 流程
+
+```
+main ──cut──> release/v0.1.0 ──rc──> v0.1.0-rc.1 ──qa 實測、pm 判定──> promote ──> v0.1.0
+                  ^
+                  └── pick（main 上的修正，cherry-pick -x）──> rc.2
+```
+
+### 1. 切線（platform）
+
+1. 確認 `**目標任務：**` 的任務都已合併到 main。
+2. 執行 `python3 -I tools/release.py cut X.Y.0`。
+3. release.py 從 main 建立 `release/vX.Y.0` 與 worktree `../wt/release-vX.Y.0/netflix-linux-poc`，並 revert 排除的任務。
+4. 切線後，這條線凍結。新任務照常合併到 main，屬於下一條線。pm 把 `**版本：**` 改成下一個 MINOR。
+
+### 2. 出候選版（platform）
+
+1. 執行 `python3 -I tools/release.py rc X.Y.Z`。
+2. release.py 在 release worktree 執行 `cargo build --release --locked --bins` 與 `cargo test --release --locked`。
+3. 通過時，release.py 做下列動作：
+   - 打 tag `vX.Y.Z-rc.N`。
+   - 把執行檔裝到 `~/.local/opt/nfplay/vX.Y.Z-rc.N/`，並更新 `~/.local/bin/nfview-rc`、`~/.local/bin/nfplay-rc`。
+   - 寫出版報告 `docs/releases/vX.Y.Z-rc.N.md`，列出這個 rc 包含的任務。
+   - push release 分支與 tag，建立 GitHub prerelease，附上執行檔壓縮檔。
+4. 失敗時，release.py 不打 tag，寫 `handoff/RELEASE-fail-vX.Y.Z-rc.N-triage.md`。platform 通知 triage。
+5. platform commit 出版報告與 log，通知 qa 與 pm。
+
+### 3. 修正候選版
+
+1. 修正一律先進 main（lead 派 swe，照一般流程審查與合併）。
+2. platform 執行 `python3 -I tools/release.py pick X.Y.Z <main 上的合併 sha>`，把修正 cherry-pick 到 release 分支。
+3. 切線後才要排除的任務：platform 執行 `python3 -I tools/release.py revert X.Y.Z <合併 sha>`。
+4. cherry-pick 衝突時，release.py 中止並回報。triage 決定處理方式。
+5. 重出候選版：回到步驟 2，release.py 會打 `rc.N+1`。
+
+### 4. 實測與判定（qa、pm）
+
+1. qa 用 `~/.local/bin/nfview-rc`、`~/.local/bin/nfplay-rc` 實測 rc 報告列出的每個任務。
+2. qa 在 `docs/qa/<TaskID>.md` 寫一行 `**版本：** vX.Y.Z-rc.N`，再寫結果。
+3. pm 讀 qa 報告，在 backlog 判定 Done 或 Redo。
+4. Redo 的任務不擋正式版。changelog 把它寫在 `### 未通過驗收，待重做` 小節，不寫成本版功能。
+
+### 5. 正式版（platform）
+
+1. pm 在 `docs/changelog.md` 寫 `## vX.Y.Z` 段落，commit 到 main。
+2. platform 執行 `python3 -I tools/release.py promote X.Y.Z --check`，確認輸出 `PROMOTE READY`。
+3. release.py 檢查下列條件，任一條不成立時輸出 `PROMOTE WAIT` 與原因：
+   - 這一版有 rc。
+   - 較舊的版號線都已經是正式版。正式版依版號順序打。
+   - rc 報告列出的每個任務，backlog 狀態是 Done 或 Redo。
+   - 每個任務的 qa 報告寫明最新 rc 的版本。對舊 rc 的判定不算。
+   - changelog 有 `## vX.Y.Z` 段落。
+4. 條件都成立時，執行 `python3 -I tools/release.py promote X.Y.Z`。release.py 在最新 rc 的同一個 commit 打 `vX.Y.Z`，push tag，建立 GitHub Release。Release 內文是 changelog 的段落。
+
+### 6. Hotfix
+
+1. 修正先進 main，並由 qa 驗收 Done。
+2. platform 執行 `python3 -I tools/release.py hotfix X.Y.Z`，從正式版 `vX.Y.Z` 建立 `hotfix/vX.Y.(Z+1)`。
+3. platform 執行 `pick`，再照步驟 2 到 5 出 rc 與正式版。
+
+## 查詢
+
+| 想知道 | 指令 |
+|---|---|
+| 各版號線、rc、開放線的任務 | `python3 -I tools/release.py status` |
+| 能不能打正式版 | `python3 -I tools/release.py promote X.Y.Z --check` |
+
+## 限制
+
+- release 分支、hotfix 分支、`v*` tag 只由 `tools/release.py` 建立。agent 不手動建立、不刪除、不改 tag。
+- GitHub Release 只由 release.py 建立。改 Release 內文要改 changelog，再由 platform 用 `gh release edit vX.Y.Z --notes-file` 同步。
+- 試跑 release.py 時，設定 `RELEASE_PUBLISH=0` 與 `NFPLAY_RELEASE_ROOT=<暫存目錄>`，在 repo 的 clone 上執行。這樣不會 push，也不會改到 `~/.local/bin`。

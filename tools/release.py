@@ -1,0 +1,346 @@
+#!/usr/bin/env python3
+"""Release lines for netflix-player (modeled on oh-my-moda release.sh, local build).
+
+Usage (run from anywhere; operates on the main tree that contains this file):
+  release.py status                      read-only: lines, rc/final tags, plan
+  release.py cut X.Y.0                   cut release/vX.Y.0 from main once (freezes the line),
+                                         revert merges of tasks listed in **排除：** of docs/releases/next.md
+  release.py hotfix X.Y.Z                open hotfix/vX.Y.(Z+1) from final tag vX.Y.Z
+  release.py pick X.Y.Z <sha>...         cherry-pick -x -m 1 main merges onto the line
+  release.py revert X.Y.Z <sha>...       revert commits on the line (exclusion after cut)
+  release.py rc X.Y.Z                    build + test on the line; PASS -> tag vX.Y.Z-rc.N, install, report
+  release.py promote X.Y.Z [--check]     final tag on the latest rc commit when every task is judged
+
+Env: RELEASE_PUBLISH=0 skips push and GitHub Release (for dry runs on a clone).
+     NFPLAY_RELEASE_ROOT overrides the install root (default ~/.local/opt/nfplay).
+"""
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent          # main tree
+WT = ROOT.parent / "wt"                                  # worktrees live next to the main tree
+PLAN = ROOT / "docs/releases/next.md"
+BACKLOG = ROOT / "tasks/backlog.md"
+CHANGELOG = ROOT / "docs/changelog.md"
+INSTALL = Path(os.environ.get("NFPLAY_RELEASE_ROOT", Path.home() / ".local/opt/nfplay"))
+# rc symlinks: ~/.local/bin normally, INSTALL/bin when the root is overridden (dry runs)
+LINKS = INSTALL / "bin" if "NFPLAY_RELEASE_ROOT" in os.environ else Path.home() / ".local/bin"
+BINS = ("nfplay", "nfview")
+PUBLISH = os.environ.get("RELEASE_PUBLISH", "1") != "0"
+VER = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
+TASK = re.compile(r"Merge branch '([A-Za-z0-9][A-Za-z0-9_.-]*)'")
+
+
+def git(*a, cwd=ROOT, check=True):
+    r = subprocess.run(["git", *a], cwd=cwd, capture_output=True, text=True)
+    if check and r.returncode != 0:
+        die(f"git {' '.join(a)}: {r.stderr.strip()}")
+    return r.stdout.strip()
+
+
+def die(msg):
+    print(f"RELEASE FAIL {msg}")
+    sys.exit(1)
+
+
+def ver(s):
+    s = s.removeprefix("v")
+    if not VER.match(s):
+        die(f"bad version {s!r} (X.Y.Z)")
+    return s
+
+
+def tags(pattern="v*"):
+    return [t for t in git("tag", "-l", pattern).splitlines() if t]
+
+
+def vkey(t):
+    m = re.match(r"v(\d+)\.(\d+)\.(\d+)(?:-rc\.(\d+))?$", t)
+    if not m:
+        return (-1,)
+    a, b, c, rc = m.groups()
+    return (int(a), int(b), int(c), int(rc) if rc else 1 << 30)
+
+
+def finals():
+    return sorted((t for t in tags() if re.fullmatch(r"v\d+\.\d+\.\d+", t)), key=vkey)
+
+
+def rcs(v):
+    return sorted(tags(f"v{v}-rc.*"), key=vkey)
+
+
+def branch(v):
+    for b in (f"release/v{v}", f"hotfix/v{v}"):
+        if git("rev-parse", "--verify", "-q", f"refs/heads/{b}", check=False):
+            return b
+    return None
+
+
+def worktree(v, b):
+    p = WT / f"{b.replace('/', '-')}" / "netflix-linux-poc"
+    if not p.exists():
+        p.parent.mkdir(parents=True, exist_ok=True)
+        git("worktree", "add", "-q", str(p), b)
+    return p
+
+
+def plan_field(name):
+    if not PLAN.exists():
+        return []
+    m = re.search(rf"^\*\*{name}：\*\*\s*(.*)$", PLAN.read_text(), re.M)
+    return m.group(1).split() if m and m.group(1).strip() not in ("", "—", "-") else []
+
+
+def task_merges(rev, task):
+    """Merge commits of `task` on the first-parent chain of rev."""
+    out = git("log", "--first-parent", "--merges", "--format=%H %s", rev)
+    return [l.split()[0] for l in out.splitlines() if (m := TASK.search(l)) and m.group(1) == task]
+
+
+def tasks_in(rev, since=None):
+    """Task IDs whose merge (or cherry-picked merge) is in rev and not in since."""
+    rng = f"{since}..{rev}" if since else rev
+    found = []
+    for s in git("log", "--reverse", "--format=%s", rng).splitlines():
+        if not (m := TASK.search(s)):
+            continue
+        if s.startswith('Revert "'):
+            if m.group(1) in found:
+                found.remove(m.group(1))
+        elif m.group(1) not in found:
+            found.append(m.group(1))
+    return found
+
+
+def backlog_status(task):
+    for line in BACKLOG.read_text().splitlines():
+        cells = [c.strip() for c in line.split("|")]
+        if len(cells) > 3 and cells[1] == task:
+            return cells[3]
+    return None
+
+
+def changelog_section(tag):
+    if not CHANGELOG.exists():
+        return None
+    m = re.search(rf"^## {re.escape(tag)}\s*$(.*?)(?=^## |\Z)", CHANGELOG.read_text(), re.M | re.S)
+    return m.group(1).strip() if m else None
+
+
+def run(cmd, cwd, log):
+    with open(log, "a") as f:
+        f.write(f"$ {' '.join(cmd)}\n")
+        f.flush()
+        return subprocess.run(cmd, cwd=cwd, stdout=f, stderr=subprocess.STDOUT).returncode == 0
+
+
+def publish(*refs):
+    if not PUBLISH:
+        print(f"  (RELEASE_PUBLISH=0: not pushing {' '.join(refs)})")
+        return
+    git("push", "-q", "origin", *refs)
+
+
+def gh_release(tag, notes, asset, prerelease):
+    if not PUBLISH:
+        print(f"  (RELEASE_PUBLISH=0: no GitHub Release for {tag})")
+        return
+    cmd = ["gh", "release", "create", tag, str(asset), "--title", tag, "--notes", notes, "--verify-tag"]
+    if prerelease:
+        cmd.append("--prerelease")
+    r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
+    print(f"  GitHub Release: {(r.stdout or r.stderr).strip()}")
+
+
+# ---- commands -------------------------------------------------------------
+
+def cmd_status(_):
+    print(f"finals: {' '.join(finals()) or '-'}")
+    lines = sorted({b.split('/v')[1] for b in git("branch", "--format=%(refname:short)", "-l", "release/v*", "hotfix/v*").splitlines() if b}, key=lambda v: vkey('v' + v))
+    for v in lines:
+        b = branch(v)
+        r = rcs(v)
+        final = f"v{v}" in tags()
+        state = "final" if final else ("rc" if r else "frozen, no rc")
+        print(f"line v{v} ({b}) {state}; rcs: {' '.join(r) or '-'}; tip {git('rev-parse', '--short', b)}")
+    print(f"plan: version={' '.join(plan_field('版本')) or '-'} exclude={' '.join(plan_field('排除')) or '-'}")
+    base = finals()[-1] if finals() else None
+    print(f"open line (main since {base or 'start'}): {' '.join(tasks_in('main', base)) or '-'}")
+
+
+def cmd_cut(a):
+    v = ver(a[0])
+    if not v.endswith(".0"):
+        die("feature lines are X.Y.0; PATCH is only for hotfix")
+    if branch(v):
+        die(f"line v{v} already cut (frozen); fixes go in with pick")
+    if any(vkey(t) >= vkey(f"v{v}") for t in tags()):
+        die(f"v{v} is not newer than existing tags")
+    b = f"release/v{v}"
+    main = git("rev-parse", "main")
+    git("branch", b, main)
+    p = worktree(v, b)
+    excluded = plan_field("排除")
+    for task in excluded:
+        for sha in task_merges("main", task):
+            git("revert", "--no-edit", "-m", "1", sha, cwd=p)
+            print(f"  revert {task} {sha[:9]} (排除)")
+    print(f"RELEASE CUT v{v} at main {main[:9]}; worktree {p}")
+    print(f"  tasks: {' '.join(t for t in tasks_in(b, finals()[-1] if finals() else None) if t not in excluded) or '-'}")
+
+
+def cmd_hotfix(a):
+    v = ver(a[0])
+    if f"v{v}" not in tags():
+        die(f"no final tag v{v}")
+    x, y, z = map(int, v.split("."))
+    nv = f"{x}.{y}.{z + 1}"
+    if branch(nv) or f"v{nv}" in tags():
+        die(f"v{nv} exists")
+    b = f"hotfix/v{nv}"
+    git("branch", b, f"v{v}")
+    print(f"RELEASE HOTFIX v{nv} from v{v}; worktree {worktree(nv, b)}; next: pick {nv} <main merge sha>")
+
+
+def cmd_pick(a):
+    v = ver(a[0])
+    b = branch(v) or die(f"no line v{v}")
+    p = worktree(v, b)
+    for sha in a[1:]:
+        full = git("rev-parse", sha)
+        r = subprocess.run(["git", "merge-base", "--is-ancestor", full, "main"], cwd=ROOT)
+        if r.returncode != 0:
+            die(f"{sha} is not on main (fix main first, then pick)")
+        parents = git("rev-list", "--parents", "-n1", full).split()[1:]
+        args = ["cherry-pick", "-x"] + (["-m", "1"] if len(parents) > 1 else []) + [full]
+        r = subprocess.run(["git", *args], cwd=p, capture_output=True, text=True)
+        if r.returncode != 0:
+            subprocess.run(["git", "cherry-pick", "--abort"], cwd=p)
+            die(f"cherry-pick {sha} conflicts on {b}; write handoff/RELEASE-fail-v{v}-pick-triage.md")
+        print(f"  picked {sha[:9]} -> {git('rev-parse', '--short', 'HEAD', cwd=p)}")
+
+
+def cmd_revert(a):
+    v = ver(a[0])
+    b = branch(v) or die(f"no line v{v}")
+    p = worktree(v, b)
+    for sha in a[1:]:
+        full = git("rev-parse", sha)
+        parents = git("rev-list", "--parents", "-n1", full).split()[1:]
+        git("revert", "--no-edit", *(["-m", "1"] if len(parents) > 1 else []), full, cwd=p)
+        print(f"  reverted {sha[:9]}")
+
+
+def cmd_rc(a):
+    v = ver(a[0])
+    b = branch(v) or die(f"no line v{v}; cut it first")
+    if f"v{v}" in tags():
+        die(f"v{v} is already final")
+    p = worktree(v, b)
+    head = git("rev-parse", "HEAD", cwd=p)
+    prev = rcs(v)
+    if prev and git("rev-parse", f"{prev[-1]}^{{commit}}") == head:
+        die(f"nothing new on {b} since {prev[-1]}")
+    n = int(prev[-1].rsplit(".", 1)[1]) + 1 if prev else 1
+    tag = f"v{v}-rc.{n}"
+    log = ROOT / f"docs/releases/{tag}.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text(f"# {tag} build log, {b} @ {head}\n")
+    env_ok = run(["cargo", "build", "--release", "--locked", "--bins"], p, log) and run(["cargo", "test", "--release", "--locked", "--no-fail-fast"], p, log)
+    if not env_ok:
+        fail = ROOT / f"handoff/RELEASE-fail-{tag}-triage.md"
+        fail.write_text(
+            f"**Task ID:** RELEASE-fail-{tag}\n**Assignee:** triage\n**Line:** {b} @ {head}\n"
+            f"**Log:** {log}\n**Background:** release.py rc 的 build 或 test 失敗。修正先進 main，再由 platform pick 到本線重出 rc。\n\n## Reply\n")
+        die(f"build/test failed on {b} @ {head[:9]}; log {log}; triage {fail}")
+    dest = INSTALL / tag
+    dest.mkdir(parents=True, exist_ok=True)
+    for name in BINS:
+        shutil.copy2(p / "target/release" / name, dest / name)
+    bindir = LINKS
+    bindir.mkdir(parents=True, exist_ok=True)
+    for name in BINS:
+        link = bindir / f"{name}-rc"
+        if link.is_symlink() or link.exists():
+            link.unlink()
+        link.symlink_to(dest / name)
+    git("tag", "-a", tag, "-m", f"{tag}", head)
+    base = finals()[-1] if finals() else None
+    tasks = tasks_in(tag, base)
+    report = ROOT / f"docs/releases/{tag}.md"
+    report.write_text(
+        f"# {tag}\n\n- 線：{b}\n- commit：{head}\n- build／test：PASS（本機，log `docs/releases/{tag}.log`）\n"
+        f"- 安裝：`{dest}`，`~/.local/bin/nfview-rc`、`~/.local/bin/nfplay-rc` 指向這版\n"
+        f"- 任務（相對 {base or '開始'}）：{' '.join(tasks) or '-'}\n- 時間：{time.strftime('%Y-%m-%d %H:%M:%S %z')}\n")
+    asset = tarball(tag, dest)
+    publish(b, tag)
+    gh_release(tag, changelog_section(tag) or f"Release candidate {tag}. 任務：{' '.join(tasks) or '-'}", asset, True)
+    print(f"RELEASE RC {tag} @ {head[:9]}; installed {dest}; report {report}")
+    print(f"  tasks: {' '.join(tasks) or '-'}  (qa: test with ~/.local/bin/nfview-rc, write **版本：** {tag} in docs/qa/<ID>.md)")
+
+
+def tarball(tag, dest):
+    out = INSTALL / f"netflix-player-{tag}-x86_64-linux.tar.gz"
+    with tarfile.open(out, "w:gz") as t:
+        for name in BINS:
+            t.add(dest / name, arcname=name)
+    return out
+
+
+def cmd_promote(a):
+    v = ver(a[0])
+    check = "--check" in a
+    if f"v{v}" in tags():
+        die(f"v{v} already final")
+    r = rcs(v)
+    if not r:
+        die(f"no rc for v{v}")
+    rc = r[-1]
+    older = [x for x in git("branch", "--format=%(refname:short)", "-l", "release/v*").splitlines()
+             if vkey("v" + x.split("/v")[1]) < vkey(f"v{v}") and f"v{x.split('/v')[1]}" not in tags()]
+    if older:
+        die(f"older line not final yet: {' '.join(older)} (promote in order, or abandon it)")
+    report = (ROOT / f"docs/releases/{rc}.md")
+    tasks = re.search(r"^- 任務（.*?）：(.*)$", report.read_text(), re.M).group(1).split() if report.exists() else []
+    tasks = [t for t in tasks if t != "-"]
+    waits = []
+    for t in tasks:
+        st = backlog_status(t)
+        qa = ROOT / f"docs/qa/{t}.md"
+        if st not in ("Done", "Redo"):
+            waits.append(f"{t} backlog={st}")
+        elif not qa.exists() or f"**版本：** {rc}" not in qa.read_text():
+            waits.append(f"{t} qa report has no **版本：** {rc}")
+    if not changelog_section(f"v{v}"):
+        waits.append(f"docs/changelog.md has no ## v{v}")
+    if waits:
+        print(f"PROMOTE WAIT v{v} ({rc}):")
+        for w in waits:
+            print(f"  WAIT {w}")
+        sys.exit(2)
+    if check:
+        print(f"PROMOTE READY v{v} on {rc}")
+        return
+    commit = git("rev-parse", f"{rc}^{{commit}}")
+    git("tag", "-a", f"v{v}", "-m", f"v{v}", commit)
+    asset = tarball(f"v{v}", INSTALL / rc)
+    publish(f"v{v}")
+    gh_release(f"v{v}", changelog_section(f"v{v}"), asset, False)
+    print(f"RELEASE FINAL v{v} @ {commit[:9]} (same commit as {rc})")
+
+
+CMDS = {"status": cmd_status, "cut": cmd_cut, "hotfix": cmd_hotfix, "pick": cmd_pick,
+        "revert": cmd_revert, "rc": cmd_rc, "promote": cmd_promote}
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2 or sys.argv[1] not in CMDS or (sys.argv[1] != "status" and len(sys.argv) < 3):
+        print(__doc__)
+        sys.exit(1)
+    CMDS[sys.argv[1]](sys.argv[2:])

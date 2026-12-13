@@ -1,7 +1,7 @@
 # QA 報告：G4-SUBS
 
 - **判定：** PASS
-- **受測版本：** main `834a380`（合併 commit `6952653`）
+- **版本：** main `834a380`（合併 commit `6952653`）。不是 rc。出 rc 後要用 `nfview-rc` 重測。
 - **執行檔：** 主 tree 的 `target/release/nfview`
 - **日期：** 2026-12-14
 - **Netflix 實測：** 沒有執行。本任務的驗收條件只用 Sintel 公開字幕。

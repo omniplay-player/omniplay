@@ -9,7 +9,7 @@
 | 測試內容 | `src/testcontent.rs` 的 Sintel 公開內容（1080p H.264、多語字幕） |
 | 控制列 | 播放畫面下方的介面列，有播放鍵、進度條、音量、字幕選單、音軌選單、全螢幕鍵 |
 | 播放器 | `nfview` 執行檔 |
-| 播放啟動指令 | 從命令列輸入網址或 id 啟動播放的 `nfview` 子指令。G7 定案名稱前，本文件寫成 `nfview play <網址或 id>` |
+| 播放啟動指令 | `nfview play <網址或 id>`。從命令列輸入網址或 id 啟動播放 |
 | 測試播放指令 | `nfview test-play [秒數]`。用測試內容播放影片與英文音軌。G3 加入，G5 加上控制列 |
 | 恢復播放 | 畫面開始更新，而且音訊時鐘開始前進 |
 
@@ -138,7 +138,7 @@
 | REQ-PLAY-110 | 播放器不取出、不印出、不儲存內容金鑰。 | review 審查 diff，沒有讀取或輸出金鑰的程式碼。播放後用 `rg` 搜尋 log 與 stderr，沒有金鑰內容。 | G3 |
 | REQ-PLAY-111 | 影片只走 CDM `DecryptAndDecodeFrame`。播放器不讓 CDM 只解密影片，不繞過 license 規則。 | review 審查 diff，影片路徑只呼叫 `DecryptAndDecodeFrame`。 | G3 |
 | REQ-PLAY-112 | 解碼後的畫面與解密後的音訊只留在本程序記憶體中。播放器不寫檔，不經管線送到其他程序。 | 播放 60 秒時執行 `ls -l /proc/<pid>/fd`。除了 GPU、音訊裝置、網路連線與 log，沒有開啟的檔案或管線。 | G3 |
-| REQ-PLAY-113 | 播放期間，`~/.config/nfplay/` 以外沒有新檔案。 | 播放前建立時間戳記檔，播放 60 秒後執行 `fd --newer <時間戳記檔> ~ /tmp`。結果只有 `~/.config/nfplay/` 的檔案。 | G7 |
+| REQ-PLAY-113 | 程式執行期間，只有 3 個目錄會出現新檔案：`~/.config/nfplay/`（cookie、MSL 金鑰）、`$XDG_DATA_HOME/nfplay/cdm/`（CDM 裝置憑證，只在第一次佈建時寫入）、`$XDG_CACHE_HOME/nfview/posters/`（海報圖片，第二階段）。 | 播放前建立時間戳記檔，播放 60 秒後執行 `fd --newer <時間戳記檔> . ~ /tmp`。結果只有這 3 個目錄的檔案。海報目錄的檔案依 REQ-BRW-071 檢查。 | G7 |
 | REQ-PLAY-114 | log 不含 cookie、MSL 金鑰與內容金鑰。 | lead 播放 1 集後，用 cookie 名稱與 MSL 欄位名稱搜尋 log。0 筆結果。 | G7 |
 | REQ-PLAY-115 | 介面不使用 Netflix 的商標、logo 與品牌配色。 | review 檢查介面截圖與資源檔。沒有 Netflix 字樣、logo 或品牌紅色。 | G5 |
 

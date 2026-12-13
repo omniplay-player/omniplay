@@ -8,7 +8,7 @@ use anyhow::{anyhow, bail, Result};
 use std::collections::HashMap;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Once};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -275,6 +275,52 @@ fn mpv_err(e: c_int) -> String {
     unsafe { CStr::from_ptr(mpv_error_string(e)).to_string_lossy().into_owned() }
 }
 
+// ---- Ctrl-C / SIGTERM ----------------------------------------------------
+
+/// The mpv handle that Ctrl-C / SIGTERM should stop; None outside playback.
+/// The handler uses the handle only while it holds this lock, and `Mpv::drop`
+/// clears it under the same lock before it frees the handle.
+static SIGNAL_MPV: Mutex<Option<usize>> = Mutex::new(None);
+static SIGNAL_INIT: Once = Once::new();
+
+/// Install the process-wide handler once (ctrlc allows only one handler).
+fn install_signal_handler() {
+    SIGNAL_INIT.call_once(|| {
+        let mut pending = false;
+        let r = ctrlc::set_handler(move || {
+            let slot = SIGNAL_MPV.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(h) = *slot {
+                // Ask mpv to quit so the caller can release the license.
+                unsafe { mpv_command_string(h as *mut c_void, c"quit".as_ptr()) };
+            } else if pending {
+                // _exit skips atexit and static destructors, which would crash
+                // a CDM that is still being destroyed (DEF-EXIT-SEGV).
+                unsafe { libc::_exit(130) };
+            } else {
+                pending = true;
+                eprintln!("[nfplay] finishing license release; press Ctrl-C again to quit now");
+            }
+        });
+        if let Err(e) = r {
+            eprintln!("[nfplay] Ctrl-C handler not installed: {e}");
+        }
+    });
+}
+
+/// Owns an mpv handle: unregisters it from the signal handler, then frees it.
+struct Mpv(*mut c_void);
+
+impl Drop for Mpv {
+    fn drop(&mut self) {
+        let mut slot = SIGNAL_MPV.lock().unwrap_or_else(|e| e.into_inner());
+        if *slot == Some(self.0 as usize) {
+            *slot = None;
+        }
+        drop(slot);
+        unsafe { mpv_terminate_destroy(self.0) };
+    }
+}
+
 // ---- stream protocol -----------------------------------------------------
 
 #[derive(Clone)]
@@ -364,6 +410,8 @@ pub fn play(cdm: CdmHandle, video: Source, audio: Option<Source>, subs: Option<&
     unsafe {
         let h = mpv_create();
         if h.is_null() { bail!("mpv_create failed"); }
+        // Dropped before `ctx` (declared later), on every return path.
+        let mpv = Mpv(h);
         let set = |k: &str, v: &str| {
             let (k, v) = (CString::new(k).unwrap(), CString::new(v).unwrap());
             mpv_set_option_string(h, k.as_ptr(), v.as_ptr())
@@ -384,12 +432,8 @@ pub fn play(cdm: CdmHandle, video: Source, audio: Option<Source>, subs: Option<&
         }
         let rc = mpv_initialize(h);
         if rc < 0 { bail!("mpv_initialize: {}", mpv_err(rc)); }
-        // Ctrl-C / SIGTERM: ask mpv to quit so the caller can release the license.
-        let hp = h as usize;
-        let _ = ctrlc::set_handler(move || {
-            let q = CString::new("quit").unwrap();
-            unsafe { mpv_command_string(hp as *mut c_void, q.as_ptr()) };
-        });
+        install_signal_handler();
+        *SIGNAL_MPV.lock().unwrap_or_else(|e| e.into_inner()) = Some(h as usize);
         let proto = CString::new("nfplay").unwrap();
         let rc = mpv_stream_cb_add_ro(h, proto.as_ptr(), Arc::as_ptr(&ctx) as *mut c_void, s_open);
         if rc < 0 { bail!("mpv_stream_cb_add_ro: {}", mpv_err(rc)); }
@@ -429,7 +473,7 @@ pub fn play(cdm: CdmHandle, video: Source, audio: Option<Source>, subs: Option<&
                 _ => {}
             }
         }
-        mpv_terminate_destroy(h);
+        drop(mpv);
         result
     }
 }

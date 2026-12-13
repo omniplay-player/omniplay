@@ -43,7 +43,12 @@ pub fn run(args: &[String]) -> Result<()> {
         Box::new(|cc| {
             let rs = cc.wgpu_render_state.as_ref().ok_or_else(|| anyhow!("wgpu backend not available"))?;
             let (ctx, st, sp) = (cc.egui_ctx.clone(), starved.clone(), stop.clone());
-            decoder = Some(std::thread::spawn(move || decode(tx, ctx, st, sp)));
+            decoder = Some(std::thread::spawn(move || {
+                let r = decode(tx, ctx.clone(), st, sp);
+                // tx is dropped now; wake the UI so it sees the end (or the error) at once.
+                ctx.request_repaint();
+                r
+            }));
             Ok(Box::new(App {
                 rx,
                 queue: VecDeque::new(),
@@ -63,13 +68,11 @@ pub fn run(args: &[String]) -> Result<()> {
     // time on another thread crashes (DEF-EXIT-SEGV). The app and its receiver are
     // gone now, so a decoder blocked in send() gets an error and leaves.
     stop.store(true, Ordering::SeqCst);
-    if let Some(h) = decoder {
-        match h.join() {
-            Ok(Err(e)) => eprintln!("decoder error: {e:#}"),
-            Err(_) => eprintln!("decoder thread panicked"),
-            Ok(Ok(())) => {}
-        }
-    }
+    let dec_res = match decoder.map(|h| h.join()) {
+        Some(Ok(r)) => r,
+        Some(Err(_)) => Err(anyhow!("decoder thread panicked")),
+        None => Ok(()),
+    };
     res.map_err(|e| anyhow!("eframe: {e}"))?;
     let s = stats.lock().unwrap();
     let span = match (s.first, s.last) {
@@ -78,15 +81,31 @@ pub fn run(args: &[String]) -> Result<()> {
     };
     let fps = if span > 0.0 { (s.shown - 1) as f64 / span } else { 0.0 };
     println!("shown={} dropped={} span={span:.2}s avg_fps={fps:.2}", s.shown, s.dropped);
-    Ok(())
+    // A decoder error makes the exit code non-zero (qa checks it).
+    dec_res
 }
 
 /// Decoder thread. The whole CDM lives here (CDM objects do not cross threads).
 /// Returns when the stream ends, `stop` is set, or the UI drops the receiver.
 fn decode(tx: SyncSender<cdm::VideoFrame>, ctx: egui::Context, starved: Arc<AtomicBool>, stop: Arc<AtomicBool>) -> Result<()> {
     let mut c = cdm::Cdm::load(nfplay::DEFAULT_CDM, &nfplay::storage_dir())?;
-    testcontent::license(&mut c)?;
-    let mut r = std::io::BufReader::with_capacity(1 << 20, ureq::get(testcontent::VIDEO_1080P).call()?.into_reader());
+    let r = stream(&mut c, tx, ctx, starved, stop);
+    // Print before the Cdm is destroyed, so the cause is on stderr even if destroy crashes.
+    if let Err(e) = &r {
+        eprintln!("decoder error: {e:#}");
+    }
+    drop(c);
+    r.map_err(|_| anyhow!("decoder failed (cause printed above)"))
+}
+
+fn stream(c: &mut cdm::Cdm, tx: SyncSender<cdm::VideoFrame>, ctx: egui::Context, starved: Arc<AtomicBool>, stop: Arc<AtomicBool>) -> Result<()> {
+    testcontent::license(c)?;
+    // Read timeout: a stalled network must not block join() after the window closes.
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(10))
+        .timeout_read(Duration::from_secs(10))
+        .build();
+    let mut r = std::io::BufReader::with_capacity(1 << 20, agent.get(testcontent::VIDEO_1080P).call()?.into_reader());
 
     let mut pending: BTreeMap<i64, cdm::VideoFrame> = BTreeMap::new();
     // Returns false when the UI has closed.
@@ -202,7 +221,13 @@ impl App {
         self.refill();
         if self.start.is_none() {
             // Pre-buffer so network jitter at start does not cause drops.
-            let Some(f) = self.queue.front() else { return None };
+            let Some(f) = self.queue.front() else {
+                // Decoder ended before the first frame (CDM, license, network or moov error).
+                if self.done {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                return None;
+            };
             let first = *self.first_seen.get_or_insert(now);
             if now - first < PREBUFFER && !self.done {
                 return Some(PREBUFFER - (now - first));

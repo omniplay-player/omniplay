@@ -8,7 +8,7 @@
 
 - G2-AUDIO、G4-SUBS、DEF-EXIT-SEGV 已合併到 main。切線時一定會在 release 分支上，所以列為目標任務。qa 要用 rc 執行檔重新實測。DEF-EXIT-SEGV 修的是 `nfplay` 結束時的崩潰。
 - DEF-CTRLC-UAF 預計在切線前合併，所以列進本版（lead 決定 9）。只影響 `nfplay` CLI。本版依驗收條件 3（test-play 連按 2 次 Ctrl-C）判定，Netflix 條件 1、2 在 G7 測。
-- DEF-CDM-EARLY-DESTROY 列進本版（lead 決定 10）：G3-SYNC 與 nfplay 的 setup 失敗路徑都會碰到。修正 210675a 審查中，要在切線前合併。
+- DEF-CDM-EARLY-DESTROY 列進本版（lead 決定 10）：G3-SYNC 與 nfplay 的 setup 失敗路徑都會碰到。已合併（995d6d0）。
 - 切線條件：G3-VIDEO、G3-SYNC、G4-RENDER、G5 都已合併到 main。
 
 ### 派工順序與風險（lead 意見 7）

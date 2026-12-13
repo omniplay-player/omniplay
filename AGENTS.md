@@ -20,7 +20,10 @@
 1. lead 在 `docs/gui/plan.md` 選一個里程碑，拆成任務。任務 ID 格式：`<里程碑>-<名稱>`，例如 `G3-VIDEO`。
 2. lead 從 main 建 worktree：`git worktree add ../wt/<TaskID>-swe-N/netflix-linux-poc -b <TaskID>`。
 3. lead 寫交接單 `handoff/<TaskID>.md`（主 tree，絕對路徑）。
-4. lead 開 tab：`herdr tab create --workspace w1A --label swe-N --cwd <worktree>`，在 pane 執行 `claude`，再送 `herdr agent prompt <pane> "請執行 <交接單絕對路徑>"`。
+4. lead 開 tab：`herdr tab create --workspace w1A --label swe-N --cwd <worktree>`。
+   - 啟動：`herdr agent start <名稱> --kind claude --pane <pane>`。名稱和其他 workspace 重複時，改用 `nf-swe-N`。
+   - 新 worktree 第一次啟動會出現信任資料夾的確認畫面。送 `down`、`enter` 選 Yes。
+   - 派工：`herdr agent prompt <pane> "請執行 <交接單絕對路徑>"`。
 5. swe 完成後，在交接單 Reply 區寫結果，用 `herdr agent prompt w1A:p2 "<TaskID> 完成，見 <交接單絕對路徑>"` 通知 lead。
 6. lead 開 review tab 審查。判定 PASS 時，lead 在主 tree 執行 `git merge --no-ff <TaskID>`，再 build 一次確認。判定 FAIL 時，lead 把 FAIL 理由附在交接單，送回原 swe 修正。
 7. 合併後，lead 關 swe tab，刪除 worktree（分支保留）。

@@ -11,10 +11,14 @@ fn main() {
     // libavcodec binding: only the decode API we use.
     let lib = pkg_config::Config::new().probe("libavcodec").expect("libavcodec");
     pkg_config::Config::new().probe("libavutil").expect("libavutil");
+    pkg_config::Config::new().probe("libswresample").expect("libswresample");
     let mut b = bindgen::Builder::default()
         .header("ffi/av.h")
         .allowlist_function("avcodec_(find_decoder|alloc_context3|open2|send_packet|receive_frame|free_context|flush_buffers)")
-        .allowlist_function("av_(packet_alloc|packet_free|packet_unref|frame_alloc|frame_free|frame_unref|malloc|mallocz|strerror)")
+        .allowlist_function("av_(packet_alloc|packet_free|packet_unref|frame_alloc|frame_free|frame_unref|malloc|mallocz|strerror|channel_layout_default|channel_layout_uninit)")
+        .allowlist_function("swr_(alloc_set_opts2|init|convert|free|get_out_samples)")
+        .allowlist_type("AVSampleFormat")
+        .rustified_enum("AVSampleFormat")
         .allowlist_type("AVCodecID")
         .allowlist_var("AVERROR_EOF|AV_INPUT_BUFFER_PADDING_SIZE")
         .rustified_enum("AVCodecID")

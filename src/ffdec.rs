@@ -1,14 +1,10 @@
 //! Minimal libavcodec H.264 decoder (bindgen binding, in-process).
 //! Input: AVC (length-prefixed) samples + avcC extradata. Output: packed I420.
 
-#![allow(non_camel_case_types, non_snake_case, non_upper_case_globals, dead_code, unnecessary_transmutes, clippy::all)]
-mod sys {
-    include!(concat!(env!("OUT_DIR"), "/av.rs"));
-}
 
 use crate::cdm::VideoFrame;
 use anyhow::{bail, Result};
-use sys::*;
+use crate::av_sys::*;
 
 const EAGAIN: i32 = -11;
 const AVERROR_EOF: i32 = -0x2046_4F45; // FFERRTAG('E','O','F',' ')

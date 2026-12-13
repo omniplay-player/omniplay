@@ -11,9 +11,9 @@ REQ 欄對照 `docs/requirements/player.md`。第一個編號寫全名，後面�
 | ID | 說明 | 狀態 | 負責 | REQ | 備註 |
 |---|---|---|---|---|---|
 | G0 | 改成 library + 兩個執行檔（`nfplay`、`nfview`），CLI 行為不變 | Done | lead | — | commit 63c956f、c791a76 |
-| G2-AUDIO | G1 + G2：AAC 解碼成 f32 PCM、cpal 輸出與音訊時鐘（`nfview test-audio`） | In Review | swe-1 | — | 分支 commit 864db8e，等 lead review。驗收：20 秒片段 PCM 與音軌差 0 frame，完整 888 s 差 512 frames，時鐘最大誤差 10.6 ms。待 lead 決定：peak 1.663 超過 1.0，`AudioOut` 是否加 clamp。含 G1。`src/audio.rs` 由 lead 先寫（16a4639），本任務實跑驗證。plan 的驗收（時鐘與牆鐘誤差 < 50 ms）沒有對應 REQ |
+| G2-AUDIO | G1 + G2：AAC 解碼成 f32 PCM、cpal 輸出與音訊時鐘（`nfview test-audio`） | In Review | swe-1 | —（技術驗收，REQ-PLAY-013 前提） | 分支 commit 864db8e。review：nf-review（w1A:pF），review 單 `handoff/G2-AUDIO-review.md`。驗收：20 秒片段 PCM 與音軌差 0 frame，完整 888 s 差 512 frames，時鐘最大誤差 10.6 ms。AudioOut 限幅移到 G3-SYNC。含 G1。`src/audio.rs` 由 lead 先寫（16a4639），本任務實跑驗證。時鐘誤差 < 50 ms 是元件層技術驗收，由 lead 擁有，不另立 REQ |
 | G3-VIDEO | G3 前半：wgpu 顯示 CDM 解碼畫面，依單調時鐘照 fps 播放（`nfview test-video`） | In Progress | swe-2 | REQ-PLAY-042、110、111、112 | 不含影音同步 |
-| G3-SYNC | G3 後半：畫面依音訊時鐘同步；第一次效能量測，對照 spec 目標表 | Pending | | REQ-PLAY-013、083、100、102、103、110、111、112 | 交接單已預寫（`handoff/G3-SYNC.md`，預定 swe-4）。依賴 G2-AUDIO、G3-VIDEO 合併。CPU 或記憶體超標時先查原因，再做 G4 以後 |
+| G3-SYNC | G3 後半：畫面依音訊時鐘同步；第一次效能量測，對照 spec 目標表 | Pending | | REQ-PLAY-013、083、100、102、103、110、111、112 | 交接單已預寫（`handoff/G3-SYNC.md`，預定 swe-4）。含 AudioOut callback 限幅（G2-AUDIO 完整播放 peak 1.663）。依賴 G2-AUDIO、G3-VIDEO 合併。CPU 或記憶體超標時先查原因，再做 G4 以後 |
 | G4-SUBS | G4 前半：WebVTT 解析與依時間取字幕（`src/subs.rs`） | Done | swe-3 | REQ-PLAY-053、054 | 合併 6952653，測試報告 `docs/test-reports/G4-SUBS.md`（834a380）。cargo test 25 passed。qa PASS，見 `docs/qa/G4-SUBS.md`（10 種語言實測）。只涵蓋解析部分。審查有 7 項不擋合併的建議，見 `handoff/G4-SUBS-review.md` |
 | G4-RENDER | G4 後半：字幕繪製 | Pending | | REQ-PLAY-053、054、055 | 依賴 G4-SUBS、G3-VIDEO。注意 `<ruby>` 的 `<rt>` 處理（審查建議） |
 | G5 | `ui`：控制列、快捷鍵、全螢幕、字幕與音軌選單 | Pending | | REQ-PLAY-002、010～012、030～033、040、041、043、050～052、060～062、070、071、115 | |
@@ -30,6 +30,12 @@ REQ 欄對照 `docs/requirements/player.md`。第一個編號寫全名，後面�
 | ID | 說明 | 狀態 | 負責 | REQ | 備註 |
 |---|---|---|---|---|---|
 | DEF-EXIT-SEGV | `nfplay test-play` 播完或按 q 結束時 SIGSEGV，留下 core dump | Investigating | triage | REQ-PLAY-090 | 只調查不改 main。license release 不受影響，但 GUI 結束流程會不可靠 |
+
+## 技術債
+
+| ID | 說明 | 狀態 | 負責 | REQ | 備註 |
+|---|---|---|---|---|---|
+| TD-FRAGSAMPLE-DUR | `mp4::FragSample` 加 `dur` 欄位，刪除 `test_audio.rs` 自己寫的 trun 解析 | Pending | | — | 併入 G6 一起做（跳轉需要樣本時長）。來源：G2-AUDIO Reply |
 
 ## 待確認
 

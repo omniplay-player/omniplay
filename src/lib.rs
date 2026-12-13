@@ -4,12 +4,14 @@
 pub mod audio;
 pub mod bench;
 pub mod cdm;
+pub mod engine;
 pub mod ffdec;
 pub mod mp4;
 pub mod msl;
 pub mod netflix;
 pub mod player;
 pub mod subs;
+pub mod subs_render;
 pub mod testcontent;
 pub mod video_out;
 

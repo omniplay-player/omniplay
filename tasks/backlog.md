@@ -1,0 +1,36 @@
+# Backlog
+
+維護者：pm。里程碑定義見 `docs/gui/plan.md`。交接單在 `handoff/<ID>.md`。
+
+狀態值：Pending、In Progress、In Review、Done、Investigating、Open。
+
+## 任務
+
+| ID | 說明 | 狀態 | 負責 | REQ | 備註 |
+|---|---|---|---|---|---|
+| G0 | 改成 library + 兩個執行檔（`nfplay`、`nfview`），CLI 行為不變 | Done | lead | | commit 63c956f、c791a76 |
+| G2-AUDIO | G1 + G2：AAC 解碼成 f32 PCM、cpal 輸出與音訊時鐘（`nfview test-audio`） | In Progress | swe-1 | | 含 G1。`src/audio.rs` 由 lead 先寫（16a4639），本任務實跑驗證 |
+| G3-VIDEO | G3 前半：wgpu 顯示 CDM 解碼畫面，依單調時鐘照 fps 播放（`nfview test-video`） | In Progress | swe-2 | | 不含影音同步 |
+| G3-SYNC | G3 後半：畫面依音訊時鐘同步；第一次效能量測，對照 spec 目標表 | Pending | | | 依賴 G2-AUDIO、G3-VIDEO。CPU 或記憶體超標時先查原因，再做 G4 以後 |
+| G4-SUBS | G4 前半：WebVTT 解析與依時間取字幕（`src/subs.rs`） | In Review | swe-3 | | 審查結果見 `handoff/G4-SUBS-review.md`，有 7 項不擋合併的建議 |
+| G4-RENDER | G4 後半：字幕繪製 | Pending | | | 依賴 G4-SUBS、G3-VIDEO。注意 `<ruby>` 的 `<rt>` 處理（審查建議） |
+| G5 | `ui`：控制列、快捷鍵、全螢幕、字幕與音軌選單 | Pending | | | |
+| G6 | 跳轉：sidx 索引、Range 下載、`ResetDecoder` | Pending | | | 驗收：任意位置跳轉後 1 秒內恢復播放 |
+| G7 | 接 Netflix：登入、manifest、license、release、E123 重試；第二次效能量測（Netflix 1080p） | Pending | | | Netflix 實測只由 lead／qa 執行 |
+| B0 | 研究目錄 API，寫成 `docs/catalog/api.md` | Pending | | | 參考 plugin.video.netflix。B1～B4 依 B0 結論決定可行性 |
+| B1 | `catalog`：取得首頁清單、詳細資料、季與集、海報、搜尋、繼續觀看 | Pending | | | 依賴 B0 |
+| B2 | 海報下載、解碼、磁碟快取、記憶體上限 | Pending | | | 依賴 B1 |
+| B3 | 首頁、詳細頁、選集、搜尋頁 | Pending | | | 依賴 B1、B2、G5 |
+| B4 | 觀看進度回報（MSL events） | Pending | | | 驗收：網頁版「繼續觀看」位置正確 |
+
+## 缺陷
+
+| ID | 說明 | 狀態 | 負責 | REQ | 備註 |
+|---|---|---|---|---|---|
+| DEF-EXIT-SEGV | `nfplay test-play` 播完或按 q 結束時 SIGSEGV，留下 core dump | Investigating | triage | | 只調查不改 main。license release 不受影響，但 GUI 結束流程會不可靠 |
+
+## 待確認
+
+| ID | 說明 | 狀態 | 負責 | REQ | 備註 |
+|---|---|---|---|---|---|
+| Q-VTT-TSMAP | Netflix `webvtt-lssdh-ios8` 是否需要套用 `X-TIMESTAMP-MAP` 偏移 | Open | qa | | G7 時實測。G4-SUBS 目前不套用偏移 |

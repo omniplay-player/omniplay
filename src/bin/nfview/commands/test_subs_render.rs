@@ -23,7 +23,12 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut num = |name: &str| -> Result<f64> {
-            it.next().ok_or_else(|| anyhow!("{name} needs a value"))?.parse().with_context(|| format!("bad {name} value"))
+            let v: f64 =
+                it.next().ok_or_else(|| anyhow!("{name} needs a value"))?.parse().with_context(|| format!("bad {name} value"))?;
+            if !v.is_finite() {
+                bail!("{name} must be a finite number, got {v}");
+            }
+            Ok(v)
         };
         match a.as_str() {
             "--at" => at = Some(num("--at")?),
@@ -32,6 +37,9 @@ pub fn run(args: &[String]) -> Result<()> {
             _ if src.is_none() => src = Some(a.clone()),
             _ => bail!("unexpected argument: {a}"),
         }
+    }
+    if secs.is_some_and(|s| s <= 0.0) {
+        bail!("--secs must be > 0");
     }
     let Some(src) = src else { bail!("usage: nfview test-subs-render <file|lang> [--at secs] [--from secs] [--secs n]") };
 

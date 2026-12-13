@@ -2,7 +2,8 @@
 //!
 //! Scope: the subset Netflix `webvtt-lssdh-ios8` and the Sintel test files use.
 //! Header metadata (`X-TIMESTAMP-MAP` etc.), `NOTE`, `STYLE` and `REGION` blocks are skipped.
-//! Markup: `<i>` and `<b>` (nested) become span flags; every other tag is dropped, its text kept.
+//! Markup: `<i>` and `<b>` (nested) become span flags; `<rt>` ruby annotations are dropped with
+//! their text; every other tag is dropped, its text kept.
 use anyhow::{bail, Result};
 
 /// A run of text with one style.
@@ -147,7 +148,7 @@ fn percent(v: &str) -> Option<f32> {
 
 /// Parse cue text lines into styled spans. Style state carries across lines.
 fn parse_text(lines: &[&str]) -> Vec<Vec<Span>> {
-    let (mut italic, mut bold) = (0u32, 0u32);
+    let (mut italic, mut bold, mut rt) = (0u32, 0u32, 0u32);
     let mut out = Vec::with_capacity(lines.len());
     for line in lines {
         let mut spans: Vec<Span> = Vec::new();
@@ -155,7 +156,9 @@ fn parse_text(lines: &[&str]) -> Vec<Vec<Span>> {
         while !rest.is_empty() {
             if let Some(after) = rest.strip_prefix('<') {
                 let Some(close) = after.find('>') else {
-                    push(&mut spans, &decode_entities(rest), italic > 0, bold > 0);
+                    if rt == 0 {
+                        push(&mut spans, &decode_entities(rest), italic > 0, bold > 0);
+                    }
                     break;
                 };
                 let tag = &after[..close];
@@ -168,12 +171,19 @@ fn parse_text(lines: &[&str]) -> Vec<Vec<Span>> {
                 let ctr = match name {
                     "i" => &mut italic,
                     "b" => &mut bold,
+                    "rt" => &mut rt, // ruby annotation: drop its text
+                    "ruby" if closing => {
+                        rt = 0; // </ruby> also ends an unclosed <rt>
+                        continue;
+                    }
                     _ => continue, // <c.x>, <v name>, <u>, <ruby>, timestamps: drop tag
                 };
                 *ctr = if closing { ctr.saturating_sub(1) } else { *ctr + 1 };
             } else {
                 let n = rest.find('<').unwrap_or(rest.len());
-                push(&mut spans, &decode_entities(&rest[..n]), italic > 0, bold > 0);
+                if rt == 0 {
+                    push(&mut spans, &decode_entities(&rest[..n]), italic > 0, bold > 0);
+                }
                 rest = &rest[n..];
             }
         }

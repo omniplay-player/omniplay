@@ -1,15 +1,15 @@
 **版本：** 0.2.0
-**目標任務：** G6-INDEX TD-AUDIO-STATS G6-SEEK G6-UI G7-NET G7-NET2 G7-NET3 TD-UI-REPAINT DEF-X11-FS-POS TD-X11-FS-RAPID G7
+**目標任務：** G6-INDEX TD-AUDIO-STATS G6-SEEK G6-SEEK-FIX G6-UI G7-NET G7-NET2 G7-NET3 TD-UI-REPAINT DEF-X11-FS-POS TD-X11-FS-RAPID G7
 **排除：** B0 B1
 
 ## v0.2.0 範圍
 
 跳轉與 Netflix 播放：任意位置跳轉、切換音軌（REQ-PLAY-060、061，用 Angel One 驗收）、接 Netflix 播完一集，以及第二次效能量測（REQ-PLAY-101）。
 
-- G6 拆成三段（lead 決定 25、30）：G6-INDEX 做索引與 Range 下載；G6-SEEK 在 engine 實作跳轉與切換音軌，用 `test-seek` 驗收；G6-UI 做 ui 接線，等 TD-UI-REPAINT 與 G6-SEEK 合併後派工。
+- G6 拆成三段（lead 決定 25、30）：G6-INDEX 做索引與 Range 下載；G6-SEEK 在 engine 實作跳轉與切換音軌，用 `test-seek` 驗收；G6-UI 做 ui 接線（issue #14）；G6-SEEK-FIX 處理 G6-SEEK review 建議 1～7（issue #15，lead 決定 37）。G6-SEEK 已合併（4b5af3d）。
 - TD-FRAGSAMPLE-DUR、TD-TESTAUDIO-BOXES 由 G6-INDEX 處理，不另列目標任務。
 - TD-AUDIO-STATS 列進本版（lead 決定 27）：聲音送 nfnull 後，qa 用程式內統計驗收音訊相關 REQ。它也改 `src/audio.rs`，要在 G6-SEEK 派工前合併。
-- G7 拆出 G7-NET（lead 決定 29）：manifest 解析、HTTP 逾時、xid、Ctrl-C 提早安裝，不碰 engine。G7 再拆出 G7-NET2（lead 決定 34）：G7-NET review 建議 1、2、4、5。再拆出 G7-NET3（lead 決定 36）：license 取得後所有錯誤路徑都 release（E123 風險）。G7 本體等 G6-SEEK、G7-NET2、G7-NET3 合併後派工。
+- G7 拆出 G7-NET（lead 決定 29）：manifest 解析、HTTP 逾時、xid、Ctrl-C 提早安裝，不碰 engine。G7 再拆出 G7-NET2（lead 決定 34）：G7-NET review 建議 1、2、4、5。再拆出 G7-NET3（lead 決定 36）：license 取得後所有錯誤路徑都 release（E123 風險）。G7 本體等 G6-SEEK-FIX 與 G7-NET3 合併後派工（lead 決定 37）。
 - TD-UI-REPAINT 列進本版：G7 的 Netflix 播放 CPU 可能接近 REQ-PLAY-101 的 40% 上限。
 - G7 驗收含：DEF-EXIT-SEGV 條件 2、DEF-CTRLC-UAF 條件 1 與 2（Netflix 部分）、Q-VTT-TSMAP（字幕時間偏移）。
 - DEF-X11-FS-POS 已派工（issue #4，swe-15），列進目標任務：`tools/issue.py merge` 在切線前只接受目標任務。它不擋切線的話，可以在切線前移出目標任務、改列排除。TD-X11-FS-RAPID（issue #8）同理，已派工，列進目標任務。

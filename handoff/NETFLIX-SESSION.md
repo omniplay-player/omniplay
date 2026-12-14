@@ -154,3 +154,4 @@ qa 申請 8 次播放，計畫寫在 `handoff/G7-PLAY-qa.md`。lead 的意見：
     3. rc-2（s11，v0.1.0-rc.1，原本按 2 次 Ctrl-C）改成只送 1 次 SIGINT，等 `license released`。
     4. DEF-CTRLC-UAF 條件 2（第 2 次 Ctrl-C 立刻結束、沒有 SEGV）改用公開測試內容（Sintel）驗收，main 與 rc 各 1 次。Sintel 不占 Netflix 名額。
   - s3 的條件 1（第 1 次 SIGINT 開始 release、沒有 SEGV）依 log 判定；release 是否完成這次無法判定，第 4 次以後的 SIGINT 項目再看。
+  - 更正第 3 點（lead 決定 49）：rc-2 是 nfplay（v0.1.0-rc.1），nfplay 在 release 期間的第 2 次 Ctrl-C 只印提示、release 照常完成，這正是要驗的 DEF-CTRLC-UAF 條件 2。rc-2 照原計畫在 release 期間送第 2 次 SIGINT，確認印出 `finishing license release` 後 release 完成。不送第 3 次。nfview 的播放不送第 2 次。

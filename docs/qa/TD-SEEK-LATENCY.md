@@ -38,3 +38,30 @@
 ## 原始資料
 
 `/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/tsl/`（本機，沒有 commit）。腳本是上一層的 `tsl.sh`。
+
+## v0.3.0-rc.1 重測
+
+- **版本：** v0.3.0-rc.1（`fff5da5`）
+- **執行檔：** `~/.local/bin/nfview-rc` 與 `~/.local/bin/nfplay-rc`（`/home/foxdie/.local/opt/nfplay/v0.3.0-rc.1/`）
+- **執行環境：** 主 tree 的 `tools/headless.sh`，聲音送 `nfnull`。只用公開測試內容與假資料。 每次都經 `tools/lowload.sh --max 4`。
+- **日期：** 2026-12-14 23:26～23:43
+- **結論：** PASS（條件 2 與 `[seek-trace]` 行）。
+
+| 項目 | 結果 | 證據 |
+|---|---|---|
+| 有 trace：每次跳轉 1 行 | PASS | `tools/perf/seek-trace.sh` 2 次，每次 3 行，rc=0。load 1.09～1.71、3.51～3.51 |
+| 2 各段加總和 `resume_ms` 相差 < 10% | PASS | 6 筆 −0.1%～+0.0%，見下表 |
+| `[seek-trace]` 行沒有網址 | PASS | 6 行都沒有 `http` |
+
+| run | target | resume_ms | 分段（req/ttfb/moof/frame/show/audio/out） | 總和 | 差 |
+|---|---|---|---|---|---|
+| 1 | 96 | 678 | 2/238/2/369/15/0/52 | 678.0 | +0.0% |
+| 1 | 400 | 465 | 1/240/1/174/2/0/47 | 464.5 | −0.1% |
+| 1 | 716 | 1031 | 0/217/0/553/22/191/47 | 1031.2 | +0.0% |
+| 2 | 96 | 721 | 4/243/1/386/35/0/52 | 721.1 | +0.0% |
+| 2 | 400 | 429 | 3/214/0/156/3/0/52 | 428.5 | −0.1% |
+| 2 | 716 | 1013 | 1/266/2/654/38/0/52 | 1012.9 | −0.0% |
+
+- 第 2 次的第 1 輪 `load_max=5.55 lowload=0`，不採用，重跑。
+
+原始資料：`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc030/`（本機，沒有 commit）。腳本是上一層的 `rc030.sh` 與 `r30-*.sh`。

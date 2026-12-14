@@ -1,5 +1,5 @@
 **版本：** 0.4.0
-**目標任務：** TD-RENAME-CRATE TD-MULTISRC TD-RENAME-CLI TD-ONEBIN-SPLIT TD-RENAME-DIRS TD-ONEBIN-TOOLS D0 M1 M2 M3 M4 M5 M6 P0 P1 P2 D1-HLS D1-LOGIN D1-CATALOG D1-PLAY D1-PROFILE TD-PSS-SIGTERM G6-SEEK-FIX2 DEF-RELEASE-LOG
+**目標任務：** TD-RENAME-CRATE TD-MULTISRC TD-RENAME-CLI TD-ONEBIN-SPLIT TD-RENAME-DIRS TD-ONEBIN-TOOLS D0 M1 M2 M3 M4 M5 M6 P0 P1 P2 D1-HLS D1-LOGIN D1-CATALOG D1-PLAY D1-PROFILE TD-PSS-SIGTERM G6-SEEK-FIX2 DEF-RELEASE-LOG TD-PSS-VULKAN
 **排除：** —
 
 ## v0.4.0 範圍
@@ -80,7 +80,7 @@ TD-AUDIO-SWITCH-GAP ────────────────────
 
 | 版本 | 範圍 | 任務 |
 |---|---|---|
-| 0.3.1 | 跳轉延遲修正（G6-SEEK 在 v0.2.0 判 Redo 的修正）。修正先進 main，再 pick 到 `release/v0.3.0` | G6-SEEK-FIX2 |
+| 0.3.1 | 跳轉延遲與記憶體修正（G6-SEEK 在 v0.2.0 判 Redo、REQ-BRW-062 在 v0.3.0 未通過）。修正先進 main，再 pick 到 `release/v0.3.0` | G6-SEEK-FIX2 TD-PSS-VULKAN |
 | 0.5.0 以後 | 依 `docs/multiservice/roadmap.md` 階段 2 起的順序，每個服務先做研究任務 | TD-ONEBIN-RMSHELL（移除 `nfplay` 相容外殼）。其他任務等使用者回覆訂閱的服務後，pm 排序並登錄 |
 | 1.0.0 | 待定 | 0.3.0 驗收後決定 |
 

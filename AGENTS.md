@@ -94,7 +94,8 @@ sa（REQ）→ pm（backlog Pending）→ lead（issue＋worktree）→ swe-N（
 - 加密內容的影片只走 2 種路徑。第 1 種是 CDM 的 `DecryptAndDecodeFrame`。第 2 種是平台的受保護播放管線（MediaDrm 加 MediaCodec 或 Media3、AVContentKeySession 加 AVPlayer、Media Foundation 加 PlayReady、EME 加 `<video>`、Roku 播放器）。規則來源是 lead 決定 55，各路徑的意思見 `docs/platforms/plan.md` 第 3 節。
 - 不使用把解密後的樣本交回程式的 API，例如 CDM 的影片只解密路徑、Android `MediaDrm.CryptoSession` 的解密函式。不繞過 license 規則。
 - 不偽造身分：不偽造官方 App 的 App id、簽章或憑證，不偽造裝置資訊、安全等級或 VMP 簽章。服務的 license 伺服器拒絕時，這個平台判定不可行。
-- 「不偽造身分」的範圍：可以用服務網頁用戶端的協定與這個平台上真實的 CDM，用網頁用戶端的身分連線。例如 Linux 版用 Chrome 的 User-Agent（`src/msl.rs` 的 `UA`）、網站給的 ESN 字首與 Chrome 的 Widevine CDM。User-Agent 的作業系統要和實際執行的平台相同。不可以假冒官方 App、其他裝置類型、特定裝置型號或認證裝置。不可以為了更高的解析度或安全等級，改用其他平台的身分。細節見 `docs/requirements/platforms.md` REQ-XPL-025。
+- 「不偽造身分」的範圍（lead 決定 56）：可以用網頁用戶端的公開協定與未修改的 CDM 或平台 DRM。User-Agent 寫實際的瀏覽器家族與作業系統，ESN 用服務給這類用戶端的字首。現有 Linux 路線在範圍內。
+- 不可以假冒官方 App，不可以修改 CDM 或竄改它的輸出。不可以宣稱其他作業系統、其他裝置類型的 ESN、較高的安全等級、HDCP 等級或裝置能力。完整的表見 `docs/requirements/platforms.md` REQ-XPL-025。
 - 沒有加密的內容可以用 libav 在本程序內解碼。條件是 manifest 與分段都沒有加密訊號。只要有 1 個加密訊號，整部片走上面 2 種加密路徑之一。
 - 播放器不自己處理任何內容金鑰。HLS `AES-128`、`SAMPLE-AES` 與 ClearKey 也算加密，判定「不支援」。
 - 加密路徑失敗就是失敗。不改用 libav，不另找不加密或較低保護的串流。服務插入的廣告（SSAI）照原樣播放。規則來源是 lead 決定 54。

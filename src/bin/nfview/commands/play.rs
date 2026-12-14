@@ -18,9 +18,9 @@
 use anyhow::{anyhow, bail, Result};
 use nfplay::engine::{Engine, Options, Stopper};
 use nfplay::msl::{self, Cookies, Msl, Site};
-use nfplay::ui::{self, Retry, Session, SubSource, SubSrc};
+use nfplay::ui::{self, Restart, Retry, Session, SubSource, SubSrc};
 use nfplay::{netflix, nfsource, testcontent};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -29,9 +29,6 @@ const DEFAULT_SUB_LANG: &str = "zh-Hant";
 /// Exit code after Ctrl-C / SIGTERM (128 + SIGINT), as nfplay.
 const INTERRUPTED_EXIT: i32 = 130;
 const USAGE: &str = "usage: nfview play <id|url> | nfview play --fake";
-
-/// Opens the title and starts a new engine (retry after E123). Err: the message for the user.
-type Restart = Arc<dyn Fn(&AtomicBool) -> std::result::Result<Session, String> + Send + Sync>;
 
 pub fn run(args: &[String]) -> Result<()> {
     nfplay::netinject::init();

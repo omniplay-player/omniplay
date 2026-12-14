@@ -1232,3 +1232,16 @@ lead 決定：
 6. 使用條款：服務對非官方用戶端的條款。只寫事實與來源，由使用者判斷。
 
 **Y4：界線。** 只讀公開資料與開源程式（例如 yt-dlp、NewPipe、Invidious 的原始碼）。不送請求到 YouTube，不登入，不播放。參考實作用了其他用戶端身分或繞過的做法時，只記錄，不採用。
+
+### lead 決定 67：release 附檔名稱改成 omniplay（v0.3.0 起）
+
+背景：v0.3.0-rc.1 的附檔名稱是 `netflix-player-v0.3.0-rc.1-x86_64-linux.tar.gz`。產品與 repo 已改名 omniplay（決定 58）。名稱裡有服務名稱，也不符合「介面不放服務品牌」的規則。coordinator 轉達，要在 rc.2 或正式版前改。決定 58 原本把附檔名稱排在 TD-ONEBIN-TOOLS（0.4.0），本決定提前到 v0.3.0。
+
+**決定：**
+- 附檔名稱改成 `omniplay-<tag>-x86_64-linux.tar.gz`。例如 `omniplay-v0.3.0-x86_64-linux.tar.gz`。
+- 只改名稱。附檔的內容不變：v0.3.0 仍是 `nfview` 與 `nfplay` 2 個執行檔。執行檔改名照決定 58，在 TD-ONEBIN-TOOLS 做。
+- 由 platform 改 `tools/release.py`：`tarball()` 的檔名，與第 2 行 docstring 的 `netflix-player`。有提到舊附檔名稱的文件一起改。歷史紀錄（`docs/qa/`、`docs/test-reports/`、已發布版本的報告）不改。
+- 在主 tree 的 main 上改。`release.py` 從主 tree 執行，所以 v0.3.0 的下一個 rc 與 promote 都會用新名稱。promote 會從 rc 的安裝目錄重新打包，所以只有 rc.1 也可以 promote，正式版的附檔仍是新名稱。
+- 已發布的 `v0.3.0-rc.1` 附檔不改。
+
+**驗證：** platform 改完後，`python3 -I tools/release.py status` 正常結束，`rg -n 'netflix-player' tools/` 沒有結果。下一次 rc 或 promote 的 release 頁面附檔名稱是 `omniplay-` 開頭。

@@ -31,7 +31,7 @@
 | 順序 | 平台 | 研究任務 | 裝置數 | 指標 | 時間點 | 來源 | 備註 |
 |---|---|---|---|---|---|---|---|
 | 1 | Linux | —（主線） | 桌面份額 6.12% | StatCounter 桌面網頁瀏覽份額 | 2026-11 | https://gs.statcounter.com/os-market-share/desktop/worldwide | 使用者決定第一，不依市佔率 |
-| 2 | Android（手機、平板） | X0-android | 超過 30 億 | 活躍裝置 | 2026-05 | Google I/O 2026，二手報導 https://techeconomy.ng/12-major-andriod-annoucements-at-google-i-o-2026-gemini-ai-transforms-smartphones | Google 沒有寫明是月活躍 |
+| 2 | Android（手機、平板） | X0-android | 超過 30 億 | 活躍裝置 | 2026-05 | Google I/O 2026，二手報導 https://techeconomy.ng/12-major-andriod-annoucements-at-google-i-o-2026-gemini-ai-transforms-smartphones | Google 沒有寫明是月活躍。X0-android 結論：預期不可行，等 T1 實測（lead 決定 61） |
 | 3 | iOS（iPhone、iPad） | X0-ios | 超過 16 億（只算 iPhone） | 使用中的 iPhone（估計） | 2026 年底預估 | Morgan Stanley，引自 AppleInsider https://appleinsider.com/articles/26/11/17/iphone-relatively-safe-while-the-rest-of-the-smartphone-market-contracts | 加上 iPad 後多於 Windows。Apple 全產品活躍裝置超過 25 億（Apple 8-K，2025-12-27） |
 | 4 | Windows | X0-windows | 超過 16 億 | 月活躍裝置 | 2026-04-29 | Microsoft FY26 Q3 https://www.microsoft.com/en-us/investor/events/fy-2026/earnings-fy-2026-q3 | |
 | 5 | Android TV／Google TV | X0-androidtv | 超過 3 億 | 月活躍裝置 | 2026-05-19 | Google Android Developers Blog https://android-developers.googleblog.com/2026/05/increase-google-tv-app-discovery.html | |

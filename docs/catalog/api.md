@@ -633,7 +633,7 @@ B4 的交接單 Scope 必須包含 `src/msl.rs` 與 `src/netflix.rs`。
   1. `Site`（`src/msl.rs:67-76`）加 3 個欄位：`auth_url`、`api_url`、`profile_guid`（1.2 節）。`Site::fetch`（`src/msl.rs:89-126`）已經解析 reactContext，只要多讀 3 個路徑。
   2. `Cookies::header`（`src/msl.rs:57-63`）改成公開。`catalog.rs` 組 `Cookie` header 時要用它。
   3. `Msl::handshake`（`src/msl.rs:168`）取得 `Cookies` 與 `Site` 的所有權。兩個型別（`src/msl.rs:40`、`:67`）都沒有 `Clone`。`nfview browse` 在同一個程序中同時要 `Catalog` 與 `Msl`。建議 `Cookies` 加 `Clone`，`Site` 改成共用的 `Arc<RwLock<Site>>`，交給 `Catalog` 與 `Msl`。
-  4. `Catalog` 收到 404 後重新抓 `/browse`，更新 `Site`（6.2 節）。`Msl` 必須讀到同一份 `Site`，`build_identifier`（查詢字串的 `uiversion`）才會跟著更新。用第 3 項的 `Arc<RwLock<Site>>` 處理。`Msl` 內讀 `self.site` 的地方（`src/msl.rs:256-266`、`:275`、`:327-379`、`:382-398`）改成先取讀取鎖。
+  4. `Catalog` 收到 404 後重新抓 `/browse`，更新 `Site`（6.2 節）。`Msl` 必須讀到同一份 `Site`，`build_identifier`（查詢字串的 `uiversion`）才會跟著更新。用第 3 項的 `Arc<RwLock<Site>>` 處理。`Msl` 內讀 `self.site` 的地方（`src/msl.rs:256-266`、`:275`、`:282`、`:327-379`、`:382-398`）改成先取讀取鎖。`Msl::site()`（`src/msl.rs:222-224`）回傳 `&Site`，改成 `RwLock` 後不能照原樣回傳。它現在沒有呼叫端，B1 刪除它。
 - 新指令 `src/bin/nfview/commands/catalog.rs`：印出首頁、詳細資料、季與集、搜尋結果（REQ-BRW-002、003）。
 
 ### 6.2 公開 API 草案
@@ -723,12 +723,15 @@ fn list_refs<'a>(graph: &'a Value, list: &'a Value) -> Vec<&'a Value>; // 依數
 - `row` 用首頁回傳的 `RowId`（list id 加上首頁的 `generation`）指定一排，不用 `context`。原因：原始碼沒有證明一般分類排的 `context` 不重複（2.1.1 節）。
 - list id 過期時重新取得首頁，規則如下：
   1. 如果 `RowId.generation` 比 `Catalog` 目前的首頁舊，`row` 回傳 `CatalogError::StaleRow`，不送請求。
-  2. 如果回應沒有 `lists.<list id>`，或它是 `sentinel`，`row` 回傳 `CatalogError::StaleRow`。
-  3. 首頁快取超過 10 分鐘（6.3 節）時，下一次 `home` 重新取得首頁，`generation` 加 1。
-  4. 呼叫端收到 `StaleRow` 時，呼叫 `home` 取得新首頁，用新的 `Row` 取代舊的，再從同一個 `from` 取資料。
+  2. 如果回應沒有 `lists.<list id>`，或它是 `sentinel`，`row` 回傳 `CatalogError::StaleRow`。同時，`Catalog` 丟掉首頁快取。
+  3. 首頁快取不存在，或超過 10 分鐘（6.3 節）時，下一次 `home` 重新取得首頁，`generation` 加 1。所以規則 2 之後的 `home` 一定拿到新的 list id，不會再拿到同一個失效的 id。
+  4. 呼叫端收到 `StaleRow` 時，呼叫 `home` 取得新首頁。新首頁中排的順序可能改變。呼叫端用 `context` 加上 `name` 比對，找出對應的新排。用新排取代舊排，再從同一個 `from` 取資料。
+  5. 如果新首頁中找不到 `context` 與 `name` 都相同的排，焦點回到第 1 排，從 `from` 0 開始。
+  6. 如果新首頁的同一排再回傳 `StaleRow`，呼叫端不再重試，顯示 REQ-BRW-004 的訊息與「重試」按鈕。這條規則防止伺服器行為和預期不同時出現迴圈。
 - `continue_watching` 用 `context` 等於 `continueWatching` 找排。參考實作也這樣做（2.6 節）。
 - 所有函式都是同步的 blocking 呼叫（`ureq`，和 `src/msl.rs` 相同）。GUI 在背景執行緒呼叫，用 channel 收結果。
 - 收到 HTTP 404 或 401 時，內部重新抓 `/browse` 更新 `Site`，再試 1 次（1.7 節）。`Site` 放在和 `Msl` 共用的 `Arc<RwLock<Site>>` 中（6.1 節）。
+- 重新抓 `/browse` 最多要 8 秒（1.7 節的逾時）。抓取時不可拿著鎖。先在鎖外抓新的 `Site`，抓到後再取寫入鎖，只做替換。這樣重新整理時，播放中的 `Msl` 事件請求仍可以取讀取鎖。
 - 連線錯誤試 3 次（REQ-BRW-004）。3 次都失敗時回傳 `CatalogError::Network`。
 - `CatalogError` 與 log 不可含 cookie、`authURL`、回應本文。
 
@@ -766,6 +769,6 @@ fn list_refs<'a>(graph: &'a Value, list: &'a Value) -> Vec<&'a Value>; // 依數
 | Q8 | B1 | 回應時間與速率 | B1 指令連續查首頁 5 次，每次間隔 10 秒。再查 5 部片的詳細資料、1 部影集 3 季的集清單、6 個搜尋字。每次印出耗時 | 首頁（`/browse` 加首頁 shakti 請求）每次總時間 < 5 秒（REQ-BRW-010）。詳細資料每次 < 2 秒（REQ-BRW-020）。季的集清單每次 < 2 秒（REQ-BRW-021）。搜尋每次 < 3 秒（REQ-BRW-030、031）。不出現 HTTP 429 或 403 |
 | Q9 | B4 | 回報失敗不影響播放 | 播放中中斷網路 5 秒再恢復 | log 有回報失敗紀錄，播放繼續 |
 | Q10 | B1 | `profile_guid` header 的作用 | B1 指令印出首頁，比對網頁版目前 profile 的首頁 | 兩者相同 |
-| Q11 | G6-SEEK、B4 | 從書籤位置開始播放（REQ-BRW-023） | 播放 1 部電影到 10:00 後結束。從「繼續觀看」再開啟（2.6 節的 `bookmarkPosition`，3.4 節的跳轉） | 開始時間和書籤位置相差小於 30 秒 |
+| Q11 | G6-SEEK、B4 | 從書籤位置開始播放（REQ-BRW-023） | 播放 1 部電影到 10:00 後結束。從「繼續觀看」再開啟（2.6 節的 `bookmarkPosition`，3.4 節的跳轉） | 開始時間和書籤位置相差小於 30 秒。Q4 確認影集書籤指哪一集後，再用 1 集測同樣的步驟（REQ-BRW-023 的驗收用 1 集），預期結果相同 |
 | Q12 | B1 | B1～B3 沒有請求片名標誌圖（REQ-BRW-072） | 不需要請求。檢查 B1～B3 的程式與 log | 沒有 `artWorkByType` 請求。顯示的圖片只有 `boxarts` 與 `interestingMoment` |
 | Q13 | B1 | 舊 list id 失效時的回應形式 | B1 指令印出首頁，記下 1 個 list id。15 分鐘後重新取得首頁，再用舊 list id 查 2.1.1 節的整排請求 | 記下回應：沒有 `lists.<list id>`、`sentinel`，或仍有資料。B1 依結果確認 `StaleRow` 的判斷 |

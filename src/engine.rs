@@ -27,6 +27,16 @@
 //! `Engine::finish` stops every thread and joins the CDM thread after it dropped the `Cdm`
 //! (DEF-EXIT-SEGV). Call it before main returns.
 //!
+//! Seek, plan A (G6-SEEK-FIX2, lead decision 64): when the title has a lower-resolution
+//! video file (`testcontent::video_alternates`, the height nearest 480p), the first video
+//! fragment after a seek comes from it (fewer bytes before the first frame), then the main
+//! file goes on at the next fragment. Both files go through the same CDM path
+//! (`DecryptAndDecodeFrame`); a clear file for an encrypted title is never used (decision
+//! 54). Without a usable key for it in the license: `seek lowres=off reason=nokey`, seeks
+//! use the main file. Each seek logs `seek lowres=on|off`, the switch back logs its time.
+//! Plan C: a seek interrupts the old generation's request while it waits for the response
+//! headers (`open_interruptible`), not only between reads.
+//!
 //! `NFVIEW_SEEK_TRACE=1`: one `[seek-trace]` line on stderr per seek, the time of each step
 //! from the call (`SeekTrace`, TD-SEEK-LATENCY). Unset: no output, no time taken.
 
@@ -41,7 +51,7 @@ use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -90,6 +100,25 @@ const LATE_US: i64 = 80_000;
 const REBUFFER_FRAMES: i64 = 4;
 /// The seek target is kept this far before the end (REQ-PLAY-022).
 const END_MARGIN_S: f64 = 0.5;
+/// Plan A: the alternate video file nearest this height is used for the first fragment
+/// after a seek (lead decision 64).
+const LOWRES_HEIGHT: u32 = 480;
+/// `Msg::Init` track of the video stream: the main file, or the low-resolution one.
+const V_MAIN: usize = 0;
+const V_LOW: usize = 1;
+/// How often a download thread waiting for response headers checks for a new request
+/// (plan C).
+const OPEN_POLL: Duration = Duration::from_millis(5);
+/// After a seek to less than this before the end of its fragment, the request for the next
+/// fragment goes out at once, beside the first one: its response time (TTFB 0.2-0.8 s) is
+/// not added when the next fragment is needed early. At 716 s the audio fragment ends
+/// 11 ms after the target (G6-SEEK-FIX2).
+const PREOPEN_US: i64 = 1_000_000;
+
+/// A fragment body being read.
+type Body = Box<dyn Read + Send>;
+/// Result of a request on its helper thread (`spawn_open`).
+type Opening = Receiver<Result<Body>>;
 
 pub struct Options {
     /// Stop after this many seconds of play.
@@ -207,6 +236,18 @@ struct Req {
     target: [i64; 2],
     /// Audio track index into `Source::audio`.
     track: usize,
+    /// When the last seek was asked (the plan A switch-back log).
+    seek_at: Option<Instant>,
+}
+
+/// Plan A state (`Shared::lowres`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Lowres {
+    /// Until the CDM thread has checked the keys of the license.
+    Wait,
+    On,
+    /// Not used; the reason is logged with each seek.
+    Off(&'static str),
 }
 
 struct Shared {
@@ -242,6 +283,7 @@ struct Shared {
     gui: Mutex<GuiStats>,
     /// `NFVIEW_SEEK_TRACE=1` only; None: no time is taken.
     trace: Option<SeekTrace>,
+    lowres: Mutex<Lowres>,
 }
 
 /// Rows of `SeekTrace` (VIDEO and AUDIO are the download, CDM and decode steps).
@@ -346,7 +388,7 @@ impl Shared {
             waker: Mutex::new(None),
             error: Mutex::new(None),
             net_error: Mutex::new(None),
-            req: Mutex::new(Req { g: [0, 0], target: [UNSET, UNSET], track: 0 }),
+            req: Mutex::new(Req { g: [0, 0], target: [UNSET, UNSET], track: 0, seek_at: None }),
             req_cv: Condvar::new(),
             audio_origin_us: AtomicI64::new(UNSET),
             audio_end_gen: AtomicU64::new(u64::MAX),
@@ -359,6 +401,7 @@ impl Shared {
             decode_errors: AtomicU64::new(0),
             gui: Mutex::new(GuiStats::default()),
             trace: None,
+            lowres: Mutex::new(Lowres::Off("notrack")),
         }
     }
     fn wake(&self) {
@@ -447,6 +490,61 @@ fn load_index(t: &Track) -> Result<Indexed> {
     Ok(Arc::new((init[s..e].to_vec(), index)))
 }
 
+/// Plan A, the index of the alternate video in `heights` for the first fragment after a
+/// seek: the height nearest `LOWRES_HEIGHT` below `main` (the lower one on a tie). None: no
+/// lower alternate, plan A is off.
+fn pick_lowres(main: u32, heights: &[u32]) -> Option<usize> {
+    heights.iter().enumerate().filter(|(_, h)| **h < main).min_by_key(|(_, h)| (h.abs_diff(LOWRES_HEIGHT), **h)).map(|(i, _)| i)
+}
+
+/// Plan A: the low-resolution file may stand in for the main one only when it is lower and
+/// encrypted the same way (an encrypted title never uses a clear file, decision 54).
+/// `Err(reason)` for the `seek lowres=off` log.
+fn lowres_check(main: &mp4::VideoInfo, low: &mp4::VideoInfo) -> Result<(), &'static str> {
+    if low.height >= main.height {
+        return Err("notlower");
+    }
+    match (&main.crypto, &low.crypto) {
+        (Some(m), Some(l)) if m.scheme == l.scheme => Ok(()),
+        (None, None) => Ok(()),
+        (Some(_), None) => Err("clear"),
+        _ => Err("scheme"),
+    }
+}
+
+/// Plan A at the start: the low-resolution file, its index and key id (None: clear), or
+/// why plan A is off. Logs the result.
+fn lowres_start(main_moov: &[u8], low: Option<(Track, Result<Indexed>)>) -> Result<(Track, Indexed, Option<[u8; 16]>), &'static str> {
+    let r = (|| {
+        let Some((t, ix)) = low else { return Err("notrack") };
+        let ix = ix.map_err(|e| {
+            eprintln!("[engine] seek lowres: index of the alternate file failed: {e:#}");
+            "index"
+        })?;
+        let (main, lo) = match (mp4::video_info(main_moov), mp4::video_info(&ix.0)) {
+            (Ok(m), Ok(l)) => (m, l),
+            _ => return Err("info"),
+        };
+        lowres_check(&main, &lo)?;
+        eprintln!("[engine] seek lowres: {}x{} file for the first fragment after a seek (main {}x{}); key check after the license", lo.width, lo.height, main.width, main.height);
+        Ok((t, ix, lo.crypto.map(|c| c.kid)))
+    })();
+    if let Err(reason) = r {
+        eprintln!("[engine] seek lowres=off reason={reason}");
+    }
+    r
+}
+
+/// Plan A after the license: on when the low-resolution file is clear (only for a clear
+/// title, `lowres_check`) or the CDM reports its key usable; else off, `nokey`.
+fn lowres_after_license(keys: &[(Vec<u8>, u32)], kid: Option<[u8; 16]>) -> Lowres {
+    match kid {
+        None => Lowres::On,
+        Some(k) if keys.iter().any(|(id, st)| id[..] == k[..] && *st == cdm::KEY_USABLE) => Lowres::On,
+        Some(_) => Lowres::Off("nokey"),
+    }
+}
+
 /// Owner of the playback threads. Keep it in main; give the `View` to the GUI.
 pub struct Engine {
     sh: Arc<Shared>,
@@ -458,13 +556,20 @@ pub struct Engine {
 impl Engine {
     pub fn start(opts: Options) -> Result<(Engine, View)> {
         let content = opts.content;
-        // Seek indexes of the video and the first audio track, in parallel.
-        let (vidx, aidx) = std::thread::scope(|s| {
+        // Plan A: the alternate video file nearest 480p (its height is checked below).
+        let alts = testcontent::video_alternates(&content.video.url);
+        let heights: Vec<u32> = alts.iter().map(|a| a.0).collect();
+        let alt = pick_lowres(u32::MAX, &heights).map(|i| Track { url: alts[i].1.clone(), sidx: None });
+        // Seek indexes of the video, the first audio track and the alternate, in parallel.
+        let (vidx, aidx, lidx) = std::thread::scope(|s| {
+            let join = |h: std::thread::ScopedJoinHandle<'_, Result<Indexed>>| h.join().unwrap_or_else(|_| Err(anyhow!("index thread panicked")));
             let a = s.spawn(|| load_index(&content.audio[0].track));
+            let l = alt.as_ref().map(|t| s.spawn(move || load_index(t)));
             let v = load_index(&content.video);
-            (v, a.join().unwrap_or_else(|_| Err(anyhow!("index thread panicked"))))
+            (v, join(a), l.map(join))
         });
         let (vidx, aidx) = (vidx?, aidx?);
+        let low = lowres_start(&vidx.0, alt.zip(lidx));
         let duration = movie_duration_us(&vidx.0).unwrap_or((vidx.1.duration_secs() * 1e6) as i64);
         eprintln!(
             "[engine] {}: video {} fragments, audio {} tracks ({}), duration {:.3}s",
@@ -476,6 +581,11 @@ impl Engine {
         );
         let mut shared = Shared::new(duration);
         shared.trace = SeekTrace::from_env();
+        if let Err(r) = low {
+            *shared.lowres.get_mut().unwrap() = Lowres::Off(r);
+        } else {
+            *shared.lowres.get_mut().unwrap() = Lowres::Wait;
+        }
         let sh = Arc::new(shared);
         let audio = if opts.no_audio {
             eprintln!("[engine] audio off (NFVIEW_NO_AUDIO); using the monotonic clock");
@@ -499,8 +609,19 @@ impl Engine {
         let (ftx, frx) = mpsc::sync_channel(FRAME_CHAN);
         let (vtx, vrx) = mpsc::sync_channel(FRAG_CHAN);
         let mut threads = Vec::new();
-        let vcache = HashMap::from([(content.video.url.clone(), vidx)]);
-        let mut downloads = vec![spawn_download("download-video", vec![content.video.clone()], vcache, vtx, sh.clone(), VIDEO)?];
+        let mut vcache = HashMap::from([(content.video.url.clone(), vidx)]);
+        let mut vurls = vec![content.video.clone()];
+        // Some(key id of the low-resolution file, None when it is clear): the CDM thread
+        // checks it after the license.
+        let low_kid = match low {
+            Ok((t, ix, kid)) => {
+                vcache.insert(t.url.clone(), ix);
+                vurls.push(t);
+                Some(kid)
+            }
+            Err(_) => None,
+        };
+        let mut downloads = vec![spawn_download("download-video", vurls, vcache, vtx, sh.clone(), VIDEO)?];
         let (arx, autx) = match &pcm {
             Some(p) => {
                 let (atx, arx) = mpsc::sync_channel(FRAG_CHAN);
@@ -522,7 +643,7 @@ impl Engine {
         let langs_view = content.audio.iter().map(|t| t.name.clone()).collect();
         let (s, p, inject, l) = (sh.clone(), pcm.clone(), opts.inject_decode_err, langs.clone());
         let (pssh, license) = (content.pssh, content.license);
-        let cdm = std::thread::Builder::new().name("cdm".into()).spawn(move || cdm_main(&s, vrx, ftx, arx, autx, p, inject, &pssh, license, l))?;
+        let cdm = std::thread::Builder::new().name("cdm".into()).spawn(move || cdm_main(&s, vrx, ftx, arx, autx, p, inject, &pssh, license, l, low_kid))?;
         threads.push(("cdm", cdm));
         threads.extend(downloads);
 
@@ -992,6 +1113,7 @@ impl View {
             let mut r = self.sh.req.lock().unwrap();
             r.g = self.g;
             r.target = [us, us];
+            r.seek_at = Some(now);
             self.sh.req_cv.notify_all();
         }
         self.sh.net_error.lock().unwrap().take();
@@ -1530,8 +1652,10 @@ fn download_main(urls: &[Track], mut cache: HashMap<String, Indexed>, tx: &SyncS
             return;
         }
         let (g, target, track) = sh.request(idx);
-        let ti = if idx == AUDIO { track.min(urls.len() - 1) } else { 0 };
-        match download_job(&agent, &urls[ti], ti, &mut cache, tx, sh, idx, g, target) {
+        // Video: urls[0] is the main file, urls[1] the plan A low-resolution one.
+        let ti = if idx == AUDIO { track.min(urls.len() - 1) } else { V_MAIN };
+        let low = if idx == VIDEO { urls.get(V_LOW) } else { None };
+        match download_job(&agent, &urls[ti], ti, low, &mut cache, tx, sh, idx, g, target) {
             Ok(JobEnd::Done) => {
                 if !send(tx, sh, idx, Msg::End(g)) {
                     return;
@@ -1597,12 +1721,14 @@ fn send(tx: &SyncSender<Msg>, sh: &Shared, idx: usize, msg: Msg) -> bool {
 
 /// Stream `url` from the fragment that holds `target` (UNSET: the first). Reconnects with
 /// Range at the next fragment after a network error (also when the server closed the
-/// connection during a long pause: an early end of the body).
+/// connection during a long pause: an early end of the body). Video after a seek with
+/// `low` (plan A): that fragment comes from `low`, the rest from `url`.
 #[allow(clippy::too_many_arguments)]
 fn download_job(
     agent: &ureq::Agent,
     t: &Track,
     track: usize,
+    low: Option<&Track>,
     cache: &mut HashMap<String, Indexed>,
     tx: &SyncSender<Msg>,
     sh: &Shared,
@@ -1627,10 +1753,106 @@ fn download_job(
     // The target is a presentation time; the sidx times are media times (G7-AV).
     let origin = mp4::edit_list(moov).ok().flatten().map_or(0, |e| e.origin_us);
     let mut next = if target == UNSET { 0 } else { index.locate(target.saturating_add(origin) as f64 / 1e6) };
+    // Plan A: the low-resolution file and its fragment for `next`.
+    let lowres = if idx == VIDEO && target != UNSET {
+        let state = *sh.lowres.lock().unwrap();
+        let plan = match (state, low.and_then(|l| cache.get(&l.url).map(|ix| (l, ix.clone())))) {
+            (Lowres::On, Some((l, lix))) => lowres_fragment(index, origin, next, &lix, target).map(|i| (l, lix, i)),
+            (Lowres::On, None) => Err("notrack"),
+            (Lowres::Wait, _) => Err("nolicense"),
+            (Lowres::Off(r), _) => Err(r),
+        };
+        match &plan {
+            Ok((_, lix, _)) => {
+                let h = mp4::video_info(&lix.0).map_or(0, |v| v.height);
+                eprintln!("[engine] seek lowres=on generation {g}: fragment {} from the {h}p file, then the main file", next + 1);
+            }
+            Err(r) => eprintln!("[engine] seek lowres=off reason={r} generation {g}"),
+        }
+        plan.ok()
+    } else {
+        None
+    };
     if let Some(tr) = &sh.trace {
         tr.mark(idx, TR_LOCATE, g);
-        if let Some(f) = index.fragments.get(next) {
-            tr.put(idx, TR_BYTES, g, f.size as u64);
+        let bytes = match &lowres {
+            Some((_, lix, i)) => lix.1.fragments.get(*i).map(|f| f.size),
+            None => index.fragments.get(next).map(|f| f.size),
+        };
+        if let Some(b) = bytes {
+            tr.put(idx, TR_BYTES, g, b as u64);
+        }
+    }
+    // Seek close to the end of the first fragment: request the next one of the main file now.
+    let mut pre: Option<(usize, Opening)> = None;
+    if target != UNSET
+        && let Some((_, end)) = index.bounds_us(next)
+        && end - origin - target < PREOPEN_US
+        && next + 1 < n
+    {
+        let (a, u, x, i) = (agent.clone(), url.to_string(), ix.clone(), next + 1);
+        match spawn_open(idx, move || -> Result<Body> { Ok(Box::new(seek_index::open_fragment(&a, &u, &x.1, i, 0)?)) }) {
+            Ok(rx) => {
+                eprintln!("[engine] seek {} generation {g}: target {:.3}s before the end of its fragment, fragment {} requested now", STREAM[idx], (end - origin - target) as f64 / 1e6, i + 1);
+                pre = Some((i, rx));
+            }
+            Err(e) => eprintln!("[engine] seek {}: early request not started: {e:#}", STREAM[idx]),
+        }
+    }
+    // One fragment: `Ok(None)` when it is complete, `Ok(Some(end))` when the job ends.
+    let mut fetch = |furl: &str, fix: &Indexed, i: usize, seq: u32| -> Result<Option<JobEnd>> {
+        let total = fix.1.fragments[i].size as usize;
+        if total > MAX_FRAG_BYTES {
+            sh.fail(format!("影片資料損壞，已停止播放（{} fragment {seq} 大小 {total} bytes，超過上限 {MAX_FRAG_BYTES}）。請關閉視窗後重新播放。", STREAM[idx]));
+            return Ok(Some(JobEnd::Failed));
+        }
+        let mut rx = FragRx { seq, total, pos: 0, head: Vec::new(), buf: None };
+        let mut early = match pre.take() {
+            Some((pi, rx)) if pi == i && furl == url => Some(rx),
+            other => {
+                pre = other;
+                None
+            }
+        };
+        let open = |pos: u64| -> Result<Option<Body>> {
+            netinject::check(Scope::Media)?;
+            sh.trace(idx, TR_REQ, g);
+            let r = match early.take() {
+                // The early request reads from the start; a reconnect makes a new one.
+                Some(rx) if pos == 0 => wait_open(sh, idx, g, &rx)?,
+                _ => {
+                    let (a, u, x) = (agent.clone(), furl.to_string(), fix.clone());
+                    open_interruptible(sh, idx, g, move || -> Result<Body> { Ok(Box::new(seek_index::open_fragment(&a, &u, &x.1, i, pos)?)) })?
+                }
+            };
+            if r.is_some() {
+                sh.trace(idx, TR_TTFB, g);
+            }
+            Ok(r)
+        };
+        let deliver = |frag| {
+            sh.trace(idx, TR_MOOF, g);
+            send(tx, sh, idx, Msg::Frag(g, frag))
+        };
+        match fetch_fragment(sh, idx, g, &mut retries, &mut rx, open, deliver)? {
+            None => Ok(Some(JobEnd::Superseded)),
+            Some(Some(end)) => Ok(Some(end)),
+            Some(None) => {
+                sh.trace(idx, TR_FRAG, g);
+                Ok(None)
+            }
+        }
+    };
+    if let Some((l, lix, i)) = &lowres {
+        if !send(tx, sh, idx, Msg::Init(g, lix.0.clone(), V_LOW)) {
+            return Ok(JobEnd::Closed);
+        }
+        if let Some(end) = fetch(&l.url, lix, *i, next as u32 + 1)? {
+            return Ok(end);
+        }
+        next += 1;
+        if sh.current_gen(idx) != g || sh.stopped() {
+            return Ok(JobEnd::Superseded);
         }
     }
     if !send(tx, sh, idx, Msg::Init(g, moov.clone(), track)) {
@@ -1643,41 +1865,63 @@ fn download_job(
         if sh.current_gen(idx) != g || sh.stopped() {
             return Ok(JobEnd::Superseded);
         }
-        let total = index.fragments[next].size as usize;
-        if total > MAX_FRAG_BYTES {
-            sh.fail(format!(
-                "影片資料損壞，已停止播放（{} fragment {} 大小 {total} bytes，超過上限 {MAX_FRAG_BYTES}）。請關閉視窗後重新播放。",
-                STREAM[idx],
-                next + 1
-            ));
-            return Ok(JobEnd::Failed);
+        if let Some(end) = fetch(url, &ix, next, next as u32 + 1)? {
+            return Ok(end);
         }
-        let mut rx = FragRx { seq: next as u32 + 1, total, pos: 0, head: Vec::new(), buf: None };
-        let open = |pos: u64| -> Result<_> {
-            netinject::check(Scope::Media)?;
-            sh.trace(idx, TR_REQ, g);
-            let r = seek_index::open_fragment(agent, url, index, next, pos)?;
-            sh.trace(idx, TR_TTFB, g);
-            Ok(r)
-        };
-        let deliver = |frag| {
-            sh.trace(idx, TR_MOOF, g);
-            send(tx, sh, idx, Msg::Frag(g, frag))
-        };
-        match fetch_fragment(sh, idx, g, &mut retries, &mut rx, open, deliver)? {
-            None => return Ok(JobEnd::Superseded),
-            Some(Some(end)) => return Ok(end),
-            Some(None) => {
-                sh.trace(idx, TR_FRAG, g);
-                next += 1
-            }
-        }
+        next += 1;
     }
     Ok(JobEnd::Done)
 }
 
+/// Plan A: the fragment of the low-resolution file `lix` that stands in for fragment `next`
+/// of the main file (`main`, edit list origin `origin` µs) at a seek to `target` µs. It must
+/// cover the same presentation times, so the main file goes on at `next + 1` without a gap
+/// or an overlap (frames never go back). `Err("unaligned")` when it does not.
+fn lowres_fragment(main: &SegIndex, origin: i64, next: usize, lix: &Indexed, target: i64) -> Result<usize, &'static str> {
+    let lorigin = mp4::edit_list(&lix.0).ok().flatten().map_or(0, |e| e.origin_us);
+    let i = lix.1.locate(target.saturating_add(lorigin) as f64 / 1e6);
+    let m = main.bounds_us(next).map(|(a, b)| (a - origin, b - origin));
+    let l = lix.1.bounds_us(i).map(|(a, b)| (a - lorigin, b - lorigin));
+    match (m, l) {
+        (Some(m), Some(l)) if m == l => Ok(i),
+        _ => Err("unaligned"),
+    }
+}
+
+/// Plan C: run `open` (connect, request, response headers) on a helper thread and wait for
+/// it, a new request (seek, track switch) or `stop`. `Ok(None)` for the last two: the
+/// helper ends on its own and drops its response, so that connection closes and does not go
+/// back to the agent's pool (a reused connection was not faster, `docs/perf/seek.md`).
+fn open_interruptible<R: Send + 'static>(sh: &Shared, idx: usize, g: u64, open: impl FnOnce() -> Result<R> + Send + 'static) -> Result<Option<R>> {
+    wait_open(sh, idx, g, &spawn_open(idx, open)?)
+}
+
+/// Start `open` on a helper thread (`open_interruptible`).
+fn spawn_open<R: Send + 'static>(idx: usize, open: impl FnOnce() -> Result<R> + Send + 'static) -> Result<Receiver<Result<R>>> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    std::thread::Builder::new().name(format!("open-{}", STREAM[idx])).spawn(move || {
+        let _ = tx.send(open());
+    })?;
+    Ok(rx)
+}
+
+/// Wait for a request started by `spawn_open` (`open_interruptible`).
+fn wait_open<R>(sh: &Shared, idx: usize, g: u64, rx: &Receiver<Result<R>>) -> Result<Option<R>> {
+    loop {
+        match rx.recv_timeout(OPEN_POLL) {
+            Ok(r) => return r.map(Some),
+            Err(RecvTimeoutError::Timeout) => {
+                if sh.current_gen(idx) != g || sh.stopped() {
+                    return Ok(None);
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => bail!("{} request thread ended without a result", STREAM[idx]),
+        }
+    }
+}
+
 /// Read the fragment of `rx` with retries. `open(pos)` opens its body from byte `pos` (a
-/// reconnect goes on at the byte reached); `deliver` takes the fragment once its moof is in
+/// reconnect goes on at the byte reached; `None`: a new request came first); `deliver` takes the fragment once its moof is in
 /// (false: the CDM thread left). `Ok(None)`: a new request came during a retry wait;
 /// `Ok(Some(None))`: the fragment is complete (the retry count starts again);
 /// `Ok(Some(Some(end)))`: the job ends.
@@ -1687,12 +1931,12 @@ fn fetch_fragment<R: Read>(
     g: u64,
     retries: &mut Retries,
     rx: &mut FragRx,
-    mut open: impl FnMut(u64) -> Result<R>,
+    mut open: impl FnMut(u64) -> Result<Option<R>>,
     mut deliver: impl FnMut(Frag) -> bool,
 ) -> Result<Option<Option<JobEnd>>> {
     let total = rx.total;
     let r = retrying(sh, idx, g, retries, || {
-        let mut rd = open(rx.pos as u64)?;
+        let Some(mut rd) = open(rx.pos as u64)? else { return Ok(Some(JobEnd::Superseded)) };
         let mut chunk = vec![0u8; 64 << 10];
         while rx.pos < total {
             if sh.current_gen(idx) != g || sh.stopped() {
@@ -1859,6 +2103,7 @@ fn cdm_main(
     pssh: &[u8],
     mut license: Box<dyn LicenseProvider>,
     langs: Vec<Arc<str>>,
+    low_kid: Option<Option<[u8; 16]>>,
 ) {
     let mut c = match cdm::Cdm::load(crate::DEFAULT_CDM, &crate::storage_dir()) {
         Ok(c) => c,
@@ -1879,6 +2124,10 @@ fn cdm_main(
         last_ts: None,
         fed: 0,
         dec_at: None,
+        track: V_MAIN,
+        fed_since_init: false,
+        switch_to: None,
+        log_back: false,
     };
     let mut a = match (arx, autx) {
         (Some(rx), Some(tx)) => Some(AudioTrack {
@@ -1904,7 +2153,17 @@ fn cdm_main(
         &mut c,
         &mut *license,
         |l, c| l.license(c, pssh),
-        |c| cdm_loop(c, sh, &mut v, &mut a, pcm.as_deref()),
+        |c| {
+            if let Some(kid) = low_kid {
+                let l = lowres_after_license(&c.keys(), kid);
+                match l {
+                    Lowres::Off(r) => eprintln!("[engine] seek lowres=off reason={r}"),
+                    _ => eprintln!("[engine] seek lowres: key of the low-resolution file usable"),
+                }
+                *sh.lowres.lock().unwrap() = l;
+            }
+            cdm_loop(c, sh, &mut v, &mut a, pcm.as_deref())
+        },
         |l| {
             l.release();
         },
@@ -2015,6 +2274,15 @@ struct VideoTrack {
     /// started (only for `SeekTrace`).
     fed: u64,
     dec_at: Option<Instant>,
+    /// File the decoder is configured for (`V_MAIN`, `V_LOW`; plan A).
+    track: usize,
+    /// A sample went to the decoder since it was configured or reset.
+    fed_since_init: bool,
+    /// Plan A switch in the middle of a generation: (moov, track) to configure once the
+    /// decoder has given out the frames of the other file (flush).
+    switch_to: Option<(Vec<u8>, usize)>,
+    /// Log the first frame after the switch back to the main file.
+    log_back: bool,
 }
 
 impl VideoTrack {
@@ -2032,9 +2300,40 @@ impl VideoTrack {
         self.fails_in_row = 0;
         self.last_ts = None;
         self.fed = 0;
+        self.switch_to = None;
+        self.log_back = false;
         if self.info.is_some() {
             c.reset_decoder(cdm::StreamType::Video);
         }
+        self.fed_since_init = false;
+    }
+
+    /// Configure the decoder for the file of `moov` (`track`: `V_MAIN` or `V_LOW`).
+    fn configure(&mut self, c: &mut cdm::Cdm, moov: &[u8], track: usize) -> Result<()> {
+        let vi = mp4::video_info(moov)?;
+        let cbcs = vi.crypto.as_ref().is_some_and(|c| &c.scheme == b"cbcs");
+        let first = self.info.is_none();
+        let t0 = Instant::now();
+        if !first {
+            c.deinit_video();
+        }
+        c.init_video_h264(vi.width, vi.height, &[], cbcs)?;
+        if first {
+            eprintln!("video {}x{} timescale {}", vi.width, vi.height, vi.timescale);
+        } else {
+            let which = if track == V_LOW { "low-resolution" } else { "main" };
+            eprintln!("[engine] video decoder {}x{} ({which} file, generation {}) in {:.1} ms", vi.width, vi.height, self.g, t0.elapsed().as_secs_f64() * 1000.0);
+        }
+        let (ps, len_size) = mp4::avcc_annexb(&vi.avcc);
+        if len_size != 4 {
+            bail!("NAL length size {len_size} not supported");
+        }
+        let trex = mp4::trex_default_duration(moov).unwrap_or(0);
+        let origin = if first { edit_origin("video", moov)? } else { mp4::edit_list(moov)?.map_or(0, |e| e.origin_us) };
+        self.info = Some((vi, ps, trex, origin));
+        self.track = track;
+        self.fed_since_init = false;
+        Ok(())
     }
 
     /// Do one unit of work. Returns false when blocked or idle.
@@ -2059,6 +2358,18 @@ impl VideoTrack {
         if self.done {
             return Ok(false);
         }
+        if self.switch_to.is_some() {
+            // Plan A: the last frames of the other file first, then the new configuration.
+            match c.decode(None, 0)? {
+                Some(f) => self.emit(f, sh),
+                None => {
+                    let (moov, t) = self.switch_to.take().unwrap();
+                    self.configure(c, &moov, t)?;
+                    self.log_back = t == V_MAIN;
+                }
+            }
+            return Ok(true);
+        }
         if self.flushing {
             match c.decode(None, 0)? {
                 Some(f) => self.emit(f, sh),
@@ -2081,19 +2392,11 @@ impl VideoTrack {
             return Ok(true);
         }
         match sh.frag_recv(VIDEO, &self.rx) {
-            Ok(Msg::Init(g, moov, _)) if g == self.g => {
-                if self.info.is_none() {
-                    let vi = mp4::video_info(&moov)?;
-                    let cbcs = vi.crypto.as_ref().is_some_and(|c| &c.scheme == b"cbcs");
-                    c.init_video_h264(vi.width, vi.height, &[], cbcs)?;
-                    eprintln!("video {}x{} timescale {}", vi.width, vi.height, vi.timescale);
-                    let (ps, len_size) = mp4::avcc_annexb(&vi.avcc);
-                    if len_size != 4 {
-                        bail!("NAL length size {len_size} not supported");
-                    }
-                    let trex = mp4::trex_default_duration(&moov).unwrap_or(0);
-                    let origin = edit_origin("video", &moov)?;
-                    self.info = Some((vi, ps, trex, origin));
+            Ok(Msg::Init(g, moov, t)) if g == self.g => {
+                if self.info.is_none() || (t != self.track && !self.fed_since_init) {
+                    self.configure(c, &moov, t)?;
+                } else if t != self.track {
+                    self.switch_to = Some((moov, t));
                 }
             }
             Ok(Msg::Frag(g, frag)) if g == self.g => {
@@ -2123,6 +2426,7 @@ impl VideoTrack {
         let s = &mut cur.samples[cur.next];
         let Some(data) = cur.frag.buf.get(s.off, s.size) else { return false };
         cur.next += 1;
+        self.fed_since_init = true;
         if sh.trace.is_some() {
             self.fed += 1;
             self.dec_at = Some(Instant::now());
@@ -2160,6 +2464,11 @@ impl VideoTrack {
             sh.nonmono.fetch_add(1, Ordering::Relaxed);
         }
         self.last_ts = Some(f.ts);
+        if self.log_back {
+            self.log_back = false;
+            let after = sh.req.lock().unwrap().seek_at.map_or("-".into(), |t| format!("{:.1}", t.elapsed().as_secs_f64() * 1000.0));
+            eprintln!("[engine] seek lowres end generation {}: back to {}x{} at pts={:.3}s, {after} ms after the seek", self.g, f.width, f.height, f.ts as f64 / 1e6);
+        }
         sh.trace(VIDEO, TR_OUT, self.g);
         if let Some(t) = &sh.trace {
             t.put(VIDEO, TR_FED, self.g, self.fed);
@@ -2702,7 +3011,7 @@ mod tests {
             |pos| {
                 opens += 1;
                 let end = if opens % 2 == 0 { Some(std::io::ErrorKind::ConnectionReset) } else { None };
-                Ok(part(&body, pos, 50, end))
+                Ok(Some(part(&body, pos, 50, end)))
             },
             |_| {
                 sent += 1;
@@ -2734,11 +3043,11 @@ mod tests {
             &mut rx,
             |pos| {
                 at.push(Instant::now());
-                Ok(match at.len() {
+                Ok(Some(match at.len() {
                     1 => part(&body, pos, 100, None),                                    // early end of the body
                     2 => part(&body, pos, 100, Some(std::io::ErrorKind::ConnectionReset)), // reset
                     _ => part(&body, pos, usize::MAX, None),
-                })
+                }))
             },
             |_| true,
         );
@@ -2771,7 +3080,7 @@ mod tests {
                 if at.len() == 1 {
                     bail!("connect: connection refused");
                 }
-                Ok(part(&body, pos, usize::MAX, None))
+                Ok(Some(part(&body, pos, usize::MAX, None)))
             },
             |_| true,
         );
@@ -2786,7 +3095,7 @@ mod tests {
             0,
             &mut r,
             &mut rx,
-            |_| -> Result<Part> {
+            |_| -> Result<Option<Part>> {
                 opens += 1;
                 bail!("HTTP 503")
             },
@@ -3086,6 +3395,89 @@ mod tests {
             }
             assert!(diffs[1] <= 1_000_000 * 1024 / OUT_RATE as i64, "{}: |diff| {} µs > 1 audio frame", name, diffs[1]);
         }
+    }
+
+    #[test]
+    fn lowres_pick_nearest_480_below_main() {
+        assert_eq!(pick_lowres(1080, &[720, 480, 360]), Some(1));
+        // Nearest wins, not the next lower one.
+        assert_eq!(pick_lowres(1080, &[720, 360]), Some(1));
+        // A tie goes to the lower height.
+        assert_eq!(pick_lowres(1080, &[600, 360]), Some(1));
+        // Only heights below the main one.
+        assert_eq!(pick_lowres(480, &[480, 1080]), None);
+        assert_eq!(pick_lowres(720, &[1080, 480]), Some(1));
+        assert_eq!(pick_lowres(1080, &[]), None);
+        assert_eq!(pick_lowres(u32::MAX, &[480]), Some(0));
+    }
+
+    fn vinfo(height: u32, scheme: Option<&[u8; 4]>) -> mp4::VideoInfo {
+        let crypto = scheme.map(|s| mp4::TrackCrypto { scheme: *s, kid: [7; 16], iv_size: 8, const_iv: Vec::new(), crypt: 0, skip: 0 });
+        mp4::VideoInfo { width: height * 16 / 9, height, timescale: 90000, avcc: Vec::new(), crypto }
+    }
+
+    #[test]
+    fn lowres_check_same_protection_only() {
+        assert_eq!(lowres_check(&vinfo(1080, Some(b"cenc")), &vinfo(480, Some(b"cenc"))), Ok(()));
+        // Decision 54: never a clear file for an encrypted title.
+        assert_eq!(lowres_check(&vinfo(1080, Some(b"cenc")), &vinfo(480, None)), Err("clear"));
+        assert_eq!(lowres_check(&vinfo(1080, Some(b"cenc")), &vinfo(480, Some(b"cbcs"))), Err("scheme"));
+        assert_eq!(lowres_check(&vinfo(1080, None), &vinfo(480, Some(b"cenc"))), Err("scheme"));
+        assert_eq!(lowres_check(&vinfo(1080, None), &vinfo(480, None)), Ok(()));
+        assert_eq!(lowres_check(&vinfo(480, Some(b"cenc")), &vinfo(480, Some(b"cenc"))), Err("notlower"));
+    }
+
+    #[test]
+    fn lowres_off_without_a_usable_key() {
+        let kid = [7u8; 16];
+        let other = vec![1u8; 16];
+        // The license has no key for the low-resolution file: off, seeks use the main file.
+        assert_eq!(lowres_after_license(&[(other.clone(), cdm::KEY_USABLE)], Some(kid)), Lowres::Off("nokey"));
+        assert_eq!(lowres_after_license(&[], Some(kid)), Lowres::Off("nokey"));
+        // Its key is there but not usable (for example output restricted).
+        assert_eq!(lowres_after_license(&[(kid.to_vec(), 3)], Some(kid)), Lowres::Off("nokey"));
+        assert_eq!(lowres_after_license(&[(other, cdm::KEY_USABLE), (kid.to_vec(), cdm::KEY_USABLE)], Some(kid)), Lowres::On);
+        assert_eq!(lowres_after_license(&[], None), Lowres::On);
+        // Off before the key check: the download thread logs the reason and uses the main file.
+        let sh = Shared::new(10_000_000);
+        assert_eq!(*sh.lowres.lock().unwrap(), Lowres::Off("notrack"));
+    }
+
+    #[test]
+    fn lowres_fragment_must_cover_the_same_times() {
+        let f = |start: i64, dur: i64| seek_index::Fragment { start, dur, offset: 0, size: 1 };
+        let main = SegIndex { timescale: 1000, fragments: vec![f(0, 4000), f(4000, 4000), f(8000, 4000)] };
+        let same: Indexed = Arc::new((Vec::new(), SegIndex { timescale: 90000, fragments: vec![f(0, 360000), f(360000, 360000), f(720000, 360000)] }));
+        assert_eq!(lowres_fragment(&main, 0, 1, &same, 4_000_000), Ok(1));
+        assert_eq!(lowres_fragment(&main, 0, 1, &same, 5_500_000), Ok(1));
+        // Other boundaries: the main file could not go on at the next fragment.
+        let other: Indexed = Arc::new((Vec::new(), SegIndex { timescale: 1000, fragments: vec![f(0, 2000), f(2000, 4000), f(6000, 6000)] }));
+        assert_eq!(lowres_fragment(&main, 0, 1, &other, 4_000_000), Err("unaligned"));
+        assert_eq!(lowres_fragment(&main, 0, 3, &same, 4_000_000), Err("unaligned"));
+    }
+
+    #[test]
+    fn open_interrupted_by_a_new_request() {
+        let sh = Shared::new(10_000_000);
+        // The response comes: returned.
+        assert_eq!(open_interruptible(&sh, VIDEO, 0, || Ok(5)).unwrap(), Some(5));
+        assert!(open_interruptible(&sh, VIDEO, 0, || -> Result<u8> { bail!("HTTP 503") }).is_err());
+        // A seek while the response headers are awaited: back at once, not after them.
+        let (go_tx, go_rx) = mpsc::channel::<()>();
+        let t0 = Instant::now();
+        let r = std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(Duration::from_millis(30));
+                sh.req.lock().unwrap().g[VIDEO] = 1;
+            });
+            open_interruptible(&sh, VIDEO, 0, move || {
+                let _ = go_rx.recv_timeout(Duration::from_secs(5));
+                Ok(1)
+            })
+        });
+        assert_eq!(r.unwrap(), None);
+        assert!(t0.elapsed() < Duration::from_secs(1), "{:?}", t0.elapsed());
+        drop(go_tx);
     }
 
     #[test]

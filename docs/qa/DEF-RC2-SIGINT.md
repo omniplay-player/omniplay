@@ -20,3 +20,21 @@
 - log 中 cookie、token 與帶 query 的網址都是 0 筆。
 
 原始資料：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc3/`（本機，沒有 commit）。Netflix 的 log 在上一層的 `nfr4.log`。
+
+## v0.3.0-rc.1 重測
+
+- **版本：** v0.3.0-rc.1（`fff5da5`）
+- **執行檔：** `~/.local/bin/nfview-rc` 與 `~/.local/bin/nfplay-rc`（`~/.local/opt/nfplay/v0.3.0-rc.1/`）
+- **執行環境：** 主 tree 的 `tools/headless.sh`，聲音送 `nfnull`。只用公開測試內容與假資料。 Netflix 項目在 `RC-v0.3.0` 租約內（rc11，1 次 license）。
+- **日期：** 2026-12-14 23:10～23:11（本機），23:45:26～23:45:47（Netflix）
+- **結論：** PASS（條件 2～4）。條件 1 是原始碼項目。
+
+| 項目 | 結果 | 證據 |
+|---|---|---|
+| 2 2 次 SIGINT，間隔 1、5、10、300 ms | PASS | `tools/sigrepro.py`，各 1 次。4 次都是第 1 次前與第 2 次前 `SigCgt` 含 SIGINT，`returncode 0` |
+| 2 1 次 SIGINT | PASS | `SIGINT caught until exit: True`，`returncode 0` |
+| 4 Netflix | PASS | rc11：mpv IPC 可連後，23:45:46.664 送第 1 次。mpv 23:45:46.700 結束，23:45:46.703 送第 2 次。`finishing license release`、`license released`，結束碼 0 |
+
+原始資料：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc030/`（本機，沒有 commit）。腳本是上一層的 `rc030.sh` 與 `r30-*.sh`。
+
+原始資料：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/nf30/` 與 `/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/nf30.log`（本機，沒有 commit）。租約紀錄見 `handoff/RC-v0.3.0-qa.md`。

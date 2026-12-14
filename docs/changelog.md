@@ -2,6 +2,52 @@
 
 各版本的變更紀錄。每一版的段落在出版正式版前由 pm 寫入，格式見 `docs/workflow/release.md`。
 
+## v0.3.0
+
+瀏覽 Netflix 的片庫，從瀏覽頁直接播放。
+
+### 瀏覽
+
+- `nfview browse` 開啟選片畫面：首頁各排、詳細頁、季與集、搜尋（B1、B3）。
+- 海報下載後存在磁碟快取，記憶體有上限（B2）。
+- 從詳細頁開始播放，播完或結束後回到詳細頁。回到詳細頁前先釋放 license（B3-PLAY）。
+- 送出觀看進度。從「繼續觀看」的位置開始播放。看完的單集從頭播放（B4、B4-WIRE、B4-FIX）。
+- 修正真實帳號的目錄讀取失敗、搜尋沒有結果、影集只有 1 季（DEF-CATALOG-SITE、DEF-SEARCH）。
+
+### 播放
+
+- 同時播放名額已滿（E123）時，畫面有「重試」按鈕。同一程序內重新取得 license，前一次的 license 只釋放 1 次（G7-RETRY、DEF-E123-MSG）。
+- 切換音軌時，新音軌就緒前繼續播放舊音軌，畫面不再停住（TD-AUDIO-SWITCH-GAP、TD-SWITCH-END）。
+- 字幕預設沒有底框，每行白字加 1 層黑色陰影。用 `--sub-bg-opacity <0-100>` 或 `NFVIEW_SUB_BG_OPACITY` 加底框（DEF-SUB-BG）。
+
+### 修正
+
+- 釋放 license 期間再按 Ctrl-C，程式等釋放完成才結束（DEF-NFVIEW-CTRLC2、DEF-BROWSE-CTRLC）。v0.2.0 的已知問題已修正。
+- `nfplay` 播放中收到 SIGINT 時，license 照常釋放（DEF-RC2-SIGINT，v0.2.0-rc.3 已含）。
+- 畫面上的錯誤訊息不寫服務名稱（DEF-BRAND-TEXT）。
+
+### 文件
+
+- 使用說明 `docs/usage.md`：安裝、登入、播放、瀏覽、字幕參數、重試、繼續觀看（DOC-USAGE、DOC-USAGE-2）。
+
+### 測試與量測
+
+- `tools/regress.sh` 一次跑完回歸測試（TD-REGRESS）。
+- `tools/lowload.sh` 等系統負載降低後才量測（TD-LOADGATE）。
+- 量測規則文件 `docs/workflow/measure.md`（DOC-MEASURE、DOC-MEASURE-2）。
+- 修正 `tools/measure.sh` 在程序中途結束時的負值（DEF-MEASURE）、`test-seek` 的 `from=-`（DEF-SEEK-FROM）、偶發失敗的單元測試（DEF-FLAKY-ROW）。清掉 clippy 警告（TD-CLIPPY）。目錄請求可以注入網路錯誤（B-INJECT）。
+- 研究文件：跳轉延遲 `docs/perf/seek.md`（TD-SEEK-LATENCY）、記憶體組成 `docs/perf/memory.md`（TD-PSS-BUDGET）。
+
+### 未通過驗收，待重做
+
+- **REQ-BRW-062（從瀏覽播放的記憶體）：** CPU 27.1% 通過。PSS 327 MiB，超過 300 MiB。單獨 `test-play` 也是 325～326 MiB，原因在播放器本身。v0.3.1 修正（TD-PSS-VULKAN）。
+- **和網頁版對照的項目：** REQ-BRW-002、003、010、012、020、021、030 要求內容「和網頁版相同」。qa 沒有網頁版可以對照，這次沒有驗收。指令與畫面的輸出都正常。
+- **G6-SEEK 跳轉時間（REQ-PLAY-020、021）：** v0.2.0 的未通過項目，本版沒有變。v0.3.1 修正（G6-SEEK-FIX2）。
+
+### 已知問題
+
+- E123 的「重試」按鈕只用模擬的 E123 驗收（`NFVIEW_FAKE_E123`，lead 決定 52）。真實的 E123 要另一台裝置占住名額，本版沒有測。
+
 ## v0.2.0
 
 第一個正式版。v0.1.0 沒有出正式版，它的任務全部含在本版（`docs/releases/abandoned.md`）。

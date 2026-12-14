@@ -12,6 +12,9 @@ use std::time::Duration;
 
 pub const BASE: &str = "https://storage.googleapis.com/shaka-demo-assets/sintel-widevine/";
 pub const VIDEO_1080P: &str = "https://storage.googleapis.com/shaka-demo-assets/sintel-widevine/v-1080p-4500k-libx264.mp4";
+/// Sintel 480p, same keys as the other Sintel files: the first video fragment after a seek
+/// (G6-SEEK-FIX2 plan A, lead decision 64). See `video_alternates`.
+pub const VIDEO_480P: &str = "https://storage.googleapis.com/shaka-demo-assets/sintel-widevine/v-0480p-1000k-libx264.mp4";
 pub const AUDIO_EN: &str = "https://storage.googleapis.com/shaka-demo-assets/sintel-widevine/a-eng-0128k-aac.mp4";
 pub const DASH_MPD: &str = "https://storage.googleapis.com/shaka-demo-assets/sintel-widevine/dash.mpd";
 pub const PSSH: &str = "AAAAp3Bzc2gAAAAA7e+LqXnWSs6jyCfc1R0h7QAAAIcSEFF0U4YtQlb9i61PWEIgBNcSEPCTfpp3yFXwptQ4ZMXZ82USEE1LDKJawVjwucGYPFF+4rUSEJAqBRprNlaurBkm/A9dkjISECZHD0KW1F0Eqbq7RC4WmAAaDXdpZGV2aW5lX3Rlc3QiFnNoYWthX2NlYzViZmY1ZGM0MGRkYzlI49yVmwY=";
@@ -99,6 +102,13 @@ impl Content {
             .collect();
         Source { name: self.name, video: Track { url: self.video, sidx: None }, audio, pssh: self.pssh, license: Box::new(ProxyLicense) }
     }
+}
+
+/// Other video files of the same title as the test video `video_url`, as (height, URL):
+/// the engine picks the one for the first fragment after a seek (G6-SEEK-FIX2 plan A).
+/// Empty for any other URL (Netflix titles, Angel One).
+pub fn video_alternates(video_url: &str) -> Vec<(u32, String)> {
+    if video_url == VIDEO_1080P { vec![(480, VIDEO_480P.into())] } else { Vec::new() }
 }
 
 /// Sintel 1080p and its English audio (no download needed).
@@ -206,6 +216,14 @@ pub fn parse_text_tracks(mpd: &str) -> Vec<TextTrack> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn video_alternates_only_for_sintel_1080p() {
+        assert_eq!(video_alternates(VIDEO_1080P), vec![(480, VIDEO_480P.to_string())]);
+        assert!(VIDEO_480P.starts_with(BASE));
+        assert!(video_alternates(VIDEO_480P).is_empty());
+        assert!(video_alternates("https://example.com/v.mp4").is_empty());
+    }
 
     #[test]
     fn fake_e123_first_n_requests() {

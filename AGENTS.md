@@ -93,7 +93,7 @@ sa（REQ）→ pm（backlog Pending）→ lead（issue＋worktree）→ swe-N（
 - 影片只走 CDM `DecryptAndDecodeFrame`。不嘗試讓 CDM 只解密 Netflix 影片，不繞過 license 規則。
 - 解碼後的畫面與解密後的音訊只留在本程序記憶體中。不寫檔，不經管線送到其他程序。
 - 不讀取、不印出 `~/.config/nfplay/` 的內容（cookie、MSL 金鑰）。
-- 要播 Netflix 時，先向 lead 申請租約，播完歸還。規則見 `handoff/NETFLIX-SESSION.md`。不要讀 `~/.config/nfplay/` 的檔案，nfplay／nfview 會自己讀。
+- 要播 Netflix 時，先向 lead 申請租約。lead 用 `tools/nflease.py grant` 發放，同一時間只有 1 個。播放一律用 `tools/nflease.py run -- ...`，播完用 `tools/nflease.py return` 歸還。規則見 `handoff/NETFLIX-SESSION.md`。不要讀 `~/.config/nfplay/` 的檔案，nfplay／nfview 會自己讀。
 - 開發測試只用公開測試內容（`src/testcontent.rs` 的 Sintel）。Netflix 實測只由 qa 執行，同一時間只播一部，播完確認 license 已釋放。未釋放的 license 會占住播放名額（E123）。
 - 介面不使用 Netflix 的商標、logo 與品牌配色。
 - 測試視窗不可開在使用者桌面。開視窗的指令一律加 `tools/headless.sh` 字首，例如 `tools/headless.sh ./target/release/nfview test-play 20`。它在私有的無頭 KWin 顯示上執行，仍用 GPU。不要截桌面的圖。hook 會擋下沒有加字首的指令。

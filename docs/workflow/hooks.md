@@ -61,6 +61,7 @@ coordinator 每 30 分鐘執行一次，當作 hooks 的備援。腳本只讀，
 | `UNDERUSED ...` | swe 少於上限（4 個，有 `agent:urgent` 時 5 個），還有 Pending 任務 | 通知 lead 派下一個任務 |
 | `AWAIT-USER #N <TaskID>` | issue 有 `agent:await-user` | 把問題轉給使用者。使用者回覆後，寫進 issue 並移除 label |
 | `STALL ...` | lead 閒置、backlog 還有 Pending 或 Redo，而且沒有 agent 在工作 | 查是哪一棒漏了通知，補送通知 |
+| `HUNG <pid> ...` | 無頭顯示上的 `test-` 指令執行超過 20 分鐘，可能卡住 | 通知該程序的負責 agent 結束並重跑 |
 | `OK ...` | 沒有要處理的事 | 不動作 |
 
 ## 機制處理不了的事

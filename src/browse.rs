@@ -1465,7 +1465,7 @@ fn start_work(opener: Opener, title: playreport::Title, t0: Instant) -> impl FnO
             report.finish();
             return Err("cancelled".into());
         }
-        let no_audio = std::env::var("NFVIEW_NO_AUDIO").is_ok_and(|v| v == "1");
+        let no_audio = crate::userenv::flag(crate::userenv::NO_AUDIO);
         let license = LicenseLog::default();
         let mut content = opened.source;
         content.license = license.track(content.license);

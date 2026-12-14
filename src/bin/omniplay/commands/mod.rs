@@ -3,6 +3,7 @@ use anyhow::{bail, Result};
 
 mod browse;
 mod catalog;
+mod login;
 mod play;
 mod test_audio;
 mod test_index;
@@ -15,10 +16,16 @@ mod test_video;
 
 type Run = fn(&[String]) -> Result<()>;
 
-const COMMANDS: &[(&str, Run, &str)] = &[
-    ("browse", browse::run, "[--fake <dir>]  browse window: home, details, seasons, search (B3)"),
+/// User commands: first part of the help (REQ-CLI-010, 050). No command opens `browse`.
+const USER: &[(&str, Run, &str)] = &[
+    ("browse", browse::run, "[--fake <dir>]  browse window: home, details, seasons, search (same as no command)"),
+    ("login", login::run, "<service>  log in (services: netflix)"),
+    ("play", play::run, "<url|id>  play a title in the window (Netflix /watch/<id> or /title/<id> URL, or a Netflix id)"),
+];
+
+/// Development commands: second part of the help.
+const DEV: &[(&str, Run, &str)] = &[
     ("catalog", catalog::run, "<home|details|seasons|episodes|search|continue> [args]  Netflix catalog (B1)"),
-    ("play", play::run, "<id|url>  Netflix title in the window (G7-PLAY)"),
     ("test-audio", test_audio::run, "[secs]  Sintel audio: CDM decrypt -> libav AAC -> cpal"),
     ("test-index", test_index::run, "<video|audio> [n]  Sintel seek index: sidx, Range download, tfdt check"),
     ("test-play", test_play::run, "[secs]  Sintel 1080p video + audio, synced to the audio clock"),
@@ -29,13 +36,46 @@ const COMMANDS: &[(&str, Run, &str)] = &[
     ("test-video", test_video::run, "[secs]  Sintel 1080p: CDM decode -> wgpu window"),
 ];
 
+/// Help text: user commands, then the development commands.
+fn help() -> String {
+    let mut h = String::from("usage: nfview [command]\n");
+    h.push_str("  (no command) [--fake <dir>]  browse window, same as browse\n");
+    for (n, _, d) in USER {
+        h.push_str(&format!("  {n} {d}\n"));
+    }
+    h.push_str("\n開發用 (development):\n");
+    for (n, _, d) in DEV {
+        h.push_str(&format!("  {n} {d}\n"));
+    }
+    h
+}
+
+/// Run `cmd`. `help`: the help on stdout. Unknown command: the help on stderr and an error.
 pub fn run(cmd: &str, args: &[String]) -> Result<()> {
-    if let Some((_, f, _)) = COMMANDS.iter().find(|(n, _, _)| *n == cmd) {
+    if let Some((_, f, _)) = USER.iter().chain(DEV).find(|(n, _, _)| *n == cmd) {
         return f(args);
     }
-    eprintln!("usage: nfview <command>");
-    for (n, _, h) in COMMANDS {
-        eprintln!("  {n} {h}");
+    if cmd == "help" {
+        print!("{}", help());
+        return Ok(());
     }
-    if cmd == "help" { Ok(()) } else { bail!("unknown command: {cmd}") }
+    eprint!("{}", help());
+    bail!("unknown command: {cmd}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn help_has_two_parts() {
+        let h = help();
+        let (user, dev) = h.split_once("開發用").expect("development part");
+        for n in ["browse", "login", "play"] {
+            assert!(user.contains(&format!("  {n} ")), "{n}");
+        }
+        assert!(!user.contains("test-") && !user.contains("catalog"));
+        assert!(DEV.iter().all(|(n, _, _)| n.starts_with("test-") || *n == "catalog"));
+        assert!(DEV.iter().all(|(n, _, _)| dev.contains(&format!("  {n} "))));
+    }
 }

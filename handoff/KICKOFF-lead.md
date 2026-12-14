@@ -1152,3 +1152,25 @@ TD-ONEBIN-TOOLS 的範圍：
 **決定 61 補充 2（X0-firetv，PR #106 PASS）：** Fire TV 預期不可行，結論看 T1-FTV（使用者在自己的 Fire TV 用 Silk 開網頁版）。T1-FTV 證實 Silk 可以播放時，lead 再決定 App 的 User-Agent 能不能寫 `Silk/`（研究 2.2 節）。不能播放時不用決定。review 的 3 個小問題（6.2 節連接埠與開發人員選項、2.1 節來源改引 UAX）留到下次修訂這份文件時處理。
 
 **決定 63 補充（X0-tizen，PR #109 PASS）：** Tizen 與 webOS 可以用路徑 C（EME 加 MSE 加 `<video>`，核心編成 WASM）。和決定 63 L2 不衝突：Windows 有原生的受保護管線（路徑 B），所以不採用 WebView2；電視平台的 App 本身就是網頁技術，沒有其他原生管線可選。Tizen 預期不可行，結論看 T1-TZ（使用者在自己的 Samsung 電視用內建瀏覽器開網頁版）。T1-TZ 不能播放時不做 T2。
+
+### lead 決定 65：X0-macos 結論的處理（研究 10.1 節 L1～L3）
+
+背景：X0-macos（issue #110，PR #111 review PASS，head 938e0ec）的結論：
+- 路徑 A（Widevine）預期不可行：沒有 VMP 簽章，和 Windows 相同。
+- 路徑 B（AVContentKeySession 加 AVFoundation）要實測，有條件可行。
+- 不經 Mac App Store 的安裝可行，開發者帳號不是必要條件。
+
+**L1：路徑 B 的 User-Agent 照抄 macOS 上 Safari 實際送出的字串。**
+- 這個字串在 Apple 晶片的 Mac 也寫 `Intel Mac OS X`。照抄的理由：作業系統是 macOS，瀏覽器家族是 Safari，都是實際值（決定 56）。
+- 決定 62 L1 禁止的是在 iPad 用這個字串，那是宣稱另一個作業系統。
+- HDR 與 4K 的 profiles 預設不宣告（同決定 63 L1）。
+
+**L2：Apple SDK 只在 Apple 的硬體上使用。**
+- 預設在使用者的 Mac 上建置與簽章（研究 5.5 節）。
+- 要在 Linux 用 `MacOSX.sdk` 交叉編譯，必須由使用者確認接受 Apple SDK 的使用條款。lead 經 coordinator 詢問，使用者確認前不用。
+
+**L3：最低版本 macOS 14.4**，可以用 `externalContentProtectionStatus`。
+
+**補充（review 小問題 2）：** 讀回畫面的禁用清單加上 `AVSampleBufferVideoRenderer.copyDisplayedPixelBuffer`（REQ-XPL-021）。之後的程式碼 review 要檢查。iOS 的做法 B 同樣適用。
+
+**T1（使用者在自己的 Mac 做）之前不派 macOS 的開發任務。**

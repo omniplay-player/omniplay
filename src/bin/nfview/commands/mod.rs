@@ -4,6 +4,7 @@ use anyhow::{bail, Result};
 mod test_audio;
 mod test_index;
 mod test_play;
+mod test_seek;
 mod test_subs;
 mod test_subs_render;
 mod test_video;
@@ -14,6 +15,7 @@ const COMMANDS: &[(&str, Run, &str)] = &[
     ("test-audio", test_audio::run, "[secs]  Sintel audio: CDM decrypt -> libav AAC -> cpal"),
     ("test-index", test_index::run, "<video|audio> [n]  Sintel seek index: sidx, Range download, tfdt check"),
     ("test-play", test_play::run, "[secs]  Sintel 1080p video + audio, synced to the audio clock"),
+    ("test-seek", test_seek::run, "[script]  engine only (no window): seek, audio track switch, end of stream"),
     ("test-subs", test_subs::run, "[lang]  Sintel WebVTT: parse and print cues"),
     ("test-subs-render", test_subs_render::run, "<file|lang> [--at secs] [--from secs]  draw subtitles in a window"),
     ("test-video", test_video::run, "[secs]  Sintel 1080p: CDM decode -> wgpu window"),

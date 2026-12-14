@@ -1560,3 +1560,5 @@ lead 決定：
 - `tools/headless.sh` 第 79 行加 `env --default-signal=INT,QUIT`（triage 3.2 第 1 點）。headless.sh 由 coordinator 維護，交 coordinator。
 - 用 `&` 啟動 `headless.sh` 的 script，要停止播放時送 SIGTERM（swe-77 的 `pss_breakdown.sh`）。
 - `test-*` 失敗後不結束的部分由 DEF-TEST-EXIT 處理。
+
+**決定 77 補充（DEF-CDM-CERT-BLOCK，issue #143）：** 測試內容遇到 privacy mode 時，改用 EME 標準流程。把伺服器回應整包交給同一個 session 的 `update`。CDM 會在同一個 session 送出 license 請求。不再用 `set_server_certificate` 加新 session。原因：swe-86 實測，Widevine CDM 不完成「還在等 service certificate 的 session」的 `CloseSession`，關閉一定逾時。`set_server_certificate` 保留給 Netflix 使用。

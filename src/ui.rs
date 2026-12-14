@@ -401,15 +401,10 @@ impl Player {
     fn toggle_fullscreen(&mut self, via: &'static str) {
         let target = !self.fullscreen;
         self.fs_req = Some((Instant::now(), target, via));
-        // See `watch_geometry`: X11 restores the saved client area after the exit. If the restore
-        // after the last exit is still pending (TD-X11-FS-RAPID), the window is still one title
-        // bar too low: keep the client area saved before that fullscreen.
+        // See `watch_geometry`: X11 restores the saved client area after the exit.
         if target && self.x11 {
             let cur = self.ctx.input(|i| i.viewport().inner_rect);
-            self.fs_saved = match (self.fs_check, self.fs_saved, cur) {
-                (true, Some((saved, _)), Some(cur)) => Some((saved, cur.min)),
-                _ => cur.map(|r| (r, r.min)),
-            };
+            self.fs_saved = fs_save(self.fs_check, self.fs_saved, cur);
         }
         self.ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(target));
     }
@@ -689,7 +684,11 @@ impl Player {
         if last.is_none_or(|(gi, go, gs, _)| (gi, go, gs) != (inner, outer, size)) {
             self.geom = Some((inner, outer, size, now));
             eprintln!("[ui] t={:.3} geometry fs={} size={}x{} inner={} outer={}", self.secs(now), self.fullscreen, size.x, size.y, rect_str(inner), rect_str(outer));
-        } else if self.fs_check && last.is_some_and(|(.., since)| now - since >= SETTLE) {
+        } else if self.fs_check
+            && last.is_some_and(|(.., since)| now - since >= SETTLE)
+            // Entering fullscreen again (TD-X11-FS-RAPID): no restore now; the next exit restores.
+            && !matches!(self.fs_req, Some((_, true, _)))
+        {
             self.fs_check = false;
             // Only once the window has its size from before fullscreen again.
             if let (Some((saved, entry)), Some(inner)) = (self.fs_saved.take(), inner)
@@ -1107,6 +1106,19 @@ fn parse_script(s: &str) -> std::collections::VecDeque<(Duration, String)> {
     v.into()
 }
 
+/// X11, our request to enter fullscreen: the client area to restore after the exit and the
+/// client area position now (`entry`, see `restore_target`), from the current client area `cur`.
+/// If the restore after the last exit is still pending (`pending`, TD-X11-FS-RAPID), the window
+/// is still one title bar too low: keep the client area saved before that fullscreen. If the
+/// window is not placed yet (size differs from the saved one, e.g. still fullscreen-sized), `cur`
+/// gives no usable `entry`: nothing to restore after this exit.
+fn fs_save(pending: bool, saved: Option<(Rect, Pos2)>, cur: Option<Rect>) -> Option<(Rect, Pos2)> {
+    match (pending, saved, cur) {
+        (true, Some((saved, _)), Some(cur)) => ((cur.size() - saved.size()).length() <= 1.0).then_some((saved, cur.min)),
+        _ => cur.map(|r| (r, r.min)),
+    }
+}
+
 /// X11 exit from fullscreen: the window position to ask for so the client area goes back from
 /// `now` to `saved`, or None when it is there (within 1 point). winit asked for `entry` (the
 /// client area position at the fullscreen request), so `now - entry` is the frame extents.
@@ -1167,6 +1179,22 @@ mod tests {
         // TD-X11-FS-RAPID: entered again at 222 before the restore, left at 250. The frame
         // extents are still 28 px (250 - 222): ask for 166, not 138.
         assert_eq!(restore_target(saved, Pos2::new(320.0, 222.0), Pos2::new(320.0, 250.0)), Some(Pos2::new(320.0, 166.0)));
+    }
+
+    #[test]
+    fn x11_fs_save() {
+        let win = |y: f32| Rect::from_min_size(Pos2::new(320.0, y), Vec2::new(1280.0, 720.0));
+        let saved = Some((win(194.0), Pos2::new(320.0, 194.0)));
+        // No restore pending: save the current client area.
+        assert_eq!(fs_save(false, None, Some(win(194.0))), saved);
+        assert_eq!(fs_save(false, Some((win(100.0), Pos2::ZERO)), Some(win(194.0))), saved);
+        assert_eq!(fs_save(false, None, None), None);
+        // Restore pending, window placed one title bar lower: keep saved, entry is now.
+        assert_eq!(fs_save(true, saved, Some(win(222.0))), Some((win(194.0), Pos2::new(320.0, 222.0))));
+        // Restore pending, window not placed yet (still fullscreen-sized): nothing to restore.
+        let full = Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0));
+        assert_eq!(fs_save(true, saved, Some(full)), None);
+        assert_eq!(fs_save(true, saved, None), None);
     }
 
     #[test]

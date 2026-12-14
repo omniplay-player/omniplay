@@ -155,8 +155,11 @@ fn reason(e: &anyhow::Error) -> String {
     if s.contains("timed out") {
         return "timeout".into();
     }
-    if let Some(c) = regex::Regex::new(r"HTTP (\d{3})").unwrap().captures(&s) {
-        return format!("HTTP {}", &c[1]);
+    if let Some(i) = s.find("HTTP ")
+        && let Some(code) = s.get(i + 5..i + 8)
+        && code.bytes().all(|b| b.is_ascii_digit())
+    {
+        return format!("HTTP {code}");
     }
     let r = if s.contains("MSL error") {
         "MSL error"
@@ -288,8 +291,10 @@ impl Reporter {
             }
             return;
         }
-        // Resume sends nothing.
-        self.paused_since = None;
+        // Resume sends nothing. keepAlive counts play time only: skip the pause.
+        if let Some(t) = self.paused_since.take() {
+            self.last_keepalive += now.duration_since(t);
+        }
         if !self.started {
             self.emit("start", input, now);
             self.started = true;
@@ -556,6 +561,30 @@ mod tests {
     }
 
     #[test]
+    fn resume_after_long_pause_sends_nothing_and_keepalive_counts_play_time() {
+        let mut t = setup();
+        t.tick(0, play(0));
+        t.tick(10, Input { paused: true, ..play(10) });
+        t.tick(100, Input { paused: true, ..play(10) });
+        // Paused 90 s (over 60 s, under 30 min). The resume tick sends nothing.
+        t.tick(100, play(10));
+        assert_eq!(t.events(), ["start", "engage"]);
+        // Played 10 s before the pause: keepAlive after 50 s more play time (t=150), not before.
+        for s in 101..150 {
+            t.tick(s, play(s - 90));
+        }
+        assert_eq!(t.events(), ["start", "engage"]);
+        t.tick(150, play(60));
+        assert_eq!(t.events(), ["start", "engage", "keepAlive"]);
+        assert_eq!(t.params()[2]["position"], 60_000);
+        // Next keepAlive 60 s of play later.
+        t.tick(209, play(119));
+        assert_eq!(t.events().len(), 3);
+        t.tick(210, play(120));
+        assert_eq!(t.events(), ["start", "engage", "keepAlive", "keepAlive"]);
+    }
+
+    #[test]
     fn seek_sends_engage() {
         let mut t = setup();
         t.tick(0, play(0));
@@ -802,6 +831,8 @@ mod tests {
         assert_eq!(r("event request failed: injected network error (msl)"), "injected network error");
         assert_eq!(r("event request timed out: https://x/?a=b: timed out reading response"), "timeout");
         assert_eq!(r("event request: HTTP 403: <html>NetflixId</html>"), "HTTP 403");
+        assert_eq!(r("HTTP/1.1 garbage"), "bad response");
+        assert_eq!(r("ends with HTTP 5"), "bad response");
         assert_eq!(r("MSL error: {\"errormsg\":\"x\",\"mastertoken\":1}"), "MSL error");
         assert_eq!(r("Netflix error: {\"code\":1}"), "Netflix error");
         assert_eq!(r("parse MSL payload: EOF"), "bad response");

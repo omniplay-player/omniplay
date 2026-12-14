@@ -592,8 +592,10 @@ pub struct EventReport {
     pub target: f64,
     /// Target after clamping to [0, duration - 0.5 s] (seek), or = `target`.
     pub clamped: f64,
-    /// Position before the event, in s.
-    pub from: Option<f64>,
+    /// Position before the event, in s: `View::position` at the call. Before the clock
+    /// starts it is the current start point: the start of playback (0) if there was no seek
+    /// yet, else the target (`clamped`) of the seek still buffering.
+    pub from: f64,
     /// pts of the first frame shown after the seek, in s.
     pub first_pts: Option<f64>,
     /// From the call to the first frame at the target handed out (`Tick::frame`), in ms.
@@ -845,7 +847,9 @@ impl View {
     }
 
     /// Current media time in seconds (pts scale, the same scale as subtitle cue times).
-    /// None before the clock starts. While a seek buffers: the seek target.
+    /// None before the clock starts at the start of playback (the start point is then 0;
+    /// `EventReport::from` uses it). While a seek buffers (also before the clock first
+    /// starts): the seek target.
     pub fn position(&self) -> Option<f64> {
         self.last_clock.map(|c| c as f64 / 1e6)
     }
@@ -879,7 +883,7 @@ impl View {
         let max = self.duration().map_or(f64::MAX, |d| (d - END_MARGIN_S).max(0.0));
         let clamped = if t_secs.is_nan() { 0.0 } else { t_secs.clamp(0.0, max) };
         let us = (clamped * 1e6).round() as i64;
-        let from = self.position();
+        let from = self.position().unwrap_or(0.0);
         self.g[VIDEO] += 1;
         self.g[AUDIO] += 1;
         {
@@ -949,7 +953,7 @@ impl View {
         let lang = self.langs[i].clone();
         let how = if seamless { format!("old track plays on, new from {:.3}s", target as f64 / 1e6) } else { "old PCM dropped".into() };
         eprintln!("[engine] audio track {i} ({lang}) at {secs:.3}s (generation {}; {how})", self.g[AUDIO]);
-        let r = EventReport { track: Some(lang), target: secs, clamped: secs, from: Some(secs), first_pts: None, frame_ms: None, resume_ms: None, gap_ms: None, sync_p95_2s: None, superseded: false };
+        let r = EventReport { track: Some(lang), target: secs, clamped: secs, from: secs, first_pts: None, frame_ms: None, resume_ms: None, gap_ms: None, sync_p95_2s: None, superseded: false };
         self.new_event(r, c, now);
         if let Some(ev) = &mut self.ev {
             ev.switch = seamless;
@@ -2732,7 +2736,24 @@ mod tests {
         assert_eq!(e.frame_ms, Some(200.0));
         assert!(e.frame_ms.unwrap() <= e.resume_ms.unwrap(), "{e:?}");
         // A track switch has none.
-        assert!(EventReport { track: Some("de".into()), target: 0.0, clamped: 0.0, from: None, first_pts: None, frame_ms: None, resume_ms: None, gap_ms: None, sync_p95_2s: None, superseded: false }.frame_ms.is_none());
+        assert!(EventReport { track: Some("de".into()), target: 0.0, clamped: 0.0, from: 0.0, first_pts: None, frame_ms: None, resume_ms: None, gap_ms: None, sync_p95_2s: None, superseded: false }.frame_ms.is_none());
+    }
+
+    #[test]
+    fn seek_from_before_the_clock_starts() {
+        // DEF-SEEK-FROM: no clock yet; the first seek is from the start (0), a seek while
+        // the previous one buffers is from that one's clamped target.
+        let sh = Arc::new(Shared::new(888_000_000));
+        let (_tx, rx) = mpsc::sync_channel(FRAME_CHAN);
+        let mut v = View::new(sh, rx, None, f64::INFINITY, vec!["en".into()]);
+        let t0 = Instant::now();
+        assert_eq!(v.position(), None);
+        v.seek_at(300.0, t0);
+        v.seek_at(1000.0, t0 + Duration::from_millis(100));
+        let first = v.take_event().expect("superseded by the second seek");
+        assert_eq!((first.from, first.clamped, first.superseded), (0.0, 300.0, true));
+        let second = v.take_pending_event().unwrap();
+        assert_eq!((second.from, second.clamped), (300.0, 887.5));
     }
 
     #[test]

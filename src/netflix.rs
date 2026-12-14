@@ -464,7 +464,7 @@ fn is_e123(full: &str) -> bool {
 /// The full error goes to the log only: the screen shows no server text (REQ-PLAY-084).
 fn license_error(e: anyhow::Error) -> anyhow::Error {
     let full = format!("{e:#}");
-    eprintln!("[netflix] license failed: {full}");
+    eprintln!("[netflix] license failed: {}", crate::seek_index::redact_queries(&full));
     anyhow!(license_message(&full))
 }
 

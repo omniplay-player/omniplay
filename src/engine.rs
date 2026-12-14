@@ -207,6 +207,8 @@ struct Shared {
     stop: AtomicBool,
     /// Ctrl-C / SIGTERM (`Stopper::stop`): the View ends playback so the window closes.
     interrupted: AtomicBool,
+    /// The license request runs on the CDM thread (`licensed`).
+    licensing: AtomicBool,
     /// The View found no frame; the CDM thread wakes it on the next send.
     starved: AtomicBool,
     waker: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
@@ -239,6 +241,7 @@ impl Shared {
         Shared {
             stop: AtomicBool::new(false),
             interrupted: AtomicBool::new(false),
+            licensing: AtomicBool::new(false),
             starved: AtomicBool::new(false),
             waker: Mutex::new(None),
             error: Mutex::new(None),
@@ -339,7 +342,7 @@ fn load_index(t: &Track) -> Result<Indexed> {
     netinject::check(Scope::Media)?;
     let (init, index) = seek_index::load(&testcontent::agent(), url, t.sidx)?;
     let top = boxes(&init, 0, init.len())?;
-    let &(_, s, e) = top.iter().find(|(t, _, _)| t == b"moov").ok_or_else(|| anyhow!("{url}: no moov in the init segment"))?;
+    let &(_, s, e) = top.iter().find(|(t, _, _)| t == b"moov").ok_or_else(|| anyhow!("{}: no moov in the init segment", seek_index::url_for_log(url)))?;
     Ok(Arc::new((init[s..e].to_vec(), index)))
 }
 
@@ -466,6 +469,10 @@ impl Engine {
 
     fn shutdown(&mut self) {
         self.sh.stop.store(true, Ordering::SeqCst);
+        if !self.threads.is_empty() && self.sh.licensing.load(Ordering::SeqCst) {
+            // The join below waits for it (MSL timeouts: up to 20 s per request; G7-PLAY review S2).
+            eprintln!("[nfview] waiting for the license request to finish");
+        }
         {
             let _r = self.sh.req.lock().unwrap();
             self.sh.req_cv.notify_all();
@@ -1489,8 +1496,10 @@ fn fetch_fragment<R: Read>(
             let k = match rd.read(&mut chunk) {
                 Ok(0) => return Err(Dropped(format!("connection closed at byte {} of {total} in fragment {}", rx.pos, rx.seq)).into()),
                 Ok(k) => k,
-                Err(e) if is_drop(&e) => return Err(Dropped(format!("{e} at byte {} of {total} in fragment {}", rx.pos, rx.seq)).into()),
-                Err(e) => return Err(e.into()),
+                Err(e) if is_drop(&e) => {
+                    return Err(Dropped(format!("{} at byte {} of {total} in fragment {}", seek_index::read_error(&e), rx.pos, rx.seq)).into());
+                }
+                Err(e) => return Err(anyhow!("{} in fragment {}", seek_index::read_error(&e), rx.seq)),
             };
             if let Some(frag) = rx.feed(&chunk[..k])?
                 && !deliver(frag)
@@ -1695,7 +1704,10 @@ fn licensed<C, L: ?Sized>(
     if sh.stopped() {
         return;
     }
-    if let Err(e) = get(lic, c) {
+    sh.licensing.store(true, Ordering::SeqCst);
+    let got = get(lic, c);
+    sh.licensing.store(false, Ordering::SeqCst);
+    if let Err(e) = got {
         return sh.fail(format!("{e:#}"));
     }
     if let Err(e) = run(c) {
@@ -2150,6 +2162,33 @@ mod tests {
         assert_eq!((l.licensed, runs, l.released), (1, 0, 0));
         // The provider's message is shown as is.
         assert_eq!(err.as_deref(), Some("無法取得播放授權（測試）"));
+    }
+
+    #[test]
+    fn licensing_flag_only_during_the_request() {
+        let sh = Shared::new(0);
+        let mut seen = false;
+        licensed(
+            &sh,
+            &mut (),
+            &mut (),
+            |_, _| {
+                seen = sh.licensing.load(Ordering::SeqCst);
+                Ok(())
+            },
+            |_| Ok(()),
+            |_| {},
+        );
+        assert!(seen && !sh.licensing.load(Ordering::SeqCst));
+    }
+
+    /// G7-PLAY review F1: a failed index download names no URL query (token).
+    #[test]
+    fn download_error_hides_url_query() {
+        for sidx in [None, Some((10, 20))] {
+            let e = format!("{:#}", load_index(&Track { url: "http://127.0.0.1:9/x?t=SECRET".into(), sidx }).err().unwrap());
+            assert!(!e.contains("SECRET"), "{e}");
+        }
     }
 
     #[test]

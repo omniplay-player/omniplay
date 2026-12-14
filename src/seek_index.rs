@@ -3,7 +3,7 @@
 //! `load` reads the init segment and the sidx with HTTP Range requests; `open_from` streams
 //! the file from the start of one fragment. Only byte positions and times are read here.
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{anyhow, bail, Result};
 use std::io::Read;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -114,6 +114,41 @@ pub fn range_requests() -> usize {
     RANGE_REQUESTS.load(Ordering::Relaxed)
 }
 
+/// `url` without its query and fragment, for messages: stream URLs carry signature tokens
+/// in the query (G7-PLAY review F1).
+pub fn url_for_log(url: &str) -> &str {
+    url.split(['?', '#']).next().unwrap_or(url)
+}
+
+/// `text` with every URL query cut (`?...` up to a space, quote or bracket becomes `?…`),
+/// for logs of errors that come from other libraries.
+pub fn redact_queries(text: &str) -> String {
+    regex::Regex::new(r#"\?[^\s"'()<>\[\]]+"#).unwrap().replace_all(text, "?…").into_owned()
+}
+
+/// A ureq error without the URL: the status code, or the transport error kind (and the
+/// I/O error kind under it). ureq's own `Display` prints the full URL.
+pub fn http_error(e: ureq::Error) -> anyhow::Error {
+    match e {
+        ureq::Error::Status(code, _) => anyhow!("HTTP {code}"),
+        ureq::Error::Transport(t) => {
+            let mut cur: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(&t);
+            while let Some(e) = cur {
+                if let Some(io) = e.downcast_ref::<std::io::Error>() {
+                    return anyhow!("{:?} ({:?})", t.kind(), io.kind());
+                }
+                cur = e.source();
+            }
+            anyhow!("{:?}", t.kind())
+        }
+    }
+}
+
+/// An I/O error while reading a body, by kind only (ureq's text may hold the URL).
+pub fn read_error(e: &std::io::Error) -> String {
+    format!("read error {:?}", e.kind())
+}
+
 /// GET with `Range: bytes=<start>-[<end>]`. Anything but 206 with a Content-Range from
 /// `start` is an error; a 200 (no Range support) is dropped without reading the body.
 fn get_range(agent: &ureq::Agent, url: &str, start: u64, end: Option<u64>) -> Result<ureq::Response> {
@@ -121,7 +156,7 @@ fn get_range(agent: &ureq::Agent, url: &str, start: u64, end: Option<u64>) -> Re
         Some(e) => format!("bytes={start}-{e}"),
         None => format!("bytes={start}-"),
     };
-    let resp = agent.get(url).set("Range", &range).call().with_context(|| format!("GET {url} ({range})"))?;
+    let resp = agent.get(url).set("Range", &range).call().map_err(|e| http_error(e).context(format!("GET {} ({range})", url_for_log(url))))?;
     if resp.status() != 206 {
         bail!("{range}: server answered {} instead of 206 (no Range support)", resp.status());
     }
@@ -137,7 +172,7 @@ fn get_range(agent: &ureq::Agent, url: &str, start: u64, end: Option<u64>) -> Re
 fn fetch(agent: &ureq::Agent, url: &str, start: u64, len: usize) -> Result<Vec<u8>> {
     let resp = get_range(agent, url, start, Some(start + len as u64 - 1))?;
     let mut v = Vec::with_capacity(len);
-    resp.into_reader().take(len as u64).read_to_end(&mut v).with_context(|| format!("read {url}"))?;
+    resp.into_reader().take(len as u64).read_to_end(&mut v).map_err(|e| anyhow!("{} ({})", read_error(&e), url_for_log(url)))?;
     Ok(v)
 }
 
@@ -357,6 +392,26 @@ mod tests {
         // Ends exactly at 4 MiB: passes the limit and fails on the request instead.
         let e = format!("{:#}", load(&agent, url, Some(((4 << 20) - 10, 10))).unwrap_err());
         assert!(!e.contains("ends past"), "{e}");
+    }
+
+    /// G7-PLAY review F1: no URL query (token) in the errors.
+    #[test]
+    fn errors_hide_url_query() {
+        let agent = ureq::agent();
+        let url = "http://127.0.0.1:9/x?t=SECRET";
+        for r in [None, Some((100, 50))] {
+            let e = format!("{:#}", load(&agent, url, r).unwrap_err());
+            assert!(!e.contains("SECRET") && !e.contains('?'), "{e}");
+            assert!(e.contains("http://127.0.0.1:9/x"), "{e}");
+        }
+        let idx = SegIndex { timescale: 1000, fragments: vec![Fragment { start: 0, dur: 1000, offset: 0, size: 10 }] };
+        let e = format!("{:#}", open_fragment(&agent, url, &idx, 0, 0).err().unwrap());
+        assert!(!e.contains("SECRET"), "{e}");
+        assert_eq!(url_for_log("https://h/p/f.mp4?o=1&t=x#y"), "https://h/p/f.mp4");
+        assert_eq!(
+            redact_queries("license request failed: https://h/x?reqName=a&t=SECRET: reset (final URL https://h/l?n=1)"),
+            "license request failed: https://h/x?… reset (final URL https://h/l?…)"
+        );
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Command list: one command per file, one line per command, alphabetical order.
 use anyhow::{bail, Result};
 
+mod browse;
 mod catalog;
 mod play;
 mod test_audio;
@@ -15,6 +16,7 @@ mod test_video;
 type Run = fn(&[String]) -> Result<()>;
 
 const COMMANDS: &[(&str, Run, &str)] = &[
+    ("browse", browse::run, "[--fake <dir>]  browse window: home, details, seasons, search (B3)"),
     ("catalog", catalog::run, "<home|details|seasons|episodes|search|continue> [args]  Netflix catalog (B1)"),
     ("play", play::run, "<id|url>  Netflix title in the window (G7-PLAY)"),
     ("test-audio", test_audio::run, "[secs]  Sintel audio: CDM decrypt -> libav AAC -> cpal"),

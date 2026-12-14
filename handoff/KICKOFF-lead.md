@@ -709,3 +709,16 @@ G3-VIDEO（swe-2，最後驗收中）─┬─> G3-SYNC（swe-5）──> G5
 
 - 名額 3/3（swe-42、swe-43、swe-49）。DEF-FLAKY-ROW 排在下一個空出的名額，不開第 4 個：load 約 30，多 1 個 build 會讓 2 個量測任務更晚開始，而 platform 遇到偶發失敗可以重跑。
 - 初步判斷（給 swe 參考，要確認）：`refreshed_row_empties_queue` 第 2 段在 `l.poll()` 裡啟動 row 2 的工作執行緒（FakeSource，立刻完成）。如果 `poll()` 在同一次呼叫裡繼續收通道，可能已經收到 row 2 的 `Done` 並清掉 busy，`assert!(!l.idle())` 就失敗。斷言檢查的是「row 2 有開始」，應該改成檢查有沒有開始（例如計數或 Done 的 job），不是檢查當下仍在執行。
+
+### lead 決定 51：高負載的來源與並行 build
+
+- pm 要求評估高負載的來源（TD-LOADGATE 列）。lead 在 2026-12-14 下午查 `ps -eo pcpu --sort=-pcpu`（16 核，1／5／15 分鐘 load 23.0／25.0／28.1）：
+  - 最大的來源在本專案以外：`~/Projects/jhc-learning-game` 的多個 python3 程序（合計數百 %CPU）與它的 `jhc-server`。
+  - `qemu-system-x86_64`（win11-vpn VM）約 77%。
+  - Chrome 的 CDM 程序約 77%（使用者為 E123 驗收在網頁版播放）。
+  - 本專案同一時間只有 1 個 `rustc`（約 100%）。
+- 結論：限制本專案的並行 build 不會讓 load 降到 4 以下。不加並行 build 的限制。
+- 做法：
+  - 量測一律經 `tools/lowload.sh`（TD-LOADGATE），等到 load 真的低才量，`lowload=0` 的結果不採用。
+  - 本專案自己的部分：量測期間（拿著 `nfperf.lock` 時）其他 swe 不要開始 `cargo build`。lowload.sh 合併後，lead 在派工單加這條規則。
+  - 其他專案的負載不由本專案控制。量測一直等不到低負載時，lead 通知 coordinator，請使用者安排一段低負載的時間。

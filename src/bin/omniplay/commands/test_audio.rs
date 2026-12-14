@@ -2,8 +2,8 @@
 //! Decrypted audio and PCM stay in memory only.
 
 use anyhow::{anyhow, Result};
-use nfplay::audio::{AacDecoder, AudioOut, Pcm, OUT_CH, OUT_RATE};
-use nfplay::{cdm, mp4, storage_dir, testcontent, DEFAULT_CDM};
+use omniplay::audio::{AacDecoder, AudioOut, Pcm, OUT_CH, OUT_RATE};
+use omniplay::{cdm, mp4, storage_dir, testcontent, DEFAULT_CDM};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};

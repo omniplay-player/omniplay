@@ -3,7 +3,7 @@
 //! then prints one line per image and the cache totals.
 //! NFVIEW_INJECT_NET_ERR=<start s>:<duration s>:catalog fails http(s) downloads (see `netinject`).
 use anyhow::{anyhow, bail, Context, Result};
-use nfplay::poster::{Config, Key, Posters, State};
+use omniplay::poster::{Config, Key, Posters, State};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -20,7 +20,7 @@ fn parse_item(s: &str) -> Result<(Key, String)> {
 }
 
 pub fn run(args: &[String]) -> Result<()> {
-    nfplay::netinject::init();
+    omniplay::netinject::init();
     let mut cfg = Config { allow_files: true, ..Config::default() };
     let mut items = Vec::new();
     let mut it = args.iter();

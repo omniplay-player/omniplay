@@ -27,7 +27,7 @@
 //! Before the fix, `load` and `challenge` with delay 0 exited with 139.
 
 use base64::Engine;
-use nfplay::{cdm::Cdm, storage_dir, testcontent, DEFAULT_CDM};
+use omniplay::{cdm::Cdm, storage_dir, testcontent, DEFAULT_CDM};
 use std::time::{Duration, Instant};
 
 fn main() -> anyhow::Result<()> {

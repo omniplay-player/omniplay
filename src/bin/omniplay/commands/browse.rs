@@ -10,10 +10,10 @@
 //! Exit code: 0 after the window closes, 1 on an error, 130 after Ctrl-C or SIGTERM.
 use super::play::{fake_config, ui_config, user_error};
 use anyhow::{anyhow, bail, Context, Result};
-use nfplay::browse::{self, FakeFail, FakeSource, Opened, Opener, Options, Source};
-use nfplay::catalog::Catalog;
-use nfplay::msl::{self, Cookies, Msl, Site};
-use nfplay::{netflix, playreport, poster, testcontent};
+use omniplay::browse::{self, FakeFail, FakeSource, Opened, Opener, Options, Source};
+use omniplay::catalog::Catalog;
+use omniplay::msl::{self, Cookies, Msl, Site};
+use omniplay::{netflix, playreport, poster, testcontent};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
@@ -22,7 +22,7 @@ const USAGE: &str = "usage: nfview browse [--fake <dir> [--fake-delay-ms <n>] [-
   --fake-fail ops: home row details seasons episodes search continue all";
 
 pub fn run(args: &[String]) -> Result<()> {
-    nfplay::netinject::init();
+    omniplay::netinject::init();
     let mut fake: Option<PathBuf> = None;
     let mut delay: Option<u64> = None;
     let mut fails = Vec::new();
@@ -40,7 +40,7 @@ pub fn run(args: &[String]) -> Result<()> {
             _ => bail!("unknown option {a}\n{USAGE}"),
         }
     }
-    let opacity = nfplay::subs_render::bg_opacity(opacity.as_deref());
+    let opacity = omniplay::subs_render::bg_opacity(opacity.as_deref());
     let mut posters = poster::Config::default();
     if let Some(d) = cache_dir {
         posters.cache_dir = d;

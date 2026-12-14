@@ -114,13 +114,18 @@ struct Negotiated {
     xid: String,
 }
 
+/// An error for the log, URL queries cut (`seek_index::redact_queries`, G7-PLAY review N3).
+fn log_err(e: &anyhow::Error) -> String {
+    crate::seek_index::redact_queries(&format!("{e:#}"))
+}
+
 /// Log the result of a release. `after_error`: sent on an error path (G7-NET3).
 fn report_release(res: Result<()>, after_error: bool) {
     match (res, after_error) {
         (Ok(()), false) => eprintln!("license released"),
-        (Err(e), false) => eprintln!("license release failed: {e:#}"),
+        (Err(e), false) => eprintln!("license release failed: {}", log_err(&e)),
         (Ok(()), true) => eprintln!("license released after error"),
-        (Err(e), true) => eprintln!("license release after error failed: {e:#}"),
+        (Err(e), true) => eprintln!("license release after error failed: {}", log_err(&e)),
     }
 }
 
@@ -189,16 +194,16 @@ fn license_flow(s: &mut impl LicenseSteps, release: impl Fn(&Release) -> Result<
                 }
                 Ok(_) => match first.release() {
                     Some(Ok(())) => eprintln!("first license had no usable key; released before retry"),
-                    Some(Err(e)) => eprintln!("release before retry failed: {e:#}"),
+                    Some(Err(e)) => eprintln!("release before retry failed: {}", log_err(&e)),
                     None => eprintln!("first license had no usable key and no release link"),
                 },
                 Err(e) => {
-                    eprintln!("license with pre-init session failed ({e:#})");
+                    eprintln!("license with pre-init session failed ({})", log_err(&e));
                     drop(first);
                 }
             }
         }
-        Err(e) => eprintln!("license with pre-init session failed ({e:#})"),
+        Err(e) => eprintln!("license with pre-init session failed ({})", log_err(&e)),
     }
     eprintln!("retrying with title PSSH");
     let (lic, link) = s.request(true).context("license request")?;

@@ -281,10 +281,156 @@ FPS 憑證、license 網址、license 回應的格式、MSL 金鑰交換同 IOS 
 - RCS 建議第一次公證用 Apple 的工具做。**[不確定]** 沒有 Mac 時，第一次公證能不能只用 `rcodesign` 完成。
 - 執行與播放測試不能在 Linux 做。Linux 不能執行 macOS 程式，本研究也不用 VM。單元測試在 Linux 執行，播放測試在使用者的 Mac 上做。
 
-### 5.5 不能在 Linux 建置時要用的機器
+### 5.5 Linux 建置探測的結果（X1-macos-buildprobe）
+
+**結論：可行。** 在 Linux 上用 xtool 環境中的 `MacOSX.sdk` 27.0，可以產出連結 `AVFoundation.framework` 的 `aarch64-apple-darwin` 執行檔，組成 `.app`，再做 ad-hoc 簽章。不需要 Mac，不需要 Apple 帳號。執行、Gatekeeper 與公證不能在 Linux 驗證。
+
+本探測只建置 1 個最小的程式。主專案的相依套件（`ring`、`coreaudio-sys` 的 bindgen、libav）不在範圍內。5.4 節的 **[不確定]** 項目照舊。
+
+#### 5.5.1 程式與腳本
+
+| 檔案 | 內容 |
+|---|---|
+| `tools/macos/probe/` | 獨立的 Cargo 專案，不在主 workspace 中。用 `objc2-av-foundation` 0.3.2 建立 1 個沒有項目的 `AVPlayer`，印出 `rate`。不播放內容 |
+| `tools/macos/probe/.cargo/config.toml` | 預設目標 `aarch64-apple-darwin`。連結器 `ld64.lld` |
+| `tools/macos/build-probe.sh` | 建置、組 `.app`、簽章、檢查。輸出 `tools/macos/out/Probe.app` |
+
+環境（2026-12-14）：
+
+| 項目 | 版本或路徑 |
+|---|---|
+| Rust | `rustc` 1.100.1。目標 `aarch64-apple-darwin` 用 `rustup target add` 安裝 |
+| SDK | `~/.swiftpm/swift-sdks/darwin.artifactbundle` 的 `MacOSX.sdk` 27.0（`darwin-sdk-version.txt`：`epoch=4,darwinTools=1.1.0,oam=1.4.1`） |
+| 連結器 | SDK 的 `toolset/bin/ld64.lld`（LLD 21.1.6）。系統的 `/usr/bin/ld64.lld`（LLD 23.1.5）也可以用 |
+| 簽章工具 | `rcodesign` 0.29.0。安裝指令：`cargo install apple-codesign --version 0.29.0 --locked --bin rcodesign` |
+| xtool | 1.22.2。原始碼 `~/Projects/xtool/xtool-testflight` 的 commit `5ecb327` |
+
+#### 5.5.2 建置步驟
+
+1. 安裝 Rust 目標：`rustup target add aarch64-apple-darwin`。
+2. 把 `SDKROOT` 設成 `MacOSX.sdk` 的路徑。rustc 把它傳給連結器，成為 `-syslibroot`。
+3. 把連結器設成 `ld64.lld` 的完整路徑：`CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER`。
+4. 把連結器的類型設成 `-C linker-flavor=ld64.lld`：`CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS`。
+5. 執行 `cargo build --release --target aarch64-apple-darwin`。
+6. 組 `Probe.app/Contents/`：`MacOS/probe`、`Info.plist`、`PkgInfo`。
+7. 執行 `rcodesign sign Probe.app`。沒有給憑證時，`rcodesign` 做 ad-hoc 簽章。
+
+`tools/macos/build-probe.sh` 做完上面 7 步，再做 5.5.4 節的檢查。要改用系統的連結器時，設定 `LD64=/usr/bin/ld64.lld`。
+
+試過的連結設定：
+
+| 設定 | 結果 |
+|---|---|
+| 只設 `linker = "ld64.lld"` | 失敗。rustc 把它當成 `cc` 介面，傳 `-mmacosx-version-min=11.0.0`、`-Wl,-dead_strip`、`-nodefaultlibs`。`ld64.lld` 回報 `unknown argument`、`must specify -platform_version`、`missing or unsupported -arch arm64` |
+| `-C linker-flavor=darwin-lld` | 失敗。stable 的 rustc 回報 `the linker flavor darwin-lld is unstable` |
+| `-C linker-flavor=ld64` | 失敗。rustc 回報這個值無效 |
+| `-C linker-flavor=ld64.lld` | 成功。rustc 傳 `-arch arm64`、`-platform_version macos 11.0.0 11.0.0`、`-syslibroot <SDKROOT>` |
+
+連結器的警告：
+
+- SDK 的 `ld64.lld`（LLD 21.1.6）印出 18 行 `This version of lld does not support linking for platform macOS. Proceed at your own risk.`。連結成功，輸出的檔案通過 5.5.3、5.5.4 節的檢查。
+- 系統的 `ld64.lld`（LLD 23.1.5）沒有這個警告。
+- **[不確定]** 原因：SDK 27.0 的 `.tbd` 列出 `arm64e.x1-macos` 等目標（例如 `usr/lib/libobjc.A.tbd`）。推測 LLD 21 不認得這些目標。
+- 建議：主專案的 macOS 建置用 LLD 23 以上的 `ld64.lld`。
+
+#### 5.5.3 執行檔（驗收條件 1）
+
+`file` 的輸出：
+
+```
+Probe.app/Contents/MacOS/probe: Mach-O 64-bit arm64 executable, flags:<NOUNDEFS|DYLDLINK|TWOLEVEL|PIE|HAS_TLV_DESCRIPTORS>
+```
+
+`llvm-objdump --macho --dylibs-used` 的輸出：
+
+```
+/System/Library/Frameworks/AVFoundation.framework/Versions/A/AVFoundation (compatibility version 1.0.0, current version 2.0.0)
+/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation (compatibility version 300.0.0, current version 5027.0.69)
+/usr/lib/libobjc.A.dylib (compatibility version 1.0.0, current version 228.0.0)
+/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.0.0)
+```
+
+`llvm-objdump --macho --bind` 的輸出（節錄）：
+
+```
+__DATA   __objc_classrefs   0x10004C268 pointer         0 AVFoundation     _OBJC_CLASS_$_AVPlayer
+```
+
+- `LC_BUILD_VERSION`：`platform macos`、`minos 11.0`、`sdk 11.0`。
+- `objc2` 的預設做法在執行時用 `objc_getClass` 找類別。這時執行檔不參照 AVFoundation 的符號。探測程式啟用 `objc2` 的 `unstable-static-class` feature，所以連結器要從 `AVFoundation.tbd` 解析 `_OBJC_CLASS_$_AVPlayer`。上面的 bind 輸出證明連結器讀了 SDK 的 AVFoundation。
+- 主專案不一定要啟用這個 feature。
+
+#### 5.5.4 `.app` 與 ad-hoc 簽章（驗收條件 2）
+
+結構：
+
+```
+Probe.app/Contents/Info.plist
+Probe.app/Contents/MacOS/probe
+Probe.app/Contents/PkgInfo
+Probe.app/Contents/_CodeSignature/CodeResources
+```
+
+`rcodesign print-signature-info Probe.app` 的輸出（節錄）：
+
+```
+flags: CodeSignatureFlags(ADHOC)
+identifier: dev.omniplay.probe
+executable_segment_flags: ExecutableSegmentFlags(MAIN_BINARY)
+- 'Info (1): 95d10e1fc3eca4f3137bf1c12081d5b13c8ef445a0e3f6e1ec4005d6ee4924d4'
+- 'Resources (3): 6686de10a28a2fe11b36cbb86dcbacc827cfc4ea116b4dabf1845e5aee629e9b'
+cms: null
+```
+
+`rcodesign verify` 的結果：**不能直接得到「通過」**。原因是 `rcodesign` 0.29.0 的 2 個限制：
+
+- `verify` 只接受 Mach-O 檔，不接受 `.app`。`rcodesign verify tools/macos/out/Probe.app` 回報 `verify command only works on Mach-O binaries; provided path is a Bundle`。來源：`apple-codesign` 0.29.0 的 `src/cli/mod.rs` 第 1797～1803 行。
+- ad-hoc 簽章有 1 個空的 CMS 區塊。`verify` 把空的區塊交給 CMS 解析器，所以一定回報 `CMS error: missing further values (at position 0)`，結束碼是 1。來源：`src/verify.rs` 第 273～275 行。同一個套件的 `signed_data()` 把空的區塊當成沒有 CMS（`src/embedded_signature.rs` 第 1524～1526 行），`verify` 沒有這樣做。`verify` 自己也印出警告：`the verify command is known to be buggy`。
+
+對執行檔執行 `rcodesign verify Probe.app/Contents/MacOS/probe` 的輸出：
+
+```
+(the verify command is known to be buggy and gives misleading results; we highly recommend using Apple's tooling until this message is removed)
+CMS error: missing further values (at position 0)
+Error: problems reported during verification
+```
+
+為了證明 `verify` 有檢查程式碼的雜湊，把執行檔的副本改 1 個位元組（位移 20000）再執行 `verify`。它多回報 1 行：
+
+```
+code digest mismatch for entry 4; recorded digest 3d2caaf1…, actual 13dc02cb…
+```
+
+所以原本的檔案只有 CMS 那 1 個問題，程式碼的雜湊全部相符。
+
+`build-probe.sh` 的檢查方式：
+
+- 執行 `rcodesign verify`。輸出只有上面 3 行時算通過。多出任何一行就失敗。
+- 用 `sha256sum` 算 `Info.plist` 與 `_CodeSignature/CodeResources` 的雜湊，和 code directory 的 `Info (1)`、`Resources (3)` 比對。2 個都相符才通過。
+
+Apple 的 `codesign --verify` 只能在 Mac 執行。第一次在 Mac 測試時，執行 `codesign --verify --deep --strict -vv Probe.app` 確認。
+
+#### 5.5.5 xtool 能不能打包 macOS 的 `.app`（驗收條件 3）
+
+**結論：不能。** 用手動的方式組 `.app`（5.5.2 節第 6 步）。理由：
+
+- `xtool help dev build` 的說明：`This command builds the SwiftPM-based iOS app in the current directory`。`--triple` 的預設值是 `arm64-apple-ios`。
+- xtool 只建置 SwiftPM 的專案。`Packer.pack()` 從 `.build/<triple>/<configuration>` 取出 SwiftPM 的產物（`Sources/PackLib/Packer.swift` 第 176～224 行）。Cargo 的專案不在這個流程中。
+- 主程式放在 `.app` 的根目錄，這是 iOS 的扁平結構（`Sources/PackLib/Planner.swift` 第 334～345 行）。macOS 的 `.app` 要放在 `Contents/MacOS/`。
+- `cfBundleSupportedPlatforms` 認得 `macos`，但只改 `Info.plist` 的 `CFBundleSupportedPlatforms` 值（`Sources/PackLib/Packer.swift` 第 376～394 行）。目錄結構不變。
+
+#### 5.5.6 不能在 Linux 驗證的部分
+
+- 啟動：dyld 能不能載入 AVFoundation，`AVPlayer` 能不能建立。Linux 不能執行 Mach-O，本任務也不用 Darling 等相容層。
+- Gatekeeper：ad-hoc 簽章的 App 從網路下載後，Gatekeeper 會擋下。使用者要在「系統設定 > 隱私權與安全性」按「強制打開」（GK）。用 `scp` 或 USB 複製、沒有隔離屬性的檔案不受影響 **[不確定]**。
+- 公證：要付費的 Apple Developer Program（ADP），本任務沒有做。
+- Apple 的 `codesign --verify`：只能在 Mac 執行。
+- `x86_64-apple-darwin`（Intel 的 Mac）：本任務沒有建置。SDK 有 `x86_64-apple-macosx` 目標。
+
+#### 5.5.7 不能在 Linux 建置時的替代做法
 
 - 使用者的 Mac：安裝 Xcode 的 Command Line Tools、`rustup` 與 FFmpeg（Homebrew），直接執行 `cargo build --release`。
-- 這是 5.4 節失敗時的替代做法。建置在使用者的 Mac 上做，所以 swe 不能自己建置，每次都要使用者執行。建議先試 5.4 節。
+- 建置在使用者的 Mac 上做，所以 swe 不能自己建置，每次都要使用者執行。本探測證明 Linux 建置可行，所以這只在主專案的相依套件不能交叉編譯時使用。
 
 ---
 
@@ -418,7 +564,7 @@ T1 之前只派不需要帳號、不送請求到服務的任務。照決定 61�
 | AVPlayer 不接受本機 HLS 播放清單 | 做法 A 不可行 | 做法 B（決定 62 L2） |
 | Mac 不是 Apple 晶片或 T2 晶片 | 解析度較低 | 照服務給的規格播放。不宣稱較高的能力 |
 | Mac App Store 拒絕 | 不能上架 | ad-hoc 簽章的 `.app`，或 Developer ID 加公證 |
-| Linux 交叉編譯失敗 | 不能在 Linux 建置 | 在使用者的 Mac 建置（5.5 節） |
+| Linux 交叉編譯失敗 | 不能在 Linux 建置 | 在使用者的 Mac 建置（5.5.7 節） |
 | FFmpeg 不能交叉編譯 | `ffdec` 不能建置 | macOS 版先關閉 `ffdec`。要 lead 決定 |
 | eframe 不能加入自己的圖層 | UI 與影片疊不起來 | 改用 `egui-wgpu` 加 `winit` |
 | Disney+ 在 Safari 不用 FairPlay | Disney+ 在 macOS 不可行 | 沒有替代做法 |
@@ -428,7 +574,7 @@ T1 之前只派不需要帳號、不送請求到服務的任務。照決定 61�
 | 編號 | 問題 | 本研究的建議 |
 |---|---|---|
 | L1 | 路徑 B 的 User-Agent 照抄 Mac 的 Safari 字串。這個字串在 Apple 晶片的 Mac 也寫 `Intel Mac OS X 10_15_7` | 照抄。理由：這是 Safari 在 macOS 實際送出的字串，作業系統是 macOS。決定 56 允許更新版本號，作業系統與瀏覽器家族不變。決定 62 L1 禁止的是在 iPad 用這個字串。HDR 與 4K 的 profiles 預設不宣告，同決定 63 L1 |
-| L2 | 在 Linux 交叉編譯要用 xtool 環境中的 `MacOSX.sdk`。Apple SDK 在非 Apple 硬體上使用的授權有爭議 | 由使用者確認。不接受時，在使用者的 Mac 建置（5.5 節） |
+| L2 | 在 Linux 交叉編譯要用 xtool 環境中的 `MacOSX.sdk`。Apple SDK 在非 Apple 硬體上使用的授權有爭議 | 由使用者確認。不接受時，在使用者的 Mac 建置（5.5.7 節） |
 | L3 | macOS 的最低版本 | macOS 14.4。理由：可以用 `externalContentProtectionStatus`。做法 B 最低要 11.3 |
 
 ---

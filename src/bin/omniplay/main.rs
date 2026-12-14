@@ -3,6 +3,8 @@
 mod commands;
 
 fn main() -> anyhow::Result<()> {
+    // First, while main is the only thread: it sets a Vulkan loader variable (TD-PSS-VULKAN).
+    omniplay::gpu_select::init();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.split_first() {
         None => commands::run("browse", &[]),

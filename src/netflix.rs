@@ -392,6 +392,51 @@ pub fn fetch_manifest(msl: std::sync::Arc<Msl>, id: u64, cdm_path: &str, storage
     Ok(manifest)
 }
 
+/// Highest video resolution asked for by `open_title`.
+pub const MAX_HEIGHT: u32 = 1080;
+
+/// An `open_title` step failed: the detail for the log, the message for the user.
+#[derive(Debug)]
+pub struct OpenError {
+    pub detail: anyhow::Error,
+    pub message: &'static str,
+}
+
+impl std::fmt::Display for OpenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.message)
+    }
+}
+
+impl std::error::Error for OpenError {}
+
+/// Open a title for the engine (G7-PLAY, B3-PLAY): manifest (from a CDM used only for that
+/// request) -> `nfsource::from_manifest` (H.264 up to `MAX_HEIGHT`) -> `Source::from_title` with
+/// `NetflixLicense`. No license is asked for here: the engine's CDM asks for it.
+/// `nfview play` and `nfview browse` share one `Msl` per program (no second handshake).
+pub fn open_title(msl: std::sync::Arc<Msl>, id: u64) -> std::result::Result<(nfsource::Source, nfsource::NfTitle), OpenError> {
+    let m = fetch_manifest(msl.clone(), id, crate::DEFAULT_CDM, crate::storage_dir())
+        .map_err(|detail| OpenError { detail, message: "無法取得影片資訊。請確認影片 id 正確，並檢查網路後重新播放。" })?;
+    eprintln!("manifest ok: movieId {} duration {} ms", m["movieId"], m["duration"]);
+    let title = nfsource::from_manifest(&m, Some(MAX_HEIGHT))
+        .map_err(|detail| OpenError { detail, message: "這部影片沒有可以播放的串流（需要 H.264 影片與 AAC 音訊）。" })?;
+    let (v, a) = (&title.video, &title.audio[title.default_audio]);
+    eprintln!(
+        "video {} {}x{} {} kbps | audio {} {} {} kbps | {} audio tracks, {} subtitle tracks",
+        v.stream.profile,
+        v.width,
+        v.height,
+        v.stream.bitrate_kbps,
+        a.lang,
+        a.stream.profile,
+        a.stream.bitrate_kbps,
+        title.audio.len(),
+        title.texts.len()
+    );
+    let source = nfsource::Source::from_title(&title, title_pssh(&m), Box::new(NetflixLicense::new(msl, id)));
+    Ok((source, title))
+}
+
 /// The title PSSH of a manifest (`video_tracks[0].drmHeader.bytes`), empty when missing.
 pub fn title_pssh(m: &Value) -> Vec<u8> {
     m["video_tracks"][0]["drmHeader"]["bytes"].as_str().and_then(|b| B64.decode(b).ok()).unwrap_or_default()

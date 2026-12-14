@@ -19,8 +19,6 @@ use nfplay::{netflix, nfsource};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// Highest video resolution asked for.
-const MAX_HEIGHT: u32 = 1080;
 /// Subtitle language at start when NFVIEW_SUB_LANG is not set.
 const DEFAULT_SUB_LANG: &str = "zh-Hant";
 /// Exit code after Ctrl-C / SIGTERM (128 + SIGINT), as nfplay.
@@ -39,25 +37,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let msl = Arc::new(Msl::handshake(cookies, msl::shared(site)).map_err(|e| user_error(e, "無法和 Netflix 建立播放連線。請檢查網路後重新播放。"))?);
     eprintln!("handshake ok");
     exit_if_interrupted();
-    let m = netflix::fetch_manifest(msl.clone(), id, nfplay::DEFAULT_CDM, nfplay::storage_dir())
-        .map_err(|e| user_error(e, "無法取得影片資訊。請確認影片 id 正確，並檢查網路後重新播放。"))?;
-    eprintln!("manifest ok: movieId {} duration {} ms", m["movieId"], m["duration"]);
-    let title = nfsource::from_manifest(&m, Some(MAX_HEIGHT))
-        .map_err(|e| user_error(e, "這部影片沒有可以播放的串流（需要 H.264 影片與 AAC 音訊）。"))?;
-    let (v, a) = (&title.video, &title.audio[title.default_audio]);
-    eprintln!(
-        "video {} {}x{} {} kbps | audio {} {} {} kbps | {} audio tracks, {} subtitle tracks",
-        v.stream.profile,
-        v.width,
-        v.height,
-        v.stream.bitrate_kbps,
-        a.lang,
-        a.stream.profile,
-        a.stream.bitrate_kbps,
-        title.audio.len(),
-        title.texts.len()
-    );
-    let source = nfsource::Source::from_title(&title, netflix::title_pssh(&m), Box::new(netflix::NetflixLicense::new(msl, id)));
+    let (source, title) = netflix::open_title(msl, id).map_err(|e| user_error(e.detail, e.message))?;
     exit_if_interrupted();
     play(source, &title)
 }
@@ -67,18 +47,11 @@ pub fn run(args: &[String]) -> Result<()> {
 /// Ctrl-C / SIGTERM. At the end of the title the last frame stays until the window closes.
 fn play(source: nfsource::Source, title: &nfsource::NfTitle) -> Result<()> {
     let no_audio = std::env::var("NFVIEW_NO_AUDIO").is_ok_and(|v| v == "1");
-    let audio: Vec<String> = source.audio.iter().map(|a| a.name.clone()).collect();
+    let audio = source.audio.iter().map(|a| a.name.clone()).collect();
     let opts = Options { limit_secs: f64::INFINITY, no_audio, inject_decode_err: Vec::new(), content: source };
     let (engine, view) = Engine::start(opts).map_err(|e| user_error(e, "無法開始下載影片。請檢查網路後重新播放。"))?;
     signal::set_stopper(engine.stopper());
-    let subs = title.texts.iter().map(|t| SubSource { lang: t.lang.clone(), forced: t.forced, src: SubSrc::Url(t.url.clone()) }).collect();
-    let cfg = ui::Config {
-        title: format!("nfview play {}", title.movie_id),
-        subs,
-        subs_later: None,
-        sub_lang: std::env::var("NFVIEW_SUB_LANG").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| DEFAULT_SUB_LANG.into()),
-        audio,
-    };
+    let cfg = ui_config(title, audio);
     eprintln!("playing title {}", title.movie_id);
     // A Ctrl-C before the stopper was set: no window.
     let res = if signal::interrupted() { Ok(()) } else { ui::run(view, cfg) };
@@ -97,8 +70,21 @@ fn play(source: nfsource::Source, title: &nfsource::NfTitle) -> Result<()> {
     Ok(())
 }
 
+/// Playback screen settings of a Netflix title (`nfview play`, `nfview browse`).
+/// `audio`: the audio track names of the engine source.
+pub fn ui_config(title: &nfsource::NfTitle, audio: Vec<String>) -> ui::Config {
+    let subs = title.texts.iter().map(|t| SubSource { lang: t.lang.clone(), forced: t.forced, src: SubSrc::Url(t.url.clone()) }).collect();
+    ui::Config {
+        title: format!("nfview play {}", title.movie_id),
+        subs,
+        subs_later: None,
+        sub_lang: std::env::var("NFVIEW_SUB_LANG").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| DEFAULT_SUB_LANG.into()),
+        audio,
+    }
+}
+
 /// Log the detail, return the Chinese message for the user.
-fn user_error(e: anyhow::Error, msg: &str) -> anyhow::Error {
+pub fn user_error(e: anyhow::Error, msg: &str) -> anyhow::Error {
     eprintln!("[play] {}", nfplay::seek_index::redact_queries(&format!("{e:#}")));
     anyhow!("{msg}")
 }

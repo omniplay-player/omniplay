@@ -79,9 +79,9 @@ Error: usage: nfplay login | play <title-id|watch-url> [mpv-opt=value ...] | tes
 2. 打開 DevTools，選「Application」>「Cookies」>`https://www.netflix.com`。
 3. 在終端機執行 `nfplay login`。
 4. 在 `NetflixId:` 提示後貼上 `NetflixId` 的值，按 Enter。畫面不顯示輸入的內容。
-5. 在 `SecureNetflixId:` 提示後貼上 `SecureNetflixId` 的值，按 Enter。
-6. 在 `nfvdid (optional, Enter to skip):` 提示後貼上 `nfvdid` 的值。沒有這個值時，直接按 Enter。
-7. 確認最後一行是 `OK: cookies accepted by netflix.com`。
+5. 在 `SecureNetflixId:` 提示後貼上 `SecureNetflixId` 的值，按 Enter。畫面不顯示輸入的內容。
+6. 在 `nfvdid (optional, Enter to skip):` 提示後貼上 `nfvdid` 的值。沒有這個值時，直接按 Enter。畫面不顯示輸入的內容。
+7. 確認最後一行以 `OK: cookies accepted by netflix.com` 開頭。
 
 結果：
 
@@ -97,14 +97,16 @@ Error: usage: nfplay login | play <title-id|watch-url> [mpv-opt=value ...] | tes
 
 ```
 nfview play <id|url>
+nfview play --fake
 ```
 
 參數只有 1 個，可以用下列任一種：
 
 - 影片 id，例如 `nfview play 80000000`。
 - 有 `/watch/<id>` 的網址，例如 `nfview play https://www.netflix.com/watch/80000000`。
+- `--fake`：播公開測試內容 Sintel，不連到服務，也不需要登入。用在開發測試，見第 9 節。
 
-程式從網址取出 `/watch/` 後面的數字。參數數量不是 1 個時，程式印出 `usage: nfview play <id|url>`。
+程式從網址取出 `/watch/` 後面的數字。參數數量不是 1 個，或參數是 `--fake` 以外的 `-` 開頭字串時，程式印出 `usage: nfview play <id|url> | nfview play --fake`。
 
 播放流程：
 
@@ -112,6 +114,20 @@ nfview play <id|url>
 2. 程式建立播放連線，取得影片資訊與播放授權（license）。
 3. 程式開啟視窗播放。影片最高 1080p。
 4. 影片播完時，視窗停在最後一格畫面。按播放鍵重播，或關閉視窗。
+
+`nfview play` 不讀目錄，所以一律從頭播放。要從「繼續觀看」的位置開始，用 `nfview browse`（見 4.1 節）。
+
+### 3.1 觀看進度回報
+
+播放時，程式把觀看進度回報給服務。服務的「繼續觀看」用這個位置。`nfview play` 與 `nfview browse` 都會回報。
+
+- 程式取得播放授權後，才開始回報。沒有取得授權時（例如 E123），程式不回報。
+- 播放中，程式每 60 秒回報 1 次。
+- 暫停、跳轉、播完、結束播放時，程式立刻回報 1 次。
+- 暫停超過 30 分鐘時，程式回報播放停止。再按播放鍵時，程式重新開始回報。
+- 結束播放時，程式先送出回報，再歸還 license。程式最多等回報 3 秒，再歸還 license。
+- 回報失敗時，程式在 log 寫 1 行紀錄，不重送。播放不中斷，畫面不顯示錯誤。
+- `--fake` 模式只在 log 寫回報紀錄，不連到服務。
 
 結束播放的方法：關閉視窗、按 `Q`、按 Ctrl-C，或送出 SIGTERM。每種方法都先歸還 license，再結束程式。
 
@@ -142,17 +158,31 @@ nfview browse [--fake <dir>]
 
 在詳細頁按 Enter、按「播放」，或點一集，就在同一個視窗播放。開始播放前，畫面顯示「準備播放…」。這時按 Esc 取消。播放結束後，視窗回到詳細頁。
 
-### 4.1 `--fake <dir>`
+### 4.1 從「繼續觀看」的位置開始
+
+在 `nfview browse` 開始播放時，程式從上次看到的位置（bookmark）開始。規則如下：
+
+| 項目 | 開始位置 |
+|---|---|
+| 電影 | 詳細頁資料的 bookmark。詳細頁資料沒有 bookmark 時，用首頁項目（例如「繼續觀看」）的 bookmark。 |
+| 影集的單集 | 這一集自己的 bookmark。程式不用影集項目的 bookmark，因為不確定它指的是哪一集。 |
+| 沒有 bookmark | 從頭播放。 |
+| 電影的 bookmark 在片尾字幕開始的位置或之後 | 從頭播放。 |
+
+- bookmark 超過影片長度時，程式從影片結束前 0.5 秒開始。
+- 播放時，程式回報觀看進度，見 3.1 節。
+
+### 4.2 `--fake <dir>`
 
 `--fake <dir>` 從 `<dir>` 的 JSON 檔讀取假目錄，不連到服務。每部片都播公開測試內容 Sintel。這個模式不需要登入。
 
-repo 附的假目錄在 `tests/fixtures/browse`：
+假目錄的 Details 可以有 `bookmark_s` 與 `credits_offset_s` 欄位，用來測試開始位置。repo 附的假目錄在 `tests/fixtures/browse`：
 
 ```
 nfview browse --fake tests/fixtures/browse
 ```
 
-### 4.2 其他參數
+### 4.3 其他參數
 
 `nfview browse` 也接受下列參數。`nfview help` 沒有列出這些參數。
 
@@ -162,7 +192,7 @@ nfview browse --fake tests/fixtures/browse
 | `--fake-delay-ms <n>` | 假目錄每次讀取前等 `<n>` 毫秒。必須和 `--fake` 一起用。 |
 | `--fake-fail <op>:<from_s>:<to_s>` | 在指定時段讓假目錄的讀取失敗。`<op>` 可用 `home`、`row`、`details`、`seasons`、`episodes`、`search`、`continue`、`all`。必須和 `--fake` 一起用，可以重複。 |
 
-### 4.3 `nfview catalog`
+### 4.4 `nfview catalog`
 
 `nfview catalog` 不開視窗。它用登入的帳號讀取目錄，把結果印成文字。程式的用法字串如下：
 
@@ -216,7 +246,21 @@ NFVIEW_SUB_LANG=en nfview play 80000000
 | `Q` | 結束播放，回到詳細頁 |
 | `Esc` | 不是全螢幕而且沒有開啟選單時，結束播放，回到詳細頁 |
 
-### 6.2 瀏覽頁
+### 6.2 E123 畫面
+
+播放名額已滿（E123）的畫面有 2 個按鈕。按鍵如下：
+
+| 按鍵 | 動作 |
+|---|---|
+| Enter | 重試。見 7.1 節。 |
+| `Esc` | 用 `nfview play` 時，關閉視窗。在 `nfview browse` 中，回到詳細頁。全螢幕時，`Esc` 先離開全螢幕。 |
+
+重試後畫面顯示「準備播放…」。這時按 `Esc` 取消：
+
+- 用 `nfview play` 時，程式取消播放並關閉視窗。按 `Q` 的結果相同。
+- 在 `nfview browse` 中，程式取消播放，回到詳細頁。
+
+### 6.3 瀏覽頁
 
 | 按鍵 | 動作 |
 |---|---|
@@ -243,12 +287,27 @@ NFVIEW_SUB_LANG=en nfview play 80000000
 
 原因：帳號同時播放的數量已達上限。
 
+訊息下方有 2 個按鈕：
+
+| 按鈕 | 動作 |
+|---|---|
+| `重試（Enter）` | 在同一個視窗再播一次。按 Enter 或點按鈕。 |
+| `關閉（Esc）` | 關閉視窗（`nfview play`）。 |
+| `返回（Esc）` | 回到詳細頁（`nfview browse`）。 |
+
 處理：
 
 1. 停止其他裝置與瀏覽器上的播放。
-2. 關閉播放器視窗。
-3. 等 2 分鐘。
-4. 再執行一次播放指令。
+2. 按「重試」。
+
+重試的規則：
+
+- 程式先結束失敗的那次播放，再重新取得影片資訊與播放授權。重試不需要重新開啟程式。
+- 前一次開始播放後 10 秒內，程式不重送請求。這段時間按鈕顯示剩下的秒數，例如 `重試（7 秒）`。
+- 倒數中按「重試」時，程式預約重試。按鈕改成顯示 `7 秒後重試` 這類字樣。倒數結束時，程式自動重試。
+- 重試時，畫面顯示「準備播放…」。這時按 `Esc` 取消，見 6.2 節。
+- 重試又出現 E123 時，畫面再顯示同一個訊息與按鈕。
+- 用 `nfview play` 時，如果重試失敗，畫面顯示 `無法播放：` 與錯誤訊息。按 `Esc` 關閉視窗。
 
 ### 7.2 需要登入
 
@@ -258,7 +317,7 @@ NFVIEW_SUB_LANG=en nfview play 80000000
 | `無法連線到 Netflix，或登入已失效。請檢查網路；仍然失敗時，執行 nfplay login 重新登入。` | 檢查網路。如果網路正常，執行 `nfplay login`。 |
 | `無法取得播放授權，無法播放。請確認已登入（nfplay login）並檢查網路，關閉視窗後重新播放。` | 檢查網路。執行 `nfplay login`，再播放一次。 |
 
-`nfview browse` 與 `nfview catalog` 找不到登入資料時，印出英文錯誤。錯誤以 `read` 開頭，結尾有 ``(run `nfplay login`)``。這時執行 `nfplay login`。
+`nfview browse` 與 `nfview catalog` 找不到登入資料時，印出英文錯誤。錯誤以 `Error: read` 開頭，結尾有 ``(run `nfplay login`)``。這時執行 `nfplay login`。
 
 ### 7.3 網路中斷
 
@@ -308,5 +367,12 @@ NFVIEW_SUB_LANG=en nfview play 80000000
 | `NFVIEW_INJECT_NET_ERR=<start s>:<duration s>[:<scope>]` | 在指定時段讓網路請求失敗 |
 | `NFVIEW_INJECT_DECODE_ERR=<fragment no.,...>` | 讓指定的 fragment 解碼失敗（`test-play`） |
 | `NFVIEW_AUDIO_STATS=1` | 每秒印出 1 次音訊訊號強度 |
+| `NFVIEW_FAKE_E123=<n>` | 測試內容的前 `<n>` 次播放授權請求直接回傳 E123，不送出請求。只對 `nfview play --fake` 與 `nfview browse --fake` 有作用。用來測試重試按鈕。 |
+
+`nfview play --fake` 播公開測試內容 Sintel，不連到服務，不需要登入。它和 `nfview play <id>` 用同一個播放畫面，也有 E123 的重試按鈕。進度回報只寫在 log。例如：
+
+```
+NFVIEW_FAKE_E123=1 tools/headless.sh ./target/release/nfview play --fake
+```
 
 開發測試只用公開測試內容（Sintel）。開視窗的測試指令要加 `tools/headless.sh` 字首，例如 `tools/headless.sh ./target/release/nfview test-play 20`。

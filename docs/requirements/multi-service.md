@@ -205,7 +205,7 @@ lead 決定 68 維持這個暫定，條件是研究文件的 T13 成立（Premiu
 - 只支援 Premium 帳號。免費帳號顯示不支援，不播放。
 - 只播一般影片。一般影片沒有加密，走第 11 節的 libav 路徑。租借影片不在第 1 版。
 - 不顯示字幕。字幕要 BotGuard 產生的 PO token，第 1 版不執行 BotGuard。
-- 服務 id 暫寫 `youtube`，由 lead 在 `docs/multiservice/plan.md` 第 9 節定案。
+- 服務 id 是 `youtube`（`docs/multiservice/plan.md` 第 9 節，lead 9fd1669）。
 
 ### 12.1 base.js 函式
 
@@ -220,7 +220,7 @@ lead 決定 68 維持這個暫定，條件是研究文件的 T13 成立（Premiu
 
 | REQ-ID | 敘述 | 驗收條件 | 里程碑 |
 |---|---|---|---|
-| REQ-YT-010 | 播放器產生 SABR 請求，解析 UMP 回應。SABR、UMP 與 `base.js` 的程式只放在 YouTube 的模組，engine 不含這些程式。 | `cargo test` 用合成的 UMP 資料檢查：每個區塊的種類、長度與媒體資料和合成資料相同。測試不連服務。`rg -n -i 'sabr|ump' src/engine.rs` 沒有結果。 | Y-SABR |
+| REQ-YT-010 | 播放器產生 SABR 請求，解析 UMP 回應。SABR、UMP 與 `base.js` 的程式只放在 YouTube 的模組，engine 不含這些程式。 | `cargo test` 用合成的 UMP 資料檢查：每個區塊的種類、長度與媒體資料和合成資料相同。測試不連服務。`rg -n -i -w 'sabr|ump' src/engine.rs` 沒有結果。 | Y-SABR |
 | REQ-YT-011 | 協定解析失敗時，播放失敗，log 寫出失敗的欄位，畫面提示「服務協定改變」。播放器不改用其他用戶端身分，不改要其他串流。 | `cargo test` 用 3 種損壞的合成 UMP 資料：長度錯誤、種類不明、資料被截斷。每種都回傳錯誤，錯誤寫出欄位名稱。review 檢查程式碼：錯誤之後沒有改用其他身分或串流的程式。 | Y-SABR |
 
 ### 12.3 帳號與播放

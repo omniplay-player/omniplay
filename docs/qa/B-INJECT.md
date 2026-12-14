@@ -23,3 +23,20 @@
 ## 原始資料
 
 `/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/bset.log` 與同目錄的 `bset/`（本機，沒有 commit）。
+
+## v0.3.0-rc.1 重測
+
+- **版本：** v0.3.0-rc.1（`fff5da5`）
+- **執行檔：** `~/.local/bin/nfview-rc` 與 `~/.local/bin/nfplay-rc`（`/home/foxdie/.local/opt/nfplay/v0.3.0-rc.1/`）
+- **執行環境：** 主 tree 的 `tools/headless.sh`，聲音送 `nfnull`。只用公開測試內容與假資料。
+- **日期：** 2026-12-14 22:49～22:50
+- **結論：** PASS（Steps 7）。Steps 6、8 是原始碼項目，rc build log 的 `cargo test` 是 lib 265 passed。
+
+| 項目 | 結果 | 證據 |
+|---|---|---|
+| 7 `catalog` 注入、本機檔 | PASS | `ready=1 failed=0` |
+| 7 `catalog` 注入、http 網址 | PASS | `injected network error (catalog), retry in 1000 ms`，之後 `failed`。`ready=0 failed=1` |
+| 7 `media` 注入 | PASS | 本機檔與 http 網址都 `ready=1 failed=0`，海報不受影響 |
+| 7 瀏覽畫面注入 | PASS | `browse --fake` 加 `catalog` 注入：結束碼 0，沒有 panic，`token=` 0 行 |
+
+原始資料：`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc030/`（本機，沒有 commit）。腳本是上一層的 `rc030.sh` 與 `r30-*.sh`。

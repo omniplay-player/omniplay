@@ -42,3 +42,23 @@
 ## 原始資料
 
 `/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/bset.log` 與同目錄的 `bset/`（本機，沒有 commit）。
+
+## v0.3.0-rc.1 重測
+
+- **版本：** v0.3.0-rc.1（`fff5da5`）
+- **執行檔：** `~/.local/bin/nfview-rc` 與 `~/.local/bin/nfplay-rc`（`/home/foxdie/.local/opt/nfplay/v0.3.0-rc.1/`）
+- **執行環境：** 主 tree 的 `tools/headless.sh`，聲音送 `nfnull`。只用公開測試內容與假資料。
+- **日期：** 2026-12-14 22:52～23:02
+- **結論：** PASS（條件 1～4）。條件 5、6 是原始碼項目，rc build log 的 `cargo test` 是 lib 265 passed。
+
+| 項目 | 結果 | 證據 |
+|---|---|---|
+| 1 切換 5 次（間隔 6 s） | PASS | `gap_ms` 21、0、245、0、0，`resume_ms` 960～1259。2 次有 gap 時都有 `audio switch gap` 的說明行 |
+| 2 stats | PASS | `frames: shown=800 dropped=0 (0.00%)`，`p95\|err\|=2.2ms` |
+| 3 切換後跳轉、再切換 | PASS | t3：前 3 個切換 `superseded=1`，最後的 `de` 有 `resume_ms=1298 gap_ms=1270`。結束碼 0，沒有 panic |
+| 4 G6-SEEK 回歸 | PASS | 範圍（c3a、c3b）、連續跳轉（c6 2 次：前 4 個 `superseded=1`，第 5 個有數字）結束碼都是 0，`dropped=0` |
+| 4 暫停 60 s 後繼續 | PASS | `test-seek "8:pause;68:play;75:quit"` 2 次，結束碼 0 |
+
+- t1 開始時 load 30.02，t3 是 38.44（同時有 Netflix 的 b3a 與其他角色的 build）。第 1 次切換的 `gap_ms=21`、第 3 次 `245` 只記錄。
+
+原始資料：`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc030/`（本機，沒有 commit）。腳本是上一層的 `rc030.sh` 與 `r30-*.sh`。

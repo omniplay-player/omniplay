@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""Tests of display_guard.py (REQ-CLI-041, 043, 057). Run: python3 -I -B tools/hooks/test_display_guard.py"""
+import json
+import os
+import subprocess
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, HERE)
+import display_guard as g  # noqa: E402
+
+ROOT = os.path.dirname(os.path.dirname(HERE))
+H = f"{ROOT}/tools/headless.sh"
+L = f"python3 -I {ROOT}/tools/nflease.py run --"
+OTHER = "/tmp"  # a cwd that is not the main tree
+
+
+def kind(cmd, cwd=OTHER):
+    d = g.decide(cmd, cwd, ROOT)
+    return d[0] if d else "allow"
+
+
+class Lease(unittest.TestCase):
+    """REQ-CLI-057 (1), 043 (1), 041: blocked without the lease, also with the headless prefix."""
+
+    def test_blocked(self):
+        for c in ["omniplay", "omniplay-rc", "omniplay browse", "omniplay-rc browse", "omniplay play 123",
+                  "omniplay-rc play 123", "nfview play 123", "nfview-rc play 123", "nfview browse", "nfview-rc browse",
+                  "nfview", "nfplay play 123", "nfplay-rc play 123",
+                  "./target/release/omniplay", "~/.local/bin/omniplay-rc browse",
+                  "/home/x/.local/bin/omniplay-rc play https://www.netflix.com/watch/80000000",
+                  "omniplay play https://netflix.com/title/1", "omniplay play $ID", "omniplay play --sub-bg-opacity 50 123",
+                  "omniplay --cache-dir /tmp/c", "omniplay browse --cache-dir /tmp/c",
+                  "NFVIEW_UI_SCRIPT=1:key=q omniplay play 123", "env A=1 timeout 60 omniplay play 123",
+                  "cargo run --release --bin omniplay -- play 123", "cargo run --release --bin omniplay",
+                  "omniplay 2>log", "omniplay play 123 > log 2>&1", "cd /tmp && omniplay play 123",
+                  "bash -c 'omniplay play 123'", "true; ./target/release/omniplay browse",
+                  "bash <<'EOF'\nomniplay play 123\nEOF", "cat <<'EOF'\nomniplay play 123\nEOF", "bash -s <<EOF\ncd /tmp\nnfview browse\nEOF",
+                  # a script written through a heredoc: lines that start with the player or a wrapper
+                  "cat > $S/t.sh <<'EOF'\nB=1\ntimeout 60 ./target/release/omniplay play 123\nEOF",
+                  "cat > $S/t.sh <<'EOF'\ncd /x\nNFVIEW_UI_SCRIPT=1:key=q $H ./target/release/omniplay play 123 > $S/o.log 2>&1 &\nEOF",
+                  # review of PR #135: `command`, backticks, loose URL hosts, find -exec, xargs
+                  "command omniplay play 123", "x=`omniplay play 123`",
+                  "cat > /tmp/x.md <<EOF\nsee `omniplay play 123`\nEOF", "cat > /tmp/x.md <<EOF\nid $(omniplay play 1)\nEOF", "echo `nfview browse`",
+                  "omniplay play 'https://x#.netflix.com/watch/123'", "omniplay play 'https://x?.netflix.com/watch/123'",
+                  "omniplay play https://www.NETFLIX.com/watch/1", "omniplay play http://user@netflix.com.evil/x",
+                  "find . -name x -exec omniplay play 123 \\;", "find /tmp -execdir ./omniplay browse \\;",
+                  "echo 123 | xargs omniplay play", "xargs -n1 ./target/release/omniplay play < ids.txt",
+                  # 2nd review of PR #135: substitutions inside double quotes, eval
+                  'x="$(omniplay play 1)"', 'out="$(./target/release/omniplay play 123 2>&1)"', 'x="`omniplay play 1`"',
+                  'eval "omniplay play 1"', 'echo "$(omniplay play 1)"', 'printf "%s" "$(omniplay browse)"',
+                  'x="a $(echo "$(nfview play 2)")"', "eval omniplay browse",
+                  # 3rd review: # inside a word is not a comment; process substitution
+                  "omniplay play https://x#.netflix.com/watch/123", "omniplay play https://x#.netflix.com/watch/1 # note",
+                  "cat <(omniplay play 1)", "diff <(omniplay play 1) x", "tee >(nfview browse) < /dev/null",
+                  # nflease.py run after the player does not count
+                  "omniplay play 123 x/nflease.py run",
+                  # lease of another segment does not cover this one
+                  f"{L} {H} omniplay play 123; omniplay play 456"]:
+            for prefix in ("", H + " "):
+                with self.subTest(cmd=prefix + c):
+                    self.assertEqual(kind(prefix + c), "lease")
+
+
+class HeadlessOnly(unittest.TestCase):
+    """REQ-CLI-057 (2), 043 (2), 041: no lease; a window, so allowed only with the main tree headless.sh."""
+
+    CMDS = ["omniplay --fake tests/fixtures/browse", "omniplay-rc --fake tests/fixtures/browse",
+            "omniplay browse --fake tests/fixtures/browse", "nfview browse --fake tests/fixtures/browse",
+            "nfview-rc browse --fake tests/fixtures/browse", "omniplay play --fake", "nfview play --fake",
+            "omniplay test-play", "omniplay test-play 20", "omniplay-rc test-play", "nfview test-play",
+            "nfplay test-play", "omniplay test-video 60", "omniplay test-audio 20", "omniplay test-subs-render en",
+            "./target/release/omniplay test-play 30 --subs tests/fixtures/subs/zh-Hant.vtt",
+            "NFVIEW_FAKE_E123=1 ./target/release/omniplay play --fake",
+            "omniplay play https://storage.googleapis.com/shaka-demo-assets/sintel-widevine/dash.mpd",
+            "nfview play https://example.com/x", "command omniplay test-play 20", "x=`omniplay test-play 20`",
+            "find . -exec omniplay test-play 5 \\;", "cat <(omniplay test-play 5)", 'R="$(omniplay test-play 5)"', 'eval "omniplay test-play 5"', "cargo run --release --bin omniplay -- test-play 5", "mpv x.mp4",
+            "spectacle -b", "cat > $S/t.sh <<'EOF'\nenv -u WAYLAND_DISPLAY ./target/release/omniplay test-play 20 > $S/a.log 2>&1 &\nEOF"]
+
+    def test_needs_headless(self):
+        for c in self.CMDS:
+            with self.subTest(cmd=c):
+                self.assertEqual(kind(c), "display")
+
+    def test_allowed_with_headless(self):
+        for c in self.CMDS:
+            with self.subTest(cmd=c):
+                self.assertEqual(kind(f"{H} {c}"), "allow")
+                self.assertEqual(kind(f"tools/headless.sh {c}", cwd=ROOT), "allow")
+
+
+class UnderLease(unittest.TestCase):
+    """REQ-CLI-057 (3), 043 (3): after tools/nflease.py run -- no lease check (headless still needed)."""
+
+    def test_allowed(self):
+        for c in ["omniplay", "omniplay play 123", "omniplay browse", "nfview browse", "nfview play 123",
+                  "omniplay-rc play 123", "nfplay-rc play 123"]:
+            with self.subTest(cmd=c):
+                self.assertEqual(kind(f"{L} {H} {c}"), "allow")
+                self.assertEqual(kind(f"{ROOT}/tools/nflease.py run -- {H} {c}"), "allow")
+
+    def test_headless_still_needed(self):
+        self.assertEqual(kind(f"{L} omniplay play 123"), "display")
+
+
+class NotPlayback(unittest.TestCase):
+    """Commands that name a player but run nothing, or run a command without window and license."""
+
+    def test_allowed(self):
+        for c in ["omniplay --help", "omniplay help", "omniplay -h", "omniplay login netflix", "nfplay login",
+                  "nfview login netflix", "omniplay catalog home", "omniplay test-index video", "omniplay test-subs en",
+                  "omniplay test-seek",
+                  "omniplay browse --help", "nfview --version", "omniplay browse extra", "nfpoc", "nfpoc play 123",
+                  "cargo build --release", "cargo build --release --bin omniplay", "cargo test -p omniplay",
+                  "cargo clippy --all-targets -- -D warnings", "file ~/.local/bin/nfview ~/.local/bin/omniplay-rc",
+                  "ls -l target/release/omniplay", "readlink -f ~/.local/bin/omniplay-rc",
+                  "rg -n 'nfview play|omniplay browse' docs", "git commit -m 'omniplay play 123' -- x",
+                  "gh pr diff 5 -R wusung/omniplay", "gh issue view 134 -R wusung/omniplay",
+                  "pgrep -f omniplay", "command -v omniplay", "command -V nfview",
+                  "find ~/.local/opt -name omniplay", "find . -name omniplay -print", "pkill -INT -f 'target/release/omniplay play'", "killall omniplay",
+                  "cd ~/.local/opt/omniplay", "cp target/release/omniplay /tmp/x/omniplay",
+                  "echo omniplay play 123", "tools/regress.sh --bin ./target/release/omniplay --out r.txt",
+                  "python3 -I tools/issue.py comment 134 --body-file /tmp/b.md",
+                  "cat > /tmp/x.md <<'EOF'\n- `omniplay browse`\nEOF\nls",
+                  "git commit -m 'x $(omniplay play 1)' -- f",
+                  "ls\n# nfview browse\nls", "echo '$(omniplay play 1)' 'a `nfview browse`'",
+                  "echo \"\\$(omniplay play 1)\"",
+                  "python3 - <<'EOF'\nprint('omniplay')\nEOF"]:
+            with self.subTest(cmd=c):
+                self.assertEqual(kind(c), "allow")
+
+
+class Substitution(unittest.TestCase):
+    """$(...) in double quotes with headless.sh inside it: only the window rule, which the prefix meets."""
+
+    def test_headless_inside(self):
+        c = 'R="$(tools/headless.sh omniplay test-play 5)"'
+        self.assertEqual(kind(c), "display")
+        self.assertEqual(kind(c, cwd=ROOT), "allow")
+        self.assertEqual(kind(f'R="$({H} omniplay test-play 5)"'), "allow")
+
+    def test_lease_before_substitution(self):
+        self.assertEqual(kind(f'{L} {H} sh -c "x=$(omniplay play 1)"'), "allow")
+        self.assertEqual(kind(f'x="$(omniplay play 1)" {L} true'), "lease")
+
+
+class Fallback(unittest.TestCase):
+    """main's old regex rules (new names) also apply; the stricter result wins."""
+
+    def test_parser_gap_still_blocked(self):
+        # The parser sees one quoted Python string; main's regex sees the player name.
+        self.assertEqual(kind('python3 -c "import os; os.system(\'nfplay play 123\')"'), "lease")
+        self.assertEqual(kind("python3 -c \"import subprocess; subprocess.run(['./target/release/omniplay', 'test-play'])\""),
+                         "display")
+        self.assertEqual(kind(f"{H} python3 -c \"import subprocess; subprocess.run(['omniplay', 'test-play'])\""), "allow")
+
+    def test_as_main(self):
+        """Text that main's regex matched: the same result as main (headless needed), not a lease."""
+        for c in ["omniplay play", "omniplay play --bogus 123", "tools/measure.sh '^\\./target/release/omniplay test-video' 60",
+                  "cat > /tmp/x.md <<'EOF'\nsee omniplay play 123\nEOF",
+                  # a comment: the parser skips it, main's regex does not
+                  "true # omniplay play 123", "# omniplay play 123"]:
+            with self.subTest(cmd=c):
+                self.assertEqual(g.old_rules(c), (True, False))
+                self.assertEqual(kind(c), "display")
+                self.assertEqual(kind(f"{H} {c}"), "allow")
+
+    def test_old_lease(self):
+        self.assertEqual(g.old_rules("nfplay play 123"), (True, True))
+        self.assertEqual(g.old_rules(f"{L} {H} nfplay play 123"), (True, False))
+        self.assertEqual(g.old_rules("rg 'nfplay play' docs"), (False, False))
+
+
+class Hook(unittest.TestCase):
+    """The hook as Claude Code runs it: JSON on stdin, a deny JSON or nothing on stdout."""
+
+    def run_hook(self, cmd, **extra):
+        inp = json.dumps({"tool_input": {"command": cmd}, "cwd": OTHER, **extra})
+        r = subprocess.run([sys.executable, "-I", "-B", f"{HERE}/display_guard.py"], input=inp, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)["hookSpecificOutput"] if r.stdout.strip() else None
+
+    def test_deny_lease(self):
+        out = self.run_hook(f"{H} omniplay play 123")
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertIn("nflease.py run --", out["permissionDecisionReason"])
+        self.assertIn("omniplay play <id>", out["permissionDecisionReason"])
+
+    def test_deny_display(self):
+        out = self.run_hook("./target/release/omniplay test-play 20")
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertIn("tools/headless.sh ./target/release/omniplay test-play 20", out["permissionDecisionReason"])
+
+    def test_allow(self):
+        self.assertIsNone(self.run_hook(f"{H} ./target/release/omniplay test-play 20"))
+        self.assertIsNone(self.run_hook("cargo build --release"))
+
+    def test_coordinator(self):
+        with open(f"{HERE}/coordinator.json") as f:
+            sid = json.load(f)["session_id"]
+        self.assertIsNone(self.run_hook("omniplay play 123", session_id=sid))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)

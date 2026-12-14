@@ -40,7 +40,7 @@ pub fn run(args: &[String]) -> Result<()> {
     if secs.is_some_and(|s| s <= 0.0) {
         bail!("--secs must be > 0");
     }
-    let Some(src) = src else { bail!("usage: nfview test-subs-render <file|lang> [--at secs] [--from secs] [--secs n]") };
+    let Some(src) = src else { bail!("usage: omniplay test-subs-render <file|lang> [--at secs] [--from secs] [--secs n]") };
 
     let text = if std::path::Path::new(&src).is_file() {
         std::fs::read_to_string(&src).with_context(|| format!("read {src}"))?
@@ -54,11 +54,11 @@ pub fn run(args: &[String]) -> Result<()> {
     events.dedup();
 
     let opts = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title("nfview test-subs-render").with_inner_size([1280.0, 720.0]),
+        viewport: egui::ViewportBuilder::default().with_title("omniplay test-subs-render").with_inner_size([1280.0, 720.0]),
         ..Default::default()
     };
     eframe::run_native(
-        "nfview",
+        "omniplay",
         opts,
         Box::new(move |cc| {
             match subs_render::install_fonts(&cc.egui_ctx) {

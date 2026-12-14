@@ -68,3 +68,24 @@
 ## 原始資料
 
 `/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/bset.log` 與同目錄的 `bset/`（本機，沒有 commit）。
+
+## v0.3.0-rc.1 重測
+
+- **版本：** v0.3.0-rc.1（`fff5da5`）
+- **執行檔：** `~/.local/bin/nfview-rc` 與 `~/.local/bin/nfplay-rc`（`/home/foxdie/.local/opt/nfplay/v0.3.0-rc.1/`）
+- **執行環境：** 主 tree 的 `tools/headless.sh`，聲音送 `nfnull`。只用公開測試內容與假資料。 用 `NFVIEW_FAKE_E123` 與 `NFVIEW_INJECT_NET_ERR`。
+- **日期：** 2026-12-14 22:58～23:00、23:06～23:08
+- **結論：** PASS（條件 2～4）。條件 5 是原始碼項目，rc build log 的 `cargo test` 是 lib 265 passed。真實的 E123 要使用者在其他裝置占住名額，這次沒有做（`handoff/RC-v0.3.0-qa.md`）。
+
+| 項目 | 結果 | 證據 |
+|---|---|---|
+| 2 play：E123 → Enter → 播放 → `q` | PASS | r1：`retry after E123 (attempt 2)`、`playing after retry (attempt 2)`，結束碼 0 |
+| 2 E123 畫面按 `Esc` | PASS | r2：`quit via=Esc`，結束碼 1 |
+| 2 重試中取消 | PASS | r3：`engine finished via=retry`，之後 `quit via=Esc`、`engine finished via=cancel`，結束碼 1 |
+| 2 10 s 內不重送 | PASS | fe2 p：3.0 s 按 Enter，`armed: runs in 6.1s (10 s gap)`，9.112 s `retry via=countdown` |
+| 2 連續 2 次 E123 | PASS | r4（`NFVIEW_FAKE_E123=2`）：`attempt 2`、`attempt 3` 都播放，結束碼 0 |
+| 2 browse 嵌入 | PASS | rb：`play retry ... attempt=2`、`playing ... attempt=2`，`Esc` 後 `page=details back`，結束碼 0 |
+| 3 其他錯誤沒有「重試」 | PASS | r5（`NFVIEW_INJECT_NET_ERR`）：`network error shown: 網路中斷，按播放鍵重試`，沒有 E123 的重試，結束碼 0 |
+| 4 B3-PLAY 回歸 | PASS | 見 `docs/qa/B3-PLAY.md` |
+
+原始資料：`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc030/`（本機，沒有 commit）。腳本是上一層的 `rc030.sh` 與 `r30-*.sh`。

@@ -50,3 +50,24 @@ interrupted
 ## 原始資料
 
 `/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/cc2.log` 與同目錄的 `cc2/`（本機，沒有 commit）。
+
+## v0.3.0-rc.1 重測
+
+- **版本：** v0.3.0-rc.1（`fff5da5`）
+- **執行檔：** `~/.local/bin/nfview-rc` 與 `~/.local/bin/nfplay-rc`（`/home/foxdie/.local/opt/nfplay/v0.3.0-rc.1/`）
+- **執行環境：** 主 tree 的 `tools/headless.sh`，聲音送 `nfnull`。只用公開測試內容與假資料。 Netflix 項目在 `RC-v0.3.0` 租約內（cc2，1 次 license）。
+- **日期：** 2026-12-14 23:05（本機），23:39:59～23:40:19（Netflix）
+- **結論：** PASS（條件 1～3，含 Netflix 的條件 1）。
+
+| 項目 | 結果 | 證據 |
+|---|---|---|
+| 1 play：2 次 SIGINT（間隔 10 ms） | PASS | p2：結束碼 130。`stopping: the license is released first`、`finishing license release`、`engine finished via=exit`、`interrupted` |
+| 2 play：3 次 SIGINT | PASS | p3：結束碼 130。2 行提示後強制結束 |
+| 1 browse：播放中 2 次 SIGINT | PASS | b2：結束碼 130。`play end id=95034000 via=Ctrl-C license released report_ms=0 release_ms=6` |
+| 3 play、browse 按 q | PASS | pq、bq 都結束碼 0。bq：`play end ... via=Q license released` |
+| 1 Netflix：2 次 SIGINT（間隔 10 ms） | PASS | cc2：提示 2 行，`stop position=13 ok`，`license released`，結束碼 130 |
+| core dump | 沒有 | `new_cores=0` |
+
+原始資料：`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc030/`（本機，沒有 commit）。腳本是上一層的 `rc030.sh` 與 `r30-*.sh`。
+
+原始資料：`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/nf30/` 與 `/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/nf30.log`（本機，沒有 commit）。租約紀錄見 `handoff/RC-v0.3.0-qa.md`。

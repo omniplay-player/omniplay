@@ -6,6 +6,7 @@ mod catalog;
 mod login;
 mod play;
 mod test_audio;
+mod test_hls;
 mod test_index;
 mod test_play;
 mod test_poster;
@@ -27,6 +28,7 @@ const USER: &[(&str, Run, &str)] = &[
 const DEV: &[(&str, Run, &str)] = &[
     ("catalog", catalog::run, "<home|details|seasons|episodes|search|continue> [args]  Netflix catalog (B1)"),
     ("test-audio", test_audio::run, "[secs]  Sintel audio: CDM decrypt -> libav AAC -> cpal"),
+    ("test-hls", test_hls::run, "<cenc|cbcs> [secs]  public HLS test content (Angel One cenc, Axinom cbcs): playlists, segments, CDM"),
     ("test-index", test_index::run, "<video|audio> [n]  Sintel seek index: sidx, Range download, tfdt check"),
     ("test-play", test_play::run, "[secs]  Sintel 1080p video + audio, synced to the audio clock"),
     ("test-poster", test_poster::run, "<url|file>...  poster fetch, decode, disk and memory cache (B2)"),
@@ -38,7 +40,7 @@ const DEV: &[(&str, Run, &str)] = &[
 
 /// Help text: user commands, then the development commands.
 fn help() -> String {
-    let mut h = String::from("usage: nfview [command]\n");
+    let mut h = String::from("usage: omniplay [command]\n");
     h.push_str("  (no command) [--fake <dir>]  browse window, same as browse\n");
     for (n, _, d) in USER {
         h.push_str(&format!("  {n} {d}\n"));

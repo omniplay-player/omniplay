@@ -529,11 +529,14 @@ struct Held {
 }
 
 impl Held {
-    fn release(&mut self) {
-        if let Some(r) = self.link.take() {
-            report_release((self.send)(&r), false);
-            player::set_license_held(false);
-        }
+    /// False: the release request failed. True: released, or no link left (tried before).
+    fn release(&mut self) -> bool {
+        let Some(r) = self.link.take() else { return true };
+        let res = (self.send)(&r);
+        let ok = res.is_ok();
+        report_release(res, false);
+        player::set_license_held(false);
+        ok
     }
 }
 
@@ -580,10 +583,8 @@ impl nfsource::LicenseProvider for NetflixLicense {
         Ok(())
     }
 
-    fn release(&mut self) {
-        if let Some(h) = &mut self.held {
-            h.release();
-        }
+    fn release(&mut self) -> bool {
+        self.held.as_mut().is_none_or(Held::release)
     }
 }
 
@@ -635,16 +636,21 @@ mod tests {
             })
         };
         let mut h = Held { link: rel("/r"), send: counter(true) };
-        h.release();
-        h.release();
+        assert!(h.release());
+        assert!(h.release(), "released before: nothing to send");
         drop(h);
         assert_eq!(n.load(Ordering::SeqCst), 1);
+        // A failed release request returns false (DEF-RELEASE-LOG).
+        let mut h = Held { link: rel("/r"), send: counter(false) };
+        assert!(!h.release());
+        drop(h);
+        assert_eq!(n.load(Ordering::SeqCst), 2);
         // Never released by hand: the drop releases it, once, also when the release fails.
         drop(Held { link: rel("/r"), send: counter(false) });
-        assert_eq!(n.load(Ordering::SeqCst), 2);
+        assert_eq!(n.load(Ordering::SeqCst), 3);
         // No release link: nothing is sent.
         drop(Held { link: None, send: counter(true) });
-        assert_eq!(n.load(Ordering::SeqCst), 2);
+        assert_eq!(n.load(Ordering::SeqCst), 3);
     }
 
     #[test]

@@ -94,3 +94,7 @@ qa 申請 8 次播放，計畫寫在 `handoff/G7-PLAY-qa.md`。lead 的意見：
   - 排法：放在 G7-PLAY 第 7 次（release 失敗）之前。總計 11 次 license，上限從 10 次改成 11 次。
   - 仍然要等使用者答覆才 grant。
 - G7-AV（9c5e9df 已合併）：qa 提議把 REQ-PLAY-101 效能量測與 `edit list` 行併入 G7-PLAY 第 8 次（播放 85 秒，量測 60 秒）。lead 同意，總次數不變（11 次）。口型確認需要使用者。
+- 11:32 v0.2.0-rc.1 已出，`~/.local/bin/nfview-rc` 與 `nfplay-rc` 改成指向 v0.2.0-rc.1。lead 更新 Netflix 計畫：
+  - G7-PLAY 的 9 次（含 G7-AV 的第 8 次）改用 `~/.local/bin/nfview-rc`，也就是 v0.2.0-rc.1。理由：promote 需要「對這個 rc 的 qa 報告」，用 rc 的執行檔播放，一次就同時完成 G7-PLAY、G7-AV 的驗收與 rc 報告。報告寫 `**版本：** v0.2.0-rc.1`。
+  - v0.1.0-rc.1 的 2 次，原本寫 `nfplay-rc`。現在 `nfplay-rc` 指向 v0.2.0-rc.1，所以改用完整路徑 `~/.local/opt/nfplay/v0.1.0-rc.1/nfplay`，不要用 `nfplay-rc`。
+  - 總次數仍是 11 次，仍要等使用者答覆才 grant。

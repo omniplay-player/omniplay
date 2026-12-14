@@ -111,7 +111,7 @@
 | 1.93 | 6 | GET | `*.googlevideo.com` | `/videoplayback` |
 | 2.14 | 1 | GET | `www.google.com` | `/pagead/lvz` |
 | 2.14 | 1 | GET | `www.google.com.tw` | `/pagead/lvz` |
-| 11.46、31.25 | 2 | GET | `www.youtube.com` | `/pagead/aclk` |
+| 11.46、31.25 | 2 | GET | `www.google.com` | `/pagead/aclk` |
 
 - 廣告期間沒有 `POST /youtubei/v1/player`。廣告結束後有 1 次 `POST /youtubei/v1/player/ad_break`。
 - 6 次 `GET /videoplayback` 在 5 部影片都有，沒有廣告的影片也有。所以不是廣告專用的請求。

@@ -990,3 +990,33 @@ TD-ONEBIN-TOOLS 的範圍：
 - 050～058 沒有涵蓋的項目請補：`play <網址>` 的網址判讀與錯誤、`OMNIPLAY_` 環境變數與舊名稱相容、`nfview` 外殼轉送參數。已涵蓋的不用重寫。
 
 **決定 58 補充（repo 改名後，2026-12-14）：** coordinator 已把 repo 改成 `wusung/omniplay`，也改了工具裡的 repo 名稱。剩下的 `netflix-player` 字樣只在 `tools/release.py`（第 2 行說明、第 292 行壓縮檔名稱）。這 2 處併入 TD-ONEBIN-TOOLS，壓縮檔名稱改成 `omniplay-<tag>-x86_64-linux.tar.gz`。已出版的 v0.2.0 壓縮檔不改名。直接下 gh 指令時加 `-R wusung/omniplay`。
+
+### lead 決定 59：D0 結論的處理與 D1 的前提
+
+背景：D0（issue #91，PR #92 review PASS，head 248ee07）的結論是「有條件可行」。主要工作是 HLS 與網頁用戶端的協定確認。不需要只解密的影片路徑，也不需要偽造身分。
+
+**1. 公開的 `cbcs` 測試內容可以用。**
+- D0 3.3 節的 Axinom 測試內容（shaka-player `assets.js` 列出的 Multi-DRM CBCS）算公開測試內容，和 Sintel 同等級。開發測試可以用。
+- 它的測試 token 是公開值。用到時登錄在 `src/testcontent.rs`，不寫進 log。
+- license 請求只送到 Axinom 的測試伺服器，不送到任何串流服務。
+- 截圖 `shot=` 照公開測試內容的規則，可以用。
+
+**2. D1 的身分條件（決定 56、REQ-XPL-025）。**
+- User-Agent 與 `x-bamsdk-*` 平台字串宣告 Linux 上的 Chrome。
+- 不用 D0 0.2 節列出的 Android TV 的 client id、UA、裝置與 App id。
+- 網頁用戶端在 Linux 只給 480p 時照樣接受，不改宣告的作業系統或裝置。
+
+**3. 實測 T1、T2、T4 由使用者在自己的 Chrome 做。**
+- 這 3 項要開 Disney+ 網頁版。T2、T4 要帳號。agent 不送請求到 Disney+ 的網域，所以交給 coordinator 請使用者做。
+- 只記名稱與結構（網址路徑、header 名稱、欄位名稱、`METHOD`、`EXT-X-MEDIA` 的 `TYPE`、`CODECS`、`LANGUAGE`）。不記 API 金鑰、token、cookie、email 的值。
+- T2 的 `METHOD` 是 `SAMPLE-AES`（`cbcs`）時，T5 變成 D1 的前提。
+
+**4. D1 的拆分方向（T1、T2 結果出來後定案）。**
+- D1-HLS：engine 加 HLS 解析與分段下載，`cbcs` 路徑用 Axinom 內容測試（T5）。不需要帳號，可以最先做。
+- D1-LOGIN：`omniplay login disney`，token 更新。依賴 TD-RENAME-CLI 與 T1。
+- D1-CATALOG：目錄 API 接到 TD-MULTISRC 的 `Source`。依賴 TD-MULTISRC。
+- D1-PLAY：播放、license、release、進度回報。依賴 D1-HLS、D1-LOGIN。
+- Disney+ 設定檔：依 plan.md 第 8 節，接到 P1 的共用選單。
+- 只支援無廣告方案（D0 判定 SGAI 不支援，決定 54 不跳過廣告）。
+
+**5. 研究範本。** D0 合併後，lead 把 9 個問題與第 12 節的實測表整理成 `docs/multiservice/research-template.md`，之後的 `R-<服務>` 照它做。

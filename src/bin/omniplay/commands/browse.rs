@@ -4,9 +4,10 @@
 //! every fake title plays the public Sintel test content with its subtitle tracks.
 //! Without `--fake`, the real catalog with the logged-in account (qa only). Playback then uses
 //! one `Msl` for the whole program (handshake at the first playback, on the catalog's `Site`).
-//! `--sub-bg-opacity <0-100>`: subtitle box opacity in percent (default NFVIEW_SUB_BG_OPACITY, else 0).
-//! Env: NFVIEW_UI_SCRIPT (see `browse::parse_script`), NFVIEW_SUB_LANG, NFVIEW_SUB_BG_OPACITY,
-//! NFVIEW_NO_AUDIO=1, NFVIEW_INJECT_NET_ERR (see `netinject`).
+//! `--sub-bg-opacity <0-100>`: subtitle box opacity in percent (default OMNIPLAY_SUB_BG_OPACITY, else 0).
+//! Env: OMNIPLAY_SUB_LANG, OMNIPLAY_SUB_BG_OPACITY, OMNIPLAY_NO_AUDIO=1 (the old NFVIEW_ names
+//! still work, see `userenv`); development: NFVIEW_UI_SCRIPT (see `browse::parse_script`),
+//! NFVIEW_INJECT_NET_ERR (see `netinject`).
 //! Exit code: 0 after the window closes, 1 on an error, 130 after Ctrl-C or SIGTERM.
 use super::play::{fake_config, ui_config, user_error};
 use anyhow::{anyhow, bail, Context, Result};

@@ -96,7 +96,7 @@ sa（REQ）→ pm（backlog Pending）→ lead（issue＋worktree）→ swe-N（
 - 不偽造身分：不偽造官方 App 的 App id、簽章或憑證，不偽造裝置資訊、安全等級或 VMP 簽章。服務的 license 伺服器拒絕時，這個平台判定不可行。
 - 「不偽造身分」的範圍（lead 決定 56）：可以用網頁用戶端的公開協定與未修改的 CDM 或平台 DRM。User-Agent 寫實際的瀏覽器家族與作業系統，ESN 用服務給這類用戶端的字首。現有 Linux 路線在範圍內。
 - 不可以假冒官方 App，不可以修改 CDM 或竄改它的輸出。不可以宣稱其他作業系統、其他裝置類型的 ESN、較高的安全等級、HDCP 等級或裝置能力。完整的表見 `docs/requirements/platforms.md` REQ-XPL-025。
-- 沒有加密的內容可以用 libav 在本程序內解碼。條件是 manifest 與分段都沒有加密訊號。只要有 1 個加密訊號，整部片走上面 2 種加密路徑之一。
+- 沒有加密的內容可以用 libav 在本程序內解碼。條件是 manifest 與分段都沒有加密訊號。只要有 1 個加密訊號，整部片的影片走上面 2 種加密路徑之一。有加密的音訊軌用 CDM 的 `Decrypt` 再用 libav 解碼。服務本身送的不加密音訊軌可以用 libav 解碼，但選軌時不因為沒有加密而優先選它。規則來源是 lead 決定 59 補充 3、4（使用者同意，2026-12-15）。
 - 播放器不自己處理任何內容金鑰。播放器自己處理金鑰的 HLS `AES-128`、`SAMPLE-AES` 與 ClearKey 也算加密，判定「不支援」。金鑰由平台 DRM 處理時（FairPlay 經 AVContentKeySession，或 Widevine 經 CDM `DecryptAndDecodeFrame`），走決定 55 的受保護路徑，不在這條限制內（lead 決定 62）。
 - 加密路徑失敗就是失敗。不改用 libav，不另找不加密或較低保護的串流。服務插入的廣告（SSAI）照原樣播放。規則來源是 lead 決定 54。
 - 解碼後的畫面與解密後的音訊只留在本程序記憶體中。不寫檔，不經管線送到其他程序。

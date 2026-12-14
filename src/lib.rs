@@ -10,6 +10,7 @@ pub mod cdm;
 pub mod engine;
 pub mod events;
 pub mod ffdec;
+pub mod gpu_select;
 pub mod interrupt;
 pub mod mp4;
 pub mod msl;

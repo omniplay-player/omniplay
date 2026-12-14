@@ -1020,3 +1020,5 @@ TD-ONEBIN-TOOLS 的範圍：
 - 只支援無廣告方案（D0 判定 SGAI 不支援，決定 54 不跳過廣告）。
 
 **5. 研究範本。** D0 合併後，lead 把 9 個問題與第 12 節的實測表整理成 `docs/multiservice/research-template.md`，之後的 `R-<服務>` 照它做。
+
+**決定 59 補充：** D1-HLS 在 TD-RENAME-CRATE 合併後派。理由：要新增 `src/bin/nfview/commands/` 的測試指令，和 CRATE 的目錄改名衝突。

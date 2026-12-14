@@ -45,3 +45,22 @@
 ## 原始資料
 
 `/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/subs7.log` 與同目錄的 `subs7/`（本機，沒有 commit）。
+
+## v0.2.0-rc.2 重測
+
+- **版本：** v0.2.0-rc.3（`0eea37a`）。沿用 v0.2.0-rc.2 的結果，rc.3 的差異只有 nfplay。下表的結果是 v0.2.0-rc.2（`e66788a`）的執行檔測得（pm 決定，`handoff/KICKOFF-pm.md`）
+- **執行檔：** `~/.local/bin/nfview-rc`（`/home/foxdie/.local/opt/nfplay/v0.2.0-rc.2/nfview`）
+- **日期：** 2026-12-14 17:06、18:11～18:14
+- **執行環境：** 主 tree 的 `tools/headless.sh`，聲音送 `nfnull`。Netflix 項目在 `RC-v0.2.0` 租約內，經 `tools/nflease.py run --`，片名 81205851。
+- **結論：** PASS（條件 2、3）。
+
+| 項目 | 結果 | 證據 |
+|---|---|---|
+| 2 切換 10 種本機字幕 | PASS | `ka`～`kj` 都 `shown`，5.2～6.5 ms |
+| 2 `evict` | PASS | 第 9 種（`ki`）時 `evict ka`，第 10 種（`kj`）時 `evict kb` |
+| 2 prefetch 範圍 | PASS | 預設在中間（`kf`）：`ke,kf,kg`。第 1 個（`nl`）：`nl,en`。最後 1 個（`kl`）：`kk,kl` |
+| 3 線上字幕 10 種 | PASS | 都在 1 s 內 `shown`，39.9～777.2 ms |
+| 3 `test-play 30` | PASS | rc=0，`dropped=0 (0.00%)`，`p95|err|=0.8ms`，`nonmono=0` |
+| Netflix 字幕 | PASS | 第 1 次（17:06:20）：`NFVIEW_SUB_LANG=en`，`subtitles=en shown cues=742 latency=107.0ms`，`license released` |
+
+原始資料：`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc022/`（本機，沒有 commit）。

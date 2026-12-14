@@ -82,3 +82,27 @@
 ## 原始資料
 
 `/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/ui6.log` 與同目錄的 `ui6/`（本機，沒有 commit）。
+
+## v0.2.0-rc.2 重測
+
+- **版本：** v0.2.0-rc.3（`0eea37a`）。沿用 v0.2.0-rc.2 的結果，rc.3 的差異只有 nfplay。下表的結果是 v0.2.0-rc.2（`e66788a`）的執行檔測得（pm 決定，`handoff/KICKOFF-pm.md`）
+- **執行檔：** `~/.local/bin/nfview-rc`（`/home/foxdie/.local/opt/nfplay/v0.2.0-rc.2/nfview`）
+- **日期：** 2026-12-14 18:02～18:10
+- **執行環境：** 主 tree 的 `tools/headless.sh`，聲音送 `nfnull`。load 約 3～4。
+- **結論：** PASS（條件 1～8 的重測項目，用 main 報告的門檻）。見觀察。
+
+| 項目 | 結果 | 證據 |
+|---|---|---|
+| 1 進度條 | PASS | 2 次共 20 筆，`resume_ms` 417～1775，都 ≤ 3000 |
+| 2 方向鍵 | PASS | 2 次各 right 10 次、left 10 次。`resume_ms` 最大 1716 |
+| 2 5 s 時按 left | PASS | `seek via=left target=0.000 from=3.776`，`first_pts=0.000` |
+| 3 片尾 | PASS | `ended (last frame stays; play button = replay) pos=888.040s`。20 s 按空白鍵：`seek via=replay target=0.000` |
+| 4 暫停中跳轉 | PASS | `frame_ms=532`，`resume_ms=-` |
+| 5 音軌 | PASS | es、fr、it、de、en，`resume_ms` 498～832，`sync_p95_2s` ≤ 0.5 ms |
+| 6 網路 | PASS | 重試後暫停並顯示中文訊息，按播放後 `resume_ms=1459`，`first_pts=25.667` |
+| 7 選單開啟時 | PASS | `key Right ignored (menu open)`、`key Left ignored (menu open)` |
+| 8 `test-play 30` | PASS | rc=0，`dropped=0 (0.00%)`，`p95|err|=0.6ms`，`nonmono=0` |
+
+- 觀察：條件 1 用現行 REQ-PLAY-020 的門檻（fragment 開頭 ≤ 1000 ms）時，2 筆超過：第 1 次 500.0 是 1112 ms，第 2 次 300.0 是 1115 ms。和 `docs/qa/G6-SEEK.md` 條件 1 是同一個問題。
+
+原始資料：`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc022/`（本機，沒有 commit）。

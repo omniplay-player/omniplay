@@ -1,0 +1,9 @@
+# Cross build for macOS from Linux (X1-macos-buildprobe).
+# tools/macos/build-probe.sh sets SDKROOT, the linker path (CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER)
+# and the linker flavor ld64.lld (rustc then passes ld64 arguments, not cc arguments).
+[build]
+target = "aarch64-apple-darwin"
+
+[target.aarch64-apple-darwin]
+# Default when the script does not set it: ld64.lld from PATH.
+linker = "ld64.lld"

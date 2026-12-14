@@ -1,0 +1,104 @@
+# 執行檔合併與改名需求（nfplay、nfview 併入 omniplay）
+
+本文件寫出 nfplay 與 nfview 合併成一個執行檔的需求，每條都可驗收。來源是 coordinator 轉達的使用者決定（2026-12-14）。任務是 `tasks/backlog.md` 的 TD-ONEBIN 與 TD-RENAME，版本是 0.4.0。拆分照 lead 決定 58（取代決定 57 的拆分）。用詞與條目格式和 `docs/requirements/player.md` 相同。
+
+## 前提
+
+- 合併與改名後，使用者只需要 `omniplay`（第 6 節）。
+- nfplay 的 mpv 播放指令（`play`、`test-play`）移除，連帶移除 libmpv 的程式。POC 測試指令（`test-license`、`test-decrypt`、`probe`、`bench`）移到開發用執行檔 `nfpoc`。
+- 設定與資料目錄搬到 omniplay 名稱，舊路徑留符號連結（lead 決定 58，取代決定 57 的「不搬」），見第 6 節。
+- 驗收不讀、不印真實的 cookie 與 MSL 金鑰。
+
+## 用詞
+
+| 詞 | 意思 |
+|---|---|
+| 登入資料目錄 | `~/.config/nfplay/`（cookie、MSL 金鑰）與 `$XDG_DATA_HOME/nfplay/cdm/`（CDM 裝置憑證）。路徑不變 |
+| 相容外殼 | 0.4.0 保留的 `nfplay` 指令，是 `tools/release.py` 產生的 shell 腳本 |
+| 使用者指令 | `login`、`browse`、`play`、`catalog` |
+| 開發用指令 | nfview 的 `test-*` 指令 |
+
+## 1. 登入
+
+| REQ-ID | 敘述 | 驗收條件 | 里程碑 |
+|---|---|---|---|
+| REQ-CLI-001 | `nfview login` 取代 `nfplay login`，行為相同：提示要貼的 cookie 名稱，輸入不顯示，寫進登入資料檔（權限 600），再向網站驗證。 | `nfview` 的說明列出 `login`。執行 `nfview login`，兩個必填欄位都直接按 `Enter`，程序印出必填的錯誤，結束碼不是 0，登入資料檔沒有改變（用 `stat -c '%Y %s'` 比對）。review 檢查程式碼：輸入用不顯示的提示讀取，只寫進登入資料檔，不寫 log。選做：使用者用 `nfview-rc login` 登入 1 次，結果是 `OK`。 | TD-RENAME-CLI |
+| REQ-CLI-002 | 登入失效的重新登入畫面（REQ-MSV-041）顯示的 Netflix 登入指令是 `omniplay login netflix`。M5 早於 TD-RENAME 合併時，先顯示 `nfview login`。 | 照 REQ-MSV-041 的方法開啟 Netflix 的重新登入畫面。畫面上的指令和當時的執行檔名稱相符。 | M5 |
+
+## 2. 指令整理
+
+| REQ-ID | 敘述 | 驗收條件 | 里程碑 |
+|---|---|---|---|
+| REQ-CLI-010 | `nfview` 的說明分 2 段。第 1 段只列使用者指令。第 2 段標「開發用」，列開發用指令。 | 執行 `nfview` 不帶參數與 `nfview --help`。第 1 段只有 `login`、`browse`、`play`。第 2 段的標題有「開發用」，列出 `catalog` 與所有 `test-*` 指令。 | TD-RENAME-CLI |
+| REQ-CLI-011 | nfplay 的每個指令都有去處：`login` 到 `nfview login`；`play`、`test-play` 移除；`test-license`、`test-decrypt`、`probe`、`bench` 到 `nfpoc`。 | `src/bin/nfplay.rs` 不存在。`nfpoc` 不帶參數執行，說明列出 4 個 POC 指令，沒有 `login`、`play`、`test-play`。 | TD-ONEBIN-SPLIT |
+| REQ-CLI-012 | 移除 mpv 播放的同時，移除 libmpv 的程式。nfview 的行為不變。 | `rg -n 'link\(name = "mpv"\)' src` 沒有結果。`ldd target/release/nfview` 與 `ldd target/release/nfpoc` 的輸出沒有 `mpv`。`tools/regress.sh` 全部 PASS。`cargo test` 只少掉已刪功能的測試，PR 列出清單。 | TD-ONEBIN-SPLIT |
+| REQ-CLI-013 | release 不安裝 `nfpoc`。 | 照 REQ-CLI-040 的方法安裝到暫時目錄。安裝目錄與 `bin` 目錄沒有 `nfpoc`。 | TD-ONEBIN-TOOLS |
+
+## 3. 設定與資料目錄
+
+REQ-CLI-021、022 已刪除，編號不重用。目錄搬移改由第 6 節的 REQ-CLI-054、055、060 規定（lead 決定 58）。
+
+| REQ-ID | 敘述 | 驗收條件 | 里程碑 |
+|---|---|---|---|
+| REQ-CLI-020 | 登入資料目錄的路徑不變。升級後，使用者不用重新登入，CDM 不用重新佈建。 | qa 在已登入的機器上，安裝新版後第一次執行 `nfview play <id>`。10 秒內開始播放，沒有登入提示。log 沒有 CDM 佈建的紀錄。 | TD-ONEBIN-TOOLS |
+
+## 4. 相容外殼
+
+| REQ-ID | 敘述 | 驗收條件 | 里程碑 |
+|---|---|---|---|
+| REQ-CLI-030 | 0.4.0 保留 `nfplay` 相容外殼，release 安裝成 `~/.local/bin/nfplay`。`nfplay login` 印 1 行「改用 nfview login」的提示，再執行 `nfview login`。其他子指令印 1 行提示，寫出改用的 nfview 指令，結束碼 2。移除外殼的版本由 pm 決定。 | 執行 `nfplay login`，stderr 第一行是改用 `nfview login` 的提示，接著出現登入提示。執行 `nfplay play 123` 與 `nfplay test-play`，stderr 各有 1 行提示，結束碼都是 2，沒有開啟視窗。`file ~/.local/bin/nfplay` 顯示是 shell 腳本。 | TD-ONEBIN-TOOLS |
+
+## 5. 工具與文件
+
+| REQ-ID | 敘述 | 驗收條件 | 里程碑 |
+|---|---|---|---|
+| REQ-CLI-040 | `tools/release.py` 只安裝 `nfview` 執行檔，`-rc` 連結只有 `nfview-rc`。`nfplay` 與 `nfplay-rc` 是相容外殼。 | 設 `NFPLAY_RELEASE_ROOT`（或 lead 改的名稱）到暫時目錄，執行 `release.py` 的安裝步驟。`nfview-rc` 指向新版。`nfplay` 與 `nfplay-rc` 是 shell 腳本，不是 ELF 執行檔。 | TD-ONEBIN-TOOLS |
+| REQ-CLI-041 | `tools/hooks/display_guard.py` 的 Netflix 規則比對 `nfview play <Netflix id>` 與 `nfview-rc play <Netflix id>`。公開測試內容與 `--fake` 不需要租約。`tools/nflease.py` 核准訊息的播放指令改成 `nfview play <id>`。 | hook 的單元測試至少有這些案例：`nfview play 123`、`nfview-rc play 123` 在沒有租約時擋下；`nfview play --fake`、`nfview test-play` 不需要租約，只要 `tools/headless.sh` 字首。全部通過。`nflease.py grant` 的核准訊息有 `nfview play`，沒有 `nfplay`。 | TD-ONEBIN-TOOLS |
+| REQ-CLI-043 | `tools/hooks/display_guard.py` 的 Netflix 規則也比對真實帳號的瀏覽頁：`nfview browse` 與 `nfview-rc browse` 沒有 `--fake` 時，要租約。`nfview play <id>` 的 `<id>` 是公開測試內容時，不需要租約。經過 `tools/nflease.py run --` 執行的指令放行。 | 規則測試至少有這些案例，全部通過：(1) 擋下：`nfview browse`、`nfview-rc browse`、`nfview play 123`、`nfview-rc play 123`；(2) 放行（只要 `tools/headless.sh` 字首）：`nfview browse --fake tests/fixtures/browse`、`nfview test-play`、`nfview play --fake`；(3) 放行：在 `tools/nflease.py run --` 之後的 `nfview browse` 與 `nfview play 123`。 | TD-ONEBIN-TOOLS |
+| REQ-CLI-042 | `docs/usage.md` 與 AGENTS.md 只教 `nfview`。`nfplay` 只出現在相容外殼的說明與登入資料目錄的路徑。AGENTS.md 由 coordinator 依 lead 列的行修改。 | 用 `rg -n nfplay docs/usage.md AGENTS.md` 搜尋。每 1 筆結果都是相容外殼的說明或目錄路徑。 | TD-ONEBIN-TOOLS |
+
+## 6. 改名為 omniplay
+
+來源是使用者決定（coordinator 轉達，2026-12-14），任務是 `tasks/backlog.md` 的 TD-RENAME，版本是 0.4.0。lead 決定 58 把它拆成 TD-RENAME-CRATE、TD-RENAME-CLI、TD-RENAME-DIRS，工具與文件併入 TD-ONEBIN-TOOLS。GitHub repo 改名與工具裡寫死的 repo 名稱由 coordinator 處理，不在本節。本機目錄 `~/Projects/netflix-linux-poc` 暫不改。
+
+使用者執行檔在 TD-ONEBIN-TOOLS 才改名為 `omniplay`（lead 決定 58 補充，issue #89）。在那之前，執行檔仍是 `nfview`，本節驗收中的 `omniplay` 用 `nfview` 執行。
+
+和第 1～5 節的關係：TD-ONEBIN-TOOLS 合併後，第 1～5 節的 `nfview` 讀成 `omniplay`，`nfview login` 讀成 `omniplay login netflix`，`nfview browse` 讀成不帶子指令的 `omniplay`。
+
+目錄搬移的對照（以 `XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_CACHE_HOME` 為準）：
+
+| 舊路徑 | 新路徑 |
+|---|---|
+| `~/.config/nfview/` | `~/.config/omniplay/` |
+| `~/.config/nfplay/`（cookie、MSL 金鑰） | `~/.config/omniplay/netflix/` |
+| `~/.local/share/nfplay/`（含 `cdm`） | `~/.local/share/omniplay/` |
+| `~/.cache/nfview/` | `~/.cache/omniplay/`。不搬，舊快取留著，重新下載 |
+
+| REQ-ID | 敘述 | 驗收條件 | 里程碑 |
+|---|---|---|---|
+| REQ-CLI-061 | crate（package 與 lib）與原始碼目錄 `src/bin/nfview/` 改成 omniplay 名稱。使用者執行檔仍是 `nfview`。行為不變，log 字串不變。 | `Cargo.toml` 的 package 與 lib 名稱是 `omniplay`。`src/bin/omniplay/` 存在，`src/bin/nfview/` 不存在。`rg -n 'use nfplay::' src` 沒有結果。`cargo build --release` 產生 `target/release/nfview`。`tools/regress.sh` 不改任何指令，全部 PASS。 | TD-RENAME-CRATE |
+| REQ-CLI-062 | 使用者執行檔改名為 `omniplay`，視窗標題與 app id 也改成 omniplay。`tools/regress.sh`、`tools/headless.sh`、hook 與 qa 腳本同時改用新名稱。 | `cargo build --release` 產生 `target/release/omniplay`，沒有 `target/release/nfview`。改名後的 `tools/regress.sh` 全部 PASS。review 檢查視窗標題與 app id 是 omniplay。 | TD-ONEBIN-TOOLS |
+| REQ-CLI-050 | 產品只有 1 個使用者執行檔 `omniplay`。各服務是內部的來源模組，不拆成多個 player。`omniplay` 不帶參數開啟選片畫面，`omniplay browse` 是同義指令。其他使用者指令是 `play <網址或 id>` 與 `login <服務>`。說明照 REQ-CLI-010 分 2 段。 | 執行 `omniplay --help`。第 1 段列出不帶參數的用法、`browse`、`play <網址或 id>`、`login <服務>`。第 2 段標「開發用」，列出 `catalog` 與所有 `test-*`。用 `tools/headless.sh` 執行 `omniplay --fake tests/fixtures/browse` 與 `omniplay browse --fake tests/fixtures/browse`，各在 5 秒內出現選片畫面。 | TD-RENAME-CLI |
+| REQ-CLI-051 | `omniplay play` 依網址選服務。目前認得 Netflix 的 `/watch/<id>` 與 `/title/<id>` 網址。只給數字 id 時當作 Netflix。不認得的網址印 1 行錯誤，結束碼 2。 | `cargo test` 至少有這些案例：`https://www.netflix.com/watch/123`、`https://www.netflix.com/title/123`、`123` 都得到 Netflix 與 id `123`；`https://example.com/x` 與 `abc` 得到錯誤。執行 `omniplay play https://example.com/x`，stderr 只有 1 行錯誤，結束碼 2。 | TD-RENAME-CLI |
+| REQ-CLI-052 | `omniplay login <服務>` 取代 `nfview login`。目前只有 `netflix`。`omniplay login netflix` 的行為和 REQ-CLI-001 相同。沒給服務或服務不認得時，列出可用的服務，結束碼 2。 | 照 REQ-CLI-001 的驗收執行 `omniplay login netflix`，結果相同。執行 `omniplay login` 與 `omniplay login abc`，stderr 都列出 `netflix`，結束碼都是 2。 | TD-RENAME-CLI |
+| REQ-CLI-059 | 給使用者的環境變數改成 `OMNIPLAY_` 開頭，例如 `OMNIPLAY_SUB_BG_OPACITY`。舊名稱（例如 `NFVIEW_SUB_BG_OPACITY`）到 TD-ONEBIN-RMSHELL 之前仍有效。新舊都設定時用新的。開發與測試用的環境變數（`NFVIEW_FAKE_*`、`NFVIEW_INJECT_*`、`NFVIEW_UI_SCRIPT` 等）不改名。 | 照 REQ-PLAY-056 的截圖方法各做 1 次：只設 `OMNIPLAY_SUB_BG_OPACITY=60`、只設 `NFVIEW_SUB_BG_OPACITY=60`，結果都同 REQ-PLAY-056 的 (2)。設 `OMNIPLAY_SUB_BG_OPACITY=0` 與 `NFVIEW_SUB_BG_OPACITY=60`，結果同 REQ-PLAY-056 的 (1)。`tools/regress.sh` 不改環境變數名稱，全部 PASS。 | TD-RENAME-CLI |
+| REQ-CLI-054 | 設定與資料目錄改用 omniplay 名稱，照上面的對照表。使用者不用重新登入，CDM 不用重新佈建。服務設定檔與設定檔選擇（REQ-MSV-054、REQ-PRF-011）保留。快取目錄不搬。 | qa 在已登入的機器上，確認沒有正在播放的程序，再安裝 0.4.0 的 rc。第一次執行 `omniplay play <Netflix 網址>`，10 秒內開始播放，沒有登入提示。log 沒有 CDM 佈建的紀錄，有 `migrate` 的結果行。 | TD-RENAME-DIRS |
+| REQ-CLI-055 | `omniplay` 的每個指令啟動時都先做搬移檢查，含相容外殼轉過來的執行。依對照表順序，新路徑不存在、舊路徑是真的目錄（不是符號連結）時，用同一檔案系統內的 `rename` 搬移，再在舊路徑建符號連結指向新路徑。播放器不複製、不讀檔案內容。權限不變。`--help` 與參數錯誤時印出的用法說明不觸發搬移。新舊路徑都存在時，用新路徑，stderr 印 1 行警告，不合併。`rename` 失敗時，繼續用舊路徑，stderr 印 1 行警告。log 只記結果，例如 `migrate config ok`、`migrate config skipped reason=...`。 | 用暫時目錄當 `HOME` 與 `XDG_*`，放假的檔案，不碰真的登入資料目錄。觸發方式擇一：swe 寫的單元或整合測試（暫時 `HOME` 與 `XDG_*`，呼叫啟動時的搬移函式），或設 `NFVIEW_UI_SCRIPT` 讓播放器立即按 `q`，再執行 `tools/headless.sh ./target/release/omniplay play --fake`。(1) 正常：觸發 1 次。新路徑有假檔案，權限 600 與 700 不變。舊路徑是符號連結，指向新路徑。log 有 `migrate ... ok`。(2) 再執行 1 次：不再搬移，log 沒有新的 `ok`。(3) 新舊都存在：用新路徑，stderr 有 1 行警告，兩邊的檔案都不變。(4) `rename` 失敗：把舊路徑的上層設成唯讀，stderr 有 1 行警告，程序用舊路徑繼續，舊路徑仍是真的目錄。(5) 經 `nfview` 外殼執行，也觸發搬移。(6) 搬移後用 v0.3.0 的執行檔經舊路徑讀假檔案，讀得到。(7) 執行 `omniplay --help` 與 `omniplay play`（缺參數），新路徑不出現，舊路徑仍是真的目錄。 | TD-RENAME-DIRS |
+| REQ-CLI-060 | `nfpoc` 不搬移。路徑規則：新路徑存在就用新的；否則舊路徑存在就用舊的；都沒有就用新的。 | `cargo test` 或暫時目錄測試 3 種情況：只有新路徑、只有舊路徑、都沒有。`nfpoc` 用的路徑符合規則，舊路徑沒有變成符號連結。 | TD-RENAME-DIRS |
+| REQ-CLI-053 | 0.4.0 保留 `nfview`、`nfview-rc` 相容外殼，0.5.0 移除。`nfview` 外殼印 1 行改用 `omniplay` 的提示，再用相同參數執行 `omniplay`，結束碼相同。`nfplay login` 外殼執行 `omniplay login netflix`。`nfplay` 其他子指令照 REQ-CLI-030 提示後結束碼 2。 | 執行 `nfview login netflix` 與 `omniplay login netflix`，stderr 除了第 1 行提示，其餘輸出相同。用 `tools/headless.sh` 執行 `nfview browse --fake tests/fixtures/browse`，stderr 有提示，5 秒內出現選片畫面。執行 `nfview play https://example.com/x`，結束碼 2，和 omniplay 相同。執行 `nfplay login`，出現 Netflix 的登入提示。 | TD-ONEBIN-TOOLS |
+| REQ-CLI-056 | release 安裝到 `~/.local/opt/omniplay/<版本>/`，連結是 `~/.local/bin/omniplay` 與 `~/.local/bin/omniplay-rc`。0.4.0 另裝 `nfview`、`nfview-rc`、`nfplay`、`nfplay-rc` 相容外殼。已安裝在 `~/.local/opt/nfplay/` 的舊版不搬。 | 照 REQ-CLI-040 的方法安裝到暫時目錄。`omniplay-rc` 指向新版。4 個相容外殼都是 shell 腳本，不是 ELF 執行檔。安裝目錄沒有 `nfpoc`。舊的 `~/.local/opt/nfplay/` 內容不變。 | TD-ONEBIN-TOOLS |
+| REQ-CLI-057 | 租約規則（REQ-CLI-043）改比對 omniplay，也比對外殼名稱。不帶參數的 `omniplay`、`omniplay browse`（含 `-rc`）沒有 `--fake` 時要租約。`omniplay play <網址或 id>` 不是公開測試內容時要租約。 | 規則測試至少有這些案例，全部通過：(1) 擋下：`omniplay`、`omniplay-rc`、`omniplay browse`、`omniplay play 123`、`nfview play 123`、`nfview-rc browse`；(2) 放行（只要 `tools/headless.sh` 字首）：`omniplay --fake tests/fixtures/browse`、`omniplay test-play`；(3) 放行：在 `tools/nflease.py run --` 之後的 `omniplay` 與 `omniplay play 123`。 | TD-ONEBIN-TOOLS |
+| REQ-CLI-058 | `docs/usage.md` 與 `tools/headless.sh`、`tools/regress.sh`、`tools/measure.sh` 的範例與預設路徑改用 `omniplay`。`nfview`、`nfplay` 只出現在相容外殼的說明、舊路徑與開發用環境變數。AGENTS.md 由 coordinator 依 lead 列的行修改。 | 用 `rg -n 'nfview\b|nfplay\b' docs/usage.md tools/headless.sh tools/regress.sh tools/measure.sh` 搜尋，每 1 筆結果都是上述例外。 | TD-ONEBIN-TOOLS |
+
+## 決定紀錄
+
+| 項目 | 決定 | 來源 |
+|---|---|---|
+| 版本與拆分 | 0.4.0。TD-RENAME-CRATE 先做。之後 TD-RENAME-CLI（取代 TD-ONEBIN-LOGIN）、TD-ONEBIN-SPLIT、TD-RENAME-DIRS，最後 TD-ONEBIN-TOOLS。外殼與舊名稱在 TD-ONEBIN-RMSHELL（0.5.0）移除 | lead 決定 58（取代決定 57 的拆分） |
+| 指令去留 | `login` 到 nfview；mpv 的 `play`、`test-play` 移除；POC 指令到 `nfpoc`，release 不安裝 | lead 決定 57 |
+| 目錄 | 搬移：同一檔案系統內 `rename`，舊路徑留符號連結，快取不搬。每個 omniplay 指令啟動時檢查，`nfpoc` 只做路徑回退 | lead 決定 58（取代決定 57 的「不搬」） |
+| 瀏覽頁的租約 | 真實帳號的 `browse`（沒有 `--fake`）與非測試內容的 `play` 都要租約，規則要有測試。這是現有的漏洞，TD-ONEBIN-TOOLS 一起修。合併前 qa 照 AGENTS.md 先申請租約 | lead 決定 57 補充 |
+| 相容外殼 | shell 腳本，`login` 轉給 nfview，其他子指令結束碼 2。移除版本由 pm 決定，lead 建議 0.5.0 | lead 決定 57 |
+| 執行檔改名的時機 | TD-RENAME-CRATE 只改 crate、lib 與原始碼目錄，執行檔維持 `nfview`。執行檔、視窗標題、app id 在 TD-ONEBIN-TOOLS 改（REQ-CLI-062）。理由：regress、headless、hook、qa 腳本都依賴執行檔名稱。`--help` 與用法說明不觸發搬移 | lead 決定 58 補充（issue #89） |
+| 改名為 omniplay | 單一入口 `omniplay`，各服務是內部來源模組。`nfview` 相容外殼 0.4.0 保留、0.5.0 移除。給使用者的環境變數改成 `OMNIPLAY_`，開發用的不改，log 字串不改 | 使用者決定（coordinator 轉達）、pm（backlog TD-RENAME 列）、lead 決定 58 |
+| `catalog` 的位置 | `catalog` 列在說明的「開發用」段，不列在使用者指令段。REQ-CLI-010 與 050 一致 | lead（9fd1669，issue #123） |

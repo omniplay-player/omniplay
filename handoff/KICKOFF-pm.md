@@ -79,3 +79,85 @@ v0.2.0 不做「重試」按鈕。需求拆成 2 條，按鈕另開任務 G7-RET
 
 - E123 訊息寫「等 2 分鐘後再重新播放」，但 v0.3.0 起畫面有「重試」按鈕。訊息的動作改成指向按鈕。任務 DEF-E123-MSG（0.3.0）。REQ-PLAY-080 的動作文字請 sa 配合修改。
 - v0.2.0-rc.1 沒有 `NFVIEW_FAKE_E123`，rc 上無法用注入驗收 REQ-PLAY-080。v0.2.0 的 promote 不要求 080 的 rc 實測。changelog 的 v0.2.0 段落列為已知限制：E123 只有單元測試與 main 的注入測試。真實帳號仍選做。
+
+### pm 決定：海報圖片上的服務標籤不違反 REQ-BRW-072（回覆 DEF-SEARCH qa 觀察，issue #81）
+
+- 搜尋結果的海報是服務提供的圖片。部分圖片本身有紅色的「TOP 10」「最新上線」標籤。
+- REQ-BRW-072 管的是播放器的介面元件：按鈕、文字、配色、圖示。海報是內容，播放器不修改圖片。
+- 判定：不違反。播放器自己的介面仍不可使用服務的商標、logo 與品牌配色。
+
+### pm 決定：字幕背景改成預設全透明、可調整（DEF-SUB-BG，issue #85）
+
+- 來源：使用者（coordinator 轉達，2026-12-14）。這是需求變更，不是缺陷。
+- 預設不透明度 0（全透明）。使用者可以用命令列參數與環境變數調整，範圍 0～100。名稱由 lead 定。
+- `play`、`browse` 的播放、`test-play` 都要生效。播放中的選單不在這次範圍。
+- 描邊或陰影由 lead 評估 CPU 成本後決定，不擋這個任務。
+- 版本：列進 0.3.0（使用者要求）。不 pick 進 `release/v0.2.0`。
+- REQ：請 sa 在 REQ-PLAY-054 附近新增 1 條，寫明預設值、調整方式、像素檢查的驗收。
+
+### pm 決定：多服務規畫第 6 節的待決定項目（`docs/multiservice/plan.md`）
+
+1. 來源標示：
+   - 用服務名稱的純文字標示來源，例如「Netflix」「Disney+」。不用 logo、品牌配色、特殊字型。
+   - 理由：使用者要求「只用文字標示來源」。用中性代稱，使用者分不出是哪個服務，重新登入時也不知道要登入哪個服務。
+   - 可以寫服務名稱的地方只有 2 種：來源標示、和服務登入有關的提示（例如「請重新登入 Netflix」）。
+   - 其他畫面訊息仍不寫服務名稱（DEF-BRAND-TEXT 的規則不變）。
+   - 請 sa 修改 REQ-BRW-072，寫明這 2 種例外。
+2. 移除服務：
+   - 移除只是從選片畫面拿掉。不刪除該服務的登入資料。加回時不用重新登入。
+   - 設定存在 `~/.config/nfview/`，不放在 `~/.config/nfplay/`。檔名與格式由 lead 定。
+3. 登入失效時列出片子：
+   - pm 的範圍：用最後一次成功取得的目錄，標示「登入已失效」與資料的時間。快取不含登入資料與金鑰。
+   - 期限與位置：sa 寫需求，lead 定做法。
+4. Disney+ 帳號：由 coordinator 處理，不在 pm 範圍。
+
+### pm 決定：v0.2.0-rc.3 沿用 rc.2 的 qa 結果（回覆 lead，DEF-RC2-SIGINT）
+
+- 決定：可以沿用，條件如下。
+  1. rc.2 到 rc.3 的差異只有 DEF-RC2-SIGINT 的 pick。platform 出 rc.3 後貼 `git diff --stat v0.2.0-rc.2 v0.2.0-rc.3`。差異包含 `src/player.rs`、`src/bin/nfplay.rs` 以外的檔案時，不沿用，全部重做。
+  2. 改到的函式有被 nfview 呼叫時（例如 `player::set_license_held`，`src/netflix.rs` 會呼叫），nfview 的 Netflix 項目也要重跑。由 lead 看 diff 判斷，寫在 issue #86。
+  3. 驗收指令用到 nfplay 的項目，在 rc.3 重跑：DEF-CTRLC-UAF 條件 2（rc-2）、DEF-EXIT-SEGV、G7-NET 第 2 項、G7-NET2 第 1 項、DEF-RC2-SIGINT 本身，加上 `tools/regress.sh`。
+  4. 其他任務沿用 rc.2 的結果。qa 把報告的 `**版本：**` 改成 `v0.2.0-rc.3`，同一行註明「沿用 v0.2.0-rc.2 的結果，rc.3 的差異只有 nfplay」。不可以只改版本、不寫沿用。
+- 第 7 次（REQ-PLAY-092）用 nfview，可以在 rc.2 上播，結果沿用到 rc.3（條件 2 成立時除外）。
+- 理由：差異只在 nfplay 的 2 個檔案，其他程式的 build 相同。全部重做要 11 次 license 與 27 份報告，風險和成本都不成比例。
+
+### pm 決定：TD-ONEBIN 的外殼移除版本與 rc 套件的 nfplay 項目（回覆 lead 決定 57）
+
+1. `nfplay` 相容外殼在 0.5.0 移除，照 lead 建議。任務是 TD-ONEBIN-RMSHELL。
+   - 理由：0.4.0 出 1 版過渡期，使用者執行 `nfplay` 時看過改用 `nfview` 的提示。
+   - 資料目錄名稱 `nfplay` 不受影響，搬移另開任務。
+2. rc 套件的 nfplay 項目，從 0.4.0 的 rc 起處理如下。v0.2.0、v0.3.0 的 rc 仍有 nfplay，照舊測。
+   - DEF-CTRLC-UAF 條件 2：改用 nfview 播放。播放中送 1 次 SIGINT，在釋放 license 期間再送第 2 次 SIGINT（lead 決定 49 的情境，lead 補充，2026-12-14）。結束碼不是 -2，license 只釋放 1 次，沒有 core dump。
+   - DEF-EXIT-SEGV：改用 nfview 播放。正常結束與按 `Q` 結束都沒有 core dump。
+   - DEF-RC2-SIGINT：檢查項目和 DEF-CTRLC-UAF 條件 2 相同（含第 2 次 SIGINT），合併成 1 項。
+   - G7-NET、G7-NET2 的 nfplay 項目：刪除。nfview 的同類項目已經涵蓋 license 釋放與逾時。
+   - 新增 1 項：執行 `nfplay login` 與 1 個已移除的指令，檢查外殼的提示與結束碼（REQ-CLI-030）。只在 0.4.0 測。
+   - qa 可以調整對應的項目。調整時寫在 qa 的套件文件，再通知 pm。
+3. qa 同意，調整 5 處（`docs/qa/rc-suite.md`，51a90df），pm 接受（2026-12-14）。0.4.0 起的 rc 套件以 `docs/qa/rc-suite.md` 為準。
+   - 調整內容：nfview 的條件 3、`SigCgt` 本機檢查、保留 nfview 的 `site ok` 前 SIGINT（0 次 license）、`nfplay login` 用空的暫存設定目錄、第 2 次 SIGINT 等提示行出現後再送。
+   - G7-NET2 第 1 項改成保留，不刪除：`site ok` 前取消的路徑沒有其他項目涵蓋，也不用 license。
+
+### pm 決定：G6-SEEK-FIX2 移出 0.3.0，改列 v0.3.1 與 0.4.0（回覆 lead 決定 64）
+
+- 0.3.0 不等 G6-SEEK-FIX2。TD-PSS-BUDGET、TD-SEEK-LATENCY 合併後就切線。
+- G6-SEEK-FIX2 照 lead 決定 64 做。修正先合併到 main，再 pick 到 `release/v0.3.0`，出 v0.3.1。main 上的修正也進 0.4.0。
+- 理由：
+  1. 方案 A 是中等改動，第 1 步的關卡也可能讓做法重定。0.3.0 等它，時間無法估計。
+  2. 0.4.0 已有 7 個 review PASS 的 PR 等 0.3.0 切線，包括 TD-RENAME-CRATE。CRATE 合併前，TD-MULTISRC、D1-HLS 都不能派。
+  3. 跳轉延遲在 v0.2.0 已寫進 changelog「未通過驗收，待重做」，使用者知道。v0.3.0 的 changelog 照樣寫進「已知問題」，註明在 v0.3.1 修正。
+- pick 到 `release/v0.3.0` 時，如果 TD-RENAME-CRATE 已改了路徑，由 platform 解衝突（lead 決定 58 的做法）。衝突太大無法 pick 時，lead 通知 pm，pm 改成只列 0.4.0。
+- v0.3.1 rc 的 qa 項目：G6-SEEK 重測（公開測試內容），以及 Netflix 跳轉的 `lowres=on|off` 紀錄（lead 決定 64 第 5 點）。
+
+### 使用者決定：預期不可行的平台與路徑無限延期（coordinator 轉達，2026-12-14）
+
+- 無限延期：Android、Android TV／Google TV、Fire TV、Tizen、iPhone、Windows 路徑 A（Widevine）、macOS 路徑 A（Widevine）。不再請使用者做確認實測。
+- 之後 webOS、Roku、tvOS 的研究結論是預期不可行時，pm 直接標成無限延期。
+- 保留的實測：iPad（T1-A）、Windows 路徑 B（PlayReady）、macOS 路徑 B（Safari FairPlay），以及 Disney+ 的 T1、T2、T4。
+- 研究名額優先給還沒研究的平台。pm 已改 `docs/platforms/roadmap.md` 第 1 節第 3 點、第 3 節與新增的第 4 節。
+
+### 使用者決定：YouTube 排在多服務的最前面（coordinator 轉達，2026-12-14）
+
+- 取代先前「YouTube 排最後」的決定。
+- `docs/multiservice/roadmap.md`：第 2 節例外改成「排第 1」，3.2 節 YouTube 移到第 1 列，其他服務順延 1 名。第 5 節「移到最後（YouTube 之前）」刪掉括號。
+- 研究任務 R-youtube 登錄在 backlog，下一個空出的 swe 名額優先給它。
+- REQ-CLR（沒有加密內容的 libav 路徑）的第 1 個里程碑，暫定從 Tubi 改成 YouTube 的一般影片。R-youtube 確認後通知 sa。

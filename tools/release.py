@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Release lines for netflix-player (modeled on oh-my-moda release.sh, local build).
+"""Release lines for omniplay (modeled on oh-my-moda release.sh, local build).
 
 Usage (run from anywhere; operates on the main tree that contains this file):
   release.py status                      read-only: lines, rc/final tags, plan
@@ -10,6 +10,8 @@ Usage (run from anywhere; operates on the main tree that contains this file):
   release.py revert X.Y.Z <sha>...       revert commits on the line (exclusion after cut)
   release.py rc X.Y.Z                    build + test on the line; PASS -> tag vX.Y.Z-rc.N, install, report
   release.py promote X.Y.Z [--check]     final tag on the latest rc commit when every task is judged
+  release.py abandon X.Y.Z <reason>      give up a line without a final (a newer line ships its tasks);
+                                         recorded in docs/releases/abandoned.md, promote skips it
 
 Env: RELEASE_PUBLISH=0 skips push and GitHub Release (for dry runs on a clone).
      NFPLAY_RELEASE_ROOT overrides the install root (default ~/.local/opt/nfplay).
@@ -287,11 +289,34 @@ def cmd_rc(a):
 
 
 def tarball(tag, dest):
-    out = INSTALL / f"netflix-player-{tag}-x86_64-linux.tar.gz"
+    out = INSTALL / f"omniplay-{tag}-x86_64-linux.tar.gz"
     with tarfile.open(out, "w:gz") as t:
         for name in BINS:
             t.add(dest / name, arcname=name)
     return out
+
+
+ABANDONED = ROOT / "docs/releases/abandoned.md"
+
+
+def abandoned():
+    return set(re.findall(r"^\| (v\d+\.\d+\.\d+) \|", ABANDONED.read_text(), re.M)) if ABANDONED.exists() else set()
+
+
+def cmd_abandon(a):
+    v = ver(a[0])
+    reason = " ".join(a[1:]).strip()
+    if not reason:
+        die("abandon needs a reason")
+    if f"v{v}" in tags():
+        die(f"v{v} is already final")
+    if f"v{v}" in abandoned():
+        die(f"v{v} already abandoned")
+    if not ABANDONED.exists():
+        ABANDONED.write_text("# 放棄的版號線\n\n不出正式版的版號線。任務由較新的版號線出貨。\n\n| 版號 | 時間 | 原因 |\n|---|---|---|\n")
+    with open(ABANDONED, "a") as f:
+        f.write(f"| v{v} | {time.strftime('%Y-%m-%d %H:%M')} | {reason} |\n")
+    print(f"RELEASE ABANDONED v{v}; commit {ABANDONED.relative_to(ROOT)}")
 
 
 def cmd_promote(a):
@@ -304,7 +329,8 @@ def cmd_promote(a):
         die(f"no rc for v{v}")
     rc = r[-1]
     older = [x for x in git("branch", "--format=%(refname:short)", "-l", "release/v*").splitlines()
-             if vkey("v" + x.split("/v")[1]) < vkey(f"v{v}") and f"v{x.split('/v')[1]}" not in tags()]
+             if vkey("v" + x.split("/v")[1]) < vkey(f"v{v}") and f"v{x.split('/v')[1]}" not in tags()
+             and f"v{x.split('/v')[1]}" not in abandoned()]
     if older:
         die(f"older line not final yet: {' '.join(older)} (promote in order, or abandon it)")
     report = (ROOT / f"docs/releases/{rc}.md")
@@ -337,7 +363,8 @@ def cmd_promote(a):
 
 
 CMDS = {"status": cmd_status, "cut": cmd_cut, "hotfix": cmd_hotfix, "pick": cmd_pick,
-        "revert": cmd_revert, "rc": cmd_rc, "promote": cmd_promote}
+        "revert": cmd_revert, "rc": cmd_rc, "promote": cmd_promote,
+        "abandon": cmd_abandon}
 
 if __name__ == "__main__":
     if len(sys.argv) < 2 or sys.argv[1] not in CMDS or (sys.argv[1] != "status" and len(sys.argv) < 3):

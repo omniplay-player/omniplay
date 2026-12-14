@@ -477,10 +477,171 @@ id 清單不是空的時，送 1 個 shakti `pathEvaluator` 請求（1.4 節格�
 |---|---|---|
 | `/api/shakti/mre/playlistop` | 加入或移除我的片單 | `session/endpoints.py:133-138` |
 | `/api/shakti/mre/viewingactivity` | 觀看紀錄。參考實作已停用 | `session/endpoints.py:140-145`、`utils/api_requests.py:302` |
-| `/api/shakti/mre/profiles/switch` | 切換 profile | `session/endpoints.py:80-85` |
+| `/api/shakti/mre/profiles/switch` | 切換 profile。見 2.8 節 | `session/endpoints.py:80-85` |
 | `pathEvaluator` 的 `callPath` 方法 | 呼叫 `refreshListByContext` 更新一排 | `session/path_requests.py:116-141`、`nfsession/nfsession_ops.py:225-249` |
 
 - 參考實作的註解：網站從 2023-01-15 起，停止播放後不再呼叫 `refreshListByContext`（`msl/events_handler.py:87-88`）。B4 不用它。
+
+### 2.8 設定檔（profile）
+
+本節回答 `docs/multiservice/plan.md` 8.2 節的問題，結果給 P1 使用。本節用 2.8 的節號，不移動第 3～7 節的節號。原因是其他文件引用這些節號。
+
+#### 2.8.1 列出設定檔
+
+結論：清單有 2 個來源。2 個來源的格式相同，都是 jsonGraph 的 `profilesList`。
+
+| 來源 | 取得方式 | 參考實作的用途 | 位置 |
+|---|---|---|---|
+| `/browse` 頁面的 `netflix.falcorCache` | 和 1.2 節同一次 `/browse`，不多送請求 | 登入時、開啟根目錄時 | `utils/website.py:84-87`、`nfsession/nfsession_ops.py:56-60`、`:90-93`、`session/access.py:112` |
+| shakti `pathEvaluator` | 1.4 節的格式，送下表的 4 個路徑 | 使用者開啟設定檔清單時。結果快取 300 秒 | `dirbuilder/dir_path_requests.py:94-106` |
+
+`pathEvaluator` 的路徑：
+
+| 路徑 | 取得的資料 |
+|---|---|
+| `["profilesList","summary"]` | 清單摘要，含 `length` |
+| `["profilesList","current","summary"]` | 目前設定檔的摘要 |
+| `["profilesList",{"to":5},"summary"]` | 第 0～5 個設定檔的摘要 |
+| `["profilesList",{"to":5},"avatar","images","byWidth",320]` | 第 0～5 個設定檔的頭像網址，寬 320 |
+
+讀法（`utils/api_paths.py:306-316`、`utils/website.py:132-165`）：
+
+1. 讀 `profilesList.summary.length`，得到設定檔數 n。
+2. 依序讀 `profilesList."0"` 到 `profilesList."<n-1>"`。每項可能是參照，依 1.5 節解開。
+3. 讀每項的 `summary`，得到設定檔資料。
+4. 解開每項的 `avatar` 參照，讀 `images.byWidth."320"`，得到頭像網址。
+
+- 清單順序是網頁版的顯示順序。參考實作依這個順序存排序值（`utils/website.py:138-159`）。
+- `falcorCache` 只在 `membershipStatus` 是 `CURRENT_MEMBER` 時存在（`utils/website.py:84`）。
+- 清單是空的時候，參考實作判定錯誤（`utils/website.py:136-137`）。
+- 參考實作的 `pathEvaluator` 路徑固定取第 0～5 個。P1 改用 `length` 決定範圍。
+
+`summary` 的欄位：
+
+| 欄位 | 意思 | 位置 |
+|---|---|---|
+| `guid` | 設定檔 id。切換、PIN、header 都用它 | `utils/website.py:142` |
+| `profileName` | 名稱。值是 HTML 編碼，顯示前要解碼 HTML 實體，例如 `&amp;` | `utils/website.py:155-156`、`:339-345` |
+| `isActive` | 是不是這個工作階段目前的設定檔 | `utils/website.py:146-147` |
+| `isKids` | 是不是兒童設定檔 | `dirbuilder/dir_builder_items.py:102` |
+| `isPinLocked` | 有沒有 PIN | `dirbuilder/dir_builder_items.py:97` |
+| `isAccountOwner` | 是不是帳號擁有者的設定檔 | `dirbuilder/dir_builder_items.py:100`、`database/db_local.py:31-39` |
+| `language` | 設定檔語言，例如 `en-US`。MSL 的 `languages` 用它（`docs/player/msl.md` 第 47 行） | `utils/website.py:150` |
+| `maturityLevel` | 分級等級 | `utils/website.py:62` |
+
+- 頭像不在 `summary` 中。頭像網址是 `avatar` → `images.byWidth."320"` 的值（`utils/website.py:60`、`:200-207`）。沒有頭像網址時，參考實作改用自己的圖示。
+- 參考實作沒有列出 `summary` 的全部欄位。**[不確定]** 其他欄位與欄位型別。Q14 記下實際的欄位名稱，不記值。
+- `/browse` 的 `userInfo/data/userGuid` 是目前設定檔的 guid。`userInfo/data/guid` 是帳號擁有者設定檔的 guid（`utils/website.py:28-29`）。
+
+#### 2.8.2 切換
+
+請求（`nfsession/nfsession_ops.py:96-132`、`session/endpoints.py:80-85`、`session/http_requests.py:152-200`）：
+
+| 項目 | 值 |
+|---|---|
+| 方法與網址 | `GET https://www.netflix.com/api/shakti/mre/profiles/switch` |
+| 查詢參數 | `switchProfileGuid=<guid>`、`_=<現在時間，Unix 毫秒>`、`authURL=<authURL>` |
+| header | `Accept: */*`、`x-netflix.nq.stack: prod`、`x-netflix.request.client.user.guid: <切換前的設定檔 guid>`、cookie |
+| 本文 | 無 |
+
+- 網址用 `www.netflix.com`，不用 1.2 節的 `memberapi` 字首。
+- header 的 guid 是切換前的值。參考實作在切換成功後才更新目前設定檔（`nfsession/nfsession_ops.py:130`）。
+
+回應：
+
+| 回應 | 參考實作的判定 | 位置 |
+|---|---|---|
+| JSON，`status` 是 `success` | 成功 | `nfsession/nfsession_ops.py:120` |
+| JSON，`status` 是 `error` | 失敗。錯誤訊息在 `message` | `session/http_requests.py:111-113`、`:214-216` |
+| JSON，`status` 是其他值 | 失敗。無法使用這個設定檔 | `nfsession/nfsession_ops.py:120-121` |
+| HTTP 401 | 失敗。guid 已失效，例如設定檔已刪除。參考實作不重新整理工作階段 | `nfsession/nfsession_ops.py:122-124`、`session/http_requests.py:104-109` |
+
+**[不確定]** 成功回應的其他欄位。原始碼只讀 `status`。
+
+切換成功後，參考實作做 4 件事（`nfsession/nfsession_ops.py:125-132`）：
+
+1. 重新抓 `/browse`，取新的 `authURL`。註解寫明目的是更新 `authURL`。
+2. 把目前設定檔改成新的 guid。之後每個請求的 `x-netflix.request.client.user.guid` 都用新的 guid。
+3. 把快取鍵的字首改成新的 guid（`services/cache_management.py:97-113`）。
+4. 把 cookie jar 存檔。
+
+結論：
+
+- 切換後必須重讀 `/browse`。`authURL`、`memberapi` 字首、`userGuid` 都換成新值。
+- 參考實作在切換後存 cookie 檔，但原始碼沒有寫哪個 cookie 改變。**[不確定]** 切換回應有沒有 `Set-Cookie`，改變哪個 cookie。Q15 驗證。
+- 現有 `src/msl.rs` 的 `Cookies`（`src/msl.rs:74-90`）只有 3 個固定值，從檔案讀入。`Site::fetch_from`（`src/msl.rs:158-166`）不讀回應的 `Set-Cookie`。如果 Q15 證明 cookie 改變，P1 必須收下切換回應與之後 `/browse` 回應的 `Set-Cookie`，用在之後的請求。
+- 目前設定檔是伺服器上的工作階段狀態，不是本機狀態。參考實作每次啟動都從 `/browse` 的 `isActive` 讀目前設定檔（`utils/website.py:146-147`、`nfsession/nfsession_ops.py:66-73`）。**[不確定]** 工作階段狀態綁在哪個 cookie 值。Q17 驗證。
+- 舊的做法是 `GET /SwitchProfile?tkn=<guid>`。註解寫明 2020-05-20 起這個做法不能切換到有 PIN 的設定檔（`nfsession/nfsession_ops.py:109-113`、`session/endpoints.py:74-79`）。P1 不可用舊做法。
+- 參考實作在播放中拒絕切換。註解寫明播放中切換時，MSL 與網站請求可能失敗，資料也可能送到錯誤的設定檔（`nfsession/nfsession_ops.py:103-106`）。P1 必須在播放中停用切換。
+- 要切換的 guid 和目前的 guid 相同時，參考實作不送請求（`nfsession/nfsession_ops.py:99-102`）。
+- 如果工作階段目前的設定檔已刪除，`/browse` 一直重新導向。參考實作清掉 cookie 再登入（`nfsession/nfsession_ops.py:69-88`）。本專案不能自動登入。**[不確定]** 這時 `/browse` 的回應形式。
+
+#### 2.8.3 MSL
+
+- 本專案的 MSL 用 `NETFLIXID` 認證（`docs/player/msl.md` 7.1 節）。`userauthdata` 只有 `NetflixId` 與 `SecureNetflixId` 這 2 個 cookie 值，沒有設定檔 guid（`msl/msl_request_builder.py:164-173`）。
+- 參考實作的註解寫明 `NETFLIXID` 方案用網站工作階段目前的設定檔（`msl/msl_request_builder.py:165-166`）。
+- 從媒體庫播放前，參考實作只切換網站的設定檔。註解寫明 MSL 自動跟著切換（`navigation/player.py:186-189`）。
+- 結論：切換後不需要取得 user id token。user id token 只用在 `USER_ID_TOKEN` 與 `SWITCH_PROFILE` 方案（`msl/msl_requests.py:110-144`、`docs/player/msl.md` 7.2 節）。這 2 個方案是 Android 用的。本專案不用。
+- manifest、license、進度回報（3.1 節）都用 `NETFLIXID`。所以這 3 種請求都用網站工作階段目前的設定檔。
+- MSL 請求必須帶切換後的 cookie 值。**[不確定]** 如果切換後 cookie 改變，沿用舊值的請求用哪個設定檔。Q15 與 Q17 驗證。
+- 一次播放的 xid 與 license 在開始播放時取得。P1 在播放中停用切換（2.8.2 節）。`stop` 事件與 license release 送出後，才可以切換。
+- MSL 的 `languages`：參考實作用設定檔的 `language`（`msl/msl_request_builder.py:49`）。現有程式用 `site.locale`（3.4 節）。**[不確定]** `/browse` 的 `preferredLocale` 會不會隨設定檔改變。Q14 記下切換前後的值是否相同。
+
+#### 2.8.4 PIN
+
+流程（`navigation/directory_utils.py:84-116`）：
+
+1. 讀要切換的設定檔的 `isPinLocked`。如果是 false，跳到第 5 步。
+2. 顯示數字輸入框，讓使用者輸入 PIN。如果使用者取消，不切換，保留原來的設定檔。
+3. 送 PIN 驗證請求。
+4. 如果驗證失敗，顯示「PIN 錯誤」，不切換。
+5. 送 2.8.2 節的切換請求。
+
+請求（`utils/api_requests.py:226-239`、`session/endpoints.py:86-92`、`session/http_requests.py:152-200`）：
+
+| 項目 | 值 |
+|---|---|
+| 方法與網址 | `POST https://www.netflix.com/api/shakti/mre/profileLock` |
+| header | `Content-Type: application/json`、`Accept: application/json, text/javascript, */*`、`x-netflix.nq.stack: prod`、`x-netflix.request.client.user.guid: <目前設定檔 guid>`、cookie |
+| 本文 | JSON 物件，4 個欄位：`pin`（使用者輸入的 PIN）、`action`（固定是 `verify`）、`guid`（要切換的設定檔）、`authURL` |
+
+- JSON 不可含空白。參考實作的註解寫明 Netflix 拒絕含空白的 JSON（`session/http_requests.py:193`）。
+- 網址用 `www.netflix.com`，不用 `memberapi` 字首。
+
+回應（`utils/api_requests.py:237-239`、`session/http_requests.py:104-113`）：
+
+| 回應 | 參考實作的判定 |
+|---|---|
+| JSON，`success` 是 `true` | PIN 正確 |
+| JSON，`success` 不是 `true` | PIN 錯誤 |
+| HTTP 401 | PIN 錯誤。參考實作不重新整理工作階段 |
+| JSON，`status` 是 `error` | 一般錯誤，不是 PIN 錯誤 |
+| 其他 HTTP 錯誤 | 一般錯誤 |
+
+- **[不確定]** PIN 錯誤時的回應本文。**[不確定]** 連續輸入錯誤會不會鎖定。參考實作沒有處理鎖定。
+- **[不確定]** 沒有先驗證 PIN 就切換到有 PIN 的設定檔時，伺服器會不會拒絕。參考實作每次都先驗證再切換。P1 照這個順序。pm 決定只用沒有 PIN 的設定檔實測，所以第 7 節不驗證這一項。
+- **[不確定]** PIN 的位數。參考實作只用數字輸入框（`navigation/directory_utils.py:109`）。
+- 參考實作可以把 PIN 加密存檔（`navigation/directory_utils.py:100-115`）。本專案不存 PIN（`docs/multiservice/plan.md` 8.3 節）。
+- `profilehub` 端點（`session/endpoints.py:93-99`）驗證帳號密碼，用在分級限制設定，和 PIN 無關（`nfsession/nfsession_ops.py:134-159`）。P1 不用。
+
+#### 2.8.5 其他裝置
+
+結論：**[不確定]**。原始碼沒有直接的證據。下面是推論：
+
+- 目前設定檔是伺服器上的工作階段狀態，用 cookie 識別（2.8.2 節）。其他裝置有自己的 cookie。推論切換不改變其他裝置的目前設定檔。Q18 驗證。
+- 本專案的 cookie 從使用者的 Chrome 複製（`docs/usage.md` 第 2 節）。所以 nfview 和這個 Chrome 用同一個工作階段。推論 nfview 切換後，這個 Chrome 的目前設定檔也改變。Chrome 切換後，nfview 的目前設定檔也改變。Q17 驗證。
+- 切換請求只帶 guid，不帶播放資訊。推論切換不中斷其他裝置正在播放的 session，也不釋放播放名額。驗證這一項要同時播 2 部片，違反「同一時間只播一部」的規則。所以第 7 節不驗證這一項。
+
+#### 2.8.6 和現有程式的對應（P1）
+
+| 需要 | 現有程式 | P1 要做 |
+|---|---|---|
+| 設定檔清單 | 沒有 | 解析 `/browse` 的 `falcorCache` 的 `profilesList`。這樣不多送請求。切換選單重新整理時，送 2.8.1 節的 `pathEvaluator` 路徑 |
+| 目前設定檔 | `Site.profile_guid`，取自 `userGuid`（`src/msl.rs:115-116`、`:212`） | 不變。切換後重讀 `/browse` 更新 |
+| shakti header | `src/catalog.rs:739` 用 `profile_guid` | 不變。用重讀後的 `Site` |
+| cookie | 固定 3 個值（`src/msl.rs:74-90`） | 依 Q15 結果，收下 `Set-Cookie` |
+| 啟動 | 沒有選擇 | 讀記住的 guid。如果 guid 不在清單中，顯示選單（REQ-PRF-012）。如果 guid 和 `userGuid` 不同，送切換請求 |
+| log | 1.2 節規定 `authURL` 不寫 log | guid、PIN 也不寫 log（REQ-PRF-016、017）。錯誤訊息不含 guid 與 PIN |
 
 ---
 
@@ -829,3 +990,16 @@ fn list_refs<'a>(graph: &'a Value, list: &'a Value) -> Vec<&'a Value>; // 依數
 | Q11 | G6-SEEK、B4 | 從書籤位置開始播放（REQ-BRW-023） | 播放 1 部電影到 10:00 後結束。從「繼續觀看」再開啟（2.6 節的 `bookmarkPosition`，3.4 節的跳轉） | 開始時間和書籤位置相差小於 30 秒。Q4 確認影集書籤指哪一集後，再用 1 集測同樣的步驟（REQ-BRW-023 的驗收用 1 集），預期結果相同 |
 | Q12 | B1 | B1～B3 沒有請求片名標誌圖（REQ-BRW-072） | 不需要請求。檢查 B1～B3 的程式與 log | 沒有 `artWorkByType` 請求。顯示的圖片只有 `boxarts` 與 `interestingMoment` |
 | Q13 | B1 | 舊 list id 失效時的回應形式 | B1 指令印出首頁，記下 1 個 list id。15 分鐘後重新取得首頁，再用舊 list id 查 2.1.1 節的整排請求 | 記下回應：沒有 `lists.<list id>`、`sentinel`，或仍有資料。B1 依結果確認 `StaleRow` 的判斷 |
+| Q14 | P1 | 設定檔清單與欄位（2.8.1 節） | P1 指令列出設定檔。再切換到另一個沒有 PIN 的設定檔，比較切換前後 `/browse` 的 `preferredLocale` | 數量、名稱、順序和網頁版「誰在看？」相同。`isKids`、`isPinLocked` 和網頁版相符。記下 `summary` 的欄位名稱，不記值。記下 `preferredLocale` 是否改變 |
+| Q15 | P1 | 切換後 cookie 與 `authURL` 是否改變（2.8.2 節） | 切換到另一個沒有 PIN 的設定檔 | 回應的 `status` 是 `success`。記下回應 `Set-Cookie` 中的 cookie 名稱。記下切換前後的 `authURL` 是否相同。只記名稱與「相同」或「不同」，不記值 |
+| Q16 | P1 | 切換後目錄用新設定檔 | 從設定檔 A 切換到設定檔 B，印出首頁 | 前 3 排和網頁版 B 的首頁相同 |
+| Q17 | P1 | 同一個工作階段的 Chrome 是否跟著切換（2.8.2、2.8.5 節） | nfview 從 A 切換到 B。在 cookie 來源的 Chrome 重新整理網頁版。再在 Chrome 切回 A，重新啟動 nfview | 記下 Chrome 顯示的設定檔是 A 或 B。記下 nfview 重新啟動後的 `userGuid` 是 A 或 B。只記 A 或 B，不記 guid |
+| Q18 | P1 | 其他裝置的目前設定檔不變（2.8.5 節） | 在另一台裝置用另外的登入開網頁版，選 A。nfview 切換到 B。在另一台裝置重新整理網頁版 | 另一台裝置仍是 A |
+| Q19 | P1 | 播放、license、進度回報用切換後的設定檔（2.8.3 節） | 從 A 切換到 B。播放 1 集 60 秒後停止 | 網頁版 B 的「繼續觀看」有這一集，A 沒有。license 已釋放 |
+
+設定檔實測（Q14～Q19）的規則：
+
+- 只用沒有 PIN 的設定檔（pm 決定）。不驗證 PIN 的流程。
+- 不驗證「切換是否影響其他裝置正在播放的 session」。這一項要同時播 2 部片，違反「同一時間只播一部」的規則。
+- 實測結束後，nfview 與 Chrome 都切回實測前的設定檔。
+- 報告不記 guid、cookie、`authURL`、PIN 的值。

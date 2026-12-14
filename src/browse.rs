@@ -41,7 +41,7 @@ use eframe::egui::{self, Align2, Color32, Event, FontId, Key, Modifiers, Pos2, R
 use eframe::egui_wgpu::{self, wgpu};
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -2121,28 +2121,21 @@ impl App {
                     None => eprintln!("[browse] script: bad wheel {arg}"),
                 },
                 "retry" => self.model.retry("script", now),
-                "shot" => self.screenshot(PathBuf::from(arg)),
+                "shot" => self.screenshot(arg),
                 _ => eprintln!("[browse] script: unknown action {a}"),
             }
         }
     }
 
     /// Program-internal screenshot of the next frame to a PNG file (no desktop capture).
-    fn screenshot(&self, path: PathBuf) {
-        let t0 = self.t0;
-        self.ctx.request_screenshot(move |img| {
-            let rgba: Vec<u8> = img.pixels().iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
-            let r = image::RgbaImage::from_raw(img.resolution()[0] as u32, img.resolution()[1] as u32, rgba)
-                .ok_or_else(|| "bad image size".to_string())
-                .and_then(|im| im.save(&path).map_err(|e| e.to_string()));
-            let t = t0.elapsed().as_secs_f64();
-            match r {
-                Ok(()) => eprintln!("[browse] t={t:.3} shot saved {} {}x{}", path.display(), img.resolution()[0], img.resolution()[1]),
-                Err(e) => eprintln!("[browse] t={t:.3} shot {}: {e}", path.display()),
-            }
-        });
-        // The capture is of the next frame: make sure there is one.
-        self.ctx.request_repaint();
+    /// While a title plays, only of public test content (`--fake`): a Netflix frame is refused
+    /// (`ui::shot`).
+    fn screenshot(&self, path: &str) {
+        let allowed = match &self.mode {
+            Mode::Playing(p) => p.player.test_content(),
+            _ => true,
+        };
+        ui::shot(&self.ctx, path, allowed, "browse", self.t0);
     }
 
     /// One focus step per wheel notch: vertical between rows, horizontal (or Shift) in a row.
@@ -2646,6 +2639,7 @@ fn wheel_arg(arg: &str) -> Option<i32> {
 /// - `wheel=<n>`: `n` wheel notches (negative: down), -100 to 100.
 /// - `retry`: the retry button.
 /// - `shot=<file.png>`: save the next frame as PNG (program-internal, not a desktop capture).
+///   Refused while a Netflix title plays (`App::screenshot`).
 fn parse_script(s: &str) -> VecDeque<(Duration, String)> {
     let mut v: Vec<(Duration, String)> = s
         .split(';')
@@ -2671,8 +2665,8 @@ fn parse_script(s: &str) -> VecDeque<(Duration, String)> {
 mod tests {
     use super::*;
 
-    fn fixtures() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/browse")
+    fn fixtures() -> std::path::PathBuf {
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/browse")
     }
 
     fn fake() -> FakeSource {

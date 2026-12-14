@@ -25,7 +25,7 @@
 - 聲音的驗收讀程式內統計，不靠耳朵。設 `NFVIEW_AUDIO_STATS=1` 執行，播放器每秒在 log 印 1 行 `[audio] stats`，欄位有 `frames`、`rms_src`、`rms_out`、`gain`、`track`。第一次出現聲音時印 `[audio] first sound unix=<unix 時間>`。靜音狀態看 `[ui]` 行的 `muted=true` 或 `muted=false`。量法來源是 lead 決定 27 與 30。
 - 音量、靜音、暫停、播放、跳轉、切換音軌之後的第一行 `[audio] stats` 是混合值，略過不判。驗收條件中的「每一行」從事件後第二行算起。
 - 跳轉恢復時間看 log 中 `[seek]` 行的 `resume_ms`。每次跳轉都記錄 `resume_ms`，qa 報告列出全部數值與最大值。目標在 fragment 開頭時，`resume_ms` ≤ 1000。其他目標的 `resume_ms` ≤ 3000。Sintel 的 fragment 開頭是 4 秒的整數倍。暫停中跳轉改看 `frame_ms`，意思是從跳轉到交出第一張目標畫面的時間，上限和 `resume_ms` 相同。恢復時間受網路速度與內容的關鍵畫格間隔限制，量法來源是 lead 決定 35 與 pm 決定（`handoff/KICKOFF-pm.md`）。G7 用 Netflix 實測時，qa 另外記錄 `resume_ms`。
-- 網路中斷一律用 `NFVIEW_INJECT_NET_ERR=<開始秒數>:<持續秒數>[:<範圍>]` 模擬。秒數從程序啟動起算。這段時間內，該範圍的請求不送出，直接失敗。範圍是 `all`（預設）、`media`、`msl`、`catalog`，可用逗號列多個。不可切斷本機網路，例如不可執行 `nmcli networking off`。量法來源是 lead 決定 30 與 31。
+- 網路中斷一律用 `NFVIEW_INJECT_NET_ERR=<開始秒數>:<持續秒數>[:<範圍>]` 模擬。秒數從程序啟動起算。這段時間內，該範圍的請求不送出，直接失敗。範圍是 `all`（預設）、`media`、`msl`、`catalog`，可用逗號列多個。0.4.0 起，`catalog` 是所有服務的目錄，`catalog.<服務 id>` 是單一服務的目錄（`docs/multiservice/plan.md` 第 9 節）。不可切斷本機網路，例如不可執行 `nmcli networking off`。量法來源是 lead 決定 30 與 31。
 - 不可錄 `nfnull` 的 monitor。錄音等於把解密後的音訊送給其他程序。
 - 音質與嘴型等主觀項目，每個正式版由使用者用 `nfview-rc` 人工確認 1 次。
 
@@ -84,6 +84,13 @@
 | REQ-PLAY-053 | 字幕時間正確。 | Sintel 英文字幕與 `tests/fixtures/subs/zh-Hant.vtt` 各取 10 句，對照 WebVTT 時間。每句出現與消失時間相差小於 100 ms。Netflix 部分由 qa 對照網頁版。 | G4 |
 | REQ-PLAY-054 | 中文字幕正常顯示，`<i>`、`<b>` 標記與 `line:`、`position:` 定位生效。 | 用 `tests/fixtures/subs/zh-Hant.vtt` 播放含這些標記的字幕片段。中文字形完整，沒有方框。斜體、粗體、位置都正確。 | G4 |
 | REQ-PLAY-055 | 系統沒有 Noto Sans CJK 時，播放器顯示警告並改用預設字型。 | 在沒有 Noto Sans CJK 的環境執行 `nfview test-play`。stderr 出現字型警告，播放繼續。 | G4 |
+| REQ-PLAY-056 | 字幕底框預設全透明（不透明度 0%）。使用者可用命令列參數 `--sub-bg-opacity <0-100>` 或環境變數 `NFVIEW_SUB_BG_OPACITY` 設定底框的不透明度，單位是百分比。0.4.0 起環境變數改名為 `OMNIPLAY_SUB_BG_OPACITY`，舊名稱的相容見 REQ-CLI-059。兩者都設定時，命令列參數優先。數值不合法時，播放器在 stderr 印警告，改用 0，播放繼續。所有畫字幕的路徑都套用這個設定。 | 用 `tools/headless.sh ./target/release/nfview test-play --subs tests/fixtures/subs/zh-Hant.vtt` 停在有字幕的畫面，取程式內截圖。同一畫面關閉字幕再取 1 張，當作底圖。量測區是底框範圍內、文字以外的像素。(1) 不帶參數：量測區的平均亮度和底圖相差 ≤ 2（0～255 階）。(2) `--sub-bg-opacity 60`：量測區的平均亮度是底圖的 40%，誤差 ±3 階。設 `NFVIEW_SUB_BG_OPACITY=60` 的結果相同。(3) 同時設 `NFVIEW_SUB_BG_OPACITY=60` 與 `--sub-bg-opacity 0`，結果同 (1)。(4) `--sub-bg-opacity 150` 與 `--sub-bg-opacity abc`：stderr 有警告，結果同 (1)。(5) `nfview play --fake` 與 browse 播放重做 (1) 與 (2)。(6) REQ-PLAY-054 回歸通過。 | G5 |
+
+REQ-PLAY-056 是需求變更，來源是使用者要求（coordinator 轉達，issue #85 DEF-SUB-BG）與 pm 決定（`handoff/KICKOFF-pm.md`）。舊設計是每行白字加約 60% 的黑底（`docs/gui/spec.md`「加描邊或半透明底」）。本條目屬於 v0.3.0，不放進 `release/v0.2.0`。
+
+參數名稱 `--sub-bg-opacity` 與 `NFVIEW_SUB_BG_OPACITY` 由 lead 定案。量測區與截圖的取得方法見 issue #85 的 lead 留言。截圖只用公開測試內容。播放中用選單調整不在本條目範圍。
+
+全透明時，亮畫面上的字幕可能看不清。要不要加描邊或陰影，由 lead 評估 CPU 成本後決定，本條目不要求。
 
 ## 7. 音軌
 
@@ -156,9 +163,9 @@ REQ-PLAY-080、085 的必做驗收用 `NFVIEW_FAKE_E123=<n>` 注入。測試內�
 | REQ-ID | 敘述 | 驗收條件 | 里程碑 |
 |---|---|---|---|
 | REQ-PLAY-110 | 播放器不取出、不印出、不儲存內容金鑰。 | review 審查 diff，沒有讀取或輸出金鑰的程式碼。播放後用 `rg` 搜尋 log 與 stderr，沒有金鑰內容。 | G3 |
-| REQ-PLAY-111 | 影片只走 CDM `DecryptAndDecodeFrame`。播放器不讓 CDM 只解密影片，不繞過 license 規則。 | review 審查 diff，影片路徑只呼叫 `DecryptAndDecodeFrame`。 | G3 |
+| REQ-PLAY-111 | 加密內容的影片只走 CDM `DecryptAndDecodeFrame`。播放器不讓 CDM 只解密影片，不繞過 license 規則。Netflix 與 Sintel 都是加密內容。沒有加密的內容另見 REQ-CLR-001～007。其他平台的受保護播放管線另見 REQ-XPL-021（lead 決定 55）。 | review 審查 diff，影片路徑只呼叫 `DecryptAndDecodeFrame`。 | G3 |
 | REQ-PLAY-112 | 解碼後的畫面與解密後的音訊只留在本程序記憶體中。播放器不寫檔，不經管線送到其他程序。 | 播放 60 秒時執行 `ls -l /proc/<pid>/fd`。除了 GPU、音訊裝置、網路連線與 log，沒有開啟的檔案或管線。 | G3 |
-| REQ-PLAY-113 | 程式執行期間，只有 3 個目錄會出現新檔案：`~/.config/nfplay/`（cookie、MSL 金鑰）、`$XDG_DATA_HOME/nfplay/cdm/`（CDM 裝置憑證，只在第一次佈建時寫入）、`$XDG_CACHE_HOME/nfview/posters/`（海報圖片，第二階段）。 | 播放前建立時間戳記檔，播放 60 秒後執行 `fd --newer <時間戳記檔> . ~ /tmp`。結果只有這 3 個目錄的檔案。海報目錄的檔案依 REQ-BRW-071 檢查。 | G7 |
+| REQ-PLAY-113 | 程式執行期間，只有 3 個目錄會出現新檔案：`~/.config/nfplay/`（cookie、MSL 金鑰）、`$XDG_DATA_HOME/nfplay/cdm/`（CDM 裝置憑證，只在第一次佈建時寫入）、`$XDG_CACHE_HOME/nfview/posters/`（海報圖片，第二階段）。 | 播放前建立時間戳記檔，播放 60 秒後執行 `fd --newer <時間戳記檔> . ~ /tmp`。結果只有這 3 個目錄的檔案。海報目錄的檔案依 REQ-BRW-071 檢查。0.4.0 起另加 2 個目錄，見 REQ-MSV-063。目錄改用 omniplay 名稱，見 REQ-CLI-054。 | G7 |
 | REQ-PLAY-114 | log 不含 cookie、MSL 金鑰與內容金鑰。 | qa 播放 1 集後，用 cookie 名稱與 MSL 欄位名稱搜尋 log。0 筆結果。 | G7 |
 | REQ-PLAY-115 | 介面不使用 Netflix 的商標、logo 與品牌配色。 | review 檢查介面截圖與資源檔。沒有 Netflix 字樣、logo 或品牌紅色。 | G5 |
 

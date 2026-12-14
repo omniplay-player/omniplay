@@ -28,7 +28,7 @@
 - DEF-SUB-BG：字幕背景預設全透明，可用命令列參數與環境變數調整（使用者要求的需求變更，凍結的例外）。
 - DEF-RC2-SIGINT：nfplay 播放中收到 SIGINT 時 license 沒有釋放（v0.2.0 的缺陷，pick 到 `release/v0.2.0` 出 rc.3，lead 決定 48）。
 - 切線條件：上方「目標任務」全部合併到 main。
-- GitHub repo 改名（`wusung/netflix-player` 改成 `wusung/omniplay`）：coordinator 執行，時間在 v0.2.0 正式版 promote 之後。promote 完成時，pm 通知 coordinator 開始（使用者要求，2026-12-14）。
+- GitHub repo 改名（`wusung/netflix-player` 改成 `wusung/omniplay`）：coordinator 執行。v0.2.0 已 promote，pm 已通知 coordinator 開始（2026-12-14）。
 - 0.3.0 rc 套件的追加項目（qa 在 rc 上做，pm 登錄）：
   - DEF-SUB-BG：REQ-PLAY-056 第 5 項的 CPU 數值。只記錄，不判定。swe 的低負載量測等 3600 秒逾時，沒有數值（issue #85 lead 留言）。量測照 `docs/workflow/measure.md`，用 `tools/lowload.sh --max 4`。底框不透明度 0 與 60 各量 1 次。
 - DEF-SEARCH：真實帳號搜尋全部沒有結果、影集只有 1 季（B1、B3 的缺陷，triage 查根因）。
@@ -48,8 +48,8 @@ TD-AUDIO-SWITCH-GAP ────────────────────
 
 | 版本 | 切線 | 任務 | 狀態 |
 |---|---|---|---|
-| 0.1.0 | `release/v0.1.0`，main `051611e` | G2-AUDIO G4-SUBS DEF-EXIT-SEGV DEF-CTRLC-UAF DEF-CDM-EARLY-DESTROY G3-VIDEO G3-SYNC G4-RENDER G4-FONTMEM G5 G5-FIX | `v0.1.0-rc.1`（`docs/releases/v0.1.0-rc.1.md`），等 qa 實測 |
-| 0.2.0 | `release/v0.2.0` @ `bffb396` | G6-INDEX TD-AUDIO-STATS TD-UI-REPAINT G7-NET DEF-X11-FS-POS G7-NET2 TD-X11-FS-RAPID G6-SEEK G7-NET3 G6-UI G6-SEEK-FIX G6-UI-FIX G7-PLAY G7-SUBS G7-AV G7-SUBS-FIX | `v0.2.0-rc.1`（`docs/releases/v0.2.0-rc.1.md`），`nfview-rc` 指向這版，等 qa 實測。DEF-SEEK-FROM 已 pick（e66788a），等 rc.2 |
+| 0.1.0 | `release/v0.1.0`，main `051611e` | G2-AUDIO G4-SUBS DEF-EXIT-SEGV DEF-CTRLC-UAF DEF-CDM-EARLY-DESTROY G3-VIDEO G3-SYNC G4-RENDER G4-FONTMEM G5 G5-FIX | 放棄，任務含在 v0.2.0（`docs/releases/abandoned.md`） |
+| 0.2.0 | `release/v0.2.0` @ `bffb396` | G6-INDEX TD-AUDIO-STATS TD-UI-REPAINT G7-NET DEF-X11-FS-POS G7-NET2 TD-X11-FS-RAPID G6-SEEK G7-NET3 G6-UI G6-SEEK-FIX G6-UI-FIX G7-PLAY G7-SUBS G7-AV G7-SUBS-FIX | 正式版 `v0.2.0`（`0eea37a`，2026-12-14），https://github.com/wusung/netflix-player/releases/tag/v0.2.0 |
 
 - promote 條件：rc 的每個任務都有寫明 `**版本：** <rc>` 的 qa 報告，backlog 狀態是 Done 或 Redo，changelog 有該版段落。main 上的 qa 報告不算。
 - promote 順序：`release.py` 要求舊版號線先出正式版。

@@ -241,8 +241,11 @@ impl Player {
             let (tx, rx) = mpsc::channel();
             let ctx = p.ctx.clone();
             let r = std::thread::Builder::new().name("subs-list".into()).spawn(move || {
+                // Repaint on every exit, a panic included, after `tx` is dropped (locals drop
+                // in reverse order), so a paused player sees the result or the disconnect.
+                let _wake = RepaintOnDrop(ctx);
+                let tx = tx;
                 let _ = tx.send(f());
-                ctx.request_repaint();
             });
             match r {
                 Ok(_) => p.list_rx = Some(rx),
@@ -294,7 +297,11 @@ impl Player {
         let list = match rx.try_recv() {
             Ok(v) => v,
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Vec::new(),
+            Err(TryRecvError::Disconnected) => {
+                // The thread panicked before it sent (its exit still repaints): no list.
+                eprintln!("[ui] subtitles: track list thread ended without a list");
+                Vec::new()
+            }
         };
         self.list_rx = None;
         let from = self.subs.len();
@@ -526,7 +533,7 @@ impl Player {
             eprintln!("[ui] t={:.3} script {a}", self.secs(now));
             let (verb, arg) = a.split_once('=').unwrap_or((a.as_str(), ""));
             match verb {
-                "key" => match Key::ALL.iter().find(|k| k.name().eq_ignore_ascii_case(arg)) {
+                "key" => match script_key(arg) {
                     Some(&key) => self.ctx.input_mut(|i| {
                         i.events.push(Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE })
                     }),
@@ -985,8 +992,17 @@ fn load_sub(src: &SubSrc) -> Result<subs::Track> {
     subs::parse(&text)
 }
 
+/// Key of a `key=` script action: the egui name (`Down`) or the variant name (`ArrowDown`),
+/// any case.
+fn script_key(arg: &str) -> Option<&'static Key> {
+    Key::ALL.iter().find(|k| k.name().eq_ignore_ascii_case(arg) || format!("{k:?}").eq_ignore_ascii_case(arg))
+}
+
+/// Latest `NFVIEW_UI_SCRIPT` time (one day), so `t0 + secs` cannot overflow.
+const SCRIPT_MAX_SECS: f64 = 86400.0;
+
 /// `NFVIEW_UI_SCRIPT`: `<secs>:<action>` items separated by `;` (time since the window
-/// opened, in seconds). Actions:
+/// opened, in seconds, 0 to 86400). A malformed item is logged as `bad item` and skipped. Actions:
 /// - `key=<name>`: press a key (egui key name, any case: `space`, `k`, `c`, `m`, `f`, `q`,
 ///   `escape`, `arrowup`, `arrowdown`, `enter`, ...). Same handling as a real key.
 /// - `menu=subs` / `menu=audio`: open (or close) that menu, like its button.
@@ -997,18 +1013,27 @@ fn parse_script(s: &str) -> std::collections::VecDeque<(Duration, String)> {
         .map(str::trim)
         .filter(|x| !x.is_empty())
         .filter_map(|x| {
-            let (t, a) = x.split_once(':')?;
-            match t.parse::<f64>() {
-                Ok(t) if t >= 0.0 && t.is_finite() => Some((Duration::from_secs_f64(t), a.to_string())),
-                _ => {
-                    eprintln!("[ui] NFVIEW_UI_SCRIPT: bad item {x}");
-                    None
-                }
+            let item = x
+                .split_once(':')
+                .and_then(|(t, a)| Some((t.parse::<f64>().ok().filter(|t| *t <= SCRIPT_MAX_SECS)?, a)))
+                .and_then(|(t, a)| Some((Duration::try_from_secs_f64(t).ok()?, a.to_string())));
+            if item.is_none() {
+                eprintln!("[ui] NFVIEW_UI_SCRIPT: bad item {x}");
             }
+            item
         })
         .collect();
     v.sort_by_key(|(t, _)| *t);
     v.into()
+}
+
+/// Asks for a repaint when dropped (also while a thread unwinds from a panic).
+struct RepaintOnDrop(egui::Context);
+
+impl Drop for RepaintOnDrop {
+    fn drop(&mut self) {
+        self.0.request_repaint();
+    }
 }
 
 /// Wall clock in Unix seconds, to line up log lines with an outside test driver.
@@ -1051,5 +1076,37 @@ mod tests {
             ]
         );
         assert!(parse_script("").is_empty());
+    }
+
+    #[test]
+    fn script_parse_bounds() {
+        // Too large (would panic in from_secs_f64 or overflow t0 + at), no ':', NaN, inf: skipped.
+        let v: Vec<(Duration, String)> = parse_script("1e30:key=q;x;3.0:key=q;86400.5:key=q;NaN:key=q;inf:key=q;1e19:key=q").into();
+        assert_eq!(v, vec![(Duration::from_secs(3), "key=q".to_string())]);
+        let v: Vec<(Duration, String)> = parse_script("86400:key=q;0:key=space").into();
+        assert_eq!(v, vec![(Duration::ZERO, "key=space".to_string()), (Duration::from_secs(86400), "key=q".to_string())]);
+    }
+
+    #[test]
+    fn script_key_names() {
+        for (arg, key) in [("arrowdown", Key::ArrowDown), ("Down", Key::ArrowDown), ("ArrowUp", Key::ArrowUp), ("space", Key::Space), ("escape", Key::Escape), ("f", Key::F)] {
+            assert_eq!(script_key(arg), Some(&key), "{arg}");
+        }
+        assert_eq!(script_key("nokey"), None);
+    }
+
+    #[test]
+    fn list_thread_panic_is_seen() {
+        // Same pattern as the subs-list thread: the receiver sees Disconnected after a panic.
+        let (tx, rx) = mpsc::channel::<Vec<SubSource>>();
+        let ctx = egui::Context::default();
+        let h = std::thread::spawn(move || {
+            let _wake = RepaintOnDrop(ctx);
+            let tx = tx;
+            let _ = &tx;
+            panic!("test panic");
+        });
+        assert!(h.join().is_err());
+        assert!(matches!(rx.try_recv(), Err(TryRecvError::Disconnected)));
     }
 }

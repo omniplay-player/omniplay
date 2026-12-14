@@ -482,3 +482,13 @@ G3-VIDEO（swe-2，最後驗收中）─┬─> G3-SYNC（swe-5）──> G5
   - REQ-BRW-040、060 在 B3 有畫面後一起驗收。
   - B2 在 v0.2.0 切線且 B1 合併後才合併。
 - swe 名額 3/3：swe-20 G6-UI（#14）、swe-21 G6-SEEK-FIX（#15）、swe-22 B2（#17）。
+
+### lead 決定 39：暫停中跳轉的畫面時間 `frame_ms`
+
+- pm 問題：G6-SEEK 的 qa 條件 5（REQ-PLAY-023）無法判定。原因是 `resume_ms` 包含暫停的時間。
+- 決定：在 G6-SEEK-FIX（#15）加第 8 項。
+  - engine 的 `EventReport` 加 `frame_ms`，意思是從 `seek()` 到交出第一張目標位置畫面的時間，播放中與暫停中都記錄。
+  - `test-seek` 的 `[seek]` 行在 `resume_ms=` 前印 `frame_ms=`。暫停中交出畫面後就印出。
+- REQ-PLAY-023 的「畫面更新成目標位置」改用 `frame_ms` 判定，上限和 `resume_ms` 相同。請 sa 確認 REQ-PLAY-023 的文字是否要改。
+- G6-UI（#14）的 `[ui] ... seek done` 行加 `frame_ms`。G6-SEEK-FIX 合併前印 `-`。
+- 已通知 swe-20、swe-21，並在 issue #3 告知 qa 條件 5 等 G6-SEEK-FIX 合併後再測。

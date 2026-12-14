@@ -8,7 +8,7 @@
 
 use anyhow::{anyhow, bail, Context, Result};
 use eframe::egui;
-use nfplay::{subs, subs_render, testcontent};
+use omniplay::{subs, subs_render, testcontent};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 

@@ -16,16 +16,16 @@
 //! checked at start (at most 10 MiB).
 
 use anyhow::{anyhow, bail, Context, Result};
-use nfplay::engine::{Engine, Options};
-use nfplay::testcontent;
-use nfplay::ui::{self, SubSource, SubSrc};
+use omniplay::engine::{Engine, Options};
+use omniplay::testcontent;
+use omniplay::ui::{self, SubSource, SubSrc};
 use std::path::PathBuf;
 use std::time::Duration;
 
 const DEFAULT_SUB_LANG: &str = "zh-Hant";
 
 pub fn run(args: &[String]) -> Result<()> {
-    nfplay::netinject::init();
+    omniplay::netinject::init();
     let mut secs = 60.0;
     let mut sub_lang = std::env::var("NFVIEW_SUB_LANG").ok().filter(|s| !s.is_empty());
     let mut files: Vec<PathBuf> = Vec::new();
@@ -42,7 +42,7 @@ pub fn run(args: &[String]) -> Result<()> {
             _ => bail!("unknown option: {a}"),
         }
     }
-    let opacity = nfplay::subs_render::bg_opacity(opacity.as_deref());
+    let opacity = omniplay::subs_render::bg_opacity(opacity.as_deref());
     let mut external = Vec::new();
     for f in &files {
         ui::check_sub_file(f).context("--subs")?;

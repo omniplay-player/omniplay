@@ -3,7 +3,7 @@
 
 use anyhow::{anyhow, bail, Result};
 use eframe::egui;
-use nfplay::{cdm, mp4, testcontent, video_out::VideoOut};
+use omniplay::{cdm, mp4, testcontent, video_out::VideoOut};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
@@ -88,7 +88,7 @@ pub fn run(args: &[String]) -> Result<()> {
 /// Decoder thread. The whole CDM lives here (CDM objects do not cross threads).
 /// Returns when the stream ends, `stop` is set, or the UI drops the receiver.
 fn decode(tx: SyncSender<cdm::VideoFrame>, ctx: egui::Context, starved: Arc<AtomicBool>, stop: Arc<AtomicBool>) -> Result<()> {
-    let mut c = cdm::Cdm::load(nfplay::DEFAULT_CDM, &nfplay::storage_dir())?;
+    let mut c = cdm::Cdm::load(omniplay::DEFAULT_CDM, &omniplay::storage_dir())?;
     let r = stream(&mut c, tx, ctx, starved, stop);
     // Print before the Cdm is destroyed, so the cause is on stderr even if destroy crashes.
     if let Err(e) = &r {

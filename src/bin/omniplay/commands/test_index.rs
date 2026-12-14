@@ -4,7 +4,7 @@
 //! No CDM, no decryption, no window.
 
 use anyhow::{anyhow, bail, Result};
-use nfplay::{mp4, seek_index, testcontent};
+use omniplay::{mp4, seek_index, testcontent};
 use rand::{rngs::StdRng, seq::index, SeedableRng};
 use std::io::Read;
 use std::time::Instant;

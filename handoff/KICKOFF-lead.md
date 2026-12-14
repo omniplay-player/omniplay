@@ -535,3 +535,14 @@ G3-VIDEO（swe-2，最後驗收中）─┬─> G3-SYNC（swe-5）──> G5
   - Scope：只改 `ui.rs`，不動字幕清單的程式碼（G7-PLAY 可能改那部分）。
 - 已通知 qa 用 `frame_ms` 重測 G6-SEEK 條件 5。
 - 名額 3/3：swe-23 B3（#20）、swe-24 G7-PLAY（#21）、swe-25 G6-UI-FIX（#23）。
+
+### lead 決定 43：G6-UI-FIX PASS、B-INJECT 派工、MSL 注入補進 G7-PLAY
+
+- G6-UI-FIX（PR #24）review PASS，沒有建議，已通知 platform 合併（v0.2.0）。review 與 swe-25 的 tab 已用 `agent_close.py` 關閉。
+- 新任務 **B-INJECT**（issue #25，v0.3.0），派給 swe-26（w1A:p2A）。
+  - 基底：B2 分支 ec2a6fe。swe 先執行 `git merge main` 接上 netinject。
+  - 工作：`catalog::inject_check()` 改成呼叫 `netinject::check(Scope::Catalog)`。`commands/catalog.rs` 與 `test_poster.rs` 呼叫 `netinject::init()`。
+  - 合併順序：B1 → B2 → B-INJECT，都在 v0.2.0 切線後。
+  - B3 的 `browse.rs` 也要呼叫 `netinject::init()`。B3 的基底沒有 netinject 的實作，等 B-INJECT 合併後，由 B3 合併 main 時補上，或在 B3-PLAY 補上。
+- 決定 31 的遺漏：`msl.rs` 沒有接 `Scope::Msl`。REQ-PLAY-092 需要它，已補進 G7-PLAY（#21）。
+- 名額 3/3：swe-23 B3（#20）、swe-24 G7-PLAY（#21）、swe-26 B-INJECT（#25）。

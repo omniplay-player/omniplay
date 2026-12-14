@@ -988,3 +988,5 @@ TD-ONEBIN-TOOLS 的範圍：
 - sa 已寫 REQ-CLI-050～058（5021fb2）。REQ-CLI-055 適用（搬移）。
 - REQ-CLI-055 照上面的搬移規則與觸發指令補驗收：符號連結、新舊都存在、`rename` 失敗 3 種情況。
 - 050～058 沒有涵蓋的項目請補：`play <網址>` 的網址判讀與錯誤、`OMNIPLAY_` 環境變數與舊名稱相容、`nfview` 外殼轉送參數。已涵蓋的不用重寫。
+
+**決定 58 補充（repo 改名後，2026-12-14）：** coordinator 已把 repo 改成 `wusung/omniplay`，也改了工具裡的 repo 名稱。剩下的 `netflix-player` 字樣只在 `tools/release.py`（第 2 行說明、第 292 行壓縮檔名稱）。這 2 處併入 TD-ONEBIN-TOOLS，壓縮檔名稱改成 `omniplay-<tag>-x86_64-linux.tar.gz`。已出版的 v0.2.0 壓縮檔不改名。直接下 gh 指令時加 `-R wusung/omniplay`。

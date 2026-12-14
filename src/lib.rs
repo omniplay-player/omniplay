@@ -20,6 +20,7 @@ pub mod nfsource;
 pub mod playreport;
 pub mod poster;
 pub mod seek_index;
+pub mod service;
 pub mod subs;
 pub mod subs_render;
 pub mod testcontent;

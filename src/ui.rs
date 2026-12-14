@@ -1656,7 +1656,8 @@ impl Retrying {
             finish(s.engine, "cancel");
         };
         let wake = self.ctx.clone();
-        let req = crate::browse::PlayReq { id: self.r.id, title: self.r.id };
+        let key = crate::service::TitleKey::netflix(self.r.id);
+        let req = crate::browse::PlayReq { id: key.clone(), title: key };
         match Starter::spawn(req, now, work, orphan, Arc::new(move || wake.request_repaint())) {
             Ok(s) => self.stage = Stage::Starting(s, script),
             Err(m) => self.fail(m, script),

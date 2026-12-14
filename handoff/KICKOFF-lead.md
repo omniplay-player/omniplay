@@ -1469,7 +1469,7 @@ lead 決定：
   3. Chrome 載入的擴充功能是系統裝的 KDE Plasma 瀏覽器整合，只處理媒體控制，不擋廣告。之後的測試用 Chrome 加 `--disable-extensions`。
 - **L5（暫定 A）：** 免費帳號的廣告在播放器內照原樣播放，回報照網頁用戶端送出。細節等 Y-SABR 查清廣告影音怎麼經 SABR 送來，再寫成 Y-ADS 研究。查出廣告無法照原樣播放時，改成 B：免費帳號判定「不支援」。
 - 5 分鐘播放通過後，派 Y-JSC、Y-SABR，再派 Y-BGPROTO。swe 名額現在是滿的，排序由 pm 決定。
-- 5 分鐘播放通過（使用者，2026-12-15）：MiniBrowser 播 1 部一般影片，從 0 秒連續播到 551 秒，只有 1 段播放區間，沒有中斷。`video.error` 是 null，掉格 14/16445。結論：BotGuard 在不修改的 WebKitGTK 內通過，L1～L3 維持。Y-JSC、Y-SABR、Y-BGPROTO 可以派，照 pm 排序（0.5.0）排在 0.4.0 的任務之後。
+- 5 分鐘播放通過（使用者，2026-12-15）：MiniBrowser 播 1 部一般影片。從 0 秒連續播到 551 秒，只有 1 段播放區間，沒有中斷。`video.error` 是 null，掉格 14/16445。結論：BotGuard 在不修改的 WebKitGTK 內通過，L1～L3 維持。Y-JSC、Y-SABR、Y-BGPROTO 可以派，照 pm 排序（0.5.0）排在 0.4.0 的任務之後。
 
 ### lead 決定 74：UX-FLOW 的任務拆分（`docs/requirements/ux-flow.md`，sa 66b91cf）
 

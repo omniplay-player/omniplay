@@ -766,3 +766,18 @@ G3-VIDEO（swe-2，最後驗收中）─┬─> G3-SYNC（swe-5）──> G5
 - pm 判 G6-SEEK Redo（v0.2.0，跳轉時間超標，f628b37）。
 - TD-SEEK-LATENCY（swe-43，issue #57）只做研究與量測，不是修正。它完成後（`docs/perf/seek.md`），lead 從它列的改法中選 1 個，另開修正任務派 swe。
 - 修正合併後，qa 用 main 依 `docs/workflow/measure.md` 重測 G6-SEEK 的條件（判定量測一律經 `tools/lowload.sh`）。G6-SEEK 與修正任務排進下一版，由 pm 登錄目標版號。
+
+### lead 決定 54：沒有 DRM 的內容可以用 libav 解碼
+
+- 來源：使用者把「沒有 DRM 的內容能不能不走 CDM、改用 libav 直接解碼」交給 lead 與 sa 決定（coordinator 轉達，2026-12-14）。加密內容的界線不變。
+- 決定：可以，條件如下。
+  1. **只限完全沒有加密的串流。** 判斷依據是串流本身，不是服務名稱或設定：
+     - MP4／DASH：沒有 `pssh`、`tenc`、`sinf`、`encv`、`enca`，manifest 沒有 `ContentProtection`。
+     - HLS：沒有 `#EXT-X-KEY` 與 `#EXT-X-SESSION-KEY`，或它們的 `METHOD` 是 `NONE`。
+     - 判斷寫成 1 個函式，有單元測試。任何 1 項加密訊號出現，就只能走 CDM 的路徑。
+  2. **有加密的內容一律不用 libav 解密或解碼。** 包含非 DRM 的加密（HLS `AES-128`、`SAMPLE-AES`、ClearKey）。這些方式要程式自己拿到內容金鑰，違反「不取出金鑰」。遇到時判定「不支援」，顯示錯誤，不嘗試。
+  3. **不改道。** 服務對這部片提供的是加密串流時，CDM 路徑失敗就是失敗。不改用 libav，也不另外尋找不加密的串流來繞過。
+  4. **其他界線照舊：** 解碼後的畫面與音訊只留在程序記憶體中，不寫檔，不經管線送到其他程序。只接有正式授權的服務。
+  5. **廣告：** 服務在串流中插入的廣告（SSAI）照原樣播放。不移除、不跳過、不改寫廣告片段。
+- 影響：Tubi 等免費服務、YouTube 一般影片可以排研究。研究範本加 1 項：「每種內容的加密狀態，與判斷方式」。engine 要新增 libav 視訊解碼的路徑，列在第 1 個用到它的服務的開發任務裡，CPU 成本在該任務量測。
+- sa：修改 AGENTS.md 硬界線與需求的文字。`docs/multiservice/plan.md` 第 10 節由 lead 更新。

@@ -811,3 +811,23 @@ G3-VIDEO（swe-2，最後驗收中）─┬─> G3-SYNC（swe-5）──> G5
 - sa：修改 AGENTS.md 硬界線與需求的文字。lead 的規畫寫在 `docs/platforms/plan.md` 第 3 節。
 - 補充（使用者，2026-12-14）：Linux 優先。Linux player 的任務（v0.3.0、v0.4.0、多服務、設定檔）永遠排在平台研究前面。其他 9 個平台的 `X0-<平台 id>` 依市佔率由高到低，順序以 pm 更新的 roadmap 與 `docs/platforms/plan.md` 為準。研究名額照 pm 的決定（`R-*` 與 `X0-*` 是否共用）。
 - 更新（pm，57c5140）：研究名額 2 個，不共用：服務研究 1 個（D0、P0、`R-*` 依序），平台研究 1 個（`X0-android` → `X0-ios` → `X0-windows` → `X0-androidtv` → `X0-firetv` → `X0-tizen` → `X0-macos` → `X0-webos` → `X0-roku` → `X0-tvos`）。研究名額也占 swe 名額（最多 3 個）。swe 名額空出時，開發任務優先（G6-SEEK-FIX2、TD-MULTISRC 等），沒有可派的開發任務時才派研究，同時最多 1 個服務研究、1 個平台研究。
+
+### lead 決定 56：「不偽造身分」的範圍，與現有 Linux 路線的關係
+
+- 來源：coordinator 要求釐清（2026-12-14）。現況：`src/msl.rs:18` 的 `UA` 是 Linux 上的 Chrome（`X11; Linux x86_64 ... Chrome/108`）。ESN 用網站給網頁用戶端的前綴，後段是每次握手新產生的亂數（`src/msl.rs:305`），和瀏覽器的做法相同。CDM 是 Chrome 在 Linux 上的 Widevine CDM，沒有修改，安全等級 L3。
+- 判定：**現有 Linux 路線不算偽造身分。** 理由：
+  1. 本程式實作的是網頁用戶端的公開協定，用的是網頁用戶端的 CDM。服務看到的身分（Linux 上的 Chrome、網頁 ESN、L3 CDM）和實際的執行環境一致。
+  2. 裝置證明（CDM 的憑證與 license 請求的簽章）由未修改的 CDM 自己產生，本程式不碰。
+  3. 服務依這個身分給的條件（例如 Linux 網頁版的解析度上限）照單全收。
+- 界線的範圍：
+
+| 可以 | 不可以 |
+|---|---|
+| 使用服務網頁用戶端的公開協定（瀏覽器實際送出的請求格式）。 | 假冒官方 App：App id、App 簽章或憑證、App 專用的 API 金鑰或端點身分。 |
+| 使用未修改的 CDM 或平台 DRM。裝置證明由它們自己產生。 | 修改 CDM 或平台 DRM、竄改它們的輸出，或偽造 VMP 簽章。 |
+| User-Agent 寫實際使用的瀏覽器家族與實際的作業系統。用 Chrome 的 CDM 時寫 Chrome。在 Linux 上執行時寫 Linux。 | User-Agent 或其他欄位宣稱不同的作業系統或瀏覽器，換取較高的解析度或不同的待遇（例如在 Linux 上宣稱 Windows 或 Edge）。 |
+| ESN 用服務給該類用戶端的前綴，後段照該用戶端的規則產生。 | 使用其他裝置類型、特定型號或認證裝置的 ESN 前綴（例如電視、Android 裝置的前綴）。 |
+| 原生平台（Android、Apple 等）：照該平台瀏覽器的公開協定與平台 DRM，身分欄位寫實際的作業系統。服務只接受官方 App 時，判定不可行。 | 宣稱較高的安全等級、HDCP 等級或裝置能力。 |
+
+- `UA` 的版本號（Chrome 108）只是相容性用的字串，不影響身分類別。之後更新版本號可以，作業系統與瀏覽器家族不可以改。
+- sa：把上表寫進 AGENTS.md 硬界線（精簡成 2～3 行並引用本決定）與 `docs/requirements/platforms.md` 的共通界線。

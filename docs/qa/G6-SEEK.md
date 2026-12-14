@@ -174,7 +174,7 @@ audio 與 video 各重試 3 次後暫停。32 秒時 `play`，1.341 秒後恢復
 
 ## v0.2.0-rc.2 重測
 
-- **版本：** v0.2.0-rc.2（`e66788a`）
+- **版本：** v0.2.0-rc.3（`0eea37a`）。沿用 v0.2.0-rc.2 的結果，rc.3 的差異只有 nfplay。下表的結果是 v0.2.0-rc.2（`e66788a`）的執行檔測得（pm 決定，`handoff/KICKOFF-pm.md`）
 - **執行檔：** `~/.local/bin/nfview-rc`（`/home/foxdie/.local/opt/nfplay/v0.2.0-rc.2/nfview`）。第 5 次用 `nfview-rc` 播 Netflix
 - **日期：** 2026-12-14 17:46～18:02
 - **執行環境：** 主 tree 的 `tools/headless.sh`，聲音送 `nfnull`。load 約 3～5。Netflix 項目在 `RC-v0.2.0` 租約內，經 `tools/nflease.py run --`，片名 81205851。

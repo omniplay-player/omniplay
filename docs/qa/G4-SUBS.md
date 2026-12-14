@@ -71,7 +71,7 @@ vi url=s-vie.webvtt cues=26 orig=26 times=OK  text OK
 
 ## v0.2.0-rc.2 重測
 
-- **版本：** v0.2.0-rc.2（`e66788a`）
+- **版本：** v0.2.0-rc.3（`0eea37a`）。沿用 v0.2.0-rc.2 的結果，rc.3 的差異只有 nfplay。下表的結果是 v0.2.0-rc.2（`e66788a`）的執行檔測得（pm 決定，`handoff/KICKOFF-pm.md`）
 - **執行檔：** `~/.local/bin/nfview-rc`（`/home/foxdie/.local/opt/nfplay/v0.2.0-rc.2/nfview`）
 - **日期：** 2026-12-14 16:57
 - **執行環境：** 主 tree 的 `tools/headless.sh`，聲音送 `nfnull`。不開視窗。

@@ -86,7 +86,7 @@ pub fn clamp_start_ms(start_s: u32, duration_s: Option<f64>) -> u64 {
 /// Player state on one pass.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Snapshot {
-    /// `View::position`: None before the clock starts.
+    /// `View::position`: None before the first frame is shown.
     pub position_s: Option<f64>,
     pub paused: bool,
     pub ended: bool,

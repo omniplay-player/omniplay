@@ -104,6 +104,58 @@ pub struct Config {
     /// Public test content (`testcontent`, e.g. Sintel). Only then may a test screenshot
     /// (`shot`) save the decoded picture; false for a Netflix title.
     pub test_content: bool,
+    /// Close the window `ERROR_EXIT_AFTER` after the engine stops on an error (REQ-PLAY-087).
+    /// True for the `test-*` commands; false for `play` and `browse`: the message stays until
+    /// the user closes the window.
+    pub exit_on_error: bool,
+}
+
+/// `Config::exit_on_error`: the error message stays this long, then the window closes.
+pub const ERROR_EXIT_AFTER: Duration = Duration::from_secs(3);
+
+/// What `ErrorExit::poll` asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErrorExitStep {
+    /// Nothing to do (no error, or `exit_on_error` is off).
+    Stay,
+    /// The message is shown; repaint after this time.
+    Wait(Duration),
+    /// The time is over: close the window now.
+    Close,
+}
+
+/// The close after an error of `Config::exit_on_error`.
+#[derive(Clone, Copy, Debug)]
+pub struct ErrorExit {
+    on: bool,
+    /// The error was first seen.
+    since: Option<Instant>,
+    /// `poll` returned `Close` before (the close is logged once).
+    closing: bool,
+}
+
+impl ErrorExit {
+    pub fn new(on: bool) -> Self {
+        ErrorExit { on, since: None, closing: false }
+    }
+
+    /// True only the first time: log the close once (the close command is sent on each pass
+    /// until the window is gone).
+    pub fn first_close(&mut self) -> bool {
+        !std::mem::replace(&mut self.closing, true)
+    }
+
+    /// Call on each pass while the error message is shown.
+    pub fn poll(&mut self, now: Instant) -> ErrorExitStep {
+        if !self.on {
+            return ErrorExitStep::Stay;
+        }
+        let since = *self.since.get_or_insert(now);
+        match (since + ERROR_EXIT_AFTER).checked_duration_since(now) {
+            Some(d) if !d.is_zero() => ErrorExitStep::Wait(d),
+            _ => ErrorExitStep::Close,
+        }
+    }
 }
 
 /// Open the playback window and run until it closes (window closed, `Q`, end of play).
@@ -337,6 +389,8 @@ pub struct Player {
     report: Option<PlayReport>,
     /// User seeks so far, for `report`.
     seeks: u64,
+    /// `Config::exit_on_error`.
+    error_exit: ErrorExit,
 }
 
 impl Player {
@@ -406,6 +460,7 @@ impl Player {
             closed_fs: false,
             report: None,
             seeks: 0,
+            error_exit: ErrorExit::new(cfg.exit_on_error),
         };
         let tracks = p.view.audio_tracks();
         p.title_audio = if tracks.is_empty() { cfg.audio } else { tracks };
@@ -1295,12 +1350,42 @@ impl Player {
     }
 
     fn draw_error(&self, ui: &egui::Ui, msg: &str) {
-        let area = ui.max_rect();
-        let galley = ui.painter().layout(msg.to_string(), FontId::proportional(22.0), Color32::WHITE, area.width() * 0.8);
-        let rect = Rect::from_center_size(area.center(), galley.size() + Vec2::new(32.0, 24.0));
-        ui.painter().rect_filled(rect, 8.0, Color32::from_black_alpha(200));
-        ui.painter().galley(rect.min + Vec2::new(16.0, 12.0), galley, Color32::WHITE);
+        draw_message(ui, msg);
     }
+
+    /// `Config::exit_on_error`: close the window `ERROR_EXIT_AFTER` after the error is shown
+    /// (REQ-PLAY-087). The caller then finishes the engine (license end, REQ-PLAY-090).
+    fn exit_after_error(&mut self, now: Instant) {
+        let first = self.error_exit.since.is_none();
+        match self.error_exit.poll(now) {
+            ErrorExitStep::Stay => {}
+            ErrorExitStep::Wait(d) => {
+                if first {
+                    eprintln!("[ui] t={:.3} playback error shown; closing in {} s (exit_on_error)", self.secs(now), ERROR_EXIT_AFTER.as_secs());
+                }
+                self.ctx.request_repaint_after(d);
+            }
+            ErrorExitStep::Close => {
+                if self.error_exit.first_close() {
+                    eprintln!("[ui] t={:.3} closing after the playback error (exit_on_error)", self.secs(now));
+                }
+                if self.embedded {
+                    self.close("error");
+                } else {
+                    self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+    }
+}
+
+/// A message box in the middle of `ui` (error messages on the video).
+pub fn draw_message(ui: &egui::Ui, msg: &str) {
+    let area = ui.max_rect();
+    let galley = ui.painter().layout(msg.to_string(), FontId::proportional(22.0), Color32::WHITE, area.width() * 0.8);
+    let rect = Rect::from_center_size(area.center(), galley.size() + Vec2::new(32.0, 24.0));
+    ui.painter().rect_filled(rect, 8.0, Color32::from_black_alpha(200));
+    ui.painter().galley(rect.min + Vec2::new(16.0, 12.0), galley, Color32::WHITE);
 }
 
 /// Background of the playback screen.
@@ -1414,6 +1499,7 @@ impl Player {
             if let Some((at, _)) = self.script.front() {
                 self.ctx.request_repaint_after((self.t0 + *at).saturating_duration_since(now));
             }
+            self.exit_after_error(now);
             return;
         }
         let vrect = self.video.video_rect(area);
@@ -2305,6 +2391,26 @@ mod tests {
             assert_eq!(c.map.len(), SUB_CACHE_MAX);
             assert!(keep.iter().all(|&k| c.contains(k)), "kept tracks stay");
             assert!(c.contains(i), "the new track stays");
+        }
+    }
+
+    /// `exit_on_error` true: wait `ERROR_EXIT_AFTER` from the first poll, then close
+    /// (REQ-PLAY-087). False: never close (`play`, `browse`).
+    #[test]
+    fn error_exit_closes_after_three_seconds_only_when_on() {
+        let t = Instant::now();
+        let mut on = ErrorExit::new(true);
+        assert_eq!(on.poll(t), ErrorExitStep::Wait(ERROR_EXIT_AFTER));
+        assert_eq!(on.poll(t + Duration::from_secs(1)), ErrorExitStep::Wait(Duration::from_secs(2)));
+        assert_eq!(on.poll(t + ERROR_EXIT_AFTER), ErrorExitStep::Close);
+        assert_eq!(on.poll(t + Duration::from_secs(10)), ErrorExitStep::Close);
+        assert!(on.first_close());
+        assert!(!on.first_close());
+        assert!(ERROR_EXIT_AFTER <= Duration::from_secs(5), "REQ-PLAY-087: exit within 5 s");
+
+        let mut off = ErrorExit::new(false);
+        for s in [0, 3, 30, 3600] {
+            assert_eq!(off.poll(t + Duration::from_secs(s)), ErrorExitStep::Stay);
         }
     }
 

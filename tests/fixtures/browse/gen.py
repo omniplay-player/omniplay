@@ -87,6 +87,13 @@ for n in range(150):
 ids = [t["id"] for t in titles]
 by_id = {t["id"]: t for t in titles}
 
+# Start positions (B4-WIRE, REQ-BRW-023), within the Sintel test content (888 s):
+# 81014 starts at its bookmark (60 s); 81023's bookmark is after the end credits (starts at 0);
+# 81034 season 1 episode 1 starts at 60 s.
+by_id[81014].update(bookmark_s=60, credits_offset_s=5400)
+by_id[81023].update(bookmark_s=5500, credits_offset_s=5400)
+by_id[81034]["seasons"][0]["episodes"][0]["bookmark_s"] = 60
+
 
 def pick(k, seed):
     r = random.Random(seed)

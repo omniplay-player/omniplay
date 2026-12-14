@@ -1148,3 +1148,5 @@ TD-ONEBIN-TOOLS 的範圍：
 驗收照 backlog G6-SEEK-FIX2 列的 (1)～(5)，加上：
 - 每次跳轉的 log 有 `lowres=on|off`。
 - 第 1 個片段之後的畫面解析度回到 1080p，log 有切換的時間點。
+
+**決定 61 補充 2（X0-firetv，PR #106 PASS）：** Fire TV 預期不可行，結論看 T1-FTV（使用者在自己的 Fire TV 用 Silk 開網頁版）。T1-FTV 證實 Silk 可以播放時，lead 再決定 App 的 User-Agent 能不能寫 `Silk/`（研究 2.2 節）。不能播放時不用決定。review 的 3 個小問題（6.2 節連接埠與開發人員選項、2.1 節來源改引 UAX）留到下次修訂這份文件時處理。

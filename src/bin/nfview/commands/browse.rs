@@ -94,7 +94,7 @@ fn netflix_opener(cookies: Cookies, site: Arc<RwLock<Site>>) -> Opener {
                 Some(m) => m.clone(),
                 None => {
                     eprintln!("site ok; MSL handshake...");
-                    let m = Arc::new(Msl::handshake(cookies.clone(), site.clone()).map_err(|e| user_error(e, "無法和 Netflix 建立播放連線。請檢查網路後重新播放。"))?);
+                    let m = Arc::new(Msl::handshake(cookies.clone(), site.clone()).map_err(|e| user_error(e, "無法建立播放連線。請檢查網路後重新播放。"))?);
                     eprintln!("handshake ok");
                     *g = Some(m.clone());
                     m

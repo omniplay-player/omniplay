@@ -133,3 +133,14 @@ qa 申請 8 次播放，計畫寫在 `handoff/G7-PLAY-qa.md`。lead 的意見：
   - 停止條件：任何一次結束後沒有 `license released`，或下一次出現 E123，就停止，return 租約並通知 lead。不要繼續後面的播放。
   - REQ-BRW-062 的 Netflix 對照用 G7-PLAY 第 8 次的數字，不另外播。
   - 總數：G7-PLAY 11 次，加 B3-PLAY 最多 5 次，共最多 16 次。REQ-PLAY-092（release 失敗）仍排在最後，之後 30 分鐘不排播放。
+- 12:30 使用者決定（coordinator 轉達）：租約由 lead 核准，不用再等使用者。條件：同一時間 1 個、一定要歸還、lead 可以隨時要求歸還（revoke）。
+- 12:2x lead 執行 `nfplay probe 81205851`：`movieId 81205851 duration 4431218`，登入有效。
+- 12:28 lead grant G7-PLAY 給 qa（w1A:pD），`--minutes 240`，到 16:28。理由：最多 16 次 license，每次間隔 310 秒，加上播放時間約 2.5 小時，預設 120 分鐘不夠。
+- 執行順序（每一項都經 `tools/nflease.py run -- ...`）：
+  1. B1～B3 的 catalog 與 browse（不取 license）。catalog 指令盡量放在同一次 `run` 裡（例如 1 個 shell 腳本），避免每次 `run` 之間的 300 秒間隔。
+  2. B3-PLAY A 段（2 次），再 B 段（最多 3 次）。
+  3. G7-PLAY 第 1～6 次、第 8 次（含 G7-AV），用 `~/.local/bin/nfview-rc`（v0.2.0-rc.1）。
+  4. v0.1.0-rc.1 的 2 次，用 `/home/foxdie/.local/opt/nfplay/v0.1.0-rc.1/nfplay`。
+  5. G7-PLAY 第 7 次（REQ-PLAY-092，release 失敗）最後。播之前先通知 lead，lead 通知 coordinator 後回覆 qa 才播。播完立刻 return，之後 30 分鐘不排播放。`run` 會回報 `unreleased`，屬預期。
+- 停止條件：除了第 7 次以外，任何一次 `unreleased` 或 E123，就停止，return 租約並通知 lead。
+- 到 16:28 還沒做完時，先 return，通知 lead 剩下的項目，lead 再 grant。

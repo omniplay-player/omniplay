@@ -26,6 +26,10 @@ pending = [k for k, v in status.items() if v in ("Pending", "Redo")]
 lead = next((a for a in mine if a["name"] == "nf-lead"), None)
 swe = [a for a in mine if "swe" in a["name"] and a["agent_status"] == "working"]
 busy = [a for a in mine if a["agent_status"] == "working"]
+CAP = 3
+swe_alive = [a for a in mine if "swe" in a["name"] and a["agent_status"] in ("working", "blocked")]
+if lead and lead["agent_status"] in ("idle", "done") and pending and len(swe_alive) < CAP:
+    found.append(f"UNDERUSED swe {len(swe_alive)}/{CAP} working, Pending/Redo={len(pending)}: lead should dispatch next tasks")
 if lead and lead["agent_status"] in ("idle", "done") and pending and not busy:
     found.append(f"STALL lead {lead['agent_status']}, Pending/Redo={len(pending)} ({' '.join(pending[:6])}), nobody working")
 print("\n".join(found) or f"OK agents={len(mine)} working={len(busy)} pending={len(pending)}")

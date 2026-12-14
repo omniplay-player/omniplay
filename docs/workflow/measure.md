@@ -10,7 +10,7 @@
 
 用法：`tools/measure.sh <pgrep -f pattern> [seconds]`。`seconds` 預設 60。
 
-- pattern 用 `^` 開頭，例如 `'^\./target/release/nfview test-play'`（`AGENTS.md`「執行紀律」）。
+- pattern 用 `^` 開頭，例如 `'^\./target/release/omniplay test-play'`（`AGENTS.md`「執行紀律」）。
 - 開始時沒有符合的程序：印 `no process matches: <pattern>`，結束碼 1。
 - 每秒取樣 1 次。第 i 次取樣排在開始時間加 i 秒，不累積延遲。
 - CPU 只算前後 2 次取樣都存在的同一個程序（PID 加 starttime）。程序中途結束不會算出負值。
@@ -31,11 +31,11 @@
 
 ### 1.2 `tools/regress.sh`：Sintel 回歸
 
-用法：`tools/regress.sh [--bin <nfview path>] [--out <result file>] [--base <base file>]`
+用法：`tools/regress.sh [--bin <omniplay path>] [--out <result file>] [--base <base file>]`
 
 | 選項 | 意思 |
 |---|---|
-| `--bin` | 要測的 nfview。預設是主 tree 的 `./target/release/nfview`。測 rc 時用 `~/.local/bin/nfview-rc`。 |
+| `--bin` | 要測的 omniplay。預設是主 tree 的 `./target/release/omniplay`。測 rc 時用 `~/.local/bin/omniplay-rc`。 |
 | `--out` | 結果檔。預設是目前目錄的 `regress-<UTC time>.txt`。原始輸出寫到 `<out>.log`。 |
 | `--base` | 之前的結果檔。每個比較欄位印 `PASS` 或 `DIFF`，最後印 `summary pass=<n> diff=<n>`。 |
 
@@ -96,7 +96,7 @@
 
 用法：
 
-- `tools/headless.sh <command...>`：在私有的無頭 KWin 顯示執行指令。例如 `tools/headless.sh ./target/release/nfview test-video 60`。
+- `tools/headless.sh <command...>`：在私有的無頭 KWin 顯示執行指令。例如 `tools/headless.sh ./target/release/omniplay test-video 60`。
 - `tools/headless.sh --stop`：停止無頭 compositor。
 - `NF_HEADLESS_X11=1 tools/headless.sh <command...>`：以 X11 client（XWayland）執行。
 
@@ -105,7 +105,7 @@
 - 顯示是 KWin virtual backend，1920x1080，有自己的 D-Bus session。socket 名稱是 `$NF_HEADLESS`，預設 `nftest`，X11 模式預設 `nftest-x11`。
 - 畫面仍用 GPU 繪製。第一次使用時啟動，之後共用同一個。
 - 聲音送到不出聲的 PipeWire null sink `nfnull`。stream 名稱是 `nf-headless`。
-- 腳本用 `exec` 執行指令。量測的 pattern 照指令本身寫，例如 `'^\./target/release/nfview test-play'`。
+- 腳本用 `exec` 執行指令。量測的 pattern 照指令本身寫，例如 `'^\./target/release/omniplay test-play'`。
 - KWin 啟動失敗：印 `HEADLESS FAIL kwin did not start, see <log>`。log 在 `$XDG_RUNTIME_DIR/<socket>.kwin.log`。
 - X11 模式找不到 Xwayland 的 DISPLAY：印 `HEADLESS FAIL no Xwayland display for <socket> ...`。例如同一個 socket 先用非 X11 模式啟動。訊息提示用 `NF_HEADLESS=<socket> tools/headless.sh --stop` 停止。
 
@@ -125,10 +125,10 @@
 
 | 規則 | 出處 |
 |---|---|
-| 測試內容 1080p 播放：`tools/measure.sh '^\./target/release/nfview test-play' 60`。`cpu_avg` ≤ 40%，`pss_avg` ≤ 300 MiB。 | REQ-PLAY-100 |
+| 測試內容 1080p 播放：`tools/measure.sh '^\./target/release/omniplay test-play' 60`。`cpu_avg` ≤ 40%，`pss_avg` ≤ 300 MiB。 | REQ-PLAY-100 |
 | `test-play` 帶 90 秒以上，讓量測期間都在播放。 | REQ-PLAY-100 |
-| Netflix 1080p 播放：`tools/measure.sh '^\./target/release/nfview play' 60`。上限同 REQ-PLAY-100。 | REQ-PLAY-101 |
-| 從瀏覽進入播放：`tools/measure.sh '^\./target/release/nfview browse' 60`。上限同 REQ-PLAY-101。 | REQ-BRW-062 |
+| Netflix 1080p 播放：`tools/measure.sh '^\./target/release/omniplay play' 60`。上限同 REQ-PLAY-100。 | REQ-PLAY-101 |
+| 從瀏覽進入播放：`tools/measure.sh '^\./target/release/omniplay browse' 60`。上限同 REQ-PLAY-101。 | REQ-BRW-062 |
 | CPU 以單核 = 100% 計。 | `docs/requirements/player.md` 第 11 節 |
 | `partial=1`：量測中程序已結束。平均值只算程序還在的取樣。 | `docs/test-reports/DEF-MEASURE.md`、issue #67 pm 留言 |
 | `partial=1` 的結果不用來判定 REQ-PLAY-100、101、REQ-BRW-062。加長播放時間後重跑。`partial=1` 的結果只記錄在報告裡。 | lead 決定 53 第 1 點 |

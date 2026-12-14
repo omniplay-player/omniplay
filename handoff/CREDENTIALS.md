@@ -45,6 +45,6 @@ YouTube 實測的瀏覽器視窗開在使用者桌面，聲音照常輸出。這
 
 | 服務 | 交給 | 內容 | 期限 |
 |---|---|---|---|
-| YouTube | 還沒交（等使用者登入） | MiniBrowser 的 remote inspector `127.0.0.1:9334`；Chrome 的 CDP `127.0.0.1:9333` | 交接時填寫 |
+| YouTube | qa（R-youtube-free，issue #130），12-15 03:14 交接 | MiniBrowser 的 remote inspector `127.0.0.1:9334`（T1）；Chrome 的 CDP `127.0.0.1:9333`（T5～T7）。只做第 8 節的記錄 | 12-15 05:14 |
 
 注意：`127.0.0.1:9222` 是使用者平常的 Chrome。不要連到這個埠。

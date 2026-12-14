@@ -12,7 +12,7 @@
 //!   Frames -> `sync_channel(FRAME_CHAN)` -> `View`. Decrypted AAC -> audio decode thread.
 //!   It stays up at the end of the streams (a seek can start them again) and leaves only
 //!   on `stop` or a fatal error.
-//! - audio decode: AAC -> `Pcm::push_gen` (blocks at 1 s of PCM: back-pressure).
+//! - audio decode: AAC -> `Pcm::push_at` (blocks at 1 s of PCM: back-pressure).
 //!
 //! Generations: a seek raises the video and the audio generation, an audio track switch
 //! only the audio one (`Shared::req`). Every message (fragment, AU, frame, PCM) carries its
@@ -76,6 +76,9 @@ const MAX_FRAG_BYTES: usize = 64 << 20;
 const NO_CALLBACK: Duration = Duration::from_millis(500);
 /// A seek or track switch report collects the sync errors of this much play.
 const EVENT_SYNC_US: i64 = 2_000_000;
+/// A track switch asks the new track from this far after the clock (the expected time to
+/// get it ready), but not after the end of the old PCM (TD-AUDIO-SWITCH-GAP).
+const SWITCH_LEAD_US: i64 = 1_000_000;
 /// The next frame is this late (clock past the last shown frame) and not decoded yet: stop
 /// the clock until frames are there again (rebuffering), instead of playing audio ahead
 /// of the picture. Happens after a seek when the network is slower than needed.
@@ -598,8 +601,12 @@ pub struct EventReport {
     /// drops frames before the target, so the first frame of the seek's generation is at
     /// the target. None for a track switch.
     pub frame_ms: Option<f64>,
-    /// From the call to the clock moving on from `clamped`, in ms.
+    /// Seek: from the call to the clock moving on from `clamped`, in ms. Track switch: from
+    /// the call to the first sample of the new track heard (output latency included).
     pub resume_ms: Option<f64>,
+    /// Track switch: how long the clock stood still (the old PCM ran out before the new
+    /// track was ready), in ms; 0 normally. None for a seek.
+    pub gap_ms: Option<f64>,
     /// p95 of |pts - clock| over the first 2 s of play after `resume_ms`, in ms.
     pub sync_p95_2s: Option<f64>,
     /// A later event came before this one was complete.
@@ -610,8 +617,10 @@ struct Event {
     r: EventReport,
     clamped_us: i64,
     called: Instant,
-    /// Clock value when it started to move.
+    /// Clock value when it started to move (track switch: when the new track was heard).
     resume_clock: Option<i64>,
+    /// Track switch without a stop: complete when `Pcm::switch_done` reports it.
+    switch: bool,
     errs: Vec<f64>,
 }
 
@@ -892,17 +901,20 @@ impl View {
         self.last_shown = None;
         self.last_clock = Some(us);
         self.phase = Phase::Buffering { since: None, first_ts: None, first_shown: false, initial: false, target: us };
-        let r = EventReport { track: None, target: t_secs, clamped, from, first_pts: None, frame_ms: None, resume_ms: None, sync_p95_2s: None, superseded: false };
+        let r = EventReport { track: None, target: t_secs, clamped, from, first_pts: None, frame_ms: None, resume_ms: None, gap_ms: None, sync_p95_2s: None, superseded: false };
         self.new_event(r, us, now);
         eprintln!("[engine] seek to {clamped:.3}s (asked {t_secs:.3}s, generation {})", self.g[VIDEO]);
     }
 
     /// Switch the audio track (REQ-PLAY-060, 061). The video does not move. The audio
-    /// restarts at the fragment that holds the clock, from the other track; the old PCM is
-    /// dropped and audio before the clock is cut. `[audio] stats track=` changes when the
-    /// new PCM is played.
+    /// restarts from the other track at the fragment that holds the clock plus
+    /// `SWITCH_LEAD_US` (at most the end of the old PCM). While the clock runs, the old PCM
+    /// plays on until the new PCM is ready, then the callback switches at the new track's
+    /// first sample and the clock goes on (`Pcm::begin_switch`, TD-AUDIO-SWITCH-GAP). Else
+    /// (buffering, audio ended or stalled) the old PCM is dropped and the clock waits for the
+    /// new one. `[audio] stats track=` changes when the new PCM is played.
     pub fn set_audio_track(&mut self, i: usize) {
-        let Some(p) = &self.pcm else { return };
+        let Some(p) = self.pcm.clone() else { return };
         if i >= self.langs.len() {
             return;
         }
@@ -910,34 +922,42 @@ impl View {
         let c = self.last_clock.unwrap_or(0).max(0);
         self.track = i;
         self.g[AUDIO] += 1;
+        let seamless = matches!(self.phase, Phase::Playing { .. }) && self.mono.is_none() && !self.ended;
+        let target = if seamless { switch_target(c, p.begin_switch(self.g[AUDIO])) } else { c };
         {
             let mut r = self.sh.req.lock().unwrap();
             r.g[AUDIO] = self.g[AUDIO];
-            r.target[AUDIO] = c;
+            r.target[AUDIO] = target;
             r.track = i;
             self.sh.req_cv.notify_all();
         }
-        p.reset(self.g[AUDIO], c as f64 / 1e6);
-        if let Phase::Playing { .. } = self.phase {
-            // Back to the audio clock if it had ended or stalled.
-            if self.mono.take().is_some() {
-                p.paused.store(self.paused, Ordering::SeqCst);
+        if !seamless {
+            p.reset(self.g[AUDIO], c as f64 / 1e6);
+            if let Phase::Playing { .. } = self.phase {
+                // Back to the audio clock if it had ended or stalled.
+                if self.mono.take().is_some() {
+                    p.paused.store(self.paused, Ordering::SeqCst);
+                }
             }
+            self.cb_seen.1 = now;
+            self.ended = false;
         }
-        self.cb_seen.1 = now;
-        self.ended = false;
         let secs = c as f64 / 1e6;
         let lang = self.langs[i].clone();
-        eprintln!("[engine] audio track {i} ({lang}) at {secs:.3}s (generation {})", self.g[AUDIO]);
-        let r = EventReport { track: Some(lang), target: secs, clamped: secs, from: Some(secs), first_pts: None, frame_ms: None, resume_ms: None, sync_p95_2s: None, superseded: false };
+        let how = if seamless { format!("old track plays on, new from {:.3}s", target as f64 / 1e6) } else { "old PCM dropped".into() };
+        eprintln!("[engine] audio track {i} ({lang}) at {secs:.3}s (generation {}; {how})", self.g[AUDIO]);
+        let r = EventReport { track: Some(lang), target: secs, clamped: secs, from: Some(secs), first_pts: None, frame_ms: None, resume_ms: None, gap_ms: None, sync_p95_2s: None, superseded: false };
         self.new_event(r, c, now);
+        if let Some(ev) = &mut self.ev {
+            ev.switch = seamless;
+        }
     }
 
     fn new_event(&mut self, r: EventReport, clamped_us: i64, now: Instant) {
         if let Some(old) = self.ev.take() {
             self.events.push_back(old.finish(true));
         }
-        self.ev = Some(Event { r, clamped_us, called: now, resume_clock: None, errs: Vec::new() });
+        self.ev = Some(Event { r, clamped_us, called: now, resume_clock: None, switch: false, errs: Vec::new() });
     }
 
     /// Next finished seek or track switch report (for test output).
@@ -1164,10 +1184,31 @@ impl View {
         }
         if let Some(ev) = &mut self.ev
             && ev.resume_clock.is_none()
-            && clock > ev.clamped_us
         {
-            ev.resume_clock = Some(clock);
-            ev.r.resume_ms = Some(now.duration_since(ev.called).as_secs_f64() * 1000.0);
+            if ev.switch {
+                if let Some(p) = &self.pcm
+                    && let Some(d) = p.switch_done(self.g[AUDIO])
+                {
+                    let heard = d.at + Duration::from_secs_f64(p.latency().0);
+                    let ms = heard.saturating_duration_since(ev.called).as_secs_f64() * 1000.0;
+                    let gap = d.gap.as_secs_f64() * 1000.0;
+                    ev.resume_clock = Some(clock);
+                    ev.r.resume_ms = Some(ms);
+                    ev.r.gap_ms = Some(gap);
+                    if d.gap > Duration::ZERO {
+                        eprintln!("[engine] audio switch gap {gap:.0} ms: the old track's PCM ran out before the new track was ready");
+                    }
+                    eprintln!("[engine] audio switch done at {:.3}s: new track heard {ms:.0} ms after the call", clock as f64 / 1e6);
+                }
+            } else if clock > ev.clamped_us {
+                let ms = now.duration_since(ev.called).as_secs_f64() * 1000.0;
+                ev.resume_clock = Some(clock);
+                ev.r.resume_ms = Some(ms);
+                if ev.r.track.is_some() {
+                    // The clock waited for the new track from the call on.
+                    ev.r.gap_ms = Some(ms);
+                }
+            }
         }
 
         // Newest due frame; older due frames are dropped.
@@ -1603,7 +1644,8 @@ fn audio_decode(rx: Receiver<AuMsg>, pcm: &Pcm, sh: &Shared) -> Result<()> {
                 // the priming before presentation time 0 (G7-AV).
                 let frames = out.len() / crate::audio::OUT_CH;
                 let skip = cut_frames(pts, *target, frames);
-                pcm.push_gen(g, &out[skip * crate::audio::OUT_CH..], Some(lang));
+                let at = pts + skip as i64 * 1_000_000 / OUT_RATE as i64;
+                pcm.push_at(g, Some(at), &out[skip * crate::audio::OUT_CH..], Some(lang));
             }
             AuMsg::End(g) => {
                 let Some((cg, lang, _)) = &cur else { continue };
@@ -1615,6 +1657,7 @@ fn audio_decode(rx: Receiver<AuMsg>, pcm: &Pcm, sh: &Shared) -> Result<()> {
                     d.decode(None, &mut out)?;
                     pcm.push_gen(g, &out, Some(lang));
                 }
+                pcm.end_gen(g);
                 sh.audio_end_gen.store(g, Ordering::SeqCst);
                 sh.wake();
             }
@@ -1737,7 +1780,8 @@ fn cdm_loop(c: &mut cdm::Cdm, sh: &Shared, v: &mut VideoTrack, a: &mut Option<Au
         {
             a.restart(ag, at);
         }
-        let audio_low = pcm.is_some_and(|p| p.queued_frames() < AUDIO_LOW_FRAMES);
+        // During a track switch: the new track's PCM (the old one is not refilled).
+        let audio_low = pcm.is_some_and(|p| p.fill_frames() < AUDIO_LOW_FRAMES);
         let mut progressed = false;
         for audio in [audio_low, !audio_low] {
             progressed = if audio { audio_step(a, c, sh)? } else { v.step(c, sh)? };
@@ -2069,6 +2113,13 @@ impl AudioTrack {
 fn presentation_us(dts: u64, cto: i64, timescale: u32, origin: i64) -> i64 {
     let us = (dts as i128 + cto as i128) * 1_000_000 / timescale.max(1) as i128 - origin as i128;
     us.clamp(i64::MIN as i128 + 1, i64::MAX as i128) as i64
+}
+
+/// Target in µs of the new track for a switch at clock `c` while the old PCM ends at
+/// `old_end`: `SWITCH_LEAD_US` after the clock, but not after the old PCM's end (no hole
+/// between them), and not before the clock.
+fn switch_target(c: i64, old_end: i64) -> i64 {
+    (c + SWITCH_LEAD_US).min(old_end).max(c)
 }
 
 /// Output frames to drop at the front of an AU of `frames` frames at presentation time
@@ -2645,7 +2696,7 @@ mod tests {
         assert_eq!(e.frame_ms, Some(200.0));
         assert!(e.frame_ms.unwrap() <= e.resume_ms.unwrap(), "{e:?}");
         // A track switch has none.
-        assert!(EventReport { track: Some("de".into()), target: 0.0, clamped: 0.0, from: None, first_pts: None, frame_ms: None, resume_ms: None, sync_p95_2s: None, superseded: false }.frame_ms.is_none());
+        assert!(EventReport { track: Some("de".into()), target: 0.0, clamped: 0.0, from: None, first_pts: None, frame_ms: None, resume_ms: None, gap_ms: None, sync_p95_2s: None, superseded: false }.frame_ms.is_none());
     }
 
     #[test]
@@ -2659,6 +2710,16 @@ mod tests {
         let e = v.take_pending_event().unwrap();
         assert_eq!((e.clamped, e.superseded, e.track.is_none()), (4.0, false, true));
         assert!(v.take_pending_event().is_none());
+    }
+
+    #[test]
+    fn switch_target_between_clock_and_old_end() {
+        // Enough old PCM: the lead after the clock.
+        assert_eq!(switch_target(10_000_000, 10_900_000), 10_900_000);
+        assert_eq!(switch_target(10_000_000, 12_000_000), 11_000_000);
+        // Not after the old PCM's end, not before the clock.
+        assert_eq!(switch_target(10_000_000, 10_400_000), 10_400_000);
+        assert_eq!(switch_target(10_000_000, 9_990_000), 10_000_000);
     }
 
     #[test]

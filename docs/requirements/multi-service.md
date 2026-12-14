@@ -177,7 +177,7 @@ D1 的共同條件（lead 決定 59）：
 
 來源是 lead 決定 54（`handoff/KICKOFF-lead.md`）。沒有加密的內容可以用 libav 在本程序內解碼。加密內容的界線不變。
 
-libav 解碼路徑由第 1 個用到它的服務任務實作。依 `docs/multiservice/roadmap.md` 第 5 節，暫定是 Tubi 的開發任務，本節里程碑暫寫「Tubi（暫定）」。R-tubi 研究確認後，pm 通知最終任務 ID，sa 再對齊。路徑不加新的相依套件，不加 feature flag。
+libav 解碼路徑由第 1 個用到它的服務任務實作。依 `docs/multiservice/roadmap.md` 的服務順序，暫定是 YouTube 一般影片的開發任務，本節里程碑暫寫「YouTube 一般影片（暫定）」。R-youtube 確認一般影片沒有加密後，pm 通知最終任務 ID，sa 再對齊（pm，a3b8d17）。路徑不加新的相依套件，不加 feature flag。
 
 用詞：
 
@@ -186,13 +186,13 @@ libav 解碼路徑由第 1 個用到它的服務任務實作。依 `docs/multise
 
 | REQ-ID | 敘述 | 驗收條件 | 里程碑 |
 |---|---|---|---|
-| REQ-CLR-001 | 播放器用 1 個函式判斷串流有沒有加密。判斷只看串流本身，不看服務名稱或設定。任何 1 個加密訊號出現，結果就是「加密」。 | `cargo test` 為每種加密訊號各有 1 個案例，結果都是「加密」。`METHOD=NONE` 與完全沒有加密訊號的案例，結果是「不加密」。案例至少 10 個，全部通過。 | Tubi（暫定） |
-| REQ-CLR-002 | 不加密串流用 libav 在本程序內解碼播放。log 的 `[video]` 行印出 `path=clear`。加密串流的 `[video]` 行印出 `path=cdm`。 | 用 `tools/headless.sh` 播放 lead 指定的公開不加密測試串流。10 秒內出現畫面與聲音，log 有 `path=clear`。執行 `tools/headless.sh ./target/release/nfview test-play`，log 有 `path=cdm`。 | Tubi（暫定） |
-| REQ-CLR-003 | 只要 manifest 或任何 1 個分段有加密訊號，整部片走 CDM。開頭不加密的分段（clear lead）也走 CDM。播放中不切換路徑。 | 用測試檔：前 3 個分段沒有加密訊號，之後的分段有。播放 60 秒，log 只有 `path=cdm`，沒有 `path=clear`。 | Tubi（暫定） |
-| REQ-CLR-004 | 金鑰要由播放器自己取得的加密內容判定「不支援」：HLS `AES-128`、沒有 DRM `KEYFORMAT` 的 `SAMPLE-AES`、ClearKey。播放器顯示錯誤訊息，不取得金鑰，不解密，不解碼。金鑰由平台 DRM 處理的 `SAMPLE-AES` 不在本條目內，走 CDM 或平台的受保護播放管線（lead 決定 62，REQ-DSN-022）。 | 用 3 種測試 manifest 各執行 1 次。畫面顯示「不支援」的訊息，程序正常結束。`cargo test` 用假的 HTTP 回應檢查：播放器沒有送出金鑰網址的請求。 | Tubi（暫定） |
-| REQ-CLR-005 | CDM 路徑失敗時，播放器顯示錯誤，不改用 libav。播放器不另外尋找不加密或保護較低的串流。 | `cargo test` 注入 CDM 失敗：結果是錯誤，沒有建立 libav 解碼器，沒有多送 manifest 請求。review 檢查程式碼：加密判斷之後沒有回到 libav 的路徑。 | Tubi（暫定） |
-| REQ-CLR-006 | libav 解碼後的畫面與音訊只留在本程序記憶體中。播放器不寫檔，不經管線送到其他程序，不把分段存到磁碟。 | 播放不加密串流 60 秒時，照 REQ-PLAY-112 檢查 `/proc/<pid>/fd`，結果相同。照 REQ-PLAY-113 檢查新檔案，沒有分段檔。 | Tubi（暫定） |
-| REQ-CLR-007 | 服務在串流中插入的廣告（SSAI）照原樣播放。播放器不移除、不跳過、不改寫廣告片段。 | 用測試檔：HLS 播放清單有 `#EXT-X-DISCONTINUITY` 隔開的廣告分段。播放完，log 的已播分段數和播放清單的分段數相同。review 檢查程式碼：沒有辨識或跳過廣告的邏輯。 | Tubi（暫定） |
+| REQ-CLR-001 | 播放器用 1 個函式判斷串流有沒有加密。判斷只看串流本身，不看服務名稱或設定。任何 1 個加密訊號出現，結果就是「加密」。 | `cargo test` 為每種加密訊號各有 1 個案例，結果都是「加密」。`METHOD=NONE` 與完全沒有加密訊號的案例，結果是「不加密」。案例至少 10 個，全部通過。 | YouTube 一般影片（暫定） |
+| REQ-CLR-002 | 不加密串流用 libav 在本程序內解碼播放。log 的 `[video]` 行印出 `path=clear`。加密串流的 `[video]` 行印出 `path=cdm`。 | 用 `tools/headless.sh` 播放 lead 指定的公開不加密測試串流。10 秒內出現畫面與聲音，log 有 `path=clear`。執行 `tools/headless.sh ./target/release/nfview test-play`，log 有 `path=cdm`。 | YouTube 一般影片（暫定） |
+| REQ-CLR-003 | 只要 manifest 或任何 1 個分段有加密訊號，整部片走 CDM。開頭不加密的分段（clear lead）也走 CDM。播放中不切換路徑。 | 用測試檔：前 3 個分段沒有加密訊號，之後的分段有。播放 60 秒，log 只有 `path=cdm`，沒有 `path=clear`。 | YouTube 一般影片（暫定） |
+| REQ-CLR-004 | 金鑰要由播放器自己取得的加密內容判定「不支援」：HLS `AES-128`、沒有 DRM `KEYFORMAT` 的 `SAMPLE-AES`、ClearKey。播放器顯示錯誤訊息，不取得金鑰，不解密，不解碼。金鑰由平台 DRM 處理的 `SAMPLE-AES` 不在本條目內，走 CDM 或平台的受保護播放管線（lead 決定 62，REQ-DSN-022）。 | 用 3 種測試 manifest 各執行 1 次。畫面顯示「不支援」的訊息，程序正常結束。`cargo test` 用假的 HTTP 回應檢查：播放器沒有送出金鑰網址的請求。 | YouTube 一般影片（暫定） |
+| REQ-CLR-005 | CDM 路徑失敗時，播放器顯示錯誤，不改用 libav。播放器不另外尋找不加密或保護較低的串流。 | `cargo test` 注入 CDM 失敗：結果是錯誤，沒有建立 libav 解碼器，沒有多送 manifest 請求。review 檢查程式碼：加密判斷之後沒有回到 libav 的路徑。 | YouTube 一般影片（暫定） |
+| REQ-CLR-006 | libav 解碼後的畫面與音訊只留在本程序記憶體中。播放器不寫檔，不經管線送到其他程序，不把分段存到磁碟。 | 播放不加密串流 60 秒時，照 REQ-PLAY-112 檢查 `/proc/<pid>/fd`，結果相同。照 REQ-PLAY-113 檢查新檔案，沒有分段檔。 | YouTube 一般影片（暫定） |
+| REQ-CLR-007 | 服務在串流中插入的廣告（SSAI）照原樣播放。播放器不移除、不跳過、不改寫廣告片段。 | 用測試檔：HLS 播放清單有 `#EXT-X-DISCONTINUITY` 隔開的廣告分段。播放完，log 的已播分段數和播放清單的分段數相同。review 檢查程式碼：沒有辨識或跳過廣告的邏輯。 | YouTube 一般影片（暫定） |
 
 ## 決定紀錄
 

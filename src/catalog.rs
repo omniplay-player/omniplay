@@ -249,7 +249,7 @@ impl Http for UreqHttp {
 
 /// Fault injection for the `catalog` scope (lead decision 31).
 /// TODO(G6-SEEK): call `netinject::check` for the `catalog` scope once G6-SEEK is merged.
-fn inject_check() -> Result<(), String> {
+pub(crate) fn inject_check() -> Result<(), String> {
     Ok(())
 }
 

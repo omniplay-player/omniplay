@@ -429,6 +429,11 @@ impl Player {
             eprintln!("[ui] t={now:.3} audio track={name} via={via} pos={pos:.3} (current track; unchanged)");
             return;
         }
+        if !self.view.has_audio() {
+            // No audio output (NFVIEW_NO_AUDIO=1 or no device): the engine keeps the track.
+            eprintln!("[ui] t={now:.3} audio track={name} via={via} ignored (no audio)");
+            return;
+        }
         self.view.set_audio_track(i);
         self.kick = true;
         eprintln!("[ui] t={now:.3} audio track={name} via={via} pos={pos:.3}");
@@ -437,18 +442,19 @@ impl Player {
     /// Log the seek and track switch reports of the engine (complete after 2 s of play, or
     /// superseded by a later one).
     fn log_events(&mut self, now: Instant) {
-        // Missing values print as `-`. `frame_ms` (time to the first frame at the target)
-        // comes with G6-SEEK-FIX (lead decision 39); until then it is always `-`.
+        // Missing values print as `-`. `frame_ms`: time to the first frame at the target
+        // (lead decision 39). A seek while paused reports at that frame, with `resume_ms=-`.
         let ms = |v: Option<f64>| v.map_or("-".into(), |v| format!("{v:.0}"));
         while let Some(e) = self.view.take_event() {
             let sup = if e.superseded { " superseded" } else { "" };
             let sync = e.sync_p95_2s.map_or("-".into(), |v| format!("{v:.1}ms"));
             match &e.track {
                 None => eprintln!(
-                    "[ui] t={:.3} seek done target={:.3} first_pts={} frame_ms=- resume_ms={} sync_p95_2s={sync}{sup}",
+                    "[ui] t={:.3} seek done target={:.3} first_pts={} frame_ms={} resume_ms={} sync_p95_2s={sync}{sup}",
                     self.secs(now),
                     e.clamped,
                     e.first_pts.map_or("-".into(), |v| format!("{v:.3}")),
+                    ms(e.frame_ms),
                     ms(e.resume_ms)
                 ),
                 Some(lang) => eprintln!("[ui] t={:.3} audio switch done track={lang} at={:.3} resume_ms={} sync_p95_2s={sync}{sup}", self.secs(now), e.target, ms(e.resume_ms)),
@@ -1128,7 +1134,11 @@ impl eframe::App for Player {
             self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         };
-        if self.view.is_paused() != paused_at_tick || std::mem::take(&mut self.kick) {
+        // Take `kick` first, so it is cleared on every frame: with `a || take(..)` the take
+        // is skipped on the frame where the pause state changed, and the next frame would
+        // tick again for no reason.
+        let kicked = std::mem::take(&mut self.kick);
+        if self.view.is_paused() != paused_at_tick || kicked {
             // Paused, resumed, seeked or switched after the tick: its wait no longer holds
             // (resume after a pause would otherwise wait for the paused-state timeout).
             wait = Duration::ZERO;

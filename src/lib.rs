@@ -7,6 +7,7 @@ pub mod browse;
 pub mod catalog;
 pub mod cdm;
 pub mod engine;
+pub mod events;
 pub mod ffdec;
 pub mod mp4;
 pub mod msl;

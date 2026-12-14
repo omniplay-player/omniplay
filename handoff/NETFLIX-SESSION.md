@@ -1,6 +1,6 @@
 # Netflix 登入與播放租約（lead 管理）
 
-本檔不含任何 credential。任何角色都不讀、不印、不複製 `~/.config/nfplay/cookies.json`。nfplay 與 nfview 自己會讀這個檔。
+本檔不含任何 credential。各服務共用的規則見 `handoff/CREDENTIALS.md`。任何角色都不讀、不印、不複製 `~/.config/nfplay/cookies.json`。nfplay 與 nfview 自己會讀這個檔。
 
 ## 登入狀態
 

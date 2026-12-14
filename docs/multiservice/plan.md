@@ -72,3 +72,15 @@
 | 登入失效時列出片子 | 登入失效時無法向該服務取目錄。「片子照樣列出」需要把目錄資料快取到磁碟（不含登入資料與金鑰）。快取的期限與位置。 | sa 寫需求，lead 定做法 |
 | 移除服務 | 移除與加回的設定存在哪裡（建議 `~/.config/nfview/`，不放在 `~/.config/nfplay/`）。移除時是否同時刪除該服務的登入資料。 | sa、pm |
 | Disney+ 帳號 | D1 之後的實測需要使用者的 Disney+ 帳號。 | coordinator |
+
+## 7. 已決定（2026-12-14）
+
+pm 的決定見 `handoff/KICKOFF-pm.md`「pm 決定：多服務規畫第 6 節的待決定項目」。lead 依此決定做法：
+
+| 項目 | 決定 |
+|---|---|
+| 來源標示 | 服務名稱的純文字（pm）。只用在來源標示與登入提示。其他訊息照 DEF-BRAND-TEXT 不寫服務名稱。sa 修改 REQ-BRW-072。 |
+| 服務設定檔 | `$XDG_CONFIG_HOME/nfview/services.json`，沒有設定時用 `~/.config/nfview/services.json`。格式是 JSON（沿用現有的 `serde_json`，不加相依套件），例如 `{"version":1,"services":{"netflix":{"enabled":true}}}`。檔案不存在時，所有已登入的服務都算加入。檔案權限 0600。不放任何登入資料。 |
+| 移除服務 | 只把 `enabled` 改成 `false`，不刪除登入資料（pm）。加回時不用重新登入。 |
+| 登入失效時的目錄快取 | 位置 `$XDG_CACHE_HOME/nfview/catalog/<服務>/home.json`（沿用 `poster.rs` 的快取目錄規則）。每次成功取得首頁後覆寫。內容只有片名、id、排名、海報網址（不含查詢參數）與取得時間，不含 cookie、token、`authURL`、金鑰。期限由 sa 寫進需求；需求寫出前，lead 預設 7 天，超過期限不顯示。 |
+| Disney+ 帳號 | coordinator 處理。D0 不需要帳號。D1 之後的實測需要。 |

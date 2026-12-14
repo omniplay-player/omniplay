@@ -270,11 +270,14 @@ struct ClockAt {
     /// Last value returned by `clock`, so the clock never goes back between two
     /// `set_clock` calls (the latency can change between callbacks; pause and resume).
     last: f64,
+    /// Queue generation this clock counts (`reset`). A callback that took samples of an
+    /// other generation does not move it.
+    generation: u64,
 }
 
 impl ClockAt {
-    fn new(origin: f64) -> Self {
-        ClockAt { base: 0, n: 0, at: None, origin, last: origin }
+    fn new(origin: f64, generation: u64) -> Self {
+        ClockAt { base: 0, n: 0, at: None, origin, last: origin, generation }
     }
 }
 
@@ -285,7 +288,7 @@ impl Pcm {
             space: Condvar::new(),
             cap: cap_frames * OUT_CH,
             played: AtomicU64::new(0),
-            at: Mutex::new(ClockAt::new(0.0)),
+            at: Mutex::new(ClockAt::new(0.0, 0)),
             callbacks: AtomicU64::new(0),
             latency_us: AtomicU64::new(0),
             latency_src: AtomicU8::new(0),
@@ -334,14 +337,18 @@ impl Pcm {
 
     /// Start generation `generation` at media time `secs`: drop the queued samples (and wake
     /// producers blocked in `push_gen`, whose samples are then dropped), and `set_clock(secs)`.
+    /// The clock restarts under the queue lock, so a callback sees the new generation in
+    /// both or in neither.
     pub fn reset(&self, generation: u64, secs: f64) {
         {
             let mut q = self.q.lock().unwrap();
             q.generation = generation;
             Self::drop_queued(&mut q);
+            let mut a = self.at.lock().unwrap();
+            self.played.store(0, Ordering::Relaxed);
+            *a = ClockAt::new(secs.max(0.0), generation);
         }
         self.space.notify_all();
-        self.set_clock(secs);
     }
 
     fn drop_queued(q: &mut Queue) {
@@ -414,7 +421,7 @@ impl Pcm {
     pub fn set_clock(&self, secs: f64) {
         let mut a = self.at.lock().unwrap();
         self.played.store(0, Ordering::Relaxed);
-        *a = ClockAt::new(secs.max(0.0));
+        *a = ClockAt::new(secs.max(0.0), a.generation);
     }
     /// Output latency in seconds, and whether it came from the cpal timestamp
     /// (`None` = no callback yet, `Some(false)` = not available, treated as 0).
@@ -454,6 +461,14 @@ impl Pcm {
             out.fill(0.0);
             return;
         }
+        let (generation, frames) = self.drain(out);
+        self.advance(generation, frames, now);
+        self.space.notify_all();
+    }
+
+    /// Move queued samples to `out` (zero fill after them). Returns the queue generation
+    /// they belong to and the number of real frames.
+    fn drain(&self, out: &mut [f32]) -> (u64, u64) {
         let vol = *self.volume.lock().unwrap();
         let mut q = self.q.lock().unwrap();
         let n = out.len().min(q.s.len());
@@ -472,14 +487,22 @@ impl Pcm {
             q.playing = q.marks.pop_front().map(|m| m.1);
         }
         out[n..].fill(0.0);
+        let generation = q.generation;
         drop(q);
         self.peak.fetch_max(peak.to_bits(), Ordering::Relaxed); // non-negative f32 bits sort like the values
+        (generation, frames)
+    }
+
+    /// Count `frames` of generation `generation` as played at `now`. Dropped when `reset`
+    /// started an other generation since `drain` (the frames belong to the old origin).
+    fn advance(&self, generation: u64, frames: u64, now: Instant) {
         let mut a = self.at.lock().unwrap();
+        if a.generation != generation {
+            return;
+        }
         a.base = self.played.fetch_add(frames, Ordering::Relaxed);
         a.n = frames;
         a.at = Some(now);
-        drop(a);
-        self.space.notify_all();
     }
 }
 
@@ -659,6 +682,28 @@ mod tests {
         assert_eq!(p.track().as_deref(), Some("de"));
         play(&p, t, 0.01);
         assert_eq!(p.track().as_deref(), Some("en"));
+    }
+
+    #[test]
+    fn old_generation_frames_not_counted_after_reset() {
+        let p = Pcm::new(OUT_RATE as usize * 3, false);
+        let t = Instant::now();
+        p.reset(1, 10.0);
+        p.push_gen(1, &vec![0.1; OUT_RATE as usize * OUT_CH], None);
+        let t = play(&p, t, 0.1);
+        // A callback takes 10 ms of generation 1; a seek (reset) comes before it counts them.
+        let mut out = vec![0f32; OUT_RATE as usize / 100 * OUT_CH];
+        let (g, frames) = p.drain(&mut out);
+        assert_eq!((g, frames), (1, 480));
+        p.reset(2, 300.0);
+        p.advance(g, frames, t);
+        assert_eq!(p.played_frames(), 0, "old frames not added to the new origin");
+        assert_eq!(p.clock_at(t + Duration::from_millis(50)), 300.0);
+        // Frames of the new generation count.
+        p.push_gen(2, &vec![0.1; OUT_RATE as usize * OUT_CH], None);
+        let t2 = play(&p, t, 0.5);
+        assert_eq!(p.played_frames(), 24_000);
+        assert!((p.clock_at(t2) - (300.5 - LAT.as_secs_f64())).abs() < 0.02, "{}", p.clock_at(t2));
     }
 
     #[test]

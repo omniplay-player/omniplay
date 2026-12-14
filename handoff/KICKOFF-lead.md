@@ -788,3 +788,12 @@ G3-VIDEO（swe-2，最後驗收中）─┬─> G3-SYNC（swe-5）──> G5
   - log 的 `[video]` 行印 `path=cdm` 或 `path=clear`（採用這個名稱），qa 與 review 用它檢查。
   - 相依套件：沿用現有的 libav 繫結，不加新套件，不加 feature flag。判斷函式與 `path=` 欄位是 engine 的一般功能，不依服務開關。
   - AGENTS.md 的文字採用 sa 的建議文字。
+
+### lead 紀錄：研究任務佇列（2026-12-14）
+
+- 派工順序（swe 名額空出時，依序取第 1 個沒有相依的任務）：
+  1. D0（Disney+，0.4.0，也是研究範本的來源）。
+  2. P0（Netflix 設定檔，0.4.0）。
+  3. TD-MULTISRC（0.4.0，等 DEF-SUB-BG、DEF-RELEASE-LOG 合併）。
+  4. R-prime → R-hbomax → R-viki → R-tubi → …（依 `docs/multiservice/roadmap.md` 3.2 節，一次最多 1 個，等 D0 完成、研究範本寫好才開始）。
+- v0.3.0 的任務（G6-SEEK-FIX2 等）永遠排在這個佇列前面。

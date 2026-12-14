@@ -8,6 +8,7 @@ use anyhow::{anyhow, bail, Result};
 use std::collections::HashMap;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Once};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -283,22 +284,76 @@ fn mpv_err(e: c_int) -> String {
 static SIGNAL_MPV: Mutex<Option<usize>> = Mutex::new(None);
 static SIGNAL_INIT: Once = Once::new();
 
+/// Ctrl-C state. Changed only while `SIGNAL_MPV` is locked (handler and `play`).
+struct SignalState {
+    /// Ctrl-C seen while no mpv was registered; the next one exits at once.
+    pending: AtomicBool,
+    /// An mpv handle was registered (playback started) at least once.
+    started: AtomicBool,
+    /// Ctrl-C seen before playback started.
+    interrupted: AtomicBool,
+}
+
+#[derive(Debug, PartialEq)]
+enum SigAction {
+    /// Ask this mpv handle to quit.
+    Quit(usize),
+    /// First Ctrl-C without mpv: tell the user, keep going (license release).
+    Notify,
+    /// Second Ctrl-C without mpv.
+    Exit,
+}
+
+impl SignalState {
+    const fn new() -> Self {
+        SignalState { pending: AtomicBool::new(false), started: AtomicBool::new(false), interrupted: AtomicBool::new(false) }
+    }
+    fn on_signal(&self, mpv: Option<usize>) -> SigAction {
+        if let Some(h) = mpv {
+            return SigAction::Quit(h);
+        }
+        if self.pending.swap(true, Ordering::Relaxed) {
+            return SigAction::Exit;
+        }
+        if !self.started.load(Ordering::Relaxed) {
+            self.interrupted.store(true, Ordering::Relaxed);
+        }
+        SigAction::Notify
+    }
+    /// Playback is about to start. Returns false (do not start) after a Ctrl-C.
+    fn start(&self) -> bool {
+        if self.interrupted.load(Ordering::Relaxed) {
+            return false;
+        }
+        self.started.store(true, Ordering::Relaxed);
+        true
+    }
+    fn interrupted(&self) -> bool {
+        self.interrupted.load(Ordering::Relaxed)
+    }
+}
+
+static SIGNAL_STATE: SignalState = SignalState::new();
+
+/// True when Ctrl-C / SIGTERM came before mpv started (only after `install_signal_handler`).
+/// `play` then returns at once without playing; the caller releases the license.
+pub fn interrupted() -> bool {
+    SIGNAL_STATE.interrupted()
+}
+
 /// Install the process-wide handler once (ctrlc allows only one handler).
-fn install_signal_handler() {
+/// Call it before the license request so that Ctrl-C cannot skip the release.
+pub fn install_signal_handler() {
     SIGNAL_INIT.call_once(|| {
-        let mut pending = false;
         let r = ctrlc::set_handler(move || {
             let slot = SIGNAL_MPV.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(h) = *slot {
+            match SIGNAL_STATE.on_signal(*slot) {
                 // Ask mpv to quit so the caller can release the license.
-                unsafe { mpv_command_string(h as *mut c_void, c"quit".as_ptr()) };
-            } else if pending {
+                SigAction::Quit(h) => unsafe { mpv_command_string(h as *mut c_void, c"quit".as_ptr()); },
                 // _exit skips atexit and static destructors, which would crash
                 // a CDM that is still being destroyed (DEF-EXIT-SEGV).
-                unsafe { libc::_exit(130) };
-            } else {
-                pending = true;
-                eprintln!("[nfplay] finishing license release; press Ctrl-C again to quit now");
+                SigAction::Exit => unsafe { libc::_exit(130) },
+                SigAction::Notify => eprintln!("[nfplay] finishing license release; press Ctrl-C again to quit now"),
             }
         });
         if let Err(e) = r {
@@ -433,7 +488,16 @@ pub fn play(cdm: CdmHandle, video: Source, audio: Option<Source>, subs: Option<&
         let rc = mpv_initialize(h);
         if rc < 0 { bail!("mpv_initialize: {}", mpv_err(rc)); }
         install_signal_handler();
-        *SIGNAL_MPV.lock().unwrap_or_else(|e| e.into_inner()) = Some(h as usize);
+        let started = {
+            let mut slot = SIGNAL_MPV.lock().unwrap_or_else(|e| e.into_inner());
+            let ok = SIGNAL_STATE.start();
+            if ok { *slot = Some(h as usize); }
+            ok
+        };
+        if !started {
+            // Ctrl-C before playback: `mpv` is dropped, the caller releases the license.
+            return Ok(());
+        }
         let proto = CString::new("nfplay").unwrap();
         let rc = mpv_stream_cb_add_ro(h, proto.as_ptr(), Arc::as_ptr(&ctx) as *mut c_void, s_open);
         if rc < 0 { bail!("mpv_stream_cb_add_ro: {}", mpv_err(rc)); }
@@ -475,5 +539,32 @@ pub fn play(cdm: CdmHandle, video: Source, audio: Option<Source>, subs: Option<&
         }
         drop(mpv);
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SigAction, SignalState};
+
+    #[test]
+    fn ctrl_c_before_playback() {
+        let s = SignalState::new();
+        assert!(!s.interrupted());
+        assert_eq!(s.on_signal(None), SigAction::Notify);
+        assert!(s.interrupted());
+        assert!(!s.start(), "playback must not start after Ctrl-C");
+        assert_eq!(s.on_signal(None), SigAction::Exit);
+    }
+
+    #[test]
+    fn ctrl_c_during_and_after_playback() {
+        let s = SignalState::new();
+        assert!(s.start());
+        assert_eq!(s.on_signal(Some(7)), SigAction::Quit(7));
+        assert!(!s.interrupted());
+        // After mpv ended (license release): notify, then exit; not "before playback".
+        assert_eq!(s.on_signal(None), SigAction::Notify);
+        assert!(!s.interrupted());
+        assert_eq!(s.on_signal(None), SigAction::Exit);
     }
 }

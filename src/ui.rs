@@ -1,4 +1,5 @@
-//! Playback screen (G5): video, subtitles, control bar, menus, shortcuts, fullscreen.
+//! Playback screen (G5, G6): video, subtitles, control bar, menus, shortcuts, fullscreen,
+//! seek (progress bar, left and right keys), audio track switch, end of play, network error.
 //!
 //! `run` opens the window and drives an `engine::View`. It does not know where the content
 //! comes from: the caller gives the subtitle sources and audio track names (`Config`).
@@ -36,6 +37,10 @@ const GEOMETRY_LOG: Duration = Duration::from_secs(3);
 const SETTLE: Duration = Duration::from_millis(250);
 /// Volume step of the up and down keys, in percent.
 const VOLUME_STEP: i32 = 10;
+/// Seek step of the left and right keys, in seconds (REQ-PLAY-021).
+const SEEK_STEP: f64 = 10.0;
+/// Message on the video while the engine is paused on a network error (REQ-PLAY-082).
+const NET_MSG: &str = "網路中斷，按播放鍵重試";
 const BAR_HEIGHT: f32 = 64.0;
 /// All subtitle tracks are downloaded in the background after this delay, so a later menu
 /// switch is instant (they are small: Sintel about 2 KiB each).
@@ -76,7 +81,7 @@ pub struct Config {
     pub subs_later: Option<Box<dyn FnOnce() -> Vec<SubSource> + Send>>,
     /// Language shown at start. When no regular track has it, subtitles start off (REQ-PLAY-052).
     pub sub_lang: String,
-    /// Audio track names. G5 plays the first; switching is G6.
+    /// Audio track names, used only when the engine lists none (`View::audio_tracks`).
     pub audio: Vec<String>,
 }
 
@@ -216,6 +221,18 @@ struct Player {
     /// Test actions from `NFVIEW_UI_SCRIPT`, in time order (time since start).
     script: std::collections::VecDeque<(Duration, String)>,
     clock_seen: bool,
+    /// Progress bar drag in progress: the time shown (seek on release).
+    drag: Option<f64>,
+    /// A seek or a track switch was asked after the tick: tick again at once, so the engine
+    /// is polled for the new frame (its waker only fires after a tick found no frame).
+    kick: bool,
+    /// Since the last seek: waiting for its first frame, and for the first regular subtitle
+    /// cue (logged once each, for the seek tests).
+    seek_frame: Option<Instant>,
+    seek_cue: Option<Instant>,
+    /// Last seen `View::ended` and network error state, to log each change once.
+    ended_seen: bool,
+    net_seen: bool,
 }
 
 impl Player {
@@ -227,7 +244,7 @@ impl Player {
             video,
             ctx,
             t0: now,
-            title_audio: cfg.audio,
+            title_audio: Vec::new(),
             order: (0..cfg.subs.len()).collect(),
             subs: cfg.subs,
             list_rx: None,
@@ -261,21 +278,17 @@ impl Player {
             last_layout: String::new(),
             script: parse_script(&std::env::var("NFVIEW_UI_SCRIPT").unwrap_or_default()),
             clock_seen: false,
+            drag: None,
+            kick: false,
+            seek_frame: None,
+            seek_cue: None,
+            ended_seen: false,
+            net_seen: false,
         };
+        let tracks = p.view.audio_tracks();
+        p.title_audio = if tracks.is_empty() { cfg.audio } else { tracks };
         if let Some(f) = cfg.subs_later {
-            let (tx, rx) = mpsc::channel();
-            let ctx = p.ctx.clone();
-            let r = std::thread::Builder::new().name("subs-list".into()).spawn(move || {
-                // Repaint on every exit, a panic included, after `tx` is dropped (locals drop
-                // in reverse order), so a paused player sees the result or the disconnect.
-                let _wake = RepaintOnDrop(ctx);
-                let tx = tx;
-                let _ = tx.send(f());
-            });
-            match r {
-                Ok(_) => p.list_rx = Some(rx),
-                Err(e) => eprintln!("[ui] subtitles: cannot start the track list thread: {e}"),
-            }
+            p.list_rx = spawn_list(p.ctx.clone(), f);
         }
         p.log_sub_menu();
         eprintln!("[ui] audio menu: {}", p.title_audio.join(" "));
@@ -368,7 +381,15 @@ impl Player {
 
     // ---- actions ----
 
+    /// Play key, play button and single click. At the end of play: replay from the start
+    /// (REQ-PLAY-014). After a network error the engine is paused, so this resumes, and the
+    /// engine reconnects at the current position (REQ-PLAY-082).
     fn toggle_pause(&mut self, via: &str, since: Instant) {
+        if self.view.ended() {
+            self.seek_to(0.0, "replay");
+            self.view.pause(false);
+            return;
+        }
         let on = !self.view.is_paused();
         let pos = self.view.position().unwrap_or(0.0);
         self.view.pause(on);
@@ -379,6 +400,79 @@ impl Player {
             if on { "pause" } else { "play" },
             (now - since).as_secs_f64() * 1000.0
         );
+    }
+
+    /// Seek to `t` seconds (the engine clamps it to the movie). Keeps the pause state
+    /// (REQ-PLAY-023). `seek done` is logged when the engine reports the seek complete.
+    fn seek_to(&mut self, t: f64, via: &str) {
+        let from = self.view.position().unwrap_or(0.0);
+        self.view.seek(t);
+        self.kick = true;
+        let now = Instant::now();
+        self.seek_frame = Some(now);
+        self.seek_cue = self.sel.is_some().then_some(now);
+        let target = self.view.position().unwrap_or(t);
+        eprintln!("[ui] t={:.3} seek via={via} target={target:.3} from={from:.3}", self.secs(Instant::now()));
+    }
+
+    fn step_seek(&mut self, d: f64, via: &str) {
+        let pos = self.view.position().unwrap_or(0.0);
+        self.seek_to(pos + d, via);
+    }
+
+    /// Select audio track `i` (REQ-PLAY-060, 061).
+    fn select_audio(&mut self, i: usize, via: &str) {
+        let Some(name) = self.title_audio.get(i).cloned() else { return };
+        let pos = self.view.position().unwrap_or(0.0);
+        let now = self.secs(Instant::now());
+        if i == self.view.audio_track() {
+            eprintln!("[ui] t={now:.3} audio track={name} via={via} pos={pos:.3} (current track; unchanged)");
+            return;
+        }
+        self.view.set_audio_track(i);
+        self.kick = true;
+        eprintln!("[ui] t={now:.3} audio track={name} via={via} pos={pos:.3}");
+    }
+
+    /// Log the seek and track switch reports of the engine (complete after 2 s of play, or
+    /// superseded by a later one).
+    fn log_events(&mut self, now: Instant) {
+        // Missing values print as `-`. `frame_ms` (time to the first frame at the target)
+        // comes with G6-SEEK-FIX (lead decision 39); until then it is always `-`.
+        let ms = |v: Option<f64>| v.map_or("-".into(), |v| format!("{v:.0}"));
+        while let Some(e) = self.view.take_event() {
+            let sup = if e.superseded { " superseded" } else { "" };
+            let sync = e.sync_p95_2s.map_or("-".into(), |v| format!("{v:.1}ms"));
+            match &e.track {
+                None => eprintln!(
+                    "[ui] t={:.3} seek done target={:.3} first_pts={} frame_ms=- resume_ms={} sync_p95_2s={sync}{sup}",
+                    self.secs(now),
+                    e.clamped,
+                    e.first_pts.map_or("-".into(), |v| format!("{v:.3}")),
+                    ms(e.resume_ms)
+                ),
+                Some(lang) => eprintln!("[ui] t={:.3} audio switch done track={lang} at={:.3} resume_ms={} sync_p95_2s={sync}{sup}", self.secs(now), e.target, ms(e.resume_ms)),
+            }
+        }
+    }
+
+    /// Log the start and the end of the end-of-play and network error states.
+    fn watch_state(&mut self, now: Instant) {
+        let ended = self.view.ended();
+        if ended != self.ended_seen {
+            self.ended_seen = ended;
+            let pos = self.view.position().unwrap_or(0.0);
+            let what = if ended { "ended (last frame stays; play button = replay)" } else { "ended state left" };
+            eprintln!("[ui] t={:.3} {what} pos={pos:.3}s", self.secs(now));
+        }
+        let net = self.view.net_error();
+        if net.is_some() != self.net_seen {
+            self.net_seen = net.is_some();
+            match net {
+                Some(e) => eprintln!("[ui] t={:.3} network error shown: {NET_MSG} ({e})", self.secs(now)),
+                None => eprintln!("[ui] t={:.3} network error cleared", self.secs(now)),
+            }
+        }
     }
 
     fn apply_volume(&mut self, via: &str) {
@@ -527,7 +621,7 @@ impl Player {
         eprintln!("[ui] t={:.3} menu {kind:?} open: {items}", self.secs(Instant::now()));
         let hi = match kind {
             MenuKind::Subs => self.sel.and_then(|i| self.order.iter().position(|&j| j == i)).map_or(0, |k| k + 1),
-            MenuKind::Audio => 0,
+            MenuKind::Audio => self.view.audio_track(),
         };
         self.menu = Some(Menu { kind, hi });
     }
@@ -544,10 +638,7 @@ impl Player {
                 };
                 self.select_sub(i, via);
             }
-            MenuKind::Audio => {
-                let name = self.title_audio.get(item).cloned().unwrap_or_default();
-                eprintln!("[ui] t={:.3} audio={name} via={via} (current track; playback unchanged)", self.secs(Instant::now()));
-            }
+            MenuKind::Audio => self.select_audio(item, if via == "script" { "script" } else { "menu" }),
         }
         self.menu = None;
     }
@@ -573,6 +664,14 @@ impl Player {
                     "subs" => self.open_menu(MenuKind::Subs),
                     "audio" => self.open_menu(MenuKind::Audio),
                     _ => eprintln!("[ui] script: unknown menu {arg}"),
+                },
+                "seek" => match arg.parse::<f64>() {
+                    Ok(t) if t.is_finite() => self.seek_to(t, "click"),
+                    _ => eprintln!("[ui] script: bad seek time {arg}"),
+                },
+                "track" => match self.title_audio.iter().position(|l| l == arg) {
+                    Some(i) => self.menu_pick(MenuKind::Audio, i, "script"),
+                    None => eprintln!("[ui] script: no audio track {arg} in the menu"),
                 },
                 "sub" if arg == "off" => self.menu_pick(MenuKind::Subs, 0, "script"),
                 "sub" => match self.order.iter().rposition(|&i| self.subs[i].lang == arg) {
@@ -612,7 +711,10 @@ impl Player {
                         self.menu_pick(kind, hi, "menu-key");
                         continue;
                     }
-                    Key::ArrowLeft | Key::ArrowRight => continue,
+                    Key::ArrowLeft | Key::ArrowRight => {
+                        eprintln!("[ui] t={:.3} key {} ignored (menu open)", self.secs(Instant::now()), k.name());
+                        continue;
+                    }
                     Key::Escape if !self.fullscreen => {
                         self.close_menu("Esc");
                         continue;
@@ -625,6 +727,8 @@ impl Player {
                 Key::K => self.toggle_pause("K", pass_start),
                 Key::ArrowUp => self.step_volume(VOLUME_STEP, "up"),
                 Key::ArrowDown => self.step_volume(-VOLUME_STEP, "down"),
+                Key::ArrowLeft => self.step_seek(-SEEK_STEP, "left"),
+                Key::ArrowRight => self.step_seek(SEEK_STEP, "right"),
                 Key::M => self.toggle_mute("M"),
                 Key::F => self.toggle_fullscreen("F"),
                 Key::Escape if self.fullscreen => self.toggle_fullscreen("Esc"),
@@ -633,7 +737,6 @@ impl Player {
                     eprintln!("[ui] t={:.3} quit via=Q", self.secs(Instant::now()));
                     self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
-                // Left and right (seek) are G6.
                 _ => {}
             }
         }
@@ -712,14 +815,39 @@ impl Player {
         // Absorb clicks on the empty bar so they do not reach the video.
         ui.interact(bar, Id::unique("bar-bg"), Sense::click());
 
-        // Progress (display only; seeking is G6).
-        let pos = self.view.position().unwrap_or(0.0);
+        // Progress bar (REQ-PLAY-020): a click seeks there; a drag only moves the shown time
+        // and seeks once on release.
         let dur = self.view.duration();
         let track = Rect::from_min_max(Pos2::new(bar.left() + 12.0, bar.top() + 8.0), Pos2::new(bar.right() - 12.0, bar.top() + 12.0));
+        let seek_resp = ui.interact(track.expand2(Vec2::new(0.0, 6.0)), Id::unique("seek-bar"), Sense::click_and_drag());
+        if let Some(d) = dur.filter(|d| *d > 0.0) {
+            let at = |p: Pos2| ((p.x - track.left()) / track.width()).clamp(0.0, 1.0) as f64 * d;
+            let p = seek_resp.interact_pointer_pos();
+            if seek_resp.drag_stopped() {
+                if let Some(t) = self.drag.take().or(p.map(at)) {
+                    self.seek_to(t, "drag");
+                }
+            } else if seek_resp.dragged() {
+                if let Some(p) = p {
+                    self.drag = Some(at(p));
+                }
+            } else if seek_resp.clicked()
+                && let Some(p) = p
+            {
+                self.seek_to(at(p), "click");
+            }
+        }
+        let pos = self.drag.unwrap_or_else(|| self.view.position().unwrap_or(0.0));
         painter.rect_filled(track, 2.0, TRACK_BG);
         if let Some(d) = dur.filter(|d| *d > 0.0) {
-            let f = (pos / d).clamp(0.0, 1.0) as f32;
-            painter.rect_filled(Rect::from_min_max(track.min, Pos2::new(track.left() + track.width() * f, track.bottom())), 2.0, ACCENT);
+            let x = track.left() + track.width() * (pos / d).clamp(0.0, 1.0) as f32;
+            painter.rect_filled(Rect::from_min_max(track.min, Pos2::new(x, track.bottom())), 2.0, ACCENT);
+            if seek_resp.hovered() || self.drag.is_some() {
+                painter.circle_filled(Pos2::new(x, track.center().y), 6.0, ACCENT);
+            }
+        }
+        if seek_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
 
         let row = Rect::from_min_max(Pos2::new(bar.left() + 8.0, bar.top() + 20.0), Pos2::new(bar.right() - 8.0, bar.bottom() - 6.0));
@@ -729,8 +857,13 @@ impl Player {
         let mut rects: Vec<(&str, Rect)> = Vec::new();
 
         let paused = self.view.is_paused();
-        let play = btn(ui, "", 40.0);
-        icon(ui, play.rect, if paused { Icon::Play } else { Icon::Pause });
+        let play = if self.view.ended() {
+            btn(ui, "重播", 52.0)
+        } else {
+            let b = btn(ui, "", 40.0);
+            icon(ui, b.rect, if paused { Icon::Play } else { Icon::Pause });
+            b
+        };
         rects.push(("play", play.rect));
         if play.clicked() {
             self.toggle_pause("button", Instant::now());
@@ -807,7 +940,10 @@ impl Player {
                     (name, self.sel == Some(i))
                 }))
                 .collect(),
-            MenuKind::Audio => self.title_audio.iter().enumerate().map(|(i, a)| (a.clone(), i == 0)).collect(),
+            MenuKind::Audio => {
+                let cur = self.view.audio_track();
+                self.title_audio.iter().enumerate().map(|(i, a)| (a.clone(), i == cur)).collect()
+            }
         };
         let mut picked = None;
         let loading_list = self.list_rx.is_some();
@@ -879,6 +1015,10 @@ impl eframe::App for Player {
                 eprintln!("[ui] t={:.3} epoch={:.3} first frame (control bar shown since the first pass)", self.secs(now), epoch());
             }
             self.video.upload(rs, f.width, f.height, &f.data);
+            if let Some(at) = self.seek_frame.take() {
+                let pos = self.view.position().unwrap_or(0.0);
+                eprintln!("[ui] t={:.3} seek frame shown pts={:.3} bar={} pos={pos:.3} latency={:.0}ms", self.secs(now), f.ts as f64 / 1e6, fmt_time(pos), (now - at).as_secs_f64() * 1000.0);
+            }
         }
         if !self.clock_seen && self.view.position().is_some() {
             self.clock_seen = true;
@@ -886,6 +1026,8 @@ impl eframe::App for Player {
         }
         self.poll_list();
         self.poll_subs();
+        self.log_events(now);
+        self.watch_state(now);
         self.watch_fullscreen(now);
         if self.ctx.input(|i| i.events.iter().any(|e| matches!(e, Event::PointerMoved(_) | Event::PointerButton { .. }))) {
             self.last_move = now;
@@ -895,7 +1037,8 @@ impl eframe::App for Player {
 
         let area = ui.max_rect();
         self.video.paint(ui);
-        if let Some(msg) = self.view.error() {
+        let net = self.view.net_error();
+        if let Some(msg) = self.view.error().filter(|m| net.as_ref() != Some(m)) {
             // Stopped on an error: keep the window open with the message (REQ-PLAY-083).
             self.draw_error(ui, &msg);
             return;
@@ -907,6 +1050,10 @@ impl eframe::App for Player {
             let forced = if self.sel.is_none() { self.forced.and_then(|f| self.cache.get(&f).cloned()) } else { None };
             if let Some(t) = &regular {
                 cues.extend(t.at(pos));
+                if let (Some(at), Some(c)) = (self.seek_cue, cues.first()) {
+                    self.seek_cue = None;
+                    eprintln!("[ui] t={:.3} subtitles after seek: cue {:.3}-{:.3} shown pos={pos:.3} latency={:.0}ms", self.secs(now), c.start, c.end, (now - at).as_secs_f64() * 1000.0);
+                }
             }
             if let Some(t) = &forced {
                 cues.extend(t.at(pos));
@@ -920,11 +1067,15 @@ impl eframe::App for Player {
         if let Some((msg, _)) = &self.notice {
             self.draw_notice(ui, area, msg);
         }
+        if net.is_some() {
+            // Paused by the engine; the play key resumes and reconnects (REQ-PLAY-082).
+            self.draw_error(ui, NET_MSG);
+        }
 
         // Control bar: always in a window; in fullscreen hidden after HIDE_AFTER without
         // mouse movement, unless paused or a menu is open (REQ-PLAY-043).
         let idle = now - self.last_move;
-        let show_bar = !self.fullscreen || self.view.is_paused() || self.menu.is_some() || idle < HIDE_AFTER;
+        let show_bar = !self.fullscreen || self.view.is_paused() || self.view.ended() || self.menu.is_some() || self.drag.is_some() || idle < HIDE_AFTER;
         if show_bar != self.bar_shown {
             self.bar_shown = show_bar;
             let what = if show_bar { "shown" } else { "hidden" };
@@ -967,6 +1118,8 @@ impl eframe::App for Player {
 
         if show_bar {
             self.draw_bar(ui, bar);
+        } else {
+            self.drag = None;
         }
 
         // Repaint plan.
@@ -975,9 +1128,9 @@ impl eframe::App for Player {
             self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         };
-        if self.view.is_paused() != paused_at_tick {
-            // Paused or resumed after the tick: its wait no longer holds (resume after a
-            // pause would otherwise wait for the paused-state timeout).
+        if self.view.is_paused() != paused_at_tick || std::mem::take(&mut self.kick) {
+            // Paused, resumed, seeked or switched after the tick: its wait no longer holds
+            // (resume after a pause would otherwise wait for the paused-state timeout).
             wait = Duration::ZERO;
         }
         if let Some(c) = self.pending_click {
@@ -1086,6 +1239,8 @@ const SCRIPT_MAX_SECS: f64 = 86400.0;
 ///   `escape`, `arrowup`, `arrowdown`, `enter`, ...). Same handling as a real key.
 /// - `menu=subs` / `menu=audio`: open (or close) that menu, like its button.
 /// - `sub=<lang>` / `sub=off`: pick that subtitle menu item (the last match), like a click.
+/// - `seek=<secs>`: seek there, like a click on the progress bar (logged `via=click`).
+/// - `track=<lang>`: pick that audio menu item, like a click (logged `via=script`).
 fn parse_script(s: &str) -> std::collections::VecDeque<(Duration, String)> {
     let mut v: Vec<(Duration, String)> = s
         .split(';')
@@ -1137,6 +1292,25 @@ fn rect_str(r: Option<Rect>) -> String {
 fn is_x11(w: &impl wgpu::rwh::HasWindowHandle) -> bool {
     use wgpu::rwh::RawWindowHandle;
     matches!(w.window_handle().map(|h| h.as_raw()), Ok(RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_)))
+}
+
+/// Run the `subs_later` fetch `f` in a background thread; its list arrives on the receiver.
+fn spawn_list(ctx: egui::Context, f: Box<dyn FnOnce() -> Vec<SubSource> + Send>) -> Option<Receiver<Vec<SubSource>>> {
+    let (tx, rx) = mpsc::channel();
+    let r = std::thread::Builder::new().name("subs-list".into()).spawn(move || {
+        // Repaint on every exit, a panic included, after `tx` is dropped (locals drop in
+        // reverse order), so a paused player sees the result or the disconnect.
+        let _wake = RepaintOnDrop(ctx);
+        let tx = tx;
+        let _ = tx.send(f());
+    });
+    match r {
+        Ok(_) => Some(rx),
+        Err(e) => {
+            eprintln!("[ui] subtitles: cannot start the track list thread: {e}");
+            None
+        }
+    }
 }
 
 /// Asks for a repaint when dropped (also while a thread unwinds from a panic).
@@ -1239,16 +1413,26 @@ mod tests {
 
     #[test]
     fn list_thread_panic_is_seen() {
-        // Same pattern as the subs-list thread: the receiver sees Disconnected after a panic.
-        let (tx, rx) = mpsc::channel::<Vec<SubSource>>();
+        // `spawn_list` with a fetch that panics: the thread asks for a repaint, and at that
+        // repaint the receiver already sees Disconnected (`tx` dropped before the repaint).
+        type Slot = Arc<std::sync::Mutex<Option<Receiver<Vec<SubSource>>>>>;
+        let slot: Slot = Arc::default();
+        let (seen_tx, seen_rx) = mpsc::channel::<bool>();
         let ctx = egui::Context::default();
-        let h = std::thread::spawn(move || {
-            let _wake = RepaintOnDrop(ctx);
-            let tx = tx;
-            let _ = &tx;
+        let s = slot.clone();
+        ctx.set_request_repaint_callback(move |_| {
+            let disconnected = s.lock().unwrap().as_ref().is_some_and(|rx| matches!(rx.try_recv(), Err(TryRecvError::Disconnected)));
+            let _ = seen_tx.send(disconnected);
+        });
+        let (go_tx, go_rx) = mpsc::channel::<()>();
+        let f: Box<dyn FnOnce() -> Vec<SubSource> + Send> = Box::new(move || {
+            let _ = go_rx.recv();
             panic!("test panic");
         });
-        assert!(h.join().is_err());
-        assert!(matches!(rx.try_recv(), Err(TryRecvError::Disconnected)));
+        let rx = spawn_list(ctx, f).expect("thread starts");
+        *slot.lock().unwrap() = Some(rx);
+        go_tx.send(()).unwrap();
+        let seen = seen_rx.recv_timeout(Duration::from_secs(5)).expect("repaint requested");
+        assert!(seen, "tx must be dropped before the repaint");
     }
 }

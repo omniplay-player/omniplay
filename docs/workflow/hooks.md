@@ -9,6 +9,7 @@ agent 之間靠 `herdr agent prompt` 互相通知。這份文件說明哪些機�
 | hook | 腳本 | 觸發時機 | 動作 |
 |---|---|---|---|
 | `PreToolUse`（`AskUserQuestion`） | `ask_guard.py` | agent 想跳出選單問使用者 | 把問題轉給 coordinator，擋下選單。agent 改成在交接單寫 Needs Clarification，並通知 pm 或 lead |
+| `PreToolUse`（`Bash`） | `display_guard.py` | agent 要執行會開視窗的指令（`nfview test-video`、`test-play`、`play`，`nfplay play`，`mpv`）或截桌面 | 指令沒有經過 `tools/headless.sh` 時擋下，要 agent 改用無頭顯示 |
 | `Notification` | `notify.py` | agent 停在權限提示或對話方塊 | 通知 coordinator（同一個 pane 5 分鐘內只通知一次）。一般的閒置通知不轉 |
 | `Stop` | `stop_guard.py` | agent 結束一輪 | 這一輪由「請執行 <交接單>」開始時，檢查兩件事：Reply 區有內容、已經用 `herdr agent prompt` 通知下一棒。缺一項就擋下一次，要 agent 補上 |
 
@@ -22,6 +23,13 @@ hooks 只在 session 啟動時載入。改了 `.claude/settings.json` 或 hook �
 1. 取得 session id：`herdr agent get <pane>`，讀 `agent_session.value`。
 2. 在 pane 送 `/exit`。
 3. 執行 `herdr agent start <名稱> --kind claude --pane <pane> -- --resume <session id>`。對話內容會保留。
+
+## 無頭顯示：`tools/headless.sh`
+
+- 第一次使用時，腳本啟動一個巢狀 KWin（virtual backend，1920x1080，獨立的 D-Bus session），Wayland socket 是 `$XDG_RUNTIME_DIR/nftest`。之後的指令共用這個顯示。
+- 畫面仍由 NVIDIA GPU 繪製。
+- 停止：`tools/headless.sh --stop`。
+- 效能數字和使用者桌面上量的不能直接比較。無頭顯示上 `nfview test-video` 的 CPU 約高 10 個百分點。效能驗收一律在無頭顯示上量，前後比較時用同一種顯示。
 
 ## 開 tab：`tools/agent_tab.py`
 

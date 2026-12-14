@@ -7,6 +7,7 @@ pub mod browse;
 pub mod catalog;
 pub mod catalog_gql;
 pub mod cdm;
+pub mod disney_catalog;
 pub mod engine;
 pub mod events;
 pub mod ffdec;

@@ -73,13 +73,16 @@ pub fn angel() -> Result<Content> {
 
 /// Content of a DASH manifest: the highest-bandwidth `video/mp4` H.264 representation; per
 /// `contentType="audio"` AdaptationSet with a `lang`, its first `audio/mp4` representation
-/// with 2 channels (else its first `audio/mp4` one), in manifest order; the first Widevine
-/// `cenc:pssh`. WebM representations are skipped (the engine reads fMP4 only).
+/// with 2 channels (else its first `audio/mp4` one), in manifest order; the first `cenc:pssh`
+/// in a Widevine `ContentProtection` (an error when there is none: no fallback to an other
+/// DRM system's PSSH). WebM representations are skipped (the engine reads fMP4 only).
 pub fn parse_content(name: &str, base: &str, mpd: &str) -> Result<Content> {
     let set = Regex::new(r#"(?s)<AdaptationSet\b([^>]*)>(.*?)</AdaptationSet>"#).unwrap();
     let rep = Regex::new(r#"(?s)<Representation\b([^>]*)>(.*?)</Representation>"#).unwrap();
     let attr = |a: &str, k: &str| Regex::new(&format!(r#"\b{k}="([^"]*)""#)).unwrap().captures(a).map(|c| c[1].to_string());
     let base_url = Regex::new(r"<BaseURL>([^<]+)</BaseURL>").unwrap();
+    // Lazy attributes: a self-closing element ends at its own `/>`.
+    let cp = Regex::new(r#"(?s)<ContentProtection\b([^>]*?)(?:/>|>(.*?)</ContentProtection>)"#).unwrap();
     let pssh = Regex::new(r"<cenc:pssh>([^<]+)</cenc:pssh>").unwrap();
     let mut video: Option<(u64, String)> = None;
     let mut audio = Vec::new();
@@ -113,9 +116,16 @@ pub fn parse_content(name: &str, base: &str, mpd: &str) -> Result<Content> {
     if audio.is_empty() {
         anyhow::bail!("{name}: no audio/mp4 track in the manifest");
     }
-    let pssh = pssh.captures(mpd).ok_or_else(|| anyhow::anyhow!("{name}: no cenc:pssh in the manifest"))?;
-    Ok(Content { name: name.into(), video, audio, pssh: B64.decode(pssh[1].trim())? })
+    let pssh = cp
+        .captures_iter(mpd)
+        .filter(|c| attr(&c[1], "schemeIdUri").is_some_and(|u| u.eq_ignore_ascii_case(WIDEVINE_SCHEME)))
+        .find_map(|c| Some(pssh.captures(c.get(2)?.as_str())?[1].to_string()))
+        .ok_or_else(|| anyhow::anyhow!("{name}: no Widevine cenc:pssh in the manifest"))?;
+    Ok(Content { name: name.into(), video, audio, pssh: B64.decode(pssh.trim())? })
 }
+
+/// DASH `ContentProtection` scheme of Widevine (compared without case).
+const WIDEVINE_SCHEME: &str = "urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed";
 
 /// One WebVTT text track of the DASH manifest.
 #[derive(Debug, Clone, PartialEq)]
@@ -176,6 +186,29 @@ mod tests {
         );
         assert_eq!(c.pssh, vec![0, 0, 0]);
         assert!(parse_content("t", "B/", "<MPD></MPD>").is_err());
+    }
+
+    #[test]
+    fn pssh_only_from_widevine() {
+        let audio = r#"<AdaptationSet contentType="audio" lang="en"><Representation mimeType="audio/mp4"><BaseURL>a.mp4</BaseURL></Representation></AdaptationSet>"#;
+        let video = |cp: &str| {
+            format!(
+                r#"<MPD><AdaptationSet contentType="video">{cp}<Representation bandwidth="1" codecs="avc1.4d401f" mimeType="video/mp4"><BaseURL>v.mp4</BaseURL></Representation></AdaptationSet>{audio}</MPD>"#
+            )
+        };
+        let common = r#"<ContentProtection schemeIdUri="urn:mpeg:dash:mp4protection:2011" value="cenc"/>"#;
+        let playready = r#"<ContentProtection schemeIdUri="urn:uuid:9a04f079-9840-4286-ab92-e65be0885f95" value="MSPR 2.0"><cenc:pssh>BBBB</cenc:pssh></ContentProtection>"#;
+        let widevine = r#"<ContentProtection schemeIdUri="URN:UUID:EDEF8BA9-79D6-4ACE-A3C8-27DCD51D21ED"><cenc:pssh>AAAA</cenc:pssh></ContentProtection>"#;
+        // PlayReady first: the Widevine PSSH is taken (scheme compared without case).
+        let c = parse_content("t", "B/", &video(&format!("{common}{playready}{widevine}"))).unwrap();
+        assert_eq!(c.pssh, vec![0, 0, 0]);
+        // Only PlayReady: an error, not the PlayReady PSSH.
+        let e = parse_content("t", "B/", &video(&format!("{common}{playready}"))).unwrap_err();
+        assert!(e.to_string().contains("no Widevine cenc:pssh"), "{e}");
+        // A Widevine element without a PSSH, then one with it.
+        let empty = r#"<ContentProtection schemeIdUri="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"/>"#;
+        let c = parse_content("t", "B/", &video(&format!("{empty}{playready}{widevine}"))).unwrap();
+        assert_eq!(c.pssh, vec![0, 0, 0]);
     }
 
     #[test]

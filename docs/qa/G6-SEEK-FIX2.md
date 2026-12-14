@@ -4,7 +4,7 @@
 - **版本：** main `61529cb`（含 `a84161e`）。build 到 scratchpad（01:20:31）。不含 `ac541f1`，所以不會搬移真的目錄。不是 rc。
 - **日期：** 2026-12-15 01:21～06:45
 - **執行環境：** 判定量測都經 `tools/lowload.sh --max 4` 與 `tools/headless.sh`。內容是 Sintel（公開測試內容）。另播 2 次 Netflix 做功能檢查（lead 核准的租約）。
-- **結論：** FAIL（條件 1、2 的 fragment 開頭目標各有超過 1000 ms 的樣本）。條件 3、4 PASS。條件 5 的 CPU PASS，PSS 超過 300 MiB，但和修正前的 main 相同（TD-PSS-VULKAN 處理）。條件 6 依 platform PASS。
+- **結論：** 依新判定值 `resume_ms - (v_ttfb - v_req)`（c331d3c），條件 1、2 PASS，見「新判定值」。原判定值有 3 筆超過 1000 ms，原因是測試內容主機的回應時間。條件 3、4 PASS。條件 5 的 CPU PASS，PSS 超過 300 MiB，但和修正前的 main 相同（TD-PSS-VULKAN 處理）。條件 6 依 platform PASS。
 
 ## 結果
 
@@ -28,6 +28,18 @@
 | 條件 2 run2 716 | 1125.1 | 1320.8 | 465421 |
 
 同一個目標的其他樣本 `v_ttfb` 是 231.9～574.6 ms。修正後第 1 個片段只有 0.3～0.5 MB（修正前約 1.7～2.0 MB），下載量已經不是主因。剩下的延遲來自測試內容主機的回應時間。程式沒辦法再縮短。是否接受，由 pm 判定。
+
+### 新判定值（補記，不重測）
+
+sa 把判定值改成 `resume_ms - (v_ttfb - v_req)`（c331d3c）。暫停中跳轉用 `frame_ms` 代替 `resume_ms`。下表的數字都從原始 log 的 `[seek]` 行與 `[seek-trace]` 行複製後計算。
+
+| 樣本 | `resume_ms` 或 `frame_ms` | `v_req` | `v_ttfb` | `v_ttfb - v_req` | 新判定值 | 門檻 1000 ms |
+|---|---|---|---|---|---|---|
+| 條件 1 run1 400 | 1139 | 1.3 | 1049.7 | 1048.4 | 90.6 | PASS |
+| 條件 1 run2 96 | 1221 | 2.6 | 1119.5 | 1116.9 | 104.1 | PASS |
+| 條件 2 run2 716 | 1336（`frame_ms`） | 0.7 | 1125.1 | 1124.4 | 211.6 | PASS |
+
+3 筆都 ≤ 1000 ms。依新判定值，條件 1、2 PASS。
 
 ### 每次的 `[seek]` 行
 

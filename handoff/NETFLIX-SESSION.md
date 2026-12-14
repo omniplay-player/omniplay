@@ -165,3 +165,6 @@ qa 申請 8 次播放，計畫寫在 `handoff/G7-PLAY-qa.md`。lead 的意見：
      4. `catalog home` 通過時：B1～B3 的 catalog 與 browse、B3-PLAY A（2 次）與 B（最多 3 次）、B4-WIRE 與 B4-FIX 的真實帳號項目（最多 3 次 license，qa 先在 `handoff/G7-PLAY-qa.md` 寫出步驟再播）。
      5. G7-PLAY 第 7 次（release 失敗）最後，播之前通知 lead。之後 30 分鐘不播。
   4. G7-RETRY 的 REQ-PLAY-085 與 REQ-PLAY-080 需要使用者在網頁版占名額，不在這張租約。lead 另外請 coordinator 安排。
+- 13:3x lead 核對 qa 的追加步驟（`handoff/G7-PLAY-qa.md` 最後一段）：同意。
+  - b4a 的 `NFVIEW_INJECT_NET_ERR=60:30:msl` 也會擋 MSL 的 release。腳本第 100 秒按 q，在注入結束（第 90 秒）之後，release 不受影響。若 release 失敗（log 有 `license release failed`），照停止條件處理。
+  - b4a～b4c 會改變帳號上 81205851 的「繼續觀看」位置（b4c 播到片尾，最後停在約 300 秒）。這是驗收的預期副作用。

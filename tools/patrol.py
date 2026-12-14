@@ -2,7 +2,7 @@
 """Coordinator patrol (fallback to the hooks; run every 30 min). Read-only; prints findings.
   BLOCKED <pane> <name>     agent waits on a dialog/permission
   STALL   lead idle, Pending=<n>, swe working=<n>
-  UNDERUSED  fewer swe than CAP (3, +1 while an agent:urgent issue is open) with Pending tasks
+  UNDERUSED  fewer swe than CAP (4, +1 while an agent:urgent issue is open) with Pending tasks
   AWAIT-USER #N [TaskID]   open issues labelled agent:await-user (relay to the user)
   agent:hold issues are not counted as Pending.
   OK      nothing to do
@@ -50,7 +50,7 @@ for a in mine:
 lead = next((a for a in mine if a["name"] == "nf-lead"), None)
 swe = [a for a in mine if "swe" in a["name"] and a["agent_status"] == "working"]
 busy = [a for a in mine if a["agent_status"] == "working"]
-CAP = 3 + (1 if flags.get("agent:urgent") else 0)
+CAP = 4 + (1 if flags.get("agent:urgent") else 0)
 swe_alive = [a for a in mine if "swe" in a["name"]]  # every open swe tab holds a slot (also while its PR waits for review)
 if lead and lead["agent_status"] in ("idle", "done") and pending and len(swe_alive) < CAP:
     found.append(f"UNDERUSED swe {len(swe_alive)}/{CAP} working, Pending/Redo={len(pending)}: lead should dispatch next tasks")

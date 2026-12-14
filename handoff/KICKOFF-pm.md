@@ -147,3 +147,10 @@ v0.2.0 不做「重試」按鈕。需求拆成 2 條，按鈕另開任務 G7-RET
   3. 跳轉延遲在 v0.2.0 已寫進 changelog「未通過驗收，待重做」，使用者知道。v0.3.0 的 changelog 照樣寫進「已知問題」，註明在 v0.3.1 修正。
 - pick 到 `release/v0.3.0` 時，如果 TD-RENAME-CRATE 已改了路徑，由 platform 解衝突（lead 決定 58 的做法）。衝突太大無法 pick 時，lead 通知 pm，pm 改成只列 0.4.0。
 - v0.3.1 rc 的 qa 項目：G6-SEEK 重測（公開測試內容），以及 Netflix 跳轉的 `lowres=on|off` 紀錄（lead 決定 64 第 5 點）。
+
+### 使用者決定：預期不可行的平台與路徑無限延期（coordinator 轉達，2026-12-14）
+
+- 無限延期：Android、Android TV／Google TV、Fire TV、Tizen、iPhone、Windows 路徑 A（Widevine）、macOS 路徑 A（Widevine）。不再請使用者做確認實測。
+- 之後 webOS、Roku、tvOS 的研究結論是預期不可行時，pm 直接標成無限延期。
+- 保留的實測：iPad（T1-A）、Windows 路徑 B（PlayReady）、macOS 路徑 B（Safari FairPlay），以及 Disney+ 的 T1、T2、T4。
+- 研究名額優先給還沒研究的平台。pm 已改 `docs/platforms/roadmap.md` 第 1 節第 3 點、第 3 節與新增的第 4 節。

@@ -1245,3 +1245,80 @@ lead 決定：
 - 已發布的 `v0.3.0-rc.1` 附檔不改。
 
 **驗證：** platform 改完後，`python3 -I tools/release.py status` 正常結束，`rg -n 'netflix-player' tools/` 沒有結果。下一次 rc 或 promote 的 release 頁面附檔名稱是 `omniplay-` 開頭。
+
+### lead 決定 68：R-youtube 結論的處理（研究第 12 節 L1～L5）
+
+背景：R-youtube（issue #120，PR #121 第 2 次 review PASS，head 59ce4a0）的結論：
+- 網頁身分（`WEB` 用戶端加 Linux 上的 Chrome）可以取得一般影片，只有 SABR 串流。
+- 一般影片沒有加密。租借影片用 Widevine，模式與編碼不明。
+- 一般影片要 BotGuard 產生的 PO token。Premium 的影音可能不要，這點不確定（T13）。字幕一律要 PO token。
+- 串流網址要執行 `base.js` 的 `n` 與 signature 函式。
+- 免費帳號有用戶端插入與伺服器插入的廣告。
+
+**L2：同意執行 `base.js` 的 `n` 與 signature 函式（選項 A）。**
+- 理由：這是網頁用戶端的公開協定的一部分，網頁播放器也執行同一段程式（決定 56 的範圍）。它和內容金鑰、加密無關。
+- 條件：
+  1. 只在沙箱的 JavaScript 引擎內執行，例如 `rquickjs`。引擎沒有檔案、網路、行程與計時器以外的系統權限。
+  2. 只執行抽出的 `n` 與 signature 函式和它們相依的程式，不執行整個 `base.js`。
+  3. 每次執行有時間與記憶體上限。超過上限時播放失敗，畫面提示「服務協定改變」。
+  4. `base.js` 不放進 repo。測試用的副本存在 `~/.cache/omniplay/`。
+- 所以 REQ-CLR-001～007 的第 1 個里程碑維持 YouTube 一般影片（sa 4000172 的暫定），條件見 L1。
+
+**L1：不執行 BotGuard（選項 A）。第 1 版只支援 Premium，不顯示字幕。前提是 T13 成立。**
+- 理由：選項 B 用內嵌 WebKit 執行 BotGuard，但請求的 User-Agent 寫 Chrome。BotGuard 看到的瀏覽器家族和 User-Agent 不同，違反決定 56「User-Agent 寫實際的瀏覽器家族」。不採用這個組合。
+- 研究 1.2 節的 JSDOM 加空 canvas 函式是回報不實的環境資料，不採用。
+- T13 不成立（Premium 也要 PO token）時，YouTube 暫停，REQ-CLR 的里程碑改回 Tubi（pm 決定）。之後若要重新考慮 BotGuard，只能用同一個瀏覽器引擎的實際身分，例如內嵌 WebKitGTK 並送它實際的 User-Agent。這要另開研究，由 lead 另外決定。
+
+**L3：第 1 版只支援 Premium 帳號（選項 A）。**
+- 免費帳號在選片畫面與播放時顯示「不支援：需要 Premium」。不播放、不跳過、不封鎖任何廣告。
+- 做法和 D1 只支援無廣告方案相同（決定 59）。
+
+**L4：相依套件。**
+- 同意：protobuf（`prost`）、JavaScript 沙箱（`rquickjs`）。版本在派工時由 swe 在 PR 列出，lead 確認。
+- WebM 解封裝用現有的 libav，不新增套件。
+
+**L5：接受協定維護的成本。**
+- SABR、UMP 與 `base.js` 的程式集中在 YouTube 的模組，不散到 engine。
+- 協定解析失敗時，log 寫出失敗的欄位，畫面提示「服務協定改變」。不改用其他用戶端身分或其他串流。
+
+**租借影片：** 不在第 1 版。T5～T7 之後再判斷。CDM 目前只接 H.264（`src/cdm.rs:382`）。租借如果只有 VP9 或 AV1，要另開 CDM 的任務。
+
+**使用者要決定與實測的項目（經 coordinator）：**
+1. 使用條款（研究 1.6 節）：條款限制自動化存取、規避保護與反向工程。使用者判斷是否接受這個風險，以及服務可能停用帳號的風險。使用者同意前不派 YouTube 的開發任務。
+2. 使用者有沒有 Premium 帳號。沒有時，第 1 版沒有可測的帳號，YouTube 暫停。
+3. 實測（qa 執行，帳號操作由使用者）：T1、T3、T8、T9、T13。T13 要等 L2 的沙箱程式完成。T4～T7、T10～T12 之後再排。
+
+**開發任務（使用者同意第 1 項後派）：**
+- Y-SABR：SABR 請求與 UMP 回應的解析。用合成資料做單元測試，不連服務。
+- Y-JSC：`base.js` 的 `n` 與 signature 函式抽取，在 `rquickjs` 沙箱執行。
+- Y-PLAY、Y-CATALOG、Y-LOGIN：等 T1、T3、T13 的結果，再由 lead 拆分。
+
+### lead 決定 69：研究 PR 不列進版本，用 `--force` 合併
+
+背景：0.3.0 切線後，`issue.py merge` 在 PR #96 擋下 platform 的合併。理由是 X0-*、X1-*、R-* 不是 0.4.0 的目標任務（platform 在 issue #95 回報）。
+
+**決定：**
+- 研究任務不列進任何版本的目標任務。它們只有文件，不影響執行檔。
+- platform 用 `--force` 合併這 12 個 PR：#96、#98、#102、#104、#106、#109、#111、#113、#115、#117、#119、#121。順序照 platform 的佇列，#119 在 #111 之後。
+- `--force` 只用在只改 `docs/` 的 PR。#119 另有 `tools/macos/`，它不在 build 與 release 的範圍內，所以同樣適用。
+- 之後的研究 PR 照這個規則，不用再問 lead。
+
+**PR #84（DEF-RELEASE-LOG）：** 不用 `--force`。它改 `src/browse.rs` 等 5 個檔案，會改變 log，是 0.4.0 的修正。請 pm 把 DEF-RELEASE-LOG 加進 `docs/releases/next.md` 的 0.4.0 目標任務。之後 platform 照常合併，排在 TD-MULTISRC（#122）合併之前，以免和它的 `src/browse.rs` 衝突。
+
+**決定 69 補充（pm b8647a5）：** pm 把 12 個研究任務加進 0.4.0 的目標任務。版本範圍由 pm 決定，所以照 pm 的做法：platform 照常合併，不用 `--force`。決定 69 的 `--force` 規則取消。之後的研究任務由 pm 在 review PASS 時加進當時的下一版。PR #84（DEF-RELEASE-LOG）還要 pm 加進 0.4.0 的目標任務。
+
+**決定 69 補充 2（定案，pm 9944dbe）：** pm 撤回 b8647a5，研究任務移出 0.4.0 的目標任務，DEF-RELEASE-LOG 加進 0.4.0。所以回到決定 69 的原文：研究 PR 不列進版本，platform 用 `--force` 合併。上一則補充取消。PR #84 照常合併，不用 `--force`。
+
+**決定 59 補充 3（D0 qa 觀察，`docs/qa/D0.md`，2026-12-14）：**
+
+觀察 2：音訊的解密路徑。lead 確認 Disney+ 沿用現有做法：音訊用 CDM `Decrypt` 解密，再用 libav 解碼。
+- 依據 1：AGENTS.md 禁止的例子是「CDM 的影片只解密路徑」。同一份硬界線另外寫「解密後的音訊只留在本程序記憶體中」，所以音訊的解密在程序內是允許的。
+- 依據 2：決定 61 補充（Android 音訊）已用同一個解讀：解密後的音訊只留在本程序記憶體中，不寫檔，不送到其他程序。
+- 這個解讀適用所有服務，不只 Disney+。研究文件第 266 行的寫法正確，不用改。
+- 影片仍只走 `DecryptAndDecodeFrame`。D1-PLAY 的 review 要檢查：音訊 PCM 沒有寫檔、沒有送到其他程序。影片沒有呼叫 `Decrypt`。
+
+觀察 3：T1 與 T9 會連到 Disney+ 的網域。
+- T1：照決定 59，由使用者在自己的 Chrome 做（和 T2、T4 一起），經 coordinator 安排。
+- T9：要 D1-CATALOG 完成後才能做，由 qa 用 Disney+ 的租約（M4）執行，lead 到時候排程。
+
+觀察 1：「有條件可行」的結論寫法符合 plan.md 第 3 節，不用改。

@@ -1,10 +1,13 @@
 //! nfview: native GUI player. Entry only dispatches; each command lives in commands/<name>.rs.
+//! No arguments, or options only (`--fake <dir>`): the browse window, as `browse` (REQ-CLI-050).
 mod commands;
 
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.split_first() {
+        None => commands::run("browse", &[]),
+        Some((cmd, _)) if matches!(cmd.as_str(), "--help" | "-h" | "help") => commands::run("help", &[]),
+        Some((cmd, _)) if cmd.starts_with('-') => commands::run("browse", &args),
         Some((cmd, rest)) => commands::run(cmd, rest),
-        None => commands::run("help", &[]),
     }
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Release lines for netflix-player (modeled on oh-my-moda release.sh, local build).
+"""Release lines for omniplay (modeled on oh-my-moda release.sh, local build).
 
 Usage (run from anywhere; operates on the main tree that contains this file):
   release.py status                      read-only: lines, rc/final tags, plan
@@ -289,7 +289,7 @@ def cmd_rc(a):
 
 
 def tarball(tag, dest):
-    out = INSTALL / f"netflix-player-{tag}-x86_64-linux.tar.gz"
+    out = INSTALL / f"omniplay-{tag}-x86_64-linux.tar.gz"
     with tarfile.open(out, "w:gz") as t:
         for name in BINS:
             t.add(dest / name, arcname=name)

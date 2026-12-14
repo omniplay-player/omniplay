@@ -1,0 +1,15 @@
+[package]
+name = "probe"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Standalone project: not a member of the main workspace (X1-macos-buildprobe).
+[workspace]
+
+[dependencies]
+objc2 = { version = "0.6.5", features = ["unstable-static-class"] }
+objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "AVPlayer"] }
+
+[profile.release]
+strip = false

@@ -177,7 +177,9 @@ D1 的共同條件（lead 決定 59）：
 
 來源是 lead 決定 54（`handoff/KICKOFF-lead.md`）。沒有加密的內容可以用 libav 在本程序內解碼。加密內容的界線不變。
 
-libav 解碼路徑由第 1 個用到它的服務任務實作。依 `docs/multiservice/roadmap.md` 的服務順序，暫定是 YouTube 一般影片的開發任務，本節里程碑暫寫「YouTube 一般影片（暫定）」。R-youtube 確認一般影片沒有加密後，pm 通知最終任務 ID，sa 再對齊（pm，a3b8d17）。路徑不加新的相依套件，不加 feature flag。
+libav 解碼路徑由第 1 個用到它的服務任務實作。依 `docs/multiservice/roadmap.md` 的服務順序，暫定是 YouTube 一般影片的開發任務，本節里程碑暫寫「YouTube 一般影片（暫定）」。R-youtube 確認一般影片沒有加密。
+
+lead 決定 68 維持這個暫定，條件是研究文件的 T13 成立（Premium 的影音不需要 PO token）。T13 不成立時，YouTube 暫停，里程碑改回 Tubi，由 pm 決定。最終任務 ID 由 pm 通知，sa 再對齊。路徑不加新的相依套件，不加 feature flag。
 
 用詞：
 
@@ -193,6 +195,43 @@ libav 解碼路徑由第 1 個用到它的服務任務實作。依 `docs/multise
 | REQ-CLR-005 | CDM 路徑失敗時，播放器顯示錯誤，不改用 libav。播放器不另外尋找不加密或保護較低的串流。 | `cargo test` 注入 CDM 失敗：結果是錯誤，沒有建立 libav 解碼器，沒有多送 manifest 請求。review 檢查程式碼：加密判斷之後沒有回到 libav 的路徑。 | YouTube 一般影片（暫定） |
 | REQ-CLR-006 | libav 解碼後的畫面與音訊只留在本程序記憶體中。播放器不寫檔，不經管線送到其他程序，不把分段存到磁碟。 | 播放不加密串流 60 秒時，照 REQ-PLAY-112 檢查 `/proc/<pid>/fd`，結果相同。照 REQ-PLAY-113 檢查新檔案，沒有分段檔。 | YouTube 一般影片（暫定） |
 | REQ-CLR-007 | 服務在串流中插入的廣告（SSAI）照原樣播放。播放器不移除、不跳過、不改寫廣告片段。 | 用測試檔：HLS 播放清單有 `#EXT-X-DISCONTINUITY` 隔開的廣告分段。播放完，log 的已播分段數和播放清單的分段數相同。review 檢查程式碼：沒有辨識或跳過廣告的邏輯。 | YouTube 一般影片（暫定） |
+
+## 12. YouTube
+
+來源是 R-youtube 的研究文件（PR #121，`docs/youtube/research.md`）與 lead 決定 68。Y-SABR、Y-JSC 已登錄 backlog（pm，96eba50）。Y-PLAY、Y-CATALOG、Y-LOGIN 在 T1、T3、T13 之後由 lead 拆分，本節暫用 Y-PLAY。使用者同意使用條款的風險前，不派 YouTube 的開發任務。
+
+第 1 版的範圍：
+
+- 只支援 Premium 帳號。免費帳號顯示不支援，不播放。
+- 只播一般影片。一般影片沒有加密，走第 11 節的 libav 路徑。租借影片不在第 1 版。
+- 不顯示字幕。字幕要 BotGuard 產生的 PO token，第 1 版不執行 BotGuard。
+- 服務 id 是 `youtube`（`docs/multiservice/plan.md` 第 9 節，lead 9fd1669）。
+
+### 12.1 base.js 函式
+
+| REQ-ID | 敘述 | 驗收條件 | 里程碑 |
+|---|---|---|---|
+| REQ-YT-001 | 播放器只在沙箱的 JavaScript 引擎內執行 `base.js` 的 `n` 與 signature 函式。引擎沒有檔案、網路、行程的權限。計時器以外的系統功能都不提供。 | `cargo test` 在沙箱內各執行 1 次讀檔、送網路請求、開行程的程式，3 次都失敗，沒有產生檔案或連線。review 檢查程式碼：引擎沒有註冊檔案、網路、行程的函式。 | Y-JSC |
+| REQ-YT-002 | 播放器只把抽出的 `n` 與 signature 函式和它們相依的程式交給沙箱，不執行整個 `base.js`。 | `cargo test` 用合成的假 `base.js` 檢查。假檔案的頂層程式會設定 1 個全域旗標。執行 `n` 與 signature 函式後，旗標沒有設定，函式的結果和假檔案的預期值相同。 | Y-JSC |
+| REQ-YT-003 | 每次執行有時間上限與記憶體上限。超過上限時，播放失敗，畫面提示「服務協定改變」，log 寫出超過的是哪一個上限。 | `cargo test` 各執行 1 次無窮迴圈與大量配置記憶體的函式。2 次都在上限內停止，回傳錯誤，錯誤指出時間或記憶體。 | Y-JSC |
+| REQ-YT-004 | `base.js` 不放進 repo。測試用的副本存在 `~/.cache/omniplay/`。單元測試只用合成的假檔案。 | `git ls-files` 的結果沒有 `base.js` 的副本。review 檢查 `tests/fixtures/` 的 JavaScript 檔都是合成的。 | Y-JSC |
+
+### 12.2 SABR 與 UMP
+
+| REQ-ID | 敘述 | 驗收條件 | 里程碑 |
+|---|---|---|---|
+| REQ-YT-010 | 播放器產生 SABR 請求，解析 UMP 回應。SABR、UMP 與 `base.js` 的程式只放在 YouTube 的模組，engine 不含這些程式。 | `cargo test` 用合成的 UMP 資料檢查：每個區塊的種類、長度與媒體資料和合成資料相同。測試不連服務。`rg -n -i -w 'sabr|ump' src/engine.rs` 沒有結果。 | Y-SABR |
+| REQ-YT-011 | 協定解析失敗時，播放失敗，log 寫出失敗的欄位，畫面提示「服務協定改變」。播放器不改用其他用戶端身分，不改要其他串流。 | `cargo test` 用 3 種損壞的合成 UMP 資料：長度錯誤、種類不明、資料被截斷。每種都回傳錯誤，錯誤寫出欄位名稱。review 檢查程式碼：錯誤之後沒有改用其他身分或串流的程式。 | Y-SABR |
+
+### 12.3 帳號與播放
+
+| REQ-ID | 敘述 | 驗收條件 | 里程碑 |
+|---|---|---|---|
+| REQ-YT-020 | 播放器宣告網頁用戶端（`WEB`）與 Linux 上的 Chrome。播放器不用其他用戶端身分，例如 Android、iOS、TV 的用戶端。 | `cargo test` 檢查 YouTube 請求的 User-Agent 含 `Linux` 與 `Chrome`，用戶端名稱是 `WEB`。review 檢查程式碼：沒有其他用戶端名稱，沒有違反 REQ-XPL-025 的身分宣告。 | Y-PLAY |
+| REQ-YT-021 | 播放器不執行 BotGuard，不產生 PO token，不回報不實的環境資料，例如假的 DOM 或空的 canvas 函式。 | review 檢查程式碼與相依套件：沒有 BotGuard 的程式，沒有模擬瀏覽器環境的套件。 | Y-PLAY |
+| REQ-YT-022 | 帳號不是 Premium 時，選片畫面與播放時顯示「不支援：需要 Premium」。播放器不播放，不跳過、不封鎖任何廣告。 | `cargo test` 用免費帳號的假回應檢查：結果是「不支援」，沒有送出串流請求。review 檢查程式碼：沒有辨識、跳過或封鎖廣告的程式。 | Y-PLAY |
+| REQ-YT-023 | 第 1 版不顯示 YouTube 的字幕。字幕選單只有「關閉」。播放器不送字幕請求。 | `cargo test` 用假的 HTTP 回應播放 1 部影片：沒有字幕請求。review 檢查字幕選單的程式：YouTube 的影片只有「關閉」。 | Y-PLAY |
+| REQ-YT-024 | Premium 帳號的一般影片經 libav 播放。log 有 `service=youtube` 與 `path=clear`。 | 選做（研究文件 T13 之後）：qa 用使用者的 Premium 帳號播放 1 部一般影片 60 秒。10 秒內出現畫面與聲音，log 有 `service=youtube` 與 `path=clear`，沒有解碼錯誤。 | Y-PLAY |
 
 ## 決定紀錄
 
@@ -210,3 +249,4 @@ libav 解碼路徑由第 1 個用到它的服務任務實作。依 `docs/multise
 | D1 拆分 | D1 拆成 D1-HLS、D1-LOGIN、D1-CATALOG、D1-PLAY、D1-PROFILE（暫定）。只支援無廣告方案，身分宣告 Linux 上的 Chrome，只給 480p 時照樣接受。Axinom 的 CBCS 測試內容算公開測試內容 | lead 決定 59、pm（backlog e892ff7） |
 | D1-HLS 的測試內容 | Angel One（HLS `cenc`、clear lead、`EXT-X-DISCONTINUITY`、WebVTT）與 Axinom（HLS `cbcs`、`EXT-X-BYTERANGE`）。開發指令是 `test-hls <cenc|cbcs> [秒數]`。字幕先用 Angel One 驗收，T4 結果不是 WebVTT 時再改派 | lead 決定 60 |
 | HLS `SAMPLE-AES` 的解讀 | 「判定不支援」限制的是播放器自己取得金鑰解密。金鑰由平台 DRM 處理時（Widevine `KEYFORMAT` 經 CDM，FairPlay `skd://` 經 AVContentKeySession），走決定 55 的 2 種路徑之一，不在限制內 | lead 決定 62 |
+| YouTube 第 1 版 | 只支援 Premium，免費帳號顯示不支援。不顯示字幕，不執行 BotGuard。`base.js` 的 `n` 與 signature 函式只在沙箱執行，有時間與記憶體上限。REQ-CLR 的里程碑維持 YouTube 一般影片，條件是 T13 成立 | lead 決定 68 |

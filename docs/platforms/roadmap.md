@@ -34,7 +34,7 @@
 | 2 | Android（手機、平板） | X0-android | 超過 30 億 | 活躍裝置 | 2026-05 | Google I/O 2026，二手報導 https://techeconomy.ng/12-major-andriod-annoucements-at-google-i-o-2026-gemini-ai-transforms-smartphones | Google 沒有寫明是月活躍。X0-android 結論：預期不可行，等 T1 實測（lead 決定 61） |
 | 3 | iOS（iPhone、iPad） | X0-ios | 超過 16 億（只算 iPhone） | 使用中的 iPhone（估計） | 2026 年底預估 | Morgan Stanley，引自 AppleInsider https://appleinsider.com/articles/26/11/17/iphone-relatively-safe-while-the-rest-of-the-smartphone-market-contracts | 加上 iPad 後多於 Windows。Apple 全產品活躍裝置超過 25 億（Apple 8-K，2025-12-27）。X0-ios 結論：iPhone 預期不可行，iPad 要實測，等 T1（lead 決定 62） |
 | 4 | Windows | X0-windows | 超過 16 億 | 月活躍裝置 | 2026-04-29 | Microsoft FY26 Q3 https://www.microsoft.com/en-us/investor/events/fy-2026/earnings-fy-2026-q3 | X0-windows 結論：路徑 A 預期不可行，路徑 B 要實測，等 T1、T3（lead 決定 63） |
-| 5 | Android TV／Google TV | X0-androidtv | 超過 3 億 | 月活躍裝置 | 2026-05-19 | Google Android Developers Blog https://android-developers.googleblog.com/2026/05/increase-google-tv-app-discovery.html | |
+| 5 | Android TV／Google TV | X0-androidtv | 超過 3 億 | 月活躍裝置 | 2026-05-19 | Google Android Developers Blog https://android-developers.googleblog.com/2026/05/increase-google-tv-app-discovery.html | X0-androidtv 結論跟著 Android 的 T1 |
 | 6 | Fire TV | X0-firetv | 超過 3 億 | 累計售出裝置 | 2026-01 | Amazon https://www.aboutamazon.com/news/devices/new-fire-tv-upgrades-features-2026 | 累計數，排在同數字的活躍數之後 |
 | 7 | Samsung Tizen | X0-tizen | 約 2.7 億 | 累計出貨的智慧電視 | 2023 年底 | Samsung，引自 invidis https://invidis.com/news/2024/06/tizen-os-270m-devices-run-on-samsung-platform/ | 數字已過時 |
 | 8 | macOS | X0-macos | 約 2.6 億 | Mac 安裝基數（估計） | 2026-04 | Horace Dediu，引自 MacDailyNews https://macdailynews.com/2026/04/14/mac-user-base-could-double-over-the-next-decade-horace-dediu/ | |

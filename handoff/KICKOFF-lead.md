@@ -1174,3 +1174,20 @@ TD-ONEBIN-TOOLS 的範圍：
 **補充（review 小問題 2）：** 讀回畫面的禁用清單加上 `AVSampleBufferVideoRenderer.copyDisplayedPixelBuffer`（REQ-XPL-021）。之後的程式碼 review 要檢查。iOS 的做法 B 同樣適用。
 
 **T1（使用者在自己的 Mac 做）之前不派 macOS 的開發任務。**
+
+**決定 65 補充（使用者回覆 L2，2026-12-14）：** macOS 與 iOS 都在 Linux 上用 xtool 的 Darwin SDK 建置。使用者接受 Apple SDK 的使用條款（coordinator 轉達）。
+
+lead 查到的現況（只讀檔案，沒有建置）：
+- xtool 的 SDK 套件 `~/.swiftpm/swift-sdks/darwin.artifactbundle` 含 `MacOSX.sdk`、`iPhoneOS.sdk`、`iPhoneSimulator.sdk`。
+- `swift-sdk.json` 的 target triple 有 `arm64-apple-macosx` 與 `x86_64-apple-macosx`。
+- 連結器是 `toolset/bin/ld64.lld`。
+- 所以 SDK 與連結器都有 macOS 目標。還不確定的是：xtool 指令本身能不能打包 macOS 的 `.app`，以及 Rust 的 `aarch64-apple-darwin` 能不能用這套 SDK 與 `ld64.lld` 連結。
+
+**新任務 X1-macos-buildprobe（研究，不需要 Mac，不播放）：**
+1. 用這套 SDK 與 `ld64.lld`，把 1 個最小的 Rust 程式編成 `aarch64-apple-darwin`。程式經 `objc2` 連結 AVFoundation。
+2. 確認 xtool 能不能打包 macOS 的 `.app`。不能時，寫出手動組 `.app` 的步驟（`Info.plist`、目錄結構）。
+3. 用 `rcodesign` 做 ad-hoc 簽章，確認簽章結構正確（`rcodesign verify`）。
+4. 不在 Mac 上執行。能不能啟動，等使用者有 Mac 時再測。
+5. 結果補進 `docs/platforms/macos/research.md` 的 5.5 節，並寫進本決定紀錄。
+
+排在下一個空出的 swe 名額，先於 X0-roku。它和 T1 無關，T1 之前也可以做。

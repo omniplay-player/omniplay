@@ -59,3 +59,13 @@
 - 每次的 log 都沒有 cookie、token 與帶 query 的網址。
 - b4b：`home1.txt` 沒有 81205851，照計畫開「繼續觀看」第 1 部。
 - b3a 的 CPU 30.6%、PSS 333 MiB 只記錄（load 5.47，沒有經 lowload）。
+
+## 00:4x qa 報告完成（v0.3.0-rc.1，32 個任務）
+
+- 32 份 `docs/qa/<ID>.md` 都有 `**版本：** v0.3.0-rc.1`（commit `f95ae0c` 與前一筆）。
+- `tools/release.py promote 0.3.0 --check`：qa 報告都通過。剩下的 WAIT 是 pm 的項目：B1、B3、B3-PLAY、B4-WIRE、DEF-CATALOG-SITE、B4-FIX 的 backlog 是 `Merged`，`docs/changelog.md` 沒有 `## v0.3.0`。
+- 要 pm 判定的項目：
+  - B3-PLAY 條件 7（REQ-BRW-062）：CPU 27.1% PASS。PSS 327 MiB 超過 300 MiB。單獨 `test-play` 也是 325～326 MiB。組成見 TD-PSS-BUDGET。
+  - B1：Q2、Q10、REQ-BRW-002、003 要和網頁版對照，qa 沒有網頁版，只記錄。Q13 沒有重測（main 已測）。
+  - G7-RETRY、DEF-E123-MSG：只用 `NFVIEW_FAKE_E123` 測。真實 E123 要使用者占住名額。
+  - DEF-SUB-BG 的 CPU 與 TD-PSS-BUDGET 的 PSS 量測是 `lowload=0`，只記錄。判定項目不受影響。

@@ -31,7 +31,6 @@
 - GitHub repo 改名（`wusung/netflix-player` 改成 `wusung/omniplay`）：coordinator 執行，時間在 v0.2.0 正式版 promote 之後。promote 完成時，pm 通知 coordinator 開始（使用者要求，2026-12-14）。
 - 0.3.0 rc 套件的追加項目（qa 在 rc 上做，pm 登錄）：
   - DEF-SUB-BG：REQ-PLAY-056 第 5 項的 CPU 數值。只記錄，不判定。swe 的低負載量測等 3600 秒逾時，沒有數值（issue #85 lead 留言）。量測照 `docs/workflow/measure.md`，用 `tools/lowload.sh --max 4`。底框不透明度 0 與 60 各量 1 次。
-  - DEF-SUB-BG：播放 Netflix 時，程式拒絕 `NFVIEW_UI_SCRIPT` 的 `shot=`。只看拒絕訊息，不產生截圖。
 - DEF-SEARCH：真實帳號搜尋全部沒有結果、影集只有 1 季（B1、B3 的缺陷，triage 查根因）。
 - 範圍凍結（pm，2026-12-14）：0.3.0 不再加新任務。剩下的任務合併後就切線。新任務排進下一版。 例外：0.3.0 任務的缺陷仍列進 0.3.0。
 - Netflix 實測需要 qa 申請租約（`handoff/NETFLIX-SESSION.md`）。B3-PLAY、G7-RETRY、B4-WIRE 的 Netflix 驗收儘量排在同一張租約內。

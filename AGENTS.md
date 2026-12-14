@@ -35,16 +35,21 @@ sa（REQ）→ pm（backlog Pending）→ lead（worktree＋交接單）→ swe-
 1. sa 把需求寫成 `docs/requirements/<主題>.md`，每條有 REQ-ID 與驗收條件，完成後通知 pm。
 2. pm 在 `tasks/backlog.md` 登錄任務與狀態（`Pending → In Progress → Merged → Done`，失敗 `Redo`），通知 lead。
 3. lead 從 main 建 worktree：`git worktree add ../wt/<TaskID>-swe-N/netflix-linux-poc -b <TaskID>`，寫交接單 `handoff/<TaskID>.md`。任務 ID 格式：`<里程碑>-<名稱>`，例如 `G3-VIDEO`。
-4. lead 開 swe tab：`herdr tab create --workspace w1A --label swe-N --cwd <worktree>`。
-   - 啟動：`herdr agent start <名稱> --kind claude --pane <pane>`。名稱和其他 workspace 重複時，改用 `nf-swe-N`。
-   - 新 worktree 第一次啟動會出現信任資料夾的確認畫面。送 `down`、`enter` 選 Yes。
-   - 派工：`herdr agent prompt <pane> "請執行 <交接單絕對路徑>"`。
+4. lead 開 swe tab：`python3 -I tools/agent_tab.py swe-N <agent 名稱> <worktree> <交接單絕對路徑>`。腳本處理信任資料夾的確認畫面，等 agent 就緒後送出交接單。agent 名稱和其他 workspace 重複時，改用 `nf-swe-N`。
 5. swe 完成後，在交接單 Reply 區寫結果，通知 lead（`w1A:p8`）。
-6. lead 寫 diff 檔 `handoff/.review/<TaskID>.diff` 與 review 單 `handoff/<TaskID>-review.md`，開 review tab（`--disallowedTools Bash,NotebookEdit`）。
+6. lead 寫 diff 檔 `handoff/.review/<TaskID>.diff` 與 review 單 `handoff/<TaskID>-review.md`，用 `tools/agent_tab.py` 開 review tab（`-- --disallowedTools Bash,NotebookEdit`）。review 寫完判定後，hook 自動通知 lead。
 7. review 判定 PASS：lead 通知 platform。FAIL：lead 把理由附在交接單，送回原 swe 修正，再審一次。
 8. platform 在主 tree 執行 `git merge --no-ff <TaskID>`、`cargo build --release`、`cargo test`，寫測試報告，刪除 worktree（分支保留），關 swe 與 review tab，通知 qa 與 pm。build 或 test 失敗時不合併，通知 lead。
 9. qa 依交接單的驗收條件與一行試播，用主 tree 的執行檔實測，寫 `docs/qa/<TaskID>.md`，通知 pm。
 10. pm 判定 Done 或 Redo，更新 backlog。Redo 時通知 lead 重派。
+
+## 自動推進機制
+
+規則正本是 `docs/workflow/hooks.md`。重點：
+
+- 不要用 `AskUserQuestion` 問使用者。hook 會擋下並把問題轉給 coordinator。需求問題問 pm，技術問題問 lead。
+- 由「請執行 <交接單>」開始的一輪，結束前要寫好 Reply 區，並通知下一棒。hook 會檢查。
+- 停在權限提示或對話框時，hook 會通知 coordinator。
 
 ## 出版
 

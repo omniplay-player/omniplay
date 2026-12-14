@@ -1,0 +1,52 @@
+# 自動推進機制
+
+agent 之間靠 `herdr agent prompt` 互相通知。這份文件說明哪些機制在通知漏掉或 agent 卡住時把流程接回來。
+
+## Claude Code hooks
+
+設定在 `.claude/settings.json`，腳本在 `tools/hooks/`。主 tree 與從 main 開的 worktree 都會載入。coordinator 的 session 不受影響（以 `tools/hooks/coordinator.json` 的 `session_id` 判斷）。
+
+| hook | 腳本 | 觸發時機 | 動作 |
+|---|---|---|---|
+| `PreToolUse`（`AskUserQuestion`） | `ask_guard.py` | agent 想跳出選單問使用者 | 把問題轉給 coordinator，擋下選單。agent 改成在交接單寫 Needs Clarification，並通知 pm 或 lead |
+| `Notification` | `notify.py` | agent 停在權限提示或對話框 | 通知 coordinator（同一個 pane 5 分鐘內只通知一次）。一般的閒置通知不轉 |
+| `Stop` | `stop_guard.py` | agent 結束一輪 | 這一輪由「請執行 <交接單>」開始時，檢查兩件事：Reply 區有內容、已經用 `herdr agent prompt` 通知下一棒。缺一項就擋下一次，要 agent 補上 |
+
+`Stop` hook 的特例：
+
+- `KICKOFF-*` 交接單不檢查通知。
+- review 單（`*-review.md`）不檢查通知，因為 review tab 沒有 Bash。改由 hook 在判定寫入後自動通知 lead（`coordinator.json` 的 `lead`），每個判定只通知一次。
+
+hooks 只在 session 啟動時載入。改了 `.claude/settings.json` 或 hook 腳本的行為後，要重啟 agent 才生效：
+
+1. 取得 session id：`herdr agent get <pane>`，讀 `agent_session.value`。
+2. 在 pane 送 `/exit`。
+3. 執行 `herdr agent start <名稱> --kind claude --pane <pane> -- --resume <session id>`。對話內容會保留。
+
+## 開 tab：`tools/agent_tab.py`
+
+lead 開 swe 與 review tab 時一律用這支腳本：
+
+```
+python3 -I tools/agent_tab.py <tab 名稱> <agent 名稱> <cwd> [交接單絕對路徑] [-- claude 參數]
+```
+
+- 新 worktree 第一次啟動會出現信任資料夾的確認畫面，腳本自動選 Yes。
+- 腳本等 agent 就緒後才送「請執行 <交接單>」。
+- agent 名稱已經有人用時，腳本失敗並提示換名稱，例如加上 `nf-` 前綴。
+- review tab 範例：`python3 -I tools/agent_tab.py review nf-review-8 <主 tree>/handoff/.review <主 tree>/handoff/G6-review.md -- --disallowedTools Bash,NotebookEdit`
+
+## 巡查：`tools/patrol.py`
+
+coordinator 每 30 分鐘執行一次，當作 hooks 的備援。腳本只讀，輸出下列結果：
+
+| 輸出 | 意思 | coordinator 的處理 |
+|---|---|---|
+| `BLOCKED <pane> <名稱>` | agent 停在對話框或權限提示 | 看畫面。需要使用者的事轉給使用者，其他的直接處理 |
+| `STALL ...` | lead 閒置、backlog 還有 Pending 或 Redo，而且沒有 agent 在工作 | 查是哪一棒漏了通知，補送通知 |
+| `OK ...` | 沒有要處理的事 | 不動作 |
+
+## 機制處理不了的事
+
+- 只有使用者能做的事：Netflix 登入、要靠人耳或人眼確認的驗收、效能目標的取捨。hooks 只能把這些事集中送到 coordinator。
+- 用量上限：沒有 hook 可以偵測。coordinator 巡查時看 statusline 的週用量。

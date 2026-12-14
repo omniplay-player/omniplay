@@ -1701,10 +1701,13 @@ fn licensed<C, L: ?Sized>(
     run: impl FnOnce(&mut C) -> Result<()>,
     release: impl FnOnce(&mut L),
 ) {
+    // Set before the stop check: a `shutdown` that runs between the check and the request
+    // still sees it and prints the wait message (G7-PLAY review N2).
+    sh.licensing.store(true, Ordering::SeqCst);
     if sh.stopped() {
+        sh.licensing.store(false, Ordering::SeqCst);
         return;
     }
-    sh.licensing.store(true, Ordering::SeqCst);
     let got = get(lic, c);
     sh.licensing.store(false, Ordering::SeqCst);
     if let Err(e) = got {
@@ -2197,6 +2200,7 @@ mod tests {
         sh.stop.store(true, Ordering::SeqCst);
         let (l, runs, err) = run_licensed(&sh, false, |_| Ok(()));
         assert_eq!((l.licensed, runs, l.released, err), (0, 0, 0, None));
+        assert!(!sh.licensing.load(Ordering::SeqCst), "flag cleared when no request is sent (N2)");
     }
 
     fn bx(t: &[u8; 4], body: &[u8]) -> Vec<u8> {

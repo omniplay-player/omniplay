@@ -1197,3 +1197,38 @@ lead 查到的現況（只讀檔案，沒有建置）：
 - 保留要實測的項目：iPad（T1-A）、Windows 路徑 B、macOS 路徑 B、Disney+ 的 T1、T2、T4。
 - 之後 webOS、Roku、tvOS 的研究判定預期不可行時，直接無限延期，不排實測。
 - 研究名額的順序：X0-webos（進行中）→ X0-roku → X0-tvos → X1-macos-buildprobe。尚未研究的平台優先，所以 buildprobe 改排在最後（取代決定 65 補充的排序）。
+
+**決定 65 補充 2（X1-macos-buildprobe 結果與使用者沒有 Mac，2026-12-14）：**
+
+X1-macos-buildprobe（issue #118，PR #119 review PASS，head 2e17acd）的結果：
+- Rust 的 `aarch64-apple-darwin` 用 xtool 的 `MacOSX.sdk` 與 `ld64.lld` 可以連結。產出 `Mach-O 64-bit arm64 executable`，連結 `AVFoundation.framework`。
+- xtool 不能打包 macOS 的 `.app`。來源：xtool `Planner.swift` 334–345 與 `Packer.swift` 376–394（commit `5ecb327`）。改用手動組 `.app`，步驟在 `docs/platforms/macos/research.md` 5.5 節。
+- `rcodesign verify` 對 `.app` 一定失敗。這是工具的限制（apple-codesign 0.29.0 `src/cli/mod.rs` 1797–1803），不是簽章的問題。
+
+lead 決定：
+- 接受替代的簽章檢查：`rcodesign verify` 只能輸出 PR 列出的 3 行已知訊息，並比對 Info.plist 與 CodeResources 的雜湊。
+- 一行試播改成 `tools/macos/build-probe.sh`，結束碼 0 就是通過。qa 不用 `rcodesign verify Probe.app` 判定。
+- PR #119 在 PR #111 之後合併，兩個都等 0.3.0 切線。
+
+使用者回覆（coordinator 轉達）：使用者沒有 Mac。
+- macOS 路徑 B 的 T1 與 `.app` 的啟動測試改成無限延期，等使用者有 Mac 才做。處理方式和預期不可行的項目相同。
+- macOS 不再派開發任務。
+- 保留要實測的項目改成：iPad（T1-A）、Windows 路徑 B、Disney+ 的 T1、T2、T4。
+
+### lead 決定 66：YouTube 排第 1 與 R-youtube 的研究範圍
+
+背景：使用者決定「把 yt player 加入，排前面」（coordinator 轉達，2026-12-14），取代「YouTube 排最後」。pm 已登錄 R-youtube（a3b8d17），sa 把 REQ-CLR 的里程碑暫定改成 YouTube 一般影片（4000172）。
+
+**Y1：派工順序。** 下一個空出的 swe 名額派 R-youtube（swe-74）。`docs/multiservice/plan.md` 第 10 節同步改成 YouTube 排第 1。一次最多 1 個研究任務的規則不變。
+
+**Y2：研究範本。** `research-template.md` 要等 D0 合併後才寫。R-youtube 先用 plan.md 第 3 節的 9 個問題，加上本決定 Y3 的項目。D0 的文件在分支 `D0` 的 `docs/disney/research.md`，可以當格式參考。
+
+**Y3：YouTube 特有的風險，研究要先回答。**
+1. 身分：只用網頁用戶端（Linux 上的 Chrome）的身分。不可以用 Android、iOS、電視或其他 App 的用戶端身分（innertube 的 client name、version、API key）。只有其他用戶端身分才能播時，判定不可行（決定 56、REQ-XPL-025）。
+2. 網頁用戶端的證明機制：播放是否需要 PO token、BotGuard 或類似的證明。如果需要，寫出取得方式與它要執行什麼程式。研究不決定能不能用，由 lead 依結果決定。不可以偽造或重放別人的 token。
+3. 播放清單與網址：串流網址的取得方式（signature、`n` 參數、SABR）。如果這些要執行服務的 JavaScript，寫出要執行的範圍。研究不決定能不能用，由 lead 依結果決定。
+4. 加密狀態：一般影片、租借影片、Premium 各自有沒有加密，以及判斷方式（manifest 與分段的訊號）。有 1 個加密訊號，就走 CDM `DecryptAndDecodeFrame`（決定 54）。
+5. 廣告：YouTube 的廣告是用戶端插入還是伺服器插入。不可以跳過或封鎖廣告。用戶端插入時，寫出播放器要怎麼照原樣播放。
+6. 使用條款：服務對非官方用戶端的條款。只寫事實與來源，由使用者判斷。
+
+**Y4：界線。** 只讀公開資料與開源程式（例如 yt-dlp、NewPipe、Invidious 的原始碼）。不送請求到 YouTube，不登入，不播放。參考實作用了其他用戶端身分或繞過的做法時，只記錄，不採用。

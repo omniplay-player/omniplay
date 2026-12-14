@@ -1,10 +1,9 @@
 //! nfpoc: development-only POC commands (not installed by a release).
 
-use omniplay::{bench, cdm, mp4, netflix, storage_dir, DEFAULT_CDM};
+use omniplay::{bench, cdm, mp4, netflix, storage_dir, testcontent, DEFAULT_CDM};
 
 use anyhow::{bail, Result};
 use base64::Engine;
-use std::io::Read;
 
 
 // Public Widevine test content (Shaka demo assets) and its no-auth license proxy.
@@ -21,34 +20,23 @@ fn test_license() -> Result<()> {
     let mut c = cdm::Cdm::load(DEFAULT_CDM, &storage_dir())?;
     println!("CDM initialized");
     let pssh = base64::engine::general_purpose::STANDARD.decode(TEST_PSSH)?;
-    let challenge = c.license_challenge(&pssh)?;
-    println!("challenge: {} bytes", challenge.len());
-    let resp = ureq::post(TEST_LICENSE_URL)
-        .set("Content-Type", "application/octet-stream")
-        .send_bytes(&challenge)?;
-    let mut license = Vec::new();
-    resp.into_reader().read_to_end(&mut license)?;
-    println!("license: {} bytes", license.len());
-    c.update(&license)?;
+    // Shared with the test content: CDM privacy mode, no usable key -> error (DEF-CDM-PRIVACY).
+    let x = testcontent::license_with_proxy(&mut c, &pssh, TEST_LICENSE_URL, None);
+    if let Ok(x) = &x {
+        println!("challenge: {} bytes", x.challenge);
+        println!("license: {} bytes", x.license);
+    }
     let keys = c.keys();
     for (kid, status) in &keys {
         println!("key {} status {}", hex(kid), if *status == cdm::KEY_USABLE { "usable".into() } else { status.to_string() });
     }
-    if !keys.iter().any(|(_, s)| *s == cdm::KEY_USABLE) {
-        bail!("no usable key");
-    }
+    x?;
     Ok(())
 }
 
 fn shaka_license(c: &mut cdm::Cdm) -> Result<()> {
     let pssh = base64::engine::general_purpose::STANDARD.decode(TEST_PSSH)?;
-    let challenge = c.license_challenge(&pssh)?;
-    let resp = ureq::post(TEST_LICENSE_URL)
-        .set("Content-Type", "application/octet-stream")
-        .send_bytes(&challenge)?;
-    let mut license = Vec::new();
-    resp.into_reader().read_to_end(&mut license)?;
-    c.update(&license)
+    testcontent::license_with_proxy(c, &pssh, TEST_LICENSE_URL, None).map(|_| ())
 }
 
 /// Decrypt a local test file (public test content) and count failures; output discarded.

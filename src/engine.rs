@@ -2,7 +2,8 @@
 //! audio track switch. No GUI dependency.
 //!
 //! Threads:
-//! - download x2 (video, audio): seek index (sidx) + HTTP Range from one fragment ->
+//! - download x2 (video, audio): seek index (sidx, or for an HLS media playlist the
+//!   `EXTINF` times; one HLS segment is one fragment, D1-HLS) + HTTP Range from one fragment ->
 //!   moof+mdat fragments -> `sync_channel(FRAG_CHAN)` each. On a network error: 3 retries
 //!   (1, 2, 4 s), reconnecting with Range at the byte reached; then the recoverable
 //!   network error state (`View::net_error`). A dropped connection (early end, reset)
@@ -42,11 +43,12 @@
 
 use crate::audio::{AacDecoder, AudioOut, Pcm, OUT_RATE};
 use crate::netinject::{self, Scope};
-use crate::seek_index::{self, SegIndex};
+use crate::hls;
+use crate::seek_index::{self, Fragment, SegIndex};
 use crate::nfsource::{LicenseProvider, Source, Track};
 use crate::testcontent;
 use crate::{cdm, mp4};
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::io::Read;
@@ -477,17 +479,152 @@ impl Shared {
     }
 }
 
-/// Init segment (moov box only) and seek index of one stream file.
-type Indexed = Arc<(Vec<u8>, SegIndex)>;
+/// Init segment (moov box only) and seek index of one stream: a file with a sidx, or an HLS
+/// media playlist (third field). A fragment `size` of 0 means an HLS segment without a byte
+/// range: its size comes from the response (`open_frag`).
+type Indexed = Arc<(Vec<u8>, SegIndex, Option<HlsSegs>)>;
 
-/// Read the init segment and sidx of `url` (two Range requests at most).
+/// The segments of an HLS media playlist: fragment `i` of the index is segment `i`.
+struct HlsSegs {
+    segs: Vec<hls::Segment>,
+    /// Media timescale of the track (mdhd), for the tfdt log after a discontinuity.
+    timescale: u32,
+}
+
+/// Largest init segment read (bytes).
+const MAX_INIT_BYTES: u64 = 4 << 20;
+
+/// The track is an HLS media playlist (the URL path ends in `.m3u8`).
+fn is_hls(url: &str) -> bool {
+    seek_index::url_for_log(url).to_ascii_lowercase().ends_with(".m3u8")
+}
+
+/// Read the init segment and sidx of `url` (two Range requests at most), or for an HLS media
+/// playlist the playlist and its init segment (`load_hls`).
 fn load_index(t: &Track) -> Result<Indexed> {
     let url = t.url.as_str();
     netinject::check(Scope::Media)?;
+    if is_hls(url) {
+        return load_hls(url);
+    }
     let (init, index) = seek_index::load(&testcontent::agent(), url, t.sidx)?;
-    let top = boxes(&init, 0, init.len())?;
+    Ok(Arc::new((moov_of(&init, url)?, index, None)))
+}
+
+/// The moov box of the init segment `init` of `url`.
+fn moov_of(init: &[u8], url: &str) -> Result<Vec<u8>> {
+    let top = boxes(init, 0, init.len())?;
     let &(_, s, e) = top.iter().find(|(t, _, _)| t == b"moov").ok_or_else(|| anyhow!("{}: no moov in the init segment", seek_index::url_for_log(url)))?;
-    Ok(Arc::new((init[s..e].to_vec(), index)))
+    Ok(init[s..e].to_vec())
+}
+
+/// HLS (D1-HLS, REQ-DSN-023): read the media playlist at `url` and its `EXT-X-MAP` init
+/// segment. The seek index comes from the `EXTINF` times (`hls_fragments`), so a seek starts
+/// at a segment start. A key set this player does not support is an error (REQ-DSN-022).
+fn load_hls(url: &str) -> Result<Indexed> {
+    let agent = testcontent::agent();
+    let p = hls::parse_media(&hls::fetch_text(&agent, url)?, url).with_context(|| format!("media playlist {}", seek_index::url_for_log(url)))?;
+    for set in &p.key_sets {
+        if let hls::Protection::Unsupported(r) = hls::key_set_protection(set) {
+            bail!("這部片的加密方式不支援（{r}），已停止播放。");
+        }
+    }
+    let map = match p.maps.as_slice() {
+        [m] if p.segments.iter().all(|s| s.map == Some(0)) => m,
+        [] => bail!("{}: no EXT-X-MAP (only fMP4 segments are supported)", seek_index::url_for_log(url)),
+        _ => bail!("{}: a segment without EXT-X-MAP or more than one EXT-X-MAP (not supported)", seek_index::url_for_log(url)),
+    };
+    let init = {
+        let size = map.range.map_or(0, |r| r.len);
+        if size > MAX_INIT_BYTES {
+            bail!("{}: init segment of {size} bytes", seek_index::url_for_log(&map.uri));
+        }
+        let mut body: Body = match map.range {
+            Some(r) => Box::new(open_range(&agent, &map.uri, r.offset, r.len, 0)?),
+            None => open_whole(&agent, &map.uri)?.0,
+        };
+        let mut v = Vec::new();
+        body.by_ref().take(MAX_INIT_BYTES + 1).read_to_end(&mut v).map_err(|e| anyhow!("{} (init segment)", seek_index::read_error(&e)))?;
+        if v.len() as u64 > MAX_INIT_BYTES {
+            bail!("{}: init segment larger than {MAX_INIT_BYTES} bytes", seek_index::url_for_log(&map.uri));
+        }
+        v
+    };
+    let moov = moov_of(&init, &map.uri)?;
+    let origin = mp4::edit_list(&moov).ok().flatten().map_or(0, |e| e.origin_us);
+    let fragments = hls_fragments(&p, origin)?;
+    let ranged = p.segments.iter().filter(|s| s.range.is_some()).count();
+    eprintln!(
+        "[engine] hls {}: {} segments ({} with EXT-X-BYTERANGE, {} after EXT-X-DISCONTINUITY), {:.3}s, init {} bytes",
+        seek_index::url_for_log(url).rsplit('/').next().unwrap_or(""),
+        p.segments.len(),
+        ranged,
+        p.segments.iter().filter(|s| s.discontinuity).count(),
+        p.duration(),
+        init.len()
+    );
+    let timescale = match mp4::video_info(&moov) {
+        Ok(v) => v.timescale,
+        Err(_) => mp4::audio_info(&moov).map_or(0, |a| a.timescale),
+    };
+    Ok(Arc::new((moov, SegIndex { timescale: 1_000_000, fragments }, Some(HlsSegs { segs: p.segments, timescale }))))
+}
+
+/// Seek index of an HLS media playlist, in µs of media time: segment `k` starts at the sum
+/// of the `EXTINF` durations before it plus the edit list origin `origin` (so the time line
+/// goes on across `EXT-X-DISCONTINUITY`). Offset and size are the `EXT-X-BYTERANGE`, else 0
+/// (size from the response).
+fn hls_fragments(p: &hls::MediaPlaylist, origin: i64) -> Result<Vec<Fragment>> {
+    let us = |t: f64| (t * 1e6).round() as i64;
+    p.segments
+        .iter()
+        .map(|s| {
+            let size = match s.range {
+                Some(r) => u32::try_from(r.len).map_err(|_| anyhow!("segment byte range of {} bytes", r.len))?,
+                None => 0,
+            };
+            let start = us(s.start);
+            Ok(Fragment { start: start + origin, dur: us(s.start + s.duration) - start, offset: s.range.map_or(0, |r| r.offset), size })
+        })
+        .collect()
+}
+
+/// `size` bytes from `offset` of `url`, from byte `from` of that range (one Range request).
+fn open_range(agent: &ureq::Agent, url: &str, offset: u64, size: u64, from: u64) -> Result<impl Read + Send + use<>> {
+    let size = u32::try_from(size).map_err(|_| anyhow!("range of {size} bytes"))?;
+    let one = SegIndex { timescale: 1, fragments: vec![Fragment { start: 0, dur: 0, offset, size }] };
+    seek_index::open_fragment(agent, url, &one, 0, from)
+}
+
+/// GET a whole file (an HLS segment without a byte range): its body and Content-Length.
+fn open_whole(agent: &ureq::Agent, url: &str) -> Result<(Body, usize)> {
+    let r = agent.get(url).call().map_err(|e| seek_index::http_error(e).context(format!("GET {}", seek_index::url_for_log(url))))?;
+    let len = r.header("Content-Length").and_then(|l| l.trim().parse::<usize>().ok()).filter(|l| *l > 0);
+    let len = len.ok_or_else(|| anyhow!("GET {}: no Content-Length", seek_index::url_for_log(url)))?;
+    Ok((Box::new(r.into_reader()), len))
+}
+
+/// Open fragment `i` of `ix` (the stream at `url`) from byte `pos`. `size`: its byte size;
+/// 0 only for an HLS segment without a byte range at `pos` 0, then the size comes from the
+/// response. Returns the body and the size. HLS segment requests are logged.
+fn open_frag(agent: &ureq::Agent, url: &str, ix: &Indexed, i: usize, pos: u64, size: usize, idx: usize) -> Result<(Body, usize)> {
+    let f = ix.1.fragments.get(i).ok_or_else(|| anyhow!("fragment {i} out of range ({})", ix.1.fragments.len()))?;
+    let furl = match &ix.2 {
+        Some(h) => h.segs.get(i).ok_or_else(|| anyhow!("segment {i} out of range"))?.uri.as_str(),
+        None => url,
+    };
+    if ix.2.is_some() {
+        let start = (f.start - ix.1.fragments[0].start) as f64 / 1e6;
+        let how = if size == 0 { "GET whole file".to_string() } else { format!("Range bytes={}-{}", f.offset + pos, f.offset + size as u64 - 1) };
+        eprintln!("[engine] hls {} segment {} start {start:.3}s: {how}", STREAM[idx], i + 1);
+    }
+    if size == 0 {
+        if pos != 0 {
+            bail!("segment {}: size unknown at byte {pos}", i + 1);
+        }
+        return open_whole(agent, furl);
+    }
+    Ok((Box::new(open_range(agent, furl, f.offset, size as u64, pos)?), size))
 }
 
 /// Plan A, the index of the alternate video in `heights` for the first fragment after a
@@ -1753,6 +1890,10 @@ fn download_job(
     // The target is a presentation time; the sidx times are media times (G7-AV).
     let origin = mp4::edit_list(moov).ok().flatten().map_or(0, |e| e.origin_us);
     let mut next = if target == UNSET { 0 } else { index.locate(target.saturating_add(origin) as f64 / 1e6) };
+    if ix.2.is_some() && target != UNSET {
+        let start = index.bounds_us(next).map_or(0, |(a, _)| a - index.fragments[0].start);
+        eprintln!("[engine] hls {} seek generation {g}: target {:.3}s, segment {} starts at {:.3}s", STREAM[idx], target as f64 / 1e6, next + 1, start as f64 / 1e6);
+    }
     // Plan A: the low-resolution file and its fragment for `next`.
     let lowres = if idx == VIDEO && target != UNSET {
         let state = *sh.lowres.lock().unwrap();
@@ -1789,9 +1930,11 @@ fn download_job(
         && let Some((_, end)) = index.bounds_us(next)
         && end - origin - target < PREOPEN_US
         && next + 1 < n
+        && index.fragments[next + 1].size > 0
     {
         let (a, u, x, i) = (agent.clone(), url.to_string(), ix.clone(), next + 1);
-        match spawn_open(idx, move || -> Result<Body> { Ok(Box::new(seek_index::open_fragment(&a, &u, &x.1, i, 0)?)) }) {
+        let size = index.fragments[i].size as usize;
+        match spawn_open(idx, move || open_frag(&a, &u, &x, i, 0, size, idx).map(|(b, _)| b)) {
             Ok(rx) => {
                 eprintln!("[engine] seek {} generation {g}: target {:.3}s before the end of its fragment, fragment {} requested now", STREAM[idx], (end - origin - target) as f64 / 1e6, i + 1);
                 pre = Some((i, rx));
@@ -1801,12 +1944,7 @@ fn download_job(
     }
     // One fragment: `Ok(None)` when it is complete, `Ok(Some(end))` when the job ends.
     let mut fetch = |furl: &str, fix: &Indexed, i: usize, seq: u32| -> Result<Option<JobEnd>> {
-        let total = fix.1.fragments[i].size as usize;
-        if total > MAX_FRAG_BYTES {
-            sh.fail(format!("影片資料損壞，已停止播放（{} fragment {seq} 大小 {total} bytes，超過上限 {MAX_FRAG_BYTES}）。請關閉視窗後重新播放。", STREAM[idx]));
-            return Ok(Some(JobEnd::Failed));
-        }
-        let mut rx = FragRx { seq, total, pos: 0, head: Vec::new(), buf: None };
+        let mut total = fix.1.fragments[i].size as usize;
         let mut early = match pre.take() {
             Some((pi, rx)) if pi == i && furl == url => Some(rx),
             other => {
@@ -1814,6 +1952,27 @@ fn download_job(
                 None
             }
         };
+        if total == 0 {
+            // HLS segment without a byte range: the first response gives the size; its body
+            // is read below as the early request.
+            let (a, u, x) = (agent.clone(), furl.to_string(), fix.clone());
+            let r = retrying(sh, idx, g, &mut retries, || {
+                netinject::check(Scope::Media)?;
+                sh.trace(idx, TR_REQ, g);
+                let (a, u, x) = (a.clone(), u.clone(), x.clone());
+                open_interruptible(sh, idx, g, move || open_frag(&a, &u, &x, i, 0, 0, idx))
+            })?;
+            let Some(Some((body, len))) = r else { return Ok(Some(JobEnd::Superseded)) };
+            total = len;
+            let (btx, brx) = mpsc::sync_channel(1);
+            let _ = btx.send(Ok(body));
+            early = Some(brx);
+        }
+        if total > MAX_FRAG_BYTES {
+            sh.fail(format!("影片資料損壞，已停止播放（{} fragment {seq} 大小 {total} bytes，超過上限 {MAX_FRAG_BYTES}）。請關閉視窗後重新播放。", STREAM[idx]));
+            return Ok(Some(JobEnd::Failed));
+        }
+        let mut rx = FragRx { seq, total, pos: 0, head: Vec::new(), buf: None };
         let open = |pos: u64| -> Result<Option<Body>> {
             netinject::check(Scope::Media)?;
             sh.trace(idx, TR_REQ, g);
@@ -1822,7 +1981,7 @@ fn download_job(
                 Some(rx) if pos == 0 => wait_open(sh, idx, g, &rx)?,
                 _ => {
                     let (a, u, x) = (agent.clone(), furl.to_string(), fix.clone());
-                    open_interruptible(sh, idx, g, move || -> Result<Body> { Ok(Box::new(seek_index::open_fragment(&a, &u, &x.1, i, pos)?)) })?
+                    open_interruptible(sh, idx, g, move || open_frag(&a, &u, &x, i, pos, total, idx).map(|(b, _)| b))?
                 }
             };
             if r.is_some() {
@@ -1830,8 +1989,16 @@ fn download_job(
             }
             Ok(r)
         };
-        let deliver = |frag| {
+        let deliver = |frag: Frag| {
             sh.trace(idx, TR_MOOF, g);
+            if let Some(h) = &fix.2
+                && let Some(seg) = h.segs.get(i).filter(|s| s.discontinuity)
+            {
+                // The time line must go on across the discontinuity (REQ-DSN-023).
+                let tfdt = frag.buf.get(0, frag.moof_end).and_then(|m| mp4::moof_tfdt(&m).ok());
+                let t = tfdt.map_or("?".into(), |t| format!("{:.3}s", t as f64 / h.timescale.max(1) as f64));
+                eprintln!("[engine] hls {} segment {} after EXT-X-DISCONTINUITY: EXTINF start {:.3}s, tfdt {t}", STREAM[idx], i + 1, seg.start);
+            }
             send(tx, sh, idx, Msg::Frag(g, frag))
         };
         match fetch_fragment(sh, idx, g, &mut retries, &mut rx, open, deliver)? {
@@ -2320,6 +2487,9 @@ impl VideoTrack {
         c.init_video_h264(vi.width, vi.height, &[], cbcs)?;
         if first {
             eprintln!("video {}x{} timescale {}", vi.width, vi.height, vi.timescale);
+            // Decision 54: every video sample, clear lead included, goes through the CDM.
+            let scheme = vi.crypto.as_ref().map_or("clear", |c| if &c.scheme == b"cbcs" { "cbcs" } else { "cenc" });
+            eprintln!("[video] path=cdm scheme={scheme}");
         } else {
             let which = if track == V_LOW { "low-resolution" } else { "main" };
             eprintln!("[engine] video decoder {}x{} ({which} file, generation {}) in {:.1} ms", vi.width, vi.height, self.g, t0.elapsed().as_secs_f64() * 1000.0);
@@ -3447,11 +3617,11 @@ mod tests {
     fn lowres_fragment_must_cover_the_same_times() {
         let f = |start: i64, dur: i64| seek_index::Fragment { start, dur, offset: 0, size: 1 };
         let main = SegIndex { timescale: 1000, fragments: vec![f(0, 4000), f(4000, 4000), f(8000, 4000)] };
-        let same: Indexed = Arc::new((Vec::new(), SegIndex { timescale: 90000, fragments: vec![f(0, 360000), f(360000, 360000), f(720000, 360000)] }));
+        let same: Indexed = Arc::new((Vec::new(), SegIndex { timescale: 90000, fragments: vec![f(0, 360000), f(360000, 360000), f(720000, 360000)] }, None));
         assert_eq!(lowres_fragment(&main, 0, 1, &same, 4_000_000), Ok(1));
         assert_eq!(lowres_fragment(&main, 0, 1, &same, 5_500_000), Ok(1));
         // Other boundaries: the main file could not go on at the next fragment.
-        let other: Indexed = Arc::new((Vec::new(), SegIndex { timescale: 1000, fragments: vec![f(0, 2000), f(2000, 4000), f(6000, 6000)] }));
+        let other: Indexed = Arc::new((Vec::new(), SegIndex { timescale: 1000, fragments: vec![f(0, 2000), f(2000, 4000), f(6000, 6000)] }, None));
         assert_eq!(lowres_fragment(&main, 0, 1, &other, 4_000_000), Err("unaligned"));
         assert_eq!(lowres_fragment(&main, 0, 3, &same, 4_000_000), Err("unaligned"));
     }
@@ -3493,6 +3663,37 @@ mod tests {
         assert_eq!(t.get(VIDEO, TR_BYTES, 3), None, "old generation replaced");
         t.put(VIDEO, TR_BYTES, 5, u64::MAX);
         assert_eq!(t.get(VIDEO, TR_BYTES, 5), Some(TR_LOW), "value saturates, generation kept");
+    }
+
+    /// REQ-DSN-023: the HLS seek index from EXTINF goes up across EXT-X-DISCONTINUITY,
+    /// shifted by the edit list origin; byte ranges become offset and size.
+    #[test]
+    fn hls_index_from_extinf() {
+        let p = hls::parse_media(include_str!("../tests/fixtures/hls/angel-video.m3u8"), "https://example.invalid/v.m3u8").unwrap();
+        let f = hls_fragments(&p, 21_333).unwrap();
+        assert_eq!(f.len(), 15);
+        assert_eq!((f[0].start, f[0].dur, f[0].offset, f[0].size), (21_333, 4_000_000, 0, 0));
+        assert!(p.segments[2].discontinuity);
+        assert_eq!(f[2].start, 8_021_333);
+        for w in f.windows(2) {
+            assert_eq!(w[1].start, w[0].start + w[0].dur);
+        }
+        let ix = SegIndex { timescale: 1_000_000, fragments: f };
+        // A seek to 8 s (presentation) starts at segment 3, to 7.9 s at segment 2.
+        assert_eq!(ix.locate((8_000_000 + 21_333) as f64 / 1e6), 2);
+        assert_eq!(ix.locate((7_900_000 + 21_333) as f64 / 1e6), 1);
+        let p = hls::parse_media(include_str!("../tests/fixtures/hls/axinom-video.m3u8"), "https://example.invalid/v.m3u8").unwrap();
+        let f = hls_fragments(&p, 0).unwrap();
+        assert_eq!((f[0].offset, f[0].size), (3042, 61192));
+        assert_eq!((f[1].start, f[1].offset, f[1].size), (6_000_000, 64234, 1656263));
+    }
+
+    #[test]
+    fn hls_url_detection() {
+        assert!(is_hls("https://h.invalid/a/v.m3u8"));
+        assert!(is_hls("https://h.invalid/a/V.M3U8?token=x"));
+        assert!(!is_hls("https://h.invalid/a/v.mp4"));
+        assert!(!is_hls("https://h.invalid/a/v.mp4?x=.m3u8"));
     }
 
     #[test]

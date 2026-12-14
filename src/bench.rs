@@ -7,7 +7,6 @@
 use crate::{cdm, ffdec, mp4};
 use anyhow::{anyhow, bail, Result};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
-use std::io::Read;
 use std::time::Instant;
 
 const URL: &str = "https://storage.googleapis.com/shaka-demo-assets/sintel-widevine/v-1080p-4500k-libx264.mp4";
@@ -53,10 +52,7 @@ pub fn run(mode: &str, frames: usize, cdm_path: &str, storage: &std::path::Path)
     eprintln!("loaded {count} samples ({} fragments), {}x{}", frags.len(), vi.width, vi.height);
 
     let mut c = cdm::Cdm::load(cdm_path, storage)?;
-    let ch = c.license_challenge(&B64.decode(PSSH)?)?;
-    let mut lic = Vec::new();
-    ureq::post(LICENSE).send_bytes(&ch)?.into_reader().read_to_end(&mut lic)?;
-    c.update(&lic)?;
+    crate::testcontent::license_with_proxy(&mut c, &B64.decode(PSSH)?, LICENSE, None)?;
 
     let (param_sets, _) = mp4::avcc_annexb(&vi.avcc);
     let mut ff = match mode {

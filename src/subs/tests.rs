@@ -228,3 +228,41 @@ fn ruby_unclosed_rt_ends_at_ruby_close() {
     let c = one("WEBVTT\n\n00:01.000 --> 00:02.000\n<ruby>字<rt>ㄗˋ</ruby>後\n");
     assert_eq!(c.lines, vec![vec![plain("字後")]]);
 }
+
+// ---- HLS WebVTT segments (D1-HLS, REQ-DSN-025) ----
+
+fn hls_fixture(name: &str) -> String {
+    std::fs::read_to_string(format!("{}/tests/fixtures/hls/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+}
+
+#[test]
+fn merge_segments_timestamp_map() {
+    // s1: MPEGTS 900000 (10 s), LOCAL 0 -> +10 s. s2: MPEGTS 1260000 (14 s), LOCAL 4 s -> +10 s.
+    let segs = [hls_fixture("map-s1.vtt"), hls_fixture("map-s2.vtt")];
+    let t = parse(&merge_segments(&segs).unwrap()).unwrap();
+    let times: Vec<(f64, f64)> = t.cues().iter().map(|c| (c.start, c.end)).collect();
+    assert_eq!(times, [(11.0, 12.5), (13.5, 14.2), (14.0, 15.0)]);
+    // Settings and markup are kept; the NOTE block is dropped, the cue id kept.
+    assert_eq!(t.cues()[0].line, Some(90.0));
+    assert_eq!(t.cues()[0].lines, vec![vec![Span { text: "first".into(), italic: true, bold: false }]]);
+    assert_eq!(t.cues()[2].lines, vec![vec![plain("third")]]);
+}
+
+#[test]
+fn merge_segments_order_and_empty() {
+    let s1 = "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\na\n";
+    let s2 = "\u{feff}WEBVTT\r\n\r\n00:00:05.000 --> 00:00:06.000\r\nb\r\n";
+    // Empty segments (no bytes, or only the header) add no cues.
+    let segs = ["", s1, "WEBVTT\n\n", s2, "WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:0,LOCAL:00:00:00.000\n"];
+    let merged = merge_segments(&segs).unwrap();
+    let texts: Vec<String> = parse(&merged).unwrap().cues().iter().map(|c| c.lines[0][0].text.clone()).collect();
+    assert_eq!(texts, ["a", "b"]);
+    // Playlist order: a cue repeated in the next segment is taken once.
+    let rep = parse(&merge_segments(&[s1, s1, s2]).unwrap()).unwrap();
+    assert_eq!(rep.cues().len(), 2);
+    // No segment at all: a valid empty track.
+    assert!(parse(&merge_segments::<&str>(&[]).unwrap()).unwrap().cues().is_empty());
+    // A segment that is not WebVTT, or a bad map, is an error for the whole track.
+    assert!(merge_segments(&[s1, "<tt/>"]).is_err());
+    assert!(merge_segments(&["WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:x,LOCAL:00:00:00.000\n"]).is_err());
+}

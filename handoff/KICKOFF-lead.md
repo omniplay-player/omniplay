@@ -760,3 +760,8 @@ G3-VIDEO（swe-2，最後驗收中）─┬─> G3-SYNC（swe-5）──> G5
 
 - E123 訊息定稿：「同時播放的名額已滿（E123），無法播放。請停止其他裝置上的播放，再按「重試」。名額可能要幾分鐘才會釋放。仍然顯示這則訊息時，請再按一次「重試」。」
 - swe 名額 3/3，下一個空出的名額派 DEF-E123-MSG。派工單要 swe 列出沒有「重試」按鈕卻會顯示這則訊息的路徑。
+
+### lead 紀錄：G6-SEEK Redo 的重派方式（2026-12-14）
+
+- pm 判 G6-SEEK Redo（v0.2.0，跳轉時間超標，f628b37）。修正就是進行中的 TD-SEEK-LATENCY（swe-43，issue #57），不另開 swe 任務。
+- TD-SEEK-LATENCY 合併後，qa 用 main 依 `docs/workflow/measure.md` 重測 G6-SEEK 的條件（判定量測一律經 `tools/lowload.sh`）。G6-SEEK 排進下一版，由 pm 登錄目標版號。

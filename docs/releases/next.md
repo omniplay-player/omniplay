@@ -24,6 +24,7 @@
 - DOC-MEASURE：把量測工具用法與判定規則整理成 qa 與 platform 共用的 1 份文件（pm 排入）。
 - DOC-MEASURE-2：把 lead 決定 53 寫進 `docs/workflow/measure.md`，修正 `regress.sh` 的 REQ 編號（pm 登錄）。
 - DEF-E123-MSG：E123 訊息的動作改成指向「重試」按鈕（pm 判定）。
+- G6-SEEK 重測（v0.2.0 判 Redo）：TD-SEEK-LATENCY 合併後，qa 用 main 重測跳轉時間。G6-SEEK 已在 main，不列在「目標任務」，不擋切線（pm）。
 - 切線條件：上方「目標任務」全部合併到 main。
 - DEF-SEARCH：真實帳號搜尋全部沒有結果、影集只有 1 季（B1、B3 的缺陷，triage 查根因）。
 - 範圍凍結（pm，2026-12-14）：0.3.0 不再加新任務。剩下的任務合併後就切線。新任務排進下一版。 例外：0.3.0 任務的缺陷仍列進 0.3.0。

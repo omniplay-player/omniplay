@@ -44,3 +44,21 @@ issue 建議的「不存在的路徑」在啟動檢查就會失敗，程式不�
 ## 原始資料
 
 `/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/subsfix.log` 與同目錄的 `subsfix/`、`subs7/`（本機，沒有 commit）。
+
+## v0.2.0-rc.2 重測
+
+- **版本：** v0.2.0-rc.2（`e66788a`）
+- **執行檔：** `~/.local/bin/nfview-rc`（`~/.local/opt/nfplay/v0.2.0-rc.2/nfview`）
+- **日期：** 2026-12-14 18:14、18:20
+- **執行環境：** 主 tree 的 `tools/headless.sh`，聲音送 `nfnull`。
+- **結論：** PASS（條件 2、3）。
+
+| 項目 | 結果 | 證據 |
+|---|---|---|
+| 2 選取時檔案消失 | PASS | `notice: 字幕 xx 載入失敗`，字幕恢復成 `zh-Hant` |
+| 2 預設軌 prefetch 失敗（N2） | PASS | 檔案在啟動後 0.3、0.5、0.7 s 刪除：3 次都 `load failed`、`subtitles=關閉 via=load-failed`、`notice: 字幕 yy 載入失敗` |
+| 3 G7-SUBS 回歸 | PASS | 見 `docs/qa/G7-SUBS.md` 的 rc.2 段 |
+
+- N2 第 1 次在 1.0 s 刪除檔案。rc.2 啟動較快，字幕在刪除前已載入（`subtitles=yy shown cues=14`），沒有測到失敗。改成較早刪除後重跑 3 次。這是測試時序，不是缺陷。
+
+原始資料：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc022/`（本機，沒有 commit）。

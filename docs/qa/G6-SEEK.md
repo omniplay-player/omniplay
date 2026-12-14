@@ -171,3 +171,30 @@ audio 與 video 各重試 3 次後暫停。32 秒時 `play`，1.341 秒後恢復
 ## 原始資料
 
 `/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/seek.log` 與同目錄的 `seek/`（本機，沒有 commit）。
+
+## v0.2.0-rc.2 重測
+
+- **版本：** v0.2.0-rc.2（`e66788a`）
+- **執行檔：** `~/.local/bin/nfview-rc`（`~/.local/opt/nfplay/v0.2.0-rc.2/nfview`）。第 5 次用 `nfview-rc` 播 Netflix
+- **日期：** 2026-12-14 17:46～18:02
+- **執行環境：** 主 tree 的 `tools/headless.sh`，聲音送 `nfnull`。load 約 3～5。Netflix 項目在 `RC-v0.2.0` 租約內，經 `tools/nflease.py run --`，片名 81205851。
+- **結論：** 條件 1 的 fragment 開頭項目未達門檻（和 main 的低負載再測相同）。其他重測項目 PASS。條件 12 見上方「低負載再測」。
+
+| 項目 | 結果 | 證據 |
+|---|---|---|
+| 1 進度條 10 個位置（第 1 組） | PASS | 目標都不在 fragment 開頭（門檻 3000）。2 次共 20 筆，最大 2217 ms |
+| 1 進度條 10 個位置（第 2 組，含 96、400、716） | 未達門檻 | fragment 開頭 6 筆：720、548、923；678、511、1118 ms。716.0 有 1 筆 > 1000 ms。其他 14 筆最大 1847 ms |
+| 2 `fwd=10`、`back=10` | PASS | 3 次共 63 筆，`resume_ms` 最大 2385 ms，都 ≤ 3000 |
+| 3 片頭與片尾 | PASS | 0:02 按 `back=10`：`clamped=0.000`。片尾前 `fwd=10`：`clamped=887.500`，`ended=1` |
+| 4 片尾 | PASS | `seek=878` 2 次都 `ended=1 played=888.039` |
+| 5 暫停中跳轉 | PASS | `frame_ms=586`，`resume_ms=-`（保持暫停） |
+| 6 連續跳轉 | PASS | 2 次都是前 4 筆 `superseded=1`、`first_pts=-`，最後 1 筆 `resume_ms` 1046、1054 |
+| 7 音軌切換 | PASS | 5 種音軌切換 7 次，rc=0，`dropped=0` |
+| 8 網路錯誤 | PASS | 注入後暫停並顯示中文訊息，按播放後在 17.675 s 重連，`resume_ms=1095` |
+| 9 長時間暫停 | PASS | 暫停 120 s 後播放，7 s 內前進 6.954 s |
+| REQ-PLAY-021 Netflix 片尾 | PASS | 第 5 次（17:46:22）：`seek=4411`，`frame_ms=248 resume_ms=272`，`end of stream at 4431.296s; the last frame stays`，`license released` |
+
+- 所有執行都 rc=0，`panic=0`，core 數在測試前後都是 0。
+- 條件 1 的 `resume_ms` 包含從 `storage.googleapis.com` 下載的時間。
+
+原始資料：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc022/`（本機，沒有 commit）。

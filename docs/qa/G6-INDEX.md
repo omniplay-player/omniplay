@@ -47,3 +47,19 @@ clock: max |Pcm::clock() - wall| = 0.1ms over 19 samples
 ## 原始資料
 
 `/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/main1.log` 與 `rc2.log`（本機，沒有 commit）。
+
+## v0.2.0-rc.2 重測
+
+- **版本：** v0.2.0-rc.2（`e66788a`）
+- **執行檔：** `~/.local/bin/nfview-rc`（`~/.local/opt/nfplay/v0.2.0-rc.2/nfview`）
+- **日期：** 2026-12-14 17:38、17:44
+- **執行環境：** 主 tree 的 `tools/headless.sh`，聲音送 `nfnull`。不開視窗。
+- **結論：** PASS（條件 1～5）。
+
+| 項目 | 結果 | 證據 |
+|---|---|---|
+| 影片索引 | PASS | `fragments=222 total=888.000s`，`duration ... diff=0.000s ok`，`tfdt: 10/10 match`，`range requests: 11 (all 206)` |
+| 音訊索引 | PASS | `fragments=223 total=888.053s`，`diff=0.000s ok`，`tfdt: 10/10 match`，`range requests: 11 (all 206)` |
+| 回歸工具 | PASS | `tools/regress.sh --bin ~/.local/bin/nfview-rc`：`summary pass=16 diff=0` |
+
+原始資料：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc022/`（本機，沒有 commit）。

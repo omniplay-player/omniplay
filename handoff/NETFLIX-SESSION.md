@@ -54,3 +54,12 @@
 - 只有 lead 能執行 `grant` 與 `revoke`。
 
 目前只有 qa 可以播 Netflix（AGENTS.md）。使用者已同意 qa 播放（2026-12-14，USER-REQUESTS B3）。swe 不申請租約。
+
+## 2026-12-14 10:31 租約（lead）
+
+- coordinator 轉達使用者要求：確認 license 是否可取得。
+- 10:31 lead 執行 `nfplay probe 81205851`：`movieId 81205851 duration 4431218`，登入有效。
+- 10:31:57 `nflease.py grant G7-NET2 qa`（w1A:pD）。只播 1 次：81205851，license ok 後約 10 秒按 q，確認 `license released`，然後 return。
+- 成功時，其他 5 次（G7-NET2、G7-NET3、G7-NET 條件 2、rc.1 的 DEF-EXIT-SEGV 2、DEF-CTRLC-UAF 1、2）等使用者答覆再排。
+- E123 時 revoke，回報 coordinator。
+- 10:3x qa 回報：收到「僅 1 次」之前，已按第一則核准啟動 6 次的腳本。第 1 次（site ok 前 Ctrl-C）已跑完，印 `interrupted before license`，結束碼 130，沒有送出 license 請求。之後 qa 停止腳本。lead 接受：這次沒有取得 license，不影響 E123 的確認。核准的 1 次播放在 300 秒間隔後（約 10:37:20）開始。

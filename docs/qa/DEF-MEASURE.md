@@ -30,3 +30,19 @@ no yes left
 ```
 
 - 高負載時的 78.8% 是 CPU 不足造成，不是工具的錯誤。條件 3 改判 PASS。
+
+## v0.3.0-rc.1 重測
+
+- **版本：** v0.3.0-rc.1（`fff5da5`）
+- **檢查對象：** tag `v0.3.0-rc.1` 的檔案（`git show v0.3.0-rc.1:<檔案>`）。rc 執行檔在 `~/.local/opt/nfplay/v0.3.0-rc.1/`
+- **日期：** 2026-12-14 23:12～23:50
+- **結論：** PASS。tag 的 `tools/measure.sh` 和 main 相同。
+
+| 項目 | 結果 | 證據 |
+|---|---|---|
+| shellcheck | PASS | tag 的 `tools/measure.sh` 沒有警告 |
+| 輸出欄位 | PASS | rc 的量測都有 `elapsed`、`samples`、`partial`。例如 sbgcpu：`secs=60 elapsed=60.1 samples=60 partial=0` |
+
+原始資料：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/docchk/`（本機，沒有 commit）。腳本是上一層的 `docchk.sh`。
+
+原始資料：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc030/`（本機，沒有 commit）。腳本是上一層的 `rc030.sh` 與 `r30-*.sh`。

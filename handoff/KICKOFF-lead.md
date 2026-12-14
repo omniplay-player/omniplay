@@ -1072,3 +1072,25 @@ TD-ONEBIN-TOOLS 的範圍：
 **4. 安全等級（review 注意事項 2）：** 不主動用 `openSession(int)` 降到 L3。用裝置的預設等級。
 
 **5. 其他平台的研究照原順序。** 下一個平台研究是 `X0-ios`。iOS 的 Safari 有網頁版，研究先查 Safari 的網頁用戶端能不能播放與用的 DRM（FairPlay）。
+
+### lead 決定 62：X0-ios 結論的處理（研究的 L1、L2 與 SAMPLE-AES 的解讀）
+
+背景：X0-ios（issue #97，PR #98 review PASS，head b6241c7）的結論：iPhone 預期不可行，iPad 要實測、有條件可行。Netflix 的串流是 fMP4，不是 HLS，所以 iOS 要用做法 A（本機產生 HLS 播放清單給 AVPlayer）或做法 B（`AVSampleBufferDisplayLayer`）。
+
+**1. L1：iPad 不用 Mac 的 User-Agent。**
+- iPad 的 Safari 預設送出 Mac 的 User-Agent。本專案的 App 不是 Safari，照抄這個字串就是宣稱 macOS，違反決定 56 與 REQ-XPL-025。
+- User-Agent 只寫 iPadOS 的字串（「要求行動版網站」的格式）。T1-A 證實這個字串不能播放時，iPad 判定不可行。
+
+**2. L2：做法 B 算決定 55 的受保護播放管線。**
+- 條件：
+  - 送入 `AVSampleBufferDisplayLayer` 與 `AVSampleBufferAudioRenderer` 的樣本是加密的，金鑰由 AVContentKeySession 交給系統。
+  - 不用任何讀回畫面或 PCM 的 API。
+- 理由：解密與解碼都在系統中，畫面與聲音不回到本程序。這和 Android 的 MediaCodec 輸出到 Surface 同類。
+- 順序：X1 的探測任務先試做法 A。做法 A 失敗時才用做法 B。
+
+**3. HLS `SAMPLE-AES` 的解讀。**
+- AGENTS.md「HLS `AES-128`、`SAMPLE-AES` 與 ClearKey 也算加密，判定不支援」限制的是播放器自己拿金鑰解密。
+- 金鑰由平台 DRM 處理時（FairPlay 的 `skd://` 經 AVContentKeySession，或 Widevine 的 `KEYFORMAT` 經 CDM `DecryptAndDecodeFrame`），走決定 55 的 2 種路徑之一，不在這條限制內。REQ-DSN-022 的判定規則（`SAMPLE-AES` 加 Widevine `KEYFORMAT` 是 `cbcs`）也是這個意思。
+- 請 coordinator 在 AGENTS.md 該行補上「播放器自己處理金鑰的」這個限定。
+
+**4. T1-A、T1-P 由使用者在自己的裝置做**（照決定 61）。經 coordinator 向 lead 申請租約，只記畫面結果與 User-Agent 的種類，不記 cookie、token 的值。T1 之前不派 iOS 開發任務。

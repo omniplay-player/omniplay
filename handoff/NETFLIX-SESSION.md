@@ -1,6 +1,6 @@
 # Netflix 登入與播放租約（lead 管理）
 
-本檔不含任何 credential。任何角色都不讀、不印、不複製 `~/.config/nfplay/cookies.json`。nfplay 與 nfview 自己會讀這個檔。
+本檔不含任何 credential。各服務共用的規則見 `handoff/CREDENTIALS.md`。任何角色都不讀、不印、不複製 `~/.config/nfplay/cookies.json`。nfplay 與 nfview 自己會讀這個檔。
 
 ## 登入狀態
 
@@ -215,3 +215,6 @@ qa 申請 8 次播放，計畫寫在 `handoff/G7-PLAY-qa.md`。lead 的意見：
 - 01:20 lead grant `G6-SEEK-FIX2` 給 qa（30 分鐘），照 `handoff/G6-SEEK-FIX2-qa.md`：2 次 run、2 次 license，main 的執行檔（含 a84161e）。停止條件照申請。做完立刻 return。
 - 01:29 qa return `G6-SEEK-FIX2`，歸還時沒有警告。結果等 qa 的報告。
 - 01:30 qa 報告 `G6-SEEK-FIX2` 完成：2 次都有 `license released`，沒有 E123。Netflix 跳轉都是 `lowres=off reason=notrack`（決定 64 補充 2）。
+- 03:52 lead grant `R-UXDATA` 給 qa（30 分鐘，到 04:22），照 issue #138 的 B 部分：網頁版 Chrome（CDP 9336）播 1 集，不經 `nflease.py run`。播完關閉播放頁，回到首頁，再 return。期間不可以有 omniplay 的 Netflix 播放。
+- 補記：A 部分（不需要租約）期間，網頁版詳細頁與首頁主打區的預告自動播放，有 `licensedmanifest` 與 `pbo_licenses`。之後在網頁版觀察時，看首頁與詳細頁也要先申請租約。
+- 04:00 qa return `R-UXDATA`：網頁版播了第 1 集，倒數結束後自動播放第 2 集約 5 秒才關閉（指示是倒數結束前關閉）。lead 確認時網頁版的分頁不在播放頁。結果等 qa 的報告。

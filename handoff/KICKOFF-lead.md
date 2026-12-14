@@ -1429,3 +1429,134 @@ lead 決定：
   3. CDM 從 480p 換到 1080p 時，解碼器要不要重新初始化。
 - 另外一個已知行為：暫停中跳轉時，畫面停在 480p，繼續播放才回到 1080p。併進 G6-SEEK-NFLOW 一起處理。
 - 版本由 pm 決定。
+
+### lead 決定 73：播放器與選片畫面的流程參考 Netflix 網頁版（使用者需求，2026-12-15）
+
+**範圍：** 只參考操作流程與互動。不用 Netflix 的名稱、標誌、配色、字型、圖示，也不模仿可辨識的整體外觀。REQ-BRW-072 不變。
+
+**觀察的做法：**
+1. 先用公開資料（官方說明中心的按鍵與操作說明）。不夠時才在網頁版觀察。
+2. 網頁版觀察：lead 開 1 個獨立設定檔的 Chrome（`~/.cache/omniplay/nf-web/chrome/`），使用者登入。規則照 `handoff/CREDENTIALS.md`。
+3. 網頁版播放會占 1 個播放名額。所以觀察播放畫面時，qa 先向 lead 申請 Netflix 租約，不和 omniplay 同時播放。只看首頁、詳細頁時不需要租約。
+4. qa 觀察後寫成文字紀錄。內容：畫面的元件與位置（例如左上、底部）、按鍵、按下後到哪個畫面、出現的時間。sa 依這份紀錄寫需求。
+5. 不把網頁版的截圖放進 repo，也不給其他角色。qa 截圖只用來自己看，報告完成後刪除。報告用文字或自己畫的線框圖（ASCII）。
+6. 用 CDP 只讀取，不注入腳本。不送網頁本身不會送的請求。
+
+**DEF-PLAY-BACK：** 照原計畫進 v0.3.1 hotfix，不等新的需求。sa 先確認 REQ-BRW-024 要不要把按鈕移到和網頁版流程相同的位置（例如播放畫面左上角）。sa 在 swe-83 開工前回覆。改位置只影響 `ui.rs` 的版面，工作量不變。
+
+**排工：** `src/ui.rs` 是 1 個大檔。新需求有很多項會改播放畫面，多個 swe 同時改會衝突。lead 派工時把控制列、選單等拆成獨立的模組（例如 `src/player_bar.rs`），先建空檔再派。
+
+**決定 59 補充 4（D0 帳號實測，`docs/qa/D0.md`「帳號實測」，2026-12-15）：**
+- T1、T2、T4 都 PASS。網頁用戶端的情境是 `ctr-regular`，`METHOD=SAMPLE-AES-CTR`。D1 先做 `cenc`。`cbcs` 照 D1-HLS 的結果決定。
+- 音訊有 `mp4a.40.2` 與 `ec-3`。主播放清單有 22 個 `EXT-X-DISCONTINUITY`。D1-HLS 已涵蓋這 2 點。
+- 音訊分段沒有 `EXT-X-KEY`，可能沒有加密。處理方式：
+  1. 每條軌各自判斷加密。有加密訊號的軌走 CDM `Decrypt` 加 libav（補充 3）。沒有加密訊號的音訊軌直接用 libav 解碼。
+  2. 影片軌有加密訊號時，影片照舊只走 `DecryptAndDecodeFrame`。這條不變。
+  3. 選音軌只依語言與格式的偏好。不因為某條軌沒有加密就選它。同語言、同格式有加密與不加密 2 種時，選加密的那條。
+  4. D1-PLAY 加 1 個測試：加密與不加密的音軌並存時，選擇結果符合第 3 點。
+- 實測用的設定檔 `~/.cache/omniplay/disney-test/chrome/` 保留，D1 的帳號實測再用。瀏覽器已關閉。
+- 補充 4 和 AGENTS.md 第 99 行的字面不一致（pm 指出）。補充 3 的音訊路徑也一樣。lead 建議改第 99 行，已交 coordinator 問使用者。使用者同意前，D1 的 Disney+ 播放不實作不加密音訊的路徑。使用者不同意時，撤回補充 4，Disney+ 的 D1 暫停。
+- 使用者已同意（2026-12-15）。coordinator 已改 AGENTS.md 第 99 行（ded006a）。補充 4 生效，D1-PLAY 照補充 4 實作。
+
+**決定 72 補充（YouTube 帳號實測，`docs/qa/R-youtube-free.md`「帳號實測」，2026-12-15）：**
+- T1 PASS：WebKitGTK 2.54.4 的 `User-Agent` 和研究 1.2 節相同。`clientName` 是 `WEB`，`browserName` 是 `Safari`，`osName` 是 `X11`。格式是 SABR（有 `serverAbrStreamingUrl`，沒有 `hlsManifestUrl`）。
+- T1 只播了約 1 分鐘，不夠證明 BotGuard 通過（決定 72 要求 5 分鐘）。請使用者在 MiniBrowser 再播 1 部 5 分鐘，回報有沒有中斷或錯誤訊息。
+- T5：5 部都是用戶端插入的廣告（`adPlacements`，`daiType` 空的），2 部有 `adSlots`。T6：片頭廣告期間沒有新的 `player` 請求，影音推定走同一個 SABR 連線。回報有 5 種路徑。
+- T7：`timedtext` 有 `pot`，長度 116。
+- qa 的 3 點偏差都接受：
+  1. 第 5 部的廣告沒有看完。這是觀察提早結束，不是跳過廣告，不影響結論。
+  2. 用 1 次只讀的 `Runtime.evaluate` 讀 `ytcfg`。只讀，符合規則。
+  3. Chrome 載入的擴充功能是系統裝的 KDE Plasma 瀏覽器整合，只處理媒體控制，不擋廣告。之後的測試用 Chrome 加 `--disable-extensions`。
+- **L5（暫定 A）：** 免費帳號的廣告在播放器內照原樣播放，回報照網頁用戶端送出。細節等 Y-SABR 查清廣告影音怎麼經 SABR 送來，再寫成 Y-ADS 研究。查出廣告無法照原樣播放時，改成 B：免費帳號判定「不支援」。
+- 5 分鐘播放通過後，派 Y-JSC、Y-SABR，再派 Y-BGPROTO。swe 名額現在是滿的，排序由 pm 決定。
+- 5 分鐘播放通過（使用者，2026-12-15）：MiniBrowser 播 1 部一般影片。從 0 秒連續播到 551 秒，只有 1 段播放區間，沒有中斷。`video.error` 是 null，掉格 14/16445。結論：BotGuard 在不修改的 WebKitGTK 內通過，L1～L3 維持。Y-JSC、Y-SABR、Y-BGPROTO 可以派，照 pm 排序（0.5.0）排在 0.4.0 的任務之後。
+
+### lead 決定 74：UX-FLOW 的任務拆分（`docs/requirements/ux-flow.md`，sa 66b91cf）
+
+| 任務 | REQ | 內容 | 前提 |
+|---|---|---|---|
+| DEF-PLAY-BACK | REQ-BRW-024 | 播放畫面左上角的返回按鈕。走 v0.3.1 hotfix | 已派（#137） |
+| TD-UI-PLAYER-SPLIT | 無（行為不變） | 把 `src/ui.rs` 的控制列與選單搬到 `src/player_bar.rs`、`src/player_menu.rs`。讓之後的任務分開改檔 | DEF-PLAY-BACK、D1-HLS 合併後 |
+| UX-BAR | REQ-UX-020、021、022、024 | 控制列的片名與集名、前後 10 秒、視窗模式也自動隱藏、音軌與字幕合成 1 個面板 | TD-UI-PLAYER-SPLIT |
+| UX-NEXT | REQ-UX-023、031、032、033 | 選集面板、下一集按鈕與倒數、連續播放的確認。片尾位置用現有的 `creditsOffset` | TD-UI-PLAYER-SPLIT、TD-MULTISRC |
+| UX-DETAILS | REQ-UX-010、011、013 | 詳細頁開在首頁上方、播放鍵的文字、選集的內容 | TD-MULTISRC |
+| UX-CARD | REQ-UX-004、006 | 展開卡片、繼續觀看直接播放 | UX-DETAILS |
+| UX-HOME | REQ-UX-001、002、003、005 | 主打區、頂端列、排的箭頭、排名數字 | TD-MULTISRC |
+| R-UXDATA | REQ-UX-007、012、030、034 的資料 | 研究片頭位置、我的清單（讀與寫）、演員與類似內容、片尾推薦的資料來源。只用網頁用戶端本身送的請求 | qa 的網頁版觀察 |
+| UX-SKIP、UX-MYLIST、UX-POSTPLAY | REQ-UX-030、007、034（012 的類似內容併入 UX-DETAILS 的後續） | 依 R-UXDATA 的結論 | R-UXDATA |
+| UX-SPEED | REQ-UX-025 | 播放速度。聲音用 libavfilter 的 `atempo` 保持音高，影片依時鐘調整。改到音訊管線與同步 | 獨立 |
+| （P2） | REQ-UX-040 | 設定檔選單照 pm 決定併入 P2 | P2 |
+
+- REQ-UX-050、051 套用到每個任務。每個任務的驗收都附截圖與只用按鍵的腳本。
+- 資料一律經 TD-MULTISRC 的 `Source` 取得，不在畫面的程式直接呼叫服務的 API。服務沒有某項資料時，畫面不顯示對應的區塊（REQ-UX-001、012、030、034 都有這條）。
+- `src/browse.rs` 也是大檔。UX-DETAILS、UX-CARD、UX-HOME 同時派時，lead 先把首頁與詳細頁拆成獨立的模組再派。
+- 網頁版觀察：lead 已開 Netflix 用的 Chrome（`~/.cache/omniplay/nf-web/chrome/`，CDP 9336），等使用者登入。觀察項目：sa 的 3 個待觀察值、R-UXDATA 要的請求路徑與欄位名稱。觀察播放畫面時 qa 先申請 Netflix 租約。
+- 版本與順序由 pm 決定（KICKOFF-pm 的排序原則）。
+
+### lead 決定 75：真的登入資料目錄已搬移（qa 在 TD-ONEBIN-TOOLS 發現，2026-12-15）
+
+**來源：** swe-82（D1-HLS）在 02:35:44 執行 `tools/regress.sh --bin <main 的 build>`，產生 regress 基準。這個指令沒有設暫時的 `HOME`，`tools/regress.sh` 本身也不設。這個執行檔含 ac541f1 的搬移程式，所以在 02:35:45 搬移了真的目錄。lead 從各 agent 的指令紀錄查到這個時間點。
+
+**判斷：** 接受這次搬移，不還原。
+
+- 搬移的結果正確：`~/.config/nfplay` 連到 `~/.config/omniplay/netflix`，`~/.local/share/nfplay` 連到 `~/.local/share/omniplay`。qa 沒有讀內容。
+- 決定 58 本來就要在 0.4.0 rc 搬移，只是提早了。舊的 v0.3.x 執行檔經連結讀同一份資料，不受影響。
+- 還原要移動登入資料的目錄，風險比保留高。
+
+**之後：**
+
+- 真的目錄的搬移已經完成。「main 的 build 只用暫時的 `HOME`」這條限制取消。0.4.0 rc 不再需要搬移的步驟，qa 實測 rc 時確認舊路徑仍是連結就好。
+- 開發測試仍照舊用暫時的 `HOME` 與 `XDG_*`，避免動到真的登入資料（AGENTS.md 硬界線）。
+- `tools/regress.sh` 不改。
+
+### lead 決定 76：REQ-PLAY-086、087 交給 lead 的 3 處（sa 02906dc）
+
+**1. REQ-PLAY-086 的格式錯誤：回報錯誤，不自動取出 field 2。**
+
+- `Cdm::set_server_certificate` 送進 CDM 前檢查輸入。第 1 個 byte 不是 `0x0a`（`SignedDrmCertificate` 的 field 1）時，回報錯誤，不呼叫 CDM。
+- 錯誤訊息寫輸入的種類與位元組數，例如 `service certificate format: SignedMessage type 5, 714 bytes (need field 2)`。不寫內容。
+- 理由：解析服務回應是呼叫端的工作（`src/testcontent.rs` 已經取出 field 2）。CDM 層只擋格式，不猜意圖。自動取出會把呼叫端的錯誤藏起來。
+- 時限：4 個函式都要有 10 秒上限，CDM 的呼叫本身不回來時也一樣。做法由 swe 提出，review 確認。逾時後這個 CDM 實例不再使用，播放器回報 `CDM timeout`。
+
+**2. REQ-PLAY-086 驗收 (2) 的開發用變數：`NFVIEW_HLS_RAW_CERT=1`。**
+
+- 只有 `test-hls` 讀這個變數。設了之後，`HlsLicense` 把伺服器回應的整包 `SignedMessage` 交給 `set_server_certificate`。
+- 依上面第 1 點，結果是格式錯誤，不呼叫 CDM。驗收 (2) 的「格式錯誤或 `CDM timeout`」取前者。CDM 不回來的情況由驗收 (1) 的假 CDM 測試。
+- 變數名稱用 `NFVIEW_` 字首，和其他開發用變數相同（決定 58）。
+
+**3. REQ-PLAY-087 驗收 (4) 讓 `play --fake` 失敗：`NFVIEW_FAKE_E123=99`。**
+
+- 現有的變數，`play --fake` 已經支援（G7-RETRY）。前 99 次授權請求都回傳 E123，畫面停在 E123 訊息，等使用者關閉。不用新增程式。
+- 驗收 (2) 有 `test-*` 指令不支援 `NFVIEW_INJECT_DECODE_ERR` 時：swe 把同一個變數接到該指令，不新增其他變數。
+
+**派工順序：**
+
+- DEF-CDM-CERT-BLOCK（0.4.0）改 `src/cdm.rs` 與 `src/testcontent.rs`。D1-HLS 也改 `src/testcontent.rs`，所以等 D1-HLS 合併後再派。名額順序排在 D1-LOGIN 之後、D1-CATALOG 之前。D1-PLAY 等它合併。
+- DEF-TEST-EXIT（0.5.0）照 pm 的順序，有空的名額再派。
+
+### lead 決定 77：DEF-CDM-PRIVACY 的處理（triage `docs/triage/DEF-CDM-PRIVACY.md`）
+
+**根因：** Axinom 的 cbcs license 讓 CDM 在資料目錄寫出 `common`。之後同一個目錄的 CDM 都進入 privacy mode，先要 service certificate。測試內容的 license 程式沒有處理，所以拿不到金鑰。真實目錄 `~/.local/share/omniplay/cdm/common` 在 02:42:42 出現（swe-82 的 D1-HLS 實測）。Netflix 路徑先設定 service certificate，不受影響。
+
+**1. 程式修正：併進 D1-HLS（swe-82），不另開任務。**
+
+- D1-HLS 已經有核心修正（`HlsLicense`），也是讓 `common` 出現的任務。
+- Scope 加：`src/testcontent.rs` 新增共用函式（triage 建議的 `license_with_proxy`），`license_for`、`license`、`HlsLicense` 都呼叫它。`update` 後沒有 usable 金鑰時回傳錯誤。
+- Scope 加：`src/bin/nfpoc.rs`、`src/bench.rs` 只改成呼叫共用函式。
+- `src/cdm.rs` 不改。`license_challenge` 辨識 `08 04` 的部分併入 DEF-CDM-CERT-BLOCK（它本來就改 `cdm.rs`）。
+- 驗收：triage 報告第 3.1 節的驗收 1～4。
+- DEF-CDM-PRIVACY 在 D1-HLS 合併時一起關閉。
+
+**2. 真實目錄的 `common`：刪除。**
+
+- 檔案是測試內容產生的，不是使用者的資料。02:42 前沒有這個檔，Netflix 照常播放。刪除後回到 02:42 前的狀態（triage 情況 D）。
+- 權限設定擋下 lead 的刪除指令，交 coordinator 問使用者。刪除前確認沒有播放器在執行。
+- 刪除前，用真實目錄跑的 regress 與量測，結果都不採用。
+
+**3. 修正合併前的限制：** 所有 swe 跑測試內容時，`XDG_DATA_HOME` 用暫時目錄。swe-82 跑 Axinom（`test-hls cbcs`）時一定用暫時目錄。
+
+**4. SIGINT：**
+
+- `tools/headless.sh` 第 79 行加 `env --default-signal=INT,QUIT`（triage 3.2 第 1 點）。headless.sh 由 coordinator 維護，交 coordinator。
+- 用 `&` 啟動 `headless.sh` 的 script，要停止播放時送 SIGTERM（swe-77 的 `pss_breakdown.sh`）。
+- `test-*` 失敗後不結束的部分由 DEF-TEST-EXIT 處理。

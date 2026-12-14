@@ -560,6 +560,9 @@ impl Player {
         if self.view.ended() {
             self.seek_to(0.0, "replay");
             self.view.pause(false);
+            if let Some(r) = &self.report {
+                r.replay(self.seeks);
+            }
             return;
         }
         let on = !self.view.is_paused();

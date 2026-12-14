@@ -25,6 +25,8 @@ const TTL_SEARCH: Duration = Duration::from_secs(15 * 60);
 /// Waits between the attempts after a connection error (3 retries).
 const RETRY_DELAYS: [Duration; 3] = [Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(4)];
 const ITEM_FIELDS: [&str; 4] = ["title", "summary", "runtime", "bookmarkPosition"];
+/// Episode list fields: `ITEM_FIELDS` and `creditsOffset` (B0 api.md 2.3.2, B4-FIX N5).
+const EPISODE_FIELDS: [&str; 5] = ["title", "summary", "runtime", "bookmarkPosition", "creditsOffset"];
 const POSTER: (&str, u32, u32) = ("_665x375", 665, 375);
 const BACKDROP: (&str, u32, u32) = ("_1920x1080", 1920, 1080);
 const QUERY: &str = "drmSystem=widevine&falcor_server=0.1.0&withSize=false&materialize=false\
@@ -157,6 +159,8 @@ pub struct Episode {
     pub title: String,
     pub runtime_s: Option<u32>,
     pub bookmark_s: Option<u32>,
+    /// End credits start, seconds (`creditsOffset`), as in `Details`.
+    pub credits_offset_s: Option<u32>,
     /// interestingMoment _665x375
     pub still: Option<Image>,
 }
@@ -575,7 +579,7 @@ impl Catalog {
         let Some(to) = from.checked_add(PAGE - 1) else { return Ok(Page { items: Vec::new(), next: None }) };
         let range = json!({"from": from, "to": to});
         let paths = [
-            json!(["seasons", season_id, "episodes", range, ITEM_FIELDS]),
+            json!(["seasons", season_id, "episodes", range, EPISODE_FIELDS]),
             json!(["seasons", season_id, "episodes", range, "interestingMoment", POSTER.0, "jpg"]),
         ];
         let g = self.path_request("episodes", &paths)?;
@@ -594,6 +598,7 @@ impl Catalog {
                 title: str_field(&g, v, "title"),
                 runtime_s: secs(field(&g, v, "runtime")),
                 bookmark_s: secs(field(&g, v, "bookmarkPosition")),
+                credits_offset_s: secs(field(&g, v, "creditsOffset")),
                 still: image(&g, v, "interestingMoment", POSTER),
             });
         }
@@ -1325,13 +1330,13 @@ mod tests {
                         "22222222": {"summary": atom(json!({"id": 22222222, "shortName": "S2", "length": 10}))}}
                 }))
             } else {
-                assert_eq!(p[0], json!(["seasons", 22222221, "episodes", {"from": 0, "to": 44}, ITEM_FIELDS]));
+                assert_eq!(p[0], json!(["seasons", 22222221, "episodes", {"from": 0, "to": 44}, EPISODE_FIELDS]));
                 assert_eq!(p[1], json!(["seasons", 22222221, "episodes", {"from": 0, "to": 44}, "interestingMoment", "_665x375", "jpg"]));
                 ok(json!({
                     "seasons": {"22222221": {"episodes": {"0": rf(json!(["videos", "22222301"])), "1": rf(json!(["videos", "22222302"]))}}},
                     "videos": {
                         "22222301": {"title": atom(json!("Pilot")), "summary": atom(json!({"id": 22222301, "type": "episode", "season": 1, "episode": 1})),
-                                     "runtime": atom(json!(3000)), "bookmarkPosition": atom(json!(600)),
+                                     "runtime": atom(json!(3000)), "bookmarkPosition": atom(json!(600)), "creditsOffset": atom(json!(2880)),
                                      "interestingMoment": {"_665x375": {"jpg": atom(json!({"url": "https://example.invalid/s.jpg"}))}}},
                         "22222302": {"title": atom(json!("Two")), "summary": atom(json!({"id": 22222302, "type": "episode", "season": 1, "episode": 2})),
                                      "runtime": atom(json!(3100)), "bookmarkPosition": atom(json!(-1))}}
@@ -1357,10 +1362,11 @@ mod tests {
                 title: "Pilot".into(),
                 runtime_s: Some(3000),
                 bookmark_s: Some(600),
+                credits_offset_s: Some(2880),
                 still: Some(Image { url: "https://example.invalid/s.jpg".into(), width: 665, height: 375 }),
             }
         );
-        assert_eq!((e.items[1].number, e.items[1].bookmark_s, e.items[1].still.clone()), (2, None, None));
+        assert_eq!((e.items[1].number, e.items[1].bookmark_s, e.items[1].credits_offset_s, e.items[1].still.clone()), (2, None, None, None));
     }
 
     #[test]

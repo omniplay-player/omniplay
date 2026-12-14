@@ -218,6 +218,7 @@ impl FakeSource {
                         title: jstr(e, "title"),
                         runtime_s: ju32(e, "runtime_s"),
                         bookmark_s: ju32(e, "bookmark_s"),
+                        credits_offset_s: ju32(e, "credits_offset_s"),
                         still: None,
                     })
                     .collect();
@@ -1076,8 +1077,8 @@ impl Model {
 
     /// What the progress reports need about `req` (B4-WIRE), from the details page: catalog ids,
     /// and the start position (REQ-BRW-023). Movie: the details bookmark, else the bookmark of
-    /// the opened item ("continue watching"), not after the end credits. Episode: its own
-    /// bookmark.
+    /// the opened item ("continue watching"). Episode: its own bookmark. Both: from 0 when
+    /// watched (`playreport::start_position_s`: credits and runtime, B4-FIX N5).
     pub fn play_title(&self, req: PlayReq) -> playreport::Title {
         let mut t = playreport::Title { video_id: req.id, ..Default::default() };
         let Some(d) = self.details.as_ref() else { return t };
@@ -1086,9 +1087,11 @@ impl Model {
         t.request_id = data.and_then(|x| x.request_id.clone());
         t.start_s = if req.id == req.title {
             let bookmark = data.and_then(|x| x.bookmark_s).or(d.item.bookmark_s);
-            playreport::start_position_s(bookmark, data.and_then(|x| x.credits_offset_s))
+            let runtime = data.and_then(|x| x.runtime_s).or(d.item.runtime_s);
+            playreport::start_position_s(bookmark, data.and_then(|x| x.credits_offset_s), runtime)
         } else {
-            playreport::start_position_s(d.episodes.iter().find(|e| e.id == req.id).and_then(|e| e.bookmark_s), None)
+            let e = d.episodes.iter().find(|e| e.id == req.id);
+            playreport::start_position_s(e.and_then(|e| e.bookmark_s), e.and_then(|e| e.credits_offset_s), e.and_then(|e| e.runtime_s))
         };
         t
     }
@@ -2992,6 +2995,18 @@ mod tests {
         assert_eq!(m.play_title(PlayReq { id: e2, title: sid }).start_s, 0);
         m.details.as_mut().unwrap().episodes[0].bookmark_s = Some(30);
         assert_eq!(m.play_title(PlayReq { id: eid, title: sid }).start_s, 30);
+        // Episodes use the watched rule too (B4-FIX N5): runtime 3000, credits 2900: watched at 2850.
+        let ep = &mut m.details.as_mut().unwrap().episodes[0];
+        (ep.runtime_s, ep.credits_offset_s, ep.bookmark_s) = (Some(3000), Some(2900), Some(2849));
+        assert_eq!(m.play_title(PlayReq { id: eid, title: sid }).start_s, 2849);
+        m.details.as_mut().unwrap().episodes[0].bookmark_s = Some(2850);
+        assert_eq!(m.play_title(PlayReq { id: eid, title: sid }).start_s, 0);
+        // No credits: watched at 90 % of the runtime (2700).
+        let ep = &mut m.details.as_mut().unwrap().episodes[0];
+        (ep.credits_offset_s, ep.bookmark_s) = (None, Some(2700));
+        assert_eq!(m.play_title(PlayReq { id: eid, title: sid }).start_s, 0);
+        m.details.as_mut().unwrap().episodes[0].bookmark_s = Some(2699);
+        assert_eq!(m.play_title(PlayReq { id: eid, title: sid }).start_s, 2699);
     }
 
     /// Enter on the details page asks to play: the movie, or the focused episode.

@@ -115,14 +115,20 @@
 
 | REQ-ID | 敘述 | 驗收條件 | 里程碑 |
 |---|---|---|---|
-| REQ-PLAY-080 | Netflix 回傳 E123（同時播放名額已滿）時，播放器顯示中文訊息。訊息說明原因（同時播放名額已滿）與動作（關閉其他裝置的播放後，按「重試」）。使用者關閉視窗或按 `Q` 時，程序結束，license 已釋放。 | 執行 `NFVIEW_FAKE_E123=1 tools/headless.sh ./target/release/nfview play --fake`。畫面顯示 E123 訊息，訊息的動作指向「重試」按鈕。按 `Q`，程序結束。log 有 `license released`，或沒有取得 license。不設 `NFVIEW_FAKE_E123` 重新執行，10 秒內開始播放。選做：qa 用真實帳號在名額已滿時執行 `nfview play <id>`，結果相同。 | G7 |
+| REQ-PLAY-080 | Netflix 回傳 E123（同時播放名額已滿）時，播放器顯示中文訊息。訊息說明原因（同時播放名額已滿）與動作（停止其他裝置上的播放，再按「重試」）。訊息文字見表下的「E123 訊息定稿」。使用者關閉視窗或按 `Q` 時，程序結束，license 已釋放。 | 執行 `NFVIEW_FAKE_E123=1 tools/headless.sh ./target/release/nfview play --fake`。畫面顯示 E123 訊息，文字和「E123 訊息定稿」完全相同。按 `Q`，程序結束。log 有 `license released`，或沒有取得 license。不設 `NFVIEW_FAKE_E123` 重新執行，10 秒內開始播放。選做：qa 用真實帳號在名額已滿時執行 `nfview play <id>`，結果相同。 | G7 |
 | REQ-PLAY-081 | 網路中斷時，播放器重試 3 次。3 次都失敗時，暫停並顯示訊息。 | 設 `NFVIEW_INJECT_NET_ERR=20:30`，播放測試內容。log 有 3 次重試，接著畫面暫停並顯示網路中斷訊息。 | G6 |
 | REQ-PLAY-082 | 網路恢復後，使用者可從暫停位置繼續播放。 | 接續 REQ-PLAY-081。注入的失敗時段結束後，按播放鍵。5 秒內從暫停位置恢復播放。 | G6 |
 | REQ-PLAY-083 | CDM 解碼錯誤時，播放器跳過該 fragment 並記錄次數。連續 3 個 fragment 失敗時，停止播放並顯示訊息。 | 用測試建置注入解碼錯誤。1 次錯誤時播放繼續，log 記錄次數。連續 3 次錯誤時播放停止，畫面顯示訊息。 | G3 |
 | REQ-PLAY-084 | 錯誤訊息使用中文，說明原因與使用者能做的動作。訊息不含金鑰、cookie 或 token。 | 觸發 REQ-PLAY-080 到 REQ-PLAY-083 的錯誤。每則訊息有原因與動作。用 `rg` 搜尋訊息文字，沒有金鑰或 cookie 內容。 | G7 |
 | REQ-PLAY-085 | E123 訊息畫面有「重試」按鈕。使用者按「重試」後，播放器在同一個程序內重新取得 license。 | 執行 `NFVIEW_FAKE_E123=1 tools/headless.sh ./target/release/nfview play --fake`，出現 E123 訊息後按「重試」。從 log 的 `[play] retry after E123 (attempt n)` 起算，10 秒內開始播放。判定看同一個 attempt 的 `[play] playing after retry (attempt n)` 行，`start_ms` ≤ 10000。「重試」按鈕有 10 秒的防連按間隔。按鍵到重試送出的等待時間不計入。log 中前一次的 license 只釋放 1 次。選做：qa 用真實帳號在名額已滿時執行 `nfview play <id>`，關閉其他裝置的播放後按「重試」，結果相同。 | G7 |
 
-REQ-PLAY-080 在 v0.2.0（任務 G7-PLAY）的行為是顯示訊息後結束，動作是「關閉其他裝置的播放後，重新執行指令」。v0.3.0 起畫面有「重試」按鈕，訊息的動作改成指向按鈕（任務 DEF-E123-MSG）。本條目寫的是 v0.3.0 起的行為。v0.2.0 的 rc 沒有 `NFVIEW_FAKE_E123`，所以 v0.2.0 不要求本條目的 rc 實測。REQ-PLAY-085 屬於 v0.3.0（任務 G7-RETRY），和 B3-PLAY 一起實測。來源是 pm 決定（`handoff/KICKOFF-pm.md`）。
+REQ-PLAY-080 在 v0.2.0（任務 G7-PLAY）的行為是顯示訊息後結束，動作是「關閉其他裝置的播放後，重新執行指令」。v0.3.0 起畫面有「重試」按鈕，訊息的動作改成指向按鈕（任務 DEF-E123-MSG）。訊息文字由 lead 定稿（`handoff/KICKOFF-lead.md`）。本條目寫的是 v0.3.0 起的行為。v0.2.0 的 rc 沒有 `NFVIEW_FAKE_E123`，所以 v0.2.0 不要求本條目的 rc 實測。
+
+REQ-PLAY-085 屬於 v0.3.0（任務 G7-RETRY），和 B3-PLAY 一起實測。來源是 pm 決定（`handoff/KICKOFF-pm.md`）。
+
+E123 訊息定稿：
+
+> 同時播放的名額已滿（E123），無法播放。請停止其他裝置上的播放，再按「重試」。名額可能要幾分鐘才會釋放。仍然顯示這則訊息時，請再按一次「重試」。
 
 REQ-PLAY-080、085 的必做驗收用 `NFVIEW_FAKE_E123=<n>` 注入。測試內容的前 `<n>` 次授權請求直接回傳 E123，不送請求到 Netflix。注入涵蓋 E123 之後的訊息、結束、license 狀態與重試。注入不涵蓋「播放器把 Netflix 真正的 E123 回應解析成 E123」這一段，它用真實帳號的選做項目驗證。選做項目由使用者確認串流上限後，lead 排程。來源是 lead 決定 52。
 

@@ -125,9 +125,9 @@ Error: usage: nfpoc test-license | test-decrypt <file> | probe <title-id|watch-u
 | `probe <title-id\|watch-url>` | 取得 Netflix 的影片資訊，列出選用的串流與第 1 個分段的 box 結構。要登入，不取得 license。 |
 | `bench [cdm\|ffmpeg\|ffmpeg1] [frames]` | 用公開測試內容 Sintel 量測解碼速度。 |
 
-### 1.6 GPU 與 Vulkan 驅動
+### 1.7 GPU 與 Vulkan 驅動
 
-`nfview` 啟動時只載入顯示用 GPU 的 Vulkan 驅動，以減少記憶體用量。做法如下：
+`omniplay` 啟動時只載入顯示用 GPU 的 Vulkan 驅動，以減少記憶體用量。做法如下：
 
 1. 程式讀 `/sys/class/drm/card*/device/boot_vga`，找出值是 `1` 的 GPU。
 2. 程式讀這個 GPU 的 `vendor`，對應到驅動名稱：AMD（`0x1002`）是 `radeon`，Intel（`0x8086`）是 `intel`，NVIDIA（`0x10de`）是 `nvidia`。
@@ -153,11 +153,11 @@ gpu drivers=radeon reason=boot-vga-0x1002 vulkan=true
 
 | 環境變數 | 例子 |
 |---|---|
-| `VK_LOADER_DRIVERS_SELECT` | `VK_LOADER_DRIVERS_SELECT='*nvidia*' nfview` |
-| `VK_DRIVER_FILES` | `VK_DRIVER_FILES=/usr/share/vulkan/icd.d/nvidia_icd.json nfview` |
+| `VK_LOADER_DRIVERS_SELECT` | `VK_LOADER_DRIVERS_SELECT='*nvidia*' omniplay` |
+| `VK_DRIVER_FILES` | `VK_DRIVER_FILES=/usr/share/vulkan/icd.d/nvidia_icd.json omniplay` |
 | `VK_ICD_FILENAMES` | 舊名稱，和 `VK_DRIVER_FILES` 相同 |
 
-要指定 wgpu 的後端時，設定 `WGPU_BACKEND`，例如 `WGPU_BACKEND=gl nfview`。有設定時，程式用這個值。
+要指定 wgpu 的後端時，設定 `WGPU_BACKEND`，例如 `WGPU_BACKEND=gl omniplay`。有設定時，程式用這個值。
 
 ## 2. 登入
 

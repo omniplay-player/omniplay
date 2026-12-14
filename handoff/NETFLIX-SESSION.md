@@ -63,3 +63,4 @@
 - 成功時，其他 5 次（G7-NET2、G7-NET3、G7-NET 條件 2、rc.1 的 DEF-EXIT-SEGV 2、DEF-CTRLC-UAF 1、2）等使用者答覆再排。
 - E123 時 revoke，回報 coordinator。
 - 10:3x qa 回報：收到「僅 1 次」之前，已按第一則核准啟動 6 次的腳本。第 1 次（site ok 前 Ctrl-C）已跑完，印 `interrupted before license`，結束碼 130，沒有送出 license 請求。之後 qa 停止腳本。lead 接受：這次沒有取得 license，不影響 E123 的確認。核准的 1 次播放在 300 秒間隔後（約 10:37:20）開始。
+- 10:37:42 qa 歸還租約：核准的 1 次播放（81205851）取得 license，按 q 結束，log 有 `license released`。E123 沒有再出現，license 可以取得。其他 5 次驗收等使用者答覆，lead 收到 coordinator 轉達後再 grant。

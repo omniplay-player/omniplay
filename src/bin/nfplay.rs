@@ -53,6 +53,8 @@ fn shaka_license(c: &mut cdm::Cdm) -> Result<()> {
 
 /// Play the public test stream. Extra args are mpv options as key=value.
 fn test_play(opts: &[String]) -> Result<()> {
+    // Same order as netflix::play: the handler exists before mpv_initialize (DEF-RC2-SIGINT).
+    player::install_signal_handler();
     let (h, ()) = player::spawn_cdm(DEFAULT_CDM.into(), storage_dir(), shaka_license)?;
     let extra: Vec<(&str, &str)> = opts.iter().filter_map(|o| o.split_once('=')).collect();
     let video = if std::env::var_os("NFPLAY_CDM_DECODE").is_some() {

@@ -69,9 +69,8 @@ pub fn run(args: &[String]) -> Result<()> {
                 let mdat = mp4::read_box(&mut r)?.ok_or_else(|| anyhow!("no mdat"))?;
                 b.extend_from_slice(&mdat);
                 for s in mp4::fragment_samples(&b, end, ai.crypto.as_ref())? {
-                    if let Some(l) = limit {
-                        if s.dts as f64 / ai.timescale as f64 >= l { break 'stream; }
-                    }
+                    if let Some(l) = limit
+                        && s.dts as f64 / ai.timescale as f64 >= l { break 'stream; }
                     let data = &b[s.off..s.off + s.size];
                     let au = match (&ai.crypto, s.encrypted) {
                         (Some(tc), true) => {

@@ -55,7 +55,7 @@ pub fn parse_id(arg: &str) -> Result<u64> {
         return Ok(c[1].parse()?);
     }
     let digits: String = arg
-        .rsplit(|c: char| c == '/' || c == '=')
+        .rsplit(['/', '='])
         .find(|s| !s.is_empty() && s.chars().next().unwrap().is_ascii_digit())
         .unwrap_or(arg)
         .chars()

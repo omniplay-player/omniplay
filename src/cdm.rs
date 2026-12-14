@@ -358,7 +358,7 @@ const FMT_YV12: u32 = 1;
 extern "C" fn frame_cb(ctx: *mut c_void, ts: i64, fmt: u32, w: i32, h: i32, base: *const u8, offs: *const u32, strides: *const u32) {
     let slot = unsafe { &mut *(ctx as *mut Option<VideoFrame>) };
     let (w, h) = (w as usize, h as usize);
-    let (cw, ch) = ((w + 1) / 2, (h + 1) / 2);
+    let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
     let offs = unsafe { std::slice::from_raw_parts(offs, 3) };
     let strides = unsafe { std::slice::from_raw_parts(strides, 3) };
     // Output order is always Y, U, V; YV12 stores V before U.

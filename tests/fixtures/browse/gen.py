@@ -89,10 +89,18 @@ by_id = {t["id"]: t for t in titles}
 
 # Start positions (B4-WIRE, REQ-BRW-023), within the Sintel test content (888 s):
 # 81014 starts at its bookmark (60 s); 81023's bookmark is after the end credits (starts at 0);
-# 81034 season 1 episode 1 starts at 60 s.
+# 81034 season 1 (B4-FIX N5, watched rule of B0 api.md 2.6):
+# - episode 1 (runtime 3420, credits 3300: watched at 3243) starts at its bookmark (60 s);
+# - episode 2 (runtime 3450, credits 3330: watched at 3272.5), bookmark 3300: starts at 0;
+# - episode 3 (runtime 3480, no credits: watched at 90 % = 3132), bookmark 3200: starts at 0;
+# - episode 4 (runtime 3510, no credits: watched at 3159), bookmark 600: starts at 600 s.
 by_id[81014].update(bookmark_s=60, credits_offset_s=5400)
 by_id[81023].update(bookmark_s=5500, credits_offset_s=5400)
-by_id[81034]["seasons"][0]["episodes"][0]["bookmark_s"] = 60
+eps34 = by_id[81034]["seasons"][0]["episodes"]
+eps34[0].update(bookmark_s=60, credits_offset_s=3300)
+eps34[1].update(bookmark_s=3300, credits_offset_s=3330)
+eps34[2].update(bookmark_s=3200)
+eps34[3].update(bookmark_s=600)
 
 
 def pick(k, seed):

@@ -26,6 +26,9 @@
 //! is true and the last frame stays; `tick` keeps returning a wait (the program does not end).
 //! `Engine::finish` stops every thread and joins the CDM thread after it dropped the `Cdm`
 //! (DEF-EXIT-SEGV). Call it before main returns.
+//!
+//! `NFVIEW_SEEK_TRACE=1`: one `[seek-trace]` line on stderr per seek, the time of each step
+//! from the call (`SeekTrace`, TD-SEEK-LATENCY). Unset: no output, no time taken.
 
 use crate::audio::{AacDecoder, AudioOut, Pcm, OUT_RATE};
 use crate::netinject::{self, Scope};
@@ -237,9 +240,92 @@ struct Shared {
     nonmono: AtomicU64,
     decode_errors: AtomicU64,
     gui: Mutex<GuiStats>,
+    /// `NFVIEW_SEEK_TRACE=1` only; None: no time is taken.
+    trace: Option<SeekTrace>,
+}
+
+/// Rows of `SeekTrace` (VIDEO and AUDIO are the download, CDM and decode steps).
+const TR_VIEW: usize = 2;
+/// Steps of the VIDEO and AUDIO rows, in the order a seek goes through them.
+const TR_LOCATE: usize = 0;
+const TR_REQ: usize = 1;
+const TR_TTFB: usize = 2;
+const TR_MOOF: usize = 3;
+const TR_CDM: usize = 4;
+const TR_FRAG: usize = 5;
+/// Video: first frame at the target decoded. Audio: first PCM pushed.
+const TR_OUT: usize = 6;
+/// Value, not a time: size in bytes of the first fragment.
+const TR_BYTES: usize = 7;
+/// Steps of the TR_VIEW row.
+const TR_SHOWN: usize = 0;
+const TR_READY: usize = 1;
+const TR_START: usize = 2;
+const TR_GEN_SHIFT: u32 = 40;
+const TR_LOW: u64 = (1 << TR_GEN_SHIFT) - 1;
+
+/// Seek timing trace (TD-SEEK-LATENCY, `docs/perf/seek.md`). Each slot holds one value per
+/// generation: the generation in the high 24 bits and the value (µs since `epoch`, or a
+/// byte count) in the low 40 bits. The first write of a generation wins; a late write of an
+/// old generation never passes for the current one. No lock.
+struct SeekTrace {
+    epoch: Instant,
+    slots: [[AtomicU64; 8]; 3],
+}
+
+impl SeekTrace {
+    fn from_env() -> Option<Self> {
+        std::env::var("NFVIEW_SEEK_TRACE").is_ok_and(|v| v == "1").then(|| SeekTrace {
+            epoch: Instant::now(),
+            slots: std::array::from_fn(|_| std::array::from_fn(|_| AtomicU64::new(u64::MAX))),
+        })
+    }
+    fn put(&self, row: usize, step: usize, g: u64, v: u64) {
+        let tag = g & (u64::MAX >> TR_GEN_SHIFT);
+        let new = tag << TR_GEN_SHIFT | v.min(TR_LOW);
+        let _ = self.slots[row][step].try_update(Ordering::Relaxed, Ordering::Relaxed, |old| (old >> TR_GEN_SHIFT != tag).then_some(new));
+    }
+    fn us(&self, at: Instant) -> u64 {
+        at.saturating_duration_since(self.epoch).as_micros() as u64
+    }
+    fn mark(&self, row: usize, step: usize, g: u64) {
+        self.put(row, step, g, self.us(Instant::now()));
+    }
+    fn get(&self, row: usize, step: usize, g: u64) -> Option<u64> {
+        let v = self.slots[row][step].load(Ordering::Relaxed);
+        (v >> TR_GEN_SHIFT == g & (u64::MAX >> TR_GEN_SHIFT)).then_some(v & TR_LOW)
+    }
+    /// One `[seek-trace]` line: each step in ms from the seek call (`-`: not reached).
+    fn line(&self, ev: &Event, end: &str) -> String {
+        let t0 = self.us(ev.called);
+        let ms = |row: usize, step: usize, g: u64| match self.get(row, step, g) {
+            Some(us) => format!("{:.1}", us.saturating_sub(t0) as f64 / 1000.0),
+            None => "-".into(),
+        };
+        let mut s = format!("[seek-trace] target={:.3}", ev.r.clamped);
+        for (row, p) in [(VIDEO, "v"), (AUDIO, "a")] {
+            let g = ev.g[row];
+            for (step, name) in [(TR_LOCATE, "locate"), (TR_REQ, "req"), (TR_TTFB, "ttfb"), (TR_MOOF, "moof"), (TR_CDM, "cdm"), (TR_FRAG, "frag")] {
+                s += &format!(" {p}_{name}={}", ms(row, step, g));
+            }
+            s += &format!(" {p}_{}={}", if row == VIDEO { "frame" } else { "pcm" }, ms(row, TR_OUT, g));
+            s += &format!(" {p}_bytes={}", self.get(row, TR_BYTES, g).map_or("-".into(), |b| b.to_string()));
+        }
+        let g = ev.g[VIDEO];
+        s += &format!(" shown={} ready={} start={}", ms(TR_VIEW, TR_SHOWN, g), ms(TR_VIEW, TR_READY, g), ms(TR_VIEW, TR_START, g));
+        s += &format!(" resume={}{end}", ev.r.resume_ms.map_or("-".into(), |m| format!("{m:.1}")));
+        s
+    }
 }
 
 impl Shared {
+    /// Trace mark (`SeekTrace::mark`); nothing without `NFVIEW_SEEK_TRACE=1`.
+    fn trace(&self, row: usize, step: usize, g: u64) {
+        if let Some(t) = &self.trace {
+            t.mark(row, step, g);
+        }
+    }
+
     fn new(duration_us: i64) -> Self {
         Shared {
             stop: AtomicBool::new(false),
@@ -261,6 +347,7 @@ impl Shared {
             nonmono: AtomicU64::new(0),
             decode_errors: AtomicU64::new(0),
             gui: Mutex::new(GuiStats::default()),
+            trace: None,
         }
     }
     fn wake(&self) {
@@ -376,7 +463,9 @@ impl Engine {
             content.audio.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join(","),
             duration as f64 / 1e6
         );
-        let sh = Arc::new(Shared::new(duration));
+        let mut shared = Shared::new(duration);
+        shared.trace = SeekTrace::from_env();
+        let sh = Arc::new(shared);
         let audio = if opts.no_audio {
             eprintln!("[engine] audio off (NFVIEW_NO_AUDIO); using the monotonic clock");
             None
@@ -617,6 +706,8 @@ pub struct EventReport {
 
 struct Event {
     r: EventReport,
+    /// Generations (VIDEO, AUDIO) the event asked for (`SeekTrace`).
+    g: [u64; 2],
     clamped_us: i64,
     called: Instant,
     /// Clock value when it started to move (track switch: when the new track was heard).
@@ -962,9 +1053,19 @@ impl View {
 
     fn new_event(&mut self, r: EventReport, clamped_us: i64, now: Instant) {
         if let Some(old) = self.ev.take() {
+            self.trace_print(&old, " superseded=1");
             self.events.push_back(old.finish(true));
         }
-        self.ev = Some(Event { r, clamped_us, called: now, resume_clock: None, switch: false, errs: Vec::new() });
+        self.ev = Some(Event { r, g: self.g, clamped_us, called: now, resume_clock: None, switch: false, errs: Vec::new() });
+    }
+
+    /// Print the `[seek-trace]` line of a seek (`NFVIEW_SEEK_TRACE=1` only).
+    fn trace_print(&self, ev: &Event, end: &str) {
+        if let Some(t) = &self.sh.trace
+            && ev.r.track.is_none()
+        {
+            eprintln!("{}", t.line(ev, end));
+        }
     }
 
     /// Next finished seek or track switch report (for test output).
@@ -975,7 +1076,9 @@ impl View {
     /// The seek or track switch not complete yet, as far as measured (for test output at
     /// the end). After it, the View reports no event until the next one.
     pub fn take_pending_event(&mut self) -> Option<EventReport> {
-        self.ev.take().map(|e| e.finish(false))
+        let ev = self.ev.take()?;
+        self.trace_print(&ev, " pending=1");
+        Some(ev.finish(false))
     }
 
     /// Take frames from the channel until one of the current generation is in `next`.
@@ -1106,9 +1209,11 @@ impl View {
                     ev.r.first_pts = Some(f.ts as f64 / 1e6);
                     ev.r.frame_ms = Some(ms);
                     eprintln!("[engine] seek first frame pts={:.3}s (target {:.3}s) after {ms:.0} ms", f.ts as f64 / 1e6, target as f64 / 1e6);
+                    self.sh.trace(TR_VIEW, TR_SHOWN, self.g[VIDEO]);
                     // Seek while paused: complete once its frame is shown (no resume to wait for).
                     if self.paused {
                         let ev = self.ev.take().unwrap();
+                        self.trace_print(&ev, " paused=1");
                         self.events.push_back(ev.finish(false));
                     }
                 }
@@ -1121,6 +1226,9 @@ impl View {
         let audio_ready = self.pcm.as_ref().is_none_or(|p| p.queued_frames() >= need || self.audio_done_gen());
         let min_wait = if initial { PREBUFFER } else { Duration::ZERO };
         let ready = waited >= min_wait && (audio_ready || waited >= PREBUFFER_MAX);
+        if audio_ready {
+            self.sh.trace(TR_VIEW, TR_READY, self.g[VIDEO]);
+        }
         if self.paused {
             return Tick { frame, wait: Some(PAUSED_WAIT) };
         }
@@ -1148,6 +1256,7 @@ impl View {
             }
             None => self.mono = Some(Mono::new(now, c0, false)),
         }
+        self.sh.trace(TR_VIEW, TR_START, self.g[VIDEO]);
         self.last_clock = Some(c0);
         self.phase = Phase::Playing { resume_clock: c0, resume_play: self.play_us };
         self.play_mark = Some(now);
@@ -1245,6 +1354,7 @@ impl View {
             && ev.resume_clock.is_some_and(|r| clock - r >= EVENT_SYNC_US)
         {
             let ev = self.ev.take().unwrap();
+            self.trace_print(&ev, "");
             self.events.push_back(ev.finish(false));
         }
 
@@ -1506,6 +1616,12 @@ fn download_job(
     // The target is a presentation time; the sidx times are media times (G7-AV).
     let origin = mp4::edit_list(moov).ok().flatten().map_or(0, |e| e.origin_us);
     let mut next = if target == UNSET { 0 } else { index.locate(target.saturating_add(origin) as f64 / 1e6) };
+    if let Some(tr) = &sh.trace {
+        tr.mark(idx, TR_LOCATE, g);
+        if let Some(f) = index.fragments.get(next) {
+            tr.put(idx, TR_BYTES, g, f.size as u64);
+        }
+    }
     if !send(tx, sh, idx, Msg::Init(g, moov.clone(), track)) {
         return Ok(JobEnd::Closed);
     }
@@ -1528,12 +1644,22 @@ fn download_job(
         let mut rx = FragRx { seq: next as u32 + 1, total, pos: 0, head: Vec::new(), buf: None };
         let open = |pos: u64| -> Result<_> {
             netinject::check(Scope::Media)?;
-            seek_index::open_fragment(agent, url, index, next, pos)
+            sh.trace(idx, TR_REQ, g);
+            let r = seek_index::open_fragment(agent, url, index, next, pos)?;
+            sh.trace(idx, TR_TTFB, g);
+            Ok(r)
         };
-        match fetch_fragment(sh, idx, g, &mut retries, &mut rx, open, |frag| send(tx, sh, idx, Msg::Frag(g, frag)))? {
+        let deliver = |frag| {
+            sh.trace(idx, TR_MOOF, g);
+            send(tx, sh, idx, Msg::Frag(g, frag))
+        };
+        match fetch_fragment(sh, idx, g, &mut retries, &mut rx, open, deliver)? {
             None => return Ok(JobEnd::Superseded),
             Some(Some(end)) => return Ok(end),
-            Some(None) => next += 1,
+            Some(None) => {
+                sh.trace(idx, TR_FRAG, g);
+                next += 1
+            }
         }
     }
     Ok(JobEnd::Done)
@@ -1677,6 +1803,9 @@ fn audio_decode(rx: Receiver<AuMsg>, pcm: &Pcm, sh: &Shared) -> Result<()> {
                 let at = pts + skip as i64 * 1_000_000 / OUT_RATE as i64;
                 tail_at = Some(pts + frames as i64 * 1_000_000 / OUT_RATE as i64);
                 pcm.push_at(g, Some(at), &out[skip * crate::audio::OUT_CH..], Some(lang));
+                if skip < frames {
+                    sh.trace(AUDIO, TR_OUT, g);
+                }
             }
             AuMsg::End(g) => {
                 let Some((cg, lang, target)) = &cur else { continue };
@@ -1948,6 +2077,7 @@ impl VideoTrack {
                 }
             }
             Ok(Msg::Frag(g, frag)) if g == self.g => {
+                sh.trace(VIDEO, TR_CDM, g);
                 let (vi, _, trex, _) = self.info.as_ref().ok_or_else(|| anyhow!("video moof before moov"))?;
                 let samples = frag.buf.samples(frag.moof_end, vi.crypto.as_ref(), *trex)?;
                 self.cur = Some(Cur { frag, samples, next: 0 });
@@ -2006,6 +2136,7 @@ impl VideoTrack {
             sh.nonmono.fetch_add(1, Ordering::Relaxed);
         }
         self.last_ts = Some(f.ts);
+        sh.trace(VIDEO, TR_OUT, self.g);
         sh.frame_decoded();
         self.pending = Some(VOut::Frame(self.g, f));
     }
@@ -2127,6 +2258,7 @@ impl AudioTrack {
                 self.pending = Some(AuMsg::Start { g, asc: ai.asc, lang, target: self.target });
             }
             Ok(Msg::Frag(g, frag)) if g == self.g => {
+                sh.trace(AUDIO, TR_CDM, g);
                 if self.timescale == 0 {
                     bail!("audio moof before moov");
                 }
@@ -2924,6 +3056,21 @@ mod tests {
             }
             assert!(diffs[1] <= 1_000_000 * 1024 / OUT_RATE as i64, "{}: |diff| {} µs > 1 audio frame", name, diffs[1]);
         }
+    }
+
+    #[test]
+    fn seek_trace_keeps_the_first_write_of_a_generation() {
+        let t = SeekTrace { epoch: Instant::now(), slots: std::array::from_fn(|_| std::array::from_fn(|_| AtomicU64::new(u64::MAX))) };
+        assert_eq!(t.get(VIDEO, TR_BYTES, 0), None);
+        t.put(VIDEO, TR_BYTES, 3, 100);
+        t.put(VIDEO, TR_BYTES, 3, 200);
+        assert_eq!(t.get(VIDEO, TR_BYTES, 3), Some(100), "first write of generation 3 wins");
+        assert_eq!(t.get(VIDEO, TR_BYTES, 2), None, "other generation not reported");
+        t.put(VIDEO, TR_BYTES, 4, 300);
+        assert_eq!(t.get(VIDEO, TR_BYTES, 4), Some(300));
+        assert_eq!(t.get(VIDEO, TR_BYTES, 3), None, "old generation replaced");
+        t.put(VIDEO, TR_BYTES, 5, u64::MAX);
+        assert_eq!(t.get(VIDEO, TR_BYTES, 5), Some(TR_LOW), "value saturates, generation kept");
     }
 
     #[test]

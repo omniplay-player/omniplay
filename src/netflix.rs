@@ -518,9 +518,18 @@ fn license_error(e: anyhow::Error) -> anyhow::Error {
     anyhow!(license_message(&full))
 }
 
+/// Message on the playback screen for E123. The screen shows the retry button only with it
+/// (G7-RETRY): see `is_e123_message`.
+pub const E123_MESSAGE: &str = "同時播放的名額已滿（E123），無法播放。請停止其他裝置上的播放，等 2 分鐘後再重新播放。";
+
+/// The message shown on the playback screen (`View::error`) is the E123 one.
+pub fn is_e123_message(shown: &str) -> bool {
+    shown == E123_MESSAGE
+}
+
 fn license_message(full: &str) -> &'static str {
     if is_e123(full) {
-        "同時播放的名額已滿（E123），無法播放。請停止其他裝置上的播放，等 2 分鐘後再重新播放。"
+        E123_MESSAGE
     } else if full.contains("timed out") {
         "取得播放授權逾時，無法播放。請檢查網路連線，關閉視窗後重新播放。"
     } else {
@@ -560,6 +569,9 @@ mod tests {
     fn license_messages() {
         let e123 = r#"license request: Netflix error: {"code":"CONCURRENT_STREAM_QUOTA_EXCEEDED_FAULT","displayCode":"E123"}"#;
         assert!(license_message(e123).contains("E123"));
+        assert!(is_e123_message(license_message(e123)));
+        assert!(!is_e123_message(license_message("license request timed out: io")));
+        assert!(!is_e123_message(license_message("x")));
         assert!(license_message("license request timed out: io").contains("逾時"));
         assert!(license_message("manifest request: HTTP 401").contains("無法取得播放授權"));
         for m in [license_message(e123), license_message("timed out"), license_message("x")] {

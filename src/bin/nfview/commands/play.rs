@@ -6,6 +6,10 @@
 //! (manifest and license again on the engine's own CDM) -> `ui` playback screen.
 //! Errors before the window print a Chinese message (detail on the line before it).
 //! Errors after it (license, E123, decode, network) show on the playback screen.
+//! E123 has a retry button (G7-RETRY): the engine is finished, then the title is opened and a
+//! new engine started in the same window ("準備播放…", `Esc` cancels), 10 s apart at least.
+//! `--fake` plays the public Sintel test content (no Netflix request); with
+//! NFVIEW_FAKE_E123=<n> its first n license requests fail with E123 (test of the retry).
 //! Env: NFVIEW_SUB_LANG (default zh-Hant), NFVIEW_NO_AUDIO=1,
 //! NFVIEW_INJECT_NET_ERR=<start s>:<duration s>[:<scope>] (see `netinject`; `msl` makes the
 //! manifest, license and release requests fail).
@@ -14,20 +18,30 @@
 use anyhow::{anyhow, bail, Result};
 use nfplay::engine::{Engine, Options, Stopper};
 use nfplay::msl::{self, Cookies, Msl, Site};
-use nfplay::ui::{self, SubSource, SubSrc};
-use nfplay::{netflix, nfsource};
+use nfplay::ui::{self, Restart, Retry, Session, SubSource, SubSrc};
+use nfplay::{netflix, nfsource, testcontent};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 /// Subtitle language at start when NFVIEW_SUB_LANG is not set.
 const DEFAULT_SUB_LANG: &str = "zh-Hant";
 /// Exit code after Ctrl-C / SIGTERM (128 + SIGINT), as nfplay.
 const INTERRUPTED_EXIT: i32 = 130;
+const USAGE: &str = "usage: nfview play <id|url> | nfview play --fake";
 
 pub fn run(args: &[String]) -> Result<()> {
-    let [arg] = args else { bail!("usage: nfview play <id|url>") };
     nfplay::netinject::init();
     signal::install();
+    match args {
+        [f] if f == "--fake" => run_fake(),
+        [f] if f.starts_with('-') => bail!("{USAGE}"),
+        [arg] => run_netflix(arg),
+        _ => bail!("{USAGE}"),
+    }
+}
+
+fn run_netflix(arg: &str) -> Result<()> {
     let id = netflix::parse_id(arg)?;
     let cookies = Cookies::load().map_err(|e| user_error(e, "需要登入：找不到 Netflix 登入資料。請先執行 nfplay login，再重新播放。"))?;
     let site = Site::fetch(&cookies)
@@ -37,34 +51,91 @@ pub fn run(args: &[String]) -> Result<()> {
     let msl = Arc::new(Msl::handshake(cookies, msl::shared(site)).map_err(|e| user_error(e, "無法和 Netflix 建立播放連線。請檢查網路後重新播放。"))?);
     eprintln!("handshake ok");
     exit_if_interrupted();
-    let (source, title) = netflix::open_title(msl, id).map_err(|e| user_error(e.detail, e.message))?;
+    let since = Instant::now();
+    let (source, title) = netflix::open_title(msl.clone(), id).map_err(|e| user_error(e.detail, e.message))?;
     exit_if_interrupted();
-    play(source, &title)
+    let cfg = ui_config(&title, audio_names(&source));
+    // The same steps again after E123, on the program's one Msl (no second handshake).
+    let restart: Restart = Arc::new(move |cancelled| {
+        let (source, title) = netflix::open_title(msl.clone(), id).map_err(|e| user_error(e.detail, e.message).to_string())?;
+        if cancelled.load(Ordering::SeqCst) {
+            return Err("cancelled".into());
+        }
+        let cfg = ui_config(&title, audio_names(&source));
+        start(source, cfg).map_err(|e| e.to_string())
+    });
+    play(title.movie_id, source, cfg, since, restart)
+}
+
+/// `--fake`: the public Sintel test content instead of a Netflix title (no Netflix request).
+/// With NFVIEW_FAKE_E123=<n> its first n license requests fail with E123 (G7-RETRY tests).
+fn run_fake() -> Result<()> {
+    let open = || {
+        let source = testcontent::sintel().source();
+        let audio = audio_names(&source);
+        (source, ui::Config { title: "nfview play --fake".into(), subs: Vec::new(), subs_later: None, sub_lang: String::new(), audio })
+    };
+    let since = Instant::now();
+    let (source, cfg) = open();
+    let restart: Restart = Arc::new(move |_| {
+        let (source, cfg) = open();
+        start(source, cfg).map_err(|e| e.to_string())
+    });
+    play(0, source, cfg, since, restart)
+}
+
+fn audio_names(source: &nfsource::Source) -> Vec<String> {
+    source.audio.iter().map(|a| a.name.clone()).collect()
+}
+
+/// Start the engine (its CDM thread asks for the license).
+fn start(source: nfsource::Source, cfg: ui::Config) -> Result<Session> {
+    let no_audio = std::env::var("NFVIEW_NO_AUDIO").is_ok_and(|v| v == "1");
+    let opts = Options { limit_secs: f64::INFINITY, no_audio, inject_decode_err: Vec::new(), content: source };
+    let (engine, view) = Engine::start(opts).map_err(|e| user_error(e, "無法開始下載影片。請檢查網路後重新播放。"))?;
+    Ok(Session { engine, view, cfg })
 }
 
 /// Engine and playback screen. The license is requested on the engine's CDM thread and
 /// released by `Engine::finish` on every path: window closed, `Q`, error screen closed,
-/// Ctrl-C / SIGTERM. At the end of the title the last frame stays until the window closes.
-fn play(source: nfsource::Source, title: &nfsource::NfTitle) -> Result<()> {
-    let no_audio = std::env::var("NFVIEW_NO_AUDIO").is_ok_and(|v| v == "1");
-    let audio = source.audio.iter().map(|a| a.name.clone()).collect();
-    let opts = Options { limit_secs: f64::INFINITY, no_audio, inject_decode_err: Vec::new(), content: source };
-    let (engine, view) = Engine::start(opts).map_err(|e| user_error(e, "無法開始下載影片。請檢查網路後重新播放。"))?;
-    signal::set_stopper(engine.stopper());
-    let cfg = ui_config(title, audio);
-    eprintln!("playing title {}", title.movie_id);
-    // A Ctrl-C before the stopper was set: no window.
-    let res = if signal::interrupted() { Ok(()) } else { ui::run(view, cfg) };
-    // Stops the threads, releases the license (CDM thread), joins the CDM thread (DEF-EXIT-SEGV).
-    let report = engine.finish();
-    print!("{report}");
+/// Ctrl-C / SIGTERM, retry after E123 (the old engine is finished before the new one starts,
+/// G7-RETRY). At the end of the title the last frame stays until the window closes.
+/// `since`: when the start of the first attempt began (the retry gap counts from it).
+fn play(movie_id: u64, source: nfsource::Source, cfg: ui::Config, since: Instant, restart: Restart) -> Result<()> {
+    let first = start(source, cfg)?;
+    signal::set_stopper(Some(first.engine.stopper()));
+    eprintln!("playing title {movie_id}");
+    // Error of the last engine finished (not of a cancelled retry start): the exit status.
+    let last_error: Arc<Mutex<Option<String>>> = Arc::default();
+    let le = last_error.clone();
+    let lf = last_error.clone();
+    let finish = Arc::new(move |engine: Engine, via: &str| {
+        // Stops the threads, releases the license (CDM thread), joins the CDM thread (DEF-EXIT-SEGV).
+        let report = engine.finish();
+        print!("{report}");
+        eprintln!("[play] engine finished via={via}");
+        if via != "cancel" {
+            *le.lock().unwrap_or_else(|e| e.into_inner()) = report.error.clone();
+        }
+    });
+    let res = if signal::interrupted() {
+        // A Ctrl-C before the stopper was set: no window.
+        drop(first.view);
+        finish(first.engine, "interrupted");
+        Ok(())
+    } else {
+        let r = Retry { id: movie_id, restart, finish, set_stopper: Box::new(signal::set_stopper), interrupted: signal::interrupted,
+            failed: Box::new(move |m| *lf.lock().unwrap_or_else(|e| e.into_inner()) = Some(m.to_string())),
+        };
+        ui::run_retry(first, since, r)
+    };
     if signal::interrupted() {
-        // Every CDM thread has ended, so exit() is safe.
+        // Every engine is finished (CDM threads joined), so exit() is safe.
         eprintln!("interrupted");
         std::process::exit(INTERRUPTED_EXIT);
     }
     res?;
-    if let Some(e) = report.error {
+    if let Some(e) = last_error.lock().unwrap_or_else(|e| e.into_inner()).take() {
         bail!("playback stopped: {e}");
     }
     Ok(())
@@ -104,11 +175,12 @@ mod signal {
     use super::*;
 
     static PRESSES: AtomicU32 = AtomicU32::new(0);
-    /// Set once the engine runs.
+    /// Set while an engine runs.
     static STOPPER: Mutex<Option<Stopper>> = Mutex::new(None);
 
-    pub fn set_stopper(s: Stopper) {
-        *STOPPER.lock().unwrap_or_else(|e| e.into_inner()) = Some(s);
+    /// The stopper of the engine that plays; None while none plays (a retry starts).
+    pub fn set_stopper(s: Option<Stopper>) {
+        *STOPPER.lock().unwrap_or_else(|e| e.into_inner()) = s;
     }
 
     pub fn install() {

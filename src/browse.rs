@@ -1800,7 +1800,7 @@ pub fn run(src: Arc<dyn Source>, opts: Options) -> Result<()> {
     let mut opts = Some(opts);
     interrupt::install();
     eframe::run_native(
-        "nfview-browse",
+        "omniplay",
         native,
         Box::new(move |cc| {
             subs_render::install_fonts(&cc.egui_ctx);

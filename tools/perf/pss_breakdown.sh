@@ -6,14 +6,15 @@
 #   the pattern matches, wait $PSS_WARMUP seconds (default 5), measure, then send SIGINT to the
 #   command if it still runs and wait for it. headless.sh execs the program, so the command pid
 #   is the program pid.
-# Other agents run nfview from their own worktrees with the same relative command line. Use a
-# pattern with the absolute path of this worktree's binary, e.g. "^$PWD/target/release/nfview ".
+# Other agents run omniplay from their own worktrees with the same relative command line. Use a
+# pattern with the absolute path of this worktree's binary, e.g. "^$PWD/target/release/omniplay ".
 # Runs tools/measure.sh for <seconds> (default 60) and, in parallel, reads /proc/<pid>/smaps
 # 3 times (at 1/3, 2/3 and the end of the run; 20, 40, 59 s for 60 s). It sums the Pss: and the
 # Rss: of each mapping into a category, averages the 3 samples, and compares the Pss sum with
 # pss_avg. Rss does not depend on other processes that map the same pages: the Rss sum is the
 # upper limit of the PSS when no other process shares them.
-# other_nfview= counts other processes whose executable is named nfview, other_kwin= the
+# other_nfview= counts other processes whose executable is named omniplay or nfview (the names
+# nfview_exe and other_nfview are kept so results compare with docs/perf/memory.md), other_kwin= the
 # kwin_wayland processes (they also map Mesa). Both share library pages with the measured process.
 # On exit (also on an error) the sampler and the started command are stopped (SIGINT, then wait).
 # Load gate and lock: run this script under tools/lowload.sh (it takes nfperf.lock and waits for a
@@ -39,13 +40,13 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Other processes whose executable is nfview (not the command line: wrapper scripts contain it).
+# Other processes whose executable is omniplay or nfview (not the command line: wrapper scripts contain it).
 others() {
   local mine n=0 p e
   mine=" $( (pgrep -f -- "$pat" || true) | tr '\n' ' ') "
-  for p in $(pgrep nfview || true); do
+  for p in $(pgrep 'omniplay|nfview' || true); do
     e=$(readlink "/proc/$p/exe" 2>/dev/null || true)
-    [ "${e##*/}" = nfview ] || continue
+    case "${e##*/}" in omniplay|nfview) ;; *) continue ;; esac
     [[ $mine == *" $p "* ]] || n=$((n + 1))
   done
   echo "other_nfview=$n other_kwin=$(pgrep -xc kwin_wayland || true)"

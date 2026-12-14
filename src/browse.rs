@@ -1463,7 +1463,7 @@ fn start_work(opener: Opener, title: playreport::Title, t0: Instant) -> impl FnO
             report.finish();
             return Err("cancelled".into());
         }
-        let no_audio = std::env::var("NFVIEW_NO_AUDIO").is_ok_and(|v| v == "1");
+        let no_audio = crate::userenv::flag(crate::userenv::NO_AUDIO);
         let opts = engine::Options { limit_secs: f64::INFINITY, no_audio, inject_decode_err: Vec::new(), content: opened.source };
         let (engine, mut view) = Engine::start(opts).map_err(|e| {
             report.finish();

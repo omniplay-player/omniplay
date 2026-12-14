@@ -1436,7 +1436,9 @@ fn download_job(
     };
     let (moov, index) = (&ix.0, &ix.1);
     let n = index.fragments.len();
-    let mut next = if target == UNSET { 0 } else { index.locate(target as f64 / 1e6) };
+    // The target is a presentation time; the sidx times are media times (G7-AV).
+    let origin = mp4::edit_list(moov).ok().flatten().map_or(0, |e| e.origin_us);
+    let mut next = if target == UNSET { 0 } else { index.locate(target.saturating_add(origin) as f64 / 1e6) };
     if !send(tx, sh, idx, Msg::Init(g, moov.clone(), track)) {
         return Ok(JobEnd::Closed);
     }
@@ -1597,13 +1599,10 @@ fn audio_decode(rx: Receiver<AuMsg>, pcm: &Pcm, sh: &Shared) -> Result<()> {
                 }
                 out.clear();
                 dec.as_mut().ok_or_else(|| anyhow!("audio sample before moov"))?.0.decode(Some(&au), &mut out)?;
-                // Cut the samples before the target (seek, track switch).
+                // Cut the samples before the target (seek, track switch), and at the start
+                // the priming before presentation time 0 (G7-AV).
                 let frames = out.len() / crate::audio::OUT_CH;
-                let skip = if *target != UNSET && pts < *target {
-                    (((*target - pts) as f64 * OUT_RATE as f64 / 1e6).round() as usize).min(frames)
-                } else {
-                    0
-                };
+                let skip = cut_frames(pts, *target, frames);
                 pcm.push_gen(g, &out[skip * crate::audio::OUT_CH..], Some(lang));
             }
             AuMsg::End(g) => {
@@ -1665,6 +1664,8 @@ fn cdm_main(
             langs,
             timescale: 0,
             trex_dur: 0,
+            origin: 0,
+            logged: None,
             crypto: None,
             cur: None,
             pending: None,
@@ -1770,8 +1771,9 @@ struct VideoTrack {
     /// Generation being decoded, and the pts in µs before which frames are dropped.
     g: u64,
     target: i64,
-    /// Track info, Annex B parameter sets, trex default sample duration.
-    info: Option<(mp4::VideoInfo, Vec<u8>, u32)>,
+    /// Track info, Annex B parameter sets, trex default sample duration, edit list origin
+    /// in µs (`mp4::EditList::origin_us`).
+    info: Option<(mp4::VideoInfo, Vec<u8>, u32, i64)>,
     cur: Option<Cur>,
     /// Decoded frame (or the end mark) waiting for room in the frame channel.
     pending: Option<VOut>,
@@ -1857,11 +1859,12 @@ impl VideoTrack {
                         bail!("NAL length size {len_size} not supported");
                     }
                     let trex = mp4::trex_default_duration(&moov).unwrap_or(0);
-                    self.info = Some((vi, ps, trex));
+                    let origin = edit_origin("video", &moov)?;
+                    self.info = Some((vi, ps, trex, origin));
                 }
             }
             Ok(Msg::Frag(g, frag)) if g == self.g => {
-                let (vi, _, trex) = self.info.as_ref().ok_or_else(|| anyhow!("video moof before moov"))?;
+                let (vi, _, trex, _) = self.info.as_ref().ok_or_else(|| anyhow!("video moof before moov"))?;
                 let samples = frag.buf.samples(frag.moof_end, vi.crypto.as_ref(), *trex)?;
                 self.cur = Some(Cur { frag, samples, next: 0 });
             }
@@ -1880,7 +1883,7 @@ impl VideoTrack {
     /// Decode one sample. A decode error skips the rest of the fragment and resets the
     /// decoder (REQ-PLAY-083). False when the sample's bytes have not arrived yet.
     fn decode_next(&mut self, c: &mut cdm::Cdm, sh: &Shared) -> bool {
-        let (vi, ps, _) = self.info.as_ref().unwrap();
+        let (vi, ps, _, origin) = self.info.as_ref().unwrap();
         let cur = self.cur.as_mut().unwrap();
         let first = cur.next == 0;
         let s = &mut cur.samples[cur.next];
@@ -1890,7 +1893,7 @@ impl VideoTrack {
         let r = if first && self.inject.contains(&seq) {
             Err(anyhow!("injected decode error (NFVIEW_INJECT_DECODE_ERR)"))
         } else {
-            decode_sample(c, vi, ps, data, s)
+            decode_sample(c, vi, ps, *origin, data, s)
         };
         match r {
             Ok(Some(f)) => self.emit(f, sh),
@@ -1925,9 +1928,9 @@ impl VideoTrack {
 }
 
 /// Decrypt and decode one video sample inside the CDM (DecryptAndDecodeFrame only).
-/// `data`: the sample's bytes.
-fn decode_sample(c: &mut cdm::Cdm, vi: &mp4::VideoInfo, ps: &[u8], mut data: Vec<u8>, s: &mut mp4::FragSample) -> Result<Option<cdm::VideoFrame>> {
-    let pts_us = (s.dts as i64 + s.cto) * 1_000_000 / vi.timescale.max(1) as i64;
+/// `data`: the sample's bytes. `origin`: edit list origin in µs.
+fn decode_sample(c: &mut cdm::Cdm, vi: &mp4::VideoInfo, ps: &[u8], origin: i64, mut data: Vec<u8>, s: &mut mp4::FragSample) -> Result<Option<cdm::VideoFrame>> {
+    let pts_us = presentation_us(s.dts, s.cto, vi.timescale, origin);
     // Annex B like Chrome feeds the CDM; SPS/PPS before every IDR.
     if mp4::avc_to_annexb(&mut data)? {
         let mut v = ps.to_vec();
@@ -1958,6 +1961,10 @@ struct AudioTrack {
     langs: Vec<Arc<str>>,
     timescale: u32,
     trex_dur: u32,
+    /// Edit list origin in µs of the current track (`mp4::EditList::origin_us`).
+    origin: i64,
+    /// Track whose edit list line was printed last.
+    logged: Option<usize>,
     crypto: Option<mp4::TrackCrypto>,
     cur: Option<Cur>,
     pending: Option<AuMsg>,
@@ -2001,9 +2008,10 @@ impl AudioTrack {
             let s = &cur.samples[cur.next];
             let Some(data) = cur.frag.buf.get(s.off, s.size) else { return Ok(false) };
             cur.next += 1;
-            let pts = (s.dts as i64 + s.cto) * 1_000_000 / self.timescale.max(1) as i64;
+            let pts = presentation_us(s.dts, s.cto, self.timescale, self.origin);
             if self.target == UNSET && sh.audio_origin_us.load(Ordering::SeqCst) == UNSET {
-                sh.audio_origin_us.store(pts, Ordering::SeqCst);
+                // The priming before 0 is cut (`cut_frames`): the first sample heard is at 0.
+                sh.audio_origin_us.store(pts.max(0), Ordering::SeqCst);
             }
             let au = match (&self.crypto, s.encrypted) {
                 (Some(tc), true) => {
@@ -2026,6 +2034,11 @@ impl AudioTrack {
                 self.timescale = ai.timescale;
                 self.crypto = ai.crypto;
                 self.trex_dur = mp4::trex_default_duration(&moov).unwrap_or(0);
+                self.origin = match self.logged {
+                    Some(t) if t == track => mp4::edit_list(&moov)?.map_or(0, |e| e.origin_us),
+                    _ => edit_origin("audio", &moov)?,
+                };
+                self.logged = Some(track);
                 let lang = self.langs.get(track).cloned().unwrap_or_else(|| Arc::from("-"));
                 self.pending = Some(AuMsg::Start { g, asc: ai.asc, lang, target: self.target });
             }
@@ -2049,6 +2062,38 @@ impl AudioTrack {
         }
         Ok(true)
     }
+}
+
+/// Presentation time in µs of a sample: media pts (dts + cto) in `timescale` units minus
+/// the edit list origin (`mp4::EditList::origin_us`). Saturates instead of overflowing.
+fn presentation_us(dts: u64, cto: i64, timescale: u32, origin: i64) -> i64 {
+    let us = (dts as i128 + cto as i128) * 1_000_000 / timescale.max(1) as i128 - origin as i128;
+    us.clamp(i64::MIN as i128 + 1, i64::MAX as i128) as i64
+}
+
+/// Output frames to drop at the front of an AU of `frames` frames at presentation time
+/// `pts` µs: the part before the seek target, or before 0 at the start (`target` UNSET:
+/// the AAC priming, G7-AV).
+fn cut_frames(pts: i64, target: i64, frames: usize) -> usize {
+    let cut = if target == UNSET { 0 } else { target };
+    if pts >= cut {
+        return 0;
+    }
+    ((cut.saturating_sub(pts) as f64 * OUT_RATE as f64 / 1e6).round() as usize).min(frames)
+}
+
+/// Edit list origin in µs of the track in `moov`, and its log line (G7-AV).
+fn edit_origin(stream: &str, moov: &[u8]) -> Result<i64> {
+    Ok(match mp4::edit_list(moov)? {
+        Some(e) => {
+            eprintln!("[engine] edit list {stream} media_time={:.6} empty={:.6}", e.media_time_secs(), e.empty_secs());
+            e.origin_us
+        }
+        None => {
+            eprintln!("[engine] edit list {stream} none");
+            0
+        }
+    })
 }
 
 /// Box list `(type, start, end)` in `b[from..to]`. A size that overflows, is smaller than
@@ -2614,6 +2659,86 @@ mod tests {
         let e = v.take_pending_event().unwrap();
         assert_eq!((e.clamped, e.superseded, e.track.is_none()), (4.0, false, true));
         assert!(v.take_pending_event().is_none());
+    }
+
+    #[test]
+    fn origin_aligns_video_and_audio() {
+        // Video: no priming (media_time 0 at 12800). Audio: elst media_time 1024 at 48 kHz.
+        let v = presentation_us(0, 0, 12800, 0);
+        let origin = (1024i64 * 1_000_000 / 48000) as i64; // as mp4::EditList::origin_us
+        let a0 = presentation_us(0, 0, 48000, origin); // first AU: all priming
+        let a1 = presentation_us(1024, 0, 48000, origin); // first audible sample
+        assert_eq!((v, a0, a1), (0, -21333, 0));
+        assert_eq!(v - a1, 0, "time 0 of both streams");
+        // The priming AU is cut at the start; after a seek the target cuts instead.
+        assert_eq!(cut_frames(a0, UNSET, 1024), 1024);
+        assert_eq!(cut_frames(a1, UNSET, 1024), 0);
+        assert_eq!(cut_frames(-10_000, UNSET, 1024), 480);
+        assert_eq!(cut_frames(4_000_000, 4_010_000, 1024), 480);
+        assert_eq!(cut_frames(4_020_000, 4_010_000, 1024), 0);
+        // An empty edit delays the start; cto and huge values do not panic.
+        assert_eq!(presentation_us(0, 0, 1000, -500_000), 500_000);
+        assert_eq!(presentation_us(10, 2, 1000, 0), 12_000);
+        assert_eq!(presentation_us(u64::MAX, i64::MAX, 1, i64::MIN), i64::MAX);
+    }
+
+    /// First presentation time of the video and first audible audio sample of the test
+    /// titles, from the first fragment of each stream, with and without the edit list
+    /// (G7-AV). Network: `cargo test --release --lib av_origin -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn av_origin_test_content() {
+        fn first_frag(t: &Track) -> (Vec<u8>, Vec<mp4::FragSample>) {
+            let ix = load_index(t).unwrap();
+            let mut buf = Vec::new();
+            seek_index::open_fragment(&testcontent::agent(), &t.url, &ix.1, 0, 0).unwrap().read_to_end(&mut buf).unwrap();
+            let moof_end = u32::from_be_bytes(buf[..4].try_into().unwrap()) as usize;
+            let trex = mp4::trex_default_duration(&ix.0).unwrap_or(0);
+            let samples = mp4::fragment_samples_with(&buf, moof_end, None, trex).unwrap();
+            (ix.0.clone(), samples)
+        }
+        for c in [testcontent::sintel(), testcontent::angel().unwrap()] {
+            let src = c.source();
+            let name = src.name.clone();
+            let (vm, vs) = first_frag(&src.video);
+            let (am, as_) = first_frag(&src.audio[0].track);
+            let (vts, ats) = (mp4::video_info(&vm).unwrap().timescale, mp4::audio_info(&am).unwrap().timescale);
+            assert_eq!(ats, OUT_RATE, "AU frames below assume 48 kHz");
+            let (vo, ao) = (edit_origin("video", &vm).unwrap(), edit_origin("audio", &am).unwrap());
+            let mut diffs = Vec::new();
+            // The first audible sample is the one the edit list starts at (media_time).
+            let mv = mp4::edit_list(&am).unwrap().map_or(0, |e| e.media_time) as u64;
+            for (vo, ao, cut) in [(0, 0, false), (vo, ao, true)] {
+                let v = vs.iter().map(|s| presentation_us(s.dts, s.cto, vts, vo)).min().unwrap();
+                // Clock time of the first sample played, left after the cut as `audio_decode`
+                // does it (1024 frames per AU), and of the first audible sample.
+                let played = as_
+                    .iter()
+                    .map(|s| presentation_us(s.dts, s.cto, ats, ao))
+                    .find_map(|p| {
+                        let skip = if cut { cut_frames(p, UNSET, 1024) } else { 0 };
+                        (skip < 1024).then(|| p + skip as i64 * 1_000_000 / OUT_RATE as i64)
+                    })
+                    .unwrap();
+                let a = presentation_us(mv, 0, ats, ao);
+                println!(
+                    "av-origin {} ({}) elst={}: video first pts={:.6}s audio first played={:.6}s first audible={:.6}s priming played={:.1}ms diff={:+.1}ms",
+                    name,
+                    src.audio[0].name,
+                    if cut { "on" } else { "off" },
+                    v as f64 / 1e6,
+                    played as f64 / 1e6,
+                    a as f64 / 1e6,
+                    (a - played) as f64 / 1000.0,
+                    (a - v) as f64 / 1000.0
+                );
+                if cut {
+                    assert_eq!(played, a, "{name}: priming played");
+                }
+                diffs.push((a - v).abs());
+            }
+            assert!(diffs[1] <= 1_000_000 * 1024 / OUT_RATE as i64, "{}: |diff| {} µs > 1 audio frame", name, diffs[1]);
+        }
     }
 
     #[test]

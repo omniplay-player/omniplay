@@ -1306,3 +1306,5 @@ lead 決定：
 **PR #84（DEF-RELEASE-LOG）：** 不用 `--force`。它改 `src/browse.rs` 等 5 個檔案，會改變 log，是 0.4.0 的修正。請 pm 把 DEF-RELEASE-LOG 加進 `docs/releases/next.md` 的 0.4.0 目標任務。之後 platform 照常合併，排在 TD-MULTISRC（#122）合併之前，以免和它的 `src/browse.rs` 衝突。
 
 **決定 69 補充（pm b8647a5）：** pm 把 12 個研究任務加進 0.4.0 的目標任務。版本範圍由 pm 決定，所以照 pm 的做法：platform 照常合併，不用 `--force`。決定 69 的 `--force` 規則取消。之後的研究任務由 pm 在 review PASS 時加進當時的下一版。PR #84（DEF-RELEASE-LOG）還要 pm 加進 0.4.0 的目標任務。
+
+**決定 69 補充 2（定案，pm 9944dbe）：** pm 撤回 b8647a5，研究任務移出 0.4.0 的目標任務，DEF-RELEASE-LOG 加進 0.4.0。所以回到決定 69 的原文：研究 PR 不列進版本，platform 用 `--force` 合併。上一則補充取消。PR #84 照常合併，不用 `--force`。

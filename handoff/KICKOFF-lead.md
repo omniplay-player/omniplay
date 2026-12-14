@@ -1389,3 +1389,32 @@ lead 決定：
 6. 要使用者用免費帳號實測的項目（T 編號）。
 
 **研究的界線：** 照研究範本（`docs/multiservice/research-template.md`）。只讀公開資料，不送請求到 YouTube，不登入，不播放。研究期間不安裝引擎。
+
+### lead 決定 72：R-youtube-free 結論的處理（研究第 7 節 L1～L7）
+
+背景：R-youtube-free（issue #130，PR #131 第 2 次 review PASS，head 01879dd）判定免費帳號「有條件可行」，風險高：
+- WebKitGTK 的實際 User-Agent 是 Linux 上的 Safari 字串。它拿到 SABR 或 HLS，沒有公開資料。
+- BotGuard 在 WebKitGTK 內能不能通過，沒有開源的實作可以參考。
+- 引擎在輔助程序執行，合計約 300 MiB 以上。
+- 廣告的播放與回報要反向工程網頁播放器，約 5.5～10.5 週。
+
+**L1：引擎用 WebKitGTK（選項 A）。** 理由：系統套件，各發行版都有，User-Agent 是它的實際值（決定 56）。CEF 要帶 150～200 MB 的檔案，發行版沒有套件。只有在 WebKitGTK 不能通過 BotGuard 時，才另外考慮 CEF。HLS 不是選引擎的理由。拿到 HLS 時，照決定 54 判斷加密，沒有加密才可以走 libav。
+
+**L2：先用網頁自己的 `WebPoClient`（選項 A）。** 它最接近網頁本身的行為。A 不能用時，改用選項 B（實際網頁加 BG 的流程）。兩個都在實際的 YouTube 網頁內執行，環境資料是實際值。
+
+**L3：輔助程序每次播放啟動 1 次，取得 token 後結束（選項 A）。** 播放器程序的 PSS 上限 300 MiB 不變，輔助程序不和解碼同時執行。輔助程序暫不另訂上限，T4 量到之後再決定。引擎設定 `enable-media` 為 false。
+
+**L4：維持 `ureq`，只對齊 User-Agent 與 `INNERTUBE_CONTEXT`（選項 A）。** T2 出現 403 或身分不一致的錯誤時，再考慮 libsoup。影音資料一律不經過引擎。
+
+**L5：廣告先不投入，等實測。** 廣告的工作量大、風險高，而且要先知道 BotGuard 能不能通過。順序：T1 證實 WebKitGTK 可以播放，T5、T6 確認廣告的種類與取得方式之後，lead 再決定 L5。不跳過、不封鎖、不縮短廣告的規則不變。
+
+**L6：使用者貼上 cookie（選項 B）。** 正本在播放器的設定檔（權限 600），和 Netflix 的 `login` 相同。輔助程序啟動時，播放器經 stdin 把 cookie 交給引擎，引擎用不保存資料的 session。理由：Google 常拒絕在內嵌的瀏覽器元件登入 **[不確定]**，而且和現有的登入方式一致。log 只寫 cookie 的名稱與數量。
+
+**L7：有 PO token 後顯示字幕。** 請 sa、pm 修改 REQ-YT-023。
+
+**下一步：**
+1. 使用者實測（經 coordinator，只用瀏覽器）：
+   - T1 加長：在 GNOME Web（WebKitGTK）用免費帳號播放 1 部一般影片 5 分鐘。可以持續播放，就表示 BotGuard 在 WebKitGTK 內不修改地通過。同時記下 T1 原本的欄位。
+   - T5、T6、T7：用 Chrome。
+2. T1 通過後，lead 派 Y-JSC、Y-SABR，再派輔助程序的原型 Y-BGPROTO。T1 不通過時，lead 另外決定是否研究 CEF。
+3. T5、T6 之後，lead 決定 L5。L5 選 B 時，免費帳號判定「不支援」，YouTube 暫停。

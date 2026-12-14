@@ -117,11 +117,47 @@ impl Drop for AacDecoder {
     }
 }
 
+/// The new track's PCM waits in `Queue::next` until it is ready; the old track's PCM plays
+/// on meanwhile (TD-AUDIO-SWITCH-GAP).
+const SWITCH_READY_FRAMES: usize = OUT_RATE as usize / 10;
+
+/// Audio track switch in progress (`Pcm::begin_switch`). Only plain values and the language,
+/// so the callback neither allocates nor frees here.
+#[derive(Default)]
+struct Switch {
+    active: bool,
+    /// Media position in frames of the first sample in `Queue::next` (None: none pushed yet).
+    start: Option<i64>,
+    lang: Option<Arc<str>>,
+    /// The decoder pushed the last PCM of the new generation (`Pcm::end_gen`).
+    ended: bool,
+    /// The old PCM ran out at this time, before the new PCM was ready: the clock stops.
+    gap_at: Option<Instant>,
+}
+
+/// A completed switch, for the View (`Pcm::switch_done`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SwitchDone {
+    pub generation: u64,
+    /// When the callback wrote the first sample of the new track (output latency not added).
+    pub at: Instant,
+    /// How long the clock stood still because the old PCM ran out first.
+    pub gap: Duration,
+}
+
 /// PCM samples with the generation they belong to and their track language.
 struct Queue {
     s: VecDeque<f32>,
-    /// Only `push_gen` with this generation is taken (set by `reset`).
+    /// Only `push_gen` with this generation is taken (set by `reset` and `begin_switch`).
     generation: u64,
+    /// Clock epoch: the generation of the last `reset`. A track switch keeps the clock.
+    epoch: u64,
+    /// Media position in frames of the next sample `drain` takes from `s`.
+    head: i64,
+    sw: Switch,
+    /// PCM of the new track while `sw.active` (the capacity is kept between switches).
+    next: VecDeque<f32>,
+    done: Option<SwitchDone>,
     /// (index in the pushed total of the first sample, language) for each track change
     /// not yet reached by the callback.
     marks: VecDeque<(u64, Arc<str>)>,
@@ -270,8 +306,8 @@ struct ClockAt {
     /// Last value returned by `clock`, so the clock never goes back between two
     /// `set_clock` calls (the latency can change between callbacks; pause and resume).
     last: f64,
-    /// Queue generation this clock counts (`reset`). A callback that took samples of an
-    /// other generation does not move it.
+    /// Clock epoch (`Queue::epoch`, the generation of the last `reset`). A callback that took
+    /// samples of an other epoch does not move it.
     generation: u64,
 }
 
@@ -284,7 +320,19 @@ impl ClockAt {
 impl Pcm {
     fn new(cap_frames: usize, stats: bool) -> Self {
         Pcm {
-            q: Mutex::new(Queue { s: VecDeque::new(), generation: 0, marks: VecDeque::new(), pushed: 0, popped: 0, playing: None }),
+            q: Mutex::new(Queue {
+                s: VecDeque::new(),
+                generation: 0,
+                epoch: 0,
+                head: 0,
+                sw: Switch::default(),
+                next: VecDeque::new(),
+                done: None,
+                marks: VecDeque::new(),
+                pushed: 0,
+                popped: 0,
+                playing: None,
+            }),
             space: Condvar::new(),
             cap: cap_frames * OUT_CH,
             played: AtomicU64::new(0),
@@ -308,42 +356,66 @@ impl Pcm {
         self.push_gen(generation, s, None);
     }
 
-    /// Push samples of generation `generation` (see `reset`), of track `lang`. Blocks while the
-    /// queue would grow past `cap` (1 s). Returns false (samples dropped) when `generation` is not
-    /// the current generation, also when `reset` changes it while waiting, or after `stop`.
+    /// `push_at` without a media time.
     pub fn push_gen(&self, generation: u64, s: &[f32], lang: Option<&Arc<str>>) -> bool {
+        self.push_at(generation, None, s, lang)
+    }
+
+    /// Push samples of generation `generation` (see `reset`), of track `lang`, whose first
+    /// sample is at media time `at_us` (needed for the first push after `begin_switch`;
+    /// None there: at the play position). Blocks while the queued PCM (old and new track
+    /// together) would grow past `cap` (1 s, REQ-PLAY-103). Returns false (samples dropped)
+    /// when `generation` is not the current generation, also when `reset` or `begin_switch`
+    /// changes it while waiting, or after `stop`.
+    pub fn push_at(&self, generation: u64, at_us: Option<i64>, s: &[f32], lang: Option<&Arc<str>>) -> bool {
         let mut q = self.q.lock().unwrap();
         loop {
             if self.stopped.load(Ordering::SeqCst) || q.generation != generation {
                 return false;
             }
-            if q.s.is_empty() || q.s.len() + s.len() <= self.cap {
+            let used = q.s.len() + q.next.len();
+            if used == 0 || used + s.len() <= self.cap {
                 break;
             }
             q = self.space.wait_timeout(q, Duration::from_millis(100)).unwrap().0;
         }
-        if let Some(l) = lang {
-            let last = q.marks.back().map(|m| &m.1).or(q.playing.as_ref());
-            if last != Some(l) {
-                let at = q.pushed;
-                q.marks.push_back((at, l.clone()));
-            }
+        if s.is_empty() {
+            return true;
         }
-        q.s.extend(s.iter().copied());
-        q.pushed += s.len() as u64;
-        self.queued_max.fetch_max(q.s.len() / OUT_CH, Ordering::Relaxed);
+        let q = &mut *q;
+        if q.sw.active {
+            if q.sw.start.is_none() {
+                q.sw.start = Some(at_us.map_or(q.head, us_to_frames));
+            }
+            if q.sw.lang.is_none() {
+                q.sw.lang = lang.cloned();
+            }
+            q.next.extend(s.iter().copied());
+        } else {
+            if let Some(l) = lang {
+                let last = q.marks.back().map(|m| &m.1).or(q.playing.as_ref());
+                if last != Some(l) {
+                    q.marks.push_back((q.pushed, l.clone()));
+                }
+            }
+            q.s.extend(s.iter().copied());
+            q.pushed += s.len() as u64;
+        }
+        self.queued_max.fetch_max((q.s.len() + q.next.len()) / OUT_CH, Ordering::Relaxed);
         true
     }
 
     /// Start generation `generation` at media time `secs`: drop the queued samples (and wake
-    /// producers blocked in `push_gen`, whose samples are then dropped), and `set_clock(secs)`.
-    /// The clock restarts under the queue lock, so a callback sees the new generation in
-    /// both or in neither.
+    /// producers blocked in `push_gen`, whose samples are then dropped), cancel a track
+    /// switch, and `set_clock(secs)`. The clock restarts under the queue lock, so a callback
+    /// sees the new generation in both or in neither.
     pub fn reset(&self, generation: u64, secs: f64) {
         {
             let mut q = self.q.lock().unwrap();
             q.generation = generation;
+            q.epoch = generation;
             Self::drop_queued(&mut q);
+            q.head = us_to_frames((secs.max(0.0) * 1e6).round() as i64);
             let mut a = self.at.lock().unwrap();
             self.played.store(0, Ordering::Relaxed);
             *a = ClockAt::new(secs.max(0.0), generation);
@@ -351,10 +423,45 @@ impl Pcm {
         self.space.notify_all();
     }
 
+    /// Audio track switch to generation `generation` without a stop (TD-AUDIO-SWITCH-GAP):
+    /// the queued PCM of the old track plays on and the clock runs. Pushes of `generation`
+    /// go to a second queue; once it holds `SWITCH_READY_FRAMES` (or the new generation has
+    /// ended), the callback switches at the first new sample: the old PCM from there on is
+    /// dropped, and new samples before the play position are dropped. The clock goes on
+    /// without a step. A switch in progress is cancelled (its PCM dropped). Returns the media
+    /// time in µs at the end of the old PCM.
+    pub fn begin_switch(&self, generation: u64) -> i64 {
+        let end = {
+            let mut q = self.q.lock().unwrap();
+            q.generation = generation;
+            q.next.clear();
+            q.sw = Switch { active: true, ..Switch::default() };
+            frames_to_us(q.head + (q.s.len() / OUT_CH) as i64)
+        };
+        self.space.notify_all();
+        end
+    }
+
+    /// The decoder pushed the last PCM of generation `generation`: a switch to it does not
+    /// wait for `SWITCH_READY_FRAMES` any more.
+    pub fn end_gen(&self, generation: u64) {
+        let mut q = self.q.lock().unwrap();
+        if q.sw.active && q.generation == generation {
+            q.sw.ended = true;
+        }
+    }
+
+    /// The switch to generation `generation` is complete (the callback plays its PCM).
+    pub fn switch_done(&self, generation: u64) -> Option<SwitchDone> {
+        self.q.lock().unwrap().done.filter(|d| d.generation == generation)
+    }
+
     fn drop_queued(q: &mut Queue) {
         q.s.clear();
         q.popped = q.pushed;
         q.marks.clear();
+        q.next.clear();
+        q.sw = Switch::default();
     }
 
     /// Current generation (`reset`).
@@ -381,8 +488,16 @@ impl Pcm {
         Self::drop_queued(&mut self.q.lock().unwrap());
         self.space.notify_all();
     }
+    /// Frames queued, of the old and the new track during a switch.
     pub fn queued_frames(&self) -> usize {
-        self.q.lock().unwrap().s.len() / OUT_CH
+        let q = self.q.lock().unwrap();
+        (q.s.len() + q.next.len()) / OUT_CH
+    }
+    /// Frames queued of the current generation: of the new track during a switch.
+    pub fn fill_frames(&self) -> usize {
+        let q = self.q.lock().unwrap();
+        let n = if q.sw.active { q.next.len() } else { q.s.len() };
+        n / OUT_CH
     }
     /// Largest queue length seen so far, in frames.
     pub fn queued_max_frames(&self) -> usize {
@@ -419,6 +534,8 @@ impl Pcm {
     /// returns `secs`, and it moves on once new frames reach the device and the output
     /// latency has passed, so it never reads less than `secs`.
     pub fn set_clock(&self, secs: f64) {
+        let mut q = self.q.lock().unwrap();
+        q.head = us_to_frames((secs.max(0.0) * 1e6).round() as i64);
         let mut a = self.at.lock().unwrap();
         self.played.store(0, Ordering::Relaxed);
         *a = ClockAt::new(secs.max(0.0), a.generation);
@@ -461,49 +578,121 @@ impl Pcm {
             out.fill(0.0);
             return;
         }
-        let (generation, frames) = self.drain(out);
-        self.advance(generation, frames, now);
+        let (epoch, frames) = self.drain(out, now);
+        self.advance(epoch, frames, now);
         self.space.notify_all();
     }
 
-    /// Move queued samples to `out` (zero fill after them). Returns the queue generation
-    /// they belong to and the number of real frames.
-    fn drain(&self, out: &mut [f32]) -> (u64, u64) {
+    /// Move queued samples to `out` (zero fill after them), and do a pending track switch
+    /// (`begin_switch`). Returns the clock epoch and the number of real frames (silence
+    /// played to reach the new track's first sample counts). No allocation, no other lock.
+    fn drain(&self, out: &mut [f32], now: Instant) -> (u64, u64) {
         let vol = *self.volume.lock().unwrap();
-        let mut q = self.q.lock().unwrap();
-        let n = out.len().min(q.s.len());
-        let frames = (n / OUT_CH) as u64;
-        let peak = match &self.stats {
-            Some(st) => {
-                let (peak, ss, so) = scale::<true>(out, q.s.drain(..n), vol);
-                st.add(ss, so, frames);
-                peak
+        let mut guard = self.q.lock().unwrap();
+        let q = &mut *guard;
+        let total = out.len() / OUT_CH;
+        let (mut done, mut peak, mut ss, mut so) = (0usize, 0f32, 0f64, 0f64);
+        while done < total {
+            let room = total - done;
+            // Frames of `s` to play before the switch point (no limit while the new PCM is
+            // not ready: the old track plays on).
+            let mut limit = usize::MAX;
+            if q.sw.active
+                && let Some(start) = q.sw.start
+            {
+                let late = (q.head - start).clamp(0, (q.next.len() / OUT_CH) as i64);
+                if late > 0 {
+                    q.next.drain(..late as usize * OUT_CH);
+                    q.sw.start = Some(start + late);
+                }
+                let start = start + late;
+                let ready = q.next.len() / OUT_CH >= SWITCH_READY_FRAMES || (q.sw.ended && !q.next.is_empty());
+                if ready {
+                    if start <= q.head {
+                        Self::switch_now(q, now + Duration::from_micros(frames_to_us(done as i64) as u64));
+                        continue;
+                    }
+                    let to_start = (start - q.head) as usize;
+                    if q.s.is_empty() {
+                        // The old PCM ends just before the new one starts: silence up to it,
+                        // so the clock stays on the media time of the samples.
+                        let k = to_start.min(room);
+                        out[done * OUT_CH..(done + k) * OUT_CH].fill(0.0);
+                        q.head += k as i64;
+                        done += k;
+                        continue;
+                    }
+                    limit = to_start;
+                }
             }
-            None => scale::<false>(out, q.s.drain(..n), vol).0,
-        };
-        q.popped += n as u64;
-        // The track label changes when its first sample is played.
-        while q.marks.front().is_some_and(|m| m.0 < q.popped) {
-            q.playing = q.marks.pop_front().map(|m| m.1);
+            let k = room.min(q.s.len() / OUT_CH).min(limit);
+            if k == 0 {
+                break;
+            }
+            let n = k * OUT_CH;
+            let o = &mut out[done * OUT_CH..done * OUT_CH + n];
+            match &self.stats {
+                Some(_) => {
+                    let (p, a, b) = scale::<true>(o, q.s.drain(..n), vol);
+                    (peak, ss, so) = (peak.max(p), ss + a, so + b);
+                }
+                None => peak = peak.max(scale::<false>(o, q.s.drain(..n), vol).0),
+            }
+            q.popped += n as u64;
+            q.head += k as i64;
+            done += k;
+            // The track label changes when its first sample is played.
+            while q.marks.front().is_some_and(|m| m.0 < q.popped) {
+                q.playing = q.marks.pop_front().map(|m| m.1);
+            }
         }
-        out[n..].fill(0.0);
-        let generation = q.generation;
-        drop(q);
+        out[done * OUT_CH..].fill(0.0);
+        if q.sw.active && done < total && q.sw.gap_at.is_none() {
+            q.sw.gap_at = Some(now + Duration::from_micros(frames_to_us(done as i64) as u64));
+        }
+        if let Some(st) = &self.stats {
+            st.add(ss, so, done as u64);
+        }
+        let epoch = q.epoch;
+        drop(guard);
         self.peak.fetch_max(peak.to_bits(), Ordering::Relaxed); // non-negative f32 bits sort like the values
-        (generation, frames)
+        (epoch, done as u64)
     }
 
-    /// Count `frames` of generation `generation` as played at `now`. Dropped when `reset`
-    /// started an other generation since `drain` (the frames belong to the old origin).
-    fn advance(&self, generation: u64, frames: u64, now: Instant) {
+    /// Play the new track from now on (`drain`, at `at`): drop the rest of the old PCM.
+    fn switch_now(q: &mut Queue, at: Instant) {
+        q.s.clear();
+        std::mem::swap(&mut q.s, &mut q.next);
+        q.marks.clear();
+        q.popped = q.pushed;
+        q.pushed += q.s.len() as u64;
+        q.playing = q.sw.lang.take();
+        let gap = q.sw.gap_at.map_or(Duration::ZERO, |g| at.saturating_duration_since(g));
+        q.done = Some(SwitchDone { generation: q.generation, at, gap });
+        q.sw = Switch::default();
+    }
+
+    /// Count `frames` of clock epoch `epoch` as played at `now`. Dropped when `reset`
+    /// started an other epoch since `drain` (the frames belong to the old origin).
+    fn advance(&self, epoch: u64, frames: u64, now: Instant) {
         let mut a = self.at.lock().unwrap();
-        if a.generation != generation {
+        if a.generation != epoch {
             return;
         }
         a.base = self.played.fetch_add(frames, Ordering::Relaxed);
         a.n = frames;
         a.at = Some(now);
     }
+}
+
+/// Media time in µs -> position in output frames (rounded).
+fn us_to_frames(us: i64) -> i64 {
+    ((us as i128 * OUT_RATE as i128 + 500_000).div_euclid(1_000_000)) as i64
+}
+
+/// Position in output frames -> media time in µs (rounded).
+fn frames_to_us(f: i64) -> i64 {
+    ((f as i128 * 1_000_000 + OUT_RATE as i128 / 2).div_euclid(OUT_RATE as i128)) as i64
 }
 
 pub struct AudioOut {
@@ -693,7 +882,7 @@ mod tests {
         let t = play(&p, t, 0.1);
         // A callback takes 10 ms of generation 1; a seek (reset) comes before it counts them.
         let mut out = vec![0f32; OUT_RATE as usize / 100 * OUT_CH];
-        let (g, frames) = p.drain(&mut out);
+        let (g, frames) = p.drain(&mut out, t);
         assert_eq!((g, frames), (1, 480));
         p.reset(2, 300.0);
         p.advance(g, frames, t);
@@ -704,6 +893,177 @@ mod tests {
         let t2 = play(&p, t, 0.5);
         assert_eq!(p.played_frames(), 24_000);
         assert!((p.clock_at(t2) - (300.5 - LAT.as_secs_f64())).abs() < 0.02, "{}", p.clock_at(t2));
+    }
+
+    /// Stereo PCM for media frames `from..to` whose value encodes the frame (`sign` tells
+    /// the tracks apart): `sign * (frame - base) * 1e-6`.
+    fn ramp(sign: f32, base: i64, from: i64, to: i64) -> Vec<f32> {
+        (from..to).flat_map(|f| {
+            let v = sign * (f - base) as f32 * 1e-6;
+            [v, v]
+        }).collect()
+    }
+
+    /// Play `n` 10 ms callbacks from `t`; returns the left channel written and the time after.
+    fn capture(p: &Pcm, t: Instant, n: usize) -> (Vec<f32>, Instant) {
+        let mut out = vec![0f32; OUT_RATE as usize / 100 * OUT_CH];
+        let (mut t, mut left) = (t, Vec::new());
+        for _ in 0..n {
+            p.fill_at(&mut out, Some(LAT), t);
+            left.extend(out.iter().step_by(OUT_CH));
+            t += Duration::from_millis(10);
+        }
+        (left, t)
+    }
+
+    const BASE: i64 = 480_000; // 10 s
+
+    /// Old track (positive ramp) queued from 10 s, then a switch to generation 1.
+    fn switching(old_frames: i64) -> (Pcm, Arc<str>, Arc<str>) {
+        let p = Pcm::new(OUT_RATE as usize, false);
+        let (en, de): (Arc<str>, Arc<str>) = ("en".into(), "de".into());
+        p.reset(0, 10.0);
+        assert!(p.push_gen(0, &ramp(1.0, BASE, BASE, BASE + old_frames), Some(&en)));
+        (p, en, de)
+    }
+
+    #[test]
+    fn switch_at_first_new_sample() {
+        // 0.5 s of the old track queued; the new track is ready from 10.3 s.
+        let (p, _, de) = switching(24_000);
+        let t = Instant::now();
+        let (_, t) = capture(&p, t, 10); // 0.1 s played: head at 10.1 s
+        let end = p.begin_switch(1);
+        assert_eq!(end, 10_500_000, "end of the old PCM");
+        let start = BASE + 14_400; // 10.3 s
+        assert!(p.push_at(1, Some(frames_to_us(start)), &ramp(-1.0, BASE, start, start + 9_600), Some(&de)));
+        assert!(!p.push_gen(0, &[0.5; 960], None), "old generation not taken any more");
+        assert_eq!(p.fill_frames(), 9_600);
+        assert_eq!(p.queued_frames(), 19_200 + 9_600);
+        let c0 = p.clock_at(t);
+        let (left, t2) = capture(&p, t, 41);
+        // Frame k of this capture is media frame BASE + 4800 + k: the old track up to 10.3 s,
+        // then the new one from exactly its first sample (no frame lost or repeated).
+        for (k, v) in left.iter().enumerate().take(9_600 + 9_600) {
+            let f = 4_800 + k as i64;
+            let want = if f < 14_400 { f as f32 * 1e-6 } else { -(f as f32) * 1e-6 };
+            assert_eq!(*v, want, "frame {f}");
+        }
+        assert!(left[19_200..].iter().all(|v| *v == 0.0), "new PCM ended: silence");
+        let d = p.switch_done(1).expect("switch done");
+        assert_eq!(d.gap, Duration::ZERO);
+        assert_eq!(d.at, t + Duration::from_millis(200), "switch at the callback that reaches 10.3 s");
+        assert_eq!(p.track().as_deref(), Some("de"));
+        // The clock went on without a step: 0.3 s of real frames played, nothing dropped.
+        assert_eq!(p.played_frames(), 4_800 + 19_200);
+        let c = p.clock_at(t2);
+        assert!(c > c0 && (c - (10.5 - LAT.as_secs_f64())).abs() < 0.011, "{c}");
+        assert!(p.switch_done(0).is_none());
+    }
+
+    #[test]
+    fn switch_drops_new_samples_before_the_clock() {
+        // The new track comes late: its first samples are before the play position.
+        let (p, _, de) = switching(48_000);
+        let t = Instant::now();
+        p.begin_switch(1);
+        let (_, t) = capture(&p, t, 20); // head at 10.2 s
+        let start = BASE + 4_800; // 10.1 s
+        p.push_at(1, Some(frames_to_us(start)), &ramp(-1.0, BASE, start, start + 9_600), Some(&de));
+        let (left, _) = capture(&p, t, 1);
+        // The first sample written is media frame 10.2 s of the new track.
+        assert_eq!(left[0], -(9_600f32) * 1e-6);
+        assert_eq!(left[479], -(10_079f32) * 1e-6);
+        assert_eq!(p.switch_done(1).unwrap().gap, Duration::ZERO);
+        assert_eq!(p.queued_frames(), 9_600 - 4_800 - 480, "old PCM and late new samples dropped");
+        assert_eq!(p.played_frames(), 10_080);
+    }
+
+    #[test]
+    fn old_pcm_runs_out_first_waits() {
+        // 0.1 s of the old track; the new one comes after it ran out.
+        let (p, _, de) = switching(4_800);
+        let t = Instant::now();
+        let end = p.begin_switch(1);
+        let (_, t) = capture(&p, t, 10);
+        let c0 = p.clock_at(t);
+        let played = p.played_frames();
+        assert_eq!(played, 4_800);
+        // Not ready yet (less than SWITCH_READY_FRAMES): the clock stays.
+        let start = us_to_frames(end);
+        p.push_at(1, Some(end), &ramp(-1.0, BASE, start, start + 2_400), Some(&de));
+        let (left, t1) = capture(&p, t, 5);
+        assert!(left.iter().all(|v| *v == 0.0));
+        assert_eq!(p.played_frames(), played, "clock stopped");
+        assert!(p.switch_done(1).is_none());
+        assert_eq!(p.clock_at(t1), c0, "clock stopped");
+        // Ready: the new track starts where the old one ended.
+        p.push_gen(1, &ramp(-1.0, BASE, start + 2_400, start + 9_600), Some(&de));
+        let (left, _) = capture(&p, t1, 1);
+        assert_eq!(left[0], -(4_800f32) * 1e-6);
+        let d = p.switch_done(1).unwrap();
+        assert_eq!(d.gap, Duration::from_millis(50), "the old PCM ran out at t+100 ms, the switch came at t+150 ms");
+        assert_eq!(p.played_frames(), played + 480);
+        // A short end of the new track counts as ready too.
+        let (p, _, de) = switching(480);
+        let end = p.begin_switch(2);
+        p.push_at(2, Some(end), &[-0.25; 200], Some(&de));
+        capture(&p, t, 1);
+        assert!(p.switch_done(2).is_none());
+        p.end_gen(2);
+        let (left, _) = capture(&p, t, 1);
+        assert_eq!((left[0], left[99], left[100]), (-0.25, -0.25, 0.0));
+        assert!(p.switch_done(2).is_some());
+    }
+
+    #[test]
+    fn switch_cancelled_by_new_generation() {
+        let (p, _, de) = switching(24_000);
+        let t = Instant::now();
+        p.begin_switch(1);
+        p.push_at(1, Some(10_100_000), &vec![-0.5; 9_600 * OUT_CH], Some(&de));
+        // A second switch: the PCM of generation 1 is dropped and not taken any more.
+        let end = p.begin_switch(2);
+        assert_eq!(end, 10_500_000);
+        assert_eq!(p.fill_frames(), 0);
+        assert!(!p.push_gen(1, &[-0.5; 960], Some(&de)));
+        let (left, t) = capture(&p, t, 20);
+        assert!(left.iter().all(|v| *v >= 0.0), "only the old track plays");
+        assert!(p.switch_done(1).is_none());
+        // A seek (reset) cancels the switch to generation 2.
+        p.push_at(2, Some(10_250_000), &vec![-0.5; 4_800 * OUT_CH], Some(&de));
+        p.reset(3, 50.0);
+        assert!(!p.push_gen(2, &[-0.5; 960], Some(&de)));
+        assert_eq!(p.queued_frames(), 0);
+        assert!(p.push_gen(3, &vec![0.75; 4_800 * OUT_CH], None));
+        let (left, _) = capture(&p, t, 1);
+        assert!(left.iter().all(|v| *v == 0.75));
+        assert!(p.switch_done(2).is_none());
+        assert_eq!(p.track().as_deref(), Some("en"));
+    }
+
+    #[test]
+    fn switch_respects_the_queue_cap() {
+        // Old and new PCM together stay within the cap (REQ-PLAY-103).
+        let p = Arc::new(Pcm::new(4_800, false));
+        p.reset(0, 0.0);
+        assert!(p.push_gen(0, &vec![0.1; 4_800 * OUT_CH], None));
+        p.begin_switch(1);
+        let q = p.clone();
+        let h = std::thread::spawn(move || q.push_at(1, Some(100_000), &vec![-0.1; 960 * OUT_CH], None));
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!h.is_finished(), "blocked while the old PCM fills the cap");
+        capture(&p, Instant::now(), 2);
+        assert!(h.join().unwrap());
+        assert!(p.queued_max_frames() <= 4_800);
+    }
+
+    #[test]
+    fn frames_us_round_trip() {
+        assert_eq!(us_to_frames(10_300_000), 494_400);
+        assert_eq!(frames_to_us(494_400), 10_300_000);
+        assert_eq!(us_to_frames(frames_to_us(12_345)), 12_345);
+        assert_eq!(us_to_frames(0), 0);
     }
 
     #[test]

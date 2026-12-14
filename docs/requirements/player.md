@@ -128,7 +128,7 @@ REQ-PLAY-080 屬於 v0.2.0（任務 G7-PLAY）。REQ-PLAY-085 屬於 v0.3.0（�
 
 | REQ-ID | 敘述 | 驗收條件 | 里程碑 |
 |---|---|---|---|
-| REQ-PLAY-090 | 關閉視窗、按 `Q`、Ctrl-C 或收到 SIGTERM 時，播放器先送 license release，再結束。 | qa 用每種方式各結束 1 次。每次結束後立刻執行 `nfview play <id>`，不出現 E123。 | G7 |
+| REQ-PLAY-090 | 關閉視窗、按 `Q`、Ctrl-C 或收到 SIGTERM 時，播放器先送 license release，再結束。 | qa 用每種方式各結束 1 次。每次結束後立刻執行 `nfview play <id>`，不出現 E123。按 Ctrl-C 後，在 release 期間再按 1 次 Ctrl-C。播放器印提示，log 仍有 `license released` 後才結束，結束碼 130。這一項屬於 v0.3.0（任務 DEF-NFVIEW-CTRLC2）。 | G7 |
 | REQ-PLAY-091 | 播完一集後，播放器送 license release。 | qa 播完 1 集，立刻再播同一集。不出現 E123。 | G7 |
 | REQ-PLAY-092 | license release 失敗時，播放器把失敗寫進 log，再結束。log 不含 license 內容。 | qa 設 `NFVIEW_INJECT_NET_ERR=60:600:msl` 播放，在第 70 秒關閉視窗。程序在 10 秒內結束，log 有 release 失敗紀錄。 | G7 |
 

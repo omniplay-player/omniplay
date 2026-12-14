@@ -57,7 +57,7 @@ impl H264 {
                 if rc < 0 { bail!("receive_frame {rc}"); }
                 let f = &*self.frame;
                 let (w, h) = (f.width as usize, f.height as usize);
-                let (cw, ch) = ((w + 1) / 2, (h + 1) / 2);
+                let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
                 let mut v = Vec::with_capacity(w * h + 2 * cw * ch);
                 for p in 0..3 {
                     let (pw, ph) = if p == 0 { (w, h) } else { (cw, ch) };

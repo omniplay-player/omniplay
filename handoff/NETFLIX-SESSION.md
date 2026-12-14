@@ -154,3 +154,33 @@ qa 申請 8 次播放，計畫寫在 `handoff/G7-PLAY-qa.md`。lead 的意見：
     3. rc-2（s11，v0.1.0-rc.1，原本按 2 次 Ctrl-C）改成只送 1 次 SIGINT，等 `license released`。
     4. DEF-CTRLC-UAF 條件 2（第 2 次 Ctrl-C 立刻結束、沒有 SEGV）改用公開測試內容（Sintel）驗收，main 與 rc 各 1 次。Sintel 不占 Netflix 名額。
   - s3 的條件 1（第 1 次 SIGINT 開始 release、沒有 SEGV）依 log 判定；release 是否完成這次無法判定，第 4 次以後的 SIGINT 項目再看。
+  - 更正第 3 點（lead 決定 49）：rc-2 是 nfplay（v0.1.0-rc.1），nfplay 在 release 期間的第 2 次 Ctrl-C 只印提示、release 照常完成，這正是要驗的 DEF-CTRLC-UAF 條件 2。rc-2 照原計畫在 release 期間送第 2 次 SIGINT，確認印出 `finishing license release` 後 release 完成。不送第 3 次。nfview 的播放不送第 2 次。
+- 13:2x qa 申請追加（`handoff/DEF-NFVIEW-CTRLC2-qa.md`）。lead 決定：
+  1. DEF-NFVIEW-CTRLC2 條件 1：同意加 1 次。主 tree `./target/release/nfview`（d7bffe5 以後），播放中送 1 次 SIGINT，release 期間再送 1 次，不送第 3 次。這次合併後 release 期間的第 2 次只提示，license 會釋放，不違反決定 49。停止條件照 qa 寫的。
+  2. DEF-CTRLC-UAF 條件 2（Sintel）：4 次都是 130、沒有 core，接受。main 的提示 `stopping before license` 只在沒有 release 連結的內容（Sintel）出現，Netflix 有 release 連結，不開缺陷。
+  3. 租約內的順序（到 15:50；15:50 前做不完就 return，lead 再 grant）：
+     1. G7-PLAY 第 4、5、6、8、9 次，rc-1、rc-2。
+     2. issue #50 的 `catalog home 3 3`。
+     3. DEF-NFVIEW-CTRLC2 的 1 次。
+     4. `catalog home` 通過時：B1～B3 的 catalog 與 browse、B3-PLAY A（2 次）與 B（最多 3 次）、B4-WIRE 與 B4-FIX 的真實帳號項目（最多 3 次 license，qa 先在 `handoff/G7-PLAY-qa.md` 寫出步驟再播）。
+     5. G7-PLAY 第 7 次（release 失敗）最後，播之前通知 lead。之後 30 分鐘不播。
+  4. G7-RETRY 的 REQ-PLAY-085 與 REQ-PLAY-080 需要使用者在網頁版占名額，不在這張租約。lead 另外請 coordinator 安排。
+- 13:3x lead 核對 qa 的追加步驟（`handoff/G7-PLAY-qa.md` 最後一段）：同意。
+  - b4a 的 `NFVIEW_INJECT_NET_ERR=60:30:msl` 也會擋 MSL 的 release。腳本第 100 秒按 q，在注入結束（第 90 秒）之後，release 不受影響。若 release 失敗（log 有 `license release failed`），照停止條件處理。
+  - b4a～b4c 會改變帳號上 81205851 的「繼續觀看」位置（b4c 播到片尾，最後停在約 300 秒）。這是驗收的預期副作用。
+- 13:4x qa 申請 DEF-BROWSE-CTRLC 的 Netflix 驗收再加 1 次（bc，`handoff/DEF-NFVIEW-CTRLC2-qa.md` 第 4 節）：同意，排在 b4c 之後、第 7 次之前。
+  - 1.5 秒的時間點不一定在 `license ok` 之後。若 `license ok` 之前就取消，這次不算 Netflix 驗收，不重試，qa 回報 lead 後照順序往下做。
+  - 到 15:37 還沒開始就不播，和其他項目相同。
+- 13:5x coordinator：使用者現在要做 REQ-PLAY-080、085 的 E123 驗收。lead 的安排（用 qa 目前持有的 G7-PLAY 租約，不另外 grant）：
+  - 準備：qa 做完目前正在跑的那一項就暫停腳本，不開始下一項，保留租約。準備好 e1、e2 的指令，回覆 lead，等 coordinator 的「使用者已在網頁版播放」才開始。
+  - e1（REQ-PLAY-080，v0.2.0 的 rc 報告）：`~/.local/bin/nfview-rc play 81205851`（v0.2.0-rc.1，沒有重試按鈕）。看 E123 畫面的文字與結束碼，畫面出現後約 10 秒按 q。
+    - 沒有 E123（方案可同時播 2 個）：照停止條件等 `license released`，回報 coordinator，等使用者再開 1 個播放後重做 e1。
+  - e2（REQ-PLAY-080 main ＋ REQ-PLAY-085）：e1 之後照 300 秒間隔，使用者繼續占著名額。主 tree `./target/release/nfview play 81205851`。
+    - `NFVIEW_UI_SCRIPT` 從第 30 秒起每 30 秒 `key=enter`，到第 900 秒為止（重試間隔 10 秒，連按不會累積）。使用者還在播放時，每次重試都回 E123，不占名額。
+    - 第 1 個 E123 畫面出現後，回報 coordinator（080 的 main 結果）。coordinator 請使用者停掉網頁播放。
+    - 下一次重試成功時 log 有 `[play] retry after E123 (attempt n)` 與 `playing after retry`。之後 20 秒送 1 次 SIGINT，等 `license released`（最多 30 秒）。
+    - 判定 085：E123 那幾次沒有 release；成功那次 `license ok` 與 `license released` 各 1 次；結束碼 130。
+    - 第 900 秒還沒成功：按 q 結束，回報 coordinator 與 lead。
+  - 截圖：E123 畫面用 headless 的截圖（不截桌面），存在 qa 自己的目錄，不含帳號資料。
+  - e1、e2 做完後，照原順序繼續（catalog home、cc2、B 系列、bc），第 7 次最後。
+- 13:3x qa 申請 bt（DEF-BRAND-TEXT，`NFVIEW_INJECT_NET_ERR=0:60:msl`，不取 license）：同意，排在 bc 之後、第 7 次之前。注入從第 0 秒到第 60 秒，第 20 秒按 q 時注入還在，所以沒有 license 要 release；判定 `license ok` 0 次。到 15:37 還沒開始就不跑。

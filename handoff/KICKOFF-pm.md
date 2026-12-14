@@ -58,3 +58,10 @@ v0.2.0 不做「重試」按鈕。需求拆成 2 條，按鈕另開任務 G7-RET
 - 重試要在同一個程序內重建 CDM session。這條路徑碰過 DEF-CDM-EARLY-DESTROY（license 失敗後 drop `Cdm` 時 SIGSEGV），要另外審查與測試，不放進 v0.2.0 的最後一項。
 - 0.3.0 有 B3-PLAY（從瀏覽頁進入播放），E123 後回到瀏覽頁或重試的畫面一起設計。
 - 驗收要占住網頁版名額，需要使用者帳號操作。G7-RETRY 和 B3-PLAY 一起實測，減少 qa 播放次數。
+
+### pm 決定：畫面上的錯誤訊息不寫「Netflix」（回覆 B3 qa 觀察，issue #20）
+
+- REQ-BRW-072 的驗收是「介面元件沒有 Netflix 字樣」。`docs/gui/spec.md` 規定介面不使用 Netflix 的商標。
+- 錯誤訊息顯示在畫面上，屬於介面元件，所以目前 4 則含「Netflix」的訊息不符合。
+- 改法：訊息不寫服務名稱。原因與動作照 REQ-PLAY-084。任務 DEF-BRAND-TEXT（0.3.0）。
+- 不在範圍內：log、註解、模組名稱、指令名稱。這些不顯示在介面上。

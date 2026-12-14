@@ -37,11 +37,10 @@
 | 2 | iOS（iPhone、iPad） | X0-ios | 超過 16 億（只算 iPhone） | 使用中的 iPhone（估計） | 2026 年底預估 | Morgan Stanley，引自 AppleInsider https://appleinsider.com/articles/26/11/17/iphone-relatively-safe-while-the-rest-of-the-smartphone-market-contracts | 加上 iPad 後多於 Windows。Apple 全產品活躍裝置超過 25 億（Apple 8-K，2025-12-27）。X0-ios 結論：iPhone 預期不可行，iPad 要實測，等 T1（lead 決定 62）。iPhone 無限延期，只留 iPad |
 | 3 | Windows | X0-windows | 超過 16 億 | 月活躍裝置 | 2026-04-29 | Microsoft FY26 Q3 https://www.microsoft.com/en-us/investor/events/fy-2026/earnings-fy-2026-q3 | X0-windows 結論：路徑 A 預期不可行，路徑 B 要實測，等 T1、T3（lead 決定 63）。路徑 A 無限延期，只留路徑 B |
 | 4 | macOS | X0-macos | 約 2.6 億 | Mac 安裝基數（估計） | 2026-04 | Horace Dediu，引自 MacDailyNews https://macdailynews.com/2026/04/14/mac-user-base-could-double-over-the-next-decade-horace-dediu/ | 安裝基數是使用中的裝置。和 Tizen 的累計出貨數接近，依第 3 節排在前面（pm 更正，2026-12-14）。X0-macos 結論：路徑 A 預期不可行，路徑 B 要實測（lead 決定 65）。路徑 A 無限延期，只留路徑 B（Safari FairPlay）。建置用 xtool 的 Darwin SDK 在 Linux 上做（lead 決定 65 補充）。X1-macos-buildprobe 排在 X0-tvos 之後 |
-| 5 | Roku | X0-roku | 超過 1 億 | 串流家戶 | 2026 Q3 | Roku Q3 2026 股東信 https://image.roku.com/bWFya2V0aW5n/3Q26-Shareholder-Letter.pdf | 算的是家戶，不是裝置 |
-| 6 | Apple TV（tvOS） | X0-tvos | 約 4,500 萬 | 活躍裝置（估計） | 2025 年初 | Skillademia https://www.skillademia.com/statistics/apple-statistics | 來源可信度低，沒有官方數字 |
+| 5 | Apple TV（tvOS） | X0-tvos | 約 4,500 萬 | 活躍裝置（估計） | 2025 年初 | Skillademia https://www.skillademia.com/statistics/apple-statistics | 來源可信度低，沒有官方數字 |
 
 - 台灣的智慧電視作業系統市佔找不到，所以只用全球數字。
-- 研究名額的順序（lead，2026-12-14）：X0-webos（已完成）→ X0-roku（研究中） → X0-tvos → X1-macos-buildprobe。
+- 研究名額的順序（lead，2026-12-14）：X0-webos（已完成）→ X0-roku（已完成）→ X0-tvos（研究中） → X1-macos-buildprobe。
 - 數字會過時。每次派下一個 X0 研究前，pm 重新確認下一名與它後面 1 名的順序。
 
 ## 4. 無限延期（使用者決定，coordinator 轉達，2026-12-14）
@@ -58,6 +57,7 @@
 | Windows 路徑 A（Widevine CDM） | X0-windows | 沒有 VMP 簽章，無法合法取得 | lead 決定 63 |
 | macOS 路徑 A（Widevine CDM） | X0-macos | 預期不可行 | lead 決定 65 |
 | LG webOS | X0-webos | 預期不可行 | X0-webos 研究（PR #113） |
+| Roku | X0-roku | 預期不可行 | X0-roku 研究（PR #115） |
 
 原本的裝置數與來源：
 
@@ -66,3 +66,4 @@
 - Fire TV：超過 3 億（Amazon，2026-01）。
 - Tizen：約 2.7 億（Samsung，2023 年底）。
 - webOS：約 2.6 億（LG，2025 年底）。
+- Roku：超過 1 億個串流家戶（Roku，2026 Q3）。

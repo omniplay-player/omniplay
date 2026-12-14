@@ -36,6 +36,17 @@ held = {t for _, t in flags.get("agent:hold", [])}
 pending = [k for k, v in status.items() if v in ("Pending", "Redo") and k not in held]
 for n, t in flags.get("agent:await-user", []):
     found.append(f"AWAIT-USER #{n} {t}")
+def bg_busy(a):
+    """idle/done agents with a background shell (tests, lowload-queued measurements) are still busy."""
+    if a["agent_status"] == "working":
+        return True
+    scr = subprocess.run(["herdr", "pane", "read", a["pane_id"], "--source", "visible"], capture_output=True, text=True).stdout
+    return bool(re.search(r"\b\d+ shells? (still )?running|· \d+ shells?\b", scr))
+
+
+for a in mine:
+    if a["agent_status"] != "working" and bg_busy(a):
+        a["agent_status"] = "working"
 lead = next((a for a in mine if a["name"] == "nf-lead"), None)
 swe = [a for a in mine if "swe" in a["name"] and a["agent_status"] == "working"]
 busy = [a for a in mine if a["agent_status"] == "working"]

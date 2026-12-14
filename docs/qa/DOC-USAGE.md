@@ -44,3 +44,18 @@
 rg -o '`[^`]+`' docs/usage.md | sort -u     # 98 個 span，逐一 rg -F 查 src
 node ~/.claude/skills/sttc/scripts/sttc_lint.mjs docs/usage.md   # 0 finding(s)
 ```
+
+## v0.3.0-rc.1 重測
+
+- **版本：** v0.3.0-rc.1（`fff5da5`）
+- **檢查對象：** tag `v0.3.0-rc.1` 的檔案（`git show v0.3.0-rc.1:<檔案>`）。rc 執行檔在 `/home/foxdie/.local/opt/nfplay/v0.3.0-rc.1/`
+- **日期：** 2026-12-14 23:50
+- **結論：** PASS（條件 4）。tag 的 `docs/usage.md` 和 main 相同，條件 1～3、5 沿用 main 的結果。
+
+| 項目 | 結果 | 證據 |
+|---|---|---|
+| 4 sttc lint | PASS | tag 的 `docs/usage.md`：`0 finding(s)` |
+| 與 main 比較 | 相同 | `git diff v0.3.0-rc.1 main -- docs/usage.md` 沒有差異 |
+| 錯誤訊息與 rc 相同 | PASS | rc 實測的訊息在文件中：`Error: 無法建立播放連線。請檢查網路後重新播放。`（bt）、E123 的訊息（DEF-E123-MSG） |
+
+原始資料：`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/docchk/`（本機，沒有 commit）。腳本是上一層的 `docchk.sh`。

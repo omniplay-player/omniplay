@@ -556,7 +556,10 @@ impl View {
                 g.first = Some(now);
                 g.last = Some(now);
             }
-            return Tick { frame, wait: Some(Duration::from_millis(5)) };
+            // Paused before the first audio callback: `played` stays 0 until resume, so
+            // polling would only repaint for nothing (decision 9).
+            let wait = if self.paused { PAUSED_WAIT } else { Duration::from_millis(5) };
+            return Tick { frame, wait: Some(wait) };
         };
 
         // Newest due frame; older due frames are dropped.
@@ -988,24 +991,35 @@ impl AudioTrack {
     }
 }
 
-/// Box list `(type, start, end)` in `b[from..to]`. Stops at the first bad size.
-fn boxes(b: &[u8], from: usize, to: usize) -> Vec<([u8; 4], usize, usize)> {
+/// Box list `(type, start, end)` in `b[from..to]`. A size that overflows, is smaller than
+/// its header, or runs past `to` stops the parse with an error.
+fn boxes(b: &[u8], from: usize, to: usize) -> Result<Vec<([u8; 4], usize, usize)>> {
+    if to > b.len() {
+        bail!("box range end {to} past the buffer ({})", b.len());
+    }
     let mut v = Vec::new();
     let mut o = from;
-    while o + 8 <= to {
-        let mut size = u32::from_be_bytes(b[o..o + 4].try_into().unwrap()) as usize;
-        if size == 1 && o + 16 <= to {
-            size = u64::from_be_bytes(b[o + 8..o + 16].try_into().unwrap()) as usize;
+    while o.checked_add(8).is_some_and(|h| h <= to) {
+        let mut hl = 8;
+        let mut size = u32::from_be_bytes(b[o..o + 4].try_into().unwrap()) as u64;
+        if size == 1 {
+            if o + 16 > to {
+                bail!("box at {o}: truncated 64-bit size");
+            }
+            size = u64::from_be_bytes(b[o + 8..o + 16].try_into().unwrap());
+            hl = 16;
         } else if size == 0 {
-            size = to - o;
+            size = (to - o) as u64;
         }
-        if size < 8 || o + size > to {
-            break;
+        match usize::try_from(size).ok().and_then(|n| o.checked_add(n)) {
+            Some(e) if size >= hl && e <= to => {
+                v.push((b[o + 4..o + 8].try_into().unwrap(), o, e));
+                o = e;
+            }
+            _ => bail!("box at {o}: bad size {size} (header {hl}, range end {to})"),
         }
-        v.push((b[o + 4..o + 8].try_into().unwrap(), o, o + size));
-        o += size;
     }
-    v
+    Ok(v)
 }
 
 /// Movie duration in µs from `mvhd`, or from `mvex/mehd` when `mvhd` says 0 (fragmented files).
@@ -1014,12 +1028,12 @@ fn movie_duration_us(moov: &[u8]) -> Option<i64> {
         let s = moov.get(o..o + n)?;
         Some(s.iter().fold(0u64, |a, &x| (a << 8) | x as u64))
     };
-    let top = boxes(moov, 8, moov.len());
+    let top = boxes(moov, 8, moov.len()).ok()?;
     let &(_, ms, _) = top.iter().find(|(t, _, _)| t == b"mvhd")?;
     let (timescale, mut dur) = if be(ms + 8, 1)? == 1 { (be(ms + 28, 4)?, be(ms + 32, 8)?) } else { (be(ms + 20, 4)?, be(ms + 24, 4)?) };
     if dur == 0 {
         let &(_, xs, xe) = top.iter().find(|(t, _, _)| t == b"mvex")?;
-        let inner = boxes(moov, xs + 8, xe);
+        let inner = boxes(moov, xs + 8, xe).ok()?;
         let &(_, hs, _) = inner.iter().find(|(t, _, _)| t == b"mehd")?;
         dur = if be(hs + 8, 1)? == 1 { be(hs + 12, 8)? } else { be(hs + 12, 4)? };
     }
@@ -1063,6 +1077,35 @@ mod tests {
         body.extend(bx(b"mvex", &bx(b"mehd", &mehd)));
         let moov = bx(b"moov", &body);
         assert_eq!(movie_duration_us(&moov), Some(888_000_000));
+    }
+
+    #[test]
+    fn boxes_bad_sizes() {
+        // 64-bit size u64::MAX: overflow, error (no panic, no endless loop).
+        let mut b = 1u32.to_be_bytes().to_vec();
+        b.extend_from_slice(b"free");
+        b.extend_from_slice(&u64::MAX.to_be_bytes());
+        assert!(boxes(&b, 0, b.len()).is_err());
+        // 64-bit size smaller than its 16-byte header.
+        b[8..16].copy_from_slice(&8u64.to_be_bytes());
+        assert!(boxes(&b, 0, b.len()).is_err());
+        // 32-bit size smaller than the 8-byte header, and size past the end.
+        let mut s = bx(b"free", &[]);
+        s[0..4].copy_from_slice(&4u32.to_be_bytes());
+        assert!(boxes(&s, 0, s.len()).is_err());
+        s[0..4].copy_from_slice(&9u32.to_be_bytes());
+        assert!(boxes(&s, 0, s.len()).is_err());
+        // Size 0: the box runs to the end of the range.
+        let mut z = bx(b"free", &[0; 4]);
+        z.extend(bx(b"skip", &[0; 4]));
+        z[0..4].copy_from_slice(&0u32.to_be_bytes());
+        assert_eq!(boxes(&z, 0, z.len()).unwrap(), vec![(*b"free", 0, z.len())]);
+        // Range end past the buffer.
+        assert!(boxes(&z, 0, z.len() + 1).is_err());
+        // A bad child box in moov: no duration, no panic.
+        let mut m = bx(b"moov", &bx(b"mvhd", &[]));
+        m[8..12].copy_from_slice(&u32::MAX.to_be_bytes());
+        assert_eq!(movie_duration_us(&m), None);
     }
 
     #[test]

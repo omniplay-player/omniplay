@@ -3,13 +3,20 @@
 //! Subtitles: the Sintel manifest tracks, plus each `--subs` file (language = file stem).
 //! The default language is `--sub-lang`, else `NFVIEW_SUB_LANG`, else `zh-Hant`.
 //! Env: NFVIEW_NO_AUDIO=1 (monotonic clock), NFVIEW_INJECT_DECODE_ERR=<fragment no.,...>,
-//! NFVIEW_UI_LAYOUT=1 (print control bar widget rectangles, for test automation).
+//! NFVIEW_UI_LAYOUT=1 (print control bar widget rectangles, for test automation),
+//! NFVIEW_UI_SCRIPT="<secs>:<action>;..." (test input: key=<name>, menu=subs|audio,
+//! sub=<lang>|off; see `ui::parse_script`),
+//! NFVIEW_SUBS_LIST_DELAY_MS=<ms> (wait before the manifest download of the subtitle list,
+//! to test a slow network).
+//! The manifest is read in a background thread after the window opens; `--subs` files are
+//! checked at start (at most 10 MiB).
 
 use anyhow::{anyhow, bail, Context, Result};
 use nfplay::engine::{Engine, Options};
 use nfplay::testcontent;
 use nfplay::ui::{self, SubSource, SubSrc};
 use std::path::PathBuf;
+use std::time::Duration;
 
 const DEFAULT_SUB_LANG: &str = "zh-Hant";
 
@@ -28,9 +35,7 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     let mut external = Vec::new();
     for f in &files {
-        if !f.is_file() {
-            bail!("--subs: not a file: {}", f.display());
-        }
+        ui::check_sub_file(f).context("--subs")?;
         let lang = f.file_stem().and_then(|s| s.to_str()).ok_or_else(|| anyhow!("--subs: no file name: {}", f.display()))?;
         external.push(SubSource { lang: lang.to_string(), forced: false, src: SubSrc::File(f.clone()) });
     }
@@ -46,17 +51,28 @@ pub fn run(args: &[String]) -> Result<()> {
     let (engine, view) = Engine::start(Options { limit_secs: secs, no_audio, inject_decode_err: inject })?;
 
     // The engine threads are already downloading; the manifest only lists the subtitles.
-    let mut subs: Vec<SubSource> = match testcontent::text_tracks() {
-        Ok(t) => t.into_iter().map(|t| SubSource { lang: t.lang, forced: t.forced, src: SubSrc::Url(t.url) }).collect(),
-        Err(e) => {
-            eprintln!("[test-play] warning: cannot read the Sintel manifest ({e:#}); only --subs files are listed");
-            Vec::new()
+    // It is read in the ui's background thread, so a slow network does not hold the window.
+    let delay = std::env::var("NFVIEW_SUBS_LIST_DELAY_MS").ok().and_then(|v| v.parse().ok()).map(Duration::from_millis);
+    let manifest_subs = move || -> Vec<SubSource> {
+        let t0 = std::time::Instant::now();
+        if let Some(d) = delay {
+            eprintln!("[test-play] NFVIEW_SUBS_LIST_DELAY_MS: waiting {} ms before the manifest download", d.as_millis());
+            std::thread::sleep(d);
+        }
+        let r = testcontent::text_tracks();
+        eprintln!("[test-play] subtitle list read in {:.0} ms", t0.elapsed().as_secs_f64() * 1000.0);
+        match r {
+            Ok(t) => t.into_iter().map(|t| SubSource { lang: t.lang, forced: t.forced, src: SubSrc::Url(t.url) }).collect(),
+            Err(e) => {
+                eprintln!("[test-play] warning: cannot read the Sintel manifest ({e:#}); only --subs files are listed");
+                Vec::new()
+            }
         }
     };
-    subs.extend(external);
     let cfg = ui::Config {
         title: "nfview test-play".into(),
-        subs,
+        subs: external,
+        subs_later: Some(Box::new(manifest_subs)),
         sub_lang: sub_lang.unwrap_or_else(|| DEFAULT_SUB_LANG.into()),
         audio: vec!["en".into()],
     };

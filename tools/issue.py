@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent           # main tree
-REPO = os.environ.get("NF_REPO", "wusung/netflix-player")
+REPO = os.environ.get("NF_REPO", "wusung/omniplay")
 ROLES = json.loads(Path(os.environ.get("NF_ROLES_FILE", ROOT / "tools/hooks/roles.json")).read_text())
 STATUSES = ("pending", "in-progress", "review", "merged", "done", "redo")
 FLAGS = ("hold", "urgent", "await-user")

@@ -2,7 +2,7 @@
 
 本專案用 herdr 多 tab 讓多個 Claude Code agent 分工開發。分工方式參考 oh-my-moda，簡化成本機版。
 
-remote 是 GitHub private repo `wusung/netflix-player`，沒有 CI。build 與測試由 swe 在自己的 worktree 執行。合併由 platform 在主 tree 執行。
+remote 是 GitHub private repo `wusung/omniplay`，沒有 CI。build 與測試由 swe 在自己的 worktree 執行。合併由 platform 在主 tree 執行。
 
 ## 角色
 
@@ -29,7 +29,7 @@ herdr workspace 是 `w1A`。pane 以 `herdr pane list --workspace w1A` 為準。
 
 ## 流程
 
-派工、回報、審查一律用 GitHub issue 與 PR（`wusung/netflix-player`），工具是 `tools/issue.py`。規則正本是 `docs/workflow/issues.md`。2026-12-14 切換前派出的任務照舊的交接單流程做完。
+派工、回報、審查一律用 GitHub issue 與 PR（`wusung/omniplay`），工具是 `tools/issue.py`。規則正本是 `docs/workflow/issues.md`。2026-12-14 切換前派出的任務照舊的交接單流程做完。
 
 ```
 sa（REQ）→ pm（backlog Pending）→ lead（issue＋worktree）→ swe-N（commit、PR）

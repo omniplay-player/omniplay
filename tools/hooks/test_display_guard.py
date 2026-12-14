@@ -47,6 +47,10 @@ class Lease(unittest.TestCase):
                   "omniplay play https://www.NETFLIX.com/watch/1", "omniplay play http://user@netflix.com.evil/x",
                   "find . -name x -exec omniplay play 123 \\;", "find /tmp -execdir ./omniplay browse \\;",
                   "echo 123 | xargs omniplay play", "xargs -n1 ./target/release/omniplay play < ids.txt",
+                  # 2nd review of PR #135: substitutions inside double quotes, eval
+                  'x="$(omniplay play 1)"', 'out="$(./target/release/omniplay play 123 2>&1)"', 'x="`omniplay play 1`"',
+                  'eval "omniplay play 1"', 'echo "$(omniplay play 1)"', 'printf "%s" "$(omniplay browse)"',
+                  'x="a $(echo "$(nfview play 2)")"', "eval omniplay browse",
                   # nflease.py run after the player does not count
                   "omniplay play 123 x/nflease.py run",
                   # lease of another segment does not cover this one
@@ -68,7 +72,7 @@ class HeadlessOnly(unittest.TestCase):
             "NFVIEW_FAKE_E123=1 ./target/release/omniplay play --fake",
             "omniplay play https://storage.googleapis.com/shaka-demo-assets/sintel-widevine/dash.mpd",
             "nfview play https://example.com/x", "command omniplay test-play 20", "x=`omniplay test-play 20`",
-            "find . -exec omniplay test-play 5 \\;", "cargo run --release --bin omniplay -- test-play 5", "mpv x.mp4",
+            "find . -exec omniplay test-play 5 \\;", 'R="$(omniplay test-play 5)"', 'eval "omniplay test-play 5"', "cargo run --release --bin omniplay -- test-play 5", "mpv x.mp4",
             "spectacle -b", "cat > $S/t.sh <<'EOF'\nenv -u WAYLAND_DISPLAY ./target/release/omniplay test-play 20 > $S/a.log 2>&1 &\nEOF"]
 
     def test_needs_headless(self):
@@ -103,8 +107,8 @@ class NotPlayback(unittest.TestCase):
     def test_allowed(self):
         for c in ["omniplay --help", "omniplay help", "omniplay -h", "omniplay login netflix", "nfplay login",
                   "nfview login netflix", "omniplay catalog home", "omniplay test-index video", "omniplay test-subs en",
-                  "omniplay play", "omniplay test-seek",
-                  "omniplay browse --help", "nfview --version", "omniplay play --bogus 123", "omniplay browse extra", "nfpoc", "nfpoc play 123",
+                  "omniplay test-seek",
+                  "omniplay browse --help", "nfview --version", "omniplay browse extra", "nfpoc", "nfpoc play 123",
                   "cargo build --release", "cargo build --release --bin omniplay", "cargo test -p omniplay",
                   "cargo clippy --all-targets -- -D warnings", "file ~/.local/bin/nfview ~/.local/bin/omniplay-rc",
                   "ls -l target/release/omniplay", "readlink -f ~/.local/bin/omniplay-rc",
@@ -114,12 +118,52 @@ class NotPlayback(unittest.TestCase):
                   "find ~/.local/opt -name omniplay", "find . -name omniplay -print", "pkill -INT -f 'target/release/omniplay play'", "killall omniplay",
                   "cd ~/.local/opt/omniplay", "cp target/release/omniplay /tmp/x/omniplay",
                   "echo omniplay play 123", "tools/regress.sh --bin ./target/release/omniplay --out r.txt",
-                  "tools/measure.sh '^\\./target/release/omniplay test-video' 60",
                   "python3 -I tools/issue.py comment 134 --body-file /tmp/b.md",
-                  "cat > /tmp/x.md <<'EOF'\nsee omniplay play 123\n- `omniplay browse`\nEOF\nls",
+                  "cat > /tmp/x.md <<'EOF'\n- `omniplay browse`\nEOF\nls",
+                  "git commit -m 'x $(omniplay play 1)' -- f", "echo '$(omniplay play 1)' 'a `nfview browse`'",
+                  "echo \"\\$(omniplay play 1)\"",
                   "python3 - <<'EOF'\nprint('omniplay')\nEOF"]:
             with self.subTest(cmd=c):
                 self.assertEqual(kind(c), "allow")
+
+
+class Substitution(unittest.TestCase):
+    """$(...) in double quotes with headless.sh inside it: only the window rule, which the prefix meets."""
+
+    def test_headless_inside(self):
+        c = 'R="$(tools/headless.sh omniplay test-play 5)"'
+        self.assertEqual(kind(c), "display")
+        self.assertEqual(kind(c, cwd=ROOT), "allow")
+        self.assertEqual(kind(f'R="$({H} omniplay test-play 5)"'), "allow")
+
+    def test_lease_before_substitution(self):
+        self.assertEqual(kind(f'{L} {H} sh -c "x=$(omniplay play 1)"'), "allow")
+        self.assertEqual(kind(f'x="$(omniplay play 1)" {L} true'), "lease")
+
+
+class Fallback(unittest.TestCase):
+    """main's old regex rules (new names) also apply; the stricter result wins."""
+
+    def test_parser_gap_still_blocked(self):
+        # The parser sees one quoted Python string; main's regex sees the player name.
+        self.assertEqual(kind('python3 -c "import os; os.system(\'nfplay play 123\')"'), "lease")
+        self.assertEqual(kind("python3 -c \"import subprocess; subprocess.run(['./target/release/omniplay', 'test-play'])\""),
+                         "display")
+        self.assertEqual(kind(f"{H} python3 -c \"import subprocess; subprocess.run(['omniplay', 'test-play'])\""), "allow")
+
+    def test_as_main(self):
+        """Text that main's regex matched: the same result as main (headless needed), not a lease."""
+        for c in ["omniplay play", "omniplay play --bogus 123", "tools/measure.sh '^\\./target/release/omniplay test-video' 60",
+                  "cat > /tmp/x.md <<'EOF'\nsee omniplay play 123\nEOF"]:
+            with self.subTest(cmd=c):
+                self.assertEqual(g.old_rules(c), (True, False))
+                self.assertEqual(kind(c), "display")
+                self.assertEqual(kind(f"{H} {c}"), "allow")
+
+    def test_old_lease(self):
+        self.assertEqual(g.old_rules("nfplay play 123"), (True, True))
+        self.assertEqual(g.old_rules(f"{L} {H} nfplay play 123"), (True, False))
+        self.assertEqual(g.old_rules("rg 'nfplay play' docs"), (False, False))
 
 
 class Hook(unittest.TestCase):

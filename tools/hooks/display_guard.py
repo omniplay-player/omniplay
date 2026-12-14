@@ -10,7 +10,9 @@ Player names: omniplay, omniplay-rc and the compatibility shells nfview, nfview-
   - window only (tools/headless.sh of the main tree needed): `--fake`, `play --fake`,
     test-video, test-play, test-audio, test-subs-render.
   - nothing: help, login, catalog and the other commands.
-A player run after `tools/nflease.py run` in the same simple command needs no lease. mpv and desktop
+A player run after `tools/nflease.py run` in the same simple command needs no lease.
+Fallback (`old_rules`): main's regex rules before this change, with the new names, also apply; the
+stricter result wins, so the parser is never wider than main was. mpv and desktop
 captures (spectacle, grim, import -window root) also need tools/headless.sh.
 Tests: python3 -I -B tools/hooks/test_display_guard.py"""
 import json
@@ -178,10 +180,69 @@ def under_lease(toks):
     return any(t.endswith("nflease.py") and toks[i + 1:i + 2] == ["run"] for i, t in enumerate(toks))
 
 
+def substitutions(text):
+    """[(inner command, text before it)] for each $(...) and `...` outside single quotes, also inside
+    double quotes (bash runs them there too). A backslash escapes the next character."""
+    out, i, n, sq, dq = [], 0, len(text), False, False
+    while i < n:
+        c = text[i]
+        if sq:
+            sq = c != "'"
+        elif c == "\\":
+            i += 1
+        elif c == "'" and not dq:
+            sq = True
+        elif c == '"':
+            dq = not dq
+        elif c == "`":
+            j = text.find("`", i + 1)
+            j = n if j < 0 else j
+            out.append((text[i + 1:j], text[:i]))
+            i = j
+        elif text.startswith("$(", i) and not text.startswith("$((", i):
+            depth, j = 1, i + 2
+            while j < n and depth:
+                depth += {"(": 1, ")": -1}.get(text[j], 0)
+                j += 1
+            out.append((text[i + 2:j - 1], text[:i]))
+            i = j - 1
+        i += 1
+    return out
+
+
+def lease_before(prefix):
+    """True when the simple command that holds a substitution runs it after `nflease.py run`."""
+    seg = re.split(r"[;&|\n]", prefix)[-1]
+    return re.search(r"nflease\.py\s+run\b", seg) is not None
+
+
+# Fallback: the rules of main before TD-ONEBIN-TOOLS (regex on the raw text), with the new names.
+# A hit makes the result stricter, so a gap in the parser above is never wider than main was.
+OLD_READONLY = {"rg", "grep", "git", "cat", "sed", "less", "head", "tail", "echo", "printf", "ls", "wc", "awk", "jq",
+                "fd", "find", "pgrep", "pkill", "kill"}
+OLD_GUI = re.compile(r"\b(omniplay|nfview)(-rc)?\b.*\b(test-video|test-play|test-audio|test-subs-render|play)\b"
+                     r"|\bnfplay\b.*\b(play|test-play)\b|^(\S*/)?mpv\b|\bspectacle\b|^grim\b|import\s+-window\s+root")
+OLD_LEASE = re.compile(r"\bnfplay(-rc)?\b\S*\s+(.*\s)?play\b|--bin\s+nfplay\b.*\splay\b")
+
+
+def old_rules(cmd):
+    """(window, lease) of main's regex rules."""
+    segs = [x.strip().lstrip("(").strip() for x in re.split(r"[;&|\n]+", cmd)]
+    segs = [x for x in segs if x and x.split()[0] not in OLD_READONLY]
+    window = any(OLD_GUI.search(x) for x in segs)
+    lease = any(OLD_LEASE.search(x) for x in segs) and "tools/nflease.py run" not in cmd
+    return window, lease
+
+
 def scan(cmd, depth=0):
-    """(window, lease) needed by a whole command line. `sh -c '<cmd>'` is scanned too."""
+    """(window, lease) needed by a whole command line. `sh -c '<cmd>'`, `eval ...`, $(...) and `...`
+    are scanned too."""
     window = lease = False
     text, bodies = heredocs(cmd)
+    if depth < 3:
+        for inner, prefix in substitutions(text) + [x for b, quoted in bodies if not quoted for x in substitutions(b)]:
+            w, l = scan(inner, depth + 1)
+            window, lease = window or w, lease or (l and not lease_before(prefix))
     lines = [p.strip().lstrip("(").split() for b, quoted in bodies
              for p in re.split(r"[;&|\n]+" if quoted else r"[;&|\n`]+|\$\(", b)]
     for toks, strict in [(t, False) for t in segments(text)] + [(t, True) for t in lines if t]:
@@ -189,6 +250,10 @@ def scan(cmd, depth=0):
             if depth < 3 and i and toks[i - 1] == "-c" and " " in t:
                 w, l = scan(t, depth + 1)
                 window, lease = window or w, lease or (l and not under_lease(toks[:i]))
+        if depth < 3 and not strict and "eval" in toks and not no_exec(toks):
+            i = toks.index("eval")
+            w, l = scan(" ".join(toks[i + 1:]), depth + 1)
+            window, lease = window or w, lease or (l and not under_lease(toks[:i]))
         if not strict and not no_exec(toks) and OTHER_GUI.search(" ".join(toks)):
             window = True
         inv = invocation(toks, strict)
@@ -201,8 +266,11 @@ def scan(cmd, depth=0):
 
 
 def decide(cmd, cwd, root):
-    """None (allow) or (kind, reason) with kind "lease" or "display"."""
+    """None (allow) or (kind, reason) with kind "lease" or "display". The stricter of the parser
+    (`scan`) and main's old regex rules (`old_rules`)."""
     window, lease = scan(cmd)
+    ow, ol = old_rules(cmd)
+    window, lease = window or ow, lease or ol
     if lease:
         return "lease", (
             "使用者要求：Netflix license 只由 lead 發放，同一時間只能 1 個。播放或開啟帳號的瀏覽頁要先向 lead 申請租約"

@@ -133,3 +133,6 @@ v0.2.0 不做「重試」按鈕。需求拆成 2 條，按鈕另開任務 G7-RET
    - G7-NET、G7-NET2 的 nfplay 項目：刪除。nfview 的同類項目已經涵蓋 license 釋放與逾時。
    - 新增 1 項：執行 `nfplay login` 與 1 個已移除的指令，檢查外殼的提示與結束碼（REQ-CLI-030）。只在 0.4.0 測。
    - qa 可以調整對應的項目。調整時寫在 qa 的套件文件，再通知 pm。
+3. qa 同意，調整 5 處（`docs/qa/rc-suite.md`，51a90df），pm 接受（2026-12-14）。0.4.0 起的 rc 套件以 `docs/qa/rc-suite.md` 為準。
+   - 調整內容：nfview 的條件 3、`SigCgt` 本機檢查、保留 nfview 的 `site ok` 前 SIGINT（0 次 license）、`nfplay login` 用空的暫存設定目錄、第 2 次 SIGINT 等提示行出現後再送。
+   - G7-NET2 第 1 項改成保留，不刪除：`site ok` 前取消的路徑沒有其他項目涵蓋，也不用 license。

@@ -1,5 +1,5 @@
 **版本：** 0.2.0
-**目標任務：** G6-INDEX G6-SEEK TD-UI-REPAINT G7
+**目標任務：** G6-INDEX TD-AUDIO-STATS G6-SEEK TD-UI-REPAINT G7
 **排除：** B0
 
 ## v0.2.0 範圍
@@ -8,16 +8,18 @@
 
 - G6 拆成兩段（lead 決定 25）：G6-INDEX 做索引與 Range 下載，G6-SEEK 在 engine 與 ui 實作跳轉與切換音軌。
 - TD-FRAGSAMPLE-DUR、TD-TESTAUDIO-BOXES 由 G6-INDEX 處理，不另列目標任務。
+- TD-AUDIO-STATS 列進本版（lead 決定 27）：聲音送 nfnull 後，qa 用程式內統計驗收音訊相關 REQ。它也改 `src/audio.rs`，要在 G6-SEEK 派工前合併。
 - TD-UI-REPAINT 列進本版：G7 的 Netflix 播放 CPU 可能接近 REQ-PLAY-101 的 40% 上限。
 - G7 驗收含：DEF-EXIT-SEGV 條件 2、DEF-CTRLC-UAF 條件 1 與 2（Netflix 部分）、Q-VTT-TSMAP（字幕時間偏移）。
 - DEF-X11-FS-POS 優先度低，不列目標任務。切線前合併就隨本版出貨，屆時再加進目標任務。
 - 排除 B0：B0 目標是 0.3.0，但會在本版切線前合併到 main。切線時 release.py 在 release 分支上 revert B0 的合併。B0 還沒合併時，排除不做任何事。
-- 切線條件：G6-INDEX、G6-SEEK、TD-UI-REPAINT、G7 都已合併到 main。
+- 切線條件：G6-INDEX、TD-AUDIO-STATS、G6-SEEK、TD-UI-REPAINT、G7 都已合併到 main。
 
 ### 派工順序
 
 ```
-G6-INDEX ─> G6-SEEK ─> G7
+G6-INDEX ─────┬─> G6-SEEK ─> G7
+TD-AUDIO-STATS ─┘
 TD-UI-REPAINT（並行）
 ```
 

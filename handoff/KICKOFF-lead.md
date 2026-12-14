@@ -468,3 +468,17 @@ G3-VIDEO（swe-2，最後驗收中）─┬─> G3-SYNC（swe-5）──> G5
   - 建議 5（`test-play <秒數>` 改用實際播放時間）在 engine 內，所以改由本任務處理，不交給 G6-UI。這一點更正 issue #3 的分配留言。
 - 兩個任務的檔案不重疊。G7 本體在 G6-SEEK-FIX 與 G7-NET3 合併後才派。
 - swe 名額 3/3：swe-19 G7-NET3（#13）、swe-20 G6-UI（#14）、swe-21 G6-SEEK-FIX（#15）。
+
+### lead 決定 38：G7-NET3 合併、B2 派工
+
+- G7-NET3（PR #16）review PASS，platform 已合併（98094d9）。review 建議 N1（`spawn_cdm` 閉包內多餘的 `set_license_held(true)`）併入 G7 本體。
+- qa 的 Netflix 申請：G7-NET3 驗收和 G7-NET2 第 2 步是同一次播放，併入同一租約，共 6 次。lead 同意。使用者回覆 E123 前不 grant。
+- swe-19 的名額空出，改派下一版的 **B2**（issue #17，v0.3.0），給 swe-22（w1A:p21）。
+  - 基底：B1 分支 ddd6348，加 lead 空檔 commit fcf5b82。
+  - Scope：`src/poster.rs`、`commands/test_poster.rs`、`Cargo.toml`（只加 `image`，只開 jpeg、png）。
+  - 快取鍵：video id 加尺寸。磁碟快取 200 MiB，依最後使用時間淘汰，有效期限 7 天。記憶體快取 64 MiB。
+  - 下載：4 個執行緒，後進先出，不帶 cookie。
+  - 開發只用本機產生的圖片，不向 Netflix 送請求。
+  - REQ-BRW-040、060 在 B3 有畫面後一起驗收。
+  - B2 在 v0.2.0 切線且 B1 合併後才合併。
+- swe 名額 3/3：swe-20 G6-UI（#14）、swe-21 G6-SEEK-FIX（#15）、swe-22 B2（#17）。

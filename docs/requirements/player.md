@@ -24,7 +24,7 @@
 - 需要截圖時，用程式內部輸出的畫面，不截桌面。
 - 聲音的驗收讀程式內統計，不靠耳朵。設 `NFVIEW_AUDIO_STATS=1` 執行，播放器每秒在 log 印 1 行 `[audio] stats`，欄位有 `frames`、`rms_src`、`rms_out`、`gain`、`track`。第一次出現聲音時印 `[audio] first sound unix=<unix 時間>`。靜音狀態看 `[ui]` 行的 `muted=true` 或 `muted=false`。量法來源是 lead 決定 27 與 30。
 - 音量、靜音、暫停、播放、跳轉、切換音軌之後的第一行 `[audio] stats` 是混合值，略過不判。驗收條件中的「每一行」從事件後第二行算起。
-- 跳轉恢復時間看 log 中 `[seek]` 行的 `resume_ms`。每次跳轉都記錄 `resume_ms`。目標在 fragment 開頭時，`resume_ms` ≤ 1000。其他目標的 `resume_ms` ≤ 3000。Sintel 的 fragment 開頭是 4 秒的整數倍。恢復時間受網路速度與內容的關鍵畫格間隔限制，量法來源是 lead 決定 35。
+- 跳轉恢復時間看 log 中 `[seek]` 行的 `resume_ms`。每次跳轉都記錄 `resume_ms`，qa 報告列出全部數值與最大值。目標在 fragment 開頭時，`resume_ms` ≤ 1000。其他目標的 `resume_ms` ≤ 3000。Sintel 的 fragment 開頭是 4 秒的整數倍。恢復時間受網路速度與內容的關鍵畫格間隔限制，量法來源是 lead 決定 35 與 pm 決定（`handoff/KICKOFF-pm.md`）。G7 用 Netflix 實測時，qa 另外記錄 `resume_ms`。
 - 網路中斷一律用 `NFVIEW_INJECT_NET_ERR=<開始秒數>:<持續秒數>[:<範圍>]` 模擬。秒數從程序啟動起算。這段時間內，該範圍的請求不送出，直接失敗。範圍是 `all`（預設）、`media`、`msl`、`catalog`，可用逗號列多個。不可切斷本機網路，例如不可執行 `nmcli networking off`。量法來源是 lead 決定 30 與 31。
 - 不可錄 `nfnull` 的 monitor。錄音等於把解密後的音訊送給其他程序。
 - 音質與嘴型等主觀項目，每個正式版由使用者用 `nfview-rc` 人工確認 1 次。

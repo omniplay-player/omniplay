@@ -2,6 +2,7 @@
 
 use crate::cdm::{self, Cdm};
 use crate::msl::{self, Cookies, Msl, Site};
+use crate::nfsource;
 use crate::player;
 use anyhow::{anyhow, bail, Context, Result};
 use base64::engine::general_purpose::STANDARD as B64;
@@ -62,6 +63,7 @@ fn parse_id(arg: &str) -> Result<u64> {
     digits.parse().with_context(|| format!("no numeric title id in {arg:?}"))
 }
 
+#[cfg_attr(test, derive(Debug, PartialEq))]
 struct Prepared {
     subs: Option<String>,
     video: String,
@@ -70,65 +72,49 @@ struct Prepared {
     title: String,
 }
 
-/// Pick the highest-resolution video stream (decoded inside the CDM).
-fn pick_streams(m: &Value) -> Result<Prepared> {
-    let vt = m["video_tracks"].get(0).ok_or_else(|| anyhow!("no video_tracks"))?;
-    let drm = vt["hasDrmStreams"].as_bool().unwrap_or(true);
-    let max_h: u64 = std::env::var("NFPLAY_MAX_HEIGHT").ok().and_then(|v| v.parse().ok()).unwrap_or(u64::MAX);
-    let video = vt["streams"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|s| s["isDrm"].as_bool().unwrap_or(drm) == drm)
-        .filter(|s| s["content_profile"].as_str().is_some_and(|p| p.contains("h264")))
-        .filter(|s| s["res_h"].as_u64().unwrap_or(0) <= max_h)
-        .max_by_key(|s| (s["res_h"].as_u64().unwrap_or(0), s["bitrate"].as_u64().unwrap_or(0)))
-        .ok_or_else(|| anyhow!("no H.264 video stream"))?;
-    let audio_tracks = m["audio_tracks"].as_array().ok_or_else(|| anyhow!("no audio_tracks"))?;
-    let at = audio_tracks
-        .iter()
-        .find(|t| t["isNative"].as_bool() == Some(true) && t["trackType"].as_str() != Some("ASSISTIVE"))
-        .or_else(|| audio_tracks.first())
-        .ok_or_else(|| anyhow!("no audio track"))?;
-    let audio = at["streams"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|s| s["content_profile"].as_str().is_some_and(|p| p.starts_with("heaac")))
-        .max_by_key(|s| s["bitrate"].as_u64().unwrap_or(0))
-        .ok_or_else(|| anyhow!("no heaac audio stream"))?;
-    let url = |s: &Value| s["urls"][0]["url"].as_str().map(str::to_string).ok_or_else(|| anyhow!("stream without url"));
-    eprintln!(
+/// Pick the streams for `play`/`probe` from the parsed manifest (`nfsource`), and the two
+/// stderr lines qa compares: `video ... | audio ...` and `subtitles <lang>: found|not available`.
+fn prepare(m: &Value, max_h: Option<u32>, want: &str) -> Result<(Prepared, [String; 2])> {
+    let t = nfsource::from_manifest(m, max_h)?;
+    let (v, a) = (&t.video, &t.audio[t.default_audio]);
+    let l1 = format!(
         "video {} {}x{} {} kbps | audio {} {} {} kbps",
-        video["content_profile"].as_str().unwrap_or("?"),
-        video["res_w"], video["res_h"], video["bitrate"],
-        at["language"].as_str().unwrap_or("?"),
-        audio["content_profile"].as_str().unwrap_or("?"),
-        audio["bitrate"]
+        v.stream.profile, v.width, v.height, v.stream.bitrate_kbps, a.lang, a.stream.profile, a.stream.bitrate_kbps
     );
-    let fps = (
-        video["framerate_value"].as_u64().unwrap_or(24000) as u32,
-        video["framerate_scale"].as_u64().unwrap_or(1001) as u32,
-    );
-    // Subtitles: WebVTT (not encrypted). Language from NFPLAY_SUB_LANG (default zh-Hant).
+    // Subtitles: WebVTT (not encrypted), first non-forced track in the wanted language.
+    let subs = t.texts.iter().find(|x| !x.forced && x.lang == want).map(|x| x.url.clone());
+    let l2 = format!("subtitles {want}: {}", if subs.is_some() { "found" } else { "not available" });
+    let p = Prepared { subs, video: v.stream.url.clone(), fps: v.fps, audio: a.stream.url.clone(), title: t.movie_id.to_string() };
+    Ok((p, [l1, l2]))
+}
+
+/// Highest-resolution H.264 video (decoded inside the CDM, at most NFPLAY_MAX_HEIGHT),
+/// native audio, subtitles in NFPLAY_SUB_LANG (default zh-Hant).
+fn pick_streams(m: &Value) -> Result<Prepared> {
+    let max_h = std::env::var("NFPLAY_MAX_HEIGHT").ok().and_then(|v| v.parse().ok());
     let want = std::env::var("NFPLAY_SUB_LANG").unwrap_or_else(|_| "zh-Hant".into());
-    let subs = m["timedtexttracks"].as_array().into_iter().flatten()
-        .filter(|t| t["isNoneTrack"].as_bool() != Some(true) && t["isForcedNarrative"].as_bool() != Some(true))
-        .find(|t| t["language"].as_str() == Some(want.as_str()))
-        .and_then(|t| t["ttDownloadables"]["webvtt-lssdh-ios8"]["urls"][0]["url"].as_str())
-        .map(str::to_string);
-    eprintln!("subtitles {want}: {}", if subs.is_some() { "found" } else { "not available" });
-    Ok(Prepared { subs, video: url(video)?, fps, audio: url(audio)?, title: m["movieId"].to_string() })
+    let (p, lines) = prepare(m, max_h, &want)?;
+    for l in lines {
+        eprintln!("{l}");
+    }
+    Ok(p)
 }
 
 struct Release {
     href: String,
     sid: String,
+}
+
+/// Result of `negotiate`. `xid` is set even when the license has no release link
+/// (B4 playback events use it).
+struct Negotiated {
+    manifest: Value,
+    release: Option<Release>,
     xid: String,
 }
 
 /// Runs on the CDM thread: challenge -> manifest -> license.
-fn negotiate(c: &mut Cdm, msl: &Msl, id: u64) -> Result<(Value, Option<Release>)> {
+fn negotiate(c: &mut Cdm, msl: &Msl, id: u64) -> Result<Negotiated> {
     c.set_server_certificate(&B64.decode(SERVICE_CERT)?)?;
     let challenge = c.license_challenge(&B64.decode(PREINIT_PSSH)?)?;
     let sid = c.session_id().unwrap_or("session").to_string();
@@ -138,7 +124,7 @@ fn negotiate(c: &mut Cdm, msl: &Msl, id: u64) -> Result<(Value, Option<Release>)
     let href = manifest["links"]["license"]["href"].as_str().ok_or_else(|| anyhow!("no license href"))?.to_string();
 
     // First try: same session/challenge as the manifest request.
-    let rel = |h: Option<String>, sid: &str| h.map(|href| Release { href, sid: sid.to_string(), xid: xid.clone() });
+    let rel = |h: Option<String>, sid: &str| h.map(|href| Release { href, sid: sid.to_string() });
     let first = msl.license(&href, &challenge, &sid, &xid).and_then(|(lic, r)| c.update(&lic).map(|_| r));
     let usable = |c: &Cdm| c.keys().iter().filter(|(_, s)| *s == cdm::KEY_USABLE).count();
     if let Ok(r) = &first {
@@ -148,7 +134,8 @@ fn negotiate(c: &mut Cdm, msl: &Msl, id: u64) -> Result<(Value, Option<Release>)
             for t in manifest["video_tracks"].as_array().into_iter().flatten() {
                 eprintln!("  video drmHeader keyId {}", t["drmHeader"]["keyId"].as_str().and_then(|k| B64.decode(k).ok()).map(|k| k.iter().map(|b| format!("{b:02x}")).collect::<String>()).unwrap_or_default());
             }
-            return Ok((manifest, rel(r.clone(), &sid)));
+            let release = rel(r.clone(), &sid);
+            return Ok(Negotiated { manifest, release, xid });
         }
     }
     eprintln!("license with pre-init session failed ({:?}); retrying with title PSSH", first.err());
@@ -161,10 +148,14 @@ fn negotiate(c: &mut Cdm, msl: &Msl, id: u64) -> Result<(Value, Option<Release>)
         bail!("license applied but no usable keys");
     }
     eprintln!("license ok: {} usable key(s)", usable(c));
-    Ok((manifest, rel(r, &sid2)))
+    let release = rel(r, &sid2);
+    Ok(Negotiated { manifest, release, xid })
 }
 
 pub fn play(arg: &str, cdm_path: &str, storage: std::path::PathBuf, mpv_opts: &[(&str, &str)]) -> Result<()> {
+    // Before any license exists: Ctrl-C from here on is caught, so the license is
+    // released (DEF-CTRLC-UAF review, suggestion 2).
+    player::install_signal_handler();
     let id = parse_id(arg)?;
     let cookies = Cookies::load()?;
     let site = Site::fetch(&cookies)?;
@@ -172,24 +163,37 @@ pub fn play(arg: &str, cdm_path: &str, storage: std::path::PathBuf, mpv_opts: &[
     let msl = std::sync::Arc::new(Msl::handshake(cookies, site)?);
     eprintln!("handshake ok");
     let m2 = msl.clone();
-    let (h, (manifest, release)) = player::spawn_cdm(cdm_path.into(), storage, move |c| negotiate(c, &m2, id))?;
-    let res = pick_streams(&manifest).and_then(|p| {
-        eprintln!("playing title {}", p.title);
-        player::play(
-            h.clone(),
-            player::Source::CdmDecode { url: p.video, fps: p.fps },
-            Some(player::Source::Decrypt(p.audio)),
-            p.subs.as_deref(),
-            mpv_opts,
-        )
-    });
-    if let Some(r) = release {
-        match msl.release(&r.href, &r.sid, &r.xid) {
+    let (h, n) = player::spawn_cdm(cdm_path.into(), storage, move |c| negotiate(c, &m2, id))?;
+    let res = if player::interrupted() {
+        Ok(())
+    } else {
+        pick_streams(&n.manifest).and_then(|p| {
+            eprintln!("playing title {}", p.title);
+            player::play(
+                h.clone(),
+                player::Source::CdmDecode { url: p.video, fps: p.fps },
+                Some(player::Source::Decrypt(p.audio)),
+                p.subs.as_deref(),
+                mpv_opts,
+            )
+        })
+    };
+    // Also true when Ctrl-C came after this check but before mpv started (`player::play` returns early).
+    let interrupted = player::interrupted();
+    if interrupted {
+        eprintln!("interrupted before playback");
+    }
+    if let Some(r) = &n.release {
+        match msl.release(&r.href, &r.sid, &n.xid) {
             Ok(()) => eprintln!("license released"),
             Err(e) => eprintln!("license release failed: {e:#}"),
         }
     }
     h.shutdown();
+    if interrupted {
+        // The CDM thread has ended (`shutdown` joins it), so exit() is safe here (DEF-EXIT-SEGV).
+        std::process::exit(130);
+    }
     res
 }
 
@@ -211,4 +215,69 @@ pub fn probe(arg: &str, cdm_path: &str, storage: std::path::PathBuf) -> Result<(
     std::io::Read::read_to_end(&mut std::io::Read::take(ureq::get(&p.video).call()?.into_reader(), 4 << 20), &mut buf)?;
     crate::mp4::dump(&buf, 0, buf.len(), 0);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `pick_streams` as of main 958706d (before G7-NET), with the two stderr lines
+    /// returned instead of printed and the env vars passed in.
+    fn old_pick_streams(m: &Value, max_h: u64, want: &str) -> Result<(Prepared, [String; 2])> {
+        let vt = m["video_tracks"].get(0).ok_or_else(|| anyhow!("no video_tracks"))?;
+        let drm = vt["hasDrmStreams"].as_bool().unwrap_or(true);
+        let video = vt["streams"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|s| s["isDrm"].as_bool().unwrap_or(drm) == drm)
+            .filter(|s| s["content_profile"].as_str().is_some_and(|p| p.contains("h264")))
+            .filter(|s| s["res_h"].as_u64().unwrap_or(0) <= max_h)
+            .max_by_key(|s| (s["res_h"].as_u64().unwrap_or(0), s["bitrate"].as_u64().unwrap_or(0)))
+            .ok_or_else(|| anyhow!("no H.264 video stream"))?;
+        let audio_tracks = m["audio_tracks"].as_array().ok_or_else(|| anyhow!("no audio_tracks"))?;
+        let at = audio_tracks
+            .iter()
+            .find(|t| t["isNative"].as_bool() == Some(true) && t["trackType"].as_str() != Some("ASSISTIVE"))
+            .or_else(|| audio_tracks.first())
+            .ok_or_else(|| anyhow!("no audio track"))?;
+        let audio = at["streams"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|s| s["content_profile"].as_str().is_some_and(|p| p.starts_with("heaac")))
+            .max_by_key(|s| s["bitrate"].as_u64().unwrap_or(0))
+            .ok_or_else(|| anyhow!("no heaac audio stream"))?;
+        let url = |s: &Value| s["urls"][0]["url"].as_str().map(str::to_string).ok_or_else(|| anyhow!("stream without url"));
+        let l1 = format!(
+            "video {} {}x{} {} kbps | audio {} {} {} kbps",
+            video["content_profile"].as_str().unwrap_or("?"),
+            video["res_w"], video["res_h"], video["bitrate"],
+            at["language"].as_str().unwrap_or("?"),
+            audio["content_profile"].as_str().unwrap_or("?"),
+            audio["bitrate"]
+        );
+        let fps = (
+            video["framerate_value"].as_u64().unwrap_or(24000) as u32,
+            video["framerate_scale"].as_u64().unwrap_or(1001) as u32,
+        );
+        let subs = m["timedtexttracks"].as_array().into_iter().flatten()
+            .filter(|t| t["isNoneTrack"].as_bool() != Some(true) && t["isForcedNarrative"].as_bool() != Some(true))
+            .find(|t| t["language"].as_str() == Some(want))
+            .and_then(|t| t["ttDownloadables"]["webvtt-lssdh-ios8"]["urls"][0]["url"].as_str())
+            .map(str::to_string);
+        let l2 = format!("subtitles {want}: {}", if subs.is_some() { "found" } else { "not available" });
+        Ok((Prepared { subs, video: url(video)?, fps, audio: url(audio)?, title: m["movieId"].to_string() }, [l1, l2]))
+    }
+
+    #[test]
+    fn pick_streams_regression() {
+        let m = nfsource::fake::manifest();
+        for (max_h, want) in [(None, "zh-Hant"), (Some(720), "zh-Hant"), (Some(540), "de"), (None, "fr")] {
+            let old = old_pick_streams(&m, max_h.map_or(u64::MAX, u64::from), want).unwrap();
+            let new = prepare(&m, max_h, want).unwrap();
+            eprintln!("{max_h:?} {want}: {} / {}", new.1[0], new.1[1]);
+            assert_eq!(new, old, "max_h {max_h:?} want {want}");
+        }
+    }
 }

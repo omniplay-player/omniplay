@@ -14,7 +14,10 @@
 - G7-PLAY 的 qa Netflix 驗收含：DEF-EXIT-SEGV 條件 2、DEF-CTRLC-UAF 條件 1 與 2（Netflix 部分）、Q-VTT-TSMAP（字幕時間偏移）。原本列在 G7，G7 拆分後移到 G7-PLAY（pm 決定）。
 - DEF-X11-FS-POS 已派工（issue #4，swe-15），列進目標任務：`tools/issue.py merge` 在切線前只接受目標任務。它不擋切線的話，可以在切線前移出目標任務、改列排除。TD-X11-FS-RAPID（issue #8）同理，已派工，列進目標任務。
 - 排除 B0、B1、B2、B3、B-INJECT、TD-AUDIO-SWITCH-GAP、B4：目標都是 0.3.0。`issue.py merge` 在本版切線前不接受非目標任務，所以它們預計在切線後才合併；萬一用 `--force` 提前合併，切線時 release.py 會在 release 分支上 revert。還沒合併時，排除不做任何事。
-- 切線條件：上方「目標任務」全部合併到 main。G6-INDEX 已合併（fd7456b）。
+- 切線條件：上方「目標任務」全部合併到 main。2026-12-14 G7-SUBS-FIX 合併（2a0a522）後，16 項全部合併，pm 已通知 platform 切線。
+- 切線注意（給 platform 與 lead）：
+  - `release.py` 用 `Merge branch '<名稱>'` 找任務。G7-PLAY 分支內有 2 個 `Merge branch 'main' into G7-PLAY`（5d0ee6e、3196089），`release.py status` 把 `main` 列成任務。rc 報告的任務清單會含 `main`，promote 時會因為 backlog 沒有 `main` 而等待。不要把 `main` 加進排除：cut 會 revert 這 2 個 commit。
+  - v0.1.0 還沒出正式版，`release.py` 從頭列任務，v0.2.0 的 rc 任務清單會含 v0.1.0 的 11 項。
 - B0 已 review PASS，但在排除清單上：v0.2.0 切線後才合併到 main（lead 決定 29）。
 
 ### 派工順序

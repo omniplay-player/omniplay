@@ -196,3 +196,4 @@ qa 申請 8 次播放，計畫寫在 `handoff/G7-PLAY-qa.md`。lead 的意見：
 - 17:18 qa return `RC-v0.2.0`：第 1、2 次 PASS（都已 release），第 3 次（17:17:25）真實 E123，沒有取得 license，SIGINT 後結束碼 130。使用者正在試用 rc.2，名額可能被使用者的播放占用。lead 決定：
   1. 17:35 後 qa 申請續租，lead grant 75 分鐘，從第 3 次開始，順序不變。續租的第 1 次又 E123 時停止，return，lead 在 18:00 後再試 1 次。
   2. 第 3 次的 E123 是 rc.2 上的真實 E123：畫面訊息、沒有取得 license，可以當 REQ-PLAY-080 前半段的證據（rc.2）。續租的第 1 次成功取得 license，就是「名額空出後重新執行，10 秒內開始播放」的後半段（記錄從啟動到 `playing title` 的秒數）。qa 寫進 rc.2 報告，是否改判由 pm 決定。
+- 17:35 qa 續租 `RC-v0.2.0`（`handoff/RC-v0.2.0-qa.md` 最後一段）：lead 同意，grant 75 分鐘。從第 3 次開始，9 次 run、9 次 license，第 7 次最後（播前通知 lead）。續租第 1 次又 E123 就停止 return，lead 18:00 後再 grant 1 次。

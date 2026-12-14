@@ -8,58 +8,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-fn be32(b: &[u8], o: usize) -> u32 {
-    u32::from_be_bytes(b[o..o + 4].try_into().unwrap())
-}
-
-/// Child boxes of `b[from..to]` as (type, start, end).
-fn boxes(b: &[u8], from: usize, to: usize) -> Vec<([u8; 4], usize, usize)> {
-    let mut v = Vec::new();
-    let mut o = from;
-    while o + 8 <= to {
-        let sz = be32(b, o) as usize;
-        if sz < 8 || o + sz > to { break; }
-        v.push((b[o + 4..o + 8].try_into().unwrap(), o, o + sz));
-        o += sz;
-    }
-    v
-}
-
-/// Per-sample durations of a moof (trun sample_duration, or tfhd default).
-fn trun_durations(b: &[u8], moof_end: usize) -> Vec<u32> {
-    let mut out = Vec::new();
-    for (t, s, e) in boxes(b, 8, moof_end) {
-        if &t != b"traf" { continue; }
-        let mut def_dur = 0;
-        for (ct, cs, _) in boxes(b, s + 8, e) {
-            match &ct {
-                b"tfhd" => {
-                    let f = be32(b, cs + 8) & 0xFFFFFF;
-                    let mut o = cs + 16;
-                    if f & 1 != 0 { o += 8; }
-                    if f & 2 != 0 { o += 4; }
-                    if f & 8 != 0 { def_dur = be32(b, o); }
-                }
-                b"trun" => {
-                    let f = be32(b, cs + 8) & 0xFFFFFF;
-                    let n = be32(b, cs + 12) as usize;
-                    let mut o = cs + 16;
-                    if f & 1 != 0 { o += 4; }
-                    if f & 4 != 0 { o += 4; }
-                    for _ in 0..n {
-                        if f & 0x100 != 0 { out.push(be32(b, o)); o += 4; } else { out.push(def_dur); }
-                        for bit in [0x200, 0x400, 0x800] {
-                            if f & bit != 0 { o += 4; }
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    out
-}
-
 /// Sample Pcm::clock() against the wall clock once per second.
 /// Wall time starts when the device has taken the first samples.
 fn clock_monitor(pcm: Arc<Pcm>, stop: Arc<AtomicBool>) -> std::thread::JoinHandle<(f64, usize)> {
@@ -120,10 +68,7 @@ pub fn run(args: &[String]) -> Result<()> {
                 let end = b.len();
                 let mdat = mp4::read_box(&mut r)?.ok_or_else(|| anyhow!("no mdat"))?;
                 b.extend_from_slice(&mdat);
-                let durs = trun_durations(&b, end);
-                let smps = mp4::fragment_samples(&b, end, ai.crypto.as_ref())?;
-                if durs.len() != smps.len() { anyhow::bail!("trun durations {} != samples {}", durs.len(), smps.len()); }
-                for (s, dur) in smps.iter().zip(durs) {
+                for s in mp4::fragment_samples(&b, end, ai.crypto.as_ref())? {
                     if let Some(l) = limit {
                         if s.dts as f64 / ai.timescale as f64 >= l { break 'stream; }
                     }
@@ -148,7 +93,7 @@ pub fn run(args: &[String]) -> Result<()> {
                         sumsq += (v as f64) * (v as f64);
                     }
                     out.pcm.push(&pcm);
-                    fed_ticks += dur as u64;
+                    fed_ticks += s.dur as u64;
                     samples += 1;
                 }
             }

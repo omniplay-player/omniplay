@@ -3,8 +3,8 @@
 //! Image URLs are printed without their query string.
 //! NFVIEW_INJECT_NET_ERR=<start s>:<duration s>:catalog injects catalog request errors (see `netinject`).
 use anyhow::{bail, Result};
-use nfplay::catalog::{Catalog, Image, Page, Row, RowId, TitleRef};
-use nfplay::msl::{self, Cookies, Site};
+use omniplay::catalog::{Catalog, Image, Page, Row, RowId, TitleRef};
+use omniplay::msl::{self, Cookies, Site};
 use std::time::Instant;
 
 const USAGE: &str = "usage: nfview catalog home [rows] [per_row] | details <id> | seasons <show_id> \
@@ -60,7 +60,7 @@ fn print_page(p: &Page<TitleRef>) {
 
 pub fn run(args: &[String]) -> Result<()> {
     let Some(sub) = args.first().map(String::as_str) else { bail!("{USAGE}") };
-    nfplay::netinject::init();
+    omniplay::netinject::init();
     let cookies = Cookies::load()?;
     let site = timed("site", || Site::fetch(&cookies))?;
     if site.ads_plan {

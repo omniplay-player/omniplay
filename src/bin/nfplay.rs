@@ -1,4 +1,4 @@
-use nfplay::{bench, cdm, mp4, netflix, player, storage_dir, DEFAULT_CDM};
+use omniplay::{bench, cdm, mp4, netflix, player, storage_dir, DEFAULT_CDM};
 
 use anyhow::{bail, Result};
 use base64::Engine;

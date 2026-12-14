@@ -1,7 +1,11 @@
 [package]
-name = "nfplay"
+name = "omniplay"
 version = "0.1.0"
 edition = "2024"
+
+[[bin]]
+name = "nfview"
+path = "src/bin/omniplay/main.rs"
 
 [dependencies]
 aes = "0.8"

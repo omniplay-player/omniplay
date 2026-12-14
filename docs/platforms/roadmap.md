@@ -42,7 +42,7 @@
 | 7 | Apple TV（tvOS） | X0-tvos | 約 4,500 萬 | 活躍裝置（估計） | 2025 年初 | Skillademia https://www.skillademia.com/statistics/apple-statistics | 來源可信度低，沒有官方數字 |
 
 - 台灣的智慧電視作業系統市佔找不到，所以只用全球數字。
-- 研究名額的順序（lead，2026-12-14）：X0-webos（進行中）→ X0-roku → X0-tvos → X1-macos-buildprobe。
+- 研究名額的順序（lead，2026-12-14）：X0-webos（研究中）→ X0-roku → X0-tvos → X1-macos-buildprobe。
 - 數字會過時。每次派下一個 X0 研究前，pm 重新確認下一名與它後面 1 名的順序。
 
 ## 4. 無限延期（使用者決定，coordinator 轉達，2026-12-14）

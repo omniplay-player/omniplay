@@ -47,7 +47,7 @@ tools/issue.py merge <PR> [--force]
 - `review` 寫 PR 留言 `**Review：** PASS` 或 `FAIL`，同時通知 lead。PR 作者和 review 都是同一個 GitHub 帳號，所以不用 GitHub 的 Approve。
 - `merge` 只由 platform 執行。步驟：
   1. 確認 PR 最新的 review 留言是 PASS。
-  2. 在 `../wt/platform-merge` 把 PR 分支合併到最新的 `origin/main`，執行 `cargo build --release --locked` 與 `cargo test --release --locked`。
+  2. 在 `../wt/platform-merge` 把 PR 分支合併到最新的 `origin/main`，執行 `cargo build --release --locked`、`cargo test --release --locked`、`cargo clippy --release --locked --all-targets -- -D warnings`（lead 決定 50）。
   3. 通過後在主 tree 執行 `git merge --no-ff`，合併訊息是 `Merge branch '<TaskID>'`（`tools/release.py` 依這個格式找任務），再 push main。
   4. GitHub 看到 PR 的 commit 已在 main，就把 PR 標成已合併。`merge` 關閉對應的 issue，改成 `status:merged`、`role:qa`。
   - 本版還沒切線時，`merge` 只接受 `docs/releases/next.md` 的目標任務。其他任務要等切線，或加 `--force`（lead 決定）。

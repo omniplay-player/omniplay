@@ -12,11 +12,40 @@ use rsa::{pkcs8::EncodePublicKey, Oaep, RsaPrivateKey};
 use serde_json::{json, Value};
 use std::io::Read;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/108.0.0.0 Safari/537.36";
 const EP_MANIFEST: &str = "https://www.netflix.com/msl/playapi/cadmium/licensedmanifest/1";
 const EP_LICENSE: &str = "https://www.netflix.com/nq/msl_v1/cadmium/pbo_licenses/%5E1.0.0/router";
+/// HTTP timeouts for the site and MSL requests. Writes use the read timeout.
+pub const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+pub const HTTP_READ_TIMEOUT: Duration = Duration::from_secs(20);
+
+fn http_agent(read: Duration) -> ureq::Agent {
+    ureq::AgentBuilder::new().timeout_connect(HTTP_CONNECT_TIMEOUT).timeout_read(read).timeout_write(read).build()
+}
+
+fn is_timeout(e: &(dyn std::error::Error + 'static)) -> bool {
+    let mut cur = Some(e);
+    while let Some(e) = cur {
+        if let Some(io) = e.downcast_ref::<std::io::Error>()
+            && matches!(io.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock)
+        {
+            return true;
+        }
+        cur = e.source();
+    }
+    false
+}
+
+/// Name the request (`what`) in transport and body-read errors, and say when it timed out.
+fn net_err(what: &str, e: impl std::error::Error + Send + Sync + 'static) -> anyhow::Error {
+    if is_timeout(&e) {
+        anyhow!("{what} request timed out: {e}")
+    } else {
+        anyhow!("{what} request failed: {e}")
+    }
+}
 
 pub fn config_dir() -> PathBuf {
     let base = std::env::var_os("XDG_CONFIG_HOME")
@@ -87,12 +116,17 @@ fn jget<'a>(v: &'a Value, path: &str) -> Option<&'a Value> {
 
 impl Site {
     pub fn fetch(c: &Cookies) -> Result<Site> {
-        let resp = ureq::get("https://www.netflix.com/browse")
+        let resp = http_agent(HTTP_READ_TIMEOUT)
+            .get("https://www.netflix.com/browse")
             .set("User-Agent", UA)
             .set("Cookie", &c.header())
-            .call()?;
+            .call()
+            .map_err(|e| match e {
+                ureq::Error::Status(..) => anyhow!("site request: {e}"),
+                e => net_err("site", e),
+            })?;
         let final_url = resp.get_url().to_string();
-        let html = resp.into_string()?;
+        let html = resp.into_string().map_err(|e| net_err("site", e))?;
         let re = Regex::new(r"(?s)netflix\.reactContext\s*=\s*(.*?);\s*</script>").unwrap();
         let Some(m) = re.captures(&html) else {
             bail!("reactContext not found (final URL {final_url}); cookies likely invalid or expired");
@@ -136,6 +170,7 @@ pub struct Msl {
     mt_seq: u64,
     cookies: Cookies,
     site: Site,
+    agent: ureq::Agent,
 }
 
 fn concat_json(body: &str) -> Result<Vec<Value>> {
@@ -149,17 +184,19 @@ fn msg_id() -> u64 {
     rand::thread_rng().gen_range(0..(1u64 << 52))
 }
 
-fn http_post(url: &str, body: &str, c: &Cookies) -> Result<String> {
-    let resp = ureq::post(url)
+/// POST one MSL message. `what` (handshake, manifest, license, release) names the request in errors.
+fn http_post(agent: &ureq::Agent, what: &str, url: &str, body: &str, c: &Cookies) -> Result<String> {
+    let resp = agent
+        .post(url)
         .set("User-Agent", UA)
         .set("Content-Type", "text/plain")
         .set("Accept", "*/*")
         .set("Cookie", &c.header())
         .send_string(body);
     match resp {
-        Ok(r) => Ok(r.into_string()?),
-        Err(ureq::Error::Status(code, r)) => bail!("HTTP {code}: {}", r.into_string().unwrap_or_default().chars().take(300).collect::<String>()),
-        Err(e) => Err(e.into()),
+        Ok(r) => r.into_string().map_err(|e| net_err(what, e)),
+        Err(ureq::Error::Status(code, r)) => bail!("{what} request: HTTP {code}: {}", r.into_string().unwrap_or_default().chars().take(300).collect::<String>()),
+        Err(e) => Err(net_err(what, e)),
     }
 }
 
@@ -196,7 +233,8 @@ impl Msl {
             "signature": ""
         });
         let body = format!("{header}{payload}");
-        let resp = http_post(EP_MANIFEST, &body, &cookies)?;
+        let agent = http_agent(HTTP_READ_TIMEOUT);
+        let resp = http_post(&agent, "handshake", EP_MANIFEST, &body, &cookies)?;
         let objs = concat_json(&resp)?;
         let first = objs.first().ok_or_else(|| anyhow!("empty handshake response"))?;
         if let Some(e) = first.get("errordata").and_then(Value::as_str) {
@@ -216,7 +254,7 @@ impl Msl {
         let mastertoken = kr["mastertoken"].clone();
         let td: Value = serde_json::from_slice(&B64.decode(mastertoken["tokendata"].as_str().unwrap_or_default())?)?;
         let mt_seq = td["sequencenumber"].as_u64().unwrap_or(0);
-        Ok(Msl { esn, enc_key, sign_key, mastertoken, mt_seq, cookies, site })
+        Ok(Msl { esn, enc_key, sign_key, mastertoken, mt_seq, cookies, site, agent })
     }
 
     pub fn site(&self) -> &Site {
@@ -266,7 +304,8 @@ impl Msl {
     }
 
     /// Send one MSL request; returns the decoded `result` value.
-    fn request(&self, endpoint: &str, req_name: &str, url: &str, params: Value, echo: &str) -> Result<Value> {
+    /// `what` names the request in HTTP errors (manifest, license, release).
+    fn request(&self, what: &str, endpoint: &str, req_name: &str, url: &str, params: Value, echo: &str) -> Result<Value> {
         let mid = msg_id();
         let data = json!({
             "version": 2,
@@ -295,7 +334,7 @@ impl Msl {
         );
         let payload = json!({"payload": B64.encode(&penv), "signature": self.sign(&penv)});
         let body = format!("{header}{payload}");
-        let resp = http_post(&format!("{endpoint}{}", self.query(req_name)), &body, &self.cookies)?;
+        let resp = http_post(&self.agent, what, &format!("{endpoint}{}", self.query(req_name)), &body, &self.cookies)?;
         let objs = concat_json(&resp)?;
         let first = objs.first().ok_or_else(|| anyhow!("empty MSL response"))?;
         if let Some(e) = first.get("errordata").and_then(Value::as_str) {
@@ -375,7 +414,7 @@ impl Msl {
             "challenges": {"default": [{"drmSessionId": session_id, "clientTime": now(), "challengeBase64": ch, "xid": xid}]},
             "licenseType": "standard"
         });
-        self.request(EP_MANIFEST, "prefetch/licensedManifest", "licensedManifest", params, "")
+        self.request("manifest", EP_MANIFEST, "prefetch/licensedManifest", "licensedManifest", params, "")
     }
 
     /// Returns (license bytes, releaseLicense href).
@@ -391,7 +430,7 @@ impl Msl {
             "osVersion": s.os_version,
             "osName": s.os_name
         }]);
-        let r = self.request(EP_LICENSE, "license", href, params, "drmSessionId")?;
+        let r = self.request("license", EP_LICENSE, "license", href, params, "drmSessionId")?;
         let lic = r[0]["licenseResponseBase64"].as_str().ok_or_else(|| anyhow!("no licenseResponseBase64"))?;
         let rel = r[0]["links"]["releaseLicense"]["href"].as_str().map(str::to_string);
         Ok((B64.decode(lic)?, rel))
@@ -400,11 +439,43 @@ impl Msl {
     /// Release the license so the account's concurrent-stream slot is freed.
     pub fn release(&self, href: &str, session_id: &str, xid: &str) -> Result<()> {
         let params = json!([{"url": href, "params": {"drmSessionId": session_id, "xid": xid}, "echo": "drmSessionId"}]);
-        self.request(EP_LICENSE, "release/license", "/bundle", params, "").map(|_| ())
+        self.request("release", EP_LICENSE, "release/license", "/bundle", params, "").map(|_| ())
     }
 }
 
 pub fn new_xid() -> String {
     let ns = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos().to_string();
     ns[..18.min(ns.len())].to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A local server that accepts the connection and never answers.
+    #[test]
+    fn http_post_read_timeout_names_request() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let hold = std::thread::spawn(move || {
+            let (s, _) = l.accept().unwrap();
+            std::thread::sleep(Duration::from_secs(4));
+            drop(s);
+        });
+        let c = Cookies { netflix_id: "x".into(), secure_netflix_id: "y".into(), nfvdid: None };
+        let t0 = std::time::Instant::now();
+        let r = http_post(&http_agent(Duration::from_secs(1)), "manifest", &format!("http://{addr}/msl"), "{}", &c);
+        let dt = t0.elapsed();
+        let e = format!("{:#}", r.unwrap_err());
+        eprintln!("elapsed {dt:?}: {e}");
+        assert!(dt >= Duration::from_millis(500) && dt <= Duration::from_millis(1500), "elapsed {dt:?}");
+        assert!(e.contains("manifest request timed out"), "{e}");
+        hold.join().unwrap();
+    }
+
+    #[test]
+    fn production_timeouts() {
+        assert_eq!(HTTP_CONNECT_TIMEOUT, Duration::from_secs(10));
+        assert_eq!(HTTP_READ_TIMEOUT, Duration::from_secs(20));
+    }
 }

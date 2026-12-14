@@ -763,5 +763,6 @@ G3-VIDEO（swe-2，最後驗收中）─┬─> G3-SYNC（swe-5）──> G5
 
 ### lead 紀錄：G6-SEEK Redo 的重派方式（2026-12-14）
 
-- pm 判 G6-SEEK Redo（v0.2.0，跳轉時間超標，f628b37）。修正就是進行中的 TD-SEEK-LATENCY（swe-43，issue #57），不另開 swe 任務。
-- TD-SEEK-LATENCY 合併後，qa 用 main 依 `docs/workflow/measure.md` 重測 G6-SEEK 的條件（判定量測一律經 `tools/lowload.sh`）。G6-SEEK 排進下一版，由 pm 登錄目標版號。
+- pm 判 G6-SEEK Redo（v0.2.0，跳轉時間超標，f628b37）。
+- TD-SEEK-LATENCY（swe-43，issue #57）只做研究與量測，不是修正。它完成後（`docs/perf/seek.md`），lead 從它列的改法中選 1 個，另開修正任務派 swe。
+- 修正合併後，qa 用 main 依 `docs/workflow/measure.md` 重測 G6-SEEK 的條件（判定量測一律經 `tools/lowload.sh`）。G6-SEEK 與修正任務排進下一版，由 pm 登錄目標版號。

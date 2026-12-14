@@ -698,3 +698,9 @@ G3-VIDEO（swe-2，最後驗收中）─┬─> G3-SYNC（swe-5）──> G5
 
 - DEF-BRAND-TEXT 改的是 `src/bin/nfview/commands/play.rs`、`src/bin/nfview/commands/browse.rs` 的錯誤訊息字串與 `docs/usage.md`。DEF-BROWSE-CTRLC 改的是 `src/browse.rs`、`src/interrupt.rs`（`commands/play.rs` 只在需要時改 Ctrl-C 段落）。檔案和段落不重疊，可以並行，不必等 DEF-BROWSE-CTRLC。
 - 名額目前 3/3（swe-42、swe-43、swe-45），下一個空出的名額派 DEF-BRAND-TEXT。基底用當時的 main，送 PR 前 `git merge main`。
+
+### lead 決定 50：clippy 0 警告列進合併檢查
+
+- TD-CLIPPY（issue #65，swe-47，`w1A:p30`）清掉既有警告，`engine.rs` 除外（TD-SEEK-LATENCY 正在改）。
+- TD-CLIPPY 與 TD-SEEK-LATENCY 都合併後，platform 在 `tools/issue.py merge` 的檢查加 `cargo clippy --release --all-targets -- -D warnings`。之後任務的 clippy 判定只看「有沒有警告」。
+- 在那之前，qa 照舊列出既有警告。

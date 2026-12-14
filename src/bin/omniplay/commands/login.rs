@@ -15,7 +15,7 @@ pub fn run(args: &[String]) -> Result<()> {
             if let [s, ..] = args {
                 eprintln!("unknown service: {s}");
             }
-            eprintln!("usage: nfview login <service>; services: {}", SERVICES.join(", "));
+            eprintln!("usage: omniplay login <service>; services: {}", SERVICES.join(", "));
             std::process::exit(USAGE_EXIT);
         }
     }

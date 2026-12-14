@@ -9,15 +9,25 @@ Usage (run from anywhere; operates on the main tree that contains this file):
   release.py pick X.Y.Z <sha>...         cherry-pick -x -m 1 main merges onto the line
   release.py revert X.Y.Z <sha>...       revert commits on the line (exclusion after cut)
   release.py rc X.Y.Z                    build + test on the line; PASS -> tag vX.Y.Z-rc.N, install, report
-  release.py promote X.Y.Z [--check]     final tag on the latest rc commit when every task is judged
+  release.py promote X.Y.Z [--check]     final tag on the latest rc commit when every task is judged;
+                                         links ~/.local/bin/omniplay (and the nfview, nfplay shells) to it
   release.py abandon X.Y.Z <reason>      give up a line without a final (a newer line ships its tasks);
                                          recorded in docs/releases/abandoned.md, promote skips it
 
 Env: RELEASE_PUBLISH=0 skips push and GitHub Release (for dry runs on a clone).
-     NFPLAY_RELEASE_ROOT overrides the install root (default ~/.local/opt/nfplay).
+     OMNIPLAY_RELEASE_ROOT (old name NFPLAY_RELEASE_ROOT) overrides the install root
+     (default ~/.local/opt/omniplay) and puts the links in <root>/bin instead of ~/.local/bin.
+
+Install (REQ-CLI-013, 053, 056): a build with target/release/omniplay goes to
+~/.local/opt/omniplay/<tag>/omniplay; rc links ~/.local/bin/omniplay-rc, promote ~/.local/bin/omniplay.
+Next to each link: nfview[-rc] and nfplay[-rc] compatibility shells (shell scripts, 0.4.0 only).
+nfpoc is not installed. A build without omniplay (v0.3.x hotfix: nfview and nfplay) is installed
+the old way: ~/.local/opt/nfplay/<tag>/, links nfview-rc and nfplay-rc, nothing at promote.
+Old installs in ~/.local/opt/nfplay/ are not moved or deleted.
 """
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -30,10 +40,13 @@ WT = ROOT.parent / "wt"                                  # worktrees live next t
 PLAN = ROOT / "docs/releases/next.md"
 BACKLOG = ROOT / "tasks/backlog.md"
 CHANGELOG = ROOT / "docs/changelog.md"
-INSTALL = Path(os.environ.get("NFPLAY_RELEASE_ROOT", Path.home() / ".local/opt/nfplay"))
-# rc symlinks: ~/.local/bin normally, INSTALL/bin when the root is overridden (dry runs)
-LINKS = INSTALL / "bin" if "NFPLAY_RELEASE_ROOT" in os.environ else Path.home() / ".local/bin"
-BINS = ("nfplay", "nfview")
+_ROOT_ENV = os.environ.get("OMNIPLAY_RELEASE_ROOT") or os.environ.get("NFPLAY_RELEASE_ROOT")
+INSTALL = Path(_ROOT_ENV) if _ROOT_ENV else Path.home() / ".local/opt/omniplay"
+LEGACY_INSTALL = Path(_ROOT_ENV) if _ROOT_ENV else Path.home() / ".local/opt/nfplay"  # builds without omniplay
+# links: ~/.local/bin normally, <root>/bin when the root is overridden (dry runs)
+LINKS = INSTALL / "bin" if _ROOT_ENV else Path.home() / ".local/bin"
+BIN = "omniplay"
+LEGACY_BINS = ("nfplay", "nfview")
 PUBLISH = os.environ.get("RELEASE_PUBLISH", "1") != "0"
 VER = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 TASK = re.compile(r"Merge branch '([A-Za-z0-9][A-Za-z0-9_.-]*)'")
@@ -262,37 +275,91 @@ def cmd_rc(a):
             f"**Task ID:** RELEASE-fail-{tag}\n**Assignee:** triage\n**Line:** {b} @ {head}\n"
             f"**Log:** {log}\n**Background:** release.py rc 的 build 或 test 失敗。修正先進 main，再由 platform pick 到本線重出 rc。\n\n## Reply\n")
         die(f"build/test failed on {b} @ {head[:9]}; log {log}; triage {fail}")
-    dest = INSTALL / tag
-    dest.mkdir(parents=True, exist_ok=True)
-    for name in BINS:
-        shutil.copy2(p / "target/release" / name, dest / name)
-    bindir = LINKS
-    bindir.mkdir(parents=True, exist_ok=True)
-    for name in BINS:
-        link = bindir / f"{name}-rc"
-        if link.is_symlink() or link.exists():
-            link.unlink()
-        link.symlink_to(dest / name)
+    dest = install(tag, p / "target/release")
+    links = link(dest, "-rc")
     git("tag", "-a", tag, "-m", f"{tag}", head)
     base = finals()[-1] if finals() else None
     tasks = tasks_in(tag, base)
     report = ROOT / f"docs/releases/{tag}.md"
     report.write_text(
         f"# {tag}\n\n- 線：{b}\n- commit：{head}\n- build／test：PASS（本機，log `docs/releases/{tag}.log`）\n"
-        f"- 安裝：`{dest}`，`~/.local/bin/nfview-rc`、`~/.local/bin/nfplay-rc` 指向這版\n"
+        f"- 安裝：`{dest}`，{'、'.join(f'`~/.local/bin/{n}`' for n in links)} 指向這版\n"
         f"- 任務（相對 {base or '開始'}）：{' '.join(tasks) or '-'}\n- 時間：{time.strftime('%Y-%m-%d %H:%M:%S %z')}\n")
     asset = tarball(tag, dest)
     publish(b, tag)
     gh_release(tag, changelog_section(tag) or f"Release candidate {tag}. 任務：{' '.join(tasks) or '-'}", asset, True)
     print(f"RELEASE RC {tag} @ {head[:9]}; installed {dest}; report {report}")
-    print(f"  tasks: {' '.join(tasks) or '-'}  (qa: test with ~/.local/bin/nfview-rc, write **版本：** {tag} in docs/qa/<ID>.md)")
+    print(f"  tasks: {' '.join(tasks) or '-'}  (qa: test with ~/.local/bin/{links[0]}, write **版本：** {tag} in docs/qa/<ID>.md)")
+
+
+def install(tag, build):
+    """Copy the user binaries of `build` (a target/release dir) to <root>/<tag>/; return that dir.
+    New layout when build has omniplay, else the old one (nfview, nfplay under the nfplay root)."""
+    new = (build / BIN).is_file()
+    dest = (INSTALL if new else LEGACY_INSTALL) / tag
+    dest.mkdir(parents=True, exist_ok=True)
+    for name in (BIN,) if new else LEGACY_BINS:
+        shutil.copy2(build / name, dest / name)
+    return dest
+
+
+def replace(path):
+    """Remove path (a link or file) so a write never goes through an old symlink into an install dir."""
+    if path.is_symlink() or path.exists():
+        path.unlink()
+
+
+def shells(suffix):
+    """Compatibility shells (REQ-CLI-030, 053): name -> script. They run LINKS/omniplay<suffix>."""
+    exe = shlex.quote(str(LINKS / f"{BIN}{suffix}"))
+    nfview = (f"#!/bin/sh\n# Compatibility shell for omniplay (REQ-CLI-053), installed by tools/release.py.\n"
+              f"echo \"nfview{suffix} 已改名，改用 omniplay{suffix}（相容外殼，0.5.0 移除）\" >&2\n"
+              f"exec {exe} \"$@\"\n")
+    nfplay = (f"#!/bin/sh\n# Compatibility shell for omniplay (REQ-CLI-030, 053), installed by tools/release.py.\n"
+              f"if [ \"${{1:-}}\" = login ]; then\n"
+              f"  echo \"nfplay{suffix} 已停用，改用 omniplay{suffix} login netflix\" >&2\n"
+              f"  exec {exe} login netflix\n"
+              f"fi\n"
+              f"echo \"nfplay{suffix} 已停用，改用 omniplay{suffix} $*\" >&2\n"
+              f"exit 2\n")
+    return {f"nfview{suffix}": nfview, f"nfplay{suffix}": nfplay}
+
+
+def link(dest, suffix):
+    """Point the links of `suffix` ("-rc" or "" for a final) at dest; return the link names.
+    New layout: omniplay<suffix> plus the shells. Old layout: nfview-rc and nfplay-rc only."""
+    LINKS.mkdir(parents=True, exist_ok=True)
+    if not (dest / BIN).is_file():
+        if not suffix:
+            return []          # old layout: a final never had links
+        names = [f"nfview{suffix}", f"nfplay{suffix}"]
+        for n in names:
+            replace(LINKS / n)
+            (LINKS / n).symlink_to(dest / n.removesuffix(suffix))
+        return names
+    replace(LINKS / f"{BIN}{suffix}")
+    (LINKS / f"{BIN}{suffix}").symlink_to(dest / BIN)
+    for n, text in shells(suffix).items():
+        replace(LINKS / n)
+        (LINKS / n).write_text(text)
+        (LINKS / n).chmod(0o755)
+    return [f"{BIN}{suffix}", *shells(suffix)]
+
+
+def rc_dir(rc):
+    """Install dir of an rc tag: new layout first, then the old one."""
+    for root in (INSTALL, LEGACY_INSTALL):
+        if (root / rc).is_dir():
+            return root / rc
+    die(f"rc {rc} is not installed in {INSTALL} or {LEGACY_INSTALL}")
 
 
 def tarball(tag, dest):
-    out = INSTALL / f"omniplay-{tag}-x86_64-linux.tar.gz"
+    out = dest.parent / f"omniplay-{tag}-x86_64-linux.tar.gz"
     with tarfile.open(out, "w:gz") as t:
-        for name in BINS:
-            t.add(dest / name, arcname=name)
+        for name in (BIN, *LEGACY_BINS):
+            if (dest / name).is_file():
+                t.add(dest / name, arcname=name)
     return out
 
 
@@ -355,11 +422,13 @@ def cmd_promote(a):
         print(f"PROMOTE READY v{v} on {rc}")
         return
     commit = git("rev-parse", f"{rc}^{{commit}}")
+    dest = rc_dir(rc)
     git("tag", "-a", f"v{v}", "-m", f"v{v}", commit)
-    asset = tarball(f"v{v}", INSTALL / rc)
+    asset = tarball(f"v{v}", dest)
+    links = link(dest, "")
     publish(f"v{v}")
     gh_release(f"v{v}", changelog_section(f"v{v}"), asset, False)
-    print(f"RELEASE FINAL v{v} @ {commit[:9]} (same commit as {rc})")
+    print(f"RELEASE FINAL v{v} @ {commit[:9]} (same commit as {rc})" + (f"; links {' '.join(links)} -> {dest}" if links else ""))
 
 
 CMDS = {"status": cmd_status, "cut": cmd_cut, "hotfix": cmd_hotfix, "pick": cmd_pick,

@@ -24,7 +24,7 @@ G3-VIDEO ─┬─> G3-SYNC ─────────────────�
 
 - G3-VIDEO 已合併（73d150d）。G3-VIDEO 合併後，G3-SYNC（swe-5）與 G4-RENDER（swe-4）同時派工。
 - G3-SYNC 已合併（622323e）。G4-RENDER 已合併（1d1424a）。
-- G4-FONTMEM 已合併（68f8682）：PSS 少 30～37 MiB。G5 已合併（2e9526c）。G5-FIX 已派給 swe-8（lead 決定 21），它是本版最後一個任務。G5 等 G3-SYNC 與 G4-FONTMEM 都合併後派工。
+- G4-FONTMEM 已合併（68f8682）：PSS 少 30～37 MiB。G5 已合併（2e9526c）。G5-FIX 送審中（swe-8，5e4e9fa，lead 決定 23），它是本版最後一個任務。G5 等 G3-SYNC 與 G4-FONTMEM 都合併後派工。
 - 效能：G3-SYNC 第一次量測通過 REQ-PLAY-100（CPU 27.5%、PSS 276 MiB）。剩餘風險是 G5 接上字幕後的 PSS，G4-FONTMEM 處理。
 - 測試內容：Sintel 沒有中文字幕，只有 1 條音軌。中文字幕用 G4-RENDER 新增的 `tests/fixtures/subs/zh-Hant.vtt` 驗收。切換音軌與 Angel One 移到 G6。
 

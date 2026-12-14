@@ -1456,6 +1456,7 @@ lead 決定：
   4. D1-PLAY 加 1 個測試：加密與不加密的音軌並存時，選擇結果符合第 3 點。
 - 實測用的設定檔 `~/.cache/omniplay/disney-test/chrome/` 保留，D1 的帳號實測再用。瀏覽器已關閉。
 - 補充 4 和 AGENTS.md 第 99 行的字面不一致（pm 指出）。補充 3 的音訊路徑也一樣。lead 建議改第 99 行，已交 coordinator 問使用者。使用者同意前，D1 的 Disney+ 播放不實作不加密音訊的路徑。使用者不同意時，撤回補充 4，Disney+ 的 D1 暫停。
+- 使用者已同意（2026-12-15）。coordinator 已改 AGENTS.md 第 99 行（ded006a）。補充 4 生效，D1-PLAY 照補充 4 實作。
 
 **決定 72 補充（YouTube 帳號實測，`docs/qa/R-youtube-free.md`「帳號實測」，2026-12-15）：**
 - T1 PASS：WebKitGTK 2.54.4 的 `User-Agent` 和研究 1.2 節相同。`clientName` 是 `WEB`，`browserName` 是 `Safari`，`osName` 是 `X11`。格式是 SABR（有 `serverAbrStreamingUrl`，沒有 `hlsManifestUrl`）。

@@ -49,7 +49,8 @@ pub fn login() -> Result<()> {
     Ok(())
 }
 
-fn parse_id(arg: &str) -> Result<u64> {
+/// Title id from a number or a `/watch/<id>` URL.
+pub fn parse_id(arg: &str) -> Result<u64> {
     if let Some(c) = regex::Regex::new(r"/watch/(\d+)").unwrap().captures(arg) {
         return Ok(c[1].parse()?);
     }
@@ -113,13 +114,18 @@ struct Negotiated {
     xid: String,
 }
 
+/// An error for the log, URL queries cut (`seek_index::redact_queries`, G7-PLAY review N3).
+fn log_err(e: &anyhow::Error) -> String {
+    crate::seek_index::redact_queries(&format!("{e:#}"))
+}
+
 /// Log the result of a release. `after_error`: sent on an error path (G7-NET3).
 fn report_release(res: Result<()>, after_error: bool) {
     match (res, after_error) {
         (Ok(()), false) => eprintln!("license released"),
-        (Err(e), false) => eprintln!("license release failed: {e:#}"),
+        (Err(e), false) => eprintln!("license release failed: {}", log_err(&e)),
         (Ok(()), true) => eprintln!("license released after error"),
-        (Err(e), true) => eprintln!("license release after error failed: {e:#}"),
+        (Err(e), true) => eprintln!("license release after error failed: {}", log_err(&e)),
     }
 }
 
@@ -188,16 +194,16 @@ fn license_flow(s: &mut impl LicenseSteps, release: impl Fn(&Release) -> Result<
                 }
                 Ok(_) => match first.release() {
                     Some(Ok(())) => eprintln!("first license had no usable key; released before retry"),
-                    Some(Err(e)) => eprintln!("release before retry failed: {e:#}"),
+                    Some(Err(e)) => eprintln!("release before retry failed: {}", log_err(&e)),
                     None => eprintln!("first license had no usable key and no release link"),
                 },
                 Err(e) => {
-                    eprintln!("license with pre-init session failed ({e:#})");
+                    eprintln!("license with pre-init session failed ({})", log_err(&e));
                     drop(first);
                 }
             }
         }
-        Err(e) => eprintln!("license with pre-init session failed ({e:#})"),
+        Err(e) => eprintln!("license with pre-init session failed ({})", log_err(&e)),
     }
     eprintln!("retrying with title PSSH");
     let (lic, link) = s.request(true).context("license request")?;
@@ -293,11 +299,8 @@ pub fn play(arg: &str, cdm_path: &str, storage: std::path::PathBuf, mpv_opts: &[
         },
         |msl| {
             let m2 = msl.clone();
-            let (h, n) = player::spawn_cdm(cdm_path.into(), storage, move |c| {
-                let n = negotiate(c, &m2, id)?;
-                player::set_license_held(true);
-                Ok(n)
-            })?;
+            // `PendingRelease::new` in `license_flow` has set `LICENSE_HELD` (G7-NET3 review N1).
+            let (h, n) = player::spawn_cdm(cdm_path.into(), storage, move |c| negotiate(c, &m2, id))?;
             Ok((msl, h, n))
         },
     )?;
@@ -367,13 +370,7 @@ fn until_license<H, T>(
 pub fn probe(arg: &str, cdm_path: &str, storage: std::path::PathBuf) -> Result<()> {
     let id = parse_id(arg)?;
     let msl = Msl::handshake(Cookies::load()?, Site::fetch(&Cookies::load()?)?)?;
-    let (h, manifest) = player::spawn_cdm(cdm_path.into(), storage, move |c| {
-        c.set_server_certificate(&B64.decode(SERVICE_CERT)?)?;
-        let ch = c.license_challenge(&B64.decode(PREINIT_PSSH)?)?;
-        let sid = c.session_id().unwrap_or("session").to_string();
-        msl.manifest(id, &ch, &sid, &msl::new_xid())
-    })?;
-    h.shutdown();
+    let manifest = fetch_manifest(std::sync::Arc::new(msl), id, cdm_path, storage)?;
     eprintln!("movieId {} duration {}", manifest["movieId"], manifest["duration"]);
     let p = pick_streams(&manifest)?;
     let mut buf = Vec::new();
@@ -382,9 +379,148 @@ pub fn probe(arg: &str, cdm_path: &str, storage: std::path::PathBuf) -> Result<(
     Ok(())
 }
 
+/// Manifest only (no license, no stream slot), from a CDM that lives only for this request.
+/// The CDM thread has ended when this returns.
+pub fn fetch_manifest(msl: std::sync::Arc<Msl>, id: u64, cdm_path: &str, storage: std::path::PathBuf) -> Result<Value> {
+    let (h, manifest) = player::spawn_cdm(cdm_path.into(), storage, move |c| {
+        c.set_server_certificate(&B64.decode(SERVICE_CERT)?)?;
+        let ch = c.license_challenge(&B64.decode(PREINIT_PSSH)?)?;
+        let sid = c.session_id().unwrap_or("session").to_string();
+        msl.manifest(id, &ch, &sid, &msl::new_xid())
+    })?;
+    h.shutdown();
+    Ok(manifest)
+}
+
+/// The title PSSH of a manifest (`video_tracks[0].drmHeader.bytes`), empty when missing.
+pub fn title_pssh(m: &Value) -> Vec<u8> {
+    m["video_tracks"][0]["drmHeader"]["bytes"].as_str().and_then(|b| B64.decode(b).ok()).unwrap_or_default()
+}
+
+// ---- engine license provider (G7-PLAY) --------------------------------------
+
+/// Sends a release request.
+type SendRelease = Box<dyn Fn(&Release) -> Result<()> + Send>;
+
+/// A license handed on by `license_flow`, released once: by `release`, or on drop.
+struct Held {
+    link: Option<Release>,
+    send: SendRelease,
+}
+
+impl Held {
+    fn release(&mut self) {
+        if let Some(r) = self.link.take() {
+            report_release((self.send)(&r), false);
+            player::set_license_held(false);
+        }
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+/// `nfsource::LicenseProvider` for a Netflix title. `license` runs the same steps as
+/// `nfplay play` on the engine's CDM: service certificate, pre-init challenge, manifest,
+/// `license_flow` (retry, release of unused licenses). The `pssh` argument is not used:
+/// the retry takes the PSSH of that manifest.
+/// `release` sends the release once and prints `license released` (as nfplay). Dropped
+/// with a license still held, it releases too.
+pub struct NetflixLicense {
+    msl: std::sync::Arc<Msl>,
+    id: u64,
+    held: Option<Held>,
+}
+
+impl NetflixLicense {
+    pub fn new(msl: std::sync::Arc<Msl>, id: u64) -> Self {
+        NetflixLicense { msl, id, held: None }
+    }
+}
+
+impl nfsource::LicenseProvider for NetflixLicense {
+    fn license(&mut self, c: &mut Cdm, _pssh: &[u8]) -> Result<()> {
+        let n = negotiate(c, &self.msl, self.id).map_err(license_error)?;
+        if let Some(r) = n.release {
+            let (msl, xid) = (self.msl.clone(), n.xid);
+            self.held = Some(Held { link: Some(r), send: Box::new(move |r| msl.release(&r.href, &r.sid, &xid)) });
+        } else {
+            eprintln!("license has no release link");
+        }
+        Ok(())
+    }
+
+    fn release(&mut self) {
+        if let Some(h) = &mut self.held {
+            h.release();
+        }
+    }
+}
+
+/// E123: the account's concurrent stream limit (`CONCURRENT_STREAM_QUOTA_EXCEEDED_FAULT`).
+fn is_e123(full: &str) -> bool {
+    full.contains("CONCURRENT_STREAM_QUOTA_EXCEEDED") || full.contains("E123")
+}
+
+/// Message for the user when the manifest or license request on the engine's CDM failed.
+/// The full error goes to the log only: the screen shows no server text (REQ-PLAY-084).
+fn license_error(e: anyhow::Error) -> anyhow::Error {
+    let full = format!("{e:#}");
+    eprintln!("[netflix] license failed: {}", crate::seek_index::redact_queries(&full));
+    anyhow!(license_message(&full))
+}
+
+fn license_message(full: &str) -> &'static str {
+    if is_e123(full) {
+        "同時播放的名額已滿（E123），無法播放。請停止其他裝置上的播放，等 2 分鐘後再重新播放。"
+    } else if full.contains("timed out") {
+        "取得播放授權逾時，無法播放。請檢查網路連線，關閉視窗後重新播放。"
+    } else {
+        "無法取得播放授權，無法播放。請確認已登入（nfplay login）並檢查網路，關閉視窗後重新播放。"
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn held_license_is_released_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let n = std::sync::Arc::new(AtomicUsize::new(0));
+        let counter = |ok: bool| {
+            let n = n.clone();
+            Box::new(move |_: &Release| {
+                n.fetch_add(1, Ordering::SeqCst);
+                if ok { Ok(()) } else { Err(anyhow!("HTTP 500")) }
+            })
+        };
+        let mut h = Held { link: rel("/r"), send: counter(true) };
+        h.release();
+        h.release();
+        drop(h);
+        assert_eq!(n.load(Ordering::SeqCst), 1);
+        // Never released by hand: the drop releases it, once, also when the release fails.
+        drop(Held { link: rel("/r"), send: counter(false) });
+        assert_eq!(n.load(Ordering::SeqCst), 2);
+        // No release link: nothing is sent.
+        drop(Held { link: None, send: counter(true) });
+        assert_eq!(n.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn license_messages() {
+        let e123 = r#"license request: Netflix error: {"code":"CONCURRENT_STREAM_QUOTA_EXCEEDED_FAULT","displayCode":"E123"}"#;
+        assert!(license_message(e123).contains("E123"));
+        assert!(license_message("license request timed out: io").contains("逾時"));
+        assert!(license_message("manifest request: HTTP 401").contains("無法取得播放授權"));
+        for m in [license_message(e123), license_message("timed out"), license_message("x")] {
+            assert!(!m.contains("Netflix error") && !m.contains("http"), "{m}");
+        }
+    }
 
     /// `pick_streams` as of main 958706d (before G7-NET), with the two stderr lines
     /// returned instead of printed and the env vars passed in.

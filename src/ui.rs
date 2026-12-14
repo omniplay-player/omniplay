@@ -1227,8 +1227,10 @@ fn load_sub(src: &SubSrc) -> Result<subs::Track> {
             .timeout_read(Duration::from_secs(10))
             .build()
             .get(u)
-            .call()?
-            .into_string()?,
+            .call()
+            .map_err(crate::seek_index::http_error)?
+            .into_string()
+            .map_err(|e| anyhow!("{}", crate::seek_index::read_error(&e)))?,
         SubSrc::File(p) => read_sub_file(p)?,
     };
     subs::parse(&text)
@@ -1350,6 +1352,13 @@ fn fmt_time(secs: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// G7-PLAY review N1: a failed subtitle download names no URL query (token).
+    #[test]
+    fn load_sub_error_hides_url_query() {
+        let e = format!("{:#}", load_sub(&SubSrc::Url("http://127.0.0.1:9/s.vtt?t=SECRET".into())).err().unwrap());
+        assert!(!e.contains("SECRET") && !e.contains("127.0.0.1"), "{e}");
+    }
 
     #[test]
     fn x11_restore_target() {

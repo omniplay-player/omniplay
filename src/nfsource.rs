@@ -8,6 +8,7 @@
 //! Stream URLs stay inside these structs. Error messages name the field, never the URL.
 //! No `Debug` derive on purpose: a `{:?}` would print the URLs.
 
+use crate::cdm::Cdm;
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::Value;
 
@@ -314,6 +315,76 @@ fn parse(m: &Value, max_height: Option<u32>) -> Result<(NfTitle, Vec<String>)> {
     Ok((t, skips))
 }
 
+// ---- engine content source (G7-PLAY) ---------------------------------------
+
+/// Gets the license for the engine's CDM and releases it at the end.
+/// The engine calls `license` once on its CDM thread before the first decrypt. When it
+/// returns `Ok`, the engine calls `release` exactly once when playback ends (window closed,
+/// `Q`, end of play, error, Ctrl-C). When it returns an error, the engine shows the error
+/// and does not call `release`.
+pub trait LicenseProvider: Send {
+    /// Request and install the license. `pssh` is `Source::pssh`.
+    /// The error text (`{:#}`) is shown to the user: write it in Chinese, say the cause and
+    /// what the user can do, and leave out keys, cookies and tokens (REQ-PLAY-084).
+    fn license(&mut self, cdm: &mut Cdm, pssh: &[u8]) -> Result<()>;
+    /// Release the license (log the result; errors are not returned).
+    fn release(&mut self);
+}
+
+/// One fMP4 stream file: its URL and, when known, the sidx byte range
+/// (`offset`, `size`, as `seek_index::load`). `None`: the engine finds the sidx itself.
+#[derive(Clone, PartialEq)]
+pub struct Track {
+    pub url: String,
+    pub sidx: Option<(u64, u32)>,
+}
+
+/// One audio language.
+#[derive(Clone, PartialEq)]
+pub struct AudioSource {
+    /// Language code (`en`).
+    pub lang: String,
+    /// Name in the audio menu (`English [Original]`; the language code when unknown).
+    pub name: String,
+    pub track: Track,
+}
+
+/// What the engine plays: one H.264 video file, AAC audio files, and the license.
+/// No `Debug` on purpose (URLs).
+pub struct Source {
+    /// Name in the engine log (`sintel`, `angel`, or the Netflix title id).
+    pub name: String,
+    pub video: Track,
+    /// Never empty. The engine starts with `audio[0]`.
+    pub audio: Vec<AudioSource>,
+    /// Widevine PSSH box, passed to `LicenseProvider::license`.
+    pub pssh: Vec<u8>,
+    pub license: Box<dyn LicenseProvider>,
+}
+
+impl Track {
+    fn of(s: &NfStream) -> Track {
+        Track { url: s.url.clone(), sidx: s.sidx }
+    }
+}
+
+impl Source {
+    /// The engine source of a Netflix title: its video stream, the default audio track first
+    /// and then the others in manifest order, with their sidx ranges from the manifest.
+    pub fn from_title(t: &NfTitle, pssh: Vec<u8>, license: Box<dyn LicenseProvider>) -> Source {
+        let mut order: Vec<usize> = (0..t.audio.len()).collect();
+        if t.default_audio < order.len() {
+            order.remove(t.default_audio);
+            order.insert(0, t.default_audio);
+        }
+        let audio = order
+            .into_iter()
+            .map(|i| AudioSource { lang: t.audio[i].lang.clone(), name: t.audio[i].name.clone(), track: Track::of(&t.audio[i].stream) })
+            .collect();
+        Source { name: t.movie_id.to_string(), video: Track::of(&t.video.stream), audio, pssh, license }
+    }
+}
+
 /// Fake manifests for tests (made-up ids, `example.invalid` URLs).
 #[cfg(test)]
 pub(crate) mod fake {
@@ -588,6 +659,40 @@ mod tests {
         let mut m = manifest();
         m["video_tracks"][0]["streams"][2]["sidx"] = json!({"offset": 1});
         assert!(err(&m).contains("video stream 2.sidx: size missing"));
+    }
+
+    struct NoLicense;
+    impl LicenseProvider for NoLicense {
+        fn license(&mut self, _: &mut Cdm, _: &[u8]) -> Result<()> {
+            unreachable!()
+        }
+        fn release(&mut self) {}
+    }
+
+    #[test]
+    fn source_from_title() {
+        let t = from_manifest(&manifest(), None).unwrap();
+        let s = Source::from_title(&t, vec![1, 2], Box::new(NoLicense));
+        assert_eq!(s.name, "90000001");
+        assert_eq!((s.video.url.as_str(), s.video.sidx), ("https://example.invalid/v1080", None));
+        // Default audio (en, manifest index 1 of the usable tracks) first, then fr.
+        let a: Vec<_> = s.audio.iter().map(|a| (a.lang.as_str(), a.name.as_str(), a.track.url.as_str(), a.track.sidx)).collect();
+        assert_eq!(
+            a,
+            [
+                ("en", "English [Original]", "https://example.invalid/a-en128", Some((800, 2000))),
+                ("fr", "French", "https://example.invalid/a-fr", None),
+            ]
+        );
+        assert_eq!(s.pssh, [1, 2]);
+        let t = from_manifest(&manifest(), Some(720)).unwrap();
+        let s = Source::from_title(&t, vec![], Box::new(NoLicense));
+        assert_eq!((s.video.url.as_str(), s.video.sidx), ("https://example.invalid/v720", Some((1300, 5600))));
+        // No native track: manifest order.
+        let mut m = manifest();
+        m["audio_tracks"][3]["isNative"] = json!(false);
+        let s = Source::from_title(&from_manifest(&m, None).unwrap(), vec![], Box::new(NoLicense));
+        assert_eq!(s.audio.iter().map(|a| a.lang.as_str()).collect::<Vec<_>>(), ["fr", "en"]);
     }
 
     #[test]

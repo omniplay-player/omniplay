@@ -165,7 +165,7 @@ REQ-PLAY-080、085 的必做驗收用 `NFVIEW_FAKE_E123=<n>` 注入。測試內�
 | REQ-PLAY-110 | 播放器不取出、不印出、不儲存內容金鑰。 | review 審查 diff，沒有讀取或輸出金鑰的程式碼。播放後用 `rg` 搜尋 log 與 stderr，沒有金鑰內容。 | G3 |
 | REQ-PLAY-111 | 加密內容的影片只走 CDM `DecryptAndDecodeFrame`。播放器不讓 CDM 只解密影片，不繞過 license 規則。Netflix 與 Sintel 都是加密內容。沒有加密的內容另見 REQ-CLR-001～007。其他平台的受保護播放管線另見 REQ-XPL-021（lead 決定 55）。 | review 審查 diff，影片路徑只呼叫 `DecryptAndDecodeFrame`。 | G3 |
 | REQ-PLAY-112 | 解碼後的畫面與解密後的音訊只留在本程序記憶體中。播放器不寫檔，不經管線送到其他程序。 | 播放 60 秒時執行 `ls -l /proc/<pid>/fd`。除了 GPU、音訊裝置、網路連線與 log，沒有開啟的檔案或管線。 | G3 |
-| REQ-PLAY-113 | 程式執行期間，只有 3 個目錄會出現新檔案：`~/.config/nfplay/`（cookie、MSL 金鑰）、`$XDG_DATA_HOME/nfplay/cdm/`（CDM 裝置憑證，只在第一次佈建時寫入）、`$XDG_CACHE_HOME/nfview/posters/`（海報圖片，第二階段）。 | 播放前建立時間戳記檔，播放 60 秒後執行 `fd --newer <時間戳記檔> . ~ /tmp`。結果只有這 3 個目錄的檔案。海報目錄的檔案依 REQ-BRW-071 檢查。0.4.0 起另加 2 個目錄，見 REQ-MSV-063。 | G7 |
+| REQ-PLAY-113 | 程式執行期間，只有 3 個目錄會出現新檔案：`~/.config/nfplay/`（cookie、MSL 金鑰）、`$XDG_DATA_HOME/nfplay/cdm/`（CDM 裝置憑證，只在第一次佈建時寫入）、`$XDG_CACHE_HOME/nfview/posters/`（海報圖片，第二階段）。 | 播放前建立時間戳記檔，播放 60 秒後執行 `fd --newer <時間戳記檔> . ~ /tmp`。結果只有這 3 個目錄的檔案。海報目錄的檔案依 REQ-BRW-071 檢查。0.4.0 起另加 2 個目錄，見 REQ-MSV-063。目錄改用 omniplay 名稱，見 REQ-CLI-054。 | G7 |
 | REQ-PLAY-114 | log 不含 cookie、MSL 金鑰與內容金鑰。 | qa 播放 1 集後，用 cookie 名稱與 MSL 欄位名稱搜尋 log。0 筆結果。 | G7 |
 | REQ-PLAY-115 | 介面不使用 Netflix 的商標、logo 與品牌配色。 | review 檢查介面截圖與資源檔。沒有 Netflix 字樣、logo 或品牌紅色。 | G5 |
 

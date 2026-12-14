@@ -5,7 +5,7 @@
 ## 前提
 
 - D0 研究結果決定 Disney+ 播放與 Disney+ 目錄是否可行。D0 判定某一項不可行時，pm 依結論刪除或修改對應條目。
-- Disney+ 播放的任務由 lead 在 D0 之後拆分。本文件暫用里程碑 D1 表示這些任務，pm 登錄後 sa 再對齊名稱。
+- Disney+ 播放的任務依 lead 決定 59 拆成 D1-HLS、D1-LOGIN、D1-CATALOG、D1-PLAY、D1-PROFILE，見第 2 節。
 - 含 Netflix 或 Disney+ 的驗收只由 qa 執行。播放前向 lead 申請這個服務的租約。
 - 能用注入驗收的項目，必做驗收用注入。真實帳號的項目寫成選做，或依 `docs/workflow/release.md`「自主出版」處理。
 - 開視窗或出聲音的驗收一律用主 tree 的 `tools/headless.sh <指令>` 執行。截圖用程式內部輸出的畫面。
@@ -39,13 +39,51 @@
 
 ## 2. Disney+ 播放
 
+研究結果是 `docs/disney/research.md`（D0）。任務依 lead 決定 59 拆成 D1-HLS、D1-LOGIN、D1-CATALOG、D1-PLAY、D1-PROFILE。任務名稱是暫定，T1、T2 實測後由 lead 定案。D1-PROFILE 的條目在第 10 節。
+
+D1 的共同條件（lead 決定 59）：
+
+- 只支援無廣告方案。廣告方案不播放，不跳過廣告。
+- 身分宣告 Linux 上的 Chrome，見 REQ-MSV-064。
+- 服務只給 480p 時照樣接受，不改宣告的作業系統或裝置。
+
+### 2.1 HLS 與 cbcs
+
+這些條目不需要帳號。測試只用公開測試內容與 `tests/fixtures/hls/` 的假播放清單。Axinom 的 Multi-DRM CBCS 測試內容算公開測試內容（lead 決定 59）。
+
 | REQ-ID | 敘述 | 驗收條件 | 里程碑 |
 |---|---|---|---|
-| REQ-DSN-010 | 播放器從命令列接受 Disney+ 網址或 id，開啟視窗並開始播放。影片只走 CDM `DecryptAndDecodeFrame`。 | qa 執行 `nfview play <Disney+ 網址>` 與 `nfview play <Disney+ id>` 各 1 次。兩次都在 10 秒內出現畫面與聲音。播放 60 秒，log 沒有解碼錯誤。 | D1 |
-| REQ-DSN-011 | 播放器使用 license 允許的最高解析度，並在 log 印出解析度。 | qa 播放 1 部電影 60 秒。log 的解析度和研究文件第 (5) 項的結論相同。qa 報告記錄解析度數值。 | D1 |
-| REQ-DSN-012 | Disney+ 的播放控制和 Netflix 相同：播放與暫停、跳轉、音量與靜音、全螢幕、字幕、音軌、快捷鍵。 | qa 用 1 部 Disney+ 電影執行 REQ-PLAY-010、020、030、040、050、060、070 的驗收。7 項都通過。跳轉的「fragment 開頭」改成 HLS 分段開頭。 | D1 |
-| REQ-DSN-013 | 播放結束、按 `Q`、按 `Esc`、關閉視窗、Ctrl-C 時，播放器釋放 Disney+ 的 license。 | qa 用每種方式各結束 1 次。log 有 `license released`。每次結束後立刻再播同一部，不出現名額已滿的錯誤。 | D1 |
-| REQ-DSN-014 | Disney+ 回傳名額已滿、地區限制、登入失效的錯誤時，播放器顯示中文訊息，說明原因與動作。訊息不寫服務名稱。 | 錯誤碼依研究文件第 (7) 項。播放公開測試內容，用 `NFVIEW_FAKE_LICENSE_ERR=disney:quota`、`disney:region`、`disney:auth` 逐一注入 3 種錯誤，畫面各顯示對應的訊息。選做：qa 用真實帳號遇到錯誤時核對訊息。 | D1 |
+| REQ-DSN-020 | 播放器解析 HLS 主播放清單與各軌播放清單。主播放清單讀 `EXT-X-STREAM-INF`、`EXT-X-MEDIA`、`EXT-X-SESSION-KEY`。各軌播放清單讀 `EXT-X-MAP`、`EXTINF`、`EXT-X-KEY`、`EXT-X-BYTERANGE`、`EXT-X-DISCONTINUITY`。 | `cargo test` 用 `tests/fixtures/hls/` 的假播放清單檢查：影片變體、音軌、字幕軌的數量與屬性和假檔案相同。分段數量、時間總和、`EXT-X-BYTERANGE` 的位移和長度和假檔案相同。從 `EXT-X-SESSION-KEY` 取出的 PSSH 和假檔案的 base64 相同。 | D1-HLS |
+| REQ-DSN-021 | 播放器只選 `avc1` 的影片軌與 AAC 音訊軌。影片選解析度上限以內最高的變體。其他編碼的軌略過，不算錯誤。 | `cargo test` 用含 `avc1`、`hvc1`、AAC、`ec-3` 的假主播放清單檢查：選到的影片是上限以內最高的 `avc1` 變體，音訊是 AAC。把上限改成 854×480 再檢查 1 次，選到 480p 的變體。 | D1-HLS |
+| REQ-DSN-022 | 播放器依 `EXT-X-KEY` 與 `EXT-X-SESSION-KEY` 判定加密方式。`SAMPLE-AES-CTR` 是 `cenc`。`SAMPLE-AES` 加 Widevine 的 `KEYFORMAT` 是 `cbcs`。這 2 種走 CDM `DecryptAndDecodeFrame`。`AES-128`、沒有 Widevine `KEYFORMAT` 的 `SAMPLE-AES`、ClearKey 判定「不支援」，不播放。只要 1 條軌有加密訊號，整部片走加密路徑。 | `cargo test` 用 6 個假播放清單檢查判定結果：`cenc`、`cbcs`、`AES-128`、只有 FairPlay 的 `SAMPLE-AES`、ClearKey、只有音軌加密。前 2 個是加密路徑，中間 3 個是「不支援」，最後 1 個是加密路徑。review 檢查程式碼：沒有自己處理金鑰的程式。 | D1-HLS |
+| REQ-DSN-023 | engine 播放分段清單的軌：下載 init 分段與各分段，支援 `EXT-X-BYTERANGE`。跳轉表由 `EXTINF` 的時間建立，跳轉目標是分段開頭。遇到 `EXT-X-DISCONTINUITY` 時，時間軸連續。 | 用 lead 登錄在 `src/testcontent.rs` 的公開 HLS 測試內容，以 `tools/headless.sh` 執行 lead 指定的開發指令。10 秒內出現畫面與聲音。往前與往後各跳轉 2 次，log 的跳轉位置都是分段開頭。播放 60 秒，log 沒有解碼錯誤。`cargo test` 用含 `EXT-X-DISCONTINUITY` 的假播放清單檢查：分段的開始時間遞增，沒有回到 0。 | D1-HLS |
+| REQ-DSN-024 | 現有 `cbcs` 路徑用 Axinom 的 Multi-DRM CBCS 測試內容驗證（研究文件 T5）。影片只走 `DecryptAndDecodeFrame`。CDM 拒絕 `cbcs` 時，判定 `cbcs` 串流不可行，不改用只解密的路徑。Axinom 的測試 token 登錄在 `src/testcontent.rs`，不寫進 log。license 請求只送到 Axinom 的測試伺服器。 | 用 `tools/headless.sh` 執行 `test-video` 的 `cbcs` 版本。60 秒內有畫面，log 沒有 `DecryptAndDecodeFrame status` 錯誤。用 token 的前 16 個字元搜尋 log，0 筆結果。review 檢查程式碼：license 網址只有 Axinom 的測試伺服器，沒有只解密的影片路徑。如果 CDM 拒絕，PR 寫明結果，lead 依研究文件第 3.3 節處理。 | D1-HLS |
+| REQ-DSN-025 | 播放器下載 `SUBTITLES` 群組的分段，合併後交給現有的 WebVTT 解析器。字幕時間依 `X-TIMESTAMP-MAP` 換算。 | `cargo test` 用 3 個假的 WebVTT 分段檢查：合併後的 cue 數量是 3 個分段的總和，時間依 `X-TIMESTAMP-MAP` 換算後和假資料相同。研究文件 T4 確認字幕不是 WebVTT 時，本條目由 lead 改派新的字幕任務。 | D1-HLS |
+
+### 2.2 登入
+
+| REQ-ID | 敘述 | 驗收條件 | 里程碑 |
+|---|---|---|---|
+| REQ-DSN-030 | `omniplay login disney` 在終端機提示 email，再依服務的回應提示密碼或 email 收到的 6 位數驗證碼。密碼輸入時不顯示字元。登入資料寫到設定目錄下的 Disney+ 子目錄，檔案權限 0600，目錄權限 0700。播放器不印出、不記錄 token 與密碼。播放器不從命令列參數或環境變數接受密碼。 | `cargo test` 用假的 HTTP 回應各跑 1 次密碼流程與驗證碼流程：登入資料檔的內容是假回應的 token，權限 0600。用假 token 與假密碼搜尋 stdout、stderr 與 log，0 筆結果。review 檢查程式碼：沒有讀取密碼的參數或環境變數。選做：使用者用真實帳號登入 1 次，qa 接著播放 1 部片成功。 | D1-LOGIN |
+| REQ-DSN-031 | access token 過期時，播放器用 refresh token 取得新的 token，再送原本的請求，並覆寫登入資料檔。refresh 失敗時，結果是登入失效，走 REQ-MSV-040、041 的流程，不當機。 | `cargo test` 用假的 HTTP 回應檢查：access token 過期時送 1 次 refresh，登入資料檔換成新 token，原本的請求成功。refresh 回傳錯誤時，結果是「登入失效」。 | D1-LOGIN |
+
+### 2.3 目錄
+
+| REQ-ID | 敘述 | 驗收條件 | 里程碑 |
+|---|---|---|---|
+| REQ-DSN-040 | Disney+ 的目錄接到 TD-MULTISRC 的 `Source`：首頁各排、詳細頁、季與集、搜尋、繼續觀看、海報。範圍依研究文件第 6 節。 | `cargo test` 用假的 HTTP 回應檢查 6 種請求：回傳的片名、id、排名、季與集的數量和假回應相同。海報網址不含 token。選做：qa 用真實帳號執行選片畫面，Disney+ 分區前 3 排和網頁版相同（REQ-MSV-001）。 | D1-CATALOG |
+
+### 2.4 播放
+
+| REQ-ID | 敘述 | 驗收條件 | 里程碑 |
+|---|---|---|---|
+| REQ-DSN-010 | 播放器從命令列接受 Disney+ 網址或 id，開啟視窗並開始播放。影片只走 CDM `DecryptAndDecodeFrame`。 | qa 執行 `nfview play <Disney+ 網址>` 與 `nfview play <Disney+ id>` 各 1 次。兩次都在 10 秒內出現畫面與聲音。播放 60 秒，log 沒有解碼錯誤。 | D1-PLAY |
+| REQ-DSN-011 | 播放器使用 license 允許的最高解析度，並在 log 印出解析度。 | qa 播放 1 部電影 60 秒。log 的解析度和研究文件第 12 節 T8 的結果相同。只有 480p 也算通過（lead 決定 59）。qa 報告記錄解析度數值。 | D1-PLAY |
+| REQ-DSN-012 | Disney+ 的播放控制和 Netflix 相同：播放與暫停、跳轉、音量與靜音、全螢幕、字幕、音軌、快捷鍵。 | qa 用 1 部 Disney+ 電影執行 REQ-PLAY-010、020、030、040、050、060、070 的驗收。7 項都通過。跳轉的「fragment 開頭」改成 HLS 分段開頭。 | D1-PLAY |
+| REQ-DSN-013 | 播放結束、按 `Q`、按 `Esc`、關閉視窗、Ctrl-C 時，播放器釋放 Disney+ 的 license。 | qa 用每種方式各結束 1 次。log 有 `license released`。每次結束後立刻再播同一部，不出現名額已滿的錯誤。 | D1-PLAY |
+| REQ-DSN-014 | Disney+ 回傳名額已滿、地區限制、登入失效的錯誤時，播放器顯示中文訊息，說明原因與動作。訊息不寫服務名稱。 | 錯誤碼依研究文件第 (7) 項。播放公開測試內容，用 `NFVIEW_FAKE_LICENSE_ERR=disney:quota`、`disney:region`、`disney:auth` 逐一注入 3 種錯誤，畫面各顯示對應的訊息。選做：qa 用真實帳號遇到錯誤時核對訊息。 | D1-PLAY |
+| REQ-DSN-015 | 帳號是廣告方案時，播放器不播放，顯示中文訊息：這個方案有廣告，目前不支援。訊息不寫服務名稱。播放器不跳過廣告，不改用其他串流。 | `cargo test` 用沒有無廣告權益的假回應檢查：結果是「不支援」，沒有送出播放請求。review 檢查程式碼：沒有略過廣告或改要其他串流的程式。 | D1-PLAY |
+| REQ-DSN-016 | 播放器回報播放進度：開始、暫停、結束時各送 1 次，播放期間定期送出。同一次播放的回報用同一個工作階段 id。 | `cargo test` 用假的 HTTP 回應檢查：播放 1 次產生開始與結束的回報，工作階段 id 相同。選做：qa 播放 1 部電影 120 秒後結束，網頁版「繼續觀看」出現這部片。 | D1-PLAY |
 
 ## 3. 多來源目錄與首頁
 
@@ -102,14 +140,15 @@
 
 | REQ-ID | 敘述 | 驗收條件 | 里程碑 |
 |---|---|---|---|
-| REQ-MSV-060 | Disney+ 適用 Netflix 的硬界線：只走 CDM、不取出金鑰、解碼後的畫面與解密後的音訊不離開本程序、不讀取 Disney+ 登入資料檔以外的帳號資料。 | review 檢查 Disney+ 相關的程式碼。沒有違反 AGENTS.md 硬界線的做法。 | D1 |
-| REQ-MSV-061 | log、issue、PR、qa 報告不含 Disney+ 的 token、cookie 或金鑰。 | 每個 D1、M 系列任務的 qa 報告附上搜尋結果：用 `rg 'eyJ|Bearer [A-Za-z0-9]'` 搜尋 log，0 筆結果。 | D1 |
+| REQ-MSV-060 | Disney+ 適用 Netflix 的硬界線：只走 CDM、不取出金鑰、解碼後的畫面與解密後的音訊不離開本程序、不讀取 Disney+ 登入資料檔以外的帳號資料。 | review 檢查 Disney+ 相關的程式碼。沒有違反 AGENTS.md 硬界線的做法。 | D1-HLS、D1-LOGIN、D1-CATALOG、D1-PLAY、D1-PROFILE |
+| REQ-MSV-061 | log、issue、PR、qa 報告不含 Disney+ 的 token、cookie 或金鑰。 | D1-LOGIN、D1-CATALOG、D1-PLAY、D1-PROFILE 與 M 系列任務的 qa 報告附上搜尋結果：用 `rg 'eyJ|Bearer [A-Za-z0-9]'` 搜尋 log，0 筆結果。 | D1-LOGIN、D1-CATALOG、D1-PLAY、D1-PROFILE |
 | REQ-MSV-062 | 介面不使用 Netflix 與 Disney+ 的商標、logo 與品牌配色。海報是內容提供的圖片，可以顯示。 | review 檢查選片畫面、播放畫面、重新登入畫面的截圖與資源檔。沒有 logo、品牌配色。服務名稱只出現在來源標示與登入提示。其他訊息照 DEF-BRAND-TEXT 不寫服務名稱。 | M1 |
 | REQ-MSV-063 | 0.4.0 起，程式執行期間會出現新檔案的目錄比 REQ-PLAY-113 多 2 個：服務設定檔的目錄 `~/.config/nfview/`、目錄快取的目錄 `$XDG_CACHE_HOME/nfview/catalog/`。Disney+ 的登入資料與 CDM 檔案位置依 D0 結論，由 lead 補列。 | 照 REQ-PLAY-113 的方法，瀏覽、移除與加回服務、播放 60 秒後執行 `fd --newer`。結果只有 REQ-PLAY-113 的目錄與這 2 個目錄的檔案。 | M6 |
+| REQ-MSV-064 | Disney+ 的請求宣告 Linux 上的 Chrome：User-Agent 與 `x-bamsdk-*` 平台字串寫 Chrome 與 Linux。播放器不用研究文件第 0.2 節列出的 Android TV 身分：client id、UA、裝置資訊、App id。 | `cargo test` 檢查 Disney+ 請求的 User-Agent 含 `Linux` 與 `Chrome`，不含 `Android`。用 `rg -n -i 'android|shield|com.disney.disneyplus' src` 搜尋，結果不在 Disney+ 的程式中。review 檢查程式碼：沒有違反 REQ-XPL-025 的身分宣告。 | D1-LOGIN、D1-CATALOG、D1-PLAY |
 
 ## 10. 設定檔選擇
 
-設定檔選單多服務共用。P1 做多服務共用的資料結構與 Netflix 的 catalog、MSL。P2 做多服務共用的畫面：選擇畫面、切換選單、PIN 輸入框。Disney+ 的設定檔由 D0 之後拆分的 Disney+ 任務接上同一個選單，本節暫用里程碑 D1 表示。選擇與切換一律在 GUI 的選單完成，不可只靠命令列參數或環境變數。
+設定檔選單多服務共用。P1 做多服務共用的資料結構與 Netflix 的 catalog、MSL。P2 做多服務共用的畫面：選擇畫面、切換選單、PIN 輸入框。Disney+ 的設定檔由 D1-PROFILE 接上同一個選單。選擇與切換一律在 GUI 的選單完成，不可只靠命令列參數或環境變數。
 
 | REQ-ID | 敘述 | 驗收條件 | 里程碑 |
 |---|---|---|---|
@@ -127,7 +166,7 @@
 | REQ-PRF-031 | 播放器把每個服務選定的設定檔 id 寫進服務設定檔這個服務的 `profile` 欄位，啟動時讀回。記住的 id 不在設定檔清單中時，回傳「要重新選擇」的結果，不回傳錯誤。 | `cargo test` 檢查：寫入後讀回的 id 相同。服務設定檔只多 `profile` 欄位，沒有 PIN 與設定檔名稱，權限 0600。讀回的 id 不在假清單中時，結果是「要重新選擇」。 | P1 |
 | REQ-PRF-032 | 目錄快取與 browse 的快取鍵包含設定檔。目錄快取的路徑用設定檔 id 的雜湊，不用明文 id。 | `cargo test` 檢查：2 個設定檔的快取路徑不同，路徑字串不含假資料的設定檔 id。切換設定檔後，讀快取只得到新設定檔的資料。 | P1 |
 | REQ-PRF-033 | 目錄介面可以用 PIN 切換到有 PIN 的設定檔。PIN 正確時切換成功。PIN 錯誤時回傳「PIN 錯誤」的結果，和其他錯誤分開。PIN 只傳給驗證請求，送出後從記憶體清除。 | `cargo test` 用假的 HTTP 回應檢查正確與錯誤的 PIN 各 1 次，結果符合敘述。review 檢查程式碼：PIN 不寫 log、不寫檔、不進錯誤訊息，送出後清除。 | P1 |
-| REQ-PRF-020 | Disney+ 用同一個設定檔選單。兩個服務都沒有記住的設定檔時，播放器依序顯示 Netflix 與 Disney+ 的選單。每個服務分別記住與切換設定檔。 | 兩個服務都登入，刪除服務設定檔，執行 `nfview browse`。先後出現 2 個選單，標題分別寫 Netflix 與 Disney+。選完後服務設定檔有 2 個 `profile` 欄位。切換 Disney+ 的設定檔後，Netflix 分區的片名不變。REQ-PRF-012、015、016、017 對 Disney+ 重做，結果相同。 | D1 |
+| REQ-PRF-020 | Disney+ 用同一個設定檔選單。兩個服務都沒有記住的設定檔時，播放器依序顯示 Netflix 與 Disney+ 的選單。每個服務分別記住與切換設定檔。 | 兩個服務都登入，刪除服務設定檔，執行 `nfview browse`。先後出現 2 個選單，標題分別寫 Netflix 與 Disney+。選完後服務設定檔有 2 個 `profile` 欄位。切換 Disney+ 的設定檔後，Netflix 分區的片名不變。REQ-PRF-012、015、016、017 對 Disney+ 重做，結果相同。 | D1-PROFILE |
 
 ## 11. 沒有加密的內容
 
@@ -163,3 +202,4 @@ libav 解碼路徑由第 1 個用到它的服務任務實作。依 `docs/multise
 | 設定檔的任務拆分 | P1 是資料面（REQ-PRF-014、017、030～033），用 `cargo test` 與假的 HTTP 回應驗收。P2 是畫面（REQ-PRF-010～013、015、016、018），用 `--fake` 在無頭顯示上驗收 | lead 拆分（`docs/multiservice/plan.md` 8.1 節）、pm（backlog） |
 | 設定檔的假資料 | `--fake` 的假資料有 2 個以上設定檔，含 1 個有 PIN。各設定檔的首頁片名不同，用來檢查切換 | pm（backlog P1 列）、sa |
 | 沒有加密的內容 | 可以用 libav 在本程序內解碼，只限 manifest 與分段都沒有加密訊號。任何加密（含 HLS `AES-128`、`SAMPLE-AES`、ClearKey）都走 CDM 或判定不支援。CDM 失敗不改道。SSAI 廣告照播。log 欄位 `path=cdm` 或 `path=clear` | lead 決定 54 |
+| D1 拆分 | D1 拆成 D1-HLS、D1-LOGIN、D1-CATALOG、D1-PLAY、D1-PROFILE（暫定）。只支援無廣告方案，身分宣告 Linux 上的 Chrome，只給 480p 時照樣接受。Axinom 的 CBCS 測試內容算公開測試內容 | lead 決定 59、pm（backlog e892ff7） |

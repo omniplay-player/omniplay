@@ -22,7 +22,9 @@
 - 開視窗或出聲音的驗收一律用主 tree 的 `tools/headless.sh <指令>` 執行，例如 `tools/headless.sh ./target/release/nfview test-play 20`。不可在使用者桌面開測試視窗。
 - `tools/headless.sh` 把聲音送到不出聲的 null sink `nfnull`。測試聲音不可從使用者喇叭播出。不可使用 worktree 內的舊版 `tools/headless.sh`，不可自己設定 `WAYLAND_DISPLAY`。
 - 需要截圖時，用程式內部輸出的畫面，不截桌面。
-- 聲音的驗收讀程式內統計，不靠耳朵。設 `NFVIEW_AUDIO_STATS=1` 執行，播放器每秒在 log 印 1 行 `[audio] stats`，欄位有 `frames`、`rms_src`、`rms_out`、`gain`、`muted`、`track`。第一次出現聲音時印 `[audio] first sound t=<秒數>`。量法來源是 lead 決定 27。
+- 聲音的驗收讀程式內統計，不靠耳朵。設 `NFVIEW_AUDIO_STATS=1` 執行，播放器每秒在 log 印 1 行 `[audio] stats`，欄位有 `frames`、`rms_src`、`rms_out`、`gain`、`track`。第一次出現聲音時印 `[audio] first sound unix=<unix 時間>`。靜音狀態看 `[ui]` 行的 `muted=true` 或 `muted=false`。量法來源是 lead 決定 27 與 30。
+- 音量、靜音、暫停、播放、跳轉、切換音軌之後的第一行 `[audio] stats` 是混合值，略過不判。驗收條件中的「每一行」從事件後第二行算起。
+- 網路中斷一律用 `NFVIEW_INJECT_NET_ERR=<開始秒數>:<持續秒數>` 模擬。這段時間內下載請求直接失敗。不可切斷本機網路，例如不可執行 `nmcli networking off`。
 - 不可錄 `nfnull` 的 monitor。錄音等於把解密後的音訊送給其他程序。
 - 音質與嘴型等主觀項目，每個正式版由使用者用 `nfview-rc` 人工確認 1 次。
 
@@ -31,13 +33,13 @@
 | REQ-ID | 敘述 | 驗收條件 | 里程碑 |
 |---|---|---|---|
 | REQ-PLAY-001 | 播放器從命令列接受網址或 id，開啟視窗並開始播放。 | qa 執行 `nfview play <網址>` 與 `nfview play <id>` 各 1 次。兩次都在 10 秒內出現畫面與聲音。 | G7 |
-| REQ-PLAY-002 | 播放器用測試內容開啟完整播放畫面，包含控制列。 | 執行 `nfview test-play`。5 秒內出現畫面與控制列。log 的 `first sound t=` ≤ 5.0。 | G5 |
+| REQ-PLAY-002 | 播放器用測試內容開啟完整播放畫面，包含控制列。 | 啟動前記下 `date +%s.%3N`，再執行 `nfview test-play`。5 秒內出現畫面與控制列。log 的 `first sound unix=` 減去啟動時間 ≤ 5.0。 | G5 |
 
 ## 2. 播放與暫停
 
 | REQ-ID | 敘述 | 驗收條件 | 里程碑 |
 |---|---|---|---|
-| REQ-PLAY-010 | 使用者可用控制列的播放鍵切換播放與暫停。 | 執行 `nfview test-play`，按播放鍵 10 次。每次在 200 ms 內切換狀態。暫停時畫面停住。暫停期間每一行 `[audio] stats` 的 `frames=0`，或 `rms_out` ≤ -90 dBFS。 | G5 |
+| REQ-PLAY-010 | 使用者可用控制列的播放鍵切換播放與暫停。 | 執行 `nfview test-play`，按播放鍵 10 次。每次在 200 ms 內切換狀態。暫停時畫面停住。暫停後每一行 `[audio] stats` 的 `frames=0`，或 `rms_out` ≤ -90 dBFS。 | G5 |
 | REQ-PLAY-011 | 使用者點一下影片畫面，可切換播放與暫停。 | 在影片畫面點 10 次。每次切換狀態，結果和 REQ-PLAY-010 相同。 | G5 |
 | REQ-PLAY-012 | 暫停後恢復播放時，影片與音訊從暫停位置繼續。 | 暫停 10 秒後恢復。控制列時間和暫停前相差小於 0.5 秒。 | G5 |
 | REQ-PLAY-013 | 影音同步誤差小於 50 ms。誤差是 `畫面 pts − 音訊時鐘`，時鐘已扣輸出延遲。從第 5 秒起，每 5 秒取 1 個量測點。這個量法不含喇叭與螢幕的實體延遲。 | 執行 `nfview test-play 60`。log 中 10 個以上量測點的 `畫面 pts − 音訊時鐘` 絕對值都小於 50 ms。 | G3 |
@@ -57,9 +59,9 @@
 
 | REQ-ID | 敘述 | 驗收條件 | 里程碑 |
 |---|---|---|---|
-| REQ-PLAY-030 | 使用者可用控制列的音量滑桿調整音量，範圍 0–100%。 | 把滑桿拉到 0%、50%、100%。0% 時 `rms_out` ≤ -90 dBFS。100% 時 `gain=1.00`。50% 時 `gain` 大於 0 而且小於 1。兩者都是有限值時，每一行 `rms_out − rms_src` 和 `20·log10(gain)` 相差 ≤ 0.5 dB。 | G5 |
+| REQ-PLAY-030 | 使用者可用控制列的音量滑桿調整音量，範圍 0–100%。 | 把滑桿拉到 0%、50%、100%。0% 時 `gain=0.00`，`rms_out=-inf`。100% 時 `gain=1.00`。50% 時 `gain=0.50`，而且每一行 `rms_out − rms_src` 和 `20·log10(gain)` 相差 ≤ 0.5 dB。 | G5 |
 | REQ-PLAY-031 | 使用者可用按鍵調整音量，每次 10%。 | 按上方向鍵與下方向鍵各 5 次。控制列音量每次改變 10%。音量到 0% 或 100% 後不再改變。 | G5 |
-| REQ-PLAY-032 | 使用者可切換靜音。取消靜音時，音量回到靜音前的值。 | 把音量設為 70%，按 `M` 兩次。第 1 次後，`muted=1`，`rms_out` ≤ -90 dBFS。第 2 次後，`muted=0`，`gain=0.70`（±0.01），`rms_out − rms_src` 條件和 REQ-PLAY-030 相同。 | G5 |
+| REQ-PLAY-032 | 使用者可切換靜音。取消靜音時，音量回到靜音前的值。 | 把音量設為 70%，按 `M` 兩次。`[ui]` 行出現 `muted=true` 後，`gain=0.00`，`rms_out=-inf`。`[ui]` 行出現 `muted=false` 後，`gain=0.70`，`rms_out − rms_src` 條件和 REQ-PLAY-030 相同。 | G5 |
 | REQ-PLAY-033 | 調整音量與靜音不改變影音同步。 | 切換靜音 10 次，再量同步誤差。誤差小於 50 ms。 | G5 |
 
 ## 5. 全螢幕
@@ -113,8 +115,8 @@
 | REQ-ID | 敘述 | 驗收條件 | 里程碑 |
 |---|---|---|---|
 | REQ-PLAY-080 | Netflix 回傳 E123（同時播放名額已滿）時，播放器顯示訊息與「重試」按鈕。 | qa 先在網頁版播放占住名額，再執行 `nfview play <id>`。畫面顯示 E123 訊息與「重試」按鈕。關閉網頁版後按「重試」，10 秒內開始播放。 | G7 |
-| REQ-PLAY-081 | 網路中斷時，播放器重試 3 次。3 次都失敗時，暫停並顯示訊息。 | 播放測試內容時中斷網路（例如 `nmcli networking off`）。log 有 3 次重試，接著畫面暫停並顯示網路中斷訊息。 | G6 |
-| REQ-PLAY-082 | 網路恢復後，使用者可從暫停位置繼續播放。 | 接續 REQ-PLAY-081，恢復網路後按播放鍵。5 秒內從暫停位置恢復播放。 | G6 |
+| REQ-PLAY-081 | 網路中斷時，播放器重試 3 次。3 次都失敗時，暫停並顯示訊息。 | 設 `NFVIEW_INJECT_NET_ERR=20:30`，播放測試內容。log 有 3 次重試，接著畫面暫停並顯示網路中斷訊息。 | G6 |
+| REQ-PLAY-082 | 網路恢復後，使用者可從暫停位置繼續播放。 | 接續 REQ-PLAY-081。注入的失敗時段結束後，按播放鍵。5 秒內從暫停位置恢復播放。 | G6 |
 | REQ-PLAY-083 | CDM 解碼錯誤時，播放器跳過該 fragment 並記錄次數。連續 3 個 fragment 失敗時，停止播放並顯示訊息。 | 用測試建置注入解碼錯誤。1 次錯誤時播放繼續，log 記錄次數。連續 3 次錯誤時播放停止，畫面顯示訊息。 | G3 |
 | REQ-PLAY-084 | 錯誤訊息使用中文，說明原因與使用者能做的動作。訊息不含金鑰、cookie 或 token。 | 觸發 REQ-PLAY-080 到 REQ-PLAY-083 的錯誤。每則訊息有原因與動作。用 `rg` 搜尋訊息文字，沒有金鑰或 cookie 內容。 | G7 |
 

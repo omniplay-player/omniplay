@@ -1,6 +1,6 @@
 # Backlog
 
-維護者：pm。里程碑定義見 `docs/gui/plan.md`。交接單在 `handoff/<ID>.md`。
+維護者：pm。里程碑定義見 `docs/gui/plan.md`。2026-12-14 起新任務用 GitHub issue 與 PR 交接（`docs/workflow/issues.md`），備註寫 issue 編號；之前派出的任務的交接單在 `handoff/<ID>.md`。backlog 仍是狀態的正本（`tools/release.py` 讀它），issue 的 `status:` label 只是方便查看。pm 判定 Done 或 Redo 時，同時用 `tools/issue.py comment <N> --role pm --status done|redo` 更新 issue。
 
 出版：`v0.1.0-rc.1` 已出（commit 051611e）。目標版本 0.1.0 的 11 項，pm 依 qa 對 rc.1 的報告重新判定；狀態 Done 只表示 main 上的驗收通過，promote 還要 rc.1 的 qa 報告。
 

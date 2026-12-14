@@ -607,3 +607,19 @@ G3-VIDEO（swe-2，最後驗收中）─┬─> G3-SYNC（swe-5）──> G5
 - B4（issue #37，v0.3.0）派給 swe-32（w1A:p2V），基底 B-INJECT 分支 e478516，加上 lead 空檔 commit 6778dd6。只做 `events.rs` 的協定與狀態機模組，以及 `msl.rs` 的 event 請求函式。接到播放路徑的部分拆成 B4-WIRE，等 B3-PLAY 與 TD-AUDIO-SWITCH-GAP 合併後再派。
 - G7-SUBS-FIX（PR #35）review PASS，已交給 platform。
 - 名額 3/3：swe-29 B3-PLAY（#32）、swe-31 TD-AUDIO-SWITCH-GAP（#36）、swe-32 B4（#37）。
+
+### lead 決定 46：`release.py` 只看 first-parent
+
+- 問題（pm、`docs/releases/next.md`「切線注意」）：
+  - `tools/release.py` 的 `tasks_in` 用 `git log` 掃描範圍內的所有 commit。
+  - swe 在分支內執行 `git merge main` 產生的 `Merge branch 'main' into G7-PLAY`（5d0ee6e、3196089）也符合 `TASK` 的格式，所以 `main` 被列成任務，promote 會卡住。
+  - B-INJECT（01526fb）、B3-PLAY、G7-SUBS-FIX 之後也會遇到同樣的問題。
+- 根因：任務的合併 commit 一定在 main 的 first-parent 鏈上。release 分支上的 cherry-pick 與 revert 也在 first-parent 鏈上。分支內部的 merge 不在這條鏈上，但 `tasks_in` 沒有限制。`task_merges` 已經用了 `--first-parent`，`tasks_in` 沒有。
+- 決定：
+  - `tasks_in` 的 `git log` 加 `--first-parent`，只改這 1 處。
+  - 不要把 `main` 加進排除清單：cut 會 revert 那 2 個 commit。
+  - 由 platform 在切線前修改，commit 說明寫 `release: tasks_in follows first-parent only (lead decision 46)`。
+- 驗證（platform）：
+  - 修改後執行 `release.py status`，任務清單沒有 `main`，其他任務和修改前相同。
+  - 在 release 分支上，cherry-pick 的任務仍然列出。
+- v0.1.0 的 11 項出現在 v0.2.0 的清單裡：v0.1.0 還沒出正式版，這是工具的預期行為，不在本決定範圍內。

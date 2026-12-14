@@ -781,3 +781,10 @@ G3-VIDEO（swe-2，最後驗收中）─┬─> G3-SYNC（swe-5）──> G5
   5. **廣告：** 服務在串流中插入的廣告（SSAI）照原樣播放。不移除、不跳過、不改寫廣告片段。
 - 影響：Tubi 等免費服務、YouTube 一般影片可以排研究。研究範本加 1 項：「每種內容的加密狀態，與判斷方式」。engine 要新增 libav 視訊解碼的路徑，列在第 1 個用到它的服務的開發任務裡，CPU 成本在該任務量測。
 - sa：修改 AGENTS.md 硬界線與需求的文字。`docs/multiservice/plan.md` 第 10 節由 lead 更新。
+- 補充（採用 sa 提案，`handoff/KICKOFF-sa.md`「sa 提案給 lead（沒有 DRM 的內容改用 libav 解碼）」）：
+  - 加密標示加上分段的 `senc`。manifest 與分段都要檢查。
+  - 整部片同一條路徑：只要有 1 個分段或 manifest 有加密標示，整部片走 CDM。Widevine 內容開頭不加密的分段（clear lead）也走 CDM，不改走 libav。播放中不切換路徑。
+  - 不把分段存到磁碟。
+  - log 的 `[video]` 行印 `path=cdm` 或 `path=clear`（採用這個名稱），qa 與 review 用它檢查。
+  - 相依套件：沿用現有的 libav 繫結，不加新套件，不加 feature flag。判斷函式與 `path=` 欄位是 engine 的一般功能，不依服務開關。
+  - AGENTS.md 的文字採用 sa 的建議文字。

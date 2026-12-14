@@ -126,3 +126,26 @@ pm 的決定見 `handoff/KICKOFF-pm.md`「pm 決定：多服務規畫第 6 節�
   - 開發測試用假的 Http 回應（清單、切換、PIN 正確與錯誤）。
   - qa 用沒有 PIN 的設定檔做真實帳號驗收。
   - 有 PIN 的設定檔需要使用者自己輸入。依「自主出版」規則不擋出版。
+
+## 9. 名稱與輸入方式定案（回覆 sa，`docs/requirements/multi-service.md`，bc1b4c8）
+
+| 項目 | 定案 |
+|---|---|
+| 服務 id | `netflix`、`disney`。用在 `ServiceId`、`services.json` 的鍵、注入變數、log。 |
+| log 欄位 | `service=<服務 id>`，例如 `service=disney`。 |
+| 登入失效注入 | `NFVIEW_FAKE_AUTH_EXPIRED=<服務 id>[,<服務 id>]`（採用 sa 的暫定名稱）。只改變程式對登入狀態的判斷，不改登入資料檔。 |
+| 目錄錯誤注入 | 沿用 `NFVIEW_INJECT_NET_ERR=<開始秒數>:<持續秒數>:<範圍>`。新增範圍 `catalog.<服務 id>`，例如 `catalog.disney`。現有的 `catalog` 範圍改成「所有服務的目錄」。 |
+| 目錄延遲注入 | 新增 `NFVIEW_INJECT_NET_DELAY=<開始秒數>:<持續秒數>:<延遲毫秒>:<範圍>`，範圍和 `NFVIEW_INJECT_NET_ERR` 相同。REQ-MSV-002 用 `0:30:10000:catalog.disney`。 |
+| Disney+ 播放錯誤注入 | `NFVIEW_FAKE_LICENSE_ERR=<服務 id>:<quota|region|auth>`（REQ-DSN-014）。只對公開測試內容有作用，和 `NFVIEW_FAKE_E123` 相同。 |
+| 重新登入的輸入方式 | **終端機指令。** 畫面不放帳號密碼欄位。 |
+
+### 重新登入（REQ-MSV-041、043）
+
+- 重新登入畫面顯示 3 項：
+  - 登入提示，例如「請重新登入 Disney+」。
+  - 要在終端機執行的指令。Netflix 是 `nfplay login`，Disney+ 依 D0 結論。
+  - 「重新檢查」與「取消」2 個按鈕。
+- 使用者在終端機執行登入指令，自己輸入登入資料。nfview 不接觸帳號密碼。
+- nfview 每 2 秒檢查該服務的登入資料檔有沒有更新（只看修改時間，不讀內容）。有更新或使用者按「重新檢查」時，重新載入登入資料，再試 1 次。成功後回到選片畫面，開始播放使用者點選的片子，不用重新啟動程式。
+- 理由：nfview 不處理帳號密碼，登入流程沿用現有的登入工具，畫面也不用存放或遮罩機密。
+- REQ-MSV-041 的「輸入 `TESTVALUE123`，畫面只顯示遮罩字元」不適用。改成：畫面顯示正確的指令，按「取消」回到選片畫面。PIN 輸入框（第 8 節）仍在畫面上，遮罩的驗收移到 PIN。

@@ -1533,3 +1533,30 @@ lead 決定：
 
 - DEF-CDM-CERT-BLOCK（0.4.0）改 `src/cdm.rs` 與 `src/testcontent.rs`。D1-HLS 也改 `src/testcontent.rs`，所以等 D1-HLS 合併後再派。名額順序排在 D1-LOGIN 之後、D1-CATALOG 之前。D1-PLAY 等它合併。
 - DEF-TEST-EXIT（0.5.0）照 pm 的順序，有空的名額再派。
+
+### lead 決定 77：DEF-CDM-PRIVACY 的處理（triage `docs/triage/DEF-CDM-PRIVACY.md`）
+
+**根因：** Axinom 的 cbcs license 讓 CDM 在資料目錄寫出 `common`。之後同一個目錄的 CDM 都進入 privacy mode，先要 service certificate。測試內容的 license 程式沒有處理，所以拿不到金鑰。真實目錄 `~/.local/share/omniplay/cdm/common` 在 02:42:42 出現（swe-82 的 D1-HLS 實測）。Netflix 路徑先設定 service certificate，不受影響。
+
+**1. 程式修正：併進 D1-HLS（swe-82），不另開任務。**
+
+- D1-HLS 已經有核心修正（`HlsLicense`），也是讓 `common` 出現的任務。
+- Scope 加：`src/testcontent.rs` 新增共用函式（triage 建議的 `license_with_proxy`），`license_for`、`license`、`HlsLicense` 都呼叫它。`update` 後沒有 usable 金鑰時回傳錯誤。
+- Scope 加：`src/bin/nfpoc.rs`、`src/bench.rs` 只改成呼叫共用函式。
+- `src/cdm.rs` 不改。`license_challenge` 辨識 `08 04` 的部分併入 DEF-CDM-CERT-BLOCK（它本來就改 `cdm.rs`）。
+- 驗收：triage 報告第 3.1 節的驗收 1～4。
+- DEF-CDM-PRIVACY 在 D1-HLS 合併時一起關閉。
+
+**2. 真實目錄的 `common`：刪除。**
+
+- 檔案是測試內容產生的，不是使用者的資料。02:42 前沒有這個檔，Netflix 照常播放。刪除後回到 02:42 前的狀態（triage 情況 D）。
+- 權限設定擋下 lead 的刪除指令，交 coordinator 問使用者。刪除前確認沒有播放器在執行。
+- 刪除前，用真實目錄跑的 regress 與量測，結果都不採用。
+
+**3. 修正合併前的限制：** 所有 swe 跑測試內容時，`XDG_DATA_HOME` 用暫時目錄。swe-82 跑 Axinom（`test-hls cbcs`）時一定用暫時目錄。
+
+**4. SIGINT：**
+
+- `tools/headless.sh` 第 79 行加 `env --default-signal=INT,QUIT`（triage 3.2 第 1 點）。headless.sh 由 coordinator 維護，交 coordinator。
+- 用 `&` 啟動 `headless.sh` 的 script，要停止播放時送 SIGTERM（swe-77 的 `pss_breakdown.sh`）。
+- `test-*` 失敗後不結束的部分由 DEF-TEST-EXIT 處理。

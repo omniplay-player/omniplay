@@ -73,6 +73,8 @@ const TRACK_BG: Color32 = Color32::from_gray(90);
 pub enum SubSrc {
     Url(String),
     File(PathBuf),
+    /// HLS WebVTT segment URLs in order, merged in memory (`hls::subtitle_text`, D1-HLS).
+    Segments(Vec<String>),
 }
 
 /// One subtitle language in the subtitle menu.
@@ -1958,6 +1960,7 @@ fn load_sub(src: &SubSrc) -> Result<subs::Track> {
             .into_string()
             .map_err(|e| anyhow!("{}", crate::seek_index::read_error(&e)))?,
         SubSrc::File(p) => read_sub_file(p)?,
+        SubSrc::Segments(u) => crate::hls::subtitle_text(u)?,
     };
     subs::parse(&text)
 }

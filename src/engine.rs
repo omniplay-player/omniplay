@@ -257,6 +257,11 @@ const TR_FRAG: usize = 5;
 const TR_OUT: usize = 6;
 /// Value, not a time: size in bytes of the first fragment.
 const TR_BYTES: usize = 7;
+/// Value: video samples given to the decoder in this generation when the first frame at the
+/// target came out (the decoder's output delay, in samples).
+const TR_FED: usize = 8;
+/// Video: the decode call of the sample that gave the first frame at the target started.
+const TR_DEC: usize = 9;
 /// Steps of the TR_VIEW row.
 const TR_SHOWN: usize = 0;
 const TR_READY: usize = 1;
@@ -270,7 +275,7 @@ const TR_LOW: u64 = (1 << TR_GEN_SHIFT) - 1;
 /// old generation never passes for the current one. No lock.
 struct SeekTrace {
     epoch: Instant,
-    slots: [[AtomicU64; 8]; 3],
+    slots: [[AtomicU64; 10]; 3],
 }
 
 impl SeekTrace {
@@ -308,8 +313,14 @@ impl SeekTrace {
             for (step, name) in [(TR_LOCATE, "locate"), (TR_REQ, "req"), (TR_TTFB, "ttfb"), (TR_MOOF, "moof"), (TR_CDM, "cdm"), (TR_FRAG, "frag")] {
                 s += &format!(" {p}_{name}={}", ms(row, step, g));
             }
+            if row == VIDEO {
+                s += &format!(" v_dec={}", ms(row, TR_DEC, g));
+            }
             s += &format!(" {p}_{}={}", if row == VIDEO { "frame" } else { "pcm" }, ms(row, TR_OUT, g));
             s += &format!(" {p}_bytes={}", self.get(row, TR_BYTES, g).map_or("-".into(), |b| b.to_string()));
+            if row == VIDEO {
+                s += &format!(" v_fed={}", self.get(row, TR_FED, g).map_or("-".into(), |b| b.to_string()));
+            }
         }
         let g = ev.g[VIDEO];
         s += &format!(" shown={} ready={} start={}", ms(TR_VIEW, TR_SHOWN, g), ms(TR_VIEW, TR_READY, g), ms(TR_VIEW, TR_START, g));
@@ -1866,6 +1877,8 @@ fn cdm_main(
         inject,
         fails_in_row: 0,
         last_ts: None,
+        fed: 0,
+        dec_at: None,
     };
     let mut a = match (arx, autx) {
         (Some(rx), Some(tx)) => Some(AudioTrack {
@@ -1996,6 +2009,10 @@ struct VideoTrack {
     inject: Vec<u32>,
     fails_in_row: u32,
     last_ts: Option<i64>,
+    /// Samples given to the decoder in this generation, and when the last decode call
+    /// started (only for `SeekTrace`).
+    fed: u64,
+    dec_at: Option<Instant>,
 }
 
 impl VideoTrack {
@@ -2012,6 +2029,7 @@ impl VideoTrack {
         self.done = false;
         self.fails_in_row = 0;
         self.last_ts = None;
+        self.fed = 0;
         if self.info.is_some() {
             c.reset_decoder(cdm::StreamType::Video);
         }
@@ -2103,6 +2121,10 @@ impl VideoTrack {
         let s = &mut cur.samples[cur.next];
         let Some(data) = cur.frag.buf.get(s.off, s.size) else { return false };
         cur.next += 1;
+        if sh.trace.is_some() {
+            self.fed += 1;
+            self.dec_at = Some(Instant::now());
+        }
         let seq = cur.frag.seq;
         let r = if first && self.inject.contains(&seq) {
             Err(anyhow!("injected decode error (NFVIEW_INJECT_DECODE_ERR)"))
@@ -2137,6 +2159,12 @@ impl VideoTrack {
         }
         self.last_ts = Some(f.ts);
         sh.trace(VIDEO, TR_OUT, self.g);
+        if let Some(t) = &sh.trace {
+            t.put(VIDEO, TR_FED, self.g, self.fed);
+            if let Some(at) = self.dec_at {
+                t.put(VIDEO, TR_DEC, self.g, t.us(at));
+            }
+        }
         sh.frame_decoded();
         self.pending = Some(VOut::Frame(self.g, f));
     }

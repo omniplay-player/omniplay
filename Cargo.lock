@@ -1391,6 +1391,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -1775,6 +1777,7 @@ dependencies = [
  "eframe",
  "flate2",
  "hmac",
+ "image",
  "libc",
  "libloading 0.9.1",
  "pkcs8",

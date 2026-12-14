@@ -1,8 +1,41 @@
-**版本：** 0.3.0
-**目標任務：** B0 B1 B2 B-INJECT B3 B3-PLAY B4 B4-WIRE G7-RETRY TD-AUDIO-SWITCH-GAP TD-SWITCH-END DOC-USAGE DOC-USAGE-2 B4-FIX DEF-CATALOG-SITE DEF-SEEK-FROM TD-PSS-BUDGET TD-SEEK-LATENCY DEF-NFVIEW-CTRLC2 DEF-BROWSE-CTRLC DEF-BRAND-TEXT TD-CLIPPY DEF-MEASURE TD-REGRESS DEF-FLAKY-ROW TD-LOADGATE DOC-MEASURE DOC-MEASURE-2 DEF-E123-MSG DEF-SEARCH DEF-SUB-BG DEF-RC2-SIGINT
+**版本：** 0.4.0
+**目標任務：** TD-RENAME-CRATE TD-MULTISRC TD-RENAME-CLI TD-ONEBIN-SPLIT TD-RENAME-DIRS TD-ONEBIN-TOOLS D0 M1 M2 M3 M4 M5 M6 P0 P1 P2 D1-HLS D1-LOGIN D1-CATALOG D1-PLAY D1-PROFILE TD-PSS-SIGTERM G6-SEEK-FIX2
 **排除：** —
 
-## v0.3.0 範圍
+## v0.4.0 範圍
+
+多服務：Disney+ 播放、兩個服務合併的選片畫面、Netflix 設定檔選擇（使用者要求，2026-12-14）。改名為 omniplay，nfplay 併入單一執行檔（TD-RENAME、TD-ONEBIN）。
+
+- 合併順序：TD-RENAME-CRATE 第 1 個合併（lead 決定 58）。之後是 D0、P0、X0 各研究、X1-macos-buildprobe（PR #119 在 PR #111 之後）。
+- TD-MULTISRC、D1-HLS 在 TD-RENAME-CRATE 合併後才派。
+- D1 拆分暫定，T1、T2 實測後 lead 定案（lead 決定 59）。
+- TD-ONEBIN-RMSHELL 在 0.5.0（移除 `nfplay`、`nfview` 相容外殼）。
+- TD-PSS-SIGTERM 低優先，排在其他任務之後。
+- G6-SEEK-FIX2：v0.3.1 的修正，合併到 main 就在 0.4.0（lead 決定 48）。
+- 切線條件：上方「目標任務」全部合併到 main。
+- Netflix 實測需要 qa 申請租約（`handoff/NETFLIX-SESSION.md`）。
+
+## 已切線
+
+| 版本 | 切線 | 任務 | 狀態 |
+|---|---|---|---|
+| 0.1.0 | `release/v0.1.0`，main `051611e` | G2-AUDIO G4-SUBS DEF-EXIT-SEGV DEF-CTRLC-UAF DEF-CDM-EARLY-DESTROY G3-VIDEO G3-SYNC G4-RENDER G4-FONTMEM G5 G5-FIX | 放棄，任務含在 v0.2.0（`docs/releases/abandoned.md`） |
+| 0.2.0 | `release/v0.2.0` @ `bffb396` | G6-INDEX TD-AUDIO-STATS TD-UI-REPAINT G7-NET DEF-X11-FS-POS G7-NET2 TD-X11-FS-RAPID G6-SEEK G7-NET3 G6-UI G6-SEEK-FIX G6-UI-FIX G7-PLAY G7-SUBS G7-AV G7-SUBS-FIX | 正式版 `v0.2.0`（`0eea37a`，2026-12-14），https://github.com/wusung/netflix-player/releases/tag/v0.2.0 |
+| 0.3.0 | `release/v0.3.0` @ `fff5da5` | B0 B1 B2 B-INJECT B3 B4 TD-AUDIO-SWITCH-GAP B3-PLAY TD-SWITCH-END DOC-USAGE G7-RETRY B4-WIRE DEF-SEEK-FROM DEF-CATALOG-SITE DOC-USAGE-2 B4-FIX DEF-NFVIEW-CTRLC2 DEF-BROWSE-CTRLC DEF-BRAND-TEXT TD-CLIPPY DEF-MEASURE TD-REGRESS DEF-FLAKY-ROW TD-LOADGATE DOC-MEASURE DOC-MEASURE-2 DEF-E123-MSG DEF-SEARCH DEF-SUB-BG DEF-RC2-SIGINT TD-SEEK-LATENCY TD-PSS-BUDGET | `v0.3.0-rc.1`（`docs/releases/v0.3.0-rc.1.md`，2026-12-14），`nfview-rc` 指向這版，等 qa 實測 |
+
+- promote 條件：rc 的每個任務都有寫明 `**版本：** <rc>` 的 qa 報告，backlog 狀態是 Done 或 Redo，changelog 有該版段落。main 上的 qa 報告不算。
+- promote 順序：`release.py` 要求舊版號線先出正式版。
+  - v0.1.0-rc.1 的任務清單只有 v0.1.0 的 11 項。v0.2.0-rc.1 的任務清單「相對 開始」，也含 v0.1.0 的 11 項（lead 決定 46）。
+  - pm 計畫：先出 v0.1.0，再出 v0.2.0。v0.1.0 出正式版後，v0.2.0 的下一個 rc 只列 v0.2.0 的 16 項，qa 不必對 v0.2.0 rc 重測 v0.1.0 的 11 項。
+  - `nfview-rc` 已改指 v0.2.0-rc.1。v0.1.0-rc.1 的執行檔在 `/home/foxdie/.local/opt/nfplay/v0.1.0-rc.1/`（`nfview`、`nfplay`）。
+- 修正先進 main，再由 platform 用 `release.py pick` 送進對應的 release 分支。
+- DEF-SEEK-FROM（pm 登錄，目標 0.2.0）：`test-seek` 結果行 `from=-`，影響 G6-SEEK 條件 2 的量測。修正進 main 後 pick 到 release/v0.2.0。它的合併 commit 在 main 的 first-parent 鏈上，所以也列進 v0.3.0 目標任務（lead 決定 48）。
+- 規則（lead 決定 48）：目標是已切線版本的修正時，pm 登錄時同時列進下一版的目標任務。
+- v0.1.0 範圍：用 `nfview test-play` 在 GUI 播放 Sintel：影音同步、字幕、控制列。不含切換音軌與跳 10 秒。
+- v0.2.0 範圍：任意位置跳轉、切換音軌（REQ-PLAY-060、061，用 Angel One 驗收）、接 Netflix 播放（`nfview play`）、字幕預先下載限制、elst 與 AAC priming 對齊、第二次效能量測（REQ-PLAY-101）。E123 只顯示訊息後結束（REQ-PLAY-080），「重試」按鈕在 0.3.0。
+- v0.2.0 的 G7-PLAY qa Netflix 驗收含：DEF-EXIT-SEGV 條件 2、DEF-CTRLC-UAF 條件 1 與 2（Netflix 部分）、Q-VTT-TSMAP，以及 G7-AV 的 REQ-PLAY-101 與 fragment 數、PSS 量測。同一張租約，最多 10 次 license。
+
+### v0.3.0 的範圍與備註
 
 瀏覽：首頁清單、詳細頁、選集、搜尋、海報快取、從瀏覽頁進入播放、觀看進度回報。另含 E123「重試」按鈕（REQ-PLAY-085）與切換音軌不停頓（TD-AUDIO-SWITCH-GAP）。
 
@@ -27,13 +60,12 @@
 - G6-SEEK-FIX2：移出 0.3.0，改列 v0.3.1 與 0.4.0（pm 決定，2026-12-14）。理由見 `handoff/KICKOFF-pm.md`。
 - DEF-SUB-BG：字幕背景預設全透明，可用命令列參數與環境變數調整（使用者要求的需求變更，凍結的例外）。
 - DEF-RC2-SIGINT：nfplay 播放中收到 SIGINT 時 license 沒有釋放（v0.2.0 的缺陷，pick 到 `release/v0.2.0` 出 rc.3，lead 決定 48）。
-- 切線條件：上方「目標任務」全部合併到 main。
 - GitHub repo 改名（`wusung/netflix-player` 改成 `wusung/omniplay`）：coordinator 已完成（2026-12-14）。舊網址由 GitHub 自動轉址。`gh` 指令用 `-R wusung/omniplay`。工具與文件裡其他 `netflix-player` 字樣（例如 `release.py` 的壓縮檔名稱）在 TD-ONEBIN-TOOLS 處理。
 - DEF-SEARCH：真實帳號搜尋全部沒有結果、影集只有 1 季（B1、B3 的缺陷，triage 查根因）。
 - 範圍凍結（pm，2026-12-14）：0.3.0 不再加新任務。剩下的任務合併後就切線。新任務排進下一版。 例外：0.3.0 任務的缺陷仍列進 0.3.0。
 - Netflix 實測需要 qa 申請租約（`handoff/NETFLIX-SESSION.md`）。B3-PLAY、G7-RETRY、B4-WIRE 的 Netflix 驗收儘量排在同一張租約內。
 
-### 派工順序
+#### 派工順序
 
 ```
 B0 ─> B1 ─> B2 ─> B-INJECT ─> B3 ─> B3-PLAY ─┬─> G7-RETRY
@@ -42,31 +74,11 @@ B4（協定）──────────────────────
 TD-AUDIO-SWITCH-GAP ─────────────────────────┘
 ```
 
-## 已切線
-
-| 版本 | 切線 | 任務 | 狀態 |
-|---|---|---|---|
-| 0.1.0 | `release/v0.1.0`，main `051611e` | G2-AUDIO G4-SUBS DEF-EXIT-SEGV DEF-CTRLC-UAF DEF-CDM-EARLY-DESTROY G3-VIDEO G3-SYNC G4-RENDER G4-FONTMEM G5 G5-FIX | 放棄，任務含在 v0.2.0（`docs/releases/abandoned.md`） |
-| 0.2.0 | `release/v0.2.0` @ `bffb396` | G6-INDEX TD-AUDIO-STATS TD-UI-REPAINT G7-NET DEF-X11-FS-POS G7-NET2 TD-X11-FS-RAPID G6-SEEK G7-NET3 G6-UI G6-SEEK-FIX G6-UI-FIX G7-PLAY G7-SUBS G7-AV G7-SUBS-FIX | 正式版 `v0.2.0`（`0eea37a`，2026-12-14），https://github.com/wusung/netflix-player/releases/tag/v0.2.0 |
-
-- promote 條件：rc 的每個任務都有寫明 `**版本：** <rc>` 的 qa 報告，backlog 狀態是 Done 或 Redo，changelog 有該版段落。main 上的 qa 報告不算。
-- promote 順序：`release.py` 要求舊版號線先出正式版。
-  - v0.1.0-rc.1 的任務清單只有 v0.1.0 的 11 項。v0.2.0-rc.1 的任務清單「相對 開始」，也含 v0.1.0 的 11 項（lead 決定 46）。
-  - pm 計畫：先出 v0.1.0，再出 v0.2.0。v0.1.0 出正式版後，v0.2.0 的下一個 rc 只列 v0.2.0 的 16 項，qa 不必對 v0.2.0 rc 重測 v0.1.0 的 11 項。
-  - `nfview-rc` 已改指 v0.2.0-rc.1。v0.1.0-rc.1 的執行檔在 `/home/foxdie/.local/opt/nfplay/v0.1.0-rc.1/`（`nfview`、`nfplay`）。
-- 修正先進 main，再由 platform 用 `release.py pick` 送進對應的 release 分支。
-- DEF-SEEK-FROM（pm 登錄，目標 0.2.0）：`test-seek` 結果行 `from=-`，影響 G6-SEEK 條件 2 的量測。修正進 main 後 pick 到 release/v0.2.0。它的合併 commit 在 main 的 first-parent 鏈上，所以也列進 v0.3.0 目標任務（lead 決定 48）。
-- 規則（lead 決定 48）：目標是已切線版本的修正時，pm 登錄時同時列進下一版的目標任務。
-- v0.1.0 範圍：用 `nfview test-play` 在 GUI 播放 Sintel：影音同步、字幕、控制列。不含切換音軌與跳 10 秒。
-- v0.2.0 範圍：任意位置跳轉、切換音軌（REQ-PLAY-060、061，用 Angel One 驗收）、接 Netflix 播放（`nfview play`）、字幕預先下載限制、elst 與 AAC priming 對齊、第二次效能量測（REQ-PLAY-101）。E123 只顯示訊息後結束（REQ-PLAY-080），「重試」按鈕在 0.3.0。
-- v0.2.0 的 G7-PLAY qa Netflix 驗收含：DEF-EXIT-SEGV 條件 2、DEF-CTRLC-UAF 條件 1 與 2（Netflix 部分）、Q-VTT-TSMAP，以及 G7-AV 的 REQ-PLAY-101 與 fragment 數、PSS 量測。同一張租約，最多 10 次 license。
-
 ## 後續版號線
 
 | 版本 | 範圍 | 任務 |
 |---|---|---|
 | 0.3.1 | 跳轉延遲修正（G6-SEEK 在 v0.2.0 判 Redo 的修正）。修正先進 main，再 pick 到 `release/v0.3.0` | G6-SEEK-FIX2 |
-| 0.4.0 | 多服務：Disney+ 播放、兩個服務合併的選片畫面；Netflix 設定檔選擇（使用者要求，2026-12-14） | TD-RENAME-CRATE TD-MULTISRC TD-RENAME-CLI TD-ONEBIN-SPLIT TD-RENAME-DIRS TD-ONEBIN-TOOLS D0 M1 M2 M3 M4 M5 M6 P0 P1 P2 D1-HLS D1-LOGIN D1-CATALOG D1-PLAY D1-PROFILE TD-PSS-SIGTERM（D1 拆分暫定，T1、T2 後 lead 定案） |
 | 0.5.0 以後 | 依 `docs/multiservice/roadmap.md` 階段 2 起的順序，每個服務先做研究任務 | TD-ONEBIN-RMSHELL（移除 `nfplay` 相容外殼）。其他任務等使用者回覆訂閱的服務後，pm 排序並登錄 |
 | 1.0.0 | 待定 | 0.3.0 驗收後決定 |
 

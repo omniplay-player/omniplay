@@ -29,7 +29,7 @@
 
 | REQ-ID | 敘述 | 驗收條件 | 里程碑 |
 |---|---|---|---|
-| REQ-CLI-010 | `nfview` 的說明分 2 段。第 1 段只列使用者指令。第 2 段標「開發用」，列開發用指令。 | 執行 `nfview` 不帶參數與 `nfview --help`。第 1 段只有 `login`、`browse`、`play`、`catalog`。第 2 段的標題有「開發用」，列出所有 `test-*` 指令。 | TD-RENAME-CLI |
+| REQ-CLI-010 | `nfview` 的說明分 2 段。第 1 段只列使用者指令。第 2 段標「開發用」，列開發用指令。 | 執行 `nfview` 不帶參數與 `nfview --help`。第 1 段只有 `login`、`browse`、`play`。第 2 段的標題有「開發用」，列出 `catalog` 與所有 `test-*` 指令。 | TD-RENAME-CLI |
 | REQ-CLI-011 | nfplay 的每個指令都有去處：`login` 到 `nfview login`；`play`、`test-play` 移除；`test-license`、`test-decrypt`、`probe`、`bench` 到 `nfpoc`。 | `src/bin/nfplay.rs` 不存在。`nfpoc` 不帶參數執行，說明列出 4 個 POC 指令，沒有 `login`、`play`、`test-play`。 | TD-ONEBIN-SPLIT |
 | REQ-CLI-012 | 移除 mpv 播放的同時，移除 libmpv 的程式。nfview 的行為不變。 | `rg -n 'link\(name = "mpv"\)' src` 沒有結果。`ldd target/release/nfview` 與 `ldd target/release/nfpoc` 的輸出沒有 `mpv`。`tools/regress.sh` 全部 PASS。`cargo test` 只少掉已刪功能的測試，PR 列出清單。 | TD-ONEBIN-SPLIT |
 | REQ-CLI-013 | release 不安裝 `nfpoc`。 | 照 REQ-CLI-040 的方法安裝到暫時目錄。安裝目錄與 `bin` 目錄沒有 `nfpoc`。 | TD-ONEBIN-TOOLS |
@@ -78,7 +78,7 @@ REQ-CLI-021、022 已刪除，編號不重用。目錄搬移改由第 6 節的 R
 |---|---|---|---|
 | REQ-CLI-061 | crate（package 與 lib）與原始碼目錄 `src/bin/nfview/` 改成 omniplay 名稱。使用者執行檔仍是 `nfview`。行為不變，log 字串不變。 | `Cargo.toml` 的 package 與 lib 名稱是 `omniplay`。`src/bin/omniplay/` 存在，`src/bin/nfview/` 不存在。`rg -n 'use nfplay::' src` 沒有結果。`cargo build --release` 產生 `target/release/nfview`。`tools/regress.sh` 不改任何指令，全部 PASS。 | TD-RENAME-CRATE |
 | REQ-CLI-062 | 使用者執行檔改名為 `omniplay`，視窗標題與 app id 也改成 omniplay。`tools/regress.sh`、`tools/headless.sh`、hook 與 qa 腳本同時改用新名稱。 | `cargo build --release` 產生 `target/release/omniplay`，沒有 `target/release/nfview`。改名後的 `tools/regress.sh` 全部 PASS。review 檢查視窗標題與 app id 是 omniplay。 | TD-ONEBIN-TOOLS |
-| REQ-CLI-050 | 產品只有 1 個使用者執行檔 `omniplay`。各服務是內部的來源模組，不拆成多個 player。`omniplay` 不帶參數開啟選片畫面，`omniplay browse` 是同義指令。其他使用者指令是 `play <網址或 id>` 與 `login <服務>`。說明照 REQ-CLI-010 分 2 段。 | 執行 `omniplay --help`。第 1 段列出不帶參數的用法、`browse`、`play <網址或 id>`、`login <服務>`。第 2 段標「開發用」，列出所有 `test-*`。用 `tools/headless.sh` 執行 `omniplay --fake tests/fixtures/browse` 與 `omniplay browse --fake tests/fixtures/browse`，各在 5 秒內出現選片畫面。 | TD-RENAME-CLI |
+| REQ-CLI-050 | 產品只有 1 個使用者執行檔 `omniplay`。各服務是內部的來源模組，不拆成多個 player。`omniplay` 不帶參數開啟選片畫面，`omniplay browse` 是同義指令。其他使用者指令是 `play <網址或 id>` 與 `login <服務>`。說明照 REQ-CLI-010 分 2 段。 | 執行 `omniplay --help`。第 1 段列出不帶參數的用法、`browse`、`play <網址或 id>`、`login <服務>`。第 2 段標「開發用」，列出 `catalog` 與所有 `test-*`。用 `tools/headless.sh` 執行 `omniplay --fake tests/fixtures/browse` 與 `omniplay browse --fake tests/fixtures/browse`，各在 5 秒內出現選片畫面。 | TD-RENAME-CLI |
 | REQ-CLI-051 | `omniplay play` 依網址選服務。目前認得 Netflix 的 `/watch/<id>` 與 `/title/<id>` 網址。只給數字 id 時當作 Netflix。不認得的網址印 1 行錯誤，結束碼 2。 | `cargo test` 至少有這些案例：`https://www.netflix.com/watch/123`、`https://www.netflix.com/title/123`、`123` 都得到 Netflix 與 id `123`；`https://example.com/x` 與 `abc` 得到錯誤。執行 `omniplay play https://example.com/x`，stderr 只有 1 行錯誤，結束碼 2。 | TD-RENAME-CLI |
 | REQ-CLI-052 | `omniplay login <服務>` 取代 `nfview login`。目前只有 `netflix`。`omniplay login netflix` 的行為和 REQ-CLI-001 相同。沒給服務或服務不認得時，列出可用的服務，結束碼 2。 | 照 REQ-CLI-001 的驗收執行 `omniplay login netflix`，結果相同。執行 `omniplay login` 與 `omniplay login abc`，stderr 都列出 `netflix`，結束碼都是 2。 | TD-RENAME-CLI |
 | REQ-CLI-059 | 給使用者的環境變數改成 `OMNIPLAY_` 開頭，例如 `OMNIPLAY_SUB_BG_OPACITY`。舊名稱（例如 `NFVIEW_SUB_BG_OPACITY`）到 TD-ONEBIN-RMSHELL 之前仍有效。新舊都設定時用新的。開發與測試用的環境變數（`NFVIEW_FAKE_*`、`NFVIEW_INJECT_*`、`NFVIEW_UI_SCRIPT` 等）不改名。 | 照 REQ-PLAY-056 的截圖方法各做 1 次：只設 `OMNIPLAY_SUB_BG_OPACITY=60`、只設 `NFVIEW_SUB_BG_OPACITY=60`，結果都同 REQ-PLAY-056 的 (2)。設 `OMNIPLAY_SUB_BG_OPACITY=0` 與 `NFVIEW_SUB_BG_OPACITY=60`，結果同 REQ-PLAY-056 的 (1)。`tools/regress.sh` 不改環境變數名稱，全部 PASS。 | TD-RENAME-CLI |
@@ -101,3 +101,4 @@ REQ-CLI-021、022 已刪除，編號不重用。目錄搬移改由第 6 節的 R
 | 相容外殼 | shell 腳本，`login` 轉給 nfview，其他子指令結束碼 2。移除版本由 pm 決定，lead 建議 0.5.0 | lead 決定 57 |
 | 執行檔改名的時機 | TD-RENAME-CRATE 只改 crate、lib 與原始碼目錄，執行檔維持 `nfview`。執行檔、視窗標題、app id 在 TD-ONEBIN-TOOLS 改（REQ-CLI-062）。理由：regress、headless、hook、qa 腳本都依賴執行檔名稱。`--help` 與用法說明不觸發搬移 | lead 決定 58 補充（issue #89） |
 | 改名為 omniplay | 單一入口 `omniplay`，各服務是內部來源模組。`nfview` 相容外殼 0.4.0 保留、0.5.0 移除。給使用者的環境變數改成 `OMNIPLAY_`，開發用的不改，log 字串不改 | 使用者決定（coordinator 轉達）、pm（backlog TD-RENAME 列）、lead 決定 58 |
+| `catalog` 的位置 | `catalog` 列在說明的「開發用」段，不列在使用者指令段。REQ-CLI-010 與 050 一致 | lead（9fd1669，issue #123） |

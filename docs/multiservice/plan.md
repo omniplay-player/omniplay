@@ -155,3 +155,21 @@ pm 的決定見 `handoff/KICKOFF-pm.md`「pm 決定：多服務規畫第 6 節�
 - 測試一律把 `XDG_CONFIG_HOME` 設成新建的暫存目錄（例如 `mktemp -d`），不碰使用者的 `~/.config/nfplay/` 與 `~/.config/nfview/`。`msl::config_dir()` 已經讀 `XDG_CONFIG_HOME`。
 - 在暫存目錄放假的登入資料檔（內容是假值，例如 `{"test":true}`）。用 `touch` 改修改時間，觸發 REQ-MSV-042 的重新載入。
 - 真實的登入資料檔只由 nfplay、nfview 自己讀。agent 不讀、不印、不複製。
+
+## 10. roadmap 的研究任務（`docs/multiservice/roadmap.md`）
+
+roadmap 由 coordinator 起草，pm 維護排序。lead 依它規畫研究任務：
+
+1. **D0 是範本。** D0 的 9 個問題（第 3 節）就是每個服務的研究範本。D0 完成後，lead 把它整理成 `docs/multiservice/research-template.md`。之後每個服務的研究任務叫 `R-<服務 id>`，文件放 `docs/<服務 id>/research.md`。
+2. **先回答共用的問題。** 「本機 CDM 的 `DecryptAndDecodeFrame` 能不能處理 `cbcs`」對所有用 HLS 與 `cbcs` 的服務都相同。D0 回答後，其他服務的研究不再重查，只確認該服務用的加密模式。
+3. **一次最多 1 個研究任務。** 研究任務只讀公開資料，不需要帳號，但會占 swe 名額。v0.3.0、v0.4.0 的任務優先。
+4. **順序依 pm 的排序。** 使用者回覆訂閱哪些服務後，pm 排序，lead 依序派 `R-<服務 id>`。沒有訂閱的服務不做研究。
+5. **研究不可行時停止。** 結論是「只能走只解密的路徑」或「要繞過 license 規則」時，判定不可行，記在 roadmap，不尋找替代方法。
+
+### 待決定
+
+| 項目 | 問題 | 決定者 |
+|---|---|---|
+| 沒有 DRM 的內容 | roadmap 有沒有 DRM 的內容（YouTube 一般影片、Tubi 部分內容）。硬界線「影片只走 CDM `DecryptAndDecodeFrame`」是為了加密內容。沒有加密的內容能不能用 libav 直接解碼播放。 | coordinator 轉使用者 |
+| 片源查詢服務 | JustWatch、Reelgood 的 API 授權條款要確認。這不是播放服務，研究範本不適用，lead 另寫研究項目。 | pm 排序後 lead 規畫 |
+| 直播與 SSAI 廣告 | 直播頻道與伺服器插入廣告（SSAI）是另一套功能，現有 engine 沒有。排在最後，需要時另做架構研究。 | pm |

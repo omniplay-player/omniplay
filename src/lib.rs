@@ -9,6 +9,7 @@ pub mod ffdec;
 pub mod mp4;
 pub mod msl;
 pub mod netflix;
+pub mod netinject;
 pub mod nfsource;
 pub mod player;
 pub mod seek_index;

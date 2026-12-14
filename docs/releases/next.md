@@ -28,7 +28,7 @@
 - DEF-SUB-BG：字幕背景預設全透明，可用命令列參數與環境變數調整（使用者要求的需求變更，凍結的例外）。
 - DEF-RC2-SIGINT：nfplay 播放中收到 SIGINT 時 license 沒有釋放（v0.2.0 的缺陷，pick 到 `release/v0.2.0` 出 rc.3，lead 決定 48）。
 - 切線條件：上方「目標任務」全部合併到 main。
-- GitHub repo 改名（`wusung/netflix-player` 改成 `wusung/omniplay`）：coordinator 執行。v0.2.0 已 promote，pm 已通知 coordinator 開始（2026-12-14）。
+- GitHub repo 改名（`wusung/netflix-player` 改成 `wusung/omniplay`）：coordinator 已完成（2026-12-14）。舊網址由 GitHub 自動轉址。`gh` 指令用 `-R wusung/omniplay`。工具與文件裡其他 `netflix-player` 字樣（例如 `release.py` 的壓縮檔名稱）在 TD-ONEBIN-TOOLS 處理。
 - 0.3.0 rc 套件的追加項目（qa 在 rc 上做，pm 登錄）：
   - DEF-SUB-BG：REQ-PLAY-056 第 5 項的 CPU 數值。只記錄，不判定。swe 的低負載量測等 3600 秒逾時，沒有數值（issue #85 lead 留言）。量測照 `docs/workflow/measure.md`，用 `tools/lowload.sh --max 4`。底框不透明度 0 與 60 各量 1 次。
 - DEF-SEARCH：真實帳號搜尋全部沒有結果、影集只有 1 季（B1、B3 的缺陷，triage 查根因）。

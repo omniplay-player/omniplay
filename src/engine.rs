@@ -109,6 +109,16 @@ const V_LOW: usize = 1;
 /// How often a download thread waiting for response headers checks for a new request
 /// (plan C).
 const OPEN_POLL: Duration = Duration::from_millis(5);
+/// After a seek to less than this before the end of its fragment, the request for the next
+/// fragment goes out at once, beside the first one: its response time (TTFB 0.2-0.8 s) is
+/// not added when the next fragment is needed early. At 716 s the audio fragment ends
+/// 11 ms after the target (G6-SEEK-FIX2).
+const PREOPEN_US: i64 = 1_000_000;
+
+/// A fragment body being read.
+type Body = Box<dyn Read + Send>;
+/// Result of a request on its helper thread (`spawn_open`).
+type Opening = Receiver<Result<Body>>;
 
 pub struct Options {
     /// Stop after this many seconds of play.
@@ -1773,6 +1783,22 @@ fn download_job(
             tr.put(idx, TR_BYTES, g, b as u64);
         }
     }
+    // Seek close to the end of the first fragment: request the next one of the main file now.
+    let mut pre: Option<(usize, Opening)> = None;
+    if target != UNSET
+        && let Some((_, end)) = index.bounds_us(next)
+        && end - origin - target < PREOPEN_US
+        && next + 1 < n
+    {
+        let (a, u, x, i) = (agent.clone(), url.to_string(), ix.clone(), next + 1);
+        match spawn_open(idx, move || -> Result<Body> { Ok(Box::new(seek_index::open_fragment(&a, &u, &x.1, i, 0)?)) }) {
+            Ok(rx) => {
+                eprintln!("[engine] seek {} generation {g}: target {:.3}s before the end of its fragment, fragment {} requested now", STREAM[idx], (end - origin - target) as f64 / 1e6, i + 1);
+                pre = Some((i, rx));
+            }
+            Err(e) => eprintln!("[engine] seek {}: early request not started: {e:#}", STREAM[idx]),
+        }
+    }
     // One fragment: `Ok(None)` when it is complete, `Ok(Some(end))` when the job ends.
     let mut fetch = |furl: &str, fix: &Indexed, i: usize, seq: u32| -> Result<Option<JobEnd>> {
         let total = fix.1.fragments[i].size as usize;
@@ -1781,11 +1807,24 @@ fn download_job(
             return Ok(Some(JobEnd::Failed));
         }
         let mut rx = FragRx { seq, total, pos: 0, head: Vec::new(), buf: None };
-        let open = |pos: u64| -> Result<_> {
+        let mut early = match pre.take() {
+            Some((pi, rx)) if pi == i && furl == url => Some(rx),
+            other => {
+                pre = other;
+                None
+            }
+        };
+        let open = |pos: u64| -> Result<Option<Body>> {
             netinject::check(Scope::Media)?;
             sh.trace(idx, TR_REQ, g);
-            let (a, u, x) = (agent.clone(), furl.to_string(), fix.clone());
-            let r = open_interruptible(sh, idx, g, move || seek_index::open_fragment(&a, &u, &x.1, i, pos))?;
+            let r = match early.take() {
+                // The early request reads from the start; a reconnect makes a new one.
+                Some(rx) if pos == 0 => wait_open(sh, idx, g, &rx)?,
+                _ => {
+                    let (a, u, x) = (agent.clone(), furl.to_string(), fix.clone());
+                    open_interruptible(sh, idx, g, move || -> Result<Body> { Ok(Box::new(seek_index::open_fragment(&a, &u, &x.1, i, pos)?)) })?
+                }
+            };
             if r.is_some() {
                 sh.trace(idx, TR_TTFB, g);
             }
@@ -1854,10 +1893,20 @@ fn lowres_fragment(main: &SegIndex, origin: i64, next: usize, lix: &Indexed, tar
 /// helper ends on its own and drops its response, so that connection closes and does not go
 /// back to the agent's pool (a reused connection was not faster, `docs/perf/seek.md`).
 fn open_interruptible<R: Send + 'static>(sh: &Shared, idx: usize, g: u64, open: impl FnOnce() -> Result<R> + Send + 'static) -> Result<Option<R>> {
+    wait_open(sh, idx, g, &spawn_open(idx, open)?)
+}
+
+/// Start `open` on a helper thread (`open_interruptible`).
+fn spawn_open<R: Send + 'static>(idx: usize, open: impl FnOnce() -> Result<R> + Send + 'static) -> Result<Receiver<Result<R>>> {
     let (tx, rx) = mpsc::sync_channel(1);
     std::thread::Builder::new().name(format!("open-{}", STREAM[idx])).spawn(move || {
         let _ = tx.send(open());
     })?;
+    Ok(rx)
+}
+
+/// Wait for a request started by `spawn_open` (`open_interruptible`).
+fn wait_open<R>(sh: &Shared, idx: usize, g: u64, rx: &Receiver<Result<R>>) -> Result<Option<R>> {
     loop {
         match rx.recv_timeout(OPEN_POLL) {
             Ok(r) => return r.map(Some),

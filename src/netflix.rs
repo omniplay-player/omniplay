@@ -113,26 +113,139 @@ struct Negotiated {
     xid: String,
 }
 
-/// License retry policy. `first` is the first license try with the manifest's session:
-/// its release link and number of usable keys. With no usable key, the first license is
-/// released (when it has a link) before `retry` asks again with the title PSSH, so it does
-/// not hold a stream slot (E123). A failed first request has no license and no release.
-fn license_flow(
-    first: Result<(Option<Release>, usize)>,
-    release: impl FnOnce(&Release) -> Result<()>,
-    retry: impl FnOnce() -> Result<Option<Release>>,
-) -> Result<Option<Release>> {
-    match first {
-        Ok((r, n)) if n > 0 => return Ok(r),
-        Ok((r, _)) => match r.as_ref().map(release) {
-            Some(Ok(())) => eprintln!("first license had no usable key; released before retry"),
-            Some(Err(e)) => eprintln!("release before retry failed: {e:#}"),
-            None => eprintln!("first license had no usable key and no release link"),
-        },
+/// Log the result of a release. `after_error`: sent on an error path (G7-NET3).
+fn report_release(res: Result<()>, after_error: bool) {
+    match (res, after_error) {
+        (Ok(()), false) => eprintln!("license released"),
+        (Err(e), false) => eprintln!("license release failed: {e:#}"),
+        (Ok(()), true) => eprintln!("license released after error"),
+        (Err(e), true) => eprintln!("license release after error failed: {e:#}"),
+    }
+}
+
+/// A license the server has issued, from `msl.license` until it is handed on (`keep`) or
+/// released (`release`). Dropped in any other way (an error path), it sends the release.
+/// Each way takes the link out first, so one license is released at most once (E123).
+/// `LICENSE_HELD` is set while a link is held here.
+struct PendingRelease<F: Fn(&Release) -> Result<()>> {
+    link: Option<Release>,
+    send: F,
+}
+
+impl<F: Fn(&Release) -> Result<()>> PendingRelease<F> {
+    fn new(link: Option<Release>, send: F) -> Self {
+        if link.is_some() {
+            player::set_license_held(true);
+        }
+        PendingRelease { link, send }
+    }
+
+    /// Hand the license on; the caller releases it after playback.
+    fn keep(mut self) -> Option<Release> {
+        self.link.take()
+    }
+
+    /// Release now. `None`: the license has no release link.
+    fn release(mut self) -> Option<Result<()>> {
+        let r = self.link.take()?;
+        let res = (self.send)(&r);
+        player::set_license_held(false);
+        Some(res)
+    }
+}
+
+impl<F: Fn(&Release) -> Result<()>> Drop for PendingRelease<F> {
+    fn drop(&mut self) {
+        if let Some(r) = self.link.take() {
+            report_release((self.send)(&r), true);
+            player::set_license_held(false);
+        }
+    }
+}
+
+/// The network and CDM steps of the license exchange, replaceable in tests.
+trait LicenseSteps {
+    /// License request. The first try (`retry` false) uses the manifest's session and
+    /// challenge; the retry asks for a new challenge with the title PSSH.
+    fn request(&mut self, retry: bool) -> Result<(Vec<u8>, Option<Release>)>;
+    /// Apply the license to the CDM; returns the number of usable keys.
+    fn update(&mut self, lic: &[u8]) -> Result<usize>;
+}
+
+/// License retry policy. When the first license has no usable key, it is released (when it
+/// has a link) before the retry, so it does not hold a stream slot (E123). Every license
+/// the server issued and that is not returned is released before the error is (G7-NET3):
+/// `update` failed, or no usable key after the retry. A failed request has no license and
+/// no release.
+fn license_flow(s: &mut impl LicenseSteps, release: impl Fn(&Release) -> Result<()>) -> Result<Option<Release>> {
+    match s.request(false) {
+        Ok((lic, link)) => {
+            let first = PendingRelease::new(link, &release);
+            match s.update(&lic) {
+                Ok(n) if n > 0 => {
+                    eprintln!("license ok: {n} usable key(s)");
+                    return Ok(first.keep());
+                }
+                Ok(_) => match first.release() {
+                    Some(Ok(())) => eprintln!("first license had no usable key; released before retry"),
+                    Some(Err(e)) => eprintln!("release before retry failed: {e:#}"),
+                    None => eprintln!("first license had no usable key and no release link"),
+                },
+                Err(e) => {
+                    eprintln!("license with pre-init session failed ({e:#})");
+                    drop(first);
+                }
+            }
+        }
         Err(e) => eprintln!("license with pre-init session failed ({e:#})"),
     }
     eprintln!("retrying with title PSSH");
-    retry()
+    let (lic, link) = s.request(true).context("license request")?;
+    let second = PendingRelease::new(link, &release);
+    let n = s.update(&lic)?;
+    if n == 0 {
+        bail!("license applied but no usable keys");
+    }
+    eprintln!("license ok: {n} usable key(s)");
+    Ok(second.keep())
+}
+
+/// `LicenseSteps` with the real CDM and MSL.
+struct CdmLicense<'a> {
+    c: &'a mut Cdm,
+    msl: &'a Msl,
+    manifest: &'a Value,
+    href: &'a str,
+    challenge: &'a [u8],
+    sid: &'a str,
+    xid: &'a str,
+}
+
+impl LicenseSteps for CdmLicense<'_> {
+    fn request(&mut self, retry: bool) -> Result<(Vec<u8>, Option<Release>)> {
+        let (ch, sid) = if retry {
+            let pssh = B64.decode(self.manifest["video_tracks"][0]["drmHeader"]["bytes"].as_str().ok_or_else(|| anyhow!("no drmHeader"))?)?;
+            let ch = self.c.license_challenge(&pssh)?;
+            (ch, self.c.session_id().unwrap_or("session").to_string())
+        } else {
+            (self.challenge.to_vec(), self.sid.to_string())
+        };
+        let (lic, href) = self.msl.license(self.href, &ch, &sid, self.xid)?;
+        Ok((lic, href.map(|href| Release { href, sid })))
+    }
+
+    fn update(&mut self, lic: &[u8]) -> Result<usize> {
+        self.c.update(lic)?;
+        let keys = self.c.keys();
+        let n = keys.iter().filter(|(_, s)| *s == cdm::KEY_USABLE).count();
+        if n > 0 {
+            for (k, st) in keys { eprintln!("  key {} status {st}", k.iter().map(|b| format!("{b:02x}")).collect::<String>()); }
+            for t in self.manifest["video_tracks"].as_array().into_iter().flatten() {
+                eprintln!("  video drmHeader keyId {}", t["drmHeader"]["keyId"].as_str().and_then(|k| B64.decode(k).ok()).map(|k| k.iter().map(|b| format!("{b:02x}")).collect::<String>()).unwrap_or_default());
+            }
+        }
+        Ok(n)
+    }
 }
 
 /// Runs on the CDM thread: challenge -> manifest -> license.
@@ -144,39 +257,23 @@ fn negotiate(c: &mut Cdm, msl: &Msl, id: u64) -> Result<Negotiated> {
     let manifest = msl.manifest(id, &challenge, &sid, &xid).context("manifest request")?;
     eprintln!("manifest ok: movieId {} duration {} ms", manifest["movieId"], manifest["duration"]);
     let href = manifest["links"]["license"]["href"].as_str().ok_or_else(|| anyhow!("no license href"))?.to_string();
-
-    // First try: same session/challenge as the manifest request.
-    let rel = |h: Option<String>, sid: &str| h.map(|href| Release { href, sid: sid.to_string() });
-    let usable = |c: &Cdm| c.keys().iter().filter(|(_, s)| *s == cdm::KEY_USABLE).count();
-    let first = msl
-        .license(&href, &challenge, &sid, &xid)
-        .and_then(|(lic, r)| c.update(&lic).map(|_| (rel(r, &sid), usable(c))));
-    if let Ok((_, n)) = &first
-        && *n > 0
-    {
-        eprintln!("license ok: {n} usable key(s)");
-        for (k, st) in c.keys() { eprintln!("  key {} status {st}", k.iter().map(|b| format!("{b:02x}")).collect::<String>()); }
-        for t in manifest["video_tracks"].as_array().into_iter().flatten() {
-            eprintln!("  video drmHeader keyId {}", t["drmHeader"]["keyId"].as_str().and_then(|k| B64.decode(k).ok()).map(|k| k.iter().map(|b| format!("{b:02x}")).collect::<String>()).unwrap_or_default());
-        }
-    }
-    let release = license_flow(
-        first,
-        |r| msl.release(&r.href, &r.sid, &xid),
-        || {
-            let pssh = B64.decode(manifest["video_tracks"][0]["drmHeader"]["bytes"].as_str().ok_or_else(|| anyhow!("no drmHeader"))?)?;
-            let ch2 = c.license_challenge(&pssh)?;
-            let sid2 = c.session_id().unwrap_or("session").to_string();
-            let (lic, r) = msl.license(&href, &ch2, &sid2, &xid).context("license request")?;
-            c.update(&lic)?;
-            if usable(c) == 0 {
-                bail!("license applied but no usable keys");
-            }
-            eprintln!("license ok: {} usable key(s)", usable(c));
-            Ok(rel(r, &sid2))
-        },
-    )?;
+    let mut steps = CdmLicense { c, msl, manifest: &manifest, href: &href, challenge: &challenge, sid: &sid, xid: &xid };
+    let release = license_flow(&mut steps, |r| msl.release(&r.href, &r.sid, &xid))?;
     Ok(Negotiated { manifest, release, xid })
+}
+
+/// After `negotiate`: `run` picks the streams and plays. The license is then released
+/// once on every path: played, Ctrl-C, or `prepare` / `player::play` failed (G7-NET3).
+fn play_then_release(
+    link: Option<&Release>,
+    run: impl FnOnce() -> Result<()>,
+    release: impl FnOnce(&Release) -> Result<()>,
+) -> Result<()> {
+    let res = run();
+    if let Some(r) = link {
+        report_release(release(r), res.is_err());
+    }
+    res
 }
 
 pub fn play(arg: &str, cdm_path: &str, storage: std::path::PathBuf, mpv_opts: &[(&str, &str)]) -> Result<()> {
@@ -209,31 +306,32 @@ pub fn play(arg: &str, cdm_path: &str, storage: std::path::PathBuf, mpv_opts: &[
         eprintln!("interrupted before license");
         std::process::exit(INTERRUPTED_EXIT);
     };
-    let res = if player::interrupted() {
-        Ok(())
-    } else {
-        pick_streams(&n.manifest).and_then(|p| {
-            eprintln!("playing title {}", p.title);
-            player::play(
-                h.clone(),
-                player::Source::CdmDecode { url: p.video, fps: p.fps },
-                Some(player::Source::Decrypt(p.audio)),
-                p.subs.as_deref(),
-                mpv_opts,
-            )
-        })
-    };
-    // Also true when Ctrl-C came after this check but before mpv started (`player::play` returns early).
+    let res = play_then_release(
+        n.release.as_ref(),
+        || {
+            let res = if player::interrupted() {
+                Ok(())
+            } else {
+                pick_streams(&n.manifest).and_then(|p| {
+                    eprintln!("playing title {}", p.title);
+                    player::play(
+                        h.clone(),
+                        player::Source::CdmDecode { url: p.video, fps: p.fps },
+                        Some(player::Source::Decrypt(p.audio)),
+                        p.subs.as_deref(),
+                        mpv_opts,
+                    )
+                })
+            };
+            // Also true when Ctrl-C came after this check but before mpv started (`player::play` returns early).
+            if player::interrupted() {
+                eprintln!("interrupted before playback");
+            }
+            res
+        },
+        |r| msl.release(&r.href, &r.sid, &n.xid),
+    );
     let interrupted = player::interrupted();
-    if interrupted {
-        eprintln!("interrupted before playback");
-    }
-    if let Some(r) = &n.release {
-        match msl.release(&r.href, &r.sid, &n.xid) {
-            Ok(()) => eprintln!("license released"),
-            Err(e) => eprintln!("license release failed: {e:#}"),
-        }
-    }
     player::set_license_held(false);
     h.shutdown();
     if interrupted {
@@ -367,23 +465,52 @@ mod tests {
         Some(Release { href: href.into(), sid: "s1".into() })
     }
 
-    /// Runs `license_flow`; returns (released hrefs, retry calls, chosen release href).
+    /// One scripted license try: (request result, `update` result).
+    type Try = (Result<Option<Release>>, Result<usize>);
+
+    /// `LicenseSteps` that plays back scripted tries.
+    struct Fake {
+        tries: std::collections::VecDeque<Try>,
+        update: Option<Result<usize>>,
+        retries: u32,
+    }
+
+    impl LicenseSteps for Fake {
+        fn request(&mut self, retry: bool) -> Result<(Vec<u8>, Option<Release>)> {
+            self.retries += u32::from(retry);
+            let (req, upd) = self.tries.pop_front().expect("unexpected license request");
+            self.update = Some(upd);
+            req.map(|link| (vec![], link))
+        }
+        fn update(&mut self, _: &[u8]) -> Result<usize> {
+            self.update.take().expect("update without request")
+        }
+    }
+
+    /// Runs `license_flow`; returns (result href, released hrefs, retry calls).
+    fn run_flow(tries: Vec<Try>, release_ok: bool) -> (Result<Option<String>>, Vec<String>, u32) {
+        let released = std::cell::RefCell::new(Vec::new());
+        let mut s = Fake { tries: tries.into(), update: None, retries: 0 };
+        let r = license_flow(&mut s, |r| {
+            released.borrow_mut().push(r.href.clone());
+            if release_ok { Ok(()) } else { Err(anyhow!("HTTP 500")) }
+        });
+        assert!(s.tries.is_empty(), "scripted tries left over");
+        (r.map(|r| r.map(|r| r.href)), released.into_inner(), s.retries)
+    }
+
+    /// G7-NET2 helper: first try as given, the retry gets "/release2" with 1 usable key.
     fn flow(first: Result<(Option<Release>, usize)>, release_ok: bool) -> (Vec<String>, u32, Option<String>) {
-        let mut released = Vec::new();
-        let mut retries = 0;
-        let r = license_flow(
-            first,
-            |r| {
-                released.push(r.href.clone());
-                if release_ok { Ok(()) } else { Err(anyhow!("HTTP 500")) }
-            },
-            || {
-                retries += 1;
-                Ok(rel("/release2"))
-            },
-        )
-        .unwrap();
-        (released, retries, r.map(|r| r.href))
+        let first: Try = match first {
+            Ok((r, n)) => (Ok(r), Ok(n)),
+            Err(e) => (Err(e), Ok(0)),
+        };
+        let mut tries = vec![first];
+        if !matches!(tries[0], (Ok(_), Ok(n)) if n > 0) {
+            tries.push((Ok(rel("/release2")), Ok(1)));
+        }
+        let (r, released, retries) = run_flow(tries, release_ok);
+        (released, retries, r.unwrap())
     }
 
     #[test]
@@ -402,8 +529,66 @@ mod tests {
 
     #[test]
     fn retry_error_is_returned() {
-        let r = license_flow(Ok((rel("/release1"), 0)), |_| Ok(()), || bail!("license applied but no usable keys"));
+        // Second license issued but no usable key: error, and that license is released once.
+        let (r, released, retries) = run_flow(vec![(Ok(rel("/release1")), Ok(0)), (Ok(rel("/release2")), Ok(0))], true);
         assert!(r.is_err());
+        assert_eq!((released, retries), (vec!["/release1".into(), "/release2".into()], 1));
+    }
+
+    #[test]
+    fn first_update_failed_is_released_once() {
+        let (r, released, retries) =
+            run_flow(vec![(Ok(rel("/release1")), Err(anyhow!("update failed"))), (Ok(rel("/release2")), Ok(1))], true);
+        assert_eq!((r.unwrap(), released, retries), (Some("/release2".into()), vec!["/release1".into()], 1));
+        // Release fails: logged, still retried, not sent again.
+        let (r, released, _) =
+            run_flow(vec![(Ok(rel("/release1")), Err(anyhow!("update failed"))), (Ok(rel("/release2")), Ok(1))], false);
+        assert_eq!((r.unwrap(), released), (Some("/release2".into()), vec!["/release1".into()]));
+    }
+
+    #[test]
+    fn second_update_failed_is_released_once() {
+        let (r, released, _) = run_flow(vec![(Err(anyhow!("HTTP 400")), Ok(0)), (Ok(rel("/release2")), Err(anyhow!("update failed")))], true);
+        assert!(r.is_err());
+        assert_eq!(released, vec!["/release2".to_string()]);
+    }
+
+    #[test]
+    fn second_license_without_key_is_released_once() {
+        let (r, released, _) = run_flow(vec![(Err(anyhow!("HTTP 400")), Ok(0)), (Ok(rel("/release2")), Ok(0))], true);
+        assert_eq!(r.unwrap_err().to_string(), "license applied but no usable keys");
+        assert_eq!(released, vec!["/release2".to_string()]);
+    }
+
+    #[test]
+    fn failed_license_request_is_not_released() {
+        let (r, released, retries) = run_flow(vec![(Err(anyhow!("HTTP 400")), Ok(0)), (Err(anyhow!("HTTP 400")), Ok(0))], true);
+        assert!(r.is_err());
+        assert_eq!((released, retries), (vec![], 1));
+        // The retry's PSSH or challenge failed before any request: nothing to release either.
+        let (r, released, _) = run_flow(vec![(Ok(None), Ok(0)), (Err(anyhow!("no drmHeader")), Ok(0))], true);
+        assert!(r.is_err());
+        assert!(released.is_empty());
+    }
+
+    #[test]
+    fn prepare_failed_after_negotiate_is_released_once() {
+        let link = rel("/release1");
+        let mut released = 0;
+        let r = play_then_release(link.as_ref(), || prepare(&json!({}), None, "zh-Hant").map(|_| ()), |_| {
+            released += 1;
+            Ok(())
+        });
+        assert!(r.is_err());
+        assert_eq!(released, 1);
+        // Normal path: also exactly once.
+        let mut released = 0;
+        play_then_release(link.as_ref(), || Ok(()), |_| {
+            released += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(released, 1);
     }
 
     #[test]

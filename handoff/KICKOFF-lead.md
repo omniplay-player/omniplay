@@ -1022,3 +1022,35 @@ TD-ONEBIN-TOOLS 的範圍：
 **5. 研究範本。** D0 合併後，lead 把 9 個問題與第 12 節的實測表整理成 `docs/multiservice/research-template.md`，之後的 `R-<服務>` 照它做。
 
 **決定 59 補充：** D1-HLS 在 TD-RENAME-CRATE 合併後派。理由：要新增 `src/bin/nfview/commands/` 的測試指令，和 CRATE 的目錄改名衝突。
+
+### lead 決定 60：D1-HLS 的公開測試內容與開發指令（回覆 sa，a2893d4）
+
+來源：shaka-player `demo/common/assets.js`（commit `052bd0cd8c43`）。lead 已讀過 2 份主播放清單與 1 份分段清單（只讀播放清單，沒有下載分段或 license）。
+
+**1. HLS `cenc` 內容（REQ-DSN-022、023、025）：Angel One**
+- 主播放清單：`https://storage.googleapis.com/shaka-demo-assets/angel-one-widevine-hls/hls.m3u8`。
+- license：`https://proxy.uat.widevine.com/proxy`（Widevine 的公開測試伺服器，不需要 token）。
+- 內容特性：
+  - `METHOD=SAMPLE-AES-CTR`（`cenc`），Widevine `pssh` 在 `EXT-X-KEY` 的 data URI。
+  - 前 2 個分段沒有加密，接著 `EXT-X-DISCONTINUITY` 與 `EXT-X-KEY`。依決定 54，這是 clear lead，整部片走加密路徑，沒有加密的分段也走 CDM。
+  - `EXT-X-MAP` init 分段，每個分段 4 秒。
+  - 6 條音軌（含 6 聲道）、4 條 WebVTT 字幕（`SUBTITLES` 群組，分段的 `.vtt`）。
+- 用途：分段下載、`EXT-X-DISCONTINUITY` 的時間軸、跳轉、字幕合併。
+
+**2. HLS `cbcs` 內容（REQ-DSN-024，研究文件 T5）：Axinom**
+- 主播放清單：`https://media.axprod.net/TestVectors/MultiKey/Cmaf_h264_1080p_cbcs/manifest.m3u8`（D0 寫的是同一份內容的 `manifest.mpd`，HLS 版也公開）。
+- license：`https://drm-widevine-licensing.axprod.net/AcquireLicense`，要帶 `assets.js` 第 936 行起 `setExtraConfig` 裡的公開測試 token。
+- 內容特性：
+  - `METHOD=SAMPLE-AES` 加 Widevine `pssh`（`cbcs`）。多金鑰。
+  - `EXT-X-BYTERANGE`：單一檔案，用範圍取分段。每個分段 6 秒。
+- 用途：`cbcs` 的 `DecryptAndDecodeFrame` 驗證、`EXT-X-BYTERANGE`。
+
+**3. 登錄方式**
+- D1-HLS 的 swe 在 `src/testcontent.rs` 加 2 組常數（主播放清單網址、license 網址，Axinom 另加 token）。token 從 `assets.js` 複製，不寫進 log。
+- 2 組都算公開測試內容（決定 59 第 1 點），可以用 `shot=`。
+
+**4. 開發指令**
+- 新增 `test-hls <cenc|cbcs> [秒數]`，檔案 `src/bin/omniplay/commands/test_hls.rs`（TD-RENAME-CRATE 合併後的路徑）。lead 派工前建好空檔與 `commands/mod.rs` 的清單項目。
+- 播放與跳轉沿用 `test-play`、`test-seek` 的 `NFVIEW_UI_SCRIPT` 與 log 格式。
+- 一律經主 tree 的 `tools/headless.sh` 執行。
+- REQ-DSN-024 寫的「`test-video` 的 `cbcs` 版本」改成 `test-hls cbcs`。

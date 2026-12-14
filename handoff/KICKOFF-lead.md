@@ -722,3 +722,129 @@ G3-VIDEO（swe-2，最後驗收中）─┬─> G3-SYNC（swe-5）──> G5
   - 量測一律經 `tools/lowload.sh`（TD-LOADGATE），等到 load 真的低才量，`lowload=0` 的結果不採用。
   - 本專案自己的部分：量測期間（拿著 `nfperf.lock` 時）其他 swe 不要開始 `cargo build`。lowload.sh 合併後，lead 在派工單加這條規則。
   - 其他專案的負載不由本專案控制。量測一直等不到低負載時，lead 通知 coordinator，請使用者安排一段低負載的時間。
+
+### lead 紀錄：DOC-MEASURE 派工、決定 51 生效（2026-12-14）
+
+- TD-LOADGATE 已合併（b502547）。決定 51 的派工規則生效：拿著 `nfperf.lock` 量測時，其他 swe 不開始 `cargo build`。之後的派工單都寫這一條。已通知 swe-42、swe-43 合併 main 並改用 `tools/lowload.sh`。
+- DOC-MEASURE 派給 swe-52（issue #75），文件位置 `docs/workflow/measure.md`。只整理既有規則，矛盾列在「待決定」一節。
+
+### lead 決定 52：E123 驗收（REQ-PLAY-080、085）改用注入，真實帳號 E123 選做
+
+- 2026-12-14 qa 在網頁版播 2 個串流時執行 e1 兩次（第 2 次 14:27:03），都沒有 E123，license 正常取得與釋放。帳號的同時串流上限可能是 4 個，或網頁播放當時已暫停。
+- 注入已經存在，不用新增：`NFVIEW_FAKE_E123=<n>`（`src/testcontent.rs`，`docs/usage.md`）。只對公開測試內容有作用，不送請求到 Netflix。G7-RETRY 已用它驗過重試畫面與流程（`docs/qa/G7-RETRY.md`）。
+- 技術判斷：
+  - 注入涵蓋 E123 之後的路徑：中文訊息、結束、license 狀態、「重試」按鈕、同一個程序內重新取得 license。
+  - 注入不涵蓋「Netflix 真正的 E123 回應被解析成 E123」這一段。這一段只能用真實帳號驗證。
+- 做法：
+  - REQ-PLAY-080、085 的畫面與重試，用 `NFVIEW_FAKE_E123` 在測試內容上驗收。
+  - 真實帳號 E123 改為選做。使用者確認串流上限並在上限個裝置同時播放後，coordinator 通知 lead，lead 再排 e1、e2。
+  - 驗收條件的文字寫的是「先在網頁版播放占住名額」。改不改條件由 pm 與 sa 決定，lead 只提出技術判斷。
+- qa 先恢復 G7-PLAY 原排程（租約到 15:50）。
+
+### lead 決定 53：`docs/workflow/measure.md` 第 7 節「待決定」6 項
+
+來源：PR #76（DOC-MEASURE，head de49524）第 7 節。這裡的「判定量測」指用來判定效能類驗收條件的量測，例如 CPU、記憶體、丟棄畫面、跳轉時間。功能測試不算。
+
+1. **`partial=1`：** 不用來判定 REQ-PLAY-100、101、REQ-BRW-062。`partial=1` 表示程序在量測中結束，樣本數比要求的少。重跑，播放時間加長。結果只記錄在報告裡。
+2. **`lowload.sh` 與 `measure.sh` 的組合：** 播放和量測寫在同一個指令裡，整個交給 `lowload.sh` 執行。這樣等鎖與等 load 的時間不會吃掉播放時間。播放時間 ≥ 啟動等待秒數 + 量測秒數 + 10 秒。`docs/test-reports/B3-PLAY.md` 的「多 15 s 以上」是舊版 `measure.sh` 的注意事項，不再適用。
+3. **`pending=1` 與 `[ui]` 的 `superseded`：**
+   - `[ui] ... seek done` 行的單字 `superseded` 和 `test-seek` 的 `superseded=1` 意思相同，套用決定 47 的 A 類、B 類規則。
+   - `pending=1` 的行（程式結束時事件還沒完成）不計入，也不算 FAIL。`pending=1` 與 B 類合計超過 20% 時整次重跑。
+4. **視窗不可被蓋住：** 不再需要。量測一律經 `tools/headless.sh`，私有顯示上沒有其他視窗。這條只適用於使用者桌面上的手動測試，本專案不在桌面測試。
+5. **`regress.sh` 的 REQ 編號：** 腳本的 `REQ-PLAY-112` 是標錯，要改成 REQ-PLAY-102。`test-play 30` 是回歸比較，不是 REQ-PLAY-102 的驗收（驗收要 60 秒），維持 30 秒。請 pm 登錄 1 個小任務改這行說明。
+6. **負載門檻：** 判定量測一律經 `tools/lowload.sh`，用預設 `--max 4`，不可調高。`lowload=0` 的結果不採用。`--wait` 逾時一直等不到低負載時，照決定 51 通知 coordinator。功能測試不需要 lowload。
+
+後續：pm 判斷是否登錄文件任務，把本決定寫進 `docs/workflow/measure.md`，並移除第 7 節對應的項目。
+
+### lead 紀錄：DEF-E123-MSG 訊息定稿（2026-12-14）
+
+- E123 訊息定稿：「同時播放的名額已滿（E123），無法播放。請停止其他裝置上的播放，再按「重試」。名額可能要幾分鐘才會釋放。仍然顯示這則訊息時，請再按一次「重試」。」
+- swe 名額 3/3，下一個空出的名額派 DEF-E123-MSG。派工單要 swe 列出沒有「重試」按鈕卻會顯示這則訊息的路徑。
+
+### lead 紀錄：G6-SEEK Redo 的重派方式（2026-12-14）
+
+- pm 判 G6-SEEK Redo（v0.2.0，跳轉時間超標，f628b37）。
+- TD-SEEK-LATENCY（swe-43，issue #57）只做研究與量測，不是修正。它完成後（`docs/perf/seek.md`），lead 從它列的改法中選 1 個，另開修正任務派 swe。
+- 修正合併後，qa 用 main 依 `docs/workflow/measure.md` 重測 G6-SEEK 的條件（判定量測一律經 `tools/lowload.sh`）。G6-SEEK 與修正任務排進下一版，由 pm 登錄目標版號。
+
+### lead 決定 54：沒有 DRM 的內容可以用 libav 解碼
+
+- 來源：使用者把「沒有 DRM 的內容能不能不走 CDM、改用 libav 直接解碼」交給 lead 與 sa 決定（coordinator 轉達，2026-12-14）。加密內容的界線不變。
+- 決定：可以，條件如下。
+  1. **只限完全沒有加密的串流。** 判斷依據是串流本身，不是服務名稱或設定：
+     - MP4／DASH：沒有 `pssh`、`tenc`、`sinf`、`encv`、`enca`，manifest 沒有 `ContentProtection`。
+     - HLS：沒有 `#EXT-X-KEY` 與 `#EXT-X-SESSION-KEY`，或它們的 `METHOD` 是 `NONE`。
+     - 判斷寫成 1 個函式，有單元測試。任何 1 項加密訊號出現，就只能走 CDM 的路徑。
+  2. **有加密的內容一律不用 libav 解密或解碼。** 包含非 DRM 的加密（HLS `AES-128`、`SAMPLE-AES`、ClearKey）。這些方式要程式自己拿到內容金鑰，違反「不取出金鑰」。遇到時判定「不支援」，顯示錯誤，不嘗試。
+  3. **不改道。** 服務對這部片提供的是加密串流時，CDM 路徑失敗就是失敗。不改用 libav，也不另外尋找不加密的串流來繞過。
+  4. **其他界線照舊：** 解碼後的畫面與音訊只留在程序記憶體中，不寫檔，不經管線送到其他程序。只接有正式授權的服務。
+  5. **廣告：** 服務在串流中插入的廣告（SSAI）照原樣播放。不移除、不跳過、不改寫廣告片段。
+- 影響：Tubi 等免費服務、YouTube 一般影片可以排研究。研究範本加 1 項：「每種內容的加密狀態，與判斷方式」。engine 要新增 libav 視訊解碼的路徑，列在第 1 個用到它的服務的開發任務裡，CPU 成本在該任務量測。
+- sa：修改 AGENTS.md 硬界線與需求的文字。`docs/multiservice/plan.md` 第 10 節由 lead 更新。
+- 補充（採用 sa 提案，`handoff/KICKOFF-sa.md`「sa 提案給 lead（沒有 DRM 的內容改用 libav 解碼）」）：
+  - 加密標示加上分段的 `senc`。manifest 與分段都要檢查。
+  - 整部片同一條路徑：只要有 1 個分段或 manifest 有加密標示，整部片走 CDM。Widevine 內容開頭不加密的分段（clear lead）也走 CDM，不改走 libav。播放中不切換路徑。
+  - 不把分段存到磁碟。
+  - log 的 `[video]` 行印 `path=cdm` 或 `path=clear`（採用這個名稱），qa 與 review 用它檢查。
+  - 相依套件：沿用現有的 libav 繫結，不加新套件，不加 feature flag。判斷函式與 `path=` 欄位是 engine 的一般功能，不依服務開關。
+  - AGENTS.md 的文字採用 sa 的建議文字。
+
+### lead 紀錄：研究任務佇列（2026-12-14）
+
+- 派工順序（swe 名額空出時，依序取第 1 個沒有相依的任務）：
+  1. D0（Disney+，0.4.0，也是研究範本的來源）。
+  2. P0（Netflix 設定檔，0.4.0）。
+  3. TD-MULTISRC（0.4.0，等 DEF-SUB-BG、DEF-RELEASE-LOG 合併）。
+  4. R-prime → R-hbomax → R-viki → R-tubi → …（依 `docs/multiservice/roadmap.md` 3.2 節，一次最多 1 個，等 D0 完成、研究範本寫好才開始）。
+- v0.3.0 的任務（G6-SEEK-FIX2 等）永遠排在這個佇列前面。
+
+### lead 決定 55：平台 DRM 的硬界線
+
+- 來源：使用者要做全原生 player（coordinator 轉達，2026-12-14）。pm 要求 lead 與 sa 改界線：平台 DRM（MediaDrm、FairPlay、PlayReady、EME）把解密後的資料送進平台的受保護解碼器，和現在的「影片只走 CDM `DecryptAndDecodeFrame`」不同。規畫見 `docs/platforms/plan.md`。
+- 決定：允許平台 DRM，條件如下。
+  1. **加密影片只走 2 種路徑：**
+     - Widevine CDM 函式庫的 `DecryptAndDecodeFrame`（Linux 現況；Windows、macOS 如果研究可行）。
+     - 平台的受保護播放管線：Android 的 MediaDrm 加 MediaCodec（MediaCrypto）或 Media3；Apple 的 AVContentKeySession 加 AVPlayer；Windows 的 Media Foundation 加 PlayReady；Tizen、webOS 的 EME 加 `<video>`；Roku 的平台播放器。
+  2. **不用會把解密後的樣本交回程式的 API。** 例如 Android `MediaDrm.CryptoSession` 的解密函式、CDM 的影片只解密路徑。
+  3. **不偽造身分。** 不偽造官方 App 的 App id、簽章或憑證，不偽造裝置資訊、安全等級、VMP 簽章。服務的 license 伺服器拒絕時，該平台判定不可行。
+  4. **其他界線照舊：** 不取出、不印出、不儲存金鑰。程式拿到的解碼後畫面只留在本程序記憶體中（路徑 B、C 的畫面不會回到程式）。介面不放商標。沒有加密的內容照 lead 決定 54。
+- sa：修改 AGENTS.md 硬界線與需求的文字。lead 的規畫寫在 `docs/platforms/plan.md` 第 3 節。
+- 補充（使用者，2026-12-14）：Linux 優先。Linux player 的任務（v0.3.0、v0.4.0、多服務、設定檔）永遠排在平台研究前面。其他 9 個平台的 `X0-<平台 id>` 依市佔率由高到低，順序以 pm 更新的 roadmap 與 `docs/platforms/plan.md` 為準。研究名額照 pm 的決定（`R-*` 與 `X0-*` 是否共用）。
+- 更新（pm，57c5140）：研究名額 2 個，不共用：服務研究 1 個（D0、P0、`R-*` 依序），平台研究 1 個（`X0-android` → `X0-ios` → `X0-windows` → `X0-androidtv` → `X0-firetv` → `X0-tizen` → `X0-macos` → `X0-webos` → `X0-roku` → `X0-tvos`）。研究名額也占 swe 名額（最多 3 個）。swe 名額空出時，開發任務優先（G6-SEEK-FIX2、TD-MULTISRC 等），沒有可派的開發任務時才派研究，同時最多 1 個服務研究、1 個平台研究。
+
+### lead 決定 56：「不偽造身分」的範圍，與現有 Linux 路線的關係
+
+- 來源：coordinator 要求釐清（2026-12-14）。現況：`src/msl.rs:18` 的 `UA` 是 Linux 上的 Chrome（`X11; Linux x86_64 ... Chrome/108`）。ESN 用網站給網頁用戶端的前綴，後段是每次握手新產生的亂數（`src/msl.rs:305`），和瀏覽器的做法相同。CDM 是 Chrome 在 Linux 上的 Widevine CDM，沒有修改，安全等級 L3。
+- 判定：**現有 Linux 路線不算偽造身分。** 理由：
+  1. 本程式實作的是網頁用戶端的公開協定，用的是網頁用戶端的 CDM。服務看到的身分（Linux 上的 Chrome、網頁 ESN、L3 CDM）和實際的執行環境一致。
+  2. 裝置證明（CDM 的憑證與 license 請求的簽章）由未修改的 CDM 自己產生，本程式不碰。
+  3. 服務依這個身分給的條件（例如 Linux 網頁版的解析度上限）照單全收。
+- 界線的範圍：
+
+| 可以 | 不可以 |
+|---|---|
+| 使用服務網頁用戶端的公開協定（瀏覽器實際送出的請求格式）。 | 假冒官方 App：App id、App 簽章或憑證、App 專用的 API 金鑰或端點身分。 |
+| 使用未修改的 CDM 或平台 DRM。裝置證明由它們自己產生。 | 修改 CDM 或平台 DRM、竄改它們的輸出，或偽造 VMP 簽章。 |
+| User-Agent 寫實際使用的瀏覽器家族與實際的作業系統。用 Chrome 的 CDM 時寫 Chrome。在 Linux 上執行時寫 Linux。 | User-Agent 或其他欄位宣稱不同的作業系統或瀏覽器，換取較高的解析度或不同的待遇（例如在 Linux 上宣稱 Windows 或 Edge）。 |
+| ESN 用服務給該類用戶端的前綴，後段照該用戶端的規則產生。 | 使用其他裝置類型、特定型號或認證裝置的 ESN 前綴（例如電視、Android 裝置的前綴）。 |
+| 原生平台（Android、Apple 等）：照該平台瀏覽器的公開協定與平台 DRM，身分欄位寫實際的作業系統。服務只接受官方 App 時，判定不可行。 | 宣稱較高的安全等級、HDCP 等級或裝置能力。 |
+
+- `UA` 的版本號（Chrome 108）只是相容性用的字串，不影響身分類別。之後更新版本號可以，作業系統與瀏覽器家族不可以改。
+- sa：把上表寫進 AGENTS.md 硬界線（精簡成 2～3 行並引用本決定）與 `docs/requirements/platforms.md` 的共通界線。
+- 確認（回覆 sa，914403f）：sa 寫進 AGENTS.md 與 REQ-XPL-025 的解釋，lead 確認採用，「待 lead 確認」可以移除。
+- 「串流規格不超過網頁用戶端在該平台能取得的規格」的意思（lead 定義）：
+  - 判斷對象是**用戶端宣告的能力**，也就是 manifest 請求的 `profiles`。不宣告該平台的網頁用戶端沒有的編碼能力（例如 Linux 上的 Chrome 沒有 HEVC、HDR、AV1 高階、Dolby 多聲道）。
+  - 伺服器依這個身分回傳的串流與 license，照單全收。伺服器給哪個解析度，就是服務對這個身分的決定，不算超過。程式不為了更高解析度改宣告能力或身分。
+  - 官方網頁介面自己加的限制（例如畫面上的畫質選單）不是 license 規則，不在這條範圍內。
+- 現況核對：`src/msl.rs:469-475` 的 `profiles` 是 H.264 main 與 high（到 L4.0）、VP9 profile 0、HE-AAC 雙聲道、`webvtt-lssdh-ios8`、BIF。和參考實作在 Linux 上的預設組合相同（`docs/player/msl.md` 8.3 節：VP9 profile 2、HEVC、AV1 關閉），都是 Linux 上 Chrome 能解碼的格式。沒有宣告 HEVC、HDR、AV1、多聲道。`src/netflix.rs:396` `MAX_HEIGHT = 1080` 是從伺服器回傳的串流中選擇的上限，不是宣告。結論：Linux 版在範圍內。
+- 之後新增 `profiles`（例如 AV1、多聲道）前，先確認 Linux 上的 Chrome 也宣告這些能力，寫進派工單，review 檢查。
+
+### lead 紀錄：nfperf.lock 被 sccache server 占住（2026-12-14 18:2x）
+
+- 現象：所有量測卡在等 `nfperf.lock`。`/proc/locks` 的持有者 pid 23721 已經結束，但 sccache server（pid 50018）的 fd 3 指向這個鎖，鎖一直沒有釋放。swe-58 回報（swe-58 scratchpad `nfperf-lock-leak.md`）。
+- 根因：有人用 `flock /home/foxdie/.cache/nfperf.lock cargo build` 包住 build（swe-42 的 `progress3.md`：「build 包在 `flock nfperf.lock` 裡」）。`flock <檔案> <指令>` 預設把鎖的 fd 留給指令。cargo 啟動的 sccache server 變成常駐程序，繼承了這個 fd，所以 build 結束後鎖仍在。`tools/lowload.sh` 已經對指令關閉鎖的 fd（`{lfd}>&-`），沒有這個問題。
+- 處理：等目前的 build 結束後，lead 執行 `sccache --stop-server`，再從沒有鎖 fd 的環境用 `SCCACHE_IDLE_TIMEOUT=0` 啟動常駐的 sccache server，之後的 build 共用它，不會在鎖底下產生新的 server。
+- 規則（補充決定 51）：
+  1. build 不拿 `nfperf.lock`。build 前只檢查：`flock -n /home/foxdie/.cache/nfperf.lock true`，失敗就等。
+  2. 量測一律用 `tools/lowload.sh`。不要直接用 `flock <檔案> <指令>`；非用不可時加 `-o`（`flock -o`，執行指令前關閉鎖的 fd）。
+  3. 舊派工單寫的 `flock /home/foxdie/.cache/nfperf.lock <指令>` 改成 `tools/lowload.sh -- <指令>`。

@@ -72,3 +72,22 @@ strace -f -e trace=openat,creat,rename,renameat2 -o full.strace ./target/release
 
 - 完整播放的 peak 是 1.663，超過 1.0。`src/audio.rs` 的 callback 沒有限幅，可能削波。由 lead 決定要不要修。
 - 完整播放的差距是 512 frames。小於條件的 1024，但尾端沒有修剪。
+
+## v0.2.0-rc.2 重測
+
+- **版本：** v0.2.0-rc.2（`e66788a`）
+- **執行檔：** `~/.local/bin/nfview-rc`（`/home/foxdie/.local/opt/nfplay/v0.2.0-rc.2/nfview`）
+- **日期：** 2026-12-14 17:23～17:38
+- **執行環境：** 主 tree 的 `tools/headless.sh`，聲音送 `nfnull`。
+- **結論：** 條件 2～5 PASS。條件 1 仍待人耳確認。
+
+| 項目 | 結果 | 證據 |
+|---|---|---|
+| 2 20 秒 PCM 與音軌差距 | PASS | `diff=+0.00ms (+0 frames @48k)`，`samples=938` |
+| 3 時鐘最大誤差 < 50 ms | PASS | 20 秒：0.7 ms。完整播放：34.2 ms |
+| 4 完整播放 | PASS | `diff=+10.67ms (+512 frames @48k)`，小於 1 個 AAC frame（1024 樣本） |
+| 5 不寫檔 | PASS | 完整播放的寫入只有 `/dev/null`、`/dev/tty`、`/proc/self/task/N/comm` |
+
+- v0.2.0-rc.1 時（load 約 15）完整播放的時鐘最大誤差是 141.3 ms。rc.2 時 load 較低，是 34.2 ms。
+
+原始資料：`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc022/`（本機，沒有 commit）。

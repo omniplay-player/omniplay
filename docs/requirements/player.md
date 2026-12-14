@@ -25,7 +25,7 @@
 - 聲音的驗收讀程式內統計，不靠耳朵。設 `NFVIEW_AUDIO_STATS=1` 執行，播放器每秒在 log 印 1 行 `[audio] stats`，欄位有 `frames`、`rms_src`、`rms_out`、`gain`、`track`。第一次出現聲音時印 `[audio] first sound unix=<unix 時間>`。靜音狀態看 `[ui]` 行的 `muted=true` 或 `muted=false`。量法來源是 lead 決定 27 與 30。
 - 音量、靜音、暫停、播放、跳轉、切換音軌之後的第一行 `[audio] stats` 是混合值，略過不判。驗收條件中的「每一行」從事件後第二行算起。
 - 跳轉恢復時間看 log 中 `[seek]` 行的 `resume_ms`。每次跳轉都記錄 `resume_ms`，qa 報告列出全部數值與最大值。目標在 fragment 開頭時，`resume_ms` ≤ 1000。其他目標的 `resume_ms` ≤ 3000。Sintel 的 fragment 開頭是 4 秒的整數倍。暫停中跳轉改看 `frame_ms`，意思是從跳轉到交出第一張目標畫面的時間，上限和 `resume_ms` 相同。恢復時間受網路速度與內容的關鍵畫格間隔限制，量法來源是 lead 決定 35 與 pm 決定（`handoff/KICKOFF-pm.md`）。G7 用 Netflix 實測時，qa 另外記錄 `resume_ms`。
-- 網路中斷一律用 `NFVIEW_INJECT_NET_ERR=<開始秒數>:<持續秒數>[:<範圍>]` 模擬。秒數從程序啟動起算。這段時間內，該範圍的請求不送出，直接失敗。範圍是 `all`（預設）、`media`、`msl`、`catalog`，可用逗號列多個。不可切斷本機網路，例如不可執行 `nmcli networking off`。量法來源是 lead 決定 30 與 31。
+- 網路中斷一律用 `NFVIEW_INJECT_NET_ERR=<開始秒數>:<持續秒數>[:<範圍>]` 模擬。秒數從程序啟動起算。這段時間內，該範圍的請求不送出，直接失敗。範圍是 `all`（預設）、`media`、`msl`、`catalog`，可用逗號列多個。0.4.0 起，`catalog` 是所有服務的目錄，`catalog.<服務 id>` 是單一服務的目錄（`docs/multiservice/plan.md` 第 9 節）。不可切斷本機網路，例如不可執行 `nmcli networking off`。量法來源是 lead 決定 30 與 31。
 - 不可錄 `nfnull` 的 monitor。錄音等於把解密後的音訊送給其他程序。
 - 音質與嘴型等主觀項目，每個正式版由使用者用 `nfview-rc` 人工確認 1 次。
 
@@ -84,6 +84,13 @@
 | REQ-PLAY-053 | 字幕時間正確。 | Sintel 英文字幕與 `tests/fixtures/subs/zh-Hant.vtt` 各取 10 句，對照 WebVTT 時間。每句出現與消失時間相差小於 100 ms。Netflix 部分由 qa 對照網頁版。 | G4 |
 | REQ-PLAY-054 | 中文字幕正常顯示，`<i>`、`<b>` 標記與 `line:`、`position:` 定位生效。 | 用 `tests/fixtures/subs/zh-Hant.vtt` 播放含這些標記的字幕片段。中文字形完整，沒有方框。斜體、粗體、位置都正確。 | G4 |
 | REQ-PLAY-055 | 系統沒有 Noto Sans CJK 時，播放器顯示警告並改用預設字型。 | 在沒有 Noto Sans CJK 的環境執行 `nfview test-play`。stderr 出現字型警告，播放繼續。 | G4 |
+| REQ-PLAY-056 | 字幕底框預設全透明（不透明度 0%）。使用者可用命令列參數 `--sub-bg-opacity <0-100>` 或環境變數 `NFVIEW_SUB_BG_OPACITY` 設定底框的不透明度，單位是百分比。兩者都設定時，命令列參數優先。數值不合法時，播放器在 stderr 印警告，改用 0，播放繼續。所有畫字幕的路徑都套用這個設定。 | 用 `tools/headless.sh ./target/release/nfview test-play --subs tests/fixtures/subs/zh-Hant.vtt` 停在有字幕的畫面，取程式內截圖。同一畫面關閉字幕再取 1 張，當作底圖。量測區是底框範圍內、文字以外的像素。(1) 不帶參數：量測區的平均亮度和底圖相差 ≤ 2（0～255 階）。(2) `--sub-bg-opacity 60`：量測區的平均亮度是底圖的 40%，誤差 ±3 階。設 `NFVIEW_SUB_BG_OPACITY=60` 的結果相同。(3) 同時設 `NFVIEW_SUB_BG_OPACITY=60` 與 `--sub-bg-opacity 0`，結果同 (1)。(4) `--sub-bg-opacity 150` 與 `--sub-bg-opacity abc`：stderr 有警告，結果同 (1)。(5) `nfview play --fake` 與 browse 播放重做 (1) 與 (2)。(6) REQ-PLAY-054 回歸通過。 | G5 |
+
+REQ-PLAY-056 是需求變更，來源是使用者要求（coordinator 轉達，issue #85 DEF-SUB-BG）與 pm 決定（`handoff/KICKOFF-pm.md`）。舊設計是每行白字加約 60% 的黑底（`docs/gui/spec.md`「加描邊或半透明底」）。本條目屬於 v0.3.0，不放進 `release/v0.2.0`。
+
+參數名稱 `--sub-bg-opacity` 與 `NFVIEW_SUB_BG_OPACITY` 由 lead 定案。量測區與截圖的取得方法見 issue #85 的 lead 留言。截圖只用公開測試內容。播放中用選單調整不在本條目範圍。
+
+全透明時，亮畫面上的字幕可能看不清。要不要加描邊或陰影，由 lead 評估 CPU 成本後決定，本條目不要求。
 
 ## 7. 音軌
 
@@ -115,14 +122,22 @@
 
 | REQ-ID | 敘述 | 驗收條件 | 里程碑 |
 |---|---|---|---|
-| REQ-PLAY-080 | Netflix 回傳 E123（同時播放名額已滿）時，播放器顯示中文訊息後結束，license 已釋放。訊息說明原因（同時播放名額已滿）與動作（關閉其他裝置的播放後，重新執行指令）。 | qa 先在網頁版播放占住名額，再執行 `nfview play <id>`。畫面顯示 E123 訊息，程序結束。log 有 `license released`，或沒有取得 license。關閉網頁版後重新執行，10 秒內開始播放。 | G7 |
+| REQ-PLAY-080 | Netflix 回傳 E123（同時播放名額已滿）時，播放器顯示中文訊息。訊息說明原因（同時播放名額已滿）與動作（停止其他裝置上的播放，再按「重試」）。訊息文字見表下的「E123 訊息定稿」。使用者關閉視窗或按 `Q` 時，程序結束，license 已釋放。 | 執行 `NFVIEW_FAKE_E123=1 tools/headless.sh ./target/release/nfview play --fake`。畫面顯示 E123 訊息，文字和「E123 訊息定稿」完全相同。按 `Q`，程序結束。log 有 `license released`，或沒有取得 license。不設 `NFVIEW_FAKE_E123` 重新執行，10 秒內開始播放。選做：qa 用真實帳號在名額已滿時執行 `nfview play <id>`，結果相同。 | G7 |
 | REQ-PLAY-081 | 網路中斷時，播放器重試 3 次。3 次都失敗時，暫停並顯示訊息。 | 設 `NFVIEW_INJECT_NET_ERR=20:30`，播放測試內容。log 有 3 次重試，接著畫面暫停並顯示網路中斷訊息。 | G6 |
 | REQ-PLAY-082 | 網路恢復後，使用者可從暫停位置繼續播放。 | 接續 REQ-PLAY-081。注入的失敗時段結束後，按播放鍵。5 秒內從暫停位置恢復播放。 | G6 |
 | REQ-PLAY-083 | CDM 解碼錯誤時，播放器跳過該 fragment 並記錄次數。連續 3 個 fragment 失敗時，停止播放並顯示訊息。 | 用測試建置注入解碼錯誤。1 次錯誤時播放繼續，log 記錄次數。連續 3 次錯誤時播放停止，畫面顯示訊息。 | G3 |
 | REQ-PLAY-084 | 錯誤訊息使用中文，說明原因與使用者能做的動作。訊息不含金鑰、cookie 或 token。 | 觸發 REQ-PLAY-080 到 REQ-PLAY-083 的錯誤。每則訊息有原因與動作。用 `rg` 搜尋訊息文字，沒有金鑰或 cookie 內容。 | G7 |
-| REQ-PLAY-085 | E123 訊息畫面有「重試」按鈕。使用者按「重試」後，播放器在同一個程序內重新取得 license。 | qa 先在網頁版播放占住名額，再執行 `nfview play <id>`。關閉網頁版後按「重試」，10 秒內開始播放。log 中前一次的 license 只釋放 1 次。 | G7 |
+| REQ-PLAY-085 | E123 訊息畫面有「重試」按鈕。使用者按「重試」後，播放器在同一個程序內重新取得 license。 | 執行 `NFVIEW_FAKE_E123=1 tools/headless.sh ./target/release/nfview play --fake`，出現 E123 訊息後按「重試」。從 log 的 `[play] retry after E123 (attempt n)` 起算，10 秒內開始播放。判定看同一個 attempt 的 `[play] playing after retry (attempt n)` 行，`start_ms` ≤ 10000。「重試」按鈕有 10 秒的防連按間隔。按鍵到重試送出的等待時間不計入。log 中前一次的 license 只釋放 1 次。選做：qa 用真實帳號在名額已滿時執行 `nfview play <id>`，關閉其他裝置的播放後按「重試」，結果相同。 | G7 |
 
-REQ-PLAY-080 屬於 v0.2.0（任務 G7-PLAY）。REQ-PLAY-085 屬於 v0.3.0（任務 G7-RETRY），和 B3-PLAY 一起實測。來源是 pm 決定（`handoff/KICKOFF-pm.md`）。
+REQ-PLAY-080 在 v0.2.0（任務 G7-PLAY）的行為是顯示訊息後結束，動作是「關閉其他裝置的播放後，重新執行指令」。v0.3.0 起畫面有「重試」按鈕，訊息的動作改成指向按鈕（任務 DEF-E123-MSG）。訊息文字由 lead 定稿（`handoff/KICKOFF-lead.md`）。本條目寫的是 v0.3.0 起的行為。v0.2.0 的 rc 沒有 `NFVIEW_FAKE_E123`，所以 v0.2.0 不要求本條目的 rc 實測。
+
+REQ-PLAY-085 屬於 v0.3.0（任務 G7-RETRY），和 B3-PLAY 一起實測。來源是 pm 決定（`handoff/KICKOFF-pm.md`）。
+
+E123 訊息定稿：
+
+> 同時播放的名額已滿（E123），無法播放。請停止其他裝置上的播放，再按「重試」。名額可能要幾分鐘才會釋放。仍然顯示這則訊息時，請再按一次「重試」。
+
+REQ-PLAY-080、085 的必做驗收用 `NFVIEW_FAKE_E123=<n>` 注入。測試內容的前 `<n>` 次授權請求直接回傳 E123，不送請求到 Netflix。注入涵蓋 E123 之後的訊息、結束、license 狀態與重試。注入不涵蓋「播放器把 Netflix 真正的 E123 回應解析成 E123」這一段，它用真實帳號的選做項目驗證。選做項目由使用者確認串流上限後，lead 排程。來源是 lead 決定 52。
 
 ## 10. 結束時釋放 license
 
@@ -148,9 +163,9 @@ REQ-PLAY-080 屬於 v0.2.0（任務 G7-PLAY）。REQ-PLAY-085 屬於 v0.3.0（�
 | REQ-ID | 敘述 | 驗收條件 | 里程碑 |
 |---|---|---|---|
 | REQ-PLAY-110 | 播放器不取出、不印出、不儲存內容金鑰。 | review 審查 diff，沒有讀取或輸出金鑰的程式碼。播放後用 `rg` 搜尋 log 與 stderr，沒有金鑰內容。 | G3 |
-| REQ-PLAY-111 | 影片只走 CDM `DecryptAndDecodeFrame`。播放器不讓 CDM 只解密影片，不繞過 license 規則。 | review 審查 diff，影片路徑只呼叫 `DecryptAndDecodeFrame`。 | G3 |
+| REQ-PLAY-111 | 加密內容的影片只走 CDM `DecryptAndDecodeFrame`。播放器不讓 CDM 只解密影片，不繞過 license 規則。Netflix 與 Sintel 都是加密內容。沒有加密的內容另見 REQ-CLR-001～007。其他平台的受保護播放管線另見 REQ-XPL-021（lead 決定 55）。 | review 審查 diff，影片路徑只呼叫 `DecryptAndDecodeFrame`。 | G3 |
 | REQ-PLAY-112 | 解碼後的畫面與解密後的音訊只留在本程序記憶體中。播放器不寫檔，不經管線送到其他程序。 | 播放 60 秒時執行 `ls -l /proc/<pid>/fd`。除了 GPU、音訊裝置、網路連線與 log，沒有開啟的檔案或管線。 | G3 |
-| REQ-PLAY-113 | 程式執行期間，只有 3 個目錄會出現新檔案：`~/.config/nfplay/`（cookie、MSL 金鑰）、`$XDG_DATA_HOME/nfplay/cdm/`（CDM 裝置憑證，只在第一次佈建時寫入）、`$XDG_CACHE_HOME/nfview/posters/`（海報圖片，第二階段）。 | 播放前建立時間戳記檔，播放 60 秒後執行 `fd --newer <時間戳記檔> . ~ /tmp`。結果只有這 3 個目錄的檔案。海報目錄的檔案依 REQ-BRW-071 檢查。 | G7 |
+| REQ-PLAY-113 | 程式執行期間，只有 3 個目錄會出現新檔案：`~/.config/nfplay/`（cookie、MSL 金鑰）、`$XDG_DATA_HOME/nfplay/cdm/`（CDM 裝置憑證，只在第一次佈建時寫入）、`$XDG_CACHE_HOME/nfview/posters/`（海報圖片，第二階段）。 | 播放前建立時間戳記檔，播放 60 秒後執行 `fd --newer <時間戳記檔> . ~ /tmp`。結果只有這 3 個目錄的檔案。海報目錄的檔案依 REQ-BRW-071 檢查。0.4.0 起另加 2 個目錄，見 REQ-MSV-063。 | G7 |
 | REQ-PLAY-114 | log 不含 cookie、MSL 金鑰與內容金鑰。 | qa 播放 1 集後，用 cookie 名稱與 MSL 欄位名稱搜尋 log。0 筆結果。 | G7 |
 | REQ-PLAY-115 | 介面不使用 Netflix 的商標、logo 與品牌配色。 | review 檢查介面截圖與資源檔。沒有 Netflix 字樣、logo 或品牌紅色。 | G5 |
 

@@ -1,0 +1,164 @@
+# 多服務需求（Disney+ 與合併選片畫面）
+
+本文件寫出多服務與設定檔選擇的需求，每條都可驗收。來源是 coordinator 轉達的使用者需求（2026-12-14）與 `tasks/backlog.md` 的 D0、M1～M6、P0、P1 列。版本是 0.4.0。用詞與條目格式和 `docs/requirements/player.md` 相同。
+
+## 前提
+
+- D0 研究結果決定 Disney+ 播放與 Disney+ 目錄是否可行。D0 判定某一項不可行時，pm 依結論刪除或修改對應條目。
+- Disney+ 播放的任務由 lead 在 D0 之後拆分。本文件暫用里程碑 D1 表示這些任務，pm 登錄後 sa 再對齊名稱。
+- 含 Netflix 或 Disney+ 的驗收只由 qa 執行。播放前向 lead 申請這個服務的租約。
+- 能用注入驗收的項目，必做驗收用注入。真實帳號的項目寫成選做，或依 `docs/workflow/release.md`「自主出版」處理。
+- 開視窗或出聲音的驗收一律用主 tree 的 `tools/headless.sh <指令>` 執行。截圖用程式內部輸出的畫面。
+- 技術做法見 `docs/multiservice/plan.md`。第 7 節定了設定檔與目錄快取的位置與內容。
+- 服務 id、log 欄位、注入變數、重新登入的輸入方式依 `docs/multiservice/plan.md` 第 9 節。服務 id 是 `netflix` 與 `disney`，log 欄位是 `service=<服務 id>`。
+
+## 用詞
+
+| 詞 | 意思 |
+|---|---|
+| 服務 | 提供影片的串流服務。目前是 Netflix 與 Disney+ |
+| 已加入的服務 | 使用者在選片畫面保留的服務。移除的服務不算 |
+| 服務設定檔 | `$XDG_CONFIG_HOME/nfview/services.json`。沒有設定 `XDG_CONFIG_HOME` 時，用 `~/.config/nfview/services.json` |
+| 選片畫面 | `nfview browse` 的首頁、搜尋頁與詳細頁 |
+| 來源標示 | 寫出片子屬於哪個服務的純文字，例如「Netflix」「Disney+」。片名旁的標籤與首頁分區的標題都是來源標示 |
+| 登入提示 | 和服務登入有關的提示，例如「請重新登入 Netflix」 |
+| 登入資料 | 播放器連線到服務用的 cookie 或 token。存在本機設定目錄，播放器以外的程序不讀 |
+| 登入失效 | 服務拒絕目前的登入資料，例如 cookie 過期 |
+| 目錄快取 | `$XDG_CACHE_HOME/nfview/catalog/<服務>/<設定檔 id 的雜湊>/home.json`。內容是最後一次成功取得的首頁，用來在登入失效時列出片子 |
+| 設定檔 | 服務帳號下的使用者設定檔（profile），例如網頁版「誰在看？」畫面的項目。每個設定檔屬於 1 個服務 |
+| 設定檔選單 | 選擇設定檔的 GUI 畫面與選單，多服務共用 |
+
+## 1. Disney+ 研究
+
+| REQ-ID | 敘述 | 驗收條件 | 里程碑 |
+|---|---|---|---|
+| REQ-DSN-001 | 研究文件回答 8 個問題：(1) 登入與 token 的取得、更新、失效；(2) HLS（m3u8）串流格式與分段的取得方式；(3) cbcs 加密能否只走 CDM `DecryptAndDecodeFrame`，engine 要改哪些部分；(4) license 請求的格式與 release；(5) Linux 上 Widevine L3 的最高解析度；(6) 目錄 API（首頁、詳細、季與集、搜尋、繼續觀看、海報）；(7) 同時播放名額與錯誤碼；(8) 設定檔 API：列出、切換、PIN 鎖。 | 檢查研究文件（位置由 lead 定，建議 `docs/disney/research.md`）。8 項各有結論（可行、不可行、要實測）與來源。 | D0 |
+| REQ-DSN-002 | 研究文件列出不可行或風險高的項目，每項有替代做法。研究文件也列出要使用者帳號實測的項目與步驟。 | 檢查研究文件。結論是「不可行」或「要實測」的每一項都有替代做法或實測步驟。 | D0 |
+| REQ-DSN-003 | 研究只讀公開文件與開源程式。研究期間不送請求到 Disney+，不登入，不取出金鑰。研究文件沒有 token、cookie 或金鑰的實際值。 | review 檢查研究文件與 D0 的 commit。沒有違反 AGENTS.md 硬界線的做法。用 `rg 'eyJ|Bearer [A-Za-z0-9]'` 搜尋研究文件，0 筆結果。`sttc_lint` 0 finding。 | D0 |
+
+## 2. Disney+ 播放
+
+| REQ-ID | 敘述 | 驗收條件 | 里程碑 |
+|---|---|---|---|
+| REQ-DSN-010 | 播放器從命令列接受 Disney+ 網址或 id，開啟視窗並開始播放。影片只走 CDM `DecryptAndDecodeFrame`。 | qa 執行 `nfview play <Disney+ 網址>` 與 `nfview play <Disney+ id>` 各 1 次。兩次都在 10 秒內出現畫面與聲音。播放 60 秒，log 沒有解碼錯誤。 | D1 |
+| REQ-DSN-011 | 播放器使用 license 允許的最高解析度，並在 log 印出解析度。 | qa 播放 1 部電影 60 秒。log 的解析度和研究文件第 (5) 項的結論相同。qa 報告記錄解析度數值。 | D1 |
+| REQ-DSN-012 | Disney+ 的播放控制和 Netflix 相同：播放與暫停、跳轉、音量與靜音、全螢幕、字幕、音軌、快捷鍵。 | qa 用 1 部 Disney+ 電影執行 REQ-PLAY-010、020、030、040、050、060、070 的驗收。7 項都通過。跳轉的「fragment 開頭」改成 HLS 分段開頭。 | D1 |
+| REQ-DSN-013 | 播放結束、按 `Q`、按 `Esc`、關閉視窗、Ctrl-C 時，播放器釋放 Disney+ 的 license。 | qa 用每種方式各結束 1 次。log 有 `license released`。每次結束後立刻再播同一部，不出現名額已滿的錯誤。 | D1 |
+| REQ-DSN-014 | Disney+ 回傳名額已滿、地區限制、登入失效的錯誤時，播放器顯示中文訊息，說明原因與動作。訊息不寫服務名稱。 | 錯誤碼依研究文件第 (7) 項。播放公開測試內容，用 `NFVIEW_FAKE_LICENSE_ERR=disney:quota`、`disney:region`、`disney:auth` 逐一注入 3 種錯誤，畫面各顯示對應的訊息。選做：qa 用真實帳號遇到錯誤時核對訊息。 | D1 |
+
+## 3. 多來源目錄與首頁
+
+| REQ-ID | 敘述 | 驗收條件 | 里程碑 |
+|---|---|---|---|
+| REQ-MSV-001 | 目錄改成多來源介面。每個片名記錄所屬的服務。首頁依服務分區，每個已加入的服務各自有幾排。 | 兩個服務都登入，執行 `nfview browse`。首頁有 2 個分區，每區有服務名稱的標題。qa 比對每區前 3 排的排名與片名，和該服務網頁版相同。 | M1 |
+| REQ-MSV-002 | 首頁的分區順序固定：Netflix 在前，Disney+ 在後。一個服務的目錄載入較慢時，另一個服務的分區先顯示。 | 設 `NFVIEW_INJECT_NET_DELAY=0:30:10000:catalog.disney` 執行 `nfview browse`。5 秒內出現 Netflix 分區。Disney+ 分區顯示載入中，延遲結束後 5 秒內出現。 | M1 |
+| REQ-MSV-003 | 同一部片在兩個服務都有時，播放器不合併，兩個片名分別出現在各自的分區。 | qa 找 1 部兩個服務都有的片子。兩個分區各有 1 個片名，各自的來源標示正確。 | M1 |
+| REQ-MSV-004 | 來源標示只用文字，不用 logo、圖示或品牌配色。 | review 檢查選片畫面截圖與資源檔。來源標示是純文字，沒有 logo、圖示，文字顏色和其他介面文字相同。 | M1 |
+
+## 4. 合併搜尋
+
+| REQ-ID | 敘述 | 驗收條件 | 里程碑 |
+|---|---|---|---|
+| REQ-MSV-010 | 搜尋同時查所有已加入的服務。每個結果有來源標示。 | 兩個服務都登入，用 3 個中文與 3 個英文關鍵字搜尋。每次 3 秒內出現結果。每個結果都有來源標示。每個服務的前 5 個結果和該服務網頁版相同。 | M2 |
+| REQ-MSV-011 | 一個服務的搜尋失敗時，另一個服務的結果照常顯示。畫面提示失敗的服務。 | 設 `NFVIEW_INJECT_NET_ERR=0:60:catalog.disney`，再搜尋。3 秒內出現 Netflix 的結果，畫面提示 Disney+ 搜尋失敗。改用 `catalog.netflix` 重做 1 次，結果相反。 | M2 |
+| REQ-MSV-012 | 搜尋結果依服務分組，不合併同名的片子。 | 用 REQ-MSV-003 的片名搜尋。結果有 2 筆，來源標示不同。 | M2 |
+
+## 5. 播放分派
+
+| REQ-ID | 敘述 | 驗收條件 | 里程碑 |
+|---|---|---|---|
+| REQ-MSV-020 | 使用者點選片子後，播放器走這部片所屬服務的播放與 license 流程。 | qa 從首頁與搜尋結果各點選 1 部 Netflix 片與 1 部 Disney+ 片。log 的 `service=` 欄位和來源標示相同（`service=netflix` 或 `service=disney`）。4 次都在 10 秒內開始播放。 | M3 |
+| REQ-MSV-021 | 播放結束或按 `Esc` 後，回到點選前的選片畫面。立刻再播另一個服務的片子，兩邊都不出現名額已滿的錯誤。 | qa 播放 Netflix 片 60 秒，按 `Esc`，再播放 Disney+ 片 60 秒。log 有 2 次 `license released`。 | M3 |
+
+## 6. 租約工具
+
+| REQ-ID | 敘述 | 驗收條件 | 里程碑 |
+|---|---|---|---|
+| REQ-MSV-030 | `tools/nflease.py` 依服務分別計算租約。每個服務同一時間最多 1 個租約，兩個服務的租約可以同時存在。 | lead 把 Netflix 租約發給 A，再把 Disney+ 租約發給 B，兩次都成功。再發第 2 個 Netflix 租約，工具拒絕並印出目前的持有者。`status` 列出 2 個服務的持有者。 | M4 |
+| REQ-MSV-031 | Netflix 的現有規則不變：同一時間 1 個租約，播完檢查 license 已釋放。 | 用 M4 之前的 `tools/nflease.py` 使用方式執行 `grant`、`run`、`return`。結果和 M4 之前相同。 | M4 |
+
+## 7. 登入失效
+
+| REQ-ID | 敘述 | 驗收條件 | 里程碑 |
+|---|---|---|---|
+| REQ-MSV-040 | 一個服務登入失效時，選片畫面照樣列出這個服務的片子。片子來自目錄快取。分區顯示「登入已失效」與目錄快取的取得時間。目錄快取超過 7 天或不存在時，分區只顯示登入提示與「重新登入」按鈕。 | 先正常執行 `nfview browse` 1 次，產生目錄快取。設注入變數 `NFVIEW_FAKE_AUTH_EXPIRED=disney` 再執行。Netflix 分區正常。Disney+ 分區列出目錄快取的片子，顯示「登入已失效」與取得時間，時間和快取檔的取得時間相同。把快取檔的取得時間改成 8 天前，再執行 1 次，Disney+ 分區只有登入提示與按鈕。刪除快取檔，結果相同。對 Netflix 重做 1 次。 | M5 |
+| REQ-MSV-041 | 使用者點選登入失效服務的片子時，播放器開啟這個服務的重新登入畫面。畫面有 3 項：登入提示、要在終端機執行的登入指令、「重新檢查」與「取消」按鈕。畫面不放帳號密碼的輸入欄位。使用者在終端機執行登入指令，自己輸入登入資料。 | 用 REQ-MSV-040 的注入點選 1 部 Disney+ 片。1 秒內出現重新登入畫面，登入提示寫出 Disney+，指令和 D0 結論相同。對 Netflix 重做 1 次，指令是 `nfplay login`。畫面沒有文字輸入欄位。按「取消」，回到選片畫面。 | M5 |
+| REQ-MSV-042 | 重新登入畫面開啟期間，播放器每 2 秒檢查這個服務的登入資料檔有沒有更新。檢查只看修改時間，不讀內容。登入資料檔有更新或使用者按「重新檢查」時，播放器重新載入登入資料，再試 1 次。 | 用測試用的登入資料檔（路徑由 lead 寫在派工內容），不動真實的登入資料檔。開啟重新登入畫面後，更新測試檔的修改時間。3 秒內 log 有重新載入的紀錄。按「重新檢查」，1 秒內 log 有重新載入的紀錄。review 檢查程式碼：檢查更新只讀修改時間。 | M5 |
+| REQ-MSV-043 | 重新登入成功後，播放器回到選片畫面並開始播放使用者點選的片子，不用重新啟動程式。 | 選做：使用者用 `nfview-rc` 人工確認時，在終端機執行登入指令並輸入真實的登入資料。10 秒內開始播放點選的片子。分區的「登入已失效」消失。 | M5 |
+| REQ-MSV-044 | 目錄快取只有片名、id、排名、海報網址（不含查詢參數）與取得時間。目錄快取不含 cookie、token、`authURL`、金鑰。每次成功取得首頁後，播放器覆寫目錄快取。 | 兩個服務都正常執行 1 次 `nfview browse`。用 `jq` 列出快取檔的欄位，只有上述 5 種。用 cookie 名稱、`authURL`、`eyJ`、`Bearer` 與 `?` 搜尋快取檔，0 筆結果。 | M5 |
+
+## 8. 移除與加回服務
+
+| REQ-ID | 敘述 | 驗收條件 | 里程碑 |
+|---|---|---|---|
+| REQ-MSV-050 | 使用者可以從選片畫面移除一個服務。移除後，這個服務的分區與搜尋結果消失。設定存在服務設定檔，保留到下次啟動。 | 移除 Disney+。1 秒內 Disney+ 分區消失。搜尋 REQ-MSV-003 的片名，只有 Netflix 的結果。結束後重新執行 `nfview browse`，仍然沒有 Disney+。服務設定檔中 Disney+ 的 `enabled` 是 `false`。 | M6 |
+| REQ-MSV-054 | 服務設定檔權限 0600，不含登入資料。服務設定檔不存在時，所有已登入的服務都算加入。 | 移除再加回 Disney+ 後，`stat -c %a` 輸出 `600`。用 cookie 名稱、`eyJ`、`Bearer` 搜尋服務設定檔，0 筆結果。刪除服務設定檔再執行 `nfview browse`，兩個分區都出現。 | M6 |
+| REQ-MSV-051 | 移除服務只把服務設定檔的 `enabled` 改成 `false`，不刪除登入資料。移除前的確認畫面寫明「登入資料保留，加回時不用重新登入」。 | 移除 Disney+ 前，確認畫面有這句話。移除後，用 `stat -c '%Y %s'` 檢查 Disney+ 登入資料檔，修改時間和大小不變。 | M6 |
+| REQ-MSV-052 | 使用者可以加回移除的服務。登入資料仍然有效時，不用重新登入。登入資料失效時，走 REQ-MSV-041 的重新登入畫面。 | 加回 Disney+。5 秒內出現 Disney+ 分區，不出現重新登入畫面。設 `NFVIEW_FAKE_AUTH_EXPIRED=disney` 再移除、加回 1 次，出現重新登入畫面。 | M6 |
+| REQ-MSV-053 | 所有服務都移除時，選片畫面顯示訊息與「加入服務」按鈕，不顯示錯誤。 | 移除 Netflix 與 Disney+。畫面顯示訊息與「加入服務」按鈕，log 沒有錯誤。按鈕列出 2 個服務。 | M6 |
+
+## 9. 安全界線
+
+| REQ-ID | 敘述 | 驗收條件 | 里程碑 |
+|---|---|---|---|
+| REQ-MSV-060 | Disney+ 適用 Netflix 的硬界線：只走 CDM、不取出金鑰、解碼後的畫面與解密後的音訊不離開本程序、不讀取 Disney+ 登入資料檔以外的帳號資料。 | review 檢查 Disney+ 相關的程式碼。沒有違反 AGENTS.md 硬界線的做法。 | D1 |
+| REQ-MSV-061 | log、issue、PR、qa 報告不含 Disney+ 的 token、cookie 或金鑰。 | 每個 D1、M 系列任務的 qa 報告附上搜尋結果：用 `rg 'eyJ|Bearer [A-Za-z0-9]'` 搜尋 log，0 筆結果。 | D1 |
+| REQ-MSV-062 | 介面不使用 Netflix 與 Disney+ 的商標、logo 與品牌配色。海報是內容提供的圖片，可以顯示。 | review 檢查選片畫面、播放畫面、重新登入畫面的截圖與資源檔。沒有 logo、品牌配色。服務名稱只出現在來源標示與登入提示。其他訊息照 DEF-BRAND-TEXT 不寫服務名稱。 | M1 |
+| REQ-MSV-063 | 0.4.0 起，程式執行期間會出現新檔案的目錄比 REQ-PLAY-113 多 2 個：服務設定檔的目錄 `~/.config/nfview/`、目錄快取的目錄 `$XDG_CACHE_HOME/nfview/catalog/`。Disney+ 的登入資料與 CDM 檔案位置依 D0 結論，由 lead 補列。 | 照 REQ-PLAY-113 的方法，瀏覽、移除與加回服務、播放 60 秒後執行 `fd --newer`。結果只有 REQ-PLAY-113 的目錄與這 2 個目錄的檔案。 | M6 |
+
+## 10. 設定檔選擇
+
+設定檔選單多服務共用。P1 做多服務共用的資料結構與 Netflix 的 catalog、MSL。P2 做多服務共用的畫面：選擇畫面、切換選單、PIN 輸入框。Disney+ 的設定檔由 D0 之後拆分的 Disney+ 任務接上同一個選單，本節暫用里程碑 D1 表示。選擇與切換一律在 GUI 的選單完成，不可只靠命令列參數或環境變數。
+
+| REQ-ID | 敘述 | 驗收條件 | 里程碑 |
+|---|---|---|---|
+| REQ-PRF-001 | 研究文件說明 Netflix 設定檔的 5 件事：(1) 取得設定檔清單（名稱、是否兒童、是否有 PIN、頭像）；(2) 切換的請求與回應，切換後 catalog、MSL、進度回報要帶什麼；(3) PIN 的驗證流程與錯誤回應；(4) 切換會不會影響其他裝置正在播放的 session；(5) 要用真實帳號實測的項目與步驟。研究只讀參考實作，不送請求到 Netflix。 | 檢查 `docs/catalog/api.md` 新增的設定檔一節。5 項各有結論與來源。`sttc_lint` 0 finding。 | P0 |
+| REQ-PRF-010 | 一個已加入的服務還沒有記住的設定檔時，第一次開選片畫面前，播放器顯示這個服務的設定檔選單。選單標題寫服務名稱，列出帳號下所有設定檔的名稱，有 PIN 的設定檔有鎖的標示。使用者用滑鼠或鍵盤選擇。 | 刪除服務設定檔，執行 `tools/headless.sh ./target/release/nfview browse --fake tests/fixtures/browse`。5 秒內出現設定檔選單，項目和假資料的設定檔清單相同（2 個以上，含 1 個有 PIN）。用滑鼠選 1 個沒有 PIN 的設定檔，5 秒內出現首頁。刪除服務設定檔再做 1 次，改用方向鍵與 `Enter` 選擇，結果相同。 | P2 |
+| REQ-PRF-011 | 播放器記住每個服務上次選的設定檔，下次啟動直接使用，不顯示設定檔選單。記住的內容只有設定檔 id，存在服務設定檔這個服務的 `profile` 欄位。 | 做完 REQ-PRF-010 後結束，再執行 `tools/headless.sh ./target/release/nfview browse --fake tests/fixtures/browse`。不出現設定檔選單，5 秒內出現首頁，首頁是上次選的設定檔的資料。用 `jq` 讀服務設定檔，`profile` 欄位是選定的設定檔 id，沒有 PIN 與設定檔名稱。 | P2 |
+| REQ-PRF-012 | 記住的設定檔已不在帳號的設定檔清單中時，播放器顯示設定檔選單，不顯示錯誤。 | 把服務設定檔的 `profile` 改成假資料中沒有的 id，執行 `tools/headless.sh ./target/release/nfview browse --fake tests/fixtures/browse`。5 秒內出現設定檔選單，log 沒有錯誤。 | P2 |
+| REQ-PRF-013 | 選片畫面上，每個服務有自己的設定檔切換選單。切換只影響這個服務的分區與搜尋結果。切換後不顯示上一個設定檔的資料，包含目錄快取。 | 執行 `tools/headless.sh ./target/release/nfview browse --fake tests/fixtures/browse`，從切換選單換到另一個沒有 PIN 的設定檔。5 秒內分區換成新設定檔的假資料，沒有上一個設定檔的片名。服務設定檔的 `profile` 更新成新的 id。目錄快取的路徑用設定檔 id 的雜湊，`fd` 列出的路徑沒有明文 id。 | P2 |
+| REQ-PRF-014 | 目錄、繼續觀看、清單、播放進度回報與 license 都用選定的設定檔。 | `cargo test` 用假的 HTTP 回應檢查：切換後的每種請求都帶選定的設定檔。選做：qa 用 2 個沒有 PIN 的設定檔 A 與 B，在 B 播放 1 集 60 秒。網頁版 B 的「繼續觀看」有這一集，A 沒有。 | P1 |
+| REQ-PRF-015 | 選擇有 PIN 的設定檔時，選單顯示 PIN 輸入框，輸入的字元遮蔽。PIN 正確時切換。PIN 錯誤時顯示訊息，使用者可以再輸入或取消。取消時保留原來的設定檔。 | 執行 `tools/headless.sh ./target/release/nfview browse --fake tests/fixtures/browse`，選假資料中有 PIN 的設定檔。輸入錯誤的 PIN，畫面顯示錯誤訊息，仍在 PIN 輸入框。按「取消」，回到原來的設定檔。再選 1 次，輸入假資料的正確 PIN，5 秒內出現這個設定檔的首頁。輸入時畫面只顯示遮罩字元。 | P2 |
+| REQ-PRF-016 | PIN 只在 GUI 的輸入框輸入。播放器不把 PIN 寫進 log、檔案、錯誤訊息，不接受從命令列參數或環境變數傳入 PIN。PIN 送出請求後，播放器從記憶體清除 PIN。 | 做完 REQ-PRF-015 後，用假資料的正確 PIN 與錯誤 PIN 搜尋 log、服務設定檔與目錄快取，0 筆結果。review 檢查程式碼：PIN 只傳給驗證請求，送出後清除，沒有讀取 PIN 的參數或環境變數。 | P2 |
+| REQ-PRF-017 | log 不含設定檔 id。設定檔名稱可以顯示在畫面上。 | 做完 REQ-PRF-010～015 後，用假資料的所有設定檔 id 搜尋 log，0 筆結果。 | P1 |
+| REQ-PRF-018 | Netflix 真實帳號的設定檔清單和網頁版相同，選定的設定檔用在目錄。 | qa 執行 `nfview browse`（真實帳號，刪除服務設定檔）。設定檔選單的名稱和網頁版「誰在看？」相同。選 1 個沒有 PIN 的設定檔，首頁前 3 排和網頁版同一設定檔相同。有 PIN 的設定檔由使用者用 `nfview-rc` 人工確認，不擋出版。 | P2 |
+| REQ-PRF-030 | 每個服務的目錄介面可以列出帳號下的設定檔。每個設定檔有 id、名稱、是否兒童、是否有 PIN。 | `cargo test` 用假的 HTTP 回應檢查：列出的設定檔和假回應的內容相同，數量 2 個以上，含 1 個有 PIN。 | P1 |
+| REQ-PRF-031 | 播放器把每個服務選定的設定檔 id 寫進服務設定檔這個服務的 `profile` 欄位，啟動時讀回。記住的 id 不在設定檔清單中時，回傳「要重新選擇」的結果，不回傳錯誤。 | `cargo test` 檢查：寫入後讀回的 id 相同。服務設定檔只多 `profile` 欄位，沒有 PIN 與設定檔名稱，權限 0600。讀回的 id 不在假清單中時，結果是「要重新選擇」。 | P1 |
+| REQ-PRF-032 | 目錄快取與 browse 的快取鍵包含設定檔。目錄快取的路徑用設定檔 id 的雜湊，不用明文 id。 | `cargo test` 檢查：2 個設定檔的快取路徑不同，路徑字串不含假資料的設定檔 id。切換設定檔後，讀快取只得到新設定檔的資料。 | P1 |
+| REQ-PRF-033 | 目錄介面可以用 PIN 切換到有 PIN 的設定檔。PIN 正確時切換成功。PIN 錯誤時回傳「PIN 錯誤」的結果，和其他錯誤分開。PIN 只傳給驗證請求，送出後從記憶體清除。 | `cargo test` 用假的 HTTP 回應檢查正確與錯誤的 PIN 各 1 次，結果符合敘述。review 檢查程式碼：PIN 不寫 log、不寫檔、不進錯誤訊息，送出後清除。 | P1 |
+| REQ-PRF-020 | Disney+ 用同一個設定檔選單。兩個服務都沒有記住的設定檔時，播放器依序顯示 Netflix 與 Disney+ 的選單。每個服務分別記住與切換設定檔。 | 兩個服務都登入，刪除服務設定檔，執行 `nfview browse`。先後出現 2 個選單，標題分別寫 Netflix 與 Disney+。選完後服務設定檔有 2 個 `profile` 欄位。切換 Disney+ 的設定檔後，Netflix 分區的片名不變。REQ-PRF-012、015、016、017 對 Disney+ 重做，結果相同。 | D1 |
+
+## 11. 沒有加密的內容
+
+來源是 lead 決定 54（`handoff/KICKOFF-lead.md`）。沒有加密的內容可以用 libav 在本程序內解碼。加密內容的界線不變。
+
+libav 解碼路徑由第 1 個用到它的服務任務實作。依 `docs/multiservice/roadmap.md` 第 5 節，暫定是 Tubi 的開發任務，本節里程碑暫寫「Tubi（暫定）」。R-tubi 研究確認後，pm 通知最終任務 ID，sa 再對齊。路徑不加新的相依套件，不加 feature flag。
+
+用詞：
+
+- 加密訊號：MP4 與 DASH 的 `pssh`、`tenc`、`sinf`、`encv`、`enca` box，manifest 的 `ContentProtection`。HLS 的 `#EXT-X-KEY` 與 `#EXT-X-SESSION-KEY`，`METHOD` 是 `NONE` 的除外。
+- 不加密串流：manifest 與所有分段都沒有加密訊號的串流。
+
+| REQ-ID | 敘述 | 驗收條件 | 里程碑 |
+|---|---|---|---|
+| REQ-CLR-001 | 播放器用 1 個函式判斷串流有沒有加密。判斷只看串流本身，不看服務名稱或設定。任何 1 個加密訊號出現，結果就是「加密」。 | `cargo test` 為每種加密訊號各有 1 個案例，結果都是「加密」。`METHOD=NONE` 與完全沒有加密訊號的案例，結果是「不加密」。案例至少 10 個，全部通過。 | Tubi（暫定） |
+| REQ-CLR-002 | 不加密串流用 libav 在本程序內解碼播放。log 的 `[video]` 行印出 `path=clear`。加密串流的 `[video]` 行印出 `path=cdm`。 | 用 `tools/headless.sh` 播放 lead 指定的公開不加密測試串流。10 秒內出現畫面與聲音，log 有 `path=clear`。執行 `tools/headless.sh ./target/release/nfview test-play`，log 有 `path=cdm`。 | Tubi（暫定） |
+| REQ-CLR-003 | 只要 manifest 或任何 1 個分段有加密訊號，整部片走 CDM。開頭不加密的分段（clear lead）也走 CDM。播放中不切換路徑。 | 用測試檔：前 3 個分段沒有加密訊號，之後的分段有。播放 60 秒，log 只有 `path=cdm`，沒有 `path=clear`。 | Tubi（暫定） |
+| REQ-CLR-004 | HLS `AES-128`、`SAMPLE-AES` 與 ClearKey 的內容判定「不支援」。播放器顯示錯誤訊息，不取得金鑰，不解密，不解碼。 | 用 3 種測試 manifest 各執行 1 次。畫面顯示「不支援」的訊息，程序正常結束。`cargo test` 用假的 HTTP 回應檢查：播放器沒有送出金鑰網址的請求。 | Tubi（暫定） |
+| REQ-CLR-005 | CDM 路徑失敗時，播放器顯示錯誤，不改用 libav。播放器不另外尋找不加密或保護較低的串流。 | `cargo test` 注入 CDM 失敗：結果是錯誤，沒有建立 libav 解碼器，沒有多送 manifest 請求。review 檢查程式碼：加密判斷之後沒有回到 libav 的路徑。 | Tubi（暫定） |
+| REQ-CLR-006 | libav 解碼後的畫面與音訊只留在本程序記憶體中。播放器不寫檔，不經管線送到其他程序，不把分段存到磁碟。 | 播放不加密串流 60 秒時，照 REQ-PLAY-112 檢查 `/proc/<pid>/fd`，結果相同。照 REQ-PLAY-113 檢查新檔案，沒有分段檔。 | Tubi（暫定） |
+| REQ-CLR-007 | 服務在串流中插入的廣告（SSAI）照原樣播放。播放器不移除、不跳過、不改寫廣告片段。 | 用測試檔：HLS 播放清單有 `#EXT-X-DISCONTINUITY` 隔開的廣告分段。播放完，log 的已播分段數和播放清單的分段數相同。review 檢查程式碼：沒有辨識或跳過廣告的邏輯。 | Tubi（暫定） |
+
+## 決定紀錄
+
+| 項目 | 決定 | 來源 |
+|---|---|---|
+| 來源標示 | 用服務名稱的純文字。服務名稱只可出現在來源標示與登入提示。其他訊息照 DEF-BRAND-TEXT。REQ-BRW-072 已寫明例外 | pm 決定（`handoff/KICKOFF-pm.md`） |
+| 移除服務 | 只把 `enabled` 改成 `false`，不刪除登入資料。加回時不用重新登入。設定放 `~/.config/nfview/services.json` | pm 決定、lead（`docs/multiservice/plan.md` 第 7 節） |
+| 登入失效時列出的片子 | 用最後一次成功取得的首頁，標示「登入已失效」與取得時間。期限 7 天，超過不顯示。目錄快取的位置與內容依 lead 規畫 | pm 決定、sa（期限）、lead（做法） |
+| 名稱與重新登入方式 | 服務 id `netflix`、`disney`。注入變數 `NFVIEW_FAKE_AUTH_EXPIRED`、`NFVIEW_INJECT_NET_ERR` 的 `catalog.<服務 id>` 範圍、`NFVIEW_INJECT_NET_DELAY`、`NFVIEW_FAKE_LICENSE_ERR`。重新登入用終端機指令，畫面不放帳號密碼欄位，遮罩的驗收只留在 PIN | lead（`docs/multiservice/plan.md` 第 9 節） |
+| 目錄快取和 REQ-BRW-071 | REQ-BRW-071 管海報的快取目錄。目錄快取在另一個目錄，由 REQ-MSV-044 規定 | sa |
+| 設定檔選擇 | 選單多服務共用，一律在 GUI 完成。記住的設定檔存在服務設定檔的 `profile` 欄位，只存 id，不存 PIN。PIN 只在畫面輸入，不寫 log、不存檔、不出現在命令列或環境變數。設定檔 id 不寫進 log。記住的設定檔不存在時回到選單 | pm 決定（backlog P1 列）、coordinator 補充、lead（`docs/multiservice/plan.md` 第 8 節） |
+| 設定檔的任務拆分 | P1 是資料面（REQ-PRF-014、017、030～033），用 `cargo test` 與假的 HTTP 回應驗收。P2 是畫面（REQ-PRF-010～013、015、016、018），用 `--fake` 在無頭顯示上驗收 | lead 拆分（`docs/multiservice/plan.md` 8.1 節）、pm（backlog） |
+| 設定檔的假資料 | `--fake` 的假資料有 2 個以上設定檔，含 1 個有 PIN。各設定檔的首頁片名不同，用來檢查切換 | pm（backlog P1 列）、sa |
+| 沒有加密的內容 | 可以用 libav 在本程序內解碼，只限 manifest 與分段都沒有加密訊號。任何加密（含 HLS `AES-128`、`SAMPLE-AES`、ClearKey）都走 CDM 或判定不支援。CDM 失敗不改道。SSAI 廣告照播。log 欄位 `path=cdm` 或 `path=clear` | lead 決定 54 |

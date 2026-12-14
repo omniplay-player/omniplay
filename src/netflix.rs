@@ -602,7 +602,7 @@ fn license_error(e: anyhow::Error) -> anyhow::Error {
 
 /// Message on the playback screen for E123. The screen shows the retry button only with it
 /// (G7-RETRY): see `is_e123_message`.
-pub const E123_MESSAGE: &str = "同時播放的名額已滿（E123），無法播放。請停止其他裝置上的播放，等 2 分鐘後再重新播放。";
+pub const E123_MESSAGE: &str = "同時播放的名額已滿（E123），無法播放。請停止其他裝置上的播放，再按「重試」。名額可能要幾分鐘才會釋放。仍然顯示這則訊息時，請再按一次「重試」。";
 
 /// The message shown on the playback screen (`View::error`) is the E123 one.
 pub fn is_e123_message(shown: &str) -> bool {
@@ -682,6 +682,10 @@ mod tests {
         let e123 = r#"license request: Netflix error: {"code":"CONCURRENT_STREAM_QUOTA_EXCEEDED_FAULT","displayCode":"E123"}"#;
         assert!(license_message(e123).contains("E123"));
         assert!(is_e123_message(license_message(e123)));
+        // DEF-E123-MSG: the action points to the retry button, no service name, and
+        // docs/usage.md quotes the message verbatim.
+        assert!(E123_MESSAGE.contains("再按「重試」") && !E123_MESSAGE.contains("Netflix"));
+        assert!(include_str!("../docs/usage.md").contains(E123_MESSAGE));
         assert!(!is_e123_message(license_message("license request timed out: io")));
         assert!(!is_e123_message(license_message("x")));
         assert!(license_message("license request timed out: io").contains("逾時"));

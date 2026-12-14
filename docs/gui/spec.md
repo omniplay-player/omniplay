@@ -14,7 +14,8 @@
 ## 硬界線（沿用 `docs/player/spec.md`）
 
 - 不取出、不印出、不儲存內容金鑰。
-- 影片由 CDM 解密並解碼（`DecryptAndDecodeFrame`）。不嘗試讓 CDM 只解密 Netflix 影片，也不繞過 license 規則。
+- 加密內容的影片由 CDM 解密並解碼（`DecryptAndDecodeFrame`）。不嘗試讓 CDM 只解密，也不繞過 license 規則。
+- 沒有加密的內容可以用 libav 在本程序內解碼，條件見 AGENTS.md 硬界線與 lead 決定 54（`handoff/KICKOFF-lead.md`）。
 - 解碼後的畫面與解密後的音訊只留在本程序記憶體中。不寫檔，不經管線送到其他程序。
 - Cookie 與 MSL 工作階段金鑰只存在 `~/.config/nfplay/`（權限 600），不進 log。
 - 介面不使用 Netflix 的商標、logo 與品牌配色。程式名稱與主題另定。

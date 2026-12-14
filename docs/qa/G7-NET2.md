@@ -24,3 +24,18 @@ lead 第 1 次核准後，qa 啟動 6 次的腳本。第 1 次（`site ok` 前 C
 ## 原始資料
 
 `/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/nf2/` 與 `nf1/`（本機，沒有 commit，key id 已遮蔽）。
+
+## v0.2.0-rc.2 重測
+
+- **版本：** v0.2.0-rc.2（`e66788a`）
+- **執行檔：** `~/.local/bin/nfplay-rc`（`/home/foxdie/.local/opt/nfplay/v0.2.0-rc.2/nfplay`）
+- **日期：** 2026-12-14 18:05～18:11
+- **執行環境：** 主 tree 的 `tools/headless.sh`，聲音送 `nfnull`。Netflix 項目在 `RC-v0.2.0` 租約內，經 `tools/nflease.py run --`，片名 81205851。
+- **結論：** 第 2 項 PASS。第 1 項（`site ok` 之前按 Ctrl-C）沒有重測。
+
+| 項目 | 結果 | 證據 |
+|---|---|---|
+| `site ok` 之前按 Ctrl-C | 沒有重測 | 要另外 1 次 run（0 次 license）。沒有排在這次租約內 |
+| 正常播放與按 q 結束 | PASS | rc-1（18:10:30）：`license ok`，經 mpv IPC 按 q，`license released`，結束碼 0 |
+
+原始資料：`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc022/`（本機，沒有 commit）。

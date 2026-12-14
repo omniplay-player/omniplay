@@ -127,3 +127,21 @@ src/netflix.rs:56  src/netflix.rs:144  src/player.rs:152  src/player.rs:192  src
 ```
 
 都不在 `src/subs_render.rs`、`src/bin/nfview/commands/test_subs_render.rs`、`src/subs.rs`。
+
+## v0.2.0-rc.2 重測
+
+- **版本：** v0.2.0-rc.2（`e66788a`）
+- **執行檔：** `~/.local/bin/nfview-rc`（`/home/foxdie/.local/opt/nfplay/v0.2.0-rc.2/nfview`）
+- **日期：** 2026-12-14 17:09～17:12
+- **執行環境：** 主 tree 的 `tools/headless.sh`，聲音送 `nfnull`。
+- **結論：** 條件 1、3、5 PASS。條件 2 沒有重測。條件 4、6 是原始碼項目。
+
+| 項目 | 結果 | 證據 |
+|---|---|---|
+| 1 字幕時間 `diff` < 100 ms | PASS | zh-Hant 28 次變化，最大 7.3 ms。en 13 次變化，最大 0.9 ms |
+| 3 沒有 CJK 字型 | PASS | 印出 `warning: no CJK font found ...`，`font: egui default`，rc=0 |
+| 5 字幕不變時 CPU | PASS | `cpu_avg=0.1% cpu_max=1.0% pss_avg=161MiB` |
+
+- 條件 2（樣式）要截圖比對。繪製程式和 main 報告時相同，這次沒有重測。
+
+原始資料：`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc022/`（本機，沒有 commit）。

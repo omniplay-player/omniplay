@@ -52,6 +52,19 @@
 
 - 5 個執行共 5 行 `retry after E123 (attempt`，和按下的重試次數相同。
 
+## lead 決定 52：用測試內容驗收 REQ-PLAY-080、085
+
+- 決定 52：E123 改用 `NFVIEW_FAKE_E123` 在測試內容驗收，真實帳號選做。
+- 14:3x 用 main `652374e`（執行檔 14:23:20 build）重跑 2 次，`play --fake`，`NFVIEW_FAKE_E123=1`。
+
+| REQ | 結果 | 證據 |
+|---|---|---|
+| REQ-PLAY-080（main） | PASS | 顯示 `同時播放的名額已滿（E123），無法播放。請停止其他裝置上的播放，等 2 分鐘後再重新播放。`。第 8 秒按 Esc，`engine finished via=exit`，結束碼 1。沒有取得 license（`no request sent`） |
+| REQ-PLAY-085（main） | PASS | 第 12 秒按 Enter：`retry after E123 (attempt 2)`，`playing after retry (attempt 2) start_ms=641`，2.45 s 後時鐘開始（10 秒內）。第 30 秒按 q，結束碼 0 |
+
+- REQ-PLAY-080 的 v0.2.0-rc.1：rc 不含 G7-RETRY（`c3a9470` 不在 `v0.2.0-rc.1` 之前），執行檔沒有 `NFVIEW_FAKE_E123`。所以 rc 無法用測試內容驗收 080，只能用真實帳號（選做）。
+- 訊息的「等 2 分鐘後再重新播放」和重試按鈕並存。按鈕在 10 秒後就可以重試。是否要改訊息，請 pm 判定。
+
 ## 原始資料
 
 `/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/bset.log` 與同目錄的 `bset/`（本機，沒有 commit）。

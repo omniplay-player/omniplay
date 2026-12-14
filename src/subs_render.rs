@@ -2,8 +2,10 @@
 //!
 //! Call `install_fonts` once at startup, then `paint` each UI pass with the cues from
 //! `subs::Track::at` and the rectangle the video is drawn in.
-//! Style: text height 5 % of the video height, white text, a half-transparent black box per row,
-//! no outline (an outline draws the text many times and costs CPU).
+//! Style: text height 5 % of the video height, white text. Black box per row with an opacity
+//! from `--sub-bg-opacity` / `NFVIEW_SUB_BG_OPACITY` (REQ-PLAY-056, default 0: no box). Below
+//! 50 % each row also gets one drop shadow (one more text draw). No outline (an outline draws
+//! the text many times and costs CPU).
 
 use crate::subs::Cue;
 use eframe::egui::{
@@ -34,8 +36,16 @@ const BOTTOM_MARGIN: f32 = 0.05;
 const SIDE_MARGIN: f32 = 0.02;
 /// Text wraps at this fraction of the video width.
 const MAX_WIDTH: f32 = 0.9;
-/// Row box: black at about 60 % alpha.
-const BOX_ALPHA: u8 = 153;
+/// Box opacity setting (percent, 0 to 100) when `--sub-bg-opacity` is not given.
+pub const BG_OPACITY_ENV: &str = "NFVIEW_SUB_BG_OPACITY";
+/// Set to `1` to log the row box rectangles (in points) when they change (test measurement).
+const BOX_LOG_ENV: &str = "NFVIEW_SUB_BOX_LOG";
+/// Below this box opacity (percent) each row gets a drop shadow.
+const SHADOW_BELOW: u8 = 50;
+/// Shadow: black at this alpha.
+const SHADOW_ALPHA: u8 = 200;
+/// Shadow offset (right and down) as a fraction of the text height; at least 1 pixel.
+const SHADOW_OFFSET: f32 = 0.06;
 
 /// Which fonts `install_fonts` installed.
 #[derive(Debug, Clone, PartialEq)]
@@ -164,15 +174,62 @@ impl Drop for Mmap {
     }
 }
 
+/// A box opacity value: an integer from 0 to 100 (spaces around it allowed).
+pub fn parse_opacity(s: &str) -> Option<u8> {
+    s.trim().parse::<u8>().ok().filter(|v| *v <= 100)
+}
+
+/// Box opacity from the `--sub-bg-opacity` value `cli`, else from the `NFVIEW_SUB_BG_OPACITY`
+/// value `env` (empty = not set), else 0. A bad value of the one used gives 0 and a warning.
+pub fn resolve_opacity(cli: Option<&str>, env: Option<&str>) -> (u8, Option<String>) {
+    let (name, v) = match (cli, env.filter(|e| !e.is_empty())) {
+        (Some(c), _) => ("--sub-bg-opacity", c),
+        (None, Some(e)) => (BG_OPACITY_ENV, e),
+        (None, None) => return (0, None),
+    };
+    match parse_opacity(v) {
+        Some(o) => (o, None),
+        None => (0, Some(format!("warning: {name} {v:?} is not an integer from 0 to 100; the subtitle box opacity is 0"))),
+    }
+}
+
+/// `resolve_opacity` with the environment; prints the warning on stderr.
+pub fn bg_opacity(cli: Option<&str>) -> u8 {
+    let (o, warn) = resolve_opacity(cli, std::env::var(BG_OPACITY_ENV).ok().as_deref());
+    if let Some(w) = warn {
+        eprintln!("{w}");
+    }
+    o
+}
+
+/// Alpha (0 to 255) of a box opacity in percent.
+fn box_alpha(opacity: u8) -> u8 {
+    ((u32::from(opacity.min(100)) * 255 + 50) / 100) as u8
+}
+
+/// Draw `cues` with the box opacity of `NFVIEW_SUB_BG_OPACITY` (read once). For commands
+/// without `--sub-bg-opacity` (test-subs-render).
+pub fn paint(painter: &egui::Painter, video: Rect, cues: &[&Cue]) {
+    static ENV: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    paint_with(painter, video, cues, *ENV.get_or_init(|| bg_opacity(None)));
+}
+
 /// Draw `cues` inside the `video` rectangle (not the whole window). Cues without `line:` stack
 /// upwards from the bottom; cues with `line:` start at that percentage from the top and stack
-/// downwards. Cues never overlap.
-pub fn paint(painter: &egui::Painter, video: Rect, cues: &[&Cue]) {
+/// downwards. Cues never overlap. `opacity`: row box opacity in percent (0: no box).
+pub fn paint_with(painter: &egui::Painter, video: Rect, cues: &[&Cue], opacity: u8) {
     if cues.is_empty() || !video.is_positive() {
         return;
     }
     let size = video.height() * TEXT_SCALE;
     let pad = egui::vec2(size * 0.25, size * 0.08);
+    let alpha = box_alpha(opacity);
+    let shadow = (opacity < SHADOW_BELOW).then(|| {
+        let px = 1.0 / painter.ctx().pixels_per_point();
+        let d = (size * SHADOW_OFFSET).max(px);
+        egui::vec2(d, d)
+    });
+    let mut boxes: Vec<Rect> = Vec::new();
     // install_fonts not called (or not active yet): use the default font instead of panicking.
     let has_subs = painter.ctx().fonts(|f| f.definitions().families.contains_key(&FontFamily::Name(FAMILY.into())));
     let mut placed: Vec<Rect> = Vec::with_capacity(cues.len());
@@ -181,13 +238,43 @@ pub fn paint(painter: &egui::Painter, video: Rect, cues: &[&Cue]) {
         let r = place(video, cue, galley.rect.size() + 2.0 * pad, &placed);
         placed.push(r);
         let origin = r.min + pad - galley.rect.min.to_vec2();
+        let mut prev: Option<Rect> = None;
         for row in &galley.rows {
             let (Some(first), Some(last)) = (row.glyphs.first(), row.glyphs.last()) else { continue };
             let min = origin + row.pos.to_vec2() + egui::vec2(first.logical_rect().min.x, 0.0);
             let max = origin + row.pos.to_vec2() + egui::vec2(last.logical_rect().max.x, row.size.y);
-            painter.rect_filled(Rect::from_min_max(min, max).expand2(pad), 0.0, Color32::from_black_alpha(BOX_ALPHA));
+            let mut b = Rect::from_min_max(min, max).expand2(pad);
+            // The padding of two rows of one cue overlaps; a part drawn twice would be darker.
+            if let Some(p) = prev.filter(|p| b.min.y < p.max.y) {
+                b.min.y = p.max.y;
+            }
+            prev = Some(b);
+            if alpha > 0 {
+                painter.rect_filled(b, 0.0, Color32::from_black_alpha(alpha));
+            }
+            boxes.push(b);
+        }
+        if let Some(d) = shadow {
+            painter.galley_with_override_text_color(origin + d, galley.clone(), Color32::from_black_alpha(SHADOW_ALPHA));
         }
         painter.galley(origin, galley, Color32::WHITE);
+    }
+    log_boxes(painter.ctx().pixels_per_point(), &boxes);
+}
+
+/// With `NFVIEW_SUB_BOX_LOG=1`: one log line each time the row boxes change, for the
+/// subtitle box measurement (REQ-PLAY-056). Rectangles in points: `x0,y0,x1,y1`, rows `;`-separated.
+fn log_boxes(ppp: f32, boxes: &[Rect]) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+    if !*ON.get_or_init(|| std::env::var_os(BOX_LOG_ENV).is_some_and(|v| v == "1")) {
+        return;
+    }
+    let s = boxes.iter().map(|r| format!("{:.2},{:.2},{:.2},{:.2}", r.min.x, r.min.y, r.max.x, r.max.y)).collect::<Vec<_>>().join(";");
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if *last != s {
+        eprintln!("[subs] boxes ppp={ppp:.3} {s}");
+        *last = s;
     }
 }
 
@@ -344,6 +431,39 @@ mod tests {
         let path = std::env::current_exe().unwrap();
         let m = Mmap::open(&path).unwrap();
         assert_eq!(m.as_ref(), std::fs::read(&path).unwrap().as_slice());
+    }
+
+    #[test]
+    fn opacity_values() {
+        assert_eq!(parse_opacity("0"), Some(0));
+        assert_eq!(parse_opacity(" 60 "), Some(60));
+        assert_eq!(parse_opacity("100"), Some(100));
+        for bad in ["101", "150", "-1", "abc", "", "6.5", "60%", "256"] {
+            assert_eq!(parse_opacity(bad), None, "{bad}");
+        }
+        assert_eq!(box_alpha(0), 0);
+        assert_eq!(box_alpha(60), 153);
+        assert_eq!(box_alpha(100), 255);
+    }
+
+    #[test]
+    fn opacity_priority() {
+        // Not set: 0, no warning.
+        assert_eq!(resolve_opacity(None, None), (0, None));
+        assert_eq!(resolve_opacity(None, Some("")), (0, None));
+        // Environment only.
+        assert_eq!(resolve_opacity(None, Some("60")), (60, None));
+        // The command line wins over the environment.
+        assert_eq!(resolve_opacity(Some("0"), Some("60")), (0, None));
+        assert_eq!(resolve_opacity(Some("60"), Some("0")), (60, None));
+        // A bad value of the one used: 0 and a warning (not the other value).
+        for (cli, env) in [(Some("150"), None), (Some("abc"), None), (Some("abc"), Some("60")), (None, Some("150"))] {
+            let (o, w) = resolve_opacity(cli, env);
+            assert_eq!(o, 0, "{cli:?} {env:?}");
+            assert!(w.is_some_and(|w| w.starts_with("warning: ")), "{cli:?} {env:?}");
+        }
+        // A bad environment value is not used when the command line is given.
+        assert_eq!(resolve_opacity(Some("60"), Some("abc")), (60, None));
     }
 
     #[test]

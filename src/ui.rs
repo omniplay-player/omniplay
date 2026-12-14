@@ -95,6 +95,11 @@ pub struct Config {
     pub sub_lang: String,
     /// Audio track names, used only when the engine lists none (`View::audio_tracks`).
     pub audio: Vec<String>,
+    /// Subtitle row box opacity in percent, 0 to 100 (`subs_render::bg_opacity`, REQ-PLAY-056).
+    pub sub_bg_opacity: u8,
+    /// Public test content (`testcontent`, e.g. Sintel). Only then may a test screenshot
+    /// (`shot`) save the decoded picture; false for a Netflix title.
+    pub test_content: bool,
 }
 
 /// Open the playback window and run until it closes (window closed, `Q`, end of play).
@@ -243,6 +248,10 @@ pub struct Player {
     list_rx: Option<Receiver<Vec<SubSource>>>,
     /// Default subtitle language (applied again when `subs_later` arrives).
     sub_lang: String,
+    /// `Config::sub_bg_opacity`.
+    sub_bg_opacity: u8,
+    /// `Config::test_content`.
+    test_content: bool,
     /// The user chose a subtitle setting; a late default does not change it.
     sub_chosen: bool,
     /// Selected regular track (None = off). The shown track follows when it is loaded.
@@ -347,6 +356,8 @@ impl Player {
             subs: cfg.subs,
             list_rx: None,
             sub_lang: cfg.sub_lang,
+            sub_bg_opacity: cfg.sub_bg_opacity,
+            test_content: cfg.test_content,
             sub_chosen: false,
             notice: None,
             loading_notice: None,
@@ -401,6 +412,11 @@ impl Player {
         eprintln!("[ui] audio menu: {}", p.title_audio.join(" "));
         p.add_subs(0);
         p
+    }
+
+    /// It plays public test content (`Config::test_content`): a test screenshot may be taken.
+    pub fn test_content(&self) -> bool {
+        self.test_content
     }
 
     /// Show the retry button on the E123 screen (G7-RETRY). `since`: when the start of this
@@ -905,6 +921,9 @@ impl Player {
                     Some(i) => self.menu_pick(MenuKind::Audio, i, "script"),
                     None => eprintln!("[ui] script: no audio track {arg} in the menu"),
                 },
+                "shot" => {
+                    shot(&self.ctx, arg, self.test_content, "ui", self.t0);
+                }
                 "sub" if arg == "off" => self.menu_pick(MenuKind::Subs, 0, "script"),
                 "sub" => match self.order.iter().rposition(|&i| self.subs[i].lang == arg) {
                     Some(k) => self.menu_pick(MenuKind::Subs, k + 1, "script"),
@@ -1400,7 +1419,7 @@ impl Player {
             if let Some(t) = &forced {
                 cues.extend(t.at(pos));
             }
-            subs_render::paint(ui.painter(), vr, &cues);
+            subs_render::paint_with(ui.painter(), vr, &cues, self.sub_bg_opacity);
         }
         if self.notice.as_ref().is_some_and(|(_, at)| now - *at >= NOTICE_FOR) {
             self.notice = None;
@@ -1892,6 +1911,34 @@ fn load_sub(src: &SubSrc) -> Result<subs::Track> {
     subs::parse(&text)
 }
 
+/// Program-internal screenshot of the next frame of `ctx` to the PNG file `path` (no desktop
+/// capture). The frame has the decoded picture, so it is taken only when `allowed` (public test
+/// content, `Config::test_content`); otherwise it logs `shot refused: not test content`, writes
+/// nothing and returns false. `tag`, `t0`: log prefix and time base.
+pub fn shot(ctx: &egui::Context, path: &str, allowed: bool, tag: &'static str, t0: Instant) -> bool {
+    let t = t0.elapsed().as_secs_f64();
+    if !allowed {
+        eprintln!("[{tag}] t={t:.3} shot refused: not test content");
+        return false;
+    }
+    let path = std::path::PathBuf::from(path);
+    ctx.request_screenshot(move |img| {
+        let [w, h] = img.resolution();
+        let rgba: Vec<u8> = img.pixels().iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
+        let r = image::RgbaImage::from_raw(w as u32, h as u32, rgba)
+            .ok_or_else(|| "bad image size".to_string())
+            .and_then(|im| im.save(&path).map_err(|e| e.to_string()));
+        let t = t0.elapsed().as_secs_f64();
+        match r {
+            Ok(()) => eprintln!("[{tag}] t={t:.3} shot saved {} {w}x{h}", path.display()),
+            Err(e) => eprintln!("[{tag}] t={t:.3} shot {}: {e}", path.display()),
+        }
+    });
+    // The capture is of the next frame: make sure there is one.
+    ctx.request_repaint();
+    true
+}
+
 /// Key of a `key=` script action: the egui name (`Down`) or the variant name (`ArrowDown`),
 /// any case.
 fn script_key(arg: &str) -> Option<&'static Key> {
@@ -1909,6 +1956,8 @@ const SCRIPT_MAX_SECS: f64 = 86400.0;
 /// - `sub=<lang>` / `sub=off`: pick that subtitle menu item (the last match), like a click.
 /// - `seek=<secs>`: seek there, like a click on the progress bar (logged `via=click`).
 /// - `track=<lang>`: pick that audio menu item, like a click (logged `via=script`).
+/// - `shot=<file.png>`: save the next frame as PNG (program-internal, not a desktop capture).
+///   Public test content only (`shot`).
 fn parse_script(s: &str) -> std::collections::VecDeque<(Duration, String)> {
     let mut v: Vec<(Duration, String)> = s
         .split(';')
@@ -2100,6 +2149,23 @@ fn fmt_time(secs: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Screenshot commands that one pass sending `shot(.., allowed, ..)` gives.
+    fn shot_commands(allowed: bool) -> (bool, usize) {
+        let ctx = egui::Context::default();
+        let mut sent = false;
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| sent = shot(ui.ctx(), "/nonexistent/x.png", allowed, "test", Instant::now()));
+        let n = out.viewport_output.values().flat_map(|v| &v.commands).filter(|c| matches!(c, egui::ViewportCommand::Screenshot(_))).count();
+        (sent, n)
+    }
+
+    /// DEF-SUB-BG: a screenshot has the decoded picture, so it is taken only of public test
+    /// content. For a Netflix title nothing is asked from the renderer (no file can be written).
+    #[test]
+    fn shot_only_for_test_content() {
+        assert_eq!(shot_commands(false), (false, 0));
+        assert_eq!(shot_commands(true), (true, 1));
+    }
 
     /// G7-PLAY review N1: a failed subtitle download names no URL query (token).
     #[test]

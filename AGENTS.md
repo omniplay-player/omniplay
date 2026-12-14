@@ -25,6 +25,7 @@ herdr workspace 是 `w1A`。pane 以 `herdr pane list --workspace w1A` 為準。
 - lead 讓 swe 名額保持用滿：本版的任務都派出、或在等相依時，用剩下的名額派下一版的任務。依 backlog 順序選沒有相依、不需要使用者的任務（例如研究文件、跳轉）。
 - 下一版的任務可以先開發、審查。切線前，platform 只合併本版的目標任務。其他任務 review PASS 後，等本版切線再合併，以免混進本版。
 - 需求範圍、排序由 pm 決定。技術做法由 lead 決定。只有破壞性操作、資源上限、要使用者帳號操作的事才上報 coordinator。
+- 出版（cut、rc、promote）由 pm、platform、qa、lead 自己完成，不問使用者，也不等使用者手動確認 rc（使用者要求）。規則見 `docs/workflow/release.md` 的「自主出版」。
 
 ## 流程
 
@@ -90,13 +91,20 @@ sa（REQ）→ pm（backlog Pending）→ lead（issue＋worktree）→ swe-N（
 ## 硬界線（沿用 `docs/player/spec.md`、`docs/gui/spec.md`）
 
 - 不取出、不印出、不儲存內容金鑰。
-- 影片只走 CDM `DecryptAndDecodeFrame`。不嘗試讓 CDM 只解密 Netflix 影片，不繞過 license 規則。
+- 加密內容的影片只走 2 種路徑。第 1 種是 CDM 的 `DecryptAndDecodeFrame`。第 2 種是平台的受保護播放管線（MediaDrm 加 MediaCodec 或 Media3、AVContentKeySession 加 AVPlayer、Media Foundation 加 PlayReady、EME 加 `<video>`、Roku 播放器）。規則來源是 lead 決定 55，各路徑的意思見 `docs/platforms/plan.md` 第 3 節。
+- 不使用把解密後的樣本交回程式的 API，例如 CDM 的影片只解密路徑、Android `MediaDrm.CryptoSession` 的解密函式。不繞過 license 規則。
+- 不偽造身分：不偽造官方 App 的 App id、簽章或憑證，不偽造裝置資訊、安全等級或 VMP 簽章。服務的 license 伺服器拒絕時，這個平台判定不可行。
+- 「不偽造身分」的範圍（lead 決定 56）：可以用網頁用戶端的公開協定與未修改的 CDM 或平台 DRM。User-Agent 寫實際的瀏覽器家族與作業系統，ESN 用服務給這類用戶端的字首。現有 Linux 路線在範圍內。
+- 不可以假冒官方 App，不可以修改 CDM 或竄改它的輸出。不可以宣稱其他作業系統、其他裝置類型的 ESN、較高的安全等級、HDCP 等級或裝置能力。完整的表見 `docs/requirements/platforms.md` REQ-XPL-025。
+- 沒有加密的內容可以用 libav 在本程序內解碼。條件是 manifest 與分段都沒有加密訊號。只要有 1 個加密訊號，整部片走上面 2 種加密路徑之一。
+- 播放器不自己處理任何內容金鑰。HLS `AES-128`、`SAMPLE-AES` 與 ClearKey 也算加密，判定「不支援」。
+- 加密路徑失敗就是失敗。不改用 libav，不另找不加密或較低保護的串流。服務插入的廣告（SSAI）照原樣播放。規則來源是 lead 決定 54。
 - 解碼後的畫面與解密後的音訊只留在本程序記憶體中。不寫檔，不經管線送到其他程序。
 - 不讀取、不印出 `~/.config/nfplay/` 的內容（cookie、MSL 金鑰）。
 - swe 與 review 的 tab 做完就關（使用者要求）。review 寫完判定、swe 的 PR 已合併或 review PASS，lead 執行 `tools/agent_close.py <名稱>`。工具把 session id 記到 `handoff/closed-agents.md`，之後可以 `--resume` 接續，worktree 保留。`tools/agent_close.py --candidates` 列出可以關的 tab。
 - 要播 Netflix 時，先向 lead 申請租約。lead 用 `tools/nflease.py grant` 發放，同一時間只有 1 個。播放一律用 `tools/nflease.py run -- ...`，播完用 `tools/nflease.py return` 歸還。規則見 `handoff/NETFLIX-SESSION.md`。不要讀 `~/.config/nfplay/` 的檔案，nfplay／nfview 會自己讀。
 - 開發測試只用公開測試內容（`src/testcontent.rs` 的 Sintel）。Netflix 實測只由 qa 執行，同一時間只播一部，播完確認 license 已釋放。未釋放的 license 會占住播放名額（E123）。
-- 介面不使用 Netflix 的商標、logo 與品牌配色。
+- 介面不使用任何服務的商標、logo 與品牌配色。服務名稱的純文字只用在來源標示與登入提示。
 - 測試視窗不可開在使用者桌面。開視窗的指令一律加 `tools/headless.sh` 字首，例如 `tools/headless.sh ./target/release/nfview test-play 20`。它在私有的無頭 KWin 顯示上執行，仍用 GPU。不要截桌面的圖。hook 會擋下沒有加字首的指令。
 
 ## 執行紀律

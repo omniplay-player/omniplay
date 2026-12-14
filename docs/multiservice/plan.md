@@ -84,3 +84,36 @@ pm 的決定見 `handoff/KICKOFF-pm.md`「pm 決定：多服務規畫第 6 節�
 | 移除服務 | 只把 `enabled` 改成 `false`，不刪除登入資料（pm）。加回時不用重新登入。 |
 | 登入失效時的目錄快取 | 位置 `$XDG_CACHE_HOME/nfview/catalog/<服務>/home.json`（沿用 `poster.rs` 的快取目錄規則）。每次成功取得首頁後覆寫。內容只有片名、id、排名、海報網址（不含查詢參數）與取得時間，不含 cookie、token、`authURL`、金鑰。期限由 sa 寫進需求；需求寫出前，lead 預設 7 天，超過期限不顯示。 |
 | Disney+ 帳號 | coordinator 處理。D0 不需要帳號。D1 之後的實測需要。 |
+
+## 8. Netflix 設定檔（profile）選擇
+
+來源：使用者需求（coordinator 轉達，2026-12-14）。現況：`src/catalog.rs` 用登入 session 目前的 `profile_guid`（`userInfo/data/userGuid`，`docs/catalog/api.md` 1.2 節），沒有選擇畫面。
+
+### 8.1 任務拆分
+
+| 任務 | 內容 | 依賴 | 時間 |
+|---|---|---|---|
+| P0 | 研究，補進 `docs/catalog/api.md` 新的一節。只讀參考實作原始碼，不送請求。 | 無 | 0.4.0 第 1 批，和 D0 同時 |
+| P1 | catalog 與 MSL：列出設定檔、切換、記住選擇，切換後目錄、繼續觀看、清單、播放進度回報、license 都用選定的設定檔。 | P0、TD-MULTISRC | P0 完成後 |
+| P2 | 畫面：第一次開選片畫面時的選擇畫面、選片畫面的切換入口、PIN 輸入框。 | P1 | P1 之後 |
+
+### 8.2 P0 要回答的問題
+
+1. 列出設定檔：資料來源（`profilesList` 等路徑或頁面資料）、欄位（guid、名稱、是否有 PIN、是否兒童）。
+2. 切換：`/api/shakti/mre/profiles/switch`（`docs/catalog/api.md` 2.7 節）的請求與回應。切換後 cookie 與 `authURL` 是否改變、要不要重讀 `/browse`。
+3. MSL：切換後 MSL 的使用者認證（user id token）要不要重新取得。license 與播放進度回報（B4）用的是哪個設定檔。
+4. PIN：有 PIN 的設定檔怎麼驗證（請求格式）。錯誤時的回應。
+5. 切換是否影響同一帳號在其他裝置的目前設定檔。
+
+### 8.3 lead 的做法（P1、P2 依 P0 結論調整）
+
+- 記住選擇：存在服務設定檔 `services.json`（第 7 節）的 `profile` 欄位，例如 `{"netflix":{"enabled":true,"profile":"<guid>"}}`。只存 guid，不存名稱以外的個人資料，不存 PIN。多服務時每個服務各自 1 個欄位。
+- 啟動時：設定的 guid 不在帳號的設定檔清單中（被刪除），回到選擇畫面。
+- PIN：
+  - 由使用者在 nfview 的畫面輸入。輸入框遮蔽字元。
+  - PIN 只放在送出請求所需的記憶體中，送出後清除。不寫 log、不寫檔、不放進錯誤訊息。
+  - agent 不向使用者索取 PIN，也不在對話中轉述。
+- 驗收：
+  - 開發測試用假的 Http 回應（清單、切換、PIN 正確與錯誤）。
+  - qa 用沒有 PIN 的設定檔做真實帳號驗收。
+  - 有 PIN 的設定檔需要使用者自己輸入。依「自主出版」規則不擋出版。

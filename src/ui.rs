@@ -1504,6 +1504,8 @@ pub struct Retry {
     pub set_stopper: Box<dyn Fn(Option<Stopper>)>,
     /// Ctrl-C was pressed.
     pub interrupted: fn() -> bool,
+    /// A retry start failed: its message for the user (the exit status of the command).
+    pub failed: Box<dyn Fn(&str)>,
 }
 
 /// While a retry starts, check Ctrl-C this often (the handler cannot wake the window).
@@ -1513,8 +1515,8 @@ enum Stage {
     Playing(Box<Player>, Engine),
     /// "準備播放…" after a retry; the script goes on to the next player.
     Starting(Starter<Session>, ScriptState),
-    /// The retry start failed: its message, until the window closes.
-    Failed(String),
+    /// The retry start failed: its message, until the window closes (the script goes on).
+    Failed(String, ScriptState),
     Done,
 }
 
@@ -1596,13 +1598,14 @@ impl Retrying {
         let req = crate::browse::PlayReq { id: self.r.id, title: self.r.id };
         match Starter::spawn(req, now, work, orphan, Arc::new(move || wake.request_repaint())) {
             Ok(s) => self.stage = Stage::Starting(s, script),
-            Err(m) => self.fail(m),
+            Err(m) => self.fail(m, script),
         }
     }
 
-    fn fail(&mut self, m: String) {
+    fn fail(&mut self, m: String, script: ScriptState) {
         eprintln!("[play] retry start failed: {m}");
-        self.stage = Stage::Failed(m);
+        (self.r.failed)(&m);
+        self.stage = Stage::Failed(m, script);
     }
 
     /// Esc, Ctrl-C or the window closing while a retry starts: cancel it. A started engine is
@@ -1628,8 +1631,18 @@ impl Retrying {
         let Stage::Starting(_, script) = std::mem::replace(&mut self.stage, Stage::Done) else { unreachable!() };
         match (r, frame.wgpu_render_state()) {
             (Ok(st), Some(rs)) => {
+                // As browse (B3-PLAY review F1): a Ctrl-C whose handler ran before the stopper
+                // was set stopped nothing; it is seen here, and no screen opens.
+                let stopper = st.engine.stopper();
+                if !crate::browse::open_after_start(|| (self.r.set_stopper)(Some(stopper)), self.r.interrupted) {
+                    drop(st.view);
+                    (self.r.finish)(st.engine, "Ctrl-C");
+                    (self.r.set_stopper)(None);
+                    eprintln!("[play] quit via=Ctrl-C");
+                    self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    return;
+                }
                 eprintln!("[play] playing after retry (attempt {}) start_ms={ms}", self.attempt);
-                (self.r.set_stopper)(Some(st.engine.stopper()));
                 let mut p = Player::new(st.view, st.cfg, rs, self.ctx.clone(), self.x11, false);
                 p.resume_script(script);
                 p.enable_retry(since);
@@ -1638,32 +1651,31 @@ impl Retrying {
             (Ok(st), None) => {
                 drop(st.view);
                 (self.r.finish)(st.engine, "error");
-                self.fail("wgpu not available".into());
+                self.fail("wgpu not available".into(), script);
             }
-            (Err(m), _) => self.fail(m),
+            (Err(m), _) => self.fail(m, script),
         }
     }
 
     /// "準備播放…" or the start error. `Esc` or `Q` (also from the test script) or Ctrl-C
-    /// cancels the start and closes the window.
+    /// cancels the start and closes the window. Repaints at the next script action and every
+    /// `START_POLL` (Ctrl-C and SIGTERM cannot wake the window).
     fn wait_screen(&mut self, ui: &mut egui::Ui, now: Instant) {
-        let msg = match &mut self.stage {
-            Stage::Starting(_, script) => {
-                while script.items.front().is_some_and(|(at, _)| now - script.t0 >= *at) {
-                    let (_, a) = script.items.pop_front().unwrap();
-                    eprintln!("[ui] t={:.3} script {a}", (now - script.t0).as_secs_f64());
-                    match a.strip_prefix("key=").and_then(script_key) {
-                        Some(&key) => self.ctx.input_mut(|i| i.events.push(Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE })),
-                        None => eprintln!("[ui] script: {a} ignored while the retry starts"),
-                    }
-                }
-                let next = script.items.front().map(|(at, _)| (script.t0 + *at).saturating_duration_since(now));
-                self.ctx.request_repaint_after(next.map_or(START_POLL, |d| d.min(START_POLL)));
-                "準備播放…\nEsc：取消".to_string()
-            }
-            Stage::Failed(m) => format!("無法播放：{m}\nEsc：關閉"),
+        let (msg, script) = match &mut self.stage {
+            Stage::Starting(_, script) => ("準備播放…\nEsc：取消".to_string(), script),
+            Stage::Failed(m, script) => (format!("無法播放：{m}\nEsc：關閉"), script),
             _ => return,
         };
+        while script.items.front().is_some_and(|(at, _)| now - script.t0 >= *at) {
+            let (_, a) = script.items.pop_front().unwrap();
+            eprintln!("[ui] t={:.3} script {a}", (now - script.t0).as_secs_f64());
+            match a.strip_prefix("key=").and_then(script_key) {
+                Some(&key) => self.ctx.input_mut(|i| i.events.push(Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE })),
+                None => eprintln!("[ui] script: {a} ignored (no player)"),
+            }
+        }
+        let next = script.items.front().map(|(at, _)| (script.t0 + *at).saturating_duration_since(now));
+        self.ctx.request_repaint_after(next.map_or(START_POLL, |d| d.min(START_POLL)));
         let area = ui.max_rect();
         let galley = ui.painter().layout(msg, FontId::proportional(20.0), Color32::WHITE, area.width() * 0.8);
         let rect = Rect::from_center_size(area.center(), galley.size() + Vec2::new(32.0, 24.0));
@@ -1673,6 +1685,7 @@ impl Retrying {
         if esc || (self.r.interrupted)() {
             let via = if esc { "Esc" } else { "Ctrl-C" };
             self.cancel_start(via);
+            self.stage = Stage::Done;
             eprintln!("[play] quit via={via}");
             self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
@@ -2200,6 +2213,21 @@ mod tests {
         assert_eq!(loading_msg(langs[2]), loading_msg(langs[5]));
         assert!(n.is_for(5));
         assert!(!n.is_for(2));
+    }
+
+    /// G7-RETRY review F1: the standalone retry uses `browse::open_after_start` as browse does:
+    /// the stopper of the new engine is set before the Ctrl-C check, for both results.
+    #[test]
+    fn retry_start_sets_stopper_before_ctrl_c_check() {
+        for ctrl_c in [false, true] {
+            let log = std::cell::RefCell::new(Vec::new());
+            let open = crate::browse::open_after_start(|| log.borrow_mut().push("stopper"), || {
+                log.borrow_mut().push("check");
+                ctrl_c
+            });
+            assert_eq!(open, !ctrl_c);
+            assert_eq!(*log.borrow(), ["stopper", "check"]);
+        }
     }
 
     #[test]

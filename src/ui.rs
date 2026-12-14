@@ -1158,13 +1158,14 @@ impl Player {
         self.closed = Some(via);
     }
 
-    /// X11, embedded player closed in fullscreen: the restore step of `watch_geometry` for the
-    /// caller to run after the player is gone (B3-PLAY review N1). None on Wayland, or when
-    /// the player was not in fullscreen.
+    /// Progress reports (B4-WIRE): ticked on each pass; the caller finishes them.
     pub fn set_report(&mut self, r: PlayReport) {
         self.report = Some(r);
     }
 
+    /// X11, embedded player closed in fullscreen: the restore step of `watch_geometry` for the
+    /// caller to run after the player is gone (B3-PLAY review N1). None on Wayland, or when
+    /// the player was not in fullscreen.
     pub fn take_fs_restore(&mut self) -> Option<FsRestore> {
         if !(self.x11 && self.closed_fs) {
             return None;

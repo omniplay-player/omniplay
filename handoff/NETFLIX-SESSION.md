@@ -155,3 +155,13 @@ qa 申請 8 次播放，計畫寫在 `handoff/G7-PLAY-qa.md`。lead 的意見：
     4. DEF-CTRLC-UAF 條件 2（第 2 次 Ctrl-C 立刻結束、沒有 SEGV）改用公開測試內容（Sintel）驗收，main 與 rc 各 1 次。Sintel 不占 Netflix 名額。
   - s3 的條件 1（第 1 次 SIGINT 開始 release、沒有 SEGV）依 log 判定；release 是否完成這次無法判定，第 4 次以後的 SIGINT 項目再看。
   - 更正第 3 點（lead 決定 49）：rc-2 是 nfplay（v0.1.0-rc.1），nfplay 在 release 期間的第 2 次 Ctrl-C 只印提示、release 照常完成，這正是要驗的 DEF-CTRLC-UAF 條件 2。rc-2 照原計畫在 release 期間送第 2 次 SIGINT，確認印出 `finishing license release` 後 release 完成。不送第 3 次。nfview 的播放不送第 2 次。
+- 13:2x qa 申請追加（`handoff/DEF-NFVIEW-CTRLC2-qa.md`）。lead 決定：
+  1. DEF-NFVIEW-CTRLC2 條件 1：同意加 1 次。主 tree `./target/release/nfview`（d7bffe5 以後），播放中送 1 次 SIGINT，release 期間再送 1 次，不送第 3 次。這次合併後 release 期間的第 2 次只提示，license 會釋放，不違反決定 49。停止條件照 qa 寫的。
+  2. DEF-CTRLC-UAF 條件 2（Sintel）：4 次都是 130、沒有 core，接受。main 的提示 `stopping before license` 只在沒有 release 連結的內容（Sintel）出現，Netflix 有 release 連結，不開缺陷。
+  3. 租約內的順序（到 15:50；15:50 前做不完就 return，lead 再 grant）：
+     1. G7-PLAY 第 4、5、6、8、9 次，rc-1、rc-2。
+     2. issue #50 的 `catalog home 3 3`。
+     3. DEF-NFVIEW-CTRLC2 的 1 次。
+     4. `catalog home` 通過時：B1～B3 的 catalog 與 browse、B3-PLAY A（2 次）與 B（最多 3 次）、B4-WIRE 與 B4-FIX 的真實帳號項目（最多 3 次 license，qa 先在 `handoff/G7-PLAY-qa.md` 寫出步驟再播）。
+     5. G7-PLAY 第 7 次（release 失敗）最後，播之前通知 lead。之後 30 分鐘不播。
+  4. G7-RETRY 的 REQ-PLAY-085 與 REQ-PLAY-080 需要使用者在網頁版占名額，不在這張租約。lead 另外請 coordinator 安排。

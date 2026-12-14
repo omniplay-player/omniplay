@@ -1485,16 +1485,21 @@ pub struct Session {
     pub cfg: Config,
 }
 
+/// Opens the title and starts a new engine (retry after E123). Err: the message for the user.
+pub type Restart = Arc<dyn Fn(&AtomicBool) -> std::result::Result<Session, String> + Send + Sync>;
+/// Finishes an engine and reports it; the `&str` says why.
+pub type Finish = Arc<dyn Fn(Engine, &str) + Send + Sync>;
+
 /// What `run_retry` needs from the command.
 pub struct Retry {
     /// Title id (for the log).
     pub id: u64,
     /// Open the title and start a new engine, on a start worker thread. Checks the cancel flag
     /// between its steps. Err: the message for the user.
-    pub restart: Arc<dyn Fn(&AtomicBool) -> std::result::Result<Session, String> + Send + Sync>,
+    pub restart: Restart,
     /// Stop an engine (`Engine::finish`: threads joined, a held license released once) and
     /// report it. `via`: why (`retry`, `cancel`, `exit`). Runs on the UI or a worker thread.
-    pub finish: Arc<dyn Fn(Engine, &str) + Send + Sync>,
+    pub finish: Finish,
     /// Ctrl-C: the stopper of the engine that plays, None while none plays.
     pub set_stopper: Box<dyn Fn(Option<Stopper>)>,
     /// Ctrl-C was pressed.
@@ -1603,7 +1608,10 @@ impl Retrying {
     /// Esc, Ctrl-C or the window closing while a retry starts: cancel it. A started engine is
     /// finished by the worker (`orphan`) or here.
     fn cancel_start(&mut self, via: &str) {
-        let Stage::Starting(s, _) = std::mem::replace(&mut self.stage, Stage::Done) else { return };
+        if !matches!(self.stage, Stage::Starting(..)) {
+            return;
+        }
+        let Stage::Starting(s, _) = std::mem::replace(&mut self.stage, Stage::Done) else { unreachable!() };
         eprintln!("[play] retry cancel via={via}");
         let (arrived, thread) = s.cancel();
         if let Some(st) = arrived {
@@ -1689,6 +1697,14 @@ impl eframe::App for Retrying {
 
     /// The window closes: no engine may be left running.
     fn on_exit(&mut self) {
+        self.end();
+    }
+}
+
+impl Retrying {
+    /// Finish the engine that plays, cancel a start, join the start workers. Runs once more
+    /// from `drop` (eframe may end without `on_exit`); the second run finds nothing to do.
+    fn end(&mut self) {
         self.cancel_start("exit");
         if let Stage::Playing(p, engine) = std::mem::replace(&mut self.stage, Stage::Done) {
             drop(p);
@@ -1696,6 +1712,12 @@ impl eframe::App for Retrying {
             (self.r.finish)(engine, "exit");
         }
         self.join_pending();
+    }
+}
+
+impl Drop for Retrying {
+    fn drop(&mut self) {
+        self.end();
     }
 }
 

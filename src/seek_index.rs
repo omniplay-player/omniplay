@@ -344,6 +344,21 @@ mod tests {
         assert_eq!(SegIndex { timescale: 1000, fragments: vec![] }.locate(3.0), 0);
     }
 
+    /// G6-INDEX review suggestion 6: a known sidx range is read only within the first 4 MiB.
+    #[test]
+    fn load_sidx_range_limit_4mib() {
+        let agent = ureq::agent();
+        // Port 9 on localhost: refused at once if a request is sent.
+        let url = "http://127.0.0.1:9/never";
+        for r in [(4 << 20, 1), ((4 << 20) - 10, 11), (u64::MAX, 8), (0, u32::MAX)] {
+            let e = format!("{:#}", load(&agent, url, Some(r)).unwrap_err());
+            assert!(e.contains("ends past 4194304 bytes"), "{r:?}: {e}");
+        }
+        // Ends exactly at 4 MiB: passes the limit and fails on the request instead.
+        let e = format!("{:#}", load(&agent, url, Some(((4 << 20) - 10, 10))).unwrap_err());
+        assert!(!e.contains("ends past"), "{e}");
+    }
+
     #[test]
     fn top_boxes_and_init() {
         let bx = |t: &[u8; 4], n: usize| {

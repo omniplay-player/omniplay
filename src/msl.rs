@@ -306,6 +306,8 @@ impl Msl {
     /// Send one MSL request; returns the decoded `result` value.
     /// `what` names the request in HTTP errors (manifest, license, release).
     fn request(&self, what: &str, endpoint: &str, req_name: &str, url: &str, params: Value, echo: &str) -> Result<Value> {
+        // Test-only fault injection (`NFVIEW_INJECT_NET_ERR=..:msl`, REQ-PLAY-092): fails like a network error.
+        crate::netinject::check(crate::netinject::Scope::Msl).map_err(|e| anyhow!("{what} request failed: {e}"))?;
         let mid = msg_id();
         let data = json!({
             "version": 2,

@@ -18,8 +18,9 @@ use anyhow::{anyhow, Result};
 use eframe::egui::{self, Align, Align2, Color32, CursorIcon, Event, FontId, Id, Key, Layout, Modifiers, Order, Pos2, Rect, Sense, Stroke, Vec2};
 use eframe::egui_wgpu::{self, wgpu};
 use std::collections::HashMap;
-use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -34,6 +35,10 @@ const BAR_HEIGHT: f32 = 64.0;
 /// All subtitle tracks are downloaded in the background after this delay, so a later menu
 /// switch is instant (they are small: Sintel about 2 KiB each).
 const PREFETCH_AFTER: Duration = Duration::from_secs(3);
+/// A message on the video (for example a failed subtitle download) stays this long.
+const NOTICE_FOR: Duration = Duration::from_secs(3);
+/// Largest subtitle file read from disk (`SubSrc::File`).
+pub const SUB_FILE_MAX: u64 = 10 << 20;
 /// Neutral colours only (REQ-PLAY-115): dark grey bar, white text, light grey accent.
 const BAR_BG: Color32 = Color32::from_rgba_premultiplied(20, 20, 20, 225);
 const ACCENT: Color32 = Color32::from_gray(225);
@@ -57,8 +62,13 @@ pub struct SubSource {
 
 pub struct Config {
     pub title: String,
-    /// Subtitle menu entries, in menu order (after "關閉").
+    /// Subtitle menu entries known at start (for example local files), in menu order
+    /// (after "關閉" and after the `subs_later` entries).
     pub subs: Vec<SubSource>,
+    /// Subtitle entries that need a slow fetch (the title's track list). Runs in a
+    /// background thread after the window opens; the menu shows "載入中" until it returns.
+    /// These entries come first in the menu.
+    pub subs_later: Option<Box<dyn FnOnce() -> Vec<SubSource> + Send>>,
     /// Language shown at start. When no regular track has it, subtitles start off (REQ-PLAY-052).
     pub sub_lang: String,
     /// Audio track names. G5 plays the first; switching is G6.
@@ -131,6 +141,9 @@ struct Menu {
 
 /// A parsed subtitle track.
 type Loaded = Arc<subs::Track>;
+/// A finished subtitle download: track, whether it came from `request` (not the prefetch),
+/// and the result.
+type SubMsg = (usize, bool, Result<subs::Track, String>);
 
 struct Player {
     view: View,
@@ -139,6 +152,14 @@ struct Player {
     t0: Instant,
     title_audio: Vec<String>,
     subs: Vec<SubSource>,
+    /// Menu order of `subs` (indexes into `subs`).
+    order: Vec<usize>,
+    /// The `subs_later` list, until it arrives.
+    list_rx: Option<Receiver<Vec<SubSource>>>,
+    /// Default subtitle language (applied again when `subs_later` arrives).
+    sub_lang: String,
+    /// The user chose a subtitle setting; a late default does not change it.
+    sub_chosen: bool,
     /// Selected regular track (None = off). The shown track follows when it is loaded.
     sel: Option<usize>,
     /// Shown regular track.
@@ -146,10 +167,13 @@ struct Player {
     /// Last regular track that was on, for `C`.
     last_on: Option<usize>,
     cache: HashMap<usize, Loaded>,
-    /// Tracks being downloaded, with the time they were requested.
+    /// Tracks being downloaded by `request`, with the time they were requested. Only the
+    /// result of that request removes the entry (not a prefetch result).
     loading: HashMap<usize, Instant>,
-    sub_tx: Sender<(usize, Result<subs::Track, String>)>,
-    sub_rx: Receiver<(usize, Result<subs::Track, String>)>,
+    sub_tx: Sender<SubMsg>,
+    sub_rx: Receiver<SubMsg>,
+    /// Message shown on the video, and when it was set.
+    notice: Option<(String, Instant)>,
     /// Forced narrative track, shown while subtitles are off.
     forced: Option<usize>,
     /// Volume in percent, kept while muted.
@@ -169,6 +193,8 @@ struct Player {
     swallow_click: bool,
     layout_log: bool,
     last_layout: String,
+    /// Test actions from `NFVIEW_UI_SCRIPT`, in time order (time since start).
+    script: std::collections::VecDeque<(Duration, String)>,
     clock_seen: bool,
 }
 
@@ -182,7 +208,12 @@ impl Player {
             ctx,
             t0: now,
             title_audio: cfg.audio,
+            order: (0..cfg.subs.len()).collect(),
             subs: cfg.subs,
+            list_rx: None,
+            sub_lang: cfg.sub_lang,
+            sub_chosen: false,
+            notice: None,
             sel: None,
             shown: None,
             last_on: None,
@@ -203,36 +234,92 @@ impl Player {
             swallow_click: false,
             layout_log: std::env::var("NFVIEW_UI_LAYOUT").is_ok_and(|v| v == "1"),
             last_layout: String::new(),
+            script: parse_script(&std::env::var("NFVIEW_UI_SCRIPT").unwrap_or_default()),
             clock_seen: false,
         };
-        let langs: Vec<&str> = p.subs.iter().map(|s| s.lang.as_str()).collect();
-        eprintln!("[ui] subtitle menu: 關閉 {}", langs.join(" "));
-        eprintln!("[ui] audio menu: {}", p.title_audio.join(" "));
-        p.forced = p.subs.iter().position(|s| s.forced);
-        if let Some(f) = p.forced {
-            p.request(f);
-        }
-        // The last match wins, so a `--subs` file (added after the manifest tracks) is preferred.
-        match p.subs.iter().rposition(|s| !s.forced && s.lang == cfg.sub_lang) {
-            Some(i) => {
-                eprintln!("[ui] subtitles: default {} found", cfg.sub_lang);
-                p.select_sub(Some(i), "default");
+        if let Some(f) = cfg.subs_later {
+            let (tx, rx) = mpsc::channel();
+            let ctx = p.ctx.clone();
+            let r = std::thread::Builder::new().name("subs-list".into()).spawn(move || {
+                let _ = tx.send(f());
+                ctx.request_repaint();
+            });
+            match r {
+                Ok(_) => p.list_rx = Some(rx),
+                Err(e) => eprintln!("[ui] subtitles: cannot start the track list thread: {e}"),
             }
-            None => eprintln!("[ui] subtitles: default {} not in the list; subtitles off", cfg.sub_lang),
         }
-        p.prefetch();
+        p.log_sub_menu();
+        eprintln!("[ui] audio menu: {}", p.title_audio.join(" "));
+        p.add_subs(0);
         p
     }
 
+    fn log_sub_menu(&self) {
+        let langs: Vec<&str> = self.order.iter().map(|&i| self.subs[i].lang.as_str()).collect();
+        let loading = if self.list_rx.is_some() { " 載入中" } else { "" };
+        eprintln!("[ui] t={:.3} subtitle menu: 關閉 {}{loading}", self.secs(Instant::now()), langs.join(" "));
+    }
+
+    /// Entries `subs[from..]` are new: pick the forced and the default track among them,
+    /// and prefetch all tracks once the list is complete.
+    fn add_subs(&mut self, from: usize) {
+        if self.forced.is_none() {
+            self.forced = (from..self.subs.len()).find(|&i| self.subs[i].forced);
+            if let Some(f) = self.forced {
+                self.request(f);
+            }
+        }
+        if self.sel.is_none() && !self.sub_chosen {
+            // The last match in menu order wins, so a `--subs` file (after the title's
+            // tracks) is preferred.
+            let lang = self.sub_lang.clone();
+            match self.order.iter().rev().copied().find(|&i| !self.subs[i].forced && self.subs[i].lang == lang) {
+                Some(i) => {
+                    eprintln!("[ui] subtitles: default {lang} found");
+                    self.select_sub(Some(i), "default");
+                }
+                None if self.list_rx.is_some() => eprintln!("[ui] subtitles: default {lang} not in the list yet; waiting for the track list"),
+                None => eprintln!("[ui] subtitles: default {lang} not in the list; subtitles off"),
+            }
+        }
+        if self.list_rx.is_none() {
+            self.prefetch(PREFETCH_AFTER.saturating_sub(self.t0.elapsed()));
+        }
+    }
+
+    /// The `subs_later` list arrived: put it first in the menu.
+    fn poll_list(&mut self) {
+        let Some(rx) = &self.list_rx else { return };
+        let list = match rx.try_recv() {
+            Ok(v) => v,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Vec::new(),
+        };
+        self.list_rx = None;
+        let from = self.subs.len();
+        self.subs.extend(list);
+        self.order = (from..self.subs.len()).chain(self.order.drain(..)).collect();
+        self.log_sub_menu();
+        // An open menu keeps the highlight on the same entry.
+        if let Some(m) = &mut self.menu
+            && m.kind == MenuKind::Subs
+            && m.hi > 0
+        {
+            m.hi += self.subs.len() - from;
+        }
+        self.add_subs(from);
+    }
+
     /// Download every subtitle track one after another in one background thread.
-    fn prefetch(&self) {
-        let list: Vec<(usize, SubSrc)> = self.subs.iter().enumerate().map(|(i, s)| (i, s.src.clone())).collect();
+    fn prefetch(&self, delay: Duration) {
+        let list: Vec<(usize, SubSrc)> = self.order.iter().map(|&i| (i, self.subs[i].src.clone())).collect();
         let (tx, ctx) = (self.sub_tx.clone(), self.ctx.clone());
         let r = std::thread::Builder::new().name("subs-prefetch".into()).spawn(move || {
-            std::thread::sleep(PREFETCH_AFTER);
+            std::thread::sleep(delay);
             for (i, src) in list {
                 let r = load_sub(&src).map_err(|e| format!("{e:#}"));
-                if tx.send((i, r)).is_err() {
+                if tx.send((i, false, r)).is_err() {
                     return; // window closed
                 }
                 ctx.request_repaint();
@@ -294,7 +381,7 @@ impl Player {
         let (src, tx, ctx) = (self.subs[i].src.clone(), self.sub_tx.clone(), self.ctx.clone());
         let r = std::thread::Builder::new().name("subs-load".into()).spawn(move || {
             let r = load_sub(&src).map_err(|e| format!("{e:#}"));
-            let _ = tx.send((i, r));
+            let _ = tx.send((i, true, r));
             ctx.request_repaint();
         });
         if let Err(e) = r {
@@ -307,6 +394,9 @@ impl Player {
     /// is loaded.
     fn select_sub(&mut self, i: Option<usize>, via: &str) {
         self.sel = i;
+        if via != "default" {
+            self.sub_chosen = true;
+        }
         let now = Instant::now();
         let name = i.map_or("關閉", |i| self.subs[i].lang.as_str()).to_string();
         eprintln!("[ui] t={:.3} subtitles={name} via={via}", self.secs(now));
@@ -326,8 +416,8 @@ impl Player {
     }
 
     fn poll_subs(&mut self) {
-        while let Ok((i, r)) = self.sub_rx.try_recv() {
-            let asked = self.loading.remove(&i);
+        while let Ok((i, from_request, r)) = self.sub_rx.try_recv() {
+            let asked = if from_request { self.loading.remove(&i) } else { self.loading.get(&i).copied() };
             let now = Instant::now();
             let lang = self.subs[i].lang.clone();
             match r {
@@ -343,7 +433,19 @@ impl Player {
                         eprintln!("[ui] t={:.3} subtitles={lang} shown cues={} latency={ms:.1}ms", self.secs(now), t.cues().len());
                     }
                 }
-                Err(e) => eprintln!("[ui] subtitles {lang}: load failed ({e}); keeping the previous track"),
+                Err(e) => {
+                    let via = if from_request { "request" } else { "prefetch" };
+                    eprintln!("[ui] t={:.3} subtitles {lang}: load failed via={via} ({e}); keeping the previous track", self.secs(now));
+                    // The user's choice failed: the menu goes back to the track on screen.
+                    if from_request && self.sel == Some(i) && !self.cache.contains_key(&i) {
+                        self.sel = self.shown.as_ref().map(|(j, _)| *j);
+                        let back = self.sel.map_or("關閉", |j| self.subs[j].lang.as_str()).to_string();
+                        eprintln!("[ui] t={:.3} subtitles={back} via=load-failed (menu restored; notice shown)", self.secs(now));
+                        let msg = format!("字幕 {lang} 載入失敗");
+                        eprintln!("[ui] t={:.3} notice: {msg}", self.secs(now));
+                        self.notice = Some((msg, now));
+                    }
+                }
             }
         }
     }
@@ -352,7 +454,7 @@ impl Player {
         if self.sel.is_some() {
             self.select_sub(None, via);
         } else {
-            let i = self.last_on.or_else(|| self.subs.iter().position(|s| !s.forced));
+            let i = self.last_on.or_else(|| self.order.iter().copied().find(|&i| !self.subs[i].forced));
             if let Some(i) = i {
                 self.select_sub(Some(i), via);
             }
@@ -377,9 +479,17 @@ impl Player {
             self.close_menu("button");
             return;
         }
-        eprintln!("[ui] t={:.3} menu {kind:?} open", self.secs(Instant::now()));
+        let items = match kind {
+            MenuKind::Subs => {
+                let langs: Vec<&str> = self.order.iter().map(|&i| self.subs[i].lang.as_str()).collect();
+                let cur = self.sel.map_or("關閉", |i| self.subs[i].lang.as_str());
+                format!("關閉 {}{} (current {cur})", langs.join(" "), if self.list_rx.is_some() { " 載入中" } else { "" })
+            }
+            MenuKind::Audio => self.title_audio.join(" "),
+        };
+        eprintln!("[ui] t={:.3} menu {kind:?} open: {items}", self.secs(Instant::now()));
         let hi = match kind {
-            MenuKind::Subs => self.sel.map_or(0, |i| i + 1),
+            MenuKind::Subs => self.sel.and_then(|i| self.order.iter().position(|&j| j == i)).map_or(0, |k| k + 1),
             MenuKind::Audio => 0,
         };
         self.menu = Some(Menu { kind, hi });
@@ -387,7 +497,16 @@ impl Player {
 
     fn menu_pick(&mut self, kind: MenuKind, item: usize, via: &str) {
         match kind {
-            MenuKind::Subs => self.select_sub(item.checked_sub(1), via),
+            MenuKind::Subs => {
+                let i = match item.checked_sub(1) {
+                    None => None,
+                    Some(k) => match self.order.get(k) {
+                        Some(&i) => Some(i),
+                        None => return,
+                    },
+                };
+                self.select_sub(i, via);
+            }
             MenuKind::Audio => {
                 let name = self.title_audio.get(item).cloned().unwrap_or_default();
                 eprintln!("[ui] t={:.3} audio={name} via={via} (current track; playback unchanged)", self.secs(Instant::now()));
@@ -397,6 +516,36 @@ impl Player {
     }
 
     // ---- input ----
+
+    /// Run the due `NFVIEW_UI_SCRIPT` actions (test input on a display without an input
+    /// device; syntax at `parse_script`). Runs before `keys`, so a `key=` action goes through
+    /// the same path as a real key press.
+    fn run_script(&mut self, now: Instant) {
+        while self.script.front().is_some_and(|(at, _)| now - self.t0 >= *at) {
+            let (_, a) = self.script.pop_front().unwrap();
+            eprintln!("[ui] t={:.3} script {a}", self.secs(now));
+            let (verb, arg) = a.split_once('=').unwrap_or((a.as_str(), ""));
+            match verb {
+                "key" => match Key::ALL.iter().find(|k| k.name().eq_ignore_ascii_case(arg)) {
+                    Some(&key) => self.ctx.input_mut(|i| {
+                        i.events.push(Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE })
+                    }),
+                    None => eprintln!("[ui] script: unknown key {arg}"),
+                },
+                "menu" => match arg {
+                    "subs" => self.open_menu(MenuKind::Subs),
+                    "audio" => self.open_menu(MenuKind::Audio),
+                    _ => eprintln!("[ui] script: unknown menu {arg}"),
+                },
+                "sub" if arg == "off" => self.menu_pick(MenuKind::Subs, 0, "script"),
+                "sub" => match self.order.iter().rposition(|&i| self.subs[i].lang == arg) {
+                    Some(k) => self.menu_pick(MenuKind::Subs, k + 1, "script"),
+                    None => eprintln!("[ui] script: no subtitle {arg} in the menu"),
+                },
+                _ => eprintln!("[ui] script: unknown action {a}"),
+            }
+        }
+    }
 
     /// Shortcuts (REQ-PLAY-070, 071). Keys are consumed before the widgets run, so a focused
     /// slider or button does not act on them a second time.
@@ -566,7 +715,8 @@ impl Player {
         let mut hi = m.hi;
         let items: Vec<(String, bool)> = match kind {
             MenuKind::Subs => std::iter::once(("關閉".to_string(), self.sel.is_none()))
-                .chain(self.subs.iter().enumerate().map(|(i, s)| {
+                .chain(self.order.iter().map(|&i| {
+                    let s = &self.subs[i];
                     let name = if s.forced { format!("{}（強制）", s.lang) } else { s.lang.clone() };
                     (name, self.sel == Some(i))
                 }))
@@ -574,6 +724,7 @@ impl Player {
             MenuKind::Audio => self.title_audio.iter().enumerate().map(|(i, a)| (a.clone(), i == 0)).collect(),
         };
         let mut picked = None;
+        let loading_list = self.list_rx.is_some();
         let resp = egui::Area::new(Id::unique("menu"))
             .order(Order::Foreground)
             .fixed_pos(anchor.left_top() - Vec2::new(0.0, 6.0))
@@ -594,6 +745,11 @@ impl Player {
                             picked = Some(i);
                         }
                     }
+                    if kind == MenuKind::Subs && loading_list {
+                        // Not an item: keys and clicks skip it.
+                        let (r, _) = ui.allocate_exact_size(Vec2::new(140.0, 28.0), Sense::hover());
+                        ui.painter().text(r.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, "   載入中…", FontId::proportional(16.0), Color32::from_gray(160));
+                    }
                 });
             });
         self.menu_rect = Some(resp.response.rect);
@@ -604,6 +760,14 @@ impl Player {
         if let Some(i) = picked {
             self.menu_pick(kind, i, "menu-click");
         }
+    }
+
+    /// Short message at the top of the video area.
+    fn draw_notice(&self, ui: &egui::Ui, area: Rect, msg: &str) {
+        let galley = ui.painter().layout_no_wrap(msg.to_string(), FontId::proportional(20.0), Color32::WHITE);
+        let rect = Rect::from_center_size(Pos2::new(area.center().x, area.top() + 40.0), galley.size() + Vec2::new(28.0, 16.0));
+        ui.painter().rect_filled(rect, 6.0, Color32::from_black_alpha(200));
+        ui.painter().galley(rect.min + Vec2::new(14.0, 8.0), galley, Color32::WHITE);
     }
 
     fn draw_error(&self, ui: &egui::Ui, msg: &str) {
@@ -634,11 +798,13 @@ impl eframe::App for Player {
             self.clock_seen = true;
             eprintln!("[ui] t={:.3} epoch={:.3} clock started (audio playing)", self.secs(now), epoch());
         }
+        self.poll_list();
         self.poll_subs();
         self.watch_fullscreen(now);
         if self.ctx.input(|i| i.events.iter().any(|e| matches!(e, Event::PointerMoved(_) | Event::PointerButton { .. }))) {
             self.last_move = now;
         }
+        self.run_script(now);
         self.keys();
 
         let area = ui.max_rect();
@@ -660,6 +826,13 @@ impl eframe::App for Player {
                 cues.extend(t.at(pos));
             }
             subs_render::paint(ui.painter(), vr, &cues);
+        }
+        if self.notice.as_ref().is_some_and(|(_, at)| now - *at >= NOTICE_FOR) {
+            self.notice = None;
+            eprintln!("[ui] t={:.3} notice hidden", self.secs(now));
+        }
+        if let Some((msg, _)) = &self.notice {
+            self.draw_notice(ui, area, msg);
         }
 
         // Control bar: always in a window; in fullscreen hidden after HIDE_AFTER without
@@ -724,6 +897,12 @@ impl eframe::App for Player {
         if let Some(c) = self.pending_click {
             wait = wait.min((c + DOUBLE_CLICK).saturating_duration_since(now));
         }
+        if let Some((_, at)) = &self.notice {
+            wait = wait.min((*at + NOTICE_FOR).saturating_duration_since(now));
+        }
+        if let Some((at, _)) = self.script.front() {
+            wait = wait.min((self.t0 + *at).saturating_duration_since(now));
+        }
         if self.fullscreen && show_bar && !self.view.is_paused() && self.menu.is_none() {
             wait = wait.min(HIDE_AFTER.saturating_sub(idle) + Duration::from_millis(5));
         }
@@ -768,6 +947,30 @@ fn icon(ui: &egui::Ui, r: Rect, which: Icon) {
     }
 }
 
+/// Check a subtitle file before it is listed: a regular file of at most `SUB_FILE_MAX` bytes.
+pub fn check_sub_file(p: &Path) -> Result<()> {
+    let m = std::fs::metadata(p).map_err(|e| anyhow!("{}: {e}", p.display()))?;
+    if !m.is_file() {
+        return Err(anyhow!("not a file: {}", p.display()));
+    }
+    if m.len() > SUB_FILE_MAX {
+        return Err(anyhow!("{}: {} bytes; the limit is {} bytes (10 MiB)", p.display(), m.len(), SUB_FILE_MAX));
+    }
+    Ok(())
+}
+
+/// Read a subtitle file, at most `SUB_FILE_MAX` bytes (the file can change after the check).
+fn read_sub_file(p: &Path) -> Result<String> {
+    check_sub_file(p)?;
+    let f = std::fs::File::open(p).map_err(|e| anyhow!("read {}: {e}", p.display()))?;
+    let mut text = String::new();
+    f.take(SUB_FILE_MAX + 1).read_to_string(&mut text).map_err(|e| anyhow!("read {}: {e}", p.display()))?;
+    if text.len() as u64 > SUB_FILE_MAX {
+        return Err(anyhow!("{}: larger than {} bytes (10 MiB)", p.display(), SUB_FILE_MAX));
+    }
+    Ok(text)
+}
+
 fn load_sub(src: &SubSrc) -> Result<subs::Track> {
     let text = match src {
         SubSrc::Url(u) => ureq::AgentBuilder::new()
@@ -777,9 +980,35 @@ fn load_sub(src: &SubSrc) -> Result<subs::Track> {
             .get(u)
             .call()?
             .into_string()?,
-        SubSrc::File(p) => std::fs::read_to_string(p).map_err(|e| anyhow!("read {}: {e}", p.display()))?,
+        SubSrc::File(p) => read_sub_file(p)?,
     };
     subs::parse(&text)
+}
+
+/// `NFVIEW_UI_SCRIPT`: `<secs>:<action>` items separated by `;` (time since the window
+/// opened, in seconds). Actions:
+/// - `key=<name>`: press a key (egui key name, any case: `space`, `k`, `c`, `m`, `f`, `q`,
+///   `escape`, `arrowup`, `arrowdown`, `enter`, ...). Same handling as a real key.
+/// - `menu=subs` / `menu=audio`: open (or close) that menu, like its button.
+/// - `sub=<lang>` / `sub=off`: pick that subtitle menu item (the last match), like a click.
+fn parse_script(s: &str) -> std::collections::VecDeque<(Duration, String)> {
+    let mut v: Vec<(Duration, String)> = s
+        .split(';')
+        .map(str::trim)
+        .filter(|x| !x.is_empty())
+        .filter_map(|x| {
+            let (t, a) = x.split_once(':')?;
+            match t.parse::<f64>() {
+                Ok(t) if t >= 0.0 && t.is_finite() => Some((Duration::from_secs_f64(t), a.to_string())),
+                _ => {
+                    eprintln!("[ui] NFVIEW_UI_SCRIPT: bad item {x}");
+                    None
+                }
+            }
+        })
+        .collect();
+    v.sort_by_key(|(t, _)| *t);
+    v.into()
 }
 
 /// Wall clock in Unix seconds, to line up log lines with an outside test driver.
@@ -808,5 +1037,19 @@ mod tests {
         assert_eq!(fmt_time(888.05), "14:48");
         assert_eq!(fmt_time(3725.0), "1:02:05");
         assert_eq!(fmt_time(-1.0), "0:00");
+    }
+
+    #[test]
+    fn script_parse() {
+        let v: Vec<(Duration, String)> = parse_script(" 6.0:key=space; 1:key=space;;x;-1:key=q; 8.5:sub=en ").into();
+        assert_eq!(
+            v,
+            vec![
+                (Duration::from_secs(1), "key=space".to_string()),
+                (Duration::from_secs(6), "key=space".to_string()),
+                (Duration::from_millis(8500), "sub=en".to_string()),
+            ]
+        );
+        assert!(parse_script("").is_empty());
     }
 }

@@ -282,6 +282,16 @@ struct State {
     search: HashMap<(String, u32), Cached<Page<TitleRef>>>,
 }
 
+/// Clears `home_busy` and wakes the waiters when dropped, also when the fetch panics.
+struct BusyGuard<'a>(&'a Catalog);
+
+impl Drop for BusyGuard<'_> {
+    fn drop(&mut self) {
+        self.0.lock().home_busy = false;
+        self.0.home_done.notify_all();
+    }
+}
+
 pub struct Catalog {
     cookies: Cookies,
     site: Arc<RwLock<Site>>,
@@ -332,10 +342,10 @@ impl Catalog {
                 st.home = None;
                 st.home_busy = true;
                 drop(st);
+                let busy = BusyGuard(self);
                 let r = self.fetch_home(rows, per_row);
+                drop(busy);
                 st = self.lock();
-                st.home_busy = false;
-                self.home_done.notify_all();
                 let mut fetched = r?;
                 st.generation += 1;
                 let generation = st.generation;
@@ -359,10 +369,10 @@ impl Catalog {
             let generation = h.generation;
             st.home_busy = true;
             drop(st);
+            let busy = BusyGuard(self);
             let r = self.fetch_row_items(&missing, per_row);
+            drop(busy);
             st = self.lock();
-            st.home_busy = false;
-            self.home_done.notify_all();
             let filled = r?;
             if let Some(h) = st.home.as_mut().filter(|h| h.generation == generation) {
                 for hr in h.rows.iter_mut().filter(|r| missing.contains(&r.row.id.list_id)) {
@@ -439,19 +449,24 @@ impl Catalog {
                 return Ok(c.value.clone());
             }
         }
-        let range = json!({"from": from, "to": from + PAGE - 1});
+        let Some(to) = from.checked_add(PAGE - 1) else { return Ok(Page { items: Vec::new(), next: None }) };
+        let range = json!({"from": from, "to": to});
         let mut paths = item_paths(json!(["lists", id.list_id, range]), POSTER.0);
         paths.push(json!(["lists", id.list_id, "componentSummary"]));
         let g = self.path_request("row", &paths)?;
         let list = g.get("lists").and_then(|l| l.get(&id.list_id)).and_then(|v| resolve(&g, v));
         let mut st = self.lock();
         let Some(list) = list else {
-            st.home = None;
-            st.rows.retain(|(l, _), _| *l != id.list_id);
+            // Only a row of the current home may drop it: a newer home (fetched while this
+            // request ran) has its own list ids.
+            if id.generation == st.generation {
+                st.home = None;
+                st.rows.retain(|(l, _), _| *l != id.list_id);
+            }
             return Err(CatalogError::StaleRow);
         };
         let (items, count) = parse_titles(&g, list);
-        let page = Page { items, next: (count >= PAGE as usize).then_some(from + PAGE) };
+        let page = Page { items, next: if count >= PAGE as usize { from.checked_add(PAGE) } else { None } };
         if id.generation == st.generation {
             st.rows.insert((id.list_id.clone(), from), Cached { at: self.now(), value: page.clone() });
         }
@@ -547,7 +562,8 @@ impl Catalog {
         if let Some(c) = self.lock().episodes.get(&(season_id, from)).filter(|c| self.fresh(c.at, TTL_DETAILS)) {
             return Ok(c.value.clone());
         }
-        let range = json!({"from": from, "to": from + PAGE - 1});
+        let Some(to) = from.checked_add(PAGE - 1) else { return Ok(Page { items: Vec::new(), next: None }) };
+        let range = json!({"from": from, "to": to});
         let paths = [
             json!(["seasons", season_id, "episodes", range, ITEM_FIELDS]),
             json!(["seasons", season_id, "episodes", range, "interestingMoment", POSTER.0, "jpg"]),
@@ -571,7 +587,7 @@ impl Catalog {
                 still: image(&g, v, "interestingMoment", POSTER),
             });
         }
-        let page = Page { items, next: (count >= PAGE as usize).then_some(from + PAGE) };
+        let page = Page { items, next: if count >= PAGE as usize { from.checked_add(PAGE) } else { None } };
         self.lock().episodes.insert((season_id, from), Cached { at: self.now(), value: page.clone() });
         Ok(page)
     }
@@ -790,17 +806,27 @@ fn get_path<'a, S: AsRef<str>>(graph: &'a Value, path: &[S]) -> Option<&'a Value
 }
 
 /// Unwrap ref (followed from the root, also chained), atom (its value) and sentinel (None).
+/// Ref hops allowed for one `resolve` call, nested hops included (ends ref loops).
+const REF_BUDGET: u32 = 16;
+
 fn resolve<'a>(graph: &'a Value, v: &'a Value) -> Option<&'a Value> {
+    let mut budget = REF_BUDGET;
+    resolve_in(graph, v, &mut budget)
+}
+
+/// `resolve` with a shared hop budget: refs met inside a ref path spend the same budget.
+fn resolve_in<'a>(graph: &'a Value, v: &'a Value, budget: &mut u32) -> Option<&'a Value> {
     let mut cur = unwrap_ref(v);
-    for _ in 0..16 {
+    loop {
         match cur.get("$type").and_then(Value::as_str) {
             Some("ref") => {
+                *budget = budget.checked_sub(1)?;
                 let p = ref_path(cur)?;
                 let mut node = graph;
                 for k in &p {
                     node = unwrap_ref(node);
                     if node.get("$type").and_then(Value::as_str) == Some("ref") {
-                        node = resolve(graph, node)?;
+                        node = resolve_in(graph, node, budget)?;
                     }
                     node = node.get(k)?;
                 }
@@ -811,7 +837,6 @@ fn resolve<'a>(graph: &'a Value, v: &'a Value) -> Option<&'a Value> {
             None => return (!cur.is_null()).then_some(cur),
         }
     }
-    None
 }
 
 /// Numeric keys of a list node in order, with their raw values, up to the first empty one.
@@ -1099,6 +1124,18 @@ mod tests {
         assert_eq!(get_path(&g, &["mid", "1"]), Some(&json!("value")));
         let looped = json!({"x": rf(json!(["x"]))});
         assert_eq!(resolve(&looped, &looped["x"]), None, "ref loop ends");
+    }
+
+    #[test]
+    fn resolve_ref_loops_through_paths_end() {
+        let g = json!({"x": rf(json!(["x", "y"]))});
+        assert_eq!(resolve(&g, &g["x"]), None, "self loop inside the path");
+        let g = json!({"a": rf(json!(["b", "y"])), "b": rf(json!(["a", "y"]))});
+        assert_eq!(resolve(&g, &g["a"]), None, "a -> b -> a inside the paths");
+        assert_eq!(get_path(&g, &["a", "y"]), None);
+        // A deep but finite chain within the budget still resolves.
+        let g = json!({"r0": rf(json!(["r1"])), "r1": rf(json!(["r2", "k"])), "r2": {"k": atom(json!(7))}});
+        assert_eq!(resolve(&g, &g["r0"]), Some(&json!(7)));
     }
 
     #[test]
@@ -1509,6 +1546,80 @@ mod tests {
         let gens: Vec<u64> = hs.into_iter().map(|h| h.join().unwrap()).collect();
         assert_eq!(gens, [2, 2]);
         assert_eq!(t.posts(), 2);
+    }
+
+    #[test]
+    fn home_after_panic_in_fetch_does_not_hang() {
+        let n = Arc::new(AtomicUsize::new(0));
+        let t = Arc::new(fake(move |_| {
+            if n.fetch_add(1, Ordering::SeqCst) == 0 {
+                panic!("fake HTTP panic");
+            }
+            ok(home_graph(HOME1))
+        }));
+        let t1 = t.clone();
+        assert!(std::thread::spawn(move || t1.cat.home(3, 2)).join().is_err(), "first fetch panics");
+        assert!(!t.cat.lock().home_busy, "busy flag cleared by the guard");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let t2 = t.clone();
+        std::thread::spawn(move || tx.send(t2.cat.home(3, 2).map(|h| h.generation)).unwrap());
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).expect("home() hangs after a panic"), Ok(1));
+        // A panic in the fill request (second busy section) is cleared the same way.
+        let n = Arc::new(AtomicUsize::new(0));
+        let t = Arc::new(fake(move |p| {
+            if is_home(p) {
+                return ok(home_graph(HOME1));
+            }
+            if n.fetch_add(1, Ordering::SeqCst) == 0 {
+                panic!("fake HTTP panic in fill");
+            }
+            ok(row_graph(&first_list(p).unwrap(), 0, 2))
+        }));
+        t.cat.home(3, 2).unwrap();
+        t.cat.invalidate_after_play(1);
+        let t1 = t.clone();
+        assert!(std::thread::spawn(move || t1.cat.home(3, 2)).join().is_err());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let t2 = t.clone();
+        std::thread::spawn(move || tx.send(t2.cat.home(3, 2).map(|h| h.rows[0].items.len())).unwrap());
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).expect("home() hangs after a fill panic"), Ok(2));
+    }
+
+    #[test]
+    fn stale_answer_of_older_generation_keeps_newer_home() {
+        let t = Arc::new(fake(|p| {
+            if is_home(p) {
+                return ok(home_graph(HOME1));
+            }
+            std::thread::sleep(Duration::from_millis(300));
+            ok(json!({"lists": {}}))
+        }));
+        let h1 = t.cat.home(3, 2).unwrap();
+        let t1 = t.clone();
+        let id = h1.rows[1].id.clone();
+        let slow = std::thread::spawn(move || t1.cat.row(&id, 0));
+        std::thread::sleep(Duration::from_millis(100));
+        // While the row request runs, the home is fetched again (generation 2).
+        t.cat.lock().home = None;
+        assert_eq!(t.cat.home(3, 2).unwrap().generation, 2);
+        assert_eq!(slow.join().unwrap(), Err(CatalogError::StaleRow));
+        let posts = t.posts();
+        assert_eq!(posts, 3, "home, row, home");
+        let h3 = t.cat.home(3, 2).unwrap();
+        assert_eq!((h3.generation, t.posts()), (2, posts), "generation 2 home kept: no request");
+    }
+
+    #[test]
+    fn page_from_overflow_gives_empty_page() {
+        let t = fake(|p| if is_home(p) { ok(home_graph(HOME1)) } else { panic!("no request expected: {p:?}") });
+        let h = t.cat.home(3, 2).unwrap();
+        assert_eq!(t.cat.row(&h.rows[1].id, u32::MAX - 10), Ok(Page { items: Vec::new(), next: None }));
+        assert_eq!(t.cat.episodes(22222221, u32::MAX), Ok(Page { items: Vec::new(), next: None }));
+        assert_eq!(t.posts(), 1);
+        // Last full page below the limit: no `next` past u32::MAX.
+        let t = fake(|p| ok(row_graph("L-X", p[0][2]["from"].as_u64().unwrap() as usize, 45)));
+        let from = u32::MAX - (PAGE - 1); // to = u32::MAX: a full page, but from + 45 overflows
+        assert_eq!(t.cat.row(&RowId { generation: 0, list_id: "L-X".into() }, from).unwrap().next, None);
     }
 
     #[test]

@@ -669,3 +669,12 @@ G3-VIDEO（swe-2，最後驗收中）─┬─> G3-SYNC（swe-5）──> G5
   4. B 類的筆數超過該次總筆數的 20% 時，量測不成立，調整腳本間隔後重跑。
 - 報告：`superseded=1` 的行照常列出，標示 A 或 B 類，判定欄依上面規則。
 - 不改程式。DEF-SEEK-FROM（issue #49）修好後，A、B 類的 `from` 都有數字，條件 2 的時鐘變化照常計算。
+
+### lead 決定 48：要 cherry-pick 到 release 的修正，也列進下一版的目標任務
+
+- 問題（platform，issue #49）：DEF-SEEK-FROM 目標 v0.2.0，要先進 main 再 pick 到 release/v0.2.0。main 的 `issue.py merge` 檢查 v0.3.0 的目標清單，DEF-SEEK-FROM 不在清單裡，所以拒絕。
+- 決定：選 platform 的做法 1，不用 `--force`。
+  - pm 把 DEF-SEEK-FROM 加進 `docs/releases/next.md` 的 v0.3.0 目標任務。
+  - 理由：合併 commit 在 main 的 first-parent 鏈上，v0.3.0 切線時 `release.py` 會把它列成 v0.3.0 的任務（lead 決定 46）。列進清單，v0.3.0 的 promote 條件（每個任務都有 qa 報告與 pm 判定）才一致。`--force` 會讓清單和實際內容不一致。
+  - 之後規則：目標是已切線版本的修正，pm 登錄時同時列進下一版的目標任務。
+- 流程：pm 更新 next.md → platform `issue.py merge 51` → `release.py pick 0.2.0 <合併 sha>`，照 issue #49 的 lead 留言解 2 處衝突。

@@ -108,7 +108,7 @@ def tasks_in(rev, since=None):
     """Task IDs whose merge (or cherry-picked merge) is in rev and not in since."""
     rng = f"{since}..{rev}" if since else rev
     found = []
-    for s in git("log", "--reverse", "--format=%s", rng).splitlines():
+    for s in git("log", "--first-parent", "--reverse", "--format=%s", rng).splitlines():
         if not (m := TASK.search(s)):
             continue
         if s.startswith('Revert "'):

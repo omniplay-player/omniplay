@@ -38,6 +38,14 @@ impl SegIndex {
         self.fragments.partition_point(|f| f.start as f64 <= t).saturating_sub(1)
     }
 
+    /// Start and end of fragment `i` in µs of presentation time (sidx times, no edit list).
+    /// None when `i` is out of range.
+    pub fn bounds_us(&self, i: usize) -> Option<(i64, i64)> {
+        let f = self.fragments.get(i)?;
+        let us = |t: i64| (t as i128 * 1_000_000 / self.timescale.max(1) as i128) as i64;
+        Some((us(f.start), us(f.start + f.dur)))
+    }
+
     /// Sum of all fragment durations, in seconds.
     pub fn duration_secs(&self) -> f64 {
         self.fragments.iter().map(|f| f.dur).sum::<i64>() as f64 / self.timescale as f64
@@ -270,7 +278,8 @@ pub fn open_from(agent: &ureq::Agent, url: &str, index: &SegIndex, frag: usize) 
 /// Stream fragment `frag` (moof+mdat) from byte `from` of the fragment to its end, with one
 /// `Range: bytes=<offset+from>-<offset+size-1>` request. Reading the body to its end lets
 /// the agent reuse the connection (no new TCP and TLS handshake for the next fragment).
-pub fn open_fragment(agent: &ureq::Agent, url: &str, index: &SegIndex, frag: usize, from: u64) -> Result<impl Read + Send> {
+/// The reader borrows nothing, so another thread can open it (G6-SEEK-FIX2 plan C).
+pub fn open_fragment(agent: &ureq::Agent, url: &str, index: &SegIndex, frag: usize, from: u64) -> Result<impl Read + Send + use<>> {
     let f = index.fragments.get(frag).ok_or_else(|| anyhow!("fragment {frag} out of range ({})", index.fragments.len()))?;
     let size = f.size as u64;
     if from >= size { bail!("fragment {frag}: start {from} not before its size {size}"); }
@@ -377,6 +386,14 @@ mod tests {
         assert_eq!(idx.locate(5.5), 2);
         // Empty index.
         assert_eq!(SegIndex { timescale: 1000, fragments: vec![] }.locate(3.0), 0);
+    }
+
+    #[test]
+    fn bounds_us_cases() {
+        let idx = SegIndex { timescale: 90000, fragments: vec![frag(0, 360000, 0, 1), frag(360000, 180000, 1, 1)] };
+        assert_eq!(idx.bounds_us(0), Some((0, 4_000_000)));
+        assert_eq!(idx.bounds_us(1), Some((4_000_000, 6_000_000)));
+        assert_eq!(idx.bounds_us(2), None);
     }
 
     /// G6-INDEX review suggestion 6: a known sidx range is read only within the first 4 MiB.

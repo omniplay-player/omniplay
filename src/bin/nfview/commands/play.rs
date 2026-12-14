@@ -21,7 +21,7 @@ use nfplay::msl::{self, Cookies, Msl, Site};
 use nfplay::playreport::{Link, PlayReport, Title};
 use nfplay::ui::{self, Restart, Retry, Session, SubSource, SubSrc};
 use nfplay::{netflix, nfsource, testcontent};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -124,6 +124,9 @@ fn start(source: nfsource::Source, cfg: ui::Config, report: PlayReport, current:
 /// Progress reports: each attempt's `PlayReport` is finished once, in `finish`, before
 /// `Engine::finish` (so `stop` goes out before the license release, waiting at most 3 s).
 fn play(movie_id: u64, source: nfsource::Source, cfg: ui::Config, report: PlayReport, since: Instant, restart: Restart, current: Current) -> Result<()> {
+    // From the license request of the first start until every engine is finished (also while
+    // a retry starts without a stopper), Ctrl-C waits for the release (DEF-BROWSE-CTRLC).
+    let busy = signal::busy();
     let first = start(source, cfg, report, &current)?;
     signal::set_stopper(Some(first.engine.stopper()));
     eprintln!("playing title {movie_id}");
@@ -159,6 +162,7 @@ fn play(movie_id: u64, source: nfsource::Source, cfg: ui::Config, report: PlayRe
         };
         ui::run_retry(first, since, r)
     };
+    drop(busy);
     if signal::interrupted() {
         // Every engine is finished (CDM threads joined), so exit() is safe.
         eprintln!("interrupted");
@@ -202,12 +206,15 @@ fn exit_if_interrupted() {
 /// Ctrl-C and SIGTERM. The first one stops playback (the window closes, the engine
 /// releases the license, then the program exits with 130). The second one, during that
 /// release, only prints a message; the third one exits at once (`nfplay::interrupt::on_press`).
-/// Without an engine at the first one, the second one exits at once.
+/// Not busy at the first one (no engine, no start: before the license request), the second
+/// one exits at once.
 mod signal {
     use super::*;
     use nfplay::interrupt::{Action, Presses};
 
     static PRESSES: Presses = Presses::new();
+    /// Set while `play` runs: an engine runs, starts or is finished (`busy`).
+    static BUSY: AtomicBool = AtomicBool::new(false);
     /// Set while an engine runs.
     static STOPPER: Mutex<Option<Stopper>> = Mutex::new(None);
 
@@ -216,10 +223,25 @@ mod signal {
         *STOPPER.lock().unwrap_or_else(|e| e.into_inner()) = s;
     }
 
+    /// Busy until the returned value is dropped.
+    pub fn busy() -> Busy {
+        BUSY.store(true, Ordering::SeqCst);
+        Busy
+    }
+
+    pub struct Busy;
+
+    impl Drop for Busy {
+        fn drop(&mut self) {
+            BUSY.store(false, Ordering::SeqCst);
+        }
+    }
+
     pub fn install() {
         let r = ctrlc::set_handler(|| {
             let stopper = STOPPER.lock().unwrap_or_else(|e| e.into_inner());
-            match PRESSES.press(stopper.is_some()) {
+            let busy = BUSY.load(Ordering::SeqCst);
+            match PRESSES.press(stopper.is_some() || busy) {
                 // _exit skips static destructors, which would crash a CDM still in use (DEF-EXIT-SEGV).
                 Action::Exit => unsafe { libc::_exit(INTERRUPTED_EXIT) },
                 Action::Notify => eprintln!("[nfview] finishing license release; press Ctrl-C again to quit now"),
@@ -228,7 +250,8 @@ mod signal {
                         eprintln!("[nfview] stopping: the license is released first; press Ctrl-C twice more to quit now");
                         s.stop();
                     }
-                    None => eprintln!("[nfview] stopping: the license is released first; press Ctrl-C again to quit now"),
+                    None if busy => eprintln!("[nfview] stopping: the start is stopped, the license is released first; press Ctrl-C twice more to quit now"),
+                    None => eprintln!("[nfview] stopping; press Ctrl-C again to quit now"),
                 },
             }
         });

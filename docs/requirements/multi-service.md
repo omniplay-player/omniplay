@@ -128,6 +128,25 @@
 | REQ-PRF-033 | 目錄介面可以用 PIN 切換到有 PIN 的設定檔。PIN 正確時切換成功。PIN 錯誤時回傳「PIN 錯誤」的結果，和其他錯誤分開。PIN 只傳給驗證請求，送出後從記憶體清除。 | `cargo test` 用假的 HTTP 回應檢查正確與錯誤的 PIN 各 1 次，結果符合敘述。review 檢查程式碼：PIN 不寫 log、不寫檔、不進錯誤訊息，送出後清除。 | P1 |
 | REQ-PRF-020 | Disney+ 用同一個設定檔選單。兩個服務都沒有記住的設定檔時，播放器依序顯示 Netflix 與 Disney+ 的選單。每個服務分別記住與切換設定檔。 | 兩個服務都登入，刪除服務設定檔，執行 `nfview browse`。先後出現 2 個選單，標題分別寫 Netflix 與 Disney+。選完後服務設定檔有 2 個 `profile` 欄位。切換 Disney+ 的設定檔後，Netflix 分區的片名不變。REQ-PRF-012、015、016、017 對 Disney+ 重做，結果相同。 | D1 |
 
+## 11. 沒有加密的內容
+
+來源是 lead 決定 54（`handoff/KICKOFF-lead.md`）。沒有加密的內容可以用 libav 在本程序內解碼。加密內容的界線不變。libav 解碼路徑由第 1 個用到它的服務任務實作，所以本節的里程碑暫寫「待定」，pm 排序後 sa 再對齊。路徑不加新的相依套件，不加 feature flag。
+
+用詞：
+
+- 加密訊號：MP4 與 DASH 的 `pssh`、`tenc`、`sinf`、`encv`、`enca` box，manifest 的 `ContentProtection`。HLS 的 `#EXT-X-KEY` 與 `#EXT-X-SESSION-KEY`，`METHOD` 是 `NONE` 的除外。
+- 不加密串流：manifest 與所有分段都沒有加密訊號的串流。
+
+| REQ-ID | 敘述 | 驗收條件 | 里程碑 |
+|---|---|---|---|
+| REQ-CLR-001 | 播放器用 1 個函式判斷串流有沒有加密。判斷只看串流本身，不看服務名稱或設定。任何 1 個加密訊號出現，結果就是「加密」。 | `cargo test` 為每種加密訊號各有 1 個案例，結果都是「加密」。`METHOD=NONE` 與完全沒有加密訊號的案例，結果是「不加密」。案例至少 10 個，全部通過。 | 待定 |
+| REQ-CLR-002 | 不加密串流用 libav 在本程序內解碼播放。log 的 `[video]` 行印出 `path=clear`。加密串流的 `[video]` 行印出 `path=cdm`。 | 用 `tools/headless.sh` 播放 lead 指定的公開不加密測試串流。10 秒內出現畫面與聲音，log 有 `path=clear`。執行 `tools/headless.sh ./target/release/nfview test-play`，log 有 `path=cdm`。 | 待定 |
+| REQ-CLR-003 | 只要 manifest 或任何 1 個分段有加密訊號，整部片走 CDM。開頭不加密的分段（clear lead）也走 CDM。播放中不切換路徑。 | 用測試檔：前 3 個分段沒有加密訊號，之後的分段有。播放 60 秒，log 只有 `path=cdm`，沒有 `path=clear`。 | 待定 |
+| REQ-CLR-004 | HLS `AES-128`、`SAMPLE-AES` 與 ClearKey 的內容判定「不支援」。播放器顯示錯誤訊息，不取得金鑰，不解密，不解碼。 | 用 3 種測試 manifest 各執行 1 次。畫面顯示「不支援」的訊息，程序正常結束。`cargo test` 用假的 HTTP 回應檢查：播放器沒有送出金鑰網址的請求。 | 待定 |
+| REQ-CLR-005 | CDM 路徑失敗時，播放器顯示錯誤，不改用 libav。播放器不另外尋找不加密或保護較低的串流。 | `cargo test` 注入 CDM 失敗：結果是錯誤，沒有建立 libav 解碼器，沒有多送 manifest 請求。review 檢查程式碼：加密判斷之後沒有回到 libav 的路徑。 | 待定 |
+| REQ-CLR-006 | libav 解碼後的畫面與音訊只留在本程序記憶體中。播放器不寫檔，不經管線送到其他程序，不把分段存到磁碟。 | 播放不加密串流 60 秒時，照 REQ-PLAY-112 檢查 `/proc/<pid>/fd`，結果相同。照 REQ-PLAY-113 檢查新檔案，沒有分段檔。 | 待定 |
+| REQ-CLR-007 | 服務在串流中插入的廣告（SSAI）照原樣播放。播放器不移除、不跳過、不改寫廣告片段。 | 用測試檔：HLS 播放清單有 `#EXT-X-DISCONTINUITY` 隔開的廣告分段。播放完，log 的已播分段數和播放清單的分段數相同。review 檢查程式碼：沒有辨識或跳過廣告的邏輯。 | 待定 |
+
 ## 決定紀錄
 
 | 項目 | 決定 | 來源 |
@@ -140,3 +159,4 @@
 | 設定檔選擇 | 選單多服務共用，一律在 GUI 完成。記住的設定檔存在服務設定檔的 `profile` 欄位，只存 id，不存 PIN。PIN 只在畫面輸入，不寫 log、不存檔、不出現在命令列或環境變數。設定檔 id 不寫進 log。記住的設定檔不存在時回到選單 | pm 決定（backlog P1 列）、coordinator 補充、lead（`docs/multiservice/plan.md` 第 8 節） |
 | 設定檔的任務拆分 | P1 是資料面（REQ-PRF-014、017、030～033），用 `cargo test` 與假的 HTTP 回應驗收。P2 是畫面（REQ-PRF-010～013、015、016、018），用 `--fake` 在無頭顯示上驗收 | lead 拆分（`docs/multiservice/plan.md` 8.1 節）、pm（backlog） |
 | 設定檔的假資料 | `--fake` 的假資料有 2 個以上設定檔，含 1 個有 PIN。各設定檔的首頁片名不同，用來檢查切換 | pm（backlog P1 列）、sa |
+| 沒有加密的內容 | 可以用 libav 在本程序內解碼，只限 manifest 與分段都沒有加密訊號。任何加密（含 HLS `AES-128`、`SAMPLE-AES`、ClearKey）都走 CDM 或判定不支援。CDM 失敗不改道。SSAI 廣告照播。log 欄位 `path=cdm` 或 `path=clear` | lead 決定 54 |

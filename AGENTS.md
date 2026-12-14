@@ -91,7 +91,10 @@ sa（REQ）→ pm（backlog Pending）→ lead（issue＋worktree）→ swe-N（
 ## 硬界線（沿用 `docs/player/spec.md`、`docs/gui/spec.md`）
 
 - 不取出、不印出、不儲存內容金鑰。
-- 影片只走 CDM `DecryptAndDecodeFrame`。不嘗試讓 CDM 只解密 Netflix 影片，不繞過 license 規則。
+- 加密內容的影片只走 CDM `DecryptAndDecodeFrame`。不嘗試讓 CDM 只解密，不繞過 license 規則。
+- 沒有加密的內容可以用 libav 在本程序內解碼。條件是 manifest 與分段都沒有加密訊號。只要有 1 個加密訊號，整部片走 CDM。
+- 播放器不自己處理任何內容金鑰。HLS `AES-128`、`SAMPLE-AES` 與 ClearKey 也算加密，判定「不支援」。
+- CDM 路徑失敗就是失敗。不改用 libav，不另找不加密或較低保護的串流。服務插入的廣告（SSAI）照原樣播放。規則來源是 lead 決定 54。
 - 解碼後的畫面與解密後的音訊只留在本程序記憶體中。不寫檔，不經管線送到其他程序。
 - 不讀取、不印出 `~/.config/nfplay/` 的內容（cookie、MSL 金鑰）。
 - swe 與 review 的 tab 做完就關（使用者要求）。review 寫完判定、swe 的 PR 已合併或 review PASS，lead 執行 `tools/agent_close.py <名稱>`。工具把 session id 記到 `handoff/closed-agents.md`，之後可以 `--resume` 接續，worktree 保留。`tools/agent_close.py --candidates` 列出可以關的 tab。

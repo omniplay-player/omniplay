@@ -36,3 +36,26 @@
 - 22:48:27 腳本啟動後，立刻判定「到期前 13 分鐘」已過，return 了 `RC-v0.3.0`。沒有執行任何 run，沒有 license。
 - 原因：截止時間寫成 `00:04`，`date` 解讀成今天的 00:04（已經過去）。已改成 `2026-12-15T00:04`，並確認解讀正確。
 - 請 lead 重新 grant `RC-v0.3.0`（90 分鐘）。內容與順序照上方的表，不變。截止時間改成新租約到期前 13 分鐘。
+
+## 結果（23:46）：10 次 run 都完成，租約已 return
+
+- 執行檔：`nfview-rc`、`nfplay-rc` 都是 `/home/foxdie/.local/opt/nfplay/v0.3.0-rc.1/`。片名 81205851（b3b 是 20557937，b4b、bc 開「繼續觀看」第 1 部 81205849 的 81205851）。
+- 22:49:07～23:45:47。license 9 次，都有 `license released`。沒有 E123、`LEASE WARN`、`license release failed`。
+- 23:45:47 return（`returned RC-v0.3.0`，`holder: none`）。
+
+| 次 | 開始 | 結果 |
+|---|---|---|
+| nfb | 22:49:07 | catalog 27 次都結束碼 0，`http_err=0`。搜尋 7 個字詞各 47 筆（結果不同），`zzqqxx123` 是 `no results`。瀏覽 2 次結束碼 0，中文搜尋 `count=47`。海報 40 次，失敗 0 |
+| b3a | 22:57:41 | 2 次播放，Esc 與 q 各 1 次，每次 `license released`，回到詳細頁 |
+| b3b | 23:04:59 | Esc 取消（`play cancel`，沒有 license），再播放，SIGINT 後 `via=Ctrl-C license released`，結束碼 130 |
+| b4a | 23:10:40 | 注入期間 `keepAlive` 與 `engage` 回報失敗，播放不中斷。之後回報成功，`stop position=699 ok` |
+| b4b | 23:17:32 | `start_s=699 (bookmark)`，和 b4a 最後的回報位置 699 相同 |
+| b4c | 23:23:15 | 片尾後按播放，`replay from 0`，新的 `start position=0 ok`。之後暫停、跳轉、結束都有回報。`license ok` 1 次 |
+| bc | 23:29:28 | 2 次 SIGINT 時 license 請求還在進行：`waiting for the license request to finish`、`finishing license release`、`license released`，結束碼 130 |
+| bt | 23:34:49 | `Error: 無法建立播放連線。請檢查網路後重新播放。`，含中文又含服務名稱的行 0 行，`license ok` 0 次 |
+| cc2 | 23:39:59 | 2 次 SIGINT（間隔 10 ms）：提示 2 行，`license released`，結束碼 130 |
+| rc11 | 23:45:26 | 第 1 次 SIGINT 23:45:46.664（pid 47271），mpv 23:45:46.700 結束，第 2 次 23:45:46.703。`finishing license release`、`license released`，結束碼 0 |
+
+- 每次的 log 都沒有 cookie、token 與帶 query 的網址。
+- b4b：`home1.txt` 沒有 81205851，照計畫開「繼續觀看」第 1 部。
+- b3a 的 CPU 30.6%、PSS 333 MiB 只記錄（load 5.47，沒有經 lowload）。

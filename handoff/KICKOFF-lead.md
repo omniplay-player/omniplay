@@ -913,3 +913,78 @@ nfview 的 Ctrl-C 與 license 釋放仍要測。
 - `browse --fake` 與 `test-*` 不需要租約。
 - 規則要有測試：上面 2 種指令擋下，`browse --fake`、`test-play` 放行，經 `nflease.py run --` 的指令放行。
 - TD-ONEBIN-TOOLS 合併前，qa 用真實帳號執行 `nfview browse` 時照舊先申請租約。這條已是 AGENTS.md 的規則，不另外改。
+
+### lead 決定 58：TD-RENAME（改名 omniplay）的拆分、目錄搬移，與 TD-ONEBIN 的合併
+
+背景：使用者決定改名為 omniplay（coordinator 轉達，2026-12-14，backlog TD-RENAME 列，e8225af）。本決定取代決定 57 的「資料目錄」一節與拆分一節。決定 57 的指令去留不變，只把 `nfview` 換成 `omniplay`。
+
+**名稱對照（0.4.0 起）：**
+- crate（package 與 lib）：`nfplay` 改成 `omniplay`。程式碼的 `use nfplay::` 改成 `use omniplay::`。
+- 使用者執行檔：`omniplay`。原始碼目錄 `src/bin/nfview/` 改成 `src/bin/omniplay/`。
+- 開發用執行檔：`nfpoc`，照決定 57，不安裝。
+- 指令：
+  - `omniplay` 不帶參數：選片畫面（現在的 `browse`）。`omniplay browse` 保留為同義指令。
+  - `omniplay play <網址或 id>`：依網址選服務。目前只認 Netflix 的網址（`/watch/<id>`、`/title/<id>`）。只給數字 id 時當作 Netflix，和現在相容。不認得的網址印 1 行錯誤，結束碼 2。
+  - `omniplay login <服務>`：目前只有 `netflix`。沒給服務或服務不認得時，列出可用的服務，結束碼 2。
+  - 說明分 2 段：使用者指令、開發用（`test-*`）。
+- 給使用者的環境變數改成 `OMNIPLAY_` 開頭，例如 `OMNIPLAY_SUB_BG_OPACITY`。舊名稱（`NFVIEW_SUB_BG_OPACITY`）到 RMSHELL 之前仍有效，新舊都有時用新的。
+- 開發與測試用的環境變數（`NFVIEW_FAKE_*`、`NFVIEW_INJECT_*`、`NFVIEW_UI_SCRIPT` 等）不改名。理由：qa 腳本、regress 與文件大量使用，改名沒有使用者價值。
+- log 的字串不改，`tools/regress.sh` 的比對照舊。
+- `tools/nflease.py` 的狀態目錄 `~/.local/state/nfplay` 不改（開發工具，使用者看不到）。
+
+**資料目錄：搬移（取代決定 57）。** 方法是同一檔案系統內的 `rename`，加舊路徑的符號連結。不複製，不讀內容。
+
+| 舊路徑 | 新路徑 |
+|---|---|
+| `~/.config/nfview/`（如果存在） | `~/.config/omniplay/` |
+| `~/.config/nfplay/`（cookie、MSL 金鑰） | `~/.config/omniplay/netflix/` |
+| `~/.local/share/nfplay/`（含 `cdm`） | `~/.local/share/omniplay/` |
+| `~/.cache/nfview/`（海報、目錄快取） | `~/.cache/omniplay/`，不搬，舊快取留著，重新下載 |
+
+（都以 `XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_CACHE_HOME` 為準。）
+
+規則：
+1. 啟動時檢查，依表格順序做。新路徑不存在、舊路徑是真的目錄（不是符號連結）時才搬。
+2. 搬完在舊路徑建符號連結，指向新路徑。v0.2.0、v0.3.0 的執行檔與 rc 經連結照常使用，不需要重新登入。
+3. 新舊路徑都存在時，用新路徑，stderr 印 1 行警告，不合併。
+4. `rename` 失敗時（例如 `EXDEV`、權限），繼續用舊路徑，stderr 印 1 行警告。
+5. 權限不變（`rename` 保留 600 與 700）。
+6. log 只記結果，例如 `migrate config ok` 或 `migrate config skipped reason=...`。不記檔名以外的內容，不讀檔案內容。
+7. 測試用暫時目錄當 `HOME` 與 `XDG_*`，放假的檔案。不碰真的 `~/.config/nfplay/`。
+
+觸發搬移的指令（REQ-CLI-055）：`omniplay` 的每個指令啟動時都先做搬移檢查，含外殼轉過來的執行。`nfpoc` 不搬移，路徑用「新路徑存在就用新的，否則舊路徑存在就用舊的，都沒有就用新的」。
+
+搬移的時機：qa 第 1 次用 0.4.0 的 rc 時會搬真的目錄。qa 在那之前確認沒有正在播放的程序。
+
+**拆分（0.4.0，取代決定 57 的拆分）：**
+
+| 任務 | 內容 | 依賴 |
+|---|---|---|
+| TD-RENAME-CRATE | crate、執行檔、`src/bin/omniplay/` 改名，`use` 路徑、視窗標題與 app id。不改行為。機械式修改。 | 無 |
+| TD-RENAME-CLI | 取代 TD-ONEBIN-LOGIN。`login <服務>`、`play <網址>`、不帶參數進選片畫面、說明分 2 段、`OMNIPLAY_` 環境變數。 | CRATE |
+| TD-ONEBIN-SPLIT | 照決定 57：`nfpoc`、移除 mpv 播放與 libmpv。說明分 2 段移到 CLI。 | CRATE |
+| TD-RENAME-DIRS | 上面的目錄搬移。 | CRATE |
+| TD-ONEBIN-TOOLS | 照決定 57 與補充，名稱改成 omniplay。見下方。 | CLI、SPLIT、DIRS |
+| TD-ONEBIN-RMSHELL（0.5.0） | 併入 `nfview` 外殼的移除：`nfplay`、`nfplay-rc`、`nfview`、`nfview-rc` 都移除。舊路徑的符號連結保留，另由 pm 決定何時移除。 | 0.5.0 |
+
+TD-ONEBIN-TOOLS 的範圍：
+- `tools/release.py`：安裝到 `~/.local/opt/omniplay/<版本>/`，連結 `~/.local/bin/omniplay`、`omniplay-rc`。外殼：`nfplay`、`nfplay-rc`、`nfview`、`nfview-rc`。
+  - `nfview` 外殼印 1 行提示，再用相同參數執行 `omniplay`。
+  - `nfplay login` 外殼執行 `omniplay login netflix`。nfplay 其他子指令照決定 57，提示後結束碼 2。
+  - 已安裝在 `~/.local/opt/nfplay/` 的舊版不搬。
+- `tools/nflease.py`、`tools/hooks/display_guard.py`：比對 `omniplay`，也比對外殼名稱。決定 57 補充的租約規則照舊。
+- `tools/headless.sh`、`tools/regress.sh`、`tools/measure.sh` 的範例與預設路徑。
+- `docs/usage.md`。
+- 不改：`docs/requirements/`（sa）、`AGENTS.md`（coordinator）、舊的報告與交接單（歷史紀錄）。lead 派工時列出 AGENTS.md 要改的行。
+
+**和其他任務的順序：**
+- TD-RENAME-CRATE 是 0.4.0 的第 1 個程式任務，下一個空名額就派。檔案改名會和其他開著的分支衝突，所以範圍只限機械式修改，要快做快合。
+- TD-MULTISRC 在 CRATE 合併後才派，從改名後的 main 開分支。
+- M5 依賴 TD-RENAME-CLI（原本依賴 TD-ONEBIN-LOGIN）。
+- 0.3.0 的任務（目前開著的 TD-PSS-BUDGET、TD-SEEK-LATENCY、G6-SEEK-FIX2）不受影響。0.3.0 切線早於 CRATE 合併時沒有衝突。CRATE 早合併時，0.3.0 的修正要 cherry-pick 到 `release/v0.3.0`，platform 解衝突。
+- GitHub repo 改名：v0.2.0 promote 後，platform 通知 lead，lead 通知 coordinator。
+
+**對 sa 的需求：**
+- sa 已寫 REQ-CLI-050～058（5021fb2）。REQ-CLI-055 適用（搬移）。
+- REQ-CLI-055 照上面的搬移規則與觸發指令補驗收：符號連結、新舊都存在、`rename` 失敗 3 種情況。
+- 050～058 沒有涵蓋的項目請補：`play <網址>` 的網址判讀與錯誤、`OMNIPLAY_` 環境變數與舊名稱相容、`nfview` 外殼轉送參數。已涵蓋的不用重寫。

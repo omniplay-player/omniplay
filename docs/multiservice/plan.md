@@ -1,0 +1,74 @@
+# 多服務（Disney+ 與合併選片畫面）技術規畫
+
+- 來源：使用者需求（coordinator 轉達，2026-12-14）。
+- 排程：v0.3.0 之後。不影響 v0.3.0 的進度。
+- 本文件是 lead 的技術規畫。需求與驗收條件由 sa 寫在 `docs/requirements/`，任務排序由 pm 決定。
+
+## 1. 現況
+
+| 項目 | 現況 | 對多服務的影響 |
+|---|---|---|
+| 目錄介面 | `src/browse.rs:86` 的 `Source` trait（`home`、`row_op`、`details`、`seasons`、`episodes`、`search`、`continue_watching`、`after_play`）。`Catalog` 是唯一的實作。 | 可以沿用。每個服務 1 個實作。 |
+| 片名 id | `TitleRef.id` 等都是 `u64`（Netflix 的數字 id）。browse 的狀態、快取鍵、播放請求都用 `u64`。 | Disney+ 的 id 是字串。這是最大的耦合點。 |
+| 播放 | browse 選片後直接走 Netflix 的 MSL、license 與 `engine`。 | 要依服務分派。 |
+| 租約 | `tools/nflease.py` 只算 Netflix 的 1 個名額。 | 要分服務計算。 |
+| 登入 | `nfplay login`，資料在 `~/.config/nfplay/`。 | 每個服務各自的登入狀態。 |
+
+## 2. 任務拆分
+
+| 任務 | 內容 | 依賴 | 可以開始的時間 |
+|---|---|---|---|
+| D0 | Disney+ 研究，寫 `docs/disney/research.md`（比照 B0，見第 3 節）。 | 無 | 下一個空出的 swe 名額 |
+| TD-MULTISRC | 多來源目錄的結構（見第 4 節）。只改結構，行為不變。這是「預留結構」的任務。 | DEF-SUB-BG、DEF-RELEASE-LOG 合併（都改 `browse.rs`） | 上面 2 個合併後開發；0.3.0 切線後合併 |
+| D1～ | Disney+ 登入、目錄、播放、license。依 D0 結論由 lead 拆分。 | D0、TD-MULTISRC | D0 完成後 |
+| M1 | 首頁依服務分區（每個服務各自幾排）。 | TD-MULTISRC、sa 需求 | TD-MULTISRC 合併後 |
+| M2 | 合併搜尋，結果用文字標示來源。 | M1 | M1 之後 |
+| M3 | 播放分派：選片後走該服務的播放與 license。 | M1、Disney+ 播放任務 | D1～ 之後 |
+| M4 | 租約工具分服務計算名額。 | D0 的名額結論 | D0 之後 |
+| M5 | 登入失效：片子照樣列出，點選時導到該服務的重新登入。 | M1 | M1 之後 |
+| M6 | 移除與加回服務。 | M1 | M1 之後 |
+
+- 任務編號與 `tasks/backlog.md`（pm 登錄，0.4.0）相同。TD-MULTISRC 由 pm 登錄。
+
+### 關於「在 v0.3.0 的 B 系列預留結構」
+
+- B1～B4 已經合併。在 0.3.0 範圍凍結期間改 browse 的結構，會增加 0.3.0 的回歸風險。
+- lead 建議：TD-MULTISRC 列 0.4.0，在 DEF-SUB-BG 與 DEF-RELEASE-LOG 之後開發（避免 3 個任務同時改 `browse.rs`），0.3.0 切線後合併，排在 0.4.0 的第 1 個。之後的 B 系列修正與 M 系列都建立在這個結構上，不需要重寫畫面。
+- 是否改列 0.3.0，由 pm 決定。
+
+## 3. D0：Disney+ 研究範圍
+
+只讀公開資料與參考實作的原始碼，不送請求到 Disney+，不用使用者帳號。每一項寫出結論、證據來源與「不確定」的部分。
+
+1. 登入與 token：登入流程、token 種類、更新方式、裝置註冊。可否比照 `nfplay login` 由使用者自己在 herdr pane 輸入。
+2. 串流格式：HLS（m3u8）的結構、分段格式（fMP4 或 TS）、音訊與字幕軌。
+3. 加密：`cbcs` 模式。本機 CDM 的 `DecryptAndDecodeFrame` 能否處理 `cbcs`（看 CDM 版本與介面）。如果只能用「只解密」的路徑，這個服務**不可行**，不尋找繞過方法（硬界線）。
+4. license：請求與回應格式、伺服器網址的取得方式、釋放（release）機制、同時播放名額的錯誤碼。
+5. 解析度：Linux 上 Widevine L3 的上限（可能 720p）與判斷方式。
+6. 目錄 API：首頁各排、詳細資料、季與集、搜尋、繼續觀看。
+7. 結論：每一項判定「可行」「有條件可行」「不可行」。
+
+## 4. TD-MULTISRC：結構
+
+1. 新增 `ServiceId`（目前只有 Netflix 1 個值）與 `TitleKey { service: ServiceId, id: String }`。
+2. browse 的狀態、快取鍵、選片後的播放請求改用 `TitleKey`。Netflix 的 `Catalog` 在邊界把 `u64` 轉成字串，內部不變。
+3. browse 持有「服務 → `Source`」的對照表，目前只有 1 筆。首頁的排、搜尋結果帶 `ServiceId`。
+4. 播放分派：選片後依 `ServiceId` 選播放與 license 的實作。目前只有 Netflix。
+5. 不改畫面、不改輸出的 log 字串、不改行為。驗收：現有測試全部通過，`tools/regress.sh` 和 main 比較全部 PASS。
+
+## 5. 界線（沿用 Netflix 的硬界線）
+
+- 影片只走 CDM `DecryptAndDecodeFrame`。不取出、不印出、不儲存金鑰。不嘗試只解密。
+- 解碼後的畫面與解密後的音訊只留在程序記憶體中。
+- 不讀取、不印出各服務的登入資料。登入由使用者自己在 herdr pane 輸入。
+- 介面不放任何服務的商標、logo、品牌配色。
+- 開發測試只用公開測試內容。各服務的實測只由 qa 執行，用各自的租約。
+
+## 6. 待決定
+
+| 項目 | 問題 | 決定者 |
+|---|---|---|
+| 來源標示 | 使用者要「只用文字標示來源」。現有規則是介面不使用服務的商標，E123 訊息也不含服務名稱。來源標示能不能寫服務名稱的純文字，或要用中性代稱（例如「服務 A」）。 | pm、sa（必要時 coordinator 轉使用者） |
+| 登入失效時列出片子 | 登入失效時無法向該服務取目錄。「片子照樣列出」需要把目錄資料快取到磁碟（不含登入資料與金鑰）。快取的期限與位置。 | sa 寫需求，lead 定做法 |
+| 移除服務 | 移除與加回的設定存在哪裡（建議 `~/.config/nfview/`，不放在 `~/.config/nfplay/`）。移除時是否同時刪除該服務的登入資料。 | sa、pm |
+| Disney+ 帳號 | D1 之後的實測需要使用者的 Disney+ 帳號。 | coordinator |

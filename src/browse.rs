@@ -14,21 +14,31 @@
 //!   (REQ-BRW-061). There is no animation.
 //! - Neutral colours (REQ-BRW-072): greys and the `ACCENT` light grey of `ui.rs`. No title
 //!   logo images are requested.
+//! - Playback (B3-PLAY): Enter on the details page (or a click on an episode or the play
+//!   button) opens the title on a worker thread (`Opener`, then `Engine::start`) while the page
+//!   shows "準備播放…" (`Esc` cancels). Then the playback screen (`ui::Player`) runs in this
+//!   window. Back on the details page (`Esc`, `Q`, end of play), `Engine::finish` has released
+//!   the license, so the same title can play again at once (no E123).
+//! - Ctrl-C (`interrupt`): on a browse page the program ends at once; while a title starts or
+//!   plays, the engine is stopped and finished (license released) first. Exit code 130.
 //! - Logs start with `[browse] t=<secs>`. They never contain a search term, an image URL query
 //!   string, a cookie or a catalog response body. Catalog responses stay in memory (REQ-BRW-071).
 
 use crate::catalog::{Catalog, CatalogError, Details, Episode, Home, Image, Kind, Page, Row, RowId, RowOutcome, Season, TitleRef, PAGE};
+use crate::engine::{self, Engine};
 use crate::poster::{self, Posters};
 use crate::subs_render;
+use crate::{nfsource, ui};
 use anyhow::{anyhow, bail, Context as _, Result};
 use eframe::egui::{self, Align2, Color32, Event, FontId, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, TextureHandle, Vec2};
 use eframe::egui_wgpu::{self, wgpu};
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 pub type Res<T> = Result<T, CatalogError>;
@@ -40,6 +50,8 @@ pub const PER_ROW: usize = 20;
 pub const DEBOUNCE: Duration = Duration::from_millis(300);
 /// Poll interval while a visible poster is loading (`Posters` has no completion callback).
 const POSTER_POLL: Duration = Duration::from_millis(100);
+/// A failed playback start shows its message this long.
+const NOTICE_FOR: Duration = Duration::from_secs(5);
 /// Uploaded poster textures kept beyond the ones drawn in the current frame (665x375 RGBA is 1 MB each).
 const TEX_KEEP: usize = 48;
 
@@ -72,6 +84,8 @@ pub trait Source: Send + Sync {
     fn episodes(&self, season_id: u64, from: u32) -> Res<Page<Episode>>;
     fn search(&self, term: &str, from: u32) -> Res<Page<TitleRef>>;
     fn continue_watching(&self) -> Res<Option<Row>>;
+    /// After a playback of `id`: forget cached data that the playback changed.
+    fn after_play(&self, _id: u64) {}
 }
 
 impl Source for Catalog {
@@ -95,6 +109,9 @@ impl Source for Catalog {
     }
     fn continue_watching(&self) -> Res<Option<Row>> {
         Catalog::continue_watching(self)
+    }
+    fn after_play(&self, id: u64) {
+        self.invalidate_after_play(id);
     }
 }
 
@@ -436,12 +453,25 @@ pub struct Loader {
     queued: [Option<(Job, u64)>; KINDS],
     rows: VecDeque<(Job, u64)>,
     wake: Arc<dyn Fn() + Send + Sync>,
+    /// Test: the next thread start fails.
+    #[cfg(test)]
+    fail_spawn: bool,
 }
 
 impl Loader {
     pub fn new(src: Arc<dyn Source>, wake: Arc<dyn Fn() + Send + Sync>) -> Loader {
         let (tx, rx) = mpsc::channel();
-        Loader { src, tx, rx, busy: [false; KINDS], queued: Default::default(), rows: VecDeque::new(), wake }
+        Loader {
+            src,
+            tx,
+            rx,
+            busy: [false; KINDS],
+            queued: Default::default(),
+            rows: VecDeque::new(),
+            wake,
+            #[cfg(test)]
+            fail_spawn: false,
+        }
     }
 
     pub fn submit(&mut self, job: Job, pgen: u64) {
@@ -467,16 +497,33 @@ impl Loader {
     }
 
     fn start(&mut self, job: Job, pgen: u64) {
-        self.busy[job.kind()] = true;
+        let k = job.kind();
+        self.busy[k] = true;
         let (src, tx, wake) = (self.src.clone(), self.tx.clone(), self.wake.clone());
-        let r = std::thread::Builder::new().name("browse-req".into()).spawn(move || {
+        let failed = job.clone();
+        let work = move || {
             let reply = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_job(src.as_ref(), &job)))
                 .unwrap_or_else(|_| error_reply(&job, CatalogError::Api("request thread panicked".into())));
             let _ = tx.send(Done { job, pgen, reply });
             wake();
-        });
+        };
+        #[cfg(test)]
+        let r = if std::mem::take(&mut self.fail_spawn) {
+            drop(work);
+            Err(std::io::Error::other("test: spawn fails"))
+        } else {
+            std::thread::Builder::new().name("browse-req".into()).spawn(work).map(drop)
+        };
+        #[cfg(not(test))]
+        let r = std::thread::Builder::new().name("browse-req".into()).spawn(work).map(drop);
         if let Err(e) = r {
+            // The kind is free again; the page gets an error (retry button), and the next
+            // waiting job starts at the next `poll` (B3 review N7).
             eprintln!("[browse] cannot start a request thread: {e}");
+            self.busy[k] = false;
+            let reply = error_reply(&failed, CatalogError::Api(format!("cannot start a request thread: {e}")));
+            let _ = self.tx.send(Done { job: failed, pgen, reply });
+            (self.wake)();
         }
     }
 
@@ -486,6 +533,11 @@ impl Loader {
         while let Ok(d) = self.rx.try_recv() {
             let k = d.job.kind();
             self.busy[k] = false;
+            if matches!(d.reply, Reply::Row(Ok(RowOutcome::Refreshed { .. }))) {
+                // Every row is replaced by the new home: the waiting row jobs carry old rows
+                // and would each reset the rows again (B3 review N6).
+                self.rows.clear();
+            }
             let next = if matches!(d.job, Job::Row { .. }) { self.rows.pop_front() } else { self.queued[k].take() };
             if let Some((job, pgen)) = next {
                 self.start(job, pgen);
@@ -618,8 +670,19 @@ pub struct Model {
     pub out: Vec<(Job, u64)>,
     /// Log lines not yet printed.
     pub logs: Vec<String>,
-    /// Set when the user asks to play (B3-PLAY).
-    pub play_note: Option<Instant>,
+    /// Playback asked for (B3-PLAY), taken by the app.
+    pub play: Option<PlayReq>,
+    /// Message at the bottom of the page (a failed playback start), and when it was set.
+    pub notice: Option<(String, Instant)>,
+}
+
+/// A title to play from the details page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlayReq {
+    /// What to play: the movie, or the episode.
+    pub id: u64,
+    /// The title of the details page (the show of an episode).
+    pub title: u64,
 }
 
 /// Fraction watched of a "continue watching" item, when both times are known.
@@ -646,7 +709,8 @@ impl Model {
             next_gen: 0,
             out: Vec::new(),
             logs: Vec::new(),
-            play_note: None,
+            play: None,
+            notice: None,
         };
         m.send(Job::Home, true);
         m
@@ -977,12 +1041,43 @@ impl Model {
                 }
                 None => {}
             },
-            PageKind::Details => {
-                // Playback from browse is B3-PLAY.
-                self.play_note = Some(now);
-                self.log(now, "play not available yet (B3-PLAY)");
-            }
+            PageKind::Details => self.request_play(None, now),
         }
+    }
+
+    /// Play the movie of the details page, or episode `ep` (default: the focused one) of the show.
+    pub fn request_play(&mut self, ep: Option<usize>, now: Instant) {
+        let Some(d) = self.details.as_mut() else { return };
+        let title = d.item.id;
+        let id = if d.item.kind == Kind::Show {
+            let i = ep.unwrap_or(d.ep_focus);
+            let Some(e) = d.episodes.get(i).filter(|_| d.ep_load == Some(Load::Ready)) else {
+                self.log(now, "play: no episode to play yet");
+                return;
+            };
+            let id = e.id;
+            if d.ep_focus != i {
+                d.ep_focus = i;
+                self.log(now, format!("focus page=details episode={i}"));
+            }
+            id
+        } else {
+            title
+        };
+        self.play = Some(PlayReq { id, title });
+        self.log(now, format!("play request id={id} title={title}"));
+    }
+
+    /// Back on the details page after a playback (or a cancelled or failed start): read the
+    /// details again (the cache was cleared by `Source::after_play`). Page, season and focus
+    /// stay as they were.
+    pub fn after_play(&mut self, now: Instant) {
+        let Some(d) = self.details.as_mut() else { return };
+        let id = d.item.id;
+        d.since = now;
+        let line = format!("page=details back from play id={id} season={} episode={}", d.season, d.ep_focus);
+        self.log(now, line);
+        self.send(Job::Details(id), false);
     }
 
     pub fn open_details(&mut self, t: TitleRef, now: Instant) {
@@ -1212,11 +1307,206 @@ impl Model {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Playback start (B3-PLAY; no egui: unit tested)
+
+/// What to play: the engine source and the playback screen settings.
+pub struct Opened {
+    pub source: nfsource::Source,
+    pub cfg: ui::Config,
+}
+
+/// Opens title `id` for playback (`netflix::open_title`, or Sintel with `--fake`). Runs on a
+/// worker thread. The error text is the message for the user (the opener logs the detail).
+pub type Opener = Arc<dyn Fn(u64) -> Result<Opened> + Send + Sync>;
+
+/// Result of a playback start. `Err`: the message for the user.
+pub type StartResult<T> = std::result::Result<T, String>;
+
+struct StartSlot<T> {
+    cancelled: bool,
+    result: Option<StartResult<T>>,
+}
+
+/// A playback start on a worker thread that can be cancelled at any time.
+/// - Not cancelled: the result goes to `poll`.
+/// - `cancel` returns a result that has already arrived (the caller finishes its engine). A
+///   result that arrives after `cancel` goes to `orphan` on the worker thread (it finishes the
+///   engine there). So every started engine is finished exactly once.
+pub struct Starter<T: Send + 'static> {
+    slot: Arc<Mutex<StartSlot<T>>>,
+    /// Set by `cancel`; the work checks it between its steps.
+    flag: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+    pub req: PlayReq,
+    pub since: Instant,
+}
+
+impl<T: Send + 'static> Starter<T> {
+    pub fn spawn(
+        req: PlayReq,
+        now: Instant,
+        work: impl FnOnce(&AtomicBool) -> StartResult<T> + Send + 'static,
+        orphan: impl FnOnce(T) + Send + 'static,
+        wake: Arc<dyn Fn() + Send + Sync>,
+    ) -> StartResult<Starter<T>> {
+        let slot = Arc::new(Mutex::new(StartSlot { cancelled: false, result: None }));
+        let flag = Arc::new(AtomicBool::new(false));
+        let (s, f) = (slot.clone(), flag.clone());
+        let thread = std::thread::Builder::new()
+            .name("play-start".into())
+            .spawn(move || {
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&f))).unwrap_or_else(|_| Err("播放準備異常結束，請重新播放。".into()));
+                let mut g = s.lock().unwrap_or_else(|e| e.into_inner());
+                if g.cancelled {
+                    drop(g);
+                    if let Ok(t) = r {
+                        orphan(t);
+                    }
+                } else {
+                    g.result = Some(r);
+                    drop(g);
+                    wake();
+                }
+            })
+            .map_err(|e| format!("無法開始播放（{e}）。"))?;
+        Ok(Starter { slot, flag, thread: Some(thread), req, since: now })
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, StartSlot<T>> {
+        self.slot.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The result, once it has arrived.
+    pub fn poll(&mut self) -> Option<StartResult<T>> {
+        self.lock().result.take()
+    }
+
+    /// Cancel the start. Returns a result that had already arrived, and the worker thread
+    /// (it may still run the start, then `orphan`).
+    pub fn cancel(mut self) -> (Option<T>, Option<JoinHandle<()>>) {
+        self.flag.store(true, Ordering::SeqCst);
+        let t = {
+            let mut g = self.lock();
+            g.cancelled = true;
+            g.result.take().and_then(|r| r.ok())
+        };
+        (t, self.thread.take())
+    }
+}
+
+impl<T: Send + 'static> Drop for Starter<T> {
+    /// Dropped without `cancel` (the result was taken, or the app ends): a later result
+    /// still goes to `orphan`.
+    fn drop(&mut self) {
+        self.flag.store(true, Ordering::SeqCst);
+        self.lock().cancelled = true;
+    }
+}
+
+/// A started engine and what the playback screen needs.
+pub struct Started {
+    engine: Engine,
+    view: engine::View,
+    cfg: ui::Config,
+}
+
+/// Log line with the browse time base, printed at once (worker threads).
+fn log_at(t0: Instant, msg: impl AsRef<str>) {
+    eprintln!("[browse] t={:.3} {}", t0.elapsed().as_secs_f64(), msg.as_ref());
+}
+
+/// The work of a playback start: open the title, then start the engine (its CDM thread asks
+/// for the license). Stops between the steps when cancelled.
+fn start_work(opener: Opener, id: u64, t0: Instant) -> impl FnOnce(&AtomicBool) -> StartResult<Started> + Send + 'static {
+    move |cancelled| {
+        let opened = opener(id).map_err(|e| e.to_string())?;
+        if cancelled.load(Ordering::SeqCst) {
+            return Err("cancelled".into());
+        }
+        let no_audio = std::env::var("NFVIEW_NO_AUDIO").is_ok_and(|v| v == "1");
+        let opts = engine::Options { limit_secs: f64::INFINITY, no_audio, inject_decode_err: Vec::new(), content: opened.source };
+        let (engine, view) = Engine::start(opts).map_err(|e| {
+            log_at(t0, format!("play engine start failed id={id} ({})", crate::seek_index::redact_queries(&format!("{e:#}"))));
+            "無法開始下載影片。請檢查網路後重新播放。".to_string()
+        })?;
+        Ok(Started { engine, view, cfg: opened.cfg })
+    }
+}
+
+/// Stop the engine: joins its threads; the CDM thread releases the license first.
+fn finish_engine(engine: Engine, t0: Instant, id: u64, via: &str) {
+    let report = engine.finish();
+    print!("{report}");
+    if let Some(e) = &report.error {
+        log_at(t0, format!("play stopped on an error id={id}: {e}"));
+    }
+    log_at(t0, format!("play end id={id} via={via} license released"));
+}
+
+/// Ctrl-C and SIGTERM in the browse window.
+/// - First press on a browse page: the window closes, the program exits with 130.
+/// - First press while a title starts or plays: the engine stops and is finished (the license
+///   is released), then the window closes and the program exits with 130.
+/// - Second press: exit at once.
+pub mod interrupt {
+    use super::*;
+    use std::sync::atomic::AtomicU32;
+
+    /// Exit code after Ctrl-C / SIGTERM (128 + SIGINT).
+    pub const EXIT: i32 = 130;
+    static PRESSES: AtomicU32 = AtomicU32::new(0);
+    /// The running engine's stopper, and the window to wake.
+    static HOOK: Mutex<(Option<engine::Stopper>, Option<egui::Context>)> = Mutex::new((None, None));
+
+    fn hook() -> std::sync::MutexGuard<'static, (Option<engine::Stopper>, Option<egui::Context>)> {
+        HOOK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn install() {
+        let r = ctrlc::set_handler(|| {
+            if PRESSES.fetch_add(1, Ordering::SeqCst) > 0 {
+                // _exit skips static destructors, which would crash a CDM still in use (DEF-EXIT-SEGV).
+                unsafe { libc::_exit(EXIT) };
+            }
+            let h = hook();
+            match &h.0 {
+                Some(s) => {
+                    eprintln!("[browse] stopping: the license is released first; press Ctrl-C again to quit now");
+                    s.stop();
+                }
+                None => eprintln!("[browse] stopping"),
+            }
+            if let Some(c) = &h.1 {
+                c.request_repaint();
+            }
+        });
+        if let Err(e) = r {
+            eprintln!("[browse] Ctrl-C handler not installed: {e}");
+        }
+    }
+
+    pub fn interrupted() -> bool {
+        PRESSES.load(Ordering::SeqCst) > 0
+    }
+
+    pub(super) fn set_stopper(s: Option<engine::Stopper>) {
+        hook().0 = s;
+    }
+
+    pub(super) fn set_ctx(c: egui::Context) {
+        hook().1 = Some(c);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // Window
 
 /// Poster textures: uploads decoded posters once and keeps the recently drawn ones.
 struct Art {
-    posters: Posters,
+    /// None while a title plays (REQ-BRW-062: the decoded posters are freed).
+    posters: Option<Posters>,
+    /// Settings to make `posters` again.
+    poster_cfg: poster::Config,
     tex: HashMap<poster::Key, (TextureHandle, u64)>,
     frame: u64,
     /// Visible posters still loading in this frame, and in the last frame.
@@ -1234,7 +1524,8 @@ impl Art {
             *used = self.frame;
             return Some(t.id());
         }
-        match self.posters.get(key, &img.url) {
+        let posters = self.posters.get_or_insert_with(|| Posters::new(copy_cfg(&self.poster_cfg)));
+        match posters.get(key, &img.url) {
             poster::State::Ready(d) => {
                 let ci = egui::ColorImage::from_rgba_unmultiplied([d.width as usize, d.height as usize], &d.rgba);
                 let t = ctx.load_texture(format!("poster-{key}"), ci, egui::TextureOptions::LINEAR);
@@ -1250,6 +1541,13 @@ impl Art {
         }
     }
 
+    /// A title plays: free the textures and the decoded posters (their files stay in the disk
+    /// cache; the next `texture` call makes the cache again and reads them from there).
+    fn free(&mut self) {
+        self.tex.clear();
+        self.posters = None;
+    }
+
     fn end_frame(&mut self) {
         if self.tex.len() > TEX_KEEP {
             let mut old: Vec<(poster::Key, u64)> = self.tex.iter().filter(|(_, (_, u))| *u != self.frame).map(|(k, (_, u))| (*k, *u)).collect();
@@ -1262,9 +1560,32 @@ impl Art {
     }
 }
 
+/// The playback screen in this window.
+struct Playing {
+    player: ui::Player,
+    engine: Engine,
+    req: PlayReq,
+}
+
+enum Mode {
+    Browse,
+    /// "準備播放…" on the details page.
+    Starting(Starter<Started>),
+    Playing(Box<Playing>),
+}
+
 struct App {
     model: Model,
     loader: Loader,
+    src: Arc<dyn Source>,
+    opener: Opener,
+    mode: Mode,
+    /// Worker threads of cancelled starts that may still finish an engine. Joined before the
+    /// next start (one license at a time) and at the end.
+    pending: Vec<JoinHandle<()>>,
+    x11: bool,
+    /// The window close was asked for after Ctrl-C.
+    closing: bool,
     art: Art,
     ctx: egui::Context,
     t0: Instant,
@@ -1275,6 +1596,7 @@ struct App {
 pub struct Options {
     pub posters: poster::Config,
     pub title: String,
+    pub opener: Opener,
 }
 
 /// Open the browse window and run until it closes.
@@ -1289,6 +1611,7 @@ pub fn run(src: Arc<dyn Source>, opts: Options) -> Result<()> {
         ..Default::default()
     };
     let mut opts = Some(opts);
+    interrupt::install();
     eframe::run_native(
         "nfview-browse",
         native,
@@ -1299,12 +1622,48 @@ pub fn run(src: Arc<dyn Source>, opts: Options) -> Result<()> {
             let ctx = cc.egui_ctx.clone();
             let wake_ctx = ctx.clone();
             let loader = Loader::new(src.clone(), Arc::new(move || wake_ctx.request_repaint()));
+            interrupt::set_ctx(ctx.clone());
             let now = Instant::now();
-            let art = Art { posters: Posters::new(opts.posters), tex: HashMap::new(), frame: 0, loading: 0, shown: 0, was_loading: 0 };
-            Ok(Box::new(App { model: Model::new(now), loader, art, ctx, t0: now, script: parse_script(&std::env::var("NFVIEW_UI_SCRIPT").unwrap_or_default()), wheel: 0.0 }))
+            let art = Art { posters: None, poster_cfg: opts.posters, tex: HashMap::new(), frame: 0, loading: 0, shown: 0, was_loading: 0 };
+            Ok(Box::new(App {
+                model: Model::new(now),
+                loader,
+                src: src.clone(),
+                opener: opts.opener,
+                mode: Mode::Browse,
+                pending: Vec::new(),
+                x11: ui::is_x11(cc),
+                closing: false,
+                art,
+                ctx,
+                t0: now,
+                script: parse_script(&std::env::var("NFVIEW_UI_SCRIPT").unwrap_or_default()),
+                wheel: 0.0,
+            }))
         }),
     )
     .map_err(|e| anyhow!("eframe: {e}"))
+}
+
+/// A copy of the poster settings (`poster::Config` has no `Clone`).
+fn copy_cfg(c: &poster::Config) -> poster::Config {
+    poster::Config {
+        cache_dir: c.cache_dir.clone(),
+        disk_limit: c.disk_limit,
+        mem_limit: c.mem_limit,
+        ttl: c.ttl,
+        workers: c.workers,
+        queue_limit: c.queue_limit,
+        max_bytes: c.max_bytes,
+        max_dim: c.max_dim,
+        retry_delay: c.retry_delay,
+        fail_backoff: c.fail_backoff,
+        read_timeout: c.read_timeout,
+        allow_http: c.allow_http,
+        allow_files: c.allow_files,
+        debug: c.debug,
+        log: c.log.clone(),
+    }
 }
 
 fn set_style(ctx: &egui::Context) {
@@ -1325,6 +1684,113 @@ fn set_style(ctx: &egui::Context) {
 impl App {
     fn secs(&self, now: Instant) -> f64 {
         now.saturating_duration_since(self.t0).as_secs_f64()
+    }
+
+    /// Log line, printed at once (keeps the order with the engine and player lines).
+    fn say(&mut self, now: Instant, msg: impl AsRef<str>) {
+        self.model.log(now, msg);
+        for l in self.model.logs.drain(..) {
+            eprintln!("{l}");
+        }
+    }
+
+    fn join_pending(&mut self) {
+        for h in self.pending.drain(..) {
+            if !h.is_finished() {
+                log_at(self.t0, "waiting for a cancelled playback start to end");
+            }
+            let _ = h.join();
+        }
+    }
+
+    /// Start opening `req` on a worker thread ("準備播放…").
+    fn start_play(&mut self, req: PlayReq, now: Instant) {
+        self.join_pending();
+        self.say(now, format!("play prepare id={}", req.id));
+        let wake_ctx = self.ctx.clone();
+        let t0 = self.t0;
+        let orphan = move |st: Started| {
+            drop(st.view);
+            finish_engine(st.engine, t0, req.id, "cancel");
+        };
+        match Starter::spawn(req, now, start_work(self.opener.clone(), req.id, t0), orphan, Arc::new(move || wake_ctx.request_repaint())) {
+            Ok(s) => self.mode = Mode::Starting(s),
+            Err(m) => self.play_failed(req, &m, now),
+        }
+    }
+
+    /// Esc (or Ctrl-C, or the window closing) while the title starts.
+    fn cancel_start(&mut self, via: &str, now: Instant) {
+        let Mode::Starting(s) = std::mem::replace(&mut self.mode, Mode::Browse) else { return };
+        let req = s.req;
+        self.say(now, format!("play cancel id={} via={via}", req.id));
+        let (arrived, thread) = s.cancel();
+        if let Some(st) = arrived {
+            drop(st.view);
+            finish_engine(st.engine, self.t0, req.id, "cancel");
+        }
+        self.pending.extend(thread);
+    }
+
+    fn play_failed(&mut self, req: PlayReq, msg: &str, now: Instant) {
+        self.say(now, format!("play error id={} ({msg})", req.id));
+        self.model.notice = Some((format!("無法播放：{msg}"), now));
+    }
+
+    /// The start has finished: open the playback screen, or show the error.
+    fn poll_start(&mut self, frame: &eframe::Frame, now: Instant) {
+        let Mode::Starting(s) = &mut self.mode else { return };
+        let Some(r) = s.poll() else { return };
+        let (req, ms) = (s.req, (now - s.since).as_millis());
+        self.mode = Mode::Browse;
+        match r {
+            Ok(st) => match frame.wgpu_render_state() {
+                Some(rs) => {
+                    interrupt::set_stopper(Some(st.engine.stopper()));
+                    self.say(now, format!("playing id={} title={} start_ms={ms}", req.id, req.title));
+                    // Posters are not drawn while the title plays: free them (REQ-BRW-062).
+                    self.art.free();
+                    let player = ui::Player::new(st.view, st.cfg, rs, self.ctx.clone(), self.x11, true);
+                    self.mode = Mode::Playing(Box::new(Playing { player, engine: st.engine, req }));
+                }
+                None => {
+                    drop(st.view);
+                    finish_engine(st.engine, self.t0, req.id, "error");
+                    self.play_failed(req, "wgpu not available", now);
+                }
+            },
+            Err(m) => self.play_failed(req, &m, now),
+        }
+    }
+
+    /// The playback screen closed (`via` = Esc, Q, ended): finish the engine (the license is
+    /// released), then back to the same details page.
+    fn end_play(&mut self, via: &str) {
+        let Mode::Playing(p) = std::mem::replace(&mut self.mode, Mode::Browse) else { return };
+        let Playing { player, engine, req } = *p;
+        drop(player);
+        finish_engine(engine, self.t0, req.id, via);
+        interrupt::set_stopper(None);
+        self.src.after_play(req.id);
+        if req.title != req.id {
+            self.src.after_play(req.title);
+        }
+        set_style(&self.ctx);
+        // After the finish (it can take a while): its own time.
+        self.model.after_play(Instant::now());
+        self.flush();
+    }
+
+    /// After Ctrl-C, once nothing plays: close the window (the command exits with 130).
+    fn check_interrupt(&mut self, now: Instant) {
+        if !interrupt::interrupted() || self.closing || matches!(self.mode, Mode::Playing(_)) {
+            return;
+        }
+        self.cancel_start("Ctrl-C", now);
+        self.join_pending();
+        self.say(now, "interrupted; closing");
+        self.closing = true;
+        self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
     fn flush(&mut self) {
@@ -1401,6 +1867,14 @@ impl App {
     }
 
     fn input(&mut self, now: Instant, field_focused: bool) {
+        if matches!(self.mode, Mode::Starting(_)) {
+            // "準備播放…": only Esc (cancel); other keys wait for the playback screen.
+            if self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                self.cancel_start("Esc", now);
+                self.model.after_play(now);
+            }
+            return;
+        }
         let page = self.model.page();
         let take = |k: Key| self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k));
         let mut keys = vec![Key::ArrowUp, Key::ArrowDown, Key::Enter, Key::Escape];
@@ -1614,11 +2088,16 @@ impl App {
         p.galley(Pos2::new(left, y), g.clone(), Color32::WHITE);
         y += g.size().y + 20.0;
         if d.item.kind != Kind::Show {
-            p.text(Pos2::new(left, y + 10.0), Align2::LEFT_TOP, "Enter：播放（尚未提供）  Esc：返回", FontId::proportional(15.0), DIM);
+            let b = Rect::from_min_size(Pos2::new(left, y), Vec2::new(120.0, 40.0));
+            if ui.put(b, egui::Button::new(egui::RichText::new("播放").size(18.0))).clicked() {
+                self.model.request_play(None, now);
+            }
+            p.text(Pos2::new(left + 136.0, b.center().y), Align2::LEFT_CENTER, "Enter：播放  Esc：返回", FontId::proportional(15.0), DIM);
             return;
         }
         // Seasons: buttons, left and right keys.
         let mut pick = None;
+        let mut play_ep = None;
         match &d.seasons_load {
             Some(Load::Loading) => {
                 p.text(Pos2::new(left, y), Align2::LEFT_TOP, "載入季清單…", FontId::proportional(16.0), DIM);
@@ -1661,6 +2140,9 @@ impl App {
                 for (vi, i) in (d.ep_top..d.episodes.len()).enumerate().take(vis) {
                     let e = &d.episodes[i];
                     let r = Rect::from_min_size(Pos2::new(list.left(), list.top() + vi as f32 * EP_H), Vec2::new(list.width().min(900.0), EP_H - 4.0));
+                    if ui.interact(r, egui::Id::unique(("episode", i)), Sense::click()).clicked() {
+                        play_ep = Some(i);
+                    }
                     p.rect_filled(r, 4.0, if i == d.ep_focus { Color32::from_gray(60) } else { Color32::from_black_alpha(120) });
                     if i == d.ep_focus {
                         p.rect_stroke(r, 4.0, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
@@ -1679,6 +2161,8 @@ impl App {
             && self.model.details.as_ref().is_some_and(|d| d.season != i)
         {
             self.model.select_season(i, now);
+        } else if let Some(i) = play_ep {
+            self.model.request_play(Some(i), now);
         }
     }
 
@@ -1736,15 +2220,37 @@ impl App {
 
 impl eframe::App for App {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        BG.to_normalized_gamma_f32()
+        if matches!(self.mode, Mode::Playing(_)) { ui::CLEAR } else { BG.to_normalized_gamma_f32() }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    /// The window closes (Ctrl-C, `Q`, or the window manager): no engine may be left running.
+    fn on_exit(&mut self) {
+        let now = Instant::now();
+        self.cancel_start("exit", now);
+        self.end_play("exit");
+        self.join_pending();
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let now = Instant::now();
         for d in self.loader.poll() {
             self.model.apply(d, now);
         }
         self.run_script(now);
+        self.poll_start(frame, now);
+        if let Mode::Playing(p) = &mut self.mode {
+            match p.player.update(ui, frame) {
+                ui::PlayerState::Running => {
+                    self.flush();
+                    if let Some((t, _)) = self.script.front() {
+                        self.ctx.request_repaint_after((self.t0 + *t).saturating_duration_since(now));
+                    }
+                    return;
+                }
+                ui::PlayerState::Closed(via) => self.end_play(via),
+            }
+        }
+        self.check_interrupt(now);
         let field_focused = self.model.page() == PageKind::Search && self.model.search.focus.is_none();
         self.input(now, field_focused);
 
@@ -1763,13 +2269,27 @@ impl eframe::App for App {
                 self.draw_search(ui, area, now);
             }
         }
-        if let Some(at) = self.model.play_note {
-            if now - at < Duration::from_secs(2) {
-                let r = Rect::from_center_size(Pos2::new(area.center().x, area.bottom() - 40.0), Vec2::new(360.0, 40.0));
-                ui.painter().rect_filled(r, 6.0, Color32::from_gray(45));
-                ui.painter().text(r.center(), Align2::CENTER_CENTER, "播放功能尚未提供", FontId::proportional(17.0), Color32::WHITE);
+        // Enter or a click on this page asked to play.
+        if let Some(req) = self.model.play.take()
+            && matches!(self.mode, Mode::Browse)
+            && !interrupt::interrupted()
+        {
+            self.start_play(req, now);
+        }
+        if matches!(self.mode, Mode::Starting(_)) {
+            let r = Rect::from_center_size(area.center(), Vec2::new(360.0, 72.0));
+            ui.painter().rect_filled(r, 8.0, Color32::from_black_alpha(220));
+            ui.painter().text(r.center(), Align2::CENTER_CENTER, "準備播放…\nEsc：取消", FontId::proportional(20.0), Color32::WHITE);
+        }
+        if let Some((msg, at)) = &self.model.notice {
+            if now - *at < NOTICE_FOR {
+                let p = ui.painter();
+                let g = p.layout(msg.clone(), FontId::proportional(17.0), Color32::WHITE, area.width() * 0.8);
+                let r = Rect::from_center_size(Pos2::new(area.center().x, area.bottom() - 48.0), g.size() + Vec2::new(32.0, 20.0));
+                p.rect_filled(r, 6.0, Color32::from_gray(45));
+                p.galley(r.min + Vec2::new(16.0, 10.0), g, Color32::WHITE);
             } else {
-                self.model.play_note = None;
+                self.model.notice = None;
             }
         }
         // Visible poster state changes (evidence for REQ-BRW-040).
@@ -1794,8 +2314,8 @@ impl eframe::App for App {
         if let Some((t, _)) = self.script.front() {
             at((self.t0 + *t).saturating_duration_since(now));
         }
-        if let Some(t) = self.model.play_note {
-            at((t + Duration::from_secs(2)).saturating_duration_since(now));
+        if let Some((_, t)) = &self.model.notice {
+            at((*t + NOTICE_FOR).saturating_duration_since(now));
         }
         if let Some(w) = wait {
             self.ctx.request_repaint_after(w);
@@ -2203,6 +2723,156 @@ mod tests {
         assert_eq!(l.waiting(), 1);
         l.submit(Job::Home, 0);
         assert_eq!(l.waiting(), 0);
+    }
+
+    /// B3 review N6: a `Refreshed` row reply empties the row queue (no second reset).
+    #[test]
+    fn refreshed_row_empties_queue() {
+        let f = fake();
+        let home = f.home(HOME_ROWS, PER_ROW).unwrap();
+        let src: Arc<FakeSource> = Arc::new(f);
+        let mut l = Loader::new(src, Arc::new(|| {}));
+        let row = |i: usize| Job::Row { index: i, row: home.rows[i].clone(), from: 20 };
+        l.busy[row(1).kind()] = true;
+        l.submit(row(2), 0);
+        l.submit(row(3), 0);
+        assert_eq!(l.waiting(), 2);
+        let reply = Reply::Row(Ok(RowOutcome::Refreshed { home: home.clone(), index: 1, matched: true, page: Page { items: Vec::new(), next: None } }));
+        l.tx.send(Done { job: row(1), pgen: 0, reply }).unwrap();
+        let done = l.poll();
+        assert_eq!(done.len(), 1);
+        assert_eq!(l.waiting(), 0, "queued rows dropped");
+        assert!(l.idle(), "no old row job started");
+        // A plain page keeps the queue: the next row job starts.
+        l.busy[row(1).kind()] = true;
+        l.submit(row(2), 0);
+        let reply = Reply::Row(Ok(RowOutcome::Page(Page { items: Vec::new(), next: None })));
+        l.tx.send(Done { job: row(1), pgen: 0, reply }).unwrap();
+        l.poll();
+        assert_eq!(l.waiting(), 0);
+        assert!(!l.idle(), "row 2 started");
+    }
+
+    /// B3 review N7: a failed thread start frees the kind and sends an error reply.
+    #[test]
+    fn spawn_failure_frees_kind() {
+        let src: Arc<FakeSource> = Arc::new(fake());
+        let mut l = Loader::new(src, Arc::new(|| {}));
+        l.fail_spawn = true;
+        l.submit(Job::Details(81014), 7);
+        assert!(l.idle(), "busy reset");
+        let done = l.poll();
+        assert_eq!(done.len(), 1);
+        assert_eq!(done[0].pgen, 7);
+        assert!(matches!(&done[0].reply, Reply::Details(Err(CatalogError::Api(m))) if m.contains("cannot start")));
+        // The kind works again.
+        l.submit(Job::Details(81014), 8);
+        let t0 = Instant::now();
+        let mut got = Vec::new();
+        while got.is_empty() && t0.elapsed() < Duration::from_secs(5) {
+            got = l.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(matches!(&got[0].reply, Reply::Details(Ok(_))));
+    }
+
+    /// Enter on the details page asks to play: the movie, or the focused episode.
+    #[test]
+    fn play_request_targets() {
+        let f = fake();
+        let (mut m, t) = ready_model(&f);
+        let (ri, ci) = (1, 0);
+        m.click_home(ri, ci, t);
+        settle(&mut m, &f, t);
+        let movie = m.details.as_ref().unwrap().item.id;
+        assert_eq!(m.details.as_ref().unwrap().item.kind, Kind::Movie);
+        m.enter(t);
+        assert_eq!(m.play.take(), Some(PlayReq { id: movie, title: movie }));
+        m.back(t);
+        // A show: episode 2 of season 2.
+        m.click_home(0, 0, t);
+        let show = m.details.as_ref().unwrap().item.id;
+        m.enter(t);
+        assert_eq!(m.play, None, "no episodes yet");
+        settle(&mut m, &f, t);
+        m.move_focus(Dir::Right, t);
+        settle(&mut m, &f, t);
+        m.move_focus(Dir::Down, t);
+        m.move_focus(Dir::Down, t);
+        let ep = m.details.as_ref().unwrap().episodes[2].id;
+        m.enter(t);
+        assert_eq!(m.play.take(), Some(PlayReq { id: ep, title: show }));
+        // Back from the playback: same page, season and episode; the details are read again.
+        m.after_play(t);
+        let d = m.details.as_ref().unwrap();
+        assert_eq!((m.page(), d.season, d.ep_focus), (PageKind::Details, 1, 2));
+        assert!(m.out.iter().any(|(j, _)| *j == Job::Details(show)));
+        settle(&mut m, &f, t);
+        assert!(m.logs.last().unwrap().contains("page=details ready"));
+        // A click on an episode focuses and plays it.
+        m.request_play(Some(4), t);
+        assert_eq!(m.details.as_ref().unwrap().ep_focus, 4);
+        assert_eq!(m.play.map(|p| p.id), Some(m.details.as_ref().unwrap().episodes[4].id));
+    }
+
+    /// Playback start states: done, cancelled before the result, cancelled after it.
+    #[test]
+    fn starter_cancel_states() {
+        use std::sync::mpsc::sync_channel;
+        let req = PlayReq { id: 1, title: 1 };
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+        let wait = |s: &mut Starter<u32>| {
+            let t0 = Instant::now();
+            loop {
+                if let Some(r) = s.poll() {
+                    return r;
+                }
+                assert!(t0.elapsed() < Duration::from_secs(5));
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        // Not cancelled: the result goes to poll, nothing to orphan.
+        let (otx, orx) = mpsc::channel();
+        let o = otx.clone();
+        let mut s = Starter::spawn(req, Instant::now(), |_| Ok(5u32), move |t| o.send(t).unwrap(), wake.clone()).unwrap();
+        assert_eq!(wait(&mut s), Ok(5));
+        drop(s);
+        // Error: the message for the user.
+        let o = otx.clone();
+        let mut s = Starter::spawn(req, Instant::now(), |_| Err("no".to_string()), move |t| o.send(t).unwrap(), wake.clone()).unwrap();
+        assert_eq!(wait(&mut s), Err("no".into()));
+        // Cancelled while the work runs: the work sees the flag; its result goes to orphan.
+        let (go_tx, go_rx) = sync_channel::<()>(0);
+        let (seen_tx, seen_rx) = mpsc::channel();
+        let o = otx.clone();
+        let s = Starter::spawn(
+            req,
+            Instant::now(),
+            move |c| {
+                go_rx.recv().unwrap();
+                seen_tx.send(c.load(Ordering::SeqCst)).unwrap();
+                Ok(7u32)
+            },
+            move |t| o.send(t).unwrap(),
+            wake.clone(),
+        )
+        .unwrap();
+        let (arrived, th) = s.cancel();
+        assert_eq!(arrived, None);
+        go_tx.send(()).unwrap();
+        th.unwrap().join().unwrap();
+        assert!(seen_rx.recv().unwrap(), "work saw the cancel");
+        assert_eq!(orx.try_recv(), Ok(7), "started engine finished by orphan");
+        // Cancelled after the result arrived: the caller gets it, orphan is not called.
+        let o = otx.clone();
+        let s = Starter::spawn(req, Instant::now(), |_| Ok(9u32), move |t| o.send(t).unwrap(), wake.clone()).unwrap();
+        while s.lock().result.is_none() {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let (arrived, th) = s.cancel();
+        th.unwrap().join().unwrap();
+        assert_eq!(arrived, Some(9));
+        assert!(orx.try_recv().is_err());
     }
 
     /// N2: bad fail times in config.json are an error, not a panic.

@@ -4,6 +4,10 @@
 //! `run` opens the window and drives an `engine::View`. It does not know where the content
 //! comes from: the caller gives the subtitle sources and audio track names (`Config`).
 //! G7 `nfview play` uses the same screen.
+//! `Player` is the screen itself; `run` puts it in its own window. `nfview browse` (B3-PLAY)
+//! puts it in the browse window instead (`Player::new(.., embedded = true)`): there `Esc`
+//! (not in fullscreen) and `Q` go back to the browse page, and the end of play closes only
+//! the player (`PlayerState::Closed`). The caller stops the engine in both cases.
 //!
 //! Repaint: on a new frame (`View::tick` wait), on input, on a finished subtitle download,
 //! and on the timers below (single click, control bar hide). Nothing else repaints, so a
@@ -111,20 +115,16 @@ pub fn run(view: View, cfg: Config) -> Result<()> {
             eprintln!("[ui] GPU: {} ({:?}, {:?})", ai.name, ai.device_type, ai.backend);
             // Subtitles and the Chinese menu labels need the CJK font (mapped, not read: G4-FONTMEM).
             subs_render::install_fonts(&cc.egui_ctx);
-            set_style(&cc.egui_ctx);
             let view = view.take().expect("app created once");
-            let ctx = cc.egui_ctx.clone();
-            view.set_waker(move || ctx.request_repaint());
-            let x11 = is_x11(cc);
-            let mut p = Player::new(view, VideoOut::new(rs), cfg.take().expect("app created once"), cc.egui_ctx.clone());
-            p.x11 = x11;
-            Ok(Box::new(p))
+            let p = Player::new(view, cfg.take().expect("app created once"), rs, cc.egui_ctx.clone(), is_x11(cc), false);
+            Ok(Box::new(Standalone(p)))
         }),
     )
     .map_err(|e| anyhow!("eframe: {e}"))
 }
 
-fn set_style(ctx: &egui::Context) {
+/// Visuals of the playback screen (`Player::new` sets them).
+pub fn set_style(ctx: &egui::Context) {
     let mut v = egui::Visuals::dark();
     v.selection.bg_fill = ACCENT;
     v.selection.stroke = Stroke::new(1.0, Color32::BLACK);
@@ -160,7 +160,17 @@ type Loaded = Arc<subs::Track>;
 /// and the result.
 type SubMsg = (usize, bool, Result<subs::Track, String>);
 
-struct Player {
+/// What `Player::update` gives back after each pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlayerState {
+    Running,
+    /// Embedded player only: the user went back (`via` = "Esc", "Q") or the play ended
+    /// (`via` = "ended"). The caller stops the engine (`Engine::finish`) and drops the player.
+    Closed(&'static str),
+}
+
+/// The playback screen of one `engine::View`.
+pub struct Player {
     view: View,
     video: VideoOut,
     ctx: egui::Context,
@@ -237,10 +247,21 @@ struct Player {
     /// Last seen `View::ended` and network error state, to log each change once.
     ended_seen: bool,
     net_seen: bool,
+    /// In the browse window (B3-PLAY), not in a window of its own.
+    embedded: bool,
+    /// Embedded player: closed, and how.
+    closed: Option<&'static str>,
 }
 
 impl Player {
-    fn new(view: View, video: VideoOut, cfg: Config, ctx: egui::Context) -> Self {
+    /// `x11`: the window runs on the winit X11 backend (see `toggle_fullscreen`).
+    /// `embedded`: in the browse window. The test actions of `NFVIEW_UI_SCRIPT` are then left to
+    /// the browse window (its key actions reach the player as input), so they run only once.
+    pub fn new(view: View, cfg: Config, rs: &egui_wgpu::RenderState, ctx: egui::Context, x11: bool, embedded: bool) -> Self {
+        set_style(&ctx);
+        let waker = ctx.clone();
+        view.set_waker(move || waker.request_repaint());
+        let video = VideoOut::new(rs);
         let (sub_tx, sub_rx) = mpsc::channel();
         let now = Instant::now();
         let mut p = Player {
@@ -270,7 +291,7 @@ impl Player {
             menu_rect: None,
             fullscreen: false,
             fs_req: None,
-            x11: false,
+            x11,
             fs_changed: None,
             geom: None,
             fs_saved: None,
@@ -281,7 +302,7 @@ impl Player {
             swallow_click: false,
             layout_log: std::env::var("NFVIEW_UI_LAYOUT").is_ok_and(|v| v == "1"),
             last_layout: String::new(),
-            script: parse_script(&std::env::var("NFVIEW_UI_SCRIPT").unwrap_or_default()),
+            script: if embedded { Default::default() } else { parse_script(&std::env::var("NFVIEW_UI_SCRIPT").unwrap_or_default()) },
             clock_seen: false,
             drag: None,
             kick: false,
@@ -289,6 +310,8 @@ impl Player {
             seek_cue: None,
             ended_seen: false,
             net_seen: false,
+            embedded,
+            closed: None,
         };
         let tracks = p.view.audio_tracks();
         p.title_audio = if tracks.is_empty() { cfg.audio } else { tracks };
@@ -775,7 +798,9 @@ impl Player {
                 Key::M => self.toggle_mute("M"),
                 Key::F => self.toggle_fullscreen("F"),
                 Key::Escape if self.fullscreen => self.toggle_fullscreen("Esc"),
+                Key::Escape if self.embedded => self.close("Esc"),
                 Key::C => self.toggle_subs("C"),
+                Key::Q if self.embedded => self.close("Q"),
                 Key::Q => {
                     eprintln!("[ui] t={:.3} quit via=Q", self.secs(Instant::now()));
                     self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -1044,12 +1069,44 @@ impl Player {
     }
 }
 
-impl eframe::App for Player {
+/// Background of the playback screen.
+pub const CLEAR: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+
+/// The player in a window of its own (`run`).
+struct Standalone(Player);
+
+impl eframe::App for Standalone {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        [0.0, 0.0, 0.0, 1.0]
+        CLEAR
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.0.update(ui, frame);
+    }
+}
+
+impl Player {
+    /// One pass: input, video, subtitles, control bar, repaint plan.
+    pub fn update(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) -> PlayerState {
+        if self.closed.is_none() {
+            self.pass(ui, frame);
+        }
+        match self.closed {
+            Some(via) => PlayerState::Closed(via),
+            None => PlayerState::Running,
+        }
+    }
+
+    /// Embedded player: back to the browse page. Leaves fullscreen first.
+    fn close(&mut self, via: &'static str) {
+        if self.fullscreen {
+            self.toggle_fullscreen(via);
+        }
+        eprintln!("[ui] t={:.3} back via={via}", self.secs(Instant::now()));
+        self.closed = Some(via);
+    }
+
+    fn pass(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let now = Instant::now();
         let t = self.view.tick();
         let paused_at_tick = self.view.is_paused();
@@ -1077,6 +1134,9 @@ impl eframe::App for Player {
         }
         self.run_script(now);
         self.keys();
+        if self.closed.is_some() {
+            return;
+        }
 
         let area = ui.max_rect();
         self.video.paint(ui);
@@ -1168,7 +1228,11 @@ impl eframe::App for Player {
         // Repaint plan.
         let Some(mut wait) = t.wait else {
             eprintln!("[ui] t={:.3} playback over; closing", self.secs(now));
-            self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            if self.embedded {
+                self.close("ended");
+            } else {
+                self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
             return;
         };
         // Take `kick` first, so it is cleared on every frame: with `a || take(..)` the take
@@ -1338,7 +1402,7 @@ fn rect_str(r: Option<Rect>) -> String {
 }
 
 /// The window uses the winit X11 backend (also under XWayland).
-fn is_x11(w: &impl wgpu::rwh::HasWindowHandle) -> bool {
+pub fn is_x11(w: &impl wgpu::rwh::HasWindowHandle) -> bool {
     use wgpu::rwh::RawWindowHandle;
     matches!(w.window_handle().map(|h| h.as_raw()), Ok(RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_)))
 }

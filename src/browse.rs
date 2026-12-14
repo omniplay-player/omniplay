@@ -1465,6 +1465,8 @@ fn start_work(opener: Opener, title: playreport::Title, t0: Instant) -> impl FnO
             view.seek(f64::from(start_s));
             log_at(t0, format!("play start position id={id} start_s={start_s} (bookmark)"));
         }
+        // The actual start: the engine clamps the seek to the movie (review N6).
+        report.clamp_start(view.duration());
         Ok(Started { engine, view, cfg: opened.cfg, report })
     }
 }
@@ -1481,14 +1483,19 @@ fn open_after_start(set_stopper: impl FnOnce(), interrupted: impl FnOnce() -> bo
 /// Stop the engine: joins its threads; the CDM thread releases the license first.
 /// The progress reports are finished first (B4-WIRE): `stop` goes out before the license
 /// release, which waits at most `events::FINISH_WAIT` (3 s) for it.
+/// `play end` gives both times: `report_ms` (`PlayReport::finish`), `release_ms` (`Engine::finish`).
 fn finish_engine(engine: Engine, events: &PlayReport, t0: Instant, id: u64, via: &str) {
+    let t = Instant::now();
     events.finish();
+    let report_ms = t.elapsed().as_millis();
+    let t = Instant::now();
     let report = engine.finish();
+    let release_ms = t.elapsed().as_millis();
     print!("{report}");
     if let Some(e) = &report.error {
         log_at(t0, format!("play stopped on an error id={id}: {e}"));
     }
-    log_at(t0, format!("play end id={id} via={via} license released"));
+    log_at(t0, format!("play end id={id} via={via} license released report_ms={report_ms} release_ms={release_ms}"));
 }
 
 /// Ctrl-C and SIGTERM in the browse window.
@@ -2888,7 +2895,7 @@ mod tests {
         assert!(matches!(&got[0].reply, Reply::Details(Ok(_))));
     }
 
-    /// Enter on the details page asks to play: the movie, or the focused episode.
+    /// Start position and catalog ids of a play request (B4-WIRE, REQ-BRW-023).
     #[test]
     fn play_title_start_position() {
         let f = fake();
@@ -2927,6 +2934,7 @@ mod tests {
         assert_eq!(m.play_title(PlayReq { id: eid, title: sid }).start_s, 30);
     }
 
+    /// Enter on the details page asks to play: the movie, or the focused episode.
     #[test]
     fn play_request_targets() {
         let f = fake();

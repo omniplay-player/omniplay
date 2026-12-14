@@ -73,6 +73,16 @@ pub fn start_position_s(bookmark_s: Option<u32>, credits_offset_s: Option<u32>) 
     }
 }
 
+/// `start_s` in ms, clamped to [0, duration - 0.5 s] as `View::seek` does. The duration is
+/// unknown: not clamped.
+pub fn clamp_start_ms(start_s: u32, duration_s: Option<f64>) -> u64 {
+    let ms = u64::from(start_s) * 1000;
+    match duration_s {
+        Some(d) if d.is_finite() => ms.min(((d - 0.5).max(0.0) * 1000.0).round() as u64),
+        _ => ms,
+    }
+}
+
 /// Player state on one pass.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Snapshot {
@@ -159,6 +169,8 @@ impl Sender for AnySender {
 struct State {
     link: Link,
     title: Title,
+    /// `Session.start_position_ms`: the actual start (`clamp_start`).
+    start_ms: u64,
     feed: Feed,
     reporter: Option<Reporter>,
     finished: bool,
@@ -177,13 +189,13 @@ impl State {
                 request_id: t.request_id.clone(),
                 ui_version: self.link.ui_version.clone(),
                 in_my_list: t.in_my_list,
-                start_position_ms: u64::from(t.start_s) * 1000,
+                start_position_ms: self.start_ms,
             };
             let (sender, mode) = match &self.link.target {
                 Target::Netflix(msl) => (AnySender::Msl(MslSender { msl: msl.clone(), href: ids.events_href }), "msl"),
                 Target::Fake(seen) => (AnySender::Fake(seen.clone()), "fake, log only"),
             };
-            eprintln!("[events] reporting video_id={} start_s={} ({mode})", t.video_id, t.start_s);
+            eprintln!("[events] reporting video_id={} start_ms={} ({mode})", t.video_id, self.start_ms);
             self.reporter = Some(Reporter::new(session, sender));
         }
         self.reporter.as_mut()
@@ -197,7 +209,15 @@ pub struct PlayReport(Arc<Mutex<State>>);
 
 impl PlayReport {
     pub fn new(link: Link, title: Title) -> PlayReport {
-        PlayReport(Arc::new(Mutex::new(State { link, title, feed: Feed::default(), reporter: None, finished: false })))
+        let start_ms = u64::from(title.start_s) * 1000;
+        PlayReport(Arc::new(Mutex::new(State { link, title, start_ms, feed: Feed::default(), reporter: None, finished: false })))
+    }
+
+    /// Set the start position to the actual one, once the movie duration is known
+    /// (`clamp_start_ms`). Call before the first tick.
+    pub fn clamp_start(&self, duration_s: Option<f64>) {
+        let mut g = self.lock();
+        g.start_ms = clamp_start_ms(g.title.start_s, duration_s);
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -273,6 +293,20 @@ mod tests {
         assert_eq!(start_position_s(Some(4999), Some(5000)), 4999);
         assert_eq!(start_position_s(Some(5000), Some(5000)), 0);
         assert_eq!(start_position_s(Some(5300), Some(5000)), 0);
+    }
+
+    #[test]
+    fn start_is_clamped_like_the_engine_seek() {
+        assert_eq!(clamp_start_ms(60, Some(888.0)), 60_000);
+        assert_eq!(clamp_start_ms(1140, Some(888.0)), 887_500);
+        assert_eq!(clamp_start_ms(0, Some(888.0)), 0);
+        assert_eq!(clamp_start_ms(60, Some(0.2)), 0);
+        assert_eq!(clamp_start_ms(60, None), 60_000);
+        assert_eq!(clamp_start_ms(60, Some(f64::NAN)), 60_000);
+        let r = PlayReport::new(Link::fake(), Title { start_s: 1140, ..Title::default() });
+        assert_eq!(r.lock().start_ms, 1_140_000);
+        r.clamp_start(Some(888.0));
+        assert_eq!(r.lock().start_ms, 887_500);
     }
 
     #[test]

@@ -127,9 +127,9 @@ v0.2.0 不做「重試」按鈕。需求拆成 2 條，按鈕另開任務 G7-RET
    - 理由：0.4.0 出 1 版過渡期，使用者執行 `nfplay` 時看過改用 `nfview` 的提示。
    - 資料目錄名稱 `nfplay` 不受影響，搬移另開任務。
 2. rc 套件的 nfplay 項目，從 0.4.0 的 rc 起處理如下。v0.2.0、v0.3.0 的 rc 仍有 nfplay，照舊測。
-   - DEF-CTRLC-UAF 條件 2：改用 nfview 播放。播放中送 1 次 SIGINT，license 釋放 1 次，沒有 core dump。
+   - DEF-CTRLC-UAF 條件 2：改用 nfview 播放。播放中送 1 次 SIGINT，在釋放 license 期間再送第 2 次 SIGINT（lead 決定 49 的情境，lead 補充，2026-12-14）。結束碼不是 -2，license 只釋放 1 次，沒有 core dump。
    - DEF-EXIT-SEGV：改用 nfview 播放。正常結束與按 `Q` 結束都沒有 core dump。
-   - DEF-RC2-SIGINT：檢查項目和 DEF-CTRLC-UAF 條件 2 相同，合併成 1 項。
+   - DEF-RC2-SIGINT：檢查項目和 DEF-CTRLC-UAF 條件 2 相同（含第 2 次 SIGINT），合併成 1 項。
    - G7-NET、G7-NET2 的 nfplay 項目：刪除。nfview 的同類項目已經涵蓋 license 釋放與逾時。
    - 新增 1 項：執行 `nfplay login` 與 1 個已移除的指令，檢查外殼的提示與結束碼（REQ-CLI-030）。只在 0.4.0 測。
    - qa 可以調整對應的項目。調整時寫在 qa 的套件文件，再通知 pm。

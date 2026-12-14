@@ -1,5 +1,5 @@
 **版本：** 0.3.0
-**目標任務：** B0 B1 B2 B-INJECT B3 B3-PLAY B4 B4-WIRE G7-RETRY TD-AUDIO-SWITCH-GAP
+**目標任務：** B0 B1 B2 B-INJECT B3 B3-PLAY B4 B4-WIRE G7-RETRY TD-AUDIO-SWITCH-GAP TD-SWITCH-END
 **排除：** —
 
 ## v0.3.0 範圍
@@ -10,7 +10,7 @@
 - B3-PLAY（issue #32）：同一個視窗內完成「瀏覽 → 播放 → 回到詳細頁」。依賴 B3。
 - G7-RETRY（REQ-PLAY-085）：等 B3-PLAY 做出可嵌入的 Player 後派工，和 B3-PLAY 一起設計 E123 後的畫面，一起用 Netflix 實測（pm 決定，`handoff/KICKOFF-pm.md`）。
 - B4（issue #37）只做協定模組。接到播放路徑的部分是 B4-WIRE，等 B3-PLAY 與 TD-AUDIO-SWITCH-GAP 合併後派工。REQ-BRW-023、050～052、070 在 B4-WIRE 驗收。
-- TD-AUDIO-SWITCH-GAP（issue #36）：切換音軌時時鐘連續，`EventReport` 加 `gap_ms`。
+- TD-AUDIO-SWITCH-GAP（issue #36）：切換音軌時時鐘連續，`EventReport` 加 `gap_ms`。review N1（切換目標在片尾之後時切換不會完成）由 TD-SWITCH-END（issue #40）處理。
 - 切線條件：上方「目標任務」全部合併到 main。
 - Netflix 實測需要 qa 申請租約（`handoff/NETFLIX-SESSION.md`）。B3-PLAY、G7-RETRY、B4-WIRE 的 Netflix 驗收儘量排在同一張租約內。
 

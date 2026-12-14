@@ -147,7 +147,8 @@ class Hook(unittest.TestCase):
         self.assertIsNone(self.run_hook("cargo build --release"))
 
     def test_coordinator(self):
-        sid = json.load(open(f"{HERE}/coordinator.json"))["session_id"]
+        with open(f"{HERE}/coordinator.json") as f:
+            sid = json.load(f)["session_id"]
         self.assertIsNone(self.run_hook("omniplay play 123", session_id=sid))
 
 

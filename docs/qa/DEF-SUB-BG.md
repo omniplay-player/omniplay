@@ -59,3 +59,37 @@
 ## 原始資料
 
 `/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/sbg/`（本機，沒有 commit）。腳本是同一目錄上一層的 `sbg.sh`。CPU 量測在上一層的 `sbgcpu/`，Netflix 拒絕的 log 是上一層的 `nfs.log`。
+
+## v0.3.0-rc.1 重測
+
+- **版本：** v0.3.0-rc.1（`fff5da5`）
+- **執行檔：** `~/.local/bin/nfview-rc`（`/home/foxdie/.local/opt/nfplay/v0.3.0-rc.1/`）
+- **執行環境：** 主 tree 的 `tools/headless.sh`，聲音送 `nfnull`。只用公開測試內容與假資料。
+- **日期：** 2026-12-14 23:08～2026-12-15 00:2x
+- **結論：** PASS（REQ-PLAY-056 (1)～(6)）。CPU 只記錄。
+
+| 項目 | 結果 | 證據 |
+|---|---|---|
+| (1) 不帶參數 | PASS | `base=206.68 shot=206.68 diff=+0.00` |
+| (2) `--sub-bg-opacity 60` | PASS | `ratio=0.4008`，`err=+0.16` |
+| (2) `NFVIEW_SUB_BG_OPACITY=60` | PASS | `ratio=0.4008`，`err=+0.16` |
+| (3) 環境變數 60 加參數 0 | PASS | `diff=+0.00` |
+| (4) `150`、`abc` | PASS | 各 1 行警告，`diff=+0.00`，rc=0 |
+| (5) `play --fake` | PASS | 不帶參數 `diff=+0.00`。60：`ratio=0.4028 err=+0.12` |
+| (5) 瀏覽播放 | PASS | 不帶參數 `base=20.49 shot=20.49 diff=+0.00`。60：`ratio=0.4060 err=+0.12` |
+| (6) REQ-PLAY-054 回歸 | PASS | 6 張截圖（1、4、6、9、11、14 s）和 main 相同：中文完整、斜體與粗體正確、上方與靠左的位置正確、沒有底框 |
+
+- 每次執行都 rc=0，沒有 panic。
+- 瀏覽播放第 1 次用了 `seek=`（瀏覽模式不支援），沒有字幕，不採用。重跑改用暫停後按 5 次右方向鍵。
+
+CPU（只記錄，方法和上方相同，每次經 `tools/lowload.sh --max 4`）：
+
+| 不透明度 | load（開始／結束／最大） | lowload | 結果 |
+|---|---|---|---|
+| 0 | 2.91／3.23／3.37 | 1 | `cpu_avg=30.0% cpu_max=46.9% pss_avg=265MiB`，`partial=0`，rc=0 |
+| 60（第 1 次） | 3.90／3.59／4.16 | 0 | `cpu_avg=29.5% cpu_max=48.1% pss_avg=336MiB`，rc=0 |
+| 60（第 2 次） | 3.93／4.43／4.82 | 0 | `cpu_avg=30.6% cpu_max=49.3% pss_avg=323MiB`，`dropped=0 (0.00%)`，rc=0 |
+
+- 不透明度 60 的 2 次都是 `lowload=0`，負載來自其他角色。CPU 只記錄，所以不再重跑。數值和 0 相差 1 個百分點以內。
+
+原始資料：`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc030/sbg/`、`sbgb/`、`sbgcpu/`、`sbgcpu2/`（本機，沒有 commit）。

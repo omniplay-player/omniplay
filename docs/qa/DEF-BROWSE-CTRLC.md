@@ -54,3 +54,24 @@
 ## 原始資料
 
 `/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/cc3.log` 與同目錄的 `cc3/`（本機，沒有 commit）。
+
+## v0.3.0-rc.1 重測
+
+- **版本：** v0.3.0-rc.1（`fff5da5`）
+- **執行檔：** `~/.local/bin/nfview-rc` 與 `~/.local/bin/nfplay-rc`（`/home/foxdie/.local/opt/nfplay/v0.3.0-rc.1/`）
+- **執行環境：** 主 tree 的 `tools/headless.sh`，聲音送 `nfnull`。只用公開測試內容與假資料。 Netflix 項目在 `RC-v0.3.0` 租約內（bc）。
+- **日期：** 2026-12-14 23:05（本機），23:29:28～23:29:42（Netflix）
+- **結論：** PASS（條件 1～3，含 Netflix）。
+
+| 項目 | 結果 | 證據 |
+|---|---|---|
+| 2 準備播放中 3 次 | PASS | 間隔 0.05、0.02、0.005 s 各 1 次：結束碼 130。`stopping: the playback start is cancelled`、`play cancel ... via=Ctrl-C`、`waiting for a cancelled playback start to end`、`finishing license release` |
+| 3 browse 播放中 2 次 | PASS | cc2 b2：結束碼 130，`play end ... via=Ctrl-C license released` |
+| 1 Netflix：license 請求中 2 次 | PASS | bc：23:29:41.766 送 2 次 SIGINT。`waiting for the license request to finish`、`finishing license release`、`license released`。`play end ... via=Ctrl-C license released release_ms=979`，結束碼 130 |
+| core dump | 沒有 | `new_cores=0` |
+
+- bc 這次 SIGINT 到達時，license 請求還沒結束。main 時取消發生在請求之前，這次補上了真實帳號的路徑。
+
+原始資料：`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc030/`（本機，沒有 commit）。腳本是上一層的 `rc030.sh` 與 `r30-*.sh`。
+
+原始資料：`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/nf30/` 與 `/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/nf30.log`（本機，沒有 commit）。租約紀錄見 `handoff/RC-v0.3.0-qa.md`。

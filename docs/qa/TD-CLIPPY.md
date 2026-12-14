@@ -18,3 +18,17 @@
 ## 觀察
 
 - `audio.rs` 的 `swr_convert` 第 2 個參數從 `&mut optr` 改成 `&optr`。這個參數是指向輸出緩衝區的指標陣列，函式不改陣列本身，只寫入緩衝區，所以結果相同。`test-audio` 的結果佐證。
+
+## v0.3.0-rc.1 重測
+
+- **版本：** v0.3.0-rc.1（`fff5da5`）
+- **檢查對象：** tag `v0.3.0-rc.1` 的原始碼，在暫時的 worktree（`git worktree add --detach`）執行。之後刪除 worktree
+- **日期：** 2026-12-14
+- **結論：** PASS。
+
+| 項目 | 結果 | 證據 |
+|---|---|---|
+| 1 clippy | PASS | `cargo clippy` 加 `-D warnings`：`clippy rc=0` |
+| 3 回歸 | PASS | `tools/regress.sh`（rc 對 main 的基準）：`summary pass=16 diff=0`，見 `docs/qa/TD-REGRESS.md` |
+
+原始資料：`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/clippy030.log`（本機，沒有 commit）。

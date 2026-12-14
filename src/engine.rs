@@ -2164,7 +2164,9 @@ fn cdm_main(
             }
             cdm_loop(c, sh, &mut v, &mut a, pcm.as_deref())
         },
-        |l| l.release(),
+        |l| {
+            l.release();
+        },
     );
     // Close the channels first so the GUI and the audio decoder see the end.
     drop(v);

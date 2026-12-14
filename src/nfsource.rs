@@ -327,8 +327,9 @@ pub trait LicenseProvider: Send {
     /// The error text (`{:#}`) is shown to the user: write it in Chinese, say the cause and
     /// what the user can do, and leave out keys, cookies and tokens (REQ-PLAY-084).
     fn license(&mut self, cdm: &mut Cdm, pssh: &[u8]) -> Result<()>;
-    /// Release the license (log the result; errors are not returned).
-    fn release(&mut self);
+    /// Release the license and log the result. Returns false when the release request
+    /// failed; true when it was released or needs no release (no release link).
+    fn release(&mut self) -> bool;
 }
 
 /// One fMP4 stream file: its URL and, when known, the sidx byte range
@@ -666,7 +667,9 @@ mod tests {
         fn license(&mut self, _: &mut Cdm, _: &[u8]) -> Result<()> {
             unreachable!()
         }
-        fn release(&mut self) {}
+        fn release(&mut self) -> bool {
+            true
+        }
     }
 
     #[test]

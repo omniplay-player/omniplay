@@ -61,7 +61,7 @@ BJS 是混淆過的程式，本研究只用 `rg` 找欄位名稱。引用寫 `BJ
 
 | 參考實作 | 執行 BotGuard 的環境 | 和界線的差異 | 本文件的處理 |
 |---|---|---|---|
-| FT | Electron 內建的 Chromium，離屏 `WebContentsView`（`ftm/poTokenGenerator.js:166-177`） | 改寫回應的 CORS header（`:117-128`）。用 DevTools 指令覆寫螢幕大小（`:195-208`） | 引擎做法可以參考。2 項改寫 **[記錄，不採用]** |
+| FT | Electron 內建的 Chromium，離屏 `WebContentsView`（`ftm/poTokenGenerator.js:166-177`） | 改寫回應的 CORS header（`:117-128`）。用 DevTools 指令覆寫螢幕大小（`:195-208`） | 引擎做法可以參考。本機頁面、2 項改寫 **[記錄，不採用]** |
 | NPA | Android 的 WebView（`npt/PoTokenWebView.kt`） | User-Agent 寫 Windows 上的 Chrome（`:371-372`） | **[記錄，不採用]**。宣稱其他作業系統 |
 | WPC | 實際的 Chrome，開 `https://www.youtube.com`（`getpot_wpc.py:100`） | 呼叫網頁混淆過的內部物件（`:30`）。User-Agent 是 Chrome 本身的值 | 做法可以參考（2.1 節） |
 | BGP | Node.js 加 JSDOM（`server/src/session_manager.ts:206`） | 模擬瀏覽器環境 | **[記錄，不採用]** |
@@ -154,7 +154,7 @@ WebKitGTK 的字串怎麼來：
 
 - YD 的 `web_safari` 宣稱 macOS（`yt/_base.py:116`）。本專案不用這個字串（前研究 0.2 節）。
 - WebKitGTK 的字串有 `Safari/605.1.15`，但作業系統是 `X11; Linux x86_64`。YouTube 判斷 HLS 時看瀏覽器家族、作業系統，還是兩者都看，沒有公開資料。**[不確定]**（T1）
-- 決定 56 不允許「為了不同的待遇改宣告身分」。用 WebKitGTK 的實際字串不是改宣告。但如果選 WebKitGTK 的理由是 HLS，要由 lead 判斷是否符合決定 56 的精神（L1）。
+- 決定 56 不允許「為了不同的待遇改宣告身分」。用 WebKitGTK 的實際字串不是改宣告。HLS 不是選引擎的理由。選定引擎後拿到的格式，只是這個身分的結果（L1）。
 - 搜尋結果：GNOME Web（Epiphany，用 WebKitGTK）在 Web 45 可以播 YouTube，到 4K（第三方：https://www.howtogeek.com/904142/i-replaced-chrome-with-gnome-web-heres-how-it-went/）。Epiphany 46.2 加 WebKitGTK 2.44.2 有部分影片顯示「Your browser can't play this video」（第三方：https://gitlab.gnome.org/GNOME/epiphany/-/work_items/2397，只讀到搜尋摘要）。這兩則都沒有寫格式種類。**[不確定]**
 
 不確定的部分：
@@ -175,17 +175,18 @@ WebKitGTK 的字串怎麼來：
 
 查到什麼：
 
-3 種執行方式：
+參考實作有 3 種執行方式。本專案只考慮 A、B：
 
 | 方式 | 參考實作 | 頁面 | 本專案可不可以用 |
 |---|---|---|---|
 | A：開 YouTube 網頁，用網頁自己的 PO token 程式 | WPC：用 nodriver 開 Chrome，載入 `https://www.youtube.com`，清除 cookie（`getpot_wpc.py:88-101`）。呼叫網頁內部的 `WebPoClient` 的 `mws` 函式，參數是內容綁定（`:52-85`） | 實際的 YouTube 網頁 | 可以。限制：物件路徑是混淆過的名稱，而且要某個實驗旗標開啟（`:28-41`）。服務改版就失效 |
 | B：開 YouTube 網頁，在網頁內執行 BG 的流程 | 沒有找到這種實作。流程和 FT 的腳本相同（`src/botGuardScript.js:15-101`） | 實際的 YouTube 網頁 | 可以。本專案加的腳本只呼叫 BotGuard 的公開入口，不改環境 |
-| C：載入本機的空白頁，把來源網址設成 YouTube | FT：`data:` 網址加 `baseURLForDataURL: 'https://www.youtube.com/'`（`ftm/poTokenGenerator.js:191-193`）。NPA：`loadDataWithBaseURL("https://www.youtube.com", ...)`（`npt/PoTokenWebView.kt:87-96`） | 本機的空白頁 | 由 lead 決定（L2）。頁面內容不是服務給的，但引擎與環境資料都是實際值 |
+| C：載入本機的空白頁，把來源網址設成 YouTube | FT：`data:` 網址加 `baseURLForDataURL: 'https://www.youtube.com/'`（`ftm/poTokenGenerator.js:191-193`）。NPA：`loadDataWithBaseURL("https://www.youtube.com", ...)`（`npt/PoTokenWebView.kt:87-96`） | 本機的空白頁 | **[記錄，不採用]**。BotGuard 與 `GenerateIT` 看到的 `location`、`origin`、`Referer` 不是實際值，和 JSDOM 同類 |
 
-方式 C 的限制：FT 用 `fetch` 下載 `www.google.com` 上的直譯器，同時改寫回應的 CORS header（下表）。本專案不改寫 header。不改寫時，方式 C 能不能下載直譯器，沒有資料。改用 `<script>` 標籤載入時，不受 CORS 限制。**[不確定]**
+- 方式 A、B 的頁面是服務給的實際網頁，所以引擎與環境資料都是實際值。
+- 方式 C 另外要改寫 CORS header 才能下載直譯器（FT，下表）。這一項也不採用。
 
-BotGuard 流程（方式 B、C，FT `src/botGuardScript.js`）：
+BotGuard 流程（方式 B。步驟取自 FT 的 `src/botGuardScript.js`，FT 本身用方式 C）：
 
 1. 用 `youtubei/v1/att/get` 取得 BotGuard 的挑戰資料（`:27-57`）。
 2. 下載直譯器的 JavaScript，在頁面執行（`:63-72`）。
@@ -208,7 +209,8 @@ BotGuard 流程（方式 B、C，FT `src/botGuardScript.js`）：
 
 通過檢查的證據：
 
-- FT 與 NPA 是發行中的 App，PO token 的程式在主分支（0.1 節的 commit）。這表示實際引擎加上方式 C 在 Chromium 與 Android WebView 上可用。但 FT 同時有上表的 CORS 與螢幕大小改寫，不能分開判斷哪一項是必要的。**[不確定]**
+- FT 與 NPA 是發行中的 App，PO token 的程式在主分支（0.1 節的 commit）。這表示實際引擎在 Chromium 與 Android WebView 上可以產生 PO token。但它們用方式 C，FT 還有 CORS 與螢幕大小的改寫。所以方式 A、B 是否同樣通過，沒有直接證據。**[不確定]**（T3）
+- WPC 用方式 A，在實際的 Chrome 上使用中（0.1 節的 commit）。
 - BG 寫明 BotGuard「不繞過，仍要一個通過檢查的執行環境」（前研究 1.2 節，BG `README.md:18`）。實際引擎就是實際的執行環境。
 - YouTube 網頁本身在 Safari（WebKit）上執行 BotGuard。WebKitGTK 和 Safari 共用 WebCore 與 JavaScriptCore，但 JIT、繪圖、字型與多媒體的實作不同。BotGuard 對 WebKitGTK 的判斷沒有公開資料。**[不確定]**（T3）
 - 沒有找到在 WebKitGTK 執行 BotGuard 的開源實作。**[不確定]**
@@ -224,13 +226,21 @@ BotGuard 流程（方式 B、C，FT `src/botGuardScript.js`）：
 - WebKitGTK 有對應的 API：`webkit_web_view_evaluate_javascript` 回傳 JavaScript 的值。LOCAL 用這個函式取回字串結果。
 - PO token 是 110～128 位元組，以 Base64 編碼（BG `README.md:276`）。
 
-建議的界線（給 lead 參考，L3）：
+建議的界線（給 lead 參考，L3、L6）：
 
 | 方向 | 內容 |
 |---|---|
 | 播放器 → 引擎 | 內容綁定：影片 ID，以及 GVS 用的 visitor data 或 Data Sync ID（`pot/utils.py:35-61`） |
-| 引擎 → 播放器 | PO token 字串、有效期（秒）、網頁的 `INNERTUBE_CONTEXT`（1.2 節） |
-| 不傳 | 影音資料、分段網址、cookie 的值 |
+| 引擎 → 播放器 | PO token 字串、有效期（秒）、網頁的 `INNERTUBE_CONTEXT`（1.2 節）。登入用的 cookie（只在 L6 選 A 時） |
+| 不傳 | 影音資料、分段網址 |
+
+cookie 的流向（L6）：
+
+- cookie 只有 1 份正本，由使用者登入的那一方持有。另一方只讀，不寫回。
+- L6 選 A：使用者在引擎的視窗登入。正本在引擎的 cookie 儲存區。輔助程序每次啟動時，把 YouTube 網域的 cookie 交給播放器。播放器只放在記憶體，不存檔。
+- L6 選 B：使用者在 herdr pane 貼上 cookie（前研究第 2 節）。正本在播放器的設定檔（權限 600）。輔助程序啟動時，播放器把 cookie 交給引擎的 cookie 儲存區。引擎用不保存資料的 session，程序結束就清除。
+- 兩種都經 stdin 或 stdout 傳送，不放在命令列或環境變數。log 只寫 cookie 的名稱與數量，不寫值。
+- cookie 是登入資料，不是影音內容。所以兩種都符合「只傳 token 與登入資料，不傳影音內容」。
 
 - 引擎只在取得 token 時載入 YouTube 網頁，不播放影片。設定 `enable-media` 為 false（WebKitGTK 的設定項目，LOCAL 確認存在）。這樣引擎的程序不會碰到任何影音內容。
 - 播放器在 log 只寫 token 的長度，不寫值（模板第 1 節）。
@@ -286,17 +296,19 @@ BotGuard 流程（方式 B、C，FT `src/botGuardScript.js`）：
 - 這不是 `tools/lowload.sh` 的量測。數字只作為下限。
 - 另外讀第三方的量測。
 
-查到什麼（LOCAL，2026-12-15）：
+查到什麼（LOCAL，2026-12-15，量測步驟見第 9 節）：
 
-| 時間點 | 宿主程式（Python 加 GTK 加 WebKit） | `WebKitWebProcess` | `WebKitNetworkProcess` |
+| 時間點 | 宿主程式 PSS（Rss） | `WebKitWebProcess` PSS（Rss） | `WebKitNetworkProcess` PSS（Rss） |
 |---|---|---|---|
-| 載入前 | 147 MiB | 26 MiB | 26 MiB |
-| 載入空白頁 10 秒後 | 129 MiB | 139 MiB | 31 MiB |
-| 關閉視窗 5 秒後 | 126 MiB | 138 MiB | 31 MiB |
+| 基準：只有 Python 加 GTK 3，沒有 WebKit | 33 MiB（54 MiB） | 沒有 | 沒有 |
+| 建立 WebView 後，載入前 | 146 MiB（184 MiB） | 26 MiB（51 MiB） | 26 MiB（51 MiB） |
+| 載入空白頁 10 秒後 | 128 MiB（214 MiB） | 141 MiB（220 MiB） | 31 MiB（60 MiB） |
+| 關閉視窗 5 秒後 | 125 MiB（211 MiB） | 140 MiB（218 MiB） | 31 MiB（60 MiB） |
 
-- 只有 Python 加 GTK 3、沒有 WebKit 時，宿主程式是 34 MiB（35292 kB）。所以 WebKit 在宿主程式多約 94 MiB（129 − 34.5）。
-- 空白頁的合計約 299 MiB（129 + 139 + 31）。
-- 在頁面配置 20 萬個小物件時，`WebKitWebProcess` 是 179 MiB。
+- 表中是第 3 次量測，有 Rss。前 2 次只有 PSS，載入 10 秒後的宿主程式是 129 MiB 與 129 MiB，`WebKitWebProcess` 是 139 MiB 與 179 MiB（179 MiB 那次在頁面配置 20 萬個小物件）。
+- 基準是 34350 kB PSS、55836 kB Rss。WebKit 在宿主程式多約 94 MiB PSS（128 − 34），約 160 MiB Rss（214 − 54）。
+- 載入前 146 MiB 比載入後 128 MiB 大，但同一時間 Rss 從 184 MiB 增加到 214 MiB。PSS 把共用的頁平分給每個使用它的程序。`WebKitWebProcess` 也載入 WebKit 的函式庫，所以宿主程式分到的 PSS 變少。這是推測，沒有逐一比對 mapping。**[不確定]**
+- 空白頁的合計約 300 MiB PSS（128 + 141 + 31）。
 - 關閉視窗後，`WebKitWebProcess` 沒有結束，PSS 沒有下降。WebKit 有對應的修正 PR：GTK 的 WebView 銷毀後 WebProcess 仍在執行（第三方：https://github.com/WebKit/WebKit/pull/82357）。
 
 第三方量測（只讀到搜尋摘要）：
@@ -365,7 +377,7 @@ BotGuard 流程（方式 B、C，FT `src/botGuardScript.js`）：
 3. 片頭廣告播完，才開始取正片的資料。SABR 回 `backoff_time_ms` 時照樣等待。
 4. 片中廣告：到 `offsetStartMilliseconds` 時，送 `player/ad_break`，播放回應的廣告，再回到正片。
 5. 回報廣告事件（4.3 節）。
-6. 廣告期間不提供略過。可略過的廣告到 `skipOffsetMilliseconds` 之後才顯示略過按鈕。是否提供略過按鈕，由 lead 決定（L5）。
+6. 不提供略過按鈕。可略過的廣告也完整播放（lead 決定 71 第 5 點）。`skipOffsetMilliseconds` 只讀取，不使用。
 
 ### 4.3 要回報的事件
 
@@ -425,12 +437,21 @@ BotGuard 流程（方式 B、C，FT `src/botGuardScript.js`）：
 | 引擎的輔助程序與 PO token | 第 2、3 節 | 1 週 | FT 的 2 個檔案共 325 行（`ftm/poTokenGenerator.js`、`src/botGuardScript.js`） |
 | SABR 的廣告等待 | `backoff_time_ms` 與 `CONTENT_ADS` | 1 天 | YDS 約 10 行，FT 約 25 行 |
 | SSAP 的最小處理 | 回報插入點，照分段編號播放 | 1～2 天 | GV 38 行，YDS 約 50 行 |
-| SSAP 的完整處理 | 廣告界線、`ad_break`、每個廣告的 CPN、回報 | 數週，風險高 | 沒有開源實作 |
+| SSAP 的完整處理 | 廣告界線、`ad_break`、每個廣告的 CPN、回報 | 2～4 週，風險高 **[不確定]** | 沒有開源實作 |
 | 用戶端插入廣告的播放 | 廣告影片的 `player` 請求與 SABR、片頭與片中切換 | 1～2 週，風險高 | 沒有開源實作 |
 | 廣告事件的回報 | 30 種以上的事件、可見度、心跳 | 2～4 週，風險高 | 沒有開源實作。只能讀 BJS（約 3 MB，混淆過） |
 | 字幕 | 第 5 節 | 2～3 天 | 現有 `src/subs.rs` 的 WebVTT |
 
-- 免費帳號比 Premium 多的部分：約 6～10 週。廣告的 3 項風險高的項目占大部分。
+合計的算法（1 週 = 5 天）：
+
+| 合計 | 包含的項目 | 下限 | 上限 |
+|---|---|---|---|
+| 廣告 | SABR 的廣告等待（0.2 週）、SSAP 的最小處理（0.2～0.4 週）、SSAP 的完整處理（2～4 週）、用戶端插入廣告的播放（1～2 週）、廣告事件的回報（2～4 週） | 5.4 週 | 10.6 週 |
+| 免費帳號比 Premium 多的部分 | 廣告，加上引擎的輔助程序與 PO token（1 週）、字幕（0.4～0.6 週） | 6.8 週 | 12.2 週 |
+
+- Y-SABR 與 Y-PLAY 是 Premium 也要做的任務，不算在上表。
+- 本文件的整數寫法：廣告約 5.5～10.5 週，免費帳號比 Premium 多約 7～12 週。L5 與 6.1 節用同一組數字。
+- 3 項風險高的項目（SSAP 的完整處理、用戶端插入廣告的播放、廣告事件的回報）占 5～10 週。
 - 服務改版時，廣告的程式和 SABR 一樣要跟著改（前研究 L5）。
 
 ---
@@ -485,7 +506,7 @@ BotGuard 流程（方式 B、C，FT `src/botGuardScript.js`）：
 1. BotGuard 在 WebKitGTK（或 lead 選的引擎）內不修改地執行，取得的 PO token 讓 SABR 持續播放 5 分鐘以上（T3）。
 2. 播放器用引擎的實際 User-Agent 與 `INNERTUBE_CONTEXT`，沒有 403，也沒有身分不一致的錯誤（T1、T2）。
 3. lead 同意引擎在輔助程序執行，與它的記憶體與啟動時間（L1～L4，T4）。
-4. lead 同意投入廣告的播放與回報，包含讀 BJS 的廣告程式（L5）。廣告照原樣播放，不跳過、不封鎖、不縮短。
+4. lead 同意投入廣告的播放與回報，包含讀 BJS 的廣告程式（L5）。工作量：廣告約 5.5～10.5 週，免費帳號比 Premium 多約 7～12 週（4.6 節）。廣告照原樣播放，不跳過、不封鎖、不縮短。可略過的廣告也完整播放。
 5. 前研究第 11 節「免費帳號的一般影片」的條件 1～4 也成立（Y-JSC、Y-SABR、條款）。
 
 ---
@@ -494,12 +515,12 @@ BotGuard 流程（方式 B、C，FT `src/botGuardScript.js`）：
 
 | 編號 | 事項 | 事實 | 選項 |
 |---|---|---|---|
-| L1 | 引擎 | WebKitGTK：各發行版都有，實際身分是 Linux 上的 Safari 字串，格式不明（T1）。CEF：身分是 Chrome，和 Netflix 一致，要帶約 150～200 MB 以上的檔案，發行版沒有套件（1.1 節） | A：WebKitGTK。B：CEF。另外：WebKitGTK 拿到 HLS 時，是否接受改走 HLS（決定 56 的精神，1.3 節） |
-| L2 | BotGuard 的頁面 | 方式 A、B 載入實際的 YouTube 網頁。方式 C 載入本機的空白頁，把來源網址設成 YouTube（2.1 節） | A：網頁自己的 `WebPoClient`。B：實際網頁加 BG 的流程。C：本機空白頁加 BG 的流程 |
+| L1 | 引擎 | WebKitGTK：各發行版都有，實際身分是 Linux 上的 Safari 字串，格式不明（T1）。CEF：身分是 Chrome，和 Netflix 一致，要帶約 150～200 MB 以上的檔案，發行版沒有套件（1.1 節） | A：WebKitGTK。B：CEF。另外：選定引擎後，如果這個引擎拿到 HLS，是否接受改走 HLS。HLS 不是選引擎的理由，只是選定引擎之後的結果（決定 56，1.3 節） |
+| L2 | BotGuard 的頁面 | 方式 A、B 都載入實際的 YouTube 網頁（2.1 節）。A 依賴混淆過的內部物件，B 由本專案的腳本呼叫 BotGuard 的入口 | A：網頁自己的 `WebPoClient`。B：實際網頁加 BG 的流程 |
 | L3 | 輔助程序 | 引擎在播放器程序內多約 94 MiB，而且不會釋放。輔助程序合計約 300 MiB 以上，執行時間不明（3.2、3.3 節） | A：每次播放啟動 1 次，取得 token 後結束。B：選片期間常駐，播放前結束。另外：輔助程序是否另訂記憶體上限 |
 | L4 | 播放器的 HTTP 身分 | 播放器用 `ureq` 2，TLS 與 HTTP 特徵和引擎不同（1.2 節） | A：維持 `ureq`，只對齊 User-Agent 與 `INNERTUBE_CONTEXT`。B：改用和引擎相同的 libsoup 3（新增相依套件）。影音資料不可以經過引擎 |
-| L5 | 廣告 | 用戶端插入的播放與回報沒有開源參考，要反向工程 BJS，約 4～7 週，風險高（4.6 節）。前研究 L2 的同意只涵蓋 `n` 與 signature 函式 | A：投入，範圍包含用戶端插入、SSAP、事件回報，以及可略過的廣告是否顯示略過按鈕。B：不投入，免費帳號維持「不支援」 |
-| L6 | 登入 | GVS 的 PO token 在登入時綁定 Data Sync ID（2.3 節）。引擎的頁面要用同一個帳號的 cookie | A：使用者在引擎的視窗登入，播放器從引擎讀 cookie。B：使用者貼上 cookie（前研究第 2 節），播放器寫進引擎的 cookie 儲存區。帳號密碼只由使用者輸入 |
+| L5 | 廣告 | 廣告的播放與回報沒有開源參考，要反向工程 BJS。廣告約 5.5～10.5 週，免費帳號比 Premium 多約 7～12 週，風險高（4.6 節）。前研究 L2 的同意只涵蓋 `n` 與 signature 函式 | A：投入，範圍包含用戶端插入、SSAP、事件回報。B：不投入，免費帳號維持「不支援」 |
+| L6 | 登入 | GVS 的 PO token 在登入時綁定 Data Sync ID（2.3 節）。引擎的頁面要用同一個帳號的 cookie | A：使用者在引擎的視窗登入，正本在引擎，輔助程序把 cookie 交給播放器。B：使用者貼上 cookie（前研究第 2 節），正本在播放器，播放器交給引擎。流向與 log 的規則見 2.2 節。帳號密碼只由使用者輸入 |
 | L7 | 字幕 | 有 PO token 後可以顯示字幕（第 5 節） | 交 sa 與 pm 修改 REQ-YT-023 |
 
 ---
@@ -509,6 +530,8 @@ BotGuard 流程（方式 B、C，FT `src/botGuardScript.js`）：
 帳號由 coordinator 處理。實測由 qa 執行。不記錄 cookie、token、email 的值。只記錄欄位名稱、狀態碼、數字、畫面結果。
 
 T3、T4 要等 lead 決定 L1～L3，並有輔助程序的原型。T1、T5、T6、T7 只用瀏覽器。
+
+T5～T7 先用 Chrome 做。每次記下瀏覽器名稱、版本與 `User-Agent` 的值。Chrome 的身分和 L1 選的引擎可能不同，廣告與字幕的結果也可能不同。所以 L1 選定引擎後，要用選定的引擎再做 1 次 T5～T7。
 
 | 編號 | 前提 | 要確認什麼 | 步驟 | 預期結果 |
 |---|---|---|---|---|
@@ -527,5 +550,14 @@ T3、T4 要等 lead 決定 L1～L3，並有輔助程序的原型。T1、T5、T6�
 - 本研究的網路請求只有：GitHub（`git clone` 與 `gh api`）、crates.io（`cargo info`）、Repology API、搜尋引擎。
 - 沒有請求 YouTube、Google、`googlevideo.com`、`googleapis.com` 的網域。
 - 3.2 節的 LOCAL 實測只載入本機字串的空白 HTML。沒有網路請求。
+- 3.2 節的量測步驟（腳本放在 scratchpad，沒有進 repo）：
+  1. 用 `NF_HEADLESS_X11=1 GDK_BACKEND=x11 tools/headless.sh python3 -I <腳本>` 執行。
+  2. 腳本建立 `WebKit2.Settings`（4.1 API），把 `enable-media`、`enable-webgl`、`enable-webaudio` 設成 false。
+  3. 用這個設定建立 `WebKit2.WebView`，放進 1280×720 的 `Gtk.OffscreenWindow`，顯示視窗。
+  4. 呼叫 `load_html`，內容是 `<!DOCTYPE html><html><head><title></title></head><body></body></html>`，base URI 是 `about:blank`。呼叫後立刻量第 1 次（「載入前」）。
+  5. 收到 `load-changed` 的 `FINISHED` 後等 0.5 秒，用 `evaluate_javascript` 執行 `String(1+1)`。取得結果後等 10 秒，量第 2 次。
+  6. 呼叫視窗的 `destroy`，等 5 秒，量第 3 次，然後結束。
+  7. 每次量測讀 `/proc/<pid>/smaps_rollup` 的 `Pss:` 與 `Rss:`。pid 是腳本自己（`os.getpid()`），加上 `pgrep -a WebKit` 列出的全部程序。量測期間本機沒有其他 WebKit 程序。
+  8. 基準：另一個腳本只建立並顯示 `Gtk.OffscreenWindow`，3 秒後讀自己的 `smaps_rollup`。
 - 第三方網頁只讀到搜尋引擎的摘要，沒有開原文。標成 **[不確定]** 或寫明「只讀到搜尋摘要」。
 - 原始碼放在 scratchpad，研究後不留在 repo。沒有安裝引擎、yt-dlp 或外掛，沒有執行參考實作。

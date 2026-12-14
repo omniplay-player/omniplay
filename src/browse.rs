@@ -25,7 +25,8 @@
 //!   cancels and goes back to the details page). A retry waits `ui::RETRY_GAP` after the start
 //!   of the failed attempt.
 //! - Ctrl-C (`interrupt`): on a browse page the program ends at once; while a title starts or
-//!   plays, the engine is stopped and finished (license released) first. Exit code 130.
+//!   plays, the start is cancelled or the engine is stopped and finished (license released)
+//!   first; a second press then only prints a message (DEF-BROWSE-CTRLC). Exit code 130.
 //! - Logs start with `[browse] t=<secs>`. They never contain a search term, an image URL query
 //!   string, a cookie or a catalog response body. Catalog responses stay in memory (REQ-BRW-071).
 
@@ -1527,8 +1528,11 @@ fn finish_engine(engine: Engine, events: &PlayReport, t0: Instant, id: u64, via:
 
 /// Ctrl-C and SIGTERM in the browse window.
 /// - First press on a browse page: the window closes, the program exits with 130.
-/// - First press while a title starts or plays: the engine stops and is finished (the license
-///   is released), then the window closes and the program exits with 130.
+/// - First press while a title plays: the engine stops and is finished (the license is
+///   released), then the window closes and the program exits with 130.
+/// - First press while a title starts ("準備播放…", also while a cancelled start has not ended):
+///   the start is cancelled and its thread joined (a started engine is finished, its license
+///   released), then as above (DEF-BROWSE-CTRLC).
 /// - Second press: during that release only a message (the release goes on); otherwise exit
 ///   at once. Third press: exit at once (`crate::interrupt::on_press`).
 pub mod interrupt {
@@ -1538,6 +1542,9 @@ pub mod interrupt {
     /// Exit code after Ctrl-C / SIGTERM (128 + SIGINT).
     pub const EXIT: i32 = 130;
     static PRESSES: Presses = Presses::new();
+    /// A playback start runs, or a cancelled one has not been joined (it may hold a license).
+    /// Set by the window (`App::sync_starting`); the handler reads it (DEF-BROWSE-CTRLC).
+    pub(super) static STARTING: AtomicBool = AtomicBool::new(false);
     /// The running engine's stopper, and the window to wake.
     static HOOK: Mutex<(Option<engine::Stopper>, Option<egui::Context>)> = Mutex::new((None, None));
 
@@ -1548,7 +1555,8 @@ pub mod interrupt {
     pub fn install() {
         let r = ctrlc::set_handler(|| {
             let h = hook();
-            match PRESSES.press(h.0.is_some()) {
+            let starting = STARTING.load(Ordering::SeqCst);
+            match PRESSES.press(h.0.is_some() || starting) {
                 // _exit skips static destructors, which would crash a CDM still in use (DEF-EXIT-SEGV).
                 Action::Exit => unsafe { libc::_exit(EXIT) },
                 Action::Notify => eprintln!("[browse] finishing license release; press Ctrl-C again to quit now"),
@@ -1556,6 +1564,9 @@ pub mod interrupt {
                     Some(s) => {
                         eprintln!("[browse] stopping: the license is released first; press Ctrl-C twice more to quit now");
                         s.stop();
+                    }
+                    None if starting => {
+                        eprintln!("[browse] stopping: the playback start is cancelled, its license is released first; press Ctrl-C twice more to quit now")
                     }
                     None => eprintln!("[browse] stopping"),
                 },
@@ -1671,6 +1682,9 @@ struct App {
     /// Worker threads of cancelled starts that may still finish an engine. Joined before the
     /// next start (one license at a time) and at the end.
     pending: Vec<JoinHandle<()>>,
+    /// True while a start runs or `pending` is not empty: Ctrl-C then waits for the license
+    /// release (`interrupt::STARTING`; a flag of its own in tests).
+    starting: &'static AtomicBool,
     /// Attempt number of the current play request (1, then +1 per retry after E123).
     attempt: u32,
     x11: bool,
@@ -1724,6 +1738,7 @@ pub fn run(src: Arc<dyn Source>, opts: Options) -> Result<()> {
                 opener: opts.opener,
                 mode: Mode::Browse,
                 pending: Vec::new(),
+                starting: &interrupt::STARTING,
                 attempt: 1,
                 x11: ui::is_x11(cc),
                 closing: false,
@@ -1795,6 +1810,15 @@ impl App {
             }
             let _ = h.join();
         }
+        self.sync_starting();
+    }
+
+    /// Set the start flag of Ctrl-C from the state: a start runs ("準備播放…") or a cancelled
+    /// start has not been joined. Runs after each change of these (DEF-BROWSE-CTRLC); the
+    /// flag is set before a start thread is made (`spawn_start`).
+    fn sync_starting(&self) {
+        let on = matches!(self.mode, Mode::Starting(_) | Mode::Waiting(_)) || !self.pending.is_empty();
+        self.starting.store(on, Ordering::SeqCst);
     }
 
     /// Join the cancelled starts that have ended. Returns true when none is left.
@@ -1804,6 +1828,7 @@ impl App {
             let _ = h.join();
         }
         self.pending = running;
+        self.sync_starting();
         self.pending.is_empty()
     }
 
@@ -1828,6 +1853,8 @@ impl App {
         let Playing { mut player, engine, req, report } = *p;
         self.restore = player.take_fs_restore();
         drop(player);
+        // The old engine is finished on the start thread: busy before the stopper goes.
+        self.starting.store(true, Ordering::SeqCst);
         interrupt::set_stopper(None);
         set_style(&self.ctx);
         // No cancelled start is left here: this play began after `pending_done` (review N3).
@@ -1852,10 +1879,13 @@ impl App {
             drop(st.view);
             finish_engine(st.engine, &st.report, t0, req.id, "cancel");
         };
+        // Before the thread exists: a Ctrl-C from now on waits for its license release.
+        self.starting.store(true, Ordering::SeqCst);
         match Starter::spawn(req, now, work, orphan, Arc::new(move || wake_ctx.request_repaint())) {
             Ok(s) => self.mode = Mode::Starting(s),
             Err(m) => self.play_failed(req, &m, now),
         }
+        self.sync_starting();
     }
 
     /// Esc (or Ctrl-C, or the window closing) while the title starts.
@@ -1864,6 +1894,7 @@ impl App {
             Mode::Starting(s) => s,
             Mode::Waiting(req) => {
                 self.say(now, format!("play cancel id={} via={via} (not started)", req.id));
+                self.sync_starting();
                 return;
             }
             m => {
@@ -1879,6 +1910,7 @@ impl App {
             finish_engine(st.engine, &st.report, self.t0, req.id, "cancel");
         }
         self.pending.extend(thread);
+        self.sync_starting();
     }
 
     fn play_failed(&mut self, req: PlayReq, msg: &str, now: Instant) {
@@ -1886,8 +1918,15 @@ impl App {
         self.model.notice = Some((format!("無法播放：{msg}"), now));
     }
 
-    /// The start has finished: open the playback screen, or show the error.
-    fn poll_start(&mut self, frame: &eframe::Frame, now: Instant) {
+    /// The start has finished: open the playback screen, or show the error. `rs`: the wgpu
+    /// state of the window (`eframe::Frame::wgpu_render_state`).
+    fn poll_start(&mut self, rs: Option<&egui_wgpu::RenderState>, now: Instant) {
+        self.poll_start_inner(rs, now);
+        // Every engine of an ended start is finished or plays (its stopper set) by now.
+        self.sync_starting();
+    }
+
+    fn poll_start_inner(&mut self, rs: Option<&egui_wgpu::RenderState>, now: Instant) {
         if let Mode::Waiting(req) = self.mode
             && !interrupt::interrupted()
             && self.pending_done()
@@ -1900,7 +1939,7 @@ impl App {
         let (req, since, ms) = (s.req, s.since, (now - s.since).as_millis());
         self.mode = Mode::Browse;
         match r {
-            Ok(st) => match frame.wgpu_render_state() {
+            Ok(st) => match rs {
                 Some(rs) => {
                     let stopper = st.engine.stopper();
                     if !open_after_start(|| interrupt::set_stopper(Some(stopper)), interrupt::interrupted) {
@@ -2409,7 +2448,7 @@ impl eframe::App for App {
             self.model.apply(d, now);
         }
         self.run_script(now);
-        self.poll_start(frame, now);
+        self.poll_start(frame.wgpu_render_state(), now);
         // X11 restore after fullscreen (B3-PLAY review N1). It goes on while a retry starts and
         // after it (G7-RETRY review N2): the player itself is not in fullscreen then.
         if let Some(r) = &mut self.restore
@@ -2570,6 +2609,119 @@ mod tests {
                 m.apply(Done { job, pgen, reply }, now);
             }
         }
+    }
+
+    /// A window state without a window (no frame): only the start flow is used. Its own start
+    /// flag (tests run in parallel). The opener waits for one message on `gate` (or for the
+    /// sender to drop), then fails: no engine starts.
+    fn start_app() -> (App, mpsc::Sender<()>) {
+        let (tx, rx) = mpsc::channel::<()>();
+        let rx = Mutex::new(rx);
+        let opener: Opener = Arc::new(move |_| {
+            let _ = rx.lock().unwrap().recv();
+            Err(anyhow!("test opener"))
+        });
+        let src: Arc<dyn Source> = Arc::new(fake());
+        let now = Instant::now();
+        let art = Art { posters: None, poster_cfg: poster::Config::default(), tex: HashMap::new(), frame: 0, loading: 0, shown: 0, was_loading: 0 };
+        let app = App {
+            model: Model::new(now),
+            loader: Loader::new(src.clone(), Arc::new(|| {})),
+            src,
+            opener,
+            mode: Mode::Browse,
+            pending: Vec::new(),
+            starting: Box::leak(Box::new(AtomicBool::new(false))),
+            attempt: 1,
+            x11: false,
+            closing: false,
+            restore: None,
+            art,
+            ctx: egui::Context::default(),
+            t0: now,
+            script: VecDeque::new(),
+            wheel: 0.0,
+        };
+        (app, tx)
+    }
+
+    fn starting(app: &App) -> bool {
+        app.starting.load(Ordering::SeqCst)
+    }
+
+    /// Poll the start until it has ended (opened, failed or cancelled).
+    fn poll_until_ended(app: &mut App) {
+        let end = Instant::now() + Duration::from_secs(10);
+        while matches!(app.mode, Mode::Starting(_) | Mode::Waiting(_)) {
+            assert!(Instant::now() < end, "start did not end");
+            app.poll_start(None, Instant::now());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    const REQ: PlayReq = PlayReq { id: 7, title: 7 };
+
+    #[test]
+    fn start_flag_failed_start() {
+        let (mut app, tx) = start_app();
+        assert!(!starting(&app));
+        app.start_play(REQ, Instant::now());
+        assert!(matches!(app.mode, Mode::Starting(_)));
+        assert!(starting(&app), "set while the start runs");
+        tx.send(()).unwrap();
+        poll_until_ended(&mut app);
+        assert!(app.model.notice.is_some(), "the error is shown");
+        assert!(!starting(&app), "cleared after a failed start");
+    }
+
+    #[test]
+    fn start_flag_cancel_then_join() {
+        // Esc or Ctrl-C (`check_interrupt`): cancel, then join the start thread.
+        let (mut app, tx) = start_app();
+        app.start_play(REQ, Instant::now());
+        app.cancel_start("Ctrl-C", Instant::now());
+        assert!(matches!(app.mode, Mode::Browse));
+        assert!(starting(&app), "the cancelled start thread may still hold a license");
+        drop(tx);
+        app.join_pending();
+        assert!(!starting(&app), "cleared once the cancelled start is joined");
+    }
+
+    #[test]
+    fn start_flag_waiting_then_start() {
+        // A new start while a cancelled one runs: "準備播放…" (Waiting), then the start.
+        let (mut app, tx) = start_app();
+        app.start_play(REQ, Instant::now());
+        app.cancel_start("Esc", Instant::now());
+        app.start_play(REQ, Instant::now());
+        assert!(matches!(app.mode, Mode::Waiting(_)));
+        assert!(starting(&app));
+        // Cancel of the waiting start: the old thread is still there.
+        app.cancel_start("Esc", Instant::now());
+        assert!(starting(&app));
+        app.start_play(REQ, Instant::now());
+        assert!(matches!(app.mode, Mode::Waiting(_)));
+        tx.send(()).unwrap();
+        tx.send(()).unwrap();
+        poll_until_ended(&mut app);
+        assert!(app.pending.is_empty());
+        assert!(!starting(&app), "cleared after the waiting start ran and failed");
+    }
+
+    #[test]
+    fn start_flag_pending_done() {
+        let (mut app, tx) = start_app();
+        app.start_play(REQ, Instant::now());
+        app.cancel_start("Esc", Instant::now());
+        assert!(!app.pending_done());
+        assert!(starting(&app));
+        drop(tx);
+        let end = Instant::now() + Duration::from_secs(10);
+        while !app.pending_done() {
+            assert!(Instant::now() < end, "start thread did not end");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!starting(&app));
     }
 
     fn ready_model(src: &FakeSource) -> (Model, Instant) {

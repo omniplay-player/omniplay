@@ -42,7 +42,7 @@ python3 -I tools/agent_tab.py <tab 名稱> <agent 名稱> <cwd> [交接單絕對
 - 新 worktree 第一次啟動會出現信任資料夾的確認畫面，腳本自動選 Yes。
 - 腳本等 agent 就緒後才送「請執行 <交接單>」。
 - agent 名稱已經有人用時，腳本失敗並提示換名稱，例如加上 `nf-` 字首。
-- review tab 範例：`python3 -I tools/agent_tab.py review nf-review-8 <主 tree>/handoff/.review <主 tree>/handoff/G6-review.md -- --disallowedTools Bash,NotebookEdit`
+- review tab 範例：`python3 -I tools/agent_tab.py review nf-review-8 <主 tree> <主 tree>/handoff/G6-review.md -- --disallowedTools Bash,NotebookEdit`。cwd 一定要是主 tree。cwd 是 `handoff/.review` 時，Claude Code 找不到 `.claude/settings.json`，hooks 不會生效。
 
 ## 巡查：`tools/patrol.py`
 

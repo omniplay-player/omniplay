@@ -21,7 +21,7 @@ use nfplay::msl::{self, Cookies, Msl, Site};
 use nfplay::playreport::{Link, PlayReport, Title};
 use nfplay::ui::{self, Restart, Retry, Session, SubSource, SubSrc};
 use nfplay::{netflix, nfsource, testcontent};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -200,11 +200,14 @@ fn exit_if_interrupted() {
 }
 
 /// Ctrl-C and SIGTERM. The first one stops playback (the window closes, the engine
-/// releases the license, then the program exits with 130); the second one exits at once.
+/// releases the license, then the program exits with 130). The second one, during that
+/// release, only prints a message; the third one exits at once (`nfplay::interrupt::on_press`).
+/// Without an engine at the first one, the second one exits at once.
 mod signal {
     use super::*;
+    use nfplay::interrupt::{Action, Presses};
 
-    static PRESSES: AtomicU32 = AtomicU32::new(0);
+    static PRESSES: Presses = Presses::new();
     /// Set while an engine runs.
     static STOPPER: Mutex<Option<Stopper>> = Mutex::new(None);
 
@@ -215,13 +218,18 @@ mod signal {
 
     pub fn install() {
         let r = ctrlc::set_handler(|| {
-            if PRESSES.fetch_add(1, Ordering::SeqCst) > 0 {
+            let stopper = STOPPER.lock().unwrap_or_else(|e| e.into_inner());
+            match PRESSES.press(stopper.is_some()) {
                 // _exit skips static destructors, which would crash a CDM still in use (DEF-EXIT-SEGV).
-                unsafe { libc::_exit(INTERRUPTED_EXIT) };
-            }
-            eprintln!("[nfview] stopping: the license is released first; press Ctrl-C again to quit now");
-            if let Some(s) = &*STOPPER.lock().unwrap_or_else(|e| e.into_inner()) {
-                s.stop();
+                Action::Exit => unsafe { libc::_exit(INTERRUPTED_EXIT) },
+                Action::Notify => eprintln!("[nfview] finishing license release; press Ctrl-C again to quit now"),
+                Action::Stop => match &*stopper {
+                    Some(s) => {
+                        eprintln!("[nfview] stopping: the license is released first; press Ctrl-C twice more to quit now");
+                        s.stop();
+                    }
+                    None => eprintln!("[nfview] stopping: the license is released first; press Ctrl-C again to quit now"),
+                },
             }
         });
         if let Err(e) = r {
@@ -230,6 +238,6 @@ mod signal {
     }
 
     pub fn interrupted() -> bool {
-        PRESSES.load(Ordering::SeqCst) > 0
+        PRESSES.interrupted()
     }
 }

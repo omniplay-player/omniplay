@@ -1526,14 +1526,15 @@ fn finish_engine(engine: Engine, events: &PlayReport, t0: Instant, id: u64, via:
 /// - First press on a browse page: the window closes, the program exits with 130.
 /// - First press while a title starts or plays: the engine stops and is finished (the license
 ///   is released), then the window closes and the program exits with 130.
-/// - Second press: exit at once.
+/// - Second press: during that release only a message (the release goes on); otherwise exit
+///   at once. Third press: exit at once (`crate::interrupt::on_press`).
 pub mod interrupt {
     use super::*;
-    use std::sync::atomic::AtomicU32;
+    use crate::interrupt::{Action, Presses};
 
     /// Exit code after Ctrl-C / SIGTERM (128 + SIGINT).
     pub const EXIT: i32 = 130;
-    static PRESSES: AtomicU32 = AtomicU32::new(0);
+    static PRESSES: Presses = Presses::new();
     /// The running engine's stopper, and the window to wake.
     static HOOK: Mutex<(Option<engine::Stopper>, Option<egui::Context>)> = Mutex::new((None, None));
 
@@ -1543,17 +1544,18 @@ pub mod interrupt {
 
     pub fn install() {
         let r = ctrlc::set_handler(|| {
-            if PRESSES.fetch_add(1, Ordering::SeqCst) > 0 {
-                // _exit skips static destructors, which would crash a CDM still in use (DEF-EXIT-SEGV).
-                unsafe { libc::_exit(EXIT) };
-            }
             let h = hook();
-            match &h.0 {
-                Some(s) => {
-                    eprintln!("[browse] stopping: the license is released first; press Ctrl-C again to quit now");
-                    s.stop();
-                }
-                None => eprintln!("[browse] stopping"),
+            match PRESSES.press(h.0.is_some()) {
+                // _exit skips static destructors, which would crash a CDM still in use (DEF-EXIT-SEGV).
+                Action::Exit => unsafe { libc::_exit(EXIT) },
+                Action::Notify => eprintln!("[browse] finishing license release; press Ctrl-C again to quit now"),
+                Action::Stop => match &h.0 {
+                    Some(s) => {
+                        eprintln!("[browse] stopping: the license is released first; press Ctrl-C twice more to quit now");
+                        s.stop();
+                    }
+                    None => eprintln!("[browse] stopping"),
+                },
             }
             if let Some(c) = &h.1 {
                 c.request_repaint();
@@ -1565,7 +1567,7 @@ pub mod interrupt {
     }
 
     pub fn interrupted() -> bool {
-        PRESSES.load(Ordering::SeqCst) > 0
+        PRESSES.interrupted()
     }
 
     pub(super) fn set_stopper(s: Option<engine::Stopper>) {

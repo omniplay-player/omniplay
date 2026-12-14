@@ -1,5 +1,5 @@
 **版本：** 0.3.0
-**目標任務：** B0 B1 B2 B-INJECT B3 B3-PLAY B4 B4-WIRE G7-RETRY TD-AUDIO-SWITCH-GAP TD-SWITCH-END DOC-USAGE DOC-USAGE-2
+**目標任務：** B0 B1 B2 B-INJECT B3 B3-PLAY B4 B4-WIRE G7-RETRY TD-AUDIO-SWITCH-GAP TD-SWITCH-END DOC-USAGE DOC-USAGE-2 B4-FIX
 **排除：** —
 
 ## v0.3.0 範圍
@@ -9,7 +9,7 @@
 - 合併順序（lead 決定 43、45）：B0 → B1 → B2 → B-INJECT → B3。B0 已合併（1c6be4f）。
 - B3-PLAY（issue #32）：同一個視窗內完成「瀏覽 → 播放 → 回到詳細頁」。依賴 B3。
 - G7-RETRY（REQ-PLAY-085）：等 B3-PLAY 做出可嵌入的 Player 後派工，和 B3-PLAY 一起設計 E123 後的畫面，一起用 Netflix 實測（pm 決定，`handoff/KICKOFF-pm.md`）。
-- B4（issue #37）只做協定模組。接到播放路徑的部分是 B4-WIRE，等 B3-PLAY 與 TD-AUDIO-SWITCH-GAP 合併後派工。REQ-BRW-023、050～052、070 在 B4-WIRE 驗收。
+- B4（issue #37）只做協定模組。接到播放路徑的部分是 B4-WIRE，等 B3-PLAY 與 TD-AUDIO-SWITCH-GAP 合併後派工。REQ-BRW-023、050～052、070 在 B4-WIRE 驗收。B4-WIRE review N4（片尾後重播不送回報）、N5（單集 bookmark 過看完門檻時從頭播）由 B4-FIX 處理，B4-WIRE 合併後派（pm 決定）。
 - TD-AUDIO-SWITCH-GAP（issue #36）：切換音軌時時鐘連續，`EventReport` 加 `gap_ms`。review N1（切換目標在片尾之後時切換不會完成）由 TD-SWITCH-END（issue #40）處理。
 - DOC-USAGE：使用說明 `docs/usage.md`，只有文件，0.3.0 出版時給使用者看（pm 排入）。DOC-USAGE-2 在 G7-RETRY、B4-WIRE 合併後補重試與繼續觀看。
 - 切線條件：上方「目標任務」全部合併到 main。

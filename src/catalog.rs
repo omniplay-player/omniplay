@@ -1065,7 +1065,7 @@ mod tests {
             "title": atom(json!(format!("Title {id}"))),
             "summary": atom(json!({"id": id, "type": kind})),
             "runtime": atom(json!(6000)),
-            "bookmarkPosition": atom(json!(if id % 2 == 0 { 1200 } else { -1 })),
+            "bookmarkPosition": atom(json!(if id.is_multiple_of(2) { 1200 } else { -1 })),
             "boxarts": {"_665x375": {"jpg": atom(json!({"url": format!("https://example.invalid/b/{id}.jpg?sig=QSECRET")}))}}
         })
     }

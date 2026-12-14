@@ -687,3 +687,9 @@ G3-VIDEO（swe-2，最後驗收中）─┬─> G3-SYNC（swe-5）──> G5
   1. DEF-CTRLC-UAF 條件 2 不判 FAIL。條件是針對 nfplay 寫的，lead 把它套到 nfview 的 Netflix 播放是計畫錯誤。nfplay 的條件 2 照原計畫在 rc-2 驗收，但改成：第 2 次 Ctrl-C 只在 release 期間送 1 次，確認印出提示後 release 完成，不送第 3 次。
   2. nfview 的「第 2 次 Ctrl-C 立刻結束」會讓使用者連按 2 次時占住名額（下次 E123）。lead 建議改成和 nfplay 一致：release 期間第 1 次只印提示，再按 1 次才結束。這是行為改變，由 pm 決定是否列任務（建議 0.3.0）。
 - 名額處理：12:46 起 30 分鐘不播（到 13:17），之後繼續第 4 次，出現 E123 就停止並 return。
+
+### lead 紀錄（2026-12-14）：派工佇列
+
+- 名額 3/3：swe-40 B4-FIX（#53）、swe-42 TD-PSS-BUDGET（#56）、swe-43 TD-SEEK-LATENCY（#57）。
+- 下一個空出的名額派 DEF-NFVIEW-CTRLC2（pm 已列 0.3.0）。做法：`src/signal.rs`（或 `Stopper` 所在的模組）的計數改成「release 期間第 1 次只印提示，第 2 次才 `_exit(130)`」，play 指令與 browse 共用。
+- 研究任務的量測共用 `flock ~/.cache/nfperf.lock`，同時只量 1 個，load < 4。

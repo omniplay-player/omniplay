@@ -1562,3 +1562,5 @@ lead 決定：
 - `test-*` 失敗後不結束的部分由 DEF-TEST-EXIT 處理。
 
 **決定 77 補充（DEF-CDM-CERT-BLOCK，issue #143）：** 測試內容遇到 privacy mode 時，改用 EME 標準流程。把伺服器回應整包交給同一個 session 的 `update`。CDM 會在同一個 session 送出 license 請求。不再用 `set_server_certificate` 加新 session。原因：swe-86 實測，Widevine CDM 不完成「還在等 service certificate 的 session」的 `CloseSession`，關閉一定逾時。`set_server_certificate` 保留給 Netflix 使用。
+
+**決定 77 補充 2（使用者規定，2026-12-15）：** coordinator 不寫、不改程式碼，`tools/` 的腳本也一樣（AGENTS.md 第 13 行）。之後 `tools/` 的修改由 lead 開 issue 派給 swe，出版與合併用的工具交給 platform。e85d283（headless.sh 逾時）與 4aa6a5e（SIGINT）已在 main，triage 與 coordinator 都驗證過，lead 不另外補 review。之後有問題時照一般流程派工。

@@ -21,7 +21,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 WS = "w1A"
-REPO = "wusung/netflix-player"
+REPO = "wusung/omniplay"
 LOG = ROOT / "handoff/closed-agents.md"
 HERDR = os.environ.get("HERDR_BIN_PATH") or "herdr"
 

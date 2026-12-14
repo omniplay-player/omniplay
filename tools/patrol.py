@@ -26,7 +26,7 @@ for line in (ROOT / "tasks/backlog.md").read_text().splitlines():
     if len(c) > 3 and re.match(r"^[A-Z]+[0-9]*-?[A-Z0-9-]*$", c[1]) and c[1] != "ID":
         status[c[1]] = c[3]
 flags = {}  # label -> [(number, TaskID)]
-r = subprocess.run(["gh", "issue", "list", "-R", "wusung/netflix-player", "--state", "open", "--limit", "200",
+r = subprocess.run(["gh", "issue", "list", "-R", "wusung/omniplay", "--state", "open", "--limit", "200",
                     "--json", "number,title,labels"], capture_output=True, text=True)
 for i in (json.loads(r.stdout) if r.returncode == 0 else []):
     m = re.match(r"\[([^\]]+)\]", i["title"])

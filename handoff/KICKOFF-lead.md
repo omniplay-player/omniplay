@@ -492,3 +492,17 @@ G3-VIDEO（swe-2，最後驗收中）─┬─> G3-SYNC（swe-5）──> G5
 - REQ-PLAY-023 的「畫面更新成目標位置」改用 `frame_ms` 判定，上限和 `resume_ms` 相同。請 sa 確認 REQ-PLAY-023 的文字是否要改。
 - G6-UI（#14）的 `[ui] ... seek done` 行加 `frame_ms`。G6-SEEK-FIX 合併前印 `-`。
 - 已通知 swe-20、swe-21，並在 issue #3 告知 qa 條件 5 等 G6-SEEK-FIX 合併後再測。
+
+### lead 決定 40：G6-UI 合併、B2 PASS、B3 派工
+
+- G6-UI（PR #19）review PASS，platform 已合併（3a96d15）。
+  - review 建議 2、3、4 在 G6-SEEK-FIX 合併後開 **G6-UI-FIX** 處理，內容：`kick` 判斷、`NFVIEW_NO_AUDIO` 的音軌 log、`frame_ms` 接線。
+  - 建議 1、5 是給 qa 的 log 格式注意事項，已寫在 issue #14。
+- B2（PR #18）第 2 輪 review PASS。v0.2.0 切線後，platform 先合併 B1（PR #7），再合併 B2。
+- **B3**（issue #20，v0.3.0）派給 swe-23（w1A:p25）。
+  - 基底：B2 分支 ec2a6fe，加 lead 空檔 commit 34800a8。
+  - Scope：`src/browse.rs`、`commands/browse.rs`、`tests/fixtures/browse/`。用自己的 eframe 視窗，不改 `ui.rs`。
+  - 資料來源抽成 trait `Source`，有 `Catalog` 與 `FakeSource` 兩種實作。swe 只用假資料開發，真實資料由 qa 驗收。
+  - 從瀏覽進入播放（REQ-BRW-022、062）要等 G7 本體，拆成之後的 **B3-PLAY**。
+  - 搜尋的 log 不印搜尋文字。
+- swe 名額 3/3：swe-21 G6-SEEK-FIX（#15）、swe-22 B2（#17，等切線）、swe-23 B3（#20）。swe-22 已完成，所以實際在開發的只有 2 個。

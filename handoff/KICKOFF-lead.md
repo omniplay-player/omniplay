@@ -678,3 +678,12 @@ G3-VIDEO（swe-2，最後驗收中）─┬─> G3-SYNC（swe-5）──> G5
   - 理由：合併 commit 在 main 的 first-parent 鏈上，v0.3.0 切線時 `release.py` 會把它列成 v0.3.0 的任務（lead 決定 46）。列進清單，v0.3.0 的 promote 條件（每個任務都有 qa 報告與 pm 判定）才一致。`--force` 會讓清單和實際內容不一致。
   - 之後規則：目標是已切線版本的修正，pm 登錄時同時列進下一版的目標任務。
 - 流程：pm 更新 next.md → platform `issue.py merge 51` → `release.py pick 0.2.0 <合併 sha>`，照 issue #49 的 lead 留言解 2 處衝突。
+
+### lead 決定 49：s3 的第 2 次 SIGINT（DEF-CTRLC-UAF 條件 2）
+
+- 事實（`handoff/DEF-CTRLC-UAF.md` 驗收條件）：DEF-CTRLC-UAF 是 nfplay（mpv 路徑）的修正。nfplay 的設計：播放中第 1 次 Ctrl-C 結束 mpv；release 期間第 2 次只印 `finishing license release` 提示，release 照常完成；第 3 次才 `_exit(130)`。條件 2 的預期（第 2 次後仍有 `license released`）是 nfplay 的行為。
+- nfview（G7-PLAY 的 `Stopper`）不同：播放中第 1 次 Ctrl-C 停止播放並開始 release，第 2 次就 `_exit(130)`（`press Ctrl-C again to quit now`）。s3 用的是 nfview-rc，照 nfview 的設計結束，不是程式缺陷。
+- 判定：
+  1. DEF-CTRLC-UAF 條件 2 不判 FAIL。條件是針對 nfplay 寫的，lead 把它套到 nfview 的 Netflix 播放是計畫錯誤。nfplay 的條件 2 照原計畫在 rc-2 驗收，但改成：第 2 次 Ctrl-C 只在 release 期間送 1 次，確認印出提示後 release 完成，不送第 3 次。
+  2. nfview 的「第 2 次 Ctrl-C 立刻結束」會讓使用者連按 2 次時占住名額（下次 E123）。lead 建議改成和 nfplay 一致：release 期間第 1 次只印提示，再按 1 次才結束。這是行為改變，由 pm 決定是否列任務（建議 0.3.0）。
+- 名額處理：12:46 起 30 分鐘不播（到 13:17），之後繼續第 4 次，出現 E123 就停止並 return。

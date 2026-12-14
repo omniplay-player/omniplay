@@ -587,3 +587,11 @@ G3-VIDEO（swe-2，最後驗收中）─┬─> G3-SYNC（swe-5）──> G5
 - G7-RETRY（REQ-PLAY-085）等 B3-PLAY 做出嵌入的 Player 後再派。
 - TD-AUDIO-SWITCH-GAP 要改 engine 與 audio，等 G7-AV 合併後再派。
 - 名額 3/3：swe-27 G7-SUBS、swe-28 G7-AV、swe-29 B3-PLAY。
+
+### lead 紀錄（2026-12-14）：G7-SUBS PASS、G7-SUBS-FIX 派工
+
+- G7-SUBS（PR #30）第 2 輪 review PASS，已通知 platform 合併（v0.2.0）。
+- review 的 N1～N4 開 **G7-SUBS-FIX**（issue #33，v0.2.0），派給 swe-30（w1A:p2Q），基底 G7-SUBS 分支 17d34b7。N2 最重要：使用者選取的字幕在預先下載中失敗時，沒有提示，也沒有恢復前一條。
+- G7-SUBS-FIX 只改 `ui.rs` 的字幕下載與提示部分。B3-PLAY 只改 `ui.rs` 的 App 結構。兩者已互相提醒。
+- Netflix 申請：G7-PLAY 的 8 次，加上原 G7 的驗收項目，總計最多 10 次 license，等使用者答覆。
+- 名額 3/3：swe-28 G7-AV（#31）、swe-29 B3-PLAY（#32）、swe-30 G7-SUBS-FIX（#33）。

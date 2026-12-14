@@ -1108,7 +1108,7 @@ TD-ONEBIN-TOOLS 的範圍：
 **L2：做法 C（WebView2 或 ECS 的 EME）不用。**
 - 身分沒有問題（研究 1.4 節）。
 - 不用的理由：播放器是瀏覽器引擎，Rust 核心不在播放管線中。這等於另做一個網頁殼，和全原生 player 的目標不同。
-- 路徑 B 被拒時，Windows 判定不可行。
+- license 伺服器拒絕路徑 B 時，Windows 判定不可行。
 
 **L3：交叉編譯先用 `x86_64-pc-windows-gnu` 與 mingw。**
 - 不需要使用者接受 MSVC 的授權條款。

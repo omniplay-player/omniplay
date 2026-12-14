@@ -130,7 +130,7 @@ src/netflix.rs:56  src/netflix.rs:144  src/player.rs:152  src/player.rs:192  src
 
 ## v0.2.0-rc.2 重測
 
-- **版本：** v0.2.0-rc.2（`e66788a`）
+- **版本：** v0.2.0-rc.3（`0eea37a`）。沿用 v0.2.0-rc.2 的結果，rc.3 的差異只有 nfplay。下表的結果是 v0.2.0-rc.2（`e66788a`）的執行檔測得（pm 決定，`handoff/KICKOFF-pm.md`）
 - **執行檔：** `~/.local/bin/nfview-rc`（`~/.local/opt/nfplay/v0.2.0-rc.2/nfview`）
 - **日期：** 2026-12-14 17:09～17:12
 - **執行環境：** 主 tree 的 `tools/headless.sh`，聲音送 `nfnull`。

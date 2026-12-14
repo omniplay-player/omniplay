@@ -60,7 +60,7 @@ cores 2 -> 2
 
 ## v0.2.0-rc.2 重測
 
-- **版本：** v0.2.0-rc.2（`e66788a`）
+- **版本：** v0.2.0-rc.3（`0eea37a`）。沿用 v0.2.0-rc.2 的結果，rc.3 的差異只有 nfplay。下表的結果是 v0.2.0-rc.2（`e66788a`）的執行檔測得（pm 決定，`handoff/KICKOFF-pm.md`）
 - **執行檔：** `~/.local/bin/nfview-rc`（`~/.local/opt/nfplay/v0.2.0-rc.2/nfview`）。條件 2 用 `051611e` 改壞 `LICENSE_URL` 後的 build
 - **日期：** 2026-12-14 17:05～17:09
 - **執行環境：** 主 tree 的 `tools/headless.sh`，聲音送 `nfnull`。

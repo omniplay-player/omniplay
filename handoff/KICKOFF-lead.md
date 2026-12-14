@@ -1508,3 +1508,28 @@ lead 決定：
 - 真的目錄的搬移已經完成。「main 的 build 只用暫時的 `HOME`」這條限制取消。0.4.0 rc 不再需要搬移的步驟，qa 實測 rc 時確認舊路徑仍是連結就好。
 - 開發測試仍照舊用暫時的 `HOME` 與 `XDG_*`，避免動到真的登入資料（AGENTS.md 硬界線）。
 - `tools/regress.sh` 不改。
+
+### lead 決定 76：REQ-PLAY-086、087 交給 lead 的 3 處（sa 02906dc）
+
+**1. REQ-PLAY-086 的格式錯誤：回報錯誤，不自動取出 field 2。**
+
+- `Cdm::set_server_certificate` 送進 CDM 前檢查輸入。第 1 個 byte 不是 `0x0a`（`SignedDrmCertificate` 的 field 1）時，回報錯誤，不呼叫 CDM。
+- 錯誤訊息寫輸入的種類與位元組數，例如 `service certificate format: SignedMessage type 5, 714 bytes (need field 2)`。不寫內容。
+- 理由：解析服務回應是呼叫端的工作（`src/testcontent.rs` 已經取出 field 2）。CDM 層只擋格式，不猜意圖。自動取出會把呼叫端的錯誤藏起來。
+- 時限：4 個函式都要有 10 秒上限，CDM 的呼叫本身不回來時也一樣。做法由 swe 提出，review 確認。逾時後這個 CDM 實例不再使用，播放器回報 `CDM timeout`。
+
+**2. REQ-PLAY-086 驗收 (2) 的開發用變數：`NFVIEW_HLS_RAW_CERT=1`。**
+
+- 只有 `test-hls` 讀這個變數。設了之後，`HlsLicense` 把伺服器回應的整包 `SignedMessage` 交給 `set_server_certificate`。
+- 依上面第 1 點，結果是格式錯誤，不呼叫 CDM。驗收 (2) 的「格式錯誤或 `CDM timeout`」取前者。CDM 不回來的情況由驗收 (1) 的假 CDM 測試。
+- 變數名稱用 `NFVIEW_` 字首，和其他開發用變數相同（決定 58）。
+
+**3. REQ-PLAY-087 驗收 (4) 讓 `play --fake` 失敗：`NFVIEW_FAKE_E123=99`。**
+
+- 現有的變數，`play --fake` 已經支援（G7-RETRY）。前 99 次授權請求都回傳 E123，畫面停在 E123 訊息，等使用者關閉。不用新增程式。
+- 驗收 (2) 有 `test-*` 指令不支援 `NFVIEW_INJECT_DECODE_ERR` 時：swe 把同一個變數接到該指令，不新增其他變數。
+
+**派工順序：**
+
+- DEF-CDM-CERT-BLOCK（0.4.0）改 `src/cdm.rs` 與 `src/testcontent.rs`。D1-HLS 也改 `src/testcontent.rs`，所以等 D1-HLS 合併後再派。名額順序排在 D1-LOGIN 之後、D1-CATALOG 之前。D1-PLAY 等它合併。
+- DEF-TEST-EXIT（0.5.0）照 pm 的順序，有空的名額再派。

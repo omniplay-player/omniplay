@@ -1,1 +1,1875 @@
 //! Netflix catalog: home rows, details, seasons and episodes, search (B1). Design: docs/catalog/api.md (branch B0).
+//!
+//! All calls are blocking (`ureq`, like `msl`). A GUI calls them on a worker thread.
+//! Responses stay in memory only (REQ-BRW-071). Errors and log lines never contain cookies,
+//! `authURL`, response bodies or image URL query strings (REQ-BRW-070).
+
+use crate::msl::{self, Cookies, Site, SiteError};
+use crate::netinject::{self, Scope};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock};
+use std::time::{Duration, Instant};
+
+/// Items per page (`from` .. `from + 44`), as in the reference implementation.
+pub const PAGE: u32 = 45;
+/// Search result limit (5th path element of the search request).
+const SEARCH_MAX: u32 = 47;
+/// LoCo rows read for the home structure (`componentSummary` only).
+const LOCO_ROWS: usize = 50;
+/// Extra LoCo ranks whose items come with the first home request (billboard and empty rows are dropped).
+const HOME_SLACK: usize = 2;
+const TTL_HOME: Duration = Duration::from_secs(10 * 60);
+const TTL_DETAILS: Duration = Duration::from_secs(60 * 60);
+const TTL_SEARCH: Duration = Duration::from_secs(15 * 60);
+/// Waits between the attempts after a connection error (3 retries).
+const RETRY_DELAYS: [Duration; 3] = [Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(4)];
+const ITEM_FIELDS: [&str; 4] = ["title", "summary", "runtime", "bookmarkPosition"];
+const POSTER: (&str, u32, u32) = ("_665x375", 665, 375);
+const BACKDROP: (&str, u32, u32) = ("_1920x1080", 1920, 1080);
+const QUERY: &str = "drmSystem=widevine&falcor_server=0.1.0&withSize=false&materialize=false\
+&routeAPIRequestsThroughFTL=false&isVolatileBillboardsEnabled=true&isTop10Supported=true\
+&original_path=%2Fshakti%2Fmre%2FpathEvaluator";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Movie,
+    Show,
+    Season,
+    Episode,
+    Supplemental,
+    Unknown,
+}
+
+impl Kind {
+    fn parse(s: Option<&str>) -> Kind {
+        match s {
+            Some("movie") => Kind::Movie,
+            Some("show") => Kind::Show,
+            Some("season") => Kind::Season,
+            Some("episode") => Kind::Episode,
+            Some("supplemental") => Kind::Supplemental,
+            _ => Kind::Unknown,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Movie => "movie",
+            Kind::Show => "show",
+            Kind::Season => "season",
+            Kind::Episode => "episode",
+            Kind::Supplemental => "supplemental",
+            Kind::Unknown => "unknown",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Image {
+    pub url: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Image {
+    /// The URL without its query string, for output and logs.
+    pub fn display_url(&self) -> &str {
+        self.url.split(['?', '#']).next().unwrap_or("")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TitleRef {
+    pub id: u64,
+    pub kind: Kind,
+    pub title: String,
+    /// boxarts _665x375
+    pub poster: Option<Image>,
+    pub runtime_s: Option<u32>,
+    /// None: no bookmark (-1).
+    pub bookmark_s: Option<u32>,
+}
+
+/// Names one row of one home: the list id is valid only with the home `generation` it came from.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RowId {
+    pub generation: u64,
+    pub list_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Row {
+    /// Position in the LoCo, from 0 (billboard and empty rows keep their rank but are not listed).
+    pub rank: usize,
+    pub id: RowId,
+    /// continueWatching, queue, topTen, ...
+    pub context: String,
+    /// displayName
+    pub name: String,
+    pub length: usize,
+    /// First page (`per_row` items).
+    pub items: Vec<TitleRef>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Home {
+    /// Plus 1 each time the home is fetched again.
+    pub generation: u64,
+    pub rows: Vec<Row>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Details {
+    pub id: u64,
+    pub kind: Kind,
+    pub title: String,
+    pub synopsis: String,
+    pub year: Option<u16>,
+    pub maturity: Option<String>,
+    pub runtime_s: Option<u32>,
+    pub season_count: Option<u32>,
+    pub episode_count: Option<u32>,
+    pub bookmark_s: Option<u32>,
+    pub credits_offset_s: Option<u32>,
+    /// For progress reports (B4).
+    pub request_id: Option<String>,
+    /// trackId_jaw (movie) or trackId_jawEpisode (episode).
+    pub track_id: Option<u64>,
+    /// boxarts _1920x1080
+    pub backdrop: Option<Image>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Season {
+    pub id: u64,
+    pub number: u32,
+    pub short_name: String,
+    pub episode_count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Episode {
+    /// manifest viewableId
+    pub id: u64,
+    pub season: u32,
+    pub number: u32,
+    pub title: String,
+    pub runtime_s: Option<u32>,
+    pub bookmark_s: Option<u32>,
+    /// interestingMoment _665x375
+    pub still: Option<Image>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Page<T> {
+    pub items: Vec<T>,
+    /// `from` of the next page.
+    pub next: Option<u32>,
+}
+
+/// Messages carry only request names, ids and HTTP status codes.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CatalogError {
+    /// Connection failed after 3 retries.
+    Network,
+    /// Cookies rejected (no reactContext, or not a current member).
+    NotLoggedIn,
+    /// The row's list id is no longer valid: fetch the home again (docs/catalog/api.md 6.2).
+    StaleRow,
+    Api(String),
+    Parse(String),
+}
+
+impl std::fmt::Display for CatalogError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CatalogError::Network => f.write_str("catalog: network error (3 retries failed)"),
+            CatalogError::NotLoggedIn => f.write_str("catalog: not logged in (run `nfplay login`)"),
+            CatalogError::StaleRow => f.write_str("catalog: row expired, reload the home page"),
+            CatalogError::Api(m) => write!(f, "catalog: API error: {m}"),
+            CatalogError::Parse(m) => write!(f, "catalog: unexpected response: {m}"),
+        }
+    }
+}
+
+impl std::error::Error for CatalogError {}
+
+/// Result of `Catalog::row_op` (one user action on a row).
+#[derive(Debug, Clone, PartialEq)]
+pub enum RowOutcome {
+    /// The row id was still valid.
+    Page(Page<TitleRef>),
+    /// The row was stale and the home was fetched again. `index` is the row in `home.rows`
+    /// that replaces the old one. `matched` false: no row with the same context and name,
+    /// so this is the first row from 0 (rule 5).
+    Refreshed { home: Home, index: usize, matched: bool, page: Page<TitleRef> },
+}
+
+type Res<T> = Result<T, CatalogError>;
+type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
+type Log = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// One HTTP exchange. `Err` is a connection error (retried); the string is safe to log.
+trait Http: Send + Sync {
+    /// POST a form; returns the status code and, for 200, the body.
+    fn post(&self, url: &str, headers: &[(&str, String)], body: &str) -> Result<(u16, String), String>;
+    /// Read `/browse` again.
+    fn fetch_site(&self, cookies: &Cookies) -> Result<Site, SiteError>;
+}
+
+struct UreqHttp {
+    agent: ureq::Agent,
+    browse_url: String,
+}
+
+fn transport_msg(e: &(dyn std::error::Error + 'static)) -> String {
+    if msl::is_timeout(e) { "catalog request timed out".into() } else { "catalog request failed".into() }
+}
+
+impl Http for UreqHttp {
+    fn post(&self, url: &str, headers: &[(&str, String)], body: &str) -> Result<(u16, String), String> {
+        let mut req = self.agent.post(url);
+        for (k, v) in headers {
+            req = req.set(k, v);
+        }
+        match req.send_string(body) {
+            Ok(r) => {
+                let code = r.status();
+                r.into_string().map(|b| (code, b)).map_err(|e| transport_msg(&e))
+            }
+            Err(ureq::Error::Status(code, _)) => Ok((code, String::new())),
+            Err(e) => Err(transport_msg(&e)),
+        }
+    }
+
+    fn fetch_site(&self, cookies: &Cookies) -> Result<Site, SiteError> {
+        Site::fetch_from(&self.agent, &self.browse_url, cookies)
+    }
+}
+
+/// Fault injection for the `catalog` scope (lead decision 31): inside the
+/// `NFVIEW_INJECT_NET_ERR` window, `Err("injected network error (catalog)")`, which takes
+/// the same retry path as a real network error.
+pub(crate) fn inject_check() -> Result<(), String> {
+    netinject::check(Scope::Catalog).map_err(|e| e.to_string())
+}
+
+struct Cached<T> {
+    at: Instant,
+    value: T,
+}
+
+struct HomeRow {
+    row: Row,
+    /// Items requested for the first page (0: not fetched).
+    fetched: usize,
+}
+
+struct HomeCache {
+    at: Instant,
+    generation: u64,
+    rows: Vec<HomeRow>,
+}
+
+#[derive(Default)]
+struct State {
+    generation: u64,
+    home: Option<HomeCache>,
+    home_busy: bool,
+    rows: HashMap<(String, u32), Cached<Page<TitleRef>>>,
+    details: HashMap<u64, Cached<Details>>,
+    seasons: HashMap<u64, Cached<Vec<Season>>>,
+    episodes: HashMap<(u64, u32), Cached<Page<Episode>>>,
+    search: HashMap<(String, u32), Cached<Page<TitleRef>>>,
+}
+
+/// Held during a home fetch (lock not held). If the fetch panics, clears `home_busy` and wakes
+/// the waiters. The normal path clears the flag itself, in the same lock that stores the result,
+/// so a waiter never sees "not busy" before the result is there.
+struct BusyGuard<'a>(&'a Catalog);
+
+impl Drop for BusyGuard<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.lock().home_busy = false;
+            self.0.home_done.notify_all();
+        }
+    }
+}
+
+pub struct Catalog {
+    cookies: Cookies,
+    site: Arc<RwLock<Site>>,
+    http: Box<dyn Http>,
+    clock: Clock,
+    log: Log,
+    retry: Vec<Duration>,
+    state: Mutex<State>,
+    home_done: Condvar,
+}
+
+impl Catalog {
+    /// `site` is shared with `Msl`: a refresh after HTTP 404/401 updates both.
+    pub fn new(cookies: Cookies, site: Arc<RwLock<Site>>) -> Self {
+        let http = UreqHttp { agent: msl::http_agent(msl::HTTP_READ_TIMEOUT), browse_url: msl::BROWSE_URL.into() };
+        Self::with_parts(cookies, site, Box::new(http), Arc::new(Instant::now), Arc::new(|m| eprintln!("{m}")), RETRY_DELAYS.to_vec())
+    }
+
+    fn with_parts(cookies: Cookies, site: Arc<RwLock<Site>>, http: Box<dyn Http>, clock: Clock, log: Log, retry: Vec<Duration>) -> Self {
+        Catalog { cookies, site, http, clock, log, retry, state: Mutex::new(State::default()), home_done: Condvar::new() }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn now(&self) -> Instant {
+        (self.clock)()
+    }
+
+    fn fresh(&self, at: Instant, ttl: Duration) -> bool {
+        self.now().saturating_duration_since(at) < ttl
+    }
+
+    /// Home rows (billboard and empty rows removed), first `per_row` items of the first `rows` rows.
+    /// Concurrent calls share one fetch, so `generation` goes up by 1 per fetch.
+    pub fn home(&self, rows: usize, per_row: usize) -> Res<Home> {
+        let per_row = per_row.clamp(1, PAGE as usize);
+        let rows = rows.clamp(1, LOCO_ROWS);
+        let mut st = self.lock();
+        loop {
+            if st.home_busy {
+                st = self.home_done.wait(st).unwrap_or_else(|e| e.into_inner());
+                continue;
+            }
+            let valid = st.home.as_ref().is_some_and(|h| self.fresh(h.at, TTL_HOME));
+            if !valid {
+                st.home = None;
+                st.home_busy = true;
+                drop(st);
+                let busy = BusyGuard(self);
+                let r = self.fetch_home(rows, per_row);
+                drop(busy);
+                st = self.lock();
+                st.home_busy = false;
+                self.home_done.notify_all();
+                let mut fetched = r?;
+                st.generation += 1;
+                let generation = st.generation;
+                for r in &mut fetched {
+                    r.row.id.generation = generation;
+                }
+                st.home = Some(HomeCache { at: self.now(), generation, rows: fetched });
+                continue;
+            }
+            let h = st.home.as_ref().unwrap();
+            let missing: Vec<String> = h.rows.iter().take(rows).filter(|r| r.fetched < per_row).map(|r| r.row.id.list_id.clone()).collect();
+            if missing.is_empty() {
+                let rows = h.rows.iter().take(rows).map(|r| {
+                    let mut row = r.row.clone();
+                    row.items.truncate(per_row);
+                    row
+                });
+                return Ok(Home { generation: h.generation, rows: rows.collect() });
+            }
+            // Some rows lack items (more per_row, more rows, or cleared after play): fill them.
+            let generation = h.generation;
+            st.home_busy = true;
+            drop(st);
+            let busy = BusyGuard(self);
+            let r = self.fetch_row_items(&missing, per_row);
+            drop(busy);
+            st = self.lock();
+            st.home_busy = false;
+            self.home_done.notify_all();
+            let filled = r?;
+            if let Some(h) = st.home.as_mut().filter(|h| h.generation == generation) {
+                for hr in h.rows.iter_mut().filter(|r| missing.contains(&r.row.id.list_id)) {
+                    // A list missing from the answer keeps no items; do not ask again for this home.
+                    hr.row.items = filled.get(&hr.row.id.list_id).cloned().unwrap_or_default();
+                    hr.fetched = per_row;
+                }
+            }
+        }
+    }
+
+    fn fetch_home(&self, rows: usize, per_row: usize) -> Res<Vec<HomeRow>> {
+        let ranks = json!({"from": 0, "to": rows + HOME_SLACK - 1});
+        let items = json!({"from": 0, "to": per_row - 1});
+        let mut paths = vec![
+            json!(["loco", "componentSummary"]),
+            json!(["loco", {"from": 0, "to": LOCO_ROWS}, "componentSummary"]),
+        ];
+        paths.extend(item_paths(json!(["loco", ranks, items]), POSTER.0));
+        let g = self.path_request("home", &paths)?;
+        let root = resolve(&g, g.get("loco").unwrap_or(&Value::Null)).ok_or_else(|| CatalogError::Parse("home: no loco".into()))?;
+        let mut out = Vec::new();
+        for (rank, entry) in list_entries(&g, root) {
+            let Some(list_id) = ref_path(entry).and_then(|p| (p.len() == 2 && p[0] == "lists").then(|| p[1].clone())) else {
+                continue;
+            };
+            let Some(list) = resolve(&g, entry) else { continue };
+            let Some(sum) = list.get("componentSummary").and_then(|v| resolve(&g, v)) else { continue };
+            let context = sum.get("context").and_then(Value::as_str).unwrap_or_default().to_string();
+            let length = sum.get("length").and_then(Value::as_u64).unwrap_or(0) as usize;
+            if context == "billboard" || length == 0 {
+                continue;
+            }
+            let has_items = rank < rows + HOME_SLACK;
+            let items = if has_items { parse_titles(&g, list).0 } else { Vec::new() };
+            out.push(HomeRow {
+                row: Row {
+                    rank,
+                    id: RowId { generation: 0, list_id },
+                    context,
+                    name: sum.get("displayName").and_then(Value::as_str).unwrap_or_default().to_string(),
+                    length,
+                    items,
+                },
+                fetched: if has_items { per_row } else { 0 },
+            });
+        }
+        Ok(out)
+    }
+
+    /// First `per_row` items of each list, in one request. Lists missing from the answer are left out.
+    fn fetch_row_items(&self, list_ids: &[String], per_row: usize) -> Res<HashMap<String, Vec<TitleRef>>> {
+        let items = json!({"from": 0, "to": per_row - 1});
+        let paths: Vec<Value> = list_ids.iter().flat_map(|id| item_paths(json!(["lists", id, items]), POSTER.0)).collect();
+        let g = self.path_request("home rows", &paths)?;
+        let mut out = HashMap::new();
+        for id in list_ids {
+            if let Some(list) = g.get("lists").and_then(|l| l.get(id)).and_then(|v| resolve(&g, v)) {
+                out.insert(id.clone(), parse_titles(&g, list).0);
+            }
+        }
+        Ok(out)
+    }
+
+    /// One page of a row. Rules 1 and 2 of docs/catalog/api.md 6.2: `StaleRow` without a request
+    /// when `id` comes from an older home; `StaleRow` and the home cache dropped when the list is gone.
+    pub fn row(&self, id: &RowId, from: u32) -> Res<Page<TitleRef>> {
+        {
+            let st = self.lock();
+            if id.generation != st.generation {
+                return Err(CatalogError::StaleRow);
+            }
+            if let Some(c) = st.rows.get(&(id.list_id.clone(), from)).filter(|c| self.fresh(c.at, TTL_HOME)) {
+                return Ok(c.value.clone());
+            }
+        }
+        let Some(to) = from.checked_add(PAGE - 1) else { return Ok(Page { items: Vec::new(), next: None }) };
+        let range = json!({"from": from, "to": to});
+        let mut paths = item_paths(json!(["lists", id.list_id, range]), POSTER.0);
+        paths.push(json!(["lists", id.list_id, "componentSummary"]));
+        let g = self.path_request("row", &paths)?;
+        let list = g.get("lists").and_then(|l| l.get(&id.list_id)).and_then(|v| resolve(&g, v));
+        let mut st = self.lock();
+        let Some(list) = list else {
+            // Only a row of the current home may drop it: a newer home (fetched while this
+            // request ran) has its own list ids.
+            if id.generation == st.generation {
+                st.home = None;
+                st.rows.retain(|(l, _), _| *l != id.list_id);
+            }
+            return Err(CatalogError::StaleRow);
+        };
+        let (items, count) = parse_titles(&g, list);
+        let page = Page { items, next: if count >= PAGE as usize { from.checked_add(PAGE) } else { None } };
+        if id.generation == st.generation {
+            st.rows.insert((id.list_id.clone(), from), Cached { at: self.now(), value: page.clone() });
+        }
+        Ok(page)
+    }
+
+    /// One user action on a row (rules 4 to 6 of docs/catalog/api.md 6.2): on `StaleRow`, fetch the
+    /// home once, find the row with the same context and name (closest rank), and read the same `from`.
+    /// No match: the first row from 0. A second `StaleRow` is returned as is (show the retry message).
+    pub fn row_op(&self, old: &Row, from: u32, rows: usize, per_row: usize) -> Res<RowOutcome> {
+        match self.row(&old.id, from) {
+            Err(CatalogError::StaleRow) => {}
+            r => return r.map(RowOutcome::Page),
+        }
+        let home = self.home(rows, per_row)?;
+        let (index, matched, from) = match match_row(&home, old) {
+            Some(i) => (i, true, from),
+            None if !home.rows.is_empty() => (0, false, 0),
+            None => return Err(CatalogError::StaleRow),
+        };
+        let page = self.row(&home.rows[index].id, from)?;
+        Ok(RowOutcome::Refreshed { home, index, matched, page })
+    }
+
+    pub fn details(&self, id: u64) -> Res<Details> {
+        if let Some(c) = self.lock().details.get(&id).filter(|c| self.fresh(c.at, TTL_DETAILS)) {
+            return Ok(c.value.clone());
+        }
+        let fields = [
+            "title", "summary", "synopsis", "releaseYear", "maturity", "runtime", "seasonCount", "episodeCount",
+            "bookmarkPosition", "creditsOffset", "requestId", "trackIds",
+        ];
+        let paths = [json!(["videos", [id], fields]), json!(["videos", [id], "boxarts", BACKDROP.0, "jpg"])];
+        let g = self.path_request("details", &paths)?;
+        let v = g
+            .get("videos")
+            .and_then(|vs| vs.get(id.to_string()))
+            .and_then(|v| resolve(&g, v))
+            .ok_or_else(|| CatalogError::Api(format!("no data for video {id}")))?;
+        let summary = field(&g, v, "summary");
+        let kind = Kind::parse(summary.and_then(|s| s.get("type")).and_then(Value::as_str));
+        let tracks = field(&g, v, "trackIds");
+        let track_key = if kind == Kind::Episode { "trackId_jawEpisode" } else { "trackId_jaw" };
+        let d = Details {
+            id,
+            kind,
+            title: str_field(&g, v, "title"),
+            synopsis: str_field(&g, v, "synopsis"),
+            year: num(field(&g, v, "releaseYear")).and_then(|n| u16::try_from(n).ok()),
+            maturity: field(&g, v, "maturity")
+                .and_then(|m| m.get("rating"))
+                .and_then(|r| resolve(&g, r))
+                .and_then(|r| r.get("value").and_then(Value::as_str).or(r.as_str()))
+                .map(str::to_string),
+            runtime_s: secs(field(&g, v, "runtime")),
+            season_count: secs(field(&g, v, "seasonCount")),
+            episode_count: secs(field(&g, v, "episodeCount")),
+            bookmark_s: secs(field(&g, v, "bookmarkPosition")),
+            credits_offset_s: secs(field(&g, v, "creditsOffset")),
+            request_id: field(&g, v, "requestId").and_then(|r| r.as_str().map(str::to_string).or_else(|| r.as_u64().map(|n| n.to_string()))),
+            track_id: num(tracks.and_then(|t| t.get(track_key))),
+            backdrop: image(&g, v, "boxarts", BACKDROP),
+        };
+        self.lock().details.insert(id, Cached { at: self.now(), value: d.clone() });
+        Ok(d)
+    }
+
+    pub fn seasons(&self, show_id: u64) -> Res<Vec<Season>> {
+        if let Some(c) = self.lock().seasons.get(&show_id).filter(|c| self.fresh(c.at, TTL_DETAILS)) {
+            return Ok(c.value.clone());
+        }
+        let paths = [json!(["videos", show_id, "seasonList", {"from": 0, "to": PAGE - 1}, "summary"])];
+        let g = self.path_request("seasons", &paths)?;
+        let list = get_path(&g, &["videos", &show_id.to_string(), "seasonList"]);
+        let mut out = Vec::new();
+        for (i, node) in list.map(|l| list_refs(&g, l)).unwrap_or_default().into_iter().enumerate() {
+            let Some(sum) = field(&g, node, "summary") else { continue };
+            let Some(id) = num(sum.get("id")) else { continue };
+            let short_name = sum.get("shortName").and_then(Value::as_str).unwrap_or_default().to_string();
+            let digits: String = short_name.chars().skip_while(|c| !c.is_ascii_digit()).take_while(char::is_ascii_digit).collect();
+            out.push(Season {
+                id,
+                number: digits.parse().unwrap_or(i as u32 + 1),
+                short_name,
+                episode_count: secs(sum.get("length")).unwrap_or(0),
+            });
+        }
+        self.lock().seasons.insert(show_id, Cached { at: self.now(), value: out.clone() });
+        Ok(out)
+    }
+
+    pub fn episodes(&self, season_id: u64, from: u32) -> Res<Page<Episode>> {
+        if let Some(c) = self.lock().episodes.get(&(season_id, from)).filter(|c| self.fresh(c.at, TTL_DETAILS)) {
+            return Ok(c.value.clone());
+        }
+        let Some(to) = from.checked_add(PAGE - 1) else { return Ok(Page { items: Vec::new(), next: None }) };
+        let range = json!({"from": from, "to": to});
+        let paths = [
+            json!(["seasons", season_id, "episodes", range, ITEM_FIELDS]),
+            json!(["seasons", season_id, "episodes", range, "interestingMoment", POSTER.0, "jpg"]),
+        ];
+        let g = self.path_request("episodes", &paths)?;
+        let list = get_path(&g, &["seasons", &season_id.to_string(), "episodes"]);
+        let entries = list.map(|l| list_entries(&g, l)).unwrap_or_default();
+        let count = entries.len();
+        let mut items = Vec::new();
+        for (_, entry) in entries {
+            let Some(v) = resolve(&g, entry) else { continue };
+            let sum = field(&g, v, "summary");
+            let Some(id) = num(sum.and_then(|s| s.get("id"))).or_else(|| ref_id(entry)) else { continue };
+            items.push(Episode {
+                id,
+                season: secs(sum.and_then(|s| s.get("season"))).unwrap_or(0),
+                number: secs(sum.and_then(|s| s.get("episode"))).unwrap_or(0),
+                title: str_field(&g, v, "title"),
+                runtime_s: secs(field(&g, v, "runtime")),
+                bookmark_s: secs(field(&g, v, "bookmarkPosition")),
+                still: image(&g, v, "interestingMoment", POSTER),
+            });
+        }
+        let page = Page { items, next: if count >= PAGE as usize { from.checked_add(PAGE) } else { None } };
+        self.lock().episodes.insert((season_id, from), Cached { at: self.now(), value: page.clone() });
+        Ok(page)
+    }
+
+    /// Up to 47 results; an empty page means no result.
+    pub fn search(&self, term: &str, from: u32) -> Res<Page<TitleRef>> {
+        let term = term.trim();
+        if term.is_empty() || from >= SEARCH_MAX {
+            return Ok(Page { items: Vec::new(), next: None });
+        }
+        let key = (term.to_string(), from);
+        if let Some(c) = self.lock().search.get(&key).filter(|c| self.fresh(c.at, TTL_SEARCH)) {
+            return Ok(c.value.clone());
+        }
+        let to = (from + PAGE - 1).min(SEARCH_MAX - 1);
+        let by_term = format!("|{term}");
+        let paths = item_paths(json!(["search", "byTerm", by_term, "titles", SEARCH_MAX, {"from": from, "to": to}]), POSTER.0);
+        let g = self.path_request("search", &paths)?;
+        let list = get_path(&g, &["search", "byTerm", &by_term, "titles", &SEARCH_MAX.to_string()]);
+        let (items, count) = list.map(|l| parse_titles(&g, l)).unwrap_or_default();
+        let next = (count as u32 > to - from && to + 1 < SEARCH_MAX).then_some(to + 1);
+        let page = Page { items, next };
+        self.lock().search.insert(key, Cached { at: self.now(), value: page.clone() });
+        Ok(page)
+    }
+
+    /// The `continueWatching` row of the current home (fetched if needed), with its first page.
+    /// None: this profile has no such row.
+    pub fn continue_watching(&self) -> Res<Option<Row>> {
+        let (row, fetched) = {
+            let st = self.lock();
+            let cached = st.home.as_ref().filter(|h| self.fresh(h.at, TTL_HOME));
+            match cached {
+                Some(h) => (h.rows.iter().find(|r| r.row.context == "continueWatching").map(|r| r.row.clone()), true),
+                None => (None, false),
+            }
+        };
+        let row = match (row, fetched) {
+            (Some(r), _) => Some(r),
+            (None, true) => None,
+            (None, false) => {
+                self.home(1, 1)?;
+                let st = self.lock();
+                st.home.as_ref().and_then(|h| h.rows.iter().find(|r| r.row.context == "continueWatching")).map(|r| r.row.clone())
+            }
+        };
+        let Some(mut row) = row else { return Ok(None) };
+        row.items = self.row(&row.id, 0)?.items;
+        Ok(Some(row))
+    }
+
+    /// After playback: drop the cached details and episode pages of `id`, and the continueWatching
+    /// items (the next `home` or `continue_watching` reads them again, without a new generation).
+    pub fn invalidate_after_play(&self, id: u64) {
+        let mut st = self.lock();
+        st.details.remove(&id);
+        st.episodes.retain(|_, c| !c.value.items.iter().any(|e| e.id == id));
+        let mut cw = Vec::new();
+        if let Some(h) = st.home.as_mut() {
+            for hr in h.rows.iter_mut().filter(|r| r.row.context == "continueWatching") {
+                hr.row.items.clear();
+                hr.fetched = 0;
+                cw.push(hr.row.id.list_id.clone());
+            }
+        }
+        st.rows.retain(|(l, _), _| !cw.contains(l));
+    }
+
+    /// POST the paths to shakti; returns the `jsonGraph`. Connection errors are retried 3 times;
+    /// HTTP 404 or 401 re-reads `/browse` and tries once more.
+    fn path_request(&self, what: &str, paths: &[Value]) -> Res<Value> {
+        let mut refreshed = false;
+        loop {
+            let (url, headers, body) = {
+                let s = msl::read_site(&self.site);
+                if s.auth_url.is_empty() || s.api_url.is_empty() {
+                    return Err(CatalogError::Parse("reactContext without authURL or memberapi".into()));
+                }
+                let mut body: Vec<String> = paths.iter().map(|p| format!("path={}", form_encode(&p.to_string()))).collect();
+                body.push(format!("authURL={}", form_encode(&s.auth_url)));
+                let headers = vec![
+                    ("User-Agent", msl::UA.to_string()),
+                    ("Cookie", self.cookies.header()),
+                    ("Accept", "*/*".to_string()),
+                    ("Content-Type", "application/x-www-form-urlencoded".to_string()),
+                    ("x-netflix.nq.stack", "prod".to_string()),
+                    ("x-netflix.request.client.user.guid", s.profile_guid.clone()),
+                ];
+                (format!("{}/pathEvaluator?{QUERY}", s.api_url), headers, body.join("&"))
+            };
+            let (code, text) = self.post_retry(what, &url, &headers, &body)?;
+            match code {
+                200 => return parse_graph(what, &text),
+                401 | 404 if !refreshed => {
+                    (self.log)(&format!("[catalog] {what}: HTTP {code}, reading /browse again"));
+                    self.refresh_site()?;
+                    refreshed = true;
+                }
+                c => return Err(CatalogError::Api(format!("{what}: HTTP {c}"))),
+            }
+        }
+    }
+
+    fn post_retry(&self, what: &str, url: &str, headers: &[(&str, String)], body: &str) -> Res<(u16, String)> {
+        let attempts = self.retry.len() + 1;
+        for i in 0..attempts {
+            let r = inject_check().and_then(|()| self.http.post(url, headers, body));
+            match r {
+                Ok(r) => return Ok(r),
+                Err(e) if i + 1 < attempts => {
+                    let d = self.retry[i];
+                    (self.log)(&format!("[catalog] {what}: {e}, retry {}/{} in {} ms", i + 1, self.retry.len(), d.as_millis()));
+                    std::thread::sleep(d);
+                }
+                Err(e) => (self.log)(&format!("[catalog] {what}: {e}, giving up after {} retries", self.retry.len())),
+            }
+        }
+        Err(CatalogError::Network)
+    }
+
+    /// Fetch `/browse` outside the lock, then replace the shared `Site` under the write lock.
+    fn refresh_site(&self) -> Res<()> {
+        let site = self.http.fetch_site(&self.cookies).map_err(|e| match e {
+            SiteError::Network(_) => CatalogError::Network,
+            SiteError::NotLoggedIn(_) => CatalogError::NotLoggedIn,
+            SiteError::Other(_) => CatalogError::Api("site refresh failed".into()),
+        })?;
+        *self.site.write().unwrap_or_else(|e| e.into_inner()) = site;
+        Ok(())
+    }
+}
+
+/// Rule 4 of docs/catalog/api.md 6.2: the row of `home` with the same context and name as `old`,
+/// the one with the closest rank when there are several.
+pub fn match_row(home: &Home, old: &Row) -> Option<usize> {
+    home.rows
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.context == old.context && r.name == old.name)
+        .min_by_key(|(_, r)| r.rank.abs_diff(old.rank))
+        .map(|(i, _)| i)
+}
+
+fn parse_graph(what: &str, text: &str) -> Res<Value> {
+    let mut v: Value = serde_json::from_str(text).map_err(|_| CatalogError::Parse(format!("{what}: response is not JSON")))?;
+    if v.get("status").and_then(Value::as_str) == Some("error") {
+        return Err(CatalogError::Api(format!("{what}: shakti returned an error")));
+    }
+    match v.get_mut("jsonGraph") {
+        Some(g) => Ok(g.take()),
+        None => Err(CatalogError::Parse(format!("{what}: no jsonGraph"))),
+    }
+}
+
+/// The title fields path and the image path for the items under `prefix` (which ends with the item range).
+fn item_paths(prefix: Value, size: &str) -> Vec<Value> {
+    let with = |tail: Value| {
+        let mut p = prefix.as_array().cloned().unwrap_or_default();
+        p.push(json!("reference"));
+        p.extend(tail.as_array().cloned().unwrap_or_default());
+        Value::Array(p)
+    };
+    vec![with(json!([ITEM_FIELDS])), with(json!(["boxarts", size, "jpg"]))]
+}
+
+/// Form-encode one value (RFC 3986 unreserved characters stay as is). Handles `&`, `+`, `%`
+/// and non-ASCII search terms (docs/catalog/api.md 1.4, Q7).
+fn form_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() * 3);
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// Strip a `{"reference": ...}` wrapper.
+fn unwrap_ref(v: &Value) -> &Value {
+    match v.get("reference") {
+        Some(r) if v.get("$type").is_none() => r,
+        _ => v,
+    }
+}
+
+/// The path of a ref (after `unwrap_ref`), as strings.
+fn ref_path(v: &Value) -> Option<Vec<String>> {
+    let v = unwrap_ref(v);
+    if v.get("$type").and_then(Value::as_str) != Some("ref") {
+        return None;
+    }
+    let p = v.get("value")?.as_array()?;
+    p.iter().map(key_str).collect()
+}
+
+fn ref_id(v: &Value) -> Option<u64> {
+    ref_path(v)?.last()?.parse().ok()
+}
+
+fn key_str(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+/// Follow `path` from the graph root, resolving refs on the way.
+fn get_path<'a, S: AsRef<str>>(graph: &'a Value, path: &[S]) -> Option<&'a Value> {
+    let mut cur = graph;
+    for k in path {
+        cur = resolve(graph, cur)?.get(k.as_ref())?;
+    }
+    resolve(graph, cur)
+}
+
+/// Ref hops allowed for one `resolve` call, nested hops included (ends ref loops).
+const REF_BUDGET: u32 = 16;
+
+/// Unwrap ref (followed from the root, also chained), atom (its value) and sentinel (None).
+fn resolve<'a>(graph: &'a Value, v: &'a Value) -> Option<&'a Value> {
+    let mut budget = REF_BUDGET;
+    resolve_in(graph, v, &mut budget)
+}
+
+/// `resolve` with a shared hop budget: refs met inside a ref path spend the same budget.
+fn resolve_in<'a>(graph: &'a Value, v: &'a Value, budget: &mut u32) -> Option<&'a Value> {
+    let mut cur = unwrap_ref(v);
+    loop {
+        match cur.get("$type").and_then(Value::as_str) {
+            Some("ref") => {
+                *budget = budget.checked_sub(1)?;
+                let p = ref_path(cur)?;
+                let mut node = graph;
+                for k in &p {
+                    node = unwrap_ref(node);
+                    if node.get("$type").and_then(Value::as_str) == Some("ref") {
+                        node = resolve_in(graph, node, budget)?;
+                    }
+                    node = node.get(k)?;
+                }
+                cur = unwrap_ref(node);
+            }
+            Some("atom") => return cur.get("value").filter(|v| !v.is_null()),
+            Some(_) => return None,
+            None => return (!cur.is_null()).then_some(cur),
+        }
+    }
+}
+
+/// Numeric keys of a list node in order, with their raw values, up to the first empty one.
+/// Entries that point to `characters` (kids profiles) are skipped.
+fn list_entries<'a>(graph: &'a Value, list: &'a Value) -> Vec<(usize, &'a Value)> {
+    let Some(obj) = list.as_object() else { return Vec::new() };
+    let mut keys: Vec<(usize, &Value)> = obj.iter().filter_map(|(k, v)| Some((k.parse().ok()?, v))).collect();
+    keys.sort_by_key(|(k, _)| *k);
+    let mut out = Vec::new();
+    for (k, v) in keys {
+        if resolve(graph, v).is_none() {
+            break;
+        }
+        if ref_path(v).is_some_and(|p| p.first().map(String::as_str) == Some("characters")) {
+            continue;
+        }
+        out.push((k, v));
+    }
+    out
+}
+
+/// The resolved values of a list (see `list_entries`).
+fn list_refs<'a>(graph: &'a Value, list: &'a Value) -> Vec<&'a Value> {
+    list_entries(graph, list).into_iter().filter_map(|(_, v)| resolve(graph, v)).collect()
+}
+
+fn field<'a>(g: &'a Value, v: &'a Value, k: &str) -> Option<&'a Value> {
+    v.get(k).and_then(|x| resolve(g, x))
+}
+
+fn str_field(g: &Value, v: &Value, k: &str) -> String {
+    field(g, v, k).and_then(Value::as_str).unwrap_or_default().to_string()
+}
+
+fn num(v: Option<&Value>) -> Option<u64> {
+    let v = v?;
+    v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+}
+
+/// A non-negative count or time in seconds (-1 and missing: None).
+fn secs(v: Option<&Value>) -> Option<u32> {
+    let v = v?;
+    let n = v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)).or_else(|| v.as_str().and_then(|s| s.parse().ok()))?;
+    u32::try_from(n).ok()
+}
+
+fn image(g: &Value, v: &Value, kind: &str, (size, width, height): (&str, u32, u32)) -> Option<Image> {
+    let node = field(g, v, kind)?;
+    let img = node.get(size).and_then(|s| resolve(g, s))?.get("jpg").and_then(|j| resolve(g, j))?;
+    let url = img.get("url").and_then(Value::as_str)?;
+    Some(Image { url: url.to_string(), width, height })
+}
+
+fn parse_title(g: &Value, entry: &Value) -> Option<TitleRef> {
+    let v = resolve(g, entry)?;
+    let sum = field(g, v, "summary");
+    let id = num(sum.and_then(|s| s.get("id"))).or_else(|| ref_id(entry))?;
+    Some(TitleRef {
+        id,
+        kind: Kind::parse(sum.and_then(|s| s.get("type")).and_then(Value::as_str)),
+        title: str_field(g, v, "title"),
+        poster: image(g, v, "boxarts", POSTER),
+        runtime_s: secs(field(g, v, "runtime")),
+        bookmark_s: secs(field(g, v, "bookmarkPosition")),
+    })
+}
+
+/// Titles of a list node, and the number of list entries (for paging).
+fn parse_titles(g: &Value, list: &Value) -> (Vec<TitleRef>, usize) {
+    let entries = list_entries(g, list);
+    let n = entries.len();
+    (entries.into_iter().filter_map(|(_, e)| parse_title(g, e)).collect(), n)
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const AUTH: &str = "AUTHURL-SECRET-0123";
+    const COOKIE_VAL: &str = "COOKIE-SECRET-4567";
+
+    fn cookies() -> Cookies {
+        Cookies { netflix_id: COOKIE_VAL.into(), secure_netflix_id: COOKIE_VAL.into(), nfvdid: None }
+    }
+
+    fn site(api: &str, build: &str) -> Site {
+        Site {
+            esn: "NFCDCH-02-TESTESN".into(),
+            build_identifier: build.into(),
+            locale: "zh-TW".into(),
+            ui_version: String::new(),
+            browser_version: String::new(),
+            os_name: String::new(),
+            os_version: String::new(),
+            client_version: String::new(),
+            auth_url: AUTH.into(),
+            api_url: api.into(),
+            profile_guid: "GUID1".into(),
+            ads_plan: false,
+        }
+    }
+
+    type Handler = dyn Fn(&[Value]) -> Result<(u16, String), String> + Send + Sync;
+
+    /// Fake HTTP layer: decodes the posted paths, counts requests and `/browse` reads.
+    struct Fake {
+        handler: Box<Handler>,
+        posts: Arc<AtomicUsize>,
+        sites: Arc<AtomicUsize>,
+        bodies: Arc<Mutex<Vec<String>>>,
+    }
+
+    fn form_decode(s: &str) -> String {
+        let b = s.as_bytes();
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < b.len() {
+            if b[i] == b'%' {
+                out.push(u8::from_str_radix(&s[i + 1..i + 3], 16).unwrap());
+                i += 3;
+            } else {
+                out.push(b[i]);
+                i += 1;
+            }
+        }
+        String::from_utf8(out).unwrap()
+    }
+
+    impl Http for Fake {
+        fn post(&self, url: &str, headers: &[(&str, String)], body: &str) -> Result<(u16, String), String> {
+            assert!(url.ends_with(&format!("/pathEvaluator?{QUERY}")), "{url}");
+            assert!(headers.iter().any(|(k, v)| *k == "x-netflix.request.client.user.guid" && v == "GUID1"));
+            self.posts.fetch_add(1, Ordering::SeqCst);
+            self.bodies.lock().unwrap().push(body.to_string());
+            let paths: Vec<Value> = body
+                .split('&')
+                .filter_map(|kv| kv.strip_prefix("path="))
+                .map(|p| serde_json::from_str(&form_decode(p)).unwrap())
+                .collect();
+            assert!(body.ends_with(&format!("authURL={}", form_encode(AUTH))));
+            (self.handler)(&paths)
+        }
+        fn fetch_site(&self, _: &Cookies) -> Result<Site, SiteError> {
+            self.sites.fetch_add(1, Ordering::SeqCst);
+            Ok(site("https://example.invalid/api2", "v2"))
+        }
+    }
+
+    struct T {
+        cat: Catalog,
+        posts: Arc<AtomicUsize>,
+        sites: Arc<AtomicUsize>,
+        bodies: Arc<Mutex<Vec<String>>>,
+        now: Arc<Mutex<Instant>>,
+        logs: Arc<Mutex<Vec<String>>>,
+        shared: Arc<RwLock<Site>>,
+    }
+
+    impl T {
+        fn posts(&self) -> usize {
+            self.posts.load(Ordering::SeqCst)
+        }
+        fn advance(&self, d: Duration) {
+            *self.now.lock().unwrap() += d;
+        }
+    }
+
+    fn fake(h: impl Fn(&[Value]) -> Result<(u16, String), String> + Send + Sync + 'static) -> T {
+        let posts = Arc::new(AtomicUsize::new(0));
+        let sites = Arc::new(AtomicUsize::new(0));
+        let bodies = Arc::new(Mutex::new(Vec::new()));
+        let now = Arc::new(Mutex::new(Instant::now()));
+        let logs = Arc::new(Mutex::new(Vec::new()));
+        let shared = msl::shared(site("https://example.invalid/api", "v1"));
+        let http = Fake { handler: Box::new(h), posts: posts.clone(), sites: sites.clone(), bodies: bodies.clone() };
+        let n = now.clone();
+        let l = logs.clone();
+        let cat = Catalog::with_parts(
+            cookies(),
+            shared.clone(),
+            Box::new(http),
+            Arc::new(move || *n.lock().unwrap()),
+            Arc::new(move |m| l.lock().unwrap().push(m.to_string())),
+            vec![Duration::from_millis(1); 3],
+        );
+        T { cat, posts, sites, bodies, now, logs, shared }
+    }
+
+    fn ok(g: Value) -> Result<(u16, String), String> {
+        Ok((200, json!({ "jsonGraph": g }).to_string()))
+    }
+
+    fn atom(v: Value) -> Value {
+        json!({"$type": "atom", "value": v})
+    }
+
+    fn rf(p: Value) -> Value {
+        json!({"$type": "ref", "value": p})
+    }
+
+    fn video(id: u64, kind: &str) -> Value {
+        json!({
+            "title": atom(json!(format!("Title {id}"))),
+            "summary": atom(json!({"id": id, "type": kind})),
+            "runtime": atom(json!(6000)),
+            "bookmarkPosition": atom(json!(if id % 2 == 0 { 1200 } else { -1 })),
+            "boxarts": {"_665x375": {"jpg": atom(json!({"url": format!("https://example.invalid/b/{id}.jpg?sig=QSECRET")}))}}
+        })
+    }
+
+    /// One list node with items `from..from+n` (ids base+i) plus their videos in `videos`.
+    fn list_node(base: u64, from: usize, n: usize, videos: &mut serde_json::Map<String, Value>) -> serde_json::Map<String, Value> {
+        let mut l = serde_json::Map::new();
+        for i in from..from + n {
+            let id = base + i as u64;
+            l.insert(i.to_string(), json!({"reference": rf(json!(["videos", id.to_string()]))}));
+            videos.insert(id.to_string(), video(id, "movie"));
+        }
+        l
+    }
+
+    struct L(&'static str, &'static str, &'static str, usize);
+
+    /// A home graph; `lists` in LoCo order. Items: 2 per list, ids 1000*(rank+1)+i.
+    fn home_graph(lists: &[L]) -> Value {
+        let mut root = serde_json::Map::new();
+        root.insert("componentSummary".into(), atom(json!({"length": lists.len()})));
+        let mut ls = serde_json::Map::new();
+        let mut videos = serde_json::Map::new();
+        for (rank, L(id, ctx, name, len)) in lists.iter().enumerate() {
+            root.insert(rank.to_string(), rf(json!(["lists", id])));
+            let mut node = list_node(1000 * (rank as u64 + 1), 0, (*len).min(2), &mut videos);
+            node.insert("componentSummary".into(), atom(json!({"context": ctx, "displayName": name, "length": len})));
+            ls.insert(id.to_string(), Value::Object(node));
+        }
+        root.insert(lists.len().to_string(), json!({"$type": "sentinel"}));
+        json!({"loco": rf(json!(["locos", "L-ROOT"])), "locos": {"L-ROOT": root}, "lists": ls, "videos": videos})
+    }
+
+    fn is_home(p: &[Value]) -> bool {
+        p.first() == Some(&json!(["loco", "componentSummary"]))
+    }
+
+    fn first_list(p: &[Value]) -> Option<String> {
+        (p.first()?.get(0)? == "lists").then(|| p[0][1].as_str().unwrap().to_string())
+    }
+
+    /// A row page answer for `list`: `n` items from `from`.
+    fn row_graph(list: &str, from: usize, n: usize) -> Value {
+        let mut videos = serde_json::Map::new();
+        let node = list_node(5000, from, n, &mut videos);
+        json!({"lists": {list: node}, "videos": videos})
+    }
+
+    const HOME1: &[L] = &[
+        L("L-BB", "billboard", "Billboard", 1),
+        L("L-CW", "continueWatching", "Continue", 3),
+        L("L-EMPTY", "queue", "My List", 0),
+        L("L-POP", "popularTitles", "Popular", 30),
+        L("L-NEW", "newRelease", "New", 12),
+    ];
+
+    #[test]
+    fn resolve_ref_atom_sentinel() {
+        let g = json!({
+            "a": rf(json!(["b", 1])),
+            "b": {"1": rf(json!(["c"]))},
+            "c": atom(json!("value")),
+            "s": {"$type": "sentinel"},
+            "e": {"$type": "atom"},
+            "w": {"reference": rf(json!(["c"]))},
+            "mid": rf(json!(["b"])),
+        });
+        assert_eq!(resolve(&g, &g["a"]), Some(&json!("value")), "chained ref");
+        assert_eq!(resolve(&g, &g["c"]), Some(&json!("value")), "atom");
+        assert_eq!(resolve(&g, &g["s"]), None, "sentinel");
+        assert_eq!(resolve(&g, &g["e"]), None, "atom without value");
+        assert_eq!(resolve(&g, &g["w"]), Some(&json!("value")), "reference wrapper");
+        assert_eq!(resolve(&g, &rf(json!(["nothing", "here"]))), None, "dangling ref");
+        assert_eq!(resolve(&g, &rf(json!(["mid", "1"]))), Some(&json!("value")), "ref through a ref");
+        assert_eq!(get_path(&g, &["mid", "1"]), Some(&json!("value")));
+        let looped = json!({"x": rf(json!(["x"]))});
+        assert_eq!(resolve(&looped, &looped["x"]), None, "ref loop ends");
+    }
+
+    #[test]
+    fn resolve_ref_loops_through_paths_end() {
+        let g = json!({"x": rf(json!(["x", "y"]))});
+        assert_eq!(resolve(&g, &g["x"]), None, "self loop inside the path");
+        let g = json!({"a": rf(json!(["b", "y"])), "b": rf(json!(["a", "y"]))});
+        assert_eq!(resolve(&g, &g["a"]), None, "a -> b -> a inside the paths");
+        assert_eq!(get_path(&g, &["a", "y"]), None);
+        // A deep but finite chain within the budget still resolves.
+        let g = json!({"r0": rf(json!(["r1"])), "r1": rf(json!(["r2", "k"])), "r2": {"k": atom(json!(7))}});
+        assert_eq!(resolve(&g, &g["r0"]), Some(&json!(7)));
+    }
+
+    #[test]
+    fn list_refs_numeric_order_until_empty() {
+        let g = json!({"v": {"a": atom(json!("A")), "b": atom(json!("B")), "c": atom(json!("C"))}});
+        let list = json!({
+            "10": rf(json!(["v", "a"])),
+            "2": rf(json!(["v", "c"])),
+            "0": rf(json!(["v", "a"])),
+            "1": {"reference": rf(json!(["v", "b"]))},
+            "3": {"$type": "sentinel"},
+            "4": rf(json!(["v", "b"])),
+            "componentSummary": atom(json!({"length": 5})),
+        });
+        let got: Vec<&Value> = list_refs(&g, &list);
+        assert_eq!(got, vec![&json!("A"), &json!("B"), &json!("C")]);
+        // "10" sorts after "2", and the empty atom ends the list.
+        let list2 = json!({"10": rf(json!(["v", "a"])), "2": rf(json!(["v", "c"])), "3": {"$type": "atom"}, "11": rf(json!(["v", "b"]))});
+        assert_eq!(list_refs(&g, &list2), vec![&json!("C")]);
+        // Kids profile character refs are skipped, not an end.
+        let g3 = json!({"v": {"a": atom(json!("A"))}, "characters": {"9": atom(json!("K"))}});
+        let list3 = json!({"0": rf(json!(["characters", "9"])), "1": rf(json!(["v", "a"]))});
+        assert_eq!(list_refs(&g3, &list3), vec![&json!("A")]);
+    }
+
+    #[test]
+    fn home_rows_ranks_ids_items() {
+        let t = fake(|p| {
+            assert!(is_home(p));
+            assert_eq!(p[1], json!(["loco", {"from": 0, "to": 50}, "componentSummary"]));
+            assert_eq!(p[2], json!(["loco", {"from": 0, "to": 11}, {"from": 0, "to": 1}, "reference", ITEM_FIELDS]));
+            assert_eq!(p[3], json!(["loco", {"from": 0, "to": 11}, {"from": 0, "to": 1}, "reference", "boxarts", "_665x375", "jpg"]));
+            assert!(!p.iter().any(|p| p.to_string().contains("artWorkByType")));
+            ok(home_graph(HOME1))
+        });
+        let h = t.cat.home(10, 2).unwrap();
+        assert_eq!(h.generation, 1);
+        let summary: Vec<_> = h.rows.iter().map(|r| (r.rank, r.id.list_id.as_str(), r.context.as_str(), r.name.as_str(), r.length)).collect();
+        assert_eq!(
+            summary,
+            vec![
+                (1, "L-CW", "continueWatching", "Continue", 3),
+                (3, "L-POP", "popularTitles", "Popular", 30),
+                (4, "L-NEW", "newRelease", "New", 12),
+            ]
+        );
+        assert!(h.rows.iter().all(|r| r.id.generation == 1));
+        let cw = &h.rows[0];
+        assert_eq!(cw.items.len(), 2);
+        assert_eq!(
+            cw.items[0],
+            TitleRef {
+                id: 2000,
+                kind: Kind::Movie,
+                title: "Title 2000".into(),
+                poster: Some(Image { url: "https://example.invalid/b/2000.jpg?sig=QSECRET".into(), width: 665, height: 375 }),
+                runtime_s: Some(6000),
+                bookmark_s: Some(1200),
+            }
+        );
+        assert_eq!(cw.items[1].bookmark_s, None, "bookmark -1");
+        assert_eq!(cw.items[0].poster.as_ref().unwrap().display_url(), "https://example.invalid/b/2000.jpg");
+        // Cached: same answer, no request, same generation.
+        assert_eq!(t.cat.home(2, 2).unwrap().rows.len(), 2);
+        assert_eq!(t.posts(), 1);
+    }
+
+    #[test]
+    fn home_fills_rows_beyond_first_request() {
+        // 3 billboards push the 2nd normal row past the ranks of the first request (rows + 2).
+        let t = fake(|p| {
+            if is_home(p) {
+                let mut g = home_graph(&[
+                    L("L-B1", "billboard", "B", 1),
+                    L("L-B2", "billboard", "B", 1),
+                    L("L-B3", "billboard", "B", 1),
+                    L("L-A", "trendingNow", "A", 5),
+                    L("L-C", "topTen", "C", 5),
+                ]);
+                // Rank 4 is beyond `to: 3`: the server sends only its summary.
+                g["lists"]["L-C"] = json!({"componentSummary": atom(json!({"context": "topTen", "displayName": "C", "length": 5}))});
+                ok(g)
+            } else {
+                assert_eq!(first_list(p).as_deref(), Some("L-C"));
+                assert_eq!(p[0][2], json!({"from": 0, "to": 1}));
+                ok(row_graph("L-C", 0, 2))
+            }
+        });
+        let h = t.cat.home(2, 2).unwrap();
+        assert_eq!(h.rows.iter().map(|r| r.id.list_id.as_str()).collect::<Vec<_>>(), ["L-A", "L-C"]);
+        assert_eq!(h.rows[1].items.iter().map(|i| i.id).collect::<Vec<_>>(), [5000, 5001]);
+        assert_eq!(t.posts(), 2, "home + one fill request");
+        assert_eq!(h.generation, 1, "a fill does not start a new generation");
+    }
+
+    #[test]
+    fn row_paging_next() {
+        let t = fake(|p| {
+            if is_home(p) {
+                return ok(home_graph(HOME1));
+            }
+            let from = p[0][2]["from"].as_u64().unwrap() as usize;
+            assert_eq!(p[0][2]["to"].as_u64().unwrap() as usize, from + 44);
+            assert_eq!(p.last().unwrap(), &json!(["lists", "L-POP", "componentSummary"]));
+            ok(row_graph("L-POP", from, if from == 0 { 45 } else { 7 }))
+        });
+        let h = t.cat.home(5, 2).unwrap();
+        let pop = &h.rows[1];
+        let p0 = t.cat.row(&pop.id, 0).unwrap();
+        assert_eq!((p0.items.len(), p0.next), (45, Some(45)));
+        assert_eq!(p0.items[44].id, 5044);
+        let p1 = t.cat.row(&pop.id, 45).unwrap();
+        assert_eq!((p1.items.len(), p1.next), (7, None));
+        assert_eq!(p1.items[0].id, 5045);
+        t.cat.row(&pop.id, 0).unwrap();
+        assert_eq!(t.posts(), 3, "second read of page 0 comes from the cache");
+    }
+
+    #[test]
+    fn details_movie_and_episode() {
+        let t = fake(|p| {
+            let id = p[0][1][0].as_u64().unwrap();
+            assert_eq!(p[1], json!(["videos", [id], "boxarts", "_1920x1080", "jpg"]));
+            let kind = if id == 11111111 { "movie" } else { "episode" };
+            ok(json!({"videos": {id.to_string(): {
+                "title": atom(json!("範例電影")),
+                "summary": atom(json!({"id": id, "type": kind})),
+                "synopsis": atom(json!("簡介")),
+                "releaseYear": atom(json!(2021)),
+                "maturity": atom(json!({"rating": {"value": "16+"}})),
+                "runtime": atom(json!(5400)),
+                "bookmarkPosition": atom(json!(-1)),
+                "creditsOffset": atom(json!(5200)),
+                "requestId": atom(json!("req-1")),
+                "trackIds": atom(json!({"trackId_jaw": 14170286, "trackId_jawEpisode": 14170289})),
+                "boxarts": {"_1920x1080": {"jpg": atom(json!({"url": "https://example.invalid/big.jpg?x=1"}))}}
+            }}}))
+        });
+        let d = t.cat.details(11111111).unwrap();
+        assert_eq!(
+            d,
+            Details {
+                id: 11111111,
+                kind: Kind::Movie,
+                title: "範例電影".into(),
+                synopsis: "簡介".into(),
+                year: Some(2021),
+                maturity: Some("16+".into()),
+                runtime_s: Some(5400),
+                season_count: None,
+                episode_count: None,
+                bookmark_s: None,
+                credits_offset_s: Some(5200),
+                request_id: Some("req-1".into()),
+                track_id: Some(14170286),
+                backdrop: Some(Image { url: "https://example.invalid/big.jpg?x=1".into(), width: 1920, height: 1080 }),
+            }
+        );
+        assert_eq!(t.cat.details(22222301).unwrap().track_id, Some(14170289), "episode track id");
+        // Unknown id: no data.
+        let t2 = fake(|_| ok(json!({"videos": {}})));
+        assert_eq!(t2.cat.details(1), Err(CatalogError::Api("no data for video 1".into())));
+    }
+
+    #[test]
+    fn seasons_and_episodes() {
+        let t = fake(|p| {
+            if p[0][0] == "videos" {
+                assert_eq!(p[0], json!(["videos", 22222220, "seasonList", {"from": 0, "to": 44}, "summary"]));
+                ok(json!({
+                    "videos": {"22222220": {"seasonList": {
+                        "0": rf(json!(["seasons", "22222221"])),
+                        "1": rf(json!(["seasons", "22222222"])),
+                        "2": {"$type": "sentinel"}}}},
+                    "seasons": {
+                        "22222221": {"summary": atom(json!({"id": 22222221, "shortName": "第 1 季", "length": 8}))},
+                        "22222222": {"summary": atom(json!({"id": 22222222, "shortName": "S2", "length": 10}))}}
+                }))
+            } else {
+                assert_eq!(p[0], json!(["seasons", 22222221, "episodes", {"from": 0, "to": 44}, ITEM_FIELDS]));
+                assert_eq!(p[1], json!(["seasons", 22222221, "episodes", {"from": 0, "to": 44}, "interestingMoment", "_665x375", "jpg"]));
+                ok(json!({
+                    "seasons": {"22222221": {"episodes": {"0": rf(json!(["videos", "22222301"])), "1": rf(json!(["videos", "22222302"]))}}},
+                    "videos": {
+                        "22222301": {"title": atom(json!("Pilot")), "summary": atom(json!({"id": 22222301, "type": "episode", "season": 1, "episode": 1})),
+                                     "runtime": atom(json!(3000)), "bookmarkPosition": atom(json!(600)),
+                                     "interestingMoment": {"_665x375": {"jpg": atom(json!({"url": "https://example.invalid/s.jpg"}))}}},
+                        "22222302": {"title": atom(json!("Two")), "summary": atom(json!({"id": 22222302, "type": "episode", "season": 1, "episode": 2})),
+                                     "runtime": atom(json!(3100)), "bookmarkPosition": atom(json!(-1))}}
+                }))
+            }
+        });
+        let s = t.cat.seasons(22222220).unwrap();
+        assert_eq!(
+            s,
+            vec![
+                Season { id: 22222221, number: 1, short_name: "第 1 季".into(), episode_count: 8 },
+                Season { id: 22222222, number: 2, short_name: "S2".into(), episode_count: 10 },
+            ]
+        );
+        let e = t.cat.episodes(22222221, 0).unwrap();
+        assert_eq!(e.next, None);
+        assert_eq!(
+            e.items[0],
+            Episode {
+                id: 22222301,
+                season: 1,
+                number: 1,
+                title: "Pilot".into(),
+                runtime_s: Some(3000),
+                bookmark_s: Some(600),
+                still: Some(Image { url: "https://example.invalid/s.jpg".into(), width: 665, height: 375 }),
+            }
+        );
+        assert_eq!((e.items[1].number, e.items[1].bookmark_s, e.items[1].still.clone()), (2, None, None));
+    }
+
+    #[test]
+    fn search_results_paging_and_empty() {
+        let term = "a&b+100% 中文";
+        let t = fake(move |p| {
+            let key = p[0][2].as_str().unwrap().to_string();
+            if key == "|zzqqxx123" {
+                return ok(json!({}));
+            }
+            assert_eq!(key, format!("|{term}"), "term survives form encoding");
+            assert_eq!(p[0][4], json!(47));
+            let r = &p[0][5];
+            let (from, to) = (r["from"].as_u64().unwrap() as usize, r["to"].as_u64().unwrap() as usize);
+            let mut videos = serde_json::Map::new();
+            let node = list_node(7000, from, to - from + 1, &mut videos);
+            ok(json!({
+                "search": {"byTerm": {key: {"titles": {"47": rf(json!(["search", "byReference", "R1"]))}}},
+                           "byReference": {"R1": node}},
+                "videos": videos
+            }))
+        });
+        let p0 = t.cat.search(term, 0).unwrap();
+        assert_eq!((p0.items.len(), p0.next), (45, Some(45)));
+        let p1 = t.cat.search(term, 45).unwrap();
+        assert_eq!((p1.items.len(), p1.next), (2, None), "47 results at most");
+        assert_eq!(p1.items[1].id, 7046);
+        let none = t.cat.search("zzqqxx123", 0).unwrap();
+        assert!(none.items.is_empty() && none.next.is_none());
+        assert_eq!(t.cat.search("  ", 0).unwrap().items.len(), 0);
+        assert_eq!(t.posts(), 3, "empty term sends nothing");
+        let body = t.bodies.lock().unwrap()[0].clone();
+        assert!(!body.contains('&') || body.split('&').all(|kv| kv.starts_with("path=") || kv.starts_with("authURL=")), "{body}");
+    }
+
+    #[test]
+    fn continue_watching_row() {
+        let t = fake(|p| {
+            if is_home(p) {
+                assert_eq!(p[2][2], json!({"from": 0, "to": 0}), "structure only, 1 item per row");
+                return ok(home_graph(HOME1));
+            }
+            assert_eq!(first_list(p).as_deref(), Some("L-CW"));
+            ok(row_graph("L-CW", 0, 3))
+        });
+        let cw = t.cat.continue_watching().unwrap().unwrap();
+        assert_eq!((cw.rank, cw.context.as_str(), cw.id.generation), (1, "continueWatching", 1));
+        assert_eq!(cw.items.len(), 3);
+        // It carries a RowId: paging works on it.
+        assert!(t.cat.row(&cw.id, 0).is_ok());
+        assert_eq!(t.posts(), 2);
+        // A profile without the row.
+        let t2 = fake(|_| ok(home_graph(&[L("L-POP", "popularTitles", "Popular", 3)])));
+        assert_eq!(t2.cat.continue_watching().unwrap(), None);
+    }
+
+    /// Server whose home is regenerated on each home request (list ids "L-POP-N", "L-NEW-N").
+    /// Lists of an older server home answer with a sentinel. The counter lets a test regenerate it.
+    fn rotating() -> (T, Arc<AtomicUsize>) {
+        let n = Arc::new(AtomicUsize::new(0));
+        let server = n.clone();
+        let t = fake(move |p| {
+            if is_home(p) {
+                let k = n.fetch_add(1, Ordering::SeqCst) + 1;
+                let pop: &'static str = Box::leak(format!("L-POP-{k}").into_boxed_str());
+                let new: &'static str = Box::leak(format!("L-NEW-{k}").into_boxed_str());
+                return ok(home_graph(&[L(pop, "popularTitles", "Popular", 30), L(new, "newRelease", "New", 30)]));
+            }
+            let list = first_list(p).unwrap();
+            if list.ends_with(&format!("-{}", n.load(Ordering::SeqCst))) {
+                ok(row_graph(&list, p[0][2]["from"].as_u64().unwrap() as usize, 45))
+            } else {
+                ok(json!({"lists": {list: {"$type": "sentinel"}}}))
+            }
+        });
+        (t, server)
+    }
+
+    #[test]
+    fn stale_rule1_older_generation_no_request() {
+        let (t, _) = rotating();
+        let h1 = t.cat.home(2, 2).unwrap();
+        t.advance(TTL_HOME);
+        let h2 = t.cat.home(2, 2).unwrap();
+        assert_eq!((h1.generation, h2.generation), (1, 2), "rule 3: older than 10 min -> new generation");
+        let before = t.posts();
+        assert_eq!(t.cat.row(&h1.rows[0].id, 0), Err(CatalogError::StaleRow));
+        assert_eq!(t.posts(), before, "rule 1 sends nothing");
+        assert!(t.cat.row(&h2.rows[0].id, 0).is_ok());
+    }
+
+    #[test]
+    fn stale_rule2_missing_or_sentinel_drops_home() {
+        for missing in [true, false] {
+            let t = fake(move |p| {
+                if is_home(p) {
+                    return ok(home_graph(HOME1));
+                }
+                if missing { ok(json!({"lists": {}})) } else { ok(json!({"lists": {"L-POP": {"$type": "sentinel"}}})) }
+            });
+            let h = t.cat.home(3, 2).unwrap();
+            t.cat.home(3, 2).unwrap();
+            assert_eq!(t.posts(), 1, "rule 3: cached within 10 min");
+            assert_eq!(t.cat.row(&h.rows[1].id, 0), Err(CatalogError::StaleRow), "missing={missing}");
+            let h2 = t.cat.home(3, 2).unwrap();
+            assert_eq!(t.posts(), 3, "rule 2: the next home sends a request");
+            assert_eq!(h2.generation, 2);
+        }
+    }
+
+    #[test]
+    fn stale_rules4_5_6_row_op() {
+        // Rule 4: same context and name in the new home, same `from`.
+        let (t, server) = rotating();
+        let h1 = t.cat.home(2, 2).unwrap();
+        server.fetch_add(1, Ordering::SeqCst); // the server regenerates its home: our list ids expire
+        let old = h1.rows[1].clone();
+        let posts = t.posts();
+        match t.cat.row_op(&old, 45, 2, 2).unwrap() {
+            RowOutcome::Refreshed { home, index, matched, page } => {
+                assert!(matched);
+                assert_eq!(home.generation, 2);
+                assert_eq!(home.rows[index].id.list_id, "L-NEW-3");
+                assert_eq!(page.items[0].id, 5045, "same from");
+            }
+            o => panic!("{o:?}"),
+        }
+        assert_eq!(t.posts(), posts + 3, "stale row + home + row");
+
+        // Rule 5: no match -> first row from 0.
+        let gone = Row { name: "Gone".into(), id: RowId { generation: 2, list_id: "L-OLD".into() }, ..old.clone() };
+        match t.cat.row_op(&gone, 45, 2, 2).unwrap() {
+            RowOutcome::Refreshed { home, index, matched, page } => {
+                assert!(!matched);
+                assert_eq!(index, 0);
+                assert_eq!(home.rows[0].id.list_id, "L-POP-4");
+                assert_eq!(page.items[0].id, 5000, "from 0");
+            }
+            o => panic!("{o:?}"),
+        }
+
+        // Rule 6: the new home's row is stale too -> StaleRow, one home fetch only.
+        let t = fake(|p| if is_home(p) { ok(home_graph(HOME1)) } else { ok(json!({"lists": {}})) });
+        let h = t.cat.home(3, 2).unwrap();
+        assert_eq!(t.cat.row_op(&h.rows[1], 0, 3, 2), Err(CatalogError::StaleRow));
+        assert_eq!(t.posts(), 4, "home, row, home again, row: then stop");
+    }
+
+    #[test]
+    fn match_row_closest_rank() {
+        let row = |rank: usize, ctx: &str, name: &str| Row {
+            rank,
+            id: RowId { generation: 1, list_id: format!("L{rank}") },
+            context: ctx.into(),
+            name: name.into(),
+            length: 1,
+            items: Vec::new(),
+        };
+        let home = Home {
+            generation: 2,
+            rows: vec![row(0, "genre", "Drama"), row(3, "genre", "Comedy"), row(6, "genre", "Drama"), row(9, "genre", "Drama")],
+        };
+        assert_eq!(match_row(&home, &row(7, "genre", "Drama")), Some(2));
+        assert_eq!(match_row(&home, &row(1, "genre", "Drama")), Some(0));
+        assert_eq!(match_row(&home, &row(9, "genre", "Drama")), Some(3));
+        assert_eq!(match_row(&home, &row(3, "topTen", "Comedy")), None);
+    }
+
+    #[test]
+    fn concurrent_home_calls_share_one_fetch() {
+        let t = Arc::new(fake(|p| {
+            assert!(is_home(p));
+            std::thread::sleep(Duration::from_millis(5));
+            ok(home_graph(HOME1))
+        }));
+        for round in 1..=50u64 {
+            // Drop the cache (as rule 2 does): the next home calls must fetch once together.
+            t.cat.lock().home = None;
+            let start = Arc::new(std::sync::Barrier::new(8));
+            let hs: Vec<_> = (0..8)
+                .map(|_| {
+                    let (t, start) = (t.clone(), start.clone());
+                    std::thread::spawn(move || {
+                        start.wait();
+                        t.cat.home(3, 2).unwrap().generation
+                    })
+                })
+                .collect();
+            let gens: Vec<u64> = hs.into_iter().map(|h| h.join().unwrap()).collect();
+            assert_eq!(gens, vec![round; 8], "round {round}: generation goes up by 1");
+            assert_eq!(t.posts() as u64, round, "round {round}: one home request");
+        }
+    }
+
+    #[test]
+    fn home_after_panic_in_fetch_does_not_hang() {
+        let n = Arc::new(AtomicUsize::new(0));
+        let t = Arc::new(fake(move |_| {
+            if n.fetch_add(1, Ordering::SeqCst) == 0 {
+                panic!("fake HTTP panic");
+            }
+            ok(home_graph(HOME1))
+        }));
+        let t1 = t.clone();
+        assert!(std::thread::spawn(move || t1.cat.home(3, 2)).join().is_err(), "first fetch panics");
+        assert!(!t.cat.lock().home_busy, "busy flag cleared by the guard");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let t2 = t.clone();
+        std::thread::spawn(move || tx.send(t2.cat.home(3, 2).map(|h| h.generation)).unwrap());
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).expect("home() hangs after a panic"), Ok(1));
+        // A panic in the fill request (second busy section) is cleared the same way.
+        let n = Arc::new(AtomicUsize::new(0));
+        let t = Arc::new(fake(move |p| {
+            if is_home(p) {
+                return ok(home_graph(HOME1));
+            }
+            if n.fetch_add(1, Ordering::SeqCst) == 0 {
+                panic!("fake HTTP panic in fill");
+            }
+            ok(row_graph(&first_list(p).unwrap(), 0, 2))
+        }));
+        t.cat.home(3, 2).unwrap();
+        t.cat.invalidate_after_play(1);
+        let t1 = t.clone();
+        assert!(std::thread::spawn(move || t1.cat.home(3, 2)).join().is_err());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let t2 = t.clone();
+        std::thread::spawn(move || tx.send(t2.cat.home(3, 2).map(|h| h.rows[0].items.len())).unwrap());
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).expect("home() hangs after a fill panic"), Ok(2));
+    }
+
+    #[test]
+    fn stale_answer_of_older_generation_keeps_newer_home() {
+        let t = Arc::new(fake(|p| {
+            if is_home(p) {
+                return ok(home_graph(HOME1));
+            }
+            std::thread::sleep(Duration::from_millis(300));
+            ok(json!({"lists": {}}))
+        }));
+        let h1 = t.cat.home(3, 2).unwrap();
+        let t1 = t.clone();
+        let id = h1.rows[1].id.clone();
+        let slow = std::thread::spawn(move || t1.cat.row(&id, 0));
+        std::thread::sleep(Duration::from_millis(100));
+        // While the row request runs, the home is fetched again (generation 2).
+        t.cat.lock().home = None;
+        assert_eq!(t.cat.home(3, 2).unwrap().generation, 2);
+        assert_eq!(slow.join().unwrap(), Err(CatalogError::StaleRow));
+        let posts = t.posts();
+        assert_eq!(posts, 3, "home, row, home");
+        let h3 = t.cat.home(3, 2).unwrap();
+        assert_eq!((h3.generation, t.posts()), (2, posts), "generation 2 home kept: no request");
+    }
+
+    #[test]
+    fn page_from_overflow_gives_empty_page() {
+        let t = fake(|p| if is_home(p) { ok(home_graph(HOME1)) } else { panic!("no request expected: {p:?}") });
+        let h = t.cat.home(3, 2).unwrap();
+        assert_eq!(t.cat.row(&h.rows[1].id, u32::MAX - 10), Ok(Page { items: Vec::new(), next: None }));
+        assert_eq!(t.cat.episodes(22222221, u32::MAX), Ok(Page { items: Vec::new(), next: None }));
+        assert_eq!(t.posts(), 1);
+        // Last full page below the limit: no `next` past u32::MAX.
+        let t = fake(|p| ok(row_graph("L-X", p[0][2]["from"].as_u64().unwrap() as usize, 45)));
+        let from = u32::MAX - (PAGE - 1); // to = u32::MAX: a full page, but from + 45 overflows
+        assert_eq!(t.cat.row(&RowId { generation: 0, list_id: "L-X".into() }, from).unwrap().next, None);
+    }
+
+    #[test]
+    fn cache_ttl_with_clock() {
+        let t = fake(|p| {
+            if p[0][0] == "search" {
+                return ok(json!({}));
+            }
+            ok(json!({"videos": {"11111111": {"title": atom(json!("x"))}}}))
+        });
+        t.cat.details(11111111).unwrap();
+        t.advance(TTL_DETAILS - Duration::from_secs(1));
+        t.cat.details(11111111).unwrap();
+        assert_eq!(t.posts(), 1, "details cached for 60 min");
+        t.advance(Duration::from_secs(1));
+        t.cat.details(11111111).unwrap();
+        assert_eq!(t.posts(), 2, "expired after 60 min");
+        t.cat.search("abc", 0).unwrap();
+        t.advance(TTL_SEARCH - Duration::from_secs(1));
+        t.cat.search("abc", 0).unwrap();
+        assert_eq!(t.posts(), 3, "search cached for 15 min");
+        t.advance(Duration::from_secs(1));
+        t.cat.search("abc", 0).unwrap();
+        assert_eq!(t.posts(), 4);
+        // After play: details of the title are read again.
+        t.cat.invalidate_after_play(11111111);
+        t.cat.details(11111111).unwrap();
+        assert_eq!(t.posts(), 5);
+    }
+
+    #[test]
+    fn invalidate_after_play_refills_continue_watching() {
+        let t = fake(|p| if is_home(p) { ok(home_graph(HOME1)) } else { ok(row_graph(&first_list(p).unwrap(), 0, 2)) });
+        let h = t.cat.home(3, 2).unwrap();
+        t.cat.invalidate_after_play(2000);
+        let h2 = t.cat.home(3, 2).unwrap();
+        assert_eq!(h2.generation, h.generation, "same list ids stay valid");
+        assert_eq!(h2.rows[0].items.iter().map(|i| i.id).collect::<Vec<_>>(), [5000, 5001]);
+        assert_eq!(t.posts(), 2, "home + continueWatching refill");
+    }
+
+    #[test]
+    fn errors_and_logs_leak_nothing() {
+        let secret_body = format!(
+            "{{\"status\":\"error\",\"message\":\"authURL={AUTH} NetflixId={COOKIE_VAL} SecureNetflixId={COOKIE_VAL}\"}}"
+        );
+        let answers: Vec<Result<(u16, String), String>> = vec![
+            Ok((200, secret_body.clone())),
+            Ok((200, format!("<html>NetflixId={COOKIE_VAL} {AUTH}</html>"))),
+            Ok((500, String::new())),
+            Ok((200, format!("{{\"value\":\"{AUTH}\"}}"))),
+        ];
+        for a in answers {
+            let a2 = a.clone();
+            let t = fake(move |_| a2.clone());
+            let e = t.cat.details(1).unwrap_err();
+            let text = format!("{e} {e:?} {}", t.logs.lock().unwrap().join("\n"));
+            for s in [AUTH, COOKIE_VAL, "NetflixId", "QSECRET"] {
+                assert!(!text.contains(s), "{s} in {text:?} for {a:?}");
+            }
+        }
+        // Connection errors: retries are logged without values; image query strings are not printed.
+        let t = fake(|_| Err("catalog request failed".into()));
+        assert_eq!(t.cat.home(1, 1), Err(CatalogError::Network));
+        let logs = t.logs.lock().unwrap().clone();
+        assert_eq!(logs.len(), 4, "{logs:?}");
+        assert!(logs[0].contains("retry 1/3") && logs[2].contains("retry 3/3") && logs[3].contains("giving up"));
+        assert_eq!(t.posts(), 4, "1 attempt + 3 retries");
+        let text = logs.join("\n");
+        assert!(!text.contains(AUTH) && !text.contains(COOKIE_VAL));
+    }
+
+    #[test]
+    fn http_404_refreshes_site_once() {
+        let n = Arc::new(AtomicUsize::new(0));
+        let t = fake(move |_| match n.fetch_add(1, Ordering::SeqCst) {
+            0 => Ok((404, String::new())),
+            _ => ok(json!({"videos": {"1": {"title": atom(json!("x"))}}})),
+        });
+        assert_eq!(t.cat.details(1).unwrap().title, "x");
+        assert_eq!((t.posts(), t.sites.load(Ordering::SeqCst)), (2, 1));
+        assert_eq!(msl::read_site(&t.shared).build_identifier, "v2", "shared Site replaced");
+        // 401 twice: one refresh, then the error.
+        let t = fake(|_| Ok((401, String::new())));
+        assert_eq!(t.cat.details(1), Err(CatalogError::Api("details: HTTP 401".into())));
+        assert_eq!((t.posts(), t.sites.load(Ordering::SeqCst)), (2, 1));
+    }
+
+    // ---- local fake shakti over TCP ----
+
+    fn read_request(s: &mut std::net::TcpStream) -> (String, String) {
+        let mut buf = Vec::new();
+        let mut b = [0u8; 1];
+        while !buf.ends_with(b"\r\n\r\n") {
+            if s.read(&mut b).unwrap() == 0 {
+                break;
+            }
+            buf.push(b[0]);
+        }
+        let head = String::from_utf8_lossy(&buf).to_string();
+        let len = head
+            .lines()
+            .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap()))
+            .unwrap_or(0);
+        let mut body = vec![0u8; len];
+        s.read_exact(&mut body).unwrap();
+        let line = head.lines().next().unwrap_or_default().to_string();
+        (line, String::from_utf8_lossy(&body).to_string())
+    }
+
+    fn browse_html(api: &str) -> String {
+        let ctx = json!({"models": {
+            "userInfo": {"data": {"membershipStatus": "CURRENT_MEMBER", "authURL": AUTH, "userGuid": "GUID1"}},
+            "services": {"data": {"memberapi": api}},
+            "esnAccessor": {"data": {"esn": "NFCDCH-02-X"}},
+            "serverDefs": {"data": {"BUILD_IDENTIFIER": "v2"}},
+        }});
+        format!("<html><script>netflix.reactContext = {ctx};</script></html>")
+    }
+
+    #[test]
+    fn local_server_404_then_browse_then_200() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let api = format!("{base}/api");
+        let api2 = api.clone();
+        let server = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for i in 0..3 {
+                let (mut s, _) = l.accept().unwrap();
+                let (line, body) = read_request(&mut s);
+                let (code, text) = match i {
+                    0 => (404, "not here".to_string()),
+                    1 => (200, browse_html(&api2)),
+                    _ => (200, json!({"jsonGraph": {"videos": {"11111111": {"title": atom(json!("ok"))}}}}).to_string()),
+                };
+                write!(s, "HTTP/1.1 {code} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len()).unwrap();
+                seen.push((line.split(' ').take(2).collect::<Vec<_>>().join(" "), body.contains("authURL=")));
+            }
+            seen
+        });
+        let shared = msl::shared(site(&api, "v1"));
+        let http = UreqHttp { agent: msl::http_agent(Duration::from_secs(5)), browse_url: format!("{base}/browse") };
+        let logs = Arc::new(Mutex::new(Vec::new()));
+        let l2 = logs.clone();
+        let cat = Catalog::with_parts(
+            cookies(),
+            shared.clone(),
+            Box::new(http),
+            Arc::new(Instant::now),
+            Arc::new(move |m| l2.lock().unwrap().push(m.to_string())),
+            vec![Duration::from_millis(10); 3],
+        );
+        assert_eq!(cat.details(11111111).unwrap().title, "ok");
+        let seen = server.join().unwrap();
+        let q = format!("/api/pathEvaluator?{QUERY}");
+        assert_eq!(
+            seen,
+            vec![(format!("POST {q}"), true), ("GET /browse".to_string(), false), (format!("POST {q}"), true)]
+        );
+        assert_eq!(msl::read_site(&shared).build_identifier, "v2");
+        assert_eq!(logs.lock().unwrap().clone(), vec!["[catalog] details: HTTP 404, reading /browse again".to_string()]);
+    }
+
+    #[test]
+    fn local_server_connection_errors_give_network() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api = format!("http://{}/api", l.local_addr().unwrap());
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let a = accepts.clone();
+        std::thread::spawn(move || {
+            for s in l.incoming() {
+                a.fetch_add(1, Ordering::SeqCst);
+                drop(s); // close without an answer
+            }
+        });
+        let http = UreqHttp { agent: msl::http_agent(Duration::from_secs(2)), browse_url: "http://127.0.0.1:9/browse".into() };
+        let logs = Arc::new(Mutex::new(Vec::new()));
+        let l2 = logs.clone();
+        let cat = Catalog::with_parts(
+            cookies(),
+            msl::shared(site(&api, "v1")),
+            Box::new(http),
+            Arc::new(Instant::now),
+            Arc::new(move |m| l2.lock().unwrap().push(m.to_string())),
+            vec![Duration::from_millis(20), Duration::from_millis(40), Duration::from_millis(80)],
+        );
+        let t0 = Instant::now();
+        assert_eq!(cat.home(1, 1), Err(CatalogError::Network));
+        let dt = t0.elapsed();
+        assert_eq!(accepts.load(Ordering::SeqCst), 4, "1 attempt + 3 retries");
+        assert!(dt >= Duration::from_millis(140), "waits 20+40+80 ms: {dt:?}");
+        let logs = logs.lock().unwrap().clone();
+        eprintln!("{logs:#?}");
+        assert_eq!(logs.iter().filter(|l| l.contains("retry")).count(), 3);
+    }
+
+    /// Child half of `inject_check_window`: runs only in a child process started with
+    /// `INJECT_CHILD` set, because `netinject::init` sets a process-wide `OnceLock`.
+    const INJECT_CHILD: &str = "NFVIEW_TEST_INJECT_CHILD";
+
+    #[test]
+    fn inject_child() {
+        let Ok(expect) = std::env::var(INJECT_CHILD) else { return };
+        netinject::init();
+        let t = fake(|_| Err("catalog request failed".into()));
+        let r = t.cat.home(1, 1);
+        let logs = t.logs.lock().unwrap().clone();
+        match expect.as_str() {
+            "err" => {
+                assert_eq!(inject_check(), Err("injected network error (catalog)".into()));
+                // Same path as a real network error: 1 attempt + 3 retries, then Network.
+                assert_eq!(r, Err(CatalogError::Network));
+                assert_eq!(t.posts(), 0, "injected errors send no request");
+                assert_eq!(logs.len(), 4, "{logs:?}");
+                assert!(logs.iter().all(|l| l.contains("injected network error (catalog)")), "{logs:?}");
+                assert!(logs[0].contains("retry 1/3") && logs[3].contains("giving up"), "{logs:?}");
+            }
+            "ok" => {
+                assert_eq!(inject_check(), Ok(()));
+                assert_eq!(t.posts(), 4, "requests go to the transport");
+                assert!(!logs.iter().any(|l| l.contains("injected")), "{logs:?}");
+            }
+            x => panic!("bad {INJECT_CHILD}={x}"),
+        }
+        println!("inject_child {expect} done");
+    }
+
+    #[test]
+    fn inject_check_window() {
+        let exe = std::env::current_exe().unwrap();
+        for (spec, expect) in [("0:30:catalog", "err"), ("0:30", "err"), ("0:30:media", "ok"), ("0:30:msl", "ok"), ("100:30:catalog", "ok"), ("", "ok")] {
+            let out = std::process::Command::new(&exe)
+                .args(["--exact", "catalog::tests::inject_child", "--nocapture", "--test-threads=1"])
+                .env(netinject::ENV, spec)
+                .env(INJECT_CHILD, expect)
+                .output()
+                .unwrap();
+            let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success(), "{spec:?}: {text}");
+            assert!(text.contains(&format!("inject_child {expect} done")), "{spec:?}: child test did not run: {text}");
+        }
+        // Without init() in this process, check never fails.
+        assert_eq!(inject_check(), Ok(()));
+    }
+}

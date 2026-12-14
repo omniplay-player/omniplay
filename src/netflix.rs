@@ -293,7 +293,7 @@ pub fn play(arg: &str, cdm_path: &str, storage: std::path::PathBuf, mpv_opts: &[
         player::interrupted,
         || {
             eprintln!("site ok; MSL handshake...");
-            let msl = std::sync::Arc::new(Msl::handshake(cookies, site)?);
+            let msl = std::sync::Arc::new(Msl::handshake(cookies, msl::shared(site))?);
             eprintln!("handshake ok");
             Ok(msl)
         },
@@ -369,7 +369,7 @@ fn until_license<H, T>(
 /// of the chosen video stream's first fragment.
 pub fn probe(arg: &str, cdm_path: &str, storage: std::path::PathBuf) -> Result<()> {
     let id = parse_id(arg)?;
-    let msl = Msl::handshake(Cookies::load()?, Site::fetch(&Cookies::load()?)?)?;
+    let msl = Msl::handshake(Cookies::load()?, msl::shared(Site::fetch(&Cookies::load()?)?))?;
     let manifest = fetch_manifest(std::sync::Arc::new(msl), id, cdm_path, storage)?;
     eprintln!("movieId {} duration {}", manifest["movieId"], manifest["duration"]);
     let p = pick_streams(&manifest)?;

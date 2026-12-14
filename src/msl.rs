@@ -12,20 +12,24 @@ use rsa::{pkcs8::EncodePublicKey, Oaep, RsaPrivateKey};
 use serde_json::{json, Value};
 use std::io::Read;
 use std::path::PathBuf;
+use std::sync::{Arc, RwLock, RwLockReadGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/108.0.0.0 Safari/537.36";
 const EP_MANIFEST: &str = "https://www.netflix.com/msl/playapi/cadmium/licensedmanifest/1";
+pub const BROWSE_URL: &str = "https://www.netflix.com/browse";
 const EP_LICENSE: &str = "https://www.netflix.com/nq/msl_v1/cadmium/pbo_licenses/%5E1.0.0/router";
+/// Playback events (B4, B0 `docs/catalog/api.md` 3.1).
+const EP_EVENTS: &str = "https://www.netflix.com/msl/playapi/cadmium/event/1";
 /// HTTP timeouts for the site and MSL requests. Writes use the read timeout.
 pub const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub const HTTP_READ_TIMEOUT: Duration = Duration::from_secs(20);
 
-fn http_agent(read: Duration) -> ureq::Agent {
+pub(crate) fn http_agent(read: Duration) -> ureq::Agent {
     ureq::AgentBuilder::new().timeout_connect(HTTP_CONNECT_TIMEOUT).timeout_read(read).timeout_write(read).build()
 }
 
-fn is_timeout(e: &(dyn std::error::Error + 'static)) -> bool {
+pub(crate) fn is_timeout(e: &(dyn std::error::Error + 'static)) -> bool {
     let mut cur = Some(e);
     while let Some(e) = cur {
         if let Some(io) = e.downcast_ref::<std::io::Error>()
@@ -66,6 +70,7 @@ fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs()
 }
 
+#[derive(Clone)]
 pub struct Cookies {
     pub netflix_id: String,
     pub secure_netflix_id: String,
@@ -83,7 +88,8 @@ impl Cookies {
             nfvdid: g("nfvdid"),
         })
     }
-    fn header(&self) -> String {
+    /// `Cookie` header value. Never log it.
+    pub fn header(&self) -> String {
         let mut s = format!("NetflixId={}; SecureNetflixId={}", self.netflix_id, self.secure_netflix_id);
         if let Some(n) = &self.nfvdid {
             s += &format!("; nfvdid={n}");
@@ -102,7 +108,32 @@ pub struct Site {
     pub os_name: String,
     pub os_version: String,
     pub client_version: String,
+    /// `authURL`: session credential sent with every shakti request. Never log it.
+    pub auth_url: String,
+    /// shakti API prefix (`memberapi`); the catalog endpoint is `<api_url>/pathEvaluator`.
+    pub api_url: String,
+    /// Current profile guid (`x-netflix.request.client.user.guid`).
+    pub profile_guid: String,
+    pub ads_plan: bool,
 }
+
+/// `Site::fetch` failure. The catalog maps `Network` and `NotLoggedIn` to its own errors.
+#[derive(Debug)]
+pub enum SiteError {
+    Network(String),
+    NotLoggedIn(String),
+    Other(String),
+}
+
+impl std::fmt::Display for SiteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SiteError::Network(m) | SiteError::NotLoggedIn(m) | SiteError::Other(m) => f.write_str(m),
+        }
+    }
+}
+
+impl std::error::Error for SiteError {}
 
 fn unescape_js(s: &str) -> String {
     // reactContext is a JS literal: \xNN escapes are not valid JSON; turn them into \u00NN.
@@ -116,28 +147,36 @@ fn jget<'a>(v: &'a Value, path: &str) -> Option<&'a Value> {
 
 impl Site {
     pub fn fetch(c: &Cookies) -> Result<Site> {
-        let resp = http_agent(HTTP_READ_TIMEOUT)
-            .get("https://www.netflix.com/browse")
-            .set("User-Agent", UA)
-            .set("Cookie", &c.header())
-            .call()
-            .map_err(|e| match e {
-                ureq::Error::Status(..) => anyhow!("site request: {e}"),
-                e => net_err("site", e),
-            })?;
+        Ok(Self::fetch_from(&http_agent(HTTP_READ_TIMEOUT), BROWSE_URL, c)?)
+    }
+
+    /// GET `url` (the `/browse` page) and parse its reactContext.
+    pub fn fetch_from(agent: &ureq::Agent, url: &str, c: &Cookies) -> std::result::Result<Site, SiteError> {
+        let resp = agent.get(url).set("User-Agent", UA).set("Cookie", &c.header()).call().map_err(|e| match e {
+            ureq::Error::Status(..) => SiteError::Other(format!("site request: {e}")),
+            e => SiteError::Network(net_err("site", e).to_string()),
+        })?;
         let final_url = resp.get_url().to_string();
-        let html = resp.into_string().map_err(|e| net_err("site", e))?;
+        let html = resp.into_string().map_err(|e| SiteError::Network(net_err("site", e).to_string()))?;
+        Self::parse(&html, &final_url)
+    }
+
+    /// Parse the reactContext of a `/browse` page. `final_url` only names the page in errors.
+    pub fn parse(html: &str, final_url: &str) -> std::result::Result<Site, SiteError> {
+        let other = SiteError::Other;
         let re = Regex::new(r"(?s)netflix\.reactContext\s*=\s*(.*?);\s*</script>").unwrap();
-        let Some(m) = re.captures(&html) else {
-            bail!("reactContext not found (final URL {final_url}); cookies likely invalid or expired");
+        let Some(m) = re.captures(html) else {
+            return Err(SiteError::NotLoggedIn(format!(
+                "reactContext not found (final URL {final_url}); cookies likely invalid or expired"
+            )));
         };
-        let ctx: Value = serde_json::from_str(&unescape_js(&m[1])).context("parse reactContext")?;
-        let models = ctx.get("models").ok_or_else(|| anyhow!("no models"))?;
+        let ctx: Value = serde_json::from_str(&unescape_js(&m[1])).map_err(|e| other(format!("parse reactContext: {e}")))?;
+        let models = ctx.get("models").ok_or_else(|| other("no models".into()))?;
         let s = |p: &str| jget(models, p).and_then(Value::as_str).map(str::to_string);
-        if let Some(st) = s("userInfo/data/membershipStatus") {
-            if st != "CURRENT_MEMBER" {
-                bail!("membershipStatus = {st}");
-            }
+        if let Some(st) = s("userInfo/data/membershipStatus")
+            && st != "CURRENT_MEMBER"
+        {
+            return Err(SiteError::NotLoggedIn(format!("membershipStatus = {st}")));
         }
         let core = s("playerModel/data/config/core/assets/core").unwrap_or_default();
         let client_version = Regex::new(r"-([0-9.]+)\.js")
@@ -147,7 +186,7 @@ impl Site {
             .unwrap_or_else(|| "6.0049.787.911".into());
         let bi = "playerModel/data/config/core/initParams/browserInfo";
         Ok(Site {
-            esn: s("esnAccessor/data/esn").ok_or_else(|| anyhow!("no esn in reactContext"))?,
+            esn: s("esnAccessor/data/esn").ok_or_else(|| other("no esn in reactContext".into()))?,
             build_identifier: s("serverDefs/data/BUILD_IDENTIFIER").unwrap_or_default(),
             locale: jget(models, "geo/data/preferredLocale/id").and_then(Value::as_str).unwrap_or("en-US").into(),
             ui_version: s("playerModel/data/config/ui/initParams/uiVersion").unwrap_or_default(),
@@ -155,8 +194,18 @@ impl Site {
             os_name: s(&format!("{bi}/os/name")).unwrap_or_default(),
             os_version: s(&format!("{bi}/os/version")).unwrap_or_default(),
             client_version,
+            auth_url: s("userInfo/data/authURL").unwrap_or_default(),
+            api_url: s("services/data/memberapi").map(|u| absolute_url(&u)).unwrap_or_default(),
+            profile_guid: s("userInfo/data/userGuid").unwrap_or_default(),
+            ads_plan: jget(models, "truths/data/isAdsPlan").and_then(Value::as_bool).unwrap_or(false),
         })
     }
+}
+
+/// `memberapi` may be a path on www.netflix.com: make it absolute, without a trailing slash.
+fn absolute_url(u: &str) -> String {
+    let u = u.trim_end_matches('/');
+    if u.starts_with('/') { format!("https://www.netflix.com{u}") } else { u.to_string() }
 }
 
 type Aes128CbcEnc = cbc::Encryptor<aes::Aes128>;
@@ -169,7 +218,8 @@ pub struct Msl {
     mastertoken: Value,
     mt_seq: u64,
     cookies: Cookies,
-    site: Site,
+    /// Shared with `catalog::Catalog`, which replaces it after re-reading `/browse`.
+    site: Arc<RwLock<Site>>,
     agent: ureq::Agent,
 }
 
@@ -205,10 +255,14 @@ fn http_post(agent: &ureq::Agent, what: &str, url: &str, body: &str, c: &Cookies
 
 impl Msl {
     /// Fresh handshake: new RSA keypair, NONE entity auth with a new ESN.
-    pub fn handshake(cookies: Cookies, site: Site) -> Result<Msl> {
+    pub fn handshake(cookies: Cookies, site: Arc<RwLock<Site>>) -> Result<Msl> {
+        let (site_esn, locale) = {
+            let s = read_site(&site);
+            (s.esn.clone(), s.locale.clone())
+        };
         // ESN: keep the site prefix (first 2 dash parts), random 30-char tail.
-        let parts: Vec<&str> = site.esn.split('-').collect();
-        let prefix = if parts.len() >= 2 { format!("{}-{}-", parts[0], parts[1]) } else { site.esn.clone() };
+        let parts: Vec<&str> = site_esn.split('-').collect();
+        let prefix = if parts.len() >= 2 { format!("{}-{}-", parts[0], parts[1]) } else { site_esn.clone() };
         const AL: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
         let mut rng = rand::thread_rng();
         let tail: String = (0..30).map(|_| AL[rng.gen_range(0..AL.len())] as char).collect();
@@ -220,7 +274,7 @@ impl Msl {
         let headerdata = json!({
             "messageid": mid,
             "renewable": true,
-            "capabilities": {"languages": [site.locale], "compressionalgos": []},
+            "capabilities": {"languages": [locale], "compressionalgos": []},
             "keyrequestdata": [{
                 "scheme": "ASYMMETRIC_WRAPPED",
                 "keydata": {"publickey": B64.encode(spki.as_bytes()), "mechanism": "JWK_RSA", "keypairid": "rsaKeypairId"}
@@ -260,8 +314,9 @@ impl Msl {
         Ok(Msl { esn, enc_key, sign_key, mastertoken, mt_seq, cookies, site, agent })
     }
 
-    pub fn site(&self) -> &Site {
-        &self.site
+    /// Read lock on the shared site values. Do not hold it across a network request.
+    fn site(&self) -> RwLockReadGuard<'_, Site> {
+        read_site(&self.site)
     }
 
     fn envelope(&self, plain: &[u8]) -> String {
@@ -296,13 +351,14 @@ impl Msl {
 
     fn query(&self, req_name: &str) -> String {
         let enc = |s: &str| s.replace('/', "%2F");
+        let site = self.site();
         format!(
             "?reqAttempt=1&reqName={}&clienttype=akira&uiversion={}&browsername=chrome&browserversion={}&osname={}&osversion={}",
             enc(req_name),
-            self.site.build_identifier,
-            self.site.browser_version.to_lowercase(),
-            self.site.os_name.to_lowercase(),
-            self.site.os_version
+            site.build_identifier,
+            site.browser_version.to_lowercase(),
+            site.os_name.to_lowercase(),
+            site.os_version
         )
     }
 
@@ -310,18 +366,19 @@ impl Msl {
     /// `what` names the request in HTTP errors (manifest, license, release).
     fn request(&self, what: &str, endpoint: &str, req_name: &str, url: &str, params: Value, echo: &str) -> Result<Value> {
         let mid = msg_id();
+        let locale = self.site().locale.clone();
         let data = json!({
             "version": 2,
             "url": url,
             "id": (SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos() / 10) as u64,
-            "languages": [self.site.locale],
+            "languages": [locale],
             "params": params,
             "echo": echo
         });
         let hd = json!({
             "messageid": mid,
             "renewable": true,
-            "capabilities": {"languages": [self.site.locale], "compressionalgos": []},
+            "capabilities": {"languages": [locale], "compressionalgos": []},
             "sender": self.esn,
             "userauthdata": {
                 "scheme": "NETFLIXID",
@@ -376,7 +433,7 @@ impl Msl {
             "vp9-profile0-L21-dash-cenc", "vp9-profile0-L30-dash-cenc", "vp9-profile0-L31-dash-cenc", "vp9-profile0-L40-dash-cenc",
         ];
         let ch = B64.encode(challenge);
-        let s = &self.site;
+        let s = self.site();
         let params = json!({
             "type": "standard",
             "manifestVersion": "v2",
@@ -417,12 +474,13 @@ impl Msl {
             "challenges": {"default": [{"drmSessionId": session_id, "clientTime": now(), "challengeBase64": ch, "xid": xid}]},
             "licenseType": "standard"
         });
+        drop(s);
         self.request("manifest", EP_MANIFEST, "prefetch/licensedManifest", "licensedManifest", params, "")
     }
 
     /// Returns (license bytes, releaseLicense href).
     pub fn license(&self, href: &str, challenge: &[u8], session_id: &str, xid: &str) -> Result<(Vec<u8>, Option<String>)> {
-        let s = &self.site;
+        let s = self.site();
         let params = json!([{
             "drmSessionId": session_id,
             "clientTime": now(),
@@ -433,10 +491,22 @@ impl Msl {
             "osVersion": s.os_version,
             "osName": s.os_name
         }]);
+        drop(s);
         let r = self.request("license", EP_LICENSE, "license", href, params, "drmSessionId")?;
         let lic = r[0]["licenseResponseBase64"].as_str().ok_or_else(|| anyhow!("no licenseResponseBase64"))?;
         let rel = r[0]["links"]["releaseLicense"]["href"].as_str().map(str::to_string);
         Ok((B64.decode(lic)?, rel))
+    }
+
+    /// Send one playback event (B4): `kind` is start, keepAlive, engage or stop; `href` is the
+    /// manifest `links.events.href`; `params` come from `events::Reporter` (they carry the xid).
+    /// Same envelope, signature and query string as the manifest request.
+    pub fn event(&self, kind: &str, href: &str, params: Value) -> Result<()> {
+        self.event_to(EP_EVENTS, kind, href, params)
+    }
+
+    fn event_to(&self, endpoint: &str, kind: &str, href: &str, params: Value) -> Result<()> {
+        self.request("event", endpoint, &format!("events/{kind}"), href, params, "").map(|_| ())
     }
 
     /// Release the license so the account's concurrent-stream slot is freed.
@@ -444,6 +514,16 @@ impl Msl {
         let params = json!([{"url": href, "params": {"drmSessionId": session_id, "xid": xid}, "echo": "drmSessionId"}]);
         self.request("release", EP_LICENSE, "release/license", "/bundle", params, "").map(|_| ())
     }
+}
+
+/// Wrap a fetched `Site` for sharing between `Msl` and `catalog::Catalog`.
+pub fn shared(site: Site) -> Arc<RwLock<Site>> {
+    Arc::new(RwLock::new(site))
+}
+
+/// Read lock that survives a panic in another holder (the values stay usable).
+pub fn read_site(site: &RwLock<Site>) -> RwLockReadGuard<'_, Site> {
+    site.read().unwrap_or_else(|e| e.into_inner())
 }
 
 pub fn new_xid() -> String {
@@ -474,6 +554,125 @@ mod tests {
         assert!(dt >= Duration::from_millis(500) && dt <= Duration::from_millis(1500), "elapsed {dt:?}");
         assert!(e.contains("manifest request timed out"), "{e}");
         hold.join().unwrap();
+    }
+
+    fn fake_browse(models: Value) -> String {
+        // reactContext is a JS literal: also check the \xNN unescape.
+        let ctx = json!({ "models": models }).to_string().replace("example.invalid", "example\\x2Einvalid");
+        format!("<html><script>netflix.reactContext = {ctx};</script></html>")
+    }
+
+    #[test]
+    fn site_parse_catalog_fields() {
+        let html = fake_browse(json!({
+            "userInfo": {"data": {"membershipStatus": "CURRENT_MEMBER", "authURL": "AUTH-1", "userGuid": "GUID-1"}},
+            "services": {"data": {"memberapi": "https://example.invalid/nq/website/memberapi/v1/"}},
+            "esnAccessor": {"data": {"esn": "NFCDCH-02-ABC"}},
+            "serverDefs": {"data": {"BUILD_IDENTIFIER": "vabc"}},
+            "truths": {"data": {"isAdsPlan": true}},
+        }));
+        let s = Site::parse(&html, "https://example.invalid/browse").unwrap();
+        assert_eq!(s.auth_url, "AUTH-1");
+        assert_eq!(s.api_url, "https://example.invalid/nq/website/memberapi/v1");
+        assert_eq!(s.profile_guid, "GUID-1");
+        assert!(s.ads_plan);
+        assert_eq!((s.esn.as_str(), s.build_identifier.as_str()), ("NFCDCH-02-ABC", "vabc"));
+        // Relative memberapi, missing optional fields.
+        let html = fake_browse(json!({
+            "services": {"data": {"memberapi": "/nq/website/memberapi/v2"}},
+            "esnAccessor": {"data": {"esn": "E"}},
+        }));
+        let s = Site::parse(&html, "u").unwrap();
+        assert_eq!(s.api_url, "https://www.netflix.com/nq/website/memberapi/v2");
+        assert_eq!((s.auth_url.as_str(), s.profile_guid.as_str(), s.ads_plan), ("", "", false));
+        // Not logged in.
+        assert!(matches!(Site::parse("<html>login</html>", "u"), Err(SiteError::NotLoggedIn(_))));
+        let html = fake_browse(json!({"userInfo": {"data": {"membershipStatus": "ANONYMOUS"}}}));
+        assert!(matches!(Site::parse(&html, "u"), Err(SiteError::NotLoggedIn(_))));
+    }
+
+    #[test]
+    fn msl_reads_replaced_site() {
+        let html = fake_browse(json!({"esnAccessor": {"data": {"esn": "E"}}, "serverDefs": {"data": {"BUILD_IDENTIFIER": "v1"}}}));
+        let shared = shared(Site::parse(&html, "u").unwrap());
+        let m = Msl {
+            esn: "E".into(),
+            enc_key: vec![0; 16],
+            sign_key: vec![0; 32],
+            mastertoken: Value::Null,
+            mt_seq: 0,
+            cookies: Cookies { netflix_id: "x".into(), secure_netflix_id: "y".into(), nfvdid: None },
+            site: shared.clone(),
+            agent: http_agent(HTTP_READ_TIMEOUT),
+        };
+        assert!(m.query("manifest").contains("&uiversion=v1&"), "{}", m.query("manifest"));
+        // What catalog::Catalog does after a 404: replace the shared Site under the write lock.
+        let html = fake_browse(json!({"esnAccessor": {"data": {"esn": "E"}}, "serverDefs": {"data": {"BUILD_IDENTIFIER": "v2"}}}));
+        *shared.write().unwrap() = Site::parse(&html, "u").unwrap();
+        assert!(m.query("manifest").contains("&uiversion=v2&"), "{}", m.query("manifest"));
+    }
+
+    fn fake_msl(site: Arc<RwLock<Site>>) -> Msl {
+        Msl {
+            esn: "E".into(),
+            enc_key: vec![0; 16],
+            sign_key: vec![0; 32],
+            mastertoken: Value::Null,
+            mt_seq: 0,
+            cookies: Cookies { netflix_id: "x".into(), secure_netflix_id: "y".into(), nfvdid: None },
+            site,
+            agent: http_agent(Duration::from_secs(5)),
+        }
+    }
+
+    /// One HTTP request on a local server: returns (request line, body). Answers `{}`.
+    fn capture_one(l: std::net::TcpListener) -> (String, String) {
+        use std::io::{BufRead, BufReader, Write};
+        let (s, _) = l.accept().unwrap();
+        let mut r = BufReader::new(s.try_clone().unwrap());
+        let mut line = String::new();
+        r.read_line(&mut line).unwrap();
+        let mut len = 0usize;
+        loop {
+            let mut h = String::new();
+            r.read_line(&mut h).unwrap();
+            if h.trim().is_empty() {
+                break;
+            }
+            if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                len = v.trim().parse().unwrap();
+            }
+        }
+        let mut body = vec![0u8; len];
+        std::io::Read::read_exact(&mut r, &mut body).unwrap();
+        let mut s = s;
+        s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").unwrap();
+        (line, String::from_utf8(body).unwrap())
+    }
+
+    #[test]
+    fn event_request_fields() {
+        let html = fake_browse(json!({"esnAccessor": {"data": {"esn": "E"}}, "serverDefs": {"data": {"BUILD_IDENTIFIER": "v1"}}}));
+        let m = fake_msl(shared(Site::parse(&html, "u").unwrap()));
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let ep = format!("http://{}/msl/playapi/cadmium/event/1", l.local_addr().unwrap());
+        let srv = std::thread::spawn(move || capture_one(l));
+        let href = "/events?position=0000&action=start";
+        // The `{}` answer has no payload: the call fails after the request was sent.
+        let r = m.event_to(&ep, "keepAlive", href, json!({"event": "keepAlive", "xid": "123456789012345678"}));
+        assert!(r.is_err());
+        let (line, body) = srv.join().unwrap();
+        assert!(line.starts_with("POST /msl/playapi/cadmium/event/1?reqAttempt=1&reqName=events%2FkeepAlive&clienttype=akira&uiversion=v1&"), "{line}");
+        let objs = concat_json(&body).unwrap();
+        assert_eq!(objs.len(), 2);
+        assert!(objs[0]["mastertoken"].is_null() && objs[0]["headerdata"].is_string());
+        let p = m.open(objs[1]["payload"].as_str().unwrap()).unwrap();
+        let data: Value = serde_json::from_slice(&B64.decode(p["data"].as_str().unwrap()).unwrap()).unwrap();
+        assert_eq!(data["url"], href);
+        assert_eq!(data["params"]["xid"], "123456789012345678");
+        assert_eq!(data["params"]["event"], "keepAlive");
+        assert_eq!(data["echo"], "");
+        assert_eq!(EP_EVENTS, "https://www.netflix.com/msl/playapi/cadmium/event/1");
     }
 
     #[test]

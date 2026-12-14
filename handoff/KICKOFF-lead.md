@@ -561,3 +561,89 @@ G3-VIDEO（swe-2，最後驗收中）─┬─> G3-SYNC（swe-5）──> G5
   - Scope：`ui.rs` 的字幕部分。
 - G7 第 2 段剩下 elst／AAC priming 與 Netflix 效能量測，要改 engine 與 audio，等 G7-PLAY 合併後派。
 - 名額：swe-24 G7-PLAY 修正中、swe-27 G7-SUBS 開發中、swe-23 B3 等 review。
+
+### lead 決定 45：G7-PLAY 合併、B3 PASS、G7-AV 與 B3-PLAY 派工
+
+- G7-PLAY（PR #26）第 3 輪 review PASS，platform 已合併（cd751bc，測試報告 6b1a49e）。
+  - qa 用真實 Netflix 驗收，每次播放都向 lead 申請租約。
+  - 要確認 2 件事：manifest 取 2 次的做法可以播放；log 沒有帶 query 的網址。
+- B3（PR #28）第 2 輪 review PASS。
+  - 合併順序：v0.2.0 切線後，依序合併 B1 → B2 → B-INJECT → B3。
+  - review 建議 N6、N7 併入 B3-PLAY。
+- G7-SUBS（PR #30）第 1 輪 FAIL（缺載入中提示）。swe-27 已修正，第 2 輪 review 中（nf-review-pr30b）。
+- **G7-AV**（issue #31，v0.2.0，G7 第 2 段）派給 swe-28（w1A:p2M），基底 main cd751bc。
+  - 工作：解析 `elst`，對齊影片與音訊的時間原點（含 AAC priming）。
+  - 不播出 priming 樣本。
+  - REQ-PLAY-101 的 Netflix 效能量測由 qa 執行。
+  - Scope：`mp4.rs`、`engine.rs`、`audio.rs`、`seek_index.rs`。
+- **B3-PLAY**（issue #32，v0.3.0）派給 swe-29（w1A:p2N），基底 B3 分支 ac3a9e8，先執行 `git merge main`。
+  - 工作：同一個視窗內完成「瀏覽 → 播放 → 回到詳細頁」。
+    - `ui.rs` 的 Player 改成可以嵌入，`ui::run` 的行為不變。
+    - 開啟片名的步驟抽成 `netflix::open_title`。
+    - 回到詳細頁前先 `finish`，在這一步 release license。
+    - `--fake` 時播 Sintel。
+  - `ui.rs` 等 G7-SUBS 合併後才改。
+  - 一起處理：B3 review N6、N7，以及 browse 呼叫 `netinject::init()`。
+- G7-RETRY（REQ-PLAY-085）等 B3-PLAY 做出嵌入的 Player 後再派。
+- TD-AUDIO-SWITCH-GAP 要改 engine 與 audio，等 G7-AV 合併後再派。
+- 名額 3/3：swe-27 G7-SUBS、swe-28 G7-AV、swe-29 B3-PLAY。
+
+### lead 紀錄（2026-12-14）：G7-SUBS PASS、G7-SUBS-FIX 派工
+
+- G7-SUBS（PR #30）第 2 輪 review PASS，已通知 platform 合併（v0.2.0）。
+- review 的 N1～N4 開 **G7-SUBS-FIX**（issue #33，v0.2.0），派給 swe-30（w1A:p2Q），基底 G7-SUBS 分支 17d34b7。N2 最重要：使用者選取的字幕在預先下載中失敗時，沒有提示，也沒有恢復前一條。
+- G7-SUBS-FIX 只改 `ui.rs` 的字幕下載與提示部分。B3-PLAY 只改 `ui.rs` 的 App 結構。兩者已互相提醒。
+- Netflix 申請：G7-PLAY 的 8 次，加上原 G7 的驗收項目，總計最多 10 次 license，等使用者答覆。
+- 名額 3/3：swe-28 G7-AV（#31）、swe-29 B3-PLAY（#32）、swe-30 G7-SUBS-FIX（#33）。
+
+### lead 紀錄（2026-12-14）：G7-AV PASS、TD-AUDIO-SWITCH-GAP 派工
+
+- G7-AV（PR #34）review PASS，已通知 platform 合併（v0.2.0）。4 個 nit 都接受目前行為。REQ-PLAY-101 的 Netflix 效能量測併入 G7-PLAY 租約的其中 1 次。
+- **TD-AUDIO-SWITCH-GAP**（issue #36，v0.3.0）派給 swe-31（w1A:p2T），基底 G7-AV 分支 c60d188。
+  - 工作：切換音軌時，新音軌就緒前繼續播舊 PCM，在新音軌第一個樣本的時間點接上，時鐘連續。
+  - `EventReport` 加 `gap_ms`。
+  - Scope：`engine.rs`、`audio.rs`、`test_seek.rs`。
+- 名額 3/3：swe-29 B3-PLAY（#32）、swe-30 G7-SUBS-FIX（#33，review 中）、swe-31 TD-AUDIO-SWITCH-GAP（#36）。
+- B4（issue #37，v0.3.0）派給 swe-32（w1A:p2V），基底 B-INJECT 分支 e478516，加上 lead 空檔 commit 6778dd6。只做 `events.rs` 的協定與狀態機模組，以及 `msl.rs` 的 event 請求函式。接到播放路徑的部分拆成 B4-WIRE，等 B3-PLAY 與 TD-AUDIO-SWITCH-GAP 合併後再派。
+- G7-SUBS-FIX（PR #35）review PASS，已交給 platform。
+- 名額 3/3：swe-29 B3-PLAY（#32）、swe-31 TD-AUDIO-SWITCH-GAP（#36）、swe-32 B4（#37）。
+
+### lead 決定 46：`release.py` 只看 first-parent
+
+- 問題（pm、`docs/releases/next.md`「切線注意」）：
+  - `tools/release.py` 的 `tasks_in` 用 `git log` 掃描範圍內的所有 commit。
+  - swe 在分支內執行 `git merge main` 產生的 `Merge branch 'main' into G7-PLAY`（5d0ee6e、3196089）也符合 `TASK` 的格式，所以 `main` 被列成任務，promote 會卡住。
+  - B-INJECT（01526fb）、B3-PLAY、G7-SUBS-FIX 之後也會遇到同樣的問題。
+- 根因：任務的合併 commit 一定在 main 的 first-parent 鏈上。release 分支上的 cherry-pick 與 revert 也在 first-parent 鏈上。分支內部的 merge 不在這條鏈上，但 `tasks_in` 沒有限制。`task_merges` 已經用了 `--first-parent`，`tasks_in` 沒有。
+- 決定：
+  - `tasks_in` 的 `git log` 加 `--first-parent`，只改這 1 處。
+  - 不要把 `main` 加進排除清單：cut 會 revert 那 2 個 commit。
+  - 由 platform 在切線前修改，commit 說明寫 `release: tasks_in follows first-parent only (lead decision 46)`。
+- 驗證（platform）：
+  - 修改後執行 `release.py status`，任務清單沒有 `main`，其他任務和修改前相同。
+  - 在 release 分支上，cherry-pick 的任務仍然列出。
+- v0.1.0 的 11 項出現在 v0.2.0 的清單裡：v0.1.0 還沒出正式版，這是工具的預期行為，不在本決定範圍內。
+
+### lead 紀錄（2026-12-14）：B1 衝突、B4 FAIL
+
+- B1（PR #7）和 main 在 `src/netflix.rs` 衝突，platform 不合併。這是合併 v0.3.0 系列的阻礙，所以當成急件，開第 4 個 swe：swe-33（w1A:p2X）在原 worktree `wt/B1-swe-16` 執行 `git merge main`，照 01526fb 的方式解決衝突，再更新 PR #7，之後重新 review。
+- B2、B-INJECT、B3 的分支都包含 B1 的舊 commit。B1 合併後，它們和 main 的合併基底是 B1 的 tip，預期不會再衝突。如果衝突，再由 swe 合併 main。
+- B4（PR #38）review FAIL：恢復播放時會送 `keepAlive`，違反 B0 3.2。已退回 swe-32。
+- 名額 4（含急件）：swe-29 B3-PLAY、swe-31 TD-AUDIO-SWITCH-GAP、swe-32 B4、swe-33 B1 衝突。
+
+### lead 紀錄（2026-12-14）：B1、B4、TD-AUDIO-SWITCH-GAP PASS，TD-SWITCH-END 派工
+
+- B1（PR #7，swe-33 解決衝突後）review PASS。platform 依序合併 B1 → B2 → B-INJECT → B3 → B4。
+- B4（PR #38）第 2 輪 PASS，排在 B3 之後合併。
+- TD-AUDIO-SWITCH-GAP（PR #39）PASS。review N1（切換目標在片尾之後時，切換不會完成）開 **TD-SWITCH-END**（issue #40，v0.3.0），派給 swe-34（w1A:p31），基底是 TD-AUDIO-SWITCH-GAP 分支。
+- B4-WIRE、G7-RETRY 等 B3-PLAY 合併後才派。
+- 名額：swe-29 B3-PLAY（#32）、swe-34 TD-SWITCH-END（#40）。其他任務都在等相依，第 3 個名額暫時空著。
+
+### lead 紀錄（2026-12-14）：G7-RETRY 派工（coordinator 巡查）
+
+- coordinator 巡查要求補滿名額。swe-29 的 PR #41（B3-PLAY）正在 review，不關。
+- **G7-RETRY**（issue #42，v0.3.0）派給 swe-35（w1A:p33），基底 B3-PLAY 分支 ebe6468。B3-PLAY 有更新時，swe-35 執行 `git merge B3-PLAY`。
+  - 設計：重試時先 `finish` 舊的 engine，CDM 執行緒 join 之後，再用 B3-PLAY 的背景啟動流程建立新的 engine 與 CDM。不重用失敗的 CDM，避開 DEF-CDM-EARLY-DESTROY。
+  - 同一個片名 10 s 內不重送。只有 E123 顯示重試按鈕。
+- B4-WIRE 先不派：它和 G7-RETRY 都要改 `ui.rs`、`browse.rs`、`commands/play.rs` 的播放路徑，同時做會互相衝突。G7-RETRY 送審後再派。
+- 名額：swe-29 B3-PLAY（review 中）、swe-34 TD-SWITCH-END、swe-35 G7-RETRY。

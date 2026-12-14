@@ -42,11 +42,16 @@ const SEEK_STEP: f64 = 10.0;
 /// Message on the video while the engine is paused on a network error (REQ-PLAY-082).
 const NET_MSG: &str = "網路中斷，按播放鍵重試";
 const BAR_HEIGHT: f32 = 64.0;
-/// All subtitle tracks are downloaded in the background after this delay, so a later menu
-/// switch is instant (they are small: Sintel about 2 KiB each).
+/// The default subtitle track's menu neighbours are downloaded in the background after this
+/// delay, so a switch up or down is instant. Other tracks load when they are picked.
 const PREFETCH_AFTER: Duration = Duration::from_secs(3);
+/// Most subtitle tracks kept in memory; the least recently used goes first (G7-SUBS).
+const SUB_CACHE_MAX: usize = 8;
 /// A message on the video (for example a failed subtitle download) stays this long.
 const NOTICE_FOR: Duration = Duration::from_secs(3);
+/// The loading notice of a picked subtitle track stays until the download ends, at most this
+/// long; then the pick counts as failed (G7-SUBS-FIX).
+const LOADING_MAX: Duration = Duration::from_secs(30);
 /// Largest subtitle file read from disk (`SubSrc::File`).
 pub const SUB_FILE_MAX: u64 = 10 << 20;
 /// Neutral colours only (REQ-PLAY-115): dark grey bar, white text, light grey accent.
@@ -179,14 +184,19 @@ struct Player {
     shown: Option<(usize, Loaded)>,
     /// Last regular track that was on, for `C`.
     last_on: Option<usize>,
-    cache: HashMap<usize, Loaded>,
+    cache: SubCache<Loaded>,
+    /// Default track (`sub_lang`), kept in the cache.
+    sub_default: Option<usize>,
     /// Tracks being downloaded by `request`, with the time they were requested. Only the
     /// result of that request removes the entry (not a prefetch result).
     loading: HashMap<usize, Instant>,
     sub_tx: Sender<SubMsg>,
     sub_rx: Receiver<SubMsg>,
-    /// Message shown on the video, and when it was set.
+    /// Message shown on the video, and when it was set. It is hidden `NOTICE_FOR` after that
+    /// time, so a loading notice sets a later time (`LoadingNotice::notice_at`).
     notice: Option<(String, Instant)>,
+    /// Track whose loading notice is in `notice`.
+    loading_notice: Option<LoadingNotice>,
     /// Forced narrative track, shown while subtitles are off.
     forced: Option<usize>,
     /// Volume in percent, kept while muted.
@@ -251,10 +261,12 @@ impl Player {
             sub_lang: cfg.sub_lang,
             sub_chosen: false,
             notice: None,
+            loading_notice: None,
             sel: None,
             shown: None,
             last_on: None,
-            cache: HashMap::new(),
+            cache: SubCache::default(),
+            sub_default: None,
             loading: HashMap::new(),
             sub_tx,
             sub_rx,
@@ -303,7 +315,7 @@ impl Player {
     }
 
     /// Entries `subs[from..]` are new: pick the forced and the default track among them,
-    /// and prefetch all tracks once the list is complete.
+    /// and prefetch the default's neighbours once the list is complete.
     fn add_subs(&mut self, from: usize) {
         if self.forced.is_none() {
             self.forced = (from..self.subs.len()).find(|&i| self.subs[i].forced);
@@ -318,6 +330,7 @@ impl Player {
             match self.order.iter().rev().copied().find(|&i| !self.subs[i].forced && self.subs[i].lang == lang) {
                 Some(i) => {
                     eprintln!("[ui] subtitles: default {lang} found");
+                    self.sub_default = Some(i);
                     self.select_sub(Some(i), "default");
                 }
                 None if self.list_rx.is_some() => eprintln!("[ui] subtitles: default {lang} not in the list yet; waiting for the track list"),
@@ -325,7 +338,11 @@ impl Player {
             }
         }
         if self.list_rx.is_none() {
-            self.prefetch(PREFETCH_AFTER.saturating_sub(self.t0.elapsed()));
+            let regular: Vec<usize> = self.order.iter().copied().filter(|&i| !self.subs[i].forced).collect();
+            let list = prefetch_list(&regular, self.sub_default);
+            let langs: Vec<&str> = list.iter().map(|&i| self.subs[i].lang.as_str()).collect();
+            eprintln!("[ui] subtitles: prefetch {}", if langs.is_empty() { "(none)".to_string() } else { langs.join(",") });
+            self.prefetch(&list, PREFETCH_AFTER.saturating_sub(self.t0.elapsed()));
         }
     }
 
@@ -356,9 +373,13 @@ impl Player {
         self.add_subs(from);
     }
 
-    /// Download every subtitle track one after another in one background thread.
-    fn prefetch(&self, delay: Duration) {
-        let list: Vec<(usize, SubSrc)> = self.order.iter().map(|&i| (i, self.subs[i].src.clone())).collect();
+    /// Download tracks `list` (not cached or loading yet) one after another in one background
+    /// thread. Called once, when the track list is complete.
+    fn prefetch(&self, list: &[usize], delay: Duration) {
+        let list: Vec<(usize, SubSrc)> = list.iter().filter(|&&i| !self.cache.contains(i) && !self.loading.contains_key(&i)).map(|&i| (i, self.subs[i].src.clone())).collect();
+        if list.is_empty() {
+            return;
+        }
         let (tx, ctx) = (self.sub_tx.clone(), self.ctx.clone());
         let r = std::thread::Builder::new().name("subs-prefetch".into()).spawn(move || {
             std::thread::sleep(delay);
@@ -511,7 +532,7 @@ impl Player {
 
     /// Start a download of subtitle track `i` unless it is cached or already loading.
     fn request(&mut self, i: usize) {
-        if self.cache.contains_key(&i) || self.loading.contains_key(&i) {
+        if self.cache.contains(i) || self.loading.contains_key(&i) {
             return;
         }
         self.loading.insert(i, Instant::now());
@@ -523,33 +544,76 @@ impl Player {
         });
         if let Err(e) = r {
             self.loading.remove(&i);
-            eprintln!("[ui] subtitles: cannot start the download thread: {e}");
+            let now = Instant::now();
+            eprintln!("[ui] t={:.3} subtitles {}: cannot start the download thread: {e}", self.secs(now), self.subs[i].lang);
+            self.pick_failed(i, now);
         }
     }
 
     /// Select a regular track (None = off). The old track stays on screen until the new one
     /// is loaded.
     fn select_sub(&mut self, i: Option<usize>, via: &str) {
+        let now = Instant::now();
+        if let Some(p) = self.sel {
+            self.clear_loading_notice(p, now);
+        }
         self.sel = i;
         if via != "default" {
             self.sub_chosen = true;
         }
-        let now = Instant::now();
         let name = i.map_or("關閉", |i| self.subs[i].lang.as_str()).to_string();
         eprintln!("[ui] t={:.3} subtitles={name} via={via}", self.secs(now));
         match i {
             None => self.shown = None,
             Some(i) => {
                 self.last_on = Some(i);
-                match self.cache.get(&i) {
+                match self.cache.get(i) {
                     Some(t) => {
                         self.shown = Some((i, t.clone()));
                         eprintln!("[ui] t={:.3} subtitles={name} shown (cached) latency=0.0ms", self.secs(now));
                     }
-                    None => self.request(i),
+                    None => {
+                        self.request(i);
+                        // The user's choice is not cached and is downloading (a failed start
+                        // has shown the failure notice): show that it is loading.
+                        if via != "default" && self.loading.contains_key(&i) {
+                            let msg = loading_msg(&name);
+                            eprintln!("[ui] t={:.3} notice: {msg}", self.secs(now));
+                            let n = LoadingNotice { track: i, since: now };
+                            self.notice = Some((msg, n.notice_at()));
+                            self.loading_notice = Some(n);
+                        }
+                    }
                 }
             }
         }
+    }
+
+    /// Hide the loading notice of track `i`, if it is the one shown. Compares the track
+    /// index: two tracks can have the same language.
+    fn clear_loading_notice(&mut self, i: usize, now: Instant) {
+        if self.loading_notice.is_some_and(|n| n.is_for(i)) {
+            self.loading_notice = None;
+            if self.notice.take().is_some() {
+                eprintln!("[ui] t={:.3} notice hidden", self.secs(now));
+            }
+        }
+    }
+
+    /// Track `i` did not load (download failed, timed out, or did not start). When it is the
+    /// selected track, the menu goes back to the track on screen and a failure notice shows.
+    fn pick_failed(&mut self, i: usize, now: Instant) {
+        let shown = self.shown.as_ref().map(|(j, _)| *j);
+        let Some(back) = failed_pick(self.sel, self.cache.contains(i), i, shown) else { return };
+        self.loading.remove(&i);
+        self.clear_loading_notice(i, now);
+        self.sel = back;
+        let lang = &self.subs[i].lang;
+        let back = back.map_or("關閉", |j| self.subs[j].lang.as_str());
+        eprintln!("[ui] t={:.3} subtitles={back} via=load-failed (menu restored; notice shown)", self.secs(now));
+        let msg = format!("字幕 {lang} 載入失敗");
+        eprintln!("[ui] t={:.3} notice: {msg}", self.secs(now));
+        self.notice = Some((msg, now));
     }
 
     fn poll_subs(&mut self) {
@@ -559,12 +623,16 @@ impl Player {
             let lang = self.subs[i].lang.clone();
             match r {
                 Ok(t) => {
-                    if self.cache.contains_key(&i) {
+                    if self.cache.contains(i) {
                         continue; // loaded twice (prefetch and a request)
                     }
                     let t = Arc::new(t);
-                    self.cache.insert(i, t.clone());
+                    let keep = [self.shown.as_ref().map(|(j, _)| *j), self.sel, self.forced, self.sub_default];
+                    for j in self.cache.insert(i, t.clone(), &keep.into_iter().flatten().collect::<Vec<_>>()) {
+                        eprintln!("[ui] subtitles: evict {}", self.subs[j].lang);
+                    }
                     if self.sel == Some(i) {
+                        self.clear_loading_notice(i, now);
                         self.shown = Some((i, t.clone()));
                         let ms = asked.map_or(0.0, |a| (now - a).as_secs_f64() * 1000.0);
                         eprintln!("[ui] t={:.3} subtitles={lang} shown cues={} latency={ms:.1}ms", self.secs(now), t.cues().len());
@@ -573,17 +641,20 @@ impl Player {
                 Err(e) => {
                     let via = if from_request { "request" } else { "prefetch" };
                     eprintln!("[ui] t={:.3} subtitles {lang}: load failed via={via} ({e}); keeping the previous track", self.secs(now));
-                    // The user's choice failed: the menu goes back to the track on screen.
-                    if from_request && self.sel == Some(i) && !self.cache.contains_key(&i) {
-                        self.sel = self.shown.as_ref().map(|(j, _)| *j);
-                        let back = self.sel.map_or("關閉", |j| self.subs[j].lang.as_str()).to_string();
-                        eprintln!("[ui] t={:.3} subtitles={back} via=load-failed (menu restored; notice shown)", self.secs(now));
-                        let msg = format!("字幕 {lang} 載入失敗");
-                        eprintln!("[ui] t={:.3} notice: {msg}", self.secs(now));
-                        self.notice = Some((msg, now));
-                    }
+                    // A failed prefetch of the selected track counts too: the request for it
+                    // returned early (or is still running) and shows no failure itself.
+                    self.pick_failed(i, now);
                 }
             }
+        }
+        // The loading notice is due to be hidden: the download took too long.
+        let now = Instant::now();
+        if let Some(n) = self.loading_notice
+            && n.timed_out(now)
+        {
+            eprintln!("[ui] t={:.3} subtitles {}: still loading after {}s; giving up", self.secs(now), self.subs[n.track].lang, LOADING_MAX.as_secs());
+            self.clear_loading_notice(n.track, now);
+            self.pick_failed(n.track, now);
         }
     }
 
@@ -1053,7 +1124,7 @@ impl eframe::App for Player {
         if let (Some(vr), Some(pos)) = (vrect, self.view.position()) {
             let mut cues: Vec<&subs::Cue> = Vec::new();
             let regular = self.shown.as_ref().map(|(_, t)| t.clone());
-            let forced = if self.sel.is_none() { self.forced.and_then(|f| self.cache.get(&f).cloned()) } else { None };
+            let forced = if self.sel.is_none() { self.forced.and_then(|f| self.cache.peek(f).cloned()) } else { None };
             if let Some(t) = &regular {
                 cues.extend(t.at(pos));
                 if let (Some(at), Some(c)) = (self.seek_cue, cues.first()) {
@@ -1339,6 +1410,98 @@ fn epoch() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
 }
 
+/// Notice while a picked subtitle track downloads.
+fn loading_msg(lang: &str) -> String {
+    format!("字幕 {lang} 載入中…")
+}
+
+/// The loading notice of a picked track: which track (by index; languages can repeat) and
+/// when the notice was shown.
+#[derive(Clone, Copy, Debug)]
+struct LoadingNotice {
+    track: usize,
+    since: Instant,
+}
+
+impl LoadingNotice {
+    /// Time to store with the notice text: the notice is hidden `NOTICE_FOR` after it, so
+    /// it stays up to `LOADING_MAX` (and the repaint timer wakes the player then).
+    fn notice_at(&self) -> Instant {
+        self.since + LOADING_MAX.saturating_sub(NOTICE_FOR)
+    }
+
+    /// The notice belongs to track `i` (not to another track with the same language).
+    fn is_for(&self, i: usize) -> bool {
+        self.track == i
+    }
+
+    fn timed_out(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.since) >= LOADING_MAX
+    }
+}
+
+/// Track `i` did not load. When it is the selected track and not cached (a second download
+/// may have loaded it), return the selection to go back to: the track on screen.
+fn failed_pick(sel: Option<usize>, cached: bool, i: usize, shown: Option<usize>) -> Option<Option<usize>> {
+    (sel == Some(i) && !cached).then_some(shown)
+}
+
+/// Tracks to prefetch: the default and the regular tracks just before and after it in menu
+/// order (`regular` is the menu order without forced tracks). No default: none.
+fn prefetch_list(regular: &[usize], default: Option<usize>) -> Vec<usize> {
+    let Some(p) = default.and_then(|d| regular.iter().position(|&i| i == d)) else { return Vec::new() };
+    regular[p.saturating_sub(1)..(p + 2).min(regular.len())].to_vec()
+}
+
+/// Subtitle tracks in memory, at most `SUB_CACHE_MAX`. When full, the least recently used
+/// track that is not kept (shown, selected, forced, default) goes.
+struct SubCache<T> {
+    map: HashMap<usize, (T, u64)>,
+    /// Use counter: a larger value is a more recent use.
+    tick: u64,
+}
+
+impl<T> Default for SubCache<T> {
+    fn default() -> Self {
+        SubCache { map: HashMap::new(), tick: 0 }
+    }
+}
+
+impl<T: Clone> SubCache<T> {
+    fn contains(&self, i: usize) -> bool {
+        self.map.contains_key(&i)
+    }
+
+    /// Get without marking it used (drawing the forced track every frame).
+    fn peek(&self, i: usize) -> Option<&T> {
+        self.map.get(&i).map(|(t, _)| t)
+    }
+
+    /// Get and mark it used.
+    fn get(&mut self, i: usize) -> Option<T> {
+        self.tick += 1;
+        let tick = self.tick;
+        self.map.get_mut(&i).map(|(t, used)| {
+            *used = tick;
+            t.clone()
+        })
+    }
+
+    /// Add track `i` and return the evicted tracks, least recently used first.
+    fn insert(&mut self, i: usize, t: T, keep: &[usize]) -> Vec<usize> {
+        self.tick += 1;
+        self.map.insert(i, (t, self.tick));
+        let mut old: Vec<(u64, usize)> = self.map.iter().filter(|(j, _)| **j != i && !keep.contains(j)).map(|(j, (_, used))| (*used, *j)).collect();
+        old.sort_unstable();
+        let n = self.map.len().saturating_sub(SUB_CACHE_MAX).min(old.len());
+        let out: Vec<usize> = old[..n].iter().map(|&(_, j)| j).collect();
+        for j in &out {
+            self.map.remove(j);
+        }
+        out
+    }
+}
+
 /// `m:ss`, or `h:mm:ss` from one hour.
 fn fmt_time(secs: f64) -> String {
     let s = secs.max(0.0) as u64;
@@ -1388,6 +1551,95 @@ mod tests {
         let full = Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0));
         assert_eq!(fs_save(true, saved, Some(full)), None);
         assert_eq!(fs_save(true, saved, None), None);
+    }
+
+    #[test]
+    fn prefetch_tracks() {
+        let regular = [4, 0, 1, 2, 3];
+        // Default in the middle: it and one track on each side, in menu order.
+        assert_eq!(prefetch_list(&regular, Some(1)), vec![0, 1, 2]);
+        // No default (or not a regular track): nothing.
+        assert_eq!(prefetch_list(&regular, None), Vec::<usize>::new());
+        assert_eq!(prefetch_list(&regular, Some(9)), Vec::<usize>::new());
+        // Default first: no track before it.
+        assert_eq!(prefetch_list(&regular, Some(4)), vec![4, 0]);
+        // Default last: no track after it.
+        assert_eq!(prefetch_list(&regular, Some(3)), vec![2, 3]);
+        // Only track.
+        assert_eq!(prefetch_list(&[7], Some(7)), vec![7]);
+    }
+
+    #[test]
+    fn sub_cache_evicts_lru() {
+        let mut c = SubCache::default();
+        for i in 0..SUB_CACHE_MAX {
+            assert!(c.insert(i, i, &[]).is_empty());
+        }
+        // Use 0 again: 1 is now the least recently used.
+        assert_eq!(c.get(0), Some(0));
+        assert_eq!(c.insert(8, 8, &[]), vec![1]);
+        assert!(!c.contains(1) && c.contains(0) && c.contains(8));
+        // peek does not mark use: 2 goes next.
+        assert_eq!(c.peek(2), Some(&2));
+        assert_eq!(c.insert(9, 9, &[]), vec![2]);
+        assert_eq!(c.map.len(), SUB_CACHE_MAX);
+    }
+
+    #[test]
+    fn sub_cache_keeps_shown_forced_default() {
+        let mut c = SubCache::default();
+        for i in 0..SUB_CACHE_MAX {
+            c.insert(i, i, &[]);
+        }
+        // 0 shown, 1 forced, 2 default: the oldest others go instead.
+        let keep = [0, 1, 2];
+        assert_eq!(c.insert(10, 10, &keep), vec![3]);
+        assert_eq!(c.insert(11, 11, &keep), vec![4]);
+        for i in 12..30 {
+            c.insert(i, i, &keep);
+            assert_eq!(c.map.len(), SUB_CACHE_MAX);
+            assert!(keep.iter().all(|&k| c.contains(k)), "kept tracks stay");
+            assert!(c.contains(i), "the new track stays");
+        }
+    }
+
+    #[test]
+    fn failed_prefetch_of_the_pick_restores() {
+        // N2: track 3 is selected, track 1 on screen. Any failed load of 3 (prefetch or
+        // request) goes back to 1; with nothing on screen, back to off.
+        assert_eq!(failed_pick(Some(3), false, 3, Some(1)), Some(Some(1)));
+        assert_eq!(failed_pick(Some(3), false, 3, None), Some(None));
+        // Another track failed, or a second download already loaded 3: no change.
+        assert_eq!(failed_pick(Some(3), false, 2, Some(1)), None);
+        assert_eq!(failed_pick(Some(3), true, 3, Some(1)), None);
+        assert_eq!(failed_pick(None, false, 3, Some(1)), None);
+    }
+
+    #[test]
+    fn loading_notice_lasts_until_the_cap() {
+        // N1: the frame hides a notice `NOTICE_FOR` after its time (`Player::ui`).
+        let hidden = |at: Instant, now: Instant| now.saturating_duration_since(at) >= NOTICE_FOR;
+        let t0 = Instant::now();
+        let n = LoadingNotice { track: 0, since: t0 };
+        let at = n.notice_at();
+        for s in [0, 3, 10, 29] {
+            let now = t0 + Duration::from_secs(s);
+            assert!(!hidden(at, now) && !n.timed_out(now), "{s}s");
+        }
+        let cap = t0 + LOADING_MAX;
+        assert!(hidden(at, cap) && n.timed_out(cap));
+        // The repaint timer wakes the player at the cap.
+        assert_eq!(at + NOTICE_FOR, cap);
+    }
+
+    #[test]
+    fn loading_notice_matches_the_track_index() {
+        // N4: tracks 2 and 5 are both "en"; the notice of 5 is not the notice of 2.
+        let n = LoadingNotice { track: 5, since: Instant::now() };
+        let langs = ["ja", "zh", "en", "fr", "de", "en"];
+        assert_eq!(loading_msg(langs[2]), loading_msg(langs[5]));
+        assert!(n.is_for(5));
+        assert!(!n.is_for(2));
     }
 
     #[test]

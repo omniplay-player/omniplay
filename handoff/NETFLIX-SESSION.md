@@ -64,3 +64,37 @@
 - E123 時 revoke，回報 coordinator。
 - 10:3x qa 回報：收到「僅 1 次」之前，已按第一則核准啟動 6 次的腳本。第 1 次（site ok 前 Ctrl-C）已跑完，印 `interrupted before license`，結束碼 130，沒有送出 license 請求。之後 qa 停止腳本。lead 接受：這次沒有取得 license，不影響 E123 的確認。核准的 1 次播放在 300 秒間隔後（約 10:37:20）開始。
 - 10:37:42 qa 歸還租約：核准的 1 次播放（81205851）取得 license，按 q 結束，log 有 `license released`。E123 沒有再出現，license 可以取得。其他 5 次驗收等使用者答覆，lead 收到 coordinator 轉達後再 grant。
+
+## 2026-12-14 G7-PLAY 播放申請（lead 審核）
+
+qa 申請 8 次播放，計畫寫在 `handoff/G7-PLAY-qa.md`。lead 的意見：
+
+- 第 1～6、8 次：同意。順序照計畫，每次間隔 310 秒，每次確認 `license released` 才做下一次。
+- 第 7 次（REQ-PLAY-092，release 注入失敗）：故意讓 release 失敗，license 會留在伺服器，直到伺服器逾時為止，之後的播放可能回 E123。
+  - 排在最後一次。
+  - 之後至少 30 分鐘內不排任何播放。
+  - 播完後通知 coordinator，請使用者知道帳號的播放名額可能被暫時占住。
+- 「關窗」改用 `key=q`：接受。兩者都由 `ui::run` 返回後呼叫 `engine.finish()`，走同一條 release 路徑。G7-PLAY review 已確認這一點。
+- REQ-PLAY-080（E123）：要使用者在網頁版占住名額，另外安排。
+
+是否開始，等使用者答覆。之前另外 5 次舊驗收也在等同一個答覆。使用者同意後，lead 執行 `nflease.py grant G7-PLAY qa`。
+- pm 補充（issue #21）：下列原本列在 G7 的 Netflix 驗收，併入 G7-PLAY 的同一張租約：DEF-EXIT-SEGV 條件 2、DEF-CTRLC-UAF 條件 1 與 2、Q-VTT-TSMAP。lead 的處理：
+  - 盡量併入原本的 8 次，不增加次數。
+    - DEF-EXIT-SEGV 條件 2：併入第 1 次（`key=q` 後有 `license released`）。
+    - DEF-CTRLC-UAF 條件 1、2：併入第 3 次（SIGINT）。條件內容需要第 2 次 Ctrl-C 時，在第 3 次照做。
+    - Q-VTT-TSMAP：第 1 次加 `NFVIEW_SUB_LANG=en`，記錄字幕的 cue 時間。和網頁版對照需要使用者，由 coordinator 安排。
+  - 上限：之前等答覆的 5 次舊驗收（G7-NET2、G7-NET3、G7-NET 條件 2）也盡量併入。G7-NET2 的「site ok 前 Ctrl-C」不送 license 請求，不受 300 秒間隔以外的限制。總計最多 10 次 license。
+  - 使用者答覆前不 grant。
+- rc.1 的 3 項（qa 問 a/b/c）：lead 選 **b 的縮減版**，在同一張租約內用 `nfplay-rc` 播 2 次：
+  - 第 1 次：按 q 結束，對應 DEF-EXIT-SEGV 條件 2。
+  - 第 2 次：按 2 次 Ctrl-C，同時涵蓋 DEF-CTRLC-UAF 條件 1 的 release 與條件 2。
+  - 理由：
+    - 選 a 時，rc 報告要用 main 的結果代替，`release.py promote` 的條件（對這個 rc 的 qa 報告）不成立。
+    - 選 c 會讓 v0.1.0 正式版等下一個 rc。
+  - 排法：放在 G7-PLAY 第 7 次（release 失敗）之前。總計 11 次 license，上限從 10 次改成 11 次。
+  - 仍然要等使用者答覆才 grant。
+- G7-AV（9c5e9df 已合併）：qa 提議把 REQ-PLAY-101 效能量測與 `edit list` 行併入 G7-PLAY 第 8 次（播放 85 秒，量測 60 秒）。lead 同意，總次數不變（11 次）。口型確認需要使用者。
+- 11:32 v0.2.0-rc.1 已出，`~/.local/bin/nfview-rc` 與 `nfplay-rc` 改成指向 v0.2.0-rc.1。lead 更新 Netflix 計畫：
+  - G7-PLAY 的 9 次（含 G7-AV 的第 8 次）改用 `~/.local/bin/nfview-rc`，也就是 v0.2.0-rc.1。理由：promote 需要「對這個 rc 的 qa 報告」，用 rc 的執行檔播放，一次就同時完成 G7-PLAY、G7-AV 的驗收與 rc 報告。報告寫 `**版本：** v0.2.0-rc.1`。
+  - v0.1.0-rc.1 的 2 次，原本寫 `nfplay-rc`。現在 `nfplay-rc` 指向 v0.2.0-rc.1，所以改用完整路徑 `~/.local/opt/nfplay/v0.1.0-rc.1/nfplay`，不要用 `nfplay-rc`。
+  - 總次數仍是 11 次，仍要等使用者答覆才 grant。

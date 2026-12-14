@@ -1,6 +1,6 @@
 //! test-subs: find Sintel WebVTT tracks in the DASH manifest, download one, parse, print cues.
 use anyhow::{bail, Result};
-use nfplay::{subs, testcontent};
+use omniplay::{subs, testcontent};
 
 pub fn run(args: &[String]) -> Result<()> {
     let tracks = testcontent::text_tracks()?;

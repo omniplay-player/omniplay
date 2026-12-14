@@ -1762,38 +1762,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "nfplay"
-version = "0.1.0"
-dependencies = [
- "aes",
- "anyhow",
- "base64 0.23.1",
- "bindgen",
- "cbc",
- "cc",
- "cipher",
- "cpal",
- "ctrlc",
- "eframe",
- "flate2",
- "hmac",
- "image",
- "libc",
- "libloading 0.9.1",
- "pkcs8",
- "pkg-config",
- "rand",
- "regex",
- "rpassword",
- "rsa",
- "serde_json",
- "sha1",
- "sha2",
- "spki",
- "ureq",
-]
-
-[[package]]
 name = "nix"
 version = "0.32.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2269,6 +2237,38 @@ dependencies = [
  "objc2 0.5.3",
  "objc2-core-location",
  "objc2-foundation 0.2.2",
+]
+
+[[package]]
+name = "omniplay"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "anyhow",
+ "base64 0.23.1",
+ "bindgen",
+ "cbc",
+ "cc",
+ "cipher",
+ "cpal",
+ "ctrlc",
+ "eframe",
+ "flate2",
+ "hmac",
+ "image",
+ "libc",
+ "libloading 0.9.1",
+ "pkcs8",
+ "pkg-config",
+ "rand",
+ "regex",
+ "rpassword",
+ "rsa",
+ "serde_json",
+ "sha1",
+ "sha2",
+ "spki",
+ "ureq",
 ]
 
 [[package]]

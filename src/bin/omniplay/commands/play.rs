@@ -18,11 +18,11 @@
 //! Exit code: 0 after playback, 1 on an error, 130 after Ctrl-C or SIGTERM.
 
 use anyhow::{anyhow, bail, Result};
-use nfplay::engine::{Engine, Options, Stopper};
-use nfplay::msl::{self, Cookies, Msl, Site};
-use nfplay::playreport::{Link, PlayReport, Title};
-use nfplay::ui::{self, Restart, Retry, Session, SubSource, SubSrc};
-use nfplay::{netflix, nfsource, testcontent};
+use omniplay::engine::{Engine, Options, Stopper};
+use omniplay::msl::{self, Cookies, Msl, Site};
+use omniplay::playreport::{Link, PlayReport, Title};
+use omniplay::ui::{self, Restart, Retry, Session, SubSource, SubSrc};
+use omniplay::{netflix, nfsource, testcontent};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -34,7 +34,7 @@ const INTERRUPTED_EXIT: i32 = 130;
 const USAGE: &str = "usage: nfview play <id|url> | nfview play --fake; option: --sub-bg-opacity <0-100>";
 
 pub fn run(args: &[String]) -> Result<()> {
-    nfplay::netinject::init();
+    omniplay::netinject::init();
     let mut fake = false;
     let mut opacity: Option<&str> = None;
     let mut title: Option<&str> = None;
@@ -47,7 +47,7 @@ pub fn run(args: &[String]) -> Result<()> {
             _ => title = Some(a),
         }
     }
-    let opacity = nfplay::subs_render::bg_opacity(opacity);
+    let opacity = omniplay::subs_render::bg_opacity(opacity);
     signal::install();
     match (fake, title) {
         (true, None) => run_fake(opacity),
@@ -224,7 +224,7 @@ pub fn fake_config(title: String, audio: Vec<String>, opacity: u8) -> ui::Config
 
 /// Log the detail, return the Chinese message for the user.
 pub fn user_error(e: anyhow::Error, msg: &str) -> anyhow::Error {
-    eprintln!("[play] {}", nfplay::seek_index::redact_queries(&format!("{e:#}")));
+    eprintln!("[play] {}", omniplay::seek_index::redact_queries(&format!("{e:#}")));
     anyhow!("{msg}")
 }
 
@@ -239,12 +239,12 @@ fn exit_if_interrupted() {
 
 /// Ctrl-C and SIGTERM. The first one stops playback (the window closes, the engine
 /// releases the license, then the program exits with 130). The second one, during that
-/// release, only prints a message; the third one exits at once (`nfplay::interrupt::on_press`).
+/// release, only prints a message; the third one exits at once (`omniplay::interrupt::on_press`).
 /// Not busy at the first one (no engine, no start: before the license request), the second
 /// one exits at once.
 mod signal {
     use super::*;
-    use nfplay::interrupt::{Action, Presses};
+    use omniplay::interrupt::{Action, Presses};
 
     static PRESSES: Presses = Presses::new();
     /// Set while `play` runs: an engine runs, starts or is finished (`busy`).

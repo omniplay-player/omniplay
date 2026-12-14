@@ -15,8 +15,8 @@
 //! Env: NFVIEW_NO_AUDIO=1 (monotonic clock), NFVIEW_AUDIO_STATS=1, NFVIEW_INJECT_NET_ERR.
 
 use anyhow::{anyhow, bail, Context, Result};
-use nfplay::engine::{Engine, EventReport, Options, View};
-use nfplay::{netinject, testcontent};
+use omniplay::engine::{Engine, EventReport, Options, View};
+use omniplay::{netinject, testcontent};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 

@@ -13,6 +13,7 @@ pub mod netflix;
 pub mod netinject;
 pub mod nfsource;
 pub mod player;
+pub mod poster;
 pub mod seek_index;
 pub mod subs;
 pub mod subs_render;

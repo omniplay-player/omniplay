@@ -23,7 +23,8 @@
 #   load_start/load_end   1-minute load from /proc/loadavg                record only
 #   play.exit             exit code of test-play                          exact
 #   play.frames           "frames: shown=<N>"                             |now-base| <= 2% of base
-#   play.dropped_pct      "frames: ... dropped=<n> (<P>%)"                now <= base + 0.5 and now < 1 (REQ-PLAY-112)
+#   play.dropped_pct      "frames: ... dropped=<n> (<P>%)"                now <= base + 0.5 and now < 1 (REQ-PLAY-102)
+#                         test-play 30 is a regression comparison, not the REQ-PLAY-102 acceptance (60 s).
 #   play.p95_err_ms       "sync (pts - clock...): ... p95|err|=<X>ms"     now <= base + 10 and now < 50
 #   play.nonmono          "cdm: nonmono=<N>"                              exact
 #   audio.exit            exit code of test-audio                         exact

@@ -12,18 +12,19 @@ pat=$1
 secs=${2:-60}
 hz=$(getconf CLK_TCK)
 
-now_us() { local t=$EPOCHREALTIME; echo $((10#${t/./})); }
+now_us() { local t=$EPOCHREALTIME; echo $((10#${t//[!0-9]/})); } # decimal mark follows locale
 
 declare -A prev=() cur=()
-# Fill cur (pid -> utime+stime jiffies) and set mem (sum of PSS kB), np (count).
+# Fill cur ("pid:starttime" -> utime+stime jiffies), mem (sum of PSS kB), np (count).
+# The key holds starttime, so a reused PID (another process) never matches the old entry.
 sample() {
   local p line rest f v
   cur=(); mem=0; np=0
   for p in $(pgrep -f -- "$pat" || true); do
     { read -r line < "/proc/$p/stat"; } 2>/dev/null || continue
     rest=${line##*) }          # skip "pid (comm) ", comm may hold spaces
-    read -ra f <<< "$rest"     # f[0]=state ... f[11]=utime f[12]=stime
-    cur[$p]=$((f[11] + f[12]))
+    read -ra f <<< "$rest"     # f[0]=state ... f[11]=utime f[12]=stime f[19]=starttime
+    cur["$p:${f[19]}"]=$((f[11] + f[12]))
     v=$(awk '/^Pss:/{print $2}' "/proc/$p/smaps_rollup" 2>/dev/null || true)
     mem=$((mem + ${v:-0}))
     np=$((np + 1))
@@ -34,7 +35,7 @@ n=$(pgrep -fc -- "$pat" || true)
 [ "$n" -gt 0 ] || { echo "no process matches: $pat" >&2; exit 1; }
 
 sample
-prev=(); for p in "${!cur[@]}"; do prev[$p]=${cur[$p]}; done
+prev=(); for k in "${!cur[@]}"; do prev[$k]=${cur[$k]}; done
 t_start=$(now_us); t_prev=$t_start
 cpu_sum=0; cpu_max=0; mem_sum=0; mem_max=0; samples=0; partial=0
 for ((i = 1; i <= secs; i++)); do
@@ -44,10 +45,10 @@ for ((i = 1; i <= secs; i++)); do
   fi
   sample; t_now=$(now_us)
   d=0
-  for p in "${!cur[@]}"; do
-    if [ -n "${prev[$p]+x}" ]; then d=$((d + cur[$p] - prev[$p])); fi
+  for k in "${!cur[@]}"; do
+    if [ -n "${prev[$k]+x}" ]; then d=$((d + cur[$k] - prev[$k])); fi
   done
-  prev=(); for p in "${!cur[@]}"; do prev[$p]=${cur[$p]}; done
+  prev=(); for k in "${!cur[@]}"; do prev[$k]=${cur[$k]}; done
   dt=$((t_now - t_prev)); t_prev=$t_now
   if [ "$np" -eq 0 ]; then partial=1; continue; fi
   cpu=$(awk -v d="$d" -v hz="$hz" -v dt="$dt" 'BEGIN{printf "%.1f", d/hz/(dt/1e6)*100}')

@@ -7,7 +7,7 @@ use omniplay::poster::{Config, Key, Posters, State};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-const USAGE: &str = "usage: nfview test-poster [--cache-dir <dir>] [--disk-limit-mib <n>] [--mem-limit-mib <n>] \
+const USAGE: &str = "usage: omniplay test-poster [--cache-dir <dir>] [--disk-limit-mib <n>] [--mem-limit-mib <n>] \
 [--allow-http] <video_id>:<w>x<h>=<https url|file>...";
 
 fn parse_item(s: &str) -> Result<(Key, String)> {

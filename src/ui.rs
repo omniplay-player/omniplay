@@ -118,7 +118,7 @@ pub fn run(view: View, cfg: Config) -> Result<()> {
     let mut view = Some(view);
     let mut cfg = Some(cfg);
     eframe::run_native(
-        "nfview",
+        "omniplay",
         opts,
         Box::new(|cc| {
             let rs = cc.wgpu_render_state.as_ref().ok_or_else(|| anyhow!("wgpu backend not available"))?;
@@ -1595,7 +1595,7 @@ pub fn run_retry(first: Session, since: Instant, r: Retry) -> Result<()> {
     };
     let mut init = Some((first, r));
     let res = eframe::run_native(
-        "nfview",
+        "omniplay",
         opts,
         Box::new(|cc| {
             let (first, r) = init.take().expect("app created once");

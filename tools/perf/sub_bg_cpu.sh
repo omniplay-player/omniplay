@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# DEF-SUB-BG: CPU of test-play with English subtitles shown, for two nfview binaries (A then B).
+# DEF-SUB-BG: CPU of test-play with English subtitles shown, for two omniplay binaries (A then B).
 # Run it through tools/lowload.sh (it takes the measurement lock):
 #   tools/lowload.sh -- tools/perf/sub_bg_cpu.sh <binary A> <binary B> [out_dir]
 # Each binary: test-play on the headless display, seek to 100 s (the English cues start at 107 s),
 # then tools/measure.sh for 60 s from t=5 s, then Q. Box opacity: default (0, with shadow).
-# Binary paths are run as given; use ./target/release/nfview for the worktree build.
+# Binary paths are run as given; use ./target/release/omniplay for the worktree build.
 set -euo pipefail
 HEADLESS=${HEADLESS:-~/Projects/netflix-linux-poc/netflix-linux-poc/tools/headless.sh}
 MEASURE=${MEASURE:-~/Projects/netflix-linux-poc/netflix-linux-poc/tools/measure.sh}

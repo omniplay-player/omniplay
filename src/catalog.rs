@@ -191,7 +191,7 @@ impl std::fmt::Display for CatalogError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             CatalogError::Network => f.write_str("catalog: network error (3 retries failed)"),
-            CatalogError::NotLoggedIn => f.write_str("catalog: not logged in (run `nfplay login`)"),
+            CatalogError::NotLoggedIn => f.write_str("catalog: not logged in (run `omniplay login netflix`)"),
             CatalogError::StaleRow => f.write_str("catalog: row expired, reload the home page"),
             CatalogError::Api(m) => write!(f, "catalog: API error: {m}"),
             CatalogError::Parse(m) => write!(f, "catalog: unexpected response: {m}"),

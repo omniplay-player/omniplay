@@ -1,12 +1,12 @@
 **版本：** 0.2.0
-**目標任務：** G6-INDEX TD-AUDIO-STATS G6-SEEK G7-NET TD-UI-REPAINT G7
+**目標任務：** G6-INDEX TD-AUDIO-STATS G6-SEEK G6-UI G7-NET TD-UI-REPAINT G7
 **排除：** B0
 
 ## v0.2.0 範圍
 
 跳轉與 Netflix 播放：任意位置跳轉、切換音軌（REQ-PLAY-060、061，用 Angel One 驗收）、接 Netflix 播完一集，以及第二次效能量測（REQ-PLAY-101）。
 
-- G6 拆成兩段（lead 決定 25）：G6-INDEX 做索引與 Range 下載，G6-SEEK 在 engine 與 ui 實作跳轉與切換音軌。
+- G6 拆成三段（lead 決定 25、30）：G6-INDEX 做索引與 Range 下載；G6-SEEK 在 engine 實作跳轉與切換音軌，用 `test-seek` 驗收；G6-UI 做 ui 接線，等 TD-UI-REPAINT 與 G6-SEEK 合併後派工。
 - TD-FRAGSAMPLE-DUR、TD-TESTAUDIO-BOXES 由 G6-INDEX 處理，不另列目標任務。
 - TD-AUDIO-STATS 列進本版（lead 決定 27）：聲音送 nfnull 後，qa 用程式內統計驗收音訊相關 REQ。它也改 `src/audio.rs`，要在 G6-SEEK 派工前合併。
 - G7 拆出 G7-NET（lead 決定 29）：manifest 解析、HTTP 逾時、xid、Ctrl-C 提早安裝，不碰 engine。G7 本體等 G6-SEEK 與 G7-NET 合併後派工。
@@ -14,16 +14,16 @@
 - G7 驗收含：DEF-EXIT-SEGV 條件 2、DEF-CTRLC-UAF 條件 1 與 2（Netflix 部分）、Q-VTT-TSMAP（字幕時間偏移）。
 - DEF-X11-FS-POS 優先度低，不列目標任務。切線前合併就隨本版出貨，屆時再加進目標任務。
 - 排除 B0：B0 目標是 0.3.0，但會在本版切線前合併到 main。切線時 release.py 在 release 分支上 revert B0 的合併。B0 還沒合併時，排除不做任何事。
-- 切線條件：G6-INDEX、TD-AUDIO-STATS、G6-SEEK、G7-NET、TD-UI-REPAINT、G7 都已合併到 main。G6-INDEX 已合併（fd7456b）。
+- 切線條件：G6-INDEX、TD-AUDIO-STATS、G6-SEEK、G6-UI、G7-NET、TD-UI-REPAINT、G7 都已合併到 main。G6-INDEX 已合併（fd7456b）。
 - B0 已 review PASS，但在排除清單上：v0.2.0 切線後才合併到 main（lead 決定 29）。
 
 ### 派工順序
 
 ```
 G6-INDEX ───────┬─> G6-SEEK ─┬─> G7
-TD-AUDIO-STATS ─┘             │
-G7-NET ───────────────────────┘
-TD-UI-REPAINT（並行）
+TD-AUDIO-STATS ─┘             ├─> G6-UI
+TD-UI-REPAINT ────────────────┘   （G6-UI 也等 TD-UI-REPAINT）
+G7-NET ─────────────────────────> G7
 ```
 
 - G7 需要使用者準備 Netflix cookie、測試用 title id，並同意 qa 播放 Netflix（`handoff/USER-REQUESTS.md` B 節）。G7 在 G6-SEEK 合併後派工。

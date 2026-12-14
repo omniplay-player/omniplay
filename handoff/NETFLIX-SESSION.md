@@ -211,3 +211,4 @@ qa 申請 8 次播放，計畫寫在 `handoff/G7-PLAY-qa.md`。lead 的意見：
 - 22:47 lead grant `RC-v0.3.0` 給 qa（90 分鐘），照 `handoff/RC-v0.3.0-qa.md`：10 次 run，最多 9 次 license，rc.1 執行檔。沒有預期的 unreleased。停止條件照申請：E123、`LEASE WARN`、`license release failed`、license 沒有釋放、catalog 連續失敗 3 次，出現時停止、return、通知 lead。做完立刻 return。
 - 22:48 qa 的腳本第 1 步之前就停止（`lease deadline`），沒有播放，沒有用到 license，qa 已 return。可能原因：租約到期時間 00:17 跨過午夜，腳本把它當成今天的 00:17。lead 重新 grant 90 分鐘，內容不變。qa 改用 epoch 秒數計算到期時間後再開始。
 - 23:45 qa return `RC-v0.3.0`：申請的 10 次 run 做到 rc11，歸還時沒有警告。結果等 qa 的報告。
+- 23:46 qa 報告 `RC-v0.3.0` 完成（`handoff/RC-v0.3.0-qa.md` 最後一段）：10 次 run，9 次 license 都有 `license released`，沒有 E123、`LEASE WARN`。lead 沒有後續的播放安排。

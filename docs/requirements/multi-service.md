@@ -9,6 +9,7 @@
 - 含 Netflix 或 Disney+ 的驗收只由 qa 執行。播放前向 lead 申請這個服務的租約。
 - 能用注入驗收的項目，必做驗收用注入。真實帳號的項目寫成選做，或依 `docs/workflow/release.md`「自主出版」處理。
 - 開視窗或出聲音的驗收一律用主 tree 的 `tools/headless.sh <指令>` 執行。截圖用程式內部輸出的畫面。
+- 本文件的 `nfview` 路徑與指令，在 TD-RENAME 之後讀成 omniplay 的名稱（`docs/requirements/cli.md` 第 6 節）。例如服務設定檔是 `~/.config/omniplay/services.json`，目錄快取在 `~/.cache/omniplay/catalog/`。
 - 技術做法見 `docs/multiservice/plan.md`。第 7 節定了設定檔與目錄快取的位置與內容。
 - 服務 id、log 欄位、注入變數、重新登入的輸入方式依 `docs/multiservice/plan.md` 第 9 節。服務 id 是 `netflix` 與 `disney`，log 欄位是 `service=<服務 id>`。
 

@@ -2,7 +2,8 @@
 //! Use this for every GUI milestone test. Do not use Netflix content in tests.
 
 use crate::cdm::Cdm;
-use anyhow::Result;
+use crate::nfsource::{AudioSource, LicenseProvider, Source, Track};
+use anyhow::{Context, Result};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use regex::Regex;
 use std::io::Read;
@@ -54,6 +55,31 @@ pub struct Content {
     /// Never empty.
     pub audio: Vec<AudioTrack>,
     pub pssh: Vec<u8>,
+}
+
+/// License of the test titles from the no-auth proxy (`license_for`), as an engine
+/// `LicenseProvider`. The proxy has no release request: `release` only logs.
+pub struct ProxyLicense;
+
+impl LicenseProvider for ProxyLicense {
+    fn license(&mut self, c: &mut Cdm, pssh: &[u8]) -> Result<()> {
+        license_for(c, pssh).context("無法取得測試內容的授權，已停止播放。請檢查網路後重新播放")
+    }
+    fn release(&mut self) {
+        eprintln!("[testcontent] license end (no-auth proxy: no release request)");
+    }
+}
+
+impl Content {
+    /// Engine source: the URLs (sidx found by the engine), the PSSH, `ProxyLicense`.
+    pub fn source(self) -> Source {
+        let audio = self
+            .audio
+            .into_iter()
+            .map(|t| AudioSource { name: t.lang.clone(), lang: t.lang, track: Track { url: t.url, sidx: None } })
+            .collect();
+        Source { name: self.name, video: Track { url: self.video, sidx: None }, audio, pssh: self.pssh, license: Box::new(ProxyLicense) }
+    }
 }
 
 /// Sintel 1080p and its English audio (no download needed).

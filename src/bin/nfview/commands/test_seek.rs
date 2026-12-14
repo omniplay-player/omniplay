@@ -142,7 +142,7 @@ pub fn run(args: &[String]) -> Result<()> {
         println!("[seek] audio track {i}: lang={} url={}", t.lang, t.url);
     }
     let no_audio = std::env::var("NFVIEW_NO_AUDIO").is_ok_and(|v| v == "1");
-    let (engine, mut view) = Engine::start(Options { limit_secs: f64::INFINITY, no_audio, inject_decode_err: Vec::new(), content })?;
+    let (engine, mut view) = Engine::start(Options { limit_secs: f64::INFINITY, no_audio, inject_decode_err: Vec::new(), content: content.source() })?;
     let to_end = script.is_empty();
 
     let mut result = Ok(());

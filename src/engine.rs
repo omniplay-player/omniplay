@@ -30,7 +30,8 @@
 use crate::audio::{AacDecoder, AudioOut, Pcm, OUT_RATE};
 use crate::netinject::{self, Scope};
 use crate::seek_index::{self, SegIndex};
-use crate::testcontent::{self, Content};
+use crate::nfsource::{LicenseProvider, Source, Track};
+use crate::testcontent;
 use crate::{cdm, mp4};
 use anyhow::{anyhow, bail, Result};
 use std::collections::{HashMap, VecDeque};
@@ -91,8 +92,8 @@ pub struct Options {
     pub no_audio: bool,
     /// 1-based video fragment numbers whose first sample fails as a decode error.
     pub inject_decode_err: Vec<u32>,
-    /// What to play (`testcontent::sintel()`, `testcontent::angel()`).
-    pub content: Content,
+    /// What to play and its license (`testcontent::Content::source`, `nfsource::Source::from_title`).
+    pub content: Source,
 }
 
 /// Per stream index into the per-stream arrays.
@@ -198,12 +199,16 @@ struct Req {
     g: [u64; 2],
     /// Media time in µs to start from, per stream; UNSET = from the first fragment, keep all.
     target: [i64; 2],
-    /// Audio track index into `Content::audio`.
+    /// Audio track index into `Source::audio`.
     track: usize,
 }
 
 struct Shared {
     stop: AtomicBool,
+    /// Ctrl-C / SIGTERM (`Stopper::stop`): the View ends playback so the window closes.
+    interrupted: AtomicBool,
+    /// The license request runs on the CDM thread (`licensed`).
+    licensing: AtomicBool,
     /// The View found no frame; the CDM thread wakes it on the next send.
     starved: AtomicBool,
     waker: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
@@ -235,6 +240,8 @@ impl Shared {
     fn new(duration_us: i64) -> Self {
         Shared {
             stop: AtomicBool::new(false),
+            interrupted: AtomicBool::new(false),
+            licensing: AtomicBool::new(false),
             starved: AtomicBool::new(false),
             waker: Mutex::new(None),
             error: Mutex::new(None),
@@ -330,11 +337,12 @@ impl Shared {
 type Indexed = Arc<(Vec<u8>, SegIndex)>;
 
 /// Read the init segment and sidx of `url` (two Range requests at most).
-fn load_index(url: &str) -> Result<Indexed> {
+fn load_index(t: &Track) -> Result<Indexed> {
+    let url = t.url.as_str();
     netinject::check(Scope::Media)?;
-    let (init, index) = seek_index::load(&testcontent::agent(), url, None)?;
+    let (init, index) = seek_index::load(&testcontent::agent(), url, t.sidx)?;
     let top = boxes(&init, 0, init.len())?;
-    let &(_, s, e) = top.iter().find(|(t, _, _)| t == b"moov").ok_or_else(|| anyhow!("{url}: no moov in the init segment"))?;
+    let &(_, s, e) = top.iter().find(|(t, _, _)| t == b"moov").ok_or_else(|| anyhow!("{}: no moov in the init segment", seek_index::url_for_log(url)))?;
     Ok(Arc::new((init[s..e].to_vec(), index)))
 }
 
@@ -351,7 +359,7 @@ impl Engine {
         let content = opts.content;
         // Seek indexes of the video and the first audio track, in parallel.
         let (vidx, aidx) = std::thread::scope(|s| {
-            let a = s.spawn(|| load_index(&content.audio[0].url));
+            let a = s.spawn(|| load_index(&content.audio[0].track));
             let v = load_index(&content.video);
             (v, a.join().unwrap_or_else(|_| Err(anyhow!("index thread panicked"))))
         });
@@ -362,7 +370,7 @@ impl Engine {
             content.name,
             vidx.1.fragments.len(),
             content.audio.len(),
-            content.audio.iter().map(|t| t.lang.as_str()).collect::<Vec<_>>().join(","),
+            content.audio.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join(","),
             duration as f64 / 1e6
         );
         let sh = Arc::new(Shared::new(duration));
@@ -383,18 +391,18 @@ impl Engine {
             }
         };
         let pcm = audio.as_ref().map(|a| a.pcm.clone());
-        let langs: Vec<Arc<str>> = content.audio.iter().map(|t| Arc::from(t.lang.as_str())).collect();
+        let langs: Vec<Arc<str>> = content.audio.iter().map(|t| Arc::from(t.name.as_str())).collect();
 
         let (ftx, frx) = mpsc::sync_channel(FRAME_CHAN);
         let (vtx, vrx) = mpsc::sync_channel(FRAG_CHAN);
         let mut threads = Vec::new();
-        let vcache = HashMap::from([(content.video.clone(), vidx)]);
+        let vcache = HashMap::from([(content.video.url.clone(), vidx)]);
         let mut downloads = vec![spawn_download("download-video", vec![content.video.clone()], vcache, vtx, sh.clone(), VIDEO)?];
         let (arx, autx) = match &pcm {
             Some(p) => {
                 let (atx, arx) = mpsc::sync_channel(FRAG_CHAN);
-                let urls = content.audio.iter().map(|t| t.url.clone()).collect();
-                let acache = HashMap::from([(content.audio[0].url.clone(), aidx)]);
+                let urls = content.audio.iter().map(|t| t.track.clone()).collect();
+                let acache = HashMap::from([(content.audio[0].track.url.clone(), aidx)]);
                 downloads.push(spawn_download("download-audio", urls, acache, atx, sh.clone(), AUDIO)?);
                 let (autx, aurx) = mpsc::sync_channel(AU_CHAN);
                 let (p, s) = (p.clone(), sh.clone());
@@ -408,14 +416,20 @@ impl Engine {
             }
             None => (None, None),
         };
-        let (s, p, inject, pssh, l) = (sh.clone(), pcm.clone(), opts.inject_decode_err, content.pssh.clone(), langs.clone());
-        let cdm = std::thread::Builder::new().name("cdm".into()).spawn(move || cdm_main(&s, vrx, ftx, arx, autx, p, inject, &pssh, l))?;
+        let langs_view = content.audio.iter().map(|t| t.name.clone()).collect();
+        let (s, p, inject, l) = (sh.clone(), pcm.clone(), opts.inject_decode_err, langs.clone());
+        let (pssh, license) = (content.pssh, content.license);
+        let cdm = std::thread::Builder::new().name("cdm".into()).spawn(move || cdm_main(&s, vrx, ftx, arx, autx, p, inject, &pssh, license, l))?;
         threads.push(("cdm", cdm));
         threads.extend(downloads);
 
-        let langs = content.audio.iter().map(|t| t.lang.clone()).collect();
-        let view = View::new(sh.clone(), frx, pcm, opts.limit_secs, langs);
+        let view = View::new(sh.clone(), frx, pcm, opts.limit_secs, langs_view);
         Ok((Engine { sh, threads, audio }, view))
+    }
+
+    /// A handle that ends playback from another thread (Ctrl-C handler).
+    pub fn stopper(&self) -> Stopper {
+        Stopper(self.sh.clone())
     }
 
     /// Stop all threads and join them. The CDM thread is joined first, after it has
@@ -455,6 +469,10 @@ impl Engine {
 
     fn shutdown(&mut self) {
         self.sh.stop.store(true, Ordering::SeqCst);
+        if !self.threads.is_empty() && self.sh.licensing.load(Ordering::SeqCst) {
+            // The join below waits for it (MSL timeouts: up to 20 s per request; G7-PLAY review S2).
+            eprintln!("[nfview] waiting for the license request to finish");
+        }
         {
             let _r = self.sh.req.lock().unwrap();
             self.sh.req_cv.notify_all();
@@ -473,6 +491,18 @@ impl Engine {
 impl Drop for Engine {
     fn drop(&mut self) {
         self.shutdown();
+    }
+}
+
+/// Ends playback from any thread: the next `View::tick` returns no wait, so the window
+/// closes; the caller then runs `Engine::finish`, which releases the license.
+#[derive(Clone)]
+pub struct Stopper(Arc<Shared>);
+
+impl Stopper {
+    pub fn stop(&self) {
+        self.0.interrupted.store(true, Ordering::SeqCst);
+        self.0.wake();
     }
 }
 
@@ -713,7 +743,11 @@ impl View {
 
     /// Message for the user: a fatal error (playback stopped), or the network error
     /// (paused; `net_error` tells them apart).
+    /// `None` after `Stopper::stop`, so the window closes also from the error screen.
     pub fn error(&self) -> Option<String> {
+        if self.sh.interrupted.load(Ordering::SeqCst) {
+            return None;
+        }
         self.sh.error.lock().unwrap().clone().or_else(|| self.net_error())
     }
 
@@ -1003,7 +1037,7 @@ impl View {
     }
 
     fn tick_at(&mut self, now: Instant) -> Tick {
-        if self.sh.failed() {
+        if self.sh.failed() || self.sh.interrupted.load(Ordering::SeqCst) {
             if let Some(p) = &self.pcm {
                 p.paused.store(true, Ordering::SeqCst);
             }
@@ -1115,8 +1149,9 @@ impl View {
             }
         }
         let Some(clock) = self.clock(now) else {
-            // Audio output has not started (start, seek, track switch): wait.
-            self.play_mark = None;
+            // Audio output has not started (start, seek, track switch): wait. The play time
+            // up to now counts (G6-SEEK-FIX review suggestion 2).
+            self.play_stop(now);
             let wait = if self.paused { PAUSED_WAIT } else { Duration::from_millis(5) };
             return Tick { frame: None, wait: Some(wait) };
         };
@@ -1237,7 +1272,7 @@ impl View {
 
 fn spawn_download(
     name: &'static str,
-    urls: Vec<String>,
+    urls: Vec<Track>,
     cache: HashMap<String, Indexed>,
     tx: SyncSender<Msg>,
     sh: Arc<Shared>,
@@ -1300,7 +1335,7 @@ impl Retries {
 
 /// Download thread: one job per request generation. After the end of the stream, or after
 /// the retries failed (network error state), wait for the next request.
-fn download_main(urls: &[String], mut cache: HashMap<String, Indexed>, tx: &SyncSender<Msg>, sh: &Shared, idx: usize) {
+fn download_main(urls: &[Track], mut cache: HashMap<String, Indexed>, tx: &SyncSender<Msg>, sh: &Shared, idx: usize) {
     let agent = testcontent::agent();
     loop {
         if sh.stopped() {
@@ -1378,7 +1413,7 @@ fn send(tx: &SyncSender<Msg>, sh: &Shared, idx: usize, msg: Msg) -> bool {
 #[allow(clippy::too_many_arguments)]
 fn download_job(
     agent: &ureq::Agent,
-    url: &str,
+    t: &Track,
     track: usize,
     cache: &mut HashMap<String, Indexed>,
     tx: &SyncSender<Msg>,
@@ -1388,9 +1423,10 @@ fn download_job(
     target: i64,
 ) -> Result<JobEnd> {
     let mut retries = Retries::new(&RETRY_WAITS);
+    let url = t.url.as_str();
     let ix = match cache.get(url) {
         Some(ix) => ix.clone(),
-        None => match retrying(sh, idx, g, &mut retries, || load_index(url))? {
+        None => match retrying(sh, idx, g, &mut retries, || load_index(t))? {
             Some(ix) => {
                 cache.insert(url.to_string(), ix.clone());
                 ix
@@ -1460,8 +1496,10 @@ fn fetch_fragment<R: Read>(
             let k = match rd.read(&mut chunk) {
                 Ok(0) => return Err(Dropped(format!("connection closed at byte {} of {total} in fragment {}", rx.pos, rx.seq)).into()),
                 Ok(k) => k,
-                Err(e) if is_drop(&e) => return Err(Dropped(format!("{e} at byte {} of {total} in fragment {}", rx.pos, rx.seq)).into()),
-                Err(e) => return Err(e.into()),
+                Err(e) if is_drop(&e) => {
+                    return Err(Dropped(format!("{} at byte {} of {total} in fragment {}", seek_index::read_error(&e), rx.pos, rx.seq)).into());
+                }
+                Err(e) => return Err(anyhow!("{} in fragment {}", seek_index::read_error(&e), rx.seq)),
             };
             if let Some(frag) = rx.feed(&chunk[..k])?
                 && !deliver(frag)
@@ -1597,6 +1635,7 @@ fn cdm_main(
     pcm: Option<Arc<Pcm>>,
     inject: Vec<u32>,
     pssh: &[u8],
+    mut license: Box<dyn LicenseProvider>,
     langs: Vec<Arc<str>>,
 ) {
     let mut c = match cdm::Cdm::load(crate::DEFAULT_CDM, &crate::storage_dir()) {
@@ -1634,11 +1673,14 @@ fn cdm_main(
         }),
         _ => None,
     };
-    let r = cdm_loop(&mut c, sh, &mut v, &mut a, pcm.as_deref(), pssh);
-    // Report before the Cdm is destroyed, so the cause is on stderr even if destroy crashes.
-    if let Err(e) = r {
-        sh.fail(format!("解密或解碼失敗，已停止播放（{e:#}）。請關閉視窗後重新播放。"));
-    }
+    licensed(
+        sh,
+        &mut c,
+        &mut *license,
+        |l, c| l.license(c, pssh),
+        |c| cdm_loop(c, sh, &mut v, &mut a, pcm.as_deref()),
+        |l| l.release(),
+    );
     // Close the channels first so the GUI and the audio decoder see the end.
     drop(v);
     drop(a);
@@ -1646,8 +1688,38 @@ fn cdm_main(
     drop(c);
 }
 
-fn cdm_loop(c: &mut cdm::Cdm, sh: &Shared, v: &mut VideoTrack, a: &mut Option<AudioTrack>, pcm: Option<&Pcm>, pssh: &[u8]) -> Result<()> {
-    testcontent::license_for(c, pssh)?;
+/// License lifecycle on the CDM thread. `get` (the license) runs once, unless playback was
+/// stopped before. When it fails, its error is shown as is and `release` is not called (no
+/// license). Else `run` (the decode loop) runs, and then `release` runs exactly once, however
+/// `run` ended: stop (window closed, `Q`, end of play, Ctrl-C) or an error.
+/// Errors are reported before `release`, so the cause is on stderr first.
+fn licensed<C, L: ?Sized>(
+    sh: &Shared,
+    c: &mut C,
+    lic: &mut L,
+    get: impl FnOnce(&mut L, &mut C) -> Result<()>,
+    run: impl FnOnce(&mut C) -> Result<()>,
+    release: impl FnOnce(&mut L),
+) {
+    // Set before the stop check: a `shutdown` that runs between the check and the request
+    // still sees it and prints the wait message (G7-PLAY review N2).
+    sh.licensing.store(true, Ordering::SeqCst);
+    if sh.stopped() {
+        sh.licensing.store(false, Ordering::SeqCst);
+        return;
+    }
+    let got = get(lic, c);
+    sh.licensing.store(false, Ordering::SeqCst);
+    if let Err(e) = got {
+        return sh.fail(format!("{e:#}"));
+    }
+    if let Err(e) = run(c) {
+        sh.fail(format!("解密或解碼失敗，已停止播放（{e:#}）。請關閉視窗後重新播放。"));
+    }
+    release(lic);
+}
+
+fn cdm_loop(c: &mut cdm::Cdm, sh: &Shared, v: &mut VideoTrack, a: &mut Option<AudioTrack>, pcm: Option<&Pcm>) -> Result<()> {
     loop {
         if sh.stopped() || sh.failed() {
             return Ok(());
@@ -2034,6 +2106,102 @@ fn movie_duration_us(moov: &[u8]) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Fake license provider: counts `license` and `release` calls.
+    #[derive(Default)]
+    struct FakeLicense {
+        fail: bool,
+        licensed: u32,
+        released: u32,
+    }
+
+    /// One CDM thread run with `FakeLicense`: (provider, decode loop runs, error shown).
+    fn run_licensed(sh: &Shared, fail: bool, end: impl FnOnce(&Shared) -> Result<()>) -> (FakeLicense, u32, Option<String>) {
+        let mut l = FakeLicense { fail, ..Default::default() };
+        let mut runs = 0;
+        licensed(
+            sh,
+            &mut (),
+            &mut l,
+            |l, _| {
+                l.licensed += 1;
+                if l.fail { Err(anyhow!("無法取得播放授權（測試）")) } else { Ok(()) }
+            },
+            |_| {
+                runs += 1;
+                end(sh)
+            },
+            |l| l.released += 1,
+        );
+        (l, runs, sh.error.lock().unwrap().clone())
+    }
+
+    #[test]
+    fn license_once_release_once_on_every_end() {
+        // Window closed, `Q`, end of play (play limit): the ui closes and `Engine::finish`
+        // sets `stop`; the decode loop returns Ok. Ctrl-C: `Stopper::stop`, then the same.
+        for how in ["window closed", "Q", "end of play", "Ctrl-C"] {
+            let sh = Shared::new(0);
+            let (l, runs, err) = run_licensed(&sh, false, |sh| {
+                if how == "Ctrl-C" {
+                    sh.interrupted.store(true, Ordering::SeqCst);
+                }
+                sh.stop.store(true, Ordering::SeqCst);
+                Ok(())
+            });
+            assert_eq!((l.licensed, runs, l.released, err), (1, 1, 1, None), "{how}");
+        }
+        // Error: the decode loop fails; the error is shown, then the license is released.
+        let sh = Shared::new(0);
+        let (l, runs, err) = run_licensed(&sh, false, |_| Err(anyhow!("decode failed")));
+        assert_eq!((l.licensed, runs, l.released), (1, 1, 1));
+        assert!(err.unwrap().contains("decode failed"));
+    }
+
+    #[test]
+    fn license_error_is_shown_without_release() {
+        let sh = Shared::new(0);
+        let (l, runs, err) = run_licensed(&sh, true, |_| panic!("decode loop must not run"));
+        assert_eq!((l.licensed, runs, l.released), (1, 0, 0));
+        // The provider's message is shown as is.
+        assert_eq!(err.as_deref(), Some("無法取得播放授權（測試）"));
+    }
+
+    #[test]
+    fn licensing_flag_only_during_the_request() {
+        let sh = Shared::new(0);
+        let mut seen = false;
+        licensed(
+            &sh,
+            &mut (),
+            &mut (),
+            |_, _| {
+                seen = sh.licensing.load(Ordering::SeqCst);
+                Ok(())
+            },
+            |_| Ok(()),
+            |_| {},
+        );
+        assert!(seen && !sh.licensing.load(Ordering::SeqCst));
+    }
+
+    /// G7-PLAY review F1: a failed index download names no URL query (token).
+    #[test]
+    fn download_error_hides_url_query() {
+        for sidx in [None, Some((10, 20))] {
+            let e = format!("{:#}", load_index(&Track { url: "http://127.0.0.1:9/x?t=SECRET".into(), sidx }).err().unwrap());
+            assert!(!e.contains("SECRET"), "{e}");
+        }
+    }
+
+    #[test]
+    fn stopped_before_license_asks_none() {
+        let sh = Shared::new(0);
+        sh.stop.store(true, Ordering::SeqCst);
+        let (l, runs, err) = run_licensed(&sh, false, |_| Ok(()));
+        assert_eq!((l.licensed, runs, l.released, err), (0, 0, 0, None));
+        assert!(!sh.licensing.load(Ordering::SeqCst), "flag cleared when no request is sent (N2)");
+    }
 
     fn bx(t: &[u8; 4], body: &[u8]) -> Vec<u8> {
         let mut v = ((body.len() + 8) as u32).to_be_bytes().to_vec();

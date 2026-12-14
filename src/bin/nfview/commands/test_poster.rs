@@ -1,6 +1,7 @@
 //! test-poster: fetch, decode and cache poster images without a window (B2).
 //! Calls `get` for each image in argument order, waits until each one is Ready or Failed,
 //! then prints one line per image and the cache totals.
+//! NFVIEW_INJECT_NET_ERR=<start s>:<duration s>:catalog fails http(s) downloads (see `netinject`).
 use anyhow::{anyhow, bail, Context, Result};
 use nfplay::poster::{Config, Key, Posters, State};
 use std::path::PathBuf;
@@ -19,6 +20,7 @@ fn parse_item(s: &str) -> Result<(Key, String)> {
 }
 
 pub fn run(args: &[String]) -> Result<()> {
+    nfplay::netinject::init();
     let mut cfg = Config { allow_files: true, ..Config::default() };
     let mut items = Vec::new();
     let mut it = args.iter();

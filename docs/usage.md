@@ -44,13 +44,17 @@
 
 ### 1.5 指令清單
 
-執行 `nfview help` 列出 `nfview` 的指令。不加指令時，輸出相同。輸出如下：
+執行 `nfview --help` 或 `nfview help` 列出 `nfview` 的指令。說明印在 stdout，結束碼是 0。說明分 2 段：第 1 段是使用者指令，第 2 段「開發用」是開發測試的指令。輸出如下：
 
 ```
-usage: nfview <command>
-  browse [--fake <dir>]  browse window: home, details, seasons, search (B3)
+usage: nfview [command]
+  (no command) [--fake <dir>]  browse window, same as browse
+  browse [--fake <dir>]  browse window: home, details, seasons, search (same as no command)
+  login <service>  log in (services: netflix)
+  play <url|id>  play a title in the window (Netflix /watch/<id> or /title/<id> URL, or a Netflix id)
+
+開發用 (development):
   catalog <home|details|seasons|episodes|search|continue> [args]  Netflix catalog (B1)
-  play <id|url>  Netflix title in the window (G7-PLAY)
   test-audio [secs]  Sintel audio: CDM decrypt -> libav AAC -> cpal
   test-index <video|audio> [n]  Sintel seek index: sidx, Range download, tfdt check
   test-play [secs]  Sintel 1080p video + audio, synced to the audio clock
@@ -61,23 +65,28 @@ usage: nfview <command>
   test-video [secs]  Sintel 1080p: CDM decode -> wgpu window
 ```
 
+- `nfview` 不加指令時，開啟瀏覽視窗，和 `nfview browse` 相同。第 1 個參數是 `-` 開頭時（例如 `--fake <dir>`），參數都交給 `browse`。
+- 指令不正確時，程式在 stderr 印出同樣的說明，結束碼是 1。
+
 `nfplay` 沒有 `--help`。不加指令或指令不正確時，`nfplay` 印出下列用法，結束碼是 1：
 
 ```
 Error: usage: nfplay login | play <title-id|watch-url> [mpv-opt=value ...] | test-license | test-play [mpv-opt=value ...]
 ```
 
-使用者常用的指令是 `nfplay login`、`nfview play`、`nfview browse`。名稱以 `test-` 開頭的指令用在開發測試，只播公開測試內容。
+使用者指令是 `nfview`（不加指令）、`nfview browse`、`nfview play`、`nfview login`。名稱以 `test-` 開頭的指令用在開發測試，只播公開測試內容。
 
 ## 2. 登入
 
-`nfview play` 與 `nfview browse` 用帳號的 cookie 連到服務。第一次使用前，先執行 `nfplay login` 存入 cookie。
+`nfview play` 與 `nfview browse` 用帳號的 cookie 連到服務。第一次使用前，先執行 `nfview login netflix` 存入 cookie。`nfplay login` 的結果相同。
 
-`nfplay login` 不開瀏覽器，也不問帳號密碼。它要求使用者從 Chrome 複製 3 個 cookie 的值。
+`nfview login <服務>` 的服務目前只有 `netflix`。沒有給服務，或服務名稱不正確時，程式在 stderr 列出可用的服務，結束碼是 2。
+
+`nfview login netflix` 不開瀏覽器，也不問帳號密碼。它要求使用者從 Chrome 複製 3 個 cookie 的值。
 
 1. 在 Chrome 登入 `https://www.netflix.com`。
 2. 打開 DevTools，選「Application」>「Cookies」>`https://www.netflix.com`。
-3. 在終端機執行 `nfplay login`。
+3. 在終端機執行 `nfview login netflix`。
 4. 在 `NetflixId:` 提示後貼上 `NetflixId` 的值，按 Enter。畫面不顯示輸入的內容。
 5. 在 `SecureNetflixId:` 提示後貼上 `SecureNetflixId` 的值，按 Enter。畫面不顯示輸入的內容。
 6. 在 `nfvdid (optional, Enter to skip):` 提示後貼上 `nfvdid` 的值。沒有這個值時，直接按 Enter。畫面不顯示輸入的內容。
@@ -85,28 +94,30 @@ Error: usage: nfplay login | play <title-id|watch-url> [mpv-opt=value ...] | tes
 
 結果：
 
-- `nfplay login` 把 cookie 存到 `~/.config/nfplay/cookies.json`，檔案權限是 600。
+- 程式把 cookie 存到 `~/.config/nfplay/cookies.json`，檔案權限是 600。
 - 存檔後，程式用這些 cookie 連一次服務網站，確認 cookie 有效。
 - 如果 `NetflixId` 或 `SecureNetflixId` 是空的，程式不存檔，印出 `NetflixId and SecureNetflixId are required`。
 
-如果 cookie 過期，再執行一次 `nfplay login`。
+如果 cookie 過期，再執行一次 `nfview login netflix`。
 
 ## 3. 播放
 
 指令：
 
 ```
-nfview play <id|url>
+nfview play <url|id>
 nfview play --fake
 ```
 
 參數只有 1 個，可以用下列任一種：
 
 - 影片 id，例如 `nfview play 80000000`。
-- 有 `/watch/<id>` 的網址，例如 `nfview play https://www.netflix.com/watch/80000000`。
+- Netflix 的網址，路徑有 `/watch/<id>` 或 `/title/<id>`，例如 `nfview play https://www.netflix.com/watch/80000000`。
 - `--fake`：播公開測試內容 Sintel，不連到服務，也不需要登入。用在開發測試，見第 9 節。
 
-程式從網址取出 `/watch/` 後面的數字。參數數量不是 1 個，或參數是 `--fake` 以外的 `-` 開頭字串時，程式印出 `usage: nfview play <id|url> | nfview play --fake`。
+程式依參數選服務。只有數字時，程式當作 Netflix 的影片 id。網址時，程式取出 `/watch/` 或 `/title/` 後面的數字。程式不認得參數時，在 stderr 印 1 行錯誤，結束碼是 2。錯誤以 `無法播放：不認得的網址或 id：` 開頭。
+
+參數數量不是 1 個，或參數是 `--fake` 以外的 `-` 開頭字串時，程式印出 `usage: nfview play <url|id> | nfview play --fake`。
 
 播放流程：
 
@@ -145,6 +156,7 @@ nfview play --fake
 |---|---|
 | 0 | 正常播完或關閉視窗 |
 | 1 | 發生錯誤 |
+| 2 | 不認得的網址或 id（`nfview play`） |
 | 130 | 用 Ctrl-C 或 SIGTERM 結束 |
 
 ## 4. 瀏覽
@@ -152,10 +164,11 @@ nfview play --fake
 指令：
 
 ```
+nfview [--fake <dir>]
 nfview browse [--fake <dir>]
 ```
 
-不加參數時，程式用登入的帳號讀取目錄，開啟瀏覽視窗。瀏覽視窗有下列頁面：
+2 種寫法的結果相同。不加參數時，程式用登入的帳號讀取目錄，開啟瀏覽視窗。瀏覽視窗有下列頁面：
 
 - 首頁：多排片名，例如繼續觀看與各分類。
 - 詳細頁：片名、簡介、年份、分級、「播放」按鈕。影集另有季與集的清單。
@@ -218,24 +231,24 @@ usage: nfview catalog home [rows] [per_row] | details <id> | seasons <show_id> |
 
 ## 5. 字幕
 
-播放開始時，程式選 `NFVIEW_SUB_LANG` 指定的字幕語言。如果沒有設定，程式選 `zh-Hant`（繁體中文）。
+播放開始時，程式選 `OMNIPLAY_SUB_LANG` 指定的字幕語言。如果沒有設定，程式選 `zh-Hant`（繁體中文）。
 
 ```
-NFVIEW_SUB_LANG=en nfview play 80000000
+OMNIPLAY_SUB_LANG=en nfview play 80000000
 ```
 
-- `nfview play` 與 `nfview browse` 只讀 `NFVIEW_SUB_LANG`。這 2 個指令沒有 `--sub-lang` 參數。
-- `--sub-lang <lang>` 只有 `nfview test-play` 有。它的優先順序比 `NFVIEW_SUB_LANG` 高。
-- `nfview play --fake` 與 `nfview browse --fake` 載入測試內容 Sintel 的字幕清單。Sintel 沒有 `zh-Hant`，所以預設不顯示字幕。要顯示時，設 `NFVIEW_SUB_LANG=en`。
+- `nfview play` 與 `nfview browse` 只讀 `OMNIPLAY_SUB_LANG`。這 2 個指令沒有 `--sub-lang` 參數。
+- `--sub-lang <lang>` 只有 `nfview test-play` 有。它的優先順序比 `OMNIPLAY_SUB_LANG` 高。
+- `nfview play --fake` 與 `nfview browse --fake` 載入測試內容 Sintel 的字幕清單。Sintel 沒有 `zh-Hant`，所以預設不顯示字幕。要顯示時，設 `OMNIPLAY_SUB_LANG=en`。
 - 播放中按 `C` 開啟或關閉字幕。按控制列的「字幕」按鈕，在選單中選語言。
 
 ### 5.1 字幕底框
 
-字幕預設沒有底框。每行白字的右下方有 1 層黑色陰影。用 `--sub-bg-opacity <0-100>` 或環境變數 `NFVIEW_SUB_BG_OPACITY` 設定底框的不透明度。單位是百分比。
+字幕預設沒有底框。每行白字的右下方有 1 層黑色陰影。用 `--sub-bg-opacity <0-100>` 或環境變數 `OMNIPLAY_SUB_BG_OPACITY` 設定底框的不透明度。單位是百分比。
 
 ```
 nfview test-play --sub-bg-opacity 60
-NFVIEW_SUB_BG_OPACITY=60 nfview play 80000000
+OMNIPLAY_SUB_BG_OPACITY=60 nfview play 80000000
 ```
 
 - `nfview play`、`nfview browse`、`nfview test-play` 都有 `--sub-bg-opacity` 參數。
@@ -243,7 +256,15 @@ NFVIEW_SUB_BG_OPACITY=60 nfview play 80000000
 - 0 是全透明，程式不畫底框。100 是全黑。
 - 不透明度小於 50 時，程式在每行文字加 1 層黑色陰影。這樣字在亮的畫面上也看得清楚。
 - 值必須是 0～100 的整數。值不正確時，程式在 stderr 印 1 行警告，改用 0，繼續播放。
-- `nfview test-subs-render` 沒有這個參數，只讀 `NFVIEW_SUB_BG_OPACITY`。
+- `nfview test-subs-render` 沒有這個參數，只讀 `OMNIPLAY_SUB_BG_OPACITY`。
+
+### 5.2 環境變數的舊名稱
+
+給使用者的環境變數有 3 個：`OMNIPLAY_SUB_LANG`、`OMNIPLAY_SUB_BG_OPACITY`、`OMNIPLAY_NO_AUDIO`。舊名稱 `NFVIEW_SUB_LANG`、`NFVIEW_SUB_BG_OPACITY`、`NFVIEW_NO_AUDIO` 仍有效，到 0.5.0 移除相容外殼時（TD-ONEBIN-RMSHELL）才停用。
+
+- 新舊名稱都有設定時，程式用新名稱的值。
+- 值是空字串時，程式當作沒有設定。
+- 第 9 節的開發用環境變數不改名，仍用 `NFVIEW_` 開頭。
 
 ## 6. 快捷鍵
 
@@ -342,11 +363,11 @@ NFVIEW_SUB_BG_OPACITY=60 nfview play 80000000
 
 | 訊息 | 處理 |
 |---|---|
-| `需要登入：找不到登入資料。請先執行 nfplay login，再重新播放。` | 執行 `nfplay login`，再播放一次。 |
-| `無法連線到服務，或登入已失效。請檢查網路；仍然失敗時，執行 nfplay login 重新登入。` | 檢查網路。如果網路正常，執行 `nfplay login`。 |
-| `無法取得播放授權，無法播放。請確認已登入（nfplay login）並檢查網路，關閉視窗後重新播放。` | 檢查網路。執行 `nfplay login`，再播放一次。 |
+| `需要登入：找不到登入資料。請先執行 nfview login netflix，再重新播放。` | 執行 `nfview login netflix`，再播放一次。 |
+| `無法連線到服務，或登入已失效。請檢查網路；仍然失敗時，執行 nfview login netflix 重新登入。` | 檢查網路。如果網路正常，執行 `nfview login netflix`。 |
+| `無法取得播放授權，無法播放。請確認已登入（nfplay login）並檢查網路，關閉視窗後重新播放。` | 檢查網路。執行 `nfview login netflix`，再播放一次。 |
 
-`nfview browse` 與 `nfview catalog` 找不到登入資料時，印出英文錯誤。錯誤以 `Error: read` 開頭，結尾有 ``(run `nfplay login`)``。這時執行 `nfplay login`。
+`nfview browse` 與 `nfview catalog` 找不到登入資料時，印出英文錯誤。錯誤以 `Error: read` 開頭，結尾有 ``(run `nfplay login`)``。這時執行 `nfview login netflix`。
 
 ### 7.3 網路中斷
 
@@ -391,7 +412,7 @@ NFVIEW_SUB_BG_OPACITY=60 nfview play 80000000
 
 | 環境變數 | 用途 |
 |---|---|
-| `NFVIEW_NO_AUDIO=1` | 不輸出聲音，用系統時鐘播放 |
+| `OMNIPLAY_NO_AUDIO=1` | 不輸出聲音，用系統時鐘播放。舊名稱 `NFVIEW_NO_AUDIO` 仍有效，見 5.2 節。 |
 | `NFVIEW_UI_SCRIPT` | 用腳本送出按鍵與操作，給自動測試用 |
 | `NFVIEW_SUB_BOX_LOG=1` | 字幕底框的位置改變時，印出每行底框的矩形，單位是 point。給底框量測用。 |
 | `NFVIEW_INJECT_NET_ERR=<start s>:<duration s>[:<scope>]` | 在指定時段讓網路請求失敗 |

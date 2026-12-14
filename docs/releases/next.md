@@ -1,5 +1,5 @@
 **版本：** 0.4.0
-**目標任務：** TD-RENAME-CRATE TD-MULTISRC TD-RENAME-CLI TD-ONEBIN-SPLIT TD-RENAME-DIRS TD-ONEBIN-TOOLS D0 M1 M2 M3 M4 M5 M6 P0 P1 P2 D1-HLS D1-LOGIN D1-CATALOG D1-PLAY D1-PROFILE TD-PSS-SIGTERM G6-SEEK-FIX2
+**目標任務：** TD-RENAME-CRATE TD-MULTISRC TD-RENAME-CLI TD-ONEBIN-SPLIT TD-RENAME-DIRS TD-ONEBIN-TOOLS D0 M1 M2 M3 M4 M5 M6 P0 P1 P2 D1-HLS D1-LOGIN D1-CATALOG D1-PLAY D1-PROFILE TD-PSS-SIGTERM G6-SEEK-FIX2 DEF-RELEASE-LOG
 **排除：** —
 
 ## v0.4.0 範圍
@@ -11,6 +11,8 @@
 - D1 拆分暫定，T1、T2 實測後 lead 定案（lead 決定 59）。
 - TD-ONEBIN-RMSHELL 在 0.5.0（移除 `nfplay`、`nfview` 相容外殼）。
 - TD-PSS-SIGTERM 低優先，排在其他任務之後。
+- 研究任務（X0-*、X1-*、R-*）不列進任何版本的目標任務，platform 用 `--force` 合併（lead 決定 69）。理由：只有文件，不影響執行檔；列進版本會讓 promote 多出不需要的 qa 報告。
+- DEF-RELEASE-LOG（PR #84）：license 釋放的 log 字串，0.4.0 的修正。排在 TD-MULTISRC（PR #122）之前合併（lead 決定 69）。
 - G6-SEEK-FIX2：v0.3.1 的修正，合併到 main 就在 0.4.0（lead 決定 48）。
 - 切線條件：上方「目標任務」全部合併到 main。
 - Netflix 實測需要 qa 申請租約（`handoff/NETFLIX-SESSION.md`）。
@@ -60,7 +62,7 @@
 - G6-SEEK-FIX2：移出 0.3.0，改列 v0.3.1 與 0.4.0（pm 決定，2026-12-14）。理由見 `handoff/KICKOFF-pm.md`。
 - DEF-SUB-BG：字幕背景預設全透明，可用命令列參數與環境變數調整（使用者要求的需求變更，凍結的例外）。
 - DEF-RC2-SIGINT：nfplay 播放中收到 SIGINT 時 license 沒有釋放（v0.2.0 的缺陷，pick 到 `release/v0.2.0` 出 rc.3，lead 決定 48）。
-- GitHub repo 改名（`wusung/netflix-player` 改成 `wusung/omniplay`）：coordinator 已完成（2026-12-14）。舊網址由 GitHub 自動轉址。`gh` 指令用 `-R wusung/omniplay`。工具與文件裡其他 `netflix-player` 字樣（例如 `release.py` 的壓縮檔名稱）在 TD-ONEBIN-TOOLS 處理。
+- GitHub repo 改名（`wusung/netflix-player` 改成 `wusung/omniplay`）：coordinator 已完成（2026-12-14）。舊網址由 GitHub 自動轉址。`gh` 指令用 `-R wusung/omniplay`。release 附檔名稱 v0.3.0 起是 `omniplay-<tag>-x86_64-linux.tar.gz`，由 platform 改（lead 決定 67）。其他 `netflix-player` 字樣在 TD-ONEBIN-TOOLS 處理。
 - DEF-SEARCH：真實帳號搜尋全部沒有結果、影集只有 1 季（B1、B3 的缺陷，triage 查根因）。
 - 範圍凍結（pm，2026-12-14）：0.3.0 不再加新任務。剩下的任務合併後就切線。新任務排進下一版。 例外：0.3.0 任務的缺陷仍列進 0.3.0。
 - Netflix 實測需要 qa 申請租約（`handoff/NETFLIX-SESSION.md`）。B3-PLAY、G7-RETRY、B4-WIRE 的 Netflix 驗收儘量排在同一張租約內。

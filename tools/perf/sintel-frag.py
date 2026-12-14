@@ -1,18 +1,31 @@
 #!/usr/bin/env python3
-"""Sample sizes of the first fragment at a seek target, public Sintel 1080p (TD-SEEK-LATENCY).
+"""Sample sizes of the first fragment at a seek target, public Sintel (TD-SEEK-LATENCY).
 
-Usage: python3 -I tools/perf/sintel-frag.py <secs>...
-Reads the sidx of testcontent::VIDEO_1080P, then the moof of the fragment that holds each
-target, and prints: fragment start and size, the end of the moof, the sizes of the first 4
+Usage: python3 -I tools/perf/sintel-frag.py [--file <name>] <secs>...
+The file is VIDEO_1080P of src/testcontent.rs, or with --file another file under BASE of
+src/testcontent.rs (for example v-0480p-1000k-libx264.mp4). The script reads both constants
+from src/testcontent.rs (next to this script) and prints the file name only, not the URL.
+It reads the sidx, then the moof of the fragment that holds each target, and prints: the
+fragment start, its byte offset and size, the end of the moof, the sizes of the first 4
 samples, and `need2` = bytes from the fragment start to the end of sample 2 (moof, mdat
 header, samples 1 and 2). docs/perf/seek.md uses need2 for the download rate before the first
 frame.
 """
+import os
+import re
 import struct
 import sys
 import urllib.request
 
-URL = "https://storage.googleapis.com/shaka-demo-assets/sintel-widevine/v-1080p-4500k-libx264.mp4"
+URL = None
+
+
+def testcontent_const(name):
+    src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "src", "testcontent.rs")
+    m = re.search(rf'pub const {name}: &str = "([^"]+)";', open(src, encoding="utf-8").read())
+    if not m:
+        sys.exit(f"{name} not found in src/testcontent.rs")
+    return m.group(1)
 
 
 def get(a, b):
@@ -77,8 +90,18 @@ def trun_sizes(blob, s, e, sizes):
 
 
 def main():
+    global URL
+    args = sys.argv[1:]
+    if args[:1] == ["--file"] and len(args) >= 2:
+        URL = testcontent_const("BASE") + args[1]
+        args = args[2:]
+    else:
+        URL = testcontent_const("VIDEO_1080P")
+    if not args or any(a.startswith("--") for a in args):
+        sys.exit("usage: sintel-frag.py [--file <name>] <secs>...")
+    print(f"file={URL.rsplit('/', 1)[1]}")
     frags = fragments()
-    for target in map(float, sys.argv[1:]):
+    for target in map(float, args):
         start, off, size = max((f for f in frags if f[0] <= target), key=lambda f: f[0])
         blob = get(off, off + 65535)
         moof = next((s, e, h) for t, s, e, h in boxes(blob) if t == b"moof")
@@ -86,7 +109,7 @@ def main():
         sizes = []
         trun_sizes(blob, moof[0] + moof[2], moof[1], sizes)
         need2 = moof[1] + mdat_h + sum(sizes[:2])
-        print(f"target={target:.3f} frag_start={start:.3f} frag_bytes={size} moof_end={moof[1]} "
+        print(f"target={target:.3f} frag_start={start:.3f} frag_offset={off} frag_bytes={size} moof_end={moof[1]} "
               f"samples={len(sizes)} first4={sizes[:4]} need2={need2}")
 
 

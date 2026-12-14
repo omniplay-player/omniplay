@@ -49,7 +49,7 @@ sa（REQ）→ pm（backlog Pending）→ lead（worktree＋交接單）→ swe-
 
 - 不要用 `AskUserQuestion` 問使用者。hook 會擋下並把問題轉給 coordinator。需求問題問 pm，技術問題問 lead。
 - 由「請執行 <交接單>」開始的一輪，結束前要寫好 Reply 區，並通知下一棒。hook 會檢查。
-- 停在權限提示或對話框時，hook 會通知 coordinator。
+- 停在權限提示或對話方塊時，hook 會通知 coordinator。
 
 ## 出版
 

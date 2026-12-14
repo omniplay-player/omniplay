@@ -80,7 +80,7 @@ pub struct Cookies {
 impl Cookies {
     pub fn load() -> Result<Self> {
         let p = config_dir().join("cookies.json");
-        let v: Value = serde_json::from_slice(&std::fs::read(&p).with_context(|| format!("read {} (run `nfplay login`)", p.display()))?)?;
+        let v: Value = serde_json::from_slice(&std::fs::read(&p).with_context(|| format!("read {} (run `omniplay login netflix`)", p.display()))?)?;
         let g = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
         Ok(Cookies {
             netflix_id: g("NetflixId").ok_or_else(|| anyhow!("NetflixId missing"))?,

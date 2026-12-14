@@ -1120,3 +1120,5 @@ TD-ONEBIN-TOOLS 的範圍：
 - 使用者沒有 Windows 電腦時，研究保留，開發不派（plan.md 第 4 節第 6 點）。
 
 **T1、T3 之前不派 Windows 的開發任務。**
+
+**決定 61 補充（X0-androidtv，PR #104 PASS）：** Android TV 的結論跟著 Android 的 T1（身分相同，只有 Android 上的 Chrome）。T1-TV 由使用者在自己的電視做，照決定 61。Android 的 T1 證實不可行時，Android TV 一併判定不可行，T1-TV 不用做。介面用 Compose for TV。

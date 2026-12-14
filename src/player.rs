@@ -335,6 +335,24 @@ impl SignalState {
 
 static SIGNAL_STATE: SignalState = SignalState::new();
 
+/// A license is held (set when `msl.license` returns a release link, cleared after its release).
+/// The signal handler only reads it, so it needs no lock.
+static LICENSE_HELD: AtomicBool = AtomicBool::new(false);
+
+/// Record whether a license is held, for the Ctrl-C message.
+pub fn set_license_held(held: bool) {
+    LICENSE_HELD.store(held, Ordering::Relaxed);
+}
+
+/// Message for the first Ctrl-C when no mpv is running.
+fn notify_text(license_held: bool) -> &'static str {
+    if license_held {
+        "[nfplay] finishing license release; press Ctrl-C again to quit now"
+    } else {
+        "[nfplay] stopping before license; press Ctrl-C again to quit now"
+    }
+}
+
 /// True when Ctrl-C / SIGTERM came before mpv started (only after `install_signal_handler`).
 /// `play` then returns at once without playing; the caller releases the license.
 pub fn interrupted() -> bool {
@@ -353,7 +371,7 @@ pub fn install_signal_handler() {
                 // _exit skips atexit and static destructors, which would crash
                 // a CDM that is still being destroyed (DEF-EXIT-SEGV).
                 SigAction::Exit => unsafe { libc::_exit(130) },
-                SigAction::Notify => eprintln!("[nfplay] finishing license release; press Ctrl-C again to quit now"),
+                SigAction::Notify => eprintln!("{}", notify_text(LICENSE_HELD.load(Ordering::Relaxed))),
             }
         });
         if let Err(e) = r {
@@ -544,7 +562,13 @@ pub fn play(cdm: CdmHandle, video: Source, audio: Option<Source>, subs: Option<&
 
 #[cfg(test)]
 mod tests {
-    use super::{SigAction, SignalState};
+    use super::{notify_text, SigAction, SignalState};
+
+    #[test]
+    fn ctrl_c_text_with_and_without_license() {
+        assert_eq!(notify_text(false), "[nfplay] stopping before license; press Ctrl-C again to quit now");
+        assert_eq!(notify_text(true), "[nfplay] finishing license release; press Ctrl-C again to quit now");
+    }
 
     #[test]
     fn ctrl_c_before_playback() {

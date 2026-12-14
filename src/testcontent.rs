@@ -23,11 +23,109 @@ pub fn agent() -> ureq::Agent {
 
 /// Request and install the Sintel license on a freshly loaded CDM.
 pub fn license(c: &mut Cdm) -> Result<()> {
-    let ch = c.license_challenge(&B64.decode(PSSH)?)?;
+    license_for(c, &B64.decode(PSSH)?)
+}
+
+/// Request and install a license for the Widevine PSSH box `pssh` from the no-auth proxy.
+pub fn license_for(c: &mut Cdm, pssh: &[u8]) -> Result<()> {
+    let ch = c.license_challenge(pssh)?;
     let mut lic = Vec::new();
     agent().post(LICENSE_URL).send_bytes(&ch)?.into_reader().read_to_end(&mut lic)?;
     c.update(&lic)
 }
+
+/// Shaka "Angel One" (60 s, 5 audio languages): for the audio track switch test (G6-SEEK).
+/// Single files with a sidx (SegmentBase indexRange), like Sintel.
+pub const ANGEL_BASE: &str = "https://storage.googleapis.com/shaka-demo-assets/angel-one-widevine/";
+pub const ANGEL_MPD: &str = "https://storage.googleapis.com/shaka-demo-assets/angel-one-widevine/dash.mpd";
+
+/// One audio language of a test title.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AudioTrack {
+    pub lang: String,
+    pub url: String,
+}
+
+/// A test title for the engine: one H.264 video file, AAC audio files, the Widevine PSSH.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Content {
+    pub name: String,
+    pub video: String,
+    /// Never empty.
+    pub audio: Vec<AudioTrack>,
+    pub pssh: Vec<u8>,
+}
+
+/// Sintel 1080p and its English audio (no download needed).
+pub fn sintel() -> Content {
+    Content {
+        name: "sintel".into(),
+        video: VIDEO_1080P.into(),
+        audio: vec![AudioTrack { lang: "en".into(), url: AUDIO_EN.into() }],
+        pssh: B64.decode(PSSH).expect("PSSH constant is base64"),
+    }
+}
+
+/// Download the Angel One manifest and list its video, audio tracks and PSSH.
+pub fn angel() -> Result<Content> {
+    parse_content("angel", ANGEL_BASE, &agent().get(ANGEL_MPD).call()?.into_string()?)
+}
+
+/// Content of a DASH manifest: the highest-bandwidth `video/mp4` H.264 representation; per
+/// `contentType="audio"` AdaptationSet with a `lang`, its first `audio/mp4` representation
+/// with 2 channels (else its first `audio/mp4` one), in manifest order; the first `cenc:pssh`
+/// in a Widevine `ContentProtection` (an error when there is none: no fallback to an other
+/// DRM system's PSSH). WebM representations are skipped (the engine reads fMP4 only).
+pub fn parse_content(name: &str, base: &str, mpd: &str) -> Result<Content> {
+    let set = Regex::new(r#"(?s)<AdaptationSet\b([^>]*)>(.*?)</AdaptationSet>"#).unwrap();
+    let rep = Regex::new(r#"(?s)<Representation\b([^>]*)>(.*?)</Representation>"#).unwrap();
+    let attr = |a: &str, k: &str| Regex::new(&format!(r#"\b{k}="([^"]*)""#)).unwrap().captures(a).map(|c| c[1].to_string());
+    let base_url = Regex::new(r"<BaseURL>([^<]+)</BaseURL>").unwrap();
+    // Lazy attributes: a self-closing element ends at its own `/>`.
+    let cp = Regex::new(r#"(?s)<ContentProtection\b([^>]*?)(?:/>|>(.*?)</ContentProtection>)"#).unwrap();
+    let pssh = Regex::new(r"<cenc:pssh>([^<]+)</cenc:pssh>").unwrap();
+    let mut video: Option<(u64, String)> = None;
+    let mut audio = Vec::new();
+    for s in set.captures_iter(mpd) {
+        let kind = attr(&s[1], "contentType").unwrap_or_default();
+        let reps: Vec<(String, String)> = rep
+            .captures_iter(&s[2])
+            .filter(|r| attr(&r[1], "mimeType").is_some_and(|m| m == format!("{kind}/mp4")))
+            .filter_map(|r| Some((r[0].to_string(), format!("{base}{}", base_url.captures(&r[2])?[1].trim()))))
+            .collect();
+        match kind.as_str() {
+            "video" => {
+                for (r, url) in &reps {
+                    let bw = attr(r, "bandwidth").and_then(|b| b.parse().ok()).unwrap_or(0);
+                    if attr(r, "codecs").is_some_and(|c| c.starts_with("avc1")) && video.as_ref().is_none_or(|(b, _)| bw > *b) {
+                        video = Some((bw, url.clone()));
+                    }
+                }
+            }
+            "audio" => {
+                let Some(lang) = attr(&s[1], "lang") else { continue };
+                let stereo = reps.iter().find(|(r, _)| r.contains(r#"<AudioChannelConfiguration"#) && r.contains(r#"value="2""#));
+                if let Some((_, url)) = stereo.or(reps.first()) {
+                    audio.push(AudioTrack { lang, url: url.clone() });
+                }
+            }
+            _ => {}
+        }
+    }
+    let video = video.ok_or_else(|| anyhow::anyhow!("{name}: no H.264 video/mp4 representation in the manifest"))?.1;
+    if audio.is_empty() {
+        anyhow::bail!("{name}: no audio/mp4 track in the manifest");
+    }
+    let pssh = cp
+        .captures_iter(mpd)
+        .filter(|c| attr(&c[1], "schemeIdUri").is_some_and(|u| u.eq_ignore_ascii_case(WIDEVINE_SCHEME)))
+        .find_map(|c| Some(pssh.captures(c.get(2)?.as_str())?[1].to_string()))
+        .ok_or_else(|| anyhow::anyhow!("{name}: no Widevine cenc:pssh in the manifest"))?;
+    Ok(Content { name: name.into(), video, audio, pssh: B64.decode(pssh.trim())? })
+}
+
+/// DASH `ContentProtection` scheme of Widevine (compared without case).
+const WIDEVINE_SCHEME: &str = "urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed";
 
 /// One WebVTT text track of the DASH manifest.
 #[derive(Debug, Clone, PartialEq)]
@@ -63,6 +161,55 @@ pub fn parse_text_tracks(mpd: &str) -> Vec<TextTrack> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn content_from_mpd() {
+        let mpd = r#"<MPD><Period>
+<AdaptationSet id="0" contentType="text" lang="en"><Representation mimeType="text/vtt"><BaseURL>s-en.webvtt</BaseURL></Representation></AdaptationSet>
+<AdaptationSet id="4" contentType="video"><ContentProtection schemeIdUri="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"><cenc:pssh>AAAA</cenc:pssh></ContentProtection>
+<Representation id="4" bandwidth="438388" codecs="avc1.42c01e" mimeType="video/mp4"><BaseURL>v-0144p.mp4</BaseURL></Representation>
+<Representation id="14" bandwidth="7673062" codecs="avc1.4d401f" mimeType="video/mp4"><BaseURL>v-0576p.mp4</BaseURL></Representation>
+</AdaptationSet>
+<AdaptationSet id="5" contentType="audio" lang="en">
+<Representation id="5" mimeType="audio/mp4"><AudioChannelConfiguration schemeIdUri="x" value="6"/><BaseURL>a-eng-6c.mp4</BaseURL></Representation>
+<Representation id="10" mimeType="audio/mp4"><AudioChannelConfiguration schemeIdUri="x" value="2"/><BaseURL>a-eng-2c.mp4</BaseURL></Representation>
+</AdaptationSet>
+<AdaptationSet id="6" contentType="audio" lang="es"><Representation id="6" mimeType="audio/mp4"><BaseURL>a-spa.mp4</BaseURL></Representation></AdaptationSet>
+<AdaptationSet id="10" contentType="video"><Representation id="15" bandwidth="9999999" codecs="vp09" mimeType="video/webm"><BaseURL>v.webm</BaseURL></Representation></AdaptationSet>
+<AdaptationSet id="11" contentType="audio" lang="it"><Representation id="7" mimeType="audio/webm"><BaseURL>a-ita.webm</BaseURL></Representation></AdaptationSet>
+</Period></MPD>"#;
+        let c = parse_content("t", "B/", mpd).unwrap();
+        assert_eq!(c.video, "B/v-0576p.mp4");
+        assert_eq!(
+            c.audio,
+            vec![AudioTrack { lang: "en".into(), url: "B/a-eng-2c.mp4".into() }, AudioTrack { lang: "es".into(), url: "B/a-spa.mp4".into() }]
+        );
+        assert_eq!(c.pssh, vec![0, 0, 0]);
+        assert!(parse_content("t", "B/", "<MPD></MPD>").is_err());
+    }
+
+    #[test]
+    fn pssh_only_from_widevine() {
+        let audio = r#"<AdaptationSet contentType="audio" lang="en"><Representation mimeType="audio/mp4"><BaseURL>a.mp4</BaseURL></Representation></AdaptationSet>"#;
+        let video = |cp: &str| {
+            format!(
+                r#"<MPD><AdaptationSet contentType="video">{cp}<Representation bandwidth="1" codecs="avc1.4d401f" mimeType="video/mp4"><BaseURL>v.mp4</BaseURL></Representation></AdaptationSet>{audio}</MPD>"#
+            )
+        };
+        let common = r#"<ContentProtection schemeIdUri="urn:mpeg:dash:mp4protection:2011" value="cenc"/>"#;
+        let playready = r#"<ContentProtection schemeIdUri="urn:uuid:9a04f079-9840-4286-ab92-e65be0885f95" value="MSPR 2.0"><cenc:pssh>BBBB</cenc:pssh></ContentProtection>"#;
+        let widevine = r#"<ContentProtection schemeIdUri="URN:UUID:EDEF8BA9-79D6-4ACE-A3C8-27DCD51D21ED"><cenc:pssh>AAAA</cenc:pssh></ContentProtection>"#;
+        // PlayReady first: the Widevine PSSH is taken (scheme compared without case).
+        let c = parse_content("t", "B/", &video(&format!("{common}{playready}{widevine}"))).unwrap();
+        assert_eq!(c.pssh, vec![0, 0, 0]);
+        // Only PlayReady: an error, not the PlayReady PSSH.
+        let e = parse_content("t", "B/", &video(&format!("{common}{playready}"))).unwrap_err();
+        assert!(e.to_string().contains("no Widevine cenc:pssh"), "{e}");
+        // A Widevine element without a PSSH, then one with it.
+        let empty = r#"<ContentProtection schemeIdUri="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"/>"#;
+        let c = parse_content("t", "B/", &video(&format!("{empty}{playready}{widevine}"))).unwrap();
+        assert_eq!(c.pssh, vec![0, 0, 0]);
+    }
 
     #[test]
     fn text_tracks_from_mpd() {

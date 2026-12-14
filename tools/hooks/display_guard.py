@@ -24,6 +24,17 @@ for seg in re.split(r"[;&|\n]+", cmd):
     if PAT.search(seg):
         gui = True
 root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+# Netflix playback (nfplay play requests a license) only under the lead-granted lease lock.
+NETFLIX = re.compile(r"\bnfplay(-rc)?\b\S*\s+(.*\s)?play\b|--bin\s+nfplay\b.*\splay\b")
+if any(NETFLIX.search(seg) and seg.strip().split()[0] not in READONLY
+       for seg in re.split(r"[;&|\n]+", cmd) if seg.strip()) and "tools/nflease.py run" not in cmd:
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+        "permissionDecisionReason": (
+            "使用者要求：Netflix license 只由 lead 發放，同一時間只能 1 個。播放要先向 lead 申請租約"
+            "（herdr agent prompt w1A:p8 \"NETFLIX 申請 <TaskID>\"），收到核准後用 "
+            f"{root}/tools/nflease.py run -- {root}/tools/headless.sh <nfplay> play <id> 執行；播完執行 {root}/tools/nflease.py return。"
+            "只有 lead 能執行 nflease.py grant／revoke。")}}, ensure_ascii=False))
+    sys.exit(0)
 main_wrapper = root + "/tools/headless.sh"
 ok = main_wrapper in cmd or (os.path.realpath(inp.get("cwd", "")) == root and "tools/headless.sh" in cmd)
 if not gui or ok:

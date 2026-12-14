@@ -1,11 +1,14 @@
-//! test-play [secs] [--sub-lang <lang>] [--subs <file.vtt>]...: Sintel 1080p video + English
-//! audio, video synced to the audio clock, with the full playback screen (`ui`).
-//! Subtitles: the Sintel manifest tracks, plus each `--subs` file (language = file stem).
+//! test-play [secs] [--content sintel|angel] [--sub-lang <lang>] [--subs <file.vtt>]...:
+//! public test content with the full playback screen (`ui`), video synced to the audio clock.
+//! `sintel` (default): Sintel 1080p + English audio. `angel`: Shaka Angel One, 5 audio
+//! languages (audio track switch test, REQ-PLAY-060, 061).
+//! Subtitles: the Sintel manifest tracks (sintel only), plus each `--subs` file (language = file stem).
 //! The default language is `--sub-lang`, else `NFVIEW_SUB_LANG`, else `zh-Hant`.
 //! Env: NFVIEW_NO_AUDIO=1 (monotonic clock), NFVIEW_INJECT_DECODE_ERR=<fragment no.,...>,
 //! NFVIEW_UI_LAYOUT=1 (print control bar widget rectangles, for test automation),
+//! NFVIEW_INJECT_NET_ERR=<start s>:<duration s>[:<scope>] (see `netinject`),
 //! NFVIEW_UI_SCRIPT="<secs>:<action>;..." (test input: key=<name>, menu=subs|audio,
-//! sub=<lang>|off; see `ui::parse_script`),
+//! sub=<lang>|off, seek=<secs>, track=<lang>; see `ui::parse_script`),
 //! NFVIEW_SUBS_LIST_DELAY_MS=<ms> (wait before the manifest download of the subtitle list,
 //! to test a slow network).
 //! The manifest is read in a background thread after the window opens; `--subs` files are
@@ -21,13 +24,16 @@ use std::time::Duration;
 const DEFAULT_SUB_LANG: &str = "zh-Hant";
 
 pub fn run(args: &[String]) -> Result<()> {
+    nfplay::netinject::init();
     let mut secs = 60.0;
     let mut sub_lang = std::env::var("NFVIEW_SUB_LANG").ok().filter(|s| !s.is_empty());
     let mut files: Vec<PathBuf> = Vec::new();
+    let mut content_name = "sintel".to_string();
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--sub-lang" => sub_lang = Some(it.next().ok_or_else(|| anyhow!("--sub-lang needs a value"))?.clone()),
+            "--content" => content_name = it.next().ok_or_else(|| anyhow!("--content needs sintel or angel"))?.clone(),
             "--subs" => files.push(it.next().ok_or_else(|| anyhow!("--subs needs a file"))?.into()),
             _ if !a.starts_with("--") => secs = a.parse().with_context(|| format!("bad secs: {a}"))?,
             _ => bail!("unknown option: {a}"),
@@ -48,7 +54,15 @@ pub fn run(args: &[String]) -> Result<()> {
         eprintln!("[test-play] injecting decode errors at video fragments {inject:?}");
     }
     let no_audio = std::env::var("NFVIEW_NO_AUDIO").is_ok_and(|v| v == "1");
-    let (engine, view) = Engine::start(Options { limit_secs: secs, no_audio, inject_decode_err: inject })?;
+    let content = match content_name.as_str() {
+        "sintel" => testcontent::sintel(),
+        "angel" => testcontent::angel()?,
+        x => bail!("--content {x}: use sintel or angel"),
+    };
+    let sintel = content.name == "sintel";
+    let audio: Vec<String> = content.audio.iter().map(|t| t.lang.clone()).collect();
+    eprintln!("[test-play] content={} audio tracks: {}", content.name, audio.join(" "));
+    let (engine, view) = Engine::start(Options { limit_secs: secs, no_audio, inject_decode_err: inject, content })?;
 
     // The engine threads are already downloading; the manifest only lists the subtitles.
     // It is read in the ui's background thread, so a slow network does not hold the window.
@@ -72,9 +86,9 @@ pub fn run(args: &[String]) -> Result<()> {
     let cfg = ui::Config {
         title: "nfview test-play".into(),
         subs: external,
-        subs_later: Some(Box::new(manifest_subs)),
+        subs_later: if sintel { Some(Box::new(manifest_subs)) } else { None },
         sub_lang: sub_lang.unwrap_or_else(|| DEFAULT_SUB_LANG.into()),
-        audio: vec!["en".into()],
+        audio,
     };
     let res = ui::run(view, cfg);
     // Stop the engine and wait until the CDM thread has dropped the Cdm before main

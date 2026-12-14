@@ -6,8 +6,11 @@
 //! "Busy" at the 1st press: something has to be finished before the exit, so a license can be
 //! held: an engine runs (its stopper is set), or a playback start runs (browse "準備播放…", a
 //! cancelled start not joined yet, the first start or a retry of `play`; DEF-BROWSE-CTRLC).
-//! Not busy at the 1st press (browse page, Failed screen, before the license request) the 2nd
-//! press exits at once, as before. The handlers only use atomics here (no lock, no wait).
+//! `play` is busy during all of its `play()`, also on its Failed screen ("無法播放：" after a
+//! failed retry): there the 2nd press only prints a message, the 3rd exits.
+//! Not busy at the 1st press (browse page, also with the "無法播放：" notice of a failed browse
+//! start; `play` before its license request) the 2nd press exits at once, as before. The
+//! handlers only use atomics here (no lock, no wait).
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 

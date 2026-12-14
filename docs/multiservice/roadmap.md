@@ -38,7 +38,7 @@
 
 | 順序 | 服務 | 用戶數 | 指標 | 時間點 | 來源 | 地區 | DRM（待研究確認） | 備註 |
 |---|---|---|---|---|---|---|---|---|
-| 1 | YouTube（一般影片、電影租借、Premium） | 不依用戶數 | — | — | — | 台灣、美國 | 一般影片沒有加密，租借影片用 Widevine | 使用者決定排第 1（2026-12-14），取代「排最後」。研究任務 R-youtube。參考：Music 加 Premium 付費 1.5 億以上（Alphabet，2026-10） |
+| 1 | YouTube（一般影片、電影租借、Premium） | 不依用戶數 | — | — | — | 台灣、美國 | 一般影片沒有加密，租借影片用 Widevine | 使用者決定排第 1（2026-12-14），取代「排最後」。研究任務 R-youtube。參考：Music 加 Premium 付費 1.5 億以上（Alphabet，2026-10）。第 1 版用免費帳號，廣告照原樣播放（lead 決定 71（dff29be，2026-12-15），使用者沒有 Premium）。研究 R-youtube-free |
 | 2 | Prime Video | 2 億以上 | 付費會員（Prime 整體，不只影音） | 2021-04 | Amazon 股東信（官方最後一次公布） | 台灣、美國 | Widevine | 另有廣告方案每月 3.15 億觀看人（Amazon，2025-11），不是訂閱數 |
 | 3 | HBO Max | 1.40 億以上 | 付費訂閱 | 2026-03-31 | WBD Q1 2026 財報 https://www.sec.gov/Archives/edgar/data/0001437107/000143710726000055/a991wbd1q26earningsrelea.htm | 台灣、美國 | Widevine | |
 | 4 | Viki | 1.27 億以上 | 其他：註冊使用者 | 2026-10-14 | Rakuten Viki 新聞稿 https://www.morningstar.com/news/pr-newswire/20261014sf71788/k-pop-sensation-le-sserafim-headlines-new-brand-campaign-for-asian-entertainment-streamer-rakuten-viki | 台灣、美國 | ? | 用註冊數排序，排名可能偏高 |
@@ -99,4 +99,4 @@
 - 研究結論是不可行時，在 3.2 節該服務的備註寫「不可行」與原因，順序移到最後。
 - 美國限定的服務：研究照順序做。開發任務等使用者能實測才派。不能實測的驗收項目判 Redo。
 - 直播功能（Pluto TV 的頻道、LiTV 的頻道）要另做架構研究。同一服務的隨選內容可以先做。
-- 第 1 個用到 libav 解碼（沒有加密的內容）的服務，它的開發任務是 REQ-CLR-001～007 的里程碑。依新順序暫定改成 YouTube 的一般影片（原本暫定 Tubi）。R-youtube 確認一般影片沒有加密（lead 決定 68）。里程碑維持 YouTube，條件是 T13 成立。T13 不成立時 YouTube 暫停，里程碑改回 Tubi，pm 通知 sa。
+- 第 1 個用到 libav 解碼（沒有加密的內容）的服務，它的開發任務是 REQ-CLR-001～007 的里程碑。依新順序暫定改成 YouTube 的一般影片（原本暫定 Tubi）。R-youtube 確認一般影片沒有加密（lead 決定 68）。里程碑暫時維持 YouTube（lead 決定 71（dff29be，2026-12-15））。R-youtube-free 判定不可行時，里程碑改回 Tubi，pm 通知 sa。

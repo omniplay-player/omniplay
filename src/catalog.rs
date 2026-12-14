@@ -4,6 +4,7 @@
 //! Responses stay in memory only (REQ-BRW-071). Errors and log lines never contain cookies,
 //! `authURL`, response bodies or image URL query strings (REQ-BRW-070).
 
+use crate::catalog_gql::{self, GqlError};
 use crate::msl::{self, Cookies, Site, SiteError};
 use crate::netinject::{self, Scope};
 use serde_json::{json, Value};
@@ -607,26 +608,69 @@ impl Catalog {
         Ok(page)
     }
 
-    /// Up to 47 results; an empty page means no result.
+    /// Up to 47 results in one page (`next` is None); an empty page means no result.
+    /// Ids come from the GraphQL search (docs/catalog/api.md 2.5), titles and posters from the
+    /// Falcor `videos` paths, in GraphQL order. A GraphQL failure is an error, never an empty page.
     pub fn search(&self, term: &str, from: u32) -> Res<Page<TitleRef>> {
         let term = term.trim();
-        if term.is_empty() || from >= SEARCH_MAX {
+        if term.is_empty() || from != 0 {
             return Ok(Page { items: Vec::new(), next: None });
         }
         let key = (term.to_string(), from);
         if let Some(c) = self.lock().search.get(&key).filter(|c| self.fresh(c.at, TTL_SEARCH)) {
             return Ok(c.value.clone());
         }
-        let to = (from + PAGE - 1).min(SEARCH_MAX - 1);
-        let by_term = format!("|{term}");
-        let paths = item_paths(json!(["search", "byTerm", by_term, "titles", SEARCH_MAX, {"from": from, "to": to}]), POSTER.0);
-        let g = self.path_request("search", &paths)?;
-        let list = get_path(&g, &["search", "byTerm", &by_term, "titles", &SEARCH_MAX.to_string()]);
-        let (items, count) = list.map(|l| parse_titles(&g, l)).unwrap_or_default();
-        let next = (count as u32 > to - from && to + 1 < SEARCH_MAX).then_some(to + 1);
-        let page = Page { items, next };
+        let mut ids = self.search_ids(term)?;
+        ids.truncate(SEARCH_MAX as usize);
+        let items = if ids.is_empty() { Vec::new() } else { self.search_titles(&ids)? };
+        let page = Page { items, next: None };
         self.lock().search.insert(key, Cached { at: self.now(), value: page.clone() });
         Ok(page)
+    }
+
+    /// GraphQL `SearchPageQueryResults`: title ids in answer order. HTTP 404 or 401 re-reads
+    /// `/browse` and tries once more, as `path_request`.
+    fn search_ids(&self, term: &str) -> Res<Vec<u64>> {
+        let body = catalog_gql::search_body(term);
+        let mut refreshed = false;
+        loop {
+            let headers = catalog_gql::headers(&msl::read_site(&self.site), &self.cookies);
+            let (code, text) = self.post_retry("search", catalog_gql::URL, &headers, &body)?;
+            match code {
+                200 => {
+                    return catalog_gql::parse_search(&text).map_err(|e| match e {
+                        GqlError::Parse(m) => CatalogError::Parse(format!("search: GraphQL {m}")),
+                        GqlError::Errors(m) => CatalogError::Api(format!("search: GraphQL error: {m}")),
+                    })
+                }
+                401 | 404 if !refreshed => {
+                    (self.log)(&format!("[catalog] search: GraphQL HTTP {code}, reading /browse again"));
+                    self.refresh_site()?;
+                    refreshed = true;
+                }
+                c => return Err(CatalogError::Api(format!("search: GraphQL HTTP {c}"))),
+            }
+        }
+    }
+
+    /// Titles and posters of `ids` (Falcor `videos`), in the order of `ids`. Ids without a
+    /// `videos` entry are dropped and logged with the graph key names only.
+    fn search_titles(&self, ids: &[u64]) -> Res<Vec<TitleRef>> {
+        let keys: Vec<String> = ids.iter().map(u64::to_string).collect();
+        let paths = vec![json!(["videos", keys, ITEM_FIELDS]), json!(["videos", keys, "boxarts", POSTER.0, "jpg"])];
+        let g = self.path_request("search", &paths)?;
+        let items: Vec<TitleRef> =
+            keys.iter().filter_map(|k| parse_title(&g, &json!({"$type": "ref", "value": ["videos", k]}))).collect();
+        if items.len() < ids.len() {
+            let top: Vec<&str> = g.as_object().map(|o| o.keys().map(String::as_str).collect()).unwrap_or_default();
+            (self.log)(&format!(
+                "[catalog] search: {} of {} ids without videos entry (graph keys: {})",
+                ids.len() - items.len(),
+                ids.len(),
+                top.join(",")
+            ));
+        }
+        Ok(items)
     }
 
     /// The `continueWatching` row of the current home (fetched if needed), with its first page.
@@ -963,10 +1007,13 @@ mod tests {
     }
 
     type Handler = dyn Fn(&[Value]) -> Result<(u16, String), String> + Send + Sync;
+    /// GraphQL handler: the parsed JSON body and the headers.
+    type GqlHandler = dyn Fn(&Value, &[(&str, String)]) -> Result<(u16, String), String> + Send + Sync;
 
-    /// Fake HTTP layer: decodes the posted paths, counts requests and `/browse` reads.
+    /// Fake HTTP layer: decodes the posted paths (or GraphQL body), counts requests and `/browse` reads.
     struct Fake {
         handler: Box<Handler>,
+        gql: Box<GqlHandler>,
         posts: Arc<AtomicUsize>,
         sites: Arc<AtomicUsize>,
         bodies: Arc<Mutex<Vec<String>>>,
@@ -990,10 +1037,13 @@ mod tests {
 
     impl Http for Fake {
         fn post(&self, url: &str, headers: &[(&str, String)], body: &str) -> Result<(u16, String), String> {
-            assert!(url.ends_with(&format!("/pathEvaluator?{QUERY}")), "{url}");
             assert!(headers.iter().any(|(k, v)| *k == "x-netflix.request.client.user.guid" && v == "GUID1"));
             self.posts.fetch_add(1, Ordering::SeqCst);
             self.bodies.lock().unwrap().push(body.to_string());
+            if url == catalog_gql::URL {
+                return (self.gql)(&serde_json::from_str(body).expect("GraphQL body is JSON"), headers);
+            }
+            assert!(url.ends_with(&format!("/pathEvaluator?{QUERY}")), "{url}");
             let paths: Vec<Value> = body
                 .split('&')
                 .filter_map(|kv| kv.strip_prefix("path="))
@@ -1028,13 +1078,20 @@ mod tests {
     }
 
     fn fake(h: impl Fn(&[Value]) -> Result<(u16, String), String> + Send + Sync + 'static) -> T {
+        fake_gql(|_, _| panic!("unexpected GraphQL request"), h)
+    }
+
+    fn fake_gql(
+        gql: impl Fn(&Value, &[(&str, String)]) -> Result<(u16, String), String> + Send + Sync + 'static,
+        h: impl Fn(&[Value]) -> Result<(u16, String), String> + Send + Sync + 'static,
+    ) -> T {
         let posts = Arc::new(AtomicUsize::new(0));
         let sites = Arc::new(AtomicUsize::new(0));
         let bodies = Arc::new(Mutex::new(Vec::new()));
         let now = Arc::new(Mutex::new(Instant::now()));
         let logs = Arc::new(Mutex::new(Vec::new()));
         let shared = msl::shared(site("https://example.invalid/api", "v1"));
-        let http = Fake { handler: Box::new(h), posts: posts.clone(), sites: sites.clone(), bodies: bodies.clone() };
+        let http = Fake { handler: Box::new(h), gql: Box::new(gql), posts: posts.clone(), sites: sites.clone(), bodies: bodies.clone() };
         let n = now.clone();
         let l = logs.clone();
         let cat = Catalog::with_parts(
@@ -1373,37 +1430,163 @@ mod tests {
         assert_eq!((e.items[1].number, e.items[1].bookmark_s, e.items[1].credits_offset_s, e.items[1].still.clone()), (2, None, None, None));
     }
 
+    /// A GraphQL search answer: `sections` of (typename, [(entity typename, videoId)]).
+    fn gql_answer(sections: &[(&str, &[(&str, Value)])]) -> Result<(u16, String), String> {
+        let edges: Vec<Value> = sections
+            .iter()
+            .map(|(t, es)| {
+                let es: Vec<Value> = es
+                    .iter()
+                    .map(|(et, id)| json!({"node": {"displayString": "x", "unifiedEntity": {"__typename": et, "videoId": id}}}))
+                    .collect();
+                json!({"node": {"__typename": t, "entities": {"edges": es}}})
+            })
+            .collect();
+        Ok((200, json!({"data": {"page": {"sections": {"edges": edges}}}}).to_string()))
+    }
+
+    /// Falcor answer with the `videos` asked for in the first path.
+    fn videos_answer(p: &[Value]) -> Result<(u16, String), String> {
+        let mut videos = serde_json::Map::new();
+        for k in p[0][1].as_array().unwrap() {
+            let id: u64 = k.as_str().unwrap().parse().unwrap();
+            videos.insert(k.as_str().unwrap().into(), video(id, if id % 2 == 1 { "show" } else { "movie" }));
+        }
+        ok(json!({ "videos": videos }))
+    }
+
     #[test]
-    fn search_results_paging_and_empty() {
+    fn search_graphql_request_order_and_titles() {
         let term = "a&b+100% 中文";
-        let t = fake(move |p| {
-            let key = p[0][2].as_str().unwrap().to_string();
-            if key == "|zzqqxx123" {
-                return ok(json!({}));
-            }
-            assert_eq!(key, format!("|{term}"), "term survives form encoding");
-            assert_eq!(p[0][4], json!(47));
-            let r = &p[0][5];
-            let (from, to) = (r["from"].as_u64().unwrap() as usize, r["to"].as_u64().unwrap() as usize);
-            let mut videos = serde_json::Map::new();
-            let node = list_node(7000, from, to - from + 1, &mut videos);
-            ok(json!({
-                "search": {"byTerm": {key: {"titles": {"47": rf(json!(["search", "byReference", "R1"]))}}},
-                           "byReference": {"R1": node}},
-                "videos": videos
-            }))
-        });
-        let p0 = t.cat.search(term, 0).unwrap();
-        assert_eq!((p0.items.len(), p0.next), (45, Some(45)));
-        let p1 = t.cat.search(term, 45).unwrap();
-        assert_eq!((p1.items.len(), p1.next), (2, None), "47 results at most");
-        assert_eq!(p1.items[1].id, 7046);
+        let t = fake_gql(
+            move |b, h| {
+                assert_eq!(b["operationName"], "SearchPageQueryResults");
+                assert_eq!(b["extensions"]["persistedQuery"], json!({"id": "8d902979-56f2-4886-8c16-f8910f6b52ee", "version": 102}));
+                assert_eq!(b["variables"]["searchTerm"], term, "term sent as is");
+                assert_eq!(b["variables"]["pageSize"], 48);
+                assert!(b["variables"]["endCursor"].is_null() && b["variables"]["selectedSuggestionId"].is_null());
+                assert_eq!(b["variables"]["options"]["session"]["id"].as_str().unwrap().len(), 36);
+                assert!(h.iter().any(|(k, v)| *k == "Content-Type" && v == "application/json"));
+                assert!(h.iter().any(|(k, v)| *k == "Cookie" && v.contains(COOKIE_VAL)));
+                assert!(!h.iter().any(|(k, _)| k.starts_with("X-Netflix.")), "empty Site values are not sent");
+                gql_answer(&[
+                    ("PinotListSection", &[("Movie", json!(9999))]),
+                    (
+                        "PinotGallerySection",
+                        &[
+                            ("Show", json!(7003)),
+                            ("Game", json!(8000)),
+                            ("Movie", json!(7002)),
+                            ("Show", json!(7003)),
+                            ("Person", json!(8001)),
+                            ("Movie", json!("7004")),
+                        ],
+                    ),
+                ])
+            },
+            |p| {
+                assert_eq!(p.len(), 2);
+                assert_eq!(p[0], json!(["videos", ["7003", "7002", "7004"], ITEM_FIELDS]));
+                assert_eq!(p[1], json!(["videos", ["7003", "7002", "7004"], "boxarts", "_665x375", "jpg"]));
+                videos_answer(p)
+            },
+        );
+        let page = t.cat.search(term, 0).unwrap();
+        let got: Vec<(u64, Kind, &str)> = page.items.iter().map(|i| (i.id, i.kind, i.title.as_str())).collect();
+        assert_eq!(got, vec![(7003, Kind::Show, "Title 7003"), (7002, Kind::Movie, "Title 7002"), (7004, Kind::Movie, "Title 7004")]);
+        assert!(page.items[0].poster.is_some());
+        assert_eq!(page.next, None, "one page");
+        assert_eq!(t.posts(), 2);
+        let gql_body = t.bodies.lock().unwrap()[0].clone();
+        assert!(!gql_body.contains(AUTH) && !gql_body.contains("authURL"), "{gql_body}");
+        // Cached; other pages and empty terms send nothing.
+        assert_eq!(t.cat.search(term, 0).unwrap(), page);
+        assert!(t.cat.search(term, 45).unwrap().items.is_empty());
+        assert!(t.cat.search("  ", 0).unwrap().items.is_empty());
+        assert_eq!(t.posts(), 2);
+    }
+
+    #[test]
+    fn search_graphql_limit_and_missing_videos() {
+        let ids: Vec<(&str, Value)> = (1..=60).map(|i| ("Movie", json!(i))).collect();
+        let t = fake_gql(
+            move |_, _| gql_answer(&[("PinotGallerySection", &ids)]),
+            |p| {
+                let asked = p[0][1].as_array().unwrap();
+                assert_eq!(asked.len(), 47, "SEARCH_MAX ids");
+                // Netflix gives no entry for id 5.
+                let mut r: Value = serde_json::from_str(&videos_answer(p).unwrap().1).unwrap();
+                r["jsonGraph"]["videos"].as_object_mut().unwrap().remove("5");
+                Ok((200, r.to_string()))
+            },
+        );
+        let page = t.cat.search("many", 0).unwrap();
+        assert_eq!(page.items.len(), 46);
+        assert_eq!((page.items[3].id, page.items[4].id), (4, 6));
+        let logs = t.logs.lock().unwrap().join("\n");
+        assert!(logs.contains("[catalog] search: 1 of 47 ids without videos entry (graph keys: videos)"), "{logs}");
+    }
+
+    #[test]
+    fn search_graphql_empty_and_errors() {
+        // No sections: an empty page, no Falcor request.
+        let t = fake_gql(|_, _| gql_answer(&[]), |_| panic!("no Falcor request"));
         let none = t.cat.search("zzqqxx123", 0).unwrap();
         assert!(none.items.is_empty() && none.next.is_none());
-        assert_eq!(t.cat.search("  ", 0).unwrap().items.len(), 0);
-        assert_eq!(t.posts(), 3, "empty term sends nothing");
-        let body = t.bodies.lock().unwrap()[0].clone();
-        assert!(!body.contains('&') || body.split('&').all(|kv| kv.starts_with("path=") || kv.starts_with("authURL=")), "{body}");
+        assert_eq!(t.posts(), 1);
+        // Only non-title entities: also empty.
+        let t = fake_gql(|_, _| gql_answer(&[("PinotGallerySection", &[("Game", json!(1))])]), |_| panic!("no Falcor request"));
+        assert!(t.cat.search("game", 0).unwrap().items.is_empty());
+
+        // HTTP 400: an error with the code, no secret anywhere.
+        let t = fake_gql(|_, _| Ok((400, format!("authURL={AUTH} NetflixId={COOKIE_VAL}"))), |_| panic!());
+        let e = t.cat.search("x", 0).unwrap_err();
+        assert_eq!(e, CatalogError::Api("search: GraphQL HTTP 400".into()));
+        let text = format!("{e} {e:?} {}", t.logs.lock().unwrap().join("\n"));
+        for s in [AUTH, COOKIE_VAL, "NetflixId", "GUID1"] {
+            assert!(!text.contains(s), "{s} in {text}");
+        }
+        assert_eq!(t.sites.load(Ordering::SeqCst), 0);
+
+        // GraphQL errors (for example an expired persisted query id): an error, not an empty page.
+        let t = fake_gql(
+            |_, _| {
+                let b = json!({"errors": [{"message": format!("bad {AUTH}"), "extensions": {"code": "PERSISTED_QUERY_NOT_FOUND"}}], "data": null});
+                Ok((200, b.to_string()))
+            },
+            |_| panic!(),
+        );
+        let e = t.cat.search("x", 0).unwrap_err();
+        assert_eq!(e, CatalogError::Api("search: GraphQL error: PERSISTED_QUERY_NOT_FOUND".into()));
+        assert!(!e.to_string().contains(AUTH));
+        // Not JSON / no data.page: a parse error.
+        let t = fake_gql(|_, _| Ok((200, "<html>".into())), |_| panic!());
+        assert_eq!(t.cat.search("x", 0), Err(CatalogError::Parse("search: GraphQL response is not JSON".into())));
+        // Nothing is cached after an error.
+        assert_eq!(t.cat.search("x", 0), Err(CatalogError::Parse("search: GraphQL response is not JSON".into())));
+        assert_eq!(t.posts(), 2);
+    }
+
+    #[test]
+    fn search_graphql_404_refreshes_site_once() {
+        let n = Arc::new(AtomicUsize::new(0));
+        let t = fake_gql(
+            move |_, _| match n.fetch_add(1, Ordering::SeqCst) {
+                0 => Ok((404, String::new())),
+                _ => gql_answer(&[("PinotGallerySection", &[("Show", json!(11))])]),
+            },
+            videos_answer,
+        );
+        assert_eq!(t.cat.search("x", 0).unwrap().items[0].id, 11);
+        assert_eq!((t.posts(), t.sites.load(Ordering::SeqCst)), (3, 1));
+        // 401 twice: one refresh, then the error.
+        let t = fake_gql(|_, _| Ok((401, String::new())), |_| panic!());
+        assert_eq!(t.cat.search("x", 0), Err(CatalogError::Api("search: GraphQL HTTP 401".into())));
+        assert_eq!((t.posts(), t.sites.load(Ordering::SeqCst)), (2, 1));
+        // Connection errors: 3 retries, then Network.
+        let t = fake_gql(|_, _| Err("catalog request failed".into()), |_| panic!());
+        assert_eq!(t.cat.search("x", 0), Err(CatalogError::Network));
+        assert_eq!(t.posts(), 4);
     }
 
     #[test]
@@ -1641,12 +1824,7 @@ mod tests {
 
     #[test]
     fn cache_ttl_with_clock() {
-        let t = fake(|p| {
-            if p[0][0] == "search" {
-                return ok(json!({}));
-            }
-            ok(json!({"videos": {"11111111": {"title": atom(json!("x"))}}}))
-        });
+        let t = fake_gql(|_, _| gql_answer(&[]), |_| ok(json!({"videos": {"11111111": {"title": atom(json!("x"))}}})));
         t.cat.details(11111111).unwrap();
         t.advance(TTL_DETAILS - Duration::from_secs(1));
         t.cat.details(11111111).unwrap();

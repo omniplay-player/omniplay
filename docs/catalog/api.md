@@ -373,26 +373,83 @@ path=<路徑1 JSON>&path=<路徑2 JSON>&...&authURL=<authURL>
 
 ### 2.5 搜尋
 
-來源：`dirbuilder/dir_path_requests.py:250-264`、`utils/data_types.py:178-203`、`utils/api_paths.py:32`。
+2026-12-14 改寫（DEF-SEARCH，issue #81）。Netflix 已把搜尋從 Falcor 移到 GraphQL persisted query。舊的 Falcor 路徑 `search.byTerm` 回 HTTP 200，但回應中沒有搜尋資料。
 
-請求：
+來源：`CastagnaIT/plugin.video.netflix` PR #1803（2026-08～09，未合併，分支 `Breezyslasher/plugin.video.netflix` `wip`），`resources/lib/services/nfsession/directorybuilder/dir_path_requests.py` 的 `_graphql_headers`、`_search_graphql_variables`、`_search_graphql_options`、`_post_graphql`、`_req_video_list_search_graphql`。本節只依它描述協定，不複製程式碼。實作在 `src/catalog_gql.rs`。
 
-```
-["search","byTerm","|<搜尋字>","titles",47,["id","name","requestId","trackIds"]]
-["search","byTerm","|<搜尋字>","titles",47,{"from":0,"to":44},"reference",[<欄位清單>]]
-```
+#### 2.5.1 第 1 步：GraphQL 取片名 id
 
-- 搜尋字前面加 `|`。
-- 第 5 段的 47 是結果數上限（`utils/api_paths.py:18`）。
+請求：`POST https://web.prod.cloud.netflix.com/graphql`，本文是 JSON。
 
-| jsonGraph 位置 | 內容 |
+| header | 值 |
 |---|---|
-| `search.byTerm."\|<搜尋字>".titles.47` | ref → `["search","byReference","<結果 id>"]` |
-| `search.byReference."<結果 id>"."<n>".reference` | 第 n 個結果，ref → `["videos","11111111"]` |
-| `search.byReference."<結果 id>".trackIds.value` | 進度回報與追蹤用 |
+| `Content-Type` | `application/json` |
+| `Accept` | `*/*` |
+| `Origin` | `https://www.netflix.com` |
+| `Referer` | `https://www.netflix.com/browse` |
+| `x-netflix.nq.stack` | `prod` |
+| `x-netflix.request.client.user.guid` | `Site.profile_guid` |
+| `Cookie`、`User-Agent` | 和 shakti 請求相同 |
+| `X-Netflix.browserVersion`、`X-Netflix.osName`、`X-Netflix.osVersion`、`X-Netflix.uiVersion` | `Site` 的 `browser_version`、`os_name`、`os_version`、`ui_version`。值是空字串時不送 |
 
-- 回應沒有 `search` 鍵，或 `byReference` 下的清單是空的，代表沒有結果（`utils/data_types.py:183-196`）。
-- 參考實作把搜尋結果快取 900 秒（`dirbuilder/dir_path_requests.py:250-251`）。
+本文不帶 `authURL`。
+
+| 本文欄位 | 值 |
+|---|---|
+| `operationName` | `SearchPageQueryResults` |
+| `extensions.persistedQuery` | `{"id":"8d902979-56f2-4886-8c16-f8910f6b52ee","version":102}` |
+| `variables.searchTerm` | 原字，不加 `\|`，不做 form encode |
+| `variables.pageSize` | `48` |
+| `variables.endCursor`、`variables.selectedSuggestionId` | `null` |
+| `variables.imageParamsForStandardBoxart` | `BOXSHOT`，300 x 420，`fallbackStrategy: STILL` |
+| `variables.imageParamsForCloudGameBoxart`、`imageParamsForMobileGameBoxart` | 遊戲圖片參數，342 x 192 |
+| `variables.options.pageCapabilities` | 可顯示的 section 與 entity 種類（`pinotGallery`、`pinotList`，`maxTotalSections: 2`） |
+| `variables.options.session.id` | 每次請求新的 UUID v4 |
+
+回應：
+
+| 位置 | 內容 |
+|---|---|
+| `data.page.sections.edges[].node.__typename` | 只讀 `PinotGallerySection`。`PinotListSection` 是建議字，略過 |
+| `….entities.edges[].node.unifiedEntity.__typename` | `Movie` 或 `Show` 才收。`Game`、類型、人物略過 |
+| `….entities.edges[].node.unifiedEntity.videoId` | 片名 id（數字或字串） |
+| `….entities.edges[].node.displayString` | 片名。我們不用，片名取自第 2 步 |
+| `errors[]` | 有任何一筆就是錯誤。只取 `extensions.code`，沒有時取 `message`，最多 80 字元 |
+
+- id 依回應順序排列，去掉重複，最多 47 個（`SEARCH_MAX`）。
+- 結果只有 1 頁，`next` 是 `None`。`from` 不是 0 時回傳空頁面，不送請求。
+- persisted query id 是 Netflix 網頁版的常數，網頁版改版時可能失效。失效時回應是 `errors` 或非 200，`search` 回傳錯誤，不會變成空結果。新的 id 要從網頁版取得。
+
+#### 2.5.2 第 2 步：Falcor 取片名與海報
+
+id 清單不是空的時，送 1 個 shakti `pathEvaluator` 請求（1.4 節格式）：
+
+```
+["videos",["<id1>","<id2>",…],["title","summary","runtime","bookmarkPosition"]]
+["videos",["<id1>","<id2>",…],"boxarts","_665x375","jpg"]
+```
+
+- 讀法和首頁排的片名相同（2.1.1 節）。結果依第 1 步的順序。
+- 回應中沒有 `videos.<id>` 的 id 會略過，並印一行 `[catalog] search: <n> of <m> ids without videos entry (graph keys: <頂層鍵名>)`。只印鍵名與數量。
+
+#### 2.5.3 錯誤處理
+
+| 情況 | 結果 |
+|---|---|
+| 連線錯誤 | 重試 3 次（1.7 節），之後 `CatalogError::Network` |
+| HTTP 401 或 404 | 重讀 `/browse` 1 次再送。第 2 次仍失敗：`CatalogError::Api("search: GraphQL HTTP <code>")` |
+| 其他非 200 | `CatalogError::Api("search: GraphQL HTTP <code>")` |
+| 200，有 `errors` | `CatalogError::Api("search: GraphQL error: <code 或 message 前 80 字元>")` |
+| 200，不是 JSON 或沒有 `data.page` | `CatalogError::Parse("search: GraphQL …")` |
+| 200，沒有 Movie、Show | 空頁面（沒有結果），不送第 2 步 |
+
+- GraphQL 失敗時不改回 Falcor 的 `search.byTerm`。舊路徑回空資料，使用者會誤判成「沒有結果」。
+- 錯誤訊息與 log 不含回應本文、cookie、`authURL`、profile guid。
+- 參考實作把搜尋結果快取 900 秒。我們的快取鍵是（搜尋字，`from`），TTL 15 分鐘，錯誤不快取。
+
+#### 2.5.4 舊的 Falcor 搜尋（2025-08，已失效）
+
+依 commit `7accc24`（`dirbuilder/dir_path_requests.py:250-264`）：`["search","byTerm","|<搜尋字>","titles",47,{"from":0,"to":44},"reference",[<欄位清單>]]`，結果在 `search.byTerm."|<搜尋字>".titles.47` → `search.byReference."<結果 id>"`。2026 年起回應中沒有這些資料，不再使用。
 
 ### 2.6 繼續觀看（書籤位置）
 

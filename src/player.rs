@@ -335,7 +335,7 @@ impl SignalState {
 
 static SIGNAL_STATE: SignalState = SignalState::new();
 
-/// A license is held (set after `negotiate` succeeds, cleared after its release).
+/// A license is held (set when `msl.license` returns a release link, cleared after its release).
 /// The signal handler only reads it, so it needs no lock.
 static LICENSE_HELD: AtomicBool = AtomicBool::new(false);
 

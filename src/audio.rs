@@ -86,8 +86,8 @@ impl AacDecoder {
                 let cap = swr_get_out_samples(self.swr, f.nb_samples).max(0) as usize;
                 let start = out.len();
                 out.resize(start + cap * OUT_CH, 0.0);
-                let mut optr = out.as_mut_ptr().add(start) as *mut u8;
-                let n = swr_convert(self.swr, &mut optr, cap as i32, f.extended_data as *mut *const u8, f.nb_samples);
+                let optr = out.as_mut_ptr().add(start) as *mut u8;
+                let n = swr_convert(self.swr, &optr, cap as i32, f.extended_data as *mut *const u8, f.nb_samples);
                 if n < 0 { bail!("swr_convert {n}"); }
                 out.truncate(start + n as usize * OUT_CH);
                 av_frame_unref(self.frame);

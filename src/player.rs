@@ -150,7 +150,7 @@ fn decode_video_stream(
     let mut info: Option<mp4::VideoInfo> = None;
     let mut header_sent = false;
     let mut pending: std::collections::BTreeMap<i64, cdm::VideoFrame> = Default::default();
-    let mut push = |f: cdm::VideoFrame, pending: &mut std::collections::BTreeMap<i64, cdm::VideoFrame>, keep: usize, header_sent: &mut bool, emit: &mut dyn FnMut(Vec<u8>) -> Result<()>| -> Result<()> {
+    let push = |f: cdm::VideoFrame, pending: &mut std::collections::BTreeMap<i64, cdm::VideoFrame>, keep: usize, header_sent: &mut bool, emit: &mut dyn FnMut(Vec<u8>) -> Result<()>| -> Result<()> {
         pending.insert(f.ts, f);
         while pending.len() > keep {
             let (_, f) = pending.pop_first().unwrap();
@@ -190,7 +190,7 @@ fn decode_video_stream(
                         v.extend_from_slice(&buf);
                         buf = v;
                         if s.subs.is_empty() && s.encrypted {
-                            s.subs = vec![param_sets.len() as u32, s.size as u32 - 0];
+                            s.subs = vec![param_sets.len() as u32, s.size as u32];
                             s.subs[1] = s.size as u32; // whole original sample encrypted
                             s.subs[0] = param_sets.len() as u32;
                         } else if !s.subs.is_empty() {
@@ -451,10 +451,9 @@ extern "C" fn s_open(user: *mut c_void, uri: *mut c_char, info: *mut StreamCbInf
                 Source::CdmDecode { fps, .. } => decode_video_stream(&mut r, &cdm, *fps, &mut emit),
             }
         })();
-        if let Err(e) = res {
-            if e.to_string() != "closed" {
-                eprintln!("[nfplay] stream {name}: {e:#}");
-            }
+        if let Err(e) = res
+            && e.to_string() != "closed" {
+            eprintln!("[nfplay] stream {name}: {e:#}");
         }
     });
     let s = Box::new(Stream { rx, cur: Vec::new(), pos: 0 });

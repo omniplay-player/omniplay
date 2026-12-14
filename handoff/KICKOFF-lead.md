@@ -727,3 +727,16 @@ G3-VIDEO（swe-2，最後驗收中）─┬─> G3-SYNC（swe-5）──> G5
 
 - TD-LOADGATE 已合併（b502547）。決定 51 的派工規則生效：拿著 `nfperf.lock` 量測時，其他 swe 不開始 `cargo build`。之後的派工單都寫這一條。已通知 swe-42、swe-43 合併 main 並改用 `tools/lowload.sh`。
 - DOC-MEASURE 派給 swe-52（issue #75），文件位置 `docs/workflow/measure.md`。只整理既有規則，矛盾列在「待決定」一節。
+
+### lead 決定 52：E123 驗收（REQ-PLAY-080、085）改用注入，真實帳號 E123 選做
+
+- 2026-12-14 qa 在網頁版播 2 個串流時執行 e1 兩次（第 2 次 14:27:03），都沒有 E123，license 正常取得與釋放。帳號的同時串流上限可能是 4 個，或網頁播放當時已暫停。
+- 注入已經存在，不用新增：`NFVIEW_FAKE_E123=<n>`（`src/testcontent.rs`，`docs/usage.md`）。只對公開測試內容有作用，不送請求到 Netflix。G7-RETRY 已用它驗過重試畫面與流程（`docs/qa/G7-RETRY.md`）。
+- 技術判斷：
+  - 注入涵蓋 E123 之後的路徑：中文訊息、結束、license 狀態、「重試」按鈕、同一個程序內重新取得 license。
+  - 注入不涵蓋「Netflix 真正的 E123 回應被解析成 E123」這一段。這一段只能用真實帳號驗證。
+- 做法：
+  - REQ-PLAY-080、085 的畫面與重試，用 `NFVIEW_FAKE_E123` 在測試內容上驗收。
+  - 真實帳號 E123 改為選做。使用者確認串流上限並在上限個裝置同時播放後，coordinator 通知 lead，lead 再排 e1、e2。
+  - 驗收條件的文字寫的是「先在網頁版播放占住名額」。改不改條件由 pm 與 sa 決定，lead 只提出技術判斷。
+- qa 先恢復 G7-PLAY 原排程（租約到 15:50）。

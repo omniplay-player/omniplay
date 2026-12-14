@@ -93,6 +93,7 @@ sa（REQ）→ pm（backlog Pending）→ lead（worktree＋交接單）→ swe-
 - 不讀取、不印出 `~/.config/nfplay/` 的內容（cookie、MSL 金鑰）。
 - 開發測試只用公開測試內容（`src/testcontent.rs` 的 Sintel）。Netflix 實測只由 qa 執行，同一時間只播一部，播完確認 license 已釋放。未釋放的 license 會占住播放名額（E123）。
 - 介面不使用 Netflix 的商標、logo 與品牌配色。
+- 測試視窗不可開在使用者桌面。開視窗的指令一律加 `tools/headless.sh` 前綴，例如 `tools/headless.sh ./target/release/nfview test-play 20`。它在私有的無頭 KWin 顯示上執行，仍用 GPU。不要截桌面的圖。hook 會擋下沒有加前綴的指令。
 
 ## 執行紀律
 

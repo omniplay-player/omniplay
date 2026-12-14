@@ -64,6 +64,8 @@ pub const SUB_FILE_MAX: u64 = 10 << 20;
 /// Neutral colours only (REQ-PLAY-115): dark grey bar, white text, light grey accent.
 const BAR_BG: Color32 = Color32::from_rgba_premultiplied(20, 20, 20, 225);
 const ACCENT: Color32 = Color32::from_gray(225);
+/// Back button under the mouse.
+const BACK_HOVER: Color32 = Color32::from_rgba_premultiplied(60, 60, 60, 235);
 const TRACK_BG: Color32 = Color32::from_gray(90);
 
 /// Where a subtitle track is read from.
@@ -1065,7 +1067,16 @@ impl Player {
 
     // ---- drawing ----
 
-    fn draw_bar(&mut self, ui: &mut egui::Ui, bar: Rect) {
+    /// The control bar, and the back button at `back` (embedded player).
+    fn draw_bar(&mut self, ui: &mut egui::Ui, bar: Rect, back: Option<Rect>) {
+        let mut rects: Vec<(&str, Rect)> = Vec::new();
+        if let Some(r) = back {
+            rects.push(("back", r));
+            if draw_back(ui, r).clicked() {
+                // Leaves fullscreen first; the browse page then releases the license.
+                self.close("button");
+            }
+        }
         let painter = ui.painter().clone();
         painter.rect_filled(bar, 0.0, BAR_BG);
         // Absorb clicks on the empty bar so they do not reach the video.
@@ -1110,7 +1121,6 @@ impl Player {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(Layout::left_to_right(Align::Center)));
         let ui = &mut child;
         let btn = |ui: &mut egui::Ui, text: &str, w: f32| ui.add(egui::Button::new(egui::RichText::new(text).size(18.0)).min_size(Vec2::new(w, 30.0)));
-        let mut rects: Vec<(&str, Rect)> = Vec::new();
 
         let paused = self.view.is_paused();
         let play = if self.view.ended() {
@@ -1446,13 +1456,15 @@ impl Player {
             self.ctx.set_cursor_icon(CursorIcon::None);
         }
         let bar = Rect::from_min_max(Pos2::new(area.left(), area.bottom() - BAR_HEIGHT), area.max);
+        // Back button, top left (REQ-BRW-024): only in the browse window, shown with the bar.
+        let back = self.embedded.then(|| back_rect(ui, area));
 
         // Video area: single click = pause (after the double-click wait), double click = fullscreen.
         let video_resp = ui.interact(area, Id::unique("video"), Sense::click());
         let pressed = self.ctx.input(|i| i.pointer.primary_pressed());
         let press_pos = self.ctx.input(|i| i.pointer.interact_pos());
         if pressed && video_resp.hovered() {
-            let in_bar = show_bar && press_pos.is_some_and(|p| bar.contains(p));
+            let in_bar = show_bar && press_pos.is_some_and(|p| bar.contains(p) || back.is_some_and(|b| b.contains(p)));
             let in_menu = press_pos.is_some_and(|p| self.menu_rect.is_some_and(|r| r.contains(p)));
             if self.menu.is_some() && !in_bar && !in_menu {
                 self.close_menu("click-outside");
@@ -1478,7 +1490,7 @@ impl Player {
         }
 
         if show_bar {
-            self.draw_bar(ui, bar);
+            self.draw_bar(ui, bar, back);
         } else {
             self.drag = None;
         }
@@ -1832,6 +1844,44 @@ impl FsRestore {
         }
         false
     }
+}
+
+/// Text of the back button (REQ-BRW-024): the keys that do the same.
+const BACK_TEXT: &str = "返回（Esc、Q）";
+/// Back button: margin from the top left corner, height, padding, room for the arrow.
+const BACK_MARGIN: f32 = 16.0;
+const BACK_HEIGHT: f32 = 40.0;
+const BACK_PAD: f32 = 12.0;
+const BACK_ARROW: f32 = 22.0;
+
+fn back_galley(ui: &egui::Ui) -> std::sync::Arc<egui::Galley> {
+    ui.painter().layout_no_wrap(BACK_TEXT.to_string(), FontId::proportional(18.0), Color32::WHITE)
+}
+
+/// Back button rectangle in the playback area `area`: top left, sized to its text.
+fn back_rect(ui: &egui::Ui, area: Rect) -> Rect {
+    let w = BACK_PAD + BACK_ARROW + back_galley(ui).size().x + BACK_PAD;
+    Rect::from_min_size(area.min + Vec2::splat(BACK_MARGIN), Vec2::new(w, BACK_HEIGHT))
+}
+
+/// The back button at `r`: left arrow and `BACK_TEXT`, white on the bar color (text and a
+/// neutral icon only).
+fn draw_back(ui: &mut egui::Ui, r: Rect) -> egui::Response {
+    let resp = ui.interact(r, Id::unique("play-back"), Sense::click());
+    let p = ui.painter();
+    p.rect_filled(r, 6.0, if resp.hovered() { BACK_HOVER } else { BAR_BG });
+    let c = Pos2::new(r.left() + BACK_PAD + BACK_ARROW / 2.0 - 2.0, r.center().y);
+    let s = Stroke::new(2.0, Color32::WHITE);
+    p.line_segment([Pos2::new(c.x - 7.0, c.y), Pos2::new(c.x + 7.0, c.y)], s);
+    p.line_segment([Pos2::new(c.x - 7.0, c.y), Pos2::new(c.x - 1.0, c.y - 6.0)], s);
+    p.line_segment([Pos2::new(c.x - 7.0, c.y), Pos2::new(c.x - 1.0, c.y + 6.0)], s);
+    let g = back_galley(ui);
+    let at = Pos2::new(r.left() + BACK_PAD + BACK_ARROW, r.center().y - g.size().y / 2.0);
+    p.galley(at, g, Color32::WHITE);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    resp
 }
 
 #[derive(Clone, Copy)]

@@ -674,7 +674,10 @@ impl Catalog {
             let (url, headers, body) = {
                 let s = msl::read_site(&self.site);
                 if s.auth_url.is_empty() || s.api_url.is_empty() {
-                    return Err(CatalogError::Parse("reactContext without authURL or memberapi".into()));
+                    return Err(CatalogError::Parse(format!(
+                        "reactContext without authURL or memberapi ({})",
+                        s.catalog_diag
+                    )));
                 }
                 let mut body: Vec<String> = paths.iter().map(|p| format!("path={}", form_encode(&p.to_string()))).collect();
                 body.push(format!("authURL={}", form_encode(&s.auth_url)));
@@ -950,6 +953,7 @@ mod tests {
             api_url: api.into(),
             profile_guid: "GUID1".into(),
             ads_plan: false,
+            catalog_diag: String::new(),
         }
     }
 

@@ -115,6 +115,10 @@ pub struct Site {
     /// Current profile guid (`x-netflix.request.client.user.guid`).
     pub profile_guid: String,
     pub ads_plan: bool,
+    /// Shape of `authURL` and `memberapi` when either is unusable, e.g.
+    /// `authURL=missing memberapi=object[path,protocol]`. Names, JSON types, lengths and object
+    /// keys (sorted) only, never values. Empty when both fields are usable.
+    pub catalog_diag: String,
 }
 
 /// `Site::fetch` failure. The catalog maps `Network` and `NotLoggedIn` to its own errors.
@@ -185,6 +189,15 @@ impl Site {
             .map(|c| c[1].to_string())
             .unwrap_or_else(|| "6.0049.787.911".into());
         let bi = "playerModel/data/config/core/initParams/browserInfo";
+        let auth_v = jget(models, "userInfo/data/authURL");
+        let api_v = jget(models, "services/data/memberapi");
+        let auth_url = auth_v.and_then(Value::as_str).unwrap_or_default().to_string();
+        let api_url = api_v.map(memberapi_url).unwrap_or_default();
+        let catalog_diag = if auth_url.is_empty() || api_url.is_empty() {
+            format!("authURL={} memberapi={}", json_shape(auth_v), json_shape(api_v))
+        } else {
+            String::new()
+        };
         Ok(Site {
             esn: s("esnAccessor/data/esn").ok_or_else(|| other("no esn in reactContext".into()))?,
             build_identifier: s("serverDefs/data/BUILD_IDENTIFIER").unwrap_or_default(),
@@ -194,11 +207,40 @@ impl Site {
             os_name: s(&format!("{bi}/os/name")).unwrap_or_default(),
             os_version: s(&format!("{bi}/os/version")).unwrap_or_default(),
             client_version,
-            auth_url: s("userInfo/data/authURL").unwrap_or_default(),
-            api_url: s("services/data/memberapi").map(|u| absolute_url(&u)).unwrap_or_default(),
+            auth_url,
+            api_url,
             profile_guid: s("userInfo/data/userGuid").unwrap_or_default(),
             ads_plan: jget(models, "truths/data/isAdsPlan").and_then(Value::as_bool).unwrap_or(false),
+            catalog_diag,
         })
+    }
+}
+
+/// `memberapi` is a URL or path string, or an object `{protocol, hostname, path: [..]}`.
+/// Returns an absolute URL without a trailing slash, or "" when unusable.
+fn memberapi_url(v: &Value) -> String {
+    if let Some(u) = v.as_str() {
+        return absolute_url(u);
+    }
+    let host = v.get("hostname").and_then(Value::as_str).unwrap_or_default();
+    let path = v.get("path").and_then(|p| p.get(0)).and_then(Value::as_str).unwrap_or_default();
+    if host.is_empty() || path.is_empty() {
+        return String::new();
+    }
+    let proto = v.get("protocol").and_then(Value::as_str).unwrap_or("https");
+    format!("{proto}://{host}{path}").trim_end_matches('/').to_string()
+}
+
+/// JSON type of `v` with a length or the key names, never the value itself.
+fn json_shape(v: Option<&Value>) -> String {
+    match v {
+        None => "missing".into(),
+        Some(Value::Null) => "null".into(),
+        Some(Value::Bool(_)) => "bool".into(),
+        Some(Value::Number(_)) => "number".into(),
+        Some(Value::String(s)) => format!("string({})", s.len()),
+        Some(Value::Array(a)) => format!("array({})", a.len()),
+        Some(Value::Object(o)) => format!("object[{}]", o.keys().cloned().collect::<Vec<_>>().join(",")),
     }
 }
 
@@ -574,6 +616,7 @@ mod tests {
         let s = Site::parse(&html, "https://example.invalid/browse").unwrap();
         assert_eq!(s.auth_url, "AUTH-1");
         assert_eq!(s.api_url, "https://example.invalid/nq/website/memberapi/v1");
+        assert_eq!(s.catalog_diag, "");
         assert_eq!(s.profile_guid, "GUID-1");
         assert!(s.ads_plan);
         assert_eq!((s.esn.as_str(), s.build_identifier.as_str()), ("NFCDCH-02-ABC", "vabc"));
@@ -589,6 +632,51 @@ mod tests {
         assert!(matches!(Site::parse("<html>login</html>", "u"), Err(SiteError::NotLoggedIn(_))));
         let html = fake_browse(json!({"userInfo": {"data": {"membershipStatus": "ANONYMOUS"}}}));
         assert!(matches!(Site::parse(&html, "u"), Err(SiteError::NotLoggedIn(_))));
+    }
+
+    #[test]
+    fn site_parse_memberapi_object() {
+        let html = fake_browse(json!({
+            "userInfo": {"data": {"authURL": "AUTH-1"}},
+            "services": {"data": {"memberapi": {
+                "protocol": "https", "hostname": "example.invalid", "path": ["/nq/website/memberapi/release"]}}},
+            "esnAccessor": {"data": {"esn": "E"}},
+        }));
+        let s = Site::parse(&html, "u").unwrap();
+        assert_eq!(s.api_url, "https://example.invalid/nq/website/memberapi/release");
+        assert_eq!(s.catalog_diag, "");
+    }
+
+    #[test]
+    fn site_parse_memberapi_object_without_hostname() {
+        let html = fake_browse(json!({
+            "userInfo": {"data": {"authURL": "AUTH-1"}},
+            "services": {"data": {"memberapi": {"protocol": "https", "path": ["/nq/website/memberapi/release"]}}},
+            "esnAccessor": {"data": {"esn": "E"}},
+        }));
+        let s = Site::parse(&html, "u").unwrap();
+        assert_eq!(s.api_url, "");
+        assert!(s.catalog_diag.contains("memberapi=object[path,protocol]"), "{}", s.catalog_diag);
+        assert!(s.catalog_diag.contains("authURL=string(6)"), "{}", s.catalog_diag);
+    }
+
+    #[test]
+    fn site_parse_diag_without_values() {
+        let html = fake_browse(json!({
+            "services": {"data": {"memberapi": "https://example.invalid/nq/website/memberapi/v1"}},
+            "esnAccessor": {"data": {"esn": "E"}},
+        }));
+        let s = Site::parse(&html, "u").unwrap();
+        assert_eq!(s.catalog_diag, "authURL=missing memberapi=string(47)");
+        // Values never appear, only shapes.
+        let html = fake_browse(json!({
+            "userInfo": {"data": {"authURL": "AUTH-1"}},
+            "services": {"data": {"memberapi": ""}},
+            "esnAccessor": {"data": {"esn": "E"}},
+        }));
+        let s = Site::parse(&html, "u").unwrap();
+        assert_eq!(s.catalog_diag, "authURL=string(6) memberapi=string(0)");
+        assert!(!s.catalog_diag.contains("AUTH-1"));
     }
 
     #[test]

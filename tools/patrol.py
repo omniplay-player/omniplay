@@ -5,6 +5,7 @@
   UNDERUSED  fewer swe than CAP (4, +1 while an agent:urgent issue is open) with Pending tasks
   AWAIT-USER #N [TaskID]   open issues labelled agent:await-user (relay to the user)
   agent:hold issues are not counted as Pending.
+  HUNG <pid> <min> <cmd>   a player test on the headless display ran > 20 min (likely stuck; tell its owner)
   OK      nothing to do
 """
 import json
@@ -60,4 +61,21 @@ ls = subprocess.run(["python3", "-I", str(ROOT / "tools/nflease.py"), "status"],
 found += [f"LEASE {l}" for l in ls.splitlines() if "EXPIRED" in l or l.startswith("UNRELEASED")]
 cl = subprocess.run(["python3", "-I", str(ROOT / "tools/agent_close.py"), "--candidates"], capture_output=True, text=True).stdout
 found += [l.replace("CLOSEABLE", "CLOSEABLE-TAB", 1) for l in cl.splitlines() if l.startswith("CLOSEABLE")]
+# Player tests on the headless display end in seconds; > 20 min means stuck (2026-12-15: two hung
+# tests held the lowload queue for 2.5 h while every agent looked "working").
+ps = subprocess.run(["ps", "-u", str(__import__("os").getuid()), "-o", "pid=,etimes=,args="], capture_output=True, text=True).stdout
+for line in ps.splitlines():
+    pid, secs, cmd = line.split(None, 2)
+    if int(secs) < 1200 or not re.search(r"\b(omniplay|nfview|nfplay)(-rc)?\s+test-", cmd):
+        continue
+    try:
+        env = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+    except OSError:
+        continue
+    if any(e in (b"WAYLAND_DISPLAY=nftest", b"WAYLAND_DISPLAY=nftest-x11") for e in env) or b"PIPEWIRE_NODE=nfnull" in env:
+        try:
+            cwd = Path(f"/proc/{pid}/cwd").resolve()
+        except OSError:
+            cwd = "?"
+        found.append(f"HUNG {pid} {int(secs) // 60} min {cmd[:80]} (cwd {cwd})")
 print("\n".join(found) or f"OK agents={len(mine)} working={len(busy)} pending={len(pending)}")

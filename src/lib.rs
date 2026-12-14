@@ -3,6 +3,7 @@
 
 pub mod audio;
 pub mod bench;
+pub mod catalog;
 pub mod cdm;
 pub mod engine;
 pub mod ffdec;

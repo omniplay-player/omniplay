@@ -1,6 +1,7 @@
 //! Command list: one command per file, one line per command, alphabetical order.
 use anyhow::{bail, Result};
 
+mod catalog;
 mod test_audio;
 mod test_index;
 mod test_play;
@@ -12,6 +13,7 @@ mod test_video;
 type Run = fn(&[String]) -> Result<()>;
 
 const COMMANDS: &[(&str, Run, &str)] = &[
+    ("catalog", catalog::run, "<home|details|seasons|episodes|search|continue> [args]  Netflix catalog (B1)"),
     ("test-audio", test_audio::run, "[secs]  Sintel audio: CDM decrypt -> libav AAC -> cpal"),
     ("test-index", test_index::run, "<video|audio> [n]  Sintel seek index: sidx, Range download, tfdt check"),
     ("test-play", test_play::run, "[secs]  Sintel 1080p video + audio, synced to the audio clock"),

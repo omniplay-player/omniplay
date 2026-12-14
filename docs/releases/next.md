@@ -1,5 +1,5 @@
 **版本：** 0.3.0
-**目標任務：** B0 B1 B2 B-INJECT B3 B3-PLAY B4 B4-WIRE G7-RETRY TD-AUDIO-SWITCH-GAP TD-SWITCH-END DOC-USAGE DOC-USAGE-2 B4-FIX DEF-CATALOG-SITE DEF-SEEK-FROM TD-PSS-BUDGET TD-SEEK-LATENCY DEF-NFVIEW-CTRLC2 DEF-BROWSE-CTRLC DEF-BRAND-TEXT TD-CLIPPY DEF-MEASURE TD-REGRESS DEF-FLAKY-ROW TD-LOADGATE DOC-MEASURE DOC-MEASURE-2 DEF-E123-MSG DEF-SEARCH G6-SEEK-FIX2 DEF-SUB-BG DEF-RC2-SIGINT
+**目標任務：** B0 B1 B2 B-INJECT B3 B3-PLAY B4 B4-WIRE G7-RETRY TD-AUDIO-SWITCH-GAP TD-SWITCH-END DOC-USAGE DOC-USAGE-2 B4-FIX DEF-CATALOG-SITE DEF-SEEK-FROM TD-PSS-BUDGET TD-SEEK-LATENCY DEF-NFVIEW-CTRLC2 DEF-BROWSE-CTRLC DEF-BRAND-TEXT TD-CLIPPY DEF-MEASURE TD-REGRESS DEF-FLAKY-ROW TD-LOADGATE DOC-MEASURE DOC-MEASURE-2 DEF-E123-MSG DEF-SEARCH DEF-SUB-BG DEF-RC2-SIGINT
 **排除：** —
 
 ## v0.3.0 範圍
@@ -24,7 +24,7 @@
 - DOC-MEASURE：把量測工具用法與判定規則整理成 qa 與 platform 共用的 1 份文件（pm 排入）。
 - DOC-MEASURE-2：把 lead 決定 53 寫進 `docs/workflow/measure.md`，修正 `regress.sh` 的 REQ 編號（pm 登錄）。
 - DEF-E123-MSG：E123 訊息的動作改成指向「重試」按鈕（pm 判定）。
-- G6-SEEK-FIX2：依 TD-SEEK-LATENCY 研究降低跳轉延遲。G6-SEEK 在 v0.2.0 判 Redo 的修正（lead 決定 48，凍結的缺陷例外）。合併後 qa 重測 G6-SEEK。
+- G6-SEEK-FIX2：移出 0.3.0，改列 v0.3.1 與 0.4.0（pm 決定，2026-12-14）。理由見 `handoff/KICKOFF-pm.md`。
 - DEF-SUB-BG：字幕背景預設全透明，可用命令列參數與環境變數調整（使用者要求的需求變更，凍結的例外）。
 - DEF-RC2-SIGINT：nfplay 播放中收到 SIGINT 時 license 沒有釋放（v0.2.0 的缺陷，pick 到 `release/v0.2.0` 出 rc.3，lead 決定 48）。
 - 切線條件：上方「目標任務」全部合併到 main。
@@ -65,6 +65,7 @@ TD-AUDIO-SWITCH-GAP ────────────────────
 
 | 版本 | 範圍 | 任務 |
 |---|---|---|
+| 0.3.1 | 跳轉延遲修正（G6-SEEK 在 v0.2.0 判 Redo 的修正）。修正先進 main，再 pick 到 `release/v0.3.0` | G6-SEEK-FIX2 |
 | 0.4.0 | 多服務：Disney+ 播放、兩個服務合併的選片畫面；Netflix 設定檔選擇（使用者要求，2026-12-14） | TD-RENAME-CRATE TD-MULTISRC TD-RENAME-CLI TD-ONEBIN-SPLIT TD-RENAME-DIRS TD-ONEBIN-TOOLS D0 M1 M2 M3 M4 M5 M6 P0 P1 P2 D1-HLS D1-LOGIN D1-CATALOG D1-PLAY D1-PROFILE（D1 拆分暫定，T1、T2 後 lead 定案） |
 | 0.5.0 以後 | 依 `docs/multiservice/roadmap.md` 階段 2 起的順序，每個服務先做研究任務 | TD-ONEBIN-RMSHELL（移除 `nfplay` 相容外殼）。其他任務等使用者回覆訂閱的服務後，pm 排序並登錄 |
 | 1.0.0 | 待定 | 0.3.0 驗收後決定 |

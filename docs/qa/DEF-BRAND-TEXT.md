@@ -1,0 +1,39 @@
+# qa 報告：DEF-BRAND-TEXT
+
+- **Issue：** issue #63（合併 `40ff104`）
+- **版本：** main `a959bd1`（含 `40ff104`）
+- **日期：** 2026-12-14
+- **執行環境：** 主 tree。只讀原始碼與文件，不開視窗，不連網。
+- **結論：** PASS。本機項目與真實帳號的失敗訊息都通過。
+
+## 本機結果
+
+| 項目 | 結果 | 證據 |
+|---|---|---|
+| 1 一行試播 | PASS | `rg -n '[\p{Han}].*Netflix\|Netflix.*[\p{Han}]' src`：0 筆，rg 結束碼 1 |
+| 2 訊息保留原因與動作 | PASS | 改動的 3 則訊息只刪除服務名稱，原因與動作不變。見下表 |
+| 3 文件與程式一致 | PASS | 3 則新訊息用 `rg -F` 在 `src` 與 `docs/usage.md` 都找得到。`docs/usage.md` 的 sttc lint：`0 finding(s)` |
+
+| 新訊息 | `src` | `docs/usage.md` |
+|---|---|---|
+| `無法建立播放連線。請檢查網路後重新播放。` | `commands/browse.rs`、`commands/play.rs` | 1 行 |
+| `需要登入：找不到登入資料。請先執行 nfplay login，再重新播放。` | `commands/play.rs` | 1 行 |
+| `無法連線到服務，或登入已失效。請檢查網路；仍然失敗時，執行 nfplay login 重新登入。` | `commands/play.rs` | 1 行 |
+
+- `docs/usage.md` 仍有 `netflix.com` 與 `NetflixId`。它們是登入步驟的網址、cookie 名稱與程式的英文輸出，不是畫面訊息。
+- 這個修正處理了 `docs/qa/B3.md` 的觀察（真實帳號播放連線失敗的錯誤訊息含服務名稱）。
+
+## 真實帳號
+
+- 16:23:42 在 G7-PLAY 租約內，經 `tools/nflease.py run --`。主 tree main `e4261ef`，片名 81205851，`NFVIEW_INJECT_NET_ERR=0:60:msl`。
+- 結果：PASS。MSL 連線在取 license 之前失敗，`license ok` 0 次，結束碼 1。
+
+```
+[netinject] network errors from 0.0 s for 60.0 s, scope msl
+site ok; MSL handshake...
+[play] handshake request failed: injected network error (msl)
+Error: 無法建立播放連線。請檢查網路後重新播放。
+```
+
+- log 中含中文又含服務名稱的行：0 行。
+- 這個錯誤在開視窗之前發生，訊息印在終端機，沒有播放畫面。

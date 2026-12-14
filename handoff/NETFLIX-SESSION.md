@@ -192,3 +192,4 @@ qa 申請 8 次播放，計畫寫在 `handoff/G7-PLAY-qa.md`。lead 的意見：
 - 16:30:11 第 7 次結束：結束碼 0，`license ok without license released`。這是第 7 次預期的結果（故意讓 release 失敗），不是缺陷。17:00:11 前不播，lead 不 grant。
 - 16:4x lead grant `DEF-SEARCH` 給 qa（50 分鐘）。只做 issue #81 的搜尋驗收：1 次 run，0 次 license。17:00:11 之前不開始。做完立刻 return。
 - 17:0x qa return `DEF-SEARCH`（issue #81 搜尋驗收，rc=0，0 次 license）。結果見 issue #81。
+- 17:0x qa 申請 `RC-v0.2.0`（`handoff/RC-v0.2.0-qa.md`，rc.2 的 11 次 run、11 次 license）：lead 同意，grant 90 分鐘。照 qa 表的順序，第 7 次最後，播前通知 lead，之後 30 分鐘不播。到期前 13 分鐘還沒開始的項目不播，return，通知 lead。第 8 次的 CPU 只記錄，不判定（量測不經 lowload，決定 53）。

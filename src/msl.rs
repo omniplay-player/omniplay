@@ -1,5 +1,5 @@
 //! Netflix MSL client (non-Android path). See docs/player/msl.md.
-//! Session keys and cookies are kept in ~/.config/nfplay (mode 600), never logged.
+//! Session keys and cookies are kept in ~/.config/omniplay/netflix (mode 600), never logged.
 
 use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, BlockEncryptMut, KeyIvInit};
 use anyhow::{anyhow, bail, Context, Result};
@@ -51,11 +51,9 @@ fn net_err(what: &str, e: impl std::error::Error + Send + Sync + 'static) -> any
     }
 }
 
+/// `$XDG_CONFIG_HOME/omniplay/netflix`; the first call may move the old directory (see `migrate`).
 pub fn config_dir() -> PathBuf {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap()).join(".config"));
-    base.join("nfplay")
+    crate::migrate::paths().netflix.clone()
 }
 
 pub fn write_private(path: &PathBuf, data: &[u8]) -> Result<()> {

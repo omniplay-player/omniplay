@@ -797,3 +797,15 @@ G3-VIDEO（swe-2，最後驗收中）─┬─> G3-SYNC（swe-5）──> G5
   3. TD-MULTISRC（0.4.0，等 DEF-SUB-BG、DEF-RELEASE-LOG 合併）。
   4. R-prime → R-hbomax → R-viki → R-tubi → …（依 `docs/multiservice/roadmap.md` 3.2 節，一次最多 1 個，等 D0 完成、研究範本寫好才開始）。
 - v0.3.0 的任務（G6-SEEK-FIX2 等）永遠排在這個佇列前面。
+
+### lead 決定 55：平台 DRM 的硬界線
+
+- 來源：使用者要做全原生 player（coordinator 轉達，2026-12-14）。pm 要求 lead 與 sa 改界線：平台 DRM（MediaDrm、FairPlay、PlayReady、EME）把解密後的資料送進平台的受保護解碼器，和現在的「影片只走 CDM `DecryptAndDecodeFrame`」不同。規畫見 `docs/platforms/plan.md`。
+- 決定：允許平台 DRM，條件如下。
+  1. **加密影片只走 2 種路徑：**
+     - Widevine CDM 函式庫的 `DecryptAndDecodeFrame`（Linux 現況；Windows、macOS 如果研究可行）。
+     - 平台的受保護播放管線：Android 的 MediaDrm 加 MediaCodec（MediaCrypto）或 Media3；Apple 的 AVContentKeySession 加 AVPlayer；Windows 的 Media Foundation 加 PlayReady；Tizen、webOS 的 EME 加 `<video>`；Roku 的平台播放器。
+  2. **不用會把解密後的樣本交回程式的 API。** 例如 Android `MediaDrm.CryptoSession` 的解密函式、CDM 的影片只解密路徑。
+  3. **不偽造身分。** 不偽造官方 App 的 App id、簽章或憑證，不偽造裝置資訊、安全等級、VMP 簽章。服務的 license 伺服器拒絕時，該平台判定不可行。
+  4. **其他界線照舊：** 不取出、不印出、不儲存金鑰。程式拿到的解碼後畫面只留在本程序記憶體中（路徑 B、C 的畫面不會回到程式）。介面不放商標。沒有加密的內容照 lead 決定 54。
+- sa：修改 AGENTS.md 硬界線與需求的文字。lead 的規畫寫在 `docs/platforms/plan.md` 第 3 節。

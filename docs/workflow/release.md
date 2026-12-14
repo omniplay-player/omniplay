@@ -30,7 +30,7 @@
 |---|---|
 | pm | 寫版號計畫 `docs/releases/next.md`、寫 `docs/changelog.md`、依 qa 結果判定 Done 或 Redo |
 | platform | 執行 `tools/release.py` 的 cut、pick、revert、rc、promote，commit 出版報告 |
-| qa | 用 rc 執行檔（`~/.local/bin/nfview-rc`、`nfplay-rc`）實測，報告寫明版本 |
+| qa | 用 rc 執行檔（`~/.local/bin/omniplay-rc`）實測，報告寫明版本 |
 | triage | 處理 `handoff/RELEASE-fail-*-triage.md`（build、test 失敗或 cherry-pick 衝突） |
 | lead | 派修正任務。修正一律先進 main |
 
@@ -70,7 +70,7 @@ main ──cut──> release/v0.1.0 ──rc──> v0.1.0-rc.1 ──qa 實測
 2. release.py 在 release worktree 執行 `cargo build --release --locked --bins` 與 `cargo test --release --locked`。
 3. 通過時，release.py 做下列動作：
    - 打 tag `vX.Y.Z-rc.N`。
-   - 把執行檔裝到 `~/.local/opt/nfplay/vX.Y.Z-rc.N/`，並更新 `~/.local/bin/nfview-rc`、`~/.local/bin/nfplay-rc`。
+   - 把執行檔裝到 `~/.local/opt/omniplay/vX.Y.Z-rc.N/`，並更新 `~/.local/bin/omniplay-rc`。v0.3.x 的 hotfix 沒有 `omniplay` 執行檔，照舊裝到 `~/.local/opt/nfplay/`，更新 `nfview-rc`、`nfplay-rc`。
    - 寫出版報告 `docs/releases/vX.Y.Z-rc.N.md`，列出這個 rc 包含的任務。
    - push release 分支與 tag，建立 GitHub prerelease，附上執行檔壓縮檔。
 4. 失敗時，release.py 不打 tag，寫 `handoff/RELEASE-fail-vX.Y.Z-rc.N-triage.md`。platform 通知 triage。
@@ -86,7 +86,7 @@ main ──cut──> release/v0.1.0 ──rc──> v0.1.0-rc.1 ──qa 實測
 
 ### 4. 實測與判定（qa、pm）
 
-1. qa 用 `~/.local/bin/nfview-rc`、`~/.local/bin/nfplay-rc` 實測 rc 報告列出的每個任務。
+1. qa 用 `~/.local/bin/omniplay-rc` 實測 rc 報告列出的每個任務。v0.3.x 的 hotfix 用 `nfview-rc`。
 2. qa 在 `docs/qa/<TaskID>.md` 寫一行 `**版本：** vX.Y.Z-rc.N`，再寫結果。
 3. pm 讀 qa 報告，在 backlog 判定 Done 或 Redo。
 4. Redo 的任務不擋正式版。changelog 把它寫在 `### 未通過驗收，待重做` 小節，不寫成本版功能。
@@ -120,4 +120,4 @@ main ──cut──> release/v0.1.0 ──rc──> v0.1.0-rc.1 ──qa 實測
 
 - release 分支、hotfix 分支、`v*` tag 只由 `tools/release.py` 建立。agent 不手動建立、不刪除、不改 tag。
 - GitHub Release 只由 release.py 建立。改 Release 內文要改 changelog，再由 platform 用 `gh release edit vX.Y.Z --notes-file` 同步。
-- 試跑 release.py 時，設定 `RELEASE_PUBLISH=0` 與 `NFPLAY_RELEASE_ROOT=<暫存目錄>`，在 repo 的 clone 上執行。這樣不會 push，也不會改到 `~/.local/bin`。
+- 試跑 release.py 時，設定 `RELEASE_PUBLISH=0` 與 `OMNIPLAY_RELEASE_ROOT=<暫存目錄>`（舊名稱 `NFPLAY_RELEASE_ROOT` 仍可用），在 repo 的 clone 上執行。這樣不會 push，也不會改到 `~/.local/bin`。

@@ -9,7 +9,7 @@ agent 之間靠 `herdr agent prompt` 互相通知。這份文件說明哪些機�
 | hook | 腳本 | 觸發時機 | 動作 |
 |---|---|---|---|
 | `PreToolUse`（`AskUserQuestion`） | `ask_guard.py` | agent 想跳出選單問使用者 | 把問題轉給 coordinator，擋下選單。agent 改成在交接單寫 Needs Clarification，並通知 pm 或 lead |
-| `PreToolUse`（`Bash`） | `display_guard.py` | agent 要執行會開視窗的指令（`nfview test-video`、`test-play`、`play`，`nfplay play`，`mpv`）或截桌面 | 指令沒有經過 `tools/headless.sh` 時擋下，要 agent 改用無頭顯示 |
+| `PreToolUse`（`Bash`） | `display_guard.py` | agent 要執行會開視窗的指令（`omniplay test-video`、`test-play`、`play`、`browse`，相容外殼 `nfview`、`nfplay`）或截桌面 | 指令沒有經過 `tools/headless.sh` 時擋下，要 agent 改用無頭顯示 |
 | `Notification` | `notify.py` | agent 停在權限提示或對話方塊 | 通知 coordinator（同一個 pane 5 分鐘內只通知一次）。一般的閒置通知不轉 |
 | `Stop` | `stop_guard.py` | agent 結束一輪 | 這一輪由「請執行 <交接單>」開始時，檢查兩件事：Reply 區有內容、已經用 `herdr agent prompt` 通知下一棒。缺一項就擋下一次，要 agent 補上 |
 
@@ -30,13 +30,13 @@ hooks 只在 session 啟動時載入。改了 `.claude/settings.json` 或 hook �
 - 畫面仍由 NVIDIA GPU 繪製。
 - 巢狀 KWin 用私有的 D-Bus session。這個 session 不啟動 portal、secret service、kwallet。在沒有完整桌面的 session 裡，`xdg-desktop-portal-kde` 與 `ksecretd` 會一直崩潰。
 - 停止：`tools/headless.sh --stop`。
-- 聲音送到不出聲的 null sink `nfnull`。串流名稱是 `nf-headless`。WirePlumber 依名稱記住音量與靜音。測試串流改名後，設定不會套到使用者執行的 `nfview-rc`（它的串流名稱是 `PipeWire ALSA [nfview]`）。
+- 聲音送到不出聲的 null sink `nfnull`。串流名稱是 `nf-headless`。WirePlumber 依名稱記住音量與靜音。測試串流改名後，設定不會套到使用者執行的 `omniplay-rc`（它的串流名稱是 `PipeWire ALSA [omniplay]`）。
 - X11 模式：在指令前加 `NF_HEADLESS_X11=1`。
   - 腳本另外啟動一個有 Xwayland 的巢狀 KWin（Wayland socket `nftest-x11`）。
   - 程式以 X11 client 執行：`DISPLAY` 是這個 KWin 的 Xwayland，沒有 `WAYLAND_DISPLAY`。
   - 停止：`NF_HEADLESS_X11=1 tools/headless.sh --stop`。
   - 輸入一樣只用 `NFVIEW_UI_SCRIPT`。不要用 `xdotool`。
-- 效能數字和使用者桌面上量的不能直接比較。無頭顯示上 `nfview test-video` 的 CPU 約高 10 個百分點。效能驗收一律在無頭顯示上量，前後比較時用同一種顯示。
+- 效能數字和使用者桌面上量的不能直接比較。無頭顯示上 `omniplay test-video` 的 CPU 約高 10 個百分點。效能驗收一律在無頭顯示上量，前後比較時用同一種顯示。
 
 ## 開 tab：`tools/agent_tab.py`
 
@@ -58,9 +58,10 @@ coordinator 每 30 分鐘執行一次，當作 hooks 的備援。腳本只讀，
 | 輸出 | 意思 | coordinator 的處理 |
 |---|---|---|
 | `BLOCKED <pane> <名稱>` | agent 停在對話方塊或權限提示 | 看畫面。需要使用者的事轉給使用者，其他的直接處理 |
-| `UNDERUSED ...` | swe 少於上限（3 個，有 `agent:urgent` 時 4 個），還有 Pending 任務 | 通知 lead 派下一個任務 |
+| `UNDERUSED ...` | swe 少於上限（4 個，有 `agent:urgent` 時 5 個），還有 Pending 任務 | 通知 lead 派下一個任務 |
 | `AWAIT-USER #N <TaskID>` | issue 有 `agent:await-user` | 把問題轉給使用者。使用者回覆後，寫進 issue 並移除 label |
 | `STALL ...` | lead 閒置、backlog 還有 Pending 或 Redo，而且沒有 agent 在工作 | 查是哪一棒漏了通知，補送通知 |
+| `HUNG <pid> ...` | 無頭顯示上的 `test-` 指令執行超過 20 分鐘，可能卡住 | 通知該程序的負責 agent 結束並重跑 |
 | `OK ...` | 沒有要處理的事 | 不動作 |
 
 ## 機制處理不了的事

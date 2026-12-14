@@ -109,6 +109,16 @@
 - 做法 C 的播放器是瀏覽器引擎，不是本專案的 Rust 程式。共用核心只能在引擎外面處理目錄，或改用 JavaScript。
 - 決定 55 只把 EME 加 `<video>` 列給 Tizen 與 webOS。本研究建議 Windows 不用做法 C。只在路徑 B 失敗時，才請 lead 考慮。
 
+做法 C 的身分（lead 判斷，2026-12-14，對照決定 56）：
+
+| 選項 | User-Agent | 判斷 | 理由 |
+|---|---|---|---|
+| WebView2 | 預設的 Edge User-Agent 與 Windows | 不算假冒瀏覽器 | App 嵌入的就是 Edge 引擎。決定 56 的「可以」欄寫「User-Agent 寫實際使用的瀏覽器家族」。Edge 就是實際的家族 |
+| ECS | Chrome 與 Windows | 不算假冒瀏覽器 | ECS 是 Chromium。和 Linux 版「用 Chrome 的 CDM 時寫 Chrome」相同 |
+
+- 2 個選項都不可以改寫 User-Agent 去宣稱別的家族。ECS199 也記錄：自訂 User-Agent 會讓 DRM 播放失敗。
+- 做法 C 能不能用，仍由 lead 決定（10.1 節 L2）。上表只回答身分的問題。
+
 ### 1.5 硬界線在 Windows 的做法
 
 | 規則 | 做法 |
@@ -127,23 +137,30 @@
 
 ### 2.1 判斷規則
 
-依 lead 決定 55、56 與 REQ-XPL-025，Windows 版能用的身分如下：
+依 lead 決定 55、56 與 REQ-XPL-025，Windows 版能用的身分如下。規則：身分跟著實際使用的 DRM 與引擎走。這和 Linux 版「用 Chrome 的 CDM 時寫 Chrome」是同一條規則（lead 判斷，2026-12-14）。
 
 - 協定：Windows 上 Chrome 或 Edge 的網頁協定。和手機不同，Netflix 網頁版在 Windows 的 Chrome 與 Edge 都能播放（NFHELP **[不確定]**）。
 - User-Agent：瀏覽器家族與 Windows。不可以寫 Linux 或 macOS。
 - ESN：網站給這個瀏覽器的字首。Linux 版從網站的 `esnAccessor` 取得（`src/msl.rs:202`）。
 - DRM：未修改的 Widevine CDM 或系統的 PlayReady。
 
-瀏覽器家族要配合 DRM：
+瀏覽器家族跟著 DRM 與引擎走：
 
-| DRM | 用這個 DRM 的網頁用戶端 | User-Agent |
-|---|---|---|
-| Widevine（路徑 A） | Windows 的 Chrome | Chrome 與 Windows |
-| PlayReady SL3000（路徑 B） | Windows 11 的 Chrome 140 以上，與 Edge | Chrome 或 Edge 與 Windows。**[lead 決定]**（10.1 節 L1） |
-| PlayReady SL2000（路徑 B） | Edge | Edge 與 Windows |
+| 做法 | 實際使用的 DRM 或引擎 | User-Agent | 對照決定 56 |
+|---|---|---|---|
+| 路徑 A | Chrome 的 Widevine CDM | Chrome 與 Windows | 「用 Chrome 的 CDM 時寫 Chrome」 |
+| 路徑 B | 系統的 PlayReady。這是 Edge 網頁版使用的 DRM | Edge 與 Windows | 「寫實際使用的瀏覽器家族」。Edge 是用系統 PlayReady 的瀏覽器家族 |
+| 做法 C（WebView2） | Edge 引擎 | 預設的 Edge User-Agent | 1.4 節 |
+| 做法 C（ECS） | Chromium 引擎 | Chrome 與 Windows | 1.4 節 |
 
-- Chrome 在 Windows 只支援硬體的 PlayReady（SL3000），不支援軟體的 PlayReady（CRPR）。所以只有 SL2000 的電腦不可以宣稱 Chrome。
-- 本專案的 App 不是 Chrome，也不是 Edge。用 PlayReady 時，2 個家族都和實際的 DRM 一致。要選哪一個，由 lead 決定。
+- Windows 11 的 Chrome 143 以上也預設用 PlayReady SL3000（CRPR）。Chrome 只支援硬體的 PlayReady，不支援 SL2000（CRPR）。路徑 B 在 SL2000 與 SL3000 都要能用，所以寫 Edge。
+- 選路徑與家族的理由不可以是解析度或 HDR。決定 56 的「不可以」欄禁止「宣稱不同的作業系統或瀏覽器，換取較高的解析度或不同的待遇」。
+
+Edge 網頁版的待遇和 Chrome 不同（第 4 節：Edge 有 HDR）。處理方式：
+
+- manifest 的 profiles 只宣告 2 個條件都成立的項目：路徑 B 在這台電腦上實際支援，而且 T1-E 記錄的 Edge 網頁版清單中有。
+- HDR 與 4K 的 profiles 預設不宣告。要用時，先由 lead 另外確認。
+- 伺服器依這個身分回傳的串流與 license，照單全收（決定 56）。
 
 ### 2.2 Netflix：路徑 A（Widevine 與 VMP）
 
@@ -177,7 +194,7 @@
 | manifest 請求 | `drmType` 是 `playready` 時，`drmVersion` 是 30 | CAD `ManifestRequestBuilder.js:89-90` |
 | PlayReady 的 profiles | 網頁播放器有 PlayReady 專用的 profile 名稱，例如 `playready-h264mpl30-dash`、`playready-h264hpl30-dash` | CAD `cadmium-playercore-6.0055.939.911.js:13600-13607` |
 | 伺服器怎麼判斷用戶端 | license 請求附上用戶端憑證。伺服器看憑證的安全等級（SL2000 或 SL3000）決定給哪種 license。license 的 `MinimumSecurityLevel` 由伺服器設定 | PRSL |
-| App 的身分 | PlayReady 的文件沒有寫到 App 簽章或 VMP 這類檢查。Windows 內建的 PlayReady 用戶端讓所有 App 免費使用 | PRDEV `developing-applications.md:122-124` |
+| App 的身分 | PlayReady 的文件沒有寫到 App 簽章或 VMP 這類檢查。Windows 內建的 PlayReady 用戶端經高階 API 讓 UWP App 免費使用。原文沒有直接寫到 Win32 桌面程式經 `IMFContentDecryptionModule` 的用法 **[不確定]** | PRDEV `developing-applications.md:122-124` |
 | Chrome 的 4K | Chrome 在 2026-07 起可以在 Windows 11 播放 4K（NF4K **[不確定]**）。Chrome 146 起停用 Windows 的 Widevine L1，改用 PlayReady SL3000（CRPR） | NF4K、CRPR |
 
 - 判斷：PlayReady 的 license 依用戶端憑證的安全等級判斷。證據顯示伺服器不檢查呼叫 PlayReady 的 App。本專案用 Windows 內建的 PlayReady，憑證和 Edge、Chrome 用的相同。所以伺服器接受的機率高。**[不確定]** T3-P 確認。
@@ -218,7 +235,7 @@
 
 | 元件 | 取得方式 | 授權 | 來源 |
 |---|---|---|---|
-| PlayReady（路徑 B） | Windows 內建。Windows 10 2004 以上有 Media Foundation 的 CDM 介面 | App 可以免費使用，不用和 Microsoft 簽約，不用 PlayReady 憑證，不用付費 | PRDEV、MFCDM |
+| PlayReady（路徑 B） | Windows 內建。Windows 10 2004 以上有 Media Foundation 的 CDM 介面 | PRDEV 寫明 App 經高階 API 使用內建的用戶端時，不用和 Microsoft 簽約，不用 PlayReady 憑證，不用付費。原文寫的是 UWP App。Win32 桌面程式經 `IMFContentDecryptionModule` 的用法，原文沒有直接寫到 **[不確定]**。Chrome、Edge 與 EXO 都是 Win32 程式，也用這個介面 | PRDEV、MFCDM、CRPR、EXO |
 | SL3000 | 要 GPU 與驅動支援。Chrome 的條件是 Windows 11 21H2（build 22000）以上、x64。VM 與遠端桌面不支援 | 同上 | CRPR |
 | HEVC 解碼 | Media Foundation 播放 HEVC 要安裝 Microsoft Store 的「HEVC Video Extensions」 | 使用者自己從 Store 安裝 | CRPR |
 | Widevine CDM（路徑 A） | 從使用者電腦上已安裝的 Chrome 讀取 `widevinecdm.dll`。位置在 Chrome 的使用者資料夾 **[不確定]** | 和 Linux 版相同：用使用者自己的 Chrome 安裝的 CDM，本專案不散布 | 本 repo `src/lib.rs` 的 `DEFAULT_CDM` |
@@ -244,7 +261,7 @@
 | HDCP | 由系統依 license 執行。App 只指定輸出的視窗（`MF_MEDIA_ENGINE_OPM_HWND`），不可以宣告 HDCP 等級 | EXO、REQ-XPL-025 |
 | 路徑 A | Widevine 軟體 CDM（L3）。即使拿到 license，解析度預期最高 720p 或 1080p **[不確定]** | KNF README |
 | Disney+ | 電腦瀏覽器最高 720p | D0 第 5 節 |
-| 編碼 | manifest 請求的 profiles 只用 T1-E 或 T1-C 記錄的網頁版清單（REQ-XPL-025）。HEVC、HDR 只在網頁版有宣告時使用 | CAD、REQ-XPL-025 |
+| 編碼 | 路徑 B 的 profiles 只宣告路徑 B 實際支援而且 T1-E 記錄到的項目。路徑 A 只用 T1-C 記錄的清單（REQ-XPL-025）。HDR 與 4K 預設不宣告，要 lead 另外確認（2.1 節） | CAD、REQ-XPL-025 |
 
 - **[不確定]** 本專案以 PlayReady 身分播放時的實際解析度。只有 T3-P 證實可以播放時才有意義。
 - 播放中的實際解析度：用 `IMFMediaEngine::GetNativeVideoSize` 讀取。寫進 log，不讀畫面。
@@ -373,7 +390,7 @@
 |---|---|---|---|
 | 1. DRM 路徑與 API | 有條件可行 | 路徑 B：Media Engine 加 PlayReady 的 CDM。路徑 A 技術上可行 | X1 探測 |
 | 2. license 要求 | 路徑 A 預期不可行。路徑 B 要實測 | 路徑 A 沒有合法的 VMP 簽章。PlayReady 依用戶端憑證判斷 | T1-C、T1-E、T3-W、T3-P |
-| 3. DRM 元件 | 可行 | Windows 內建 PlayReady，App 免費使用 | X1 探測 |
+| 3. DRM 元件 | 可行 | Windows 內建 PlayReady。Win32 程式的授權條件 **[不確定]** | X1 探測 |
 | 4. 解析度 | 要實測 | 服務決定。網頁版在 Edge 最高 4K。照單全收 | T1-E、T3-P |
 | 5. 共用核心 | 有條件可行 | 整個 Rust 程式編成 Windows 版。改 Linux 專用程式碼，新寫 `mfplay`，確認 `cargo-xwin` | X1 建置 |
 | 6. 安裝 | 直接安裝可行。Store 預期不可行 | zip 加 `.exe` | 無 |
@@ -388,7 +405,7 @@ T1 之前只派不需要帳號、不送請求到服務的任務。
 |---|---|---|---|
 | 1 | T0 檢查（使用者） | Windows 電腦 | 第 9 節。不需要帳號 |
 | 2 | T1-C、T1-E 實測（使用者，照決定 61） | Netflix 租約、Windows 電腦 | 第 9 節 |
-| 3 | lead 決定 L1、L3 | T1 的結果 | 10.1 節 |
+| 3 | lead 決定 L3、L4 | T1 的結果 | 10.1 節。L1 已決定 |
 | 4 | `X1-windows-build` | 3 | 改 5.2 節的 Linux 專用程式碼。用 `cargo-xwin` 建置 `x86_64-pc-windows-msvc`。Sintel 在 Windows 用現有的路徑 A 播放（Sintel 的 license 代理不檢查 VMP **[不確定]**） |
 | 5 | `X1-windows-mfprobe` | 4 | `mfplay` 模組：Media Engine、MSE、PlayReady 的 CDM、DirectComposition。用 Microsoft 的公開 PlayReady 測試內容確認流程（T2） |
 | 6 | T3-P 實測（qa 或使用者） | 5、Netflix 租約 | 第 9 節 |
@@ -435,10 +452,10 @@ T1 之前只派不需要帳號、不送請求到服務的任務。
 |---|---|---|---|---|
 | T0 | Windows 電腦，不需要帳號 | 電腦支援哪些 DRM | 1. 在 Edge 開啟 Shaka Player 的支援頁 https://shaka-player-demo.appspot.com/support.html 。2. 記下 `com.microsoft.playready.recommendation`、`com.microsoft.playready.recommendation.3000`、`com.widevine.alpha` 的結果。3. 在 Chrome 重複步驟 1～2。4. 記下 Windows 的版本與 GPU 型號 | 預期 Edge 有 SL2000。GPU 支援時有 SL3000。這個頁面不是串流服務 |
 | T1-E | Netflix 租約，Windows 電腦 | Netflix 網頁版在 Edge 用的 DRM、解析度與 profiles | 1. 向 lead 申請租約。2. 在 Edge 開啟 Netflix 網站並登入。3. 選 1 部電影，按播放，等 60 秒。4. 按 `Ctrl+Alt+Shift+D` 開啟播放資訊，記下 DRM 種類與解析度。5. 開啟開發人員工具的「網路」，記下 manifest 請求的 `drmType`、`drmVersion`、profiles 名稱、`esnAccessor` 的前 2 段。6. 關閉分頁，歸還租約，確認 license 已釋放 | 不記錄 cookie、token、license 與 ESN 的完整值。預期 DRM 是 PlayReady |
-| T1-C | Netflix 租約，Windows 電腦 | Netflix 網頁版在 Chrome 用的 DRM、解析度與 profiles | T1-E 的步驟 1～6，用 Chrome | 記下 Chrome 用 Widevine 還是 PlayReady。結果用在 10.1 節 L1 |
+| T1-C | Netflix 租約，Windows 電腦 | Netflix 網頁版在 Chrome 用的 DRM、解析度與 profiles | T1-E 的步驟 1～6，用 Chrome | 記下 Chrome 用 Widevine 還是 PlayReady。結果用在路徑 A 的 profiles 與 T3-W |
 | T1-D | Disney+ 租約，Windows 電腦 | Disney+ 網頁版在 Edge 與 Chrome 用的 DRM | T1-E 的步驟 1～6 | 等 Disney+ 的帳號與租約工具準備好 |
 | T2 | `X1-windows-mfprobe`，不需要服務的帳號 | Media Engine、MSE、PlayReady 的流程 | 1. 把探測程式的 zip 傳到 Windows 電腦。2. 播放 Microsoft 的公開 PlayReady 測試內容 60 秒（https://test.playready.microsoft.com ）。3. 記下 license 取得成功與否、安全等級、解析度 | 60 秒內出現畫面。log 沒有 challenge 與 license 的內容。**[不確定]** 測試伺服器提供 SL3000 的內容 |
-| T3-P | T2 通過、Netflix 租約 | Netflix 是否把 PlayReady 的 license 發給本專案 | 1. 向 lead 申請租約。2. 用探測程式以 L1 決定的身分取得 manifest。3. 送 1 次 license 請求。4. 記下結果：license 或錯誤碼。5. 有 license 時播放 60 秒，記下解析度與安全等級。6. 送 release，歸還租約，確認 license 已釋放 | 停止條件：第 4 步是錯誤 → 不重試，不改身分，路徑 B 判定不可行。最多送 1 次 license 請求 |
+| T3-P | T2 通過、Netflix 租約 | Netflix 是否把 PlayReady 的 license 發給本專案 | 1. 向 lead 申請租約。2. 用探測程式以 Edge 與 Windows 的身分取得 manifest（L1）。3. 送 1 次 license 請求。4. 記下結果：license 或錯誤碼。5. 有 license 時播放 60 秒，記下解析度與安全等級。6. 送 release，歸還租約，確認 license 已釋放 | 停止條件：第 4 步是錯誤 → 不重試，不改身分，路徑 B 判定不可行。最多送 1 次 license 請求 |
 | T3-W | `X1-windows-build`、Netflix 租約 | Netflix 是否把 Widevine 的 license 發給沒有 VMP 的用戶端 | 1. 向 lead 申請租約。2. 用 Windows 版的 nfplay 以 Chrome 與 Windows 的身分取得 manifest。3. 送 1 次 license 請求。4. 記下結果。5. 送 release，歸還租約，確認 license 已釋放 | 停止條件：第 4 步是錯誤 → 不重試，路徑 A 判定不可行。預期被拒 |
 
 - T1 由使用者在自己的電腦做（決定 61、62）。經 coordinator 向 lead 申請租約。
@@ -463,8 +480,8 @@ T1 之前只派不需要帳號、不送請求到服務的任務。
 
 | 編號 | 問題 | 本研究的建議 |
 |---|---|---|
-| L1 | 路徑 B 的 User-Agent 寫 Chrome 還是 Edge | 寫 Edge 與 Windows。理由：Edge 的網頁版支援 SL2000 與 SL3000，Chrome 只支援 SL3000。本專案在只有 SL2000 的電腦宣稱 Chrome，會和 Chrome 的實際能力不一致。profiles 只用 T1-E 記錄的清單 |
-| L2 | 路徑 B 被拒時，做法 C（ECS 加 EVS 的 VMP 簽章）能不能用 | 不建議。做法 C 的播放器是瀏覽器引擎，不在決定 55 的 Windows 清單中。EVS 的簽章合法，但只能簽 ECS 的套件，Rust 核心不在簽章的範圍內 |
+| L1 | 路徑 B 的 User-Agent 寫 Chrome 還是 Edge | 已決定（lead，2026-12-14）：寫 Edge 與 Windows。理由見 2.1 節：身分跟著實際使用的 DRM 走，系統的 PlayReady 是 Edge 網頁版使用的 DRM。理由不是解析度或 HDR。profiles 只宣告路徑 B 實際支援而且 T1-E 記錄到的項目。HDR 與 4K 預設不宣告 |
+| L2 | 路徑 B 被拒時，做法 C（WebView2 或 ECS 加 EVS 的 VMP 簽章）能不能用 | 身分已有結論（1.4 節）：WebView2 寫 Edge，ECS 寫 Chrome，都不算假冒瀏覽器。能不能用，本研究建議不用。理由：做法 C 的播放器是瀏覽器引擎，Rust 核心不在播放管線中。EVS 的簽章合法，但只能簽 ECS 的套件 |
 | L3 | `cargo-xwin` 下載的 MSVC CRT 與 Windows SDK 要接受 Microsoft 的授權條款 | 由使用者確認接受。不接受時，改用 `x86_64-pc-windows-gnu` 與 mingw |
 | L4 | T3 的探測程式由誰執行 | 由使用者在 Windows 電腦上執行，qa 依 log 寫報告。理由：qa 的環境是 Linux |
 

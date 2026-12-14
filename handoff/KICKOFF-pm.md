@@ -73,3 +73,4 @@ v0.2.0 不做「重試」按鈕。需求拆成 2 條，按鈕另開任務 G7-RET
 - 接受的剩餘風險：「Netflix 真正的 E123 回應被判定為 E123」這一段只有單元測試（`src/netflix.rs` 用 `CONCURRENT_STREAM_QUOTA_EXCEEDED_FAULT` 與 `E123` 字串）。真實帳號遇到 E123 時，qa 記錄 log 並核對訊息。不符時開缺陷。
 - 判定：G7-RETRY 判 Done（`docs/qa/G7-RETRY.md` 條件 2～5 PASS）。G7-PLAY 的 REQ-PLAY-080 部分改用注入的證據，其他 Netflix 驗收照原排程。
 - 驗收條件的文字請 sa 修改：REQ-PLAY-080、085 改成「設 `NFVIEW_FAKE_E123`，播放測試內容」為主要做法，網頁版占名額改為選做。
+- sa 已改 REQ-PLAY-080、085（89cd2c5），pm 同意。另請 sa 釐清 REQ-PLAY-085 的「10 秒內開始播放」從何時算起：重試按鈕有 10 秒間隔（`ui::tests::retry_gate_waits_ten_seconds`），E123 畫面一出現就按「重試」，從按鍵算起可能超過 10 秒。pm 建議從 log 的 `retry after E123` 算起。

@@ -1,5 +1,5 @@
 **版本：** 0.3.0
-**目標任務：** B0 B1 B2 B-INJECT B3 B3-PLAY B4 B4-WIRE G7-RETRY TD-AUDIO-SWITCH-GAP TD-SWITCH-END DOC-USAGE DOC-USAGE-2 B4-FIX DEF-CATALOG-SITE DEF-SEEK-FROM TD-PSS-BUDGET TD-SEEK-LATENCY
+**目標任務：** B0 B1 B2 B-INJECT B3 B3-PLAY B4 B4-WIRE G7-RETRY TD-AUDIO-SWITCH-GAP TD-SWITCH-END DOC-USAGE DOC-USAGE-2 B4-FIX DEF-CATALOG-SITE DEF-SEEK-FROM TD-PSS-BUDGET TD-SEEK-LATENCY DEF-NFVIEW-CTRLC2 DEF-BROWSE-CTRLC DEF-BRAND-TEXT TD-CLIPPY DEF-MEASURE TD-REGRESS
 **排除：** —
 
 ## v0.3.0 範圍
@@ -14,6 +14,11 @@
 - DOC-USAGE：使用說明 `docs/usage.md`，只有文件，0.3.0 出版時給使用者看（pm 排入）。DOC-USAGE-2 在 G7-RETRY、B4-WIRE 合併後補重試與繼續觀看。
 - DEF-CATALOG-SITE（issue #50，triage 調查中）：真實帳號的 `catalog home` 失敗，擋住 B1、B2、B3、B3-PLAY 的真實帳號驗收。瀏覽是 0.3.0 的主要範圍，所以列進目標任務。
 - TD-PSS-BUDGET、TD-SEEK-LATENCY：研究文件（`docs/perf/`），PSS 接近 300 MiB 上限、fragment 開頭跳轉超過 1000 ms，先查清楚組成（pm 排入）。
+- DEF-NFVIEW-CTRLC2：nfview release 期間的 Ctrl-C 只印提示，release 完成後才結束，避免連按 2 次占住名額（pm 決定，回覆 lead 決定 49）。
+- DEF-BROWSE-CTRLC：browse「準備播放…」時的連按 Ctrl-C，同 DEF-NFVIEW-CTRLC2。DEF-BRAND-TEXT：畫面上的錯誤訊息不寫「Netflix」（REQ-BRW-072）（pm 決定）。
+- TD-CLIPPY：清掉既有的 clippy 警告，不改行為（pm 排入）。
+- DEF-MEASURE：`tools/measure.sh` 在程序中途結束時算出負值，低負載效能量測前先修（pm 登錄）。
+- TD-REGRESS：回歸測試腳本 `tools/regress.sh`，取代每份報告手動跑 3 個指令、手動比對（pm 排入）。
 - 切線條件：上方「目標任務」全部合併到 main。
 - Netflix 實測需要 qa 申請租約（`handoff/NETFLIX-SESSION.md`）。B3-PLAY、G7-RETRY、B4-WIRE 的 Netflix 驗收儘量排在同一張租約內。
 
@@ -31,7 +36,7 @@ TD-AUDIO-SWITCH-GAP ────────────────────
 | 版本 | 切線 | 任務 | 狀態 |
 |---|---|---|---|
 | 0.1.0 | `release/v0.1.0`，main `051611e` | G2-AUDIO G4-SUBS DEF-EXIT-SEGV DEF-CTRLC-UAF DEF-CDM-EARLY-DESTROY G3-VIDEO G3-SYNC G4-RENDER G4-FONTMEM G5 G5-FIX | `v0.1.0-rc.1`（`docs/releases/v0.1.0-rc.1.md`），等 qa 實測 |
-| 0.2.0 | `release/v0.2.0` @ `bffb396` | G6-INDEX TD-AUDIO-STATS TD-UI-REPAINT G7-NET DEF-X11-FS-POS G7-NET2 TD-X11-FS-RAPID G6-SEEK G7-NET3 G6-UI G6-SEEK-FIX G6-UI-FIX G7-PLAY G7-SUBS G7-AV G7-SUBS-FIX | `v0.2.0-rc.1`（`docs/releases/v0.2.0-rc.1.md`），`nfview-rc` 指向這版，等 qa 實測 |
+| 0.2.0 | `release/v0.2.0` @ `bffb396` | G6-INDEX TD-AUDIO-STATS TD-UI-REPAINT G7-NET DEF-X11-FS-POS G7-NET2 TD-X11-FS-RAPID G6-SEEK G7-NET3 G6-UI G6-SEEK-FIX G6-UI-FIX G7-PLAY G7-SUBS G7-AV G7-SUBS-FIX | `v0.2.0-rc.1`（`docs/releases/v0.2.0-rc.1.md`），`nfview-rc` 指向這版，等 qa 實測。DEF-SEEK-FROM 已 pick（e66788a），等 rc.2 |
 
 - promote 條件：rc 的每個任務都有寫明 `**版本：** <rc>` 的 qa 報告，backlog 狀態是 Done 或 Redo，changelog 有該版段落。main 上的 qa 報告不算。
 - promote 順序：`release.py` 要求舊版號線先出正式版。

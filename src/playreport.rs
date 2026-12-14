@@ -63,14 +63,25 @@ pub struct Title {
     pub start_s: u32,
 }
 
-/// Start position of a title (REQ-BRW-023): the bookmark, or 0 when there is none, or when it
-/// is at or after the end credits (`credits_offset_s` > 0).
-pub fn start_position_s(bookmark_s: Option<u32>, credits_offset_s: Option<u32>) -> u32 {
-    match (bookmark_s, credits_offset_s) {
-        (Some(b), Some(c)) if c > 0 && b >= c => 0,
-        (Some(b), _) => b,
-        (None, _) => 0,
-    }
+/// Start position of a title (REQ-BRW-023, B4-FIX N5): the bookmark, or 0 when there is none
+/// or when the title counts as watched (B0 `docs/catalog/api.md` 2.6):
+/// - `credits_offset_s` > 0: watched at `credits_offset_s` - `runtime_s` / 3000 * 50, or at
+///   `credits_offset_s` when the runtime is not known.
+/// - Else: watched at 90 % of `runtime_s`. Runtime not known: the bookmark.
+///
+/// Movies and episodes use the same rule. A runtime of 0 counts as not known.
+pub fn start_position_s(bookmark_s: Option<u32>, credits_offset_s: Option<u32>, runtime_s: Option<u32>) -> u32 {
+    let Some(bookmark) = bookmark_s else { return 0 };
+    let b = u64::from(bookmark);
+    let runtime = runtime_s.filter(|&r| r > 0).map(u64::from);
+    let watched = match (credits_offset_s.filter(|&c| c > 0).map(u64::from), runtime) {
+        // b >= c - r / 60, in whole numbers.
+        (Some(c), Some(r)) => b * 60 + r >= c * 60,
+        (Some(c), None) => b >= c,
+        (None, Some(r)) => b * 10 >= r * 9,
+        (None, None) => false,
+    };
+    if watched { 0 } else { bookmark }
 }
 
 /// `start_s` in ms, clamped to [0, duration - 0.5 s] as `View::seek` does. The duration is
@@ -251,6 +262,33 @@ impl PlayReport {
         g.feed.wake_in(Instant::now())
     }
 
+    /// Replay from 0 after the end (B4-FIX N4): the next tick makes a new `Reporter` (new
+    /// sessionId, `start_position_ms` = 0), which sends `start` and the later events again.
+    /// The old `Reporter` is finished on its own thread, so the player does not wait on the
+    /// network; after the end it has no `start` open and sends nothing more.
+    /// `seeks`: `Snapshot::seeks` after the replay seek (not a user seek).
+    /// Does nothing after `finish`. Same engine: no new license.
+    pub fn replay(&self, seeks: u64) {
+        let old = {
+            let mut g = self.lock();
+            if g.finished {
+                return;
+            }
+            g.start_ms = 0;
+            g.feed = Feed { seen_seeks: seeks, ..Feed::default() };
+            g.reporter.take()
+        };
+        eprintln!("[events] replay from 0: new session at the next tick");
+        if let Some(r) = old {
+            let spawned = std::thread::Builder::new().name("events-finish".into()).spawn(move || {
+                r.finish();
+            });
+            if let Err(e) = spawned {
+                eprintln!("[events] replay: could not finish the old session ({e})");
+            }
+        }
+    }
+
     /// Playback has stopped: `engage` + `stop` when a `start` is open, then wait at most
     /// `events::FINISH_WAIT` (3 s). Only the first call does anything.
     pub fn finish(&self) {
@@ -286,13 +324,31 @@ mod tests {
 
     #[test]
     fn start_position_rule() {
-        assert_eq!(start_position_s(None, None), 0);
-        assert_eq!(start_position_s(None, Some(5000)), 0);
-        assert_eq!(start_position_s(Some(60), None), 60);
-        assert_eq!(start_position_s(Some(60), Some(0)), 60);
-        assert_eq!(start_position_s(Some(4999), Some(5000)), 4999);
-        assert_eq!(start_position_s(Some(5000), Some(5000)), 0);
-        assert_eq!(start_position_s(Some(5300), Some(5000)), 0);
+        // No bookmark: from 0.
+        assert_eq!(start_position_s(None, None, None), 0);
+        assert_eq!(start_position_s(None, Some(5000), Some(5400)), 0);
+        // Credits and runtime: watched at credits - runtime / 3000 * 50 (5400 s: 5000 - 90 = 4910).
+        assert_eq!(start_position_s(Some(60), Some(5000), Some(5400)), 60);
+        assert_eq!(start_position_s(Some(4909), Some(5000), Some(5400)), 4909);
+        assert_eq!(start_position_s(Some(4910), Some(5000), Some(5400)), 0);
+        assert_eq!(start_position_s(Some(5300), Some(5000), Some(5400)), 0);
+        // Not a whole number: 3330 - 3450 / 60 = 3272.5.
+        assert_eq!(start_position_s(Some(3272), Some(3330), Some(3450)), 3272);
+        assert_eq!(start_position_s(Some(3273), Some(3330), Some(3450)), 0);
+        // No credits (or 0): watched at 90 % of the runtime (5400 s: 4860).
+        assert_eq!(start_position_s(Some(4859), None, Some(5400)), 4859);
+        assert_eq!(start_position_s(Some(4860), None, Some(5400)), 0);
+        assert_eq!(start_position_s(Some(4860), Some(0), Some(5400)), 0);
+        // Runtime not known (or 0): the credits only, else the bookmark.
+        assert_eq!(start_position_s(Some(4999), Some(5000), None), 4999);
+        assert_eq!(start_position_s(Some(5000), Some(5000), None), 0);
+        assert_eq!(start_position_s(Some(5000), Some(5000), Some(0)), 0);
+        assert_eq!(start_position_s(Some(60), None, None), 60);
+        assert_eq!(start_position_s(Some(60), Some(0), None), 60);
+        assert_eq!(start_position_s(Some(9000), None, None), 9000);
+        // Credits before runtime / 60 (no underflow): watched from 0 s.
+        assert_eq!(start_position_s(Some(0), Some(10), Some(6000)), 0);
+        assert_eq!(start_position_s(Some(u32::MAX), Some(u32::MAX), Some(u32::MAX)), 0);
     }
 
     #[test]
@@ -386,6 +442,59 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(r.fake_sent().len(), 5);
         assert_eq!(r.wake_in(), None);
+    }
+
+    /// B4-FIX N4: after the end, replay makes a new `Reporter` (new session, start at 0). The
+    /// old one sends no second `stop`.
+    #[test]
+    fn replay_after_the_end_makes_a_new_reporter() {
+        let r = PlayReport::new(Link::fake(), Title { video_id: 1, start_s: 60, ..Title::default() });
+        let t = Instant::now();
+        r.tick_at(snap(60.0), t);
+        r.tick_at(Snapshot { ended: true, ..snap(888.0) }, t + Duration::from_secs(2));
+        assert_eq!(wait_sent(&r, 3), ["start", "engage", "stop"]);
+        // The replay seek is user seek 1: not a seek of the new session.
+        r.replay(1);
+        assert!(r.lock().reporter.is_none());
+        assert_eq!(r.lock().start_ms, 0);
+        let t = t + Duration::from_secs(3);
+        r.tick_at(Snapshot { seeks: 1, ..snap(0.0) }, t);
+        // A second `start`: only a new `Reporter` (new sessionId) sends one after the end.
+        assert_eq!(wait_sent(&r, 4), ["start", "engage", "stop", "start"]);
+        assert!(r.lock().reporter.is_some());
+        // Pause, seek, end: one report each.
+        r.tick_at(Snapshot { paused: true, seeks: 1, ..snap(5.0) }, t + Duration::from_secs(5));
+        r.tick_at(snap(5.0), t + Duration::from_millis(5500));
+        r.tick_at(Snapshot { seeks: 2, ..snap(300.0) }, t + Duration::from_millis(5600));
+        r.tick_at(Snapshot { ended: true, seeks: 2, ..snap(888.0) }, t + Duration::from_millis(5700));
+        // pause: engage; seek: engage; end: engage + stop.
+        let all = ["start", "engage", "stop", "start", "engage", "engage", "engage", "engage", "stop"];
+        assert_eq!(wait_sent(&r, all.len()), all);
+        r.finish();
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(r.fake_sent(), all, "no second stop from either session");
+        // After finish, replay does nothing.
+        r.replay(3);
+        r.tick_at(snap(0.0), t + Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(r.fake_sent(), all);
+    }
+
+    /// Replay before the end tick reached the `Reporter`: the old session gets its one `stop`.
+    #[test]
+    fn replay_with_a_start_open_stops_the_old_session_once() {
+        let r = PlayReport::new(Link::fake(), Title::default());
+        let t = Instant::now();
+        r.tick_at(snap(0.0), t);
+        r.replay(0);
+        r.tick_at(snap(0.0), t + Duration::from_secs(1));
+        let mut sent = wait_sent(&r, 4);
+        sent.sort();
+        assert_eq!(sent, ["engage", "start", "start", "stop"]);
+        r.finish();
+        let mut sent = r.fake_sent();
+        sent.sort();
+        assert_eq!(sent, ["engage", "engage", "start", "start", "stop", "stop"]);
     }
 
     #[test]

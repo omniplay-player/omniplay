@@ -200,8 +200,9 @@ struct Player {
     /// Window rectangles (inner, outer, viewport size) of the last `geometry` log line, and when
     /// they changed. Wayland gives no position, so inner and outer are unknown there.
     geom: Option<(Option<Rect>, Option<Rect>, Vec2, Instant)>,
-    /// X11: client area before our request to enter fullscreen.
-    fs_saved: Option<Rect>,
+    /// X11: client area to restore after leaving fullscreen, and the client area position at
+    /// our latest request to enter fullscreen (where winit puts the frame when it leaves).
+    fs_saved: Option<(Rect, Pos2)>,
     /// X11: left fullscreen; check the position once the window is placed (`watch_geometry`).
     fs_check: bool,
     last_move: Instant,
@@ -400,9 +401,15 @@ impl Player {
     fn toggle_fullscreen(&mut self, via: &'static str) {
         let target = !self.fullscreen;
         self.fs_req = Some((Instant::now(), target, via));
+        // See `watch_geometry`: X11 restores the saved client area after the exit. If the restore
+        // after the last exit is still pending (TD-X11-FS-RAPID), the window is still one title
+        // bar too low: keep the client area saved before that fullscreen.
         if target && self.x11 {
-            // See `watch_geometry`: X11 restores this client area position after the exit.
-            self.fs_saved = self.ctx.input(|i| i.viewport().inner_rect);
+            let cur = self.ctx.input(|i| i.viewport().inner_rect);
+            self.fs_saved = match (self.fs_check, self.fs_saved, cur) {
+                (true, Some((saved, _)), Some(cur)) => Some((saved, cur.min)),
+                _ => cur.map(|r| (r, r.min)),
+            };
         }
         self.ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(target));
     }
@@ -668,8 +675,10 @@ impl Player {
     /// area position. winit saves that position when it enters fullscreen and sends it back as
     /// the window position (ConfigureWindow x/y) when it leaves. KWin places the frame there
     /// (NorthWest gravity), so the client area ends one title bar lower after each exit. When
-    /// the window is placed, move it back: the error is the frame extents, so ask for the
-    /// position `saved - error`, and KWin puts the client area at `saved`.
+    /// the window is placed, move it back: the frame extents are `now - entry` (winit asked for
+    /// the client area position at the fullscreen request, `entry`), so ask for the position
+    /// `saved - extents`, and KWin puts the client area at `saved`. `entry` differs from `saved`
+    /// when fullscreen was entered again before the last restore (TD-X11-FS-RAPID).
     fn watch_geometry(&mut self, now: Instant, inner: Option<Rect>, outer: Option<Rect>, size: Vec2) {
         let Some(at) = self.fs_changed else { return };
         if now - at > GEOMETRY_LOG {
@@ -683,9 +692,9 @@ impl Player {
         } else if self.fs_check && last.is_some_and(|(.., since)| now - since >= SETTLE) {
             self.fs_check = false;
             // Only once the window has its size from before fullscreen again.
-            if let (Some(saved), Some(inner)) = (self.fs_saved.take(), inner)
+            if let (Some((saved, entry)), Some(inner)) = (self.fs_saved.take(), inner)
                 && (inner.size() - saved.size()).length() <= 1.0
-                && let Some(to) = restore_target(saved.min, inner.min)
+                && let Some(to) = restore_target(saved.min, entry, inner.min)
             {
                 eprintln!("[ui] t={:.3} restore position via=x11 saved={},{} now={},{} request={},{}", self.secs(now), saved.min.x, saved.min.y, inner.min.x, inner.min.y, to.x, to.y);
                 self.ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(to));
@@ -1099,10 +1108,12 @@ fn parse_script(s: &str) -> std::collections::VecDeque<(Duration, String)> {
 }
 
 /// X11 exit from fullscreen: the window position to ask for so the client area goes back from
-/// `now` to `saved`, or None when it is there (within 1 point). See `Player::watch_geometry`.
-fn restore_target(saved: Pos2, now: Pos2) -> Option<Pos2> {
+/// `now` to `saved`, or None when it is there (within 1 point). winit asked for `entry` (the
+/// client area position at the fullscreen request), so `now - entry` is the frame extents.
+/// See `Player::watch_geometry`.
+fn restore_target(saved: Pos2, entry: Pos2, now: Pos2) -> Option<Pos2> {
     let err = now - saved;
-    (err.x.abs() > 1.0 || err.y.abs() > 1.0).then(|| saved - err)
+    (err.x.abs() > 1.0 || err.y.abs() > 1.0).then(|| saved - (now - entry))
 }
 
 /// `WxH+X+Y` in points, `?` when unknown.
@@ -1146,12 +1157,16 @@ mod tests {
 
     #[test]
     fn x11_restore_target() {
+        let saved = Pos2::new(320.0, 194.0);
         // Moved down by a 28 px title bar: ask for 28 px above the saved client position.
-        assert_eq!(restore_target(Pos2::new(320.0, 194.0), Pos2::new(320.0, 222.0)), Some(Pos2::new(320.0, 166.0)));
-        assert_eq!(restore_target(Pos2::new(320.0, 194.0), Pos2::new(324.0, 222.0)), Some(Pos2::new(316.0, 166.0)));
+        assert_eq!(restore_target(saved, saved, Pos2::new(320.0, 222.0)), Some(Pos2::new(320.0, 166.0)));
+        assert_eq!(restore_target(saved, saved, Pos2::new(324.0, 222.0)), Some(Pos2::new(316.0, 166.0)));
         // Already in place (within 1 point): nothing to do.
-        assert_eq!(restore_target(Pos2::new(320.0, 194.0), Pos2::new(320.0, 194.0)), None);
-        assert_eq!(restore_target(Pos2::new(320.0, 194.0), Pos2::new(320.5, 195.0)), None);
+        assert_eq!(restore_target(saved, saved, saved), None);
+        assert_eq!(restore_target(saved, saved, Pos2::new(320.5, 195.0)), None);
+        // TD-X11-FS-RAPID: entered again at 222 before the restore, left at 250. The frame
+        // extents are still 28 px (250 - 222): ask for 166, not 138.
+        assert_eq!(restore_target(saved, Pos2::new(320.0, 222.0), Pos2::new(320.0, 250.0)), Some(Pos2::new(320.0, 166.0)));
     }
 
     #[test]

@@ -197,3 +197,4 @@ qa 申請 8 次播放，計畫寫在 `handoff/G7-PLAY-qa.md`。lead 的意見：
   1. 17:35 後 qa 申請續租，lead grant 75 分鐘，從第 3 次開始，順序不變。續租的第 1 次又 E123 時停止，return，lead 在 18:00 後再試 1 次。
   2. 第 3 次的 E123 是 rc.2 上的真實 E123：畫面訊息、沒有取得 license，可以當 REQ-PLAY-080 前半段的證據（rc.2）。續租的第 1 次成功取得 license，就是「名額空出後重新執行，10 秒內開始播放」的後半段（記錄從啟動到 `playing title` 的秒數）。qa 寫進 rc.2 報告，是否改判由 pm 決定。
 - 17:35 qa 續租 `RC-v0.2.0`（`handoff/RC-v0.2.0-qa.md` 最後一段）：lead 同意，grant 75 分鐘。從第 3 次開始，9 次 run、9 次 license，第 7 次最後（播前通知 lead）。續租第 1 次又 E123 就停止 return，lead 18:00 後再 grant 1 次。
+- 18:16:20 `RC-v0.2.0` 在 rc11 步驟結束：結束碼 -2（程序被 SIGINT 結束，沒有自己處理），`license ok without license released`，qa 已 return。這不是計畫中的 unreleased（第 7 次還沒播）。lead 決定：18:46:20 前不播；qa 先寫出 rc11 是哪一項、送訊號的時間點與 log 尾段，lead 判斷是 rc.2 的缺陷還是腳本問題，之後再決定第 7 次與剩下的項目。

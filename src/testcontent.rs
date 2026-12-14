@@ -7,6 +7,7 @@ use anyhow::{Context, Result};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use regex::Regex;
 use std::io::Read;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 pub const BASE: &str = "https://storage.googleapis.com/shaka-demo-assets/sintel-widevine/";
@@ -63,11 +64,28 @@ pub struct ProxyLicense;
 
 impl LicenseProvider for ProxyLicense {
     fn license(&mut self, c: &mut Cdm, pssh: &[u8]) -> Result<()> {
+        if let Some(n) = fake_e123(&FAKE_E123_SEEN, std::env::var("NFVIEW_FAKE_E123").ok().as_deref()) {
+            eprintln!("[testcontent] license request {n}: fake E123 (NFVIEW_FAKE_E123), no request sent");
+            anyhow::bail!(crate::netflix::E123_MESSAGE);
+        }
         license_for(c, pssh).context("無法取得測試內容的授權，已停止播放。請檢查網路後重新播放")
     }
     fn release(&mut self) {
         eprintln!("[testcontent] license end (no-auth proxy: no release request)");
     }
+}
+
+/// License requests of test content in this program (`fake_e123`).
+static FAKE_E123_SEEN: AtomicU32 = AtomicU32::new(0);
+
+/// G7-RETRY test injection: with `NFVIEW_FAKE_E123=<n>` (`limit`), the first n license requests
+/// of test content in this program fail with the E123 message, without a request. Returns the
+/// request number (from 1) when this one fails. Only `ProxyLicense` (Sintel, `--fake`) checks it:
+/// Netflix titles (`NetflixLicense`) are not affected.
+fn fake_e123(seen: &AtomicU32, limit: Option<&str>) -> Option<u32> {
+    let limit: u32 = limit?.trim().parse().ok().filter(|n| *n > 0)?;
+    let n = seen.fetch_add(1, Ordering::SeqCst) + 1;
+    (n <= limit).then_some(n)
 }
 
 impl Content {
@@ -187,6 +205,21 @@ pub fn parse_text_tracks(mpd: &str) -> Vec<TextTrack> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fake_e123_first_n_requests() {
+        let seen = AtomicU32::new(0);
+        // Not set, empty, 0 or bad: never, and not counted.
+        for v in [None, Some(""), Some("0"), Some("x")] {
+            assert_eq!(fake_e123(&seen, v), None, "{v:?}");
+        }
+        assert_eq!(seen.load(Ordering::SeqCst), 0);
+        // 1: the first request fails, the second one goes to the proxy.
+        assert_eq!(fake_e123(&seen, Some("1")), Some(1));
+        assert_eq!(fake_e123(&seen, Some("1")), None);
+        let seen = AtomicU32::new(0);
+        assert_eq!([1, 2, 3].map(|_| fake_e123(&seen, Some("2"))), [Some(1), Some(2), None]);
+    }
 
     #[test]
     fn content_from_mpd() {

@@ -19,6 +19,11 @@
 //!   shows "準備播放…" (`Esc` cancels). Then the playback screen (`ui::Player`) runs in this
 //!   window. Back on the details page (`Esc`, `Q`, end of play), `Engine::finish` has released
 //!   the license, so the same title can play again at once (no E123).
+//! - Retry after E123 (G7-RETRY): the E123 screen of the player has a retry button (`Enter`).
+//!   The player is dropped, then a start worker finishes the old engine (threads joined) and
+//!   only then opens the title and starts a new engine (`retry_work`), with "準備播放…" (`Esc`
+//!   cancels and goes back to the details page). A retry waits `ui::RETRY_GAP` after the start
+//!   of the failed attempt.
 //! - Ctrl-C (`interrupt`): on a browse page the program ends at once; while a title starts or
 //!   plays, the engine is stopped and finished (license released) first. Exit code 130.
 //! - Logs start with `[browse] t=<secs>`. They never contain a search term, an image URL query
@@ -1433,6 +1438,25 @@ fn start_work(opener: Opener, id: u64, t0: Instant) -> impl FnOnce(&AtomicBool) 
     }
 }
 
+/// The work of a retry after E123 (G7-RETRY): finish the engine of the failed attempt first
+/// (`finish`: its threads are joined, a held license is released once), then run `start`. So
+/// the old and the new engine (and their CDMs) never exist at the same time
+/// (DEF-CDM-EARLY-DESTROY). The old engine is finished also when the retry was cancelled
+/// before the work ran; then nothing new starts.
+pub fn retry_work<E: Send + 'static, T>(
+    old: E,
+    finish: impl FnOnce(E) + Send + 'static,
+    start: impl FnOnce(&AtomicBool) -> StartResult<T> + Send + 'static,
+) -> impl FnOnce(&AtomicBool) -> StartResult<T> + Send + 'static {
+    move |cancelled| {
+        finish(old);
+        if cancelled.load(Ordering::SeqCst) {
+            return Err("cancelled".into());
+        }
+        start(cancelled)
+    }
+}
+
 /// Stop the engine: joins its threads; the CDM thread releases the license first.
 fn finish_engine(engine: Engine, t0: Instant, id: u64, via: &str) {
     let report = engine.finish();
@@ -1583,6 +1607,8 @@ struct App {
     /// Worker threads of cancelled starts that may still finish an engine. Joined before the
     /// next start (one license at a time) and at the end.
     pending: Vec<JoinHandle<()>>,
+    /// Attempt number of the current play request (1, then +1 per retry after E123).
+    attempt: u32,
     x11: bool,
     /// The window close was asked for after Ctrl-C.
     closing: bool,
@@ -1632,6 +1658,7 @@ pub fn run(src: Arc<dyn Source>, opts: Options) -> Result<()> {
                 opener: opts.opener,
                 mode: Mode::Browse,
                 pending: Vec::new(),
+                attempt: 1,
                 x11: ui::is_x11(cc),
                 closing: false,
                 art,
@@ -1706,14 +1733,37 @@ impl App {
     /// Start opening `req` on a worker thread ("準備播放…").
     fn start_play(&mut self, req: PlayReq, now: Instant) {
         self.join_pending();
+        self.attempt = 1;
         self.say(now, format!("play prepare id={}", req.id));
+        let work = start_work(self.opener.clone(), req.id, self.t0);
+        self.spawn_start(req, now, work);
+    }
+
+    /// Retry after E123 (G7-RETRY): drop the player, then on a worker thread finish the old
+    /// engine and start a new one (`retry_work`). "準備播放…" shows meanwhile; `Esc` cancels.
+    fn retry_play(&mut self, now: Instant) {
+        let Mode::Playing(p) = std::mem::replace(&mut self.mode, Mode::Browse) else { return };
+        let Playing { player, engine, req } = *p;
+        drop(player);
+        interrupt::set_stopper(None);
+        set_style(&self.ctx);
+        self.join_pending();
+        self.attempt += 1;
+        eprintln!("[play] retry after E123 (attempt {})", self.attempt);
+        self.say(now, format!("play retry id={} attempt={}", req.id, self.attempt));
+        let t0 = self.t0;
+        let work = retry_work(engine, move |e| finish_engine(e, t0, req.id, "retry"), start_work(self.opener.clone(), req.id, t0));
+        self.spawn_start(req, now, work);
+    }
+
+    fn spawn_start(&mut self, req: PlayReq, now: Instant, work: impl FnOnce(&AtomicBool) -> StartResult<Started> + Send + 'static) {
         let wake_ctx = self.ctx.clone();
         let t0 = self.t0;
         let orphan = move |st: Started| {
             drop(st.view);
             finish_engine(st.engine, t0, req.id, "cancel");
         };
-        match Starter::spawn(req, now, start_work(self.opener.clone(), req.id, t0), orphan, Arc::new(move || wake_ctx.request_repaint())) {
+        match Starter::spawn(req, now, work, orphan, Arc::new(move || wake_ctx.request_repaint())) {
             Ok(s) => self.mode = Mode::Starting(s),
             Err(m) => self.play_failed(req, &m, now),
         }
@@ -1741,16 +1791,17 @@ impl App {
     fn poll_start(&mut self, frame: &eframe::Frame, now: Instant) {
         let Mode::Starting(s) = &mut self.mode else { return };
         let Some(r) = s.poll() else { return };
-        let (req, ms) = (s.req, (now - s.since).as_millis());
+        let (req, since, ms) = (s.req, s.since, (now - s.since).as_millis());
         self.mode = Mode::Browse;
         match r {
             Ok(st) => match frame.wgpu_render_state() {
                 Some(rs) => {
                     interrupt::set_stopper(Some(st.engine.stopper()));
-                    self.say(now, format!("playing id={} title={} start_ms={ms}", req.id, req.title));
+                    self.say(now, format!("playing id={} title={} start_ms={ms} attempt={}", req.id, req.title, self.attempt));
                     // Posters are not drawn while the title plays: free them (REQ-BRW-062).
                     self.art.free();
-                    let player = ui::Player::new(st.view, st.cfg, rs, self.ctx.clone(), self.x11, true);
+                    let mut player = ui::Player::new(st.view, st.cfg, rs, self.ctx.clone(), self.x11, true);
+                    player.enable_retry(since);
                     self.mode = Mode::Playing(Box::new(Playing { player, engine: st.engine, req }));
                 }
                 None => {
@@ -2248,6 +2299,7 @@ impl eframe::App for App {
                     return;
                 }
                 ui::PlayerState::Closed(via) => self.end_play(via),
+                ui::PlayerState::Retry => self.retry_play(now),
             }
         }
         self.check_interrupt(now);
@@ -2873,6 +2925,123 @@ mod tests {
         th.unwrap().join().unwrap();
         assert_eq!(arrived, Some(9));
         assert!(orx.try_recv().is_err());
+    }
+
+    /// G7-RETRY: a fake engine of attempt `n`. Attempt 1 gets E123 (no license), the others a
+    /// license. `finish` logs, and releases a held license once.
+    struct FakeEngine {
+        n: u32,
+        licensed: bool,
+        log: Arc<Mutex<Vec<String>>>,
+    }
+
+    fn fake_start(n: u32, log: &Arc<Mutex<Vec<String>>>) -> StartResult<FakeEngine> {
+        log.lock().unwrap().push(format!("start {n}"));
+        Ok(FakeEngine { n, licensed: n > 1, log: log.clone() })
+    }
+
+    fn fake_finish(e: FakeEngine) {
+        let mut l = e.log.lock().unwrap();
+        l.push(format!("finish {}", e.n));
+        if e.licensed {
+            l.push(format!("release {}", e.n));
+        }
+    }
+
+    fn wait_start<T: Send + 'static>(s: &mut Starter<T>) -> StartResult<T> {
+        let t0 = Instant::now();
+        loop {
+            if let Some(r) = s.poll() {
+                return r;
+            }
+            assert!(t0.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// AC1: E123 on attempt 1, success on attempt 2. The old engine is finished before the new
+    /// one starts; releases: 0 for the E123 attempt, 1 at the end of the good one.
+    #[test]
+    fn retry_finishes_old_engine_before_new_start() {
+        let req = PlayReq { id: 1, title: 1 };
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let first = fake_start(1, &log).unwrap();
+        let l = log.clone();
+        let mut s = Starter::spawn(req, Instant::now(), retry_work(first, fake_finish, move |_| fake_start(2, &l)), fake_finish, wake).unwrap();
+        let second = wait_start(&mut s).unwrap();
+        drop(s);
+        assert_eq!(*log.lock().unwrap(), ["start 1", "finish 1", "start 2"]);
+        fake_finish(second);
+        assert_eq!(*log.lock().unwrap(), ["start 1", "finish 1", "start 2", "finish 2", "release 2"]);
+    }
+
+    /// AC1: a retry cancelled at any time leaves no engine and no license behind: every started
+    /// engine is finished once, every held license released once.
+    #[test]
+    fn retry_cancel_leaks_nothing() {
+        use std::sync::mpsc::sync_channel;
+        let req = PlayReq { id: 1, title: 1 };
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+        let count = |log: &Arc<Mutex<Vec<String>>>, p: &str| log.lock().unwrap().iter().filter(|x| x.starts_with(p)).count();
+        // Cancelled before the work ran: the old engine is still finished, nothing new starts.
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let (go_tx, go_rx) = sync_channel::<()>(0);
+        let first = fake_start(1, &log).unwrap();
+        let l = log.clone();
+        let s = Starter::spawn(
+            req,
+            Instant::now(),
+            move |c| {
+                go_rx.recv().unwrap();
+                retry_work(first, fake_finish, move |_| fake_start(2, &l))(c)
+            },
+            fake_finish,
+            wake.clone(),
+        )
+        .unwrap();
+        let (arrived, th) = s.cancel();
+        assert!(arrived.is_none());
+        go_tx.send(()).unwrap();
+        th.unwrap().join().unwrap();
+        assert_eq!(*log.lock().unwrap(), ["start 1", "finish 1"]);
+        // Cancelled while the new engine starts: it goes to orphan, which finishes it.
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let (go_tx, go_rx) = sync_channel::<()>(0);
+        let first = fake_start(1, &log).unwrap();
+        let l = log.clone();
+        let s = Starter::spawn(
+            req,
+            Instant::now(),
+            retry_work(first, fake_finish, move |_| {
+                go_rx.recv().unwrap();
+                fake_start(2, &l)
+            }),
+            fake_finish,
+            wake.clone(),
+        )
+        .unwrap();
+        while count(&log, "finish 1") == 0 {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let (arrived, th) = s.cancel();
+        assert!(arrived.is_none());
+        go_tx.send(()).unwrap();
+        th.unwrap().join().unwrap();
+        assert_eq!(*log.lock().unwrap(), ["start 1", "finish 1", "start 2", "finish 2", "release 2"]);
+        // Cancelled after the new engine arrived: the caller gets it and finishes it.
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let first = fake_start(1, &log).unwrap();
+        let l = log.clone();
+        let s = Starter::spawn(req, Instant::now(), retry_work(first, fake_finish, move |_| fake_start(2, &l)), fake_finish, wake).unwrap();
+        while s.lock().result.is_none() {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let (arrived, th) = s.cancel();
+        th.unwrap().join().unwrap();
+        fake_finish(arrived.expect("arrived before the cancel"));
+        assert_eq!(count(&log, "start"), count(&log, "finish"));
+        assert_eq!(count(&log, "release"), 1);
     }
 
     /// N2: bad fail times in config.json are an error, not a panic.

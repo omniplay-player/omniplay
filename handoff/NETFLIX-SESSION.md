@@ -171,3 +171,15 @@ qa 申請 8 次播放，計畫寫在 `handoff/G7-PLAY-qa.md`。lead 的意見：
 - 13:4x qa 申請 DEF-BROWSE-CTRLC 的 Netflix 驗收再加 1 次（bc，`handoff/DEF-NFVIEW-CTRLC2-qa.md` 第 4 節）：同意，排在 b4c 之後、第 7 次之前。
   - 1.5 秒的時間點不一定在 `license ok` 之後。若 `license ok` 之前就取消，這次不算 Netflix 驗收，不重試，qa 回報 lead 後照順序往下做。
   - 到 15:37 還沒開始就不播，和其他項目相同。
+- 13:5x coordinator：使用者現在要做 REQ-PLAY-080、085 的 E123 驗收。lead 的安排（用 qa 目前持有的 G7-PLAY 租約，不另外 grant）：
+  - 準備：qa 做完目前正在跑的那一項就暫停腳本，不開始下一項，保留租約。準備好 e1、e2 的指令，回覆 lead，等 coordinator 的「使用者已在網頁版播放」才開始。
+  - e1（REQ-PLAY-080，v0.2.0 的 rc 報告）：`~/.local/bin/nfview-rc play 81205851`（v0.2.0-rc.1，沒有重試按鈕）。看 E123 畫面的文字與結束碼，畫面出現後約 10 秒按 q。
+    - 沒有 E123（方案可同時播 2 個）：照停止條件等 `license released`，回報 coordinator，等使用者再開 1 個播放後重做 e1。
+  - e2（REQ-PLAY-080 main ＋ REQ-PLAY-085）：e1 之後照 300 秒間隔，使用者繼續占著名額。主 tree `./target/release/nfview play 81205851`。
+    - `NFVIEW_UI_SCRIPT` 從第 30 秒起每 30 秒 `key=enter`，到第 900 秒為止（重試間隔 10 秒，連按不會累積）。使用者還在播放時，每次重試都回 E123，不占名額。
+    - 第 1 個 E123 畫面出現後，回報 coordinator（080 的 main 結果）。coordinator 請使用者停掉網頁播放。
+    - 下一次重試成功時 log 有 `[play] retry after E123 (attempt n)` 與 `playing after retry`。之後 20 秒送 1 次 SIGINT，等 `license released`（最多 30 秒）。
+    - 判定 085：E123 那幾次沒有 release；成功那次 `license ok` 與 `license released` 各 1 次；結束碼 130。
+    - 第 900 秒還沒成功：按 q 結束，回報 coordinator 與 lead。
+  - 截圖：E123 畫面用 headless 的截圖（不截桌面），存在 qa 自己的目錄，不含帳號資料。
+  - e1、e2 做完後，照原順序繼續（catalog home、cc2、B 系列、bc），第 7 次最後。

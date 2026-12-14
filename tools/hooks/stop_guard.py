@@ -46,6 +46,21 @@ for i, e in enumerate(entries):
 if not last:
     sys.exit(0)
 i, text = last
+mi = re.match(r"\s*請執行\s+issue\s*#(\d+)", text)
+if mi:
+    acted = False
+    for e in entries[i + 1:]:
+        if e.get("type") != "assistant":
+            continue
+        for c in e.get("message", {}).get("content", []) or []:
+            if isinstance(c, dict) and c.get("type") == "tool_use":
+                cmd = json.dumps(c.get("input", {}), ensure_ascii=False)
+                if re.search(r"issue\.py\S*\s+(comment|pr|review|merge|open)\b", cmd):
+                    acted = True
+    if not acted:
+        print(json.dumps({"decision": "block", "reason": f"還沒有用 tools/issue.py 回報 issue #{mi.group(1)}（comment、pr、review 或 merge）。"
+                          "工作還在進行中就用 comment 寫目前狀態；需要別的角色動作時加 --notify <角色>"}, ensure_ascii=False))
+    sys.exit(0)
 m = re.match(r"\s*請執行\s+(/\S+\.md)", text)
 if not m:
     sys.exit(0)

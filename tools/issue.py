@@ -1,0 +1,249 @@
+#!/usr/bin/env python3
+"""Work orders as GitHub issues and PRs (see docs/workflow/issues.md).
+
+  issue.py open <TaskID> --title T --role R --body-file F|-        -> prints issue number
+  issue.py comment <N> --role R --body-file F|- [--notify R2] [--status S]
+  issue.py view <N>
+  issue.py find <TaskID>
+  issue.py pr <N> --role swe --body-file F|- [--notify lead]      (run inside the task worktree)
+  issue.py review <PR> PASS|FAIL --body-file F|-                  (notifies lead)
+  issue.py merge <PR> [--force]                                    (platform only)
+"""
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent           # main tree
+REPO = os.environ.get("NF_REPO", "wusung/netflix-player")
+ROLES = json.loads(Path(os.environ.get("NF_ROLES_FILE", ROOT / "tools/hooks/roles.json")).read_text())
+STATUSES = ("pending", "in-progress", "review", "merged", "done", "redo")
+LABEL_COLORS = {"role": "1d76db", "status": "0e8a16"}
+SECRET = re.compile(r"(NetflixId|SecureNetflixId|nfvdid)\s*[=:]\s*\"?[A-Za-z0-9%._-]{16,}"
+                    r"|-----BEGIN [A-Z ]*PRIVATE KEY-----", re.I)
+
+
+def die(msg):
+    print(f"ISSUE FAIL {msg}")
+    sys.exit(1)
+
+
+def run(cmd, cwd=None, check=True, inp=None):
+    r = subprocess.run(cmd, cwd=cwd or ROOT, capture_output=True, text=True, input=inp)
+    if check and r.returncode != 0:
+        die(f"{' '.join(cmd[:4])}: {(r.stderr or r.stdout).strip()[:500]}")
+    return r.stdout.strip()
+
+
+def gh(*a, **kw):
+    return run(["gh", *a, "-R", REPO], **kw)
+
+
+def body_of(path):
+    text = sys.stdin.read() if path == "-" else Path(path).read_text()
+    if not text.strip():
+        die("empty body")
+    if SECRET.search(text):
+        die("body looks like it contains a credential or private key; not sent")
+    return text
+
+
+def ensure_label(name):
+    kind = name.split(":")[0]
+    run(["gh", "label", "create", name, "-R", REPO, "--color", LABEL_COLORS.get(kind, "cccccc"), "--force"], check=False)
+
+
+def set_labels(n, role=None, status=None, pr=False):
+    cur = json.loads(gh("pr" if pr else "issue", "view", str(n), "--json", "labels"))["labels"]
+    rm = [l["name"] for l in cur if (role and l["name"].startswith("role:")) or (status and l["name"].startswith("status:"))]
+    add = ([f"role:{role}"] if role else []) + ([f"status:{status}"] if status else [])
+    for a in add:
+        ensure_label(a)
+    args = ["issue", "edit", str(n)]
+    for a in add:
+        args += ["--add-label", a]
+    for r in rm:
+        if r not in add:
+            args += ["--remove-label", r]
+    if len(args) > 3:
+        gh(*args)
+
+
+def notify(role, text):
+    pane = ROLES.get(role)
+    if not pane:
+        die(f"unknown role to notify: {role} (roles.json: {', '.join(ROLES)})")
+    subprocess.run(["herdr", "agent", "prompt", pane, text], capture_output=True, timeout=15)
+    print(f"  notified {role} ({pane})")
+
+
+def task_of(n):
+    title = json.loads(gh("issue", "view", str(n), "--json", "title"))["title"]
+    m = re.match(r"\[([^\]]+)\]", title)
+    return m.group(1) if m else None
+
+
+# ---- commands -------------------------------------------------------------
+
+def c_open(a):
+    if a.status not in STATUSES:
+        die(f"status must be one of {STATUSES}")
+    if c_find_num(a.task):
+        die(f"issue for {a.task} already exists: #{c_find_num(a.task)}")
+    body = body_of(a.body_file)
+    for l in (f"role:{a.role}", f"status:{a.status}"):
+        ensure_label(l)
+    url = gh("issue", "create", "--title", f"[{a.task}] {a.title}", "--body", body,
+             "--label", f"role:{a.role}", "--label", f"status:{a.status}")
+    print(url.rsplit("/", 1)[1])
+
+
+def c_comment(a):
+    body = body_of(a.body_file)
+    gh("issue", "comment", str(a.n), "--body", f"【{a.role}】\n\n{body}")
+    if a.status:
+        if a.status not in STATUSES:
+            die(f"status must be one of {STATUSES}")
+        set_labels(a.n, status=a.status)
+    print(f"commented on #{a.n}")
+    if a.notify:
+        notify(a.notify, f"issue #{a.n}（{task_of(a.n)}）{a.role} 更新：{body.strip().splitlines()[0][:120]}。請執行 issue #{a.n}")
+
+
+def c_view(a):
+    print(gh("issue", "view", str(a.n), "--comments"))
+
+
+def c_find_num(task):
+    out = json.loads(gh("issue", "list", "--state", "all", "--search", f"\"[{task}]\" in:title", "--json", "number,title"))
+    for i in out:
+        if i["title"].startswith(f"[{task}]"):
+            return i["number"]
+    return None
+
+
+def c_find(a):
+    n = c_find_num(a.task)
+    if not n:
+        die(f"no issue for {a.task}")
+    print(n)
+
+
+def c_pr(a):
+    body = body_of(a.body_file)
+    task = task_of(a.n)
+    cwd = Path.cwd()
+    branch = run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=cwd)
+    if branch in ("main", "HEAD") or not branch.startswith(task or "\0"):
+        die(f"run inside the task worktree (branch {branch!r}, task {task})")
+    if run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=cwd):
+        die("uncommitted changes in the worktree; commit first")
+    run(["git", "push", "-q", "-u", "origin", branch], cwd=cwd)
+    existing = json.loads(gh("pr", "list", "--head", branch, "--state", "open", "--json", "number,url"))
+    if existing:
+        pr = existing[0]["number"]
+        gh("pr", "comment", str(pr), "--body", f"【{a.role}】更新\n\n{body}")
+    else:
+        url = gh("pr", "create", "--base", "main", "--head", branch, "--title", f"[{task}] " +
+                 json.loads(gh("issue", "view", str(a.n), "--json", "title"))["title"].split("] ", 1)[-1],
+                 "--body", f"【{a.role}】\n\n{body}\n\nCloses #{a.n}")
+        pr = int(url.rsplit("/", 1)[1])
+    set_labels(a.n, role="review", status="review")
+    print(f"PR #{pr} for issue #{a.n} ({branch})")
+    if a.notify:
+        notify(a.notify, f"issue #{a.n}（{task}）PR #{pr} 已送審。請安排 review")
+
+
+def c_review(a):
+    body = body_of(a.body_file)
+    if a.verdict not in ("PASS", "FAIL"):
+        die("verdict must be PASS or FAIL")
+    head = json.loads(gh("pr", "view", str(a.pr), "--json", "headRefOid"))["headRefOid"]
+    gh("pr", "comment", str(a.pr), "--body", f"【review】\n\n**Review：** {a.verdict}\n**Head：** {head}\n\n{body}")
+    print(f"review {a.verdict} on PR #{a.pr} @ {head[:9]}")
+    notify("lead", f"PR #{a.pr} review {a.verdict}（head {head[:9]}）。見 gh pr view {a.pr} --comments")
+
+
+def latest_review(pr):
+    comments = json.loads(gh("pr", "view", str(pr), "--json", "comments,headRefOid"))
+    head = comments["headRefOid"]
+    for c in reversed(comments["comments"]):
+        m = re.search(r"\*\*Review：\*\* (PASS|FAIL)\s*\n\*\*Head：\*\* ([0-9a-f]{40})", c["body"])
+        if m:
+            return m.group(1), m.group(2), head
+    return None, None, head
+
+
+def c_merge(a):
+    info = json.loads(gh("pr", "view", str(a.pr), "--json", "headRefName,state,closingIssuesReferences"))
+    if info["state"] != "OPEN":
+        die(f"PR #{a.pr} is {info['state']}")
+    branch = info["headRefName"]
+    verdict, reviewed, head = latest_review(a.pr)
+    if verdict != "PASS":
+        die(f"PR #{a.pr} has no PASS review (latest: {verdict})")
+    if reviewed != head:
+        die(f"PR #{a.pr} head {head[:9]} changed after review of {reviewed[:9]}; review again")
+    task = branch.split("-swe")[0]
+    plan = ROOT / "docs/releases/next.md"
+    if plan.exists() and not a.force:
+        txt = plan.read_text()
+        ver = re.search(r"^\*\*版本：\*\*\s*(\S+)", txt, re.M)
+        targets = (re.search(r"^\*\*目標任務：\*\*\s*(.*)$", txt, re.M) or [None, ""])[1].split()
+        cut = ver and run(["git", "rev-parse", "--verify", "-q", f"refs/heads/release/v{ver.group(1)}"], check=False)
+        if ver and not cut and not any(branch.startswith(t) for t in targets):
+            die(f"{branch} is not a target of v{ver.group(1)} and the line is not cut yet; wait for the cut or --force (lead decides)")
+    wt = ROOT.parent / "wt/platform-merge/netflix-linux-poc"
+    run(["git", "fetch", "-q", "origin", "main", branch])
+    if not wt.exists():
+        wt.parent.mkdir(parents=True, exist_ok=True)
+        run(["git", "worktree", "add", "-q", "--detach", str(wt), "origin/main"])
+    run(["git", "checkout", "-q", "--detach", "origin/main"], cwd=wt)
+    r = subprocess.run(["git", "merge", "--no-ff", "-q", "-m", f"test merge {branch}", f"origin/{branch}"], cwd=wt, capture_output=True, text=True)
+    if r.returncode != 0:
+        run(["git", "merge", "--abort"], cwd=wt, check=False)
+        die(f"{branch} conflicts with main; swe must merge main into the branch")
+    log = ROOT / f"docs/test-reports/.merge-PR-{a.pr}.log"
+    with open(log, "w") as f:
+        for cmd in (["cargo", "build", "--release", "--locked", "--bins"], ["cargo", "test", "--release", "--locked"]):
+            f.write(f"$ {' '.join(cmd)}\n")
+            f.flush()
+            if subprocess.run(cmd, cwd=wt, stdout=f, stderr=subprocess.STDOUT).returncode != 0:
+                die(f"{' '.join(cmd)} failed on main+{branch}; log {log}")
+    # Merge locally (keeps the "Merge branch '<task>'" subject that tools/release.py reads), then push.
+    # GitHub marks the PR merged once its head is in main; linked issues are closed explicitly.
+    r = subprocess.run(["git", "merge", "--no-ff", "-q", "-m", f"Merge branch '{branch}'", "-m", f"PR #{a.pr}",
+                        f"origin/{branch}"], cwd=ROOT, capture_output=True, text=True)
+    if r.returncode != 0:
+        run(["git", "merge", "--abort"], check=False)
+        die(f"merging {branch} into the main tree failed: {(r.stderr or r.stdout).strip()[:300]}")
+    sha = run(["git", "rev-parse", "--short", "HEAD"])
+    run(["git", "push", "-q", "origin", "main"])
+    gh("pr", "comment", str(a.pr), "--body", f"【platform】\n\nmerged into main as {sha}（build／test PASS）。")
+    for ref in info.get("closingIssuesReferences") or []:
+        set_labels(ref["number"], role="qa", status="merged")
+        gh("issue", "close", str(ref["number"]), "--reason", "completed")
+    print(f"MERGED PR #{a.pr} ({branch}) as {sha}; pushed main; build/test log {log}")
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    s = p.add_subparsers(dest="cmd", required=True)
+    o = s.add_parser("open"); o.add_argument("task"); o.add_argument("--title", required=True)
+    o.add_argument("--role", required=True); o.add_argument("--status", default="pending"); o.add_argument("--body-file", required=True)
+    c = s.add_parser("comment"); c.add_argument("n", type=int); c.add_argument("--role", required=True)
+    c.add_argument("--body-file", required=True); c.add_argument("--notify"); c.add_argument("--status")
+    v = s.add_parser("view"); v.add_argument("n", type=int)
+    f = s.add_parser("find"); f.add_argument("task")
+    r = s.add_parser("pr"); r.add_argument("n", type=int); r.add_argument("--role", default="swe")
+    r.add_argument("--body-file", required=True); r.add_argument("--notify")
+    rv = s.add_parser("review"); rv.add_argument("pr", type=int); rv.add_argument("verdict"); rv.add_argument("--body-file", required=True)
+    m = s.add_parser("merge"); m.add_argument("pr", type=int); m.add_argument("--force", action="store_true")
+    a = p.parse_args()
+    {"open": c_open, "comment": c_comment, "view": c_view, "find": c_find, "pr": c_pr, "review": c_review, "merge": c_merge}[a.cmd](a)
+
+
+main()

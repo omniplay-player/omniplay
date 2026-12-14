@@ -831,3 +831,10 @@ G3-VIDEO（swe-2，最後驗收中）─┬─> G3-SYNC（swe-5）──> G5
 
 - `UA` 的版本號（Chrome 108）只是相容性用的字串，不影響身分類別。之後更新版本號可以，作業系統與瀏覽器家族不可以改。
 - sa：把上表寫進 AGENTS.md 硬界線（精簡成 2～3 行並引用本決定）與 `docs/requirements/platforms.md` 的共通界線。
+- 確認（回覆 sa，914403f）：sa 寫進 AGENTS.md 與 REQ-XPL-025 的解釋，lead 確認採用，「待 lead 確認」可以移除。
+- 「串流規格不超過網頁用戶端在該平台能取得的規格」的意思（lead 定義）：
+  - 判斷對象是**用戶端宣告的能力**，也就是 manifest 請求的 `profiles`。不宣告該平台的網頁用戶端沒有的編碼能力（例如 Linux 上的 Chrome 沒有 HEVC、HDR、AV1 高階、Dolby 多聲道）。
+  - 伺服器依這個身分回傳的串流與 license，照單全收。伺服器給哪個解析度，就是服務對這個身分的決定，不算超過。程式不為了更高解析度改宣告能力或身分。
+  - 官方網頁介面自己加的限制（例如畫面上的畫質選單）不是 license 規則，不在這條範圍內。
+- 現況核對：`src/msl.rs:469-475` 的 `profiles` 是 H.264 main 與 high（到 L4.0）、VP9 profile 0、HE-AAC 雙聲道、`webvtt-lssdh-ios8`、BIF。和參考實作在 Linux 上的預設組合相同（`docs/player/msl.md` 8.3 節：VP9 profile 2、HEVC、AV1 關閉），都是 Linux 上 Chrome 能解碼的格式。沒有宣告 HEVC、HDR、AV1、多聲道。`src/netflix.rs:396` `MAX_HEIGHT = 1080` 是從伺服器回傳的串流中選擇的上限，不是宣告。結論：Linux 版在範圍內。
+- 之後新增 `profiles`（例如 AV1、多聲道）前，先確認 Linux 上的 Chrome 也宣告這些能力，寫進派工單，review 檢查。

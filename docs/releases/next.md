@@ -1,5 +1,5 @@
 **版本：** 0.4.0
-**目標任務：** TD-RENAME-CRATE TD-MULTISRC TD-RENAME-CLI TD-ONEBIN-SPLIT TD-RENAME-DIRS TD-ONEBIN-TOOLS D0 M1 M2 M3 M4 M5 M6 P0 P1 P2 D1-HLS D1-LOGIN D1-CATALOG D1-PLAY D1-PROFILE TD-PSS-SIGTERM G6-SEEK-FIX2
+**目標任務：** TD-RENAME-CRATE TD-MULTISRC TD-RENAME-CLI TD-ONEBIN-SPLIT TD-RENAME-DIRS TD-ONEBIN-TOOLS D0 M1 M2 M3 M4 M5 M6 P0 P1 P2 D1-HLS D1-LOGIN D1-CATALOG D1-PLAY D1-PROFILE TD-PSS-SIGTERM G6-SEEK-FIX2 X0-android X0-ios X0-windows X0-androidtv X0-firetv X0-tizen X0-macos X0-webos X0-roku X0-tvos X1-macos-buildprobe R-youtube
 **排除：** —
 
 ## v0.4.0 範圍
@@ -11,6 +11,7 @@
 - D1 拆分暫定，T1、T2 實測後 lead 定案（lead 決定 59）。
 - TD-ONEBIN-RMSHELL 在 0.5.0（移除 `nfplay`、`nfview` 相容外殼）。
 - TD-PSS-SIGTERM 低優先，排在其他任務之後。
+- 研究任務（X0 平台研究 10 項、X1-macos-buildprobe、R-youtube）：只有文件，合併時列進當時的下一版目標任務（pm，2026-12-14）。之後的研究任務照同一規則，pm 在 review PASS 時加進目標任務。
 - G6-SEEK-FIX2：v0.3.1 的修正，合併到 main 就在 0.4.0（lead 決定 48）。
 - 切線條件：上方「目標任務」全部合併到 main。
 - Netflix 實測需要 qa 申請租約（`handoff/NETFLIX-SESSION.md`）。

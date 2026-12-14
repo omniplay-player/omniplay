@@ -207,3 +207,4 @@ qa 申請 8 次播放，計畫寫在 `handoff/G7-PLAY-qa.md`。lead 的意見：
 - 前 3 次任何一次出現非預期的 unreleased 或 E123：停止，立刻 return，通知 lead。第 7 次播前通知 lead，lead 通知 coordinator。第 7 次後 return，30 分鐘不播。
 - 18:46～19:08 qa 在 rc.3 播 n2、n9、rc9、rc11 與 sb（主 tree nfview，截圖拒絕）。license 都已釋放，沒有 E123。n9 沒測到，由 pm 判定，不重播。
 - 19:08 lead 核准第 7 次（nfview-rc，rc.3），19:13:16 後開始，已通知 coordinator。播完 return，之後 30 分鐘不播。
+- 19:14:45 第 7 次（rc.3 nfview-rc，REQ-PLAY-092）結束，exit 0，license 沒有釋放。這是預期結果（注入網路錯誤）。19:44:45 前不播 Netflix。

@@ -5,12 +5,12 @@ needs the lead-granted lease (REQ-CLI-043, 057).
 Player names: omniplay, omniplay-rc and the compatibility shells nfview, nfview-rc, nfplay, nfplay-rc
 (also the v0.3.x nfview / nfplay binaries). `classify` sorts one player invocation:
   - lease (and window): no arguments, options only, or `browse`, without `--fake` (the account's
-    catalog); `play <url|id>` without `--fake` unless the target is an http(s) URL of a host that is
-    not netflix.com (public test content, other services: no Netflix license).
+    catalog); `play <url|id>` without `--fake` unless the target is an http(s) URL with no
+    "netflix.com" in it (public test content, other services: no Netflix license); `xargs ... play`.
   - window only (tools/headless.sh of the main tree needed): `--fake`, `play --fake`,
     test-video, test-play, test-audio, test-subs-render.
   - nothing: help, login, catalog and the other commands.
-A command whose segment runs under `tools/nflease.py run --` needs no lease. mpv and desktop
+A player run after `tools/nflease.py run` in the same simple command needs no lease. mpv and desktop
 captures (spectacle, grim, import -window root) also need tools/headless.sh.
 Tests: python3 -I -B tools/hooks/test_display_guard.py"""
 import json
@@ -27,10 +27,10 @@ NO_EXEC = {"rg", "grep", "git", "cat", "sed", "less", "head", "tail", "echo", "p
            "fd", "find", "pgrep", "pkill", "kill", "file", "stat", "readlink", "realpath", "cp", "mv", "rm", "ln",
            "chmod", "install", "strip", "ldd", "which", "sha256sum", "md5sum", "tar", "diff", "cmp", "du", "touch",
            "mkdir", "gh", "basename", "dirname", "test", "[", "nm", "objdump", "strings", "size", "xxd", "od",
-           "cd", "pushd", "killall", "rsync", "scp", "type", "command", "export", "coredumpctl", "journalctl", "xdotool",
+           "cd", "pushd", "killall", "rsync", "scp", "type", "export", "coredumpctl", "journalctl", "xdotool",
            "for", "case", "select"}
 ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")  # VAR=value: sets a variable, runs nothing
-SEP = re.compile(r"^[();|&\n]+$")
+SEP = re.compile(r"^[();|&\n`]+$")
 REDIR = re.compile(r"^(&?[<>]+&?|[<>]&)$")
 # <<EOF ... EOF: the body is text (group 1 is the line with the operator), unless a shell runs it.
 HEREDOC = re.compile(r"(^[^\n]*<<-?\s*['\"]?(\w+)['\"]?[^\n]*\n)(.*?)^\s*\2\s*$", re.S | re.M)
@@ -41,13 +41,14 @@ SHELL_IN = re.compile(r"(^|[\s/;&|(])(ba|z|da)?sh\b[^<\n]*<<")
 
 
 def heredocs(cmd):
-    """(command text without heredoc bodies, [bodies]). A body that a shell reads stays in the text."""
+    """(command text without heredoc bodies, [(body, quoted)]). A body that a shell reads stays in the text.
+    quoted (<<'EOF'): the body is literal; else `...` and $(...) in it run while the heredoc is read."""
     bodies = []
 
     def cut(m):
         if SHELL_IN.search(m.group(1)):
             return m.group(0)
-        bodies.append(m.group(3))
+        bodies.append((m.group(3), re.search(r"<<-?\s*['\"]", m.group(1)) is not None))
         return m.group(1)
     return HEREDOC.sub(cut, cmd), bodies
 
@@ -57,12 +58,12 @@ def segments(cmd):
     Splits at ; & | ( ) and newlines; drops redirections (operator, target, fd number)."""
     cmd = re.sub(r"(?<![^\s;&|(])\d+(?=[<>])", "", cmd)  # fd number of a redirection (2>&1)
     try:
-        lex = shlex.shlex(cmd, posix=True, punctuation_chars="();<>|&\n")
+        lex = shlex.shlex(cmd, posix=True, punctuation_chars="();<>|&\n`")
         lex.whitespace = " \t\r"
         lex.whitespace_split = True
         toks = list(lex)
     except ValueError:  # unbalanced quotes (e.g. a heredoc body): plain split
-        return [s.split() for s in re.split(r"[;&|\n()]+", cmd) if s.strip()]
+        return [s.split() for s in re.split(r"[;&|\n()`]+", cmd) if s.strip()]
     out, cur, skip = [], [], False
     for t in toks:
         if skip:
@@ -87,10 +88,22 @@ def first_word(toks):
     return ""
 
 
+def no_exec(toks):
+    """True when the simple command only reads or inspects files: first word in NO_EXEC (find without
+    -exec/-execdir/-ok/-okdir), or `command -v` / `command -V`."""
+    first = first_word(toks)
+    if first == "find":
+        return not any(t in ("-exec", "-execdir", "-ok", "-okdir") for t in toks)
+    if first == "command":
+        rest = toks[[t.rsplit("/", 1)[-1] for t in toks].index("command") + 1:]
+        return bool(rest) and rest[0] in ("-v", "-V")
+    return first in NO_EXEC
+
+
 def invocation(toks, strict=False):
-    """(player name, its arguments) of the first player run in one simple command, or None.
+    """(player name, its arguments, its index) of the first player run in one simple command, or None.
     strict (a heredoc body, maybe a script, maybe text): only words of WRAPPER before the player."""
-    if first_word(toks) in NO_EXEC:
+    if no_exec(toks):
         return None
     for i, t in enumerate(toks):
         if strict and ("<" in t or ">" in t or not (
@@ -104,20 +117,19 @@ def invocation(toks, strict=False):
             if not (i and toks[i - 1] == "--bin" and "run" in toks[:i]):
                 continue
             rest = toks[i + 1:]
-            return t, rest[rest.index("--") + 1:] if "--" in rest else []
+            return t, rest[rest.index("--") + 1:] if "--" in rest else [], i
         if i and toks[i - 1] == "--bin":  # a script option value (tools/regress.sh --bin X), not a run
             continue
-        return t, toks[i + 1:]
+        return t, toks[i + 1:], i
     return None
 
 
 def other_netflix_free(target):
-    """True for an http(s) URL whose host is not netflix.com (no Netflix license request)."""
-    m = re.match(r"https?://([^/?#]+)", target, re.I)
-    if not m:
-        return False
-    host = m.group(1).rsplit("@", 1)[-1].split(":")[0].lower().rstrip(".")
-    return not (host == "netflix.com" or host.endswith(".netflix.com"))
+    """True only for an http(s) URL with no "netflix.com" anywhere in it (any case): no Netflix
+    license request. Conservative on purpose: play.rs parse_target reads the host loosely
+    (https://x#.netflix.com/watch/1 is a Netflix id there)."""
+    t = target.lower()
+    return re.match(r"https?://", t) is not None and "netflix.com" not in t
 
 
 def options(args, known):
@@ -138,8 +150,8 @@ BROWSE_OPTS = {"--fake": True, "--fake-delay-ms": True, "--fake-fail": True, "--
 PLAY_OPTS = {"--fake": False, "--sub-bg-opacity": True}
 
 
-def classify(args):
-    """(window, lease) for the arguments of a player run."""
+def classify(args, xargs=False):
+    """(window, lease) for the arguments of a player run. xargs: more arguments come from stdin."""
     if not args:
         return True, True
     c, rest = args[0], args[1:]
@@ -154,6 +166,8 @@ def classify(args):
         targets, ok = options(rest, PLAY_OPTS)
         if "--fake" in rest:
             return True, False
+        if xargs and ok and not targets:  # xargs adds the target
+            return True, True
         if not ok or not targets or targets[0].startswith("<"):  # usage error or a <placeholder>
             return False, False
         return True, not other_netflix_free(targets[0])
@@ -168,19 +182,21 @@ def scan(cmd, depth=0):
     """(window, lease) needed by a whole command line. `sh -c '<cmd>'` is scanned too."""
     window = lease = False
     text, bodies = heredocs(cmd)
-    lines = [p.strip().lstrip("(").split() for b in bodies for p in re.split(r"[;&|\n]+", b)]
+    lines = [p.strip().lstrip("(").split() for b, quoted in bodies
+             for p in re.split(r"[;&|\n]+" if quoted else r"[;&|\n`]+|\$\(", b)]
     for toks, strict in [(t, False) for t in segments(text)] + [(t, True) for t in lines if t]:
         for i, t in enumerate(toks):
             if depth < 3 and i and toks[i - 1] == "-c" and " " in t:
                 w, l = scan(t, depth + 1)
-                window, lease = window or w, lease or (l and not under_lease(toks))
-        if not strict and first_word(toks) not in NO_EXEC and OTHER_GUI.search(" ".join(toks)):
+                window, lease = window or w, lease or (l and not under_lease(toks[:i]))
+        if not strict and not no_exec(toks) and OTHER_GUI.search(" ".join(toks)):
             window = True
         inv = invocation(toks, strict)
         if inv:
-            w, l = classify(inv[1])
+            before = toks[:inv[2]]
+            w, l = classify(inv[1], xargs=any(x.rsplit("/", 1)[-1] == "xargs" for x in before))
             window = window or w
-            lease = lease or (l and not under_lease(toks))
+            lease = lease or (l and not under_lease(before))
     return window, lease
 
 

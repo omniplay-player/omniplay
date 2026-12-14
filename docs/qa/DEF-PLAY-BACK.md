@@ -1,0 +1,31 @@
+# qa 報告：DEF-PLAY-BACK
+
+- **Issue／PR：** issue #137，PR #140（合併 commit `179df31`）
+- **版本：** main（含 `179df31`）。build 到 scratchpad 的另一個 target 目錄（06:40:07）。不是 rc。
+- **日期：** 2026-12-15 06:40～06:55
+- **執行環境：** 每次都用暫時的 `HOME`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_CACHE_HOME`（lead 決定 77），經主 tree 的 `tools/headless.sh`，`NFVIEW_UI_LAYOUT=1`。只用 `--fake` 與 Sintel，沒有用 Netflix。截圖用 `NFVIEW_UI_SCRIPT` 的 `shot=`（程式內部的畫面，不是桌面截圖），存在 scratchpad，不進 repo。
+- **結論：** PASS（REQ-BRW-024 的驗收 (1)～(5)，issue #137 的補充 1～6）。
+
+## 結果
+
+| 條件 | 結果 | 證據 |
+|---|---|---|
+| (1) 視窗的按鈕 | PASS | `[ui] layout` 有 `back=16,16..192,56`。截圖 `win.png`（1280x720）：左上角有深灰底的按鈕，白字「← 返回（Esc、Q）」。只有左箭頭與文字，沒有服務名稱、logo 與品牌色。視窗模式的控制列一直顯示，按鈕也一直顯示 |
+| (1) 全螢幕的按鈕 | PASS | 截圖 `fs.png`（1920x1080）：按鈕在左上角，位置相同。滑鼠停 3 秒後 `bar hidden (idle 3005ms)`。之後的截圖 `fs-hidden.png` 沒有按鈕，也沒有控制列 |
+| (2) 按「返回」（補充 1） | PASS | `tap=104,36`（`back=` 的中心）。log 依序是 `back via=button`、`play end id=95034000 via=button license released report_ms=0 release_ms=5`、`page=details back from play id=81034`。從 tap（t=12.000）到回到詳細頁（t=12.054）54 ms。結束碼 0 |
+| (2) 全螢幕按「返回」（補充 2） | PASS | `tap` 先讓控制列顯示：`bar shown (idle 0ms)`。之後 `back via=button`、`license released release_ms=5`、`page=details back from play id=81034`。log 沒有 `fullscreen=false` 行（lead 已接受）。回到詳細頁後的截圖 `fs-after.png` 是 1280x720，已離開全螢幕 |
+| (3) 詳細頁按 `Esc` | PASS | 2 次都是 `page=home back` |
+| (4) `Q` | PASS | `back via=Q`、`play end ... via=Q license released release_ms=3`、`page=details back from play`、`page=home back` |
+| (4) `Esc`（補充 4 情況 A） | PASS | `back via=Esc`、`play end ... via=Esc license released release_ms=5`、`page=details back from play`、`page=home back`、`quit via=Q`。和 triage 的 rc.1 結果相同 |
+| (4) 全螢幕 2 次 `Esc`（補充 4 情況 B） | PASS | `fullscreen=true via=F`、`fullscreen=false via=Esc`、`back via=Esc`、`license released release_ms=6`、`page=details back from play`。和 triage 的 rc.1 結果相同 |
+| (5) 不是嵌入時不顯示（補充 3） | PASS | `test-play 8` 與 `play --fake` 的 `[ui] layout` 都沒有 `back=`。截圖 `tp.png`、`playfake.png` 左上角沒有按鈕 |
+| 補充 6 regress | PASS | `--base <main af4065b 的結果>`：`summary pass=16 diff=0`，`load_max=2.59 lowload=1` |
+| 補充 6 `cargo test`、clippy | PASS | 依 platform 的結果（`docs/test-reports/DEF-PLAY-BACK.md`）：lib 284 passed（合併前 283），clippy exit 0 |
+
+- 補充 5 的截圖：PR #140 附的截圖由 review 檢查。qa 另外用 main 的 build 截了 6 張，結果同上。
+- 補充 7（v0.3.0 上 pick 的驗證）：在 hotfix 時由 platform 處理，qa 沒有測。
+
+## 原始資料
+
+- 記錄與截圖：scratchpad 的 `pb.log`、`pb/*.log`、`pb/*.png`、`pb/regress.txt`。
+- 腳本：scratchpad 的 `pb.sh`。

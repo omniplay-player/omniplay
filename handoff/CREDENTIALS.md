@@ -11,6 +11,7 @@
 | Netflix | `~/.config/omniplay/netflix/`（舊路徑 `~/.config/nfplay/`） | omniplay 播放與瀏覽 | 長期保留 |
 | YouTube | `~/.cache/omniplay/yt-test/webkit/`（MiniBrowser，WebKitGTK 4.1） | R-youtube-free 的 T1 | 保留到 R-youtube-free 的重測做完，之後由 lead 刪除 |
 | YouTube | `~/.cache/omniplay/yt-test/chrome/`（Chrome） | R-youtube-free 的 T5～T7 | 同上 |
+| Netflix 網頁版 | `~/.cache/omniplay/nf-web/chrome/`（Chrome，CDP `127.0.0.1:9336`，啟動時加 `--disable-extensions`） | UX-FLOW 的網頁版觀察（lead 決定 73） | 保留到 UX-FLOW 的觀察做完，之後由 lead 刪除 |
 | Disney+ | `~/.cache/omniplay/disney-test/chrome/`（Chrome，CDP `127.0.0.1:9335`） | D0 的 T1、T2、T4 | 保留到 D1 的帳號實測（T3、T6～T12）做完，之後由 lead 刪除 |
 
 新增位置時，lead 先更新這張表。目錄權限設成 700。
@@ -45,6 +46,7 @@ YouTube 與 Disney+ 帳號實測的瀏覽器視窗開在使用者桌面，聲音
 
 | 服務 | 交給 | 內容 | 期限 |
 |---|---|---|---|
-| YouTube | qa（R-youtube-free，issue #130），12-15 03:14 交接 | MiniBrowser 的 remote inspector `127.0.0.1:9334`（T1）；Chrome 的 CDP `127.0.0.1:9333`（T5～T7）。只做第 8 節的記錄 | 12-15 05:14 |
 
 注意：`127.0.0.1:9222` 是使用者平常的 Chrome。不要連到這個埠。
+
+系統裝了 KDE Plasma 的瀏覽器整合擴充功能（`cimiefiiaegbelhefglklhhakcgmhkai`，`/usr/share/google-chrome/extensions/`）。它只處理媒體控制，不擋廣告。新開的測試用 Chrome 加 `--disable-extensions`，不載入它。

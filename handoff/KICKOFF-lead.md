@@ -1456,3 +1456,37 @@ lead 決定：
   4. D1-PLAY 加 1 個測試：加密與不加密的音軌並存時，選擇結果符合第 3 點。
 - 實測用的設定檔 `~/.cache/omniplay/disney-test/chrome/` 保留，D1 的帳號實測再用。瀏覽器已關閉。
 - 補充 4 和 AGENTS.md 第 99 行的字面不一致（pm 指出）。補充 3 的音訊路徑也一樣。lead 建議改第 99 行，已交 coordinator 問使用者。使用者同意前，D1 的 Disney+ 播放不實作不加密音訊的路徑。使用者不同意時，撤回補充 4，Disney+ 的 D1 暫停。
+
+**決定 72 補充（YouTube 帳號實測，`docs/qa/R-youtube-free.md`「帳號實測」，2026-12-15）：**
+- T1 PASS：WebKitGTK 2.54.4 的 `User-Agent` 和研究 1.2 節相同。`clientName` 是 `WEB`，`browserName` 是 `Safari`，`osName` 是 `X11`。格式是 SABR（有 `serverAbrStreamingUrl`，沒有 `hlsManifestUrl`）。
+- T1 只播了約 1 分鐘，不夠證明 BotGuard 通過（決定 72 要求 5 分鐘）。請使用者在 MiniBrowser 再播 1 部 5 分鐘，回報有沒有中斷或錯誤訊息。
+- T5：5 部都是用戶端插入的廣告（`adPlacements`，`daiType` 空的），2 部有 `adSlots`。T6：片頭廣告期間沒有新的 `player` 請求，影音推定走同一個 SABR 連線。回報有 5 種路徑。
+- T7：`timedtext` 有 `pot`，長度 116。
+- qa 的 3 點偏差都接受：
+  1. 第 5 部的廣告沒有看完。這是觀察提早結束，不是跳過廣告，不影響結論。
+  2. 用 1 次只讀的 `Runtime.evaluate` 讀 `ytcfg`。只讀，符合規則。
+  3. Chrome 載入的擴充功能是系統裝的 KDE Plasma 瀏覽器整合，只處理媒體控制，不擋廣告。之後的測試用 Chrome 加 `--disable-extensions`。
+- **L5（暫定 A）：** 免費帳號的廣告在播放器內照原樣播放，回報照網頁用戶端送出。細節等 Y-SABR 查清廣告影音怎麼經 SABR 送來，再寫成 Y-ADS 研究。查出廣告無法照原樣播放時，改成 B：免費帳號判定「不支援」。
+- 5 分鐘播放通過後，派 Y-JSC、Y-SABR，再派 Y-BGPROTO。swe 名額現在是滿的，排序由 pm 決定。
+
+### lead 決定 74：UX-FLOW 的任務拆分（`docs/requirements/ux-flow.md`，sa 66b91cf）
+
+| 任務 | REQ | 內容 | 前提 |
+|---|---|---|---|
+| DEF-PLAY-BACK | REQ-BRW-024 | 播放畫面左上角的返回按鈕。走 v0.3.1 hotfix | 已派（#137） |
+| TD-UI-PLAYER-SPLIT | 無（行為不變） | 把 `src/ui.rs` 的控制列與選單搬到 `src/player_bar.rs`、`src/player_menu.rs`。讓之後的任務分開改檔 | DEF-PLAY-BACK、D1-HLS 合併後 |
+| UX-BAR | REQ-UX-020、021、022、024 | 控制列的片名與集名、前後 10 秒、視窗模式也自動隱藏、音軌與字幕合成 1 個面板 | TD-UI-PLAYER-SPLIT |
+| UX-NEXT | REQ-UX-023、031、032、033 | 選集面板、下一集按鈕與倒數、連續播放的確認。片尾位置用現有的 `creditsOffset` | TD-UI-PLAYER-SPLIT、TD-MULTISRC |
+| UX-DETAILS | REQ-UX-010、011、013 | 詳細頁開在首頁上方、播放鍵的文字、選集的內容 | TD-MULTISRC |
+| UX-CARD | REQ-UX-004、006 | 展開卡片、繼續觀看直接播放 | UX-DETAILS |
+| UX-HOME | REQ-UX-001、002、003、005 | 主打區、頂端列、排的箭頭、排名數字 | TD-MULTISRC |
+| R-UXDATA | REQ-UX-007、012、030、034 的資料 | 研究片頭位置、我的清單（讀與寫）、演員與類似內容、片尾推薦的資料來源。只用網頁用戶端本身送的請求 | qa 的網頁版觀察 |
+| UX-SKIP、UX-MYLIST、UX-POSTPLAY | REQ-UX-030、007、034（012 的類似內容併入 UX-DETAILS 的後續） | 依 R-UXDATA 的結論 | R-UXDATA |
+| UX-SPEED | REQ-UX-025 | 播放速度。聲音用 libavfilter 的 `atempo` 保持音高，影片依時鐘調整。改到音訊管線與同步 | 獨立 |
+| （P2） | REQ-UX-040 | 設定檔選單照 pm 決定併入 P2 | P2 |
+
+- REQ-UX-050、051 套用到每個任務。每個任務的驗收都附截圖與只用按鍵的腳本。
+- 資料一律經 TD-MULTISRC 的 `Source` 取得，不在畫面的程式直接呼叫服務的 API。服務沒有某項資料時，畫面不顯示對應的區塊（REQ-UX-001、012、030、034 都有這條）。
+- `src/browse.rs` 也是大檔。UX-DETAILS、UX-CARD、UX-HOME 同時派時，lead 先把首頁與詳細頁拆成獨立的模組再派。
+- 網頁版觀察：lead 已開 Netflix 用的 Chrome（`~/.cache/omniplay/nf-web/chrome/`，CDP 9336），等使用者登入。觀察項目：sa 的 3 個待觀察值、R-UXDATA 要的請求路徑與欄位名稱。觀察播放畫面時 qa 先申請 Netflix 租約。
+- 版本與順序由 pm 決定（KICKOFF-pm 的排序原則）。

@@ -16,6 +16,7 @@
 //! triggered (`via=`), and the latency where the action is delayed or asynchronous.
 
 use crate::engine::View;
+use crate::playreport::{PlayReport, Snapshot};
 use crate::subs;
 use crate::subs_render;
 use crate::video_out::VideoOut;
@@ -97,6 +98,11 @@ pub struct Config {
 /// Open the playback window and run until it closes (window closed, `Q`, end of play).
 /// The caller stops the engine afterwards.
 pub fn run(view: View, cfg: Config) -> Result<()> {
+    run_reported(view, cfg, None)
+}
+
+/// `run` with progress reports (B4-WIRE): the player ticks `report`; the caller finishes it.
+pub fn run_reported(view: View, cfg: Config, mut report: Option<PlayReport>) -> Result<()> {
     // Low power GPU: the CDM decodes on the CPU, the GPU only converts colour (G3-VIDEO: -17 MiB).
     let mut wgpu_options = egui_wgpu::WgpuConfiguration::default();
     if let egui_wgpu::WgpuSetup::CreateNew(c) = &mut wgpu_options.wgpu_setup {
@@ -119,7 +125,8 @@ pub fn run(view: View, cfg: Config) -> Result<()> {
             // Subtitles and the Chinese menu labels need the CJK font (mapped, not read: G4-FONTMEM).
             subs_render::install_fonts(&cc.egui_ctx);
             let view = view.take().expect("app created once");
-            let p = Player::new(view, cfg.take().expect("app created once"), rs, cc.egui_ctx.clone(), is_x11(cc), false);
+            let mut p = Player::new(view, cfg.take().expect("app created once"), rs, cc.egui_ctx.clone(), is_x11(cc), false);
+            p.report = report.take();
             Ok(Box::new(Standalone(p)))
         }),
     )
@@ -259,6 +266,10 @@ pub struct Player {
     closed: Option<&'static str>,
     /// Embedded player: `close` asked to leave fullscreen (see `take_fs_restore`).
     closed_fs: bool,
+    /// Progress reports (B4-WIRE), ticked on each pass. The caller finishes them.
+    report: Option<PlayReport>,
+    /// User seeks so far, for `report`.
+    seeks: u64,
 }
 
 impl Player {
@@ -322,6 +333,8 @@ impl Player {
             embedded,
             closed: None,
             closed_fs: false,
+            report: None,
+            seeks: 0,
         };
         let tracks = p.view.audio_tracks();
         p.title_audio = if tracks.is_empty() { cfg.audio } else { tracks };
@@ -454,6 +467,7 @@ impl Player {
     fn seek_to(&mut self, t: f64, via: &str) {
         let from = self.view.position().unwrap_or(0.0);
         self.view.seek(t);
+        self.seeks += 1;
         self.kick = true;
         let now = Instant::now();
         self.seek_frame = Some(now);
@@ -1147,6 +1161,10 @@ impl Player {
     /// X11, embedded player closed in fullscreen: the restore step of `watch_geometry` for the
     /// caller to run after the player is gone (B3-PLAY review N1). None on Wayland, or when
     /// the player was not in fullscreen.
+    pub fn set_report(&mut self, r: PlayReport) {
+        self.report = Some(r);
+    }
+
     pub fn take_fs_restore(&mut self) -> Option<FsRestore> {
         if !(self.x11 && self.closed_fs) {
             return None;
@@ -1159,6 +1177,10 @@ impl Player {
         let now = Instant::now();
         let t = self.view.tick();
         let paused_at_tick = self.view.is_paused();
+        if let Some(r) = &self.report {
+            let v = &self.view;
+            r.tick(Snapshot { position_s: v.position(), paused: v.is_paused(), ended: v.ended(), audio_track: v.audio_track(), seeks: self.seeks });
+        }
         if let (Some(f), Some(rs)) = (&t.frame, frame.wgpu_render_state()) {
             if self.video.video_rect(Rect::ZERO).is_none() {
                 eprintln!("[ui] t={:.3} epoch={:.3} first frame (control bar shown since the first pass)", self.secs(now), epoch());
@@ -1304,6 +1326,9 @@ impl Player {
         }
         if self.fullscreen && show_bar && !self.view.is_paused() && self.menu.is_none() {
             wait = wait.min(HIDE_AFTER.saturating_sub(idle) + Duration::from_millis(5));
+        }
+        if let Some(d) = self.report.as_ref().and_then(PlayReport::wake_in) {
+            wait = wait.min(d);
         }
         self.ctx.request_repaint_after(wait);
     }

@@ -26,6 +26,7 @@
 
 use crate::catalog::{Catalog, CatalogError, Details, Episode, Home, Image, Kind, Page, Row, RowId, RowOutcome, Season, TitleRef, PAGE};
 use crate::engine::{self, Engine};
+use crate::playreport::{self, PlayReport};
 use crate::poster::{self, Posters};
 use crate::subs_render;
 use crate::{nfsource, ui};
@@ -211,7 +212,7 @@ impl FakeSource {
                         number: ju32(e, "number").unwrap_or(0),
                         title: jstr(e, "title"),
                         runtime_s: ju32(e, "runtime_s"),
-                        bookmark_s: None,
+                        bookmark_s: ju32(e, "bookmark_s"),
                         still: None,
                     })
                     .collect();
@@ -228,8 +229,8 @@ impl FakeSource {
                 runtime_s,
                 season_count: (kind == Kind::Show).then_some(seasons.len() as u32),
                 episode_count: (kind == Kind::Show).then(|| seasons.iter().map(|(s, _)| s.episode_count).sum()),
-                bookmark_s: None,
-                credits_offset_s: None,
+                bookmark_s: ju32(t, "bookmark_s"),
+                credits_offset_s: ju32(t, "credits_offset_s"),
                 request_id: None,
                 track_id: None,
                 backdrop: img(t, "backdrop", 1920, 1080),
@@ -1068,6 +1069,25 @@ impl Model {
         self.log(now, format!("play request id={id} title={title}"));
     }
 
+    /// What the progress reports need about `req` (B4-WIRE), from the details page: catalog ids,
+    /// and the start position (REQ-BRW-023). Movie: the details bookmark, else the bookmark of
+    /// the opened item ("continue watching"), not after the end credits. Episode: its own
+    /// bookmark.
+    pub fn play_title(&self, req: PlayReq) -> playreport::Title {
+        let mut t = playreport::Title { video_id: req.id, ..Default::default() };
+        let Some(d) = self.details.as_ref() else { return t };
+        let data = d.data.as_ref();
+        t.track_id = data.and_then(|x| x.track_id);
+        t.request_id = data.and_then(|x| x.request_id.clone());
+        t.start_s = if req.id == req.title {
+            let bookmark = data.and_then(|x| x.bookmark_s).or(d.item.bookmark_s);
+            playreport::start_position_s(bookmark, data.and_then(|x| x.credits_offset_s))
+        } else {
+            playreport::start_position_s(d.episodes.iter().find(|e| e.id == req.id).and_then(|e| e.bookmark_s), None)
+        };
+        t
+    }
+
     /// Back on the details page after a playback (or a cancelled or failed start): read the
     /// details again (the cache was cleared by `Source::after_play`). Page, season and focus
     /// stay as they were.
@@ -1309,10 +1329,12 @@ impl Model {
 // ---------------------------------------------------------------------------------------------
 // Playback start (B3-PLAY; no egui: unit tested)
 
-/// What to play: the engine source and the playback screen settings.
+/// What to play: the engine source, the playback screen settings, and where the progress
+/// reports go (B4-WIRE).
 pub struct Opened {
     pub source: nfsource::Source,
     pub cfg: ui::Config,
+    pub link: playreport::Link,
 }
 
 /// Opens title `id` for playback (`netflix::open_title`, or Sintel with `--fake`). Runs on a
@@ -1409,6 +1431,8 @@ pub struct Started {
     engine: Engine,
     view: engine::View,
     cfg: ui::Config,
+    /// Finished with the engine (`finish_engine`), on every path.
+    report: PlayReport,
 }
 
 /// Log line with the browse time base, printed at once (worker threads).
@@ -1418,19 +1442,30 @@ fn log_at(t0: Instant, msg: impl AsRef<str>) {
 
 /// The work of a playback start: open the title, then start the engine (its CDM thread asks
 /// for the license). Stops between the steps when cancelled.
-fn start_work(opener: Opener, id: u64, t0: Instant) -> impl FnOnce(&AtomicBool) -> StartResult<Started> + Send + 'static {
+/// Then seeks to the start position (REQ-BRW-023). A new `PlayReport` for each start (no
+/// state of an earlier playback); finished here when no engine starts.
+fn start_work(opener: Opener, title: playreport::Title, t0: Instant) -> impl FnOnce(&AtomicBool) -> StartResult<Started> + Send + 'static {
     move |cancelled| {
+        let id = title.video_id;
+        let start_s = title.start_s;
         let opened = opener(id).map_err(|e| e.to_string())?;
+        let report = PlayReport::new(opened.link, title);
         if cancelled.load(Ordering::SeqCst) {
+            report.finish();
             return Err("cancelled".into());
         }
         let no_audio = std::env::var("NFVIEW_NO_AUDIO").is_ok_and(|v| v == "1");
         let opts = engine::Options { limit_secs: f64::INFINITY, no_audio, inject_decode_err: Vec::new(), content: opened.source };
-        let (engine, view) = Engine::start(opts).map_err(|e| {
+        let (engine, mut view) = Engine::start(opts).map_err(|e| {
+            report.finish();
             log_at(t0, format!("play engine start failed id={id} ({})", crate::seek_index::redact_queries(&format!("{e:#}"))));
             "無法開始下載影片。請檢查網路後重新播放。".to_string()
         })?;
-        Ok(Started { engine, view, cfg: opened.cfg })
+        if start_s > 0 {
+            view.seek(f64::from(start_s));
+            log_at(t0, format!("play start position id={id} start_s={start_s} (bookmark)"));
+        }
+        Ok(Started { engine, view, cfg: opened.cfg, report })
     }
 }
 
@@ -1444,7 +1479,10 @@ fn open_after_start(set_stopper: impl FnOnce(), interrupted: impl FnOnce() -> bo
 }
 
 /// Stop the engine: joins its threads; the CDM thread releases the license first.
-fn finish_engine(engine: Engine, t0: Instant, id: u64, via: &str) {
+/// The progress reports are finished first (B4-WIRE): `stop` goes out before the license
+/// release, which waits at most `events::FINISH_WAIT` (3 s) for it.
+fn finish_engine(engine: Engine, events: &PlayReport, t0: Instant, id: u64, via: &str) {
+    events.finish();
     let report = engine.finish();
     print!("{report}");
     if let Some(e) = &report.error {
@@ -1575,6 +1613,7 @@ struct Playing {
     player: ui::Player,
     engine: Engine,
     req: PlayReq,
+    report: PlayReport,
 }
 
 enum Mode {
@@ -1742,9 +1781,10 @@ impl App {
         let t0 = self.t0;
         let orphan = move |st: Started| {
             drop(st.view);
-            finish_engine(st.engine, t0, req.id, "cancel");
+            finish_engine(st.engine, &st.report, t0, req.id, "cancel");
         };
-        match Starter::spawn(req, now, start_work(self.opener.clone(), req.id, t0), orphan, Arc::new(move || wake_ctx.request_repaint())) {
+        let title = self.model.play_title(req);
+        match Starter::spawn(req, now, start_work(self.opener.clone(), title, t0), orphan, Arc::new(move || wake_ctx.request_repaint())) {
             Ok(s) => self.mode = Mode::Starting(s),
             Err(m) => self.play_failed(req, &m, now),
         }
@@ -1768,7 +1808,7 @@ impl App {
         let (arrived, thread) = s.cancel();
         if let Some(st) = arrived {
             drop(st.view);
-            finish_engine(st.engine, self.t0, req.id, "cancel");
+            finish_engine(st.engine, &st.report, self.t0, req.id, "cancel");
         }
         self.pending.extend(thread);
     }
@@ -1798,19 +1838,20 @@ impl App {
                     if !open_after_start(|| interrupt::set_stopper(Some(stopper)), interrupt::interrupted) {
                         // Ctrl-C came while the start ended: no screen; `check_interrupt` ends.
                         drop(st.view);
-                        finish_engine(st.engine, self.t0, req.id, "Ctrl-C");
+                        finish_engine(st.engine, &st.report, self.t0, req.id, "Ctrl-C");
                         interrupt::set_stopper(None);
                         return;
                     }
                     self.say(now, format!("playing id={} title={} start_ms={ms}", req.id, req.title));
                     // Posters are not drawn while the title plays: free them (REQ-BRW-062).
                     self.art.free();
-                    let player = ui::Player::new(st.view, st.cfg, rs, self.ctx.clone(), self.x11, true);
-                    self.mode = Mode::Playing(Box::new(Playing { player, engine: st.engine, req }));
+                    let mut player = ui::Player::new(st.view, st.cfg, rs, self.ctx.clone(), self.x11, true);
+                    player.set_report(st.report.clone());
+                    self.mode = Mode::Playing(Box::new(Playing { player, engine: st.engine, req, report: st.report }));
                 }
                 None => {
                     drop(st.view);
-                    finish_engine(st.engine, self.t0, req.id, "error");
+                    finish_engine(st.engine, &st.report, self.t0, req.id, "error");
                     self.play_failed(req, "wgpu not available", now);
                 }
             },
@@ -1822,12 +1863,12 @@ impl App {
     /// released), then back to the same details page.
     fn end_play(&mut self, via: &str) {
         let Mode::Playing(p) = std::mem::replace(&mut self.mode, Mode::Browse) else { return };
-        let Playing { mut player, engine, req } = *p;
+        let Playing { mut player, engine, req, report } = *p;
         self.restore = player.take_fs_restore();
         drop(player);
         // The stopper ends the play like the end of the title: name the cause (review N4).
         let via = if via == "ended" && interrupt::interrupted() { "Ctrl-C" } else { via };
-        finish_engine(engine, self.t0, req.id, via);
+        finish_engine(engine, &report, self.t0, req.id, via);
         interrupt::set_stopper(None);
         self.src.after_play(req.id);
         if req.title != req.id {
@@ -2848,6 +2889,44 @@ mod tests {
     }
 
     /// Enter on the details page asks to play: the movie, or the focused episode.
+    #[test]
+    fn play_title_start_position() {
+        let f = fake();
+        let (mut m, t) = ready_model(&f);
+        // "Continue watching" col 3: a movie with a bookmark on the item (1140 s), none in the details.
+        m.click_home(0, 3, t);
+        settle(&mut m, &f, t);
+        let d = m.details.as_ref().unwrap();
+        let (id, item_bm) = (d.item.id, d.item.bookmark_s);
+        assert_eq!((d.item.kind, item_bm), (Kind::Movie, Some(1140)));
+        let req = PlayReq { id, title: id };
+        assert_eq!(m.play_title(req), playreport::Title { video_id: id, start_s: 1140, ..Default::default() });
+        // The details bookmark wins; at or after the credits: from 0.
+        let data = m.details.as_mut().unwrap().data.as_mut().unwrap();
+        data.bookmark_s = Some(60);
+        data.credits_offset_s = Some(4000);
+        data.track_id = Some(7);
+        data.request_id = Some("r".into());
+        assert_eq!(m.play_title(req), playreport::Title { video_id: id, track_id: Some(7), request_id: Some("r".into()), start_s: 60, in_my_list: false });
+        m.details.as_mut().unwrap().data.as_mut().unwrap().bookmark_s = Some(4000);
+        assert_eq!(m.play_title(req).start_s, 0);
+        // An episode: its own bookmark only.
+        // (The show's item bookmark, 120 s, is not used: which episode it is for is not known.)
+        m.back(t);
+        m.click_home(0, 0, t);
+        settle(&mut m, &f, t);
+        settle(&mut m, &f, t);
+        let show = m.details.as_ref().unwrap();
+        assert_eq!(show.item.kind, Kind::Show);
+        let (sid, eid) = (show.item.id, show.episodes[0].id);
+        // Fixture: season 1 episode 1 has a bookmark of 60 s; episode 2 has none.
+        assert_eq!(m.play_title(PlayReq { id: eid, title: sid }).start_s, 60);
+        let e2 = m.details.as_ref().unwrap().episodes[1].id;
+        assert_eq!(m.play_title(PlayReq { id: e2, title: sid }).start_s, 0);
+        m.details.as_mut().unwrap().episodes[0].bookmark_s = Some(30);
+        assert_eq!(m.play_title(PlayReq { id: eid, title: sid }).start_s, 30);
+    }
+
     #[test]
     fn play_request_targets() {
         let f = fake();

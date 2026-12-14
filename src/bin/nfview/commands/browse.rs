@@ -12,7 +12,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use nfplay::browse::{self, FakeFail, FakeSource, Opened, Opener, Options, Source};
 use nfplay::catalog::Catalog;
 use nfplay::msl::{self, Cookies, Msl, Site};
-use nfplay::{netflix, poster, testcontent, ui};
+use nfplay::{netflix, playreport, poster, testcontent, ui};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
@@ -73,13 +73,14 @@ pub fn run(args: &[String]) -> Result<()> {
     res
 }
 
-/// `--fake`: every title plays Sintel (public test content, no Netflix request).
+/// `--fake`: every title plays Sintel (public test content, no Netflix request). Progress
+/// reports are only written to the log.
 fn fake_open(id: u64) -> Result<Opened> {
     eprintln!("[browse] fake play id={id}: sintel");
     let source = testcontent::sintel().source();
     let audio = source.audio.iter().map(|a| a.name.clone()).collect();
     let cfg = ui::Config { title: format!("nfview browse {id}"), subs: Vec::new(), subs_later: None, sub_lang: String::new(), audio };
-    Ok(Opened { source, cfg })
+    Ok(Opened { source, cfg, link: playreport::Link::fake() })
 }
 
 /// Real account: `netflix::open_title` with one `Msl` for the whole program, made at the
@@ -100,9 +101,10 @@ fn netflix_opener(cookies: Cookies, site: Arc<RwLock<Site>>) -> Opener {
                 }
             }
         };
-        let (source, title) = netflix::open_title(msl, id).map_err(|e| user_error(e.detail, e.message))?;
+        let (source, title, ids) = netflix::open_title(msl.clone(), id).map_err(|e| user_error(e.detail, e.message))?;
         let audio = source.audio.iter().map(|a| a.name.clone()).collect();
         let cfg = ui_config(&title, audio);
-        Ok(Opened { source, cfg })
+        let ui_version = msl::read_site(&site).ui_version.clone();
+        Ok(Opened { source, cfg, link: playreport::Link::netflix(msl, ids, ui_version) })
     })
 }

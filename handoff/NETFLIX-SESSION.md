@@ -183,3 +183,4 @@ qa 申請 8 次播放，計畫寫在 `handoff/G7-PLAY-qa.md`。lead 的意見：
     - 第 900 秒還沒成功：按 q 結束，回報 coordinator 與 lead。
   - 截圖：E123 畫面用 headless 的截圖（不截桌面），存在 qa 自己的目錄，不含帳號資料。
   - e1、e2 做完後，照原順序繼續（catalog home、cc2、B 系列、bc），第 7 次最後。
+- 13:3x qa 申請 bt（DEF-BRAND-TEXT，`NFVIEW_INJECT_NET_ERR=0:60:msl`，不取 license）：同意，排在 bc 之後、第 7 次之前。注入從第 0 秒到第 60 秒，第 20 秒按 q 時注入還在，所以沒有 license 要 release；判定 `license ok` 0 次。到 15:37 還沒開始就不跑。

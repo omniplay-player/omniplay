@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Seek latency trace (TD-SEEK-LATENCY, docs/perf/seek.md).
-# Usage: tools/perf/seek-trace.sh <nfview> <runs> <out dir> [script]
+# Usage: tools/perf/seek-trace.sh <omniplay> <runs> <out dir> [script]
 # Each run goes through tools/lowload.sh (lock ~/.cache/nfperf.lock, load < 4 for
 # 30 s) and runs test-seek with NFVIEW_SEEK_TRACE=1 under tools/headless.sh of the main tree.
 # A run with lowload=0 is kept as <out dir>/rejected<N>.log and run again; <runs> runs with

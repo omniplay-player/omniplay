@@ -88,7 +88,7 @@ pub fn run(args: &[String]) -> Result<()> {
         }
     };
     let cfg = ui::Config {
-        title: "nfview test-play".into(),
+        title: "omniplay test-play".into(),
         subs: external,
         subs_later: if sintel { Some(Box::new(manifest_subs)) } else { None },
         sub_lang: sub_lang.unwrap_or_else(|| DEFAULT_SUB_LANG.into()),

@@ -1,0 +1,415 @@
+//! B4-WIRE: connects `events::Reporter` to the play paths (browse and the play command).
+//!
+//! - The opener gives a `Link` (where events go, the stream ids); the play path adds a
+//!   `Title` (video id, catalog ids, start position) and makes one `PlayReport` per playback.
+//! - The player calls `PlayReport::tick` on each pass with a `Snapshot`. It reaches the
+//!   `Reporter` about once a second, and at once when pause, seek, end or audio track change.
+//! - The `Reporter` is made at the first tick after the license is in: the xid and the events
+//!   link come from the engine's license step (`netflix::LiveSlot`).
+//! - The play path calls `PlayReport::finish` once, on every way playback ends, before
+//!   `Engine::finish`.
+//! - `--fake` uses a sender that only writes log lines (nothing goes to Netflix).
+
+use crate::events::{Input, MslSender, Reporter, Sender, Session, Streams, PAUSE_STOP_AFTER};
+use crate::msl::Msl;
+use crate::netflix::{EventIds, LiveIds, LiveSlot};
+use anyhow::Result;
+use serde_json::Value;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// Player state reaches the `Reporter` at least this often while it changes nothing else.
+pub const TICK_EVERY: Duration = Duration::from_secs(1);
+
+/// Where the events go.
+enum Target {
+    Netflix(Arc<Msl>),
+    /// Log only. Keeps the event names for the tests.
+    Fake(Arc<Mutex<Vec<String>>>),
+}
+
+/// The Netflix side of one playback, from the opener.
+pub struct Link {
+    live: LiveSlot,
+    /// Per engine audio track (`View::audio_track` index).
+    streams: Vec<Streams>,
+    ui_version: Option<String>,
+    target: Target,
+}
+
+impl Link {
+    /// Real account: events go over `msl` once the license step has filled `ids.live`.
+    /// `ui_version`: `msl::Site::ui_version`.
+    pub fn netflix(msl: Arc<Msl>, ids: EventIds, ui_version: String) -> Link {
+        let ui_version = Some(ui_version).filter(|v| !v.is_empty());
+        Link { live: ids.live, streams: ids.streams, ui_version, target: Target::Netflix(msl) }
+    }
+
+    /// `--fake`: events are only written to the log.
+    pub fn fake() -> Link {
+        let live = Arc::new(Mutex::new(Some(LiveIds { xid: "fake".into(), events_href: "fake".into() })));
+        Link { live, streams: Vec::new(), ui_version: None, target: Target::Fake(Arc::default()) }
+    }
+}
+
+/// What is played and where it starts, from the catalog.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Title {
+    pub video_id: u64,
+    pub track_id: Option<u64>,
+    pub request_id: Option<String>,
+    pub in_my_list: bool,
+    /// Start position, seconds (`start_position_s`).
+    pub start_s: u32,
+}
+
+/// Start position of a title (REQ-BRW-023): the bookmark, or 0 when there is none, or when it
+/// is at or after the end credits (`credits_offset_s` > 0).
+pub fn start_position_s(bookmark_s: Option<u32>, credits_offset_s: Option<u32>) -> u32 {
+    match (bookmark_s, credits_offset_s) {
+        (Some(b), Some(c)) if c > 0 && b >= c => 0,
+        (Some(b), _) => b,
+        (None, _) => 0,
+    }
+}
+
+/// `start_s` in ms, clamped to [0, duration - 0.5 s] as `View::seek` does. The duration is
+/// unknown: not clamped.
+pub fn clamp_start_ms(start_s: u32, duration_s: Option<f64>) -> u64 {
+    let ms = u64::from(start_s) * 1000;
+    match duration_s {
+        Some(d) if d.is_finite() => ms.min(((d - 0.5).max(0.0) * 1000.0).round() as u64),
+        _ => ms,
+    }
+}
+
+/// Player state on one pass.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Snapshot {
+    /// `View::position`: None before the first frame is shown.
+    pub position_s: Option<f64>,
+    pub paused: bool,
+    pub ended: bool,
+    /// `View::audio_track`.
+    pub audio_track: usize,
+    /// Seeks asked for by the user so far (not the start-position seek).
+    pub seeks: u64,
+}
+
+/// Turns snapshots into `Input`s (no network, no clock of its own).
+#[derive(Default)]
+struct Feed {
+    last: Option<(Snapshot, Instant)>,
+    /// `Snapshot::seeks` of the last `Input`.
+    seen_seeks: u64,
+    /// When the delivered state became paused.
+    paused_at: Option<Instant>,
+}
+
+impl Feed {
+    /// The `Input` for this pass, or None: no clock yet, or nothing due (less than
+    /// `TICK_EVERY` since the last one and no pause, seek, end or track change).
+    fn next(&mut self, s: Snapshot, now: Instant, streams: &[Streams]) -> Option<Input> {
+        let pos = s.position_s?;
+        let due = match &self.last {
+            None => true,
+            Some((l, at)) => {
+                now.duration_since(*at) >= TICK_EVERY
+                    || l.paused != s.paused
+                    || l.ended != s.ended
+                    || l.audio_track != s.audio_track
+                    || s.seeks != self.seen_seeks
+            }
+        };
+        if !due {
+            return None;
+        }
+        let input = Input {
+            position_ms: (pos.max(0.0) * 1000.0).round() as u64,
+            paused: s.paused,
+            seeked: s.seeks != self.seen_seeks,
+            ended: s.ended,
+            streams: streams.get(s.audio_track).cloned().unwrap_or_default(),
+        };
+        if !s.paused {
+            self.paused_at = None;
+        } else if self.paused_at.is_none() {
+            self.paused_at = Some(now);
+        }
+        self.seen_seeks = s.seeks;
+        self.last = Some((s, now));
+        Some(input)
+    }
+
+    /// While paused: time until the tick that ends a long pause (`engage` + `stop`).
+    fn wake_in(&self, now: Instant) -> Option<Duration> {
+        let deadline = self.paused_at? + PAUSE_STOP_AFTER + TICK_EVERY;
+        (now < deadline).then(|| deadline - now)
+    }
+}
+
+/// The sender of a `Link`.
+enum AnySender {
+    Msl(MslSender),
+    Fake(Arc<Mutex<Vec<String>>>),
+}
+
+impl Sender for AnySender {
+    fn send(&self, event: &str, params: &Value) -> Result<()> {
+        match self {
+            AnySender::Msl(s) => s.send(event, params),
+            AnySender::Fake(seen) => {
+                seen.lock().unwrap_or_else(|e| e.into_inner()).push(event.to_string());
+                Ok(())
+            }
+        }
+    }
+}
+
+struct State {
+    link: Link,
+    title: Title,
+    /// `Session.start_position_ms`: the actual start (`clamp_start`).
+    start_ms: u64,
+    feed: Feed,
+    reporter: Option<Reporter>,
+    finished: bool,
+}
+
+impl State {
+    /// The `Reporter`, made once the license step has given the xid and the events link.
+    fn reporter(&mut self) -> Option<&mut Reporter> {
+        if self.reporter.is_none() {
+            let ids = self.link.live.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+            let t = &self.title;
+            let session = Session {
+                xid: ids.xid,
+                video_id: t.video_id,
+                track_id: t.track_id,
+                request_id: t.request_id.clone(),
+                ui_version: self.link.ui_version.clone(),
+                in_my_list: t.in_my_list,
+                start_position_ms: self.start_ms,
+            };
+            let (sender, mode) = match &self.link.target {
+                Target::Netflix(msl) => (AnySender::Msl(MslSender { msl: msl.clone(), href: ids.events_href }), "msl"),
+                Target::Fake(seen) => (AnySender::Fake(seen.clone()), "fake, log only"),
+            };
+            eprintln!("[events] reporting video_id={} start_ms={} ({mode})", t.video_id, self.start_ms);
+            self.reporter = Some(Reporter::new(session, sender));
+        }
+        self.reporter.as_mut()
+    }
+}
+
+/// Progress reports of one playback. Clones share it: the player ticks it, the play path
+/// finishes it.
+#[derive(Clone)]
+pub struct PlayReport(Arc<Mutex<State>>);
+
+impl PlayReport {
+    pub fn new(link: Link, title: Title) -> PlayReport {
+        let start_ms = u64::from(title.start_s) * 1000;
+        PlayReport(Arc::new(Mutex::new(State { link, title, start_ms, feed: Feed::default(), reporter: None, finished: false })))
+    }
+
+    /// Set the start position to the actual one, once the movie duration is known
+    /// (`clamp_start_ms`). Call before the first tick.
+    pub fn clamp_start(&self, duration_s: Option<f64>) {
+        let mut g = self.lock();
+        g.start_ms = clamp_start_ms(g.title.start_s, duration_s);
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Call on each player pass. Never waits on the network.
+    pub fn tick(&self, s: Snapshot) {
+        self.tick_at(s, Instant::now());
+    }
+
+    fn tick_at(&self, s: Snapshot, now: Instant) {
+        let mut g = self.lock();
+        if g.finished {
+            return;
+        }
+        let st = &mut *g;
+        let Some(input) = st.feed.next(s, now, &st.link.streams) else { return };
+        if let Some(r) = st.reporter() {
+            r.tick(&input);
+        }
+    }
+
+    /// While paused, the player repaints at the latest after this (it does not repaint on
+    /// its own while paused), so a long pause sends `engage` + `stop`.
+    pub fn wake_in(&self) -> Option<Duration> {
+        let g = self.lock();
+        if g.finished || g.reporter.is_none() {
+            return None;
+        }
+        g.feed.wake_in(Instant::now())
+    }
+
+    /// Playback has stopped: `engage` + `stop` when a `start` is open, then wait at most
+    /// `events::FINISH_WAIT` (3 s). Only the first call does anything.
+    pub fn finish(&self) {
+        let r = {
+            let mut g = self.lock();
+            if std::mem::replace(&mut g.finished, true) {
+                return;
+            }
+            g.reporter.take()
+        };
+        if let Some(r) = r {
+            r.finish();
+        }
+    }
+
+    /// Events the fake sender got, in order.
+    #[cfg(test)]
+    fn fake_sent(&self) -> Vec<String> {
+        match &self.lock().link.target {
+            Target::Fake(seen) => seen.lock().unwrap().clone(),
+            Target::Netflix(_) => Vec::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn snap(pos: f64) -> Snapshot {
+        Snapshot { position_s: Some(pos), ..Snapshot::default() }
+    }
+
+    #[test]
+    fn start_position_rule() {
+        assert_eq!(start_position_s(None, None), 0);
+        assert_eq!(start_position_s(None, Some(5000)), 0);
+        assert_eq!(start_position_s(Some(60), None), 60);
+        assert_eq!(start_position_s(Some(60), Some(0)), 60);
+        assert_eq!(start_position_s(Some(4999), Some(5000)), 4999);
+        assert_eq!(start_position_s(Some(5000), Some(5000)), 0);
+        assert_eq!(start_position_s(Some(5300), Some(5000)), 0);
+    }
+
+    #[test]
+    fn start_is_clamped_like_the_engine_seek() {
+        assert_eq!(clamp_start_ms(60, Some(888.0)), 60_000);
+        assert_eq!(clamp_start_ms(1140, Some(888.0)), 887_500);
+        assert_eq!(clamp_start_ms(0, Some(888.0)), 0);
+        assert_eq!(clamp_start_ms(60, Some(0.2)), 0);
+        assert_eq!(clamp_start_ms(60, None), 60_000);
+        assert_eq!(clamp_start_ms(60, Some(f64::NAN)), 60_000);
+        let r = PlayReport::new(Link::fake(), Title { start_s: 1140, ..Title::default() });
+        assert_eq!(r.lock().start_ms, 1_140_000);
+        r.clamp_start(Some(888.0));
+        assert_eq!(r.lock().start_ms, 887_500);
+    }
+
+    #[test]
+    fn feed_throttles_and_detects_pause_seek_end() {
+        let t = Instant::now();
+        let streams = vec![Streams { audio_track_id: Some("a0".into()), ..Streams::default() }, Streams { audio_track_id: Some("a1".into()), ..Streams::default() }];
+        let mut f = Feed::default();
+        // No clock yet: nothing.
+        assert!(f.next(Snapshot::default(), t, &streams).is_none());
+        let i = f.next(snap(60.0), t, &streams).expect("first input");
+        assert_eq!((i.position_ms, i.paused, i.seeked, i.ended), (60_000, false, false, false));
+        assert_eq!(i.streams.audio_track_id.as_deref(), Some("a0"));
+        // Within a second and nothing changed: nothing.
+        assert!(f.next(snap(60.5), t + Duration::from_millis(500), &streams).is_none());
+        assert!(f.next(snap(61.0), t + Duration::from_secs(1), &streams).is_some());
+        // Pause: at once.
+        let p = Snapshot { paused: true, ..snap(61.2) };
+        let i = f.next(p, t + Duration::from_millis(1200), &streams).expect("pause");
+        assert!(i.paused && !i.seeked);
+        assert!(f.next(p, t + Duration::from_millis(1300), &streams).is_none());
+        // Seek while paused: at once, flagged once.
+        let s = Snapshot { paused: true, seeks: 1, ..snap(71.2) };
+        let i = f.next(s, t + Duration::from_millis(1400), &streams).expect("seek");
+        assert!(i.seeked && i.paused);
+        assert_eq!(i.position_ms, 71_200);
+        let i = f.next(s, t + Duration::from_millis(2400), &streams).expect("one second later");
+        assert!(!i.seeked);
+        // Audio track switch: at once, with that track's ids.
+        let a = Snapshot { audio_track: 1, ..s };
+        let i = f.next(a, t + Duration::from_millis(2500), &streams).expect("track");
+        assert_eq!(i.streams.audio_track_id.as_deref(), Some("a1"));
+        // End: at once.
+        let e = Snapshot { ended: true, paused: false, ..a };
+        assert!(f.next(e, t + Duration::from_millis(2600), &streams).expect("end").ended);
+    }
+
+    #[test]
+    fn feed_wakes_for_a_long_pause() {
+        let t = Instant::now();
+        let mut f = Feed::default();
+        f.next(snap(10.0), t, &[]);
+        assert_eq!(f.wake_in(t), None, "playing: frames repaint");
+        f.next(Snapshot { paused: true, ..snap(10.0) }, t, &[]);
+        assert_eq!(f.wake_in(t), Some(PAUSE_STOP_AFTER + TICK_EVERY));
+        assert_eq!(f.wake_in(t + PAUSE_STOP_AFTER + TICK_EVERY), None);
+        f.next(snap(10.0), t + Duration::from_secs(5), &[]);
+        assert_eq!(f.wake_in(t + Duration::from_secs(5)), None);
+    }
+
+    /// Waits for the fake sender to get `n` events.
+    fn wait_sent(r: &PlayReport, n: usize) -> Vec<String> {
+        let end = Instant::now() + Duration::from_secs(5);
+        loop {
+            let s = r.fake_sent();
+            if s.len() >= n || Instant::now() > end {
+                return s;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn fake_sender_pause_seek_finish() {
+        let r = PlayReport::new(Link::fake(), Title { video_id: 1, start_s: 60, ..Title::default() });
+        let t = Instant::now();
+        r.tick_at(snap(60.0), t);
+        r.tick_at(Snapshot { paused: true, ..snap(62.0) }, t + Duration::from_millis(2000));
+        r.tick_at(Snapshot { paused: true, seeks: 1, ..snap(72.0) }, t + Duration::from_millis(2100));
+        assert_eq!(wait_sent(&r, 3), ["start", "engage", "engage"]);
+        assert!(r.wake_in().is_some(), "paused");
+        let clone = r.clone();
+        r.finish();
+        assert_eq!(r.fake_sent(), ["start", "engage", "engage", "engage", "stop"]);
+        // Only the first finish counts; ticks after it send nothing.
+        clone.finish();
+        clone.tick_at(snap(80.0), t + Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(r.fake_sent().len(), 5);
+        assert_eq!(r.wake_in(), None);
+    }
+
+    #[test]
+    fn no_reporter_before_the_license() {
+        let live = LiveSlot::default();
+        let link = Link { live: live.clone(), streams: Vec::new(), ui_version: None, target: Target::Fake(Arc::default()) };
+        let r = PlayReport::new(link, Title::default());
+        let t = Instant::now();
+        r.tick_at(snap(0.0), t);
+        assert!(r.lock().reporter.is_none());
+        *live.lock().unwrap() = Some(LiveIds { xid: "x".into(), events_href: "h".into() });
+        r.tick_at(snap(1.0), t + TICK_EVERY);
+        assert_eq!(wait_sent(&r, 1), ["start"]);
+        r.finish();
+        assert_eq!(r.fake_sent(), ["start", "engage", "stop"]);
+    }
+
+    #[test]
+    fn finish_without_playback_sends_nothing() {
+        // E123 or a cancelled start: no license, no tick.
+        let r = PlayReport::new(Link::fake(), Title::default());
+        let t0 = Instant::now();
+        r.finish();
+        assert!(t0.elapsed() < Duration::from_millis(100));
+        assert!(r.fake_sent().is_empty());
+    }
+}

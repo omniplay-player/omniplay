@@ -4,8 +4,9 @@
 //! Threads:
 //! - download x2 (video, audio): seek index (sidx) + HTTP Range from one fragment ->
 //!   moof+mdat fragments -> `sync_channel(FRAG_CHAN)` each. On a network error: 3 retries
-//!   (1, 2, 4 s), reconnecting with Range at the next fragment; then the recoverable
-//!   network error state (`View::net_error`).
+//!   (1, 2, 4 s), reconnecting with Range at the byte reached; then the recoverable
+//!   network error state (`View::net_error`). A dropped connection (early end, reset)
+//!   first reconnects at once. The count starts again after each complete fragment.
 //! - CDM: the only `Cdm` (one license). Video goes through `DecryptAndDecodeFrame`, audio
 //!   through `Decrypt`. Audio goes first while the PCM queue holds less than 0.5 s.
 //!   Frames -> `sync_channel(FRAME_CHAN)` -> `View`. Decrypted AAC -> audio decode thread.
@@ -32,7 +33,6 @@ use crate::seek_index::{self, SegIndex};
 use crate::testcontent::{self, Content};
 use crate::{cdm, mp4};
 use anyhow::{anyhow, bail, Result};
-use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::io::Read;
@@ -69,6 +69,8 @@ const UNSET: i64 = i64::MIN;
 const PAUSED_WAIT: Duration = Duration::from_secs(3600);
 /// Download retries after a network error, and the wait before each (REQ-PLAY-081).
 const RETRY_WAITS: [Duration; 3] = [Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(4)];
+/// Largest fragment size taken from a sidx; a larger one is corrupt data (no allocation).
+const MAX_FRAG_BYTES: usize = 64 << 20;
 /// No cpal callback for this long while playing: go on with the monotonic clock.
 const NO_CALLBACK: Duration = Duration::from_millis(500);
 /// A seek or track switch report collects the sync errors of this much play.
@@ -126,6 +128,9 @@ struct FragBuf {
 
 impl FragBuf {
     fn new(head: &[u8], len: usize) -> Result<Self> {
+        if len > MAX_FRAG_BYTES {
+            bail!("fragment size {len} over the limit {MAX_FRAG_BYTES}");
+        }
         if head.len() > len {
             bail!("fragment data longer than its sidx size");
         }
@@ -558,6 +563,11 @@ pub struct EventReport {
     pub from: Option<f64>,
     /// pts of the first frame shown after the seek, in s.
     pub first_pts: Option<f64>,
+    /// From the call to the first frame at the target handed out (`Tick::frame`), in ms.
+    /// Measured also while paused (`resume_ms` then includes the pause). The CDM thread
+    /// drops frames before the target, so the first frame of the seek's generation is at
+    /// the target. None for a track switch.
+    pub frame_ms: Option<f64>,
     /// From the call to the clock moving on from `clamped`, in ms.
     pub resume_ms: Option<f64>,
     /// p95 of |pts - clock| over the first 2 s of play after `resume_ms`, in ms.
@@ -620,8 +630,9 @@ enum Phase {
         /// Seek target in µs (UNSET at the start).
         target: i64,
     },
-    /// The clock runs (or is paused). `resume_clock`: clock value when play (re)started.
-    Playing { resume_clock: i64 },
+    /// The clock runs (or is paused). `resume_clock`: clock value when play (re)started;
+    /// `resume_play`: `View::play_us` then.
+    Playing { resume_clock: i64, resume_play: i64 },
 }
 
 /// GUI side: picks the frame for the clock. Holds only the next frame.
@@ -645,8 +656,11 @@ pub struct View {
     last_clock: Option<i64>,
     /// Monotonic clock: always without audio; with audio after the audio ended or stalled.
     mono: Option<Mono>,
-    /// pts of play time 0 (the first start).
-    p0: Option<i64>,
+    /// Play time in µs: wall time while the clock runs (pauses, buffering, rebuffering and
+    /// seeks left out). The play limit and the check points count it.
+    play_us: i64,
+    /// Since then the play time runs (not yet in `play_us`). None: it does not run.
+    play_mark: Option<Instant>,
     clock_started: bool,
     next_cp: i64,
     ended: bool,
@@ -677,7 +691,8 @@ impl View {
             paused: false,
             last_clock: None,
             mono: None,
-            p0: None,
+            play_us: 0,
+            play_mark: None,
             clock_started: false,
             next_cp: CHECKPOINT_US,
             ended: false,
@@ -718,20 +733,44 @@ impl View {
     /// the next `tick` shows no newer frame while paused. Resume after a network error
     /// reconnects at the current position (a seek to it).
     pub fn pause(&mut self, on: bool) {
+        self.pause_at(on, Instant::now());
+    }
+
+    fn pause_at(&mut self, on: bool, now: Instant) {
         if on == self.paused {
             return;
         }
         self.paused = on;
-        let now = Instant::now();
         self.out_pause(on || self.stall.is_some(), now);
-        if !on {
+        if on {
+            self.play_stop(now);
+        } else {
             self.cb_seen.1 = now;
             if self.sh.net_error.lock().unwrap().is_some() {
                 let pos = self.position().unwrap_or(0.0);
                 eprintln!("[engine] resume after the network error: reconnecting at {pos:.3}s");
-                self.seek(pos);
+                self.seek_at(pos, now);
+            } else if let Phase::Playing { .. } = self.phase
+                && self.stall.is_none()
+                && !self.ended
+            {
+                self.play_mark = Some(now);
             }
         }
+    }
+
+    /// Add the play time up to `now`; it goes on running.
+    fn play_add(&mut self, now: Instant) {
+        if let Some(m) = self.play_mark {
+            self.play_us += now.saturating_duration_since(m).as_micros() as i64;
+            self.play_mark = Some(now);
+        }
+    }
+
+    /// Add the play time up to `now`; it stops.
+    fn play_stop(&mut self, now: Instant) {
+        self.play_add(now);
+        self.play_mark = None;
     }
 
     /// Stop or restart the clock source (audio output or monotonic clock) while playing.
@@ -789,7 +828,11 @@ impl View {
     /// and audio before it are dropped. The first frame at the target is shown at once,
     /// also while paused (REQ-PLAY-023); the clock starts when enough audio is queued.
     pub fn seek(&mut self, t_secs: f64) {
-        let now = Instant::now();
+        self.seek_at(t_secs, Instant::now());
+    }
+
+    fn seek_at(&mut self, t_secs: f64, now: Instant) {
+        self.play_stop(now);
         let max = self.duration().map_or(f64::MAX, |d| (d - END_MARGIN_S).max(0.0));
         let clamped = if t_secs.is_nan() { 0.0 } else { t_secs.clamp(0.0, max) };
         let us = (clamped * 1e6).round() as i64;
@@ -815,7 +858,7 @@ impl View {
         self.last_shown = None;
         self.last_clock = Some(us);
         self.phase = Phase::Buffering { since: None, first_ts: None, first_shown: false, initial: false, target: us };
-        let r = EventReport { track: None, target: t_secs, clamped, from, first_pts: None, resume_ms: None, sync_p95_2s: None, superseded: false };
+        let r = EventReport { track: None, target: t_secs, clamped, from, first_pts: None, frame_ms: None, resume_ms: None, sync_p95_2s: None, superseded: false };
         self.new_event(r, us, now);
         eprintln!("[engine] seek to {clamped:.3}s (asked {t_secs:.3}s, generation {})", self.g[VIDEO]);
     }
@@ -852,7 +895,7 @@ impl View {
         let secs = c as f64 / 1e6;
         let lang = self.langs[i].clone();
         eprintln!("[engine] audio track {i} ({lang}) at {secs:.3}s (generation {})", self.g[AUDIO]);
-        let r = EventReport { track: Some(lang), target: secs, clamped: secs, from: Some(secs), first_pts: None, resume_ms: None, sync_p95_2s: None, superseded: false };
+        let r = EventReport { track: Some(lang), target: secs, clamped: secs, from: Some(secs), first_pts: None, frame_ms: None, resume_ms: None, sync_p95_2s: None, superseded: false };
         self.new_event(r, c, now);
     }
 
@@ -866,6 +909,12 @@ impl View {
     /// Next finished seek or track switch report (for test output).
     pub fn take_event(&mut self) -> Option<EventReport> {
         self.events.pop_front()
+    }
+
+    /// The seek or track switch not complete yet, as far as measured (for test output at
+    /// the end). After it, the View reports no event until the next one.
+    pub fn take_pending_event(&mut self) -> Option<EventReport> {
+        self.ev.take().map(|e| e.finish(false))
     }
 
     /// Take frames from the channel until one of the current generation is in `next`.
@@ -950,7 +999,10 @@ impl View {
     }
 
     pub fn tick(&mut self) -> Tick {
-        let now = Instant::now();
+        self.tick_at(Instant::now())
+    }
+
+    fn tick_at(&mut self, now: Instant) -> Tick {
         if self.sh.failed() {
             if let Some(p) = &self.pcm {
                 p.paused.store(true, Ordering::SeqCst);
@@ -959,12 +1011,12 @@ impl View {
         }
         if !self.paused && let Some(msg) = self.net_error() {
             eprintln!("[engine] paused: {msg}");
-            self.pause(true);
+            self.pause_at(true, now);
         }
         self.refill();
         match self.phase {
             Phase::Buffering { .. } => self.tick_buffering(now),
-            Phase::Playing { resume_clock } => self.tick_playing(now, resume_clock),
+            Phase::Playing { resume_clock, resume_play } => self.tick_playing(now, resume_clock, resume_play),
         }
     }
 
@@ -989,13 +1041,15 @@ impl View {
                 if let Some(ev) = &mut self.ev
                     && ev.r.track.is_none()
                 {
+                    let ms = now.duration_since(ev.called).as_secs_f64() * 1000.0;
                     ev.r.first_pts = Some(f.ts as f64 / 1e6);
-                    eprintln!(
-                        "[engine] seek first frame pts={:.3}s (target {:.3}s) after {:.0} ms",
-                        f.ts as f64 / 1e6,
-                        target as f64 / 1e6,
-                        now.duration_since(ev.called).as_secs_f64() * 1000.0
-                    );
+                    ev.r.frame_ms = Some(ms);
+                    eprintln!("[engine] seek first frame pts={:.3}s (target {:.3}s) after {ms:.0} ms", f.ts as f64 / 1e6, target as f64 / 1e6);
+                    // Seek while paused: complete once its frame is shown (no resume to wait for).
+                    if self.paused {
+                        let ev = self.ev.take().unwrap();
+                        self.events.push_back(ev.finish(false));
+                    }
                 }
             }
             let ts = frame.as_ref().map(|f| f.ts);
@@ -1033,9 +1087,9 @@ impl View {
             }
             None => self.mono = Some(Mono::new(now, c0, false)),
         }
-        self.p0.get_or_insert(c0);
         self.last_clock = Some(c0);
-        self.phase = Phase::Playing { resume_clock: c0 };
+        self.phase = Phase::Playing { resume_clock: c0, resume_play: self.play_us };
+        self.play_mark = Some(now);
         Tick { frame, wait: Some(Duration::ZERO) }
     }
 
@@ -1044,7 +1098,7 @@ impl View {
         self.sh.audio_end_gen.load(Ordering::SeqCst) == self.g[AUDIO]
     }
 
-    fn tick_playing(&mut self, now: Instant, resume_clock: i64) -> Tick {
+    fn tick_playing(&mut self, now: Instant, resume_clock: i64, resume_play: i64) -> Tick {
         if self.ended {
             // The clock stays at the end until a seek (REQ-PLAY-014).
             return Tick { frame: None, wait: Some(PAUSED_WAIT) };
@@ -1062,9 +1116,17 @@ impl View {
         }
         let Some(clock) = self.clock(now) else {
             // Audio output has not started (start, seek, track switch): wait.
+            self.play_mark = None;
             let wait = if self.paused { PAUSED_WAIT } else { Duration::from_millis(5) };
             return Tick { frame: None, wait: Some(wait) };
         };
+        if self.paused {
+            self.play_mark = None;
+        } else if self.play_mark.is_some() {
+            self.play_add(now);
+        } else {
+            self.play_mark = Some(now);
+        }
         if let Some(ev) = &mut self.ev
             && ev.resume_clock.is_none()
             && clock > ev.clamped_us
@@ -1090,7 +1152,7 @@ impl View {
         self.last_clock = Some(clock);
         if let Some(f) = &show {
             self.last_shown = Some(f.ts);
-            self.record(f.ts, clock, resume_clock, now);
+            self.record(f.ts, clock, resume_clock, resume_play, now);
         }
         if let Some(ev) = &self.ev
             && ev.resume_clock.is_some_and(|r| clock - r >= EVENT_SYNC_US)
@@ -1099,7 +1161,7 @@ impl View {
             self.events.push_back(ev.finish(false));
         }
 
-        let play = clock - self.p0.unwrap_or(clock);
+        let play = self.play_us;
         if play >= self.limit_us {
             return Tick { frame: show, wait: None };
         }
@@ -1108,6 +1170,7 @@ impl View {
         if video_over && audio_over {
             if !self.ended {
                 self.ended = true;
+                self.play_mark = None;
                 self.out_pause(true, now);
                 eprintln!("[engine] end of stream at {:.3}s; the last frame stays", clock as f64 / 1e6);
             }
@@ -1122,6 +1185,7 @@ impl View {
         {
             eprintln!("[engine] video late at {:.3}s: clock stopped until frames are decoded (rebuffering)", clock as f64 / 1e6);
             self.stall = Some(now);
+            self.play_mark = None;
             self.out_pause(true, now);
             return Tick { frame: show, wait: Some(Duration::from_millis(10)) };
         }
@@ -1133,7 +1197,7 @@ impl View {
         Tick { frame: show, wait: Some(wait) }
     }
 
-    fn record(&mut self, ts: i64, clock: i64, resume_clock: i64, now: Instant) {
+    fn record(&mut self, ts: i64, clock: i64, resume_clock: i64, resume_play: i64, now: Instant) {
         let mut g = self.sh.gui.lock().unwrap();
         g.shown += 1;
         g.first.get_or_insert(now);
@@ -1149,8 +1213,7 @@ impl View {
         } else {
             g.errs.push(err);
         }
-        let p0 = self.p0.unwrap_or(clock);
-        let play = clock - p0;
+        let play = self.play_us;
         if play >= self.next_cp {
             while play >= self.next_cp {
                 self.next_cp += CHECKPOINT_US;
@@ -1161,8 +1224,9 @@ impl View {
             if self.pcm.is_some() {
                 println!("sync t={t:.1}s pts-clock={err:+.1}ms");
             } else {
-                // Monotonic clock: play time = wall time without the pauses.
-                let (shown_play, wall) = ((ts - p0) as f64 / 1e6, t);
+                // Monotonic clock: media time played since the start (by the shown frame)
+                // = wall time without the pauses and seeks.
+                let (shown_play, wall) = ((resume_play + ts - resume_clock) as f64 / 1e6, t);
                 let diff = shown_play - wall;
                 g.mono_diff_max = g.mono_diff_max.max(diff.abs());
                 println!("mono t={t:.1}s play={shown_play:.3}s wall={wall:.3}s diff={diff:+.3}s pts-clock={err:+.1}ms");
@@ -1191,6 +1255,47 @@ enum JobEnd {
     Superseded,
     /// The CDM thread has left.
     Closed,
+    /// Bad data: the fatal error is recorded (`Shared::fail`).
+    Failed,
+}
+
+/// The connection broke while the body was read (early end, reset by the peer; also the
+/// server closing it during a long pause). The first reconnect after it goes at once.
+#[derive(Debug)]
+struct Dropped(String);
+
+impl fmt::Display for Dropped {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Dropped {}
+
+/// Read error kinds that mean the connection broke (not that it could not be made).
+fn is_drop(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind::*;
+    matches!(e.kind(), ConnectionReset | ConnectionAborted | BrokenPipe | UnexpectedEof)
+}
+
+/// Retry state of one download job.
+struct Retries {
+    /// Wait before each counted retry (`RETRY_WAITS`).
+    waits: &'static [Duration],
+    /// Counted failures in a row; a fragment read in full starts the count again.
+    fails: usize,
+    /// The reconnect at once after a dropped connection was used (once per count).
+    quick_used: bool,
+}
+
+impl Retries {
+    fn new(waits: &'static [Duration]) -> Self {
+        Retries { waits, fails: 0, quick_used: false }
+    }
+    fn reset(&mut self) {
+        self.fails = 0;
+        self.quick_used = false;
+    }
 }
 
 /// Download thread: one job per request generation. After the end of the stream, or after
@@ -1212,6 +1317,9 @@ fn download_main(urls: &[String], mut cache: HashMap<String, Indexed>, tx: &Sync
             }
             Ok(JobEnd::Superseded) => {}
             Ok(JobEnd::Closed) => return,
+            Ok(JobEnd::Failed) => {
+                sh.wait_change(idx, g, None);
+            }
             Err(e) => {
                 if sh.current_gen(idx) != g || sh.stopped() {
                     continue;
@@ -1226,8 +1334,10 @@ fn download_main(urls: &[String], mut cache: HashMap<String, Indexed>, tx: &Sync
 }
 
 /// Network step with retries: on an error, wait 1, 2, 4 s (`Ok(None)` when a new request or
-/// `stop` comes meanwhile) and try again; after the third retry fails, the error.
-fn retrying<T>(sh: &Shared, idx: usize, g: u64, fails: &Cell<usize>, mut f: impl FnMut() -> Result<T>) -> Result<Option<T>> {
+/// `stop` comes meanwhile) and try again; after the third retry fails, the error. The first
+/// failure of a count that is a dropped connection (`Dropped`) reconnects at once, not
+/// counted; a failure to connect waits from the first retry on.
+fn retrying<T>(sh: &Shared, idx: usize, g: u64, r: &mut Retries, mut f: impl FnMut() -> Result<T>) -> Result<Option<T>> {
     loop {
         match f() {
             Ok(v) => return Ok(Some(v)),
@@ -1235,10 +1345,15 @@ fn retrying<T>(sh: &Shared, idx: usize, g: u64, fails: &Cell<usize>, mut f: impl
                 if sh.current_gen(idx) != g || sh.stopped() {
                     return Ok(None);
                 }
-                let n = fails.get();
-                let Some(&wait) = RETRY_WAITS.get(n) else { return Err(e) };
-                fails.set(n + 1);
-                eprintln!("[engine] download {} retry {}/{}: {e:#}", STREAM[idx], n + 1, RETRY_WAITS.len());
+                if r.fails == 0 && !r.quick_used && e.downcast_ref::<Dropped>().is_some() {
+                    r.quick_used = true;
+                    eprintln!("[engine] download {} reconnect at once: {e:#}", STREAM[idx]);
+                    continue;
+                }
+                let n = r.fails;
+                let Some(&wait) = r.waits.get(n) else { return Err(e) };
+                r.fails = n + 1;
+                eprintln!("[engine] download {} retry {}/{}: {e:#}", STREAM[idx], n + 1, r.waits.len());
                 if sh.wait_change(idx, g, Some(wait)) {
                     return Ok(None);
                 }
@@ -1272,11 +1387,10 @@ fn download_job(
     g: u64,
     target: i64,
 ) -> Result<JobEnd> {
-    // Failures in a row; a fragment read in full starts the count again.
-    let fails = Cell::new(0);
+    let mut retries = Retries::new(&RETRY_WAITS);
     let ix = match cache.get(url) {
         Some(ix) => ix.clone(),
-        None => match retrying(sh, idx, g, &fails, || load_index(url))? {
+        None => match retrying(sh, idx, g, &mut retries, || load_index(url))? {
             Some(ix) => {
                 cache.insert(url.to_string(), ix.clone());
                 ix
@@ -1298,44 +1412,77 @@ fn download_job(
             return Ok(JobEnd::Superseded);
         }
         let total = index.fragments[next].size as usize;
+        if total > MAX_FRAG_BYTES {
+            sh.fail(format!(
+                "影片資料損壞，已停止播放（{} fragment {} 大小 {total} bytes，超過上限 {MAX_FRAG_BYTES}）。請關閉視窗後重新播放。",
+                STREAM[idx],
+                next + 1
+            ));
+            return Ok(JobEnd::Failed);
+        }
         let mut rx = FragRx { seq: next as u32 + 1, total, pos: 0, head: Vec::new(), buf: None };
-        let r = retrying(sh, idx, g, &fails, || {
+        let open = |pos: u64| -> Result<_> {
             netinject::check(Scope::Media)?;
-            let mut rd = seek_index::open_fragment(agent, url, index, next, rx.pos as u64)?;
-            let mut chunk = vec![0u8; 64 << 10];
-            while rx.pos < total {
-                if sh.current_gen(idx) != g || sh.stopped() {
-                    return Ok(Some(JobEnd::Superseded));
-                }
-                netinject::check(Scope::Media)?;
-                let k = rd.read(&mut chunk)?;
-                if k == 0 {
-                    bail!("connection closed at byte {} of {total} in fragment {}", rx.pos, rx.seq);
-                }
-                fails.set(0);
-                if let Some(frag) = rx.feed(&chunk[..k])?
-                    && !send(tx, sh, idx, Msg::Frag(g, frag))
-                {
-                    return Ok(Some(JobEnd::Closed));
-                }
-            }
-            if rx.buf.is_none() {
-                bail!("fragment {}: no complete moof in {total} bytes", rx.seq);
-            }
-            // Read to the end of the body so the connection goes back to the pool. The
-            // fragment is complete; an error here only loses the connection.
-            if rd.read(&mut chunk[..1]).is_ok_and(|k| k != 0) {
-                eprintln!("[engine] download {}: fragment {} body longer than its sidx size {total}", STREAM[idx], rx.seq);
-            }
-            Ok(None)
-        })?;
-        match r {
+            seek_index::open_fragment(agent, url, index, next, pos)
+        };
+        match fetch_fragment(sh, idx, g, &mut retries, &mut rx, open, |frag| send(tx, sh, idx, Msg::Frag(g, frag)))? {
             None => return Ok(JobEnd::Superseded),
             Some(Some(end)) => return Ok(end),
             Some(None) => next += 1,
         }
     }
     Ok(JobEnd::Done)
+}
+
+/// Read the fragment of `rx` with retries. `open(pos)` opens its body from byte `pos` (a
+/// reconnect goes on at the byte reached); `deliver` takes the fragment once its moof is in
+/// (false: the CDM thread left). `Ok(None)`: a new request came during a retry wait;
+/// `Ok(Some(None))`: the fragment is complete (the retry count starts again);
+/// `Ok(Some(Some(end)))`: the job ends.
+fn fetch_fragment<R: Read>(
+    sh: &Shared,
+    idx: usize,
+    g: u64,
+    retries: &mut Retries,
+    rx: &mut FragRx,
+    mut open: impl FnMut(u64) -> Result<R>,
+    mut deliver: impl FnMut(Frag) -> bool,
+) -> Result<Option<Option<JobEnd>>> {
+    let total = rx.total;
+    let r = retrying(sh, idx, g, retries, || {
+        let mut rd = open(rx.pos as u64)?;
+        let mut chunk = vec![0u8; 64 << 10];
+        while rx.pos < total {
+            if sh.current_gen(idx) != g || sh.stopped() {
+                return Ok(Some(JobEnd::Superseded));
+            }
+            netinject::check(Scope::Media)?;
+            let k = match rd.read(&mut chunk) {
+                Ok(0) => return Err(Dropped(format!("connection closed at byte {} of {total} in fragment {}", rx.pos, rx.seq)).into()),
+                Ok(k) => k,
+                Err(e) if is_drop(&e) => return Err(Dropped(format!("{e} at byte {} of {total} in fragment {}", rx.pos, rx.seq)).into()),
+                Err(e) => return Err(e.into()),
+            };
+            if let Some(frag) = rx.feed(&chunk[..k])?
+                && !deliver(frag)
+            {
+                return Ok(Some(JobEnd::Closed));
+            }
+        }
+        if rx.buf.is_none() {
+            bail!("fragment {}: no complete moof in {total} bytes", rx.seq);
+        }
+        // Read to the end of the body so the connection goes back to the pool. The
+        // fragment is complete; an error here only loses the connection.
+        if rd.read(&mut chunk[..1]).is_ok_and(|k| k != 0) {
+            eprintln!("[engine] download {}: fragment {} body longer than its sidx size {total}", STREAM[idx], rx.seq);
+        }
+        Ok(None)
+    })?;
+    if matches!(r, Some(None)) {
+        retries.reset();
+    }
+    Ok(r)
 }
 
 /// Receive state of one fragment: bytes before the moof is complete go to `head`; then a
@@ -2029,6 +2176,276 @@ mod tests {
         // A bad box size is an error.
         let mut rx = FragRx { seq: 1, total: 100, pos: 0, head: Vec::new(), buf: None };
         assert!(rx.feed(&[0, 0, 0, 4, b'f', b'r', b'e', b'e']).is_err());
+    }
+
+    #[test]
+    fn fragment_size_over_limit() {
+        // No allocation: the size is checked first (64 MiB + 1 would allocate otherwise).
+        let e = FragBuf::new(&[], MAX_FRAG_BYTES + 1).err().unwrap();
+        assert!(e.to_string().contains("over the limit"), "{e}");
+        assert!(FragBuf::new(&[], usize::MAX).is_err());
+        assert!(FragBuf::new(&[0; 8], 8).is_ok());
+    }
+
+    /// Body reader: `data`, then `end` (None: a clean end of the body).
+    struct Part {
+        data: Vec<u8>,
+        pos: usize,
+        end: Option<std::io::ErrorKind>,
+    }
+
+    impl Read for Part {
+        fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+            if self.pos < self.data.len() {
+                let k = b.len().min(self.data.len() - self.pos);
+                b[..k].copy_from_slice(&self.data[self.pos..self.pos + k]);
+                self.pos += k;
+                return Ok(k);
+            }
+            match self.end {
+                Some(kind) => Err(kind.into()),
+                None => Ok(0),
+            }
+        }
+    }
+
+    fn part(body: &[u8], from: u64, n: usize, end: Option<std::io::ErrorKind>) -> Part {
+        let from = from as usize;
+        Part { data: body[from..from.saturating_add(n).min(body.len())].to_vec(), pos: 0, end }
+    }
+
+    static SHORT_WAITS: [Duration; 3] = [Duration::from_millis(10), Duration::from_millis(20), Duration::from_millis(40)];
+
+    #[test]
+    fn partial_reads_still_reach_net_error() {
+        // Every connection brings 50 bytes, then breaks (early end or reset). The old code
+        // started the count again on each chunk and never gave up.
+        let sh = Shared::new(10_000_000);
+        let mut body = bx(b"styp", b"msdh");
+        body.extend(moof_mdat(20, 2000));
+        let mut rx = FragRx { seq: 1, total: body.len(), pos: 0, head: Vec::new(), buf: None };
+        let mut r = Retries::new(&SHORT_WAITS);
+        let mut opens = 0;
+        let mut sent = 0;
+        let res = fetch_fragment(
+            &sh,
+            VIDEO,
+            0,
+            &mut r,
+            &mut rx,
+            |pos| {
+                opens += 1;
+                let end = if opens % 2 == 0 { Some(std::io::ErrorKind::ConnectionReset) } else { None };
+                Ok(part(&body, pos, 50, end))
+            },
+            |_| {
+                sent += 1;
+                true
+            },
+        );
+        let e = res.err().expect("network error after the retries");
+        assert!(e.downcast_ref::<Dropped>().is_some(), "{e:#}");
+        // First attempt, the reconnect at once, then the 3 counted retries.
+        assert_eq!(opens, 5);
+        assert_eq!(r.fails, 3);
+        assert_eq!(rx.pos, 250);
+        assert_eq!(sent, 1, "the moof came in the first bytes");
+        assert!(rx.pos < body.len());
+    }
+
+    #[test]
+    fn dropped_connection_reconnects_at_once_then_waits_1s() {
+        let sh = Shared::new(10_000_000);
+        let body = moof_mdat(20, 1000);
+        let mut rx = FragRx { seq: 3, total: body.len(), pos: 0, head: Vec::new(), buf: None };
+        let mut r = Retries::new(&RETRY_WAITS);
+        let mut at = Vec::new();
+        let res = fetch_fragment(
+            &sh,
+            VIDEO,
+            0,
+            &mut r,
+            &mut rx,
+            |pos| {
+                at.push(Instant::now());
+                Ok(match at.len() {
+                    1 => part(&body, pos, 100, None),                                    // early end of the body
+                    2 => part(&body, pos, 100, Some(std::io::ErrorKind::ConnectionReset)), // reset
+                    _ => part(&body, pos, usize::MAX, None),
+                })
+            },
+            |_| true,
+        );
+        assert!(matches!(res, Ok(Some(None))), "fragment complete");
+        assert_eq!(at.len(), 3);
+        let first = at[1] - at[0];
+        let second = at[2] - at[1];
+        assert!(first < Duration::from_millis(200), "first reconnect at once: {first:?}");
+        assert!(second >= Duration::from_millis(900), "second after 1 s: {second:?}");
+        assert_eq!(rx.pos, body.len());
+        // A complete fragment starts the count again (and allows a quick reconnect again).
+        assert_eq!((r.fails, r.quick_used), (0, false));
+    }
+
+    #[test]
+    fn connect_failure_waits_from_the_first_retry() {
+        let sh = Shared::new(10_000_000);
+        let body = moof_mdat(20, 100);
+        let mut rx = FragRx { seq: 1, total: body.len(), pos: 0, head: Vec::new(), buf: None };
+        let mut r = Retries::new(&SHORT_WAITS);
+        let mut at = Vec::new();
+        let res = fetch_fragment(
+            &sh,
+            VIDEO,
+            0,
+            &mut r,
+            &mut rx,
+            |pos| {
+                at.push(Instant::now());
+                if at.len() == 1 {
+                    bail!("connect: connection refused");
+                }
+                Ok(part(&body, pos, usize::MAX, None))
+            },
+            |_| true,
+        );
+        assert!(matches!(res, Ok(Some(None))));
+        assert!(at[1] - at[0] >= SHORT_WAITS[0], "{:?}", at[1] - at[0]);
+        // A failure to connect never gets the quick reconnect: all retries are counted.
+        let mut rx = FragRx { seq: 1, total: body.len(), pos: 0, head: Vec::new(), buf: None };
+        let mut opens = 0;
+        let res = fetch_fragment(
+            &sh,
+            VIDEO,
+            0,
+            &mut r,
+            &mut rx,
+            |_| -> Result<Part> {
+                opens += 1;
+                bail!("HTTP 503")
+            },
+            |_| true,
+        );
+        assert!(res.is_err());
+        assert_eq!(opens, 4);
+    }
+
+    /// Drive a View without audio with simulated time (10 ms ticks); frames come at 25 fps,
+    /// always 200 ms ahead of the clock. `script(play_s, view, now)` runs before each tick.
+    /// Returns the simulated time when the play limit ended playback.
+    fn run_view(v: &mut View, sh: &Shared, tx: &SyncSender<VOut>, mut script: impl FnMut(f64, &mut View, Instant)) -> Duration {
+        let t0 = Instant::now();
+        let mut t = t0;
+        let mut fed = (u64::MAX, 0i64);
+        loop {
+            script(v.play_us as f64 / 1e6, v, t);
+            let g = v.g[VIDEO];
+            if fed.0 != g {
+                fed = (g, v.last_clock.unwrap_or(0));
+            }
+            while fed.1 <= v.last_clock.unwrap_or(0) + 200_000 {
+                tx.send(VOut::Frame(g, frame(fed.1))).unwrap();
+                sh.frames_q.fetch_add(1, Ordering::SeqCst);
+                fed.1 += 40_000;
+            }
+            if v.tick_at(t).wait.is_none() {
+                return t - t0;
+            }
+            t += Duration::from_millis(10);
+            assert!(t - t0 < Duration::from_secs(60), "the play limit never ended playback");
+        }
+    }
+
+    #[test]
+    fn play_limit_counts_wall_play_time() {
+        let sh = Arc::new(Shared::new(888_000_000));
+        let (tx, rx) = mpsc::sync_channel(100_000);
+        let mut v = View::new(sh.clone(), rx, None, 10.0, vec!["en".into()]);
+        let (mut seeked, mut paused_at) = (false, None);
+        let total = run_view(&mut v, &sh, &tx, |play, v, now| {
+            // At 3 s of play, 300 s forward; at 6 s, a 5 s pause.
+            if play >= 3.0 && !seeked {
+                seeked = true;
+                let p = v.position().unwrap();
+                v.seek_at(p + 300.0, now);
+            }
+            match paused_at {
+                None if play >= 6.0 => {
+                    v.pause_at(true, now);
+                    paused_at = Some(now);
+                }
+                Some(p) if v.is_paused() && now - p >= Duration::from_secs(5) => v.pause_at(false, now),
+                _ => {}
+            }
+        });
+        let play = v.play_us as f64 / 1e6;
+        assert!((play - 10.0).abs() <= 0.5, "play time {play}");
+        // The clock is past 300 s: the seek did not end playback early.
+        assert!(v.position().unwrap() > 300.0, "{:?}", v.position());
+        // Wall time: 0.5 s prebuffer + 10 s of play + 5 s paused.
+        let total = total.as_secs_f64();
+        assert!((total - 15.5).abs() <= 0.5, "total {total}");
+        // Check points by play time (5 s), and the monotonic clock agrees with it.
+        let g = sh.gui.lock().unwrap();
+        assert!(g.checkpoints >= 1, "{}", g.checkpoints);
+        assert!(g.mono_diff_max < 0.1, "{}", g.mono_diff_max);
+    }
+
+    #[test]
+    fn frame_ms_while_paused_and_playing() {
+        let sh = Arc::new(Shared::new(888_000_000));
+        let (tx, rx) = mpsc::sync_channel(100);
+        let mut v = View::new(sh.clone(), rx, None, f64::INFINITY, vec!["en".into()]);
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        // Seek while paused: one frame at the target, the event is complete without resume.
+        v.pause_at(true, t0);
+        v.seek_at(300.0, t0);
+        sh.frames_q.fetch_add(2, Ordering::SeqCst);
+        tx.send(VOut::Frame(1, frame(300_000_000))).unwrap();
+        tx.send(VOut::Frame(1, frame(300_040_000))).unwrap();
+        let t = v.tick_at(t0 + ms(300));
+        assert_eq!(t.frame.map(|f| f.ts), Some(300_000_000));
+        let e = v.take_event().expect("complete while paused");
+        assert_eq!((e.first_pts, e.frame_ms, e.resume_ms, e.superseded), (Some(300.0), Some(300.0), None, false));
+        // Still paused: no newer frame.
+        assert!(v.tick_at(t0 + ms(400)).frame.is_none());
+        assert!(v.take_pending_event().is_none());
+        // Seek while playing: frame_ms <= resume_ms.
+        v.pause_at(false, t0 + ms(500));
+        let t1 = t0 + ms(1000);
+        v.seek_at(584.0, t1);
+        let mut ts = 584_000_000;
+        let mut t = t1;
+        for _ in 0..400 {
+            t += ms(10);
+            if t >= t1 + ms(200) {
+                while ts <= v.last_clock.unwrap_or(0) + 200_000 {
+                    sh.frames_q.fetch_add(1, Ordering::SeqCst);
+                    tx.send(VOut::Frame(2, frame(ts))).unwrap();
+                    ts += 40_000;
+                }
+            }
+            v.tick_at(t);
+        }
+        let e = v.take_event().expect("complete after 2 s of play");
+        assert_eq!(e.frame_ms, Some(200.0));
+        assert!(e.frame_ms.unwrap() <= e.resume_ms.unwrap(), "{e:?}");
+        // A track switch has none.
+        assert!(EventReport { track: Some("de".into()), target: 0.0, clamped: 0.0, from: None, first_pts: None, frame_ms: None, resume_ms: None, sync_p95_2s: None, superseded: false }.frame_ms.is_none());
+    }
+
+    #[test]
+    fn pending_event_taken_once() {
+        let sh = Arc::new(Shared::new(10_000_000));
+        let (_tx, rx) = mpsc::sync_channel(FRAME_CHAN);
+        let mut v = View::new(sh, rx, None, f64::INFINITY, vec!["en".into()]);
+        assert!(v.take_pending_event().is_none());
+        v.seek(4.0);
+        assert!(v.take_event().is_none(), "not complete yet");
+        let e = v.take_pending_event().unwrap();
+        assert_eq!((e.clamped, e.superseded, e.track.is_none()), (4.0, false, true));
+        assert!(v.take_pending_event().is_none());
     }
 
     #[test]

@@ -28,29 +28,32 @@ herdr workspace 是 `w1A`。pane 以 `herdr pane list --workspace w1A` 為準。
 
 ## 流程
 
+派工、回報、審查一律用 GitHub issue 與 PR（`wusung/netflix-player`），工具是 `tools/issue.py`。規則正本是 `docs/workflow/issues.md`。2026-12-14 切換前派出的任務照舊的交接單流程做完。
+
 ```
-sa（REQ）→ pm（backlog Pending）→ lead（worktree＋交接單）→ swe-N（commit）
-  → lead 開 review → PASS → platform（合併、build、test、報告）→ qa（實測）→ pm（Done／Redo）
-                   → FAIL → lead 退回 swe 修正
+sa（REQ）→ pm（backlog Pending）→ lead（issue＋worktree）→ swe-N（commit、PR）
+  → lead 開 review → PASS → platform（issue.py merge：build、test、合併、push）→ qa（實測）→ pm（Done／Redo）
+                   → FAIL → lead 在 issue 留言退回，swe 修正後更新同一個 PR
 ```
 
 1. sa 把需求寫成 `docs/requirements/<主題>.md`，每條有 REQ-ID 與驗收條件，完成後通知 pm。
 2. pm 在 `tasks/backlog.md` 登錄任務與狀態（`Pending → In Progress → Merged → Done`，失敗 `Redo`），通知 lead。
-3. lead 從 main 建 worktree：`git worktree add ../wt/<TaskID>-swe-N/netflix-linux-poc -b <TaskID>`，寫交接單 `handoff/<TaskID>.md`。任務 ID 格式：`<里程碑>-<名稱>`，例如 `G3-VIDEO`。
-4. lead 開 swe tab：`python3 -I tools/agent_tab.py swe-N <agent 名稱> <worktree> <交接單絕對路徑>`。腳本處理信任資料夾的確認畫面，等 agent 就緒後送出交接單。agent 名稱和其他 workspace 重複時，改用 `nf-swe-N`。
-5. swe 完成後，在交接單 Reply 區寫結果，通知 lead（`w1A:p8`）。
-6. lead 寫 diff 檔 `handoff/.review/<TaskID>.diff` 與 review 單 `handoff/<TaskID>-review.md`，用 `tools/agent_tab.py` 開 review tab（`-- --disallowedTools Bash,NotebookEdit`）。review 寫完判定後，hook 自動通知 lead。
-7. review 判定 PASS：lead 通知 platform。FAIL：lead 把理由附在交接單，送回原 swe 修正，再審一次。
-8. platform 在主 tree 執行 `git merge --no-ff <TaskID>`、`cargo build --release`、`cargo test`，寫測試報告，刪除 worktree（分支保留），關 swe 與 review tab，通知 qa 與 pm。build 或 test 失敗時不合併，通知 lead。
-9. qa 依交接單的驗收條件與一行試播，用主 tree 的執行檔實測，寫 `docs/qa/<TaskID>.md`，通知 pm。
-10. pm 判定 Done 或 Redo，更新 backlog。Redo 時通知 lead 重派。
+3. lead 開 issue：`tools/issue.py open <TaskID> --title <摘要> --role swe --status in-progress --body-file <檔>`。內文照下方「派工內容範本」。任務 ID 格式：`<里程碑>-<名稱>`，例如 `G3-VIDEO`。
+4. lead 從 main 建 worktree：`git worktree add ../wt/<TaskID>-swe-N/netflix-linux-poc -b <TaskID>`。分支名稱就是 Task ID。
+5. lead 開 swe tab：`python3 -I tools/agent_tab.py swe-N <agent 名稱> <worktree> issue:<N>`。腳本處理信任資料夾的確認畫面，等 agent 就緒後送出「請執行 issue #N」。agent 名稱和其他 workspace 重複時，改用 `nf-swe-N`。
+6. swe 在 worktree commit 後，執行主 tree 的 `tools/issue.py pr <N> --body-file <結果與證據> --notify lead`，開 PR 並通知 lead。
+7. lead 開 review tab：`python3 -I tools/agent_tab.py review <agent 名稱> <主 tree> issue:<N> -- --disallowedTools Edit,Write,NotebookEdit`。cwd 一定要是主 tree。review 用 `gh pr diff` 審查，用 `tools/issue.py review <PR> PASS|FAIL` 寫判定，工具會通知 lead。
+8. 判定 PASS：lead 用 `tools/issue.py comment <N> --notify platform` 交給 platform。FAIL：lead 在 issue 留言寫要修的項目，`--notify` 不適用 swe，改用 `herdr agent prompt <swe pane> "請執行 issue #N"`。swe 修完再執行一次 `issue.py pr`，同一個 PR 會更新。
+9. platform 執行 `tools/issue.py merge <PR>`：在 `../wt/platform-merge` 合併最新 main 並 build、test，通過後在主 tree 合併、push，關閉 issue。之後寫測試報告，刪除 swe 的 worktree（分支保留），關 swe 與 review tab，通知 qa 與 pm。失敗時不合併，在 issue 留言並通知 lead。
+10. qa 依 issue 的驗收條件與一行試播，用主 tree 的執行檔實測，寫 `docs/qa/<TaskID>.md`，在 issue 留言結果並通知 pm。
+11. pm 判定 Done 或 Redo，更新 backlog。Redo 時通知 lead 重派，lead 重新開啟 issue。
 
 ## 自動推進機制
 
 規則正本是 `docs/workflow/hooks.md`。重點：
 
 - 不要用 `AskUserQuestion` 問使用者。hook 會擋下並把問題轉給 coordinator。需求問題問 pm，技術問題問 lead。
-- 由「請執行 <交接單>」開始的一輪，結束前要寫好 Reply 區，並通知下一棒。hook 會檢查。
+- 由「請執行 issue #N」開始的一輪，結束前要用 `tools/issue.py` 回報（comment、pr、review 或 merge）。舊的「請執行 <交接單>」要寫好 Reply 區並通知下一棒。hook 會檢查。
 - 停在權限提示或對話方塊時，hook 會通知 coordinator。
 
 ## 出版
@@ -62,19 +65,16 @@ sa（REQ）→ pm（backlog Pending）→ lead（worktree＋交接單）→ swe-
 - 正式版 `vX.Y.Z` 打在最新 rc 的同一個 commit。條件：每個任務都有對這個 rc 的 qa 報告與 pm 判定，changelog 有該版段落。
 - 版號計畫 `docs/releases/next.md` 與 `docs/changelog.md` 只由 pm 修改。
 
-## 交接單範本
+## 派工內容範本（issue 內文）
 
 ```
-**Task ID:** <ID>
 **Assignee:** swe-N
-**Worktree:** <絕對路徑>（分支 <ID>）
+**Worktree:** <絕對路徑>（分支 <TaskID>）
 **Background:** <脈絡>
 **Scope:** <可以改的檔案>
 **Acceptance Criteria:** <可量測條件>
 **Steps:** 編號步驟
-**一行試播：** <lead 與使用者用來驗證的一行指令>
-
-## Reply
+**一行試播：** <用來驗證的一行指令>
 ```
 
 ## 程式碼結構：一個功能一個檔

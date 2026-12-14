@@ -93,3 +93,4 @@ qa 申請 8 次播放，計畫寫在 `handoff/G7-PLAY-qa.md`。lead 的意見：
     - 選 c 會讓 v0.1.0 正式版等下一個 rc。
   - 排法：放在 G7-PLAY 第 7 次（release 失敗）之前。總計 11 次 license，上限從 10 次改成 11 次。
   - 仍然要等使用者答覆才 grant。
+- G7-AV（9c5e9df 已合併）：qa 提議把 REQ-PLAY-101 效能量測與 `edit list` 行併入 G7-PLAY 第 8 次（播放 85 秒，量測 60 秒）。lead 同意，總次數不變（11 次）。口型確認需要使用者。

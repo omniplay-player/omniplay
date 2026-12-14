@@ -604,3 +604,6 @@ G3-VIDEO（swe-2，最後驗收中）─┬─> G3-SYNC（swe-5）──> G5
   - `EventReport` 加 `gap_ms`。
   - Scope：`engine.rs`、`audio.rs`、`test_seek.rs`。
 - 名額 3/3：swe-29 B3-PLAY（#32）、swe-30 G7-SUBS-FIX（#33，review 中）、swe-31 TD-AUDIO-SWITCH-GAP（#36）。
+- B4（issue #37，v0.3.0）派給 swe-32（w1A:p2V），基底 B-INJECT 分支 e478516，加上 lead 空檔 commit 6778dd6。只做 `events.rs` 的協定與狀態機模組，以及 `msl.rs` 的 event 請求函式。接到播放路徑的部分拆成 B4-WIRE，等 B3-PLAY 與 TD-AUDIO-SWITCH-GAP 合併後再派。
+- G7-SUBS-FIX（PR #35）review PASS，已交給 platform。
+- 名額 3/3：swe-29 B3-PLAY（#32）、swe-31 TD-AUDIO-SWITCH-GAP（#36）、swe-32 B4（#37）。

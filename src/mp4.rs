@@ -173,6 +173,22 @@ pub struct FragSample {
 
 /// Parse the samples of a moof+mdat unit (`buf` starts at moof).
 pub fn fragment_samples(buf: &[u8], moof_end: usize, crypto: Option<&TrackCrypto>) -> Result<Vec<FragSample>> {
+    fragment_samples_with(buf, moof_end, crypto, 0)
+}
+
+/// `default_sample_duration` of the first `moov/mvex/trex` box (`moov` starts at the box
+/// header). DASH files hold one track, so the first trex is the track's. None without trex.
+pub fn trex_default_duration(moov: &[u8]) -> Option<u32> {
+    let top = children(moov, 8, moov.len()).ok()?;
+    let &(_, xs, xhl, xe) = find(&top, b"mvex")?;
+    let &(_, ts, _, te) = find(&children(moov, xs + xhl, xe).ok()?, b"trex")?;
+    // fullbox(4) track_ID(4) default_sample_description_index(4) default_sample_duration(4)
+    u32_in(moov, ts + 20, te).ok()
+}
+
+/// `fragment_samples` with the trex `default_sample_duration`, used when neither the trun
+/// nor the tfhd gives a duration (ISO/IEC 14496-12).
+pub fn fragment_samples_with(buf: &[u8], moof_end: usize, crypto: Option<&TrackCrypto>, trex_dur: u32) -> Result<Vec<FragSample>> {
     let mut out = Vec::new();
     for &(t, ts, _, te) in &children(buf, 8, moof_end)? {
         if &t != b"traf" { continue; }
@@ -183,7 +199,7 @@ pub fn fragment_samples(buf: &[u8], moof_end: usize, crypto: Option<&TrackCrypto
         let base = if hflags & 1 != 0 { let b = u64_in(buf, o, he).context("tfhd")?; o += 8; b } else { 0 };
         if base != 0 { bail!("absolute base-data-offset not supported"); }
         if hflags & 2 != 0 { o += 4; }
-        let def_dur = if hflags & 8 != 0 { let d = u32_in(buf, o, he).context("tfhd")?; o += 4; d } else { 0 };
+        let def_dur = if hflags & 8 != 0 { let d = u32_in(buf, o, he).context("tfhd")?; o += 4; d } else { trex_dur };
         let def_size = if hflags & 0x10 != 0 { u32_in(buf, o, he).context("tfhd")? } else { 0 };
         let mut dts = match find(&traf, b"tfdt") {
             Some(&(_, ds, _, de)) => tfdt_value(buf, ds, de)?,
@@ -194,7 +210,8 @@ pub fn fragment_samples(buf: &[u8], moof_end: usize, crypto: Option<&TrackCrypto
         let rver = u8_in(buf, rs + 8, re).context("trun")?;
         let rflags = u32_in(buf, rs + 8, re).context("trun")? & 0xFFFFFF;
         let count = u32_in(buf, rs + 12, re).context("trun")? as usize;
-        if count > buf.len() { bail!("trun: {count} samples in a {}-byte fragment", buf.len()); }
+        // Total over all trafs: at most one sample per byte of the fragment.
+        if out.len().saturating_add(count) > buf.len() { bail!("trun: {} samples in a {}-byte fragment", out.len().saturating_add(count), buf.len()); }
         let mut o = rs + 16;
         let data_off = if rflags & 1 != 0 { let d = u32_in(buf, o, re).context("trun")? as i32; o += 4; d } else { 0 };
         if rflags & 4 != 0 { o += 4; }
@@ -211,7 +228,7 @@ pub fn fragment_samples(buf: &[u8], moof_end: usize, crypto: Option<&TrackCrypto
             let end = p.checked_add(sz).filter(|&e| e <= buf.len()).ok_or_else(|| anyhow!("sample outside fragment"))?;
             out.push(FragSample { off: p, size: sz, iv: [0; 16], subs: Vec::new(), dts, dur, cto, encrypted: false });
             p = end;
-            dts += dur as u64;
+            dts = dts.checked_add(dur as u64).ok_or_else(|| anyhow!("trun: decode time overflow"))?;
         }
 
         // Per-sample IVs and subsamples from senc, or the PIFF uuid form
@@ -747,6 +764,82 @@ mod tests {
         let moof = bx(b"moof", &bx(b"traf", &[bx(b"tfhd", &[0; 8]), bx(b"tfdt", &tfdt[..8])].concat()));
         assert!(moof_tfdt(&moof).is_err());
         assert!(fragment_samples(&moof, moof.len(), None).is_err());
+    }
+
+    /// tfhd (flags `hflags`, default duration `dd` when 0x8) + tfdt v1 + trun of `n` samples
+    /// with sizes only (flag 0x200), each 1 byte, data offset pointing past the moof.
+    fn frag_with(hflags: u32, dd: u32, tfdt: u64, n: u32) -> Vec<u8> {
+        let mut tfhd = hflags.to_be_bytes().to_vec();
+        tfhd.extend(1u32.to_be_bytes());
+        if hflags & 8 != 0 { tfhd.extend(dd.to_be_bytes()); }
+        let mut tf = vec![1, 0, 0, 0];
+        tf.extend(tfdt.to_be_bytes());
+        let mut trun = 0x201u32.to_be_bytes().to_vec();
+        trun.extend(n.to_be_bytes());
+        trun.extend(0u32.to_be_bytes()); // data offset, patched below
+        for _ in 0..n { trun.extend(1u32.to_be_bytes()); }
+        let mut moof = bx(b"moof", &bx(b"traf", &[bx(b"tfhd", &tfhd), bx(b"tfdt", &tf), bx(b"trun", &trun)].concat()));
+        let off = moof.len() as u32 + 8;
+        let p = moof.len() - (4 * n as usize) - 4;
+        moof[p..p + 4].copy_from_slice(&off.to_be_bytes());
+        moof.extend(bx(b"mdat", &vec![0xAA; n as usize]));
+        moof
+    }
+
+    #[test]
+    fn trex_default_duration_used() {
+        let mut trex = vec![0; 4];
+        trex.extend(1u32.to_be_bytes());
+        trex.extend(1u32.to_be_bytes());
+        trex.extend(1024u32.to_be_bytes());
+        trex.extend([0; 8]);
+        let moov = bx(b"moov", &[bx(b"mvhd", &[0; 20]), bx(b"mvex", &bx(b"trex", &trex))].concat());
+        assert_eq!(trex_default_duration(&moov), Some(1024));
+        assert_eq!(trex_default_duration(&bx(b"moov", &bx(b"mvhd", &[0; 20]))), None);
+        // trex cut before the duration.
+        assert_eq!(trex_default_duration(&bx(b"moov", &bx(b"mvex", &bx(b"trex", &trex[..14])))), None);
+        // Neither trun nor tfhd has a duration: the trex value counts.
+        let f = frag_with(0, 0, 1000, 3);
+        let moof_end = f.len() - 11;
+        let s = fragment_samples_with(&f, moof_end, None, 1024).unwrap();
+        assert_eq!(s.iter().map(|x| (x.dts, x.dur)).collect::<Vec<_>>(), vec![(1000, 1024), (2024, 1024), (3048, 1024)]);
+        // Without trex (old entry point) the duration stays 0, as before.
+        assert!(fragment_samples(&f, moof_end, None).unwrap().iter().all(|x| x.dts == 1000 && x.dur == 0));
+        // The tfhd default wins over trex.
+        let f = frag_with(8, 512, 0, 2);
+        let s = fragment_samples_with(&f, f.len() - 10, None, 1024).unwrap();
+        assert_eq!(s.iter().map(|x| x.dur).collect::<Vec<_>>(), vec![512, 512]);
+    }
+
+    #[test]
+    fn dts_overflow_is_an_error() {
+        let f = frag_with(8, 10, u64::MAX - 15, 3);
+        let e = fragment_samples(&f, f.len() - 11, None).err().expect("overflow error");
+        assert!(format!("{e:#}").contains("overflow"), "{e:#}");
+        // Just fits: last sample at MAX - 5, the end at MAX - 5 + 10 would overflow only after it.
+        let f = frag_with(8, 10, u64::MAX - 30, 3);
+        assert_eq!(fragment_samples(&f, f.len() - 11, None).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn sample_total_limited_over_trafs() {
+        // Two trafs, each with a trun whose count fits the fragment alone, but not together.
+        // tfhd default size 0 and no per-sample fields: the samples take no bytes.
+        let mut trun = 0u32.to_be_bytes().to_vec();
+        let traf = |n: u32, trun: &mut Vec<u8>| {
+            trun.truncate(4);
+            trun.extend(n.to_be_bytes());
+            bx(b"traf", &[bx(b"tfhd", &[0; 8]), bx(b"trun", trun)].concat())
+        };
+        let a = traf(50, &mut trun);
+        let b = traf(50, &mut trun);
+        let moof = bx(b"moof", &[a, b].concat());
+        assert_eq!(moof.len(), 88);
+        let e = fragment_samples(&moof, moof.len(), None).err().expect("count error");
+        assert!(format!("{e:#}").contains("samples in a"), "{e:#}");
+        // One traf alone is accepted.
+        let one = bx(b"moof", &traf(30, &mut trun));
+        assert_eq!(fragment_samples(&one, one.len(), None).unwrap().len(), 30);
     }
 
     #[test]

@@ -12,7 +12,8 @@ const PROBE_FIRST: usize = 64 << 10;
 const PROBE_MAX: usize = 4 << 20;
 
 /// One fragment (moof+mdat). `start` and `dur` are in the stream timescale; `offset` is the
-/// file position of the moof.
+/// file position of the moof. `start` is the sidx `earliest_presentation_time`: a
+/// presentation time (pts = dts + cto), not the tfdt decode time. Compare it with pts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Fragment {
     pub start: i64,
@@ -28,8 +29,10 @@ pub struct SegIndex {
 }
 
 impl SegIndex {
-    /// Index of the fragment that holds `t_secs`: fragment k holds [start_k, start_k+1).
-    /// A time before the first fragment gives 0, a time after the last gives the last.
+    /// Index of the fragment that holds `t_secs` (presentation time): fragment k holds
+    /// [start_k, start_k+1). A time before the first fragment gives 0, a time after the last
+    /// gives the last. The index must not be empty (`parse_sidx` and `load` never return an
+    /// empty one); for an empty index the result 0 is not a valid fragment.
     pub fn locate(&self, t_secs: f64) -> usize {
         let t = (t_secs * self.timescale as f64).floor();
         self.fragments.partition_point(|f| f.start as f64 <= t).saturating_sub(1)
@@ -227,6 +230,17 @@ pub fn load(agent: &ureq::Agent, url: &str, sidx_range: Option<(u64, u32)>) -> R
 pub fn open_from(agent: &ureq::Agent, url: &str, index: &SegIndex, frag: usize) -> Result<impl Read + Send> {
     let f = index.fragments.get(frag).ok_or_else(|| anyhow!("fragment {frag} out of range ({})", index.fragments.len()))?;
     Ok(get_range(agent, url, f.offset, None)?.into_reader())
+}
+
+/// Stream fragment `frag` (moof+mdat) from byte `from` of the fragment to its end, with one
+/// `Range: bytes=<offset+from>-<offset+size-1>` request. Reading the body to its end lets
+/// the agent reuse the connection (no new TCP and TLS handshake for the next fragment).
+pub fn open_fragment(agent: &ureq::Agent, url: &str, index: &SegIndex, frag: usize, from: u64) -> Result<impl Read + Send> {
+    let f = index.fragments.get(frag).ok_or_else(|| anyhow!("fragment {frag} out of range ({})", index.fragments.len()))?;
+    let size = f.size as u64;
+    if from >= size { bail!("fragment {frag}: start {from} not before its size {size}"); }
+    let start = f.offset.checked_add(from).ok_or_else(|| anyhow!("fragment {frag}: offset overflow"))?;
+    Ok(get_range(agent, url, start, Some(f.offset + size - 1))?.into_reader())
 }
 
 #[cfg(test)]

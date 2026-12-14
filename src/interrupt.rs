@@ -3,14 +3,17 @@
 //! - 2nd press while that release runs: only a message; the release goes on.
 //! - 3rd press: exit at once.
 //!
-//! Without an engine at the 1st press (start, Failed screen, browse page) the 2nd press exits
-//! at once, as before. The handlers only use atomics here (no lock, no wait).
+//! "Busy" at the 1st press: something has to be finished before the exit, so a license can be
+//! held: an engine runs (its stopper is set), or a playback start runs (browse "準備播放…", a
+//! cancelled start not joined yet, the first start or a retry of `play`; DEF-BROWSE-CTRLC).
+//! Not busy at the 1st press (browse page, Failed screen, before the license request) the 2nd
+//! press exits at once, as before. The handlers only use atomics here (no lock, no wait).
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum Action {
-    /// Stop: the engine (if any) stops and releases the license.
+    /// Stop: the engine (if any) stops, a start (if any) is cancelled; licenses are released.
     Stop,
     /// The license release goes on: tell the user that one more press exits at once.
     Notify,
@@ -18,35 +21,36 @@ pub enum Action {
     Exit,
 }
 
-/// What press number `n` (1 = first) does. `has_engine`: an engine ran at the first press,
-/// so its license is being released.
-pub fn on_press(n: u32, has_engine: bool) -> Action {
+/// What press number `n` (1 = first) does. `busy`: at the first press an engine ran or a
+/// playback start ran (see the module doc), so a license is being released now.
+pub fn on_press(n: u32, busy: bool) -> Action {
     match n {
         0 | 1 => Action::Stop,
-        2 if has_engine => Action::Notify,
+        2 if busy => Action::Notify,
         _ => Action::Exit,
     }
 }
 
-/// Press count of one handler, and whether an engine ran at the first press.
+/// Press count of one handler, and whether it was busy at the first press.
 pub struct Presses {
     count: AtomicU32,
-    engine: AtomicBool,
+    busy: AtomicBool,
 }
 
 impl Presses {
     pub const fn new() -> Self {
-        Presses { count: AtomicU32::new(0), engine: AtomicBool::new(false) }
+        Presses { count: AtomicU32::new(0), busy: AtomicBool::new(false) }
     }
 
-    /// Count one press. `has_engine`: an engine runs now (its stopper is set). Only the
-    /// value at the first press counts: later the stopper can be cleared before the release.
-    pub fn press(&self, has_engine: bool) -> Action {
+    /// Count one press. `busy`: an engine or a playback start runs now. Only the value at the
+    /// first press counts: later the stopper or the start flag can be cleared before the
+    /// release ends.
+    pub fn press(&self, busy: bool) -> Action {
         let n = self.count.fetch_add(1, Ordering::SeqCst).saturating_add(1);
         if n == 1 {
-            self.engine.store(has_engine, Ordering::SeqCst);
+            self.busy.store(busy, Ordering::SeqCst);
         }
-        on_press(n, self.engine.load(Ordering::SeqCst))
+        on_press(n, self.busy.load(Ordering::SeqCst))
     }
 
     /// At least one press came.
@@ -66,7 +70,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn on_press_with_engine() {
+    fn on_press_busy() {
         assert_eq!(on_press(1, true), Action::Stop);
         assert_eq!(on_press(2, true), Action::Notify);
         assert_eq!(on_press(3, true), Action::Exit);
@@ -74,7 +78,7 @@ mod tests {
     }
 
     #[test]
-    fn on_press_without_engine() {
+    fn on_press_not_busy() {
         assert_eq!(on_press(1, false), Action::Stop);
         assert_eq!(on_press(2, false), Action::Exit);
         assert_eq!(on_press(3, false), Action::Exit);
@@ -87,7 +91,7 @@ mod tests {
     }
 
     #[test]
-    fn presses_keep_first_engine_state() {
+    fn presses_keep_first_busy_state() {
         let p = Presses::new();
         assert!(!p.interrupted());
         assert_eq!(p.press(true), Action::Stop);
@@ -98,10 +102,21 @@ mod tests {
     }
 
     #[test]
-    fn presses_without_engine_at_first() {
+    fn presses_not_busy_at_first() {
         let p = Presses::new();
         assert_eq!(p.press(false), Action::Stop);
         // An engine set later does not make the second press wait.
         assert_eq!(p.press(true), Action::Exit);
+    }
+
+    #[test]
+    fn presses_busy_start_without_engine() {
+        // DEF-BROWSE-CTRLC: "準備播放…" (no stopper yet, the start runs) counts as busy.
+        let p = Presses::new();
+        assert_eq!(p.press(true), Action::Stop);
+        // The start was cancelled and joined meanwhile (flag false): the release still counts.
+        assert_eq!(p.press(false), Action::Notify);
+        assert_eq!(p.press(false), Action::Exit);
+        assert_eq!(p.press(false), Action::Exit);
     }
 }

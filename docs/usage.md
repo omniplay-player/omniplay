@@ -132,7 +132,9 @@ nfview play --fake
 結束播放的方法：關閉視窗、按 `Q`、按 Ctrl-C，或送出 SIGTERM。每種方法都先歸還 license，再結束程式。
 
 - 第 1 次按 Ctrl-C：程式停止播放，歸還 license，再結束。
-- 第 2 次按 Ctrl-C：程式立刻結束，不等 license 歸還。只有程式卡住時才按第 2 次。
+- 歸還 license 期間按第 2 次：程式只顯示提示，繼續歸還 license，再結束。
+- 第 3 次按 Ctrl-C：程式立刻結束，不等 license 歸還。只有程式卡住時才按第 3 次。
+- 還沒開始播放時（啟動中、錯誤畫面、瀏覽頁），第 2 次按 Ctrl-C 就立刻結束。
 
 結束碼：
 
@@ -354,7 +356,7 @@ NFVIEW_SUB_LANG=en nfview play 80000000
 - 同一個帳號同一時間只播一部。
 - 正常結束時，程式歸還 license，名額立刻空出。正常結束包括播完、關閉視窗、按 `Q`、按 1 次 Ctrl-C、SIGTERM。
 - 不可用 `kill -9` 結束程式。程式來不及歸還 license，名額會一直占用。這時要等伺服器逾時，名額才會空出。等待期間播放會出現 E123。
-- 第 2 次按 Ctrl-C 也不等 license 歸還，結果和 `kill -9` 相同。
+- 第 3 次按 Ctrl-C 也不等 license 歸還，結果和 `kill -9` 相同。
 
 ## 9. 開發者
 

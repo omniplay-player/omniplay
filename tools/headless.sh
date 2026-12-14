@@ -2,11 +2,15 @@
 # Run a GUI command on a private headless display, never on the user's desktop.
 #   tools/headless.sh <command...>      e.g. tools/headless.sh ./target/release/nfview test-video 60
 #   tools/headless.sh --stop            stop the headless compositor
+#   NF_HEADLESS_X11=1 tools/headless.sh <command...>   run as an X11 client (XWayland) instead
 # A nested KWin (virtual backend, 1920x1080, own D-Bus session) serves Wayland socket $NF_HEADLESS
 # (default nftest). Rendering stays on the GPU. One shared instance; started on first use.
 # Audio goes to a silent PipeWire null sink "nfnull" (created on first use), never to the speakers.
+# Streams are named "nf-headless" so WirePlumber does not store test volume/mute under the real app name
+# (e.g. "PipeWire ALSA [nfview]", which the user's nfview-rc also uses).
 set -euo pipefail
-SOCK=${NF_HEADLESS:-nftest}
+X11=${NF_HEADLESS_X11:-0}
+[ "$X11" = 1 ] && SOCK=${NF_HEADLESS:-nftest-x11} || SOCK=${NF_HEADLESS:-nftest}
 RUN=${XDG_RUNTIME_DIR:?}
 LOG=$RUN/$SOCK.kwin.log
 if [ "${1:-}" = "--stop" ]; then
@@ -14,13 +18,26 @@ if [ "${1:-}" = "--stop" ]; then
   exit 0
 fi
 [ $# -gt 0 ] || { sed -n 2,6p "$0"; exit 1; }
+XENV=$RUN/$SOCK.x11env
 if ! pgrep -f "kwin_wayland --virtual --socket $SOCK " >/dev/null; then
-  rm -f "$RUN/$SOCK" "$RUN/$SOCK.lock"
+  rm -f "$RUN/$SOCK" "$RUN/$SOCK.lock" "$XENV"
+  XARGS=()
+  # With --xwayland, KWin starts a private Xwayland; the helper app records its DISPLAY.
+  [ "$X11" = 1 ] && XARGS=(--xwayland "sh -c 'echo \$DISPLAY > $XENV; exec sleep infinity'")
   setsid env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u DISPLAY \
-    dbus-run-session -- kwin_wayland --virtual --socket "$SOCK" --width 1920 --height 1080 >"$LOG" 2>&1 < /dev/null &
+    dbus-run-session -- kwin_wayland --virtual --socket "$SOCK" --width 1920 --height 1080 "${XARGS[@]}" >"$LOG" 2>&1 < /dev/null &
   for _ in $(seq 1 40); do [ -S "$RUN/$SOCK" ] && break; sleep 0.25; done
   [ -S "$RUN/$SOCK" ] || { echo "HEADLESS FAIL kwin did not start, see $LOG" >&2; exit 1; }
 fi
+if [ "$X11" = 1 ]; then
+  for _ in $(seq 1 40); do [ -s "$XENV" ] && break; sleep 0.25; done
+  XDISP=$(cat "$XENV" 2>/dev/null || true)
+  case "$XDISP" in :[0-9]*) ;; *) echo "HEADLESS FAIL no Xwayland display for $SOCK (started without X11 mode? stop it with NF_HEADLESS=$SOCK $0 --stop), see $LOG" >&2; exit 1;; esac
+fi
 pactl list short sinks 2>/dev/null | grep -q "\bnfnull\b" || \
   pactl load-module module-null-sink sink_name=nfnull sink_properties=device.description=nf-test-null >/dev/null
-exec env -u DISPLAY -u WAYLAND_SOCKET -u GDK_BACKEND WAYLAND_DISPLAY="$SOCK" XDG_SESSION_TYPE=wayland PIPEWIRE_NODE=nfnull PULSE_SINK=nfnull "$@"
+AUDIO=(PIPEWIRE_NODE=nfnull PULSE_SINK=nfnull PIPEWIRE_PROPS="{ application.name=\"nf-headless\" }")
+if [ "$X11" = 1 ]; then
+  exec env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u GDK_BACKEND -u XAUTHORITY DISPLAY="$XDISP" XDG_SESSION_TYPE=x11 "${AUDIO[@]}" "$@"
+fi
+exec env -u DISPLAY -u WAYLAND_SOCKET -u GDK_BACKEND WAYLAND_DISPLAY="$SOCK" XDG_SESSION_TYPE=wayland "${AUDIO[@]}" "$@"

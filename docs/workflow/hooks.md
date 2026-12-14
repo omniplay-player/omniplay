@@ -26,9 +26,15 @@ hooks 只在 session 啟動時載入。改了 `.claude/settings.json` 或 hook �
 
 ## 無頭顯示：`tools/headless.sh`
 
-- 第一次使用時，腳本啟動一個巢狀 KWin（virtual backend，1920x1080，獨立的 D-Bus session），Wayland socket 是 `$XDG_RUNTIME_DIR/nftest`。之後的指令共用這個顯示。
+- 第一次使用時，腳本啟動一個巢狀 KWin：virtual backend、1920x1080、獨立的 D-Bus session。Wayland socket 是 `$XDG_RUNTIME_DIR/nftest`。之後的指令共用這個顯示。
 - 畫面仍由 NVIDIA GPU 繪製。
 - 停止：`tools/headless.sh --stop`。
+- 聲音送到不出聲的 null sink `nfnull`。串流名稱是 `nf-headless`。WirePlumber 依名稱記住音量與靜音。測試串流改名後，設定不會套到使用者執行的 `nfview-rc`（它的串流名稱是 `PipeWire ALSA [nfview]`）。
+- X11 模式：在指令前加 `NF_HEADLESS_X11=1`。
+  - 腳本另外啟動一個有 Xwayland 的巢狀 KWin（Wayland socket `nftest-x11`）。
+  - 程式以 X11 client 執行：`DISPLAY` 是這個 KWin 的 Xwayland，沒有 `WAYLAND_DISPLAY`。
+  - 停止：`NF_HEADLESS_X11=1 tools/headless.sh --stop`。
+  - 輸入一樣只用 `NFVIEW_UI_SCRIPT`。不要用 `xdotool`。
 - 效能數字和使用者桌面上量的不能直接比較。無頭顯示上 `nfview test-video` 的 CPU 約高 10 個百分點。效能驗收一律在無頭顯示上量，前後比較時用同一種顯示。
 
 ## 開 tab：`tools/agent_tab.py`
@@ -51,6 +57,8 @@ coordinator 每 30 分鐘執行一次，當作 hooks 的備援。腳本只讀，
 | 輸出 | 意思 | coordinator 的處理 |
 |---|---|---|
 | `BLOCKED <pane> <名稱>` | agent 停在對話方塊或權限提示 | 看畫面。需要使用者的事轉給使用者，其他的直接處理 |
+| `UNDERUSED ...` | swe 少於上限（3 個，有 `agent:urgent` 時 4 個），還有 Pending 任務 | 通知 lead 派下一個任務 |
+| `AWAIT-USER #N <TaskID>` | issue 有 `agent:await-user` | 把問題轉給使用者。使用者回覆後，寫進 issue 並移除 label |
 | `STALL ...` | lead 閒置、backlog 還有 Pending 或 Redo，而且沒有 agent 在工作 | 查是哪一棒漏了通知，補送通知 |
 | `OK ...` | 沒有要處理的事 | 不動作 |
 

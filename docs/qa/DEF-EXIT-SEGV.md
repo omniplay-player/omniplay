@@ -53,3 +53,18 @@ cores_after=2 04:00:31
 | 2 Netflix 按 q 結束 | PASS | rc-1（18:10:30）：播放 15 秒後經 mpv IPC 送 q，`license released`，結束碼 0 |
 
 原始資料：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc022/`（本機，沒有 commit）。
+
+## v0.2.0-rc.3 重測
+
+- **版本：** v0.2.0-rc.3（`0eea37a`）
+- **執行檔：** `~/.local/bin/nfplay-rc`（`~/.local/opt/nfplay/v0.2.0-rc.3/nfplay`）
+- **執行環境：** 主 tree 的 `tools/headless.sh`，聲音送 `nfnull`。Netflix 項目在 `RC-v0.2.0` 租約內，經 `tools/nflease.py run --`，片名 81205851。
+- **日期：** 2026-12-14 18:41～18:57
+- **結論：** PASS（條件 1、2）。
+
+| 項目 | 結果 | 證據 |
+|---|---|---|
+| 1 vo=gpu 播到結束 5 次、中途 q 5 次 | PASS | 10 次都 exit 0。播到結束 64.8～66.0 s，按 q 10.7～11.0 s。core 數在測試前後都是 0 |
+| 2 Netflix 按 q 結束 | PASS | rc9（18:56:57）：播放 15 秒後經 mpv IPC 送 q，`license released`，結束碼 0 |
+
+原始資料：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc3/`（本機，沒有 commit）。

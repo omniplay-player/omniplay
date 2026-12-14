@@ -6,7 +6,8 @@
 //! `--max`: resolution limit of the video variant (default 1920x1080).
 //! The default subtitle language is `--sub-lang`, else `OMNIPLAY_SUB_LANG`, else off.
 //! Env as `test-play`: NFVIEW_UI_SCRIPT="<secs>:<action>;..." (e.g. `5:sub=en;12:seek=20`),
-//! OMNIPLAY_NO_AUDIO=1.
+//! OMNIPLAY_NO_AUDIO=1. NFVIEW_HLS_RAW_CERT=1: give the license server's whole service
+//! certificate answer to the CDM, which must fail with a format error (REQ-PLAY-086).
 //! The subtitle playlists are read in the ui's background thread; the segments of one
 //! track are read when it is chosen, and merged in memory.
 
@@ -66,7 +67,8 @@ pub fn run(args: &[String]) -> Result<()> {
         subs.len(),
         subs.iter().map(|s| s.0.as_str()).collect::<Vec<_>>().join(" ")
     );
-    let content = Source { name: test.name.into(), video: Track { url: sel.video.uri.clone(), sidx: None }, audio, pssh: title.pssh.clone(), license: Box::new(HlsLicense(test)) };
+    let license = HlsLicense { test, raw_cert: std::env::var("NFVIEW_HLS_RAW_CERT").is_ok_and(|v| v == "1") };
+    let content = Source { name: test.name.into(), video: Track { url: sel.video.uri.clone(), sidx: None }, audio, pssh: title.pssh.clone(), license: Box::new(license) };
     let no_audio = omniplay::userenv::flag(omniplay::userenv::NO_AUDIO);
     let (engine, view) = Engine::start(Options { limit_secs: secs, no_audio, inject_decode_err: Vec::new(), content })?;
 

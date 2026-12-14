@@ -199,6 +199,10 @@ void nf_cdm_update_session(void* h, uint32_t pid, const char* sid, uint32_t sn,
   ((Host*)h)->cdm->UpdateSession(pid, sid, sn, resp, rn);
 }
 
+void nf_cdm_close_session(void* h, uint32_t pid, const char* sid, uint32_t sn) {
+  ((Host*)h)->cdm->CloseSession(pid, sid, sn);
+}
+
 void nf_cdm_timer_expired(void* h, void* ctx) { ((Host*)h)->cdm->TimerExpired(ctx); }
 
 static void to_input(const nf_input* in, std::vector<cdm::SubsampleEntry>& subs,

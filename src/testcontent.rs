@@ -1,7 +1,7 @@
 //! Public Widevine test content (Shaka "Sintel") and its no-auth license proxy.
 //! Use this for every GUI milestone test. Do not use Netflix content in tests.
 
-use crate::cdm::Cdm;
+use crate::cdm::{Cdm, ServiceCertificateRequest};
 use crate::nfsource::{AudioSource, LicenseProvider, Source, Track};
 use anyhow::{Context, Result};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
@@ -48,19 +48,34 @@ pub struct Exchange {
 /// Request and install a license for `pssh` from the test license server `url`
 /// (DEF-CDM-PRIVACY, lead decision 77). `header`: one extra request header, for example a
 /// test token; never logged. CDM privacy mode: when the first message is the service
-/// certificate request, it goes to the same server, the certificate is installed, and a new
-/// session asks for the license. Error when the CDM reports no usable key after `update`.
+/// certificate request (`ServiceCertificateRequest`), it goes to the same server, and the
+/// answer goes to the same session (`update_service_certificate`, as in EME), which then asks
+/// for the license. One session only. Error when the CDM reports no usable key after `update`.
 pub fn license_with_proxy(c: &mut Cdm, pssh: &[u8], url: &str, header: Option<(&str, &str)>) -> Result<Exchange> {
-    let mut ch = c.license_challenge(pssh)?;
+    license_exchange(c, pssh, url, header, false)
+}
+
+/// `license_with_proxy`. `raw_cert` (`NFVIEW_HLS_RAW_CERT=1`, `test-hls` only, lead decision
+/// 76): first ask the server for its service certificate and give its whole answer (a
+/// `SignedMessage`) to `set_server_certificate`, which reports a format error.
+fn license_exchange(c: &mut Cdm, pssh: &[u8], url: &str, header: Option<(&str, &str)>, raw_cert: bool) -> Result<Exchange> {
     let mut cert = None;
-    if ch == SERVICE_CERT_REQUEST {
-        let resp = post(url, header, &ch)?;
-        let signed = service_certificate(&resp)?;
-        eprintln!("[testcontent] service certificate {} bytes (CDM privacy mode)", signed.len());
-        c.set_server_certificate(signed)?;
-        cert = Some(signed.len());
-        ch = c.license_challenge(pssh)?;
+    if raw_cert {
+        let resp = post(url, header, &SERVICE_CERT_REQUEST)?;
+        eprintln!("[testcontent] NFVIEW_HLS_RAW_CERT: whole server answer ({} bytes) to set_server_certificate", resp.len());
+        c.set_server_certificate(&resp)?;
+        cert = Some(resp.len());
     }
+    let ch = match c.license_challenge(pssh) {
+        Ok(ch) => ch,
+        Err(e) => {
+            let Some(ServiceCertificateRequest(req)) = e.downcast_ref() else { return Err(e) };
+            let resp = post(url, header, req)?;
+            eprintln!("[testcontent] service certificate {} bytes to the same session (CDM privacy mode)", resp.len());
+            cert = Some(resp.len());
+            c.update_service_certificate(&resp)?
+        }
+    };
     let lic = post(url, header, &ch)?;
     c.update(&lic)?;
     usable(&c.keys(), lic.len())?;
@@ -127,64 +142,26 @@ const AXINOM_TOKEN: &str = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.ewogICJ2ZXJzaW9
 
 /// License of an `HlsTest`: the challenge goes only to its license server. The test servers
 /// have no release request: `release` only logs.
-pub struct HlsLicense(pub &'static HlsTest);
-
-/// The CDM's service certificate request (Widevine `SignedMessage` type 4, no body).
-const SERVICE_CERT_REQUEST: [u8; 2] = [0x08, 0x04];
-
-/// The signed service certificate in a license server's answer to `SERVICE_CERT_REQUEST`:
-/// field 2 of a Widevine `SignedMessage` of type 5 (`SERVICE_CERTIFICATE`).
-fn service_certificate(resp: &[u8]) -> Result<&[u8]> {
-    fn varint(b: &[u8], i: &mut usize) -> Option<u64> {
-        let mut v = 0u64;
-        for shift in (0..64).step_by(7) {
-            let x = *b.get(*i)?;
-            *i += 1;
-            v |= u64::from(x & 0x7f) << shift;
-            if x & 0x80 == 0 {
-                return Some(v);
-            }
-        }
-        None
-    }
-    let (mut i, mut kind, mut msg) = (0, None, None);
-    while i < resp.len() {
-        let bad = || anyhow::anyhow!("service certificate: not a Widevine SignedMessage");
-        let tag = varint(resp, &mut i).ok_or_else(bad)?;
-        match tag & 7 {
-            0 => {
-                let v = varint(resp, &mut i).ok_or_else(bad)?;
-                if tag >> 3 == 1 {
-                    kind = Some(v);
-                }
-            }
-            2 => {
-                let n = usize::try_from(varint(resp, &mut i).ok_or_else(bad)?)?;
-                let end = i.checked_add(n).filter(|e| *e <= resp.len()).ok_or_else(bad)?;
-                if tag >> 3 == 2 {
-                    msg = Some(&resp[i..end]);
-                }
-                i = end;
-            }
-            _ => return Err(bad()),
-        }
-    }
-    match (kind, msg) {
-        (Some(5), Some(m)) if !m.is_empty() => Ok(m),
-        _ => anyhow::bail!("service certificate: answer is not a SERVICE_CERTIFICATE message (type {kind:?})"),
-    }
+pub struct HlsLicense {
+    pub test: &'static HlsTest,
+    /// `NFVIEW_HLS_RAW_CERT=1`: see `license_exchange`.
+    pub raw_cert: bool,
 }
+
+/// The service certificate request (Widevine `SignedMessage` type 4, no body), for
+/// `NFVIEW_HLS_RAW_CERT`.
+const SERVICE_CERT_REQUEST: [u8; 2] = [0x08, 0x04];
 
 impl LicenseProvider for HlsLicense {
     fn license(&mut self, c: &mut Cdm, pssh: &[u8]) -> Result<()> {
-        let t = self.0;
+        let t = self.test;
         let header = t.token.map(|tok| ("X-AxDRM-Message", tok));
-        let x = license_with_proxy(c, pssh, t.license, header).context("無法取得測試內容的授權，已停止播放。請檢查網路後重新播放")?;
+        let x = license_exchange(c, pssh, t.license, header, self.raw_cert).context("無法取得測試內容的授權，已停止播放。請檢查網路後重新播放")?;
         eprintln!("[testcontent] {}: license {} bytes", t.name, x.license);
         Ok(())
     }
     fn release(&mut self) -> bool {
-        eprintln!("[testcontent] {}: license end (test server: no release request)", self.0.name);
+        eprintln!("[testcontent] {}: license end (test server: no release request)", self.test.name);
         true
     }
 }
@@ -409,17 +386,6 @@ mod tests {
         );
         assert_eq!(c.pssh, vec![0, 0, 0]);
         assert!(parse_content("t", "B/", "<MPD></MPD>").is_err());
-    }
-
-    #[test]
-    fn service_certificate_from_signed_message() {
-        // type 5, msg (field 2) of 3 bytes, signature (field 3) of 1 byte.
-        let ok = [0x08, 0x05, 0x12, 0x03, 0x0a, 0x01, 0x00, 0x1a, 0x01, 0xff];
-        assert_eq!(service_certificate(&ok).unwrap(), &[0x0a, 0x01, 0x00]);
-        // A license (type 2), a cut message, an empty body: errors.
-        assert!(service_certificate(&[0x08, 0x02, 0x12, 0x01, 0x00]).is_err());
-        assert!(service_certificate(&[0x08, 0x05, 0x12, 0x05, 0x0a]).is_err());
-        assert!(service_certificate(&[]).is_err());
     }
 
     #[test]

@@ -1,14 +1,20 @@
 //! Safe-ish wrapper over the Widevine CDM through the C++ shim (cdm/shim.cpp).
 //! Single-threaded: every call must come from the thread that created the Cdm.
 //! Content keys never leave the CDM; we only get key ids and statuses.
+//!
+//! Time limit (REQ-PLAY-086): the 4 promise calls (set service certificate, create session,
+//! update, close session) end within `CALL_LIMIT`, also when the CDM call itself does not
+//! return. The call runs on a short-lived thread while the owner thread waits for it; the owner
+//! does not use the CDM until the call has returned, so the CDM is never used by 2 threads at
+//! once. After a timeout the instance is not used again (`dead`), and `Drop` does not destroy
+//! it, because the CDM can still be inside the call.
 
 use anyhow::{anyhow, bail, Context, Result};
 use libloading::Library;
-use std::cell::RefCell;
 use std::ffi::c_void;
 use std::path::Path;
-use std::rc::Rc;
-use std::sync::Mutex;
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 #[repr(C)]
@@ -60,6 +66,7 @@ unsafe extern "C" {
     fn nf_cdm_set_server_cert(h: *mut c_void, pid: u32, d: *const u8, n: u32);
     fn nf_cdm_create_session(h: *mut c_void, pid: u32, d: *const u8, n: u32);
     fn nf_cdm_update_session(h: *mut c_void, pid: u32, s: *const u8, sn: u32, r: *const u8, rn: u32);
+    fn nf_cdm_close_session(h: *mut c_void, pid: u32, s: *const u8, sn: u32);
     fn nf_cdm_timer_expired(h: *mut c_void, ctx: *mut c_void);
     fn nf_cdm_decrypt(h: *mut c_void, i: *const Input, out: *mut u8, cap: u32, n: *mut u32) -> u32;
     fn nf_cdm_destroy(h: *mut c_void);
@@ -68,6 +75,28 @@ unsafe extern "C" {
     fn nf_cdm_reset_decoder(h: *mut c_void, stream: u32);
     fn nf_cdm_decode(h: *mut c_void, i: *const Input, cb: extern "C" fn(*mut c_void, i64, u32, i32, i32, *const u8, *const u32, *const u32), ctx: *mut c_void) -> u32;
 }
+
+/// The shim functions of the promise calls and timers. Unit tests use a fake CDM instead.
+struct Api {
+    set_server_cert: unsafe extern "C" fn(*mut c_void, u32, *const u8, u32),
+    create_session: unsafe extern "C" fn(*mut c_void, u32, *const u8, u32),
+    update_session: unsafe extern "C" fn(*mut c_void, u32, *const u8, u32, *const u8, u32),
+    close_session: unsafe extern "C" fn(*mut c_void, u32, *const u8, u32),
+    timer_expired: unsafe extern "C" fn(*mut c_void, *mut c_void),
+    destroy: unsafe extern "C" fn(*mut c_void),
+}
+
+static SHIM: Api = Api {
+    set_server_cert: nf_cdm_set_server_cert,
+    create_session: nf_cdm_create_session,
+    update_session: nf_cdm_update_session,
+    close_session: nf_cdm_close_session,
+    timer_expired: nf_cdm_timer_expired,
+    destroy: nf_cdm_destroy,
+};
+
+/// Time limit of one promise call: the call and its promise together (REQ-PLAY-086).
+pub const CALL_LIMIT: Duration = Duration::from_secs(10);
 
 #[derive(Default)]
 struct State {
@@ -80,28 +109,32 @@ struct State {
     timers: Vec<(Instant, usize)>,
 }
 
-type Shared = RefCell<State>;
-fn st<'a>(ctx: *mut c_void) -> &'a Shared {
-    unsafe { &*(ctx as *const Shared) }
+/// Written by the callbacks, which can run on the thread of a promise call.
+type Shared = Mutex<State>;
+fn st(ctx: *mut c_void) -> MutexGuard<'static, State> {
+    lock(unsafe { &*(ctx as *const Shared) })
+}
+fn lock(s: &Shared) -> MutexGuard<'_, State> {
+    s.lock().unwrap_or_else(|e| e.into_inner())
 }
 fn bytes<'a>(p: *const u8, n: u32) -> &'a [u8] {
     if p.is_null() || n == 0 { &[] } else { unsafe { std::slice::from_raw_parts(p, n as usize) } }
 }
 
-extern "C" fn cb_init(c: *mut c_void, ok: bool) { st(c).borrow_mut().initialized = Some(ok); }
+extern "C" fn cb_init(c: *mut c_void, ok: bool) { st(c).initialized = Some(ok); }
 extern "C" fn cb_new(c: *mut c_void, _p: u32, s: *const u8, n: u32) {
-    st(c).borrow_mut().new_session = Some(String::from_utf8_lossy(bytes(s, n)).into());
+    st(c).new_session = Some(String::from_utf8_lossy(bytes(s, n)).into());
 }
-extern "C" fn cb_resolve(c: *mut c_void, p: u32) { st(c).borrow_mut().resolved.push(p); }
+extern "C" fn cb_resolve(c: *mut c_void, p: u32) { st(c).resolved.push(p); }
 extern "C" fn cb_reject(c: *mut c_void, p: u32, e: u32, sys: u32, m: *const u8, n: u32) {
     let msg = format!("exception {e} system_code {sys}: {}", String::from_utf8_lossy(bytes(m, n)));
-    st(c).borrow_mut().rejected.push((p, msg));
+    st(c).rejected.push((p, msg));
 }
 extern "C" fn cb_msg(c: *mut c_void, _s: *const u8, _sn: u32, t: u32, m: *const u8, n: u32) {
-    st(c).borrow_mut().messages.push((t, bytes(m, n).to_vec()));
+    st(c).messages.push((t, bytes(m, n).to_vec()));
 }
 extern "C" fn cb_key(c: *mut c_void, k: *const u8, n: u32, status: u32) {
-    let mut s = st(c).borrow_mut();
+    let mut s = st(c);
     let kid = bytes(k, n).to_vec();
     if std::env::var_os("NFPLAY_DEBUG").is_some() {
         eprintln!("[cdm] key {} status {status}", kid.iter().map(|b| format!("{b:02x}")).collect::<String>());
@@ -112,14 +145,61 @@ extern "C" fn cb_key(c: *mut c_void, k: *const u8, n: u32, status: u32) {
 extern "C" fn cb_timer(c: *mut c_void, ms: i64, ctx: *mut c_void) {
     if std::env::var_os("NFPLAY_DEBUG").is_some() { eprintln!("[cdm] set_timer {ms} ms"); }
     let at = Instant::now() + Duration::from_millis(ms.max(0) as u64);
-    st(c).borrow_mut().timers.push((at, ctx as usize));
+    st(c).timers.push((at, ctx as usize));
 }
 
 pub struct Cdm {
     h: *mut c_void,
-    state: Rc<Shared>,
+    api: &'static Api,
+    state: Arc<Shared>,
     next_pid: u32,
     session: Option<String>,
+    /// A CDM call or promise passed `CALL_LIMIT`: the instance is not used again.
+    dead: bool,
+}
+
+/// `license_challenge` error: the CDM is in privacy mode and asks for a service certificate
+/// (Widevine `SignedMessage` type 4) instead of a license. `.0` is the request for the license
+/// server. Give the server's answer to `update_service_certificate` (same session).
+#[derive(Debug)]
+pub struct ServiceCertificateRequest(pub Vec<u8>);
+
+impl std::fmt::Display for ServiceCertificateRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CDM asks for a service certificate (privacy mode)")
+    }
+}
+
+impl std::error::Error for ServiceCertificateRequest {}
+
+/// The CDM's service certificate request: a `SignedMessage` of type 4 with no body.
+const SERVICE_CERT_REQUEST: [u8; 2] = [0x08, 0x04];
+
+/// Error unless `cert` starts like a `SignedDrmCertificate` (field 1, bytes: `0x0a`). The
+/// message names the kind of input and its length only, never its content (lead decision 76).
+fn check_service_certificate(cert: &[u8]) -> Result<()> {
+    let n = cert.len();
+    match cert.first() {
+        Some(0x0a) => Ok(()),
+        None => bail!("service certificate format: empty (need SignedDrmCertificate)"),
+        Some(0x08) => {
+            // Field 1 as a varint: a `SignedMessage` and its type.
+            let mut t = 0u64;
+            let mut kind = None;
+            for (i, b) in cert[1..].iter().take(10).enumerate() {
+                t |= u64::from(b & 0x7f) << (7 * i);
+                if b & 0x80 == 0 {
+                    kind = Some(t);
+                    break;
+                }
+            }
+            match kind {
+                Some(t) => bail!("service certificate format: SignedMessage type {t}, {n} bytes (need field 2)"),
+                None => bail!("service certificate format: SignedMessage, {n} bytes (need field 2)"),
+            }
+        }
+        Some(b) => bail!("service certificate format: first byte 0x{b:02x}, {n} bytes (need SignedDrmCertificate)"),
+    }
 }
 
 /// The CDM library, loaded once and never unloaded.
@@ -154,12 +234,12 @@ pub const MSG_INDIVIDUALIZATION: u32 = 3;
 impl Cdm {
     pub fn load(path: &str, storage_dir: &Path) -> Result<Self> {
         std::fs::create_dir_all(storage_dir)?;
-        let state: Rc<Shared> = Rc::new(RefCell::new(State::default()));
+        let state: Arc<Shared> = Arc::new(Mutex::new(State::default()));
         unsafe {
             let lib = module(path)?;
             let create: libloading::Symbol<*mut c_void> = lib.get(b"CreateCdmInstance")?;
             let cb = HostCb {
-                ctx: Rc::as_ptr(&state) as *mut c_void,
+                ctx: Arc::as_ptr(&state) as *mut c_void,
                 on_initialized: cb_init,
                 on_new_session: cb_new,
                 on_resolve: cb_resolve,
@@ -173,25 +253,33 @@ impl Cdm {
             if h.is_null() {
                 bail!("CreateCdmInstance returned null");
             }
-            let mut c = Cdm { h, state, next_pid: 1, session: None };
+            let mut c = Cdm { h, api: &SHIM, state, next_pid: 1, session: None, dead: false };
             nf_cdm_initialize(c.h, true, true);
-            c.wait(|s| s.initialized.is_some())?;
-            if c.state.borrow().initialized != Some(true) {
+            c.wait(Instant::now() + CALL_LIMIT, |s| s.initialized.is_some())?;
+            if lock(&c.state).initialized != Some(true) {
                 bail!("CDM Initialize failed");
             }
             Ok(c)
         }
     }
 
-    /// Fire due timers until `done` holds or a timeout passes.
-    fn wait(&mut self, done: impl Fn(&State) -> bool) -> Result<()> {
-        let end = Instant::now() + Duration::from_secs(10);
+    /// Error when an earlier call passed the time limit.
+    fn alive(&self) -> Result<()> {
+        if self.dead {
+            bail!("CDM timeout earlier: this CDM instance is not used again");
+        }
+        Ok(())
+    }
+
+    /// Fire due timers until `done` holds; `CDM timeout` after `end`.
+    fn wait(&mut self, end: Instant, done: impl Fn(&State) -> bool) -> Result<()> {
         loop {
-            if done(&self.state.borrow()) {
+            if done(&lock(&self.state)) {
                 return Ok(());
             }
             self.pump();
             if Instant::now() > end {
+                self.dead = true;
                 bail!("CDM timeout");
             }
             std::thread::sleep(Duration::from_millis(5));
@@ -199,49 +287,106 @@ impl Cdm {
     }
 
     pub fn pump(&mut self) {
+        if self.dead {
+            return;
+        }
         let now = Instant::now();
         let due: Vec<usize> = {
-            let mut s = self.state.borrow_mut();
+            let mut s = lock(&self.state);
             let (d, keep): (Vec<_>, Vec<_>) = s.timers.drain(..).partition(|(t, _)| *t <= now);
             s.timers = keep;
             d.into_iter().map(|(_, c)| c).collect()
         };
         for c in due {
-            unsafe { nf_cdm_timer_expired(self.h, c as *mut c_void) };
+            unsafe { (self.api.timer_expired)(self.h, c as *mut c_void) };
         }
     }
 
-    fn promise(&mut self, f: impl FnOnce(*mut c_void, u32)) -> Result<()> {
+    /// Run the CDM call `f(api, handle)` on its own thread and wait until it returns, at the
+    /// latest until `end`. When it has not returned, this instance is dead: the thread keeps
+    /// the call, and nothing else uses the CDM.
+    fn call(&mut self, end: Instant, f: impl FnOnce(&'static Api, *mut c_void) + Send + 'static) -> Result<()> {
+        self.alive()?;
+        // SAFETY: the CDM handle goes to the `cdm-call` thread as a plain address. Only one
+        // thread uses the CDM at a time: this (owner) thread makes no CDM call and fires no
+        // `TimerExpired` (`pump`) from here until `recv_timeout` has seen the call return.
+        // When it has not returned in time, `dead` is set before this returns, and a dead
+        // instance makes no CDM call again (`alive`, `pump`, `Drop`). The host callbacks run
+        // on the `cdm-call` thread and write `state`, a `Mutex`: the owner reads it only
+        // through the same `Mutex` (`wait`, after the call has returned or the limit passed).
+        let (api, h) = (self.api, self.h as usize);
+        let (tx, rx) = mpsc::channel();
+        std::thread::Builder::new().name("cdm-call".into()).spawn(move || {
+            f(api, h as *mut c_void);
+            let _ = tx.send(());
+        })?;
+        match rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
+            Ok(()) => Ok(()),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                self.dead = true;
+                bail!("CDM timeout")
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                self.dead = true;
+                bail!("CDM call thread ended without returning")
+            }
+        }
+    }
+
+    /// One promise call with the time limit: `f(api, handle, promise id)`.
+    fn promise(&mut self, f: impl FnOnce(&'static Api, *mut c_void, u32) + Send + 'static) -> Result<()> {
+        self.promise_until(Instant::now() + CALL_LIMIT, f)
+    }
+
+    /// `promise` that ends at `end`.
+    fn promise_until(&mut self, end: Instant, f: impl FnOnce(&'static Api, *mut c_void, u32) + Send + 'static) -> Result<()> {
         let pid = self.next_pid;
         self.next_pid += 1;
-        f(self.h, pid);
-        self.wait(|s| s.resolved.contains(&pid) || s.rejected.iter().any(|(p, _)| *p == pid))?;
-        if let Some((_, m)) = self.state.borrow().rejected.iter().find(|(p, _)| *p == pid) {
+        self.call(end, move |api, h| f(api, h, pid))?;
+        self.wait(end, |s| s.resolved.contains(&pid) || s.rejected.iter().any(|(p, _)| *p == pid))?;
+        if let Some((_, m)) = lock(&self.state).rejected.iter().find(|(p, _)| *p == pid) {
             bail!("CDM promise rejected: {m}");
         }
         Ok(())
     }
 
+    /// Install a service certificate: a `SignedDrmCertificate` (first byte `0x0a`). Any other
+    /// input, for example a whole `SignedMessage`, is an error and does not reach the CDM.
     pub fn set_server_certificate(&mut self, cert: &[u8]) -> Result<()> {
-        self.promise(|h, pid| unsafe { nf_cdm_set_server_cert(h, pid, cert.as_ptr(), cert.len() as u32) })
+        self.alive()?;
+        check_service_certificate(cert)?;
+        let d = cert.to_vec();
+        self.promise(move |api, h, pid| unsafe { (api.set_server_cert)(h, pid, d.as_ptr(), d.len() as u32) })
     }
 
     /// Create a session from a Widevine PSSH box and return the license challenge.
+    /// Privacy mode: the error is a `ServiceCertificateRequest` (find it with `downcast_ref`).
     pub fn license_challenge(&mut self, pssh: &[u8]) -> Result<Vec<u8>> {
+        self.alive()?;
+        let end = Instant::now() + CALL_LIMIT;
         let pid = self.next_pid;
         self.next_pid += 1;
-        self.state.borrow_mut().messages.clear();
-        unsafe { nf_cdm_create_session(self.h, pid, pssh.as_ptr(), pssh.len() as u32) };
-        self.wait(|s| {
+        {
+            let mut s = lock(&self.state);
+            s.messages.clear();
+            s.new_session = None;
+        }
+        let d = pssh.to_vec();
+        self.call(end, move |api, h| unsafe { (api.create_session)(h, pid, d.as_ptr(), d.len() as u32) })?;
+        self.wait(end, |s| {
             s.rejected.iter().any(|(p, _)| *p == pid)
                 || (s.new_session.is_some() && !s.messages.is_empty())
         })?;
-        let s = self.state.borrow();
+        let s = lock(&self.state);
         if let Some((_, m)) = s.rejected.iter().find(|(p, _)| *p == pid) {
             bail!("CreateSession rejected: {m}");
         }
         self.session = s.new_session.clone();
         let (t, m) = s.messages.last().unwrap();
+        eprintln!("[cdm] session opened (message type {t}, {} bytes)", m.len());
+        if *m == SERVICE_CERT_REQUEST {
+            return Err(ServiceCertificateRequest(m.clone()).into());
+        }
         if *t != MSG_LICENSE_REQUEST {
             bail!("unexpected CDM message type {t} (3 = individualization)");
         }
@@ -249,10 +394,47 @@ impl Cdm {
     }
 
     pub fn update(&mut self, license: &[u8]) -> Result<()> {
+        self.update_until(Instant::now() + CALL_LIMIT, license)
+    }
+
+    fn update_until(&mut self, end: Instant, msg: &[u8]) -> Result<()> {
+        self.alive()?;
         let sid = self.session.clone().ok_or_else(|| anyhow!("no session"))?;
-        self.promise(|h, pid| unsafe {
-            nf_cdm_update_session(h, pid, sid.as_ptr(), sid.len() as u32, license.as_ptr(), license.len() as u32)
+        let d = msg.to_vec();
+        self.promise_until(end, move |api, h, pid| unsafe {
+            (api.update_session)(h, pid, sid.as_ptr(), sid.len() as u32, d.as_ptr(), d.len() as u32)
         })
+    }
+
+    /// Privacy mode, as in EME: give the license server's answer to the
+    /// `ServiceCertificateRequest` (the whole `SignedMessage`) to the same session with
+    /// `UpdateSession`. The CDM installs the certificate and asks for the license on that
+    /// session: returns this license challenge. One time limit for the update and the message.
+    /// (`CloseSession` on a session that waits for a service certificate never completes.)
+    pub fn update_service_certificate(&mut self, answer: &[u8]) -> Result<Vec<u8>> {
+        let end = Instant::now() + CALL_LIMIT;
+        lock(&self.state).messages.clear();
+        self.update_until(end, answer)?;
+        self.wait(end, |s| !s.messages.is_empty())?;
+        let s = lock(&self.state);
+        let (t, m) = s.messages.last().unwrap();
+        eprintln!("[cdm] service certificate installed; session message type {t}, {} bytes", m.len());
+        if *m == SERVICE_CERT_REQUEST {
+            bail!("CDM asks for a service certificate again (answer {} bytes not accepted)", answer.len());
+        }
+        if *t != MSG_LICENSE_REQUEST {
+            bail!("unexpected CDM message type {t} (3 = individualization)");
+        }
+        Ok(m.clone())
+    }
+
+    /// Close the current session (`CloseSession`). Afterwards there is no session.
+    pub fn close_session(&mut self) -> Result<()> {
+        self.alive()?;
+        let sid = self.session.take().ok_or_else(|| anyhow!("no session"))?;
+        self.promise(move |api, h, pid| unsafe { (api.close_session)(h, pid, sid.as_ptr(), sid.len() as u32) })?;
+        eprintln!("[cdm] session closed");
+        Ok(())
     }
 
     pub fn session_id(&self) -> Option<&str> {
@@ -261,7 +443,7 @@ impl Cdm {
 
     /// (key id, status) for every key the CDM reported.
     pub fn keys(&self) -> Vec<(Vec<u8>, u32)> {
-        self.state.borrow().keys.clone()
+        lock(&self.state).keys.clone()
     }
 
     /// Decrypt one sample into `out` (same length as the input).
@@ -272,6 +454,7 @@ impl Cdm {
     /// cbcs each cipher range is decrypted separately with the same IV.
     /// Passing clear bytes through the CDM makes it reject some samples (kNoKey).
     pub fn decrypt(&mut self, s: &Sample, ts: i64, out: &mut Vec<u8>) -> Result<()> {
+        self.alive()?;
         out.clear();
         out.extend_from_slice(s.data);
         let ranges: Vec<(usize, usize)> = if s.subsamples.is_empty() {
@@ -380,6 +563,7 @@ extern "C" fn frame_cb(ctx: *mut c_void, ts: i64, fmt: u32, w: i32, h: i32, base
 impl Cdm {
     /// Configure the CDM's internal H.264 decoder (avcC as extra data).
     pub fn init_video_h264(&mut self, width: u32, height: u32, avcc: &[u8], cbcs: bool) -> Result<()> {
+        self.alive()?;
         let profile = match avcc.get(1) {
             Some(66) => 2,
             Some(77) => 3,
@@ -395,18 +579,25 @@ impl Cdm {
     }
 
     pub fn deinit_video(&mut self) {
+        if self.dead {
+            return;
+        }
         unsafe { nf_cdm_deinit_video(self.h) };
     }
 
     /// `ResetDecoder`: drop the frames and input queued in the decoder (seek, decode error).
     /// The decoder stays configured; the next sample must start at a key frame.
     pub fn reset_decoder(&mut self, stream: StreamType) {
+        if self.dead {
+            return;
+        }
         unsafe { nf_cdm_reset_decoder(self.h, stream as u32) };
     }
 
     /// Decrypt + decode one sample inside the CDM. `None` flushes the decoder.
     /// Returns a frame when the decoder produced one.
     pub fn decode(&mut self, s: Option<&Sample>, ts: i64) -> Result<Option<VideoFrame>> {
+        self.alive()?;
         let mut slot: Option<VideoFrame> = None;
         let empty: [u8; 0] = [];
         let (scheme, crypt, skip) = match s.map(|s| &s.scheme) {
@@ -447,6 +638,191 @@ impl Cdm {
 
 impl Drop for Cdm {
     fn drop(&mut self) {
-        unsafe { nf_cdm_destroy(self.h) };
+        if self.dead {
+            // The CDM can still be inside a call, and call back later: keep the instance and
+            // the callback state (`ctx`) for the rest of the process.
+            std::mem::forget(self.state.clone());
+            return;
+        }
+        unsafe { (self.api.destroy)(self.h) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Fake CDM calls that come back after 60 s (REQ-PLAY-086 acceptance 1).
+    unsafe extern "C" fn slow4(_: *mut c_void, _: u32, _: *const u8, _: u32) {
+        std::thread::sleep(Duration::from_secs(60));
+    }
+    unsafe extern "C" fn slow6(_: *mut c_void, _: u32, _: *const u8, _: u32, _: *const u8, _: u32) {
+        std::thread::sleep(Duration::from_secs(60));
+    }
+    /// Fake CDM calls that return at once and resolve the promise. The handle is the state.
+    unsafe extern "C" fn ok4(h: *mut c_void, pid: u32, _: *const u8, _: u32) {
+        cb_resolve(h, pid);
+    }
+    unsafe extern "C" fn ok6(h: *mut c_void, pid: u32, _: *const u8, _: u32, _: *const u8, _: u32) {
+        cb_resolve(h, pid);
+    }
+    /// New session "s<pid>" whose license request is the init data itself.
+    unsafe extern "C" fn session_echo(h: *mut c_void, pid: u32, d: *const u8, n: u32) {
+        let sid = format!("s{pid}");
+        cb_new(h, pid, sid.as_ptr(), sid.len() as u32);
+        cb_msg(h, sid.as_ptr(), sid.len() as u32, MSG_LICENSE_REQUEST, d, n);
+    }
+    /// Returns at once and never resolves the promise.
+    unsafe extern "C" fn silent4(_: *mut c_void, _: u32, _: *const u8, _: u32) {}
+    unsafe extern "C" fn no_timer(_: *mut c_void, _: *mut c_void) {}
+    unsafe extern "C" fn no_destroy(_: *mut c_void) {}
+
+    static SLOW: Api = Api {
+        set_server_cert: slow4,
+        create_session: slow4,
+        update_session: slow6,
+        close_session: slow4,
+        timer_expired: no_timer,
+        destroy: no_destroy,
+    };
+    static FAST: Api = Api {
+        set_server_cert: ok4,
+        create_session: session_echo,
+        update_session: ok6,
+        close_session: ok4,
+        timer_expired: no_timer,
+        destroy: no_destroy,
+    };
+    /// UpdateSession answers with a session message: the input itself (privacy mode tests).
+    unsafe extern "C" fn update_echo(h: *mut c_void, pid: u32, s: *const u8, sn: u32, d: *const u8, n: u32) {
+        cb_msg(h, s, sn, MSG_LICENSE_REQUEST, d, n);
+        cb_resolve(h, pid);
+    }
+    static PRIVACY: Api = Api {
+        set_server_cert: slow4,
+        create_session: session_echo,
+        update_session: update_echo,
+        close_session: slow4,
+        timer_expired: no_timer,
+        destroy: no_destroy,
+    };
+    static SILENT: Api = Api {
+        set_server_cert: silent4,
+        create_session: silent4,
+        update_session: slow6,
+        close_session: silent4,
+        timer_expired: no_timer,
+        destroy: no_destroy,
+    };
+
+    fn fake(api: &'static Api) -> Cdm {
+        let state: Arc<Shared> = Arc::new(Mutex::new(State::default()));
+        let h = Arc::as_ptr(&state) as *mut c_void;
+        Cdm { h, api, state, next_pid: 1, session: Some("s0".into()), dead: false }
+    }
+
+    /// `f` reports `CDM timeout` 10 to 12 s after the start; then the instance is not used.
+    fn times_out(api: &'static Api, f: impl FnOnce(&mut Cdm) -> Result<()>) {
+        let mut c = fake(api);
+        let t = Instant::now();
+        let e = f(&mut c).unwrap_err();
+        let took = t.elapsed();
+        assert_eq!(e.to_string(), "CDM timeout");
+        assert!(took >= Duration::from_secs(10) && took <= Duration::from_secs(12), "{took:?}");
+        let t = Instant::now();
+        let e = c.update(b"x").unwrap_err();
+        assert!(e.to_string().contains("not used again"), "{e}");
+        assert!(c.decode(None, 0).is_err());
+        // The stuck call thread is not joined: dropping the instance returns at once, and the
+        // test process ends while the fake call still sleeps.
+        drop(c);
+        assert!(t.elapsed() < Duration::from_secs(1));
+    }
+
+    const CERT: &[u8] = &[0x0a, 0x03, 1, 2, 3];
+
+    #[test]
+    fn set_server_certificate_times_out() {
+        times_out(&SLOW, |c| c.set_server_certificate(CERT));
+    }
+
+    #[test]
+    fn license_challenge_times_out() {
+        times_out(&SLOW, |c| c.license_challenge(b"pssh").map(|_| ()));
+    }
+
+    #[test]
+    fn update_times_out() {
+        times_out(&SLOW, |c| c.update(b"license"));
+    }
+
+    #[test]
+    fn close_session_times_out() {
+        times_out(&SLOW, |c| c.close_session());
+    }
+
+    #[test]
+    fn promise_without_answer_times_out() {
+        times_out(&SILENT, |c| c.set_server_certificate(CERT));
+    }
+
+    #[test]
+    fn promise_calls_with_an_answering_cdm() {
+        let mut c = fake(&FAST);
+        c.set_server_certificate(CERT).unwrap();
+        assert_eq!(c.license_challenge(b"challenge").unwrap(), b"challenge");
+        assert_eq!(c.session_id(), Some("s2"));
+        c.update(b"license").unwrap();
+        c.close_session().unwrap();
+        assert_eq!(c.session_id(), None);
+        assert!(c.update(b"license").is_err());
+    }
+
+    #[test]
+    fn service_certificate_request_is_an_error() {
+        let mut c = fake(&FAST);
+        let e = c.license_challenge(&SERVICE_CERT_REQUEST).unwrap_err();
+        assert_eq!(e.to_string(), "CDM asks for a service certificate (privacy mode)");
+        assert_eq!(e.downcast_ref::<ServiceCertificateRequest>().unwrap().0, SERVICE_CERT_REQUEST);
+        assert_eq!(c.session_id(), Some("s1"));
+    }
+
+    #[test]
+    fn privacy_mode_on_the_same_session() {
+        let mut c = fake(&PRIVACY);
+        let e = c.license_challenge(&SERVICE_CERT_REQUEST).unwrap_err();
+        let req = e.downcast_ref::<ServiceCertificateRequest>().unwrap().0.clone();
+        assert_eq!(req, SERVICE_CERT_REQUEST);
+        // The fake CDM answers the update with the update itself as the next message.
+        assert_eq!(c.update_service_certificate(b"license request").unwrap(), b"license request");
+        assert_eq!(c.session_id(), Some("s1"));
+        let e = c.update_service_certificate(&SERVICE_CERT_REQUEST).unwrap_err();
+        assert!(e.to_string().contains("again"), "{e}");
+    }
+
+    #[test]
+    fn update_service_certificate_times_out() {
+        times_out(&SLOW, |c| c.update_service_certificate(b"answer").map(|_| ()));
+    }
+
+    #[test]
+    fn service_certificate_format() {
+        assert!(check_service_certificate(CERT).is_ok());
+        let mut whole = vec![0x08, 0x05, 0x12];
+        whole.resize(714, 0x55);
+        assert_eq!(
+            check_service_certificate(&whole).unwrap_err().to_string(),
+            "service certificate format: SignedMessage type 5, 714 bytes (need field 2)"
+        );
+        assert_eq!(
+            check_service_certificate(&[0x30, 0x82]).unwrap_err().to_string(),
+            "service certificate format: first byte 0x30, 2 bytes (need SignedDrmCertificate)"
+        );
+        assert!(check_service_certificate(&[]).is_err());
+        // A wrong format does not reach the CDM: the slow fake would take 60 s.
+        let mut c = fake(&SLOW);
+        let t = Instant::now();
+        assert!(c.set_server_certificate(&whole).is_err());
+        assert!(t.elapsed() < Duration::from_secs(1));
     }
 }

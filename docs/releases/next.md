@@ -1,6 +1,6 @@
 **版本：** 0.2.0
 **目標任務：** G6-INDEX TD-AUDIO-STATS G6-SEEK G6-SEEK-FIX G6-UI G6-UI-FIX G7-NET G7-NET2 G7-NET3 TD-UI-REPAINT DEF-X11-FS-POS TD-X11-FS-RAPID G7-PLAY G7-SUBS G7-SUBS-FIX G7-AV
-**排除：** B0 B1 B2 B3 B-INJECT TD-AUDIO-SWITCH-GAP
+**排除：** B0 B1 B2 B3 B-INJECT TD-AUDIO-SWITCH-GAP B4
 
 ## v0.2.0 範圍
 
@@ -13,7 +13,7 @@
 - TD-UI-REPAINT 列進本版：G7 的 Netflix 播放 CPU 可能接近 REQ-PLAY-101 的 40% 上限。
 - G7-PLAY 的 qa Netflix 驗收含：DEF-EXIT-SEGV 條件 2、DEF-CTRLC-UAF 條件 1 與 2（Netflix 部分）、Q-VTT-TSMAP（字幕時間偏移）。原本列在 G7，G7 拆分後移到 G7-PLAY（pm 決定）。
 - DEF-X11-FS-POS 已派工（issue #4，swe-15），列進目標任務：`tools/issue.py merge` 在切線前只接受目標任務。它不擋切線的話，可以在切線前移出目標任務、改列排除。TD-X11-FS-RAPID（issue #8）同理，已派工，列進目標任務。
-- 排除 B0、B1、B2、B3、B-INJECT、TD-AUDIO-SWITCH-GAP：目標都是 0.3.0。`issue.py merge` 在本版切線前不接受非目標任務，所以它們預計在切線後才合併；萬一用 `--force` 提前合併，切線時 release.py 會在 release 分支上 revert。還沒合併時，排除不做任何事。
+- 排除 B0、B1、B2、B3、B-INJECT、TD-AUDIO-SWITCH-GAP、B4：目標都是 0.3.0。`issue.py merge` 在本版切線前不接受非目標任務，所以它們預計在切線後才合併；萬一用 `--force` 提前合併，切線時 release.py 會在 release 分支上 revert。還沒合併時，排除不做任何事。
 - 切線條件：上方「目標任務」全部合併到 main。G6-INDEX 已合併（fd7456b）。
 - B0 已 review PASS，但在排除清單上：v0.2.0 切線後才合併到 main（lead 決定 29）。
 
@@ -42,7 +42,7 @@ G7-NET ────────────────────────�
 
 | 版本 | 範圍 | 任務 |
 |---|---|---|
-| 0.3.0 | 瀏覽 | B0、B1、B2、B-INJECT、B3、B3-PLAY、B4、G7-RETRY、TD-AUDIO-SWITCH-GAP |
+| 0.3.0 | 瀏覽 | B0、B1、B2、B-INJECT、B3、B3-PLAY、B4、B4-WIRE、G7-RETRY、TD-AUDIO-SWITCH-GAP |
 
 - 瀏覽排在 0.3.0，不直接用 1.0.0。B0 研究可能判定部分功能不可行。1.0.0 等 0.3.0 驗收後再決定。
 - 每條版號線切線後，pm 把 `**版本：**` 改成下一個 MINOR，並更新 `**目標任務：**`。

@@ -51,6 +51,9 @@ class Lease(unittest.TestCase):
                   'x="$(omniplay play 1)"', 'out="$(./target/release/omniplay play 123 2>&1)"', 'x="`omniplay play 1`"',
                   'eval "omniplay play 1"', 'echo "$(omniplay play 1)"', 'printf "%s" "$(omniplay browse)"',
                   'x="a $(echo "$(nfview play 2)")"', "eval omniplay browse",
+                  # 3rd review: # inside a word is not a comment; process substitution
+                  "omniplay play https://x#.netflix.com/watch/123", "omniplay play https://x#.netflix.com/watch/1 # note",
+                  "cat <(omniplay play 1)", "diff <(omniplay play 1) x", "tee >(nfview browse) < /dev/null",
                   # nflease.py run after the player does not count
                   "omniplay play 123 x/nflease.py run",
                   # lease of another segment does not cover this one
@@ -72,7 +75,7 @@ class HeadlessOnly(unittest.TestCase):
             "NFVIEW_FAKE_E123=1 ./target/release/omniplay play --fake",
             "omniplay play https://storage.googleapis.com/shaka-demo-assets/sintel-widevine/dash.mpd",
             "nfview play https://example.com/x", "command omniplay test-play 20", "x=`omniplay test-play 20`",
-            "find . -exec omniplay test-play 5 \\;", 'R="$(omniplay test-play 5)"', 'eval "omniplay test-play 5"', "cargo run --release --bin omniplay -- test-play 5", "mpv x.mp4",
+            "find . -exec omniplay test-play 5 \\;", "cat <(omniplay test-play 5)", 'R="$(omniplay test-play 5)"', 'eval "omniplay test-play 5"', "cargo run --release --bin omniplay -- test-play 5", "mpv x.mp4",
             "spectacle -b", "cat > $S/t.sh <<'EOF'\nenv -u WAYLAND_DISPLAY ./target/release/omniplay test-play 20 > $S/a.log 2>&1 &\nEOF"]
 
     def test_needs_headless(self):
@@ -120,7 +123,8 @@ class NotPlayback(unittest.TestCase):
                   "echo omniplay play 123", "tools/regress.sh --bin ./target/release/omniplay --out r.txt",
                   "python3 -I tools/issue.py comment 134 --body-file /tmp/b.md",
                   "cat > /tmp/x.md <<'EOF'\n- `omniplay browse`\nEOF\nls",
-                  "git commit -m 'x $(omniplay play 1)' -- f", "echo '$(omniplay play 1)' 'a `nfview browse`'",
+                  "git commit -m 'x $(omniplay play 1)' -- f",
+                  "ls\n# nfview browse\nls", "echo '$(omniplay play 1)' 'a `nfview browse`'",
                   "echo \"\\$(omniplay play 1)\"",
                   "python3 - <<'EOF'\nprint('omniplay')\nEOF"]:
             with self.subTest(cmd=c):
@@ -154,7 +158,9 @@ class Fallback(unittest.TestCase):
     def test_as_main(self):
         """Text that main's regex matched: the same result as main (headless needed), not a lease."""
         for c in ["omniplay play", "omniplay play --bogus 123", "tools/measure.sh '^\\./target/release/omniplay test-video' 60",
-                  "cat > /tmp/x.md <<'EOF'\nsee omniplay play 123\nEOF"]:
+                  "cat > /tmp/x.md <<'EOF'\nsee omniplay play 123\nEOF",
+                  # a comment: the parser skips it, main's regex does not
+                  "true # omniplay play 123", "# omniplay play 123"]:
             with self.subTest(cmd=c):
                 self.assertEqual(g.old_rules(c), (True, False))
                 self.assertEqual(kind(c), "display")

@@ -55,12 +55,39 @@ def heredocs(cmd):
     return HEREDOC.sub(cut, cmd), bodies
 
 
+def strip_comments(text):
+    """Remove bash comments: a # outside quotes at the start of a word, up to the end of the line.
+    A # inside a word (https://x#.netflix.com) is not a comment."""
+    out, i, n, sq, dq = [], 0, len(text), False, False
+    while i < n:
+        c = text[i]
+        if sq:
+            sq = c != "'"
+        elif c == "\\":
+            out.append(text[i:i + 2])
+            i += 2
+            continue
+        elif c == "'" and not dq:
+            sq = True
+        elif c == '"':
+            dq = not dq
+        elif c == "#" and not dq and (i == 0 or text[i - 1] in " \t\n;&|()"):
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
 def segments(cmd):
     """Simple commands of a shell command line as token lists (quotes removed).
     Splits at ; & | ( ) and newlines; drops redirections (operator, target, fd number)."""
     cmd = re.sub(r"(?<![^\s;&|(])\d+(?=[<>])", "", cmd)  # fd number of a redirection (2>&1)
+    cmd = strip_comments(cmd)
     try:
         lex = shlex.shlex(cmd, posix=True, punctuation_chars="();<>|&\n`")
+        lex.commenters = ""  # bash: # starts a comment only at the start of a word (strip_comments)
         lex.whitespace = " \t\r"
         lex.whitespace_split = True
         toks = list(lex)
@@ -181,8 +208,8 @@ def under_lease(toks):
 
 
 def substitutions(text):
-    """[(inner command, text before it)] for each $(...) and `...` outside single quotes, also inside
-    double quotes (bash runs them there too). A backslash escapes the next character."""
+    """[(inner command, text before it)] for each $(...), <(...), >(...) and `...` outside single quotes,
+    also inside double quotes (bash runs $(...) and `...` there too). A backslash escapes the next character."""
     out, i, n, sq, dq = [], 0, len(text), False, False
     while i < n:
         c = text[i]
@@ -199,7 +226,7 @@ def substitutions(text):
             j = n if j < 0 else j
             out.append((text[i + 1:j], text[:i]))
             i = j
-        elif text.startswith("$(", i) and not text.startswith("$((", i):
+        elif text.startswith(("$(", "<(", ">("), i) and not text.startswith("$((", i):
             depth, j = 1, i + 2
             while j < n and depth:
                 depth += {"(": 1, ")": -1}.get(text[j], 0)

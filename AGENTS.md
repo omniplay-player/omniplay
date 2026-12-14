@@ -11,7 +11,7 @@ herdr workspace 是 `w1A`。pane 以 `herdr pane list --workspace w1A` 為準。
 | 角色 | pane | agent 名稱 | 做 | 不做 |
 |---|---|---|---|---|
 | coordinator | `w1A:p2` | （使用者對話的 session） | 對使用者回報、開關 tab、處理卡住的 agent、維護本檔 | 不讀不改程式碼、不派開發任務 |
-| lead | `w1A:p8` | `nf-lead` | 技術決策、拆任務、建 worktree、寫交接單、開 swe 與 review tab | 不寫程式碼、不合併 |
+| lead | `w1A:p8` | `nf-lead` | 技術決策、拆任務、建 worktree、寫交接單、開 swe 與 review tab、管理 Netflix 登入與播放租約（`handoff/NETFLIX-SESSION.md`） | 不寫程式碼、不合併 |
 | pm | `w1A:p9` | `nf-pm` | `tasks/backlog.md` 唯一登錄者、排序、依 qa 結果判定 Done 或 Redo | 不做技術決策 |
 | sa | `w1A:pA` | `nf-sa` | 寫需求 `docs/requirements/`（REQ-ID 與可量測的驗收條件） | 不寫程式碼、不排序 |
 | triage | `w1A:pB` | `nf-triage` | 查擋路的缺陷（當機、E123、播放失敗），找根因，寫修正交接單交 lead 派工 | 不直接改 main |
@@ -93,6 +93,7 @@ sa（REQ）→ pm（backlog Pending）→ lead（worktree＋交接單）→ swe-
 - 影片只走 CDM `DecryptAndDecodeFrame`。不嘗試讓 CDM 只解密 Netflix 影片，不繞過 license 規則。
 - 解碼後的畫面與解密後的音訊只留在本程序記憶體中。不寫檔，不經管線送到其他程序。
 - 不讀取、不印出 `~/.config/nfplay/` 的內容（cookie、MSL 金鑰）。
+- 要播 Netflix 時，先向 lead 申請租約，播完歸還。規則見 `handoff/NETFLIX-SESSION.md`。不要讀 `~/.config/nfplay/` 的檔案，nfplay／nfview 會自己讀。
 - 開發測試只用公開測試內容（`src/testcontent.rs` 的 Sintel）。Netflix 實測只由 qa 執行，同一時間只播一部，播完確認 license 已釋放。未釋放的 license 會占住播放名額（E123）。
 - 介面不使用 Netflix 的商標、logo 與品牌配色。
 - 測試視窗不可開在使用者桌面。開視窗的指令一律加 `tools/headless.sh` 字首，例如 `tools/headless.sh ./target/release/nfview test-play 20`。它在私有的無頭 KWin 顯示上執行，仍用 GPU。不要截桌面的圖。hook 會擋下沒有加字首的指令。

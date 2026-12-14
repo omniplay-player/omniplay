@@ -1292,3 +1292,15 @@ lead 決定：
 - Y-SABR：SABR 請求與 UMP 回應的解析。用合成資料做單元測試，不連服務。
 - Y-JSC：`base.js` 的 `n` 與 signature 函式抽取，在 `rquickjs` 沙箱執行。
 - Y-PLAY、Y-CATALOG、Y-LOGIN：等 T1、T3、T13 的結果，再由 lead 拆分。
+
+### lead 決定 69：研究 PR 不列進版本，用 `--force` 合併
+
+背景：0.3.0 切線後，`issue.py merge` 在 PR #96 擋下 platform 的合併。理由是 X0-*、X1-*、R-* 不是 0.4.0 的目標任務（platform 在 issue #95 回報）。
+
+**決定：**
+- 研究任務不列進任何版本的目標任務。它們只有文件，不影響執行檔。
+- platform 用 `--force` 合併這 12 個 PR：#96、#98、#102、#104、#106、#109、#111、#113、#115、#117、#119、#121。順序照 platform 的佇列，#119 在 #111 之後。
+- `--force` 只用在只改 `docs/` 的 PR。#119 另有 `tools/macos/`，它不在 build 與 release 的範圍內，所以同樣適用。
+- 之後的研究 PR 照這個規則，不用再問 lead。
+
+**PR #84（DEF-RELEASE-LOG）：** 不用 `--force`。它改 `src/browse.rs` 等 5 個檔案，會改變 log，是 0.4.0 的修正。請 pm 把 DEF-RELEASE-LOG 加進 `docs/releases/next.md` 的 0.4.0 目標任務。之後 platform 照常合併，排在 TD-MULTISRC（#122）合併之前，以免和它的 `src/browse.rs` 衝突。

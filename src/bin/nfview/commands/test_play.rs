@@ -62,7 +62,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let sintel = content.name == "sintel";
     let audio: Vec<String> = content.audio.iter().map(|t| t.lang.clone()).collect();
     eprintln!("[test-play] content={} audio tracks: {}", content.name, audio.join(" "));
-    let (engine, view) = Engine::start(Options { limit_secs: secs, no_audio, inject_decode_err: inject, content })?;
+    let (engine, view) = Engine::start(Options { limit_secs: secs, no_audio, inject_decode_err: inject, content: content.source() })?;
 
     // The engine threads are already downloading; the manifest only lists the subtitles.
     // It is read in the ui's background thread, so a slow network does not hold the window.

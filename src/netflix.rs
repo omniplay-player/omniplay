@@ -394,10 +394,13 @@ pub fn title_pssh(m: &Value) -> Vec<u8> {
 
 // ---- engine license provider (G7-PLAY) --------------------------------------
 
+/// Sends a release request.
+type SendRelease = Box<dyn Fn(&Release) -> Result<()> + Send>;
+
 /// A license handed on by `license_flow`, released once: by `release`, or on drop.
 struct Held {
     link: Option<Release>,
-    send: Box<dyn Fn(&Release) -> Result<()> + Send>,
+    send: SendRelease,
 }
 
 impl Held {

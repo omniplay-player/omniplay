@@ -12,13 +12,17 @@
 //! Exit code: 0 after playback, 1 on an error, 130 after Ctrl-C or SIGTERM.
 
 use anyhow::{anyhow, bail, Result};
+use nfplay::engine::{Engine, Options, Stopper};
 use nfplay::msl::{Cookies, Msl, Site};
+use nfplay::ui::{self, SubSource, SubSrc};
 use nfplay::{netflix, nfsource};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// Highest video resolution asked for.
 const MAX_HEIGHT: u32 = 1080;
+/// Subtitle language at start when NFVIEW_SUB_LANG is not set.
+const DEFAULT_SUB_LANG: &str = "zh-Hant";
 /// Exit code after Ctrl-C / SIGTERM (128 + SIGINT), as nfplay.
 const INTERRUPTED_EXIT: i32 = 130;
 
@@ -58,9 +62,39 @@ pub fn run(args: &[String]) -> Result<()> {
     play(source, &title)
 }
 
-/// Engine and window (G7-PLAY phase 2: the engine takes `nfsource::Source` after G6-SEEK-FIX).
-fn play(_source: nfsource::Source, _title: &nfsource::NfTitle) -> Result<()> {
-    bail!("play: the engine does not take a Netflix source yet (G7-PLAY phase 2)")
+/// Engine and playback screen. The license is requested on the engine's CDM thread and
+/// released by `Engine::finish` on every path: window closed, `Q`, error screen closed,
+/// Ctrl-C / SIGTERM. At the end of the title the last frame stays until the window closes.
+fn play(source: nfsource::Source, title: &nfsource::NfTitle) -> Result<()> {
+    let no_audio = std::env::var("NFVIEW_NO_AUDIO").is_ok_and(|v| v == "1");
+    let audio: Vec<String> = source.audio.iter().map(|a| a.name.clone()).collect();
+    let opts = Options { limit_secs: f64::INFINITY, no_audio, inject_decode_err: Vec::new(), content: source };
+    let (engine, view) = Engine::start(opts).map_err(|e| user_error(e, "無法開始下載影片。請檢查網路後重新播放。"))?;
+    signal::set_stopper(engine.stopper());
+    let subs = title.texts.iter().map(|t| SubSource { lang: t.lang.clone(), forced: t.forced, src: SubSrc::Url(t.url.clone()) }).collect();
+    let cfg = ui::Config {
+        title: format!("nfview play {}", title.movie_id),
+        subs,
+        subs_later: None,
+        sub_lang: std::env::var("NFVIEW_SUB_LANG").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| DEFAULT_SUB_LANG.into()),
+        audio,
+    };
+    eprintln!("playing title {}", title.movie_id);
+    // A Ctrl-C before the stopper was set: no window.
+    let res = if signal::interrupted() { Ok(()) } else { ui::run(view, cfg) };
+    // Stops the threads, releases the license (CDM thread), joins the CDM thread (DEF-EXIT-SEGV).
+    let report = engine.finish();
+    print!("{report}");
+    if signal::interrupted() {
+        // Every CDM thread has ended, so exit() is safe.
+        eprintln!("interrupted");
+        std::process::exit(INTERRUPTED_EXIT);
+    }
+    res?;
+    if let Some(e) = report.error {
+        bail!("playback stopped: {e}");
+    }
+    Ok(())
 }
 
 /// Log the detail, return the Chinese message for the user.
@@ -84,6 +118,12 @@ mod signal {
     use super::*;
 
     static PRESSES: AtomicU32 = AtomicU32::new(0);
+    /// Set once the engine runs.
+    static STOPPER: Mutex<Option<Stopper>> = Mutex::new(None);
+
+    pub fn set_stopper(s: Stopper) {
+        *STOPPER.lock().unwrap_or_else(|e| e.into_inner()) = Some(s);
+    }
 
     pub fn install() {
         let r = ctrlc::set_handler(|| {
@@ -92,6 +132,9 @@ mod signal {
                 unsafe { libc::_exit(INTERRUPTED_EXIT) };
             }
             eprintln!("[nfview] stopping: the license is released first; press Ctrl-C again to quit now");
+            if let Some(s) = &*STOPPER.lock().unwrap_or_else(|e| e.into_inner()) {
+                s.stop();
+            }
         });
         if let Err(e) = r {
             eprintln!("[nfview] Ctrl-C handler not installed: {e}");

@@ -88,7 +88,7 @@
 
 REQ-PLAY-056 是需求變更，來源是使用者要求（coordinator 轉達，issue #85 DEF-SUB-BG）與 pm 決定（`handoff/KICKOFF-pm.md`）。舊設計是每行白字加約 60% 的黑底（`docs/gui/spec.md`「加描邊或半透明底」）。本條目屬於 v0.3.0，不放進 `release/v0.2.0`。
 
-參數名稱由 lead 定。表中的名稱是 sa 的暫定名稱，lead 定案後 sa 再對齊。量測區與截圖的取得方法由 lead 寫在派工內容。播放中用選單調整不在本條目範圍。
+參數名稱 `--sub-bg-opacity` 與 `NFVIEW_SUB_BG_OPACITY` 由 lead 定案。量測區與截圖的取得方法見 issue #85 的 lead 留言。截圖只用公開測試內容。播放中用選單調整不在本條目範圍。
 
 全透明時，亮畫面上的字幕可能看不清。要不要加描邊或陰影，由 lead 評估 CPU 成本後決定，本條目不要求。
 

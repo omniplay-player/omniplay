@@ -311,6 +311,8 @@ pub struct Player {
     retry: Option<RetryGate>,
     /// The retry was asked for (`PlayerState::Retry`).
     retrying: bool,
+    /// Embedded player: `close` asked to leave fullscreen (see `take_fs_restore`).
+    closed_fs: bool,
 }
 
 impl Player {
@@ -374,6 +376,7 @@ impl Player {
             closed: None,
             retry: None,
             retrying: false,
+            closed_fs: false,
         };
         let tracks = p.view.audio_tracks();
         p.title_audio = if tracks.is_empty() { cfg.audio } else { tracks };
@@ -414,12 +417,22 @@ impl Player {
         let now = Instant::now();
         let Some(g) = &mut self.retry else { return };
         if g.press(now) {
-            eprintln!("[ui] t={:.3} retry via={via}", self.secs(now));
-            self.retrying = true;
+            self.start_retry(via, now);
         } else {
             let left = g.left(now).unwrap_or_default().as_secs_f64();
             eprintln!("[ui] t={:.3} retry via={via} armed: runs in {left:.1}s (10 s gap)", self.secs(now));
         }
+    }
+
+    /// Ask the caller for the retry. Embedded: leave fullscreen first, as `close` (the browse
+    /// page shows "準備播放…").
+    fn start_retry(&mut self, via: &str, now: Instant) {
+        eprintln!("[ui] t={:.3} retry via={via}", self.secs(now));
+        if self.embedded && self.fullscreen {
+            self.toggle_fullscreen("retry");
+            self.closed_fs = true;
+        }
+        self.retrying = true;
     }
 
     /// E123 screen, `Esc` or the close button: back (embedded) or close the window.
@@ -1247,9 +1260,21 @@ impl Player {
     fn close(&mut self, via: &'static str) {
         if self.fullscreen {
             self.toggle_fullscreen(via);
+            self.closed_fs = true;
         }
         eprintln!("[ui] t={:.3} back via={via}", self.secs(Instant::now()));
         self.closed = Some(via);
+    }
+
+    /// X11, embedded player closed in fullscreen: the restore step of `watch_geometry` for the
+    /// caller to run after the player is gone (B3-PLAY review N1). None on Wayland, or when
+    /// the player was not in fullscreen.
+    pub fn take_fs_restore(&mut self) -> Option<FsRestore> {
+        if !(self.x11 && self.closed_fs) {
+            return None;
+        }
+        let (saved, entry) = self.fs_saved.take()?;
+        Some(FsRestore { saved, entry, since: Instant::now(), last: None, sized: false })
     }
 
     fn pass(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
@@ -1281,8 +1306,7 @@ impl Player {
         self.run_script(now);
         self.keys();
         if self.retry.is_some_and(|g| g.due(now)) && self.e123() {
-            eprintln!("[ui] t={:.3} retry via=countdown", self.secs(now));
-            self.retrying = true;
+            self.start_retry("countdown", now);
         }
         if self.closed.is_some() || self.retrying {
             return;
@@ -1638,6 +1662,56 @@ impl eframe::App for Retrying {
             (self.r.finish)(engine, "exit");
         }
         self.join_pending();
+    }
+}
+
+/// X11: the window left fullscreen after the embedded player closed. The caller runs `poll`
+/// on each pass until it returns false: once the window rectangle has not changed for
+/// `SETTLE`, the client area goes back to its size, then to its place from before fullscreen
+/// (as `Player::watch_geometry` does for the player itself).
+pub struct FsRestore {
+    saved: Rect,
+    entry: Pos2,
+    since: Instant,
+    /// Last seen inner rectangle and fullscreen state, and when they changed.
+    last: Option<(Option<Rect>, bool, Instant)>,
+    /// The size was asked for once.
+    sized: bool,
+}
+
+impl FsRestore {
+    /// One pass. Returns false when done (also after `GEOMETRY_LOG` without a settled window).
+    pub fn poll(&mut self, ctx: &egui::Context, now: Instant) -> bool {
+        let (fs, inner) = ctx.input(|i| (i.viewport().fullscreen.unwrap_or(false), i.viewport().inner_rect));
+        if now - self.since > GEOMETRY_LOG {
+            eprintln!("[ui] restore after close: window not settled (inner={} fs={fs})", rect_str(inner));
+            return false;
+        }
+        if self.last.is_none_or(|(i, f, _)| (i, f) != (inner, fs)) {
+            self.last = Some((inner, fs, now));
+            ctx.request_repaint_after(SETTLE);
+            return true;
+        }
+        let settled = self.last.is_some_and(|(.., at)| now - at >= SETTLE);
+        let Some(inner) = inner.filter(|_| settled && !fs) else {
+            ctx.request_repaint_after(SETTLE);
+            return true;
+        };
+        if !self.sized && (inner.size() - self.saved.size()).length() > 1.0 {
+            self.sized = true;
+            eprintln!("[ui] restore size after close via=x11 saved={} now={}", rect_str(Some(self.saved)), rect_str(Some(inner)));
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(self.saved.size()));
+            ctx.request_repaint_after(SETTLE);
+            return true;
+        }
+        match restore_target(self.saved.min, self.entry, inner.min) {
+            Some(to) => {
+                eprintln!("[ui] restore position after close via=x11 saved={} now={} request={},{}", rect_str(Some(self.saved)), rect_str(Some(inner)), to.x, to.y);
+                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(to));
+            }
+            None => eprintln!("[ui] restore after close done inner={} saved={}", rect_str(Some(inner)), rect_str(Some(self.saved))),
+        }
+        false
     }
 }
 

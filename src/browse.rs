@@ -1370,8 +1370,9 @@ impl<T: Send + 'static> Starter<T> {
                 } else {
                     g.result = Some(r);
                     drop(g);
-                    wake();
                 }
+                // Also after a cancel: a start waiting for this thread to end goes on (review N3).
+                wake();
             })
             .map_err(|e| format!("無法開始播放（{e}）。"))?;
         Ok(Starter { slot, flag, thread: Some(thread), req, since: now })
@@ -1455,6 +1456,15 @@ pub fn retry_work<E: Send + 'static, T>(
         }
         start(cancelled)
     }
+}
+
+/// A start has finished (review F1): set the stopper first, then check for Ctrl-C. A Ctrl-C
+/// whose handler ran before the stopper was set saw none to stop; this check sees it. One that
+/// runs after `set_stopper` stops the engine through the stopper. Returns true when the
+/// playback screen may open; false: finish the engine and end as after Ctrl-C.
+fn open_after_start(set_stopper: impl FnOnce(), interrupted: impl FnOnce() -> bool) -> bool {
+    set_stopper();
+    !interrupted()
 }
 
 /// Stop the engine: joins its threads; the CDM thread releases the license first.
@@ -1593,6 +1603,9 @@ struct Playing {
 
 enum Mode {
     Browse,
+    /// "準備播放…": a cancelled start has not ended yet; this one starts after it (one license
+    /// at a time), without blocking the UI (review N3).
+    Waiting(PlayReq),
     /// "準備播放…" on the details page.
     Starting(Starter<Started>),
     Playing(Box<Playing>),
@@ -1612,6 +1625,8 @@ struct App {
     x11: bool,
     /// The window close was asked for after Ctrl-C.
     closing: bool,
+    /// X11: the window left fullscreen when the player closed; put it back (review N1).
+    restore: Option<ui::FsRestore>,
     art: Art,
     ctx: egui::Context,
     t0: Instant,
@@ -1661,6 +1676,7 @@ pub fn run(src: Arc<dyn Source>, opts: Options) -> Result<()> {
                 attempt: 1,
                 x11: ui::is_x11(cc),
                 closing: false,
+                restore: None,
                 art,
                 ctx,
                 t0: now,
@@ -1730,9 +1746,24 @@ impl App {
         }
     }
 
-    /// Start opening `req` on a worker thread ("準備播放…").
+    /// Join the cancelled starts that have ended. Returns true when none is left.
+    fn pending_done(&mut self) -> bool {
+        let (done, running): (Vec<_>, Vec<_>) = self.pending.drain(..).partition(|h| h.is_finished());
+        for h in done {
+            let _ = h.join();
+        }
+        self.pending = running;
+        self.pending.is_empty()
+    }
+
+    /// Start opening `req` on a worker thread ("準備播放…"). While a cancelled start has not
+    /// ended, wait for it in `poll_start` (it may still hold a license).
     fn start_play(&mut self, req: PlayReq, now: Instant) {
-        self.join_pending();
+        if !self.pending_done() {
+            self.say(now, format!("play waits for a cancelled start id={}", req.id));
+            self.mode = Mode::Waiting(req);
+            return;
+        }
         self.attempt = 1;
         self.say(now, format!("play prepare id={}", req.id));
         let work = start_work(self.opener.clone(), req.id, self.t0);
@@ -1743,11 +1774,12 @@ impl App {
     /// engine and start a new one (`retry_work`). "準備播放…" shows meanwhile; `Esc` cancels.
     fn retry_play(&mut self, now: Instant) {
         let Mode::Playing(p) = std::mem::replace(&mut self.mode, Mode::Browse) else { return };
-        let Playing { player, engine, req } = *p;
+        let Playing { mut player, engine, req } = *p;
+        self.restore = player.take_fs_restore();
         drop(player);
         interrupt::set_stopper(None);
         set_style(&self.ctx);
-        self.join_pending();
+        // No cancelled start is left here: this play began after `pending_done` (review N3).
         self.attempt += 1;
         eprintln!("[play] retry after E123 (attempt {})", self.attempt);
         self.say(now, format!("play retry id={} attempt={}", req.id, self.attempt));
@@ -1771,7 +1803,17 @@ impl App {
 
     /// Esc (or Ctrl-C, or the window closing) while the title starts.
     fn cancel_start(&mut self, via: &str, now: Instant) {
-        let Mode::Starting(s) = std::mem::replace(&mut self.mode, Mode::Browse) else { return };
+        let s = match std::mem::replace(&mut self.mode, Mode::Browse) {
+            Mode::Starting(s) => s,
+            Mode::Waiting(req) => {
+                self.say(now, format!("play cancel id={} via={via} (not started)", req.id));
+                return;
+            }
+            m => {
+                self.mode = m;
+                return;
+            }
+        };
         let req = s.req;
         self.say(now, format!("play cancel id={} via={via}", req.id));
         let (arrived, thread) = s.cancel();
@@ -1789,6 +1831,13 @@ impl App {
 
     /// The start has finished: open the playback screen, or show the error.
     fn poll_start(&mut self, frame: &eframe::Frame, now: Instant) {
+        if let Mode::Waiting(req) = self.mode
+            && !interrupt::interrupted()
+            && self.pending_done()
+        {
+            self.mode = Mode::Browse;
+            self.start_play(req, now);
+        }
         let Mode::Starting(s) = &mut self.mode else { return };
         let Some(r) = s.poll() else { return };
         let (req, since, ms) = (s.req, s.since, (now - s.since).as_millis());
@@ -1796,7 +1845,14 @@ impl App {
         match r {
             Ok(st) => match frame.wgpu_render_state() {
                 Some(rs) => {
-                    interrupt::set_stopper(Some(st.engine.stopper()));
+                    let stopper = st.engine.stopper();
+                    if !open_after_start(|| interrupt::set_stopper(Some(stopper)), interrupt::interrupted) {
+                        // Ctrl-C came while the start ended: no screen; `check_interrupt` ends.
+                        drop(st.view);
+                        finish_engine(st.engine, self.t0, req.id, "Ctrl-C");
+                        interrupt::set_stopper(None);
+                        return;
+                    }
                     self.say(now, format!("playing id={} title={} start_ms={ms} attempt={}", req.id, req.title, self.attempt));
                     // Posters are not drawn while the title plays: free them (REQ-BRW-062).
                     self.art.free();
@@ -1818,13 +1874,20 @@ impl App {
     /// released), then back to the same details page.
     fn end_play(&mut self, via: &str) {
         let Mode::Playing(p) = std::mem::replace(&mut self.mode, Mode::Browse) else { return };
-        let Playing { player, engine, req } = *p;
+        let Playing { mut player, engine, req } = *p;
+        self.restore = player.take_fs_restore();
         drop(player);
+        // The stopper ends the play like the end of the title: name the cause (review N4).
+        let via = if via == "ended" && interrupt::interrupted() { "Ctrl-C" } else { via };
         finish_engine(engine, self.t0, req.id, via);
         interrupt::set_stopper(None);
         self.src.after_play(req.id);
         if req.title != req.id {
             self.src.after_play(req.title);
+        }
+        if via == "exit" || via == "Ctrl-C" {
+            // The program ends: no new catalog request (review N2).
+            return;
         }
         set_style(&self.ctx);
         // After the finish (it can take a while): its own time.
@@ -1918,7 +1981,7 @@ impl App {
     }
 
     fn input(&mut self, now: Instant, field_focused: bool) {
-        if matches!(self.mode, Mode::Starting(_)) {
+        if matches!(self.mode, Mode::Starting(_) | Mode::Waiting(_)) {
             // "準備播放…": only Esc (cancel); other keys wait for the playback screen.
             if self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
                 self.cancel_start("Esc", now);
@@ -2303,6 +2366,11 @@ impl eframe::App for App {
             }
         }
         self.check_interrupt(now);
+        if let Some(r) = &mut self.restore
+            && (!matches!(self.mode, Mode::Browse) || !r.poll(&self.ctx, now))
+        {
+            self.restore = None;
+        }
         let field_focused = self.model.page() == PageKind::Search && self.model.search.focus.is_none();
         self.input(now, field_focused);
 
@@ -2328,7 +2396,7 @@ impl eframe::App for App {
         {
             self.start_play(req, now);
         }
-        if matches!(self.mode, Mode::Starting(_)) {
+        if matches!(self.mode, Mode::Starting(_) | Mode::Waiting(_)) {
             let r = Rect::from_center_size(area.center(), Vec2::new(360.0, 72.0));
             ui.painter().rect_filled(r, 8.0, Color32::from_black_alpha(220));
             ui.painter().text(r.center(), Align2::CENTER_CENTER, "準備播放…\nEsc：取消", FontId::proportional(20.0), Color32::WHITE);
@@ -3042,6 +3110,20 @@ mod tests {
         fake_finish(arrived.expect("arrived before the cancel"));
         assert_eq!(count(&log, "start"), count(&log, "finish"));
         assert_eq!(count(&log, "release"), 1);
+    }
+
+    /// Review F1: the stopper is set before the Ctrl-C check, and a Ctrl-C seen there keeps the
+    /// playback screen closed.
+    #[test]
+    fn ctrl_c_when_start_ends() {
+        let order = std::cell::RefCell::new(Vec::new());
+        let open = open_after_start(|| order.borrow_mut().push("stopper"), || {
+            order.borrow_mut().push("check");
+            true
+        });
+        assert!(!open, "Ctrl-C before the screen: no screen");
+        assert_eq!(*order.borrow(), ["stopper", "check"]);
+        assert!(open_after_start(|| {}, || false), "no Ctrl-C: the screen opens");
     }
 
     /// N2: bad fail times in config.json are an error, not a panic.

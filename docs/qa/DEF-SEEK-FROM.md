@@ -35,3 +35,18 @@
 ## 原始資料
 
 `/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/deff.log` 與同目錄的 `deff/`（本機，沒有 commit）。
+
+## v0.2.0-rc.2 重測
+
+- **版本：** v0.2.0-rc.3（`0eea37a`）。沿用 v0.2.0-rc.2 的結果，rc.3 的差異只有 nfplay。下表的結果是 v0.2.0-rc.2（`e66788a`）的執行檔測得（pm 決定，`handoff/KICKOFF-pm.md`）
+- **執行檔：** `~/.local/bin/nfview-rc`（`~/.local/opt/nfplay/v0.2.0-rc.2/nfview`）
+- **日期：** 2026-12-14 17:46～18:02
+- **執行環境：** 主 tree 的 `tools/headless.sh`，聲音送 `nfnull`。
+- **結論：** PASS（條件 1、2）。
+
+| 項目 | 結果 | 證據 |
+|---|---|---|
+| 1 `from=` 都有數字 | PASS | `test-seek` 的 `[seek] target=` 行，`from=-` 0 行（rc.1 有） |
+| 2 其他欄位不變 | PASS | 連續跳轉時前 4 筆 `superseded=1`、`first_pts=-`，最後 1 筆有數字。`frame_ms`、`resume_ms` 照常有值 |
+
+原始資料：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc022/`（本機，沒有 commit）。

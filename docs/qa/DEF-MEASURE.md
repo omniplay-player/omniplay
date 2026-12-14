@@ -4,7 +4,7 @@
 - **版本：** main 的 `tools/measure.sh`（`28881f5`）
 - **日期：** 2026-12-14
 - **執行環境：** 主 tree。量測對象是 `yes > /dev/null`。13:41 的 load average 48.05、35.91、28.53。
-- **結論：** 條件 1、2、4 PASS。條件 3 的 `elapsed` 與中途結束 PASS。`cpu_avg` 是 78.8%，低於 95%。原因是 CPU 滿載，`yes` 分不到整顆核心，不是工具的錯誤。低負載時重量 1 次，結果補在下方。
+- **結論：** 條件 1、2、4 PASS。條件 3 的 `elapsed` 與中途結束 PASS。`cpu_avg` 是 78.8%，低於 95%。原因是 CPU 滿載，`yes` 分不到整顆核心，不是工具的錯誤。低負載重量 `cpu_avg` 99.9%，條件 3 PASS，見下方。
 
 ## 結果
 
@@ -21,4 +21,12 @@
 
 ## 低負載重量
 
-（load < 4 時補上。）
+- 17:42 經 `tools/lowload.sh --max 4 --hold 30` 量 10 s，`lowload=1`，`load_max` 3.48。執行檔是 main `ab7a4ea` 的 `tools/measure.sh`。
+- 結果：PASS。`cpu_avg` 99.9%，≥ 95%。
+
+```
+cpu_avg=99.9% cpu_max=100.6% pss_avg=0MiB pss_max=0MiB procs=1 secs=10 elapsed=10.1 samples=10 partial=0
+no yes left
+```
+
+- 高負載時的 78.8% 是 CPU 不足造成，不是工具的錯誤。條件 3 改判 PASS。

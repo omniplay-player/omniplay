@@ -190,3 +190,23 @@ qa 申請 8 次播放，計畫寫在 `handoff/G7-PLAY-qa.md`。lead 的意見：
   - qa 更正：`nflease.py run` 在 300 秒間隔內一律拒絕（含 catalog）。季數檢查改成 1 次獨立的 run（details 與 seasons 同一次，0 次 license），排在 b3b 之後、b4a 之前（約 15:58）。後面各項延後約 5 分鐘，仍在 16:57 前開始。lead 同意。
 - 16:2x qa 第 7 次播前通知（其他項目都做完，6 次 license 都釋放）。lead 已通知 coordinator，核准第 7 次：照 qa 的指令（nfview-rc，`NFVIEW_INJECT_NET_ERR=60:600:msl`，第 70 秒 q）。播完立刻 return，之後 30 分鐘不播，期間 lead 不 grant 新租約。
 - 16:30:11 第 7 次結束：結束碼 0，`license ok without license released`。這是第 7 次預期的結果（故意讓 release 失敗），不是缺陷。17:00:11 前不播，lead 不 grant。
+- 16:4x lead grant `DEF-SEARCH` 給 qa（50 分鐘）。只做 issue #81 的搜尋驗收：1 次 run，0 次 license。17:00:11 之前不開始。做完立刻 return。
+- 17:0x qa return `DEF-SEARCH`（issue #81 搜尋驗收，rc=0，0 次 license）。結果見 issue #81。
+- 17:0x qa 申請 `RC-v0.2.0`（`handoff/RC-v0.2.0-qa.md`，rc.2 的 11 次 run、11 次 license）：lead 同意，grant 90 分鐘。照 qa 表的順序，第 7 次最後，播前通知 lead，之後 30 分鐘不播。到期前 13 分鐘還沒開始的項目不播，return，通知 lead。第 8 次的 CPU 只記錄，不判定（量測不經 lowload，決定 53）。
+- 17:18 qa return `RC-v0.2.0`：第 1、2 次 PASS（都已 release），第 3 次（17:17:25）真實 E123，沒有取得 license，SIGINT 後結束碼 130。使用者正在試用 rc.2，名額可能被使用者的播放占用。lead 決定：
+  1. 17:35 後 qa 申請續租，lead grant 75 分鐘，從第 3 次開始，順序不變。續租的第 1 次又 E123 時停止，return，lead 在 18:00 後再試 1 次。
+  2. 第 3 次的 E123 是 rc.2 上的真實 E123：畫面訊息、沒有取得 license，可以當 REQ-PLAY-080 前半段的證據（rc.2）。續租的第 1 次成功取得 license，就是「名額空出後重新執行，10 秒內開始播放」的後半段（記錄從啟動到 `playing title` 的秒數）。qa 寫進 rc.2 報告，是否改判由 pm 決定。
+- 17:35 qa 續租 `RC-v0.2.0`（`handoff/RC-v0.2.0-qa.md` 最後一段）：lead 同意，grant 75 分鐘。從第 3 次開始，9 次 run、9 次 license，第 7 次最後（播前通知 lead）。續租第 1 次又 E123 就停止 return，lead 18:00 後再 grant 1 次。
+- 18:16:20 `RC-v0.2.0` 在 rc11 步驟結束：結束碼 -2（程序被 SIGINT 結束，沒有自己處理），`license ok without license released`，qa 已 return。這不是計畫中的 unreleased（第 7 次還沒播）。lead 決定：18:46:20 前不播；qa 先寫出 rc11 是哪一項、送訊號的時間點與 log 尾段，lead 判斷是 rc.2 的缺陷還是腳本問題，之後再決定第 7 次與剩下的項目。
+- 18:3x lead 決定（qa 問第 7 次與 2 個沒測到的項目要不要另發租約）：先不發。DEF-RC2-SIGINT（issue #86，swe-58）是 v0.2.0 的缺陷，修正後要出 rc.3。`docs/workflow/release.md` 規定「對舊 rc 的判定不算」，在 rc.2 上播的結果之後不能用。等 rc.3 出來，一張租約做：G7-NET2 第 1 項（0 次 license）→ G7-NET 第 2 項 → rc-2（DEF-CTRLC-UAF 條件 2）→ 第 7 次（最後，播前通知 lead）。rc.2 的其他結果能不能沿用到 rc.3，請 pm 決定。
+- 18:2x pm 決定 rc.3 可以沿用 rc.2 的結果（`handoff/KICKOFF-pm.md` 最後一節）。lead 核對 rc.3 的 diff（triage commit 992e1ba）：只改 `src/player.rs` 的 `install_signal_handler`、新增 `reclaim_signals`、mpv 啟動函式加 1 行，以及 `src/bin/nfplay.rs` 的 `test_play`。這些函式只有 nfplay 的程式呼叫（`src/netflix.rs:288`、`:320`，`src/bin/nfplay.rs:63`、`:100`）。nfview 不呼叫，`set_license_held` 沒有改。swe-58 的最終 diff 合併前由 review 再確認一次。
+- lead grant `RC-v0.2.0` 給 qa（40 分鐘），只播第 7 次（nfview-rc，rc.2）。18:46:20 之前不開始。播前通知 lead，lead 通知 coordinator。播完立刻 return，之後 30 分鐘不播。G7-NET 第 2 項、G7-NET2 第 1 項、rc-2 等 rc.3。
+- 18:40 platform 出 `v0.2.0-rc.3`（`0eea37a`，含 DEF-RC2-SIGINT）。`nfview-rc`、`nfplay-rc` 改指向 rc.3。qa 在第 7 次開始前停下，沒有播。
+- 18:40:50 lead revoke 後重新 grant `RC-v0.2.0` 給 qa，到 20:00。全部在 rc.3 播，順序：G7-NET2 第 1 項（0 次 license）→ G7-NET 第 2 項 → rc-2（DEF-RC2-SIGINT 驗收條件 3）→ 第 7 次（G7-PLAY、REQ-PLAY-092，預期 unreleased）。
+- 第 1 次 run 在 18:46:20 之後開始（rc11 的 unreleased 後 30 分鐘）。run 間隔照 `nflease.py` 的 300 秒。
+- 前 3 次任何一次出現非預期的 unreleased 或 E123：停止，立刻 return，通知 lead。第 7 次播前通知 lead，lead 通知 coordinator。第 7 次後 return，30 分鐘不播。
+- 18:46～19:08 qa 在 rc.3 播 n2、n9、rc9、rc11 與 sb（主 tree nfview，截圖拒絕）。license 都已釋放，沒有 E123。n9 沒測到，由 pm 判定，不重播。
+- 19:08 lead 核准第 7 次（nfview-rc，rc.3），19:13:16 後開始，已通知 coordinator。播完 return，之後 30 分鐘不播。
+- 19:14:45 第 7 次（rc.3 nfview-rc，REQ-PLAY-092）結束，exit 0，license 沒有釋放。這是預期結果（注入網路錯誤）。19:44:45 前不播 Netflix。
+- 22:47 lead grant `RC-v0.3.0` 給 qa（90 分鐘），照 `handoff/RC-v0.3.0-qa.md`：10 次 run，最多 9 次 license，rc.1 執行檔。沒有預期的 unreleased。停止條件照申請：E123、`LEASE WARN`、`license release failed`、license 沒有釋放、catalog 連續失敗 3 次，出現時停止、return、通知 lead。做完立刻 return。
+- 22:48 qa 的腳本第 1 步之前就停止（`lease deadline`），沒有播放，沒有用到 license，qa 已 return。可能原因：租約到期時間 00:17 跨過午夜，腳本把它當成今天的 00:17。lead 重新 grant 90 分鐘，內容不變。qa 改用 epoch 秒數計算到期時間後再開始。

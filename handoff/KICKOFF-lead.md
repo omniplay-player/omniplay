@@ -760,3 +760,565 @@ G3-VIDEO（swe-2，最後驗收中）─┬─> G3-SYNC（swe-5）──> G5
 
 - E123 訊息定稿：「同時播放的名額已滿（E123），無法播放。請停止其他裝置上的播放，再按「重試」。名額可能要幾分鐘才會釋放。仍然顯示這則訊息時，請再按一次「重試」。」
 - swe 名額 3/3，下一個空出的名額派 DEF-E123-MSG。派工單要 swe 列出沒有「重試」按鈕卻會顯示這則訊息的路徑。
+
+### lead 紀錄：G6-SEEK Redo 的重派方式（2026-12-14）
+
+- pm 判 G6-SEEK Redo（v0.2.0，跳轉時間超標，f628b37）。
+- TD-SEEK-LATENCY（swe-43，issue #57）只做研究與量測，不是修正。它完成後（`docs/perf/seek.md`），lead 從它列的改法中選 1 個，另開修正任務派 swe。
+- 修正合併後，qa 用 main 依 `docs/workflow/measure.md` 重測 G6-SEEK 的條件（判定量測一律經 `tools/lowload.sh`）。G6-SEEK 與修正任務排進下一版，由 pm 登錄目標版號。
+
+### lead 決定 54：沒有 DRM 的內容可以用 libav 解碼
+
+- 來源：使用者把「沒有 DRM 的內容能不能不走 CDM、改用 libav 直接解碼」交給 lead 與 sa 決定（coordinator 轉達，2026-12-14）。加密內容的界線不變。
+- 決定：可以，條件如下。
+  1. **只限完全沒有加密的串流。** 判斷依據是串流本身，不是服務名稱或設定：
+     - MP4／DASH：沒有 `pssh`、`tenc`、`sinf`、`encv`、`enca`，manifest 沒有 `ContentProtection`。
+     - HLS：沒有 `#EXT-X-KEY` 與 `#EXT-X-SESSION-KEY`，或它們的 `METHOD` 是 `NONE`。
+     - 判斷寫成 1 個函式，有單元測試。任何 1 項加密訊號出現，就只能走 CDM 的路徑。
+  2. **有加密的內容一律不用 libav 解密或解碼。** 包含非 DRM 的加密（HLS `AES-128`、`SAMPLE-AES`、ClearKey）。這些方式要程式自己拿到內容金鑰，違反「不取出金鑰」。遇到時判定「不支援」，顯示錯誤，不嘗試。
+  3. **不改道。** 服務對這部片提供的是加密串流時，CDM 路徑失敗就是失敗。不改用 libav，也不另外尋找不加密的串流來繞過。
+  4. **其他界線照舊：** 解碼後的畫面與音訊只留在程序記憶體中，不寫檔，不經管線送到其他程序。只接有正式授權的服務。
+  5. **廣告：** 服務在串流中插入的廣告（SSAI）照原樣播放。不移除、不跳過、不改寫廣告片段。
+- 影響：Tubi 等免費服務、YouTube 一般影片可以排研究。研究範本加 1 項：「每種內容的加密狀態，與判斷方式」。engine 要新增 libav 視訊解碼的路徑，列在第 1 個用到它的服務的開發任務裡，CPU 成本在該任務量測。
+- sa：修改 AGENTS.md 硬界線與需求的文字。`docs/multiservice/plan.md` 第 10 節由 lead 更新。
+- 補充（採用 sa 提案，`handoff/KICKOFF-sa.md`「sa 提案給 lead（沒有 DRM 的內容改用 libav 解碼）」）：
+  - 加密標示加上分段的 `senc`。manifest 與分段都要檢查。
+  - 整部片同一條路徑：只要有 1 個分段或 manifest 有加密標示，整部片走 CDM。Widevine 內容開頭不加密的分段（clear lead）也走 CDM，不改走 libav。播放中不切換路徑。
+  - 不把分段存到磁碟。
+  - log 的 `[video]` 行印 `path=cdm` 或 `path=clear`（採用這個名稱），qa 與 review 用它檢查。
+  - 相依套件：沿用現有的 libav 繫結，不加新套件，不加 feature flag。判斷函式與 `path=` 欄位是 engine 的一般功能，不依服務開關。
+  - AGENTS.md 的文字採用 sa 的建議文字。
+
+### lead 紀錄：研究任務佇列（2026-12-14）
+
+- 派工順序（swe 名額空出時，依序取第 1 個沒有相依的任務）：
+  1. D0（Disney+，0.4.0，也是研究範本的來源）。
+  2. P0（Netflix 設定檔，0.4.0）。
+  3. TD-MULTISRC（0.4.0，等 DEF-SUB-BG、DEF-RELEASE-LOG 合併）。
+  4. R-prime → R-hbomax → R-viki → R-tubi → …（依 `docs/multiservice/roadmap.md` 3.2 節，一次最多 1 個，等 D0 完成、研究範本寫好才開始）。
+- v0.3.0 的任務（G6-SEEK-FIX2 等）永遠排在這個佇列前面。
+
+### lead 決定 55：平台 DRM 的硬界線
+
+- 來源：使用者要做全原生 player（coordinator 轉達，2026-12-14）。pm 要求 lead 與 sa 改界線：平台 DRM（MediaDrm、FairPlay、PlayReady、EME）把解密後的資料送進平台的受保護解碼器，和現在的「影片只走 CDM `DecryptAndDecodeFrame`」不同。規畫見 `docs/platforms/plan.md`。
+- 決定：允許平台 DRM，條件如下。
+  1. **加密影片只走 2 種路徑：**
+     - Widevine CDM 函式庫的 `DecryptAndDecodeFrame`（Linux 現況；Windows、macOS 如果研究可行）。
+     - 平台的受保護播放管線：Android 的 MediaDrm 加 MediaCodec（MediaCrypto）或 Media3；Apple 的 AVContentKeySession 加 AVPlayer；Windows 的 Media Foundation 加 PlayReady；Tizen、webOS 的 EME 加 `<video>`；Roku 的平台播放器。
+  2. **不用會把解密後的樣本交回程式的 API。** 例如 Android `MediaDrm.CryptoSession` 的解密函式、CDM 的影片只解密路徑。
+  3. **不偽造身分。** 不偽造官方 App 的 App id、簽章或憑證，不偽造裝置資訊、安全等級、VMP 簽章。服務的 license 伺服器拒絕時，該平台判定不可行。
+  4. **其他界線照舊：** 不取出、不印出、不儲存金鑰。程式拿到的解碼後畫面只留在本程序記憶體中（路徑 B、C 的畫面不會回到程式）。介面不放商標。沒有加密的內容照 lead 決定 54。
+- sa：修改 AGENTS.md 硬界線與需求的文字。lead 的規畫寫在 `docs/platforms/plan.md` 第 3 節。
+- 補充（使用者，2026-12-14）：Linux 優先。Linux player 的任務（v0.3.0、v0.4.0、多服務、設定檔）永遠排在平台研究前面。其他 9 個平台的 `X0-<平台 id>` 依市佔率由高到低，順序以 pm 更新的 roadmap 與 `docs/platforms/plan.md` 為準。研究名額照 pm 的決定（`R-*` 與 `X0-*` 是否共用）。
+- 更新（pm，57c5140）：研究名額 2 個，不共用：服務研究 1 個（D0、P0、`R-*` 依序），平台研究 1 個（`X0-android` → `X0-ios` → `X0-windows` → `X0-androidtv` → `X0-firetv` → `X0-tizen` → `X0-macos` → `X0-webos` → `X0-roku` → `X0-tvos`）。研究名額也占 swe 名額（最多 3 個）。swe 名額空出時，開發任務優先（G6-SEEK-FIX2、TD-MULTISRC 等），沒有可派的開發任務時才派研究，同時最多 1 個服務研究、1 個平台研究。
+
+### lead 決定 56：「不偽造身分」的範圍，與現有 Linux 路線的關係
+
+- 來源：coordinator 要求釐清（2026-12-14）。現況：`src/msl.rs:18` 的 `UA` 是 Linux 上的 Chrome（`X11; Linux x86_64 ... Chrome/108`）。ESN 用網站給網頁用戶端的前綴，後段是每次握手新產生的亂數（`src/msl.rs:305`），和瀏覽器的做法相同。CDM 是 Chrome 在 Linux 上的 Widevine CDM，沒有修改，安全等級 L3。
+- 判定：**現有 Linux 路線不算偽造身分。** 理由：
+  1. 本程式實作的是網頁用戶端的公開協定，用的是網頁用戶端的 CDM。服務看到的身分（Linux 上的 Chrome、網頁 ESN、L3 CDM）和實際的執行環境一致。
+  2. 裝置證明（CDM 的憑證與 license 請求的簽章）由未修改的 CDM 自己產生，本程式不碰。
+  3. 服務依這個身分給的條件（例如 Linux 網頁版的解析度上限）照單全收。
+- 界線的範圍：
+
+| 可以 | 不可以 |
+|---|---|
+| 使用服務網頁用戶端的公開協定（瀏覽器實際送出的請求格式）。 | 假冒官方 App：App id、App 簽章或憑證、App 專用的 API 金鑰或端點身分。 |
+| 使用未修改的 CDM 或平台 DRM。裝置證明由它們自己產生。 | 修改 CDM 或平台 DRM、竄改它們的輸出，或偽造 VMP 簽章。 |
+| User-Agent 寫實際使用的瀏覽器家族與實際的作業系統。用 Chrome 的 CDM 時寫 Chrome。在 Linux 上執行時寫 Linux。 | User-Agent 或其他欄位宣稱不同的作業系統或瀏覽器，換取較高的解析度或不同的待遇（例如在 Linux 上宣稱 Windows 或 Edge）。 |
+| ESN 用服務給該類用戶端的前綴，後段照該用戶端的規則產生。 | 使用其他裝置類型、特定型號或認證裝置的 ESN 前綴（例如電視、Android 裝置的前綴）。 |
+| 原生平台（Android、Apple 等）：照該平台瀏覽器的公開協定與平台 DRM，身分欄位寫實際的作業系統。服務只接受官方 App 時，判定不可行。 | 宣稱較高的安全等級、HDCP 等級或裝置能力。 |
+
+- `UA` 的版本號（Chrome 108）只是相容性用的字串，不影響身分類別。之後更新版本號可以，作業系統與瀏覽器家族不可以改。
+- sa：把上表寫進 AGENTS.md 硬界線（精簡成 2～3 行並引用本決定）與 `docs/requirements/platforms.md` 的共通界線。
+- 確認（回覆 sa，914403f）：sa 寫進 AGENTS.md 與 REQ-XPL-025 的解釋，lead 確認採用，「待 lead 確認」可以移除。
+- 「串流規格不超過網頁用戶端在該平台能取得的規格」的意思（lead 定義）：
+  - 判斷對象是**用戶端宣告的能力**，也就是 manifest 請求的 `profiles`。不宣告該平台的網頁用戶端沒有的編碼能力（例如 Linux 上的 Chrome 沒有 HEVC、HDR、AV1 高階、Dolby 多聲道）。
+  - 伺服器依這個身分回傳的串流與 license，照單全收。伺服器給哪個解析度，就是服務對這個身分的決定，不算超過。程式不為了更高解析度改宣告能力或身分。
+  - 官方網頁介面自己加的限制（例如畫面上的畫質選單）不是 license 規則，不在這條範圍內。
+- 現況核對：`src/msl.rs:469-475` 的 `profiles` 是 H.264 main 與 high（到 L4.0）、VP9 profile 0、HE-AAC 雙聲道、`webvtt-lssdh-ios8`、BIF。和參考實作在 Linux 上的預設組合相同（`docs/player/msl.md` 8.3 節：VP9 profile 2、HEVC、AV1 關閉），都是 Linux 上 Chrome 能解碼的格式。沒有宣告 HEVC、HDR、AV1、多聲道。`src/netflix.rs:396` `MAX_HEIGHT = 1080` 是從伺服器回傳的串流中選擇的上限，不是宣告。結論：Linux 版在範圍內。
+- 之後新增 `profiles`（例如 AV1、多聲道）前，先確認 Linux 上的 Chrome 也宣告這些能力，寫進派工單，review 檢查。
+
+### lead 紀錄：nfperf.lock 被 sccache server 占住（2026-12-14 18:2x）
+
+- 現象：所有量測卡在等 `nfperf.lock`。`/proc/locks` 的持有者 pid 23721 已經結束，但 sccache server（pid 50018）的 fd 3 指向這個鎖，鎖一直沒有釋放。swe-58 回報（swe-58 scratchpad `nfperf-lock-leak.md`）。
+- 根因：有人用 `flock ~/.cache/nfperf.lock cargo build` 包住 build（swe-42 的 `progress3.md`：「build 包在 `flock nfperf.lock` 裡」）。`flock <檔案> <指令>` 預設把鎖的 fd 留給指令。cargo 啟動的 sccache server 變成常駐程序，繼承了這個 fd，所以 build 結束後鎖仍在。`tools/lowload.sh` 已經對指令關閉鎖的 fd（`{lfd}>&-`），沒有這個問題。
+- 處理：等目前的 build 結束後，lead 執行 `sccache --stop-server`，再從沒有鎖 fd 的環境用 `SCCACHE_IDLE_TIMEOUT=0` 啟動常駐的 sccache server，之後的 build 共用它，不會在鎖底下產生新的 server。
+- 規則（補充決定 51）：
+  1. build 不拿 `nfperf.lock`。build 前只檢查：`flock -n ~/.cache/nfperf.lock true`，失敗就等。
+  2. 量測一律用 `tools/lowload.sh`。不要直接用 `flock <檔案> <指令>`；非用不可時加 `-o`（`flock -o`，執行指令前關閉鎖的 fd）。
+  3. 舊派工單寫的 `flock ~/.cache/nfperf.lock <指令>` 改成 `tools/lowload.sh -- <指令>`。
+
+### lead 決定 57：TD-ONEBIN（nfplay 併入 nfview）的版本、拆分與指令去留
+
+背景：使用者決定合併成 1 個執行檔（coordinator 轉達，2026-12-14，backlog TD-ONEBIN 列）。
+
+**版本：** 0.4.0。0.3.0 範圍已凍結。0.3.0 切線前，可以先開發、審查。
+
+**指令去留：**
+- `login`：搬進 nfview，指令是 `nfview login`。M5 的重新登入也用它。
+- mpv 播放指令（`play` 與 `test-play`）：移除。nfview 的 `play` 已經是產品的播放路徑。mpv 路徑重複處理 license 與訊號（DEF-RC2-SIGINT 是例子），維護成本高。
+- 移除 mpv 播放，連帶移除 `src/player.rs` 的 libmpv 程式（`#[link(name = "mpv")]`、`play`、`initialize`、`reclaim_signals` 等）。nfview 仍在用的部分保留，例如 `set_license_held`、`spawn_cdm`。swe 用 `rg` 確認呼叫點。
+- POC 測試指令（`test-license`、`test-decrypt`、`probe`、`bench`）：只給開發用。檔案改名為 `src/bin/nfpoc.rs`，執行檔名稱是 `nfpoc`。release 不安裝 `nfpoc`。
+- `nfplay`：0.4.0 只留相容外殼，release 安裝成 `~/.local/bin/nfplay`。
+  - `nfplay login`：印 1 行提示「改用 nfview login」，再執行 `nfview login`。
+  - 其他子指令：印 1 行提示（改用 nfview 的哪個指令），結束碼 2。
+  - 移除外殼的版本由 pm 決定，lead 建議 0.5.0。
+  - 外殼用 shell 腳本，由 `tools/release.py` 產生。不另外寫 Rust 執行檔。
+
+- nfview 現有的 `test-*` 指令留在 nfview。說明分 2 段：第 1 段只列使用者指令（`login`、`browse`、`play`、`catalog`），第 2 段標「開發用」，列 `test-*`。
+
+**和 sa 需求的對應（`docs/requirements/cli.md`，ea69c5b）：**
+- REQ-CLI-010：照上一項分 2 段，TD-ONEBIN-SPLIT 做。
+- REQ-CLI-011 的移除清單：nfplay 的 `play`、`test-play`。其他指令的去處：`login` 到 `nfview login`。`test-license`、`test-decrypt`、`probe`、`bench` 到開發用執行檔 `nfpoc`。
+- REQ-CLI-021、022：不適用（目錄沿用）。
+
+**資料目錄：** 0.4.0 不搬。
+- `~/.config/nfplay/`（cookie、MSL 金鑰）與 `~/.local/share/nfplay/cdm` 的路徑不變。搬移有讓使用者重新登入的風險，好處只有名稱一致。
+- nfview 自己的新設定照舊放 `~/.config/nfview/`，例如 `services.json`。
+- 之後要搬時另開任務。做法：新位置沒有、舊位置有，就搬過去。
+
+**拆分（依序，每項 1 個 swe）：**
+1. **TD-ONEBIN-LOGIN**：新增 `src/bin/nfview/commands/login.rs`，呼叫 `netflix::login`。`docs/usage.md` 寫 `nfview login`。這一步不改 `nfplay login`。
+2. **TD-ONEBIN-SPLIT**：依賴 1。
+   - `src/bin/nfplay.rs` 改名為 `src/bin/nfpoc.rs`，刪掉 `login`、`play`、`test-play`。
+   - 刪掉 `netflix.rs` 的 mpv 播放入口與 `player.rs` 的 libmpv 程式。
+   - nfview 的行為不變：`tools/regress.sh` 全部 PASS。`cargo test` 只少掉已刪功能的測試，PR 列出清單。
+3. **TD-ONEBIN-TOOLS**：依賴 2。
+   - `tools/release.py`：`BINS` 只留 `nfview`。產生 `nfplay` 外殼。`-rc` 連結只留 `nfview-rc`，`nfplay-rc` 也換成外殼。
+   - `tools/nflease.py`：核准訊息的播放指令改成 `nfview play <id>`。
+   - `tools/hooks/display_guard.py`：`NETFLIX` 規則改成比對 `nfview(-rc)? play <Netflix id>`。公開測試內容不需要租約。
+   - `docs/usage.md`。
+   - `AGENTS.md` 的 nfplay 字樣：coordinator 修改，lead 列出要改的行。
+
+**和其他任務的順序：**
+- M5 依賴 TD-ONEBIN-LOGIN。
+- TD-ONEBIN-SPLIT、TD-ONEBIN-TOOLS 和 TD-MULTISRC 改的檔案不同，可以並行。
+- TD-ONEBIN-LOGIN 排在 TD-MULTISRC 之後的下一個空名額。
+
+**對 qa 測試項目的影響：** mpv 播放移除後，下列 rc 套件項目改用 nfview 或刪除，由 pm 與 qa 決定：
+- DEF-CTRLC-UAF 條件 2。
+- DEF-EXIT-SEGV。
+- DEF-RC2-SIGINT。
+- G7-NET、G7-NET2 的 nfplay 項目。
+
+nfview 的 Ctrl-C 與 license 釋放仍要測。
+
+**決定 57 補充（回覆 sa，1feda52）：瀏覽頁進入播放也要租約**
+
+- 現況：`display_guard.py` 的 `NETFLIX` 規則只比對 nfplay 的 play。nfview 用真實帳號播放（`play <Netflix id>`，或 `browse` 不加 `--fake` 再選片）都不經過租約檢查。這是現有的漏洞，不是 TD-ONEBIN 才有。
+- 決定：TD-ONEBIN-TOOLS 的 `NETFLIX` 規則比對以下 2 種指令（含 `-rc`）：
+  1. `nfview play <id>`，`<id>` 不是公開測試內容。
+  2. `nfview browse`，沒有 `--fake`。
+- `browse --fake` 與 `test-*` 不需要租約。
+- 規則要有測試：上面 2 種指令擋下，`browse --fake`、`test-play` 放行，經 `nflease.py run --` 的指令放行。
+- TD-ONEBIN-TOOLS 合併前，qa 用真實帳號執行 `nfview browse` 時照舊先申請租約。這條已是 AGENTS.md 的規則，不另外改。
+
+### lead 決定 58：TD-RENAME（改名 omniplay）的拆分、目錄搬移，與 TD-ONEBIN 的合併
+
+背景：使用者決定改名為 omniplay（coordinator 轉達，2026-12-14，backlog TD-RENAME 列，e8225af）。本決定取代決定 57 的「資料目錄」一節與拆分一節。決定 57 的指令去留不變，只把 `nfview` 換成 `omniplay`。
+
+**名稱對照（0.4.0 起）：**
+- crate（package 與 lib）：`nfplay` 改成 `omniplay`。程式碼的 `use nfplay::` 改成 `use omniplay::`。
+- 使用者執行檔：`omniplay`。原始碼目錄 `src/bin/nfview/` 改成 `src/bin/omniplay/`。
+- 開發用執行檔：`nfpoc`，照決定 57，不安裝。
+- 指令：
+  - `omniplay` 不帶參數：選片畫面（現在的 `browse`）。`omniplay browse` 保留為同義指令。
+  - `omniplay play <網址或 id>`：依網址選服務。目前只認 Netflix 的網址（`/watch/<id>`、`/title/<id>`）。只給數字 id 時當作 Netflix，和現在相容。不認得的網址印 1 行錯誤，結束碼 2。
+  - `omniplay login <服務>`：目前只有 `netflix`。沒給服務或服務不認得時，列出可用的服務，結束碼 2。
+  - 說明分 2 段：使用者指令、開發用（`test-*`）。
+- 給使用者的環境變數改成 `OMNIPLAY_` 開頭，例如 `OMNIPLAY_SUB_BG_OPACITY`。舊名稱（`NFVIEW_SUB_BG_OPACITY`）到 RMSHELL 之前仍有效，新舊都有時用新的。
+- 開發與測試用的環境變數（`NFVIEW_FAKE_*`、`NFVIEW_INJECT_*`、`NFVIEW_UI_SCRIPT` 等）不改名。理由：qa 腳本、regress 與文件大量使用，改名沒有使用者價值。
+- log 的字串不改，`tools/regress.sh` 的比對照舊。
+- `tools/nflease.py` 的狀態目錄 `~/.local/state/nfplay` 不改（開發工具，使用者看不到）。
+
+**資料目錄：搬移（取代決定 57）。** 方法是同一檔案系統內的 `rename`，加舊路徑的符號連結。不複製，不讀內容。
+
+| 舊路徑 | 新路徑 |
+|---|---|
+| `~/.config/nfview/`（如果存在） | `~/.config/omniplay/` |
+| `~/.config/nfplay/`（cookie、MSL 金鑰） | `~/.config/omniplay/netflix/` |
+| `~/.local/share/nfplay/`（含 `cdm`） | `~/.local/share/omniplay/` |
+| `~/.cache/nfview/`（海報、目錄快取） | `~/.cache/omniplay/`，不搬，舊快取留著，重新下載 |
+
+（都以 `XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_CACHE_HOME` 為準。）
+
+規則：
+1. 啟動時檢查，依表格順序做。新路徑不存在、舊路徑是真的目錄（不是符號連結）時才搬。
+2. 搬完在舊路徑建符號連結，指向新路徑。v0.2.0、v0.3.0 的執行檔與 rc 經連結照常使用，不需要重新登入。
+3. 新舊路徑都存在時，用新路徑，stderr 印 1 行警告，不合併。
+4. `rename` 失敗時（例如 `EXDEV`、權限），繼續用舊路徑，stderr 印 1 行警告。
+5. 權限不變（`rename` 保留 600 與 700）。
+6. log 只記結果，例如 `migrate config ok` 或 `migrate config skipped reason=...`。不記檔名以外的內容，不讀檔案內容。
+7. 測試用暫時目錄當 `HOME` 與 `XDG_*`，放假的檔案。不碰真的 `~/.config/nfplay/`。
+
+觸發搬移的指令（REQ-CLI-055）：`omniplay` 的每個指令啟動時都先做搬移檢查，含外殼轉過來的執行。`nfpoc` 不搬移，路徑用「新路徑存在就用新的，否則舊路徑存在就用舊的，都沒有就用新的」。
+
+搬移的時機：qa 第 1 次用 0.4.0 的 rc 時會搬真的目錄。qa 在那之前確認沒有正在播放的程序。
+
+**拆分（0.4.0，取代決定 57 的拆分）：**
+
+| 任務 | 內容 | 依賴 |
+|---|---|---|
+| TD-RENAME-CRATE | crate、執行檔、`src/bin/omniplay/` 改名，`use` 路徑、視窗標題與 app id。不改行為。機械式修改。 | 無 |
+| TD-RENAME-CLI | 取代 TD-ONEBIN-LOGIN。`login <服務>`、`play <網址>`、不帶參數進選片畫面、說明分 2 段、`OMNIPLAY_` 環境變數。 | CRATE |
+| TD-ONEBIN-SPLIT | 照決定 57：`nfpoc`、移除 mpv 播放與 libmpv。說明分 2 段移到 CLI。 | CRATE |
+| TD-RENAME-DIRS | 上面的目錄搬移。 | CRATE |
+| TD-ONEBIN-TOOLS | 照決定 57 與補充，名稱改成 omniplay。見下方。 | CLI、SPLIT、DIRS |
+| TD-ONEBIN-RMSHELL（0.5.0） | 併入 `nfview` 外殼的移除：`nfplay`、`nfplay-rc`、`nfview`、`nfview-rc` 都移除。舊路徑的符號連結保留，另由 pm 決定何時移除。 | 0.5.0 |
+
+TD-ONEBIN-TOOLS 的範圍：
+- `tools/release.py`：安裝到 `~/.local/opt/omniplay/<版本>/`，連結 `~/.local/bin/omniplay`、`omniplay-rc`。外殼：`nfplay`、`nfplay-rc`、`nfview`、`nfview-rc`。
+  - `nfview` 外殼印 1 行提示，再用相同參數執行 `omniplay`。
+  - `nfplay login` 外殼執行 `omniplay login netflix`。nfplay 其他子指令照決定 57，提示後結束碼 2。
+  - 已安裝在 `~/.local/opt/nfplay/` 的舊版不搬。
+- `tools/nflease.py`、`tools/hooks/display_guard.py`：比對 `omniplay`，也比對外殼名稱。決定 57 補充的租約規則照舊。
+- `tools/headless.sh`、`tools/regress.sh`、`tools/measure.sh` 的範例與預設路徑。
+- `docs/usage.md`。
+- 不改：`docs/requirements/`（sa）、`AGENTS.md`（coordinator）、舊的報告與交接單（歷史紀錄）。lead 派工時列出 AGENTS.md 要改的行。
+
+**和其他任務的順序：**
+- TD-RENAME-CRATE 是 0.4.0 的第 1 個程式任務，下一個空名額就派。檔案改名會和其他開著的分支衝突，所以範圍只限機械式修改，要快做快合。
+- TD-MULTISRC 在 CRATE 合併後才派，從改名後的 main 開分支。
+- M5 依賴 TD-RENAME-CLI（原本依賴 TD-ONEBIN-LOGIN）。
+- 0.3.0 的任務（目前開著的 TD-PSS-BUDGET、TD-SEEK-LATENCY、G6-SEEK-FIX2）不受影響。0.3.0 切線早於 CRATE 合併時沒有衝突。CRATE 早合併時，0.3.0 的修正要 cherry-pick 到 `release/v0.3.0`，platform 解衝突。
+- GitHub repo 改名：v0.2.0 promote 後，platform 通知 lead，lead 通知 coordinator。
+
+**對 sa 的需求：**
+- sa 已寫 REQ-CLI-050～058（5021fb2）。REQ-CLI-055 適用（搬移）。
+- REQ-CLI-055 照上面的搬移規則與觸發指令補驗收：符號連結、新舊都存在、`rename` 失敗 3 種情況。
+- 050～058 沒有涵蓋的項目請補：`play <網址>` 的網址判讀與錯誤、`OMNIPLAY_` 環境變數與舊名稱相容、`nfview` 外殼轉送參數。已涵蓋的不用重寫。
+
+**決定 58 補充（repo 改名後，2026-12-14）：** coordinator 已把 repo 改成 `wusung/omniplay`，也改了工具裡的 repo 名稱。剩下的 `netflix-player` 字樣只在 `tools/release.py`（第 2 行說明、第 292 行壓縮檔名稱）。這 2 處併入 TD-ONEBIN-TOOLS，壓縮檔名稱改成 `omniplay-<tag>-x86_64-linux.tar.gz`。已出版的 v0.2.0 壓縮檔不改名。直接下 gh 指令時加 `-R wusung/omniplay`。
+
+### lead 決定 59：D0 結論的處理與 D1 的前提
+
+背景：D0（issue #91，PR #92 review PASS，head 248ee07）的結論是「有條件可行」。主要工作是 HLS 與網頁用戶端的協定確認。不需要只解密的影片路徑，也不需要偽造身分。
+
+**1. 公開的 `cbcs` 測試內容可以用。**
+- D0 3.3 節的 Axinom 測試內容（shaka-player `assets.js` 列出的 Multi-DRM CBCS）算公開測試內容，和 Sintel 同等級。開發測試可以用。
+- 它的測試 token 是公開值。用到時登錄在 `src/testcontent.rs`，不寫進 log。
+- license 請求只送到 Axinom 的測試伺服器，不送到任何串流服務。
+- 截圖 `shot=` 照公開測試內容的規則，可以用。
+
+**2. D1 的身分條件（決定 56、REQ-XPL-025）。**
+- User-Agent 與 `x-bamsdk-*` 平台字串宣告 Linux 上的 Chrome。
+- 不用 D0 0.2 節列出的 Android TV 的 client id、UA、裝置與 App id。
+- 網頁用戶端在 Linux 只給 480p 時照樣接受，不改宣告的作業系統或裝置。
+
+**3. 實測 T1、T2、T4 由使用者在自己的 Chrome 做。**
+- 這 3 項要開 Disney+ 網頁版。T2、T4 要帳號。agent 不送請求到 Disney+ 的網域，所以交給 coordinator 請使用者做。
+- 只記名稱與結構（網址路徑、header 名稱、欄位名稱、`METHOD`、`EXT-X-MEDIA` 的 `TYPE`、`CODECS`、`LANGUAGE`）。不記 API 金鑰、token、cookie、email 的值。
+- T2 的 `METHOD` 是 `SAMPLE-AES`（`cbcs`）時，T5 變成 D1 的前提。
+
+**4. D1 的拆分方向（T1、T2 結果出來後定案）。**
+- D1-HLS：engine 加 HLS 解析與分段下載，`cbcs` 路徑用 Axinom 內容測試（T5）。不需要帳號，可以最先做。
+- D1-LOGIN：`omniplay login disney`，token 更新。依賴 TD-RENAME-CLI 與 T1。
+- D1-CATALOG：目錄 API 接到 TD-MULTISRC 的 `Source`。依賴 TD-MULTISRC。
+- D1-PLAY：播放、license、release、進度回報。依賴 D1-HLS、D1-LOGIN。
+- Disney+ 設定檔：依 plan.md 第 8 節，接到 P1 的共用選單。
+- 只支援無廣告方案（D0 判定 SGAI 不支援，決定 54 不跳過廣告）。
+
+**5. 研究範本。** D0 合併後，lead 把 9 個問題與第 12 節的實測表整理成 `docs/multiservice/research-template.md`，之後的 `R-<服務>` 照它做。
+
+**決定 59 補充：** D1-HLS 在 TD-RENAME-CRATE 合併後派。理由：要新增 `src/bin/nfview/commands/` 的測試指令，和 CRATE 的目錄改名衝突。
+
+### lead 決定 60：D1-HLS 的公開測試內容與開發指令（回覆 sa，a2893d4）
+
+來源：shaka-player `demo/common/assets.js`（commit `052bd0cd8c43`）。lead 已讀過 2 份主播放清單與 1 份分段清單（只讀播放清單，沒有下載分段或 license）。
+
+**1. HLS `cenc` 內容（REQ-DSN-022、023、025）：Angel One**
+- 主播放清單：`https://storage.googleapis.com/shaka-demo-assets/angel-one-widevine-hls/hls.m3u8`。
+- license：`https://proxy.uat.widevine.com/proxy`（Widevine 的公開測試伺服器，不需要 token）。
+- 內容特性：
+  - `METHOD=SAMPLE-AES-CTR`（`cenc`），Widevine `pssh` 在 `EXT-X-KEY` 的 data URI。
+  - 前 2 個分段沒有加密，接著 `EXT-X-DISCONTINUITY` 與 `EXT-X-KEY`。依決定 54，這是 clear lead，整部片走加密路徑，沒有加密的分段也走 CDM。
+  - `EXT-X-MAP` init 分段，每個分段 4 秒。
+  - 6 條音軌（含 6 聲道）、4 條 WebVTT 字幕（`SUBTITLES` 群組，分段的 `.vtt`）。
+- 用途：分段下載、`EXT-X-DISCONTINUITY` 的時間軸、跳轉、字幕合併。
+
+**2. HLS `cbcs` 內容（REQ-DSN-024，研究文件 T5）：Axinom**
+- 主播放清單：`https://media.axprod.net/TestVectors/MultiKey/Cmaf_h264_1080p_cbcs/manifest.m3u8`（D0 寫的是同一份內容的 `manifest.mpd`，HLS 版也公開）。
+- license：`https://drm-widevine-licensing.axprod.net/AcquireLicense`，要帶 `assets.js` 第 936 行起 `setExtraConfig` 裡的公開測試 token。
+- 內容特性：
+  - `METHOD=SAMPLE-AES` 加 Widevine `pssh`（`cbcs`）。多金鑰。
+  - `EXT-X-BYTERANGE`：單一檔案，用範圍取分段。每個分段 6 秒。
+- 用途：`cbcs` 的 `DecryptAndDecodeFrame` 驗證、`EXT-X-BYTERANGE`。
+
+**3. 登錄方式**
+- D1-HLS 的 swe 在 `src/testcontent.rs` 加 2 組常數（主播放清單網址、license 網址，Axinom 另加 token）。token 從 `assets.js` 複製，不寫進 log。
+- 2 組都算公開測試內容（決定 59 第 1 點），可以用 `shot=`。
+
+**4. 開發指令**
+- 新增 `test-hls <cenc|cbcs> [秒數]`，檔案 `src/bin/omniplay/commands/test_hls.rs`（TD-RENAME-CRATE 合併後的路徑）。lead 派工前建好空檔與 `commands/mod.rs` 的清單項目。
+- 播放與跳轉沿用 `test-play`、`test-seek` 的 `NFVIEW_UI_SCRIPT` 與 log 格式。
+- 一律經主 tree 的 `tools/headless.sh` 執行。
+- REQ-DSN-024 寫的「`test-video` 的 `cbcs` 版本」改成 `test-hls cbcs`。
+
+### lead 決定 61：X0-android 結論的處理
+
+背景：X0-android（issue #95，PR #96 review PASS，head 175bbe9）的結論是「要實測，預期不可行」。Netflix 與 Disney+ 的網頁版都不在 Android 瀏覽器播放，所以 Android 上沒有網頁用戶端的身分可以用（決定 56、REQ-XPL-025）。DRM 路徑、元件、建置、側載都可行。
+
+**1. T1 由使用者在自己的手機做。**
+- 內容：在手機的 Chrome 開 Netflix 網站，登入後播 1 部電影 30 秒，記下畫面（播放、要求下載 App、錯誤碼）。
+- 會取 license，所以要租約。使用者做之前經 coordinator 向 lead 申請，lead 發給 coordinator 的 pane。播完確認 license 已釋放。
+- 不記 ESN、cookie、token 的值。可以播放時，只記 ESN 的字首與 manifest 的 profiles 名稱。
+- Disney+ 版的 T1 等 Disney+ 帳號與租約工具（M4）準備好再做。
+
+**2. T1 之前不派 Android 的開發任務**（`X1-android-*`、`TD-CORE-SPLIT`）。T1 證實不能播放時，pm 依 REQ-XPL-002 記錄 Android 不可行。
+
+**3. 音訊的解讀（review 注意事項 1）：** Media3 的 `MediaCodecAudioRenderer` 在本程序把 PCM 交給 `AudioTrack`，符合硬界線。這和 Linux 版音訊走 CDM `Decrypt` 再用 libav 解碼相同：解密後的音訊只留在本程序記憶體中。程式碼 review 要檢查：沒有 `AudioProcessor` 或其他攔截 PCM 的程式，沒有寫檔或送到其他程序。
+
+**4. 安全等級（review 注意事項 2）：** 不主動用 `openSession(int)` 降到 L3。用裝置的預設等級。
+
+**5. 其他平台的研究照原順序。** 下一個平台研究是 `X0-ios`。iOS 的 Safari 有網頁版，研究先查 Safari 的網頁用戶端能不能播放與用的 DRM（FairPlay）。
+
+### lead 決定 62：X0-ios 結論的處理（研究的 L1、L2 與 SAMPLE-AES 的解讀）
+
+背景：X0-ios（issue #97，PR #98 review PASS，head b6241c7）的結論：iPhone 預期不可行，iPad 要實測、有條件可行。Netflix 的串流是 fMP4，不是 HLS，所以 iOS 要用做法 A（本機產生 HLS 播放清單給 AVPlayer）或做法 B（`AVSampleBufferDisplayLayer`）。
+
+**1. L1：iPad 不用 Mac 的 User-Agent。**
+- iPad 的 Safari 預設送出 Mac 的 User-Agent。本專案的 App 不是 Safari，照抄這個字串就是宣稱 macOS，違反決定 56 與 REQ-XPL-025。
+- User-Agent 只寫 iPadOS 的字串（「要求行動版網站」的格式）。T1-A 證實這個字串不能播放時，iPad 判定不可行。
+
+**2. L2：做法 B 算決定 55 的受保護播放管線。**
+- 條件：
+  - 送入 `AVSampleBufferDisplayLayer` 與 `AVSampleBufferAudioRenderer` 的樣本是加密的，金鑰由 AVContentKeySession 交給系統。
+  - 不用任何讀回畫面或 PCM 的 API。
+- 理由：解密與解碼都在系統中，畫面與聲音不回到本程序。這和 Android 的 MediaCodec 輸出到 Surface 同類。
+- 順序：X1 的探測任務先試做法 A。做法 A 失敗時才用做法 B。
+
+**3. HLS `SAMPLE-AES` 的解讀。**
+- AGENTS.md「HLS `AES-128`、`SAMPLE-AES` 與 ClearKey 也算加密，判定不支援」限制的是播放器自己拿金鑰解密。
+- 金鑰由平台 DRM 處理時（FairPlay 的 `skd://` 經 AVContentKeySession，或 Widevine 的 `KEYFORMAT` 經 CDM `DecryptAndDecodeFrame`），走決定 55 的 2 種路徑之一，不在這條限制內。REQ-DSN-022 的判定規則（`SAMPLE-AES` 加 Widevine `KEYFORMAT` 是 `cbcs`）也是這個意思。
+- 請 coordinator 在 AGENTS.md 該行補上「播放器自己處理金鑰的」這個限定。
+
+**4. T1-A、T1-P 由使用者在自己的裝置做**（照決定 61）。經 coordinator 向 lead 申請租約，只記畫面結果與 User-Agent 的種類，不記 cookie、token 的值。T1 之前不派 iOS 開發任務。
+
+### lead 決定 63：X0-windows 結論的處理（研究 10.1 節 L1～L4）
+
+背景：X0-windows（issue #99，PR #102 第 2 次 review PASS，head 798630a）的結論：
+- 路徑 A（Widevine CDM）預期不可行。原因是沒有 VMP 簽章，本專案無法合法取得。
+- 路徑 B（Media Foundation 加 PlayReady）要實測，有條件可行。
+- 不上 Microsoft Store，直接安裝可行。
+- 現有 Rust 程式可以整個編成 Windows 版。
+
+**L1：** 已在 issue #99 決定，研究文件 2.1 節已寫入。內容：路徑 B 寫 Edge 與 Windows。HDR 與 4K 預設不宣告，要 lead 另外確認。
+
+**L2：做法 C（WebView2 或 ECS 的 EME）不用。**
+- 身分沒有問題（研究 1.4 節）。
+- 不用的理由：播放器是瀏覽器引擎，Rust 核心不在播放管線中。這等於另做一個網頁殼，和全原生 player 的目標不同。
+- license 伺服器拒絕路徑 B 時，Windows 判定不可行。
+
+**L3：交叉編譯先用 `x86_64-pc-windows-gnu` 與 mingw。**
+- 不需要使用者接受 MSVC 的授權條款。
+- mingw 建置不了必要的元件（例如 Media Foundation 的介面）時，lead 再請使用者確認 `cargo-xwin` 的授權。
+
+**L4：T3 由使用者在自己的 Windows 電腦執行。**
+- T1、T3 都由使用者做，qa 依使用者交回的 log 寫報告。
+- 會取 license 的項目經 coordinator 向 lead 申請租約（決定 61 的做法）。
+- 使用者沒有 Windows 電腦時，研究保留，開發不派（plan.md 第 4 節第 6 點）。
+
+**T1、T3 之前不派 Windows 的開發任務。**
+
+**決定 61 補充（X0-androidtv，PR #104 PASS）：** Android TV 的結論跟著 Android 的 T1（身分相同，只有 Android 上的 Chrome）。T1-TV 由使用者在自己的電視做，照決定 61。Android 的 T1 證實不可行時，Android TV 一併判定不可行，T1-TV 不用做。介面用 Compose for TV。
+
+### lead 決定 64：G6-SEEK-FIX2 的做法（依 TD-SEEK-LATENCY，PR #100 PASS）
+
+研究結論（`docs/perf/seek.md`）：
+- 超過 1000 ms 的主因 1：716 秒這類目標的第 1 張畫面（IDR）大。前段下載速率只有 0.26～0.47 MB/s，原因在伺服器端或網路路徑，換連線方式無法解決。
+- 主因 2：CDN 的 TTFB 偶爾很長，本專案無法控制。
+- 只有方案 A（跳轉後第 1 個片段用低碼率版本）能縮短主因 1。
+
+**決定：採方案 A，加方案 C。先做 1 個驗證關卡。**
+
+1. **關卡（第 1 步，不寫程式）：** 實測 480p 的前段速率。
+   - 用 `tools/lowload.sh --max 4 -- tools/perf/conn-curl.sh`，量 3 個 fragment 開頭目標的 480p need2，各 5 次。
+   - 依量到的速率算出 716 秒的估計值。估計值 ≤ 300 ms 時繼續。超過時停下，在 issue 回報數字，lead 重新決定。
+2. **方案 A：** 跳轉後的第 1 個片段用低碼率的影片軌，之後回到原本的影片軌。
+   - 低碼率軌和原本的軌必須同樣加密、走同一條路徑（CDM `DecryptAndDecodeFrame`）。不可以為了跳轉改用沒有加密或保護較低的串流（決定 54）。
+   - 低碼率軌的金鑰不在 license 中（CDM 回報沒有金鑰）時，這部片不用方案 A，照原本的方式跳轉。log 印 1 行 `seek lowres=off reason=nokey`。這不算加密路徑失敗。
+   - 低碼率軌的選法：同一部片中解析度最接近 480p 的軌。沒有時不用方案 A。
+   - 公開測試內容加 Sintel 的 480p 軌，登錄在 `src/testcontent.rs`。
+   - 回到原本的軌時，畫面不可以停頓或倒退，影音同步照現有的驗收條件。
+3. **方案 C：** 跳轉時中斷舊世代的請求（讀取迴圈中檢查世代）。
+4. **不做：** 方案 B（最多省 42 ms）、D（要 drain 解碼器，CDM 不一定支援）、E（影響影音同步）。
+5. **Netflix：** 本任務不播 Netflix。Netflix 的 manifest 有沒有低碼率軌、license 是否涵蓋，由 qa 在 0.3.0 rc 實測時記錄。結果是 `lowres=off` 時，Netflix 的跳轉照舊。G6-SEEK 的判定以公開測試內容為準（pm 決定 REQ-PLAY-020 的固定上限時已說明）。
+
+驗收照 backlog G6-SEEK-FIX2 列的 (1)～(5)，加上：
+- 每次跳轉的 log 有 `lowres=on|off`。
+- 第 1 個片段之後的畫面解析度回到 1080p，log 有切換的時間點。
+
+**決定 61 補充 2（X0-firetv，PR #106 PASS）：** Fire TV 預期不可行，結論看 T1-FTV（使用者在自己的 Fire TV 用 Silk 開網頁版）。T1-FTV 證實 Silk 可以播放時，lead 再決定 App 的 User-Agent 能不能寫 `Silk/`（研究 2.2 節）。不能播放時不用決定。review 的 3 個小問題（6.2 節連接埠與開發人員選項、2.1 節來源改引 UAX）留到下次修訂這份文件時處理。
+
+**決定 63 補充（X0-tizen，PR #109 PASS）：** Tizen 與 webOS 可以用路徑 C（EME 加 MSE 加 `<video>`，核心編成 WASM）。和決定 63 L2 不衝突：Windows 有原生的受保護管線（路徑 B），所以不採用 WebView2；電視平台的 App 本身就是網頁技術，沒有其他原生管線可選。Tizen 預期不可行，結論看 T1-TZ（使用者在自己的 Samsung 電視用內建瀏覽器開網頁版）。T1-TZ 不能播放時不做 T2。
+
+### lead 決定 65：X0-macos 結論的處理（研究 10.1 節 L1～L3）
+
+背景：X0-macos（issue #110，PR #111 review PASS，head 938e0ec）的結論：
+- 路徑 A（Widevine）預期不可行：沒有 VMP 簽章，和 Windows 相同。
+- 路徑 B（AVContentKeySession 加 AVFoundation）要實測，有條件可行。
+- 不經 Mac App Store 的安裝可行，開發者帳號不是必要條件。
+
+**L1：路徑 B 的 User-Agent 照抄 macOS 上 Safari 實際送出的字串。**
+- 這個字串在 Apple 晶片的 Mac 也寫 `Intel Mac OS X`。照抄的理由：作業系統是 macOS，瀏覽器家族是 Safari，都是實際值（決定 56）。
+- 決定 62 L1 禁止的是在 iPad 用這個字串，那是宣稱另一個作業系統。
+- HDR 與 4K 的 profiles 預設不宣告（同決定 63 L1）。
+
+**L2：Apple SDK 只在 Apple 的硬體上使用。**
+- 預設在使用者的 Mac 上建置與簽章（研究 5.5 節）。
+- 要在 Linux 用 `MacOSX.sdk` 交叉編譯，必須由使用者確認接受 Apple SDK 的使用條款。lead 經 coordinator 詢問，使用者確認前不用。
+
+**L3：最低版本 macOS 14.4**，可以用 `externalContentProtectionStatus`。
+
+**補充（review 小問題 2）：** 讀回畫面的禁用清單加上 `AVSampleBufferVideoRenderer.copyDisplayedPixelBuffer`（REQ-XPL-021）。之後的程式碼 review 要檢查。iOS 的做法 B 同樣適用。
+
+**T1（使用者在自己的 Mac 做）之前不派 macOS 的開發任務。**
+
+**決定 65 補充（使用者回覆 L2，2026-12-14）：** macOS 與 iOS 都在 Linux 上用 xtool 的 Darwin SDK 建置。使用者接受 Apple SDK 的使用條款（coordinator 轉達）。
+
+lead 查到的現況（只讀檔案，沒有建置）：
+- xtool 的 SDK 套件 `~/.swiftpm/swift-sdks/darwin.artifactbundle` 含 `MacOSX.sdk`、`iPhoneOS.sdk`、`iPhoneSimulator.sdk`。
+- `swift-sdk.json` 的 target triple 有 `arm64-apple-macosx` 與 `x86_64-apple-macosx`。
+- 連結器是 `toolset/bin/ld64.lld`。
+- 所以 SDK 與連結器都有 macOS 目標。還不確定的是：xtool 指令本身能不能打包 macOS 的 `.app`，以及 Rust 的 `aarch64-apple-darwin` 能不能用這套 SDK 與 `ld64.lld` 連結。
+
+**新任務 X1-macos-buildprobe（研究，不需要 Mac，不播放）：**
+1. 用這套 SDK 與 `ld64.lld`，把 1 個最小的 Rust 程式編成 `aarch64-apple-darwin`。程式經 `objc2` 連結 AVFoundation。
+2. 確認 xtool 能不能打包 macOS 的 `.app`。不能時，寫出手動組 `.app` 的步驟（`Info.plist`、目錄結構）。
+3. 用 `rcodesign` 做 ad-hoc 簽章，確認簽章結構正確（`rcodesign verify`）。
+4. 不在 Mac 上執行。能不能啟動，等使用者有 Mac 時再測。
+5. 結果補進 `docs/platforms/macos/research.md` 的 5.5 節，並寫進本決定紀錄。
+
+排在下一個空出的 swe 名額，先於 X0-roku。它和 T1 無關，T1 之前也可以做。
+
+**決定 61～65 補充（使用者決定「不可行的部分，無限延期」，2026-12-14）：**
+- 預期不可行的平台與路徑不再請使用者實測，pm 標成「無限延期」：Android、Android TV／Google TV、Fire TV、Tizen、iPhone、Windows 路徑 A、macOS 路徑 A。決定 61～63 中的 T1、T1-TV、T1-FTV、T1-TZ、T1-P 取消。
+- 保留要實測的項目：iPad（T1-A）、Windows 路徑 B、macOS 路徑 B、Disney+ 的 T1、T2、T4。
+- 之後 webOS、Roku、tvOS 的研究判定預期不可行時，直接無限延期，不排實測。
+- 研究名額的順序：X0-webos（進行中）→ X0-roku → X0-tvos → X1-macos-buildprobe。尚未研究的平台優先，所以 buildprobe 改排在最後（取代決定 65 補充的排序）。
+
+**決定 65 補充 2（X1-macos-buildprobe 結果與使用者沒有 Mac，2026-12-14）：**
+
+X1-macos-buildprobe（issue #118，PR #119 review PASS，head 2e17acd）的結果：
+- Rust 的 `aarch64-apple-darwin` 用 xtool 的 `MacOSX.sdk` 與 `ld64.lld` 可以連結。產出 `Mach-O 64-bit arm64 executable`，連結 `AVFoundation.framework`。
+- xtool 不能打包 macOS 的 `.app`。來源：xtool `Planner.swift` 334–345 與 `Packer.swift` 376–394（commit `5ecb327`）。改用手動組 `.app`，步驟在 `docs/platforms/macos/research.md` 5.5 節。
+- `rcodesign verify` 對 `.app` 一定失敗。這是工具的限制（apple-codesign 0.29.0 `src/cli/mod.rs` 1797–1803），不是簽章的問題。
+
+lead 決定：
+- 接受替代的簽章檢查：`rcodesign verify` 只能輸出 PR 列出的 3 行已知訊息，並比對 Info.plist 與 CodeResources 的雜湊。
+- 一行試播改成 `tools/macos/build-probe.sh`，結束碼 0 就是通過。qa 不用 `rcodesign verify Probe.app` 判定。
+- PR #119 在 PR #111 之後合併，兩個都等 0.3.0 切線。
+
+使用者回覆（coordinator 轉達）：使用者沒有 Mac。
+- macOS 路徑 B 的 T1 與 `.app` 的啟動測試改成無限延期，等使用者有 Mac 才做。處理方式和預期不可行的項目相同。
+- macOS 不再派開發任務。
+- 保留要實測的項目改成：iPad（T1-A）、Windows 路徑 B、Disney+ 的 T1、T2、T4。
+
+### lead 決定 66：YouTube 排第 1 與 R-youtube 的研究範圍
+
+背景：使用者決定「把 yt player 加入，排前面」（coordinator 轉達，2026-12-14），取代「YouTube 排最後」。pm 已登錄 R-youtube（a3b8d17），sa 把 REQ-CLR 的里程碑暫定改成 YouTube 一般影片（4000172）。
+
+**Y1：派工順序。** 下一個空出的 swe 名額派 R-youtube（swe-74）。`docs/multiservice/plan.md` 第 10 節同步改成 YouTube 排第 1。一次最多 1 個研究任務的規則不變。
+
+**Y2：研究範本。** `research-template.md` 要等 D0 合併後才寫。R-youtube 先用 plan.md 第 3 節的 9 個問題，加上本決定 Y3 的項目。D0 的文件在分支 `D0` 的 `docs/disney/research.md`，可以當格式參考。
+
+**Y3：YouTube 特有的風險，研究要先回答。**
+1. 身分：只用網頁用戶端（Linux 上的 Chrome）的身分。不可以用 Android、iOS、電視或其他 App 的用戶端身分（innertube 的 client name、version、API key）。只有其他用戶端身分才能播時，判定不可行（決定 56、REQ-XPL-025）。
+2. 網頁用戶端的證明機制：播放是否需要 PO token、BotGuard 或類似的證明。如果需要，寫出取得方式與它要執行什麼程式。研究不決定能不能用，由 lead 依結果決定。不可以偽造或重放別人的 token。
+3. 播放清單與網址：串流網址的取得方式（signature、`n` 參數、SABR）。如果這些要執行服務的 JavaScript，寫出要執行的範圍。研究不決定能不能用，由 lead 依結果決定。
+4. 加密狀態：一般影片、租借影片、Premium 各自有沒有加密，以及判斷方式（manifest 與分段的訊號）。有 1 個加密訊號，就走 CDM `DecryptAndDecodeFrame`（決定 54）。
+5. 廣告：YouTube 的廣告是用戶端插入還是伺服器插入。不可以跳過或封鎖廣告。用戶端插入時，寫出播放器要怎麼照原樣播放。
+6. 使用條款：服務對非官方用戶端的條款。只寫事實與來源，由使用者判斷。
+
+**Y4：界線。** 只讀公開資料與開源程式（例如 yt-dlp、NewPipe、Invidious 的原始碼）。不送請求到 YouTube，不登入，不播放。參考實作用了其他用戶端身分或繞過的做法時，只記錄，不採用。
+
+### lead 決定 67：release 附檔名稱改成 omniplay（v0.3.0 起）
+
+背景：v0.3.0-rc.1 的附檔名稱是 `netflix-player-v0.3.0-rc.1-x86_64-linux.tar.gz`。產品與 repo 已改名 omniplay（決定 58）。名稱裡有服務名稱，也不符合「介面不放服務品牌」的規則。coordinator 轉達，要在 rc.2 或正式版前改。決定 58 原本把附檔名稱排在 TD-ONEBIN-TOOLS（0.4.0），本決定提前到 v0.3.0。
+
+**決定：**
+- 附檔名稱改成 `omniplay-<tag>-x86_64-linux.tar.gz`。例如 `omniplay-v0.3.0-x86_64-linux.tar.gz`。
+- 只改名稱。附檔的內容不變：v0.3.0 仍是 `nfview` 與 `nfplay` 2 個執行檔。執行檔改名照決定 58，在 TD-ONEBIN-TOOLS 做。
+- 由 platform 改 `tools/release.py`：`tarball()` 的檔名，與第 2 行 docstring 的 `netflix-player`。有提到舊附檔名稱的文件一起改。歷史紀錄（`docs/qa/`、`docs/test-reports/`、已發布版本的報告）不改。
+- 在主 tree 的 main 上改。`release.py` 從主 tree 執行，所以 v0.3.0 的下一個 rc 與 promote 都會用新名稱。promote 會從 rc 的安裝目錄重新打包，所以只有 rc.1 也可以 promote，正式版的附檔仍是新名稱。
+- 已發布的 `v0.3.0-rc.1` 附檔不改。
+
+**驗證：** platform 改完後，`python3 -I tools/release.py status` 正常結束，`rg -n 'netflix-player' tools/` 沒有結果。下一次 rc 或 promote 的 release 頁面附檔名稱是 `omniplay-` 開頭。
+
+### lead 決定 68：R-youtube 結論的處理（研究第 12 節 L1～L5）
+
+背景：R-youtube（issue #120，PR #121 第 2 次 review PASS，head 59ce4a0）的結論：
+- 網頁身分（`WEB` 用戶端加 Linux 上的 Chrome）可以取得一般影片，只有 SABR 串流。
+- 一般影片沒有加密。租借影片用 Widevine，模式與編碼不明。
+- 一般影片要 BotGuard 產生的 PO token。Premium 的影音可能不要，這點不確定（T13）。字幕一律要 PO token。
+- 串流網址要執行 `base.js` 的 `n` 與 signature 函式。
+- 免費帳號有用戶端插入與伺服器插入的廣告。
+
+**L2：同意執行 `base.js` 的 `n` 與 signature 函式（選項 A）。**
+- 理由：這是網頁用戶端的公開協定的一部分，網頁播放器也執行同一段程式（決定 56 的範圍）。它和內容金鑰、加密無關。
+- 條件：
+  1. 只在沙箱的 JavaScript 引擎內執行，例如 `rquickjs`。引擎沒有檔案、網路、行程與計時器以外的系統權限。
+  2. 只執行抽出的 `n` 與 signature 函式和它們相依的程式，不執行整個 `base.js`。
+  3. 每次執行有時間與記憶體上限。超過上限時播放失敗，畫面提示「服務協定改變」。
+  4. `base.js` 不放進 repo。測試用的副本存在 `~/.cache/omniplay/`。
+- 所以 REQ-CLR-001～007 的第 1 個里程碑維持 YouTube 一般影片（sa 4000172 的暫定），條件見 L1。
+
+**L1：不執行 BotGuard（選項 A）。第 1 版只支援 Premium，不顯示字幕。前提是 T13 成立。**
+- 理由：選項 B 用內嵌 WebKit 執行 BotGuard，但請求的 User-Agent 寫 Chrome。BotGuard 看到的瀏覽器家族和 User-Agent 不同，違反決定 56「User-Agent 寫實際的瀏覽器家族」。不採用這個組合。
+- 研究 1.2 節的 JSDOM 加空 canvas 函式是回報不實的環境資料，不採用。
+- T13 不成立（Premium 也要 PO token）時，YouTube 暫停，REQ-CLR 的里程碑改回 Tubi（pm 決定）。之後若要重新考慮 BotGuard，只能用同一個瀏覽器引擎的實際身分，例如內嵌 WebKitGTK 並送它實際的 User-Agent。這要另開研究，由 lead 另外決定。
+
+**L3：第 1 版只支援 Premium 帳號（選項 A）。**
+- 免費帳號在選片畫面與播放時顯示「不支援：需要 Premium」。不播放、不跳過、不封鎖任何廣告。
+- 做法和 D1 只支援無廣告方案相同（決定 59）。
+
+**L4：相依套件。**
+- 同意：protobuf（`prost`）、JavaScript 沙箱（`rquickjs`）。版本在派工時由 swe 在 PR 列出，lead 確認。
+- WebM 解封裝用現有的 libav，不新增套件。
+
+**L5：接受協定維護的成本。**
+- SABR、UMP 與 `base.js` 的程式集中在 YouTube 的模組，不散到 engine。
+- 協定解析失敗時，log 寫出失敗的欄位，畫面提示「服務協定改變」。不改用其他用戶端身分或其他串流。
+
+**租借影片：** 不在第 1 版。T5～T7 之後再判斷。CDM 目前只接 H.264（`src/cdm.rs:382`）。租借如果只有 VP9 或 AV1，要另開 CDM 的任務。
+
+**使用者要決定與實測的項目（經 coordinator）：**
+1. 使用條款（研究 1.6 節）：條款限制自動化存取、規避保護與反向工程。使用者判斷是否接受這個風險，以及服務可能停用帳號的風險。使用者同意前不派 YouTube 的開發任務。
+2. 使用者有沒有 Premium 帳號。沒有時，第 1 版沒有可測的帳號，YouTube 暫停。
+3. 實測（qa 執行，帳號操作由使用者）：T1、T3、T8、T9、T13。T13 要等 L2 的沙箱程式完成。T4～T7、T10～T12 之後再排。
+
+**開發任務（使用者同意第 1 項後派）：**
+- Y-SABR：SABR 請求與 UMP 回應的解析。用合成資料做單元測試，不連服務。
+- Y-JSC：`base.js` 的 `n` 與 signature 函式抽取，在 `rquickjs` 沙箱執行。
+- Y-PLAY、Y-CATALOG、Y-LOGIN：等 T1、T3、T13 的結果，再由 lead 拆分。
+
+### lead 決定 69：研究 PR 不列進版本，用 `--force` 合併
+
+背景：0.3.0 切線後，`issue.py merge` 在 PR #96 擋下 platform 的合併。理由是 X0-*、X1-*、R-* 不是 0.4.0 的目標任務（platform 在 issue #95 回報）。
+
+**決定：**
+- 研究任務不列進任何版本的目標任務。它們只有文件，不影響執行檔。
+- platform 用 `--force` 合併這 12 個 PR：#96、#98、#102、#104、#106、#109、#111、#113、#115、#117、#119、#121。順序照 platform 的佇列，#119 在 #111 之後。
+- `--force` 只用在只改 `docs/` 的 PR。#119 另有 `tools/macos/`，它不在 build 與 release 的範圍內，所以同樣適用。
+- 之後的研究 PR 照這個規則，不用再問 lead。
+
+**PR #84（DEF-RELEASE-LOG）：** 不用 `--force`。它改 `src/browse.rs` 等 5 個檔案，會改變 log，是 0.4.0 的修正。請 pm 把 DEF-RELEASE-LOG 加進 `docs/releases/next.md` 的 0.4.0 目標任務。之後 platform 照常合併，排在 TD-MULTISRC（#122）合併之前，以免和它的 `src/browse.rs` 衝突。
+
+**決定 69 補充（pm b8647a5）：** pm 把 12 個研究任務加進 0.4.0 的目標任務。版本範圍由 pm 決定，所以照 pm 的做法：platform 照常合併，不用 `--force`。決定 69 的 `--force` 規則取消。之後的研究任務由 pm 在 review PASS 時加進當時的下一版。PR #84（DEF-RELEASE-LOG）還要 pm 加進 0.4.0 的目標任務。
+
+**決定 69 補充 2（定案，pm 9944dbe）：** pm 撤回 b8647a5，研究任務移出 0.4.0 的目標任務，DEF-RELEASE-LOG 加進 0.4.0。所以回到決定 69 的原文：研究 PR 不列進版本，platform 用 `--force` 合併。上一則補充取消。PR #84 照常合併，不用 `--force`。
+
+**決定 59 補充 3（D0 qa 觀察，`docs/qa/D0.md`，2026-12-14）：**
+
+觀察 2：音訊的解密路徑。lead 確認 Disney+ 沿用現有做法：音訊用 CDM `Decrypt` 解密，再用 libav 解碼。
+- 依據 1：AGENTS.md 禁止的例子是「CDM 的影片只解密路徑」。同一份硬界線另外寫「解密後的音訊只留在本程序記憶體中」，所以音訊的解密在程序內是允許的。
+- 依據 2：決定 61 補充（Android 音訊）已用同一個解讀：解密後的音訊只留在本程序記憶體中，不寫檔，不送到其他程序。
+- 這個解讀適用所有服務，不只 Disney+。研究文件第 266 行的寫法正確，不用改。
+- 影片仍只走 `DecryptAndDecodeFrame`。D1-PLAY 的 review 要檢查：音訊 PCM 沒有寫檔、沒有送到其他程序。影片沒有呼叫 `Decrypt`。
+
+觀察 3：T1 與 T9 會連到 Disney+ 的網域。
+- T1：照決定 59，由使用者在自己的 Chrome 做（和 T2、T4 一起），經 coordinator 安排。
+- T9：要 D1-CATALOG 完成後才能做，由 qa 用 Disney+ 的租約（M4）執行，lead 到時候排程。
+
+觀察 1：「有條件可行」的結論寫法符合 plan.md 第 3 節，不用改。

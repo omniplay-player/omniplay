@@ -68,3 +68,20 @@ vi url=s-vie.webvtt cues=26 orig=26 times=OK  text OK
 
 - Sintel 的 10 個字幕檔都沒有 BOM、CRLF、標記與 entity。這些格式只由單元測試驗證，沒有真實檔案驗證。
 - `X-TIMESTAMP-MAP` 偏移目前不套用。要等 Netflix `webvtt-lssdh-ios8` 實測再決定。這項不屬於本任務的驗收條件。需要時由 lead 派 Netflix 實測單給 qa。
+
+## v0.2.0-rc.2 重測
+
+- **版本：** v0.2.0-rc.3（`0eea37a`）。沿用 v0.2.0-rc.2 的結果，rc.3 的差異只有 nfplay。下表的結果是 v0.2.0-rc.2（`e66788a`）的執行檔測得（pm 決定，`handoff/KICKOFF-pm.md`）
+- **執行檔：** `~/.local/bin/nfview-rc`（`~/.local/opt/nfplay/v0.2.0-rc.2/nfview`）
+- **日期：** 2026-12-14 16:57
+- **執行環境：** 主 tree 的 `tools/headless.sh`，聲音送 `nfnull`。不開視窗。
+- **結論：** PASS。和 main 的結果相同。
+
+| 項目 | 結果 | 證據 |
+|---|---|---|
+| 語言清單 | PASS | `test-subs` 列出 10 種：`nl en fr de it pl pt ru es vi` |
+| en、ru 字幕 | PASS | 都是 `cues: 26`，時間與文字正確 |
+| 不存在的語言 | PASS | `test-subs xx`：rc=1，`Error: no subtitle track for language: xx` |
+| 10 種語言比對原檔 | PASS | 10 行都是 `cues=26 orig=26 times=OK text=OK` |
+
+原始資料：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc022/`（本機，沒有 commit）。

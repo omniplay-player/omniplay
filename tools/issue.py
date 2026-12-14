@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent           # main tree
-REPO = os.environ.get("NF_REPO", "wusung/netflix-player")
+REPO = os.environ.get("NF_REPO", "wusung/omniplay")
 ROLES = json.loads(Path(os.environ.get("NF_ROLES_FILE", ROOT / "tools/hooks/roles.json")).read_text())
 STATUSES = ("pending", "in-progress", "review", "merged", "done", "redo")
 FLAGS = ("hold", "urgent", "await-user")
@@ -231,7 +231,9 @@ def c_merge(a):
         die(f"{branch} conflicts with main; swe must merge main into the branch")
     log = ROOT / f"docs/test-reports/.merge-PR-{a.pr}.log"
     with open(log, "w") as f:
-        for cmd in (["cargo", "build", "--release", "--locked", "--bins"], ["cargo", "test", "--release", "--locked"]):
+        # lead decision 50: clippy warnings fail the merge.
+        for cmd in (["cargo", "build", "--release", "--locked", "--bins"], ["cargo", "test", "--release", "--locked"],
+                    ["cargo", "clippy", "--release", "--locked", "--all-targets", "--", "-D", "warnings"]):
             f.write(f"$ {' '.join(cmd)}\n")
             f.flush()
             if subprocess.run(cmd, cwd=wt, stdout=f, stderr=subprocess.STDOUT).returncode != 0:
@@ -245,11 +247,11 @@ def c_merge(a):
         die(f"merging {branch} into the main tree failed: {(r.stderr or r.stdout).strip()[:300]}")
     sha = run(["git", "rev-parse", "--short", "HEAD"])
     run(["git", "push", "-q", "origin", "main"])
-    gh("pr", "comment", str(a.pr), "--body", f"【platform】\n\nmerged into main as {sha}（build／test PASS）。")
+    gh("pr", "comment", str(a.pr), "--body", f"【platform】\n\nmerged into main as {sha}（build／test／clippy PASS）。")
     for ref in info.get("closingIssuesReferences") or []:
         set_labels(ref["number"], role="qa", status="merged")
         gh("issue", "close", str(ref["number"]), "--reason", "completed")
-    print(f"MERGED PR #{a.pr} ({branch}) as {sha}; pushed main; build/test log {log}")
+    print(f"MERGED PR #{a.pr} ({branch}) as {sha}; pushed main; build/test/clippy log {log}")
 
 
 def main():

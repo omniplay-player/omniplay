@@ -26,7 +26,7 @@ for line in (ROOT / "tasks/backlog.md").read_text().splitlines():
     if len(c) > 3 and re.match(r"^[A-Z]+[0-9]*-?[A-Z0-9-]*$", c[1]) and c[1] != "ID":
         status[c[1]] = c[3]
 flags = {}  # label -> [(number, TaskID)]
-r = subprocess.run(["gh", "issue", "list", "-R", "wusung/netflix-player", "--state", "open", "--limit", "200",
+r = subprocess.run(["gh", "issue", "list", "-R", "wusung/omniplay", "--state", "open", "--limit", "200",
                     "--json", "number,title,labels"], capture_output=True, text=True)
 for i in (json.loads(r.stdout) if r.returncode == 0 else []):
     m = re.match(r"\[([^\]]+)\]", i["title"])
@@ -36,11 +36,22 @@ held = {t for _, t in flags.get("agent:hold", [])}
 pending = [k for k, v in status.items() if v in ("Pending", "Redo") and k not in held]
 for n, t in flags.get("agent:await-user", []):
     found.append(f"AWAIT-USER #{n} {t}")
+def bg_busy(a):
+    """idle/done agents with a background shell (tests, lowload-queued measurements) are still busy."""
+    if a["agent_status"] == "working":
+        return True
+    scr = subprocess.run(["herdr", "pane", "read", a["pane_id"], "--source", "visible"], capture_output=True, text=True).stdout
+    return bool(re.search(r"\b\d+ shells? (still )?running|· \d+ shells?\b", scr))
+
+
+for a in mine:
+    if a["agent_status"] != "working" and bg_busy(a):
+        a["agent_status"] = "working"
 lead = next((a for a in mine if a["name"] == "nf-lead"), None)
 swe = [a for a in mine if "swe" in a["name"] and a["agent_status"] == "working"]
 busy = [a for a in mine if a["agent_status"] == "working"]
 CAP = 3 + (1 if flags.get("agent:urgent") else 0)
-swe_alive = [a for a in mine if "swe" in a["name"] and a["agent_status"] in ("working", "blocked")]
+swe_alive = [a for a in mine if "swe" in a["name"]]  # every open swe tab holds a slot (also while its PR waits for review)
 if lead and lead["agent_status"] in ("idle", "done") and pending and len(swe_alive) < CAP:
     found.append(f"UNDERUSED swe {len(swe_alive)}/{CAP} working, Pending/Redo={len(pending)}: lead should dispatch next tasks")
 if lead and lead["agent_status"] in ("idle", "done") and pending and not busy:

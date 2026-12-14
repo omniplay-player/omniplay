@@ -42,9 +42,11 @@ const SEEK_STEP: f64 = 10.0;
 /// Message on the video while the engine is paused on a network error (REQ-PLAY-082).
 const NET_MSG: &str = "網路中斷，按播放鍵重試";
 const BAR_HEIGHT: f32 = 64.0;
-/// All subtitle tracks are downloaded in the background after this delay, so a later menu
-/// switch is instant (they are small: Sintel about 2 KiB each).
+/// The default subtitle track's menu neighbours are downloaded in the background after this
+/// delay, so a switch up or down is instant. Other tracks load when they are picked.
 const PREFETCH_AFTER: Duration = Duration::from_secs(3);
+/// Most subtitle tracks kept in memory; the least recently used goes first (G7-SUBS).
+const SUB_CACHE_MAX: usize = 8;
 /// A message on the video (for example a failed subtitle download) stays this long.
 const NOTICE_FOR: Duration = Duration::from_secs(3);
 /// Largest subtitle file read from disk (`SubSrc::File`).
@@ -179,7 +181,9 @@ struct Player {
     shown: Option<(usize, Loaded)>,
     /// Last regular track that was on, for `C`.
     last_on: Option<usize>,
-    cache: HashMap<usize, Loaded>,
+    cache: SubCache<Loaded>,
+    /// Default track (`sub_lang`), kept in the cache.
+    sub_default: Option<usize>,
     /// Tracks being downloaded by `request`, with the time they were requested. Only the
     /// result of that request removes the entry (not a prefetch result).
     loading: HashMap<usize, Instant>,
@@ -254,7 +258,8 @@ impl Player {
             sel: None,
             shown: None,
             last_on: None,
-            cache: HashMap::new(),
+            cache: SubCache::default(),
+            sub_default: None,
             loading: HashMap::new(),
             sub_tx,
             sub_rx,
@@ -303,7 +308,7 @@ impl Player {
     }
 
     /// Entries `subs[from..]` are new: pick the forced and the default track among them,
-    /// and prefetch all tracks once the list is complete.
+    /// and prefetch the default's neighbours once the list is complete.
     fn add_subs(&mut self, from: usize) {
         if self.forced.is_none() {
             self.forced = (from..self.subs.len()).find(|&i| self.subs[i].forced);
@@ -318,6 +323,7 @@ impl Player {
             match self.order.iter().rev().copied().find(|&i| !self.subs[i].forced && self.subs[i].lang == lang) {
                 Some(i) => {
                     eprintln!("[ui] subtitles: default {lang} found");
+                    self.sub_default = Some(i);
                     self.select_sub(Some(i), "default");
                 }
                 None if self.list_rx.is_some() => eprintln!("[ui] subtitles: default {lang} not in the list yet; waiting for the track list"),
@@ -325,7 +331,11 @@ impl Player {
             }
         }
         if self.list_rx.is_none() {
-            self.prefetch(PREFETCH_AFTER.saturating_sub(self.t0.elapsed()));
+            let regular: Vec<usize> = self.order.iter().copied().filter(|&i| !self.subs[i].forced).collect();
+            let list = prefetch_list(&regular, self.sub_default);
+            let langs: Vec<&str> = list.iter().map(|&i| self.subs[i].lang.as_str()).collect();
+            eprintln!("[ui] subtitles: prefetch {}", if langs.is_empty() { "(none)".to_string() } else { langs.join(",") });
+            self.prefetch(&list, PREFETCH_AFTER.saturating_sub(self.t0.elapsed()));
         }
     }
 
@@ -356,9 +366,13 @@ impl Player {
         self.add_subs(from);
     }
 
-    /// Download every subtitle track one after another in one background thread.
-    fn prefetch(&self, delay: Duration) {
-        let list: Vec<(usize, SubSrc)> = self.order.iter().map(|&i| (i, self.subs[i].src.clone())).collect();
+    /// Download tracks `list` (not cached or loading yet) one after another in one background
+    /// thread. Called once, when the track list is complete.
+    fn prefetch(&self, list: &[usize], delay: Duration) {
+        let list: Vec<(usize, SubSrc)> = list.iter().filter(|&&i| !self.cache.contains(i) && !self.loading.contains_key(&i)).map(|&i| (i, self.subs[i].src.clone())).collect();
+        if list.is_empty() {
+            return;
+        }
         let (tx, ctx) = (self.sub_tx.clone(), self.ctx.clone());
         let r = std::thread::Builder::new().name("subs-prefetch".into()).spawn(move || {
             std::thread::sleep(delay);
@@ -511,7 +525,7 @@ impl Player {
 
     /// Start a download of subtitle track `i` unless it is cached or already loading.
     fn request(&mut self, i: usize) {
-        if self.cache.contains_key(&i) || self.loading.contains_key(&i) {
+        if self.cache.contains(i) || self.loading.contains_key(&i) {
             return;
         }
         self.loading.insert(i, Instant::now());
@@ -541,7 +555,7 @@ impl Player {
             None => self.shown = None,
             Some(i) => {
                 self.last_on = Some(i);
-                match self.cache.get(&i) {
+                match self.cache.get(i) {
                     Some(t) => {
                         self.shown = Some((i, t.clone()));
                         eprintln!("[ui] t={:.3} subtitles={name} shown (cached) latency=0.0ms", self.secs(now));
@@ -559,11 +573,14 @@ impl Player {
             let lang = self.subs[i].lang.clone();
             match r {
                 Ok(t) => {
-                    if self.cache.contains_key(&i) {
+                    if self.cache.contains(i) {
                         continue; // loaded twice (prefetch and a request)
                     }
                     let t = Arc::new(t);
-                    self.cache.insert(i, t.clone());
+                    let keep = [self.shown.as_ref().map(|(j, _)| *j), self.sel, self.forced, self.sub_default];
+                    for j in self.cache.insert(i, t.clone(), &keep.into_iter().flatten().collect::<Vec<_>>()) {
+                        eprintln!("[ui] subtitles: evict {}", self.subs[j].lang);
+                    }
                     if self.sel == Some(i) {
                         self.shown = Some((i, t.clone()));
                         let ms = asked.map_or(0.0, |a| (now - a).as_secs_f64() * 1000.0);
@@ -574,7 +591,7 @@ impl Player {
                     let via = if from_request { "request" } else { "prefetch" };
                     eprintln!("[ui] t={:.3} subtitles {lang}: load failed via={via} ({e}); keeping the previous track", self.secs(now));
                     // The user's choice failed: the menu goes back to the track on screen.
-                    if from_request && self.sel == Some(i) && !self.cache.contains_key(&i) {
+                    if from_request && self.sel == Some(i) && !self.cache.contains(i) {
                         self.sel = self.shown.as_ref().map(|(j, _)| *j);
                         let back = self.sel.map_or("關閉", |j| self.subs[j].lang.as_str()).to_string();
                         eprintln!("[ui] t={:.3} subtitles={back} via=load-failed (menu restored; notice shown)", self.secs(now));
@@ -1053,7 +1070,7 @@ impl eframe::App for Player {
         if let (Some(vr), Some(pos)) = (vrect, self.view.position()) {
             let mut cues: Vec<&subs::Cue> = Vec::new();
             let regular = self.shown.as_ref().map(|(_, t)| t.clone());
-            let forced = if self.sel.is_none() { self.forced.and_then(|f| self.cache.get(&f).cloned()) } else { None };
+            let forced = if self.sel.is_none() { self.forced.and_then(|f| self.cache.peek(f).cloned()) } else { None };
             if let Some(t) = &regular {
                 cues.extend(t.at(pos));
                 if let (Some(at), Some(c)) = (self.seek_cue, cues.first()) {
@@ -1337,6 +1354,62 @@ fn epoch() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
 }
 
+/// Tracks to prefetch: the default and the regular tracks just before and after it in menu
+/// order (`regular` is the menu order without forced tracks). No default: none.
+fn prefetch_list(regular: &[usize], default: Option<usize>) -> Vec<usize> {
+    let Some(p) = default.and_then(|d| regular.iter().position(|&i| i == d)) else { return Vec::new() };
+    regular[p.saturating_sub(1)..(p + 2).min(regular.len())].to_vec()
+}
+
+/// Subtitle tracks in memory, at most `SUB_CACHE_MAX`. When full, the least recently used
+/// track that is not kept (shown, selected, forced, default) goes.
+struct SubCache<T> {
+    map: HashMap<usize, (T, u64)>,
+    /// Use counter: a larger value is a more recent use.
+    tick: u64,
+}
+
+impl<T> Default for SubCache<T> {
+    fn default() -> Self {
+        SubCache { map: HashMap::new(), tick: 0 }
+    }
+}
+
+impl<T: Clone> SubCache<T> {
+    fn contains(&self, i: usize) -> bool {
+        self.map.contains_key(&i)
+    }
+
+    /// Get without marking it used (drawing the forced track every frame).
+    fn peek(&self, i: usize) -> Option<&T> {
+        self.map.get(&i).map(|(t, _)| t)
+    }
+
+    /// Get and mark it used.
+    fn get(&mut self, i: usize) -> Option<T> {
+        self.tick += 1;
+        let tick = self.tick;
+        self.map.get_mut(&i).map(|(t, used)| {
+            *used = tick;
+            t.clone()
+        })
+    }
+
+    /// Add track `i` and return the evicted tracks, least recently used first.
+    fn insert(&mut self, i: usize, t: T, keep: &[usize]) -> Vec<usize> {
+        self.tick += 1;
+        self.map.insert(i, (t, self.tick));
+        let mut old: Vec<(u64, usize)> = self.map.iter().filter(|(j, _)| **j != i && !keep.contains(j)).map(|(j, (_, used))| (*used, *j)).collect();
+        old.sort_unstable();
+        let n = self.map.len().saturating_sub(SUB_CACHE_MAX).min(old.len());
+        let out: Vec<usize> = old[..n].iter().map(|&(_, j)| j).collect();
+        for j in &out {
+            self.map.remove(j);
+        }
+        out
+    }
+}
+
 /// `m:ss`, or `h:mm:ss` from one hour.
 fn fmt_time(secs: f64) -> String {
     let s = secs.max(0.0) as u64;
@@ -1379,6 +1452,56 @@ mod tests {
         let full = Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0));
         assert_eq!(fs_save(true, saved, Some(full)), None);
         assert_eq!(fs_save(true, saved, None), None);
+    }
+
+    #[test]
+    fn prefetch_tracks() {
+        let regular = [4, 0, 1, 2, 3];
+        // Default in the middle: it and one track on each side, in menu order.
+        assert_eq!(prefetch_list(&regular, Some(1)), vec![0, 1, 2]);
+        // No default (or not a regular track): nothing.
+        assert_eq!(prefetch_list(&regular, None), Vec::<usize>::new());
+        assert_eq!(prefetch_list(&regular, Some(9)), Vec::<usize>::new());
+        // Default first: no track before it.
+        assert_eq!(prefetch_list(&regular, Some(4)), vec![4, 0]);
+        // Default last: no track after it.
+        assert_eq!(prefetch_list(&regular, Some(3)), vec![2, 3]);
+        // Only track.
+        assert_eq!(prefetch_list(&[7], Some(7)), vec![7]);
+    }
+
+    #[test]
+    fn sub_cache_evicts_lru() {
+        let mut c = SubCache::default();
+        for i in 0..SUB_CACHE_MAX {
+            assert!(c.insert(i, i, &[]).is_empty());
+        }
+        // Use 0 again: 1 is now the least recently used.
+        assert_eq!(c.get(0), Some(0));
+        assert_eq!(c.insert(8, 8, &[]), vec![1]);
+        assert!(!c.contains(1) && c.contains(0) && c.contains(8));
+        // peek does not mark use: 2 goes next.
+        assert_eq!(c.peek(2), Some(&2));
+        assert_eq!(c.insert(9, 9, &[]), vec![2]);
+        assert_eq!(c.map.len(), SUB_CACHE_MAX);
+    }
+
+    #[test]
+    fn sub_cache_keeps_shown_forced_default() {
+        let mut c = SubCache::default();
+        for i in 0..SUB_CACHE_MAX {
+            c.insert(i, i, &[]);
+        }
+        // 0 shown, 1 forced, 2 default: the oldest others go instead.
+        let keep = [0, 1, 2];
+        assert_eq!(c.insert(10, 10, &keep), vec![3]);
+        assert_eq!(c.insert(11, 11, &keep), vec![4]);
+        for i in 12..30 {
+            c.insert(i, i, &keep);
+            assert_eq!(c.map.len(), SUB_CACHE_MAX);
+            assert!(keep.iter().all(|&k| c.contains(k)), "kept tracks stay");
+            assert!(c.contains(i), "the new track stays");
+        }
     }
 
     #[test]

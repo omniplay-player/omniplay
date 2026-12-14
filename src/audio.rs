@@ -95,6 +95,15 @@ impl AacDecoder {
             Ok(())
         }
     }
+
+    /// Drop the decoder's buffered state (seek): `avcodec_flush_buffers`, and a new
+    /// resampler on the next frame so no old samples come out.
+    pub fn flush(&mut self) {
+        unsafe {
+            avcodec_flush_buffers(self.ctx);
+            if !self.swr.is_null() { swr_free(&mut self.swr); }
+        }
+    }
 }
 
 impl Drop for AacDecoder {
@@ -108,15 +117,32 @@ impl Drop for AacDecoder {
     }
 }
 
+/// PCM samples with the generation they belong to and their track language.
+struct Queue {
+    s: VecDeque<f32>,
+    /// Only `push_gen` with this generation is taken (set by `reset`).
+    generation: u64,
+    /// (index in the pushed total of the first sample, language) for each track change
+    /// not yet reached by the callback.
+    marks: VecDeque<(u64, Arc<str>)>,
+    /// Samples (f32 values) pushed and taken by the callback so far.
+    pushed: u64,
+    popped: u64,
+    /// Language of the samples the callback plays now (`[audio] stats` `track=`).
+    playing: Option<Arc<str>>,
+}
+
 /// Shared PCM queue between producer threads and the cpal callback.
 pub struct Pcm {
-    q: Mutex<VecDeque<f32>>,
+    q: Mutex<Queue>,
     space: Condvar,
     cap: usize,
-    /// Frames (per-channel samples) handed to the device so far.
+    /// Frames (per-channel samples) handed to the device since the last `set_clock`.
     played: AtomicU64,
     /// Where the device clock was at the last callback, for interpolation.
     at: Mutex<ClockAt>,
+    /// Number of cpal callbacks so far (paused ones too): shows that the device runs.
+    callbacks: AtomicU64,
     /// Output latency (callback -> playback) in µs, from the cpal timestamp.
     latency_us: AtomicU64,
     /// 0 = no callback yet, 1 = cpal timestamp, 2 = not available (latency 0).
@@ -127,8 +153,6 @@ pub struct Pcm {
     queued_max: AtomicUsize,
     /// Set by `stop`: `push` returns at once instead of waiting.
     stopped: AtomicBool,
-    /// Last value returned by `clock` (f64 bits), so the clock never goes back.
-    last_clock: AtomicU64,
     pub paused: AtomicBool,
     pub volume: Mutex<f32>,
     /// Signal totals for `NFVIEW_AUDIO_STATS=1`; `None` when not enabled.
@@ -198,10 +222,10 @@ fn fmt_db(db: Option<f64>) -> String {
     db.map_or_else(|| "-inf".to_string(), |d| format!("{d:.1}"))
 }
 
-/// One `[audio] stats` line (without the prefix).
-fn stats_line(t: f64, frames: u64, src_sq: f64, out_sq: f64, gain: f32) -> String {
+/// One `[audio] stats` line (without the prefix). `track`: language of the PCM played, or `-`.
+fn stats_line(t: f64, frames: u64, src_sq: f64, out_sq: f64, gain: f32, track: &str) -> String {
     format!(
-        "stats t={t:.3} frames={frames} rms_src={} rms_out={} gain={gain:.2} track=-",
+        "stats t={t:.3} frames={frames} rms_src={} rms_out={} gain={gain:.2} track={track}",
         fmt_db(dbfs(src_sq, frames)),
         fmt_db(dbfs(out_sq, frames))
     )
@@ -222,7 +246,8 @@ fn stats_loop(pcm: std::sync::Weak<Pcm>) {
         let (frames, ss, so) = st.take();
         let t = p.clock();
         let gain = *p.volume.lock().unwrap();
-        eprintln!("[audio] {}", stats_line(t, frames, ss, so, gain));
+        let track = p.track();
+        eprintln!("[audio] {}", stats_line(t, frames, ss, so, gain, track.as_deref().unwrap_or("-")));
         if !heard && dbfs(so, frames).is_some_and(|d| d > SOUND_DBFS) {
             heard = true;
             let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
@@ -231,29 +256,45 @@ fn stats_loop(pcm: std::sync::Weak<Pcm>) {
     }
 }
 
+/// Clock state, under one lock so `set_clock` and `clock` never mix old and new values.
 #[derive(Clone, Copy)]
 struct ClockAt {
     /// `played` before the last callback.
     base: u64,
     /// Real frames written by the last callback.
     n: u64,
+    /// Time of the last callback; None since `set_clock` until the next callback.
     at: Option<Instant>,
+    /// Media time in seconds of the first frame played after `set_clock`.
+    origin: f64,
+    /// Last value returned by `clock`, so the clock never goes back between two
+    /// `set_clock` calls (the latency can change between callbacks; pause and resume).
+    last: f64,
+    /// Queue generation this clock counts (`reset`). A callback that took samples of an
+    /// other generation does not move it.
+    generation: u64,
+}
+
+impl ClockAt {
+    fn new(origin: f64, generation: u64) -> Self {
+        ClockAt { base: 0, n: 0, at: None, origin, last: origin, generation }
+    }
 }
 
 impl Pcm {
     fn new(cap_frames: usize, stats: bool) -> Self {
         Pcm {
-            q: Mutex::new(VecDeque::new()),
+            q: Mutex::new(Queue { s: VecDeque::new(), generation: 0, marks: VecDeque::new(), pushed: 0, popped: 0, playing: None }),
             space: Condvar::new(),
             cap: cap_frames * OUT_CH,
             played: AtomicU64::new(0),
-            at: Mutex::new(ClockAt { base: 0, n: 0, at: None }),
+            at: Mutex::new(ClockAt::new(0.0, 0)),
+            callbacks: AtomicU64::new(0),
             latency_us: AtomicU64::new(0),
             latency_src: AtomicU8::new(0),
             peak: AtomicU32::new(0),
             queued_max: AtomicUsize::new(0),
             stopped: AtomicBool::new(false),
-            last_clock: AtomicU64::new(0),
             paused: AtomicBool::new(false),
             volume: Mutex::new(1.0),
             stats: stats.then(Stats::default),
@@ -261,20 +302,74 @@ impl Pcm {
     }
 
     /// Push samples; blocks while the queue would grow past `cap` (1 s).
-    /// Returns at once after `stop`.
+    /// Returns at once after `stop`. No generation check, no track language.
     pub fn push(&self, s: &[f32]) {
+        let generation = self.q.lock().unwrap().generation;
+        self.push_gen(generation, s, None);
+    }
+
+    /// Push samples of generation `generation` (see `reset`), of track `lang`. Blocks while the
+    /// queue would grow past `cap` (1 s). Returns false (samples dropped) when `generation` is not
+    /// the current generation, also when `reset` changes it while waiting, or after `stop`.
+    pub fn push_gen(&self, generation: u64, s: &[f32], lang: Option<&Arc<str>>) -> bool {
         let mut q = self.q.lock().unwrap();
-        while !q.is_empty() && q.len() + s.len() > self.cap {
-            if self.stopped.load(Ordering::SeqCst) {
-                return;
+        loop {
+            if self.stopped.load(Ordering::SeqCst) || q.generation != generation {
+                return false;
+            }
+            if q.s.is_empty() || q.s.len() + s.len() <= self.cap {
+                break;
             }
             q = self.space.wait_timeout(q, Duration::from_millis(100)).unwrap().0;
         }
-        if self.stopped.load(Ordering::SeqCst) {
-            return;
+        if let Some(l) = lang {
+            let last = q.marks.back().map(|m| &m.1).or(q.playing.as_ref());
+            if last != Some(l) {
+                let at = q.pushed;
+                q.marks.push_back((at, l.clone()));
+            }
         }
-        q.extend(s.iter().copied());
-        self.queued_max.fetch_max(q.len() / OUT_CH, Ordering::Relaxed);
+        q.s.extend(s.iter().copied());
+        q.pushed += s.len() as u64;
+        self.queued_max.fetch_max(q.s.len() / OUT_CH, Ordering::Relaxed);
+        true
+    }
+
+    /// Start generation `generation` at media time `secs`: drop the queued samples (and wake
+    /// producers blocked in `push_gen`, whose samples are then dropped), and `set_clock(secs)`.
+    /// The clock restarts under the queue lock, so a callback sees the new generation in
+    /// both or in neither.
+    pub fn reset(&self, generation: u64, secs: f64) {
+        {
+            let mut q = self.q.lock().unwrap();
+            q.generation = generation;
+            Self::drop_queued(&mut q);
+            let mut a = self.at.lock().unwrap();
+            self.played.store(0, Ordering::Relaxed);
+            *a = ClockAt::new(secs.max(0.0), generation);
+        }
+        self.space.notify_all();
+    }
+
+    fn drop_queued(q: &mut Queue) {
+        q.s.clear();
+        q.popped = q.pushed;
+        q.marks.clear();
+    }
+
+    /// Current generation (`reset`).
+    pub fn generation(&self) -> u64 {
+        self.q.lock().unwrap().generation
+    }
+
+    /// Language of the samples being played now (None before any labelled sample).
+    pub fn track(&self) -> Option<Arc<str>> {
+        self.q.lock().unwrap().playing.clone()
+    }
+
+    /// Number of cpal callbacks so far, paused ones included.
+    pub fn callbacks(&self) -> u64 {
+        self.callbacks.load(Ordering::Relaxed)
     }
     /// Wake and release producers blocked in `push`; later pushes are dropped.
     pub fn stop(&self) {
@@ -283,40 +378,50 @@ impl Pcm {
         self.space.notify_all();
     }
     pub fn clear(&self) {
-        self.q.lock().unwrap().clear();
+        Self::drop_queued(&mut self.q.lock().unwrap());
         self.space.notify_all();
     }
     pub fn queued_frames(&self) -> usize {
-        self.q.lock().unwrap().len() / OUT_CH
+        self.q.lock().unwrap().s.len() / OUT_CH
     }
     /// Largest queue length seen so far, in frames.
     pub fn queued_max_frames(&self) -> usize {
         self.queued_max.load(Ordering::Relaxed)
     }
-    /// Frames handed to the device so far (0 = output has not started).
+    /// Frames handed to the device since the last `set_clock` (0 = output has not started).
     pub fn played_frames(&self) -> u64 {
         self.played.load(Ordering::Relaxed)
     }
-    /// Seconds of audio actually heard: frames handed to the device, minus the output
-    /// latency, interpolated with the wall clock since the last callback. Never negative.
-    /// Monotonic: never less than the last returned value (the latency can change between
-    /// callbacks, and pause and resume must not move it back).
+    /// Media time in seconds of the audio actually heard: the `set_clock` origin plus the
+    /// frames handed to the device since then, minus the output latency, interpolated with
+    /// the wall clock since the last callback. Never less than the origin. Monotonic between
+    /// two `set_clock` calls (the latency can change between callbacks, and pause and resume
+    /// must not move it back).
     pub fn clock(&self) -> f64 {
-        let a = *self.at.lock().unwrap();
-        let Some(at) = a.at else { return 0.0 };
-        let rate = OUT_RATE as f64;
-        let since = at.elapsed().as_secs_f64().min(a.n as f64 / rate);
-        let lat = self.latency_us.load(Ordering::Relaxed) as f64 / 1e6;
-        let c = (a.base as f64 / rate + since - lat).max(0.0);
-        // Non-negative f64 bits sort like the values.
-        let last = self.last_clock.fetch_max(c.to_bits(), Ordering::Relaxed);
-        c.max(f64::from_bits(last))
+        self.clock_at(Instant::now())
     }
+    fn clock_at(&self, now: Instant) -> f64 {
+        let mut a = self.at.lock().unwrap();
+        let c = match a.at {
+            None => a.origin,
+            Some(at) => {
+                let rate = OUT_RATE as f64;
+                let since = now.saturating_duration_since(at).as_secs_f64().min(a.n as f64 / rate);
+                let lat = self.latency_us.load(Ordering::Relaxed) as f64 / 1e6;
+                a.origin + (a.base as f64 / rate + since - lat).max(0.0)
+            }
+        };
+        let c = c.max(a.last);
+        a.last = c;
+        c
+    }
+    /// Restart the clock at media time `secs` (seek, also backwards): the next `clock`
+    /// returns `secs`, and it moves on once new frames reach the device and the output
+    /// latency has passed, so it never reads less than `secs`.
     pub fn set_clock(&self, secs: f64) {
-        let f = (secs * OUT_RATE as f64) as u64;
-        self.played.store(f, Ordering::Relaxed);
-        *self.at.lock().unwrap() = ClockAt { base: f, n: 0, at: Some(Instant::now()) };
-        self.last_clock.store(secs.max(0.0).to_bits(), Ordering::Relaxed);
+        let mut a = self.at.lock().unwrap();
+        self.played.store(0, Ordering::Relaxed);
+        *a = ClockAt::new(secs.max(0.0), a.generation);
     }
     /// Output latency in seconds, and whether it came from the cpal timestamp
     /// (`None` = no callback yet, `Some(false)` = not available, treated as 0).
@@ -335,9 +440,14 @@ impl Pcm {
 
     /// cpal data callback body.
     fn fill(&self, out: &mut [f32], info: &cpal::OutputCallbackInfo) {
-        let now = Instant::now();
         let ts = info.timestamp();
-        match ts.playback.checked_duration_since(ts.callback) {
+        self.fill_at(out, ts.playback.checked_duration_since(ts.callback), Instant::now());
+    }
+
+    /// Callback body with the output latency (None = not available) and the time `now`.
+    fn fill_at(&self, out: &mut [f32], latency: Option<Duration>, now: Instant) {
+        self.callbacks.fetch_add(1, Ordering::Relaxed);
+        match latency {
             Some(d) if d > Duration::ZERO => {
                 self.latency_us.store(d.as_micros() as u64, Ordering::Relaxed);
                 self.latency_src.store(1, Ordering::Relaxed);
@@ -351,24 +461,48 @@ impl Pcm {
             out.fill(0.0);
             return;
         }
+        let (generation, frames) = self.drain(out);
+        self.advance(generation, frames, now);
+        self.space.notify_all();
+    }
+
+    /// Move queued samples to `out` (zero fill after them). Returns the queue generation
+    /// they belong to and the number of real frames.
+    fn drain(&self, out: &mut [f32]) -> (u64, u64) {
         let vol = *self.volume.lock().unwrap();
         let mut q = self.q.lock().unwrap();
-        let n = out.len().min(q.len());
+        let n = out.len().min(q.s.len());
         let frames = (n / OUT_CH) as u64;
         let peak = match &self.stats {
             Some(st) => {
-                let (peak, ss, so) = scale::<true>(out, q.drain(..n), vol);
+                let (peak, ss, so) = scale::<true>(out, q.s.drain(..n), vol);
                 st.add(ss, so, frames);
                 peak
             }
-            None => scale::<false>(out, q.drain(..n), vol).0,
+            None => scale::<false>(out, q.s.drain(..n), vol).0,
         };
+        q.popped += n as u64;
+        // The track label changes when its first sample is played.
+        while q.marks.front().is_some_and(|m| m.0 < q.popped) {
+            q.playing = q.marks.pop_front().map(|m| m.1);
+        }
         out[n..].fill(0.0);
+        let generation = q.generation;
         drop(q);
         self.peak.fetch_max(peak.to_bits(), Ordering::Relaxed); // non-negative f32 bits sort like the values
-        let base = self.played.fetch_add(frames, Ordering::Relaxed);
-        *self.at.lock().unwrap() = ClockAt { base, n: frames, at: Some(now) };
-        self.space.notify_all();
+        (generation, frames)
+    }
+
+    /// Count `frames` of generation `generation` as played at `now`. Dropped when `reset`
+    /// started an other generation since `drain` (the frames belong to the old origin).
+    fn advance(&self, generation: u64, frames: u64, now: Instant) {
+        let mut a = self.at.lock().unwrap();
+        if a.generation != generation {
+            return;
+        }
+        a.base = self.played.fetch_add(frames, Ordering::Relaxed);
+        a.n = frames;
+        a.at = Some(now);
     }
 }
 
@@ -442,8 +576,8 @@ mod tests {
         let (src, out, frames) = levels(&vec![0f32; 9600], 1.0);
         assert_eq!(fmt_db(src), "-inf");
         assert_eq!(fmt_db(out), "-inf");
-        assert_eq!(stats_line(1.0, frames, 0.0, 0.0, 1.0), "stats t=1.000 frames=4800 rms_src=-inf rms_out=-inf gain=1.00 track=-");
-        assert_eq!(stats_line(2.5, 0, 0.0, 0.0, 0.0), "stats t=2.500 frames=0 rms_src=-inf rms_out=-inf gain=0.00 track=-");
+        assert_eq!(stats_line(1.0, frames, 0.0, 0.0, 1.0, "-"), "stats t=1.000 frames=4800 rms_src=-inf rms_out=-inf gain=1.00 track=-");
+        assert_eq!(stats_line(2.5, 0, 0.0, 0.0, 0.0, "de"), "stats t=2.500 frames=0 rms_src=-inf rms_out=-inf gain=0.00 track=de");
         assert_eq!(fmt_db(dbfs(1.0, 0)), "-inf");
     }
 
@@ -454,6 +588,122 @@ mod tests {
         assert!((d - -6.02).abs() < 0.05, "{d}");
         let (_, muted, _) = levels(&sine(0.5, 1.0), 0.0);
         assert_eq!(fmt_db(muted), "-inf");
+    }
+
+    const LAT: Duration = Duration::from_millis(40);
+
+    /// Play `secs` of queued audio in 10 ms callbacks starting at `t`; returns the time after.
+    fn play(p: &Pcm, t: Instant, secs: f64) -> Instant {
+        let mut out = vec![0f32; OUT_RATE as usize / 100 * OUT_CH];
+        let mut t = t;
+        for _ in 0..(secs * 100.0).round() as usize {
+            p.fill_at(&mut out, Some(LAT), t);
+            t += Duration::from_millis(10);
+        }
+        t
+    }
+
+    #[test]
+    fn set_clock_forward() {
+        let p = Pcm::new(OUT_RATE as usize * 3, false);
+        let t0 = Instant::now();
+        p.push(&vec![0.1; OUT_RATE as usize * OUT_CH]);
+        let t = play(&p, t0, 0.5);
+        assert!((p.clock_at(t) - 0.46).abs() < 0.02, "{}", p.clock_at(t));
+        // Seek forward to 300 s: the clock reads 300 at once, before any new callback.
+        p.reset(1, 300.0);
+        assert_eq!(p.clock_at(t), 300.0);
+        assert_eq!(p.played_frames(), 0);
+        // New samples: during the output latency the clock stays at 300, never below.
+        p.push_gen(1, &vec![0.1; OUT_RATE as usize * 2 * OUT_CH], None);
+        let t1 = play(&p, t, 0.02);
+        assert_eq!(p.clock_at(t1), 300.0);
+        // 1 s after the seek the clock moved about 1 s (minus the latency).
+        let t2 = play(&p, t1, 0.98);
+        let c = p.clock_at(t2);
+        assert!((c - (301.0 - LAT.as_secs_f64())).abs() < 0.02, "{c}");
+    }
+
+    #[test]
+    fn set_clock_backward() {
+        let p = Pcm::new(OUT_RATE as usize * 3, false);
+        let t0 = Instant::now();
+        p.reset(1, 500.0);
+        p.push_gen(1, &vec![0.1; OUT_RATE as usize * 2 * OUT_CH], None);
+        let t = play(&p, t0, 1.0);
+        assert!(p.clock_at(t) > 500.9);
+        // Back to 100 s: the clock goes down (the old maximum does not hold it).
+        p.reset(2, 100.0);
+        assert_eq!(p.clock_at(t), 100.0);
+        p.push_gen(2, &vec![0.1; OUT_RATE as usize * 2 * OUT_CH], None);
+        let t2 = play(&p, t, 1.0);
+        let c = p.clock_at(t2);
+        assert!((100.0..=101.0).contains(&c) && (c - (101.0 - LAT.as_secs_f64())).abs() < 0.02, "{c}");
+        // Monotonic within the generation: a smaller latency on a later call can not move it back.
+        let c1 = p.clock_at(t2);
+        assert!(c1 >= c);
+    }
+
+    #[test]
+    fn stale_generation_dropped() {
+        let p = Pcm::new(OUT_RATE as usize, false);
+        p.reset(3, 10.0);
+        assert!(!p.push_gen(2, &[0.5; 960], None));
+        assert_eq!(p.queued_frames(), 0);
+        assert!(p.push_gen(3, &[0.5; 960], None));
+        assert_eq!(p.queued_frames(), 480);
+        // A producer blocked on a full queue is released by reset and its samples dropped.
+        let p = Arc::new(Pcm::new(480, false));
+        assert!(p.push_gen(0, &[0.5; 960], None));
+        let q = p.clone();
+        let h = std::thread::spawn(move || q.push_gen(0, &[0.5; 960], None));
+        std::thread::sleep(Duration::from_millis(50));
+        p.reset(1, 0.0);
+        assert!(!h.join().unwrap());
+        assert_eq!(p.queued_frames(), 0);
+    }
+
+    #[test]
+    fn track_label_follows_playback() {
+        let p = Pcm::new(OUT_RATE as usize * 2, false);
+        let (en, de): (Arc<str>, Arc<str>) = ("en".into(), "de".into());
+        let t = Instant::now();
+        p.push_gen(0, &vec![0.1; 4800 * OUT_CH], Some(&en));
+        p.push_gen(0, &vec![0.1; 4800 * OUT_CH], Some(&de));
+        assert_eq!(p.track(), None);
+        let t = play(&p, t, 0.05);
+        assert_eq!(p.track().as_deref(), Some("en"));
+        // The label changes only when the callback reaches the German samples.
+        let t = play(&p, t, 0.06);
+        assert_eq!(p.track().as_deref(), Some("de"));
+        // After a switch back, the old label stays until new samples play.
+        p.reset(1, 1.0);
+        p.push_gen(1, &vec![0.1; 4800 * OUT_CH], Some(&en));
+        assert_eq!(p.track().as_deref(), Some("de"));
+        play(&p, t, 0.01);
+        assert_eq!(p.track().as_deref(), Some("en"));
+    }
+
+    #[test]
+    fn old_generation_frames_not_counted_after_reset() {
+        let p = Pcm::new(OUT_RATE as usize * 3, false);
+        let t = Instant::now();
+        p.reset(1, 10.0);
+        p.push_gen(1, &vec![0.1; OUT_RATE as usize * OUT_CH], None);
+        let t = play(&p, t, 0.1);
+        // A callback takes 10 ms of generation 1; a seek (reset) comes before it counts them.
+        let mut out = vec![0f32; OUT_RATE as usize / 100 * OUT_CH];
+        let (g, frames) = p.drain(&mut out);
+        assert_eq!((g, frames), (1, 480));
+        p.reset(2, 300.0);
+        p.advance(g, frames, t);
+        assert_eq!(p.played_frames(), 0, "old frames not added to the new origin");
+        assert_eq!(p.clock_at(t + Duration::from_millis(50)), 300.0);
+        // Frames of the new generation count.
+        p.push_gen(2, &vec![0.1; OUT_RATE as usize * OUT_CH], None);
+        let t2 = play(&p, t, 0.5);
+        assert_eq!(p.played_frames(), 24_000);
+        assert!((p.clock_at(t2) - (300.5 - LAT.as_secs_f64())).abs() < 0.02, "{}", p.clock_at(t2));
     }
 
     #[test]

@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""Close finished swe / review tabs (user rule 2026-12-14: close them when their work is done).
+
+  agent_close.py <name>... [--force]
+  agent_close.py --candidates          list tabs that can be closed (read-only)
+
+A tab can be closed when it is not working, it is a review tab, or it is a swe tab whose PR
+is merged or has a PASS review on its current head. --force skips the PR check (not the
+working check). Before closing, the session id is appended to handoff/closed-agents.md so
+the conversation can be resumed:
+  herdr agent start <name> --kind claude --pane <new pane> -- --resume <session id>
+The worktree is kept.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+WS = "w1A"
+REPO = "wusung/netflix-player"
+LOG = ROOT / "handoff/closed-agents.md"
+HERDR = os.environ.get("HERDR_BIN_PATH") or "herdr"
+
+
+def sh(*a):
+    r = subprocess.run(a, capture_output=True, text=True)
+    return r.stdout if r.returncode == 0 else ""
+
+
+def agents():
+    out = json.loads(sh(HERDR, "agent", "list") or '{"result":{"agents":[]}}')
+    return [a for a in out["result"]["agents"] if a.get("workspace_id") == WS and a.get("name")]
+
+
+def kind(a):
+    n = a["name"]
+    return "review" if "review" in n else "swe" if "swe" in n else None
+
+
+def pr_done(a):
+    """(ok, why) for a swe tab: its branch's PR is merged or PASS on the current head."""
+    m = re.search(r"/wt/([^/]+)/", a.get("cwd", "") + "/")
+    if not m:
+        return False, "no worktree"
+    branch = m.group(1).rsplit("-swe", 1)[0]
+    prs = json.loads(sh("gh", "pr", "list", "-R", REPO, "--state", "all", "--head", branch,
+                        "--json", "number,state,headRefOid,comments") or "[]")
+    if not prs:
+        return False, f"{branch}: no PR"
+    p = prs[0]
+    if p["state"] == "MERGED":
+        return True, f"PR #{p['number']} merged"
+    for c in reversed(p["comments"]):
+        v = re.search(r"\*\*Review：\*\* (PASS|FAIL)\s*\n\*\*Head：\*\* ([0-9a-f]{40})", c["body"])
+        if v:
+            if v.group(1) == "PASS" and v.group(2) == p["headRefOid"]:
+                return True, f"PR #{p['number']} PASS"
+            return False, f"PR #{p['number']} latest review {v.group(1)}"
+    return False, f"PR #{p['number']} not reviewed"
+
+
+def closeable(a):
+    k = kind(a)
+    if not k:
+        return False, "not a swe/review tab"
+    if a["agent_status"] == "working":
+        return False, "working"
+    screen = sh(HERDR, "pane", "read", a["pane_id"], "--source", "visible")
+    if re.search(r"\b\d+ shells? (still )?running|· \d+ shells?\b", screen):
+        return False, "background shell running"
+    return (True, "review done") if k == "review" else pr_done(a)
+
+
+def close(a, force):
+    ok, why = closeable(a)
+    if not ok and not (force and why not in ("working", "background shell running", "not a swe/review tab")):
+        print(f"SKIP {a['name']} ({a['pane_id']}): {why}")
+        return
+    sid = (a.get("agent_session") or {}).get("value", "?")
+    if not LOG.exists():
+        LOG.write_text("# 已關閉的 agent tab\n\n要接續時：`herdr agent start <名稱> --kind claude --pane <pane> -- --resume <session id>`。worktree 保留。\n\n"
+                       "| 時間 | 名稱 | cwd | session id | 原因 |\n|---|---|---|---|---|\n")
+    with open(LOG, "a") as f:
+        f.write(f"| {time.strftime('%Y-%m-%d %H:%M')} | {a['name']} | {a.get('cwd', '')} | {sid} | {why} |\n")
+    sh(HERDR, "tab", "close", a["tab_id"])
+    print(f"CLOSED {a['name']} ({a['tab_id']}): {why}")
+
+
+args = sys.argv[1:]
+if not args:
+    print(__doc__)
+    sys.exit(1)
+all_ = agents()
+if args == ["--candidates"]:
+    for a in all_:
+        if kind(a):
+            ok, why = closeable(a)
+            print(f"{'CLOSEABLE' if ok else 'keep     '} {a['name']} {a['pane_id']}: {why}")
+    sys.exit(0)
+force = "--force" in args
+for n in [x for x in args if x != "--force"]:
+    a = next((x for x in all_ if x["name"] == n), None)
+    if not a:
+        print(f"SKIP {n}: no such agent in {WS}")
+        continue
+    close(a, force)

@@ -2982,7 +2982,7 @@ mod tests {
     fn origin_aligns_video_and_audio() {
         // Video: no priming (media_time 0 at 12800). Audio: elst media_time 1024 at 48 kHz.
         let v = presentation_us(0, 0, 12800, 0);
-        let origin = (1024i64 * 1_000_000 / 48000) as i64; // as mp4::EditList::origin_us
+        let origin = 1024i64 * 1_000_000 / 48000; // as mp4::EditList::origin_us
         let a0 = presentation_us(0, 0, 48000, origin); // first AU: all priming
         let a1 = presentation_us(1024, 0, 48000, origin); // first audible sample
         assert_eq!((v, a0, a1), (0, -21333, 0));

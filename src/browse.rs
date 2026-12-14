@@ -1530,8 +1530,12 @@ fn finish_engine(engine: Engine, events: &PlayReport, license: &LicenseLog, t0: 
         log_at(t0, format!("play stopped on an error id={id}: {e}"));
     }
     // Read after `Engine::finish`: the CDM thread has ended, the state is final.
-    let end = license.end().text();
-    log_at(t0, format!("play end id={id} via={via} {end} report_ms={report_ms} release_ms={release_ms}"));
+    log_at(t0, play_end_line(id, via, license.end(), report_ms, release_ms));
+}
+
+/// The `play end` line (without the time stamp).
+fn play_end_line(id: u64, via: &str, end: LicenseEnd, report_ms: u128, release_ms: u128) -> String {
+    format!("play end id={id} via={via} {} report_ms={report_ms} release_ms={release_ms}", end.text())
 }
 
 /// The license of one engine, as its `LicenseProvider` saw it (`track`).
@@ -1541,18 +1545,18 @@ struct LicenseLog(Arc<AtomicU8>);
 const LICENSE_NONE: u8 = 0;
 const LICENSE_GOT: u8 = 1;
 const LICENSE_RELEASED: u8 = 2;
+const LICENSE_RELEASE_FAILED: u8 = 3;
 
 /// End of the license of one engine, in the `play end` line. Only `Released` writes
 /// `license released`: `tools/nflease.py` and qa read that text as "the license is released".
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum LicenseEnd {
-    /// The license was installed and `release` ran.
+    /// The license was installed and released (or it had no release link).
     Released,
     /// No license: the start was cancelled before the request, or the request failed (E123).
     NoLicense,
-    /// The license was installed, but `release` did not run (the CDM thread ended abnormally).
-    /// `LicenseProvider::release` returns no result, so a failed release request shows as
-    /// `Released` (DEF-RELEASE-LOG).
+    /// The license was installed, but the release request failed, or `release` did not run
+    /// (the CDM thread ended abnormally).
     ReleaseFailed,
 }
 
@@ -1575,13 +1579,14 @@ impl LicenseLog {
     fn end(&self) -> LicenseEnd {
         match self.0.load(Ordering::SeqCst) {
             LICENSE_NONE => LicenseEnd::NoLicense,
-            LICENSE_GOT => LicenseEnd::ReleaseFailed,
-            _ => LicenseEnd::Released,
+            LICENSE_RELEASED => LicenseEnd::Released,
+            _ => LicenseEnd::ReleaseFailed,
         }
     }
 }
 
-/// A `LicenseProvider` that records into a `LicenseLog`: `license` returned `Ok`, `release` ran.
+/// A `LicenseProvider` that records into a `LicenseLog`: `license` returned `Ok`, and the
+/// result of `release`.
 struct TrackedLicense {
     inner: Box<dyn nfsource::LicenseProvider>,
     log: LicenseLog,
@@ -1594,9 +1599,10 @@ impl nfsource::LicenseProvider for TrackedLicense {
         Ok(())
     }
 
-    fn release(&mut self) {
-        self.inner.release();
-        self.log.0.store(LICENSE_RELEASED, Ordering::SeqCst);
+    fn release(&mut self) -> bool {
+        let ok = self.inner.release();
+        self.log.0.store(if ok { LICENSE_RELEASED } else { LICENSE_RELEASE_FAILED }, Ordering::SeqCst);
+        ok
     }
 }
 
@@ -3558,29 +3564,41 @@ mod tests {
         }
     }
 
-    struct CountRelease(Arc<AtomicU64>);
+    /// Counts `release` calls; `release` returns `.1`.
+    struct CountRelease(Arc<AtomicU64>, bool);
     impl nfsource::LicenseProvider for CountRelease {
         fn license(&mut self, _: &mut crate::cdm::Cdm, _: &[u8]) -> Result<()> {
             unreachable!()
         }
-        fn release(&mut self) {
+        fn release(&mut self) -> bool {
             self.0.fetch_add(1, Ordering::SeqCst);
+            self.1
         }
     }
 
     /// DEF-RELEASE-LOG: no `license` call (cancelled, E123) is `no license`; a license whose
     /// `release` did not run is `license release failed`; `release` (passed on once) is
-    /// `license released`.
+    /// `license released`; a failed release request is `license release failed`.
     #[test]
     fn license_log_states() {
         let log = LicenseLog::default();
         let calls = Arc::new(AtomicU64::new(0));
-        let mut p = log.track(Box::new(CountRelease(calls.clone())));
+        let mut p = log.track(Box::new(CountRelease(calls.clone(), true)));
         assert_eq!(log.end(), LicenseEnd::NoLicense);
         log.0.store(LICENSE_GOT, Ordering::SeqCst);
         assert_eq!(log.end(), LicenseEnd::ReleaseFailed);
-        p.release();
+        assert!(p.release());
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(log.end(), LicenseEnd::Released);
+
+        let log = LicenseLog::default();
+        let mut p = log.track(Box::new(CountRelease(calls.clone(), false)));
+        log.0.store(LICENSE_GOT, Ordering::SeqCst);
+        assert!(!p.release());
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(log.end(), LicenseEnd::ReleaseFailed);
+        let line = play_end_line(81034, "Q", log.end(), 0, 5);
+        assert_eq!(line, "play end id=81034 via=Q license release failed report_ms=0 release_ms=5");
+        assert!(!line.contains("license released"), "{line}");
     }
 }

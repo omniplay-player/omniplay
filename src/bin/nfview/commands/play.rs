@@ -99,7 +99,7 @@ fn play(source: nfsource::Source, title: &nfsource::NfTitle) -> Result<()> {
 
 /// Log the detail, return the Chinese message for the user.
 fn user_error(e: anyhow::Error, msg: &str) -> anyhow::Error {
-    eprintln!("[play] {e:#}");
+    eprintln!("[play] {}", nfplay::seek_index::redact_queries(&format!("{e:#}")));
     anyhow!("{msg}")
 }
 

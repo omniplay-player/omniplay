@@ -36,7 +36,7 @@
 | 4 | Windows | X0-windows | 超過 16 億 | 月活躍裝置 | 2026-04-29 | Microsoft FY26 Q3 https://www.microsoft.com/en-us/investor/events/fy-2026/earnings-fy-2026-q3 | X0-windows 結論：路徑 A 預期不可行，路徑 B 要實測，等 T1、T3（lead 決定 63） |
 | 5 | Android TV／Google TV | X0-androidtv | 超過 3 億 | 月活躍裝置 | 2026-05-19 | Google Android Developers Blog https://android-developers.googleblog.com/2026/05/increase-google-tv-app-discovery.html | X0-androidtv 結論跟著 Android 的 T1 |
 | 6 | Fire TV | X0-firetv | 超過 3 億 | 累計售出裝置 | 2026-01 | Amazon https://www.aboutamazon.com/news/devices/new-fire-tv-upgrades-features-2026 | 累計數，排在同數字的活躍數之後。X0-firetv 結論：預期不可行，等 T1-FTV |
-| 7 | macOS | X0-macos | 約 2.6 億 | Mac 安裝基數（估計） | 2026-04 | Horace Dediu，引自 MacDailyNews https://macdailynews.com/2026/04/14/mac-user-base-could-double-over-the-next-decade-horace-dediu/ | 安裝基數是使用中的裝置。和 Tizen 的累計出貨數接近，依第 3 節排在前面（pm 更正，2026-12-14） |
+| 7 | macOS | X0-macos | 約 2.6 億 | Mac 安裝基數（估計） | 2026-04 | Horace Dediu，引自 MacDailyNews https://macdailynews.com/2026/04/14/mac-user-base-could-double-over-the-next-decade-horace-dediu/ | 安裝基數是使用中的裝置。和 Tizen 的累計出貨數接近，依第 3 節排在前面（pm 更正，2026-12-14）。X0-macos 結論：路徑 A 預期不可行，路徑 B 要實測（lead 決定 65） |
 | 8 | Samsung Tizen | X0-tizen | 約 2.7 億 | 累計出貨的智慧電視 | 2023 年底 | Samsung，引自 invidis https://invidis.com/news/2024/06/tizen-os-270m-devices-run-on-samsung-platform/ | 數字已過時。原排第 7，pm 依第 3 節更正為第 8。X0-tizen 在更正前已派，照常做完。X0-tizen 結論：預期不可行，等 T1-TZ |
 | 9 | LG webOS | X0-webos | 約 2.6 億 | 累計搭載 webOS 的裝置 | 2025 年底 | LG，引自 Financial News https://en.fnnews.com/news/202601121532479945 | 累計數，排在同數字的 macOS 之後 |
 | 10 | Roku | X0-roku | 超過 1 億 | 串流家戶 | 2026 Q3 | Roku Q3 2026 股東信 https://image.roku.com/bWFya2V0aW5n/3Q26-Shareholder-Letter.pdf | 算的是家戶，不是裝置 |

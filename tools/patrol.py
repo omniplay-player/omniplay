@@ -51,7 +51,7 @@ lead = next((a for a in mine if a["name"] == "nf-lead"), None)
 swe = [a for a in mine if "swe" in a["name"] and a["agent_status"] == "working"]
 busy = [a for a in mine if a["agent_status"] == "working"]
 CAP = 3 + (1 if flags.get("agent:urgent") else 0)
-swe_alive = [a for a in mine if "swe" in a["name"] and a["agent_status"] in ("working", "blocked")]
+swe_alive = [a for a in mine if "swe" in a["name"]]  # every open swe tab holds a slot (also while its PR waits for review)
 if lead and lead["agent_status"] in ("idle", "done") and pending and len(swe_alive) < CAP:
     found.append(f"UNDERUSED swe {len(swe_alive)}/{CAP} working, Pending/Redo={len(pending)}: lead should dispatch next tasks")
 if lead and lead["agent_status"] in ("idle", "done") and pending and not busy:

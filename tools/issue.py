@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Work orders as GitHub issues and PRs (see docs/workflow/issues.md).
 
-  issue.py open <TaskID> --title T --role R --body-file F|-        -> prints issue number
-  issue.py comment <N> --role R --body-file F|- [--notify R2] [--status S]
+  issue.py open <TaskID> --title T --role R --body-file F|- [--flag X]   -> prints issue number
+  issue.py comment <N> --role R --body-file F|- [--notify R2] [--status S] [--flag X] [--unflag X]
+  flags (agent:X): hold = do not dispatch, urgent = jump the queue (+1 swe slot), await-user = needs the user
   issue.py view <N>
   issue.py find <TaskID>
   issue.py pr <N> --role swe --body-file F|- [--notify lead]      (run inside the task worktree)
@@ -21,7 +22,8 @@ ROOT = Path(__file__).resolve().parent.parent           # main tree
 REPO = os.environ.get("NF_REPO", "wusung/netflix-player")
 ROLES = json.loads(Path(os.environ.get("NF_ROLES_FILE", ROOT / "tools/hooks/roles.json")).read_text())
 STATUSES = ("pending", "in-progress", "review", "merged", "done", "redo")
-LABEL_COLORS = {"role": "1d76db", "status": "0e8a16"}
+FLAGS = ("hold", "urgent", "await-user")
+LABEL_COLORS = {"role": "1d76db", "status": "0e8a16", "agent": "d93f0b"}
 SECRET = re.compile(r"(NetflixId|SecureNetflixId|nfvdid)\s*[=:]\s*\"?[A-Za-z0-9%._-]{16,}"
                     r"|-----BEGIN [A-Z ]*PRIVATE KEY-----", re.I)
 
@@ -72,6 +74,20 @@ def set_labels(n, role=None, status=None, pr=False):
         gh(*args)
 
 
+def set_flags(n, add=(), rm=()):
+    for f in list(add) + list(rm):
+        if f not in FLAGS:
+            die(f"flag must be one of {FLAGS}")
+    args = ["issue", "edit", str(n)]
+    for f in add:
+        ensure_label(f"agent:{f}")
+        args += ["--add-label", f"agent:{f}"]
+    for f in rm:
+        args += ["--remove-label", f"agent:{f}"]
+    if len(args) > 3:
+        gh(*args)
+
+
 def notify(role, text):
     pane = ROLES.get(role)
     if not pane:
@@ -94,20 +110,27 @@ def c_open(a):
     if c_find_num(a.task):
         die(f"issue for {a.task} already exists: #{c_find_num(a.task)}")
     body = body_of(a.body_file)
+    if bad := [f for f in a.flag if f not in FLAGS]:
+        die(f"flag must be one of {FLAGS}: {bad}")
     for l in (f"role:{a.role}", f"status:{a.status}"):
         ensure_label(l)
     url = gh("issue", "create", "--title", f"[{a.task}] {a.title}", "--body", body,
              "--label", f"role:{a.role}", "--label", f"status:{a.status}")
-    print(url.rsplit("/", 1)[1])
+    n = url.rsplit("/", 1)[1]
+    set_flags(n, add=a.flag)
+    print(n)
 
 
 def c_comment(a):
     body = body_of(a.body_file)
+    if bad := [f for f in a.flag + a.unflag if f not in FLAGS]:
+        die(f"flag must be one of {FLAGS}: {bad}")
     gh("issue", "comment", str(a.n), "--body", f"【{a.role}】\n\n{body}")
     if a.status:
         if a.status not in STATUSES:
             die(f"status must be one of {STATUSES}")
         set_labels(a.n, status=a.status)
+    set_flags(a.n, add=a.flag, rm=a.unflag)
     print(f"commented on #{a.n}")
     if a.notify:
         notify(a.notify, f"issue #{a.n}（{task_of(a.n)}）{a.role} 更新：{body.strip().splitlines()[0][:120]}。請執行 issue #{a.n}")
@@ -234,8 +257,10 @@ def main():
     s = p.add_subparsers(dest="cmd", required=True)
     o = s.add_parser("open"); o.add_argument("task"); o.add_argument("--title", required=True)
     o.add_argument("--role", required=True); o.add_argument("--status", default="pending"); o.add_argument("--body-file", required=True)
+    o.add_argument("--flag", action="append", default=[])
     c = s.add_parser("comment"); c.add_argument("n", type=int); c.add_argument("--role", required=True)
     c.add_argument("--body-file", required=True); c.add_argument("--notify"); c.add_argument("--status")
+    c.add_argument("--flag", action="append", default=[]); c.add_argument("--unflag", action="append", default=[])
     v = s.add_parser("view"); v.add_argument("n", type=int)
     f = s.add_parser("find"); f.add_argument("task")
     r = s.add_parser("pr"); r.add_argument("n", type=int); r.add_argument("--role", default="swe")

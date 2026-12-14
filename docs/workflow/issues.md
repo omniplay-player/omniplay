@@ -20,14 +20,19 @@
 |---|---|
 | `role:<角色>` | 目前負責的角色（lead、pm、sa、triage、platform、qa、swe、review） |
 | `status:<狀態>` | `pending`、`in-progress`、`review`、`merged`、`done`、`redo` |
+| `agent:hold` | 先不派工。`tools/patrol.py` 不把這個任務算成 Pending |
+| `agent:urgent` | 急單，lead 先派。有開著的急單時，swe 上限從 3 個加到 4 個 |
+| `agent:await-user` | 要使用者回答或驗收。coordinator 巡查時列出，轉給使用者。使用者回覆後，coordinator 移除這個 label |
+
+`agent:*` 參考 issue-herdr（Moirai）的同名 label。這裡沒有服務在看 label，只有 `tools/patrol.py` 與 lead 讀它。
 
 backlog 仍以 `tasks/backlog.md` 為準（`tools/release.py` 讀它）。label 只是方便在 GitHub 上看。
 
 ## 指令
 
 ```
-tools/issue.py open <TaskID> --title <摘要> --role <角色> --body-file <檔|->
-tools/issue.py comment <N> --role <角色> --body-file <檔|-> [--notify <角色>] [--status <狀態>]
+tools/issue.py open <TaskID> --title <摘要> --role <角色> --body-file <檔|-> [--flag <旗標>]
+tools/issue.py comment <N> --role <角色> --body-file <檔|-> [--notify <角色>] [--status <狀態>] [--flag <旗標>] [--unflag <旗標>]
 tools/issue.py view <N>
 tools/issue.py find <TaskID>
 tools/issue.py pr <N> --role swe --body-file <檔|-> [--notify lead]
@@ -36,6 +41,7 @@ tools/issue.py merge <PR> [--force]
 ```
 
 - `--notify <角色>` 會用 `herdr agent prompt` 通知該角色，內容是「issue #N 更新」與留言的第一行。角色與 pane 的對應在 `tools/hooks/roles.json`。
+- `--flag`、`--unflag` 加上或移除 `agent:<旗標>`，旗標是 `hold`、`urgent`、`await-user`。可以重複使用。
 - `open` 印出 issue 編號。lead 再用 `tools/agent_tab.py` 開 swe tab，交接參數寫 `issue:<N>`。
 - `pr` 在 swe 的 worktree 執行：push 分支，開 PR，內文最後一行是 `Closes #N`，issue 改成 `status:review`。
 - `review` 寫 PR 留言 `**Review：** PASS` 或 `FAIL`，同時通知 lead。PR 作者和 review 都是同一個 GitHub 帳號，所以不用 GitHub 的 Approve。
@@ -47,6 +53,8 @@ tools/issue.py merge <PR> [--force]
   - 本版還沒切線時，`merge` 只接受 `docs/releases/next.md` 的目標任務。其他任務要等切線，或加 `--force`（lead 決定）。
 
 ## 角色的寫法
+
+- 要問使用者時，不要用 AskUserQuestion。執行 `comment <N> --flag await-user`，在留言寫問題與選項。先做不受問題影響的部分。
 
 - 留言要寫結果與證據（指令輸出）。數字從輸出複製。
 - 需要另一個角色動作時，加 `--notify <角色>`。不需要另外送 `herdr agent prompt`。

@@ -2,6 +2,9 @@
 """Coordinator patrol (fallback to the hooks; run every 30 min). Read-only; prints findings.
   BLOCKED <pane> <name>     agent waits on a dialog/permission
   STALL   lead idle, Pending=<n>, swe working=<n>
+  UNDERUSED  fewer swe than CAP (3, +1 while an agent:urgent issue is open) with Pending tasks
+  AWAIT-USER #N [TaskID]   open issues labelled agent:await-user (relay to the user)
+  agent:hold issues are not counted as Pending.
   OK      nothing to do
 """
 import json
@@ -22,11 +25,21 @@ for line in (ROOT / "tasks/backlog.md").read_text().splitlines():
     c = [x.strip() for x in line.split("|")]
     if len(c) > 3 and re.match(r"^[A-Z]+[0-9]*-?[A-Z0-9-]*$", c[1]) and c[1] != "ID":
         status[c[1]] = c[3]
-pending = [k for k, v in status.items() if v in ("Pending", "Redo")]
+flags = {}  # label -> [(number, TaskID)]
+r = subprocess.run(["gh", "issue", "list", "-R", "wusung/netflix-player", "--state", "open", "--limit", "200",
+                    "--json", "number,title,labels"], capture_output=True, text=True)
+for i in (json.loads(r.stdout) if r.returncode == 0 else []):
+    m = re.match(r"\[([^\]]+)\]", i["title"])
+    for l in i["labels"]:
+        flags.setdefault(l["name"], []).append((i["number"], m.group(1) if m else "?"))
+held = {t for _, t in flags.get("agent:hold", [])}
+pending = [k for k, v in status.items() if v in ("Pending", "Redo") and k not in held]
+for n, t in flags.get("agent:await-user", []):
+    found.append(f"AWAIT-USER #{n} {t}")
 lead = next((a for a in mine if a["name"] == "nf-lead"), None)
 swe = [a for a in mine if "swe" in a["name"] and a["agent_status"] == "working"]
 busy = [a for a in mine if a["agent_status"] == "working"]
-CAP = 3
+CAP = 3 + (1 if flags.get("agent:urgent") else 0)
 swe_alive = [a for a in mine if "swe" in a["name"] and a["agent_status"] in ("working", "blocked")]
 if lead and lead["agent_status"] in ("idle", "done") and pending and len(swe_alive) < CAP:
     found.append(f"UNDERUSED swe {len(swe_alive)}/{CAP} working, Pending/Redo={len(pending)}: lead should dispatch next tasks")

@@ -28,8 +28,23 @@ pub struct EncSample<'a> {
 }
 
 fn be32(b: &[u8], o: usize) -> u32 { u32::from_be_bytes(b[o..o + 4].try_into().unwrap()) }
-fn be16(b: &[u8], o: usize) -> u16 { u16::from_be_bytes(b[o..o + 2].try_into().unwrap()) }
 fn be64(b: &[u8], o: usize) -> u64 { u64::from_be_bytes(b[o..o + 8].try_into().unwrap()) }
+
+/// Largest box `read_box` accepts (also the limit for a size-0 box that runs to the end).
+pub const MAX_BOX: usize = 512 << 20;
+
+/// `len` bytes of a box field at `o`. The field must end at or before `end` (the box end)
+/// and inside `b`; otherwise an error, never a panic. Input comes from the network.
+fn field(b: &[u8], o: usize, len: usize, end: usize) -> Result<&[u8]> {
+    match o.checked_add(len) {
+        Some(e) if e <= end => b.get(o..e).ok_or_else(|| anyhow!("field at {o}+{len} past the buffer ({})", b.len())),
+        _ => Err(anyhow!("field at {o}+{len} past the box end {end}")),
+    }
+}
+fn u8_in(b: &[u8], o: usize, end: usize) -> Result<u8> { Ok(field(b, o, 1, end)?[0]) }
+fn u16_in(b: &[u8], o: usize, end: usize) -> Result<u16> { Ok(u16::from_be_bytes(field(b, o, 2, end)?.try_into().unwrap())) }
+fn u32_in(b: &[u8], o: usize, end: usize) -> Result<u32> { Ok(u32::from_be_bytes(field(b, o, 4, end)?.try_into().unwrap())) }
+fn u64_in(b: &[u8], o: usize, end: usize) -> Result<u64> { Ok(u64::from_be_bytes(field(b, o, 8, end)?.try_into().unwrap())) }
 
 type Child = ([u8; 4], usize, usize, usize);
 
@@ -111,23 +126,24 @@ pub fn rewrite_moov(buf: &mut [u8], start: usize, end: usize) -> Result<Option<T
             for (ct, cs, _, ce) in children(buf, es + 8 + skip, ee)? {
                 if &ct != b"sinf" { continue; }
                 let sinf = children(buf, cs + 8, ce)?;
-                if let Some(&(_, fs, _, _)) = find(&sinf, b"frma") {
-                    orig = Some(<[u8; 4]>::try_from(&buf[fs + 8..fs + 12]).unwrap());
+                if let Some(&(_, fs, _, fe)) = find(&sinf, b"frma") {
+                    orig = Some(<[u8; 4]>::try_from(field(buf, fs + 8, 4, fe).context("frma")?).unwrap());
                 }
                 let scheme: [u8; 4] = match find(&sinf, b"schm") {
-                    Some(&(_, ss, _, _)) => buf[ss + 12..ss + 16].try_into().unwrap(),
+                    Some(&(_, ss, _, se)) => field(buf, ss + 12, 4, se).context("schm")?.try_into().unwrap(),
                     None => *b"cenc",
                 };
                 if let Some(&(_, si, _, se)) = find(&sinf, b"schi") {
-                    if let Some(&(_, ts, _, _)) = find(&children(buf, si + 8, se)?, b"tenc") {
-                        let ver = buf[ts + 8];
-                        let pat = buf[ts + 13];
-                        let iv_size = buf[ts + 15];
-                        let kid: [u8; 16] = buf[ts + 16..ts + 32].try_into().unwrap();
+                    if let Some(&(_, ts, _, te)) = find(&children(buf, si + 8, se)?, b"tenc") {
+                        let ver = u8_in(buf, ts + 8, te).context("tenc")?;
+                        let pat = u8_in(buf, ts + 13, te).context("tenc")?;
+                        let iv_size = u8_in(buf, ts + 15, te).context("tenc")?;
+                        if iv_size > 16 { bail!("tenc: IV size {iv_size} > 16"); }
+                        let kid: [u8; 16] = field(buf, ts + 16, 16, te).context("tenc")?.try_into().unwrap();
                         let mut const_iv = Vec::new();
                         if iv_size == 0 {
-                            let n = buf[ts + 32] as usize;
-                            const_iv = buf[ts + 33..ts + 33 + n].to_vec();
+                            let n = u8_in(buf, ts + 32, te).context("tenc")? as usize;
+                            const_iv = field(buf, ts + 33, n, te).context("tenc")?.to_vec();
                         }
                         let (crypt, skip) = if ver >= 1 { ((pat >> 4) as u32, (pat & 15) as u32) } else { (0, 0) };
                         crypto = Some(TrackCrypto { scheme, kid, iv_size, const_iv, crypt, skip });
@@ -149,6 +165,8 @@ pub struct FragSample {
     pub iv: [u8; 16],
     pub subs: Vec<u32>,
     pub dts: u64,
+    /// Sample duration in the track timescale (trun sample_duration, or the tfhd default).
+    pub dur: u32,
     pub cto: i64,
     pub encrypted: bool,
 }
@@ -159,77 +177,127 @@ pub fn fragment_samples(buf: &[u8], moof_end: usize, crypto: Option<&TrackCrypto
     for &(t, ts, _, te) in &children(buf, 8, moof_end)? {
         if &t != b"traf" { continue; }
         let traf = children(buf, ts + 8, te)?;
-        let Some(&(_, hs, _, _)) = find(&traf, b"tfhd") else { bail!("no tfhd") };
-        let hflags = be32(buf, hs + 8) & 0xFFFFFF;
+        let Some(&(_, hs, _, he)) = find(&traf, b"tfhd") else { bail!("no tfhd") };
+        let hflags = u32_in(buf, hs + 8, he).context("tfhd")? & 0xFFFFFF;
         let mut o = hs + 16;
-        let base = if hflags & 1 != 0 { let b = be64(buf, o) as usize; o += 8; b } else { 0 };
+        let base = if hflags & 1 != 0 { let b = u64_in(buf, o, he).context("tfhd")?; o += 8; b } else { 0 };
         if base != 0 { bail!("absolute base-data-offset not supported"); }
         if hflags & 2 != 0 { o += 4; }
-        let def_dur = if hflags & 8 != 0 { let d = be32(buf, o); o += 4; d } else { 0 };
-        let def_size = if hflags & 0x10 != 0 { be32(buf, o) } else { 0 };
+        let def_dur = if hflags & 8 != 0 { let d = u32_in(buf, o, he).context("tfhd")?; o += 4; d } else { 0 };
+        let def_size = if hflags & 0x10 != 0 { u32_in(buf, o, he).context("tfhd")? } else { 0 };
         let mut dts = match find(&traf, b"tfdt") {
-            Some(&(_, ds, _, _)) => if buf[ds + 8] == 1 { be64(buf, ds + 12) } else { be32(buf, ds + 12) as u64 },
+            Some(&(_, ds, _, de)) => tfdt_value(buf, ds, de)?,
             None => 0,
         };
 
-        let Some(&(_, rs, _, _)) = find(&traf, b"trun") else { continue };
-        let rver = buf[rs + 8];
-        let rflags = be32(buf, rs + 8) & 0xFFFFFF;
-        let count = be32(buf, rs + 12) as usize;
+        let Some(&(_, rs, _, re)) = find(&traf, b"trun") else { continue };
+        let rver = u8_in(buf, rs + 8, re).context("trun")?;
+        let rflags = u32_in(buf, rs + 8, re).context("trun")? & 0xFFFFFF;
+        let count = u32_in(buf, rs + 12, re).context("trun")? as usize;
+        if count > buf.len() { bail!("trun: {count} samples in a {}-byte fragment", buf.len()); }
         let mut o = rs + 16;
-        let data_off = if rflags & 1 != 0 { let d = be32(buf, o) as i32; o += 4; d } else { 0 };
+        let data_off = if rflags & 1 != 0 { let d = u32_in(buf, o, re).context("trun")? as i32; o += 4; d } else { 0 };
         if rflags & 4 != 0 { o += 4; }
-        let mut p = data_off as i64 as usize;
+        let mut p = usize::try_from(data_off).map_err(|_| anyhow!("trun: negative data offset {data_off}"))?;
         let first = out.len();
         for _ in 0..count {
-            let dur = if rflags & 0x100 != 0 { let v = be32(buf, o); o += 4; v } else { def_dur };
-            let sz = if rflags & 0x200 != 0 { let v = be32(buf, o); o += 4; v } else { def_size } as usize;
+            let dur = if rflags & 0x100 != 0 { let v = u32_in(buf, o, re).context("trun")?; o += 4; v } else { def_dur };
+            let sz = if rflags & 0x200 != 0 { let v = u32_in(buf, o, re).context("trun")?; o += 4; v } else { def_size } as usize;
             if rflags & 0x400 != 0 { o += 4; }
             let cto = if rflags & 0x800 != 0 {
-                let v = be32(buf, o); o += 4;
+                let v = u32_in(buf, o, re).context("trun")?; o += 4;
                 if rver == 0 { v as i64 } else { v as i32 as i64 }
             } else { 0 };
-            if p + sz > buf.len() { bail!("sample outside fragment"); }
-            out.push(FragSample { off: p, size: sz, iv: [0; 16], subs: Vec::new(), dts, cto, encrypted: false });
-            p += sz;
+            let end = p.checked_add(sz).filter(|&e| e <= buf.len()).ok_or_else(|| anyhow!("sample outside fragment"))?;
+            out.push(FragSample { off: p, size: sz, iv: [0; 16], subs: Vec::new(), dts, dur, cto, encrypted: false });
+            p = end;
             dts += dur as u64;
         }
 
         // Per-sample IVs and subsamples from senc, or the PIFF uuid form
         // (Netflix): same payload after a 16-byte uuid, optional override block.
         let Some(crypto) = crypto else { continue };
-        let piff = |b: &[u8], s: usize| b[s + 4..s + 8] == *b"uuid" && b[s + 8..s + 24] == PIFF_SENC;
-        let Some(&(_, ss, _, se)) = traf.iter().find(|x| &x.0 == b"senc" || piff(buf, x.1)) else { continue };
-        let fb = if piff(buf, ss) { ss + 24 } else { ss + 8 };
-        let sflags = be32(buf, fb) & 0xFFFFFF;
+        let Some(&(st, ss, _, se)) = traf.iter().find(|x| &x.0 == b"senc" || is_piff(buf, x)) else { continue };
+        let fb = if &st == b"uuid" { ss + 24 } else { ss + 8 };
+        let sflags = u32_in(buf, fb, se).context("senc")? & 0xFFFFFF;
         let mut o = fb + 4;
         if sflags & 1 != 0 { o += 20; } // AlgorithmID(3) + IV_size(1) + KID(16)
-        let n = be32(buf, o) as usize;
+        let n = u32_in(buf, o, se).context("senc")? as usize;
         o += 4;
         if n != count { bail!("senc count {n} != trun count {count}"); }
+        if crypto.iv_size > 16 { bail!("IV size {} > 16", crypto.iv_size); }
         for smp in &mut out[first..] {
             if crypto.iv_size > 0 {
                 let k = crypto.iv_size as usize;
-                smp.iv[..k].copy_from_slice(&buf[o..o + k]);
+                smp.iv[..k].copy_from_slice(field(buf, o, k, se).context("senc overrun")?);
                 o += k;
             } else {
                 let k = crypto.const_iv.len().min(16);
                 smp.iv[..k].copy_from_slice(&crypto.const_iv[..k]);
             }
             if sflags & 2 != 0 {
-                let sc = be16(buf, o) as usize;
+                let sc = u16_in(buf, o, se).context("senc overrun")? as usize;
                 o += 2;
                 for _ in 0..sc {
-                    smp.subs.push(be16(buf, o) as u32);
-                    smp.subs.push(be32(buf, o + 2));
+                    smp.subs.push(u16_in(buf, o, se).context("senc overrun")? as u32);
+                    smp.subs.push(u32_in(buf, o + 2, se).context("senc overrun")?);
                     o += 6;
                 }
             }
-            if o > se { bail!("senc overrun"); }
             smp.encrypted = true;
         }
     }
     Ok(out)
+}
+
+/// A PIFF sample-encryption box: `uuid` with the PIFF senc uuid inside the box.
+fn is_piff(buf: &[u8], c: &Child) -> bool {
+    &c.0 == b"uuid" && field(buf, c.1 + 8, 16, c.3).is_ok_and(|u| u == PIFF_SENC)
+}
+
+/// baseMediaDecodeTime of a tfdt box at `ds..de`.
+fn tfdt_value(buf: &[u8], ds: usize, de: usize) -> Result<u64> {
+    Ok(if u8_in(buf, ds + 8, de).context("tfdt")? == 1 {
+        u64_in(buf, ds + 12, de).context("tfdt")?
+    } else {
+        u32_in(buf, ds + 12, de).context("tfdt")? as u64
+    })
+}
+
+/// baseMediaDecodeTime (tfdt) of the first track fragment of a moof box (`moof` starts
+/// at the box header).
+pub fn moof_tfdt(moof: &[u8]) -> Result<u64> {
+    if moof.get(4..8) != Some(&b"moof"[..]) { bail!("not a moof box"); }
+    for &(t, ts, _, te) in &children(moof, 8, moof.len())? {
+        if &t != b"traf" { continue; }
+        let Some(&(_, ds, _, de)) = find(&children(moof, ts + 8, te)?, b"tfdt") else { bail!("no tfdt") };
+        return tfdt_value(moof, ds, de);
+    }
+    bail!("no traf")
+}
+
+/// Movie duration in seconds from an init segment (top-level boxes, e.g. ftyp + moov):
+/// mvex/mehd when present, else mvhd. None when the duration is 0 or unknown.
+pub fn movie_duration(init: &[u8]) -> Result<Option<f64>> {
+    let Some(&(_, ms, mhl, me)) = find(&children(init, 0, init.len())?, b"moov") else { bail!("no moov") };
+    let moov = children(init, ms + mhl, me)?;
+    let Some(&(_, hs, _, he)) = find(&moov, b"mvhd") else { bail!("no mvhd") };
+    let (timescale, mut dur) = if u8_in(init, hs + 8, he).context("mvhd")? == 1 {
+        (u32_in(init, hs + 28, he).context("mvhd")?, u64_in(init, hs + 32, he).context("mvhd")?)
+    } else {
+        (u32_in(init, hs + 20, he).context("mvhd")?, u32_in(init, hs + 24, he).context("mvhd")? as u64)
+    };
+    if let Some(&(_, xs, xhl, xe)) = find(&moov, b"mvex")
+        && let Some(&(_, ds, _, de)) = find(&children(init, xs + xhl, xe)?, b"mehd")
+    {
+        dur = if u8_in(init, ds + 8, de).context("mehd")? == 1 {
+            u64_in(init, ds + 12, de).context("mehd")?
+        } else {
+            u32_in(init, ds + 12, de).context("mehd")? as u64
+        };
+    }
+    if timescale == 0 || dur == 0 || dur == u32::MAX as u64 || dur == u64::MAX { return Ok(None); }
+    Ok(Some(dur as f64 / timescale as f64))
 }
 
 /// Decrypt every sample of a moof+mdat unit in place. `buf` starts at moof.
@@ -246,8 +314,8 @@ pub fn decrypt_fragment(
     }
     for &(t, ts, _, te) in &children(buf, 8, moof_end)? {
         if &t != b"traf" { continue; }
-        for (bt, bs, _, _) in children(buf, ts + 8, te)? {
-            if matches!(&bt, b"senc" | b"saiz" | b"saio") || (&bt == b"uuid" && buf[bs + 8..bs + 24] == PIFF_SENC) {
+        for (bt, bs, _, be) in children(buf, ts + 8, te)? {
+            if matches!(&bt, b"senc" | b"saiz" | b"saio") || is_piff(buf, &(bt, bs, 0, be)) {
                 buf[bs + 4..bs + 8].copy_from_slice(b"free");
             }
         }
@@ -264,6 +332,12 @@ pub struct VideoInfo {
     pub crypto: Option<TrackCrypto>,
 }
 
+/// Timescale of an mdhd box at `hs..he`.
+fn mdhd_timescale(m: &[u8], hs: usize, he: usize) -> Result<u32> {
+    let o = if u8_in(m, hs + 8, he).context("mdhd")? == 1 { hs + 28 } else { hs + 20 };
+    u32_in(m, o, he).context("mdhd")
+}
+
 pub fn video_info(moov: &[u8]) -> Result<VideoInfo> {
     let mut m = moov.to_vec();
     let n = m.len();
@@ -273,8 +347,8 @@ pub fn video_info(moov: &[u8]) -> Result<VideoInfo> {
         if &t != b"trak" { continue; }
         let Some(&(_, ms, mhl, me)) = find(&children(&m, s + 8, e)?, b"mdia") else { continue };
         let mdia = children(&m, ms + mhl, me)?;
-        if let Some(&(_, hs, _, _)) = find(&mdia, b"mdhd") {
-            info.timescale = if m[hs + 8] == 1 { be32(&m, hs + 28) } else { be32(&m, hs + 20) };
+        if let Some(&(_, hs, _, he)) = find(&mdia, b"mdhd") {
+            info.timescale = mdhd_timescale(&m, hs, he)?;
         }
         let (mut s0, mut e0) = (ms + mhl, me);
         for p in [b"minf", b"stbl", b"stsd"] {
@@ -284,8 +358,8 @@ pub fn video_info(moov: &[u8]) -> Result<VideoInfo> {
         }
         for (et, es, _, ee) in children(&m, s0 + 8, e0)? {
             if !matches!(&et, b"avc1" | b"avc3") { continue; }
-            info.width = be16(&m, es + 8 + 24) as u32;
-            info.height = be16(&m, es + 8 + 26) as u32;
+            info.width = u16_in(&m, es + 8 + 24, ee).context("avc1")? as u32;
+            info.height = u16_in(&m, es + 8 + 26, ee).context("avc1")? as u32;
             if let Some(&(_, cs, hl, ce)) = find(&children(&m, es + 8 + 78, ee)?, b"avcC") {
                 info.avcc = m[cs + hl..ce].to_vec();
             }
@@ -296,6 +370,11 @@ pub fn video_info(moov: &[u8]) -> Result<VideoInfo> {
 }
 
 pub fn read_box(r: &mut dyn Read) -> Result<Option<Vec<u8>>> {
+    read_box_max(r, MAX_BOX)
+}
+
+/// `read_box` with a size limit of `max` bytes (header included; `max` >= 16).
+fn read_box_max(r: &mut dyn Read, max: usize) -> Result<Option<Vec<u8>>> {
     let mut h = [0u8; 8];
     match r.read_exact(&mut h) {
         Ok(()) => {}
@@ -310,11 +389,13 @@ pub fn read_box(r: &mut dyn Read) -> Result<Option<Vec<u8>>> {
         size = u64::from_be_bytes(l);
         v.extend_from_slice(&l);
     } else if size == 0 {
-        r.read_to_end(&mut v)?;
+        // The box runs to the end of the stream: read at most `max` bytes in total.
+        Read::take(&mut *r, (max - v.len()) as u64 + 1).read_to_end(&mut v)?;
+        if v.len() > max { bail!("box to the end of the stream is larger than {max} bytes"); }
         return Ok(Some(v));
     }
     let cur = v.len() as u64;
-    if size < cur || size > 512 << 20 { bail!("bad box size {size}"); }
+    if size < cur || size > max as u64 { bail!("bad box size {size}"); }
     let start = v.len();
     v.resize(size as usize, 0);
     r.read_exact(&mut v[start..]).context("truncated box")?;
@@ -359,7 +440,10 @@ pub fn dump(buf: &[u8], from: usize, to: usize, depth: usize) {
     }
     for (t, s, hl, e) in list {
         let name = String::from_utf8_lossy(&t).into_owned();
-        let extra = if &t == b"uuid" { format!(" {}", buf[s + 8..s + 24].iter().map(|b| format!("{b:02x}")).collect::<String>()) } else { String::new() };
+        let extra = match field(buf, s + 8, 16, e) {
+            Ok(u) if &t == b"uuid" => format!(" {}", u.iter().map(|b| format!("{b:02x}")).collect::<String>()),
+            _ => String::new(),
+        };
         eprintln!("{}{} {}{}", "  ".repeat(depth), name, e - s, extra);
         if &t == b"moof" { moofs += 1; if moofs > 2 { break; } }
         let skip = match &t { b"stsd" => 8, b"encv" => 78, b"enca" => 28, b"avc1" => 78, b"mp4a" => 28, b"tenc" | b"senc" | b"saiz" | b"saio" | b"tfhd" | b"trun" => usize::MAX, _ => 0 };
@@ -379,27 +463,28 @@ pub fn init_kid(buf: &[u8]) -> Option<[u8; 16]> {
     rewrite_moov(&mut m, 0, n).ok().flatten().map(|c| c.kid)
 }
 
-/// SPS/PPS from avcC as Annex B, plus the NAL length size.
+/// SPS/PPS from avcC as Annex B, plus the NAL length size. Stops at the first
+/// parameter set that runs past the end of `avcc`.
 pub fn avcc_annexb(avcc: &[u8]) -> (Vec<u8>, usize) {
     let mut out = Vec::new();
     if avcc.len() < 7 { return (out, 4); }
     let len_size = (avcc[4] & 3) as usize + 1;
-    let mut o = 5;
-    let nsps = (avcc[o] & 0x1f) as usize;
-    o += 1;
-    for _ in 0..nsps {
-        let n = be16(avcc, o) as usize;
-        out.extend_from_slice(&[0, 0, 0, 1]);
-        out.extend_from_slice(&avcc[o + 2..o + 2 + n]);
-        o += 2 + n;
-    }
-    let npps = avcc[o] as usize;
-    o += 1;
-    for _ in 0..npps {
-        let n = be16(avcc, o) as usize;
-        out.extend_from_slice(&[0, 0, 0, 1]);
-        out.extend_from_slice(&avcc[o + 2..o + 2 + n]);
-        o += 2 + n;
+    let end = avcc.len();
+    // `count` length-prefixed parameter sets from `o`; returns the end, or None when one is cut.
+    let mut sets = |mut o: usize, count: usize| -> Option<usize> {
+        for _ in 0..count {
+            let n = u16_in(avcc, o, end).ok()? as usize;
+            let ps = field(avcc, o + 2, n, end).ok()?;
+            out.extend_from_slice(&[0, 0, 0, 1]);
+            out.extend_from_slice(ps);
+            o += 2 + n;
+        }
+        Some(o)
+    };
+    if let Some(o) = sets(6, (avcc[5] & 0x1f) as usize)
+        && let Ok(npps) = u8_in(avcc, o, end)
+    {
+        sets(o + 1, npps as usize);
     }
     (out, len_size)
 }
@@ -427,16 +512,16 @@ pub struct AudioInfo {
     pub crypto: Option<TrackCrypto>,
 }
 
-/// Read an MPEG-4 descriptor length (1-4 bytes, 7 bits each).
-fn desc_len(b: &[u8], o: &mut usize) -> usize {
+/// Read an MPEG-4 descriptor length (1-4 bytes, 7 bits each) that must end before `end`.
+fn desc_len(b: &[u8], o: &mut usize, end: usize) -> Result<usize> {
     let mut n = 0usize;
     for _ in 0..4 {
-        let c = b[*o];
+        let c = u8_in(b, *o, end).context("esds")?;
         *o += 1;
         n = (n << 7) | (c & 0x7f) as usize;
         if c & 0x80 == 0 { break; }
     }
-    n
+    Ok(n)
 }
 
 pub fn audio_info(moov: &[u8]) -> Result<AudioInfo> {
@@ -448,8 +533,8 @@ pub fn audio_info(moov: &[u8]) -> Result<AudioInfo> {
         if &t != b"trak" { continue; }
         let Some(&(_, ms, mhl, me)) = find(&children(&m, s + 8, e)?, b"mdia") else { continue };
         let mdia = children(&m, ms + mhl, me)?;
-        if let Some(&(_, hs, _, _)) = find(&mdia, b"mdhd") {
-            info.timescale = if m[hs + 8] == 1 { be32(&m, hs + 28) } else { be32(&m, hs + 20) };
+        if let Some(&(_, hs, _, he)) = find(&mdia, b"mdhd") {
+            info.timescale = mdhd_timescale(&m, hs, he)?;
         }
         let (mut s0, mut e0) = (ms + mhl, me);
         for p in [b"minf", b"stbl", b"stsd"] {
@@ -463,13 +548,19 @@ pub fn audio_info(moov: &[u8]) -> Result<AudioInfo> {
             // fullbox(4) then ES_Descriptor(0x03) > DecoderConfig(0x04) > DecoderSpecificInfo(0x05)
             let mut o = ds + 12;
             while o < de {
-                let tag = m[o];
+                let tag = u8_in(&m, o, de).context("esds")?;
                 o += 1;
-                let len = desc_len(&m, &mut o);
+                let len = desc_len(&m, &mut o, de)?;
                 match tag {
-                    0x03 => { let flags = m[o + 2]; o += 3; if flags & 0x80 != 0 { o += 2; } if flags & 0x40 != 0 { o += 1 + m[o] as usize; } if flags & 0x20 != 0 { o += 2; } }
+                    0x03 => {
+                        let flags = u8_in(&m, o + 2, de).context("esds")?;
+                        o += 3;
+                        if flags & 0x80 != 0 { o += 2; }
+                        if flags & 0x40 != 0 { o += 1 + u8_in(&m, o, de).context("esds")? as usize; }
+                        if flags & 0x20 != 0 { o += 2; }
+                    }
                     0x04 => o += 13,
-                    0x05 => { info.asc = m[o..o + len].to_vec(); break; }
+                    0x05 => { info.asc = field(&m, o, len, de).context("esds")?.to_vec(); break; }
                     _ => o += len,
                 }
             }
@@ -554,5 +645,121 @@ mod tests {
         let mut r = std::io::Cursor::new(b.clone());
         assert_eq!(read_box(&mut r).unwrap(), Some(b));
         assert_eq!(read_box(&mut r).unwrap(), None);
+    }
+
+    #[test]
+    fn read_box_size0_limit() {
+        use std::io::Read as _;
+        let head = || {
+            let mut h = 0u32.to_be_bytes().to_vec();
+            h.extend(b"mdat");
+            h
+        };
+        // An endless stream: stops after max + 1 bytes with an error.
+        let mut r = std::io::Cursor::new(head()).chain(std::io::repeat(7));
+        assert!(read_box_max(&mut r, 64).is_err());
+        // Exactly max bytes is fine; one more is an error.
+        let mut b = head();
+        b.extend([7; 56]);
+        assert_eq!(read_box_max(&mut std::io::Cursor::new(b.clone()), 64).unwrap(), Some(b.clone()));
+        b.push(7);
+        assert!(read_box_max(&mut std::io::Cursor::new(b), 64).is_err());
+        assert_eq!(MAX_BOX, 512 << 20);
+    }
+
+    /// moov > trak > mdia > (mdhd, minf > stbl > stsd > `entry`).
+    fn moov_with(mdhd: &[u8], entry: &[u8]) -> Vec<u8> {
+        let mut stsd = vec![0; 8];
+        stsd.extend(entry);
+        let mdia = [bx(b"mdhd", mdhd), bx(b"minf", &bx(b"stbl", &bx(b"stsd", &stsd)))].concat();
+        bx(b"moov", &bx(b"trak", &bx(b"mdia", &mdia)))
+    }
+
+    fn encv(sinf: &[Vec<u8>]) -> Vec<u8> {
+        let mut b = vec![0; 78];
+        b.extend(bx(b"sinf", &sinf.concat()));
+        bx(b"encv", &b)
+    }
+
+    fn tenc(iv_size: u8, tail: &[u8]) -> Vec<u8> {
+        let mut b = vec![0, 0, 0, 0, 0, 0, 1, iv_size];
+        b.extend([0x11; 16]);
+        b.extend(tail);
+        bx(b"schi", &bx(b"tenc", &b))
+    }
+
+    #[test]
+    fn box_fields_out_of_bounds() {
+        let rw = |mut m: Vec<u8>| {
+            let n = m.len();
+            rewrite_moov(&mut m, 0, n)
+        };
+        let frma = bx(b"frma", b"avc1");
+        // A good encv: crypto info read, entry renamed.
+        let c = rw(moov_with(&[0; 24], &encv(&[frma.clone(), tenc(8, &[])]))).unwrap().unwrap();
+        assert_eq!((c.iv_size, c.kid, &c.scheme), (8, [0x11; 16], b"cenc"));
+        // frma shorter than its 4-byte field.
+        assert!(rw(moov_with(&[0; 24], &encv(&[bx(b"frma", b"av")]))).is_err());
+        // schm without the scheme type.
+        assert!(rw(moov_with(&[0; 24], &encv(&[frma.clone(), bx(b"schm", &[0; 6])]))).is_err());
+        // tenc cut before the KID end, and a constant IV longer than the box.
+        assert!(rw(moov_with(&[0; 24], &encv(&[frma.clone(), bx(b"schi", &bx(b"tenc", &[0; 10]))]))).is_err());
+        assert!(rw(moov_with(&[0; 24], &encv(&[frma.clone(), tenc(0, &[16, 1, 2])]))).is_err());
+        assert!(rw(moov_with(&[0; 24], &encv(&[frma, tenc(17, &[])]))).is_err());
+        // avc1 too short for width/height; mdhd too short for the timescale.
+        assert!(video_info(&moov_with(&[0; 24], &bx(b"avc1", &[0; 20]))).is_err());
+        assert!(video_info(&moov_with(&[0; 4], &bx(b"avc1", &[0; 20]))).is_err());
+        // esds with a descriptor longer than the box.
+        let mut mp4a = vec![0; 28];
+        mp4a.extend(bx(b"esds", &[0, 0, 0, 0, 0x05, 0x10, 1, 2]));
+        assert!(audio_info(&moov_with(&[0; 24], &bx(b"mp4a", &mp4a))).is_err());
+        // avcC cut inside a parameter set: no panic, the complete sets only.
+        assert_eq!(avcc_annexb(&[1, 0x64, 0, 0x28, 0xFF, 0xE1, 0, 2, 0x67, 0x64, 1, 0, 9, 0x68]), (vec![0, 0, 0, 1, 0x67, 0x64], 4));
+    }
+
+    #[test]
+    fn fragment_fields_out_of_bounds() {
+        // tfhd shorter than its flags say (default duration and size).
+        let mut tfhd = vec![0, 0, 0, 0x18];
+        tfhd.extend(1u32.to_be_bytes());
+        let moof = bx(b"moof", &bx(b"traf", &bx(b"tfhd", &tfhd)));
+        assert!(fragment_samples(&moof, moof.len(), None).is_err());
+        // trun with 2 samples but one sample size.
+        let mut trun = vec![0, 0, 2, 0];
+        trun.extend(2u32.to_be_bytes());
+        trun.extend(1u32.to_be_bytes());
+        let traf = [bx(b"tfhd", &[0; 8]), bx(b"trun", &trun)].concat();
+        let moof = bx(b"moof", &bx(b"traf", &traf));
+        assert!(fragment_samples(&moof, moof.len(), None).is_err());
+        // Negative data offset.
+        let mut trun = vec![0, 0, 2, 1];
+        trun.extend(1u32.to_be_bytes());
+        trun.extend((-100i32).to_be_bytes());
+        trun.extend(1u32.to_be_bytes());
+        let traf = [bx(b"tfhd", &[0; 8]), bx(b"trun", &trun)].concat();
+        let moof = bx(b"moof", &bx(b"traf", &traf));
+        assert!(fragment_samples(&moof, moof.len(), None).is_err());
+        // tfdt: good v1, and cut.
+        let mut tfdt = vec![1, 0, 0, 0];
+        tfdt.extend(123456789u64.to_be_bytes());
+        let moof = bx(b"moof", &bx(b"traf", &[bx(b"tfhd", &[0; 8]), bx(b"tfdt", &tfdt)].concat()));
+        assert_eq!(moof_tfdt(&moof).unwrap(), 123456789);
+        let moof = bx(b"moof", &bx(b"traf", &[bx(b"tfhd", &[0; 8]), bx(b"tfdt", &tfdt[..8])].concat()));
+        assert!(moof_tfdt(&moof).is_err());
+        assert!(fragment_samples(&moof, moof.len(), None).is_err());
+    }
+
+    #[test]
+    fn movie_duration_mehd_mvhd() {
+        let mut mvhd = vec![0; 20];
+        mvhd[12..16].copy_from_slice(&1000u32.to_be_bytes());
+        mvhd[16..20].copy_from_slice(&5000u32.to_be_bytes());
+        let init = [bx(b"ftyp", b"isom"), bx(b"moov", &bx(b"mvhd", &mvhd))].concat();
+        assert_eq!(movie_duration(&init).unwrap(), Some(5.0));
+        let mut mehd = vec![0; 8];
+        mehd[4..8].copy_from_slice(&7500u32.to_be_bytes());
+        let init = bx(b"moov", &[bx(b"mvhd", &mvhd), bx(b"mvex", &bx(b"mehd", &mehd))].concat());
+        assert_eq!(movie_duration(&init).unwrap(), Some(7.5));
+        assert!(movie_duration(&bx(b"moov", &bx(b"mvhd", &mvhd[..10]))).is_err());
     }
 }

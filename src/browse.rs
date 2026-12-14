@@ -1,1 +1,2138 @@
-//! Browse pages (B3): home rows, details, seasons and episodes, search. See issue for the design.
+//! Browse pages (B3): home rows, details, seasons and episodes, search.
+//!
+//! - Data comes from a `Source`: `Catalog` (real account, qa only) or `FakeSource` (JSON files,
+//!   with a delay and failure windows, for development and tests).
+//! - Every catalog call runs on a worker thread. The UI thread never blocks: results come back
+//!   on a channel and wake the UI with `request_repaint`. At most one request of each kind is
+//!   in flight; a newer one waits and replaces any older waiting one.
+//! - Each request carries the generation of its page. A result whose generation is no longer
+//!   current (the user left the page, picked another season, typed another term, or the home
+//!   was loaded again) is dropped. The home page stays in memory while details or search are
+//!   open, so row pages for it are kept.
+//! - Repaint only on input, on a finished request, on the search debounce timer, on the next
+//!   `NFVIEW_UI_SCRIPT` action, and every 100 ms while a visible poster is still loading
+//!   (REQ-BRW-061). There is no animation.
+//! - Neutral colours (REQ-BRW-072): greys and the `ACCENT` light grey of `ui.rs`. No title
+//!   logo images are requested.
+//! - Logs start with `[browse] t=<secs>`. They never contain a search term, an image URL query
+//!   string, a cookie or a catalog response body. Catalog responses stay in memory (REQ-BRW-071).
+
+use crate::catalog::{Catalog, CatalogError, Details, Episode, Home, Image, Kind, Page, Row, RowId, RowOutcome, Season, TitleRef, PAGE};
+use crate::poster::{self, Posters};
+use crate::subs_render;
+use anyhow::{anyhow, bail, Context as _, Result};
+use eframe::egui::{self, Align2, Color32, Event, FontId, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, TextureHandle, Vec2};
+use eframe::egui_wgpu::{self, wgpu};
+use serde_json::Value;
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+pub type Res<T> = Result<T, CatalogError>;
+
+/// Rows asked for on the home page, and items per row in the first page.
+pub const HOME_ROWS: usize = 20;
+pub const PER_ROW: usize = 20;
+/// Search is sent this long after the last edit (REQ-BRW-032).
+pub const DEBOUNCE: Duration = Duration::from_millis(300);
+/// Poll interval while a visible poster is loading (`Posters` has no completion callback).
+const POSTER_POLL: Duration = Duration::from_millis(100);
+/// Uploaded poster textures kept beyond the ones drawn in the current frame (665x375 RGBA is 1 MB each).
+const TEX_KEEP: usize = 48;
+
+// Neutral colours only (REQ-BRW-072). ACCENT is the same light grey as `ui.rs`.
+const ACCENT: Color32 = Color32::from_gray(225);
+const BG: Color32 = Color32::from_gray(18);
+const BAR_BG: Color32 = Color32::from_gray(30);
+const TILE_BG: Color32 = Color32::from_gray(70);
+const DIM: Color32 = Color32::from_gray(160);
+const TRACK: Color32 = Color32::from_gray(90);
+
+const TOP_BAR: f32 = 52.0;
+const MARGIN: f32 = 32.0;
+const TILE_W: f32 = 240.0;
+const TILE_H: f32 = 135.0;
+const GAP: f32 = 12.0;
+const ROW_LABEL: f32 = 30.0;
+const ROW_H: f32 = ROW_LABEL + TILE_H + 26.0;
+const EP_H: f32 = 40.0;
+
+// ---------------------------------------------------------------------------------------------
+// Sources
+
+/// The catalog calls the browse pages use. `Catalog` is the real one.
+pub trait Source: Send + Sync {
+    fn home(&self, rows: usize, per_row: usize) -> Res<Home>;
+    fn row_op(&self, old: &Row, from: u32, rows: usize, per_row: usize) -> Res<RowOutcome>;
+    fn details(&self, id: u64) -> Res<Details>;
+    fn seasons(&self, show_id: u64) -> Res<Vec<Season>>;
+    fn episodes(&self, season_id: u64, from: u32) -> Res<Page<Episode>>;
+    fn search(&self, term: &str, from: u32) -> Res<Page<TitleRef>>;
+    fn continue_watching(&self) -> Res<Option<Row>>;
+}
+
+impl Source for Catalog {
+    fn home(&self, rows: usize, per_row: usize) -> Res<Home> {
+        Catalog::home(self, rows, per_row)
+    }
+    fn row_op(&self, old: &Row, from: u32, rows: usize, per_row: usize) -> Res<RowOutcome> {
+        Catalog::row_op(self, old, from, rows, per_row)
+    }
+    fn details(&self, id: u64) -> Res<Details> {
+        Catalog::details(self, id)
+    }
+    fn seasons(&self, show_id: u64) -> Res<Vec<Season>> {
+        Catalog::seasons(self, show_id)
+    }
+    fn episodes(&self, season_id: u64, from: u32) -> Res<Page<Episode>> {
+        Catalog::episodes(self, season_id, from)
+    }
+    fn search(&self, term: &str, from: u32) -> Res<Page<TitleRef>> {
+        Catalog::search(self, term, from)
+    }
+    fn continue_watching(&self) -> Res<Option<Row>> {
+        Catalog::continue_watching(self)
+    }
+}
+
+/// Requests of `op` (`home`, `row`, `details`, `seasons`, `episodes`, `search`, `continue` or
+/// `all`) started between `from` and `to` after the source was created fail with
+/// `CatalogError::Network` (the error `Catalog` returns after its 3 retries).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FakeFail {
+    pub op: String,
+    pub from: Duration,
+    pub to: Duration,
+}
+
+impl FakeFail {
+    /// `<op>:<from_s>:<to_s>`, for example `home:0:30`.
+    pub fn parse(s: &str) -> Result<FakeFail> {
+        let p: Vec<&str> = s.split(':').collect();
+        let secs = |x: &str| x.parse::<f64>().ok().and_then(|v| Duration::try_from_secs_f64(v).ok());
+        match p.as_slice() {
+            [op, a, b] => match (secs(a), secs(b)) {
+                (Some(from), Some(to)) => Ok(FakeFail { op: op.to_string(), from, to }),
+                _ => bail!("bad fail window {s:?} (want <op>:<from_s>:<to_s>)"),
+            },
+            _ => bail!("bad fail window {s:?} (want <op>:<from_s>:<to_s>)"),
+        }
+    }
+}
+
+struct FakeTitle {
+    item: TitleRef,
+    details: Details,
+    seasons: Vec<(Season, Vec<Episode>)>,
+}
+
+struct FakeRow {
+    context: String,
+    name: String,
+    items: Vec<TitleRef>,
+}
+
+/// Catalog from JSON files (see `tests/fixtures/browse/pgen.py`): `titles.json`, `home.json`,
+/// `config.json` (`delay_ms`, `fail` list of `{op, from_s, to_s}`). Image paths are files
+/// relative to the directory (`poster::Config::allow_files`). No network.
+pub struct FakeSource {
+    titles: HashMap<u64, FakeTitle>,
+    order: Vec<u64>,
+    rows: Vec<FakeRow>,
+    pub delay: Duration,
+    pub fail: Vec<FakeFail>,
+    t0: Instant,
+    generation: AtomicU64,
+}
+
+fn read_json(dir: &Path, name: &str) -> Result<Value> {
+    let p = dir.join(name);
+    let s = std::fs::read_to_string(&p).with_context(|| format!("read {}", p.display()))?;
+    serde_json::from_str(&s).with_context(|| format!("parse {}", p.display()))
+}
+
+fn ju64(v: &Value, k: &str) -> Option<u64> {
+    v.get(k).and_then(Value::as_u64)
+}
+
+fn ju32(v: &Value, k: &str) -> Option<u32> {
+    ju64(v, k).and_then(|n| u32::try_from(n).ok())
+}
+
+fn jstr(v: &Value, k: &str) -> String {
+    v.get(k).and_then(Value::as_str).unwrap_or_default().to_string()
+}
+
+impl FakeSource {
+    pub fn load(dir: &Path) -> Result<FakeSource> {
+        let dir = dir.canonicalize().with_context(|| format!("fake dir {}", dir.display()))?;
+        let img = |v: &Value, k: &str, w: u32, h: u32| {
+            v.get(k).and_then(Value::as_str).map(|p| Image { url: dir.join(p).to_string_lossy().into_owned(), width: w, height: h })
+        };
+        let mut titles = HashMap::new();
+        let mut order = Vec::new();
+        let tj = read_json(&dir, "titles.json")?;
+        for t in tj.get("titles").and_then(Value::as_array).ok_or_else(|| anyhow!("titles.json: no titles"))? {
+            let id = ju64(t, "id").ok_or_else(|| anyhow!("titles.json: title without id"))?;
+            let kind = if jstr(t, "kind") == "show" { Kind::Show } else { Kind::Movie };
+            let title = jstr(t, "title");
+            let runtime_s = ju32(t, "runtime_s");
+            let mut seasons = Vec::new();
+            for s in t.get("seasons").and_then(Value::as_array).into_iter().flatten() {
+                let number = ju32(s, "number").unwrap_or(0);
+                let eps: Vec<Episode> = s
+                    .get("episodes")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .map(|e| Episode {
+                        id: ju64(e, "id").unwrap_or(0),
+                        season: number,
+                        number: ju32(e, "number").unwrap_or(0),
+                        title: jstr(e, "title"),
+                        runtime_s: ju32(e, "runtime_s"),
+                        bookmark_s: None,
+                        still: None,
+                    })
+                    .collect();
+                let season = Season { id: ju64(s, "id").unwrap_or(0), number, short_name: jstr(s, "short_name"), episode_count: eps.len() as u32 };
+                seasons.push((season, eps));
+            }
+            let details = Details {
+                id,
+                kind,
+                title: title.clone(),
+                synopsis: jstr(t, "synopsis"),
+                year: ju64(t, "year").and_then(|y| u16::try_from(y).ok()),
+                maturity: t.get("maturity").and_then(Value::as_str).map(str::to_string),
+                runtime_s,
+                season_count: (kind == Kind::Show).then_some(seasons.len() as u32),
+                episode_count: (kind == Kind::Show).then(|| seasons.iter().map(|(s, _)| s.episode_count).sum()),
+                bookmark_s: None,
+                credits_offset_s: None,
+                request_id: None,
+                track_id: None,
+                backdrop: img(t, "backdrop", 1920, 1080),
+            };
+            let item = TitleRef { id, kind, title, poster: img(t, "poster", 665, 375), runtime_s, bookmark_s: None };
+            order.push(id);
+            titles.insert(id, FakeTitle { item, details, seasons });
+        }
+        let hj = read_json(&dir, "home.json")?;
+        let mut rows = Vec::new();
+        for r in hj.get("rows").and_then(Value::as_array).ok_or_else(|| anyhow!("home.json: no rows"))? {
+            let progress = r.get("progress");
+            let mut items = Vec::new();
+            for id in r.get("items").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64) {
+                let t = titles.get(&id).ok_or_else(|| anyhow!("home.json: unknown title {id}"))?;
+                let mut item = t.item.clone();
+                if let Some(p) = progress.and_then(|p| p.get(id.to_string())).and_then(Value::as_array) {
+                    item.bookmark_s = p.first().and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
+                    item.runtime_s = p.get(1).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
+                }
+                items.push(item);
+            }
+            rows.push(FakeRow { context: jstr(r, "context"), name: jstr(r, "name"), items });
+        }
+        let mut src = FakeSource { titles, order, rows, delay: Duration::ZERO, fail: Vec::new(), t0: Instant::now(), generation: AtomicU64::new(0) };
+        if dir.join("config.json").exists() {
+            let c = read_json(&dir, "config.json")?;
+            src.delay = Duration::from_millis(ju64(&c, "delay_ms").unwrap_or(0));
+            for f in c.get("fail").and_then(Value::as_array).into_iter().flatten() {
+                let secs = |k: &str| Duration::from_secs_f64(f.get(k).and_then(Value::as_f64).unwrap_or(0.0).max(0.0));
+                src.fail.push(FakeFail { op: jstr(f, "op"), from: secs("from_s"), to: secs("to_s") });
+            }
+        }
+        Ok(src)
+    }
+
+    pub fn row_count(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// Wait `delay`, then fail when a window covers `op` at the start time.
+    fn gate(&self, op: &str) -> Res<()> {
+        let at = self.t0.elapsed();
+        std::thread::sleep(self.delay);
+        if self.fail.iter().any(|f| (f.op == op || f.op == "all") && at >= f.from && at < f.to) {
+            eprintln!("[fake] {op} failed (injected) at {:.3}s", at.as_secs_f64());
+            return Err(CatalogError::Network);
+        }
+        Ok(())
+    }
+
+    fn row_id(&self, i: usize) -> RowId {
+        RowId { generation: self.generation.load(Ordering::Relaxed), list_id: format!("fake-{i}") }
+    }
+
+    fn page<T: Clone>(all: &[T], from: u32, size: usize) -> Page<T> {
+        let from = (from as usize).min(all.len());
+        let end = (from + size).min(all.len());
+        Page { items: all[from..end].to_vec(), next: (end < all.len()).then_some(end as u32) }
+    }
+}
+
+impl Source for FakeSource {
+    fn home(&self, rows: usize, per_row: usize) -> Res<Home> {
+        self.gate("home")?;
+        let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
+        let rows = self
+            .rows
+            .iter()
+            .take(rows)
+            .enumerate()
+            .map(|(i, r)| Row {
+                rank: i,
+                id: RowId { generation, list_id: format!("fake-{i}") },
+                context: r.context.clone(),
+                name: r.name.clone(),
+                length: r.items.len(),
+                items: r.items.iter().take(per_row).cloned().collect(),
+            })
+            .collect();
+        Ok(Home { generation, rows })
+    }
+
+    fn row_op(&self, old: &Row, from: u32, _rows: usize, _per_row: usize) -> Res<RowOutcome> {
+        self.gate("row")?;
+        let i = old.id.list_id.strip_prefix("fake-").and_then(|s| s.parse::<usize>().ok());
+        let Some(r) = i.and_then(|i| self.rows.get(i)) else { return Err(CatalogError::StaleRow) };
+        Ok(RowOutcome::Page(Self::page(&r.items, from, PAGE as usize)))
+    }
+
+    fn details(&self, id: u64) -> Res<Details> {
+        self.gate("details")?;
+        self.titles.get(&id).map(|t| t.details.clone()).ok_or_else(|| CatalogError::Api(format!("no data for video {id}")))
+    }
+
+    fn seasons(&self, show_id: u64) -> Res<Vec<Season>> {
+        self.gate("seasons")?;
+        Ok(self.titles.get(&show_id).map(|t| t.seasons.iter().map(|(s, _)| s.clone()).collect()).unwrap_or_default())
+    }
+
+    fn episodes(&self, season_id: u64, from: u32) -> Res<Page<Episode>> {
+        self.gate("episodes")?;
+        let eps = self.titles.values().flat_map(|t| &t.seasons).find(|(s, _)| s.id == season_id).map(|(_, e)| e.as_slice()).unwrap_or(&[]);
+        Ok(Self::page(eps, from, PAGE as usize))
+    }
+
+    fn search(&self, term: &str, from: u32) -> Res<Page<TitleRef>> {
+        self.gate("search")?;
+        let term = term.trim().to_lowercase();
+        if term.is_empty() {
+            return Ok(Page { items: Vec::new(), next: None });
+        }
+        let hits: Vec<TitleRef> = self.order.iter().filter_map(|id| self.titles.get(id)).filter(|t| t.item.title.to_lowercase().contains(&term)).map(|t| t.item.clone()).take(47).collect();
+        Ok(Self::page(&hits, from, PAGE as usize))
+    }
+
+    fn continue_watching(&self) -> Res<Option<Row>> {
+        self.gate("continue")?;
+        Ok(self.rows.iter().enumerate().find(|(_, r)| r.context == "continueWatching").map(|(i, r)| Row {
+            rank: i,
+            id: self.row_id(i),
+            context: r.context.clone(),
+            name: r.name.clone(),
+            length: r.items.len(),
+            items: r.items.iter().take(PAGE as usize).cloned().collect(),
+        }))
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Requests
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Job {
+    Home,
+    /// More items for home row `index` (`row` is the row as the home gave it).
+    Row { index: usize, row: Row, from: u32 },
+    Details(u64),
+    Seasons(u64),
+    Episodes { season: u64, from: u32 },
+    Search(String),
+}
+
+const KINDS: usize = 6;
+
+impl Job {
+    fn kind(&self) -> usize {
+        match self {
+            Job::Home => 0,
+            Job::Row { .. } => 1,
+            Job::Details(_) => 2,
+            Job::Seasons(_) => 3,
+            Job::Episodes { .. } => 4,
+            Job::Search(_) => 5,
+        }
+    }
+
+    fn slot(&self) -> Slot {
+        match self {
+            Job::Home | Job::Row { .. } => Slot::Home,
+            Job::Details(_) | Job::Seasons(_) => Slot::Details,
+            Job::Episodes { .. } => Slot::Episodes,
+            Job::Search(_) => Slot::Search,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum Reply {
+    Home(Res<Home>),
+    Row(Res<RowOutcome>),
+    Details(Res<Details>),
+    Seasons(Res<Vec<Season>>),
+    Episodes(Res<Page<Episode>>),
+    Search(Res<Page<TitleRef>>),
+}
+
+/// A finished request: the job, the generation it was sent with, and the result.
+#[derive(Debug)]
+pub struct Done {
+    pub job: Job,
+    pub pgen: u64,
+    pub reply: Reply,
+}
+
+fn run_job(src: &dyn Source, job: &Job) -> Reply {
+    match job {
+        Job::Home => Reply::Home(src.home(HOME_ROWS, PER_ROW)),
+        Job::Row { row, from, .. } => Reply::Row(src.row_op(row, *from, HOME_ROWS, PER_ROW)),
+        Job::Details(id) => Reply::Details(src.details(*id)),
+        Job::Seasons(id) => Reply::Seasons(src.seasons(*id)),
+        Job::Episodes { season, from } => Reply::Episodes(src.episodes(*season, *from)),
+        Job::Search(term) => Reply::Search(src.search(term, 0)),
+    }
+}
+
+fn error_reply(job: &Job, e: CatalogError) -> Reply {
+    match job {
+        Job::Home => Reply::Home(Err(e)),
+        Job::Row { .. } => Reply::Row(Err(e)),
+        Job::Details(_) => Reply::Details(Err(e)),
+        Job::Seasons(_) => Reply::Seasons(Err(e)),
+        Job::Episodes { .. } => Reply::Episodes(Err(e)),
+        Job::Search(_) => Reply::Search(Err(e)),
+    }
+}
+
+/// Runs jobs on worker threads, at most one per kind. A job of a busy kind waits; a newer one
+/// replaces it.
+pub struct Loader {
+    src: Arc<dyn Source>,
+    tx: Sender<Done>,
+    rx: Receiver<Done>,
+    busy: [bool; KINDS],
+    queued: [Option<(Job, u64)>; KINDS],
+    wake: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl Loader {
+    pub fn new(src: Arc<dyn Source>, wake: Arc<dyn Fn() + Send + Sync>) -> Loader {
+        let (tx, rx) = mpsc::channel();
+        Loader { src, tx, rx, busy: [false; KINDS], queued: Default::default(), wake }
+    }
+
+    pub fn submit(&mut self, job: Job, pgen: u64) {
+        let k = job.kind();
+        if self.busy[k] {
+            self.queued[k] = Some((job, pgen));
+        } else {
+            self.start(job, pgen);
+        }
+    }
+
+    fn start(&mut self, job: Job, pgen: u64) {
+        self.busy[job.kind()] = true;
+        let (src, tx, wake) = (self.src.clone(), self.tx.clone(), self.wake.clone());
+        let r = std::thread::Builder::new().name("browse-req".into()).spawn(move || {
+            let reply = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_job(src.as_ref(), &job)))
+                .unwrap_or_else(|_| error_reply(&job, CatalogError::Api("request thread panicked".into())));
+            let _ = tx.send(Done { job, pgen, reply });
+            wake();
+        });
+        if let Err(e) = r {
+            eprintln!("[browse] cannot start a request thread: {e}");
+        }
+    }
+
+    /// Finished requests. Starts the waiting job of each kind that became free.
+    pub fn poll(&mut self) -> Vec<Done> {
+        let mut out = Vec::new();
+        while let Ok(d) = self.rx.try_recv() {
+            let k = d.job.kind();
+            self.busy[k] = false;
+            if let Some((job, pgen)) = self.queued[k].take() {
+                self.start(job, pgen);
+            }
+            out.push(d);
+        }
+        out
+    }
+
+    pub fn idle(&self) -> bool {
+        !self.busy.iter().any(|b| *b)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Page state (no egui: unit tested)
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageKind {
+    Home,
+    Details,
+    Search,
+}
+
+impl PageKind {
+    fn name(self) -> &'static str {
+        match self {
+            PageKind::Home => "home",
+            PageKind::Details => "details",
+            PageKind::Search => "search",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dir {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Load {
+    Loading,
+    Ready,
+    Failed(String),
+}
+
+/// Generation groups: a result is kept only when its slot's generation is unchanged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Slot {
+    Home = 0,
+    Details = 1,
+    Episodes = 2,
+    Search = 3,
+}
+
+pub struct RowState {
+    pub row: Row,
+    /// `from` of the next page; None at the end of the row.
+    pub next: Option<u32>,
+    pub loading: bool,
+    pub failed: bool,
+    /// Focused column of this row (each row keeps its own).
+    pub col: usize,
+    /// First visible column.
+    pub left: usize,
+}
+
+pub struct HomeState {
+    pub load: Load,
+    since: Instant,
+    pub rows: Vec<RowState>,
+    pub focus: usize,
+    /// First visible row.
+    pub top: usize,
+    /// Fully visible rows and columns (set by the renderer).
+    pub vis_rows: usize,
+    pub vis_cols: usize,
+}
+
+pub struct DetailsState {
+    pub item: TitleRef,
+    since: Instant,
+    pub load: Load,
+    pub data: Option<Details>,
+    pub seasons: Vec<Season>,
+    pub seasons_load: Option<Load>,
+    pub season: usize,
+    pub episodes: Vec<Episode>,
+    pub ep_load: Option<Load>,
+    ep_since: Instant,
+    pub ep_focus: usize,
+    pub ep_top: usize,
+    pub ep_vis: usize,
+}
+
+pub struct SearchState {
+    pub text: String,
+    last_edit: Option<Instant>,
+    /// Term of the last search sent.
+    pub sent: Option<String>,
+    since: Instant,
+    /// None: nothing sent yet.
+    pub load: Option<Load>,
+    pub results: Vec<TitleRef>,
+    /// None: the text field has the focus.
+    pub focus: Option<usize>,
+    pub top: usize,
+    pub cols: usize,
+    pub vis_rows: usize,
+}
+
+impl SearchState {
+    fn new(now: Instant) -> SearchState {
+        SearchState { text: String::new(), last_edit: None, sent: None, since: now, load: None, results: Vec::new(), focus: None, top: 0, cols: 5, vis_rows: 2 }
+    }
+}
+
+pub struct Model {
+    t0: Instant,
+    pub stack: Vec<PageKind>,
+    pub home: HomeState,
+    pub details: Option<DetailsState>,
+    pub search: SearchState,
+    gens: [u64; 4],
+    next_gen: u64,
+    /// Jobs to send (drained by the app into the `Loader`).
+    pub out: Vec<(Job, u64)>,
+    /// Log lines not yet printed.
+    pub logs: Vec<String>,
+    /// Set when the user asks to play (B3-PLAY).
+    pub play_note: Option<Instant>,
+}
+
+/// Fraction watched of a "continue watching" item, when both times are known.
+pub fn progress(t: &TitleRef) -> Option<f32> {
+    match (t.bookmark_s, t.runtime_s) {
+        (Some(b), Some(r)) if r > 0 => Some((b as f32 / r as f32).clamp(0.0, 1.0)),
+        _ => None,
+    }
+}
+
+fn ms(d: Duration) -> u128 {
+    d.as_millis()
+}
+
+impl Model {
+    pub fn new(now: Instant) -> Model {
+        let mut m = Model {
+            t0: now,
+            stack: vec![PageKind::Home],
+            home: HomeState { load: Load::Loading, since: now, rows: Vec::new(), focus: 0, top: 0, vis_rows: 3, vis_cols: 5 },
+            details: None,
+            search: SearchState::new(now),
+            gens: [0; 4],
+            next_gen: 0,
+            out: Vec::new(),
+            logs: Vec::new(),
+            play_note: None,
+        };
+        m.send(Job::Home, true);
+        m
+    }
+
+    pub fn page(&self) -> PageKind {
+        *self.stack.last().unwrap_or(&PageKind::Home)
+    }
+
+    fn log(&mut self, now: Instant, msg: impl AsRef<str>) {
+        self.logs.push(format!("[browse] t={:.3} {}", now.saturating_duration_since(self.t0).as_secs_f64(), msg.as_ref()));
+    }
+
+    fn bump(&mut self, slot: Slot) {
+        self.next_gen += 1;
+        self.gens[slot as usize] = self.next_gen;
+    }
+
+    /// Queue `job` with its slot's generation, after a new generation when `fresh`.
+    fn send(&mut self, job: Job, fresh: bool) {
+        let slot = job.slot();
+        if fresh {
+            self.bump(slot);
+        }
+        self.out.push((job, self.gens[slot as usize]));
+    }
+
+    // ---- results ----
+
+    pub fn apply(&mut self, d: Done, now: Instant) {
+        let slot = d.job.slot();
+        if d.pgen != self.gens[slot as usize] {
+            self.log(now, format!("drop stale {slot:?} pgen={} now={}", d.pgen, self.gens[slot as usize]));
+            return;
+        }
+        match (d.job, d.reply) {
+            (Job::Home, Reply::Home(r)) => self.home_done(r, now),
+            (Job::Row { index, from, .. }, Reply::Row(r)) => self.row_done(index, from, r, now),
+            (Job::Details(_), Reply::Details(r)) => self.details_done(r, now),
+            (Job::Seasons(_), Reply::Seasons(r)) => self.seasons_done(r, now),
+            (Job::Episodes { season, from }, Reply::Episodes(r)) => self.episodes_done(season, from, r, now),
+            (Job::Search(term), Reply::Search(r)) => self.search_done(term, r, now),
+            (j, r) => self.log(now, format!("reply does not match its job: {j:?} {r:?}")),
+        }
+    }
+
+    fn set_rows(&mut self, home: Home) {
+        self.home.rows = home
+            .rows
+            .into_iter()
+            .map(|row| {
+                let n = row.items.len();
+                RowState { next: (n < row.length).then_some(n as u32), row, loading: false, failed: false, col: 0, left: 0 }
+            })
+            .collect();
+    }
+
+    fn home_done(&mut self, r: Res<Home>, now: Instant) {
+        match r {
+            Ok(h) => {
+                self.set_rows(h);
+                self.home.load = Load::Ready;
+                self.home.focus = 0;
+                self.home.top = 0;
+                let n = self.home.rows.len();
+                let per = self.home.rows.iter().map(|r| r.row.items.len()).min().unwrap_or(0);
+                self.log(now, format!("page=home ready ms={} rows={n} min_items={per}", ms(now - self.home.since)));
+                if let Some((ri, cw)) = self.home.rows.iter().enumerate().find(|(_, r)| r.row.context == "continueWatching") {
+                    let lines: Vec<String> = cw
+                        .row
+                        .items
+                        .iter()
+                        .take(5)
+                        .enumerate()
+                        .map(|(i, t)| format!("progress row={ri} col={i} id={} pct={}", t.id, progress(t).map_or("-".into(), |p| format!("{:.1}", p * 100.0))))
+                        .collect();
+                    for l in lines {
+                        self.log(now, l);
+                    }
+                }
+                self.log_focus(now);
+            }
+            Err(e) => {
+                self.home.load = Load::Failed(e.to_string());
+                self.log(now, format!("error page=home retry ({e})"));
+            }
+        }
+    }
+
+    fn row_done(&mut self, index: usize, from: u32, r: Res<RowOutcome>, now: Instant) {
+        if let Some(rs) = self.home.rows.get_mut(index) {
+            rs.loading = false;
+        }
+        match r {
+            Ok(RowOutcome::Page(p)) => {
+                let Some(rs) = self.home.rows.get_mut(index) else { return };
+                if from as usize != rs.row.items.len() {
+                    return;
+                }
+                let count = p.items.len();
+                rs.row.items.extend(p.items);
+                rs.next = p.next.filter(|_| rs.row.items.len() < rs.row.length && count > 0);
+                let (total, next) = (rs.row.items.len(), rs.next);
+                self.log(now, format!("row={index} more from={from} count={count} total={total} next={}", next.map_or("-".into(), |n| n.to_string())));
+            }
+            Ok(RowOutcome::Refreshed { home, index: ni, matched, page }) => {
+                let focus = self.home.focus;
+                self.set_rows(home);
+                if matched
+                    && let Some(rs) = self.home.rows.get_mut(ni)
+                    && from as usize == rs.row.items.len()
+                {
+                    rs.row.items.extend(page.items);
+                    rs.next = page.next.filter(|_| rs.row.items.len() < rs.row.length);
+                }
+                self.home.focus = focus.min(self.home.rows.len().saturating_sub(1));
+                self.log(now, format!("row={index} home refreshed matched={matched} new_row={ni}"));
+                self.log_focus(now);
+            }
+            Err(e) => {
+                if let Some(rs) = self.home.rows.get_mut(index) {
+                    rs.failed = true;
+                }
+                self.log(now, format!("error page=home row={index} ({e})"));
+            }
+        }
+    }
+
+    fn details_done(&mut self, r: Res<Details>, now: Instant) {
+        let Some(d) = self.details.as_mut() else { return };
+        let line = match r {
+            Ok(x) => {
+                d.load = Load::Ready;
+                d.data = Some(x);
+                format!("page=details ready ms={} id={}", ms(now - d.since), d.item.id)
+            }
+            Err(e) => {
+                d.load = Load::Failed(e.to_string());
+                format!("error page=details retry ({e})")
+            }
+        };
+        self.log(now, line);
+    }
+
+    fn seasons_done(&mut self, r: Res<Vec<Season>>, now: Instant) {
+        let Some(d) = self.details.as_mut() else { return };
+        match r {
+            Ok(s) => {
+                let n = s.len();
+                d.seasons = s;
+                d.seasons_load = Some(Load::Ready);
+                self.log(now, format!("seasons count={n}"));
+                if n > 0 {
+                    self.select_season(0, now);
+                }
+            }
+            Err(e) => {
+                d.seasons_load = Some(Load::Failed(e.to_string()));
+                self.log(now, format!("error page=details seasons retry ({e})"));
+            }
+        }
+    }
+
+    fn episodes_done(&mut self, season: u64, from: u32, r: Res<Page<Episode>>, now: Instant) {
+        let Some(d) = self.details.as_mut() else { return };
+        if d.seasons.get(d.season).map(|s| s.id) != Some(season) {
+            return;
+        }
+        match r {
+            Ok(p) => {
+                if from as usize != d.episodes.len() {
+                    return;
+                }
+                d.episodes.extend(p.items);
+                if let Some(next) = p.next {
+                    self.send(Job::Episodes { season, from: next }, false);
+                    return;
+                }
+                d.ep_load = Some(Load::Ready);
+                let number = d.seasons[d.season].number;
+                let line = format!("page=episodes ready ms={} season={number} count={}", ms(now - d.ep_since), d.episodes.len());
+                self.log(now, line);
+            }
+            Err(e) => {
+                d.ep_load = Some(Load::Failed(e.to_string()));
+                self.log(now, format!("error page=details episodes retry ({e})"));
+            }
+        }
+    }
+
+    fn search_done(&mut self, term: String, r: Res<Page<TitleRef>>, now: Instant) {
+        if self.search.sent.as_deref() != Some(term.as_str()) {
+            return;
+        }
+        match r {
+            Ok(p) => {
+                self.search.results = p.items;
+                self.search.load = Some(Load::Ready);
+                self.search.focus = None;
+                self.search.top = 0;
+                let n = self.search.results.len();
+                self.log(now, format!("page=search ready ms={} count={n}{}", ms(now - self.search.since), if n == 0 { " (沒有結果)" } else { "" }));
+            }
+            Err(e) => {
+                self.search.load = Some(Load::Failed(e.to_string()));
+                self.log(now, format!("error page=search retry ({e})"));
+            }
+        }
+    }
+
+    // ---- actions ----
+
+    fn log_focus(&mut self, now: Instant) {
+        let (r, c) = (self.home.focus, self.home.rows.get(self.home.focus).map_or(0, |r| r.col));
+        self.log(now, format!("focus row={r} col={c}"));
+    }
+
+    /// Arrow key or wheel step on the current page.
+    pub fn move_focus(&mut self, dir: Dir, now: Instant) {
+        match self.page() {
+            PageKind::Home => self.home_move(dir, now),
+            PageKind::Details => self.details_move(dir, now),
+            PageKind::Search => self.search_move(dir, now),
+        }
+    }
+
+    fn home_move(&mut self, dir: Dir, now: Instant) {
+        if self.home.load != Load::Ready || self.home.rows.is_empty() {
+            return;
+        }
+        let h = &mut self.home;
+        match dir {
+            Dir::Up => h.focus = h.focus.saturating_sub(1),
+            Dir::Down => h.focus = (h.focus + 1).min(h.rows.len() - 1),
+            Dir::Left => {
+                let r = &mut h.rows[h.focus];
+                r.col = r.col.saturating_sub(1);
+            }
+            Dir::Right => {
+                let r = &mut h.rows[h.focus];
+                if r.failed && r.col + 1 >= r.row.items.len() {
+                    r.failed = false; // explicit retry at the end of the row
+                }
+                r.col = (r.col + 1).min(r.row.items.len().saturating_sub(1));
+            }
+        }
+        self.ensure_visible();
+        self.log_focus(now);
+        self.maybe_more(self.home.focus, now);
+    }
+
+    /// Scroll so the focused tile is fully visible.
+    pub fn ensure_visible(&mut self) {
+        let h = &mut self.home;
+        let vr = h.vis_rows.max(1);
+        if h.focus < h.top {
+            h.top = h.focus;
+        } else if h.focus >= h.top + vr {
+            h.top = h.focus + 1 - vr;
+        }
+        let vc = h.vis_cols.max(1);
+        if let Some(r) = h.rows.get_mut(h.focus) {
+            if r.col < r.left {
+                r.left = r.col;
+            } else if r.col >= r.left + vc {
+                r.left = r.col + 1 - vc;
+            }
+        }
+    }
+
+    /// Ask for the next page of row `i` when its last loaded item is less than one screen
+    /// away from the view, so the page is usually there before the focus reaches it.
+    pub fn maybe_more(&mut self, i: usize, now: Instant) {
+        let vc = self.home.vis_cols.max(1);
+        let Some(r) = self.home.rows.get_mut(i) else { return };
+        let Some(from) = r.next else { return };
+        if r.loading || r.failed || r.left + 2 * vc < r.row.items.len() {
+            return;
+        }
+        r.loading = true;
+        let job = Job::Row { index: i, row: r.row.clone(), from };
+        self.send(job, false);
+        self.log(now, format!("row={i} request from={from}"));
+    }
+
+    /// Click on a home tile (or `click=<row>,<col>`): focus it and open its details.
+    pub fn click_home(&mut self, row: usize, col: usize, now: Instant) {
+        if self.page() != PageKind::Home || self.home.load != Load::Ready {
+            return;
+        }
+        let Some(r) = self.home.rows.get_mut(row) else { return };
+        if col >= r.row.items.len() {
+            return;
+        }
+        r.col = col;
+        self.home.focus = row;
+        self.ensure_visible();
+        self.log_focus(now);
+        self.open_focused(now);
+    }
+
+    /// Enter: open the focused title, or retry on an error page.
+    pub fn enter(&mut self, now: Instant) {
+        if self.failed() {
+            self.retry("enter", now);
+            return;
+        }
+        self.open_focused(now);
+    }
+
+    fn open_focused(&mut self, now: Instant) {
+        match self.page() {
+            PageKind::Home => {
+                let h = &self.home;
+                if let Some(t) = h.rows.get(h.focus).and_then(|r| r.row.items.get(r.col)).cloned() {
+                    self.open_details(t, now);
+                }
+            }
+            PageKind::Search => match self.search.focus {
+                Some(i) => {
+                    if let Some(t) = self.search.results.get(i).cloned() {
+                        self.open_details(t, now);
+                    }
+                }
+                None if !self.search.results.is_empty() => {
+                    self.search.focus = Some(0);
+                    self.log(now, "focus page=search row=0 col=0");
+                }
+                None => {}
+            },
+            PageKind::Details => {
+                // Playback from browse is B3-PLAY.
+                self.play_note = Some(now);
+                self.log(now, "play not available yet (B3-PLAY)");
+            }
+        }
+    }
+
+    pub fn open_details(&mut self, t: TitleRef, now: Instant) {
+        self.bump(Slot::Details);
+        self.bump(Slot::Episodes);
+        let id = t.id;
+        let show = t.kind == Kind::Show;
+        self.details = Some(DetailsState {
+            item: t,
+            since: now,
+            load: Load::Loading,
+            data: None,
+            seasons: Vec::new(),
+            seasons_load: show.then_some(Load::Loading),
+            season: 0,
+            episodes: Vec::new(),
+            ep_load: None,
+            ep_since: now,
+            ep_focus: 0,
+            ep_top: 0,
+            ep_vis: 6,
+        });
+        self.stack.push(PageKind::Details);
+        self.log(now, format!("page=details open id={id} kind={}", if show { "show" } else { "movie" }));
+        self.send(Job::Details(id), false);
+        if show {
+            self.send(Job::Seasons(id), false);
+        }
+    }
+
+    pub fn select_season(&mut self, i: usize, now: Instant) {
+        let Some(d) = self.details.as_mut() else { return };
+        let Some(s) = d.seasons.get(i) else { return };
+        let (id, number) = (s.id, s.number);
+        d.season = i;
+        d.episodes.clear();
+        d.ep_load = Some(Load::Loading);
+        d.ep_since = now;
+        d.ep_focus = 0;
+        d.ep_top = 0;
+        self.log(now, format!("season index={i} number={number}"));
+        self.send(Job::Episodes { season: id, from: 0 }, true);
+    }
+
+    fn details_move(&mut self, dir: Dir, now: Instant) {
+        let Some(d) = self.details.as_mut() else { return };
+        match dir {
+            Dir::Left | Dir::Right => {
+                if d.seasons.len() < 2 {
+                    return;
+                }
+                let i = if dir == Dir::Left { d.season.saturating_sub(1) } else { (d.season + 1).min(d.seasons.len() - 1) };
+                if i != d.season {
+                    self.select_season(i, now);
+                }
+            }
+            Dir::Up | Dir::Down => {
+                if d.episodes.is_empty() {
+                    return;
+                }
+                d.ep_focus = if dir == Dir::Up { d.ep_focus.saturating_sub(1) } else { (d.ep_focus + 1).min(d.episodes.len() - 1) };
+                let vis = d.ep_vis.max(1);
+                if d.ep_focus < d.ep_top {
+                    d.ep_top = d.ep_focus;
+                } else if d.ep_focus >= d.ep_top + vis {
+                    d.ep_top = d.ep_focus + 1 - vis;
+                }
+                let f = d.ep_focus;
+                self.log(now, format!("focus page=details episode={f}"));
+            }
+        }
+    }
+
+    fn search_move(&mut self, dir: Dir, now: Instant) {
+        let s = &mut self.search;
+        let n = s.results.len();
+        let cols = s.cols.max(1);
+        let next = match (s.focus, dir) {
+            (None, Dir::Down) if n > 0 => Some(0),
+            (None, _) => return,
+            (Some(i), Dir::Up) if i < cols => None,
+            (Some(i), Dir::Up) => Some(i - cols),
+            (Some(i), Dir::Down) => Some(if i + cols < n { i + cols } else { i }),
+            (Some(i), Dir::Left) => Some(if i % cols > 0 { i - 1 } else { i }),
+            (Some(i), Dir::Right) => Some(if i % cols + 1 < cols && i + 1 < n { i + 1 } else { i }),
+        };
+        s.focus = next;
+        if let Some(i) = next {
+            let row = i / cols;
+            let vis = s.vis_rows.max(1);
+            if row < s.top {
+                s.top = row;
+            } else if row >= s.top + vis {
+                s.top = row + 1 - vis;
+            }
+            self.log(now, format!("focus page=search row={} col={}", i / cols, i % cols));
+        } else {
+            self.log(now, "focus page=search field");
+        }
+    }
+
+    pub fn open_search(&mut self, now: Instant) {
+        if self.page() == PageKind::Search {
+            return;
+        }
+        self.bump(Slot::Search);
+        self.search = SearchState::new(now);
+        self.stack.push(PageKind::Search);
+        self.log(now, "page=search open");
+    }
+
+    /// Text field changed.
+    pub fn search_edit(&mut self, text: String, now: Instant) {
+        self.search.text = text;
+        self.search.last_edit = Some(now);
+    }
+
+    /// Esc or the back button.
+    pub fn back(&mut self, now: Instant) {
+        if self.stack.len() < 2 {
+            return;
+        }
+        let left = self.stack.pop().unwrap_or(PageKind::Home);
+        match left {
+            PageKind::Details => {
+                self.bump(Slot::Details);
+                self.bump(Slot::Episodes);
+                self.details = None;
+            }
+            PageKind::Search => {
+                self.bump(Slot::Search);
+                self.search = SearchState::new(now);
+            }
+            PageKind::Home => {}
+        }
+        let page = self.page();
+        self.log(now, format!("page={} back", page.name()));
+        if page == PageKind::Home {
+            self.log_focus(now);
+        }
+    }
+
+    pub fn failed(&self) -> bool {
+        match self.page() {
+            PageKind::Home => matches!(self.home.load, Load::Failed(_)),
+            PageKind::Details => self.details.as_ref().is_some_and(|d| {
+                matches!(d.load, Load::Failed(_)) || matches!(d.seasons_load, Some(Load::Failed(_))) || matches!(d.ep_load, Some(Load::Failed(_)))
+            }),
+            PageKind::Search => matches!(self.search.load, Some(Load::Failed(_))),
+        }
+    }
+
+    /// The retry button (or Enter on an error page): send the failed requests again.
+    pub fn retry(&mut self, via: &str, now: Instant) {
+        let page = self.page();
+        self.log(now, format!("retry page={} via={via}", page.name()));
+        match page {
+            PageKind::Home => {
+                if matches!(self.home.load, Load::Failed(_)) {
+                    self.home.load = Load::Loading;
+                    self.home.since = now;
+                    self.send(Job::Home, true);
+                }
+            }
+            PageKind::Details => {
+                let Some(d) = self.details.as_mut() else { return };
+                let id = d.item.id;
+                let mut jobs = Vec::new();
+                if matches!(d.load, Load::Failed(_)) {
+                    d.load = Load::Loading;
+                    d.since = now;
+                    jobs.push(Job::Details(id));
+                }
+                if matches!(d.seasons_load, Some(Load::Failed(_))) {
+                    d.seasons_load = Some(Load::Loading);
+                    jobs.push(Job::Seasons(id));
+                }
+                let ep = matches!(d.ep_load, Some(Load::Failed(_))).then_some(d.season);
+                for j in jobs {
+                    self.send(j, false);
+                }
+                if let Some(i) = ep {
+                    self.select_season(i, now);
+                }
+            }
+            PageKind::Search => {
+                if let Some(term) = self.search.sent.clone().filter(|_| matches!(self.search.load, Some(Load::Failed(_)))) {
+                    self.search.sent = None;
+                    self.send_search(term, now);
+                }
+            }
+        }
+    }
+
+    fn send_search(&mut self, term: String, now: Instant) {
+        self.search.since = now;
+        self.search.load = Some(Load::Loading);
+        self.search.sent = Some(term.clone());
+        // Length only: the term itself may be personal data.
+        self.log(now, format!("search send term_len={}", term.chars().count()));
+        self.send(Job::Search(term), true);
+    }
+
+    /// Timers: the search debounce. Returns the time until the next timer, if any.
+    pub fn tick(&mut self, now: Instant) -> Option<Duration> {
+        if self.page() != PageKind::Search {
+            return None;
+        }
+        let at = self.search.last_edit?;
+        let due = at + DEBOUNCE;
+        if now < due {
+            return Some(due - now);
+        }
+        self.search.last_edit = None;
+        let term = self.search.text.trim().to_string();
+        if term.is_empty() {
+            self.bump(Slot::Search);
+            self.search.sent = None;
+            self.search.load = None;
+            self.search.results.clear();
+            self.search.focus = None;
+        } else if self.search.sent.as_deref() != Some(term.as_str()) {
+            self.send_search(term, now);
+        }
+        None
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Window
+
+/// Poster textures: uploads decoded posters once and keeps the recently drawn ones.
+struct Art {
+    posters: Posters,
+    tex: HashMap<poster::Key, (TextureHandle, u64)>,
+    frame: u64,
+    /// Visible posters still loading in this frame, and in the last frame.
+    loading: usize,
+    shown: usize,
+    was_loading: usize,
+}
+
+impl Art {
+    /// The texture for `img` of title `id`, if it is ready; queues the download otherwise.
+    fn texture(&mut self, ctx: &egui::Context, id: u64, img: &Image) -> Option<egui::TextureId> {
+        let key = poster::Key { video_id: id, width: img.width, height: img.height };
+        self.shown += 1;
+        if let Some((t, used)) = self.tex.get_mut(&key) {
+            *used = self.frame;
+            return Some(t.id());
+        }
+        match self.posters.get(key, &img.url) {
+            poster::State::Ready(d) => {
+                let ci = egui::ColorImage::from_rgba_unmultiplied([d.width as usize, d.height as usize], &d.rgba);
+                let t = ctx.load_texture(format!("poster-{key}"), ci, egui::TextureOptions::LINEAR);
+                let id = t.id();
+                self.tex.insert(key, (t, self.frame));
+                Some(id)
+            }
+            poster::State::Loading => {
+                self.loading += 1;
+                None
+            }
+            poster::State::Failed => None,
+        }
+    }
+
+    fn end_frame(&mut self) {
+        if self.tex.len() > TEX_KEEP {
+            let mut old: Vec<(poster::Key, u64)> = self.tex.iter().filter(|(_, (_, u))| *u != self.frame).map(|(k, (_, u))| (*k, *u)).collect();
+            old.sort_by_key(|(_, u)| *u);
+            let drop = self.tex.len() - TEX_KEEP;
+            for (k, _) in old.into_iter().take(drop) {
+                self.tex.remove(&k);
+            }
+        }
+    }
+}
+
+struct App {
+    model: Model,
+    loader: Loader,
+    art: Art,
+    ctx: egui::Context,
+    t0: Instant,
+    script: VecDeque<(Duration, String)>,
+    wheel: f32,
+}
+
+pub struct Options {
+    pub posters: poster::Config,
+    pub title: String,
+}
+
+/// Open the browse window and run until it closes.
+pub fn run(src: Arc<dyn Source>, opts: Options) -> Result<()> {
+    let mut wgpu_options = egui_wgpu::WgpuConfiguration::default();
+    if let egui_wgpu::WgpuSetup::CreateNew(c) = &mut wgpu_options.wgpu_setup {
+        c.power_preference = wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::LowPower);
+    }
+    let native = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default().with_title(opts.title.clone()).with_inner_size([1280.0, 720.0]),
+        wgpu_options,
+        ..Default::default()
+    };
+    let mut opts = Some(opts);
+    eframe::run_native(
+        "nfview-browse",
+        native,
+        Box::new(move |cc| {
+            subs_render::install_fonts(&cc.egui_ctx);
+            set_style(&cc.egui_ctx);
+            let opts = opts.take().expect("app created once");
+            let ctx = cc.egui_ctx.clone();
+            let wake_ctx = ctx.clone();
+            let loader = Loader::new(src.clone(), Arc::new(move || wake_ctx.request_repaint()));
+            let now = Instant::now();
+            let art = Art { posters: Posters::new(opts.posters), tex: HashMap::new(), frame: 0, loading: 0, shown: 0, was_loading: 0 };
+            Ok(Box::new(App { model: Model::new(now), loader, art, ctx, t0: now, script: parse_script(&std::env::var("NFVIEW_UI_SCRIPT").unwrap_or_default()), wheel: 0.0 }))
+        }),
+    )
+    .map_err(|e| anyhow!("eframe: {e}"))
+}
+
+fn set_style(ctx: &egui::Context) {
+    let mut v = egui::Visuals::dark();
+    v.selection.bg_fill = Color32::from_gray(90);
+    v.selection.stroke = Stroke::new(1.0, ACCENT);
+    for (w, g) in [(&mut v.widgets.inactive, 55), (&mut v.widgets.hovered, 80), (&mut v.widgets.active, 105)] {
+        w.weak_bg_fill = Color32::from_gray(g);
+        w.bg_fill = Color32::from_gray(g);
+        w.fg_stroke = Stroke::new(1.5, Color32::WHITE);
+    }
+    v.text_cursor.stroke = Stroke::new(2.0, ACCENT);
+    v.window_fill = Color32::from_gray(32);
+    v.panel_fill = BG;
+    ctx.set_visuals(v);
+}
+
+impl App {
+    fn secs(&self, now: Instant) -> f64 {
+        now.saturating_duration_since(self.t0).as_secs_f64()
+    }
+
+    fn flush(&mut self) {
+        for (job, pgen) in self.model.out.drain(..) {
+            self.loader.submit(job, pgen);
+        }
+        for l in self.model.logs.drain(..) {
+            eprintln!("{l}");
+        }
+    }
+
+    /// `NFVIEW_UI_SCRIPT` actions that are due (syntax at `parse_script`). Key and text actions
+    /// become input events, so they go the same way as real input.
+    fn run_script(&mut self, now: Instant) {
+        while self.script.front().is_some_and(|(at, _)| now - self.t0 >= *at) {
+            let (_, a) = self.script.pop_front().unwrap();
+            let (verb, arg) = a.split_once('=').unwrap_or((a.as_str(), ""));
+            // Text is not printed (a search term may be personal data).
+            let shown = if verb == "text" { format!("text len={}", arg.chars().count()) } else { a.clone() };
+            eprintln!("[browse] t={:.3} script {shown}", self.secs(now));
+            match verb {
+                "key" => match Key::ALL.iter().find(|k| k.name().eq_ignore_ascii_case(arg) || format!("{k:?}").eq_ignore_ascii_case(arg)) {
+                    Some(&key) => self.ctx.input_mut(|i| i.events.push(Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE })),
+                    None => eprintln!("[browse] script: unknown key {arg}"),
+                },
+                "text" => {
+                    let s = arg.to_string();
+                    self.ctx.input_mut(|i| i.events.push(Event::Text(s)));
+                }
+                "click" => match arg.split_once(',').and_then(|(r, c)| Some((r.trim().parse().ok()?, c.trim().parse().ok()?))) {
+                    Some((r, c)) => self.model.click_home(r, c, now),
+                    None => eprintln!("[browse] script: bad click {arg}"),
+                },
+                "wheel" => match arg.parse::<i32>() {
+                    Ok(n) => self.wheel_steps(n, false, now),
+                    Err(_) => eprintln!("[browse] script: bad wheel {arg}"),
+                },
+                "retry" => self.model.retry("script", now),
+                "shot" => self.screenshot(PathBuf::from(arg)),
+                _ => eprintln!("[browse] script: unknown action {a}"),
+            }
+        }
+    }
+
+    /// Program-internal screenshot of the next frame to a PNG file (no desktop capture).
+    fn screenshot(&self, path: PathBuf) {
+        let t0 = self.t0;
+        self.ctx.request_screenshot(move |img| {
+            let rgba: Vec<u8> = img.pixels().iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
+            let r = image::RgbaImage::from_raw(img.resolution()[0] as u32, img.resolution()[1] as u32, rgba)
+                .ok_or_else(|| "bad image size".to_string())
+                .and_then(|im| im.save(&path).map_err(|e| e.to_string()));
+            let t = t0.elapsed().as_secs_f64();
+            match r {
+                Ok(()) => eprintln!("[browse] t={t:.3} shot saved {} {}x{}", path.display(), img.resolution()[0], img.resolution()[1]),
+                Err(e) => eprintln!("[browse] t={t:.3} shot {}: {e}", path.display()),
+            }
+        });
+        // The capture is of the next frame: make sure there is one.
+        self.ctx.request_repaint();
+    }
+
+    /// One focus step per wheel notch: vertical between rows, horizontal (or Shift) in a row.
+    fn wheel_steps(&mut self, n: i32, horizontal: bool, now: Instant) {
+        for _ in 0..n.unsigned_abs() {
+            let dir = match (horizontal, n < 0) {
+                (false, true) => Dir::Down,
+                (false, false) => Dir::Up,
+                (true, true) => Dir::Right,
+                (true, false) => Dir::Left,
+            };
+            self.model.move_focus(dir, now);
+        }
+    }
+
+    fn input(&mut self, now: Instant, field_focused: bool) {
+        let page = self.model.page();
+        let take = |k: Key| self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k));
+        let mut keys = vec![Key::ArrowUp, Key::ArrowDown, Key::Enter, Key::Escape];
+        if !(page == PageKind::Search && field_focused) {
+            keys.extend([Key::ArrowLeft, Key::ArrowRight, Key::Slash, Key::Q]);
+        }
+        let hit: Vec<Key> = keys.into_iter().filter(|k| take(*k)).collect();
+        for k in hit {
+            match k {
+                Key::ArrowUp => self.model.move_focus(Dir::Up, now),
+                Key::ArrowDown => self.model.move_focus(Dir::Down, now),
+                Key::ArrowLeft => self.model.move_focus(Dir::Left, now),
+                Key::ArrowRight => self.model.move_focus(Dir::Right, now),
+                Key::Enter => self.model.enter(now),
+                Key::Escape => self.model.back(now),
+                Key::Slash if page == PageKind::Home => self.model.open_search(now),
+                Key::Q => {
+                    eprintln!("[browse] t={:.3} quit via=Q", self.secs(now));
+                    self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                _ => {}
+            }
+        }
+        // Wheel: raw events, one focus step per line (about 50 points for pixel wheels).
+        let (dy, dx) = self.ctx.input(|i| {
+            i.events.iter().fold((0.0, 0.0), |(y, x), e| match e {
+                Event::MouseWheel { unit, delta, modifiers, .. } => {
+                    let f = match unit {
+                        egui::MouseWheelUnit::Point => 1.0 / 50.0,
+                        egui::MouseWheelUnit::Line => 1.0,
+                        egui::MouseWheelUnit::Page => 3.0,
+                    };
+                    if modifiers.shift { (y, x + (delta.y + delta.x) * f) } else { (y + delta.y * f, x + delta.x * f) }
+                }
+                _ => (y, x),
+            })
+        });
+        if page != PageKind::Search && (dy != 0.0 || dx != 0.0) {
+            if dx.abs() > dy.abs() {
+                self.wheel_steps(dx.round() as i32, true, now);
+            } else {
+                self.wheel += dy;
+                let n = self.wheel.trunc() as i32;
+                self.wheel -= n as f32;
+                self.wheel_steps(n, false, now);
+            }
+        }
+    }
+
+    // ---- drawing ----
+
+    fn top_bar(&mut self, ui: &mut egui::Ui, r: Rect, now: Instant) {
+        ui.painter().rect_filled(r, 0.0, BAR_BG);
+        let page = self.model.page();
+        let mut x = r.left() + 16.0;
+        if self.model.stack.len() > 1 {
+            let b = Rect::from_min_size(Pos2::new(x, r.top() + 10.0), Vec2::new(72.0, 32.0));
+            if ui.put(b, egui::Button::new("返回")).clicked() {
+                self.model.back(now);
+            }
+            x += 88.0;
+        }
+        let label = match page {
+            PageKind::Home => "瀏覽",
+            PageKind::Details => "詳細資料",
+            PageKind::Search => "搜尋",
+        };
+        ui.painter().text(Pos2::new(x, r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(20.0), Color32::WHITE);
+        if page == PageKind::Home {
+            let b = Rect::from_min_size(Pos2::new(r.right() - 104.0, r.top() + 10.0), Vec2::new(88.0, 32.0));
+            if ui.put(b, egui::Button::new("搜尋 /")).clicked() {
+                self.model.open_search(now);
+            }
+        }
+    }
+
+    fn status(ui: &egui::Ui, area: Rect, msg: &str) {
+        ui.painter().text(area.center(), Align2::CENTER_CENTER, msg, FontId::proportional(20.0), DIM);
+    }
+
+    /// Message and retry button. Returns true when the button was clicked.
+    fn error_box(ui: &mut egui::Ui, area: Rect, msg: &str) -> bool {
+        let p = ui.painter();
+        let g = p.layout(format!("載入失敗：{msg}"), FontId::proportional(20.0), Color32::WHITE, area.width() * 0.7);
+        let top = area.center().y - g.size().y - 12.0;
+        p.galley(Pos2::new(area.center().x - g.size().x / 2.0, top), g, Color32::WHITE);
+        let b = Rect::from_center_size(Pos2::new(area.center().x, area.center().y + 30.0), Vec2::new(120.0, 40.0));
+        ui.put(b, egui::Button::new(egui::RichText::new("重試").size(18.0))).clicked()
+    }
+
+    fn tile(art: &mut Art, ui: &mut egui::Ui, clip: Rect, r: Rect, t: &TitleRef, focused: bool, id: egui::Id) -> egui::Response {
+        let p = ui.painter_at(clip);
+        let tex = t.poster.as_ref().and_then(|img| art.texture(ui.ctx(), t.id, img));
+        match tex {
+            Some(tex) => p.image(tex, r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE),
+            None => p.rect_filled(r, 4.0, TILE_BG),
+        };
+        let band = Rect::from_min_max(Pos2::new(r.left(), r.bottom() - 26.0), r.max);
+        p.rect_filled(band, 0.0, Color32::from_black_alpha(150));
+        let g = p.layout_no_wrap(t.title.clone(), FontId::proportional(15.0), Color32::WHITE);
+        p.with_clip_rect(band.intersect(clip)).galley(Pos2::new(band.left() + 8.0, band.center().y - g.size().y / 2.0), g, Color32::WHITE);
+        if let Some(f) = progress(t) {
+            let track = Rect::from_min_size(Pos2::new(r.left(), r.bottom() + 6.0), Vec2::new(r.width(), 5.0));
+            p.rect_filled(track, 2.0, TRACK);
+            p.rect_filled(Rect::from_min_size(track.min, Vec2::new(track.width() * f, track.height())), 2.0, ACCENT);
+        }
+        if focused {
+            p.rect_stroke(r, 4.0, Stroke::new(3.0, ACCENT), StrokeKind::Outside);
+        }
+        ui.interact(r.intersect(clip), id, Sense::click())
+    }
+
+    fn draw_home(&mut self, ui: &mut egui::Ui, area: Rect, now: Instant) {
+        let h = &mut self.model.home;
+        h.vis_rows = ((area.height() / ROW_H) as usize).max(1);
+        h.vis_cols = (((area.width() - 2.0 * MARGIN + GAP) / (TILE_W + GAP)) as usize).max(1);
+        match &h.load {
+            Load::Loading => return Self::status(ui, area, "載入中…"),
+            Load::Failed(m) => {
+                let m = m.clone();
+                if Self::error_box(ui, area, &m) {
+                    self.model.retry("click", now);
+                }
+                return;
+            }
+            Load::Ready if h.rows.is_empty() => return Self::status(ui, area, "沒有內容"),
+            Load::Ready => {}
+        }
+        let mut clicked = None;
+        let h = &self.model.home;
+        for (vi, ri) in (h.top..h.rows.len()).enumerate() {
+            let y = area.top() + 12.0 + vi as f32 * ROW_H;
+            if y > area.bottom() {
+                break;
+            }
+            let rs = &h.rows[ri];
+            let p = ui.painter_at(area);
+            p.text(Pos2::new(area.left() + MARGIN, y + ROW_LABEL / 2.0), Align2::LEFT_CENTER, &rs.row.name, FontId::proportional(18.0), Color32::WHITE);
+            p.text(Pos2::new(area.right() - MARGIN, y + ROW_LABEL / 2.0), Align2::RIGHT_CENTER, format!("#{}  {}/{}", rs.row.rank, rs.row.items.len(), rs.row.length), FontId::proportional(13.0), DIM);
+            let ty = y + ROW_LABEL;
+            let mut x = area.left() + MARGIN;
+            for ci in rs.left..rs.row.items.len() {
+                if x > area.right() {
+                    break;
+                }
+                let r = Rect::from_min_size(Pos2::new(x, ty), Vec2::new(TILE_W, TILE_H));
+                let focused = ri == h.focus && ci == rs.col;
+                if Self::tile(&mut self.art, ui, area, r, &rs.row.items[ci], focused, egui::Id::unique(("tile", ri, ci))).clicked() {
+                    clicked = Some((ri, ci));
+                }
+                x += TILE_W + GAP;
+            }
+            if x <= area.right() && (rs.loading || rs.failed) {
+                let r = Rect::from_min_size(Pos2::new(x, ty), Vec2::new(TILE_W, TILE_H));
+                p.rect_filled(r, 4.0, Color32::from_gray(40));
+                p.text(r.center(), Align2::CENTER_CENTER, if rs.loading { "載入中…" } else { "載入失敗，按 → 重試" }, FontId::proportional(15.0), DIM);
+            }
+        }
+        if let Some((r, c)) = clicked {
+            self.model.click_home(r, c, now);
+        }
+    }
+
+    fn draw_details(&mut self, ui: &mut egui::Ui, area: Rect, now: Instant) {
+        let Some(d) = self.model.details.as_ref() else { return };
+        if let Load::Failed(m) = &d.load {
+            let m = m.clone();
+            if Self::error_box(ui, area, &m) {
+                self.model.retry("click", now);
+            }
+            return;
+        }
+        let p = ui.painter_at(area);
+        if let Some(bd) = d.data.as_ref().and_then(|x| x.backdrop.as_ref())
+            && let Some(tex) = self.art.texture(ui.ctx(), d.item.id, bd)
+        {
+            // Cover the area, keep 16:9, dimmed so the text stays readable.
+            let w = area.width().max(area.height() * 16.0 / 9.0);
+            let r = Rect::from_center_size(area.center(), Vec2::new(w, w * 9.0 / 16.0));
+            p.image(tex, r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::from_gray(70));
+        }
+        let left = area.left() + MARGIN;
+        let wrap = (area.width() * 0.6).max(300.0);
+        let mut y = area.top() + 24.0;
+        let title = d.data.as_ref().map_or(d.item.title.clone(), |x| x.title.clone());
+        let g = p.layout(title, FontId::proportional(32.0), Color32::WHITE, wrap);
+        y += g.size().y;
+        p.galley(Pos2::new(left, y - g.size().y), g, Color32::WHITE);
+        y += 10.0;
+        let Some(x) = d.data.as_ref() else {
+            Self::status(ui, area, "載入中…");
+            return;
+        };
+        let mut meta = Vec::new();
+        if let Some(yr) = x.year {
+            meta.push(yr.to_string());
+        }
+        if let Some(m) = &x.maturity {
+            meta.push(m.clone());
+        }
+        if let Some(r) = x.runtime_s {
+            meta.push(format!("{} 分鐘", r.div_ceil(60)));
+        }
+        if let Some(n) = x.season_count {
+            meta.push(format!("{n} 季"));
+        }
+        let g = p.layout_no_wrap(meta.join("  ·  "), FontId::proportional(17.0), DIM);
+        p.galley(Pos2::new(left, y), g.clone(), DIM);
+        y += g.size().y + 12.0;
+        let g = p.layout(x.synopsis.clone(), FontId::proportional(17.0), Color32::WHITE, wrap);
+        p.galley(Pos2::new(left, y), g.clone(), Color32::WHITE);
+        y += g.size().y + 20.0;
+        if d.item.kind != Kind::Show {
+            p.text(Pos2::new(left, y + 10.0), Align2::LEFT_TOP, "Enter：播放（尚未提供）  Esc：返回", FontId::proportional(15.0), DIM);
+            return;
+        }
+        // Seasons: buttons, left and right keys.
+        let mut pick = None;
+        match &d.seasons_load {
+            Some(Load::Loading) => {
+                p.text(Pos2::new(left, y), Align2::LEFT_TOP, "載入季清單…", FontId::proportional(16.0), DIM);
+            }
+            Some(Load::Failed(m)) => {
+                let m = m.clone();
+                if Self::error_box(ui, Rect::from_min_max(Pos2::new(area.left(), y), area.max), &m) {
+                    self.model.retry("click", now);
+                }
+                return;
+            }
+            _ => {
+                let mut bx = left;
+                for (i, s) in d.seasons.iter().enumerate() {
+                    let label = if s.short_name.is_empty() { format!("第 {} 季", s.number) } else { s.short_name.clone() };
+                    let w = (label.chars().count() as f32 * 16.0 + 24.0).max(80.0);
+                    let r = Rect::from_min_size(Pos2::new(bx, y), Vec2::new(w, 32.0));
+                    if ui.put(r, egui::Button::selectable(i == d.season, label)).clicked() {
+                        pick = Some(i);
+                    }
+                    bx += w + 8.0;
+                }
+            }
+        }
+        y += 44.0;
+        let list = Rect::from_min_max(Pos2::new(left, y), Pos2::new(area.right() - MARGIN, area.bottom() - 8.0));
+        let vis = ((list.height() / EP_H) as usize).max(1);
+        match &d.ep_load {
+            Some(Load::Loading) => {
+                p.text(list.left_top(), Align2::LEFT_TOP, "載入集數…", FontId::proportional(16.0), DIM);
+            }
+            Some(Load::Failed(m)) => {
+                let m = m.clone();
+                if Self::error_box(ui, list, &m) {
+                    self.model.retry("click", now);
+                }
+                return;
+            }
+            _ => {
+                for (vi, i) in (d.ep_top..d.episodes.len()).enumerate().take(vis) {
+                    let e = &d.episodes[i];
+                    let r = Rect::from_min_size(Pos2::new(list.left(), list.top() + vi as f32 * EP_H), Vec2::new(list.width().min(900.0), EP_H - 4.0));
+                    p.rect_filled(r, 4.0, if i == d.ep_focus { Color32::from_gray(60) } else { Color32::from_black_alpha(120) });
+                    if i == d.ep_focus {
+                        p.rect_stroke(r, 4.0, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
+                    }
+                    p.text(Pos2::new(r.left() + 12.0, r.center().y), Align2::LEFT_CENTER, format!("{}", e.number), FontId::proportional(17.0), DIM);
+                    p.text(Pos2::new(r.left() + 56.0, r.center().y), Align2::LEFT_CENTER, &e.title, FontId::proportional(17.0), Color32::WHITE);
+                    let len = e.runtime_s.map_or("-".into(), |s| format!("{} 分鐘", s.div_ceil(60)));
+                    p.text(Pos2::new(r.right() - 12.0, r.center().y), Align2::RIGHT_CENTER, len, FontId::proportional(15.0), DIM);
+                }
+            }
+        }
+        if let Some(d) = self.model.details.as_mut() {
+            d.ep_vis = vis;
+        }
+        if let Some(i) = pick
+            && self.model.details.as_ref().is_some_and(|d| d.season != i)
+        {
+            self.model.select_season(i, now);
+        }
+    }
+
+    /// Returns whether the text field has the keyboard focus.
+    fn draw_search(&mut self, ui: &mut egui::Ui, area: Rect, now: Instant) -> bool {
+        let field = Rect::from_min_size(Pos2::new(area.left() + MARGIN, area.top() + 16.0), Vec2::new((area.width() - 2.0 * MARGIN).min(640.0), 36.0));
+        let mut text = self.model.search.text.clone();
+        let resp = ui.put(field, egui::TextEdit::singleline(&mut text).hint_text("輸入片名（中文或英文）").font(FontId::proportional(20.0)));
+        if resp.changed() {
+            self.model.search_edit(text, now);
+        }
+        match self.model.search.focus {
+            None if !resp.has_focus() => resp.request_focus(),
+            Some(_) if resp.has_focus() => resp.surrender_focus(),
+            _ => {}
+        }
+        let res = Rect::from_min_max(Pos2::new(area.left(), field.bottom() + 16.0), area.max);
+        let s = &mut self.model.search;
+        s.cols = (((res.width() - 2.0 * MARGIN + GAP) / (TILE_W + GAP)) as usize).max(1);
+        s.vis_rows = ((res.height() / (TILE_H + 24.0)) as usize).max(1);
+        match &s.load {
+            None => Self::status(ui, res, "輸入文字後自動搜尋"),
+            Some(Load::Loading) => Self::status(ui, res, "搜尋中…"),
+            Some(Load::Failed(m)) => {
+                let m = m.clone();
+                if Self::error_box(ui, res, &m) {
+                    self.model.retry("click", now);
+                }
+            }
+            Some(Load::Ready) if s.results.is_empty() => Self::status(ui, res, "沒有結果"),
+            Some(Load::Ready) => {
+                let mut open = None;
+                let s = &self.model.search;
+                for i in s.top * s.cols..s.results.len() {
+                    let (row, col) = (i / s.cols - s.top, i % s.cols);
+                    let r = Rect::from_min_size(Pos2::new(res.left() + MARGIN + col as f32 * (TILE_W + GAP), res.top() + 8.0 + row as f32 * (TILE_H + 24.0)), Vec2::new(TILE_W, TILE_H));
+                    if r.top() > res.bottom() {
+                        break;
+                    }
+                    if Self::tile(&mut self.art, ui, res, r, &s.results[i], s.focus == Some(i), egui::Id::unique(("result", i))).clicked() {
+                        open = Some(i);
+                    }
+                }
+                if let Some(i) = open {
+                    self.model.search.focus = Some(i);
+                    if let Some(t) = self.model.search.results.get(i).cloned() {
+                        self.model.open_details(t, now);
+                    }
+                }
+            }
+        }
+        resp.has_focus()
+    }
+}
+
+impl eframe::App for App {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        BG.to_normalized_gamma_f32()
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let now = Instant::now();
+        for d in self.loader.poll() {
+            self.model.apply(d, now);
+        }
+        self.run_script(now);
+        let field_focused = self.model.page() == PageKind::Search && self.model.search.focus.is_none();
+        self.input(now, field_focused);
+
+        self.art.frame += 1;
+        self.art.loading = 0;
+        self.art.shown = 0;
+        let full = ui.max_rect();
+        ui.painter().rect_filled(full, 0.0, BG);
+        let bar = Rect::from_min_max(full.min, Pos2::new(full.right(), full.top() + TOP_BAR));
+        let area = Rect::from_min_max(Pos2::new(full.left(), bar.bottom()), full.max);
+        self.top_bar(ui, bar, now);
+        match self.model.page() {
+            PageKind::Home => self.draw_home(ui, area, now),
+            PageKind::Details => self.draw_details(ui, area, now),
+            PageKind::Search => {
+                self.draw_search(ui, area, now);
+            }
+        }
+        if let Some(at) = self.model.play_note {
+            if now - at < Duration::from_secs(2) {
+                let r = Rect::from_center_size(Pos2::new(area.center().x, area.bottom() - 40.0), Vec2::new(360.0, 40.0));
+                ui.painter().rect_filled(r, 6.0, Color32::from_gray(45));
+                ui.painter().text(r.center(), Align2::CENTER_CENTER, "播放功能尚未提供", FontId::proportional(17.0), Color32::WHITE);
+            } else {
+                self.model.play_note = None;
+            }
+        }
+        // Visible poster state changes (evidence for REQ-BRW-040).
+        let (loading, shown) = (self.art.loading, self.art.shown);
+        if loading > 0 && self.art.was_loading == 0 {
+            self.model.log(now, format!("posters loading visible={shown} loading={loading}"));
+        } else if loading == 0 && self.art.was_loading > 0 {
+            self.model.log(now, format!("posters ready visible={shown}"));
+        }
+        self.art.was_loading = loading;
+        self.art.end_frame();
+        // Debounce after the text field ran this frame.
+        let debounce = self.model.tick(now);
+        self.flush();
+
+        // Repaint plan: only timers that are waiting for something.
+        let mut wait: Option<Duration> = debounce;
+        let mut at = |d: Duration| wait = Some(wait.map_or(d, |w| w.min(d)));
+        if loading > 0 {
+            at(POSTER_POLL);
+        }
+        if let Some((t, _)) = self.script.front() {
+            at((self.t0 + *t).saturating_duration_since(now));
+        }
+        if let Some(t) = self.model.play_note {
+            at((t + Duration::from_secs(2)).saturating_duration_since(now));
+        }
+        if let Some(w) = wait {
+            self.ctx.request_repaint_after(w);
+        }
+    }
+}
+
+/// Latest `NFVIEW_UI_SCRIPT` time (one day).
+const SCRIPT_MAX_SECS: f64 = 86400.0;
+
+/// `NFVIEW_UI_SCRIPT`: `<secs>:<action>` items separated by `;`, time since the window opened
+/// (same format as `ui.rs`). Actions:
+/// - `key=<name>`: press a key (egui name or variant, any case: `down`, `arrowright`, `enter`,
+///   `escape`, `slash`, `q`).
+/// - `text=<text>`: text input, as an IME commit or typed characters would give (`;` not allowed).
+/// - `click=<row>,<col>`: click a home tile.
+/// - `wheel=<n>`: `n` wheel notches (negative: down).
+/// - `retry`: the retry button.
+/// - `shot=<file.png>`: save the next frame as PNG (program-internal, not a desktop capture).
+fn parse_script(s: &str) -> VecDeque<(Duration, String)> {
+    let mut v: Vec<(Duration, String)> = s
+        .split(';')
+        .filter(|x| !x.trim().is_empty())
+        .filter_map(|x| {
+            let item = x
+                .trim_start()
+                .split_once(':')
+                .and_then(|(t, a)| Some((t.trim().parse::<f64>().ok().filter(|t| *t <= SCRIPT_MAX_SECS)?, a)))
+                .and_then(|(t, a)| Some((Duration::try_from_secs_f64(t).ok()?, a.to_string())));
+            if item.is_none() {
+                eprintln!("[browse] NFVIEW_UI_SCRIPT: bad item {x}");
+            }
+            item
+        })
+        .collect();
+    v.sort_by_key(|(t, _)| *t);
+    v.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixtures() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/browse")
+    }
+
+    fn fake() -> FakeSource {
+        let mut f = FakeSource::load(&fixtures()).unwrap();
+        f.delay = Duration::ZERO;
+        f.fail.clear();
+        f
+    }
+
+    /// Run the queued jobs on `src` and apply the results, until none is left.
+    fn settle(m: &mut Model, src: &dyn Source, now: Instant) {
+        while !m.out.is_empty() {
+            for (job, pgen) in std::mem::take(&mut m.out) {
+                let reply = run_job(src, &job);
+                m.apply(Done { job, pgen, reply }, now);
+            }
+        }
+    }
+
+    fn ready_model(src: &FakeSource) -> (Model, Instant) {
+        let t = Instant::now();
+        let mut m = Model::new(t);
+        m.home.vis_cols = 5;
+        m.home.vis_rows = 3;
+        settle(&mut m, src, t);
+        assert_eq!(m.home.load, Load::Ready);
+        (m, t)
+    }
+
+    #[test]
+    fn fake_source_loads() {
+        let f = FakeSource::load(&fixtures()).unwrap();
+        assert_eq!(f.delay, Duration::from_millis(500));
+        let f = fake();
+        let h = f.home(HOME_ROWS, PER_ROW).unwrap();
+        assert!(h.rows.len() >= 5, "rows {}", h.rows.len());
+        for r in &h.rows {
+            assert_eq!(r.items.len(), PER_ROW.min(r.length), "row {}", r.name);
+            assert!(r.length >= 20);
+        }
+        let next = f.row_op(&h.rows[1], PER_ROW as u32, HOME_ROWS, PER_ROW).unwrap();
+        let RowOutcome::Page(p) = next else { panic!("not a page") };
+        assert_eq!(p.items.len(), PAGE as usize);
+        let show = h.rows.iter().flat_map(|r| &r.items).find(|t| t.kind == Kind::Show).unwrap();
+        let d = f.details(show.id).unwrap();
+        assert!(!d.synopsis.is_empty() && d.year.is_some() && d.maturity.is_some());
+        let s = f.seasons(show.id).unwrap();
+        assert!(s.len() >= 2);
+        let e = f.episodes(s[1].id, 0).unwrap();
+        assert_eq!(e.items.len() as u32, s[1].episode_count);
+        assert!(e.items.iter().all(|e| e.season == s[1].number && e.runtime_s.is_some()));
+        assert!(f.search("zzqqxx123", 0).unwrap().items.is_empty());
+        assert!(!f.search("山城", 0).unwrap().items.is_empty());
+        assert!(!f.search("river", 0).unwrap().items.is_empty());
+        let cw = f.continue_watching().unwrap().unwrap();
+        assert_eq!(cw.context, "continueWatching");
+        let poster = h.rows[0].items[0].poster.as_ref().unwrap();
+        assert!(Path::new(&poster.url).is_file(), "poster file {}", poster.url);
+    }
+
+    #[test]
+    fn fake_fail_window() {
+        let mut f = fake();
+        f.fail.push(FakeFail::parse("home:0:30").unwrap());
+        assert_eq!(f.home(1, 1), Err(CatalogError::Network));
+        assert!(f.details(81000).is_ok());
+        f.fail = vec![FakeFail::parse("all:0:0.001").unwrap()];
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(f.home(1, 1).is_ok());
+        assert!(FakeFail::parse("home:x:1").is_err());
+        assert!(FakeFail::parse("home:1").is_err());
+    }
+
+    /// The progress bar value is the fixture's bookmark / runtime (5 %, 10 %, ...).
+    #[test]
+    fn continue_watching_progress() {
+        let f = fake();
+        let h = f.home(HOME_ROWS, PER_ROW).unwrap();
+        let cw = h.rows.iter().find(|r| r.context == "continueWatching").unwrap();
+        let raw: Value = serde_json::from_str(&std::fs::read_to_string(fixtures().join("home.json")).unwrap()).unwrap();
+        let prog = &raw["rows"][0]["progress"];
+        for (i, t) in cw.items.iter().enumerate() {
+            let p = prog[t.id.to_string()].as_array().unwrap();
+            let want = p[0].as_f64().unwrap() / p[1].as_f64().unwrap();
+            let got = progress(t).unwrap() as f64;
+            assert!((got - want).abs() < 1e-4, "item {i}: {got} vs {want}");
+            assert!((got * 100.0 - (5 + (i * 5) % 95) as f64).abs() < 0.1, "item {i}: {got}");
+        }
+        assert_eq!(progress(&TitleRef { bookmark_s: Some(10), runtime_s: None, ..cw.items[0].clone() }), None);
+    }
+
+    #[test]
+    fn search_debounce() {
+        let t0 = Instant::now();
+        let mut m = Model::new(t0);
+        m.out.clear();
+        m.open_search(t0);
+        let mut text = String::new();
+        for (i, c) in "abcdefghij".chars().enumerate() {
+            let now = t0 + Duration::from_millis(50 * i as u64);
+            text.push(c);
+            m.search_edit(text.clone(), now);
+            let wait = m.tick(now).unwrap();
+            assert_eq!(wait, DEBOUNCE);
+            // A frame between two keys sends nothing either.
+            assert!(m.tick(now + Duration::from_millis(25)).is_some());
+        }
+        let last = t0 + Duration::from_millis(450);
+        assert!(m.tick(last + Duration::from_millis(299)).is_some());
+        assert!(m.out.is_empty());
+        assert_eq!(m.tick(last + DEBOUNCE), None);
+        assert_eq!(m.out.len(), 1);
+        assert!(matches!(&m.out[0].0, Job::Search(s) if s == "abcdefghij"));
+        assert_eq!(m.logs.iter().filter(|l| l.contains("search send term_len=10")).count(), 1);
+        assert!(!m.logs.iter().any(|l| l.contains("abcdefghij")), "term not logged");
+        // Same term again: nothing new.
+        m.search_edit("abcdefghij ".into(), last + Duration::from_secs(1));
+        m.tick(last + Duration::from_secs(2));
+        assert_eq!(m.out.len(), 1);
+    }
+
+    #[test]
+    fn stale_results_dropped() {
+        let f = fake();
+        let (mut m, t) = ready_model(&f);
+        // Open a title, then leave before its details come back.
+        m.enter(t);
+        assert_eq!(m.page(), PageKind::Details);
+        let (job, pgen) = m.out.remove(0);
+        assert!(matches!(job, Job::Details(_)));
+        m.out.clear();
+        m.back(t);
+        assert_eq!(m.page(), PageKind::Home);
+        // Open another title; the old reply must not fill it.
+        m.move_focus(Dir::Right, t);
+        m.enter(t);
+        let reply = run_job(&f, &job);
+        m.apply(Done { job, pgen, reply }, t);
+        let d = m.details.as_ref().unwrap();
+        assert_eq!(d.load, Load::Loading);
+        assert!(d.data.is_none());
+        assert!(m.logs.iter().any(|l| l.contains("drop stale Details")));
+        settle(&mut m, &f, t);
+        let d = m.details.as_ref().unwrap();
+        assert_eq!(d.data.as_ref().unwrap().id, d.item.id);
+
+        // A search reply for an older term is dropped.
+        m.back(t);
+        m.open_search(t);
+        m.search_edit("山城".into(), t);
+        m.tick(t + DEBOUNCE);
+        let old = m.out.pop().unwrap();
+        m.search_edit("river".into(), t + DEBOUNCE);
+        m.tick(t + DEBOUNCE * 2);
+        let reply = run_job(&f, &old.0);
+        m.apply(Done { job: old.0, pgen: old.1, reply }, t);
+        assert_eq!(m.search.load, Some(Load::Loading));
+        settle(&mut m, &f, t);
+        assert!(m.search.results.iter().all(|r| r.title.to_lowercase().contains("river")));
+
+        // Episodes of a season the user left are dropped.
+        m.back(t);
+        let show = m.home.rows.iter().flat_map(|r| &r.row.items).find(|t| t.kind == Kind::Show).unwrap().clone();
+        m.open_details(show, t);
+        settle(&mut m, &f, t);
+        let first = m.details.as_ref().unwrap().episodes.clone();
+        m.select_season(1, t);
+        let old = m.out.pop().unwrap();
+        m.select_season(0, t);
+        let reply = run_job(&f, &old.0);
+        m.apply(Done { job: old.0, pgen: old.1, reply }, t);
+        assert_eq!(m.details.as_ref().unwrap().ep_load, Some(Load::Loading));
+        settle(&mut m, &f, t);
+        assert_eq!(m.details.as_ref().unwrap().episodes, first);
+    }
+
+    #[test]
+    fn focus_bounds() {
+        let f = fake();
+        let (mut m, t) = ready_model(&f);
+        m.move_focus(Dir::Up, t);
+        assert_eq!((m.home.focus, m.home.rows[0].col), (0, 0), "first row, up");
+        m.move_focus(Dir::Left, t);
+        assert_eq!(m.home.rows[0].col, 0, "first column, left");
+        for _ in 0..30 {
+            m.move_focus(Dir::Down, t);
+        }
+        assert_eq!(m.home.focus, m.home.rows.len() - 1, "last row, down");
+        assert!(m.home.top + m.home.vis_rows > m.home.focus && m.home.top <= m.home.focus, "focused row visible");
+        // Row 4 has 30 items: 20 first, then one more page of 10.
+        let ri = 4;
+        assert_eq!(m.home.rows[ri].row.length, 30);
+        m.home.focus = ri;
+        m.out.clear();
+        for i in 0..19 {
+            m.move_focus(Dir::Right, t);
+            let r = &m.home.rows[ri];
+            assert!(r.col >= r.left && r.col < r.left + m.home.vis_cols, "col visible at step {i}");
+        }
+        assert_eq!(m.home.rows[ri].col, 19);
+        let jobs: Vec<_> = m.out.iter().filter(|(j, _)| matches!(j, Job::Row { .. })).collect();
+        assert_eq!(jobs.len(), 1, "one page request when the row end is in view");
+        assert!(matches!(&jobs[0].0, Job::Row { index: 4, from: 20, .. }));
+        // While it loads, right at the row end stays.
+        m.move_focus(Dir::Right, t);
+        assert_eq!(m.home.rows[ri].col, 19);
+        settle(&mut m, &f, t);
+        assert_eq!(m.home.rows[ri].row.items.len(), 30);
+        assert_eq!(m.home.rows[ri].next, None);
+        for _ in 0..20 {
+            m.move_focus(Dir::Right, t);
+        }
+        assert_eq!(m.home.rows[ri].col, 29, "last item, right stays");
+        assert!(m.out.is_empty(), "no request after the end");
+        // Each row keeps its own column.
+        m.move_focus(Dir::Up, t);
+        assert_eq!(m.home.rows[ri - 1].col, 0);
+        m.move_focus(Dir::Down, t);
+        assert_eq!(m.home.rows[ri].col, 29);
+        let focus_logs = m.logs.iter().filter(|l| l.contains(" focus row=")).count();
+        assert!(focus_logs >= 70, "one focus line per move: {focus_logs}");
+    }
+
+    #[test]
+    fn details_back_keeps_focus_and_seasons_switch() {
+        let f = fake();
+        let (mut m, t) = ready_model(&f);
+        let ri = m.home.rows.iter().position(|r| r.row.context == "genre" && r.row.items.iter().any(|t| t.kind == Kind::Show)).unwrap();
+        let ci = m.home.rows[ri].row.items.iter().position(|t| t.kind == Kind::Show).unwrap();
+        m.click_home(ri, ci, t);
+        assert_eq!(m.page(), PageKind::Details);
+        settle(&mut m, &f, t);
+        let d = m.details.as_ref().unwrap();
+        assert!(d.seasons.len() >= 2);
+        assert_eq!(d.episodes.len() as u32, d.seasons[0].episode_count);
+        m.move_focus(Dir::Right, t);
+        settle(&mut m, &f, t);
+        let d = m.details.as_ref().unwrap();
+        assert_eq!(d.season, 1);
+        assert!(d.episodes.iter().all(|e| e.season == d.seasons[1].number));
+        m.back(t);
+        assert_eq!(m.page(), PageKind::Home);
+        assert_eq!((m.home.focus, m.home.rows[ri].col), (ri, ci));
+        assert!(m.logs.last().unwrap().ends_with(&format!("focus row={ri} col={ci}")));
+    }
+
+    #[test]
+    fn error_then_retry() {
+        let mut f = fake();
+        f.fail.push(FakeFail { op: "home".into(), from: Duration::ZERO, to: Duration::from_secs(3600) });
+        let t = Instant::now();
+        let mut m = Model::new(t);
+        settle(&mut m, &f, t);
+        assert!(matches!(m.home.load, Load::Failed(_)));
+        assert!(m.failed());
+        assert!(m.logs.iter().any(|l| l.contains("error page=home retry")));
+        f.fail.clear();
+        m.enter(t);
+        assert_eq!(m.home.load, Load::Loading);
+        settle(&mut m, &f, t);
+        assert_eq!(m.home.load, Load::Ready);
+    }
+
+    #[test]
+    fn loader_one_per_kind() {
+        struct Slow(std::sync::Mutex<Vec<String>>);
+        impl Source for Slow {
+            fn home(&self, _: usize, _: usize) -> Res<Home> {
+                Err(CatalogError::Network)
+            }
+            fn row_op(&self, _: &Row, _: u32, _: usize, _: usize) -> Res<RowOutcome> {
+                Err(CatalogError::Network)
+            }
+            fn details(&self, _: u64) -> Res<Details> {
+                Err(CatalogError::Network)
+            }
+            fn seasons(&self, _: u64) -> Res<Vec<Season>> {
+                Err(CatalogError::Network)
+            }
+            fn episodes(&self, _: u64, _: u32) -> Res<Page<Episode>> {
+                Err(CatalogError::Network)
+            }
+            fn search(&self, term: &str, _: u32) -> Res<Page<TitleRef>> {
+                self.0.lock().unwrap().push(term.to_string());
+                std::thread::sleep(Duration::from_millis(100));
+                Ok(Page { items: Vec::new(), next: None })
+            }
+            fn continue_watching(&self) -> Res<Option<Row>> {
+                Ok(None)
+            }
+        }
+        let src = Arc::new(Slow(Default::default()));
+        let mut l = Loader::new(src.clone(), Arc::new(|| {}));
+        for (i, t) in ["a", "b", "c"].iter().enumerate() {
+            l.submit(Job::Search(t.to_string()), i as u64);
+        }
+        let mut got = Vec::new();
+        let t0 = Instant::now();
+        while got.len() < 2 && t0.elapsed() < Duration::from_secs(5) {
+            got.extend(l.poll().into_iter().map(|d| d.pgen));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(got, vec![0, 2]);
+        assert_eq!(*src.0.lock().unwrap(), vec!["a".to_string(), "c".to_string()]);
+        assert!(l.idle());
+    }
+
+    #[test]
+    fn script_items() {
+        let s = parse_script("2:key=down; 1.5:text=山城;3:click=1,2;x:key=q;4:text=a:b");
+        let v: Vec<_> = s.into_iter().collect();
+        assert_eq!(v.len(), 4);
+        assert_eq!(v[0], (Duration::from_millis(1500), "text=山城".to_string()));
+        assert_eq!(v[3].1, "text=a:b");
+    }
+}

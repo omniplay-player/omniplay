@@ -113,6 +113,28 @@ struct Negotiated {
     xid: String,
 }
 
+/// License retry policy. `first` is the first license try with the manifest's session:
+/// its release link and number of usable keys. With no usable key, the first license is
+/// released (when it has a link) before `retry` asks again with the title PSSH, so it does
+/// not hold a stream slot (E123). A failed first request has no license and no release.
+fn license_flow(
+    first: Result<(Option<Release>, usize)>,
+    release: impl FnOnce(&Release) -> Result<()>,
+    retry: impl FnOnce() -> Result<Option<Release>>,
+) -> Result<Option<Release>> {
+    match first {
+        Ok((r, n)) if n > 0 => return Ok(r),
+        Ok((r, _)) => match r.as_ref().map(release) {
+            Some(Ok(())) => eprintln!("first license had no usable key; released before retry"),
+            Some(Err(e)) => eprintln!("release before retry failed: {e:#}"),
+            None => eprintln!("first license had no usable key and no release link"),
+        },
+        Err(e) => eprintln!("license with pre-init session failed ({e:#})"),
+    }
+    eprintln!("retrying with title PSSH");
+    retry()
+}
+
 /// Runs on the CDM thread: challenge -> manifest -> license.
 fn negotiate(c: &mut Cdm, msl: &Msl, id: u64) -> Result<Negotiated> {
     c.set_server_certificate(&B64.decode(SERVICE_CERT)?)?;
@@ -125,30 +147,35 @@ fn negotiate(c: &mut Cdm, msl: &Msl, id: u64) -> Result<Negotiated> {
 
     // First try: same session/challenge as the manifest request.
     let rel = |h: Option<String>, sid: &str| h.map(|href| Release { href, sid: sid.to_string() });
-    let first = msl.license(&href, &challenge, &sid, &xid).and_then(|(lic, r)| c.update(&lic).map(|_| r));
     let usable = |c: &Cdm| c.keys().iter().filter(|(_, s)| *s == cdm::KEY_USABLE).count();
-    if let Ok(r) = &first {
-        if usable(c) > 0 {
-            eprintln!("license ok: {} usable key(s)", usable(c));
-            for (k, st) in c.keys() { eprintln!("  key {} status {st}", k.iter().map(|b| format!("{b:02x}")).collect::<String>()); }
-            for t in manifest["video_tracks"].as_array().into_iter().flatten() {
-                eprintln!("  video drmHeader keyId {}", t["drmHeader"]["keyId"].as_str().and_then(|k| B64.decode(k).ok()).map(|k| k.iter().map(|b| format!("{b:02x}")).collect::<String>()).unwrap_or_default());
-            }
-            let release = rel(r.clone(), &sid);
-            return Ok(Negotiated { manifest, release, xid });
+    let first = msl
+        .license(&href, &challenge, &sid, &xid)
+        .and_then(|(lic, r)| c.update(&lic).map(|_| (rel(r, &sid), usable(c))));
+    if let Ok((_, n)) = &first
+        && *n > 0
+    {
+        eprintln!("license ok: {n} usable key(s)");
+        for (k, st) in c.keys() { eprintln!("  key {} status {st}", k.iter().map(|b| format!("{b:02x}")).collect::<String>()); }
+        for t in manifest["video_tracks"].as_array().into_iter().flatten() {
+            eprintln!("  video drmHeader keyId {}", t["drmHeader"]["keyId"].as_str().and_then(|k| B64.decode(k).ok()).map(|k| k.iter().map(|b| format!("{b:02x}")).collect::<String>()).unwrap_or_default());
         }
     }
-    eprintln!("license with pre-init session failed ({:?}); retrying with title PSSH", first.err());
-    let pssh = B64.decode(manifest["video_tracks"][0]["drmHeader"]["bytes"].as_str().ok_or_else(|| anyhow!("no drmHeader"))?)?;
-    let ch2 = c.license_challenge(&pssh)?;
-    let sid2 = c.session_id().unwrap_or("session").to_string();
-    let (lic, r) = msl.license(&href, &ch2, &sid2, &xid).context("license request")?;
-    c.update(&lic)?;
-    if usable(c) == 0 {
-        bail!("license applied but no usable keys");
-    }
-    eprintln!("license ok: {} usable key(s)", usable(c));
-    let release = rel(r, &sid2);
+    let release = license_flow(
+        first,
+        |r| msl.release(&r.href, &r.sid, &xid),
+        || {
+            let pssh = B64.decode(manifest["video_tracks"][0]["drmHeader"]["bytes"].as_str().ok_or_else(|| anyhow!("no drmHeader"))?)?;
+            let ch2 = c.license_challenge(&pssh)?;
+            let sid2 = c.session_id().unwrap_or("session").to_string();
+            let (lic, r) = msl.license(&href, &ch2, &sid2, &xid).context("license request")?;
+            c.update(&lic)?;
+            if usable(c) == 0 {
+                bail!("license applied but no usable keys");
+            }
+            eprintln!("license ok: {} usable key(s)", usable(c));
+            Ok(rel(r, &sid2))
+        },
+    )?;
     Ok(Negotiated { manifest, release, xid })
 }
 
@@ -159,11 +186,29 @@ pub fn play(arg: &str, cdm_path: &str, storage: std::path::PathBuf, mpv_opts: &[
     let id = parse_id(arg)?;
     let cookies = Cookies::load()?;
     let site = Site::fetch(&cookies)?;
-    eprintln!("site ok; MSL handshake...");
-    let msl = std::sync::Arc::new(Msl::handshake(cookies, site)?);
-    eprintln!("handshake ok");
-    let m2 = msl.clone();
-    let (h, n) = player::spawn_cdm(cdm_path.into(), storage, move |c| negotiate(c, &m2, id))?;
+    let started = until_license(
+        player::interrupted,
+        || {
+            eprintln!("site ok; MSL handshake...");
+            let msl = std::sync::Arc::new(Msl::handshake(cookies, site)?);
+            eprintln!("handshake ok");
+            Ok(msl)
+        },
+        |msl| {
+            let m2 = msl.clone();
+            let (h, n) = player::spawn_cdm(cdm_path.into(), storage, move |c| {
+                let n = negotiate(c, &m2, id)?;
+                player::set_license_held(true);
+                Ok(n)
+            })?;
+            Ok((msl, h, n))
+        },
+    )?;
+    let Some((msl, h, n)) = started else {
+        // No license and no CDM thread yet, so exit() is safe.
+        eprintln!("interrupted before license");
+        std::process::exit(INTERRUPTED_EXIT);
+    };
     let res = if player::interrupted() {
         Ok(())
     } else {
@@ -189,12 +234,34 @@ pub fn play(arg: &str, cdm_path: &str, storage: std::path::PathBuf, mpv_opts: &[
             Err(e) => eprintln!("license release failed: {e:#}"),
         }
     }
+    player::set_license_held(false);
     h.shutdown();
     if interrupted {
         // The CDM thread has ended (`shutdown` joins it), so exit() is safe here (DEF-EXIT-SEGV).
-        std::process::exit(130);
+        std::process::exit(INTERRUPTED_EXIT);
     }
     res
+}
+
+/// Exit code after Ctrl-C / SIGTERM (128 + SIGINT).
+const INTERRUPTED_EXIT: i32 = 130;
+
+/// The steps of `play` up to the license: check `interrupted` before `handshake` and again
+/// before `license` (spawn the CDM, negotiate). `Ok(None)`: Ctrl-C came first, no license
+/// was asked for; the caller exits with `INTERRUPTED_EXIT`.
+fn until_license<H, T>(
+    interrupted: impl Fn() -> bool,
+    handshake: impl FnOnce() -> Result<H>,
+    license: impl FnOnce(H) -> Result<T>,
+) -> Result<Option<T>> {
+    if interrupted() {
+        return Ok(None);
+    }
+    let h = handshake()?;
+    if interrupted() {
+        return Ok(None);
+    }
+    license(h).map(Some)
 }
 
 /// Debug: manifest only (no license, no stream slot), then print the box layout
@@ -268,6 +335,75 @@ mod tests {
             .map(str::to_string);
         let l2 = format!("subtitles {want}: {}", if subs.is_some() { "found" } else { "not available" });
         Ok((Prepared { subs, video: url(video)?, fps, audio: url(audio)?, title: m["movieId"].to_string() }, [l1, l2]))
+    }
+
+    #[test]
+    fn interrupted_before_handshake_or_license() {
+        use std::cell::Cell;
+        // (Ctrl-C before handshake, Ctrl-C after handshake) -> (handshake calls, license calls, licensed)
+        for (pre, mid, want) in [(true, false, (0, 0, false)), (false, true, (1, 0, false)), (false, false, (1, 1, true))] {
+            let (hs, lic, checks) = (Cell::new(0), Cell::new(0), Cell::new(0));
+            let r = until_license(
+                || {
+                    checks.set(checks.get() + 1);
+                    if checks.get() == 1 { pre } else { mid }
+                },
+                || {
+                    hs.set(hs.get() + 1);
+                    Ok("msl")
+                },
+                |m| {
+                    lic.set(lic.get() + 1);
+                    Ok(m)
+                },
+            )
+            .unwrap();
+            assert_eq!((hs.get(), lic.get(), r.is_some()), want, "pre {pre} mid {mid}");
+        }
+        assert_eq!(INTERRUPTED_EXIT, 130);
+    }
+
+    fn rel(href: &str) -> Option<Release> {
+        Some(Release { href: href.into(), sid: "s1".into() })
+    }
+
+    /// Runs `license_flow`; returns (released hrefs, retry calls, chosen release href).
+    fn flow(first: Result<(Option<Release>, usize)>, release_ok: bool) -> (Vec<String>, u32, Option<String>) {
+        let mut released = Vec::new();
+        let mut retries = 0;
+        let r = license_flow(
+            first,
+            |r| {
+                released.push(r.href.clone());
+                if release_ok { Ok(()) } else { Err(anyhow!("HTTP 500")) }
+            },
+            || {
+                retries += 1;
+                Ok(rel("/release2"))
+            },
+        )
+        .unwrap();
+        (released, retries, r.map(|r| r.href))
+    }
+
+    #[test]
+    fn first_license_without_key_is_released_before_retry() {
+        // Usable key: no release, no retry.
+        assert_eq!(flow(Ok((rel("/release1"), 2)), true), (vec![], 0, Some("/release1".into())));
+        // No usable key: release the first, then retry.
+        assert_eq!(flow(Ok((rel("/release1"), 0)), true), (vec!["/release1".into()], 1, Some("/release2".into())));
+        // Release fails: still retry.
+        assert_eq!(flow(Ok((rel("/release1"), 0)), false), (vec!["/release1".into()], 1, Some("/release2".into())));
+        // No release link: nothing to release, retry.
+        assert_eq!(flow(Ok((None, 0)), true), (vec![], 1, Some("/release2".into())));
+        // First request failed (no license): no release, retry.
+        assert_eq!(flow(Err(anyhow!("license request: HTTP 400")), true), (vec![], 1, Some("/release2".into())));
+    }
+
+    #[test]
+    fn retry_error_is_returned() {
+        let r = license_flow(Ok((rel("/release1"), 0)), |_| Ok(()), || bail!("license applied but no usable keys"));
+        assert!(r.is_err());
     }
 
     #[test]

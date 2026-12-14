@@ -135,7 +135,7 @@ struct FakeRow {
     items: Vec<TitleRef>,
 }
 
-/// Catalog from JSON files (see `tests/fixtures/browse/pgen.py`): `titles.json`, `home.json`,
+/// Catalog from JSON files (see `tests/fixtures/browse/gen.py`): `titles.json`, `home.json`,
 /// `config.json` (`delay_ms`, `fail` list of `{op, from_s, to_s}`). Image paths are files
 /// relative to the directory (`poster::Config::allow_files`). No network.
 pub struct FakeSource {
@@ -242,8 +242,11 @@ impl FakeSource {
             let c = read_json(&dir, "config.json")?;
             src.delay = Duration::from_millis(ju64(&c, "delay_ms").unwrap_or(0));
             for f in c.get("fail").and_then(Value::as_array).into_iter().flatten() {
-                let secs = |k: &str| Duration::from_secs_f64(f.get(k).and_then(Value::as_f64).unwrap_or(0.0).max(0.0));
-                src.fail.push(FakeFail { op: jstr(f, "op"), from: secs("from_s"), to: secs("to_s") });
+                let secs = |k: &str| {
+                    let v = f.get(k).and_then(Value::as_f64).ok_or_else(|| anyhow!("config.json: fail entry without number {k}"))?;
+                    Duration::try_from_secs_f64(v).map_err(|e| anyhow!("config.json: fail {k}={v}: {e}"))
+                };
+                src.fail.push(FakeFail { op: jstr(f, "op"), from: secs("from_s")?, to: secs("to_s")? });
             }
         }
         Ok(src)
@@ -420,30 +423,47 @@ fn error_reply(job: &Job, e: CatalogError) -> Reply {
     }
 }
 
-/// Runs jobs on worker threads, at most one per kind. A job of a busy kind waits; a newer one
-/// replaces it.
+/// Runs jobs on worker threads, at most one per kind at a time.
+/// - Row pages: a FIFO queue with at most one waiting job per row (a newer job for the same row
+///   replaces the waiting one), so every row that asked for a page gets an answer. A new home
+///   request empties the queue: those rows are replaced when the home comes back.
+/// - Other kinds: one waiting job; a newer one replaces it (only the latest matters).
 pub struct Loader {
     src: Arc<dyn Source>,
     tx: Sender<Done>,
     rx: Receiver<Done>,
     busy: [bool; KINDS],
     queued: [Option<(Job, u64)>; KINDS],
+    rows: VecDeque<(Job, u64)>,
     wake: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl Loader {
     pub fn new(src: Arc<dyn Source>, wake: Arc<dyn Fn() + Send + Sync>) -> Loader {
         let (tx, rx) = mpsc::channel();
-        Loader { src, tx, rx, busy: [false; KINDS], queued: Default::default(), wake }
+        Loader { src, tx, rx, busy: [false; KINDS], queued: Default::default(), rows: VecDeque::new(), wake }
     }
 
     pub fn submit(&mut self, job: Job, pgen: u64) {
-        let k = job.kind();
-        if self.busy[k] {
-            self.queued[k] = Some((job, pgen));
-        } else {
-            self.start(job, pgen);
+        if job == Job::Home {
+            self.rows.clear();
         }
+        let k = job.kind();
+        if !self.busy[k] {
+            self.start(job, pgen);
+        } else if let Job::Row { index, .. } = job {
+            match self.rows.iter_mut().find(|(j, _)| matches!(j, Job::Row { index: i, .. } if *i == index)) {
+                Some(w) => *w = (job, pgen),
+                None => self.rows.push_back((job, pgen)),
+            }
+        } else {
+            self.queued[k] = Some((job, pgen));
+        }
+    }
+
+    /// Jobs waiting for a free worker of their kind.
+    pub fn waiting(&self) -> usize {
+        self.rows.len() + self.queued.iter().flatten().count()
     }
 
     fn start(&mut self, job: Job, pgen: u64) {
@@ -466,7 +486,8 @@ impl Loader {
         while let Ok(d) = self.rx.try_recv() {
             let k = d.job.kind();
             self.busy[k] = false;
-            if let Some((job, pgen)) = self.queued[k].take() {
+            let next = if matches!(d.job, Job::Row { .. }) { self.rows.pop_front() } else { self.queued[k].take() };
+            if let Some((job, pgen)) = next {
                 self.start(job, pgen);
             }
             out.push(d);
@@ -1337,9 +1358,9 @@ impl App {
                     Some((r, c)) => self.model.click_home(r, c, now),
                     None => eprintln!("[browse] script: bad click {arg}"),
                 },
-                "wheel" => match arg.parse::<i32>() {
-                    Ok(n) => self.wheel_steps(n, false, now),
-                    Err(_) => eprintln!("[browse] script: bad wheel {arg}"),
+                "wheel" => match wheel_arg(arg) {
+                    Some(n) => self.wheel_steps(n, false, now),
+                    None => eprintln!("[browse] script: bad wheel {arg}"),
                 },
                 "retry" => self.model.retry("script", now),
                 "shot" => self.screenshot(PathBuf::from(arg)),
@@ -1782,8 +1803,15 @@ impl eframe::App for App {
     }
 }
 
+/// Largest `wheel=` step count of one script action.
+const WHEEL_MAX: i32 = 100;
 /// Latest `NFVIEW_UI_SCRIPT` time (one day).
 const SCRIPT_MAX_SECS: f64 = 86400.0;
+
+/// Step count of `wheel=<n>`: an integer from -WHEEL_MAX to WHEEL_MAX.
+fn wheel_arg(arg: &str) -> Option<i32> {
+    arg.trim().parse::<i32>().ok().filter(|n| n.abs() <= WHEEL_MAX)
+}
 
 /// `NFVIEW_UI_SCRIPT`: `<secs>:<action>` items separated by `;`, time since the window opened
 /// (same format as `ui.rs`). Actions:
@@ -1791,7 +1819,7 @@ const SCRIPT_MAX_SECS: f64 = 86400.0;
 ///   `escape`, `slash`, `q`).
 /// - `text=<text>`: text input, as an IME commit or typed characters would give (`;` not allowed).
 /// - `click=<row>,<col>`: click a home tile.
-/// - `wheel=<n>`: `n` wheel notches (negative: down).
+/// - `wheel=<n>`: `n` wheel notches (negative: down), -100 to 100.
 /// - `retry`: the retry button.
 /// - `shot=<file.png>`: save the next frame as PNG (program-internal, not a desktop capture).
 fn parse_script(s: &str) -> VecDeque<(Duration, String)> {
@@ -1803,7 +1831,8 @@ fn parse_script(s: &str) -> VecDeque<(Duration, String)> {
                 .trim_start()
                 .split_once(':')
                 .and_then(|(t, a)| Some((t.trim().parse::<f64>().ok().filter(|t| *t <= SCRIPT_MAX_SECS)?, a)))
-                .and_then(|(t, a)| Some((Duration::try_from_secs_f64(t).ok()?, a.to_string())));
+                .and_then(|(t, a)| Some((Duration::try_from_secs_f64(t).ok()?, a.to_string())))
+                .filter(|(_, a)| a.strip_prefix("wheel=").is_none_or(|n| wheel_arg(n).is_some()));
             if item.is_none() {
                 eprintln!("[browse] NFVIEW_UI_SCRIPT: bad item {x}");
             }
@@ -2127,6 +2156,73 @@ mod tests {
         assert!(l.idle());
     }
 
+    /// F1: row page requests of other rows wait in a FIFO queue; none is lost.
+    #[test]
+    fn row_requests_queue_per_row() {
+        let mut f = fake();
+        f.delay = Duration::from_millis(50);
+        let src: Arc<FakeSource> = Arc::new(f);
+        let t = Instant::now();
+        let mut m = Model::new(t);
+        m.home.vis_cols = 5;
+        settle(&mut m, src.as_ref(), t);
+        let mut l = Loader::new(src.clone(), Arc::new(|| {}));
+        // Rows A, B, C: each scrolled so its end is in view, one after the other.
+        let rows = [1usize, 2, 3];
+        let before: Vec<usize> = rows.iter().map(|&i| m.home.rows[i].row.items.len()).collect();
+        for &i in &rows {
+            m.home.rows[i].left = 15;
+            m.maybe_more(i, t);
+            for (job, g) in m.out.drain(..) {
+                l.submit(job, g);
+            }
+        }
+        assert!(rows.iter().all(|&i| m.home.rows[i].loading));
+        assert_eq!(l.waiting(), 2, "B and C wait while A runs");
+        // Same row again while waiting: replaces its own entry, no second entry.
+        l.submit(Job::Row { index: 2, row: m.home.rows[2].row.clone(), from: 20 }, m.gens[Slot::Home as usize]);
+        assert_eq!(l.waiting(), 2);
+        let t0 = Instant::now();
+        let mut done = 0;
+        while (done < 3 || !l.idle()) && t0.elapsed() < Duration::from_secs(5) {
+            for d in l.poll() {
+                done += 1;
+                m.apply(d, Instant::now());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(l.idle() && l.waiting() == 0);
+        for (k, &i) in rows.iter().enumerate() {
+            let r = &m.home.rows[i];
+            assert!(!r.loading, "row {i} still loading");
+            assert!(r.row.items.len() > before[k], "row {i} got its next page");
+        }
+        // A new home request empties the row queue.
+        l.submit(Job::Row { index: 4, row: m.home.rows[4].row.clone(), from: 20 }, 0);
+        l.submit(Job::Row { index: 5, row: m.home.rows[5].row.clone(), from: 20 }, 0);
+        assert_eq!(l.waiting(), 1);
+        l.submit(Job::Home, 0);
+        assert_eq!(l.waiting(), 0);
+    }
+
+    /// N2: bad fail times in config.json are an error, not a panic.
+    #[test]
+    fn fake_config_bad_times() {
+        let dir = std::env::temp_dir().join(format!("nfb3-config-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for n in ["titles.json", "home.json"] {
+            std::fs::copy(fixtures().join(n), dir.join(n)).unwrap();
+        }
+        for bad in [r#"-1"#, r#"1e300"#, r#""x""#] {
+            std::fs::write(dir.join("config.json"), format!(r#"{{"delay_ms": 0, "fail": [{{"op": "home", "from_s": {bad}, "to_s": 5}}]}}"#)).unwrap();
+            assert!(FakeSource::load(&dir).is_err(), "from_s {bad}");
+        }
+        std::fs::write(dir.join("config.json"), r#"{"delay_ms": 0, "fail": [{"op": "home", "from_s": 0, "to_s": 2.5}]}"#).unwrap();
+        let f = FakeSource::load(&dir).unwrap();
+        assert_eq!(f.fail, vec![FakeFail { op: "home".into(), from: Duration::ZERO, to: Duration::from_millis(2500) }]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn script_items() {
         let s = parse_script("2:key=down; 1.5:text=山城;3:click=1,2;x:key=q;4:text=a:b");
@@ -2134,5 +2230,8 @@ mod tests {
         assert_eq!(v.len(), 4);
         assert_eq!(v[0], (Duration::from_millis(1500), "text=山城".to_string()));
         assert_eq!(v[3].1, "text=a:b");
+        // N1: wheel steps limited to -100..100; bad click values stay (run_script reports them).
+        let v: Vec<_> = parse_script("1:wheel=100;2:wheel=-100;3:wheel=101;4:wheel=-5000;5:wheel=x;6:click=a,b").into_iter().map(|(_, a)| a).collect();
+        assert_eq!(v, vec!["wheel=100", "wheel=-100", "click=a,b"]);
     }
 }

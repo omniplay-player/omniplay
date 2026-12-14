@@ -25,6 +25,7 @@ herdr workspace 是 `w1A`。pane 以 `herdr pane list --workspace w1A` 為準。
 - lead 讓 swe 名額保持用滿：本版的任務都派出、或在等相依時，用剩下的名額派下一版的任務。依 backlog 順序選沒有相依、不需要使用者的任務（例如研究文件、跳轉）。
 - 下一版的任務可以先開發、審查。切線前，platform 只合併本版的目標任務。其他任務 review PASS 後，等本版切線再合併，以免混進本版。
 - 需求範圍、排序由 pm 決定。技術做法由 lead 決定。只有破壞性操作、資源上限、要使用者帳號操作的事才上報 coordinator。
+- 出版（cut、rc、promote）由 pm、platform、qa、lead 自己完成，不問使用者，也不等使用者手動確認 rc（使用者要求）。規則見 `docs/workflow/release.md` 的「自主出版」。
 
 ## 流程
 

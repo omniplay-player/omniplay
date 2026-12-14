@@ -110,3 +110,13 @@ v0.2.0 不做「重試」按鈕。需求拆成 2 條，按鈕另開任務 G7-RET
    - pm 的範圍：用最後一次成功取得的目錄，標示「登入已失效」與資料的時間。快取不含登入資料與金鑰。
    - 期限與位置：sa 寫需求，lead 定做法。
 4. Disney+ 帳號：由 coordinator 處理，不在 pm 範圍。
+
+### pm 決定：v0.2.0-rc.3 沿用 rc.2 的 qa 結果（回覆 lead，DEF-RC2-SIGINT）
+
+- 決定：可以沿用，條件如下。
+  1. rc.2 到 rc.3 的差異只有 DEF-RC2-SIGINT 的 pick。platform 出 rc.3 後貼 `git diff --stat v0.2.0-rc.2 v0.2.0-rc.3`。差異包含 `src/player.rs`、`src/bin/nfplay.rs` 以外的檔案時，不沿用，全部重做。
+  2. 改到的函式有被 nfview 呼叫時（例如 `player::set_license_held`，`src/netflix.rs` 會呼叫），nfview 的 Netflix 項目也要重跑。由 lead 看 diff 判斷，寫在 issue #86。
+  3. 驗收指令用到 nfplay 的項目，在 rc.3 重跑：DEF-CTRLC-UAF 條件 2（rc-2）、DEF-EXIT-SEGV、G7-NET 第 2 項、G7-NET2 第 1 項、DEF-RC2-SIGINT 本身，加上 `tools/regress.sh`。
+  4. 其他任務沿用 rc.2 的結果。qa 把報告的 `**版本：**` 改成 `v0.2.0-rc.3`，同一行註明「沿用 v0.2.0-rc.2 的結果，rc.3 的差異只有 nfplay」。不可以只改版本、不寫沿用。
+- 第 7 次（REQ-PLAY-092）用 nfview，可以在 rc.2 上播，結果沿用到 rc.3（條件 2 成立時除外）。
+- 理由：差異只在 nfplay 的 2 個檔案，其他程式的 build 相同。全部重做要 11 次 license 與 27 份報告，風險和成本都不成比例。

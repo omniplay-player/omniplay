@@ -42,7 +42,9 @@
 - 依序執行 3 個指令，不並行：`test-play 30`、`test-audio 20`、`test-index video`。
 - 3 個指令都經主 tree 的 `tools/headless.sh` 執行。
 - 開始時 1 分鐘 load ≥ 4，只印警告 `regress: WARNING load_start=...`，照常執行。
-- 結束碼：任一指令失敗是 2。沒有失敗但 `--base` 有 `DIFF` 是 1。其他是 0。
+- 結束碼 2：任一指令失敗（結束碼不是 0）。參數錯誤、`--bin` 不可執行、讀不到 `--base`、找不到主 tree 的 `tools/headless.sh` 也是 2。
+- 結束碼 1：指令都成功，但 `--base` 有 `DIFF`。
+- 結束碼 0：其他情況。
 
 結果檔一行一個 `<name>=<value>`。輸出沒有該值時寫 `missing`。比較時 `missing` 一律是 `DIFF`。
 
@@ -51,7 +53,7 @@
 | `bin`、`commit`、`load_start`、`load_end` | 只記錄 |
 | `play.exit` | 完全相同 |
 | `play.frames` | 和 base 相差 ≤ base 的 2% |
-| `play.dropped_pct` | ≤ base + 0.5，而且 < 1（REQ-PLAY-112） |
+| `play.dropped_pct` | ≤ base + 0.5，而且 < 1。腳本註明 REQ-PLAY-112，丟棄畫面的需求是 REQ-PLAY-102（見第 7 節） |
 | `play.p95_err_ms` | ≤ base + 10，而且 < 50 |
 | `play.nonmono` | 完全相同 |
 | `audio.exit`、`audio.samples`、`audio.peak`、`audio.rms` | 完全相同 |
@@ -105,6 +107,7 @@
 - 聲音送到不出聲的 PipeWire null sink `nfnull`。stream 名稱是 `nf-headless`。
 - 腳本用 `exec` 執行指令。量測的 pattern 照指令本身寫，例如 `'^\./target/release/nfview test-play'`。
 - KWin 啟動失敗：印 `HEADLESS FAIL kwin did not start, see <log>`。log 在 `$XDG_RUNTIME_DIR/<socket>.kwin.log`。
+- X11 模式找不到 Xwayland 的 DISPLAY：印 `HEADLESS FAIL no Xwayland display for <socket> ...`。例如同一個 socket 先用非 X11 模式啟動。訊息提示用 `NF_HEADLESS=<socket> tools/headless.sh --stop` 停止。
 
 ## 2. 共通規則
 
@@ -132,14 +135,18 @@
 
 | 規則 | 出處 |
 |---|---|
-| 判定用的量測在 1 分鐘 load < 4 時執行。 | lead 紀錄 2026-12-14「派工佇列」（`handoff/KICKOFF-lead.md`）、`tools/lowload.sh` 預設 `--max 4` |
+| 研究任務的量測在 load < 4 時執行。 | lead 紀錄 2026-12-14「派工佇列」（`handoff/KICKOFF-lead.md`） |
+| 量測等到 load 真的低才執行。`tools/lowload.sh` 的預設門檻是 `--max 4`。 | lead 決定 51、`tools/lowload.sh` 說明 |
+| G6-SEEK 條件 1、12 的重測在 load < 4 時執行。 | `tasks/backlog.md` G6-SEEK 列（pm 判定） |
 | 量測一律經 `tools/lowload.sh` 執行。 | lead 決定 51 |
 | `lowload=0` 的結果不採用。 | lead 決定 51、`tools/lowload.sh` 說明 |
 | 量測共用鎖 `/home/foxdie/.cache/nfperf.lock`，同一時間只量 1 個。 | lead 紀錄 2026-12-14「派工佇列」、`tools/lowload.sh` 預設 `--lock` |
 | 拿著 `nfperf.lock` 量測時，其他 swe 不可開始 `cargo build`。 | lead 決定 51 |
 | 一直等不到低負載時，lead 通知 coordinator，請使用者安排低負載時段。 | lead 決定 51 |
 | 停止 lowload 時先送 TERM。不可對群組直接送 KILL。 | issue #73 lead 留言（R1～R3） |
-| 中斷的量測不採用。收到 TERM 之後的時間不在 `lowload=` 的範圍內。 | issue #73 lead 留言（R1～R3） |
+| 中斷的量測不採用。 | issue #73 lead 留言（R1～R3） |
+| lowload 不在終端機前景時，對腳本的群組送 TERM，取樣會停止。之後的時間不在 `lowload=` 的範圍內。 | issue #73 lead 留言、PR #74 review R1 |
+| 其他情況下，取樣持續到指令結束，`lowload=` 涵蓋整段執行時間。 | `tools/lowload.sh` 說明 |
 | qa 早期用 load < 8 的門檻。load 16～21 的量測，pm 判定不成立，以 load < 4 的重測為準。 | `tasks/backlog.md` G6-SEEK 列、`docs/qa/G6-SEEK.md` |
 | `tools/regress.sh` 開始時 load ≥ 4 只印警告。高負載可能讓 `play.p95_err_ms` 超過規則。 | `tools/regress.sh` 說明 |
 
@@ -189,5 +196,7 @@
 
 1. `partial=1` 的效能量測能不能用來判定 REQ-PLAY-100、101、REQ-BRW-062。出處只說明平均值只算程序還在的取樣（`docs/test-reports/DEF-MEASURE.md`），沒有說採用或不採用。
 2. `lowload.sh` 與 `measure.sh` 的組合方式。`measure.sh` 開始時目標程序必須已經在執行。`lowload.sh` 至少先等 `--hold` 30 秒，等鎖與等 load 的時間不固定。如果先啟動 nfview 再執行 `lowload.sh -- measure.sh`，nfview 可能在量測開始前或量測中結束。出處沒有規定 nfview 的啟動方式。例如 nfview 是否和 `measure.sh` 寫在同一個指令裡，交給 `lowload.sh` 執行。出處也沒有規定播放時間要比量測秒數多幾秒。`docs/test-reports/B3-PLAY.md` 寫「播放時間要比量測秒數多 15 s 以上」，那是舊版 `measure.sh` 的注意事項。
-3. lead 決定 47 的 A 類、B 類規則只寫 `test-seek`。`[ui] ... seek done` 行（G6-UI、REQ-PLAY-020、021 的 UI 操作）也會印 `superseded`，格式是單字 `superseded`，不是 `superseded=1`。這些行是否套用同一套規則，出處沒有寫明。
+3. lead 決定 47 的 A 類、B 類規則只寫 `test-seek` 的 `superseded=1`。`test-seek` 另外會印 `pending=1`，表示程式結束時事件還沒完成（`src/bin/nfview/commands/test_seek.rs`）。`pending=1` 的行沒有判定規則。`[ui] ... seek done` 行（G6-UI、REQ-PLAY-020、021 的 UI 操作）也會印 `superseded`，格式是單字 `superseded`，不是 `superseded=1`。這些行是否套用同一套規則，出處沒有寫明。
 4. 舊的派工單（例如 `handoff/G3-SYNC.md`、`handoff/G3-VIDEO.md`）要求量測時其他視窗不可蓋住播放視窗（KWin 會降到約 16 fps）。現在一律用 `tools/headless.sh`，這條是否還需要，出處沒有寫明。
+5. `tools/regress.sh` 的 `play.dropped_pct` 註明 REQ-PLAY-112。REQ-PLAY-112 是解碼後的畫面與解密後的音訊只留在本程序記憶體中。丟棄畫面 < 1% 是 REQ-PLAY-102（`docs/requirements/player.md` 第 11 節）。REQ-PLAY-102 播放 60 秒，`regress.sh` 只跑 `test-play 30`。是否開單改腳本，由 lead 決定。
+6. qa 與 platform 的判定量測是否一律在 load < 4 執行，可不可以改 `lowload.sh` 的 `--max`。出處只對研究任務與 G6-SEEK 重測寫了 load < 4。

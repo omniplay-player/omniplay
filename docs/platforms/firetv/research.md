@@ -51,6 +51,24 @@ Fire TV 現在有 2 種作業系統。本研究只包含 Fire OS。
 
 ---
 
+## 1. DRM 路徑與可用的 API
+
+**結論：可行，同 AND 第 1 節。** Fire OS 也用 MediaDrm 加 MediaCodec，經 Media3 使用。影片畫面不回到本程序。
+
+| 項目 | 和 Android 的差異 | 來源 |
+|---|---|---|
+| Widevine | Google 的 Widevine 平台清單列出 Amazon Fire OS 裝置與 Fire TV 裝置 | WVL **[不確定]** |
+| MediaCrypto | Amazon 說 Fire TV 支援 Android 的 `MediaCrypto` 播放受保護的內容 | FFAQ **[不確定]** |
+| PlayReady | Fire TV 另外支援 PlayReady。本專案的服務用 Widevine，不用 PlayReady | FFAQ、FSPEC |
+| ExoPlayer | Amazon 支援「Amazon Port of ExoPlayer」。這是給舊裝置的相容版本 | FFAQ **[不確定]** |
+| 受保護的路徑 | FSPEC 說有硬體保護路徑的裝置（Widevine L1、PlayReady SL3000），只有影片走保護路徑。音訊同 AND 第 1.4 節，由 Media3 交給 `AudioTrack` | FSPEC **[不確定]** |
+
+- Fire OS 沒有 Google Play 服務（FDIFF）。MediaDrm、MediaCodec、Media3 都不需要 Google Play 服務。本專案不使用 Google Play 服務的 API。
+- 建議用 Media3 本身，不用 Amazon 的 ExoPlayer 版本。理由：Fire OS 7 以上是 API 28 以上，Media3 已支援。**[不確定]** Media3 在 Fire OS 的相容性。X1 的探測任務確認。
+- 硬界線的做法同 AND 第 1.4 節。
+
+---
+
 ## 2. license 伺服器對非官方 Fire TV 用戶端的要求
 
 **結論：要實測，預期不可行。** Fire TV 有瀏覽器 Silk，所以不能直接判定「沒有網頁用戶端的身分」。但是公開資料都說 Netflix 與 Disney+ 在 Fire TV 要用官方 App，沒有資料說網頁版可以在 Silk 播放。實測 T1-FTV 由使用者在自己的電視做（決定 61）。
@@ -127,3 +145,178 @@ REQ-XPL-025 規定原生平台照「平台瀏覽器」的公開協定。Fire TV 
 | Silk 可以播放 | lead 依 2.2 節決定 Silk 身分。允許時，照第 8 節拆任務 |
 
 - 本文件的第 1、3～7 節只寫差異。理由：AND 與 ATV 已寫完共用的內容。T1-FTV 證實不可行時，這些差異不再使用。
+
+---
+
+## 3. CDM 與 DRM 元件
+
+**結論：可行，同 AND 第 3 節。** Fire OS 內建 Widevine，App 經 `MediaDrm` 使用。Amazon 沒有公開另外的 App 端要求。
+
+| 項目 | 內容 | 來源 |
+|---|---|---|
+| 是否依賴 Google Play 服務 | Widevine 是系統元件，不經 Google Play 服務。Fire OS 沒有 Play 服務，但 FSPEC 每台裝置都列出 Widevine | FSPEC、FDIFF |
+| 安全等級 | 串流棒與智慧電視列出 Widevine L1/L3 | FSPEC |
+| Amazon 的另外要求 | 公開文件沒有寫 App 使用 MediaDrm 要另外申請或簽約 | FFAQ、FDIFF **[不確定]** |
+| 裝置憑證的佈建 | AND 寫的是 Google 的佈建伺服器。Fire OS 的佈建方式沒有公開 | **[不確定]** |
+
+- 本專案不修改 Widevine，不要求 root（REQ-XPL-020）。
+- X1 的探測任務用 T2 記錄安全等級、HDCP 與佈建是否成功。
+
+---
+
+## 4. 最高解析度與條件
+
+**結論：要實測，同 AND 第 4 節與 ATV 第 4 節。** 解析度由服務依身分決定，本專案照單全收。
+
+| 項目 | 和 ATV 的差異 | 來源 |
+|---|---|---|
+| HDCP | 串流棒與智慧電視列出 HDCP 2.2。檢查的方式同 ATV 第 4 節。App 只能查詢，不可以宣告 | FSPEC |
+| 硬體解碼 | 4K 機種最高 3840×2160、60 fps | FSPEC |
+| 編碼 | manifest 請求的 profiles 只用 Silk 在 T1-FTV 請求的清單（REQ-XPL-025）。不因為電視支援 HEVC 或 HDR 就另外宣告 | 決定 56 |
+
+- **[不確定]** 以 Silk 身分播放時的解析度。只有 T1-FTV 可以播放時才有意義。
+
+---
+
+## 5. 共用核心的接法與建置工具
+
+**結論：有條件可行，同 AND 第 5 節與 ATV 第 5 節。** 用 UniFFI 加 cargo-ndk，先做 `TD-CORE-SPLIT`。Fire TV 和 Android TV 用同一個 APK。
+
+| 項目 | 內容 | 來源 |
+|---|---|---|
+| 最低版本 | Fire OS 7 是 API 28。和 AND 的條件（API 28 以上）相同 | FOS |
+| 主畫面 | Fire TV 接受 `LEANBACK_LAUNCHER` 的 intent。ATV 第 5 節的 manifest 宣告可以沿用 | FDIFF |
+| Google Play 服務 | 不可以用。核心與 Kotlin 層都不加依賴 Play 服務的套件（例如部分 Firebase） | FDIFF |
+| UI 函式庫 | Amazon 文件沒有提到 Compose for TV。Leanback 的元件可以用，`SearchFragment` 不支援 | FDIFF **[不確定]** |
+
+- 建置工具與 Linux 上的建置同 AND 第 5.3 節。
+
+---
+
+## 6. 安裝方式
+
+**結論：Amazon Appstore 不上架，側載可行（只限 Fire OS）。**
+
+### 6.1 Amazon Appstore
+
+- FPOL 規定侵害第三方智慧財產權的 App 不可以發布。App 名稱、圖示不可以用服務的商標（REQ-XPL-023）。
+- Amazon 封鎖「使用或提供未授權內容」的 App，包括 Appstore 以外安裝的 App（PIR）。本專案只播使用者帳號有權看的內容，不屬於這類。**[不確定]** Amazon 會不會把非官方的串流用戶端列入封鎖。
+- **[不確定]** Appstore 是否要求登入用的測試帳號。如果要求，本專案不可以把服務的帳號交給第三方（同 ATV 第 6.1 節）。
+- 判斷：上架有下架與封鎖的風險。不上架。
+
+### 6.2 側載
+
+| 方式 | 內容 | 來源 |
+|---|---|---|
+| 開發人員選項 | 在 Settings > My Fire TV（或 Device & Software）> About 連按 7 次，顯示開發人員選項 | FADB |
+| `adb install` 經網路 | 開啟「ADB Debugging」。執行 `adb connect <IP>:5555`。第 1 次連線時，電視顯示「Allow USB debugging?」，選允許 | FADB |
+| `adb install` 經 USB | 只有支援 USB 的機種。開啟「USB Debugging」 | FADB |
+| 未知來源 | 新版 Fire OS 對每個 App 設定「Install unknown apps」。只用 `adb install` 時不需要 | 第三方：https://tecnoyfoto.com/en/install-unknown-apps-fire-tv |
+| Vega OS | 不能側載 APK，沒有 ADB | VEGA |
+
+- 和 ATV 的差異：Fire TV 不用 `adb pair`。連接埠固定，預設 5555。
+- 建議：開發與 qa 用「ADB Debugging」加 `adb install`。用完後關閉「ADB Debugging」。
+- 安裝說明不可以有 root 或關閉安全機制的步驟（REQ-XPL-020）。開發人員選項與 ADB 偵錯不算關閉安全機制。
+
+---
+
+## 7. 播放進度回報、字幕、音軌
+
+**結論：可行，同 AND 第 7 節與 ATV 第 7 節。** Media3 與共用核心的做法相同。
+
+差異：
+
+- 使用者在開啟本 App 前播放音樂時，音樂會繼續播放。遙控器的播放與暫停鍵控制音樂，不控制本 App 的影片（FDIFF）。
+- 做法：播放時取得音訊焦點，並在 manifest 註冊 `MediaButtonReceiver`（FDIFF）。用 Media3 的 `MediaSession` 處理媒體鍵。
+
+---
+
+## 7A. 遙控器輸入（REQ-XPL-003 的 TV 段）
+
+**結論：可行。** D-pad 焦點移動、返回鍵與播放控制都沿用 ATV「遙控器輸入」一節的做法。
+
+| 項目 | 和 ATV 的差異 | 來源 |
+|---|---|---|
+| 按鍵 | Fire TV 和 Android TV 都有 4 向 D-pad、中央鍵、返回鍵、播放與暫停鍵。Fire TV 另有倒轉、快轉、選單鍵 | FDIFF |
+| 倒轉與快轉 | 回應 `KEYCODE_MEDIA_REWIND` 與 `KEYCODE_MEDIA_FAST_FORWARD`，沿用核心的跳轉 | FDIFF |
+| 選單鍵 | 可以不用。所有功能都要能只用 D-pad 操作（ATV 第 7A 節的 TV-DM） | FDIFF、ATV |
+| 搜尋 | Leanback 的 `SearchFragment` 不支援。搜尋用一般的文字欄位與系統的螢幕鍵盤 | FDIFF |
+| UI 函式庫 | ATV 用 Compose for TV。Fire OS 上能不能用 **[不確定]**。不能用時，改用 Leanback 的元件 | FDIFF |
+
+---
+
+## 8. 結論與建議的任務拆分
+
+### 8.1 結論表
+
+| 項目 | 判定 | 條件或理由 | 實測 |
+|---|---|---|---|
+| 1. DRM 路徑與 API | 可行 | 同 AND。不用 Google Play 服務 | X1 探測 |
+| 2. license 要求 | 要實測，預期不可行 | Fire TV 的網頁身分是 Silk。公開資料說服務要用官方 App。Silk 身分要 lead 決定 | T1-FTV |
+| 3. CDM 與 DRM 元件 | 可行 | 系統內建 Widevine L1/L3。佈建方式不確定 | T2 |
+| 4. 解析度 | 要實測 | 服務決定。HDCP 2.2 | T1-FTV、T2 |
+| 5. 共用核心 | 有條件可行 | 同 AND、ATV。和 Android TV 同一個 APK | X1 建置 |
+| 6. 安裝 | 側載可行，Appstore 不上架 | ADB 經網路加 `adb install`。Vega OS 不能安裝 | 無 |
+| 7. 進度、字幕、音軌 | 可行 | 同 AND。要處理音訊焦點 | X1 探測 |
+| 7A. 遙控器 | 可行 | 同 ATV。另外處理倒轉、快轉鍵 | X1 UI |
+| 整體 | 要實測，預期不可行 | 技術上可行（只限 Fire OS）。決定因素是第 2 節 | T1-FTV |
+
+### 8.2 任務拆分
+
+| 順序 | 任務 | 條件 | 內容 |
+|---|---|---|---|
+| 1 | T1-FTV（使用者在自己的 Fire TV 做） | Fire OS 裝置。Netflix 租約 | 第 9 節 |
+| 2 | 依 T1-FTV 結果 | | 依 2.6 節的表處理。不可行時，pm 在 roadmap 記錄，研究停止 |
+| 3 | lead 決定 Silk 身分 | 1 可以播放 | 2.2 節 |
+| 4 | `X1-firetv-ui` | 3 允許，且 Android TV 的 UI 任務已完成 | 在同一個 APK 處理 Fire TV 的差異：音訊焦點、倒轉與快轉鍵、UI 函式庫 |
+| 5 | `X1-firetv-probe` | 4 | 在 Fire TV 跑 Android 的 DRM 探測 App，記錄 T2 |
+
+- Fire TV 不另外做核心與播放的任務。這些沿用 Android 的 `TD-CORE-SPLIT`、`X1-android-build`、`X1-android-play`。
+
+---
+
+## 9. 要實測的項目與使用者要準備的條件
+
+### 9.1 使用者要準備的裝置與帳號
+
+| 項目 | 條件 | 用在 |
+|---|---|---|
+| Fire TV 裝置 1 台 | Fire OS 7 以上，不是 Vega OS。沒有 root。可以開啟開發人員選項 | T1-FTV、T2 |
+| Linux 開發機 | 和電視在同一個區域網路。有 `adb` | T2 |
+| Netflix 帳號 | 現有的帳號。由 lead 發租約 | T1-FTV |
+| Disney+ 帳號 | D1 之後 | T1-FTV（Disney+ 版） |
+
+確認作業系統：在 Settings > My Fire TV（或 Device & Software）> About 看軟體版本。版本寫 Fire OS 就可以用。可以開啟「ADB Debugging」也表示是 Fire OS（Vega OS 沒有 ADB）。
+
+### 9.2 實測項目
+
+| 編號 | 前提 | 要確認什麼 | 步驟 | 預期結果 |
+|---|---|---|---|---|
+| T1-FTV | Fire OS 裝置。Netflix 租約 | Netflix 網頁版能不能在 Fire TV 的 Silk 播放 | 1. 經 coordinator 向 lead 申請租約。2. 在 Fire TV 開啟 Silk（「Internet」）。3. 確認 Silk 沒有切到電腦版網站。4. 開啟 Netflix 網站並登入。5. 選 1 部電影，按播放，等 30 秒。6. 記下畫面：播放、要求下載 App，或錯誤碼。7. 關閉分頁，歸還租約，確認 license 已釋放 | 預期要求下載 App 或不能播放。如果可以播放，只記畫面結果與 User-Agent 的種類。記錄 ESN 字首與 profiles 的方法由 lead 另外決定。不記錄 cookie 與 token |
+| T1-FTV（Disney+ 版） | Disney+ 租約 | Disney+ 網頁版能不能在 Silk 播放 | 步驟同 T1-FTV 的 1～7 | 預期要求安裝 App |
+| T2 | `X1-firetv-probe`，不需要帳號 | Fire TV 的 Widevine 安全等級、HDCP、佈建 | 同 AND 第 9.2 節的 T2。用 `adb connect` 取代 USB | log 有安全等級與 HDCP 的值。Sintel 在 60 秒內出現畫面 |
+
+- T1-FTV 由使用者在自己的電視做（決定 61）。只記畫面結果與身分的種類，不記 ESN、cookie、token 的值。
+
+---
+
+## 10. 不可行或風險高的項目與替代做法
+
+| 項目 | 風險 | 替代做法 |
+|---|---|---|
+| 服務不在 Silk 播放 | 沒有網頁用戶端的身分，平台不可行 | 只剩側載 Chrome 的身分（2.6 節）。不用官方 App 的電視 ESN 字首，不用電腦版的 User-Agent |
+| Silk 身分不在界線內 | lead 判定 App 不可以宣稱 Silk | 沒有替代做法。平台判定不可行 |
+| Vega OS 裝置 | 不能執行 APK，不能側載 | 沒有替代做法。本研究不支援 Vega OS。要支援時另外研究 |
+| Amazon 封鎖 App | 側載的 App 也可能被封鎖 | 沒有替代做法。不上架，App 不提供未授權內容 |
+| Fire OS 的佈建方式不明 | MediaDrm 可能佈建失敗 | 沒有替代做法。T2 確認 |
+| Compose for TV 在 Fire OS 不能用 | 要另寫 UI | 改用 Leanback 的元件 |
+| ADB 偵錯的連接埠開在區域網路上 | 同網路的其他裝置可能嘗試連線 | 第 1 次連線要在電視上允許。用完後關閉「ADB Debugging」 |
+| 只有 L3 的裝置 | 解析度低 | 不處理。照服務給的規格播放 |
+
+---
+
+## 11. 查證紀錄
+
+- 本研究的網路請求只有：Amazon 開發者文件、搜尋引擎、第三方網頁。Amazon 開發者論壇的主機不能連線，內容只取自搜尋引擎的摘要。
+- 沒有請求以下網域：Netflix 與 Disney+ 的網站、說明中心、API。
+- 用 REQ-XPL-005 驗收條件的 `rg` 指令搜尋本文件，結果是 0 筆。

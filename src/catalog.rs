@@ -282,13 +282,17 @@ struct State {
     search: HashMap<(String, u32), Cached<Page<TitleRef>>>,
 }
 
-/// Clears `home_busy` and wakes the waiters when dropped, also when the fetch panics.
+/// Held during a home fetch (lock not held). If the fetch panics, clears `home_busy` and wakes
+/// the waiters. The normal path clears the flag itself, in the same lock that stores the result,
+/// so a waiter never sees "not busy" before the result is there.
 struct BusyGuard<'a>(&'a Catalog);
 
 impl Drop for BusyGuard<'_> {
     fn drop(&mut self) {
-        self.0.lock().home_busy = false;
-        self.0.home_done.notify_all();
+        if std::thread::panicking() {
+            self.0.lock().home_busy = false;
+            self.0.home_done.notify_all();
+        }
     }
 }
 
@@ -346,6 +350,8 @@ impl Catalog {
                 let r = self.fetch_home(rows, per_row);
                 drop(busy);
                 st = self.lock();
+                st.home_busy = false;
+                self.home_done.notify_all();
                 let mut fetched = r?;
                 st.generation += 1;
                 let generation = st.generation;
@@ -373,6 +379,8 @@ impl Catalog {
             let r = self.fetch_row_items(&missing, per_row);
             drop(busy);
             st = self.lock();
+            st.home_busy = false;
+            self.home_done.notify_all();
             let filled = r?;
             if let Some(h) = st.home.as_mut().filter(|h| h.generation == generation) {
                 for hr in h.rows.iter_mut().filter(|r| missing.contains(&r.row.id.list_id)) {
@@ -805,10 +813,10 @@ fn get_path<'a, S: AsRef<str>>(graph: &'a Value, path: &[S]) -> Option<&'a Value
     resolve(graph, cur)
 }
 
-/// Unwrap ref (followed from the root, also chained), atom (its value) and sentinel (None).
 /// Ref hops allowed for one `resolve` call, nested hops included (ends ref loops).
 const REF_BUDGET: u32 = 16;
 
+/// Unwrap ref (followed from the root, also chained), atom (its value) and sentinel (None).
 fn resolve<'a>(graph: &'a Value, v: &'a Value) -> Option<&'a Value> {
     let mut budget = REF_BUDGET;
     resolve_in(graph, v, &mut budget)
@@ -1523,29 +1531,26 @@ mod tests {
     fn concurrent_home_calls_share_one_fetch() {
         let t = Arc::new(fake(|p| {
             assert!(is_home(p));
-            std::thread::sleep(Duration::from_millis(200));
+            std::thread::sleep(Duration::from_millis(5));
             ok(home_graph(HOME1))
         }));
-        let hs: Vec<_> = (0..4)
-            .map(|_| {
-                let t = t.clone();
-                std::thread::spawn(move || t.cat.home(3, 2).unwrap().generation)
-            })
-            .collect();
-        let gens: Vec<u64> = hs.into_iter().map(|h| h.join().unwrap()).collect();
-        assert_eq!(gens, [1, 1, 1, 1]);
-        assert_eq!(t.posts(), 1);
-        // After a rule 2 drop, two concurrent refreshes still give one new generation.
-        t.cat.lock().home = None;
-        let hs: Vec<_> = (0..2)
-            .map(|_| {
-                let t = t.clone();
-                std::thread::spawn(move || t.cat.home(3, 2).unwrap().generation)
-            })
-            .collect();
-        let gens: Vec<u64> = hs.into_iter().map(|h| h.join().unwrap()).collect();
-        assert_eq!(gens, [2, 2]);
-        assert_eq!(t.posts(), 2);
+        for round in 1..=50u64 {
+            // Drop the cache (as rule 2 does): the next home calls must fetch once together.
+            t.cat.lock().home = None;
+            let start = Arc::new(std::sync::Barrier::new(8));
+            let hs: Vec<_> = (0..8)
+                .map(|_| {
+                    let (t, start) = (t.clone(), start.clone());
+                    std::thread::spawn(move || {
+                        start.wait();
+                        t.cat.home(3, 2).unwrap().generation
+                    })
+                })
+                .collect();
+            let gens: Vec<u64> = hs.into_iter().map(|h| h.join().unwrap()).collect();
+            assert_eq!(gens, vec![round; 8], "round {round}: generation goes up by 1");
+            assert_eq!(t.posts() as u64, round, "round {round}: one home request");
+        }
     }
 
     #[test]

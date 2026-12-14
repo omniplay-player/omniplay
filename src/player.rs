@@ -400,6 +400,19 @@ fn reclaim_signals() {
     }
 }
 
+/// `mpv_initialize`, then make sure Ctrl-C / SIGTERM reach our handler, not mpv's.
+/// With `input-terminal=yes`, mpv sets its own SIGINT/SIGQUIT/SIGTERM handler with
+/// SA_RESETHAND: after one signal, the next one would kill the process before the
+/// license release (DEF-RC2-SIGINT). SIGQUIT stays with mpv: ctrlc does not handle it,
+/// and mpv's handler (quit, then the default action) is the better of the two.
+unsafe fn initialize(h: *mut c_void) -> Result<()> {
+    let rc = unsafe { mpv_initialize(h) };
+    if rc < 0 { bail!("mpv_initialize: {}", mpv_err(rc)); }
+    install_signal_handler();
+    reclaim_signals();
+    Ok(())
+}
+
 /// Owns an mpv handle: unregisters it from the signal handler, then frees it.
 struct Mpv(*mut c_void);
 
@@ -522,10 +535,7 @@ pub fn play(cdm: CdmHandle, video: Source, audio: Option<Source>, subs: Option<&
         for (k, v) in extra {
             set(k, v);
         }
-        let rc = mpv_initialize(h);
-        if rc < 0 { bail!("mpv_initialize: {}", mpv_err(rc)); }
-        install_signal_handler();
-        reclaim_signals();
+        initialize(h)?;
         let started = {
             let mut slot = SIGNAL_MPV.lock().unwrap_or_else(|e| e.into_inner());
             let ok = SIGNAL_STATE.start();
@@ -583,6 +593,36 @@ pub fn play(cdm: CdmHandle, video: Source, audio: Option<Source>, subs: Option<&
 #[cfg(test)]
 mod tests {
     use super::{notify_text, SigAction, SignalState};
+
+    fn handler(sig: libc::c_int) -> (libc::sighandler_t, libc::c_int) {
+        let mut a: libc::sigaction = unsafe { std::mem::zeroed() };
+        assert_eq!(unsafe { libc::sigaction(sig, std::ptr::null(), &mut a) }, 0);
+        (a.sa_sigaction, a.sa_flags)
+    }
+
+    /// Netflix order: handler first, then mpv with terminal input (DEF-RC2-SIGINT).
+    #[test]
+    fn ctrl_c_handler_survives_mpv_initialize() {
+        use std::ffi::CString;
+        super::install_signal_handler();
+        let ours: Vec<_> = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP].map(handler).into();
+        assert!(ours.iter().all(|(h, _)| *h != libc::SIG_DFL && *h != libc::SIG_IGN));
+        unsafe {
+            let h = super::mpv_create();
+            assert!(!h.is_null());
+            let mpv = super::Mpv(h);
+            for (k, v) in [("vo", "null"), ("ao", "null"), ("terminal", "yes"), ("input-terminal", "yes")] {
+                let (k, v) = (CString::new(k).unwrap(), CString::new(v).unwrap());
+                super::mpv_set_option_string(h, k.as_ptr(), v.as_ptr());
+            }
+            super::initialize(h).unwrap();
+            let after: Vec<_> = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP].map(handler).into();
+            assert_eq!(after, ours, "mpv took a signal from ctrlc");
+            assert_eq!(after[0].1 & libc::SA_RESETHAND, 0);
+            drop(mpv);
+        }
+        assert_eq!(handler(libc::SIGINT).0, ours[0].0, "handler lost after mpv_terminate_destroy");
+    }
 
     #[test]
     fn ctrl_c_text_with_and_without_license() {

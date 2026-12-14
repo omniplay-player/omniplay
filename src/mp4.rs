@@ -186,6 +186,80 @@ pub fn trex_default_duration(moov: &[u8]) -> Option<u32> {
     u32_in(moov, ts + 20, te).ok()
 }
 
+/// The edit list (`trak/edts/elst`) of a track, reduced to where the presentation starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EditList {
+    /// `media_time` of the first edit with `media_time >= 0`, in the track timescale: the
+    /// media time shown at presentation time `empty`. 0 when every edit is empty. For AAC
+    /// this holds the encoder priming (e.g. 1024 or 2112 samples).
+    pub media_time: i64,
+    /// Sum of the empty edits (`media_time = -1`) before it, in the movie timescale: the
+    /// presentation starts this late.
+    pub empty: u64,
+    /// Track (mdhd) and movie (mvhd) timescale.
+    pub timescale: u32,
+    pub movie_timescale: u32,
+    /// `media_time - empty` in µs: subtract it from a media pts (dts + cto) to get the
+    /// presentation time, where 0 is the start of both streams.
+    pub origin_us: i64,
+}
+
+impl EditList {
+    pub fn media_time_secs(&self) -> f64 {
+        self.media_time as f64 / self.timescale as f64
+    }
+    pub fn empty_secs(&self) -> f64 {
+        if self.empty == 0 { 0.0 } else { self.empty as f64 / self.movie_timescale as f64 }
+    }
+}
+
+/// Edit list of the first track in `moov` (starts at the box header). DASH files hold one
+/// track. Version 0 and 1. `Ok(None)` without edts/elst; a box or entry past its end, a
+/// zero timescale or an overflow is an error, never a panic (network input, G5-FIX).
+pub fn edit_list(moov: &[u8]) -> Result<Option<EditList>> {
+    let top = children(moov, 8, moov.len())?;
+    let Some(&(_, hs, _, he)) = find(&top, b"mvhd") else { bail!("no mvhd") };
+    let movie_timescale = if u8_in(moov, hs + 8, he).context("mvhd")? == 1 { u32_in(moov, hs + 28, he) } else { u32_in(moov, hs + 20, he) }.context("mvhd")?;
+    let Some(&(_, ts, thl, te)) = find(&top, b"trak") else { return Ok(None) };
+    let trak = children(moov, ts + thl, te)?;
+    let Some(&(_, es, ehl, ee)) = find(&trak, b"edts") else { return Ok(None) };
+    let Some(&(_, ls, _, le)) = find(&children(moov, es + ehl, ee)?, b"elst") else { return Ok(None) };
+    let Some(&(_, ms, mhl, me)) = find(&trak, b"mdia") else { bail!("trak without mdia") };
+    let Some(&(_, ds, _, de)) = find(&children(moov, ms + mhl, me)?, b"mdhd") else { bail!("mdia without mdhd") };
+    let timescale = mdhd_timescale(moov, ds, de)?;
+
+    let version = u8_in(moov, ls + 8, le).context("elst")?;
+    let count = u32_in(moov, ls + 12, le).context("elst")? as usize;
+    let size = match version {
+        0 => 12,
+        1 => 20,
+        v => bail!("elst version {v} not supported"),
+    };
+    let total = count.checked_mul(size).ok_or_else(|| anyhow!("elst: {count} entries overflow"))?;
+    field(moov, ls + 16, total, le).with_context(|| format!("elst: {count} entries"))?;
+    let (mut empty, mut media_time) = (0u64, None);
+    for i in 0..count {
+        let o = ls + 16 + i * size;
+        let (dur, mt) = if version == 1 {
+            (u64_in(moov, o, le)?, u64_in(moov, o + 8, le)? as i64)
+        } else {
+            (u32_in(moov, o, le)? as u64, u32_in(moov, o + 4, le)? as i32 as i64)
+        };
+        if mt >= 0 {
+            media_time = Some(mt);
+            break;
+        }
+        empty = empty.checked_add(dur).ok_or_else(|| anyhow!("elst: empty edit overflow"))?;
+    }
+    let media_time = media_time.unwrap_or(0);
+    if timescale == 0 { bail!("elst: track timescale 0"); }
+    if empty != 0 && movie_timescale == 0 { bail!("elst: empty edit with movie timescale 0"); }
+    let mt_us = media_time as i128 * 1_000_000 / timescale as i128;
+    let empty_us = if empty == 0 { 0 } else { empty as i128 * 1_000_000 / movie_timescale as i128 };
+    let origin_us = i64::try_from(mt_us - empty_us).map_err(|_| anyhow!("elst: media_time {media_time} / empty {empty} out of range"))?;
+    Ok(Some(EditList { media_time, empty, timescale, movie_timescale, origin_us }))
+}
+
 /// `fragment_samples` with the trex `default_sample_duration`, used when neither the trun
 /// nor the tfhd gives a duration (ISO/IEC 14496-12).
 pub fn fragment_samples_with(buf: &[u8], moof_end: usize, crypto: Option<&TrackCrypto>, trex_dur: u32) -> Result<Vec<FragSample>> {
@@ -840,6 +914,99 @@ mod tests {
         // One traf alone is accepted.
         let one = bx(b"moof", &traf(30, &mut trun));
         assert_eq!(fragment_samples(&one, one.len(), None).unwrap().len(), 30);
+    }
+
+    /// moov with mvhd (timescale `mts`), one trak with mdhd (timescale `ts`) and, when
+    /// given, an elst body (fullbox header included).
+    fn elst_moov(mts: u32, ts: u32, elst: Option<Vec<u8>>) -> Vec<u8> {
+        let hd = |t: u32| {
+            let mut v = vec![0; 20];
+            v[12..16].copy_from_slice(&t.to_be_bytes());
+            v
+        };
+        let mut trak = bx(b"mdia", &bx(b"mdhd", &hd(ts)));
+        if let Some(e) = elst {
+            trak.extend(bx(b"edts", &bx(b"elst", &e)));
+        }
+        bx(b"moov", &[bx(b"mvhd", &hd(mts)), bx(b"trak", &trak)].concat())
+    }
+
+    /// elst body: version, then (segment_duration, media_time) entries.
+    fn elst_body(version: u8, entries: &[(u64, i64)]) -> Vec<u8> {
+        let mut v = vec![version, 0, 0, 0];
+        v.extend((entries.len() as u32).to_be_bytes());
+        for &(d, m) in entries {
+            if version == 1 {
+                v.extend(d.to_be_bytes());
+                v.extend(m.to_be_bytes());
+            } else {
+                v.extend((d as u32).to_be_bytes());
+                v.extend((m as i32).to_be_bytes());
+            }
+            v.extend([0, 1, 0, 0]); // media_rate 1.0
+        }
+        v
+    }
+
+    #[test]
+    fn edit_list_versions() {
+        // AAC priming: 1024 samples at 48 kHz, v0 and v1.
+        for ver in [0, 1] {
+            let e = edit_list(&elst_moov(1000, 48000, Some(elst_body(ver, &[(0, 1024)])))).unwrap().unwrap();
+            assert_eq!((e.media_time, e.empty, e.timescale, e.origin_us), (1024, 0, 48000, 21333), "v{ver}");
+            assert!((e.media_time_secs() - 1024.0 / 48000.0).abs() < 1e-12);
+            assert_eq!(e.empty_secs(), 0.0);
+        }
+        // v1 with a media_time past 32 bits.
+        let e = edit_list(&elst_moov(1000, 90000, Some(elst_body(1, &[(0, 90000 << 20)])))).unwrap().unwrap();
+        assert_eq!(e.origin_us, 1_000_000 << 20);
+    }
+
+    #[test]
+    fn edit_list_empty_edit() {
+        // 0.5 s empty edit (movie timescale 1000), then media_time 2 frames at 12800.
+        let e = edit_list(&elst_moov(1000, 12800, Some(elst_body(0, &[(500, -1), (100_000, 1024)])))).unwrap().unwrap();
+        assert_eq!((e.media_time, e.empty), (1024, 500));
+        assert_eq!(e.empty_secs(), 0.5);
+        assert_eq!(e.origin_us, 80_000 - 500_000);
+        // Only empty edits: media_time 0.
+        let e = edit_list(&elst_moov(1000, 12800, Some(elst_body(1, &[(250, -1)])))).unwrap().unwrap();
+        assert_eq!((e.media_time, e.empty, e.origin_us), (0, 250, -250_000));
+        // The edits after the first one with media_time >= 0 are not read.
+        let e = edit_list(&elst_moov(1000, 48000, Some(elst_body(0, &[(0, 2112), (10, -1)])))).unwrap().unwrap();
+        assert_eq!((e.media_time, e.empty, e.origin_us), (2112, 0, 44_000));
+    }
+
+    #[test]
+    fn edit_list_missing() {
+        assert_eq!(edit_list(&elst_moov(1000, 48000, None)).unwrap(), None);
+        // No trak at all.
+        let mut hd = vec![0; 20];
+        hd[12..16].copy_from_slice(&1000u32.to_be_bytes());
+        assert_eq!(edit_list(&bx(b"moov", &bx(b"mvhd", &hd))).unwrap(), None);
+    }
+
+    #[test]
+    fn edit_list_bad_lengths() {
+        // entry_count larger than the box (v0, v1), and a count that overflows the size.
+        for (ver, n) in [(0u8, 2u32), (1, 2), (0, u32::MAX), (1, u32::MAX)] {
+            let mut b = elst_body(ver, &[(0, 1024)]);
+            b[4..8].copy_from_slice(&n.to_be_bytes());
+            assert!(edit_list(&elst_moov(1000, 48000, Some(b))).is_err(), "v{ver} count {n}");
+        }
+        // Truncated header, unknown version, zero timescales, empty edit overflow.
+        assert!(edit_list(&elst_moov(1000, 48000, Some(vec![0, 0, 0, 0, 0, 0]))).is_err());
+        assert!(edit_list(&elst_moov(1000, 48000, Some(elst_body(2, &[])))).is_err());
+        assert!(edit_list(&elst_moov(1000, 0, Some(elst_body(0, &[(0, 1024)])))).is_err());
+        assert!(edit_list(&elst_moov(0, 48000, Some(elst_body(0, &[(5, -1), (0, 0)])))).is_err());
+        assert!(edit_list(&elst_moov(1000, 48000, Some(elst_body(1, &[(u64::MAX, -1), (1, -1), (0, 0)])))).is_err());
+        // media_time near i64::MAX at timescale 1: the µs value does not fit.
+        assert!(edit_list(&elst_moov(1000, 1, Some(elst_body(1, &[(0, i64::MAX)])))).is_err());
+        // Bad box sizes inside the trak.
+        let mut m = elst_moov(1000, 48000, Some(elst_body(0, &[(0, 1024)])));
+        let n = m.len();
+        m[n - 28..n - 24].copy_from_slice(&999u32.to_be_bytes()); // elst size past its parent
+        assert!(edit_list(&m).is_err());
     }
 
     #[test]

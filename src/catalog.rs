@@ -5,6 +5,7 @@
 //! `authURL`, response bodies or image URL query strings (REQ-BRW-070).
 
 use crate::msl::{self, Cookies, Site, SiteError};
+use crate::netinject::{self, Scope};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock};
@@ -247,10 +248,11 @@ impl Http for UreqHttp {
     }
 }
 
-/// Fault injection for the `catalog` scope (lead decision 31).
-/// TODO(G6-SEEK): call `netinject::check` for the `catalog` scope once G6-SEEK is merged.
+/// Fault injection for the `catalog` scope (lead decision 31): inside the
+/// `NFVIEW_INJECT_NET_ERR` window, `Err("injected network error (catalog)")`, which takes
+/// the same retry path as a real network error.
 pub(crate) fn inject_check() -> Result<(), String> {
-    Ok(())
+    netinject::check(Scope::Catalog).map_err(|e| e.to_string())
 }
 
 struct Cached<T> {
@@ -1820,5 +1822,54 @@ mod tests {
         let logs = logs.lock().unwrap().clone();
         eprintln!("{logs:#?}");
         assert_eq!(logs.iter().filter(|l| l.contains("retry")).count(), 3);
+    }
+
+    /// Child half of `inject_check_window`: runs only in a child process started with
+    /// `INJECT_CHILD` set, because `netinject::init` sets a process-wide `OnceLock`.
+    const INJECT_CHILD: &str = "NFVIEW_TEST_INJECT_CHILD";
+
+    #[test]
+    fn inject_child() {
+        let Ok(expect) = std::env::var(INJECT_CHILD) else { return };
+        netinject::init();
+        let t = fake(|_| Err("catalog request failed".into()));
+        let r = t.cat.home(1, 1);
+        let logs = t.logs.lock().unwrap().clone();
+        match expect.as_str() {
+            "err" => {
+                assert_eq!(inject_check(), Err("injected network error (catalog)".into()));
+                // Same path as a real network error: 1 attempt + 3 retries, then Network.
+                assert_eq!(r, Err(CatalogError::Network));
+                assert_eq!(t.posts(), 0, "injected errors send no request");
+                assert_eq!(logs.len(), 4, "{logs:?}");
+                assert!(logs.iter().all(|l| l.contains("injected network error (catalog)")), "{logs:?}");
+                assert!(logs[0].contains("retry 1/3") && logs[3].contains("giving up"), "{logs:?}");
+            }
+            "ok" => {
+                assert_eq!(inject_check(), Ok(()));
+                assert_eq!(t.posts(), 4, "requests go to the transport");
+                assert!(!logs.iter().any(|l| l.contains("injected")), "{logs:?}");
+            }
+            x => panic!("bad {INJECT_CHILD}={x}"),
+        }
+        println!("inject_child {expect} done");
+    }
+
+    #[test]
+    fn inject_check_window() {
+        let exe = std::env::current_exe().unwrap();
+        for (spec, expect) in [("0:30:catalog", "err"), ("0:30", "err"), ("0:30:media", "ok"), ("0:30:msl", "ok"), ("100:30:catalog", "ok"), ("", "ok")] {
+            let out = std::process::Command::new(&exe)
+                .args(["--exact", "catalog::tests::inject_child", "--nocapture", "--test-threads=1"])
+                .env(netinject::ENV, spec)
+                .env(INJECT_CHILD, expect)
+                .output()
+                .unwrap();
+            let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success(), "{spec:?}: {text}");
+            assert!(text.contains(&format!("inject_child {expect} done")), "{spec:?}: child test did not run: {text}");
+        }
+        // Without init() in this process, check never fails.
+        assert_eq!(inject_check(), Ok(()));
     }
 }

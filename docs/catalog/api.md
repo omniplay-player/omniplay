@@ -36,7 +36,7 @@
 |---|---|
 | shakti | Netflix 網站的會員 API。目錄資料走 shakti 的 `pathEvaluator` 端點 |
 | Falcor | Netflix 的 JSON Graph 查詢格式。請求送「路徑」，回應是一個圖 |
-| 路徑（path） | 一個 JSON 陣列，例如 `["videos",70000001,"title"]` |
+| 路徑（path） | 一個 JSON 陣列，例如 `["videos",11111111,"title"]` |
 | jsonGraph | shakti 回應中的圖資料 |
 | LoCo | List of Components。首頁的排清單。舊名是 LoLoMo（List of Lists of Movies） |
 | list id | 一排的 id，是字串。每次產生首頁時可能不同 |
@@ -62,7 +62,7 @@
 
 ### 1.2 從 `/browse` 取得的值
 
-`src/msl.rs` 的 `Site::fetch` 已經抓 `https://www.netflix.com/browse`，並解析 `netflix.reactContext`。目錄 API 要再多取下面 3 個值（`utils/website.py:43-54`）：
+`src/msl.rs:89-126` 的 `Site::fetch` 已經抓 `https://www.netflix.com/browse`，並解析 `netflix.reactContext`。目錄 API 要再多取下面 3 個值（`utils/website.py:43-54`）：
 
 | 值 | reactContext 路徑（`models/` 之下） | 用途 | 現有 `Site` 有沒有 |
 |---|---|---|---|
@@ -89,13 +89,13 @@ cookie 名稱（`session/cookie.py:18`）：
 | `SecureNetflixId` | 是 | 登入工作階段 |
 | `nfvdid` | 否 | 裝置識別 |
 
-本文件不記錄任何 cookie 值。現有程式從 `~/.config/nfplay/cookies.json` 讀這 3 個值（`src/msl.rs` 的 `Cookies::load`）。
+本文件不記錄任何 cookie 值。現有程式從 `~/.config/nfplay/cookies.json` 讀這 3 個值（`src/msl.rs:47-55` 的 `Cookies::load`）。
 
 shakti 請求的 header（`session/http_requests.py:158-164`）：
 
 | Header | 值 |
 |---|---|
-| `User-Agent` | 和 MSL 相同（`src/msl.rs` 的 `UA`） |
+| `User-Agent` | 和 MSL 相同（`src/msl.rs:17` 的 `UA`） |
 | `Cookie` | 上面 3 個 cookie |
 | `Accept` | `*/*` |
 | `Content-Type` | `application/x-www-form-urlencoded` |
@@ -140,7 +140,7 @@ path=<路徑1 JSON>&path=<路徑2 JSON>&...&authURL=<authURL>
 
 | 形式 | 意思 | 處理 |
 |---|---|---|
-| `{"$type":"ref","value":["videos","70000001"]}` | 參照 | 從 jsonGraph 根依 `value` 路徑取值，可以連續參照 |
+| `{"$type":"ref","value":["videos","11111111"]}` | 參照 | 從 jsonGraph 根依 `value` 路徑取值，可以連續參照 |
 | `{"$type":"atom","value":<任何 JSON>}` | 原子值 | 取 `value`。沒有 `value` 時是空值 |
 | `{"$type":"sentinel"}` | 空 | 當成沒有資料 |
 
@@ -179,10 +179,12 @@ path=<路徑1 JSON>&path=<路徑2 JSON>&...&authURL=<authURL>
 |---|---|
 | `L-ROOT` | LoCo 根 id |
 | `L-0001`、`L-0002` | list id |
-| `70000001` | 電影 |
-| `70000010` | 影集 |
-| `70000011`、`70000012` | 第 1 季、第 2 季 |
-| `70000101` | 第 1 季第 1 集 |
+| `11111111` | 電影 |
+| `22222220` | 影集 |
+| `22222221`、`22222222` | 第 1 季、第 2 季 |
+| `22222301` | 第 1 季第 1 集 |
+
+這些數字只是示意。它們可能和真實的 video id 重複。
 
 ### 2.1 首頁清單（LoCo 各排）
 
@@ -209,10 +211,10 @@ path=<路徑1 JSON>&path=<路徑2 JSON>&...&authURL=<authURL>
 | `lists.L-0001.componentSummary.value.displayName` | 排名稱（顯示用） |
 | `lists.L-0001.componentSummary.value.context` | 排類型，例如 `continueWatching`、`queue`、`topTen`、`trendingNow`、`billboard` |
 | `lists.L-0001.componentSummary.value.length` | 排中的片名數。0 代表空排 |
-| `lists.L-0001."<m>".reference` | 第 m 個片名，ref → `["videos","70000001"]` |
-| `videos.70000001.title.value` | 片名 |
-| `videos.70000001.summary.value.type` | `movie`、`show`、`supplemental`（`common/videoid.py:84-95`） |
-| `videos.70000001.summary.value.id` | video id |
+| `lists.L-0001."<m>".reference` | 第 m 個片名，ref → `["videos","11111111"]` |
+| `videos.11111111.title.value` | 片名 |
+| `videos.11111111.summary.value.type` | `movie`、`show`、`supplemental`（`common/videoid.py:84-95`） |
+| `videos.11111111.summary.value.id` | video id |
 
 處理：
 
@@ -231,9 +233,9 @@ path=<路徑1 JSON>&path=<路徑2 JSON>&...&authURL=<authURL>
     "1":{"$type":"ref","value":["lists","L-0002"]}}},
   "lists":{
     "L-0001":{"componentSummary":{"$type":"atom","value":{"context":"continueWatching","displayName":"繼續觀看","length":1}},
-              "0":{"reference":{"$type":"ref","value":["videos","70000001"]}}}},
-  "videos":{"70000001":{"title":{"$type":"atom","value":"範例電影"},
-                        "summary":{"$type":"atom","value":{"id":70000001,"type":"movie"}}}}}}
+              "0":{"reference":{"$type":"ref","value":["videos","11111111"]}}}},
+  "videos":{"11111111":{"title":{"$type":"atom","value":"範例電影"},
+                        "summary":{"$type":"atom","value":{"id":11111111,"type":"movie"}}}}}}
 ```
 
 #### 2.1.1 整排片名
@@ -246,7 +248,9 @@ path=<路徑1 JSON>&path=<路徑2 JSON>&...&authURL=<authURL>
 ```
 
 - 欄位清單用 2.2 節的欄位。分頁依 1.6 節。
-- list id 每次產生首頁時可能改變。參考實作用 `context` 重新找 list id（`dirbuilder/dir_path_requests.py:87-92`）。B1 不可把 list id 存到下次啟動。
+- list id 每次產生首頁時可能改變。參考實作用 `context` 重新找特定的排，例如 `continueWatching`（`dirbuilder/dir_path_requests.py:87-92`）。原始碼沒有證明一般分類排的 `context` 在同一個首頁中不重複。所以 B1 用 list id 指定一排，不用 `context`（6.2 節）。
+- B1 不可把 list id 存到下次啟動。
+- **[不確定]** 舊的 list id 失效時，回應的形式。可能是沒有 `lists.<list id>`，或是 `sentinel`。B1 把這兩種都當成失效（6.2 節）。第 7 節 Q13 驗證。
 
 ### 2.2 片名詳細資料
 
@@ -255,8 +259,8 @@ path=<路徑1 JSON>&path=<路徑2 JSON>&...&authURL=<authURL>
 請求：
 
 ```
-["videos",[70000001],[<欄位清單>]]
-["videos",[70000001],["genres","cast","directors","creators","tags"],{"from":0,"to":10},["id","name"]]
+["videos",[11111111],[<欄位清單>]]
+["videos",[11111111],["genres","cast","directors","creators","tags"],{"from":0,"to":10},["id","name"]]
 ```
 
 - 第 2 段可以放多個 video id，一次查多部。
@@ -289,39 +293,39 @@ path=<路徑1 JSON>&path=<路徑2 JSON>&...&authURL=<authURL>
 來源：`dirbuilder/dir_path_requests.py:108-123`、`utils/api_paths.py:70-73`、`utils/data_types.py:246-257`。
 
 ```
-["videos",70000010,"seasonList",{"from":0,"to":44},"summary"]
-["videos",70000010,"title"]
-["videos",70000010,"componentSummary"]
+["videos",22222220,"seasonList",{"from":0,"to":44},"summary"]
+["videos",22222220,"title"]
+["videos",22222220,"componentSummary"]
 ```
 
 | jsonGraph 位置 | 內容 |
 |---|---|
-| `videos.70000010.seasonList."<n>"` | ref → `["seasons","70000011"]` |
-| `seasons.70000011.summary.value.id` | 季 id |
-| `seasons.70000011.summary.value.shortName` | 季的短名稱，例如「第 1 季」。參考實作取其中的數字當季數（`utils/api_paths.py:104`、`:140-144`） |
-| `seasons.70000011.summary.value.length` | 這一季的集數（`utils/api_paths.py:107`） |
+| `videos.22222220.seasonList."<n>"` | ref → `["seasons","22222221"]` |
+| `seasons.22222221.summary.value.id` | 季 id |
+| `seasons.22222221.summary.value.shortName` | 季的短名稱，例如「第 1 季」。參考實作取其中的數字當季數（`utils/api_paths.py:104`、`:140-144`） |
+| `seasons.22222221.summary.value.length` | 這一季的集數（`utils/api_paths.py:107`） |
 
 #### 2.3.2 集清單
 
 來源：`dirbuilder/dir_path_requests.py:125-142`、`utils/api_paths.py:75-81`、`utils/data_types.py:260-270`。
 
 ```
-["seasons",70000011,"summary"]
-["seasons",70000011,"componentSummary"]
-["seasons",70000011,"episodes",{"from":0,"to":44},[<集欄位>]]
-["videos",70000010,["title","delivery"]]
+["seasons",22222221,"summary"]
+["seasons",22222221,"componentSummary"]
+["seasons",22222221,"episodes",{"from":0,"to":44},[<集欄位>]]
+["videos",22222220,["title","delivery"]]
 ```
 
 集欄位：`requestId`、`summary`、`synopsis`、`regularSynopsis`、`title`、`runtime`、`releaseYear`、`queue`、`info`、`maturity`、`userRating`、`bookmarkPosition`、`creditsOffset`、`watched`、`delivery`、`trackIds`、`availability`（`utils/api_paths.py:76-78`）。
 
 | jsonGraph 位置 | 內容 |
 |---|---|
-| `seasons.70000011.episodes."<n>"` | ref → `["videos","70000101"]` |
-| `videos.70000101.summary.value.episode` | 集數（`utils/api_paths.py:108`） |
-| `videos.70000101.summary.value.season` | 季數（`utils/api_paths.py:105`） |
-| `videos.70000101.title.value` | 集名 |
-| `videos.70000101.runtime.value` | 長度，單位秒 |
-| `videos.70000101.bookmarkPosition.value` | 書籤位置，單位秒 |
+| `seasons.22222221.episodes."<n>"` | ref → `["videos","22222301"]` |
+| `videos.22222301.summary.value.episode` | 集數（`utils/api_paths.py:108`） |
+| `videos.22222301.summary.value.season` | 季數（`utils/api_paths.py:105`） |
+| `videos.22222301.title.value` | 集名 |
+| `videos.22222301.runtime.value` | 長度，單位秒 |
+| `videos.22222301.bookmarkPosition.value` | 書籤位置，單位秒 |
 
 - 單集的 video id 就是 manifest 的 `viewableId`（`docs/player/msl.md` 第 11 節）。
 
@@ -357,10 +361,11 @@ path=<路徑1 JSON>&path=<路徑2 JSON>&...&authURL=<authURL>
 | `boxarts._1920x1080.jpg` | 1920 x 1080 | 橫式大圖 |
 | `interestingMoment._665x375.jpg` | 665 x 375 | 單集截圖（集清單用） |
 | `interestingMoment._1920x1080.jpg` | 1920 x 1080 | 單集截圖大圖 |
-| `artWorkByType.LOGO_BRANDED_HORIZONTAL._550x124.png` | 550 x 124 | 片名標誌圖 |
+| `artWorkByType.LOGO_BRANDED_HORIZONTAL._550x124.png` | 550 x 124 | 片名標誌圖。B1～B3 不用（見下） |
 | `storyArt._665x375.jpg` | 665 x 375 | 背景圖 |
 
 - 圖片網址在 `<路徑>.value.url`（`kodi/infolabels.py:247-253`）。
+- B1～B3 不請求 `artWorkByType` 路徑。Netflix 原創片的片名標誌圖可能含 Netflix 標誌，會違反 REQ-BRW-072。
 - 沒有上面的圖時，參考實作改用 `itemSummary.value.boxArt.url`（`kodi/infolabels.py:254`）。
 - 參考實作把圖片網址直接交給 Kodi 下載，不帶 cookie。**[不確定]** 圖片下載不要 cookie。第 7 節 Q5 驗證。
 - **[不確定]** 圖片網址的有效期限。B2 的磁碟快取鍵用 video id 加尺寸，不用整個網址。
@@ -383,7 +388,7 @@ path=<路徑1 JSON>&path=<路徑2 JSON>&...&authURL=<authURL>
 | jsonGraph 位置 | 內容 |
 |---|---|
 | `search.byTerm."\|<搜尋字>".titles.47` | ref → `["search","byReference","<結果 id>"]` |
-| `search.byReference."<結果 id>"."<n>".reference` | 第 n 個結果，ref → `["videos","70000001"]` |
+| `search.byReference."<結果 id>"."<n>".reference` | 第 n 個結果，ref → `["videos","11111111"]` |
 | `search.byReference."<結果 id>".trackIds.value` | 進度回報與追蹤用 |
 
 - 回應沒有 `search` 鍵，或 `byReference` 下的清單是空的，代表沒有結果（`utils/data_types.py:183-196`）。
@@ -514,23 +519,28 @@ path=<路徑1 JSON>&path=<路徑2 JSON>&...&authURL=<authURL>
 | `uiplaycontext.video_id` | 播放的 video id |
 | `uiVersion` | `/browse` 的 `uiVersion` |
 
-### 3.4 和現有 `src/msl.rs` 的對應
+### 3.4 和現有 `src/msl.rs`、`src/netflix.rs` 的對應
+
+B4 的交接單 Scope 必須包含 `src/msl.rs` 與 `src/netflix.rs`。
 
 | 需要 | 現有程式 | B4 要做 |
 |---|---|---|
-| MSL 信封、簽章、`NETFLIXID` 認證 | `Msl::request`（私有） | 加公開方法 `Msl::event(&self, kind, href, params)`，內部呼叫 `request(EP_EVENTS, "events/<kind>", href, params, "")` |
-| 端點常數 | 只有 `EP_MANIFEST`、`EP_LICENSE` | 加 `EP_EVENTS` |
-| 查詢字串 | `Msl::query`，已含 `reqAttempt`、`clienttype=akira`、`uiversion` | 不變 |
-| request data `languages` | 用 `site.locale` | 不變。參考實作用 profile 語言（`msl/msl_request_builder.py:49`）。**[不確定]** 兩者不同時有沒有影響 |
-| xid | `negotiate` 產生，存在 `Release.xid` | 播放期間保留，事件也用它 |
-| `links.events.href` | `negotiate` 沒有讀 | 從 manifest 讀出，和 license href 一起保存 |
-| track id 與 `downloadable_id` | `pick_streams` 已選出串流，但沒有保存 id | `Prepared` 加上影片、音訊的 `downloadable_id` 與 `new_track_id`，以及無字幕軌的 `new_track_id` |
+| MSL 信封、簽章、`NETFLIXID` 認證 | `Msl::request`（私有，`src/msl.rs:269-325`） | 加公開方法 `Msl::event(&self, kind, href, params)`，內部呼叫 `request(EP_EVENTS, "events/<kind>", href, params, "")` |
+| 端點常數 | 只有 `EP_MANIFEST`、`EP_LICENSE`（`src/msl.rs:18-19`） | 加 `EP_EVENTS` |
+| 查詢字串 | `Msl::query`（`src/msl.rs:256-266`），已含 `reqAttempt`、`clienttype=akira`、`uiversion` | 不變 |
+| request data `languages` | 用 `site.locale`（`src/msl.rs:275`） | 不變。參考實作用 profile 語言（`msl/msl_request_builder.py:49`）。**[不確定]** 兩者不同時有沒有影響 |
+| xid | `negotiate`（`src/netflix.rs:131-165`）產生。只存在 `Release.xid`（`src/netflix.rs:124-128`），而 `Release` 是 `Option`（`src/netflix.rs:141`）。沒有 release href 時，xid 不會保存 | `negotiate` 另外回傳 xid，不依賴 `Release`。播放期間保留，事件也用它 |
+| `links.events.href` | `negotiate` 沒有讀 | 從 manifest 讀出，和 xid 一起保存 |
+| track id 與 `downloadable_id` | `pick_streams`（`src/netflix.rs:74-121`）已選出串流，但 `Prepared`（`src/netflix.rs:65-71`）沒有保存 id | `Prepared` 加上影片、音訊的 `downloadable_id` 與 `new_track_id`，以及無字幕軌的 `new_track_id` |
 | `trackId`、`requestId`、書籤 | 沒有 | 播放前用 2.2 節的請求取得。參考實作用的路徑是 `["videos",[<id>],["requestId","title","runtime","queue","bookmarkPosition","watched","trackIds"]]`（`utils/api_paths.py:88-90`、`playback/am_video_events.py:205-209`） |
 | 播放位置、暫停、跳轉、停止 | `engine` 模組 | `engine` 發出事件通知，B4 的回報執行緒收到後送 MSL 請求 |
-| release license | 播放結束時送 | **[不確定]** 先送 `stop` 再 release。參考實作兩者在不同執行緒，沒有保證順序 |
+| release license | 播放結束時送（`src/netflix.rs:186-191`） | **[不確定]** 先送 `stop` 再 release。參考實作兩者在不同執行緒，沒有保證順序 |
+| 錯誤訊息不含敏感資料 | `src/msl.rs:52-53` 的錯誤訊息含 `NetflixId`、`SecureNetflixId` 名稱。`src/msl.rs:161` 附 HTTP 回應前 300 字。`src/msl.rs:318`、`:320`、`:322` 附 Netflix 回應內容 | 改成只含 HTTP 狀態碼與錯誤代碼。cookie 缺少時，訊息改成「cookie 檔缺少必要欄位」，不寫 cookie 名稱（REQ-BRW-070） |
 
 - 回報必須在背景執行緒送出。MSL 請求逾時不可擋住畫面或音訊。
-- 從書籤位置開始播放：播放器跳轉到 `bookmarkPosition` 秒。manifest 請求不帶開始位置（`src/msl.rs` 的 `manifest` 參數沒有位置欄位）。這時 `start` 事件的 `position` 送實際開始位置的毫秒數，不送 1。
+- 回報的 log 設計（REQ-BRW-051）：每次使用者操作寫 1 筆 log。暫停寫 1 筆（`engage`），跳轉寫 1 筆（`engage`），結束寫 1 筆。「結束」那筆含 `engage` 與 `stop` 2 個請求的結果。log 只寫操作名稱、事件名稱、位置與成功或失敗。
+- 從書籤位置開始播放（REQ-BRW-023）：播放器跳轉到 `bookmarkPosition` 秒。manifest 請求不帶開始位置（`src/msl.rs:327-379` 的 `manifest` 沒有位置參數）。這時 `start` 事件的 `position` 送實際開始位置的毫秒數，不送 1。
+- 現有播放器還不能跳轉：`src/player.rs:392` 的 `seek_fn` 是 `None`，`src/ui.rs:599`、`:629` 註明跳轉在 G6 才做。跳轉由 G6-SEEK 實作。B4 必須等 G6-SEEK 合併後才能做 REQ-BRW-023。
 
 ---
 
@@ -578,7 +588,7 @@ path=<路徑1 JSON>&path=<路徑2 JSON>&...&authURL=<authURL>
 
 ## 5. 可行性表
 
-判定依本文件第 1～4 節。「有條件可行」的條件寫在括號中。
+判定依本文件第 1～4 節。「有條件可行」的條件寫在括號中。有時間門檻的條目（010、020、021、030、031）都依 Q8 實測。原始碼只有逾時值，沒有一般回應時間。
 
 | REQ-ID | 判定 | 依據與條件 |
 |---|---|---|
@@ -586,29 +596,29 @@ path=<路徑1 JSON>&path=<路徑2 JSON>&...&authURL=<authURL>
 | REQ-BRW-002 | 有條件可行（網頁版仍用 LoCo 排序，Q1、Q2） | 2.1 節取得排名與片名。排名是 `locos.<根>."<n>"` 的 n。刪掉 billboard 後再比對 |
 | REQ-BRW-003 | 可行 | 2.2 節的 `title`、`releaseYear`。2.3 節的季清單與每季 `length` |
 | REQ-BRW-004 | 可行 | 參考實作對連線錯誤試 3 次（1.7 節）。「重試」按鈕是 B3 的介面工作 |
-| REQ-BRW-010 | 有條件可行（網頁版排序相同，Q1、Q2。5 秒內完成依實測，Q8） | 首頁需要 `/browse` 1 次加 shakti 1～2 次。參考實作的逾時是 8 秒，一般回應時間要實測 |
+| REQ-BRW-010 | 有條件可行（網頁版排序相同，Q1、Q2。回應時間，Q8） | 首頁需要 `/browse` 1 次加 shakti 1～2 次。參考實作的逾時是 8 秒，原始碼沒有一般回應時間，要實測 |
 | REQ-BRW-011 | 可行 | 純介面工作，不需要目錄 API。下一頁片名用 1.6 節分頁預先抓取 |
 | REQ-BRW-012 | 有條件可行（電影可行。影集要確認 `bookmarkPosition` 指哪一集，Q4） | 2.6 節：進度 = `bookmarkPosition ÷ runtime` |
-| REQ-BRW-020 | 可行 | 2.2 節的 `title`、`synopsis`、`releaseYear`、`maturity` 一次請求取得。可以先用首頁已取得的欄位顯示 |
-| REQ-BRW-021 | 可行 | 2.3.1 與 2.3.2 節。集數、集名、長度都有欄位 |
-| REQ-BRW-022 | 可行 | 單集 id 就是 `viewableId`（2.3.2 節）。不出現 E123 依現有 release 流程（`src/netflix.rs` 的 `play`） |
-| REQ-BRW-023 | 有條件可行（電影可行。影集要知道目前那一集，Q4。播放器要能跳轉到開始位置） | 2.2 節的 `bookmarkPosition`。從這個位置開始播放見 3.4 節 |
-| REQ-BRW-030 | 有條件可行（中文搜尋字的編碼方式，Q7） | 2.5 節。前 5 個結果和網頁版相同依實測 |
-| REQ-BRW-031 | 可行 | 2.5 節：沒有 `search` 鍵或清單是空的，就是沒有結果 |
+| REQ-BRW-020 | 有條件可行（回應時間，Q8） | 2.2 節的 `title`、`synopsis`、`releaseYear`、`maturity` 一次請求取得。可以先用首頁已取得的欄位顯示 |
+| REQ-BRW-021 | 有條件可行（回應時間，Q8） | 2.3.1 與 2.3.2 節。集數、集名、長度都有欄位 |
+| REQ-BRW-022 | 可行 | 單集 id 就是 `viewableId`（2.3.2 節）。不出現 E123 依現有 release 流程（`src/netflix.rs:167-194` 的 `play`） |
+| REQ-BRW-023 | 有條件可行（G6-SEEK 合併後才能做。影集要知道目前那一集，Q4。實測見 Q11） | 2.2 節的 `bookmarkPosition`。從這個位置開始播放要用 G6-SEEK 的跳轉（3.4 節）。B4 必須等 G6-SEEK 合併 |
+| REQ-BRW-030 | 有條件可行（中文搜尋字的編碼方式，Q7。回應時間，Q8） | 2.5 節。前 5 個結果和網頁版相同依實測 |
+| REQ-BRW-031 | 有條件可行（回應時間，Q8） | 2.5 節：沒有 `search` 鍵或清單是空的，就是沒有結果 |
 | REQ-BRW-032 | 可行 | 純介面工作（300 ms 延遲送出），不需要目錄 API |
 | REQ-BRW-040 | 有條件可行（圖片下載不要 cookie，Q5） | 2.4 節的圖片網址 |
 | REQ-BRW-041 | 有條件可行（快取鍵用 video id 加尺寸，Q6） | 圖片網址可能改變。用 video id 加尺寸當鍵，不受網址影響 |
 | REQ-BRW-042 | 可行 | 本機快取工作，不需要目錄 API |
 | REQ-BRW-043 | 可行 | 本機記憶體工作。`_665x375` 解碼後約 1 MiB，64 MiB 約可放 60 張 |
 | REQ-BRW-050 | 有條件可行（進度回報讓網頁版更新，Q3） | 第 3 節的 `start`、`keepAlive`、`engage`、`stop`。參考實作用同一套流程 |
-| REQ-BRW-051 | 有條件可行（「結束」送 `engage` 加 `stop` 2 個請求。驗收時用事件名稱比對） | 3.2 節：暫停送 `engage`，跳轉送 `engage`，結束送 `engage` 與 `stop` |
+| REQ-BRW-051 | 可行 | 3.2 節：暫停送 `engage`，跳轉送 `engage`，結束送 `engage` 與 `stop`。設計：每次使用者操作寫 1 筆 log，「結束」那筆含 `engage`、`stop` 2 個請求的結果（3.4 節）。所以 3 個操作對應 3 筆 log |
 | REQ-BRW-052 | 可行 | 參考實作在失敗時只寫 log，不中斷播放（3.2 節）。回報在背景執行緒送出 |
 | REQ-BRW-060 | 可行 | 目錄回應只留記憶體，海報依 REQ-BRW-043 上限。B2 實測 |
 | REQ-BRW-061 | 可行 | 停止操作時不送目錄請求。B3 實測 |
 | REQ-BRW-062 | 可行 | 播放時目錄模組不送請求。進度回報每 60 秒 1 次，負擔可以忽略 |
-| REQ-BRW-070 | 可行 | log 只印 video id、list id 與 HTTP 狀態碼。不印 cookie、`authURL`、MSL 欄位、回應本文 |
+| REQ-BRW-070 | 有條件可行（B4 修改 `src/msl.rs` 的錯誤訊息，B4 的 Scope 包含 `src/msl.rs`） | 現有錯誤訊息違反這條：`src/msl.rs:52-53` 含 cookie 名稱，`:161`、`:318`、`:320`、`:322` 含回應內容（3.4 節）。修改後，log 只印 video id、list id 與 HTTP 狀態碼。不印 cookie 名稱與值、`authURL`、MSL 欄位、回應本文。`catalog` 從 B1 開始依同一規則 |
 | REQ-BRW-071 | 可行 | 目錄回應只快取在記憶體（6.3 節）。磁碟只存圖片 |
-| REQ-BRW-072 | 可行 | 介面工作。海報是內容圖片，可以顯示。不下載 2.4 節的 `artWorkByType` 品牌標誌以外的 Netflix 圖示 |
+| REQ-BRW-072 | 可行 | 介面工作。海報是內容圖片，可以顯示。B1～B3 不請求 `artWorkByType` 片名標誌圖，因為原創片的圖可能含 Netflix 標誌（2.4 節）。其他 Netflix 圖示也不下載 |
 
 共 27 條。
 
@@ -619,7 +629,11 @@ path=<路徑1 JSON>&path=<路徑2 JSON>&...&authURL=<authURL>
 ### 6.1 檔案
 
 - `src/catalog.rs`：目錄 API 與 jsonGraph 解析。
-- `src/msl.rs`：`Site` 加 3 個欄位：`auth_url`、`api_url`、`profile_guid`（1.2 節）。`Site::fetch` 已經解析 reactContext，只要多讀 3 個路徑。B1 的交接單 Scope 要包含 `src/msl.rs`。
+- `src/msl.rs`：B1 的交接單 Scope 要包含這個檔。要改 4 處：
+  1. `Site`（`src/msl.rs:67-76`）加 3 個欄位：`auth_url`、`api_url`、`profile_guid`（1.2 節）。`Site::fetch`（`src/msl.rs:89-126`）已經解析 reactContext，只要多讀 3 個路徑。
+  2. `Cookies::header`（`src/msl.rs:57-63`）改成公開。`catalog.rs` 組 `Cookie` header 時要用它。
+  3. `Msl::handshake`（`src/msl.rs:168`）取得 `Cookies` 與 `Site` 的所有權。兩個型別（`src/msl.rs:40`、`:67`）都沒有 `Clone`。`nfview browse` 在同一個程序中同時要 `Catalog` 與 `Msl`。建議 `Cookies` 加 `Clone`，`Site` 改成共用的 `Arc<RwLock<Site>>`，交給 `Catalog` 與 `Msl`。
+  4. `Catalog` 收到 404 後重新抓 `/browse`，更新 `Site`（6.2 節）。`Msl` 必須讀到同一份 `Site`，`build_identifier`（查詢字串的 `uiversion`）才會跟著更新。用第 3 項的 `Arc<RwLock<Site>>` 處理。`Msl` 內讀 `self.site` 的地方（`src/msl.rs:256-266`、`:275`、`:327-379`、`:382-398`）改成先取讀取鎖。
 - 新指令 `src/bin/nfview/commands/catalog.rs`：印出首頁、詳細資料、季與集、搜尋結果（REQ-BRW-002、003）。
 
 ### 6.2 公開 API 草案
@@ -647,7 +661,7 @@ pub struct Row {
     pub items: Vec<TitleRef>,       // 第 1 頁
 }
 
-pub struct Home { pub rows: Vec<Row> }
+pub struct Home { pub generation: u64, pub rows: Vec<Row> }  // generation 每次重新取得首頁就加 1
 
 pub struct Details {
     pub id: u64,
@@ -680,14 +694,16 @@ pub struct Episode {
 
 pub struct Page<T> { pub items: Vec<T>, pub next: Option<u32> }  // next = 下一頁的 from
 
-pub enum CatalogError { Network, NotLoggedIn, Api(String), Parse(String) }
+pub enum CatalogError { Network, NotLoggedIn, StaleRow, Api(String), Parse(String) }
+
+pub struct RowId { pub generation: u64, pub list_id: String }  // 從 Home 的 Row 取得
 
 pub struct Catalog { /* cookies、Site、HTTP agent、記憶體快取 */ }
 
 impl Catalog {
-    pub fn new(cookies: Cookies, site: Site) -> Self;
+    pub fn new(cookies: Cookies, site: Arc<RwLock<Site>>) -> Self;
     pub fn home(&self, rows: usize, per_row: usize) -> Result<Home, CatalogError>;
-    pub fn row(&self, context: &str, from: u32) -> Result<Page<TitleRef>, CatalogError>;
+    pub fn row(&self, id: &RowId, from: u32) -> Result<Page<TitleRef>, CatalogError>;
     pub fn details(&self, id: u64) -> Result<Details, CatalogError>;
     pub fn seasons(&self, show_id: u64) -> Result<Vec<Season>, CatalogError>;
     pub fn episodes(&self, season_id: u64, from: u32) -> Result<Page<Episode>, CatalogError>;
@@ -704,9 +720,15 @@ fn list_refs<'a>(graph: &'a Value, list: &'a Value) -> Vec<&'a Value>; // 依數
 
 設計重點：
 
-- `row` 用 `context` 當參數，不用 list id。list id 在 `Catalog` 內部對應，首頁重新整理後自動更新（2.1.1 節）。
+- `row` 用首頁回傳的 `RowId`（list id 加上首頁的 `generation`）指定一排，不用 `context`。原因：原始碼沒有證明一般分類排的 `context` 不重複（2.1.1 節）。
+- list id 過期時重新取得首頁，規則如下：
+  1. 如果 `RowId.generation` 比 `Catalog` 目前的首頁舊，`row` 回傳 `CatalogError::StaleRow`，不送請求。
+  2. 如果回應沒有 `lists.<list id>`，或它是 `sentinel`，`row` 回傳 `CatalogError::StaleRow`。
+  3. 首頁快取超過 10 分鐘（6.3 節）時，下一次 `home` 重新取得首頁，`generation` 加 1。
+  4. 呼叫端收到 `StaleRow` 時，呼叫 `home` 取得新首頁，用新的 `Row` 取代舊的，再從同一個 `from` 取資料。
+- `continue_watching` 用 `context` 等於 `continueWatching` 找排。參考實作也這樣做（2.6 節）。
 - 所有函式都是同步的 blocking 呼叫（`ureq`，和 `src/msl.rs` 相同）。GUI 在背景執行緒呼叫，用 channel 收結果。
-- 收到 HTTP 404 或 401 時，內部重新抓 `/browse` 更新 `Site`，再試 1 次（1.7 節）。所以 `Site` 放在 `Mutex` 中。
+- 收到 HTTP 404 或 401 時，內部重新抓 `/browse` 更新 `Site`，再試 1 次（1.7 節）。`Site` 放在和 `Msl` 共用的 `Arc<RwLock<Site>>` 中（6.1 節）。
 - 連線錯誤試 3 次（REQ-BRW-004）。3 次都失敗時回傳 `CatalogError::Network`。
 - `CatalogError` 與 log 不可含 cookie、`authURL`、回應本文。
 
@@ -730,17 +752,20 @@ fn list_refs<'a>(graph: &'a Value, list: &'a Value) -> Vec<&'a Value>; // 依數
 
 ## 7. 待 qa 實測清單
 
-只由 qa 執行。同一時間只播一部片。每次播放結束後，確認 license 已釋放。qa 實測前，B1 的指令必須已經合併。
+只由 qa 執行。同一時間只播一部片。每次播放結束後，確認 license 已釋放。「前提」欄是該項實測前必須合併的里程碑。Q1 不需要任何里程碑，由 lead 安排 qa 實測。Q1 不擋 B0 合併。
 
-| 編號 | 要驗證什麼 | 用哪個請求 | 預期結果 |
-|---|---|---|---|
-| Q1 | 網頁版首頁是否仍用 `pathEvaluator` | 在 Chrome 開網頁版首頁。用 DevTools「Network」分頁，以 `pathEvaluator` 篩選 | 有 `pathEvaluator` 請求，本文含 `loco` 路徑。如果沒有，記下網頁版改用的端點路徑（不記錄 cookie 與本文的值） |
-| Q2 | LoCo 排序和網頁版首頁相同 | B1 指令印出首頁（2.1 節） | 刪掉 billboard 後，前 5 排的名稱與順序和網頁版相同 |
-| Q3 | 進度回報讓網頁版「繼續觀看」更新 | 播放 1 集到 10:00 後停止（3.2 節的 `start`、`keepAlive`、`engage`、`stop`） | 停止後 5 分鐘內，網頁版「繼續觀看」位置和 10:00 相差小於 30 秒。記下更新延遲 |
-| Q4 | 影集在「繼續觀看」中的書籤 | B1 指令印出「繼續觀看」排。對影集項目查 2.2 節的 `bookmarkPosition`、`runtime` | 記下影集項目的 `bookmarkPosition` 指哪一集。和網頁版進度條比較 |
-| Q5 | 圖片下載要不要 cookie | 從 B1 輸出取 1 個 `boxarts` 網址，用 `curl -sI <網址>`（不帶 cookie）下載 | HTTP 200，`Content-Type` 是 `image/jpeg` |
-| Q6 | 圖片網址是否固定 | 隔 1 天，對同一部片再查 2.4 節的 `boxarts` 網址 | 記下網址是否相同 |
-| Q7 | 中文與特殊字元搜尋 | B1 指令搜尋 3 個中文詞與 `a&b`（2.5 節） | 中文詞有結果，前 5 個和網頁版相同。`a&b` 不出現 HTTP 錯誤 |
-| Q8 | 回應時間與速率 | B1 指令連續查首頁 5 次，每次間隔 10 秒 | 記下每次回應時間。不出現 HTTP 429 或 403 |
-| Q9 | 回報失敗不影響播放 | 播放中中斷網路 5 秒再恢復 | log 有回報失敗紀錄，播放繼續 |
-| Q10 | `profile_guid` header 的作用 | B1 指令印出首頁，比對網頁版目前 profile 的首頁 | 兩者相同 |
+| 編號 | 前提 | 要驗證什麼 | 用哪個請求 | 預期結果 |
+|---|---|---|---|---|
+| Q1 | 無 | 網頁版首頁是否仍用 `pathEvaluator` | 在 Chrome 開網頁版首頁。用 DevTools「Network」分頁，以 `pathEvaluator` 篩選 | 有 `pathEvaluator` 請求，本文含 `loco` 路徑。如果沒有，記下網頁版改用的端點路徑（不記錄 cookie 與本文的值） |
+| Q2 | B1 | LoCo 排序和網頁版首頁相同 | B1 指令印出首頁（2.1 節） | 刪掉 billboard 後，前 5 排的名稱與順序和網頁版相同 |
+| Q3 | B4 | 進度回報讓網頁版「繼續觀看」更新 | 播放 1 集到 10:00 後停止（3.2 節的 `start`、`keepAlive`、`engage`、`stop`） | 停止後 5 分鐘內，網頁版「繼續觀看」位置和 10:00 相差小於 30 秒。記下更新延遲 |
+| Q4 | B1 | 影集在「繼續觀看」中的書籤 | B1 指令印出「繼續觀看」排。對影集項目查 2.2 節的 `bookmarkPosition`、`runtime` | 記下影集項目的 `bookmarkPosition` 指哪一集。和網頁版進度條比較 |
+| Q5 | B1 | 圖片下載要不要 cookie | 從 B1 輸出取 1 個 `boxarts` 網址，用 `curl -sI <網址>`（不帶 cookie）下載 | HTTP 200，`Content-Type` 是 `image/jpeg` |
+| Q6 | B1 | 圖片網址是否固定 | 隔 1 天，對同一部片再查 2.4 節的 `boxarts` 網址 | 記下網址是否相同 |
+| Q7 | B1 | 中文與特殊字元搜尋 | B1 指令搜尋 3 個中文詞，再搜尋 `a&b`、`a+b`、`100%`（2.5 節） | 中文詞有結果，前 5 個和網頁版相同。`a&b`、`a+b`、`100%` 都不出現 HTTP 錯誤 |
+| Q8 | B1 | 回應時間與速率 | B1 指令連續查首頁 5 次，每次間隔 10 秒。再查 5 部片的詳細資料、1 部影集 3 季的集清單、6 個搜尋字。每次印出耗時 | 首頁（`/browse` 加首頁 shakti 請求）每次總時間 < 5 秒（REQ-BRW-010）。詳細資料每次 < 2 秒（REQ-BRW-020）。季的集清單每次 < 2 秒（REQ-BRW-021）。搜尋每次 < 3 秒（REQ-BRW-030、031）。不出現 HTTP 429 或 403 |
+| Q9 | B4 | 回報失敗不影響播放 | 播放中中斷網路 5 秒再恢復 | log 有回報失敗紀錄，播放繼續 |
+| Q10 | B1 | `profile_guid` header 的作用 | B1 指令印出首頁，比對網頁版目前 profile 的首頁 | 兩者相同 |
+| Q11 | G6-SEEK、B4 | 從書籤位置開始播放（REQ-BRW-023） | 播放 1 部電影到 10:00 後結束。從「繼續觀看」再開啟（2.6 節的 `bookmarkPosition`，3.4 節的跳轉） | 開始時間和書籤位置相差小於 30 秒 |
+| Q12 | B1 | B1～B3 沒有請求片名標誌圖（REQ-BRW-072） | 不需要請求。檢查 B1～B3 的程式與 log | 沒有 `artWorkByType` 請求。顯示的圖片只有 `boxarts` 與 `interestingMoment` |
+| Q13 | B1 | 舊 list id 失效時的回應形式 | B1 指令印出首頁，記下 1 個 list id。15 分鐘後重新取得首頁，再用舊 list id 查 2.1.1 節的整排請求 | 記下回應：沒有 `lists.<list id>`、`sentinel`，或仍有資料。B1 依結果確認 `StaleRow` 的判斷 |

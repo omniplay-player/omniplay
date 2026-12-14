@@ -179,7 +179,7 @@ D1 的共同條件（lead 決定 59）：
 
 libav 解碼路徑由第 1 個用到它的服務任務實作。依 `docs/multiservice/roadmap.md` 的服務順序，暫定是 YouTube 一般影片的開發任務，本節里程碑暫寫「YouTube 一般影片（暫定）」。R-youtube 確認一般影片沒有加密。
 
-lead 決定 68 維持這個暫定，條件是研究文件的 T13 成立（Premium 的影音不需要 PO token）。T13 不成立時，YouTube 暫停，里程碑改回 Tubi，由 pm 決定。最終任務 ID 由 pm 通知，sa 再對齊。路徑不加新的相依套件，不加 feature flag。
+lead 決定 68、71 維持這個暫定。R-youtube-free 判定免費帳號不可行時，里程碑改回 Tubi，由 pm 決定。最終任務 ID 由 pm 通知，sa 再對齊。路徑不加新的相依套件，不加 feature flag。
 
 用詞：
 
@@ -198,13 +198,13 @@ lead 決定 68 維持這個暫定，條件是研究文件的 T13 成立（Premiu
 
 ## 12. YouTube
 
-來源是 R-youtube 的研究文件（PR #121，`docs/youtube/research.md`）與 lead 決定 68。Y-SABR、Y-JSC 已登錄 backlog（pm，96eba50）。Y-PLAY、Y-CATALOG、Y-LOGIN 在 T1、T3、T13 之後由 lead 拆分，本節暫用 Y-PLAY。使用者同意使用條款的風險前，不派 YouTube 的開發任務。
+來源是 R-youtube 的研究文件（PR #121，`docs/youtube/research.md`）與 lead 決定 68、71。Y-SABR、Y-JSC 已登錄 backlog（pm，96eba50）。Y-PLAY、Y-CATALOG、Y-LOGIN 由 lead 之後拆分，本節暫用 Y-PLAY。使用者接受使用條款的風險（2026-12-15）。使用者沒有 Premium 帳號，所以改研究免費帳號（R-youtube-free）。R-youtube-free 判定可行或有條件可行之前，不派 Y-SABR、Y-JSC。
 
 第 1 版的範圍：
 
-- 只支援 Premium 帳號。免費帳號顯示不支援，不播放。
+- 支援免費帳號。廣告照原樣播放，見 REQ-YT-022。Premium 帳號沒有廣告。
 - 只播一般影片。一般影片沒有加密，走第 11 節的 libav 路徑。租借影片不在第 1 版。
-- 不顯示字幕。字幕要 BotGuard 產生的 PO token，第 1 版不執行 BotGuard。
+- BotGuard 只在實際的瀏覽器引擎內執行，見 REQ-YT-021。引擎是 WebKitGTK（lead 決定 72）。有 PO token 時顯示字幕，見 REQ-YT-023。
 - 服務 id 是 `youtube`（`docs/multiservice/plan.md` 第 9 節，lead 9fd1669）。
 
 ### 12.1 base.js 函式
@@ -227,11 +227,20 @@ lead 決定 68 維持這個暫定，條件是研究文件的 T13 成立（Premiu
 
 | REQ-ID | 敘述 | 驗收條件 | 里程碑 |
 |---|---|---|---|
-| REQ-YT-020 | 播放器宣告網頁用戶端（`WEB`）與 Linux 上的 Chrome。播放器不用其他用戶端身分，例如 Android、iOS、TV 的用戶端。 | `cargo test` 檢查 YouTube 請求的 User-Agent 含 `Linux` 與 `Chrome`，用戶端名稱是 `WEB`。review 檢查程式碼：沒有其他用戶端名稱，沒有違反 REQ-XPL-025 的身分宣告。 | Y-PLAY |
-| REQ-YT-021 | 播放器不執行 BotGuard，不產生 PO token，不回報不實的環境資料，例如假的 DOM 或空的 canvas 函式。 | review 檢查程式碼與相依套件：沒有 BotGuard 的程式，沒有模擬瀏覽器環境的套件。 | Y-PLAY |
-| REQ-YT-022 | 帳號不是 Premium 時，選片畫面與播放時顯示「不支援：需要 Premium」。播放器不播放，不跳過、不封鎖任何廣告。 | `cargo test` 用免費帳號的假回應檢查：結果是「不支援」，沒有送出串流請求。review 檢查程式碼：沒有辨識、跳過或封鎖廣告的程式。 | Y-PLAY |
-| REQ-YT-023 | 第 1 版不顯示 YouTube 的字幕。字幕選單只有「關閉」。播放器不送字幕請求。 | `cargo test` 用假的 HTTP 回應播放 1 部影片：沒有字幕請求。review 檢查字幕選單的程式：YouTube 的影片只有「關閉」。 | Y-PLAY |
-| REQ-YT-024 | Premium 帳號的一般影片經 libav 播放。log 有 `service=youtube` 與 `path=clear`。 | 選做（研究文件 T13 之後）：qa 用使用者的 Premium 帳號播放 1 部一般影片 60 秒。10 秒內出現畫面與聲音，log 有 `service=youtube` 與 `path=clear`，沒有解碼錯誤。 | Y-PLAY |
+| REQ-YT-020 | 播放器宣告網頁用戶端與 Linux 上的 WebKitGTK（lead 決定 72）。User-Agent 是 WebKitGTK 實際的值，也就是 Linux 上的 Safari 字串。`INNERTUBE_CONTEXT` 用輔助程序從網頁取得的值（REQ-YT-027）。執行 BotGuard 時，宣告的身分是這個引擎的身分，見 REQ-YT-021。播放器不用其他用戶端身分，例如 Android、iOS、TV 的用戶端。 | `cargo test` 檢查 YouTube 請求的 User-Agent 含 `Linux` 與 `Safari`，不含 `Chrome`，和引擎回報的 User-Agent 相同。review 檢查程式碼：沒有其他用戶端名稱，沒有違反 REQ-XPL-025 的身分宣告。 | Y-PLAY |
+| REQ-YT-021 | BotGuard 只在實際的瀏覽器引擎內不修改地執行。innertube 與串流的所有請求都用這個引擎實際的 User-Agent，不混用其他身分。播放器不回報不實的環境資料，例如 JSDOM、空的 canvas 函式。引擎只把 PO token、有效期與 `INNERTUBE_CONTEXT` 傳回播放器（REQ-YT-027），不傳任何影音內容，也不接觸影音內容。 | `cargo test` 檢查：所有 YouTube 請求的 User-Agent 和引擎回報的 User-Agent 相同。review 檢查程式碼與相依套件：沒有 JSDOM 這類模擬瀏覽器環境的套件。引擎和播放器之間只傳 REQ-YT-027 的資料。照 REQ-PLAY-112 檢查 `/proc/<pid>/fd`，影音資料沒有送到引擎的程序。R-youtube-free 完成後細修驗收。 | Y-BGPROTO、Y-PLAY |
+| REQ-YT-022 | 免費帳號的廣告照原樣播放，包含用戶端插入與伺服器插入的廣告。播放器不跳過、不封鎖、不縮短任何廣告。播放器照服務的要求回報廣告的播放事件。 | `cargo test` 用含片頭與片中廣告的假回應檢查：每則廣告都排進播放順序，播放時間和假回應相同，回報事件和假回應要求的相同。review 檢查程式碼：沒有跳過、封鎖或縮短廣告的程式。選做：qa 用使用者的免費帳號播放 1 部有廣告的影片，廣告完整播放。R-youtube-free 完成後細修驗收。 | Y-PLAY |
+| REQ-YT-023 | 取得 PO token 後，播放器顯示 YouTube 的字幕（lead 決定 72）。字幕選單列出影片的字幕軌，字幕請求帶 PO token。沒有 PO token 時，字幕選單只有「關閉」，播放器不送字幕請求，影片照常播放。 | `cargo test` 用假的 HTTP 回應各播放 1 次。有 PO token：字幕選單的軌和假回應相同，字幕請求帶 PO token。沒有 PO token：字幕選單只有「關閉」，沒有字幕請求。選做：qa 用使用者的帳號播放 1 部有字幕的一般影片，開啟 1 條字幕，30 秒內畫面出現字幕。 | Y-PLAY |
+| REQ-YT-025 | 使用者把瀏覽器的 cookie 貼給播放器登入（lead 決定 72）。cookie 的正本存在播放器的設定目錄，權限 0600。log 只寫 cookie 的名稱與數量，不寫值。 | `cargo test` 用假的 cookie 檢查：存檔後權限 0600，內容和假 cookie 相同。用假 cookie 的值搜尋 stdout、stderr 與 log，0 筆結果，log 有名稱與數量。review 檢查程式碼：cookie 不從命令列參數或環境變數讀取。 | Y-PLAY |
+| REQ-YT-026 | 每次播放啟動 1 次 WebKitGTK 輔助程序，取得 PO token 後結束。輔助程序和解碼不同時執行。引擎的 `enable-media` 是 false。影音資料一律不經過引擎。播放器程序的 PSS 上限維持 300 MiB（REQ-PLAY-101）。 | 播放 1 部影片 60 秒。log 有輔助程序的啟動與結束，結束時間早於第 1 個畫面。開始播放後，`pgrep` 找不到輔助程序。review 檢查程式碼：`enable-media` 是 false，引擎沒有收到分段資料。照 REQ-PLAY-101 量播放器程序的 PSS，結果不超過 300 MiB。輔助程序的上限等 T4 量測後再定。 | Y-BGPROTO |
+| REQ-YT-027 | 輔助程序用 WebKitGTK 載入實際的 YouTube 網頁，用網頁自己的 `WebPoClient` 取得 PO token（lead 決定 72 L2）。輔助程序交回播放器 3 項：PO token、token 的有效期（秒）、網頁的 `INNERTUBE_CONTEXT`（研究 2.2 節）。交回的資料不含影音資料。播放器經 stdin 把 cookie 交給引擎，引擎用不保存資料的 session。`WebPoClient` 不能用時，輔助程序回傳錯誤，由 lead 決定是否改用選項 B。 | 選做（T1 通過後）：qa 用使用者的 cookie 執行輔助程序 1 次，log 有取得 token 的紀錄與有效期，沒有 token 的值。`cargo test` 用假的輔助程序輸出檢查：播放器讀到 3 項，請求的 `INNERTUBE_CONTEXT` 和交回的值相同。review 檢查程式碼：播放器只把 cookie 交給輔助程序，輔助程序只交回上述 3 項，雙方都不傳影音資料。cookie 不放在命令列參數或環境變數。輔助程序結束後，用假 cookie 的值搜尋引擎的資料目錄與暫存目錄，0 筆結果。 | Y-BGPROTO |
+| REQ-YT-024 | 一般影片經 libav 播放。log 有 `service=youtube` 與 `path=clear`。 | 選做：qa 用使用者的帳號播放 1 部一般影片 60 秒。10 秒內出現畫面與聲音，log 有 `service=youtube` 與 `path=clear`，沒有解碼錯誤。 | Y-PLAY |
+
+### 12.4 免費帳號研究
+
+| REQ-ID | 敘述 | 驗收條件 | 里程碑 |
+|---|---|---|---|
+| REQ-YT-030 | 研究文件回答 lead 決定 71 的 6 項：(1) 引擎與身分：比較內嵌 WebKitGTK 與 CEF，寫出實際的 User-Agent 與拿到的串流格式；(2) BotGuard 在引擎內不修改地執行是否通過，PO token 怎麼傳回播放器；(3) 引擎的程序與記憶體，PSS 上限 300 MiB（REQ-PLAY-101）；(4) 廣告的取得、播放與回報；(5) 有 PO token 後顯示字幕要做的事；(6) 要使用者用免費帳號實測的項目。 | 檢查研究文件。6 項各有結論（可行、不可行、要實測）與來源。研究照 `docs/multiservice/research-template.md`。研究期間不送請求到 YouTube，不登入，不播放，不安裝引擎。`sttc_lint` 0 finding。 | R-youtube-free |
 
 ## 決定紀錄
 
@@ -249,4 +258,6 @@ lead 決定 68 維持這個暫定，條件是研究文件的 T13 成立（Premiu
 | D1 拆分 | D1 拆成 D1-HLS、D1-LOGIN、D1-CATALOG、D1-PLAY、D1-PROFILE（暫定）。只支援無廣告方案，身分宣告 Linux 上的 Chrome，只給 480p 時照樣接受。Axinom 的 CBCS 測試內容算公開測試內容 | lead 決定 59、pm（backlog e892ff7） |
 | D1-HLS 的測試內容 | Angel One（HLS `cenc`、clear lead、`EXT-X-DISCONTINUITY`、WebVTT）與 Axinom（HLS `cbcs`、`EXT-X-BYTERANGE`）。開發指令是 `test-hls <cenc|cbcs> [秒數]`。字幕先用 Angel One 驗收，T4 結果不是 WebVTT 時再改派 | lead 決定 60 |
 | HLS `SAMPLE-AES` 的解讀 | 「判定不支援」限制的是播放器自己取得金鑰解密。金鑰由平台 DRM 處理時（Widevine `KEYFORMAT` 經 CDM，FairPlay `skd://` 經 AVContentKeySession），走決定 55 的 2 種路徑之一，不在限制內 | lead 決定 62 |
-| YouTube 第 1 版 | 只支援 Premium，免費帳號顯示不支援。不顯示字幕，不執行 BotGuard。`base.js` 的 `n` 與 signature 函式只在沙箱執行，有時間與記憶體上限。REQ-CLR 的里程碑維持 YouTube 一般影片，條件是 T13 成立 | lead 決定 68 |
+| YouTube 第 1 版 | 只支援 Premium，免費帳號顯示不支援。不顯示字幕，不執行 BotGuard。`base.js` 的 `n` 與 signature 函式只在沙箱執行，有時間與記憶體上限。REQ-CLR 的里程碑維持 YouTube 一般影片，條件是 T13 成立。Premium、BotGuard 與 T13 的部分由決定 71 取代 | lead 決定 68 |
+| YouTube 免費帳號 | 決定 68 的 L1、L3 改寫：BotGuard 只在實際的瀏覽器引擎內執行，所有請求的身分和引擎一致。免費帳號的廣告照原樣播放，不跳過、不封鎖、不縮短。R-youtube-free 可行之前不派 Y-SABR、Y-JSC。不可行時 REQ-CLR 改回 Tubi | lead 決定 71 |
+| YouTube 引擎與登入 | 引擎用 WebKitGTK，請求的身分是它實際的 User-Agent。使用者貼 cookie 登入，cookie 經 stdin 交給引擎。輔助程序每次播放啟動 1 次，取得 token 後結束。有 PO token 後顯示字幕。廣告（L5）等 T5、T6 後再定 | lead 決定 72 |

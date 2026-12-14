@@ -1353,3 +1353,79 @@ lead 決定：
   - 同時送出的請求也受方案 C 的世代檢查控制，新的跳轉會放棄它。
   - 連線數上限不變。
   - 沒有跳轉時的路徑沒有改。
+
+### lead 決定 71：沒有 Premium 帳號時的 YouTube（決定 68 補充）
+
+背景：使用者回答決定 68 的 2 個問題（coordinator 轉達，2026-12-15）：
+- 接受 YouTube 使用條款的風險，含服務可能停用帳號。
+- 沒有 Premium 帳號。
+
+所以決定 68 的第 1 版（只支援 Premium）沒有帳號可以測。使用者要求 YouTube 排第 1，所以不暫停，改研究免費帳號的做法。
+
+**決定：**
+1. 開研究任務 R-youtube-free，下一個空出的 swe 名額先派它。
+2. 研究結論是「可行」或「有條件可行」之前，不派 Y-SABR、Y-JSC。理由：兩個任務只在 YouTube 整體可行時才有用。
+3. REQ-CLR-001～007 的里程碑暫時維持 YouTube 一般影片。R-youtube-free 判定不可行時，改回 Tubi，由 pm 決定。
+4. 改寫決定 68 的 L1。新規則：只在實際的瀏覽器引擎內執行 BotGuard，所有請求的身分和這個引擎一致。JSDOM、空的 canvas 函式等回報不實環境資料的做法仍然禁止。
+5. 決定 68 的 L3 改寫：免費帳號要照原樣播放廣告，包含用戶端插入與伺服器插入。不跳過、不封鎖、不縮短任何廣告。
+
+**R-youtube-free 的研究範圍：**
+1. 引擎與身分：
+   - 比較內嵌 WebKitGTK 與 CEF（Chromium）。
+   - 寫出每個引擎實際的 User-Agent。innertube 與串流請求都用這個身分，不可以混用。
+   - 這個身分在 YouTube 網頁版拿到什麼格式（SABR、HLS 或 DASH），用戶端名稱是什麼。
+2. BotGuard：
+   - 在這個引擎內不修改地執行，是否通過檢查。附公開的回報或原始碼。
+   - PO token 怎麼從引擎傳回播放器。界線：只傳 token，不傳任何影音內容。
+3. 程序與記憶體：
+   - 引擎會另外啟動程序，例如 WebKitGTK 的 WebProcess。確認這不違反「解碼後的畫面只留在本程序」。條件是引擎不碰影音內容。
+   - 引擎增加的記憶體。PSS 上限是 300 MiB（REQ-PLAY-101）。如果引擎只在取得 token 時啟動，寫出啟動時間與之後能不能關閉。
+4. 廣告：
+   - 用戶端插入的片頭與片中廣告：怎麼取得、怎麼播放、要回報哪些事件。
+   - 伺服器插入（SSAP）：分段的順序與回報。
+   - 沒有回報或回報錯誤時，服務的反應。
+   - 和 Y-SABR、Y-PLAY 的工作量估計。
+5. 字幕：有 PO token 後可以顯示字幕，寫出要做的事。
+6. 要使用者用免費帳號實測的項目（T 編號）。
+
+**研究的界線：** 照研究範本（`docs/multiservice/research-template.md`）。只讀公開資料，不送請求到 YouTube，不登入，不播放。研究期間不安裝引擎。
+
+### lead 決定 72：R-youtube-free 結論的處理（研究第 7 節 L1～L7）
+
+背景：R-youtube-free（issue #130，PR #131 第 2 次 review PASS，head 01879dd）判定免費帳號「有條件可行」，風險高：
+- WebKitGTK 的實際 User-Agent 是 Linux 上的 Safari 字串。它拿到 SABR 或 HLS，沒有公開資料。
+- BotGuard 在 WebKitGTK 內能不能通過，沒有開源的實作可以參考。
+- 引擎在輔助程序執行，合計約 300 MiB 以上。
+- 廣告的播放與回報要反向工程網頁播放器，約 5.5～10.5 週。
+
+**L1：引擎用 WebKitGTK（選項 A）。** 理由：系統套件，各發行版都有，User-Agent 是它的實際值（決定 56）。CEF 要帶 150～200 MB 的檔案，發行版沒有套件。只有在 WebKitGTK 不能通過 BotGuard 時，才另外考慮 CEF。HLS 不是選引擎的理由。拿到 HLS 時，照決定 54 判斷加密，沒有加密才可以走 libav。
+
+**L2：先用網頁自己的 `WebPoClient`（選項 A）。** 它最接近網頁本身的行為。A 不能用時，改用選項 B（實際網頁加 BG 的流程）。兩個都在實際的 YouTube 網頁內執行，環境資料是實際值。
+
+**L3：輔助程序每次播放啟動 1 次，取得 token 後結束（選項 A）。** 播放器程序的 PSS 上限 300 MiB 不變，輔助程序不和解碼同時執行。輔助程序暫不另訂上限，T4 量到之後再決定。引擎設定 `enable-media` 為 false。
+
+**L4：維持 `ureq`，只對齊 User-Agent 與 `INNERTUBE_CONTEXT`（選項 A）。** T2 出現 403 或身分不一致的錯誤時，再考慮 libsoup。影音資料一律不經過引擎。
+
+**L5：廣告先不投入，等實測。** 廣告的工作量大、風險高，而且要先知道 BotGuard 能不能通過。順序：T1 證實 WebKitGTK 可以播放，T5、T6 確認廣告的種類與取得方式之後，lead 再決定 L5。不跳過、不封鎖、不縮短廣告的規則不變。
+
+**L6：使用者貼上 cookie（選項 B）。** 正本在播放器的設定檔（權限 600），和 Netflix 的 `login` 相同。輔助程序啟動時，播放器經 stdin 把 cookie 交給引擎，引擎用不保存資料的 session。理由：Google 常拒絕在內嵌的瀏覽器元件登入 **[不確定]**，而且和現有的登入方式一致。log 只寫 cookie 的名稱與數量。
+
+**L7：有 PO token 後顯示字幕。** 請 sa、pm 修改 REQ-YT-023。
+
+**下一步：**
+1. 使用者實測（經 coordinator，只用瀏覽器）：
+   - T1 加長：在 GNOME Web（WebKitGTK）用免費帳號播放 1 部一般影片 5 分鐘。可以持續播放，就表示 BotGuard 在 WebKitGTK 內不修改地通過。同時記下 T1 原本的欄位。
+   - T5、T6、T7：用 Chrome。
+2. T1 通過後，lead 派 Y-JSC、Y-SABR，再派輔助程序的原型 Y-BGPROTO。T1 不通過時，lead 另外決定是否研究 CEF。
+3. T5、T6 之後，lead 決定 L5。L5 選 B 時，免費帳號判定「不支援」，YouTube 暫停。
+
+**決定 64 補充 2（G6-SEEK-FIX2 的 Netflix 回歸，`handoff/G6-SEEK-FIX2-qa.md`，2026-12-15）：**
+- 2 次播放都有 `license released`，沒有 E123，`dropped` 最多 0.10%。方案 C 在 Netflix 沒有退步。
+- Netflix 每次跳轉都是 `seek lowres=off reason=notrack`。原因：方案 A 的低解析度軌只有公開測試內容（`src/testcontent.rs`）提供，Netflix 的來源沒有提供。所以 Netflix 的跳轉延遲只有方案 C 的改善。
+- 這符合 PR #126 的範圍。G6-SEEK-FIX2 依驗收判定，不因這一點 Redo。
+- 新任務 G6-SEEK-NFLOW：Netflix 的來源提供低解析度軌。先查 3 件事，再實作：
+  1. manifest 有沒有同一個影片的較低解析度軌，請求時要不要另外的 profile。送出的 manifest 參數照網頁用戶端，不宣告不同的裝置能力。
+  2. 低解析度軌和 1080p 是否用不同的 key。如果要另外的 license，或 license 沒有它的 key，判定不做。不另外請求 license。
+  3. CDM 從 480p 換到 1080p 時，解碼器要不要重新初始化。
+- 另外一個已知行為：暫停中跳轉時，畫面停在 480p，繼續播放才回到 1080p。併進 G6-SEEK-NFLOW 一起處理。
+- 版本由 pm 決定。

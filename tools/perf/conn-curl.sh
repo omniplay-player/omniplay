@@ -1,6 +1,6 @@
 #!/bin/bash
 # New connection against reused connection for one Range of public Sintel (TD-SEEK-LATENCY,
-# docs/perf/seek.md, fix B; G6-SEEK-FIX2 gate). Reference only: curl, not nfview.
+# docs/perf/seek.md, fix B; G6-SEEK-FIX2 gate). Reference only: curl, not omniplay.
 # Usage: tools/lowload.sh --max 4 -- tools/perf/conn-curl.sh [--file <name>] <offset> <bytes> [<warm offset>] [runs]
 #   --file <name>     another file under BASE of src/testcontent.rs (default: VIDEO_1080P),
 #                     for example v-0480p-1000k-libx264.mp4

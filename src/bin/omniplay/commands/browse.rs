@@ -20,7 +20,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-const USAGE: &str = "usage: nfview browse [--fake <dir> [--fake-delay-ms <n>] [--fake-fail <op>:<from_s>:<to_s>]...] [--cache-dir <dir>] [--sub-bg-opacity <0-100>]\n\
+const USAGE: &str = "usage: omniplay browse [--fake <dir> [--fake-delay-ms <n>] [--fake-fail <op>:<from_s>:<to_s>]...] [--cache-dir <dir>] [--sub-bg-opacity <0-100>]\n\
   --fake-fail ops: home row details seasons episodes search continue all";
 
 pub fn run(args: &[String]) -> Result<()> {
@@ -72,7 +72,7 @@ pub fn run(args: &[String]) -> Result<()> {
     eprintln!("[browse] poster cache {}", posters.cache_dir.display());
     // One service now (TD-MULTISRC): the fake catalog stands in for Netflix.
     let services = Services::from([(ServiceId::Netflix, Service { source: src, opener })]);
-    let res = browse::run(services, Options { posters, title: "nfview 瀏覽".into() });
+    let res = browse::run(services, Options { posters, title: "omniplay 瀏覽".into() });
     if browse::interrupt::interrupted() {
         // The window has closed and every engine is finished (CDM threads joined), so exit() is safe.
         eprintln!("interrupted");
@@ -88,12 +88,12 @@ fn fake_open(key: &TitleKey, opacity: u8) -> Result<Opened> {
     eprintln!("[browse] fake play id={id}: sintel");
     let source = testcontent::sintel().source();
     let audio = source.audio.iter().map(|a| a.name.clone()).collect();
-    let cfg = fake_config(format!("nfview browse {id}"), audio, opacity);
+    let cfg = fake_config(format!("omniplay browse {id}"), audio, opacity);
     Ok(Opened { source, cfg, link: playreport::Link::fake() })
 }
 
 /// Real account: `netflix::open_title` with one `Msl` for the whole program, made at the
-/// first playback on the catalog's shared `Site`. Errors as `nfview play`.
+/// first playback on the catalog's shared `Site`. Errors as `omniplay play`.
 fn netflix_opener(cookies: Cookies, site: Arc<RwLock<Site>>, opacity: u8) -> Opener {
     let shared: Mutex<Option<Arc<Msl>>> = Mutex::new(None);
     Arc::new(move |key: &TitleKey| {

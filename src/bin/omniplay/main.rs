@@ -1,4 +1,4 @@
-//! nfview: native GUI player. Entry only dispatches; each command lives in commands/<name>.rs.
+//! omniplay: native GUI player. Entry only dispatches; each command lives in commands/<name>.rs.
 //! No arguments, or options only (`--fake <dir>`): the browse window, as `browse` (REQ-CLI-050).
 mod commands;
 

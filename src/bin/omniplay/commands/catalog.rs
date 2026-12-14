@@ -7,7 +7,7 @@ use omniplay::catalog::{Catalog, Image, Page, Row, RowId, TitleRef};
 use omniplay::msl::{self, Cookies, Site};
 use std::time::Instant;
 
-const USAGE: &str = "usage: nfview catalog home [rows] [per_row] | details <id> | seasons <show_id> \
+const USAGE: &str = "usage: omniplay catalog home [rows] [per_row] | details <id> | seasons <show_id> \
 | episodes <season_id> [from] | search <term> [from] | continue | row <list_id> [from]";
 
 fn timed<T>(name: &str, f: impl FnOnce() -> T) -> T {

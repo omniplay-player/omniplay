@@ -154,3 +154,10 @@ v0.2.0 不做「重試」按鈕。需求拆成 2 條，按鈕另開任務 G7-RET
 - 之後 webOS、Roku、tvOS 的研究結論是預期不可行時，pm 直接標成無限延期。
 - 保留的實測：iPad（T1-A）、Windows 路徑 B（PlayReady）、macOS 路徑 B（Safari FairPlay），以及 Disney+ 的 T1、T2、T4。
 - 研究名額優先給還沒研究的平台。pm 已改 `docs/platforms/roadmap.md` 第 1 節第 3 點、第 3 節與新增的第 4 節。
+
+### 使用者決定：YouTube 排在多服務的最前面（coordinator 轉達，2026-12-14）
+
+- 取代先前「YouTube 排最後」的決定。
+- `docs/multiservice/roadmap.md`：第 2 節例外改成「排第 1」，3.2 節 YouTube 移到第 1 列，其他服務順延 1 名。第 5 節「移到最後（YouTube 之前）」刪掉括號。
+- 研究任務 R-youtube 登錄在 backlog，下一個空出的 swe 名額優先給它。
+- REQ-CLR（沒有加密內容的 libav 路徑）的第 1 個里程碑，暫定從 Tubi 改成 YouTube 的一般影片。R-youtube 確認後通知 sa。

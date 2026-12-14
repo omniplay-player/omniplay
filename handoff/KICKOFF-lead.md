@@ -546,3 +546,18 @@ G3-VIDEO（swe-2，最後驗收中）─┬─> G3-SYNC（swe-5）──> G5
   - B3 的 `browse.rs` 也要呼叫 `netinject::init()`。B3 的基底沒有 netinject 的實作，等 B-INJECT 合併後，由 B3 合併 main 時補上，或在 B3-PLAY 補上。
 - 決定 31 的遺漏：`msl.rs` 沒有接 `Scope::Msl`。REQ-PLAY-092 需要它，已補進 G7-PLAY（#21）。
 - 名額 3/3：swe-23 B3（#20）、swe-24 G7-PLAY（#21）、swe-26 B-INJECT（#25）。
+
+### lead 決定 44：B-INJECT PASS、G7-PLAY FAIL、G7-SUBS 派工
+
+- G7-PLAY（PR #26）review FAIL。
+  - 必修 F1：Netflix 串流網址（含簽章 token）會經錯誤訊息寫進 log。
+  - 一起做 S2：關窗時印等待 license 請求結束的提示。
+  - 取捨 1（manifest 取 2 次）接受，由 qa 實測確認。失敗時，G7 第 2 段改成只取 1 次。
+  - 取捨 3（E123 不做重試按鈕）：pm 決定拆出 G7-RETRY（0.3.0，REQ-PLAY-085）。
+- B-INJECT（PR #27）review PASS。platform 在 v0.2.0 切線後依序合併 B1 → B2 → B-INJECT。merge 01526fb 已解決 `netflix.rs` 的衝突（`msl::shared(site)`），B1 合併時可以照這個解法處理。
+- B3（PR #28）review 中（nf-review-pr28）。
+- **G7-SUBS**（issue #29，v0.2.0）派給 swe-27（w1A:p2E），基底 main e5aa2e7。
+  - 工作：決定 19 的字幕預先下載限制。只預先下載 forced、預設語言、預設語言在選單上的前後各 1 條；cache 上限 8 條。
+  - Scope：`ui.rs` 的字幕部分。
+- G7 第 2 段剩下 elst／AAC priming 與 Netflix 效能量測，要改 engine 與 audio，等 G7-PLAY 合併後派。
+- 名額：swe-24 G7-PLAY 修正中、swe-27 G7-SUBS 開發中、swe-23 B3 等 review。

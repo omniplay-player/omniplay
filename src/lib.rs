@@ -3,9 +3,11 @@
 
 pub mod audio;
 pub mod bench;
+pub mod browse;
 pub mod catalog;
 pub mod cdm;
 pub mod engine;
+pub mod events;
 pub mod ffdec;
 pub mod mp4;
 pub mod msl;
@@ -13,6 +15,7 @@ pub mod netflix;
 pub mod netinject;
 pub mod nfsource;
 pub mod player;
+pub mod poster;
 pub mod seek_index;
 pub mod subs;
 pub mod subs_render;

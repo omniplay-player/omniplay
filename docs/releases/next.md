@@ -1,48 +1,50 @@
-**版本：** 0.2.0
-**目標任務：** G6-INDEX TD-AUDIO-STATS G6-SEEK G6-SEEK-FIX G6-UI G6-UI-FIX G7-NET G7-NET2 G7-NET3 TD-UI-REPAINT DEF-X11-FS-POS TD-X11-FS-RAPID G7-PLAY G7-SUBS G7
-**排除：** B0 B1 B2 B3 B-INJECT
+**版本：** 0.3.0
+**目標任務：** B0 B1 B2 B-INJECT B3 B3-PLAY B4 B4-WIRE G7-RETRY TD-AUDIO-SWITCH-GAP TD-SWITCH-END
+**排除：** —
 
-## v0.2.0 範圍
+## v0.3.0 範圍
 
-跳轉與 Netflix 播放：任意位置跳轉、切換音軌（REQ-PLAY-060、061，用 Angel One 驗收）、接 Netflix 播完一集，以及第二次效能量測（REQ-PLAY-101）。
+瀏覽：首頁清單、詳細頁、選集、搜尋、海報快取、從瀏覽頁進入播放、觀看進度回報。另含 E123「重試」按鈕（REQ-PLAY-085）與切換音軌不停頓（TD-AUDIO-SWITCH-GAP）。
 
-- G6 拆成三段（lead 決定 25、30）：G6-INDEX 做索引與 Range 下載；G6-SEEK 在 engine 實作跳轉與切換音軌，用 `test-seek` 驗收；G6-UI 做 ui 接線（issue #14）；G6-SEEK-FIX 處理 G6-SEEK review 建議 1～7（issue #15，lead 決定 37）。G6-UI-FIX 處理 G6-UI review 建議 2、3、4，G6-SEEK-FIX 合併後開（lead 決定 40）。G6-SEEK 已合併（4b5af3d）。
-- TD-FRAGSAMPLE-DUR、TD-TESTAUDIO-BOXES 由 G6-INDEX 處理，不另列目標任務。
-- TD-AUDIO-STATS 列進本版（lead 決定 27）：聲音送 nfnull 後，qa 用程式內統計驗收音訊相關 REQ。它也改 `src/audio.rs`，要在 G6-SEEK 派工前合併。
-- G7 拆出 G7-NET（lead 決定 29）：manifest 解析、HTTP 逾時、xid、Ctrl-C 提早安裝，不碰 engine。G7 再拆出 G7-NET2（lead 決定 34）：G7-NET review 建議 1、2、4、5。再拆出 G7-NET3（lead 決定 36）：license 取得後所有錯誤路徑都 release（E123 風險）。G7 本體等 G6-SEEK-FIX 與 G7-NET3 合併後派工（lead 決定 37）。G7 本體再拆成 G7-PLAY（issue #21，已派）與 G7 第 2 段（elst、字幕預先下載、Netflix 效能量測、Q-VTT-TSMAP，之後再派）（lead 決定 41）。字幕預先下載限制再拆成 G7-SUBS（issue #29，已派）；G7 第 2 段剩 elst／AAC priming 與 Netflix 效能量測，等 G7-PLAY 合併後派（lead 決定 44）。
-- TD-UI-REPAINT 列進本版：G7 的 Netflix 播放 CPU 可能接近 REQ-PLAY-101 的 40% 上限。
-- G7 驗收含：DEF-EXIT-SEGV 條件 2、DEF-CTRLC-UAF 條件 1 與 2（Netflix 部分）、Q-VTT-TSMAP（字幕時間偏移）。
-- DEF-X11-FS-POS 已派工（issue #4，swe-15），列進目標任務：`tools/issue.py merge` 在切線前只接受目標任務。它不擋切線的話，可以在切線前移出目標任務、改列排除。TD-X11-FS-RAPID（issue #8）同理，已派工，列進目標任務。
-- 排除 B0、B1、B2、B3、B-INJECT：目標都是 0.3.0。`issue.py merge` 在本版切線前不接受非目標任務，所以它們預計在切線後才合併；萬一用 `--force` 提前合併，切線時 release.py 會在 release 分支上 revert。還沒合併時，排除不做任何事。
-- 切線條件：上方「目標任務」全部合併到 main。G6-INDEX 已合併（fd7456b）。
-- B0 已 review PASS，但在排除清單上：v0.2.0 切線後才合併到 main（lead 決定 29）。
+- 合併順序（lead 決定 43、45）：B0 → B1 → B2 → B-INJECT → B3。B0 已合併（1c6be4f）。
+- B3-PLAY（issue #32）：同一個視窗內完成「瀏覽 → 播放 → 回到詳細頁」。依賴 B3。
+- G7-RETRY（REQ-PLAY-085）：等 B3-PLAY 做出可嵌入的 Player 後派工，和 B3-PLAY 一起設計 E123 後的畫面，一起用 Netflix 實測（pm 決定，`handoff/KICKOFF-pm.md`）。
+- B4（issue #37）只做協定模組。接到播放路徑的部分是 B4-WIRE，等 B3-PLAY 與 TD-AUDIO-SWITCH-GAP 合併後派工。REQ-BRW-023、050～052、070 在 B4-WIRE 驗收。
+- TD-AUDIO-SWITCH-GAP（issue #36）：切換音軌時時鐘連續，`EventReport` 加 `gap_ms`。review N1（切換目標在片尾之後時切換不會完成）由 TD-SWITCH-END（issue #40）處理。
+- 切線條件：上方「目標任務」全部合併到 main。
+- Netflix 實測需要 qa 申請租約（`handoff/NETFLIX-SESSION.md`）。B3-PLAY、G7-RETRY、B4-WIRE 的 Netflix 驗收儘量排在同一張租約內。
 
 ### 派工順序
 
 ```
-G6-INDEX ───────┬─> G6-SEEK ─┬─> G7
-TD-AUDIO-STATS ─┘             ├─> G6-UI
-TD-UI-REPAINT ────────────────┘   （G6-UI 也等 TD-UI-REPAINT）
-G7-NET ─────────────────────────> G7
+B0 ─> B1 ─> B2 ─> B-INJECT ─> B3 ─> B3-PLAY ─┬─> G7-RETRY
+                                             │
+B4（協定）────────────────────────────────────┼─> B4-WIRE
+TD-AUDIO-SWITCH-GAP ─────────────────────────┘
 ```
-
-- G7 需要使用者準備 Netflix cookie、測試用 title id，並同意 qa 播放 Netflix（`handoff/USER-REQUESTS.md` B 節）。G7 在 G6-SEEK 合併後派工。
 
 ## 已切線
 
 | 版本 | 切線 | 任務 | 狀態 |
 |---|---|---|---|
-| 0.1.0 | `release/v0.1.0`，main `051611e` | G2-AUDIO G4-SUBS DEF-EXIT-SEGV DEF-CTRLC-UAF DEF-CDM-EARLY-DESTROY G3-VIDEO G3-SYNC G4-RENDER G4-FONTMEM G5 G5-FIX | `v0.1.0-rc.1`（`docs/releases/v0.1.0-rc.1.md`），等 qa 用 `nfview-rc`、`nfplay-rc` 實測 |
+| 0.1.0 | `release/v0.1.0`，main `051611e` | G2-AUDIO G4-SUBS DEF-EXIT-SEGV DEF-CTRLC-UAF DEF-CDM-EARLY-DESTROY G3-VIDEO G3-SYNC G4-RENDER G4-FONTMEM G5 G5-FIX | `v0.1.0-rc.1`（`docs/releases/v0.1.0-rc.1.md`），等 qa 實測 |
+| 0.2.0 | `release/v0.2.0` @ `bffb396` | G6-INDEX TD-AUDIO-STATS TD-UI-REPAINT G7-NET DEF-X11-FS-POS G7-NET2 TD-X11-FS-RAPID G6-SEEK G7-NET3 G6-UI G6-SEEK-FIX G6-UI-FIX G7-PLAY G7-SUBS G7-AV G7-SUBS-FIX | `v0.2.0-rc.1`（`docs/releases/v0.2.0-rc.1.md`），`nfview-rc` 指向這版，等 qa 實測 |
 
-- promote 條件：11 項的 qa 報告都寫明 `**版本：** v0.1.0-rc.1`，backlog 狀態是 Done 或 Redo，changelog 有 `## v0.1.0` 段落。main 上的 qa 報告不算。
-- v0.1.0 範圍：用 `nfview test-play` 在 GUI 播放 Sintel：影音同步、字幕、控制列。不含切換音軌與跳 10 秒（移到 0.2.0）。
-- 切線點含 G6-INDEX 的空殼 commit（`4283323`）：`test-index` 指令只回報 not implemented。這不是任務合併，不能排除。只是測試指令，不影響播放。
+- promote 條件：rc 的每個任務都有寫明 `**版本：** <rc>` 的 qa 報告，backlog 狀態是 Done 或 Redo，changelog 有該版段落。main 上的 qa 報告不算。
+- promote 順序：`release.py` 要求舊版號線先出正式版。
+  - v0.1.0-rc.1 的任務清單只有 v0.1.0 的 11 項。v0.2.0-rc.1 的任務清單「相對 開始」，也含 v0.1.0 的 11 項（lead 決定 46）。
+  - pm 計畫：先出 v0.1.0，再出 v0.2.0。v0.1.0 出正式版後，v0.2.0 的下一個 rc 只列 v0.2.0 的 16 項，qa 不必對 v0.2.0 rc 重測 v0.1.0 的 11 項。
+  - `nfview-rc` 已改指 v0.2.0-rc.1。v0.1.0-rc.1 的執行檔在 `/home/foxdie/.local/opt/nfplay/v0.1.0-rc.1/`（`nfview`、`nfplay`）。
+- 修正先進 main，再由 platform 用 `release.py pick` 送進對應的 release 分支。
+- v0.1.0 範圍：用 `nfview test-play` 在 GUI 播放 Sintel：影音同步、字幕、控制列。不含切換音軌與跳 10 秒。
+- v0.2.0 範圍：任意位置跳轉、切換音軌（REQ-PLAY-060、061，用 Angel One 驗收）、接 Netflix 播放（`nfview play`）、字幕預先下載限制、elst 與 AAC priming 對齊、第二次效能量測（REQ-PLAY-101）。E123 只顯示訊息後結束（REQ-PLAY-080），「重試」按鈕在 0.3.0。
+- v0.2.0 的 G7-PLAY qa Netflix 驗收含：DEF-EXIT-SEGV 條件 2、DEF-CTRLC-UAF 條件 1 與 2（Netflix 部分）、Q-VTT-TSMAP，以及 G7-AV 的 REQ-PLAY-101 與 fragment 數、PSS 量測。同一張租約，最多 10 次 license。
 
 ## 後續版號線
 
 | 版本 | 範圍 | 任務 |
 |---|---|---|
-| 0.3.0 | 瀏覽 | B0、B1、B2、B-INJECT、B3、B3-PLAY、B4、G7-RETRY |
+| 1.0.0 | 待定 | 0.3.0 驗收後決定 |
 
 - 瀏覽排在 0.3.0，不直接用 1.0.0。B0 研究可能判定部分功能不可行。1.0.0 等 0.3.0 驗收後再決定。
 - 每條版號線切線後，pm 把 `**版本：**` 改成下一個 MINOR，並更新 `**目標任務：**`。

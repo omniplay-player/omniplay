@@ -36,7 +36,7 @@ pub fn run(args: &[String]) -> Result<()> {
         .map_err(|e| user_error(e, "無法連線到 Netflix，或登入已失效。請檢查網路；仍然失敗時，執行 nfplay login 重新登入。"))?;
     exit_if_interrupted();
     eprintln!("site ok; MSL handshake...");
-    let msl = Arc::new(Msl::handshake(cookies, site).map_err(|e| user_error(e, "無法和 Netflix 建立播放連線。請檢查網路後重新播放。"))?);
+    let msl = Arc::new(Msl::handshake(cookies, nfplay::msl::shared(site)).map_err(|e| user_error(e, "無法和 Netflix 建立播放連線。請檢查網路後重新播放。"))?);
     eprintln!("handshake ok");
     exit_if_interrupted();
     let m = netflix::fetch_manifest(msl.clone(), id, nfplay::DEFAULT_CDM, nfplay::storage_dir())

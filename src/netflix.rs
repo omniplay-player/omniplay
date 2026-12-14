@@ -160,7 +160,7 @@ pub fn play(arg: &str, cdm_path: &str, storage: std::path::PathBuf, mpv_opts: &[
     let cookies = Cookies::load()?;
     let site = Site::fetch(&cookies)?;
     eprintln!("site ok; MSL handshake...");
-    let msl = std::sync::Arc::new(Msl::handshake(cookies, site)?);
+    let msl = std::sync::Arc::new(Msl::handshake(cookies, msl::shared(site))?);
     eprintln!("handshake ok");
     let m2 = msl.clone();
     let (h, n) = player::spawn_cdm(cdm_path.into(), storage, move |c| negotiate(c, &m2, id))?;
@@ -201,7 +201,7 @@ pub fn play(arg: &str, cdm_path: &str, storage: std::path::PathBuf, mpv_opts: &[
 /// of the chosen video stream's first fragment.
 pub fn probe(arg: &str, cdm_path: &str, storage: std::path::PathBuf) -> Result<()> {
     let id = parse_id(arg)?;
-    let msl = Msl::handshake(Cookies::load()?, Site::fetch(&Cookies::load()?)?)?;
+    let msl = Msl::handshake(Cookies::load()?, msl::shared(Site::fetch(&Cookies::load()?)?))?;
     let (h, manifest) = player::spawn_cdm(cdm_path.into(), storage, move |c| {
         c.set_server_certificate(&B64.decode(SERVICE_CERT)?)?;
         let ch = c.license_challenge(&B64.decode(PREINIT_PSSH)?)?;

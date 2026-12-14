@@ -59,4 +59,10 @@
 | macOS 路徑 A（Widevine CDM） | X0-macos | 預期不可行 | lead 決定 65 |
 | LG webOS | X0-webos | 預期不可行 | X0-webos 研究（PR #113） |
 
-原本的裝置數與來源：Android 超過 30 億（Google I/O 2026）、Android TV／Google TV 超過 3 億（Google，2026-05-19）、Fire TV 超過 3 億（Amazon，2026-01）、Tizen 約 2.7 億（Samsung，2023 年底）、webOS 約 2.6 億（LG，2025 年底）。
+原本的裝置數與來源：
+
+- Android：超過 30 億（Google I/O 2026）。
+- Android TV／Google TV：超過 3 億（Google，2026-05-19）。
+- Fire TV：超過 3 億（Amazon，2026-01）。
+- Tizen：約 2.7 億（Samsung，2023 年底）。
+- webOS：約 2.6 億（LG，2025 年底）。

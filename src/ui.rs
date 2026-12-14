@@ -15,7 +15,8 @@
 //! Log lines start with `[ui]` and give the time since start, the action, how it was
 //! triggered (`via=`), and the latency where the action is delayed or asynchronous.
 
-use crate::engine::View;
+use crate::browse::Starter;
+use crate::engine::{Engine, Stopper, View};
 use crate::playreport::{PlayReport, Snapshot};
 use crate::subs;
 use crate::subs_render;
@@ -27,6 +28,7 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -98,11 +100,6 @@ pub struct Config {
 /// Open the playback window and run until it closes (window closed, `Q`, end of play).
 /// The caller stops the engine afterwards.
 pub fn run(view: View, cfg: Config) -> Result<()> {
-    run_reported(view, cfg, None)
-}
-
-/// `run` with progress reports (B4-WIRE): the player ticks `report`; the caller finishes it.
-pub fn run_reported(view: View, cfg: Config, mut report: Option<PlayReport>) -> Result<()> {
     // Low power GPU: the CDM decodes on the CPU, the GPU only converts colour (G3-VIDEO: -17 MiB).
     let mut wgpu_options = egui_wgpu::WgpuConfiguration::default();
     if let egui_wgpu::WgpuSetup::CreateNew(c) = &mut wgpu_options.wgpu_setup {
@@ -125,8 +122,7 @@ pub fn run_reported(view: View, cfg: Config, mut report: Option<PlayReport>) -> 
             // Subtitles and the Chinese menu labels need the CJK font (mapped, not read: G4-FONTMEM).
             subs_render::install_fonts(&cc.egui_ctx);
             let view = view.take().expect("app created once");
-            let mut p = Player::new(view, cfg.take().expect("app created once"), rs, cc.egui_ctx.clone(), is_x11(cc), false);
-            p.report = report.take();
+            let p = Player::new(view, cfg.take().expect("app created once"), rs, cc.egui_ctx.clone(), is_x11(cc), false);
             Ok(Box::new(Standalone(p)))
         }),
     )
@@ -177,6 +173,60 @@ pub enum PlayerState {
     /// Embedded player only: the user went back (`via` = "Esc", "Q") or the play ended
     /// (`via` = "ended"). The caller stops the engine (`Engine::finish`) and drops the player.
     Closed(&'static str),
+    /// Retry after E123 (only after `enable_retry`): the caller drops the player, finishes the
+    /// engine, and only then starts the title again (G7-RETRY).
+    Retry,
+}
+
+/// Least time between two playback starts of the same title, so the retry button cannot send
+/// many license requests (G7-RETRY).
+pub const RETRY_GAP: Duration = Duration::from_secs(10);
+
+/// The retry button of the E123 screen. It sends a new start `RETRY_GAP` after the start of the
+/// failed attempt at the earliest. A press before that arms it: the retry then runs when the
+/// countdown ends (no second request in the gap).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RetryGate {
+    ready_at: Instant,
+    armed: bool,
+}
+
+impl RetryGate {
+    /// `since`: when the start of the attempt that failed began.
+    pub fn new(since: Instant) -> Self {
+        RetryGate { ready_at: since + RETRY_GAP, armed: false }
+    }
+
+    /// The button was pressed: true when the retry runs now; else it is armed.
+    pub fn press(&mut self, now: Instant) -> bool {
+        if now >= self.ready_at {
+            return true;
+        }
+        self.armed = true;
+        false
+    }
+
+    /// Armed and the countdown has ended: the retry runs now.
+    pub fn due(&self, now: Instant) -> bool {
+        self.armed && now >= self.ready_at
+    }
+
+    /// Time left in the countdown, None when it has ended.
+    pub fn left(&self, now: Instant) -> Option<Duration> {
+        let d = self.ready_at.saturating_duration_since(now);
+        (!d.is_zero()).then_some(d)
+    }
+
+    pub fn armed(&self) -> bool {
+        self.armed
+    }
+}
+
+/// The `NFVIEW_UI_SCRIPT` actions not run yet, and their time base: handed from one standalone
+/// player to the next one after a retry, so each action runs once.
+pub struct ScriptState {
+    t0: Instant,
+    items: std::collections::VecDeque<(Duration, String)>,
 }
 
 /// The playback screen of one `engine::View`.
@@ -264,6 +314,10 @@ pub struct Player {
     embedded: bool,
     /// Embedded player: closed, and how.
     closed: Option<&'static str>,
+    /// Retry button on the E123 screen (`enable_retry`); None: no retry (`run`, test commands).
+    retry: Option<RetryGate>,
+    /// The retry was asked for (`PlayerState::Retry`).
+    retrying: bool,
     /// Embedded player: `close` asked to leave fullscreen (see `take_fs_restore`).
     closed_fs: bool,
     /// Progress reports (B4-WIRE), ticked on each pass. The caller finishes them.
@@ -332,6 +386,8 @@ impl Player {
             net_seen: false,
             embedded,
             closed: None,
+            retry: None,
+            retrying: false,
             closed_fs: false,
             report: None,
             seeks: 0,
@@ -345,6 +401,62 @@ impl Player {
         eprintln!("[ui] audio menu: {}", p.title_audio.join(" "));
         p.add_subs(0);
         p
+    }
+
+    /// Show the retry button on the E123 screen (G7-RETRY). `since`: when the start of this
+    /// attempt began (the 10 s gap counts from it). The caller handles `PlayerState::Retry`.
+    pub fn enable_retry(&mut self, since: Instant) {
+        self.retry = Some(RetryGate::new(since));
+    }
+
+    /// Standalone player: the test script actions not run yet (see `ScriptState`).
+    pub fn take_script(&mut self) -> ScriptState {
+        ScriptState { t0: self.t0, items: std::mem::take(&mut self.script) }
+    }
+
+    /// Standalone player after a retry: go on with the script of the player before, and use its
+    /// time base (also for the log times).
+    pub fn resume_script(&mut self, s: ScriptState) {
+        self.t0 = s.t0;
+        self.script = s.items;
+    }
+
+    /// Stopped on E123 and the retry button is on.
+    fn e123(&self) -> bool {
+        self.retry.is_some() && self.view.error().is_some_and(|m| crate::netflix::is_e123_message(&m))
+    }
+
+    /// The retry button (Enter, click): retry now, or arm it until the countdown ends.
+    fn press_retry(&mut self, via: &str) {
+        let now = Instant::now();
+        let Some(g) = &mut self.retry else { return };
+        if g.press(now) {
+            self.start_retry(via, now);
+        } else {
+            let left = g.left(now).unwrap_or_default().as_secs_f64();
+            eprintln!("[ui] t={:.3} retry via={via} armed: runs in {left:.1}s (10 s gap)", self.secs(now));
+        }
+    }
+
+    /// Ask the caller for the retry. Embedded: leave fullscreen first, as `close` (the browse
+    /// page shows "準備播放…").
+    fn start_retry(&mut self, via: &str, now: Instant) {
+        eprintln!("[ui] t={:.3} retry via={via}", self.secs(now));
+        if self.embedded && self.fullscreen {
+            self.toggle_fullscreen("retry");
+            self.closed_fs = true;
+        }
+        self.retrying = true;
+    }
+
+    /// E123 screen, `Esc` or the close button: back (embedded) or close the window.
+    fn leave_error(&mut self, via: &'static str) {
+        if self.embedded {
+            self.close(via);
+        } else {
+            eprintln!("[ui] t={:.3} quit via={via}", self.secs(Instant::now()));
+            self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
     }
 
     fn log_sub_menu(&self) {
@@ -807,6 +919,7 @@ impl Player {
         let pressed = |k: Key| self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k));
         let keys = [Key::Space, Key::K, Key::ArrowUp, Key::ArrowDown, Key::ArrowLeft, Key::ArrowRight, Key::M, Key::F, Key::Escape, Key::C, Key::Q, Key::Enter];
         let hit: Vec<Key> = keys.into_iter().filter(|k| pressed(*k)).collect();
+        let e123 = !hit.is_empty() && self.e123();
         for k in hit {
             if let Some(m) = &mut self.menu {
                 // Menu open: arrows, space and enter only work the menu (REQ-PLAY-071).
@@ -850,6 +963,8 @@ impl Player {
                 Key::F => self.toggle_fullscreen("F"),
                 Key::Escape if self.fullscreen => self.toggle_fullscreen("Esc"),
                 Key::Escape if self.embedded => self.close("Esc"),
+                Key::Escape if e123 => self.leave_error("Esc"),
+                Key::Enter if e123 => self.press_retry("Enter"),
                 Key::C => self.toggle_subs("C"),
                 Key::Q if self.embedded => self.close("Q"),
                 Key::Q => {
@@ -1111,6 +1226,40 @@ impl Player {
         ui.painter().galley(rect.min + Vec2::new(14.0, 8.0), galley, Color32::WHITE);
     }
 
+    /// The E123 message with the retry and close (embedded: back) buttons. While the countdown
+    /// runs, the retry button shows the seconds left and a press arms it.
+    fn draw_e123(&mut self, ui: &mut egui::Ui, msg: &str, now: Instant) {
+        let Some(g) = self.retry else { return };
+        let area = ui.max_rect();
+        let galley = ui.painter().layout(msg.to_string(), FontId::proportional(22.0), Color32::WHITE, area.width() * 0.8);
+        let btn = Vec2::new(170.0, 40.0);
+        let (gap, pad) = (16.0, Vec2::new(16.0, 12.0));
+        let inner = Vec2::new(galley.size().x.max(btn.x * 2.0 + gap), galley.size().y + gap + btn.y);
+        let rect = Rect::from_center_size(area.center(), inner + pad * 2.0);
+        ui.painter().rect_filled(rect, 8.0, Color32::from_black_alpha(200));
+        ui.painter().galley(Pos2::new(rect.center().x - galley.size().x / 2.0, rect.top() + pad.y), galley, Color32::WHITE);
+        let y = rect.bottom() - pad.y - btn.y;
+        let left = g.left(now);
+        let label = match left {
+            Some(d) if g.armed() => format!("{} 秒後重試", d.as_secs_f64().ceil()),
+            Some(d) => format!("重試（{} 秒）", d.as_secs_f64().ceil()),
+            None => "重試（Enter）".to_string(),
+        };
+        let back = if self.embedded { "返回（Esc）" } else { "關閉（Esc）" };
+        let button = |t: &str| egui::Button::new(egui::RichText::new(t).size(18.0));
+        if ui.put(Rect::from_min_size(Pos2::new(rect.center().x - gap / 2.0 - btn.x, y), btn), button(&label)).clicked() {
+            self.press_retry("click");
+        }
+        if ui.put(Rect::from_min_size(Pos2::new(rect.center().x + gap / 2.0, y), btn), button(back)).clicked() {
+            self.leave_error("click");
+        }
+        if let Some(d) = left {
+            // Repaint when the shown second changes (and when the countdown ends).
+            let frac = (d.as_nanos() % 1_000_000_000) as u64;
+            self.ctx.request_repaint_after(if frac == 0 { Duration::from_secs(1) } else { Duration::from_nanos(frac) });
+        }
+    }
+
     fn draw_error(&self, ui: &egui::Ui, msg: &str) {
         let area = ui.max_rect();
         let galley = ui.painter().layout(msg.to_string(), FontId::proportional(22.0), Color32::WHITE, area.width() * 0.8);
@@ -1139,11 +1288,12 @@ impl eframe::App for Standalone {
 impl Player {
     /// One pass: input, video, subtitles, control bar, repaint plan.
     pub fn update(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) -> PlayerState {
-        if self.closed.is_none() {
+        if self.closed.is_none() && !self.retrying {
             self.pass(ui, frame);
         }
         match self.closed {
             Some(via) => PlayerState::Closed(via),
+            None if self.retrying => PlayerState::Retry,
             None => PlayerState::Running,
         }
     }
@@ -1180,7 +1330,10 @@ impl Player {
         let paused_at_tick = self.view.is_paused();
         if let Some(r) = &self.report {
             let v = &self.view;
-            r.tick(Snapshot { position_s: v.position(), paused: v.is_paused(), ended: v.ended(), audio_track: v.audio_track(), seeks: self.seeks });
+            // No position before the first frame: a start seek gives a position before any
+            // play, and an attempt without a license (E123) never shows a frame.
+            let position_s = self.video.video_rect(Rect::ZERO).and(v.position());
+            r.tick(Snapshot { position_s, paused: v.is_paused(), ended: v.ended(), audio_track: v.audio_track(), seeks: self.seeks });
         }
         if let (Some(f), Some(rs)) = (&t.frame, frame.wgpu_render_state()) {
             if self.video.video_rect(Rect::ZERO).is_none() {
@@ -1206,7 +1359,10 @@ impl Player {
         }
         self.run_script(now);
         self.keys();
-        if self.closed.is_some() {
+        if self.retry.is_some_and(|g| g.due(now)) && self.e123() {
+            self.start_retry("countdown", now);
+        }
+        if self.closed.is_some() || self.retrying {
             return;
         }
 
@@ -1214,8 +1370,16 @@ impl Player {
         self.video.paint(ui);
         let net = self.view.net_error();
         if let Some(msg) = self.view.error().filter(|m| net.as_ref() != Some(m)) {
-            // Stopped on an error: keep the window open with the message (REQ-PLAY-083).
-            self.draw_error(ui, &msg);
+            if self.e123() {
+                // E123 with the retry button (G7-RETRY).
+                self.draw_e123(ui, &msg, now);
+            } else {
+                // Stopped on an error: keep the window open with the message (REQ-PLAY-083).
+                self.draw_error(ui, &msg);
+            }
+            if let Some((at, _)) = self.script.front() {
+                self.ctx.request_repaint_after((self.t0 + *at).saturating_duration_since(now));
+            }
             return;
         }
         let vrect = self.video.video_rect(area);
@@ -1332,6 +1496,269 @@ impl Player {
             wait = wait.min(d);
         }
         self.ctx.request_repaint_after(wait);
+    }
+}
+
+// ---- standalone player with retry (nfview play, G7-RETRY) ----
+
+/// A started playback attempt: the engine, its view and the screen settings.
+pub struct Session {
+    pub engine: Engine,
+    pub view: View,
+    pub cfg: Config,
+    /// Progress reports of this attempt (B4-WIRE): the player ticks them; `Retry::finish`
+    /// finishes them.
+    pub report: Option<PlayReport>,
+}
+
+/// Opens the title and starts a new engine (retry after E123). Err: the message for the user.
+pub type Restart = Arc<dyn Fn(&AtomicBool) -> std::result::Result<Session, String> + Send + Sync>;
+/// Finishes an engine and reports it; the `&str` says why.
+pub type Finish = Arc<dyn Fn(Engine, &str) + Send + Sync>;
+
+/// What `run_retry` needs from the command.
+pub struct Retry {
+    /// Title id (for the log).
+    pub id: u64,
+    /// Open the title and start a new engine, on a start worker thread. Checks the cancel flag
+    /// between its steps. Err: the message for the user.
+    pub restart: Restart,
+    /// Stop an engine (`Engine::finish`: threads joined, a held license released once) and
+    /// report it. `via`: why (`retry`, `cancel`, `exit`). Runs on the UI or a worker thread.
+    pub finish: Finish,
+    /// Ctrl-C: the stopper of the engine that plays, None while none plays.
+    pub set_stopper: Box<dyn Fn(Option<Stopper>)>,
+    /// Ctrl-C was pressed.
+    pub interrupted: fn() -> bool,
+    /// A retry start failed: its message for the user (the exit status of the command).
+    pub failed: Box<dyn Fn(&str)>,
+}
+
+/// While a retry starts, check Ctrl-C this often (the handler cannot wake the window).
+const START_POLL: Duration = Duration::from_millis(100);
+
+enum Stage {
+    Playing(Box<Player>, Engine),
+    /// "準備播放…" after a retry; the script goes on to the next player.
+    Starting(Starter<Session>, ScriptState),
+    /// The retry start failed: its message, until the window closes (the script goes on).
+    Failed(String, ScriptState),
+    Done,
+}
+
+/// The player in a window of its own, with the retry after E123: drop the player, finish the
+/// engine and only then start a new one (`browse::retry_work`), as in the browse window.
+struct Retrying {
+    stage: Stage,
+    r: Retry,
+    attempt: u32,
+    /// Start worker threads of cancelled retries; joined before the next start and at the end.
+    pending: Vec<std::thread::JoinHandle<()>>,
+    x11: bool,
+    ctx: egui::Context,
+}
+
+/// Open the playback window of `first` (its start began at `since`) and run until it closes.
+/// The E123 screen has the retry button. Every engine is finished (`Retry::finish`) before this
+/// returns, also the one that plays at the end.
+pub fn run_retry(first: Session, since: Instant, r: Retry) -> Result<()> {
+    let mut wgpu_options = egui_wgpu::WgpuConfiguration::default();
+    if let egui_wgpu::WgpuSetup::CreateNew(c) = &mut wgpu_options.wgpu_setup {
+        c.power_preference = wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::LowPower);
+    }
+    let opts = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default().with_title(first.cfg.title.clone()).with_inner_size([1280.0, 720.0]),
+        wgpu_options,
+        ..Default::default()
+    };
+    let mut init = Some((first, r));
+    let res = eframe::run_native(
+        "nfview",
+        opts,
+        Box::new(|cc| {
+            let (first, r) = init.take().expect("app created once");
+            let Some(rs) = cc.wgpu_render_state.as_ref() else {
+                drop(first.view);
+                (r.finish)(first.engine, "error");
+                return Err(anyhow!("wgpu backend not available").into());
+            };
+            let ai = rs.adapter.get_info();
+            eprintln!("[ui] GPU: {} ({:?}, {:?})", ai.name, ai.device_type, ai.backend);
+            subs_render::install_fonts(&cc.egui_ctx);
+            let mut p = Player::new(first.view, first.cfg, rs, cc.egui_ctx.clone(), is_x11(cc), false);
+            p.enable_retry(since);
+            p.report = first.report;
+            Ok(Box::new(Retrying { stage: Stage::Playing(Box::new(p), first.engine), r, attempt: 1, pending: Vec::new(), x11: is_x11(cc), ctx: cc.egui_ctx.clone() }))
+        }),
+    );
+    // The app was never made (the window did not open): the first engine is still here.
+    if let Some((first, r)) = init.take() {
+        drop(first.view);
+        (r.finish)(first.engine, "error");
+    }
+    res.map_err(|e| anyhow!("eframe: {e}"))
+}
+
+impl Retrying {
+    fn join_pending(&mut self) {
+        for h in self.pending.drain(..) {
+            let _ = h.join();
+        }
+    }
+
+    fn retry(&mut self, now: Instant) {
+        let Stage::Playing(mut p, engine) = std::mem::replace(&mut self.stage, Stage::Done) else { return };
+        let script = p.take_script();
+        drop(p);
+        (self.r.set_stopper)(None);
+        self.join_pending();
+        self.attempt += 1;
+        eprintln!("[play] retry after E123 (attempt {})", self.attempt);
+        let (finish, restart) = (self.r.finish.clone(), self.r.restart.clone());
+        let work = crate::browse::retry_work(engine, move |e| finish(e, "retry"), move |c| restart(c));
+        let finish = self.r.finish.clone();
+        let orphan = move |s: Session| {
+            drop(s.view);
+            finish(s.engine, "cancel");
+        };
+        let wake = self.ctx.clone();
+        let req = crate::browse::PlayReq { id: self.r.id, title: self.r.id };
+        match Starter::spawn(req, now, work, orphan, Arc::new(move || wake.request_repaint())) {
+            Ok(s) => self.stage = Stage::Starting(s, script),
+            Err(m) => self.fail(m, script),
+        }
+    }
+
+    fn fail(&mut self, m: String, script: ScriptState) {
+        eprintln!("[play] retry start failed: {m}");
+        (self.r.failed)(&m);
+        self.stage = Stage::Failed(m, script);
+    }
+
+    /// Esc, Ctrl-C or the window closing while a retry starts: cancel it. A started engine is
+    /// finished by the worker (`orphan`) or here.
+    fn cancel_start(&mut self, via: &str) {
+        if !matches!(self.stage, Stage::Starting(..)) {
+            return;
+        }
+        let Stage::Starting(s, _) = std::mem::replace(&mut self.stage, Stage::Done) else { unreachable!() };
+        eprintln!("[play] retry cancel via={via}");
+        let (arrived, thread) = s.cancel();
+        if let Some(st) = arrived {
+            drop(st.view);
+            (self.r.finish)(st.engine, "cancel");
+        }
+        self.pending.extend(thread);
+    }
+
+    fn poll_start(&mut self, frame: &eframe::Frame) {
+        let Stage::Starting(s, _) = &mut self.stage else { return };
+        let Some(r) = s.poll() else { return };
+        let (since, ms) = (s.since, s.since.elapsed().as_millis());
+        let Stage::Starting(_, script) = std::mem::replace(&mut self.stage, Stage::Done) else { unreachable!() };
+        match (r, frame.wgpu_render_state()) {
+            (Ok(st), Some(rs)) => {
+                // As browse (B3-PLAY review F1): a Ctrl-C whose handler ran before the stopper
+                // was set stopped nothing; it is seen here, and no screen opens.
+                let stopper = st.engine.stopper();
+                if !crate::browse::open_after_start(|| (self.r.set_stopper)(Some(stopper)), self.r.interrupted) {
+                    drop(st.view);
+                    (self.r.finish)(st.engine, "Ctrl-C");
+                    (self.r.set_stopper)(None);
+                    eprintln!("[play] quit via=Ctrl-C");
+                    self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    return;
+                }
+                eprintln!("[play] playing after retry (attempt {}) start_ms={ms}", self.attempt);
+                let mut p = Player::new(st.view, st.cfg, rs, self.ctx.clone(), self.x11, false);
+                p.resume_script(script);
+                p.enable_retry(since);
+                p.report = st.report;
+                self.stage = Stage::Playing(Box::new(p), st.engine);
+            }
+            (Ok(st), None) => {
+                drop(st.view);
+                (self.r.finish)(st.engine, "error");
+                self.fail("wgpu not available".into(), script);
+            }
+            (Err(m), _) => self.fail(m, script),
+        }
+    }
+
+    /// "準備播放…" or the start error. `Esc` or `Q` (also from the test script) or Ctrl-C
+    /// cancels the start and closes the window. Repaints at the next script action and every
+    /// `START_POLL` (Ctrl-C and SIGTERM cannot wake the window).
+    fn wait_screen(&mut self, ui: &mut egui::Ui, now: Instant) {
+        let (msg, script) = match &mut self.stage {
+            Stage::Starting(_, script) => ("準備播放…\nEsc：取消".to_string(), script),
+            Stage::Failed(m, script) => (format!("無法播放：{m}\nEsc：關閉"), script),
+            _ => return,
+        };
+        while script.items.front().is_some_and(|(at, _)| now - script.t0 >= *at) {
+            let (_, a) = script.items.pop_front().unwrap();
+            eprintln!("[ui] t={:.3} script {a}", (now - script.t0).as_secs_f64());
+            match a.strip_prefix("key=").and_then(script_key) {
+                Some(&key) => self.ctx.input_mut(|i| i.events.push(Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE })),
+                None => eprintln!("[ui] script: {a} ignored (no player)"),
+            }
+        }
+        let next = script.items.front().map(|(at, _)| (script.t0 + *at).saturating_duration_since(now));
+        self.ctx.request_repaint_after(next.map_or(START_POLL, |d| d.min(START_POLL)));
+        let area = ui.max_rect();
+        let galley = ui.painter().layout(msg, FontId::proportional(20.0), Color32::WHITE, area.width() * 0.8);
+        let rect = Rect::from_center_size(area.center(), galley.size() + Vec2::new(32.0, 24.0));
+        ui.painter().rect_filled(rect, 8.0, Color32::from_black_alpha(220));
+        ui.painter().galley(rect.min + Vec2::new(16.0, 12.0), galley, Color32::WHITE);
+        let esc = self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape) || i.consume_key(Modifiers::NONE, Key::Q));
+        if esc || (self.r.interrupted)() {
+            let via = if esc { "Esc" } else { "Ctrl-C" };
+            self.cancel_start(via);
+            self.stage = Stage::Done;
+            eprintln!("[play] quit via={via}");
+            self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+}
+
+impl eframe::App for Retrying {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        CLEAR
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let now = Instant::now();
+        self.poll_start(frame);
+        if let Stage::Playing(p, _) = &mut self.stage
+            && p.update(ui, frame) == PlayerState::Retry
+        {
+            self.retry(now);
+        }
+        self.wait_screen(ui, now);
+    }
+
+    /// The window closes: no engine may be left running.
+    fn on_exit(&mut self) {
+        self.end();
+    }
+}
+
+impl Retrying {
+    /// Finish the engine that plays, cancel a start, join the start workers. Runs once more
+    /// from `drop` (eframe may end without `on_exit`); the second run finds nothing to do.
+    fn end(&mut self) {
+        self.cancel_start("exit");
+        if let Stage::Playing(p, engine) = std::mem::replace(&mut self.stage, Stage::Done) {
+            drop(p);
+            (self.r.set_stopper)(None);
+            (self.r.finish)(engine, "exit");
+        }
+        self.join_pending();
+    }
+}
+
+impl Drop for Retrying {
+    fn drop(&mut self) {
+        self.end();
     }
 }
 
@@ -1758,6 +2185,25 @@ mod tests {
         }
     }
 
+    /// AC1: no second start within 10 s of the failed attempt's start; a press in the gap arms
+    /// the button, and the retry runs when the countdown ends.
+    #[test]
+    fn retry_gate_waits_ten_seconds() {
+        let since = Instant::now();
+        let at = |s: f64| since + Duration::from_secs_f64(s);
+        let mut g = RetryGate::new(since);
+        assert!(!g.due(at(11.0)), "not armed: nothing runs by itself");
+        assert_eq!(g.left(at(2.5)), Some(Duration::from_secs_f64(7.5)));
+        assert!(!g.press(at(5.0)), "a press in the gap sends nothing");
+        assert!(g.armed());
+        assert!(!g.due(at(9.999)));
+        assert!(g.due(at(10.0)));
+        assert_eq!(g.left(at(10.0)), None);
+        let mut g = RetryGate::new(since);
+        assert!(g.press(at(10.0)), "after the gap a press retries at once");
+        assert!(!g.armed());
+    }
+
     #[test]
     fn failed_prefetch_of_the_pick_restores() {
         // N2: track 3 is selected, track 1 on screen. Any failed load of 3 (prefetch or
@@ -1795,6 +2241,21 @@ mod tests {
         assert_eq!(loading_msg(langs[2]), loading_msg(langs[5]));
         assert!(n.is_for(5));
         assert!(!n.is_for(2));
+    }
+
+    /// G7-RETRY review F1: the standalone retry uses `browse::open_after_start` as browse does:
+    /// the stopper of the new engine is set before the Ctrl-C check, for both results.
+    #[test]
+    fn retry_start_sets_stopper_before_ctrl_c_check() {
+        for ctrl_c in [false, true] {
+            let log = std::cell::RefCell::new(Vec::new());
+            let open = crate::browse::open_after_start(|| log.borrow_mut().push("stopper"), || {
+                log.borrow_mut().push("check");
+                ctrl_c
+            });
+            assert_eq!(open, !ctrl_c);
+            assert_eq!(*log.borrow(), ["stopper", "check"]);
+        }
     }
 
     #[test]

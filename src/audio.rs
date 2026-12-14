@@ -143,6 +143,9 @@ pub struct SwitchDone {
     pub at: Instant,
     /// How long the clock stood still because the old PCM ran out first.
     pub gap: Duration,
+    /// The new generation ended without a sample to play (the switch target is after the
+    /// end of the stream): the switch completed when the old PCM ran out (TD-SWITCH-END).
+    pub at_end: bool,
 }
 
 /// PCM samples with the generation they belong to and their track language.
@@ -318,7 +321,7 @@ impl ClockAt {
 }
 
 impl Pcm {
-    fn new(cap_frames: usize, stats: bool) -> Self {
+    pub(crate) fn new(cap_frames: usize, stats: bool) -> Self {
         Pcm {
             q: Mutex::new(Queue {
                 s: VecDeque::new(),
@@ -379,16 +382,18 @@ impl Pcm {
             }
             q = self.space.wait_timeout(q, Duration::from_millis(100)).unwrap().0;
         }
+        let q = &mut *q;
+        // The language also from a push with every sample cut: a switch may complete
+        // without a new sample (TD-SWITCH-END).
+        if q.sw.active && q.sw.lang.is_none() {
+            q.sw.lang = lang.cloned();
+        }
         if s.is_empty() {
             return true;
         }
-        let q = &mut *q;
         if q.sw.active {
             if q.sw.start.is_none() {
                 q.sw.start = Some(at_us.map_or(q.head, us_to_frames));
-            }
-            if q.sw.lang.is_none() {
-                q.sw.lang = lang.cloned();
             }
             q.next.extend(s.iter().copied());
         } else {
@@ -443,11 +448,22 @@ impl Pcm {
     }
 
     /// The decoder pushed the last PCM of generation `generation`: a switch to it does not
-    /// wait for `SWITCH_READY_FRAMES` any more.
+    /// wait for `SWITCH_READY_FRAMES` any more. Without a new sample to play, the switch
+    /// completes when the old PCM runs out (`drain`), or now if it ran out already. So after
+    /// this call, no queued PCM means no switch in progress (`Engine::audio_done`).
     pub fn end_gen(&self, generation: u64) {
         let mut q = self.q.lock().unwrap();
         if q.sw.active && q.generation == generation {
             q.sw.ended = true;
+            Self::switch_at_end(&mut q, Instant::now());
+        }
+    }
+
+    /// Complete a switch whose new generation ended without a sample once the old PCM is
+    /// played (TD-SWITCH-END).
+    fn switch_at_end(q: &mut Queue, at: Instant) {
+        if q.sw.active && q.sw.ended && q.next.is_empty() && q.s.is_empty() {
+            Self::switch_now(q, at);
         }
     }
 
@@ -562,7 +578,7 @@ impl Pcm {
     }
 
     /// Callback body with the output latency (None = not available) and the time `now`.
-    fn fill_at(&self, out: &mut [f32], latency: Option<Duration>, now: Instant) {
+    pub(crate) fn fill_at(&self, out: &mut [f32], latency: Option<Duration>, now: Instant) {
         self.callbacks.fetch_add(1, Ordering::Relaxed);
         match latency {
             Some(d) if d > Duration::ZERO => {
@@ -647,6 +663,7 @@ impl Pcm {
             }
         }
         out[done * OUT_CH..].fill(0.0);
+        Self::switch_at_end(q, now + Duration::from_micros(frames_to_us(done as i64) as u64));
         if q.sw.active && done < total && q.sw.gap_at.is_none() {
             q.sw.gap_at = Some(now + Duration::from_micros(frames_to_us(done as i64) as u64));
         }
@@ -661,6 +678,7 @@ impl Pcm {
 
     /// Play the new track from now on (`drain`, at `at`): drop the rest of the old PCM.
     fn switch_now(q: &mut Queue, at: Instant) {
+        let at_end = q.next.is_empty();
         q.s.clear();
         std::mem::swap(&mut q.s, &mut q.next);
         q.marks.clear();
@@ -668,7 +686,7 @@ impl Pcm {
         q.pushed += q.s.len() as u64;
         q.playing = q.sw.lang.take();
         let gap = q.sw.gap_at.map_or(Duration::ZERO, |g| at.saturating_duration_since(g));
-        q.done = Some(SwitchDone { generation: q.generation, at, gap });
+        q.done = Some(SwitchDone { generation: q.generation, at, gap, at_end });
         q.sw = Switch::default();
     }
 
@@ -1014,6 +1032,72 @@ mod tests {
         let (left, _) = capture(&p, t, 1);
         assert_eq!((left[0], left[99], left[100]), (-0.25, -0.25, 0.0));
         assert!(p.switch_done(2).is_some());
+    }
+
+    #[test]
+    fn switch_completes_at_end_without_new_samples() {
+        // TD-SWITCH-END: the switch target is after the end of the stream, so the new
+        // generation ends without a sample. The old PCM plays out, then the switch completes.
+        let (p, en, de) = switching(4_800);
+        let t = Instant::now();
+        let end = p.begin_switch(1);
+        assert!(p.push_at(1, Some(end), &[], Some(&de)), "all samples cut before the target");
+        p.end_gen(1);
+        assert!(p.switch_done(1).is_none(), "the old PCM is still queued");
+        let (left, t1) = capture(&p, t, 5);
+        assert!(left[0] == 0.0 && left[1..].iter().all(|v| *v > 0.0), "the old track plays on");
+        assert!(p.switch_done(1).is_none());
+        // The old PCM runs out at the end of the 10th callback (t + 100 ms).
+        let (left, t2) = capture(&p, t1, 5);
+        assert!(left.iter().all(|v| *v > 0.0));
+        let d = p.switch_done(1).expect("switch done at end");
+        assert_eq!((d.at, d.gap, d.at_end), (t + Duration::from_millis(100), Duration::ZERO, true));
+        assert_eq!(p.track().as_deref(), Some("de"));
+        assert_eq!(p.queued_frames(), 0);
+        assert_eq!(p.played_frames(), 4_800);
+        // Silence after the end; the clock stays.
+        let (left, _) = capture(&p, t2, 2);
+        assert!(left.iter().all(|v| *v == 0.0));
+        assert_eq!(p.played_frames(), 4_800);
+        // A seek back (reset): the new track plays, no state of the switch is left.
+        p.reset(2, 10.0);
+        assert!(p.push_gen(2, &vec![-0.5; 4_800 * OUT_CH], Some(&de)));
+        assert!(!p.push_gen(1, &[0.5; 960], Some(&en)));
+        let (left, _) = capture(&p, t2, 1);
+        assert!(left.iter().all(|v| *v == -0.5));
+        assert_eq!(p.track().as_deref(), Some("de"));
+        assert!(p.switch_done(2).is_none(), "a seek is not a switch");
+        assert_eq!(p.fill_frames(), 4_800 - 480);
+    }
+
+    #[test]
+    fn switch_at_end_after_the_old_pcm_ran_out() {
+        // The old PCM ran out before the new generation ended: the switch completes at
+        // `end_gen`, with the real gap, so no queued PCM means no switch in progress.
+        let (p, _, de) = switching(480);
+        let t = Instant::now() - Duration::from_secs(1);
+        p.begin_switch(1);
+        capture(&p, t, 2); // runs out at t + 10 ms
+        assert!(p.switch_done(1).is_none());
+        // The decoder's last push (flush) is empty: every sample is before the target.
+        p.push_gen(1, &[], Some(&de));
+        let before = Instant::now();
+        p.end_gen(1);
+        let d = p.switch_done(1).expect("switch done");
+        assert!(d.at_end && d.at >= before, "{d:?}");
+        assert!(d.gap >= Duration::from_millis(990) && d.gap == d.at - (t + Duration::from_millis(10)), "{d:?}");
+        assert_eq!(p.track().as_deref(), Some("de"));
+        // New samples all before the play position (dropped), then the end: at end too.
+        let (p, _, de) = switching(9_600);
+        p.begin_switch(2);
+        let (_, t1) = capture(&p, t, 10); // head at 10.1 s
+        p.push_at(2, Some(10_000_000), &vec![-0.5; 2_400 * OUT_CH], Some(&de));
+        p.end_gen(2);
+        let (left, _) = capture(&p, t1, 10);
+        assert!(left.iter().all(|v| *v > 0.0), "the old track plays out");
+        let d = p.switch_done(2).expect("switch done");
+        assert!(d.at_end && d.gap == Duration::ZERO, "{d:?}");
+        assert_eq!(p.queued_frames(), 0);
     }
 
     #[test]

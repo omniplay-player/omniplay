@@ -11,10 +11,10 @@
 | 條件 | 結果 | 證據 |
 |---|---|---|
 | 1 播放中跳轉 | FAIL | 2 次都 `lowload=1`。非 fragment 開頭的 14 筆都 ≤ 3000 ms（最大 2343）。fragment 開頭（96、400、716）6 筆中 2 筆超過 1000 ms：run1 400 → 1139，run2 96 → 1221 |
-| 2 暫停中跳轉 | FAIL | 有效的 1 次（run2，`lowload=1`）：300 → 878、716 → 1336、96 → 543、400 → 334。716 超過 1000 ms。run1 `lowload=0`，run3 播放失敗，2 次都不採用 |
+| 2 暫停中跳轉 | FAIL | 有效的 1 次（run2，`lowload=1`）：300 → 878、716 → 1336、96 → 543、400 → 334。716 超過 1000 ms。run1 `lowload=0`，run3 因 DEF-CDM-PRIVACY 播放失敗，2 次都不採用 |
 | 3 `lowres` 記錄 | PASS | 每次跳轉都有 `seek lowres=on generation N`。播放中跳轉都有 `seek lowres end generation N: back to 1920x818 at pts=...`，切回時間 823.7～4888.0 ms。暫停中連續跳轉時，只有最後 1 次在恢復播放後切回（7712.8 ms，含暫停時間）。Netflix 沒有低解析度軌，記錄 `lowres=off reason=notrack` |
 | 4 回歸 | PASS | main `0409cea`（含 `a84161e`）的 `tools/regress.sh --base <v0.3.0-rc.1 的結果>`：`summary pass=16 diff=0`，`load_max=3.35 lowload=1`。包含 `test-play 30` |
-| 5 CPU、PSS | CPU PASS，PSS 超過 | 有效的 1 次（run1，`lowload=1`，`partial=0`）：`cpu_avg=28.6%`、`pss_avg=326MiB`。上限 40%、300 MiB。修正前的 main 單獨 `test-play` 是 325～326 MiB（TD-PSS-VULKAN 列），沒有變差。run2 `lowload=0`、run3 播放失敗，不採用 |
+| 5 CPU、PSS | CPU PASS，PSS 超過 | 有效的 1 次（run1，`lowload=1`，`partial=0`）：`cpu_avg=28.6%`、`pss_avg=326MiB`。上限 40%、300 MiB。修正前的 main 單獨 `test-play` 是 325～326 MiB（TD-PSS-VULKAN 列），沒有變差。run2 `lowload=0`、run3 因 DEF-CDM-PRIVACY 播放失敗，不採用 |
 | 6 build、test、clippy | PASS | 依 platform 的結果（`docs/test-reports/G6-SEEK-FIX2.md`） |
 
 ### 超過 1000 ms 的原因
@@ -72,8 +72,8 @@
 
 ## 發現
 
-1. **測試內容的 license 暫時沒有金鑰。** ac2 run3（05:19）與 perf run3（約 05:59）開始時都記錄 `seek lowres=off reason=nokey`，之後 `CDM Decrypt status 2 (2 = no key)`，播放停止。06:3x 用同一個執行檔重測 `test-play 15`：`key of the low-resolution file usable`，360 張畫面，0 丟棄。判定為外部 license 服務的暫時問題，不是本修正的缺陷。
-2. **`test-play` 在解密失敗後沒有結束。** perf run3 印出解密失敗後，`test-play 80` 一直沒有結束，到 `tools/headless.sh` 的 1800 秒上限才停（`HEADLESS TIMEOUT 1800 s`，結束碼 124）。同一個錯誤在 `test-seek` 會結束（`playback over (error or limit)`）。播放器在等使用者關閉視窗。無人值守的 `test-play` 必須在錯誤後結束。這個問題不在本任務範圍，請 lead 判斷是否登錄。
+1. **測試內容拿不到金鑰（DEF-CDM-PRIVACY）。** ac2 run3（05:19）與 perf run3（約 05:59）開始時都記錄 `seek lowres=off reason=nokey`，之後 `CDM Decrypt status 2 (2 = no key)`，播放停止。這 2 次用真的 CDM 資料目錄。02:42 起這個目錄有 1 個 `common` 檔，CDM 進入 privacy mode，測試內容的 license 沒有金鑰（`docs/triage/DEF-CDM-PRIVACY.md`）。06:3x 的重測用暫時的 `XDG_DATA_HOME`，結果正常：`key of the low-resolution file usable`，360 張畫面，0 丟棄。不是本修正的缺陷，也不是外部 license 服務的問題（lead 更正，issue #107）。D1-HLS 合併前，qa 的測試內容實測一律用暫時的 `XDG_DATA_HOME`。
+2. **`test-play` 在解密失敗後沒有結束。** perf run3 印出解密失敗後，`test-play 80` 一直沒有結束，到 `tools/headless.sh` 的 1800 秒上限才停（`HEADLESS TIMEOUT 1800 s`，結束碼 124）。同一個錯誤在 `test-seek` 會結束（`playback over (error or limit)`）。播放器在等使用者關閉視窗。無人值守的 `test-play` 必須在錯誤後結束。這個問題不在本任務範圍，lead 已登錄為 DEF-TEST-EXIT。
 
 ## 原始資料
 

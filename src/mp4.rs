@@ -133,21 +133,20 @@ pub fn rewrite_moov(buf: &mut [u8], start: usize, end: usize) -> Result<Option<T
                     Some(&(_, ss, _, se)) => field(buf, ss + 12, 4, se).context("schm")?.try_into().unwrap(),
                     None => *b"cenc",
                 };
-                if let Some(&(_, si, _, se)) = find(&sinf, b"schi") {
-                    if let Some(&(_, ts, _, te)) = find(&children(buf, si + 8, se)?, b"tenc") {
-                        let ver = u8_in(buf, ts + 8, te).context("tenc")?;
-                        let pat = u8_in(buf, ts + 13, te).context("tenc")?;
-                        let iv_size = u8_in(buf, ts + 15, te).context("tenc")?;
-                        if iv_size > 16 { bail!("tenc: IV size {iv_size} > 16"); }
-                        let kid: [u8; 16] = field(buf, ts + 16, 16, te).context("tenc")?.try_into().unwrap();
-                        let mut const_iv = Vec::new();
-                        if iv_size == 0 {
-                            let n = u8_in(buf, ts + 32, te).context("tenc")? as usize;
-                            const_iv = field(buf, ts + 33, n, te).context("tenc")?.to_vec();
-                        }
-                        let (crypt, skip) = if ver >= 1 { ((pat >> 4) as u32, (pat & 15) as u32) } else { (0, 0) };
-                        crypto = Some(TrackCrypto { scheme, kid, iv_size, const_iv, crypt, skip });
+                if let Some(&(_, si, _, se)) = find(&sinf, b"schi")
+                    && let Some(&(_, ts, _, te)) = find(&children(buf, si + 8, se)?, b"tenc") {
+                    let ver = u8_in(buf, ts + 8, te).context("tenc")?;
+                    let pat = u8_in(buf, ts + 13, te).context("tenc")?;
+                    let iv_size = u8_in(buf, ts + 15, te).context("tenc")?;
+                    if iv_size > 16 { bail!("tenc: IV size {iv_size} > 16"); }
+                    let kid: [u8; 16] = field(buf, ts + 16, 16, te).context("tenc")?.try_into().unwrap();
+                    let mut const_iv = Vec::new();
+                    if iv_size == 0 {
+                        let n = u8_in(buf, ts + 32, te).context("tenc")? as usize;
+                        const_iv = field(buf, ts + 33, n, te).context("tenc")?.to_vec();
                     }
+                    let (crypt, skip) = if ver >= 1 { ((pat >> 4) as u32, (pat & 15) as u32) } else { (0, 0) };
+                    crypto = Some(TrackCrypto { scheme, kid, iv_size, const_iv, crypt, skip });
                 }
                 buf[cs + 4..cs + 8].copy_from_slice(b"free");
             }

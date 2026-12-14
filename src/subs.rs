@@ -67,6 +67,83 @@ pub fn parse(text: &str) -> Result<Track> {
     Ok(Track { cues, max_dur })
 }
 
+/// Merge HLS WebVTT segments (in playlist order) into one WebVTT document for `parse`
+/// (D1-HLS, REQ-DSN-025). Each segment's cue times move by its `X-TIMESTAMP-MAP`:
+/// `MPEGTS / 90000 - LOCAL` seconds (0 without the header). A cue that spans a segment
+/// boundary is repeated in each segment; a cue equal to one already taken (same times after
+/// the move, same settings and text) is taken once. A segment that is empty or only has the
+/// header has no cues. `NOTE`, `STYLE` and `REGION` blocks are dropped.
+pub fn merge_segments<S: AsRef<str>>(segments: &[S]) -> Result<String> {
+    let mut out = String::from("WEBVTT\n");
+    let mut seen: Vec<String> = Vec::new();
+    for (i, seg) in segments.iter().enumerate() {
+        let text = seg.as_ref();
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        if text.trim().is_empty() {
+            continue;
+        }
+        let mut blocks = split_blocks(&text);
+        let header = blocks.next().unwrap_or_default();
+        let sig = header.first().copied().unwrap_or("");
+        if !(sig == "WEBVTT" || sig.starts_with("WEBVTT ") || sig.starts_with("WEBVTT\t")) {
+            bail!("subtitle segment {}: not a WebVTT file: missing WEBVTT header", i + 1);
+        }
+        let shift = match header.iter().find_map(|l| l.strip_prefix("X-TIMESTAMP-MAP=")) {
+            Some(m) => timestamp_map(m).ok_or_else(|| anyhow::anyhow!("subtitle segment {}: bad X-TIMESTAMP-MAP {m:?}", i + 1))?,
+            None => 0.0,
+        };
+        for b in blocks {
+            let first = b[0];
+            if ["NOTE", "STYLE", "REGION"].iter().any(|k| is_keyword_block(first, k)) {
+                continue;
+            }
+            let ti = if first.contains("-->") { 0 } else { 1 };
+            let Some(timing) = b.get(ti).filter(|l| l.contains("-->")) else { continue };
+            let Some((s, rest)) = timing.split_once("-->") else { continue };
+            let rest = rest.trim_start();
+            let (e, settings) = rest.split_once([' ', '\t']).unwrap_or((rest, ""));
+            let (Some(s), Some(e)) = (parse_ts(s.trim()), parse_ts(e)) else { continue };
+            let mut cue = format!("{} --> {}", fmt_ts(s + shift), fmt_ts(e + shift));
+            if !settings.trim().is_empty() {
+                cue.push(' ');
+                cue.push_str(settings.trim());
+            }
+            for l in &b[ti + 1..] {
+                cue.push('\n');
+                cue.push_str(l);
+            }
+            if !seen.contains(&cue) {
+                out.push('\n');
+                out.push_str(&cue);
+                out.push('\n');
+                seen.push(cue);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// `MPEGTS:<90 kHz>,LOCAL:<time>` (either order) to the shift in seconds.
+fn timestamp_map(m: &str) -> Option<f64> {
+    let (mut ts, mut local) = (None, None);
+    for kv in m.split(',') {
+        let (k, v) = kv.split_once(':')?;
+        match k.trim() {
+            "MPEGTS" => ts = v.trim().parse::<u64>().ok(),
+            "LOCAL" => local = parse_ts(v.trim()),
+            _ => {}
+        }
+    }
+    Some(ts? as f64 / 90000.0 - local?)
+}
+
+/// Seconds to `hh:mm:ss.ttt` (negative times become 0).
+fn fmt_ts(t: f64) -> String {
+    let ms = (t.max(0.0) * 1000.0).round() as u64;
+    format!("{:02}:{:02}:{:02}.{:03}", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000)
+}
+
 /// Split into blocks of non-empty lines separated by one or more blank lines.
 fn split_blocks(text: &str) -> impl Iterator<Item = Vec<&str>> {
     let mut blocks = Vec::new();

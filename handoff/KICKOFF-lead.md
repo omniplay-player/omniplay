@@ -740,3 +740,18 @@ G3-VIDEO（swe-2，最後驗收中）─┬─> G3-SYNC（swe-5）──> G5
   - 真實帳號 E123 改為選做。使用者確認串流上限並在上限個裝置同時播放後，coordinator 通知 lead，lead 再排 e1、e2。
   - 驗收條件的文字寫的是「先在網頁版播放占住名額」。改不改條件由 pm 與 sa 決定，lead 只提出技術判斷。
 - qa 先恢復 G7-PLAY 原排程（租約到 15:50）。
+
+### lead 決定 53：`docs/workflow/measure.md` 第 7 節「待決定」6 項
+
+來源：PR #76（DOC-MEASURE，head de49524）第 7 節。這裡的「判定量測」指用來判定效能類驗收條件的量測，例如 CPU、記憶體、丟棄畫面、跳轉時間。功能測試不算。
+
+1. **`partial=1`：** 不用來判定 REQ-PLAY-100、101、REQ-BRW-062。`partial=1` 表示程序在量測中結束，樣本數比要求的少。重跑，播放時間加長。結果只記錄在報告裡。
+2. **`lowload.sh` 與 `measure.sh` 的組合：** 播放和量測寫在同一個指令裡，整個交給 `lowload.sh` 執行。這樣等鎖與等 load 的時間不會吃掉播放時間。播放時間 ≥ 啟動等待秒數 + 量測秒數 + 10 秒。`docs/test-reports/B3-PLAY.md` 的「多 15 s 以上」是舊版 `measure.sh` 的注意事項，不再適用。
+3. **`pending=1` 與 `[ui]` 的 `superseded`：**
+   - `[ui] ... seek done` 行的單字 `superseded` 和 `test-seek` 的 `superseded=1` 意思相同，套用決定 47 的 A 類、B 類規則。
+   - `pending=1` 的行（程式結束時事件還沒完成）不計入，也不算 FAIL。`pending=1` 與 B 類合計超過 20% 時整次重跑。
+4. **視窗不可被蓋住：** 不再需要。量測一律經 `tools/headless.sh`，私有顯示上沒有其他視窗。這條只適用於使用者桌面上的手動測試，本專案不在桌面測試。
+5. **`regress.sh` 的 REQ 編號：** 腳本的 `REQ-PLAY-112` 是標錯，要改成 REQ-PLAY-102。`test-play 30` 是回歸比較，不是 REQ-PLAY-102 的驗收（驗收要 60 秒），維持 30 秒。請 pm 登錄 1 個小任務改這行說明。
+6. **負載門檻：** 判定量測一律經 `tools/lowload.sh`，用預設 `--max 4`，不可調高。`lowload=0` 的結果不採用。`--wait` 逾時一直等不到低負載時，照決定 51 通知 coordinator。功能測試不需要 lowload。
+
+後續：pm 判斷是否登錄文件任務，把本決定寫進 `docs/workflow/measure.md`，並移除第 7 節對應的項目。

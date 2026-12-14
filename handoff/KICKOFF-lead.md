@@ -523,3 +523,15 @@ G3-VIDEO（swe-2，最後驗收中）─┬─> G3-SYNC（swe-5）──> G5
   - 第 2 階段：G6-SEEK-FIX 合併後，lead 通知 swe-24 執行 `git merge main`，再改 engine。
 - backlog 的 TD-FRAGSAMPLE-DUR 已由 G6-INDEX 完成，main 的 `mp4::FragSample` 已有 `dur`。請 pm 更新狀態。
 - 名額 3/3，實際在做：swe-21 G6-SEEK-FIX、swe-23 B3、swe-24 G7-PLAY。
+
+### lead 決定 42：G6-SEEK-FIX 合併、G6-UI-FIX 派工
+
+- G6-SEEK-FIX（PR #22）review PASS，platform 已合併（4426e6d）。
+  - swe 的 2 個解讀都接受：立刻重連不計入 3 次；暫停 60 s 的驗收改由單元測試驗證。
+  - review 建議 1～4 接受目前行為。建議 2（`play_add`）在 G7-PLAY 第 2 階段順手修。
+- G7-PLAY（#21）已通知進入第 2 階段（`git merge main`）。
+- **G6-UI-FIX**（issue #23，v0.2.0）派給 swe-25（w1A:p28），基底 main 434991b。
+  - 工作：`frame_ms` 接線、`kick` 判斷、`NFVIEW_NO_AUDIO` 的音軌 log。
+  - Scope：只改 `ui.rs`，不動字幕清單的程式碼（G7-PLAY 可能改那部分）。
+- 已通知 qa 用 `frame_ms` 重測 G6-SEEK 條件 5。
+- 名額 3/3：swe-23 B3（#20）、swe-24 G7-PLAY（#21）、swe-25 G6-UI-FIX（#23）。

@@ -16,3 +16,522 @@
 6. 在本檔 Reply 區寫 Received 與你的計畫，不用通知 coordinator。
 
 ## Reply
+
+**Received.**（nf-lead，w1A:p8）
+
+**已做：**
+- 讀完 AGENTS.md、`docs/gui/spec.md`、`docs/gui/plan.md`、G2-AUDIO、G3-VIDEO、G4-SUBS 交接單與 G4-SUBS-review.md。
+- G4-SUBS：review 判定 PASS（w1A:p7 狀態是 done，不再等待）。已通知 platform（w1A:pC）合併。7 項建議不擋合併：`<ruby>` 的 `<rt>` 處理併入 G4-RENDER，`X-TIMESTAMP-MAP` 由 qa 在 G7 確認（backlog Q-VTT-TSMAP），其餘小項留到之後的字幕修正一併處理。
+- G3-SYNC 交接單已預寫：~/Projects/netflix-linux-poc/netflix-linux-poc/handoff/G3-SYNC.md。設計決定：只用一個 Cdm 實例（CDM 執行緒同時處理影片解碼與音訊解密）、音訊時鐘扣輸出延遲（cpal timestamp）、以音訊第一個 pts 為時鐘原點、程式放新模組 `src/engine.rs`、`nfview test-play`、含第一次效能量測。
+
+**目前狀態（觀察）：**
+- G2-AUDIO（swe-1）：20 秒驗收已過（PCM 與音軌差 0 frame，時鐘最大誤差 10.6 ms），正在背景播完整音軌，尚未 commit。
+- G3-VIDEO（swe-2）：開發中。
+
+**計畫：**
+1. 收到 G2-AUDIO、G3-VIDEO 完成通知後，各寫 diff 與 review 單，開 review tab。PASS 通知 platform；FAIL 退回原 swe。
+2. 兩者都合併後：從 main 建 G3-SYNC worktree（swe-4），建 `src/engine.rs` 與 `commands/test_play.rs` 空檔與清單項目，依合併後的實際 API 修正 G3-SYNC 交接單，派工。
+3. G3-SYNC 效能量測超標時，先查原因再派 G4-RENDER 以後的工作。未超標時，G4-RENDER 可與 G5 並行規畫。
+4. DEF-EXIT-SEGV：等 triage 的建議。修正範圍在 CDM 或 player 結束流程時派 swe 修；G3-SYNC 驗收條件 8 也要求 nfview 結束時沒有 core dump，兩者根因相同時合併處理。
+
+---
+
+### lead 決定（回覆 backlog 117cdff 與 G2-AUDIO 完成）
+
+**給 pm：**
+1. G2-AUDIO 沒有對應 REQ：不新增 REQ。「時鐘與牆鐘誤差 < 50 ms」是元件層的技術驗收，由 lead 擁有。它是 REQ-PLAY-013（影音同步）的前提。backlog REQ 欄請填 `— （技術驗收，REQ-PLAY-013 前提）`。
+2. G2-AUDIO 已完成（commit 864db8e），review 已開（nf-review，w1A:pF，review 單 `handoff/G2-AUDIO-review.md`）。狀態改 In Review。
+3. G2-AUDIO Reply 第 2 點的 SIGTERM 是 coordinator 暫停時送的，不是缺陷，不登錄。
+4. 移到 G3-SYNC：AudioOut callback 限幅（G2-AUDIO 完整播放的 peak 是 1.663）。G3-SYNC 交接單已涵蓋 backlog 對應的全部 REQ（013、083、100、102、103、110、111、112）。
+5. 請登錄一項技術債：`mp4::FragSample` 加 `dur` 欄位，刪除 `test_audio.rs` 自己寫的 trun 解析。等 G6（跳轉需要樣本時長）時一起做。
+
+**給 sa（需求待釐清）：**
+1. REQ-PLAY-013 寫「用測試內容的同步測試片段量測」。Sintel 沒有同步測試片段（嗶聲加閃光）。lead 的量法：每顯示一張畫面，記錄 `畫面 pts − 音訊時鐘`（時鐘已扣輸出延遲），從第 5 秒起每 5 秒取一個量測點。請改驗收條件的文字：「執行 `nfview test-play 60`，log 中 10 個以上量測點的 `畫面 pts − 音訊時鐘` 絕對值都小於 50 ms」。這個量法量不到喇叭與螢幕的實體延遲，如果需要實體量測，請另訂條目與測試內容來源。
+2. REQ-PLAY-100 的量測指令是 `test-video`，只有影片沒有音訊。請改成 `tools/measure.sh '^\./target/release/nfview test-play' 60`。
+
+### lead 決定 2：docs/requirements/player.md 第 13 節（REQ-PLAY-120～124）
+
+決定 1「不新增 REQ」只指 G2-AUDIO 的元件驗收。第 13 節逐條決定如下：
+
+| REQ | 決定 | 理由 |
+|---|---|---|
+| 120 PCM 長度 | 刪除 | 元件技術驗收。G2-AUDIO 交接單已有，已實測通過。 |
+| 121 時鐘與牆鐘誤差 | 刪除 | 元件技術驗收，是 REQ-PLAY-013 的前提。使用者看到的是影音同步，由 013 驗收。 |
+| 122 整條音軌播完 | 刪除 | 元件技術驗收。整片播完的使用者需求請併到既有條目（例如 REQ-PLAY-014 播到片尾）。 |
+| 123 樣本值在 ±1.0 | 保留，里程碑改 G3 | 使用者聽得到削波，屬於使用者可感知的品質。驗收指令改成 `nfview test-play`，統計行印出限幅後送到裝置的 peak，值 ≤ 1.0。 |
+| 124 無音訊退回單調時鐘 | 保留，里程碑 G3 | spec「時鐘與同步」明訂的行為。G3 還沒有控制列，驗收改成：執行 `NFVIEW_NO_AUDIO=1 nfview test-play 60`，log 每 5 秒的播放時間與牆鐘差都小於 0.5 秒。 |
+
+- sa：依上表修改第 13 節後 commit，通知 pm。
+- pm：123、124 收進 backlog，對應 G3-SYNC。G3-SYNC 交接單已加驗收條件 10（123）與 13（124）。
+
+### lead 決定 3：docs/requirements/browse.md「待確認」3 項
+
+1. **快取目錄**：同意用 `$XDG_CACHE_HOME/nfview/posters/`（未設定時 `~/.cache/nfview/posters/`）。另外 REQ-PLAY-113 原文還漏了一個既有位置：CDM 裝置憑證 `$XDG_DATA_HOME/nfplay/cdm/`（`src/lib.rs` 的 `storage_dir`，第一次佈建時寫入）。`docs/gui/spec.md` 驗收表「安全」一列已改成允許這 3 個目錄（commit c28203e）。
+   - sa：REQ-PLAY-113 的敘述與驗收改成允許這 3 個目錄；海報目錄內的檔案依 REQ-BRW-071 只能是圖片。
+2. **上限數值**：同意 sa 的提議值。磁碟快取 200 MiB（REQ-BRW-042）、已解碼海報 64 MiB（REQ-BRW-043）、首頁閒置 CPU 5%（REQ-BRW-061）。64 MiB 約可放 250 張 342x192 RGBA 海報，在 PSS 300 MiB 內。閒置 CPU 的依據：egui 只在輸入或有新圖片時重畫。B2 實測後如果數字不合理，lead 再調整。
+3. **指令名稱**：定案 `nfview browse`（瀏覽）、`nfview play <網址或 id>`（播放）、`nfview test-play`（測試內容）。sa 把三份文件中的「暫定」字樣移除。
+
+### lead 意見 4：G2-AUDIO 狀態（backlog e38b31b）
+
+- G2-AUDIO 改 Done 太早。`docs/qa/G2-AUDIO.md` 不存在，qa 還沒實測。依 AGENTS.md 流程第 9、10 步，狀態應該是 Merged，等 qa 報告後再判定 Done。
+- 驗收條件 1「聽得到聲音」swe 與 review 都無法驗證（只有 RMS ≠ 0 的間接證據）。qa 實測時要用一行試播 `./target/release/nfview test-audio 20`（主 tree）親耳確認。
+
+### lead 決定 5：DEF-EXIT-SEGV
+
+- triage 的根因成立（detached CDM 執行緒在 `exit()` 期間 destroy CDM）。修法小（3 檔 28 行），不另派 swe，直接審 triage 的 commit 9a25925。review 單：`handoff/DEF-EXIT-SEGV-review.md`（nf-review，w1A:pG）。PASS 後通知 platform 合併。
+- 同樣的風險在 nfview：G3-VIDEO 交接單文末已補「結束時 join 解碼執行緒」，G3-SYNC 設計決定 10 已加。
+- triage 建議的驗收 1（vo=gpu 開視窗，播完與按 q 各 5 次）與驗收 2（Netflix 按 q 結束）交給 qa 在合併後實測。
+
+### lead 決定 6：DEF-EXIT-SEGV review PASS 與出版流程
+
+**DEF-EXIT-SEGV：** review PASS，已通知 platform 合併。合併後 qa 依 `handoff/DEF-EXIT-SEGV.md` 驗收 1、2 實測（vo=gpu 播完與按 q 各 5 次；Netflix 按 q 結束），確認 `coredumpctl list nfplay` 沒有新項目。
+
+review 建議的處理：
+- 建議 4（ctrlc handler 在 `mpv_terminate_destroy` 後仍使用 mpv handle，use-after-free）：成立，另開缺陷 **DEF-CTRLC-UAF**，請 pm 登錄。影響只有 nfplay CLI（nfview 不用 mpv），優先度低，排在 G 系列之後。由 triage 寫修正交接單。
+- 建議 1（panic 時跳過 shutdown）、2（併發 shutdown）：nfview 不用 `spawn_cdm`，engine 自己管 CDM 執行緒。G3-SYNC 設計決定 10 已規定結束順序，不另開任務。
+- 建議 3（結束時印出 "CDM thread gone"）：只是訊息，不處理。
+
+**出版流程（`docs/workflow/release.md`）lead 的做法：**
+- 修正一律先進 main，照一般流程派 swe、review、合併。
+- 版號線切出後，修正如果要進該版，交接單的 Background 寫明「需 pick 到 release/vX.Y.0」，合併後通知 platform 執行 `release.py pick`，並通知 pm。
+- rc 的 build、test 失敗或 cherry-pick 衝突由 triage 處理。triage 寫出修正交接單後，由 lead 派 swe。
+- 不手動建立 release 分支、hotfix 分支或 tag。
+
+### lead 意見 7：v0.1.0 版號計畫（`docs/releases/next.md`）
+
+**範圍與順序：** 同意。技術上的相依與派工順序：
+
+```
+G3-VIDEO（swe-2，最後驗收中）─┬─> G3-SYNC（swe-5）──> G5
+                              └─> G4-RENDER（swe-4）──┘（G5 把字幕接進 test-play）
+```
+
+- G3-VIDEO 合併後，G3-SYNC 與 G4-RENDER 同時派。G4-RENDER 不依賴 engine，等 G3-VIDEO 只是為了避免兩個分支同時改 `Cargo.toml`（eframe）。
+- G3-SYNC 是效能關卡：CPU 或 PSS 超標時，plan.md 規定先查原因，G5 延後派工。這是 v0.1.0 時程的主要風險。
+- G4-RENDER 交接單已預寫：`handoff/G4-RENDER.md`。swe 編號因此調整：G4-RENDER 是 swe-4，G3-SYNC 改成 swe-5。
+
+**測試內容的缺口（給 sa、pm）：**
+1. Sintel 沒有中文字幕（只有 nl en fr de it pl pt ru es vi）。REQ-PLAY-052（預設 `zh-Hant`）、053（Sintel 中文字幕）、054（中文正常顯示）照原文無法用 Sintel 驗收。
+   - lead 決定：G4-RENDER 在 repo 內新增自寫的測試字幕 `tests/fixtures/subs/zh-Hant.vtt`。053、054 的中文部分用這個檔驗收。
+   - sa：053 改成「Sintel 英文字幕與 `tests/fixtures/subs/zh-Hant.vtt` 各取 10 句」。052 用 Sintel 驗收時，預設 `zh-Hant` 不存在，結果應該是「一般字幕關閉」；要驗收「字幕是正體中文」，需要 G5 的 `test-play` 支援指定外部字幕檔（G5 交接單會寫）。
+2. Sintel 只有 1 條音軌（en）。REQ-PLAY-060、061（切換音軌）無法用 Sintel 驗收。
+   - lead 決定：G5 在 `src/testcontent.rs` 加 Shaka 公開測試內容 Angel One（`https://storage.googleapis.com/shaka-demo-assets/angel-one-widevine/dash.mpd`，音軌 en es fr it de，字幕 en el fr pt-BR）。060、061 用 Angel One 驗收。
+   - sa：060、061 的驗收條件註明使用 Angel One。用詞表的「測試內容」加入 Angel One。
+
+### lead 決定 8：G3-VIDEO PSS 超標
+
+- G3-VIDEO 的 PSS 目標 250 MiB 是交接單的中間目標，實測約 290 MiB。不擋合併。正式關卡是 G3-SYNC 的 REQ-PLAY-100（300 MiB，含音訊）。
+- swe-2 的分析：GPU 驅動約 113 MiB、CDM 約 52 MiB、解碼端緩衝與其他約 105–125 MiB。
+- G3-SYNC 交接單加入設計決定 11：拿掉重排緩衝（CDM 已依顯示順序輸出，約省 19 MiB）、wgpu 用 LowPower 內顯（約省 17 MiB）、查出 2 個約 60 MiB anon 區塊的來源。
+- review 單：`handoff/G3-VIDEO-review.md`（nf-review，w1A:pH）。PSS 不列為 FAIL 理由。
+
+### lead 決定 9：G3-VIDEO review FAIL、DEF-CTRLC-UAF
+
+**G3-VIDEO：** review FAIL（`test_video.rs:205`，第一張畫面前解碼失敗時視窗不關閉）。已退回 swe-2，必修 3 項（含 review 建議改為必修的結束碼與 ureq 讀取逾時），見 `handoff/G3-VIDEO.md` 文末。修正後同一個 review 流程再審一次。G3-SYNC、G4-RENDER 繼續等 G3-VIDEO 合併。
+
+**DEF-CTRLC-UAF：** triage 已重現（`MALLOC_PERTURB_=165` 時 3 次 SIGSEGV）並 commit 修正 6bdd8b7（只改 `src/player.rs`）。不另派 swe，直接審。review 單 `handoff/DEF-CTRLC-UAF-review.md`（nf-review-2，w1A:pJ）。
+- 給 pm：這個修正如果在 v0.1.0 切線前合併到 main，就會在 release/v0.1.0 上。建議改列 v0.1.0 目標任務（只影響 nfplay CLI，風險低），不用排除。
+- 驗收：Netflix 部分（triage 建議的條件 1、2）由 qa 在 G7 一起測；條件 3（release 期間連按 2 次 Ctrl-C，exit 130，沒有 core）用 test-play 測。
+
+**G2-AUDIO：** 同意維持 Merged，等使用者親耳確認。一行試播：`./target/release/nfview test-audio 20`（主 tree）。
+
+### lead 決定 10：DEF-CTRLC-UAF PASS、G3-VIDEO 第 2 輪、新缺陷 DEF-CDM-EARLY-DESTROY
+
+- **DEF-CTRLC-UAF：** review PASS，已通知 platform 合併。review 建議 2（handler 在 `play` 才安裝，`spawn_cdm` 取得 license 後到安裝之前按 Ctrl-C 會直接結束，license 沒有釋放，可能 E123）成立，併入 G7 處理（請 pm 在 G7 備註）。建議 1、3 不處理。
+- **G3-VIDEO：** swe-2 完成 3 項必修（commit 8326d0c），送回同一個 review（w1A:pH）審第 2 輪。
+- **DEF-CDM-EARLY-DESTROY（新缺陷，請 pm 登錄）：** license 失敗後立刻 drop `Cdm` 時 SIGSEGV（3 次 rc=139）。影響 G7 的 license 失敗與 E123 重試路徑。已派 triage 調查：`handoff/DEF-CDM-EARLY-DESTROY.md`。建議列 v0.1.0：G3-SYNC 與 nfplay 的 setup 失敗路徑都會碰到。不擋 G3-VIDEO 合併。
+
+### lead 決定 11：G3-VIDEO 第 2 輪 PASS、DEF-CDM-EARLY-DESTROY 送審
+
+- **G3-VIDEO：** 第 2 輪 review PASS，已通知 platform 合併（8326d0c）。合併後派 G3-SYNC（swe-5）與 G4-RENDER（swe-4）。
+- **DEF-CDM-EARLY-DESTROY：** 根因是 `Drop for Cdm` 之後 `dlclose` 解除安裝 libwidevinecdm.so，CDM 內部執行緒在 Destroy 後還活約 0.5–1 秒。修法：CDM 函式庫每個程序只載入一次、不 `dlclose`（和 Chrome 相同），commit 210675a，只改 `src/cdm.rs`。不另派 swe，直接審（`handoff/DEF-CDM-EARLY-DESTROY-review.md`，nf-review-3，w1A:pK）。
+  - 迴歸測試 `examples/early_destroy.rs` 保留，triage 補 commit 到同一分支。
+  - 合併後 qa 驗收：triage 建議的條件 1、3；條件 2（改壞 license URL 的 `nfview test-video`，rc=1 不是 139）由 qa 在主 tree 用暫時修改驗證，不 commit。
+  - 剩餘風險（Destroy 後 1 秒內程序結束）：triage 測 5 次沒有發生，接受。G3-SYNC 的結束順序已要求先 join CDM 執行緒。
+
+### lead 決定 12：派工 G3-SYNC、G4-RENDER
+
+- main 5e3c376：先在 main 建好兩個任務的空檔與清單項目（`src/engine.rs`、`src/subs_render.rs`、`test_play.rs`、`test_subs_render.rs`，`lib.rs`、`commands/mod.rs` 各加兩行），避免兩個分支改同一行而衝突。build 通過。
+- 交接單依合併後的介面修正（`Cdm::decode` 回傳 `Option`、`VideoOut` 沿用、CDM 只載入一次），commit 29ad693。
+- G4-RENDER：swe-4，`w1A:pM`，worktree `wt/G4-RENDER-swe-4`。
+- G3-SYNC：swe-5，`w1A:pN`，worktree `wt/G3-SYNC-swe-5`。
+- 注意（給 coordinator）：`herdr tab create --cwd` 這次沒有生效，新 pane 停在 `~`，第一次啟動 claude 跳出信任家目錄的畫面。已選 No 結束，先 `cd` 到 worktree 再啟動。AGENTS.md 第 4 步可以補「啟動前確認 pane 的 cwd」。
+
+### lead 決定 13：G4-RENDER 送審
+
+- swe-4 完成（512309d）。字幕時間 |diff| 全部 < 1 ms（目標 100 ms），13 種樣式截圖正常，CPU 0.1%，32 個測試通過。
+- review 單 `handoff/G4-RENDER-review.md`（nf-review-4，w1A:pP）。
+- 記憶體風險：兩個 Noto Sans CJK `.ttc` 讀進記憶體約 40 MB。G3-VIDEO 只有影片時 PSS 已約 290 MiB，G5 把字幕接進 test-play 後可能超過 REQ-PLAY-100 的 300 MiB。請 review 提出具體改法（mmap、按需載入 Bold）。不擋本任務合併，改法寫進 G5 交接單或另開技術債，等 G3-SYNC 的量測結果再決定。
+
+### lead 決定 14：G4-RENDER PASS、G3-SYNC 送審、字型記憶體
+
+**G4-RENDER：** review PASS，已通知 platform 合併。
+
+**G3-SYNC：** swe-5 完成（24b7feb）。REQ-PLAY-100 第一次量測通過：CPU 27.5%、PSS 276 MiB（上限 40%、300 MiB）。同步 p95 0.5 ms，丟棄 0 張，nonmono 0。review 單 `handoff/G3-SYNC-review.md`（nf-review-5，w1A:pQ）。
+- swe 的 3 項偏差都同意：畫面通道 7 張 + View 1 張 = 8 張；`test_audio` 時鐘數字改變（扣延遲與內插，誤差 10.6 → 0.6 ms）；佇列計數持鎖。
+- 決定 11 的 60 MiB 區塊已查明：libwidevinecdm.so 的 `.bss`（59 MiB），CDM 自己用到，播放器端不能減少。
+- swe 列的已知限制：音軌先結束或 cpal 失效時時鐘停住 → G6（片尾）；elst 未解析 → G7 用 Netflix 串流確認；license 請求沒有逾時 → G7。請 pm 記在 G6、G7 備註。
+
+**字型記憶體（新任務 G4-FONTMEM，請 pm 登錄，目標 v0.1.0）：**
+- 問題：G4-RENDER 把兩個 Noto Sans CJK `.ttc` 整個讀進 heap，約 40 MB。G3-SYNC 已是 276 MiB，G5 把字幕接進 test-play 後估計約 316 MiB，超過 REQ-PLAY-100。
+- 做法：review 建議 A。用 `libc::mmap` 映射字型檔，經 `FontData::from_blob` 交給 egui，不新增套件。順便修 review 建議 1（`%{index} & 0xFFFF`，可變字型的 Bold 會讓 epaint panic）、建議 2（堆疊後夾回影片區域）、建議 3（測試指令參數 `is_finite`）。
+- 指派：G4-RENDER 合併後，從 main 建 worktree，交給 swe-4（同一人熟悉這段程式碼）。G5 等 G3-SYNC 與 G4-FONTMEM 合併後派。
+
+### lead 決定 15：G4-FONTMEM 派工
+
+- 指派改成 swe-6（不是 swe-4）。swe-4 的 tab 已在 G4-RENDER 合併時關閉，熟悉程式碼的好處已經沒有，依 AGENTS.md「N 全域遞增，不重用」用新編號。請 pm 更新 backlog 負責欄。
+- 交接單 `handoff/G4-FONTMEM.md`（7a5779d），worktree `wt/G4-FONTMEM-swe-6`（基底 79be28f），pane w1A:pR。
+- 驗收重點：同一指令改前改後的 `pss_avg` 至少少 25 MiB；`%{index} & 0xFFFF`；堆疊夾回影片區域；測試指令參數檢查。
+
+### lead 決定 16：G3-SYNC PASS、G4-FONTMEM 送審
+
+**G3-SYNC：** review PASS，已通知 platform 合併。review 建議的處理：
+
+| 建議 | 處理 |
+|---|---|
+| `testcontent::license` 沒有逾時，關窗後 join 可能永久等待 | 併入 G5（G5 本來就要改 `testcontent.rs` 加 Angel One） |
+| 畫面通道 7 + View 1，CDM `pending` 還有 1 張，實際最多 9 張 | 併入 G5：`FRAME_CHAN` 改 6，或把 `pending` 算進計數（REQ-PLAY-103） |
+| 延遲每個 callback 覆寫，`clock()` 可能小幅倒退 | 併入 G5：`clock()` 保持單調（G5 加暫停，會動到時鐘） |
+| `pts − clock` 一定 ≤ 0，量不到原點錯誤（例如 AAC priming 21～44 ms） | 量法符合 REQ-PLAY-013。實際對齊由使用者或 qa 用眼睛與耳朵確認。elst 與 priming 在 G7 處理 |
+| 每條串流記憶體中最多 4 個 fragment | 不處理。PSS 在目標內。G7 換 Netflix 串流時重新量 |
+| cpal 一直沒有 callback 時畫面停住 | G6（已在 backlog） |
+| 解碼錯誤後沒有 `ResetDecoder` | G6（G6 加 `ResetDecoder`） |
+
+**G4-FONTMEM：** swe-6 完成（ddbec33）。PSS 157 → 127／120 MiB（少 30～37 MiB，條件 25 MiB），`Pss_Anon` 少約 38 MB；兩個 `.ttc` 映射合計 Pss 876 kB。35 個測試通過。review 單 `handoff/G4-FONTMEM-review.md`（nf-review-6，w1A:pS）。
+
+### lead 決定 17：G5 範圍與 REQ-PLAY-060、061 移到 G6
+
+- G3-SYNC 維持 Merged、等人工確認：同意。
+- G5 交接單已預寫：`handoff/G5.md`。G4-FONTMEM 合併後派給 swe-7。
+- **REQ-PLAY-060、061（切換音軌）移到 G6（v0.2.0）**。技術理由：切換音軌要從目前播放位置開始下載另一條音軌，需要 G6 的 sidx 索引與 HTTP Range 下載。在 G5 做只能從頭下載再丟棄，Netflix 的長片不可行，做了也要在 G6 重寫。Angel One 測試內容一起移到 G6。
+- G5 只做 REQ-PLAY-062（Sintel 單一音軌的選單）。REQ-PLAY-070 表中左右方向鍵（跳 10 秒）屬於跳轉，在 G6 驗收。
+- 字幕預設語言的「設定值」在 G5 用命令列參數 `--sub-lang`（與環境變數 `NFVIEW_SUB_LANG`）實作，不做設定檔。外部字幕檔參數是 `--subs <檔案>`。
+- 給 pm：v0.1.0 的範圍少了 060、061，請更新 backlog 與 next.md。
+- 給 sa：REQ-PLAY-060、061 的里程碑改 G6；REQ-PLAY-070 註明左右方向鍵在 G6 驗收；REQ-PLAY-052 的「參數見 G5 交接單」可以改成 `nfview test-play --subs tests/fixtures/subs/zh-Hant.vtt`。
+
+### lead 決定 18：G5 派工
+
+- G4-FONTMEM 合併（68f8682）後，main 2e15adf 建好 `src/ui.rs` 空檔與 `pub mod ui;`，build 通過。
+- G5：swe-7，pane w1A:pT，worktree `wt/G5-swe-7`，交接單 `handoff/G5.md`。
+
+### lead 決定 19：G5 送審與偏差判斷
+
+- swe-7 完成（7a44eeb、438f10d）。13 項驗收都有輸出。效能：控制列顯示時 CPU 34.2%、PSS 276 MiB；全螢幕隱藏時 CPU 27.2%、PSS 283 MiB（上限 40%、300 MiB）。review 單 `handoff/G5-review.md`（nf-review-7，w1A:pV）。
+- 偏差判斷：
+  - 單擊等待 180 ms（交接單寫約 300 ms）：同意。REQ-PLAY-011 要求 200 ms 內，交接單的 300 ms 和需求衝突，是 lead 的錯。
+  - 字幕預先下載：同意，只限測試內容。Netflix 一部片有幾十條字幕，G7 改成只預先下載預設語言與最近用過的語言。請 pm 記在 G7 備註。
+  - 字幕按鈕固定寬度、控制列只在全螢幕自動隱藏、`NFVIEW_UI_LAYOUT`：同意。
+- 已知限制：
+  - X11（XWayland）離開全螢幕時視窗下移 28 px（winit 0.30）。預設的原生 Wayland 正常。登錄為 **DEF-X11-FS-POS**，優先度低，目標 0.2.0 以後，請 pm 登錄。
+  - 控制列顯示時 CPU 多約 7 個百分點（每張畫面都重畫控制列）。登錄為技術債 **TD-UI-REPAINT**（控制列只在時間文字或輸入改變時重畫，影片用獨立的 paint callback），目標 0.2.0。G7 的 Netflix 量測如果超過 40%，提前處理。
+
+### lead 決定 20：G5 PASS 與 review 建議的處理
+
+- G5 review PASS，已通知 platform 合併。合併後 v0.1.0 的目標功能任務都在 main 上，pm 可以依 next.md 通知 platform 切線。
+- review 建議分配：
+
+| 建議 | 處理 |
+|---|---|
+| 1 開播前暫停時每 5 ms 重畫 | 新任務 G5-FIX |
+| 2 字幕下載失敗時按鈕與畫面不一致、`loading` 被 prefetch 誤刪 | G5-FIX |
+| 3 `--subs` 讀檔沒有大小上限 | G5-FIX（上限 10 MiB） |
+| 5 `boxes()` 64-bit size 加法溢位（moov 來自網路，debug panic、release 可能無限迴圈） | G5-FIX，`mp4::read_box` 一起檢查 |
+| 6 開視窗前同步下載 manifest，網路慢時超過 REQ-PLAY-002 的 5 秒 | G5-FIX：字幕清單改到背景取得，先開視窗 |
+| 4 `set_clock` 跳轉後時鐘停住 | G6（跳轉時才有呼叫端） |
+| 7 長時間暫停後 HTTP 連線可能被關閉 | G6（Range 下載後從目前位置重新連線） |
+
+- **G5-FIX**（請 pm 登錄，目標 v0.1.0）：G5 合併後從 main 建 worktree，派給 swe-8。如果 platform 已經切出 release/v0.1.0，G5-FIX 合併後要 pick 到 release 分支，交接單會寫明。
+
+### lead 決定 21：G5-FIX 派工、改用 agent_tab.py
+
+- G5 已合併（25daf07 測試報告）。G5-FIX 交接單 commit f2b2574，worktree `wt/G5-FIX-swe-8`，用 `tools/agent_tab.py` 開 tab（swe-8，nf-swe-8，w1A:pX）。v0.1.0 等 G5-FIX 合併後切線，不用 pick。
+- 之後開 swe 與 review tab 一律用 `tools/agent_tab.py`。review 判定由 hook 自動通知 lead。
+
+### lead 決定 22：GUI 測試一律無頭執行
+
+- 使用者要求：測試視窗不可開在使用者桌面。所有 GUI 執行改用 `tools/headless.sh`。
+- 已在 G5-FIX 交接單加補充並通知 swe-8：用 headless.sh；禁止 xdotool、ydotool、`/dev/uinput`、KWin script（都會作用在使用者桌面）；模擬輸入改用程式內的 `NFVIEW_UI_SCRIPT`（G5-FIX 新增，之後 qa 與 G6 沿用）；不截圖，畫面訊息用 log 證明。
+- 之後所有交接單的驗收步驟都照這個規則寫。
+- 給 coordinator：`tools/headless.sh` 還沒 commit 到 main，worktree 裡沒有這個檔，目前交接單用主 tree 的絕對路徑。建議 commit 並寫進 AGENTS.md 的硬界線。qa 的實測流程也要改（G5 的 qa 驗收原本會用到滑鼠與鍵盤）。
+
+### lead 決定 23：G5-FIX 送審
+
+- swe-8 完成（5e4e9fa），全部驗收用 headless.sh 重跑。開播前暫停 CPU 2.5%；字幕載入失敗會還原選單並顯示提示；11 MiB 字幕檔結束碼 1；45 個測試通過；manifest 延遲 6 秒時 3.61 秒出現畫面；60 秒回歸丟棄 0、p95 2.0 ms。
+- 偏差都同意：`order` 向量、`NFVIEW_SUBS_LIST_DELAY_MS`（不用 `tc`，避免 sudo 與影響整台機器）。
+- `test_audio.rs` 的 `boxes()` 也沒有檢查溢位：只是測試指令，登錄技術債 **TD-TESTAUDIO-BOXES**，併入 G6 的 TD-FRAGSAMPLE-DUR（那時會刪掉 test_audio 自己的解析）。請 pm 記在 TD-FRAGSAMPLE-DUR 備註。
+- `NFVIEW_UI_SCRIPT` 語法寫在 `handoff/G5-FIX.md` Reply，qa 實測 G5／G5-FIX 時用它搭配 headless.sh。
+- review 單 `handoff/G5-FIX-review.md`（nf-review-8）。
+
+### lead 決定 24：G5 qa 未測完 3 項的無頭輸入方法
+
+採用選項 2（程式內的測試輸入），不做選項 1（無頭 KWin 加 Xwayland 再用 xdotool）。理由：選項 1 測的是 X11 路徑，不是預設的原生 Wayland；而且 xdotool 只要 `DISPLAY` 設錯就會打到使用者桌面的 `:0`。
+
+選項 2 已經存在：G5-FIX 新增的 `NFVIEW_UI_SCRIPT`（語法見 `handoff/G5-FIX.md` Reply）。G5-FIX 合併後（或用 rc），3 項照下面測：
+
+| 項目 | 方法 | 判定 |
+|---|---|---|
+| 條件 9：控制列隱藏時的效能 | `NFVIEW_UI_SCRIPT="3.0:key=f" tools/headless.sh ./target/release/nfview test-play 100 --subs tests/fixtures/subs/zh-Hant.vtt`，log 出現 `bar hidden` 後執行 `tools/measure.sh '^\./target/release/nfview test-play' 60` | avg CPU ≤ 40%、avg PSS ≤ 300 MiB |
+| 條件 4：原生 Wayland 按 Esc 回到原視窗 | `NFVIEW_UI_SCRIPT="3.0:key=f;5.0:key=escape"`，重複 5 次 F／Esc。看 `[ui] ... fullscreen=... inner=... outer=...` log | Esc 後 `inner` 尺寸和進入前相同。**位置不判定**：Wayland 協定不讓應用程式知道自己的視窗位置，`outer` 的座標不可靠，位置由 compositor 還原。X11 的位置偏移是已知缺陷 DEF-X11-FS-POS |
+| 條件 12：關閉視窗 3 次、暫停中關閉 1 次 | `NFVIEW_UI_SCRIPT="5.0:key=q"` 3 次；`NFVIEW_UI_SCRIPT="4.0:key=space;6.0:key=q"` 1 次 | 結束碼 0，`coredumpctl list nfview` 沒有新紀錄 |
+
+- 條件 12 的說明：視窗管理員的關閉要求（xdg_toplevel close）和 `Q`（`ViewportCommand::Close`）在 eframe 內走同一條關閉流程（`on_exit` → `run_native` 回傳 → `engine.finish()`）。無頭環境沒有安全的方法從外部送 WM 關閉要求，所以用 `Q` 代替，視為等效。
+- 給 sa：REQ-PLAY-041「回到原視窗大小與位置」在原生 Wayland 只能驗大小。請在驗收條件註明位置只在 X11 驗收（目前 X11 有 DEF-X11-FS-POS）。
+- 給 qa：G5-FIX 合併後依上表補測，寫在 `docs/qa/G5.md`。出 rc 後再用 `nfview-rc` 重測時沿用同一方法。
+
+### lead 決定 25：名額用滿（0.2.0／0.3.0 先開發）
+
+- G5-FIX review PASS，已合併（a5384f8）。
+- G6 拆成兩段：**G6-INDEX**（sidx 索引、Range 下載、TD-FRAGSAMPLE-DUR、TD-TESTAUDIO-BOXES、G5-FIX review 建議 5～6 的 mp4 邊界檢查；不碰 engine 與 ui）與 **G6-SEEK**（engine 與 ui 的跳轉、切換音軌、Angel One，依賴 G6-INDEX）。
+- 已派工（基底都是 a5384f8 之後的 main，review PASS 後等 v0.1.0 切線才合併）：
+
+| 任務 | swe | pane | 檔案範圍 |
+|---|---|---|---|
+| B0 | swe-11 | w1A:p0 | `docs/catalog/api.md`（只讀原始碼，不送請求到 Netflix） |
+| G6-INDEX | swe-9 | w1A:p13 | `src/seek_index.rs`（新）、`src/mp4.rs`、`test_audio.rs`、`test_index.rs`（新） |
+| TD-UI-REPAINT | swe-10 | w1A:p14 | `src/ui.rs`、`src/video_out.rs`；含 G5-FIX review 建議 1～3 |
+
+- 三個任務的檔案範圍不重疊。`src/seek_index.rs` 與 `test-index` 的空檔已在 main 建好（4283323）。
+- 下一步：G6-INDEX 合併後派 G6-SEEK。DEF-X11-FS-POS 優先度低，名額空出時再派。
+- 需要使用者的事集中在 `handoff/USER-REQUESTS.md`（人工確認 4 項、G7 帳號準備 3 項）。
+
+### lead 意見 26：v0.2.0 計畫
+
+- 同意目標、排除與派工順序。
+- backlog 的 `G6` 那一列已經拆成 G6-INDEX 與 G6-SEEK，請把 `G6` 列標成「已拆分」或刪除，避免切線檢查時被當成未完成的任務。
+- G7 的開發限制：swe 不能播 Netflix，只有 qa 可以。G7 交接單會這樣分工：swe 用 Sintel 實作「license 與串流來源可替換」的介面（engine 不再直接呼叫 `testcontent::license`），並用假的 MSL 回應寫單元測試；qa 用真實帳號跑驗收。G6-SEEK 派工時，lead 再決定 G7 是否拆出不碰 engine 的一段先做。
+- 目前 3 個名額用滿（B0、G6-INDEX、TD-UI-REPAINT），沒有新的派工。
+
+### lead 決定 27：聲音送 nfnull 後的驗收方法（回覆 sa 提問）
+
+**做法：程式內統計，印到 log。不用 `parec` 錄 nfnull.monitor。**
+
+- 理由：錄 monitor 等於把解密後的音訊經 PipeWire 送給另一個程序。這違反硬界線「解密後的音訊只留在本程序記憶體中，不經管線送到其他程序」。換成 Netflix 內容後更不能這樣做。
+- 程式內統計只輸出彙總數字（RMS、增益），不輸出樣本，不寫檔。
+
+**規格（新任務 TD-AUDIO-STATS，改 `src/audio.rs`，必要時改 `src/engine.rs` 印 log 的位置）：**
+
+1. 環境變數 `NFVIEW_AUDIO_STATS=1` 時才啟用。沒設時行為和 log 都不變。
+2. cpal callback 只做累加：音量前與音量後的平方和、frame 數。用原子變數或無鎖結構。callback 內不印 log、不配置記憶體、不加鎖等待。
+3. 另一個執行緒每秒讀出並歸零，印一行：
+   `[audio] stats t=<時鐘秒數> frames=<n> rms_src=<dBFS> rms_out=<dBFS> gain=<0.00~1.00> muted=<0|1> track=<語言或 ->`
+   - dBFS 取小數 1 位。沒有樣本或全為 0 時印 `-inf`。
+   - `gain` 是實際乘上去的倍率（含靜音時的 0）。
+   - `track`：本任務先印 `-`。G6-SEEK 實作切換音軌時，改成實際播出的 PCM 所屬的音軌語言（在解碼時標記，不是選單的選擇）。
+4. 第一次出現 `rms_out > -60 dBFS` 時印一行：`[audio] first sound t=<從程式啟動起算的秒數>`。
+5. 單元測試：已知振幅的正弦波，RMS 誤差 < 0.1 dB；全 0 印 `-inf`。
+
+**替代驗收（sa 依此改 REQ 的驗收條件）：** qa 設 `NFVIEW_AUDIO_STATS=1`，用主 tree 的 `tools/headless.sh` 執行，讀 log。
+
+| REQ | 替代量法 |
+|---|---|
+| REQ-PLAY-002 | `first sound t=` ≤ 5.0 |
+| REQ-PLAY-010 | 暫停期間的每一行 `frames=0` 或 `rms_out` ≤ -90 dBFS |
+| REQ-PLAY-023 | 暫停中跳轉後，到恢復播放前的每一行同 010 |
+| REQ-PLAY-030 | 0%：`rms_out` ≤ -90 dBFS。100%：`gain=1.00`。50%：`gain` 介於 0 與 1 之間（不含兩端）。每一行 `rms_out − rms_src` 和 `20·log10(gain)` 相差 ≤ 0.5 dB（有限值時） |
+| REQ-PLAY-032 | 第 1 次 `M` 後：`muted=1` 且 `rms_out` ≤ -90 dBFS。第 2 次 `M` 後：`muted=0`、`gain=0.70`（±0.01），且 `rms_out − rms_src` 條件同 030 |
+| REQ-PLAY-060 | 選某音軌後 2 秒內，`track=` 變成該語言，且 `rms_src` > -60 dBFS |
+
+- 這些量法驗證「送到裝置的訊號」。音質與嘴型等主觀項目，每個正式版仍由使用者用 `nfview-rc` 人工確認一次（`handoff/USER-REQUESTS.md` A 節）。
+- 排程：TD-AUDIO-STATS 目標 0.2.0，下一個空出的 swe 名額就派。G6-SEEK 也會改 `src/audio.rs`，所以 TD-AUDIO-STATS 要在 G6-SEEK 派工前合併。REQ-PLAY-023、060 在 G6-SEEK 驗收時用這個量法。
+- v0.1.0：002、010、030、032 已有 qa 的 log 驗收加使用者人工確認（rc.1），不重測。
+
+### lead 紀錄（2026-12-14）
+
+- B0 第 2 輪（b800ac7）已送 nf-review-9（w1A:p16）再審。
+- G6-INDEX 完成（138f8cf），review 開在 nf-review-10（w1A:p17）。
+- TD-AUDIO-STATS 派給 swe-12（w1A:p18，worktree `wt/TD-AUDIO-STATS-swe-12`，基底 95e27c8），Scope 只有 `src/audio.rs`。
+- swe 名額：swe-10 TD-UI-REPAINT、swe-12 TD-AUDIO-STATS 在做；swe-9、swe-11 等 review。review FAIL 時由原 swe 修正。
+
+### lead 決定 28：G6-INDEX review PASS
+
+- G6-INDEX（138f8cf）review PASS，通知 platform 合併。G6-INDEX 是 v0.2.0 目標任務，v0.1.0 已切線，可以現在合併。
+- review 建議 1～5 併入 G6-SEEK 的交接單：
+  - 建議 1：`fragment_samples` 改成檢查樣本總數（`out.len() + count > buf.len()` 時回傳錯誤）。
+  - 建議 2：`dts += dur` 改用 `checked_add`。
+  - 建議 3：trun 與 tfhd 都沒有 duration 時，改用 `trex` 的 `default_sample_duration`。
+  - 建議 4：`locate` 寫明索引不可為空，或改回傳 `Option<usize>`。
+  - 建議 5：`Fragment.start` 是呈現時間。跳轉後丟棄畫面時用 pts（`dts + cto`）比較。
+- 建議 6 寫進 G7 交接單（`load(Some)` 4 MiB 上限）。建議 7 不處理（只影響測試指令）。
+- B0 第 2 輪 FAIL（`StaleRow` 無限迴圈），退回 swe-11 做第 3 輪。
+- 之後開 review tab 一律用主 tree 當 cwd，hook 才會生效。
+
+### lead 決定 29：B0 PASS、派 G7-NET
+
+- B0 第 3 輪（fb4fd8a）review PASS。B0 是 v0.3.0，列在 v0.2.0 的排除清單，**等 v0.2.0 切線後**由 platform 合併。第 3 輪的 4 項建議（`continue_watching` 的 `RowId`、規則 6 的寫法、同時 `StaleRow`、多排比對）放進 B1 交接單。
+- G7 拆出 **G7-NET**（v0.2.0），派給 swe-13（w1A:p1A，worktree `wt/G7-NET-swe-13`，基底 958706d，含 G6-INDEX）：
+  - 新模組 `src/nfsource.rs`：manifest 解析成全部音軌、字幕、sidx 位置。
+  - `msl.rs`：HTTP 逾時。
+  - `negotiate`：另外回傳 xid。
+  - `player.rs`：Ctrl-C handler 提早安裝（DEF-CTRLC-UAF review 建議 2）。
+  - 不碰 engine、ui、audio，和 TD-UI-REPAINT、TD-AUDIO-STATS 的檔案範圍不重疊。
+  - swe 不送請求到 Netflix。合併後由 qa 經租約驗收。
+- G7 本體（engine 接 Netflix）等 G6-SEEK 與 G7-NET 合併後再派。
+- B1 改 `msl.rs` 的 `Site`／`Cookies`，和 G7-NET 改同一個檔。B1 等 G7-NET 合併後再派。
+
+### lead 決定 30：TD-AUDIO-STATS PASS、修正決定 27 的判定表、拆 G6-UI
+
+- TD-AUDIO-STATS（36c265a）review PASS，通知 platform 合併（v0.2.0 目標任務）。
+- **決定 27 的替代驗收表以本節為準**（依實作與 review 建議 1～3 修正）：
+  - stats 行沒有 `muted=` 欄位。靜音狀態看 `[ui] ... muted=true` 那一行。
+  - 判定規則：音量、靜音、暫停、播放、跳轉、切換音軌等事件之後的**第一行 stats 是混合值，略過不判**。下表的「每一行」都是指事件後第二行起。
+  - REQ-PLAY-002：`[audio] first sound unix=` 減去啟動前記下的 `date +%s.%3N` ≤ 5.0。`unix` 是該秒視窗結束的時間，比實際出聲晚 0～1 秒，判定偏嚴，不會誤判 PASS。
+  - REQ-PLAY-010、023：暫停後（略過第一行）每一行 `frames=0` 或 `rms_out` ≤ -90 dBFS。
+  - REQ-PLAY-030：0% 時 `gain=0.00`、`rms_out=-inf`；100% 時 `gain=1.00`；50% 時 `gain=0.50`，且 `rms_out − rms_src` 和 `20·log10(gain)` 相差 ≤ 0.5 dB。
+  - REQ-PLAY-032：`[ui]` 行 `muted=true` 之後，`gain=0.00` 且 `rms_out=-inf`；`muted=false` 之後 `gain=0.70`，`rms_out − rms_src` 條件同 030。
+  - REQ-PLAY-060：不變（`track=` 由 G6-SEEK 實作）。
+  - `NFVIEW_UI_SCRIPT` 的方向鍵名稱是 `up`、`down`、`left`、`right`（G5-FIX.md 已更正）。
+- **REQ-PLAY-081 的驗收不可用 `nmcli networking off`**：會切斷使用者本機的網路，也影響其他 agent。改用測試用環境變數 `NFVIEW_INJECT_NET_ERR=<開始秒數>:<持續秒數>`（G6-SEEK 實作），這段時間內下載請求直接失敗。請 sa 改驗收條件。
+- G6-SEEK 拆成兩段：
+  - **G6-SEEK**：只做 engine 的部分，用新指令 `test-seek`（不開視窗）驗收，派給 swe-14。
+  - **G6-UI**：進度條拖動、左右方向鍵、音軌選單、網路錯誤訊息。要改 `ui.rs`，和 TD-UI-REPAINT 衝突，等 TD-UI-REPAINT 與 G6-SEEK 都合併後再派。REQ-PLAY-020～023、060、070 的「用 UI 操作」部分在 G6-UI 驗收。
+
+### lead 決定 31：網路注入涵蓋所有對外請求（回覆 sa 提問）
+
+- `NFVIEW_INJECT_NET_ERR` 擴大成涵蓋**所有對外 HTTP 請求**。格式：`<開始秒數>:<持續秒數>[:<範圍>]`。
+  - 秒數從程序啟動起算。
+  - 範圍：`all`（預設）、`media`（影音與字幕下載）、`msl`（handshake、manifest、license、release、events）、`catalog`（shakti、`/browse`）。可用逗號列多個，例如 `msl,catalog`。
+  - 注入期間，該範圍的請求不送出，直接回傳錯誤 `injected network error (<範圍>)`。log 和真的網路錯誤走同一條路徑。
+- 實作：共用模組 `src/netinject.rs`（lead 建空檔）。G6-SEEK 實作模組本體，並接到影音下載（`media`）。之後的任務各自接自己的請求：
+  - G7：`msl`（REQ-PLAY-092 用 `:msl`，只讓 release 失敗，不影響已在記憶體的串流）。
+  - B1／B3：`catalog`（REQ-BRW-004）。
+  - B4：`msl` 的 events（REQ-BRW-052）。
+- sa 依此改 REQ-PLAY-092、REQ-BRW-004、REQ-BRW-052。`20:30` 可以：重試間隔 1＋2＋4＝7 秒，加上每次請求逾時，都在 30 秒內。
+- 這個環境變數只供測試。沒設時沒有任何影響。
+
+### lead 決定 32：TD-UI-REPAINT 量測結論、G6-SEEK 派工
+
+- TD-UI-REPAINT（abf0eed）：接受「不改繪製方式」。swe-10 用每個執行緒的 CPU 與執行緒 CPU 計時量出控制列只占約 0.3 個百分點；G5 的 7 個百分點差距是 `cdm` 執行緒（約 90% 的 CPU）隨機器負載的雜訊。要降低 CPU 應看 CDM 解碼，這是 Widevine 內部，播放器端可做的有限，先不開任務；G7 的 Netflix 量測超過 40% 時再評估。
+- 接受 `key=arrowdown` 別名（`script_key`），舊交接單的寫法也能用。
+- review 開在 nf-review-13（w1A:p1D，cwd 主 tree）。
+- swe-10 回報 PipeWire stream-restore 可能把使用者的 nfview-rc 記到 nfnull，已上報 coordinator。
+- G6-SEEK 用 issue #3 派給 swe-14（w1A:p1C，worktree `wt/G6-SEEK-swe-14`，基底 1f28ea8，含 TD-AUDIO-STATS 與 `netinject` 空檔）。
+- swe 名額：swe-13 G7-NET、swe-14 G6-SEEK 在做；swe-10 等 review。TD-UI-REPAINT 合併後派 DEF-X11-FS-POS（改用 issue）；G6-UI 等 G6-SEEK 合併。
+
+### lead 紀錄（2026-12-14）
+
+- TD-UI-REPAINT review PASS，已通知 platform 合併。review 建議 1～3（測試沒測到重畫順序、多餘的 `let _ = &tx;`、註解）不處理，留給下次改 `ui.rs` 的任務順手修。
+- DEF-X11-FS-POS 用 issue #4 派給 swe-15（w1A:p1E），基底是 TD-UI-REPAINT 分支（abf0eed），只改 `src/ui.rs`。X11 驗證需要 headless.sh 的 X11 模式，已請 coordinator 加入；加入前 swe 先做根因與實作。
+- swe 名額 3/3：swe-13 G7-NET、swe-14 G6-SEEK（issue #3）、swe-15 DEF-X11-FS-POS（issue #4）。
+
+### lead 決定 33：G7-NET PASS、review 建議分配、B0 Q1 交給使用者
+
+- G7-NET（3e201bd）review PASS，通知 platform 合併。合併後由 qa 經租約驗收（交接單「qa 驗收」3 項）。
+- review 建議分配到 **G7 本體**的交接單：
+  - 建議 1：在 `Msl::handshake` 前與 `spawn_cdm` 前各檢查一次 `player::interrupted()`。已中斷就不取 license，結束碼 130。
+  - 建議 2：license 前按 Ctrl-C 的提示文字不要寫「finishing license release」。
+  - 建議 4：`from_manifest` 對沒選到的音軌、字幕軌，欄位有問題時略過並記錄欄位位置，不讓整部片失敗（真實 manifest 較脆弱）。
+  - 建議 5（既有問題，E123 風險）：第 1 次 license 成功但沒有可用 key 時，改用 title PSSH 重試前，要先 release 第 1 次的 license。
+  - 建議 3 只是文件差異，不處理。
+- B0 的 Q1（網頁版首頁是否仍用 `pathEvaluator`）要在使用者自己的 Chrome 開 DevTools 看，qa 做不到。寫進 `handoff/USER-REQUESTS.md` D 節，請 coordinator 轉給使用者。B1 不等 Q1，照 B0 的設計先做；Q1 結果是「不用」時，lead 再調整 B1。
+- B1（v0.3.0）在 G7-NET 合併後用 issue 派工（兩者都改 `msl.rs`）。
+
+### lead 紀錄（2026-12-14）
+
+- B1（v0.3.0）用 issue #5 派給 swe-16（w1A:p1H，worktree `wt/B1-swe-16`，基底 c82ffed，含 G7-NET 與 `catalog` 空檔）。第一次開 tab 時 `agent start` 回 `agent_pane_busy`，已關掉那個 tab 重開。
+- swe 名額 3/3：swe-14 G6-SEEK（#3）、swe-15 DEF-X11-FS-POS（#4）、swe-16 B1（#5）。
+
+### lead 決定 34：補滿名額（TD-X11-FS-RAPID、G7-NET2）
+
+- TD-X11-FS-RAPID（issue #8）移除 hold，派給 swe-17（w1A:p1P），基底 a471b3d。
+- 從 G7 本體拆出 **G7-NET2**（issue #9，v0.2.0，G7 的一部分），派給 swe-18（w1A:p1Q）：G7-NET review 建議 1、2、4、5（license 前的 Ctrl-C 檢查、提示文字、manifest 容錯、第 1 次 license 沒有可用 key 時先 release）。只改 `netflix.rs`、`player.rs`、`nfsource.rs`，和 G6-SEEK 不重疊。G7 本體交接單不再包含這 4 項。
+- netinject 接 catalog 的小單不能現在開：`netinject.rs` 的實作在 G6-SEEK 的 worktree（尚未 commit），G6-SEEK 合併前開會衝突。G6-SEEK 合併後再開。
+- swe 名額 3/3：swe-14 G6-SEEK（#3）、swe-17 TD-X11-FS-RAPID（#8）、swe-18 G7-NET2（#9）。
+
+### lead 決定 35：G6-SEEK 跳轉延遲受網路限制
+
+- G6-SEEK（PR #12）實測 `resume_ms` 多數 1.0～2.8 s。瓶頸是網路：本機到 GCS 約 1.5 MB/s，每個 Range 請求的 TTFB 0.2～1.0 s；Sintel 每 4 s 一個關鍵畫格，fragment 2～6 MB。engine 端從拿到位元組到出第一張畫面約 30 ms。目標在 fragment 開頭時 0.6～1.0 s。
+- lead 接受，不列為 FAIL。
+- **給 sa：** REQ-PLAY-020、021、023 的「1 秒內」依賴網路與內容的 GOP，qa 無法穩定判定。請改成：
+  1. 目標在 fragment 開頭時 `resume_ms` ≤ 1000；
+  2. 其他目標 `resume_ms` ≤ 「該 fragment 開頭到目標的下載時間 + 1000 ms」，或改用固定上限 3000 ms（由 sa 與 pm 決定）；
+  3. 每次記錄 `resume_ms`。
+- 新技術債 **TD-AUDIO-SWITCH-GAP**：切換音軌時，新音軌下載完成前時鐘與畫面停住 315～1494 ms。改成新音軌就緒前繼續播舊 PCM。目標版本由 pm 決定。
+
+### lead 決定 36：G7-NET2 PASS、開 G7-NET3
+
+- G7-NET2（PR #11）review PASS，已通知 platform 合併。觀察 1、2 接受目前行為。
+- 新任務 **G7-NET3**（issue #13，建議 v0.2.0），派給 swe-19（w1A:p1V），基底 G7-NET2 分支：license 取得後的所有錯誤路徑都要 release。包括 review 觀察 3（`update` 失敗）、第 2 次 license 沒有可用 key，以及 `negotiate` 成功後、播放開始前的錯誤。用 guard 確保 release 正好 1 次。
+- pm 已決定：跳轉時間固定上限 3000 ms；TD-AUDIO-SWITCH-GAP 目標 0.3.0。
+
+### lead 決定 37：G6-SEEK 合併後派 G6-UI 與 G6-SEEK-FIX
+
+- G6-SEEK（PR #12）review PASS，platform 已合併（4b5af3d）。
+- **G6-UI**（issue #14，v0.2.0）派給 swe-20（w1A:p1X），基底 4b5af3d。
+  - 工作：把 engine 的跳轉、音軌、片尾、網路中斷接到 `ui.rs`。
+  - 需求：REQ-PLAY-014、020～024、060、061、070、081、082。
+  - Scope：`ui.rs`、`test_play.rs`。
+  - 新增 `NFVIEW_UI_SCRIPT` 動作 `seek=<秒>`、`track=<語言>`，以及 `[ui] ... seek` log，給 qa 判定。
+  - 包含 TD-UI-REPAINT review 建議 1、2。
+- **G6-SEEK-FIX**（issue #15，v0.2.0）派給 swe-21（w1A:p1Y），基底 4b5af3d。
+  - 工作：G6-SEEK review 建議 1～7。
+  - Scope：`engine.rs`、`audio.rs`、`testcontent.rs`、`test_seek.rs`。
+  - 建議 5（`test-play <秒數>` 改用實際播放時間）在 engine 內，所以改由本任務處理，不交給 G6-UI。這一點更正 issue #3 的分配留言。
+- 兩個任務的檔案不重疊。G7 本體在 G6-SEEK-FIX 與 G7-NET3 合併後才派。
+- swe 名額 3/3：swe-19 G7-NET3（#13）、swe-20 G6-UI（#14）、swe-21 G6-SEEK-FIX（#15）。
+
+### lead 決定 38：G7-NET3 合併、B2 派工
+
+- G7-NET3（PR #16）review PASS，platform 已合併（98094d9）。review 建議 N1（`spawn_cdm` 閉包內多餘的 `set_license_held(true)`）併入 G7 本體。
+- qa 的 Netflix 申請：G7-NET3 驗收和 G7-NET2 第 2 步是同一次播放，併入同一租約，共 6 次。lead 同意。使用者回覆 E123 前不 grant。
+- swe-19 的名額空出，改派下一版的 **B2**（issue #17，v0.3.0），給 swe-22（w1A:p21）。
+  - 基底：B1 分支 ddd6348，加 lead 空檔 commit fcf5b82。
+  - Scope：`src/poster.rs`、`commands/test_poster.rs`、`Cargo.toml`（只加 `image`，只開 jpeg、png）。
+  - 快取鍵：video id 加尺寸。磁碟快取 200 MiB，依最後使用時間淘汰，有效期限 7 天。記憶體快取 64 MiB。
+  - 下載：4 個執行緒，後進先出，不帶 cookie。
+  - 開發只用本機產生的圖片，不向 Netflix 送請求。
+  - REQ-BRW-040、060 在 B3 有畫面後一起驗收。
+  - B2 在 v0.2.0 切線且 B1 合併後才合併。
+- swe 名額 3/3：swe-20 G6-UI（#14）、swe-21 G6-SEEK-FIX（#15）、swe-22 B2（#17）。
+
+### lead 決定 39：暫停中跳轉的畫面時間 `frame_ms`
+
+- pm 問題：G6-SEEK 的 qa 條件 5（REQ-PLAY-023）無法判定。原因是 `resume_ms` 包含暫停的時間。
+- 決定：在 G6-SEEK-FIX（#15）加第 8 項。
+  - engine 的 `EventReport` 加 `frame_ms`，意思是從 `seek()` 到交出第一張目標位置畫面的時間，播放中與暫停中都記錄。
+  - `test-seek` 的 `[seek]` 行在 `resume_ms=` 前印 `frame_ms=`。暫停中交出畫面後就印出。
+- REQ-PLAY-023 的「畫面更新成目標位置」改用 `frame_ms` 判定，上限和 `resume_ms` 相同。請 sa 確認 REQ-PLAY-023 的文字是否要改。
+- G6-UI（#14）的 `[ui] ... seek done` 行加 `frame_ms`。G6-SEEK-FIX 合併前印 `-`。
+- 已通知 swe-20、swe-21，並在 issue #3 告知 qa 條件 5 等 G6-SEEK-FIX 合併後再測。
+
+### lead 決定 40：G6-UI 合併、B2 PASS、B3 派工
+
+- G6-UI（PR #19）review PASS，platform 已合併（3a96d15）。
+  - review 建議 2、3、4 在 G6-SEEK-FIX 合併後開 **G6-UI-FIX** 處理，內容：`kick` 判斷、`NFVIEW_NO_AUDIO` 的音軌 log、`frame_ms` 接線。
+  - 建議 1、5 是給 qa 的 log 格式注意事項，已寫在 issue #14。
+- B2（PR #18）第 2 輪 review PASS。v0.2.0 切線後，platform 先合併 B1（PR #7），再合併 B2。
+- **B3**（issue #20，v0.3.0）派給 swe-23（w1A:p25）。
+  - 基底：B2 分支 ec2a6fe，加 lead 空檔 commit 34800a8。
+  - Scope：`src/browse.rs`、`commands/browse.rs`、`tests/fixtures/browse/`。用自己的 eframe 視窗，不改 `ui.rs`。
+  - 資料來源抽成 trait `Source`，有 `Catalog` 與 `FakeSource` 兩種實作。swe 只用假資料開發，真實資料由 qa 驗收。
+  - 從瀏覽進入播放（REQ-BRW-022、062）要等 G7 本體，拆成之後的 **B3-PLAY**。
+  - 搜尋的 log 不印搜尋文字。
+- swe 名額 3/3：swe-21 G6-SEEK-FIX（#15）、swe-22 B2（#17，等切線）、swe-23 B3（#20）。swe-22 已完成，所以實際在開發的只有 2 個。
+
+### lead 決定 41：qa 租約 1 次、G7-PLAY 派工
+
+- coordinator 轉達使用者要求：確認 license 能不能取得。
+  - 10:31 lead 用 probe 確認登入有效。
+  - lead 執行 `nflease.py grant G7-NET2 qa`，只核准 1 次播放（81205851，播約 10 s 後按 q，確認 `license released`）。
+  - 成功時，其他驗收等使用者答覆。E123 時 revoke。見 `handoff/NETFLIX-SESSION.md`。
+- coordinator 巡查要求補派。G7 本體拆成 2 段：
+  - **G7-PLAY**（issue #21，v0.2.0）派給 swe-24（w1A:p26），基底 main 2117671。
+    - 範圍：engine 改成通用內容來源加 license 提供者，新增 nfview 的 `play` 指令，結束時 release 正好 1 次，license 加逾時。
+    - 一起處理：G7-NET3 建議 N1、G6-INDEX 建議 6。
+  - **G7 第 2 段**之後再派：elst 與 AAC priming、字幕預先下載的限制、Netflix 效能量測、Q-VTT-TSMAP。
+- 和 G6-SEEK-FIX 改到相同的檔，分 2 階段處理：
+  - 第 1 階段：G7-PLAY 不改 `engine.rs`、`audio.rs`、`testcontent.rs`、`test_seek.rs`。
+  - 第 2 階段：G6-SEEK-FIX 合併後，lead 通知 swe-24 執行 `git merge main`，再改 engine。
+- backlog 的 TD-FRAGSAMPLE-DUR 已由 G6-INDEX 完成，main 的 `mp4::FragSample` 已有 `dur`。請 pm 更新狀態。
+- 名額 3/3，實際在做：swe-21 G6-SEEK-FIX、swe-23 B3、swe-24 G7-PLAY。
+
+### lead 決定 42：G6-SEEK-FIX 合併、G6-UI-FIX 派工
+
+- G6-SEEK-FIX（PR #22）review PASS，platform 已合併（4426e6d）。
+  - swe 的 2 個解讀都接受：立刻重連不計入 3 次；暫停 60 s 的驗收改由單元測試驗證。
+  - review 建議 1～4 接受目前行為。建議 2（`play_add`）在 G7-PLAY 第 2 階段順手修。
+- G7-PLAY（#21）已通知進入第 2 階段（`git merge main`）。
+- **G6-UI-FIX**（issue #23，v0.2.0）派給 swe-25（w1A:p28），基底 main 434991b。
+  - 工作：`frame_ms` 接線、`kick` 判斷、`NFVIEW_NO_AUDIO` 的音軌 log。
+  - Scope：只改 `ui.rs`，不動字幕清單的程式碼（G7-PLAY 可能改那部分）。
+- 已通知 qa 用 `frame_ms` 重測 G6-SEEK 條件 5。
+- 名額 3/3：swe-23 B3（#20）、swe-24 G7-PLAY（#21）、swe-25 G6-UI-FIX（#23）。

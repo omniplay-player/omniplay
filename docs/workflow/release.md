@@ -2,6 +2,16 @@
 
 參考 oh-my-moda 的出版規則（`.claude/skills/oh-my-moda-workflow/reference/release.md`），改成本機版。本專案沒有 CI，所以 build 與 test 在本機的 release worktree 執行。所有出版動作都用 `tools/release.py`，不要手動建立 release 分支或 tag。
 
+## 自主出版（使用者要求，2026-12-14）
+
+- 出版由 pm、platform、qa、lead 自己完成，不問使用者，也不等使用者手動確認 rc。
+- `promote --check` 輸出 `PROMOTE READY`，platform 就執行 promote。
+- 出版後，platform 通知 coordinator。coordinator 只告訴使用者結果：版號、GitHub Release 網址。
+- 需要使用者帳號的驗收項目，不擋出版：
+  - 可以用模擬或注入取代時，用模擬或注入驗收。
+  - 不能取代時，判定為 Redo，寫進 changelog 的 `### 未通過驗收，待重做`。
+- 較舊的版號線已經被較新的線包含時，platform 用 `tools/release.py abandon` 放棄舊線，不必補出正式版。
+
 ## 名詞
 
 | 名詞 | 意思 |

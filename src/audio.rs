@@ -127,6 +127,8 @@ pub struct Pcm {
     queued_max: AtomicUsize,
     /// Set by `stop`: `push` returns at once instead of waiting.
     stopped: AtomicBool,
+    /// Last value returned by `clock` (f64 bits), so the clock never goes back.
+    last_clock: AtomicU64,
     pub paused: AtomicBool,
     pub volume: Mutex<f32>,
 }
@@ -153,6 +155,7 @@ impl Pcm {
             peak: AtomicU32::new(0),
             queued_max: AtomicUsize::new(0),
             stopped: AtomicBool::new(false),
+            last_clock: AtomicU64::new(0),
             paused: AtomicBool::new(false),
             volume: Mutex::new(1.0),
         }
@@ -197,18 +200,24 @@ impl Pcm {
     }
     /// Seconds of audio actually heard: frames handed to the device, minus the output
     /// latency, interpolated with the wall clock since the last callback. Never negative.
+    /// Monotonic: never less than the last returned value (the latency can change between
+    /// callbacks, and pause and resume must not move it back).
     pub fn clock(&self) -> f64 {
         let a = *self.at.lock().unwrap();
         let Some(at) = a.at else { return 0.0 };
         let rate = OUT_RATE as f64;
         let since = at.elapsed().as_secs_f64().min(a.n as f64 / rate);
         let lat = self.latency_us.load(Ordering::Relaxed) as f64 / 1e6;
-        (a.base as f64 / rate + since - lat).max(0.0)
+        let c = (a.base as f64 / rate + since - lat).max(0.0);
+        // Non-negative f64 bits sort like the values.
+        let last = self.last_clock.fetch_max(c.to_bits(), Ordering::Relaxed);
+        c.max(f64::from_bits(last))
     }
     pub fn set_clock(&self, secs: f64) {
         let f = (secs * OUT_RATE as f64) as u64;
         self.played.store(f, Ordering::Relaxed);
         *self.at.lock().unwrap() = ClockAt { base: f, n: 0, at: Some(Instant::now()) };
+        self.last_clock.store(secs.max(0.0).to_bits(), Ordering::Relaxed);
     }
     /// Output latency in seconds, and whether it came from the cpal timestamp
     /// (`None` = no callback yet, `Some(false)` = not available, treated as 0).

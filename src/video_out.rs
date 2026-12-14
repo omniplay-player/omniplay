@@ -188,16 +188,27 @@ impl VideoOut {
         Planes { width, height, tex }
     }
 
+    /// Where the current picture is drawn inside `area` (aspect-fit, centred).
+    /// None before the first picture. Subtitles use the same rectangle.
+    pub fn video_rect(&self, area: egui::Rect) -> Option<egui::Rect> {
+        self.planes.as_ref().map(|p| fit_rect(area, p.width, p.height))
+    }
+
     /// Draw the current picture aspect-fit inside `ui.max_rect()`. The rest stays the clear
     /// color (set it to black in the app).
     pub fn paint(&self, ui: &egui::Ui) {
-        let Some(p) = &self.planes else { return };
-        let area = ui.max_rect();
-        let scale = (area.width() / p.width as f32).min(area.height() / p.height as f32);
-        let size = egui::vec2(p.width as f32 * scale, p.height as f32 * scale);
-        let rect = egui::Rect::from_center_size(area.center(), size);
+        let Some(rect) = self.video_rect(ui.max_rect()) else { return };
         ui.painter().add(egui_wgpu::Callback::new_paint_callback(rect, Draw));
     }
+}
+
+/// The largest `width`:`height` rectangle that fits in `area`, centred (REQ-PLAY-042).
+pub fn fit_rect(area: egui::Rect, width: u32, height: u32) -> egui::Rect {
+    if width == 0 || height == 0 {
+        return egui::Rect::from_center_size(area.center(), egui::Vec2::ZERO);
+    }
+    let scale = (area.width() / width as f32).min(area.height() / height as f32);
+    egui::Rect::from_center_size(area.center(), egui::vec2(width as f32 * scale, height as f32 * scale))
 }
 
 struct Draw;
@@ -209,5 +220,23 @@ impl egui_wgpu::CallbackTrait for Draw {
         rp.set_pipeline(&gpu.pipeline);
         rp.set_bind_group(0, bg, &[]);
         rp.draw(0..3, 0..1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fit_rect_letterbox_and_pillarbox() {
+        let wide = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1280.0, 720.0));
+        let r = fit_rect(wide, 1920, 818);
+        assert_eq!(r.width(), 1280.0);
+        assert!((r.height() - 1280.0 * 818.0 / 1920.0).abs() < 0.01);
+        assert_eq!(r.center(), wide.center());
+        let tall = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 800.0));
+        let r = fit_rect(tall, 1920, 1080);
+        assert_eq!(r.width(), 400.0);
+        assert_eq!(fit_rect(wide, 0, 0).width(), 0.0);
     }
 }

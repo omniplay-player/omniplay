@@ -9,7 +9,6 @@
 use anyhow::{anyhow, bail, Context, Result};
 use eframe::egui;
 use nfplay::{subs, subs_render, testcontent};
-use regex::Regex;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -154,15 +153,9 @@ impl eframe::App for App {
 
 /// Download the Sintel WebVTT track for `lang` (same lookup as test-subs).
 fn sintel_track(lang: &str) -> Result<String> {
-    let mpd = ureq::get(testcontent::DASH_MPD).call()?.into_string()?;
-    let set = Regex::new(r#"(?s)<AdaptationSet\b([^>]*)>(.*?)</AdaptationSet>"#).unwrap();
-    let lang_re = Regex::new(r#"\blang="([^"]+)""#).unwrap();
-    let base = Regex::new(r"<BaseURL>([^<]+)</BaseURL>").unwrap();
-    let file = set
-        .captures_iter(&mpd)
-        .filter(|c| c[1].contains(r#"contentType="text""#))
-        .find(|c| lang_re.captures(&c[1]).is_some_and(|l| &l[1] == lang))
-        .and_then(|c| Some(base.captures(&c[2])?[1].trim().to_string()))
+    let t = testcontent::text_tracks()?
+        .into_iter()
+        .find(|t| t.lang == lang)
         .ok_or_else(|| anyhow!("not a file and no Sintel subtitle track for language: {lang}"))?;
-    Ok(ureq::get(&format!("{}{file}", testcontent::BASE)).call()?.into_string()?)
+    Ok(testcontent::agent().get(&t.url).call()?.into_string()?)
 }

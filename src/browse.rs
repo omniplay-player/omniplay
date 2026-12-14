@@ -2,6 +2,10 @@
 //!
 //! - Data comes from a `Source`: `Catalog` (real account, qa only) or `FakeSource` (JSON files,
 //!   with a delay and failure windows, for development and tests).
+//! - Services (TD-MULTISRC): a title is a `TitleKey` (service and id). The window holds one
+//!   `Source` and one `Opener` per `ServiceId` (`Services`). A request goes to the source of its
+//!   service; a title plays with the opener of its service (license and progress reports too).
+//!   One service now: Netflix (`FakeSource` stands in for it). Home and search use `Model::service`.
 //! - Every catalog call runs on a worker thread. The UI thread never blocks: results come back
 //!   on a channel and wake the UI with `request_repaint`. At most one request of each kind is
 //!   in flight; a newer one waits and replaces any older waiting one.
@@ -30,25 +34,25 @@
 //! - Logs start with `[browse] t=<secs>`. They never contain a search term, an image URL query
 //!   string, a cookie or a catalog response body. Catalog responses stay in memory (REQ-BRW-071).
 
-use crate::catalog::{Catalog, CatalogError, Details, Episode, Home, Image, Kind, Page, Row, RowId, RowOutcome, Season, TitleRef, PAGE};
+use crate::catalog::{CatalogError, Details, Episode, Home, Image, Kind, Page, Row, RowId, RowOutcome, Season, TitleRef, PAGE};
 use crate::engine::{self, Engine};
 use crate::playreport::{self, PlayReport};
 use crate::poster::{self, Posters};
+pub use crate::service::{Res, Source};
+use crate::service::{ServiceId, TitleKey};
 use crate::subs_render;
 use crate::{nfsource, ui};
 use anyhow::{anyhow, bail, Context as _, Result};
 use eframe::egui::{self, Align2, Color32, Event, FontId, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, TextureHandle, Vec2};
 use eframe::egui_wgpu::{self, wgpu};
 use serde_json::Value;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-
-pub type Res<T> = Result<T, CatalogError>;
 
 /// Rows asked for on the home page, and items per row in the first page.
 pub const HOME_ROWS: usize = 20;
@@ -81,46 +85,6 @@ const EP_H: f32 = 40.0;
 
 // ---------------------------------------------------------------------------------------------
 // Sources
-
-/// The catalog calls the browse pages use. `Catalog` is the real one.
-pub trait Source: Send + Sync {
-    fn home(&self, rows: usize, per_row: usize) -> Res<Home>;
-    fn row_op(&self, old: &Row, from: u32, rows: usize, per_row: usize) -> Res<RowOutcome>;
-    fn details(&self, id: u64) -> Res<Details>;
-    fn seasons(&self, show_id: u64) -> Res<Vec<Season>>;
-    fn episodes(&self, season_id: u64, from: u32) -> Res<Page<Episode>>;
-    fn search(&self, term: &str, from: u32) -> Res<Page<TitleRef>>;
-    fn continue_watching(&self) -> Res<Option<Row>>;
-    /// After a playback of `id`: forget cached data that the playback changed.
-    fn after_play(&self, _id: u64) {}
-}
-
-impl Source for Catalog {
-    fn home(&self, rows: usize, per_row: usize) -> Res<Home> {
-        Catalog::home(self, rows, per_row)
-    }
-    fn row_op(&self, old: &Row, from: u32, rows: usize, per_row: usize) -> Res<RowOutcome> {
-        Catalog::row_op(self, old, from, rows, per_row)
-    }
-    fn details(&self, id: u64) -> Res<Details> {
-        Catalog::details(self, id)
-    }
-    fn seasons(&self, show_id: u64) -> Res<Vec<Season>> {
-        Catalog::seasons(self, show_id)
-    }
-    fn episodes(&self, season_id: u64, from: u32) -> Res<Page<Episode>> {
-        Catalog::episodes(self, season_id, from)
-    }
-    fn search(&self, term: &str, from: u32) -> Res<Page<TitleRef>> {
-        Catalog::search(self, term, from)
-    }
-    fn continue_watching(&self) -> Res<Option<Row>> {
-        Catalog::continue_watching(self)
-    }
-    fn after_play(&self, id: u64) {
-        self.invalidate_after_play(id);
-    }
-}
 
 /// Requests of `op` (`home`, `row`, `details`, `seasons`, `episodes`, `search`, `continue` or
 /// `all`) started between `from` and `to` after the source was created fail with
@@ -331,19 +295,20 @@ impl Source for FakeSource {
         Ok(RowOutcome::Page(Self::page(&r.items, from, PAGE as usize)))
     }
 
-    fn details(&self, id: u64) -> Res<Details> {
+    fn details(&self, id: &str) -> Res<Details> {
         self.gate("details")?;
-        self.titles.get(&id).map(|t| t.details.clone()).ok_or_else(|| CatalogError::Api(format!("no data for video {id}")))
+        crate::service::netflix_id(id).and_then(|n| self.titles.get(&n)).map(|t| t.details.clone()).ok_or_else(|| CatalogError::Api(format!("no data for video {id}")))
     }
 
-    fn seasons(&self, show_id: u64) -> Res<Vec<Season>> {
+    fn seasons(&self, show_id: &str) -> Res<Vec<Season>> {
         self.gate("seasons")?;
-        Ok(self.titles.get(&show_id).map(|t| t.seasons.iter().map(|(s, _)| s.clone()).collect()).unwrap_or_default())
+        Ok(crate::service::netflix_id(show_id).and_then(|n| self.titles.get(&n)).map(|t| t.seasons.iter().map(|(s, _)| s.clone()).collect()).unwrap_or_default())
     }
 
-    fn episodes(&self, season_id: u64, from: u32) -> Res<Page<Episode>> {
+    fn episodes(&self, season_id: &str, from: u32) -> Res<Page<Episode>> {
         self.gate("episodes")?;
-        let eps = self.titles.values().flat_map(|t| &t.seasons).find(|(s, _)| s.id == season_id).map(|(_, e)| e.as_slice()).unwrap_or(&[]);
+        let season_id = crate::service::netflix_id(season_id);
+        let eps = self.titles.values().flat_map(|t| &t.seasons).find(|(s, _)| Some(s.id) == season_id).map(|(_, e)| e.as_slice()).unwrap_or(&[]);
         Ok(Self::page(eps, from, PAGE as usize))
     }
 
@@ -371,17 +336,40 @@ impl Source for FakeSource {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Services (TD-MULTISRC)
+
+/// The catalog of each service (one now: Netflix).
+pub type Sources = BTreeMap<ServiceId, Arc<dyn Source>>;
+
+/// One service of the browse window: its catalog, and how its titles open for playback (the
+/// opener also gives the license and the progress reports, `Opened::link`).
+#[derive(Clone)]
+pub struct Service {
+    pub source: Arc<dyn Source>,
+    pub opener: Opener,
+}
+
+/// The services of the browse window. A title plays with the opener of its `TitleKey::service`.
+pub type Services = BTreeMap<ServiceId, Service>;
+
+/// The key of catalog id `id` (a title or a season) of `service`.
+fn key(service: ServiceId, id: u64) -> TitleKey {
+    TitleKey::new(service, id.to_string())
+}
+
+// ---------------------------------------------------------------------------------------------
 // Requests
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Job {
-    Home,
+    Home(ServiceId),
     /// More items for home row `index` (`row` is the row as the home gave it).
-    Row { index: usize, row: Row, from: u32 },
-    Details(u64),
-    Seasons(u64),
-    Episodes { season: u64, from: u32 },
-    Search(String),
+    Row { service: ServiceId, index: usize, row: Row, from: u32 },
+    Details(TitleKey),
+    Seasons(TitleKey),
+    /// Episodes of a season (the key of the season).
+    Episodes { season: TitleKey, from: u32 },
+    Search { service: ServiceId, term: String },
 }
 
 const KINDS: usize = 6;
@@ -389,21 +377,29 @@ const KINDS: usize = 6;
 impl Job {
     fn kind(&self) -> usize {
         match self {
-            Job::Home => 0,
+            Job::Home(_) => 0,
             Job::Row { .. } => 1,
             Job::Details(_) => 2,
             Job::Seasons(_) => 3,
             Job::Episodes { .. } => 4,
-            Job::Search(_) => 5,
+            Job::Search { .. } => 5,
+        }
+    }
+
+    /// The service whose `Source` runs the job.
+    fn service(&self) -> ServiceId {
+        match self {
+            Job::Home(s) | Job::Row { service: s, .. } | Job::Search { service: s, .. } => *s,
+            Job::Details(k) | Job::Seasons(k) | Job::Episodes { season: k, .. } => k.service,
         }
     }
 
     fn slot(&self) -> Slot {
         match self {
-            Job::Home | Job::Row { .. } => Slot::Home,
+            Job::Home(_) | Job::Row { .. } => Slot::Home,
             Job::Details(_) | Job::Seasons(_) => Slot::Details,
             Job::Episodes { .. } => Slot::Episodes,
-            Job::Search(_) => Slot::Search,
+            Job::Search { .. } => Slot::Search,
         }
     }
 }
@@ -428,23 +424,23 @@ pub struct Done {
 
 fn run_job(src: &dyn Source, job: &Job) -> Reply {
     match job {
-        Job::Home => Reply::Home(src.home(HOME_ROWS, PER_ROW)),
+        Job::Home(_) => Reply::Home(src.home(HOME_ROWS, PER_ROW)),
         Job::Row { row, from, .. } => Reply::Row(src.row_op(row, *from, HOME_ROWS, PER_ROW)),
-        Job::Details(id) => Reply::Details(src.details(*id)),
-        Job::Seasons(id) => Reply::Seasons(src.seasons(*id)),
-        Job::Episodes { season, from } => Reply::Episodes(src.episodes(*season, *from)),
-        Job::Search(term) => Reply::Search(src.search(term, 0)),
+        Job::Details(k) => Reply::Details(src.details(&k.id)),
+        Job::Seasons(k) => Reply::Seasons(src.seasons(&k.id)),
+        Job::Episodes { season, from } => Reply::Episodes(src.episodes(&season.id, *from)),
+        Job::Search { term, .. } => Reply::Search(src.search(term, 0)),
     }
 }
 
 fn error_reply(job: &Job, e: CatalogError) -> Reply {
     match job {
-        Job::Home => Reply::Home(Err(e)),
+        Job::Home(_) => Reply::Home(Err(e)),
         Job::Row { .. } => Reply::Row(Err(e)),
         Job::Details(_) => Reply::Details(Err(e)),
         Job::Seasons(_) => Reply::Seasons(Err(e)),
         Job::Episodes { .. } => Reply::Episodes(Err(e)),
-        Job::Search(_) => Reply::Search(Err(e)),
+        Job::Search { .. } => Reply::Search(Err(e)),
     }
 }
 
@@ -454,7 +450,7 @@ fn error_reply(job: &Job, e: CatalogError) -> Reply {
 ///   request empties the queue: those rows are replaced when the home comes back.
 /// - Other kinds: one waiting job; a newer one replaces it (only the latest matters).
 pub struct Loader {
-    src: Arc<dyn Source>,
+    sources: Sources,
     tx: Sender<Done>,
     rx: Receiver<Done>,
     busy: [bool; KINDS],
@@ -467,10 +463,10 @@ pub struct Loader {
 }
 
 impl Loader {
-    pub fn new(src: Arc<dyn Source>, wake: Arc<dyn Fn() + Send + Sync>) -> Loader {
+    pub fn new(sources: Sources, wake: Arc<dyn Fn() + Send + Sync>) -> Loader {
         let (tx, rx) = mpsc::channel();
         Loader {
-            src,
+            sources,
             tx,
             rx,
             busy: [false; KINDS],
@@ -483,7 +479,7 @@ impl Loader {
     }
 
     pub fn submit(&mut self, job: Job, pgen: u64) {
-        if job == Job::Home {
+        if matches!(job, Job::Home(_)) {
             self.rows.clear();
         }
         let k = job.kind();
@@ -507,11 +503,14 @@ impl Loader {
     fn start(&mut self, job: Job, pgen: u64) {
         let k = job.kind();
         self.busy[k] = true;
-        let (src, tx, wake) = (self.src.clone(), self.tx.clone(), self.wake.clone());
+        let (src, tx, wake) = (self.sources.get(&job.service()).cloned(), self.tx.clone(), self.wake.clone());
         let failed = job.clone();
         let work = move || {
-            let reply = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_job(src.as_ref(), &job)))
-                .unwrap_or_else(|_| error_reply(&job, CatalogError::Api("request thread panicked".into())));
+            let reply = match src {
+                Some(src) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_job(src.as_ref(), &job)))
+                    .unwrap_or_else(|_| error_reply(&job, CatalogError::Api("request thread panicked".into()))),
+                None => error_reply(&job, CatalogError::Api(format!("no source for service {}", job.service().name()))),
+            };
             let _ = tx.send(Done { job, pgen, reply });
             wake();
         };
@@ -605,6 +604,8 @@ enum Slot {
 }
 
 pub struct RowState {
+    /// The service the row comes from.
+    pub service: ServiceId,
     pub row: Row,
     /// `from` of the next page; None at the end of the row.
     pub next: Option<u32>,
@@ -629,6 +630,8 @@ pub struct HomeState {
 }
 
 pub struct DetailsState {
+    /// The title of the page (`item` with its service).
+    pub key: TitleKey,
     pub item: TitleRef,
     since: Instant,
     pub load: Load,
@@ -652,7 +655,8 @@ pub struct SearchState {
     since: Instant,
     /// None: nothing sent yet.
     pub load: Option<Load>,
-    pub results: Vec<TitleRef>,
+    /// Each result with the service it comes from.
+    pub results: Vec<(ServiceId, TitleRef)>,
     /// None: the text field has the focus.
     pub focus: Option<usize>,
     pub top: usize,
@@ -668,6 +672,8 @@ impl SearchState {
 
 pub struct Model {
     t0: Instant,
+    /// The service of the home page and of search (one service now, TD-MULTISRC).
+    pub service: ServiceId,
     pub stack: Vec<PageKind>,
     pub home: HomeState,
     pub details: Option<DetailsState>,
@@ -685,12 +691,12 @@ pub struct Model {
 }
 
 /// A title to play from the details page.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlayReq {
     /// What to play: the movie, or the episode.
-    pub id: u64,
+    pub id: TitleKey,
     /// The title of the details page (the show of an episode).
-    pub title: u64,
+    pub title: TitleKey,
 }
 
 /// Fraction watched of a "continue watching" item, when both times are known.
@@ -706,9 +712,10 @@ fn ms(d: Duration) -> u128 {
 }
 
 impl Model {
-    pub fn new(now: Instant) -> Model {
+    pub fn new(service: ServiceId, now: Instant) -> Model {
         let mut m = Model {
             t0: now,
+            service,
             stack: vec![PageKind::Home],
             home: HomeState { load: Load::Loading, since: now, rows: Vec::new(), focus: 0, top: 0, vis_rows: 3, vis_cols: 5 },
             details: None,
@@ -720,7 +727,7 @@ impl Model {
             play: None,
             notice: None,
         };
-        m.send(Job::Home, true);
+        m.send(Job::Home(service), true);
         m
     }
 
@@ -755,31 +762,31 @@ impl Model {
             return;
         }
         match (d.job, d.reply) {
-            (Job::Home, Reply::Home(r)) => self.home_done(r, now),
-            (Job::Row { index, from, .. }, Reply::Row(r)) => self.row_done(index, from, r, now),
+            (Job::Home(service), Reply::Home(r)) => self.home_done(service, r, now),
+            (Job::Row { service, index, from, .. }, Reply::Row(r)) => self.row_done(service, index, from, r, now),
             (Job::Details(_), Reply::Details(r)) => self.details_done(r, now),
             (Job::Seasons(_), Reply::Seasons(r)) => self.seasons_done(r, now),
             (Job::Episodes { season, from }, Reply::Episodes(r)) => self.episodes_done(season, from, r, now),
-            (Job::Search(term), Reply::Search(r)) => self.search_done(term, r, now),
+            (Job::Search { service, term }, Reply::Search(r)) => self.search_done(service, term, r, now),
             (j, r) => self.log(now, format!("reply does not match its job: {j:?} {r:?}")),
         }
     }
 
-    fn set_rows(&mut self, home: Home) {
+    fn set_rows(&mut self, service: ServiceId, home: Home) {
         self.home.rows = home
             .rows
             .into_iter()
             .map(|row| {
                 let n = row.items.len();
-                RowState { next: (n < row.length).then_some(n as u32), row, loading: false, failed: false, col: 0, left: 0 }
+                RowState { service, next: (n < row.length).then_some(n as u32), row, loading: false, failed: false, col: 0, left: 0 }
             })
             .collect();
     }
 
-    fn home_done(&mut self, r: Res<Home>, now: Instant) {
+    fn home_done(&mut self, service: ServiceId, r: Res<Home>, now: Instant) {
         match r {
             Ok(h) => {
-                self.set_rows(h);
+                self.set_rows(service, h);
                 self.home.load = Load::Ready;
                 self.home.focus = 0;
                 self.home.top = 0;
@@ -808,7 +815,7 @@ impl Model {
         }
     }
 
-    fn row_done(&mut self, index: usize, from: u32, r: Res<RowOutcome>, now: Instant) {
+    fn row_done(&mut self, service: ServiceId, index: usize, from: u32, r: Res<RowOutcome>, now: Instant) {
         if let Some(rs) = self.home.rows.get_mut(index) {
             rs.loading = false;
         }
@@ -826,7 +833,7 @@ impl Model {
             }
             Ok(RowOutcome::Refreshed { home, index: ni, matched, page }) => {
                 let focus = self.home.focus;
-                self.set_rows(home);
+                self.set_rows(service, home);
                 if matched
                     && let Some(rs) = self.home.rows.get_mut(ni)
                     && from as usize == rs.row.items.len()
@@ -853,7 +860,7 @@ impl Model {
             Ok(x) => {
                 d.load = Load::Ready;
                 d.data = Some(x);
-                format!("page=details ready ms={} id={}", ms(now - d.since), d.item.id)
+                format!("page=details ready ms={} id={}", ms(now - d.since), d.key.id)
             }
             Err(e) => {
                 d.load = Load::Failed(e.to_string());
@@ -882,9 +889,9 @@ impl Model {
         }
     }
 
-    fn episodes_done(&mut self, season: u64, from: u32, r: Res<Page<Episode>>, now: Instant) {
+    fn episodes_done(&mut self, season: TitleKey, from: u32, r: Res<Page<Episode>>, now: Instant) {
         let Some(d) = self.details.as_mut() else { return };
-        if d.seasons.get(d.season).map(|s| s.id) != Some(season) {
+        if d.seasons.get(d.season).map(|s| key(d.key.service, s.id)).as_ref() != Some(&season) {
             return;
         }
         match r {
@@ -909,13 +916,13 @@ impl Model {
         }
     }
 
-    fn search_done(&mut self, term: String, r: Res<Page<TitleRef>>, now: Instant) {
+    fn search_done(&mut self, service: ServiceId, term: String, r: Res<Page<TitleRef>>, now: Instant) {
         if self.search.sent.as_deref() != Some(term.as_str()) {
             return;
         }
         match r {
             Ok(p) => {
-                self.search.results = p.items;
+                self.search.results = p.items.into_iter().map(|t| (service, t)).collect();
                 self.search.load = Some(Load::Ready);
                 self.search.focus = None;
                 self.search.top = 0;
@@ -999,7 +1006,7 @@ impl Model {
             return;
         }
         r.loading = true;
-        let job = Job::Row { index: i, row: r.row.clone(), from };
+        let job = Job::Row { service: r.service, index: i, row: r.row.clone(), from };
         self.send(job, false);
         self.log(now, format!("row={i} request from={from}"));
     }
@@ -1033,14 +1040,14 @@ impl Model {
         match self.page() {
             PageKind::Home => {
                 let h = &self.home;
-                if let Some(t) = h.rows.get(h.focus).and_then(|r| r.row.items.get(r.col)).cloned() {
-                    self.open_details(t, now);
+                if let Some((service, t)) = h.rows.get(h.focus).and_then(|r| Some((r.service, r.row.items.get(r.col)?.clone()))) {
+                    self.open_details(service, t, now);
                 }
             }
             PageKind::Search => match self.search.focus {
                 Some(i) => {
-                    if let Some(t) = self.search.results.get(i).cloned() {
-                        self.open_details(t, now);
+                    if let Some((service, t)) = self.search.results.get(i).cloned() {
+                        self.open_details(service, t, now);
                     }
                 }
                 None if !self.search.results.is_empty() => {
@@ -1056,32 +1063,33 @@ impl Model {
     /// Play the movie of the details page, or episode `ep` (default: the focused one) of the show.
     pub fn request_play(&mut self, ep: Option<usize>, now: Instant) {
         let Some(d) = self.details.as_mut() else { return };
-        let title = d.item.id;
+        let title = d.key.clone();
         let id = if d.item.kind == Kind::Show {
             let i = ep.unwrap_or(d.ep_focus);
             let Some(e) = d.episodes.get(i).filter(|_| d.ep_load == Some(Load::Ready)) else {
                 self.log(now, "play: no episode to play yet");
                 return;
             };
-            let id = e.id;
+            let id = key(d.key.service, e.id);
             if d.ep_focus != i {
                 d.ep_focus = i;
                 self.log(now, format!("focus page=details episode={i}"));
             }
             id
         } else {
-            title
+            title.clone()
         };
+        self.log(now, format!("play request id={} title={}", id.id, title.id));
         self.play = Some(PlayReq { id, title });
-        self.log(now, format!("play request id={id} title={title}"));
     }
 
     /// What the progress reports need about `req` (B4-WIRE), from the details page: catalog ids,
     /// and the start position (REQ-BRW-023). Movie: the details bookmark, else the bookmark of
     /// the opened item ("continue watching"). Episode: its own bookmark. Both: from 0 when
     /// watched (`playreport::start_position_s`: credits and runtime, B4-FIX N5).
-    pub fn play_title(&self, req: PlayReq) -> playreport::Title {
-        let mut t = playreport::Title { video_id: req.id, ..Default::default() };
+    /// The reports are Netflix's: `video_id` is the Netflix id of `req.id` (0 for another service).
+    pub fn play_title(&self, req: &PlayReq) -> playreport::Title {
+        let mut t = playreport::Title { video_id: req.id.netflix_id().unwrap_or_default(), ..Default::default() };
         let Some(d) = self.details.as_ref() else { return t };
         let data = d.data.as_ref();
         t.track_id = data.and_then(|x| x.track_id);
@@ -1091,7 +1099,7 @@ impl Model {
             let runtime = data.and_then(|x| x.runtime_s).or(d.item.runtime_s);
             playreport::start_position_s(bookmark, data.and_then(|x| x.credits_offset_s), runtime)
         } else {
-            let e = d.episodes.iter().find(|e| e.id == req.id);
+            let e = d.episodes.iter().find(|e| key(d.key.service, e.id) == req.id);
             playreport::start_position_s(e.and_then(|e| e.bookmark_s), e.and_then(|e| e.credits_offset_s), e.and_then(|e| e.runtime_s))
         };
         t
@@ -1102,19 +1110,20 @@ impl Model {
     /// stay as they were.
     pub fn after_play(&mut self, now: Instant) {
         let Some(d) = self.details.as_mut() else { return };
-        let id = d.item.id;
+        let id = d.key.clone();
         d.since = now;
-        let line = format!("page=details back from play id={id} season={} episode={}", d.season, d.ep_focus);
+        let line = format!("page=details back from play id={} season={} episode={}", id.id, d.season, d.ep_focus);
         self.log(now, line);
         self.send(Job::Details(id), false);
     }
 
-    pub fn open_details(&mut self, t: TitleRef, now: Instant) {
+    pub fn open_details(&mut self, service: ServiceId, t: TitleRef, now: Instant) {
         self.bump(Slot::Details);
         self.bump(Slot::Episodes);
-        let id = t.id;
+        let id = key(service, t.id);
         let show = t.kind == Kind::Show;
         self.details = Some(DetailsState {
+            key: id.clone(),
             item: t,
             since: now,
             load: Load::Loading,
@@ -1130,8 +1139,8 @@ impl Model {
             ep_vis: 6,
         });
         self.stack.push(PageKind::Details);
-        self.log(now, format!("page=details open id={id} kind={}", if show { "show" } else { "movie" }));
-        self.send(Job::Details(id), false);
+        self.log(now, format!("page=details open id={} kind={}", id.id, if show { "show" } else { "movie" }));
+        self.send(Job::Details(id.clone()), false);
         if show {
             self.send(Job::Seasons(id), false);
         }
@@ -1140,7 +1149,7 @@ impl Model {
     pub fn select_season(&mut self, i: usize, now: Instant) {
         let Some(d) = self.details.as_mut() else { return };
         let Some(s) = d.seasons.get(i) else { return };
-        let (id, number) = (s.id, s.number);
+        let (id, number) = (key(d.key.service, s.id), s.number);
         d.season = i;
         d.episodes.clear();
         d.ep_load = Some(Load::Loading);
@@ -1268,17 +1277,17 @@ impl Model {
                 if matches!(self.home.load, Load::Failed(_)) {
                     self.home.load = Load::Loading;
                     self.home.since = now;
-                    self.send(Job::Home, true);
+                    self.send(Job::Home(self.service), true);
                 }
             }
             PageKind::Details => {
                 let Some(d) = self.details.as_mut() else { return };
-                let id = d.item.id;
+                let id = d.key.clone();
                 let mut jobs = Vec::new();
                 if matches!(d.load, Load::Failed(_)) {
                     d.load = Load::Loading;
                     d.since = now;
-                    jobs.push(Job::Details(id));
+                    jobs.push(Job::Details(id.clone()));
                 }
                 if matches!(d.seasons_load, Some(Load::Failed(_))) {
                     d.seasons_load = Some(Load::Loading);
@@ -1307,7 +1316,7 @@ impl Model {
         self.search.sent = Some(term.clone());
         // Length only: the term itself may be personal data.
         self.log(now, format!("search send term_len={}", term.chars().count()));
-        self.send(Job::Search(term), true);
+        self.send(Job::Search { service: self.service, term }, true);
     }
 
     /// Timers: the search debounce. Returns the time until the next timer, if any.
@@ -1346,9 +1355,9 @@ pub struct Opened {
     pub link: playreport::Link,
 }
 
-/// Opens title `id` for playback (`netflix::open_title`, or Sintel with `--fake`). Runs on a
-/// worker thread. The error text is the message for the user (the opener logs the detail).
-pub type Opener = Arc<dyn Fn(u64) -> Result<Opened> + Send + Sync>;
+/// Opens a title of its service for playback (`netflix::open_title`, or Sintel with `--fake`).
+/// Runs on a worker thread. The error text is the message for the user (the opener logs the detail).
+pub type Opener = Arc<dyn Fn(&TitleKey) -> Result<Opened> + Send + Sync>;
 
 /// Result of a playback start. `Err`: the message for the user.
 pub type StartResult<T> = std::result::Result<T, String>;
@@ -1453,11 +1462,11 @@ fn log_at(t0: Instant, msg: impl AsRef<str>) {
 /// for the license). Stops between the steps when cancelled.
 /// Then seeks to the start position (REQ-BRW-023). A new `PlayReport` for each start (no
 /// state of an earlier playback); finished here when no engine starts.
-fn start_work(opener: Opener, title: playreport::Title, t0: Instant) -> impl FnOnce(&AtomicBool) -> StartResult<Started> + Send + 'static {
+fn start_work(opener: Opener, key: TitleKey, title: playreport::Title, t0: Instant) -> impl FnOnce(&AtomicBool) -> StartResult<Started> + Send + 'static {
     move |cancelled| {
-        let id = title.video_id;
+        let id = &key.id;
         let start_s = title.start_s;
-        let opened = opener(id).map_err(|e| e.to_string())?;
+        let opened = opener(&key).map_err(|e| e.to_string())?;
         let report = PlayReport::new(opened.link, title);
         if cancelled.load(Ordering::SeqCst) {
             report.finish();
@@ -1512,7 +1521,7 @@ pub(crate) fn open_after_start(set_stopper: impl FnOnce(), interrupted: impl FnO
 /// The progress reports are finished first (B4-WIRE): `stop` goes out before the license
 /// release, which waits at most `events::FINISH_WAIT` (3 s) for it.
 /// `play end` gives both times: `report_ms` (`PlayReport::finish`), `release_ms` (`Engine::finish`).
-fn finish_engine(engine: Engine, events: &PlayReport, t0: Instant, id: u64, via: &str) {
+fn finish_engine(engine: Engine, events: &PlayReport, t0: Instant, id: &str, via: &str) {
     let t = Instant::now();
     events.finish();
     let report_ms = t.elapsed().as_millis();
@@ -1676,8 +1685,8 @@ enum Mode {
 struct App {
     model: Model,
     loader: Loader,
-    src: Arc<dyn Source>,
-    opener: Opener,
+    /// Catalog and opener of each service: a title plays with those of its service.
+    services: Services,
     mode: Mode,
     /// Worker threads of cancelled starts that may still finish an engine. Joined before the
     /// next start (one license at a time) and at the end.
@@ -1702,11 +1711,12 @@ struct App {
 pub struct Options {
     pub posters: poster::Config,
     pub title: String,
-    pub opener: Opener,
 }
 
-/// Open the browse window and run until it closes.
-pub fn run(src: Arc<dyn Source>, opts: Options) -> Result<()> {
+/// Open the browse window and run until it closes. The home page and search use the first
+/// service of `services` (only one service now).
+pub fn run(services: Services, opts: Options) -> Result<()> {
+    let service = *services.keys().next().ok_or_else(|| anyhow!("browse: no service"))?;
     let mut wgpu_options = egui_wgpu::WgpuConfiguration::default();
     if let egui_wgpu::WgpuSetup::CreateNew(c) = &mut wgpu_options.wgpu_setup {
         c.power_preference = wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::LowPower);
@@ -1727,15 +1737,14 @@ pub fn run(src: Arc<dyn Source>, opts: Options) -> Result<()> {
             let opts = opts.take().expect("app created once");
             let ctx = cc.egui_ctx.clone();
             let wake_ctx = ctx.clone();
-            let loader = Loader::new(src.clone(), Arc::new(move || wake_ctx.request_repaint()));
+            let loader = Loader::new(sources(&services), Arc::new(move || wake_ctx.request_repaint()));
             interrupt::set_ctx(ctx.clone());
             let now = Instant::now();
             let art = Art { posters: None, poster_cfg: opts.posters, tex: HashMap::new(), frame: 0, loading: 0, shown: 0, was_loading: 0 };
             Ok(Box::new(App {
-                model: Model::new(now),
+                model: Model::new(service, now),
                 loader,
-                src: src.clone(),
-                opener: opts.opener,
+                services: services.clone(),
                 mode: Mode::Browse,
                 pending: Vec::new(),
                 starting: &interrupt::STARTING,
@@ -1752,6 +1761,11 @@ pub fn run(src: Arc<dyn Source>, opts: Options) -> Result<()> {
         }),
     )
     .map_err(|e| anyhow!("eframe: {e}"))
+}
+
+/// The catalog of each service.
+fn sources(services: &Services) -> Sources {
+    services.iter().map(|(id, s)| (*id, s.source.clone())).collect()
 }
 
 /// A copy of the poster settings (`poster::Config` has no `Clone`).
@@ -1836,14 +1850,25 @@ impl App {
     /// ended, wait for it in `poll_start` (it may still hold a license).
     fn start_play(&mut self, req: PlayReq, now: Instant) {
         if !self.pending_done() {
-            self.say(now, format!("play waits for a cancelled start id={}", req.id));
+            self.say(now, format!("play waits for a cancelled start id={}", req.id.id));
             self.mode = Mode::Waiting(req);
             return;
         }
         self.attempt = 1;
-        self.say(now, format!("play prepare id={}", req.id));
-        let work = start_work(self.opener.clone(), self.model.play_title(req), self.t0);
+        self.say(now, format!("play prepare id={}", req.id.id));
+        let Some(work) = self.start_work(&req) else { return self.no_service(req, now) };
         self.spawn_start(req, now, work);
+    }
+
+    /// The start work of `req` with the opener of its service.
+    fn start_work(&self, req: &PlayReq) -> Option<impl FnOnce(&AtomicBool) -> StartResult<Started> + Send + 'static> {
+        let opener = self.services.get(&req.id.service)?.opener.clone();
+        Some(start_work(opener, req.id.clone(), self.model.play_title(req), self.t0))
+    }
+
+    fn no_service(&mut self, req: PlayReq, now: Instant) {
+        let msg = format!("no player for service {}", req.id.service.name());
+        self.play_failed(req, &msg, now);
     }
 
     /// Retry after E123 (G7-RETRY): drop the player, then on a worker thread finish the old
@@ -1860,28 +1885,30 @@ impl App {
         // No cancelled start is left here: this play began after `pending_done` (review N3).
         self.attempt += 1;
         eprintln!("[play] retry after E123 (attempt {})", self.attempt);
-        self.say(now, format!("play retry id={} attempt={}", req.id, self.attempt));
+        self.say(now, format!("play retry id={} attempt={}", req.id.id, self.attempt));
         let t0 = self.t0;
         // The E123 attempt had no license, so its `PlayReport` has no `Reporter` (no events);
         // the new attempt gets a new one from `start_work` (B4-WIRE).
-        let work = retry_work(
-            (engine, report),
-            move |(e, r): (Engine, PlayReport)| finish_engine(e, &r, t0, req.id, "retry"),
-            start_work(self.opener.clone(), self.model.play_title(req), t0),
-        );
+        let Some(start) = self.start_work(&req) else {
+            finish_engine(engine, &report, t0, &req.id.id, "retry");
+            return self.no_service(req, now);
+        };
+        let id = req.id.id.clone();
+        let work = retry_work((engine, report), move |(e, r): (Engine, PlayReport)| finish_engine(e, &r, t0, &id, "retry"), start);
         self.spawn_start(req, now, work);
     }
 
     fn spawn_start(&mut self, req: PlayReq, now: Instant, work: impl FnOnce(&AtomicBool) -> StartResult<Started> + Send + 'static) {
         let wake_ctx = self.ctx.clone();
         let t0 = self.t0;
+        let id = req.id.id.clone();
         let orphan = move |st: Started| {
             drop(st.view);
-            finish_engine(st.engine, &st.report, t0, req.id, "cancel");
+            finish_engine(st.engine, &st.report, t0, &id, "cancel");
         };
         // Before the thread exists: a Ctrl-C from now on waits for its license release.
         self.starting.store(true, Ordering::SeqCst);
-        match Starter::spawn(req, now, work, orphan, Arc::new(move || wake_ctx.request_repaint())) {
+        match Starter::spawn(req.clone(), now, work, orphan, Arc::new(move || wake_ctx.request_repaint())) {
             Ok(s) => self.mode = Mode::Starting(s),
             Err(m) => self.play_failed(req, &m, now),
         }
@@ -1893,7 +1920,7 @@ impl App {
         let s = match std::mem::replace(&mut self.mode, Mode::Browse) {
             Mode::Starting(s) => s,
             Mode::Waiting(req) => {
-                self.say(now, format!("play cancel id={} via={via} (not started)", req.id));
+                self.say(now, format!("play cancel id={} via={via} (not started)", req.id.id));
                 self.sync_starting();
                 return;
             }
@@ -1902,19 +1929,19 @@ impl App {
                 return;
             }
         };
-        let req = s.req;
-        self.say(now, format!("play cancel id={} via={via}", req.id));
+        let req = s.req.clone();
+        self.say(now, format!("play cancel id={} via={via}", req.id.id));
         let (arrived, thread) = s.cancel();
         if let Some(st) = arrived {
             drop(st.view);
-            finish_engine(st.engine, &st.report, self.t0, req.id, "cancel");
+            finish_engine(st.engine, &st.report, self.t0, &req.id.id, "cancel");
         }
         self.pending.extend(thread);
         self.sync_starting();
     }
 
     fn play_failed(&mut self, req: PlayReq, msg: &str, now: Instant) {
-        self.say(now, format!("play error id={} ({msg})", req.id));
+        self.say(now, format!("play error id={} ({msg})", req.id.id));
         self.model.notice = Some((format!("無法播放：{msg}"), now));
     }
 
@@ -1927,16 +1954,16 @@ impl App {
     }
 
     fn poll_start_inner(&mut self, rs: Option<&egui_wgpu::RenderState>, now: Instant) {
-        if let Mode::Waiting(req) = self.mode
+        if matches!(self.mode, Mode::Waiting(_))
             && !interrupt::interrupted()
             && self.pending_done()
+            && let Mode::Waiting(req) = std::mem::replace(&mut self.mode, Mode::Browse)
         {
-            self.mode = Mode::Browse;
             self.start_play(req, now);
         }
         let Mode::Starting(s) = &mut self.mode else { return };
         let Some(r) = s.poll() else { return };
-        let (req, since, ms) = (s.req, s.since, (now - s.since).as_millis());
+        let (req, since, ms) = (s.req.clone(), s.since, (now - s.since).as_millis());
         self.mode = Mode::Browse;
         match r {
             Ok(st) => match rs {
@@ -1945,11 +1972,11 @@ impl App {
                     if !open_after_start(|| interrupt::set_stopper(Some(stopper)), interrupt::interrupted) {
                         // Ctrl-C came while the start ended: no screen; `check_interrupt` ends.
                         drop(st.view);
-                        finish_engine(st.engine, &st.report, self.t0, req.id, "Ctrl-C");
+                        finish_engine(st.engine, &st.report, self.t0, &req.id.id, "Ctrl-C");
                         interrupt::set_stopper(None);
                         return;
                     }
-                    self.say(now, format!("playing id={} title={} start_ms={ms} attempt={}", req.id, req.title, self.attempt));
+                    self.say(now, format!("playing id={} title={} start_ms={ms} attempt={}", req.id.id, req.title.id, self.attempt));
                     // Posters are not drawn while the title plays: free them (REQ-BRW-062).
                     self.art.free();
                     let mut player = ui::Player::new(st.view, st.cfg, rs, self.ctx.clone(), self.x11, true);
@@ -1959,7 +1986,7 @@ impl App {
                 }
                 None => {
                     drop(st.view);
-                    finish_engine(st.engine, &st.report, self.t0, req.id, "error");
+                    finish_engine(st.engine, &st.report, self.t0, &req.id.id, "error");
                     self.play_failed(req, "wgpu not available", now);
                 }
             },
@@ -1976,11 +2003,15 @@ impl App {
         drop(player);
         // The stopper ends the play like the end of the title: name the cause (review N4).
         let via = if via == "ended" && interrupt::interrupted() { "Ctrl-C" } else { via };
-        finish_engine(engine, &report, self.t0, req.id, via);
+        finish_engine(engine, &report, self.t0, &req.id.id, via);
         interrupt::set_stopper(None);
-        self.src.after_play(req.id);
-        if req.title != req.id {
-            self.src.after_play(req.title);
+        if let Some(svc) = self.services.get(&req.id.service) {
+            svc.source.after_play(&req.id.id);
+        }
+        if req.title != req.id
+            && let Some(svc) = self.services.get(&req.title.service)
+        {
+            svc.source.after_play(&req.title.id);
         }
         if via == "exit" || via == "Ctrl-C" {
             // The program ends: no new catalog request (review N2).
@@ -2406,14 +2437,14 @@ impl App {
                     if r.top() > res.bottom() {
                         break;
                     }
-                    if Self::tile(&mut self.art, ui, res, r, &s.results[i], s.focus == Some(i), egui::Id::unique(("result", i))).clicked() {
+                    if Self::tile(&mut self.art, ui, res, r, &s.results[i].1, s.focus == Some(i), egui::Id::unique(("result", i))).clicked() {
                         open = Some(i);
                     }
                 }
                 if let Some(i) = open {
                     self.model.search.focus = Some(i);
-                    if let Some(t) = self.model.search.results.get(i).cloned() {
-                        self.model.open_details(t, now);
+                    if let Some((service, t)) = self.model.search.results.get(i).cloned() {
+                        self.model.open_details(service, t, now);
                     }
                 }
             }
@@ -2619,10 +2650,9 @@ mod tests {
         let now = Instant::now();
         let art = Art { posters: None, poster_cfg: poster::Config::default(), tex: HashMap::new(), frame: 0, loading: 0, shown: 0, was_loading: 0 };
         let app = App {
-            model: Model::new(now),
-            loader: Loader::new(src.clone(), Arc::new(|| {})),
-            src,
-            opener,
+            model: Model::new(ServiceId::Netflix, now),
+            loader: Loader::new(netflix(src.clone()), Arc::new(|| {})),
+            services: Services::from([(ServiceId::Netflix, Service { source: src, opener })]),
             mode: Mode::Browse,
             pending: Vec::new(),
             starting: Box::leak(Box::new(AtomicBool::new(false))),
@@ -2653,13 +2683,20 @@ mod tests {
         }
     }
 
-    const REQ: PlayReq = PlayReq { id: 7, title: 7 };
+    fn play_req(id: u64, title: u64) -> PlayReq {
+        PlayReq { id: TitleKey::netflix(id), title: TitleKey::netflix(title) }
+    }
+
+    /// A `Sources` with `src` as the only (Netflix) source.
+    fn netflix(src: Arc<dyn Source>) -> Sources {
+        Sources::from([(ServiceId::Netflix, src)])
+    }
 
     #[test]
     fn start_flag_failed_start() {
         let (mut app, tx) = start_app();
         assert!(!starting(&app));
-        app.start_play(REQ, Instant::now());
+        app.start_play(play_req(7, 7), Instant::now());
         assert!(matches!(app.mode, Mode::Starting(_)));
         assert!(starting(&app), "set while the start runs");
         tx.send(()).unwrap();
@@ -2672,7 +2709,7 @@ mod tests {
     fn start_flag_cancel_then_join() {
         // Esc or Ctrl-C (`check_interrupt`): cancel, then join the start thread.
         let (mut app, tx) = start_app();
-        app.start_play(REQ, Instant::now());
+        app.start_play(play_req(7, 7), Instant::now());
         app.cancel_start("Ctrl-C", Instant::now());
         assert!(matches!(app.mode, Mode::Browse));
         assert!(starting(&app), "the cancelled start thread may still hold a license");
@@ -2685,15 +2722,15 @@ mod tests {
     fn start_flag_waiting_then_start() {
         // A new start while a cancelled one runs: "準備播放…" (Waiting), then the start.
         let (mut app, tx) = start_app();
-        app.start_play(REQ, Instant::now());
+        app.start_play(play_req(7, 7), Instant::now());
         app.cancel_start("Esc", Instant::now());
-        app.start_play(REQ, Instant::now());
+        app.start_play(play_req(7, 7), Instant::now());
         assert!(matches!(app.mode, Mode::Waiting(_)));
         assert!(starting(&app));
         // Cancel of the waiting start: the old thread is still there.
         app.cancel_start("Esc", Instant::now());
         assert!(starting(&app));
-        app.start_play(REQ, Instant::now());
+        app.start_play(play_req(7, 7), Instant::now());
         assert!(matches!(app.mode, Mode::Waiting(_)));
         tx.send(()).unwrap();
         tx.send(()).unwrap();
@@ -2705,7 +2742,7 @@ mod tests {
     #[test]
     fn start_flag_pending_done() {
         let (mut app, tx) = start_app();
-        app.start_play(REQ, Instant::now());
+        app.start_play(play_req(7, 7), Instant::now());
         app.cancel_start("Esc", Instant::now());
         assert!(!app.pending_done());
         assert!(starting(&app));
@@ -2720,7 +2757,7 @@ mod tests {
 
     fn ready_model(src: &FakeSource) -> (Model, Instant) {
         let t = Instant::now();
-        let mut m = Model::new(t);
+        let mut m = Model::new(ServiceId::Netflix, t);
         m.home.vis_cols = 5;
         m.home.vis_rows = 3;
         settle(&mut m, src, t);
@@ -2743,11 +2780,11 @@ mod tests {
         let RowOutcome::Page(p) = next else { panic!("not a page") };
         assert_eq!(p.items.len(), PAGE as usize);
         let show = h.rows.iter().flat_map(|r| &r.items).find(|t| t.kind == Kind::Show).unwrap();
-        let d = f.details(show.id).unwrap();
+        let d = f.details(&show.id.to_string()).unwrap();
         assert!(!d.synopsis.is_empty() && d.year.is_some() && d.maturity.is_some());
-        let s = f.seasons(show.id).unwrap();
+        let s = f.seasons(&show.id.to_string()).unwrap();
         assert!(s.len() >= 2);
-        let e = f.episodes(s[1].id, 0).unwrap();
+        let e = f.episodes(&s[1].id.to_string(), 0).unwrap();
         assert_eq!(e.items.len() as u32, s[1].episode_count);
         assert!(e.items.iter().all(|e| e.season == s[1].number && e.runtime_s.is_some()));
         assert!(f.search("zzqqxx123", 0).unwrap().items.is_empty());
@@ -2764,7 +2801,7 @@ mod tests {
         let mut f = fake();
         f.fail.push(FakeFail::parse("home:0:30").unwrap());
         assert_eq!(f.home(1, 1), Err(CatalogError::Network));
-        assert!(f.details(81000).is_ok());
+        assert!(f.details("81000").is_ok());
         f.fail = vec![FakeFail::parse("all:0:0.001").unwrap()];
         std::thread::sleep(Duration::from_millis(5));
         assert!(f.home(1, 1).is_ok());
@@ -2793,7 +2830,7 @@ mod tests {
     #[test]
     fn search_debounce() {
         let t0 = Instant::now();
-        let mut m = Model::new(t0);
+        let mut m = Model::new(ServiceId::Netflix, t0);
         m.out.clear();
         m.open_search(t0);
         let mut text = String::new();
@@ -2811,7 +2848,7 @@ mod tests {
         assert!(m.out.is_empty());
         assert_eq!(m.tick(last + DEBOUNCE), None);
         assert_eq!(m.out.len(), 1);
-        assert!(matches!(&m.out[0].0, Job::Search(s) if s == "abcdefghij"));
+        assert!(matches!(&m.out[0].0, Job::Search { term: s, .. } if s == "abcdefghij"));
         assert_eq!(m.logs.iter().filter(|l| l.contains("search send term_len=10")).count(), 1);
         assert!(!m.logs.iter().any(|l| l.contains("abcdefghij")), "term not logged");
         // Same term again: nothing new.
@@ -2857,12 +2894,12 @@ mod tests {
         m.apply(Done { job: old.0, pgen: old.1, reply }, t);
         assert_eq!(m.search.load, Some(Load::Loading));
         settle(&mut m, &f, t);
-        assert!(m.search.results.iter().all(|r| r.title.to_lowercase().contains("river")));
+        assert!(m.search.results.iter().all(|(_, r)| r.title.to_lowercase().contains("river")));
 
         // Episodes of a season the user left are dropped.
         m.back(t);
         let show = m.home.rows.iter().flat_map(|r| &r.row.items).find(|t| t.kind == Kind::Show).unwrap().clone();
-        m.open_details(show, t);
+        m.open_details(ServiceId::Netflix, show, t);
         settle(&mut m, &f, t);
         let first = m.details.as_ref().unwrap().episodes.clone();
         m.select_season(1, t);
@@ -2901,7 +2938,7 @@ mod tests {
         assert_eq!(m.home.rows[ri].col, 19);
         let jobs: Vec<_> = m.out.iter().filter(|(j, _)| matches!(j, Job::Row { .. })).collect();
         assert_eq!(jobs.len(), 1, "one page request when the row end is in view");
-        assert!(matches!(&jobs[0].0, Job::Row { index: 4, from: 20, .. }));
+        assert!(matches!(&jobs[0].0, Job::Row { service: ServiceId::Netflix, index: 4, from: 20, .. }));
         // While it loads, right at the row end stays.
         m.move_focus(Dir::Right, t);
         assert_eq!(m.home.rows[ri].col, 19);
@@ -2950,7 +2987,7 @@ mod tests {
         let mut f = fake();
         f.fail.push(FakeFail { op: "home".into(), from: Duration::ZERO, to: Duration::from_secs(3600) });
         let t = Instant::now();
-        let mut m = Model::new(t);
+        let mut m = Model::new(ServiceId::Netflix, t);
         settle(&mut m, &f, t);
         assert!(matches!(m.home.load, Load::Failed(_)));
         assert!(m.failed());
@@ -2972,13 +3009,13 @@ mod tests {
             fn row_op(&self, _: &Row, _: u32, _: usize, _: usize) -> Res<RowOutcome> {
                 Err(CatalogError::Network)
             }
-            fn details(&self, _: u64) -> Res<Details> {
+            fn details(&self, _: &str) -> Res<Details> {
                 Err(CatalogError::Network)
             }
-            fn seasons(&self, _: u64) -> Res<Vec<Season>> {
+            fn seasons(&self, _: &str) -> Res<Vec<Season>> {
                 Err(CatalogError::Network)
             }
-            fn episodes(&self, _: u64, _: u32) -> Res<Page<Episode>> {
+            fn episodes(&self, _: &str, _: u32) -> Res<Page<Episode>> {
                 Err(CatalogError::Network)
             }
             fn search(&self, term: &str, _: u32) -> Res<Page<TitleRef>> {
@@ -2991,9 +3028,9 @@ mod tests {
             }
         }
         let src = Arc::new(Slow(Default::default()));
-        let mut l = Loader::new(src.clone(), Arc::new(|| {}));
+        let mut l = Loader::new(netflix(src.clone()), Arc::new(|| {}));
         for (i, t) in ["a", "b", "c"].iter().enumerate() {
-            l.submit(Job::Search(t.to_string()), i as u64);
+            l.submit(Job::Search { service: ServiceId::Netflix, term: t.to_string() }, i as u64);
         }
         let mut got = Vec::new();
         let t0 = Instant::now();
@@ -3013,10 +3050,10 @@ mod tests {
         f.delay = Duration::from_millis(50);
         let src: Arc<FakeSource> = Arc::new(f);
         let t = Instant::now();
-        let mut m = Model::new(t);
+        let mut m = Model::new(ServiceId::Netflix, t);
         m.home.vis_cols = 5;
         settle(&mut m, src.as_ref(), t);
-        let mut l = Loader::new(src.clone(), Arc::new(|| {}));
+        let mut l = Loader::new(netflix(src.clone()), Arc::new(|| {}));
         // Rows A, B, C: each scrolled so its end is in view, one after the other.
         let rows = [1usize, 2, 3];
         let before: Vec<usize> = rows.iter().map(|&i| m.home.rows[i].row.items.len()).collect();
@@ -3030,7 +3067,7 @@ mod tests {
         assert!(rows.iter().all(|&i| m.home.rows[i].loading));
         assert_eq!(l.waiting(), 2, "B and C wait while A runs");
         // Same row again while waiting: replaces its own entry, no second entry.
-        l.submit(Job::Row { index: 2, row: m.home.rows[2].row.clone(), from: 20 }, m.gens[Slot::Home as usize]);
+        l.submit(Job::Row { service: ServiceId::Netflix, index: 2, row: m.home.rows[2].row.clone(), from: 20 }, m.gens[Slot::Home as usize]);
         assert_eq!(l.waiting(), 2);
         let t0 = Instant::now();
         let mut done = 0;
@@ -3048,10 +3085,10 @@ mod tests {
             assert!(r.row.items.len() > before[k], "row {i} got its next page");
         }
         // A new home request empties the row queue.
-        l.submit(Job::Row { index: 4, row: m.home.rows[4].row.clone(), from: 20 }, 0);
-        l.submit(Job::Row { index: 5, row: m.home.rows[5].row.clone(), from: 20 }, 0);
+        l.submit(Job::Row { service: ServiceId::Netflix, index: 4, row: m.home.rows[4].row.clone(), from: 20 }, 0);
+        l.submit(Job::Row { service: ServiceId::Netflix, index: 5, row: m.home.rows[5].row.clone(), from: 20 }, 0);
         assert_eq!(l.waiting(), 1);
-        l.submit(Job::Home, 0);
+        l.submit(Job::Home(ServiceId::Netflix), 0);
         assert_eq!(l.waiting(), 0);
     }
 
@@ -3073,13 +3110,13 @@ mod tests {
             let _ = self.release.lock().unwrap().recv();
             self.inner.row_op(old, from, rows, per_row)
         }
-        fn details(&self, id: u64) -> Res<Details> {
+        fn details(&self, id: &str) -> Res<Details> {
             self.inner.details(id)
         }
-        fn seasons(&self, show_id: u64) -> Res<Vec<Season>> {
+        fn seasons(&self, show_id: &str) -> Res<Vec<Season>> {
             self.inner.seasons(show_id)
         }
-        fn episodes(&self, season_id: u64, from: u32) -> Res<Page<Episode>> {
+        fn episodes(&self, season_id: &str, from: u32) -> Res<Page<Episode>> {
             self.inner.episodes(season_id, from)
         }
         fn search(&self, term: &str, from: u32) -> Res<Page<TitleRef>> {
@@ -3098,8 +3135,8 @@ mod tests {
         let (started_tx, started) = mpsc::channel();
         let (release, release_rx) = mpsc::channel::<()>();
         let src = Arc::new(HeldRows { inner: f, started: Mutex::new(started_tx), release: Mutex::new(release_rx) });
-        let mut l = Loader::new(src, Arc::new(|| {}));
-        let row = |i: usize| Job::Row { index: i, row: home.rows[i].clone(), from: 20 };
+        let mut l = Loader::new(netflix(src), Arc::new(|| {}));
+        let row = |i: usize| Job::Row { service: ServiceId::Netflix, index: i, row: home.rows[i].clone(), from: 20 };
         l.busy[row(1).kind()] = true;
         l.submit(row(2), 0);
         l.submit(row(3), 0);
@@ -3128,7 +3165,7 @@ mod tests {
             got = l.poll();
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(matches!(&got[..], [Done { job: Job::Row { index: 2, .. }, .. }]), "row 2 reply");
+        assert!(matches!(&got[..], [Done { job: Job::Row { service: ServiceId::Netflix, index: 2, .. }, .. }]), "row 2 reply");
         assert!(l.idle());
     }
 
@@ -3136,16 +3173,16 @@ mod tests {
     #[test]
     fn spawn_failure_frees_kind() {
         let src: Arc<FakeSource> = Arc::new(fake());
-        let mut l = Loader::new(src, Arc::new(|| {}));
+        let mut l = Loader::new(netflix(src), Arc::new(|| {}));
         l.fail_spawn = true;
-        l.submit(Job::Details(81014), 7);
+        l.submit(Job::Details(TitleKey::netflix(81014)), 7);
         assert!(l.idle(), "busy reset");
         let done = l.poll();
         assert_eq!(done.len(), 1);
         assert_eq!(done[0].pgen, 7);
         assert!(matches!(&done[0].reply, Reply::Details(Err(CatalogError::Api(m))) if m.contains("cannot start")));
         // The kind works again.
-        l.submit(Job::Details(81014), 8);
+        l.submit(Job::Details(TitleKey::netflix(81014)), 8);
         let t0 = Instant::now();
         let mut got = Vec::new();
         while got.is_empty() && t0.elapsed() < Duration::from_secs(5) {
@@ -3153,6 +3190,21 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(matches!(&got[0].reply, Reply::Details(Ok(_))));
+    }
+
+    /// TD-MULTISRC: a job goes to the source of its service; no source gives an error reply.
+    #[test]
+    fn job_without_source_fails() {
+        let mut l = Loader::new(Sources::new(), Arc::new(|| {}));
+        l.submit(Job::Details(TitleKey::netflix(81014)), 3);
+        let t0 = Instant::now();
+        let mut got = Vec::new();
+        while got.is_empty() && t0.elapsed() < Duration::from_secs(5) {
+            got = l.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(matches!(&got[..], [Done { pgen: 3, reply: Reply::Details(Err(CatalogError::Api(m))), .. }] if m == "no source for service netflix"));
+        assert!(l.idle());
     }
 
     /// Start position and catalog ids of a play request (B4-WIRE, REQ-BRW-023).
@@ -3166,17 +3218,17 @@ mod tests {
         let d = m.details.as_ref().unwrap();
         let (id, item_bm) = (d.item.id, d.item.bookmark_s);
         assert_eq!((d.item.kind, item_bm), (Kind::Movie, Some(1140)));
-        let req = PlayReq { id, title: id };
-        assert_eq!(m.play_title(req), playreport::Title { video_id: id, start_s: 1140, ..Default::default() });
+        let req = play_req(id, id);
+        assert_eq!(m.play_title(&req), playreport::Title { video_id: id, start_s: 1140, ..Default::default() });
         // The details bookmark wins; at or after the credits: from 0.
         let data = m.details.as_mut().unwrap().data.as_mut().unwrap();
         data.bookmark_s = Some(60);
         data.credits_offset_s = Some(4000);
         data.track_id = Some(7);
         data.request_id = Some("r".into());
-        assert_eq!(m.play_title(req), playreport::Title { video_id: id, track_id: Some(7), request_id: Some("r".into()), start_s: 60, in_my_list: false });
+        assert_eq!(m.play_title(&req), playreport::Title { video_id: id, track_id: Some(7), request_id: Some("r".into()), start_s: 60, in_my_list: false });
         m.details.as_mut().unwrap().data.as_mut().unwrap().bookmark_s = Some(4000);
-        assert_eq!(m.play_title(req).start_s, 0);
+        assert_eq!(m.play_title(&req).start_s, 0);
         // An episode: its own bookmark only.
         // (The show's item bookmark, 120 s, is not used: which episode it is for is not known.)
         m.back(t);
@@ -3187,23 +3239,23 @@ mod tests {
         assert_eq!(show.item.kind, Kind::Show);
         let (sid, eid) = (show.item.id, show.episodes[0].id);
         // Fixture: season 1 episode 1 has a bookmark of 60 s; episode 2 has none.
-        assert_eq!(m.play_title(PlayReq { id: eid, title: sid }).start_s, 60);
+        assert_eq!(m.play_title(&play_req(eid, sid)).start_s, 60);
         let e2 = m.details.as_ref().unwrap().episodes[1].id;
-        assert_eq!(m.play_title(PlayReq { id: e2, title: sid }).start_s, 0);
+        assert_eq!(m.play_title(&play_req(e2, sid)).start_s, 0);
         m.details.as_mut().unwrap().episodes[0].bookmark_s = Some(30);
-        assert_eq!(m.play_title(PlayReq { id: eid, title: sid }).start_s, 30);
+        assert_eq!(m.play_title(&play_req(eid, sid)).start_s, 30);
         // Episodes use the watched rule too (B4-FIX N5): runtime 3000, credits 2900: watched at 2850.
         let ep = &mut m.details.as_mut().unwrap().episodes[0];
         (ep.runtime_s, ep.credits_offset_s, ep.bookmark_s) = (Some(3000), Some(2900), Some(2849));
-        assert_eq!(m.play_title(PlayReq { id: eid, title: sid }).start_s, 2849);
+        assert_eq!(m.play_title(&play_req(eid, sid)).start_s, 2849);
         m.details.as_mut().unwrap().episodes[0].bookmark_s = Some(2850);
-        assert_eq!(m.play_title(PlayReq { id: eid, title: sid }).start_s, 0);
+        assert_eq!(m.play_title(&play_req(eid, sid)).start_s, 0);
         // No credits: watched at 90 % of the runtime (2700).
         let ep = &mut m.details.as_mut().unwrap().episodes[0];
         (ep.credits_offset_s, ep.bookmark_s) = (None, Some(2700));
-        assert_eq!(m.play_title(PlayReq { id: eid, title: sid }).start_s, 0);
+        assert_eq!(m.play_title(&play_req(eid, sid)).start_s, 0);
         m.details.as_mut().unwrap().episodes[0].bookmark_s = Some(2699);
-        assert_eq!(m.play_title(PlayReq { id: eid, title: sid }).start_s, 2699);
+        assert_eq!(m.play_title(&play_req(eid, sid)).start_s, 2699);
     }
 
     /// Enter on the details page asks to play: the movie, or the focused episode.
@@ -3217,7 +3269,7 @@ mod tests {
         let movie = m.details.as_ref().unwrap().item.id;
         assert_eq!(m.details.as_ref().unwrap().item.kind, Kind::Movie);
         m.enter(t);
-        assert_eq!(m.play.take(), Some(PlayReq { id: movie, title: movie }));
+        assert_eq!(m.play.take(), Some(play_req(movie, movie)));
         m.back(t);
         // A show: episode 2 of season 2.
         m.click_home(0, 0, t);
@@ -3231,25 +3283,25 @@ mod tests {
         m.move_focus(Dir::Down, t);
         let ep = m.details.as_ref().unwrap().episodes[2].id;
         m.enter(t);
-        assert_eq!(m.play.take(), Some(PlayReq { id: ep, title: show }));
+        assert_eq!(m.play.take(), Some(play_req(ep, show)));
         // Back from the playback: same page, season and episode; the details are read again.
         m.after_play(t);
         let d = m.details.as_ref().unwrap();
         assert_eq!((m.page(), d.season, d.ep_focus), (PageKind::Details, 1, 2));
-        assert!(m.out.iter().any(|(j, _)| *j == Job::Details(show)));
+        assert!(m.out.iter().any(|(j, _)| *j == Job::Details(TitleKey::netflix(show))));
         settle(&mut m, &f, t);
         assert!(m.logs.last().unwrap().contains("page=details ready"));
         // A click on an episode focuses and plays it.
         m.request_play(Some(4), t);
         assert_eq!(m.details.as_ref().unwrap().ep_focus, 4);
-        assert_eq!(m.play.map(|p| p.id), Some(m.details.as_ref().unwrap().episodes[4].id));
+        assert_eq!(m.play.map(|p| p.id), Some(TitleKey::netflix(m.details.as_ref().unwrap().episodes[4].id)));
     }
 
     /// Playback start states: done, cancelled before the result, cancelled after it.
     #[test]
     fn starter_cancel_states() {
         use std::sync::mpsc::sync_channel;
-        let req = PlayReq { id: 1, title: 1 };
+        let req = play_req(1, 1);
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
         let wait = |s: &mut Starter<u32>| {
             let t0 = Instant::now();
@@ -3264,19 +3316,19 @@ mod tests {
         // Not cancelled: the result goes to poll, nothing to orphan.
         let (otx, orx) = mpsc::channel();
         let o = otx.clone();
-        let mut s = Starter::spawn(req, Instant::now(), |_| Ok(5u32), move |t| o.send(t).unwrap(), wake.clone()).unwrap();
+        let mut s = Starter::spawn(req.clone(), Instant::now(), |_| Ok(5u32), move |t| o.send(t).unwrap(), wake.clone()).unwrap();
         assert_eq!(wait(&mut s), Ok(5));
         drop(s);
         // Error: the message for the user.
         let o = otx.clone();
-        let mut s = Starter::spawn(req, Instant::now(), |_| Err("no".to_string()), move |t| o.send(t).unwrap(), wake.clone()).unwrap();
+        let mut s = Starter::spawn(req.clone(), Instant::now(), |_| Err("no".to_string()), move |t| o.send(t).unwrap(), wake.clone()).unwrap();
         assert_eq!(wait(&mut s), Err("no".into()));
         // Cancelled while the work runs: the work sees the flag; its result goes to orphan.
         let (go_tx, go_rx) = sync_channel::<()>(0);
         let (seen_tx, seen_rx) = mpsc::channel();
         let o = otx.clone();
         let s = Starter::spawn(
-            req,
+            req.clone(),
             Instant::now(),
             move |c| {
                 go_rx.recv().unwrap();
@@ -3295,7 +3347,7 @@ mod tests {
         assert_eq!(orx.try_recv(), Ok(7), "started engine finished by orphan");
         // Cancelled after the result arrived: the caller gets it, orphan is not called.
         let o = otx.clone();
-        let s = Starter::spawn(req, Instant::now(), |_| Ok(9u32), move |t| o.send(t).unwrap(), wake.clone()).unwrap();
+        let s = Starter::spawn(req.clone(), Instant::now(), |_| Ok(9u32), move |t| o.send(t).unwrap(), wake.clone()).unwrap();
         while s.lock().result.is_none() {
             std::thread::sleep(Duration::from_millis(2));
         }
@@ -3341,12 +3393,12 @@ mod tests {
     /// one starts; releases: 0 for the E123 attempt, 1 at the end of the good one.
     #[test]
     fn retry_finishes_old_engine_before_new_start() {
-        let req = PlayReq { id: 1, title: 1 };
+        let req = play_req(1, 1);
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
         let log = Arc::new(Mutex::new(Vec::new()));
         let first = fake_start(1, &log).unwrap();
         let l = log.clone();
-        let mut s = Starter::spawn(req, Instant::now(), retry_work(first, fake_finish, move |_| fake_start(2, &l)), fake_finish, wake).unwrap();
+        let mut s = Starter::spawn(req.clone(), Instant::now(), retry_work(first, fake_finish, move |_| fake_start(2, &l)), fake_finish, wake).unwrap();
         let second = wait_start(&mut s).unwrap();
         drop(s);
         assert_eq!(*log.lock().unwrap(), ["start 1", "finish 1", "start 2"]);
@@ -3359,7 +3411,7 @@ mod tests {
     #[test]
     fn retry_cancel_leaks_nothing() {
         use std::sync::mpsc::sync_channel;
-        let req = PlayReq { id: 1, title: 1 };
+        let req = play_req(1, 1);
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
         let count = |log: &Arc<Mutex<Vec<String>>>, p: &str| log.lock().unwrap().iter().filter(|x| x.starts_with(p)).count();
         // Cancelled before the work ran: the old engine is still finished, nothing new starts.
@@ -3368,7 +3420,7 @@ mod tests {
         let first = fake_start(1, &log).unwrap();
         let l = log.clone();
         let s = Starter::spawn(
-            req,
+            req.clone(),
             Instant::now(),
             move |c| {
                 go_rx.recv().unwrap();
@@ -3389,7 +3441,7 @@ mod tests {
         let first = fake_start(1, &log).unwrap();
         let l = log.clone();
         let s = Starter::spawn(
-            req,
+            req.clone(),
             Instant::now(),
             retry_work(first, fake_finish, move |_| {
                 go_rx.recv().unwrap();
@@ -3411,7 +3463,7 @@ mod tests {
         let log = Arc::new(Mutex::new(Vec::new()));
         let first = fake_start(1, &log).unwrap();
         let l = log.clone();
-        let s = Starter::spawn(req, Instant::now(), retry_work(first, fake_finish, move |_| fake_start(2, &l)), fake_finish, wake).unwrap();
+        let s = Starter::spawn(req.clone(), Instant::now(), retry_work(first, fake_finish, move |_| fake_start(2, &l)), fake_finish, wake).unwrap();
         while s.lock().result.is_none() {
             std::thread::sleep(Duration::from_millis(2));
         }

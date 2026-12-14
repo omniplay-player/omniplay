@@ -7,6 +7,7 @@
 use crate::catalog_gql::{self, GqlError};
 use crate::msl::{self, Cookies, Site, SiteError};
 use crate::netinject::{self, Scope};
+use crate::service;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock};
@@ -973,6 +974,42 @@ fn parse_titles(g: &Value, list: &Value) -> (Vec<TitleRef>, usize) {
     (entries.into_iter().filter_map(|(_, e)| parse_title(g, e)).collect(), n)
 }
 
+
+// ---------------------------------------------------------------------------------------------
+// Source (TD-MULTISRC): the browse pages give ids as strings; the catalog keeps its u64 ids.
+
+fn source_id(id: &str) -> Res<u64> {
+    service::netflix_id(id).ok_or_else(|| CatalogError::Api(format!("not a video id: {id}")))
+}
+
+impl service::Source for Catalog {
+    fn home(&self, rows: usize, per_row: usize) -> Res<Home> {
+        Catalog::home(self, rows, per_row)
+    }
+    fn row_op(&self, old: &Row, from: u32, rows: usize, per_row: usize) -> Res<RowOutcome> {
+        Catalog::row_op(self, old, from, rows, per_row)
+    }
+    fn details(&self, id: &str) -> Res<Details> {
+        Catalog::details(self, source_id(id)?)
+    }
+    fn seasons(&self, show_id: &str) -> Res<Vec<Season>> {
+        Catalog::seasons(self, source_id(show_id)?)
+    }
+    fn episodes(&self, season_id: &str, from: u32) -> Res<Page<Episode>> {
+        Catalog::episodes(self, source_id(season_id)?, from)
+    }
+    fn search(&self, term: &str, from: u32) -> Res<Page<TitleRef>> {
+        Catalog::search(self, term, from)
+    }
+    fn continue_watching(&self) -> Res<Option<Row>> {
+        Catalog::continue_watching(self)
+    }
+    fn after_play(&self, id: &str) {
+        if let Some(id) = service::netflix_id(id) {
+            self.invalidate_after_play(id);
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {

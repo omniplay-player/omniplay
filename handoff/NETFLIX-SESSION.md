@@ -109,3 +109,15 @@ qa 申請 8 次播放，計畫寫在 `handoff/G7-PLAY-qa.md`。lead 的意見：
   - browse 只瀏覽，不在 browse 裡開始播放。main 的 browse 還沒有播放功能（B3-PLAY 未合併），如果出現播放入口，也不要按。
   - log 與截圖不可含 cookie、金鑰、帶 query 的網址。海報網址的 query 不寫進報告。
   - catalog 請求連續失敗 3 次（例如 401、403、429）就停止，return 租約並通知 lead。不要重試或重新登入。
+- qa 申請把 B3-PLAY（issue #32）的真實帳號驗收併入 G7-PLAY 租約（A、B、C 共 5～6 次 license）。lead 決定：同意，縮減成 A、B 兩段，最多 5 次 license。仍然要等使用者答覆才 grant。
+  - A（2 次）：照 qa 計畫。「繼續觀看」第 1 部影集 → 詳細頁 → 播 1 集 85 秒（第 10～70 秒量 60 秒）→ Esc → 立刻再播 20 秒 → Q → q。涵蓋 REQ-BRW-022、062。
+  - B（最多 3 次）：B 與 C 合併成 1 段，選 1 部電影：
+    1. 按播放後在「準備播放…」按 Esc 取消。如果取消時已取得 license，log 要有 release。
+    2. 再按播放，播 15 秒後送 1 次 SIGINT 給 nfview。確認 `via=Ctrl-C`、`license released`、結束碼 130。
+    - 去掉「電影播 30 秒 → Esc」：它和 A 的 Esc 走同一條路徑（`end_play`），A 已經涵蓋。
+    - C 不能用 G7-PLAY 第 3 次代替：那是 play 指令的路徑，browse 的 Ctrl-C 是另一條路徑（B3-PLAY review F1 修的就是這裡）。
+  - 同一個 browse 程序內的連續播放不受 300 秒間隔限制（驗收要求「立刻再播」）。A 與 B 之間照 300 秒。
+  - 順序：B1～B3 的 catalog 與 browse 之後、G7-PLAY 第 1 次之前。A 先，B 後。
+  - 停止條件：任何一次結束後沒有 `license released`，或下一次出現 E123，就停止，return 租約並通知 lead。不要繼續後面的播放。
+  - REQ-BRW-062 的 Netflix 對照用 G7-PLAY 第 8 次的數字，不另外播。
+  - 總數：G7-PLAY 11 次，加 B3-PLAY 最多 5 次，共最多 16 次。REQ-PLAY-092（release 失敗）仍排在最後，之後 30 分鐘不排播放。

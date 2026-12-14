@@ -16,8 +16,8 @@
 - 排除 B0、B1、B2、B3、B-INJECT、TD-AUDIO-SWITCH-GAP、B4：目標都是 0.3.0。`issue.py merge` 在本版切線前不接受非目標任務，所以它們預計在切線後才合併；萬一用 `--force` 提前合併，切線時 release.py 會在 release 分支上 revert。還沒合併時，排除不做任何事。
 - 切線條件：上方「目標任務」全部合併到 main。2026-12-14 G7-SUBS-FIX 合併（2a0a522）後，16 項全部合併，pm 已通知 platform 切線。
 - 切線注意（給 platform 與 lead）：
-  - `release.py` 用 `Merge branch '<名稱>'` 找任務。G7-PLAY 分支內有 2 個 `Merge branch 'main' into G7-PLAY`（5d0ee6e、3196089），`release.py status` 把 `main` 列成任務。rc 報告的任務清單會含 `main`，promote 時會因為 backlog 沒有 `main` 而等待。不要把 `main` 加進排除：cut 會 revert 這 2 個 commit。
-  - v0.1.0 還沒出正式版，`release.py` 從頭列任務，v0.2.0 的 rc 任務清單會含 v0.1.0 的 11 項。
+  - `release.py` 把分支內的 `Merge branch 'main' into G7-PLAY`（5d0ee6e、3196089）列成任務 `main`。lead 決定 46：platform 切線前把 `tasks_in` 改成只看 first-parent，`main` 不再列出。不要把 `main` 加進排除：cut 會 revert 這 2 個 commit。
+  - v0.1.0 還沒出正式版，`release.py` 從頭列任務，v0.2.0 的 rc 任務清單會含 v0.1.0 的 11 項。這是工具的預期行為（lead 決定 46）。v0.1.0 先出正式版，或 v0.2.0 promote 時這 11 項也要有對 v0.2.0 rc 的 qa 報告。
 - B0 已 review PASS，但在排除清單上：v0.2.0 切線後才合併到 main（lead 決定 29）。
 
 ### 派工順序

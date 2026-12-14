@@ -24,7 +24,7 @@
 - 需要截圖時，用程式內部輸出的畫面，不截桌面。
 - 聲音的驗收讀程式內統計，不靠耳朵。設 `NFVIEW_AUDIO_STATS=1` 執行，播放器每秒在 log 印 1 行 `[audio] stats`，欄位有 `frames`、`rms_src`、`rms_out`、`gain`、`track`。第一次出現聲音時印 `[audio] first sound unix=<unix 時間>`。靜音狀態看 `[ui]` 行的 `muted=true` 或 `muted=false`。量法來源是 lead 決定 27 與 30。
 - 音量、靜音、暫停、播放、跳轉、切換音軌之後的第一行 `[audio] stats` 是混合值，略過不判。驗收條件中的「每一行」從事件後第二行算起。
-- 網路中斷一律用 `NFVIEW_INJECT_NET_ERR=<開始秒數>:<持續秒數>` 模擬。這段時間內下載請求直接失敗。不可切斷本機網路，例如不可執行 `nmcli networking off`。
+- 網路中斷一律用 `NFVIEW_INJECT_NET_ERR=<開始秒數>:<持續秒數>[:<範圍>]` 模擬。秒數從程序啟動起算。這段時間內，該範圍的請求不送出，直接失敗。範圍是 `all`（預設）、`media`、`msl`、`catalog`，可用逗號列多個。不可切斷本機網路，例如不可執行 `nmcli networking off`。量法來源是 lead 決定 30 與 31。
 - 不可錄 `nfnull` 的 monitor。錄音等於把解密後的音訊送給其他程序。
 - 音質與嘴型等主觀項目，每個正式版由使用者用 `nfview-rc` 人工確認 1 次。
 
@@ -126,7 +126,7 @@
 |---|---|---|---|
 | REQ-PLAY-090 | 關閉視窗、按 `Q`、Ctrl-C 或收到 SIGTERM 時，播放器先送 license release，再結束。 | qa 用每種方式各結束 1 次。每次結束後立刻執行 `nfview play <id>`，不出現 E123。 | G7 |
 | REQ-PLAY-091 | 播完一集後，播放器送 license release。 | qa 播完 1 集，立刻再播同一集。不出現 E123。 | G7 |
-| REQ-PLAY-092 | license release 失敗時，播放器把失敗寫進 log，再結束。log 不含 license 內容。 | qa 在結束前中斷網路，再關閉視窗。程序在 10 秒內結束，log 有 release 失敗紀錄。 | G7 |
+| REQ-PLAY-092 | license release 失敗時，播放器把失敗寫進 log，再結束。log 不含 license 內容。 | qa 設 `NFVIEW_INJECT_NET_ERR=60:600:msl` 播放，在第 70 秒關閉視窗。程序在 10 秒內結束，log 有 release 失敗紀錄。 | G7 |
 
 ## 11. 效能
 

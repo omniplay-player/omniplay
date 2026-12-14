@@ -184,3 +184,4 @@ qa 申請 8 次播放，計畫寫在 `handoff/G7-PLAY-qa.md`。lead 的意見：
   - 截圖：E123 畫面用 headless 的截圖（不截桌面），存在 qa 自己的目錄，不含帳號資料。
   - e1、e2 做完後，照原順序繼續（catalog home、cc2、B 系列、bc），第 7 次最後。
 - 13:3x qa 申請 bt（DEF-BRAND-TEXT，`NFVIEW_INJECT_NET_ERR=0:60:msl`，不取 license）：同意，排在 bc 之後、第 7 次之前。注入從第 0 秒到第 60 秒，第 20 秒按 q 時注入還在，所以沒有 license 要 release；判定 `license ok` 0 次。到 15:37 還沒開始就不跑。
+- 15:39 qa return G7-PLAY（15:37 到了，下一項沒有開始）。最後一次播放 15:34:45 結束，`nflease.py status` holder none，沒有新的 unreleased。lead 決定：qa 列出還沒做的項目再申請 1 張租約，lead 照原順序 grant，第 7 次仍排最後（播前通知 lead，之後 30 分鐘不播）。

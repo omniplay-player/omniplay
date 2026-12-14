@@ -630,3 +630,11 @@ G3-VIDEO（swe-2，最後驗收中）─┬─> G3-SYNC（swe-5）──> G5
 - B2、B-INJECT、B3 的分支都包含 B1 的舊 commit。B1 合併後，它們和 main 的合併基底是 B1 的 tip，預期不會再衝突。如果衝突，再由 swe 合併 main。
 - B4（PR #38）review FAIL：恢復播放時會送 `keepAlive`，違反 B0 3.2。已退回 swe-32。
 - 名額 4（含急件）：swe-29 B3-PLAY、swe-31 TD-AUDIO-SWITCH-GAP、swe-32 B4、swe-33 B1 衝突。
+
+### lead 紀錄（2026-12-14）：B1、B4、TD-AUDIO-SWITCH-GAP PASS，TD-SWITCH-END 派工
+
+- B1（PR #7，swe-33 解決衝突後）review PASS。platform 依序合併 B1 → B2 → B-INJECT → B3 → B4。
+- B4（PR #38）第 2 輪 PASS，排在 B3 之後合併。
+- TD-AUDIO-SWITCH-GAP（PR #39）PASS。review N1（切換目標在片尾之後時，切換不會完成）開 **TD-SWITCH-END**（issue #40，v0.3.0），派給 swe-34（w1A:p31），基底是 TD-AUDIO-SWITCH-GAP 分支。
+- B4-WIRE、G7-RETRY 等 B3-PLAY 合併後才派。
+- 名額：swe-29 B3-PLAY（#32）、swe-34 TD-SWITCH-END（#40）。其他任務都在等相依，第 3 個名額暫時空著。

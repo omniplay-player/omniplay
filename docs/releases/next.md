@@ -64,7 +64,7 @@ TD-AUDIO-SWITCH-GAP ────────────────────
 
 | 版本 | 範圍 | 任務 |
 |---|---|---|
-| 0.4.0 | 多服務：Disney+ 播放、兩個服務合併的選片畫面；Netflix 設定檔選擇（使用者要求，2026-12-14） | TD-MULTISRC D0 M1 M2 M3 M4 M5 M6 P0 P1 P2，D1（Disney+ 播放，D0 之後由 lead 拆分） |
+| 0.4.0 | 多服務：Disney+ 播放、兩個服務合併的選片畫面；Netflix 設定檔選擇（使用者要求，2026-12-14） | TD-MULTISRC TD-ONEBIN D0 M1 M2 M3 M4 M5 M6 P0 P1 P2，D1（Disney+ 播放，D0 之後由 lead 拆分） |
 | 0.5.0 以後 | 依 `docs/multiservice/roadmap.md` 階段 2 起的順序，每個服務先做研究任務 | 等使用者回覆訂閱的服務後，pm 排序並登錄 |
 | 1.0.0 | 待定 | 0.3.0 驗收後決定 |
 

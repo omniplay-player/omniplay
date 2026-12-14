@@ -141,6 +141,7 @@ v0.2.0 不做「重試」按鈕。需求拆成 2 條，按鈕另開任務 G7-RET
 
 - 0.3.0 不等 G6-SEEK-FIX2。TD-PSS-BUDGET、TD-SEEK-LATENCY 合併後就切線。
 - G6-SEEK-FIX2 照 lead 決定 64 做。修正先合併到 main，再 pick 到 `release/v0.3.0`，出 v0.3.1。main 上的修正也進 0.4.0。
+  - 更正（2026-12-15）：v0.3.0 出正式版後，v0.3.0 已是正式版，改走 hotfix（`docs/workflow/release.md` 第 6 節）：main 上 qa 判 Done 後，platform 從 v0.3.0 開 `hotfix/v0.3.1` 再 pick（lead，issue #107）。
 - 理由：
   1. 方案 A 是中等改動，第 1 步的關卡也可能讓做法重定。0.3.0 等它，時間無法估計。
   2. 0.4.0 已有 7 個 review PASS 的 PR 等 0.3.0 切線，包括 TD-RENAME-CRATE。CRATE 合併前，TD-MULTISRC、D1-HLS 都不能派。

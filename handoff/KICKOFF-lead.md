@@ -638,3 +638,12 @@ G3-VIDEO（swe-2，最後驗收中）─┬─> G3-SYNC（swe-5）──> G5
 - TD-AUDIO-SWITCH-GAP（PR #39）PASS。review N1（切換目標在片尾之後時，切換不會完成）開 **TD-SWITCH-END**（issue #40，v0.3.0），派給 swe-34（w1A:p31），基底是 TD-AUDIO-SWITCH-GAP 分支。
 - B4-WIRE、G7-RETRY 等 B3-PLAY 合併後才派。
 - 名額：swe-29 B3-PLAY（#32）、swe-34 TD-SWITCH-END（#40）。其他任務都在等相依，第 3 個名額暫時空著。
+
+### lead 紀錄（2026-12-14）：G7-RETRY 派工（coordinator 巡查）
+
+- coordinator 巡查要求補滿名額。swe-29 的 PR #41（B3-PLAY）正在 review，不關。
+- **G7-RETRY**（issue #42，v0.3.0）派給 swe-35（w1A:p33），基底 B3-PLAY 分支 ebe6468。B3-PLAY 有更新時，swe-35 執行 `git merge B3-PLAY`。
+  - 設計：重試時先 `finish` 舊的 engine，CDM 執行緒 join 之後，再用 B3-PLAY 的背景啟動流程建立新的 engine 與 CDM。不重用失敗的 CDM，避開 DEF-CDM-EARLY-DESTROY。
+  - 同一個片名 10 s 內不重送。只有 E123 顯示重試按鈕。
+- B4-WIRE 先不派：它和 G7-RETRY 都要改 `ui.rs`、`browse.rs`、`commands/play.rs` 的播放路徑，同時做會互相衝突。G7-RETRY 送審後再派。
+- 名額：swe-29 B3-PLAY（review 中）、swe-34 TD-SWITCH-END、swe-35 G7-RETRY。

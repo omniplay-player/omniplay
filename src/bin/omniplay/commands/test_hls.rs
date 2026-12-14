@@ -6,7 +6,9 @@
 //! `--max`: resolution limit of the video variant (default 1920x1080).
 //! The default subtitle language is `--sub-lang`, else `OMNIPLAY_SUB_LANG`, else off.
 //! Env as `test-play`: NFVIEW_UI_SCRIPT="<secs>:<action>;..." (e.g. `5:sub=en;12:seek=20`),
-//! OMNIPLAY_NO_AUDIO=1.
+//! OMNIPLAY_NO_AUDIO=1, NFVIEW_INJECT_DECODE_ERR=<fragment no.,...> (REQ-PLAY-083).
+//! A playback error is shown for `ui::ERROR_EXIT_AFTER`, then the window closes: stderr gets
+//! `playback stopped: <message>`, exit code 1 (REQ-PLAY-087).
 //! The subtitle playlists are read in the ui's background thread; the segments of one
 //! track are read when it is chosen, and merged in memory.
 
@@ -68,7 +70,14 @@ pub fn run(args: &[String]) -> Result<()> {
     );
     let content = Source { name: test.name.into(), video: Track { url: sel.video.uri.clone(), sidx: None }, audio, pssh: title.pssh.clone(), license: Box::new(HlsLicense(test)) };
     let no_audio = omniplay::userenv::flag(omniplay::userenv::NO_AUDIO);
-    let (engine, view) = Engine::start(Options { limit_secs: secs, no_audio, inject_decode_err: Vec::new(), content })?;
+    let inject = match std::env::var("NFVIEW_INJECT_DECODE_ERR") {
+        Ok(v) => v.split(',').filter(|s| !s.trim().is_empty()).map(|s| s.trim().parse()).collect::<Result<Vec<u32>, _>>()?,
+        Err(_) => Vec::new(),
+    };
+    if !inject.is_empty() {
+        eprintln!("[test-hls] injecting decode errors at video fragments {inject:?}");
+    }
+    let (engine, view) = Engine::start(Options { limit_secs: secs, no_audio, inject_decode_err: inject, content })?;
 
     // Subtitle playlists: read in the ui's background thread. A track whose playlist cannot
     // be read is left out of the menu.
@@ -94,6 +103,8 @@ pub fn run(args: &[String]) -> Result<()> {
         audio: langs,
         sub_bg_opacity: omniplay::subs_render::bg_opacity(None),
         test_content: true,
+        // A failed play closes the window after the message (REQ-PLAY-087), exit code 1 below.
+        exit_on_error: true,
     };
     let res = ui::run(view, cfg);
     // Stop the engine and wait until the CDM thread has dropped the Cdm (DEF-EXIT-SEGV).

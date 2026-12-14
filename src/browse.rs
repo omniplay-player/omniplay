@@ -42,7 +42,7 @@ use eframe::egui_wgpu::{self, wgpu};
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -1442,6 +1442,8 @@ pub struct Started {
     cfg: ui::Config,
     /// Finished with the engine (`finish_engine`), on every path.
     report: PlayReport,
+    /// The license of this engine, for the `play end` line.
+    license: LicenseLog,
 }
 
 /// Log line with the browse time base, printed at once (worker threads).
@@ -1464,7 +1466,10 @@ fn start_work(opener: Opener, title: playreport::Title, t0: Instant) -> impl FnO
             return Err("cancelled".into());
         }
         let no_audio = crate::userenv::flag(crate::userenv::NO_AUDIO);
-        let opts = engine::Options { limit_secs: f64::INFINITY, no_audio, inject_decode_err: Vec::new(), content: opened.source };
+        let license = LicenseLog::default();
+        let mut content = opened.source;
+        content.license = license.track(content.license);
+        let opts = engine::Options { limit_secs: f64::INFINITY, no_audio, inject_decode_err: Vec::new(), content };
         let (engine, mut view) = Engine::start(opts).map_err(|e| {
             report.finish();
             log_at(t0, format!("play engine start failed id={id} ({})", crate::seek_index::redact_queries(&format!("{e:#}"))));
@@ -1476,7 +1481,7 @@ fn start_work(opener: Opener, title: playreport::Title, t0: Instant) -> impl FnO
         }
         // The actual start: the engine clamps the seek to the movie (review N6).
         report.clamp_start(view.duration());
-        Ok(Started { engine, view, cfg: opened.cfg, report })
+        Ok(Started { engine, view, cfg: opened.cfg, report, license })
     }
 }
 
@@ -1511,8 +1516,9 @@ pub(crate) fn open_after_start(set_stopper: impl FnOnce(), interrupted: impl FnO
 /// Stop the engine: joins its threads; the CDM thread releases the license first.
 /// The progress reports are finished first (B4-WIRE): `stop` goes out before the license
 /// release, which waits at most `events::FINISH_WAIT` (3 s) for it.
-/// `play end` gives both times: `report_ms` (`PlayReport::finish`), `release_ms` (`Engine::finish`).
-fn finish_engine(engine: Engine, events: &PlayReport, t0: Instant, id: u64, via: &str) {
+/// `play end` gives both times: `report_ms` (`PlayReport::finish`), `release_ms` (`Engine::finish`),
+/// and what happened to the license (`LicenseEnd`, DEF-RELEASE-LOG).
+fn finish_engine(engine: Engine, events: &PlayReport, license: &LicenseLog, t0: Instant, id: u64, via: &str) {
     let t = Instant::now();
     events.finish();
     let report_ms = t.elapsed().as_millis();
@@ -1523,7 +1529,81 @@ fn finish_engine(engine: Engine, events: &PlayReport, t0: Instant, id: u64, via:
     if let Some(e) = &report.error {
         log_at(t0, format!("play stopped on an error id={id}: {e}"));
     }
-    log_at(t0, format!("play end id={id} via={via} license released report_ms={report_ms} release_ms={release_ms}"));
+    // Read after `Engine::finish`: the CDM thread has ended, the state is final.
+    log_at(t0, play_end_line(id, via, license.end(), report_ms, release_ms));
+}
+
+/// The `play end` line (without the time stamp).
+fn play_end_line(id: u64, via: &str, end: LicenseEnd, report_ms: u128, release_ms: u128) -> String {
+    format!("play end id={id} via={via} {} report_ms={report_ms} release_ms={release_ms}", end.text())
+}
+
+/// The license of one engine, as its `LicenseProvider` saw it (`track`).
+#[derive(Clone, Default)]
+struct LicenseLog(Arc<AtomicU8>);
+
+const LICENSE_NONE: u8 = 0;
+const LICENSE_GOT: u8 = 1;
+const LICENSE_RELEASED: u8 = 2;
+const LICENSE_RELEASE_FAILED: u8 = 3;
+
+/// End of the license of one engine, in the `play end` line. Only `Released` writes
+/// `license released`: `tools/nflease.py` and qa read that text as "the license is released".
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum LicenseEnd {
+    /// The license was installed and released (or it had no release link).
+    Released,
+    /// No license: the start was cancelled before the request, or the request failed (E123).
+    NoLicense,
+    /// The license was installed, but the release request failed, or `release` did not run
+    /// (the CDM thread ended abnormally).
+    ReleaseFailed,
+}
+
+impl LicenseEnd {
+    fn text(self) -> &'static str {
+        match self {
+            LicenseEnd::Released => "license released",
+            LicenseEnd::NoLicense => "no license",
+            LicenseEnd::ReleaseFailed => "license release failed",
+        }
+    }
+}
+
+impl LicenseLog {
+    /// Wrap the engine's license provider: it records its calls here.
+    fn track(&self, inner: Box<dyn nfsource::LicenseProvider>) -> Box<dyn nfsource::LicenseProvider> {
+        Box::new(TrackedLicense { inner, log: self.clone() })
+    }
+
+    fn end(&self) -> LicenseEnd {
+        match self.0.load(Ordering::SeqCst) {
+            LICENSE_NONE => LicenseEnd::NoLicense,
+            LICENSE_RELEASED => LicenseEnd::Released,
+            _ => LicenseEnd::ReleaseFailed,
+        }
+    }
+}
+
+/// A `LicenseProvider` that records into a `LicenseLog`: `license` returned `Ok`, and the
+/// result of `release`.
+struct TrackedLicense {
+    inner: Box<dyn nfsource::LicenseProvider>,
+    log: LicenseLog,
+}
+
+impl nfsource::LicenseProvider for TrackedLicense {
+    fn license(&mut self, c: &mut crate::cdm::Cdm, pssh: &[u8]) -> Result<()> {
+        self.inner.license(c, pssh)?;
+        self.log.0.store(LICENSE_GOT, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn release(&mut self) -> bool {
+        let ok = self.inner.release();
+        self.log.0.store(if ok { LICENSE_RELEASED } else { LICENSE_RELEASE_FAILED }, Ordering::SeqCst);
+        ok
+    }
 }
 
 /// Ctrl-C and SIGTERM in the browse window.
@@ -1661,6 +1741,7 @@ struct Playing {
     engine: Engine,
     req: PlayReq,
     report: PlayReport,
+    license: LicenseLog,
 }
 
 enum Mode {
@@ -1850,7 +1931,7 @@ impl App {
     /// engine and start a new one (`retry_work`). "準備播放…" shows meanwhile; `Esc` cancels.
     fn retry_play(&mut self, now: Instant) {
         let Mode::Playing(p) = std::mem::replace(&mut self.mode, Mode::Browse) else { return };
-        let Playing { mut player, engine, req, report } = *p;
+        let Playing { mut player, engine, req, report, license } = *p;
         self.restore = player.take_fs_restore();
         drop(player);
         // The old engine is finished on the start thread: busy before the stopper goes.
@@ -1865,8 +1946,8 @@ impl App {
         // The E123 attempt had no license, so its `PlayReport` has no `Reporter` (no events);
         // the new attempt gets a new one from `start_work` (B4-WIRE).
         let work = retry_work(
-            (engine, report),
-            move |(e, r): (Engine, PlayReport)| finish_engine(e, &r, t0, req.id, "retry"),
+            (engine, report, license),
+            move |(e, r, l): (Engine, PlayReport, LicenseLog)| finish_engine(e, &r, &l, t0, req.id, "retry"),
             start_work(self.opener.clone(), self.model.play_title(req), t0),
         );
         self.spawn_start(req, now, work);
@@ -1877,7 +1958,7 @@ impl App {
         let t0 = self.t0;
         let orphan = move |st: Started| {
             drop(st.view);
-            finish_engine(st.engine, &st.report, t0, req.id, "cancel");
+            finish_engine(st.engine, &st.report, &st.license, t0, req.id, "cancel");
         };
         // Before the thread exists: a Ctrl-C from now on waits for its license release.
         self.starting.store(true, Ordering::SeqCst);
@@ -1907,7 +1988,7 @@ impl App {
         let (arrived, thread) = s.cancel();
         if let Some(st) = arrived {
             drop(st.view);
-            finish_engine(st.engine, &st.report, self.t0, req.id, "cancel");
+            finish_engine(st.engine, &st.report, &st.license, self.t0, req.id, "cancel");
         }
         self.pending.extend(thread);
         self.sync_starting();
@@ -1945,7 +2026,7 @@ impl App {
                     if !open_after_start(|| interrupt::set_stopper(Some(stopper)), interrupt::interrupted) {
                         // Ctrl-C came while the start ended: no screen; `check_interrupt` ends.
                         drop(st.view);
-                        finish_engine(st.engine, &st.report, self.t0, req.id, "Ctrl-C");
+                        finish_engine(st.engine, &st.report, &st.license, self.t0, req.id, "Ctrl-C");
                         interrupt::set_stopper(None);
                         return;
                     }
@@ -1955,11 +2036,11 @@ impl App {
                     let mut player = ui::Player::new(st.view, st.cfg, rs, self.ctx.clone(), self.x11, true);
                     player.enable_retry(since);
                     player.set_report(st.report.clone());
-                    self.mode = Mode::Playing(Box::new(Playing { player, engine: st.engine, req, report: st.report }));
+                    self.mode = Mode::Playing(Box::new(Playing { player, engine: st.engine, req, report: st.report, license: st.license }));
                 }
                 None => {
                     drop(st.view);
-                    finish_engine(st.engine, &st.report, self.t0, req.id, "error");
+                    finish_engine(st.engine, &st.report, &st.license, self.t0, req.id, "error");
                     self.play_failed(req, "wgpu not available", now);
                 }
             },
@@ -1971,12 +2052,12 @@ impl App {
     /// released), then back to the same details page.
     fn end_play(&mut self, via: &str) {
         let Mode::Playing(p) = std::mem::replace(&mut self.mode, Mode::Browse) else { return };
-        let Playing { mut player, engine, req, report } = *p;
+        let Playing { mut player, engine, req, report, license } = *p;
         self.restore = player.take_fs_restore();
         drop(player);
         // The stopper ends the play like the end of the title: name the cause (review N4).
         let via = if via == "ended" && interrupt::interrupted() { "Ctrl-C" } else { via };
-        finish_engine(engine, &report, self.t0, req.id, via);
+        finish_engine(engine, &report, &license, self.t0, req.id, via);
         interrupt::set_stopper(None);
         self.src.after_play(req.id);
         if req.title != req.id {
@@ -3464,5 +3545,54 @@ mod tests {
         // N1: wheel steps limited to -100..100; bad click values stay (run_script reports them).
         let v: Vec<_> = parse_script("1:wheel=100;2:wheel=-100;3:wheel=101;4:wheel=-5000;5:wheel=x;6:click=a,b").into_iter().map(|(_, a)| a).collect();
         assert_eq!(v, vec!["wheel=100", "wheel=-100", "click=a,b"]);
+    }
+
+    /// DEF-RELEASE-LOG: the `play end` wording for each end of the license. Only a released
+    /// license writes `license released` (`tools/nflease.py` and qa look for that text).
+    #[test]
+    fn play_end_license_wording() {
+        let ends = [(LicenseEnd::Released, "license released"), (LicenseEnd::NoLicense, "no license"), (LicenseEnd::ReleaseFailed, "license release failed")];
+        for (end, text) in ends {
+            assert_eq!(end.text(), text);
+            assert_eq!(end.text().contains("license released"), end == LicenseEnd::Released, "{end:?}");
+        }
+    }
+
+    /// Counts `release` calls; `release` returns `.1`.
+    struct CountRelease(Arc<AtomicU64>, bool);
+    impl nfsource::LicenseProvider for CountRelease {
+        fn license(&mut self, _: &mut crate::cdm::Cdm, _: &[u8]) -> Result<()> {
+            unreachable!()
+        }
+        fn release(&mut self) -> bool {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            self.1
+        }
+    }
+
+    /// DEF-RELEASE-LOG: no `license` call (cancelled, E123) is `no license`; a license whose
+    /// `release` did not run is `license release failed`; `release` (passed on once) is
+    /// `license released`; a failed release request is `license release failed`.
+    #[test]
+    fn license_log_states() {
+        let log = LicenseLog::default();
+        let calls = Arc::new(AtomicU64::new(0));
+        let mut p = log.track(Box::new(CountRelease(calls.clone(), true)));
+        assert_eq!(log.end(), LicenseEnd::NoLicense);
+        log.0.store(LICENSE_GOT, Ordering::SeqCst);
+        assert_eq!(log.end(), LicenseEnd::ReleaseFailed);
+        assert!(p.release());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(log.end(), LicenseEnd::Released);
+
+        let log = LicenseLog::default();
+        let mut p = log.track(Box::new(CountRelease(calls.clone(), false)));
+        log.0.store(LICENSE_GOT, Ordering::SeqCst);
+        assert!(!p.release());
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(log.end(), LicenseEnd::ReleaseFailed);
+        let line = play_end_line(81034, "Q", log.end(), 0, 5);
+        assert_eq!(line, "play end id=81034 via=Q license release failed report_ms=0 release_ms=5");
+        assert!(!line.contains("license released"), "{line}");
     }
 }

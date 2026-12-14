@@ -73,8 +73,9 @@ impl LicenseProvider for ProxyLicense {
         }
         license_for(c, pssh).context("無法取得測試內容的授權，已停止播放。請檢查網路後重新播放")
     }
-    fn release(&mut self) {
+    fn release(&mut self) -> bool {
         eprintln!("[testcontent] license end (no-auth proxy: no release request)");
+        true
     }
 }
 

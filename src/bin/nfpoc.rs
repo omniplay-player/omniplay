@@ -79,6 +79,8 @@ fn test_decrypt(path: &str) -> Result<()> {
 const USAGE: &str = "usage: nfpoc test-license | test-decrypt <file> | probe <title-id|watch-url> | bench [cdm|ffmpeg|ffmpeg1] [frames]";
 
 fn main() -> Result<()> {
+    // REQ-CLI-060: nfpoc uses new or old directories as found and never moves them.
+    omniplay::migrate::lookup_only();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match (args.first().map(String::as_str), args.get(1)) {
         (Some("test-license"), _) => test_license(),

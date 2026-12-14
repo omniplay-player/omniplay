@@ -40,6 +40,15 @@ class Lease(unittest.TestCase):
                   # a script written through a heredoc: lines that start with the player or a wrapper
                   "cat > $S/t.sh <<'EOF'\nB=1\ntimeout 60 ./target/release/omniplay play 123\nEOF",
                   "cat > $S/t.sh <<'EOF'\ncd /x\nNFVIEW_UI_SCRIPT=1:key=q $H ./target/release/omniplay play 123 > $S/o.log 2>&1 &\nEOF",
+                  # review of PR #135: `command`, backticks, loose URL hosts, find -exec, xargs
+                  "command omniplay play 123", "x=`omniplay play 123`",
+                  "cat > /tmp/x.md <<EOF\nsee `omniplay play 123`\nEOF", "cat > /tmp/x.md <<EOF\nid $(omniplay play 1)\nEOF", "echo `nfview browse`",
+                  "omniplay play 'https://x#.netflix.com/watch/123'", "omniplay play 'https://x?.netflix.com/watch/123'",
+                  "omniplay play https://www.NETFLIX.com/watch/1", "omniplay play http://user@netflix.com.evil/x",
+                  "find . -name x -exec omniplay play 123 \\;", "find /tmp -execdir ./omniplay browse \\;",
+                  "echo 123 | xargs omniplay play", "xargs -n1 ./target/release/omniplay play < ids.txt",
+                  # nflease.py run after the player does not count
+                  "omniplay play 123 x/nflease.py run",
                   # lease of another segment does not cover this one
                   f"{L} {H} omniplay play 123; omniplay play 456"]:
             for prefix in ("", H + " "):
@@ -58,7 +67,8 @@ class HeadlessOnly(unittest.TestCase):
             "./target/release/omniplay test-play 30 --subs tests/fixtures/subs/zh-Hant.vtt",
             "NFVIEW_FAKE_E123=1 ./target/release/omniplay play --fake",
             "omniplay play https://storage.googleapis.com/shaka-demo-assets/sintel-widevine/dash.mpd",
-            "nfview play https://example.com/x", "cargo run --release --bin omniplay -- test-play 5", "mpv x.mp4",
+            "nfview play https://example.com/x", "command omniplay test-play 20", "x=`omniplay test-play 20`",
+            "find . -exec omniplay test-play 5 \\;", "cargo run --release --bin omniplay -- test-play 5", "mpv x.mp4",
             "spectacle -b", "cat > $S/t.sh <<'EOF'\nenv -u WAYLAND_DISPLAY ./target/release/omniplay test-play 20 > $S/a.log 2>&1 &\nEOF"]
 
     def test_needs_headless(self):
@@ -100,7 +110,8 @@ class NotPlayback(unittest.TestCase):
                   "ls -l target/release/omniplay", "readlink -f ~/.local/bin/omniplay-rc",
                   "rg -n 'nfview play|omniplay browse' docs", "git commit -m 'omniplay play 123' -- x",
                   "gh pr diff 5 -R wusung/omniplay", "gh issue view 134 -R wusung/omniplay",
-                  "pgrep -f omniplay", "pkill -INT -f 'target/release/omniplay play'", "killall omniplay",
+                  "pgrep -f omniplay", "command -v omniplay", "command -V nfview",
+                  "find ~/.local/opt -name omniplay", "find . -name omniplay -print", "pkill -INT -f 'target/release/omniplay play'", "killall omniplay",
                   "cd ~/.local/opt/omniplay", "cp target/release/omniplay /tmp/x/omniplay",
                   "echo omniplay play 123", "tools/regress.sh --bin ./target/release/omniplay --out r.txt",
                   "tools/measure.sh '^\\./target/release/omniplay test-video' 60",
@@ -116,7 +127,7 @@ class Hook(unittest.TestCase):
 
     def run_hook(self, cmd, **extra):
         inp = json.dumps({"tool_input": {"command": cmd}, "cwd": OTHER, **extra})
-        r = subprocess.run([sys.executable, "-I", f"{HERE}/display_guard.py"], input=inp, capture_output=True, text=True)
+        r = subprocess.run([sys.executable, "-I", "-B", f"{HERE}/display_guard.py"], input=inp, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout)["hookSpecificOutput"] if r.stdout.strip() else None
 

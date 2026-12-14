@@ -595,3 +595,12 @@ G3-VIDEO（swe-2，最後驗收中）─┬─> G3-SYNC（swe-5）──> G5
 - G7-SUBS-FIX 只改 `ui.rs` 的字幕下載與提示部分。B3-PLAY 只改 `ui.rs` 的 App 結構。兩者已互相提醒。
 - Netflix 申請：G7-PLAY 的 8 次，加上原 G7 的驗收項目，總計最多 10 次 license，等使用者答覆。
 - 名額 3/3：swe-28 G7-AV（#31）、swe-29 B3-PLAY（#32）、swe-30 G7-SUBS-FIX（#33）。
+
+### lead 紀錄（2026-12-14）：G7-AV PASS、TD-AUDIO-SWITCH-GAP 派工
+
+- G7-AV（PR #34）review PASS，已通知 platform 合併（v0.2.0）。4 個 nit 都接受目前行為。REQ-PLAY-101 的 Netflix 效能量測併入 G7-PLAY 租約的其中 1 次。
+- **TD-AUDIO-SWITCH-GAP**（issue #36，v0.3.0）派給 swe-31（w1A:p2T），基底 G7-AV 分支 c60d188。
+  - 工作：切換音軌時，新音軌就緒前繼續播舊 PCM，在新音軌第一個樣本的時間點接上，時鐘連續。
+  - `EventReport` 加 `gap_ms`。
+  - Scope：`engine.rs`、`audio.rs`、`test_seek.rs`。
+- 名額 3/3：swe-29 B3-PLAY（#32）、swe-30 G7-SUBS-FIX（#33，review 中）、swe-31 TD-AUDIO-SWITCH-GAP（#36）。

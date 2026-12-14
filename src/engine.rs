@@ -12,7 +12,7 @@
 //!   Frames -> `sync_channel(FRAME_CHAN)` -> `View`. Decrypted AAC -> audio decode thread.
 //!   It stays up at the end of the streams (a seek can start them again) and leaves only
 //!   on `stop` or a fatal error.
-//! - audio decode: AAC -> `Pcm::push_gen` (blocks at 1 s of PCM: back-pressure).
+//! - audio decode: AAC -> `Pcm::push_at` (blocks at 1 s of PCM: back-pressure).
 //!
 //! Generations: a seek raises the video and the audio generation, an audio track switch
 //! only the audio one (`Shared::req`). Every message (fragment, AU, frame, PCM) carries its
@@ -76,6 +76,9 @@ const MAX_FRAG_BYTES: usize = 64 << 20;
 const NO_CALLBACK: Duration = Duration::from_millis(500);
 /// A seek or track switch report collects the sync errors of this much play.
 const EVENT_SYNC_US: i64 = 2_000_000;
+/// A track switch asks the new track from this far after the clock (the expected time to
+/// get it ready), but not after the end of the old PCM (TD-AUDIO-SWITCH-GAP).
+const SWITCH_LEAD_US: i64 = 1_000_000;
 /// The next frame is this late (clock past the last shown frame) and not decoded yet: stop
 /// the clock until frames are there again (rebuffering), instead of playing audio ahead
 /// of the picture. Happens after a seek when the network is slower than needed.
@@ -598,8 +601,12 @@ pub struct EventReport {
     /// drops frames before the target, so the first frame of the seek's generation is at
     /// the target. None for a track switch.
     pub frame_ms: Option<f64>,
-    /// From the call to the clock moving on from `clamped`, in ms.
+    /// Seek: from the call to the clock moving on from `clamped`, in ms. Track switch: from
+    /// the call to the first sample of the new track heard (output latency included).
     pub resume_ms: Option<f64>,
+    /// Track switch: how long the clock stood still (the old PCM ran out before the new
+    /// track was ready), in ms; 0 normally. None for a seek.
+    pub gap_ms: Option<f64>,
     /// p95 of |pts - clock| over the first 2 s of play after `resume_ms`, in ms.
     pub sync_p95_2s: Option<f64>,
     /// A later event came before this one was complete.
@@ -610,8 +617,10 @@ struct Event {
     r: EventReport,
     clamped_us: i64,
     called: Instant,
-    /// Clock value when it started to move.
+    /// Clock value when it started to move (track switch: when the new track was heard).
     resume_clock: Option<i64>,
+    /// Track switch without a stop: complete when `Pcm::switch_done` reports it.
+    switch: bool,
     errs: Vec<f64>,
 }
 
@@ -892,17 +901,20 @@ impl View {
         self.last_shown = None;
         self.last_clock = Some(us);
         self.phase = Phase::Buffering { since: None, first_ts: None, first_shown: false, initial: false, target: us };
-        let r = EventReport { track: None, target: t_secs, clamped, from, first_pts: None, frame_ms: None, resume_ms: None, sync_p95_2s: None, superseded: false };
+        let r = EventReport { track: None, target: t_secs, clamped, from, first_pts: None, frame_ms: None, resume_ms: None, gap_ms: None, sync_p95_2s: None, superseded: false };
         self.new_event(r, us, now);
         eprintln!("[engine] seek to {clamped:.3}s (asked {t_secs:.3}s, generation {})", self.g[VIDEO]);
     }
 
     /// Switch the audio track (REQ-PLAY-060, 061). The video does not move. The audio
-    /// restarts at the fragment that holds the clock, from the other track; the old PCM is
-    /// dropped and audio before the clock is cut. `[audio] stats track=` changes when the
-    /// new PCM is played.
+    /// restarts from the other track at the fragment that holds the clock plus
+    /// `SWITCH_LEAD_US` (at most the end of the old PCM). While the clock runs, the old PCM
+    /// plays on until the new PCM is ready, then the callback switches at the new track's
+    /// first sample and the clock goes on (`Pcm::begin_switch`, TD-AUDIO-SWITCH-GAP). Else
+    /// (buffering, audio ended or stalled) the old PCM is dropped and the clock waits for the
+    /// new one. `[audio] stats track=` changes when the new PCM is played.
     pub fn set_audio_track(&mut self, i: usize) {
-        let Some(p) = &self.pcm else { return };
+        let Some(p) = self.pcm.clone() else { return };
         if i >= self.langs.len() {
             return;
         }
@@ -910,34 +922,42 @@ impl View {
         let c = self.last_clock.unwrap_or(0).max(0);
         self.track = i;
         self.g[AUDIO] += 1;
+        let seamless = matches!(self.phase, Phase::Playing { .. }) && self.mono.is_none() && !self.ended;
+        let target = if seamless { switch_target(c, p.begin_switch(self.g[AUDIO])) } else { c };
         {
             let mut r = self.sh.req.lock().unwrap();
             r.g[AUDIO] = self.g[AUDIO];
-            r.target[AUDIO] = c;
+            r.target[AUDIO] = target;
             r.track = i;
             self.sh.req_cv.notify_all();
         }
-        p.reset(self.g[AUDIO], c as f64 / 1e6);
-        if let Phase::Playing { .. } = self.phase {
-            // Back to the audio clock if it had ended or stalled.
-            if self.mono.take().is_some() {
-                p.paused.store(self.paused, Ordering::SeqCst);
+        if !seamless {
+            p.reset(self.g[AUDIO], c as f64 / 1e6);
+            if let Phase::Playing { .. } = self.phase {
+                // Back to the audio clock if it had ended or stalled.
+                if self.mono.take().is_some() {
+                    p.paused.store(self.paused, Ordering::SeqCst);
+                }
             }
+            self.cb_seen.1 = now;
+            self.ended = false;
         }
-        self.cb_seen.1 = now;
-        self.ended = false;
         let secs = c as f64 / 1e6;
         let lang = self.langs[i].clone();
-        eprintln!("[engine] audio track {i} ({lang}) at {secs:.3}s (generation {})", self.g[AUDIO]);
-        let r = EventReport { track: Some(lang), target: secs, clamped: secs, from: Some(secs), first_pts: None, frame_ms: None, resume_ms: None, sync_p95_2s: None, superseded: false };
+        let how = if seamless { format!("old track plays on, new from {:.3}s", target as f64 / 1e6) } else { "old PCM dropped".into() };
+        eprintln!("[engine] audio track {i} ({lang}) at {secs:.3}s (generation {}; {how})", self.g[AUDIO]);
+        let r = EventReport { track: Some(lang), target: secs, clamped: secs, from: Some(secs), first_pts: None, frame_ms: None, resume_ms: None, gap_ms: None, sync_p95_2s: None, superseded: false };
         self.new_event(r, c, now);
+        if let Some(ev) = &mut self.ev {
+            ev.switch = seamless;
+        }
     }
 
     fn new_event(&mut self, r: EventReport, clamped_us: i64, now: Instant) {
         if let Some(old) = self.ev.take() {
             self.events.push_back(old.finish(true));
         }
-        self.ev = Some(Event { r, clamped_us, called: now, resume_clock: None, errs: Vec::new() });
+        self.ev = Some(Event { r, clamped_us, called: now, resume_clock: None, switch: false, errs: Vec::new() });
     }
 
     /// Next finished seek or track switch report (for test output).
@@ -1164,10 +1184,31 @@ impl View {
         }
         if let Some(ev) = &mut self.ev
             && ev.resume_clock.is_none()
-            && clock > ev.clamped_us
         {
-            ev.resume_clock = Some(clock);
-            ev.r.resume_ms = Some(now.duration_since(ev.called).as_secs_f64() * 1000.0);
+            if ev.switch {
+                if let Some(p) = &self.pcm
+                    && let Some(d) = p.switch_done(self.g[AUDIO])
+                {
+                    let heard = d.at + Duration::from_secs_f64(p.latency().0);
+                    let ms = heard.saturating_duration_since(ev.called).as_secs_f64() * 1000.0;
+                    let gap = d.gap.as_secs_f64() * 1000.0;
+                    ev.resume_clock = Some(clock);
+                    ev.r.resume_ms = Some(ms);
+                    ev.r.gap_ms = Some(gap);
+                    if d.gap > Duration::ZERO {
+                        eprintln!("[engine] audio switch gap {gap:.0} ms: the old track's PCM ran out before the new track was ready");
+                    }
+                    eprintln!("[engine] audio switch done at {:.3}s: new track heard {ms:.0} ms after the call", clock as f64 / 1e6);
+                }
+            } else if clock > ev.clamped_us {
+                let ms = now.duration_since(ev.called).as_secs_f64() * 1000.0;
+                ev.resume_clock = Some(clock);
+                ev.r.resume_ms = Some(ms);
+                if ev.r.track.is_some() {
+                    // The clock waited for the new track from the call on.
+                    ev.r.gap_ms = Some(ms);
+                }
+            }
         }
 
         // Newest due frame; older due frames are dropped.
@@ -1436,7 +1477,9 @@ fn download_job(
     };
     let (moov, index) = (&ix.0, &ix.1);
     let n = index.fragments.len();
-    let mut next = if target == UNSET { 0 } else { index.locate(target as f64 / 1e6) };
+    // The target is a presentation time; the sidx times are media times (G7-AV).
+    let origin = mp4::edit_list(moov).ok().flatten().map_or(0, |e| e.origin_us);
+    let mut next = if target == UNSET { 0 } else { index.locate(target.saturating_add(origin) as f64 / 1e6) };
     if !send(tx, sh, idx, Msg::Init(g, moov.clone(), track)) {
         return Ok(JobEnd::Closed);
     }
@@ -1597,14 +1640,12 @@ fn audio_decode(rx: Receiver<AuMsg>, pcm: &Pcm, sh: &Shared) -> Result<()> {
                 }
                 out.clear();
                 dec.as_mut().ok_or_else(|| anyhow!("audio sample before moov"))?.0.decode(Some(&au), &mut out)?;
-                // Cut the samples before the target (seek, track switch).
+                // Cut the samples before the target (seek, track switch), and at the start
+                // the priming before presentation time 0 (G7-AV).
                 let frames = out.len() / crate::audio::OUT_CH;
-                let skip = if *target != UNSET && pts < *target {
-                    (((*target - pts) as f64 * OUT_RATE as f64 / 1e6).round() as usize).min(frames)
-                } else {
-                    0
-                };
-                pcm.push_gen(g, &out[skip * crate::audio::OUT_CH..], Some(lang));
+                let skip = cut_frames(pts, *target, frames);
+                let at = pts + skip as i64 * 1_000_000 / OUT_RATE as i64;
+                pcm.push_at(g, Some(at), &out[skip * crate::audio::OUT_CH..], Some(lang));
             }
             AuMsg::End(g) => {
                 let Some((cg, lang, _)) = &cur else { continue };
@@ -1616,6 +1657,7 @@ fn audio_decode(rx: Receiver<AuMsg>, pcm: &Pcm, sh: &Shared) -> Result<()> {
                     d.decode(None, &mut out)?;
                     pcm.push_gen(g, &out, Some(lang));
                 }
+                pcm.end_gen(g);
                 sh.audio_end_gen.store(g, Ordering::SeqCst);
                 sh.wake();
             }
@@ -1665,6 +1707,8 @@ fn cdm_main(
             langs,
             timescale: 0,
             trex_dur: 0,
+            origin: 0,
+            logged: None,
             crypto: None,
             cur: None,
             pending: None,
@@ -1736,7 +1780,8 @@ fn cdm_loop(c: &mut cdm::Cdm, sh: &Shared, v: &mut VideoTrack, a: &mut Option<Au
         {
             a.restart(ag, at);
         }
-        let audio_low = pcm.is_some_and(|p| p.queued_frames() < AUDIO_LOW_FRAMES);
+        // During a track switch: the new track's PCM (the old one is not refilled).
+        let audio_low = pcm.is_some_and(|p| p.fill_frames() < AUDIO_LOW_FRAMES);
         let mut progressed = false;
         for audio in [audio_low, !audio_low] {
             progressed = if audio { audio_step(a, c, sh)? } else { v.step(c, sh)? };
@@ -1770,8 +1815,9 @@ struct VideoTrack {
     /// Generation being decoded, and the pts in µs before which frames are dropped.
     g: u64,
     target: i64,
-    /// Track info, Annex B parameter sets, trex default sample duration.
-    info: Option<(mp4::VideoInfo, Vec<u8>, u32)>,
+    /// Track info, Annex B parameter sets, trex default sample duration, edit list origin
+    /// in µs (`mp4::EditList::origin_us`).
+    info: Option<(mp4::VideoInfo, Vec<u8>, u32, i64)>,
     cur: Option<Cur>,
     /// Decoded frame (or the end mark) waiting for room in the frame channel.
     pending: Option<VOut>,
@@ -1857,11 +1903,12 @@ impl VideoTrack {
                         bail!("NAL length size {len_size} not supported");
                     }
                     let trex = mp4::trex_default_duration(&moov).unwrap_or(0);
-                    self.info = Some((vi, ps, trex));
+                    let origin = edit_origin("video", &moov)?;
+                    self.info = Some((vi, ps, trex, origin));
                 }
             }
             Ok(Msg::Frag(g, frag)) if g == self.g => {
-                let (vi, _, trex) = self.info.as_ref().ok_or_else(|| anyhow!("video moof before moov"))?;
+                let (vi, _, trex, _) = self.info.as_ref().ok_or_else(|| anyhow!("video moof before moov"))?;
                 let samples = frag.buf.samples(frag.moof_end, vi.crypto.as_ref(), *trex)?;
                 self.cur = Some(Cur { frag, samples, next: 0 });
             }
@@ -1880,7 +1927,7 @@ impl VideoTrack {
     /// Decode one sample. A decode error skips the rest of the fragment and resets the
     /// decoder (REQ-PLAY-083). False when the sample's bytes have not arrived yet.
     fn decode_next(&mut self, c: &mut cdm::Cdm, sh: &Shared) -> bool {
-        let (vi, ps, _) = self.info.as_ref().unwrap();
+        let (vi, ps, _, origin) = self.info.as_ref().unwrap();
         let cur = self.cur.as_mut().unwrap();
         let first = cur.next == 0;
         let s = &mut cur.samples[cur.next];
@@ -1890,7 +1937,7 @@ impl VideoTrack {
         let r = if first && self.inject.contains(&seq) {
             Err(anyhow!("injected decode error (NFVIEW_INJECT_DECODE_ERR)"))
         } else {
-            decode_sample(c, vi, ps, data, s)
+            decode_sample(c, vi, ps, *origin, data, s)
         };
         match r {
             Ok(Some(f)) => self.emit(f, sh),
@@ -1925,9 +1972,9 @@ impl VideoTrack {
 }
 
 /// Decrypt and decode one video sample inside the CDM (DecryptAndDecodeFrame only).
-/// `data`: the sample's bytes.
-fn decode_sample(c: &mut cdm::Cdm, vi: &mp4::VideoInfo, ps: &[u8], mut data: Vec<u8>, s: &mut mp4::FragSample) -> Result<Option<cdm::VideoFrame>> {
-    let pts_us = (s.dts as i64 + s.cto) * 1_000_000 / vi.timescale.max(1) as i64;
+/// `data`: the sample's bytes. `origin`: edit list origin in µs.
+fn decode_sample(c: &mut cdm::Cdm, vi: &mp4::VideoInfo, ps: &[u8], origin: i64, mut data: Vec<u8>, s: &mut mp4::FragSample) -> Result<Option<cdm::VideoFrame>> {
+    let pts_us = presentation_us(s.dts, s.cto, vi.timescale, origin);
     // Annex B like Chrome feeds the CDM; SPS/PPS before every IDR.
     if mp4::avc_to_annexb(&mut data)? {
         let mut v = ps.to_vec();
@@ -1958,6 +2005,10 @@ struct AudioTrack {
     langs: Vec<Arc<str>>,
     timescale: u32,
     trex_dur: u32,
+    /// Edit list origin in µs of the current track (`mp4::EditList::origin_us`).
+    origin: i64,
+    /// Track whose edit list line was printed last.
+    logged: Option<usize>,
     crypto: Option<mp4::TrackCrypto>,
     cur: Option<Cur>,
     pending: Option<AuMsg>,
@@ -2001,9 +2052,10 @@ impl AudioTrack {
             let s = &cur.samples[cur.next];
             let Some(data) = cur.frag.buf.get(s.off, s.size) else { return Ok(false) };
             cur.next += 1;
-            let pts = (s.dts as i64 + s.cto) * 1_000_000 / self.timescale.max(1) as i64;
+            let pts = presentation_us(s.dts, s.cto, self.timescale, self.origin);
             if self.target == UNSET && sh.audio_origin_us.load(Ordering::SeqCst) == UNSET {
-                sh.audio_origin_us.store(pts, Ordering::SeqCst);
+                // The priming before 0 is cut (`cut_frames`): the first sample heard is at 0.
+                sh.audio_origin_us.store(pts.max(0), Ordering::SeqCst);
             }
             let au = match (&self.crypto, s.encrypted) {
                 (Some(tc), true) => {
@@ -2026,6 +2078,11 @@ impl AudioTrack {
                 self.timescale = ai.timescale;
                 self.crypto = ai.crypto;
                 self.trex_dur = mp4::trex_default_duration(&moov).unwrap_or(0);
+                self.origin = match self.logged {
+                    Some(t) if t == track => mp4::edit_list(&moov)?.map_or(0, |e| e.origin_us),
+                    _ => edit_origin("audio", &moov)?,
+                };
+                self.logged = Some(track);
                 let lang = self.langs.get(track).cloned().unwrap_or_else(|| Arc::from("-"));
                 self.pending = Some(AuMsg::Start { g, asc: ai.asc, lang, target: self.target });
             }
@@ -2049,6 +2106,45 @@ impl AudioTrack {
         }
         Ok(true)
     }
+}
+
+/// Presentation time in µs of a sample: media pts (dts + cto) in `timescale` units minus
+/// the edit list origin (`mp4::EditList::origin_us`). Saturates instead of overflowing.
+fn presentation_us(dts: u64, cto: i64, timescale: u32, origin: i64) -> i64 {
+    let us = (dts as i128 + cto as i128) * 1_000_000 / timescale.max(1) as i128 - origin as i128;
+    us.clamp(i64::MIN as i128 + 1, i64::MAX as i128) as i64
+}
+
+/// Target in µs of the new track for a switch at clock `c` while the old PCM ends at
+/// `old_end`: `SWITCH_LEAD_US` after the clock, but not after the old PCM's end (no hole
+/// between them), and not before the clock.
+fn switch_target(c: i64, old_end: i64) -> i64 {
+    (c + SWITCH_LEAD_US).min(old_end).max(c)
+}
+
+/// Output frames to drop at the front of an AU of `frames` frames at presentation time
+/// `pts` µs: the part before the seek target, or before 0 at the start (`target` UNSET:
+/// the AAC priming, G7-AV).
+fn cut_frames(pts: i64, target: i64, frames: usize) -> usize {
+    let cut = if target == UNSET { 0 } else { target };
+    if pts >= cut {
+        return 0;
+    }
+    ((cut.saturating_sub(pts) as f64 * OUT_RATE as f64 / 1e6).round() as usize).min(frames)
+}
+
+/// Edit list origin in µs of the track in `moov`, and its log line (G7-AV).
+fn edit_origin(stream: &str, moov: &[u8]) -> Result<i64> {
+    Ok(match mp4::edit_list(moov)? {
+        Some(e) => {
+            eprintln!("[engine] edit list {stream} media_time={:.6} empty={:.6}", e.media_time_secs(), e.empty_secs());
+            e.origin_us
+        }
+        None => {
+            eprintln!("[engine] edit list {stream} none");
+            0
+        }
+    })
 }
 
 /// Box list `(type, start, end)` in `b[from..to]`. A size that overflows, is smaller than
@@ -2600,7 +2696,7 @@ mod tests {
         assert_eq!(e.frame_ms, Some(200.0));
         assert!(e.frame_ms.unwrap() <= e.resume_ms.unwrap(), "{e:?}");
         // A track switch has none.
-        assert!(EventReport { track: Some("de".into()), target: 0.0, clamped: 0.0, from: None, first_pts: None, frame_ms: None, resume_ms: None, sync_p95_2s: None, superseded: false }.frame_ms.is_none());
+        assert!(EventReport { track: Some("de".into()), target: 0.0, clamped: 0.0, from: None, first_pts: None, frame_ms: None, resume_ms: None, gap_ms: None, sync_p95_2s: None, superseded: false }.frame_ms.is_none());
     }
 
     #[test]
@@ -2614,6 +2710,96 @@ mod tests {
         let e = v.take_pending_event().unwrap();
         assert_eq!((e.clamped, e.superseded, e.track.is_none()), (4.0, false, true));
         assert!(v.take_pending_event().is_none());
+    }
+
+    #[test]
+    fn switch_target_between_clock_and_old_end() {
+        // Enough old PCM: the lead after the clock.
+        assert_eq!(switch_target(10_000_000, 10_900_000), 10_900_000);
+        assert_eq!(switch_target(10_000_000, 12_000_000), 11_000_000);
+        // Not after the old PCM's end, not before the clock.
+        assert_eq!(switch_target(10_000_000, 10_400_000), 10_400_000);
+        assert_eq!(switch_target(10_000_000, 9_990_000), 10_000_000);
+    }
+
+    #[test]
+    fn origin_aligns_video_and_audio() {
+        // Video: no priming (media_time 0 at 12800). Audio: elst media_time 1024 at 48 kHz.
+        let v = presentation_us(0, 0, 12800, 0);
+        let origin = (1024i64 * 1_000_000 / 48000) as i64; // as mp4::EditList::origin_us
+        let a0 = presentation_us(0, 0, 48000, origin); // first AU: all priming
+        let a1 = presentation_us(1024, 0, 48000, origin); // first audible sample
+        assert_eq!((v, a0, a1), (0, -21333, 0));
+        assert_eq!(v - a1, 0, "time 0 of both streams");
+        // The priming AU is cut at the start; after a seek the target cuts instead.
+        assert_eq!(cut_frames(a0, UNSET, 1024), 1024);
+        assert_eq!(cut_frames(a1, UNSET, 1024), 0);
+        assert_eq!(cut_frames(-10_000, UNSET, 1024), 480);
+        assert_eq!(cut_frames(4_000_000, 4_010_000, 1024), 480);
+        assert_eq!(cut_frames(4_020_000, 4_010_000, 1024), 0);
+        // An empty edit delays the start; cto and huge values do not panic.
+        assert_eq!(presentation_us(0, 0, 1000, -500_000), 500_000);
+        assert_eq!(presentation_us(10, 2, 1000, 0), 12_000);
+        assert_eq!(presentation_us(u64::MAX, i64::MAX, 1, i64::MIN), i64::MAX);
+    }
+
+    /// First presentation time of the video and first audible audio sample of the test
+    /// titles, from the first fragment of each stream, with and without the edit list
+    /// (G7-AV). Network: `cargo test --release --lib av_origin -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn av_origin_test_content() {
+        fn first_frag(t: &Track) -> (Vec<u8>, Vec<mp4::FragSample>) {
+            let ix = load_index(t).unwrap();
+            let mut buf = Vec::new();
+            seek_index::open_fragment(&testcontent::agent(), &t.url, &ix.1, 0, 0).unwrap().read_to_end(&mut buf).unwrap();
+            let moof_end = u32::from_be_bytes(buf[..4].try_into().unwrap()) as usize;
+            let trex = mp4::trex_default_duration(&ix.0).unwrap_or(0);
+            let samples = mp4::fragment_samples_with(&buf, moof_end, None, trex).unwrap();
+            (ix.0.clone(), samples)
+        }
+        for c in [testcontent::sintel(), testcontent::angel().unwrap()] {
+            let src = c.source();
+            let name = src.name.clone();
+            let (vm, vs) = first_frag(&src.video);
+            let (am, as_) = first_frag(&src.audio[0].track);
+            let (vts, ats) = (mp4::video_info(&vm).unwrap().timescale, mp4::audio_info(&am).unwrap().timescale);
+            assert_eq!(ats, OUT_RATE, "AU frames below assume 48 kHz");
+            let (vo, ao) = (edit_origin("video", &vm).unwrap(), edit_origin("audio", &am).unwrap());
+            let mut diffs = Vec::new();
+            // The first audible sample is the one the edit list starts at (media_time).
+            let mv = mp4::edit_list(&am).unwrap().map_or(0, |e| e.media_time) as u64;
+            for (vo, ao, cut) in [(0, 0, false), (vo, ao, true)] {
+                let v = vs.iter().map(|s| presentation_us(s.dts, s.cto, vts, vo)).min().unwrap();
+                // Clock time of the first sample played, left after the cut as `audio_decode`
+                // does it (1024 frames per AU), and of the first audible sample.
+                let played = as_
+                    .iter()
+                    .map(|s| presentation_us(s.dts, s.cto, ats, ao))
+                    .find_map(|p| {
+                        let skip = if cut { cut_frames(p, UNSET, 1024) } else { 0 };
+                        (skip < 1024).then(|| p + skip as i64 * 1_000_000 / OUT_RATE as i64)
+                    })
+                    .unwrap();
+                let a = presentation_us(mv, 0, ats, ao);
+                println!(
+                    "av-origin {} ({}) elst={}: video first pts={:.6}s audio first played={:.6}s first audible={:.6}s priming played={:.1}ms diff={:+.1}ms",
+                    name,
+                    src.audio[0].name,
+                    if cut { "on" } else { "off" },
+                    v as f64 / 1e6,
+                    played as f64 / 1e6,
+                    a as f64 / 1e6,
+                    (a - played) as f64 / 1000.0,
+                    (a - v) as f64 / 1000.0
+                );
+                if cut {
+                    assert_eq!(played, a, "{name}: priming played");
+                }
+                diffs.push((a - v).abs());
+            }
+            assert!(diffs[1] <= 1_000_000 * 1024 / OUT_RATE as i64, "{}: |diff| {} µs > 1 audio frame", name, diffs[1]);
+        }
     }
 
     #[test]

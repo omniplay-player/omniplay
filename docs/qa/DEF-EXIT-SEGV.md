@@ -38,3 +38,18 @@ cores_after=2 04:00:31
 `time-pos` 是送 q 前的播放位置，單位是秒。`keypress` 的回應都是 `"error":"success"`。主 tree 的 2 個 core 是 01:38 的舊項目，在修正之前。
 
 另外，在 `ed415ff` 也跑過 10 次播到結束。那一輪的 IPC socket 路徑太長，q 沒有送到。10 次都 exit 0，沒有新 core。
+
+## v0.2.0-rc.2 重測
+
+- **版本：** v0.2.0-rc.2（`e66788a`）
+- **執行檔：** `~/.local/bin/nfplay-rc`（`~/.local/opt/nfplay/v0.2.0-rc.2/nfplay`）
+- **日期：** 2026-12-14 16:57～17:00、18:05～18:11
+- **執行環境：** 主 tree 的 `tools/headless.sh`，聲音送 `nfnull`。Netflix 項目在 `RC-v0.2.0` 租約內，經 `tools/nflease.py run --`，片名 81205851。
+- **結論：** PASS（條件 1、2）。
+
+| 項目 | 結果 | 證據 |
+|---|---|---|
+| 1 vo=gpu 播到結束 5 次、中途 q 5 次 | PASS | 10 次都 exit 0。core 數在測試前後都是 0 |
+| 2 Netflix 按 q 結束 | PASS | rc-1（18:10:30）：播放 15 秒後經 mpv IPC 送 q，`license released`，結束碼 0 |
+
+原始資料：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc022/`（本機，沒有 commit）。

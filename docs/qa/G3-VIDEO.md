@@ -65,3 +65,22 @@ strace -f -e trace=openat,creat,rename,renameat2 -o v.strace ./target/release/nf
 ```
 
 只有 GPU 裝置檔、驅動的 shader 快取與執行緒名稱。沒有寫入畫面檔。
+
+## v0.2.0-rc.2 重測
+
+- **版本：** v0.2.0-rc.2（`e66788a`）
+- **執行檔：** `~/.local/bin/nfview-rc`（`~/.local/opt/nfplay/v0.2.0-rc.2/nfview`）
+- **日期：** 2026-12-14 17:00～17:05
+- **執行環境：** 主 tree 的 `tools/headless.sh`，聲音送 `nfnull`。load 約 11～13。
+- **結論：** 條件 2、5 PASS。條件 1、3 沒有重測。條件 4 只記錄。
+
+| 項目 | 結果 | 證據 |
+|---|---|---|
+| 2 張數與 fps | PASS | `video 1920x818`，`shown=1441 dropped=0 span=60.00s avg_fps=24.00` |
+| 4 CPU 與 PSS | 只記錄 | `cpu_avg=31.2%`，`pss_avg=301MiB`。main 報告時 PSS 已超過 250 MiB（FAIL） |
+| 5 不寫檔 | PASS | `test-video 20` 的寫入只有裝置檔、`/dev/null`、`/dev/tty`、shader 快取、`/proc/self/task/N/comm` |
+
+- 條件 1（顏色）要截圖，條件 3（重畫）要讀程式碼。解碼與繪製的程式和 main 報告時相同，這次沒有重測。
+- 效能數字只記錄，不判定。這次量測沒有經 `tools/lowload.sh`（決定 53）。
+
+原始資料：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc022/`（本機，沒有 commit）。

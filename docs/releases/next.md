@@ -1,5 +1,5 @@
 **版本：** 0.3.0
-**目標任務：** B0 B1 B2 B-INJECT B3 B3-PLAY B4 B4-WIRE G7-RETRY TD-AUDIO-SWITCH-GAP TD-SWITCH-END DOC-USAGE DOC-USAGE-2 B4-FIX DEF-CATALOG-SITE DEF-SEEK-FROM TD-PSS-BUDGET TD-SEEK-LATENCY DEF-NFVIEW-CTRLC2 DEF-BROWSE-CTRLC DEF-BRAND-TEXT TD-CLIPPY DEF-MEASURE TD-REGRESS DEF-FLAKY-ROW TD-LOADGATE
+**目標任務：** B0 B1 B2 B-INJECT B3 B3-PLAY B4 B4-WIRE G7-RETRY TD-AUDIO-SWITCH-GAP TD-SWITCH-END DOC-USAGE DOC-USAGE-2 B4-FIX DEF-CATALOG-SITE DEF-SEEK-FROM TD-PSS-BUDGET TD-SEEK-LATENCY DEF-NFVIEW-CTRLC2 DEF-BROWSE-CTRLC DEF-BRAND-TEXT TD-CLIPPY DEF-MEASURE TD-REGRESS DEF-FLAKY-ROW TD-LOADGATE DOC-MEASURE DOC-MEASURE-2 DEF-E123-MSG DEF-SEARCH G6-SEEK-FIX2 DEF-SUB-BG DEF-RC2-SIGINT
 **排除：** —
 
 ## v0.3.0 範圍
@@ -21,7 +21,15 @@
 - TD-REGRESS：回歸測試腳本 `tools/regress.sh`，取代每份報告手動跑 3 個指令、手動比對（pm 排入）。
 - DEF-FLAKY-ROW：`browse` 單元測試在高負載偶發失敗，讓合併檢查不可靠（pm 登錄）。
 - TD-LOADGATE：低負載量測工具 `tools/lowload.sh`，讓等低負載的量測（G6-SEEK、B3-PLAY、DEF-MEASURE）可以自動在低負載執行（pm 排入）。
+- DOC-MEASURE：把量測工具用法與判定規則整理成 qa 與 platform 共用的 1 份文件（pm 排入）。
+- DOC-MEASURE-2：把 lead 決定 53 寫進 `docs/workflow/measure.md`，修正 `regress.sh` 的 REQ 編號（pm 登錄）。
+- DEF-E123-MSG：E123 訊息的動作改成指向「重試」按鈕（pm 判定）。
+- G6-SEEK-FIX2：依 TD-SEEK-LATENCY 研究降低跳轉延遲。G6-SEEK 在 v0.2.0 判 Redo 的修正（lead 決定 48，凍結的缺陷例外）。合併後 qa 重測 G6-SEEK。
+- DEF-SUB-BG：字幕背景預設全透明，可用命令列參數與環境變數調整（使用者要求的需求變更，凍結的例外）。
+- DEF-RC2-SIGINT：nfplay 播放中收到 SIGINT 時 license 沒有釋放（v0.2.0 的缺陷，pick 到 `release/v0.2.0` 出 rc.3，lead 決定 48）。
 - 切線條件：上方「目標任務」全部合併到 main。
+- DEF-SEARCH：真實帳號搜尋全部沒有結果、影集只有 1 季（B1、B3 的缺陷，triage 查根因）。
+- 範圍凍結（pm，2026-12-14）：0.3.0 不再加新任務。剩下的任務合併後就切線。新任務排進下一版。 例外：0.3.0 任務的缺陷仍列進 0.3.0。
 - Netflix 實測需要 qa 申請租約（`handoff/NETFLIX-SESSION.md`）。B3-PLAY、G7-RETRY、B4-WIRE 的 Netflix 驗收儘量排在同一張租約內。
 
 ### 派工順序
@@ -56,6 +64,8 @@ TD-AUDIO-SWITCH-GAP ────────────────────
 
 | 版本 | 範圍 | 任務 |
 |---|---|---|
+| 0.4.0 | 多服務：Disney+ 播放、兩個服務合併的選片畫面；Netflix 設定檔選擇（使用者要求，2026-12-14） | TD-MULTISRC D0 M1 M2 M3 M4 M5 M6 P0 P1 P2，D1（Disney+ 播放，D0 之後由 lead 拆分） |
+| 0.5.0 以後 | 依 `docs/multiservice/roadmap.md` 階段 2 起的順序，每個服務先做研究任務 | 等使用者回覆訂閱的服務後，pm 排序並登錄 |
 | 1.0.0 | 待定 | 0.3.0 驗收後決定 |
 
 - 瀏覽排在 0.3.0，不直接用 1.0.0。B0 研究可能判定部分功能不可行。1.0.0 等 0.3.0 驗收後再決定。

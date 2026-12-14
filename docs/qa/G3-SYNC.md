@@ -142,3 +142,27 @@ cores_after=0 04:47:48
 ```
 
 只計算主 tree `target/release/nfview` 路徑的項目。
+
+## v0.2.0-rc.2 重測
+
+- **版本：** v0.2.0-rc.2（`e66788a`）
+- **執行檔：** `~/.local/bin/nfview-rc`（`~/.local/opt/nfplay/v0.2.0-rc.2/nfview`）
+- **日期：** 2026-12-14 17:12～17:17
+- **執行環境：** 主 tree 的 `tools/headless.sh`，聲音送 `nfnull`。load 約 11～13。
+- **結論：** 條件 2～6、9～11、13 PASS。條件 7 只記錄。
+
+| 項目 | 結果 | 證據 |
+|---|---|---|
+| 2 同步誤差 < 50 ms | PASS | `test-play 100`：19 個量測點最大 0.9 ms，`p95|err|=0.6ms`，最大 12.3 ms |
+| 3 輸出延遲 | PASS | `output latency=21.3ms (cpal timestamp)` |
+| 4、5 fps 與丟棄 | PASS | `shown=2400 dropped=0 (0.00%)`，`avg_fps=23.87` |
+| 6 背壓 | PASS | `frames=8/8 video_frag=2/2 audio_frag=2/2 pcm=0.992s/1s` |
+| 7 CPU 與 PSS | 只記錄 | `cpu_avg=28.3%`，`pss_avg=318MiB` |
+| 9 解碼錯誤 | PASS | 注入 1 次：跳過片段，rc=0。連續 3 次：停止播放，印中文訊息，rc=1 |
+| 10 削波 | PASS | `peak sent to device=1.000 (limited to 1.0)` |
+| 11 沒有 core | PASS | core 數在測試前後都是 0 |
+| 13 無音訊用單調時鐘 | PASS | 11 個量測點的 `diff` 最大 0.000 s |
+
+- 效能數字只記錄，不判定。這次量測沒有經 `tools/lowload.sh`（決定 53）。
+
+原始資料：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc022/`（本機，沒有 commit）。

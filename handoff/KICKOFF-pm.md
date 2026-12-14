@@ -65,3 +65,58 @@ v0.2.0 不做「重試」按鈕。需求拆成 2 條，按鈕另開任務 G7-RET
 - 錯誤訊息顯示在畫面上，屬於介面元件，所以目前 4 則含「Netflix」的訊息不符合。
 - 改法：訊息不寫服務名稱。原因與動作照 REQ-PLAY-084。任務 DEF-BRAND-TEXT（0.3.0）。
 - 不在範圍內：log、註解、模組名稱、指令名稱。這些不顯示在介面上。
+
+### pm 決定：E123 的驗收方式（回覆 lead 決定 52）
+
+- 接受 lead 的技術判斷：REQ-PLAY-080、085 用 `NFVIEW_FAKE_E123` 在公開測試內容上驗收。真實帳號 E123 改為選做，不擋 Done 的判定。
+- 理由：2026-12-14 qa 在網頁版播 2 個串流時執行 2 次，都做不出 E123，帳號上限不明。注入涵蓋 E123 之後使用者看得到的全部路徑。
+- 接受的剩餘風險：「Netflix 真正的 E123 回應被判定為 E123」這一段只有單元測試（`src/netflix.rs` 用 `CONCURRENT_STREAM_QUOTA_EXCEEDED_FAULT` 與 `E123` 字串）。真實帳號遇到 E123 時，qa 記錄 log 並核對訊息。不符時開缺陷。
+- 判定：G7-RETRY 判 Done（`docs/qa/G7-RETRY.md` 條件 2～5 PASS）。G7-PLAY 的 REQ-PLAY-080 部分改用注入的證據，其他 Netflix 驗收照原排程。
+- 驗收條件的文字請 sa 修改：REQ-PLAY-080、085 改成「設 `NFVIEW_FAKE_E123`，播放測試內容」為主要做法，網頁版占名額改為選做。
+- sa 已改 REQ-PLAY-080、085（89cd2c5），pm 同意。另請 sa 釐清 REQ-PLAY-085 的「10 秒內開始播放」從何時算起：重試按鈕有 10 秒間隔（`ui::tests::retry_gate_waits_ten_seconds`），E123 畫面一出現就按「重試」，從按鍵算起可能超過 10 秒。pm 建議從 log 的 `retry after E123` 算起。
+
+### pm 決定：E123 訊息與 v0.2.0 的 REQ-PLAY-080 驗收（回覆 G7-RETRY qa 補測，issue #42）
+
+- E123 訊息寫「等 2 分鐘後再重新播放」，但 v0.3.0 起畫面有「重試」按鈕。訊息的動作改成指向按鈕。任務 DEF-E123-MSG（0.3.0）。REQ-PLAY-080 的動作文字請 sa 配合修改。
+- v0.2.0-rc.1 沒有 `NFVIEW_FAKE_E123`，rc 上無法用注入驗收 REQ-PLAY-080。v0.2.0 的 promote 不要求 080 的 rc 實測。changelog 的 v0.2.0 段落列為已知限制：E123 只有單元測試與 main 的注入測試。真實帳號仍選做。
+
+### pm 決定：海報圖片上的服務標籤不違反 REQ-BRW-072（回覆 DEF-SEARCH qa 觀察，issue #81）
+
+- 搜尋結果的海報是服務提供的圖片。部分圖片本身有紅色的「TOP 10」「最新上線」標籤。
+- REQ-BRW-072 管的是播放器的介面元件：按鈕、文字、配色、圖示。海報是內容，播放器不修改圖片。
+- 判定：不違反。播放器自己的介面仍不可使用服務的商標、logo 與品牌配色。
+
+### pm 決定：字幕背景改成預設全透明、可調整（DEF-SUB-BG，issue #85）
+
+- 來源：使用者（coordinator 轉達，2026-12-14）。這是需求變更，不是缺陷。
+- 預設不透明度 0（全透明）。使用者可以用命令列參數與環境變數調整，範圍 0～100。名稱由 lead 定。
+- `play`、`browse` 的播放、`test-play` 都要生效。播放中的選單不在這次範圍。
+- 描邊或陰影由 lead 評估 CPU 成本後決定，不擋這個任務。
+- 版本：列進 0.3.0（使用者要求）。不 pick 進 `release/v0.2.0`。
+- REQ：請 sa 在 REQ-PLAY-054 附近新增 1 條，寫明預設值、調整方式、像素檢查的驗收。
+
+### pm 決定：多服務規畫第 6 節的待決定項目（`docs/multiservice/plan.md`）
+
+1. 來源標示：
+   - 用服務名稱的純文字標示來源，例如「Netflix」「Disney+」。不用 logo、品牌配色、特殊字型。
+   - 理由：使用者要求「只用文字標示來源」。用中性代稱，使用者分不出是哪個服務，重新登入時也不知道要登入哪個服務。
+   - 可以寫服務名稱的地方只有 2 種：來源標示、和服務登入有關的提示（例如「請重新登入 Netflix」）。
+   - 其他畫面訊息仍不寫服務名稱（DEF-BRAND-TEXT 的規則不變）。
+   - 請 sa 修改 REQ-BRW-072，寫明這 2 種例外。
+2. 移除服務：
+   - 移除只是從選片畫面拿掉。不刪除該服務的登入資料。加回時不用重新登入。
+   - 設定存在 `~/.config/nfview/`，不放在 `~/.config/nfplay/`。檔名與格式由 lead 定。
+3. 登入失效時列出片子：
+   - pm 的範圍：用最後一次成功取得的目錄，標示「登入已失效」與資料的時間。快取不含登入資料與金鑰。
+   - 期限與位置：sa 寫需求，lead 定做法。
+4. Disney+ 帳號：由 coordinator 處理，不在 pm 範圍。
+
+### pm 決定：v0.2.0-rc.3 沿用 rc.2 的 qa 結果（回覆 lead，DEF-RC2-SIGINT）
+
+- 決定：可以沿用，條件如下。
+  1. rc.2 到 rc.3 的差異只有 DEF-RC2-SIGINT 的 pick。platform 出 rc.3 後貼 `git diff --stat v0.2.0-rc.2 v0.2.0-rc.3`。差異包含 `src/player.rs`、`src/bin/nfplay.rs` 以外的檔案時，不沿用，全部重做。
+  2. 改到的函式有被 nfview 呼叫時（例如 `player::set_license_held`，`src/netflix.rs` 會呼叫），nfview 的 Netflix 項目也要重跑。由 lead 看 diff 判斷，寫在 issue #86。
+  3. 驗收指令用到 nfplay 的項目，在 rc.3 重跑：DEF-CTRLC-UAF 條件 2（rc-2）、DEF-EXIT-SEGV、G7-NET 第 2 項、G7-NET2 第 1 項、DEF-RC2-SIGINT 本身，加上 `tools/regress.sh`。
+  4. 其他任務沿用 rc.2 的結果。qa 把報告的 `**版本：**` 改成 `v0.2.0-rc.3`，同一行註明「沿用 v0.2.0-rc.2 的結果，rc.3 的差異只有 nfplay」。不可以只改版本、不寫沿用。
+- 第 7 次（REQ-PLAY-092）用 nfview，可以在 rc.2 上播，結果沿用到 rc.3（條件 2 成立時除外）。
+- 理由：差異只在 nfplay 的 2 個檔案，其他程式的 build 相同。全部重做要 11 次 license 與 27 份報告，風險和成本都不成比例。

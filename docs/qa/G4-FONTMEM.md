@@ -94,3 +94,22 @@ test subs_render::tests::mmap_reads_file ... ok
 ```
 
 `cargo clippy --lib --bin nfview` 的輸出中，沒有指向 `src/subs_render.rs` 或 `src/bin/nfview/commands/test_subs_render.rs` 的警告。
+
+## v0.2.0-rc.2 重測
+
+- **版本：** v0.2.0-rc.2（`e66788a`）
+- **執行檔：** `~/.local/bin/nfview-rc`（`~/.local/opt/nfplay/v0.2.0-rc.2/nfview`）
+- **日期：** 2026-12-14 17:17～17:18
+- **執行環境：** 主 tree 的 `tools/headless.sh`，聲音送 `nfnull`。
+- **結論：** 條件 2、5、6 PASS。條件 1 只記錄，見觀察。
+
+| 項目 | 結果 | 證據 |
+|---|---|---|
+| 1 PSS | 只記錄 | `pss_avg=162MiB`。rc.1 是 158 MiB。main 報告的改後值是 120 MiB |
+| 2 `.ttc` 映射 | PASS | Regular：Rss 5440 kB，Pss 1018 kB。Bold：Rss 2432 kB，Pss 747 kB |
+| 5 沒有 CJK 字型 | PASS | 印出警告，rc=0（見 `docs/qa/G4-RENDER.md` 的 rc.2 段） |
+| 6 `--secs inf`、`--from nan` | PASS | 都印出錯誤訊息，rc=1 |
+
+- 觀察：PSS 比 main 報告的改後值多約 40 MiB，和改前值（157 MiB）相近。main 報告之後 `tools/measure.sh` 有改動（DEF-MEASURE）。差距可能來自量測方法，也可能是記憶體增加。沒有用同一版 measure.sh 量改前與改後，所以不判定。請 pm 判斷是否要重量。
+
+原始資料：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc022/`（本機，沒有 commit）。

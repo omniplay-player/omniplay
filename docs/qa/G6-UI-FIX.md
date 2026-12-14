@@ -30,3 +30,21 @@
 ## 原始資料
 
 `/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/uifix.log` 與同目錄的 `uifix/`（本機，沒有 commit）。
+
+## v0.2.0-rc.2 重測
+
+- **版本：** v0.2.0-rc.2（`e66788a`）
+- **執行檔：** `~/.local/bin/nfview-rc`（`~/.local/opt/nfplay/v0.2.0-rc.2/nfview`）
+- **日期：** 2026-12-14 18:10～18:11
+- **執行環境：** 主 tree 的 `tools/headless.sh`，聲音送 `nfnull`。
+- **結論：** PASS（條件 1、2、4）。條件 3、5 是原始碼項目。
+
+| 項目 | 結果 | 證據 |
+|---|---|---|
+| 1 `seek done` 的 `frame_ms` | PASS | 2 次。暫停中 300、584 都有數字（786、669；629、544），`resume_ms=-`。播放中：`frame_ms=1380 resume_ms=1405`、`frame_ms=1480 resume_ms=1574` |
+| 2 `NFVIEW_NO_AUDIO=1` 切換音軌 | PASS | 2 行都是 `via=script ignored (no audio)` |
+| 4 `test-play 30` | PASS | rc=0，`dropped=0 (0.00%)`，`p95|err|=0.7ms`，`nonmono=0` |
+
+- 原始碼項目：主 tree `5da32d7` 的 `cargo test` 是 `260 passed; 0 failed; 1 ignored`。
+
+原始資料：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc022/`（本機，沒有 commit）。

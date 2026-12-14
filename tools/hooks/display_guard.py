@@ -1,46 +1,219 @@
 #!/usr/bin/env python3
-"""PreToolUse(Bash): GUI tests must not open windows on the user's desktop.
-Commands that start a window (nfview test-video/test-play/play, nfplay play/test-play, mpv,
-cargo run of those) or capture the desktop must go through tools/headless.sh."""
+"""PreToolUse(Bash): GUI tests must not open windows on the user's desktop, and Netflix playback
+needs the lead-granted lease (REQ-CLI-043, 057).
+
+Player names: omniplay, omniplay-rc and the compatibility shells nfview, nfview-rc, nfplay, nfplay-rc
+(also the v0.3.x nfview / nfplay binaries). `classify` sorts one player invocation:
+  - lease (and window): no arguments, options only, or `browse`, without `--fake` (the account's
+    catalog); `play <url|id>` without `--fake` unless the target is an http(s) URL of a host that is
+    not netflix.com (public test content, other services: no Netflix license).
+  - window only (tools/headless.sh of the main tree needed): `--fake`, `play --fake`,
+    test-video, test-play, test-audio, test-subs-render.
+  - nothing: help, login, catalog and the other commands.
+A command whose segment runs under `tools/nflease.py run --` needs no lease. mpv and desktop
+captures (spectacle, grim, import -window root) also need tools/headless.sh.
+Tests: python3 -I -B tools/hooks/test_display_guard.py"""
 import json
 import os
 import re
+import shlex
 import sys
-sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-from common import read_input, is_coordinator
 
-inp = read_input()
-if is_coordinator(inp):
-    sys.exit(0)
-cmd = inp.get("tool_input", {}).get("command", "")
-PAT = re.compile(r"\bnfview\b.*\b(test-video|test-play|test-audio|test-subs-render|play)\b|\bnfplay\b.*\b(play|test-play)\b"
-                 r"|^(\S*/)?mpv\b|\bspectacle\b|^grim\b|import\s+-window\s+root")
-READONLY = {"rg", "grep", "git", "cat", "sed", "less", "head", "tail", "echo", "printf", "ls", "wc", "awk", "jq", "fd", "find", "pgrep", "pkill", "kill"}
-gui = False
-for seg in re.split(r"[;&|\n]+", cmd):
-    seg = seg.strip().lstrip("(").strip()
-    if not seg or seg.split()[0] in READONLY:
-        continue
-    if PAT.search(seg):
-        gui = True
-root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
-# Netflix playback (nfplay play requests a license) only under the lead-granted lease lock.
-NETFLIX = re.compile(r"\bnfplay(-rc)?\b\S*\s+(.*\s)?play\b|--bin\s+nfplay\b.*\splay\b")
-if any(NETFLIX.search(seg) and seg.strip().split()[0] not in READONLY
-       for seg in re.split(r"[;&|\n]+", cmd) if seg.strip()) and "tools/nflease.py run" not in cmd:
-    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-        "permissionDecisionReason": (
-            "使用者要求：Netflix license 只由 lead 發放，同一時間只能 1 個。播放要先向 lead 申請租約"
+NAME = re.compile(r"(omniplay|nfview|nfplay)(-rc)?")
+GUI_TESTS = {"test-video", "test-play", "test-audio", "test-subs-render"}
+OTHER_GUI = re.compile(r"^(\S*/)?mpv\b|\bspectacle\b|^grim\b|import\s+-window\s+root")
+# First words of commands that only read, copy or inspect a player file (never run it).
+NO_EXEC = {"rg", "grep", "git", "cat", "sed", "less", "head", "tail", "echo", "printf", "ls", "wc", "awk", "jq",
+           "fd", "find", "pgrep", "pkill", "kill", "file", "stat", "readlink", "realpath", "cp", "mv", "rm", "ln",
+           "chmod", "install", "strip", "ldd", "which", "sha256sum", "md5sum", "tar", "diff", "cmp", "du", "touch",
+           "mkdir", "gh", "basename", "dirname", "test", "[", "nm", "objdump", "strings", "size", "xxd", "od",
+           "cd", "pushd", "killall", "rsync", "scp", "type", "command", "export", "coredumpctl", "journalctl", "xdotool",
+           "for", "case", "select"}
+ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")  # VAR=value: sets a variable, runs nothing
+SEP = re.compile(r"^[();|&\n]+$")
+REDIR = re.compile(r"^(&?[<>]+&?|[<>]&)$")
+# <<EOF ... EOF: the body is text (group 1 is the line with the operator), unless a shell runs it.
+HEREDOC = re.compile(r"(^[^\n]*<<-?\s*['\"]?(\w+)['\"]?[^\n]*\n)(.*?)^\s*\2\s*$", re.S | re.M)
+# Words that may come before the player at the start of a script line (wrappers, options, values).
+WRAPPER = re.compile(r"^(-.+|\d+[smh]|\$.+|[A-Z_][A-Z0-9_]*|env|timeout|nice|setsid|stdbuf|nohup|exec|time|strace|headless\.sh|lowload\.sh"
+                     r"|nflease\.py|run|python3?)$")
+SHELL_IN = re.compile(r"(^|[\s/;&|(])(ba|z|da)?sh\b[^<\n]*<<")
+
+
+def heredocs(cmd):
+    """(command text without heredoc bodies, [bodies]). A body that a shell reads stays in the text."""
+    bodies = []
+
+    def cut(m):
+        if SHELL_IN.search(m.group(1)):
+            return m.group(0)
+        bodies.append(m.group(3))
+        return m.group(1)
+    return HEREDOC.sub(cut, cmd), bodies
+
+
+def segments(cmd):
+    """Simple commands of a shell command line as token lists (quotes removed).
+    Splits at ; & | ( ) and newlines; drops redirections (operator, target, fd number)."""
+    cmd = re.sub(r"(?<![^\s;&|(])\d+(?=[<>])", "", cmd)  # fd number of a redirection (2>&1)
+    try:
+        lex = shlex.shlex(cmd, posix=True, punctuation_chars="();<>|&\n")
+        lex.whitespace = " \t\r"
+        lex.whitespace_split = True
+        toks = list(lex)
+    except ValueError:  # unbalanced quotes (e.g. a heredoc body): plain split
+        return [s.split() for s in re.split(r"[;&|\n()]+", cmd) if s.strip()]
+    out, cur, skip = [], [], False
+    for t in toks:
+        if skip:
+            skip = False
+        elif SEP.match(t) and not REDIR.match(t):
+            if cur:
+                out.append(cur)
+            cur = []
+        elif REDIR.match(t):
+            skip = True
+        else:
+            cur.append(t)
+    if cur:
+        out.append(cur)
+    return out
+
+
+def first_word(toks):
+    for t in toks:
+        if not ASSIGN.match(t):
+            return t.rsplit("/", 1)[-1]
+    return ""
+
+
+def invocation(toks, strict=False):
+    """(player name, its arguments) of the first player run in one simple command, or None.
+    strict (a heredoc body, maybe a script, maybe text): only words of WRAPPER before the player."""
+    if first_word(toks) in NO_EXEC:
+        return None
+    for i, t in enumerate(toks):
+        if strict and ("<" in t or ">" in t or not (
+                ASSIGN.match(t) or NAME.fullmatch(t.rsplit("/", 1)[-1]) or WRAPPER.match(t.rsplit("/", 1)[-1])
+                or (t.isdigit() and i and toks[i - 1] in ("timeout", "-n")))):
+            return None
+        if (ASSIGN.match(t) or not NAME.fullmatch(t.rsplit("/", 1)[-1])
+                or (i and toks[i - 1] in ("-R", "--repo"))):
+            continue
+        if any(x.rsplit("/", 1)[-1] == "cargo" for x in toks[:i]):  # only cargo run --bin X [-- args] runs it (not build, test, -p omniplay)
+            if not (i and toks[i - 1] == "--bin" and "run" in toks[:i]):
+                continue
+            rest = toks[i + 1:]
+            return t, rest[rest.index("--") + 1:] if "--" in rest else []
+        if i and toks[i - 1] == "--bin":  # a script option value (tools/regress.sh --bin X), not a run
+            continue
+        return t, toks[i + 1:]
+    return None
+
+
+def other_netflix_free(target):
+    """True for an http(s) URL whose host is not netflix.com (no Netflix license request)."""
+    m = re.match(r"https?://([^/?#]+)", target, re.I)
+    if not m:
+        return False
+    host = m.group(1).rsplit("@", 1)[-1].split(":")[0].lower().rstrip(".")
+    return not (host == "netflix.com" or host.endswith(".netflix.com"))
+
+
+def options(args, known):
+    """(non-option words, ok) of args; ok is False for an option outside `known` (the player then
+    stops with a usage error before any window or request). `known`: option -> takes a value."""
+    words, it = [], iter(args)
+    for a in it:
+        if not a.startswith("-"):
+            words.append(a)
+        elif a not in known:
+            return words, False
+        elif known[a]:
+            next(it, None)
+    return words, True
+
+
+BROWSE_OPTS = {"--fake": True, "--fake-delay-ms": True, "--fake-fail": True, "--cache-dir": True, "--sub-bg-opacity": True}
+PLAY_OPTS = {"--fake": False, "--sub-bg-opacity": True}
+
+
+def classify(args):
+    """(window, lease) for the arguments of a player run."""
+    if not args:
+        return True, True
+    c, rest = args[0], args[1:]
+    if c in ("help", "--help", "-h"):
+        return False, False
+    if c.startswith("-") or c == "browse":  # the browse window; options only = browse
+        words, ok = options(args if c.startswith("-") else rest, BROWSE_OPTS)
+        if not ok or words:
+            return False, False
+        return True, "--fake" not in args
+    if c == "play":
+        targets, ok = options(rest, PLAY_OPTS)
+        if "--fake" in rest:
+            return True, False
+        if not ok or not targets or targets[0].startswith("<"):  # usage error or a <placeholder>
+            return False, False
+        return True, not other_netflix_free(targets[0])
+    return c in GUI_TESTS, False
+
+
+def under_lease(toks):
+    return any(t.endswith("nflease.py") and toks[i + 1:i + 2] == ["run"] for i, t in enumerate(toks))
+
+
+def scan(cmd, depth=0):
+    """(window, lease) needed by a whole command line. `sh -c '<cmd>'` is scanned too."""
+    window = lease = False
+    text, bodies = heredocs(cmd)
+    lines = [p.strip().lstrip("(").split() for b in bodies for p in re.split(r"[;&|\n]+", b)]
+    for toks, strict in [(t, False) for t in segments(text)] + [(t, True) for t in lines if t]:
+        for i, t in enumerate(toks):
+            if depth < 3 and i and toks[i - 1] == "-c" and " " in t:
+                w, l = scan(t, depth + 1)
+                window, lease = window or w, lease or (l and not under_lease(toks))
+        if not strict and first_word(toks) not in NO_EXEC and OTHER_GUI.search(" ".join(toks)):
+            window = True
+        inv = invocation(toks, strict)
+        if inv:
+            w, l = classify(inv[1])
+            window = window or w
+            lease = lease or (l and not under_lease(toks))
+    return window, lease
+
+
+def decide(cmd, cwd, root):
+    """None (allow) or (kind, reason) with kind "lease" or "display"."""
+    window, lease = scan(cmd)
+    if lease:
+        return "lease", (
+            "使用者要求：Netflix license 只由 lead 發放，同一時間只能 1 個。播放或開啟帳號的瀏覽頁要先向 lead 申請租約"
             "（herdr agent prompt w1A:p8 \"NETFLIX 申請 <TaskID>\"），收到核准後用 "
-            f"{root}/tools/nflease.py run -- {root}/tools/headless.sh <nfplay> play <id> 執行；播完執行 {root}/tools/nflease.py return。"
-            "只有 lead 能執行 nflease.py grant／revoke。")}}, ensure_ascii=False))
-    sys.exit(0)
-main_wrapper = root + "/tools/headless.sh"
-ok = main_wrapper in cmd or (os.path.realpath(inp.get("cwd", "")) == root and "tools/headless.sh" in cmd)
-if not gui or ok:
-    sys.exit(0)
-reason = (f"使用者要求（一律用主 tree 的 headless.sh，worktree 裡的舊版會把聲音送到喇叭）：測試視窗不可開在使用者桌面，測試聲音不可從喇叭播出。改用 {root}/tools/headless.sh <指令>，"
-          f"例如 {root}/tools/headless.sh ./target/release/nfview test-play 20。"
-          "它在私有的無頭 KWin 顯示上跑，仍用 GPU；聲音送到不出聲的 nfnull。不要截桌面的圖。")
-print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                         "permissionDecisionReason": reason}}, ensure_ascii=False))
+            f"{root}/tools/nflease.py run -- {root}/tools/headless.sh omniplay play <id> 執行；播完執行 {root}/tools/nflease.py return。"
+            "只有 lead 能執行 nflease.py grant／revoke。公開測試內容用 --fake 或 test-*，不需要租約。")
+    ok = root + "/tools/headless.sh" in cmd or (os.path.realpath(cwd or "") == root and "tools/headless.sh" in cmd)
+    if not window or ok:
+        return None
+    return "display", (
+        f"使用者要求（一律用主 tree 的 headless.sh，worktree 裡的舊版會把聲音送到喇叭）：測試視窗不可開在使用者桌面，測試聲音不可從喇叭播出。改用 {root}/tools/headless.sh <指令>，"
+        f"例如 {root}/tools/headless.sh ./target/release/omniplay test-play 20。"
+        "它在私有的無頭 KWin 顯示上跑，仍用 GPU；聲音送到不出聲的 nfnull。不要截桌面的圖。")
+
+
+def main():
+    sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+    from common import read_input, is_coordinator
+    inp = read_input()
+    if is_coordinator(inp):
+        return
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+    d = decide(inp.get("tool_input", {}).get("command", ""), inp.get("cwd", ""), root)
+    if d:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                 "permissionDecisionReason": d[1]}}, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()

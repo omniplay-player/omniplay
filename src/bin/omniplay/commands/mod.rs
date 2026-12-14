@@ -38,7 +38,7 @@ const DEV: &[(&str, Run, &str)] = &[
 
 /// Help text: user commands, then the development commands.
 fn help() -> String {
-    let mut h = String::from("usage: nfview [command]\n");
+    let mut h = String::from("usage: omniplay [command]\n");
     h.push_str("  (no command) [--fake <dir>]  browse window, same as browse\n");
     for (n, _, d) in USER {
         h.push_str(&format!("  {n} {d}\n"));

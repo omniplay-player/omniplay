@@ -1,13 +1,13 @@
 #!/bin/bash
 # Run a GUI command on a private headless display, never on the user's desktop.
-#   tools/headless.sh <command...>      e.g. tools/headless.sh ./target/release/nfview test-video 60
+#   tools/headless.sh <command...>      e.g. tools/headless.sh ./target/release/omniplay test-video 60
 #   tools/headless.sh --stop            stop the headless compositor
 #   NF_HEADLESS_X11=1 tools/headless.sh <command...>   run as an X11 client (XWayland) instead
 # A nested KWin (virtual backend, 1920x1080, own D-Bus session) serves Wayland socket $NF_HEADLESS
 # (default nftest). Rendering stays on the GPU. One shared instance; started on first use.
 # Audio goes to a silent PipeWire null sink "nfnull" (created on first use), never to the speakers.
 # Streams are named "nf-headless" so WirePlumber does not store test volume/mute under the real app name
-# (e.g. "PipeWire ALSA [nfview]", which the user's nfview-rc also uses).
+# (e.g. "PipeWire ALSA [omniplay]", which the user's omniplay-rc also uses).
 set -euo pipefail
 X11=${NF_HEADLESS_X11:-0}
 [ "$X11" = 1 ] && SOCK=${NF_HEADLESS:-nftest-x11} || SOCK=${NF_HEADLESS:-nftest}

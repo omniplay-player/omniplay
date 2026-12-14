@@ -117,7 +117,7 @@ def c_grant(a):
                    "expires": time.strftime("%H:%M", time.localtime(exp))}
     save(d)
     print(f"granted {task} to {pane} until {d['holder']['expires']}")
-    prompt(pane, f"NETFLIX 核准 {task}。播放指令：{ROOT}/tools/nflease.py run -- {ROOT}/tools/headless.sh <nfplay> play <id>。"
+    prompt(pane, f"NETFLIX 核准 {task}。播放指令：{ROOT}/tools/nflease.py run -- {ROOT}/tools/headless.sh omniplay play <id>（rc 用 omniplay-rc）。"
                  f"一次一部，播完確認 license released。租約 {d['holder']['expires']} 到期，做完或到期一定要執行 {ROOT}/tools/nflease.py return；lead 可隨時收回")
 
 

@@ -29,6 +29,11 @@ use std::time::{Duration, Instant};
 const DOUBLE_CLICK: Duration = Duration::from_millis(180);
 /// Fullscreen: the control bar and the cursor hide after the mouse is still this long.
 const HIDE_AFTER: Duration = Duration::from_secs(3);
+/// After a fullscreen change, `geometry` lines log the window rectangles this long.
+const GEOMETRY_LOG: Duration = Duration::from_secs(3);
+/// X11: the window counts as placed after the exit from fullscreen when its rectangle has not
+/// changed for this long (see `watch_geometry`).
+const SETTLE: Duration = Duration::from_millis(250);
 /// Volume step of the up and down keys, in percent.
 const VOLUME_STEP: i32 = 10;
 const BAR_HEIGHT: f32 = 64.0;
@@ -103,7 +108,10 @@ pub fn run(view: View, cfg: Config) -> Result<()> {
             let view = view.take().expect("app created once");
             let ctx = cc.egui_ctx.clone();
             view.set_waker(move || ctx.request_repaint());
-            Ok(Box::new(Player::new(view, VideoOut::new(rs), cfg.take().expect("app created once"), cc.egui_ctx.clone())))
+            let x11 = is_x11(cc);
+            let mut p = Player::new(view, VideoOut::new(rs), cfg.take().expect("app created once"), cc.egui_ctx.clone());
+            p.x11 = x11;
+            Ok(Box::new(p))
         }),
     )
     .map_err(|e| anyhow!("eframe: {e}"))
@@ -185,6 +193,17 @@ struct Player {
     fullscreen: bool,
     /// Fullscreen change asked for: (when, target, via).
     fs_req: Option<(Instant, bool, &'static str)>,
+    /// Window runs on the winit X11 backend (XWayland included). See `toggle_fullscreen`.
+    x11: bool,
+    /// Last fullscreen state change seen by `watch_fullscreen`.
+    fs_changed: Option<Instant>,
+    /// Window rectangles (inner, outer, viewport size) of the last `geometry` log line, and when
+    /// they changed. Wayland gives no position, so inner and outer are unknown there.
+    geom: Option<(Option<Rect>, Option<Rect>, Vec2, Instant)>,
+    /// X11: client area before our request to enter fullscreen.
+    fs_saved: Option<Rect>,
+    /// X11: left fullscreen; check the position once the window is placed (`watch_geometry`).
+    fs_check: bool,
     last_move: Instant,
     bar_shown: bool,
     /// Release time of a single click on the video, waiting for a possible second click.
@@ -228,6 +247,11 @@ impl Player {
             menu_rect: None,
             fullscreen: false,
             fs_req: None,
+            x11: false,
+            fs_changed: None,
+            geom: None,
+            fs_saved: None,
+            fs_check: false,
             last_move: now,
             bar_shown: true,
             pending_click: None,
@@ -376,6 +400,10 @@ impl Player {
     fn toggle_fullscreen(&mut self, via: &'static str) {
         let target = !self.fullscreen;
         self.fs_req = Some((Instant::now(), target, via));
+        if target && self.x11 {
+            // See `watch_geometry`: X11 restores this client area position after the exit.
+            self.fs_saved = self.ctx.input(|i| i.viewport().inner_rect);
+        }
         self.ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(target));
     }
 
@@ -612,17 +640,60 @@ impl Player {
     /// Track the real fullscreen state and log each change with its latency.
     fn watch_fullscreen(&mut self, now: Instant) {
         let (fs, inner, outer) = self.ctx.input(|i| (i.viewport().fullscreen.unwrap_or(false), i.viewport().inner_rect, i.viewport().outer_rect));
+        let size = self.ctx.input(|i| i.viewport_rect().size());
         if fs == self.fullscreen {
+            self.watch_geometry(now, inner, outer, size);
             return;
         }
         self.fullscreen = fs;
+        self.fs_changed = Some(now);
+        self.geom = None;
         let (via, ms) = match self.fs_req.take() {
             Some((at, target, via)) if target == fs => (via, format!("{:.1}ms", (now - at).as_secs_f64() * 1000.0)),
             _ => ("window-manager", "n/a".to_string()),
         };
-        let r = |r: Option<Rect>| r.map_or("?".into(), |r| format!("{}x{}+{}+{}", r.width(), r.height(), r.min.x, r.min.y));
-        eprintln!("[ui] t={:.3} epoch={:.3} fullscreen={fs} via={via} latency={ms} inner={} outer={}", self.secs(now), epoch(), r(inner), r(outer));
+        if fs && via == "window-manager" {
+            self.fs_saved = None; // not entered by us: nothing saved for this exit
+        }
+        self.fs_check = !fs && self.fs_saved.is_some();
+        eprintln!("[ui] t={:.3} epoch={:.3} fullscreen={fs} via={via} latency={ms} inner={} outer={}", self.secs(now), epoch(), rect_str(inner), rect_str(outer));
         self.last_move = now;
+    }
+
+    /// For GEOMETRY_LOG after a fullscreen change, log each change of the window rectangles
+    /// (the `fullscreen=` line shows them before the window manager has moved the window).
+    ///
+    /// X11 (DEF-X11-FS-POS): on KWin/XWayland the client window is not nested in a frame
+    /// window, so winit 0.30 sets the frame extents to 0 and its outer position is the client
+    /// area position. winit saves that position when it enters fullscreen and sends it back as
+    /// the window position (ConfigureWindow x/y) when it leaves. KWin places the frame there
+    /// (NorthWest gravity), so the client area ends one title bar lower after each exit. When
+    /// the window is placed, move it back: the error is the frame extents, so ask for the
+    /// position `saved - error`, and KWin puts the client area at `saved`.
+    fn watch_geometry(&mut self, now: Instant, inner: Option<Rect>, outer: Option<Rect>, size: Vec2) {
+        let Some(at) = self.fs_changed else { return };
+        if now - at > GEOMETRY_LOG {
+            self.fs_check = false;
+            return;
+        }
+        let last = self.geom;
+        if last.is_none_or(|(gi, go, gs, _)| (gi, go, gs) != (inner, outer, size)) {
+            self.geom = Some((inner, outer, size, now));
+            eprintln!("[ui] t={:.3} geometry fs={} size={}x{} inner={} outer={}", self.secs(now), self.fullscreen, size.x, size.y, rect_str(inner), rect_str(outer));
+        } else if self.fs_check && last.is_some_and(|(.., since)| now - since >= SETTLE) {
+            self.fs_check = false;
+            // Only once the window has its size from before fullscreen again.
+            if let (Some(saved), Some(inner)) = (self.fs_saved.take(), inner)
+                && (inner.size() - saved.size()).length() <= 1.0
+                && let Some(to) = restore_target(saved.min, inner.min)
+            {
+                eprintln!("[ui] t={:.3} restore position via=x11 saved={},{} now={},{} request={},{}", self.secs(now), saved.min.x, saved.min.y, inner.min.x, inner.min.y, to.x, to.y);
+                self.ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(to));
+            }
+        }
+        if self.fs_check {
+            self.ctx.request_repaint_after(SETTLE);
+        }
     }
 
     // ---- drawing ----
@@ -1027,6 +1098,24 @@ fn parse_script(s: &str) -> std::collections::VecDeque<(Duration, String)> {
     v.into()
 }
 
+/// X11 exit from fullscreen: the window position to ask for so the client area goes back from
+/// `now` to `saved`, or None when it is there (within 1 point). See `Player::watch_geometry`.
+fn restore_target(saved: Pos2, now: Pos2) -> Option<Pos2> {
+    let err = now - saved;
+    (err.x.abs() > 1.0 || err.y.abs() > 1.0).then(|| saved - err)
+}
+
+/// `WxH+X+Y` in points, `?` when unknown.
+fn rect_str(r: Option<Rect>) -> String {
+    r.map_or("?".into(), |r| format!("{}x{}+{}+{}", r.width(), r.height(), r.min.x, r.min.y))
+}
+
+/// The window uses the winit X11 backend (also under XWayland).
+fn is_x11(w: &impl wgpu::rwh::HasWindowHandle) -> bool {
+    use wgpu::rwh::RawWindowHandle;
+    matches!(w.window_handle().map(|h| h.as_raw()), Ok(RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_)))
+}
+
 /// Asks for a repaint when dropped (also while a thread unwinds from a panic).
 struct RepaintOnDrop(egui::Context);
 
@@ -1054,6 +1143,16 @@ fn fmt_time(secs: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn x11_restore_target() {
+        // Moved down by a 28 px title bar: ask for 28 px above the saved client position.
+        assert_eq!(restore_target(Pos2::new(320.0, 194.0), Pos2::new(320.0, 222.0)), Some(Pos2::new(320.0, 166.0)));
+        assert_eq!(restore_target(Pos2::new(320.0, 194.0), Pos2::new(324.0, 222.0)), Some(Pos2::new(316.0, 166.0)));
+        // Already in place (within 1 point): nothing to do.
+        assert_eq!(restore_target(Pos2::new(320.0, 194.0), Pos2::new(320.0, 194.0)), None);
+        assert_eq!(restore_target(Pos2::new(320.0, 194.0), Pos2::new(320.5, 195.0)), None);
+    }
 
     #[test]
     fn time_format() {

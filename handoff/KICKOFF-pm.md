@@ -12,3 +12,49 @@
 5. 通知 lead：`herdr agent prompt w1A:p8 "backlog 已建立，見 ~/Projects/netflix-linux-poc/netflix-linux-poc/tasks/backlog.md"`。
 
 ## Reply
+backlog 已建立：~/Projects/netflix-linux-poc/netflix-linux-poc/tasks/backlog.md
+
+- G1 沒有獨立任務，併入 G2-AUDIO（交接單 Background 寫明涵蓋 G1 與 G2）。
+- G4-SUBS 狀態記為 In Review。審查的 7 項建議不擋合併，與 G4-RENDER 相關的 `<ruby>` 處理寫在 G4-RENDER 備註。
+- REQ 欄目前空白，等 sa 通知後填入。
+
+```
+commit 0e7f5b866297dc0a22cb4841d21cb266f1d406a2
+Author: wusung <wusung@users.noreply.github.com>
+Date:   Mon Dec 14 02:25:24 2026 +0800
+
+    pm: backlog
+
+ tasks/backlog.md | 36 ++++++++++++++++++++++++++++++++++++
+ 1 file changed, 36 insertions(+)
+```
+
+**步驟 3（REQ）：** 已填入 REQ 欄。`docs/requirements/player.md` 的 49 條 REQ-PLAY 全部對應到任務（腳本比對，missing 0、extra 0）。commit `117cdff`。G2-AUDIO 沒有對應 REQ，已通知 lead。
+### pm 決定：REQ-PLAY-020、021、023 的跳轉時間（回覆 lead 決定 35）
+
+採用固定上限，不用「下載時間 + 1000 ms」公式。
+
+- 目標在 fragment 開頭時：`resume_ms` ≤ 1000。
+- 其他目標：`resume_ms` ≤ 3000。
+- 每次跳轉都記錄 `resume_ms`，qa 報告列出全部數值與最大值。
+
+理由：
+
+- 公式要另外量每次的下載時間，qa 判定步驟多，結果也受當下網路影響。固定上限 qa 只讀一個數字。
+- G6-SEEK 實測多數 1.0～2.8 s，3000 ms 涵蓋目前的網路條件（本機到 GCS 約 1.5 MB/s）。
+- 使用者感受的目標仍是 1 秒。3000 ms 是公開測試內容經 GCS 的驗收上限。Netflix 實測（G7）時，qa 另外記錄 `resume_ms`，結果超過 3000 ms 時再檢討。
+
+### pm 決定：REQ-PLAY-080 的 E123「重試」按鈕（回覆 G7-PLAY 取捨 3，issue #21）
+
+v0.2.0 不做「重試」按鈕。需求拆成 2 條，按鈕另開任務 G7-RETRY，目標 0.3.0。
+
+- REQ-PLAY-080（v0.2.0，G7-PLAY）改成：E123 時顯示中文訊息後結束，license 已釋放。訊息說明原因（同時播放名額已滿）與動作（關閉其他裝置的播放後，重新執行指令）。
+  - 驗收：qa 先在網頁版播放占住名額，再執行 `nfview play <id>`。畫面顯示 E123 訊息，程序結束，log 有 `license released` 或沒有取得 license。關閉網頁版後重新執行，10 秒內開始播放。
+- 新 REQ（G7-RETRY，0.3.0）：E123 訊息畫面有「重試」按鈕。關閉網頁版後按「重試」，10 秒內開始播放，前一次的 license 只釋放 1 次。
+
+理由：
+
+- 使用者能做的事相同：關閉其他裝置後再播一次。v0.2.0 只少一個按鈕，重新執行指令可以達到同樣結果。
+- 重試要在同一個程序內重建 CDM session。這條路徑碰過 DEF-CDM-EARLY-DESTROY（license 失敗後 drop `Cdm` 時 SIGSEGV），要另外審查與測試，不放進 v0.2.0 的最後一項。
+- 0.3.0 有 B3-PLAY（從瀏覽頁進入播放），E123 後回到瀏覽頁或重試的畫面一起設計。
+- 驗收要占住網頁版名額，需要使用者帳號操作。G7-RETRY 和 B3-PLAY 一起實測，減少 qa 播放次數。

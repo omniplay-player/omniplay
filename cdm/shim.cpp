@@ -262,6 +262,11 @@ void nf_cdm_deinit_video(void* h) {
   ((Host*)h)->cdm->DeinitializeDecoder(cdm::kStreamTypeVideo);
 }
 
+// Drop the decoder's queued input and output (seek, decode error). stream: 0 audio, 1 video.
+void nf_cdm_reset_decoder(void* h, uint32_t stream) {
+  ((Host*)h)->cdm->ResetDecoder((cdm::StreamType)stream);
+}
+
 typedef void (*nf_frame_cb)(void* ctx, int64_t ts, uint32_t fmt, int32_t w, int32_t hh,
                             const uint8_t* base, const uint32_t* offs, const uint32_t* strides);
 

@@ -1191,3 +1191,9 @@ lead 查到的現況（只讀檔案，沒有建置）：
 5. 結果補進 `docs/platforms/macos/research.md` 的 5.5 節，並寫進本決定紀錄。
 
 排在下一個空出的 swe 名額，先於 X0-roku。它和 T1 無關，T1 之前也可以做。
+
+**決定 61～65 補充（使用者決定「不可行的部分，無限延期」，2026-12-14）：**
+- 預期不可行的平台與路徑不再請使用者實測，pm 標成「無限延期」：Android、Android TV／Google TV、Fire TV、Tizen、iPhone、Windows 路徑 A、macOS 路徑 A。決定 61～63 中的 T1、T1-TV、T1-FTV、T1-TZ、T1-P 取消。
+- 保留要實測的項目：iPad（T1-A）、Windows 路徑 B、macOS 路徑 B、Disney+ 的 T1、T2、T4。
+- 之後 webOS、Roku、tvOS 的研究判定預期不可行時，直接無限延期，不排實測。
+- 研究名額的順序：X0-webos（進行中）→ X0-roku → X0-tvos → X1-macos-buildprobe。尚未研究的平台優先，所以 buildprobe 改排在最後（取代決定 65 補充的排序）。

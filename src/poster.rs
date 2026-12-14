@@ -179,12 +179,19 @@ impl Posters {
                 inner.disk_ok = false;
             }
         }
-        let agent = crate::msl::http_agent(cfg.read_timeout);
+        // Own agent (not msl::http_agent): https_only also rejects a redirect to http://.
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(crate::msl::HTTP_CONNECT_TIMEOUT)
+            .timeout_read(cfg.read_timeout)
+            .timeout_write(cfg.read_timeout)
+            .https_only(!cfg.allow_http)
+            .build();
         let shared = Arc::new(Shared { cfg, agent, inner: Mutex::new(inner), work: Condvar::new() });
         {
             let mut g = shared.lock();
-            shared.trim_disk(&mut g, None);
-            shared.debug(&g);
+            let mut unlink = Vec::new();
+            shared.trim_disk(&mut g, None, &mut unlink);
+            shared.release(g, unlink, None);
         }
         for i in 0..shared.cfg.workers.max(1) {
             let s = shared.clone();
@@ -253,12 +260,19 @@ fn stats(g: &Inner) -> Stats {
     }
 }
 
-/// `<id>_<w>x<h>.<jpg|png>`
+/// The key of a cache file name `<id>_<w>x<h>.<jpg|png>`.
+fn key_of(name: &str) -> Option<Key> {
+    let (stem, ext) = name.rsplit_once('.')?;
+    let (id, wh) = stem.split_once('_')?;
+    let (w, h) = wh.split_once('x')?;
+    if !matches!(ext, "jpg" | "png") {
+        return None;
+    }
+    Some(Key { video_id: id.parse().ok()?, width: w.parse().ok()?, height: h.parse().ok()? })
+}
+
 fn is_cache_name(name: &str) -> bool {
-    let Some((stem, ext)) = name.rsplit_once('.') else { return false };
-    let Some((id, wh)) = stem.split_once('_') else { return false };
-    let Some((w, h)) = wh.split_once('x') else { return false };
-    matches!(ext, "jpg" | "png") && id.parse::<u64>().is_ok() && w.parse::<u32>().is_ok() && h.parse::<u32>().is_ok()
+    key_of(name).is_some()
 }
 
 fn scan(dir: &Path) -> std::io::Result<HashMap<String, DiskFile>> {
@@ -312,7 +326,7 @@ fn mem_size(d: &Decoded) -> u64 {
 }
 
 enum Fail {
-    /// Network error: retry once.
+    /// Network error or HTTP 5xx: retry once.
     Retry(String),
     Final(String),
 }
@@ -326,13 +340,26 @@ impl Shared {
         (self.cfg.log)(s);
     }
 
-    fn debug(&self, g: &Inner) {
-        if self.cfg.debug {
-            let s = stats(g);
-            self.log(&format!(
-                "[poster] mem bytes={} items={} disk bytes={} files={}",
-                s.mem_bytes, s.mem_items, s.disk_bytes, s.disk_files
-            ));
+    /// Release the lock, then delete the files in `unlink` and print `msg` and the totals.
+    /// No file I/O and no log output while the lock is held.
+    fn release(&self, g: MutexGuard<'_, Inner>, unlink: Vec<String>, msg: Option<String>) {
+        let totals = self.cfg.debug.then(|| {
+            let s = stats(&g);
+            format!("[poster] mem bytes={} items={} disk bytes={} files={}", s.mem_bytes, s.mem_items, s.disk_bytes, s.disk_files)
+        });
+        drop(g);
+        if let Some(m) = msg {
+            self.log(&m);
+        }
+        for name in unlink {
+            if let Err(e) = fs::remove_file(self.cfg.cache_dir.join(&name))
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                self.log(&format!("[poster] remove {name}: {e}"));
+            }
+        }
+        if let Some(t) = totals {
+            self.log(&t);
         }
     }
 
@@ -362,6 +389,9 @@ impl Shared {
             };
             let r = self.load(key, &url);
             let mut g = self.lock();
+            // Failed keys whose backoff is over go back to "not requested".
+            let backoff = self.cfg.fail_backoff;
+            g.entries.retain(|_, e| !matches!(e, Entry::Failed(at) if at.elapsed() >= backoff));
             match r {
                 Ok(img) => {
                     g.tick += 1;
@@ -369,11 +399,12 @@ impl Shared {
                     g.mem_bytes += mem_size(&img);
                     g.entries.insert(key, Entry::Ready(Arc::new(img), tick));
                     self.trim_mem(&mut g, key);
-                    self.debug(&g);
+                    self.release(g, Vec::new(), None);
                 }
                 Err(e) => {
-                    self.log(&format!("[poster] failed key={key} url={} {e}", display_url(&url)));
                     g.entries.insert(key, Entry::Failed(Instant::now()));
+                    drop(g);
+                    self.log(&format!("[poster] failed key={key} url={} {e}", display_url(&url)));
                 }
             }
         }
@@ -398,24 +429,20 @@ impl Shared {
         }
     }
 
-    /// Delete the least recently used files until the total is at most the limit.
-    fn trim_disk(&self, g: &mut Inner, keep: Option<&str>) {
+    /// Drop the least recently used files from the index until the total is at most the
+    /// limit. Files of a key that a worker is loading are skipped: that worker can write
+    /// the same name before the file is deleted.
+    fn trim_disk(&self, g: &mut Inner, keep: Option<&str>, unlink: &mut Vec<String>) {
         while g.disk_bytes > self.cfg.disk_limit {
-            let oldest =
-                g.disk.iter().filter(|(n, _)| Some(n.as_str()) != keep).min_by_key(|(_, f)| f.used).map(|(n, _)| n.clone());
+            let oldest = g
+                .disk
+                .iter()
+                .filter(|(n, _)| Some(n.as_str()) != keep)
+                .filter(|(n, _)| !key_of(n).is_some_and(|k| matches!(g.entries.get(&k), Some(Entry::Loading))))
+                .min_by_key(|(_, f)| f.used)
+                .map(|(n, _)| n.clone());
             let Some(name) = oldest else { break };
-            self.remove_file(g, &name);
-        }
-    }
-
-    fn remove_file(&self, g: &mut Inner, name: &str) {
-        if let Some(f) = g.disk.remove(name) {
-            g.disk_bytes -= f.size;
-            if let Err(e) = fs::remove_file(self.cfg.cache_dir.join(name))
-                && e.kind() != std::io::ErrorKind::NotFound
-            {
-                self.log(&format!("[poster] remove {name}: {e}"));
-            }
+            forget(g, &name, unlink);
         }
     }
 
@@ -427,10 +454,10 @@ impl Shared {
                     return Ok(d);
                 }
                 Err(e) => {
-                    self.log(&format!("[poster] disk file {name}: {e}, removed"));
                     let mut g = self.lock();
-                    self.remove_file(&mut g, &name);
-                    self.debug(&g);
+                    let mut unlink = Vec::new();
+                    forget(&mut g, &name, &mut unlink);
+                    self.release(g, unlink, Some(format!("[poster] disk file {name}: {e}, removed")));
                 }
             }
         }
@@ -472,9 +499,9 @@ impl Shared {
                 Some((name, b))
             }
             Err(e) => {
-                self.log(&format!("[poster] read {name}: {e}"));
-                self.remove_file(&mut g, &name);
-                self.debug(&g);
+                let mut unlink = Vec::new();
+                forget(&mut g, &name, &mut unlink);
+                self.release(g, unlink, Some(format!("[poster] read {name}: {e}")));
                 None
             }
         }
@@ -500,9 +527,10 @@ impl Shared {
         g.disk_bytes += bytes.len() as u64;
         // The same key with the other extension is now stale.
         let other = format!("{key}.{}", if ext == "jpg" { "png" } else { "jpg" });
-        self.remove_file(&mut g, &other);
-        self.trim_disk(&mut g, Some(&name));
-        self.debug(&g);
+        let mut unlink = Vec::new();
+        forget(&mut g, &other, &mut unlink);
+        self.trim_disk(&mut g, Some(&name), &mut unlink);
+        self.release(g, unlink, None);
     }
 
     /// Download with one retry after `retry_delay`.
@@ -540,7 +568,12 @@ impl Shared {
         let resp = match self.agent.get(url).set("User-Agent", crate::msl::UA).call() {
             Ok(r) => r,
             // ureq error texts contain the URL with its query string: do not print them.
-            Err(ureq::Error::Status(code, _)) => return Err(Fail::Retry(format!("HTTP {code}"))),
+            // Retry only server errors; 4xx will not change.
+            Err(ureq::Error::Status(code, _)) if code >= 500 => return Err(Fail::Retry(format!("HTTP {code}"))),
+            Err(ureq::Error::Status(code, _)) => return Err(Fail::Final(format!("HTTP {code}"))),
+            Err(ureq::Error::Transport(t)) if t.kind() == ureq::ErrorKind::InsecureRequestHttpsOnly => {
+                return Err(Fail::Final("only https:// URLs (redirect)".into()));
+            }
             Err(ureq::Error::Transport(t)) => {
                 let what = if crate::msl::is_timeout(&t) { "timed out".to_string() } else { t.kind().to_string() };
                 return Err(Fail::Retry(format!("network: {what}")));
@@ -552,6 +585,14 @@ impl Shared {
         let mut b = Vec::new();
         resp.into_reader().take(max + 1).read_to_end(&mut b).map_err(|e| Fail::Retry(format!("read body: {}", e.kind())))?;
         if b.len() as u64 > max { Err(too_big()) } else { Ok(b) }
+    }
+}
+
+/// Remove `name` from the disk index. The caller deletes the file after it releases the lock.
+fn forget(g: &mut Inner, name: &str, unlink: &mut Vec<String>) {
+    if let Some(f) = g.disk.remove(name) {
+        g.disk_bytes -= f.size;
+        unlink.push(name.to_string());
     }
 }
 
@@ -812,7 +853,7 @@ mod tests {
 
     #[test]
     fn failed_key_is_not_retried_within_backoff() {
-        let srv = Server::start(Arc::new(|_: &str| (404, Vec::new(), Duration::ZERO)));
+        let srv = Server::start(Arc::new(|_: &str| (503, Vec::new(), Duration::ZERO)));
         let dir = tmp_dir("backoff");
         let logs = Arc::new(Mutex::new(Vec::new()));
         let p = Posters::new(cfg(&dir, &logs));
@@ -829,6 +870,36 @@ mod tests {
         assert!(matches!(wait(&p, key(10), &url), State::Failed));
         std::thread::sleep(Duration::from_millis(60));
         assert!(matches!(p.get(key(10), &url), State::Loading), "requested again after the backoff");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn http_4xx_is_not_retried() {
+        let srv = Server::start(Arc::new(|_: &str| (404, Vec::new(), Duration::ZERO)));
+        let dir = tmp_dir("4xx");
+        let logs = Arc::new(Mutex::new(Vec::new()));
+        let p = Posters::new(cfg(&dir, &logs));
+        assert!(matches!(wait(&p, key(13), &srv.url("/x")), State::Failed));
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(srv.count(), 1, "no retry for 404");
+        assert_eq!(count(&logs, "failed key=13_0x0 url=http://127.0.0.1"), 1);
+        assert_eq!(count(&logs, "HTTP 404"), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn failed_entry_is_removed_after_backoff() {
+        let srv = Server::start(Arc::new(|p: &str| {
+            if p == "/bad" { (404, Vec::new(), Duration::ZERO) } else { (200, png(8, 8, 1), Duration::ZERO) }
+        }));
+        let dir = tmp_dir("failsweep");
+        let logs = Arc::new(Mutex::new(Vec::new()));
+        let p = Posters::new(Config { fail_backoff: Duration::from_millis(50), ..cfg(&dir, &logs) });
+        assert!(matches!(wait(&p, key(14), &srv.url("/bad")), State::Failed));
+        assert!(p.shared.lock().entries.contains_key(&key(14)));
+        std::thread::sleep(Duration::from_millis(60));
+        assert!(matches!(wait(&p, key(15), &srv.url("/ok")), State::Ready(_)));
+        assert!(!p.shared.lock().entries.contains_key(&key(14)), "expired Failed entry removed");
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -871,6 +942,13 @@ mod tests {
         assert!(matches!(wait(&p, key(11), "http://127.0.0.1:1/a"), State::Failed));
         assert!(matches!(wait(&p, key(12), "/etc/hostname"), State::Failed));
         assert_eq!(count(&logs, "only https:// URLs"), 2);
+        // The agent itself rejects http:// (also when a redirect leads there).
+        let srv = image_server();
+        match p.shared.agent.get(&srv.url("/1")).call() {
+            Err(ureq::Error::Transport(t)) => assert_eq!(t.kind(), ureq::ErrorKind::InsecureRequestHttpsOnly),
+            _ => panic!("agent accepted http://"),
+        }
+        assert_eq!(srv.count(), 0);
         fs::remove_dir_all(&dir).unwrap();
     }
 

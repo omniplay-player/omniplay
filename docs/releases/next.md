@@ -1,5 +1,5 @@
 **版本：** 0.3.0
-**目標任務：** B0 B1 B2 B-INJECT B3 B3-PLAY B4 B4-WIRE G7-RETRY TD-AUDIO-SWITCH-GAP TD-SWITCH-END DOC-USAGE DOC-USAGE-2 B4-FIX DEF-CATALOG-SITE DEF-SEEK-FROM TD-PSS-BUDGET TD-SEEK-LATENCY DEF-NFVIEW-CTRLC2
+**目標任務：** B0 B1 B2 B-INJECT B3 B3-PLAY B4 B4-WIRE G7-RETRY TD-AUDIO-SWITCH-GAP TD-SWITCH-END DOC-USAGE DOC-USAGE-2 B4-FIX DEF-CATALOG-SITE DEF-SEEK-FROM TD-PSS-BUDGET TD-SEEK-LATENCY DEF-NFVIEW-CTRLC2 DEF-BROWSE-CTRLC DEF-BRAND-TEXT
 **排除：** —
 
 ## v0.3.0 範圍
@@ -15,6 +15,7 @@
 - DEF-CATALOG-SITE（issue #50，triage 調查中）：真實帳號的 `catalog home` 失敗，擋住 B1、B2、B3、B3-PLAY 的真實帳號驗收。瀏覽是 0.3.0 的主要範圍，所以列進目標任務。
 - TD-PSS-BUDGET、TD-SEEK-LATENCY：研究文件（`docs/perf/`），PSS 接近 300 MiB 上限、fragment 開頭跳轉超過 1000 ms，先查清楚組成（pm 排入）。
 - DEF-NFVIEW-CTRLC2：nfview release 期間的 Ctrl-C 只印提示，release 完成後才結束，避免連按 2 次占住名額（pm 決定，回覆 lead 決定 49）。
+- DEF-BROWSE-CTRLC：browse「準備播放…」時的連按 Ctrl-C，同 DEF-NFVIEW-CTRLC2。DEF-BRAND-TEXT：畫面上的錯誤訊息不寫「Netflix」（REQ-BRW-072）（pm 決定）。
 - 切線條件：上方「目標任務」全部合併到 main。
 - Netflix 實測需要 qa 申請租約（`handoff/NETFLIX-SESSION.md`）。B3-PLAY、G7-RETRY、B4-WIRE 的 Netflix 驗收儘量排在同一張租約內。
 

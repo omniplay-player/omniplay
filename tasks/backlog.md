@@ -54,6 +54,8 @@ REQ 欄對照 `docs/requirements/player.md`（REQ-PLAY）與 `docs/requirements/
 | M4 | 租約工具分服務：`tools/nflease.py` 改成每個服務各自計算播放名額 | Pending | | — | 0.4.0 | pm 登錄，使用者新需求（coordinator 轉達，2026-12-14，多服務）。依賴 D0 的名額結論。Netflix 現有規則不變（同一時間 1 個、release 檢查） |
 | M5 | 登入失效處理：某個服務登入失效時，它的片子照樣列出；使用者點選時導到該服務的重新登入流程，由使用者自己輸入 | Pending | | 待 sa（多來源需求） | 0.4.0 | pm 登錄，使用者新需求（coordinator 轉達，2026-12-14，多服務）。比照 `nfplay login`。依賴 M1 |
 | M6 | 移除與加回服務：使用者可以把一個服務從選片畫面拿掉，之後再加回 | Pending | | 待 sa（多來源需求） | 0.4.0 | pm 登錄，使用者新需求（coordinator 轉達，2026-12-14，多服務）。依賴 M1。移除時是否刪除該服務的登入資料，由 sa 寫進需求 |
+| P0 | 研究 Netflix 設定檔（profile）：列出帳號下的設定檔、切換、PIN 鎖的流程，補進 `docs/catalog/api.md` | Pending | | 待 sa（設定檔需求） | 0.4.0 | pm 登錄，使用者新需求（coordinator 轉達，2026-12-14，Netflix 設定檔選擇）。現況：catalog 直接用登入 session 目前的 `profile_guid`（`src/catalog.rs:739`），沒有選擇畫面。`docs/catalog/api.md` 只有切換端點（`/api/shakti/mre/profiles/switch`，第 480 行），沒有列表與 PIN。只讀參考實作，不送請求到 Netflix。要回答：(1) 取得設定檔清單（名稱、是否兒童、是否有 PIN、頭像）；(2) 切換的請求與回應，切換後 catalog、MSL、進度回報要帶什麼；(3) PIN 的驗證流程；(4) 切換會不會影響其他裝置正在播放的 session；(5) 要用真實帳號實測的項目與步驟。驗收：5 項各有結論與來源，`sttc_lint` 0 finding |
+| P1 | 選擇設定檔：第一次開選片畫面時列出設定檔讓使用者選；記住上次選的；選片畫面可以切換；繼續觀看、清單、播放進度回報都用選定的設定檔；有 PIN 鎖時由使用者自己輸入 | Pending | | 待 sa（設定檔需求） | 0.4.0 | pm 登錄，使用者新需求（coordinator 轉達，2026-12-14，Netflix 設定檔選擇）。依賴 P0 與 TD-MULTISRC（多服務的設定檔一起考慮：設定檔屬於服務，`TitleKey` 與目錄快取要能區分設定檔）。pm 決定：(1) 記住的設定檔存在 `~/.config/nfview/`，只存設定檔 id，不存 PIN；(2) PIN 只在畫面輸入，不寫 log、不存檔、不出現在命令列或環境變數；(3) 設定檔名稱是使用者自己取的，可以顯示在畫面；設定檔 id 不寫進 log（`docs/catalog/api.md` 規則）；(4) 記住的設定檔已不存在時，回到選擇畫面。驗收由 sa 的 REQ 定，`--fake` 要有 2 個以上設定檔（含 1 個有 PIN）可以測 |
 
 ## 缺陷
 

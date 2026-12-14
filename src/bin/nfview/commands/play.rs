@@ -108,6 +108,7 @@ fn play(movie_id: u64, source: nfsource::Source, cfg: ui::Config, since: Instant
     // Error of the last engine finished (not of a cancelled retry start): the exit status.
     let last_error: Arc<Mutex<Option<String>>> = Arc::default();
     let le = last_error.clone();
+    let lf = last_error.clone();
     let finish = Arc::new(move |engine: Engine, via: &str| {
         // Stops the threads, releases the license (CDM thread), joins the CDM thread (DEF-EXIT-SEGV).
         let report = engine.finish();
@@ -123,7 +124,9 @@ fn play(movie_id: u64, source: nfsource::Source, cfg: ui::Config, since: Instant
         finish(first.engine, "interrupted");
         Ok(())
     } else {
-        let r = Retry { id: movie_id, restart, finish, set_stopper: Box::new(signal::set_stopper), interrupted: signal::interrupted };
+        let r = Retry { id: movie_id, restart, finish, set_stopper: Box::new(signal::set_stopper), interrupted: signal::interrupted,
+            failed: Box::new(move |m| *lf.lock().unwrap_or_else(|e| e.into_inner()) = Some(m.to_string())),
+        };
         ui::run_retry(first, since, r)
     };
     if signal::interrupted() {

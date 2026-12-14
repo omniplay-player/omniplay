@@ -1462,7 +1462,7 @@ pub fn retry_work<E: Send + 'static, T>(
 /// whose handler ran before the stopper was set saw none to stop; this check sees it. One that
 /// runs after `set_stopper` stops the engine through the stopper. Returns true when the
 /// playback screen may open; false: finish the engine and end as after Ctrl-C.
-fn open_after_start(set_stopper: impl FnOnce(), interrupted: impl FnOnce() -> bool) -> bool {
+pub(crate) fn open_after_start(set_stopper: impl FnOnce(), interrupted: impl FnOnce() -> bool) -> bool {
     set_stopper();
     !interrupted()
 }
@@ -2352,6 +2352,13 @@ impl eframe::App for App {
         }
         self.run_script(now);
         self.poll_start(frame, now);
+        // X11 restore after fullscreen (B3-PLAY review N1). It goes on while a retry starts and
+        // after it (G7-RETRY review N2): the player itself is not in fullscreen then.
+        if let Some(r) = &mut self.restore
+            && !r.poll(&self.ctx, now)
+        {
+            self.restore = None;
+        }
         if let Mode::Playing(p) = &mut self.mode {
             match p.player.update(ui, frame) {
                 ui::PlayerState::Running => {
@@ -2366,11 +2373,6 @@ impl eframe::App for App {
             }
         }
         self.check_interrupt(now);
-        if let Some(r) = &mut self.restore
-            && (!matches!(self.mode, Mode::Browse) || !r.poll(&self.ctx, now))
-        {
-            self.restore = None;
-        }
         let field_focused = self.model.page() == PageKind::Search && self.model.search.focus.is_none();
         self.input(now, field_focused);
 

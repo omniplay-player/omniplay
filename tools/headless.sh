@@ -76,7 +76,7 @@ else
 fi
 # Not exec: the timeout message must come from here. Run in the background and forward
 # TERM/INT/HUP, so killing this script still stops the test (as with the former exec).
-timeout -k 15 "$T" env "${ENV[@]}" "${AUDIO[@]}" "$@" <&0 &
+timeout -k 15 "$T" env --default-signal=INT,QUIT "${ENV[@]}" "${AUDIO[@]}" "$@" <&0 &
 PID=$!
 trap 'kill -TERM $PID 2>/dev/null' TERM INT HUP
 rc=0

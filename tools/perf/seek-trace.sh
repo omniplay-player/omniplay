@@ -1,32 +1,29 @@
 #!/usr/bin/env bash
 # Seek latency trace (TD-SEEK-LATENCY, docs/perf/seek.md).
 # Usage: tools/perf/seek-trace.sh <nfview> <runs> <out dir> [script]
-# Each run: wait until the 1-minute load is < 4, take the shared perf lock, check the load
-# again, run test-seek with NFVIEW_SEEK_TRACE=1 under tools/headless.sh of the main tree.
-# Writes <out dir>/run<N>.log (stdout + stderr) with "load before/after" lines.
+# Each run goes through tools/lowload.sh (lock ~/.cache/nfperf.lock, load < 4 for
+# 30 s) and runs test-seek with NFVIEW_SEEK_TRACE=1 under tools/headless.sh of the main tree.
+# A run with lowload=0 is kept as <out dir>/rejected<N>.log and run again; <runs> runs with
+# lowload=1 go to <out dir>/run<N>.log (stdout + stderr, the lowload line last).
 # Summary: python3 -I tools/perf/seek-trace-sum.py <out dir>/run*.log
 set -euo pipefail
 bin=$(realpath "$1"); runs=$2; out=$3
 script=${4:-'3:seek=96;10:seek=400;17:seek=716;24:quit'}
-headless=~/Projects/netflix-linux-poc/netflix-linux-poc/tools/headless.sh
-lock=~/.cache/nfperf.lock
+main=~/Projects/netflix-linux-poc/netflix-linux-poc
 mkdir -p "$out"
-load1() { cut -d' ' -f1 /proc/loadavg; }
-low() { awk -v l="$(load1)" 'BEGIN{exit !(l < 4)}'; }
-i=1
+i=1 rej=0
 while [ "$i" -le "$runs" ]; do
-  until low; do sleep 30; done
   log=$out/run$i.log
-  # Exit 3 inside the lock: the load went up meanwhile; wait and try again.
-  if flock "$lock" bash -c '
-      awk -v l="$(cut -d" " -f1 /proc/loadavg)" "BEGIN{exit !(l < 4)}" || exit 3
-      { echo "load before: $(cat /proc/loadavg)"
-        NFVIEW_SEEK_TRACE=1 "$1" "$2" test-seek "$3" 2>&1 || echo "rc=$?"
-        echo "load after: $(cat /proc/loadavg)"; } > "$4"
-    ' _ "$headless" "$bin" "$script" "$log"; then
-    echo "run $i: $(grep -c '^\[seek-trace\]' "$log") traces, $(head -1 "$log")"
+  rc=0
+  NFVIEW_SEEK_TRACE=1 "$main/tools/lowload.sh" --max 4 -- "$main/tools/headless.sh" "$bin" test-seek "$script" > "$log" 2>&1 || rc=$?
+  [ "$rc" -ne 124 ] || { echo "run $i: lowload timeout, trying again"; continue; }
+  line=$(grep '^lowload:' "$log" || true)
+  if [[ $line == *lowload=1* ]]; then
+    echo "run $i: rc=$rc $(grep -c '^\[seek-trace\]' "$log") traces, $line"
     i=$((i + 1))
   else
-    rc=$?; [ "$rc" -eq 3 ] || exit "$rc"
+    rej=$((rej + 1))
+    mv "$log" "$out/rejected$rej.log"
+    echo "run $i rejected: rc=$rc ${line:-no lowload line}"
   fi
 done

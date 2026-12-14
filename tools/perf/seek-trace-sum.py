@@ -18,7 +18,7 @@ def num(d, k):
 
 
 def main():
-    print("| run | load | target | v_req | v_ttfb | v_moof | v_frame | v_frag | v_bytes | a_ttfb | a_pcm | shown | start | resume_ms | segments（req/ttfb/moof/frame/show/audio/out） | sum | diff |")
+    print("| run | load（start～max） | target | v_req | v_ttfb | v_moof | v_frame | v_frag | v_bytes | a_ttfb | a_pcm | shown | start | resume_ms | segments（req/ttfb/moof/frame/show/audio/out） | sum | diff |")
     print("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     for path in sys.argv[1:]:
         run = re.search(r"run(\d+)", path)
@@ -26,8 +26,9 @@ def main():
         load = "-"
         traces, resumes = [], []
         for line in open(path, encoding="utf-8", errors="replace"):
-            if line.startswith("load before:"):
-                load = line.split()[2]
+            if line.startswith("lowload:"):
+                d = dict(kv.split("=", 1) for kv in line.split()[1:] if "=" in kv)
+                load = f"{d.get('load_start')}～{d.get('load_max')}"
             elif line.startswith("[seek-trace]"):
                 traces.append(dict(kv.split("=", 1) for kv in line.split()[1:] if "=" in kv))
             elif line.startswith("[seek] target="):

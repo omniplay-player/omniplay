@@ -62,7 +62,7 @@ sa（REQ）→ pm（backlog Pending）→ lead（issue＋worktree）→ swe-N（
 規則正本是 `docs/workflow/release.md`，工具是 `tools/release.py`。重點：
 
 - 功能版從 main 切 `release/vX.Y.0` 一次，切下去就凍結。修正先進 main，再 cherry-pick 到 release 分支。
-- 候選版 `vX.Y.Z-rc.N` 由 platform 用 `tools/release.py rc` 出。qa 用 `~/.local/bin/nfview-rc` 實測。
+- 候選版 `vX.Y.Z-rc.N` 由 platform 用 `tools/release.py rc` 出。qa 用 `~/.local/bin/omniplay-rc` 實測。
 - 正式版 `vX.Y.Z` 打在最新 rc 的同一個 commit。條件：每個任務都有對這個 rc 的 qa 報告與 pm 判定，changelog 有該版段落。
 - 版號計畫 `docs/releases/next.md` 與 `docs/changelog.md` 只由 pm 修改。
 
@@ -82,7 +82,7 @@ sa（REQ）→ pm（backlog Pending）→ lead（issue＋worktree）→ swe-N（
 
 目的：多個 swe 並行時不改到同一個檔。
 
-- 新增 nfview 指令：新增 `src/bin/nfview/commands/<名稱>.rs`，再在 `commands/mod.rs` 的清單加一行，依字母序插入。
+- 新增 omniplay 指令：新增 `src/bin/omniplay/commands/<名稱>.rs`，再在 `commands/mod.rs` 的清單加一行，依字母序插入。
 - 新增模組：新增 `src/<名稱>.rs`，在 `src/lib.rs` 加一行 `pub mod`，依字母序插入。
 - lead 在派工前先建好空檔與清單項目。swe 只改交接單 Scope 列出的檔案。
 - 要改 Scope 以外的檔案時，先在 Reply 區說明理由並通知 lead，不要自己改。
@@ -100,12 +100,12 @@ sa（REQ）→ pm（backlog Pending）→ lead（issue＋worktree）→ swe-N（
 - 播放器不自己處理任何內容金鑰。播放器自己處理金鑰的 HLS `AES-128`、`SAMPLE-AES` 與 ClearKey 也算加密，判定「不支援」。金鑰由平台 DRM 處理時（FairPlay 經 AVContentKeySession，或 Widevine 經 CDM `DecryptAndDecodeFrame`），走決定 55 的受保護路徑，不在這條限制內（lead 決定 62）。
 - 加密路徑失敗就是失敗。不改用 libav，不另找不加密或較低保護的串流。服務插入的廣告（SSAI）照原樣播放。規則來源是 lead 決定 54。
 - 解碼後的畫面與解密後的音訊只留在本程序記憶體中。不寫檔，不經管線送到其他程序。
-- 不讀取、不印出 `~/.config/nfplay/` 的內容（cookie、MSL 金鑰）。
+- 不讀取、不印出 `~/.config/omniplay/netflix/`（舊路徑 `~/.config/nfplay/`）的內容（cookie、MSL 金鑰）。
 - swe 與 review 的 tab 做完就關（使用者要求）。review 寫完判定、swe 的 PR 已合併或 review PASS，lead 執行 `tools/agent_close.py <名稱>`。工具把 session id 記到 `handoff/closed-agents.md`，之後可以 `--resume` 接續，worktree 保留。`tools/agent_close.py --candidates` 列出可以關的 tab。
-- 要播 Netflix 時，先向 lead 申請租約。lead 用 `tools/nflease.py grant` 發放，同一時間只有 1 個。播放一律用 `tools/nflease.py run -- ...`，播完用 `tools/nflease.py return` 歸還。規則見 `handoff/NETFLIX-SESSION.md`。不要讀 `~/.config/nfplay/` 的檔案，nfplay／nfview 會自己讀。
+- 要播 Netflix 時，先向 lead 申請租約。lead 用 `tools/nflease.py grant` 發放，同一時間只有 1 個。播放一律用 `tools/nflease.py run -- ...`，播完用 `tools/nflease.py return` 歸還。規則見 `handoff/NETFLIX-SESSION.md`。不要讀 `~/.config/omniplay/netflix/`（舊路徑 `~/.config/nfplay/`）的檔案，omniplay 會自己讀。
 - 開發測試只用公開測試內容（`src/testcontent.rs` 的 Sintel）。Netflix 實測只由 qa 執行，同一時間只播一部，播完確認 license 已釋放。未釋放的 license 會占住播放名額（E123）。
 - 介面不使用任何服務的商標、logo 與品牌配色。服務名稱的純文字只用在來源標示與登入提示。
-- 測試視窗不可開在使用者桌面。開視窗的指令一律加 `tools/headless.sh` 字首，例如 `tools/headless.sh ./target/release/nfview test-play 20`。它在私有的無頭 KWin 顯示上執行，仍用 GPU。不要截桌面的圖。hook 會擋下沒有加字首的指令。
+- 測試視窗不可開在使用者桌面。開視窗的指令一律加 `tools/headless.sh` 字首，例如 `tools/headless.sh ./target/release/omniplay test-play 20`。它在私有的無頭 KWin 顯示上執行，仍用 GPU。不要截桌面的圖。hook 會擋下沒有加字首的指令。
 
 ## 執行紀律
 
@@ -117,4 +117,4 @@ sa（REQ）→ pm（backlog Pending）→ lead（issue＋worktree）→ swe-N（
 - 交接單不清楚時，在 Reply 區寫 `Needs Clarification` 並列出缺少的資訊，再通知派工方。不要猜。
 - 通知別的角色：`herdr agent prompt <pane> "<TaskID> <狀態>，見 <檔案絕對路徑>"`。內容寫在檔案裡，prompt 只放一句。不要 prompt 自己的 pane。
 - 主 tree 的 commit 只提交自己的檔案。backlog 只由 pm commit，需求只由 sa commit，合併只由 platform 執行。
-- 效能量測用 `tools/measure.sh`，pattern 用 `^` 開頭，例如 `'^\./target/release/nfview test-video'`。
+- 效能量測用 `tools/measure.sh`，pattern 用 `^` 開頭，例如 `'^\./target/release/omniplay test-video'`。

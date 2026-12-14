@@ -19,6 +19,8 @@ pub const UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML,
 const EP_MANIFEST: &str = "https://www.netflix.com/msl/playapi/cadmium/licensedmanifest/1";
 pub const BROWSE_URL: &str = "https://www.netflix.com/browse";
 const EP_LICENSE: &str = "https://www.netflix.com/nq/msl_v1/cadmium/pbo_licenses/%5E1.0.0/router";
+/// Playback events (B4, B0 `docs/catalog/api.md` 3.1).
+const EP_EVENTS: &str = "https://www.netflix.com/msl/playapi/cadmium/event/1";
 /// HTTP timeouts for the site and MSL requests. Writes use the read timeout.
 pub const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub const HTTP_READ_TIMEOUT: Duration = Duration::from_secs(20);
@@ -496,6 +498,17 @@ impl Msl {
         Ok((B64.decode(lic)?, rel))
     }
 
+    /// Send one playback event (B4): `kind` is start, keepAlive, engage or stop; `href` is the
+    /// manifest `links.events.href`; `params` come from `events::Reporter` (they carry the xid).
+    /// Same envelope, signature and query string as the manifest request.
+    pub fn event(&self, kind: &str, href: &str, params: Value) -> Result<()> {
+        self.event_to(EP_EVENTS, kind, href, params)
+    }
+
+    fn event_to(&self, endpoint: &str, kind: &str, href: &str, params: Value) -> Result<()> {
+        self.request("event", endpoint, &format!("events/{kind}"), href, params, "").map(|_| ())
+    }
+
     /// Release the license so the account's concurrent-stream slot is freed.
     pub fn release(&self, href: &str, session_id: &str, xid: &str) -> Result<()> {
         let params = json!([{"url": href, "params": {"drmSessionId": session_id, "xid": xid}, "echo": "drmSessionId"}]);
@@ -597,6 +610,69 @@ mod tests {
         let html = fake_browse(json!({"esnAccessor": {"data": {"esn": "E"}}, "serverDefs": {"data": {"BUILD_IDENTIFIER": "v2"}}}));
         *shared.write().unwrap() = Site::parse(&html, "u").unwrap();
         assert!(m.query("manifest").contains("&uiversion=v2&"), "{}", m.query("manifest"));
+    }
+
+    fn fake_msl(site: Arc<RwLock<Site>>) -> Msl {
+        Msl {
+            esn: "E".into(),
+            enc_key: vec![0; 16],
+            sign_key: vec![0; 32],
+            mastertoken: Value::Null,
+            mt_seq: 0,
+            cookies: Cookies { netflix_id: "x".into(), secure_netflix_id: "y".into(), nfvdid: None },
+            site,
+            agent: http_agent(Duration::from_secs(5)),
+        }
+    }
+
+    /// One HTTP request on a local server: returns (request line, body). Answers `{}`.
+    fn capture_one(l: std::net::TcpListener) -> (String, String) {
+        use std::io::{BufRead, BufReader, Write};
+        let (s, _) = l.accept().unwrap();
+        let mut r = BufReader::new(s.try_clone().unwrap());
+        let mut line = String::new();
+        r.read_line(&mut line).unwrap();
+        let mut len = 0usize;
+        loop {
+            let mut h = String::new();
+            r.read_line(&mut h).unwrap();
+            if h.trim().is_empty() {
+                break;
+            }
+            if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                len = v.trim().parse().unwrap();
+            }
+        }
+        let mut body = vec![0u8; len];
+        std::io::Read::read_exact(&mut r, &mut body).unwrap();
+        let mut s = s;
+        s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").unwrap();
+        (line, String::from_utf8(body).unwrap())
+    }
+
+    #[test]
+    fn event_request_fields() {
+        let html = fake_browse(json!({"esnAccessor": {"data": {"esn": "E"}}, "serverDefs": {"data": {"BUILD_IDENTIFIER": "v1"}}}));
+        let m = fake_msl(shared(Site::parse(&html, "u").unwrap()));
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let ep = format!("http://{}/msl/playapi/cadmium/event/1", l.local_addr().unwrap());
+        let srv = std::thread::spawn(move || capture_one(l));
+        let href = "/events?position=0000&action=start";
+        // The `{}` answer has no payload: the call fails after the request was sent.
+        let r = m.event_to(&ep, "keepAlive", href, json!({"event": "keepAlive", "xid": "123456789012345678"}));
+        assert!(r.is_err());
+        let (line, body) = srv.join().unwrap();
+        assert!(line.starts_with("POST /msl/playapi/cadmium/event/1?reqAttempt=1&reqName=events%2FkeepAlive&clienttype=akira&uiversion=v1&"), "{line}");
+        let objs = concat_json(&body).unwrap();
+        assert_eq!(objs.len(), 2);
+        assert!(objs[0]["mastertoken"].is_null() && objs[0]["headerdata"].is_string());
+        let p = m.open(objs[1]["payload"].as_str().unwrap()).unwrap();
+        let data: Value = serde_json::from_slice(&B64.decode(p["data"].as_str().unwrap()).unwrap()).unwrap();
+        assert_eq!(data["url"], href);
+        assert_eq!(data["params"]["xid"], "123456789012345678");
+        assert_eq!(data["params"]["event"], "keepAlive");
+        assert_eq!(data["echo"], "");
+        assert_eq!(EP_EVENTS, "https://www.netflix.com/msl/playapi/cadmium/event/1");
     }
 
     #[test]

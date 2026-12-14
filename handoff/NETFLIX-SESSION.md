@@ -205,3 +205,5 @@ qa 申請 8 次播放，計畫寫在 `handoff/G7-PLAY-qa.md`。lead 的意見：
 - 18:40:50 lead revoke 後重新 grant `RC-v0.2.0` 給 qa，到 20:00。全部在 rc.3 播，順序：G7-NET2 第 1 項（0 次 license）→ G7-NET 第 2 項 → rc-2（DEF-RC2-SIGINT 驗收條件 3）→ 第 7 次（G7-PLAY、REQ-PLAY-092，預期 unreleased）。
 - 第 1 次 run 在 18:46:20 之後開始（rc11 的 unreleased 後 30 分鐘）。run 間隔照 `nflease.py` 的 300 秒。
 - 前 3 次任何一次出現非預期的 unreleased 或 E123：停止，立刻 return，通知 lead。第 7 次播前通知 lead，lead 通知 coordinator。第 7 次後 return，30 分鐘不播。
+- 18:46～19:08 qa 在 rc.3 播 n2、n9、rc9、rc11 與 sb（主 tree nfview，截圖拒絕）。license 都已釋放，沒有 E123。n9 沒測到，由 pm 判定，不重播。
+- 19:08 lead 核准第 7 次（nfview-rc，rc.3），19:13:16 後開始，已通知 coordinator。播完 return，之後 30 分鐘不播。

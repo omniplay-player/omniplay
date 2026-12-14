@@ -1,6 +1,7 @@
 //! catalog: print Netflix home rows, details, seasons and episodes, search results (B1).
 //! Plain text on stdout. Each request prints one `[catalog] <name> <ms> ms` line (Q8).
 //! Image URLs are printed without their query string.
+//! NFVIEW_INJECT_NET_ERR=<start s>:<duration s>:catalog injects catalog request errors (see `netinject`).
 use anyhow::{bail, Result};
 use nfplay::catalog::{Catalog, Image, Page, Row, RowId, TitleRef};
 use nfplay::msl::{self, Cookies, Site};
@@ -59,6 +60,7 @@ fn print_page(p: &Page<TitleRef>) {
 
 pub fn run(args: &[String]) -> Result<()> {
     let Some(sub) = args.first().map(String::as_str) else { bail!("{USAGE}") };
+    nfplay::netinject::init();
     let cookies = Cookies::load()?;
     let site = timed("site", || Site::fetch(&cookies))?;
     if site.ads_plan {

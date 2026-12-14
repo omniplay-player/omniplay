@@ -136,3 +136,14 @@ v0.2.0 不做「重試」按鈕。需求拆成 2 條，按鈕另開任務 G7-RET
 3. qa 同意，調整 5 處（`docs/qa/rc-suite.md`，51a90df），pm 接受（2026-12-14）。0.4.0 起的 rc 套件以 `docs/qa/rc-suite.md` 為準。
    - 調整內容：nfview 的條件 3、`SigCgt` 本機檢查、保留 nfview 的 `site ok` 前 SIGINT（0 次 license）、`nfplay login` 用空的暫存設定目錄、第 2 次 SIGINT 等提示行出現後再送。
    - G7-NET2 第 1 項改成保留，不刪除：`site ok` 前取消的路徑沒有其他項目涵蓋，也不用 license。
+
+### pm 決定：G6-SEEK-FIX2 移出 0.3.0，改列 v0.3.1 與 0.4.0（回覆 lead 決定 64）
+
+- 0.3.0 不等 G6-SEEK-FIX2。TD-PSS-BUDGET、TD-SEEK-LATENCY 合併後就切線。
+- G6-SEEK-FIX2 照 lead 決定 64 做。修正先合併到 main，再 pick 到 `release/v0.3.0`，出 v0.3.1。main 上的修正也進 0.4.0。
+- 理由：
+  1. 方案 A 是中等改動，第 1 步的關卡也可能讓做法重定。0.3.0 等它，時間無法估計。
+  2. 0.4.0 已有 7 個 review PASS 的 PR 等 0.3.0 切線，包括 TD-RENAME-CRATE。CRATE 合併前，TD-MULTISRC、D1-HLS 都不能派。
+  3. 跳轉延遲在 v0.2.0 已寫進 changelog「未通過驗收，待重做」，使用者知道。v0.3.0 的 changelog 照樣寫進「已知問題」，註明在 v0.3.1 修正。
+- pick 到 `release/v0.3.0` 時，如果 TD-RENAME-CRATE 已改了路徑，由 platform 解衝突（lead 決定 58 的做法）。衝突太大無法 pick 時，lead 通知 pm，pm 改成只列 0.4.0。
+- v0.3.1 rc 的 qa 項目：G6-SEEK 重測（公開測試內容），以及 Netflix 跳轉的 `lowres=on|off` 紀錄（lead 決定 64 第 5 點）。

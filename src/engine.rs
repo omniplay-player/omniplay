@@ -9,6 +9,8 @@
 //!
 //! The GUI owns the `View` and calls `View::tick` on each repaint. The audio clock is the
 //! master clock; without audio the system monotonic clock is used.
+//! `View::pause` stops the clock (audio: `Pcm::paused`; monotonic: the paused time is left out).
+//! The download and decode threads stop by themselves when their queues are full.
 //! `Engine::finish` stops every thread and joins the CDM thread after it dropped the `Cdm`
 //! (DEF-EXIT-SEGV). Call it before main returns.
 
@@ -22,8 +24,9 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-/// Decoded frames in the channel. The `View` holds one more, so at most 8 are queued.
-const FRAME_CHAN: usize = 7;
+/// Decoded frames in the channel. The CDM thread holds one more (`pending`) and the `View`
+/// one more (`next`), so at most 8 decoded frames exist (REQ-PLAY-103).
+const FRAME_CHAN: usize = 6;
 /// Downloaded fragments waiting for the CDM thread, per stream.
 const FRAG_CHAN: usize = 2;
 /// Decrypted AAC access units waiting for the audio decoder (about 0.3 s).
@@ -41,6 +44,8 @@ const CHECKPOINT_US: i64 = 5_000_000;
 /// Stop after this many video fragments in a row fail to decode (REQ-PLAY-083).
 const FAIL_LIMIT: u32 = 3;
 const UNSET: i64 = i64::MIN;
+/// Repaint wait returned by `View::tick` while paused: nothing changes until input.
+const PAUSED_WAIT: Duration = Duration::from_secs(3600);
 
 pub struct Options {
     /// Stop after this many seconds of play.
@@ -96,6 +101,9 @@ struct Shared {
     error: Mutex<Option<String>>,
     audio_origin_us: AtomicI64,
     audio_eos: AtomicBool,
+    /// Movie duration in µs (mvhd, or mehd for fragmented files); UNSET until the moov is read.
+    duration_us: AtomicI64,
+    /// Decoded frames alive: CDM `pending` + channel + View `next`.
     frames_q: AtomicI64,
     frames_q_max: AtomicI64,
     /// Fragments in each download channel. The CDM thread receives under this lock,
@@ -126,9 +134,12 @@ impl Shared {
     fn failed(&self) -> bool {
         self.error.lock().unwrap().is_some()
     }
-    fn frame_sent(&self) {
+    /// A frame came out of the decoder (it is in `pending` now).
+    fn frame_decoded(&self) {
         let n = self.frames_q.fetch_add(1, Ordering::SeqCst) + 1;
         self.frames_q_max.fetch_max(n, Ordering::Relaxed);
+    }
+    fn frame_sent(&self) {
         if self.starved.swap(false, Ordering::SeqCst) {
             self.wake();
         }
@@ -165,6 +176,7 @@ impl Engine {
             error: Mutex::new(None),
             audio_origin_us: AtomicI64::new(UNSET),
             audio_eos: AtomicBool::new(false),
+            duration_us: AtomicI64::new(UNSET),
             frames_q: AtomicI64::new(0),
             frames_q_max: AtomicI64::new(0),
             frag_q: [Mutex::new(0), Mutex::new(0)],
@@ -227,6 +239,9 @@ impl Engine {
             start: None,
             clock_started: false,
             next_cp: CHECKPOINT_US,
+            paused: false,
+            paused_at: None,
+            last_clock: None,
         };
         Ok((Engine { sh, threads, audio }, view))
     }
@@ -369,6 +384,12 @@ pub struct View {
     start: Option<(Instant, i64)>,
     clock_started: bool,
     next_cp: i64,
+    /// Paused by the user (`View::pause`).
+    paused: bool,
+    /// Monotonic clock: when the pause began (the paused time is left out of the clock).
+    paused_at: Option<Instant>,
+    /// Last clock value from `tick`, in µs on the pts scale.
+    last_clock: Option<i64>,
 }
 
 impl View {
@@ -380,6 +401,60 @@ impl View {
     /// Message for the user when playback stopped on an error.
     pub fn error(&self) -> Option<String> {
         self.sh.error.lock().unwrap().clone()
+    }
+
+    /// Pause or resume. Audio: the callback outputs silence and `played` stops, so the
+    /// clock stops. Monotonic clock: the paused time is left out. Takes effect at once;
+    /// the next `tick` shows no newer frame while paused.
+    pub fn pause(&mut self, on: bool) {
+        if on == self.paused {
+            return;
+        }
+        self.paused = on;
+        let now = Instant::now();
+        match &self.pcm {
+            // Before the clock starts, `tick` sets `paused` from `self.paused`.
+            Some(p) => {
+                if self.start.is_some() {
+                    p.paused.store(on, Ordering::SeqCst);
+                }
+            }
+            None => {
+                if on {
+                    self.paused_at = Some(now);
+                } else if let (Some(at), Some((t0, p0))) = (self.paused_at.take(), self.start) {
+                    self.start = Some((t0 + (now - at), p0));
+                }
+            }
+        }
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused
+    }
+
+    /// Output volume, 0.0 to 1.0. Only scales the samples; the clock does not change.
+    pub fn set_volume(&self, v: f32) {
+        if let Some(p) = &self.pcm {
+            *p.volume.lock().unwrap() = v.clamp(0.0, 1.0);
+        }
+    }
+
+    /// Whether audio is played (false: monotonic clock, no audio).
+    pub fn has_audio(&self) -> bool {
+        self.pcm.is_some()
+    }
+
+    /// Current media time in seconds (pts scale, the same scale as subtitle cue times).
+    /// None before the clock starts.
+    pub fn position(&self) -> Option<f64> {
+        self.last_clock.map(|c| c as f64 / 1e6)
+    }
+
+    /// Movie duration in seconds, once the video moov has been read.
+    pub fn duration(&self) -> Option<f64> {
+        let d = self.sh.duration_us.load(Ordering::Relaxed);
+        (d != UNSET).then(|| d as f64 / 1e6)
     }
 
     fn refill(&mut self) {
@@ -429,7 +504,7 @@ impl View {
                 self.clock_started = true;
                 Some(p0 + (p.clock() * 1e6) as i64)
             }
-            None => Some(p0 + (now - t0).as_micros() as i64),
+            None => Some(p0 + (self.paused_at.unwrap_or(now) - t0).as_micros() as i64),
         }
     }
 
@@ -459,12 +534,15 @@ impl View {
             let origin = self.sh.audio_origin_us.load(Ordering::SeqCst);
             let p0 = match &self.pcm {
                 Some(p) => {
-                    p.paused.store(false, Ordering::SeqCst);
+                    p.paused.store(self.paused, Ordering::SeqCst);
                     if origin == UNSET { f.ts } else { origin }
                 }
                 None => f.ts,
             };
             self.start = Some((now, p0));
+            if self.pcm.is_none() && self.paused {
+                self.paused_at = Some(now);
+            }
         }
         let (t0, p0) = self.start.unwrap();
 
@@ -495,13 +573,18 @@ impl View {
                 _ => break,
             }
         }
+        self.last_clock = Some(clock);
         if let Some(f) = &show {
-            self.record(f.ts, clock, p0, now - t0, now);
+            let wall = self.paused_at.unwrap_or(now) - t0;
+            self.record(f.ts, clock, p0, wall, now);
         }
 
         let play = clock - p0;
         if play >= self.limit_us || (self.done && self.next.is_none()) {
             return Tick { frame: show, wait: None };
+        }
+        if self.paused {
+            return Tick { frame: show, wait: Some(PAUSED_WAIT) };
         }
         let wait = match &self.next {
             Some(f) => Duration::from_micros(((f.ts - clock).max(0) as u64).min((self.limit_us - play) as u64)),
@@ -702,7 +785,10 @@ impl VideoTrack {
                     self.pending = Some(f);
                     return Ok(false);
                 }
-                Err(TrySendError::Disconnected(_)) => self.finish(),
+                Err(TrySendError::Disconnected(_)) => {
+                    sh.frames_q.fetch_sub(1, Ordering::SeqCst);
+                    self.finish();
+                }
             }
             return Ok(true);
         }
@@ -725,6 +811,9 @@ impl VideoTrack {
         }
         match sh.frag_recv(VIDEO, &self.rx) {
             Ok(Msg::Init(moov)) => {
+                if let Some(d) = movie_duration_us(&moov) {
+                    sh.duration_us.store(d, Ordering::Relaxed);
+                }
                 let vi = mp4::video_info(&moov)?;
                 let cbcs = vi.crypto.as_ref().is_some_and(|c| &c.scheme == b"cbcs");
                 c.init_video_h264(vi.width, vi.height, &[], cbcs)?;
@@ -780,6 +869,7 @@ impl VideoTrack {
             sh.nonmono.fetch_add(1, Ordering::Relaxed);
         }
         self.last_ts = Some(f.ts);
+        sh.frame_decoded();
         self.pending = Some(f);
     }
 
@@ -895,5 +985,89 @@ impl AudioTrack {
         self.tx = None;
         self.pending = None;
         self.done = true;
+    }
+}
+
+/// Box list `(type, start, end)` in `b[from..to]`. Stops at the first bad size.
+fn boxes(b: &[u8], from: usize, to: usize) -> Vec<([u8; 4], usize, usize)> {
+    let mut v = Vec::new();
+    let mut o = from;
+    while o + 8 <= to {
+        let mut size = u32::from_be_bytes(b[o..o + 4].try_into().unwrap()) as usize;
+        if size == 1 && o + 16 <= to {
+            size = u64::from_be_bytes(b[o + 8..o + 16].try_into().unwrap()) as usize;
+        } else if size == 0 {
+            size = to - o;
+        }
+        if size < 8 || o + size > to {
+            break;
+        }
+        v.push((b[o + 4..o + 8].try_into().unwrap(), o, o + size));
+        o += size;
+    }
+    v
+}
+
+/// Movie duration in µs from `mvhd`, or from `mvex/mehd` when `mvhd` says 0 (fragmented files).
+fn movie_duration_us(moov: &[u8]) -> Option<i64> {
+    let be = |o: usize, n: usize| -> Option<u64> {
+        let s = moov.get(o..o + n)?;
+        Some(s.iter().fold(0u64, |a, &x| (a << 8) | x as u64))
+    };
+    let top = boxes(moov, 8, moov.len());
+    let &(_, ms, _) = top.iter().find(|(t, _, _)| t == b"mvhd")?;
+    let (timescale, mut dur) = if be(ms + 8, 1)? == 1 { (be(ms + 28, 4)?, be(ms + 32, 8)?) } else { (be(ms + 20, 4)?, be(ms + 24, 4)?) };
+    if dur == 0 {
+        let &(_, xs, xe) = top.iter().find(|(t, _, _)| t == b"mvex")?;
+        let inner = boxes(moov, xs + 8, xe);
+        let &(_, hs, _) = inner.iter().find(|(t, _, _)| t == b"mehd")?;
+        dur = if be(hs + 8, 1)? == 1 { be(hs + 12, 8)? } else { be(hs + 12, 4)? };
+    }
+    if timescale == 0 || dur == 0 {
+        return None;
+    }
+    Some((dur as u128 * 1_000_000 / timescale as u128) as i64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bx(t: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        let mut v = ((body.len() + 8) as u32).to_be_bytes().to_vec();
+        v.extend_from_slice(t);
+        v.extend_from_slice(body);
+        v
+    }
+
+    fn mvhd_v0(timescale: u32, dur: u32) -> Vec<u8> {
+        let mut b = vec![0u8; 4 + 8];
+        b.extend_from_slice(&timescale.to_be_bytes());
+        b.extend_from_slice(&dur.to_be_bytes());
+        b.resize(100, 0);
+        bx(b"mvhd", &b)
+    }
+
+    #[test]
+    fn duration_from_mvhd() {
+        let moov = bx(b"moov", &mvhd_v0(1000, 90_500));
+        assert_eq!(movie_duration_us(&moov), Some(90_500_000));
+    }
+
+    #[test]
+    fn duration_from_mehd_when_mvhd_is_zero() {
+        // Sintel 1080p: mvhd timescale 12288, duration 0; mehd 0x00a68000.
+        let mut body = mvhd_v0(12288, 0);
+        let mut mehd = vec![0u8; 4];
+        mehd.extend_from_slice(&0x00a6_8000u32.to_be_bytes());
+        body.extend(bx(b"mvex", &bx(b"mehd", &mehd)));
+        let moov = bx(b"moov", &body);
+        assert_eq!(movie_duration_us(&moov), Some(888_000_000));
+    }
+
+    #[test]
+    fn duration_missing() {
+        assert_eq!(movie_duration_us(&bx(b"moov", &mvhd_v0(1000, 0))), None);
+        assert_eq!(movie_duration_us(&bx(b"moov", &[])), None);
     }
 }

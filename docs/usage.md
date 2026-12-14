@@ -226,8 +226,24 @@ NFVIEW_SUB_LANG=en nfview play 80000000
 
 - `nfview play` 與 `nfview browse` 只讀 `NFVIEW_SUB_LANG`。這 2 個指令沒有 `--sub-lang` 參數。
 - `--sub-lang <lang>` 只有 `nfview test-play` 有。它的優先順序比 `NFVIEW_SUB_LANG` 高。
-- `nfview browse --fake` 的測試內容不載入字幕。
+- `nfview play --fake` 與 `nfview browse --fake` 載入測試內容 Sintel 的字幕清單。Sintel 沒有 `zh-Hant`，所以預設不顯示字幕。要顯示時，設 `NFVIEW_SUB_LANG=en`。
 - 播放中按 `C` 開啟或關閉字幕。按控制列的「字幕」按鈕，在選單中選語言。
+
+### 5.1 字幕底框
+
+字幕預設沒有底框。每行白字的右下方有 1 層黑色陰影。用 `--sub-bg-opacity <0-100>` 或環境變數 `NFVIEW_SUB_BG_OPACITY` 設定底框的不透明度。單位是百分比。
+
+```
+nfview test-play --sub-bg-opacity 60
+NFVIEW_SUB_BG_OPACITY=60 nfview play 80000000
+```
+
+- `nfview play`、`nfview browse`、`nfview test-play` 都有 `--sub-bg-opacity` 參數。
+- 參數與環境變數都有設定時，程式用參數的值。
+- 0 是全透明，程式不畫底框。100 是全黑。
+- 不透明度小於 50 時，程式在每行文字加 1 層黑色陰影。這樣字在亮的畫面上也看得清楚。
+- 值必須是 0～100 的整數。值不正確時，程式在 stderr 印 1 行警告，改用 0，繼續播放。
+- `nfview test-subs-render` 沒有這個參數，只讀 `NFVIEW_SUB_BG_OPACITY`。
 
 ## 6. 快捷鍵
 
@@ -377,6 +393,7 @@ NFVIEW_SUB_LANG=en nfview play 80000000
 |---|---|
 | `NFVIEW_NO_AUDIO=1` | 不輸出聲音，用系統時鐘播放 |
 | `NFVIEW_UI_SCRIPT` | 用腳本送出按鍵與操作，給自動測試用 |
+| `NFVIEW_SUB_BOX_LOG=1` | 字幕底框的位置改變時，印出每行底框的矩形，單位是 point。給底框量測用。 |
 | `NFVIEW_INJECT_NET_ERR=<start s>:<duration s>[:<scope>]` | 在指定時段讓網路請求失敗 |
 | `NFVIEW_INJECT_DECODE_ERR=<fragment no.,...>` | 讓指定的 fragment 解碼失敗（`test-play`） |
 | `NFVIEW_AUDIO_STATS=1` | 每秒印出 1 次音訊訊號強度 |
@@ -389,3 +406,16 @@ NFVIEW_FAKE_E123=1 tools/headless.sh ./target/release/nfview play --fake
 ```
 
 開發測試只用公開測試內容（Sintel）。開視窗的測試指令要加 `tools/headless.sh` 字首，例如 `tools/headless.sh ./target/release/nfview test-play 20`。
+
+`NFVIEW_UI_SCRIPT` 的 `shot=<檔案.png>` 把下一個畫面存成 PNG。程式只存自己的畫面，不截桌面。
+
+- 播放畫面的截圖只限公開測試內容，例如 `test-play`、`play --fake`、`browse --fake`。
+- 播放服務的影片時，程式拒絕截圖。log 印 `shot refused: not test content`，程式不寫檔。
+- 截圖成功時，log 印 `shot saved <路徑> <寬>x<高>`。
+
+下面的例子停在有字幕的畫面，取 2 張截圖。第 1 張有字幕，第 2 張關閉字幕：
+
+```
+NFVIEW_UI_SCRIPT='2:key=space;3:seek=11;6:shot=/tmp/a.png;7:key=c;9:shot=/tmp/b.png;10:key=q' \
+  tools/headless.sh ./target/release/nfview test-play 30 --subs tests/fixtures/subs/zh-Hant.vtt
+```

@@ -36,11 +36,35 @@
 
 | 目錄 | 內容 |
 |---|---|
-| `~/.config/nfplay/` | 登入 cookie（`cookies.json`）與播放連線的資料。如果有設定 `XDG_CONFIG_HOME`，改用 `$XDG_CONFIG_HOME/nfplay/`。 |
-| `~/.local/share/nfplay/cdm/` | CDM 的裝置資料。如果有設定 `XDG_DATA_HOME`，改用 `$XDG_DATA_HOME/nfplay/cdm/`。 |
+| `~/.config/omniplay/netflix/` | 登入 cookie（`cookies.json`）與播放連線的資料。如果有設定 `XDG_CONFIG_HOME`，改用 `$XDG_CONFIG_HOME/omniplay/netflix/`。 |
+| `~/.local/share/omniplay/cdm/` | CDM 的裝置資料。如果有設定 `XDG_DATA_HOME`，改用 `$XDG_DATA_HOME/omniplay/cdm/`。 |
 | `~/.cache/nfview/posters/` | 海報快取。如果有設定 `XDG_CACHE_HOME`，改用 `$XDG_CACHE_HOME/nfview/posters/`。 |
 
-注意：`~/.config/nfplay/` 的檔案有登入資料。不可把這個目錄的檔案傳給別人，也不可貼到 issue 或 log。
+注意：`~/.config/omniplay/netflix/` 的檔案有登入資料。不可把這個目錄的檔案傳給別人，也不可貼到 issue 或 log。
+
+#### 舊目錄的搬移
+
+舊版用 `nfplay` 與 `nfview` 的目錄名稱。`nfview` 第 1 次用到設定或資料目錄時，把舊目錄搬到新名稱。搬移只做 1 次。對照如下：
+
+| 舊目錄 | 新目錄 |
+|---|---|
+| `~/.config/nfview/` | `~/.config/omniplay/` |
+| `~/.config/nfplay/` | `~/.config/omniplay/netflix/` |
+| `~/.local/share/nfplay/` | `~/.local/share/omniplay/` |
+
+規則：
+
+- 程式依表格的順序處理。
+- 新目錄不存在、舊目錄是真的目錄時，程式才搬移。
+- 程式用 `rename` 改目錄名稱。程式不複製檔案，不讀檔案內容。檔案權限不變。
+- 搬移後，程式在舊目錄的位置建 1 個符號連結，指向新目錄。舊版的執行檔經這個連結讀到同樣的檔案，不用重新登入。
+- 搬移成功時，stderr 印出 `migrate <config|netflix|data> ok`。
+- 新舊目錄都存在時，程式用新目錄，不合併。stderr 印出 1 行 `reason=both-exist` 的警告。
+- `rename` 失敗時（例如沒有寫入權限），程式用舊目錄。stderr 印出 1 行 `reason=rename-failed` 的警告。下次執行時，程式再搬 1 次。
+- `--help` 與參數錯誤不觸發搬移。
+- 快取目錄 `~/.cache/nfview/` 不搬。
+- `nfpoc` 不搬移。新目錄存在時，`nfpoc` 用新目錄。只有舊目錄存在時，`nfpoc` 用舊目錄。
+- 有設定 `XDG_CONFIG_HOME` 或 `XDG_DATA_HOME` 時，表格的 `~/.config` 與 `~/.local/share` 改成這 2 個變數的值。
 
 ### 1.5 指令清單
 
@@ -103,7 +127,7 @@ Error: usage: nfpoc test-license | test-decrypt <file> | probe <title-id|watch-u
 
 結果：
 
-- 程式把 cookie 存到 `~/.config/nfplay/cookies.json`，檔案權限是 600。
+- 程式把 cookie 存到 `~/.config/omniplay/netflix/cookies.json`，檔案權限是 600。
 - 存檔後，程式用這些 cookie 連一次服務網站，確認 cookie 有效。
 - 如果 `NetflixId` 或 `SecureNetflixId` 是空的，程式不存檔，印出 `NetflixId and SecureNetflixId are required`。
 

@@ -31,7 +31,8 @@ const PREINIT_PSSH: &str = "AAAANHBzc2gAAAAA7e+LqXnWSs6jyCfc1R0h7QAAABQIARIQAAAA
 
 pub fn login() -> Result<()> {
     eprintln!("Paste cookie values from Chrome (DevTools > Application > Cookies > https://www.netflix.com).");
-    eprintln!("Input is hidden. Values are stored only in ~/.config/nfplay/cookies.json (mode 600).");
+    let cookies = msl::config_dir().join("cookies.json");
+    eprintln!("Input is hidden. Values are stored only in {} (mode 600).", cookies.display());
     let a = rpassword::prompt_password("NetflixId: ")?;
     let b = rpassword::prompt_password("SecureNetflixId: ")?;
     let c = rpassword::prompt_password("nfvdid (optional, Enter to skip): ")?;
@@ -42,7 +43,7 @@ pub fn login() -> Result<()> {
     if !c.trim().is_empty() {
         v["nfvdid"] = json!(c.trim());
     }
-    msl::write_private(&msl::config_dir().join("cookies.json"), v.to_string().as_bytes())?;
+    msl::write_private(&cookies, v.to_string().as_bytes())?;
     // Verify the cookies against the website (no MSL yet).
     let site = Site::fetch(&Cookies::load()?)?;
     eprintln!("OK: cookies accepted by netflix.com (ESN prefix {}).", site.esn.split('-').take(2).collect::<Vec<_>>().join("-"));

@@ -376,8 +376,28 @@ pub fn install_signal_handler() {
         });
         if let Err(e) = r {
             eprintln!("[nfplay] Ctrl-C handler not installed: {e}");
+            return;
+        }
+        // Remember ctrlc's actions: mpv_initialize (terminal=yes) replaces them (DEF-RC2-SIGINT).
+        let mut saved = SIGNAL_SAVED.lock().unwrap_or_else(|e| e.into_inner());
+        for sig in SIGNALS {
+            let mut old: libc::sigaction = unsafe { std::mem::zeroed() };
+            if unsafe { libc::sigaction(sig, std::ptr::null(), &mut old) } == 0 {
+                saved.push((sig, old));
+            }
         }
     });
+}
+
+/// Signals handled by ctrlc with the `termination` feature.
+const SIGNALS: [c_int; 3] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP];
+static SIGNAL_SAVED: Mutex<Vec<(c_int, libc::sigaction)>> = Mutex::new(Vec::new());
+
+/// Put back ctrlc's signal actions after mpv installed its own (terminal_setup_getch).
+fn reclaim_signals() {
+    for (sig, act) in SIGNAL_SAVED.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        unsafe { libc::sigaction(*sig, act, std::ptr::null_mut()) };
+    }
 }
 
 /// Owns an mpv handle: unregisters it from the signal handler, then frees it.
@@ -505,6 +525,7 @@ pub fn play(cdm: CdmHandle, video: Source, audio: Option<Source>, subs: Option<&
         let rc = mpv_initialize(h);
         if rc < 0 { bail!("mpv_initialize: {}", mpv_err(rc)); }
         install_signal_handler();
+        reclaim_signals();
         let started = {
             let mut slot = SIGNAL_MPV.lock().unwrap_or_else(|e| e.into_inner());
             let ok = SIGNAL_STATE.start();

@@ -38,7 +38,7 @@
 
 | 順序 | 服務 | 用戶數 | 指標 | 時間點 | 來源 | 地區 | DRM（待研究確認） | 備註 |
 |---|---|---|---|---|---|---|---|---|
-| 1 | YouTube（一般影片、電影租借、Premium） | 不依用戶數 | — | — | — | 台灣、美國 | 一般影片沒有加密，租借影片用 Widevine | 使用者決定排第 1（2026-12-14），取代「排最後」。研究任務 R-youtube。參考：Music 加 Premium 付費 1.5 億以上（Alphabet，2026-10）。第 1 版用免費帳號，廣告照原樣播放（lead 決定 71（dff29be，2026-12-15），使用者沒有 Premium）。研究 R-youtube-free |
+| 1 | YouTube（一般影片、電影租借、Premium） | 不依用戶數 | — | — | — | 台灣、美國 | 一般影片沒有加密，租借影片用 Widevine | 使用者決定排第 1（2026-12-14），取代「排最後」。研究任務 R-youtube。參考：Music 加 Premium 付費 1.5 億以上（Alphabet，2026-10）。第 1 版用免費帳號，廣告照原樣播放（lead 決定 71（dff29be，2026-12-15），使用者沒有 Premium）。研究 R-youtube-free。R-youtube-free 結論：有條件可行，風險高（lead 決定 72（f440c68，2026-12-15））。開發任務等使用者實測 T1，廣告等 T5、T6 |
 | 2 | Prime Video | 2 億以上 | 付費會員（Prime 整體，不只影音） | 2021-04 | Amazon 股東信（官方最後一次公布） | 台灣、美國 | Widevine | 另有廣告方案每月 3.15 億觀看人（Amazon，2025-11），不是訂閱數 |
 | 3 | HBO Max | 1.40 億以上 | 付費訂閱 | 2026-03-31 | WBD Q1 2026 財報 https://www.sec.gov/Archives/edgar/data/0001437107/000143710726000055/a991wbd1q26earningsrelea.htm | 台灣、美國 | Widevine | |
 | 4 | Viki | 1.27 億以上 | 其他：註冊使用者 | 2026-10-14 | Rakuten Viki 新聞稿 https://www.morningstar.com/news/pr-newswire/20261014sf71788/k-pop-sensation-le-sserafim-headlines-new-brand-campaign-for-asian-entertainment-streamer-rakuten-viki | 台灣、美國 | ? | 用註冊數排序，排名可能偏高 |

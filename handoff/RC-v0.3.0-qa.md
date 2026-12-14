@@ -1,0 +1,32 @@
+# qa → lead：v0.3.0-rc.1 的 Netflix 項目，申請 RC-v0.3.0 租約
+
+- 執行檔：`~/.local/bin/nfview-rc` 與 `~/.local/bin/nfplay-rc`（v0.3.0-rc.1，`fff5da5`）。片名用 81205851。
+- 每一項都經 `tools/nflease.py run --` 與主 tree 的 `tools/headless.sh`，間隔 ≥ 300 秒。
+- 步驟和 main 上做過的相同（`handoff/G7-PLAY-qa.md`「13:2x 追加項目的步驟」與「B3-PLAY」），只換成 rc 的執行檔。nfview 的播放只送 1 次 SIGINT（決定 49）。cc2、bc 是缺陷本身要測的 2 次 SIGINT，和 main 時相同。
+
+| 次 | 驗收項目 | 動作 | license |
+|---|---|---|---|
+| nfb | B1、DEF-CATALOG-SITE、DEF-SEARCH、B2、B3 | `catalog home`、`continue`、`details`、`seasons`、`episodes`、`search`（6 個字詞），再瀏覽 2 次。不播放。不做 B1 Q13（要等 15 分鐘，main 已測） | 0 |
+| b3a | B3-PLAY A（REQ-BRW-022） | 瀏覽 →「繼續觀看」第 1 部 → 播放，Esc 回詳細頁，Enter 再播，q 結束 | 2 |
+| b3b | B3-PLAY B | Enter 後 0.3 s Esc 取消，再 Enter 播放，15 s 後送 1 次 SIGINT | 1 |
+| b4a | B4-WIRE（REQ-BRW-051、052） | `NFVIEW_INJECT_NET_ERR=60:30:msl`，跳轉、暫停、繼續、結束 | 1 |
+| b4b | B4-WIRE（REQ-BRW-023） | 瀏覽，開 81205851（用 nfb 的 `home1.txt` 找排與欄），看 `start_s` | 1 |
+| b4c | B4-FIX（片尾後重播） | `seek=4415`，播完後按播放鍵，暫停、跳轉、結束 | 1 |
+| cc2 | DEF-NFVIEW-CTRLC2 | 播放 15 s 後送 2 次 SIGINT（間隔 10 ms），不送第 3 次 | 1 |
+| bc | DEF-BROWSE-CTRLC | 瀏覽中按 Enter，「準備播放」時送 2 次 SIGINT | 0～1 |
+| bt | DEF-BRAND-TEXT | `NFVIEW_INJECT_NET_ERR=0:60:msl`，第 20 秒 q | 0 |
+| rc11 | DEF-RC2-SIGINT（nfplay-rc） | 確認 mpv IPC 可連後送第 1 次 SIGINT，mpv 結束後送第 2 次 | 1 |
+
+- 合計最多 9 次 license、10 次 run。每次間隔 300 秒，加播放時間，約 65 分鐘。申請 90 分鐘。
+- 沒有第 7 次（release 失敗）。每一項都要有 `license released`。
+- 停止條件：
+  - 出現 E123、`LEASE WARN` 或 `license release failed`。
+  - 有 `license ok` 卻沒有 `license released`。
+  - catalog 請求連續失敗 3 次。
+  - 這時停止播放，return 租約，通知 lead。
+- 到期前 13 分鐘還沒開始的項目不播。做完立刻 return。
+- b4b 在 main 時腳本的路徑錯誤，沒有開到 81205851。這次用同一張租約 nfb 產生的 `home1.txt`，找不到 81205851 時用「繼續觀看」排第 1 欄，並在報告中寫明。
+- 不在申請內：
+  - G7-RETRY、DEF-E123-MSG 的真實 E123：要使用者在其他裝置占住名額。改用 `NFVIEW_FAKE_E123` 在本機測。
+  - DEF-SUB-BG 的截圖拒絕：pm 已從 0.3.0 rc 套件移除。
+- 不用 Netflix 的部分（假資料、Sintel、回歸、低負載量測）現在開始，用 rc 的執行檔。

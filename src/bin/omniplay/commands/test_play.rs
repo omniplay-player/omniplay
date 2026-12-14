@@ -12,6 +12,8 @@
 //! sub=<lang>|off, seek=<secs>, track=<lang>, shot=<file.png>; see `ui::parse_script`),
 //! NFVIEW_SUBS_LIST_DELAY_MS=<ms> (wait before the manifest download of the subtitle list,
 //! to test a slow network).
+//! A playback error is shown for `ui::ERROR_EXIT_AFTER`, then the window closes: stderr gets
+//! `playback stopped: <message>`, exit code 1 (REQ-PLAY-087).
 //! The manifest is read in a background thread after the window opens; `--subs` files are
 //! checked at start (at most 10 MiB).
 
@@ -95,6 +97,8 @@ pub fn run(args: &[String]) -> Result<()> {
         audio,
         sub_bg_opacity: opacity,
         test_content: true,
+        // A failed play closes the window after the message (REQ-PLAY-087), exit code 1 below.
+        exit_on_error: true,
     };
     let res = ui::run(view, cfg);
     // Stop the engine and wait until the CDM thread has dropped the Cdm before main

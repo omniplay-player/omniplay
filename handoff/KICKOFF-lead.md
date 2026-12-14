@@ -693,3 +693,8 @@ G3-VIDEO（swe-2，最後驗收中）─┬─> G3-SYNC（swe-5）──> G5
 - 名額 3/3：swe-40 B4-FIX（#53）、swe-42 TD-PSS-BUDGET（#56）、swe-43 TD-SEEK-LATENCY（#57）。
 - 下一個空出的名額派 DEF-NFVIEW-CTRLC2（pm 已列 0.3.0）。做法：`src/signal.rs`（或 `Stopper` 所在的模組）的計數改成「release 期間第 1 次只印提示，第 2 次才 `_exit(130)`」，play 指令與 browse 共用。
 - 研究任務的量測共用 `flock /home/foxdie/.cache/nfperf.lock`，同時只量 1 個，load < 4。
+
+### lead 紀錄（2026-12-14）：DEF-BRAND-TEXT 的排序
+
+- DEF-BRAND-TEXT 改的是 `src/bin/nfview/commands/play.rs`、`src/bin/nfview/commands/browse.rs` 的錯誤訊息字串與 `docs/usage.md`。DEF-BROWSE-CTRLC 改的是 `src/browse.rs`、`src/interrupt.rs`（`commands/play.rs` 只在需要時改 Ctrl-C 段落）。檔案和段落不重疊，可以並行，不必等 DEF-BROWSE-CTRLC。
+- 名額目前 3/3（swe-42、swe-43、swe-45），下一個空出的名額派 DEF-BRAND-TEXT。基底用當時的 main，送 PR 前 `git merge main`。

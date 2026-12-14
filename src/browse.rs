@@ -3061,12 +3061,49 @@ mod tests {
         assert_eq!(l.waiting(), 0);
     }
 
+    /// `FakeSource` whose row requests report their row on `started`, then block until
+    /// `release` drops. A started row job stays busy until the test releases it, so `idle()`
+    /// does not depend on thread timing (DEF-FLAKY-ROW).
+    struct HeldRows {
+        inner: FakeSource,
+        started: Mutex<Sender<usize>>,
+        release: Mutex<Receiver<()>>,
+    }
+
+    impl Source for HeldRows {
+        fn home(&self, rows: usize, per_row: usize) -> Res<Home> {
+            self.inner.home(rows, per_row)
+        }
+        fn row_op(&self, old: &Row, from: u32, rows: usize, per_row: usize) -> Res<RowOutcome> {
+            let _ = self.started.lock().unwrap().send(old.rank);
+            let _ = self.release.lock().unwrap().recv();
+            self.inner.row_op(old, from, rows, per_row)
+        }
+        fn details(&self, id: u64) -> Res<Details> {
+            self.inner.details(id)
+        }
+        fn seasons(&self, show_id: u64) -> Res<Vec<Season>> {
+            self.inner.seasons(show_id)
+        }
+        fn episodes(&self, season_id: u64, from: u32) -> Res<Page<Episode>> {
+            self.inner.episodes(season_id, from)
+        }
+        fn search(&self, term: &str, from: u32) -> Res<Page<TitleRef>> {
+            self.inner.search(term, from)
+        }
+        fn continue_watching(&self) -> Res<Option<Row>> {
+            self.inner.continue_watching()
+        }
+    }
+
     /// B3 review N6: a `Refreshed` row reply empties the row queue (no second reset).
     #[test]
     fn refreshed_row_empties_queue() {
         let f = fake();
         let home = f.home(HOME_ROWS, PER_ROW).unwrap();
-        let src: Arc<FakeSource> = Arc::new(f);
+        let (started_tx, started) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel::<()>();
+        let src = Arc::new(HeldRows { inner: f, started: Mutex::new(started_tx), release: Mutex::new(release_rx) });
         let mut l = Loader::new(src, Arc::new(|| {}));
         let row = |i: usize| Job::Row { index: i, row: home.rows[i].clone(), from: 20 };
         l.busy[row(1).kind()] = true;
@@ -3086,7 +3123,19 @@ mod tests {
         l.tx.send(Done { job: row(1), pgen: 0, reply }).unwrap();
         l.poll();
         assert_eq!(l.waiting(), 0);
+        // Row 2's job is held in `row_op`: its reply cannot arrive before `release` drops.
         assert!(!l.idle(), "row 2 started");
+        assert_eq!(started.recv_timeout(Duration::from_secs(10)), Ok(2), "row 2 job running");
+        // Released, row 2's reply frees the kind.
+        drop(release);
+        let t0 = Instant::now();
+        let mut got = Vec::new();
+        while got.is_empty() && t0.elapsed() < Duration::from_secs(10) {
+            got = l.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(matches!(&got[..], [Done { job: Job::Row { index: 2, .. }, .. }]), "row 2 reply");
+        assert!(l.idle());
     }
 
     /// B3 review N7: a failed thread start frees the kind and sends an error reply.

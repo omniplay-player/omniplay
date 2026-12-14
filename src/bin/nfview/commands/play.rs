@@ -44,13 +44,13 @@ pub fn run(args: &[String]) -> Result<()> {
 
 fn run_netflix(arg: &str) -> Result<()> {
     let id = netflix::parse_id(arg)?;
-    let cookies = Cookies::load().map_err(|e| user_error(e, "需要登入：找不到 Netflix 登入資料。請先執行 nfplay login，再重新播放。"))?;
+    let cookies = Cookies::load().map_err(|e| user_error(e, "需要登入：找不到登入資料。請先執行 nfplay login，再重新播放。"))?;
     let site = Site::fetch(&cookies)
-        .map_err(|e| user_error(e, "無法連線到 Netflix，或登入已失效。請檢查網路；仍然失敗時，執行 nfplay login 重新登入。"))?;
+        .map_err(|e| user_error(e, "無法連線到服務，或登入已失效。請檢查網路；仍然失敗時，執行 nfplay login 重新登入。"))?;
     exit_if_interrupted();
     let ui_version = site.ui_version.clone();
     eprintln!("site ok; MSL handshake...");
-    let msl = Arc::new(Msl::handshake(cookies, msl::shared(site)).map_err(|e| user_error(e, "無法和 Netflix 建立播放連線。請檢查網路後重新播放。"))?);
+    let msl = Arc::new(Msl::handshake(cookies, msl::shared(site)).map_err(|e| user_error(e, "無法建立播放連線。請檢查網路後重新播放。"))?);
     eprintln!("handshake ok");
     exit_if_interrupted();
     let since = Instant::now();

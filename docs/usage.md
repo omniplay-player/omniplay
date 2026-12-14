@@ -324,8 +324,8 @@ NFVIEW_SUB_LANG=en nfview play 80000000
 
 | 訊息 | 處理 |
 |---|---|
-| `需要登入：找不到 Netflix 登入資料。請先執行 nfplay login，再重新播放。` | 執行 `nfplay login`，再播放一次。 |
-| `無法連線到 Netflix，或登入已失效。請檢查網路；仍然失敗時，執行 nfplay login 重新登入。` | 檢查網路。如果網路正常，執行 `nfplay login`。 |
+| `需要登入：找不到登入資料。請先執行 nfplay login，再重新播放。` | 執行 `nfplay login`，再播放一次。 |
+| `無法連線到服務，或登入已失效。請檢查網路；仍然失敗時，執行 nfplay login 重新登入。` | 檢查網路。如果網路正常，執行 `nfplay login`。 |
 | `無法取得播放授權，無法播放。請確認已登入（nfplay login）並檢查網路，關閉視窗後重新播放。` | 檢查網路。執行 `nfplay login`，再播放一次。 |
 
 `nfview browse` 與 `nfview catalog` 找不到登入資料時，印出英文錯誤。錯誤以 `Error: read` 開頭，結尾有 ``(run `nfplay login`)``。這時執行 `nfplay login`。
@@ -347,7 +347,7 @@ NFVIEW_SUB_LANG=en nfview play 80000000
 
 | 訊息 | 處理 |
 |---|---|
-| `無法和 Netflix 建立播放連線。請檢查網路後重新播放。` | 檢查網路，再播放一次。 |
+| `無法建立播放連線。請檢查網路後重新播放。` | 檢查網路，再播放一次。 |
 | `無法開始下載影片。請檢查網路後重新播放。` | 檢查網路，再播放一次。 |
 | `取得播放授權逾時，無法播放。請檢查網路連線，關閉視窗後重新播放。` | 檢查網路。關閉視窗，再播放一次。 |
 

@@ -34,11 +34,11 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut decoder = None;
 
     let opts = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title("nfview test-video").with_inner_size([1280.0, 720.0]),
+        viewport: egui::ViewportBuilder::default().with_title("omniplay test-video").with_inner_size([1280.0, 720.0]),
         ..Default::default()
     };
     let res = eframe::run_native(
-        "nfview",
+        "omniplay",
         opts,
         Box::new(|cc| {
             let rs = cc.wgpu_render_state.as_ref().ok_or_else(|| anyhow!("wgpu backend not available"))?;

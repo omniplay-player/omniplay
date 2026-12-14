@@ -32,7 +32,7 @@ TD-AUDIO-SWITCH-GAP ────────────────────
 | 版本 | 切線 | 任務 | 狀態 |
 |---|---|---|---|
 | 0.1.0 | `release/v0.1.0`，main `051611e` | G2-AUDIO G4-SUBS DEF-EXIT-SEGV DEF-CTRLC-UAF DEF-CDM-EARLY-DESTROY G3-VIDEO G3-SYNC G4-RENDER G4-FONTMEM G5 G5-FIX | `v0.1.0-rc.1`（`docs/releases/v0.1.0-rc.1.md`），等 qa 實測 |
-| 0.2.0 | `release/v0.2.0` @ `bffb396` | G6-INDEX TD-AUDIO-STATS TD-UI-REPAINT G7-NET DEF-X11-FS-POS G7-NET2 TD-X11-FS-RAPID G6-SEEK G7-NET3 G6-UI G6-SEEK-FIX G6-UI-FIX G7-PLAY G7-SUBS G7-AV G7-SUBS-FIX | `v0.2.0-rc.1`（`docs/releases/v0.2.0-rc.1.md`），`nfview-rc` 指向這版，等 qa 實測 |
+| 0.2.0 | `release/v0.2.0` @ `bffb396` | G6-INDEX TD-AUDIO-STATS TD-UI-REPAINT G7-NET DEF-X11-FS-POS G7-NET2 TD-X11-FS-RAPID G6-SEEK G7-NET3 G6-UI G6-SEEK-FIX G6-UI-FIX G7-PLAY G7-SUBS G7-AV G7-SUBS-FIX | `v0.2.0-rc.1`（`docs/releases/v0.2.0-rc.1.md`），`nfview-rc` 指向這版，等 qa 實測。DEF-SEEK-FROM 已 pick（e66788a），等 rc.2 |
 
 - promote 條件：rc 的每個任務都有寫明 `**版本：** <rc>` 的 qa 報告，backlog 狀態是 Done 或 Redo，changelog 有該版段落。main 上的 qa 報告不算。
 - promote 順序：`release.py` 要求舊版號線先出正式版。

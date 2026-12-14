@@ -1322,3 +1322,26 @@ lead 決定：
 - T9：要 D1-CATALOG 完成後才能做，由 qa 用 Disney+ 的租約（M4）執行，lead 到時候排程。
 
 觀察 1：「有條件可行」的結論寫法符合 plan.md 第 3 節，不用改。
+
+### lead 決定 70：REQ-BRW-062 的 PSS 超過 300 MiB（v0.3.0-rc.1）
+
+背景：qa 在 v0.3.0-rc.1 量到 browse 播放的 PSS 327 MiB，單獨 `test-play` 是 325～326 MiB，上限是 300 MiB。CPU 27.1% 符合。TD-PSS-BUDGET（`docs/perf/memory.md`）在 main 量到相同的值（324～333 MiB），所以這不是 0.3.0 新產生的問題。
+
+**技術判斷：**
+- 超過的主因是 GPU 驅動的 mapping，不是播放器的資料。這台機器有 2 張 GPU。wgpu 目前載入 GL 後端（約 16 MiB）與 NVIDIA 的 Vulkan 驅動（約 79 MiB），畫面其實用的是 radeon。
+- 只用 Vulkan 並只載入 radeon 驅動時，量測值是 237、238 MiB，最差情況的上限是 257～259 MiB，都低於 300 MiB（`docs/perf/memory.md` 第 5、7 節）。
+- 畫面佇列減到 4 張只省 9 MiB，會增加掉格的風險。不做。
+
+**修正任務 TD-PSS-VULKAN：**
+1. wgpu 只用 Vulkan 後端。沒有可用的 Vulkan adapter 時，才改用 GL，log 寫 1 行原因。
+2. 程式啟動時，在建立任何執行緒之前，選出要載入的 Vulkan 驅動：
+   - 使用者已設定 `VK_ICD_FILENAMES`、`VK_DRIVER_FILES` 或 `VK_LOADER_DRIVERS_SELECT` 時，不改任何設定。
+   - 沒有設定時，從 `/sys/class/drm/card*/device/boot_vga` 找出負責顯示的 GPU，依它的 vendor id 選出驅動，設定 `VK_LOADER_DRIVERS_SELECT`。
+   - 找不到、或選了之後沒有可用的 adapter 時，清除這個設定，改載入全部驅動。
+   - log 寫 1 行 `gpu drivers=<選到的驅動|all> reason=<原因>`。
+3. 用 Sintel 的 `test-play` 與 `browse --fake` 驗收：
+   - `tools/measure.sh` 經 `tools/lowload.sh` 量 2 次，avg PSS ≤ 300 MiB，avg CPU ≤ 40%。
+   - `tools/regress.sh` 和 main 比較全部 PASS，REQ-PLAY-103 與同步誤差不變。
+   - 只設 `VK_LOADER_DRIVERS_SELECT` 為不存在的驅動時，程式改載入全部驅動，仍可播放。
+
+**版本：** 版本由 pm 決定。lead 的建議：0.3.0 不等這個修正，REQ-BRW-062 記成已知的差距，附上本決定。TD-PSS-VULKAN 先進 main，再 cherry-pick 到 `release/v0.3.0` 出 v0.3.1，並照決定 48 列進 0.4.0 的目標任務。

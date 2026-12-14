@@ -65,6 +65,7 @@ unsafe extern "C" {
     fn nf_cdm_destroy(h: *mut c_void);
     fn nf_cdm_init_video(h: *mut c_void, codec: u32, profile: u32, w: i32, hh: i32, extra: *const u8, n: u32, scheme: u32) -> u32;
     fn nf_cdm_deinit_video(h: *mut c_void);
+    fn nf_cdm_reset_decoder(h: *mut c_void, stream: u32);
     fn nf_cdm_decode(h: *mut c_void, i: *const Input, cb: extern "C" fn(*mut c_void, i64, u32, i32, i32, *const u8, *const u32, *const u32), ctx: *mut c_void) -> u32;
 }
 
@@ -336,6 +337,13 @@ impl Cdm {
     }
 }
 
+/// CDM decoder stream (`cdm::StreamType`).
+#[derive(Clone, Copy, Debug)]
+pub enum StreamType {
+    Audio = 0,
+    Video = 1,
+}
+
 /// A decoded picture, packed I420 (Y, then U, then V; no padding).
 pub struct VideoFrame {
     pub ts: i64,
@@ -388,6 +396,12 @@ impl Cdm {
 
     pub fn deinit_video(&mut self) {
         unsafe { nf_cdm_deinit_video(self.h) };
+    }
+
+    /// `ResetDecoder`: drop the frames and input queued in the decoder (seek, decode error).
+    /// The decoder stays configured; the next sample must start at a key frame.
+    pub fn reset_decoder(&mut self, stream: StreamType) {
+        unsafe { nf_cdm_reset_decoder(self.h, stream as u32) };
     }
 
     /// Decrypt + decode one sample inside the CDM. `None` flushes the decoder.

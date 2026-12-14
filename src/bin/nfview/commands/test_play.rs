@@ -4,6 +4,7 @@
 //! The default language is `--sub-lang`, else `NFVIEW_SUB_LANG`, else `zh-Hant`.
 //! Env: NFVIEW_NO_AUDIO=1 (monotonic clock), NFVIEW_INJECT_DECODE_ERR=<fragment no.,...>,
 //! NFVIEW_UI_LAYOUT=1 (print control bar widget rectangles, for test automation),
+//! NFVIEW_INJECT_NET_ERR=<start s>:<duration s>[:<scope>] (see `netinject`),
 //! NFVIEW_UI_SCRIPT="<secs>:<action>;..." (test input: key=<name>, menu=subs|audio,
 //! sub=<lang>|off; see `ui::parse_script`),
 //! NFVIEW_SUBS_LIST_DELAY_MS=<ms> (wait before the manifest download of the subtitle list,
@@ -21,6 +22,7 @@ use std::time::Duration;
 const DEFAULT_SUB_LANG: &str = "zh-Hant";
 
 pub fn run(args: &[String]) -> Result<()> {
+    nfplay::netinject::init();
     let mut secs = 60.0;
     let mut sub_lang = std::env::var("NFVIEW_SUB_LANG").ok().filter(|s| !s.is_empty());
     let mut files: Vec<PathBuf> = Vec::new();
@@ -48,7 +50,7 @@ pub fn run(args: &[String]) -> Result<()> {
         eprintln!("[test-play] injecting decode errors at video fragments {inject:?}");
     }
     let no_audio = std::env::var("NFVIEW_NO_AUDIO").is_ok_and(|v| v == "1");
-    let (engine, view) = Engine::start(Options { limit_secs: secs, no_audio, inject_decode_err: inject })?;
+    let (engine, view) = Engine::start(Options { limit_secs: secs, no_audio, inject_decode_err: inject, content: testcontent::sintel() })?;
 
     // The engine threads are already downloading; the manifest only lists the subtitles.
     // It is read in the ui's background thread, so a slow network does not hold the window.

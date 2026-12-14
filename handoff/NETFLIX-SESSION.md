@@ -78,3 +78,10 @@ qa 申請 8 次播放，計畫寫在 `handoff/G7-PLAY-qa.md`。lead 的意見：
 - REQ-PLAY-080（E123）：要使用者在網頁版占住名額，另外安排。
 
 是否開始，等使用者答覆。之前另外 5 次舊驗收也在等同一個答覆。使用者同意後，lead 執行 `nflease.py grant G7-PLAY qa`。
+- pm 補充（issue #21）：下列原本列在 G7 的 Netflix 驗收，併入 G7-PLAY 的同一張租約：DEF-EXIT-SEGV 條件 2、DEF-CTRLC-UAF 條件 1 與 2、Q-VTT-TSMAP。lead 的處理：
+  - 盡量併入原本的 8 次，不增加次數。
+    - DEF-EXIT-SEGV 條件 2：併入第 1 次（`key=q` 後有 `license released`）。
+    - DEF-CTRLC-UAF 條件 1、2：併入第 3 次（SIGINT）。條件內容需要第 2 次 Ctrl-C 時，在第 3 次照做。
+    - Q-VTT-TSMAP：第 1 次加 `NFVIEW_SUB_LANG=en`，記錄字幕的 cue 時間。和網頁版對照需要使用者，由 coordinator 安排。
+  - 上限：之前等答覆的 5 次舊驗收（G7-NET2、G7-NET3、G7-NET 條件 2）也盡量併入。G7-NET2 的「site ok 前 Ctrl-C」不送 license 請求，不受 300 秒間隔以外的限制。總計最多 10 次 license。
+  - 使用者答覆前不 grant。

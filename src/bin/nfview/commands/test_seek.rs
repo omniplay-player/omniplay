@@ -81,14 +81,14 @@ fn print_event(e: &EventReport, pending: bool) {
     };
     match &e.track {
         None => println!(
-            "[seek] target={:.3} clamped={:.3} first_pts={} frame_ms={} resume_ms={} sync_p95_2s={} from={}{sup}",
+            "[seek] target={:.3} clamped={:.3} first_pts={} frame_ms={} resume_ms={} sync_p95_2s={} from={:.3}{sup}",
             e.target,
             e.clamped,
             opt(e.first_pts, 3),
             opt(e.frame_ms, 0),
             opt(e.resume_ms, 0),
             opt(e.sync_p95_2s, 1),
-            opt(e.from, 3)
+            e.from
         ),
         Some(lang) => println!(
             "[track] lang={lang} clock={:.3} frame_ms=- resume_ms={} gap_ms={} sync_p95_2s={}{sup}",

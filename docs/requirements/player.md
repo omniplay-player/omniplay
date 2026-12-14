@@ -19,7 +19,8 @@
 
 - 驗收條件寫明驗證用的指令或操作，以及通過的數值。
 - 含 Netflix 的驗收只由 qa 執行。同一時間只播 1 部，播完確認 license 已釋放。其他驗收只用測試內容。
-- 開視窗的驗收一律用 `tools/headless.sh <指令>` 執行，例如 `tools/headless.sh ./target/release/nfview test-play 20`。不可在使用者桌面開測試視窗。
+- 開視窗或出聲音的驗收一律用主 tree 的 `tools/headless.sh <指令>` 執行，例如 `tools/headless.sh ./target/release/nfview test-play 20`。不可在使用者桌面開測試視窗。
+- `tools/headless.sh` 把聲音送到不出聲的 null sink `nfnull`。測試聲音不可從使用者喇叭播出。不可使用 worktree 內的舊版 `tools/headless.sh`，不可自己設定 `WAYLAND_DISPLAY`。
 - 需要截圖時，用程式內部輸出的畫面，不截桌面。
 
 ## 1. 啟動

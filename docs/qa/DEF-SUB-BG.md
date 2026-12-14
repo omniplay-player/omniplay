@@ -32,6 +32,30 @@
 
 - 不透明度 0 時，白字在雪地等亮的畫面上不易看清楚。例如 11 s 的頂端字幕在白色雪地上。這是需求的預設值（全透明），不是缺陷。是否要調整預設值，請 pm 判斷。
 
+## 0.3.0 rc 套件追加項目（2026-12-14）
+
+### REQ-PLAY-056 (5) CPU（只記錄）
+
+- **執行檔：** 主 tree `./target/release/nfview`（`d2b2fce`，18:38:14 build，含 `6b354b7`）
+- **方法：** `NFVIEW_SUB_LANG=en`，`play --fake`，第 1 秒 `seek=100`，第 80 秒 `key=q`。啟動後 12 s 開始量 60 s（`tools/measure.sh '^\./target/release/nfview play --fake' 60`）。每次都經 `tools/lowload.sh --max 4`。
+- 2 次都和 Netflix 播放錯開。最後一次 Netflix 播放在 19:14:45 結束。
+
+| 不透明度 | 時間 | load（開始／結束／最大） | 結果 |
+|---|---|---|---|
+| 0 | 結束於 20:05:20 | 3.20／2.83／3.20 | `cpu_avg=29.0% cpu_max=50.1% pss_avg=339MiB pss_max=343MiB`，`partial=0`。`dropped=0 (0.00%)`，`p95\|err\|=0.6ms`，rc=0 |
+| 60 | 結束於 20:13:04 | 3.56／3.40／3.75 | `cpu_avg=29.0% cpu_max=48.0% pss_avg=343MiB pss_max=347MiB`，`partial=0`。`dropped=0 (0.00%)`，`p95\|err\|=0.6ms`，rc=0 |
+
+- 2 種不透明度的 `cpu_avg` 相同（29.0%）。
+
+### Netflix 播放時拒絕 `shot=`
+
+- **結果：** PASS。pm 判定確認後，這一項從 0.3.0 rc 套件移除（`b6c19b9`）。
+- **執行檔：** 主 tree `./target/release/nfview`（`a3cdfc0`，含 `6b354b7`）。`RC-v0.2.0` 租約內，經 `tools/nflease.py run --`，片名 81205851。
+- **時間：** 19:07:54～19:08:16。
+- 截圖路徑放在 qa 先建好的空目錄，權限 500。執行前後目錄內都是 0 個檔案。
+- log：`[ui] t=10.001 shot refused: not test content`。寫檔錯誤 0 筆，`shot saved` 0 筆。
+- 結束時 `license released`，結束碼 0。cookie、token 與帶 query 的網址都是 0 筆。
+
 ## 原始資料
 
-`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/sbg/`（本機，沒有 commit）。腳本是同一目錄上一層的 `sbg.sh`。
+`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/sbg/`（本機，沒有 commit）。腳本是同一目錄上一層的 `sbg.sh`。CPU 量測在上一層的 `sbgcpu/`，Netflix 拒絕的 log 是上一層的 `nfs.log`。

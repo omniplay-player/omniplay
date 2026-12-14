@@ -28,6 +28,18 @@
 
 從 2026-12-14 09:25 起，使用者要求：license 只由 lead 發放，同一時間只能 1 個。這條規則由 `tools/nflease.py` 與 Bash hook 強制執行。
 
+2026-12-14 12:30 使用者決定：
+
+- 租約由 lead 核准即可，不用再問使用者。
+- 同一時間只能 1 個，租約一定要歸還。
+- lead 可以隨時要求持有者直接歸還。
+
+工具的對應：
+
+- `grant` 加上期限，預設 120 分鐘（`--minutes N` 可改）。到期後 `run` 拒絕執行，巡查會列出 `LEASE ... EXPIRED`。
+- `revoke` 對正在播放的程序送 SIGINT。程序釋放 license 後結束，租約收回。
+- `run` 檢查輸出。有 `license ok` 但沒有 `license released` 時，工具通知 lead 與 coordinator，`status` 顯示 `UNRELEASED`。REQ-PLAY-092（故意讓 release 失敗）也會觸發這個通知，這是預期的結果。
+
 1. 要播 Netflix 的角色送出：`herdr agent prompt w1A:p8 "NETFLIX 申請 <TaskID>，見 <交接單>"`。
 2. lead 用 probe 確認登入有效。
 3. lead 執行 `tools/nflease.py grant <TaskID> <角色>`。工具通知持有者。已經有人持有時，工具拒絕。

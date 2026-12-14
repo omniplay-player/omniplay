@@ -64,3 +64,24 @@
 - E123 時 revoke，回報 coordinator。
 - 10:3x qa 回報：收到「僅 1 次」之前，已按第一則核准啟動 6 次的腳本。第 1 次（site ok 前 Ctrl-C）已跑完，印 `interrupted before license`，結束碼 130，沒有送出 license 請求。之後 qa 停止腳本。lead 接受：這次沒有取得 license，不影響 E123 的確認。核准的 1 次播放在 300 秒間隔後（約 10:37:20）開始。
 - 10:37:42 qa 歸還租約：核准的 1 次播放（81205851）取得 license，按 q 結束，log 有 `license released`。E123 沒有再出現，license 可以取得。其他 5 次驗收等使用者答覆，lead 收到 coordinator 轉達後再 grant。
+
+## 2026-12-14 G7-PLAY 播放申請（lead 審核）
+
+qa 申請 8 次播放，計畫寫在 `handoff/G7-PLAY-qa.md`。lead 的意見：
+
+- 第 1～6、8 次：同意。順序照計畫，每次間隔 310 秒，每次確認 `license released` 才做下一次。
+- 第 7 次（REQ-PLAY-092，release 注入失敗）：故意讓 release 失敗，license 會留在伺服器，直到伺服器逾時為止，之後的播放可能回 E123。
+  - 排在最後一次。
+  - 之後至少 30 分鐘內不排任何播放。
+  - 播完後通知 coordinator，請使用者知道帳號的播放名額可能被暫時占住。
+- 「關窗」改用 `key=q`：接受。兩者都由 `ui::run` 返回後呼叫 `engine.finish()`，走同一條 release 路徑。G7-PLAY review 已確認這一點。
+- REQ-PLAY-080（E123）：要使用者在網頁版占住名額，另外安排。
+
+是否開始，等使用者答覆。之前另外 5 次舊驗收也在等同一個答覆。使用者同意後，lead 執行 `nflease.py grant G7-PLAY qa`。
+- pm 補充（issue #21）：下列原本列在 G7 的 Netflix 驗收，併入 G7-PLAY 的同一張租約：DEF-EXIT-SEGV 條件 2、DEF-CTRLC-UAF 條件 1 與 2、Q-VTT-TSMAP。lead 的處理：
+  - 盡量併入原本的 8 次，不增加次數。
+    - DEF-EXIT-SEGV 條件 2：併入第 1 次（`key=q` 後有 `license released`）。
+    - DEF-CTRLC-UAF 條件 1、2：併入第 3 次（SIGINT）。條件內容需要第 2 次 Ctrl-C 時，在第 3 次照做。
+    - Q-VTT-TSMAP：第 1 次加 `NFVIEW_SUB_LANG=en`，記錄字幕的 cue 時間。和網頁版對照需要使用者，由 coordinator 安排。
+  - 上限：之前等答覆的 5 次舊驗收（G7-NET2、G7-NET3、G7-NET 條件 2）也盡量併入。G7-NET2 的「site ok 前 Ctrl-C」不送 license 請求，不受 300 秒間隔以外的限制。總計最多 10 次 license。
+  - 使用者答覆前不 grant。

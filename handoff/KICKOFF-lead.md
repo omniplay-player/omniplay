@@ -623,3 +623,10 @@ G3-VIDEO（swe-2，最後驗收中）─┬─> G3-SYNC（swe-5）──> G5
   - 修改後執行 `release.py status`，任務清單沒有 `main`，其他任務和修改前相同。
   - 在 release 分支上，cherry-pick 的任務仍然列出。
 - v0.1.0 的 11 項出現在 v0.2.0 的清單裡：v0.1.0 還沒出正式版，這是工具的預期行為，不在本決定範圍內。
+
+### lead 紀錄（2026-12-14）：B1 衝突、B4 FAIL
+
+- B1（PR #7）和 main 在 `src/netflix.rs` 衝突，platform 不合併。這是合併 v0.3.0 系列的阻礙，所以當成急件，開第 4 個 swe：swe-33（w1A:p2X）在原 worktree `wt/B1-swe-16` 執行 `git merge main`，照 01526fb 的方式解決衝突，再更新 PR #7，之後重新 review。
+- B2、B-INJECT、B3 的分支都包含 B1 的舊 commit。B1 合併後，它們和 main 的合併基底是 B1 的 tip，預期不會再衝突。如果衝突，再由 swe 合併 main。
+- B4（PR #38）review FAIL：恢復播放時會送 `keepAlive`，違反 B0 3.2。已退回 swe-32。
+- 名額 4（含急件）：swe-29 B3-PLAY、swe-31 TD-AUDIO-SWITCH-GAP、swe-32 B4、swe-33 B1 衝突。

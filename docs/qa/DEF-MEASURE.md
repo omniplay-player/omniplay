@@ -1,0 +1,24 @@
+# qa 報告：DEF-MEASURE
+
+- **Issue：** issue #67（合併 `28881f5`）
+- **版本：** main 的 `tools/measure.sh`（`28881f5`）
+- **日期：** 2026-12-14
+- **執行環境：** 主 tree。量測對象是 `yes > /dev/null`。13:41 的 load average 48.05、35.91、28.53。
+- **結論：** 條件 1、2、4 PASS。條件 3 的 `elapsed` 與中途結束 PASS。`cpu_avg` 是 78.8%，低於 95%。原因是 CPU 滿載，`yes` 分不到整顆核心，不是工具的錯誤。低負載時重量 1 次，結果補在下方。
+
+## 結果
+
+| 條件 | 結果 | 證據 |
+|---|---|---|
+| 1 量測中程序結束 | PASS | 第 5 s 結束 `yes`：`cpu_avg=65.1% cpu_max=70.7% ... procs=0 secs=10 elapsed=10.3 samples=4 partial=1`。沒有負值 |
+| 2 輸出欄位 | PASS | 原有欄位的名稱與順序不變，後面加上 `elapsed`、`samples`、`partial` |
+| 3 量 10 s | 見結論 | `cpu_avg=78.8% cpu_max=89.5% pss_avg=0MiB pss_max=0MiB procs=1 secs=10 elapsed=10.1 samples=10 partial=0`。`elapsed` 在 9.5～10.5 之內 |
+| 4 用法 | PASS | 用法註解不變。不加參數時的錯誤（`$1: unbound variable`）和改動前相同 |
+| shellcheck | PASS | 沒有警告 |
+| 清理 | PASS | 測完 `pgrep -fa '^yes'` 沒有結果 |
+
+- 中途結束時 `samples=4`。第 5 s 結束前的完整取樣是 4 次，和 platform 的結果相同。條件寫「約 5」，判定符合。
+
+## 低負載重量
+
+（load < 4 時補上。）

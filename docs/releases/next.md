@@ -1,5 +1,5 @@
 **版本：** 0.3.0
-**目標任務：** B0 B1 B2 B-INJECT B3 B3-PLAY B4 B4-WIRE G7-RETRY TD-AUDIO-SWITCH-GAP TD-SWITCH-END DOC-USAGE DOC-USAGE-2 B4-FIX DEF-CATALOG-SITE DEF-SEEK-FROM TD-PSS-BUDGET TD-SEEK-LATENCY DEF-NFVIEW-CTRLC2 DEF-BROWSE-CTRLC DEF-BRAND-TEXT TD-CLIPPY DEF-MEASURE TD-REGRESS
+**目標任務：** B0 B1 B2 B-INJECT B3 B3-PLAY B4 B4-WIRE G7-RETRY TD-AUDIO-SWITCH-GAP TD-SWITCH-END DOC-USAGE DOC-USAGE-2 B4-FIX DEF-CATALOG-SITE DEF-SEEK-FROM TD-PSS-BUDGET TD-SEEK-LATENCY DEF-NFVIEW-CTRLC2 DEF-BROWSE-CTRLC DEF-BRAND-TEXT TD-CLIPPY DEF-MEASURE TD-REGRESS DEF-FLAKY-ROW TD-LOADGATE
 **排除：** —
 
 ## v0.3.0 範圍
@@ -19,6 +19,8 @@
 - TD-CLIPPY：清掉既有的 clippy 警告，不改行為（pm 排入）。
 - DEF-MEASURE：`tools/measure.sh` 在程序中途結束時算出負值，低負載效能量測前先修（pm 登錄）。
 - TD-REGRESS：回歸測試腳本 `tools/regress.sh`，取代每份報告手動跑 3 個指令、手動比對（pm 排入）。
+- DEF-FLAKY-ROW：`browse` 單元測試在高負載偶發失敗，讓合併檢查不可靠（pm 登錄）。
+- TD-LOADGATE：低負載量測工具 `tools/lowload.sh`，讓等低負載的量測（G6-SEEK、B3-PLAY、DEF-MEASURE）可以自動在低負載執行（pm 排入）。
 - 切線條件：上方「目標任務」全部合併到 main。
 - Netflix 實測需要 qa 申請租約（`handoff/NETFLIX-SESSION.md`）。B3-PLAY、G7-RETRY、B4-WIRE 的 Netflix 驗收儘量排在同一張租約內。
 

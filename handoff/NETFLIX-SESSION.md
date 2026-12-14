@@ -189,3 +189,4 @@ qa 申請 8 次播放，計畫寫在 `handoff/G7-PLAY-qa.md`。lead 的意見：
 - 16:0x lead 追加（issue #81 DEF-SEARCH 驗收條件 3，0 次 license）：在目前的 G7-PLAY 租約內，下一個 300 秒間隔中執行主 tree 的 `catalog details 80057281` 與 `catalog seasons 80057281`，都經 `tools/nflease.py run --`。判定：季數 ≥ 4，`details` 與 `seasons` 的季數相同。這個 id 在台灣區不存在時，回報 lead，不再試其他 id。結果貼 issue #81。
   - qa 更正：`nflease.py run` 在 300 秒間隔內一律拒絕（含 catalog）。季數檢查改成 1 次獨立的 run（details 與 seasons 同一次，0 次 license），排在 b3b 之後、b4a 之前（約 15:58）。後面各項延後約 5 分鐘，仍在 16:57 前開始。lead 同意。
 - 16:2x qa 第 7 次播前通知（其他項目都做完，6 次 license 都釋放）。lead 已通知 coordinator，核准第 7 次：照 qa 的指令（nfview-rc，`NFVIEW_INJECT_NET_ERR=60:600:msl`，第 70 秒 q）。播完立刻 return，之後 30 分鐘不播，期間 lead 不 grant 新租約。
+- 16:30:11 第 7 次結束：結束碼 0，`license ok without license released`。這是第 7 次預期的結果（故意讓 release 失敗），不是缺陷。17:00:11 前不播，lead 不 grant。

@@ -234,6 +234,9 @@ fn msg_id() -> u64 {
 
 /// POST one MSL message. `what` (handshake, manifest, license, release) names the request in errors.
 fn http_post(agent: &ureq::Agent, what: &str, url: &str, body: &str, c: &Cookies) -> Result<String> {
+    // Test-only fault injection (`NFVIEW_INJECT_NET_ERR=..:msl`, REQ-PLAY-092): every MSL
+    // request (handshake, manifest, license, release) fails like a network error, before sending.
+    crate::netinject::check(crate::netinject::Scope::Msl).map_err(|e| anyhow!("{what} request failed: {e}"))?;
     let resp = agent
         .post(url)
         .set("User-Agent", UA)

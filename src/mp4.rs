@@ -173,6 +173,96 @@ pub struct FragSample {
 
 /// Parse the samples of a moof+mdat unit (`buf` starts at moof).
 pub fn fragment_samples(buf: &[u8], moof_end: usize, crypto: Option<&TrackCrypto>) -> Result<Vec<FragSample>> {
+    fragment_samples_with(buf, moof_end, crypto, 0)
+}
+
+/// `default_sample_duration` of the first `moov/mvex/trex` box (`moov` starts at the box
+/// header). DASH files hold one track, so the first trex is the track's. None without trex.
+pub fn trex_default_duration(moov: &[u8]) -> Option<u32> {
+    let top = children(moov, 8, moov.len()).ok()?;
+    let &(_, xs, xhl, xe) = find(&top, b"mvex")?;
+    let &(_, ts, _, te) = find(&children(moov, xs + xhl, xe).ok()?, b"trex")?;
+    // fullbox(4) track_ID(4) default_sample_description_index(4) default_sample_duration(4)
+    u32_in(moov, ts + 20, te).ok()
+}
+
+/// The edit list (`trak/edts/elst`) of a track, reduced to where the presentation starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EditList {
+    /// `media_time` of the first edit with `media_time >= 0`, in the track timescale: the
+    /// media time shown at presentation time `empty`. 0 when every edit is empty. For AAC
+    /// this holds the encoder priming (e.g. 1024 or 2112 samples).
+    pub media_time: i64,
+    /// Sum of the empty edits (`media_time = -1`) before it, in the movie timescale: the
+    /// presentation starts this late.
+    pub empty: u64,
+    /// Track (mdhd) and movie (mvhd) timescale.
+    pub timescale: u32,
+    pub movie_timescale: u32,
+    /// `media_time - empty` in µs: subtract it from a media pts (dts + cto) to get the
+    /// presentation time, where 0 is the start of both streams.
+    pub origin_us: i64,
+}
+
+impl EditList {
+    pub fn media_time_secs(&self) -> f64 {
+        self.media_time as f64 / self.timescale as f64
+    }
+    pub fn empty_secs(&self) -> f64 {
+        if self.empty == 0 { 0.0 } else { self.empty as f64 / self.movie_timescale as f64 }
+    }
+}
+
+/// Edit list of the first track in `moov` (starts at the box header). DASH files hold one
+/// track. Version 0 and 1. `Ok(None)` without edts/elst; a box or entry past its end, a
+/// zero timescale or an overflow is an error, never a panic (network input, G5-FIX).
+pub fn edit_list(moov: &[u8]) -> Result<Option<EditList>> {
+    let top = children(moov, 8, moov.len())?;
+    let Some(&(_, hs, _, he)) = find(&top, b"mvhd") else { bail!("no mvhd") };
+    let movie_timescale = if u8_in(moov, hs + 8, he).context("mvhd")? == 1 { u32_in(moov, hs + 28, he) } else { u32_in(moov, hs + 20, he) }.context("mvhd")?;
+    let Some(&(_, ts, thl, te)) = find(&top, b"trak") else { return Ok(None) };
+    let trak = children(moov, ts + thl, te)?;
+    let Some(&(_, es, ehl, ee)) = find(&trak, b"edts") else { return Ok(None) };
+    let Some(&(_, ls, _, le)) = find(&children(moov, es + ehl, ee)?, b"elst") else { return Ok(None) };
+    let Some(&(_, ms, mhl, me)) = find(&trak, b"mdia") else { bail!("trak without mdia") };
+    let Some(&(_, ds, _, de)) = find(&children(moov, ms + mhl, me)?, b"mdhd") else { bail!("mdia without mdhd") };
+    let timescale = mdhd_timescale(moov, ds, de)?;
+
+    let version = u8_in(moov, ls + 8, le).context("elst")?;
+    let count = u32_in(moov, ls + 12, le).context("elst")? as usize;
+    let size = match version {
+        0 => 12,
+        1 => 20,
+        v => bail!("elst version {v} not supported"),
+    };
+    let total = count.checked_mul(size).ok_or_else(|| anyhow!("elst: {count} entries overflow"))?;
+    field(moov, ls + 16, total, le).with_context(|| format!("elst: {count} entries"))?;
+    let (mut empty, mut media_time) = (0u64, None);
+    for i in 0..count {
+        let o = ls + 16 + i * size;
+        let (dur, mt) = if version == 1 {
+            (u64_in(moov, o, le)?, u64_in(moov, o + 8, le)? as i64)
+        } else {
+            (u32_in(moov, o, le)? as u64, u32_in(moov, o + 4, le)? as i32 as i64)
+        };
+        if mt >= 0 {
+            media_time = Some(mt);
+            break;
+        }
+        empty = empty.checked_add(dur).ok_or_else(|| anyhow!("elst: empty edit overflow"))?;
+    }
+    let media_time = media_time.unwrap_or(0);
+    if timescale == 0 { bail!("elst: track timescale 0"); }
+    if empty != 0 && movie_timescale == 0 { bail!("elst: empty edit with movie timescale 0"); }
+    let mt_us = media_time as i128 * 1_000_000 / timescale as i128;
+    let empty_us = if empty == 0 { 0 } else { empty as i128 * 1_000_000 / movie_timescale as i128 };
+    let origin_us = i64::try_from(mt_us - empty_us).map_err(|_| anyhow!("elst: media_time {media_time} / empty {empty} out of range"))?;
+    Ok(Some(EditList { media_time, empty, timescale, movie_timescale, origin_us }))
+}
+
+/// `fragment_samples` with the trex `default_sample_duration`, used when neither the trun
+/// nor the tfhd gives a duration (ISO/IEC 14496-12).
+pub fn fragment_samples_with(buf: &[u8], moof_end: usize, crypto: Option<&TrackCrypto>, trex_dur: u32) -> Result<Vec<FragSample>> {
     let mut out = Vec::new();
     for &(t, ts, _, te) in &children(buf, 8, moof_end)? {
         if &t != b"traf" { continue; }
@@ -183,7 +273,7 @@ pub fn fragment_samples(buf: &[u8], moof_end: usize, crypto: Option<&TrackCrypto
         let base = if hflags & 1 != 0 { let b = u64_in(buf, o, he).context("tfhd")?; o += 8; b } else { 0 };
         if base != 0 { bail!("absolute base-data-offset not supported"); }
         if hflags & 2 != 0 { o += 4; }
-        let def_dur = if hflags & 8 != 0 { let d = u32_in(buf, o, he).context("tfhd")?; o += 4; d } else { 0 };
+        let def_dur = if hflags & 8 != 0 { let d = u32_in(buf, o, he).context("tfhd")?; o += 4; d } else { trex_dur };
         let def_size = if hflags & 0x10 != 0 { u32_in(buf, o, he).context("tfhd")? } else { 0 };
         let mut dts = match find(&traf, b"tfdt") {
             Some(&(_, ds, _, de)) => tfdt_value(buf, ds, de)?,
@@ -194,7 +284,8 @@ pub fn fragment_samples(buf: &[u8], moof_end: usize, crypto: Option<&TrackCrypto
         let rver = u8_in(buf, rs + 8, re).context("trun")?;
         let rflags = u32_in(buf, rs + 8, re).context("trun")? & 0xFFFFFF;
         let count = u32_in(buf, rs + 12, re).context("trun")? as usize;
-        if count > buf.len() { bail!("trun: {count} samples in a {}-byte fragment", buf.len()); }
+        // Total over all trafs: at most one sample per byte of the fragment.
+        if out.len().saturating_add(count) > buf.len() { bail!("trun: {} samples in a {}-byte fragment", out.len().saturating_add(count), buf.len()); }
         let mut o = rs + 16;
         let data_off = if rflags & 1 != 0 { let d = u32_in(buf, o, re).context("trun")? as i32; o += 4; d } else { 0 };
         if rflags & 4 != 0 { o += 4; }
@@ -211,7 +302,7 @@ pub fn fragment_samples(buf: &[u8], moof_end: usize, crypto: Option<&TrackCrypto
             let end = p.checked_add(sz).filter(|&e| e <= buf.len()).ok_or_else(|| anyhow!("sample outside fragment"))?;
             out.push(FragSample { off: p, size: sz, iv: [0; 16], subs: Vec::new(), dts, dur, cto, encrypted: false });
             p = end;
-            dts += dur as u64;
+            dts = dts.checked_add(dur as u64).ok_or_else(|| anyhow!("trun: decode time overflow"))?;
         }
 
         // Per-sample IVs and subsamples from senc, or the PIFF uuid form
@@ -747,6 +838,175 @@ mod tests {
         let moof = bx(b"moof", &bx(b"traf", &[bx(b"tfhd", &[0; 8]), bx(b"tfdt", &tfdt[..8])].concat()));
         assert!(moof_tfdt(&moof).is_err());
         assert!(fragment_samples(&moof, moof.len(), None).is_err());
+    }
+
+    /// tfhd (flags `hflags`, default duration `dd` when 0x8) + tfdt v1 + trun of `n` samples
+    /// with sizes only (flag 0x200), each 1 byte, data offset pointing past the moof.
+    fn frag_with(hflags: u32, dd: u32, tfdt: u64, n: u32) -> Vec<u8> {
+        let mut tfhd = hflags.to_be_bytes().to_vec();
+        tfhd.extend(1u32.to_be_bytes());
+        if hflags & 8 != 0 { tfhd.extend(dd.to_be_bytes()); }
+        let mut tf = vec![1, 0, 0, 0];
+        tf.extend(tfdt.to_be_bytes());
+        let mut trun = 0x201u32.to_be_bytes().to_vec();
+        trun.extend(n.to_be_bytes());
+        trun.extend(0u32.to_be_bytes()); // data offset, patched below
+        for _ in 0..n { trun.extend(1u32.to_be_bytes()); }
+        let mut moof = bx(b"moof", &bx(b"traf", &[bx(b"tfhd", &tfhd), bx(b"tfdt", &tf), bx(b"trun", &trun)].concat()));
+        let off = moof.len() as u32 + 8;
+        let p = moof.len() - (4 * n as usize) - 4;
+        moof[p..p + 4].copy_from_slice(&off.to_be_bytes());
+        moof.extend(bx(b"mdat", &vec![0xAA; n as usize]));
+        moof
+    }
+
+    #[test]
+    fn trex_default_duration_used() {
+        let mut trex = vec![0; 4];
+        trex.extend(1u32.to_be_bytes());
+        trex.extend(1u32.to_be_bytes());
+        trex.extend(1024u32.to_be_bytes());
+        trex.extend([0; 8]);
+        let moov = bx(b"moov", &[bx(b"mvhd", &[0; 20]), bx(b"mvex", &bx(b"trex", &trex))].concat());
+        assert_eq!(trex_default_duration(&moov), Some(1024));
+        assert_eq!(trex_default_duration(&bx(b"moov", &bx(b"mvhd", &[0; 20]))), None);
+        // trex cut before the duration.
+        assert_eq!(trex_default_duration(&bx(b"moov", &bx(b"mvex", &bx(b"trex", &trex[..14])))), None);
+        // Neither trun nor tfhd has a duration: the trex value counts.
+        let f = frag_with(0, 0, 1000, 3);
+        let moof_end = f.len() - 11;
+        let s = fragment_samples_with(&f, moof_end, None, 1024).unwrap();
+        assert_eq!(s.iter().map(|x| (x.dts, x.dur)).collect::<Vec<_>>(), vec![(1000, 1024), (2024, 1024), (3048, 1024)]);
+        // Without trex (old entry point) the duration stays 0, as before.
+        assert!(fragment_samples(&f, moof_end, None).unwrap().iter().all(|x| x.dts == 1000 && x.dur == 0));
+        // The tfhd default wins over trex.
+        let f = frag_with(8, 512, 0, 2);
+        let s = fragment_samples_with(&f, f.len() - 10, None, 1024).unwrap();
+        assert_eq!(s.iter().map(|x| x.dur).collect::<Vec<_>>(), vec![512, 512]);
+    }
+
+    #[test]
+    fn dts_overflow_is_an_error() {
+        let f = frag_with(8, 10, u64::MAX - 15, 3);
+        let e = fragment_samples(&f, f.len() - 11, None).err().expect("overflow error");
+        assert!(format!("{e:#}").contains("overflow"), "{e:#}");
+        // Just fits: last sample at MAX - 5, the end at MAX - 5 + 10 would overflow only after it.
+        let f = frag_with(8, 10, u64::MAX - 30, 3);
+        assert_eq!(fragment_samples(&f, f.len() - 11, None).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn sample_total_limited_over_trafs() {
+        // Two trafs, each with a trun whose count fits the fragment alone, but not together.
+        // tfhd default size 0 and no per-sample fields: the samples take no bytes.
+        let mut trun = 0u32.to_be_bytes().to_vec();
+        let traf = |n: u32, trun: &mut Vec<u8>| {
+            trun.truncate(4);
+            trun.extend(n.to_be_bytes());
+            bx(b"traf", &[bx(b"tfhd", &[0; 8]), bx(b"trun", trun)].concat())
+        };
+        let a = traf(50, &mut trun);
+        let b = traf(50, &mut trun);
+        let moof = bx(b"moof", &[a, b].concat());
+        assert_eq!(moof.len(), 88);
+        let e = fragment_samples(&moof, moof.len(), None).err().expect("count error");
+        assert!(format!("{e:#}").contains("samples in a"), "{e:#}");
+        // One traf alone is accepted.
+        let one = bx(b"moof", &traf(30, &mut trun));
+        assert_eq!(fragment_samples(&one, one.len(), None).unwrap().len(), 30);
+    }
+
+    /// moov with mvhd (timescale `mts`), one trak with mdhd (timescale `ts`) and, when
+    /// given, an elst body (fullbox header included).
+    fn elst_moov(mts: u32, ts: u32, elst: Option<Vec<u8>>) -> Vec<u8> {
+        let hd = |t: u32| {
+            let mut v = vec![0; 20];
+            v[12..16].copy_from_slice(&t.to_be_bytes());
+            v
+        };
+        let mut trak = bx(b"mdia", &bx(b"mdhd", &hd(ts)));
+        if let Some(e) = elst {
+            trak.extend(bx(b"edts", &bx(b"elst", &e)));
+        }
+        bx(b"moov", &[bx(b"mvhd", &hd(mts)), bx(b"trak", &trak)].concat())
+    }
+
+    /// elst body: version, then (segment_duration, media_time) entries.
+    fn elst_body(version: u8, entries: &[(u64, i64)]) -> Vec<u8> {
+        let mut v = vec![version, 0, 0, 0];
+        v.extend((entries.len() as u32).to_be_bytes());
+        for &(d, m) in entries {
+            if version == 1 {
+                v.extend(d.to_be_bytes());
+                v.extend(m.to_be_bytes());
+            } else {
+                v.extend((d as u32).to_be_bytes());
+                v.extend((m as i32).to_be_bytes());
+            }
+            v.extend([0, 1, 0, 0]); // media_rate 1.0
+        }
+        v
+    }
+
+    #[test]
+    fn edit_list_versions() {
+        // AAC priming: 1024 samples at 48 kHz, v0 and v1.
+        for ver in [0, 1] {
+            let e = edit_list(&elst_moov(1000, 48000, Some(elst_body(ver, &[(0, 1024)])))).unwrap().unwrap();
+            assert_eq!((e.media_time, e.empty, e.timescale, e.origin_us), (1024, 0, 48000, 21333), "v{ver}");
+            assert!((e.media_time_secs() - 1024.0 / 48000.0).abs() < 1e-12);
+            assert_eq!(e.empty_secs(), 0.0);
+        }
+        // v1 with a media_time past 32 bits.
+        let e = edit_list(&elst_moov(1000, 90000, Some(elst_body(1, &[(0, 90000 << 20)])))).unwrap().unwrap();
+        assert_eq!(e.origin_us, 1_000_000 << 20);
+    }
+
+    #[test]
+    fn edit_list_empty_edit() {
+        // 0.5 s empty edit (movie timescale 1000), then media_time 2 frames at 12800.
+        let e = edit_list(&elst_moov(1000, 12800, Some(elst_body(0, &[(500, -1), (100_000, 1024)])))).unwrap().unwrap();
+        assert_eq!((e.media_time, e.empty), (1024, 500));
+        assert_eq!(e.empty_secs(), 0.5);
+        assert_eq!(e.origin_us, 80_000 - 500_000);
+        // Only empty edits: media_time 0.
+        let e = edit_list(&elst_moov(1000, 12800, Some(elst_body(1, &[(250, -1)])))).unwrap().unwrap();
+        assert_eq!((e.media_time, e.empty, e.origin_us), (0, 250, -250_000));
+        // The edits after the first one with media_time >= 0 are not read.
+        let e = edit_list(&elst_moov(1000, 48000, Some(elst_body(0, &[(0, 2112), (10, -1)])))).unwrap().unwrap();
+        assert_eq!((e.media_time, e.empty, e.origin_us), (2112, 0, 44_000));
+    }
+
+    #[test]
+    fn edit_list_missing() {
+        assert_eq!(edit_list(&elst_moov(1000, 48000, None)).unwrap(), None);
+        // No trak at all.
+        let mut hd = vec![0; 20];
+        hd[12..16].copy_from_slice(&1000u32.to_be_bytes());
+        assert_eq!(edit_list(&bx(b"moov", &bx(b"mvhd", &hd))).unwrap(), None);
+    }
+
+    #[test]
+    fn edit_list_bad_lengths() {
+        // entry_count larger than the box (v0, v1), and a count that overflows the size.
+        for (ver, n) in [(0u8, 2u32), (1, 2), (0, u32::MAX), (1, u32::MAX)] {
+            let mut b = elst_body(ver, &[(0, 1024)]);
+            b[4..8].copy_from_slice(&n.to_be_bytes());
+            assert!(edit_list(&elst_moov(1000, 48000, Some(b))).is_err(), "v{ver} count {n}");
+        }
+        // Truncated header, unknown version, zero timescales, empty edit overflow.
+        assert!(edit_list(&elst_moov(1000, 48000, Some(vec![0, 0, 0, 0, 0, 0]))).is_err());
+        assert!(edit_list(&elst_moov(1000, 48000, Some(elst_body(2, &[])))).is_err());
+        assert!(edit_list(&elst_moov(1000, 0, Some(elst_body(0, &[(0, 1024)])))).is_err());
+        assert!(edit_list(&elst_moov(0, 48000, Some(elst_body(0, &[(5, -1), (0, 0)])))).is_err());
+        assert!(edit_list(&elst_moov(1000, 48000, Some(elst_body(1, &[(u64::MAX, -1), (1, -1), (0, 0)])))).is_err());
+        // media_time near i64::MAX at timescale 1: the µs value does not fit.
+        assert!(edit_list(&elst_moov(1000, 1, Some(elst_body(1, &[(0, i64::MAX)])))).is_err());
+        // Bad box sizes inside the trak.
+        let mut m = elst_moov(1000, 48000, Some(elst_body(0, &[(0, 1024)])));
+        let n = m.len();
+        m[n - 28..n - 24].copy_from_slice(&999u32.to_be_bytes()); // elst size past its parent
+        assert!(edit_list(&m).is_err());
     }
 
     #[test]

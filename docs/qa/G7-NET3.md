@@ -1,0 +1,16 @@
+# qa 報告：G7-NET3
+
+- **Issue／PR：** issue #13（合併 commit `42890b1`，功能 commit `20306e0`）
+- **版本：** main，`target/release/nfplay` 建置於 10:27（含 `20306e0`）
+- **日期：** 2026-12-14
+- **執行環境：** `tools/nflease.py run -- <主 tree>/tools/headless.sh ./target/release/nfplay play 81205851`。和 G7-NET2 共用同一次播放（lead 同意，決定 38）。
+- **結論：** PASS。
+
+## 結果
+
+| qa 驗收 | 結果 | 證據 |
+|---|---|---|
+| 正常播放與按 q 結束都印 `license released`，沒有 E123 | PASS | 10:37:31 `license ok: 2 usable key(s)`，`playing title 81205851`。播放到 8.1 秒時用 mpv IPC 按 q。印 `license released`，結束碼 0。log 沒有 E123 |
+| 錯誤路徑（以單元測試為準） | PASS | 主 tree `cargo test --release --locked`：`116 passed; 0 failed`。含 `first_update_failed_is_released_once`、`second_update_failed_is_released_once`、`second_license_without_key_is_released_once`、`prepare_failed_after_negotiate_is_released_once`、`failed_license_request_is_not_released` |
+
+播完後執行 `tools/nflease.py return`，`holder: none`。詳細見 `docs/qa/G7-NET2.md`。

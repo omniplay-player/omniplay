@@ -1245,3 +1245,50 @@ lead 決定：
 - 已發布的 `v0.3.0-rc.1` 附檔不改。
 
 **驗證：** platform 改完後，`python3 -I tools/release.py status` 正常結束，`rg -n 'netflix-player' tools/` 沒有結果。下一次 rc 或 promote 的 release 頁面附檔名稱是 `omniplay-` 開頭。
+
+### lead 決定 68：R-youtube 結論的處理（研究第 12 節 L1～L5）
+
+背景：R-youtube（issue #120，PR #121 第 2 次 review PASS，head 59ce4a0）的結論：
+- 網頁身分（`WEB` 用戶端加 Linux 上的 Chrome）可以取得一般影片，只有 SABR 串流。
+- 一般影片沒有加密。租借影片用 Widevine，模式與編碼不明。
+- 一般影片要 BotGuard 產生的 PO token。Premium 的影音可能不要，這點不確定（T13）。字幕一律要 PO token。
+- 串流網址要執行 `base.js` 的 `n` 與 signature 函式。
+- 免費帳號有用戶端插入與伺服器插入的廣告。
+
+**L2：同意執行 `base.js` 的 `n` 與 signature 函式（選項 A）。**
+- 理由：這是網頁用戶端的公開協定的一部分，網頁播放器也執行同一段程式（決定 56 的範圍）。它和內容金鑰、加密無關。
+- 條件：
+  1. 只在沙箱的 JavaScript 引擎內執行，例如 `rquickjs`。引擎沒有檔案、網路、行程與計時器以外的系統權限。
+  2. 只執行抽出的 `n` 與 signature 函式和它們相依的程式，不執行整個 `base.js`。
+  3. 每次執行有時間與記憶體上限。超過上限時播放失敗，畫面提示「服務協定改變」。
+  4. `base.js` 不放進 repo。測試用的副本存在 `~/.cache/omniplay/`。
+- 所以 REQ-CLR-001～007 的第 1 個里程碑維持 YouTube 一般影片（sa 4000172 的暫定），條件見 L1。
+
+**L1：不執行 BotGuard（選項 A）。第 1 版只支援 Premium，不顯示字幕。前提是 T13 成立。**
+- 理由：選項 B 用內嵌 WebKit 執行 BotGuard，但請求的 User-Agent 寫 Chrome。BotGuard 看到的瀏覽器家族和 User-Agent 不同，違反決定 56「User-Agent 寫實際的瀏覽器家族」。不採用這個組合。
+- 研究 1.2 節的 JSDOM 加空 canvas 函式是回報不實的環境資料，不採用。
+- T13 不成立（Premium 也要 PO token）時，YouTube 暫停，REQ-CLR 的里程碑改回 Tubi（pm 決定）。之後若要重新考慮 BotGuard，只能用同一個瀏覽器引擎的實際身分，例如內嵌 WebKitGTK 並送它實際的 User-Agent。這要另開研究，由 lead 另外決定。
+
+**L3：第 1 版只支援 Premium 帳號（選項 A）。**
+- 免費帳號在選片畫面與播放時顯示「不支援：需要 Premium」。不播放、不跳過、不封鎖任何廣告。
+- 做法和 D1 只支援無廣告方案相同（決定 59）。
+
+**L4：相依套件。**
+- 同意：protobuf（`prost`）、JavaScript 沙箱（`rquickjs`）。版本在派工時由 swe 在 PR 列出，lead 確認。
+- WebM 解封裝用現有的 libav，不新增套件。
+
+**L5：接受協定維護的成本。**
+- SABR、UMP 與 `base.js` 的程式集中在 YouTube 的模組，不散到 engine。
+- 協定解析失敗時，log 寫出失敗的欄位，畫面提示「服務協定改變」。不改用其他用戶端身分或其他串流。
+
+**租借影片：** 不在第 1 版。T5～T7 之後再判斷。CDM 目前只接 H.264（`src/cdm.rs:382`）。租借如果只有 VP9 或 AV1，要另開 CDM 的任務。
+
+**使用者要決定與實測的項目（經 coordinator）：**
+1. 使用條款（研究 1.6 節）：條款限制自動化存取、規避保護與反向工程。使用者判斷是否接受這個風險，以及服務可能停用帳號的風險。使用者同意前不派 YouTube 的開發任務。
+2. 使用者有沒有 Premium 帳號。沒有時，第 1 版沒有可測的帳號，YouTube 暫停。
+3. 實測（qa 執行，帳號操作由使用者）：T1、T3、T8、T9、T13。T13 要等 L2 的沙箱程式完成。T4～T7、T10～T12 之後再排。
+
+**開發任務（使用者同意第 1 項後派）：**
+- Y-SABR：SABR 請求與 UMP 回應的解析。用合成資料做單元測試，不連服務。
+- Y-JSC：`base.js` 的 `n` 與 signature 函式抽取，在 `rquickjs` 沙箱執行。
+- Y-PLAY、Y-CATALOG、Y-LOGIN：等 T1、T3、T13 的結果，再由 lead 拆分。

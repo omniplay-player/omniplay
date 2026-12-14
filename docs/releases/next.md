@@ -28,6 +28,7 @@
 - DEF-SUB-BG：字幕背景預設全透明，可用命令列參數與環境變數調整（使用者要求的需求變更，凍結的例外）。
 - DEF-RC2-SIGINT：nfplay 播放中收到 SIGINT 時 license 沒有釋放（v0.2.0 的缺陷，pick 到 `release/v0.2.0` 出 rc.3，lead 決定 48）。
 - 切線條件：上方「目標任務」全部合併到 main。
+- GitHub repo 改名（`wusung/netflix-player` 改成 `wusung/omniplay`）：coordinator 執行，時間在 v0.2.0 正式版 promote 之後。promote 完成時，pm 通知 coordinator 開始（使用者要求，2026-12-14）。
 - 0.3.0 rc 套件的追加項目（qa 在 rc 上做，pm 登錄）：
   - DEF-SUB-BG：REQ-PLAY-056 第 5 項的 CPU 數值。只記錄，不判定。swe 的低負載量測等 3600 秒逾時，沒有數值（issue #85 lead 留言）。量測照 `docs/workflow/measure.md`，用 `tools/lowload.sh --max 4`。底框不透明度 0 與 60 各量 1 次。
   - DEF-SUB-BG：播放 Netflix 時，程式拒絕 `NFVIEW_UI_SCRIPT` 的 `shot=`。只看拒絕訊息，不產生截圖。
@@ -67,7 +68,7 @@ TD-AUDIO-SWITCH-GAP ────────────────────
 
 | 版本 | 範圍 | 任務 |
 |---|---|---|
-| 0.4.0 | 多服務：Disney+ 播放、兩個服務合併的選片畫面；Netflix 設定檔選擇（使用者要求，2026-12-14） | TD-MULTISRC TD-ONEBIN-LOGIN TD-ONEBIN-SPLIT TD-ONEBIN-TOOLS D0 M1 M2 M3 M4 M5 M6 P0 P1 P2，D1（Disney+ 播放，D0 之後由 lead 拆分） |
+| 0.4.0 | 多服務：Disney+ 播放、兩個服務合併的選片畫面；Netflix 設定檔選擇（使用者要求，2026-12-14） | TD-MULTISRC TD-RENAME TD-ONEBIN-LOGIN TD-ONEBIN-SPLIT TD-ONEBIN-TOOLS D0 M1 M2 M3 M4 M5 M6 P0 P1 P2，D1（Disney+ 播放，D0 之後由 lead 拆分） |
 | 0.5.0 以後 | 依 `docs/multiservice/roadmap.md` 階段 2 起的順序，每個服務先做研究任務 | TD-ONEBIN-RMSHELL（移除 `nfplay` 相容外殼）。其他任務等使用者回覆訂閱的服務後，pm 排序並登錄 |
 | 1.0.0 | 待定 | 0.3.0 驗收後決定 |
 

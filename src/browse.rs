@@ -1777,8 +1777,6 @@ struct App {
     ctx: egui::Context,
     t0: Instant,
     script: VecDeque<(Duration, String)>,
-    /// Pointer events of `tap=` actions, one group per frame (`raw_input_hook`).
-    inject: VecDeque<Vec<Event>>,
     wheel: f32,
 }
 
@@ -1830,7 +1828,6 @@ pub fn run(src: Arc<dyn Source>, opts: Options) -> Result<()> {
                 ctx,
                 t0: now,
                 script: parse_script(&std::env::var("NFVIEW_UI_SCRIPT").unwrap_or_default()),
-                inject: VecDeque::new(),
                 wheel: 0.0,
             }))
         }),
@@ -2122,10 +2119,6 @@ impl App {
                 "wheel" => match wheel_arg(arg) {
                     Some(n) => self.wheel_steps(n, false, now),
                     None => eprintln!("[browse] script: bad wheel {arg}"),
-                },
-                "tap" => match tap_arg(arg) {
-                    Some(pos) => self.inject.extend(tap_events(pos)),
-                    None => eprintln!("[browse] script: bad tap {arg}"),
                 },
                 "retry" => self.model.retry("script", now),
                 "shot" => self.screenshot(arg),
@@ -2523,14 +2516,6 @@ impl eframe::App for App {
         self.join_pending();
     }
 
-    /// `tap=` input (`run_script`): one group per frame, ahead of the frame's own input.
-    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
-        if let Some(group) = self.inject.pop_front() {
-            raw.events.extend(group);
-            ctx.request_repaint();
-        }
-    }
-
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let now = Instant::now();
         for d in self.loader.poll() {
@@ -2645,20 +2630,6 @@ fn wheel_arg(arg: &str) -> Option<i32> {
     arg.trim().parse::<i32>().ok().filter(|n| n.abs() <= WHEEL_MAX)
 }
 
-/// Position of `tap=<x>,<y>`: two finite numbers.
-fn tap_arg(arg: &str) -> Option<Pos2> {
-    let (x, y) = arg.split_once(',')?;
-    let (x, y): (f32, f32) = (x.trim().parse().ok()?, y.trim().parse().ok()?);
-    (x.is_finite() && y.is_finite()).then(|| Pos2::new(x, y))
-}
-
-/// The input of `tap=` at `pos`, one group per frame: move there (so the widgets under the
-/// mouse are known, and the hidden control bar shows), press, release.
-fn tap_events(pos: Pos2) -> [Vec<Event>; 3] {
-    let button = |pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
-    [vec![Event::PointerMoved(pos)], vec![button(true)], vec![button(false)]]
-}
-
 /// `NFVIEW_UI_SCRIPT`: `<secs>:<action>` items separated by `;`, time since the window opened
 /// (same format as `ui.rs`). Actions:
 /// - `key=<name>`: press a key (egui name or variant, any case: `down`, `arrowright`, `enter`,
@@ -2666,8 +2637,6 @@ fn tap_events(pos: Pos2) -> [Vec<Event>; 3] {
 /// - `text=<text>`: text input, as an IME commit or typed characters would give (`;` not allowed).
 /// - `click=<row>,<col>`: click a home tile.
 /// - `wheel=<n>`: `n` wheel notches (negative: down), -100 to 100.
-/// - `tap=<x>,<y>`: move the mouse to `x`,`y` (points, as in the `[ui] layout` line), then
-///   press and release the primary button there, one frame each (for the playback screen).
 /// - `retry`: the retry button.
 /// - `shot=<file.png>`: save the next frame as PNG (program-internal, not a desktop capture).
 ///   Refused while a Netflix title plays (`App::screenshot`).
@@ -2746,7 +2715,6 @@ mod tests {
             ctx: egui::Context::default(),
             t0: now,
             script: VecDeque::new(),
-            inject: VecDeque::new(),
             wheel: 0.0,
         };
         (app, tx)
@@ -3577,20 +3545,6 @@ mod tests {
         // N1: wheel steps limited to -100..100; bad click values stay (run_script reports them).
         let v: Vec<_> = parse_script("1:wheel=100;2:wheel=-100;3:wheel=101;4:wheel=-5000;5:wheel=x;6:click=a,b").into_iter().map(|(_, a)| a).collect();
         assert_eq!(v, vec!["wheel=100", "wheel=-100", "click=a,b"]);
-    }
-
-    /// DEF-PLAY-BACK: `tap=<x>,<y>` gives move, press, release at that point, one frame each.
-    #[test]
-    fn script_tap() {
-        assert_eq!(tap_arg(" 40.5, 22"), Some(Pos2::new(40.5, 22.0)));
-        for bad in ["", "1", "a,2", "1,2,3", "inf,2", "NaN,1"] {
-            assert_eq!(tap_arg(bad), None, "{bad}");
-        }
-        let p = Pos2::new(10.0, 20.0);
-        let [moved, press, release] = tap_events(p);
-        assert!(matches!(moved[..], [Event::PointerMoved(q)] if q == p));
-        assert!(matches!(press[..], [Event::PointerButton { pos, pressed: true, .. }] if pos == p));
-        assert!(matches!(release[..], [Event::PointerButton { pos, pressed: false, .. }] if pos == p));
     }
 
     /// DEF-RELEASE-LOG: the `play end` wording for each end of the license. Only a released

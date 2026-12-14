@@ -168,3 +168,6 @@ qa 申請 8 次播放，計畫寫在 `handoff/G7-PLAY-qa.md`。lead 的意見：
 - 13:3x lead 核對 qa 的追加步驟（`handoff/G7-PLAY-qa.md` 最後一段）：同意。
   - b4a 的 `NFVIEW_INJECT_NET_ERR=60:30:msl` 也會擋 MSL 的 release。腳本第 100 秒按 q，在注入結束（第 90 秒）之後，release 不受影響。若 release 失敗（log 有 `license release failed`），照停止條件處理。
   - b4a～b4c 會改變帳號上 81205851 的「繼續觀看」位置（b4c 播到片尾，最後停在約 300 秒）。這是驗收的預期副作用。
+- 13:4x qa 申請 DEF-BROWSE-CTRLC 的 Netflix 驗收再加 1 次（bc，`handoff/DEF-NFVIEW-CTRLC2-qa.md` 第 4 節）：同意，排在 b4c 之後、第 7 次之前。
+  - 1.5 秒的時間點不一定在 `license ok` 之後。若 `license ok` 之前就取消，這次不算 Netflix 驗收，不重試，qa 回報 lead 後照順序往下做。
+  - 到 15:37 還沒開始就不播，和其他項目相同。

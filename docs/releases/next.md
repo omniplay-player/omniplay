@@ -25,6 +25,7 @@
 - DOC-MEASURE-2：把 lead 決定 53 寫進 `docs/workflow/measure.md`，修正 `regress.sh` 的 REQ 編號（pm 登錄）。
 - DEF-E123-MSG：E123 訊息的動作改成指向「重試」按鈕（pm 判定）。
 - 切線條件：上方「目標任務」全部合併到 main。
+- 範圍凍結（pm，2026-12-14）：0.3.0 不再加新任務。剩下的任務合併後就切線。新任務排進下一版。
 - Netflix 實測需要 qa 申請租約（`handoff/NETFLIX-SESSION.md`）。B3-PLAY、G7-RETRY、B4-WIRE 的 Netflix 驗收儘量排在同一張租約內。
 
 ### 派工順序

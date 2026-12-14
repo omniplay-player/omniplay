@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Open a herdr tab running Claude Code and hand it a work order.
 
-  agent_tab.py <tab-label> <agent-name> <cwd> [handoff.md] [-- claude args...]
+  agent_tab.py <tab-label> <agent-name> <cwd> [handoff.md | issue:<N>] [-- claude args...]
 
 Handles the first-run "trust this folder" dialog of new worktrees, waits until the agent is
 ready, then sends "請執行 <handoff>". Prints the pane id. Workspace: $NF_WORKSPACE (default w1A).
@@ -46,6 +46,9 @@ def main():
         sys.exit(__doc__)
     label, name, cwd = argv[:3]
     handoff = argv[3] if len(argv) > 3 else None
+    issue = handoff[len("issue:"):] if handoff and handoff.startswith("issue:") else None
+    if issue:
+        handoff = None
     if handoff and not os.path.isabs(handoff):
         sys.exit("AGENT_TAB FAIL handoff path must be absolute")
     if handoff and not os.path.exists(handoff):
@@ -67,9 +70,11 @@ def main():
         r = herdr("agent", "wait", pane, "--until", "idle", "--timeout", "60000", check=False)
         if "error" in r:
             sys.exit(f"AGENT_TAB FAIL agent not ready in {pane}: {st['error']}")
-    if handoff:
+    if issue:
+        herdr("agent", "prompt", pane, f"請執行 issue #{issue}（先執行 {os.path.dirname(os.path.realpath(__file__))}/issue.py view {issue}）")
+    elif handoff:
         herdr("agent", "prompt", pane, f"請執行 {handoff}")
-    print(f"AGENT_TAB OK {label} {name} {pane}" + (f" <- {handoff}" if handoff else ""))
+    print(f"AGENT_TAB OK {label} {name} {pane}" + (f" <- issue #{issue}" if issue else f" <- {handoff}" if handoff else ""))
 
 
 main()

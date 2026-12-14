@@ -1,0 +1,63 @@
+# 交接改用 GitHub issue 與 PR
+
+從 2026-12-14 起，新任務的派工、回報、審查一律用 GitHub issue 與 PR（repo `wusung/netflix-player`）。舊的 `handoff/*.md` 保留當歷史紀錄。切換前已經派出的任務照舊流程做完。
+
+所有 issue、PR 操作都用 `tools/issue.py`，不要直接用 `gh issue`、`gh pr` 寫入。讀取可以直接用 `gh`。
+
+## 對應關係
+
+| 舊做法 | 新做法 |
+|---|---|
+| 交接單 `handoff/<TaskID>.md` | issue，標題 `[<TaskID>] <摘要>`，內文是派工內容 |
+| Reply 區 | issue 留言，開頭自動加角色，例如 `【swe-9】` |
+| review 單與 `handoff/.review/*.diff` | PR。review 用 `gh pr diff` 讀 diff，判定寫成 PR 留言 |
+| platform 在主 tree `git merge --no-ff` | platform 用 `tools/issue.py merge`：本機 build、test 通過後，在 GitHub 合併 PR，再更新主 tree |
+| 「請執行 <交接單>」 | 「請執行 issue #N」 |
+
+## label
+
+| label | 意思 |
+|---|---|
+| `role:<角色>` | 目前負責的角色（lead、pm、sa、triage、platform、qa、swe、review） |
+| `status:<狀態>` | `pending`、`in-progress`、`review`、`merged`、`done`、`redo` |
+
+backlog 仍以 `tasks/backlog.md` 為準（`tools/release.py` 讀它）。label 只是方便在 GitHub 上看。
+
+## 指令
+
+```
+tools/issue.py open <TaskID> --title <摘要> --role <角色> --body-file <檔|->
+tools/issue.py comment <N> --role <角色> --body-file <檔|-> [--notify <角色>] [--status <狀態>]
+tools/issue.py view <N>
+tools/issue.py find <TaskID>
+tools/issue.py pr <N> --role swe --body-file <檔|-> [--notify lead]
+tools/issue.py review <PR> PASS|FAIL --body-file <檔|->
+tools/issue.py merge <PR> [--force]
+```
+
+- `--notify <角色>` 會用 `herdr agent prompt` 通知該角色，內容是「issue #N 更新」與留言的第一行。角色與 pane 的對應在 `tools/hooks/roles.json`。
+- `open` 印出 issue 編號。lead 再用 `tools/agent_tab.py` 開 swe tab，交接參數寫 `issue:<N>`。
+- `pr` 在 swe 的 worktree 執行：push 分支，開 PR，內文最後一行是 `Closes #N`，issue 改成 `status:review`。
+- `review` 寫 PR 留言 `**Review：** PASS` 或 `FAIL`，同時通知 lead。PR 作者和 review 都是同一個 GitHub 帳號，所以不用 GitHub 的 Approve。
+- `merge` 只由 platform 執行。步驟：
+  1. 確認 PR 最新的 review 留言是 PASS。
+  2. 在 `../wt/platform-merge` 把 PR 分支合併到最新的 `origin/main`，執行 `cargo build --release --locked` 與 `cargo test --release --locked`。
+  3. 通過後在主 tree 執行 `git merge --no-ff`，合併訊息是 `Merge branch '<TaskID>'`（`tools/release.py` 依這個格式找任務），再 push main。
+  4. GitHub 看到 PR 的 commit 已在 main，就把 PR 標成已合併。`merge` 關閉對應的 issue，改成 `status:merged`、`role:qa`。
+  - 本版還沒切線時，`merge` 只接受 `docs/releases/next.md` 的目標任務。其他任務要等切線，或加 `--force`（lead 決定）。
+
+## 角色的寫法
+
+- 留言要寫結果與證據（指令輸出）。數字從輸出複製。
+- 需要另一個角色動作時，加 `--notify <角色>`。不需要另外送 `herdr agent prompt`。
+- review tab 有 Bash，只能用 `gh pr diff`、`gh pr view`、`gh issue view` 與 `tools/issue.py review`。review tab 沒有 Edit 與 Write。
+
+## 安全
+
+- issue 與 PR 的內容會上傳到 GitHub。不可以貼 cookie、MSL 金鑰、內容金鑰、解密後的資料。
+- `tools/issue.py` 寫入前檢查內容。發現 `NetflixId`、`SecureNetflixId`、`nfvdid` 後面接值，或疑似私鑰時，拒絕送出。
+- 所有留言都以 repo 擁有者的帳號送出。用開頭的角色標記區分是誰寫的。
+
+## hook
+
+`Stop` hook 遇到「請執行 issue #N」開始的一輪時，檢查這一輪有沒有執行 `tools/issue.py` 的 `comment`、`pr`、`review` 或 `merge`。沒有就擋下一次，要 agent 補上回報。

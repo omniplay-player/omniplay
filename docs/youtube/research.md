@@ -88,7 +88,7 @@ YD 定義多種 innertube 用戶端身分（`yt/_base.py:97-430`）。其中大�
 
 ### 1.2 Y3-2 網頁用戶端的證明機制（PO token 與 BotGuard）
 
-**結論：一般影片要 PO token。Premium 帳號的影音串流不要 PO token，字幕仍要。** PO token 由 BotGuard 產生。BotGuard 要在 JavaScript 環境執行服務下發的混淆程式。能不能用，由 lead 決定（第 12 節 L1）。
+**結論：一般影片要 PO token。Premium 帳號的影音串流可能不要 PO token，字幕仍要。** Premium 這一點是 **[不確定]**，理由見下表。PO token 由 BotGuard 產生。BotGuard 要在 JavaScript 環境執行服務下發的混淆程式。能不能用，由 lead 決定（第 12 節 L1）。
 
 怎麼查：讀 YD 的 PO token 規則、YDW 的 PO token 指南、BG 的研究說明、GV 的範例。
 
@@ -97,13 +97,13 @@ YD 定義多種 innertube 用戶端身分（`yt/_base.py:97-430`）。其中大�
 | 項目 | 事實 | 來源 |
 |---|---|---|
 | 需要的場合 | `web` 用戶端的影音請求（GVS）與字幕都要 PO token | YDW `PO Token Guide.md:46-48` |
-| Premium | Premium 訂閱者的 GVS 不要 PO token | YD `yt/_base.py:71-84`（`not_required_for_premium=True`），YDW `PO Token Guide.md:61` |
+| Premium | Premium 訂閱者的 GVS 不要 PO token。**[不確定]**：YD 的 `web` 用戶端只拿到 SABR，而且 YD 略過 SABR 格式（`yt/_video.py:3683-3697`）。所以這條規則不一定適用於 SABR 的 `StreamProtectionStatus` 檢查（T13） | YD `yt/_base.py:71-84`（`not_required_for_premium=True`），YDW `PO Token Guide.md:61` |
 | Premium 的字幕 | Premium 帳號的字幕仍要 PO token | YD `yt/_base.py:91-93`，`yt/_video.py:147` |
 | 綁定 | 網頁的 PO token 綁定影片 ID，每部影片要產生新的 | YDW `PO Token Guide.md:71`、`102`，BG `README.md:282` |
 | 來源平台 | 網頁的 PO token 由 BotGuard 產生，不能用在 Android 或 iOS | YDW `PO Token Guide.md:100` |
 | 沒有 token 的後果 | HTTP 403，或帳號、IP 遭封鎖 | YDW `PO Token Guide.md:25` |
 | 串流中的檢查 | 每個 UMP 回應有 `StreamProtectionStatus`。狀態 2：可以先用冷啟動 token 取 1～2 MB。狀態 3：沒有有效 token 就不能繼續 | BG `README.md:284-288`，GV `src/core/SabrStream.ts:804-834` |
-| 冷啟動 token | 用簡單的 XOR 產生，只能撐到真的 token 產生 | BG `README.md:292` |
+| 冷啟動 token | 用簡單的 XOR 產生，只能撐到真的 token 產生。本專案不自行產生冷啟動 token。**[記錄，不採用]** | BG `README.md:292` |
 
 BotGuard 產生 PO token 的步驟（BG `README.md:30-278`）：
 
@@ -219,6 +219,7 @@ SABR（Server ABR）：
 
 - 播放回應有 `adPlacements` 與 `adSlots`。片頭廣告的內容是 `instreamVideoAdRenderer`（YD `yt/_video.py:3980-4015`）。
 - 片頭廣告結束前，伺服器不給正片的影音資料。YD 讀出廣告長度，在下載前等待這段時間。可以略過的廣告，等待到可略過的時間（`yt/_video.py:3995-4015`，等待在 YD `yt_dlp/downloader/common.py:463-478`）。
+- YD 只等待，沒有播放廣告，等於略過廣告。**[記錄，不採用]**
 - YD 只有在使用者指定時才送 `adPlaybackContext`（`yt/_video.py:2795-2798`、`3045-3047`）。
 
 伺服器插入（YouTube 稱為 SSAP）：
@@ -411,7 +412,7 @@ Premium：
 ### 6.2 查到什麼
 
 - SABR 請求宣告每種編碼的最大寬高、幀率、位元率、10 位元、HDR（GV `media_capabilities.proto`）。伺服器依宣告選格式。
-- REQ-XPL-025 不允許宣告這個平台網頁用戶端沒有的編碼能力。Linux 上的 Chrome 能解 VP9、AV1、H.264。所以宣告這 3 種不算偽造。宣告的上限不可以超過本專案 libav 路徑實際能解的值。
+- REQ-XPL-025 不允許宣告這個平台網頁用戶端沒有的編碼能力。Linux 上 Chrome 的 Widevine CDM 宣告 `vp8,vp09,avc1,av01`（CDMM 的 `x-cdm-codecs`）。所以宣告 VP9、AV1、H.264 不算偽造。Chrome 本身的解碼器清單沒有讀公開文件確認。**[不確定]**宣告的上限不可以超過本專案 libav 路徑實際能解的值。
 - KD 6.8.15 在 `HD720` 時，非 Android 平台限制在 SD（`1280×528` 以下）（`http_server.py:227-233`）。
 - 搜尋結果沒有找到 YouTube 租借影片在 Linux 的解析度資料。一篇 2024 年的整理寫 YouTube 在 Linux 可到 2160p，但那是一般影片（搜尋摘要，https://www.xda-developers.com/linux-finally-working-hdr-but-still-cant-use-it-most-streaming-services/）。**[不確定]**
 
@@ -479,7 +480,7 @@ Premium：
 
 ## 9. 設定檔或帳號切換
 
-**結論：可行。** YouTube 沒有 Netflix 那種設定檔。對應的是同一個 Google 帳號的多個頻道（品牌帳號），與同一瀏覽器登入的多個 Google 帳號。沒有 PIN。
+**結論：可行。** YouTube 沒有 Netflix 那種設定檔。對應的是同一個 Google 帳號的多個頻道（品牌帳號），與同一瀏覽器登入的多個 Google 帳號。開源程式沒有找到 PIN 的端點或欄位，所以預期沒有 PIN（T12）。**[不確定]**
 
 ### 9.1 怎麼查
 
@@ -504,7 +505,7 @@ Premium：
 | 項目 | 判定 | 條件或理由 | 實測 |
 |---|---|---|---|
 | Y3-1 身分 | 可行 | `WEB` 用戶端加上 Linux 的 Chrome User-Agent。只有 SABR | T1 |
-| Y3-2 證明機制 | 由 lead 決定 | 一般影片要 BotGuard。Premium 的影音不要 | T2 |
+| Y3-2 證明機制 | 由 lead 決定 | 一般影片要 BotGuard。Premium 的影音可能不要 **[不確定]** | T2、T13 |
 | Y3-3 網址 | 由 lead 決定 | 要執行 `base.js` 的 `n` 與 signature 函式 | T3 |
 | Y3-4 加密 | 可行 | 一般影片沒有加密。租借是 Widevine | T5 |
 | Y3-5 廣告 | 有條件可行 | Premium 沒有廣告。免費帳號要照原樣播放兩種廣告 | T4 |
@@ -524,12 +525,12 @@ Premium：
 
 | 內容 | 判定 | 條件 |
 |---|---|---|
-| Premium 帳號的一般影片 | 有條件可行 | 1. lead 同意執行 `base.js` 的 `n` 與 signature 函式（L2）。2. 新寫 SABR 與 UMP。3. 字幕要 PO token，lead 不同意 BotGuard 時不顯示字幕。4. 使用者同意 1.6 節的條款風險 |
+| Premium 帳號的一般影片 | 有條件可行 | 1. lead 同意執行 `base.js` 的 `n` 與 signature 函式（L2）。2. 新寫 SABR 與 UMP。3. 字幕要 PO token，lead 不同意 BotGuard 時不顯示字幕。4. 使用者同意 1.6 節的條款風險。5. T13 證實 Premium 的 SABR 請求不帶 PO token 可以持續取得資料 |
 | 免費帳號的一般影片 | 有條件可行 | Premium 的 4 個條件，加上：5. lead 同意在真的瀏覽器引擎執行 BotGuard（L1）。6. 照原樣播放用戶端與伺服器插入的廣告（1.5 節）。任 1 項不成立就不可行 |
 | 租借影片 | 有條件可行 | 1. 網頁身分的 license 伺服器接受 Linux 的 L3 CDM（T6）。2. 影片編碼是 CDM 已接好的 H.264，或先接好 VP9、AV1（T5）。3. 加密模式是 `cenc` 或已驗證的 `cbcs`。4. 一般影片的條件 1、2 也成立。任 1 項不成立就不可行 |
 
 - REQ-CLR-001～007 的第 1 個里程碑可以是 YouTube 一般影片。條件是 lead 同意 L2。不同意時，建議改回 Tubi。
-- 建議第 1 版只支援 Premium 帳號。理由：不要 BotGuard，沒有廣告，風險最少。免費帳號顯示「不支援」。這和 D0 只支援無廣告方案的做法相同。
+- 建議第 1 版只支援 Premium 帳號。理由：沒有廣告，可能不要 BotGuard（T13 確認），風險最少。免費帳號顯示「不支援」。這和 D0 只支援無廣告方案的做法相同。
 
 ---
 
@@ -537,7 +538,7 @@ Premium：
 
 | 編號 | 事項 | 事實 | 選項 |
 |---|---|---|---|
-| L1 | 能不能執行 BotGuard | 混淆的虛擬機，檢查執行環境。JSDOM 加空函式等於回報不實的環境資料 | A：不執行，只支援 Premium，不顯示字幕。B：在真的瀏覽器引擎執行（例如內嵌 WebKitGTK）。C：用 JSDOM（違反「不偽造裝置資訊」的精神，不建議） |
+| L1 | 能不能執行 BotGuard | 混淆的虛擬機，檢查執行環境（1.2 節）。內嵌 WebKitGTK 時，BotGuard 檢查到的環境是 WebKit。innertube 請求的 User-Agent 卻寫 Chrome。這可能和決定 56「User-Agent 寫實際的瀏覽器家族」衝突 | A：不執行，只支援 Premium，不顯示字幕（前提是 T13 成立）。B：在真的瀏覽器引擎執行（例如內嵌 WebKitGTK） |
 | L2 | 能不能執行 `base.js` 的函式 | `n` 與 signature 的轉換只能執行服務的 JavaScript 取得。沒有不執行的方法 | A：在沙箱的 JavaScript 引擎執行（例如 `rquickjs`，沒有檔案與網路權限）。B：不執行，判定 YouTube 不可行 |
 | L3 | 廣告方案 | 用戶端插入與伺服器插入都有 | A：第 1 版只支援 Premium。B：實作兩種廣告的播放與回報 |
 | L4 | 新增相依套件 | protobuf（例如 `prost`）、JavaScript 引擎（例如 `rquickjs`）、WebM 解封裝 | 依 L1、L2 的結果決定 |
@@ -552,7 +553,7 @@ Premium：
 | 編號 | 前提 | 要確認什麼 | 步驟 | 預期結果 |
 |---|---|---|---|---|
 | T1 | 帳號 | 網頁身分與 cookie 的期限 | 1. 用 Linux 的 Chrome 無痕視窗登入 YouTube。2. 在 DevTools「Network」分頁找 `youtubei/v1/player`，記下 `context.client` 的 `clientName`、`clientVersion`、`osName`、`browserName`。3. 匯出 cookie 後關閉無痕視窗。4. 第 2 天與第 8 天各用 1 次 | `clientName` 是 `WEB`，`osName` 是 `X11`。記下 cookie 失效的天數 |
-| T2 | L1 選 B | 內嵌瀏覽器引擎的 BotGuard | 在內嵌引擎產生 PO token，播放 1 部一般影片 5 分鐘 | 5 分鐘內沒有 `StreamProtectionStatus` 3 |
+| T2 | L1 選 B | 內嵌瀏覽器引擎的 BotGuard | 1. 在內嵌引擎產生 PO token，播放 1 部一般影片 5 分鐘。2. 記下內嵌引擎的瀏覽器家族，與 innertube 請求的 User-Agent。兩者不同時，交 lead 依決定 56 判斷 | 5 分鐘內沒有 `StreamProtectionStatus` 3。記下兩個瀏覽器家族 |
 | T3 | 帳號 | `player` 回應的串流種類 | 在 T1 的請求回應中，記下 `streamingData` 的欄位名稱（`serverAbrStreamingUrl`、`hlsManifestUrl`、`dashManifestUrl`、`adaptiveFormats[0].url` 是否存在） | 只有 `serverAbrStreamingUrl` |
 | T4 | 免費帳號 | 廣告 | 用 Chrome 播放 3 部一般影片各 2 分鐘。記下 `player` 回應有沒有 `adPlacements`、`adSlots`，SABR 回應有沒有 cuepoint | 記下 3 部的結果 |
 | T5 | 帳號，1 部租借影片 | 租借的加密與編碼 | 1. 用 Chrome 播放租借影片 30 秒。2. 記下 `adaptiveFormats` 的 `mimeType` 與 `drmFamilies`。3. 在 `chrome://media-internals` 記下 encryption scheme | 記下編碼與 `cenc` 或 `cbcs` |
@@ -562,7 +563,8 @@ Premium：
 | T9 | 無 | 台灣適用的條款 | 用瀏覽器開條款頁，記下生效日期與 Permissions and Restrictions 的條文 | 和 1.6 節相同或記下差異 |
 | T10 | 帳號 | 已購買清單與進度回報 | 1. 在網頁版開已購買頁，記下 `browse` 請求的 `browseId`。2. 記下播放時 `videostats` 請求的路徑 | 記下 `browseId` 與路徑 |
 | T11 | Premium 帳號，2 個裝置 | 同時播放 | 在 2 個裝置同時播放 1 部音樂類影片與 1 部非音樂類影片 | 記下哪一個裝置暫停與訊息 |
-| T12 | 有品牌頻道的帳號 | 頻道切換 | 1. 在 Chrome 選頻道 A。2. 在另一個無痕視窗切到頻道 B。3. 重新整理第 1 個視窗 | 記下第 1 個視窗的頻道 |
+| T12 | 有品牌頻道的帳號 | 頻道切換與 PIN | 1. 在 Chrome 選頻道 A。2. 在另一個無痕視窗切到頻道 B。3. 重新整理第 1 個視窗。4. 記下切換時有沒有要求 PIN | 記下第 1 個視窗的頻道。沒有 PIN |
+| T13 | Premium 帳號，L2 已同意 | Premium 的 SABR 是否要 PO token | 用 `WEB` 用戶端送 SABR 請求，不帶 PO token，播放 1 部一般影片 5 分鐘。記下每個 `StreamProtectionStatus` 的值與取得的資料量（MB） | 狀態都是 1，5 分鐘內資料沒有中斷 |
 
 ---
 

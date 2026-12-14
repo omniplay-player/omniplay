@@ -722,3 +722,8 @@ G3-VIDEO（swe-2，最後驗收中）─┬─> G3-SYNC（swe-5）──> G5
   - 量測一律經 `tools/lowload.sh`（TD-LOADGATE），等到 load 真的低才量，`lowload=0` 的結果不採用。
   - 本專案自己的部分：量測期間（拿著 `nfperf.lock` 時）其他 swe 不要開始 `cargo build`。lowload.sh 合併後，lead 在派工單加這條規則。
   - 其他專案的負載不由本專案控制。量測一直等不到低負載時，lead 通知 coordinator，請使用者安排一段低負載的時間。
+
+### lead 紀錄：DOC-MEASURE 派工、決定 51 生效（2026-12-14）
+
+- TD-LOADGATE 已合併（b502547）。決定 51 的派工規則生效：拿著 `nfperf.lock` 量測時，其他 swe 不開始 `cargo build`。之後的派工單都寫這一條。已通知 swe-42、swe-43 合併 main 並改用 `tools/lowload.sh`。
+- DOC-MEASURE 派給 swe-52（issue #75），文件位置 `docs/workflow/measure.md`。只整理既有規則，矛盾列在「待決定」一節。

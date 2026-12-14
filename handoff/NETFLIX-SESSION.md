@@ -144,3 +144,5 @@ qa 申請 8 次播放，計畫寫在 `handoff/G7-PLAY-qa.md`。lead 的意見：
   5. G7-PLAY 第 7 次（REQ-PLAY-092，release 失敗）最後。播之前先通知 lead，lead 通知 coordinator 後回覆 qa 才播。播完立刻 return，之後 30 分鐘不排播放。`run` 會回報 `unreleased`，屬預期。
 - 停止條件：除了第 7 次以外，任何一次 `unreleased` 或 E123，就停止，return 租約並通知 lead。
 - 到 16:28 還沒做完時，先 return，通知 lead 剩下的項目，lead 再 grant。
+- 12:29 qa 的 B1 catalog 連續 3 次失敗（`reactContext without authURL or memberapi`），照停止條件 return（`handoff/NETFLIX-B1-qa.md`）。沒有取 license。lead 開 issue #50（DEF-CATALOG-SITE）交 triage 查根因。B1～B3 與 B3-PLAY 等修正合併後再排。
+- 12:3x lead 重新 grant G7-PLAY 給 qa，`--minutes 200`，到 15:50。範圍：G7-PLAY 第 1～6、8、9 次與 rc-1、rc-2，第 7 次最後，播之前先通知 lead。順序與停止條件不變。

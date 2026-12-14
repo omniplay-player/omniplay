@@ -76,6 +76,40 @@ Error: usage: nfplay login | play <title-id|watch-url> [mpv-opt=value ...] | tes
 
 使用者指令是 `nfview`（不加指令）、`nfview browse`、`nfview play`、`nfview login`。名稱以 `test-` 開頭的指令用在開發測試，只播公開測試內容。
 
+### 1.6 GPU 與 Vulkan 驅動
+
+`nfview` 啟動時只載入顯示用 GPU 的 Vulkan 驅動，以減少記憶體用量。做法如下：
+
+1. 程式讀 `/sys/class/drm/card*/device/boot_vga`，找出值是 `1` 的 GPU。
+2. 程式讀這個 GPU 的 `vendor`，對應到驅動名稱：AMD（`0x1002`）是 `radeon`，Intel（`0x8086`）是 `intel`，NVIDIA（`0x10de`）是 `nvidia`。
+3. 程式設定 `VK_LOADER_DRIVERS_SELECT=*<驅動名稱>*`。
+4. 選到的驅動沒有可用的 GPU 時，程式清除這個設定，載入全部驅動。
+5. 程式只用 Vulkan 畫圖。沒有可用的 Vulkan GPU 時，改用 GL。
+
+stderr 的第 1 行是結果，例如：
+
+```
+gpu drivers=radeon reason=boot-vga-0x1002 vulkan=true
+```
+
+| `drivers=` | 意思 |
+|---|---|
+| 驅動名稱，例如 `radeon` | 只載入這個驅動 |
+| `all` | 載入全部驅動。`reason=` 是原因：`no-boot-vga`（找不到顯示用 GPU）、`unknown-vendor-<id>`（沒有對應的驅動名稱）、`no-adapter-<名稱>`（選到的驅動沒有可用的 GPU） |
+| `user` | 使用者已設定驅動變數。程式不改設定 |
+
+`vulkan=false` 表示沒有可用的 Vulkan GPU。這時程式用 GL 畫圖。
+
+要自己指定驅動時，啟動前設定下列任 1 個變數。有設定時，程式不改設定：
+
+| 環境變數 | 例子 |
+|---|---|
+| `VK_LOADER_DRIVERS_SELECT` | `VK_LOADER_DRIVERS_SELECT='*nvidia*' nfview` |
+| `VK_DRIVER_FILES` | `VK_DRIVER_FILES=/usr/share/vulkan/icd.d/nvidia_icd.json nfview` |
+| `VK_ICD_FILENAMES` | 舊名稱，和 `VK_DRIVER_FILES` 相同 |
+
+要指定 wgpu 的後端時，設定 `WGPU_BACKEND`，例如 `WGPU_BACKEND=gl nfview`。有設定時，程式用這個值。
+
 ## 2. 登入
 
 `nfview play` 與 `nfview browse` 用帳號的 cookie 連到服務。第一次使用前，先執行 `nfview login netflix` 存入 cookie。`nfplay login` 的結果相同。

@@ -49,16 +49,21 @@ D1 的共同條件（lead 決定 59）：
 
 ### 2.1 HLS 與 cbcs
 
-這些條目不需要帳號。測試只用公開測試內容與 `tests/fixtures/hls/` 的假播放清單。Axinom 的 Multi-DRM CBCS 測試內容算公開測試內容（lead 決定 59）。
+這些條目不需要帳號。測試只用公開測試內容與 `tests/fixtures/hls/` 的假播放清單。公開測試內容有 2 組（lead 決定 59、60），登錄在 `src/testcontent.rs`：
+
+- Angel One：HLS `cenc`，前 2 個分段沒有加密（clear lead），有 `EXT-X-DISCONTINUITY` 與 WebVTT 字幕。license 用 Widevine 的公開測試伺服器。
+- Axinom Multi-DRM CBCS：HLS `cbcs`，多金鑰，分段用 `EXT-X-BYTERANGE`。license 要帶公開的測試 token。
+
+開發指令是 `test-hls <cenc|cbcs> [秒數]`，一律加 `tools/headless.sh` 字首執行。
 
 | REQ-ID | 敘述 | 驗收條件 | 里程碑 |
 |---|---|---|---|
 | REQ-DSN-020 | 播放器解析 HLS 主播放清單與各軌播放清單。主播放清單讀 `EXT-X-STREAM-INF`、`EXT-X-MEDIA`、`EXT-X-SESSION-KEY`。各軌播放清單讀 `EXT-X-MAP`、`EXTINF`、`EXT-X-KEY`、`EXT-X-BYTERANGE`、`EXT-X-DISCONTINUITY`。 | `cargo test` 用 `tests/fixtures/hls/` 的假播放清單檢查：影片變體、音軌、字幕軌的數量與屬性和假檔案相同。分段數量、時間總和、`EXT-X-BYTERANGE` 的位移和長度和假檔案相同。從 `EXT-X-SESSION-KEY` 取出的 PSSH 和假檔案的 base64 相同。 | D1-HLS |
 | REQ-DSN-021 | 播放器只選 `avc1` 的影片軌與 AAC 音訊軌。影片選解析度上限以內最高的變體。其他編碼的軌略過，不算錯誤。 | `cargo test` 用含 `avc1`、`hvc1`、AAC、`ec-3` 的假主播放清單檢查：選到的影片是上限以內最高的 `avc1` 變體，音訊是 AAC。把上限改成 854×480 再檢查 1 次，選到 480p 的變體。 | D1-HLS |
-| REQ-DSN-022 | 播放器依 `EXT-X-KEY` 與 `EXT-X-SESSION-KEY` 判定加密方式。`SAMPLE-AES-CTR` 是 `cenc`。`SAMPLE-AES` 加 Widevine 的 `KEYFORMAT` 是 `cbcs`。這 2 種走 CDM `DecryptAndDecodeFrame`。`AES-128`、沒有 Widevine `KEYFORMAT` 的 `SAMPLE-AES`、ClearKey 判定「不支援」，不播放。只要 1 條軌有加密訊號，整部片走加密路徑。 | `cargo test` 用 6 個假播放清單檢查判定結果：`cenc`、`cbcs`、`AES-128`、只有 FairPlay 的 `SAMPLE-AES`、ClearKey、只有音軌加密。前 2 個是加密路徑，中間 3 個是「不支援」，最後 1 個是加密路徑。review 檢查程式碼：沒有自己處理金鑰的程式。 | D1-HLS |
-| REQ-DSN-023 | engine 播放分段清單的軌：下載 init 分段與各分段，支援 `EXT-X-BYTERANGE`。跳轉表由 `EXTINF` 的時間建立，跳轉目標是分段開頭。遇到 `EXT-X-DISCONTINUITY` 時，時間軸連續。 | 用 lead 登錄在 `src/testcontent.rs` 的公開 HLS 測試內容，以 `tools/headless.sh` 執行 lead 指定的開發指令。10 秒內出現畫面與聲音。往前與往後各跳轉 2 次，log 的跳轉位置都是分段開頭。播放 60 秒，log 沒有解碼錯誤。`cargo test` 用含 `EXT-X-DISCONTINUITY` 的假播放清單檢查：分段的開始時間遞增，沒有回到 0。 | D1-HLS |
-| REQ-DSN-024 | 現有 `cbcs` 路徑用 Axinom 的 Multi-DRM CBCS 測試內容驗證（研究文件 T5）。影片只走 `DecryptAndDecodeFrame`。CDM 拒絕 `cbcs` 時，判定 `cbcs` 串流不可行，不改用只解密的路徑。Axinom 的測試 token 登錄在 `src/testcontent.rs`，不寫進 log。license 請求只送到 Axinom 的測試伺服器。 | 用 `tools/headless.sh` 執行 `test-video` 的 `cbcs` 版本。60 秒內有畫面，log 沒有 `DecryptAndDecodeFrame status` 錯誤。用 token 的前 16 個字元搜尋 log，0 筆結果。review 檢查程式碼：license 網址只有 Axinom 的測試伺服器，沒有只解密的影片路徑。如果 CDM 拒絕，PR 寫明結果，lead 依研究文件第 3.3 節處理。 | D1-HLS |
-| REQ-DSN-025 | 播放器下載 `SUBTITLES` 群組的分段，合併後交給現有的 WebVTT 解析器。字幕時間依 `X-TIMESTAMP-MAP` 換算。 | `cargo test` 用 3 個假的 WebVTT 分段檢查：合併後的 cue 數量是 3 個分段的總和，時間依 `X-TIMESTAMP-MAP` 換算後和假資料相同。研究文件 T4 確認字幕不是 WebVTT 時，本條目由 lead 改派新的字幕任務。 | D1-HLS |
+| REQ-DSN-022 | 播放器依 `EXT-X-KEY` 與 `EXT-X-SESSION-KEY` 判定加密方式。`SAMPLE-AES-CTR` 是 `cenc`。`SAMPLE-AES` 加 Widevine 的 `KEYFORMAT` 是 `cbcs`。這 2 種走 CDM `DecryptAndDecodeFrame`。`AES-128`、沒有 Widevine `KEYFORMAT` 的 `SAMPLE-AES`、ClearKey 判定「不支援」，不播放。只要 1 條軌有加密訊號，整部片走加密路徑。開頭沒有加密的分段（clear lead）也走 CDM（lead 決定 54）。 | `cargo test` 用 6 個假播放清單檢查判定結果：`cenc`、`cbcs`、`AES-128`、只有 FairPlay 的 `SAMPLE-AES`、ClearKey、只有音軌加密。前 2 個是加密路徑，中間 3 個是「不支援」，最後 1 個是加密路徑。再用 Angel One 的主播放清單與分段清單做假檔案，判定結果是 `cenc`，前 2 個分段也走加密路徑。review 檢查程式碼：沒有自己處理金鑰的程式。 | D1-HLS |
+| REQ-DSN-023 | engine 播放分段清單的軌：下載 init 分段與各分段，支援 `EXT-X-BYTERANGE`。跳轉表由 `EXTINF` 的時間建立，跳轉目標是分段開頭。遇到 `EXT-X-DISCONTINUITY` 時，時間軸連續。 | 執行 `tools/headless.sh ./target/release/omniplay test-hls cenc 60`（Angel One）。10 秒內出現畫面與聲音。往前與往後各跳轉 2 次，log 的跳轉位置都是分段開頭。播放 60 秒，log 沒有解碼錯誤。log 的影片時間在 clear lead 與加密分段的交界處遞增，沒有回到 0。再執行 `tools/headless.sh ./target/release/omniplay test-hls cbcs 60`（Axinom），10 秒內出現畫面，log 的分段請求用 HTTP Range。`cargo test` 用含 `EXT-X-DISCONTINUITY` 的假播放清單檢查：分段的開始時間遞增，沒有回到 0。 | D1-HLS |
+| REQ-DSN-024 | 現有 `cbcs` 路徑用 Axinom 的 Multi-DRM CBCS 測試內容驗證（研究文件 T5）。影片只走 `DecryptAndDecodeFrame`。CDM 拒絕 `cbcs` 時，判定 `cbcs` 串流不可行，不改用只解密的路徑。Axinom 的測試 token 登錄在 `src/testcontent.rs`，不寫進 log。license 請求只送到 Axinom 的測試伺服器。 | 執行 `tools/headless.sh ./target/release/omniplay test-hls cbcs 60`。60 秒內有畫面，log 沒有 `DecryptAndDecodeFrame status` 錯誤。用 token 的前 16 個字元搜尋 log，0 筆結果。review 檢查程式碼：license 網址只有 Axinom 的測試伺服器，沒有只解密的影片路徑。如果 CDM 拒絕，PR 寫明結果，lead 依研究文件第 3.3 節處理。 | D1-HLS |
+| REQ-DSN-025 | 播放器下載 `SUBTITLES` 群組的分段，合併後交給現有的 WebVTT 解析器。字幕時間依 `X-TIMESTAMP-MAP` 換算。 | 執行 `tools/headless.sh ./target/release/omniplay test-hls cenc 60`，用 `NFVIEW_UI_SCRIPT` 開啟 Angel One 的 1 條字幕。log 的字幕軌數量是 4，30 秒內畫面出現字幕。`cargo test` 用 Angel One 的 3 個 WebVTT 分段做假檔案檢查：合併後的 cue 數量是 3 個分段的總和，時間依 `X-TIMESTAMP-MAP` 換算後和假資料相同。研究文件 T4 確認字幕不是 WebVTT 時，本條目由 lead 改派新的字幕任務。 | D1-HLS |
 
 ### 2.2 登入
 
@@ -203,3 +208,4 @@ libav 解碼路徑由第 1 個用到它的服務任務實作。依 `docs/multise
 | 設定檔的假資料 | `--fake` 的假資料有 2 個以上設定檔，含 1 個有 PIN。各設定檔的首頁片名不同，用來檢查切換 | pm（backlog P1 列）、sa |
 | 沒有加密的內容 | 可以用 libav 在本程序內解碼，只限 manifest 與分段都沒有加密訊號。任何加密（含 HLS `AES-128`、`SAMPLE-AES`、ClearKey）都走 CDM 或判定不支援。CDM 失敗不改道。SSAI 廣告照播。log 欄位 `path=cdm` 或 `path=clear` | lead 決定 54 |
 | D1 拆分 | D1 拆成 D1-HLS、D1-LOGIN、D1-CATALOG、D1-PLAY、D1-PROFILE（暫定）。只支援無廣告方案，身分宣告 Linux 上的 Chrome，只給 480p 時照樣接受。Axinom 的 CBCS 測試內容算公開測試內容 | lead 決定 59、pm（backlog e892ff7） |
+| D1-HLS 的測試內容 | Angel One（HLS `cenc`、clear lead、`EXT-X-DISCONTINUITY`、WebVTT）與 Axinom（HLS `cbcs`、`EXT-X-BYTERANGE`）。開發指令是 `test-hls <cenc|cbcs> [秒數]`。字幕先用 Angel One 驗收，T4 結果不是 WebVTT 時再改派 | lead 決定 60 |

@@ -10,6 +10,7 @@ pub mod mp4;
 pub mod msl;
 pub mod netflix;
 pub mod player;
+pub mod seek_index;
 pub mod subs;
 pub mod subs_render;
 pub mod testcontent;

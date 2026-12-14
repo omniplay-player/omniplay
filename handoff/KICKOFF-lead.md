@@ -1492,3 +1492,19 @@ lead 決定：
 - `src/browse.rs` 也是大檔。UX-DETAILS、UX-CARD、UX-HOME 同時派時，lead 先把首頁與詳細頁拆成獨立的模組再派。
 - 網頁版觀察：lead 已開 Netflix 用的 Chrome（`~/.cache/omniplay/nf-web/chrome/`，CDP 9336），等使用者登入。觀察項目：sa 的 3 個待觀察值、R-UXDATA 要的請求路徑與欄位名稱。觀察播放畫面時 qa 先申請 Netflix 租約。
 - 版本與順序由 pm 決定（KICKOFF-pm 的排序原則）。
+
+### lead 決定 75：真的登入資料目錄已搬移（qa 在 TD-ONEBIN-TOOLS 發現，2026-12-15）
+
+**來源：** swe-82（D1-HLS）在 02:35:44 執行 `tools/regress.sh --bin <main 的 build>`，產生 regress 基準。這個指令沒有設暫時的 `HOME`，`tools/regress.sh` 本身也不設。這個執行檔含 ac541f1 的搬移程式，所以在 02:35:45 搬移了真的目錄。lead 從各 agent 的指令紀錄查到這個時間點。
+
+**判斷：** 接受這次搬移，不還原。
+
+- 搬移的結果正確：`~/.config/nfplay` 連到 `~/.config/omniplay/netflix`，`~/.local/share/nfplay` 連到 `~/.local/share/omniplay`。qa 沒有讀內容。
+- 決定 58 本來就要在 0.4.0 rc 搬移，只是提早了。舊的 v0.3.x 執行檔經連結讀同一份資料，不受影響。
+- 還原要移動登入資料的目錄，風險比保留高。
+
+**之後：**
+
+- 真的目錄的搬移已經完成。「main 的 build 只用暫時的 `HOME`」這條限制取消。0.4.0 rc 不再需要搬移的步驟，qa 實測 rc 時確認舊路徑仍是連結就好。
+- 開發測試仍照舊用暫時的 `HOME` 與 `XDG_*`，避免動到真的登入資料（AGENTS.md 硬界線）。
+- `tools/regress.sh` 不改。

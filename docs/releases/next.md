@@ -81,7 +81,7 @@ TD-AUDIO-SWITCH-GAP ────────────────────
 | 版本 | 範圍 | 任務 |
 |---|---|---|
 | 0.3.1 | 跳轉延遲與記憶體修正（G6-SEEK 在 v0.2.0 判 Redo、REQ-BRW-062 在 v0.3.0 未通過）。v0.3.0 已是正式版，走 hotfix（`docs/workflow/release.md` 第 6 節）：修正先進 main，qa 判 Done 後 platform 開 `hotfix/v0.3.1` 並 pick | G6-SEEK-FIX2 TD-PSS-VULKAN |
-| 0.5.0 以後 | 依 `docs/multiservice/roadmap.md` 階段 2 起的順序，每個服務先做研究任務 | TD-ONEBIN-RMSHELL（移除 `nfplay` 相容外殼）。其他任務等使用者回覆訂閱的服務後，pm 排序並登錄 |
+| 0.5.0 以後 | 依 `docs/multiservice/roadmap.md` 階段 2 起的順序，每個服務先做研究任務 | TD-ONEBIN-RMSHELL（移除 `nfplay` 相容外殼）、G6-SEEK-NFLOW（Netflix 跳轉用低解析度軌）。其他任務等使用者回覆訂閱的服務後，pm 排序並登錄 |
 | 1.0.0 | 待定 | 0.3.0 驗收後決定 |
 
 - 瀏覽排在 0.3.0，不直接用 1.0.0。B0 研究可能判定部分功能不可行。1.0.0 等 0.3.0 驗收後再決定。

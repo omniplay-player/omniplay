@@ -54,6 +54,7 @@ REQ-CLI-021、022（目錄搬移）已刪除，編號不重用。lead 決定 57 
 |---|---|---|---|
 | REQ-CLI-040 | `tools/release.py` 只安裝 `nfview` 執行檔，`-rc` 連結只有 `nfview-rc`。`nfplay` 與 `nfplay-rc` 是相容外殼。 | 設 `NFPLAY_RELEASE_ROOT`（或 lead 改的名稱）到暫時目錄，執行 `release.py` 的安裝步驟。`nfview-rc` 指向新版。`nfplay` 與 `nfplay-rc` 是 shell 腳本，不是 ELF 執行檔。 | TD-ONEBIN-TOOLS |
 | REQ-CLI-041 | `tools/hooks/display_guard.py` 的 Netflix 規則比對 `nfview play <Netflix id>` 與 `nfview-rc play <Netflix id>`。公開測試內容與 `--fake` 不需要租約。`tools/nflease.py` 核准訊息的播放指令改成 `nfview play <id>`。 | hook 的單元測試至少有這些案例：`nfview play 123`、`nfview-rc play 123` 在沒有租約時擋下；`nfview play --fake`、`nfview test-play` 不需要租約，只要 `tools/headless.sh` 字首。全部通過。`nflease.py grant` 的核准訊息有 `nfview play`，沒有 `nfplay`。 | TD-ONEBIN-TOOLS |
+| REQ-CLI-043 | `tools/hooks/display_guard.py` 的 Netflix 規則也比對真實帳號的瀏覽頁：`nfview browse` 與 `nfview-rc browse` 沒有 `--fake` 時，要租約。`nfview play <id>` 的 `<id>` 是公開測試內容時，不需要租約。經過 `tools/nflease.py run --` 執行的指令放行。 | 規則測試至少有這些案例，全部通過：(1) 擋下：`nfview browse`、`nfview-rc browse`、`nfview play 123`、`nfview-rc play 123`；(2) 放行（只要 `tools/headless.sh` 字首）：`nfview browse --fake tests/fixtures/browse`、`nfview test-play`、`nfview play --fake`；(3) 放行：在 `tools/nflease.py run --` 之後的 `nfview browse` 與 `nfview play 123`。 | TD-ONEBIN-TOOLS |
 | REQ-CLI-042 | `docs/usage.md` 與 AGENTS.md 只教 `nfview`。`nfplay` 只出現在相容外殼的說明與登入資料目錄的路徑。AGENTS.md 由 coordinator 依 lead 列的行修改。 | 用 `rg -n nfplay docs/usage.md AGENTS.md` 搜尋。每 1 筆結果都是相容外殼的說明或目錄路徑。 | TD-ONEBIN-TOOLS |
 
 ## 決定紀錄
@@ -63,4 +64,5 @@ REQ-CLI-021、022（目錄搬移）已刪除，編號不重用。lead 決定 57 
 | 版本與拆分 | 0.4.0。TD-ONEBIN-LOGIN、TD-ONEBIN-SPLIT、TD-ONEBIN-TOOLS 依序做 | lead 決定 57 |
 | 指令去留 | `login` 到 nfview；mpv 的 `play`、`test-play` 移除；POC 指令到 `nfpoc`，release 不安裝 | lead 決定 57 |
 | 目錄 | 0.4.0 沿用，REQ-CLI-021、022 刪除 | lead 決定 57 |
+| 瀏覽頁的租約 | 真實帳號的 `browse`（沒有 `--fake`）與非測試內容的 `play` 都要租約，規則要有測試。這是現有的漏洞，TD-ONEBIN-TOOLS 一起修。合併前 qa 照 AGENTS.md 先申請租約 | lead 決定 57 補充 |
 | 相容外殼 | shell 腳本，`login` 轉給 nfview，其他子指令結束碼 2。移除版本由 pm 決定，lead 建議 0.5.0 | lead 決定 57 |

@@ -50,3 +50,18 @@
 | 2 其他欄位不變 | PASS | 連續跳轉時前 4 筆 `superseded=1`、`first_pts=-`，最後 1 筆有數字。`frame_ms`、`resume_ms` 照常有值 |
 
 原始資料：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc022/`（本機，沒有 commit）。
+
+## v0.3.0-rc.1 重測
+
+- **版本：** v0.3.0-rc.1（`fff5da5`）
+- **執行檔：** `~/.local/bin/nfview-rc` 與 `~/.local/bin/nfplay-rc`（`~/.local/opt/nfplay/v0.3.0-rc.1/`）
+- **執行環境：** 主 tree 的 `tools/headless.sh`，聲音送 `nfnull`。只用公開測試內容與假資料。
+- **日期：** 2026-12-14 23:03～23:05
+- **結論：** PASS（條件 1、2）。
+
+| 項目 | 結果 | 證據 |
+|---|---|---|
+| 1 `from=` 都有數字 | PASS | c1 10 行、c2 21 行，`from=-` 0 行。TD-AUDIO-SWITCH-GAP 的 c6 與 t3 也都有數字 |
+| 2 其他欄位不變 | PASS | c6 連續跳轉：前 4 筆 `superseded=1`、`first_pts=-`，第 5 筆有數字。c2 18 筆 `superseded=1` |
+
+原始資料：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc030/`（本機，沒有 commit）。腳本是上一層的 `rc030.sh` 與 `r30-*.sh`。

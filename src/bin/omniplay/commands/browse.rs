@@ -4,21 +4,23 @@
 //! every fake title plays the public Sintel test content with its subtitle tracks.
 //! Without `--fake`, the real catalog with the logged-in account (qa only). Playback then uses
 //! one `Msl` for the whole program (handshake at the first playback, on the catalog's `Site`).
-//! `--sub-bg-opacity <0-100>`: subtitle box opacity in percent (default NFVIEW_SUB_BG_OPACITY, else 0).
-//! Env: NFVIEW_UI_SCRIPT (see `browse::parse_script`), NFVIEW_SUB_LANG, NFVIEW_SUB_BG_OPACITY,
-//! NFVIEW_NO_AUDIO=1, NFVIEW_INJECT_NET_ERR (see `netinject`).
+//! `--sub-bg-opacity <0-100>`: subtitle box opacity in percent (default OMNIPLAY_SUB_BG_OPACITY, else 0).
+//! Env: OMNIPLAY_SUB_LANG, OMNIPLAY_SUB_BG_OPACITY, OMNIPLAY_NO_AUDIO=1 (the old NFVIEW_ names
+//! still work, see `userenv`); development: NFVIEW_UI_SCRIPT (see `browse::parse_script`),
+//! NFVIEW_INJECT_NET_ERR (see `netinject`).
 //! Exit code: 0 after the window closes, 1 on an error, 130 after Ctrl-C or SIGTERM.
 use super::play::{fake_config, ui_config, user_error};
 use anyhow::{anyhow, bail, Context, Result};
-use omniplay::browse::{self, FakeFail, FakeSource, Opened, Opener, Options, Source};
+use omniplay::browse::{self, FakeFail, FakeSource, Opened, Opener, Options, Service, Services, Source};
 use omniplay::catalog::Catalog;
 use omniplay::msl::{self, Cookies, Msl, Site};
+use omniplay::service::{ServiceId, TitleKey};
 use omniplay::{netflix, playreport, poster, testcontent};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-const USAGE: &str = "usage: nfview browse [--fake <dir> [--fake-delay-ms <n>] [--fake-fail <op>:<from_s>:<to_s>]...] [--cache-dir <dir>] [--sub-bg-opacity <0-100>]\n\
+const USAGE: &str = "usage: omniplay browse [--fake <dir> [--fake-delay-ms <n>] [--fake-fail <op>:<from_s>:<to_s>]...] [--cache-dir <dir>] [--sub-bg-opacity <0-100>]\n\
   --fake-fail ops: home row details seasons episodes search continue all";
 
 pub fn run(args: &[String]) -> Result<()> {
@@ -56,7 +58,7 @@ pub fn run(args: &[String]) -> Result<()> {
             // Fake posters are local files or a local test server.
             posters.allow_files = true;
             posters.allow_http = true;
-            (Arc::new(f), Arc::new(move |id| fake_open(id, opacity)))
+            (Arc::new(f), Arc::new(move |key: &TitleKey| fake_open(key, opacity)))
         }
         None => {
             if delay.is_some() || !fails.is_empty() {
@@ -68,7 +70,9 @@ pub fn run(args: &[String]) -> Result<()> {
         }
     };
     eprintln!("[browse] poster cache {}", posters.cache_dir.display());
-    let res = browse::run(src, Options { posters, title: "nfview 瀏覽".into(), opener });
+    // One service now (TD-MULTISRC): the fake catalog stands in for Netflix.
+    let services = Services::from([(ServiceId::Netflix, Service { source: src, opener })]);
+    let res = browse::run(services, Options { posters, title: "omniplay 瀏覽".into() });
     if browse::interrupt::interrupted() {
         // The window has closed and every engine is finished (CDM threads joined), so exit() is safe.
         eprintln!("interrupted");
@@ -79,19 +83,21 @@ pub fn run(args: &[String]) -> Result<()> {
 
 /// `--fake`: every title plays Sintel (public test content, no Netflix request) with its
 /// subtitle tracks. Progress reports are only written to the log.
-fn fake_open(id: u64, opacity: u8) -> Result<Opened> {
+fn fake_open(key: &TitleKey, opacity: u8) -> Result<Opened> {
+    let id = &key.id;
     eprintln!("[browse] fake play id={id}: sintel");
     let source = testcontent::sintel().source();
     let audio = source.audio.iter().map(|a| a.name.clone()).collect();
-    let cfg = fake_config(format!("nfview browse {id}"), audio, opacity);
+    let cfg = fake_config(format!("omniplay browse {id}"), audio, opacity);
     Ok(Opened { source, cfg, link: playreport::Link::fake() })
 }
 
 /// Real account: `netflix::open_title` with one `Msl` for the whole program, made at the
-/// first playback on the catalog's shared `Site`. Errors as `nfview play`.
+/// first playback on the catalog's shared `Site`. Errors as `omniplay play`.
 fn netflix_opener(cookies: Cookies, site: Arc<RwLock<Site>>, opacity: u8) -> Opener {
     let shared: Mutex<Option<Arc<Msl>>> = Mutex::new(None);
-    Arc::new(move |id| {
+    Arc::new(move |key: &TitleKey| {
+        let id = key.netflix_id().ok_or_else(|| anyhow!("無法播放這部影片。"))?;
         let msl = {
             let mut g = shared.lock().unwrap_or_else(|e| e.into_inner());
             match &*g {

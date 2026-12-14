@@ -1,9 +1,15 @@
 //! test-video [secs]: Sintel 1080p, CDM DecryptAndDecodeFrame -> wgpu window.
 //! Frames are shown on the system monotonic clock by pts. Audio sync is task G3-SYNC.
+//! Env: NFVIEW_INJECT_DECODE_ERR=<fragment no.,...> (as `test-play`, REQ-PLAY-083): the
+//! fragment is skipped and the decoder reset; `FAIL_LIMIT` in a row stop the play.
+//! A decoder error is shown for `ui::ERROR_EXIT_AFTER`, then the window closes: stderr gets
+//! `decoder error: <message>`, exit code 1 (REQ-PLAY-087).
 
 use anyhow::{anyhow, bail, Result};
 use eframe::egui;
-use omniplay::{cdm, mp4, testcontent, video_out::VideoOut};
+use omniplay::nfsource::LicenseProvider;
+use omniplay::ui::{self, ErrorExit, ErrorExitStep};
+use omniplay::{cdm, mp4, subs_render, testcontent, video_out::VideoOut};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
@@ -16,6 +22,8 @@ const REORDER: usize = 8;
 const LOOKAHEAD: usize = 1;
 /// Wait this long after the first frame before starting the clock, so the channel fills.
 const PREBUFFER: Duration = Duration::from_millis(500);
+/// Injected decode errors in a row that stop the play (same as the engine, REQ-PLAY-083).
+const FAIL_LIMIT: u32 = 3;
 
 #[derive(Default)]
 struct Stats {
@@ -27,6 +35,14 @@ struct Stats {
 
 pub fn run(args: &[String]) -> Result<()> {
     let secs: f64 = args.first().map(|s| s.parse()).transpose()?.unwrap_or(60.0);
+    let inject = match std::env::var("NFVIEW_INJECT_DECODE_ERR") {
+        Ok(v) => v.split(',').filter(|s| !s.trim().is_empty()).map(|s| s.trim().parse()).collect::<Result<Vec<u32>, _>>()?,
+        Err(_) => Vec::new(),
+    };
+    if !inject.is_empty() {
+        eprintln!("[test-video] injecting decode errors at video fragments {inject:?}");
+    }
+    let error: Arc<Mutex<Option<String>>> = Arc::default();
     let (tx, rx) = mpsc::sync_channel::<cdm::VideoFrame>(REORDER);
     let starved = Arc::new(AtomicBool::new(false));
     let stop = Arc::new(AtomicBool::new(false));
@@ -34,17 +50,19 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut decoder = None;
 
     let opts = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title("nfview test-video").with_inner_size([1280.0, 720.0]),
+        viewport: egui::ViewportBuilder::default().with_title("omniplay test-video").with_inner_size([1280.0, 720.0]),
         ..Default::default()
     };
     let res = eframe::run_native(
-        "nfview",
+        "omniplay",
         opts,
         Box::new(|cc| {
             let rs = cc.wgpu_render_state.as_ref().ok_or_else(|| anyhow!("wgpu backend not available"))?;
-            let (ctx, st, sp) = (cc.egui_ctx.clone(), starved.clone(), stop.clone());
+            // The error message is Chinese (CJK font mapped, not read: G4-FONTMEM).
+            subs_render::install_fonts(&cc.egui_ctx);
+            let (ctx, st, sp, err) = (cc.egui_ctx.clone(), starved.clone(), stop.clone(), error.clone());
             decoder = Some(std::thread::spawn(move || {
-                let r = decode(tx, ctx.clone(), st, sp);
+                let r = decode(tx, ctx.clone(), st, sp, inject, err);
                 // tx is dropped now; wake the UI so it sees the end (or the error) at once.
                 ctx.request_repaint();
                 r
@@ -59,6 +77,8 @@ pub fn run(args: &[String]) -> Result<()> {
                 limit_us: (secs * 1e6) as i64,
                 starved,
                 stats: stats.clone(),
+                error: error.clone(),
+                error_exit: ErrorExit::new(true),
             }))
         }),
     );
@@ -87,19 +107,34 @@ pub fn run(args: &[String]) -> Result<()> {
 
 /// Decoder thread. The whole CDM lives here (CDM objects do not cross threads).
 /// Returns when the stream ends, `stop` is set, or the UI drops the receiver.
-fn decode(tx: SyncSender<cdm::VideoFrame>, ctx: egui::Context, starved: Arc<AtomicBool>, stop: Arc<AtomicBool>) -> Result<()> {
+/// An error is printed and put in `error` before `tx` is dropped, so the UI shows it
+/// instead of closing at the end of the frames.
+fn decode(tx: SyncSender<cdm::VideoFrame>, ctx: egui::Context, starved: Arc<AtomicBool>, stop: Arc<AtomicBool>, inject: Vec<u32>, error: Arc<Mutex<Option<String>>>) -> Result<()> {
+    let r = decode_with(&tx, ctx, starved, stop, &inject);
+    if let Err(e) = &r {
+        *error.lock().unwrap() = Some(format!("{e:#}"));
+    }
+    drop(tx);
+    r.map_err(|_| anyhow!("decoder failed (cause printed above)"))
+}
+
+fn decode_with(tx: &SyncSender<cdm::VideoFrame>, ctx: egui::Context, starved: Arc<AtomicBool>, stop: Arc<AtomicBool>, inject: &[u32]) -> Result<()> {
     let mut c = cdm::Cdm::load(omniplay::DEFAULT_CDM, &omniplay::storage_dir())?;
-    let r = stream(&mut c, tx, ctx, starved, stop);
+    let r = testcontent::license(&mut c).and_then(|()| {
+        let r = stream(&mut c, tx, ctx, starved, stop, inject);
+        // License end, as the engine logs it (REQ-PLAY-090; the proxy has no release request).
+        testcontent::ProxyLicense.release();
+        r
+    });
     // Print before the Cdm is destroyed, so the cause is on stderr even if destroy crashes.
     if let Err(e) = &r {
         eprintln!("decoder error: {e:#}");
     }
     drop(c);
-    r.map_err(|_| anyhow!("decoder failed (cause printed above)"))
+    r
 }
 
-fn stream(c: &mut cdm::Cdm, tx: SyncSender<cdm::VideoFrame>, ctx: egui::Context, starved: Arc<AtomicBool>, stop: Arc<AtomicBool>) -> Result<()> {
-    testcontent::license(c)?;
+fn stream(c: &mut cdm::Cdm, tx: &SyncSender<cdm::VideoFrame>, ctx: egui::Context, starved: Arc<AtomicBool>, stop: Arc<AtomicBool>, inject: &[u32]) -> Result<()> {
     // Read timeout: a stalled network must not block join() after the window closes.
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(10))
@@ -119,6 +154,8 @@ fn stream(c: &mut cdm::Cdm, tx: SyncSender<cdm::VideoFrame>, ctx: egui::Context,
         true
     };
     let mut info: Option<mp4::VideoInfo> = None;
+    // Fragment number (from 1, as the engine counts) and injected errors in a row.
+    let (mut seq, mut fails_in_row, mut errors) = (0u32, 0u32, 0u32);
     while let Some(mut b) = mp4::read_box(&mut r)? {
         match &b[4..8] {
             b"moov" => {
@@ -132,6 +169,18 @@ fn stream(c: &mut cdm::Cdm, tx: SyncSender<cdm::VideoFrame>, ctx: egui::Context,
                 let moof_end = b.len();
                 let Some(mdat) = mp4::read_box(&mut r)? else { bail!("moof without mdat") };
                 b.extend_from_slice(&mdat);
+                seq += 1;
+                if inject.contains(&seq) {
+                    errors += 1;
+                    fails_in_row += 1;
+                    c.reset_decoder(cdm::StreamType::Video);
+                    eprintln!("[test-video] video fragment {seq}: injected decode error (NFVIEW_INJECT_DECODE_ERR); fragment skipped, decoder reset (decode errors={errors}, in a row={fails_in_row})");
+                    if fails_in_row >= FAIL_LIMIT {
+                        bail!("影片連續 {FAIL_LIMIT} 個片段解碼失敗，已停止播放。請關閉視窗後重新播放；如果一直發生，請回報問題。");
+                    }
+                    continue;
+                }
+                fails_in_row = 0;
                 let vi = info.as_ref().ok_or_else(|| anyhow!("moof before moov"))?;
                 let ts_scale = vi.timescale.max(1) as i64;
                 let (param_sets, len_size) = mp4::avcc_annexb(&vi.avcc);
@@ -198,6 +247,10 @@ struct App {
     limit_us: i64,
     starved: Arc<AtomicBool>,
     stats: Arc<Mutex<Stats>>,
+    /// The decoder's error message, set before it drops the sender.
+    error: Arc<Mutex<Option<String>>>,
+    /// Close the window `ui::ERROR_EXIT_AFTER` after the error is shown (REQ-PLAY-087).
+    error_exit: ErrorExit,
 }
 
 impl App {
@@ -281,6 +334,22 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        let error = self.error.lock().unwrap().clone();
+        if let Some(msg) = error {
+            // Stopped on an error: the last frame and the message, then close.
+            self.video.paint(ui);
+            ui::draw_message(ui, &msg);
+            match self.error_exit.poll(Instant::now()) {
+                ErrorExitStep::Wait(d) => ctx.request_repaint_after(d),
+                _ => {
+                    if self.error_exit.first_close() {
+                        eprintln!("[test-video] closing after the decoder error");
+                    }
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+            return;
+        }
         match self.advance(frame, &ctx) {
             Some(d) => ctx.request_repaint_after(d),
             None if !self.done => {

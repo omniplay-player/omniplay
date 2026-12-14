@@ -21,7 +21,7 @@
 | `role:<角色>` | 目前負責的角色（lead、pm、sa、triage、platform、qa、swe、review） |
 | `status:<狀態>` | `pending`、`in-progress`、`review`、`merged`、`done`、`redo` |
 | `agent:hold` | 先不派工。`tools/patrol.py` 不把這個任務算成 Pending |
-| `agent:urgent` | 急單，lead 先派。有開著的急單時，swe 上限從 3 個加到 4 個 |
+| `agent:urgent` | 急單，lead 先派。有開著的急單時，swe 上限從 4 個加到 5 個 |
 | `agent:await-user` | 要使用者回答或驗收。coordinator 巡查時列出，轉給使用者。使用者回覆後，coordinator 移除這個 label |
 
 `agent:*` 參考 issue-herdr（Moirai）的同名 label。這裡沒有服務在看 label，只有 `tools/patrol.py` 與 lead 讀它。
@@ -50,6 +50,10 @@ tools/issue.py merge <PR> [--force]
   2. 在 `../wt/platform-merge` 把 PR 分支合併到最新的 `origin/main`，執行 `cargo build --release --locked`、`cargo test --release --locked`、`cargo clippy --release --locked --all-targets -- -D warnings`（lead 決定 50）。
   3. 通過後在主 tree 執行 `git merge --no-ff`，合併訊息是 `Merge branch '<TaskID>'`（`tools/release.py` 依這個格式找任務），再 push main。
   4. GitHub 看到 PR 的 commit 已在 main，就把 PR 標成已合併。`merge` 關閉對應的 issue，改成 `status:merged`、`role:qa`。
+  - 合併後 platform 刪除 swe 的 worktree（分支保留），也刪除該 swe 的 scratchpad 內的 build 輸出（lead 要求，2026-12-15，`/tmp` 是 32G 的 tmpfs）：
+    - 位置：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-wt-<TaskID>-swe-N-netflix-linux-poc/`。
+    - 刪除：暫存 build 目錄（`target/`、整份原始碼的 build 目錄）與 ELF 執行檔。log 與結果檔保留。
+    - 刪除前確認沒有程序在用（`/proc/*/cwd`、`/proc/*/exe`），用 `du -sh` 記錄大小，用絕對路徑執行 `rm`。
   - 本版還沒切線時，`merge` 只接受 `docs/releases/next.md` 的目標任務。其他任務要等切線，或加 `--force`（lead 決定）。
 
 ## 角色的寫法

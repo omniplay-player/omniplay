@@ -141,6 +141,7 @@ v0.2.0 不做「重試」按鈕。需求拆成 2 條，按鈕另開任務 G7-RET
 
 - 0.3.0 不等 G6-SEEK-FIX2。TD-PSS-BUDGET、TD-SEEK-LATENCY 合併後就切線。
 - G6-SEEK-FIX2 照 lead 決定 64 做。修正先合併到 main，再 pick 到 `release/v0.3.0`，出 v0.3.1。main 上的修正也進 0.4.0。
+  - 更正（2026-12-15）：v0.3.0 出正式版後，v0.3.0 已是正式版，改走 hotfix（`docs/workflow/release.md` 第 6 節）：main 上 qa 判 Done 後，platform 從 v0.3.0 開 `hotfix/v0.3.1` 再 pick（lead，issue #107）。
 - 理由：
   1. 方案 A 是中等改動，第 1 步的關卡也可能讓做法重定。0.3.0 等它，時間無法估計。
   2. 0.4.0 已有 7 個 review PASS 的 PR 等 0.3.0 切線，包括 TD-RENAME-CRATE。CRATE 合併前，TD-MULTISRC、D1-HLS 都不能派。
@@ -161,3 +162,32 @@ v0.2.0 不做「重試」按鈕。需求拆成 2 條，按鈕另開任務 G7-RET
 - `docs/multiservice/roadmap.md`：第 2 節例外改成「排第 1」，3.2 節 YouTube 移到第 1 列，其他服務順延 1 名。第 5 節「移到最後（YouTube 之前）」刪掉括號。
 - 研究任務 R-youtube 登錄在 backlog，下一個空出的 swe 名額優先給它。
 - REQ-CLR（沒有加密內容的 libav 路徑）的第 1 個里程碑，暫定從 Tubi 改成 YouTube 的一般影片。R-youtube 確認後通知 sa。
+
+### pm 決定：UX-FLOW 的登錄與排序原則（使用者新需求，coordinator 轉達，2026-12-15）
+
+- 使用者要求：播放器與選片畫面的操作流程完整參考服務網頁版的 UI/UX。
+- 登錄 UX-FLOW 做追蹤。sa 寫差異清單與 REQ，lead 拆任務，pm 排序與排版本。
+- 排序原則：
+  1. 使用者回報、影響基本操作的項目先做：返回、下一集、播放中的控制列。
+  2. 體驗改善的項目後做：跳過片頭、首頁各排的瀏覽方式。
+  3. 設定檔選擇沿用 P1、P2，不另外開任務。
+- DEF-PLAY-BACK 併入 UX-FLOW，當第 1 個子任務。它的 v0.3.1 hotfix 計畫不變。
+- 界線：只參考流程與互動模式。REQ-BRW-072（介面不放服務品牌）不變。
+- 版本：等 lead 拆完任務再排。0.4.0 範圍已大，基本操作的項目考慮 0.4.0，其他排 0.5.0。
+
+### pm 決定：G6-SEEK-FIX2 附例外判定 Done（issue #107，2026-12-15）
+
+- qa 結果 FAIL：fragment 開頭的目標有 3 筆 `resume_ms` 或 `frame_ms` 超過 1000 ms（1139、1221、1336 ms）。
+- 判定 Done，理由：
+  1. 3 筆的時間都花在測試內容主機的第一個位元組（`v_ttfb` 1049.7～1125.1 ms）。收到資料到第一個畫面只要 20～200 ms。
+  2. 同一個目標的其他樣本 `v_ttfb` 是 231.9～574.6 ms。延遲來自主機，不是播放器。
+  3. 本任務的目標是縮小第 1 個片段。片段已從 1.7～2.0 MB 降到 0.3～0.5 MB。
+  4. 非 fragment 開頭的 14 筆都 ≤ 3000 ms。
+- lead 的技術判斷（issue #107）：不是程式的問題，再改程式也縮短不了主機的回應時間，建議接受。
+- 驗收方式改變（pm 決定，採用 lead 建議）：
+  1. 跳轉上限的判定值改成 `resume_ms - v_ttfb`（暫停中是 `frame_ms - v_ttfb`）。上限 1000 ms、3000 ms 不變。
+  2. qa 報告照舊列出原始的 `resume_ms`、`frame_ms` 與 `v_ttfb`。
+  3. 請 sa 修改 `docs/requirements/player.md` 條目格式第 27 行。
+- 依新的判定值，3 筆都 ≤ 1000 ms。lead 修正後的判定值是 `resume_ms - (v_ttfb - v_req)`（sa c331d3c），qa 補記的結果是 90.6、104.1、211.6 ms。changelog 不列進「未通過驗收」，改在「測試與量測」寫明判定方式的改變。
+- 條件 2、5 只有 1 次有效樣本。pm 接受，不補量。
+

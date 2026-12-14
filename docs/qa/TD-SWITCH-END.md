@@ -30,3 +30,20 @@
 ## 原始資料
 
 `/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/bset.log` 與同目錄的 `bset/`（本機，沒有 commit）。
+
+## v0.3.0-rc.1 重測
+
+- **版本：** v0.3.0-rc.1（`fff5da5`）
+- **執行檔：** `~/.local/bin/nfview-rc` 與 `~/.local/bin/nfplay-rc`（`~/.local/opt/nfplay/v0.3.0-rc.1/`）
+- **執行環境：** 主 tree 的 `tools/headless.sh`，聲音送 `nfnull`。只用公開測試內容與假資料。
+- **日期：** 2026-12-14 22:56～22:58
+- **結論：** PASS（條件 2、3）。條件 1、4 是原始碼項目，rc build log 的 `cargo test` 是 lib 265 passed。
+
+| 項目 | 結果 | 證據 |
+|---|---|---|
+| 2 e1（片尾後切換） | PASS | `es`：`resume_ms=855 gap_ms=855`，`done 855 ms after the call`。跳回 10 s 後 stats 是 `track=es` |
+| 2 e2（片尾前 2 s） | PASS | 2 次都是 `resume_ms=960 gap_ms=0`，跳回 10 s 後 `track=es` |
+| 2 e3（`fr` 後 `de`） | PASS | `fr` `superseded=1`。`de`：`resume_ms=1002 gap_ms=591`，`at end` |
+| 3 TD-AUDIO-SWITCH-GAP 回歸 | PASS | 見 `docs/qa/TD-AUDIO-SWITCH-GAP.md` 的 v0.3.0-rc.1 一節 |
+
+原始資料：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc030/`（本機，沒有 commit）。腳本是上一層的 `rc030.sh` 與 `r30-*.sh`。

@@ -64,6 +64,8 @@ pub const SUB_FILE_MAX: u64 = 10 << 20;
 /// Neutral colours only (REQ-PLAY-115): dark grey bar, white text, light grey accent.
 const BAR_BG: Color32 = Color32::from_rgba_premultiplied(20, 20, 20, 225);
 const ACCENT: Color32 = Color32::from_gray(225);
+/// Back button under the mouse.
+const BACK_HOVER: Color32 = Color32::from_rgba_premultiplied(60, 60, 60, 235);
 const TRACK_BG: Color32 = Color32::from_gray(90);
 
 /// Where a subtitle track is read from.
@@ -71,6 +73,8 @@ const TRACK_BG: Color32 = Color32::from_gray(90);
 pub enum SubSrc {
     Url(String),
     File(PathBuf),
+    /// HLS WebVTT segment URLs in order, merged in memory (`hls::subtitle_text`, D1-HLS).
+    Segments(Vec<String>),
 }
 
 /// One subtitle language in the subtitle menu.
@@ -100,6 +104,58 @@ pub struct Config {
     /// Public test content (`testcontent`, e.g. Sintel). Only then may a test screenshot
     /// (`shot`) save the decoded picture; false for a Netflix title.
     pub test_content: bool,
+    /// Close the window `ERROR_EXIT_AFTER` after the engine stops on an error (REQ-PLAY-087).
+    /// True for the `test-*` commands; false for `play` and `browse`: the message stays until
+    /// the user closes the window.
+    pub exit_on_error: bool,
+}
+
+/// `Config::exit_on_error`: the error message stays this long, then the window closes.
+pub const ERROR_EXIT_AFTER: Duration = Duration::from_secs(3);
+
+/// What `ErrorExit::poll` asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErrorExitStep {
+    /// Nothing to do (no error, or `exit_on_error` is off).
+    Stay,
+    /// The message is shown; repaint after this time.
+    Wait(Duration),
+    /// The time is over: close the window now.
+    Close,
+}
+
+/// The close after an error of `Config::exit_on_error`.
+#[derive(Clone, Copy, Debug)]
+pub struct ErrorExit {
+    on: bool,
+    /// The error was first seen.
+    since: Option<Instant>,
+    /// `poll` returned `Close` before (the close is logged once).
+    closing: bool,
+}
+
+impl ErrorExit {
+    pub fn new(on: bool) -> Self {
+        ErrorExit { on, since: None, closing: false }
+    }
+
+    /// True only the first time: log the close once (the close command is sent on each pass
+    /// until the window is gone).
+    pub fn first_close(&mut self) -> bool {
+        !std::mem::replace(&mut self.closing, true)
+    }
+
+    /// Call on each pass while the error message is shown.
+    pub fn poll(&mut self, now: Instant) -> ErrorExitStep {
+        if !self.on {
+            return ErrorExitStep::Stay;
+        }
+        let since = *self.since.get_or_insert(now);
+        match (since + ERROR_EXIT_AFTER).checked_duration_since(now) {
+            Some(d) if !d.is_zero() => ErrorExitStep::Wait(d),
+            _ => ErrorExitStep::Close,
+        }
+    }
 }
 
 /// Open the playback window and run until it closes (window closed, `Q`, end of play).
@@ -120,7 +176,7 @@ pub fn run(view: View, cfg: Config) -> Result<()> {
     let mut view = Some(view);
     let mut cfg = Some(cfg);
     eframe::run_native(
-        "nfview",
+        "omniplay",
         opts,
         Box::new(|cc| {
             let rs = cc.wgpu_render_state.as_ref().ok_or_else(|| anyhow!("wgpu backend not available"))?;
@@ -335,6 +391,8 @@ pub struct Player {
     report: Option<PlayReport>,
     /// User seeks so far, for `report`.
     seeks: u64,
+    /// `Config::exit_on_error`.
+    error_exit: ErrorExit,
 }
 
 impl Player {
@@ -404,6 +462,7 @@ impl Player {
             closed_fs: false,
             report: None,
             seeks: 0,
+            error_exit: ErrorExit::new(cfg.exit_on_error),
         };
         let tracks = p.view.audio_tracks();
         p.title_audio = if tracks.is_empty() { cfg.audio } else { tracks };
@@ -1067,7 +1126,16 @@ impl Player {
 
     // ---- drawing ----
 
-    fn draw_bar(&mut self, ui: &mut egui::Ui, bar: Rect) {
+    /// The control bar, and the back button at `back` (embedded player).
+    fn draw_bar(&mut self, ui: &mut egui::Ui, bar: Rect, back: Option<Rect>) {
+        let mut rects: Vec<(&str, Rect)> = Vec::new();
+        if let Some(r) = back {
+            rects.push(("back", r));
+            if draw_back(ui, r).clicked() {
+                // Leaves fullscreen first; the browse page then releases the license.
+                self.close("button");
+            }
+        }
         let painter = ui.painter().clone();
         painter.rect_filled(bar, 0.0, BAR_BG);
         // Absorb clicks on the empty bar so they do not reach the video.
@@ -1112,7 +1180,6 @@ impl Player {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(Layout::left_to_right(Align::Center)));
         let ui = &mut child;
         let btn = |ui: &mut egui::Ui, text: &str, w: f32| ui.add(egui::Button::new(egui::RichText::new(text).size(18.0)).min_size(Vec2::new(w, 30.0)));
-        let mut rects: Vec<(&str, Rect)> = Vec::new();
 
         let paused = self.view.is_paused();
         let play = if self.view.ended() {
@@ -1285,12 +1352,42 @@ impl Player {
     }
 
     fn draw_error(&self, ui: &egui::Ui, msg: &str) {
-        let area = ui.max_rect();
-        let galley = ui.painter().layout(msg.to_string(), FontId::proportional(22.0), Color32::WHITE, area.width() * 0.8);
-        let rect = Rect::from_center_size(area.center(), galley.size() + Vec2::new(32.0, 24.0));
-        ui.painter().rect_filled(rect, 8.0, Color32::from_black_alpha(200));
-        ui.painter().galley(rect.min + Vec2::new(16.0, 12.0), galley, Color32::WHITE);
+        draw_message(ui, msg);
     }
+
+    /// `Config::exit_on_error`: close the window `ERROR_EXIT_AFTER` after the error is shown
+    /// (REQ-PLAY-087). The caller then finishes the engine (license end, REQ-PLAY-090).
+    fn exit_after_error(&mut self, now: Instant) {
+        let first = self.error_exit.since.is_none();
+        match self.error_exit.poll(now) {
+            ErrorExitStep::Stay => {}
+            ErrorExitStep::Wait(d) => {
+                if first {
+                    eprintln!("[ui] t={:.3} playback error shown; closing in {} s (exit_on_error)", self.secs(now), ERROR_EXIT_AFTER.as_secs());
+                }
+                self.ctx.request_repaint_after(d);
+            }
+            ErrorExitStep::Close => {
+                if self.error_exit.first_close() {
+                    eprintln!("[ui] t={:.3} closing after the playback error (exit_on_error)", self.secs(now));
+                }
+                if self.embedded {
+                    self.close("error");
+                } else {
+                    self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+    }
+}
+
+/// A message box in the middle of `ui` (error messages on the video).
+pub fn draw_message(ui: &egui::Ui, msg: &str) {
+    let area = ui.max_rect();
+    let galley = ui.painter().layout(msg.to_string(), FontId::proportional(22.0), Color32::WHITE, area.width() * 0.8);
+    let rect = Rect::from_center_size(area.center(), galley.size() + Vec2::new(32.0, 24.0));
+    ui.painter().rect_filled(rect, 8.0, Color32::from_black_alpha(200));
+    ui.painter().galley(rect.min + Vec2::new(16.0, 12.0), galley, Color32::WHITE);
 }
 
 /// Background of the playback screen.
@@ -1404,6 +1501,7 @@ impl Player {
             if let Some((at, _)) = self.script.front() {
                 self.ctx.request_repaint_after((self.t0 + *at).saturating_duration_since(now));
             }
+            self.exit_after_error(now);
             return;
         }
         let vrect = self.video.video_rect(area);
@@ -1448,13 +1546,15 @@ impl Player {
             self.ctx.set_cursor_icon(CursorIcon::None);
         }
         let bar = Rect::from_min_max(Pos2::new(area.left(), area.bottom() - BAR_HEIGHT), area.max);
+        // Back button, top left (REQ-BRW-024): only in the browse window, shown with the bar.
+        let back = self.embedded.then(|| back_rect(ui, area));
 
         // Video area: single click = pause (after the double-click wait), double click = fullscreen.
         let video_resp = ui.interact(area, Id::unique("video"), Sense::click());
         let pressed = self.ctx.input(|i| i.pointer.primary_pressed());
         let press_pos = self.ctx.input(|i| i.pointer.interact_pos());
         if pressed && video_resp.hovered() {
-            let in_bar = show_bar && press_pos.is_some_and(|p| bar.contains(p));
+            let in_bar = show_bar && press_pos.is_some_and(|p| bar.contains(p) || back.is_some_and(|b| b.contains(p)));
             let in_menu = press_pos.is_some_and(|p| self.menu_rect.is_some_and(|r| r.contains(p)));
             if self.menu.is_some() && !in_bar && !in_menu {
                 self.close_menu("click-outside");
@@ -1480,7 +1580,7 @@ impl Player {
         }
 
         if show_bar {
-            self.draw_bar(ui, bar);
+            self.draw_bar(ui, bar, back);
         } else {
             self.drag = None;
         }
@@ -1599,7 +1699,7 @@ pub fn run_retry(first: Session, since: Instant, r: Retry) -> Result<()> {
     };
     let mut init = Some((first, r));
     let res = eframe::run_native(
-        "nfview",
+        "omniplay",
         opts,
         Box::new(|cc| {
             let (first, r) = init.take().expect("app created once");
@@ -1648,7 +1748,8 @@ impl Retrying {
             finish(s.engine, "cancel");
         };
         let wake = self.ctx.clone();
-        let req = crate::browse::PlayReq { id: self.r.id, title: self.r.id };
+        let key = crate::service::TitleKey::netflix(self.r.id);
+        let req = crate::browse::PlayReq { id: key.clone(), title: key };
         match Starter::spawn(req, now, work, orphan, Arc::new(move || wake.request_repaint())) {
             Ok(s) => self.stage = Stage::Starting(s, script),
             Err(m) => self.fail(m, script),
@@ -1838,6 +1939,44 @@ impl FsRestore {
     }
 }
 
+/// Text of the back button (REQ-BRW-024): the keys that do the same.
+const BACK_TEXT: &str = "返回（Esc、Q）";
+/// Back button: margin from the top left corner, height, padding, room for the arrow.
+const BACK_MARGIN: f32 = 16.0;
+const BACK_HEIGHT: f32 = 40.0;
+const BACK_PAD: f32 = 12.0;
+const BACK_ARROW: f32 = 22.0;
+
+fn back_galley(ui: &egui::Ui) -> std::sync::Arc<egui::Galley> {
+    ui.painter().layout_no_wrap(BACK_TEXT.to_string(), FontId::proportional(18.0), Color32::WHITE)
+}
+
+/// Back button rectangle in the playback area `area`: top left, sized to its text.
+fn back_rect(ui: &egui::Ui, area: Rect) -> Rect {
+    let w = BACK_PAD + BACK_ARROW + back_galley(ui).size().x + BACK_PAD;
+    Rect::from_min_size(area.min + Vec2::splat(BACK_MARGIN), Vec2::new(w, BACK_HEIGHT))
+}
+
+/// The back button at `r`: left arrow and `BACK_TEXT`, white on the bar color (text and a
+/// neutral icon only).
+fn draw_back(ui: &mut egui::Ui, r: Rect) -> egui::Response {
+    let resp = ui.interact(r, Id::unique("play-back"), Sense::click());
+    let p = ui.painter();
+    p.rect_filled(r, 6.0, if resp.hovered() { BACK_HOVER } else { BAR_BG });
+    let c = Pos2::new(r.left() + BACK_PAD + BACK_ARROW / 2.0 - 2.0, r.center().y);
+    let s = Stroke::new(2.0, Color32::WHITE);
+    p.line_segment([Pos2::new(c.x - 7.0, c.y), Pos2::new(c.x + 7.0, c.y)], s);
+    p.line_segment([Pos2::new(c.x - 7.0, c.y), Pos2::new(c.x - 1.0, c.y - 6.0)], s);
+    p.line_segment([Pos2::new(c.x - 7.0, c.y), Pos2::new(c.x - 1.0, c.y + 6.0)], s);
+    let g = back_galley(ui);
+    let at = Pos2::new(r.left() + BACK_PAD + BACK_ARROW, r.center().y - g.size().y / 2.0);
+    p.galley(at, g, Color32::WHITE);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    resp
+}
+
 #[derive(Clone, Copy)]
 enum Icon {
     Play,
@@ -1911,6 +2050,7 @@ fn load_sub(src: &SubSrc) -> Result<subs::Track> {
             .into_string()
             .map_err(|e| anyhow!("{}", crate::seek_index::read_error(&e)))?,
         SubSrc::File(p) => read_sub_file(p)?,
+        SubSrc::Segments(u) => crate::hls::subtitle_text(u)?,
     };
     subs::parse(&text)
 }
@@ -2255,6 +2395,26 @@ mod tests {
             assert_eq!(c.map.len(), SUB_CACHE_MAX);
             assert!(keep.iter().all(|&k| c.contains(k)), "kept tracks stay");
             assert!(c.contains(i), "the new track stays");
+        }
+    }
+
+    /// `exit_on_error` true: wait `ERROR_EXIT_AFTER` from the first poll, then close
+    /// (REQ-PLAY-087). False: never close (`play`, `browse`).
+    #[test]
+    fn error_exit_closes_after_three_seconds_only_when_on() {
+        let t = Instant::now();
+        let mut on = ErrorExit::new(true);
+        assert_eq!(on.poll(t), ErrorExitStep::Wait(ERROR_EXIT_AFTER));
+        assert_eq!(on.poll(t + Duration::from_secs(1)), ErrorExitStep::Wait(Duration::from_secs(2)));
+        assert_eq!(on.poll(t + ERROR_EXIT_AFTER), ErrorExitStep::Close);
+        assert_eq!(on.poll(t + Duration::from_secs(10)), ErrorExitStep::Close);
+        assert!(on.first_close());
+        assert!(!on.first_close());
+        assert!(ERROR_EXIT_AFTER <= Duration::from_secs(5), "REQ-PLAY-087: exit within 5 s");
+
+        let mut off = ErrorExit::new(false);
+        for s in [0, 3, 30, 3600] {
+            assert_eq!(off.poll(t + Duration::from_secs(s)), ErrorExitStep::Stay);
         }
     }
 

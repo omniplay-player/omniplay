@@ -1,9 +1,9 @@
-//! `nfplay login` and `nfplay play <id|url>`.
+//! Netflix web client: login (`nfview login netflix`), manifest and license through MSL,
+//! the engine's license provider (`NetflixLicense`), and `nfpoc probe`.
 
 use crate::cdm::{self, Cdm};
 use crate::msl::{self, Cookies, Msl, Site};
 use crate::nfsource;
-use crate::player;
 use anyhow::{anyhow, bail, Context, Result};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
@@ -31,7 +31,8 @@ const PREINIT_PSSH: &str = "AAAANHBzc2gAAAAA7e+LqXnWSs6jyCfc1R0h7QAAABQIARIQAAAA
 
 pub fn login() -> Result<()> {
     eprintln!("Paste cookie values from Chrome (DevTools > Application > Cookies > https://www.netflix.com).");
-    eprintln!("Input is hidden. Values are stored only in ~/.config/nfplay/cookies.json (mode 600).");
+    let cookies = msl::config_dir().join("cookies.json");
+    eprintln!("Input is hidden. Values are stored only in {} (mode 600).", cookies.display());
     let a = rpassword::prompt_password("NetflixId: ")?;
     let b = rpassword::prompt_password("SecureNetflixId: ")?;
     let c = rpassword::prompt_password("nfvdid (optional, Enter to skip): ")?;
@@ -42,7 +43,7 @@ pub fn login() -> Result<()> {
     if !c.trim().is_empty() {
         v["nfvdid"] = json!(c.trim());
     }
-    msl::write_private(&msl::config_dir().join("cookies.json"), v.to_string().as_bytes())?;
+    msl::write_private(&cookies, v.to_string().as_bytes())?;
     // Verify the cookies against the website (no MSL yet).
     let site = Site::fetch(&Cookies::load()?)?;
     eprintln!("OK: cookies accepted by netflix.com (ESN prefix {}).", site.esn.split('-').take(2).collect::<Vec<_>>().join("-"));
@@ -64,18 +65,9 @@ pub fn parse_id(arg: &str) -> Result<u64> {
     digits.parse().with_context(|| format!("no numeric title id in {arg:?}"))
 }
 
-#[cfg_attr(test, derive(Debug, PartialEq))]
-struct Prepared {
-    subs: Option<String>,
-    video: String,
-    fps: (u32, u32),
-    audio: String,
-    title: String,
-}
-
-/// Pick the streams for `play`/`probe` from the parsed manifest (`nfsource`), and the two
-/// stderr lines qa compares: `video ... | audio ...` and `subtitles <lang>: found|not available`.
-fn prepare(m: &Value, max_h: Option<u32>, want: &str) -> Result<(Prepared, [String; 2])> {
+/// Pick the streams for `probe` from the parsed manifest (`nfsource`): the video URL, and the
+/// two stderr lines qa compares: `video ... | audio ...` and `subtitles <lang>: found|not available`.
+fn prepare(m: &Value, max_h: Option<u32>, want: &str) -> Result<(String, [String; 2])> {
     let t = nfsource::from_manifest(m, max_h)?;
     let (v, a) = (&t.video, &t.audio[t.default_audio]);
     let l1 = format!(
@@ -83,22 +75,21 @@ fn prepare(m: &Value, max_h: Option<u32>, want: &str) -> Result<(Prepared, [Stri
         v.stream.profile, v.width, v.height, v.stream.bitrate_kbps, a.lang, a.stream.profile, a.stream.bitrate_kbps
     );
     // Subtitles: WebVTT (not encrypted), first non-forced track in the wanted language.
-    let subs = t.texts.iter().find(|x| !x.forced && x.lang == want).map(|x| x.url.clone());
-    let l2 = format!("subtitles {want}: {}", if subs.is_some() { "found" } else { "not available" });
-    let p = Prepared { subs, video: v.stream.url.clone(), fps: v.fps, audio: a.stream.url.clone(), title: t.movie_id.to_string() };
-    Ok((p, [l1, l2]))
+    let subs = t.texts.iter().any(|x| !x.forced && x.lang == want);
+    let l2 = format!("subtitles {want}: {}", if subs { "found" } else { "not available" });
+    Ok((v.stream.url.clone(), [l1, l2]))
 }
 
-/// Highest-resolution H.264 video (decoded inside the CDM, at most NFPLAY_MAX_HEIGHT),
-/// native audio, subtitles in NFPLAY_SUB_LANG (default zh-Hant).
-fn pick_streams(m: &Value) -> Result<Prepared> {
+/// URL of the highest-resolution H.264 video (at most NFPLAY_MAX_HEIGHT). Prints the chosen
+/// video and native audio, and whether subtitles in NFPLAY_SUB_LANG (default zh-Hant) exist.
+fn pick_streams(m: &Value) -> Result<String> {
     let max_h = std::env::var("NFPLAY_MAX_HEIGHT").ok().and_then(|v| v.parse().ok());
     let want = std::env::var("NFPLAY_SUB_LANG").unwrap_or_else(|_| "zh-Hant".into());
-    let (p, lines) = prepare(m, max_h, &want)?;
+    let (video, lines) = prepare(m, max_h, &want)?;
     for l in lines {
         eprintln!("{l}");
     }
-    Ok(p)
+    Ok(video)
 }
 
 struct Release {
@@ -132,7 +123,6 @@ fn report_release(res: Result<()>, after_error: bool) {
 /// A license the server has issued, from `msl.license` until it is handed on (`keep`) or
 /// released (`release`). Dropped in any other way (an error path), it sends the release.
 /// Each way takes the link out first, so one license is released at most once (E123).
-/// `LICENSE_HELD` is set while a link is held here.
 struct PendingRelease<F: Fn(&Release) -> Result<()>> {
     link: Option<Release>,
     send: F,
@@ -140,9 +130,6 @@ struct PendingRelease<F: Fn(&Release) -> Result<()>> {
 
 impl<F: Fn(&Release) -> Result<()>> PendingRelease<F> {
     fn new(link: Option<Release>, send: F) -> Self {
-        if link.is_some() {
-            player::set_license_held(true);
-        }
         PendingRelease { link, send }
     }
 
@@ -154,9 +141,7 @@ impl<F: Fn(&Release) -> Result<()>> PendingRelease<F> {
     /// Release now. `None`: the license has no release link.
     fn release(mut self) -> Option<Result<()>> {
         let r = self.link.take()?;
-        let res = (self.send)(&r);
-        player::set_license_held(false);
-        Some(res)
+        Some((self.send)(&r))
     }
 }
 
@@ -164,7 +149,6 @@ impl<F: Fn(&Release) -> Result<()>> Drop for PendingRelease<F> {
     fn drop(&mut self) {
         if let Some(r) = self.link.take() {
             report_release((self.send)(&r), true);
-            player::set_license_held(false);
         }
     }
 }
@@ -268,103 +252,6 @@ fn negotiate(c: &mut Cdm, msl: &Msl, id: u64) -> Result<Negotiated> {
     Ok(Negotiated { manifest, release, xid })
 }
 
-/// After `negotiate`: `run` picks the streams and plays. The license is then released
-/// once on every path: played, Ctrl-C, or `prepare` / `player::play` failed (G7-NET3).
-fn play_then_release(
-    link: Option<&Release>,
-    run: impl FnOnce() -> Result<()>,
-    release: impl FnOnce(&Release) -> Result<()>,
-) -> Result<()> {
-    let res = run();
-    if let Some(r) = link {
-        report_release(release(r), res.is_err());
-    }
-    res
-}
-
-pub fn play(arg: &str, cdm_path: &str, storage: std::path::PathBuf, mpv_opts: &[(&str, &str)]) -> Result<()> {
-    // Before any license exists: Ctrl-C from here on is caught, so the license is
-    // released (DEF-CTRLC-UAF review, suggestion 2).
-    player::install_signal_handler();
-    let id = parse_id(arg)?;
-    let cookies = Cookies::load()?;
-    let site = Site::fetch(&cookies)?;
-    let started = until_license(
-        player::interrupted,
-        || {
-            eprintln!("site ok; MSL handshake...");
-            let msl = std::sync::Arc::new(Msl::handshake(cookies, msl::shared(site))?);
-            eprintln!("handshake ok");
-            Ok(msl)
-        },
-        |msl| {
-            let m2 = msl.clone();
-            // `PendingRelease::new` in `license_flow` has set `LICENSE_HELD` (G7-NET3 review N1).
-            let (h, n) = player::spawn_cdm(cdm_path.into(), storage, move |c| negotiate(c, &m2, id))?;
-            Ok((msl, h, n))
-        },
-    )?;
-    let Some((msl, h, n)) = started else {
-        // No license and no CDM thread yet, so exit() is safe.
-        eprintln!("interrupted before license");
-        std::process::exit(INTERRUPTED_EXIT);
-    };
-    let res = play_then_release(
-        n.release.as_ref(),
-        || {
-            let res = if player::interrupted() {
-                Ok(())
-            } else {
-                pick_streams(&n.manifest).and_then(|p| {
-                    eprintln!("playing title {}", p.title);
-                    player::play(
-                        h.clone(),
-                        player::Source::CdmDecode { url: p.video, fps: p.fps },
-                        Some(player::Source::Decrypt(p.audio)),
-                        p.subs.as_deref(),
-                        mpv_opts,
-                    )
-                })
-            };
-            // Also true when Ctrl-C came after this check but before mpv started (`player::play` returns early).
-            if player::interrupted() {
-                eprintln!("interrupted before playback");
-            }
-            res
-        },
-        |r| msl.release(&r.href, &r.sid, &n.xid),
-    );
-    let interrupted = player::interrupted();
-    player::set_license_held(false);
-    h.shutdown();
-    if interrupted {
-        // The CDM thread has ended (`shutdown` joins it), so exit() is safe here (DEF-EXIT-SEGV).
-        std::process::exit(INTERRUPTED_EXIT);
-    }
-    res
-}
-
-/// Exit code after Ctrl-C / SIGTERM (128 + SIGINT).
-const INTERRUPTED_EXIT: i32 = 130;
-
-/// The steps of `play` up to the license: check `interrupted` before `handshake` and again
-/// before `license` (spawn the CDM, negotiate). `Ok(None)`: Ctrl-C came first, no license
-/// was asked for; the caller exits with `INTERRUPTED_EXIT`.
-fn until_license<H, T>(
-    interrupted: impl Fn() -> bool,
-    handshake: impl FnOnce() -> Result<H>,
-    license: impl FnOnce(H) -> Result<T>,
-) -> Result<Option<T>> {
-    if interrupted() {
-        return Ok(None);
-    }
-    let h = handshake()?;
-    if interrupted() {
-        return Ok(None);
-    }
-    license(h).map(Some)
-}
-
 /// Debug: manifest only (no license, no stream slot), then print the box layout
 /// of the chosen video stream's first fragment.
 pub fn probe(arg: &str, cdm_path: &str, storage: std::path::PathBuf) -> Result<()> {
@@ -372,24 +259,27 @@ pub fn probe(arg: &str, cdm_path: &str, storage: std::path::PathBuf) -> Result<(
     let msl = Msl::handshake(Cookies::load()?, msl::shared(Site::fetch(&Cookies::load()?)?))?;
     let manifest = fetch_manifest(std::sync::Arc::new(msl), id, cdm_path, storage)?;
     eprintln!("movieId {} duration {}", manifest["movieId"], manifest["duration"]);
-    let p = pick_streams(&manifest)?;
+    let video = pick_streams(&manifest)?;
     let mut buf = Vec::new();
-    std::io::Read::read_to_end(&mut std::io::Read::take(ureq::get(&p.video).call()?.into_reader(), 4 << 20), &mut buf)?;
+    std::io::Read::read_to_end(&mut std::io::Read::take(ureq::get(&video).call()?.into_reader(), 4 << 20), &mut buf)?;
     crate::mp4::dump(&buf, 0, buf.len(), 0);
     Ok(())
 }
 
 /// Manifest only (no license, no stream slot), from a CDM that lives only for this request.
-/// The CDM thread has ended when this returns.
+/// The CDM is created and destroyed on its own thread, which has ended when this returns:
+/// a CDM destroyed while `exit()` runs the library's static destructors crashes (DEF-EXIT-SEGV).
 pub fn fetch_manifest(msl: std::sync::Arc<Msl>, id: u64, cdm_path: &str, storage: std::path::PathBuf) -> Result<Value> {
-    let (h, manifest) = player::spawn_cdm(cdm_path.into(), storage, move |c| {
+    let cdm_path = cdm_path.to_string();
+    std::thread::spawn(move || {
+        let mut c = Cdm::load(&cdm_path, &storage)?;
         c.set_server_certificate(&B64.decode(SERVICE_CERT)?)?;
         let ch = c.license_challenge(&B64.decode(PREINIT_PSSH)?)?;
         let sid = c.session_id().unwrap_or("session").to_string();
         msl.manifest(id, &ch, &sid, &msl::new_xid())
-    })?;
-    h.shutdown();
-    Ok(manifest)
+    })
+    .join()
+    .map_err(|_| anyhow!("CDM thread panicked"))?
 }
 
 /// Highest video resolution asked for by `open_title`.
@@ -529,11 +419,13 @@ struct Held {
 }
 
 impl Held {
-    fn release(&mut self) {
-        if let Some(r) = self.link.take() {
-            report_release((self.send)(&r), false);
-            player::set_license_held(false);
-        }
+    /// False: the release request failed. True: released, or no link left (tried before).
+    fn release(&mut self) -> bool {
+        let Some(r) = self.link.take() else { return true };
+        let res = (self.send)(&r);
+        let ok = res.is_ok();
+        report_release(res, false);
+        ok
     }
 }
 
@@ -543,11 +435,11 @@ impl Drop for Held {
     }
 }
 
-/// `nfsource::LicenseProvider` for a Netflix title. `license` runs the same steps as
-/// `nfplay play` on the engine's CDM: service certificate, pre-init challenge, manifest,
+/// `nfsource::LicenseProvider` for a Netflix title. `license` runs these steps on the
+/// engine's CDM: service certificate, pre-init challenge, manifest,
 /// `license_flow` (retry, release of unused licenses). The `pssh` argument is not used:
 /// the retry takes the PSSH of that manifest.
-/// `release` sends the release once and prints `license released` (as nfplay). Dropped
+/// `release` sends the release once and prints `license released`. Dropped
 /// with a license still held, it releases too.
 pub struct NetflixLicense {
     msl: std::sync::Arc<Msl>,
@@ -580,10 +472,8 @@ impl nfsource::LicenseProvider for NetflixLicense {
         Ok(())
     }
 
-    fn release(&mut self) {
-        if let Some(h) = &mut self.held {
-            h.release();
-        }
+    fn release(&mut self) -> bool {
+        self.held.as_mut().is_none_or(Held::release)
     }
 }
 
@@ -615,7 +505,7 @@ fn license_message(full: &str) -> &'static str {
     } else if full.contains("timed out") {
         "取得播放授權逾時，無法播放。請檢查網路連線，關閉視窗後重新播放。"
     } else {
-        "無法取得播放授權，無法播放。請確認已登入（nfplay login）並檢查網路，關閉視窗後重新播放。"
+        "無法取得播放授權，無法播放。請確認已登入（omniplay login netflix）並檢查網路，關閉視窗後重新播放。"
     }
 }
 
@@ -635,16 +525,21 @@ mod tests {
             })
         };
         let mut h = Held { link: rel("/r"), send: counter(true) };
-        h.release();
-        h.release();
+        assert!(h.release());
+        assert!(h.release(), "released before: nothing to send");
         drop(h);
         assert_eq!(n.load(Ordering::SeqCst), 1);
+        // A failed release request returns false (DEF-RELEASE-LOG).
+        let mut h = Held { link: rel("/r"), send: counter(false) };
+        assert!(!h.release());
+        drop(h);
+        assert_eq!(n.load(Ordering::SeqCst), 2);
         // Never released by hand: the drop releases it, once, also when the release fails.
         drop(Held { link: rel("/r"), send: counter(false) });
-        assert_eq!(n.load(Ordering::SeqCst), 2);
+        assert_eq!(n.load(Ordering::SeqCst), 3);
         // No release link: nothing is sent.
         drop(Held { link: None, send: counter(true) });
-        assert_eq!(n.load(Ordering::SeqCst), 2);
+        assert_eq!(n.load(Ordering::SeqCst), 3);
     }
 
     #[test]
@@ -697,7 +592,7 @@ mod tests {
 
     /// `pick_streams` as of main 958706d (before G7-NET), with the two stderr lines
     /// returned instead of printed and the env vars passed in.
-    fn old_pick_streams(m: &Value, max_h: u64, want: &str) -> Result<(Prepared, [String; 2])> {
+    fn old_pick_streams(m: &Value, max_h: u64, want: &str) -> Result<(String, [String; 2])> {
         let vt = m["video_tracks"].get(0).ok_or_else(|| anyhow!("no video_tracks"))?;
         let drm = vt["hasDrmStreams"].as_bool().unwrap_or(true);
         let video = vt["streams"]
@@ -731,43 +626,13 @@ mod tests {
             audio["content_profile"].as_str().unwrap_or("?"),
             audio["bitrate"]
         );
-        let fps = (
-            video["framerate_value"].as_u64().unwrap_or(24000) as u32,
-            video["framerate_scale"].as_u64().unwrap_or(1001) as u32,
-        );
         let subs = m["timedtexttracks"].as_array().into_iter().flatten()
             .filter(|t| t["isNoneTrack"].as_bool() != Some(true) && t["isForcedNarrative"].as_bool() != Some(true))
             .find(|t| t["language"].as_str() == Some(want))
             .and_then(|t| t["ttDownloadables"]["webvtt-lssdh-ios8"]["urls"][0]["url"].as_str())
             .map(str::to_string);
         let l2 = format!("subtitles {want}: {}", if subs.is_some() { "found" } else { "not available" });
-        Ok((Prepared { subs, video: url(video)?, fps, audio: url(audio)?, title: m["movieId"].to_string() }, [l1, l2]))
-    }
-
-    #[test]
-    fn interrupted_before_handshake_or_license() {
-        use std::cell::Cell;
-        // (Ctrl-C before handshake, Ctrl-C after handshake) -> (handshake calls, license calls, licensed)
-        for (pre, mid, want) in [(true, false, (0, 0, false)), (false, true, (1, 0, false)), (false, false, (1, 1, true))] {
-            let (hs, lic, checks) = (Cell::new(0), Cell::new(0), Cell::new(0));
-            let r = until_license(
-                || {
-                    checks.set(checks.get() + 1);
-                    if checks.get() == 1 { pre } else { mid }
-                },
-                || {
-                    hs.set(hs.get() + 1);
-                    Ok("msl")
-                },
-                |m| {
-                    lic.set(lic.get() + 1);
-                    Ok(m)
-                },
-            )
-            .unwrap();
-            assert_eq!((hs.get(), lic.get(), r.is_some()), want, "pre {pre} mid {mid}");
-        }
-        assert_eq!(INTERRUPTED_EXIT, 130);
+        Ok((url(video)?, [l1, l2]))
     }
 
     fn rel(href: &str) -> Option<Release> {
@@ -878,26 +743,6 @@ mod tests {
         let (r, released, _) = run_flow(vec![(Ok(None), Ok(0)), (Err(anyhow!("no drmHeader")), Ok(0))], true);
         assert!(r.is_err());
         assert!(released.is_empty());
-    }
-
-    #[test]
-    fn prepare_failed_after_negotiate_is_released_once() {
-        let link = rel("/release1");
-        let mut released = 0;
-        let r = play_then_release(link.as_ref(), || prepare(&json!({}), None, "zh-Hant").map(|_| ()), |_| {
-            released += 1;
-            Ok(())
-        });
-        assert!(r.is_err());
-        assert_eq!(released, 1);
-        // Normal path: also exactly once.
-        let mut released = 0;
-        play_then_release(link.as_ref(), || Ok(()), |_| {
-            released += 1;
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(released, 1);
     }
 
     #[test]

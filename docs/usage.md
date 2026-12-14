@@ -1,11 +1,11 @@
-# nfview 與 nfplay 使用說明
+# omniplay 使用說明
 
 本文件說明 main 目前已有的功能。專案有 2 個執行檔：
 
 | 執行檔 | 用途 |
 |---|---|
-| `nfview` | 圖形播放器。播放、瀏覽目錄、查詢目錄。 |
-| `nfplay` | 登入工具。也有舊版的命令列播放與測試指令。 |
+| `omniplay` | 圖形播放器。登入、播放、瀏覽目錄、查詢目錄。 |
+| `nfpoc` | 開發用的 POC 指令，見 1.6 節。release 不安裝這個執行檔。 |
 
 文件中的服務名稱只用文字表示，不附商標或 logo。
 
@@ -20,34 +20,74 @@
 
 1. 在 repo 根目錄執行 `cargo build --release`。
 2. 確認產物在下列路徑：
-   - `./target/release/nfview`
-   - `./target/release/nfplay`
+   - `./target/release/omniplay`
+   - `./target/release/nfpoc`
 
-### 1.3 候選版（rc）
+### 1.3 候選版與正式版
 
-`tools/release.py rc` 出候選版時，把執行檔裝到 `~/.local/opt/nfplay/vX.Y.Z-rc.N/`。它也更新下列 2 個連結，讓連結指向最新的候選版：
+`tools/release.py rc` 出候選版時，把 `omniplay` 裝到 `~/.local/opt/omniplay/vX.Y.Z-rc.N/`。它也更新連結 `~/.local/bin/omniplay-rc`，指向最新的候選版。
 
-- `~/.local/bin/nfview-rc`
-- `~/.local/bin/nfplay-rc`
+正式版出版時，`tools/release.py promote` 更新連結 `~/.local/bin/omniplay`，指向正式版。
 
-本文件的指令都寫成 `nfview` 與 `nfplay`。用候選版時，改用 `nfview-rc` 與 `nfplay-rc`。
+本文件的指令都寫成 `omniplay`。用候選版時，改用 `omniplay-rc`。
+
+注意：
+
+- 0.3.x 以前的版本裝在 `~/.local/opt/nfplay/`。release.py 不搬、不刪這些版本。
+- 0.3.x 的 hotfix 版本沒有 `omniplay`。release.py 照舊的方式安裝：`~/.local/opt/nfplay/vX.Y.Z-rc.N/`，連結 `~/.local/bin/nfview-rc` 與 `~/.local/bin/nfplay-rc`。
+
+### 1.3.1 相容外殼（0.4.0，0.5.0 移除）
+
+執行檔已改名為 `omniplay`。為了相容舊的指令，release.py 在 `~/.local/bin/` 另裝 4 個 shell 腳本。rc 出版時裝 `nfview-rc` 與 `nfplay-rc`，正式版出版時裝 `nfview` 與 `nfplay`。
+
+| 外殼 | 動作 |
+|---|---|
+| `nfview`、`nfview-rc` | stderr 印 1 行改用 `omniplay` 的提示。再用相同參數執行 `omniplay`（`-rc` 的外殼執行 `omniplay-rc`）。結束碼和 `omniplay` 相同。 |
+| `nfplay login`、`nfplay-rc login` | stderr 印 1 行提示。再執行 `omniplay login netflix`（或 `omniplay-rc login netflix`）。 |
+| `nfplay`、`nfplay-rc` 的其他指令 | stderr 印 1 行提示，寫出改用的 `omniplay` 指令。結束碼是 2。不開視窗。 |
+
+新的指令一律用 `omniplay`。
 
 ### 1.4 程式使用的目錄
 
 | 目錄 | 內容 |
 |---|---|
-| `~/.config/nfplay/` | 登入 cookie（`cookies.json`）與播放連線的資料。如果有設定 `XDG_CONFIG_HOME`，改用 `$XDG_CONFIG_HOME/nfplay/`。 |
-| `~/.local/share/nfplay/cdm/` | CDM 的裝置資料。如果有設定 `XDG_DATA_HOME`，改用 `$XDG_DATA_HOME/nfplay/cdm/`。 |
+| `~/.config/omniplay/netflix/` | 登入 cookie（`cookies.json`）與播放連線的資料。如果有設定 `XDG_CONFIG_HOME`，改用 `$XDG_CONFIG_HOME/omniplay/netflix/`。 |
+| `~/.local/share/omniplay/cdm/` | CDM 的裝置資料。如果有設定 `XDG_DATA_HOME`，改用 `$XDG_DATA_HOME/omniplay/cdm/`。 |
 | `~/.cache/nfview/posters/` | 海報快取。如果有設定 `XDG_CACHE_HOME`，改用 `$XDG_CACHE_HOME/nfview/posters/`。 |
 
-注意：`~/.config/nfplay/` 的檔案有登入資料。不可把這個目錄的檔案傳給別人，也不可貼到 issue 或 log。
+注意：`~/.config/omniplay/netflix/` 的檔案有登入資料。不可把這個目錄的檔案傳給別人，也不可貼到 issue 或 log。
+
+#### 舊目錄的搬移
+
+舊版用 `nfplay` 與 `nfview` 的目錄名稱。`omniplay` 第 1 次用到設定或資料目錄時，把舊目錄搬到新名稱。搬移只做 1 次。對照如下：
+
+| 舊目錄 | 新目錄 |
+|---|---|
+| `~/.config/nfview/` | `~/.config/omniplay/` |
+| `~/.config/nfplay/` | `~/.config/omniplay/netflix/` |
+| `~/.local/share/nfplay/` | `~/.local/share/omniplay/` |
+
+規則：
+
+- 程式依表格的順序處理。
+- 新目錄不存在、舊目錄是真的目錄時，程式才搬移。
+- 程式用 `rename` 改目錄名稱。程式不複製檔案，不讀檔案內容。檔案權限不變。
+- 搬移後，程式在舊目錄的位置建 1 個符號連結，指向新目錄。舊版的執行檔經這個連結讀到同樣的檔案，不用重新登入。
+- 搬移成功時，stderr 印出 `migrate <config|netflix|data> ok`。
+- 新舊目錄都存在時，程式用新目錄，不合併。stderr 印出 1 行 `reason=both-exist` 的警告。
+- `rename` 失敗時（例如沒有寫入權限），程式用舊目錄。stderr 印出 1 行 `reason=rename-failed` 的警告。下次執行時，程式再搬 1 次。
+- `--help` 與參數錯誤不觸發搬移。
+- 快取目錄 `~/.cache/nfview/` 不搬。
+- `nfpoc` 不搬移。新目錄存在時，`nfpoc` 用新目錄。只有舊目錄存在時，`nfpoc` 用舊目錄。
+- 有設定 `XDG_CONFIG_HOME` 或 `XDG_DATA_HOME` 時，表格的 `~/.config` 與 `~/.local/share` 改成這 2 個變數的值。
 
 ### 1.5 指令清單
 
-執行 `nfview --help` 或 `nfview help` 列出 `nfview` 的指令。說明印在 stdout，結束碼是 0。說明分 2 段：第 1 段是使用者指令，第 2 段「開發用」是開發測試的指令。輸出如下：
+執行 `omniplay --help` 或 `omniplay help` 列出 `omniplay` 的指令。說明印在 stdout，結束碼是 0。說明分 2 段：第 1 段是使用者指令，第 2 段「開發用」是開發測試的指令。輸出如下：
 
 ```
-usage: nfview [command]
+usage: omniplay [command]
   (no command) [--fake <dir>]  browse window, same as browse
   browse [--fake <dir>]  browse window: home, details, seasons, search (same as no command)
   login <service>  log in (services: netflix)
@@ -65,16 +105,25 @@ usage: nfview [command]
   test-video [secs]  Sintel 1080p: CDM decode -> wgpu window
 ```
 
-- `nfview` 不加指令時，開啟瀏覽視窗，和 `nfview browse` 相同。第 1 個參數是 `-` 開頭時（例如 `--fake <dir>`），參數都交給 `browse`。
+- `omniplay` 不加指令時，開啟瀏覽視窗，和 `omniplay browse` 相同。第 1 個參數是 `-` 開頭時（例如 `--fake <dir>`），參數都交給 `browse`。
 - 指令不正確時，程式在 stderr 印出同樣的說明，結束碼是 1。
 
-`nfplay` 沒有 `--help`。不加指令或指令不正確時，`nfplay` 印出下列用法，結束碼是 1：
+使用者指令是 `omniplay`（不加指令）、`omniplay browse`、`omniplay play`、`omniplay login`。名稱以 `test-` 開頭的指令用在開發測試，只播公開測試內容。
+
+### 1.6 nfpoc
+
+`nfpoc` 是開發用的執行檔，有 4 個 POC 指令。`nfpoc` 沒有 `--help`。不加指令、指令不正確，或少了必要的參數時，`nfpoc` 印出下列用法，結束碼是 1：
 
 ```
-Error: usage: nfplay login | play <title-id|watch-url> [mpv-opt=value ...] | test-license | test-play [mpv-opt=value ...]
+Error: usage: nfpoc test-license | test-decrypt <file> | probe <title-id|watch-url> | bench [cdm|ffmpeg|ffmpeg1] [frames]
 ```
 
-使用者指令是 `nfview`（不加指令）、`nfview browse`、`nfview play`、`nfview login`。名稱以 `test-` 開頭的指令用在開發測試，只播公開測試內容。
+| 指令 | 用途 |
+|---|---|
+| `test-license` | 用公開測試內容取得 license，列出可用的 key id。 |
+| `test-decrypt <file>` | 用 CDM 解密本機的公開測試檔，印出成功與失敗的樣本數。 |
+| `probe <title-id\|watch-url>` | 取得 Netflix 的影片資訊，列出選用的串流與第 1 個分段的 box 結構。要登入，不取得 license。 |
+| `bench [cdm\|ffmpeg\|ffmpeg1] [frames]` | 用公開測試內容 Sintel 量測解碼速度。 |
 
 ### 1.6 GPU 與 Vulkan 驅動
 
@@ -112,15 +161,15 @@ gpu drivers=radeon reason=boot-vga-0x1002 vulkan=true
 
 ## 2. 登入
 
-`nfview play` 與 `nfview browse` 用帳號的 cookie 連到服務。第一次使用前，先執行 `nfview login netflix` 存入 cookie。`nfplay login` 的結果相同。
+`omniplay play` 與 `omniplay browse` 用帳號的 cookie 連到服務。第一次使用前，先執行 `omniplay login netflix` 存入 cookie。
 
-`nfview login <服務>` 的服務目前只有 `netflix`。沒有給服務，或服務名稱不正確時，程式在 stderr 列出可用的服務，結束碼是 2。
+`omniplay login <服務>` 的服務目前只有 `netflix`。沒有給服務，或服務名稱不正確時，程式在 stderr 列出可用的服務，結束碼是 2。
 
-`nfview login netflix` 不開瀏覽器，也不問帳號密碼。它要求使用者從 Chrome 複製 3 個 cookie 的值。
+`omniplay login netflix` 不開瀏覽器，也不問帳號密碼。它要求使用者從 Chrome 複製 3 個 cookie 的值。
 
 1. 在 Chrome 登入 `https://www.netflix.com`。
 2. 打開 DevTools，選「Application」>「Cookies」>`https://www.netflix.com`。
-3. 在終端機執行 `nfview login netflix`。
+3. 在終端機執行 `omniplay login netflix`。
 4. 在 `NetflixId:` 提示後貼上 `NetflixId` 的值，按 Enter。畫面不顯示輸入的內容。
 5. 在 `SecureNetflixId:` 提示後貼上 `SecureNetflixId` 的值，按 Enter。畫面不顯示輸入的內容。
 6. 在 `nfvdid (optional, Enter to skip):` 提示後貼上 `nfvdid` 的值。沒有這個值時，直接按 Enter。畫面不顯示輸入的內容。
@@ -128,30 +177,30 @@ gpu drivers=radeon reason=boot-vga-0x1002 vulkan=true
 
 結果：
 
-- 程式把 cookie 存到 `~/.config/nfplay/cookies.json`，檔案權限是 600。
+- 程式把 cookie 存到 `~/.config/omniplay/netflix/cookies.json`，檔案權限是 600。
 - 存檔後，程式用這些 cookie 連一次服務網站，確認 cookie 有效。
 - 如果 `NetflixId` 或 `SecureNetflixId` 是空的，程式不存檔，印出 `NetflixId and SecureNetflixId are required`。
 
-如果 cookie 過期，再執行一次 `nfview login netflix`。
+如果 cookie 過期，再執行一次 `omniplay login netflix`。
 
 ## 3. 播放
 
 指令：
 
 ```
-nfview play <url|id>
-nfview play --fake
+omniplay play <url|id>
+omniplay play --fake
 ```
 
 參數只有 1 個，可以用下列任一種：
 
-- 影片 id，例如 `nfview play 80000000`。
-- Netflix 的網址，路徑有 `/watch/<id>` 或 `/title/<id>`，例如 `nfview play https://www.netflix.com/watch/80000000`。
+- 影片 id，例如 `omniplay play 80000000`。
+- Netflix 的網址，路徑有 `/watch/<id>` 或 `/title/<id>`，例如 `omniplay play https://www.netflix.com/watch/80000000`。
 - `--fake`：播公開測試內容 Sintel，不連到服務，也不需要登入。用在開發測試，見第 9 節。
 
 程式依參數選服務。只有數字時，程式當作 Netflix 的影片 id。網址時，程式取出 `/watch/` 或 `/title/` 後面的數字。程式不認得參數時，在 stderr 印 1 行錯誤，結束碼是 2。錯誤以 `無法播放：不認得的網址或 id：` 開頭。
 
-參數數量不是 1 個，或參數是 `--fake` 以外的 `-` 開頭字串時，程式印出 `usage: nfview play <url|id> | nfview play --fake`。
+參數數量不是 1 個，或參數是 `--fake` 以外的 `-` 開頭字串時，程式印出 `usage: omniplay play <url|id> | omniplay play --fake`。
 
 播放流程：
 
@@ -160,11 +209,11 @@ nfview play --fake
 3. 程式開啟視窗播放。影片最高 1080p。
 4. 影片播完時，視窗停在最後一格畫面。按播放鍵重播，或關閉視窗。
 
-`nfview play` 不讀目錄，所以一律從頭播放。要從「繼續觀看」的位置開始，用 `nfview browse`（見 4.1 節）。
+`omniplay play` 不讀目錄，所以一律從頭播放。要從「繼續觀看」的位置開始，用 `omniplay browse`（見 4.1 節）。
 
 ### 3.1 觀看進度回報
 
-播放時，程式把觀看進度回報給服務。服務的「繼續觀看」用這個位置。`nfview play` 與 `nfview browse` 都會回報。
+播放時，程式把觀看進度回報給服務。服務的「繼續觀看」用這個位置。`omniplay play` 與 `omniplay browse` 都會回報。
 
 - 程式取得播放授權後，才開始回報。沒有取得授權時（例如 E123），程式不回報。
 - 播放中，程式每 60 秒回報 1 次。
@@ -180,9 +229,9 @@ nfview play --fake
 - 第 1 次按 Ctrl-C：程式停止播放，歸還 license，再結束。
 - 歸還 license 期間按第 2 次：程式只顯示提示，繼續歸還 license，再結束。
 - 第 3 次按 Ctrl-C：程式立刻結束，不等 license 歸還。只有程式卡住時才按第 3 次。
-- `nfview play`：從取得播放授權開始，到視窗關閉為止，第 2 次按 Ctrl-C 只顯示提示，第 3 次才立刻結束。重試中、重試失敗後的 `無法播放：` 畫面、播放畫面上的錯誤訊息（例如取得授權逾時）都照這個規則。
-- `nfview play`：取得播放授權之前（讀取登入資料、連到服務、建立播放連線），第 2 次按 Ctrl-C 就立刻結束。
-- `nfview browse`：在瀏覽頁與詳細頁，第 2 次按 Ctrl-C 就立刻結束。詳細頁顯示 `無法播放：` 訊息時也一樣。「準備播放…」與播放中，第 2 次只顯示提示。
+- `omniplay play`：從取得播放授權開始，到視窗關閉為止，第 2 次按 Ctrl-C 只顯示提示，第 3 次才立刻結束。重試中、重試失敗後的 `無法播放：` 畫面、播放畫面上的錯誤訊息（例如取得授權逾時）都照這個規則。
+- `omniplay play`：取得播放授權之前（讀取登入資料、連到服務、建立播放連線），第 2 次按 Ctrl-C 就立刻結束。
+- `omniplay browse`：在瀏覽頁與詳細頁，第 2 次按 Ctrl-C 就立刻結束。詳細頁顯示 `無法播放：` 訊息時也一樣。「準備播放…」與播放中，第 2 次只顯示提示。
 
 結束碼：
 
@@ -190,7 +239,7 @@ nfview play --fake
 |---|---|
 | 0 | 正常播完或關閉視窗 |
 | 1 | 發生錯誤 |
-| 2 | 不認得的網址或 id（`nfview play`） |
+| 2 | 不認得的網址或 id（`omniplay play`） |
 | 130 | 用 Ctrl-C 或 SIGTERM 結束 |
 
 ## 4. 瀏覽
@@ -198,8 +247,8 @@ nfview play --fake
 指令：
 
 ```
-nfview [--fake <dir>]
-nfview browse [--fake <dir>]
+omniplay [--fake <dir>]
+omniplay browse [--fake <dir>]
 ```
 
 2 種寫法的結果相同。不加參數時，程式用登入的帳號讀取目錄，開啟瀏覽視窗。瀏覽視窗有下列頁面：
@@ -212,7 +261,7 @@ nfview browse [--fake <dir>]
 
 ### 4.1 從「繼續觀看」的位置開始
 
-在 `nfview browse` 開始播放時，程式從上次看到的位置（bookmark）開始。規則如下：
+在 `omniplay browse` 開始播放時，程式從上次看到的位置（bookmark）開始。規則如下：
 
 | 項目 | 開始位置 |
 |---|---|
@@ -240,12 +289,12 @@ nfview browse [--fake <dir>]
 假目錄的片名與單集可以有 `bookmark_s`、`credits_offset_s`、`runtime_s` 欄位，用來測試開始位置。repo 附的假目錄在 `tests/fixtures/browse`：
 
 ```
-nfview browse --fake tests/fixtures/browse
+omniplay browse --fake tests/fixtures/browse
 ```
 
 ### 4.3 其他參數
 
-`nfview browse` 也接受下列參數。`nfview help` 沒有列出這些參數。
+`omniplay browse` 也接受下列參數。`omniplay help` 沒有列出這些參數。
 
 | 參數 | 用途 |
 |---|---|
@@ -253,27 +302,27 @@ nfview browse --fake tests/fixtures/browse
 | `--fake-delay-ms <n>` | 假目錄每次讀取前等 `<n>` 毫秒。必須和 `--fake` 一起用。 |
 | `--fake-fail <op>:<from_s>:<to_s>` | 在指定時段讓假目錄的讀取失敗。`<op>` 可用 `home`、`row`、`details`、`seasons`、`episodes`、`search`、`continue`、`all`。必須和 `--fake` 一起用，可以重複。 |
 
-### 4.4 `nfview catalog`
+### 4.4 `omniplay catalog`
 
-`nfview catalog` 不開視窗。它用登入的帳號讀取目錄，把結果印成文字。程式的用法字串如下：
+`omniplay catalog` 不開視窗。它用登入的帳號讀取目錄，把結果印成文字。程式的用法字串如下：
 
 ```
-usage: nfview catalog home [rows] [per_row] | details <id> | seasons <show_id> | episodes <season_id> [from] | search <term> [from] | continue | row <list_id> [from]
+usage: omniplay catalog home [rows] [per_row] | details <id> | seasons <show_id> | episodes <season_id> [from] | search <term> [from] | continue | row <list_id> [from]
 ```
 
-`nfview help` 沒有列出 `row` 子指令。程式支援這個子指令。
+`omniplay help` 沒有列出 `row` 子指令。程式支援這個子指令。
 
 ## 5. 字幕
 
 播放開始時，程式選 `OMNIPLAY_SUB_LANG` 指定的字幕語言。如果沒有設定，程式選 `zh-Hant`（繁體中文）。
 
 ```
-OMNIPLAY_SUB_LANG=en nfview play 80000000
+OMNIPLAY_SUB_LANG=en omniplay play 80000000
 ```
 
-- `nfview play` 與 `nfview browse` 只讀 `OMNIPLAY_SUB_LANG`。這 2 個指令沒有 `--sub-lang` 參數。
-- `--sub-lang <lang>` 只有 `nfview test-play` 有。它的優先順序比 `OMNIPLAY_SUB_LANG` 高。
-- `nfview play --fake` 與 `nfview browse --fake` 載入測試內容 Sintel 的字幕清單。Sintel 沒有 `zh-Hant`，所以預設不顯示字幕。要顯示時，設 `OMNIPLAY_SUB_LANG=en`。
+- `omniplay play` 與 `omniplay browse` 只讀 `OMNIPLAY_SUB_LANG`。這 2 個指令沒有 `--sub-lang` 參數。
+- `--sub-lang <lang>` 只有 `omniplay test-play` 有。它的優先順序比 `OMNIPLAY_SUB_LANG` 高。
+- `omniplay play --fake` 與 `omniplay browse --fake` 載入測試內容 Sintel 的字幕清單。Sintel 沒有 `zh-Hant`，所以預設不顯示字幕。要顯示時，設 `OMNIPLAY_SUB_LANG=en`。
 - 播放中按 `C` 開啟或關閉字幕。按控制列的「字幕」按鈕，在選單中選語言。
 
 ### 5.1 字幕底框
@@ -281,16 +330,16 @@ OMNIPLAY_SUB_LANG=en nfview play 80000000
 字幕預設沒有底框。每行白字的右下方有 1 層黑色陰影。用 `--sub-bg-opacity <0-100>` 或環境變數 `OMNIPLAY_SUB_BG_OPACITY` 設定底框的不透明度。單位是百分比。
 
 ```
-nfview test-play --sub-bg-opacity 60
-OMNIPLAY_SUB_BG_OPACITY=60 nfview play 80000000
+omniplay test-play --sub-bg-opacity 60
+OMNIPLAY_SUB_BG_OPACITY=60 omniplay play 80000000
 ```
 
-- `nfview play`、`nfview browse`、`nfview test-play` 都有 `--sub-bg-opacity` 參數。
+- `omniplay play`、`omniplay browse`、`omniplay test-play` 都有 `--sub-bg-opacity` 參數。
 - 參數與環境變數都有設定時，程式用參數的值。
 - 0 是全透明，程式不畫底框。100 是全黑。
 - 不透明度小於 50 時，程式在每行文字加 1 層黑色陰影。這樣字在亮的畫面上也看得清楚。
 - 值必須是 0～100 的整數。值不正確時，程式在 stderr 印 1 行警告，改用 0，繼續播放。
-- `nfview test-subs-render` 沒有這個參數，只讀 `OMNIPLAY_SUB_BG_OPACITY`。
+- `omniplay test-subs-render` 沒有這個參數，只讀 `OMNIPLAY_SUB_BG_OPACITY`。
 
 ### 5.2 環境變數的舊名稱
 
@@ -324,12 +373,14 @@ OMNIPLAY_SUB_BG_OPACITY=60 nfview play 80000000
 | 左方向鍵、右方向鍵 | 沒有動作 |
 | `Esc` | 關閉選單。全螢幕時，`Esc` 離開全螢幕。 |
 
-在 `nfview browse` 的視窗中播放時，有 2 個按鍵不同：
+在 `omniplay browse` 的視窗中播放時，有 2 個按鍵不同：
 
 | 按鍵 | 動作 |
 |---|---|
 | `Q` | 結束播放，回到詳細頁 |
 | `Esc` | 不是全螢幕而且沒有開啟選單時，結束播放，回到詳細頁 |
+
+播放畫面左上角有「返回（Esc、Q）」按鈕，和控制列一起顯示與隱藏。按這個按鈕，播放器結束播放，回到詳細頁。全螢幕時，播放器先離開全螢幕。
 
 ### 6.2 E123 畫面
 
@@ -338,12 +389,12 @@ OMNIPLAY_SUB_BG_OPACITY=60 nfview play 80000000
 | 按鍵 | 動作 |
 |---|---|
 | Enter | 重試。見 7.1 節。 |
-| `Esc` | 用 `nfview play` 時，關閉視窗。在 `nfview browse` 中，回到詳細頁。全螢幕時，`Esc` 先離開全螢幕。 |
+| `Esc` | 用 `omniplay play` 時，關閉視窗。在 `omniplay browse` 中，回到詳細頁。全螢幕時，`Esc` 先離開全螢幕。 |
 
 重試後畫面顯示「準備播放…」。這時按 `Esc` 取消：
 
-- 用 `nfview play` 時，程式取消播放並關閉視窗。按 `Q` 的結果相同。
-- 在 `nfview browse` 中，程式取消播放，回到詳細頁。
+- 用 `omniplay play` 時，程式取消播放並關閉視窗。按 `Q` 的結果相同。
+- 在 `omniplay browse` 中，程式取消播放，回到詳細頁。
 
 ### 6.3 瀏覽頁
 
@@ -377,7 +428,7 @@ OMNIPLAY_SUB_BG_OPACITY=60 nfview play 80000000
 | 按鈕 | 動作 |
 |---|---|
 | `重試（Enter）` | 在同一個視窗再播一次。按 Enter 或點按鈕。 |
-| `關閉（Esc）` 或 `返回（Esc）` | 按鈕名稱依模式不同。`nfview play` 顯示 `關閉（Esc）`，關閉視窗。`nfview browse` 顯示 `返回（Esc）`，回到詳細頁。 |
+| `關閉（Esc）` 或 `返回（Esc）` | 按鈕名稱依模式不同。`omniplay play` 顯示 `關閉（Esc）`，關閉視窗。`omniplay browse` 顯示 `返回（Esc）`，回到詳細頁。 |
 
 處理：
 
@@ -391,17 +442,17 @@ OMNIPLAY_SUB_BG_OPACITY=60 nfview play 80000000
 - 倒數中按「重試」時，程式預約重試。按鈕改成顯示 `7 秒後重試` 這類字樣。倒數結束時，程式自動重試。
 - 重試時，畫面顯示「準備播放…」。這時按 `Esc` 取消，見 6.2 節。
 - 重試又出現 E123 時，畫面再顯示同一個訊息與按鈕。
-- 用 `nfview play` 時，如果重試失敗，畫面顯示 `無法播放：` 與錯誤訊息。按 `Esc` 關閉視窗。
+- 用 `omniplay play` 時，如果重試失敗，畫面顯示 `無法播放：` 與錯誤訊息。按 `Esc` 關閉視窗。
 
 ### 7.2 需要登入
 
 | 訊息 | 處理 |
 |---|---|
-| `需要登入：找不到登入資料。請先執行 nfview login netflix，再重新播放。` | 執行 `nfview login netflix`，再播放一次。 |
-| `無法連線到服務，或登入已失效。請檢查網路；仍然失敗時，執行 nfview login netflix 重新登入。` | 檢查網路。如果網路正常，執行 `nfview login netflix`。 |
-| `無法取得播放授權，無法播放。請確認已登入（nfplay login）並檢查網路，關閉視窗後重新播放。` | 檢查網路。執行 `nfview login netflix`，再播放一次。 |
+| `需要登入：找不到登入資料。請先執行 omniplay login netflix，再重新播放。` | 執行 `omniplay login netflix`，再播放一次。 |
+| `無法連線到服務，或登入已失效。請檢查網路；仍然失敗時，執行 omniplay login netflix 重新登入。` | 檢查網路。如果網路正常，執行 `omniplay login netflix`。 |
+| `無法取得播放授權，無法播放。請確認已登入（omniplay login netflix）並檢查網路，關閉視窗後重新播放。` | 檢查網路。執行 `omniplay login netflix`，再播放一次。 |
 
-`nfview browse` 與 `nfview catalog` 找不到登入資料時，印出英文錯誤。錯誤以 `Error: read` 開頭，結尾有 ``(run `nfplay login`)``。這時執行 `nfview login netflix`。
+`omniplay browse` 與 `omniplay catalog` 找不到登入資料時，印出英文錯誤。錯誤以 `Error: read` 開頭，結尾有 ``(run `omniplay login netflix`)``。這時執行 `omniplay login netflix`。
 
 ### 7.3 網路中斷
 
@@ -431,7 +482,7 @@ OMNIPLAY_SUB_BG_OPACITY=60 nfview play 80000000
 | `無法取得影片資訊。請確認影片 id 正確，並檢查網路後重新播放。` | 確認 id 或網址正確。檢查網路，再播放一次。 |
 | `這部影片沒有可以播放的串流（需要 H.264 影片與 AAC 音訊）。` | 這部影片不能播放。選別部影片。 |
 
-在 `nfview browse` 中，播放錯誤的訊息前面加上 `無法播放：`。目錄讀取失敗時，畫面顯示 `載入失敗：` 與「重試」按鈕。按「重試」再讀一次。
+在 `omniplay browse` 中，播放錯誤的訊息前面加上 `無法播放：`。目錄讀取失敗時，畫面顯示 `載入失敗：` 與「重試」按鈕。按「重試」再讀一次。
 
 ## 8. 播放名額注意事項
 
@@ -454,13 +505,13 @@ OMNIPLAY_SUB_BG_OPACITY=60 nfview play 80000000
 | `NFVIEW_AUDIO_STATS=1` | 每秒印出 1 次音訊訊號強度 |
 | `NFVIEW_FAKE_E123=<n>` | 測試內容的前 `<n>` 次播放授權請求直接回傳 E123，不送出請求。只對公開測試內容有作用，例如 `play --fake`、`browse --fake`、`test-play`、`test-seek`。Netflix 影片不受影響。用來測試重試按鈕。 |
 
-`nfview play --fake` 播公開測試內容 Sintel，不連到服務，不需要登入。它和 `nfview play <id>` 用同一個播放畫面，也有 E123 的重試按鈕。進度回報只寫在 log。例如：
+`omniplay play --fake` 播公開測試內容 Sintel，不連到服務，不需要登入。它和 `omniplay play <id>` 用同一個播放畫面，也有 E123 的重試按鈕。進度回報只寫在 log。例如：
 
 ```
-NFVIEW_FAKE_E123=1 tools/headless.sh ./target/release/nfview play --fake
+NFVIEW_FAKE_E123=1 tools/headless.sh ./target/release/omniplay play --fake
 ```
 
-開發測試只用公開測試內容（Sintel）。開視窗的測試指令要加 `tools/headless.sh` 字首，例如 `tools/headless.sh ./target/release/nfview test-play 20`。
+開發測試只用公開測試內容（Sintel）。開視窗的測試指令要加 `tools/headless.sh` 字首，例如 `tools/headless.sh ./target/release/omniplay test-play 20`。
 
 `NFVIEW_UI_SCRIPT` 的 `shot=<檔案.png>` 把下一個畫面存成 PNG。程式只存自己的畫面，不截桌面。
 
@@ -472,5 +523,5 @@ NFVIEW_FAKE_E123=1 tools/headless.sh ./target/release/nfview play --fake
 
 ```
 NFVIEW_UI_SCRIPT='2:key=space;3:seek=11;6:shot=/tmp/a.png;7:key=c;9:shot=/tmp/b.png;10:key=q' \
-  tools/headless.sh ./target/release/nfview test-play 30 --subs tests/fixtures/subs/zh-Hant.vtt
+  tools/headless.sh ./target/release/omniplay test-play 30 --subs tests/fixtures/subs/zh-Hant.vtt
 ```

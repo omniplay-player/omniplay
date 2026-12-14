@@ -15,7 +15,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let (name, url) = match args.first().map(String::as_str) {
         Some("video") => ("video", testcontent::VIDEO_1080P),
         Some("audio") => ("audio", testcontent::AUDIO_EN),
-        _ => bail!("usage: nfview test-index <video|audio> [n]"),
+        _ => bail!("usage: omniplay test-index <video|audio> [n]"),
     };
     let n: usize = args.get(1).map(|s| s.parse()).transpose()?.unwrap_or(10);
     let agent = testcontent::agent();

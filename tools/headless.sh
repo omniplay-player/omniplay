@@ -1,13 +1,17 @@
 #!/bin/bash
 # Run a GUI command on a private headless display, never on the user's desktop.
-#   tools/headless.sh <command...>      e.g. tools/headless.sh ./target/release/nfview test-video 60
+#   tools/headless.sh <command...>      e.g. tools/headless.sh ./target/release/omniplay test-video 60
 #   tools/headless.sh --stop            stop the headless compositor
 #   NF_HEADLESS_X11=1 tools/headless.sh <command...>   run as an X11 client (XWayland) instead
+#   NF_HEADLESS_TIMEOUT=<s>   time limit (default 1800, 0 = none). On timeout: TERM, KILL 15 s later,
+#   exit 124, stderr "HEADLESS TIMEOUT <s> s: <command>".
+#   Netflix runs (nflease.py run -- tools/headless.sh ...): TERM may not release the license
+#   (TD-PSS-SIGTERM). qa sets NF_HEADLESS_TIMEOUT itself when a Netflix playback runs over 1800 s.
 # A nested KWin (virtual backend, 1920x1080, own D-Bus session) serves Wayland socket $NF_HEADLESS
 # (default nftest). Rendering stays on the GPU. One shared instance; started on first use.
 # Audio goes to a silent PipeWire null sink "nfnull" (created on first use), never to the speakers.
 # Streams are named "nf-headless" so WirePlumber does not store test volume/mute under the real app name
-# (e.g. "PipeWire ALSA [nfview]", which the user's nfview-rc also uses).
+# (e.g. "PipeWire ALSA [omniplay]", which the user's omniplay-rc also uses).
 set -euo pipefail
 X11=${NF_HEADLESS_X11:-0}
 [ "$X11" = 1 ] && SOCK=${NF_HEADLESS:-nftest-x11} || SOCK=${NF_HEADLESS:-nftest}
@@ -17,7 +21,7 @@ if [ "${1:-}" = "--stop" ]; then
   pkill -f "kwin_wayland --virtual --socket $SOCK " || true
   exit 0
 fi
-[ $# -gt 0 ] || { sed -n 2,6p "$0"; exit 1; }
+[ $# -gt 0 ] || { sed -n 2,10p "$0"; exit 1; }
 XENV=$RUN/$SOCK.x11env
 if ! pgrep -f "kwin_wayland --virtual --socket $SOCK " >/dev/null; then
   rm -f "$RUN/$SOCK" "$RUN/$SOCK.lock" "$XENV"
@@ -64,7 +68,21 @@ fi
 pactl list short sinks 2>/dev/null | grep -q "\bnfnull\b" || \
   pactl load-module module-null-sink sink_name=nfnull sink_properties=device.description=nf-test-null >/dev/null
 AUDIO=(PIPEWIRE_NODE=nfnull PULSE_SINK=nfnull PIPEWIRE_PROPS="{ application.name=\"nf-headless\" }")
+T=${NF_HEADLESS_TIMEOUT:-1800}
 if [ "$X11" = 1 ]; then
-  exec env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u GDK_BACKEND -u XAUTHORITY DISPLAY="$XDISP" XDG_SESSION_TYPE=x11 "${AUDIO[@]}" "$@"
+  ENV=(-u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u GDK_BACKEND -u XAUTHORITY DISPLAY="$XDISP" XDG_SESSION_TYPE=x11)
+else
+  ENV=(-u DISPLAY -u WAYLAND_SOCKET -u GDK_BACKEND WAYLAND_DISPLAY="$SOCK" XDG_SESSION_TYPE=wayland)
 fi
-exec env -u DISPLAY -u WAYLAND_SOCKET -u GDK_BACKEND WAYLAND_DISPLAY="$SOCK" XDG_SESSION_TYPE=wayland "${AUDIO[@]}" "$@"
+# Not exec: the timeout message must come from here. Run in the background and forward
+# TERM/INT/HUP, so killing this script still stops the test (as with the former exec).
+timeout -k 15 "$T" env --default-signal=INT,QUIT "${ENV[@]}" "${AUDIO[@]}" "$@" <&0 &
+PID=$!
+trap 'kill -TERM $PID 2>/dev/null' TERM INT HUP
+rc=0
+while :; do
+  wait $PID && rc=0 || rc=$?
+  kill -0 $PID 2>/dev/null || break   # wait returned early because of a trapped signal
+done
+[ $rc -eq 124 ] && echo "HEADLESS TIMEOUT $T s: $*" >&2
+exit $rc

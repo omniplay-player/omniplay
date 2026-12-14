@@ -24,6 +24,7 @@ use anyhow::{anyhow, bail, Result};
 use omniplay::engine::{Engine, Options, Stopper};
 use omniplay::msl::{self, Cookies, Msl, Site};
 use omniplay::playreport::{Link, PlayReport, Title};
+use omniplay::service::ServiceId;
 use omniplay::ui::{self, Restart, Retry, Session, SubSource, SubSrc};
 use omniplay::{netflix, nfsource, testcontent};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -34,24 +35,18 @@ use std::time::Instant;
 const DEFAULT_SUB_LANG: &str = "zh-Hant";
 /// Exit code after Ctrl-C / SIGTERM (128 + SIGINT), as nfplay.
 const INTERRUPTED_EXIT: i32 = 130;
-const USAGE: &str = "usage: nfview play <url|id> | nfview play --fake; option: --sub-bg-opacity <0-100>";
+const USAGE: &str = "usage: omniplay play <url|id> | omniplay play --fake; option: --sub-bg-opacity <0-100>";
 /// Exit code for a URL or id of no known service (REQ-CLI-051).
 const UNKNOWN_EXIT: i32 = 2;
-
-/// The service of a `play` argument. TD-MULTISRC replaces this with `ServiceId`.
-#[derive(Debug, PartialEq)]
-enum Service {
-    Netflix,
-}
 
 /// Service and title id of a `play` argument: a Netflix URL (host netflix.com or a subdomain)
 /// with `/watch/<id>` or `/title/<id>` in the path, or a number (a Netflix id). The error is
 /// the one line for the user.
-fn parse_target(arg: &str) -> Result<(Service, u64), String> {
+fn parse_target(arg: &str) -> Result<(ServiceId, u64), String> {
     let unknown = || format!("無法播放：不認得的網址或 id：{arg}。可用：Netflix 的 /watch/<id> 或 /title/<id> 網址，或 Netflix 的數字 id。");
     let id = |s: &str| if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) { s.parse::<u64>().ok() } else { None };
     if let Some(n) = id(arg) {
-        return Ok((Service::Netflix, n));
+        return Ok((ServiceId::Netflix, n));
     }
     let rest = arg.strip_prefix("https://").or_else(|| arg.strip_prefix("http://")).unwrap_or(arg);
     let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
@@ -64,7 +59,7 @@ fn parse_target(arg: &str) -> Result<(Service, u64), String> {
     segs.windows(2)
         .filter(|w| matches!(w[0], "watch" | "title"))
         .find_map(|w| id(w[1]))
-        .map(|n| (Service::Netflix, n))
+        .map(|n| (ServiceId::Netflix, n))
         .ok_or_else(unknown)
 }
 
@@ -97,14 +92,14 @@ pub fn run(args: &[String]) -> Result<()> {
     signal::install();
     match target {
         None => run_fake(opacity),
-        Some((Service::Netflix, id)) => run_netflix(id, opacity),
+        Some((ServiceId::Netflix, id)) => run_netflix(id, opacity),
     }
 }
 
 fn run_netflix(id: u64, opacity: u8) -> Result<()> {
-    let cookies = Cookies::load().map_err(|e| user_error(e, "需要登入：找不到登入資料。請先執行 nfview login netflix，再重新播放。"))?;
+    let cookies = Cookies::load().map_err(|e| user_error(e, "需要登入：找不到登入資料。請先執行 omniplay login netflix，再重新播放。"))?;
     let site = Site::fetch(&cookies)
-        .map_err(|e| user_error(e, "無法連線到服務，或登入已失效。請檢查網路；仍然失敗時，執行 nfview login netflix 重新登入。"))?;
+        .map_err(|e| user_error(e, "無法連線到服務，或登入已失效。請檢查網路；仍然失敗時，執行 omniplay login netflix 重新登入。"))?;
     exit_if_interrupted();
     let ui_version = site.ui_version.clone();
     eprintln!("site ok; MSL handshake...");
@@ -138,7 +133,7 @@ fn run_fake(opacity: u8) -> Result<()> {
     let open = move || {
         let source = testcontent::sintel().source();
         let audio = audio_names(&source);
-        (source, fake_config("nfview play --fake".into(), audio, opacity))
+        (source, fake_config("omniplay play --fake".into(), audio, opacity))
     };
     let since = Instant::now();
     let (source, cfg) = open();
@@ -238,18 +233,19 @@ fn env_sub_lang() -> String {
     omniplay::userenv::var(omniplay::userenv::SUB_LANG).unwrap_or_else(|| DEFAULT_SUB_LANG.into())
 }
 
-/// Playback screen settings of a Netflix title (`nfview play`, `nfview browse`).
+/// Playback screen settings of a Netflix title (`omniplay play`, `omniplay browse`).
 /// `audio`: the audio track names of the engine source. `opacity`: subtitle box opacity.
 pub fn ui_config(title: &nfsource::NfTitle, audio: Vec<String>, opacity: u8) -> ui::Config {
     let subs = title.texts.iter().map(|t| SubSource { lang: t.lang.clone(), forced: t.forced, src: SubSrc::Url(t.url.clone()) }).collect();
     ui::Config {
-        title: format!("nfview play {}", title.movie_id),
+        title: format!("omniplay play {}", title.movie_id),
         subs,
         subs_later: None,
         sub_lang: env_sub_lang(),
         audio,
         sub_bg_opacity: opacity,
         test_content: false,
+        exit_on_error: false,
     }
 }
 
@@ -263,7 +259,7 @@ pub fn fake_config(title: String, audio: Vec<String>, opacity: u8) -> ui::Config
             Vec::new()
         }
     };
-    ui::Config { title, subs: Vec::new(), subs_later: Some(Box::new(list)), sub_lang: env_sub_lang(), audio, sub_bg_opacity: opacity, test_content: true }
+    ui::Config { title, subs: Vec::new(), subs_later: Some(Box::new(list)), sub_lang: env_sub_lang(), audio, sub_bg_opacity: opacity, test_content: true, exit_on_error: false }
 }
 
 /// Log the detail, return the Chinese message for the user.
@@ -350,10 +346,10 @@ mod tests {
     #[test]
     fn netflix_targets() {
         for arg in ["https://www.netflix.com/watch/123", "https://www.netflix.com/title/123", "123"] {
-            assert_eq!(parse_target(arg), Ok((Service::Netflix, 123)), "{arg}");
+            assert_eq!(parse_target(arg), Ok((ServiceId::Netflix, 123)), "{arg}");
         }
         for arg in ["https://www.netflix.com/tw/title/123?s=a", "www.netflix.com/watch/123#t", "http://netflix.com/watch/123/"] {
-            assert_eq!(parse_target(arg), Ok((Service::Netflix, 123)), "{arg}");
+            assert_eq!(parse_target(arg), Ok((ServiceId::Netflix, 123)), "{arg}");
         }
     }
 

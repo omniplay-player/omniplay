@@ -1,9 +1,9 @@
 #!/bin/bash
-# Sintel regression run: 3 nfview test commands, fixed result fields, optional comparison to a base file.
+# Sintel regression run: 3 omniplay test commands, fixed result fields, optional comparison to a base file.
 #
-#   tools/regress.sh [--bin <nfview path>] [--out <result file>] [--base <base file>]
+#   tools/regress.sh [--bin <omniplay path>] [--out <result file>] [--base <base file>]
 #
-#   --bin   nfview to test. Default: main tree ./target/release/nfview. For an rc: ~/.local/bin/nfview-rc
+#   --bin   player to test. Default: main tree ./target/release/omniplay. For an rc: ~/.local/bin/omniplay-rc
 #   --out   result file. Default: regress-<UTC time>.txt in the current directory.
 #           Raw command output goes to <out>.log.
 #   --base  earlier result file. Each compared field prints PASS or DIFF, then one summary line.
@@ -46,7 +46,7 @@ set -uo pipefail
 
 MAIN=~/Projects/netflix-linux-poc/netflix-linux-poc
 HEADLESS=$MAIN/tools/headless.sh
-BIN=$MAIN/target/release/nfview
+BIN=$MAIN/target/release/omniplay
 OUT=regress-$(date -u +%Y%m%dT%H%M%SZ).txt
 BASE=
 

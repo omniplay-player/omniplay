@@ -2,7 +2,10 @@
 
 本文件照 `docs/platforms/plan.md` 第 5 節的範本回答 8 項問題，對應 `docs/requirements/platforms.md` 的 REQ-XPL-001～005、020～025。平台 id 是 `webos`。
 
-webOS 和 Tizen 的結構相同：網頁 App、EME 加 MSE 加 `<video>`、核心編成 WebAssembly。本文件引用 Tizen 研究（TZ），只寫差異。判斷規則照 lead 決定 55、56、61～63，以及決定 63 補充（Tizen 與 webOS 可以用路徑 C）。
+webOS 和 Tizen 的結構相同：網頁 App、EME 加 MSE 加 `<video>`、核心編成 WebAssembly。本文件引用 Tizen 研究（TZ），只寫差異。判斷規則照 lead 決定 55、56、61～63。另外照 2 項補充：
+
+- 決定 63 補充：Tizen 與 webOS 可以用路徑 C。
+- 決定 61～65 補充：預期不可行時直接無限延期，不排實測。
 
 研究方式：只讀公開文件與開源程式。研究期間沒有送請求到任何串流服務的網域，沒有登入，沒有安裝 webOS SDK、CLI 或模擬器。本文件沒有 token、cookie、API 金鑰或內容金鑰的實際值。
 
@@ -38,7 +41,7 @@ webOS 和 Tizen 的結構相同：網頁 App、EME 加 MSE 加 `<video>`、核�
 | 項目 | 範圍 | 理由 |
 |---|---|---|
 | 裝置 | LG 智慧電視，webOS TV 5.0（2020 年發布）以上 | 第 5 節的 WebAssembly 要 Chromium 57 以上。webOS TV 4.x 的引擎是 Chromium 53 |
-| App 類型 | webOS 網頁 App（`.ipk`，`appinfo.json` 的 `type` 是 `web`） | LG 只對一般開發者提供網頁 App（NDK） |
+| App 類型 | webOS 網頁 App（`.ipk`，`appinfo.json` 的 `type` 是 `web`） | 原生 App 的 NDK 只給 LG 核准的合作夥伴（第 3 節）。一般開發者只能做網頁 App |
 | 不包含 | NetCast（2014 年以前的機種）、其他品牌的 webOS 電視、LG 的電子看板 | 不是本專案的目標裝置 |
 
 版本與網頁引擎（WENG）。LG 的表寫發布年份，不是型號年份：
@@ -86,7 +89,7 @@ webOS 和 Tizen 的結構相同：網頁 App、EME 加 MSE 加 `<video>`、核�
 
 ## 2. license 伺服器對非官方 webOS 用戶端的要求
 
-**結論：要實測，預期不可行。** webOS 只有 1 種網頁用戶端的身分：LG 電視的瀏覽器。公開資料說 Netflix 不在 webOS 瀏覽器播放。Disney+ 也不支援電視的瀏覽器。LG 電視不能安裝其他瀏覽器。實測 T1-WO 由使用者在自己的電視做（決定 61）。
+**結論：預期不可行，無限延期。** webOS 只有 1 種網頁用戶端的身分：LG 電視的瀏覽器。公開資料說 Netflix 不在 webOS 瀏覽器播放。Disney+ 也不支援電視的瀏覽器。LG 電視不能安裝其他瀏覽器。依決定 61～65 補充，不排實測。
 
 本節依 REQ-XPL-001 先寫。
 
@@ -99,7 +102,7 @@ webOS 和 Tizen 的結構相同：網頁 App、EME 加 MSE 加 `<video>`、核�
 | 其他瀏覽器 | LG 電視不能安裝其他瀏覽器 | 沒有 | NWO **[不確定]** |
 | 官方 App 的身分 **[背景]** | 官方 App 在 LG 電視用電視類別的 ESN 字首 | 不可以用（決定 56、REQ-XPL-025） | AND 第 2.2 節 |
 
-- 和 TZ 的差異：LG 公開了網頁 App 的 User-Agent，結尾是 `WebAppManager`。瀏覽器的字串要在 T1-WO 記錄種類。
+- 和 TZ 的差異：LG 公開了網頁 App 的 User-Agent，結尾是 `WebAppManager`。瀏覽器的字串沒有公開資料。
 - 不可以的做法：User-Agent 寫電腦上的 Chrome，或拿掉 `Web0S`、`SmartTV`。這是宣稱其他作業系統與瀏覽器（REQ-XPL-025）。
 
 ### 2.2 用電視瀏覽器的身分是否在界線內
@@ -110,8 +113,8 @@ webOS 和 Tizen 的結構相同：網頁 App、EME 加 MSE 加 `<video>`、核�
 |---|---|---|
 | 作業系統 | User-Agent 寫 `Web0S`。App 也在 webOS 上執行 | 符合 |
 | DRM | 瀏覽器與網頁 App 用同一個電視的 Widevine | 符合 **[不確定]** |
-| 瀏覽器家族 | 網頁 App 與瀏覽器用同一個網頁引擎。執行環境自己送出 User-Agent。App 不改 User-Agent | 符合 **[不確定]**。T1-WO 可以播放時，lead 確認 |
-| ESN 字首 | 只用網站在電視瀏覽器給的字首 | 只有 T1-WO 可以播放時才有字首 |
+| 瀏覽器家族 | 網頁 App 與瀏覽器用同一個網頁引擎。執行環境自己送出 User-Agent。App 不改 User-Agent | 符合 **[不確定]**。重新評估時，lead 確認 |
+| ESN 字首 | 只用網站在電視瀏覽器給的字首 | 只有重新評估後可以播放時才有字首 |
 
 ### 2.3 Netflix
 
@@ -136,21 +139,21 @@ webOS 和 Tizen 的結構相同：網頁 App、EME 加 MSE 加 `<video>`、核�
 
 | 服務 | 結論 | 實測 |
 |---|---|---|
-| Netflix | 要實測，預期不可行。LG 與使用者回報都說電視瀏覽器不能播放。沒有其他瀏覽器 | T1-WO |
-| Disney+ | 要實測，預期不可行 | T1-WO（Disney+ 版） |
+| Netflix | 預期不可行，無限延期。LG 與使用者回報都說電視瀏覽器不能播放。沒有其他瀏覽器 | 不排 |
+| Disney+ | 預期不可行，無限延期。第三方整理的需求說明寫電視瀏覽器不支援 | 不排 |
 
-| T1-WO 的結果 | 處理 |
+| 情況 | 處理 |
 |---|---|
-| 電視瀏覽器不能播放 | 本平台判定不可行。pm 依 REQ-XPL-002 在 roadmap 記錄。沒有替代身分 |
-| 電視瀏覽器可以播放 | lead 依 2.2 節確認身分。允許時，照第 8 節拆任務 |
+| 現在 | 本平台無限延期。pm 依 REQ-XPL-002 在 roadmap 記錄。不請使用者實測。沒有替代身分 |
+| 服務支援電視瀏覽器的公開證據出現 | lead 重新評估。lead 依 2.2 節確認身分。允許時，照第 8 節拆任務 |
 
-- 第 1、3～7 節照 issue #112 的要求寫完。理由：issue 要求 3 個最大風險都有結論。T1-WO 證實不可行時，這些節不再使用。
+- 第 1、3～7 節照 issue #112 的要求寫完。理由：issue 要求 3 個最大風險都有結論。lead 重新評估時使用這些節。
 
 ---
 
 ## 3. DRM 元件的取得方式與授權
 
-**結論：有條件可行。** Widevine 內建在電視，網頁 App 經 EME 使用，不另外取得。LG 文件沒有寫 Partner 條件。條件是開發者模式安裝的 App 可以用 EME 播放 Widevine，要實測（T2-WO）。
+**結論：有條件可行。** Widevine 內建在電視，網頁 App 經 EME 使用，不另外取得。LG 文件沒有寫 Partner 條件。條件是開發者模式安裝的 App 可以用 EME 播放 Widevine，要實測（T2-WO，重新評估時才做）。
 
 | 項目 | 內容 | 來源 |
 |---|---|---|
@@ -168,13 +171,13 @@ webOS 和 Tizen 的結構相同：網頁 App、EME 加 MSE 加 `<video>`、核�
 
 ## 4. 最高解析度與條件
 
-**結論：要實測。** 解析度由服務依身分決定，本專案照單全收。同 TZ 第 4 節。
+**結論：要實測（重新評估時才做）。** 解析度由服務依身分決定，本專案照單全收。同 TZ 第 4 節。
 
 | 項目 | 內容 | 來源 |
 |---|---|---|
 | 第三方紀錄 | 側載 App 在 webOS 3.5 播放時，解析度停在 640×360。原因是分段的下載方式，不是 DRM | EMEC **[不確定]** |
 | HDCP | LG 文件沒有寫 App 可以查詢的方法 | **[不確定]** |
-| 宣告的編碼 | manifest 請求的 profiles 只用電視瀏覽器在 T1-WO 請求的清單（REQ-XPL-025） | 決定 56 |
+| 宣告的編碼 | manifest 請求的 profiles 只用電視瀏覽器請求的清單（REQ-XPL-025）。重新評估時記錄這個清單 | 決定 56 |
 
 ---
 
@@ -285,20 +288,20 @@ App 從 `file://` 執行，請求的 `Origin` 是 `null`。所以每個請求都
 | 項目 | 判定 | 條件或理由 | 實測 |
 |---|---|---|---|
 | 1. DRM 路徑與 API | 可行 | EME 加 MSE 加 `<video>`，key system `com.widevine.alpha` | X1 探測 |
-| 2. license 要求 | 要實測，預期不可行 | 唯一的身分是電視瀏覽器。LG 與使用者回報都說 Netflix 不能在瀏覽器播放。沒有其他瀏覽器 | T1-WO |
+| 2. license 要求 | 預期不可行，無限延期 | 唯一的身分是電視瀏覽器。LG 與使用者回報都說 Netflix 不能在瀏覽器播放。沒有其他瀏覽器 | 不排 |
 | 3. DRM 元件 | 有條件可行 | 內建 Widevine。LG 文件沒有寫 Partner 條件。第三方紀錄顯示側載 App 可以使用 EME | T2-WO |
-| 4. 解析度 | 要實測 | 服務決定 | T1-WO、T2-WO |
+| 4. 解析度 | 要實測 | 服務決定 | T2-WO（重新評估時） |
 | 5. 共用核心 | 有條件可行 | WebAssembly 加 `wasm-bindgen`，webOS TV 5.0 以上。`Origin: null` 與 CORP 是高風險。Linux 可以建置與打包 | X1 建置、T2-WO |
 | 6. 安裝 | 開發者模式可行，商店不上架 | 開發者模式要定期按 EXTEND，到期時 App 移除 | 無 |
 | 7. 進度、字幕、音軌 | 可行 | 網頁標準 API | X1 探測 |
 | 7A. 遙控器 | 可行 | `keydown`，返回鍵 461，另外支援指標模式 | X1 UI |
-| 整體 | 要實測，預期不可行 | 技術上有條件可行。決定因素是第 2 節 | T1-WO |
+| 整體 | 預期不可行，無限延期 | 技術上有條件可行。決定因素是第 2 節 | 不排 |
 
 ### 8.2 3 個最大風險
 
 | 風險 | 結論 |
 |---|---|
-| 網頁用戶端的身分 | 要實測，預期不可行。T1-WO 不能播放時，沒有其他合法身分，平台不可行（2.6 節） |
+| 網頁用戶端的身分 | 預期不可行，無限延期。沒有其他合法身分。服務支援電視瀏覽器的公開證據出現時，lead 重新評估（2.6 節） |
 | 非官方 App 的安裝 | 可行，有限制。開發者模式要 LG Developer 帳號。有效期要定期延長，到期時 App 移除。裝置數量的上限沒有公開。商店不上架（第 6 節） |
 | DRM 元件 | 有條件可行。LG 文件沒有寫 DRM 的 Partner 條件。第三方紀錄顯示側載 App 可以建立 Widevine 的 MediaKeys。T2-WO 確認（第 3 節） |
 
@@ -306,32 +309,33 @@ App 從 `file://` 執行，請求的 `Origin` 是 `null`。所以每個請求都
 
 | 順序 | 任務 | 條件 | 內容 |
 |---|---|---|---|
-| 1 | T1-WO（使用者在自己的電視做） | webOS TV 5.0 以上的電視。Netflix 租約 | 第 9 節 |
-| 2 | 依 T1-WO 結果 | | 依 2.6 節的表處理。不可行時，pm 在 roadmap 記錄，研究停止 |
-| 3 | lead 確認身分 | 1 可以播放 | 2.2 節 |
-| 4 | `X1-webos-probe` | 3 允許 | 最小的網頁 App：用 EME 加 MSE 播放公開的 Widevine 測試串流，不用服務。記錄 T2-WO（安全等級、`Origin: null` 的 `fetch` 結果） |
+| 1 | pm 在 roadmap 記錄無限延期 | 現在 | 2.6 節 |
+| 2 | lead 重新評估 | 服務支援電視瀏覽器的公開證據出現 | 2.2 節 |
+| 3 | 使用者實測電視瀏覽器 | 2 判定要實測 | 步驟由 lead 重新評估時決定 |
+| 4 | `X1-webos-probe` | 2、3 允許 | 最小的網頁 App：用 EME 加 MSE 播放公開的 Widevine 測試串流，不用服務。記錄 T2-WO（安全等級、`Origin: null` 的 `fetch` 結果） |
 | 5 | `TD-CORE-SPLIT` 的 WebAssembly 目標 | 4 | 和 Tizen 共用。Tizen 先做時，webOS 直接使用 |
 | 6 | `X1-webos-build` | 5 | `wasm-bindgen` 加 webOS 網頁 App 的骨架、`ares-package`、`ares-install` |
 | 7 | `X1-webos-play` | 6 | MSL、license、MSE 播放、進度回報、字幕、音軌。和 Tizen 共用 JavaScript 的播放層 |
 | 8 | `X1-webos-ui` | 7 | 目錄、遙控器輸入、指標模式 |
 
+- 本平台無限延期。順序 2 之前不派 4～8。
 - Tizen 與 webOS 的 JavaScript 播放層可以共用 1 份。平台專用的部分只有打包、按鍵、結束 App。
 
 ---
 
-## 9. 要實測的項目與使用者要準備的條件
+## 9. 重新評估時的實測項目與使用者要準備的條件
+
+本平台無限延期，現在不請使用者準備。本節只在 lead 重新評估後使用。
 
 ### 9.1 使用者要準備的裝置與帳號
 
 | 項目 | 條件 | 用在 |
 |---|---|---|
-| LG 智慧電視 1 台 | webOS TV 5.0（2020 年發布）以上。沒有 root | T1-WO、T2-WO |
+| LG 智慧電視 1 台 | webOS TV 5.0（2020 年發布）以上。沒有 root | T2-WO |
 | Linux 開發機 | 和電視在同一個區域網路。安裝 Node.js 與 `@webos-tools/cli` | T2-WO |
 | LG Developer 帳號 | 免費。登入 Developer Mode App 用 | T2-WO |
 | LG 帳號 | 在電視的 LG Apps 安裝 Developer Mode App 用。**[不確定]** 是否可以和 LG Developer 帳號共用 | T2-WO |
 | Developer Mode App | 從電視的 LG Apps 安裝。開啟 Dev Mode Status。每次測試前確認 Remain Session | T2-WO |
-| Netflix 帳號 | 現有的帳號。由 lead 發租約 | T1-WO |
-| Disney+ 帳號 | D1 之後 | T1-WO（Disney+ 版） |
 
 確認 webOS 版本：在電視的「設定 > 支援 > 電視資訊」看 webOS TV 版本。**[不確定]** 選單名稱依年份不同。
 
@@ -339,12 +343,10 @@ App 從 `file://` 執行，請求的 `Origin` 是 `null`。所以每個請求都
 
 | 編號 | 前提 | 要確認什麼 | 步驟 | 預期結果與停止條件 |
 |---|---|---|---|---|
-| T1-WO | webOS TV 5.0 以上的電視。Netflix 租約 | Netflix 網頁版能不能在電視瀏覽器播放 | 1. 經 coordinator 向 lead 申請租約。2. 在電視開啟瀏覽器。3. 確認 User-Agent 設定保持預設。4. 開啟 Netflix 網站並登入。5. 選 1 部電影，按播放，等 30 秒。6. 記下畫面：播放、要求安裝 App、錯誤碼，或不能開啟網站。7. 關閉分頁，歸還租約，確認 license 已釋放 | 預期要求安裝 App 或不能播放。出現這個結果時停止，不再測試其他設定。可以播放時，只記畫面結果與 User-Agent 的種類。記錄 ESN 字首與 profiles 的方法由 lead 另外決定。不記錄 cookie 與 token |
-| T1-WO（Disney+ 版） | Disney+ 租約 | Disney+ 網頁版能不能在電視瀏覽器播放 | 步驟同 T1-WO 的 1～7 | 預期不能播放 |
 | T2-WO | `X1-webos-probe`，不需要服務的帳號 | Widevine 的安全等級、側載 App 能不能用 EME、`Origin: null` 的 `fetch` 結果 | 1. 開啟開發者模式，確認 Remain Session 大於 24 小時。2. `ares-setup-device` 加入電視，`ares-novacom --getkey` 取得金鑰。3. `ares-install` 安裝探測 App。4. 播放公開的 Widevine 測試串流 60 秒。5. 用 `fetch` 讀 1 個回 `Cross-Origin-Resource-Policy: same-origin` 的公開測試網址。6. 用 `ares-inspect` 記錄 log | log 有安全等級。測試串流在 60 秒內出現畫面。不能播放時，記下錯誤，依第 3 節判斷。`fetch` 的結果依第 10 節處理 |
 
-- T1-WO 由使用者在自己的電視做（決定 61）。只記畫面結果與身分的種類，不記 ESN、cookie、token 的值。
-- T1-WO 不能播放時，不做 T2-WO。
+- T2-WO 只在 lead 重新評估後做。T2-WO 不用服務的帳號，不用租約。
+- 電視瀏覽器的實測（原 T1-WO 與 Disney+ 版）取消（決定 61～65 補充）。重新評估時，由 lead 決定步驟與租約。
 
 ---
 

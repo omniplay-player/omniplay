@@ -18,13 +18,15 @@
 每個條目有 4 欄：REQ-ID、敘述、驗收條件、里程碑。
 
 - 驗收條件寫明驗證用的指令或操作，以及通過的數值。
-- 含 Netflix 的驗收只由 lead 執行。其他驗收只用測試內容。
+- 含 Netflix 的驗收只由 qa 執行。同一時間只播 1 部，播完確認 license 已釋放。其他驗收只用測試內容。
+- 開視窗的驗收一律用 `tools/headless.sh <指令>` 執行，例如 `tools/headless.sh ./target/release/nfview test-play 20`。不可在使用者桌面開測試視窗。
+- 需要截圖時，用程式內部輸出的畫面，不截桌面。
 
 ## 1. 啟動
 
 | REQ-ID | 敘述 | 驗收條件 | 里程碑 |
 |---|---|---|---|
-| REQ-PLAY-001 | 播放器從命令列接受網址或 id，開啟視窗並開始播放。 | lead 執行 `nfview play <網址>` 與 `nfview play <id>` 各 1 次。兩次都在 10 秒內出現畫面與聲音。 | G7 |
+| REQ-PLAY-001 | 播放器從命令列接受網址或 id，開啟視窗並開始播放。 | qa 執行 `nfview play <網址>` 與 `nfview play <id>` 各 1 次。兩次都在 10 秒內出現畫面與聲音。 | G7 |
 | REQ-PLAY-002 | 播放器用測試內容開啟完整播放畫面，包含控制列。 | 執行 `nfview test-play`。5 秒內出現畫面、聲音與控制列。 | G5 |
 
 ## 2. 播放與暫停
@@ -72,7 +74,7 @@
 | REQ-PLAY-050 | 使用者可從字幕選單選擇語言。選單列出內容提供的所有字幕語言。 | 執行 `nfview test-subs` 取得語言清單。字幕選單的項目和清單相同。選每個語言 1 次，字幕在 1 秒內換成該語言。 | G5 |
 | REQ-PLAY-051 | 使用者可從字幕選單關閉字幕。 | 選「關閉」。1 秒內字幕消失。強制字幕片段仍然顯示。 | G5 |
 | REQ-PLAY-052 | 字幕預設語言由命令列參數 `--sub-lang` 或環境變數 `NFVIEW_SUB_LANG` 決定，預設值是 `zh-Hant`。設定的語言不存在時，關閉一般字幕。 | 不帶參數執行 `nfview test-play`。Sintel 沒有 `zh-Hant`，所以一般字幕關閉。執行 `nfview test-play --sub-lang en` 與 `NFVIEW_SUB_LANG=en nfview test-play`，字幕都是英文。執行 `nfview test-play --subs tests/fixtures/subs/zh-Hant.vtt`，字幕是正體中文。 | G5 |
-| REQ-PLAY-053 | 字幕時間正確。 | Sintel 英文字幕與 `tests/fixtures/subs/zh-Hant.vtt` 各取 10 句，對照 WebVTT 時間。每句出現與消失時間相差小於 100 ms。Netflix 部分由 lead 對照網頁版。 | G4 |
+| REQ-PLAY-053 | 字幕時間正確。 | Sintel 英文字幕與 `tests/fixtures/subs/zh-Hant.vtt` 各取 10 句，對照 WebVTT 時間。每句出現與消失時間相差小於 100 ms。Netflix 部分由 qa 對照網頁版。 | G4 |
 | REQ-PLAY-054 | 中文字幕正常顯示，`<i>`、`<b>` 標記與 `line:`、`position:` 定位生效。 | 用 `tests/fixtures/subs/zh-Hant.vtt` 播放含這些標記的字幕片段。中文字形完整，沒有方框。斜體、粗體、位置都正確。 | G4 |
 | REQ-PLAY-055 | 系統沒有 Noto Sans CJK 時，播放器顯示警告並改用預設字型。 | 在沒有 Noto Sans CJK 的環境執行 `nfview test-play`。stderr 出現字型警告，播放繼續。 | G4 |
 
@@ -106,7 +108,7 @@
 
 | REQ-ID | 敘述 | 驗收條件 | 里程碑 |
 |---|---|---|---|
-| REQ-PLAY-080 | Netflix 回傳 E123（同時播放名額已滿）時，播放器顯示訊息與「重試」按鈕。 | lead 先在網頁版播放占住名額，再執行 `nfview play <id>`。畫面顯示 E123 訊息與「重試」按鈕。關閉網頁版後按「重試」，10 秒內開始播放。 | G7 |
+| REQ-PLAY-080 | Netflix 回傳 E123（同時播放名額已滿）時，播放器顯示訊息與「重試」按鈕。 | qa 先在網頁版播放占住名額，再執行 `nfview play <id>`。畫面顯示 E123 訊息與「重試」按鈕。關閉網頁版後按「重試」，10 秒內開始播放。 | G7 |
 | REQ-PLAY-081 | 網路中斷時，播放器重試 3 次。3 次都失敗時，暫停並顯示訊息。 | 播放測試內容時中斷網路（例如 `nmcli networking off`）。log 有 3 次重試，接著畫面暫停並顯示網路中斷訊息。 | G6 |
 | REQ-PLAY-082 | 網路恢復後，使用者可從暫停位置繼續播放。 | 接續 REQ-PLAY-081，恢復網路後按播放鍵。5 秒內從暫停位置恢復播放。 | G6 |
 | REQ-PLAY-083 | CDM 解碼錯誤時，播放器跳過該 fragment 並記錄次數。連續 3 個 fragment 失敗時，停止播放並顯示訊息。 | 用測試建置注入解碼錯誤。1 次錯誤時播放繼續，log 記錄次數。連續 3 次錯誤時播放停止，畫面顯示訊息。 | G3 |
@@ -116,9 +118,9 @@
 
 | REQ-ID | 敘述 | 驗收條件 | 里程碑 |
 |---|---|---|---|
-| REQ-PLAY-090 | 關閉視窗、按 `Q`、Ctrl-C 或收到 SIGTERM 時，播放器先送 license release，再結束。 | lead 用每種方式各結束 1 次。每次結束後立刻執行 `nfview play <id>`，不出現 E123。 | G7 |
-| REQ-PLAY-091 | 播完一集後，播放器送 license release。 | lead 播完 1 集，立刻再播同一集。不出現 E123。 | G7 |
-| REQ-PLAY-092 | license release 失敗時，播放器把失敗寫進 log，再結束。log 不含 license 內容。 | lead 在結束前中斷網路，再關閉視窗。程序在 10 秒內結束，log 有 release 失敗紀錄。 | G7 |
+| REQ-PLAY-090 | 關閉視窗、按 `Q`、Ctrl-C 或收到 SIGTERM 時，播放器先送 license release，再結束。 | qa 用每種方式各結束 1 次。每次結束後立刻執行 `nfview play <id>`，不出現 E123。 | G7 |
+| REQ-PLAY-091 | 播完一集後，播放器送 license release。 | qa 播完 1 集，立刻再播同一集。不出現 E123。 | G7 |
+| REQ-PLAY-092 | license release 失敗時，播放器把失敗寫進 log，再結束。log 不含 license 內容。 | qa 在結束前中斷網路，再關閉視窗。程序在 10 秒內結束，log 有 release 失敗紀錄。 | G7 |
 
 ## 11. 效能
 
@@ -127,7 +129,7 @@
 | REQ-ID | 敘述 | 驗收條件 | 里程碑 |
 |---|---|---|---|
 | REQ-PLAY-100 | 測試內容 1080p 播放時，CPU 平均 40% 以下，記憶體 PSS 平均 300 MiB 以下。 | 執行 `tools/measure.sh '^\./target/release/nfview test-play' 60`。`test-play` 帶 90 秒以上，確保量測期間都在播放。avg CPU ≤ 40%，avg PSS ≤ 300 MiB。 | G3 |
-| REQ-PLAY-101 | Netflix 1080p 播放時，CPU 與記憶體達到 REQ-PLAY-100 的數值。 | lead 執行 `tools/measure.sh '^\./target/release/nfview play' 60`。avg CPU ≤ 40%，avg PSS ≤ 300 MiB。 | G7 |
+| REQ-PLAY-101 | Netflix 1080p 播放時，CPU 與記憶體達到 REQ-PLAY-100 的數值。 | qa 執行 `tools/measure.sh '^\./target/release/nfview play' 60`。avg CPU ≤ 40%，avg PSS ≤ 300 MiB。 | G7 |
 | REQ-PLAY-102 | 播放 60 秒內，丟棄的畫面少於 1%。 | 播放測試內容 60 秒，讀取 log 的丟棄張數與總張數。丟棄張數 ÷ 總張數 < 1%。 | G3 |
 | REQ-PLAY-103 | 已解碼畫面佇列最多 8 張，影片片段佇列最多 2 個 fragment，音訊 PCM 最多 1 秒。 | 用 debug log 印出佇列長度，播放 60 秒。最大值不超過上限。 | G3 |
 
@@ -139,7 +141,7 @@
 | REQ-PLAY-111 | 影片只走 CDM `DecryptAndDecodeFrame`。播放器不讓 CDM 只解密影片，不繞過 license 規則。 | review 審查 diff，影片路徑只呼叫 `DecryptAndDecodeFrame`。 | G3 |
 | REQ-PLAY-112 | 解碼後的畫面與解密後的音訊只留在本程序記憶體中。播放器不寫檔，不經管線送到其他程序。 | 播放 60 秒時執行 `ls -l /proc/<pid>/fd`。除了 GPU、音訊裝置、網路連線與 log，沒有開啟的檔案或管線。 | G3 |
 | REQ-PLAY-113 | 程式執行期間，只有 3 個目錄會出現新檔案：`~/.config/nfplay/`（cookie、MSL 金鑰）、`$XDG_DATA_HOME/nfplay/cdm/`（CDM 裝置憑證，只在第一次佈建時寫入）、`$XDG_CACHE_HOME/nfview/posters/`（海報圖片，第二階段）。 | 播放前建立時間戳記檔，播放 60 秒後執行 `fd --newer <時間戳記檔> . ~ /tmp`。結果只有這 3 個目錄的檔案。海報目錄的檔案依 REQ-BRW-071 檢查。 | G7 |
-| REQ-PLAY-114 | log 不含 cookie、MSL 金鑰與內容金鑰。 | lead 播放 1 集後，用 cookie 名稱與 MSL 欄位名稱搜尋 log。0 筆結果。 | G7 |
+| REQ-PLAY-114 | log 不含 cookie、MSL 金鑰與內容金鑰。 | qa 播放 1 集後，用 cookie 名稱與 MSL 欄位名稱搜尋 log。0 筆結果。 | G7 |
 | REQ-PLAY-115 | 介面不使用 Netflix 的商標、logo 與品牌配色。 | review 檢查介面截圖與資源檔。沒有 Netflix 字樣、logo 或品牌紅色。 | G5 |
 
 ## 13. 音訊輸出與時鐘

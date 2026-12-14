@@ -5,7 +5,8 @@
 ## 前提
 
 - B0 研究結果（`docs/catalog/api.md`）決定 B1～B4 是否可行。如果 B0 判定某一項不可行，pm 依結論刪除或修改對應條目。
-- 瀏覽頁只能用 Netflix 帳號驗收。所有含 Netflix 的驗收只由 qa 或 lead 執行。
+- 瀏覽頁只能用 Netflix 帳號驗收。所有含 Netflix 的驗收只由 qa 執行。
+- 開視窗的驗收一律用 `tools/headless.sh <指令>` 執行。不可在使用者桌面開測試視窗。截圖用程式內部輸出的畫面。
 
 ## 用詞
 

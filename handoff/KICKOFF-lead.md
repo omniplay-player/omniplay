@@ -848,3 +848,58 @@ G3-VIDEO（swe-2，最後驗收中）─┬─> G3-SYNC（swe-5）──> G5
   1. build 不拿 `nfperf.lock`。build 前只檢查：`flock -n ~/.cache/nfperf.lock true`，失敗就等。
   2. 量測一律用 `tools/lowload.sh`。不要直接用 `flock <檔案> <指令>`；非用不可時加 `-o`（`flock -o`，執行指令前關閉鎖的 fd）。
   3. 舊派工單寫的 `flock ~/.cache/nfperf.lock <指令>` 改成 `tools/lowload.sh -- <指令>`。
+
+### lead 決定 57：TD-ONEBIN（nfplay 併入 nfview）的版本、拆分與指令去留
+
+背景：使用者決定合併成 1 個執行檔（coordinator 轉達，2026-12-14，backlog TD-ONEBIN 列）。
+
+**版本：** 0.4.0。0.3.0 範圍已凍結。0.3.0 切線前，可以先開發、審查。
+
+**指令去留：**
+- `login`：搬進 nfview，指令是 `nfview login`。M5 的重新登入也用它。
+- mpv 播放指令（`play` 與 `test-play`）：移除。nfview 的 `play` 已經是產品的播放路徑。mpv 路徑重複處理 license 與訊號（DEF-RC2-SIGINT 是例子），維護成本高。
+- 移除 mpv 播放，連帶移除 `src/player.rs` 的 libmpv 程式（`#[link(name = "mpv")]`、`play`、`initialize`、`reclaim_signals` 等）。nfview 仍在用的部分保留，例如 `set_license_held`、`spawn_cdm`。swe 用 `rg` 確認呼叫點。
+- POC 測試指令（`test-license`、`test-decrypt`、`probe`、`bench`）：只給開發用。檔案改名為 `src/bin/nfpoc.rs`，執行檔名稱是 `nfpoc`。release 不安裝 `nfpoc`。
+- `nfplay`：0.4.0 只留相容外殼，release 安裝成 `~/.local/bin/nfplay`。
+  - `nfplay login`：印 1 行提示「改用 nfview login」，再執行 `nfview login`。
+  - 其他子指令：印 1 行提示（改用 nfview 的哪個指令），結束碼 2。
+  - 移除外殼的版本由 pm 決定，lead 建議 0.5.0。
+  - 外殼用 shell 腳本，由 `tools/release.py` 產生。不另外寫 Rust 執行檔。
+
+- nfview 現有的 `test-*` 指令留在 nfview。說明分 2 段：第 1 段只列使用者指令（`login`、`browse`、`play`、`catalog`），第 2 段標「開發用」，列 `test-*`。
+
+**和 sa 需求的對應（`docs/requirements/cli.md`，ea69c5b）：**
+- REQ-CLI-010：照上一項分 2 段，TD-ONEBIN-SPLIT 做。
+- REQ-CLI-011 的移除清單：nfplay 的 `play`、`test-play`。其他指令的去處：`login` 到 `nfview login`。`test-license`、`test-decrypt`、`probe`、`bench` 到開發用執行檔 `nfpoc`。
+- REQ-CLI-021、022：不適用（目錄沿用）。
+
+**資料目錄：** 0.4.0 不搬。
+- `~/.config/nfplay/`（cookie、MSL 金鑰）與 `~/.local/share/nfplay/cdm` 的路徑不變。搬移有讓使用者重新登入的風險，好處只有名稱一致。
+- nfview 自己的新設定照舊放 `~/.config/nfview/`，例如 `services.json`。
+- 之後要搬時另開任務。做法：新位置沒有、舊位置有，就搬過去。
+
+**拆分（依序，每項 1 個 swe）：**
+1. **TD-ONEBIN-LOGIN**：新增 `src/bin/nfview/commands/login.rs`，呼叫 `netflix::login`。`docs/usage.md` 寫 `nfview login`。這一步不改 `nfplay login`。
+2. **TD-ONEBIN-SPLIT**：依賴 1。
+   - `src/bin/nfplay.rs` 改名為 `src/bin/nfpoc.rs`，刪掉 `login`、`play`、`test-play`。
+   - 刪掉 `netflix.rs` 的 mpv 播放入口與 `player.rs` 的 libmpv 程式。
+   - nfview 的行為不變：`tools/regress.sh` 全部 PASS。`cargo test` 只少掉已刪功能的測試，PR 列出清單。
+3. **TD-ONEBIN-TOOLS**：依賴 2。
+   - `tools/release.py`：`BINS` 只留 `nfview`。產生 `nfplay` 外殼。`-rc` 連結只留 `nfview-rc`，`nfplay-rc` 也換成外殼。
+   - `tools/nflease.py`：核准訊息的播放指令改成 `nfview play <id>`。
+   - `tools/hooks/display_guard.py`：`NETFLIX` 規則改成比對 `nfview(-rc)? play <Netflix id>`。公開測試內容不需要租約。
+   - `docs/usage.md`。
+   - `AGENTS.md` 的 nfplay 字樣：coordinator 修改，lead 列出要改的行。
+
+**和其他任務的順序：**
+- M5 依賴 TD-ONEBIN-LOGIN。
+- TD-ONEBIN-SPLIT、TD-ONEBIN-TOOLS 和 TD-MULTISRC 改的檔案不同，可以並行。
+- TD-ONEBIN-LOGIN 排在 TD-MULTISRC 之後的下一個空名額。
+
+**對 qa 測試項目的影響：** mpv 播放移除後，下列 rc 套件項目改用 nfview 或刪除，由 pm 與 qa 決定：
+- DEF-CTRLC-UAF 條件 2。
+- DEF-EXIT-SEGV。
+- DEF-RC2-SIGINT。
+- G7-NET、G7-NET2 的 nfplay 項目。
+
+nfview 的 Ctrl-C 與 license 釋放仍要測。

@@ -3,7 +3,7 @@
 //! Call `install_fonts` once at startup, then `paint` each UI pass with the cues from
 //! `subs::Track::at` and the rectangle the video is drawn in.
 //! Style: text height 5 % of the video height, white text. Black box per row with an opacity
-//! from `--sub-bg-opacity` / `NFVIEW_SUB_BG_OPACITY` (REQ-PLAY-056, default 0: no box). Below
+//! from `--sub-bg-opacity` / `OMNIPLAY_SUB_BG_OPACITY` (REQ-PLAY-056, default 0: no box). Below
 //! 50 % each row also gets one drop shadow (one more text draw). No outline (an outline draws
 //! the text many times and costs CPU).
 
@@ -36,8 +36,6 @@ const BOTTOM_MARGIN: f32 = 0.05;
 const SIDE_MARGIN: f32 = 0.02;
 /// Text wraps at this fraction of the video width.
 const MAX_WIDTH: f32 = 0.9;
-/// Box opacity setting (percent, 0 to 100) when `--sub-bg-opacity` is not given.
-pub const BG_OPACITY_ENV: &str = "NFVIEW_SUB_BG_OPACITY";
 /// Set to `1` to log the row box rectangles (in points) when they change (test measurement).
 const BOX_LOG_ENV: &str = "NFVIEW_SUB_BOX_LOG";
 /// Below this box opacity (percent) each row gets a drop shadow.
@@ -179,12 +177,12 @@ pub fn parse_opacity(s: &str) -> Option<u8> {
     s.trim().parse::<u8>().ok().filter(|v| *v <= 100)
 }
 
-/// Box opacity from the `--sub-bg-opacity` value `cli`, else from the `NFVIEW_SUB_BG_OPACITY`
-/// value `env` (empty = not set), else 0. A bad value of the one used gives 0 and a warning.
-pub fn resolve_opacity(cli: Option<&str>, env: Option<&str>) -> (u8, Option<String>) {
-    let (name, v) = match (cli, env.filter(|e| !e.is_empty())) {
+/// Box opacity from the `--sub-bg-opacity` value `cli`, else from `env` (variable name and
+/// value, empty value = not set), else 0. A bad value of the one used gives 0 and a warning.
+pub fn resolve_opacity(cli: Option<&str>, env: Option<(&str, &str)>) -> (u8, Option<String>) {
+    let (name, v) = match (cli, env.filter(|(_, e)| !e.is_empty())) {
         (Some(c), _) => ("--sub-bg-opacity", c),
-        (None, Some(e)) => (BG_OPACITY_ENV, e),
+        (None, Some(e)) => e,
         (None, None) => return (0, None),
     };
     match parse_opacity(v) {
@@ -193,9 +191,11 @@ pub fn resolve_opacity(cli: Option<&str>, env: Option<&str>) -> (u8, Option<Stri
     }
 }
 
-/// `resolve_opacity` with the environment; prints the warning on stderr.
+/// `resolve_opacity` with the environment (`OMNIPLAY_SUB_BG_OPACITY`, else the old
+/// `NFVIEW_SUB_BG_OPACITY`, see `userenv`); prints the warning on stderr.
 pub fn bg_opacity(cli: Option<&str>) -> u8 {
-    let (o, warn) = resolve_opacity(cli, std::env::var(BG_OPACITY_ENV).ok().as_deref());
+    let env = crate::userenv::lookup(crate::userenv::SUB_BG_OPACITY);
+    let (o, warn) = resolve_opacity(cli, env.as_ref().map(|(k, v)| (k.as_str(), v.as_str())));
     if let Some(w) = warn {
         eprintln!("{w}");
     }
@@ -207,7 +207,7 @@ fn box_alpha(opacity: u8) -> u8 {
     ((u32::from(opacity.min(100)) * 255 + 50) / 100) as u8
 }
 
-/// Draw `cues` with the box opacity of `NFVIEW_SUB_BG_OPACITY` (read once). For commands
+/// Draw `cues` with the box opacity of `OMNIPLAY_SUB_BG_OPACITY` (read once). For commands
 /// without `--sub-bg-opacity` (test-subs-render).
 pub fn paint(painter: &egui::Painter, video: Rect, cues: &[&Cue]) {
     static ENV: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
@@ -448,22 +448,23 @@ mod tests {
 
     #[test]
     fn opacity_priority() {
+        let e = |v| Some(("OMNIPLAY_SUB_BG_OPACITY", v));
         // Not set: 0, no warning.
         assert_eq!(resolve_opacity(None, None), (0, None));
-        assert_eq!(resolve_opacity(None, Some("")), (0, None));
+        assert_eq!(resolve_opacity(None, e("")), (0, None));
         // Environment only.
-        assert_eq!(resolve_opacity(None, Some("60")), (60, None));
+        assert_eq!(resolve_opacity(None, e("60")), (60, None));
         // The command line wins over the environment.
-        assert_eq!(resolve_opacity(Some("0"), Some("60")), (0, None));
-        assert_eq!(resolve_opacity(Some("60"), Some("0")), (60, None));
+        assert_eq!(resolve_opacity(Some("0"), e("60")), (0, None));
+        assert_eq!(resolve_opacity(Some("60"), e("0")), (60, None));
         // A bad value of the one used: 0 and a warning (not the other value).
-        for (cli, env) in [(Some("150"), None), (Some("abc"), None), (Some("abc"), Some("60")), (None, Some("150"))] {
+        for (cli, env) in [(Some("150"), None), (Some("abc"), None), (Some("abc"), e("60")), (None, e("150"))] {
             let (o, w) = resolve_opacity(cli, env);
             assert_eq!(o, 0, "{cli:?} {env:?}");
             assert!(w.is_some_and(|w| w.starts_with("warning: ")), "{cli:?} {env:?}");
         }
         // A bad environment value is not used when the command line is given.
-        assert_eq!(resolve_opacity(Some("60"), Some("abc")), (60, None));
+        assert_eq!(resolve_opacity(Some("60"), e("abc")), (60, None));
     }
 
     #[test]

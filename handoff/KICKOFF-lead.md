@@ -903,3 +903,13 @@ G3-VIDEO（swe-2，最後驗收中）─┬─> G3-SYNC（swe-5）──> G5
 - G7-NET、G7-NET2 的 nfplay 項目。
 
 nfview 的 Ctrl-C 與 license 釋放仍要測。
+
+**決定 57 補充（回覆 sa，1feda52）：瀏覽頁進入播放也要租約**
+
+- 現況：`display_guard.py` 的 `NETFLIX` 規則只比對 nfplay 的 play。nfview 用真實帳號播放（`play <Netflix id>`，或 `browse` 不加 `--fake` 再選片）都不經過租約檢查。這是現有的漏洞，不是 TD-ONEBIN 才有。
+- 決定：TD-ONEBIN-TOOLS 的 `NETFLIX` 規則比對以下 2 種指令（含 `-rc`）：
+  1. `nfview play <id>`，`<id>` 不是公開測試內容。
+  2. `nfview browse`，沒有 `--fake`。
+- `browse --fake` 與 `test-*` 不需要租約。
+- 規則要有測試：上面 2 種指令擋下，`browse --fake`、`test-play` 放行，經 `nflease.py run --` 的指令放行。
+- TD-ONEBIN-TOOLS 合併前，qa 用真實帳號執行 `nfview browse` 時照舊先申請租約。這條已是 AGENTS.md 的規則，不另外改。

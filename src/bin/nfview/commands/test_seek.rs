@@ -6,8 +6,11 @@
 //! Without a script: play to the end, then quit.
 //! The engine is driven by `View::tick` at least 24 times a second (sooner when the next
 //! frame is due earlier), with audio (cpal): run it with tools/headless.sh.
-//! Prints one `[seek]` line per seek, one `[track]` line per track switch (after 2 s of play,
-//! or when a later event supersedes it), and at the end the `test-play` statistics plus
+//! Prints one `[seek]` line per seek (with `frame_ms`: call to the first frame at the target;
+//! a seek while paused is printed once that frame is shown, `resume_ms=-`), one `[track]`
+//! line per track switch (after 2 s of play,
+//! or when a later event supersedes it; an event not complete at the end is printed the same
+//! way with `pending=1`), and at the end the `test-play` statistics plus
 //! `ended=<0|1> played=<secs> duration=<secs>`.
 //! Env: NFVIEW_NO_AUDIO=1 (monotonic clock), NFVIEW_AUDIO_STATS=1, NFVIEW_INJECT_NET_ERR.
 
@@ -70,20 +73,25 @@ fn opt(v: Option<f64>, prec: usize) -> String {
     v.map_or("-".into(), |x| format!("{x:.prec$}"))
 }
 
-fn print_event(e: &EventReport) {
-    let sup = if e.superseded { " superseded=1" } else { "" };
+fn print_event(e: &EventReport, pending: bool) {
+    let sup = match (e.superseded, pending) {
+        (true, _) => " superseded=1",
+        (false, true) => " pending=1",
+        (false, false) => "",
+    };
     match &e.track {
         None => println!(
-            "[seek] target={:.3} clamped={:.3} first_pts={} resume_ms={} sync_p95_2s={} from={}{sup}",
+            "[seek] target={:.3} clamped={:.3} first_pts={} frame_ms={} resume_ms={} sync_p95_2s={} from={}{sup}",
             e.target,
             e.clamped,
             opt(e.first_pts, 3),
+            opt(e.frame_ms, 0),
             opt(e.resume_ms, 0),
             opt(e.sync_p95_2s, 1),
             opt(e.from, 3)
         ),
         Some(lang) => println!(
-            "[track] lang={lang} clock={:.3} resume_ms={} sync_p95_2s={}{sup}",
+            "[track] lang={lang} clock={:.3} frame_ms=- resume_ms={} sync_p95_2s={}{sup}",
             e.clamped,
             opt(e.resume_ms, 0),
             opt(e.sync_p95_2s, 1)
@@ -153,7 +161,7 @@ pub fn run(args: &[String]) -> Result<()> {
         }
         let tick = view.tick();
         while let Some(e) = view.take_event() {
-            print_event(&e);
+            print_event(&e, false);
         }
         let Some(wait) = tick.wait else {
             eprintln!("[seek] t={:.3} playback over (error or limit)", t0.elapsed().as_secs_f64());
@@ -164,6 +172,12 @@ pub fn run(args: &[String]) -> Result<()> {
             break;
         }
         std::thread::sleep(wait.min(MAX_TICK));
+    }
+    while let Some(e) = view.take_event() {
+        print_event(&e, false);
+    }
+    if let Some(e) = view.take_pending_event() {
+        print_event(&e, true);
     }
     let (ended, played, dur) = (view.ended(), view.position(), view.duration());
     // Stop the engine and join the CDM thread before returning (DEF-EXIT-SEGV).

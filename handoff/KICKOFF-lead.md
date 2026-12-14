@@ -506,3 +506,32 @@ G3-VIDEO（swe-2，最後驗收中）─┬─> G3-SYNC（swe-5）──> G5
   - 從瀏覽進入播放（REQ-BRW-022、062）要等 G7 本體，拆成之後的 **B3-PLAY**。
   - 搜尋的 log 不印搜尋文字。
 - swe 名額 3/3：swe-21 G6-SEEK-FIX（#15）、swe-22 B2（#17，等切線）、swe-23 B3（#20）。swe-22 已完成，所以實際在開發的只有 2 個。
+
+### lead 決定 41：qa 租約 1 次、G7-PLAY 派工
+
+- coordinator 轉達使用者要求：確認 license 能不能取得。
+  - 10:31 lead 用 probe 確認登入有效。
+  - lead 執行 `nflease.py grant G7-NET2 qa`，只核准 1 次播放（81205851，播約 10 s 後按 q，確認 `license released`）。
+  - 成功時，其他驗收等使用者答覆。E123 時 revoke。見 `handoff/NETFLIX-SESSION.md`。
+- coordinator 巡查要求補派。G7 本體拆成 2 段：
+  - **G7-PLAY**（issue #21，v0.2.0）派給 swe-24（w1A:p26），基底 main 2117671。
+    - 範圍：engine 改成通用內容來源加 license 提供者，新增 nfview 的 `play` 指令，結束時 release 正好 1 次，license 加逾時。
+    - 一起處理：G7-NET3 建議 N1、G6-INDEX 建議 6。
+  - **G7 第 2 段**之後再派：elst 與 AAC priming、字幕預先下載的限制、Netflix 效能量測、Q-VTT-TSMAP。
+- 和 G6-SEEK-FIX 改到相同的檔，分 2 階段處理：
+  - 第 1 階段：G7-PLAY 不改 `engine.rs`、`audio.rs`、`testcontent.rs`、`test_seek.rs`。
+  - 第 2 階段：G6-SEEK-FIX 合併後，lead 通知 swe-24 執行 `git merge main`，再改 engine。
+- backlog 的 TD-FRAGSAMPLE-DUR 已由 G6-INDEX 完成，main 的 `mp4::FragSample` 已有 `dur`。請 pm 更新狀態。
+- 名額 3/3，實際在做：swe-21 G6-SEEK-FIX、swe-23 B3、swe-24 G7-PLAY。
+
+### lead 決定 42：G6-SEEK-FIX 合併、G6-UI-FIX 派工
+
+- G6-SEEK-FIX（PR #22）review PASS，platform 已合併（4426e6d）。
+  - swe 的 2 個解讀都接受：立刻重連不計入 3 次；暫停 60 s 的驗收改由單元測試驗證。
+  - review 建議 1～4 接受目前行為。建議 2（`play_add`）在 G7-PLAY 第 2 階段順手修。
+- G7-PLAY（#21）已通知進入第 2 階段（`git merge main`）。
+- **G6-UI-FIX**（issue #23，v0.2.0）派給 swe-25（w1A:p28），基底 main 434991b。
+  - 工作：`frame_ms` 接線、`kick` 判斷、`NFVIEW_NO_AUDIO` 的音軌 log。
+  - Scope：只改 `ui.rs`，不動字幕清單的程式碼（G7-PLAY 可能改那部分）。
+- 已通知 qa 用 `frame_ms` 重測 G6-SEEK 條件 5。
+- 名額 3/3：swe-23 B3（#20）、swe-24 G7-PLAY（#21）、swe-25 G6-UI-FIX（#23）。

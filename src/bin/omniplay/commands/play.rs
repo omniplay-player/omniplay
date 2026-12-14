@@ -245,6 +245,7 @@ pub fn ui_config(title: &nfsource::NfTitle, audio: Vec<String>, opacity: u8) -> 
         audio,
         sub_bg_opacity: opacity,
         test_content: false,
+        exit_on_error: false,
     }
 }
 
@@ -258,7 +259,7 @@ pub fn fake_config(title: String, audio: Vec<String>, opacity: u8) -> ui::Config
             Vec::new()
         }
     };
-    ui::Config { title, subs: Vec::new(), subs_later: Some(Box::new(list)), sub_lang: env_sub_lang(), audio, sub_bg_opacity: opacity, test_content: true }
+    ui::Config { title, subs: Vec::new(), subs_later: Some(Box::new(list)), sub_lang: env_sub_lang(), audio, sub_bg_opacity: opacity, test_content: true, exit_on_error: false }
 }
 
 /// Log the detail, return the Chinese message for the user.

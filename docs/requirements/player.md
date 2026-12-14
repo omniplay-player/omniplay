@@ -120,7 +120,7 @@
 | REQ-PLAY-082 | 網路恢復後，使用者可從暫停位置繼續播放。 | 接續 REQ-PLAY-081。注入的失敗時段結束後，按播放鍵。5 秒內從暫停位置恢復播放。 | G6 |
 | REQ-PLAY-083 | CDM 解碼錯誤時，播放器跳過該 fragment 並記錄次數。連續 3 個 fragment 失敗時，停止播放並顯示訊息。 | 用測試建置注入解碼錯誤。1 次錯誤時播放繼續，log 記錄次數。連續 3 次錯誤時播放停止，畫面顯示訊息。 | G3 |
 | REQ-PLAY-084 | 錯誤訊息使用中文，說明原因與使用者能做的動作。訊息不含金鑰、cookie 或 token。 | 觸發 REQ-PLAY-080 到 REQ-PLAY-083 的錯誤。每則訊息有原因與動作。用 `rg` 搜尋訊息文字，沒有金鑰或 cookie 內容。 | G7 |
-| REQ-PLAY-085 | E123 訊息畫面有「重試」按鈕。使用者按「重試」後，播放器在同一個程序內重新取得 license。 | 執行 `NFVIEW_FAKE_E123=1 tools/headless.sh ./target/release/nfview play --fake`，出現 E123 訊息後按「重試」。10 秒內開始播放。log 中前一次的 license 只釋放 1 次。選做：qa 用真實帳號在名額已滿時執行 `nfview play <id>`，關閉其他裝置的播放後按「重試」，結果相同。 | G7 |
+| REQ-PLAY-085 | E123 訊息畫面有「重試」按鈕。使用者按「重試」後，播放器在同一個程序內重新取得 license。 | 執行 `NFVIEW_FAKE_E123=1 tools/headless.sh ./target/release/nfview play --fake`，出現 E123 訊息後按「重試」。從 log 的 `[play] retry after E123 (attempt n)` 起算，10 秒內開始播放。判定看同一個 attempt 的 `[play] playing after retry (attempt n)` 行，`start_ms` ≤ 10000。「重試」按鈕有 10 秒的防連按間隔。按鍵到重試送出的等待時間不計入。log 中前一次的 license 只釋放 1 次。選做：qa 用真實帳號在名額已滿時執行 `nfview play <id>`，關閉其他裝置的播放後按「重試」，結果相同。 | G7 |
 
 REQ-PLAY-080 屬於 v0.2.0（任務 G7-PLAY）。REQ-PLAY-085 屬於 v0.3.0（任務 G7-RETRY），和 B3-PLAY 一起實測。來源是 pm 決定（`handoff/KICKOFF-pm.md`）。
 

@@ -544,11 +544,14 @@ impl Player {
     /// Select a regular track (None = off). The old track stays on screen until the new one
     /// is loaded.
     fn select_sub(&mut self, i: Option<usize>, via: &str) {
+        let now = Instant::now();
+        if let Some(p) = self.sel {
+            self.clear_loading_notice(p, now);
+        }
         self.sel = i;
         if via != "default" {
             self.sub_chosen = true;
         }
-        let now = Instant::now();
         let name = i.map_or("關閉", |i| self.subs[i].lang.as_str()).to_string();
         eprintln!("[ui] t={:.3} subtitles={name} via={via}", self.secs(now));
         match i {
@@ -560,9 +563,25 @@ impl Player {
                         self.shown = Some((i, t.clone()));
                         eprintln!("[ui] t={:.3} subtitles={name} shown (cached) latency=0.0ms", self.secs(now));
                     }
-                    None => self.request(i),
+                    None => {
+                        self.request(i);
+                        // The user's choice is not cached: show that it is loading.
+                        if via != "default" {
+                            let msg = loading_msg(&name);
+                            eprintln!("[ui] t={:.3} notice: {msg}", self.secs(now));
+                            self.notice = Some((msg, now));
+                        }
+                    }
                 }
             }
+        }
+    }
+
+    /// Hide the loading notice of track `i`, if it is the one shown.
+    fn clear_loading_notice(&mut self, i: usize, now: Instant) {
+        if self.notice.as_ref().is_some_and(|(m, _)| *m == loading_msg(&self.subs[i].lang)) {
+            self.notice = None;
+            eprintln!("[ui] t={:.3} notice hidden", self.secs(now));
         }
     }
 
@@ -582,6 +601,7 @@ impl Player {
                         eprintln!("[ui] subtitles: evict {}", self.subs[j].lang);
                     }
                     if self.sel == Some(i) {
+                        self.clear_loading_notice(i, now);
                         self.shown = Some((i, t.clone()));
                         let ms = asked.map_or(0.0, |a| (now - a).as_secs_f64() * 1000.0);
                         eprintln!("[ui] t={:.3} subtitles={lang} shown cues={} latency={ms:.1}ms", self.secs(now), t.cues().len());
@@ -1352,6 +1372,11 @@ impl Drop for RepaintOnDrop {
 /// Wall clock in Unix seconds, to line up log lines with an outside test driver.
 fn epoch() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
+}
+
+/// Notice while a picked subtitle track downloads.
+fn loading_msg(lang: &str) -> String {
+    format!("字幕 {lang} 載入中…")
 }
 
 /// Tracks to prefetch: the default and the regular tracks just before and after it in menu

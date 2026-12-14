@@ -414,7 +414,8 @@ impl std::error::Error for OpenError {}
 /// request) -> `nfsource::from_manifest` (H.264 up to `MAX_HEIGHT`) -> `Source::from_title` with
 /// `NetflixLicense`. No license is asked for here: the engine's CDM asks for it.
 /// `nfview play` and `nfview browse` share one `Msl` per program (no second handshake).
-pub fn open_title(msl: std::sync::Arc<Msl>, id: u64) -> std::result::Result<(nfsource::Source, nfsource::NfTitle), OpenError> {
+/// The third value carries what the B4 progress reports need (B4-WIRE).
+pub fn open_title(msl: std::sync::Arc<Msl>, id: u64) -> std::result::Result<(nfsource::Source, nfsource::NfTitle, EventIds), OpenError> {
     let m = fetch_manifest(msl.clone(), id, crate::DEFAULT_CDM, crate::storage_dir())
         .map_err(|detail| OpenError { detail, message: "無法取得影片資訊。請確認影片 id 正確，並檢查網路後重新播放。" })?;
     eprintln!("manifest ok: movieId {} duration {} ms", m["movieId"], m["duration"]);
@@ -433,8 +434,82 @@ pub fn open_title(msl: std::sync::Arc<Msl>, id: u64) -> std::result::Result<(nfs
         title.audio.len(),
         title.texts.len()
     );
-    let source = nfsource::Source::from_title(&title, title_pssh(&m), Box::new(NetflixLicense::new(msl, id)));
-    Ok((source, title))
+    let license = NetflixLicense::new(msl, id);
+    let ids = EventIds { live: license.live.clone(), streams: event_streams(&m, &title) };
+    let source = nfsource::Source::from_title(&title, title_pssh(&m), Box::new(license));
+    Ok((source, title, ids))
+}
+
+/// The ids of one playback that only the license step knows (B4-WIRE). Never logged.
+#[derive(Clone)]
+pub struct LiveIds {
+    /// xid of the manifest and license requests on the engine's CDM.
+    pub xid: String,
+    /// That manifest's `links.events.href`.
+    pub events_href: String,
+}
+
+/// Set by `NetflixLicense::license` once the license is in; `None` before, or when the
+/// manifest has no events link.
+pub type LiveSlot = std::sync::Arc<std::sync::Mutex<Option<LiveIds>>>;
+
+/// What the progress reports (`playreport`) need from an opened title.
+pub struct EventIds {
+    pub live: LiveSlot,
+    /// Track and downloadable ids, one entry per engine audio track (`View::audio_track`
+    /// index: the default track first, as `Source::from_title`).
+    pub streams: Vec<crate::events::Streams>,
+}
+
+/// An id field of the manifest as a string (`downloadable_id` can be a number or a string).
+fn id_str(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) if !s.is_empty() => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+/// `new_track_id` of the track, and `downloadable_id` of its stream whose first URL is `url`.
+fn track_ids(tracks: &Value, url: &str) -> (Option<String>, Option<String>) {
+    for t in tracks.as_array().into_iter().flatten() {
+        for s in t["streams"].as_array().into_iter().flatten() {
+            if s["urls"][0]["url"].as_str() == Some(url) {
+                return (id_str(&t["new_track_id"]), id_str(&s["downloadable_id"]));
+            }
+        }
+    }
+    (None, None)
+}
+
+/// `events::Streams` of the chosen streams (B0 3.3), found by stream URL in the manifest the
+/// title was parsed from. Engine audio order: the default track first, then the others.
+fn event_streams(m: &Value, t: &nfsource::NfTitle) -> Vec<crate::events::Streams> {
+    let (video_track_id, video_downloadable_id) = track_ids(&m["video_tracks"], &t.video.stream.url);
+    let text_track_id = m["timedtexttracks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|x| x["isNoneTrack"].as_bool() == Some(true))
+        .and_then(|x| id_str(&x["new_track_id"]));
+    let mut order: Vec<usize> = (0..t.audio.len()).collect();
+    if t.default_audio < order.len() {
+        order.remove(t.default_audio);
+        order.insert(0, t.default_audio);
+    }
+    order
+        .into_iter()
+        .map(|i| {
+            let (audio_track_id, audio_downloadable_id) = track_ids(&m["audio_tracks"], &t.audio[i].stream.url);
+            crate::events::Streams {
+                video_track_id: video_track_id.clone(),
+                video_downloadable_id: video_downloadable_id.clone(),
+                audio_track_id,
+                audio_downloadable_id,
+                text_track_id: text_track_id.clone(),
+            }
+        })
+        .collect()
 }
 
 /// The title PSSH of a manifest (`video_tracks[0].drmHeader.bytes`), empty when missing.
@@ -478,17 +553,24 @@ pub struct NetflixLicense {
     msl: std::sync::Arc<Msl>,
     id: u64,
     held: Option<Held>,
+    /// xid and events link of the licensed manifest, for the progress reports (B4-WIRE).
+    live: LiveSlot,
 }
 
 impl NetflixLicense {
     pub fn new(msl: std::sync::Arc<Msl>, id: u64) -> Self {
-        NetflixLicense { msl, id, held: None }
+        NetflixLicense { msl, id, held: None, live: LiveSlot::default() }
     }
 }
 
 impl nfsource::LicenseProvider for NetflixLicense {
     fn license(&mut self, c: &mut Cdm, _pssh: &[u8]) -> Result<()> {
         let n = negotiate(c, &self.msl, self.id).map_err(license_error)?;
+        let href = n.manifest["links"]["events"]["href"].as_str().filter(|h| !h.is_empty());
+        if href.is_none() {
+            eprintln!("manifest has no events link: no progress reports");
+        }
+        *self.live.lock().unwrap_or_else(|e| e.into_inner()) = href.map(|h| LiveIds { xid: n.xid.clone(), events_href: h.to_string() });
         if let Some(r) = n.release {
             let (msl, xid) = (self.msl.clone(), n.xid);
             self.held = Some(Held { link: Some(r), send: Box::new(move |r| msl.release(&r.href, &r.sid, &xid)) });
@@ -563,6 +645,36 @@ mod tests {
         // No release link: nothing is sent.
         drop(Held { link: None, send: counter(true) });
         assert_eq!(n.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn event_streams_follow_engine_audio_order() {
+        let mut m = nfsource::fake::manifest();
+        m["video_tracks"][0]["new_track_id"] = json!("V1");
+        for (i, s) in m["video_tracks"][0]["streams"].as_array_mut().unwrap().iter_mut().enumerate() {
+            s["downloadable_id"] = json!(100 + i);
+        }
+        for (i, t) in m["audio_tracks"].as_array_mut().unwrap().iter_mut().enumerate() {
+            t["new_track_id"] = json!(format!("A{i}"));
+            for (j, s) in t["streams"].as_array_mut().unwrap().iter_mut().enumerate() {
+                s["downloadable_id"] = json!(format!("d{i}{j}"));
+            }
+        }
+        m["timedtexttracks"][0]["new_track_id"] = json!("T0");
+        let t = nfsource::from_manifest(&m, Some(MAX_HEIGHT)).unwrap();
+        let s = event_streams(&m, &t);
+        assert_eq!(s.len(), t.audio.len());
+        // 1080p stream (index 2). Audio: "fr" (track 2) and "en [Original]" (track 3, heaac-2hq
+        // stream 1, the default) are usable; the default comes first.
+        assert_eq!(s[0].video_track_id.as_deref(), Some("V1"));
+        assert_eq!(s[0].video_downloadable_id.as_deref(), Some("102"));
+        assert_eq!((s[0].audio_track_id.as_deref(), s[0].audio_downloadable_id.as_deref()), (Some("A3"), Some("d31")));
+        assert_eq!((s[1].audio_track_id.as_deref(), s[1].audio_downloadable_id.as_deref()), (Some("A2"), Some("d20")));
+        assert!(s.iter().all(|x| x.text_track_id.as_deref() == Some("T0")));
+        // Without ids in the manifest: every field is None, no panic.
+        let m = nfsource::fake::manifest();
+        let s = event_streams(&m, &nfsource::from_manifest(&m, Some(MAX_HEIGHT)).unwrap());
+        assert!(s.iter().all(|x| *x == crate::events::Streams::default()));
     }
 
     #[test]

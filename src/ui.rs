@@ -17,6 +17,7 @@
 
 use crate::browse::Starter;
 use crate::engine::{Engine, Stopper, View};
+use crate::playreport::{PlayReport, Snapshot};
 use crate::subs;
 use crate::subs_render;
 use crate::video_out::VideoOut;
@@ -319,6 +320,10 @@ pub struct Player {
     retrying: bool,
     /// Embedded player: `close` asked to leave fullscreen (see `take_fs_restore`).
     closed_fs: bool,
+    /// Progress reports (B4-WIRE), ticked on each pass. The caller finishes them.
+    report: Option<PlayReport>,
+    /// User seeks so far, for `report`.
+    seeks: u64,
 }
 
 impl Player {
@@ -384,6 +389,8 @@ impl Player {
             retry: None,
             retrying: false,
             closed_fs: false,
+            report: None,
+            seeks: 0,
         };
         let tracks = p.view.audio_tracks();
         p.title_audio = if tracks.is_empty() { cfg.audio } else { tracks };
@@ -572,6 +579,7 @@ impl Player {
     fn seek_to(&mut self, t: f64, via: &str) {
         let from = self.view.position().unwrap_or(0.0);
         self.view.seek(t);
+        self.seeks += 1;
         self.kick = true;
         let now = Instant::now();
         self.seek_frame = Some(now);
@@ -1300,6 +1308,11 @@ impl Player {
         self.closed = Some(via);
     }
 
+    /// Progress reports (B4-WIRE): ticked on each pass; the caller finishes them.
+    pub fn set_report(&mut self, r: PlayReport) {
+        self.report = Some(r);
+    }
+
     /// X11, embedded player closed in fullscreen: the restore step of `watch_geometry` for the
     /// caller to run after the player is gone (B3-PLAY review N1). None on Wayland, or when
     /// the player was not in fullscreen.
@@ -1315,6 +1328,13 @@ impl Player {
         let now = Instant::now();
         let t = self.view.tick();
         let paused_at_tick = self.view.is_paused();
+        if let Some(r) = &self.report {
+            let v = &self.view;
+            // No position before the first frame: a start seek gives a position before any
+            // play, and an attempt without a license (E123) never shows a frame.
+            let position_s = self.video.video_rect(Rect::ZERO).and(v.position());
+            r.tick(Snapshot { position_s, paused: v.is_paused(), ended: v.ended(), audio_track: v.audio_track(), seeks: self.seeks });
+        }
         if let (Some(f), Some(rs)) = (&t.frame, frame.wgpu_render_state()) {
             if self.video.video_rect(Rect::ZERO).is_none() {
                 eprintln!("[ui] t={:.3} epoch={:.3} first frame (control bar shown since the first pass)", self.secs(now), epoch());
@@ -1472,6 +1492,9 @@ impl Player {
         if self.fullscreen && show_bar && !self.view.is_paused() && self.menu.is_none() {
             wait = wait.min(HIDE_AFTER.saturating_sub(idle) + Duration::from_millis(5));
         }
+        if let Some(d) = self.report.as_ref().and_then(PlayReport::wake_in) {
+            wait = wait.min(d);
+        }
         self.ctx.request_repaint_after(wait);
     }
 }
@@ -1483,6 +1506,9 @@ pub struct Session {
     pub engine: Engine,
     pub view: View,
     pub cfg: Config,
+    /// Progress reports of this attempt (B4-WIRE): the player ticks them; `Retry::finish`
+    /// finishes them.
+    pub report: Option<PlayReport>,
 }
 
 /// Opens the title and starts a new engine (retry after E123). Err: the message for the user.
@@ -1561,6 +1587,7 @@ pub fn run_retry(first: Session, since: Instant, r: Retry) -> Result<()> {
             subs_render::install_fonts(&cc.egui_ctx);
             let mut p = Player::new(first.view, first.cfg, rs, cc.egui_ctx.clone(), is_x11(cc), false);
             p.enable_retry(since);
+            p.report = first.report;
             Ok(Box::new(Retrying { stage: Stage::Playing(Box::new(p), first.engine), r, attempt: 1, pending: Vec::new(), x11: is_x11(cc), ctx: cc.egui_ctx.clone() }))
         }),
     );
@@ -1646,6 +1673,7 @@ impl Retrying {
                 let mut p = Player::new(st.view, st.cfg, rs, self.ctx.clone(), self.x11, false);
                 p.resume_script(script);
                 p.enable_retry(since);
+                p.report = st.report;
                 self.stage = Stage::Playing(Box::new(p), st.engine);
             }
             (Ok(st), None) => {

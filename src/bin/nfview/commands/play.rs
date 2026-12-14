@@ -18,6 +18,7 @@
 use anyhow::{anyhow, bail, Result};
 use nfplay::engine::{Engine, Options, Stopper};
 use nfplay::msl::{self, Cookies, Msl, Site};
+use nfplay::playreport::{Link, PlayReport, Title};
 use nfplay::ui::{self, Restart, Retry, Session, SubSource, SubSrc};
 use nfplay::{netflix, nfsource, testcontent};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -47,24 +48,30 @@ fn run_netflix(arg: &str) -> Result<()> {
     let site = Site::fetch(&cookies)
         .map_err(|e| user_error(e, "無法連線到 Netflix，或登入已失效。請檢查網路；仍然失敗時，執行 nfplay login 重新登入。"))?;
     exit_if_interrupted();
+    let ui_version = site.ui_version.clone();
     eprintln!("site ok; MSL handshake...");
     let msl = Arc::new(Msl::handshake(cookies, msl::shared(site)).map_err(|e| user_error(e, "無法和 Netflix 建立播放連線。請檢查網路後重新播放。"))?);
     eprintln!("handshake ok");
     exit_if_interrupted();
     let since = Instant::now();
-    let (source, title) = netflix::open_title(msl.clone(), id).map_err(|e| user_error(e.detail, e.message))?;
+    let (source, title, ids) = netflix::open_title(msl.clone(), id).map_err(|e| user_error(e.detail, e.message))?;
     exit_if_interrupted();
     let cfg = ui_config(&title, audio_names(&source));
+    // No catalog here: no bookmark (start at 0), no track id or request id (B4-WIRE).
+    let new_report = move |msl: Arc<Msl>, ids| PlayReport::new(Link::netflix(msl, ids, ui_version.clone()), Title { video_id: id, ..Title::default() });
+    let report = new_report(msl.clone(), ids);
+    let current = Current::default();
+    let cur = current.clone();
     // The same steps again after E123, on the program's one Msl (no second handshake).
     let restart: Restart = Arc::new(move |cancelled| {
-        let (source, title) = netflix::open_title(msl.clone(), id).map_err(|e| user_error(e.detail, e.message).to_string())?;
+        let (source, title, ids) = netflix::open_title(msl.clone(), id).map_err(|e| user_error(e.detail, e.message).to_string())?;
         if cancelled.load(Ordering::SeqCst) {
             return Err("cancelled".into());
         }
         let cfg = ui_config(&title, audio_names(&source));
-        start(source, cfg).map_err(|e| e.to_string())
+        start(source, cfg, new_report(msl.clone(), ids), &cur).map_err(|e| e.to_string())
     });
-    play(title.movie_id, source, cfg, since, restart)
+    play(title.movie_id, source, cfg, report, since, restart, current)
 }
 
 /// `--fake`: the public Sintel test content instead of a Netflix title (no Netflix request).
@@ -77,23 +84,36 @@ fn run_fake() -> Result<()> {
     };
     let since = Instant::now();
     let (source, cfg) = open();
+    let new_report = || PlayReport::new(Link::fake(), Title::default());
+    let current = Current::default();
+    let cur = current.clone();
     let restart: Restart = Arc::new(move |_| {
         let (source, cfg) = open();
-        start(source, cfg).map_err(|e| e.to_string())
+        start(source, cfg, new_report(), &cur).map_err(|e| e.to_string())
     });
-    play(0, source, cfg, since, restart)
+    play(0, source, cfg, new_report(), since, restart, current)
 }
+
+/// Progress reports of the engine that runs (B4-WIRE). One engine at a time (G7-RETRY: the
+/// old one is finished before the new one starts), so `start` sets it and the `finish`
+/// closure takes it.
+type Current = Arc<Mutex<Option<PlayReport>>>;
 
 fn audio_names(source: &nfsource::Source) -> Vec<String> {
     source.audio.iter().map(|a| a.name.clone()).collect()
 }
 
-/// Start the engine (its CDM thread asks for the license).
-fn start(source: nfsource::Source, cfg: ui::Config) -> Result<Session> {
+/// Start the engine (its CDM thread asks for the license). A new `report` per attempt; it
+/// goes to `current` with the engine (no engine: finished here).
+fn start(source: nfsource::Source, cfg: ui::Config, report: PlayReport, current: &Current) -> Result<Session> {
     let no_audio = std::env::var("NFVIEW_NO_AUDIO").is_ok_and(|v| v == "1");
     let opts = Options { limit_secs: f64::INFINITY, no_audio, inject_decode_err: Vec::new(), content: source };
-    let (engine, view) = Engine::start(opts).map_err(|e| user_error(e, "無法開始下載影片。請檢查網路後重新播放。"))?;
-    Ok(Session { engine, view, cfg })
+    let (engine, view) = Engine::start(opts).map_err(|e| {
+        report.finish();
+        user_error(e, "無法開始下載影片。請檢查網路後重新播放。")
+    })?;
+    *current.lock().unwrap_or_else(|e| e.into_inner()) = Some(report.clone());
+    Ok(Session { engine, view, cfg, report: Some(report) })
 }
 
 /// Engine and playback screen. The license is requested on the engine's CDM thread and
@@ -101,8 +121,10 @@ fn start(source: nfsource::Source, cfg: ui::Config) -> Result<Session> {
 /// Ctrl-C / SIGTERM, retry after E123 (the old engine is finished before the new one starts,
 /// G7-RETRY). At the end of the title the last frame stays until the window closes.
 /// `since`: when the start of the first attempt began (the retry gap counts from it).
-fn play(movie_id: u64, source: nfsource::Source, cfg: ui::Config, since: Instant, restart: Restart) -> Result<()> {
-    let first = start(source, cfg)?;
+/// Progress reports: each attempt's `PlayReport` is finished once, in `finish`, before
+/// `Engine::finish` (so `stop` goes out before the license release, waiting at most 3 s).
+fn play(movie_id: u64, source: nfsource::Source, cfg: ui::Config, report: PlayReport, since: Instant, restart: Restart, current: Current) -> Result<()> {
+    let first = start(source, cfg, report, &current)?;
     signal::set_stopper(Some(first.engine.stopper()));
     eprintln!("playing title {movie_id}");
     // Error of the last engine finished (not of a cancelled retry start): the exit status.
@@ -110,10 +132,18 @@ fn play(movie_id: u64, source: nfsource::Source, cfg: ui::Config, since: Instant
     let le = last_error.clone();
     let lf = last_error.clone();
     let finish = Arc::new(move |engine: Engine, via: &str| {
+        let t = Instant::now();
+        let events = current.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(r) = events {
+            r.finish();
+        }
+        let report_ms = t.elapsed().as_millis();
+        let t = Instant::now();
         // Stops the threads, releases the license (CDM thread), joins the CDM thread (DEF-EXIT-SEGV).
         let report = engine.finish();
+        let release_ms = t.elapsed().as_millis();
         print!("{report}");
-        eprintln!("[play] engine finished via={via}");
+        eprintln!("[play] engine finished via={via} report_ms={report_ms} release_ms={release_ms}");
         if via != "cancel" {
             *le.lock().unwrap_or_else(|e| e.into_inner()) = report.error.clone();
         }

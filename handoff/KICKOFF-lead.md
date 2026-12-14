@@ -704,3 +704,8 @@ G3-VIDEO（swe-2，最後驗收中）─┬─> G3-SYNC（swe-5）──> G5
 - TD-CLIPPY（issue #65，swe-47，`w1A:p30`）清掉既有警告，`engine.rs` 除外（TD-SEEK-LATENCY 正在改）。
 - TD-CLIPPY 與 TD-SEEK-LATENCY 都合併後，platform 在 `tools/issue.py merge` 的檢查加 `cargo clippy --release --all-targets -- -D warnings`。之後任務的 clippy 判定只看「有沒有警告」。
 - 在那之前，qa 照舊列出既有警告。
+
+### lead 紀錄（2026-12-14）：DEF-FLAKY-ROW 排在下一個名額
+
+- 名額 3/3（swe-42、swe-43、swe-49）。DEF-FLAKY-ROW 排在下一個空出的名額，不開第 4 個：load 約 30，多 1 個 build 會讓 2 個量測任務更晚開始，而 platform 遇到偶發失敗可以重跑。
+- 初步判斷（給 swe 參考，要確認）：`refreshed_row_empties_queue` 第 2 段在 `l.poll()` 裡啟動 row 2 的工作執行緒（FakeSource，立刻完成）。如果 `poll()` 在同一次呼叫裡繼續收通道，可能已經收到 row 2 的 `Done` 並清掉 busy，`assert!(!l.idle())` 就失敗。斷言檢查的是「row 2 有開始」，應該改成檢查有沒有開始（例如計數或 Done 的 job），不是檢查當下仍在執行。

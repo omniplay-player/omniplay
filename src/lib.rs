@@ -10,6 +10,7 @@ pub mod cdm;
 pub mod engine;
 pub mod events;
 pub mod ffdec;
+pub mod hls;
 pub mod interrupt;
 pub mod migrate;
 pub mod mp4;

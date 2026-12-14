@@ -6,6 +6,7 @@ mod catalog;
 mod login;
 mod play;
 mod test_audio;
+mod test_hls;
 mod test_index;
 mod test_play;
 mod test_poster;

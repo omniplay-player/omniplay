@@ -19,10 +19,21 @@
 # The load is sampled once per second during the run. After the run, one line goes to stderr:
 #   lowload: load_start=<x> load_end=<x> load_max=<x> lowload=<1|0> waited=<s>
 # lowload=1: every sample during the run was below --max. The exit code of the command is returned.
-# INT/TERM: forwarded to the command; the sampler stops; no child process is left.
+# INT/TERM: forwarded to the command once (see below). Sampling goes on until the command exits,
+# so lowload= covers the whole run. No child process is left.
+#   - The script is in the foreground process group of a terminal: the command stays in the same
+#     group. Ctrl-C reaches the command from the terminal, so INT is not forwarded (no 2nd INT).
+#     TERM is forwarded to the command.
+#   - Otherwise (no terminal, or a background job): the command runs in its own session (setsid),
+#     so a group INT/TERM sent to the script's group does not reach it directly. INT and TERM are
+#     forwarded once to the command's process group.
+# Lock error: the lock file cannot be opened, or flock fails for a reason other than the timeout
+# (flock exit code != 1): prints "lowload: lock error rc=<n|open> lock=<file>", exit code 2.
 #
 # Known limit: the 1-minute load is an exponential average and lags the real load. A low value at
 # the start does not prove the machine was idle. Do not use a measurement with lowload=0.
+# Known limit: in the foreground of a terminal, "kill -INT <lowload PID>" is not forwarded to the
+# command. To stop it, send INT to the whole group (kill -INT -- -<pgid>) or send TERM.
 #
 # Example: tools/lowload.sh --max 4 -- tools/measure.sh '^yes' 10
 set -euo pipefail
@@ -61,8 +72,12 @@ trap 'on_wait_sig 143' TERM
 lfd=
 if [ -n "$lock" ]; then
   mkdir -p "$(dirname "$lock")"
-  exec {lfd}>>"$lock"
-  bgwait flock -w "$wait_s" "$lfd" || give_up
+  lock_error() { echo "lowload: lock error rc=$1 lock=$lock" >&2; exit 2; }
+  exec {lfd}>>"$lock" || lock_error open
+  # flock exit code 1 = timeout; any other non-zero code is an error.
+  bgwait flock -w "$wait_s" "$lfd" && frc=0 || frc=$?
+  if [ "$frc" -eq 1 ]; then give_up; fi
+  if [ "$frc" -ne 0 ]; then lock_error "$frc"; fi
 fi
 
 # 2. Wait until the load stays below --max for --hold seconds.
@@ -81,7 +96,14 @@ waited=$(elapsed)
 
 # 3. Run the command and sample the load in the background.
 samples=$(mktemp)
-cpid='' spid=''
+cpid='' spid='' own_group=0 sig_hit=0
+# Foreground of a terminal: pgrp (field 5) == tpgid (field 8) in /proc/<pid>/stat.
+tty_fg() {
+  local line f
+  read -r line < "/proc/$$/stat"
+  read -ra f <<< "${line##*) }" # f[0]=state f[1]=ppid f[2]=pgrp f[3]=session f[4]=tty_nr f[5]=tpgid
+  [ "${f[5]}" = "${f[2]}" ]
+}
 # shellcheck disable=SC2329  # called from trap
 cleanup() {
   [ -z "$spid" ] || { kill "$spid" 2>/dev/null || true; wait "$spid" 2>/dev/null || true; }
@@ -89,8 +111,13 @@ cleanup() {
 }
 # shellcheck disable=SC2329  # called from trap
 on_sig() {
-  [ -z "$cpid" ] || kill "-$1" "$cpid" 2>/dev/null || true
-  [ -z "$spid" ] || { kill "$spid" 2>/dev/null || true; wait "$spid" 2>/dev/null || true; spid=; }
+  sig_hit=1
+  [ -n "$cpid" ] || return 0
+  if [ "$own_group" = 1 ]; then
+    kill "-$1" -- "-$cpid" 2>/dev/null || true
+  elif [ "$1" != INT ] || ! tty_fg; then
+    kill "-$1" "$cpid" 2>/dev/null || true
+  fi
 }
 trap cleanup EXIT
 trap 'on_sig INT' INT
@@ -111,17 +138,21 @@ spid=$!
 
 # A background job in a non-interactive shell starts with INT/QUIT ignored; env restores the default.
 # The lock fd is closed for the command, so a daemon it leaves behind cannot keep the lock.
+# setsid does not fork here (the job is not a group leader), so $! is the command and its pgid.
+pre=(env '--default-signal=INT,QUIT')
+tty_fg || { own_group=1; pre+=(setsid); }
 if [ -n "$lfd" ]; then
-  env --default-signal=INT,QUIT "$@" <&0 {lfd}>&- &
+  "${pre[@]}" "$@" <&0 {lfd}>&- &
 else
-  env --default-signal=INT,QUIT "$@" <&0 &
+  "${pre[@]}" "$@" <&0 &
 fi
 cpid=$!
-rc=0
-# wait returns > 128 when a trapped signal interrupts it; wait again until the command has exited.
+# A trap interrupts wait (status 128+signal). Wait again: bash keeps the exit status of a reaped
+# job, so the last wait returns the real exit code of the command.
 while :; do
+  sig_hit=0
   wait "$cpid" && rc=0 || rc=$?
-  kill -0 "$cpid" 2>/dev/null || break
+  [ "$sig_hit" = 1 ] || break
 done
 cpid=
 

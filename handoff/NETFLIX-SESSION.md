@@ -146,3 +146,11 @@ qa 申請 8 次播放，計畫寫在 `handoff/G7-PLAY-qa.md`。lead 的意見：
 - 到 16:28 還沒做完時，先 return，通知 lead 剩下的項目，lead 再 grant。
 - 12:29 qa 的 B1 catalog 連續 3 次失敗（`reactContext without authURL or memberapi`），照停止條件 return（`handoff/NETFLIX-B1-qa.md`）。沒有取 license。lead 開 issue #50（DEF-CATALOG-SITE）交 triage 查根因。B1～B3 與 B3-PLAY 等修正合併後再排。
 - 12:3x lead 重新 grant G7-PLAY 給 qa，`--minutes 200`，到 15:50。範圍：G7-PLAY 第 1～6、8、9 次與 rc-1、rc-2，第 7 次最後，播之前先通知 lead。順序與停止條件不變。
+- 12:46:15 G7-PLAY 第 3 次（s3，SIGINT）`unreleased`，結束碼 130。原因：第 1 次 SIGINT 後，release 還在進行，qa 的腳本照計畫送第 2 次 SIGINT（DEF-CTRLC-UAF 條件 2），程式照設計 `_exit(130)`，不等 release。license 會留在伺服器直到逾時。
+  - 根因是 lead 的計畫錯誤：之前把 DEF-CTRLC-UAF 條件 2（release 中第 2 次 Ctrl-C 立刻結束）併進 Netflix 的第 3 次。這個條件本身就會跳過 release，不能用 Netflix 測。
+  - lead 決定：
+    1. 12:46 起 30 分鐘不播放（到 13:17）。之後繼續第 4 次。第 4 次出現 E123 就停止並 return，lead 再排時間。
+    2. 之後所有 Netflix 播放都不送「release 中的第 2 次 SIGINT」。第 1 次 SIGINT 後等 `license released`，最多等 30 秒。
+    3. rc-2（s11，v0.1.0-rc.1，原本按 2 次 Ctrl-C）改成只送 1 次 SIGINT，等 `license released`。
+    4. DEF-CTRLC-UAF 條件 2（第 2 次 Ctrl-C 立刻結束、沒有 SEGV）改用公開測試內容（Sintel）驗收，main 與 rc 各 1 次。Sintel 不占 Netflix 名額。
+  - s3 的條件 1（第 1 次 SIGINT 開始 release、沒有 SEGV）依 log 判定；release 是否完成這次無法判定，第 4 次以後的 SIGINT 項目再看。

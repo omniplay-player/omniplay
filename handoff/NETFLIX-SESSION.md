@@ -201,3 +201,7 @@ qa 申請 8 次播放，計畫寫在 `handoff/G7-PLAY-qa.md`。lead 的意見：
 - 18:3x lead 決定（qa 問第 7 次與 2 個沒測到的項目要不要另發租約）：先不發。DEF-RC2-SIGINT（issue #86，swe-58）是 v0.2.0 的缺陷，修正後要出 rc.3。`docs/workflow/release.md` 規定「對舊 rc 的判定不算」，在 rc.2 上播的結果之後不能用。等 rc.3 出來，一張租約做：G7-NET2 第 1 項（0 次 license）→ G7-NET 第 2 項 → rc-2（DEF-CTRLC-UAF 條件 2）→ 第 7 次（最後，播前通知 lead）。rc.2 的其他結果能不能沿用到 rc.3，請 pm 決定。
 - 18:2x pm 決定 rc.3 可以沿用 rc.2 的結果（`handoff/KICKOFF-pm.md` 最後一節）。lead 核對 rc.3 的 diff（triage commit 992e1ba）：只改 `src/player.rs` 的 `install_signal_handler`、新增 `reclaim_signals`、mpv 啟動函式加 1 行，以及 `src/bin/nfplay.rs` 的 `test_play`。這些函式只有 nfplay 的程式呼叫（`src/netflix.rs:288`、`:320`，`src/bin/nfplay.rs:63`、`:100`）。nfview 不呼叫，`set_license_held` 沒有改。swe-58 的最終 diff 合併前由 review 再確認一次。
 - lead grant `RC-v0.2.0` 給 qa（40 分鐘），只播第 7 次（nfview-rc，rc.2）。18:46:20 之前不開始。播前通知 lead，lead 通知 coordinator。播完立刻 return，之後 30 分鐘不播。G7-NET 第 2 項、G7-NET2 第 1 項、rc-2 等 rc.3。
+- 18:40 platform 出 `v0.2.0-rc.3`（`0eea37a`，含 DEF-RC2-SIGINT）。`nfview-rc`、`nfplay-rc` 改指向 rc.3。qa 在第 7 次開始前停下，沒有播。
+- 18:40:50 lead revoke 後重新 grant `RC-v0.2.0` 給 qa，到 20:00。全部在 rc.3 播，順序：G7-NET2 第 1 項（0 次 license）→ G7-NET 第 2 項 → rc-2（DEF-RC2-SIGINT 驗收條件 3）→ 第 7 次（G7-PLAY、REQ-PLAY-092，預期 unreleased）。
+- 第 1 次 run 在 18:46:20 之後開始（rc11 的 unreleased 後 30 分鐘）。run 間隔照 `nflease.py` 的 300 秒。
+- 前 3 次任何一次出現非預期的 unreleased 或 E123：停止，立刻 return，通知 lead。第 7 次播前通知 lead，lead 通知 coordinator。第 7 次後 return，30 分鐘不播。

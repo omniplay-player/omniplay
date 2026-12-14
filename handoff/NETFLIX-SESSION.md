@@ -213,3 +213,4 @@ qa 申請 8 次播放，計畫寫在 `handoff/G7-PLAY-qa.md`。lead 的意見：
 - 23:45 qa return `RC-v0.3.0`：申請的 10 次 run 做到 rc11，歸還時沒有警告。結果等 qa 的報告。
 - 23:46 qa 報告 `RC-v0.3.0` 完成（`handoff/RC-v0.3.0-qa.md` 最後一段）：10 次 run，9 次 license 都有 `license released`，沒有 E123、`LEASE WARN`。lead 沒有後續的播放安排。
 - 01:20 lead grant `G6-SEEK-FIX2` 給 qa（30 分鐘），照 `handoff/G6-SEEK-FIX2-qa.md`：2 次 run、2 次 license，main 的執行檔（含 a84161e）。停止條件照申請。做完立刻 return。
+- 01:29 qa return `G6-SEEK-FIX2`，歸還時沒有警告。結果等 qa 的報告。

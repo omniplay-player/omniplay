@@ -191,7 +191,9 @@ def c_run(a):
             if "license released" in t:
                 seen["released"] = True
 
-    p = subprocess.Popen(a, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    # Own process group: a terminal Ctrl-C reaches only this wrapper, which forwards it once.
+    # (Without this the child got SIGINT twice, and a second Ctrl-C skips the license release.)
+    p = subprocess.Popen(a, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     update(lambda d: d.__setitem__("running_pid", p.pid))
     ts = [threading.Thread(target=pump, args=(p.stdout, sys.stdout)),
           threading.Thread(target=pump, args=(p.stderr, sys.stderr))]

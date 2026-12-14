@@ -9,6 +9,7 @@ pub mod cdm;
 pub mod engine;
 pub mod events;
 pub mod ffdec;
+pub mod interrupt;
 pub mod mp4;
 pub mod msl;
 pub mod netflix;

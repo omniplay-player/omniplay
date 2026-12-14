@@ -5,6 +5,7 @@ pub mod audio;
 pub mod bench;
 pub mod browse;
 pub mod catalog;
+pub mod catalog_gql;
 pub mod cdm;
 pub mod engine;
 pub mod events;

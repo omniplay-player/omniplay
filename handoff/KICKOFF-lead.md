@@ -561,3 +561,29 @@ G3-VIDEO（swe-2，最後驗收中）─┬─> G3-SYNC（swe-5）──> G5
   - Scope：`ui.rs` 的字幕部分。
 - G7 第 2 段剩下 elst／AAC priming 與 Netflix 效能量測，要改 engine 與 audio，等 G7-PLAY 合併後派。
 - 名額：swe-24 G7-PLAY 修正中、swe-27 G7-SUBS 開發中、swe-23 B3 等 review。
+
+### lead 決定 45：G7-PLAY 合併、B3 PASS、G7-AV 與 B3-PLAY 派工
+
+- G7-PLAY（PR #26）第 3 輪 review PASS，platform 已合併（cd751bc，測試報告 6b1a49e）。
+  - qa 用真實 Netflix 驗收，每次播放都向 lead 申請租約。
+  - 要確認 2 件事：manifest 取 2 次的做法可以播放；log 沒有帶 query 的網址。
+- B3（PR #28）第 2 輪 review PASS。
+  - 合併順序：v0.2.0 切線後，依序合併 B1 → B2 → B-INJECT → B3。
+  - review 建議 N6、N7 併入 B3-PLAY。
+- G7-SUBS（PR #30）第 1 輪 FAIL（缺載入中提示）。swe-27 已修正，第 2 輪 review 中（nf-review-pr30b）。
+- **G7-AV**（issue #31，v0.2.0，G7 第 2 段）派給 swe-28（w1A:p2M），基底 main cd751bc。
+  - 工作：解析 `elst`，對齊影片與音訊的時間原點（含 AAC priming）。
+  - 不播出 priming 樣本。
+  - REQ-PLAY-101 的 Netflix 效能量測由 qa 執行。
+  - Scope：`mp4.rs`、`engine.rs`、`audio.rs`、`seek_index.rs`。
+- **B3-PLAY**（issue #32，v0.3.0）派給 swe-29（w1A:p2N），基底 B3 分支 ac3a9e8，先執行 `git merge main`。
+  - 工作：同一個視窗內完成「瀏覽 → 播放 → 回到詳細頁」。
+    - `ui.rs` 的 Player 改成可以嵌入，`ui::run` 的行為不變。
+    - 開啟片名的步驟抽成 `netflix::open_title`。
+    - 回到詳細頁前先 `finish`，在這一步 release license。
+    - `--fake` 時播 Sintel。
+  - `ui.rs` 等 G7-SUBS 合併後才改。
+  - 一起處理：B3 review N6、N7，以及 browse 呼叫 `netinject::init()`。
+- G7-RETRY（REQ-PLAY-085）等 B3-PLAY 做出嵌入的 Player 後再派。
+- TD-AUDIO-SWITCH-GAP 要改 engine 與 audio，等 G7-AV 合併後再派。
+- 名額 3/3：swe-27 G7-SUBS、swe-28 G7-AV、swe-29 B3-PLAY。

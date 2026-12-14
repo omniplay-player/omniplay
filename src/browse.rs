@@ -2384,6 +2384,10 @@ impl eframe::App for App {
         if let Some((_, t)) = &self.model.notice {
             at((*t + NOTICE_FOR).saturating_duration_since(now));
         }
+        // `is_finished` turns true only after the thread's last `wake()`: check again soon (review N5).
+        if matches!(self.mode, Mode::Waiting(_)) {
+            at(Duration::from_millis(50));
+        }
         if let Some(w) = wait {
             self.ctx.request_repaint_after(w);
         }

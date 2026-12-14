@@ -131,7 +131,7 @@ pm 的決定見 `handoff/KICKOFF-pm.md`「pm 決定：多服務規畫第 6 節�
 
 | 項目 | 定案 |
 |---|---|
-| 服務 id | `netflix`、`disney`。用在 `ServiceId`、`services.json` 的鍵、注入變數、log。 |
+| 服務 id | `netflix`、`disney`、`youtube`（lead 決定 68）。用在 `ServiceId`、`services.json` 的鍵、注入變數、log。 |
 | log 欄位 | `service=<服務 id>`，例如 `service=disney`。 |
 | 登入失效注入 | `NFVIEW_FAKE_AUTH_EXPIRED=<服務 id>[,<服務 id>]`（採用 sa 的暫定名稱）。只改變程式對登入狀態的判斷，不改登入資料檔。 |
 | 目錄錯誤注入 | 沿用 `NFVIEW_INJECT_NET_ERR=<開始秒數>:<持續秒數>:<範圍>`。新增範圍 `catalog.<服務 id>`，例如 `catalog.disney`。現有的 `catalog` 範圍改成「所有服務的目錄」。 |

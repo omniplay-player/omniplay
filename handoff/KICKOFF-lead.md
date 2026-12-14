@@ -1122,3 +1122,29 @@ TD-ONEBIN-TOOLS 的範圍：
 **T1、T3 之前不派 Windows 的開發任務。**
 
 **決定 61 補充（X0-androidtv，PR #104 PASS）：** Android TV 的結論跟著 Android 的 T1（身分相同，只有 Android 上的 Chrome）。T1-TV 由使用者在自己的電視做，照決定 61。Android 的 T1 證實不可行時，Android TV 一併判定不可行，T1-TV 不用做。介面用 Compose for TV。
+
+### lead 決定 64：G6-SEEK-FIX2 的做法（依 TD-SEEK-LATENCY，PR #100 PASS）
+
+研究結論（`docs/perf/seek.md`）：
+- 超過 1000 ms 的主因 1：716 秒這類目標的第 1 張畫面（IDR）大。前段下載速率只有 0.26～0.47 MB/s，原因在伺服器端或網路路徑，換連線方式無法解決。
+- 主因 2：CDN 的 TTFB 偶爾很長，本專案無法控制。
+- 只有方案 A（跳轉後第 1 個片段用低碼率版本）能縮短主因 1。
+
+**決定：採方案 A，加方案 C。先做 1 個驗證關卡。**
+
+1. **關卡（第 1 步，不寫程式）：** 實測 480p 的前段速率。
+   - 用 `tools/lowload.sh --max 4 -- tools/perf/conn-curl.sh`，量 3 個 fragment 開頭目標的 480p need2，各 5 次。
+   - 依量到的速率算出 716 秒的估計值。估計值 ≤ 300 ms 時繼續。超過時停下，在 issue 回報數字，lead 重新決定。
+2. **方案 A：** 跳轉後的第 1 個片段用低碼率的影片軌，之後回到原本的影片軌。
+   - 低碼率軌和原本的軌必須同樣加密、走同一條路徑（CDM `DecryptAndDecodeFrame`）。不可以為了跳轉改用沒有加密或保護較低的串流（決定 54）。
+   - 低碼率軌的金鑰不在 license 中（CDM 回報沒有金鑰）時，這部片不用方案 A，照原本的方式跳轉。log 印 1 行 `seek lowres=off reason=nokey`。這不算加密路徑失敗。
+   - 低碼率軌的選法：同一部片中解析度最接近 480p 的軌。沒有時不用方案 A。
+   - 公開測試內容加 Sintel 的 480p 軌，登錄在 `src/testcontent.rs`。
+   - 回到原本的軌時，畫面不可以停頓或倒退，影音同步照現有的驗收條件。
+3. **方案 C：** 跳轉時中斷舊世代的請求（讀取迴圈中檢查世代）。
+4. **不做：** 方案 B（最多省 42 ms）、D（要 drain 解碼器，CDM 不一定支援）、E（影響影音同步）。
+5. **Netflix：** 本任務不播 Netflix。Netflix 的 manifest 有沒有低碼率軌、license 是否涵蓋，由 qa 在 0.3.0 rc 實測時記錄。結果是 `lowres=off` 時，Netflix 的跳轉照舊。G6-SEEK 的判定以公開測試內容為準（pm 決定 REQ-PLAY-020 的固定上限時已說明）。
+
+驗收照 backlog G6-SEEK-FIX2 列的 (1)～(5)，加上：
+- 每次跳轉的 log 有 `lowres=on|off`。
+- 第 1 個片段之後的畫面解析度回到 1080p，log 有切換的時間點。

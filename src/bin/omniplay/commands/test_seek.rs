@@ -12,7 +12,7 @@
 //! or when a later event supersedes it; an event not complete at the end is printed the same
 //! way with `pending=1`), and at the end the `test-play` statistics plus
 //! `ended=<0|1> played=<secs> duration=<secs>`.
-//! Env: NFVIEW_NO_AUDIO=1 (monotonic clock), NFVIEW_AUDIO_STATS=1, NFVIEW_INJECT_NET_ERR.
+//! Env: OMNIPLAY_NO_AUDIO=1 (monotonic clock), NFVIEW_AUDIO_STATS=1, NFVIEW_INJECT_NET_ERR.
 
 use anyhow::{anyhow, bail, Context, Result};
 use omniplay::engine::{Engine, EventReport, Options, View};
@@ -142,7 +142,7 @@ pub fn run(args: &[String]) -> Result<()> {
     for (i, t) in content.audio.iter().enumerate() {
         println!("[seek] audio track {i}: lang={} url={}", t.lang, t.url);
     }
-    let no_audio = std::env::var("NFVIEW_NO_AUDIO").is_ok_and(|v| v == "1");
+    let no_audio = omniplay::userenv::flag(omniplay::userenv::NO_AUDIO);
     let (engine, mut view) = Engine::start(Options { limit_secs: f64::INFINITY, no_audio, inject_decode_err: Vec::new(), content: content.source() })?;
     let to_end = script.is_empty();
 

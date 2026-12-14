@@ -3,9 +3,9 @@
 //! `sintel` (default): Sintel 1080p + English audio. `angel`: Shaka Angel One, 5 audio
 //! languages (audio track switch test, REQ-PLAY-060, 061).
 //! Subtitles: the Sintel manifest tracks (sintel only), plus each `--subs` file (language = file stem).
-//! The default language is `--sub-lang`, else `NFVIEW_SUB_LANG`, else `zh-Hant`.
-//! Subtitle box opacity in percent: `--sub-bg-opacity`, else `NFVIEW_SUB_BG_OPACITY`, else 0.
-//! Env: NFVIEW_NO_AUDIO=1 (monotonic clock), NFVIEW_INJECT_DECODE_ERR=<fragment no.,...>,
+//! The default language is `--sub-lang`, else `OMNIPLAY_SUB_LANG`, else `zh-Hant`.
+//! Subtitle box opacity in percent: `--sub-bg-opacity`, else `OMNIPLAY_SUB_BG_OPACITY`, else 0.
+//! Env: OMNIPLAY_NO_AUDIO=1 (monotonic clock), NFVIEW_INJECT_DECODE_ERR=<fragment no.,...>,
 //! NFVIEW_UI_LAYOUT=1 (print control bar widget rectangles, for test automation),
 //! NFVIEW_INJECT_NET_ERR=<start s>:<duration s>[:<scope>] (see `netinject`),
 //! NFVIEW_UI_SCRIPT="<secs>:<action>;..." (test input: key=<name>, menu=subs|audio,
@@ -27,7 +27,7 @@ const DEFAULT_SUB_LANG: &str = "zh-Hant";
 pub fn run(args: &[String]) -> Result<()> {
     omniplay::netinject::init();
     let mut secs = 60.0;
-    let mut sub_lang = std::env::var("NFVIEW_SUB_LANG").ok().filter(|s| !s.is_empty());
+    let mut sub_lang = omniplay::userenv::var(omniplay::userenv::SUB_LANG);
     let mut files: Vec<PathBuf> = Vec::new();
     let mut content_name = "sintel".to_string();
     let mut opacity: Option<String> = None;
@@ -57,7 +57,7 @@ pub fn run(args: &[String]) -> Result<()> {
     if !inject.is_empty() {
         eprintln!("[test-play] injecting decode errors at video fragments {inject:?}");
     }
-    let no_audio = std::env::var("NFVIEW_NO_AUDIO").is_ok_and(|v| v == "1");
+    let no_audio = omniplay::userenv::flag(omniplay::userenv::NO_AUDIO);
     let content = match content_name.as_str() {
         "sintel" => testcontent::sintel(),
         "angel" => testcontent::angel()?,

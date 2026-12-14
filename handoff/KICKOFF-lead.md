@@ -647,3 +647,12 @@ G3-VIDEO（swe-2，最後驗收中）─┬─> G3-SYNC（swe-5）──> G5
   - 同一個片名 10 s 內不重送。只有 E123 顯示重試按鈕。
 - B4-WIRE 先不派：它和 G7-RETRY 都要改 `ui.rs`、`browse.rs`、`commands/play.rs` 的播放路徑，同時做會互相衝突。G7-RETRY 送審後再派。
 - 名額：swe-29 B3-PLAY（review 中）、swe-34 TD-SWITCH-END、swe-35 G7-RETRY。
+
+### lead 紀錄（2026-12-14）：B3-PLAY 交 platform、派 B4-WIRE
+
+- B3-PLAY（issue #32，PR #41）第 3 輪 review PASS（aa4b62d：merge main 與 review N5）。已交 platform 合併。swe-29 與 review tab 已關。
+- B4-WIRE：issue #43 派給 swe-36（w1A:p36），worktree `wt/B4-WIRE-swe-36`，基底 B3-PLAY aa4b62d，lead 建空檔 `src/playreport.rs`（9399552）。
+  - 原本約定等 G7-RETRY 送審後才派。提前的理由：swe 名額空出 1 個，沒有其他 Pending 任務。
+  - 降低衝突的做法：主要邏輯放 `playreport.rs`；`browse.rs`、`ui.rs` 只改開始與結束的呼叫點；E123 與重試的程式碼歸 G7-RETRY。
+  - bookmark 起點用 `Engine::start` 後 `Engine::seek`，不改 engine。`--fake` 用只寫 log 的 sender。
+  - B3-PLAY 合併後，swe-35、swe-36 各自 `git merge main`。

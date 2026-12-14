@@ -1,0 +1,80 @@
+# qa 報告：G6-SEEK-FIX2
+
+- **Issue：** issue #107（合併 commit `a84161e`）
+- **版本：** main `61529cb`（含 `a84161e`）。build 到 scratchpad（01:20:31）。不含 `ac541f1`，所以不會搬移真的目錄。不是 rc。
+- **日期：** 2026-12-15 01:21～06:45
+- **執行環境：** 判定量測都經 `tools/lowload.sh --max 4` 與 `tools/headless.sh`。內容是 Sintel（公開測試內容）。另播 2 次 Netflix 做功能檢查（lead 核准的租約）。
+- **結論：** FAIL（條件 1、2 的 fragment 開頭目標各有超過 1000 ms 的樣本）。條件 3、4 PASS。條件 5 的 CPU PASS，PSS 超過 300 MiB，但和修正前的 main 相同（TD-PSS-VULKAN 處理）。條件 6 依 platform PASS。
+
+## 結果
+
+| 條件 | 結果 | 證據 |
+|---|---|---|
+| 1 播放中跳轉 | FAIL | 2 次都 `lowload=1`。非 fragment 開頭的 14 筆都 ≤ 3000 ms（最大 2343）。fragment 開頭（96、400、716）6 筆中 2 筆超過 1000 ms：run1 400 → 1139，run2 96 → 1221 |
+| 2 暫停中跳轉 | FAIL | 有效的 1 次（run2，`lowload=1`）：300 → 878、716 → 1336、96 → 543、400 → 334。716 超過 1000 ms。run1 `lowload=0`，run3 播放失敗，2 次都不採用 |
+| 3 `lowres` 記錄 | PASS | 每次跳轉都有 `seek lowres=on generation N`。播放中跳轉都有 `seek lowres end generation N: back to 1920x818 at pts=...`，切回時間 823.7～4888.0 ms。暫停中連續跳轉時，只有最後 1 次在恢復播放後切回（7712.8 ms，含暫停時間）。Netflix 沒有低解析度軌，記錄 `lowres=off reason=notrack` |
+| 4 回歸 | PASS | main `0409cea`（含 `a84161e`）的 `tools/regress.sh --base <v0.3.0-rc.1 的結果>`：`summary pass=16 diff=0`，`load_max=3.35 lowload=1`。包含 `test-play 30` |
+| 5 CPU、PSS | CPU PASS，PSS 超過 | 有效的 1 次（run1，`lowload=1`，`partial=0`）：`cpu_avg=28.6%`、`pss_avg=326MiB`。上限 40%、300 MiB。修正前的 main 單獨 `test-play` 是 325～326 MiB（TD-PSS-VULKAN 列），沒有變差。run2 `lowload=0`、run3 播放失敗，不採用 |
+| 6 build、test、clippy | PASS | 依 platform 的結果（`docs/test-reports/G6-SEEK-FIX2.md`） |
+
+### 超過 1000 ms 的原因
+
+3 筆超過門檻的樣本，時間都花在影片 Range 請求的第一個位元組（`v_ttfb`）。收到資料後到第一個畫面只要 20～200 ms。
+
+| 樣本 | `v_ttfb` | `v_frame` | `v_bytes` |
+|---|---|---|---|
+| 條件 1 run1 400 | 1049.7 | 1071.3 | 347045 |
+| 條件 1 run2 96 | 1119.5 | 1157.5 | 315959 |
+| 條件 2 run2 716 | 1125.1 | 1320.8 | 465421 |
+
+同一個目標的其他樣本 `v_ttfb` 是 231.9～574.6 ms。修正後第 1 個片段只有 0.3～0.5 MB（修正前約 1.7～2.0 MB），下載量已經不是主因。剩下的延遲來自測試內容主機的回應時間。程式沒辦法再縮短。是否接受，由 pm 判定。
+
+### 每次的 `[seek]` 行
+
+條件 1 run1（`load_max=3.58 lowload=1`）：
+
+| 目標 | `frame_ms` | `resume_ms` |
+|---|---|---|
+| 309.7 | 751 | 798 |
+| 96 | 293 | 340 |
+| 420.1 | 417 | 464 |
+| 443.7 | 918 | 970 |
+| 400 | 1087 | 1139 |
+| 548.9 | 835 | 881 |
+| 460.7 | 751 | 798 |
+| 793.4 | 2296 | 2343 |
+| 716 | 794 | 840 |
+| 652.4 | 919 | 965 |
+
+條件 1 run2（`load_max=3.43 lowload=1`）：
+
+| 目標 | `frame_ms` | `resume_ms` |
+|---|---|---|
+| 309.7 | 918 | 965 |
+| 96 | 1169 | 1221 |
+| 420.1 | 292 | 339 |
+| 443.7 | 793 | 845 |
+| 400 | 460 | 511 |
+| 548.9 | 835 | 887 |
+| 460.7 | 1294 | 1341 |
+| 793.4 | 1377 | 1424 |
+| 716 | 710 | 762 |
+| 652.4 | 918 | 965 |
+
+`sync_p95_2s` 都是 0.1。丟棄畫面 0.27%、0.09%。`cdm: nonmono=0 decode_errors=0`。
+
+## Netflix 功能檢查
+
+- 租約由 lead 核准。2 次都 `license ok`，結束時 `license released`。
+- s1（`play`）：4 次跳轉，`resume_ms` 673、1640、1276，第 4 次結束前 `resume_ms=-`。
+- s2（瀏覽頁 → 播放）：3 次跳轉，`resume_ms` 1291、330、369。`play end ... license released`。
+- Netflix 沒有低解析度軌，走原本的路徑（`reason=notrack`），沒有錯誤。
+
+## 發現
+
+1. **測試內容的 license 暫時沒有金鑰。** ac2 run3（05:19）與 perf run3（約 05:59）開始時都記錄 `seek lowres=off reason=nokey`，之後 `CDM Decrypt status 2 (2 = no key)`，播放停止。06:3x 用同一個執行檔重測 `test-play 15`：`key of the low-resolution file usable`，360 張畫面，0 丟棄。判定為外部 license 服務的暫時問題，不是本修正的缺陷。
+2. **`test-play` 在解密失敗後沒有結束。** perf run3 印出解密失敗後，`test-play 80` 一直沒有結束，到 `tools/headless.sh` 的 1800 秒上限才停（`HEADLESS TIMEOUT 1800 s`，結束碼 124）。同一個錯誤在 `test-seek` 會結束（`playback over (error or limit)`）。播放器在等使用者關閉視窗。無人值守的 `test-play` 必須在錯誤後結束。這個問題不在本任務範圍，請 lead 判斷是否登錄。
+
+## 原始資料
+
+- 記錄：scratchpad 的 `g6f2.log`、`g6f2/c1_1.log`、`g6f2/c1_2.log`、`g6f2/ac2_1.log`～`ac2_3.log`、`g6f2/perf_1.log`～`perf_3.log`、`g6nf/s1.log`、`g6nf/s2.log`、`rdirs/regress2.log`、`kc/kc.out`。

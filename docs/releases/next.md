@@ -1,5 +1,5 @@
 **版本：** 0.3.0
-**目標任務：** B0 B1 B2 B-INJECT B3 B3-PLAY B4 B4-WIRE G7-RETRY TD-AUDIO-SWITCH-GAP TD-SWITCH-END DOC-USAGE DOC-USAGE-2 B4-FIX DEF-CATALOG-SITE
+**目標任務：** B0 B1 B2 B-INJECT B3 B3-PLAY B4 B4-WIRE G7-RETRY TD-AUDIO-SWITCH-GAP TD-SWITCH-END DOC-USAGE DOC-USAGE-2 B4-FIX DEF-CATALOG-SITE DEF-SEEK-FROM
 **排除：** —
 
 ## v0.3.0 範圍
@@ -38,7 +38,8 @@ TD-AUDIO-SWITCH-GAP ────────────────────
   - pm 計畫：先出 v0.1.0，再出 v0.2.0。v0.1.0 出正式版後，v0.2.0 的下一個 rc 只列 v0.2.0 的 16 項，qa 不必對 v0.2.0 rc 重測 v0.1.0 的 11 項。
   - `nfview-rc` 已改指 v0.2.0-rc.1。v0.1.0-rc.1 的執行檔在 `/home/foxdie/.local/opt/nfplay/v0.1.0-rc.1/`（`nfview`、`nfplay`）。
 - 修正先進 main，再由 platform 用 `release.py pick` 送進對應的 release 分支。
-- DEF-SEEK-FROM（pm 登錄，目標 0.2.0）：`test-seek` 結果行 `from=-`，影響 G6-SEEK 條件 2 的量測。修正進 main 後 pick 到 release/v0.2.0。
+- DEF-SEEK-FROM（pm 登錄，目標 0.2.0）：`test-seek` 結果行 `from=-`，影響 G6-SEEK 條件 2 的量測。修正進 main 後 pick 到 release/v0.2.0。它的合併 commit 在 main 的 first-parent 鏈上，所以也列進 v0.3.0 目標任務（lead 決定 48）。
+- 規則（lead 決定 48）：目標是已切線版本的修正時，pm 登錄時同時列進下一版的目標任務。
 - v0.1.0 範圍：用 `nfview test-play` 在 GUI 播放 Sintel：影音同步、字幕、控制列。不含切換音軌與跳 10 秒。
 - v0.2.0 範圍：任意位置跳轉、切換音軌（REQ-PLAY-060、061，用 Angel One 驗收）、接 Netflix 播放（`nfview play`）、字幕預先下載限制、elst 與 AAC priming 對齊、第二次效能量測（REQ-PLAY-101）。E123 只顯示訊息後結束（REQ-PLAY-080），「重試」按鈕在 0.3.0。
 - v0.2.0 的 G7-PLAY qa Netflix 驗收含：DEF-EXIT-SEGV 條件 2、DEF-CTRLC-UAF 條件 1 與 2（Netflix 部分）、Q-VTT-TSMAP，以及 G7-AV 的 REQ-PLAY-101 與 fragment 數、PSS 量測。同一張租約，最多 10 次 license。

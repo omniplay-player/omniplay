@@ -2,6 +2,8 @@
 
 維護者：pm。里程碑定義見 `docs/gui/plan.md`。交接單在 `handoff/<ID>.md`。
 
+出版：`v0.1.0-rc.1` 已出（commit 051611e）。目標版本 0.1.0 的 11 項，pm 依 qa 對 rc.1 的報告重新判定；狀態 Done 只表示 main 上的驗收通過，promote 還要 rc.1 的 qa 報告。
+
 狀態值依 AGENTS.md 流程：任務 `Pending → In Progress → Merged → Done`，qa 實測失敗時 `Redo`。Merged 表示已合併、等 qa 報告（`docs/qa/<ID>.md`）；pm 讀 qa 報告後判定 Done 或 Redo。缺陷另用 Investigating，待確認用 Open、Done。
 
 目標版本欄：該項預定出貨的版號線，對照 `docs/releases/next.md`。`—` 表示不出貨或不適用。版本欄放在狀態欄之後，因為 `tools/release.py` 從第 3 欄讀狀態，不要調整欄位順序。

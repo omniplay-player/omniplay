@@ -119,6 +119,12 @@ fn req_arr<'a>(v: &'a Value, k: &str, at: &str) -> Result<&'a [Value]> {
     req(v, k, at)?.as_array().map(Vec::as_slice).ok_or_else(|| anyhow!("{at}: {k} is not an array"))
 }
 
+/// A skipped track or stream: `[nfsource] skip <kind> <index>: <field location>`.
+/// The error text names fields only, never values or URLs.
+fn skip(skips: &mut Vec<String>, kind: &str, i: usize, e: &anyhow::Error) {
+    skips.push(format!("[nfsource] skip {kind} {i}: {e:#}"));
+}
+
 /// `urls[0].url`; an empty `urls` array is an error.
 fn first_url(v: &Value, at: &str) -> Result<String> {
     let urls = req_arr(v, "urls", at)?;
@@ -146,7 +152,9 @@ fn stream(s: &Value, at: &str) -> Result<NfStream> {
 /// `isDrm` equals the track's `hasDrmStreams` (`converter.py:85`, `:203-205`; a missing
 /// `hasDrmStreams` counts as true, a missing `isDrm` as equal), `content_profile` containing
 /// `h264`, `res_h <= max_height`, then the highest `(res_h, bitrate)` (last one on ties).
-fn video(m: &Value, max_height: Option<u32>) -> Result<NfVideo> {
+/// A stream whose selection fields (`isDrm`, `content_profile`, `res_h`, `bitrate`) are
+/// broken is skipped. A broken field in the chosen stream is an error.
+fn video(m: &Value, max_height: Option<u32>, skips: &mut Vec<String>) -> Result<NfVideo> {
     let tracks = req_arr(m, "video_tracks", "manifest")?;
     let vt = tracks.first().ok_or_else(|| anyhow!("manifest: video_tracks is empty"))?;
     let drm = opt_bool(vt, "hasDrmStreams", "video_tracks[0]")?.unwrap_or(true);
@@ -154,10 +162,20 @@ fn video(m: &Value, max_height: Option<u32>) -> Result<NfVideo> {
     let streams = req_arr(vt, "streams", "video_tracks[0]")?;
     for (i, s) in streams.iter().enumerate() {
         let at = format!("video stream {i}");
-        if opt_bool(s, "isDrm", &at)?.unwrap_or(drm) != drm || !req_str(s, "content_profile", &at)?.contains("h264") {
-            continue;
-        }
-        let (h, b) = (req_u32(s, "res_h", &at)?, req_u32(s, "bitrate", &at)?);
+        let keys = || -> Result<Option<(u32, u32)>> {
+            if opt_bool(s, "isDrm", &at)?.unwrap_or(drm) != drm || !req_str(s, "content_profile", &at)?.contains("h264") {
+                return Ok(None);
+            }
+            Ok(Some((req_u32(s, "res_h", &at)?, req_u32(s, "bitrate", &at)?)))
+        };
+        let (h, b) = match keys() {
+            Ok(Some(k)) => k,
+            Ok(None) => continue,
+            Err(e) => {
+                skip(skips, "video", i, &e);
+                continue;
+            }
+        };
         if max_height.is_some_and(|max| h > max) {
             continue;
         }
@@ -178,35 +196,56 @@ fn video(m: &Value, max_height: Option<u32>) -> Result<NfVideo> {
     })
 }
 
+/// One audio track: `None` for ASSISTIVE or without a `heaac*` stream, else the track
+/// and its `isNative` (`msl.md:629`, `converter.py:282`, `:393-395`).
+fn audio_track(t: &Value, at: &str) -> Result<Option<(NfAudio, bool)>> {
+    if opt_str(t, "trackType", at)? == Some("ASSISTIVE") {
+        return Ok(None);
+    }
+    let mut best: Option<(u32, &Value)> = None;
+    for (si, s) in req_arr(t, "streams", at)?.iter().enumerate() {
+        let sat = format!("{at} stream {si}");
+        if !req_str(s, "content_profile", &sat)?.starts_with("heaac") {
+            continue;
+        }
+        let b = req_u32(s, "bitrate", &sat)?;
+        if best.is_none_or(|(bb, _)| b >= bb) {
+            best = Some((b, s));
+        }
+    }
+    let Some((_, s)) = best else { return Ok(None) };
+    let lang = req_str(t, "language", at)?.to_string();
+    let name = opt_str(t, "languageDescription", at)?.map_or_else(|| lang.clone(), str::to_string);
+    let native = opt_bool(t, "isNative", at)? == Some(true);
+    Ok(Some((NfAudio { lang, name, stream: stream(s, &format!("{at} heaac stream"))? }, native)))
+}
+
 /// Every audio track except `trackType == "ASSISTIVE"` (`msl.md:629`, `converter.py:281`):
 /// its highest-bitrate `heaac*` stream (last one on ties). Tracks without one are skipped.
-fn audio(m: &Value) -> Result<(Vec<NfAudio>, usize)> {
+/// A broken track is skipped, except the default one (the first `isNative` track that is
+/// not ASSISTIVE): that is an error.
+fn audio(m: &Value, skips: &mut Vec<String>) -> Result<(Vec<NfAudio>, usize)> {
     let mut out = Vec::new();
     let mut native = None;
     for (ti, t) in req_arr(m, "audio_tracks", "manifest")?.iter().enumerate() {
-        let at = format!("audio track {ti}");
-        if opt_str(t, "trackType", &at)? == Some("ASSISTIVE") {
-            continue;
-        }
-        let mut best: Option<(u32, &Value)> = None;
-        for (si, s) in req_arr(t, "streams", &at)?.iter().enumerate() {
-            let sat = format!("{at} stream {si}");
-            if !req_str(s, "content_profile", &sat)?.starts_with("heaac") {
-                continue;
+        match audio_track(t, &format!("audio track {ti}")) {
+            Ok(None) => {}
+            Ok(Some((a, is_native))) => {
+                if native.is_none() && is_native {
+                    native = Some(out.len());
+                }
+                out.push(a);
             }
-            let b = req_u32(s, "bitrate", &sat)?;
-            if best.is_none_or(|(bb, _)| b >= bb) {
-                best = Some((b, s));
+            Err(e) => {
+                let default = native.is_none()
+                    && t["isNative"].as_bool() == Some(true)
+                    && t["trackType"].as_str() != Some("ASSISTIVE");
+                if default {
+                    return Err(e);
+                }
+                skip(skips, "audio", ti, &e);
             }
         }
-        let Some((_, s)) = best else { continue };
-        let lang = req_str(t, "language", &at)?.to_string();
-        let name = opt_str(t, "languageDescription", &at)?.map_or_else(|| lang.clone(), str::to_string);
-        // `isNative` (`msl.md:629`, `converter.py:282`, `:393-395`).
-        if native.is_none() && opt_bool(t, "isNative", &at)? == Some(true) {
-            native = Some(out.len());
-        }
-        out.push(NfAudio { lang, name, stream: stream(s, &format!("{at} heaac stream"))? });
     }
     if out.is_empty() {
         bail!("no usable audio track (heaac, not ASSISTIVE)");
@@ -215,45 +254,64 @@ fn audio(m: &Value) -> Result<(Vec<NfAudio>, usize)> {
 }
 
 /// `timedtexttracks` (optional): skip `isNoneTrack` (`msl.md:631`, `converter.py:104-106`)
-/// and tracks without a `webvtt-lssdh-ios8` downloadable.
-fn texts(m: &Value) -> Result<Vec<NfText>> {
+/// and tracks without a `webvtt-lssdh-ios8` downloadable. A broken track is skipped.
+fn texts(m: &Value, skips: &mut Vec<String>) -> Result<Vec<NfText>> {
     let Some(tracks) = opt(m, "timedtexttracks") else { return Ok(Vec::new()) };
     let tracks = tracks.as_array().ok_or_else(|| anyhow!("manifest: timedtexttracks is not an array"))?;
     let mut out = Vec::new();
     for (i, t) in tracks.iter().enumerate() {
-        let at = format!("text track {i}");
-        if opt_bool(t, "isNoneTrack", &at)? == Some(true) {
-            continue;
+        match text_track(t, &format!("text track {i}")) {
+            Ok(Some(x)) => out.push(x),
+            Ok(None) => {}
+            Err(e) => skip(skips, "text", i, &e),
         }
-        let Some(d) = opt(t, "ttDownloadables").and_then(|d| opt(d, WEBVTT)) else { continue };
-        let lang = req_str(t, "language", &at)?.to_string();
-        let name = opt_str(t, "languageDescription", &at)?.map_or_else(|| lang.clone(), str::to_string);
-        out.push(NfText {
-            url: first_url(d, &format!("{at}.{WEBVTT}"))?,
-            forced: opt_bool(t, "isForcedNarrative", &at)?.unwrap_or(false),
-            lang,
-            name,
-        });
     }
     Ok(out)
 }
 
+fn text_track(t: &Value, at: &str) -> Result<Option<NfText>> {
+    if opt_bool(t, "isNoneTrack", at)? == Some(true) {
+        return Ok(None);
+    }
+    let Some(d) = opt(t, "ttDownloadables").and_then(|d| opt(d, WEBVTT)) else { return Ok(None) };
+    let lang = req_str(t, "language", at)?.to_string();
+    let name = opt_str(t, "languageDescription", at)?.map_or_else(|| lang.clone(), str::to_string);
+    Ok(Some(NfText {
+        url: first_url(d, &format!("{at}.{WEBVTT}"))?,
+        forced: opt_bool(t, "isForcedNarrative", at)?.unwrap_or(false),
+        lang,
+        name,
+    }))
+}
+
 /// Parse a licensed manifest (the `result` of `msl::Msl::manifest`).
-/// Missing or mistyped fields give an error, never a panic.
+/// Missing or mistyped fields give an error, never a panic. Broken tracks and streams that
+/// are not needed are skipped with one stderr line each (see `parse`).
 pub fn from_manifest(m: &Value, max_height: Option<u32>) -> Result<NfTitle> {
+    let (t, skips) = parse(m, max_height)?;
+    for l in skips {
+        eprintln!("{l}");
+    }
+    Ok(t)
+}
+
+/// `from_manifest`, with the skip lines returned instead of printed.
+fn parse(m: &Value, max_height: Option<u32>) -> Result<(NfTitle, Vec<String>)> {
     if !m.is_object() {
         bail!("manifest is not an object");
     }
-    let video = video(m, max_height).context("manifest video")?;
-    let (audio, default_audio) = audio(m).context("manifest audio")?;
-    Ok(NfTitle {
+    let mut skips = Vec::new();
+    let video = video(m, max_height, &mut skips).context("manifest video")?;
+    let (audio, default_audio) = audio(m, &mut skips).context("manifest audio")?;
+    let t = NfTitle {
         movie_id: req_u64(m, "movieId", "manifest")?,
         duration_ms: req_u64(m, "duration", "manifest")?,
         video,
         audio,
         default_audio,
-        texts: texts(m).context("manifest subtitles")?,
-    })
+        texts: texts(m, &mut skips).context("manifest subtitles")?,
+    };
+    Ok((t, skips))
 }
 
 /// Fake manifests for tests (made-up ids, `example.invalid` URLs).
@@ -414,16 +472,12 @@ mod tests {
         let mut m = manifest();
         m["audio_tracks"][3]["streams"][1]["urls"] = json!([]);
         assert!(err(&m).contains("urls is empty"));
-        let mut m = manifest();
-        m["timedtexttracks"][1]["ttDownloadables"]["webvtt-lssdh-ios8"]["urls"] = json!([]);
-        assert!(err(&m).contains("urls is empty"));
     }
 
     #[test]
     fn error_number_as_string() {
         for (path, k) in [
-            (&["video_tracks", "0", "streams", "2"][..], "res_h"),
-            (&["video_tracks", "0", "streams", "2"][..], "bitrate"),
+            (&["video_tracks", "0", "streams", "2"][..], "res_w"),
             (&["video_tracks", "0", "streams", "2"][..], "framerate_value"),
             (&["audio_tracks", "3", "streams", "1"][..], "bitrate"),
             (&[][..], "movieId"),
@@ -445,6 +499,95 @@ mod tests {
         let mut m = manifest();
         m["video_tracks"][0]["streams"][2]["sidx"] = json!({"offset": "1300", "size": 10});
         assert!(err(&m).contains("sidx: offset is not an unsigned integer"));
+    }
+
+    /// Parse, check that no skip line has a URL, return the title and skip lines.
+    fn parse_ok(m: &Value) -> (NfTitle, Vec<String>) {
+        let (t, skips) = parse(m, None).unwrap_or_else(|e| panic!("{e:#}"));
+        for l in &skips {
+            assert!(!l.contains("example.invalid") && !l.contains("http"), "url leaked: {l}");
+        }
+        (t, skips)
+    }
+
+    #[test]
+    fn skip_broken_unselected_audio() {
+        let mut m = manifest();
+        // fr (not default): bitrate as string, then language missing.
+        m["audio_tracks"][2]["streams"][0]["bitrate"] = json!("96");
+        let (t, skips) = parse_ok(&m);
+        assert_eq!(skips, ["[nfsource] skip audio 2: audio track 2 stream 0: bitrate is not an unsigned integer"]);
+        assert_eq!(t.audio.len(), 1);
+        assert_eq!((t.audio[0].lang.as_str(), t.default_audio), ("en", 0));
+        let mut m = manifest();
+        m["audio_tracks"][2].as_object_mut().unwrap().remove("language");
+        assert_eq!(parse_ok(&m).1, ["[nfsource] skip audio 2: audio track 2: language missing"]);
+        // A broken ASSISTIVE track is skipped silently (never parsed).
+        let mut m = manifest();
+        m["audio_tracks"][0]["streams"] = json!("x");
+        assert!(parse_ok(&m).1.is_empty());
+    }
+
+    #[test]
+    fn broken_default_audio_is_error() {
+        let mut m = manifest();
+        m["audio_tracks"][3]["streams"][1]["urls"] = json!([]);
+        let e = err(&m);
+        assert!(e.contains("audio track 3 heaac stream: urls is empty"), "{e}");
+        let mut m = manifest();
+        m["audio_tracks"][3].as_object_mut().unwrap().remove("language");
+        assert!(err(&m).contains("audio track 3: language missing"));
+    }
+
+    #[test]
+    fn skip_broken_text_tracks() {
+        let mut m = manifest();
+        m["timedtexttracks"][1]["ttDownloadables"]["webvtt-lssdh-ios8"]["urls"] = json!([]);
+        m["timedtexttracks"][2]["isForcedNarrative"] = json!("yes");
+        let (t, skips) = parse_ok(&m);
+        assert_eq!(
+            skips,
+            [
+                "[nfsource] skip text 1: text track 1.webvtt-lssdh-ios8: urls is empty",
+                "[nfsource] skip text 2: text track 2: isForcedNarrative is not a boolean",
+            ]
+        );
+        assert!(t.texts.is_empty());
+        assert_eq!(t.audio.len(), 2);
+    }
+
+    #[test]
+    fn skip_broken_unselected_video() {
+        let mut m = manifest();
+        // Streams 0 (540p) and 3 (vp9) are not chosen; 2 (1080p) is.
+        m["video_tracks"][0]["streams"][0]["res_h"] = json!("540");
+        m["video_tracks"][0]["streams"][3].as_object_mut().unwrap().remove("content_profile");
+        let (t, skips) = parse_ok(&m);
+        assert_eq!(
+            skips,
+            [
+                "[nfsource] skip video 0: video stream 0: res_h is not an unsigned integer",
+                "[nfsource] skip video 3: video stream 3: content_profile missing",
+            ]
+        );
+        assert_eq!(t.video.stream.url, "https://example.invalid/v1080");
+        // A stream whose selection fields are broken cannot be chosen: the next best is.
+        let mut m = manifest();
+        m["video_tracks"][0]["streams"][2]["bitrate"] = json!("4500");
+        let (t, skips) = parse_ok(&m);
+        assert_eq!(skips, ["[nfsource] skip video 2: video stream 2: bitrate is not an unsigned integer"]);
+        assert_eq!(t.video.stream.url, "https://example.invalid/v720");
+    }
+
+    #[test]
+    fn broken_selected_video_is_error() {
+        let mut m = manifest();
+        m["video_tracks"][0]["streams"][2].as_object_mut().unwrap().remove("urls");
+        let e = err(&m);
+        assert!(e.contains("video stream 2: urls missing"), "{e}");
+        let mut m = manifest();
+        m["video_tracks"][0]["streams"][2]["sidx"] = json!({"offset": 1});
+        assert!(err(&m).contains("video stream 2.sidx: size missing"));
     }
 
     #[test]

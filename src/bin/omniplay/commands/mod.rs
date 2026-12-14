@@ -3,6 +3,7 @@ use anyhow::{bail, Result};
 
 mod browse;
 mod catalog;
+mod login;
 mod play;
 mod test_audio;
 mod test_index;

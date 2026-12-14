@@ -27,8 +27,9 @@ TD-UI-REPAINT（並行）
 
 | 版本 | 切線 | 任務 | 狀態 |
 |---|---|---|---|
-| 0.1.0 | `release/v0.1.0`，main `051611e` | G2-AUDIO G4-SUBS DEF-EXIT-SEGV DEF-CTRLC-UAF DEF-CDM-EARLY-DESTROY G3-VIDEO G3-SYNC G4-RENDER G4-FONTMEM G5 G5-FIX | 等 rc |
+| 0.1.0 | `release/v0.1.0`，main `051611e` | G2-AUDIO G4-SUBS DEF-EXIT-SEGV DEF-CTRLC-UAF DEF-CDM-EARLY-DESTROY G3-VIDEO G3-SYNC G4-RENDER G4-FONTMEM G5 G5-FIX | `v0.1.0-rc.1`（`docs/releases/v0.1.0-rc.1.md`），等 qa 用 `nfview-rc`、`nfplay-rc` 實測 |
 
+- promote 條件：11 項的 qa 報告都寫明 `**版本：** v0.1.0-rc.1`，backlog 狀態是 Done 或 Redo，changelog 有 `## v0.1.0` 段落。main 上的 qa 報告不算。
 - v0.1.0 範圍：用 `nfview test-play` 在 GUI 播放 Sintel：影音同步、字幕、控制列。不含切換音軌與跳 10 秒（移到 0.2.0）。
 - 切線點含 G6-INDEX 的空殼 commit（`4283323`）：`test-index` 指令只回報 not implemented。這不是任務合併，不能排除。只是測試指令，不影響播放。
 

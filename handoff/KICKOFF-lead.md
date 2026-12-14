@@ -1418,3 +1418,14 @@ lead 決定：
    - T5、T6、T7：用 Chrome。
 2. T1 通過後，lead 派 Y-JSC、Y-SABR，再派輔助程序的原型 Y-BGPROTO。T1 不通過時，lead 另外決定是否研究 CEF。
 3. T5、T6 之後，lead 決定 L5。L5 選 B 時，免費帳號判定「不支援」，YouTube 暫停。
+
+**決定 64 補充 2（G6-SEEK-FIX2 的 Netflix 回歸，`handoff/G6-SEEK-FIX2-qa.md`，2026-12-15）：**
+- 2 次播放都有 `license released`，沒有 E123，`dropped` 最多 0.10%。方案 C 在 Netflix 沒有退步。
+- Netflix 每次跳轉都是 `seek lowres=off reason=notrack`。原因：方案 A 的低解析度軌只有公開測試內容（`src/testcontent.rs`）提供，Netflix 的來源沒有提供。所以 Netflix 的跳轉延遲只有方案 C 的改善。
+- 這符合 PR #126 的範圍。G6-SEEK-FIX2 依驗收判定，不因這一點 Redo。
+- 新任務 G6-SEEK-NFLOW：Netflix 的來源提供低解析度軌。先查 3 件事，再實作：
+  1. manifest 有沒有同一個影片的較低解析度軌，請求時要不要另外的 profile。送出的 manifest 參數照網頁用戶端，不宣告不同的裝置能力。
+  2. 低解析度軌和 1080p 是否用不同的 key。如果要另外的 license，或 license 沒有它的 key，判定不做。不另外請求 license。
+  3. CDM 從 480p 換到 1080p 時，解碼器要不要重新初始化。
+- 另外一個已知行為：暫停中跳轉時，畫面停在 480p，繼續播放才回到 1080p。併進 G6-SEEK-NFLOW 一起處理。
+- 版本由 pm 決定。

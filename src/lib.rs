@@ -3,6 +3,7 @@
 
 pub mod audio;
 pub mod bench;
+pub mod browse;
 pub mod catalog;
 pub mod cdm;
 pub mod engine;

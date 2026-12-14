@@ -1094,3 +1094,29 @@ TD-ONEBIN-TOOLS 的範圍：
 - 請 coordinator 在 AGENTS.md 該行補上「播放器自己處理金鑰的」這個限定。
 
 **4. T1-A、T1-P 由使用者在自己的裝置做**（照決定 61）。經 coordinator 向 lead 申請租約，只記畫面結果與 User-Agent 的種類，不記 cookie、token 的值。T1 之前不派 iOS 開發任務。
+
+### lead 決定 63：X0-windows 結論的處理（研究 10.1 節 L1～L4）
+
+背景：X0-windows（issue #99，PR #102 第 2 次 review PASS，head 798630a）的結論：
+- 路徑 A（Widevine CDM）預期不可行。原因是沒有 VMP 簽章，本專案無法合法取得。
+- 路徑 B（Media Foundation 加 PlayReady）要實測，有條件可行。
+- 不上 Microsoft Store，直接安裝可行。
+- 現有 Rust 程式可以整個編成 Windows 版。
+
+**L1：** 已在 issue #99 決定，研究文件 2.1 節已寫入。內容：路徑 B 寫 Edge 與 Windows。HDR 與 4K 預設不宣告，要 lead 另外確認。
+
+**L2：做法 C（WebView2 或 ECS 的 EME）不用。**
+- 身分沒有問題（研究 1.4 節）。
+- 不用的理由：播放器是瀏覽器引擎，Rust 核心不在播放管線中。這等於另做一個網頁殼，和全原生 player 的目標不同。
+- 路徑 B 被拒時，Windows 判定不可行。
+
+**L3：交叉編譯先用 `x86_64-pc-windows-gnu` 與 mingw。**
+- 不需要使用者接受 MSVC 的授權條款。
+- mingw 建置不了必要的元件（例如 Media Foundation 的介面）時，lead 再請使用者確認 `cargo-xwin` 的授權。
+
+**L4：T3 由使用者在自己的 Windows 電腦執行。**
+- T1、T3 都由使用者做，qa 依使用者交回的 log 寫報告。
+- 會取 license 的項目經 coordinator 向 lead 申請租約（決定 61 的做法）。
+- 使用者沒有 Windows 電腦時，研究保留，開發不派（plan.md 第 4 節第 6 點）。
+
+**T1、T3 之前不派 Windows 的開發任務。**

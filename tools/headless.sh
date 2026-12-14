@@ -24,8 +24,35 @@ if ! pgrep -f "kwin_wayland --virtual --socket $SOCK " >/dev/null; then
   XARGS=()
   # With --xwayland, KWin starts a private Xwayland; the helper app records its DISPLAY.
   [ "$X11" = 1 ] && XARGS=(--xwayland "sh -c 'echo \$DISPLAY > $XENV; exec sleep infinity'")
+  # Private session bus without portal / secret-service / kwallet activation: those services crash
+  # repeatedly in a session without a full desktop (xdg-desktop-portal-kde, ksecretd core dumps).
+  DB=$RUN/$SOCK.dbus
+  rm -rf "$DB"; mkdir -p "$DB/services"
+  for d in "${XDG_DATA_HOME:-$HOME/.local/share}" /usr/local/share /usr/share; do
+    for f in "$d"/dbus-1/services/*.service; do
+      [ -e "$f" ] || continue
+      case "${f##*/}" in *portal*|*secret*|*kwallet*) continue ;; esac
+      [ -e "$DB/services/${f##*/}" ] || ln -s "$f" "$DB/services/"
+    done
+  done
+  cat >"$DB/session.conf" <<EOC
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <keep_umask/>
+  <listen>unix:tmpdir=/tmp</listen>
+  <auth>EXTERNAL</auth>
+  <servicedir>$DB/services</servicedir>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+EOC
   setsid env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u DISPLAY \
-    dbus-run-session -- kwin_wayland --virtual --socket "$SOCK" --width 1920 --height 1080 "${XARGS[@]}" >"$LOG" 2>&1 < /dev/null &
+    dbus-run-session --config-file="$DB/session.conf" -- kwin_wayland --virtual --socket "$SOCK" --width 1920 --height 1080 "${XARGS[@]}" >"$LOG" 2>&1 < /dev/null &
   for _ in $(seq 1 40); do [ -S "$RUN/$SOCK" ] && break; sleep 0.25; done
   [ -S "$RUN/$SOCK" ] || { echo "HEADLESS FAIL kwin did not start, see $LOG" >&2; exit 1; }
 fi

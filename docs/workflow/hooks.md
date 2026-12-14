@@ -28,6 +28,7 @@ hooks 只在 session 啟動時載入。改了 `.claude/settings.json` 或 hook �
 
 - 第一次使用時，腳本啟動一個巢狀 KWin：virtual backend、1920x1080、獨立的 D-Bus session。Wayland socket 是 `$XDG_RUNTIME_DIR/nftest`。之後的指令共用這個顯示。
 - 畫面仍由 NVIDIA GPU 繪製。
+- 巢狀 KWin 用私有的 D-Bus session。這個 session 不啟動 portal、secret service、kwallet。在沒有完整桌面的 session 裡，`xdg-desktop-portal-kde` 與 `ksecretd` 會一直崩潰。
 - 停止：`tools/headless.sh --stop`。
 - 聲音送到不出聲的 null sink `nfnull`。串流名稱是 `nf-headless`。WirePlumber 依名稱記住音量與靜音。測試串流改名後，設定不會套到使用者執行的 `nfview-rc`（它的串流名稱是 `PipeWire ALSA [nfview]`）。
 - X11 模式：在指令前加 `NF_HEADLESS_X11=1`。

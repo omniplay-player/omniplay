@@ -1,11 +1,11 @@
-# nfview 與 nfplay 使用說明
+# nfview 使用說明
 
 本文件說明 main 目前已有的功能。專案有 2 個執行檔：
 
 | 執行檔 | 用途 |
 |---|---|
-| `nfview` | 圖形播放器。播放、瀏覽目錄、查詢目錄。 |
-| `nfplay` | 登入工具。也有舊版的命令列播放與測試指令。 |
+| `nfview` | 圖形播放器。登入、播放、瀏覽目錄、查詢目錄。 |
+| `nfpoc` | 開發用的 POC 指令，見 1.6 節。release 不安裝這個執行檔。 |
 
 文件中的服務名稱只用文字表示，不附商標或 logo。
 
@@ -21,7 +21,7 @@
 1. 在 repo 根目錄執行 `cargo build --release`。
 2. 確認產物在下列路徑：
    - `./target/release/nfview`
-   - `./target/release/nfplay`
+   - `./target/release/nfpoc`
 
 ### 1.3 候選版（rc）
 
@@ -30,7 +30,7 @@
 - `~/.local/bin/nfview-rc`
 - `~/.local/bin/nfplay-rc`
 
-本文件的指令都寫成 `nfview` 與 `nfplay`。用候選版時，改用 `nfview-rc` 與 `nfplay-rc`。
+本文件的指令都寫成 `nfview`。用候選版時，改用 `nfview-rc`。
 
 ### 1.4 程式使用的目錄
 
@@ -68,17 +68,26 @@ usage: nfview [command]
 - `nfview` 不加指令時，開啟瀏覽視窗，和 `nfview browse` 相同。第 1 個參數是 `-` 開頭時（例如 `--fake <dir>`），參數都交給 `browse`。
 - 指令不正確時，程式在 stderr 印出同樣的說明，結束碼是 1。
 
-`nfplay` 沒有 `--help`。不加指令或指令不正確時，`nfplay` 印出下列用法，結束碼是 1：
-
-```
-Error: usage: nfplay login | play <title-id|watch-url> [mpv-opt=value ...] | test-license | test-play [mpv-opt=value ...]
-```
-
 使用者指令是 `nfview`（不加指令）、`nfview browse`、`nfview play`、`nfview login`。名稱以 `test-` 開頭的指令用在開發測試，只播公開測試內容。
+
+### 1.6 nfpoc
+
+`nfpoc` 是開發用的執行檔，有 4 個 POC 指令。`nfpoc` 沒有 `--help`。不加指令、指令不正確，或少了必要的參數時，`nfpoc` 印出下列用法，結束碼是 1：
+
+```
+Error: usage: nfpoc test-license | test-decrypt <file> | probe <title-id|watch-url> | bench [cdm|ffmpeg|ffmpeg1] [frames]
+```
+
+| 指令 | 用途 |
+|---|---|
+| `test-license` | 用公開測試內容取得 license，列出可用的 key id。 |
+| `test-decrypt <file>` | 用 CDM 解密本機的公開測試檔，印出成功與失敗的樣本數。 |
+| `probe <title-id\|watch-url>` | 取得 Netflix 的影片資訊，列出選用的串流與第 1 個分段的 box 結構。要登入，不取得 license。 |
+| `bench [cdm\|ffmpeg\|ffmpeg1] [frames]` | 用公開測試內容 Sintel 量測解碼速度。 |
 
 ## 2. 登入
 
-`nfview play` 與 `nfview browse` 用帳號的 cookie 連到服務。第一次使用前，先執行 `nfview login netflix` 存入 cookie。`nfplay login` 的結果相同。
+`nfview play` 與 `nfview browse` 用帳號的 cookie 連到服務。第一次使用前，先執行 `nfview login netflix` 存入 cookie。
 
 `nfview login <服務>` 的服務目前只有 `netflix`。沒有給服務，或服務名稱不正確時，程式在 stderr 列出可用的服務，結束碼是 2。
 
@@ -365,9 +374,9 @@ OMNIPLAY_SUB_BG_OPACITY=60 nfview play 80000000
 |---|---|
 | `需要登入：找不到登入資料。請先執行 nfview login netflix，再重新播放。` | 執行 `nfview login netflix`，再播放一次。 |
 | `無法連線到服務，或登入已失效。請檢查網路；仍然失敗時，執行 nfview login netflix 重新登入。` | 檢查網路。如果網路正常，執行 `nfview login netflix`。 |
-| `無法取得播放授權，無法播放。請確認已登入（nfplay login）並檢查網路，關閉視窗後重新播放。` | 檢查網路。執行 `nfview login netflix`，再播放一次。 |
+| `無法取得播放授權，無法播放。請確認已登入（omniplay login netflix）並檢查網路，關閉視窗後重新播放。` | 檢查網路。執行 `nfview login netflix`，再播放一次。 |
 
-`nfview browse` 與 `nfview catalog` 找不到登入資料時，印出英文錯誤。錯誤以 `Error: read` 開頭，結尾有 ``(run `nfplay login`)``。這時執行 `nfview login netflix`。
+`nfview browse` 與 `nfview catalog` 找不到登入資料時，印出英文錯誤。錯誤以 `Error: read` 開頭，結尾有 ``(run `omniplay login netflix`)``。這時執行 `nfview login netflix`。
 
 ### 7.3 網路中斷
 

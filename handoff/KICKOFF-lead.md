@@ -656,3 +656,16 @@ G3-VIDEO（swe-2，最後驗收中）─┬─> G3-SYNC（swe-5）──> G5
   - 降低衝突的做法：主要邏輯放 `playreport.rs`；`browse.rs`、`ui.rs` 只改開始與結束的呼叫點；E123 與重試的程式碼歸 G7-RETRY。
   - bookmark 起點用 `Engine::start` 後 `Engine::seek`，不改 engine。`--fake` 用只寫 log 的 sender。
   - B3-PLAY 合併後，swe-35、swe-36 各自 `git merge main`。
+
+### lead 決定 47：`test-seek` 的 `superseded=1` 行怎麼判定
+
+- `superseded=1` 的意思（`engine.rs` `EventReport.superseded`）：這個事件還沒完成，下一個跳轉或切換音軌就來了。「完成」包括恢復播放後 2 s 的同步取樣，所以 `superseded=1` 的行有 2 種：
+  - A：`resume_ms` 有數字。恢復播放已經發生，只是 2 s 的同步取樣沒做完。
+  - B：`resume_ms=-`。還沒恢復播放，下一個事件就來了。
+- 決定（G6-SEEK 條件 1、2 與之後所有用 `test-seek` 判定時間的條件）：
+  1. A 類：`resume_ms` 計入判定，上限照原規則（fragment 開頭 ≤ 1000 ms，其他 ≤ 3000 ms）。理由：從呼叫到恢復播放的量測已經完整。
+  2. A 類的 `sync_p95_2s` 不計入同步條件。理由：取樣不滿 2 s。
+  3. B 類：不計入，但要檢查腳本間隔。從這一行的跳轉到下一個事件的腳本間隔 ≥ 該目標的上限（1000 或 3000 ms）時，表示超過上限還沒恢復，判 FAIL。間隔小於上限時，記為「無法量測」，報告列出筆數。
+  4. B 類的筆數超過該次總筆數的 20% 時，量測不成立，調整腳本間隔後重跑。
+- 報告：`superseded=1` 的行照常列出，標示 A 或 B 類，判定欄依上面規則。
+- 不改程式。DEF-SEEK-FROM（issue #49）修好後，A、B 類的 `from` 都有數字，條件 2 的時鐘變化照常計算。

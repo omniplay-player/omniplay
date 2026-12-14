@@ -1054,3 +1054,21 @@ TD-ONEBIN-TOOLS 的範圍：
 - 播放與跳轉沿用 `test-play`、`test-seek` 的 `NFVIEW_UI_SCRIPT` 與 log 格式。
 - 一律經主 tree 的 `tools/headless.sh` 執行。
 - REQ-DSN-024 寫的「`test-video` 的 `cbcs` 版本」改成 `test-hls cbcs`。
+
+### lead 決定 61：X0-android 結論的處理
+
+背景：X0-android（issue #95，PR #96 review PASS，head 175bbe9）的結論是「要實測，預期不可行」。Netflix 與 Disney+ 的網頁版都不在 Android 瀏覽器播放，所以 Android 上沒有網頁用戶端的身分可以用（決定 56、REQ-XPL-025）。DRM 路徑、元件、建置、側載都可行。
+
+**1. T1 由使用者在自己的手機做。**
+- 內容：在手機的 Chrome 開 Netflix 網站，登入後播 1 部電影 30 秒，記下畫面（播放、要求下載 App、錯誤碼）。
+- 會取 license，所以要租約。使用者做之前經 coordinator 向 lead 申請，lead 發給 coordinator 的 pane。播完確認 license 已釋放。
+- 不記 ESN、cookie、token 的值。可以播放時，只記 ESN 的字首與 manifest 的 profiles 名稱。
+- Disney+ 版的 T1 等 Disney+ 帳號與租約工具（M4）準備好再做。
+
+**2. T1 之前不派 Android 的開發任務**（`X1-android-*`、`TD-CORE-SPLIT`）。T1 證實不能播放時，pm 依 REQ-XPL-002 記錄 Android 不可行。
+
+**3. 音訊的解讀（review 注意事項 1）：** Media3 的 `MediaCodecAudioRenderer` 在本程序把 PCM 交給 `AudioTrack`，符合硬界線。這和 Linux 版音訊走 CDM `Decrypt` 再用 libav 解碼相同：解密後的音訊只留在本程序記憶體中。程式碼 review 要檢查：沒有 `AudioProcessor` 或其他攔截 PCM 的程式，沒有寫檔或送到其他程序。
+
+**4. 安全等級（review 注意事項 2）：** 不主動用 `openSession(int)` 降到 L3。用裝置的預設等級。
+
+**5. 其他平台的研究照原順序。** 下一個平台研究是 `X0-ios`。iOS 的 Safari 有網頁版，研究先查 Safari 的網頁用戶端能不能播放與用的 DRM（FairPlay）。

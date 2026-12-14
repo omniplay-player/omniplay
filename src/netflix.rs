@@ -529,7 +529,7 @@ struct Held {
 }
 
 impl Held {
-    /// False: the release request failed. True: released, or released before.
+    /// False: the release request failed. True: released, or no link left (tried before).
     fn release(&mut self) -> bool {
         let Some(r) = self.link.take() else { return true };
         let res = (self.send)(&r);

@@ -8,9 +8,11 @@
 //! Errors after it (license, E123, decode, network) show on the playback screen.
 //! E123 has a retry button (G7-RETRY): the engine is finished, then the title is opened and a
 //! new engine started in the same window ("準備播放…", `Esc` cancels), 10 s apart at least.
-//! `--fake` plays the public Sintel test content (no Netflix request); with
-//! NFVIEW_FAKE_E123=<n> its first n license requests fail with E123 (test of the retry).
-//! Env: NFVIEW_SUB_LANG (default zh-Hant), NFVIEW_NO_AUDIO=1,
+//! `--fake` plays the public Sintel test content (no Netflix request) with the Sintel subtitle
+//! tracks; with NFVIEW_FAKE_E123=<n> its first n license requests fail with E123 (test of the retry).
+//! `--sub-bg-opacity <0-100>`: subtitle box opacity in percent (default NFVIEW_SUB_BG_OPACITY, else 0).
+//! Env: NFVIEW_SUB_LANG (default zh-Hant), NFVIEW_SUB_BG_OPACITY, NFVIEW_NO_AUDIO=1,
+//! NFVIEW_UI_SCRIPT (see `ui::parse_script`; `shot=` only with `--fake`),
 //! NFVIEW_INJECT_NET_ERR=<start s>:<duration s>[:<scope>] (see `netinject`; `msl` makes the
 //! manifest, license and release requests fail).
 //! Exit code: 0 after playback, 1 on an error, 130 after Ctrl-C or SIGTERM.
@@ -29,20 +31,32 @@ use std::time::Instant;
 const DEFAULT_SUB_LANG: &str = "zh-Hant";
 /// Exit code after Ctrl-C / SIGTERM (128 + SIGINT), as nfplay.
 const INTERRUPTED_EXIT: i32 = 130;
-const USAGE: &str = "usage: nfview play <id|url> | nfview play --fake";
+const USAGE: &str = "usage: nfview play <id|url> | nfview play --fake; option: --sub-bg-opacity <0-100>";
 
 pub fn run(args: &[String]) -> Result<()> {
     nfplay::netinject::init();
+    let mut fake = false;
+    let mut opacity: Option<&str> = None;
+    let mut title: Option<&str> = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--fake" => fake = true,
+            "--sub-bg-opacity" => opacity = Some(it.next().ok_or_else(|| anyhow!("--sub-bg-opacity needs a value\n{USAGE}"))?),
+            _ if a.starts_with('-') || title.is_some() => bail!("{USAGE}"),
+            _ => title = Some(a),
+        }
+    }
+    let opacity = nfplay::subs_render::bg_opacity(opacity);
     signal::install();
-    match args {
-        [f] if f == "--fake" => run_fake(),
-        [f] if f.starts_with('-') => bail!("{USAGE}"),
-        [arg] => run_netflix(arg),
+    match (fake, title) {
+        (true, None) => run_fake(opacity),
+        (false, Some(arg)) => run_netflix(arg, opacity),
         _ => bail!("{USAGE}"),
     }
 }
 
-fn run_netflix(arg: &str) -> Result<()> {
+fn run_netflix(arg: &str, opacity: u8) -> Result<()> {
     let id = netflix::parse_id(arg)?;
     let cookies = Cookies::load().map_err(|e| user_error(e, "需要登入：找不到登入資料。請先執行 nfplay login，再重新播放。"))?;
     let site = Site::fetch(&cookies)
@@ -56,7 +70,7 @@ fn run_netflix(arg: &str) -> Result<()> {
     let since = Instant::now();
     let (source, title, ids) = netflix::open_title(msl.clone(), id).map_err(|e| user_error(e.detail, e.message))?;
     exit_if_interrupted();
-    let cfg = ui_config(&title, audio_names(&source));
+    let cfg = ui_config(&title, audio_names(&source), opacity);
     // No catalog here: no bookmark (start at 0), no track id or request id (B4-WIRE).
     let new_report = move |msl: Arc<Msl>, ids| PlayReport::new(Link::netflix(msl, ids, ui_version.clone()), Title { video_id: id, ..Title::default() });
     let report = new_report(msl.clone(), ids);
@@ -68,7 +82,7 @@ fn run_netflix(arg: &str) -> Result<()> {
         if cancelled.load(Ordering::SeqCst) {
             return Err("cancelled".into());
         }
-        let cfg = ui_config(&title, audio_names(&source));
+        let cfg = ui_config(&title, audio_names(&source), opacity);
         start(source, cfg, new_report(msl.clone(), ids), &cur).map_err(|e| e.to_string())
     });
     play(title.movie_id, source, cfg, report, since, restart, current)
@@ -76,11 +90,11 @@ fn run_netflix(arg: &str) -> Result<()> {
 
 /// `--fake`: the public Sintel test content instead of a Netflix title (no Netflix request).
 /// With NFVIEW_FAKE_E123=<n> its first n license requests fail with E123 (G7-RETRY tests).
-fn run_fake() -> Result<()> {
-    let open = || {
+fn run_fake(opacity: u8) -> Result<()> {
+    let open = move || {
         let source = testcontent::sintel().source();
         let audio = audio_names(&source);
-        (source, ui::Config { title: "nfview play --fake".into(), subs: Vec::new(), subs_later: None, sub_lang: String::new(), audio })
+        (source, fake_config("nfview play --fake".into(), audio, opacity))
     };
     let since = Instant::now();
     let (source, cfg) = open();
@@ -175,17 +189,37 @@ fn play(movie_id: u64, source: nfsource::Source, cfg: ui::Config, report: PlayRe
     Ok(())
 }
 
+/// Subtitle language at start: NFVIEW_SUB_LANG, else `DEFAULT_SUB_LANG`.
+fn env_sub_lang() -> String {
+    std::env::var("NFVIEW_SUB_LANG").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| DEFAULT_SUB_LANG.into())
+}
+
 /// Playback screen settings of a Netflix title (`nfview play`, `nfview browse`).
-/// `audio`: the audio track names of the engine source.
-pub fn ui_config(title: &nfsource::NfTitle, audio: Vec<String>) -> ui::Config {
+/// `audio`: the audio track names of the engine source. `opacity`: subtitle box opacity.
+pub fn ui_config(title: &nfsource::NfTitle, audio: Vec<String>, opacity: u8) -> ui::Config {
     let subs = title.texts.iter().map(|t| SubSource { lang: t.lang.clone(), forced: t.forced, src: SubSrc::Url(t.url.clone()) }).collect();
     ui::Config {
         title: format!("nfview play {}", title.movie_id),
         subs,
         subs_later: None,
-        sub_lang: std::env::var("NFVIEW_SUB_LANG").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| DEFAULT_SUB_LANG.into()),
+        sub_lang: env_sub_lang(),
         audio,
+        sub_bg_opacity: opacity,
+        test_content: false,
     }
+}
+
+/// Playback screen settings of the Sintel test content (`play --fake`, `browse --fake`): the
+/// subtitle tracks of the Sintel manifest, read in the ui's background thread.
+pub fn fake_config(title: String, audio: Vec<String>, opacity: u8) -> ui::Config {
+    let list = || match testcontent::text_tracks() {
+        Ok(t) => t.into_iter().map(|t| SubSource { lang: t.lang, forced: t.forced, src: SubSrc::Url(t.url) }).collect(),
+        Err(e) => {
+            eprintln!("[play] warning: cannot read the Sintel manifest ({e:#}); no subtitles");
+            Vec::new()
+        }
+    };
+    ui::Config { title, subs: Vec::new(), subs_later: Some(Box::new(list)), sub_lang: env_sub_lang(), audio, sub_bg_opacity: opacity, test_content: true }
 }
 
 /// Log the detail, return the Chinese message for the user.

@@ -174,6 +174,8 @@ fn disney_config(id: &str, subs: Vec<(String, bool, String)>, audio: Vec<String>
     };
     ui::Config {
         title: format!("omniplay play {id}"),
+        // `disney_play::open` reads no title name, season or episode (REQ-UX-020: none shown).
+        bar_title: ui::BarTitle::default(),
         subs: Vec::new(),
         subs_later: Some(Box::new(list)),
         sub_lang: env_sub_lang(),

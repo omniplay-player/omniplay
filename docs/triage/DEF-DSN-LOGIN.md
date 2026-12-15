@@ -219,3 +219,126 @@ lead 用 ad1fee5 實測（issue #156，2026-12-15 04:48），診斷輸出如下�
 1. 不改程式：關閉輸入法後再試 1 次（7.5「立即可做」）。這只用密碼，符合使用者的要求。
 2. 還是失敗：做 7.5 的程式修正第 2～4 項。第 4 項可以確認按鍵有沒有丟掉。
 3. 第 2 步確認輸入正確，但仍然失敗：剩下傳輸層。交 lead 決定。
+
+## 8. 從瀏覽器帶入登入（lead 決定 78）
+
+只讀公開 JS（`_app-137c0fb56109bf70.js`）與 SDK 設定檔。沒有用帳號，沒有讀使用者瀏覽器的資料。位置是位元組位置。
+
+### 8.1 token 存在哪裡
+
+- 儲存位置：`localStorage`，來源 `https://www.disneyplus.com`。不是 IndexedDB。
+  - SDK 的 `Storage`（位置 1915126）在有 `localStorage` 時用它，否則只放記憶體。
+  - 值是 `JSON.stringify` 的結果（位置 1914411），沒有壓縮或加密。`useStorageCompression` 在這個類別沒有作用，登入頁也沒有設定它。
+- 鍵名規則：`__bam_sdk_access--<clientId>_<environment>`。
+  - 字首 `__bam_sdk_access--`（位置 2461604）。
+  - 字尾 `<clientId>_<environment>`（位置 2935378）。
+  - 2 個值都在登入頁的 `"sdk":{...}`。現在是 `disney-svod-3d9324fc` 與 `prod`，所以鍵名是 `__bam_sdk_access--disney-svod-3d9324fc_prod`。
+  - 網頁版自己的記錄程式也用同一個規則讀這個鍵（位置 530332）。
+- 值的格式如下。來源：`SDK.Token.Access`（位置 2593808）、`AccessContext`（位置 2512736），寫入的程式在位置 1870592 與 2610438。
+
+```
+{
+  "context": {
+    "token": "<access token>",
+    "tokenType": "...",
+    "refreshToken": "<refresh token>",
+    "expiresIn": <秒>,
+    "accessTokenType": "Account 或 Device",
+    "region": "...",
+    "issuedAt": <毫秒>,
+    "tokenData": { "refresh_token": "<refresh token>" }
+  },
+  "contextState": { "modes": [] }
+}
+```
+
+- refresh token 的欄位：`context.refreshToken`。有些寫入路徑還會多寫 `context.tokenData.refresh_token`，值相同。讀取時先取 `context.refreshToken`，沒有再取 `context.tokenData.refresh_token`。
+- `context.accessTokenType` 是 `Device` 時，瀏覽器還沒有登入，這時的 refresh token 是匿名裝置的。
+- 同一個來源還有其他鍵，都不需要：
+  - `__bam_sdk_device_grant--...`：裝置的 grant。
+  - `__bam_sdk_session_info--...`、`__bam_sdk_feature_flags--...`。
+- account delegation refresh token（ADRT）只放在記憶體（位置 2598613 的 `Saving account delegation refresh token to memory Storage`）。DevTools 的 Application 分頁看不到。
+
+### 8.2 有效期限與換新規則
+
+公開 JS 能確定的部分：
+
+- SDK 設定檔 `services.token.extras.refreshThreshold = 0.9`。網頁版在 access token 用掉 90% 的期限時換新（`getRefreshAt`，位置 2512736）。
+- 每次換新的回應都有新的 refresh token。網頁版用新值覆寫 `localStorage`（`processToken` 在位置 2320056，`saveToken` 在位置 2610438）。
+- `autoRefreshRetryPolicy`：最多重試 20 次，間隔 2 秒起，每次乘 1.5，最長 120 秒。
+
+公開 JS 不能確定的部分（伺服器端的規則）：
+
+- refresh token 本身的期限。回應沒有期限欄位，D1-LOGIN 時已經是這樣（research.md 1.2 節）。
+- 換新後，舊的 refresh token 是否失效。
+
+影響：
+
+- 帶入後，omniplay 與瀏覽器用同一個裝置的登入狀態。
+- 如果服務規定 refresh token 只能用 1 次，就會互相登出：任一方換新後，另一方手上的舊值失效。網頁版大約每 `expiresIn × 0.9` 秒換新 1 次。
+- 避開的方法：在 Chrome 的無痕視窗登入，複製值，再直接關閉視窗，不按登出。無痕視窗關閉後，`localStorage` 會刪除，瀏覽器不會再換新。不按登出是因為登出可能讓整個登入狀態失效，omniplay 帶入的值也會跟著失效。這一點無法從 JS 確認。
+
+### 8.3 網頁版的 `refreshToken` 和 omniplay 的差異
+
+| 項目 | 網頁版 | omniplay（`Api::refresh`，第 577 行） |
+|---|---|---|
+| 端點 | 設定檔 `refreshToken.href`（`/graph/v1/device/graphql`） | 相同 |
+| `Authorization` | `Bearer {apiKey}` | 相同 |
+| 固定 header | `X-Disney-Identity-Operation: refreshToken`，與 `X-BAMSDK-Platform-Id` | 相同（ad1fee5 起讀設定檔） |
+| GraphQL | `mutation refreshToken($input:RefreshTokenInput!){refreshToken(refreshToken:$input){activeSession{sessionId}}}` | `Q_REFRESH`，相同 |
+| 變數 | `{input:{refreshToken}}` | 相同 |
+| `X-BAMTech-Generate-ADRT` | 目前的 token 不是 `Device` 時，值是 `"true"`（位置 2315899）。用途是要服務多發 1 個 ADRT | 沒有 |
+| cookie | 不送 | 不送 |
+| 新 token 的位置 | `extensions.sdk.token` | 相同 |
+
+- 會影響帶入的差異只有 `X-BAMTech-Generate-ADRT`。它只決定回應有沒有 ADRT，從 JS 看不出它會影響換新本身。
+- 這個值在 JS 中透過 `requestTokenReplacements` 傳入。它是不是真的變成 header，從 JS 看不出來。不建議加。
+- 建議加 1 個檢查：換新成功後，回應 token 的 `accessTokenType` 要是 `Account`。是 `Device` 時，判定「瀏覽器還沒有登入」，不存檔，結束碼不是 0。
+
+### 8.4 給 `docs/usage.md` 的步驟（草稿）
+
+建議用 Console 的 `copy()`。值直接進剪貼簿，不會顯示在畫面上。
+
+1. 在 Chrome 開 1 個無痕視窗（Ctrl+Shift+N）。
+2. 開 `https://www.disneyplus.com`，登入，進到選擇設定檔或首頁的畫面。
+3. 按 F12，開 DevTools。
+4. 切到 Console 分頁。
+5. 輸入下面這行，按 Enter：
+
+   ```
+   copy(JSON.parse(localStorage.getItem("__bam_sdk_access--disney-svod-3d9324fc_prod")).context.refreshToken)
+   ```
+
+   - 畫面顯示 `undefined` 是正常的。值已經在剪貼簿。
+   - 顯示錯誤 `Cannot read properties of null`：這個鍵不存在。照「另一個方法」的第 3 步查鍵名，把指令中的鍵名換掉。
+6. 在終端機執行 `omniplay login disney --from-browser`，在提示後貼上，按 Enter。
+7. 看到 `OK: logged in` 後，直接關閉無痕視窗。不要按登出。
+
+另一個方法（Application 分頁）：
+
+1. 照上面第 1～3 步。
+2. 切到 Application 分頁。
+3. 在左邊展開 Storage > Local storage，點 `https://www.disneyplus.com`。找開頭是 `__bam_sdk_access--` 的鍵。
+4. 點這個鍵。下方會顯示 JSON 的樹狀結構。
+5. 展開 `context`，在 `refreshToken` 的值上按右鍵，選 Copy value。
+
+注意：
+
+- 只複製 `refreshToken`。不要複製 `token`（access token）或整個值。
+- 截圖或回報問題時，不要包含這些值。
+- Console 第 1 次貼上指令時，Chrome 可能要你先輸入 `allow pasting`。這是 Chrome 的保護機制，照畫面的說明做。
+
+### 8.5 給實作的建議（D1-LOGIN-BROWSER）
+
+1. 輸入的值去掉前後的空白與引號（`"`）。從 Application 分頁複製時，可能帶引號。
+2. 輸入的值以 `{` 開頭時，不接受，提示「只貼 refreshToken 的值」。REQ-DSN-032 只接受 refresh token。
+3. 換新用現有的 `Api::refresh`。成功後檢查 `accessTokenType` 是 `Account`（8.3）。
+4. 隱藏輸入用 DEF-DSN-LOGIN2 的讀取函式。token 只有 ASCII，那個函式的規則適用。
+5. 鍵名的規則（`__bam_sdk_access--<clientId>_<environment>`）寫在 `docs/usage.md`。client id 改變時，使用者照 Application 分頁的方法也找得到。
+
+### 8.6 另一個做法（不在決定 78 範圍內，供參考）
+
+- SDK 有 `exchangeAccountDelegationRefreshToken`（位置 1908853），輸入是 `{accountDelegationRefreshToken, deviceRefreshToken}`。
+- 用瀏覽器的 ADRT 加 omniplay 自己裝置的 refresh token，可以取得 omniplay 自己的登入狀態。瀏覽器的登入狀態不受影響，不會互相登出。
+- 缺點：ADRT 只在記憶體。使用者要從 Network 分頁的 `refreshToken` 回應中找 `extensions.sdk.accountDelegationRefreshToken.token`，步驟比較難。
+- 8.2 的互相登出如果在實測中發生，再考慮這個做法。

@@ -206,6 +206,12 @@ v0.2.0 不做「重試」按鈕。需求拆成 2 條，按鈕另開任務 G7-RET
 - 暫停的任務改回 Pending，Owner 保留，備註寫恢復順序。
 - 恢復順序：DEF-DSN-MULTIMAP → M5 → TD-DSN-KIDS → TD-NF-PRF-STALE。DEF-DSN-MULTIMAP 由 pm 依 lead 決定 86 排第 1（使用者已實際試看 Disney+）。
 
+### pm 排序：USER-UX-CARD（使用者要求，2026-12-15）
+
+- UX-HOME、UX-DETAILS、UX-CARD 維持 0.5.0，不加進 0.4.0。
+- 0.4.0 的派工順序做完後，0.5.0 第 1 批是 UX-HOME → UX-DETAILS → UX-CARD，排在其他還沒派的 0.5.0 任務前面。
+- 預告片登錄研究任務 R-UXTRAILER，不排版號，排在這 3 個任務之後。評分鈕併入 R-UXDATA 的後續研究。
+
 ### pm 排序照 lead 決定 82：4 條 swe 線（使用者要求，2026-12-15）
 
 - 4 個 swe 名額分成 4 條線。每條線的派工順序如下。

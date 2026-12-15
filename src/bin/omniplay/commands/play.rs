@@ -212,6 +212,8 @@ fn disney_config(id: &str, subs: Vec<(String, bool, String)>, audio: Vec<String>
     };
     ui::Config {
         title: format!("omniplay play {id}"),
+        // `disney_play::open` reads no title name, season or episode (REQ-UX-020: none shown).
+        bar_title: ui::BarTitle::default(),
         subs: Vec::new(),
         subs_later: Some(Box::new(list)),
         sub_lang: env_sub_lang(),
@@ -219,6 +221,7 @@ fn disney_config(id: &str, subs: Vec<(String, bool, String)>, audio: Vec<String>
         sub_bg_opacity: opacity,
         test_content: false,
         exit_on_error: false,
+        episodes: None,
     }
 }
 
@@ -361,10 +364,12 @@ fn env_sub_lang() -> String {
 
 /// Playback screen settings of a Netflix title (`omniplay play`, `omniplay browse`).
 /// `audio`: the audio track names of the engine source. `opacity`: subtitle box opacity.
+/// No bar title: the manifest has no name (`browse` sets it from the catalog).
 pub fn ui_config(title: &nfsource::NfTitle, audio: Vec<String>, opacity: u8) -> ui::Config {
     let subs = title.texts.iter().map(|t| SubSource { lang: t.lang.clone(), forced: t.forced, src: SubSrc::Url(t.url.clone()) }).collect();
     ui::Config {
         title: format!("omniplay play {}", title.movie_id),
+        bar_title: ui::BarTitle::default(),
         subs,
         subs_later: None,
         sub_lang: env_sub_lang(),
@@ -372,11 +377,13 @@ pub fn ui_config(title: &nfsource::NfTitle, audio: Vec<String>, opacity: u8) -> 
         sub_bg_opacity: opacity,
         test_content: false,
         exit_on_error: false,
+        episodes: None,
     }
 }
 
 /// Playback screen settings of the Sintel test content (`play --fake`, `browse --fake`): the
-/// subtitle tracks of the Sintel manifest, read in the ui's background thread.
+/// subtitle tracks of the Sintel manifest, read in the ui's background thread. Bar title
+/// `Sintel` (`browse` sets the fake catalog's names instead).
 pub fn fake_config(title: String, audio: Vec<String>, opacity: u8) -> ui::Config {
     let list = || match testcontent::text_tracks() {
         Ok(t) => t.into_iter().map(|t| SubSource { lang: t.lang, forced: t.forced, src: SubSrc::Url(t.url) }).collect(),
@@ -385,7 +392,7 @@ pub fn fake_config(title: String, audio: Vec<String>, opacity: u8) -> ui::Config
             Vec::new()
         }
     };
-    ui::Config { title, subs: Vec::new(), subs_later: Some(Box::new(list)), sub_lang: env_sub_lang(), audio, sub_bg_opacity: opacity, test_content: true, exit_on_error: false }
+    ui::Config { title, bar_title: ui::BarTitle::movie("Sintel"), subs: Vec::new(), subs_later: Some(Box::new(list)), sub_lang: env_sub_lang(), audio, sub_bg_opacity: opacity, test_content: true, exit_on_error: false, episodes: None }
 }
 
 /// Log the detail, return the Chinese message for the user.

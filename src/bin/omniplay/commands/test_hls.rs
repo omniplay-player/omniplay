@@ -100,6 +100,7 @@ pub fn run(args: &[String]) -> Result<()> {
     };
     let cfg = ui::Config {
         title: "omniplay test-hls".into(),
+        bar_title: ui::BarTitle::movie(if test.name == "angel-hls" { "Angel One" } else { test.name }),
         subs: Vec::new(),
         subs_later: Some(Box::new(list)),
         sub_lang: sub_lang.unwrap_or_default(),
@@ -108,6 +109,7 @@ pub fn run(args: &[String]) -> Result<()> {
         test_content: true,
         // A failed play closes the window after the message (REQ-PLAY-087), exit code 1 below.
         exit_on_error: true,
+        episodes: None,
     };
     let res = ui::run(view, cfg);
     // Stop the engine and wait until the CDM thread has dropped the Cdm (DEF-EXIT-SEGV).

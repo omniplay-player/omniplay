@@ -11,14 +11,18 @@
 //!   (REQ-MSV-061).
 //! - Ids: titles are page ids `entity-<id>` (`getPage` takes them as `pageId`), seasons are
 //!   season ids (`getSeason`), home rows are set ids (`getSet`).
+//! - A show's details page asks `details` and `seasons` of the same entity at the same time:
+//!   the entity page is kept `PAGE_TTL` (30 s), so the two give one `getPage` (M1, review N2).
+//! - `Row.rank` is the position on the service's page, hidden rows included (gaps such as 1, 2,
+//!   5; review N4). The browse window orders rows by it and never uses it as an index.
 
 use crate::catalog::{self, CatalogError, Details, Episode, Home, Image, Kind, Page, Row, RowId, RowOutcome, Season, TitleRef};
 use crate::service::{Res, Source};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// `{version}` of the explore endpoints (research 6.2). [不確定] the web client's version (T1).
 pub const EXPLORE_VERSION: &str = "v1.10";
@@ -36,8 +40,9 @@ pub const DEFAULT_MATURITY: u32 = 1850;
 pub const DEFAULT_LANGUAGE: &str = "en-US";
 /// `omniplay login` argument of this service (in the not-logged-in message).
 const LOGIN: &str = "disney";
-/// `x-bamsdk-platform` of the web SDK. [不確定] the exact value (research T1).
-pub const SDK_PLATFORM: &str = "javascript/linux/chrome";
+/// `x-bamsdk-platform` of the web SDK: the one value of `disney_auth` (PR #147 nit).
+/// [不確定] the exact value (research T1).
+pub const SDK_PLATFORM: &str = crate::disney_auth::PLATFORM;
 /// Image host and path (research 6.2). The URL has the image id and size only, no token.
 const IMAGE_BASE: &str = "https://disney.images.edge.bamgrid.com/ripcut-delivery/v2/variant/disney/";
 /// Poster and episode still size, as the Netflix tile (`catalog::POSTER`, 16:9).
@@ -49,6 +54,8 @@ pub const PAGE: u32 = catalog::PAGE;
 const RETRY_DELAYS: [Duration; 3] = [Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(4)];
 /// Characters of a service error code kept in an error.
 const CODE_CHARS: usize = 60;
+/// How long an entity page (`getPage` of a title) is kept (review N2).
+pub const PAGE_TTL: Duration = Duration::from_secs(30);
 
 /// Gives the access token for each request. D1-LOGIN implements it (refresh when expired).
 pub trait AccessToken: Send + Sync {
@@ -106,6 +113,9 @@ pub struct DisneyCatalog {
     log: Log,
     retry: Vec<Duration>,
     generation: AtomicU64,
+    /// Entity pages of the last `PAGE_TTL`. The lock is held during the request, so a second
+    /// caller of the same entity waits and takes the kept page.
+    pages: Mutex<HashMap<String, (Instant, Value)>>,
 }
 
 impl DisneyCatalog {
@@ -116,7 +126,7 @@ impl DisneyCatalog {
     }
 
     fn with_parts(endpoints: HashMap<String, String>, session: Session, token: Box<dyn AccessToken>, http: Box<dyn Http>, log: Log, retry: Vec<Duration>) -> Self {
-        DisneyCatalog { endpoints, session, token, http, log, retry, generation: AtomicU64::new(0) }
+        DisneyCatalog { endpoints, session, token, http, log, retry, generation: AtomicU64::new(0), pages: Mutex::new(HashMap::new()) }
     }
 
     /// The URL of endpoint `name`: template parameters `{x}` from the session and `args`, then
@@ -344,11 +354,20 @@ fn parse_data(what: &str, body: &str) -> Res<Value> {
     }
 }
 
-/// `getPage` of a title id (`entity-<id>`); returns `data.page`.
+/// `getPage` of a title id (`entity-<id>`); returns `data.page`. A page fetched in the last
+/// `PAGE_TTL` is taken from `DisneyCatalog::pages` (review N2); errors are not kept.
 fn entity_page(c: &DisneyCatalog, id: &str) -> Res<Value> {
+    let mut pages = c.pages.lock().unwrap_or_else(|e| e.into_inner());
+    let now = Instant::now();
+    pages.retain(|_, (at, _)| now.duration_since(*at) < PAGE_TTL);
+    if let Some((_, page)) = pages.get(id) {
+        return Ok(page.clone());
+    }
     let q = [("disableSmartFocus", "true".to_string()), ("limit", PAGE.to_string()), ("enhancedContainersLimit", "0".to_string())];
     let data = c.get("getPage", &c.url("getPage", &[("pageId", id)], &q)?)?;
-    data.get("page").cloned().ok_or_else(|| CatalogError::Parse("getPage: no data.page".into()))
+    let page = data.get("page").cloned().ok_or_else(|| CatalogError::Parse("getPage: no data.page".into()))?;
+    pages.insert(id.to_string(), (Instant::now(), page.clone()));
+    Ok(page)
 }
 
 fn containers(page: &Value) -> impl Iterator<Item = &Value> {
@@ -704,6 +723,35 @@ mod tests {
         assert_eq!(got, [("season-fake-0001", 1, "Season 1", 5), ("season-fake-0002", 2, "Season 2", 2)]);
         // A movie has no seasons.
         assert!(t.cat.seasons(&e(12)).unwrap().is_empty());
+    }
+
+    /// Review N2: the details page of a show asks `details` and `seasons` of the same entity at
+    /// the same time; that is one `getPage`. Another entity, or the same one after `PAGE_TTL`, is
+    /// a new request.
+    #[test]
+    fn entity_page_kept_30_s() {
+        let t = t();
+        std::thread::scope(|s| {
+            let a = s.spawn(|| t.cat.details(&e(11)).unwrap());
+            let b = s.spawn(|| t.cat.seasons(&e(11)).unwrap());
+            assert_eq!(a.join().unwrap().season_count, Some(2));
+            assert_eq!(b.join().unwrap().len(), 2);
+        });
+        assert_eq!(t.count(), 1, "one getPage for details and seasons");
+        t.cat.details(&e(11)).unwrap();
+        assert_eq!(t.count(), 1);
+        t.cat.details(&e(12)).unwrap();
+        assert_eq!(t.count(), 2, "another entity");
+        // Older than PAGE_TTL: asked again.
+        for (at, _) in t.cat.pages.lock().unwrap().values_mut() {
+            *at = Instant::now().checked_sub(PAGE_TTL).unwrap();
+        }
+        t.cat.seasons(&e(11)).unwrap();
+        assert_eq!(t.count(), 3);
+        // An error is not kept.
+        let f = make(|_| Err("request failed".into()), Session::default(), Ok(TOKEN.into()));
+        assert!(f.cat.details(&e(11)).is_err());
+        assert!(f.cat.pages.lock().unwrap().is_empty());
     }
 
     #[test]

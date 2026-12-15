@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""Generate the Disney+ fake catalog of `omniplay browse --fake tests/fixtures/browse` (M1).
+
+Output (next to this file): disney-titles.json, disney-home.json. Ids are strings
+(`entity-<uuid>`), as the Disney+ catalog gives them. Images are the posters and backdrops of
+gen.py (no logo, no brand colour). All names and texts are made up, no real title.
+"Shared title": title SHARED has the same name as Netflix fake title 81000, so each home section
+has one (REQ-MSV-003: not merged). Row ranks have gaps (1, 2, 5), as the service gives them.
+Run from anywhere: python3 -I tests/fixtures/browse/gen-disney.py
+"""
+import json
+import os
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SHARED = "海風少年 1"
+
+
+def eid(n):
+    return f"entity-00000000-0000-4000-8000-{n:012d}"
+
+
+names = [SHARED, "Harbor Lights", "山城夜話", "Silver Comet", "月台記事", "Lantern Bay",
+         "竹林小徑", "Quiet Meadow", "雲端旅人", "Amber Valley", "海灣來信", "Paper Moon"]
+titles = []
+for i, name in enumerate(names):
+    show = i % 4 == 2
+    t = {
+        "id": eid(i + 1),
+        "kind": "show" if show else "movie",
+        "title": name,
+        "synopsis": f"虛構的測試{'影集' if show else '電影'}「{name}」，第 2 個來源的假資料。",
+        "year": 2001 + i,
+        "maturity": "普遍級",
+        "poster": f"posters/p{(i + 5) % 12:02d}.png",
+        "backdrop": f"backdrops/b{i % 3}.png",
+    }
+    if show:
+        t["seasons"] = [
+            {
+                "id": f"season-fake-{i + 1:02d}-{s}",
+                "number": s,
+                "short_name": f"第 {s} 季",
+                "episodes": [
+                    {"id": eid(1000 + 100 * (i + 1) + 10 * s + e), "number": e, "title": f"第 {e} 集", "runtime_s": 1500}
+                    for e in range(1, 4 + s)
+                ],
+            }
+            for s in (1, 2)
+        ]
+    else:
+        t["runtime_s"] = 5400 + 60 * i
+    titles.append(t)
+
+home = {
+    "rows": [
+        {"rank": 1, "context": "featured", "name": "精選推薦", "items": [eid(n) for n in (1, 2, 3, 4, 5, 6, 7)]},
+        {"rank": 2, "context": "newMovies", "name": "新上架電影", "items": [eid(n) for n in (2, 4, 6, 8, 10, 12, 1)]},
+        {"rank": 5, "context": "series", "name": "影集", "items": [eid(n) for n in (3, 7, 11)]},
+    ]
+}
+
+for name, data in (("disney-titles.json", {"titles": titles}), ("disney-home.json", home)):
+    with open(os.path.join(HERE, name), "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+        f.write("\n")

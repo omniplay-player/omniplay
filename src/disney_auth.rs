@@ -49,7 +49,7 @@ const SDK_VERSION_SHORT: &str = "36.0";
 const DEVICE_FAMILY: &str = "browser";
 const DEVICE_PROFILE: &str = "linux";
 const RUNTIME: &str = "chrome";
-const PLATFORM: &str = "javascript/linux/chrome";
+pub(crate) const PLATFORM: &str = "javascript/linux/chrome";
 /// Real browser family and OS (REQ-XPL-025): the installed Chrome on Linux.
 pub const USER_AGENT: &str =
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36";

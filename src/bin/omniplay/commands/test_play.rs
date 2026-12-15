@@ -91,6 +91,7 @@ pub fn run(args: &[String]) -> Result<()> {
     };
     let cfg = ui::Config {
         title: "omniplay test-play".into(),
+        bar_title: ui::BarTitle::movie(if sintel { "Sintel" } else { "Angel One" }),
         subs: external,
         subs_later: if sintel { Some(Box::new(manifest_subs)) } else { None },
         sub_lang: sub_lang.unwrap_or_else(|| DEFAULT_SUB_LANG.into()),

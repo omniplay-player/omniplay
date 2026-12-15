@@ -1,7 +1,8 @@
 //! play <url|id>: play a Netflix or Disney+ title in the window (G7-PLAY, D1-PLAY).
 //! The argument picks the service (REQ-CLI-051, `parse_target`): a Netflix `/watch/<id>` or
 //! `/title/<id>` URL, or a number (a Netflix id); a Disney+ URL (`/browse/entity-<id>`,
-//! `/play/<id>`) or id (`entity-<id>` or the bare UUID). Anything else: 1 line on stderr,
+//! `/play/<id>`) or id (`entity-<id>` or the bare UUID). A URL is split per RFC 3986 and its
+//! host picks the service (DEF-PLAY-URL). Anything else: 1 line on stderr,
 //! exit code 2.
 //!
 //! Disney+ (`run_disney`, `disney_play`): login data and endpoints -> ad plan check ->
@@ -53,31 +54,48 @@ enum Target {
     Disney(disney_play::TitleRef),
 }
 
-/// Service and title id of a `play` argument: a Netflix URL (host netflix.com or a subdomain)
-/// with `/watch/<id>` or `/title/<id>` in the path, or a number (a Netflix id); a Disney+ URL
-/// or id (`disney_play::parse_url`, `parse_id`). The error is the one line for the user.
+/// Service and title id of a `play` argument: a number (a Netflix id); a Disney+ id
+/// (`disney_play::parse_id`); or an `http`/`https` URL, split per RFC 3986 by the `url` crate
+/// (no `://` in the argument: `https://` is put in front). A URL with userinfo (`user@`) is
+/// refused. The host (lowercase) picks the service: netflix.com or a subdomain, with
+/// `/watch/<id>` or `/title/<id>` in the path; disneyplus.com or a subdomain
+/// (`disney_play::parse_url` of scheme, host and path only). The error is the one line for the
+/// user, without the query and fragment of the argument.
 fn parse_target(arg: &str) -> Result<Target, String> {
-    let unknown = || format!("無法播放：不認得的網址或 id：{arg}。可用：Netflix 的 /watch/<id> 或 /title/<id> 網址或數字 id；Disney+ 的 /browse/entity-<id> 或 /play/<id> 網址，或 entity-<id>。");
+    let unknown = || {
+        let shown = arg.split(['?', '#']).next().unwrap_or("");
+        format!("無法播放：不認得的網址或 id：{shown}。可用：Netflix 的 /watch/<id> 或 /title/<id> 網址或數字 id；Disney+ 的 /browse/entity-<id> 或 /play/<id> 網址，或 entity-<id>。")
+    };
     let id = |s: &str| if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) { s.parse::<u64>().ok() } else { None };
     if let Some(n) = id(arg) {
         return Ok(Target::Netflix(n));
     }
-    if let Some(t) = disney_play::parse_id(arg).or_else(|| disney_play::parse_url(arg)) {
+    if let Some(t) = disney_play::parse_id(arg) {
         return Ok(Target::Disney(t));
     }
-    let rest = arg.strip_prefix("https://").or_else(|| arg.strip_prefix("http://")).unwrap_or(arg);
-    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
-    let host = host.to_ascii_lowercase();
-    if host != "netflix.com" && !host.ends_with(".netflix.com") {
+    let full = if arg.contains("://") { arg.to_string() } else { format!("https://{arg}") };
+    let url = url::Url::parse(&full).map_err(|_| unknown())?;
+    if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty() || url.password().is_some() {
         return Err(unknown());
     }
-    let path = path.split(['?', '#']).next().unwrap_or("");
-    let segs: Vec<&str> = path.split('/').collect();
-    segs.windows(2)
-        .filter(|w| matches!(w[0], "watch" | "title"))
-        .find_map(|w| id(w[1]))
-        .map(Target::Netflix)
-        .ok_or_else(unknown)
+    let host = url.host_str().unwrap_or("").to_ascii_lowercase();
+    let under = |domain: &str| host == domain || host.strip_suffix(domain).is_some_and(|h| h.ends_with('.'));
+    if under("netflix.com") {
+        return url
+            .path_segments()
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .windows(2)
+            .filter(|w| matches!(w[0], "watch" | "title"))
+            .find_map(|w| id(w[1]))
+            .map(Target::Netflix)
+            .ok_or_else(unknown);
+    }
+    if under("disneyplus.com") {
+        return disney_play::parse_url(&format!("https://{host}{}", url.path())).map(Target::Disney).ok_or_else(unknown);
+    }
+    Err(unknown())
 }
 
 pub fn run(args: &[String]) -> Result<()> {
@@ -471,5 +489,49 @@ mod tests {
             let e = parse_target(arg).expect_err(arg);
             assert!(!e.contains('\n'), "{arg}: {e}");
         }
+    }
+
+    /// DEF-PLAY-URL: the host comes from RFC 3986 parsing; `#`, `?`, `@` before the real host
+    /// do not make another host look like the service.
+    #[test]
+    fn host_from_url_parsing() {
+        let uuid = "00000000-0000-4000-8000-000000000001";
+        let refused = [
+            "https://x#.netflix.com/watch/123".to_string(),
+            "https://evil.com?.netflix.com/watch/1".into(),
+            "https://user@evil.com/watch/1".into(),
+            "https://user@www.netflix.com/watch/1".into(),
+            "https://user:pw@www.netflix.com/watch/1".into(),
+            "https://evil.com\\.netflix.com/watch/1".into(),
+            "https://evilnetflix.com/title/1".into(),
+            "ftp://www.netflix.com/watch/1".into(),
+            "javascript://www.netflix.com/watch/1".into(),
+            format!("https://x#.disneyplus.com/play/{uuid}"),
+            format!("https://evil.com?.disneyplus.com/play/{uuid}"),
+            format!("https://user@www.disneyplus.com/play/{uuid}"),
+            format!("https://evildisneyplus.com/play/{uuid}"),
+            format!("https://www.netflix.com/browse/entity-{uuid}"),
+            "https://www.disneyplus.com/watch/123".into(),
+        ];
+        for arg in &refused {
+            let e = parse_target(arg).expect_err(arg);
+            assert!(!e.contains('\n'), "{arg}: {e}");
+        }
+        for arg in ["https://www.NETFLIX.com/watch/123", "HTTPS://Netflix.COM/title/123", "https://www.netflix.com:443/watch/123?x=@evil.com#y"] {
+            assert_eq!(parse_target(arg), Ok(Target::Netflix(123)), "{arg}");
+        }
+        for arg in [format!("https://www.DisneyPlus.com/play/{uuid}"), format!("https://www.disneyplus.com/play/{uuid}?a=b#c")] {
+            match parse_target(&arg) {
+                Ok(Target::Disney(t)) => assert_eq!((t.kind, t.id.as_str()), (disney_play::REF_PLAY, uuid), "{arg}"),
+                other => panic!("{arg}: {other:?}"),
+            }
+        }
+    }
+
+    /// The error line does not show the query or fragment of the argument.
+    #[test]
+    fn error_without_query_and_fragment() {
+        let e = parse_target("https://example.com/x?token=secret#frag").expect_err("example");
+        assert!(e.contains("https://example.com/x") && !e.contains("secret") && !e.contains("frag"), "{e}");
     }
 }

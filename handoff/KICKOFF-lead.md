@@ -1623,3 +1623,35 @@ lead 決定：
 4. Disney+ 線：目前是 swe-106（DEF-DSN-DEEPLINK），之後派 TD-DSN-PLAY-NITS、D1-PROFILE。
 5. 多服務線：目前是 swe-104（M3），之後派 M2、M5、M6。
 6. 某條線暫時沒有可派的任務時，名額先給其他線的下一個任務。那條線有任務時優先拿回名額。
+
+### lead 決定 83：`--from-browser` 的複製位置改回 `__bam_sdk_access--` 鍵（issue #180，2026-12-15）
+
+背景：使用者回答（coordinator 轉達）：第 3 次成功時，貼上的值來自 localStorage 的 `__bam_sdk_access--` 鍵，不是 `DTCI-DISNEYPLUS.WEB-PROD.token`，也不是 Network 分頁。決定 81 推定的來源是錯的。第 2 次用 `DTCI-DISNEYPLUS.WEB-PROD.token` 的 `refresh_token`，BAM 回 `token.service.invalid.grant`。所以 BAM 不接受 identity 的 refresh token，只接受 BAM SDK 的 refresh token。
+
+1. 複製位置改成 localStorage 的 `__bam_sdk_access--disney-svod-3d9324fc_prod` 鍵，欄位 `context.refreshToken`（triage 報告 `docs/triage/DEF-DSN-LOGIN.md` 第 8 節）。貼上前確認 `context.accessTokenType` 是 `Account`。
+2. Console 指令只回傳 `accessTokenType`，不在畫面顯示 token 的值。
+3. 決定 81 的操作要求保留：複製後馬上貼上、不重新整理、不按登出、成功後關閉無痕視窗。`invalid_grant` 時回網頁版重新整理，再複製 1 次。
+4. 程式不改。輸入照決定 78。
+5. `docs/usage.md` 2.1 節與 REQ-DSN-032、033 的鍵名與欄位名要改。D1-LOGIN-IDENTITY 判 Redo，只改文件，派給 Disney+ 線的 swe。
+6. 決定 80 仍然撤回。
+
+### lead 決定 84：Y-ADS 研究的 L1～L4 與 T6（issue #199，PR #201，2026-12-15）
+
+背景：Y-ADS 研究（PR #201，review PASS，head 22b1809）判定免費帳號的廣告「有條件可行」。研究第 8 節列出 4 個要 lead 決定的事項。
+
+1. L1 略過按鈕：選 A。
+   - 只在服務的回應有 `skipAdRenderer`，而且播放時間到達 `skipOffsetMilliseconds` 時，才顯示略過按鈕。
+   - 只在使用者按下時略過，送服務的 `skip` 回報。不自動略過，不提前顯示。
+   - 這是照服務的規則讓使用者選擇，不是播放器自己縮短。決定 71 第 5 點的「不跳過」指播放器自己跳過，意思不變。
+   - sa 在 REQ-YT-022 加上這個規則。
+2. L2 SSAP 的時間算法：選 A。Y-PLAY 照網頁播放器（BJS2）的 `timescale` 預設值與取整。Y-SABR 已經 review PASS，不退回。
+3. L3 可見度回報：選 A。
+   - 播放器自己量測，值只來自視窗的實際狀態（是否顯示、是否最小化、是否在前景、播放器區域的大小）。
+   - 其他視窗遮住播放器或視窗最小化時，照實回報。不寫固定值，不寫「一直可見」。
+   - 不執行 Google 與第三方的量測程式。
+   - T4 證實服務不接受時，改成 C：判定不可行，L5 改 B。
+4. L4 廣告影片的 PO token：T2 之後決定。
+5. T6 的步驟照 review 的建議修改：
+   - 只封鎖 2 個網址（`/instream/ad_status.js`、`/pagead/id`），不封鎖整個主機。
+   - 判定方式加 1 條：`pings` 的請求都有送出。
+   - 文件由 Y-PLAY 拆任務時一起修改。在那之前，qa 照本決定的步驟做 T6。

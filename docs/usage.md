@@ -230,10 +230,10 @@ gpu drivers=radeon reason=boot-vga-0x1002 vulkan=true
 token 的位置：
 
 - 來源：`https://www.disneyplus.com` 的 Local storage。
-- 鍵：`DTCI-DISNEYPLUS.WEB-PROD.token`。登入後，網頁版把 token 存在這個鍵。
-- 欄位：值是 JSON。refresh token 在最上層的 `refresh_token`。
-- 只複製 `refresh_token`。不要複製 `access_token`、`id_token` 或整個 JSON。
-- 不要用開頭是 `__bam_sdk_access--` 的鍵。這個鍵可能留著已經失效的舊值。
+- 鍵：`__bam_sdk_access--disney-svod-3d9324fc_prod`。登入後，網頁版 SDK 把 token 存在這個鍵。
+- 欄位：值是 JSON。refresh token 在 `context.refreshToken`。token 的種類在 `context.accessTokenType`。
+- 只複製 `context.refreshToken`。不要複製 `context` 的其他欄位或整個 JSON。
+- 不要用 `DTCI-DISNEYPLUS.WEB-PROD.token` 這個鍵。服務不接受這個鍵的 refresh token。
 
 用 Console 複製（建議）：
 
@@ -244,7 +244,7 @@ token 的位置：
 5. 輸入下面這行，按 Enter。值直接進剪貼簿，畫面不顯示值。
 
    ```
-   (()=>{const v=JSON.parse(localStorage.getItem("DTCI-DISNEYPLUS.WEB-PROD.token"));copy(v.refresh_token);return v.access_token_type})()
+   (()=>{const v=JSON.parse(localStorage.getItem("__bam_sdk_access--disney-svod-3d9324fc_prod"));copy(v.context.refreshToken);return v.context.accessTokenType})()
    ```
 
    - 畫面顯示 `"Account"` 時，值已經在剪貼簿。接著做第 6 步。
@@ -260,10 +260,10 @@ token 的位置：
 
 1. 照上面第 1～3 步。
 2. 切到「Application」分頁。
-3. 在左邊展開「Storage」>「Local storage」，點 `https://www.disneyplus.com`。找 `DTCI-DISNEYPLUS.WEB-PROD.token` 這個鍵。
+3. 在左邊展開「Storage」>「Local storage」，點 `https://www.disneyplus.com`。找 `__bam_sdk_access--disney-svod-3d9324fc_prod` 這個鍵。
 4. 點這個鍵。下方顯示 JSON 的樹狀結構。
-5. 確認 `access_token_type` 是 `Account`。是 `Device` 時，網頁版還沒有登入。回到第 1 步。
-6. 在 `refresh_token` 的值上按右鍵，選「Copy value」。
+5. 展開 `context`。確認 `accessTokenType` 是 `Account`。是 `Device` 時，網頁版還沒有登入。回到第 1 步。
+6. 在 `context` 下的 `refreshToken` 的值上按右鍵，選「Copy value」。
 7. 照上面第 6～9 步。
 
 程式對輸入的處理：
@@ -391,7 +391,7 @@ omniplay browse [--fake <dir>]
 
 - 首頁：每個服務 1 個分區，每區有多排片名，例如繼續觀看與各分類。見 4.6 節。
 - 詳細頁：片名、簡介、年份、分級、「播放」按鈕。影集另有季與集的清單。
-- 搜尋頁：輸入片名（中文或英文），程式自動搜尋。
+- 搜尋頁：輸入片名（中文或英文），程式自動搜尋所有加入的服務。結果依服務分組。見 4.8 節。
 
 在詳細頁按 Enter、按「播放」，或點一集，就在同一個視窗播放。開始播放前，畫面顯示「準備播放…」。這時按 Esc 取消。播放結束後，視窗回到詳細頁。
 
@@ -440,9 +440,12 @@ omniplay browse --fake tests/fixtures/browse
 |---|---|
 | `--cache-dir <dir>` | 海報快取改存到 `<dir>` |
 | `--fake-delay-ms <n>` | 假目錄每次讀取前等 `<n>` 毫秒。必須和 `--fake` 一起用。 |
-| `--fake-fail <op>:<from_s>:<to_s>` | 在指定時段讓假目錄的讀取失敗。`<op>` 可用 `home`、`row`、`details`、`seasons`、`episodes`、`search`、`continue`、`all`。必須和 `--fake` 一起用，可以重複。 |
+| `--fake-fail [<服務>.]<op>:<from_s>:<to_s>` | 在指定時段讓假目錄的讀取失敗。`<op>` 可用 `home`、`row`、`details`、`seasons`、`episodes`、`search`、`continue`、`all`。`<服務>` 可用 `netflix`、`disney`，省略時是 `netflix`。必須和 `--fake` 一起用，可以重複。 |
 
-- `--fake-delay-ms` 與 `--fake-fail` 只作用在 Netflix 的假目錄。
+- `--fake-delay-ms` 只作用在 Netflix 的假目錄。
+- `--fake-fail` 依 `<服務>` 作用在該服務的假目錄。例如 `disney.search:0:60` 讓 Disney+ 假目錄的搜尋在前 60 秒失敗。
+- `<dir>/config.json` 的 `fail` 清單用同樣的 `op` 寫法，例如 `{"op": "disney.search", "from_s": 0, "to_s": 60}`。
+- 開發測試用的環境變數 `NFVIEW_INJECT_NET_ERR` 設 `catalog.<服務>` 範圍時，該服務的目錄讀取失敗。見 4.8 節。
 - 開發測試用的環境變數 `NFVIEW_INJECT_NET_DELAY` 讓 1 個服務的目錄讀取變慢。見 4.6 節。
 
 ### 4.4 `omniplay catalog`
@@ -484,10 +487,10 @@ usage: omniplay catalog home [rows] [per_row] | details <id> | seasons <show_id>
 - 分區標題是服務名稱的純文字：`Netflix`、`Disney+`。標題顏色和其他介面文字相同。沒有 logo、圖示或品牌配色。
 - Netflix 一定加入。Disney+ 在登入資料檔存在時加入（見 2.1 節）。程式只檢查檔案是否存在，不讀內容。
 - 每個分區各自載入。先載完的分區先顯示。還沒載完的分區顯示「載入中…」。
-- 1 個分區載入失敗時，只有這個分區顯示錯誤與「重試」按鈕。其他分區照常使用。
+- 1 個分區載入失敗時，只有這個分區顯示錯誤與「重試」按鈕。其他分區照常使用。按 `F5` 或「重試」，程式重新讀取失敗的分區。
 - 同一部片在 2 個服務都有時，程式不合併。2 個分區各有 1 個片名。
 - 上方向鍵與下方向鍵在所有分區的排之間移動，可以跨過分區。
-- 搜尋頁目前只搜尋 Netflix。
+- 搜尋頁搜尋所有加入的服務。見 4.8 節。
 - Disney+ 的片名可以開詳細頁，看季與集，也可以播放。見 4.7 節。
 
 測試分區各自載入時，用環境變數 `NFVIEW_INJECT_NET_DELAY` 讓 1 個服務的目錄讀取變慢：
@@ -514,6 +517,30 @@ NFVIEW_INJECT_NET_DELAY=0:30:10000:catalog.disney tools/headless.sh ./target/rel
 - 開始播放時，log 有 1 行 `play service=<服務> id=<id>`。`<服務>` 是 `netflix` 或 `disney`。
 
 目錄請求的地區（`region`）取自登入資料的 access token。token 裡沒有地區時，用 `US`。token 的欄位名稱還沒有用真實帳號確認，程式碼的清單在 `src/disney_catalog.rs` 的 `TOKEN_REGION_PATHS`。
+
+### 4.8 搜尋
+
+在搜尋頁輸入片名。停止輸入 0.3 秒後，程式搜尋所有加入的服務。規則如下：
+
+- 程式同時對每個服務送出 1 個搜尋。每個服務的結果回來就顯示，不等其他服務。
+- 結果依服務分組。組的順序和首頁分區相同：Netflix 在前，Disney+ 在後。
+- 組的標題是服務名稱的純文字。沒有 logo、圖示或品牌配色。
+- 同一部片在 2 個服務都有時，程式不合併。2 組各有 1 個片名。
+- 還在搜尋的組顯示「搜尋中…」。沒有結果的組顯示「沒有結果」。
+- 1 個服務的搜尋失敗時，其他組照常顯示。失敗的組顯示 `<服務> 搜尋失敗（<原因>）。按 F5 重試。` 與「重試」按鈕。按 `F5` 或「重試」，程式只重新搜尋失敗的服務。
+- 改了搜尋詞時，舊搜尋詞的結果不顯示。
+- 下方向鍵從輸入框移到第 1 個結果。方向鍵在結果之間移動，可以跨過組。在第 1 組的第 1 排按上方向鍵，回到輸入框。
+- log 不記錄搜尋詞，只記錄字數。每個服務的結果有 1 行 `page=search ready service=<服務> ms=<耗時> count=<筆數>`。失敗時是 `error page=search service=<服務> ms=<耗時> retry (<原因>)`。
+
+測試 1 個服務的搜尋失敗時，用環境變數 `NFVIEW_INJECT_NET_ERR`：
+
+```
+NFVIEW_INJECT_NET_ERR=0:60:catalog.disney tools/headless.sh ./target/release/omniplay browse --fake tests/fixtures/browse
+```
+
+- 格式是 `<開始秒數>:<持續秒數>:<範圍>`。秒數從程式啟動開始算。
+- `catalog.disney` 讓 Disney+ 的目錄讀取失敗，`catalog.netflix` 讓 Netflix 的目錄讀取失敗。`--fake` 與登入的帳號都有作用。
+- 上面的例子在前 60 秒內，Disney+ 的讀取都失敗。首頁的 Disney+ 分區與搜尋的 Disney+ 組都顯示失敗。60 秒後按 `F5`，讀取成功。
 
 ## 5. 字幕
 
@@ -659,6 +686,7 @@ OMNIPLAY_SUB_BG_OPACITY=60 omniplay play 80000000
 | Enter | 開啟焦點所在的項目。在詳細頁開始播放。 |
 | `Esc` | 回到上一頁 |
 | `/` | 在首頁開啟搜尋頁 |
+| `F5` | 重新讀取這一頁失敗的部分：首頁的分區、詳細頁、搜尋的服務組。其他分區或組有內容時也有作用。 |
 | `Q` | 結束程式 |
 
 - 在搜尋頁的輸入框輸入文字時，左方向鍵、右方向鍵、`/`、`Q` 只作用在輸入框。
@@ -737,7 +765,7 @@ OMNIPLAY_SUB_BG_OPACITY=60 omniplay play 80000000
 | `無法取得影片資訊。請確認影片 id 正確，並檢查網路後重新播放。` | 確認 id 或網址正確。檢查網路，再播放一次。 |
 | `這部影片沒有可以播放的串流（需要 H.264 影片與 AAC 音訊）。` | 這部影片不能播放。選別部影片。 |
 
-在 `omniplay browse` 中，播放錯誤的訊息前面加上 `無法播放：`。目錄讀取失敗時，畫面顯示 `載入失敗：` 與「重試」按鈕。按「重試」再讀一次。
+在 `omniplay browse` 中，播放錯誤的訊息前面加上 `無法播放：`。目錄讀取失敗時，畫面顯示 `載入失敗：` 與「重試（F5）」按鈕。按這個按鈕或 `F5`，程式再讀一次。
 
 ### 7.5 Disney+ 的錯誤
 
@@ -769,7 +797,7 @@ OMNIPLAY_SUB_BG_OPACITY=60 omniplay play 80000000
 | `OMNIPLAY_NO_AUDIO=1` | 不輸出聲音，用系統時鐘播放。舊名稱 `NFVIEW_NO_AUDIO` 仍有效，見 5.2 節。 |
 | `NFVIEW_UI_SCRIPT` | 用腳本送出按鍵與操作，給自動測試用 |
 | `NFVIEW_SUB_BOX_LOG=1` | 字幕底框的位置改變時，印出每行底框的矩形，單位是 point。給底框量測用。 |
-| `NFVIEW_INJECT_NET_ERR=<start s>:<duration s>[:<scope>]` | 在指定時段讓網路請求失敗 |
+| `NFVIEW_INJECT_NET_ERR=<start s>:<duration s>[:<scope>]` | 在指定時段讓網路請求失敗。`<scope>` 可用 `all`（預設）、`media`、`msl`、`catalog`、`catalog.netflix`、`catalog.disney`，用逗號分隔。`catalog` 是 Netflix 目錄內部的檢查（含重試）。`catalog.<服務>` 讓該服務的每個目錄讀取失敗，`browse --fake` 也有作用，見 4.8 節。不認得的範圍會印出警告，整個設定不生效。 |
 | `NFVIEW_INJECT_DECODE_ERR=<fragment no.,...>` | 讓指定的 fragment 解碼失敗（`test-play`） |
 | `NFVIEW_AUDIO_STATS=1` | 每秒印出 1 次音訊訊號強度 |
 | `NFVIEW_FAKE_E123=<n>` | 測試內容的前 `<n>` 次播放授權請求直接回傳 E123，不送出請求。只對公開測試內容有作用，例如 `play --fake`、`browse --fake`、`test-play`、`test-seek`。Netflix 影片不受影響。用來測試重試按鈕。 |

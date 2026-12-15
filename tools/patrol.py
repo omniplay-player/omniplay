@@ -58,7 +58,8 @@ if lead and lead["agent_status"] in ("idle", "done") and pending and len(swe_ali
 if lead and lead["agent_status"] in ("idle", "done") and pending and not busy:
     found.append(f"STALL lead {lead['agent_status']}, Pending/Redo={len(pending)} ({' '.join(pending[:6])}), nobody working")
 ls = subprocess.run(["python3", "-I", str(ROOT / "tools/nflease.py"), "status"], capture_output=True, text=True).stdout
-found += [f"LEASE {l}" for l in ls.splitlines() if "EXPIRED" in l or l.startswith("UNRELEASED")]
+# Netflix lines as before M4; other services' lines start with the service name ("disney UNRELEASED: ...").
+found += [f"LEASE {l}" for l in ls.splitlines() if "EXPIRED" in l or re.match(r"([a-z]+ )?UNRELEASED", l)]
 cl = subprocess.run(["python3", "-I", str(ROOT / "tools/agent_close.py"), "--candidates"], capture_output=True, text=True).stdout
 found += [l.replace("CLOSEABLE", "CLOSEABLE-TAB", 1) for l in cl.splitlines() if l.startswith("CLOSEABLE")]
 # Player tests on the headless display end in seconds; > 20 min means stuck (2026-12-15: two hung

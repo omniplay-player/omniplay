@@ -2,14 +2,17 @@
 //! REQ-UX-040).
 //!
 //! - The menu calls only `Source::profiles` and `Source::switch_profile`; it does not know the
-//!   service. A service whose `profiles` gives `Unsupported` (Disney+ for now) has no menu and no
-//!   switch entry; its home loads at once. A list that fails also loads the home (the profile of
-//!   the session stays).
+//!   service. Netflix and Disney+ have profiles; a service whose `profiles` gives `Unsupported`
+//!   (the Disney+ fake of `--fake`) has no menu and no switch entry, and its home loads at once.
+//!   A list that fails, or that gives no answer in `START_TIMEOUT`, also loads the home (the
+//!   profile of the session stays).
 //! - At start, each service with profiles: a remembered profile (`services.json`, `svcconfig`)
 //!   that is in the list is switched to without a menu (a PIN profile that needs its PIN opens
 //!   the menu with the PIN box). No remembered profile, or one not in the list (REQ-PRF-012):
-//!   the full-screen menu, one service at a time in `ServiceId` order. The home of the service
-//!   loads only after its profile is set (`Profiles::ready`).
+//!   the full-screen menu, one service at a time in `ServiceId` order (REQ-PRF-020): the menu of
+//!   a service opens only after every service before it is settled (its list came, and it needs
+//!   no menu or its menu is done), whatever order the lists come back in. The home of the
+//!   service loads only after its profile is set (`Profiles::ready`).
 //! - From the browse page, the switch menu of one service (`open_switch`). A switch reloads only
 //!   that service (`Profiles::changed`, `Model::profile_changed`).
 //! - The chosen profile id goes to `services.json` (`profile` field). Nothing else is stored.
@@ -25,10 +28,16 @@ use crate::browse::Sources;
 use crate::service::{Profile, ProfileError, Secret, ServiceId};
 use crate::svcconfig::{Remembered, ServicesConfig};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// A profile list, or the switch to the remembered profile at start, with no answer after this
+/// long: the service counts as settled (its home loads with the session's profile), so the
+/// menus of the services after it do not wait for ever. A later answer is dropped.
+pub const START_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Most digits of a PIN (Netflix PINs have 4). The `Secret` is made with this capacity and never
 /// grows, so no copy of the digits is left in freed memory.
@@ -46,6 +55,12 @@ pub enum Req {
 pub enum Reply {
     Listed(ServiceId, Result<Vec<Profile>, ProfileError>),
     Switched { service: ServiceId, index: usize, result: Result<(), ProfileError> },
+}
+
+/// What a `Req` was, for its error reply.
+enum FailReply {
+    List(ServiceId),
+    Switch(ServiceId, usize),
 }
 
 /// Runs `Req`s on worker threads (one thread per request) and wakes the UI with each reply.
@@ -66,6 +81,11 @@ impl Worker {
         let service = match &req {
             Req::List(s) | Req::Switch { service: s, .. } => *s,
         };
+        // The reply when no thread starts (review N2): the page goes on as after a failed call.
+        let fallback = match &req {
+            Req::List(s) => FailReply::List(*s),
+            Req::Switch { service, index, .. } => FailReply::Switch(*service, *index),
+        };
         let (src, tx, wake) = (self.sources.get(&service).cloned(), self.tx.clone(), self.wake.clone());
         let work = move || {
             let reply = match req {
@@ -79,6 +99,13 @@ impl Worker {
         if let Err(e) = std::thread::Builder::new().name("browse-profile".into()).spawn(work) {
             // The closure (and a PIN in it) is dropped with the error.
             eprintln!("[browse] cannot start a profile thread: {e}");
+            let err = || ProfileError::Failed(crate::catalog::CatalogError::Api(format!("cannot start a profile thread: {e}")));
+            let reply = match fallback {
+                FailReply::List(s) => Reply::Listed(s, Err(err())),
+                FailReply::Switch(service, index) => Reply::Switched { service, index, result: Err(err()) },
+            };
+            let _ = self.tx.send(reply);
+            (self.wake)();
         }
     }
 
@@ -123,21 +150,32 @@ pub enum MenuKey {
     Digit(u8),
 }
 
-#[derive(Default)]
+/// Where a service is in the start flow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    /// Its list is asked for.
+    Listing,
+    /// The switch to the remembered profile is in flight (no menu).
+    Startup,
+    /// Waits for its first-choice menu (with the profile whose PIN box opens), or shows it.
+    Menu(Option<usize>),
+    /// Settled: the home loads (or loaded).
+    Done,
+}
+
 struct Svc {
     list: Vec<Profile>,
     current: Option<usize>,
     supported: bool,
-    /// The switch to the remembered profile is in flight (start, no menu).
-    startup: bool,
+    stage: Stage,
+    /// Start of the `Listing` or `Startup` stage (`START_TIMEOUT`).
+    since: Instant,
 }
 
 /// Profile state of the window. The app runs `reqs`, loads the homes of `ready`, reloads the
 /// services of `changed` and prints `logs` (all drained by the app).
 pub struct Profiles {
     svcs: BTreeMap<ServiceId, Svc>,
-    /// Services waiting for their first-choice menu, with the profile whose PIN box opens.
-    queue: VecDeque<(ServiceId, Option<usize>)>,
     pub menu: Option<Menu>,
     pub reqs: Vec<Req>,
     pub ready: Vec<ServiceId>,
@@ -155,9 +193,10 @@ fn no(i: usize) -> String {
 impl Profiles {
     /// Ask every service of `services` for its profiles. `path`: `services.json`.
     pub fn new(services: &[ServiceId], path: PathBuf) -> Profiles {
-        let mut p = Profiles { svcs: BTreeMap::new(), queue: VecDeque::new(), menu: None, reqs: Vec::new(), ready: Vec::new(), changed: Vec::new(), logs: Vec::new(), path };
+        let mut p = Profiles { svcs: BTreeMap::new(), menu: None, reqs: Vec::new(), ready: Vec::new(), changed: Vec::new(), logs: Vec::new(), path };
+        let now = Instant::now();
         for &s in services {
-            p.svcs.insert(s, Svc::default());
+            p.svcs.insert(s, Svc { list: Vec::new(), current: None, supported: false, stage: Stage::Listing, since: now });
             p.reqs.push(Req::List(s));
         }
         p
@@ -192,6 +231,31 @@ impl Profiles {
         self.menu.as_ref().is_some_and(|m| m.pin.is_some())
     }
 
+    /// `START_TIMEOUT`: a service whose list or start switch has not answered is settled.
+    pub fn tick(&mut self, now: Instant) {
+        let late: Vec<ServiceId> = self.svcs.iter().filter(|(_, s)| matches!(s.stage, Stage::Listing | Stage::Startup) && now.saturating_duration_since(s.since) >= START_TIMEOUT).map(|(id, _)| *id).collect();
+        for service in late {
+            if let Some(s) = self.svcs.get_mut(&service) {
+                s.stage = Stage::Done;
+            }
+            self.log(format!("profile service={} no answer in {} s; session profile kept", service.name(), START_TIMEOUT.as_secs()));
+            self.ready.push(service);
+        }
+        self.open_next();
+    }
+
+    /// Time until the next `START_TIMEOUT` check, while a service waits for an answer.
+    pub fn deadline(&self, now: Instant) -> Option<Duration> {
+        self.svcs.values().filter(|s| matches!(s.stage, Stage::Listing | Stage::Startup)).map(|s| (s.since + START_TIMEOUT).saturating_duration_since(now)).min()
+    }
+
+    fn set_stage(&mut self, service: ServiceId, stage: Stage) {
+        if let Some(s) = self.svcs.get_mut(&service) {
+            s.stage = stage;
+            s.since = Instant::now();
+        }
+    }
+
     pub fn reply(&mut self, r: Reply) {
         match r {
             Reply::Listed(service, r) => self.listed(service, r),
@@ -202,15 +266,21 @@ impl Profiles {
 
     fn listed(&mut self, service: ServiceId, r: Result<Vec<Profile>, ProfileError>) {
         let name = service.name();
+        if self.svcs.get(&service).map(|s| s.stage) != Some(Stage::Listing) {
+            self.log(format!("profile service={name} late list reply dropped"));
+            return;
+        }
         let list = match r {
             Ok(l) if !l.is_empty() => l,
             Ok(_) | Err(ProfileError::Unsupported) => {
                 self.log(format!("profile service={name} none (no menu)"));
+                self.set_stage(service, Stage::Done);
                 self.ready.push(service);
                 return;
             }
             Err(e) => {
                 self.log(format!("profile service={name} list not loaded ({e}); session profile kept"));
+                self.set_stage(service, Stage::Done);
                 self.ready.push(service);
                 return;
             }
@@ -224,25 +294,23 @@ impl Profiles {
         };
         let remembered = cfg.remembered(service, &list);
         self.log(format!("profile service={name} list count={}", list.len()));
-        let s = self.svcs.entry(service).or_default();
+        let Some(s) = self.svcs.get_mut(&service) else { return };
         s.supported = true;
+        s.list = list;
         match remembered {
             Remembered::Use(i) => {
-                s.startup = true;
-                let id = list[i].id.clone();
-                s.list = list;
+                let id = s.list[i].id.clone();
+                self.set_stage(service, Stage::Startup);
                 self.log(format!("profile service={name} remembered {}", no(i)));
                 self.reqs.push(Req::Switch { service, index: i, id, pin: None });
             }
             Remembered::NotSet => {
-                s.list = list;
+                self.set_stage(service, Stage::Menu(None));
                 self.log(format!("profile service={name} not chosen yet: menu"));
-                self.queue.push_back((service, None));
             }
             Remembered::Reselect => {
-                s.list = list;
+                self.set_stage(service, Stage::Menu(None));
                 self.log(format!("profile service={name} remembered profile not in the list: menu"));
-                self.queue.push_back((service, None));
             }
         }
     }
@@ -250,21 +318,21 @@ impl Profiles {
     fn switched(&mut self, service: ServiceId, index: usize, result: Result<(), ProfileError>) {
         let name = service.name();
         let Some(s) = self.svcs.get_mut(&service) else { return };
-        if s.startup {
-            s.startup = false;
+        if s.stage == Stage::Startup {
             match result {
                 Ok(()) => {
                     s.current = Some(index);
+                    s.stage = Stage::Done;
                     self.log(format!("profile service={name} {} in use", no(index)));
                     self.ready.push(service);
                 }
                 Err(ProfileError::WrongPin) => {
+                    s.stage = Stage::Menu(Some(index));
                     self.log(format!("profile service={name} {} needs its PIN: menu", no(index)));
-                    self.queue.push_back((service, Some(index)));
                 }
                 Err(e) => {
+                    s.stage = Stage::Menu(None);
                     self.log(format!("profile service={name} {} not switched ({e}): menu", no(index)));
-                    self.queue.push_back((service, None));
                 }
             }
             return;
@@ -277,6 +345,7 @@ impl Profiles {
         match result {
             Ok(()) => {
                 s.current = Some(index);
+                s.stage = Stage::Done;
                 let id = s.list[index].id.clone();
                 let first = m.first;
                 self.menu = None;
@@ -314,12 +383,19 @@ impl Profiles {
         }
     }
 
-    /// Open the next first-choice menu, if no menu is open.
+    /// Open the next first-choice menu, if no menu is open: the first service in `ServiceId`
+    /// order that is not settled, when it waits for its menu (F1, REQ-PRF-020). A service before
+    /// it that still waits for an answer holds the menus of the services after it.
     fn open_next(&mut self) {
         if self.menu.is_some() {
             return;
         }
-        let Some((service, pin)) = self.queue.pop_front() else { return };
+        let Some((service, pin)) = self.svcs.iter().find(|(_, s)| s.stage != Stage::Done).and_then(|(id, s)| match s.stage {
+            Stage::Menu(pin) => Some((*id, pin)),
+            _ => None,
+        }) else {
+            return;
+        };
         let n = self.list(service).len();
         self.menu = Some(Menu { service, first: true, focus: pin.unwrap_or(0), cols: n.max(1), pin: None, busy: false, error: None });
         self.log(format!("profile service={} menu first count={n}", service.name()));
@@ -331,7 +407,7 @@ impl Profiles {
     /// Open the switch menu of `service` (REQ-PRF-013). False when another menu is open or the
     /// service has no profiles.
     pub fn open_switch(&mut self, service: ServiceId) -> bool {
-        if self.menu.is_some() || !self.supported(service) || self.svcs.get(&service).is_some_and(|s| s.startup) {
+        if self.menu.is_some() || !self.supported(service) || self.svcs.get(&service).is_some_and(|s| s.stage != Stage::Done) {
             return false;
         }
         let n = self.list(service).len();
@@ -869,4 +945,74 @@ mod tests {
         p.key(MenuKey::Left);
         assert_eq!(p.menu.as_ref().unwrap().focus, 0);
     }
+
+    const DS: ServiceId = ServiceId::Disney;
+
+    /// F1, REQ-PRF-020: 2 services with profiles; the Disney+ list comes first, but the first
+    /// menu is the Netflix one, and the Disney+ menu opens after the Netflix choice.
+    #[test]
+    fn menus_in_service_order() {
+        let path = tmp("order");
+        let list = fake().profiles().unwrap();
+        let mut p = Profiles::new(&[DS, NF], path.clone());
+        p.reqs.clear();
+        p.reply(Reply::Listed(DS, Ok(list.clone())));
+        assert!(p.menu.is_none(), "Disney+ waits for Netflix");
+        assert!(p.ready.is_empty());
+        p.reply(Reply::Listed(NF, Ok(list)));
+        assert_eq!(p.menu.as_ref().map(|m| m.service), Some(NF));
+        p.key(MenuKey::Enter);
+        let Some(Req::Switch { service, index, .. }) = p.reqs.pop() else { panic!("switch") };
+        assert_eq!(service, NF);
+        p.reply(Reply::Switched { service, index, result: Ok(()) });
+        assert_eq!(p.ready, vec![NF]);
+        let m = p.menu.as_ref().expect("Disney+ menu");
+        assert!(m.service == DS && m.first);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
+    }
+
+    /// F1: a list with no answer holds the next menus at most `START_TIMEOUT`; then its home
+    /// loads, the next menu opens, and the late answer is dropped.
+    #[test]
+    fn slow_list_times_out() {
+        let path = tmp("slow");
+        let list = fake().profiles().unwrap();
+        let mut p = Profiles::new(&[NF, DS], path.clone());
+        p.reqs.clear();
+        p.reply(Reply::Listed(DS, Ok(list.clone())));
+        let now = Instant::now();
+        assert!(p.deadline(now).is_some_and(|d| d <= START_TIMEOUT));
+        p.tick(now);
+        assert!(p.menu.is_none() && p.ready.is_empty(), "no time out yet");
+        p.tick(now + START_TIMEOUT);
+        assert_eq!(p.ready, vec![NF]);
+        assert!(!p.supported(NF));
+        assert_eq!(p.menu.as_ref().map(|m| m.service), Some(DS));
+        assert_eq!(p.deadline(now), None);
+        p.reply(Reply::Listed(NF, Ok(list)));
+        assert_eq!(p.menu.as_ref().map(|m| m.service), Some(DS));
+        assert_eq!(p.ready, vec![NF]);
+        assert!(p.logs.iter().any(|l| l.contains("late list reply dropped")));
+        assert!(p.logs.iter().any(|l| l.contains(&format!("no answer in {} s", START_TIMEOUT.as_secs()))));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
+    }
+
+    /// Every request gets a reply on the channel (a service without a source: `Unsupported`).
+    #[test]
+    fn worker_replies() {
+        let src: Arc<dyn Source> = Arc::new(fake());
+        let w = Worker::new(crate::browse::Sources::from([(NF, src)]), Arc::new(|| {}));
+        w.run(Req::List(NF));
+        w.run(Req::List(DS));
+        let end = Instant::now() + Duration::from_secs(10);
+        let mut got = Vec::new();
+        while got.len() < 2 && Instant::now() < end {
+            got.extend(w.poll());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(got.len(), 2);
+        assert!(got.iter().any(|r| matches!(r, Reply::Listed(s, Ok(_)) if *s == NF)));
+        assert!(got.iter().any(|r| matches!(r, Reply::Listed(s, Err(ProfileError::Unsupported)) if *s == DS)));
+    }
 }
+

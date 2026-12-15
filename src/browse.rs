@@ -2907,6 +2907,7 @@ impl App {
         for r in self.profile_worker.poll() {
             self.profiles.reply(r);
         }
+        self.profiles.tick(now);
         for r in self.profiles.reqs.drain(..) {
             self.profile_worker.run(r);
         }
@@ -3644,6 +3645,10 @@ impl eframe::App for App {
         }
         if let Some((_, t)) = &self.model.notice {
             at((*t + NOTICE_FOR).saturating_duration_since(now));
+        }
+        // A profile list or start switch that may time out (`browse_profile::START_TIMEOUT`).
+        if let Some(d) = self.profiles.deadline(now) {
+            at(d);
         }
         // `is_finished` turns true only after the thread's last `wake()`: check again soon (review N5).
         if matches!(self.mode, Mode::Waiting(_)) {

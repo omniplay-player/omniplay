@@ -1623,3 +1623,14 @@ lead 決定：
 4. Disney+ 線：目前是 swe-106（DEF-DSN-DEEPLINK），之後派 TD-DSN-PLAY-NITS、D1-PROFILE。
 5. 多服務線：目前是 swe-104（M3），之後派 M2、M5、M6。
 6. 某條線暫時沒有可派的任務時，名額先給其他線的下一個任務。那條線有任務時優先拿回名額。
+
+### lead 決定 83：`--from-browser` 的複製位置改回 `__bam_sdk_access--` 鍵（issue #180，2026-12-15）
+
+背景：使用者回答（coordinator 轉達）：第 3 次成功時，貼上的值來自 localStorage 的 `__bam_sdk_access--` 鍵，不是 `DTCI-DISNEYPLUS.WEB-PROD.token`，也不是 Network 分頁。決定 81 推定的來源是錯的。第 2 次用 `DTCI-DISNEYPLUS.WEB-PROD.token` 的 `refresh_token`，BAM 回 `token.service.invalid.grant`。所以 BAM 不接受 identity 的 refresh token，只接受 BAM SDK 的 refresh token。
+
+1. 複製位置改成 localStorage 的 `__bam_sdk_access--disney-svod-3d9324fc_prod` 鍵，欄位 `context.refreshToken`（triage 報告 `docs/triage/DEF-DSN-LOGIN.md` 第 8 節）。貼上前確認 `context.accessTokenType` 是 `Account`。
+2. Console 指令只回傳 `accessTokenType`，不在畫面顯示 token 的值。
+3. 決定 81 的操作要求保留：複製後馬上貼上、不重新整理、不按登出、成功後關閉無痕視窗。`invalid_grant` 時回網頁版重新整理，再複製 1 次。
+4. 程式不改。輸入照決定 78。
+5. `docs/usage.md` 2.1 節與 REQ-DSN-032、033 的鍵名與欄位名要改。D1-LOGIN-IDENTITY 判 Redo，只改文件，派給 Disney+ 線的 swe。
+6. 決定 80 仍然撤回。

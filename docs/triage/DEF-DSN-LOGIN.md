@@ -182,15 +182,40 @@ lead 用 ad1fee5 實測（issue #156，2026-12-15 04:48），診斷輸出如下�
 
 **程式修正（Scope：`src/disney_auth.rs`）：**
 
-1. **讓使用者選擇登入方式。** `check` 的 `operations` 有 `OTP` 且 `nextOperation` 是 `Login` 時，問使用者：`1) 密碼  2) email 驗證碼`，預設 1。選 2 時走 `request_otp` 與 `login_otp`，不問密碼。這和網頁版的「改用驗證碼」按鈕相同，也可以避開密碼輸入的問題。
+1. ~~讓使用者選擇登入方式~~：撤回。使用者要求只用密碼登入（lead，issue #156，2026-12-15 04:50）。
 2. **診斷輸出加 `operations`。** `check` 那一行加 `operations=<名稱,...>`。值是服務定義的操作名稱，不是帳號資料。
 3. **密碼提示加 1 行：**「輸入密碼前，請先關閉輸入法（切到英文）。」
 4. **有按鍵會丟掉時停止，不送出。** 改寫隱藏輸入的讀取方式：遇到 `ESC` 序列或控制字元（Enter、Backspace、Ctrl-C、Ctrl-U 以外）時，停止登入。顯示「輸入中有特殊按鍵，已停止，沒有送出。關閉輸入法後，用打字重新輸入。」不印按鍵內容。這一項是否也算「從密碼算出的值」，由 lead 決定。
 
 驗收（加在第 5 節之後）：
 
-1. 假回應 `operations:["Login","OTP"]`、`nextOperation:"Login"`，選 2：送出 `requestOtp`、`authenticateWithOtp`、`loginWithActionGrant`，沒有送 `login`，沒有問密碼。
-2. 同樣的假回應，選 1 或直接按 Enter：照舊走密碼。
-3. 診斷輸出的 `check` 行有 `operations=Login,OTP`，用假值搜尋 stderr 0 筆。
-4. 實作第 4 項時：假輸入含 `ESC [ 9 7 ; 2 u` 時，結束碼不是 0，沒有送 `login`。
-5. 真實帳號：照上面「立即可做」的步驟，再用選項 2 試 1 次。
+1. 診斷輸出的 `check` 行有 `operations=Login,OTP`，用假值搜尋 stderr 0 筆。
+2. 實作第 4 項時：假輸入含 `ESC [ 9 7 ; 2 u` 時，結束碼不是 0，沒有送 `login`。
+3. 真實帳號：照上面「立即可做」的步驟試 1 次。
+
+### 7.6 協定的再比對（lead，2026-12-15 04:50 的要求）
+
+只看密碼登入。比對 `check` 之後的 token、`login` 的內容與 header：
+
+| 項目 | 網頁版 | omniplay（ad1fee5） | 結果 |
+|---|---|---|---|
+| `login` 用的 token | `check` 回應的 token（7.2） | 相同 | 相同 |
+| `login` 的欄位 | `{input:{email,password}}` | 相同 | 相同 |
+| `X-BAMSDK-Platform` | `"javascript/" + deviceProfile + "/" + applicationRuntime`（位置 2968623），即 `javascript/linux/chrome` | `PLATFORM`（第 38 行），相同 | 相同 |
+| `X-BAMSDK-Version` | `36.0.8` | 相同 | 相同 |
+| `X-Request-ID`、`X-Request-Yp-Id` | 有 | 有（ad1fee5） | 相同 |
+| cookie | orchestration 的請求沒有 `credentials:"include"`，不送 cookie。只有付款、廣告、播放權利的請求才送（位置 1953004、2180256、2183259） | 不送 | 相同 |
+| 位置 header | 使用者允許分享位置時才加 | 不送 | 和沒有分享位置的網頁版相同 |
+| 傳輸層 | Chrome 的 TLS 與 HTTP/2 | `ureq`（rustls，HTTP/1.1） | **不同** |
+
+結論：
+
+- 應用層（GraphQL、header、token）已經沒有差異。
+- 剩下的協定差異只有傳輸層。有些服務會依 TLS 指紋評估風險，再用一般的「帳密錯誤」回應可疑的登入。公開 JS 看不到伺服器端的判斷，所以這一點無法證實，也無法排除。
+- 讓 TLS 指紋看起來像 Chrome，涉及「不偽造身分」的界線（AGENTS.md，lead 決定 56）。要不要做由 lead 決定，triage 不建議當成下一步。
+
+建議的順序：
+
+1. 不改程式：關閉輸入法後再試 1 次（7.5「立即可做」）。這只用密碼，符合使用者的要求。
+2. 還是失敗：做 7.5 的程式修正第 2～4 項。第 4 項可以確認按鍵有沒有丟掉。
+3. 第 2 步確認輸入正確，但仍然失敗：剩下傳輸層。交 lead 決定。

@@ -96,6 +96,18 @@ pub fn ask_now(before: u32, touched: bool) -> bool {
     !touched && unattended_after(before, touched) >= ASK_AFTER
 }
 
+/// Time left of the countdown after `dt`. It stops while the video is paused and while the
+/// episode panel is open (review N1: the panel hides the countdown), and goes on from there.
+fn countdown_left(left: Duration, dt: Duration, paused: bool, panel_open: bool) -> Duration {
+    if paused || panel_open { left } else { left.saturating_sub(dt) }
+}
+
+/// The pick to play after the player closed as `closed`. Only a close by `play_pick` ("next")
+/// plays it: a key that closed the player later in the same pass (`Esc`, `Q`) wins (review N6).
+fn pick_after(closed: Option<&str>, pick: Option<NextPlay>) -> Option<NextPlay> {
+    pick.filter(|_| closed == Some("next"))
+}
+
 /// The countdown: time left, and the last time it advanced (it does not advance while paused).
 #[derive(Clone, Copy, Debug)]
 struct Countdown {
@@ -136,7 +148,8 @@ enum Act {
 impl Player {
     /// The episode to play after the player closed (browse window).
     pub fn take_next(&mut self) -> Option<NextPlay> {
-        self.next.as_mut().and_then(|n| n.pick.take())
+        let pick = self.next.as_mut().and_then(|n| n.pick.take());
+        pick_after(self.closed, pick)
     }
 
     /// Once per pass, after the script and before `keys`: note input, take the keys of the
@@ -239,9 +252,7 @@ impl Player {
                 n.credits_seen = false;
                 return;
             }
-            if !paused {
-                c.left = c.left.saturating_sub(now - c.at);
-            }
+            c.left = countdown_left(c.left, now - c.at, paused, n.panel.is_some());
             c.at = now;
             if c.left.is_zero() || ended {
                 self.next_act(Act::Next(if ended { "countdown-ended" } else { "countdown" }), "countdown");
@@ -488,7 +499,7 @@ fn draw_prompt(ctx: &egui::Context, hi: usize, center: Pos2) -> Option<Act> {
         p.rect_filled(r, 8.0, Color32::from_black_alpha(230));
         p.rect_stroke(r, 8.0, Stroke::new(1.0, LINE), StrokeKind::Inside);
         p.text(r.center_top() + Vec2::new(0.0, 36.0), Align2::CENTER_CENTER, "還在觀看嗎？", FontId::proportional(24.0), Color32::WHITE);
-        p.text(r.center_top() + Vec2::new(0.0, 70.0), Align2::CENTER_CENTER, format!("已連續自動播放 {ASK_AFTER} 集"), FontId::proportional(15.0), DIM);
+        p.text(r.center_top() + Vec2::new(0.0, 70.0), Align2::CENTER_CENTER, format!("已連續播放 {ASK_AFTER} 集"), FontId::proportional(15.0), DIM);
         let (w, h) = (150.0, 40.0);
         let y = r.bottom() - 24.0 - h;
         let go = Rect::from_min_size(Pos2::new(r.center().x - 8.0 - w, y), Vec2::new(w, h));
@@ -542,6 +553,31 @@ mod tests {
         let after2 = unattended_after(1, true);
         assert!(!ask_now(after2, false));
         assert_eq!(unattended_after(after2, false), 1);
+    }
+
+    /// Review N1: the countdown stops while the panel is open or the video is paused.
+    #[test]
+    fn countdown_stops_with_the_panel() {
+        let s = Duration::from_secs;
+        assert_eq!(countdown_left(s(5), s(1), false, false), s(4));
+        assert_eq!(countdown_left(s(4), s(3), false, true), s(4), "panel open");
+        assert_eq!(countdown_left(s(4), s(3), true, false), s(4), "paused");
+        // Panel closed again: on from the time left.
+        assert_eq!(countdown_left(s(4), s(1), false, false), s(3));
+        assert_eq!(countdown_left(s(1), s(3), false, false), Duration::ZERO);
+    }
+
+    /// Review N6: the countdown ended and `Esc` or `Q` closed the player in the same pass: the
+    /// key wins, no next episode.
+    #[test]
+    fn key_close_wins_over_the_pick() {
+        let p = Some(NextPlay { pick: NextPick::Episode(1), unattended: 1 });
+        assert_eq!(pick_after(Some("next"), p), p);
+        assert_eq!(pick_after(Some("Esc"), p), None);
+        assert_eq!(pick_after(Some("Q"), p), None);
+        assert_eq!(pick_after(Some("still-watching"), p), None);
+        assert_eq!(pick_after(None, p), None);
+        assert_eq!(pick_after(Some("next"), None), None);
     }
 
     #[test]

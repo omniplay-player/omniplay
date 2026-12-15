@@ -34,8 +34,8 @@ pub const CONTINUE_WATCHING_SET: &str = "76aed686-1837-49bd-b4f5-5d2a27c0c8d4";
 pub const DEFAULT_REGION: &str = "US";
 pub const DEFAULT_MATURITY: u32 = 1850;
 pub const DEFAULT_LANGUAGE: &str = "en-US";
-/// Chrome on Linux (the browser family and OS this client really is, lead decision 56).
-pub const UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/108.0.0.0 Safari/537.36";
+/// `omniplay login` argument of this service (in the not-logged-in message).
+const LOGIN: &str = "disney";
 /// `x-bamsdk-platform` of the web SDK. [不確定] the exact value (research T1).
 pub const SDK_PLATFORM: &str = "javascript/linux/chrome";
 /// Image host and path (research 6.2). The URL has the image id and size only, no token.
@@ -172,7 +172,7 @@ impl DisneyCatalog {
         let (code, body) = got.ok_or(CatalogError::Network)?;
         match code {
             200 => parse_data(what, &body),
-            401 => Err(CatalogError::NotLoggedIn),
+            401 => Err(CatalogError::NotLoggedIn(LOGIN)),
             c => Err(CatalogError::Api(format!("{what}: HTTP {c}"))),
         }
     }
@@ -321,7 +321,8 @@ impl Source for DisneyCatalog {
 /// Request headers. The token goes only into `Authorization`.
 fn headers(token: &str) -> Vec<(&'static str, String)> {
     vec![
-        ("User-Agent", UA.to_string()),
+        // Chrome on Linux (lead decision 56), the same value as the login requests.
+        ("User-Agent", crate::disney_auth::USER_AGENT.to_string()),
         ("Accept", "application/json".to_string()),
         ("x-bamsdk-platform", SDK_PLATFORM.to_string()),
         ("Authorization", format!("Bearer {token}")),
@@ -819,6 +820,7 @@ mod tests {
         for (_, h) in seen.iter() {
             let get = |k: &str| h.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str()).unwrap();
             let ua = get("User-Agent");
+            assert_eq!(ua, crate::disney_auth::USER_AGENT, "same UA as the login requests");
             assert!(ua.contains("Linux") && ua.contains("Chrome"), "{ua}");
             assert!(!ua.to_ascii_lowercase().contains(&other_os), "{ua}");
             assert!(!get("x-bamsdk-platform").contains(&other_os));
@@ -849,7 +851,8 @@ mod tests {
             logs.extend(t.logs.lock().unwrap().iter().cloned());
         }
         assert_eq!(errors[0], CatalogError::Network);
-        assert_eq!(errors[2], CatalogError::NotLoggedIn);
+        assert_eq!(errors[2], CatalogError::NotLoggedIn(LOGIN));
+        assert_eq!(errors[2].to_string(), "catalog: not logged in (run `omniplay login disney`)");
         assert_eq!(errors[4], CatalogError::Api("getDeeplink: HTTP 500".into()));
         assert_eq!(errors[6], CatalogError::Api("getDeeplink: error fake.error.code".into()));
         assert_eq!(errors[8], CatalogError::Parse("getDeeplink: response is not JSON".into()));
@@ -862,9 +865,9 @@ mod tests {
 
     #[test]
     fn token_error_sends_nothing() {
-        let t = make(fixtures, Session::default(), Err(CatalogError::NotLoggedIn));
-        assert_eq!(t.cat.home(5, 5), Err(CatalogError::NotLoggedIn));
-        assert_eq!(t.cat.search("x", 0), Err(CatalogError::NotLoggedIn));
+        let t = make(fixtures, Session::default(), Err(CatalogError::NotLoggedIn(LOGIN)));
+        assert_eq!(t.cat.home(5, 5), Err(CatalogError::NotLoggedIn(LOGIN)));
+        assert_eq!(t.cat.search("x", 0), Err(CatalogError::NotLoggedIn(LOGIN)));
         assert_eq!(t.count(), 0);
     }
 

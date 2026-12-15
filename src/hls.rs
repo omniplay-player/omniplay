@@ -257,6 +257,51 @@ impl MediaPlaylist {
     pub fn duration(&self) -> f64 {
         self.segments.iter().map(|s| s.duration).sum()
     }
+
+    /// Index of the first segment without an `EXT-X-MAP` (a TS segment), if any.
+    pub fn first_unmapped(&self) -> Option<usize> {
+        self.segments.iter().position(|s| s.map.is_none())
+    }
+
+    /// One line per run of segments with the same `EXT-X-MAP`, for the log: the map number,
+    /// the segments (1-based), their time, the key sets (`Protection::name`) and the part
+    /// name from the path (`map_dir`). No URL, key id or PSSH (DEF-DSN-MULTIMAP).
+    pub fn map_summary(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < self.segments.len() {
+            let m = self.segments[i].map;
+            let j = self.segments[i..].iter().position(|s| s.map != m).map_or(self.segments.len(), |k| i + k);
+            let run = &self.segments[i..j];
+            let mut keys: Vec<&str> = Vec::new();
+            for s in run {
+                let n = key_set_protection(&self.key_sets[s.keys]).name();
+                if !keys.contains(&n) {
+                    keys.push(n);
+                }
+            }
+            let map = m.map_or("none".to_string(), |m| format!("{}/{}", m + 1, self.maps.len()));
+            let dir = map_dir(&run[0].uri).map_or(String::new(), |d| format!(", dir {d}"));
+            let secs: f64 = run.iter().map(|s| s.duration).sum();
+            out.push(format!("map {map}: segments {}-{} ({secs:.1}s), keys {}{dir}", i + 1, j, keys.join("+")));
+            i = j;
+        }
+        out
+    }
+}
+
+/// Part name of a segment for the log: the last `-` part of the next-to-last path segment
+/// (`.../x-MAIN/f.mp4` gives `...-MAIN`). None when that path segment holds `=` or `~`
+/// (a signature).
+fn map_dir(uri: &str) -> Option<String> {
+    let path = uri.split(['?', '#']).next().unwrap_or(uri);
+    let mut it = path.rsplit('/');
+    it.next()?;
+    let d = it.next().filter(|d| !d.is_empty() && !d.contains(['=', '~']))?;
+    Some(match d.rsplit_once('-') {
+        Some((_, last)) => format!("...-{last}"),
+        None => d.to_string(),
+    })
 }
 
 /// `<len>[@<offset>]`. Without an offset the range starts where the previous one of the same
@@ -318,8 +363,16 @@ pub fn parse_media(text: &str, base: &str) -> Result<MediaPlaylist> {
             let a = attrs(a);
             let uri = resolve(base, attr(&a, "URI").ok_or_else(|| anyhow!("EXT-X-MAP without URI"))?);
             let r = attr(&a, "BYTERANGE").map(|r| byte_range(r, Some(0))).transpose()?;
-            p.maps.push(ByteRef { uri, range: r });
-            map = Some(p.maps.len() - 1);
+            // The same init segment again (same URI and range) keeps its index, as the web
+            // client's cache by URI (DEF-DSN-MULTIMAP): no decoder change for it.
+            let m = ByteRef { uri, range: r };
+            map = Some(match p.maps.iter().position(|x| *x == m) {
+                Some(i) => i,
+                None => {
+                    p.maps.push(m);
+                    p.maps.len() - 1
+                }
+            });
         } else if !l.starts_with('#') {
             let duration = dur.take().ok_or_else(|| anyhow!("segment {l:?} without EXTINF"))?;
             let uri = resolve(base, l);

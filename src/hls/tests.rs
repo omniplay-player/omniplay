@@ -292,3 +292,50 @@ fn audio_only_encrypted_in_the_language() {
     let (a, _) = audio_mix_choice("ko");
     assert_eq!(a[0], pair("ko", "a-ko-enc.m3u8"));
 }
+
+/// DEF-DSN-MULTIMAP case 1: init segments A, B, A between `EXT-X-DISCONTINUITY` tags: the
+/// repeated A keeps its index. The summary has one line per run, without the signed path.
+#[test]
+fn multimap_same_init_once() {
+    let p = media(fixture!("multimap-aba.m3u8"));
+    assert_eq!(p.maps.len(), 2);
+    assert_eq!(p.maps[0].uri, "https://example.invalid/t/t-BUMPER/init.mp4");
+    assert_eq!(p.maps[1].uri, "https://example.invalid/t/t-MAIN/init.mp4");
+    assert_eq!(p.segments.iter().map(|s| s.map).collect::<Vec<_>>(), [Some(0), Some(1), Some(1), Some(0)]);
+    assert_eq!(p.first_unmapped(), None);
+    assert_eq!(
+        p.map_summary(),
+        [
+            "map 1/2: segments 1-1 (4.0s), keys clear, dir ...-BUMPER",
+            "map 2/2: segments 2-3 (8.0s), keys clear, dir ...-MAIN",
+            "map 1/2: segments 4-4 (2.0s), keys clear",
+        ]
+    );
+    // Same URI with another byte range is another init segment.
+    let p = media("#EXTM3U\n#EXT-X-MAP:URI=\"i.mp4\",BYTERANGE=\"10@0\"\n#EXTINF:1,\na.mp4\n#EXT-X-MAP:URI=\"i.mp4\",BYTERANGE=\"10@10\"\n#EXTINF:1,\nb.mp4\n");
+    assert_eq!(p.maps.len(), 2);
+}
+
+/// DEF-DSN-MULTIMAP case 2: a segment before the first `EXT-X-MAP` (TS).
+#[test]
+fn multimap_segment_without_map() {
+    let p = media(fixture!("multimap-ts.m3u8"));
+    assert_eq!(p.first_unmapped(), Some(0));
+    assert_eq!(p.map_summary()[0], "map none: segments 1-1 (4.0s), keys clear, dir t");
+}
+
+/// DEF-DSN-MULTIMAP case 3: a clear part with its init segment, then a cenc part with
+/// another one: per segment the key sets differ; the title is cenc (decision 54).
+#[test]
+fn multimap_clear_then_cenc() {
+    let p = media(fixture!("multimap-clear-cenc.m3u8"));
+    assert_eq!(p.maps.len(), 2);
+    assert_eq!(p.segments.iter().map(|s| s.map).collect::<Vec<_>>(), [Some(0), Some(0), Some(1), Some(1)]);
+    assert_eq!(key_set_protection(&p.key_sets[p.segments[0].keys]), Protection::Clear);
+    assert_eq!(key_set_protection(&p.key_sets[p.segments[2].keys]), Protection::Widevine(Scheme::Cenc));
+    let none = Master { variants: Vec::new(), media: Vec::new(), session_keys: Vec::new() };
+    assert_eq!(title_protection(&none, &[&p]), Protection::Widevine(Scheme::Cenc));
+    let s = p.map_summary();
+    assert_eq!(s[0], "map 1/2: segments 1-2 (8.0s), keys clear, dir a");
+    assert_eq!(s[1], "map 2/2: segments 3-4 (8.0s), keys cenc, dir b");
+}

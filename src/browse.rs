@@ -6,8 +6,14 @@
 //!   `Source` and one optional `Opener` per `ServiceId` (`Services`). A request goes to the
 //!   source of its service; a title plays with the opener of its service (license and progress
 //!   reports too, M3). A play start logs `play service=<name>` (REQ-MSV-020). A service
-//!   without an opener shows `NOT_WIRED` and sends no play request. Search uses
-//!   `Model::service` only (M2 merges it).
+//!   without an opener shows `NOT_WIRED` and sends no play request.
+//! - Search (M2, REQ-MSV-010～012): a term goes to every service at once (one search lane per
+//!   service). The results are grouped by service, in the home section order, under the plain
+//!   service name; the same title in two services stays in both groups. Each group shows when
+//!   its own reply comes; a failed group shows "<service> 搜尋失敗" while the others show their
+//!   results. A reply for an older term is dropped (one generation per service).
+//! - Retry by key (review N2, REQ-UX-050): `F5` sends the failed parts of the page again (home
+//!   sections, details, search groups), also while other sections or groups have content.
 //! - Home sections (M1, REQ-MSV-001～004): one section per service, in `ServiceId` order
 //!   (Netflix, then Disney+). Its title is the plain service name (`ServiceId::label`) in the
 //!   normal text colour. Each section loads on its own (home and row requests have one worker
@@ -96,6 +102,9 @@ const ROW_H: f32 = ROW_LABEL + TILE_H + 26.0;
 const SECTION_H: f32 = 36.0;
 const SECTION_BOX_H: f32 = 150.0;
 const EP_H: f32 = 40.0;
+/// Search (M2): the status line of a group with no results, and one row of result tiles.
+const SEARCH_STATUS_H: f32 = 48.0;
+const SEARCH_ROW_H: f32 = TILE_H + 24.0;
 
 // ---------------------------------------------------------------------------------------------
 // Sources
@@ -103,6 +112,8 @@ const EP_H: f32 = 40.0;
 /// Requests of `op` (`home`, `row`, `details`, `seasons`, `episodes`, `search`, `continue` or
 /// `all`) started between `from` and `to` after the source was created fail with
 /// `CatalogError::Network` (the error `Catalog` returns after its 3 retries).
+/// `op` may start with a service id (`disney.search`, `netflix.home`, M2): the window is for the
+/// fake of that service. Without one it is for the Netflix fake (`FakeFail::of`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct FakeFail {
     pub op: String,
@@ -111,17 +122,42 @@ pub struct FakeFail {
 }
 
 impl FakeFail {
-    /// `<op>:<from_s>:<to_s>`, for example `home:0:30`.
+    /// `[<service>.]<op>:<from_s>:<to_s>`, for example `home:0:30` or `disney.search:0:60`.
     pub fn parse(s: &str) -> Result<FakeFail> {
         let p: Vec<&str> = s.split(':').collect();
         let secs = |x: &str| x.parse::<f64>().ok().and_then(|v| Duration::try_from_secs_f64(v).ok());
         match p.as_slice() {
             [op, a, b] => match (secs(a), secs(b)) {
-                (Some(from), Some(to)) => Ok(FakeFail { op: op.to_string(), from, to }),
-                _ => bail!("bad fail window {s:?} (want <op>:<from_s>:<to_s>)"),
+                (Some(from), Some(to)) => {
+                    let f = FakeFail { op: op.to_string(), from, to };
+                    f.service()?;
+                    Ok(f)
+                }
+                _ => bail!("bad fail window {s:?} (want [<service>.]<op>:<from_s>:<to_s>)"),
             },
-            _ => bail!("bad fail window {s:?} (want <op>:<from_s>:<to_s>)"),
+            _ => bail!("bad fail window {s:?} (want [<service>.]<op>:<from_s>:<to_s>)"),
         }
+    }
+
+    /// The service of the window and the op without its service prefix.
+    fn service(&self) -> Result<(ServiceId, &str)> {
+        match self.op.split_once('.') {
+            None => Ok((ServiceId::Netflix, &self.op)),
+            Some((name, op)) => match [ServiceId::Netflix, ServiceId::Disney].into_iter().find(|s| s.name() == name) {
+                Some(s) => Ok((s, op)),
+                None => bail!("fail window op {:?}: unknown service {name:?} (netflix, disney)", self.op),
+            },
+        }
+    }
+
+    /// The windows of `all` for the fake of `service`, without the service prefix.
+    pub fn of(all: &[FakeFail], service: ServiceId) -> Vec<FakeFail> {
+        all.iter()
+            .filter_map(|f| match f.service() {
+                Ok((s, op)) if s == service => Some(FakeFail { op: op.to_string(), from: f.from, to: f.to }),
+                _ => None,
+            })
+            .collect()
     }
 }
 
@@ -143,7 +179,8 @@ struct FakeRow {
 /// in any `titles-*.json`; search finds them), `home.json`, `config.json` (`delay_ms`, `fail` list of `{op, from_s, to_s}`). Image paths are files
 /// relative to the directory (`poster::Config::allow_files`). No network.
 /// The Disney+ fake (`load_disney`, M1): `disney-titles.json` and `disney-home.json`, string
-/// ids, no delay and no failure windows of its own. Ids are numbers or strings.
+/// ids, no delay. Its failure windows are the `fail` entries of `config.json` whose `op` starts
+/// with `disney.` (M2, review N5). Ids are numbers or strings.
 pub struct FakeSource {
     titles: HashMap<String, FakeTitle>,
     order: Vec<String>,
@@ -196,7 +233,7 @@ impl FakeSource {
             .collect();
         extra.sort();
         files.extend(extra);
-        Self::load_files(&dir, &files, "home.json", true)
+        Self::load_files(&dir, &files, "home.json", ServiceId::Netflix)
     }
 
     /// The Disney+ fake of `dir` (M1). None when `dir` has no `FAKE_DISNEY_HOME`.
@@ -205,11 +242,12 @@ impl FakeSource {
         if !dir.join(FAKE_DISNEY_HOME).exists() {
             return Ok(None);
         }
-        Self::load_files(&dir, &["disney-titles.json".to_string()], FAKE_DISNEY_HOME, false).map(Some)
+        Self::load_files(&dir, &["disney-titles.json".to_string()], FAKE_DISNEY_HOME, ServiceId::Disney).map(Some)
     }
 
-    /// Titles of `title_files`, rows of `home_file`, and `config.json` when `config`.
-    fn load_files(dir: &Path, title_files: &[String], home_file: &str, config: bool) -> Result<FakeSource> {
+    /// Titles of `title_files`, rows of `home_file`, and the `config.json` settings of `service`
+    /// (`delay_ms` is for Netflix only).
+    fn load_files(dir: &Path, title_files: &[String], home_file: &str, service: ServiceId) -> Result<FakeSource> {
         let img = |v: &Value, k: &str, w: u32, h: u32| {
             v.get(k).and_then(Value::as_str).map(|p| Image { url: dir.join(p).to_string_lossy().into_owned(), width: w, height: h })
         };
@@ -285,16 +323,22 @@ impl FakeSource {
             rows.push(FakeRow { rank, context: jstr(r, "context"), name: jstr(r, "name"), items });
         }
         let mut src = FakeSource { titles, order, rows, delay: Duration::ZERO, fail: Vec::new(), t0: Instant::now(), generation: AtomicU64::new(0) };
-        if config && dir.join("config.json").exists() {
+        if dir.join("config.json").exists() {
             let c = read_json(dir, "config.json")?;
-            src.delay = Duration::from_millis(ju64(&c, "delay_ms").unwrap_or(0));
+            if service == ServiceId::Netflix {
+                src.delay = Duration::from_millis(ju64(&c, "delay_ms").unwrap_or(0));
+            }
+            let mut all = Vec::new();
             for f in c.get("fail").and_then(Value::as_array).into_iter().flatten() {
                 let secs = |k: &str| {
                     let v = f.get(k).and_then(Value::as_f64).ok_or_else(|| anyhow!("config.json: fail entry without number {k}"))?;
                     Duration::try_from_secs_f64(v).map_err(|e| anyhow!("config.json: fail {k}={v}: {e}"))
                 };
-                src.fail.push(FakeFail { op: jstr(f, "op"), from: secs("from_s")?, to: secs("to_s")? });
+                let w = FakeFail { op: jstr(f, "op"), from: secs("from_s")?, to: secs("to_s")? };
+                w.service().map_err(|e| anyhow!("config.json: {e}"))?;
+                all.push(w);
             }
+            src.fail = FakeFail::of(&all, service);
         }
         Ok(src)
     }
@@ -415,6 +459,63 @@ fn key(service: ServiceId, id: &str) -> TitleKey {
     TitleKey::new(service, id)
 }
 
+/// `src` of `service` with the `NFVIEW_INJECT_NET_ERR` scope `catalog.<service id>` (M2,
+/// REQ-MSV-011): inside the window every request fails with `CatalogError::Network` before it
+/// reaches `src`. Real and fake catalogs alike. Outside the window, or without the variable,
+/// the request goes to `src`.
+pub fn inject(service: ServiceId, src: Arc<dyn Source>) -> Arc<dyn Source> {
+    Arc::new(Injected { service, inner: src })
+}
+
+struct Injected {
+    service: ServiceId,
+    inner: Arc<dyn Source>,
+}
+
+impl Injected {
+    fn gate(&self, op: &str) -> Res<()> {
+        if crate::netinject::check_catalog(self.service).is_err() {
+            eprintln!("[netinject] catalog.{} {op} failed (injected)", self.service.name());
+            return Err(CatalogError::Network);
+        }
+        Ok(())
+    }
+}
+
+impl Source for Injected {
+    fn home(&self, rows: usize, per_row: usize) -> Res<Home> {
+        self.gate("home")?;
+        self.inner.home(rows, per_row)
+    }
+    fn row_op(&self, old: &Row, from: u32, rows: usize, per_row: usize) -> Res<RowOutcome> {
+        self.gate("row")?;
+        self.inner.row_op(old, from, rows, per_row)
+    }
+    fn details(&self, id: &str) -> Res<Details> {
+        self.gate("details")?;
+        self.inner.details(id)
+    }
+    fn seasons(&self, show_id: &str) -> Res<Vec<Season>> {
+        self.gate("seasons")?;
+        self.inner.seasons(show_id)
+    }
+    fn episodes(&self, season_id: &str, from: u32) -> Res<Page<Episode>> {
+        self.gate("episodes")?;
+        self.inner.episodes(season_id, from)
+    }
+    fn search(&self, term: &str, from: u32) -> Res<Page<TitleRef>> {
+        self.gate("search")?;
+        self.inner.search(term, from)
+    }
+    fn continue_watching(&self) -> Res<Option<Row>> {
+        self.gate("continue")?;
+        self.inner.continue_watching()
+    }
+    fn after_play(&self, id: &str) {
+        self.inner.after_play(id)
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Requests
 
@@ -445,12 +546,12 @@ impl Job {
         }
     }
 
-    /// Jobs of one lane run one at a time. Home and row pages have one lane per service, so a
-    /// slow service does not hold up the home of another (REQ-MSV-002). The other kinds have
-    /// one lane each.
+    /// Jobs of one lane run one at a time. Home, row and search jobs have one lane per service,
+    /// so a slow service does not hold up another (REQ-MSV-002, REQ-MSV-010). The other kinds
+    /// have one lane each.
     fn lane(&self) -> Lane {
         match self {
-            Job::Home(s) | Job::Row { service: s, .. } => (self.kind(), Some(*s)),
+            Job::Home(s) | Job::Row { service: s, .. } | Job::Search { service: s, .. } => (self.kind(), Some(*s)),
             _ => (self.kind(), None),
         }
     }
@@ -734,26 +835,38 @@ pub struct DetailsState {
     pub ep_vis: usize,
 }
 
+/// The search results of one service (M2, REQ-MSV-012).
+pub struct SearchGroup {
+    pub service: ServiceId,
+    pub load: Load,
+    pub results: Vec<TitleRef>,
+    since: Instant,
+}
+
 pub struct SearchState {
     pub text: String,
     last_edit: Option<Instant>,
-    /// Term of the last search sent.
+    /// Term of the last search sent (to every service).
     pub sent: Option<String>,
-    since: Instant,
-    /// None: nothing sent yet.
-    pub load: Option<Load>,
-    /// Each result with the service it comes from.
-    pub results: Vec<(ServiceId, TitleRef)>,
-    /// None: the text field has the focus.
-    pub focus: Option<usize>,
+    /// One group per service in `ServiceId` order (the order of the home sections), from the
+    /// first search sent on; empty before.
+    pub groups: Vec<SearchGroup>,
+    /// None: the text field has the focus. Else result `.1` of group `.0`.
+    pub focus: Option<(usize, usize)>,
+    /// First visible line (`search_lines`).
     pub top: usize,
     pub cols: usize,
-    pub vis_rows: usize,
 }
 
 impl SearchState {
-    fn new(now: Instant) -> SearchState {
-        SearchState { text: String::new(), last_edit: None, sent: None, since: now, load: None, results: Vec::new(), focus: None, top: 0, cols: 5, vis_rows: 2 }
+    fn new() -> SearchState {
+        SearchState { text: String::new(), last_edit: None, sent: None, groups: Vec::new(), focus: None, top: 0, cols: 5 }
+    }
+
+    /// Result `i` of group `g` with its service.
+    pub fn result(&self, (g, i): (usize, usize)) -> Option<(ServiceId, TitleRef)> {
+        let grp = self.groups.get(g)?;
+        Some((grp.service, grp.results.get(i)?.clone()))
     }
 }
 
@@ -762,8 +875,6 @@ type GenKey = (Slot, Option<ServiceId>);
 
 pub struct Model {
     t0: Instant,
-    /// The service of search (Netflix when present; M2 merges search).
-    pub service: ServiceId,
     pub stack: Vec<PageKind>,
     pub home: HomeState,
     pub details: Option<DetailsState>,
@@ -813,15 +924,13 @@ impl Model {
         let mut list = services.to_vec();
         list.sort();
         list.dedup();
-        let service = if list.contains(&ServiceId::Netflix) { ServiceId::Netflix } else { list.first().copied().unwrap_or(ServiceId::Netflix) };
         let sections = list.iter().map(|&service| Section { service, load: Load::Loading, since: now }).collect();
         let mut m = Model {
             t0: now,
-            service,
             stack: vec![PageKind::Home],
             home: HomeState { sections, rows: Vec::new(), focus: 0, top: 0, moved: false, vis_rows: 3, vis_cols: 5 },
             details: None,
-            search: SearchState::new(now),
+            search: SearchState::new(),
             gens: HashMap::new(),
             next_gen: 0,
             out: Vec::new(),
@@ -847,8 +956,20 @@ impl Model {
 
     fn gen_key(job: &Job) -> GenKey {
         match job.slot() {
-            Slot::Home => (Slot::Home, Some(job.service())),
+            s @ (Slot::Home | Slot::Search) => (s, Some(job.service())),
             s => (s, None),
+        }
+    }
+
+    /// The services of the window, in `ServiceId` order.
+    fn services(&self) -> Vec<ServiceId> {
+        self.home.sections.iter().map(|s| s.service).collect()
+    }
+
+    /// Drop every search reply in flight (search has one generation per service).
+    fn bump_search(&mut self) {
+        for s in self.services() {
+            self.bump_key((Slot::Search, Some(s)));
         }
     }
 
@@ -1101,24 +1222,30 @@ impl Model {
         }
     }
 
+    /// The result of one service shows at once, whatever the others do (REQ-MSV-010, 011). A
+    /// reply for another term than the one sent last is dropped (`apply` drops it first by its
+    /// generation).
     fn search_done(&mut self, service: ServiceId, term: String, r: Res<Page<TitleRef>>, now: Instant) {
         if self.search.sent.as_deref() != Some(term.as_str()) {
+            self.log(now, format!("drop stale search service={}", service.name()));
             return;
         }
-        match r {
+        let Some(g) = self.search.groups.iter_mut().find(|g| g.service == service) else { return };
+        let took = ms(now - g.since);
+        let line = match r {
             Ok(p) => {
-                self.search.results = p.items.into_iter().map(|t| (service, t)).collect();
-                self.search.load = Some(Load::Ready);
-                self.search.focus = None;
-                self.search.top = 0;
-                let n = self.search.results.len();
-                self.log(now, format!("page=search ready ms={} count={n}{}", ms(now - self.search.since), if n == 0 { " (沒有結果)" } else { "" }));
+                g.results = p.items;
+                g.load = Load::Ready;
+                let n = g.results.len();
+                format!("page=search ready service={} ms={took} count={n}{}", service.name(), if n == 0 { " (沒有結果)" } else { "" })
             }
             Err(e) => {
-                self.search.load = Some(Load::Failed(e.to_string()));
-                self.log(now, format!("error page=search retry ({e})"));
+                g.results.clear();
+                g.load = Load::Failed(e.to_string());
+                format!("error page=search service={} ms={took} retry ({e})", service.name())
             }
-        }
+        };
+        self.log(now, line);
     }
 
     // ---- actions ----
@@ -1236,16 +1363,13 @@ impl Model {
                 }
             }
             PageKind::Search => match self.search.focus {
-                Some(i) => {
-                    if let Some((service, t)) = self.search.results.get(i).cloned() {
+                Some(f) => {
+                    if let Some((service, t)) = self.search.result(f) {
                         self.open_details(service, t, now);
                     }
                 }
-                None if !self.search.results.is_empty() => {
-                    self.search.focus = Some(0);
-                    self.log(now, "focus page=search row=0 col=0");
-                }
-                None => {}
+                // From the text field: the first result.
+                None => self.search_move(Dir::Down, now),
             },
             PageKind::Details => self.request_play(None, now),
         }
@@ -1446,31 +1570,44 @@ impl Model {
         }
     }
 
+    /// Arrow keys on the search page. The results are a grid per group; up and down go on to
+    /// the nearest row of the group above or below that has results (same column, or its
+    /// last tile). Up from the first row of the first group goes to the text field.
     fn search_move(&mut self, dir: Dir, now: Instant) {
         let s = &mut self.search;
-        let n = s.results.len();
         let cols = s.cols.max(1);
+        let lens: Vec<usize> = s.groups.iter().map(|g| g.results.len()).collect();
+        let with = |g: &usize| lens[*g] > 0;
         let next = match (s.focus, dir) {
-            (None, Dir::Down) if n > 0 => Some(0),
+            (None, Dir::Down) => match (0..lens.len()).find(with) {
+                Some(g) => Some((g, 0)),
+                None => return,
+            },
             (None, _) => return,
-            (Some(i), Dir::Up) if i < cols => None,
-            (Some(i), Dir::Up) => Some(i - cols),
-            (Some(i), Dir::Down) => Some(if i + cols < n { i + cols } else { i }),
-            (Some(i), Dir::Left) => Some(if i % cols > 0 { i - 1 } else { i }),
-            (Some(i), Dir::Right) => Some(if i % cols + 1 < cols && i + 1 < n { i + 1 } else { i }),
+            (Some((g, i)), Dir::Up) if i >= cols => Some((g, i - cols)),
+            (Some((g, i)), Dir::Up) => (0..g).rev().find(with).map(|h| (h, ((lens[h] - 1) / cols * cols + i % cols).min(lens[h] - 1))),
+            (Some((g, i)), Dir::Down) if i / cols < lens[g].saturating_sub(1) / cols => Some((g, (i + cols).min(lens[g] - 1))),
+            (Some((g, i)), Dir::Down) => Some((g + 1..lens.len()).find(with).map_or((g, i), |h| (h, (i % cols).min(lens[h] - 1)))),
+            (Some((g, i)), Dir::Left) => Some((g, if i % cols > 0 { i - 1 } else { i })),
+            (Some((g, i)), Dir::Right) => Some((g, if i % cols + 1 < cols && i + 1 < lens[g] { i + 1 } else { i })),
         };
         s.focus = next;
-        if let Some(i) = next {
-            let row = i / cols;
-            let vis = s.vis_rows.max(1);
-            if row < s.top {
-                s.top = row;
-            } else if row >= s.top + vis {
-                s.top = row + 1 - vis;
+        match next {
+            Some((g, i)) => {
+                let all = search_all(s);
+                if let Some(li) = all.iter().position(|l| *l == SLine::Row(g, i / cols))
+                    && li < s.top
+                {
+                    // Show the group title with its first row.
+                    s.top = if li > 0 && all[li - 1] == SLine::Title(g) { li - 1 } else { li };
+                }
+                let line = format!("focus page=search service={} row={} col={}", s.groups[g].service.name(), i / cols, i % cols);
+                self.log(now, line);
             }
-            self.log(now, format!("focus page=search row={} col={}", i / cols, i % cols));
-        } else {
-            self.log(now, "focus page=search field");
+            None => {
+                s.top = 0;
+                self.log(now, "focus page=search field");
+            }
         }
     }
 
@@ -1478,8 +1615,8 @@ impl Model {
         if self.page() == PageKind::Search {
             return;
         }
-        self.bump(Slot::Search);
-        self.search = SearchState::new(now);
+        self.bump_search();
+        self.search = SearchState::new();
         self.stack.push(PageKind::Search);
         self.log(now, "page=search open");
     }
@@ -1503,8 +1640,8 @@ impl Model {
                 self.details = None;
             }
             PageKind::Search => {
-                self.bump(Slot::Search);
-                self.search = SearchState::new(now);
+                self.bump_search();
+                self.search = SearchState::new();
             }
             PageKind::Home => {}
         }
@@ -1515,14 +1652,26 @@ impl Model {
         }
     }
 
+    /// Enter retries (instead of opening a title): the page has a failed part and nothing to open.
     pub fn failed(&self) -> bool {
         match self.page() {
             // A failed section with no other rows to open: Enter retries.
-            PageKind::Home => self.home.rows.is_empty() && self.home.sections.iter().any(|s| matches!(s.load, Load::Failed(_))),
+            PageKind::Home => self.home.rows.is_empty() && self.any_failed(),
+            PageKind::Details => self.any_failed(),
+            // A failed group and no result to open.
+            PageKind::Search => self.any_failed() && self.search.groups.iter().all(|g| g.results.is_empty()),
+        }
+    }
+
+    /// The page has a failed part that `retry` sends again (the `F5` key, review N2, REQ-UX-050):
+    /// a home section, a part of the details page, or a search group.
+    pub fn any_failed(&self) -> bool {
+        match self.page() {
+            PageKind::Home => self.home.sections.iter().any(|s| matches!(s.load, Load::Failed(_))),
             PageKind::Details => self.details.as_ref().is_some_and(|d| {
                 matches!(d.load, Load::Failed(_)) || matches!(d.seasons_load, Some(Load::Failed(_))) || matches!(d.ep_load, Some(Load::Failed(_)))
             }),
-            PageKind::Search => matches!(self.search.load, Some(Load::Failed(_))),
+            PageKind::Search => self.search.groups.iter().any(|g| matches!(g.load, Load::Failed(_))),
         }
     }
 
@@ -1564,21 +1713,36 @@ impl Model {
                 }
             }
             PageKind::Search => {
-                if let Some(term) = self.search.sent.clone().filter(|_| matches!(self.search.load, Some(Load::Failed(_)))) {
-                    self.search.sent = None;
-                    self.send_search(term, now);
+                // Only the failed groups; the others keep their results.
+                let Some(term) = self.search.sent.clone() else { return };
+                let mut failed = Vec::new();
+                for g in self.search.groups.iter_mut().filter(|g| matches!(g.load, Load::Failed(_))) {
+                    g.load = Load::Loading;
+                    g.since = now;
+                    failed.push(g.service);
+                }
+                for service in failed {
+                    self.log(now, format!("search send term_len={} service={}", term.chars().count(), service.name()));
+                    self.send(Job::Search { service, term: term.clone() }, true);
                 }
             }
         }
     }
 
+    /// Search `term` in every service at once (REQ-MSV-010): one job per service, each on its
+    /// own lane, each shown when it comes back.
     fn send_search(&mut self, term: String, now: Instant) {
-        self.search.since = now;
-        self.search.load = Some(Load::Loading);
+        let services = self.services();
         self.search.sent = Some(term.clone());
+        self.search.focus = None;
+        self.search.top = 0;
+        self.search.groups = services.iter().map(|&service| SearchGroup { service, load: Load::Loading, results: Vec::new(), since: now }).collect();
         // Length only: the term itself may be personal data.
-        self.log(now, format!("search send term_len={}", term.chars().count()));
-        self.send(Job::Search { service: self.service, term }, true);
+        let names: Vec<&str> = services.iter().map(|s| s.name()).collect();
+        self.log(now, format!("search send term_len={} services={}", term.chars().count(), names.join(",")));
+        for service in services {
+            self.send(Job::Search { service, term: term.clone() }, true);
+        }
     }
 
     /// Timers: the search debounce. Returns the time until the next timer, if any.
@@ -1594,11 +1758,11 @@ impl Model {
         self.search.last_edit = None;
         let term = self.search.text.trim().to_string();
         if term.is_empty() {
-            self.bump(Slot::Search);
+            self.bump_search();
             self.search.sent = None;
-            self.search.load = None;
-            self.search.results.clear();
+            self.search.groups.clear();
             self.search.focus = None;
+            self.search.top = 0;
         } else if self.search.sent.as_deref() != Some(term.as_str()) {
             self.send_search(term, now);
         }
@@ -1659,6 +1823,56 @@ pub fn home_lines(m: &Model, y0: f32) -> Vec<(Line, f32)> {
     all[start..]
         .iter()
         .map(|&l| {
+            let at = y;
+            y += l.height();
+            (l, at)
+        })
+        .collect()
+}
+
+/// One line of the search results (M2), top to bottom.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SLine {
+    /// The title of group `g` (the plain service name, like a home section).
+    Title(usize),
+    /// Group `g` has no results: searching, failed or none found.
+    Status(usize),
+    /// Tile row `r` of group `g`.
+    Row(usize, usize),
+}
+
+impl SLine {
+    fn height(self) -> f32 {
+        match self {
+            SLine::Title(_) => SECTION_H,
+            SLine::Status(_) => SEARCH_STATUS_H,
+            SLine::Row(..) => SEARCH_ROW_H,
+        }
+    }
+}
+
+/// Every line of the search results.
+fn search_all(s: &SearchState) -> Vec<SLine> {
+    let cols = s.cols.max(1);
+    let mut all = Vec::new();
+    for (g, grp) in s.groups.iter().enumerate() {
+        all.push(SLine::Title(g));
+        if grp.results.is_empty() {
+            all.push(SLine::Status(g));
+        }
+        all.extend((0..grp.results.len().div_ceil(cols)).map(|r| SLine::Row(g, r)));
+    }
+    all
+}
+
+/// The lines of the search results from the first visible one (`SearchState::top`) down, each
+/// with its top `y`; the first starts at `y0`.
+pub fn search_lines(s: &SearchState, y0: f32) -> Vec<(SLine, f32)> {
+    let all = search_all(s);
+    let mut y = y0;
+    all.into_iter()
+        .skip(s.top)
+        .map(|l| {
             let at = y;
             y += l.height();
             (l, at)
@@ -2159,7 +2373,7 @@ pub struct Options {
 }
 
 /// Open the browse window and run until it closes. The home page has one section per service
-/// of `services`; search uses Netflix (`Model::service`).
+/// of `services`; search asks every service.
 pub fn run(services: Services, opts: Options) -> Result<()> {
     let list: Vec<ServiceId> = services.keys().copied().collect();
     if list.is_empty() {
@@ -2601,7 +2815,7 @@ impl App {
         }
         let page = self.model.page();
         let take = |k: Key| self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k));
-        let mut keys = vec![Key::ArrowUp, Key::ArrowDown, Key::Enter, Key::Escape];
+        let mut keys = vec![Key::ArrowUp, Key::ArrowDown, Key::Enter, Key::Escape, Key::F5];
         if !(page == PageKind::Search && field_focused) {
             keys.extend([Key::ArrowLeft, Key::ArrowRight, Key::Slash, Key::Q]);
         }
@@ -2614,6 +2828,7 @@ impl App {
                 Key::ArrowRight => self.model.move_focus(Dir::Right, now),
                 Key::Enter => self.model.enter(now),
                 Key::Escape => self.model.back(now),
+                Key::F5 if self.model.any_failed() => self.model.retry("F5", now),
                 Key::Slash if page == PageKind::Home => self.model.open_search(now),
                 Key::Q => {
                     eprintln!("[browse] t={:.3} quit via=Q", self.secs(now));
@@ -2685,8 +2900,8 @@ impl App {
         let g = p.layout(format!("載入失敗：{msg}"), FontId::proportional(20.0), Color32::WHITE, area.width() * 0.7);
         let top = area.center().y - g.size().y - 12.0;
         p.galley(Pos2::new(area.center().x - g.size().x / 2.0, top), g, Color32::WHITE);
-        let b = Rect::from_center_size(Pos2::new(area.center().x, area.center().y + 30.0), Vec2::new(120.0, 40.0));
-        ui.put(b, egui::Button::new(egui::RichText::new("重試").size(18.0))).clicked()
+        let b = Rect::from_center_size(Pos2::new(area.center().x, area.center().y + 30.0), Vec2::new(140.0, 40.0));
+        ui.put(b, egui::Button::new(egui::RichText::new("重試（F5）").size(18.0))).clicked()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2934,37 +3149,73 @@ impl App {
         let res = Rect::from_min_max(Pos2::new(area.left(), field.bottom() + 16.0), area.max);
         let s = &mut self.model.search;
         s.cols = (((res.width() - 2.0 * MARGIN + GAP) / (TILE_W + GAP)) as usize).max(1);
-        s.vis_rows = ((res.height() / (TILE_H + 24.0)) as usize).max(1);
-        match &s.load {
-            None => Self::status(ui, res, "輸入文字後自動搜尋"),
-            Some(Load::Loading) => Self::status(ui, res, "搜尋中…"),
-            Some(Load::Failed(m)) => {
-                let m = m.clone();
-                if Self::error_box(ui, res, &m) {
-                    self.model.retry("click", now);
+        if s.groups.is_empty() {
+            Self::status(ui, res, "輸入文字後自動搜尋");
+            return resp.has_focus();
+        }
+        // Scroll on until the focused row fits (lines have different heights).
+        let y0 = res.top() + 8.0;
+        if let Some((g, i)) = s.focus {
+            let target = SLine::Row(g, i / s.cols);
+            if let Some(ti) = search_all(s).iter().position(|l| *l == target) {
+                s.top = s.top.min(ti);
+                while s.top < ti && search_lines(s, y0).iter().find(|(l, _)| *l == target).is_some_and(|&(_, y)| y + SEARCH_ROW_H > res.bottom()) {
+                    s.top += 1;
                 }
             }
-            Some(Load::Ready) if s.results.is_empty() => Self::status(ui, res, "沒有結果"),
-            Some(Load::Ready) => {
-                let mut open = None;
-                let s = &self.model.search;
-                for i in s.top * s.cols..s.results.len() {
-                    let (row, col) = (i / s.cols - s.top, i % s.cols);
-                    let r = Rect::from_min_size(Pos2::new(res.left() + MARGIN + col as f32 * (TILE_W + GAP), res.top() + 8.0 + row as f32 * (TILE_H + 24.0)), Vec2::new(TILE_W, TILE_H));
-                    if r.top() > res.bottom() {
-                        break;
-                    }
-                    let (service, t) = &s.results[i];
-                    if Self::tile(&mut self.art, ui, res, r, *service, t, s.focus == Some(i), egui::Id::unique(("result", i))).clicked() {
-                        open = Some(i);
+        }
+        let (mut open, mut retry) = (None, false);
+        let s = &self.model.search;
+        let left = res.left() + MARGIN;
+        for (line, y) in search_lines(s, y0) {
+            if y > res.bottom() {
+                break;
+            }
+            let p = ui.painter_at(res);
+            match line {
+                SLine::Title(g) => {
+                    // Plain text in the normal text colour, like a home section (REQ-MSV-012, 062).
+                    p.text(Pos2::new(left, y + SECTION_H / 2.0), Align2::LEFT_CENTER, s.groups[g].service.label(), FontId::proportional(22.0), Color32::WHITE);
+                }
+                SLine::Status(g) => {
+                    let grp = &s.groups[g];
+                    let cy = y + SEARCH_STATUS_H / 2.0 - 4.0;
+                    match &grp.load {
+                        Load::Loading => {
+                            p.text(Pos2::new(left, cy), Align2::LEFT_CENTER, "搜尋中…", FontId::proportional(18.0), DIM);
+                        }
+                        Load::Ready => {
+                            p.text(Pos2::new(left, cy), Align2::LEFT_CENTER, "沒有結果", FontId::proportional(18.0), DIM);
+                        }
+                        Load::Failed(m) => {
+                            // REQ-MSV-011: name the failed service; F5 or the button retries.
+                            let msg = format!("{} 搜尋失敗（{m}）。按 F5 重試。", grp.service.label());
+                            let r = p.text(Pos2::new(left, cy), Align2::LEFT_CENTER, msg, FontId::proportional(18.0), Color32::WHITE);
+                            let b = Rect::from_min_size(Pos2::new(r.right() + 16.0, cy - 16.0), Vec2::new(80.0, 32.0));
+                            if ui.put(b, egui::Button::new("重試")).clicked() {
+                                retry = true;
+                            }
+                        }
                     }
                 }
-                if let Some(i) = open {
-                    self.model.search.focus = Some(i);
-                    if let Some((service, t)) = self.model.search.results.get(i).cloned() {
-                        self.model.open_details(service, t, now);
+                SLine::Row(g, r) => {
+                    let grp = &s.groups[g];
+                    for i in r * s.cols..((r + 1) * s.cols).min(grp.results.len()) {
+                        let t = Rect::from_min_size(Pos2::new(left + (i % s.cols) as f32 * (TILE_W + GAP), y), Vec2::new(TILE_W, TILE_H));
+                        if Self::tile(&mut self.art, ui, res, t, grp.service, &grp.results[i], s.focus == Some((g, i)), egui::Id::unique(("result", g, i))).clicked() {
+                            open = Some((g, i));
+                        }
                     }
                 }
+            }
+        }
+        if retry {
+            self.model.retry("click", now);
+        }
+        if let Some(f) = open {
+            self.model.search.focus = Some(f);
+            if let Some((service, t)) = self.model.search.result(f) {
+                self.model.open_details(service, t, now);
             }
         }
         resp.has_focus()
@@ -3128,7 +3379,7 @@ fn tap_events(pos: Pos2) -> [Vec<Event>; 3] {
 /// `NFVIEW_UI_SCRIPT`: `<secs>:<action>` items separated by `;`, time since the window opened
 /// (same format as `ui.rs`). Actions:
 /// - `key=<name>`: press a key (egui name or variant, any case: `down`, `arrowright`, `enter`,
-///   `escape`, `slash`, `q`).
+///   `escape`, `slash`, `q`, `f5`).
 /// - `text=<text>`: text input, as an IME commit or typed characters would give (`;` not allowed).
 /// - `click=<row>,<col>`: click a home tile.
 /// - `wheel=<n>`: `n` wheel notches (negative: down), -100 to 100.
@@ -3452,9 +3703,9 @@ mod tests {
         m.tick(t + DEBOUNCE * 2);
         let reply = run_job(&f, &old.0);
         m.apply(Done { job: old.0, pgen: old.1, reply }, t);
-        assert_eq!(m.search.load, Some(Load::Loading));
+        assert_eq!(m.search.groups[0].load, Load::Loading);
         settle(&mut m, &f, t);
-        assert!(m.search.results.iter().all(|(_, r)| r.title.to_lowercase().contains("river")));
+        assert!(m.search.groups[0].results.iter().all(|r| r.title.to_lowercase().contains("river")));
 
         // Episodes of a season the user left are dropped.
         m.back(t);
@@ -4313,7 +4564,6 @@ mod tests {
         let mut m = Model::new(&[ServiceId::Disney, ServiceId::Netflix], t);
         let order: Vec<ServiceId> = m.home.sections.iter().map(|s| s.service).collect();
         assert_eq!(order, [ServiceId::Netflix, ServiceId::Disney]);
-        assert_eq!(m.service, ServiceId::Netflix, "search stays on Netflix");
         let jobs: Vec<Job> = m.out.iter().map(|(j, _)| j.clone()).collect();
         assert_eq!(jobs, [Job::Home(ServiceId::Netflix), Job::Home(ServiceId::Disney)]);
         settle_all(&mut m, &both(), t);
@@ -4615,5 +4865,277 @@ mod tests {
         let (msg, _) = app.model.notice.clone().unwrap();
         assert_eq!(msg, "無法播放：登入已失效，已停止播放。");
         assert!(!starting(&app));
+    }
+
+    // ---- M2: search in every service ----
+
+    /// The search page of a window with both services, `term` typed and its debounce over.
+    fn searched(term: &str) -> (Model, Instant) {
+        let t = Instant::now();
+        let mut m = Model::new(&[ServiceId::Netflix, ServiceId::Disney], t);
+        settle_all(&mut m, &both(), t);
+        m.open_search(t);
+        m.search.cols = 5;
+        m.search_edit(term.into(), t);
+        m.tick(t + DEBOUNCE);
+        (m, t + DEBOUNCE)
+    }
+
+    fn group_titles(m: &Model, g: usize) -> Vec<String> {
+        m.search.groups[g].results.iter().map(|t| t.title.clone()).collect()
+    }
+
+    /// REQ-MSV-010, 012: one job per service, results grouped in the home section order, the
+    /// same title kept once in each group; logs with service, count and time, never the term.
+    #[test]
+    fn search_groups_by_service() {
+        let (mut m, t) = searched("海風少年 1");
+        let jobs: Vec<Job> = m.out.iter().map(|(j, _)| j.clone()).collect();
+        let term = "海風少年 1".to_string();
+        assert_eq!(jobs, [Job::Search { service: ServiceId::Netflix, term: term.clone() }, Job::Search { service: ServiceId::Disney, term }]);
+        assert_ne!(jobs[0].lane(), jobs[1].lane(), "one lane per service");
+        assert!(m.search.groups.iter().all(|g| g.load == Load::Loading));
+        settle_all(&mut m, &both(), t);
+        let order: Vec<ServiceId> = m.search.groups.iter().map(|g| g.service).collect();
+        assert_eq!(order, [ServiceId::Netflix, ServiceId::Disney]);
+        for g in 0..2 {
+            assert_eq!(m.search.groups[g].load, Load::Ready);
+            assert_eq!(group_titles(&m, g).iter().filter(|x| *x == "海風少年 1").count(), 1, "group {g}");
+        }
+        assert_eq!(m.search.result((1, 0)).map(|(s, t)| (s, t.title)), Some((ServiceId::Disney, "海風少年 1".into())));
+        for svc in ["netflix", "disney"] {
+            assert!(m.logs.iter().any(|l| l.contains(&format!("page=search ready service={svc} ms=")) && l.contains("count=")), "{svc}");
+        }
+        assert!(m.logs.iter().any(|l| l.contains("search send term_len=6 services=netflix,disney")));
+        assert!(!m.logs.iter().any(|l| l.contains("海風少年")), "term not logged");
+    }
+
+    /// REQ-MSV-010: the result of one service shows while the other is still searching.
+    #[test]
+    fn search_group_shows_alone() {
+        let (mut m, t) = searched("Harbor");
+        let srcs = both();
+        let (job, pgen) = m.out.remove(1);
+        assert_eq!(job.service(), ServiceId::Disney);
+        let reply = run_job(srcs[&ServiceId::Disney].as_ref(), &job);
+        m.apply(Done { job, pgen, reply }, t);
+        assert_eq!(m.search.groups[0].load, Load::Loading);
+        assert_eq!(m.search.groups[1].load, Load::Ready);
+        assert_eq!(group_titles(&m, 1), ["Harbor Lights"]);
+        let lines: Vec<SLine> = search_lines(&m.search, 0.0).into_iter().map(|(l, _)| l).collect();
+        assert_eq!(lines, [SLine::Title(0), SLine::Status(0), SLine::Title(1), SLine::Row(1, 0)]);
+    }
+
+    /// A reply for an older term is dropped per service, even when the other service already
+    /// answered the new term.
+    #[test]
+    fn search_stale_term_dropped_per_service() {
+        let (mut m, t) = searched("Harbor");
+        let old = std::mem::take(&mut m.out);
+        m.search_edit("山城".into(), t);
+        m.tick(t + DEBOUNCE);
+        let srcs = both();
+        settle_all(&mut m, &srcs, t);
+        let now: Vec<Vec<String>> = (0..2).map(|g| group_titles(&m, g)).collect();
+        for (job, pgen) in old {
+            let reply = run_job(srcs[&job.service()].as_ref(), &job);
+            m.apply(Done { job, pgen, reply }, t);
+        }
+        assert_eq!((0..2).map(|g| group_titles(&m, g)).collect::<Vec<_>>(), now);
+        assert!(group_titles(&m, 1).iter().all(|x| x.contains("山城")));
+        assert_eq!(m.logs.iter().filter(|l| l.contains("drop stale Search")).count(), 2);
+        // A reply of the right generation but another term (cannot happen through `send`) is dropped too.
+        let pgen = m.generation((Slot::Search, Some(ServiceId::Disney)));
+        m.apply(Done { job: Job::Search { service: ServiceId::Disney, term: "x".into() }, pgen, reply: Reply::Search(Err(CatalogError::Network)) }, t);
+        assert_eq!(m.search.groups[1].load, Load::Ready);
+        // Leaving the page drops every reply in flight.
+        m.search_edit("Harbor".into(), t);
+        m.tick(t + DEBOUNCE * 2);
+        let late = std::mem::take(&mut m.out);
+        m.back(t);
+        m.open_search(t);
+        for (job, pgen) in late {
+            let reply = run_job(srcs[&job.service()].as_ref(), &job);
+            m.apply(Done { job, pgen, reply }, t);
+        }
+        assert!(m.search.groups.is_empty());
+    }
+
+    fn fail_search(mut f: FakeSource) -> Arc<dyn Source> {
+        f.fail.push(FakeFail::parse("search:0:3600").unwrap());
+        Arc::new(f)
+    }
+
+    /// REQ-MSV-011: one service fails, the other shows its results; Enter opens a result, `F5`
+    /// (`any_failed`, `retry`) asks only the failed service again, and the group then fills.
+    #[test]
+    fn search_one_service_fails_then_retry() {
+        for failing in [ServiceId::Disney, ServiceId::Netflix] {
+            let ok = if failing == ServiceId::Disney { ServiceId::Netflix } else { ServiceId::Disney };
+            let mut srcs = both();
+            srcs.insert(failing, fail_search(if failing == ServiceId::Disney { disney_fake() } else { fake() }));
+            let (mut m, t) = searched("海風少年 1");
+            settle_all(&mut m, &srcs, t);
+            let (gf, go) = if failing == ServiceId::Netflix { (0, 1) } else { (1, 0) };
+            assert!(matches!(m.search.groups[gf].load, Load::Failed(_)), "{failing:?}");
+            assert_eq!(m.search.groups[go].load, Load::Ready);
+            assert!(!group_titles(&m, go).is_empty());
+            assert!(m.logs.iter().any(|l| l.starts_with("[browse]") && l.contains(&format!("error page=search service={} ms=", failing.name()))));
+            assert!(m.any_failed());
+            assert!(!m.failed(), "results to open: Enter opens, F5 retries");
+            m.enter(t);
+            assert_eq!(m.search.focus, Some((go, 0)));
+            // Retry: only the failed service, the other group keeps its results.
+            m.retry("F5", t);
+            let jobs: Vec<ServiceId> = m.out.iter().map(|(j, _)| j.service()).collect();
+            assert_eq!(jobs, [failing]);
+            assert_eq!(m.search.groups[gf].load, Load::Loading);
+            assert_eq!(m.search.focus, Some((go, 0)), "focus stays");
+            // Still failing: failed again. Then the failure ends: the retry fills the group.
+            settle_all(&mut m, &srcs, t);
+            assert!(matches!(m.search.groups[gf].load, Load::Failed(_)));
+            srcs = both();
+            m.retry("F5", t);
+            settle_all(&mut m, &srcs, t);
+            assert_eq!(m.search.groups[gf].load, Load::Ready);
+            assert_eq!(group_titles(&m, gf).iter().filter(|x| *x == "海風少年 1").count(), 1);
+            assert!(!m.any_failed());
+            assert!(m.logs.iter().any(|l| l.contains("retry page=search via=F5")));
+            assert_eq!(m.search.result((go, 0)).map(|(s, _)| s), Some(ok));
+        }
+        // Both fail: nothing to open, Enter retries both.
+        let srcs = Sources::from([(ServiceId::Netflix, fail_search(fake())), (ServiceId::Disney, fail_search(disney_fake()))]);
+        let (mut m, t) = searched("海風少年 1");
+        settle_all(&mut m, &srcs, t);
+        assert!(m.failed());
+        m.enter(t);
+        assert_eq!(m.out.len(), 2);
+    }
+
+    /// Arrow keys go across the groups; up from the first row goes back to the text field.
+    #[test]
+    fn search_focus_across_groups() {
+        let (mut m, t) = searched("海風少年 1");
+        settle_all(&mut m, &both(), t);
+        assert_eq!((group_titles(&m, 0).len(), group_titles(&m, 1).len()), (2, 1));
+        // Two columns: the Netflix group is one row of 2, the Disney+ group one row of 1.
+        m.search.cols = 2;
+        m.move_focus(Dir::Down, t);
+        assert_eq!(m.search.focus, Some((0, 0)));
+        m.move_focus(Dir::Right, t);
+        assert_eq!(m.search.focus, Some((0, 1)));
+        m.move_focus(Dir::Right, t);
+        assert_eq!(m.search.focus, Some((0, 1)), "end of the row");
+        m.move_focus(Dir::Down, t);
+        assert_eq!(m.search.focus, Some((1, 0)), "column 1 clamps to the one Disney+ result");
+        m.move_focus(Dir::Down, t);
+        assert_eq!(m.search.focus, Some((1, 0)), "nothing below");
+        m.move_focus(Dir::Up, t);
+        assert_eq!(m.search.focus, Some((0, 0)), "same column in the last row above");
+        m.move_focus(Dir::Up, t);
+        assert_eq!(m.search.focus, None, "the text field");
+        assert!(m.logs.iter().any(|l| l.contains("focus page=search service=disney row=0 col=0")));
+        assert!(m.logs.iter().any(|l| l.ends_with("focus page=search field")));
+        // One column: down goes row by row, then on to the next group.
+        m.search.cols = 1;
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            m.move_focus(Dir::Down, t);
+            seen.push(m.search.focus.unwrap());
+        }
+        assert_eq!(seen, [(0, 0), (0, 1), (1, 0), (1, 0)]);
+        m.move_focus(Dir::Up, t);
+        assert_eq!(m.search.focus, Some((0, 1)), "last row of the group above");
+        // Enter opens the focused result with its service.
+        m.move_focus(Dir::Down, t);
+        m.enter(t);
+        assert_eq!(m.page(), PageKind::Details);
+        assert_eq!(m.details.as_ref().unwrap().key.service, ServiceId::Disney);
+        // Enter in the text field focuses the first result.
+        m.back(t);
+        m.open_search(t);
+        m.search_edit("Harbor".into(), t);
+        m.tick(t + DEBOUNCE);
+        settle_all(&mut m, &both(), t);
+        m.enter(t);
+        assert_eq!(m.search.focus, Some((0, 0)));
+    }
+
+    /// Scrolling up to a group shows its title line too.
+    #[test]
+    fn search_scroll_keeps_group_title() {
+        let (mut m, t) = searched("海風少年 1");
+        settle_all(&mut m, &both(), t);
+        m.search.cols = 1;
+        let all = search_all(&m.search);
+        assert_eq!(all, [SLine::Title(0), SLine::Row(0, 0), SLine::Row(0, 1), SLine::Title(1), SLine::Row(1, 0)]);
+        for _ in 0..3 {
+            m.move_focus(Dir::Down, t);
+        }
+        assert_eq!(m.search.focus, Some((1, 0)));
+        // The renderer scrolled down to the Disney+ row.
+        m.search.top = 4;
+        m.move_focus(Dir::Up, t);
+        assert_eq!(search_lines(&m.search, 0.0)[0].0, SLine::Row(0, 1), "the row above, no title between");
+        m.move_focus(Dir::Up, t);
+        assert_eq!(search_lines(&m.search, 0.0)[0].0, SLine::Title(0), "first row: its group title shows too");
+        let ys: Vec<f32> = search_lines(&m.search, 10.0).iter().map(|(_, y)| *y).collect();
+        assert_eq!(ys[..3], [10.0, 10.0 + SECTION_H, 10.0 + SECTION_H + SEARCH_ROW_H]);
+    }
+
+    /// N2 (REQ-UX-050): a failed home section can be retried by key while the other section
+    /// has rows (`any_failed` is the F5 condition; Enter still opens a title).
+    #[test]
+    fn home_failed_section_retry_by_key() {
+        let mut f = fake();
+        f.fail.push(FakeFail::parse("home:0:3600").unwrap());
+        let srcs = Sources::from([(ServiceId::Netflix, Arc::new(f) as Arc<dyn Source>), (ServiceId::Disney, Arc::new(disney_fake()) as Arc<dyn Source>)]);
+        let t = Instant::now();
+        let mut m = Model::new(&[ServiceId::Netflix, ServiceId::Disney], t);
+        settle_all(&mut m, &srcs, t);
+        assert!(!m.failed() && m.any_failed());
+        m.retry("F5", t);
+        settle_all(&mut m, &both(), t);
+        assert!(m.home.sections.iter().all(|s| s.load == Load::Ready));
+        assert!(!m.any_failed());
+    }
+
+    /// N5: the Disney+ fake has failure windows too: `disney.<op>` in `--fake-fail` and in
+    /// `config.json`; an op without a service stays the Netflix fake's.
+    #[test]
+    fn disney_fake_fail_windows() {
+        let all: Vec<FakeFail> = ["home:0:1", "disney.search:0:60", "netflix.row:2:3"].iter().map(|s| FakeFail::parse(s).unwrap()).collect();
+        let ops = |s| FakeFail::of(&all, s).into_iter().map(|f| f.op).collect::<Vec<_>>();
+        assert_eq!(ops(ServiceId::Netflix), ["home", "row"]);
+        assert_eq!(ops(ServiceId::Disney), ["search"]);
+        assert!(FakeFail::parse("hulu.search:0:1").is_err());
+        let mut d = disney_fake();
+        d.fail = FakeFail::of(&all, ServiceId::Disney);
+        assert_eq!(d.search("Harbor", 0), Err(CatalogError::Network));
+        assert!(d.home(1, 1).is_ok());
+        // config.json
+        let dir = std::env::temp_dir().join(format!("nfm2-config-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for n in ["titles.json", "home.json", "disney-titles.json", FAKE_DISNEY_HOME] {
+            std::fs::copy(fixtures().join(n), dir.join(n)).unwrap();
+        }
+        std::fs::write(dir.join("config.json"), r#"{"delay_ms": 7, "fail": [{"op": "disney.search", "from_s": 0, "to_s": 60}, {"op": "home", "from_s": 0, "to_s": 1}]}"#).unwrap();
+        let n = FakeSource::load(&dir).unwrap();
+        let d = FakeSource::load_disney(&dir).unwrap().unwrap();
+        assert_eq!(n.fail, vec![FakeFail { op: "home".into(), from: Duration::ZERO, to: Duration::from_secs(1) }]);
+        assert_eq!(d.fail, vec![FakeFail { op: "search".into(), from: Duration::ZERO, to: Duration::from_secs(60) }]);
+        assert_eq!((n.delay, d.delay), (Duration::from_millis(7), Duration::ZERO), "delay_ms is the Netflix fake's");
+        std::fs::write(dir.join("config.json"), r#"{"fail": [{"op": "hulu.home", "from_s": 0, "to_s": 1}]}"#).unwrap();
+        assert!(FakeSource::load(&dir).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `inject` passes every request on outside an injection window (this test process never
+    /// calls `netinject::init`; the window itself is tested in `netinject`).
+    #[test]
+    fn inject_passes_through() {
+        let src = inject(ServiceId::Disney, Arc::new(disney_fake()));
+        assert_eq!(src.search("Harbor", 0).unwrap().items.len(), 1);
+        assert!(src.home(HOME_ROWS, PER_ROW).is_ok());
     }
 }

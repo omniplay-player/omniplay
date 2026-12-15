@@ -9,7 +9,8 @@ Player names: omniplay, omniplay-rc and the compatibility shells nfview, nfview-
     play.rs parse_target reads it) is sure and is no netflix.com or disneyplus.com host (public test
     content: no license); `xargs ... play`. The lease is per service (M4, `target_services`): a
     Netflix target the Netflix lease, a Disney+ target the Disney+ lease
-    (`nflease.py run --service disney`), a target of unknown service the lease of either (DEF-HOOK-SVC).
+    (`nflease.py run --service disney`); a target of unknown service (a variable, `xargs ... play`, an
+    unclear URL) is refused under every lease (DEF-HOOK-SVC).
   - window only (tools/headless.sh of the main tree needed): `--fake`, `play --fake`,
     test-video, test-play, test-audio, test-subs-render.
   - nothing: help, login, catalog and the other commands.
@@ -160,7 +161,7 @@ def invocation(toks, strict=False):
 
 UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 SERVICES = ("netflix", "disney")
-ANY = "any"  # service unknown: the lease of either service (`nflease.py run --service S`) covers it
+ANY = "any"  # service unknown: refused under any lease (DEF-HOOK-SVC, lead decision 2 revised)
 SERVICE_DOMAIN = {"netflix": "netflix.com", "disney": "disneyplus.com"}
 
 
@@ -169,13 +170,21 @@ def url_clean(arg):
     return re.sub(r"[\t\n\r]", "", arg.strip("".join(map(chr, range(33)))))
 
 
+def has_scheme(arg):
+    """play.rs scheme_len: the text before the first `://` is a scheme (a letter, then letters,
+    digits, `+`, `-`, `.`)."""
+    i = arg.find("://")
+    return i > 0 and re.fullmatch(r"[A-Za-z][A-Za-z0-9+.-]*", arg[:i]) is not None
+
+
 def url_host(arg):
-    """Host of an http(s) URL as the `url` crate reads it (play.rs parse_target: `<scheme>://`
-    required here), percent-decoded, lowercase, without a trailing dot; or None when it is not sure:
-    other scheme, no scheme, a bad %, a byte outside [a-z0-9._-] (IDNA, shell words like $X, `{a,b}`),
-    an IP address (also WHATWG IPv4 forms: last label a number), an empty host."""
-    if not re.match(r"[A-Za-z][A-Za-z0-9+.-]*://", arg):
-        return None
+    """Host of an http(s) URL as the `url` crate reads it in play.rs parse_target (no `<scheme>://`
+    at the start: `https://` is put in front), percent-decoded, lowercase, without a trailing dot;
+    or None when it is not sure: other scheme, a bad %, a byte outside [a-z0-9._-] (non-ASCII: no
+    IDNA mapping here; shell words like $X, `{a,b}`), an IP address (also WHATWG IPv4 forms: last
+    label a number), an empty host."""
+    if not has_scheme(arg):
+        arg = "https://" + arg
     try:
         u = urllib.parse.urlsplit(arg.replace("\\", "/"))  # WHATWG: \ is / in http(s) URLs
         if u.scheme not in ("http", "https") or u.netloc.startswith("["):
@@ -196,10 +205,12 @@ def target_services(target):
     default; the rules follow play.rs `parse_target`, `url_clean` and disney_play.rs `parse_id`
     (change them together). On the argument after url_clean:
       - a number: netflix. `entity-<UUID>` or a bare UUID: disney.
-      - an http(s) URL with a sure host (`url_host`): netflix.com or a subdomain: netflix;
-        disneyplus.com or a subdomain: disney; any other host: none (no license of these 2).
-      - anything else (no scheme, other scheme, bad %, IP, empty host, $ID, ...): ANY.
-    Stricter, as in M4: "netflix.com" / "disneyplus.com" anywhere in it also asks for that lease."""
+      - a sure host (`url_host`, also without a scheme: `https://` in front, as parse_target):
+        netflix.com or a subdomain: netflix; disneyplus.com or a subdomain: disney; any other
+        host: none (no license of these 2) only with `http(s)://` written in the argument, else ANY.
+      - anything else (other scheme, bad %, non-ASCII host, IP, empty host, $ID, $(...), ...): ANY.
+    Stricter, as in M4: "netflix.com" / "disneyplus.com" anywhere in it also asks for that lease.
+    ANY is refused under every lease (`uncovered`)."""
     t = url_clean(target)
     low = t.lower()
     if re.fullmatch(r"\d+", t):
@@ -208,15 +219,16 @@ def target_services(target):
         need = {"disney"}
     else:
         host = url_host(t)
-        need = {ANY} if host is None else {
-            s for s, d in SERVICE_DOMAIN.items() if host == d or host.endswith("." + d)}
-    need |= {s for s, d in SERVICE_DOMAIN.items() if d in low}
-    return need - {ANY} if need - {ANY} else need
+        need = {s for s, d in SERVICE_DOMAIN.items() if host and (host == d or host.endswith("." + d))}
+        if host is None or not (need or has_scheme(t)):
+            need.add(ANY)
+    return need | {s for s, d in SERVICE_DOMAIN.items() if d in low}
 
 
 def uncovered(need, held):
-    """Leases of `need` that the leases `held` (`nflease.py run --service S`) do not cover."""
-    return need - held - ({ANY} if held & set(SERVICES) else set())
+    """Leases of `need` that the leases `held` (`nflease.py run --service S`) do not cover. Only a
+    real service counts (`--service any` is no lease); ANY is never covered."""
+    return need - (held & set(SERVICES))
 
 
 def options(args, known):
@@ -258,8 +270,8 @@ def classify(args, xargs=False):
         targets, ok = options(rest, PLAY_OPTS)
         if "--fake" in rest:
             return True, NONE
-        if xargs and ok and not targets:  # xargs adds the target
-            return True, NETFLIX
+        if xargs and ok and not targets:  # xargs adds the target from stdin: the hook cannot see it
+            return True, frozenset({ANY})
         if not ok or not targets or targets[0].startswith("<"):  # usage error or a <placeholder>
             return False, NONE
         return True, frozenset(target_services(targets[0]))
@@ -378,10 +390,8 @@ LEASE_MSG = {
         f"{root}/tools/nflease.py run --service disney -- {root}/tools/headless.sh omniplay play <entity-id> 執行；"
         f"播完執行 {root}/tools/nflease.py return --service disney。Netflix 的租約不能用來播 Disney+。"),
     ANY: lambda root: (
-        "無法判斷服務，請用 `nflease.py run --service <netflix|disney>`。播放目標要照 play.rs parse_target 的規則"
-        "判斷：數字 id、entity-<UUID>，或含 http(s):// 且 host 明確的網址（不用 $變數、IP、百分比編碼錯誤的 host）。"
-        "先向 lead 申請該服務的租約，收到核准後用 "
-        f"{root}/tools/nflease.py run --service <netflix|disney> -- {root}/tools/headless.sh omniplay play <目標> 執行。"),
+        "無法判斷播放目標的服務。目標請寫成字面的 id 或網址（Netflix 的數字 id 或網址、Disney+ 的 `entity-<UUID>` 或網址），"
+        "不要用變數或指令代換。持有任何服務的租約也不放行。"),
 }
 
 
@@ -392,7 +402,7 @@ def decide(cmd, cwd, root):
     ow, ol = old_rules(cmd)
     window, lease = window or ow, lease | ({"netflix"} if ol else set())
     if lease:
-        return "lease", "".join(LEASE_MSG[s](root) for s in (*SERVICES, ANY) if s in lease)
+        return "lease", "".join(LEASE_MSG[s](root) for s in (ANY, *SERVICES) if s in lease)
     ok = root + "/tools/headless.sh" in cmd or (os.path.realpath(cwd or "") == root and "tools/headless.sh" in cmd)
     if not window or ok:
         return None

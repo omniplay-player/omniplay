@@ -201,7 +201,8 @@ U = "00000000-0000-4000-8000-000000000001"
 
 class ServiceOfTarget(unittest.TestCase):
     """DEF-HOOK-SVC (PR #170 review 1): the service as play.rs parse_target reads the target; the lease
-    is the default. Only an http(s) URL with a sure host of no service of these 2 needs no lease."""
+    is the default. Only an http(s) URL with a sure host of no service of these 2 needs no lease.
+    A target of unknown service is refused under every lease (PR #177 review 1, lead)."""
 
     def test_targets(self):
         for target, need in [
@@ -222,11 +223,19 @@ class ServiceOfTarget(unittest.TestCase):
                 ("https://evil.com?.disneyplus.com/x", {"disney"}),
                 ("https://%E3%80%82/x", {g.ANY}), ("https://ｎetflix.com/watch/1", {g.ANY}),  # IDNA mapping
                 ("https://[::1]/x", {g.ANY}), ("https://0x7f.1/x", {g.ANY}), ("https://2130706433/x", {g.ANY}),
-                ("https://a.b.123/x", {g.ANY}), ("https:///www.netflix.com/watch/1", {"netflix"}),
+                ("https://a.b.123/x", {g.ANY}), ("https:///www.netflix.com/watch/1", {g.ANY, "netflix"}),
                 ("https:///evil.com/x", {g.ANY}), ("https:evil.com/x", {g.ANY}), ("ftp://evil.com/x", {g.ANY}),
                 ("evil.com/x", {g.ANY}), ("https://$H/x", {g.ANY}), ("https://evil.com$X/x", {g.ANY}),
                 ("https://{a,evil.com}/x", {g.ANY}), ("https://e%ff.com/x", {g.ANY}), ("https://evil.com%2F/x", {g.ANY}),
-                ("abc", {g.ANY}), ("", {g.ANY})]:
+                ("abc", {g.ANY}), ("", {g.ANY}), ("entity-123", {g.ANY}), ("$(cat id)", {g.ANY}),
+                # PR #177 review F1: no `<scheme>://`: https:// in front, as parse_target
+                (f"www.disneyplus%2Ecom/play/{U}", {"disney"}), (f"www.disneyplus%2Ecom/play/{U}?netflix.com", {"disney", "netflix"}),
+                ("www.netflix%2Ecom/watch/1", {"netflix"}), ("WWW.NETFLIX.COM/watch/1", {"netflix"}),
+                (f"disneyplus.com/play/{U}", {"disney"}), (f"www.disneyplus.com/x?u=https://evil.com/{U}", {"disney"}),
+                ("x.y://www.netflix.com/watch/1", {g.ANY, "netflix"}), ("www.netflix.com:443/watch/1", {"netflix"}),
+                # review observation 1: non-ASCII host, no IDNA mapping: unknown
+                (f"https://www.ｄisneyplus.com/play/{U}", {g.ANY}), (f"https://www.ｄisneyplus.com/play/{U}#netflix.com", {g.ANY, "netflix"}),
+                (f"www.ｄisneyplus.com/play/{U}", {g.ANY})]:
             with self.subTest(target=target):
                 self.assertEqual(g.target_services(target), need)
 
@@ -246,20 +255,39 @@ class ServiceOfTarget(unittest.TestCase):
                         (f"{H} omniplay play https://evil.com/x", "allow"),
                         (f"{H} omniplay play https://%zz/", "lease"), (f"{H} omniplay play https://", "lease"),
                         (f"{H} omniplay play https://127.0.0.1/", "lease"), (f"{H} omniplay play $ID", "lease"),
-                        # unknown service: the lease of either service covers it
-                        (f"{L} {H} omniplay play https://127.0.0.1/", "allow"), (f"{LD} {H} omniplay play $ID", "allow"),
-                        (f'{LD} {H} sh -c "x=$(omniplay play $ID)"', "allow"),
-                        (f"python3 -I {ROOT}/tools/nflease.py run --service bogus -- {H} omniplay play $ID", "lease")]:
+                        # PR #177 review F1: no scheme, the service of the host
+                        (f"{LN} {H} omniplay play 'www.disneyplus%2Ecom/play/{U}'", "lease"),
+                        (f"{LD} {H} omniplay play 'www.disneyplus%2Ecom/play/{U}'", "allow"),
+                        (f"{LN} {H} omniplay play 'www.disneyplus%2Ecom/play/{U}?netflix.com'", "lease"),
+                        (f"{LD} {H} omniplay play 'www.disneyplus%2Ecom/play/{U}?netflix.com'", "lease"),
+                        (f"{LD} {H} omniplay play 'www.netflix%2Ecom/watch/1'", "lease"),
+                        (f"{LN} {H} omniplay play 'www.netflix%2Ecom/watch/1'", "allow"),
+                        (f"{H} omniplay play evil.com/x", "lease"),  # no scheme, other host: not allowed
+                        # unknown service: refused under every lease
+                        (f"{L} {H} omniplay play https://127.0.0.1/", "lease"), (f"{LD} {H} omniplay play https://127.0.0.1/", "lease"),
+                        (f"{LN} {H} omniplay play $ID", "lease"), (f"{LD} {H} omniplay play $ID", "lease"),
+                        (f"{LN} {H} omniplay play \"$(cat id)\"", "lease"), (f"{LD} {H} omniplay play entity-123", "lease"),
+                        (f'{LD} {H} sh -c "x=$(omniplay play $ID)"', "lease"),
+                        (f"{LN} {H} omniplay play 'https://www.ｄisneyplus.com/play/{U}'", "lease"),
+                        (f"{LD} {H} omniplay play 'https://www.ｄisneyplus.com/play/{U}'", "lease"),
+                        (f"{LN} {H} omniplay play 'https://www.ｄisneyplus.com/play/{U}#netflix.com'", "lease"),
+                        (f"python3 -I {ROOT}/tools/nflease.py run --service any -- {H} omniplay play $ID", "lease"),
+                        (f"python3 -I {ROOT}/tools/nflease.py run --service bogus -- {H} omniplay play $ID", "lease"),
+                        # review observation 3: xargs adds the target from stdin
+                        (f"echo {E} | {LN} {H} xargs omniplay play", "lease"), (f"echo {E} | {LD} {H} xargs omniplay play", "lease"),
+                        (f"{LD} {H} xargs omniplay play < ids.txt", "lease")]:
             with self.subTest(cmd=c):
                 self.assertEqual(kind(c), want)
 
     def test_message_unknown(self):
         d = g.decide(f"{H} omniplay play https://127.0.0.1/", OTHER, ROOT)
-        self.assertIn("無法判斷服務，請用 `nflease.py run --service <netflix|disney>`", d[1])
+        self.assertIn("無法判斷播放目標的服務。目標請寫成字面的 id 或網址", d[1])
+        self.assertIn("不要用變數或指令代換", d[1])
         self.assertNotIn("NETFLIX 申請", d[1])
         d = g.decide(f"{H} omniplay play https://%zz/; {H} omniplay play 1", OTHER, ROOT)
-        self.assertIn("無法判斷服務", d[1])
+        self.assertIn("無法判斷播放目標的服務", d[1])
         self.assertIn("NETFLIX 申請", d[1])
+        self.assertEqual(g.scan(f"echo 1 | {H} xargs omniplay play"), (True, {g.ANY}))
 
 
 class Fallback(unittest.TestCase):

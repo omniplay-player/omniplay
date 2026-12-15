@@ -19,6 +19,7 @@
 
 use crate::browse::Starter;
 use crate::engine::{Engine, Stopper, View};
+pub use crate::player_bar::BarTitle;
 use crate::player_bar::{back_rect, bar_rect, fmt_time, ACCENT, TRACK_BG};
 use crate::player_menu::{Menu, MenuKind};
 use crate::playreport::{PlayReport, Snapshot};
@@ -26,9 +27,11 @@ use crate::subs;
 use crate::subs_render;
 use crate::video_out::VideoOut;
 use anyhow::{anyhow, Result};
-use eframe::egui::{self, Color32, Event, FontId, Id, Key, Modifiers, Pos2, Rect, Sense, Stroke, Vec2};
+use eframe::egui::{self, Color32, Event, FontId, Id, Key, LayerId, Modifiers, Pos2, Rect, Sense, Stroke, Vec2};
+use eframe::egui::emath::TSTransform;
+use eframe::egui::layers::ShapeIdx;
 use eframe::egui_wgpu::{self, wgpu};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
@@ -46,8 +49,9 @@ const GEOMETRY_LOG: Duration = Duration::from_secs(3);
 const SETTLE: Duration = Duration::from_millis(250);
 /// Volume step of the up and down keys, in percent.
 const VOLUME_STEP: i32 = 10;
-/// Seek step of the left and right keys, in seconds (REQ-PLAY-021).
-const SEEK_STEP: f64 = 10.0;
+/// Seek step of the left and right keys and of the 10 s buttons, in seconds (REQ-PLAY-021,
+/// REQ-UX-021).
+pub(crate) const SEEK_STEP: f64 = 10.0;
 /// Message on the video while the engine is paused on a network error (REQ-PLAY-082).
 const NET_MSG: &str = "網路中斷，按播放鍵重試";
 /// The default subtitle track's menu neighbours are downloaded in the background after this
@@ -60,6 +64,8 @@ const NOTICE_FOR: Duration = Duration::from_secs(3);
 /// The loading notice of a picked subtitle track stays until the download ends, at most this
 /// long; then the pick counts as failed (G7-SUBS-FIX).
 const LOADING_MAX: Duration = Duration::from_secs(30);
+/// Room between the lowest subtitle row and the top of the shown control bar (REQ-UX-026).
+const SUB_BAR_GAP: f32 = 8.0;
 /// Largest subtitle file read from disk (`SubSrc::File`).
 pub const SUB_FILE_MAX: u64 = 10 << 20;
 
@@ -82,7 +88,10 @@ pub struct SubSource {
 }
 
 pub struct Config {
+    /// Window title.
     pub title: String,
+    /// Title and episode shown in the control bar (REQ-UX-020).
+    pub bar_title: BarTitle,
     /// Subtitle menu entries known at start (for example local files), in menu order
     /// (after "關閉" and after the `subs_later` entries).
     pub subs: Vec<SubSource>,
@@ -343,8 +352,12 @@ pub struct Player {
     swallow_click: bool,
     pub(crate) layout_log: bool,
     pub(crate) last_layout: String,
+    /// Control bar text (`Config::bar_title`).
+    pub(crate) bar_text: String,
     /// Test actions from `NFVIEW_UI_SCRIPT`, in time order (time since start).
-    script: std::collections::VecDeque<(Duration, String)>,
+    script: VecDeque<(Duration, String)>,
+    /// Pointer events of `move=` and `tap=` actions, one group per frame (`raw_input`).
+    inject: VecDeque<Vec<Event>>,
     clock_seen: bool,
     /// Progress bar drag in progress: the time shown (seek on release).
     pub(crate) drag: Option<f64>,
@@ -428,6 +441,8 @@ impl Player {
             swallow_click: false,
             layout_log: std::env::var("NFVIEW_UI_LAYOUT").is_ok_and(|v| v == "1"),
             last_layout: String::new(),
+            bar_text: cfg.bar_title.text(),
+            inject: VecDeque::new(),
             script: if embedded { Default::default() } else { parse_script(&std::env::var("NFVIEW_UI_SCRIPT").unwrap_or_default()) },
             clock_seen: false,
             drag: None,
@@ -452,6 +467,7 @@ impl Player {
         }
         p.log_sub_menu();
         eprintln!("[ui] audio menu: {}", p.title_audio.join(" "));
+        eprintln!("[ui] bar title: {}", if p.bar_text.is_empty() { "(none)" } else { &p.bar_text });
         p.add_subs(0);
         p
     }
@@ -643,7 +659,7 @@ impl Player {
         eprintln!("[ui] t={:.3} seek via={via} target={target:.3} from={from:.3}", self.secs(Instant::now()));
     }
 
-    fn step_seek(&mut self, d: f64, via: &str) {
+    pub(crate) fn step_seek(&mut self, d: f64, via: &str) {
         let pos = self.view.position().unwrap_or(0.0);
         self.seek_to(pos + d, via);
     }
@@ -896,6 +912,7 @@ impl Player {
                 "menu" => match arg {
                     "subs" => self.open_menu(MenuKind::Subs),
                     "audio" => self.open_menu(MenuKind::Audio),
+                    "panel" => self.toggle_panel("script"),
                     _ => eprintln!("[ui] script: unknown menu {arg}"),
                 },
                 "seek" => match arg.parse::<f64>() {
@@ -909,6 +926,11 @@ impl Player {
                 "shot" => {
                     shot(&self.ctx, arg, self.test_content, "ui", self.t0);
                 }
+                "move" | "tap" => match point_arg(arg) {
+                    Some(pos) if verb == "move" => self.inject.push_back(vec![Event::PointerMoved(pos)]),
+                    Some(pos) => self.inject.extend(tap_events(pos)),
+                    None => eprintln!("[ui] script: bad point {arg}"),
+                },
                 "sub" if arg == "off" => self.menu_pick(MenuKind::Subs, 0, "script"),
                 "sub" => match self.order.iter().rposition(|&i| self.subs[i].lang == arg) {
                     Some(k) => self.menu_pick(MenuKind::Subs, k + 1, "script"),
@@ -920,44 +942,21 @@ impl Player {
     }
 
     /// Shortcuts (REQ-PLAY-070, 071). Keys are consumed before the widgets run, so a focused
-    /// slider or button does not act on them a second time.
+    /// slider or button does not act on them a second time. A key shows the control bar, as
+    /// a mouse movement does (REQ-UX-022, keyboard only: REQ-UX-051).
     fn keys(&mut self) {
         let pass_start = Instant::now();
         let pressed = |k: Key| self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k));
-        let keys = [Key::Space, Key::K, Key::ArrowUp, Key::ArrowDown, Key::ArrowLeft, Key::ArrowRight, Key::M, Key::F, Key::Escape, Key::C, Key::Q, Key::Enter];
+        let keys = [Key::Space, Key::K, Key::ArrowUp, Key::ArrowDown, Key::ArrowLeft, Key::ArrowRight, Key::M, Key::F, Key::Escape, Key::C, Key::Q, Key::Enter, Key::A];
         let hit: Vec<Key> = keys.into_iter().filter(|k| pressed(*k)).collect();
+        if !hit.is_empty() {
+            self.last_move = pass_start;
+        }
         let e123 = !hit.is_empty() && self.e123();
         for k in hit {
-            if let Some(m) = &mut self.menu {
-                // Menu open: arrows, space and enter only work the menu (REQ-PLAY-071).
-                let n = match m.kind {
-                    MenuKind::Subs => self.subs.len() + 1,
-                    MenuKind::Audio => self.title_audio.len(),
-                };
-                match k {
-                    Key::ArrowUp => {
-                        m.hi = m.hi.saturating_sub(1);
-                        continue;
-                    }
-                    Key::ArrowDown => {
-                        m.hi = (m.hi + 1).min(n.saturating_sub(1));
-                        continue;
-                    }
-                    Key::Space | Key::Enter => {
-                        let (kind, hi) = (m.kind, m.hi);
-                        self.menu_pick(kind, hi, "menu-key");
-                        continue;
-                    }
-                    Key::ArrowLeft | Key::ArrowRight => {
-                        eprintln!("[ui] t={:.3} key {} ignored (menu open)", self.secs(Instant::now()), k.name());
-                        continue;
-                    }
-                    Key::Escape if !self.fullscreen => {
-                        self.close_menu("Esc");
-                        continue;
-                    }
-                    _ => {}
-                }
+            // Panel open: arrows, space and enter only work the panel (`menu_key`).
+            if self.menu_key(k) {
+                continue;
             }
             match k {
                 Key::Space => self.toggle_pause("space", pass_start),
@@ -973,6 +972,7 @@ impl Player {
                 Key::Escape if e123 => self.leave_error("Esc"),
                 Key::Enter if e123 => self.press_retry("Enter"),
                 Key::C => self.toggle_subs("C"),
+                Key::A => self.toggle_panel("A"),
                 Key::Q if self.embedded => self.close("Q"),
                 Key::Q => {
                     eprintln!("[ui] t={:.3} quit via=Q", self.secs(Instant::now()));
@@ -1049,6 +1049,27 @@ impl Player {
     }
 
     // ---- drawing ----
+
+    /// Subtitles above the control bar (REQ-UX-026): the subtitle shapes painted on `layer`
+    /// since `start`, moved up as one block when the bar shows (`bar_top`), so the lowest row
+    /// ends `SUB_BAR_GAP` above the bar. Bar hidden: not moved, so they are where they were
+    /// before the bar showed. Gives the subtitle area after the move (None: nothing painted).
+    fn lift_subs(&self, layer: LayerId, start: ShapeIdx, bar_top: Option<f32>) -> Option<Rect> {
+        let ppp = self.ctx.pixels_per_point();
+        self.ctx.graphics_mut(|g| {
+            let list = g.entry(layer);
+            let end = list.next_idx();
+            let area = list.all_entries().skip(start.0).map(|c| c.shape.visual_bounding_rect()).filter(|r| r.is_positive()).fold(Rect::NOTHING, |a, r| a.union(r));
+            if !area.is_positive() {
+                return None;
+            }
+            let dy = bar_top.map_or(0.0, |top| sub_lift(area.bottom(), top, ppp));
+            if dy > 0.0 {
+                list.transform_range(start, end, TSTransform::from_translation(Vec2::new(0.0, -dy)));
+            }
+            Some(area.translate(Vec2::new(0.0, -dy)))
+        })
+    }
 
     /// Short message at the top of the video area.
     fn draw_notice(&self, ui: &egui::Ui, area: Rect, msg: &str) {
@@ -1145,6 +1166,10 @@ impl eframe::App for Standalone {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.0.update(ui, frame);
     }
+
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        self.0.raw_input(raw);
+    }
 }
 
 impl Player {
@@ -1157,6 +1182,15 @@ impl Player {
             Some(via) => PlayerState::Closed(via),
             None if self.retrying => PlayerState::Retry,
             None => PlayerState::Running,
+        }
+    }
+
+    /// `move=` and `tap=` input of the script (`run_script`): one group per frame, ahead of the
+    /// frame's own input. For the window's `raw_input_hook`.
+    pub fn raw_input(&mut self, raw: &mut egui::RawInput) {
+        if let Some(group) = self.inject.pop_front() {
+            raw.events.extend(group);
+            self.ctx.request_repaint();
         }
     }
 
@@ -1245,6 +1279,9 @@ impl Player {
             self.exit_after_error(now);
             return;
         }
+        let (show_bar, idle) = self.watch_bar(now);
+        let bar = bar_rect(area);
+        let mut sub_area = None;
         let vrect = self.video.video_rect(area);
         if let (Some(vr), Some(pos)) = (vrect, self.view.position()) {
             let mut cues: Vec<&subs::Cue> = Vec::new();
@@ -1260,7 +1297,10 @@ impl Player {
             if let Some(t) = &forced {
                 cues.extend(t.at(pos));
             }
+            let layer = ui.layer_id();
+            let start = self.ctx.graphics(|g| g.get(layer).map_or(ShapeIdx(0), |l| l.next_idx()));
             subs_render::paint_with(ui.painter(), vr, &cues, self.sub_bg_opacity);
+            sub_area = self.lift_subs(layer, start, show_bar.then_some(bar.top()));
         }
         if self.notice.as_ref().is_some_and(|(_, at)| now - *at >= NOTICE_FOR) {
             self.notice = None;
@@ -1274,8 +1314,6 @@ impl Player {
             self.draw_error(ui, NET_MSG);
         }
 
-        let (show_bar, idle) = self.watch_bar(now);
-        let bar = bar_rect(area);
         // Back button, top left (REQ-BRW-024): only in the browse window, shown with the bar.
         let back = self.embedded.then(|| back_rect(ui, area));
 
@@ -1309,11 +1347,13 @@ impl Player {
             self.toggle_pause("click", c);
         }
 
-        if show_bar {
-            self.draw_bar(ui, bar, back);
+        let rects = if show_bar {
+            Some(self.draw_bar(ui, bar, back))
         } else {
             self.drag = None;
-        }
+            None
+        };
+        self.log_layout(bar, rects.as_deref(), sub_area);
 
         // Repaint plan.
         let Some(mut wait) = t.wait else {
@@ -1591,6 +1631,12 @@ impl eframe::App for Retrying {
         self.wait_screen(ui, now);
     }
 
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if let Stage::Playing(p, _) = &mut self.stage {
+            p.raw_input(raw);
+        }
+    }
+
     /// The window closes: no engine may be left running.
     fn on_exit(&mut self) {
         self.end();
@@ -1749,12 +1795,15 @@ const SCRIPT_MAX_SECS: f64 = 86400.0;
 /// opened, in seconds, 0 to 86400). A malformed item is logged as `bad item` and skipped. Actions:
 /// - `key=<name>`: press a key (egui key name, any case: `space`, `k`, `c`, `m`, `f`, `q`,
 ///   `escape`, `arrowup`, `arrowdown`, `enter`, ...). Same handling as a real key.
-/// - `menu=subs` / `menu=audio`: open (or close) that menu, like its button.
+/// - `menu=subs` / `menu=audio`: open the audio and subtitle panel on that column (or close it,
+///   when it is open on that column). `menu=panel`: open or close it, like its button.
 /// - `sub=<lang>` / `sub=off`: pick that subtitle menu item (the last match), like a click.
 /// - `seek=<secs>`: seek there, like a click on the progress bar (logged `via=click`).
 /// - `track=<lang>`: pick that audio menu item, like a click (logged `via=script`).
 /// - `shot=<file.png>`: save the next frame as PNG (program-internal, not a desktop capture).
 ///   Public test content only (`shot`).
+/// - `move=<x>,<y>`: move the mouse there (points). `tap=<x>,<y>`: move there, press and release
+///   the left button, one step per frame. Real input events (the window's `raw_input_hook`).
 fn parse_script(s: &str) -> std::collections::VecDeque<(Duration, String)> {
     let mut v: Vec<(Duration, String)> = s
         .split(';')
@@ -1773,6 +1822,26 @@ fn parse_script(s: &str) -> std::collections::VecDeque<(Duration, String)> {
         .collect();
     v.sort_by_key(|(t, _)| *t);
     v.into()
+}
+
+/// Point of `move=` and `tap=`: `<x>,<y>`, two finite numbers.
+fn point_arg(arg: &str) -> Option<Pos2> {
+    let (x, y) = arg.split_once(',')?;
+    let (x, y): (f32, f32) = (x.trim().parse().ok()?, y.trim().parse().ok()?);
+    (x.is_finite() && y.is_finite()).then(|| Pos2::new(x, y))
+}
+
+/// The input of `tap=` at `pos`, one group per frame: move there (so the widgets under the
+/// mouse are known, and a hidden control bar shows), press, release.
+fn tap_events(pos: Pos2) -> [Vec<Event>; 3] {
+    let button = |pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    [vec![Event::PointerMoved(pos)], vec![button(true)], vec![button(false)]]
+}
+
+/// How far to move the subtitles up (points, whole pixels) so their bottom `bottom` ends
+/// `SUB_BAR_GAP` above the bar top `bar_top`; 0 when they are above it already (REQ-UX-026).
+fn sub_lift(bottom: f32, bar_top: f32, ppp: f32) -> f32 {
+    ((bottom - (bar_top - SUB_BAR_GAP)).max(0.0) * ppp).ceil() / ppp
 }
 
 /// X11, our request to enter fullscreen: the client area to restore after the exit and the
@@ -2155,6 +2224,29 @@ mod tests {
         assert_eq!(v, vec![(Duration::from_secs(3), "key=q".to_string())]);
         let v: Vec<(Duration, String)> = parse_script("86400:key=q;0:key=space").into();
         assert_eq!(v, vec![(Duration::ZERO, "key=space".to_string()), (Duration::from_secs(86400), "key=q".to_string())]);
+    }
+
+    #[test]
+    fn subtitles_lift_above_the_bar() {
+        // Bottom at 700, bar top at 656: up to 648 (gap 8).
+        assert_eq!(sub_lift(700.0, 656.0, 1.0), 52.0);
+        // Already above: no move.
+        assert_eq!(sub_lift(600.0, 656.0, 1.0), 0.0);
+        assert_eq!(sub_lift(648.0, 656.0, 1.0), 0.0);
+        // Whole pixels at 1.5 points per pixel: 0.3 pt is 0.45 px, one pixel.
+        assert!((sub_lift(648.3, 656.0, 1.5) - 1.0 / 1.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn script_points() {
+        assert_eq!(point_arg("10, 20.5"), Some(Pos2::new(10.0, 20.5)));
+        assert_eq!(point_arg("10"), None);
+        assert_eq!(point_arg("x,1"), None);
+        assert_eq!(point_arg("inf,1"), None);
+        let [m, p, r] = tap_events(Pos2::new(1.0, 2.0));
+        assert!(matches!(m[..], [Event::PointerMoved(q)] if q == Pos2::new(1.0, 2.0)));
+        assert!(matches!(p[..], [Event::PointerButton { pressed: true, .. }]));
+        assert!(matches!(r[..], [Event::PointerButton { pressed: false, .. }]));
     }
 
     #[test]

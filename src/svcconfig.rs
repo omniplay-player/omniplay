@@ -10,8 +10,9 @@
 use crate::service::{Profile, ServiceId};
 use serde_json::{Map, Value};
 use std::io::{self, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The content of `services.json`. `Debug` shows the keys only, not the values (profile ids).
 #[derive(Clone, Default, PartialEq)]
@@ -54,18 +55,28 @@ impl ServicesConfig {
     /// then rename it over `path`.
     pub fn save(&self, path: &Path) -> io::Result<()> {
         let dir = path.parent().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "services.json: no directory"))?;
-        std::fs::create_dir_all(dir)?;
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+        // An existing directory keeps its mode on create: set it.
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
-        let tmp = dir.join(".services.json.tmp");
-        let _ = std::fs::remove_file(&tmp);
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+        // One temporary file per process and call: two writers never share or delete one.
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let tmp = dir.join(format!(".services.json.{}.{}.tmp", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+        let r = Self::write_new(&tmp, &Value::Object(self.root.clone())).and_then(|()| std::fs::rename(&tmp, path));
+        if r.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        r?;
+        std::fs::File::open(dir)?.sync_all()
+    }
+
+    /// Create `tmp` (0600, must not exist), write `v`, flush to disk.
+    fn write_new(tmp: &Path, v: &Value) -> io::Result<()> {
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(tmp)?;
         f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-        let text = serde_json::to_string_pretty(&Value::Object(self.root.clone())).map_err(io::Error::other)?;
+        let text = serde_json::to_string_pretty(v).map_err(io::Error::other)?;
         f.write_all(text.as_bytes())?;
         f.write_all(b"\n")?;
-        f.sync_all()?;
-        drop(f);
-        std::fs::rename(&tmp, path)
+        f.sync_all()
     }
 
     /// The remembered profile id of `svc`.
@@ -135,7 +146,8 @@ mod tests {
         // Only the profile id: no name, no PIN, no other field.
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
         assert_eq!(v, serde_json::json!({"netflix": {"profile": IDS[1]}}));
-        assert!(!d.join("omniplay/.services.json.tmp").exists());
+        let names: Vec<_> = std::fs::read_dir(p.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("services.json")], "no temporary file left");
         // Overwrite: still 0600, the new id.
         let mut c2 = back;
         c2.set_profile(ServiceId::Netflix, IDS[2]);
@@ -161,6 +173,29 @@ mod tests {
             serde_json::json!({"version": 1, "netflix": {"enabled": false, "profile": IDS[0]}, "disney": {"enabled": true}})
         );
         assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn svcconfig_concurrent_saves_and_existing_dir_mode() {
+        let d = tmpdir("concurrent");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let p = d.join("services.json");
+        std::thread::scope(|s| {
+            for i in 0..8 {
+                let p = &p;
+                s.spawn(move || {
+                    let mut c = ServicesConfig::default();
+                    c.set_profile(ServiceId::Netflix, IDS[i % 3]);
+                    c.save(p).unwrap();
+                });
+            }
+        });
+        let id = ServicesConfig::load(&p).unwrap().profile(ServiceId::Netflix).unwrap().to_string();
+        assert!(IDS.contains(&id.as_str()));
+        assert_eq!(std::fs::metadata(&d).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1, "no temporary file left");
         std::fs::remove_dir_all(&d).unwrap();
     }
 

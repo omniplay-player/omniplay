@@ -157,7 +157,8 @@ class Services(unittest.TestCase):
         for target, need in [(DSN, {"disney"}), (E, {"disney"}), (E[7:], {"disney"}), (E.upper(), {"disney"}),
                              ("disneyplus.com/play/00000000-0000-4000-8000-0000000000AB", {"disney"}),
                              ("https://www.netflix.com/watch/80000000", {"netflix"}), ("81205851", {"netflix"}),
-                             ("$ID", {"netflix"}), ("entity-123", {"netflix"}),
+                             # DEF-HOOK-SVC: unknown service (was netflix in M4): either lease
+                             ("$ID", {g.ANY}), ("entity-123", {g.ANY}),
                              ("https://www.disneyplus.com/x#.netflix.com/watch/1", {"disney", "netflix"}),
                              ("https://storage.googleapis.com/shaka-demo-assets/sintel-widevine/dash.mpd", set())]:
             with self.subTest(target=target):
@@ -193,6 +194,72 @@ class Services(unittest.TestCase):
         d = g.decide(f"{H} omniplay play 'https://www.disneyplus.com/x#.netflix.com/watch/1'", OTHER, ROOT)
         self.assertIn("NETFLIX 申請", d[1])
         self.assertIn("--service disney", d[1])
+
+
+U = "00000000-0000-4000-8000-000000000001"
+
+
+class ServiceOfTarget(unittest.TestCase):
+    """DEF-HOOK-SVC (PR #170 review 1): the service as play.rs parse_target reads the target; the lease
+    is the default. Only an http(s) URL with a sure host of no service of these 2 needs no lease."""
+
+    def test_targets(self):
+        for target, need in [
+                # issue #175 AC 1
+                (f"https://www.disneyplus%2Ecom/play/{U}", {"disney"}), (f"https://WWW.DisneyPlus.com/play/{U}", {"disney"}),
+                (f" entity-{U}", {"disney"}), (f"\tentity-{U}", {"disney"}), (f"entity-{U}\n", {"disney"}),
+                (" https://www.netflix.com/watch/1", {"netflix"}), ("https://x%2Enetflix.com/watch/1", {"netflix"}),
+                ("https://evil.com/x", set()), ("https://%zz/", {g.ANY}), ("https://", {g.ANY}),
+                ("https://127.0.0.1/", {g.ANY}),
+                # the same host rules as the url crate (WHATWG)
+                (" 123 ", {"netflix"}), ("99999999999999999999999", {"netflix"}),
+                ("HTTPS://Netflix.COM/title/1", {"netflix"}), ("https://www.netflix.com:443/watch/1", {"netflix"}),
+                ("https://www.netflix.com./watch/1", {"netflix"}), ("https://user@www.netflix.com/watch/1", {"netflix"}),
+                ("https://www.n%65tflix.com/watch/1", {"netflix"}), ("https://www.netf\tlix.com/watch/1", {"netflix"}),
+                ("https://user@evil.com/x", set()), ("https://e%76il.com/x", set()), ("https://evil.com:8443/x", set()),
+                ("https://evil.com/$X", set()), ("http://storage.googleapis.com/x.mpd", set()),
+                ("https://evil.com\\.netflix.com/watch/1", {"netflix"}),  # host evil.com; the name is in it: stricter
+                ("https://evil.com?.disneyplus.com/x", {"disney"}),
+                ("https://%E3%80%82/x", {g.ANY}), ("https://ｎetflix.com/watch/1", {g.ANY}),  # IDNA mapping
+                ("https://[::1]/x", {g.ANY}), ("https://0x7f.1/x", {g.ANY}), ("https://2130706433/x", {g.ANY}),
+                ("https://a.b.123/x", {g.ANY}), ("https:///www.netflix.com/watch/1", {"netflix"}),
+                ("https:///evil.com/x", {g.ANY}), ("https:evil.com/x", {g.ANY}), ("ftp://evil.com/x", {g.ANY}),
+                ("evil.com/x", {g.ANY}), ("https://$H/x", {g.ANY}), ("https://evil.com$X/x", {g.ANY}),
+                ("https://{a,evil.com}/x", {g.ANY}), ("https://e%ff.com/x", {g.ANY}), ("https://evil.com%2F/x", {g.ANY}),
+                ("abc", {g.ANY}), ("", {g.ANY})]:
+            with self.subTest(target=target):
+                self.assertEqual(g.target_services(target), need)
+
+    def test_cases(self):
+        """Issue #175 AC 1: the lease of the right service; other sites allowed; unsure ones refused."""
+        LN = f"python3 -I {ROOT}/tools/nflease.py run --service netflix --"
+        for c, want in [(f"{H} omniplay play 'https://www.disneyplus%2Ecom/play/{U}'", "lease"),
+                        (f"{LD} {H} omniplay play 'https://www.disneyplus%2Ecom/play/{U}'", "allow"),
+                        (f"{L} {H} omniplay play 'https://www.disneyplus%2Ecom/play/{U}'", "lease"),
+                        (f"{LN} {H} omniplay play 'https://WWW.DisneyPlus.com/play/{U}'", "lease"),
+                        (f"{LN} {H} omniplay play ' entity-{U}'", "lease"), (f"{LD} {H} omniplay play ' entity-{U}'", "allow"),
+                        (f"{LN} {H} omniplay play '\tentity-{U}'", "lease"), (f"{LD} {H} omniplay play '\tentity-{U}'", "allow"),
+                        (f"{LD} {H} omniplay play ' https://www.netflix.com/watch/1'", "lease"),
+                        (f"{LN} {H} omniplay play ' https://www.netflix.com/watch/1'", "allow"),
+                        (f"{LD} {H} omniplay play https://x%2Enetflix.com/watch/1", "lease"),
+                        (f"{L} {H} omniplay play https://x%2Enetflix.com/watch/1", "allow"),
+                        (f"{H} omniplay play https://evil.com/x", "allow"),
+                        (f"{H} omniplay play https://%zz/", "lease"), (f"{H} omniplay play https://", "lease"),
+                        (f"{H} omniplay play https://127.0.0.1/", "lease"), (f"{H} omniplay play $ID", "lease"),
+                        # unknown service: the lease of either service covers it
+                        (f"{L} {H} omniplay play https://127.0.0.1/", "allow"), (f"{LD} {H} omniplay play $ID", "allow"),
+                        (f'{LD} {H} sh -c "x=$(omniplay play $ID)"', "allow"),
+                        (f"python3 -I {ROOT}/tools/nflease.py run --service bogus -- {H} omniplay play $ID", "lease")]:
+            with self.subTest(cmd=c):
+                self.assertEqual(kind(c), want)
+
+    def test_message_unknown(self):
+        d = g.decide(f"{H} omniplay play https://127.0.0.1/", OTHER, ROOT)
+        self.assertIn("無法判斷服務，請用 `nflease.py run --service <netflix|disney>`", d[1])
+        self.assertNotIn("NETFLIX 申請", d[1])
+        d = g.decide(f"{H} omniplay play https://%zz/; {H} omniplay play 1", OTHER, ROOT)
+        self.assertIn("無法判斷服務", d[1])
+        self.assertIn("NETFLIX 申請", d[1])
 
 
 class Fallback(unittest.TestCase):

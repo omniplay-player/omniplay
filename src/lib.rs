@@ -12,6 +12,7 @@ pub mod disney_play;
 pub mod engine;
 pub mod events;
 pub mod ffdec;
+pub mod gpu_select;
 pub mod hls;
 pub mod interrupt;
 pub mod migrate;

@@ -470,25 +470,19 @@ impl<'a> Api<'a> {
 
     /// `gql` with the `X-Request-Yp-Id` value `yp`.
     fn gql_yp(&self, ep: &Endpoint, bearer: &Secret, op: &str, query: &str, variables: Value, yp: &str) -> Result<Value> {
-        let (status, v) = self.gql_send(ep, bearer, op, query, variables, yp)?;
+        let (status, v) = self.send_raw(&self.gql_req(ep, bearer, op, query, variables, yp), bearer, op)?;
         gql_answer(op, status, v)
     }
 
-    /// `gql_yp` for the requests after the login (refresh, account queries): HTTP 429 is
-    /// `DisneyError::Http { status: 429 }` whatever the body (rate limit, not a login error or a
-    /// bot check; TD-DSN-PLAY-NITS, lead decision 1).
+    /// `gql_yp` for the requests after the login (refresh, account queries): `send_limited`.
     fn gql_limited(&self, ep: &Endpoint, bearer: &Secret, op: &str, query: &str, variables: Value, yp: &str) -> Result<Value> {
-        match self.gql_send(ep, bearer, op, query, variables, yp)? {
-            (429, _) => Err(DisneyError::Http { op: op.into(), status: 429 }.into()),
-            (status, v) => gql_answer(op, status, v),
-        }
+        self.send_limited(&self.gql_req(ep, bearer, op, query, variables, yp), bearer, op)
     }
 
-    /// POST one GraphQL operation: the HTTP status and the body as JSON (None: not JSON).
-    fn gql_send(&self, ep: &Endpoint, bearer: &Secret, op: &str, query: &str, variables: Value, yp: &str) -> Result<(u16, Option<Value>)> {
+    /// One GraphQL POST of `op` to `ep`.
+    fn gql_req(&self, ep: &Endpoint, bearer: &Secret, op: &str, query: &str, variables: Value, yp: &str) -> Req {
         let body = json!({"query": query, "operationName": op, "variables": variables}).to_string();
-        let req = Req { method: "POST", url: format!("{}?operationName={op}", ep.href), headers: self.gql_headers(ep, bearer, yp), body: Some(body) };
-        self.send_gql(&req, bearer, op)
+        Req { method: "POST", url: format!("{}?operationName={op}", ep.href), headers: self.gql_headers(ep, bearer, yp), body: Some(body) }
     }
 
     /// The headers of a GraphQL POST to `ep` (a new `X-Request-ID` each call).
@@ -496,9 +490,19 @@ impl<'a> Api<'a> {
         request_headers(Some(&self.web), bearer.expose(), "application/json", Some("application/json"), yp, &ep.headers)
     }
 
-    /// Send one GraphQL POST; returns the whole response. A GraphQL error is `Service` (code
-    /// only), another status than 200 `Http`.
-    fn send_gql(&self, req: &Req, bearer: &Secret, op: &str) -> Result<Value> {
+    /// Send one GraphQL POST of a request after the login (refresh, account queries,
+    /// `switchProfile`); returns the whole response. HTTP 429 is `DisneyError::Http { status:
+    /// 429 }` whatever the body (rate limit, not a login error or a bot check; TD-DSN-PLAY-NITS,
+    /// lead decision 1). Else as `gql_answer`.
+    fn send_limited(&self, req: &Req, bearer: &Secret, op: &str) -> Result<Value> {
+        match self.send_raw(req, bearer, op)? {
+            (429, _) => Err(DisneyError::Http { op: op.into(), status: 429 }.into()),
+            (status, v) => gql_answer(op, status, v),
+        }
+    }
+
+    /// Send one GraphQL POST: the HTTP status and the body as JSON (None: not JSON).
+    fn send_raw(&self, req: &Req, bearer: &Secret, op: &str) -> Result<(u16, Option<Value>)> {
         let (resp, request_id) = self.http.send_traced(req)?;
         let v: Option<Value> = serde_json::from_str(&resp.body).ok();
         if let Some(out) = &self.debug {
@@ -898,11 +902,11 @@ impl Session<'_> {
             headers: self.api.gql_headers(ep, &access, YP_SERVICE_ID_HOME),
             body: Some(switch_body(profile_id, pin)),
         });
-        let mut r = self.api.send_gql(&req.0, &access, OP);
+        let mut r = self.api.send_limited(&req.0, &access, OP);
         if matches!(&r, Err(e) if is_auth_failure(e)) {
             self.renew()?;
             req.0.headers = self.api.gql_headers(&self.api.ep.query, &self.tokens.access, YP_SERVICE_ID_HOME);
-            r = self.api.send_gql(&req.0, &self.tokens.access, OP);
+            r = self.api.send_limited(&req.0, &self.tokens.access, OP);
         }
         drop(req);
         let v = r.map_err(|e| map_code(e, PIN_INVALID, DisneyError::WrongPin))?;
@@ -1920,6 +1924,28 @@ mod tests {
         assert!(is_login_expired(&Session::open(api(&http), &path).unwrap().access_token().unwrap_err()));
         let http = Fake::new(vec![("refreshToken", 200, json!({"errors": [{"extensions": {"code": "unauthorized-client"}}]}))]);
         assert!(is_login_expired(&Session::open(api(&http), &path).unwrap().access_token().unwrap_err()));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// TD-DSN-PLAY-NITS: `switchProfile` answered 429 is "service unavailable" (`Http 429`, not
+    /// `NeedsWebLogin` or login expired), whatever the body; the login data file is unchanged.
+    #[test]
+    fn switch_profile_429_keeps_the_login() {
+        let (dir, path) = session_file(ACCESS, REFRESH, NOW + 3600);
+        let before = (std::fs::read(&path).unwrap(), std::fs::metadata(&path).unwrap().modified().unwrap());
+        let bodies = ["", "{}", "<html>Too Many Requests</html>", r#"{"errors":[{"message":"x","extensions":{"code":"token.rate-limited"}}]}"#];
+        for body in bodies {
+            let http = Fake::new(vec![]);
+            http.script.borrow_mut().push_back(("switchProfile", 429, body.to_string()));
+            let mut s = Session::open(api(&http), &path).unwrap();
+            let e = s.switch_profile("FAKEPRF-1", None).unwrap_err();
+            assert_eq!(e.downcast_ref::<DisneyError>(), Some(&DisneyError::Http { op: "switchProfile".into(), status: 429 }), "{body}");
+            assert!(!is_login_expired(&e), "{body}");
+            assert_eq!(http.ops(), ["switchProfile"], "{body}");
+            assert_eq!(s.tokens.access.expose(), ACCESS);
+        }
+        let after = (std::fs::read(&path).unwrap(), std::fs::metadata(&path).unwrap().modified().unwrap());
+        assert!(before == after, "login data file changed");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

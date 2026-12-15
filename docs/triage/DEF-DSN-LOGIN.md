@@ -342,3 +342,61 @@ lead 用 ad1fee5 實測（issue #156，2026-12-15 04:48），診斷輸出如下�
 - 用瀏覽器的 ADRT 加 omniplay 自己裝置的 refresh token，可以取得 omniplay 自己的登入狀態。瀏覽器的登入狀態不受影響，不會互相登出。
 - 缺點：ADRT 只在記憶體。使用者要從 Network 分頁的 `refreshToken` 回應中找 `extensions.sdk.accountDelegationRefreshToken.token`，步驟比較難。
 - 8.2 的互相登出如果在實測中發生，再考慮這個做法。
+
+### 8.7 找不到 `refreshToken` 的原因（issue #166，2026-12-15）
+
+使用者照 8.4 的步驟找不到 `refreshToken`。這一節只依公開 JS 判斷。來源：
+
+- 登入頁 `/identity/login`：commerce 的 Next.js 程式，build `99e42011`，`_app-137c0fb56109bf70.js`。和 8.1 查的版本相同。
+- 登入後的首頁 `/home`：另一個程式（`bap`，`ac4ae4da_bap`）。檔案是 `clientEntry-DqQ-OCm_.js`、`js-client-sdk-WPf8JOpi.js`、`identity-7y327hxR.js`。
+
+#### 8.7.1 登入後換了一套 token
+
+1. 登入頁的 SDK 照 8.1 把 token 寫進 `__bam_sdk_access--disney-svod-3d9324fc_prod`。
+2. 登入後瀏覽器到 `/home`。首頁先初始化 identity web SDK（client id `DTCI-DISNEYPLUS.WEB`），再把它設成 BAM SDK 的外部 token 來源（`setExternalProvider`）。
+3. identity SDK 判定舊的 BAM token 是「legacy」（access token 是 5 段的 JWE，或沒有 `iss`）。它用舊的 refresh token 換新（`performLegacyRefreshToken`）。
+4. 換新的請求：`POST https://login.disney.com/token`，form 內容 `grant_type=refresh_token`、`client_id=DTCI-DISNEYPLUS.WEB`、`refresh_token`。header 有 `Authorization: Bearer <目前的 access token>`、`X-Disney-Identity-Operation: refreshToken`。有裝置資料時另加 `X-Disney-Identity-Device-Token` 與 `Device-ID`。
+5. 新的 token 存進新的位置（8.7.2）。之後的換新都走第 4 步的請求，不走 BAM 的 `refreshToken` GraphQL。
+6. 換新失敗時，identity SDK 清掉登入狀態並登出（`legacy_migration_failed_logout`）。
+
+JS 沒有明確刪除 `__bam_sdk_access--` 鍵的程式。這個鍵可能留著舊值。舊的 refresh token 在第 3 步已經用過，換新後可能失效。
+
+#### 8.7.2 新的存放位置
+
+| 位置 | 鍵名 | 內容 |
+|---|---|---|
+| localStorage | `DTCI-DISNEYPLUS.WEB-PROD.token` | JSON，欄位是 snake_case：`access_token`、`refresh_token`、`expires_in`、`refresh_expires_in`、`access_token_type`、`region`、`scope`、`token_type`、`id_token` |
+| cookie（網域 `.disneyplus.com`，Secure，SameSite=Lax，JS 可讀） | `DTCI-DISNEYPLUS.WEB-PROD.token` | 和上一列相同的 JSON |
+| localStorage（oidc-client-ts 的 user store） | `oidc.user:https://login.disney.com:DTCI-DISNEYPLUS.WEB` | JSON，含 `access_token`、`refresh_token` |
+
+- 鍵名規則：`<identity client id>-<環境>.token`。環境 `prod` 對應 `PROD`。
+- 同一個字首還有 `.at`（access token）、`.rt`（recovery token）、`.lrt`（上次換新時間）等鍵。
+- identity SDK 與 BAM SDK 不把 token 存進 sessionStorage 或 IndexedDB。oidc-client-ts 預設用 sessionStorage，首頁改設成 localStorage。
+- `access_token_type` 的值仍是 `Account` 或 `Device`。
+- `refresh_expires_in` 是 refresh token 的有效秒數。8.2 不知道的有效期限，可以從這個欄位得到。
+
+#### 8.7.3 lead 的方法 A 能不能找到
+
+能。方法 A 搜尋 localStorage 每個 JSON 值的 `refreshToken` 與 `refresh_token`。`DTCI-DISNEYPLUS.WEB-PROD.token` 的最上層有 `refresh_token`，`oidc.user:...` 也有。
+
+風險：localStorage 的鍵順序不固定。`__bam_sdk_access--` 如果還在，方法 A 可能先複製到這個舊值。建議改用指定鍵名的指令：
+
+```
+copy(JSON.parse(localStorage.getItem("DTCI-DISNEYPLUS.WEB-PROD.token")).refresh_token)
+```
+
+#### 8.7.4 對 D1-LOGIN-BROWSER 的影響
+
+1. 新的 refresh token 由 `login.disney.com` 發出。網頁版只把它送到 `https://login.disney.com/token`。
+2. omniplay 的 `Api::refresh` 送 BAM 的 `refreshToken` GraphQL。BAM 是否接受新的 refresh token，JS 看不出來。網頁版的 BAM SDK 把換新交給 identity SDK，不自己送。
+3. 網頁版把新的 access token 直接放進 BAM 請求的 `Authorization`。所以登入後的 BAM API（含播放）接受新的 access token。
+4. 網頁版的換新要同時送 refresh token 與目前的 access token。access token 過期後 `/token` 是否還接受，JS 看不出來。網頁版在 access token 到期前 60 秒內換新。
+
+建議順序（交 lead 決定）：
+
+1. 用 8.7.3 的指令取得新的 refresh token，實測現有的 `--from-browser` 1 次。成功就只改文件（`docs/usage.md` 2.1 的鍵名與欄位名）。
+2. 回 BAM 的錯誤碼時，`--from-browser` 改走第 8.7.1 第 4 步的請求：
+   - 輸入改成整個 `DTCI-DISNEYPLUS.WEB-PROD.token` 的 JSON 值（要 access token 與 refresh token）。這和決定 78 的「只帶入 refresh token」、`{` 開頭拒絕的規則衝突，要 lead 改決定。
+   - 存檔的格式要記下 token 的來源。之後的換新也走 `login.disney.com/token`。
+   - 新的請求對象是 `login.disney.com`，屬於網頁用戶端的公開協定（決定 56 的範圍內）。User-Agent 照舊。
+3. 用新做法前，先實測 1 次 `/token` 是否要求 `X-Disney-Identity-Device-Token`。這要真實帳號，由 lead 安排。

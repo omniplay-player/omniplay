@@ -1,0 +1,33 @@
+{
+ "profiles": [
+  {
+   "id": "FAKEPRF-A1",
+   "name": "小明",
+   "kids": false,
+   "pin": null,
+   "home": "home.json",
+   "search": "all"
+  },
+  {
+   "id": "FAKEPRF-B2",
+   "name": "家庭",
+   "kids": false,
+   "pin": null,
+   "home": "home-profile-family.json"
+  },
+  {
+   "id": "FAKEPRF-K3",
+   "name": "兒童",
+   "kids": true,
+   "pin": null,
+   "home": "home-profile-kids.json"
+  },
+  {
+   "id": "FAKEPRF-P4",
+   "name": "上鎖",
+   "kids": false,
+   "pin": "7395",
+   "home": "home-profile-locked.json"
+  }
+ ]
+}

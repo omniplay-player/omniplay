@@ -240,3 +240,61 @@ NFVIEW_UI_SCRIPT="2:key=enter;4:key=enter" XDG_CACHE_HOME=<空目錄> PSS_WARMUP
 2. 6.1：畫面佇列減到 4 張。省 9 MiB，風險可以用現有的同步測試檢查。
 3. 6.3：查 browse 播放時 `cdm_heap` 比較小的原因。
 4. 6.1：加 allocator 統計，分出「其他」的 33 到 48 MiB。這一項必須先取得 lead 同意。
+
+## 9. TD-PSS-VULKAN 的結果
+
+任務 TD-PSS-VULKAN（issue #127，lead 決定 70）實作 6.2 的做法：
+
+- `src/gpu_select.rs` 在 `main` 開頭找出顯示用的 GPU（`boot_vga`），設定 `VK_LOADER_DRIVERS_SELECT`，只載入這個 GPU 的 Vulkan 驅動。
+- 播放視窗與 browse 視窗的 wgpu 只用 Vulkan 後端。沒有可用的 Vulkan adapter 時改用 GL。
+- 使用者已設定驅動變數時，程式不改設定。使用方式見 `docs/usage.md` 1.7 節。
+
+### 9.1 量測條件
+
+- 全部 `lowload=1`、`partial=0`，第 3 欄註明 `other_nfview`。
+- CDM 資料目錄用暫時目錄（DEF-CDM-PRIVACY）。第 2 輪另外用暫時的 `HOME` 與 `XDG_*` 目錄。
+- 開視窗的指令加 `timeout -s TERM <秒數加 60>`。`pss_breakdown.sh` 送出的 SIGINT 轉成 SIGTERM 給播放程式。
+- 第 1 輪：改前是 main a84161e，改後是本分支合併 main 前的版本（只改 `ui.rs`）。
+- 第 2 輪：改前是 main 6bb52fc，改後是本分支合併 main 6bb52fc 後的版本（`ui.rs` 與 `browse.rs` 都改）。
+
+### 9.2 `pss_avg` 與 CPU
+
+| 情境 | 版本 | `measure.sh` 輸出 | `other_nfview` |
+|---|---|---|---|
+| test-play 第 1 次 | 改前（第 1 輪） | `cpu_avg=28.0% cpu_max=34.1% pss_avg=333MiB pss_max=335MiB` | 0 |
+| test-play 第 2 次 | 改前（第 1 輪） | `cpu_avg=21.0% cpu_max=27.0% pss_avg=288MiB pss_max=289MiB` | 0 |
+| test-play 第 1 次 | 改後（第 1 輪） | `cpu_avg=20.8% cpu_max=25.1% pss_avg=226MiB pss_max=230MiB` | 0 |
+| test-play 第 2 次 | 改後（第 1 輪） | `cpu_avg=21.8% cpu_max=35.5% pss_avg=223MiB pss_max=234MiB` | 0 |
+| test-play | 改前（第 2 輪） | `cpu_avg=23.6% cpu_max=32.0% pss_avg=297MiB pss_max=327MiB` | 0 |
+| test-play | 改後（第 2 輪） | `cpu_avg=23.5% cpu_max=32.5% pss_avg=221MiB pss_max=241MiB` | 1 |
+| browse 播放第 1 次 | 改前（第 2 輪） | `cpu_avg=23.3% cpu_max=47.9% pss_avg=332MiB pss_max=339MiB` | 0 |
+| browse 播放第 2 次 | 改前（第 2 輪） | `cpu_avg=23.3% cpu_max=40.1% pss_avg=321MiB pss_max=328MiB` | 0 |
+| browse 播放第 1 次 | 改後（第 2 輪） | `cpu_avg=23.8% cpu_max=38.2% pss_avg=236MiB pss_max=243MiB` | 0 |
+| browse 播放第 2 次 | 改後（第 2 輪） | `cpu_avg=23.9% cpu_max=44.5% pss_avg=232MiB pss_max=238MiB` | 0 |
+
+- 改後 test-play 的 `pss_avg` 是 226、223 MiB。browse 播放是 236、232 MiB。4 次都低於 300 MiB，`cpu_avg` 都低於 40%。
+- 改前 test-play 第 2 次是 288 MiB，比第 1 次低。原因是其他程序也載入 NVIDIA 驅動，分攤了頁：`gpu_nvidia` 的 Pss 是 44.6 MiB，Rss 是 67.5 MiB。
+- 第 2 輪改後的 test-play 開始時有 1 個其他的 omniplay（`other_nfview=1`），共用的頁比較多。這次只用來確認合併後仍正常播放，不列入驗收。
+
+### 9.3 分類結果（MiB，Pss／Rss）
+
+| 類別 | test-play 改前 | test-play 改後 | browse 播放改前 | browse 播放改後 |
+|---|---:|---:|---:|---:|
+| `gpu_nvidia` | 67.0／67.4 | 0.0／0.0 | 67.2／67.3 | 0.0／0.0 |
+| `gpu_mesa` | 42.4／45.9 | 16.3／31.3 | 36.5／53.0 | 25.2／38.6 |
+| `gpu_common` | 1.0／1.3 | 0.4／0.8 | 1.0／1.3 | 0.7／0.8 |
+| `heap` | 17.1／17.1 | 7.3／7.3 | 20.7／20.7 | 7.1／7.1 |
+| `anon` | 106.1／106.1 | 105.4／105.4 | 123.5／123.5 | 119.4／119.4 |
+| 加總 | 333.2／353.1 | 227.0／261.4 | 333.3／365.3 | 238.0／266.4 |
+
+- 每欄取第 1 次量測。test-play 是第 1 輪，browse 播放是第 2 輪。
+- 改後的 `gpu_nvidia` 是 0。browse 播放時，程序的 mapping 沒有 `libEGL`、`libgallium` 與 NVIDIA 的檔案，也沒有 `gl0` 執行緒。Vulkan 只載入 `libvulkan_radeon.so`。
+- `gpu_mesa` 剩下的是 RADV 與它連結的 `libLLVM`（6.4 節）。
+- 改後的 Rss 加總是 261.4 與 266.4 MiB。不共用任何頁時，PSS 也低於 300 MiB（第 7 節）。
+
+### 9.4 回歸與其他檢查
+
+- `tools/regress.sh --base <改前的結果>`（第 2 輪，2 次都是 `lowload=1`）：`summary pass=16 diff=0`。改後是 `play.p95_err_ms=0.6`、`play.dropped_pct=0.00`、`play.nonmono=0`。
+- 啟動時間：`help` 從 0.030 秒增加到 0.060 秒。增加的是 Vulkan adapter 的檢查。
+- 選到的驅動沒有 adapter 時：用 `bwrap` 把 `radeon_icd.json` 換成 `/dev/null`。log 是 `gpu drivers=all reason=no-adapter-radeon vulkan=true`，程式用 NVIDIA 的 Vulkan 播放，`dropped=0`。
+- 沒有任何 Vulkan adapter 時：2 個驅動的 manifest 都換成 `/dev/null`。log 是 `vulkan=false`，程式用 GL 播放。

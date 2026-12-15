@@ -100,6 +100,7 @@ pub fn run(args: &[String]) -> Result<()> {
     };
     let cfg = ui::Config {
         title: "omniplay test-hls".into(),
+        bar_title: ui::BarTitle::movie(if test.name == "angel-hls" { "Angel One" } else { test.name }),
         subs: Vec::new(),
         subs_later: Some(Box::new(list)),
         sub_lang: sub_lang.unwrap_or_default(),

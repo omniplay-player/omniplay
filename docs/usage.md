@@ -344,6 +344,8 @@ omniplay play --fake
 - 片名的 id：`entity-<UUID>`，或只寫 UUID。例如 `omniplay play entity-00000000-0000-4000-8000-000000000001`。
 - 網址：主機是 `disneyplus.com`，路徑有 `entity-<UUID>`（例如 `/browse/entity-<UUID>`），或 `/play/<UUID>`。
 
+`/play/<UUID>` 一定要貼完整網址。只貼 UUID 時，程式把它當成片名的 id（`entity-<UUID>`），播放會失敗。片名的 id 與 `/browse/` 網址照網頁版播放按鈕的方式播放。程式先讀片名頁面的播放動作，再播放它指向的內容。影集播哪 1 集由服務決定，例如繼續觀看的那 1 集或第 1 集。頁面沒有播放動作時，程式顯示 `這個片名沒有播放動作。`，結束碼是 1。
+
 播放流程：
 
 1. 程式讀取登入資料。access token 快過期時，程式先換新的 token。

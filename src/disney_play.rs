@@ -29,7 +29,7 @@
 //! Nothing here prints or logs a token, the license, the challenge or a full URL: errors carry
 //! a request name, an HTTP status or a service error code only (REQ-MSV-061).
 
-use crate::disney_auth::{self, Api, DisneyError, Endpoints, Req, Resp, Secret, Session, WebClient};
+use crate::disney_auth::{self, Api, DisneyError, Endpoint, Endpoints, Req, Resp, Secret, Session, WebClient};
 use crate::nfsource::LicenseProvider;
 use crate::playreport::Snapshot;
 use crate::cdm::Cdm;
@@ -46,16 +46,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Public login page of the web client (client id).
 const LOGIN_PAGE: &str = disney_auth::LOGIN_PAGE;
-/// Web client platform values, as `disney_auth` (Chrome on Linux, REQ-MSV-064).
-const PLATFORM: &str = "javascript/linux/chrome";
-const PLATFORM_ID: &str = "browser";
-const SDK_VERSION: &str = "36.0.8";
-const ORIGIN: &str = "https://www.disneyplus.com";
-/// `{scenario}` of `mediaPayload`: the web client on Linux Chrome (`docs/qa/D0.md` T2).
+/// `{scenario}` of `mediaPayload`: the web client on Linux Chrome (`docs/qa/D0.md` T2,
+/// triage DEF-DSN-MEDIA 3.1).
 pub const SCENARIO: &str = "ctr-regular";
 /// `{version}` of the explore endpoints (research 6.2). [不確定] the web client's version (T1).
 pub const EXPLORE_VERSION: &str = "v1.10";
-/// Resolution limit asked for: the web client's (research 2.2, 5.3). Not higher.
+/// Resolution limit asked for: the web client's with Widevine L3 (research 2.2, 5.3; triage
+/// DEF-DSN-MEDIA 4.3). Not higher.
 pub const MAX_RESOLUTION: (u32, u32) = (1280, 720);
 /// Entitlement of a plan without ads (research 2.5, `dsn/api.py:356`). [不確定] the web value.
 pub const NO_ADS_ENTITLEMENT: &str = "DISNEY_PLUS_NO_ADS";
@@ -355,39 +352,32 @@ pub fn parse_url(arg: &str) -> Option<TitleRef> {
     segs.iter().filter(|s| s.starts_with("entity-")).find_map(|s| parse_id(s))
 }
 
-/// Playback endpoints from the SDK configuration (research 2.2, 4.2, 6.2).
+/// Playback endpoints from the SDK configuration (research 2.2, 4.2, 6.2). Each one with its
+/// `headers` of the SDK configuration (for example `X-DSS-Feature-Filtering` of `mediaPayload`,
+/// triage DEF-DSN-MEDIA 3.2), sent as `disney_auth::request_headers` does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlayEndpoints {
-    /// `services.explore.client.endpoints.getDeeplink.href`.
-    pub deeplink: String,
-    /// `services.explore.client.endpoints.getPage.href`, `{pageId}` in it.
-    pub page: String,
-    /// `services.media.client.endpoints.mediaPayload.href`, `{scenario}` in it.
-    pub media: String,
-    /// `services.drm.client.endpoints.widevineLicense.href`.
-    pub license: String,
-    /// `services.httpEnvelope.client.endpoints.send.href` (progress). [不確定] (T10)
-    pub progress: Option<String>,
+    /// `services.explore.client.endpoints.getDeeplink`.
+    pub deeplink: Endpoint,
+    /// `services.explore.client.endpoints.getPage`, `{pageId}` in the href.
+    pub page: Endpoint,
+    /// `services.media.client.endpoints.mediaPayload`, `{scenario}` in the href.
+    pub media: Endpoint,
+    /// `services.drm.client.endpoints.widevineLicense`.
+    pub license: Endpoint,
+    /// `services.httpEnvelope.client.endpoints.send` (progress). [不確定] (T10)
+    pub progress: Option<Endpoint>,
 }
 
 impl PlayEndpoints {
     pub fn from_config(cfg: &Value) -> Result<PlayEndpoints> {
-        let href = |service: &str, name: &str| -> Option<String> {
-            cfg.pointer(&format!("/services/{service}/client/endpoints/{name}/href")).and_then(Value::as_str).map(str::to_string)
-        };
-        let need = |service: &str, name: &str| -> Result<String> {
-            let h = href(service, name).ok_or_else(|| anyhow!("Disney+ SDK config: no {name} endpoint"))?;
-            if !h.starts_with("https://") {
-                bail!("Disney+ SDK config: {name} endpoint is not https");
-            }
-            Ok(h)
-        };
+        let need = |service: &str, name: &str| disney_auth::endpoint(cfg, service, name);
         Ok(PlayEndpoints {
             deeplink: need("explore", "getDeeplink")?,
             page: need("explore", "getPage")?,
             media: need("media", "mediaPayload")?,
             license: need("drm", "widevineLicense")?,
-            progress: href("httpEnvelope", "send").filter(|h| h.starts_with("https://")),
+            progress: need("httpEnvelope", "send").ok(),
         })
     }
 }
@@ -442,38 +432,23 @@ impl Account {
         self.with_session(|s| s.access_token())
     }
 
-    /// Headers of the web client (as `disney_auth`), with the access token.
-    fn headers(&self, token: &Secret, accept: &str, content_type: Option<&str>) -> Vec<(String, String)> {
-        let mut h: Vec<(String, String)> = [
-            ("Accept", accept.to_string()),
-            ("Authorization", format!("Bearer {}", token.expose())),
-            ("User-Agent", disney_auth::USER_AGENT.to_string()),
-            ("Origin", ORIGIN.to_string()),
-            ("Referer", format!("{ORIGIN}/")),
-            ("X-BAMSDK-Platform-Id", PLATFORM_ID.to_string()),
-            ("X-BAMSDK-Platform", PLATFORM.to_string()),
-            ("X-BAMSDK-Client-ID", self.web.client_id.clone()),
-            ("X-BAMSDK-Version", SDK_VERSION.to_string()),
-            ("X-Application-Version", self.web.app_version.clone()),
-        ]
-        .into_iter()
-        .map(|(k, v)| (k.to_string(), v))
-        .collect();
-        if let Some(c) = content_type {
-            h.push(("Content-Type".into(), c.into()));
-        }
-        h
-    }
-
-    /// Send with the access token; a 200 answer's body, else the error for the user.
-    fn call(&self, op: &str, method: &'static str, url: String, accept: &str, body: Option<(&str, Vec<u8>)>) -> Result<Vec<u8>> {
+    /// Send to `url` of endpoint `ep` with the access token and the web client headers
+    /// (`disney_auth::request_headers`, `X-Request-Yp-Id` of the home page); a 200 answer's
+    /// body, else the error for the user. `OMNIPLAY_DISNEY_DEBUG=1`: one diagnostic line
+    /// (`disney_auth::debug_error_line`).
+    fn call(&self, op: &str, method: &'static str, ep: &Endpoint, url: String, accept: &str, body: Option<(&str, Vec<u8>)>) -> Result<Vec<u8>> {
         let token = self.access()?;
-        let headers = self.headers(&token, accept, body.as_ref().map(|(c, _)| *c));
+        let content_type = body.as_ref().map(|(c, _)| *c);
+        let headers = disney_auth::request_headers(Some(&self.web), token.expose(), accept, content_type, disney_auth::YP_SERVICE_ID_HOME, &ep.headers);
         let req = Request { method, url, headers, body: body.map(|(_, b)| b) };
         let (status, answer) = self.net.send(&req).map_err(|e| {
             eprintln!("[disney] {op}: {e:#}");
             anyhow::Error::from(PlayError::Unavailable)
         })?;
+        if std::env::var(disney_auth::DEBUG_ENV).is_ok_and(|v| v == "1") {
+            let v: Option<Value> = serde_json::from_slice(&answer).ok();
+            eprintln!("{}", disney_auth::debug_error_line(op, status, v.as_ref()));
+        }
         if status != 200 {
             return Err(answer_error(op, status, &answer));
         }
@@ -505,7 +480,7 @@ impl Account {
         if !url_safe(page_id) {
             bail!("Disney+ page id has a character that is not allowed");
         }
-        let base = self.play.page.replace("{version}", EXPLORE_VERSION).replace("{pageId}", page_id);
+        let base = self.play.page.href.replace("{version}", EXPLORE_VERSION).replace("{pageId}", page_id);
         if base.contains('{') {
             bail!("Disney+ getPage endpoint has an unknown parameter");
         }
@@ -514,7 +489,7 @@ impl Account {
             url.push(if url.contains('?') { '&' } else { '?' });
             url.push_str(&format!("{k}={v}"));
         }
-        let body = self.call("getPage", "GET", url, "application/json", None)?;
+        let body = self.call("getPage", "GET", &self.play.page, url, "application/json", None)?;
         let v: Value = serde_json::from_slice(&body).map_err(|_| anyhow!("Disney+ getPage: answer is not JSON"))?;
         let actions = v.pointer("/data/page/actions").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
         let find = |kind: &str, key: &str| {
@@ -531,13 +506,13 @@ impl Account {
         if !url_safe(&deeplink_id) {
             bail!("Disney+ deeplink id has a character that is not allowed");
         }
-        let base = self.play.deeplink.replace("{version}", EXPLORE_VERSION);
+        let base = self.play.deeplink.href.replace("{version}", EXPLORE_VERSION);
         if base.contains('{') {
             bail!("Disney+ getDeeplink endpoint has an unknown parameter");
         }
         let sep = if base.contains('?') { '&' } else { '?' };
         let url = format!("{base}{sep}refId={deeplink_id}&refIdType={REF_DEEPLINK}&action=playback");
-        let body = self.call("getDeeplink", "GET", url, "application/json", None)?;
+        let body = self.call("getDeeplink", "GET", &self.play.deeplink, url, "application/json", None)?;
         let v: Value = serde_json::from_slice(&body).map_err(|_| anyhow!("Disney+ getDeeplink: answer is not JSON"))?;
         v.pointer("/data/deeplink/actions")
             .and_then(Value::as_array)
@@ -547,30 +522,40 @@ impl Account {
             .ok_or_else(|| anyhow!("Disney+ getDeeplink: no playback action"))
     }
 
-    /// The `mediaPayload` request body (research 2.2): H.264 only, AAC only, the web client's
-    /// resolution limit, no HDR. [不確定] the web client's other attributes (T2).
+    /// The `mediaPayload` request body: the shape of the web client's playback session on
+    /// Chrome (triage DEF-DSN-MEDIA 3.3, 4). `resourceId` as it is; `assetInsertionStrategies`
+    /// SGAI for both kinds (4.1); H.264 and AAC only, a part of what Chrome asks for (4.2,
+    /// lead decision 56); 1280x720 (4.3); `ONLINE`, FMP4 segments, `ctr` (4.4). Chrome sends no
+    /// `videoRanges`, `audioTypes` or `supportsMultiCodecMaster`: no HDR, no Atmos, no HEVC.
+    /// No `frameRates`, `adTracking` or `targeting` (4.6, 4.7).
     pub fn media_request(resource_id: &str, session_id: &str) -> Value {
         json!({
             "playbackId": resource_id,
             "playback": {
                 "attributes": {
-                    "codecs": {"supportsMultiCodecMaster": false, "video": ["h264"]},
-                    "protocol": "HTTPS",
                     "resolution": {"max": [format!("{}x{}", MAX_RESOLUTION.0, MAX_RESOLUTION.1)]},
-                    "videoRanges": [],
-                    "audioTypes": [],
-                    "assetInsertionStrategy": "SGAI",
+                    "protocol": "HTTPS",
+                    "assetInsertionStrategies": {"point": "SGAI", "range": "SGAI"},
+                    "playbackInitiationContext": "ONLINE",
+                    "videoSegmentTypes": ["FMP4"],
+                    "encryption": ["ctr"],
+                    "codecs": {"video": ["h.264"], "audio": [{"name": "aac", "muxed": false}]},
+                    "supportsPlaylistFiltering": true,
+                    "iframe": false,
                 },
                 "tracking": {"playbackSessionId": session_id},
             },
         })
     }
 
-    /// POST `mediaPayload`: the master playlist URL (`stream.sources[0].complete.url`).
+    /// POST `mediaPayload`: the master playlist URL (`stream.sources[0].complete.url`). The
+    /// request has `X-Disney-PlaybackId` = `resource_id`, as the web client (triage 3.2).
     pub fn master_url(&self, resource_id: &str, session_id: &str) -> Result<String> {
-        let url = self.play.media.replace("{scenario}", SCENARIO);
+        let mut ep = self.play.media.clone();
+        let url = ep.href.replace("{scenario}", SCENARIO);
+        ep.headers.push(("X-Disney-PlaybackId".into(), resource_id.into()));
         let body = Self::media_request(resource_id, session_id).to_string().into_bytes();
-        let answer = self.call("mediaPayload", "POST", url, "application/vnd.media-service+json", Some(("application/json", body)))?;
+        let answer = self.call("mediaPayload", "POST", &ep, url, "application/vnd.media-service+json", Some(("application/json", body)))?;
         let v: Value = serde_json::from_slice(&answer).map_err(|_| anyhow!("Disney+ mediaPayload: answer is not JSON"))?;
         v.pointer("/stream/sources/0/complete/url")
             .and_then(Value::as_str)
@@ -592,13 +577,13 @@ impl Account {
 
     /// POST one CDM message to the license server; the raw answer.
     pub fn license(&self, msg: &[u8]) -> Result<Vec<u8>> {
-        self.call("license", "POST", self.play.license.clone(), "application/octet-stream", Some(("application/octet-stream", msg.to_vec())))
+        self.call("license", "POST", &self.play.license, self.play.license.href.clone(), "application/octet-stream", Some(("application/octet-stream", msg.to_vec())))
     }
 
     /// POST one progress event. No progress endpoint in the configuration: not sent.
     pub fn send_event(&self, body: &Value) -> Result<()> {
-        let Some(url) = self.play.progress.clone() else { bail!("no progress endpoint in the SDK config") };
-        self.call("progress", "POST", url, "application/json", Some(("application/json", body.to_string().into_bytes()))).map(|_| ())
+        let Some(ep) = &self.play.progress else { bail!("no progress endpoint in the SDK config") };
+        self.call("progress", "POST", ep, ep.href.clone(), "application/json", Some(("application/json", body.to_string().into_bytes()))).map(|_| ())
     }
 }
 
@@ -863,6 +848,14 @@ mod tests {
         ua: String,
         content_type: String,
         body: Vec<u8>,
+        headers: Vec<(String, String)>,
+    }
+
+    impl Seen {
+        /// The value of header `k` (any case).
+        fn h(&self, k: &str) -> Option<&str> {
+            self.headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(k)).map(|(_, v)| v.as_str())
+        }
     }
 
     /// Fake transport: answers in order from a script of (part of the URL, status, body).
@@ -914,6 +907,7 @@ mod tests {
                 ua: req.header("User-Agent").unwrap_or("").into(),
                 content_type: req.header("Content-Type").unwrap_or("").into(),
                 body: req.body.clone().unwrap_or_default(),
+                headers: req.headers.clone(),
             });
             let (want, status, body) = self.script.lock().unwrap().pop_front().unwrap_or(("(none)", 500, Vec::new()));
             assert!(req.url.contains(want), "unexpected request {} (want {want})", name(&req.url));
@@ -929,9 +923,16 @@ mod tests {
 
     /// An account on the fake transport with a valid login data file in `dir`.
     fn account(net: Arc<Fake>, dir: &Path) -> Arc<Account> {
+        account_with(net, dir, NOW + 3600)
+    }
+
+    /// `account` with the access token expiring at `expires_at`, and the `mediaPayload`
+    /// endpoint header of the real SDK configuration (`X-DSS-Feature-Filtering`, triage 3.2).
+    fn account_with(net: Arc<Fake>, dir: &Path, expires_at: u64) -> Arc<Account> {
         let path = dir.join("login.json");
-        disney_auth::save_tokens(&path, &Tokens { access: Secret::new(ACCESS), refresh: Secret::new(REFRESH), expires_at: NOW + 3600 }).unwrap();
-        let cfg: Value = serde_json::from_slice(&fixture!("play_sdk_config.json")).unwrap();
+        disney_auth::save_tokens(&path, &Tokens { access: Secret::new(ACCESS), refresh: Secret::new(REFRESH), expires_at }).unwrap();
+        let mut cfg: Value = serde_json::from_slice(&fixture!("play_sdk_config.json")).unwrap();
+        cfg["services"]["media"]["client"]["endpoints"]["mediaPayload"]["headers"] = json!({"X-DSS-Feature-Filtering": "true"});
         let web = WebClient { client_id: "fake-client".into(), app_version: "1.0.0".into(), api_key: Secret::new(API_KEY) };
         let net: Arc<dyn Net> = net;
         Arc::new(Account::from_parts(net, web, disney_auth::parse_endpoints(&cfg).unwrap(), PlayEndpoints::from_config(&cfg).unwrap(), &path, || NOW))
@@ -991,8 +992,8 @@ mod tests {
     fn endpoints_from_config() {
         let cfg: Value = serde_json::from_slice(&fixture!("play_sdk_config.json")).unwrap();
         let ep = PlayEndpoints::from_config(&cfg).unwrap();
-        assert!(ep.media.ends_with("/v7/playback/{scenario}"));
-        assert!(ep.license.ends_with("/widevine/v1/obtain-license"));
+        assert!(ep.media.href.ends_with("/v7/playback/{scenario}"));
+        assert!(ep.license.href.ends_with("/widevine/v1/obtain-license"));
         assert!(ep.progress.is_some());
         let mut bad = cfg.clone();
         bad["services"]["drm"] = json!({});
@@ -1238,6 +1239,146 @@ mod tests {
         assert_eq!(last["events"][0]["eventType"], EV_END);
         assert_eq!(last["events"][0]["playbackSessionId"], "sid-9");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// DEF-DSN-MEDIA case 1: the `mediaPayload` body is the web client's shape (triage 5.1).
+    #[test]
+    fn media_request_shape() {
+        let want = json!({
+            "playbackId": "rid-1",
+            "playback": {
+                "attributes": {
+                    "resolution": {"max": ["1280x720"]},
+                    "protocol": "HTTPS",
+                    "assetInsertionStrategies": {"point": "SGAI", "range": "SGAI"},
+                    "playbackInitiationContext": "ONLINE",
+                    "videoSegmentTypes": ["FMP4"],
+                    "encryption": ["ctr"],
+                    "codecs": {"video": ["h.264"], "audio": [{"name": "aac", "muxed": false}]},
+                    "supportsPlaylistFiltering": true,
+                    "iframe": false,
+                },
+                "tracking": {"playbackSessionId": "sid-1"},
+            },
+        });
+        assert_eq!(Account::media_request("rid-1", "sid-1"), want);
+    }
+
+    /// DEF-DSN-MEDIA cases 2, 3: no old field names; only H.264 and AAC, no HDR, Atmos, HEVC
+    /// or higher resolution (lead decision 56).
+    #[test]
+    fn media_request_no_old_fields_no_more_than_chrome() {
+        let v = Account::media_request("rid-1", "sid-1");
+        let a = &v["playback"]["attributes"];
+        for k in ["assetInsertionStrategy", "videoRanges", "audioTypes", "frameRates"] {
+            assert!(a.get(k).is_none(), "{k}");
+        }
+        assert!(a["codecs"].get("supportsMultiCodecMaster").is_none());
+        assert!(v["playback"].get("adTracking").is_none() && v.get("targeting").is_none());
+        assert_eq!(a["codecs"]["video"], json!(["h.264"]));
+        assert_eq!(a["codecs"]["audio"], json!([{"name": "aac", "muxed": false}]));
+        let text = v.to_string().to_ascii_lowercase();
+        for bad in ["h.265", "hevc", "eac3", "atmos", "hdr10", "dolby_vision", "1920x1080", "3840x2160", "\"h264\""] {
+            assert!(!text.contains(bad), "{bad}");
+        }
+    }
+
+    /// The `mediaPayload` flow on the fake transport: (me, deeplink, media) twice.
+    fn two_media_requests() -> Vec<Seen> {
+        let dir = tmp();
+        let net = Fake::new(vec![
+            ("operationName=EntitledGraphMeQuery", 200, fixture!("play_me_no_ads.json")),
+            ("/deeplink", 200, fixture!("play_deeplink.json")),
+            ("/playback/ctr-regular", 200, fixture!("play_media_payload.json")),
+            ("operationName=EntitledGraphMeQuery", 200, fixture!("play_me_no_ads.json")),
+            ("/deeplink", 200, fixture!("play_deeplink.json")),
+            ("/playback/ctr-regular", 200, fixture!("play_media_payload.json")),
+        ]);
+        let a = account(net.clone(), &dir);
+        let t = TitleRef::Deeplink("d1".into());
+        a.playback_url(&t, "sid-1").unwrap();
+        a.playback_url(&t, "sid-2").unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        net.seen()
+    }
+
+    /// DEF-DSN-MEDIA case 4: the `mediaPayload` headers of the web client (triage 3.2, 5.2).
+    #[test]
+    fn media_request_headers() {
+        let seen = two_media_requests();
+        let media: Vec<&Seen> = seen.iter().filter(|s| name(&s.url) == "media").collect();
+        assert_eq!(media.len(), 2);
+        let m = media[0];
+        assert_eq!(m.h("X-DSS-Feature-Filtering"), Some("true"), "endpoint header of the SDK config");
+        assert_eq!(m.h("X-Disney-PlaybackId"), Some("fake-resource-id-1"));
+        let body: Value = serde_json::from_slice(&m.body).unwrap();
+        assert_eq!(m.h("X-Disney-PlaybackId"), body["playbackId"].as_str());
+        assert_eq!(m.h("X-DSS-Edge-Accept"), Some("vnd.dss.edge+json; version=2"));
+        let id = m.h("X-Request-ID").unwrap();
+        assert!(is_uuid(id) && &id[14..15] == "4", "{id}");
+        assert_eq!(m.h("X-Request-Yp-Id"), Some(disney_auth::YP_SERVICE_ID_HOME));
+        assert_eq!(m.h("Accept"), Some("application/vnd.media-service+json"));
+        assert_eq!(m.h("Content-Type"), Some("application/json"));
+        assert_eq!(m.h("X-BAMSDK-Platform"), Some(disney_auth::PLATFORM));
+        assert_eq!(m.h("X-BAMSDK-Client-ID"), Some("fake-client"));
+        // Only `mediaPayload` has `X-Disney-PlaybackId` and the endpoint header.
+        for s in seen.iter().filter(|s| name(&s.url) != "media") {
+            assert_eq!(s.h("X-Disney-PlaybackId"), None, "{}", name(&s.url));
+            assert_eq!(s.h("X-DSS-Feature-Filtering"), None, "{}", name(&s.url));
+        }
+        assert_no_token(&seen, &[]);
+    }
+
+    /// DEF-DSN-MEDIA case 5: each request has a new `X-Request-ID`.
+    #[test]
+    fn request_id_is_new_for_each_request() {
+        let seen = two_media_requests();
+        let media: Vec<&str> = seen.iter().filter(|s| name(&s.url) == "media").map(|s| s.h("X-Request-ID").unwrap()).collect();
+        assert_ne!(media[0], media[1]);
+        let mut all: Vec<&str> = seen.iter().map(|s| s.h("X-Request-ID").unwrap()).collect();
+        all.sort();
+        all.dedup();
+        assert_eq!(all.len(), seen.len());
+    }
+
+    /// Issue #188 acceptance 2: after the login (account query, getPage, getDeeplink,
+    /// mediaPayload, license, progress) the home page's `X-Request-Yp-Id`; the token refresh
+    /// (a login request) the login page's.
+    #[test]
+    fn yp_id_login_and_after_login() {
+        let dir = tmp();
+        let refreshed = json!({"extensions": {"sdk": {"token": {"accessToken": ACCESS, "refreshToken": REFRESH, "expiresIn": 14400, "accessTokenType": "Account"}}}});
+        let net = Fake::new(vec![
+            ("operationName=refreshToken", 200, refreshed.to_string().into_bytes()),
+            ("operationName=EntitledGraphMeQuery", 200, fixture!("play_me_no_ads.json")),
+            ("/page/", 200, page_with(json!([{"type": "playback", "deeplinkId": "d1"}]))),
+            ("/deeplink", 200, fixture!("play_deeplink.json")),
+            ("/playback/ctr-regular", 200, fixture!("play_media_payload.json")),
+            ("obtain-license", 200, b"LICENSE".to_vec()),
+            ("/events", 200, Vec::new()),
+        ]);
+        let a = account_with(net.clone(), &dir, NOW - 10);
+        a.playback_url(&entity(), "sid").unwrap();
+        a.license(b"CHALLENGE").unwrap();
+        a.send_event(&json!({})).unwrap();
+        let seen = net.seen();
+        assert_eq!(net.names(), ["refresh", "me", "page", "deeplink", "media", "license", "progress"]);
+        for s in &seen {
+            let want = if name(&s.url) == "refresh" { disney_auth::YP_SERVICE_ID } else { disney_auth::YP_SERVICE_ID_HOME };
+            assert_eq!(s.h("X-Request-Yp-Id"), Some(want), "{}", name(&s.url));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Issue #188 decision 6: the diagnostic line of a playback request has the operation, the
+    /// status, the error code and the error field names, no other value.
+    #[test]
+    fn media_debug_line_names_only() {
+        let v = json!({"errors": [{"message": "SECRET-TEXT", "extensions": {"code": "internal-server-error", "detail": "SECRET-DETAIL"}}]});
+        let l = disney_auth::debug_error_line("mediaPayload", 500, Some(&v));
+        assert_eq!(l, "[disney debug] op=mediaPayload status=500 error=internal-server-error error_fields=extensions,message error_ext_fields=code,detail");
+        assert!(!l.contains("SECRET"));
+        assert_eq!(disney_auth::debug_error_line("mediaPayload", 200, None), "[disney debug] op=mediaPayload status=200 error=- error_fields=- error_ext_fields=-");
     }
 
     #[test]

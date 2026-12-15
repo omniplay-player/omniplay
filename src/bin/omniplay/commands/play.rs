@@ -163,7 +163,7 @@ pub fn run(args: &[String]) -> Result<()> {
 }
 
 fn run_disney(t: disney_play::TitleRef, opacity: u8) -> Result<()> {
-    eprintln!("[play] service=disney title {} ({})", t.id, t.kind);
+    eprintln!("[play] service=disney title {} ({})", t.id(), t.kind());
     let net: Arc<dyn disney_play::Net> = Arc::new(disney_play::UreqNet::new());
     let account = disney_open::connect(net, &omniplay::disney_auth::login_file())?;
     exit_if_interrupted();
@@ -454,12 +454,12 @@ mod tests {
         let id = "entity-00000000-0000-4000-8000-000000000001";
         for arg in [id, "https://www.disneyplus.com/browse/entity-00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000001"] {
             match parse_target(arg) {
-                Ok(Target::Disney(t)) => assert_eq!((t.kind, t.id.as_str()), (disney_play::REF_ENTITY, id), "{arg}"),
+                Ok(Target::Disney(t)) => assert_eq!(t, disney_play::TitleRef::Page(id.into()), "{arg}"),
                 other => panic!("{arg}: {other:?}"),
             }
         }
         match parse_target("https://www.disneyplus.com/play/00000000-0000-4000-8000-000000000002") {
-            Ok(Target::Disney(t)) => assert_eq!(t.kind, disney_play::REF_PLAY),
+            Ok(Target::Disney(t)) => assert_eq!(t, disney_play::TitleRef::Deeplink("00000000-0000-4000-8000-000000000002".into())),
             other => panic!("{other:?}"),
         }
     }
@@ -512,7 +512,7 @@ mod tests {
         }
         for arg in [format!("https://www.DisneyPlus.com/play/{uuid}"), format!("https://www.disneyplus.com/play/{uuid}?a=b#c")] {
             match parse_target(&arg) {
-                Ok(Target::Disney(t)) => assert_eq!((t.kind, t.id.as_str()), (disney_play::REF_PLAY, uuid), "{arg}"),
+                Ok(Target::Disney(t)) => assert_eq!(t, disney_play::TitleRef::Deeplink(uuid.into()), "{arg}"),
                 other => panic!("{arg}: {other:?}"),
             }
         }

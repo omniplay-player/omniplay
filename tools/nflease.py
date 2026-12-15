@@ -1,17 +1,24 @@
 #!/usr/bin/env python3
-"""Netflix playback lease. Only lead grants it; one lease and one license at a time.
+"""Playback lease per service (netflix, disney). Only lead grants it; per service one lease and
+one license at a time. The leases of 2 services may exist at the same time (REQ-MSV-030).
 
-  nflease.py status
-  nflease.py grant <TaskID> <role|pane> [--minutes N]  (lead only)  give the lease (expires after N min, default 120)
-  nflease.py revoke [reason]              (lead only)  take the lease back; a running playback gets SIGINT (license released)
-  nflease.py run -- <command...>          (holder)     run one Netflix playback under the lock
-  nflease.py return [note]                (holder)     give the lease back, notify lead
+  nflease.py status [--service S]          the holder of each service (all services without --service)
+  nflease.py grant <TaskID> <role|pane> [--minutes N] [--service S]  (lead only)  give the lease (expires after N min, default 120)
+  nflease.py revoke [reason] [--service S] (lead only)  take the lease back; a running playback gets SIGINT (license released)
+  nflease.py run [--service S] -- <command...>  (holder)  run one playback of the service under its lock
+  nflease.py return [note] [--service S]   (holder)     give the lease back, notify lead
+
+Without --service the service is netflix; the usage and output for Netflix are the same as before
+M4 (REQ-MSV-031). State per service: netflix lease.json, lease.lock, state.lock; disney
+lease-disney.json, lease-disney.lock, state-disney.lock. The checks below apply to each service
+separately (also NF_LEASE_GAP).
 
 `run` refuses when: the caller's pane is not the holder, another playback holds the lock,
 or the previous playback ended less than NF_LEASE_GAP seconds ago (default 300; E123 on
 2026-12-14 came 0-2 min after a released license), or the lease expired.
-`run` watches the output: "license ok" without a later "license released" is recorded as
-`unreleased` and reported to lead and the coordinator. State: ~/.local/state/nfplay/lease.json.
+`run` watches the output: the license line ("license ok"; Disney+: "[disney] license <N> bytes")
+without a later "license released" is recorded as `unreleased` and reported to lead and the
+coordinator. State: ~/.local/state/nfplay/ (NF_LEASE_DIR).
 User rule (2026-12-14): lead approves leases; one at a time; the lease must always come back;
 lead may demand it back at any time (revoke).
 """
@@ -20,6 +27,7 @@ import signal
 import threading
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -28,8 +36,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 ROLES = json.loads((ROOT / "tools/hooks/roles.json").read_text())
 STATE = Path(os.environ.get("NF_LEASE_DIR", Path.home() / ".local/state/nfplay"))
-FILE = STATE / "lease.json"
-LOCK = STATE / "lease.lock"
+# Per service: file name suffix, label of the herdr messages, name in errors, the log line of an
+# obtained license (D1-PLAY prints "[disney] license <N> bytes ..."; both print "license released").
+SERVICES = {"netflix": {"suffix": "", "label": "NETFLIX", "name": "Netflix", "ok": re.compile(r"license ok")},
+            "disney": {"suffix": "-disney", "label": "DISNEY+", "name": "Disney+",
+                       "ok": re.compile(r"\[disney\] license \d+ bytes")}}
+SVC = "netflix"  # set from --service before the command runs
+S = SERVICES[SVC]
 GAP = int(os.environ.get("NF_LEASE_GAP", "300"))
 ME = os.environ.get("HERDR_PANE_ID", "")
 
@@ -39,24 +52,41 @@ def die(msg):
     sys.exit(1)
 
 
+def service(a):
+    """(service, args without `--service S`). For `run` only the words before `--` are options."""
+    end = a.index("--") if "--" in a else len(a)
+    if "--service" not in a[:end]:
+        return "netflix", a
+    i = a.index("--service")
+    if i + 1 >= end or a[i + 1] not in SERVICES:
+        die(f"--service needs one of: {', '.join(SERVICES)}")
+    return a[i + 1], a[:i] + a[i + 2:]
+
+
+def path(name):
+    """State file of the service: lease.json -> lease-disney.json (netflix: the names before M4)."""
+    stem, ext = name.split(".")
+    return STATE / f"{stem}{S['suffix']}.{ext}"
+
+
 def load():
     try:
-        return json.loads(FILE.read_text())
+        return json.loads(path("lease.json").read_text())
     except Exception:
         return {}
 
 
 def save(d):
     STATE.mkdir(parents=True, exist_ok=True)
-    tmp = FILE.with_suffix(f".tmp{os.getpid()}")
+    tmp = path("lease.json").with_suffix(f".tmp{os.getpid()}")
     tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1))
-    tmp.replace(FILE)
+    tmp.replace(path("lease.json"))
 
 
 def update(fn):
     """Read-modify-write the state under a short lock (separate from the playback lock)."""
     STATE.mkdir(parents=True, exist_ok=True)
-    with open(STATE / "state.lock", "w") as lk:
+    with open(path("state.lock"), "w") as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)
         d = load()
         r = fn(d)
@@ -78,19 +108,25 @@ def require_lead():
         die(f"only lead ({ROLES['lead']}) grants or revokes the lease; you are {ME or '?'}")
 
 
-def c_status(_):
-    d = load()
-    h = d.get("holder")
-    print(f"holder: {h['task']} {h['pane']} since {h['since']} expires {h.get('expires', '-')}"
-          + (" (EXPIRED)" if h and expired(h) else "") if h else "holder: none")
-    if d.get("unreleased"):
-        print(f"UNRELEASED: {d['unreleased']}")
-    if d.get("running"):
-        print(f"running: {d['running']}")
-    if d.get("last_end"):
-        left = GAP - (time.time() - d["last_end"])
-        print(f"last playback ended {time.strftime('%H:%M:%S', time.localtime(d['last_end']))}"
-              + (f"; next license allowed in {int(left)} s" if left > 0 else ""))
+def c_status(_, every=False):
+    """Netflix lines without a prefix (as before M4), the lines of another service start with its
+    name ("disney holder: none"). every (no --service): all services, Netflix first."""
+    global S
+    for name in (SERVICES if every else [SVC]):
+        S = SERVICES[name]
+        p = "" if name == "netflix" else f"{name} "
+        d = load()
+        h = d.get("holder")
+        print(p + (f"holder: {h['task']} {h['pane']} since {h['since']} expires {h.get('expires', '-')}"
+                   + (" (EXPIRED)" if h and expired(h) else "") if h else "holder: none"))
+        if d.get("unreleased"):
+            print(f"{p}UNRELEASED: {d['unreleased']}")
+        if d.get("running"):
+            print(f"{p}running: {d['running']}")
+        if d.get("last_end"):
+            left = GAP - (time.time() - d["last_end"])
+            print(f"{p}last playback ended {time.strftime('%H:%M:%S', time.localtime(d['last_end']))}"
+                  + (f"; next license allowed in {int(left)} s" if left > 0 else ""))
 
 
 def expired(h):
@@ -116,9 +152,10 @@ def c_grant(a):
     d["holder"] = {"task": task, "pane": pane, "since": now(), "expires_ts": exp,
                    "expires": time.strftime("%H:%M", time.localtime(exp))}
     save(d)
-    print(f"granted {task} to {pane} until {d['holder']['expires']}")
-    prompt(pane, f"NETFLIX 核准 {task}。播放指令：{ROOT}/tools/nflease.py run -- {ROOT}/tools/headless.sh omniplay play <id>（rc 用 omniplay-rc）。"
-                 f"一次一部，播完確認 license released。租約 {d['holder']['expires']} 到期，做完或到期一定要執行 {ROOT}/tools/nflease.py return；lead 可隨時收回")
+    print(f"granted {task} to {pane} until {d['holder']['expires']}" + ("" if SVC == "netflix" else f" ({SVC})"))
+    opt = "" if SVC == "netflix" else f" --service {SVC}"
+    prompt(pane, f"{S['label']} 核准 {task}。播放指令：{ROOT}/tools/nflease.py run{opt} -- {ROOT}/tools/headless.sh omniplay play <id>（rc 用 omniplay-rc）。"
+                 f"一次一部，播完確認 license released。租約 {d['holder']['expires']} 到期，做完或到期一定要執行 {ROOT}/tools/nflease.py return{opt}；lead 可隨時收回")
 
 
 def c_revoke(a):
@@ -142,7 +179,7 @@ def c_revoke(a):
     h = update(lambda d: d.pop("holder", None))
     print(f"revoked {h['task']} from {h['pane']}" if h else "no lease")
     if h:
-        prompt(h["pane"], f"NETFLIX 租約 {h['task']} 已收回（{' '.join(a) or 'lead'}）。停止播放")
+        prompt(h["pane"], f"{S['label']} 租約 {h['task']} 已收回（{' '.join(a) or 'lead'}）。停止播放")
 
 
 def c_return(a):
@@ -154,7 +191,7 @@ def c_return(a):
     d.pop("unreleased", None)
     save(d)
     print(f"returned {h['task']}")
-    prompt(ROLES["lead"], f"NETFLIX 歸還 {h['task']}（{h['pane']}）。{' '.join(a)}")
+    prompt(ROLES["lead"], f"{S['label']} 歸還 {h['task']}（{h['pane']}）。{' '.join(a)}")
 
 
 def c_run(a):
@@ -163,15 +200,15 @@ def c_run(a):
     if not a:
         die("usage: run -- <command...>")
     STATE.mkdir(parents=True, exist_ok=True)
-    lock = open(LOCK, "w")
+    lock = open(path("lease.lock"), "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
-        die(f"another Netflix playback is running: {load().get('running')}")
+        die(f"another {S['name']} playback is running: {load().get('running')}")
     d = load()
     h = d.get("holder")
     if not h:
-        die("no lease; ask lead: herdr agent prompt w1A:p8 \"NETFLIX 申請 <TaskID>\"")
+        die(f"no lease; ask lead: herdr agent prompt w1A:p8 \"{S['label']} 申請 <TaskID>\"")
     if h["pane"] != ME:
         die(f"lease is held by {h['task']} {h['pane']}, not you ({ME or '?'})")
     if expired(h):
@@ -186,7 +223,7 @@ def c_run(a):
             dst.buffer.write(line)
             dst.flush()
             t = line.decode("utf-8", "replace")
-            if "license ok" in t:
+            if S["ok"].search(t):
                 seen["ok"] = True
             if "license released" in t:
                 seen["released"] = True
@@ -208,7 +245,7 @@ def c_run(a):
     for t in ts:
         t.join()
     bad = seen["ok"] and not seen["released"]
-    note = f"{h['task']} {ME} ended {now()} exit {rc}: license ok without license released"
+    note = f"{h['task']} {ME} ended {now()} exit {rc}: {'license ok' if SVC == 'netflix' else f'[{SVC}] license'} without license released"
 
     def fin(d):
         d.pop("running", None)
@@ -218,7 +255,7 @@ def c_run(a):
             d["unreleased"] = note
     update(fin)
     if bad:
-        msg = f"NETFLIX 警告：{note}。名額可能被占住到伺服器逾時"
+        msg = f"{S['label']} 警告：{note}。名額可能被占住到伺服器逾時"
         prompt(ROLES["lead"], msg)
         prompt(ROLES["coordinator"], msg)
         print(f"LEASE WARN {msg}", file=sys.stderr)
@@ -229,4 +266,9 @@ cmds = {"status": c_status, "grant": c_grant, "revoke": c_revoke, "return": c_re
 if len(sys.argv) < 2 or sys.argv[1] not in cmds:
     print(__doc__)
     sys.exit(1)
-cmds[sys.argv[1]](sys.argv[2:])
+SVC, args = service(sys.argv[2:])
+S = SERVICES[SVC]
+if sys.argv[1] == "status":
+    c_status(args, every=SVC == "netflix" and args == sys.argv[2:])  # no --service: all services
+else:
+    cmds[sys.argv[1]](args)

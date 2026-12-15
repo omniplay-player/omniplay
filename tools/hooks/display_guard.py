@@ -5,12 +5,15 @@ needs the lead-granted lease (REQ-CLI-043, 057).
 Player names: omniplay, omniplay-rc and the compatibility shells nfview, nfview-rc, nfplay, nfplay-rc
 (also the v0.3.x nfview / nfplay binaries). `classify` sorts one player invocation:
   - lease (and window): no arguments, options only, or `browse`, without `--fake` (the account's
-    catalog); `play <url|id>` without `--fake` unless the target is an http(s) URL with no
-    "netflix.com" in it (public test content, other services: no Netflix license); `xargs ... play`.
+    catalog); `play <url|id>` without `--fake` unless the target is an http(s) URL with neither
+    "netflix.com" nor "disneyplus.com" in it (public test content: no license); `xargs ... play`.
+    The lease is per service (M4): a disneyplus.com URL, `entity-<UUID>` or a bare UUID needs the
+    Disney+ lease (`nflease.py run --service disney`); everything else the Netflix lease, as before.
   - window only (tools/headless.sh of the main tree needed): `--fake`, `play --fake`,
     test-video, test-play, test-audio, test-subs-render.
   - nothing: help, login, catalog and the other commands.
-A player run after `tools/nflease.py run` in the same simple command needs no lease.
+A player run after `tools/nflease.py run [--service S]` in the same simple command needs no lease
+of that service (no --service: netflix).
 Fallback (`old_rules`): main's regex rules before this change, with the new names, also apply; the
 stricter result wins, so the parser is never wider than main was. mpv and desktop
 captures (spectacle, grim, import -window root) also need tools/headless.sh.
@@ -153,12 +156,23 @@ def invocation(toks, strict=False):
     return None
 
 
-def other_netflix_free(target):
-    """True only for an http(s) URL with no "netflix.com" anywhere in it (any case): no Netflix
-    license request. Conservative on purpose: play.rs parse_target reads the host loosely
-    (https://x#.netflix.com/watch/1 is a Netflix id there)."""
+UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+
+
+def target_services(target):
+    """Services whose lease a `play <target>` needs (M4, REQ-MSV-030). Conservative on purpose:
+    play.rs parse_target reads the host loosely (https://x#.netflix.com/watch/1 is a Netflix id there).
+      - "disneyplus.com" anywhere (any case, also without a scheme), `entity-<UUID>`, a bare UUID: disney.
+      - "netflix.com" anywhere: netflix (both names: both leases).
+      - any other http(s) URL: none (public test content, other services: no license of these 2).
+      - anything else (a number, $ID, ...): netflix, as before M4."""
     t = target.lower()
-    return re.match(r"https?://", t) is not None and "netflix.com" not in t
+    need = set()
+    if "disneyplus.com" in t or re.fullmatch(rf"(entity-)?{UUID}", t):
+        need.add("disney")
+    if "netflix.com" in t or not (need or re.match(r"https?://", t)):
+        need.add("netflix")
+    return need
 
 
 def options(args, known):
@@ -179,32 +193,46 @@ BROWSE_OPTS = {"--fake": True, "--fake-delay-ms": True, "--fake-fail": True, "--
 PLAY_OPTS = {"--fake": False, "--sub-bg-opacity": True}
 
 
+NETFLIX = frozenset({"netflix"})
+NONE = frozenset()
+
+
 def classify(args, xargs=False):
-    """(window, lease) for the arguments of a player run. xargs: more arguments come from stdin."""
+    """(window, services whose lease is needed) for the arguments of a player run.
+    xargs: more arguments come from stdin."""
     if not args:
-        return True, True
+        return True, NETFLIX
     c, rest = args[0], args[1:]
     if c in ("help", "--help", "-h"):
-        return False, False
+        return False, NONE
     if c.startswith("-") or c == "browse":  # the browse window; options only = browse
         words, ok = options(args if c.startswith("-") else rest, BROWSE_OPTS)
         if not ok or words:
-            return False, False
-        return True, "--fake" not in args
+            return False, NONE
+        return True, NONE if "--fake" in args else NETFLIX
     if c == "play":
         targets, ok = options(rest, PLAY_OPTS)
         if "--fake" in rest:
-            return True, False
+            return True, NONE
         if xargs and ok and not targets:  # xargs adds the target
-            return True, True
+            return True, NETFLIX
         if not ok or not targets or targets[0].startswith("<"):  # usage error or a <placeholder>
-            return False, False
-        return True, not other_netflix_free(targets[0])
-    return c in GUI_TESTS, False
+            return False, NONE
+        return True, frozenset(target_services(targets[0]))
+    return c in GUI_TESTS, NONE
+
+
+def lease_service(words):
+    """Service of the words after `nflease.py run`: `--service S` before `--`, else netflix."""
+    end = words.index("--") if "--" in words else len(words)
+    i = words.index("--service") if "--service" in words[:end] else -1
+    return words[i + 1] if 0 <= i < end - 1 else "netflix"
 
 
 def under_lease(toks):
-    return any(t.endswith("nflease.py") and toks[i + 1:i + 2] == ["run"] for i, t in enumerate(toks))
+    """Services whose lease covers what follows: each `nflease.py run [--service S]` in toks."""
+    return {lease_service(toks[i + 2:]) for i, t in enumerate(toks)
+            if t.endswith("nflease.py") and toks[i + 1:i + 2] == ["run"]}
 
 
 def substitutions(text):
@@ -238,9 +266,11 @@ def substitutions(text):
 
 
 def lease_before(prefix):
-    """True when the simple command that holds a substitution runs it after `nflease.py run`."""
+    """Services whose lease covers a substitution: `nflease.py run [--service S]` earlier in the
+    simple command that holds it."""
     seg = re.split(r"[;&|\n]", prefix)[-1]
-    return re.search(r"nflease\.py\s+run\b", seg) is not None
+    m = re.search(r"nflease\.py\s+run\b", seg)
+    return {lease_service(seg[m.end():].split())} if m else set()
 
 
 # Fallback: the rules of main before TD-ONEBIN-TOOLS (regex on the raw text), with the new names.
@@ -262,25 +292,25 @@ def old_rules(cmd):
 
 
 def scan(cmd, depth=0):
-    """(window, lease) needed by a whole command line. `sh -c '<cmd>'`, `eval ...`, $(...) and `...`
-    are scanned too."""
-    window = lease = False
+    """(window, services whose lease is needed) of a whole command line. `sh -c '<cmd>'`, `eval ...`,
+    $(...) and `...` are scanned too. A lease covers only its own service (`nflease.py run --service S`)."""
+    window, lease = False, set()
     text, bodies = heredocs(cmd)
     if depth < 3:
         for inner, prefix in substitutions(text) + [x for b, quoted in bodies if not quoted for x in substitutions(b)]:
             w, l = scan(inner, depth + 1)
-            window, lease = window or w, lease or (l and not lease_before(prefix))
+            window, lease = window or w, lease | (l - lease_before(prefix))
     lines = [p.strip().lstrip("(").split() for b, quoted in bodies
              for p in re.split(r"[;&|\n]+" if quoted else r"[;&|\n`]+|\$\(", b)]
     for toks, strict in [(t, False) for t in segments(text)] + [(t, True) for t in lines if t]:
         for i, t in enumerate(toks):
             if depth < 3 and i and toks[i - 1] == "-c" and " " in t:
                 w, l = scan(t, depth + 1)
-                window, lease = window or w, lease or (l and not under_lease(toks[:i]))
+                window, lease = window or w, lease | (l - under_lease(toks[:i]))
         if depth < 3 and not strict and "eval" in toks and not no_exec(toks):
             i = toks.index("eval")
             w, l = scan(" ".join(toks[i + 1:]), depth + 1)
-            window, lease = window or w, lease or (l and not under_lease(toks[:i]))
+            window, lease = window or w, lease | (l - under_lease(toks[:i]))
         if not strict and not no_exec(toks) and OTHER_GUI.search(" ".join(toks)):
             window = True
         inv = invocation(toks, strict)
@@ -288,22 +318,32 @@ def scan(cmd, depth=0):
             before = toks[:inv[2]]
             w, l = classify(inv[1], xargs=any(x.rsplit("/", 1)[-1] == "xargs" for x in before))
             window = window or w
-            lease = lease or (l and not under_lease(before))
+            lease = lease | (l - under_lease(before))
     return window, lease
+
+
+LEASE_MSG = {
+    "netflix": lambda root: (
+        "使用者要求：Netflix license 只由 lead 發放，同一時間只能 1 個。播放或開啟帳號的瀏覽頁要先向 lead 申請租約"
+        "（herdr agent prompt w1A:p8 \"NETFLIX 申請 <TaskID>\"），收到核准後用 "
+        f"{root}/tools/nflease.py run -- {root}/tools/headless.sh omniplay play <id> 執行；播完執行 {root}/tools/nflease.py return。"
+        "只有 lead 能執行 nflease.py grant／revoke。公開測試內容用 --fake 或 test-*，不需要租約。"),
+    "disney": lambda root: (
+        "Disney+ 的播放也要 lead 發放的租約，同一時間只能 1 個。先向 lead 申請 Disney+ 租約"
+        "（herdr agent prompt w1A:p8 \"DISNEY+ 申請 <TaskID>\"），收到核准後用 "
+        f"{root}/tools/nflease.py run --service disney -- {root}/tools/headless.sh omniplay play <entity-id> 執行；"
+        f"播完執行 {root}/tools/nflease.py return --service disney。Netflix 的租約不能用來播 Disney+。"),
+}
 
 
 def decide(cmd, cwd, root):
     """None (allow) or (kind, reason) with kind "lease" or "display". The stricter of the parser
-    (`scan`) and main's old regex rules (`old_rules`)."""
+    (`scan`) and main's old regex rules (`old_rules`, Netflix only)."""
     window, lease = scan(cmd)
     ow, ol = old_rules(cmd)
-    window, lease = window or ow, lease or ol
+    window, lease = window or ow, lease | ({"netflix"} if ol else set())
     if lease:
-        return "lease", (
-            "使用者要求：Netflix license 只由 lead 發放，同一時間只能 1 個。播放或開啟帳號的瀏覽頁要先向 lead 申請租約"
-            "（herdr agent prompt w1A:p8 \"NETFLIX 申請 <TaskID>\"），收到核准後用 "
-            f"{root}/tools/nflease.py run -- {root}/tools/headless.sh omniplay play <id> 執行；播完執行 {root}/tools/nflease.py return。"
-            "只有 lead 能執行 nflease.py grant／revoke。公開測試內容用 --fake 或 test-*，不需要租約。")
+        return "lease", "".join(LEASE_MSG[s](root) for s in ("netflix", "disney") if s in lease)
     ok = root + "/tools/headless.sh" in cmd or (os.path.realpath(cwd or "") == root and "tools/headless.sh" in cmd)
     if not window or ok:
         return None

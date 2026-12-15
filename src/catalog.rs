@@ -1324,8 +1324,12 @@ fn source_id(id: &str) -> Res<u64> {
 }
 
 impl service::Source for Catalog {
+    /// The home, then the catalog cache of the current profile is overwritten (M5, REQ-MSV-044).
     fn home(&self, rows: usize, per_row: usize) -> Res<Home> {
-        Catalog::home(self, rows, per_row)
+        let h = Catalog::home(self, rows, per_row)?;
+        let known = !msl::read_site(&self.site).profile_guid.is_empty();
+        crate::catalog_cache::store(known.then(|| self.cache_dir()), ServiceId::Netflix, &h);
+        Ok(h)
     }
     fn row_op(&self, old: &Row, from: u32, rows: usize, per_row: usize) -> Res<RowOutcome> {
         Catalog::row_op(self, old, from, rows, per_row)

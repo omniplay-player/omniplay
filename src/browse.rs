@@ -49,6 +49,8 @@
 //! - Logs start with `[browse] t=<secs>`. They never contain a search term, an image URL query
 //!   string, a cookie or a catalog response body. Catalog responses stay in memory (REQ-BRW-071).
 
+use crate::browse_relogin::{self, Auth, Auths, Watch};
+use crate::catalog_cache::{self, Cached};
 use crate::catalog::{CatalogError, Details, Episode, Home, Image, Kind, Page, Row, RowId, RowOutcome, Season, TitleRef, PAGE};
 use crate::engine::{self, Engine};
 use crate::playreport::{self, PlayReport};
@@ -189,7 +191,15 @@ pub struct FakeSource {
     pub fail: Vec<FakeFail>,
     t0: Instant,
     generation: AtomicU64,
+    /// The service of this fake (catalog cache log lines).
+    service: ServiceId,
+    /// Catalog cache directory (M5): overwritten after each home. None: no cache (tests).
+    pub cache: Option<std::path::PathBuf>,
 }
+
+/// Profile id of the fake catalogs in the catalog cache path (`catalog::cache_dir`): the fakes
+/// have no account profile.
+pub const FAKE_PROFILE: &str = "fake";
 
 fn read_json(dir: &Path, name: &str) -> Result<Value> {
     let p = dir.join(name);
@@ -322,7 +332,7 @@ impl FakeSource {
             let rank = ju64(r, "rank").and_then(|n| usize::try_from(n).ok()).unwrap_or(rows.len());
             rows.push(FakeRow { rank, context: jstr(r, "context"), name: jstr(r, "name"), items });
         }
-        let mut src = FakeSource { titles, order, rows, delay: Duration::ZERO, fail: Vec::new(), t0: Instant::now(), generation: AtomicU64::new(0) };
+        let mut src = FakeSource { titles, order, rows, delay: Duration::ZERO, fail: Vec::new(), t0: Instant::now(), generation: AtomicU64::new(0), service, cache: None };
         if dir.join("config.json").exists() {
             let c = read_json(dir, "config.json")?;
             if service == ServiceId::Netflix {
@@ -387,7 +397,11 @@ impl Source for FakeSource {
                 items: r.items.iter().take(per_row).cloned().collect(),
             })
             .collect();
-        Ok(Home { generation, rows })
+        let home = Home { generation, rows };
+        if let Some(dir) = &self.cache {
+            catalog_cache::store(Some(dir.clone()), self.service, &home);
+        }
+        Ok(home)
     }
 
     fn row_op(&self, old: &Row, from: u32, _rows: usize, _per_row: usize) -> Res<RowOutcome> {
@@ -529,6 +543,8 @@ pub enum Job {
     /// Episodes of a season (the key of the season).
     Episodes { season: TitleKey, from: u32 },
     Search { service: ServiceId, term: String },
+    /// Re-login check (M5, REQ-MSV-042): reload the login data (`Auth::reload`), then the home.
+    Relogin(ServiceId),
 }
 
 /// Job kind, and the service for the kinds with one lane per service.
@@ -543,6 +559,7 @@ impl Job {
             Job::Seasons(_) => 3,
             Job::Episodes { .. } => 4,
             Job::Search { .. } => 5,
+            Job::Relogin(_) => 6,
         }
     }
 
@@ -551,7 +568,7 @@ impl Job {
     /// have one lane each.
     fn lane(&self) -> Lane {
         match self {
-            Job::Home(s) | Job::Row { service: s, .. } | Job::Search { service: s, .. } => (self.kind(), Some(*s)),
+            Job::Home(s) | Job::Row { service: s, .. } | Job::Search { service: s, .. } | Job::Relogin(s) => (self.kind(), Some(*s)),
             _ => (self.kind(), None),
         }
     }
@@ -559,14 +576,14 @@ impl Job {
     /// The service whose `Source` runs the job.
     fn service(&self) -> ServiceId {
         match self {
-            Job::Home(s) | Job::Row { service: s, .. } | Job::Search { service: s, .. } => *s,
+            Job::Home(s) | Job::Row { service: s, .. } | Job::Search { service: s, .. } | Job::Relogin(s) => *s,
             Job::Details(k) | Job::Seasons(k) | Job::Episodes { season: k, .. } => k.service,
         }
     }
 
     fn slot(&self) -> Slot {
         match self {
-            Job::Home(_) | Job::Row { .. } => Slot::Home,
+            Job::Home(_) | Job::Row { .. } | Job::Relogin(_) => Slot::Home,
             Job::Details(_) | Job::Seasons(_) => Slot::Details,
             Job::Episodes { .. } => Slot::Episodes,
             Job::Search { .. } => Slot::Search,
@@ -582,6 +599,9 @@ pub enum Reply {
     Seasons(Res<Vec<Season>>),
     Episodes(Res<Page<Episode>>),
     Search(Res<Page<TitleRef>>),
+    /// The home of a service whose login expired (M5): its catalog cache, when there is one
+    /// not older than 7 days.
+    Expired(Option<Cached>),
 }
 
 /// A finished request: the job, the generation it was sent with, and the result.
@@ -594,7 +614,7 @@ pub struct Done {
 
 fn run_job(src: &dyn Source, job: &Job) -> Reply {
     match job {
-        Job::Home(_) => Reply::Home(src.home(HOME_ROWS, PER_ROW)),
+        Job::Home(_) | Job::Relogin(_) => Reply::Home(src.home(HOME_ROWS, PER_ROW)),
         Job::Row { row, from, .. } => Reply::Row(src.row_op(row, *from, HOME_ROWS, PER_ROW)),
         Job::Details(k) => Reply::Details(src.details(&k.id)),
         Job::Seasons(k) => Reply::Seasons(src.seasons(&k.id)),
@@ -605,12 +625,30 @@ fn run_job(src: &dyn Source, job: &Job) -> Reply {
 
 fn error_reply(job: &Job, e: CatalogError) -> Reply {
     match job {
-        Job::Home(_) => Reply::Home(Err(e)),
+        Job::Home(_) | Job::Relogin(_) => Reply::Home(Err(e)),
         Job::Row { .. } => Reply::Row(Err(e)),
         Job::Details(_) => Reply::Details(Err(e)),
         Job::Seasons(_) => Reply::Seasons(Err(e)),
         Job::Episodes { .. } => Reply::Episodes(Err(e)),
         Job::Search { .. } => Reply::Search(Err(e)),
+    }
+}
+
+/// `run_job` with the login hooks of the service (M5). Home: a not-logged-in reply becomes the
+/// catalog cache (`Reply::Expired`). Relogin: reload the login data first.
+fn run_auth_job(src: &dyn Source, job: &Job, auth: Option<&Auth>) -> Reply {
+    let Some(a) = auth else { return run_job(src, job) };
+    match job {
+        Job::Home(s) => match src.home(HOME_ROWS, PER_ROW) {
+            Err(CatalogError::NotLoggedIn(_)) => Reply::Expired(catalog_cache::load(&crate::catalog::cache_base(), *s, (a.cache_dir)(), catalog_cache::unix_now())),
+            r => Reply::Home(r),
+        },
+        Job::Relogin(s) => {
+            eprintln!("[browse] service={} login reload", s.name());
+            (a.reload)();
+            Reply::Home(src.home(HOME_ROWS, PER_ROW))
+        }
+        _ => run_job(src, job),
     }
 }
 
@@ -622,6 +660,8 @@ fn error_reply(job: &Job, e: CatalogError) -> Reply {
 /// - Other lanes: one waiting job; a newer one replaces it (only the latest matters).
 pub struct Loader {
     sources: Sources,
+    /// Login hooks (M5): the catalog cache of an expired service, and the re-login reload.
+    auth: Auths,
     tx: Sender<Done>,
     rx: Receiver<Done>,
     busy: HashSet<Lane>,
@@ -638,6 +678,7 @@ impl Loader {
         let (tx, rx) = mpsc::channel();
         Loader {
             sources,
+            auth: Auths::new(),
             tx,
             rx,
             busy: HashSet::new(),
@@ -649,8 +690,13 @@ impl Loader {
         }
     }
 
+    /// The login hooks of the services (`run_auth_job`).
+    pub fn set_auth(&mut self, auth: Auths) {
+        self.auth = auth;
+    }
+
     pub fn submit(&mut self, job: Job, pgen: u64) {
-        if let Job::Home(s) = job {
+        if let Job::Home(s) | Job::Relogin(s) = job {
             self.rows.retain(|(j, _)| j.service() != s);
         }
         let lane = job.lane();
@@ -675,10 +721,11 @@ impl Loader {
         let lane = job.lane();
         self.busy.insert(lane);
         let (src, tx, wake) = (self.sources.get(&job.service()).cloned(), self.tx.clone(), self.wake.clone());
+        let auth = self.auth.get(&job.service()).cloned();
         let failed = job.clone();
         let work = move || {
             let reply = match src {
-                Some(src) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_job(src.as_ref(), &job)))
+                Some(src) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_auth_job(src.as_ref(), &job, auth.as_ref())))
                     .unwrap_or_else(|_| error_reply(&job, CatalogError::Api("request thread panicked".into()))),
                 None => error_reply(&job, CatalogError::Api(format!("no source for service {}", job.service().name()))),
             };
@@ -799,7 +846,34 @@ pub struct Section {
     pub service: ServiceId,
     pub load: Load,
     since: Instant,
+    /// The login of the service expired (M5, REQ-MSV-040). The rows of the section, if any,
+    /// come from the catalog cache.
+    pub expired: Option<Expired>,
 }
+
+/// An expired section: the fetch time of its catalog cache (Unix seconds). None: no cache, or
+/// older than 7 days; the section shows only the login prompt and the "重新登入" button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Expired {
+    pub fetched: Option<u64>,
+}
+
+/// The re-login screen (M5, REQ-MSV-041～043).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Relogin {
+    pub service: ServiceId,
+    /// The title the user picked (None: the "重新登入" button). It plays after the login.
+    pub title: Option<TitleRef>,
+    /// A check (reload, then home) is running.
+    pub checking: bool,
+    /// The line under the command.
+    pub status: String,
+}
+
+/// Status line of the re-login screen while it waits.
+pub const RELOGIN_WAIT: &str = "登入後會自動檢查（每 2 秒）。也可以按「重新檢查」。";
+pub const RELOGIN_CHECKING: &str = "檢查中…";
+pub const RELOGIN_STILL: &str = "還沒有登入。請在終端機執行上面的指令，再按「重新檢查」。";
 
 pub struct HomeState {
     /// One per service, in `ServiceId` order (REQ-MSV-002).
@@ -895,6 +969,10 @@ pub struct Model {
     /// `Episodes::unattended` of `play` (REQ-UX-033): set only by `play_next`; every other play
     /// request (`request_play` from the page) sets 0. Taken with `play`.
     pub play_unattended: u32,
+    /// The re-login screen, when open (M5).
+    pub relogin: Option<Relogin>,
+    /// Play this title once its details page is ready (after a re-login, REQ-MSV-043).
+    pub play_when_ready: Option<TitleKey>,
 }
 
 /// A title to play from the details page.
@@ -924,7 +1002,7 @@ impl Model {
         let mut list = services.to_vec();
         list.sort();
         list.dedup();
-        let sections = list.iter().map(|&service| Section { service, load: Load::Loading, since: now }).collect();
+        let sections = list.iter().map(|&service| Section { service, load: Load::Loading, since: now, expired: None }).collect();
         let mut m = Model {
             t0: now,
             stack: vec![PageKind::Home],
@@ -939,6 +1017,8 @@ impl Model {
             notice: None,
             play_first: None,
             play_unattended: 0,
+            relogin: None,
+            play_when_ready: None,
         };
         for s in list {
             m.send(Job::Home(s), true);
@@ -1007,6 +1087,8 @@ impl Model {
         }
         match (d.job, d.reply) {
             (Job::Home(service), Reply::Home(r)) => self.home_done(service, r, now),
+            (Job::Home(service), Reply::Expired(c)) => self.expired_done(service, c, now),
+            (Job::Relogin(service), Reply::Home(r)) => self.relogin_done(service, r, now),
             (Job::Row { service, index, from, .. }, Reply::Row(r)) => self.row_done(service, index, from, r, now),
             (Job::Details(_), Reply::Details(r)) => self.details_done(r, now),
             (Job::Seasons(_), Reply::Seasons(r)) => self.seasons_done(r, now),
@@ -1059,6 +1141,7 @@ impl Model {
                 self.set_rows(service, h, None);
                 if let Some(sec) = self.section_mut(service) {
                     sec.load = Load::Ready;
+                    sec.expired = None;
                 }
                 if was_empty || !self.home.moved {
                     self.home.focus = 0;
@@ -1093,6 +1176,128 @@ impl Model {
                 self.log(now, format!("section={} failed title={}", service.name(), service.label()));
                 self.log(now, format!("error page=home retry ({e})"));
             }
+        }
+    }
+
+    // ---- login expired (M5) ----
+
+    /// The expired state of the section of `service`.
+    pub fn expired(&self, service: ServiceId) -> Option<Expired> {
+        self.home.sections.iter().find(|s| s.service == service).and_then(|s| s.expired)
+    }
+
+    /// The home of `service` said "not logged in" (REQ-MSV-040): the section shows the cached
+    /// titles (`cached`), else only the login prompt. The other sections do not change.
+    fn expired_done(&mut self, service: ServiceId, cached: Option<Cached>, now: Instant) {
+        if self.section_mut(service).is_none() {
+            return;
+        }
+        let was_empty = self.home.rows.is_empty();
+        let fetched = cached.as_ref().map(|c| c.fetched);
+        let home = cached.map_or(Home { generation: 0, rows: Vec::new() }, |c| c.home);
+        self.set_rows(service, home, None);
+        if let Some(sec) = self.section_mut(service) {
+            sec.load = Load::Ready;
+            sec.expired = Some(Expired { fetched });
+        }
+        if was_empty || !self.home.moved {
+            self.home.focus = 0;
+            self.home.top = 0;
+        }
+        let n = self.rows_of(service).len();
+        let cache = fetched.map_or("none".to_string(), |t| format!("fetched={t} ({})", catalog_cache::local_text(t)));
+        self.log(now, format!("section={} expired service={} rows={n} cache={cache}", service.name(), service.name()));
+    }
+
+    /// Open the re-login screen of `service` (REQ-MSV-041). `title`: the title to play after it.
+    pub fn open_relogin(&mut self, service: ServiceId, title: Option<TitleRef>, now: Instant) {
+        if self.relogin.is_some() {
+            return;
+        }
+        let id = title.as_ref().map_or("-".to_string(), |t| t.id.clone());
+        self.log(now, format!("relogin open service={} id={id}", service.name()));
+        self.relogin = Some(Relogin { service, title, checking: false, status: RELOGIN_WAIT.into() });
+    }
+
+    /// The `L` key on the home page: the re-login screen of the focused row's service when it
+    /// is expired, else of the first expired section.
+    pub fn relogin_key(&mut self, now: Instant) {
+        if self.page() != PageKind::Home || self.relogin.is_some() {
+            return;
+        }
+        let focused = self.home.rows.get(self.home.focus).map(|r| r.service).filter(|s| self.expired(*s).is_some());
+        let first = self.home.sections.iter().find(|s| s.expired.is_some()).map(|s| s.service);
+        if let Some(s) = focused.or(first) {
+            self.open_relogin(s, None, now);
+        }
+    }
+
+    /// "重新檢查" (`via` button, enter, mtime): reload the login data, then ask for the home
+    /// once (REQ-MSV-042). One check at a time.
+    pub fn relogin_check(&mut self, via: &str, now: Instant) {
+        let Some(r) = self.relogin.as_mut() else { return };
+        if r.checking {
+            return;
+        }
+        r.checking = true;
+        r.status = RELOGIN_CHECKING.into();
+        let service = r.service;
+        self.log(now, format!("relogin check service={} via={via}", service.name()));
+        self.send(Job::Relogin(service), true);
+    }
+
+    /// "取消": back to the page under the screen.
+    pub fn relogin_cancel(&mut self, now: Instant) {
+        if let Some(r) = self.relogin.take() {
+            self.log(now, format!("relogin cancel service={}", r.service.name()));
+        }
+    }
+
+    /// The result of a re-login check. Logged in: the section shows the new home, the screen
+    /// closes, and the picked title opens and plays (REQ-MSV-043). Else the screen stays.
+    fn relogin_done(&mut self, service: ServiceId, r: Res<Home>, now: Instant) {
+        let open = self.relogin.as_ref().is_some_and(|x| x.service == service);
+        match r {
+            Ok(h) => {
+                self.home_done(service, Ok(h), now);
+                self.log(now, format!("relogin ok service={}", service.name()));
+                if !open {
+                    return;
+                }
+                let picked = self.relogin.take().and_then(|x| x.title);
+                if let Some(t) = picked {
+                    // The title as the new home gives it (the cache has no kind), else as picked.
+                    let range = self.rows_of(service);
+                    let t = self.home.rows[range].iter().flat_map(|r| r.row.items.iter()).find(|x| x.id == t.id).cloned().unwrap_or(t);
+                    while self.page() != PageKind::Home {
+                        self.back(now);
+                    }
+                    self.open_details(service, t, now);
+                    self.play_when_ready = self.details.as_ref().map(|d| d.key.clone());
+                }
+            }
+            Err(e) => {
+                let still = matches!(e, CatalogError::NotLoggedIn(_));
+                self.log(now, format!("relogin failed service={} still_expired={still} ({e})", service.name()));
+                if let Some(x) = self.relogin.as_mut().filter(|_| open) {
+                    x.checking = false;
+                    x.status = if still { RELOGIN_STILL.into() } else { format!("檢查失敗：{e}") };
+                }
+            }
+        }
+    }
+
+    /// After a re-login: play the title of the details page once it can play.
+    fn play_if_waiting(&mut self, now: Instant) {
+        let Some(d) = self.details.as_ref() else { return };
+        if self.play_when_ready.as_ref() != Some(&d.key) {
+            return;
+        }
+        let ready = if d.item.kind == Kind::Show { d.ep_load == Some(Load::Ready) } else { d.load == Load::Ready };
+        if ready {
+            self.play_when_ready = None;
+            self.log(now, "relogin play picked title");
+            self.request_play(None, now);
         }
     }
 
@@ -1166,6 +1371,7 @@ impl Model {
             }
         };
         self.log(now, line);
+        self.play_if_waiting(now);
     }
 
     fn seasons_done(&mut self, r: Res<Vec<Season>>, now: Instant) {
@@ -1211,6 +1417,7 @@ impl Model {
                     self.request_play(Some(0), now);
                     self.play_unattended = unattended;
                 }
+                self.play_if_waiting(now);
             }
             Err(e) => {
                 d.ep_load = Some(Load::Failed(e.to_string()));
@@ -1330,7 +1537,7 @@ impl Model {
 
     /// Click on a home tile (or `click=<row>,<col>`): focus it and open its details.
     pub fn click_home(&mut self, row: usize, col: usize, now: Instant) {
-        if self.page() != PageKind::Home {
+        if self.page() != PageKind::Home || self.relogin.is_some() {
             return;
         }
         let Some(r) = self.home.rows.get_mut(row) else { return };
@@ -1347,6 +1554,14 @@ impl Model {
 
     /// Enter: open the focused title, or retry on an error page.
     pub fn enter(&mut self, now: Instant) {
+        if self.relogin.is_some() {
+            self.relogin_check("enter", now);
+            return;
+        }
+        if self.page() == PageKind::Home && self.home.rows.is_empty() && self.home.sections.iter().any(|s| s.expired.is_some()) {
+            self.relogin_key(now);
+            return;
+        }
         if self.failed() {
             self.retry("enter", now);
             return;
@@ -1359,7 +1574,12 @@ impl Model {
             PageKind::Home => {
                 let h = &self.home;
                 if let Some((service, t)) = h.rows.get(h.focus).and_then(|r| Some((r.service, r.row.items.get(r.col)?.clone()))) {
-                    self.open_details(service, t, now);
+                    // A title of an expired service: the re-login screen (REQ-MSV-041).
+                    if self.expired(service).is_some() {
+                        self.open_relogin(service, Some(t), now);
+                    } else {
+                        self.open_details(service, t, now);
+                    }
                 }
             }
             PageKind::Search => match self.search.focus {
@@ -1638,6 +1858,7 @@ impl Model {
                 self.bump(Slot::Details);
                 self.bump(Slot::Episodes);
                 self.details = None;
+                self.play_when_ready = None;
             }
             PageKind::Search => {
                 self.bump_search();
@@ -2365,11 +2586,18 @@ struct App {
     /// Pointer events of `tap=` actions, one group per frame (`raw_input_hook`).
     inject: VecDeque<Vec<Event>>,
     wheel: f32,
+    /// Login hooks of the services (M5): the login data file of the re-login screen.
+    auth: Auths,
+    /// The login data file check while the re-login screen is open (REQ-MSV-042).
+    watch: Option<Watch>,
 }
 
 pub struct Options {
     pub posters: poster::Config,
     pub title: String,
+    /// Login hooks per service (M5): catalog cache, re-login screen. A service without them
+    /// shows a not-logged-in home as an error.
+    pub auth: Auths,
 }
 
 /// Open the browse window and run until it closes. The home page has one section per service
@@ -2401,7 +2629,8 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
             let opts = opts.take().expect("app created once");
             let ctx = cc.egui_ctx.clone();
             let wake_ctx = ctx.clone();
-            let loader = Loader::new(sources(&services), Arc::new(move || wake_ctx.request_repaint()));
+            let mut loader = Loader::new(sources(&services), Arc::new(move || wake_ctx.request_repaint()));
+            loader.set_auth(opts.auth.clone());
             interrupt::set_ctx(ctx.clone());
             let now = Instant::now();
             let art = Art { posters: None, poster_cfg: opts.posters, tex: HashMap::new(), frame: 0, loading: 0, shown: 0, was_loading: 0 };
@@ -2423,6 +2652,8 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
                 script: parse_script(&std::env::var("NFVIEW_UI_SCRIPT").unwrap_or_default()),
                 inject: VecDeque::new(),
                 wheel: 0.0,
+                auth: opts.auth,
+                watch: None,
             }))
         }),
     )
@@ -2813,11 +3044,21 @@ impl App {
             }
             return;
         }
-        let page = self.model.page();
         let take = |k: Key| self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k));
+        if self.model.relogin.is_some() {
+            // The re-login screen: Enter checks again, Esc cancels; other keys do nothing.
+            if take(Key::Enter) {
+                self.model.relogin_check("enter", now);
+            }
+            if take(Key::Escape) {
+                self.model.relogin_cancel(now);
+            }
+            return;
+        }
+        let page = self.model.page();
         let mut keys = vec![Key::ArrowUp, Key::ArrowDown, Key::Enter, Key::Escape, Key::F5];
         if !(page == PageKind::Search && field_focused) {
-            keys.extend([Key::ArrowLeft, Key::ArrowRight, Key::Slash, Key::Q]);
+            keys.extend([Key::ArrowLeft, Key::ArrowRight, Key::Slash, Key::Q, Key::L]);
         }
         let hit: Vec<Key> = keys.into_iter().filter(|k| take(*k)).collect();
         for k in hit {
@@ -2830,6 +3071,7 @@ impl App {
                 Key::Escape => self.model.back(now),
                 Key::F5 if self.model.any_failed() => self.model.retry("F5", now),
                 Key::Slash if page == PageKind::Home => self.model.open_search(now),
+                Key::L if page == PageKind::Home => self.model.relogin_key(now),
                 Key::Q => {
                     eprintln!("[browse] t={:.3} quit via=Q", self.secs(now));
                     self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -2927,6 +3169,29 @@ impl App {
         ui.interact(r.intersect(clip), id, Sense::click())
     }
 
+    /// The re-login screen (M5) over `area`, and the login data file check while it is open.
+    fn relogin_screen(&mut self, ui: &mut egui::Ui, area: Rect, now: Instant) {
+        let want = self.model.relogin.as_ref().map(|r| r.service);
+        if self.watch.as_ref().map(|w| w.service) != want {
+            self.watch = None;
+            if let Some((s, a)) = want.and_then(|s| Some((s, self.auth.get(&s)?))) {
+                let ctx = self.ctx.clone();
+                self.watch = Some(Watch::start(s, a.file.clone(), browse_relogin::CHECK_EVERY, Arc::new(move || ctx.request_repaint())));
+                self.model.log(now, format!("relogin watch service={} every_s={}", s.name(), browse_relogin::CHECK_EVERY.as_secs()));
+            }
+        }
+        let checking = self.model.relogin.as_ref().is_some_and(|r| r.checking);
+        if !checking && self.watch.as_ref().is_some_and(|w| w.take_changed()) {
+            self.model.relogin_check("mtime", now);
+        }
+        let Some(r) = &self.model.relogin else { return };
+        match browse_relogin::draw(ui, area, r.service, &r.status) {
+            browse_relogin::Action::Check => self.model.relogin_check("button", now),
+            browse_relogin::Action::Cancel => self.model.relogin_cancel(now),
+            browse_relogin::Action::None => {}
+        }
+    }
+
     fn draw_home(&mut self, ui: &mut egui::Ui, area: Rect, now: Instant) {
         let h = &mut self.model.home;
         h.vis_rows = (((area.height() - SECTION_H) / ROW_H) as usize).max(1);
@@ -2942,6 +3207,7 @@ impl App {
         }
         let mut clicked = None;
         let mut retry = false;
+        let mut relogin = None;
         let h = &self.model.home;
         for (line, y) in lines {
             if y > area.bottom() {
@@ -2952,7 +3218,12 @@ impl App {
                 Line::Title(si) => {
                     // Plain text in the normal text colour (REQ-MSV-004, 062).
                     let label = h.sections[si].service.label();
-                    p.text(Pos2::new(area.left() + MARGIN, y + SECTION_H / 2.0), Align2::LEFT_CENTER, label, FontId::proportional(22.0), Color32::WHITE);
+                    let r = p.text(Pos2::new(area.left() + MARGIN, y + SECTION_H / 2.0), Align2::LEFT_CENTER, label, FontId::proportional(22.0), Color32::WHITE);
+                    // Expired with a cache (REQ-MSV-040): the notice and the cache fetch time.
+                    if let Some(Expired { fetched: Some(t) }) = h.sections[si].expired {
+                        let note = format!("登入已失效　目錄取得時間 {}　按 Enter 或 L 重新登入", catalog_cache::local_text(t));
+                        p.text(Pos2::new(r.right() + 16.0, y + SECTION_H / 2.0), Align2::LEFT_CENTER, note, FontId::proportional(17.0), DIM);
+                    }
                 }
                 Line::Status(si) => {
                     let r = Rect::from_min_size(Pos2::new(area.left(), y), Vec2::new(area.width(), SECTION_BOX_H));
@@ -2961,7 +3232,17 @@ impl App {
                     let line = |msg: &str| {
                         p.text(Pos2::new(area.left() + MARGIN, y + 20.0), Align2::LEFT_CENTER, msg, FontId::proportional(18.0), DIM);
                     };
-                    match &h.sections[si].load {
+                    let sec = &h.sections[si];
+                    if sec.expired.is_some() {
+                        // Expired without a cache: the login prompt and the button only.
+                        line(&format!("請重新登入 {}", sec.service.label()));
+                        let b = Rect::from_min_size(Pos2::new(area.left() + MARGIN, y + 44.0), Vec2::new(160.0, 40.0));
+                        if ui.put(b, egui::Button::new(egui::RichText::new("重新登入（L）").size(18.0))).clicked() {
+                            relogin = Some(sec.service);
+                        }
+                        continue;
+                    }
+                    match &sec.load {
                         Load::Loading => line("載入中…"),
                         Load::Failed(m) => {
                             let m = m.clone();
@@ -2999,6 +3280,9 @@ impl App {
         }
         if retry {
             self.model.retry("click", now);
+        }
+        if let Some(s) = relogin {
+            self.model.open_relogin(s, None, now);
         }
         if let Some((r, c)) = clicked {
             self.model.click_home(r, c, now);
@@ -3285,14 +3569,22 @@ impl eframe::App for App {
         ui.painter().rect_filled(full, 0.0, BG);
         let bar = Rect::from_min_max(full.min, Pos2::new(full.right(), full.top() + TOP_BAR));
         let area = Rect::from_min_max(Pos2::new(full.left(), bar.bottom()), full.max);
-        self.top_bar(ui, bar, now);
-        match self.model.page() {
-            PageKind::Home => self.draw_home(ui, area, now),
-            PageKind::Details => self.draw_details(ui, area, now),
-            PageKind::Search => {
-                self.draw_search(ui, area, now);
+        let relogin = self.model.relogin.is_some();
+        ui.scope(|ui| {
+            // Under the re-login screen the page takes no clicks.
+            if relogin {
+                ui.disable();
             }
-        }
+            self.top_bar(ui, bar, now);
+            match self.model.page() {
+                PageKind::Home => self.draw_home(ui, area, now),
+                PageKind::Details => self.draw_details(ui, area, now),
+                PageKind::Search => {
+                    self.draw_search(ui, area, now);
+                }
+            }
+        });
+        self.relogin_screen(ui, full, now);
         // Enter or a click on this page asked to play.
         if let Some(req) = self.model.play.take()
             && matches!(self.mode, Mode::Browse)
@@ -3465,6 +3757,8 @@ mod tests {
             script: VecDeque::new(),
             inject: VecDeque::new(),
             wheel: 0.0,
+            auth: Auths::new(),
+            watch: None,
         };
         (app, tx)
     }
@@ -5137,5 +5431,220 @@ mod tests {
         let src = inject(ServiceId::Disney, Arc::new(disney_fake()));
         assert_eq!(src.search("Harbor", 0).unwrap().items.len(), 1);
         assert!(src.home(HOME_ROWS, PER_ROW).is_ok());
+    }
+
+    // ---- M5: login expired, catalog cache, re-login ----
+
+    /// A source that is "not logged in" while `on`, else the Disney+ fake.
+    struct Expiring {
+        on: AtomicBool,
+        inner: FakeSource,
+    }
+
+    impl Expiring {
+        fn gate(&self) -> Res<()> {
+            if self.on.load(Ordering::SeqCst) { Err(CatalogError::NotLoggedIn("disney")) } else { Ok(()) }
+        }
+    }
+
+    impl Source for Expiring {
+        fn home(&self, rows: usize, per_row: usize) -> Res<Home> {
+            self.gate()?;
+            self.inner.home(rows, per_row)
+        }
+        fn row_op(&self, old: &Row, from: u32, rows: usize, per_row: usize) -> Res<RowOutcome> {
+            self.gate()?;
+            self.inner.row_op(old, from, rows, per_row)
+        }
+        fn details(&self, id: &str) -> Res<Details> {
+            self.gate()?;
+            self.inner.details(id)
+        }
+        fn seasons(&self, show_id: &str) -> Res<Vec<Season>> {
+            self.gate()?;
+            self.inner.seasons(show_id)
+        }
+        fn episodes(&self, season_id: &str, from: u32) -> Res<Page<Episode>> {
+            self.gate()?;
+            self.inner.episodes(season_id, from)
+        }
+        fn search(&self, term: &str, from: u32) -> Res<Page<TitleRef>> {
+            self.gate()?;
+            self.inner.search(term, from)
+        }
+        fn continue_watching(&self) -> Res<Option<Row>> {
+            self.gate()?;
+            self.inner.continue_watching()
+        }
+    }
+
+    fn m5_dir(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("omniplay-m5-browse-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    /// Netflix fake and an expiring Disney+ fake, with login hooks for Disney+: the reload ends
+    /// the expiry when `lift` is set; the cache is in `dir`.
+    fn m5_setup(dir: &std::path::Path, lift: Arc<AtomicBool>) -> (Sources, Arc<Expiring>, Auths) {
+        let d = Arc::new(Expiring { on: AtomicBool::new(true), inner: disney_fake() });
+        let srcs = Sources::from([(ServiceId::Netflix, Arc::new(fake()) as Arc<dyn Source>), (ServiceId::Disney, d.clone() as Arc<dyn Source>)]);
+        let (d2, cache) = (d.clone(), dir.to_path_buf());
+        let auth = Auth {
+            file: dir.join("login.json"),
+            reload: Arc::new(move || {
+                if lift.load(Ordering::SeqCst) {
+                    d2.on.store(false, Ordering::SeqCst);
+                }
+            }),
+            cache_dir: Arc::new(move || Some(cache.clone())),
+        };
+        (srcs, d, Auths::from([(ServiceId::Disney, auth)]))
+    }
+
+    fn settle_auth(m: &mut Model, srcs: &Sources, auth: &Auths, now: Instant) {
+        while !m.out.is_empty() {
+            for (job, pgen) in std::mem::take(&mut m.out) {
+                let reply = run_auth_job(srcs[&job.service()].as_ref(), &job, auth.get(&job.service()));
+                m.apply(Done { job, pgen, reply }, now);
+            }
+        }
+    }
+
+    /// REQ-MSV-040: a cache not older than 7 days: the section lists the cached titles and is
+    /// expired with the cache fetch time. Netflix is not changed. Older than 7 days, or no
+    /// cache: no rows, only the prompt.
+    #[test]
+    fn expired_section_from_cache() {
+        let dir = m5_dir("cache");
+        let (srcs, _d, auth) = m5_setup(&dir, Arc::new(AtomicBool::new(false)));
+        let home = disney_fake().home(HOME_ROWS, PER_ROW).unwrap();
+        let now_s = catalog_cache::unix_now();
+        catalog_cache::write_at(&dir, &home, now_s - 3600).unwrap();
+        let now = Instant::now();
+        let mut m = Model::new(&[ServiceId::Netflix, ServiceId::Disney], now);
+        settle_auth(&mut m, &srcs, &auth, now);
+        let nf = titles_of(&m, ServiceId::Netflix);
+        assert!(!nf.is_empty());
+        assert_eq!(m.expired(ServiceId::Netflix), None);
+        assert_eq!(m.expired(ServiceId::Disney), Some(Expired { fetched: Some(now_s - 3600) }));
+        let want: Vec<String> = home.rows.iter().flat_map(|r| r.items.iter().map(|t| t.title.clone())).collect();
+        assert_eq!(titles_of(&m, ServiceId::Disney), want);
+        assert!(m.logs.iter().any(|l| l.contains("section=disney expired service=disney") && l.contains(&format!("fetched={}", now_s - 3600))), "{:?}", m.logs);
+        // 8 days old: prompt only.
+        catalog_cache::write_at(&dir, &home, now_s - 8 * 24 * 3600).unwrap();
+        let mut m = Model::new(&[ServiceId::Netflix, ServiceId::Disney], now);
+        settle_auth(&mut m, &srcs, &auth, now);
+        assert_eq!(m.expired(ServiceId::Disney), Some(Expired { fetched: None }));
+        assert!(titles_of(&m, ServiceId::Disney).is_empty());
+        assert_eq!(titles_of(&m, ServiceId::Netflix), nf);
+        // No cache: the same.
+        std::fs::remove_file(dir.join(catalog_cache::FILE)).unwrap();
+        let mut m = Model::new(&[ServiceId::Netflix, ServiceId::Disney], now);
+        settle_auth(&mut m, &srcs, &auth, now);
+        assert_eq!(m.expired(ServiceId::Disney), Some(Expired { fetched: None }));
+        // Without login hooks a not-logged-in home stays an error (as before M5).
+        let mut m = Model::new(&[ServiceId::Netflix, ServiceId::Disney], now);
+        settle_all(&mut m, &srcs, now);
+        assert_eq!(m.expired(ServiceId::Disney), None);
+        assert!(matches!(m.home.sections[1].load, Load::Failed(_)));
+    }
+
+    /// REQ-MSV-041～043: a cached title opens the re-login screen (no details request). Cancel
+    /// goes back. A check while still expired keeps the screen; after the reload ends the
+    /// expiry, the section shows the new home, the screen closes, and the title opens and plays.
+    #[test]
+    fn relogin_flow() {
+        let dir = m5_dir("flow");
+        let lift = Arc::new(AtomicBool::new(false));
+        let (srcs, d, auth) = m5_setup(&dir, lift.clone());
+        catalog_cache::write_at(&dir, &disney_fake().home(HOME_ROWS, PER_ROW).unwrap(), catalog_cache::unix_now()).unwrap();
+        let now = Instant::now();
+        let mut m = Model::new(&[ServiceId::Netflix, ServiceId::Disney], now);
+        settle_auth(&mut m, &srcs, &auth, now);
+        let first = m.rows_of(ServiceId::Disney).start;
+        let picked = m.home.rows[first].row.items[0].clone();
+        assert_eq!(picked.kind, Kind::Unknown);
+        m.click_home(first, 0, now);
+        assert_eq!(m.page(), PageKind::Home);
+        assert!(m.out.is_empty(), "{:?}", m.out);
+        let r = m.relogin.clone().unwrap();
+        assert_eq!((r.service, r.title.as_ref().map(|t| t.id.clone()), r.checking), (ServiceId::Disney, Some(picked.id.clone()), false));
+        // Cancel.
+        m.relogin_cancel(now);
+        assert_eq!(m.relogin, None);
+        assert_eq!(m.page(), PageKind::Home);
+        // Enter on the title: the screen again; Enter there checks.
+        m.home.focus = first;
+        m.enter(now);
+        assert!(m.relogin.is_some());
+        m.enter(now);
+        assert!(m.relogin.as_ref().unwrap().checking);
+        assert_eq!(m.out.iter().map(|(j, _)| j.clone()).collect::<Vec<_>>(), [Job::Relogin(ServiceId::Disney)]);
+        // A second check while one runs: nothing more.
+        m.relogin_check("button", now);
+        assert_eq!(m.out.len(), 1);
+        settle_auth(&mut m, &srcs, &auth, now);
+        let r = m.relogin.clone().unwrap();
+        assert_eq!((r.checking, r.status.as_str()), (false, RELOGIN_STILL));
+        assert!(m.expired(ServiceId::Disney).is_some());
+        // The login data was updated: the reload ends the expiry.
+        lift.store(true, Ordering::SeqCst);
+        m.relogin_check("mtime", now);
+        settle_auth(&mut m, &srcs, &auth, now);
+        assert!(!d.on.load(Ordering::SeqCst));
+        assert_eq!(m.relogin, None);
+        assert_eq!(m.expired(ServiceId::Disney), None);
+        assert!(m.home.rows[m.rows_of(ServiceId::Disney)].iter().all(|r| r.row.context != catalog_cache::CONTEXT));
+        assert_eq!(m.page(), PageKind::Details);
+        let key = TitleKey::new(ServiceId::Disney, picked.id.clone());
+        assert_eq!(m.details.as_ref().unwrap().key, key);
+        // The kind comes from the new home (the cache has none).
+        assert_ne!(m.details.as_ref().unwrap().item.kind, Kind::Unknown);
+        let play = m.play.take().expect("the picked title plays");
+        assert_eq!(play.title, key);
+        assert_eq!(m.play_when_ready, None);
+        for l in ["relogin open service=disney", "relogin check service=disney via=enter", "relogin failed service=disney still_expired=true", "relogin check service=disney via=mtime", "relogin ok service=disney"] {
+            assert!(m.logs.iter().any(|x| x.contains(l)), "{l}: {:?}", m.logs);
+        }
+    }
+
+    /// No cache: Enter on a home without rows, or `L`, opens the screen of the expired service;
+    /// a check that succeeds without a picked title only updates the section.
+    #[test]
+    fn relogin_without_title() {
+        let dir = m5_dir("notitle");
+        let lift = Arc::new(AtomicBool::new(true));
+        let (srcs, _d, auth) = m5_setup(&dir, lift);
+        let now = Instant::now();
+        let mut m = Model::new(&[ServiceId::Disney], now);
+        settle_auth(&mut m, &srcs, &auth, now);
+        assert!(m.home.rows.is_empty());
+        m.enter(now);
+        assert_eq!(m.relogin.as_ref().map(|r| (r.service, r.title.is_none())), Some((ServiceId::Disney, true)));
+        m.relogin_cancel(now);
+        m.relogin_key(now);
+        assert!(m.relogin.is_some());
+        m.relogin_check("button", now);
+        settle_auth(&mut m, &srcs, &auth, now);
+        assert_eq!(m.relogin, None);
+        assert_eq!(m.page(), PageKind::Home);
+        assert!(m.play.is_none());
+        assert!(!m.home.rows.is_empty());
+        // `L` with no expired section: nothing.
+        m.relogin_key(now);
+        assert_eq!(m.relogin, None);
+    }
+
+    /// A fake catalog with a cache directory overwrites its cache after each home.
+    #[test]
+    fn fake_home_writes_cache() {
+        let dir = m5_dir("fakewrite");
+        let mut f = disney_fake();
+        f.cache = Some(dir.clone());
+        let h = f.home(HOME_ROWS, PER_ROW).unwrap();
+        let c = catalog_cache::read(&dir.join(catalog_cache::FILE)).unwrap();
+        assert_eq!(c.home.rows.iter().map(|r| r.items.len()).sum::<usize>(), h.rows.iter().map(|r| r.items.len()).sum::<usize>());
+        assert!(catalog_cache::fresh(c.fetched, catalog_cache::unix_now()));
     }
 }

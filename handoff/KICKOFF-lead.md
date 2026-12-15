@@ -1579,3 +1579,15 @@ lead 決定：
 6. 機密：任何角色都不讀、不印、不記錄 token 的值。值只由使用者輸入（AGENTS.md 硬界線）。
 7. 和 #156 的關係：#156 第 2 段（swe-95）照做。2 條路都保留。密碼登入修好前，`docs/usage.md` 建議先用 `--from-browser`。
 8. 風險：如果服務依傳輸層判斷（triage 7.6），服務也可能拒絕 refresh。實測時一起確認。
+
+### lead 決定 79：`lowload=0` 的結果是否採用（qa 問題，2026-12-15 14:25）
+
+背景：本機有 3 個使用者的 VM（`qemu-system-x86`）一直在使用 CPU。load average 在 5～7 之間。regress 與量測經 `tools/lowload.sh --max 4` 開始，執行中 load 升到 4.1～4.5，結果是 `lowload=0`。agent 不停止、不調整這些 VM。
+
+決定：負載只會讓結果變差。所以在 `lowload=0` 時通過門檻的結果可以採用。沒有通過門檻的結果不能直接判定失敗，要在 `lowload=1` 時重跑。
+
+1. regress：`lowload=0` 而且 `pass` 全部通過、`diff=0` 時採用。報告寫出 `lowload=0` 與 `load_max`。有 DIFF 或 FAIL 時，在 `lowload=1` 時重跑 1 次，用重跑的結果判定。
+2. CPU、時間、同步誤差、跳轉時間的量測：`lowload=0` 而且符合門檻時採用，報告寫出 `lowload=0` 與 `load_max`。超過門檻時，在 `lowload=1` 時重跑，用重跑的結果判定。
+3. PSS 與記憶體：負載不影響記憶體用量。`lowload=0` 時照常採用，報告寫出 `lowload=0` 與 `load_max`。
+4. 改前與改後的比較（例如 TD-BAR-REDRAW 的 CPU 比較）：2 次量測的 `lowload` 要相同。不同時，在同樣的條件下重量。
+5. 第 1、2 點要重跑時，等待 `lowload=1` 超過 2 小時就不再等待。用 `lowload=0` 的結果判定，報告寫出等待的時間與 `load_max`。

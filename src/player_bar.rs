@@ -137,6 +137,7 @@ impl Player {
             if subs.clicked() {
                 self.open_menu(MenuKind::Subs);
             }
+            self.next_buttons(ui, &mut rects);
             ui.add_space(8.0);
             ui.spacing_mut().slider_width = 110.0;
             let mut v = if self.muted { 0.0 } else { self.volume as f32 };

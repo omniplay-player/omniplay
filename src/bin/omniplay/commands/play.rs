@@ -181,6 +181,7 @@ fn disney_config(id: &str, subs: Vec<(String, bool, String)>, audio: Vec<String>
         sub_bg_opacity: opacity,
         test_content: false,
         exit_on_error: false,
+        episodes: None,
     }
 }
 
@@ -334,6 +335,7 @@ pub fn ui_config(title: &nfsource::NfTitle, audio: Vec<String>, opacity: u8) -> 
         sub_bg_opacity: opacity,
         test_content: false,
         exit_on_error: false,
+        episodes: None,
     }
 }
 
@@ -347,7 +349,7 @@ pub fn fake_config(title: String, audio: Vec<String>, opacity: u8) -> ui::Config
             Vec::new()
         }
     };
-    ui::Config { title, subs: Vec::new(), subs_later: Some(Box::new(list)), sub_lang: env_sub_lang(), audio, sub_bg_opacity: opacity, test_content: true, exit_on_error: false }
+    ui::Config { title, subs: Vec::new(), subs_later: Some(Box::new(list)), sub_lang: env_sub_lang(), audio, sub_bg_opacity: opacity, test_content: true, exit_on_error: false, episodes: None }
 }
 
 /// Log the detail, return the Chinese message for the user.

@@ -41,8 +41,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 // ---------------------------------------------------------------- constants
 
-/// Public login page of the web client (client id, as `disney_auth`).
-const LOGIN_PAGE: &str = "https://www.disneyplus.com/identity/login";
+/// Public login page of the web client (client id).
+const LOGIN_PAGE: &str = disney_auth::LOGIN_PAGE;
 /// Web client platform values, as `disney_auth` (Chrome on Linux, REQ-MSV-064).
 const PLATFORM: &str = "javascript/linux/chrome";
 const PLATFORM_ID: &str = "browser";
@@ -714,9 +714,15 @@ pub struct Opened {
 /// source with `DisneyLicense`. Titles without an encryption signal are not played here: the
 /// engine has no clear path for HLS yet.
 pub fn open(account: &Arc<Account>, t: &TitleRef) -> Result<Opened> {
+    open_with(account, t, |master| crate::hls::open(&crate::testcontent::agent(), master, MAX_RESOLUTION))
+}
+
+/// `open` with the playlists step given: master playlist URL to `hls::Title` (M3: the tests of
+/// the `browse` opener give fixture playlists).
+pub fn open_with(account: &Arc<Account>, t: &TitleRef, playlists: impl FnOnce(&str) -> Result<crate::hls::Title>) -> Result<Opened> {
     let session_id = new_uuid();
     let master = account.playback_url(t, &session_id)?;
-    let title = crate::hls::open(&crate::testcontent::agent(), &master, MAX_RESOLUTION)?;
+    let title = playlists(&master)?;
     if title.protection == crate::hls::Protection::Clear || title.pssh.is_empty() {
         bail!("這部片沒有可用的加密資訊，目前不支援，已停止播放。");
     }

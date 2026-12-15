@@ -16,3 +16,12 @@
 | `season_1_0.json`、`season_1_3.json`、`season_2_0.json` | `getSeason`（`offset` 0 與 3） |
 | `search.json`、`search_empty.json` | `search` |
 | `error.json` | 有 `errors` 的回應 |
+
+## 播放分派（M3）
+
+`src/bin/omniplay/commands/browse.rs` 的 `disney_opener` 測試用。
+
+| 檔案 | 用途 |
+|---|---|
+| `play_login_page.html` | 公開登入頁（假的 client id 與 API key） |
+| `play_master.m3u8`、`play_video.m3u8` | `mediaPayload` 給的 master playlist 與影片 playlist，不送請求 |

@@ -180,8 +180,9 @@ pub struct Page<T> {
 pub enum CatalogError {
     /// Connection failed after 3 retries.
     Network,
-    /// Cookies rejected (no reactContext, or not a current member).
-    NotLoggedIn,
+    /// Login rejected (Netflix: no reactContext, or not a current member). The value is the
+    /// `omniplay login` argument of the service, for example `netflix`.
+    NotLoggedIn(&'static str),
     /// The row's list id is no longer valid: fetch the home again (docs/catalog/api.md 6.2).
     StaleRow,
     Api(String),
@@ -192,7 +193,7 @@ impl std::fmt::Display for CatalogError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             CatalogError::Network => f.write_str("catalog: network error (3 retries failed)"),
-            CatalogError::NotLoggedIn => f.write_str("catalog: not logged in (run `omniplay login netflix`)"),
+            CatalogError::NotLoggedIn(s) => write!(f, "catalog: not logged in (run `omniplay login {s}`)"),
             CatalogError::StaleRow => f.write_str("catalog: row expired, reload the home page"),
             CatalogError::Api(m) => write!(f, "catalog: API error: {m}"),
             CatalogError::Parse(m) => write!(f, "catalog: unexpected response: {m}"),
@@ -777,7 +778,7 @@ impl Catalog {
     fn refresh_site(&self) -> Res<()> {
         let site = self.http.fetch_site(&self.cookies).map_err(|e| match e {
             SiteError::Network(_) => CatalogError::Network,
-            SiteError::NotLoggedIn(_) => CatalogError::NotLoggedIn,
+            SiteError::NotLoggedIn(_) => CatalogError::NotLoggedIn(service::ServiceId::Netflix.name()),
             SiteError::Other(_) => CatalogError::Api("site refresh failed".into()),
         })?;
         *self.site.write().unwrap_or_else(|e| e.into_inner()) = site;
@@ -1893,6 +1894,13 @@ mod tests {
         assert_eq!(h2.generation, h.generation, "same list ids stay valid");
         assert_eq!(h2.rows[0].items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["5000", "5001"]);
         assert_eq!(t.posts(), 2, "home + continueWatching refill");
+    }
+
+    /// The not-logged-in message names the login command of the service (Netflix unchanged).
+    #[test]
+    fn not_logged_in_message() {
+        let e = CatalogError::NotLoggedIn(service::ServiceId::Netflix.name());
+        assert_eq!(e.to_string(), "catalog: not logged in (run `omniplay login netflix`)");
     }
 
     #[test]

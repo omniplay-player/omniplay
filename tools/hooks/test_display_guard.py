@@ -145,6 +145,56 @@ class Substitution(unittest.TestCase):
         self.assertEqual(kind(f'x="$(omniplay play 1)" {L} true'), "lease")
 
 
+E = "entity-00000000-0000-4000-8000-000000000001"
+DSN = f"https://www.disneyplus.com/browse/{E}"
+LD = f"python3 -I {ROOT}/tools/nflease.py run --service disney --"
+
+
+class Services(unittest.TestCase):
+    """M4 (REQ-MSV-030): a lease per service; the hook asks for the lease of the target's service."""
+
+    def test_targets(self):
+        for target, need in [(DSN, {"disney"}), (E, {"disney"}), (E[7:], {"disney"}), (E.upper(), {"disney"}),
+                             ("disneyplus.com/play/00000000-0000-4000-8000-0000000000AB", {"disney"}),
+                             ("https://www.netflix.com/watch/80000000", {"netflix"}), ("81205851", {"netflix"}),
+                             ("$ID", {"netflix"}), ("entity-123", {"netflix"}),
+                             ("https://www.disneyplus.com/x#.netflix.com/watch/1", {"disney", "netflix"}),
+                             ("https://storage.googleapis.com/shaka-demo-assets/sintel-widevine/dash.mpd", set())]:
+            with self.subTest(target=target):
+                self.assertEqual(g.target_services(target), need)
+                self.assertEqual(g.scan(f"{H} omniplay play '{target}'"), (True, need))
+
+    def test_cases(self):
+        """Issue #169 AC 4: Disney+ URL, entity-<UUID>, Netflix URL, public test content, --fake."""
+        sintel = "https://storage.googleapis.com/shaka-demo-assets/sintel-widevine/dash.mpd"
+        for c, want in [(f"{H} omniplay play {DSN}", "lease"), (f"{H} omniplay play {E}", "lease"),
+                        (f"{H} omniplay-rc play {E[7:]}", "lease"),
+                        (f"{H} omniplay play https://www.netflix.com/watch/80000000", "lease"),
+                        (f"{H} omniplay play {sintel}", "allow"), (f"{H} omniplay play --fake", "allow"),
+                        (f"{LD} {H} omniplay play {DSN}", "allow"), (f"{LD} {H} omniplay play {E}", "allow"),
+                        (f"{L} {H} omniplay play https://www.netflix.com/watch/80000000", "allow"),
+                        # the lease of the other service does not cover it
+                        (f"{L} {H} omniplay play {DSN}", "lease"), (f"{L} {H} omniplay play {E}", "lease"),
+                        (f"{LD} {H} omniplay play 81205851", "lease"), (f"{LD} {H} nfplay play 81205851", "lease"),
+                        (f"{LD} {H} omniplay browse", "lease"),
+                        (f'{LD} {H} sh -c "x=$(omniplay play {E})"', "allow"),
+                        (f'{L} {H} sh -c "x=$(omniplay play {E})"', "lease"),
+                        (f"{H} sh -c 'omniplay play {E}'", "lease")]:
+            with self.subTest(cmd=c):
+                self.assertEqual(kind(c), want)
+
+    def test_message_names_service(self):
+        d = g.decide(f"{H} omniplay play {DSN}", OTHER, ROOT)
+        self.assertIn("nflease.py run --service disney --", d[1])
+        self.assertIn("return --service disney", d[1])
+        self.assertNotIn("NETFLIX 申請", d[1])
+        d = g.decide(f"{H} omniplay play 123", OTHER, ROOT)
+        self.assertNotIn("--service", d[1])
+        d = g.decide(f"{H} omniplay play 'https://www.disneyplus.com/x#.netflix.com/watch/1'", OTHER, ROOT)
+        self.assertIn("NETFLIX 申請", d[1])
+        self.assertIn("--service disney", d[1])
+
+
 class Fallback(unittest.TestCase):
     """main's old regex rules (new names) also apply; the stricter result wins."""
 

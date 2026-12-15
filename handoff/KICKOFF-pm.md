@@ -191,3 +191,11 @@ v0.2.0 不做「重試」按鈕。需求拆成 2 條，按鈕另開任務 G7-RET
 - 依新的判定值，3 筆都 ≤ 1000 ms。lead 修正後的判定值是 `resume_ms - (v_ttfb - v_req)`（sa c331d3c），qa 補記的結果是 90.6、104.1、211.6 ms。changelog 不列進「未通過驗收」，改在「測試與量測」寫明判定方式的改變。
 - 條件 2、5 只有 1 次有效樣本。pm 接受，不補量。
 
+
+### pm 判定照 lead 決定 79：`lowload=0` 的結果（2026-12-15）
+
+- qa 報告的 regress、CPU、時間、跳轉時間在 `lowload=0` 時通過門檻，pm 採用。報告要寫出 `lowload=0` 與 `load_max`。
+- 沒通過門檻的 `lowload=0` 結果，pm 不判 Redo。等 qa 在 `lowload=1` 重跑後再判定。
+- 等 `lowload=1` 超過 2 小時時，pm 用 `lowload=0` 的結果判定。報告要寫出等待的時間。
+- PSS 與記憶體的結果不看 `lowload`，照常判定。
+- 改前與改後的比較，2 次的 `lowload` 要相同。不同時，pm 等 qa 重量。

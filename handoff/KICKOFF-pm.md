@@ -204,7 +204,7 @@ v0.2.0 不做「重試」按鈕。需求拆成 2 條，按鈕另開任務 G7-RET
 
 - swe 同時最多 2 個。決定 82 的 4 條線保留，同一時間只有 2 條線有 swe。
 - 暫停的任務改回 Pending，Owner 保留，備註寫恢復順序。
-- 恢復順序：M5 → TD-DSN-KIDS → TD-NF-PRF-STALE。
+- 恢復順序：DEF-DSN-MULTIMAP → M5 → TD-DSN-KIDS → TD-NF-PRF-STALE。DEF-DSN-MULTIMAP 由 pm 依 lead 決定 86 排第 1（使用者已實際試看 Disney+）。
 
 ### pm 排序照 lead 決定 82：4 條 swe 線（使用者要求，2026-12-15）
 

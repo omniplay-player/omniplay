@@ -364,7 +364,7 @@ pub struct Player {
     /// In the browse window (B3-PLAY), not in a window of its own.
     embedded: bool,
     /// Embedded player: closed, and how.
-    closed: Option<&'static str>,
+    pub(crate) closed: Option<&'static str>,
     /// Retry button on the E123 screen (`enable_retry`); None: no retry (`run`, test commands).
     retry: Option<RetryGate>,
     /// The retry was asked for (`PlayerState::Retry`).

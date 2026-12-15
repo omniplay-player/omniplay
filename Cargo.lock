@@ -2269,6 +2269,7 @@ dependencies = [
  "sha2",
  "spki",
  "ureq",
+ "url",
 ]
 
 [[package]]

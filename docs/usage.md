@@ -125,6 +125,42 @@ Error: usage: nfpoc test-license | test-decrypt <file> | probe <title-id|watch-u
 | `probe <title-id\|watch-url>` | 取得 Netflix 的影片資訊，列出選用的串流與第 1 個分段的 box 結構。要登入，不取得 license。 |
 | `bench [cdm\|ffmpeg\|ffmpeg1] [frames]` | 用公開測試內容 Sintel 量測解碼速度。 |
 
+### 1.7 GPU 與 Vulkan 驅動
+
+`omniplay` 啟動時只載入顯示用 GPU 的 Vulkan 驅動，以減少記憶體用量。做法如下：
+
+1. 程式讀 `/sys/class/drm/card*/device/boot_vga`，找出值是 `1` 的 GPU。
+2. 程式讀這個 GPU 的 `vendor`，對應到驅動名稱：AMD（`0x1002`）是 `radeon`，Intel（`0x8086`）是 `intel`，NVIDIA（`0x10de`）是 `nvidia`。
+3. 程式設定 `VK_LOADER_DRIVERS_SELECT=*<驅動名稱>*`。
+4. 選到的驅動沒有可用的 GPU 時，程式清除這個設定，載入全部驅動。
+5. 程式只用 Vulkan 畫圖。沒有可用的 Vulkan GPU 時，改用 GL。
+
+stderr 的第 1 行是結果，例如：
+
+```
+gpu drivers=radeon reason=boot-vga-0x1002 vulkan=true
+```
+
+| `drivers=` | 意思 |
+|---|---|
+| 驅動名稱，例如 `radeon` | 只載入這個驅動 |
+| `all` | 載入全部驅動。`reason=` 是原因：`no-boot-vga`（找不到顯示用 GPU）、`unknown-vendor-<id>`（沒有對應的驅動名稱）、`no-adapter-<名稱>`（選到的驅動沒有可用的 GPU） |
+| `user` | 使用者已設定驅動變數。程式不改設定 |
+
+`vulkan=false` 表示沒有可用的 Vulkan GPU。這時程式用 GL 畫圖。
+
+程式設定的 `VK_LOADER_DRIVERS_SELECT` 也傳給它啟動的其他程式。其他程式是 `omniplay` 時，那個程式的 log 是 `drivers=user`。
+
+要自己指定驅動時，啟動前設定下列任 1 個變數。有設定時，程式不改設定：
+
+| 環境變數 | 例子 |
+|---|---|
+| `VK_LOADER_DRIVERS_SELECT` | `VK_LOADER_DRIVERS_SELECT='*nvidia*' omniplay` |
+| `VK_DRIVER_FILES` | `VK_DRIVER_FILES=/usr/share/vulkan/icd.d/nvidia_icd.json omniplay` |
+| `VK_ICD_FILENAMES` | 舊名稱，和 `VK_DRIVER_FILES` 相同 |
+
+要指定 wgpu 的後端時，設定 `WGPU_BACKEND`，例如 `WGPU_BACKEND=gl omniplay`。有設定時，程式用這個值。
+
 ## 2. 登入
 
 `omniplay play` 與 `omniplay browse` 用帳號的 cookie 連到服務。第一次使用前，先執行 `omniplay login netflix` 存入 cookie。
@@ -175,6 +211,9 @@ Error: usage: nfpoc test-license | test-decrypt <file> | probe <title-id|watch-u
 | `Disney+: wrong or expired code` | 再執行 1 次，輸入新的驗證碼。 |
 | `Disney+: no account for this email` | 確認 email。 |
 | `登入已失效。請執行 omniplay login disney 重新登入。` | 執行 `omniplay login disney`。 |
+
+- 程式照原樣送出密碼，不去掉前後的空白。密碼前後有空白時，程式在 stderr 印 `密碼前後有空白，照原樣送出。`。
+- 登入失敗，要查原因時，設 `OMNIPLAY_DISNEY_DEBUG=1` 再登入 1 次：`OMNIPLAY_DISNEY_DEBUG=1 omniplay login disney`。程式對每個 API 請求在 stderr 印 1 行，開頭是 `[disney debug]`。這 1 行只有操作名稱、HTTP 狀態碼、錯誤碼、錯誤的欄位名稱、回應有沒有 token、token 的種類、token 有沒有更新、回應有沒有 `x-request-id`。它不印 email、密碼、token、API 金鑰。可以把這幾行貼到 issue。
 
 ## 3. 播放
 
@@ -370,7 +409,8 @@ OMNIPLAY_SUB_LANG=en omniplay play 80000000
 - `omniplay play` 與 `omniplay browse` 只讀 `OMNIPLAY_SUB_LANG`。這 2 個指令沒有 `--sub-lang` 參數。
 - `--sub-lang <lang>` 只有 `omniplay test-play` 有。它的優先順序比 `OMNIPLAY_SUB_LANG` 高。
 - `omniplay play --fake` 與 `omniplay browse --fake` 載入測試內容 Sintel 的字幕清單。Sintel 沒有 `zh-Hant`，所以預設不顯示字幕。要顯示時，設 `OMNIPLAY_SUB_LANG=en`。
-- 播放中按 `C` 開啟或關閉字幕。按控制列的「字幕」按鈕，在選單中選語言。
+- 播放中按 `C` 開啟或關閉字幕。按控制列的「音軌與字幕」按鈕或 `A`，在面板右欄選語言。見 6.1 節。
+- 控制列顯示時，字幕整段往上移到控制列上方。控制列隱藏時，字幕回到原位。
 
 ### 5.1 字幕底框
 
@@ -400,6 +440,24 @@ OMNIPLAY_SUB_BG_OPACITY=60 omniplay play 80000000
 
 ### 6.1 播放畫面
 
+控制列在畫面底部。由左到右的項目：
+
+| 項目 | 動作 |
+|---|---|
+| 播放或暫停 | 播放或暫停。播完時是「重播」。 |
+| 往後 10 秒、往前 10 秒 | 和左方向鍵、右方向鍵相同 |
+| 時間 | 目前位置與總長度 |
+| 片名 | 片名。影集另顯示季、集數與集名，例如「第 1 季第 3 集　集名」。`omniplay play` 沒有片名資料，不顯示。 |
+| 靜音、音量 | 靜音或取消靜音，調整音量 |
+| 音軌與字幕 | 開啟或關閉面板。左欄是音軌，右欄是字幕。 |
+| 全螢幕或視窗 | 切換全螢幕與視窗模式 |
+
+控制列的顯示規則：
+
+- 滑鼠停止 3 秒，而且沒有按鍵時，控制列與游標隱藏。視窗模式與全螢幕相同。
+- 移動滑鼠或按快捷鍵，控制列出現。
+- 暫停時、播完時、面板開啟時，控制列不隱藏。
+
 | 按鍵 | 動作 |
 |---|---|
 | 空白鍵、`K` | 播放或暫停 |
@@ -407,25 +465,27 @@ OMNIPLAY_SUB_BG_OPACITY=60 omniplay play 80000000
 | 上方向鍵、下方向鍵 | 音量加或減 10% |
 | `M` | 靜音或取消靜音 |
 | `F` | 全螢幕或視窗模式 |
-| `Esc` | 離開全螢幕；如果不是全螢幕，關閉選單 |
+| `Esc` | 離開全螢幕；如果不是全螢幕，關閉面板 |
 | `C` | 開啟或關閉字幕 |
+| `A` | 開啟或關閉音軌與字幕面板。面板開啟時，焦點在字幕欄。 |
 | `Q` | 結束播放器 |
 
-字幕選單或音軌選單開啟時，按鍵的動作不同：
+音軌與字幕面板開啟時，按鍵的動作不同：
 
 | 按鍵 | 動作 |
 |---|---|
-| 上方向鍵、下方向鍵 | 在選單中上移或下移 |
-| 空白鍵、Enter | 選擇目前的項目 |
-| 左方向鍵、右方向鍵 | 沒有動作 |
-| `Esc` | 關閉選單。全螢幕時，`Esc` 離開全螢幕。 |
+| 上方向鍵、下方向鍵 | 在目前的欄中上移或下移 |
+| 左方向鍵 | 移到音軌欄 |
+| 右方向鍵 | 移到字幕欄 |
+| 空白鍵、Enter | 選擇目前的項目，關閉面板 |
+| `Esc` | 關閉面板。全螢幕時，`Esc` 離開全螢幕。 |
 
 在 `omniplay browse` 的視窗中播放時，有 2 個按鍵不同：
 
 | 按鍵 | 動作 |
 |---|---|
 | `Q` | 結束播放，回到詳細頁 |
-| `Esc` | 不是全螢幕而且沒有開啟選單時，結束播放，回到詳細頁 |
+| `Esc` | 不是全螢幕而且沒有開啟面板時，結束播放，回到詳細頁 |
 
 播放畫面左上角有「返回（Esc、Q）」按鈕，和控制列一起顯示與隱藏。按這個按鈕，播放器結束播放，回到詳細頁。全螢幕時，播放器先離開全螢幕。
 
@@ -618,3 +678,15 @@ NFVIEW_FAKE_E123=1 tools/headless.sh ./target/release/omniplay play --fake
 NFVIEW_UI_SCRIPT='2:key=space;3:seek=11;6:shot=/tmp/a.png;7:key=c;9:shot=/tmp/b.png;10:key=q' \
   tools/headless.sh ./target/release/omniplay test-play 30 --subs tests/fixtures/subs/zh-Hant.vtt
 ```
+
+`NFVIEW_UI_SCRIPT` 的播放畫面操作：
+
+| 操作 | 動作 |
+|---|---|
+| `key=<名稱>` | 按 1 個鍵，例如 `space`、`a`、`arrowleft` |
+| `menu=panel` | 開啟或關閉音軌與字幕面板，和按鈕相同 |
+| `menu=audio`、`menu=subs` | 開啟面板，焦點在音軌欄或字幕欄 |
+| `move=<x>,<y>` | 把滑鼠移到這個位置，單位是 point |
+| `tap=<x>,<y>` | 把滑鼠移到這個位置，再按 1 下左鍵 |
+
+`NFVIEW_UI_LAYOUT=1` 時，控制列或字幕位置改變時，log 印 1 行 `[ui] layout`。`bar=` 是控制列與各按鈕的矩形，控制列隱藏時是 `bar=hidden`。`subs=` 是字幕區的矩形，沒有字幕時是 `subs=none`。

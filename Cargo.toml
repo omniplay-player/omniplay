@@ -31,6 +31,7 @@ sha1 = "0.10"
 sha2 = "0.10"
 spki = { version = "0.7", features = ["alloc"] }
 ureq = "2"
+url = "2.5.9"
 
 [build-dependencies]
 bindgen = "0.73.2"

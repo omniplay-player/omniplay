@@ -187,7 +187,7 @@ v0.2.0 不做「重試」按鈕。需求拆成 2 條，按鈕另開任務 G7-RET
 - 驗收方式改變（pm 決定，採用 lead 建議）：
   1. 跳轉上限的判定值改成 `resume_ms - v_ttfb`（暫停中是 `frame_ms - v_ttfb`）。上限 1000 ms、3000 ms 不變。
   2. qa 報告照舊列出原始的 `resume_ms`、`frame_ms` 與 `v_ttfb`。
-  3. 請 sa 修改 `docs/requirements/player.md` 條目格式第 27 行。
+  3. sa 修改 `docs/requirements/player.md` 條目格式第 27 行。
 - 依新的判定值，3 筆都 ≤ 1000 ms。lead 修正後的判定值是 `resume_ms - (v_ttfb - v_req)`（sa c331d3c），qa 補記的結果是 90.6、104.1、211.6 ms。changelog 不列進「未通過驗收」，改在「測試與量測」寫明判定方式的改變。
 - 條件 2、5 只有 1 次有效樣本。pm 接受，不補量。
 

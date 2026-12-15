@@ -82,7 +82,8 @@
 - `run` 檢查 `[disney] license <N> bytes` 之後有 `license released`。沒有時，工具記錄 `unreleased`，並通知 lead 與 coordinator。
 - 300 秒的間隔依服務分開計算。
 - Bash hook 依播放目標判斷服務。`disneyplus.com` 網址、`entity-<UUID>`、只有 UUID 的參數要 Disney+ 租約。Netflix 的租約不能用來播 Disney+。
-- 已知缺口（DEF-HOOK-SVC）：hook 的網域判斷和播放器不同。百分比編碼的網域、開頭有空白的 id 可能判斷錯誤。修好前，lead 發放 Disney+ 租約時先確認播放指令的參數是 `entity-<UUID>` 的原樣。
+- hook 的服務判斷（DEF-HOOK-SVC，1ff42b5）：hook 用和播放器相同的規則整理目標，再判斷服務。判斷不出服務時一律拒絕，例如變數、`$(...)`、`xargs`、非 ASCII 的網域、不合格式的 id。目標請寫成字面的 id 或網址。
+- 已知缺口（DEF-HOOK-BACKTICK）：沒有引號的反引號代換（例如 `` `cat id` ``）可以繞過租約檢查。修好前，lead 發放租約時先確認播放指令沒有反引號。
 - Disney+ 實測只由 qa 執行，要先有 Disney+ 的登入（`omniplay login disney`，使用者自己輸入）。
 
 ## 2026-12-14 10:31 租約（lead）

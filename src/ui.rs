@@ -112,6 +112,9 @@ pub struct Config {
     /// True for the `test-*` commands; false for `play` and `browse`: the message stays until
     /// the user closes the window.
     pub exit_on_error: bool,
+    /// Episodes of the playing show, from the browse window (UX-NEXT): the episode panel,
+    /// the next episode button and countdown. None: a movie, or not known (`play`, `test-*`).
+    pub episodes: Option<crate::player_next::Episodes>,
 }
 
 /// `Config::exit_on_error`: the error message stays this long, then the window closes.
@@ -376,7 +379,7 @@ pub struct Player {
     /// In the browse window (B3-PLAY), not in a window of its own.
     embedded: bool,
     /// Embedded player: closed, and how.
-    closed: Option<&'static str>,
+    pub(crate) closed: Option<&'static str>,
     /// Retry button on the E123 screen (`enable_retry`); None: no retry (`run`, test commands).
     retry: Option<RetryGate>,
     /// The retry was asked for (`PlayerState::Retry`).
@@ -389,6 +392,8 @@ pub struct Player {
     seeks: u64,
     /// `Config::exit_on_error`.
     error_exit: ErrorExit,
+    /// `Config::episodes` and the next-episode state (`player_next`).
+    pub(crate) next: Option<crate::player_next::NextState>,
 }
 
 impl Player {
@@ -461,6 +466,7 @@ impl Player {
             report: None,
             seeks: 0,
             error_exit: ErrorExit::new(cfg.exit_on_error),
+            next: cfg.episodes.map(crate::player_next::NextState::new),
         };
         let tracks = p.view.audio_tracks();
         p.title_audio = if tracks.is_empty() { cfg.audio } else { tracks };
@@ -1256,6 +1262,7 @@ impl Player {
             self.last_move = now;
         }
         self.run_script(now);
+        self.next_pass(now);
         self.keys();
         if self.retry.is_some_and(|g| g.due(now)) && self.e123() {
             self.start_retry("countdown", now);
@@ -1356,6 +1363,7 @@ impl Player {
             None
         };
         self.log_layout(bar, rects.as_deref(), sub_area);
+        self.draw_next(area);
 
         // Repaint plan.
         let Some(mut wait) = t.wait else {
@@ -1389,6 +1397,9 @@ impl Player {
             wait = wait.min(d);
         }
         if let Some(d) = self.report.as_ref().and_then(PlayReport::wake_in) {
+            wait = wait.min(d);
+        }
+        if let Some(d) = self.next_wake() {
             wait = wait.min(d);
         }
         self.ctx.request_repaint_after(wait);

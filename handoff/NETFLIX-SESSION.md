@@ -218,3 +218,6 @@ qa 申請 8 次播放，計畫寫在 `handoff/G7-PLAY-qa.md`。lead 的意見：
 - 03:52 lead grant `R-UXDATA` 給 qa（30 分鐘，到 04:22），照 issue #138 的 B 部分：網頁版 Chrome（CDP 9336）播 1 集，不經 `nflease.py run`。播完關閉播放頁，回到首頁，再 return。期間不可以有 omniplay 的 Netflix 播放。
 - 補記：A 部分（不需要租約）期間，網頁版詳細頁與首頁主打區的預告自動播放，有 `licensedmanifest` 與 `pbo_licenses`。之後在網頁版觀察時，看首頁與詳細頁也要先申請租約。
 - 04:00 qa return `R-UXDATA`：網頁版播了第 1 集，倒數結束後自動播放第 2 集約 5 秒才關閉（指示是倒數結束前關閉）。lead 確認時網頁版的分頁不在播放頁。結果等 qa 的報告。
+- 08:31 lead grant `DEF-CDM-CERT-BLOCK` 給 qa（15 分鐘，到 08:46）：7ae9ebc 的 build 播 1 部約 90 秒，確認 CDM 改在 `cdm-call` 執行緒呼叫後，Netflix 的 license、播放、release 都正常。用 `nflease.py run`。
+- 08:40 qa return `DEF-CDM-CERT-BLOCK`。結果等 qa 的報告。
+- 08:41 qa 報告 `DEF-CDM-CERT-BLOCK` 的 Netflix 確認：license ok，播放 89 秒，dropped 0，`license released`。CDM 改在 `cdm-call` 執行緒呼叫後，Netflix 路徑正常。

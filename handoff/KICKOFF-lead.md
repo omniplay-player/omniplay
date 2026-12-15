@@ -1602,3 +1602,15 @@ lead 決定：
 4. 換新成功後，用新的 access token 送 1 次現有的帳號檢查請求（唯讀）。BAM 接受才存檔。存檔照 REQ-DSN-030（目錄 0700、檔案 0600），並記下來源 `identity`。
 5. 來源是 `identity` 的登入資料，之後的換新都走第 3 點的請求：access token 到期前 60 秒內，或 BAM 回 401 時。密碼登入的登入資料照舊走 BAM。
 6. 實測失敗時（例如 `/token` 要求裝置 token），只回報狀態碼與錯誤碼，lead 再決定。不偽造裝置資料。
+
+### lead 決定 81：撤回決定 80（issue #166、#180，2026-12-15）
+
+背景：使用者第 3 次實測 `--from-browser`（34f23e6）成功。貼上的值從 localStorage 複製（第 3 版步驟：`DTCI-DISNEYPLUS.WEB-PROD.token` 的 `refresh_token`）。BAM 的 `refreshToken` 接受 identity 的 refresh token。第 2 次的 `invalid_grant` 推定是 refresh token 已經輪替：複製之後，網頁版自己換新 1 次，舊值失效。
+
+1. 撤回決定 80。輸入照決定 78：只貼 refresh token 的值，`{` 開頭時拒絕。換新照舊走 BAM。
+2. D1-LOGIN-IDENTITY（issue #180）改成只改文件：`docs/usage.md` 2.1 節。
+   - 複製的位置：localStorage 的 `DTCI-DISNEYPLUS.WEB-PROD.token`，欄位 `refresh_token`。Console 指令照第 3 版（回傳 `access_token_type`，是 `Account` 才貼上）。
+   - 複製後馬上貼上。複製後不要重新整理或繼續使用網頁版，以免 token 輪替。
+   - 貼上成功後關閉無痕視窗，不要按登出。
+   - 失敗訊息有 `invalid_grant` 時，回網頁版重新整理，再複製 1 次。
+3. sa 把 REQ-DSN-032、033 改回決定 78 的輸入格式，加上第 2 點的操作要求。

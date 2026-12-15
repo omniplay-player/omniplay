@@ -83,3 +83,71 @@ t.navigate({pathname:`${Ze.play}/${r.deeplinkId}`,search:h.toString()})
 - 修正合併後，由 lead 安排使用者用同一集的網址再試 1 次（Disney+ 租約）。
 - 預期：`getDeeplink` 回 200，之後送 `mediaPayload` 與 license 請求。
 - `getDeeplink` 仍回錯誤時，只回報操作名稱、HTTP 狀態、錯誤碼。
+
+## 7. 影集詳細頁網址的 getDeeplink 回 500（lead，2026-12-15）
+
+使用者第 2 次試看用詳細頁網址 `/browse/entity-<UUID>`（影集）。結果：`getDeeplink: HTTP 500, error code -`。沒有送 license 請求。
+
+### 7.1 結論
+
+- 網頁版從來不用 `entity-<UUID>` 加 `action=playback` 查 `getDeeplink`。omniplay 這樣查，影集回 500。
+- 500 的原因要看服務端，JS 不能證明。可以確定的是：這是網頁版不送的請求。最可能的原因：影集的 entity 沒有對應的播放動作。
+- 網頁版的詳細頁先用 `getPage` 取得頁面。播放按鈕來自 `data.page.actions` 中的播放動作。影集的這個動作已經指向某 1 集（繼續觀看或第 1 集），由服務決定。
+- 建議 omniplay 照網頁版的順序做：`getPage` → 頁面的播放動作 → 用這個動作的 `deeplinkId` 查 `getDeeplink`（`action=playback`）→ `resourceId`。
+
+### 7.2 證據
+
+來源同第 2 節（`App-ze6aDdlQ.js`、`clientEntry-DqQ-OCm_.js`）。
+
+網頁版呼叫 `getDeeplink`（`action=playback`）只有 3 處，`refIdType` 都是 `deeplinkId`：
+
+| 位置 | `refId` 的來源 |
+|---|---|
+| `/play/<UUID>` 的路由（`Mp`） | 網址的 UUID |
+| 播放器（`uI`） | 播放器狀態的 `deeplinkId`。這個值來自播放動作的 `deeplinkId`（`Bb`、`Nk`） |
+| `playbackDeeplink` 動作（`_te`） | 動作的 `refId` |
+
+`/browse/entity-<UUID>` 的路由用 `entity-<UUID>` 查 `getDeeplink` 時，沒有帶 `action`（`go`、`lo`）。回應是瀏覽動作，網頁版取它的 `pageId` 與 `pageStyle`，再查 `getPage`。
+
+詳細頁的按鈕：
+
+1. 頁面元件取目前的頁面（`getPage` 的 `data.page`）。
+2. `fie(r)` 從 `r.actions` 產生按鈕清單（`plannedActions`）。
+3. `Aie` 依動作的 `type` 產生按鈕。`playback` 是播放按鈕。
+4. 按下後（`a2`）：`playbackDeeplink` 先用 `_te` 換成 `playback` 動作。之後用動作的 `deeplinkId` 開 `/play/<deeplinkId>`。
+5. 頁面更新時（`wie`），網頁版重新查 `getPage`，取新的 `actions`。所以「繼續觀看」的集數由服務決定。
+
+### 7.3 相關的問題：GUI 的集數 id
+
+`src/disney_catalog.rs` 的 `entity_id`（約第 453 行）對集數這樣產生 id：
+
+- 有 `browse` 動作時，用它的 `pageId`。
+- 沒有時，用 `entity-` 加 `playback` 動作的 `deeplinkId`。
+
+集數通常只有 `playback` 動作。產生的 `entity-<deeplinkId>` 交給 `disney_play` 後，會送 `refId=entity-<deeplinkId>&refIdType=deeplinkId&action=playback`。依 7.2，正確的 `refId` 是不加字首的 `deeplinkId`。這個查詢可能也失敗。GUI 播放集數還沒有實測過。
+
+### 7.4 修正方式（交 lead 決定併入 swe-106 或另開任務）
+
+範圍：`src/disney_play.rs`（含測試）。第 3 項另含 `src/disney_catalog.rs`。
+
+1. `PlayEndpoints` 加 `getPage`：`services.explore.client.endpoints.getPage.href`。參數照 `disney_catalog::entity_page`（`pageId`、`disableSmartFocus`、`limit`、`enhancedContainersLimit`）。
+2. `TitleRef` 分 2 種：
+   - `entity-<UUID>`（詳細頁網址、`entity-` id）：先查 `getPage`。從 `data.page.actions` 取第 1 個 `type` 為 `playback` 的動作，用它的 `deeplinkId`。沒有 `playback`、只有 `playbackDeeplink` 時，用它的 `refId`。都沒有時，回錯誤「這個片名沒有播放動作」，不送 `getDeeplink`。
+   - `/play/<UUID>`：直接用 UUID（第 4 節）。
+   - 2 種最後都送 `refId=<deeplinkId>&refIdType=deeplinkId&action=playback`，取 `resourceId`。
+3. 集數的 id（7.3）：沒有 `browse` 動作時，保留 `playback` 動作的 `deeplinkId`，不加 `entity-`，以 `/play/` 的方式播放。這會改 `Episode.id` 的格式，要確認 GUI 與 `play` 指令的用法。
+4. 電影的 `entity-<UUID>` 也走第 2 項。網頁版的電影詳細頁一樣用頁面的播放動作。
+
+### 7.5 測試案例
+
+1. 假的 `getPage` 回應有 `playback` 動作（`deeplinkId` 為 `d1`）：送出的請求依序是 `getPage`（`pageId=entity-<UUID>`），然後 `getDeeplink`（`refId=d1&refIdType=deeplinkId&action=playback`）。網址不含 `refId=entity-`。
+2. 只有 `playbackDeeplink` 動作（`refId` 為 `r1`）：`getDeeplink` 的 `refId=r1`。
+3. 沒有播放動作：回錯誤，沒有送 `getDeeplink` 與 `mediaPayload`。
+4. `/play/<UUID>`：不查 `getPage`，直接查 `getDeeplink`（第 5 節的案例照舊）。
+5. 第 3 項如果實作：集數項目只有 `playback` 動作時，`Episode.id` 是不加字首的 `deeplinkId`，播放時送 `refId=<deeplinkId>`。
+
+### 7.6 實測
+
+- 合併後，由 lead 安排使用者用同一部影集的詳細頁網址再試 1 次。
+- 預期：`getPage` 與 `getDeeplink` 都回 200，之後送 `mediaPayload`。
+- 只回報操作名稱、HTTP 狀態、錯誤碼。

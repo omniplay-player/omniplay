@@ -42,7 +42,7 @@ cleanup() {
       kill -0 "$started" 2>/dev/null || break
       sleep 0.1
     done
-    kill -0 "$started" 2>/dev/null && kill -KILL "$started" 2>/dev/null
+    if kill -0 "$started" 2>/dev/null; then kill -KILL "$started" 2>/dev/null || true; fi
     wait "$started" 2>/dev/null || true
   fi
   rm -rf "$tmp"

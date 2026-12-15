@@ -329,6 +329,16 @@ class Substituted(unittest.TestCase):
         # a # in a heredoc body is text: the substitution runs
         self.assertEqual(kind(f"cat > x.md <<EOF\n# see {B}omniplay play 1{B}\nEOF"), "lease")
 
+    def test_review_2(self):
+        """PR #197 review 2 (defect 3): a # after ( or ) is inside the word in bash, no comment."""
+        for c in [f"echo $((1))#{B}omniplay play 1{B}", "echo $((1))#$(omniplay play 1)",
+                  f"x=$((1))#{B}{H} omniplay play 81205851{B}", f"shopt -s extglob; echo @(#{B}{H} omniplay play 81205851{B})",
+                  f"{L} shopt -s extglob; echo @(#{B}{H} omniplay play 81205851{B})",
+                  # supplement 1: the same rule in strip_comments (was allowed before this change too)
+                  f"echo $((1))#x; {H} omniplay play 81205851", f"echo a)#x; {H} omniplay play 81205851"]:
+            with self.subTest(cmd=c):
+                self.assertEqual(kind(c), "lease")
+
     def test_single_quotes(self):
         """A ` in single quotes runs nothing; the target is the text `cat id`, no id or URL of a service.
         The player stops on it, but the hook keeps the DEF-HOOK-SVC rule: no sure service, refused (stricter)."""

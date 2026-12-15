@@ -123,8 +123,8 @@ struct FakeRow {
     items: Vec<TitleRef>,
 }
 
-/// Catalog from JSON files (see `tests/fixtures/browse/gen.py`): `titles.json`, `home.json`,
-/// `config.json` (`delay_ms`, `fail` list of `{op, from_s, to_s}`). Image paths are files
+/// Catalog from JSON files (see `tests/fixtures/browse/gen.py`): `titles.json` (and more titles
+/// in any `titles-*.json`; search finds them), `home.json`, `config.json` (`delay_ms`, `fail` list of `{op, from_s, to_s}`). Image paths are files
 /// relative to the directory (`poster::Config::allow_files`). No network.
 pub struct FakeSource {
     titles: HashMap<u64, FakeTitle>,
@@ -162,9 +162,21 @@ impl FakeSource {
         };
         let mut titles = HashMap::new();
         let mut order = Vec::new();
-        let tj = read_json(&dir, "titles.json")?;
-        for t in tj.get("titles").and_then(Value::as_array).ok_or_else(|| anyhow!("titles.json: no titles"))? {
+        let mut files = vec![read_json(&dir, "titles.json")?];
+        // More titles in `titles-*.json` (UX-NEXT: one file per added test title), in name order.
+        let mut extra: Vec<String> = std::fs::read_dir(&dir)?
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|n| n.starts_with("titles-") && n.ends_with(".json"))
+            .collect();
+        extra.sort();
+        for n in &extra {
+            files.push(read_json(&dir, n)?);
+        }
+        for t in files.iter().map(|tj| tj.get("titles").and_then(Value::as_array).ok_or_else(|| anyhow!("titles.json: no titles"))).collect::<Result<Vec<_>>>()?.into_iter().flatten() {
             let id = ju64(t, "id").ok_or_else(|| anyhow!("titles.json: title without id"))?;
+            if titles.contains_key(&id) {
+                bail!("titles: id {id} twice");
+            }
             let kind = if jstr(t, "kind") == "show" { Kind::Show } else { Kind::Movie };
             let title = jstr(t, "title");
             let runtime_s = ju32(t, "runtime_s");
@@ -688,6 +700,9 @@ pub struct Model {
     pub play: Option<PlayReq>,
     /// Message at the bottom of the page (a failed playback start), and when it was set.
     pub notice: Option<(String, Instant)>,
+    /// Next episode in the next season (UX-NEXT): play episode 0 of this season index of the
+    /// details page once its episodes are loaded.
+    pub play_first: Option<usize>,
 }
 
 /// A title to play from the details page.
@@ -726,6 +741,7 @@ impl Model {
             logs: Vec::new(),
             play: None,
             notice: None,
+            play_first: None,
         };
         m.send(Job::Home(service), true);
         m
@@ -907,11 +923,18 @@ impl Model {
                 d.ep_load = Some(Load::Ready);
                 let number = d.seasons[d.season].number;
                 let line = format!("page=episodes ready ms={} season={number} count={}", ms(now - d.ep_since), d.episodes.len());
+                let first = self.play_first.take_if(|s| *s == d.season).is_some();
                 self.log(now, line);
+                if first {
+                    self.request_play(Some(0), now);
+                }
             }
             Err(e) => {
                 d.ep_load = Some(Load::Failed(e.to_string()));
                 self.log(now, format!("error page=details episodes retry ({e})"));
+                if self.play_first.take().is_some() {
+                    self.log(now, "play next: the next season did not load; stays on the details page");
+                }
             }
         }
     }
@@ -1105,6 +1128,50 @@ impl Model {
         t
     }
 
+    /// The episodes for the playing screen of `req` (UX-NEXT): the season of the details page
+    /// (where `req` was picked), the position of `req` in it, and its credits position. None
+    /// for a movie. Only data already on the page (no new request).
+    pub fn play_episodes(&self, req: &PlayReq, unattended: u32) -> Option<crate::player_next::Episodes> {
+        use crate::player_next::{EpisodeItem, Episodes};
+        let d = self.details.as_ref()?;
+        if req.id == req.title || d.ep_load != Some(Load::Ready) {
+            return None;
+        }
+        let current = d.episodes.iter().position(|e| key(d.key.service, e.id) == req.id)?;
+        let name = |s: &Season| if s.short_name.is_empty() { format!("第 {} 季", s.number) } else { s.short_name.clone() };
+        Some(Episodes {
+            season: d.seasons.get(d.season).map(name).unwrap_or_default(),
+            list: d.episodes.iter().map(|e| EpisodeItem { number: e.number, title: e.title.clone(), runtime_s: e.runtime_s }).collect(),
+            current,
+            next_season: d.seasons.get(d.season + 1).map(name),
+            credits_s: d.episodes[current].credits_offset_s,
+            unattended,
+        })
+    }
+
+    /// The player closed with an episode to play (UX-NEXT): play it like a pick on this page.
+    /// The next season: load its episodes first (the request of a season pick), then play its
+    /// first episode.
+    pub fn play_next(&mut self, pick: crate::player_next::NextPick, now: Instant) {
+        use crate::player_next::NextPick;
+        let Some(d) = self.details.as_ref() else { return };
+        match pick {
+            NextPick::Episode(i) => {
+                self.log(now, format!("play next episode index={i}"));
+                self.request_play(Some(i), now);
+            }
+            NextPick::NextSeason => {
+                let s = d.season + 1;
+                if s >= d.seasons.len() {
+                    return;
+                }
+                self.log(now, format!("play next season index={s} episode=0 (after its episodes load)"));
+                self.select_season(s, now);
+                self.play_first = Some(s);
+            }
+        }
+    }
+
     /// Back on the details page after a playback (or a cancelled or failed start): read the
     /// details again (the cache was cleared by `Source::after_play`). Page, season and focus
     /// stay as they were.
@@ -1118,6 +1185,7 @@ impl Model {
     }
 
     pub fn open_details(&mut self, service: ServiceId, t: TitleRef, now: Instant) {
+        self.play_first = None;
         self.bump(Slot::Details);
         self.bump(Slot::Episodes);
         let id = key(service, t.id);
@@ -1147,6 +1215,7 @@ impl Model {
     }
 
     pub fn select_season(&mut self, i: usize, now: Instant) {
+        self.play_first = None;
         let Some(d) = self.details.as_mut() else { return };
         let Some(s) = d.seasons.get(i) else { return };
         let (id, number) = (key(d.key.service, s.id), s.number);
@@ -1464,11 +1533,19 @@ fn log_at(t0: Instant, msg: impl AsRef<str>) {
 /// for the license). Stops between the steps when cancelled.
 /// Then seeks to the start position (REQ-BRW-023). A new `PlayReport` for each start (no
 /// state of an earlier playback); finished here when no engine starts.
-fn start_work(opener: Opener, key: TitleKey, title: playreport::Title, t0: Instant) -> impl FnOnce(&AtomicBool) -> StartResult<Started> + Send + 'static {
+/// `episodes`: `ui::Config::episodes` of the playing screen (UX-NEXT).
+fn start_work(
+    opener: Opener,
+    key: TitleKey,
+    title: playreport::Title,
+    episodes: Option<crate::player_next::Episodes>,
+    t0: Instant,
+) -> impl FnOnce(&AtomicBool) -> StartResult<Started> + Send + 'static {
     move |cancelled| {
         let id = &key.id;
         let start_s = title.start_s;
-        let opened = opener(&key).map_err(|e| e.to_string())?;
+        let mut opened = opener(&key).map_err(|e| e.to_string())?;
+        opened.cfg.episodes = episodes;
         let report = PlayReport::new(opened.link, title);
         if cancelled.load(Ordering::SeqCst) {
             report.finish();
@@ -1603,6 +1680,8 @@ struct TrackedLicense {
 
 impl nfsource::LicenseProvider for TrackedLicense {
     fn license(&mut self, c: &mut crate::cdm::Cdm, pssh: &[u8]) -> Result<()> {
+        // UX-NEXT: shows that the license of the previous episode was released before this request.
+        eprintln!("[browse] license request");
         self.inner.license(c, pssh)?;
         self.log.0.store(LICENSE_GOT, Ordering::SeqCst);
         Ok(())
@@ -1777,6 +1856,9 @@ struct App {
     starting: &'static AtomicBool,
     /// Attempt number of the current play request (1, then +1 per retry after E123).
     attempt: u32,
+    /// `Episodes::unattended` of the next start (REQ-UX-033): set when the player closed with a
+    /// next episode, else 0.
+    unattended: u32,
     x11: bool,
     /// The window close was asked for after Ctrl-C.
     closing: bool,
@@ -1832,6 +1914,7 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
                 pending: Vec::new(),
                 starting: &interrupt::STARTING,
                 attempt: 1,
+                unattended: 0,
                 x11: ui::is_x11(cc),
                 closing: false,
                 restore: None,
@@ -1947,7 +2030,7 @@ impl App {
     /// The start work of `req` with the opener of its service.
     fn start_work(&self, req: &PlayReq) -> Option<impl FnOnce(&AtomicBool) -> StartResult<Started> + Send + 'static> {
         let opener = self.services.get(&req.id.service)?.opener.clone();
-        Some(start_work(opener, req.id.clone(), self.model.play_title(req), self.t0))
+        Some(start_work(opener, req.id.clone(), self.model.play_title(req), self.model.play_episodes(req, self.unattended), self.t0))
     }
 
     fn no_service(&mut self, req: PlayReq, now: Instant) {
@@ -2018,6 +2101,7 @@ impl App {
             }
         };
         let req = s.req.clone();
+        self.unattended = 0;
         self.say(now, format!("play cancel id={} via={via}", req.id.id));
         let (arrived, thread) = s.cancel();
         if let Some(st) = arrived {
@@ -2029,6 +2113,7 @@ impl App {
     }
 
     fn play_failed(&mut self, req: PlayReq, msg: &str, now: Instant) {
+        self.unattended = 0;
         self.say(now, format!("play error id={} ({msg})", req.id.id));
         self.model.notice = Some((format!("無法播放：{msg}"), now));
     }
@@ -2088,6 +2173,8 @@ impl App {
         let Mode::Playing(p) = std::mem::replace(&mut self.mode, Mode::Browse) else { return };
         let Playing { mut player, engine, req, report, license } = *p;
         self.restore = player.take_fs_restore();
+        // The episode to play next (UX-NEXT), after this engine is finished.
+        let next = player.take_next();
         drop(player);
         // The stopper ends the play like the end of the title: name the cause (review N4).
         let via = if via == "ended" && interrupt::interrupted() { "Ctrl-C" } else { via };
@@ -2107,7 +2194,14 @@ impl App {
         }
         set_style(&self.ctx);
         // After the finish (it can take a while): its own time.
-        self.model.after_play(Instant::now());
+        let now = Instant::now();
+        self.model.after_play(now);
+        self.unattended = next.map_or(0, |n| n.unattended);
+        if let Some(n) = next {
+            // `license released` is in the `play end` line above; the next start comes after it.
+            self.say(now, format!("play next from id={} pick={:?} unattended={}", req.id.id, n.pick, n.unattended));
+            self.model.play_next(n.pick, now);
+        }
         self.flush();
     }
 
@@ -2567,7 +2661,7 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        let now = Instant::now();
+        let mut now = Instant::now();
         for d in self.loader.poll() {
             self.model.apply(d, now);
         }
@@ -2589,7 +2683,11 @@ impl eframe::App for App {
                     }
                     return;
                 }
-                ui::PlayerState::Closed(via) => self.end_play(via),
+                ui::PlayerState::Closed(via) => {
+                    self.end_play(via);
+                    // The engine finish took a while: the next start (UX-NEXT) logs after it.
+                    now = Instant::now();
+                }
                 ui::PlayerState::Retry => self.retry_play(now),
             }
         }
@@ -2773,6 +2871,7 @@ mod tests {
             pending: Vec::new(),
             starting: Box::leak(Box::new(AtomicBool::new(false))),
             attempt: 1,
+            unattended: 0,
             x11: false,
             closing: false,
             restore: None,
@@ -3412,6 +3511,61 @@ mod tests {
         m.request_play(Some(4), t);
         assert_eq!(m.details.as_ref().unwrap().ep_focus, 4);
         assert_eq!(m.play.map(|p| p.id), Some(TitleKey::netflix(m.details.as_ref().unwrap().episodes[4].id)));
+    }
+
+    /// UX-NEXT: the test show of `titles-ux-next.json` (2 seasons of 4 episodes, credits at
+    /// 20 s) is found by search; the episodes of the playing screen and the next-episode picks.
+    #[test]
+    fn next_episode_flow() {
+        use crate::player_next::NextPick;
+        let f = fake();
+        let hits = f.search("接力測試", 0).unwrap().items;
+        assert_eq!(hits.iter().map(|t| t.id).collect::<Vec<_>>(), vec![89001]);
+        let (mut m, t) = ready_model(&f);
+        m.open_details(ServiceId::Netflix, hits[0].clone(), t);
+        settle(&mut m, &f, t);
+        let d = m.details.as_ref().unwrap();
+        assert_eq!((d.seasons.len(), d.episodes.len()), (2, 4));
+        // Episode 1: 4 episodes, the next season, credits at 20 s, the count passed on.
+        let ep = |m: &Model, i: usize| m.details.as_ref().unwrap().episodes[i].id;
+        let e = m.play_episodes(&play_req(ep(&m, 0), 89001), 2).unwrap();
+        assert_eq!((e.season.as_str(), e.list.len(), e.current, e.next_season.as_deref(), e.credits_s, e.unattended), ("第 1 季", 4, 0, Some("第 2 季"), Some(20), 2));
+        assert_eq!(e.next(), Some(NextPick::Episode(1)));
+        // A pick plays that episode of the page.
+        m.play_next(NextPick::Episode(1), t);
+        assert_eq!(m.play.take(), Some(play_req(ep(&m, 1), 89001)));
+        assert_eq!(m.details.as_ref().unwrap().ep_focus, 1);
+        // Last episode of season 1: the next season loads, then its episode 1 plays.
+        assert_eq!(m.play_episodes(&play_req(ep(&m, 3), 89001), 0).unwrap().next(), Some(NextPick::NextSeason));
+        m.play_next(NextPick::NextSeason, t);
+        assert_eq!(m.play, None, "waits for the episodes of season 2");
+        settle(&mut m, &f, t);
+        assert_eq!(m.details.as_ref().unwrap().season, 1);
+        assert_eq!(m.play.take(), Some(play_req(89000201, 89001)));
+        // Last episode of the last season: no next episode.
+        let e = m.play_episodes(&play_req(89000204, 89001), 0).unwrap();
+        assert_eq!((e.current, e.next_season.clone(), e.next()), (3, None, None));
+        // A movie: no episodes.
+        let movie = m.home.rows[1].row.items[0].clone();
+        assert_eq!(movie.kind, Kind::Movie);
+        m.open_details(ServiceId::Netflix, movie.clone(), t);
+        settle(&mut m, &f, t);
+        assert_eq!(m.play_episodes(&play_req(movie.id, movie.id), 0), None);
+    }
+
+    /// A season picked by the user while the next season loads: no play starts by itself.
+    #[test]
+    fn next_season_cancelled_by_a_season_pick() {
+        use crate::player_next::NextPick;
+        let f = fake();
+        let (mut m, t) = ready_model(&f);
+        let show = f.search("接力測試", 0).unwrap().items.remove(0);
+        m.open_details(ServiceId::Netflix, show, t);
+        settle(&mut m, &f, t);
+        m.play_next(NextPick::NextSeason, t);
+        m.select_season(0, t);
+        settle(&mut m, &f, t);
+        assert_eq!((m.play.clone(), m.play_first), (None, None));
     }
 
     /// Playback start states: done, cancelled before the result, cancelled after it.

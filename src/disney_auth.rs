@@ -5,10 +5,15 @@
 //! endpoints come from the public SDK configuration file. The API key stays in memory only.
 //!
 //! Login (`omniplay login disney`, research 1.3):
-//! 1. `registerDevice` (API key), then `exchangeDeviceGrantForAccessToken` when the response has
-//!    no token: anonymous device token.
+//! 1. `registerDevice` (API key), then `exchangeDeviceGrantForAccessToken` with the device grant,
+//!    as the web client does: anonymous device token.
 //! 2. `check` (email): the next step is `Login` (password) or `OTP` (6-digit code sent by email).
 //! 3. `login`, or `requestOtp` + `authenticateWithOtp` + `loginWithActionGrant`: account token.
+//!
+//! Like the web SDK (`processToken`), each response that has `extensions.sdk.token` replaces the
+//! current token, and the next request uses the new one (DEF-DSN-LOGIN). The password is sent as
+//! typed (no `trim`). `OMNIPLAY_DISNEY_DEBUG=1` prints 1 line per request on stderr with names and
+//! statuses only (`debug_line`).
 //! 4. The tokens go to `$XDG_CONFIG_HOME/omniplay/disney/login.json` (directory 0700, file 0600).
 //!
 //! Refresh (research 1.2): before the access token expires, `refreshToken` (API key) returns new
@@ -43,6 +48,11 @@ pub const USER_AGENT: &str =
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36";
 const BROWSER_VERSION: &str = "156.0.0.0";
 const ORIGIN: &str = "https://www.disneyplus.com";
+/// `X-Request-Yp-Id` (SDK config `commonHeaders`, value `{ypServiceId}`). The login page gives no
+/// `ypServiceId`, so the web SDK uses its public default (login page `_app` JS, module 7958).
+const YP_SERVICE_ID: &str = "624b805dafc5c73635b1a216";
+/// Environment variable of the diagnostic output (`debug_line`).
+pub const DEBUG_ENV: &str = "OMNIPLAY_DISNEY_DEBUG";
 /// Refresh the access token this many seconds before it expires.
 pub const REFRESH_MARGIN: u64 = 60;
 /// Login data file name in the Disney+ directory.
@@ -150,6 +160,10 @@ pub struct Resp {
 /// Transport. Every status comes back as a `Resp`; `Err` is a network failure only.
 pub trait Http {
     fn send(&self, req: &Req) -> Result<Resp>;
+    /// `send`, and whether the response has an `x-request-id` header (`None`: not known).
+    fn send_traced(&self, req: &Req) -> Result<(Resp, Option<bool>)> {
+        Ok((self.send(req)?, None))
+    }
 }
 
 /// `ureq` transport with the player's timeouts.
@@ -169,6 +183,9 @@ impl Default for NetHttp {
 
 impl Http for NetHttp {
     fn send(&self, req: &Req) -> Result<Resp> {
+        Ok(self.send_traced(req)?.0)
+    }
+    fn send_traced(&self, req: &Req) -> Result<(Resp, Option<bool>)> {
         use std::io::Read;
         let mut r = self.0.request(req.method, &req.url);
         for (k, v) in &req.headers {
@@ -185,9 +202,10 @@ impl Http for NetHttp {
             Err(e) => bail!("Disney+ request failed: {e}"),
         };
         let status = resp.status();
+        let request_id = resp.header("x-request-id").is_some();
         let mut body = String::new();
         resp.into_reader().take(MAX_BODY).read_to_string(&mut body).context("Disney+ response body")?;
-        Ok(Resp { status, body })
+        Ok((Resp { status, body }, Some(request_id)))
     }
 }
 
@@ -225,23 +243,36 @@ pub fn config_url(client_id: &str) -> String {
     format!("{CONFIG_BASE}/{client_id}/{DEVICE_FAMILY}/v{SDK_VERSION_SHORT}/{DEVICE_PROFILE}/{RUNTIME}/prod.json")
 }
 
+/// One orchestration endpoint: the URL and the `headers` of the SDK configuration. Header values
+/// are kept as written there (`{apiKey}` and other placeholders are filled in per request).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Endpoint {
+    pub href: String,
+    pub headers: Vec<(String, String)>,
+}
+
 /// Orchestration endpoints from the SDK configuration (research 1.2: never hard-coded).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Endpoints {
-    pub register: String,
-    pub exchange: String,
-    pub refresh: String,
-    pub query: String,
+    pub register: Endpoint,
+    pub exchange: Endpoint,
+    pub refresh: Endpoint,
+    pub query: Endpoint,
 }
 
 pub fn parse_endpoints(cfg: &Value) -> Result<Endpoints> {
-    let href = |name: &str| -> Result<String> {
-        let p = format!("/services/orchestration/client/endpoints/{name}/href");
-        let h = cfg.pointer(&p).and_then(Value::as_str).ok_or_else(|| anyhow!("Disney+ SDK config: no {name} endpoint"))?;
+    let href = |name: &str| -> Result<Endpoint> {
+        let e = cfg.pointer(&format!("/services/orchestration/client/endpoints/{name}"));
+        let h = e.and_then(|e| e.get("href")).and_then(Value::as_str).ok_or_else(|| anyhow!("Disney+ SDK config: no {name} endpoint"))?;
         if !h.starts_with("https://") {
             bail!("Disney+ SDK config: {name} endpoint is not https");
         }
-        Ok(h.to_string())
+        let headers = e
+            .and_then(|e| e.get("headers"))
+            .and_then(Value::as_object)
+            .map(|m| m.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect())
+            .unwrap_or_default();
+        Ok(Endpoint { href: h.to_string(), headers })
     };
     Ok(Endpoints {
         register: href("registerDevice")?,
@@ -334,7 +365,12 @@ pub struct Api<'a> {
     web: WebClient,
     ep: Endpoints,
     now: fn() -> u64,
+    /// Diagnostic output (`OMNIPLAY_DISNEY_DEBUG=1`): one `debug_line` per request.
+    debug: Option<DebugOut<'a>>,
 }
+
+/// Receiver of the diagnostic lines.
+type DebugOut<'a> = Box<dyn Fn(&str) + 'a>;
 
 impl<'a> Api<'a> {
     /// Fetch the public login page (client id, API key) and the SDK configuration (endpoints).
@@ -348,15 +384,18 @@ impl<'a> Api<'a> {
         let cfg = get(http, &config_url(&web.client_id), "SDK config")?;
         let cfg: Value = serde_json::from_str(&cfg).map_err(|_| anyhow!("Disney+ SDK config is not JSON"))?;
         let ep = parse_endpoints(&cfg)?;
-        Ok(Api { http, web, ep, now })
+        Ok(Self::from_parts(http, web, ep, now))
     }
 
     pub fn from_parts(http: &'a dyn Http, web: WebClient, ep: Endpoints, now: fn() -> u64) -> Api<'a> {
-        Api { http, web, ep, now }
+        Api { http, web, ep, now, debug: None }.debug_from_env()
     }
 
-    fn headers(&self, bearer: &Secret) -> Vec<(String, String)> {
-        [
+    /// Headers of one API request: the web client headers, a new `X-Request-ID`, the
+    /// `X-Request-Yp-Id`, then the endpoint headers of the SDK configuration. An endpoint header
+    /// replaces a header of the same name; one with an unknown placeholder is left out.
+    fn headers(&self, ep: &Endpoint, bearer: &Secret) -> Vec<(String, String)> {
+        let mut h: Vec<(String, String)> = [
             ("Accept", "application/json".to_string()),
             ("Content-Type", "application/json".to_string()),
             ("Authorization", format!("Bearer {}", bearer.expose())),
@@ -369,18 +408,47 @@ impl<'a> Api<'a> {
             ("X-BAMSDK-Version", SDK_VERSION.to_string()),
             ("X-Application-Version", self.web.app_version.clone()),
             ("X-DSS-Edge-Accept", "vnd.dss.edge+json; version=2".to_string()),
+            ("X-Request-ID", crate::disney_play::new_uuid()),
+            ("X-Request-Yp-Id", YP_SERVICE_ID.to_string()),
         ]
         .into_iter()
         .map(|(k, v)| (k.to_string(), v))
-        .collect()
+        .collect();
+        for (k, v) in &ep.headers {
+            let v = v.replace("{apiKey}", bearer.expose()).replace("{accessToken}", bearer.expose()).replace("{platformId}", DEVICE_FAMILY);
+            if v.contains('{') {
+                continue;
+            }
+            h.retain(|(n, _)| !n.eq_ignore_ascii_case(k));
+            h.push((k.clone(), v));
+        }
+        h
+    }
+
+    /// Print diagnostic lines to stderr when `OMNIPLAY_DISNEY_DEBUG=1`.
+    fn debug_from_env(self) -> Self {
+        if std::env::var(DEBUG_ENV).is_ok_and(|v| v == "1") {
+            self.with_debug(|l| eprintln!("{l}"))
+        } else {
+            self
+        }
+    }
+
+    /// Send each diagnostic line (`debug_line`) to `out`.
+    pub fn with_debug(mut self, out: impl Fn(&str) + 'a) -> Self {
+        self.debug = Some(Box::new(out));
+        self
     }
 
     /// POST one GraphQL operation. Returns the whole response (`data`, `extensions`).
-    pub fn gql(&self, url: &str, bearer: &Secret, op: &str, query: &str, variables: Value) -> Result<Value> {
+    pub fn gql(&self, ep: &Endpoint, bearer: &Secret, op: &str, query: &str, variables: Value) -> Result<Value> {
         let body = json!({"query": query, "operationName": op, "variables": variables}).to_string();
-        let req = Req { method: "POST", url: format!("{url}?operationName={op}"), headers: self.headers(bearer), body: Some(body) };
-        let resp = self.http.send(&req)?;
+        let req = Req { method: "POST", url: format!("{}?operationName={op}", ep.href), headers: self.headers(ep, bearer), body: Some(body) };
+        let (resp, request_id) = self.http.send_traced(&req)?;
         let v: Option<Value> = serde_json::from_str(&resp.body).ok();
+        if let Some(out) = &self.debug {
+            out(&debug_line(op, resp.status, v.as_ref(), bearer, request_id));
+        }
         let code = v
             .as_ref()
             .and_then(|v| v.pointer("/errors/0"))
@@ -429,17 +497,15 @@ impl<'a> Api<'a> {
         self.gql(&self.ep.register, self.api_key(), "registerDevice", Q_REGISTER, Self::device_input())
     }
 
-    /// Anonymous device token: `registerDevice`, then `exchangeDeviceGrantForAccessToken` when
-    /// the first response has no token.
+    /// Anonymous device token, as the web client gets it: `registerDevice`, then
+    /// `exchangeDeviceGrantForAccessToken` with the device grant. The token of the last response
+    /// that has one is used (`registerDevice` alone when it has no grant).
     pub fn device_token(&self) -> Result<Secret> {
         let v = self.register_device()?;
-        if let Some(t) = Tokens::from_response(&v, (self.now)()) {
-            return Ok(t.access);
-        }
-        let grant = v
-            .pointer("/data/registerDevice/grant/assertion")
-            .and_then(Value::as_str)
-            .ok_or_else(|| anyhow!("Disney+ registerDevice: no device grant"))?;
+        let token = Tokens::from_response(&v, (self.now)()).map(|t| t.access);
+        let Some(grant) = v.pointer("/data/registerDevice/grant/assertion").and_then(Value::as_str) else {
+            return token.ok_or_else(|| anyhow!("Disney+ registerDevice: no device grant"));
+        };
         let v = self.gql(
             &self.ep.exchange,
             self.api_key(),
@@ -449,12 +515,23 @@ impl<'a> Api<'a> {
         )?;
         Tokens::from_response(&v, (self.now)())
             .map(|t| t.access)
+            .or(token)
             .ok_or_else(|| anyhow!("Disney+ exchangeDeviceGrantForAccessToken: no token"))
     }
 
+    /// One login step on the query endpoint with the current token. A response with
+    /// `extensions.sdk.token` replaces `token` (web SDK `processToken`).
+    fn step(&self, token: &mut Secret, op: &str, query: &str, variables: Value) -> Result<Value> {
+        let v = self.gql(&self.ep.query, token, op, query, variables)?;
+        if let Some(t) = Tokens::from_response(&v, (self.now)()) {
+            *token = t.access;
+        }
+        Ok(v)
+    }
+
     /// `check`: the next login step (`Login`, `OTP`, `Register` ...).
-    pub fn check(&self, device: &Secret, email: &str) -> Result<String> {
-        let v = self.gql(&self.ep.query, device, "check", Q_CHECK, json!({"email": email}))?;
+    pub fn check(&self, token: &mut Secret, email: &str) -> Result<String> {
+        let v = self.step(token, "check", Q_CHECK, json!({"email": email}))?;
         v.pointer("/data/check/nextOperation")
             .and_then(Value::as_str)
             .map(str::to_string)
@@ -469,21 +546,21 @@ impl<'a> Api<'a> {
         Ok(t)
     }
 
-    pub fn login_password(&self, device: &Secret, email: &str, password: &Secret) -> Result<Tokens> {
+    pub fn login_password(&self, token: &mut Secret, email: &str, password: &Secret) -> Result<Tokens> {
         let vars = json!({"input": {"email": email, "password": password.expose()}});
-        let v = self.gql(&self.ep.query, device, "login", Q_LOGIN, vars).map_err(|e| map_code(e, "idp.error.identity.bad-credentials", DisneyError::BadCredentials))?;
+        let v = self.step(token, "login", Q_LOGIN, vars).map_err(|e| map_code(e, "idp.error.identity.bad-credentials", DisneyError::BadCredentials))?;
         self.account_tokens(&v, "login")
     }
 
-    pub fn request_otp(&self, device: &Secret, email: &str) -> Result<()> {
-        self.gql(&self.ep.query, device, "requestOtp", Q_REQUEST_OTP, json!({"input": {"email": email, "reason": "Login"}}))?;
+    pub fn request_otp(&self, token: &mut Secret, email: &str) -> Result<()> {
+        self.step(token, "requestOtp", Q_REQUEST_OTP, json!({"input": {"email": email, "reason": "Login"}}))?;
         Ok(())
     }
 
-    pub fn login_otp(&self, device: &Secret, email: &str, code: &Secret) -> Result<Tokens> {
+    pub fn login_otp(&self, token: &mut Secret, email: &str, code: &Secret) -> Result<Tokens> {
         let vars = json!({"input": {"email": email, "passcode": code.expose()}});
         let v = self
-            .gql(&self.ep.query, device, "authenticateWithOtp", Q_AUTH_OTP, vars)
+            .step(token, "authenticateWithOtp", Q_AUTH_OTP, vars)
             .map_err(|e| map_code(e, "idp.error.otp.invalid-passcode", DisneyError::BadPasscode))?;
         let r = v.pointer("/data/authenticateWithOtp").ok_or_else(|| anyhow!("Disney+ authenticateWithOtp: no result"))?;
         // A security action (for example a forced password change) needs the web site.
@@ -491,7 +568,7 @@ impl<'a> Api<'a> {
             return Err(DisneyError::NeedsWebLogin.into());
         }
         let grant = r.get("actionGrant").and_then(Value::as_str).ok_or_else(|| anyhow!("Disney+ authenticateWithOtp: no action grant"))?;
-        let v = self.gql(&self.ep.query, device, "loginWithActionGrant", Q_LOGIN_GRANT, json!({"input": {"actionGrant": grant}}))?;
+        let v = self.step(token, "loginWithActionGrant", Q_LOGIN_GRANT, json!({"input": {"actionGrant": grant}}))?;
         self.account_tokens(&v, "loginWithActionGrant")
     }
 
@@ -523,6 +600,41 @@ fn get(http: &dyn Http, url: &str, what: &str) -> Result<String> {
         403 | 429 => Err(DisneyError::NeedsWebLogin.into()),
         s => Err(DisneyError::Http { op: what.into(), status: s }.into()),
     }
+}
+
+/// One diagnostic line for a GraphQL response. Names and statuses only: the operation, the HTTP
+/// status, the service error code, the field names of `errors[0]` and `errors[0].extensions`,
+/// whether the response has `extensions.sdk.token` (with its `accessTokenType` and whether it is
+/// the token that was sent), and whether the response has an `x-request-id` header. No email,
+/// password, token, grant, API key or session value.
+pub fn debug_line(op: &str, status: u16, v: Option<&Value>, sent: &Secret, request_id: Option<bool>) -> String {
+    let yes_no = |b: bool| if b { "yes" } else { "no" };
+    let names = |x: Option<&Value>| match x.and_then(Value::as_object) {
+        Some(m) if !m.is_empty() => m.keys().map(String::as_str).collect::<Vec<_>>().join(","),
+        _ => "-".into(),
+    };
+    // A service word only: letters, digits and `. - _`; anything else is not printed.
+    let word = |x: Option<&Value>| match x.and_then(Value::as_str) {
+        Some(s) if !s.is_empty() && s.len() <= 80 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b)) => s.to_string(),
+        Some(_) => "?".into(),
+        None => "-".into(),
+    };
+    let err = v.and_then(|v| v.pointer("/errors/0"));
+    let mut line = format!(
+        "[disney debug] op={op} status={status} error={} error_fields={} error_ext_fields={}",
+        word(err.and_then(|e| e.pointer("/extensions/code"))),
+        names(err),
+        names(err.and_then(|e| e.get("extensions"))),
+    );
+    match v.and_then(|v| v.pointer("/extensions/sdk/token")) {
+        Some(t) => {
+            let same = t.get("accessToken").and_then(Value::as_str) == Some(sent.expose());
+            line += &format!(" token=yes token_type={} token_same={}", word(t.get("accessTokenType")), yes_no(same));
+        }
+        None => line += " token=no",
+    }
+    line += &format!(" x-request-id={}", request_id.map_or("unknown", yes_no));
+    line
 }
 
 /// Replace a `Service` error with `code` by `to`.
@@ -637,7 +749,8 @@ impl Prompt for TermPrompt {
         Ok(s.trim().to_string())
     }
     fn hidden(&mut self, label: &str) -> Result<Secret> {
-        Ok(Secret::new(rpassword::prompt_password(label)?.trim().to_string()))
+        // As typed: no `trim` (DEF-DSN-LOGIN). `rpassword` removes the line end only.
+        Ok(Secret::new(rpassword::prompt_password(label)?))
     }
     fn info(&mut self, msg: &str) {
         eprintln!("{msg}");
@@ -658,23 +771,32 @@ pub fn login_with(http: &dyn Http, p: &mut dyn Prompt, path: &Path, now: fn() ->
         bail!("Disney+: enter an email address");
     }
     let api = Api::connect_with_clock(http, now)?;
-    let device = api.device_token()?;
-    let tokens = match api.check(&device, &email)?.as_str() {
+    login_api(&api, p, &email, path)
+}
+
+/// The login flow after the email: device token, `check`, password or code, login data file.
+/// One current token goes through the steps; each response with a token replaces it.
+pub fn login_api(api: &Api, p: &mut dyn Prompt, email: &str, path: &Path) -> Result<()> {
+    let mut token = api.device_token()?;
+    let tokens = match api.check(&mut token, email)?.as_str() {
         "Login" => {
             let pw = p.hidden("Password: ")?;
             if pw.expose().is_empty() {
                 bail!("Disney+: the password is empty");
             }
-            api.login_password(&device, &email, &pw)?
+            if pw.expose().trim() != pw.expose() {
+                p.info("密碼前後有空白，照原樣送出。");
+            }
+            api.login_password(&mut token, email, &pw)?
         }
         "OTP" => {
-            api.request_otp(&device, &email)?;
+            api.request_otp(&mut token, email)?;
             p.info("Disney+ sent a 6-digit code to your email.");
-            let code = p.hidden("Code: ")?;
+            let code = Secret::new(p.hidden("Code: ")?.expose().trim());
             if code.expose().len() != 6 || !code.expose().bytes().all(|b| b.is_ascii_digit()) {
                 bail!("Disney+: the code has 6 digits");
             }
-            api.login_otp(&device, &email, &code)?
+            api.login_otp(&mut token, email, &code)?
         }
         "Register" | "RegisterAccount" => return Err(DisneyError::NoAccount.into()),
         other => bail!("Disney+ check: unsupported next step {other:?}"),
@@ -703,8 +825,11 @@ mod tests {
     const PASSWORD: &str = "FAKE-PASSWORD-66";
     const CODE: &str = "123456";
     const GRANT: &str = "FAKE-DEVICE-GRANT-77";
+    const DEV_TOKEN2: &str = "FAKE-DEVICE-TOKEN-88";
+    const DEV_TOKEN3: &str = "FAKE-DEVICE-TOKEN-99";
+    const EMAIL: &str = "fake-user-5d1@example.com";
     const NOW: u64 = 1_800_000_000;
-    const SECRETS: &[&str] = &[API_KEY, DEV_TOKEN, ACCESS, REFRESH, ACCESS2, REFRESH2, PASSWORD, GRANT];
+    const SECRETS: &[&str] = &[API_KEY, DEV_TOKEN, ACCESS, REFRESH, ACCESS2, REFRESH2, PASSWORD, GRANT, DEV_TOKEN2, DEV_TOKEN3, EMAIL];
 
     fn now() -> u64 {
         NOW
@@ -716,19 +841,33 @@ mod tests {
         )
     }
 
+    /// Endpoints with the `headers` of the real SDK configuration (2026-12-15).
     fn config() -> String {
-        let ep = |h: &str| json!({"href": h, "method": "POST"});
+        let ep = |h: &str, key: &str| {
+            json!({"href": h, "method": "POST", "templated": false, "headers": {
+                "Accept": "application/json",
+                "Authorization": format!("Bearer {{{key}}}"),
+                "Content-Type": "application/json",
+                "X-BAMSDK-Platform-Id": "{platformId}",
+            }})
+        };
+        let mut refresh = ep("https://api.test/graph/v1/device/graphql", "apiKey");
+        refresh["headers"]["X-Disney-Identity-Operation"] = json!("refreshToken");
         json!({"services": {"orchestration": {"client": {"endpoints": {
-            "registerDevice": ep("https://api.test/graph/v1/device/graphql"),
-            "exchangeDeviceGrantForAccessToken": ep("https://api.test/graph/v1/device/graphql"),
-            "refreshToken": ep("https://api.test/graph/v1/device/graphql"),
-            "query": ep("https://api.test/v1/public/graphql"),
+            "registerDevice": ep("https://api.test/graph/v1/device/graphql", "apiKey"),
+            "exchangeDeviceGrantForAccessToken": ep("https://api.test/graph/v1/device/graphql", "apiKey"),
+            "refreshToken": refresh,
+            "query": ep("https://api.test/v1/public/graphql", "accessToken"),
         }}}}})
         .to_string()
     }
 
     fn token(access: &str, refresh: &str, expires: u64) -> Value {
         json!({"sdk": {"token": {"accessToken": access, "refreshToken": refresh, "expiresIn": expires, "accessTokenType": "Account"}}})
+    }
+
+    fn device_tok(access: &str) -> Value {
+        json!({"sdk": {"token": {"accessToken": access, "refreshToken": "dev-refresh", "expiresIn": 14400, "accessTokenType": "Device"}}})
     }
 
     /// Recorded request (the fake keeps the values to check them, never prints them).
@@ -738,6 +877,10 @@ mod tests {
         auth: String,
         ua: String,
         body: String,
+        request_id: String,
+        yp: String,
+        identity_op: String,
+        platform_id: String,
     }
 
     /// Fake transport: GETs answer the page and the config; POSTs answer from a script keyed by
@@ -768,6 +911,10 @@ mod tests {
                 auth: req.header("Authorization").unwrap_or("").into(),
                 ua: req.header("User-Agent").unwrap_or("").into(),
                 body: req.body.clone().unwrap_or_default(),
+                request_id: req.header("X-Request-ID").unwrap_or("").into(),
+                yp: req.header("X-Request-Yp-Id").unwrap_or("").into(),
+                identity_op: req.header("X-Disney-Identity-Operation").unwrap_or("").into(),
+                platform_id: req.header("X-BAMSDK-Platform-Id").unwrap_or("").into(),
             });
             if req.method == "GET" {
                 let body = if req.url == LOGIN_PAGE { login_page() } else { config() };
@@ -825,13 +972,144 @@ mod tests {
         std::fs::metadata(p).unwrap().permissions().mode() & 0o777
     }
 
-    /// `registerDevice` as the live check saw it (2026-12-15): the device token is in the
-    /// response, so no `exchangeDeviceGrantForAccessToken`.
+    /// `registerDevice` as the live check saw it (2026-12-15): a device token and a device grant.
+    /// The web client then sends `exchangeDeviceGrantForAccessToken` (`docs/qa/D0.md` T1), whose
+    /// token is used next.
     fn device_ok() -> Vec<(&'static str, u16, Value)> {
         let grant = json!({"grantType": "device", "assertion": GRANT});
-        let mut ext = token(DEV_TOKEN, "dev-refresh", 14400);
+        let mut ext = device_tok(DEV_TOKEN);
         ext["sdk"]["grant"] = json!({"device": grant});
-        vec![("registerDevice", 200, json!({"data": {"registerDevice": {"grant": grant}}, "extensions": ext}))]
+        vec![
+            ("registerDevice", 200, json!({"data": {"registerDevice": {"grant": grant}}, "extensions": ext})),
+            ("exchangeDeviceGrantForAccessToken", 200, json!({"data": {"exchangeDeviceGrantForAccessToken": {"accepted": true}}, "extensions": device_tok(DEV_TOKEN2)})),
+        ]
+    }
+
+    /// DEF-DSN-LOGIN 5.1: a grant in `registerDevice` -> 1 `exchangeDeviceGrantForAccessToken`
+    /// with the API key; the device token is the exchange token.
+    #[test]
+    fn device_token_exchanges_the_grant() {
+        let http = Fake::new(device_ok());
+        let t = api(&http).device_token().unwrap();
+        assert_eq!(t.expose(), DEV_TOKEN2);
+        assert_eq!(http.ops(), ["registerDevice", "exchangeDeviceGrantForAccessToken"]);
+        let seen = http.seen.borrow();
+        assert_eq!(seen[1].auth, format!("Bearer {API_KEY}"));
+        assert!(seen[1].body.contains(GRANT));
+    }
+
+    /// DEF-DSN-LOGIN 5.1: `check` answers with a new token -> `login` uses it.
+    #[test]
+    fn check_token_replaces_the_current_token() {
+        let mut s = device_ok();
+        s.push(("check", 200, json!({"data": {"check": {"nextOperation": "Login"}}, "extensions": device_tok(DEV_TOKEN3)})));
+        s.push(("login", 200, json!({"data": {"login": {"actionGrant": "g"}}, "extensions": token(ACCESS, REFRESH, 14400)})));
+        let http = Fake::new(s);
+        let dir = tmp();
+        login_with(&http, &mut Script::new(EMAIL, &[PASSWORD]), &dir.join(LOGIN_FILE), now).unwrap();
+        let seen = http.seen.borrow();
+        assert_eq!(seen[4].op, "check");
+        assert_eq!(seen[4].auth, format!("Bearer {DEV_TOKEN2}"));
+        assert_eq!(seen[5].op, "login");
+        assert_eq!(seen[5].auth, format!("Bearer {DEV_TOKEN3}"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// DEF-DSN-LOGIN 5.1: the password goes out as typed; spaces at the ends give 1 hint line.
+    #[test]
+    fn password_sent_as_typed() {
+        let typed = format!(" {PASSWORD}\t ");
+        let mut s = device_ok();
+        s.push(("check", 200, json!({"data": {"check": {"nextOperation": "Login"}}})));
+        s.push(("login", 200, json!({"extensions": token(ACCESS, REFRESH, 14400)})));
+        let http = Fake::new(s);
+        let dir = tmp();
+        let mut p = Script::new(EMAIL, &[&typed]);
+        login_with(&http, &mut p, &dir.join(LOGIN_FILE), now).unwrap();
+        let body: Value = serde_json::from_str(&http.seen.borrow()[5].body).unwrap();
+        assert_eq!(body.pointer("/variables/input/password").and_then(Value::as_str), Some(typed.as_str()));
+        assert_eq!(p.out.iter().filter(|m| m.as_str() == "密碼前後有空白，照原樣送出。").count(), 1);
+        assert_no_secret(&p.out);
+
+        // No spaces at the ends: no hint.
+        let mut s = device_ok();
+        s.push(("check", 200, json!({"data": {"check": {"nextOperation": "Login"}}})));
+        s.push(("login", 200, json!({"extensions": token(ACCESS, REFRESH, 14400)})));
+        let mut p = Script::new(EMAIL, &[PASSWORD]);
+        login_with(&Fake::new(s), &mut p, &dir.join(LOGIN_FILE), now).unwrap();
+        assert!(!p.out.iter().any(|m| m.contains("空白")));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// DEF-DSN-LOGIN 5.1: every API request has a new `X-Request-ID` (UUID v4) and the
+    /// `X-Request-Yp-Id`; endpoint headers of the SDK configuration are filled in.
+    #[test]
+    fn request_id_headers() {
+        let mut s = device_ok();
+        s.push(("check", 200, json!({"data": {"check": {"nextOperation": "Login"}}})));
+        s.push(("login", 200, json!({"extensions": token(ACCESS, REFRESH, 14400)})));
+        let http = Fake::new(s);
+        let dir = tmp();
+        login_with(&http, &mut Script::new(EMAIL, &[PASSWORD]), &dir.join(LOGIN_FILE), now).unwrap();
+        let seen = http.seen.borrow();
+        let posts: Vec<&Seen> = seen.iter().filter(|r| !r.op.is_empty()).collect();
+        assert_eq!(posts.len(), 4);
+        let mut ids: Vec<&str> = posts.iter().map(|r| r.request_id.as_str()).collect();
+        for id in &ids {
+            assert_eq!(id.len(), 36, "{id}");
+            assert_eq!(&id[14..15], "4", "{id}");
+        }
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), 4, "X-Request-ID is new for each request");
+        for r in &posts {
+            assert_eq!(r.yp, YP_SERVICE_ID);
+            assert_eq!(r.platform_id, "browser");
+            assert_eq!(r.identity_op, "");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// DEF-DSN-LOGIN 5.1: `OMNIPLAY_DISNEY_DEBUG=1` output has names and statuses only.
+    #[test]
+    fn debug_output_has_no_secret() {
+        let lines = RefCell::new(Vec::<String>::new());
+        let mut s = device_ok();
+        s.push(("check", 200, json!({"data": {"check": {"nextOperation": "Login"}}, "extensions": device_tok(DEV_TOKEN3)})));
+        s.push((
+            "login",
+            200,
+            json!({"errors": [{"message": format!("bad {EMAIL}"), "extensions": {"code": "idp.error.identity.bad-credentials", "email": EMAIL}}],
+                   "extensions": {"sdk": {"token": {"accessToken": DEV_TOKEN3, "accessTokenType": "Device"}, "session": {"id": API_KEY}}}}),
+        ));
+        let http = Fake::new(s);
+        let dir = tmp();
+        let a = api(&http).with_debug(|l| lines.borrow_mut().push(l.to_string()));
+        let mut p = Script::new(EMAIL, &[PASSWORD]);
+        let e = login_api(&a, &mut p, EMAIL, &dir.join(LOGIN_FILE)).unwrap_err();
+        assert_eq!(e.downcast_ref::<DisneyError>(), Some(&DisneyError::BadCredentials));
+        drop(a);
+        let lines = lines.into_inner();
+        assert_eq!(lines.len(), 4, "{lines:?}");
+        assert_eq!(
+            lines[0],
+            "[disney debug] op=registerDevice status=200 error=- error_fields=- error_ext_fields=- token=yes token_type=Device token_same=no x-request-id=unknown"
+        );
+        assert!(lines[2].starts_with("[disney debug] op=check status=200 error=-") && lines[2].contains("token=yes token_type=Device token_same=no"), "{}", lines[2]);
+        assert_eq!(
+            lines[3],
+            "[disney debug] op=login status=200 error=idp.error.identity.bad-credentials error_fields=extensions,message error_ext_fields=code,email token=yes token_type=Device token_same=yes x-request-id=unknown"
+        );
+        let mut all = lines.clone();
+        all.extend(p.out.iter().cloned());
+        all.push(format!("{e:#}"));
+        assert_no_secret(&all);
+        // A service word with other characters is not printed.
+        let v = json!({"errors": [{"extensions": {"code": format!("x {EMAIL}")}}]});
+        let l = debug_line("x", 400, Some(&v), &Secret::new(ACCESS), Some(true));
+        assert!(l.contains("error=? ") && l.ends_with("x-request-id=yes"), "{l}");
+        assert_no_secret(&[l]);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Fallback: `registerDevice` without a token -> `exchangeDeviceGrantForAccessToken`.
@@ -872,8 +1150,15 @@ mod tests {
     #[test]
     fn endpoints_from_config() {
         let ep = parse_endpoints(&serde_json::from_str(&config()).unwrap()).unwrap();
-        assert_eq!(ep.register, "https://api.test/graph/v1/device/graphql");
-        assert_eq!(ep.query, "https://api.test/v1/public/graphql");
+        assert_eq!(ep.register.href, "https://api.test/graph/v1/device/graphql");
+        assert_eq!(ep.query.href, "https://api.test/v1/public/graphql");
+        assert!(ep.refresh.headers.contains(&("X-Disney-Identity-Operation".into(), "refreshToken".into())));
+        // An endpoint without `headers` is accepted.
+        let bare = json!({"services": {"orchestration": {"client": {"endpoints": {
+            "registerDevice": {"href": "https://a.test/x"}, "exchangeDeviceGrantForAccessToken": {"href": "https://a.test/x"},
+            "refreshToken": {"href": "https://a.test/x"}, "query": {"href": "https://a.test/y"},
+        }}}}});
+        assert!(parse_endpoints(&bare).unwrap().query.headers.is_empty());
         assert!(parse_endpoints(&json!({})).is_err());
     }
 
@@ -893,12 +1178,13 @@ mod tests {
         assert_eq!((t.access.expose(), t.refresh.expose(), t.expires_at), (ACCESS, REFRESH, NOW + 14400));
         assert_eq!(mode(&path), 0o600);
         assert_eq!(mode(path.parent().unwrap()), 0o700);
-        assert_eq!(http.ops(), ["", "", "registerDevice", "check", "login"]);
+        assert_eq!(http.ops(), ["", "", "registerDevice", "exchangeDeviceGrantForAccessToken", "check", "login"]);
         let seen = http.seen.borrow();
         assert_eq!(seen[2].auth, format!("Bearer {API_KEY}"));
-        assert_eq!(seen[3].auth, format!("Bearer {DEV_TOKEN}"));
-        assert_eq!(seen[4].auth, format!("Bearer {DEV_TOKEN}"));
-        assert!(seen[4].body.contains(PASSWORD));
+        assert_eq!(seen[3].auth, format!("Bearer {API_KEY}"));
+        assert_eq!(seen[4].auth, format!("Bearer {DEV_TOKEN2}"));
+        assert_eq!(seen[5].auth, format!("Bearer {DEV_TOKEN2}"));
+        assert!(seen[5].body.contains(PASSWORD));
         assert!(seen[1].url.ends_with("/disney-svod-test/browser/v36.0/linux/chrome/prod.json"));
         assert_no_secret(&p.out);
         std::fs::remove_dir_all(dir).unwrap();
@@ -997,6 +1283,9 @@ mod tests {
         assert_eq!(http.ops(), ["refreshToken", "me"]);
         let seen = http.seen.borrow();
         assert_eq!(seen[0].auth, format!("Bearer {API_KEY}"));
+        // DEF-DSN-LOGIN 5.1: the fixed header of the `refreshToken` endpoint.
+        assert_eq!(seen[0].identity_op, "refreshToken");
+        assert_eq!(seen[1].identity_op, "");
         assert!(seen[0].body.contains(REFRESH));
         assert_eq!(seen[1].auth, format!("Bearer {ACCESS2}"));
         let t = load_tokens(&path).unwrap();
@@ -1106,7 +1395,7 @@ mod tests {
         let dir = tmp();
         login_with(&http, &mut Script::new("a@b.c", &[PASSWORD]), &dir.join(LOGIN_FILE), now).unwrap();
         let seen = http.seen.borrow();
-        assert_eq!(seen.len(), 5);
+        assert_eq!(seen.len(), 6);
         for r in seen.iter() {
             assert!(r.ua.contains("Linux") && r.ua.contains("Chrome"), "{}", r.ua);
             assert!(!r.ua.contains("Android"));
@@ -1145,7 +1434,7 @@ mod tests {
         let http = NetHttp::new();
         let api = Api::connect(&http).unwrap();
         let body = json!({"query": Q_REGISTER, "operationName": "registerDevice", "variables": Api::device_input()}).to_string();
-        let req = Req { method: "POST", url: format!("{}?operationName=registerDevice", api.ep.register), headers: api.headers(api.api_key()), body: Some(body) };
+        let req = Req { method: "POST", url: format!("{}?operationName=registerDevice", api.ep.register.href), headers: api.headers(&api.ep.register, api.api_key()), body: Some(body) };
         let r = http.send(&req).unwrap();
         eprintln!("registerDevice: HTTP {}", r.status);
         let v: Value = serde_json::from_str(&r.body).unwrap_or(Value::Null);

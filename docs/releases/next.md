@@ -24,6 +24,7 @@
 | 0.1.0 | `release/v0.1.0`，main `051611e` | G2-AUDIO G4-SUBS DEF-EXIT-SEGV DEF-CTRLC-UAF DEF-CDM-EARLY-DESTROY G3-VIDEO G3-SYNC G4-RENDER G4-FONTMEM G5 G5-FIX | 放棄，任務含在 v0.2.0（`docs/releases/abandoned.md`） |
 | 0.2.0 | `release/v0.2.0` @ `bffb396` | G6-INDEX TD-AUDIO-STATS TD-UI-REPAINT G7-NET DEF-X11-FS-POS G7-NET2 TD-X11-FS-RAPID G6-SEEK G7-NET3 G6-UI G6-SEEK-FIX G6-UI-FIX G7-PLAY G7-SUBS G7-AV G7-SUBS-FIX | 正式版 `v0.2.0`（`0eea37a`，2026-12-14），https://github.com/wusung/netflix-player/releases/tag/v0.2.0 |
 | 0.3.0 | `release/v0.3.0` @ `fff5da5` | B0 B1 B2 B-INJECT B3 B4 TD-AUDIO-SWITCH-GAP B3-PLAY TD-SWITCH-END DOC-USAGE G7-RETRY B4-WIRE DEF-SEEK-FROM DEF-CATALOG-SITE DOC-USAGE-2 B4-FIX DEF-NFVIEW-CTRLC2 DEF-BROWSE-CTRLC DEF-BRAND-TEXT TD-CLIPPY DEF-MEASURE TD-REGRESS DEF-FLAKY-ROW TD-LOADGATE DOC-MEASURE DOC-MEASURE-2 DEF-E123-MSG DEF-SEARCH DEF-SUB-BG DEF-RC2-SIGINT TD-SEEK-LATENCY TD-PSS-BUDGET | 正式版 `v0.3.0`（`fff5da5`，2026-12-15），https://github.com/wusung/omniplay/releases/tag/v0.3.0。v0.3.1（G6-SEEK-FIX2、TD-PSS-VULKAN）走 hotfix |
+| 0.3.1 | `hotfix/v0.3.1`（從 `v0.3.0`） | G6-SEEK-FIX2 DEF-PLAY-BACK TD-PSS-VULKAN | 正式版 `v0.3.1`（`fa3da49`，同 v0.3.1-rc.1，2026-12-15），https://github.com/wusung/omniplay/releases/tag/v0.3.1 |
 
 - promote 條件：rc 的每個任務都有寫明 `**版本：** <rc>` 的 qa 報告，backlog 狀態是 Done 或 Redo，changelog 有該版段落。main 上的 qa 報告不算。
 - promote 順序：`release.py` 要求舊版號線先出正式版。
@@ -80,7 +81,6 @@ TD-AUDIO-SWITCH-GAP ────────────────────
 
 | 版本 | 範圍 | 任務 |
 |---|---|---|
-| 0.3.1 | 跳轉延遲與記憶體修正（G6-SEEK 在 v0.2.0 判 Redo、REQ-BRW-062 在 v0.3.0 未通過）。v0.3.0 已是正式版，走 hotfix（`docs/workflow/release.md` 第 6 節）：修正先進 main，qa 判 Done 後 platform 開 `hotfix/v0.3.1` 並 pick。v0.3.1-rc.1 已出（`fa3da49`，2026-12-15，`docs/releases/v0.3.1-rc.1.md`），qa 用 `nfview-rc` 實測 3 個任務，3 個都 PASS，pm 判定 Done（2026-12-15），交 platform promote | G6-SEEK-FIX2 TD-PSS-VULKAN DEF-PLAY-BACK |
 | 0.5.0 以後 | 依 `docs/multiservice/roadmap.md` 階段 2 起的順序，每個服務先做研究任務 | TD-ONEBIN-RMSHELL（移除 `nfplay` 相容外殼）、G6-SEEK-NFLOW（Netflix 跳轉用低解析度軌）。UX-DETAILS、UX-CARD、UX-HOME、UX-SKIP、UX-POSTPLAY、UX-MYLIST、UX-SPEED（UX-FLOW，lead 決定 74）。Y-JSC、Y-SABR、Y-BGPROTO（YouTube）。DEF-DEBUG-SHOT-TEST（debug profile 的 UI 測試）。TD-NF-FINISH-WAIT（Netflix 結束時不擋視窗關閉）。其他任務等使用者回覆訂閱的服務後，pm 排序並登錄 |
 | 1.0.0 | 待定 | 0.3.0 驗收後決定 |
 

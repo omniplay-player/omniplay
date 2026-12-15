@@ -389,6 +389,11 @@ mod tests {
         ("operationName=EntitledGraphMeQuery", 200, if ads { fixture!("play_me_ads.json") } else { fixture!("play_me_no_ads.json") })
     }
 
+    /// `getPage` of the title (DEF-DSN-DEEPLINK): its playback action's deeplinkId.
+    fn page() -> (&'static str, u16, Vec<u8>) {
+        ("/page/entity-", 200, br#"{"data":{"page":{"actions":[{"type":"playback","deeplinkId":"d1"}]}}}"#.to_vec())
+    }
+
     fn key() -> TitleKey {
         TitleKey::new(ServiceId::Disney, ENTITY)
     }
@@ -411,7 +416,7 @@ mod tests {
             if first {
                 net.push(connect_script());
             }
-            net.push(vec![me(false), ("/deeplink", 200, fixture!("play_deeplink.json")), ("/playback/ctr-regular", 200, fixture!("play_media_payload.json"))]);
+            net.push(vec![me(false), page(), ("/deeplink?refId=d1&", 200, fixture!("play_deeplink.json")), ("/playback/ctr-regular", 200, fixture!("play_media_payload.json"))]);
             let o = opener(&key()).unwrap_or_else(|e| panic!("{e}"));
             assert_eq!(net.left(), 0);
             assert_eq!(o.source.name, ENTITY);
@@ -422,7 +427,7 @@ mod tests {
         }
         let seen = net.seen.lock().unwrap().clone();
         assert_eq!(seen.iter().filter(|u| u.contains("/identity/login")).count(), 1, "{seen:?}");
-        assert_eq!(seen.len(), 2 + 3 * 2);
+        assert_eq!(seen.len(), 2 + 4 * 2);
     }
 
     /// The 4 errors of lead decision 5: the `disney_play` message, no service name, no token.
@@ -433,9 +438,9 @@ mod tests {
         let deeplink = ("/deeplink", 200, fixture!("play_deeplink.json"));
         let cases = [
             ("ads", vec![me(true)], PlayError::AdPlan),
-            ("quota", vec![me(false), deeplink.clone(), quota], PlayError::Quota),
-            ("region", vec![me(false), deeplink.clone(), region], PlayError::Region),
-            ("auth", vec![me(false), ("/deeplink", 401, fixture!("play_error_auth.json"))], PlayError::Auth),
+            ("quota", vec![me(false), page(), deeplink.clone(), quota], PlayError::Quota),
+            ("region", vec![me(false), page(), deeplink.clone(), region], PlayError::Region),
+            ("auth", vec![me(false), page(), ("/deeplink", 401, fixture!("play_error_auth.json"))], PlayError::Auth),
         ];
         for (name, script, want) in cases {
             let net = FakeNet::new();

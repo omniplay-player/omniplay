@@ -37,21 +37,16 @@ pub fn connect(net: Arc<dyn Net>, login: &Path) -> Result<Arc<Account>> {
 pub fn open(account: &Arc<Account>, t: &TitleRef, opacity: u8, playlists: &Playlists) -> Result<Opened> {
     let o = disney_play::open_with(account, t, |url| playlists(url)).map_err(error)?;
     let audio = audio_names(&o.source);
-    let cfg = config(&t.id, o.subs, audio, opacity);
+    let cfg = config(t.id(), o.subs, audio, opacity);
     let p = o.progress.clone();
     Ok(Opened { source: o.source, cfg, link: Link::observer(Arc::new(move |s| p.observe(s))) })
 }
 
-/// The title of a `browse` title id: the page id `entity-<id>` of the catalog (`<id>` is not
-/// always a UUID), or what `disney_play::parse_id` takes. Only letters, digits, `-` and `_`
-/// (the id goes into a request URL).
+/// The title of a `browse` title id (`disney_play::TitleRef::from_catalog_id`, DEF-DSN-DEEPLINK):
+/// a movie or show page id `entity-<id>` is `TitleRef::Page` (`getPage` first); an episode's
+/// `deeplinkId` (a UUID, no prefix) is `TitleRef::Deeplink` (no `getPage`).
 pub fn title_ref(id: &str) -> Option<TitleRef> {
-    if let Some(t) = disney_play::parse_id(id) {
-        return Some(t);
-    }
-    let rest = id.strip_prefix("entity-")?;
-    let ok = !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-    ok.then(|| TitleRef { kind: disney_play::REF_ENTITY, id: id.to_string() })
+    TitleRef::from_catalog_id(id)
 }
 
 /// `browse --fake`: the public Axinom cbcs HLS test content (`testcontent::HLS_CBCS`) with its
@@ -129,9 +124,12 @@ mod tests {
     #[test]
     fn title_refs_of_catalog_ids() {
         let t = title_ref("entity-00000000-0000-4000-8000-000000000001").unwrap();
-        assert_eq!((t.kind, t.id.as_str()), (disney_play::REF_ENTITY, "entity-00000000-0000-4000-8000-000000000001"));
+        assert_eq!(t, TitleRef::Page("entity-00000000-0000-4000-8000-000000000001".into()));
         let t = title_ref("entity-abc_12").unwrap();
-        assert_eq!((t.kind, t.id.as_str()), (disney_play::REF_ENTITY, "entity-abc_12"));
+        assert_eq!(t, TitleRef::Page("entity-abc_12".into()));
+        // DEF-DSN-DEEPLINK: an episode's deeplinkId plays without getPage.
+        let t = title_ref("00000000-0000-4000-8000-0000000000e1").unwrap();
+        assert_eq!(t, TitleRef::Deeplink("00000000-0000-4000-8000-0000000000e1".into()));
         for bad in ["", "entity-", "entity-a&b=c", "entity-a/b", "81034", "season-1"] {
             assert!(title_ref(bad).is_none(), "{bad}");
         }

@@ -7,7 +7,8 @@
       "query": {"href": "https://api.example.invalid/v1/public/graphql"}
     }}},
     "explore": {"client": {"endpoints": {
-      "getDeeplink": {"href": "https://api.example.invalid/explore/{version}/deeplink"}
+      "getDeeplink": {"href": "https://api.example.invalid/explore/{version}/deeplink"},
+      "getPage": {"href": "https://api.example.invalid/explore/{version}/page/{pageId}"}
     }}},
     "media": {"client": {"endpoints": {
       "mediaPayload": {"href": "https://playback.example.invalid/v7/playback/{scenario}"}

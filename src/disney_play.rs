@@ -148,7 +148,11 @@ pub fn error_code(body: &[u8]) -> Option<String> {
 }
 
 /// The `PlayError` of an answer that is not a success. None: not one of the known errors.
+/// HTTP 429 is a rate limit: `Unavailable` whatever the error code (TD-DSN-PLAY-NITS).
 pub fn classify(status: u16, body: &[u8]) -> Option<PlayError> {
+    if status == 429 {
+        return Some(PlayError::Unavailable);
+    }
     if let Some(code) = error_code(body) {
         let c = code.to_ascii_lowercase();
         if let Some((_, e)) = ERROR_CODES.iter().find(|(k, _)| c.contains(k)) {
@@ -588,7 +592,7 @@ impl Account {
 }
 
 /// Login data errors as playback errors: login expired is `PlayError::Auth`, a refresh the
-/// service did not answer is `PlayError::Unavailable`.
+/// service did not answer and a 429 or 5xx answer are `PlayError::Unavailable`.
 fn auth_error(e: anyhow::Error) -> anyhow::Error {
     if disney_auth::is_login_expired(&e) {
         return PlayError::Auth.into();
@@ -596,7 +600,7 @@ fn auth_error(e: anyhow::Error) -> anyhow::Error {
     match e.downcast_ref::<DisneyError>() {
         Some(DisneyError::Unavailable) => PlayError::Unavailable.into(),
         Some(DisneyError::Http { status: 401, .. }) => PlayError::Auth.into(),
-        Some(DisneyError::Http { status: 500..=599, .. }) => PlayError::Unavailable.into(),
+        Some(DisneyError::Http { status: 429 | 500..=599, .. }) => PlayError::Unavailable.into(),
         _ => e,
     }
 }
@@ -1379,6 +1383,62 @@ mod tests {
         assert_eq!(l, "[disney debug] op=mediaPayload status=500 error=internal-server-error error_fields=extensions,message error_ext_fields=code,detail");
         assert!(!l.contains("SECRET"));
         assert_eq!(disney_auth::debug_error_line("mediaPayload", 200, None), "[disney debug] op=mediaPayload status=200 error=- error_fields=- error_ext_fields=-");
+    }
+
+    /// The login data file: its bytes and its modification time.
+    fn login_state(dir: &Path) -> (Vec<u8>, std::time::SystemTime) {
+        let p = dir.join("login.json");
+        (std::fs::read(&p).unwrap(), std::fs::metadata(&p).unwrap().modified().unwrap())
+    }
+
+    /// TD-DSN-PLAY-NITS acceptance 1 (PR #155 review nit 3): HTTP 429 of the token refresh,
+    /// the account query, `getDeeplink`, `mediaPayload` and the license is "service not
+    /// available now", never "login expired"; the login data file keeps its content and its
+    /// modification time.
+    #[test]
+    fn http_429_is_unavailable_and_keeps_the_login() {
+        let me = || ("operationName=EntitledGraphMeQuery", 200, fixture!("play_me_no_ads.json"));
+        let deeplink = || ("/deeplink", 200, fixture!("play_deeplink.json"));
+        let auth_code = br#"{"errors":[{"message":"x","extensions":{"code":"token.rate-limited"}}]}"#.to_vec();
+        let bodies = [Vec::new(), b"{}".to_vec(), b"<html>slow down</html>".to_vec(), auth_code];
+        let t = TitleRef::Deeplink("d1".into());
+        for body in bodies {
+            let cases: Vec<(&str, Vec<(&'static str, u16, Vec<u8>)>, u64)> = vec![
+                ("refresh", vec![("operationName=refreshToken", 429, body.clone())], NOW - 10),
+                ("me", vec![("operationName=EntitledGraphMeQuery", 429, body.clone())], NOW + 3600),
+                ("deeplink", vec![me(), ("/deeplink", 429, body.clone())], NOW + 3600),
+                ("media", vec![me(), deeplink(), ("/playback/ctr-regular", 429, body.clone())], NOW + 3600),
+            ];
+            for (what, script, expires) in cases {
+                let dir = tmp();
+                let net = Fake::new(script);
+                let a = account_with(net.clone(), &dir, expires);
+                let before = login_state(&dir);
+                let e = a.playback_url(&t, "sid").unwrap_err();
+                assert_eq!(e.downcast_ref::<PlayError>(), Some(&PlayError::Unavailable), "{what} {}", String::from_utf8_lossy(&body));
+                assert_eq!(format!("{e:#}"), "服務暫時無法使用，已停止播放。請稍後再重新播放。");
+                assert_eq!(net.names().last().map(String::as_str), Some(what));
+                assert_eq!(login_state(&dir), before, "{what}: login data changed");
+                std::fs::remove_dir_all(dir).unwrap();
+            }
+            let dir = tmp();
+            let net = Fake::new(vec![("obtain-license", 429, body.clone())]);
+            let a = account(net.clone(), &dir);
+            let before = login_state(&dir);
+            let e = a.license(b"c").unwrap_err();
+            assert_eq!(e.downcast_ref::<PlayError>(), Some(&PlayError::Unavailable), "license");
+            assert_eq!(login_state(&dir), before, "license: login data changed");
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+        // The login errors stay: 401 and a refused refresh are "login expired".
+        assert_eq!(classify(401, b""), Some(PlayError::Auth));
+        assert_eq!(classify(429, &fixture!("play_error_auth.json")), Some(PlayError::Unavailable));
+        let dir = tmp();
+        let refused = br#"{"errors":[{"message":"x","extensions":{"code":"refresh.token.invalid"}}]}"#.to_vec();
+        let net = Fake::new(vec![("operationName=refreshToken", 400, refused)]);
+        let e = account_with(net, &dir, NOW - 10).playback_url(&t, "sid").unwrap_err();
+        assert_eq!(e.downcast_ref::<PlayError>(), Some(&PlayError::Auth));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

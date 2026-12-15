@@ -640,7 +640,7 @@ fn run_auth_job(src: &dyn Source, job: &Job, auth: Option<&Auth>) -> Reply {
     let Some(a) = auth else { return run_job(src, job) };
     match job {
         Job::Home(s) => match src.home(HOME_ROWS, PER_ROW) {
-            Err(CatalogError::NotLoggedIn(_)) => Reply::Expired(catalog_cache::load(&crate::catalog::cache_base(), *s, (a.cache_dir)(), catalog_cache::unix_now())),
+            Err(CatalogError::NotLoggedIn(_)) => Reply::Expired(catalog_cache::load(*s, (a.cache_dir)(), catalog_cache::unix_now())),
             r => Reply::Home(r),
         },
         Job::Relogin(s) => {

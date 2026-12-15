@@ -109,11 +109,7 @@ pub fn run(args: &[String]) -> Result<()> {
             let nf = Arc::new(NetflixLogin::start()?);
             let opener = netflix_opener(nf.clone(), opacity);
             services.insert(ServiceId::Netflix, Service { source: nf.clone(), opener: Some(opener) });
-            let (r, c) = (nf.clone(), nf);
-            auth.insert(
-                ServiceId::Netflix,
-                Auth { file: netflix_login_file(), reload: Arc::new(move || r.reload()), cache_dir: Arc::new(move || c.cache_dir()) },
-            );
+            auth.insert(ServiceId::Netflix, Auth { file: netflix_login_file(), reload: Arc::new(move || nf.reload()), cache_dir: remembered_cache(&base, ServiceId::Netflix) });
             // Disney+: only whether the login data file is there (its content is read by
             // `disney_auth` at the first catalog request).
             let login = disney_auth::login_file();
@@ -123,10 +119,9 @@ pub fn run(args: &[String]) -> Result<()> {
                 let opener = disney_opener(net, login.clone(), opacity, disney_open::playlists());
                 let lazy = Arc::new(DisneyLazy::new(login.clone()));
                 services.insert(ServiceId::Disney, Service { source: lazy.clone(), opener: Some(opener) });
-                let (r, c) = (lazy.clone(), lazy);
                 // The playback `Account` reads the login data file for each request: only the
                 // catalog is made again.
-                auth.insert(ServiceId::Disney, Auth { file: login, reload: Arc::new(move || r.reload()), cache_dir: Arc::new(move || c.cache_dir()) });
+                auth.insert(ServiceId::Disney, Auth { file: login, reload: Arc::new(move || lazy.reload()), cache_dir: remembered_cache(&base, ServiceId::Disney) });
             }
         }
     }
@@ -241,11 +236,6 @@ impl DisneyLazy {
         *self.catalog.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
-    /// The catalog cache directory of the logged-in profile (None while not known).
-    fn cache_dir(&self) -> Option<PathBuf> {
-        self.catalog.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|c| c.cache_dir())
-    }
-
     fn catalog(&self) -> Res<Arc<DisneyCatalog>> {
         let mut g = self.catalog.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(c) = &*g {
@@ -311,11 +301,18 @@ fn netflix_login_file() -> PathBuf {
     msl::config_dir().join("cookies.json")
 }
 
+/// The catalog cache to read when the login of `id` expired: the profile remembered in
+/// `services.json` (lead #205 point 4), read at each use. None: no remembered profile.
+fn remembered_cache(base: &Path, id: ServiceId) -> Arc<dyn Fn() -> Option<PathBuf> + Send + Sync> {
+    let base = base.to_path_buf();
+    Arc::new(move || omniplay::catalog_cache::remembered_dir(&base, id, &omniplay::userenv::services_file()))
+}
+
 /// Login hooks of a `--fake` service: the real login data file path (tests set
-/// `XDG_CONFIG_HOME`), nothing to reload, the cache of `browse::FAKE_PROFILE`.
+/// `XDG_CONFIG_HOME`), nothing to reload. The fakes write their cache as `browse::FAKE_PROFILE`;
+/// it is read when `services.json` remembers that profile.
 fn fake_auth(file: PathBuf, base: &Path, id: ServiceId) -> Auth {
-    let dir = cat::cache_dir(base, id, browse::FAKE_PROFILE);
-    Auth { file, reload: Arc::new(|| {}), cache_dir: Arc::new(move || Some(dir.clone())) }
+    Auth { file, reload: Arc::new(|| {}), cache_dir: remembered_cache(base, id) }
 }
 
 /// `NFVIEW_FAKE_AUTH_EXPIRED` of one service: every call fails as "not logged in" without
@@ -457,12 +454,6 @@ impl NetflixLogin {
 
     fn catalog(&self) -> Res<Arc<Catalog>> {
         Ok(self.live()?.catalog.clone())
-    }
-
-    /// The catalog cache directory of the current profile; None while not logged in.
-    fn cache_dir(&self) -> Option<PathBuf> {
-        let live = self.live().ok()?;
-        (!msl::read_site(&live.site).profile_guid.is_empty()).then(|| live.catalog.cache_dir())
     }
 }
 

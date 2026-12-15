@@ -20,7 +20,7 @@ type Run = fn(&[String]) -> Result<()>;
 /// User commands: first part of the help (REQ-CLI-010, 050). No command opens `browse`.
 const USER: &[(&str, Run, &str)] = &[
     ("browse", browse::run, "[--fake <dir>]  browse window: home, details, seasons, search (same as no command)"),
-    ("login", login::run, "<service>  log in (services: netflix, disney)"),
+    ("login", login::run, "<service> [--from-browser]  log in (services: netflix, disney; disney --from-browser: paste the web refresh token)"),
     ("play", play::run, "<url|id>  play a title in the window (Netflix /watch/<id> or /title/<id> URL, or a Netflix id; Disney+ /browse/entity-<id> or /play/<id> URL, or entity-<id>)"),
 ];
 
@@ -79,5 +79,7 @@ mod tests {
         assert!(!user.contains("test-") && !user.contains("catalog"));
         assert!(DEV.iter().all(|(n, _, _)| n.starts_with("test-") || *n == "catalog"));
         assert!(DEV.iter().all(|(n, _, _)| dev.contains(&format!("  {n} "))));
+        // REQ-DSN-033: `omniplay login --help` lists `--from-browser`.
+        assert!(user.contains("--from-browser"));
     }
 }

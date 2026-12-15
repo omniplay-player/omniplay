@@ -1,9 +1,13 @@
 //! login <service>: user types credentials in the terminal (TD-RENAME-CLI, REQ-CLI-052).
 //! `netflix`: `netflix::login` (hidden prompts, writes only the login data file, REQ-CLI-001).
-//! `disney`: `disney_auth::login` (email, then hidden password or 6-digit code; D1-LOGIN). A failure
-//! prints one line on stderr and exits 1 (human verification: `需要在網頁版登入`).
-//! No service or an unknown one: the services on stderr, exit code 2.
+//! `disney`: `disney_auth::login` (email, then hidden password or 6-digit code; D1-LOGIN).
+//! `disney --from-browser`: `disney_auth::login_from_browser` (hidden prompt for the web
+//! `refreshToken` value; D1-LOGIN-BROWSER, REQ-DSN-032). A Disney+ failure prints one line on
+//! stderr and exits 1 (human verification: `需要在網頁版登入`); Ctrl-C exits 130.
+//! `--help`: the usage on stdout. No service, an unknown one or an unknown option: the usage on
+//! stderr, exit code 2.
 use anyhow::Result;
+use omniplay::disney_auth;
 
 /// Services that have a login.
 const SERVICES: &[&str] = &["netflix", "disney"];
@@ -13,19 +17,61 @@ const USAGE_EXIT: i32 = 2;
 pub fn run(args: &[String]) -> Result<()> {
     match args {
         [s] if s == "netflix" => omniplay::netflix::login(),
-        [s] if s == "disney" => {
-            if let Err(e) = omniplay::disney_auth::login() {
-                eprintln!("{e:#}");
-                std::process::exit(1);
-            }
+        [s] if s == "disney" => disney(disney_auth::login()),
+        [s, o] if s == "disney" && o == "--from-browser" => disney(disney_auth::login_from_browser()),
+        [h] if h == "--help" || h == "-h" => {
+            println!("{}", usage());
             Ok(())
         }
         _ => {
-            if let [s, ..] = args {
-                eprintln!("unknown service: {s}");
+            match args {
+                [s] => eprintln!("unknown service: {s}"),
+                [_, o, ..] => eprintln!("unknown option: {o}"),
+                [] => {}
             }
-            eprintln!("usage: omniplay login <service>; services: {}", SERVICES.join(", "));
+            eprintln!("{}", usage());
             std::process::exit(USAGE_EXIT);
         }
+    }
+}
+
+/// Usage line: the services, then the Disney+ option (REQ-DSN-033).
+fn usage() -> String {
+    format!("usage: omniplay login <service>; services: {}\n       omniplay login disney --from-browser  paste the web refreshToken value", SERVICES.join(", "))
+}
+
+/// Disney+ result: the error on stderr, then exit with `exit_code`.
+fn disney(r: Result<()>) -> Result<()> {
+    if let Err(e) = r {
+        eprintln!("{e:#}");
+        std::process::exit(exit_code(&e));
+    }
+    Ok(())
+}
+
+/// `CANCEL_EXIT` (130) for Ctrl-C (`DisneyError::Cancelled`), 1 for other failures.
+fn exit_code(e: &anyhow::Error) -> i32 {
+    if disney_auth::is_cancelled(e) { disney_auth::CANCEL_EXIT } else { 1 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use omniplay::disney_auth::DisneyError;
+
+    #[test]
+    fn usage_lists_from_browser() {
+        let u = usage();
+        assert!(u.starts_with("usage: omniplay login <service>; services: netflix, disney\n"));
+        assert!(u.contains("omniplay login disney --from-browser"));
+    }
+
+    #[test]
+    fn cancel_exits_130() {
+        assert_eq!(exit_code(&DisneyError::Cancelled.into()), 130);
+        assert_eq!(exit_code(&anyhow::Error::from(DisneyError::Cancelled).context("x")), 130);
+        assert_eq!(exit_code(&DisneyError::InputRejected.into()), 1);
+        assert_eq!(exit_code(&DisneyError::BrowserNotLoggedIn.into()), 1);
+        assert_eq!(exit_code(&anyhow::anyhow!("other")), 1);
     }
 }

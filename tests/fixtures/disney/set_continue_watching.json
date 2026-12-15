@@ -1,0 +1,87 @@
+{
+  "data": {
+    "set": {
+      "id": "76aed686-1837-49bd-b4f5-5d2a27c0c8d4",
+      "visuals": {
+        "name": "Continue Watching"
+      },
+      "pagination": {
+        "hasMore": false,
+        "offset": 0
+      },
+      "items": [
+        {
+          "id": "00000000-0000-4000-8000-000000000011",
+          "type": "item",
+          "visuals": {
+            "title": "Fake Series One",
+            "metastringParts": {
+              "releaseYearRange": {
+                "startYear": 2019
+              },
+              "genres": {
+                "values": [
+                  "Drama"
+                ]
+              }
+            },
+            "artwork": {
+              "standard": {
+                "tile": {
+                  "1.78": {
+                    "imageId": "FAKEIMG11"
+                  }
+                }
+              }
+            }
+          },
+          "actions": [
+            {
+              "type": "browse",
+              "pageId": "entity-00000000-0000-4000-8000-000000000011"
+            },
+            {
+              "type": "playback",
+              "deeplinkId": "entity-00000000-0000-4000-8000-000000000011"
+            }
+          ]
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000012",
+          "type": "item",
+          "visuals": {
+            "title": "Fake Movie Two",
+            "metastringParts": {
+              "runtime": {
+                "runtimeMs": 6000000
+              },
+              "releaseYearRange": {
+                "startYear": 2021
+              }
+            },
+            "durationMs": 6000000,
+            "artwork": {
+              "standard": {
+                "tile": {
+                  "1.78": {
+                    "imageId": "FAKEIMG12"
+                  }
+                }
+              }
+            }
+          },
+          "actions": [
+            {
+              "type": "browse",
+              "pageId": "entity-00000000-0000-4000-8000-000000000012"
+            },
+            {
+              "type": "playback",
+              "deeplinkId": "entity-00000000-0000-4000-8000-000000000012"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

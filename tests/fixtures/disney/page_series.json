@@ -1,0 +1,73 @@
+{
+  "data": {
+    "page": {
+      "id": "entity-00000000-0000-4000-8000-000000000011",
+      "visuals": {
+        "title": "Fake Series One",
+        "description": {
+          "full": "Full fake synopsis of the series."
+        },
+        "metastringParts": {
+          "releaseYearRange": {
+            "startYear": 2019
+          },
+          "ratingInfo": {
+            "rating": {
+              "text": "TV-14"
+            }
+          }
+        },
+        "artwork": {
+          "standard": {
+            "background": {
+              "1.78": {
+                "imageId": "FAKEBG11"
+              }
+            }
+          }
+        }
+      },
+      "actions": [
+        {
+          "type": "playback",
+          "deeplinkId": "entity-00000000-0000-4000-8000-000000000051"
+        }
+      ],
+      "containers": [
+        {
+          "type": "episodes",
+          "visuals": {
+            "name": "Episodes"
+          },
+          "seasons": [
+            {
+              "id": "season-fake-0001",
+              "type": "season",
+              "visuals": {
+                "name": "Season 1",
+                "episodeCountDisplayText": "5 Episodes"
+              }
+            },
+            {
+              "id": "season-fake-0002",
+              "type": "season",
+              "visuals": {
+                "name": "Season 2",
+                "episodeCountDisplayText": "2 Episodes"
+              }
+            }
+          ]
+        },
+        {
+          "type": "details",
+          "visuals": {
+            "title": "Fake Series One",
+            "description": {
+              "medium": "Medium fake synopsis of the series."
+            }
+          }
+        }
+      ]
+    }
+  }
+}

@@ -5,10 +5,12 @@ needs the lead-granted lease (REQ-CLI-043, 057).
 Player names: omniplay, omniplay-rc and the compatibility shells nfview, nfview-rc, nfplay, nfplay-rc
 (also the v0.3.x nfview / nfplay binaries). `classify` sorts one player invocation:
   - lease (and window): no arguments, options only, or `browse`, without `--fake` (the account's
-    catalog); `play <url|id>` without `--fake` unless the target is an http(s) URL with neither
-    "netflix.com" nor "disneyplus.com" in it (public test content: no license); `xargs ... play`.
-    The lease is per service (M4): a disneyplus.com URL, `entity-<UUID>` or a bare UUID needs the
-    Disney+ lease (`nflease.py run --service disney`); everything else the Netflix lease, as before.
+    catalog); `play <url|id>` without `--fake` unless the target is an http(s) URL whose host (as
+    play.rs parse_target reads it) is sure and is no netflix.com or disneyplus.com host (public test
+    content: no license); `xargs ... play`. The lease is per service (M4, `target_services`): a
+    Netflix target the Netflix lease, a Disney+ target the Disney+ lease
+    (`nflease.py run --service disney`); a target of unknown service (a variable, `xargs ... play`, an
+    unclear URL) is refused under every lease (DEF-HOOK-SVC).
   - window only (tools/headless.sh of the main tree needed): `--fake`, `play --fake`,
     test-video, test-play, test-audio, test-subs-render.
   - nothing: help, login, catalog and the other commands.
@@ -23,6 +25,7 @@ import os
 import re
 import shlex
 import sys
+import urllib.parse
 
 NAME = re.compile(r"(omniplay|nfview|nfplay)(-rc)?")
 GUI_TESTS = {"test-video", "test-play", "test-audio", "test-subs-render"}
@@ -157,22 +160,75 @@ def invocation(toks, strict=False):
 
 
 UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+SERVICES = ("netflix", "disney")
+ANY = "any"  # service unknown: refused under any lease (DEF-HOOK-SVC, lead decision 2 revised)
+SERVICE_DOMAIN = {"netflix": "netflix.com", "disney": "disneyplus.com"}
+
+
+def url_clean(arg):
+    """play.rs url_clean: no leading and trailing C0 control characters and spaces, no tab, CR, LF."""
+    return re.sub(r"[\t\n\r]", "", arg.strip("".join(map(chr, range(33)))))
+
+
+def has_scheme(arg):
+    """play.rs scheme_len: the text before the first `://` is a scheme (a letter, then letters,
+    digits, `+`, `-`, `.`)."""
+    i = arg.find("://")
+    return i > 0 and re.fullmatch(r"[A-Za-z][A-Za-z0-9+.-]*", arg[:i]) is not None
+
+
+def url_host(arg):
+    """Host of an http(s) URL as the `url` crate reads it in play.rs parse_target (no `<scheme>://`
+    at the start: `https://` is put in front), percent-decoded, lowercase, without a trailing dot;
+    or None when it is not sure: other scheme, a bad %, a byte outside [a-z0-9._-] (non-ASCII: no
+    IDNA mapping here; shell words like $X, `{a,b}`), an IP address (also WHATWG IPv4 forms: last
+    label a number), an empty host."""
+    if not has_scheme(arg):
+        arg = "https://" + arg
+    try:
+        u = urllib.parse.urlsplit(arg.replace("\\", "/"))  # WHATWG: \ is / in http(s) URLs
+        if u.scheme not in ("http", "https") or u.netloc.startswith("["):
+            return None
+        host = u.netloc.rpartition("@")[2].partition(":")[0]  # userinfo up to the last @, then :port
+        host = urllib.parse.unquote(host, errors="strict").lower().rstrip(".")
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if "%" in urllib.parse.unquote(u.netloc) or not re.fullmatch(r"[a-z0-9._-]+", host):
+        return None
+    if re.fullmatch(r"\d+|0x[0-9a-f]*", host.rsplit(".", 1)[-1]):
+        return None
+    return host
 
 
 def target_services(target):
-    """Services whose lease a `play <target>` needs (M4, REQ-MSV-030). Conservative on purpose:
-    play.rs parse_target reads the host loosely (https://x#.netflix.com/watch/1 is a Netflix id there).
-      - "disneyplus.com" anywhere (any case, also without a scheme), `entity-<UUID>`, a bare UUID: disney.
-      - "netflix.com" anywhere: netflix (both names: both leases).
-      - any other http(s) URL: none (public test content, other services: no license of these 2).
-      - anything else (a number, $ID, ...): netflix, as before M4."""
-    t = target.lower()
-    need = set()
-    if "disneyplus.com" in t or re.fullmatch(rf"(entity-)?{UUID}", t):
-        need.add("disney")
-    if "netflix.com" in t or not (need or re.match(r"https?://", t)):
-        need.add("netflix")
-    return need
+    """Services whose lease a `play <target>` needs (M4, REQ-MSV-030; DEF-HOOK-SVC). The lease is the
+    default; the rules follow play.rs `parse_target`, `url_clean` and disney_play.rs `parse_id`
+    (change them together). On the argument after url_clean:
+      - a number: netflix. `entity-<UUID>` or a bare UUID: disney.
+      - a sure host (`url_host`, also without a scheme: `https://` in front, as parse_target):
+        netflix.com or a subdomain: netflix; disneyplus.com or a subdomain: disney; any other
+        host: none (no license of these 2) only with `http(s)://` written in the argument, else ANY.
+      - anything else (other scheme, bad %, non-ASCII host, IP, empty host, $ID, $(...), ...): ANY.
+    Stricter, as in M4: "netflix.com" / "disneyplus.com" anywhere in it also asks for that lease.
+    ANY is refused under every lease (`uncovered`)."""
+    t = url_clean(target)
+    low = t.lower()
+    if re.fullmatch(r"\d+", t):
+        need = {"netflix"}
+    elif re.fullmatch(rf"(entity-)?{UUID}", low):
+        need = {"disney"}
+    else:
+        host = url_host(t)
+        need = {s for s, d in SERVICE_DOMAIN.items() if host and (host == d or host.endswith("." + d))}
+        if host is None or not (need or has_scheme(t)):
+            need.add(ANY)
+    return need | {s for s, d in SERVICE_DOMAIN.items() if d in low}
+
+
+def uncovered(need, held):
+    """Leases of `need` that the leases `held` (`nflease.py run --service S`) do not cover. Only a
+    real service counts (`--service any` is no lease); ANY is never covered."""
+    return need - (held & set(SERVICES))
 
 
 def options(args, known):
@@ -214,8 +270,8 @@ def classify(args, xargs=False):
         targets, ok = options(rest, PLAY_OPTS)
         if "--fake" in rest:
             return True, NONE
-        if xargs and ok and not targets:  # xargs adds the target
-            return True, NETFLIX
+        if xargs and ok and not targets:  # xargs adds the target from stdin: the hook cannot see it
+            return True, frozenset({ANY})
         if not ok or not targets or targets[0].startswith("<"):  # usage error or a <placeholder>
             return False, NONE
         return True, frozenset(target_services(targets[0]))
@@ -299,18 +355,18 @@ def scan(cmd, depth=0):
     if depth < 3:
         for inner, prefix in substitutions(text) + [x for b, quoted in bodies if not quoted for x in substitutions(b)]:
             w, l = scan(inner, depth + 1)
-            window, lease = window or w, lease | (l - lease_before(prefix))
+            window, lease = window or w, lease | uncovered(l, lease_before(prefix))
     lines = [p.strip().lstrip("(").split() for b, quoted in bodies
              for p in re.split(r"[;&|\n]+" if quoted else r"[;&|\n`]+|\$\(", b)]
     for toks, strict in [(t, False) for t in segments(text)] + [(t, True) for t in lines if t]:
         for i, t in enumerate(toks):
             if depth < 3 and i and toks[i - 1] == "-c" and " " in t:
                 w, l = scan(t, depth + 1)
-                window, lease = window or w, lease | (l - under_lease(toks[:i]))
+                window, lease = window or w, lease | uncovered(l, under_lease(toks[:i]))
         if depth < 3 and not strict and "eval" in toks and not no_exec(toks):
             i = toks.index("eval")
             w, l = scan(" ".join(toks[i + 1:]), depth + 1)
-            window, lease = window or w, lease | (l - under_lease(toks[:i]))
+            window, lease = window or w, lease | uncovered(l, under_lease(toks[:i]))
         if not strict and not no_exec(toks) and OTHER_GUI.search(" ".join(toks)):
             window = True
         inv = invocation(toks, strict)
@@ -318,7 +374,7 @@ def scan(cmd, depth=0):
             before = toks[:inv[2]]
             w, l = classify(inv[1], xargs=any(x.rsplit("/", 1)[-1] == "xargs" for x in before))
             window = window or w
-            lease = lease | (l - under_lease(before))
+            lease = lease | uncovered(l, under_lease(before))
     return window, lease
 
 
@@ -333,6 +389,9 @@ LEASE_MSG = {
         "（herdr agent prompt w1A:p8 \"DISNEY+ 申請 <TaskID>\"），收到核准後用 "
         f"{root}/tools/nflease.py run --service disney -- {root}/tools/headless.sh omniplay play <entity-id> 執行；"
         f"播完執行 {root}/tools/nflease.py return --service disney。Netflix 的租約不能用來播 Disney+。"),
+    ANY: lambda root: (
+        "無法判斷播放目標的服務。目標請寫成字面的 id 或網址（Netflix 的數字 id 或網址、Disney+ 的 `entity-<UUID>` 或網址），"
+        "不要用變數或指令代換。持有任何服務的租約也不放行。"),
 }
 
 
@@ -343,7 +402,7 @@ def decide(cmd, cwd, root):
     ow, ol = old_rules(cmd)
     window, lease = window or ow, lease | ({"netflix"} if ol else set())
     if lease:
-        return "lease", "".join(LEASE_MSG[s](root) for s in ("netflix", "disney") if s in lease)
+        return "lease", "".join(LEASE_MSG[s](root) for s in (ANY, *SERVICES) if s in lease)
     ok = root + "/tools/headless.sh" in cmd or (os.path.realpath(cwd or "") == root and "tools/headless.sh" in cmd)
     if not window or ok:
         return None

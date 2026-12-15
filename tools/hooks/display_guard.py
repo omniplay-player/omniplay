@@ -63,14 +63,16 @@ def heredocs(cmd):
 
 def strip_comments(text):
     """Remove bash comments: a # outside quotes at the start of a word, up to the end of the line.
-    A # inside a word (https://x#.netflix.com) is not a comment."""
+    A # inside a word (https://x#.netflix.com) is not a comment. Also removes a line continuation
+    (backslash, newline) outside single quotes, as bash does: `omniplay \\<newline>play` is `omniplay play`."""
     out, i, n, sq, dq = [], 0, len(text), False, False
     while i < n:
         c = text[i]
         if sq:
             sq = c != "'"
         elif c == "\\":
-            out.append(text[i:i + 2])
+            if text[i + 1:i + 2] != "\n":
+                out.append(text[i:i + 2])
             i += 2
             continue
         elif c == "'" and not dq:
@@ -88,7 +90,8 @@ def strip_comments(text):
 
 def segments(cmd):
     """Simple commands of a shell command line as token lists (quotes removed).
-    Splits at ; & | ( ) and newlines; drops redirections (operator, target, fd number)."""
+    Splits at ; & | ( ) and newlines; drops redirections (operator, target, fd number). A heredoc or
+    here-string (<<, <<-, <<<) leaves the word STDIN in its place: text on stdin (DEF-HOOK-BACKTICK)."""
     cmd = re.sub(r"(?<![^\s;&|(])\d+(?=[<>])", "", cmd)  # fd number of a redirection (2>&1)
     cmd = strip_comments(cmd)
     try:
@@ -109,6 +112,8 @@ def segments(cmd):
             cur = []
         elif REDIR.match(t):
             skip = True
+            if t.startswith("<<"):
+                cur.append(STDIN)
         else:
             cur.append(t)
     if cur:
@@ -162,6 +167,10 @@ def invocation(toks, strict=False):
 UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 SERVICES = ("netflix", "disney")
 ANY = "any"  # service unknown: refused under any lease (DEF-HOOK-SVC, lead decision 2 revised)
+# DEF-HOOK-BACKTICK: `scan` puts MARK in place of each `...`, $(...), <(...), >(...) (its words are known only
+# when it runs); `segments` puts the word STDIN in place of a heredoc or here-string. No shell text has them.
+MARK = "\x00"
+STDIN = "\x01"
 SERVICE_DOMAIN = {"netflix": "netflix.com", "disney": "disneyplus.com"}
 
 
@@ -209,11 +218,14 @@ def target_services(target):
         netflix.com or a subdomain: netflix; disneyplus.com or a subdomain: disney; any other
         host: none (no license of these 2) only with `http(s)://` written in the argument, else ANY.
       - anything else (other scheme, bad %, non-ASCII host, IP, empty host, $ID, $(...), ...): ANY.
+      - a MARK anywhere in it (a substitution, also in the middle of a URL): ANY.
     Stricter, as in M4: "netflix.com" / "disneyplus.com" anywhere in it also asks for that lease.
     ANY is refused under every lease (`uncovered`)."""
     t = url_clean(target)
     low = t.lower()
-    if re.fullmatch(r"\d+", t):
+    if MARK in target:
+        need = {ANY}
+    elif re.fullmatch(r"\d+", t):
         need = {"netflix"}
     elif re.fullmatch(rf"(entity-)?{UUID}", low):
         need = {"disney"}
@@ -255,13 +267,23 @@ NONE = frozenset()
 
 def classify(args, xargs=False):
     """(window, services whose lease is needed) for the arguments of a player run.
-    xargs: more arguments come from stdin."""
+    xargs: more arguments come from stdin.
+    DEF-HOOK-BACKTICK (lead): a substitution (MARK) in the arguments of `play`, or a heredoc or
+    here-string on its stdin: ANY. A substitution or a $variable as the command: ANY. One in the
+    browse arguments: the browse lease (it may give no words, or options)."""
+    stdin = STDIN in args
+    args = [a for a in args if a != STDIN]
+    dyn = any(MARK in a for a in args)
     if not args:
         return True, NETFLIX
     c, rest = args[0], args[1:]
+    if MARK in c or "$" in c:  # the command itself is known only when it runs
+        return True, NONE if "--fake" in args else frozenset({ANY})
     if c in ("help", "--help", "-h"):
         return False, NONE
     if c.startswith("-") or c == "browse":  # the browse window; options only = browse
+        if any(MARK in a or "$" in a for a in args):
+            return True, NONE if "--fake" in args else NETFLIX
         words, ok = options(args if c.startswith("-") else rest, BROWSE_OPTS)
         if not ok or words:
             return False, NONE
@@ -270,6 +292,8 @@ def classify(args, xargs=False):
         targets, ok = options(rest, PLAY_OPTS)
         if "--fake" in rest:
             return True, NONE
+        if dyn or stdin:
+            return True, frozenset({ANY})
         if xargs and ok and not targets:  # xargs adds the target from stdin: the hook cannot see it
             return True, frozenset({ANY})
         if not ok or not targets or targets[0].startswith("<"):  # usage error or a <placeholder>
@@ -292,8 +316,9 @@ def under_lease(toks):
 
 
 def substitutions(text):
-    """[(inner command, text before it)] for each $(...), <(...), >(...) and `...` outside single quotes,
-    also inside double quotes (bash runs $(...) and `...` there too). A backslash escapes the next character."""
+    """[(inner command, text before it, end index)] for each outermost $(...), <(...), >(...) and `...`
+    outside single quotes, also inside double quotes (bash runs $(...) and `...` there too). A backslash
+    escapes the next character."""
     out, i, n, sq, dq = [], 0, len(text), False, False
     while i < n:
         c = text[i]
@@ -308,17 +333,26 @@ def substitutions(text):
         elif c == "`":
             j = text.find("`", i + 1)
             j = n if j < 0 else j
-            out.append((text[i + 1:j], text[:i]))
+            out.append((text[i + 1:j], text[:i], j + 1))
             i = j
         elif text.startswith(("$(", "<(", ">("), i) and not text.startswith("$((", i):
             depth, j = 1, i + 2
             while j < n and depth:
                 depth += {"(": 1, ")": -1}.get(text[j], 0)
                 j += 1
-            out.append((text[i + 2:j - 1], text[:i]))
+            out.append((text[i + 2:j - 1], text[:i], j))
             i = j - 1
         i += 1
     return out
+
+
+def mask(text, subs):
+    """text with MARK in place of each substitution of `subs` (`substitutions(text)`)."""
+    out, pos = [], 0
+    for _, prefix, end in subs:
+        out += [text[pos:len(prefix)], MARK]
+        pos = end
+    return "".join(out) + text[pos:]
 
 
 def lease_before(prefix):
@@ -352,13 +386,17 @@ def scan(cmd, depth=0):
     $(...) and `...` are scanned too. A lease covers only its own service (`nflease.py run --service S`)."""
     window, lease = False, set()
     text, bodies = heredocs(cmd)
-    if depth < 3:
-        for inner, prefix in substitutions(text) + [x for b, quoted in bodies if not quoted for x in substitutions(b)]:
-            w, l = scan(inner, depth + 1)
-            window, lease = window or w, lease | uncovered(l, lease_before(prefix))
+    # The words of a substitution are known only when it runs: MARK in their place (DEF-HOOK-BACKTICK).
+    # Only where scan goes into it (depth < 3); deeper, its words stay in the text as before.
+    deep = depth >= 3
+    subs = [] if deep else substitutions(text)
+    for inner, prefix, _ in subs + [x for b, quoted in bodies if not (quoted or deep) for x in substitutions(b)]:
+        w, l = scan(inner, depth + 1)
+        window, lease = window or w, lease | uncovered(l, lease_before(prefix))
     lines = [p.strip().lstrip("(").split() for b, quoted in bodies
-             for p in re.split(r"[;&|\n]+" if quoted else r"[;&|\n`]+|\$\(", b)]
-    for toks, strict in [(t, False) for t in segments(text)] + [(t, True) for t in lines if t]:
+             for p in (re.split(r"[;&|\n]+", b) if quoted else
+                       re.split(r"[;&|\n`]+|\$\(", b) if deep else re.split(r"[;&|\n]+", mask(b, substitutions(b))))]
+    for toks, strict in [(t, False) for t in segments(mask(text, subs))] + [(t, True) for t in lines if t]:
         for i, t in enumerate(toks):
             if depth < 3 and i and toks[i - 1] == "-c" and " " in t:
                 w, l = scan(t, depth + 1)

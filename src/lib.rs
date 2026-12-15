@@ -18,6 +18,8 @@ pub mod msl;
 pub mod netflix;
 pub mod netinject;
 pub mod nfsource;
+pub mod player_bar;
+pub mod player_menu;
 pub mod playreport;
 pub mod poster;
 pub mod seek_index;

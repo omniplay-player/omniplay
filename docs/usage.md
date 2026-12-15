@@ -129,7 +129,7 @@ Error: usage: nfpoc test-license | test-decrypt <file> | probe <title-id|watch-u
 
 `omniplay play` 與 `omniplay browse` 用帳號的 cookie 連到服務。第一次使用前，先執行 `omniplay login netflix` 存入 cookie。
 
-`omniplay login <服務>` 的服務目前只有 `netflix`。沒有給服務，或服務名稱不正確時，程式在 stderr 列出可用的服務，結束碼是 2。
+`omniplay login <服務>` 的服務有 `netflix` 與 `disney`。沒有給服務，或服務名稱不正確時，程式在 stderr 列出可用的服務，結束碼是 2。
 
 `omniplay login netflix` 不開瀏覽器，也不問帳號密碼。它要求使用者從 Chrome 複製 3 個 cookie 的值。
 
@@ -148,6 +148,33 @@ Error: usage: nfpoc test-license | test-decrypt <file> | probe <title-id|watch-u
 - 如果 `NetflixId` 或 `SecureNetflixId` 是空的，程式不存檔，印出 `NetflixId and SecureNetflixId are required`。
 
 如果 cookie 過期，再執行一次 `omniplay login netflix`。
+
+### 2.1 Disney+
+
+`omniplay login disney` 不開瀏覽器。它在終端機問 email，再依服務的回應問密碼或 6 位數驗證碼。程式不從命令列參數或環境變數讀密碼。
+
+1. 在終端機執行 `omniplay login disney`。
+2. 在 `Email:` 提示後輸入帳號的 email，按 Enter。
+3. 出現 `Password:` 時，輸入密碼，按 Enter。畫面不顯示輸入的內容。
+4. 出現 `Disney+ sent a 6-digit code to your email.` 時，到信箱找服務寄來的 6 位數驗證碼。在 `Code:` 提示後輸入驗證碼，按 Enter。畫面不顯示輸入的內容。
+5. 確認最後一行以 `OK: logged in.` 開頭。
+
+結果：
+
+- 程式把登入資料存到 `~/.config/omniplay/disney/login.json`。有設 `XDG_CONFIG_HOME` 時，位置是 `$XDG_CONFIG_HOME/omniplay/disney/login.json`。
+- 目錄權限是 700，檔案權限是 600。
+- 程式不印出 token、密碼與驗證碼。
+- 播放器在 token 到期前 60 秒自動換新 token，並覆寫登入資料檔。
+
+失敗時，程式在 stderr 印 1 行，結束碼是 1：
+
+| 訊息 | 處理 |
+|---|---|
+| `需要在網頁版登入` | 服務要求人機驗證（例如 CAPTCHA）。程式不處理這個步驟，也不重試。用瀏覽器在網頁版登入。 |
+| `Disney+: wrong email or password` | 確認 email 與密碼，再執行 1 次。 |
+| `Disney+: wrong or expired code` | 再執行 1 次，輸入新的驗證碼。 |
+| `Disney+: no account for this email` | 確認 email。 |
+| `登入已失效。請執行 omniplay login disney 重新登入。` | 執行 `omniplay login disney`。 |
 
 ## 3. 播放
 

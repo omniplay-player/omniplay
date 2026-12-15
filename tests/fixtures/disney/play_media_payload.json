@@ -1,0 +1,5 @@
+{"stream": {
+  "sources": [{"priority": 1, "complete": {"url": "https://cdn.example.invalid/ps01/disney/fake/ctr-all.m3u8"}}],
+  "insertion": null,
+  "attributes": {}
+}}

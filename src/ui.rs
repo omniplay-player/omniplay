@@ -169,6 +169,8 @@ pub fn run(view: View, cfg: Config) -> Result<()> {
     let mut wgpu_options = egui_wgpu::WgpuConfiguration::default();
     if let egui_wgpu::WgpuSetup::CreateNew(c) = &mut wgpu_options.wgpu_setup {
         c.power_preference = wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::LowPower);
+        // Vulkan only, GL when Vulkan has no adapter: GL costs about 16 MiB PSS (TD-PSS-VULKAN).
+        c.instance_descriptor.backends = crate::gpu_select::backends();
     }
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_title(cfg.title.clone()).with_inner_size([1280.0, 720.0]),
@@ -1459,6 +1461,8 @@ pub fn run_retry(first: Session, since: Instant, r: Retry) -> Result<()> {
     let mut wgpu_options = egui_wgpu::WgpuConfiguration::default();
     if let egui_wgpu::WgpuSetup::CreateNew(c) = &mut wgpu_options.wgpu_setup {
         c.power_preference = wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::LowPower);
+        // Vulkan only, GL when Vulkan has no adapter: GL costs about 16 MiB PSS (TD-PSS-VULKAN).
+        c.instance_descriptor.backends = crate::gpu_select::backends();
     }
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_title(first.cfg.title.clone()).with_inner_size([1280.0, 720.0]),

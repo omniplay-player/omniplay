@@ -1,7 +1,7 @@
 //! Public Widevine test content (Shaka "Sintel") and its no-auth license proxy.
 //! Use this for every GUI milestone test. Do not use Netflix content in tests.
 
-use crate::cdm::{Cdm, ServiceCertificateRequest};
+use crate::cdm::{Cdm, SERVICE_CERT_REQUEST};
 use crate::nfsource::{AudioSource, LicenseProvider, Source, Track};
 use anyhow::{Context, Result};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
@@ -36,21 +36,12 @@ pub fn license_for(c: &mut Cdm, pssh: &[u8]) -> Result<()> {
     license_with_proxy(c, pssh, LICENSE_URL, None).map(|_| ())
 }
 
-/// Byte counts of one `license_with_proxy` exchange (no content).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Exchange {
-    /// Service certificate, when the CDM asked for one (privacy mode).
-    pub cert: Option<usize>,
-    pub challenge: usize,
-    pub license: usize,
-}
+pub use crate::cdm::Exchange;
 
 /// Request and install a license for `pssh` from the test license server `url`
-/// (DEF-CDM-PRIVACY, lead decision 77). `header`: one extra request header, for example a
-/// test token; never logged. CDM privacy mode: when the first message is the service
-/// certificate request (`ServiceCertificateRequest`), it goes to the same server, and the
-/// answer goes to the same session (`update_service_certificate`, as in EME), which then asks
-/// for the license. One session only. Error when the CDM reports no usable key after `update`.
+/// (DEF-CDM-PRIVACY, lead decision 77): `cdm::license_exchange`, which also handles CDM privacy
+/// mode on the same session. `header`: one extra request header, for example a test token;
+/// never logged.
 pub fn license_with_proxy(c: &mut Cdm, pssh: &[u8], url: &str, header: Option<(&str, &str)>) -> Result<Exchange> {
     license_exchange(c, pssh, url, header, false)
 }
@@ -59,35 +50,12 @@ pub fn license_with_proxy(c: &mut Cdm, pssh: &[u8], url: &str, header: Option<(&
 /// 76): first ask the server for its service certificate and give its whole answer (a
 /// `SignedMessage`) to `set_server_certificate`, which reports a format error.
 fn license_exchange(c: &mut Cdm, pssh: &[u8], url: &str, header: Option<(&str, &str)>, raw_cert: bool) -> Result<Exchange> {
-    let mut cert = None;
     if raw_cert {
         let resp = post(url, header, &SERVICE_CERT_REQUEST)?;
         eprintln!("[testcontent] NFVIEW_HLS_RAW_CERT: whole server answer ({} bytes) to set_server_certificate", resp.len());
         c.set_server_certificate(&resp)?;
-        cert = Some(resp.len());
     }
-    let ch = match c.license_challenge(pssh) {
-        Ok(ch) => ch,
-        Err(e) => {
-            let Some(ServiceCertificateRequest(req)) = e.downcast_ref() else { return Err(e) };
-            let resp = post(url, header, req)?;
-            eprintln!("[testcontent] service certificate {} bytes to the same session (CDM privacy mode)", resp.len());
-            cert = Some(resp.len());
-            c.update_service_certificate(&resp)?
-        }
-    };
-    let lic = post(url, header, &ch)?;
-    c.update(&lic)?;
-    usable(&c.keys(), lic.len())?;
-    Ok(Exchange { cert, challenge: ch.len(), license: lic.len() })
-}
-
-/// Error when no key in `keys` is usable. `n`: license length, for the message.
-fn usable(keys: &[(Vec<u8>, u32)], n: usize) -> Result<()> {
-    if keys.iter().any(|(_, st)| *st == crate::cdm::KEY_USABLE) {
-        return Ok(());
-    }
-    anyhow::bail!("license has no usable key ({n} bytes, {} keys)", keys.len())
+    crate::cdm::license_exchange(c, pssh, &mut |m| post(url, header, m))
 }
 
 /// POST one CDM message to a test license server; the response body.
@@ -148,12 +116,12 @@ pub struct HlsLicense {
     pub raw_cert: bool,
 }
 
-/// The service certificate request (Widevine `SignedMessage` type 4, no body), for
-/// `NFVIEW_HLS_RAW_CERT`.
-const SERVICE_CERT_REQUEST: [u8; 2] = [0x08, 0x04];
-
 impl LicenseProvider for HlsLicense {
     fn license(&mut self, c: &mut Cdm, pssh: &[u8]) -> Result<()> {
+        if let Some(e) = crate::disney_play::fake_license_error() {
+            eprintln!("[testcontent] license request: fake error (NFVIEW_FAKE_LICENSE_ERR), no request sent");
+            return Err(e.into());
+        }
         let t = self.test;
         let header = t.token.map(|tok| ("X-AxDRM-Message", tok));
         let x = license_exchange(c, pssh, t.license, header, self.raw_cert).context("無法取得測試內容的授權，已停止播放。請檢查網路後重新播放")?;
@@ -189,6 +157,10 @@ pub struct ProxyLicense;
 
 impl LicenseProvider for ProxyLicense {
     fn license(&mut self, c: &mut Cdm, pssh: &[u8]) -> Result<()> {
+        if let Some(e) = crate::disney_play::fake_license_error() {
+            eprintln!("[testcontent] license request: fake error (NFVIEW_FAKE_LICENSE_ERR), no request sent");
+            return Err(e.into());
+        }
         if let Some(n) = fake_e123(&FAKE_E123_SEEN, std::env::var("NFVIEW_FAKE_E123").ok().as_deref()) {
             eprintln!("[testcontent] license request {n}: fake E123 (NFVIEW_FAKE_E123), no request sent");
             anyhow::bail!(crate::netflix::E123_MESSAGE);
@@ -386,17 +358,6 @@ mod tests {
         );
         assert_eq!(c.pssh, vec![0, 0, 0]);
         assert!(parse_content("t", "B/", "<MPD></MPD>").is_err());
-    }
-
-    #[test]
-    fn license_without_a_usable_key_is_an_error() {
-        use crate::cdm::KEY_USABLE;
-        // A service certificate installed as a license: no keys at all.
-        let e = usable(&[], 714).unwrap_err();
-        assert_eq!(e.to_string(), "license has no usable key (714 bytes, 0 keys)");
-        // Keys, none usable (for example output restricted).
-        assert!(usable(&[(vec![1; 16], 1), (vec![2; 16], 2)], 900).is_err());
-        assert!(usable(&[(vec![1; 16], 1), (vec![2; 16], KEY_USABLE)], 900).is_ok());
     }
 
     #[test]

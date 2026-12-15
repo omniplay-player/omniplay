@@ -1,0 +1,22 @@
+{
+  "services": {
+    "orchestration": {"client": {"endpoints": {
+      "registerDevice": {"href": "https://api.example.invalid/graph/v1/device/graphql"},
+      "exchangeDeviceGrantForAccessToken": {"href": "https://api.example.invalid/graph/v1/device/graphql"},
+      "refreshToken": {"href": "https://api.example.invalid/graph/v1/device/graphql"},
+      "query": {"href": "https://api.example.invalid/v1/public/graphql"}
+    }}},
+    "explore": {"client": {"endpoints": {
+      "getDeeplink": {"href": "https://api.example.invalid/explore/{version}/deeplink"}
+    }}},
+    "media": {"client": {"endpoints": {
+      "mediaPayload": {"href": "https://playback.example.invalid/v7/playback/{scenario}"}
+    }}},
+    "drm": {"client": {"endpoints": {
+      "widevineLicense": {"href": "https://playback.example.invalid/widevine/v1/obtain-license"}
+    }}},
+    "httpEnvelope": {"client": {"endpoints": {
+      "send": {"href": "https://telemetry.example.invalid/v1/events"}
+    }}}
+  }
+}

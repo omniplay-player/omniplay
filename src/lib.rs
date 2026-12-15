@@ -22,6 +22,7 @@ pub mod netinject;
 pub mod nfsource;
 pub mod player_bar;
 pub mod player_menu;
+pub mod player_next;
 pub mod playreport;
 pub mod poster;
 pub mod seek_index;

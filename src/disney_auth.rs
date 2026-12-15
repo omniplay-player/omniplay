@@ -13,7 +13,14 @@
 //! Like the web SDK (`processToken`), each response that has `extensions.sdk.token` replaces the
 //! current token, and the next request uses the new one (DEF-DSN-LOGIN). The password is sent as
 //! typed (no `trim`). `OMNIPLAY_DISNEY_DEBUG=1` prints 1 line per request on stderr with names and
-//! statuses only (`debug_line`).
+//! statuses only (`debug_line`); the `check` line also has the service's `operations` names.
+//!
+//! Hidden input (DEF-DSN-LOGIN2): the password and the code are read in raw mode by `read_hidden`,
+//! not `rpassword` (which drops escape sequences, Tab and control characters without a word). Only
+//! printable ASCII is accepted. An escape sequence, another control character or a non-ASCII
+//! character (an input method, for example) stops the login before anything is sent
+//! (`DisneyError::InputRejected`); the message has no input character, count or position.
+//! Ctrl-C cancels (`DisneyError::Cancelled`, exit code 130).
 //! 4. The tokens go to `$XDG_CONFIG_HOME/omniplay/disney/login.json` (directory 0700, file 0600).
 //!
 //! Refresh (research 1.2): before the access token expires, `refreshToken` (API key) returns new
@@ -53,6 +60,12 @@ const ORIGIN: &str = "https://www.disneyplus.com";
 const YP_SERVICE_ID: &str = "624b805dafc5c73635b1a216";
 /// Environment variable of the diagnostic output (`debug_line`).
 pub const DEBUG_ENV: &str = "OMNIPLAY_DISNEY_DEBUG";
+/// Exit code after Ctrl-C at the hidden input.
+pub const CANCEL_EXIT: i32 = 130;
+/// Line before the password prompt (DEF-DSN-LOGIN2, lead decision 3).
+pub const IME_HINT: &str = "輸入密碼前，請先關閉輸入法（切到英文）。";
+/// `DisneyError::InputRejected` message (lead decision 4). No input character, count or position.
+pub const INPUT_REJECTED_MSG: &str = "輸入中有特殊按鍵或非英數字元（可能是輸入法），已停止，沒有送出。關閉輸入法後，用打字重新輸入。";
 /// Refresh the access token this many seconds before it expires.
 pub const REFRESH_MARGIN: u64 = 60;
 /// Login data file name in the Disney+ directory.
@@ -112,6 +125,11 @@ pub enum DisneyError {
     /// The service did not answer the refresh (5xx, another GraphQL error, network failure).
     /// The login data is kept; a later try can work.
     Unavailable,
+    /// Hidden input had an escape sequence, another control character or a non-ASCII character.
+    /// Nothing was sent.
+    InputRejected,
+    /// Ctrl-C during hidden input. Nothing was sent.
+    Cancelled,
 }
 
 impl fmt::Display for DisneyError {
@@ -125,6 +143,8 @@ impl fmt::Display for DisneyError {
             DisneyError::Service { op, code } => write!(f, "Disney+ {op}: error {code}"),
             DisneyError::Http { op, status } => write!(f, "Disney+ {op}: HTTP {status}"),
             DisneyError::Unavailable => f.write_str("服務暫時無法使用。請稍後再試。"),
+            DisneyError::InputRejected => f.write_str(INPUT_REJECTED_MSG),
+            DisneyError::Cancelled => f.write_str("已取消，沒有送出。"),
         }
     }
 }
@@ -605,7 +625,8 @@ fn get(http: &dyn Http, url: &str, what: &str) -> Result<String> {
 /// One diagnostic line for a GraphQL response. Names and statuses only: the operation, the HTTP
 /// status, the service error code, the field names of `errors[0]` and `errors[0].extensions`,
 /// whether the response has `extensions.sdk.token` (with its `accessTokenType` and whether it is
-/// the token that was sent), and whether the response has an `x-request-id` header. No email,
+/// the token that was sent), whether the response has an `x-request-id` header, and for `check`
+/// the `operations` names. No email,
 /// password, token, grant, API key or session value.
 pub fn debug_line(op: &str, status: u16, v: Option<&Value>, sent: &Secret, request_id: Option<bool>) -> String {
     let yes_no = |b: bool| if b { "yes" } else { "no" };
@@ -634,6 +655,15 @@ pub fn debug_line(op: &str, status: u16, v: Option<&Value>, sent: &Secret, reque
         None => line += " token=no",
     }
     line += &format!(" x-request-id={}", request_id.map_or("unknown", yes_no));
+    if op == "check" {
+        // Operation names the service defines (`Login`, `OTP` ...); each one as a service word.
+        let ops = v.and_then(|v| v.pointer("/data/check/operations")).and_then(Value::as_array);
+        let ops = match ops {
+            Some(a) if !a.is_empty() => a.iter().map(|o| word(Some(o))).collect::<Vec<_>>().join(","),
+            _ => "-".into(),
+        };
+        line += &format!(" operations={ops}");
+    }
     line
 }
 
@@ -738,7 +768,8 @@ pub trait Prompt {
     fn info(&mut self, msg: &str);
 }
 
-/// Terminal prompt: labels and messages on stderr; hidden input through `rpassword`.
+/// Terminal prompt: labels and messages on stderr; hidden input through `read_hidden` on the
+/// terminal in raw mode (`tty_hidden`).
 pub struct TermPrompt;
 
 impl Prompt for TermPrompt {
@@ -749,18 +780,127 @@ impl Prompt for TermPrompt {
         Ok(s.trim().to_string())
     }
     fn hidden(&mut self, label: &str) -> Result<Secret> {
-        // As typed: no `trim` (DEF-DSN-LOGIN). `rpassword` removes the line end only.
-        Ok(Secret::new(rpassword::prompt_password(label)?))
+        // As typed: no `trim` (DEF-DSN-LOGIN). Only the line end is removed.
+        eprint!("{label}");
+        let r = tty_hidden();
+        eprintln!();
+        r
     }
     fn info(&mut self, msg: &str) {
         eprintln!("{msg}");
     }
 }
 
-/// `omniplay login disney`.
+/// `omniplay login disney`. Ctrl-C at the hidden input exits with `CANCEL_EXIT` (130).
 pub fn login() -> Result<()> {
     let http = NetHttp::new();
-    login_with(&http, &mut TermPrompt, &login_file(), unix_now)
+    let r = login_with(&http, &mut TermPrompt, &login_file(), unix_now);
+    if let Err(e) = &r
+        && e.downcast_ref::<DisneyError>() == Some(&DisneyError::Cancelled)
+    {
+        eprintln!("{e}");
+        std::process::exit(CANCEL_EXIT);
+    }
+    r
+}
+
+/// Read one hidden line from `r` (DEF-DSN-LOGIN2). Accepted: printable ASCII, Enter (CR or LF)
+/// ends the line, Backspace (DEL or BS) removes the last character, Ctrl-U clears the line,
+/// Ctrl-C returns `DisneyError::Cancelled`. End of input also ends the line.
+///
+/// Any other byte (ESC, another control character, a byte of a non-ASCII character) rejects the
+/// line: the rest is read and dropped up to Enter or Ctrl-C, so no typed character reaches the
+/// shell, then the result is `DisneyError::InputRejected`. With the kitty keyboard protocol Enter
+/// and Ctrl-C can come as `ESC [ 13 u` and `ESC [ 99 ; 5 u`; these also end the dropped part.
+/// No error or message has an input character, a count or a position.
+pub fn read_hidden(r: &mut dyn std::io::Read) -> Result<Secret> {
+    let mut line = String::new();
+    let mut rejected = false;
+    // After a rejected byte: the last bytes, to find a kitty-protocol Enter or Ctrl-C.
+    let mut tail: Vec<u8> = Vec::new();
+    let mut b = [0u8; 1];
+    loop {
+        if r.read(&mut b)? == 0 {
+            break;
+        }
+        let c = b[0];
+        if !rejected {
+            match c {
+                b'\r' | b'\n' => break,
+                0x7f | 0x08 => {
+                    line.pop();
+                }
+                0x15 => line.clear(),
+                0x03 => return Err(DisneyError::Cancelled.into()),
+                0x20..=0x7e => line.push(c as char),
+                _ => {
+                    rejected = true;
+                    line.clear();
+                    tail.push(c);
+                }
+            }
+            continue;
+        }
+        match c {
+            b'\r' | b'\n' => break,
+            0x03 => return Err(DisneyError::Cancelled.into()),
+            _ => {}
+        }
+        if tail.len() == 8 {
+            tail.remove(0);
+        }
+        tail.push(c);
+        if tail.ends_with(b"\x1b[99;5u") {
+            return Err(DisneyError::Cancelled.into());
+        }
+        if tail.ends_with(b"\x1b[13u") || tail.ends_with(b"\x1b[13;1u") {
+            break;
+        }
+    }
+    if rejected {
+        return Err(DisneyError::InputRejected.into());
+    }
+    Ok(Secret::new(line))
+}
+
+/// `read_hidden` on the controlling terminal in raw mode (no echo, no line editing, no signals;
+/// output processing stays on). The terminal settings come back on every return, and input left
+/// after a rejected or cancelled line is dropped. Without a terminal, read stdin as it is.
+fn tty_hidden() -> Result<Secret> {
+    use std::os::fd::AsRawFd;
+    let Ok(mut tty) = std::fs::File::open("/dev/tty") else {
+        return read_hidden(&mut std::io::stdin().lock());
+    };
+    let fd = tty.as_raw_fd();
+    // SAFETY: `termios` is plain data; `tcgetattr` fills it for a valid open descriptor.
+    let mut old: libc::termios = unsafe { std::mem::zeroed() };
+    if unsafe { libc::tcgetattr(fd, &mut old) } != 0 {
+        return read_hidden(&mut tty);
+    }
+    struct Restore(i32, libc::termios);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            // SAFETY: the descriptor is still open (the guard is dropped before the file).
+            unsafe { libc::tcsetattr(self.0, libc::TCSANOW, &self.1) };
+        }
+    }
+    let mut raw = old;
+    raw.c_lflag &= !(libc::ECHO | libc::ECHONL | libc::ICANON | libc::ISIG | libc::IEXTEN);
+    raw.c_iflag &= !(libc::IXON | libc::ICRNL | libc::INLCR | libc::IGNCR | libc::ISTRIP);
+    raw.c_cc[libc::VMIN] = 1;
+    raw.c_cc[libc::VTIME] = 0;
+    // SAFETY: valid descriptor and settings.
+    if unsafe { libc::tcsetattr(fd, libc::TCSANOW, &raw) } != 0 {
+        bail!("Disney+: cannot set the terminal for hidden input");
+    }
+    let guard = Restore(fd, old);
+    let r = read_hidden(&mut tty);
+    if r.is_err() {
+        // SAFETY: valid descriptor.
+        unsafe { libc::tcflush(fd, libc::TCIFLUSH) };
+    }
+    drop(guard);
+    r
 }
 
 /// The login flow (research 1.3) with a given transport, prompt, file and clock.
@@ -780,6 +920,7 @@ pub fn login_api(api: &Api, p: &mut dyn Prompt, email: &str, path: &Path) -> Res
     let mut token = api.device_token()?;
     let tokens = match api.check(&mut token, email)?.as_str() {
         "Login" => {
+            p.info(IME_HINT);
             let pw = p.hidden("Password: ")?;
             if pw.expose().is_empty() {
                 bail!("Disney+: the password is empty");
@@ -953,6 +1094,32 @@ mod tests {
         }
     }
 
+    /// Prompt whose hidden input goes through `read_hidden` from scripted key bytes.
+    struct Keys {
+        keys: VecDeque<Vec<u8>>,
+        out: Vec<String>,
+    }
+
+    impl Keys {
+        fn new(keys: &[&[u8]]) -> Self {
+            Keys { keys: keys.iter().map(|k| k.to_vec()).collect(), out: vec![] }
+        }
+    }
+
+    impl Prompt for Keys {
+        fn line(&mut self, label: &str) -> Result<String> {
+            self.out.push(label.into());
+            Ok(EMAIL.into())
+        }
+        fn hidden(&mut self, label: &str) -> Result<Secret> {
+            self.out.push(label.into());
+            read_hidden(&mut std::io::Cursor::new(self.keys.pop_front().expect("no scripted keys")))
+        }
+        fn info(&mut self, msg: &str) {
+            self.out.push(msg.into());
+        }
+    }
+
     fn assert_no_secret(texts: &[String]) {
         for t in texts {
             for s in SECRETS.iter().chain([&CODE]) {
@@ -1041,6 +1208,116 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    fn hidden_of(keys: &[u8]) -> Result<Secret> {
+        read_hidden(&mut std::io::Cursor::new(keys.to_vec()))
+    }
+
+    fn hidden_err(keys: &[u8]) -> DisneyError {
+        hidden_of(keys).unwrap_err().downcast_ref::<DisneyError>().cloned().expect("DisneyError")
+    }
+
+    /// DEF-DSN-LOGIN2 1: printable ASCII, Enter, Backspace, Ctrl-U.
+    #[test]
+    fn hidden_input_editing() {
+        assert_eq!(hidden_of(b"abc123\r").unwrap().expose(), "abc123");
+        assert_eq!(hidden_of(b"abc123\n").unwrap().expose(), "abc123");
+        assert_eq!(hidden_of(b" a b~!\r").unwrap().expose(), " a b~!");
+        assert_eq!(hidden_of(b"abx\x7fc\r").unwrap().expose(), "abc");
+        assert_eq!(hidden_of(b"abx\x08c\r").unwrap().expose(), "abc");
+        assert_eq!(hidden_of(b"\x7f\x7fab\r").unwrap().expose(), "ab");
+        assert_eq!(hidden_of(b"xyz\x15abc\r").unwrap().expose(), "abc");
+        assert_eq!(hidden_of(b"\r").unwrap().expose(), "");
+        // End of input ends the line (no terminal: piped input).
+        assert_eq!(hidden_of(b"abc").unwrap().expose(), "abc");
+        // Enter ends the line; later bytes stay unread.
+        let mut c = std::io::Cursor::new(b"ab\rcd".to_vec());
+        assert_eq!(read_hidden(&mut c).unwrap().expose(), "ab");
+        assert_eq!(c.position(), 3);
+    }
+
+    /// DEF-DSN-LOGIN2 1: ESC sequences, other control characters, non-ASCII: rejected; the rest
+    /// of the line is dropped up to Enter; Ctrl-C cancels.
+    #[test]
+    fn hidden_input_rejects_special_keys() {
+        for keys in [
+            b"ab\x1b[97;2ucd\r".as_slice(),
+            "ab中cd\r".as_bytes(),
+            b"ab\tcd\r",
+            b"\x1bOA\r",
+            b"ab\x04\r",
+            b"ab\x00\r",
+            b"ab\x1b",
+        ] {
+            assert_eq!(hidden_err(keys), DisneyError::InputRejected, "{keys:?}");
+        }
+        // The rest of the line up to Enter is read and dropped.
+        let mut c = std::io::Cursor::new(b"ab\x1b[97;2ucd\rNEXT".to_vec());
+        assert!(read_hidden(&mut c).is_err());
+        assert_eq!(c.position(), 12);
+        // Kitty keyboard protocol Enter ends the dropped part.
+        let mut c = std::io::Cursor::new(b"\x1b[97;2uc\x1b[13uNEXT".to_vec());
+        assert_eq!(read_hidden(&mut c).unwrap_err().downcast_ref::<DisneyError>(), Some(&DisneyError::InputRejected));
+        assert_eq!(c.position(), 13);
+        // Ctrl-C: cancelled, also after a rejected byte and as a kitty-protocol key.
+        assert_eq!(hidden_err(b"ab\x03cd\r"), DisneyError::Cancelled);
+        assert_eq!(hidden_err(b"a\tb\x03"), DisneyError::Cancelled);
+        assert_eq!(hidden_err(b"ab\x1b[99;5u"), DisneyError::Cancelled);
+        assert_eq!(format!("{}", DisneyError::Cancelled), "已取消，沒有送出。");
+    }
+
+    /// DEF-DSN-LOGIN2 1, 2: a rejected password stops the login before `login`; the message has
+    /// no input character.
+    #[test]
+    fn rejected_password_sends_nothing() {
+        let pw = PASSWORD.as_bytes();
+        let cases: Vec<Vec<u8>> = vec![
+            [pw, b"\x1b[97;2u", pw, b"\r"].concat(),
+            [pw, "中".as_bytes(), pw, b"\r"].concat(),
+            [pw, b"\t", pw, b"\r"].concat(),
+        ];
+        let dir = tmp();
+        let path = dir.join(LOGIN_FILE);
+        for keys in cases {
+            let mut s = device_ok();
+            s.push(("check", 200, json!({"data": {"check": {"operations": ["Login", "OTP"], "nextOperation": "Login"}}})));
+            let http = Fake::new(s);
+            let mut p = Keys::new(&[&keys]);
+            let e = login_with(&http, &mut p, &path, now).unwrap_err();
+            assert_eq!(e.downcast_ref::<DisneyError>(), Some(&DisneyError::InputRejected));
+            assert_eq!(format!("{e:#}"), INPUT_REJECTED_MSG);
+            assert_eq!(http.ops(), ["", "", "registerDevice", "exchangeDeviceGrantForAccessToken", "check"]);
+            assert!(!http.seen.borrow().iter().any(|r| r.body.contains(PASSWORD)));
+            assert!(!path.exists());
+            let mut all = p.out.clone();
+            all.push(format!("{e:#}"));
+            all.push(format!("{e:?}"));
+            assert_no_secret(&all);
+            for t in &all {
+                assert!(!t.contains("FAKE") && !t.contains("97;2u") && !t.contains('\t'), "input in output: {t}");
+            }
+        }
+
+        // The code goes through the same reader.
+        let mut s = device_ok();
+        s.push(("check", 200, json!({"data": {"check": {"operations": ["OTP"], "nextOperation": "OTP"}}})));
+        s.push(("requestOtp", 200, json!({"data": {"requestOtp": {"accepted": true}}})));
+        let http = Fake::new(s);
+        let e = login_with(&http, &mut Keys::new(&[b"12\x1b[97;2u3456\r"]), &path, now).unwrap_err();
+        assert_eq!(e.downcast_ref::<DisneyError>(), Some(&DisneyError::InputRejected));
+        assert!(!http.ops().iter().any(|o| o == "authenticateWithOtp"));
+
+        // A typed password through the reader is sent as typed.
+        let mut s = device_ok();
+        s.push(("check", 200, json!({"data": {"check": {"nextOperation": "Login"}}})));
+        s.push(("login", 200, json!({"extensions": token(ACCESS, REFRESH, 14400)})));
+        let http = Fake::new(s);
+        let keys = [b"x\x15", pw, b"z\x7f\r"].concat();
+        login_with(&http, &mut Keys::new(&[&keys]), &path, now).unwrap();
+        let body: Value = serde_json::from_str(&http.seen.borrow()[5].body).unwrap();
+        assert_eq!(body.pointer("/variables/input/password").and_then(Value::as_str), Some(PASSWORD));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// DEF-DSN-LOGIN 5.1: every API request has a new `X-Request-ID` (UUID v4) and the
     /// `X-Request-Yp-Id`; endpoint headers of the SDK configuration are filled in.
     #[test]
@@ -1075,7 +1352,7 @@ mod tests {
     fn debug_output_has_no_secret() {
         let lines = RefCell::new(Vec::<String>::new());
         let mut s = device_ok();
-        s.push(("check", 200, json!({"data": {"check": {"nextOperation": "Login"}}, "extensions": device_tok(DEV_TOKEN3)})));
+        s.push(("check", 200, json!({"data": {"check": {"operations": ["Login", "OTP"], "nextOperation": "Login"}}, "extensions": device_tok(DEV_TOKEN3)})));
         s.push((
             "login",
             200,
@@ -1096,6 +1373,8 @@ mod tests {
             "[disney debug] op=registerDevice status=200 error=- error_fields=- error_ext_fields=- token=yes token_type=Device token_same=no x-request-id=unknown"
         );
         assert!(lines[2].starts_with("[disney debug] op=check status=200 error=-") && lines[2].contains("token=yes token_type=Device token_same=no"), "{}", lines[2]);
+        assert!(lines[2].ends_with(" x-request-id=unknown operations=Login,OTP"), "{}", lines[2]);
+        assert!(!lines[3].contains("operations="), "{}", lines[3]);
         assert_eq!(
             lines[3],
             "[disney debug] op=login status=200 error=idp.error.identity.bad-credentials error_fields=extensions,message error_ext_fields=code,email token=yes token_type=Device token_same=yes x-request-id=unknown"
@@ -1109,6 +1388,13 @@ mod tests {
         let l = debug_line("x", 400, Some(&v), &Secret::new(ACCESS), Some(true));
         assert!(l.contains("error=? ") && l.ends_with("x-request-id=yes"), "{l}");
         assert_no_secret(&[l]);
+        // `operations`: service words only; none: `-`.
+        let v = json!({"data": {"check": {"operations": ["Login", EMAIL, "OTP"]}}});
+        let l = debug_line("check", 200, Some(&v), &Secret::new(ACCESS), None);
+        assert!(l.ends_with(" operations=Login,?,OTP"), "{l}");
+        assert_no_secret(&[l]);
+        let l = debug_line("check", 200, Some(&json!({})), &Secret::new(ACCESS), None);
+        assert!(l.ends_with(" operations=-"), "{l}");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1186,6 +1472,9 @@ mod tests {
         assert_eq!(seen[5].auth, format!("Bearer {DEV_TOKEN2}"));
         assert!(seen[5].body.contains(PASSWORD));
         assert!(seen[1].url.ends_with("/disney-svod-test/browser/v36.0/linux/chrome/prod.json"));
+        // DEF-DSN-LOGIN2: the input method line comes right before the password prompt.
+        let i = p.out.iter().position(|m| m == "Password: ").unwrap();
+        assert_eq!(p.out[i - 1], IME_HINT);
         assert_no_secret(&p.out);
         std::fs::remove_dir_all(dir).unwrap();
     }

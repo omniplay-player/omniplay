@@ -191,7 +191,7 @@ gpu drivers=radeon reason=boot-vga-0x1002 vulkan=true
 
 1. 在終端機執行 `omniplay login disney`。
 2. 在 `Email:` 提示後輸入帳號的 email，按 Enter。
-3. 出現 `Password:` 時，輸入密碼，按 Enter。畫面不顯示輸入的內容。
+3. 出現 `輸入密碼前，請先關閉輸入法（切到英文）。` 與 `Password:` 時，先關閉輸入法，再用打字輸入密碼，按 Enter。畫面不顯示輸入的內容。
 4. 出現 `Disney+ sent a 6-digit code to your email.` 時，到信箱找服務寄來的 6 位數驗證碼。在 `Code:` 提示後輸入驗證碼，按 Enter。畫面不顯示輸入的內容。
 5. 確認最後一行以 `OK: logged in.` 開頭。
 
@@ -211,9 +211,13 @@ gpu drivers=radeon reason=boot-vga-0x1002 vulkan=true
 | `Disney+: wrong or expired code` | 再執行 1 次，輸入新的驗證碼。 |
 | `Disney+: no account for this email` | 確認 email。 |
 | `登入已失效。請執行 omniplay login disney 重新登入。` | 執行 `omniplay login disney`。 |
+| `輸入中有特殊按鍵或非英數字元（可能是輸入法），已停止，沒有送出。關閉輸入法後，用打字重新輸入。` | 關閉輸入法（例如執行 `fcitx5-remote -c`），再執行 1 次。 |
 
+- 密碼與驗證碼的輸入只接受英文字母、數字、空白與鍵盤上的符號（可列印的 ASCII）。可以用的按鍵：Enter 結束輸入，Backspace 刪掉最後 1 個字元，Ctrl-U 清除整行。
+- 輸入中有 Esc、Tab、方向鍵、其他控制字元或中文字時，程式停止登入，不送出密碼。程式讀到 Enter 才停止，所以後面的字元不會進入 shell。訊息不印輸入的字元、字元數或位置。
+- 按 Ctrl-C 取消登入。程式不送出密碼，印 `已取消，沒有送出。`，結束碼是 130。
 - 程式照原樣送出密碼，不去掉前後的空白。密碼前後有空白時，程式在 stderr 印 `密碼前後有空白，照原樣送出。`。
-- 登入失敗，要查原因時，設 `OMNIPLAY_DISNEY_DEBUG=1` 再登入 1 次：`OMNIPLAY_DISNEY_DEBUG=1 omniplay login disney`。程式對每個 API 請求在 stderr 印 1 行，開頭是 `[disney debug]`。這 1 行只有操作名稱、HTTP 狀態碼、錯誤碼、錯誤的欄位名稱、回應有沒有 token、token 的種類、token 有沒有更新、回應有沒有 `x-request-id`。它不印 email、密碼、token、API 金鑰。可以把這幾行貼到 issue。
+- 登入失敗，要查原因時，設 `OMNIPLAY_DISNEY_DEBUG=1` 再登入 1 次：`OMNIPLAY_DISNEY_DEBUG=1 omniplay login disney`。程式對每個 API 請求在 stderr 印 1 行，開頭是 `[disney debug]`。這 1 行只有操作名稱、HTTP 狀態碼、錯誤碼、錯誤的欄位名稱、回應有沒有 token、token 的種類、token 有沒有更新、回應有沒有 `x-request-id`。`check` 那 1 行另外有 `operations=`，值是服務定義的操作名稱，例如 `operations=Login,OTP`。它不印 email、密碼、token、API 金鑰。可以把這幾行貼到 issue。
 
 ## 3. 播放
 

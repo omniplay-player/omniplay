@@ -10,6 +10,12 @@ pub const SUB_LANG: &str = "SUB_LANG";
 /// `1`: no audio output (monotonic clock).
 pub const NO_AUDIO: &str = "NO_AUDIO";
 
+/// Disney+ login data directory: `$XDG_CONFIG_HOME/omniplay/disney` (D1-LOGIN, REQ-DSN-030).
+/// Directory 0700; the login data file in it is 0600 (`disney_auth::save_tokens`).
+pub fn disney_dir() -> std::path::PathBuf {
+    crate::migrate::paths().config.join("disney")
+}
+
 const PREFIXES: [&str; 2] = ["OMNIPLAY_", "NFVIEW_"];
 
 /// The variable used for `name` and its value: `OMNIPLAY_<name>`, else `NFVIEW_<name>`.

@@ -230,10 +230,10 @@ gpu drivers=radeon reason=boot-vga-0x1002 vulkan=true
 token 的位置：
 
 - 來源：`https://www.disneyplus.com` 的 Local storage。
-- 鍵：`DTCI-DISNEYPLUS.WEB-PROD.token`。登入後，網頁版把 token 存在這個鍵。
-- 欄位：值是 JSON。refresh token 在最上層的 `refresh_token`。
-- 只複製 `refresh_token`。不要複製 `access_token`、`id_token` 或整個 JSON。
-- 不要用開頭是 `__bam_sdk_access--` 的鍵。這個鍵可能留著已經失效的舊值。
+- 鍵：`__bam_sdk_access--disney-svod-3d9324fc_prod`。登入後，網頁版 SDK 把 token 存在這個鍵。
+- 欄位：值是 JSON。refresh token 在 `context.refreshToken`。token 的種類在 `context.accessTokenType`。
+- 只複製 `context.refreshToken`。不要複製 `context` 的其他欄位或整個 JSON。
+- 不要用 `DTCI-DISNEYPLUS.WEB-PROD.token` 這個鍵。服務不接受這個鍵的 refresh token。
 
 用 Console 複製（建議）：
 
@@ -244,7 +244,7 @@ token 的位置：
 5. 輸入下面這行，按 Enter。值直接進剪貼簿，畫面不顯示值。
 
    ```
-   (()=>{const v=JSON.parse(localStorage.getItem("DTCI-DISNEYPLUS.WEB-PROD.token"));copy(v.refresh_token);return v.access_token_type})()
+   (()=>{const v=JSON.parse(localStorage.getItem("__bam_sdk_access--disney-svod-3d9324fc_prod"));copy(v.context.refreshToken);return v.context.accessTokenType})()
    ```
 
    - 畫面顯示 `"Account"` 時，值已經在剪貼簿。接著做第 6 步。
@@ -260,10 +260,10 @@ token 的位置：
 
 1. 照上面第 1～3 步。
 2. 切到「Application」分頁。
-3. 在左邊展開「Storage」>「Local storage」，點 `https://www.disneyplus.com`。找 `DTCI-DISNEYPLUS.WEB-PROD.token` 這個鍵。
+3. 在左邊展開「Storage」>「Local storage」，點 `https://www.disneyplus.com`。找 `__bam_sdk_access--disney-svod-3d9324fc_prod` 這個鍵。
 4. 點這個鍵。下方顯示 JSON 的樹狀結構。
-5. 確認 `access_token_type` 是 `Account`。是 `Device` 時，網頁版還沒有登入。回到第 1 步。
-6. 在 `refresh_token` 的值上按右鍵，選「Copy value」。
+5. 展開 `context`。確認 `accessTokenType` 是 `Account`。是 `Device` 時，網頁版還沒有登入。回到第 1 步。
+6. 在 `context` 下的 `refreshToken` 的值上按右鍵，選「Copy value」。
 7. 照上面第 6～9 步。
 
 程式對輸入的處理：

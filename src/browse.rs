@@ -177,7 +177,7 @@ impl FakeSource {
                     .into_iter()
                     .flatten()
                     .map(|e| Episode {
-                        id: ju64(e, "id").unwrap_or(0),
+                        id: ju64(e, "id").unwrap_or(0).to_string(),
                         season: number,
                         number: ju32(e, "number").unwrap_or(0),
                         title: jstr(e, "title"),
@@ -187,11 +187,11 @@ impl FakeSource {
                         still: None,
                     })
                     .collect();
-                let season = Season { id: ju64(s, "id").unwrap_or(0), number, short_name: jstr(s, "short_name"), episode_count: eps.len() as u32 };
+                let season = Season { id: ju64(s, "id").unwrap_or(0).to_string(), number, short_name: jstr(s, "short_name"), episode_count: eps.len() as u32 };
                 seasons.push((season, eps));
             }
             let details = Details {
-                id,
+                id: id.to_string(),
                 kind,
                 title: title.clone(),
                 synopsis: jstr(t, "synopsis"),
@@ -206,7 +206,7 @@ impl FakeSource {
                 track_id: None,
                 backdrop: img(t, "backdrop", 1920, 1080),
             };
-            let item = TitleRef { id, kind, title, poster: img(t, "poster", 665, 375), runtime_s, bookmark_s: None };
+            let item = TitleRef { id: id.to_string(), kind, title, poster: img(t, "poster", 665, 375), runtime_s, bookmark_s: None };
             order.push(id);
             titles.insert(id, FakeTitle { item, details, seasons });
         }
@@ -307,8 +307,7 @@ impl Source for FakeSource {
 
     fn episodes(&self, season_id: &str, from: u32) -> Res<Page<Episode>> {
         self.gate("episodes")?;
-        let season_id = crate::service::netflix_id(season_id);
-        let eps = self.titles.values().flat_map(|t| &t.seasons).find(|(s, _)| Some(s.id) == season_id).map(|(_, e)| e.as_slice()).unwrap_or(&[]);
+        let eps = self.titles.values().flat_map(|t| &t.seasons).find(|(s, _)| s.id == season_id).map(|(_, e)| e.as_slice()).unwrap_or(&[]);
         Ok(Self::page(eps, from, PAGE as usize))
     }
 
@@ -353,8 +352,8 @@ pub struct Service {
 pub type Services = BTreeMap<ServiceId, Service>;
 
 /// The key of catalog id `id` (a title or a season) of `service`.
-fn key(service: ServiceId, id: u64) -> TitleKey {
-    TitleKey::new(service, id.to_string())
+fn key(service: ServiceId, id: &str) -> TitleKey {
+    TitleKey::new(service, id)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -891,7 +890,7 @@ impl Model {
 
     fn episodes_done(&mut self, season: TitleKey, from: u32, r: Res<Page<Episode>>, now: Instant) {
         let Some(d) = self.details.as_mut() else { return };
-        if d.seasons.get(d.season).map(|s| key(d.key.service, s.id)).as_ref() != Some(&season) {
+        if d.seasons.get(d.season).map(|s| key(d.key.service, &s.id)).as_ref() != Some(&season) {
             return;
         }
         match r {
@@ -1070,7 +1069,7 @@ impl Model {
                 self.log(now, "play: no episode to play yet");
                 return;
             };
-            let id = key(d.key.service, e.id);
+            let id = key(d.key.service, &e.id);
             if d.ep_focus != i {
                 d.ep_focus = i;
                 self.log(now, format!("focus page=details episode={i}"));
@@ -1099,7 +1098,7 @@ impl Model {
             let runtime = data.and_then(|x| x.runtime_s).or(d.item.runtime_s);
             playreport::start_position_s(bookmark, data.and_then(|x| x.credits_offset_s), runtime)
         } else {
-            let e = d.episodes.iter().find(|e| key(d.key.service, e.id) == req.id);
+            let e = d.episodes.iter().find(|e| key(d.key.service, &e.id) == req.id);
             playreport::start_position_s(e.and_then(|e| e.bookmark_s), e.and_then(|e| e.credits_offset_s), e.and_then(|e| e.runtime_s))
         };
         t
@@ -1120,7 +1119,7 @@ impl Model {
     pub fn open_details(&mut self, service: ServiceId, t: TitleRef, now: Instant) {
         self.bump(Slot::Details);
         self.bump(Slot::Episodes);
-        let id = key(service, t.id);
+        let id = key(service, &t.id);
         let show = t.kind == Kind::Show;
         self.details = Some(DetailsState {
             key: id.clone(),
@@ -1149,7 +1148,7 @@ impl Model {
     pub fn select_season(&mut self, i: usize, now: Instant) {
         let Some(d) = self.details.as_mut() else { return };
         let Some(s) = d.seasons.get(i) else { return };
-        let (id, number) = (key(d.key.service, s.id), s.number);
+        let (id, number) = (key(d.key.service, &s.id), s.number);
         d.season = i;
         d.episodes.clear();
         d.ep_load = Some(Load::Loading);
@@ -1699,10 +1698,16 @@ struct Art {
     was_loading: usize,
 }
 
+/// Poster cache id of a title: the Netflix id; for an id that is not one, an FNV-1a hash of it.
+/// The poster cache key gets the service in M1 (TD-MULTISRC review note N1).
+fn poster_id(id: &str) -> u64 {
+    crate::service::netflix_id(id).unwrap_or_else(|| id.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)))
+}
+
 impl Art {
     /// The texture for `img` of title `id`, if it is ready; queues the download otherwise.
-    fn texture(&mut self, ctx: &egui::Context, id: u64, img: &Image) -> Option<egui::TextureId> {
-        let key = poster::Key { video_id: id, width: img.width, height: img.height };
+    fn texture(&mut self, ctx: &egui::Context, id: &str, img: &Image) -> Option<egui::TextureId> {
+        let key = poster::Key { video_id: poster_id(id), width: img.width, height: img.height };
         self.shown += 1;
         if let Some((t, used)) = self.tex.get_mut(&key) {
             *used = self.frame;
@@ -2294,7 +2299,7 @@ impl App {
 
     fn tile(art: &mut Art, ui: &mut egui::Ui, clip: Rect, r: Rect, t: &TitleRef, focused: bool, id: egui::Id) -> egui::Response {
         let p = ui.painter_at(clip);
-        let tex = t.poster.as_ref().and_then(|img| art.texture(ui.ctx(), t.id, img));
+        let tex = t.poster.as_ref().and_then(|img| art.texture(ui.ctx(), &t.id, img));
         match tex {
             Some(tex) => p.image(tex, r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE),
             None => p.rect_filled(r, 4.0, TILE_BG),
@@ -2376,7 +2381,7 @@ impl App {
         }
         let p = ui.painter_at(area);
         if let Some(bd) = d.data.as_ref().and_then(|x| x.backdrop.as_ref())
-            && let Some(tex) = self.art.texture(ui.ctx(), d.item.id, bd)
+            && let Some(tex) = self.art.texture(ui.ctx(), &d.item.id, bd)
         {
             // Cover the area, keep 16:9, dimmed so the text stays readable.
             let w = area.width().max(area.height() * 16.0 / 9.0);
@@ -2800,8 +2805,8 @@ mod tests {
         }
     }
 
-    fn play_req(id: u64, title: u64) -> PlayReq {
-        PlayReq { id: TitleKey::netflix(id), title: TitleKey::netflix(title) }
+    fn play_req(id: &str, title: &str) -> PlayReq {
+        PlayReq { id: TitleKey::new(ServiceId::Netflix, id), title: TitleKey::new(ServiceId::Netflix, title) }
     }
 
     /// A `Sources` with `src` as the only (Netflix) source.
@@ -2813,7 +2818,7 @@ mod tests {
     fn start_flag_failed_start() {
         let (mut app, tx) = start_app();
         assert!(!starting(&app));
-        app.start_play(play_req(7, 7), Instant::now());
+        app.start_play(play_req("7", "7"), Instant::now());
         assert!(matches!(app.mode, Mode::Starting(_)));
         assert!(starting(&app), "set while the start runs");
         tx.send(()).unwrap();
@@ -2826,7 +2831,7 @@ mod tests {
     fn start_flag_cancel_then_join() {
         // Esc or Ctrl-C (`check_interrupt`): cancel, then join the start thread.
         let (mut app, tx) = start_app();
-        app.start_play(play_req(7, 7), Instant::now());
+        app.start_play(play_req("7", "7"), Instant::now());
         app.cancel_start("Ctrl-C", Instant::now());
         assert!(matches!(app.mode, Mode::Browse));
         assert!(starting(&app), "the cancelled start thread may still hold a license");
@@ -2839,15 +2844,15 @@ mod tests {
     fn start_flag_waiting_then_start() {
         // A new start while a cancelled one runs: "準備播放…" (Waiting), then the start.
         let (mut app, tx) = start_app();
-        app.start_play(play_req(7, 7), Instant::now());
+        app.start_play(play_req("7", "7"), Instant::now());
         app.cancel_start("Esc", Instant::now());
-        app.start_play(play_req(7, 7), Instant::now());
+        app.start_play(play_req("7", "7"), Instant::now());
         assert!(matches!(app.mode, Mode::Waiting(_)));
         assert!(starting(&app));
         // Cancel of the waiting start: the old thread is still there.
         app.cancel_start("Esc", Instant::now());
         assert!(starting(&app));
-        app.start_play(play_req(7, 7), Instant::now());
+        app.start_play(play_req("7", "7"), Instant::now());
         assert!(matches!(app.mode, Mode::Waiting(_)));
         tx.send(()).unwrap();
         tx.send(()).unwrap();
@@ -2859,7 +2864,7 @@ mod tests {
     #[test]
     fn start_flag_pending_done() {
         let (mut app, tx) = start_app();
-        app.start_play(play_req(7, 7), Instant::now());
+        app.start_play(play_req("7", "7"), Instant::now());
         app.cancel_start("Esc", Instant::now());
         assert!(!app.pending_done());
         assert!(starting(&app));
@@ -2897,11 +2902,11 @@ mod tests {
         let RowOutcome::Page(p) = next else { panic!("not a page") };
         assert_eq!(p.items.len(), PAGE as usize);
         let show = h.rows.iter().flat_map(|r| &r.items).find(|t| t.kind == Kind::Show).unwrap();
-        let d = f.details(&show.id.to_string()).unwrap();
+        let d = f.details(&show.id).unwrap();
         assert!(!d.synopsis.is_empty() && d.year.is_some() && d.maturity.is_some());
-        let s = f.seasons(&show.id.to_string()).unwrap();
+        let s = f.seasons(&show.id).unwrap();
         assert!(s.len() >= 2);
-        let e = f.episodes(&s[1].id.to_string(), 0).unwrap();
+        let e = f.episodes(&s[1].id, 0).unwrap();
         assert_eq!(e.items.len() as u32, s[1].episode_count);
         assert!(e.items.iter().all(|e| e.season == s[1].number && e.runtime_s.is_some()));
         assert!(f.search("zzqqxx123", 0).unwrap().items.is_empty());
@@ -2911,6 +2916,15 @@ mod tests {
         assert_eq!(cw.context, "continueWatching");
         let poster = h.rows[0].items[0].poster.as_ref().unwrap();
         assert!(Path::new(&poster.url).is_file(), "poster file {}", poster.url);
+    }
+
+    /// Netflix ids keep their poster cache id; other ids get a stable hash (N2).
+    #[test]
+    fn poster_ids() {
+        assert_eq!(poster_id("81014"), 81014);
+        assert_eq!(poster_id("entity-a"), poster_id("entity-a"));
+        assert_ne!(poster_id("entity-a"), poster_id("entity-b"));
+        assert_ne!(poster_id("007"), 7);
     }
 
     #[test]
@@ -2935,7 +2949,7 @@ mod tests {
         let raw: Value = serde_json::from_str(&std::fs::read_to_string(fixtures().join("home.json")).unwrap()).unwrap();
         let prog = &raw["rows"][0]["progress"];
         for (i, t) in cw.items.iter().enumerate() {
-            let p = prog[t.id.to_string()].as_array().unwrap();
+            let p = prog[t.id.as_str()].as_array().unwrap();
             let want = p[0].as_f64().unwrap() / p[1].as_f64().unwrap();
             let got = progress(t).unwrap() as f64;
             assert!((got - want).abs() < 1e-4, "item {i}: {got} vs {want}");
@@ -3333,9 +3347,10 @@ mod tests {
         m.click_home(0, 3, t);
         settle(&mut m, &f, t);
         let d = m.details.as_ref().unwrap();
-        let (id, item_bm) = (d.item.id, d.item.bookmark_s);
+        let (id, item_bm) = (d.item.id.clone(), d.item.bookmark_s);
         assert_eq!((d.item.kind, item_bm), (Kind::Movie, Some(1140)));
-        let req = play_req(id, id);
+        let req = play_req(&id, &id);
+        let id: u64 = id.parse().unwrap();
         assert_eq!(m.play_title(&req), playreport::Title { video_id: id, start_s: 1140, ..Default::default() });
         // The details bookmark wins; at or after the credits: from 0.
         let data = m.details.as_mut().unwrap().data.as_mut().unwrap();
@@ -3354,25 +3369,25 @@ mod tests {
         settle(&mut m, &f, t);
         let show = m.details.as_ref().unwrap();
         assert_eq!(show.item.kind, Kind::Show);
-        let (sid, eid) = (show.item.id, show.episodes[0].id);
+        let (sid, eid) = (show.item.id.clone(), show.episodes[0].id.clone());
         // Fixture: season 1 episode 1 has a bookmark of 60 s; episode 2 has none.
-        assert_eq!(m.play_title(&play_req(eid, sid)).start_s, 60);
-        let e2 = m.details.as_ref().unwrap().episodes[1].id;
-        assert_eq!(m.play_title(&play_req(e2, sid)).start_s, 0);
+        assert_eq!(m.play_title(&play_req(&eid, &sid)).start_s, 60);
+        let e2 = m.details.as_ref().unwrap().episodes[1].id.clone();
+        assert_eq!(m.play_title(&play_req(&e2, &sid)).start_s, 0);
         m.details.as_mut().unwrap().episodes[0].bookmark_s = Some(30);
-        assert_eq!(m.play_title(&play_req(eid, sid)).start_s, 30);
+        assert_eq!(m.play_title(&play_req(&eid, &sid)).start_s, 30);
         // Episodes use the watched rule too (B4-FIX N5): runtime 3000, credits 2900: watched at 2850.
         let ep = &mut m.details.as_mut().unwrap().episodes[0];
         (ep.runtime_s, ep.credits_offset_s, ep.bookmark_s) = (Some(3000), Some(2900), Some(2849));
-        assert_eq!(m.play_title(&play_req(eid, sid)).start_s, 2849);
+        assert_eq!(m.play_title(&play_req(&eid, &sid)).start_s, 2849);
         m.details.as_mut().unwrap().episodes[0].bookmark_s = Some(2850);
-        assert_eq!(m.play_title(&play_req(eid, sid)).start_s, 0);
+        assert_eq!(m.play_title(&play_req(&eid, &sid)).start_s, 0);
         // No credits: watched at 90 % of the runtime (2700).
         let ep = &mut m.details.as_mut().unwrap().episodes[0];
         (ep.credits_offset_s, ep.bookmark_s) = (None, Some(2700));
-        assert_eq!(m.play_title(&play_req(eid, sid)).start_s, 0);
+        assert_eq!(m.play_title(&play_req(&eid, &sid)).start_s, 0);
         m.details.as_mut().unwrap().episodes[0].bookmark_s = Some(2699);
-        assert_eq!(m.play_title(&play_req(eid, sid)).start_s, 2699);
+        assert_eq!(m.play_title(&play_req(&eid, &sid)).start_s, 2699);
     }
 
     /// Enter on the details page asks to play: the movie, or the focused episode.
@@ -3383,14 +3398,14 @@ mod tests {
         let (ri, ci) = (1, 0);
         m.click_home(ri, ci, t);
         settle(&mut m, &f, t);
-        let movie = m.details.as_ref().unwrap().item.id;
+        let movie = m.details.as_ref().unwrap().item.id.clone();
         assert_eq!(m.details.as_ref().unwrap().item.kind, Kind::Movie);
         m.enter(t);
-        assert_eq!(m.play.take(), Some(play_req(movie, movie)));
+        assert_eq!(m.play.take(), Some(play_req(&movie, &movie)));
         m.back(t);
         // A show: episode 2 of season 2.
         m.click_home(0, 0, t);
-        let show = m.details.as_ref().unwrap().item.id;
+        let show = m.details.as_ref().unwrap().item.id.clone();
         m.enter(t);
         assert_eq!(m.play, None, "no episodes yet");
         settle(&mut m, &f, t);
@@ -3398,27 +3413,27 @@ mod tests {
         settle(&mut m, &f, t);
         m.move_focus(Dir::Down, t);
         m.move_focus(Dir::Down, t);
-        let ep = m.details.as_ref().unwrap().episodes[2].id;
+        let ep = m.details.as_ref().unwrap().episodes[2].id.clone();
         m.enter(t);
-        assert_eq!(m.play.take(), Some(play_req(ep, show)));
+        assert_eq!(m.play.take(), Some(play_req(&ep, &show)));
         // Back from the playback: same page, season and episode; the details are read again.
         m.after_play(t);
         let d = m.details.as_ref().unwrap();
         assert_eq!((m.page(), d.season, d.ep_focus), (PageKind::Details, 1, 2));
-        assert!(m.out.iter().any(|(j, _)| *j == Job::Details(TitleKey::netflix(show))));
+        assert!(m.out.iter().any(|(j, _)| *j == Job::Details(TitleKey::new(ServiceId::Netflix, show.as_str()))));
         settle(&mut m, &f, t);
         assert!(m.logs.last().unwrap().contains("page=details ready"));
         // A click on an episode focuses and plays it.
         m.request_play(Some(4), t);
         assert_eq!(m.details.as_ref().unwrap().ep_focus, 4);
-        assert_eq!(m.play.map(|p| p.id), Some(TitleKey::netflix(m.details.as_ref().unwrap().episodes[4].id)));
+        assert_eq!(m.play.map(|p| p.id), Some(TitleKey::new(ServiceId::Netflix, m.details.as_ref().unwrap().episodes[4].id.as_str())));
     }
 
     /// Playback start states: done, cancelled before the result, cancelled after it.
     #[test]
     fn starter_cancel_states() {
         use std::sync::mpsc::sync_channel;
-        let req = play_req(1, 1);
+        let req = play_req("1", "1");
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
         let wait = |s: &mut Starter<u32>| {
             let t0 = Instant::now();
@@ -3510,7 +3525,7 @@ mod tests {
     /// one starts; releases: 0 for the E123 attempt, 1 at the end of the good one.
     #[test]
     fn retry_finishes_old_engine_before_new_start() {
-        let req = play_req(1, 1);
+        let req = play_req("1", "1");
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
         let log = Arc::new(Mutex::new(Vec::new()));
         let first = fake_start(1, &log).unwrap();
@@ -3528,7 +3543,7 @@ mod tests {
     #[test]
     fn retry_cancel_leaks_nothing() {
         use std::sync::mpsc::sync_channel;
-        let req = play_req(1, 1);
+        let req = play_req("1", "1");
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
         let count = |log: &Arc<Mutex<Vec<String>>>, p: &str| log.lock().unwrap().iter().filter(|x| x.starts_with(p)).count();
         // Cancelled before the work ran: the old engine is still finished, nothing new starts.

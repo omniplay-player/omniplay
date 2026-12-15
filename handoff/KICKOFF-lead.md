@@ -1655,3 +1655,17 @@ lead 決定：
    - 只封鎖 2 個網址（`/instream/ad_status.js`、`/pagead/id`），不封鎖整個主機。
    - 判定方式加 1 條：`pings` 的請求都有送出。
    - 文件由 Y-PLAY 拆任務時一起修改。在那之前，qa 照本決定的步驟做 T6。
+
+### lead 決定 85：swe 上限降為 2 個（使用者要求，2026-12-15）
+
+1. swe 同時最多 2 個。決定 82 的 4 條線保留，排序照 pm 的 backlog，同一時間只有 2 條線有 swe。
+2. 目前 4 個 swe 中，保留 2 個最接近合併的 0.4.0 任務：
+   - swe-109：TD-DSN-PLAY-NITS（PR #204，只差合併 main 後的修正）。
+   - swe-115：P2（PR #209，只差 F3）。
+3. 暫停 2 個：
+   - swe-117：M5（PR #208，要合併 main 並接上 `set_profile_id()`）。
+   - swe-118：TD-DSN-KIDS（issue #207，剛開始）。
+   - 做法：swe 停在可以 build 的狀態，commit 到自己的分支，不開新的 PR。
+   - swe 在 issue 留言寫出進度與下一步，然後結束這一輪。lead 用 `tools/agent_close.py` 關 tab，worktree 與分支保留。
+4. 恢復順序：有名額時先恢復 M5，再恢復 TD-DSN-KIDS，再派 TD-NF-PRF-STALE。恢復時用 `handoff/closed-agents.md` 的 session id 接續。
+5. AGENTS.md 的「swe 同時最多 4 個」由 coordinator 改成 2 個。

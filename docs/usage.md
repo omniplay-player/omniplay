@@ -544,7 +544,7 @@ NFVIEW_INJECT_NET_ERR=0:60:catalog.disney tools/headless.sh ./target/release/omn
 
 ### 4.9 設定檔
 
-有設定檔的服務（目前是 Netflix）在瀏覽視窗選擇與切換設定檔。Disney+ 還沒有設定檔功能，沒有選單，也沒有切換入口。
+Netflix 與 Disney+ 都有設定檔。在瀏覽視窗選擇與切換設定檔。`--fake` 的 Disney+ 假目錄沒有設定檔，所以沒有選單，也沒有切換入口。
 
 #### 第一次開啟
 
@@ -554,7 +554,8 @@ NFVIEW_INJECT_NET_ERR=0:60:catalog.disney tools/headless.sh ./target/release/omn
 4. 用方向鍵移到設定檔，按 `Enter`。也可以用滑鼠點選。
 5. 選完後，程式載入這個服務的分區。其他服務的分區不等這個選單。
 
-- 2 個服務都要選擇時，程式依分區順序各顯示 1 次選單。
+- 2 個服務都要選擇時，程式依分區順序各顯示 1 次選單：先 Netflix，再 Disney+。清單回來的先後不影響順序。
+- 1 個服務的設定檔清單 30 秒沒有回應時，程式用工作階段目前的設定檔載入這個分區。之後顯示下一個服務的選單。
 - 第一次的選單不能用 `Esc` 關閉。
 - 程式把選定的設定檔 id 寫進服務設定檔 `services.json` 的 `profile` 欄位。檔案位置是 `~/.config/omniplay/services.json`，遵守 `XDG_CONFIG_HOME`。檔案只有 id，沒有名稱與 PIN。
 - 下次開啟時，程式直接使用記住的設定檔，不顯示選單。記住的設定檔有 PIN 時，選單開啟這個設定檔的 PIN 輸入框。

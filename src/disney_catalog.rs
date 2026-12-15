@@ -149,6 +149,9 @@ pub struct DisneyCatalog {
     /// Entity pages of the last `PAGE_TTL`. The lock is held during the request, so a second
     /// caller of the same entity waits and takes the kept page.
     pages: Mutex<HashMap<String, (Instant, Value)>>,
+    /// Id of the logged-in profile, for the catalog cache path (M5). None until it is known
+    /// (`set_profile_id`): then no catalog cache is written.
+    profile: Mutex<Option<String>>,
 }
 
 impl DisneyCatalog {
@@ -159,7 +162,19 @@ impl DisneyCatalog {
     }
 
     fn with_parts(endpoints: HashMap<String, String>, session: Session, token: Box<dyn AccessToken>, http: Box<dyn Http>, log: Log, retry: Vec<Duration>) -> Self {
-        DisneyCatalog { endpoints, session, token, http, log, retry, generation: AtomicU64::new(0), pages: Mutex::new(HashMap::new()) }
+        DisneyCatalog { endpoints, session, token, http, log, retry, generation: AtomicU64::new(0), pages: Mutex::new(HashMap::new()), profile: Mutex::new(None) }
+    }
+
+    /// The logged-in profile (M5): the catalog cache goes to its directory from now on.
+    pub fn set_profile_id(&self, id: &str) {
+        *self.profile.lock().unwrap_or_else(|e| e.into_inner()) = Some(id.to_string());
+    }
+
+    /// The catalog cache directory of the logged-in profile (`catalog::cache_dir`). None: the
+    /// profile id is not known.
+    pub fn cache_dir(&self) -> Option<std::path::PathBuf> {
+        let g = self.profile.lock().unwrap_or_else(|e| e.into_inner());
+        g.as_deref().map(|id| catalog::cache_dir(&catalog::cache_base(), crate::service::ServiceId::Disney, id))
     }
 
     /// The URL of endpoint `name`: template parameters `{x}` from the session and `args`, then
@@ -268,7 +283,9 @@ impl Source for DisneyCatalog {
             let context = if style.contains("continue_watching") { "continueWatching".to_string() } else { style.clone() };
             out.push(Row { rank, id: RowId { generation, list_id: id.to_string() }, context, name: name_of(c), length, items: p.items });
         }
-        Ok(Home { generation, rows: out })
+        let home = Home { generation, rows: out };
+        crate::catalog_cache::store(self.cache_dir(), crate::service::ServiceId::Disney, &home);
+        Ok(home)
     }
 
     /// `getSet` with `offset = from`. Set ids do not expire, so this is never `Refreshed`.

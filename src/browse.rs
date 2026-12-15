@@ -1105,6 +1105,22 @@ impl Model {
         t
     }
 
+    /// Control bar text of `req` (REQ-UX-020): the details page's title, and for an episode
+    /// its season, number and name from the episode list. Data already loaded only.
+    pub fn bar_title(&self, req: &PlayReq) -> ui::BarTitle {
+        let Some(d) = self.details.as_ref() else { return ui::BarTitle::default() };
+        let name = d.data.as_ref().map_or(&d.item.title, |x| &x.title);
+        let mut t = ui::BarTitle::movie(name.clone());
+        if req.id != req.title
+            && let Some(e) = d.episodes.iter().find(|e| key(d.key.service, e.id) == req.id)
+        {
+            t.season = Some(e.season);
+            t.episode = Some(e.number);
+            t.episode_title = Some(e.title.clone());
+        }
+        t
+    }
+
     /// Back on the details page after a playback (or a cancelled or failed start): read the
     /// details again (the cache was cleared by `Source::after_play`). Page, season and focus
     /// stay as they were.
@@ -1464,11 +1480,12 @@ fn log_at(t0: Instant, msg: impl AsRef<str>) {
 /// for the license). Stops between the steps when cancelled.
 /// Then seeks to the start position (REQ-BRW-023). A new `PlayReport` for each start (no
 /// state of an earlier playback); finished here when no engine starts.
-fn start_work(opener: Opener, key: TitleKey, title: playreport::Title, t0: Instant) -> impl FnOnce(&AtomicBool) -> StartResult<Started> + Send + 'static {
+fn start_work(opener: Opener, key: TitleKey, title: playreport::Title, bar: ui::BarTitle, t0: Instant) -> impl FnOnce(&AtomicBool) -> StartResult<Started> + Send + 'static {
     move |cancelled| {
         let id = &key.id;
         let start_s = title.start_s;
-        let opened = opener(&key).map_err(|e| e.to_string())?;
+        let mut opened = opener(&key).map_err(|e| e.to_string())?;
+        opened.cfg.bar_title = bar;
         let report = PlayReport::new(opened.link, title);
         if cancelled.load(Ordering::SeqCst) {
             report.finish();
@@ -1947,7 +1964,7 @@ impl App {
     /// The start work of `req` with the opener of its service.
     fn start_work(&self, req: &PlayReq) -> Option<impl FnOnce(&AtomicBool) -> StartResult<Started> + Send + 'static> {
         let opener = self.services.get(&req.id.service)?.opener.clone();
-        Some(start_work(opener, req.id.clone(), self.model.play_title(req), self.t0))
+        Some(start_work(opener, req.id.clone(), self.model.play_title(req), self.model.bar_title(req), self.t0))
     }
 
     fn no_service(&mut self, req: PlayReq, now: Instant) {
@@ -3373,6 +3390,30 @@ mod tests {
         assert_eq!(m.play_title(&play_req(eid, sid)).start_s, 0);
         m.details.as_mut().unwrap().episodes[0].bookmark_s = Some(2699);
         assert_eq!(m.play_title(&play_req(eid, sid)).start_s, 2699);
+    }
+
+    /// Control bar text (REQ-UX-020): the movie's title; the show's title with the episode's
+    /// season, number and name.
+    #[test]
+    fn bar_title_from_details() {
+        let f = fake();
+        let (mut m, t) = ready_model(&f);
+        assert_eq!(m.bar_title(&play_req(1, 1)), ui::BarTitle::default());
+        m.click_home(0, 3, t);
+        settle(&mut m, &f, t);
+        let d = m.details.as_ref().unwrap();
+        let (id, name) = (d.item.id, d.data.as_ref().map_or(d.item.title.clone(), |x| x.title.clone()));
+        assert_eq!(m.bar_title(&play_req(id, id)), ui::BarTitle::movie(name));
+        m.back(t);
+        m.click_home(0, 0, t);
+        settle(&mut m, &f, t);
+        settle(&mut m, &f, t);
+        let show = m.details.as_ref().unwrap();
+        let e = show.episodes[1].clone();
+        let name = show.data.as_ref().map_or(show.item.title.clone(), |x| x.title.clone());
+        let b = m.bar_title(&play_req(e.id, show.item.id));
+        assert_eq!(b, ui::BarTitle { title: Some(name), season: Some(e.season), episode: Some(e.number), episode_title: Some(e.title) });
+        assert!(b.text().contains(&format!("第 {} 季第 {} 集", e.season, e.number)));
     }
 
     /// Enter on the details page asks to play: the movie, or the focused episode.

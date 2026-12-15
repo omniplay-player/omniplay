@@ -121,7 +121,10 @@ fn vulkan_probe() -> bool {
 pub fn init() {
     let mut set = |v: Option<&str>| {
         // SAFETY: `init` runs at the start of `main`, before any other thread exists, so no
-        // thread reads or writes the environment at the same time.
+        // thread reads or writes the environment at the same time. The second call (`None`,
+        // after a probe found no adapter) also relies on this: the probe loads Vulkan drivers,
+        // and the current drivers (RADV, NVIDIA) start no thread while the instance is created
+        // and its adapters are listed; the instance is dropped before this call.
         unsafe {
             match v {
                 Some(p) => std::env::set_var(SELECT, p),

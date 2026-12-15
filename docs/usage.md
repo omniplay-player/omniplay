@@ -149,6 +149,8 @@ gpu drivers=radeon reason=boot-vga-0x1002 vulkan=true
 
 `vulkan=false` 表示沒有可用的 Vulkan GPU。這時程式用 GL 畫圖。
 
+程式設定的 `VK_LOADER_DRIVERS_SELECT` 也傳給它啟動的其他程式。其他程式是 `omniplay` 時，那個程式的 log 是 `drivers=user`。
+
 要自己指定驅動時，啟動前設定下列任 1 個變數。有設定時，程式不改設定：
 
 | 環境變數 | 例子 |

@@ -27,6 +27,8 @@ pub const TIMEOUT: Duration = Duration::from_secs(30);
 pub const KILL_GRACE: Duration = Duration::from_secs(5);
 /// Largest stdout line accepted from the helper.
 const MAX_OUTPUT: u64 = 1 << 20;
+/// Longest helper stderr line forwarded to the log; the rest of the line is dropped.
+const MAX_LOG_LINE: usize = 4096;
 
 /// One browser cookie handed to the engine's ephemeral cookie store.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -162,9 +164,7 @@ pub fn fetch_with(cfg: &Config, cookies: &[Cookie], content_binding: &str) -> Re
     }
     if let Some(err) = child.stderr.take() {
         std::thread::spawn(move || {
-            for line in BufReader::new(err).lines().map_while(Result::ok) {
-                log(&format!("helper: {line}"));
-            }
+            forward_lines(BufReader::new(err), MAX_LOG_LINE, |line| log(&format!("helper: {line}")));
         });
     }
 
@@ -190,6 +190,32 @@ pub fn fetch_with(cfg: &Config, cookies: &[Cookie], content_binding: &str) -> Re
         Err(e) => log(&format!("{e}")),
     }
     res
+}
+
+/// Calls `f` for each line of `r`, keeping at most `max` bytes per line in memory.
+/// Longer lines are cut at `max` bytes; the rest up to the newline is skipped.
+fn forward_lines(mut r: impl BufRead, max: usize, mut f: impl FnMut(&str)) {
+    let mut line: Vec<u8> = Vec::new();
+    loop {
+        let (used, end) = match r.fill_buf() {
+            Ok([]) | Err(_) => break,
+            Ok(buf) => {
+                let nl = buf.iter().position(|&b| b == b'\n');
+                let part = &buf[..nl.unwrap_or(buf.len())];
+                let room = max.saturating_sub(line.len());
+                line.extend_from_slice(&part[..part.len().min(room)]);
+                (nl.map_or(buf.len(), |i| i + 1), nl.is_some())
+            }
+        };
+        r.consume(used);
+        if end {
+            f(&String::from_utf8_lossy(&line));
+            line.clear();
+        }
+    }
+    if !line.is_empty() {
+        f(&String::from_utf8_lossy(&line));
+    }
 }
 
 /// Polls until the child exits or `deadline` passes. Returns true if it exited.
@@ -423,6 +449,21 @@ mod tests {
     fn youtube_bg_spawn_failure() {
         let c = Config { program: PathBuf::from("/nonexistent/omniplay-ytbg"), log: capture, ..Config::default() };
         assert!(matches!(fetch_with(&c, &[], "x"), Err(Error::Spawn(_))));
+    }
+
+    #[test]
+    fn youtube_bg_stderr_lines_capped() {
+        let long = "x".repeat(10_000);
+        let input = format!("short\n{long}\nafter\ntail");
+        let mut got = Vec::new();
+        forward_lines(std::io::BufReader::with_capacity(64, input.as_bytes()), MAX_LOG_LINE, |l| {
+            got.push(l.to_string())
+        });
+        assert_eq!(got.len(), 4);
+        assert_eq!(got[0], "short");
+        assert_eq!(got[1].len(), MAX_LOG_LINE);
+        assert_eq!(got[2], "after");
+        assert_eq!(got[3], "tail");
     }
 
     #[test]

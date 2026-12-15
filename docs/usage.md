@@ -322,7 +322,7 @@ omniplay browse [--fake <dir>]
 
 2 種寫法的結果相同。不加參數時，程式用登入的帳號讀取目錄，開啟瀏覽視窗。瀏覽視窗有下列頁面：
 
-- 首頁：多排片名，例如繼續觀看與各分類。
+- 首頁：每個服務 1 個分區，每區有多排片名，例如繼續觀看與各分類。見 4.6 節。
 - 詳細頁：片名、簡介、年份、分級、「播放」按鈕。影集另有季與集的清單。
 - 搜尋頁：輸入片名（中文或英文），程式自動搜尋。
 
@@ -353,7 +353,9 @@ omniplay browse [--fake <dir>]
 
 ### 4.2 `--fake <dir>`
 
-`--fake <dir>` 從 `<dir>` 的 JSON 檔讀取假目錄，不連到服務。每部片都播公開測試內容 Sintel。這個模式不需要登入。
+`--fake <dir>` 從 `<dir>` 的 JSON 檔讀取假目錄，不連到服務。Netflix 分區的每部片都播公開測試內容 Sintel。這個模式不需要登入。
+
+`<dir>` 有 `disney-home.json` 時，首頁多 1 個 Disney+ 分區，不看登入資料。Disney+ 的假片名在 `disney-titles.json`，由 `gen-disney.py` 產生。`<dir>` 沒有 `disney-home.json` 時，首頁只有 Netflix 分區。
 
 假目錄的片名與單集可以有 `bookmark_s`、`credits_offset_s`、`runtime_s` 欄位，用來測試開始位置。repo 附的假目錄在 `tests/fixtures/browse`：
 
@@ -370,6 +372,9 @@ omniplay browse --fake tests/fixtures/browse
 | `--cache-dir <dir>` | 海報快取改存到 `<dir>` |
 | `--fake-delay-ms <n>` | 假目錄每次讀取前等 `<n>` 毫秒。必須和 `--fake` 一起用。 |
 | `--fake-fail <op>:<from_s>:<to_s>` | 在指定時段讓假目錄的讀取失敗。`<op>` 可用 `home`、`row`、`details`、`seasons`、`episodes`、`search`、`continue`、`all`。必須和 `--fake` 一起用，可以重複。 |
+
+- `--fake-delay-ms` 與 `--fake-fail` 只作用在 Netflix 的假目錄。
+- 開發測試用的環境變數 `NFVIEW_INJECT_NET_DELAY` 讓 1 個服務的目錄讀取變慢。見 4.6 節。
 
 ### 4.4 `omniplay catalog`
 
@@ -401,6 +406,32 @@ usage: omniplay catalog home [rows] [per_row] | details <id> | seasons <show_id>
 - 「還在觀看嗎」選「繼續播放」，程式播放下一集，計數從 0 重新開始。選「返回」，回到詳細頁。
 
 `--fake tests/fixtures/browse` 有一部測試影集「接力測試影集」（`titles-ux-next.json`）：2 季，每季 4 集，片尾位置都在第 20 秒。在搜尋頁輸入「接力」可以找到。
+
+### 4.6 首頁分區
+
+首頁依服務分區。規則如下：
+
+- 每個加入的服務有 1 個分區。分區順序固定：Netflix 在前，Disney+ 在後。
+- 分區標題是服務名稱的純文字：`Netflix`、`Disney+`。標題顏色和其他介面文字相同。沒有 logo、圖示或品牌配色。
+- Netflix 一定加入。Disney+ 在登入資料檔存在時加入（見 2.1 節）。程式只檢查檔案是否存在，不讀內容。
+- 每個分區各自載入。先載完的分區先顯示。還沒載完的分區顯示「載入中…」。
+- 1 個分區載入失敗時，只有這個分區顯示錯誤與「重試」按鈕。其他分區照常使用。
+- 同一部片在 2 個服務都有時，程式不合併。2 個分區各有 1 個片名。
+- 上方向鍵與下方向鍵在所有分區的排之間移動，可以跨過分區。
+- 搜尋頁目前只搜尋 Netflix。
+- Disney+ 的片名可以開詳細頁，看季與集。目前不能播放。按播放時，畫面顯示「這個來源的播放還沒有接上」，程式不送出播放請求。
+
+測試分區各自載入時，用環境變數 `NFVIEW_INJECT_NET_DELAY` 讓 1 個服務的目錄讀取變慢：
+
+```
+NFVIEW_INJECT_NET_DELAY=0:30:10000:catalog.disney tools/headless.sh ./target/release/omniplay browse --fake tests/fixtures/browse
+```
+
+- 格式是 `<開始秒數>:<持續秒數>:<毫秒>:<目標>`。秒數從程式啟動開始算。
+- `<目標>` 可用 `catalog.netflix` 或 `catalog.disney`。
+- 在這個時段內開始的讀取，先等指定的毫秒數，再送出。
+- 上面的例子讓 Disney+ 的讀取在前 30 秒內各等 10 秒。Netflix 分區先出現，Disney+ 分區約 10 秒後出現。
+- 格式錯誤時，程式印 1 行警告，不使用這個變數。
 
 ## 5. 字幕
 

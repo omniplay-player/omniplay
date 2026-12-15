@@ -16,6 +16,12 @@ pub fn disney_dir() -> std::path::PathBuf {
     crate::migrate::paths().config.join("disney")
 }
 
+/// Service settings file: `$XDG_CONFIG_HOME/omniplay/services.json` (P1, REQ-PRF-031).
+/// Read and written by `svcconfig`; directory 0700, file 0600.
+pub fn services_file() -> std::path::PathBuf {
+    crate::migrate::paths().config.join("services.json")
+}
+
 const PREFIXES: [&str; 2] = ["OMNIPLAY_", "NFVIEW_"];
 
 /// The variable used for `name` and its value: `OMNIPLAY_<name>`, else `NFVIEW_<name>`.

@@ -31,6 +31,7 @@ pub mod seek_index;
 pub mod service;
 pub mod subs;
 pub mod subs_render;
+pub mod svcconfig;
 pub mod testcontent;
 pub mod ui;
 pub mod userenv;

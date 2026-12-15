@@ -1,0 +1,2 @@
+{"data": {"switchProfile": {"account": {"activeProfile": {"id": "FAKEPRF-D-0002"}}}},
+ "extensions": {"sdk": {"token": {"accessToken": "FAKE-SWITCH-ACCESS-D2", "refreshToken": "FAKE-SWITCH-REFRESH-D2", "accessTokenType": "Account", "expiresIn": 14400}}}}

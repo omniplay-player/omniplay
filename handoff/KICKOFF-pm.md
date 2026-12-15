@@ -199,3 +199,14 @@ v0.2.0 不做「重試」按鈕。需求拆成 2 條，按鈕另開任務 G7-RET
 - 等 `lowload=1` 超過 2 小時時，pm 用 `lowload=0` 的結果判定。報告要寫出等待的時間。
 - PSS 與記憶體的結果不看 `lowload`，照常判定。
 - 改前與改後的比較，2 次的 `lowload` 要相同。不同時，pm 等 qa 重量。
+
+### pm 排序照 lead 決定 82：4 條 swe 線（使用者要求，2026-12-15）
+
+- 4 個 swe 名額分成 4 條線。每條線的派工順序如下。
+- Netflix 線：P1 → P2 → G6-SEEK-NFLOW。
+- YouTube 線：Y-JSC → Y-SABR → Y-BGPROTO。版本都是 0.5.0。
+- Disney+ 線：DEF-DSN-DEEPLINK → TD-DSN-PLAY-NITS → D1-PROFILE。D1-PROFILE 要等 P1。
+- 多服務線：M3 → M2 → M5 → M6。
+- 某條線沒有可派的任務時，名額先給其他線的下一個任務。那條線有任務時，優先拿回名額。
+- 新登錄的任務，pm 註明屬於哪一條線。
+

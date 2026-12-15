@@ -1591,3 +1591,35 @@ lead 決定：
 3. PSS 與記憶體：負載不影響記憶體用量。`lowload=0` 時照常採用，報告寫出 `lowload=0` 與 `load_max`。
 4. 改前與改後的比較（例如 TD-BAR-REDRAW 的 CPU 比較）：2 次量測的 `lowload` 要相同。不同時，在同樣的條件下重量。
 5. 第 1、2 點要重跑時，等待 `lowload=1` 超過 2 小時就不再等待。用 `lowload=0` 的結果判定，報告寫出等待的時間與 `load_max`。
+
+### lead 決定 80：`--from-browser` 改用網頁版 identity 的 token（issue #166，2026-12-15）
+
+背景：triage 報告 `docs/triage/DEF-DSN-LOGIN.md` 8.7（731bf1b）。網頁版登入後，首頁把 token 換成 identity SDK 的 token，存在 localStorage 的 `DTCI-DISNEYPLUS.WEB-PROD.token`。使用者第 2 次實測（34f23e6）：用這個鍵的 `refresh_token` 送 BAM 的 `refreshToken`，回 `token.service.invalid.grant`。BAM 不接受 identity 的 refresh token。
+
+1. 輸入改成 `DTCI-DISNEYPLUS.WEB-PROD.token` 的整個 JSON 值。這一點修改決定 78 的「只帶入 refresh token」與「`{` 開頭時拒絕」。
+2. omniplay 只取 `access_token`、`refresh_token`、`expires_in`、`refresh_expires_in`、`access_token_type`、`region`。其他欄位（例如 `id_token`）不存、不印。`access_token_type` 不是 `Account` 時不送請求，判定「瀏覽器還沒有登入」。
+3. 換新：`POST https://login.disney.com/token`，form 內容 `grant_type=refresh_token`、`client_id=DTCI-DISNEYPLUS.WEB`、`refresh_token`。header 有 `Authorization: Bearer <access token>` 與 `X-Disney-Identity-Operation: refreshToken`。不加裝置 token 的 header。User-Agent 照舊。這是網頁用戶端的公開協定，在決定 56 的範圍內。
+4. 換新成功後，用新的 access token 送 1 次現有的帳號檢查請求（唯讀）。BAM 接受才存檔。存檔照 REQ-DSN-030（目錄 0700、檔案 0600），並記下來源 `identity`。
+5. 來源是 `identity` 的登入資料，之後的換新都走第 3 點的請求：access token 到期前 60 秒內，或 BAM 回 401 時。密碼登入的登入資料照舊走 BAM。
+6. 實測失敗時（例如 `/token` 要求裝置 token），只回報狀態碼與錯誤碼，lead 再決定。不偽造裝置資料。
+
+### lead 決定 81：撤回決定 80（issue #166、#180，2026-12-15）
+
+背景：使用者第 3 次實測 `--from-browser`（34f23e6）成功。貼上的值從 localStorage 複製（第 3 版步驟：`DTCI-DISNEYPLUS.WEB-PROD.token` 的 `refresh_token`）。BAM 的 `refreshToken` 接受 identity 的 refresh token。第 2 次的 `invalid_grant` 推定是 refresh token 已經輪替：複製之後，網頁版自己換新 1 次，舊值失效。
+
+1. 撤回決定 80。輸入照決定 78：只貼 refresh token 的值，`{` 開頭時拒絕。換新照舊走 BAM。
+2. D1-LOGIN-IDENTITY（issue #180）改成只改文件：`docs/usage.md` 2.1 節。
+   - 複製的位置：localStorage 的 `DTCI-DISNEYPLUS.WEB-PROD.token`，欄位 `refresh_token`。Console 指令照第 3 版（回傳 `access_token_type`，是 `Account` 才貼上）。
+   - 複製後馬上貼上。複製後不要重新整理或繼續使用網頁版，以免 token 輪替。
+   - 貼上成功後關閉無痕視窗，不要按登出。
+   - 失敗訊息有 `invalid_grant` 時，回網頁版重新整理，再複製 1 次。
+3. sa 把 REQ-DSN-032、033 改回決定 78 的輸入格式，加上第 2 點的操作要求。
+
+### lead 決定 82：Netflix 與 YouTube 各有專用的 swe（使用者要求，2026-12-15）
+
+1. swe 上限仍是 4 個。4 個名額分成 4 條線：Netflix、YouTube、Disney+、多服務共用（選片畫面、搜尋、設定檔畫面）。
+2. Netflix 線：目前是 swe-101（P1，設定檔的 catalog 與 MSL）。P1 完成後依序派 P2、G6-SEEK-NFLOW。
+3. YouTube 線：派 Y-JSC（swe-107），之後依 pm 排序派 Y-SABR、Y-BGPROTO。YouTube 的任務版本仍是 0.5.0，不列進 0.4.0。0.4.0 切線前，platform 照規則等切線再合併。
+4. Disney+ 線：目前是 swe-106（DEF-DSN-DEEPLINK），之後派 TD-DSN-PLAY-NITS、D1-PROFILE。
+5. 多服務線：目前是 swe-104（M3），之後派 M2、M5、M6。
+6. 某條線暫時沒有可派的任務時，名額先給其他線的下一個任務。那條線有任務時優先拿回名額。

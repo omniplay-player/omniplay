@@ -44,8 +44,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 // ---------------------------------------------------------------- constants
 
-/// Public login page of the web client (client id, as `disney_auth`).
-const LOGIN_PAGE: &str = "https://www.disneyplus.com/identity/login";
+/// Public login page of the web client (client id).
+const LOGIN_PAGE: &str = disney_auth::LOGIN_PAGE;
 /// Web client platform values, as `disney_auth` (Chrome on Linux, REQ-MSV-064).
 const PLATFORM: &str = "javascript/linux/chrome";
 const PLATFORM_ID: &str = "browser";
@@ -308,10 +308,15 @@ impl TitleRef {
     }
 
     /// A `disney_catalog` id (`TitleRef.id`, `Episode.id`): a page id always has the prefix
-    /// `entity-` (`disney_catalog::entity_id` adds it); any other id is an episode's
-    /// `deeplinkId` (`disney_catalog::episode_id`).
-    pub fn from_catalog_id(id: &str) -> TitleRef {
-        if id.starts_with("entity-") { TitleRef::Page(id.to_string()) } else { TitleRef::Deeplink(id.to_string()) }
+    /// `entity-` (`disney_catalog::entity_id` adds it; the rest is not always a UUID); an id
+    /// without it is an episode's `deeplinkId` (`disney_catalog::episode_id`), a UUID (the web
+    /// client's `/play/<deeplinkId>`, triage 3.2). None for anything else, or for a character
+    /// that cannot go into a request URL as it is.
+    pub fn from_catalog_id(id: &str) -> Option<TitleRef> {
+        match id.strip_prefix("entity-") {
+            Some(rest) => url_safe(rest).then(|| TitleRef::Page(id.to_string())),
+            None => is_uuid(id).then(|| TitleRef::Deeplink(id.to_ascii_lowercase())),
+        }
     }
 }
 
@@ -794,9 +799,15 @@ pub struct Opened {
 /// source with `DisneyLicense`. Titles without an encryption signal are not played here: the
 /// engine has no clear path for HLS yet.
 pub fn open(account: &Arc<Account>, t: &TitleRef) -> Result<Opened> {
+    open_with(account, t, |master| crate::hls::open(&crate::testcontent::agent(), master, MAX_RESOLUTION))
+}
+
+/// `open` with the playlists step given: master playlist URL to `hls::Title` (M3: the tests of
+/// the `browse` opener give fixture playlists).
+pub fn open_with(account: &Arc<Account>, t: &TitleRef, playlists: impl FnOnce(&str) -> Result<crate::hls::Title>) -> Result<Opened> {
     let session_id = new_uuid();
     let master = account.playback_url(t, &session_id)?;
-    let title = crate::hls::open(&crate::testcontent::agent(), &master, MAX_RESOLUTION)?;
+    let title = playlists(&master)?;
     if title.protection == crate::hls::Protection::Clear || title.pssh.is_empty() {
         bail!("這部片沒有可用的加密資訊，目前不支援，已停止播放。");
     }
@@ -959,8 +970,15 @@ mod tests {
             Some(TitleRef::Deeplink("00000000-0000-4000-8000-0000000000cd".into()))
         );
         // Catalog ids: a page id has `entity-`; an episode's `deeplinkId` has not.
-        assert_eq!(TitleRef::from_catalog_id(ENTITY), TitleRef::Page(ENTITY.into()));
-        assert_eq!(TitleRef::from_catalog_id("d1"), TitleRef::Deeplink("d1".into()));
+        assert_eq!(TitleRef::from_catalog_id(ENTITY), Some(TitleRef::Page(ENTITY.into())));
+        assert_eq!(TitleRef::from_catalog_id("entity-abc_12"), Some(TitleRef::Page("entity-abc_12".into())));
+        assert_eq!(
+            TitleRef::from_catalog_id("00000000-0000-4000-8000-0000000000E1"),
+            Some(TitleRef::Deeplink("00000000-0000-4000-8000-0000000000e1".into()))
+        );
+        for bad in ["", "entity-", "entity-a&b=c", "entity-a/b", "81034", "season-1", "d1"] {
+            assert_eq!(TitleRef::from_catalog_id(bad), None, "{bad}");
+        }
         for bad in ["https://www.disneyplus.com/browse", "https://evildisneyplus.com/play/00000000-0000-4000-8000-000000000001", "https://www.netflix.com/browse/entity-00000000-0000-4000-8000-000000000001"] {
             assert_eq!(parse_url(bad), None, "{bad}");
         }
@@ -1077,7 +1095,7 @@ mod tests {
             ("/deeplink", 200, fixture!("play_deeplink.json")),
             ("/playback/ctr-regular", 200, fixture!("play_media_payload.json")),
         ]);
-        let t = TitleRef::from_catalog_id("00000000-0000-4000-8000-0000000000e1");
+        let t = TitleRef::from_catalog_id("00000000-0000-4000-8000-0000000000e1").unwrap();
         account(net.clone(), &dir).playback_url(&t, "sid").unwrap();
         assert_eq!(net.names(), ["me", "deeplink", "media"]);
         assert!(net.seen()[1].url.ends_with("/deeplink?refId=00000000-0000-4000-8000-0000000000e1&refIdType=deeplinkId&action=playback"));

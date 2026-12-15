@@ -5,9 +5,9 @@
 //! host picks the service (DEF-PLAY-URL). Anything else: 1 line on stderr,
 //! exit code 2.
 //!
-//! Disney+ (`run_disney`, `disney_play`): login data and endpoints -> ad plan check ->
-//! playback URL -> HLS playlists -> `Engine::start` with `DisneyLicense`; progress reports from
-//! the playback screen through `Link::observer`. Errors before the window print a Chinese
+//! Disney+ (`run_disney`, `disney_open`, shared with `browse`): login data and endpoints -> ad
+//! plan check -> playback URL -> HLS playlists -> `Engine::start` with `DisneyLicense`; progress
+//! reports from the playback screen through `Link::observer`. Errors before the window print a Chinese
 //! message; license errors show on the playback screen. NFVIEW_FAKE_LICENSE_ERR=disney:<kind>
 //! (see `disney_play::fake_license_error`).
 //!
@@ -33,6 +33,7 @@ use anyhow::{anyhow, bail, Result};
 use omniplay::engine::{Engine, Options, Stopper};
 use omniplay::msl::{self, Cookies, Msl, Site};
 use omniplay::playreport::{Link, PlayReport, Title};
+use super::disney_open;
 use omniplay::ui::{self, Restart, Retry, Session, SubSource, SubSrc};
 use omniplay::{disney_play, netflix, nfsource, testcontent};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -164,18 +165,14 @@ pub fn run(args: &[String]) -> Result<()> {
 fn run_disney(t: disney_play::TitleRef, opacity: u8) -> Result<()> {
     eprintln!("[play] service=disney title {} ({})", t.id, t.kind);
     let net: Arc<dyn disney_play::Net> = Arc::new(disney_play::UreqNet::new());
-    let account = disney_play::Account::connect(net, &omniplay::disney_auth::login_file())
-        .map_err(|e| user_error(e, "無法連線到服務。請檢查網路後重新播放。"))?;
-    let account = Arc::new(account);
+    let account = disney_open::connect(net, &omniplay::disney_auth::login_file())?;
     exit_if_interrupted();
     let since = Instant::now();
+    let playlists = disney_open::playlists();
     // The same steps again after a retry: a new playback session id and progress reports.
     let open = Arc::new(move |account: &Arc<disney_play::Account>| -> Result<(nfsource::Source, ui::Config, PlayReport)> {
-        let o = disney_play::open(account, &t).map_err(disney_error)?;
-        let cfg = disney_config(&t.id, o.subs, audio_names(&o.source), opacity);
-        let p = o.progress.clone();
-        let report = PlayReport::new(Link::observer(Arc::new(move |s| p.observe(s))), Title::default());
-        Ok((o.source, cfg, report))
+        let o = disney_open::open(account, &t, opacity, &playlists)?;
+        Ok((o.source, o.cfg, PlayReport::new(o.link, Title::default())))
     });
     let (source, cfg, report) = open(&account)?;
     exit_if_interrupted();
@@ -189,49 +186,6 @@ fn run_disney(t: disney_play::TitleRef, opacity: u8) -> Result<()> {
         start(source, cfg, report, &cur).map_err(|e| e.to_string())
     });
     play(0, source, cfg, report, since, restart, current)
-}
-
-/// A `disney_play` error before the window: a `PlayError` or a message of the playlist check
-/// as it is (written for the user); anything else is logged, and the user gets a general message.
-fn disney_error(e: anyhow::Error) -> anyhow::Error {
-    if let Some(p) = e.downcast_ref::<disney_play::PlayError>() {
-        eprintln!("[play] {p:?}");
-        return anyhow!("{p}");
-    }
-    let msg = format!("{e:#}");
-    if msg.starts_with("這部片") {
-        return anyhow!("{msg}");
-    }
-    user_error(e, "無法開始播放。請檢查網路後重新播放。")
-}
-
-/// Playback screen settings of a Disney+ title. The HLS subtitle playlists are read in the
-/// ui's background thread, as `test-hls`.
-fn disney_config(id: &str, subs: Vec<(String, bool, String)>, audio: Vec<String>, opacity: u8) -> ui::Config {
-    let list = move || -> Vec<SubSource> {
-        let agent = testcontent::agent();
-        let mut out = Vec::new();
-        for (lang, forced, url) in subs {
-            match omniplay::hls::subtitle_segments(&agent, &url) {
-                Ok(segs) => out.push(SubSource { lang, forced, src: SubSrc::Segments(segs) }),
-                Err(e) => eprintln!("[play] warning: subtitle playlist {lang} not read ({})", omniplay::seek_index::redact_queries(&format!("{e:#}"))),
-            }
-        }
-        out
-    };
-    ui::Config {
-        title: format!("omniplay play {id}"),
-        // `disney_play::open` reads no title name, season or episode (REQ-UX-020: none shown).
-        bar_title: ui::BarTitle::default(),
-        subs: Vec::new(),
-        subs_later: Some(Box::new(list)),
-        sub_lang: env_sub_lang(),
-        audio,
-        sub_bg_opacity: opacity,
-        test_content: false,
-        exit_on_error: false,
-        episodes: None,
-    }
 }
 
 fn run_netflix(id: u64, opacity: u8) -> Result<()> {
@@ -367,7 +321,7 @@ fn play(movie_id: u64, source: nfsource::Source, cfg: ui::Config, report: PlayRe
 }
 
 /// Subtitle language at start: OMNIPLAY_SUB_LANG, else `DEFAULT_SUB_LANG`.
-fn env_sub_lang() -> String {
+pub fn env_sub_lang() -> String {
     omniplay::userenv::var(omniplay::userenv::SUB_LANG).unwrap_or_else(|| DEFAULT_SUB_LANG.into())
 }
 

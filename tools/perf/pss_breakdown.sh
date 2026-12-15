@@ -3,9 +3,8 @@
 # Usage: tools/perf/pss_breakdown.sh <pgrep -f pattern> [seconds] [-- <command...>]
 #   Without a command: measure the processes that already match the pattern.
 #   With a command: start it in the background (output to $PSS_LOG, default /dev/null), wait until
-#   the pattern matches, wait $PSS_WARMUP seconds (default 5), measure, then send SIGINT to the
-#   command if it still runs and wait for it. headless.sh execs the program, so the command pid
-#   is the program pid.
+#   the pattern matches, wait $PSS_WARMUP seconds (default 5), measure, then stop the command if
+#   it still runs (see "On exit" below). headless.sh forwards TERM to the program.
 # Other agents run omniplay from their own worktrees with the same relative command line. Use a
 # pattern with the absolute path of this worktree's binary, e.g. "^$PWD/target/release/omniplay ".
 # Runs tools/measure.sh for <seconds> (default 60) and, in parallel, reads /proc/<pid>/smaps
@@ -16,7 +15,9 @@
 # other_nfview= counts other processes whose executable is named omniplay or nfview (the names
 # nfview_exe and other_nfview are kept so results compare with docs/perf/memory.md), other_kwin= the
 # kwin_wayland processes (they also map Mesa). Both share library pages with the measured process.
-# On exit (also on an error) the sampler and the started command are stopped (SIGINT, then wait).
+# On exit (also on an error) the sampler and the started command are stopped: SIGTERM, up to
+# 5 s for the command to end, then SIGKILL, then wait. Only these 2 pids get a signal (no pattern).
+# SIGINT does not work here: a command started with & in a non-interactive bash ignores SIGINT.
 # Load gate and lock: run this script under tools/lowload.sh (it takes nfperf.lock and waits for a
 # low load). Do not use a run with lowload=0 or partial=1. /proc/loadavg is printed at start and end.
 # PSS_DETAIL=1 also prints the 20 largest mapping names (average Pss KiB).
@@ -35,7 +36,15 @@ started='' spid=''
 # shellcheck disable=SC2329  # called from trap
 cleanup() {
   [ -z "$spid" ] || { kill "$spid" 2>/dev/null || true; wait "$spid" 2>/dev/null || true; }
-  [ -z "$started" ] || { kill -INT "$started" 2>/dev/null || true; wait "$started" 2>/dev/null || true; }
+  if [ -n "$started" ] && kill -TERM "$started" 2>/dev/null; then
+    for _ in $(seq 1 50); do
+      # An exited child is reaped by bash (no zombie), so kill -0 fails once it ends.
+      kill -0 "$started" 2>/dev/null || break
+      sleep 0.1
+    done
+    kill -0 "$started" 2>/dev/null && kill -KILL "$started" 2>/dev/null
+    wait "$started" 2>/dev/null || true
+  fi
   rm -rf "$tmp"
 }
 trap cleanup EXIT

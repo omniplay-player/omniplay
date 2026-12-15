@@ -1,5 +1,6 @@
 //! Safe-ish wrapper over the Widevine CDM through the C++ shim (cdm/shim.cpp).
-//! Single-threaded: every call must come from the thread that created the Cdm.
+//! A `Cdm` belongs to one thread (the owner). The promise calls run on a short-lived thread
+//! while the owner waits for them, so only one thread uses the CDM at a time (see `call`).
 //! Content keys never leave the CDM; we only get key ids and statuses.
 //!
 //! Time limit (REQ-PLAY-086): the 4 promise calls (set service certificate, create session,
@@ -111,6 +112,10 @@ struct State {
 
 /// Written by the callbacks, which can run on the thread of a promise call.
 type Shared = Mutex<State>;
+/// The state behind a callback's `ctx`. The `'static` is not checked by the compiler. It holds
+/// because `ctx` points into the `Arc<Shared>` of a `Cdm`, which lives as long as the CDM
+/// instance (a dead instance keeps it for the rest of the process, see `Drop`), and a callback
+/// uses the guard only while it runs.
 fn st(ctx: *mut c_void) -> MutexGuard<'static, State> {
     lock(unsafe { &*(ctx as *const Shared) })
 }
@@ -173,7 +178,7 @@ impl std::fmt::Display for ServiceCertificateRequest {
 impl std::error::Error for ServiceCertificateRequest {}
 
 /// The CDM's service certificate request: a `SignedMessage` of type 4 with no body.
-const SERVICE_CERT_REQUEST: [u8; 2] = [0x08, 0x04];
+pub const SERVICE_CERT_REQUEST: [u8; 2] = [0x08, 0x04];
 
 /// Error unless `cert` starts like a `SignedDrmCertificate` (field 1, bytes: `0x0a`). The
 /// message names the kind of input and its length only, never its content (lead decision 76).
@@ -520,6 +525,50 @@ impl Cdm {
     }
 }
 
+// ---- license exchange with a license server (lead decision 77 and its addition) ----
+
+/// Byte counts of one `license_exchange` (no content).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Exchange {
+    /// Service certificate, when the CDM asked for one (privacy mode).
+    pub cert: Option<usize>,
+    pub challenge: usize,
+    pub license: usize,
+}
+
+/// Request and install a license for `pssh` on one session. `post` sends one CDM message to
+/// the license server and returns its answer (a raw Widevine message, no wrapper).
+/// CDM privacy mode, as in EME: when the first message is the service certificate request
+/// (`ServiceCertificateRequest`), it goes to the same server through `post`, and the answer goes
+/// to the same session (`update_service_certificate`), which then asks for the license.
+/// Error when the CDM reports no usable key after `update`. Used by the test content and by
+/// the services whose license server takes the raw challenge (Disney+).
+pub fn license_exchange(c: &mut Cdm, pssh: &[u8], post: &mut dyn FnMut(&[u8]) -> Result<Vec<u8>>) -> Result<Exchange> {
+    let mut cert = None;
+    let ch = match c.license_challenge(pssh) {
+        Ok(ch) => ch,
+        Err(e) => {
+            let Some(ServiceCertificateRequest(req)) = e.downcast_ref() else { return Err(e) };
+            let resp = post(req)?;
+            eprintln!("[cdm] service certificate {} bytes to the same session (privacy mode)", resp.len());
+            cert = Some(resp.len());
+            c.update_service_certificate(&resp)?
+        }
+    };
+    let lic = post(&ch)?;
+    c.update(&lic)?;
+    usable(&c.keys(), lic.len())?;
+    Ok(Exchange { cert, challenge: ch.len(), license: lic.len() })
+}
+
+/// Error when no key in `keys` is usable. `n`: license length, for the message.
+pub fn usable(keys: &[(Vec<u8>, u32)], n: usize) -> Result<()> {
+    if keys.iter().any(|(_, st)| *st == KEY_USABLE) {
+        return Ok(());
+    }
+    bail!("license has no usable key ({n} bytes, {} keys)", keys.len())
+}
+
 /// CDM decoder stream (`cdm::StreamType`).
 #[derive(Clone, Copy, Debug)]
 pub enum StreamType {
@@ -798,6 +847,64 @@ mod tests {
         assert_eq!(c.session_id(), Some("s1"));
         let e = c.update_service_certificate(&SERVICE_CERT_REQUEST).unwrap_err();
         assert!(e.to_string().contains("again"), "{e}");
+    }
+
+    /// UpdateSession: an answer starting with `L` is a license (one usable key); any other
+    /// answer is a service certificate, after which the session asks for the license.
+    unsafe extern "C" fn update_license(h: *mut c_void, pid: u32, s: *const u8, sn: u32, d: *const u8, n: u32) {
+        if bytes(d, n).first() == Some(&b'L') {
+            cb_key(h, [7u8; 16].as_ptr(), 16, KEY_USABLE);
+        } else {
+            cb_msg(h, s, sn, MSG_LICENSE_REQUEST, b"challenge".as_ptr(), 9);
+        }
+        cb_resolve(h, pid);
+    }
+    static EXCHANGE: Api = Api {
+        set_server_cert: slow4,
+        create_session: session_echo,
+        update_session: update_license,
+        close_session: ok4,
+        timer_expired: no_timer,
+        destroy: no_destroy,
+    };
+
+    #[test]
+    fn license_exchange_plain_and_privacy_mode() {
+        // Plain: one request, the challenge.
+        let mut c = fake(&EXCHANGE);
+        let mut sent: Vec<Vec<u8>> = Vec::new();
+        let x = license_exchange(&mut c, b"pssh", &mut |m| {
+            sent.push(m.to_vec());
+            Ok(b"LICENSE".to_vec())
+        })
+        .unwrap();
+        assert_eq!(sent, [b"pssh".to_vec()]);
+        assert_eq!(x, Exchange { cert: None, challenge: 4, license: 7 });
+        // Privacy mode: the certificate request, then the challenge, on the same session.
+        let mut c = fake(&EXCHANGE);
+        let mut sent: Vec<Vec<u8>> = Vec::new();
+        let x = license_exchange(&mut c, &SERVICE_CERT_REQUEST, &mut |m| {
+            sent.push(m.to_vec());
+            Ok(if m == SERVICE_CERT_REQUEST { b"CERT".to_vec() } else { b"LIC".to_vec() })
+        })
+        .unwrap();
+        assert_eq!(sent, [SERVICE_CERT_REQUEST.to_vec(), b"challenge".to_vec()]);
+        assert_eq!(x, Exchange { cert: Some(4), challenge: 9, license: 3 });
+        assert_eq!(c.session_id(), Some("s1"));
+        // The server's error stops the exchange.
+        let mut c = fake(&EXCHANGE);
+        let e = license_exchange(&mut c, b"pssh", &mut |_| bail!("HTTP 403")).unwrap_err();
+        assert_eq!(e.to_string(), "HTTP 403");
+    }
+
+    #[test]
+    fn license_without_a_usable_key_is_an_error() {
+        // A service certificate installed as a license: no keys at all.
+        let e = usable(&[], 714).unwrap_err();
+        assert_eq!(e.to_string(), "license has no usable key (714 bytes, 0 keys)");
+        // Keys, none usable (for example output restricted).
+        assert!(usable(&[(vec![1; 16], 1), (vec![2; 16], 2)], 900).is_err());
+        assert!(usable(&[(vec![1; 16], 1), (vec![2; 16], KEY_USABLE)], 900).is_ok());
     }
 
     #[test]

@@ -1,0 +1,4 @@
+{"data": {"deeplink": {"actions": [
+  {"type": "browse", "pageId": "entity-00000000-0000-4000-8000-000000000001"},
+  {"type": "playback", "resourceId": "fake-resource-id-1", "availId": "fake-avail-1"}
+]}}}

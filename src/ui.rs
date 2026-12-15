@@ -8,6 +8,8 @@
 //! puts it in the browse window instead (`Player::new(.., embedded = true)`): there `Esc`
 //! (not in fullscreen) and `Q` go back to the browse page, and the end of play closes only
 //! the player (`PlayerState::Closed`). The caller stops the engine in both cases.
+//! The control bar is in `player_bar.rs`, the audio and subtitle menus in `player_menu.rs`
+//! (TD-UI-PLAYER-SPLIT); both add methods to `Player`.
 //!
 //! Repaint: on a new frame (`View::tick` wait), on input, on a finished subtitle download,
 //! and on the timers below (single click, control bar hide). Nothing else repaints, so a
@@ -17,12 +19,14 @@
 
 use crate::browse::Starter;
 use crate::engine::{Engine, Stopper, View};
+use crate::player_bar::{back_rect, bar_rect, fmt_time, ACCENT, TRACK_BG};
+use crate::player_menu::{Menu, MenuKind};
 use crate::playreport::{PlayReport, Snapshot};
 use crate::subs;
 use crate::subs_render;
 use crate::video_out::VideoOut;
 use anyhow::{anyhow, Result};
-use eframe::egui::{self, Align, Align2, Color32, CursorIcon, Event, FontId, Id, Key, Layout, Modifiers, Order, Pos2, Rect, Sense, Stroke, Vec2};
+use eframe::egui::{self, Color32, Event, FontId, Id, Key, Modifiers, Pos2, Rect, Sense, Stroke, Vec2};
 use eframe::egui_wgpu::{self, wgpu};
 use std::collections::HashMap;
 use std::io::Read;
@@ -35,8 +39,6 @@ use std::time::{Duration, Instant};
 /// A single click on the video waits this long for a second click (double click =
 /// fullscreen) before it toggles pause. Counted from the release of the first click.
 const DOUBLE_CLICK: Duration = Duration::from_millis(180);
-/// Fullscreen: the control bar and the cursor hide after the mouse is still this long.
-const HIDE_AFTER: Duration = Duration::from_secs(3);
 /// After a fullscreen change, `geometry` lines log the window rectangles this long.
 const GEOMETRY_LOG: Duration = Duration::from_secs(3);
 /// X11: the window counts as placed after the exit from fullscreen when its rectangle has not
@@ -48,7 +50,6 @@ const VOLUME_STEP: i32 = 10;
 const SEEK_STEP: f64 = 10.0;
 /// Message on the video while the engine is paused on a network error (REQ-PLAY-082).
 const NET_MSG: &str = "網路中斷，按播放鍵重試";
-const BAR_HEIGHT: f32 = 64.0;
 /// The default subtitle track's menu neighbours are downloaded in the background after this
 /// delay, so a switch up or down is instant. Other tracks load when they are picked.
 const PREFETCH_AFTER: Duration = Duration::from_secs(3);
@@ -61,12 +62,6 @@ const NOTICE_FOR: Duration = Duration::from_secs(3);
 const LOADING_MAX: Duration = Duration::from_secs(30);
 /// Largest subtitle file read from disk (`SubSrc::File`).
 pub const SUB_FILE_MAX: u64 = 10 << 20;
-/// Neutral colours only (REQ-PLAY-115): dark grey bar, white text, light grey accent.
-const BAR_BG: Color32 = Color32::from_rgba_premultiplied(20, 20, 20, 225);
-const ACCENT: Color32 = Color32::from_gray(225);
-/// Back button under the mouse.
-const BACK_HOVER: Color32 = Color32::from_rgba_premultiplied(60, 60, 60, 235);
-const TRACK_BG: Color32 = Color32::from_gray(90);
 
 /// Where a subtitle track is read from.
 #[derive(Clone, Debug)]
@@ -165,6 +160,8 @@ pub fn run(view: View, cfg: Config) -> Result<()> {
     let mut wgpu_options = egui_wgpu::WgpuConfiguration::default();
     if let egui_wgpu::WgpuSetup::CreateNew(c) = &mut wgpu_options.wgpu_setup {
         c.power_preference = wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::LowPower);
+        // Vulkan only, GL when Vulkan has no adapter: GL costs about 16 MiB PSS (TD-PSS-VULKAN).
+        c.instance_descriptor.backends = crate::gpu_select::backends();
     }
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_title(cfg.title.clone()).with_inner_size([1280.0, 720.0]),
@@ -207,18 +204,6 @@ pub fn set_style(ctx: &egui::Context) {
     v.widgets.inactive.bg_fill = TRACK_BG;
     v.window_fill = Color32::from_gray(32);
     ctx.set_visuals(v);
-}
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum MenuKind {
-    Subs,
-    Audio,
-}
-
-struct Menu {
-    kind: MenuKind,
-    /// Highlighted item (keyboard and mouse hover).
-    hi: usize,
 }
 
 /// A parsed subtitle track.
@@ -292,16 +277,16 @@ pub struct ScriptState {
 
 /// The playback screen of one `engine::View`.
 pub struct Player {
-    view: View,
+    pub(crate) view: View,
     video: VideoOut,
-    ctx: egui::Context,
+    pub(crate) ctx: egui::Context,
     t0: Instant,
-    title_audio: Vec<String>,
-    subs: Vec<SubSource>,
+    pub(crate) title_audio: Vec<String>,
+    pub(crate) subs: Vec<SubSource>,
     /// Menu order of `subs` (indexes into `subs`).
-    order: Vec<usize>,
+    pub(crate) order: Vec<usize>,
     /// The `subs_later` list, until it arrives.
-    list_rx: Option<Receiver<Vec<SubSource>>>,
+    pub(crate) list_rx: Option<Receiver<Vec<SubSource>>>,
     /// Default subtitle language (applied again when `subs_later` arrives).
     sub_lang: String,
     /// `Config::sub_bg_opacity`.
@@ -311,7 +296,7 @@ pub struct Player {
     /// The user chose a subtitle setting; a late default does not change it.
     sub_chosen: bool,
     /// Selected regular track (None = off). The shown track follows when it is loaded.
-    sel: Option<usize>,
+    pub(crate) sel: Option<usize>,
     /// Shown regular track.
     shown: Option<(usize, Loaded)>,
     /// Last regular track that was on, for `C`.
@@ -332,12 +317,12 @@ pub struct Player {
     /// Forced narrative track, shown while subtitles are off.
     forced: Option<usize>,
     /// Volume in percent, kept while muted.
-    volume: i32,
-    muted: bool,
-    menu: Option<Menu>,
+    pub(crate) volume: i32,
+    pub(crate) muted: bool,
+    pub(crate) menu: Option<Menu>,
     /// Menu rectangle of the last pass (for click-outside).
-    menu_rect: Option<Rect>,
-    fullscreen: bool,
+    pub(crate) menu_rect: Option<Rect>,
+    pub(crate) fullscreen: bool,
     /// Fullscreen change asked for: (when, target, via).
     fs_req: Option<(Instant, bool, &'static str)>,
     /// Window runs on the winit X11 backend (XWayland included). See `toggle_fullscreen`.
@@ -352,19 +337,19 @@ pub struct Player {
     fs_saved: Option<(Rect, Pos2)>,
     /// X11: left fullscreen; check the position once the window is placed (`watch_geometry`).
     fs_check: bool,
-    last_move: Instant,
-    bar_shown: bool,
+    pub(crate) last_move: Instant,
+    pub(crate) bar_shown: bool,
     /// Release time of a single click on the video, waiting for a possible second click.
     pending_click: Option<Instant>,
     /// The next click release on the video is part of a double click or closed a menu.
     swallow_click: bool,
-    layout_log: bool,
-    last_layout: String,
+    pub(crate) layout_log: bool,
+    pub(crate) last_layout: String,
     /// Test actions from `NFVIEW_UI_SCRIPT`, in time order (time since start).
     script: std::collections::VecDeque<(Duration, String)>,
     clock_seen: bool,
     /// Progress bar drag in progress: the time shown (seek on release).
-    drag: Option<f64>,
+    pub(crate) drag: Option<f64>,
     /// A seek or a track switch was asked after the tick: tick again at once, so the engine
     /// is polled for the new frame (its waker only fires after a tick found no frame).
     kick: bool,
@@ -534,12 +519,6 @@ impl Player {
         }
     }
 
-    fn log_sub_menu(&self) {
-        let langs: Vec<&str> = self.order.iter().map(|&i| self.subs[i].lang.as_str()).collect();
-        let loading = if self.list_rx.is_some() { " 載入中" } else { "" };
-        eprintln!("[ui] t={:.3} subtitle menu: 關閉 {}{loading}", self.secs(Instant::now()), langs.join(" "));
-    }
-
     /// Entries `subs[from..]` are new: pick the forced and the default track among them,
     /// and prefetch the default's neighbours once the list is complete.
     fn add_subs(&mut self, from: usize) {
@@ -622,7 +601,7 @@ impl Player {
         }
     }
 
-    fn secs(&self, now: Instant) -> f64 {
+    pub(crate) fn secs(&self, now: Instant) -> f64 {
         (now - self.t0).as_secs_f64()
     }
 
@@ -631,7 +610,7 @@ impl Player {
     /// Play key, play button and single click. At the end of play: replay from the start
     /// (REQ-PLAY-014). After a network error the engine is paused, so this resumes, and the
     /// engine reconnects at the current position (REQ-PLAY-082).
-    fn toggle_pause(&mut self, via: &str, since: Instant) {
+    pub(crate) fn toggle_pause(&mut self, via: &str, since: Instant) {
         if self.view.ended() {
             self.seek_to(0.0, "replay");
             self.view.pause(false);
@@ -654,7 +633,7 @@ impl Player {
 
     /// Seek to `t` seconds (the engine clamps it to the movie). Keeps the pause state
     /// (REQ-PLAY-023). `seek done` is logged when the engine reports the seek complete.
-    fn seek_to(&mut self, t: f64, via: &str) {
+    pub(crate) fn seek_to(&mut self, t: f64, via: &str) {
         let from = self.view.position().unwrap_or(0.0);
         self.view.seek(t);
         self.seeks += 1;
@@ -672,7 +651,7 @@ impl Player {
     }
 
     /// Select audio track `i` (REQ-PLAY-060, 061).
-    fn select_audio(&mut self, i: usize, via: &str) {
+    pub(crate) fn select_audio(&mut self, i: usize, via: &str) {
         let Some(name) = self.title_audio.get(i).cloned() else { return };
         let pos = self.view.position().unwrap_or(0.0);
         let now = self.secs(Instant::now());
@@ -732,7 +711,7 @@ impl Player {
         }
     }
 
-    fn apply_volume(&mut self, via: &str) {
+    pub(crate) fn apply_volume(&mut self, via: &str) {
         let eff = if self.muted { 0 } else { self.volume };
         self.view.set_volume(eff as f32 / 100.0);
         eprintln!("[ui] t={:.3} volume={}% muted={} output={eff}% via={via}", self.secs(Instant::now()), self.volume, self.muted);
@@ -744,12 +723,12 @@ impl Player {
         self.apply_volume(via);
     }
 
-    fn toggle_mute(&mut self, via: &str) {
+    pub(crate) fn toggle_mute(&mut self, via: &str) {
         self.muted = !self.muted;
         self.apply_volume(via);
     }
 
-    fn toggle_fullscreen(&mut self, via: &'static str) {
+    pub(crate) fn toggle_fullscreen(&mut self, via: &'static str) {
         let target = !self.fullscreen;
         self.fs_req = Some((Instant::now(), target, via));
         // See `watch_geometry`: X11 restores the saved client area after the exit.
@@ -782,7 +761,7 @@ impl Player {
 
     /// Select a regular track (None = off). The old track stays on screen until the new one
     /// is loaded.
-    fn select_sub(&mut self, i: Option<usize>, via: &str) {
+    pub(crate) fn select_sub(&mut self, i: Option<usize>, via: &str) {
         let now = Instant::now();
         if let Some(p) = self.sel {
             self.clear_loading_notice(p, now);
@@ -897,57 +876,6 @@ impl Player {
                 self.select_sub(Some(i), via);
             }
         }
-    }
-
-    fn menu_len(&self, kind: MenuKind) -> usize {
-        match kind {
-            MenuKind::Subs => self.subs.len() + 1,
-            MenuKind::Audio => self.title_audio.len(),
-        }
-    }
-
-    fn close_menu(&mut self, via: &str) {
-        if let Some(m) = self.menu.take() {
-            eprintln!("[ui] t={:.3} menu {:?} closed via={via}", self.secs(Instant::now()), m.kind);
-        }
-    }
-
-    fn open_menu(&mut self, kind: MenuKind) {
-        if self.menu.as_ref().is_some_and(|m| m.kind == kind) {
-            self.close_menu("button");
-            return;
-        }
-        let items = match kind {
-            MenuKind::Subs => {
-                let langs: Vec<&str> = self.order.iter().map(|&i| self.subs[i].lang.as_str()).collect();
-                let cur = self.sel.map_or("關閉", |i| self.subs[i].lang.as_str());
-                format!("關閉 {}{} (current {cur})", langs.join(" "), if self.list_rx.is_some() { " 載入中" } else { "" })
-            }
-            MenuKind::Audio => self.title_audio.join(" "),
-        };
-        eprintln!("[ui] t={:.3} menu {kind:?} open: {items}", self.secs(Instant::now()));
-        let hi = match kind {
-            MenuKind::Subs => self.sel.and_then(|i| self.order.iter().position(|&j| j == i)).map_or(0, |k| k + 1),
-            MenuKind::Audio => self.view.audio_track(),
-        };
-        self.menu = Some(Menu { kind, hi });
-    }
-
-    fn menu_pick(&mut self, kind: MenuKind, item: usize, via: &str) {
-        match kind {
-            MenuKind::Subs => {
-                let i = match item.checked_sub(1) {
-                    None => None,
-                    Some(k) => match self.order.get(k) {
-                        Some(&i) => Some(i),
-                        None => return,
-                    },
-                };
-                self.select_sub(i, via);
-            }
-            MenuKind::Audio => self.select_audio(item, if via == "script" { "script" } else { "menu" }),
-        }
-        self.menu = None;
     }
 
     // ---- input ----
@@ -1124,189 +1052,6 @@ impl Player {
 
     // ---- drawing ----
 
-    /// The control bar, and the back button at `back` (embedded player).
-    fn draw_bar(&mut self, ui: &mut egui::Ui, bar: Rect, back: Option<Rect>) {
-        let mut rects: Vec<(&str, Rect)> = Vec::new();
-        if let Some(r) = back {
-            rects.push(("back", r));
-            if draw_back(ui, r).clicked() {
-                // Leaves fullscreen first; the browse page then releases the license.
-                self.close("button");
-            }
-        }
-        let painter = ui.painter().clone();
-        painter.rect_filled(bar, 0.0, BAR_BG);
-        // Absorb clicks on the empty bar so they do not reach the video.
-        ui.interact(bar, Id::unique("bar-bg"), Sense::click());
-
-        // Progress bar (REQ-PLAY-020): a click seeks there; a drag only moves the shown time
-        // and seeks once on release.
-        let dur = self.view.duration();
-        let track = Rect::from_min_max(Pos2::new(bar.left() + 12.0, bar.top() + 8.0), Pos2::new(bar.right() - 12.0, bar.top() + 12.0));
-        let seek_resp = ui.interact(track.expand2(Vec2::new(0.0, 6.0)), Id::unique("seek-bar"), Sense::click_and_drag());
-        if let Some(d) = dur.filter(|d| *d > 0.0) {
-            let at = |p: Pos2| ((p.x - track.left()) / track.width()).clamp(0.0, 1.0) as f64 * d;
-            let p = seek_resp.interact_pointer_pos();
-            if seek_resp.drag_stopped() {
-                if let Some(t) = self.drag.take().or(p.map(at)) {
-                    self.seek_to(t, "drag");
-                }
-            } else if seek_resp.dragged() {
-                if let Some(p) = p {
-                    self.drag = Some(at(p));
-                }
-            } else if seek_resp.clicked()
-                && let Some(p) = p
-            {
-                self.seek_to(at(p), "click");
-            }
-        }
-        let pos = self.drag.unwrap_or_else(|| self.view.position().unwrap_or(0.0));
-        painter.rect_filled(track, 2.0, TRACK_BG);
-        if let Some(d) = dur.filter(|d| *d > 0.0) {
-            let x = track.left() + track.width() * (pos / d).clamp(0.0, 1.0) as f32;
-            painter.rect_filled(Rect::from_min_max(track.min, Pos2::new(x, track.bottom())), 2.0, ACCENT);
-            if seek_resp.hovered() || self.drag.is_some() {
-                painter.circle_filled(Pos2::new(x, track.center().y), 6.0, ACCENT);
-            }
-        }
-        if seek_resp.hovered() {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        }
-
-        let row = Rect::from_min_max(Pos2::new(bar.left() + 8.0, bar.top() + 20.0), Pos2::new(bar.right() - 8.0, bar.bottom() - 6.0));
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(Layout::left_to_right(Align::Center)));
-        let ui = &mut child;
-        let btn = |ui: &mut egui::Ui, text: &str, w: f32| ui.add(egui::Button::new(egui::RichText::new(text).size(18.0)).min_size(Vec2::new(w, 30.0)));
-
-        let paused = self.view.is_paused();
-        let play = if self.view.ended() {
-            btn(ui, "重播", 52.0)
-        } else {
-            let b = btn(ui, "", 40.0);
-            icon(ui, b.rect, if paused { Icon::Play } else { Icon::Pause });
-            b
-        };
-        rects.push(("play", play.rect));
-        if play.clicked() {
-            self.toggle_pause("button", Instant::now());
-        }
-        ui.add_space(8.0);
-        let text = format!("{} / {}", fmt_time(pos), dur.map_or("--:--".into(), fmt_time));
-        ui.label(egui::RichText::new(text).size(16.0).color(Color32::WHITE).monospace());
-
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let fs = btn(ui, if self.fullscreen { "視窗" } else { "全螢幕" }, 64.0);
-            rects.push(("fullscreen", fs.rect));
-            if fs.clicked() {
-                self.toggle_fullscreen("button");
-            }
-            let audio = btn(ui, "音軌", 52.0);
-            rects.push(("audio", audio.rect));
-            if audio.clicked() {
-                self.open_menu(MenuKind::Audio);
-            }
-            let sub_label = match self.sel {
-                Some(i) => format!("字幕 {}", self.subs[i].lang),
-                None => "字幕 關閉".into(),
-            };
-            // Fixed width, so the slider does not move when the language changes.
-            let subs = btn(ui, &sub_label, 100.0);
-            rects.push(("subs", subs.rect));
-            if subs.clicked() {
-                self.open_menu(MenuKind::Subs);
-            }
-            ui.add_space(8.0);
-            ui.spacing_mut().slider_width = 110.0;
-            let mut v = if self.muted { 0.0 } else { self.volume as f32 };
-            let slider = ui.add(egui::Slider::new(&mut v, 0.0..=100.0).step_by(1.0).show_value(false).trailing_fill(true));
-            rects.push(("volume", slider.rect));
-            if slider.changed() {
-                self.muted = false;
-                self.volume = v.round() as i32;
-                self.apply_volume("slider");
-            }
-            let mute = btn(ui, "", 40.0);
-            icon(ui, mute.rect, if self.muted || self.volume == 0 { Icon::Muted } else { Icon::Speaker });
-            rects.push(("mute", mute.rect));
-            if mute.clicked() {
-                self.toggle_mute("button");
-            }
-            if let Some(m) = &self.menu {
-                let anchor = if m.kind == MenuKind::Subs { subs.rect } else { audio.rect };
-                self.draw_menu(anchor);
-            } else {
-                self.menu_rect = None;
-            }
-        });
-
-        if self.layout_log {
-            let ppp = ui.ctx().pixels_per_point();
-            let s: Vec<String> = rects.iter().map(|(n, r)| format!("{n}={:.0},{:.0}..{:.0},{:.0}", r.min.x, r.min.y, r.max.x, r.max.y)).collect();
-            let line = format!("ppp={ppp} bar={:.0},{:.0}..{:.0},{:.0} {}", bar.min.x, bar.min.y, bar.max.x, bar.max.y, s.join(" "));
-            if line != self.last_layout {
-                eprintln!("[ui] layout {line}");
-                self.last_layout = line;
-            }
-        }
-    }
-
-    fn draw_menu(&mut self, anchor: Rect) {
-        let Some(m) = &self.menu else { return };
-        let kind = m.kind;
-        let mut hi = m.hi;
-        let items: Vec<(String, bool)> = match kind {
-            MenuKind::Subs => std::iter::once(("關閉".to_string(), self.sel.is_none()))
-                .chain(self.order.iter().map(|&i| {
-                    let s = &self.subs[i];
-                    let name = if s.forced { format!("{}（強制）", s.lang) } else { s.lang.clone() };
-                    (name, self.sel == Some(i))
-                }))
-                .collect(),
-            MenuKind::Audio => {
-                let cur = self.view.audio_track();
-                self.title_audio.iter().enumerate().map(|(i, a)| (a.clone(), i == cur)).collect()
-            }
-        };
-        let mut picked = None;
-        let loading_list = self.list_rx.is_some();
-        let resp = egui::Area::new(Id::unique("menu"))
-            .order(Order::Foreground)
-            .fixed_pos(anchor.left_top() - Vec2::new(0.0, 6.0))
-            .pivot(Align2::LEFT_BOTTOM)
-            .show(&self.ctx, |ui| {
-                egui::Frame::new().fill(Color32::from_gray(32)).stroke(Stroke::new(1.0, Color32::from_gray(70))).corner_radius(4.0).inner_margin(4.0).show(ui, |ui| {
-                    for (i, (name, cur)) in items.iter().enumerate() {
-                        let (r, resp) = ui.allocate_exact_size(Vec2::new(140.0, 28.0), Sense::click());
-                        if resp.hovered() {
-                            hi = i;
-                        }
-                        if i == hi {
-                            ui.painter().rect_filled(r, 3.0, Color32::from_gray(70));
-                        }
-                        let mark = if *cur { "✓ " } else { "   " };
-                        ui.painter().text(r.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, format!("{mark}{name}"), FontId::proportional(16.0), Color32::WHITE);
-                        if resp.clicked() {
-                            picked = Some(i);
-                        }
-                    }
-                    if kind == MenuKind::Subs && loading_list {
-                        // Not an item: keys and clicks skip it.
-                        let (r, _) = ui.allocate_exact_size(Vec2::new(140.0, 28.0), Sense::hover());
-                        ui.painter().text(r.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, "   載入中…", FontId::proportional(16.0), Color32::from_gray(160));
-                    }
-                });
-            });
-        self.menu_rect = Some(resp.response.rect);
-        let n = self.menu_len(kind);
-        if let Some(m) = &mut self.menu {
-            m.hi = hi.min(n.saturating_sub(1));
-        }
-        if let Some(i) = picked {
-            self.menu_pick(kind, i, "menu-click");
-        }
-    }
-
     /// Short message at the top of the video area.
     fn draw_notice(&self, ui: &egui::Ui, area: Rect, msg: &str) {
         let galley = ui.painter().layout_no_wrap(msg.to_string(), FontId::proportional(20.0), Color32::WHITE);
@@ -1418,7 +1163,7 @@ impl Player {
     }
 
     /// Embedded player: back to the browse page. Leaves fullscreen first.
-    fn close(&mut self, via: &'static str) {
+    pub(crate) fn close(&mut self, via: &'static str) {
         if self.fullscreen {
             self.toggle_fullscreen(via);
             self.closed_fs = true;
@@ -1531,19 +1276,8 @@ impl Player {
             self.draw_error(ui, NET_MSG);
         }
 
-        // Control bar: always in a window; in fullscreen hidden after HIDE_AFTER without
-        // mouse movement, unless paused or a menu is open (REQ-PLAY-043).
-        let idle = now - self.last_move;
-        let show_bar = !self.fullscreen || self.view.is_paused() || self.view.ended() || self.menu.is_some() || self.drag.is_some() || idle < HIDE_AFTER;
-        if show_bar != self.bar_shown {
-            self.bar_shown = show_bar;
-            let what = if show_bar { "shown" } else { "hidden" };
-            eprintln!("[ui] t={:.3} epoch={:.3} bar {what} (idle {:.0}ms)", self.secs(now), epoch(), idle.as_secs_f64() * 1000.0);
-        }
-        if !show_bar {
-            self.ctx.set_cursor_icon(CursorIcon::None);
-        }
-        let bar = Rect::from_min_max(Pos2::new(area.left(), area.bottom() - BAR_HEIGHT), area.max);
+        let (show_bar, idle) = self.watch_bar(now);
+        let bar = bar_rect(area);
         // Back button, top left (REQ-BRW-024): only in the browse window, shown with the bar.
         let back = self.embedded.then(|| back_rect(ui, area));
 
@@ -1611,8 +1345,8 @@ impl Player {
         if let Some((at, _)) = self.script.front() {
             wait = wait.min((self.t0 + *at).saturating_duration_since(now));
         }
-        if self.fullscreen && show_bar && !self.view.is_paused() && self.menu.is_none() {
-            wait = wait.min(HIDE_AFTER.saturating_sub(idle) + Duration::from_millis(5));
+        if let Some(d) = self.bar_hide_in(show_bar, idle) {
+            wait = wait.min(d);
         }
         if let Some(d) = self.report.as_ref().and_then(PlayReport::wake_in) {
             wait = wait.min(d);
@@ -1687,6 +1421,8 @@ pub fn run_retry(first: Session, since: Instant, r: Retry) -> Result<()> {
     let mut wgpu_options = egui_wgpu::WgpuConfiguration::default();
     if let egui_wgpu::WgpuSetup::CreateNew(c) = &mut wgpu_options.wgpu_setup {
         c.power_preference = wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::LowPower);
+        // Vulkan only, GL when Vulkan has no adapter: GL costs about 16 MiB PSS (TD-PSS-VULKAN).
+        c.instance_descriptor.backends = crate::gpu_select::backends();
     }
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_title(first.cfg.title.clone()).with_inner_size([1280.0, 720.0]),
@@ -1935,81 +1671,6 @@ impl FsRestore {
     }
 }
 
-/// Text of the back button (REQ-BRW-024): the keys that do the same.
-const BACK_TEXT: &str = "返回（Esc、Q）";
-/// Back button: margin from the top left corner, height, padding, room for the arrow.
-const BACK_MARGIN: f32 = 16.0;
-const BACK_HEIGHT: f32 = 40.0;
-const BACK_PAD: f32 = 12.0;
-const BACK_ARROW: f32 = 22.0;
-
-fn back_galley(ui: &egui::Ui) -> std::sync::Arc<egui::Galley> {
-    ui.painter().layout_no_wrap(BACK_TEXT.to_string(), FontId::proportional(18.0), Color32::WHITE)
-}
-
-/// Back button rectangle in the playback area `area`: top left, sized to its text.
-fn back_rect(ui: &egui::Ui, area: Rect) -> Rect {
-    let w = BACK_PAD + BACK_ARROW + back_galley(ui).size().x + BACK_PAD;
-    Rect::from_min_size(area.min + Vec2::splat(BACK_MARGIN), Vec2::new(w, BACK_HEIGHT))
-}
-
-/// The back button at `r`: left arrow and `BACK_TEXT`, white on the bar color (text and a
-/// neutral icon only).
-fn draw_back(ui: &mut egui::Ui, r: Rect) -> egui::Response {
-    let resp = ui.interact(r, Id::unique("play-back"), Sense::click());
-    let p = ui.painter();
-    p.rect_filled(r, 6.0, if resp.hovered() { BACK_HOVER } else { BAR_BG });
-    let c = Pos2::new(r.left() + BACK_PAD + BACK_ARROW / 2.0 - 2.0, r.center().y);
-    let s = Stroke::new(2.0, Color32::WHITE);
-    p.line_segment([Pos2::new(c.x - 7.0, c.y), Pos2::new(c.x + 7.0, c.y)], s);
-    p.line_segment([Pos2::new(c.x - 7.0, c.y), Pos2::new(c.x - 1.0, c.y - 6.0)], s);
-    p.line_segment([Pos2::new(c.x - 7.0, c.y), Pos2::new(c.x - 1.0, c.y + 6.0)], s);
-    let g = back_galley(ui);
-    let at = Pos2::new(r.left() + BACK_PAD + BACK_ARROW, r.center().y - g.size().y / 2.0);
-    p.galley(at, g, Color32::WHITE);
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    resp
-}
-
-#[derive(Clone, Copy)]
-enum Icon {
-    Play,
-    Pause,
-    Speaker,
-    Muted,
-}
-
-/// Draw a button icon with shapes (the default fonts have no media symbols).
-fn icon(ui: &egui::Ui, r: Rect, which: Icon) {
-    let p = ui.painter();
-    let c = r.center();
-    let col = Color32::WHITE;
-    let pt = |x: f32, y: f32| Pos2::new(c.x + x, c.y + y);
-    match which {
-        Icon::Play => {
-            p.add(egui::Shape::convex_polygon(vec![pt(-5.0, -8.0), pt(8.0, 0.0), pt(-5.0, 8.0)], col, Stroke::NONE));
-        }
-        Icon::Pause => {
-            p.rect_filled(Rect::from_min_max(pt(-7.0, -8.0), pt(-2.0, 8.0)), 1.0, col);
-            p.rect_filled(Rect::from_min_max(pt(2.0, -8.0), pt(7.0, 8.0)), 1.0, col);
-        }
-        Icon::Speaker | Icon::Muted => {
-            p.add(egui::Shape::convex_polygon(vec![pt(-9.0, -3.0), pt(-5.0, -3.0), pt(0.0, -8.0), pt(0.0, 8.0), pt(-5.0, 3.0), pt(-9.0, 3.0)], col, Stroke::NONE));
-            let s = Stroke::new(1.8, col);
-            if matches!(which, Icon::Muted) {
-                p.line_segment([pt(3.0, -4.0), pt(10.0, 4.0)], s);
-                p.line_segment([pt(3.0, 4.0), pt(10.0, -4.0)], s);
-            } else {
-                p.line_segment([pt(3.0, -3.0), pt(3.0, 3.0)], s);
-                p.line_segment([pt(6.5, -6.0), pt(6.5, 6.0)], s);
-                p.line_segment([pt(10.0, -8.0), pt(10.0, 8.0)], s);
-            }
-        }
-    }
-}
-
 /// Check a subtitle file before it is listed: a regular file of at most `SUB_FILE_MAX` bytes.
 pub fn check_sub_file(p: &Path) -> Result<()> {
     let m = std::fs::metadata(p).map_err(|e| anyhow!("{}: {e}", p.display()))?;
@@ -2180,7 +1841,7 @@ impl Drop for RepaintOnDrop {
 }
 
 /// Wall clock in Unix seconds, to line up log lines with an outside test driver.
-fn epoch() -> f64 {
+pub(crate) fn epoch() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
 }
 
@@ -2273,16 +1934,6 @@ impl<T: Clone> SubCache<T> {
             self.map.remove(j);
         }
         out
-    }
-}
-
-/// `m:ss`, or `h:mm:ss` from one hour.
-fn fmt_time(secs: f64) -> String {
-    let s = secs.max(0.0) as u64;
-    if s >= 3600 {
-        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
-    } else {
-        format!("{}:{:02}", s / 60, s % 60)
     }
 }
 
@@ -2485,15 +2136,6 @@ mod tests {
             assert_eq!(open, !ctrl_c);
             assert_eq!(*log.borrow(), ["stopper", "check"]);
         }
-    }
-
-    #[test]
-    fn time_format() {
-        assert_eq!(fmt_time(0.0), "0:00");
-        assert_eq!(fmt_time(59.9), "0:59");
-        assert_eq!(fmt_time(888.05), "14:48");
-        assert_eq!(fmt_time(3725.0), "1:02:05");
-        assert_eq!(fmt_time(-1.0), "0:00");
     }
 
     #[test]

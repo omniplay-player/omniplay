@@ -5,7 +5,9 @@
 //!   service. Netflix and Disney+ have profiles; a service whose `profiles` gives `Unsupported`
 //!   (the Disney+ fake of `--fake`) has no menu and no switch entry, and its home loads at once.
 //!   A list that fails, or that gives no answer in `START_TIMEOUT`, also loads the home (the
-//!   profile of the session stays).
+//!   profile of the session stays). The start switch to a remembered profile has no timeout of
+//!   its own: its reply always comes back to the start flow (the network timeouts of the
+//!   service end it); a failed one opens the menu.
 //! - At start, each service with profiles: a remembered profile (`services.json`, `svcconfig`)
 //!   that is in the list is switched to without a menu (a PIN profile that needs its PIN opens
 //!   the menu with the PIN box). No remembered profile, or one not in the list (REQ-PRF-012):
@@ -34,9 +36,10 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// A profile list, or the switch to the remembered profile at start, with no answer after this
-/// long: the service counts as settled (its home loads with the session's profile), so the
-/// menus of the services after it do not wait for ever. A later answer is dropped.
+/// A profile list with no answer after this long: the service counts as settled (its home loads
+/// with the session's profile), so the menus of the services after it do not wait for ever. A
+/// later list is dropped. Only the list is timed (review F3): the start switch is not, so its
+/// reply is never taken for the reply of a menu.
 pub const START_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Most digits of a PIN (Netflix PINs have 4). The `Secret` is made with this capacity and never
@@ -168,7 +171,7 @@ struct Svc {
     current: Option<usize>,
     supported: bool,
     stage: Stage,
-    /// Start of the `Listing` or `Startup` stage (`START_TIMEOUT`).
+    /// Start of the `Listing` stage (`START_TIMEOUT`).
     since: Instant,
 }
 
@@ -231,9 +234,9 @@ impl Profiles {
         self.menu.as_ref().is_some_and(|m| m.pin.is_some())
     }
 
-    /// `START_TIMEOUT`: a service whose list or start switch has not answered is settled.
+    /// `START_TIMEOUT`: a service whose list has not answered is settled.
     pub fn tick(&mut self, now: Instant) {
-        let late: Vec<ServiceId> = self.svcs.iter().filter(|(_, s)| matches!(s.stage, Stage::Listing | Stage::Startup) && now.saturating_duration_since(s.since) >= START_TIMEOUT).map(|(id, _)| *id).collect();
+        let late: Vec<ServiceId> = self.svcs.iter().filter(|(_, s)| s.stage == Stage::Listing && now.saturating_duration_since(s.since) >= START_TIMEOUT).map(|(id, _)| *id).collect();
         for service in late {
             if let Some(s) = self.svcs.get_mut(&service) {
                 s.stage = Stage::Done;
@@ -244,9 +247,9 @@ impl Profiles {
         self.open_next();
     }
 
-    /// Time until the next `START_TIMEOUT` check, while a service waits for an answer.
+    /// Time until the next `START_TIMEOUT` check, while a service waits for its list.
     pub fn deadline(&self, now: Instant) -> Option<Duration> {
-        self.svcs.values().filter(|s| matches!(s.stage, Stage::Listing | Stage::Startup)).map(|s| (s.since + START_TIMEOUT).saturating_duration_since(now)).min()
+        self.svcs.values().filter(|s| s.stage == Stage::Listing).map(|s| (s.since + START_TIMEOUT).saturating_duration_since(now)).min()
     }
 
     fn set_stage(&mut self, service: ServiceId, stage: Stage) {
@@ -337,8 +340,9 @@ impl Profiles {
             }
             return;
         }
-        let Some(m) = self.menu.as_mut().filter(|m| m.service == service) else {
-            self.log(format!("profile service={name} switch reply without its menu: dropped"));
+        // Only the reply of the request the menu sent (review F3).
+        let Some(m) = self.menu.as_mut().filter(|m| m.service == service && m.busy) else {
+            self.log(format!("profile service={name} switch reply not asked for by a menu: dropped"));
             return;
         };
         m.busy = false;
@@ -1013,6 +1017,60 @@ mod tests {
         assert_eq!(got.len(), 2);
         assert!(got.iter().any(|r| matches!(r, Reply::Listed(s, Ok(_)) if *s == NF)));
         assert!(got.iter().any(|r| matches!(r, Reply::Listed(s, Err(ProfileError::Unsupported)) if *s == DS)));
+    }
+
+    /// F3: `tick` never times out the start switch to a remembered profile; its late reply still
+    /// goes to the start flow (the profile in use, the home loads, then the next menu).
+    #[test]
+    fn startup_switch_has_no_timeout() {
+        let path = tmp("startup");
+        let list = fake().profiles().unwrap();
+        let mut cfg = ServicesConfig::default();
+        cfg.set_profile(NF, &list[1].id);
+        cfg.save(&path).unwrap();
+        let mut p = Profiles::new(&[NF, DS], path.clone());
+        p.reqs.clear();
+        p.reply(Reply::Listed(NF, Ok(list.clone())));
+        assert!(matches!(p.reqs.as_slice(), [Req::Switch { service: NF, index: 1, .. }]));
+        p.reqs.clear();
+        p.reply(Reply::Listed(DS, Ok(list)));
+        let now = Instant::now();
+        assert_eq!(p.deadline(now), None, "nothing timed while the start switch runs");
+        p.tick(now + 10 * START_TIMEOUT);
+        assert!(p.ready.is_empty() && p.menu.is_none(), "Netflix still switching: no time out, Disney+ waits");
+        assert!(!p.open_switch(NF));
+        p.reply(Reply::Switched { service: NF, index: 1, result: Ok(()) });
+        assert_eq!(p.ready, vec![NF]);
+        assert_eq!(p.current(NF), Some(1));
+        assert_eq!(p.menu.as_ref().map(|m| m.service), Some(DS));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
+    }
+
+    /// F3: a switch reply that the open menu did not ask for (nothing sent yet) does not close
+    /// the menu and does not change `services.json`.
+    #[test]
+    fn switch_reply_not_asked_for_is_dropped() {
+        let path = tmp("unasked");
+        let src = fake();
+        let mut p = Profiles::new(&[NF], path.clone());
+        drive(&mut p, &src);
+        // First menu, nothing sent: the reply does not close it and writes no file.
+        p.reply(Reply::Switched { service: NF, index: 1, result: Ok(()) });
+        assert!(p.menu.as_ref().is_some_and(|m| m.service == NF && !m.busy));
+        assert!(p.ready.is_empty() && !path.exists());
+        p.key(MenuKey::Enter);
+        drive(&mut p, &src);
+        assert_eq!(p.current(NF), Some(0));
+        let before = std::fs::read_to_string(&path).unwrap();
+        assert!(p.open_switch(NF));
+        p.reply(Reply::Switched { service: NF, index: 2, result: Ok(()) });
+        let m = p.menu.as_ref().expect("menu still open");
+        assert!(!m.busy && m.service == NF);
+        assert_eq!(p.current(NF), Some(0));
+        assert!(p.changed.is_empty());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        assert!(p.logs.iter().any(|l| l.contains("not asked for by a menu: dropped")));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
     }
 }
 

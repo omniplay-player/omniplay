@@ -67,6 +67,24 @@
 
 目前只有 qa 可以播 Netflix（AGENTS.md）。使用者已同意 qa 播放（2026-12-14，USER-REQUESTS B3）。swe 不申請租約。
 
+### Disney+ 租約（M4，246714b）
+
+- Disney+ 的播放也要租約。每個服務各自有 1 個租約與 1 個 lock。2 個服務的租約可以同時存在。
+- 指令加 `--service disney`，放在子指令之後：
+  - 發放：`tools/nflease.py grant <TaskID> <角色> --service disney`
+  - 播放：`<主 tree>/tools/nflease.py run --service disney -- <主 tree>/tools/headless.sh <omniplay 或 omniplay-rc> play <entity-id>`
+  - 歸還：`tools/nflease.py return <說明> --service disney`
+  - 收回：`tools/nflease.py revoke <原因> --service disney`
+- 不帶 `--service` 時是 Netflix，用法不變。
+- 申請：`herdr agent prompt w1A:p8 "DISNEY+ 申請 <TaskID>，見 <交接單>"`。
+- `status` 列出 2 個服務。Disney+ 的行以 `disney ` 開頭，例如 `disney holder: none`。
+- Disney+ 的狀態存在 `~/.local/state/nfplay/lease-disney.json`。
+- `run` 檢查 `[disney] license <N> bytes` 之後有 `license released`。沒有時，工具記錄 `unreleased`，並通知 lead 與 coordinator。
+- 300 秒的間隔依服務分開計算。
+- Bash hook 依播放目標判斷服務。`disneyplus.com` 網址、`entity-<UUID>`、只有 UUID 的參數要 Disney+ 租約。Netflix 的租約不能用來播 Disney+。
+- 已知缺口（DEF-HOOK-SVC）：hook 的網域判斷和播放器不同。百分比編碼的網域、開頭有空白的 id 可能判斷錯誤。修好前，lead 發放 Disney+ 租約時先確認播放指令的參數是 `entity-<UUID>` 的原樣。
+- Disney+ 實測只由 qa 執行，要先有 Disney+ 的登入（`omniplay login disney`，使用者自己輸入）。
+
 ## 2026-12-14 10:31 租約（lead）
 
 - coordinator 轉達使用者要求：確認 license 是否可取得。

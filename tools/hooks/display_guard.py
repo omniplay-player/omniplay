@@ -148,6 +148,7 @@ def invocation(toks, strict=False):
     for i, t in enumerate(toks):
         if strict and ("<" in t or ">" in t or not (
                 ASSIGN.match(t) or NAME.fullmatch(t.rsplit("/", 1)[-1]) or WRAPPER.match(t.rsplit("/", 1)[-1])
+                or MARK in t  # a substitution, as a $word: maybe a wrapper or nothing (DEF-HOOK-BACKTICK)
                 or (t.isdigit() and i and toks[i - 1] in ("timeout", "-n")))):
             return None
         if (ASSIGN.match(t) or not NAME.fullmatch(t.rsplit("/", 1)[-1])
@@ -315,10 +316,11 @@ def under_lease(toks):
             if t.endswith("nflease.py") and toks[i + 1:i + 2] == ["run"]}
 
 
-def substitutions(text):
+def substitutions(text, comments=True):
     """[(inner command, text before it, end index)] for each outermost $(...), <(...), >(...) and `...`
     outside single quotes, also inside double quotes (bash runs $(...) and `...` there too). A backslash
-    escapes the next character."""
+    escapes the next character. end index is None when the substitution has no end (`mask` keeps that text).
+    comments (command text, not a heredoc body): a comment (`strip_comments`) holds no substitution."""
     out, i, n, sq, dq = [], 0, len(text), False, False
     while i < n:
         c = text[i]
@@ -330,26 +332,32 @@ def substitutions(text):
             sq = True
         elif c == '"':
             dq = not dq
+        elif comments and c == "#" and not dq and (i == 0 or text[i - 1] in " \t\n;&|()"):
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+            continue
         elif c == "`":
             j = text.find("`", i + 1)
-            j = n if j < 0 else j
-            out.append((text[i + 1:j], text[:i], j + 1))
-            i = j
+            out.append((text[i + 1:] if j < 0 else text[i + 1:j], text[:i], None if j < 0 else j + 1))
+            i = n if j < 0 else j
         elif text.startswith(("$(", "<(", ">("), i) and not text.startswith("$((", i):
             depth, j = 1, i + 2
             while j < n and depth:
                 depth += {"(": 1, ")": -1}.get(text[j], 0)
                 j += 1
-            out.append((text[i + 2:j - 1], text[:i], j))
+            out.append((text[i + 2:j - 1] if not depth else text[i + 2:], text[:i], None if depth else j))
             i = j - 1
         i += 1
     return out
 
 
 def mask(text, subs):
-    """text with MARK in place of each substitution of `subs` (`substitutions(text)`)."""
+    """text with MARK in place of each substitution of `subs` (`substitutions(text)`) that has an end.
+    One without an end (a syntax error) stays: its words stay visible."""
     out, pos = [], 0
     for _, prefix, end in subs:
+        if end is None:
+            continue
         out += [text[pos:len(prefix)], MARK]
         pos = end
     return "".join(out) + text[pos:]
@@ -386,17 +394,22 @@ def scan(cmd, depth=0):
     $(...) and `...` are scanned too. A lease covers only its own service (`nflease.py run --service S`)."""
     window, lease = False, set()
     text, bodies = heredocs(cmd)
-    # The words of a substitution are known only when it runs: MARK in their place (DEF-HOOK-BACKTICK).
-    # Only where scan goes into it (depth < 3); deeper, its words stay in the text as before.
-    deep = depth >= 3
-    subs = [] if deep else substitutions(text)
-    for inner, prefix, _ in subs + [x for b, quoted in bodies if not (quoted or deep) for x in substitutions(b)]:
+    subs = substitutions(text) if depth < 3 else []
+    for inner, prefix, _ in subs + [x for b, quoted in bodies if not quoted and depth < 3 for x in substitutions(b, False)]:
         w, l = scan(inner, depth + 1)
         window, lease = window or w, lease | uncovered(l, lease_before(prefix))
+    # Simple commands as before this change (a substitution splits the words), and again with MARK in
+    # place of each substitution (its words are known only when it runs: DEF-HOOK-BACKTICK). Both count,
+    # so the result is never wider than before.
     lines = [p.strip().lstrip("(").split() for b, quoted in bodies
-             for p in (re.split(r"[;&|\n]+", b) if quoted else
-                       re.split(r"[;&|\n`]+|\$\(", b) if deep else re.split(r"[;&|\n]+", mask(b, substitutions(b))))]
-    for toks, strict in [(t, False) for t in segments(mask(text, subs))] + [(t, True) for t in lines if t]:
+             for p in re.split(r"[;&|\n]+" if quoted else r"[;&|\n`]+|\$\(", b)]
+    lines += [p.strip().lstrip("(").split() for b, quoted in bodies if not quoted and depth < 3
+              for p in re.split(r"[;&|\n]+", mask(b, substitutions(b, False)))]
+    words = [(t, False) for t in segments(text)] + [(t, True) for t in lines if t]
+    if subs:
+        words += [(t, False) for t in segments(mask(text, subs))]
+    for toks, strict in dict.fromkeys((tuple(t), strict) for t, strict in words):
+        toks = list(toks)
         for i, t in enumerate(toks):
             if depth < 3 and i and toks[i - 1] == "-c" and " " in t:
                 w, l = scan(t, depth + 1)

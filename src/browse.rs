@@ -54,8 +54,9 @@ use crate::engine::{self, Engine};
 use crate::playreport::{self, PlayReport};
 use crate::poster::{self, Posters};
 pub use crate::service::{Res, Source};
-use crate::service::{ServiceId, TitleKey};
+use crate::service::{Profile, ProfileError, Secret, ServiceId, TitleKey};
 use crate::subs_render;
+use crate::browse_profile::{self as profile, MenuKey, Profiles};
 use crate::{nfsource, ui};
 use anyhow::{anyhow, bail, Context as _, Result};
 use eframe::egui::{self, Align2, Color32, Event, FontId, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, TextureHandle, Vec2};
@@ -181,14 +182,35 @@ struct FakeRow {
 /// The Disney+ fake (`load_disney`, M1): `disney-titles.json` and `disney-home.json`, string
 /// ids, no delay. Its failure windows are the `fail` entries of `config.json` whose `op` starts
 /// with `disney.` (M2, review N5). Ids are numbers or strings.
+/// Profiles (P2, Netflix fake only): `profiles.json` (see `tests/fixtures/browse/gen-profiles.py`)
+/// lists the profiles, each with its own home file. The fake session starts on the first one
+/// (its home is `home.json`). Without the file, the fake has no profiles (`Unsupported`).
 pub struct FakeSource {
     titles: HashMap<String, FakeTitle>,
     order: Vec<String>,
-    rows: Vec<FakeRow>,
+    /// The rows of `home.json`.
+    rows: Arc<Vec<FakeRow>>,
+    profiles: Option<FakeProfiles>,
     pub delay: Duration,
     pub fail: Vec<FakeFail>,
     t0: Instant,
     generation: AtomicU64,
+}
+
+struct FakeProfile {
+    profile: Profile,
+    /// Fake test PIN of the fixture.
+    pin: Option<String>,
+    rows: Arc<Vec<FakeRow>>,
+    /// Search finds every title (else only the titles of its home rows).
+    search_all: bool,
+}
+
+struct FakeProfiles {
+    list: Vec<FakeProfile>,
+    /// The profile of the fake session, and the home generation of the last switch: rows of an
+    /// older home answer `StaleRow` (as `Catalog` does after a switch).
+    current: Mutex<(usize, u64)>,
 }
 
 fn read_json(dir: &Path, name: &str) -> Result<Value> {
@@ -220,6 +242,8 @@ fn jid(v: &Value, k: &str) -> Option<String> {
 
 /// Home file of the Disney+ fake (`FakeSource::load_disney`).
 pub const FAKE_DISNEY_HOME: &str = "disney-home.json";
+/// Profiles of the Netflix fake (P2).
+pub const FAKE_PROFILES: &str = "profiles.json";
 
 impl FakeSource {
     /// The Netflix fake of `dir`.
@@ -305,24 +329,9 @@ impl FakeSource {
             order.push(id.clone());
             titles.insert(id, FakeTitle { item, details, seasons });
         }
-        let hj = read_json(dir, home_file)?;
-        let mut rows = Vec::new();
-        for r in hj.get("rows").and_then(Value::as_array).ok_or_else(|| anyhow!("{home_file}: no rows"))? {
-            let progress = r.get("progress");
-            let mut items = Vec::new();
-            for id in r.get("items").and_then(Value::as_array).into_iter().flatten().filter_map(jid_value) {
-                let t = titles.get(&id).ok_or_else(|| anyhow!("{home_file}: unknown title {id}"))?;
-                let mut item = t.item.clone();
-                if let Some(p) = progress.and_then(|p| p.get(&id)).and_then(Value::as_array) {
-                    item.bookmark_s = p.first().and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
-                    item.runtime_s = p.get(1).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
-                }
-                items.push(item);
-            }
-            let rank = ju64(r, "rank").and_then(|n| usize::try_from(n).ok()).unwrap_or(rows.len());
-            rows.push(FakeRow { rank, context: jstr(r, "context"), name: jstr(r, "name"), items });
-        }
-        let mut src = FakeSource { titles, order, rows, delay: Duration::ZERO, fail: Vec::new(), t0: Instant::now(), generation: AtomicU64::new(0) };
+        let rows = Arc::new(Self::home_rows(dir, home_file, &titles)?);
+        let profiles = if service == ServiceId::Netflix && dir.join(FAKE_PROFILES).exists() { Some(Self::load_profiles(dir, &titles)?) } else { None };
+        let mut src = FakeSource { titles, order, rows, profiles, delay: Duration::ZERO, fail: Vec::new(), t0: Instant::now(), generation: AtomicU64::new(0) };
         if dir.join("config.json").exists() {
             let c = read_json(dir, "config.json")?;
             if service == ServiceId::Netflix {
@@ -343,8 +352,63 @@ impl FakeSource {
         Ok(src)
     }
 
+    /// The rows of `home_file`, with titles of `titles`.
+    fn home_rows(dir: &Path, home_file: &str, titles: &HashMap<String, FakeTitle>) -> Result<Vec<FakeRow>> {
+        let hj = read_json(dir, home_file)?;
+        let mut rows = Vec::new();
+        for r in hj.get("rows").and_then(Value::as_array).ok_or_else(|| anyhow!("{home_file}: no rows"))? {
+            let progress = r.get("progress");
+            let mut items = Vec::new();
+            for id in r.get("items").and_then(Value::as_array).into_iter().flatten().filter_map(jid_value) {
+                let t = titles.get(&id).ok_or_else(|| anyhow!("{home_file}: unknown title {id}"))?;
+                let mut item = t.item.clone();
+                if let Some(p) = progress.and_then(|p| p.get(&id)).and_then(Value::as_array) {
+                    item.bookmark_s = p.first().and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
+                    item.runtime_s = p.get(1).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
+                }
+                items.push(item);
+            }
+            let rank = ju64(r, "rank").and_then(|n| usize::try_from(n).ok()).unwrap_or(rows.len());
+            rows.push(FakeRow { rank, context: jstr(r, "context"), name: jstr(r, "name"), items });
+        }
+        Ok(rows)
+    }
+
+    /// `FAKE_PROFILES`: `{"profiles":[{id, name, kids, pin (null or digits), home, search}]}`.
+    fn load_profiles(dir: &Path, titles: &HashMap<String, FakeTitle>) -> Result<FakeProfiles> {
+        let pj = read_json(dir, FAKE_PROFILES)?;
+        let mut list = Vec::new();
+        for p in pj.get("profiles").and_then(Value::as_array).ok_or_else(|| anyhow!("{FAKE_PROFILES}: no profiles"))? {
+            let id = jstr(p, "id");
+            if id.is_empty() {
+                bail!("{FAKE_PROFILES}: profile without id");
+            }
+            let pin = p.get("pin").and_then(Value::as_str).map(str::to_string);
+            let home = jstr(p, "home");
+            let profile = Profile { id, name: jstr(p, "name"), kids: p.get("kids").and_then(Value::as_bool).unwrap_or(false), pin: pin.is_some(), avatar: None };
+            list.push(FakeProfile { profile, pin, rows: Arc::new(Self::home_rows(dir, &home, titles)?), search_all: jstr(p, "search") == "all" });
+        }
+        if list.is_empty() {
+            bail!("{FAKE_PROFILES}: empty list");
+        }
+        Ok(FakeProfiles { list, current: Mutex::new((0, 0)) })
+    }
+
     pub fn row_count(&self) -> usize {
         self.rows.len()
+    }
+
+    /// The home rows of the session's profile, its search scope, and the generation of the last
+    /// profile switch.
+    fn now_rows(&self) -> (Arc<Vec<FakeRow>>, bool, u64) {
+        match &self.profiles {
+            Some(ps) => {
+                let (i, g) = *ps.current.lock().unwrap_or_else(|e| e.into_inner());
+                let p = &ps.list[i];
+                (p.rows.clone(), p.search_all, g)
+            }
+            None => (self.rows.clone(), true, 0),
+        }
     }
 
     /// Wait `delay`, then fail when a window covers `op` at the start time.
@@ -373,8 +437,8 @@ impl Source for FakeSource {
     fn home(&self, rows: usize, per_row: usize) -> Res<Home> {
         self.gate("home")?;
         let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
-        let rows = self
-            .rows
+        let (now_rows, _, _) = self.now_rows();
+        let rows = now_rows
             .iter()
             .take(rows)
             .enumerate()
@@ -392,8 +456,12 @@ impl Source for FakeSource {
 
     fn row_op(&self, old: &Row, from: u32, _rows: usize, _per_row: usize) -> Res<RowOutcome> {
         self.gate("row")?;
+        let (rows, _, switched) = self.now_rows();
+        if old.id.generation <= switched {
+            return Err(CatalogError::StaleRow);
+        }
         let i = old.id.list_id.strip_prefix("fake-").and_then(|s| s.parse::<usize>().ok());
-        let Some(r) = i.and_then(|i| self.rows.get(i)) else { return Err(CatalogError::StaleRow) };
+        let Some(r) = i.and_then(|i| rows.get(i)) else { return Err(CatalogError::StaleRow) };
         Ok(RowOutcome::Page(Self::page(&r.items, from, PAGE as usize)))
     }
 
@@ -419,13 +487,25 @@ impl Source for FakeSource {
         if term.is_empty() {
             return Ok(Page { items: Vec::new(), next: None });
         }
-        let hits: Vec<TitleRef> = self.order.iter().filter_map(|id| self.titles.get(id)).filter(|t| t.item.title.to_lowercase().contains(&term)).map(|t| t.item.clone()).take(47).collect();
+        // A profile other than the first one finds only the titles of its home (P2).
+        let (rows, all, _) = self.now_rows();
+        let scope: HashSet<&str> = if all { HashSet::new() } else { rows.iter().flat_map(|r| r.items.iter().map(|t| t.id.as_str())).collect() };
+        let hits: Vec<TitleRef> = self
+            .order
+            .iter()
+            .filter(|id| all || scope.contains(id.as_str()))
+            .filter_map(|id| self.titles.get(id))
+            .filter(|t| t.item.title.to_lowercase().contains(&term))
+            .map(|t| t.item.clone())
+            .take(47)
+            .collect();
         Ok(Self::page(&hits, from, PAGE as usize))
     }
 
     fn continue_watching(&self) -> Res<Option<Row>> {
         self.gate("continue")?;
-        Ok(self.rows.iter().enumerate().find(|(_, r)| r.context == "continueWatching").map(|(i, r)| Row {
+        let (rows, _, _) = self.now_rows();
+        Ok(rows.iter().enumerate().find(|(_, r)| r.context == "continueWatching").map(|(i, r)| Row {
             rank: r.rank,
             id: self.row_id(i),
             context: r.context.clone(),
@@ -433,6 +513,32 @@ impl Source for FakeSource {
             length: r.items.len(),
             items: r.items.iter().take(PAGE as usize).cloned().collect(),
         }))
+    }
+
+    fn profiles(&self) -> Result<Vec<Profile>, ProfileError> {
+        let Some(ps) = &self.profiles else { return Err(ProfileError::Unsupported) };
+        self.gate("profiles")?;
+        Ok(ps.list.iter().map(|p| p.profile.clone()).collect())
+    }
+
+    /// As `Catalog::switch_profile`: the current profile needs no request and no PIN; a profile
+    /// with a PIN needs the fixture's PIN (`WrongPin` otherwise, nothing switched).
+    fn switch_profile(&self, id: &str, pin: Option<Secret>) -> Result<(), ProfileError> {
+        let Some(ps) = &self.profiles else { return Err(ProfileError::Unsupported) };
+        self.gate("switch")?;
+        let Some(i) = ps.list.iter().position(|p| p.profile.id == id) else {
+            return Err(ProfileError::Failed(CatalogError::Api("profile switch: unknown profile".into())));
+        };
+        let mut cur = ps.current.lock().unwrap_or_else(|e| e.into_inner());
+        if cur.0 != i {
+            if let Some(want) = &ps.list[i].pin
+                && pin.as_ref().is_none_or(|p| p.expose() != want.as_str())
+            {
+                return Err(ProfileError::WrongPin);
+            }
+            *cur = (i, self.generation.fetch_add(1, Ordering::Relaxed) + 1);
+        }
+        Ok(())
     }
 }
 
@@ -513,6 +619,12 @@ impl Source for Injected {
     }
     fn after_play(&self, id: &str) {
         self.inner.after_play(id)
+    }
+    fn profiles(&self) -> Result<Vec<Profile>, ProfileError> {
+        self.inner.profiles()
+    }
+    fn switch_profile(&self, id: &str, pin: Option<Secret>) -> Result<(), ProfileError> {
+        self.inner.switch_profile(id, pin)
     }
 }
 
@@ -921,6 +1033,12 @@ fn ms(d: Duration) -> u128 {
 impl Model {
     /// The home page with one section per service of `services` (any order, at least one).
     pub fn new(services: &[ServiceId], now: Instant) -> Model {
+        Self::held(services, &[], now)
+    }
+
+    /// As `new`, but the sections of `held` load only at `load_service` (P2: after the profile
+    /// of the service is set). They show "載入中…" until then.
+    pub fn held(services: &[ServiceId], held: &[ServiceId], now: Instant) -> Model {
         let mut list = services.to_vec();
         list.sort();
         list.dedup();
@@ -940,10 +1058,52 @@ impl Model {
             play_first: None,
             play_unattended: 0,
         };
-        for s in list {
+        for s in list.into_iter().filter(|s| !held.contains(s)) {
             m.send(Job::Home(s), true);
         }
         m
+    }
+
+    /// Load the home section of `service` (a held one, or again after a profile switch).
+    pub fn load_service(&mut self, service: ServiceId, now: Instant) {
+        let Some(sec) = self.section_mut(service) else { return };
+        sec.load = Load::Loading;
+        sec.since = now;
+        self.send(Job::Home(service), true);
+    }
+
+    /// The profile of `service` changed (P2, REQ-PRF-013, REQ-PRF-032): the browse cache of the
+    /// service goes. Its rows are dropped and its home and search generations change, so a
+    /// reply sent for the profile before is dropped (`apply`). Its home loads again, and a search
+    /// that was sent goes again to this service only. Other services keep their sections and
+    /// search groups.
+    pub fn profile_changed(&mut self, service: ServiceId, now: Instant) {
+        if self.section_mut(service).is_none() {
+            return;
+        }
+        let range = self.rows_of(service);
+        let (s, e) = (range.start, range.end);
+        self.home.rows.drain(s..e);
+        let shift = |i: usize| if i >= e { i - (e - s) } else { i.min(s) };
+        let last = self.home.rows.len().saturating_sub(1);
+        self.home.focus = shift(self.home.focus).min(last);
+        self.home.top = shift(self.home.top).min(last);
+        if self.details.as_ref().is_some_and(|d| d.key.service == service) {
+            self.bump(Slot::Details);
+            self.bump(Slot::Episodes);
+        }
+        self.bump_key((Slot::Search, Some(service)));
+        self.log(now, format!("section={} profile changed: reload", service.name()));
+        self.load_service(service, now);
+        if let Some(term) = self.search.sent.clone()
+            && let Some(g) = self.search.groups.iter_mut().find(|g| g.service == service)
+        {
+            g.results.clear();
+            g.load = Load::Loading;
+            g.since = now;
+            self.search.focus = None;
+            self.send(Job::Search { service, term }, true);
+        }
     }
 
     pub fn page(&self) -> PageKind {
@@ -2365,6 +2525,9 @@ struct App {
     /// Pointer events of `tap=` actions, one group per frame (`raw_input_hook`).
     inject: VecDeque<Vec<Event>>,
     wheel: f32,
+    /// Profile menus (P2, `browse_profile`).
+    profiles: Profiles,
+    profile_worker: profile::Worker,
 }
 
 pub struct Options {
@@ -2401,12 +2564,15 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
             let opts = opts.take().expect("app created once");
             let ctx = cc.egui_ctx.clone();
             let wake_ctx = ctx.clone();
-            let loader = Loader::new(sources(&services), Arc::new(move || wake_ctx.request_repaint()));
+            let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || wake_ctx.request_repaint());
+            let loader = Loader::new(sources(&services), wake.clone());
+            let profile_worker = profile::Worker::new(sources(&services), wake);
             interrupt::set_ctx(ctx.clone());
             let now = Instant::now();
             let art = Art { posters: None, poster_cfg: opts.posters, tex: HashMap::new(), frame: 0, loading: 0, shown: 0, was_loading: 0 };
             Ok(Box::new(App {
-                model: Model::new(&list, now),
+                // Each home loads once the profile of its service is set (P2).
+                model: Model::held(&list, &list, now),
                 loader,
                 services: services.clone(),
                 mode: Mode::Browse,
@@ -2423,6 +2589,8 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
                 script: parse_script(&std::env::var("NFVIEW_UI_SCRIPT").unwrap_or_default()),
                 inject: VecDeque::new(),
                 wheel: 0.0,
+                profiles: Profiles::new(&list, crate::userenv::services_file()),
+                profile_worker,
             }))
         }),
     )
@@ -2734,6 +2902,43 @@ impl App {
         self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
+    /// Profile replies in, profile requests out; homes to load or reload (P2).
+    fn sync_profiles(&mut self, now: Instant) {
+        for r in self.profile_worker.poll() {
+            self.profiles.reply(r);
+        }
+        for r in self.profiles.reqs.drain(..) {
+            self.profile_worker.run(r);
+        }
+        for s in std::mem::take(&mut self.profiles.ready) {
+            self.model.load_service(s, now);
+        }
+        for s in std::mem::take(&mut self.profiles.changed) {
+            self.model.profile_changed(s, now);
+        }
+        for l in std::mem::take(&mut self.profiles.logs) {
+            self.model.log(now, l);
+        }
+    }
+
+    /// The service whose profile menu the top bar and the `P` key open: the service of the
+    /// focused home row when it has profiles, else the first service with profiles.
+    fn profile_target(&self) -> Option<ServiceId> {
+        let focused = self.model.home.rows.get(self.model.home.focus).map(|r| r.service);
+        focused.filter(|s| self.profiles.supported(*s)).or_else(|| self.model.home.sections.iter().map(|s| s.service).find(|s| self.profiles.supported(*s)))
+    }
+
+    /// Open the switch menu of `service` (home page only: the other pages hold data of the
+    /// current profile).
+    fn open_profiles(&mut self, service: Option<ServiceId>) {
+        if self.model.page() == PageKind::Home
+            && matches!(self.mode, Mode::Browse)
+            && let Some(s) = service
+        {
+            self.profiles.open_switch(s);
+        }
+    }
+
     fn flush(&mut self) {
         for (job, pgen) in self.model.out.drain(..) {
             self.loader.submit(job, pgen);
@@ -2750,7 +2955,14 @@ impl App {
             let (_, a) = self.script.pop_front().unwrap();
             let (verb, arg) = a.split_once('=').unwrap_or((a.as_str(), ""));
             // Text is not printed (a search term may be personal data).
-            let shown = if verb == "text" { format!("text len={}", arg.chars().count()) } else { a.clone() };
+            // Keys in the PIN box are not printed either (REQ-PRF-016).
+            let shown = if verb == "text" {
+                format!("text len={}", arg.chars().count())
+            } else if verb == "key" && self.profiles.pin_open() {
+                "key (PIN box)".to_string()
+            } else {
+                a.clone()
+            };
             eprintln!("[browse] t={:.3} script {shown}", self.secs(now));
             match verb {
                 "key" => match Key::ALL.iter().find(|k| k.name().eq_ignore_ascii_case(arg) || format!("{k:?}").eq_ignore_ascii_case(arg)) {
@@ -2770,7 +2982,11 @@ impl App {
                     None => eprintln!("[browse] script: bad wheel {arg}"),
                 },
                 "tap" => match tap_arg(arg) {
-                    Some(pos) => self.inject.extend(tap_events(pos)),
+                    Some(pos) => {
+                        self.inject.extend(tap_events(pos));
+                        // The events go in at the next frame (`raw_input_hook`): make one now.
+                        self.ctx.request_repaint();
+                    }
                     None => eprintln!("[browse] script: bad tap {arg}"),
                 },
                 "retry" => self.model.retry("script", now),
@@ -2813,9 +3029,16 @@ impl App {
             }
             return;
         }
+        if self.profiles.menu.is_some() {
+            self.profile_input();
+            return;
+        }
         let page = self.model.page();
         let take = |k: Key| self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k));
         let mut keys = vec![Key::ArrowUp, Key::ArrowDown, Key::Enter, Key::Escape, Key::F5];
+        if page == PageKind::Home {
+            keys.push(Key::P);
+        }
         if !(page == PageKind::Search && field_focused) {
             keys.extend([Key::ArrowLeft, Key::ArrowRight, Key::Slash, Key::Q]);
         }
@@ -2830,6 +3053,7 @@ impl App {
                 Key::Escape => self.model.back(now),
                 Key::F5 if self.model.any_failed() => self.model.retry("F5", now),
                 Key::Slash if page == PageKind::Home => self.model.open_search(now),
+                Key::P => self.open_profiles(self.profile_target()),
                 Key::Q => {
                     eprintln!("[browse] t={:.3} quit via=Q", self.secs(now));
                     self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -2863,6 +3087,46 @@ impl App {
         }
     }
 
+    /// Keys of the profile menu. Digits come from key events only (text events are dropped
+    /// while the PIN box is open, `raw_input_hook`).
+    fn profile_input(&mut self) {
+        // `Q` ends the program from the menu too (not in the PIN box).
+        if !self.profiles.pin_open() && self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Q)) {
+            eprintln!("[browse] quit via=Q");
+            self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        let mut keys = vec![
+            (Key::ArrowUp, MenuKey::Up),
+            (Key::ArrowDown, MenuKey::Down),
+            (Key::ArrowLeft, MenuKey::Left),
+            (Key::ArrowRight, MenuKey::Right),
+            (Key::Enter, MenuKey::Enter),
+            (Key::Escape, MenuKey::Esc),
+            (Key::Backspace, MenuKey::Backspace),
+        ];
+        let digits = [Key::Num0, Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
+        keys.extend(digits.iter().enumerate().map(|(d, k)| (*k, MenuKey::Digit(d as u8))));
+        // In the order pressed (digits of a PIN typed in one frame keep their order).
+        let hit: Vec<MenuKey> = self.ctx.input_mut(|i| {
+            let mut out = Vec::new();
+            i.events.retain(|e| match e {
+                Event::Key { key, pressed: true, modifiers, .. } if modifiers.is_none() => match keys.iter().find(|(k, _)| k == key) {
+                    Some((_, m)) => {
+                        out.push(*m);
+                        false
+                    }
+                    None => true,
+                },
+                _ => true,
+            });
+            out
+        });
+        for k in hit {
+            self.profiles.key(k);
+        }
+    }
+
     // ---- drawing ----
 
     fn top_bar(&mut self, ui: &mut egui::Ui, r: Rect, now: Instant) {
@@ -2886,6 +3150,13 @@ impl App {
             let b = Rect::from_min_size(Pos2::new(r.right() - 104.0, r.top() + 10.0), Vec2::new(88.0, 32.0));
             if ui.put(b, egui::Button::new("搜尋 /")).clicked() {
                 self.model.open_search(now);
+            }
+            // The profile entry (REQ-UX-040): the switch menu of the focused service.
+            if let Some(s) = self.profile_target() {
+                let b = Rect::from_min_size(Pos2::new(r.right() - 224.0, r.top() + 10.0), Vec2::new(108.0, 32.0));
+                if ui.put(b, egui::Button::new("設定檔 P")).clicked() {
+                    self.open_profiles(Some(s));
+                }
             }
         }
     }
@@ -2942,6 +3213,7 @@ impl App {
         }
         let mut clicked = None;
         let mut retry = false;
+        let mut switch = None;
         let h = &self.model.home;
         for (line, y) in lines {
             if y > area.bottom() {
@@ -2951,8 +3223,16 @@ impl App {
             match line {
                 Line::Title(si) => {
                     // Plain text in the normal text colour (REQ-MSV-004, 062).
-                    let label = h.sections[si].service.label();
-                    p.text(Pos2::new(area.left() + MARGIN, y + SECTION_H / 2.0), Align2::LEFT_CENTER, label, FontId::proportional(22.0), Color32::WHITE);
+                    let service = h.sections[si].service;
+                    let r = p.text(Pos2::new(area.left() + MARGIN, y + SECTION_H / 2.0), Align2::LEFT_CENTER, service.label(), FontId::proportional(22.0), Color32::WHITE);
+                    // The switch entry of this service (REQ-PRF-013): its own menu.
+                    if self.profiles.supported(service) {
+                        let name = self.profiles.current_name(service).unwrap_or("未選擇");
+                        let b = Rect::from_min_size(Pos2::new(r.right() + 16.0, y + 4.0), Vec2::new(220.0, SECTION_H - 8.0));
+                        if ui.put(b, egui::Button::new(format!("設定檔：{name}　切換"))).clicked() {
+                            switch = Some(service);
+                        }
+                    }
                 }
                 Line::Status(si) => {
                     let r = Rect::from_min_size(Pos2::new(area.left(), y), Vec2::new(area.width(), SECTION_BOX_H));
@@ -3002,6 +3282,9 @@ impl App {
         }
         if let Some((r, c)) = clicked {
             self.model.click_home(r, c, now);
+        }
+        if switch.is_some() {
+            self.open_profiles(switch);
         }
     }
 
@@ -3237,6 +3520,9 @@ impl eframe::App for App {
 
     /// `tap=` input (`run_script`): one group per frame, ahead of the frame's own input.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if self.profiles.pin_open() {
+            profile::strip_text(&mut raw.events);
+        }
         if let Some(group) = self.inject.pop_front() {
             raw.events.extend(group);
             ctx.request_repaint();
@@ -3275,6 +3561,7 @@ impl eframe::App for App {
             }
         }
         self.check_interrupt(now);
+        self.sync_profiles(now);
         let field_focused = self.model.page() == PageKind::Search && self.model.search.focus.is_none();
         self.input(now, field_focused);
 
@@ -3285,13 +3572,29 @@ impl eframe::App for App {
         ui.painter().rect_filled(full, 0.0, BG);
         let bar = Rect::from_min_max(full.min, Pos2::new(full.right(), full.top() + TOP_BAR));
         let area = Rect::from_min_max(Pos2::new(full.left(), bar.bottom()), full.max);
-        self.top_bar(ui, bar, now);
-        match self.model.page() {
-            PageKind::Home => self.draw_home(ui, area, now),
-            PageKind::Details => self.draw_details(ui, area, now),
-            PageKind::Search => {
-                self.draw_search(ui, area, now);
+        if self.profiles.menu.is_some() {
+            // The full-screen profile menu (REQ-UX-040) instead of the page.
+            let art = &mut self.art;
+            let mut avatar = |ctx: &egui::Context, service: ServiceId, p: &Profile| {
+                let url = p.avatar.as_ref()?;
+                // Picture key from the URL hash: no profile id in the poster cache names.
+                let key = TitleKey::new(service, format!("avatar-{}", crate::catalog::profile_hash(url)));
+                art.texture(ctx, &key, &Image { url: url.clone(), width: 320, height: 320 })
+            };
+            if let Some(c) = profile::draw(ui, full, &mut self.profiles, &mut avatar) {
+                profile::click(&mut self.profiles, c);
             }
+            self.sync_profiles(now);
+        } else {
+            self.top_bar(ui, bar, now);
+            match self.model.page() {
+                PageKind::Home => self.draw_home(ui, area, now),
+                PageKind::Details => self.draw_details(ui, area, now),
+                PageKind::Search => {
+                    self.draw_search(ui, area, now);
+                }
+            }
+            self.sync_profiles(now);
         }
         // Enter or a click on this page asked to play.
         if let Some(req) = self.model.play.take()
@@ -3450,6 +3753,8 @@ mod tests {
         let app = App {
             model: Model::new(&[ServiceId::Netflix], now),
             loader: Loader::new(netflix(src.clone()), Arc::new(|| {})),
+            profiles: Profiles::new(&[], std::env::temp_dir().join("browse-start-app-services.json")),
+            profile_worker: profile::Worker::new(netflix(src.clone()), Arc::new(|| {})),
             services: Services::from([(ServiceId::Netflix, Service { source: src, opener: Some(opener) })]),
             mode: Mode::Browse,
             pending: Vec::new(),
@@ -5137,5 +5442,123 @@ mod tests {
         let src = inject(ServiceId::Disney, Arc::new(disney_fake()));
         assert_eq!(src.search("Harbor", 0).unwrap().items.len(), 1);
         assert!(src.home(HOME_ROWS, PER_ROW).is_ok());
+    }
+
+    // ---- P2: profiles ----
+
+    /// The fixture's fake profiles: (id, PIN).
+    fn fixture_profiles() -> Vec<(String, Option<String>)> {
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(fixtures().join(FAKE_PROFILES)).unwrap()).unwrap();
+        v["profiles"].as_array().unwrap().iter().map(|p| (p["id"].as_str().unwrap().to_string(), p["pin"].as_str().map(str::to_string))).collect()
+    }
+
+    fn home_titles(h: &Home) -> HashSet<String> {
+        h.rows.iter().flat_map(|r| r.items.iter().map(|t| t.title.clone())).collect()
+    }
+
+    /// The Netflix fake switches its home with the profile; rows of the home before answer
+    /// StaleRow; a PIN profile needs the fixture PIN; search of a later profile finds only the
+    /// titles of its home. The Disney+ fake has no profiles.
+    #[test]
+    fn fake_profiles_switch_home() {
+        let src = fake();
+        let list = src.profiles().unwrap();
+        let ids = fixture_profiles();
+        assert_eq!(list.iter().map(|p| p.id.clone()).collect::<Vec<_>>(), ids.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>());
+        assert!(list.len() >= 2 && list.iter().any(|p| p.pin) && list.iter().any(|p| p.kids));
+        assert_eq!(disney_fake().profiles(), Err(ProfileError::Unsupported));
+        let h0 = src.home(HOME_ROWS, PER_ROW).unwrap();
+        // Before any switch: the home of main (home.json).
+        assert_eq!(h0.rows.len(), FakeSource::load(&fixtures()).unwrap().row_count());
+        let t0 = home_titles(&h0);
+        let free = list.iter().skip(1).find(|p| !p.pin).unwrap();
+        src.switch_profile(&free.id, None).unwrap();
+        assert!(matches!(src.row_op(&h0.rows[0], PER_ROW as u32, HOME_ROWS, PER_ROW), Err(CatalogError::StaleRow)));
+        let h1 = src.home(HOME_ROWS, PER_ROW).unwrap();
+        let t1 = home_titles(&h1);
+        assert!(!t1.is_empty() && t0.is_disjoint(&t1), "no title of the profile before");
+        assert!(src.row_op(&h1.rows[0], 0, HOME_ROWS, PER_ROW).is_ok());
+        let any0 = t0.iter().next().unwrap().clone();
+        assert!(src.search(&any0, 0).unwrap().items.is_empty(), "search of a later profile: its own titles only");
+        let any1 = t1.iter().next().unwrap().clone();
+        assert_eq!(src.search(&any1, 0).unwrap().items.len(), 1);
+        let (pi, pin) = ids.iter().enumerate().find_map(|(i, (_, p))| p.clone().map(|p| (i, p))).unwrap();
+        assert_eq!(src.switch_profile(&ids[pi].0, None), Err(ProfileError::WrongPin));
+        let wrong: String = pin.chars().map(|c| if c == '1' { '2' } else { '1' }).collect();
+        assert_eq!(src.switch_profile(&ids[pi].0, Some(Secret::new(wrong))), Err(ProfileError::WrongPin));
+        assert_eq!(home_titles(&src.home(HOME_ROWS, PER_ROW).unwrap()), t1, "a wrong PIN switches nothing");
+        src.switch_profile(&ids[pi].0, Some(Secret::new(pin))).unwrap();
+        assert!(home_titles(&src.home(HOME_ROWS, PER_ROW).unwrap()).is_disjoint(&t1));
+        assert!(src.switch_profile("NO-SUCH-PROFILE", None).is_err());
+        // The injection wrapper (M2) passes the profile calls on.
+        let wrapped = inject(ServiceId::Netflix, Arc::new(fake()));
+        assert_eq!(wrapped.profiles(), fake().profiles());
+        assert_eq!(wrapped.switch_profile(&ids[pi].0, None), Err(ProfileError::WrongPin));
+        assert!(wrapped.switch_profile(&free.id, None).is_ok());
+        assert_eq!(home_titles(&wrapped.home(HOME_ROWS, PER_ROW).unwrap()), t1, "the switch reached the inner source");
+    }
+
+    /// Held sections load only at `load_service` (P2: after the profile is set).
+    #[test]
+    fn held_sections_wait() {
+        let now = Instant::now();
+        let mut m = Model::held(&[ServiceId::Netflix, ServiceId::Disney], &[ServiceId::Netflix], now);
+        assert_eq!(m.out.iter().map(|(j, _)| j.clone()).collect::<Vec<_>>(), vec![Job::Home(ServiceId::Disney)]);
+        let srcs = both();
+        settle_all(&mut m, &srcs, now);
+        assert!(m.rows_of(ServiceId::Netflix).is_empty());
+        assert_eq!(m.home.sections[0].load, Load::Loading);
+        m.load_service(ServiceId::Netflix, now);
+        settle_all(&mut m, &srcs, now);
+        assert!(!m.rows_of(ServiceId::Netflix).is_empty());
+        // `new` holds nothing (main behaviour).
+        let m = Model::new(&[ServiceId::Netflix, ServiceId::Disney], now);
+        assert_eq!(m.out.len(), 2);
+    }
+
+    /// REQ-PRF-013, REQ-PRF-032 (browse cache key): a switch changes the home and search keys
+    /// of that service only; a reply for the profile before is dropped; the section and the
+    /// search group get the new profile's data; the other service keeps its section.
+    #[test]
+    fn profile_change_drops_old_profile_data() {
+        let now = Instant::now();
+        let srcs = both();
+        let (nf, dn) = (ServiceId::Netflix, ServiceId::Disney);
+        let mut m = Model::new(&[nf, dn], now);
+        settle_all(&mut m, &srcs, now);
+        let (nf0, dn0) = (titles_of(&m, nf), titles_of(&m, dn));
+        // A search in both services, still shown on the search page.
+        m.open_search(now);
+        m.search_edit("片".into(), now);
+        m.tick(now + DEBOUNCE);
+        settle_all(&mut m, &srcs, now);
+        let groups0: Vec<usize> = m.search.groups.iter().map(|g| g.results.len()).collect();
+        let keys = |m: &Model| [m.generation((Slot::Home, Some(nf))), m.generation((Slot::Search, Some(nf))), m.generation((Slot::Home, Some(dn))), m.generation((Slot::Search, Some(dn)))];
+        let k0 = keys(&m);
+        // Replies of the old profile, sent before the switch.
+        let old_home = Done { job: Job::Home(nf), pgen: k0[0], reply: run_job(srcs[&nf].as_ref(), &Job::Home(nf)) };
+        let term = m.search.sent.clone().unwrap();
+        let old_search = Done { job: Job::Search { service: nf, term: term.clone() }, pgen: k0[1], reply: run_job(srcs[&nf].as_ref(), &Job::Search { service: nf, term }) };
+        let list = srcs[&nf].profiles().unwrap();
+        let free = list.iter().skip(1).find(|p| !p.pin).unwrap();
+        srcs[&nf].switch_profile(&free.id, None).unwrap();
+        m.profile_changed(nf, now);
+        let k1 = keys(&m);
+        assert_ne!(k1[0], k0[0], "home key of the switched service changes");
+        assert_ne!(k1[1], k0[1], "search key of the switched service changes");
+        assert_eq!((k1[2], k1[3]), (k0[2], k0[3]), "the other service keeps its keys");
+        assert!(m.rows_of(nf).is_empty(), "rows of the profile before are gone at once");
+        assert_eq!(titles_of(&m, dn), dn0);
+        m.apply(old_home, now);
+        m.apply(old_search, now);
+        assert!(m.rows_of(nf).is_empty(), "old home reply dropped");
+        assert_eq!(m.search.groups[0].load, Load::Loading, "old search reply dropped");
+        settle_all(&mut m, &srcs, now);
+        let nf1 = titles_of(&m, nf);
+        assert!(!nf1.is_empty());
+        assert!(nf1.iter().all(|t| !nf0.contains(t)), "no title of the profile before");
+        assert_eq!(titles_of(&m, dn), dn0);
+        assert_eq!(m.search.groups[1].results.len(), groups0[1], "the other group is unchanged");
+        assert!(m.search.groups[0].results.iter().all(|t| !nf0.contains(&t.title)));
     }
 }

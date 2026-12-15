@@ -32,7 +32,7 @@
 
 ## 沒有驗證的項目
 
-- issue #180 的驗收條件 1～3 是程式的測試（決定 80 的 identity token）。這個 PR 依決定 81 只改文件，條件以 review 的判定為準。
+- issue #180 驗收條件 1～3 測試決定 80 的 identity token 程式。這個 PR 依決定 81 只改文件，條件以 review 的判定為準。
 - 真實帳號的 `--from-browser`：lead 安排實測。
 
 ## 交給 qa

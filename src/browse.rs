@@ -3,9 +3,17 @@
 //! - Data comes from a `Source`: `Catalog` (real account, qa only) or `FakeSource` (JSON files,
 //!   with a delay and failure windows, for development and tests).
 //! - Services (TD-MULTISRC): a title is a `TitleKey` (service and id). The window holds one
-//!   `Source` and one `Opener` per `ServiceId` (`Services`). A request goes to the source of its
-//!   service; a title plays with the opener of its service (license and progress reports too).
-//!   One service now: Netflix (`FakeSource` stands in for it). Home and search use `Model::service`.
+//!   `Source` and one optional `Opener` per `ServiceId` (`Services`). A request goes to the
+//!   source of its service; a title plays with the opener of its service (license and progress
+//!   reports too). A service without an opener shows `NOT_WIRED` and sends no play request (M3
+//!   adds the Disney+ one). Search uses `Model::service` only (M2 merges it).
+//! - Home sections (M1, REQ-MSV-001～004): one section per service, in `ServiceId` order
+//!   (Netflix, then Disney+). Its title is the plain service name (`ServiceId::label`) in the
+//!   normal text colour. Each section loads on its own (home and row requests have one worker
+//!   lane per service): the first one ready shows first, the others show "載入中…", and a failed
+//!   one shows its error and retry button while the others work. The same title in two services
+//!   stays two titles, one in each section (REQ-MSV-003). Rows are ordered by `Row::rank`; the
+//!   rank is never an index (D1-CATALOG review N4).
 //! - Every catalog call runs on a worker thread. The UI thread never blocks: results come back
 //!   on a channel and wake the UI with `request_repaint`. At most one request of each kind is
 //!   in flight; a newer one waits and replaces any older waiting one.
@@ -46,7 +54,7 @@ use anyhow::{anyhow, bail, Context as _, Result};
 use eframe::egui::{self, Align2, Color32, Event, FontId, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, TextureHandle, Vec2};
 use eframe::egui_wgpu::{self, wgpu};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -65,6 +73,8 @@ const POSTER_POLL: Duration = Duration::from_millis(100);
 const NOTICE_FOR: Duration = Duration::from_secs(5);
 /// Uploaded poster textures kept beyond the ones drawn in the current frame (665x375 RGBA is 1 MB each).
 const TEX_KEEP: usize = 48;
+/// Message of a play request on a title of a service without an opener (M1; M3 adds it).
+pub const NOT_WIRED: &str = "這個來源的播放還沒有接上";
 
 // Neutral colours only (REQ-BRW-072). ACCENT is the same light grey as `ui.rs`.
 const ACCENT: Color32 = Color32::from_gray(225);
@@ -81,6 +91,9 @@ const TILE_H: f32 = 135.0;
 const GAP: f32 = 12.0;
 const ROW_LABEL: f32 = 30.0;
 const ROW_H: f32 = ROW_LABEL + TILE_H + 26.0;
+/// Home section title line, and the status box of a section that is loading or failed.
+const SECTION_H: f32 = 36.0;
+const SECTION_BOX_H: f32 = 150.0;
 const EP_H: f32 = 40.0;
 
 // ---------------------------------------------------------------------------------------------
@@ -118,6 +131,8 @@ struct FakeTitle {
 }
 
 struct FakeRow {
+    /// `rank` of the row in the file, else its position.
+    rank: usize,
     context: String,
     name: String,
     items: Vec<TitleRef>,
@@ -126,9 +141,11 @@ struct FakeRow {
 /// Catalog from JSON files (see `tests/fixtures/browse/gen.py`): `titles.json` (and more titles
 /// in any `titles-*.json`; search finds them), `home.json`, `config.json` (`delay_ms`, `fail` list of `{op, from_s, to_s}`). Image paths are files
 /// relative to the directory (`poster::Config::allow_files`). No network.
+/// The Disney+ fake (`load_disney`, M1): `disney-titles.json` and `disney-home.json`, string
+/// ids, no delay and no failure windows of its own. Ids are numbers or strings.
 pub struct FakeSource {
-    titles: HashMap<u64, FakeTitle>,
-    order: Vec<u64>,
+    titles: HashMap<String, FakeTitle>,
+    order: Vec<String>,
     rows: Vec<FakeRow>,
     pub delay: Duration,
     pub fail: Vec<FakeFail>,
@@ -154,28 +171,53 @@ fn jstr(v: &Value, k: &str) -> String {
     v.get(k).and_then(Value::as_str).unwrap_or_default().to_string()
 }
 
+/// An id: a JSON number (Netflix fake) or string (Disney+ fake).
+fn jid_value(v: &Value) -> Option<String> {
+    v.as_u64().map(|n| n.to_string()).or_else(|| v.as_str().filter(|s| !s.is_empty()).map(str::to_string))
+}
+
+fn jid(v: &Value, k: &str) -> Option<String> {
+    v.get(k).and_then(jid_value)
+}
+
+/// Home file of the Disney+ fake (`FakeSource::load_disney`).
+pub const FAKE_DISNEY_HOME: &str = "disney-home.json";
+
 impl FakeSource {
+    /// The Netflix fake of `dir`.
     pub fn load(dir: &Path) -> Result<FakeSource> {
         let dir = dir.canonicalize().with_context(|| format!("fake dir {}", dir.display()))?;
-        let img = |v: &Value, k: &str, w: u32, h: u32| {
-            v.get(k).and_then(Value::as_str).map(|p| Image { url: dir.join(p).to_string_lossy().into_owned(), width: w, height: h })
-        };
-        let mut titles = HashMap::new();
-        let mut order = Vec::new();
-        let mut files = vec![("titles.json".to_string(), read_json(&dir, "titles.json")?)];
+        let mut files = vec!["titles.json".to_string()];
         // More titles in `titles-*.json` (UX-NEXT: one file per added test title), in name order.
         let mut extra: Vec<String> = std::fs::read_dir(&dir)?
             .filter_map(|e| e.ok()?.file_name().into_string().ok())
             .filter(|n| n.starts_with("titles-") && n.ends_with(".json"))
             .collect();
         extra.sort();
-        for n in extra {
-            let v = read_json(&dir, &n)?;
-            files.push((n, v));
+        files.extend(extra);
+        Self::load_files(&dir, &files, "home.json", true)
+    }
+
+    /// The Disney+ fake of `dir` (M1). None when `dir` has no `FAKE_DISNEY_HOME`.
+    pub fn load_disney(dir: &Path) -> Result<Option<FakeSource>> {
+        let dir = dir.canonicalize().with_context(|| format!("fake dir {}", dir.display()))?;
+        if !dir.join(FAKE_DISNEY_HOME).exists() {
+            return Ok(None);
         }
+        Self::load_files(&dir, &["disney-titles.json".to_string()], FAKE_DISNEY_HOME, false).map(Some)
+    }
+
+    /// Titles of `title_files`, rows of `home_file`, and `config.json` when `config`.
+    fn load_files(dir: &Path, title_files: &[String], home_file: &str, config: bool) -> Result<FakeSource> {
+        let img = |v: &Value, k: &str, w: u32, h: u32| {
+            v.get(k).and_then(Value::as_str).map(|p| Image { url: dir.join(p).to_string_lossy().into_owned(), width: w, height: h })
+        };
+        let mut titles = HashMap::new();
+        let mut order = Vec::new();
+        let files = title_files.iter().map(|n| Ok((n.clone(), read_json(dir, n)?))).collect::<Result<Vec<_>>>()?;
         let all = files.iter().map(|(name, tj)| Ok(tj.get("titles").and_then(Value::as_array).ok_or_else(|| anyhow!("{name}: no titles"))?.iter().map(move |t| (name, t))));
         for (name, t) in all.collect::<Result<Vec<_>>>()?.into_iter().flatten() {
-            let id = ju64(t, "id").ok_or_else(|| anyhow!("{name}: title without id"))?;
+            let id = jid(t, "id").ok_or_else(|| anyhow!("{name}: title without id"))?;
             if titles.contains_key(&id) {
                 bail!("{name}: title id {id} is already in an earlier file");
             }
@@ -191,7 +233,7 @@ impl FakeSource {
                     .into_iter()
                     .flatten()
                     .map(|e| Episode {
-                        id: ju64(e, "id").unwrap_or(0).to_string(),
+                        id: jid(e, "id").unwrap_or_else(|| "0".into()),
                         season: number,
                         number: ju32(e, "number").unwrap_or(0),
                         title: jstr(e, "title"),
@@ -201,11 +243,11 @@ impl FakeSource {
                         still: None,
                     })
                     .collect();
-                let season = Season { id: ju64(s, "id").unwrap_or(0).to_string(), number, short_name: jstr(s, "short_name"), episode_count: eps.len() as u32 };
+                let season = Season { id: jid(s, "id").unwrap_or_else(|| "0".into()), number, short_name: jstr(s, "short_name"), episode_count: eps.len() as u32 };
                 seasons.push((season, eps));
             }
             let details = Details {
-                id: id.to_string(),
+                id: id.clone(),
                 kind,
                 title: title.clone(),
                 synopsis: jstr(t, "synopsis"),
@@ -220,29 +262,30 @@ impl FakeSource {
                 track_id: None,
                 backdrop: img(t, "backdrop", 1920, 1080),
             };
-            let item = TitleRef { id: id.to_string(), kind, title, poster: img(t, "poster", 665, 375), runtime_s, bookmark_s: None };
-            order.push(id);
+            let item = TitleRef { id: id.clone(), kind, title, poster: img(t, "poster", 665, 375), runtime_s, bookmark_s: None };
+            order.push(id.clone());
             titles.insert(id, FakeTitle { item, details, seasons });
         }
-        let hj = read_json(&dir, "home.json")?;
+        let hj = read_json(dir, home_file)?;
         let mut rows = Vec::new();
-        for r in hj.get("rows").and_then(Value::as_array).ok_or_else(|| anyhow!("home.json: no rows"))? {
+        for r in hj.get("rows").and_then(Value::as_array).ok_or_else(|| anyhow!("{home_file}: no rows"))? {
             let progress = r.get("progress");
             let mut items = Vec::new();
-            for id in r.get("items").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64) {
-                let t = titles.get(&id).ok_or_else(|| anyhow!("home.json: unknown title {id}"))?;
+            for id in r.get("items").and_then(Value::as_array).into_iter().flatten().filter_map(jid_value) {
+                let t = titles.get(&id).ok_or_else(|| anyhow!("{home_file}: unknown title {id}"))?;
                 let mut item = t.item.clone();
-                if let Some(p) = progress.and_then(|p| p.get(id.to_string())).and_then(Value::as_array) {
+                if let Some(p) = progress.and_then(|p| p.get(&id)).and_then(Value::as_array) {
                     item.bookmark_s = p.first().and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
                     item.runtime_s = p.get(1).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
                 }
                 items.push(item);
             }
-            rows.push(FakeRow { context: jstr(r, "context"), name: jstr(r, "name"), items });
+            let rank = ju64(r, "rank").and_then(|n| usize::try_from(n).ok()).unwrap_or(rows.len());
+            rows.push(FakeRow { rank, context: jstr(r, "context"), name: jstr(r, "name"), items });
         }
         let mut src = FakeSource { titles, order, rows, delay: Duration::ZERO, fail: Vec::new(), t0: Instant::now(), generation: AtomicU64::new(0) };
-        if dir.join("config.json").exists() {
-            let c = read_json(&dir, "config.json")?;
+        if config && dir.join("config.json").exists() {
+            let c = read_json(dir, "config.json")?;
             src.delay = Duration::from_millis(ju64(&c, "delay_ms").unwrap_or(0));
             for f in c.get("fail").and_then(Value::as_array).into_iter().flatten() {
                 let secs = |k: &str| {
@@ -291,7 +334,7 @@ impl Source for FakeSource {
             .take(rows)
             .enumerate()
             .map(|(i, r)| Row {
-                rank: i,
+                rank: r.rank,
                 id: RowId { generation, list_id: format!("fake-{i}") },
                 context: r.context.clone(),
                 name: r.name.clone(),
@@ -311,12 +354,12 @@ impl Source for FakeSource {
 
     fn details(&self, id: &str) -> Res<Details> {
         self.gate("details")?;
-        crate::service::netflix_id(id).and_then(|n| self.titles.get(&n)).map(|t| t.details.clone()).ok_or_else(|| CatalogError::Api(format!("no data for video {id}")))
+        self.titles.get(id).map(|t| t.details.clone()).ok_or_else(|| CatalogError::Api(format!("no data for video {id}")))
     }
 
     fn seasons(&self, show_id: &str) -> Res<Vec<Season>> {
         self.gate("seasons")?;
-        Ok(crate::service::netflix_id(show_id).and_then(|n| self.titles.get(&n)).map(|t| t.seasons.iter().map(|(s, _)| s.clone()).collect()).unwrap_or_default())
+        Ok(self.titles.get(show_id).map(|t| t.seasons.iter().map(|(s, _)| s.clone()).collect()).unwrap_or_default())
     }
 
     fn episodes(&self, season_id: &str, from: u32) -> Res<Page<Episode>> {
@@ -338,7 +381,7 @@ impl Source for FakeSource {
     fn continue_watching(&self) -> Res<Option<Row>> {
         self.gate("continue")?;
         Ok(self.rows.iter().enumerate().find(|(_, r)| r.context == "continueWatching").map(|(i, r)| Row {
-            rank: i,
+            rank: r.rank,
             id: self.row_id(i),
             context: r.context.clone(),
             name: r.name.clone(),
@@ -351,15 +394,16 @@ impl Source for FakeSource {
 // ---------------------------------------------------------------------------------------------
 // Services (TD-MULTISRC)
 
-/// The catalog of each service (one now: Netflix).
+/// The catalog of each service.
 pub type Sources = BTreeMap<ServiceId, Arc<dyn Source>>;
 
 /// One service of the browse window: its catalog, and how its titles open for playback (the
-/// opener also gives the license and the progress reports, `Opened::link`).
+/// opener also gives the license and the progress reports, `Opened::link`). No opener: its
+/// titles show `NOT_WIRED` instead of playing (Disney+ until M3).
 #[derive(Clone)]
 pub struct Service {
     pub source: Arc<dyn Source>,
-    pub opener: Opener,
+    pub opener: Option<Opener>,
 }
 
 /// The services of the browse window. A title plays with the opener of its `TitleKey::service`.
@@ -385,7 +429,8 @@ pub enum Job {
     Search { service: ServiceId, term: String },
 }
 
-const KINDS: usize = 6;
+/// Job kind, and the service for the kinds with one lane per service.
+type Lane = (usize, Option<ServiceId>);
 
 impl Job {
     fn kind(&self) -> usize {
@@ -396,6 +441,16 @@ impl Job {
             Job::Seasons(_) => 3,
             Job::Episodes { .. } => 4,
             Job::Search { .. } => 5,
+        }
+    }
+
+    /// Jobs of one lane run one at a time. Home and row pages have one lane per service, so a
+    /// slow service does not hold up the home of another (REQ-MSV-002). The other kinds have
+    /// one lane each.
+    fn lane(&self) -> Lane {
+        match self {
+            Job::Home(s) | Job::Row { service: s, .. } => (self.kind(), Some(*s)),
+            _ => (self.kind(), None),
         }
     }
 
@@ -457,17 +512,18 @@ fn error_reply(job: &Job, e: CatalogError) -> Reply {
     }
 }
 
-/// Runs jobs on worker threads, at most one per kind at a time.
-/// - Row pages: a FIFO queue with at most one waiting job per row (a newer job for the same row
-///   replaces the waiting one), so every row that asked for a page gets an answer. A new home
-///   request empties the queue: those rows are replaced when the home comes back.
-/// - Other kinds: one waiting job; a newer one replaces it (only the latest matters).
+/// Runs jobs on worker threads, at most one per lane (`Job::lane`) at a time.
+/// - Row pages: a FIFO queue with at most one waiting job per row of a service (a newer job for
+///   the same row replaces the waiting one), so every row that asked for a page gets an answer.
+///   A new home request of a service removes the waiting rows of that service: those rows are
+///   replaced when the home comes back.
+/// - Other lanes: one waiting job; a newer one replaces it (only the latest matters).
 pub struct Loader {
     sources: Sources,
     tx: Sender<Done>,
     rx: Receiver<Done>,
-    busy: [bool; KINDS],
-    queued: [Option<(Job, u64)>; KINDS],
+    busy: HashSet<Lane>,
+    queued: HashMap<Lane, (Job, u64)>,
     rows: VecDeque<(Job, u64)>,
     wake: Arc<dyn Fn() + Send + Sync>,
     /// Test: the next thread start fails.
@@ -482,8 +538,8 @@ impl Loader {
             sources,
             tx,
             rx,
-            busy: [false; KINDS],
-            queued: Default::default(),
+            busy: HashSet::new(),
+            queued: HashMap::new(),
             rows: VecDeque::new(),
             wake,
             #[cfg(test)]
@@ -492,30 +548,30 @@ impl Loader {
     }
 
     pub fn submit(&mut self, job: Job, pgen: u64) {
-        if matches!(job, Job::Home(_)) {
-            self.rows.clear();
+        if let Job::Home(s) = job {
+            self.rows.retain(|(j, _)| j.service() != s);
         }
-        let k = job.kind();
-        if !self.busy[k] {
+        let lane = job.lane();
+        if !self.busy.contains(&lane) {
             self.start(job, pgen);
-        } else if let Job::Row { index, .. } = job {
-            match self.rows.iter_mut().find(|(j, _)| matches!(j, Job::Row { index: i, .. } if *i == index)) {
+        } else if let Job::Row { service, index, .. } = job {
+            match self.rows.iter_mut().find(|(j, _)| matches!(j, Job::Row { service: s, index: i, .. } if *s == service && *i == index)) {
                 Some(w) => *w = (job, pgen),
                 None => self.rows.push_back((job, pgen)),
             }
         } else {
-            self.queued[k] = Some((job, pgen));
+            self.queued.insert(lane, (job, pgen));
         }
     }
 
-    /// Jobs waiting for a free worker of their kind.
+    /// Jobs waiting for a free worker of their lane.
     pub fn waiting(&self) -> usize {
-        self.rows.len() + self.queued.iter().flatten().count()
+        self.rows.len() + self.queued.len()
     }
 
     fn start(&mut self, job: Job, pgen: u64) {
-        let k = job.kind();
-        self.busy[k] = true;
+        let lane = job.lane();
+        self.busy.insert(lane);
         let (src, tx, wake) = (self.sources.get(&job.service()).cloned(), self.tx.clone(), self.wake.clone());
         let failed = job.clone();
         let work = move || {
@@ -540,7 +596,7 @@ impl Loader {
             // The kind is free again; the page gets an error (retry button), and the next
             // waiting job starts at the next `poll` (B3 review N7).
             eprintln!("[browse] cannot start a request thread: {e}");
-            self.busy[k] = false;
+            self.busy.remove(&lane);
             let reply = error_reply(&failed, CatalogError::Api(format!("cannot start a request thread: {e}")));
             let _ = self.tx.send(Done { job: failed, pgen, reply });
             (self.wake)();
@@ -551,14 +607,19 @@ impl Loader {
     pub fn poll(&mut self) -> Vec<Done> {
         let mut out = Vec::new();
         while let Ok(d) = self.rx.try_recv() {
-            let k = d.job.kind();
-            self.busy[k] = false;
+            let lane = d.job.lane();
+            let service = d.job.service();
+            self.busy.remove(&lane);
             if matches!(d.reply, Reply::Row(Ok(RowOutcome::Refreshed { .. }))) {
-                // Every row is replaced by the new home: the waiting row jobs carry old rows
-                // and would each reset the rows again (B3 review N6).
-                self.rows.clear();
+                // Every row of the service is replaced by its new home: the waiting row jobs
+                // carry old rows and would each reset the rows again (B3 review N6).
+                self.rows.retain(|(j, _)| j.service() != service);
             }
-            let next = if matches!(d.job, Job::Row { .. }) { self.rows.pop_front() } else { self.queued[k].take() };
+            let next = if matches!(d.job, Job::Row { .. }) {
+                self.rows.iter().position(|(j, _)| j.service() == service).and_then(|i| self.rows.remove(i))
+            } else {
+                self.queued.remove(&lane)
+            };
             if let Some((job, pgen)) = next {
                 self.start(job, pgen);
             }
@@ -568,7 +629,7 @@ impl Loader {
     }
 
     pub fn idle(&self) -> bool {
-        !self.busy.iter().any(|b| *b)
+        self.busy.is_empty()
     }
 }
 
@@ -607,8 +668,9 @@ pub enum Load {
     Failed(String),
 }
 
-/// Generation groups: a result is kept only when its slot's generation is unchanged.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Generation groups: a result is kept only when its slot's generation is unchanged. The home
+/// slot has one generation per service (`GenKey`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Slot {
     Home = 0,
     Details = 1,
@@ -630,13 +692,24 @@ pub struct RowState {
     pub left: usize,
 }
 
-pub struct HomeState {
+/// One home section: the rows of one service (M1).
+pub struct Section {
+    pub service: ServiceId,
     pub load: Load,
     since: Instant,
+}
+
+pub struct HomeState {
+    /// One per service, in `ServiceId` order (REQ-MSV-002).
+    pub sections: Vec<Section>,
+    /// The rows of all ready sections, in section order: the rows of a service are together.
     pub rows: Vec<RowState>,
     pub focus: usize,
     /// First visible row.
     pub top: usize,
+    /// The user moved the focus (keys, wheel, click). Until then, a section that comes in
+    /// later puts the focus back on the first row of the page.
+    pub moved: bool,
     /// Fully visible rows and columns (set by the renderer).
     pub vis_rows: usize,
     pub vis_cols: usize,
@@ -683,15 +756,18 @@ impl SearchState {
     }
 }
 
+/// Generation key: the slot, and the service for the home slot.
+type GenKey = (Slot, Option<ServiceId>);
+
 pub struct Model {
     t0: Instant,
-    /// The service of the home page and of search (one service now, TD-MULTISRC).
+    /// The service of search (Netflix when present; M2 merges search).
     pub service: ServiceId,
     pub stack: Vec<PageKind>,
     pub home: HomeState,
     pub details: Option<DetailsState>,
     pub search: SearchState,
-    gens: [u64; 4],
+    gens: HashMap<GenKey, u64>,
     next_gen: u64,
     /// Jobs to send (drained by the app into the `Loader`).
     pub out: Vec<(Job, u64)>,
@@ -731,15 +807,21 @@ fn ms(d: Duration) -> u128 {
 }
 
 impl Model {
-    pub fn new(service: ServiceId, now: Instant) -> Model {
+    /// The home page with one section per service of `services` (any order, at least one).
+    pub fn new(services: &[ServiceId], now: Instant) -> Model {
+        let mut list = services.to_vec();
+        list.sort();
+        list.dedup();
+        let service = if list.contains(&ServiceId::Netflix) { ServiceId::Netflix } else { list.first().copied().unwrap_or(ServiceId::Netflix) };
+        let sections = list.iter().map(|&service| Section { service, load: Load::Loading, since: now }).collect();
         let mut m = Model {
             t0: now,
             service,
             stack: vec![PageKind::Home],
-            home: HomeState { load: Load::Loading, since: now, rows: Vec::new(), focus: 0, top: 0, vis_rows: 3, vis_cols: 5 },
+            home: HomeState { sections, rows: Vec::new(), focus: 0, top: 0, moved: false, vis_rows: 3, vis_cols: 5 },
             details: None,
             search: SearchState::new(now),
-            gens: [0; 4],
+            gens: HashMap::new(),
             next_gen: 0,
             out: Vec::new(),
             logs: Vec::new(),
@@ -748,7 +830,9 @@ impl Model {
             play_first: None,
             play_unattended: 0,
         };
-        m.send(Job::Home(service), true);
+        for s in list {
+            m.send(Job::Home(s), true);
+        }
         m
     }
 
@@ -760,26 +844,43 @@ impl Model {
         self.logs.push(format!("[browse] t={:.3} {}", now.saturating_duration_since(self.t0).as_secs_f64(), msg.as_ref()));
     }
 
-    fn bump(&mut self, slot: Slot) {
+    fn gen_key(job: &Job) -> GenKey {
+        match job.slot() {
+            Slot::Home => (Slot::Home, Some(job.service())),
+            s => (s, None),
+        }
+    }
+
+    fn generation(&self, k: GenKey) -> u64 {
+        self.gens.get(&k).copied().unwrap_or(0)
+    }
+
+    fn bump_key(&mut self, k: GenKey) {
         self.next_gen += 1;
-        self.gens[slot as usize] = self.next_gen;
+        self.gens.insert(k, self.next_gen);
+    }
+
+    /// A new generation of a slot that has one for all services.
+    fn bump(&mut self, slot: Slot) {
+        self.bump_key((slot, None));
     }
 
     /// Queue `job` with its slot's generation, after a new generation when `fresh`.
     fn send(&mut self, job: Job, fresh: bool) {
-        let slot = job.slot();
+        let k = Self::gen_key(&job);
         if fresh {
-            self.bump(slot);
+            self.bump_key(k);
         }
-        self.out.push((job, self.gens[slot as usize]));
+        self.out.push((job, self.generation(k)));
     }
 
     // ---- results ----
 
     pub fn apply(&mut self, d: Done, now: Instant) {
-        let slot = d.job.slot();
-        if d.pgen != self.gens[slot as usize] {
-            self.log(now, format!("drop stale {slot:?} pgen={} now={}", d.pgen, self.gens[slot as usize]));
+        let k = Self::gen_key(&d.job);
+        let (slot, cur) = (k.0, self.generation(k));
+        if d.pgen != cur {
+            self.log(now, format!("drop stale {slot:?} pgen={} now={cur}", d.pgen));
             return;
         }
         match (d.job, d.reply) {
@@ -793,28 +894,60 @@ impl Model {
         }
     }
 
-    fn set_rows(&mut self, service: ServiceId, home: Home) {
-        self.home.rows = home
-            .rows
+    /// The rows of `service` in `home.rows` (an empty range at its place when it has none).
+    pub fn rows_of(&self, service: ServiceId) -> std::ops::Range<usize> {
+        let r = &self.home.rows;
+        r.partition_point(|x| x.service < service)..r.partition_point(|x| x.service <= service)
+    }
+
+    /// Replace the rows of `service` with the rows of `home`, ordered by rank (review N4). The
+    /// focus and the first visible row stay on the same rows of the other services. `index`:
+    /// a row of `home` (as given); returns its place among the new rows of the service.
+    fn set_rows(&mut self, service: ServiceId, home: Home, index: Option<usize>) -> Option<usize> {
+        let mut rows: Vec<(usize, Row)> = home.rows.into_iter().enumerate().collect();
+        rows.sort_by_key(|(_, r)| r.rank);
+        let index = index.and_then(|i| rows.iter().position(|(j, _)| *j == i));
+        let new: Vec<RowState> = rows
             .into_iter()
-            .map(|row| {
+            .map(|(_, row)| {
                 let n = row.items.len();
                 RowState { service, next: (n < row.length).then_some(n as u32), row, loading: false, failed: false, col: 0, left: 0 }
             })
             .collect();
+        let n = new.len();
+        let range = self.rows_of(service);
+        let (s, e) = (range.start, range.end);
+        self.home.rows.splice(s..e, new);
+        let shift = |i: usize| if i >= e { i - (e - s) + n } else { i };
+        self.home.focus = shift(self.home.focus);
+        self.home.top = shift(self.home.top);
+        index
+    }
+
+    fn section_mut(&mut self, service: ServiceId) -> Option<&mut Section> {
+        self.home.sections.iter_mut().find(|s| s.service == service)
     }
 
     fn home_done(&mut self, service: ServiceId, r: Res<Home>, now: Instant) {
+        let Some(since) = self.section_mut(service).map(|s| s.since) else { return };
         match r {
             Ok(h) => {
-                self.set_rows(service, h);
-                self.home.load = Load::Ready;
-                self.home.focus = 0;
-                self.home.top = 0;
-                let n = self.home.rows.len();
-                let per = self.home.rows.iter().map(|r| r.row.items.len()).min().unwrap_or(0);
-                self.log(now, format!("page=home ready ms={} rows={n} min_items={per}", ms(now - self.home.since)));
-                if let Some((ri, cw)) = self.home.rows.iter().enumerate().find(|(_, r)| r.row.context == "continueWatching") {
+                let was_empty = self.home.rows.is_empty();
+                let focus = self.home.focus;
+                self.set_rows(service, h, None);
+                if let Some(sec) = self.section_mut(service) {
+                    sec.load = Load::Ready;
+                }
+                if was_empty || !self.home.moved {
+                    self.home.focus = 0;
+                    self.home.top = 0;
+                }
+                let range = self.rows_of(service);
+                let n = range.len();
+                let per = self.home.rows[range.clone()].iter().map(|r| r.row.items.len()).min().unwrap_or(0);
+                self.log(now, format!("section={} ready title={} rows={n}", service.name(), service.label()));
+                self.log(now, format!("page=home ready ms={} rows={n} min_items={per}", ms(now - since)));
+                if let Some((ri, cw)) = self.home.rows.iter().enumerate().skip(range.start).take(n).find(|(_, r)| r.row.context == "continueWatching") {
                     let lines: Vec<String> = cw
                         .row
                         .items
@@ -827,22 +960,39 @@ impl Model {
                         self.log(now, l);
                     }
                 }
-                self.log_focus(now);
+                if was_empty || self.home.focus != focus {
+                    self.log_focus(now);
+                }
             }
             Err(e) => {
-                self.home.load = Load::Failed(e.to_string());
+                if let Some(sec) = self.section_mut(service) {
+                    sec.load = Load::Failed(e.to_string());
+                }
+                self.log(now, format!("section={} failed title={}", service.name(), service.label()));
                 self.log(now, format!("error page=home retry ({e})"));
             }
         }
     }
 
+    /// Row `index` of the rows of `service`, and its index in `home.rows`.
+    fn service_row(&mut self, service: ServiceId, index: usize) -> Option<(usize, &mut RowState)> {
+        let range = self.rows_of(service);
+        let gi = range.start + index;
+        if gi >= range.end {
+            return None;
+        }
+        self.home.rows.get_mut(gi).map(|r| (gi, r))
+    }
+
+    /// A row page of row `index` of `service` (logs name the row by its index in `home.rows`).
     fn row_done(&mut self, service: ServiceId, index: usize, from: u32, r: Res<RowOutcome>, now: Instant) {
-        if let Some(rs) = self.home.rows.get_mut(index) {
+        if let Some((_, rs)) = self.service_row(service, index) {
             rs.loading = false;
         }
+        let gi = self.rows_of(service).start + index;
         match r {
             Ok(RowOutcome::Page(p)) => {
-                let Some(rs) = self.home.rows.get_mut(index) else { return };
+                let Some((index, rs)) = self.service_row(service, index) else { return };
                 if from as usize != rs.row.items.len() {
                     return;
                 }
@@ -853,24 +1003,29 @@ impl Model {
                 self.log(now, format!("row={index} more from={from} count={count} total={total} next={}", next.map_or("-".into(), |n| n.to_string())));
             }
             Ok(RowOutcome::Refreshed { home, index: ni, matched, page }) => {
-                let focus = self.home.focus;
-                self.set_rows(service, home);
+                let local = self.set_rows(service, home, Some(ni));
+                let range = self.rows_of(service);
                 if matched
-                    && let Some(rs) = self.home.rows.get_mut(ni)
+                    && let Some(li) = local
+                    && let Some((_, rs)) = self.service_row(service, li)
                     && from as usize == rs.row.items.len()
                 {
                     rs.row.items.extend(page.items);
                     rs.next = page.next.filter(|_| rs.row.items.len() < rs.row.length);
                 }
-                self.home.focus = focus.min(self.home.rows.len().saturating_sub(1));
-                self.log(now, format!("row={index} home refreshed matched={matched} new_row={ni}"));
+                let h = &mut self.home;
+                if range.contains(&h.focus) || h.focus >= h.rows.len() {
+                    h.focus = h.focus.min(range.end.saturating_sub(1)).min(h.rows.len().saturating_sub(1));
+                }
+                let new_row = range.start + local.unwrap_or(ni);
+                self.log(now, format!("row={gi} home refreshed matched={matched} new_row={new_row}"));
                 self.log_focus(now);
             }
             Err(e) => {
-                if let Some(rs) = self.home.rows.get_mut(index) {
+                if let Some((_, rs)) = self.service_row(service, index) {
                     rs.failed = true;
                 }
-                self.log(now, format!("error page=home row={index} ({e})"));
+                self.log(now, format!("error page=home row={gi} ({e})"));
             }
         }
     }
@@ -982,10 +1137,11 @@ impl Model {
     }
 
     fn home_move(&mut self, dir: Dir, now: Instant) {
-        if self.home.load != Load::Ready || self.home.rows.is_empty() {
+        if self.home.rows.is_empty() {
             return;
         }
         let h = &mut self.home;
+        h.moved = true;
         match dir {
             Dir::Up => h.focus = h.focus.saturating_sub(1),
             Dir::Down => h.focus = (h.focus + 1).min(h.rows.len() - 1),
@@ -1029,20 +1185,24 @@ impl Model {
     /// away from the view, so the page is usually there before the focus reaches it.
     pub fn maybe_more(&mut self, i: usize, now: Instant) {
         let vc = self.home.vis_cols.max(1);
+        let Some(service) = self.home.rows.get(i).map(|r| r.service) else { return };
+        let start = self.rows_of(service).start;
         let Some(r) = self.home.rows.get_mut(i) else { return };
         let Some(from) = r.next else { return };
         if r.loading || r.failed || r.left + 2 * vc < r.row.items.len() {
             return;
         }
         r.loading = true;
-        let job = Job::Row { service: r.service, index: i, row: r.row.clone(), from };
+        // The row job names the row by its index among the rows of its service: rows of
+        // another service may come in before it while it runs.
+        let job = Job::Row { service, index: i - start, row: r.row.clone(), from };
         self.send(job, false);
         self.log(now, format!("row={i} request from={from}"));
     }
 
     /// Click on a home tile (or `click=<row>,<col>`): focus it and open its details.
     pub fn click_home(&mut self, row: usize, col: usize, now: Instant) {
-        if self.page() != PageKind::Home || self.home.load != Load::Ready {
+        if self.page() != PageKind::Home {
             return;
         }
         let Some(r) = self.home.rows.get_mut(row) else { return };
@@ -1051,6 +1211,7 @@ impl Model {
         }
         r.col = col;
         self.home.focus = row;
+        self.home.moved = true;
         self.ensure_visible();
         self.log_focus(now);
         self.open_focused(now);
@@ -1355,7 +1516,8 @@ impl Model {
 
     pub fn failed(&self) -> bool {
         match self.page() {
-            PageKind::Home => matches!(self.home.load, Load::Failed(_)),
+            // A failed section with no other rows to open: Enter retries.
+            PageKind::Home => self.home.rows.is_empty() && self.home.sections.iter().any(|s| matches!(s.load, Load::Failed(_))),
             PageKind::Details => self.details.as_ref().is_some_and(|d| {
                 matches!(d.load, Load::Failed(_)) || matches!(d.seasons_load, Some(Load::Failed(_))) || matches!(d.ep_load, Some(Load::Failed(_)))
             }),
@@ -1369,10 +1531,14 @@ impl Model {
         self.log(now, format!("retry page={} via={via}", page.name()));
         match page {
             PageKind::Home => {
-                if matches!(self.home.load, Load::Failed(_)) {
-                    self.home.load = Load::Loading;
-                    self.home.since = now;
-                    self.send(Job::Home(self.service), true);
+                let mut failed = Vec::new();
+                for s in self.home.sections.iter_mut().filter(|s| matches!(s.load, Load::Failed(_))) {
+                    s.load = Load::Loading;
+                    s.since = now;
+                    failed.push(s.service);
+                }
+                for s in failed {
+                    self.send(Job::Home(s), true);
                 }
             }
             PageKind::Details => {
@@ -1437,6 +1603,66 @@ impl Model {
         }
         None
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Home layout (M1; no egui: unit tested)
+
+/// One line of the home page, top to bottom.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Line {
+    /// The title of section `i` (`HomeState::sections`).
+    Title(usize),
+    /// Section `i` has no rows: loading, failed or empty.
+    Status(usize),
+    /// Row `i` of `HomeState::rows`.
+    Row(usize),
+}
+
+impl Line {
+    fn height(self) -> f32 {
+        match self {
+            Line::Title(_) => SECTION_H,
+            Line::Status(_) => SECTION_BOX_H,
+            Line::Row(_) => ROW_H,
+        }
+    }
+}
+
+/// The lines of the home page from the first visible row (`HomeState::top`) down, each with
+/// its top `y`; the first starts at `y0`. A section title shows above the first row of its
+/// section. At `top == 0` the page starts at the first section, so a section that is still
+/// loading above the first rows stays visible.
+pub fn home_lines(m: &Model, y0: f32) -> Vec<(Line, f32)> {
+    let h = &m.home;
+    let mut all = Vec::new();
+    for (si, sec) in h.sections.iter().enumerate() {
+        all.push(Line::Title(si));
+        let range = m.rows_of(sec.service);
+        if range.is_empty() {
+            all.push(Line::Status(si));
+        }
+        all.extend(range.map(Line::Row));
+    }
+    let start = match all.iter().position(|l| *l == Line::Row(h.top)) {
+        Some(i) if h.top > 0 => {
+            if i > 0 && matches!(all[i - 1], Line::Title(_)) {
+                i - 1
+            } else {
+                i
+            }
+        }
+        _ => 0,
+    };
+    let mut y = y0;
+    all[start..]
+        .iter()
+        .map(|&l| {
+            let at = y;
+            y += l.height();
+            (l, at)
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1809,15 +2035,25 @@ struct Art {
     was_loading: usize,
 }
 
-/// Poster cache id of a title: the Netflix id; for an id that is not one, an FNV-1a hash of it.
-/// The poster cache key gets the service in M1 (TD-MULTISRC review note N1).
-fn poster_id(id: &str) -> u64 {
-    crate::service::netflix_id(id).unwrap_or_else(|| id.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)))
+/// Top bit of a poster cache id that is not a Netflix id.
+const POSTER_OTHER: u64 = 1 << 63;
+
+/// Poster cache id of a title, with its service (TD-MULTISRC review note N1, M1). A Netflix
+/// title: its Netflix id (the cache file names stay as before). Any other title (another
+/// service, or a Netflix id that is not a number): an FNV-1a hash of `<service>:<id>` with the
+/// top bit set, so it never equals a Netflix id below 2^63, and the same id in two services
+/// gives two keys.
+fn poster_id(key: &TitleKey) -> u64 {
+    if let Some(n) = key.netflix_id().filter(|n| n & POSTER_OTHER == 0) {
+        return n;
+    }
+    let text = format!("{}:{}", key.service.name(), key.id);
+    POSTER_OTHER | text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
 }
 
 impl Art {
     /// The texture for `img` of title `id`, if it is ready; queues the download otherwise.
-    fn texture(&mut self, ctx: &egui::Context, id: &str, img: &Image) -> Option<egui::TextureId> {
+    fn texture(&mut self, ctx: &egui::Context, id: &TitleKey, img: &Image) -> Option<egui::TextureId> {
         let key = poster::Key { video_id: poster_id(id), width: img.width, height: img.height };
         self.shown += 1;
         if let Some((t, used)) = self.tex.get_mut(&key) {
@@ -1915,10 +2151,13 @@ pub struct Options {
     pub title: String,
 }
 
-/// Open the browse window and run until it closes. The home page and search use the first
-/// service of `services` (only one service now).
+/// Open the browse window and run until it closes. The home page has one section per service
+/// of `services`; search uses Netflix (`Model::service`).
 pub fn run(services: Services, opts: Options) -> Result<()> {
-    let service = *services.keys().next().ok_or_else(|| anyhow!("browse: no service"))?;
+    let list: Vec<ServiceId> = services.keys().copied().collect();
+    if list.is_empty() {
+        bail!("browse: no service");
+    }
     let mut wgpu_options = egui_wgpu::WgpuConfiguration::default();
     if let egui_wgpu::WgpuSetup::CreateNew(c) = &mut wgpu_options.wgpu_setup {
         c.power_preference = wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::LowPower);
@@ -1946,7 +2185,7 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
             let now = Instant::now();
             let art = Art { posters: None, poster_cfg: opts.posters, tex: HashMap::new(), frame: 0, loading: 0, shown: 0, was_loading: 0 };
             Ok(Box::new(App {
-                model: Model::new(service, now),
+                model: Model::new(&list, now),
                 loader,
                 services: services.clone(),
                 mode: Mode::Browse,
@@ -2060,6 +2299,9 @@ impl App {
             self.mode = Mode::Waiting(req);
             return;
         }
+        if self.services.get(&req.id.service).is_some_and(|s| s.opener.is_none()) {
+            return self.not_wired(req, now);
+        }
         self.attempt = 1;
         self.say(now, format!("play prepare id={}", req.id.id));
         let Some(work) = self.start_work(&req) else { return self.no_service(req, now) };
@@ -2068,8 +2310,16 @@ impl App {
 
     /// The start work of `req` with the opener of its service.
     fn start_work(&self, req: &PlayReq) -> Option<impl FnOnce(&AtomicBool) -> StartResult<Started> + Send + 'static> {
-        let opener = self.services.get(&req.id.service)?.opener.clone();
+        let opener = self.services.get(&req.id.service)?.opener.clone()?;
         Some(start_work(opener, req.id.clone(), self.model.play_title(req), self.model.bar_title(req), self.model.play_episodes(req, self.unattended), self.t0))
+    }
+
+    /// A title of a service without an opener (M1): one neutral line, no play request, the
+    /// details page stays.
+    fn not_wired(&mut self, req: PlayReq, now: Instant) {
+        self.unattended = 0;
+        self.say(now, format!("play not wired service={} id={}", req.id.service.name(), req.id.id));
+        self.model.notice = Some((NOT_WIRED.to_string(), now));
     }
 
     fn no_service(&mut self, req: PlayReq, now: Instant) {
@@ -2425,9 +2675,10 @@ impl App {
         ui.put(b, egui::Button::new(egui::RichText::new("重試").size(18.0))).clicked()
     }
 
-    fn tile(art: &mut Art, ui: &mut egui::Ui, clip: Rect, r: Rect, t: &TitleRef, focused: bool, id: egui::Id) -> egui::Response {
+    #[allow(clippy::too_many_arguments)]
+    fn tile(art: &mut Art, ui: &mut egui::Ui, clip: Rect, r: Rect, service: ServiceId, t: &TitleRef, focused: bool, id: egui::Id) -> egui::Response {
         let p = ui.painter_at(clip);
-        let tex = t.poster.as_ref().and_then(|img| art.texture(ui.ctx(), &t.id, img));
+        let tex = t.poster.as_ref().and_then(|img| art.texture(ui.ctx(), &key(service, &t.id), img));
         match tex {
             Some(tex) => p.image(tex, r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE),
             None => p.rect_filled(r, 4.0, TILE_BG),
@@ -2449,49 +2700,76 @@ impl App {
 
     fn draw_home(&mut self, ui: &mut egui::Ui, area: Rect, now: Instant) {
         let h = &mut self.model.home;
-        h.vis_rows = ((area.height() / ROW_H) as usize).max(1);
+        h.vis_rows = (((area.height() - SECTION_H) / ROW_H) as usize).max(1);
         h.vis_cols = (((area.width() - 2.0 * MARGIN + GAP) / (TILE_W + GAP)) as usize).max(1);
-        match &h.load {
-            Load::Loading => return Self::status(ui, area, "載入中…"),
-            Load::Failed(m) => {
-                let m = m.clone();
-                if Self::error_box(ui, area, &m) {
-                    self.model.retry("click", now);
-                }
-                return;
-            }
-            Load::Ready if h.rows.is_empty() => return Self::status(ui, area, "沒有內容"),
-            Load::Ready => {}
+        // Section titles take room too: scroll on until the focused row fits.
+        let mut lines = home_lines(&self.model, area.top() + 12.0);
+        while let Some(&(_, y)) = lines.iter().find(|(l, _)| *l == Line::Row(self.model.home.focus))
+            && y + ROW_H > area.bottom()
+            && self.model.home.top < self.model.home.focus
+        {
+            self.model.home.top += 1;
+            lines = home_lines(&self.model, area.top() + 12.0);
         }
         let mut clicked = None;
+        let mut retry = false;
         let h = &self.model.home;
-        for (vi, ri) in (h.top..h.rows.len()).enumerate() {
-            let y = area.top() + 12.0 + vi as f32 * ROW_H;
+        for (line, y) in lines {
             if y > area.bottom() {
                 break;
             }
-            let rs = &h.rows[ri];
             let p = ui.painter_at(area);
-            p.text(Pos2::new(area.left() + MARGIN, y + ROW_LABEL / 2.0), Align2::LEFT_CENTER, &rs.row.name, FontId::proportional(18.0), Color32::WHITE);
-            p.text(Pos2::new(area.right() - MARGIN, y + ROW_LABEL / 2.0), Align2::RIGHT_CENTER, format!("#{}  {}/{}", rs.row.rank, rs.row.items.len(), rs.row.length), FontId::proportional(13.0), DIM);
-            let ty = y + ROW_LABEL;
-            let mut x = area.left() + MARGIN;
-            for ci in rs.left..rs.row.items.len() {
-                if x > area.right() {
-                    break;
+            match line {
+                Line::Title(si) => {
+                    // Plain text in the normal text colour (REQ-MSV-004, 062).
+                    let label = h.sections[si].service.label();
+                    p.text(Pos2::new(area.left() + MARGIN, y + SECTION_H / 2.0), Align2::LEFT_CENTER, label, FontId::proportional(22.0), Color32::WHITE);
                 }
-                let r = Rect::from_min_size(Pos2::new(x, ty), Vec2::new(TILE_W, TILE_H));
-                let focused = ri == h.focus && ci == rs.col;
-                if Self::tile(&mut self.art, ui, area, r, &rs.row.items[ci], focused, egui::Id::unique(("tile", ri, ci))).clicked() {
-                    clicked = Some((ri, ci));
+                Line::Status(si) => {
+                    let r = Rect::from_min_size(Pos2::new(area.left(), y), Vec2::new(area.width(), SECTION_BOX_H));
+                    // Loading and empty: one line under the title, so it shows even when only
+                    // the top of the box is in view.
+                    let line = |msg: &str| {
+                        p.text(Pos2::new(area.left() + MARGIN, y + 20.0), Align2::LEFT_CENTER, msg, FontId::proportional(18.0), DIM);
+                    };
+                    match &h.sections[si].load {
+                        Load::Loading => line("載入中…"),
+                        Load::Failed(m) => {
+                            let m = m.clone();
+                            if Self::error_box(ui, r, &m) {
+                                retry = true;
+                            }
+                        }
+                        Load::Ready => line("沒有內容"),
+                    }
                 }
-                x += TILE_W + GAP;
+                Line::Row(ri) => {
+                    let rs = &h.rows[ri];
+                    p.text(Pos2::new(area.left() + MARGIN, y + ROW_LABEL / 2.0), Align2::LEFT_CENTER, &rs.row.name, FontId::proportional(18.0), Color32::WHITE);
+                    p.text(Pos2::new(area.right() - MARGIN, y + ROW_LABEL / 2.0), Align2::RIGHT_CENTER, format!("#{}  {}/{}", rs.row.rank, rs.row.items.len(), rs.row.length), FontId::proportional(13.0), DIM);
+                    let ty = y + ROW_LABEL;
+                    let mut x = area.left() + MARGIN;
+                    for ci in rs.left..rs.row.items.len() {
+                        if x > area.right() {
+                            break;
+                        }
+                        let r = Rect::from_min_size(Pos2::new(x, ty), Vec2::new(TILE_W, TILE_H));
+                        let focused = ri == h.focus && ci == rs.col;
+                        if Self::tile(&mut self.art, ui, area, r, rs.service, &rs.row.items[ci], focused, egui::Id::unique(("tile", ri, ci))).clicked() {
+                            clicked = Some((ri, ci));
+                        }
+                        x += TILE_W + GAP;
+                    }
+                    if x <= area.right() && (rs.loading || rs.failed) {
+                        let r = Rect::from_min_size(Pos2::new(x, ty), Vec2::new(TILE_W, TILE_H));
+                        p.rect_filled(r, 4.0, Color32::from_gray(40));
+                        p.text(r.center(), Align2::CENTER_CENTER, if rs.loading { "載入中…" } else { "載入失敗，按 → 重試" }, FontId::proportional(15.0), DIM);
+                    }
+                }
             }
-            if x <= area.right() && (rs.loading || rs.failed) {
-                let r = Rect::from_min_size(Pos2::new(x, ty), Vec2::new(TILE_W, TILE_H));
-                p.rect_filled(r, 4.0, Color32::from_gray(40));
-                p.text(r.center(), Align2::CENTER_CENTER, if rs.loading { "載入中…" } else { "載入失敗，按 → 重試" }, FontId::proportional(15.0), DIM);
-            }
+        }
+        if retry {
+            self.model.retry("click", now);
         }
         if let Some((r, c)) = clicked {
             self.model.click_home(r, c, now);
@@ -2509,7 +2787,7 @@ impl App {
         }
         let p = ui.painter_at(area);
         if let Some(bd) = d.data.as_ref().and_then(|x| x.backdrop.as_ref())
-            && let Some(tex) = self.art.texture(ui.ctx(), &d.item.id, bd)
+            && let Some(tex) = self.art.texture(ui.ctx(), &d.key, bd)
         {
             // Cover the area, keep 16:9, dimmed so the text stays readable.
             let w = area.width().max(area.height() * 16.0 / 9.0);
@@ -2662,7 +2940,8 @@ impl App {
                     if r.top() > res.bottom() {
                         break;
                     }
-                    if Self::tile(&mut self.art, ui, res, r, &s.results[i].1, s.focus == Some(i), egui::Id::unique(("result", i))).clicked() {
+                    let (service, t) = &s.results[i];
+                    if Self::tile(&mut self.art, ui, res, r, *service, t, s.focus == Some(i), egui::Id::unique(("result", i))).clicked() {
                         open = Some(i);
                     }
                 }
@@ -2904,9 +3183,9 @@ mod tests {
         let now = Instant::now();
         let art = Art { posters: None, poster_cfg: poster::Config::default(), tex: HashMap::new(), frame: 0, loading: 0, shown: 0, was_loading: 0 };
         let app = App {
-            model: Model::new(ServiceId::Netflix, now),
+            model: Model::new(&[ServiceId::Netflix], now),
             loader: Loader::new(netflix(src.clone()), Arc::new(|| {})),
-            services: Services::from([(ServiceId::Netflix, Service { source: src, opener })]),
+            services: Services::from([(ServiceId::Netflix, Service { source: src, opener: Some(opener) })]),
             mode: Mode::Browse,
             pending: Vec::new(),
             starting: Box::leak(Box::new(AtomicBool::new(false))),
@@ -3013,11 +3292,11 @@ mod tests {
 
     fn ready_model(src: &FakeSource) -> (Model, Instant) {
         let t = Instant::now();
-        let mut m = Model::new(ServiceId::Netflix, t);
+        let mut m = Model::new(&[ServiceId::Netflix], t);
         m.home.vis_cols = 5;
         m.home.vis_rows = 3;
         settle(&mut m, src, t);
-        assert_eq!(m.home.load, Load::Ready);
+        assert_eq!(m.home.sections[0].load, Load::Ready);
         (m, t)
     }
 
@@ -3055,10 +3334,12 @@ mod tests {
     /// Netflix ids keep their poster cache id; other ids get a stable hash (N2).
     #[test]
     fn poster_ids() {
-        assert_eq!(poster_id("81014"), 81014);
-        assert_eq!(poster_id("entity-a"), poster_id("entity-a"));
-        assert_ne!(poster_id("entity-a"), poster_id("entity-b"));
-        assert_ne!(poster_id("007"), 7);
+        let n = |id: &str| poster_id(&TitleKey::new(ServiceId::Netflix, id));
+        let d = |id: &str| poster_id(&TitleKey::new(ServiceId::Disney, id));
+        assert_eq!(n("81014"), 81014);
+        assert_eq!(d("entity-a"), d("entity-a"));
+        assert_ne!(d("entity-a"), d("entity-b"));
+        assert_ne!(n("007"), 7);
     }
 
     #[test]
@@ -3095,7 +3376,7 @@ mod tests {
     #[test]
     fn search_debounce() {
         let t0 = Instant::now();
-        let mut m = Model::new(ServiceId::Netflix, t0);
+        let mut m = Model::new(&[ServiceId::Netflix], t0);
         m.out.clear();
         m.open_search(t0);
         let mut text = String::new();
@@ -3252,16 +3533,16 @@ mod tests {
         let mut f = fake();
         f.fail.push(FakeFail { op: "home".into(), from: Duration::ZERO, to: Duration::from_secs(3600) });
         let t = Instant::now();
-        let mut m = Model::new(ServiceId::Netflix, t);
+        let mut m = Model::new(&[ServiceId::Netflix], t);
         settle(&mut m, &f, t);
-        assert!(matches!(m.home.load, Load::Failed(_)));
+        assert!(matches!(m.home.sections[0].load, Load::Failed(_)));
         assert!(m.failed());
         assert!(m.logs.iter().any(|l| l.contains("error page=home retry")));
         f.fail.clear();
         m.enter(t);
-        assert_eq!(m.home.load, Load::Loading);
+        assert_eq!(m.home.sections[0].load, Load::Loading);
         settle(&mut m, &f, t);
-        assert_eq!(m.home.load, Load::Ready);
+        assert_eq!(m.home.sections[0].load, Load::Ready);
     }
 
     #[test]
@@ -3315,7 +3596,7 @@ mod tests {
         f.delay = Duration::from_millis(50);
         let src: Arc<FakeSource> = Arc::new(f);
         let t = Instant::now();
-        let mut m = Model::new(ServiceId::Netflix, t);
+        let mut m = Model::new(&[ServiceId::Netflix], t);
         m.home.vis_cols = 5;
         settle(&mut m, src.as_ref(), t);
         let mut l = Loader::new(netflix(src.clone()), Arc::new(|| {}));
@@ -3332,7 +3613,7 @@ mod tests {
         assert!(rows.iter().all(|&i| m.home.rows[i].loading));
         assert_eq!(l.waiting(), 2, "B and C wait while A runs");
         // Same row again while waiting: replaces its own entry, no second entry.
-        l.submit(Job::Row { service: ServiceId::Netflix, index: 2, row: m.home.rows[2].row.clone(), from: 20 }, m.gens[Slot::Home as usize]);
+        l.submit(Job::Row { service: ServiceId::Netflix, index: 2, row: m.home.rows[2].row.clone(), from: 20 }, m.generation((Slot::Home, Some(ServiceId::Netflix))));
         assert_eq!(l.waiting(), 2);
         let t0 = Instant::now();
         let mut done = 0;
@@ -3402,7 +3683,7 @@ mod tests {
         let src = Arc::new(HeldRows { inner: f, started: Mutex::new(started_tx), release: Mutex::new(release_rx) });
         let mut l = Loader::new(netflix(src), Arc::new(|| {}));
         let row = |i: usize| Job::Row { service: ServiceId::Netflix, index: i, row: home.rows[i].clone(), from: 20 };
-        l.busy[row(1).kind()] = true;
+        l.busy.insert(row(1).lane());
         l.submit(row(2), 0);
         l.submit(row(3), 0);
         assert_eq!(l.waiting(), 2);
@@ -3413,7 +3694,7 @@ mod tests {
         assert_eq!(l.waiting(), 0, "queued rows dropped");
         assert!(l.idle(), "no old row job started");
         // A plain page keeps the queue: the next row job starts.
-        l.busy[row(1).kind()] = true;
+        l.busy.insert(row(1).lane());
         l.submit(row(2), 0);
         let reply = Reply::Row(Ok(RowOutcome::Page(Page { items: Vec::new(), next: None })));
         l.tx.send(Done { job: row(1), pgen: 0, reply }).unwrap();
@@ -3670,7 +3951,7 @@ mod tests {
         // Next season does not load: no play, no count kept.
         m.play_next(NextPick::NextSeason, 2, t);
         let s = m.details.as_ref().unwrap().seasons[1].clone();
-        let d = Done { job: Job::Episodes { season: key(ServiceId::Netflix, &s.id), from: 0 }, pgen: m.gens[Slot::Episodes as usize], reply: Reply::Episodes(Err(CatalogError::Network)) };
+        let d = Done { job: Job::Episodes { season: key(ServiceId::Netflix, &s.id), from: 0 }, pgen: m.generation((Slot::Episodes, None)), reply: Reply::Episodes(Err(CatalogError::Network)) };
         m.out.clear();
         m.apply(d, t);
         assert_eq!((m.play.clone(), m.play_first, m.play_unattended), (None, None, 0));
@@ -3964,5 +4245,339 @@ mod tests {
         let line = play_end_line("81034", "Q", log.end(), 0, 5);
         assert_eq!(line, "play end id=81034 via=Q license release failed report_ms=0 release_ms=5");
         assert!(!line.contains("license released"), "{line}");
+    }
+
+    // ---- M1: home sections ----
+
+    fn disney_fake() -> FakeSource {
+        FakeSource::load_disney(&fixtures()).unwrap().expect("fixture has the Disney+ fake")
+    }
+
+    fn both() -> Sources {
+        Sources::from([(ServiceId::Netflix, Arc::new(fake()) as Arc<dyn Source>), (ServiceId::Disney, Arc::new(disney_fake()) as Arc<dyn Source>)])
+    }
+
+    /// `settle` with the source of each job's service.
+    fn settle_all(m: &mut Model, srcs: &Sources, now: Instant) {
+        while !m.out.is_empty() {
+            for (job, pgen) in std::mem::take(&mut m.out) {
+                let reply = run_job(srcs[&job.service()].as_ref(), &job);
+                m.apply(Done { job, pgen, reply }, now);
+            }
+        }
+    }
+
+    fn titles_of(m: &Model, service: ServiceId) -> Vec<String> {
+        m.home.rows[m.rows_of(service)].iter().flat_map(|r| r.row.items.iter().map(|t| t.title.clone())).collect()
+    }
+
+    #[test]
+    fn disney_fake_loads_string_ids_and_ranks() {
+        let d = disney_fake();
+        let h = d.home(HOME_ROWS, PER_ROW).unwrap();
+        let got: Vec<(usize, &str)> = h.rows.iter().map(|r| (r.rank, r.name.as_str())).collect();
+        assert_eq!(got, [(1, "精選推薦"), (2, "新上架電影"), (5, "影集")]);
+        let first = &h.rows[0].items[0];
+        assert_eq!((first.id.as_str(), first.title.as_str()), ("entity-00000000-0000-4000-8000-000000000001", "海風少年 1"));
+        let show = h.rows[2].items[0].clone();
+        assert_eq!(show.kind, Kind::Show);
+        assert_eq!(d.details(&show.id).unwrap().season_count, Some(2));
+        let seasons = d.seasons(&show.id).unwrap();
+        assert_eq!(seasons.len(), 2);
+        assert_eq!(d.episodes(&seasons[1].id, 0).unwrap().items.len(), 5);
+        // No Disney+ fake in a directory without its home file: only Netflix.
+        let dir = std::env::temp_dir().join(format!("nfview-nodisney-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(FakeSource::load_disney(&dir).unwrap().is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// REQ-MSV-001, 002, 003: one section per service, Netflix first, the same title in both.
+    #[test]
+    fn two_sections_in_order() {
+        let t = Instant::now();
+        let mut m = Model::new(&[ServiceId::Disney, ServiceId::Netflix], t);
+        let order: Vec<ServiceId> = m.home.sections.iter().map(|s| s.service).collect();
+        assert_eq!(order, [ServiceId::Netflix, ServiceId::Disney]);
+        assert_eq!(m.service, ServiceId::Netflix, "search stays on Netflix");
+        let jobs: Vec<Job> = m.out.iter().map(|(j, _)| j.clone()).collect();
+        assert_eq!(jobs, [Job::Home(ServiceId::Netflix), Job::Home(ServiceId::Disney)]);
+        settle_all(&mut m, &both(), t);
+        assert!(m.home.sections.iter().all(|s| s.load == Load::Ready));
+        let (n, d) = (m.rows_of(ServiceId::Netflix), m.rows_of(ServiceId::Disney));
+        assert_eq!((n.start, n.end, d.end), (0, fake().row_count(), m.home.rows.len()));
+        assert_eq!(d.len(), 3);
+        let ranks: Vec<usize> = m.home.rows[d.clone()].iter().map(|r| r.row.rank).collect();
+        assert_eq!(ranks, [1, 2, 5], "ordered by rank, gaps kept");
+        // REQ-MSV-003: not merged, one in each section.
+        assert!(titles_of(&m, ServiceId::Netflix).iter().any(|x| x == "海風少年 1"));
+        assert!(titles_of(&m, ServiceId::Disney).iter().any(|x| x == "海風少年 1"));
+        let lines: Vec<&String> = m.logs.iter().filter(|l| l.contains("section=")).collect();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].contains("section=netflix ready title=Netflix"));
+        assert!(lines[1].contains("section=disney ready title=Disney+ rows=3"));
+        // The focus moves down from the last Netflix row into the Disney+ section.
+        m.home.focus = n.end - 1;
+        m.move_focus(Dir::Down, t);
+        assert_eq!(m.home.focus, d.start);
+        assert_eq!(m.home.rows[m.home.focus].service, ServiceId::Disney);
+        m.enter(t);
+        let det = m.details.as_ref().unwrap();
+        assert_eq!(det.key.service, ServiceId::Disney);
+        assert!(det.key.id.starts_with("entity-"));
+    }
+
+    /// REQ-MSV-002: the section that comes back first shows first; a later section of an
+    /// earlier service goes above it, and the focus stays on the same row.
+    #[test]
+    fn late_section_goes_in_its_place() {
+        let t = Instant::now();
+        let srcs = both();
+        let mut m = Model::new(&[ServiceId::Netflix, ServiceId::Disney], t);
+        let jobs = std::mem::take(&mut m.out);
+        let (nf, dn) = (jobs[0].clone(), jobs[1].clone());
+        let reply = run_job(srcs[&ServiceId::Disney].as_ref(), &dn.0);
+        m.apply(Done { job: dn.0, pgen: dn.1, reply }, t);
+        assert_eq!(m.home.sections[0].load, Load::Loading);
+        assert_eq!(m.home.sections[1].load, Load::Ready);
+        assert_eq!(m.home.rows.len(), 3);
+        assert!(m.logs.iter().any(|l| l.contains("focus row=0 col=0")));
+        // Layout: the loading Netflix section stays visible above.
+        let lines: Vec<Line> = home_lines(&m, 0.0).into_iter().map(|(l, _)| l).collect();
+        assert_eq!(&lines[..4], [Line::Title(0), Line::Status(0), Line::Title(1), Line::Row(0)]);
+        m.move_focus(Dir::Down, t);
+        m.move_focus(Dir::Right, t);
+        let focused = m.home.rows[m.home.focus].row.items[m.home.rows[m.home.focus].col].id.clone();
+        // Netflix arrives: its rows go first; the focus stays on the same Disney+ tile.
+        let reply = run_job(srcs[&ServiceId::Netflix].as_ref(), &nf.0);
+        m.logs.clear();
+        m.apply(Done { job: nf.0, pgen: nf.1, reply }, t);
+        let n = m.rows_of(ServiceId::Netflix).len();
+        assert!(n > 0);
+        assert_eq!(m.home.focus, n + 1);
+        let r = &m.home.rows[m.home.focus];
+        assert_eq!((r.service, r.row.items[r.col].id.clone()), (ServiceId::Disney, focused));
+        assert!(m.logs.iter().any(|l| l.contains(&format!("focus row={} col=1", n + 1))), "{:?}", m.logs);
+        // Not moved yet: the page starts at the first section when the later one comes in.
+        let mut m = Model::new(&[ServiceId::Netflix, ServiceId::Disney], t);
+        let jobs = std::mem::take(&mut m.out);
+        for (job, pgen) in jobs.into_iter().rev() {
+            let reply = run_job(srcs[&job.service()].as_ref(), &job);
+            m.apply(Done { job, pgen, reply }, t);
+        }
+        assert_eq!((m.home.focus, m.home.top), (0, 0));
+        assert_eq!(m.home.rows[0].service, ServiceId::Netflix);
+    }
+
+    /// One service fails: only its section shows the error; retry asks only that service again.
+    #[test]
+    fn failed_section_alone() {
+        let mut f = fake();
+        f.fail.push(FakeFail { op: "home".into(), from: Duration::ZERO, to: Duration::from_secs(3600) });
+        let srcs = Sources::from([(ServiceId::Netflix, Arc::new(f) as Arc<dyn Source>), (ServiceId::Disney, Arc::new(disney_fake()) as Arc<dyn Source>)]);
+        let t = Instant::now();
+        let mut m = Model::new(&[ServiceId::Netflix, ServiceId::Disney], t);
+        settle_all(&mut m, &srcs, t);
+        assert!(matches!(m.home.sections[0].load, Load::Failed(_)));
+        assert_eq!(m.home.sections[1].load, Load::Ready);
+        assert_eq!(m.rows_of(ServiceId::Disney), 0..3);
+        assert!(!m.failed(), "Disney+ rows can be opened: Enter opens, not retries");
+        assert!(m.logs.iter().any(|l| l.contains("section=netflix failed")));
+        m.retry("script", t);
+        let jobs: Vec<Job> = m.out.iter().map(|(j, _)| j.clone()).collect();
+        assert_eq!(jobs, [Job::Home(ServiceId::Netflix)]);
+        assert_eq!(m.home.sections[0].load, Load::Loading);
+        // Both failed: Enter retries both.
+        let mut g = fake();
+        g.fail.push(FakeFail { op: "all".into(), from: Duration::ZERO, to: Duration::from_secs(3600) });
+        let mut d = disney_fake();
+        d.fail.push(FakeFail { op: "all".into(), from: Duration::ZERO, to: Duration::from_secs(3600) });
+        let srcs = Sources::from([(ServiceId::Netflix, Arc::new(g) as Arc<dyn Source>), (ServiceId::Disney, Arc::new(d) as Arc<dyn Source>)]);
+        let mut m = Model::new(&[ServiceId::Netflix, ServiceId::Disney], t);
+        settle_all(&mut m, &srcs, t);
+        assert!(m.failed());
+        m.enter(t);
+        assert_eq!(m.out.len(), 2);
+    }
+
+    /// The home generation is per service: sending the Disney+ home again does not drop the
+    /// Netflix home reply.
+    #[test]
+    fn home_generation_per_service() {
+        let t = Instant::now();
+        let srcs = both();
+        let mut m = Model::new(&[ServiceId::Netflix, ServiceId::Disney], t);
+        let jobs = std::mem::take(&mut m.out);
+        m.send(Job::Home(ServiceId::Disney), true);
+        let (job, pgen) = jobs[0].clone();
+        let reply = run_job(srcs[&ServiceId::Netflix].as_ref(), &job);
+        m.apply(Done { job, pgen, reply }, t);
+        assert_eq!(m.home.sections[0].load, Load::Ready);
+        // The old Disney+ reply is stale now.
+        let (job, pgen) = jobs[1].clone();
+        let reply = run_job(srcs[&ServiceId::Disney].as_ref(), &job);
+        m.apply(Done { job, pgen, reply }, t);
+        assert_eq!(m.home.sections[1].load, Load::Loading);
+        assert!(m.logs.iter().any(|l| l.contains("drop stale Home")));
+    }
+
+    /// A row job names its row inside its service: rows of another service that come in while
+    /// it runs do not move it.
+    #[test]
+    fn row_job_index_per_service() {
+        let t = Instant::now();
+        let srcs = both();
+        let mut m = Model::new(&[ServiceId::Netflix, ServiceId::Disney], t);
+        m.home.vis_cols = 2;
+        let jobs = std::mem::take(&mut m.out);
+        let (dj, dg) = jobs[1].clone();
+        let reply = run_job(srcs[&ServiceId::Disney].as_ref(), &dj);
+        m.apply(Done { job: dj, pgen: dg, reply }, t);
+        // Disney+ row 0 has 7 items; ask for more from 3 (a short first page).
+        m.home.rows[0].row.items.truncate(3);
+        m.home.rows[0].next = Some(3);
+        m.home.rows[0].left = 1;
+        m.maybe_more(0, t);
+        let (rj, rg) = m.out.pop().unwrap();
+        assert!(matches!(&rj, Job::Row { service: ServiceId::Disney, index: 0, from: 3, .. }), "{rj:?}");
+        // Netflix arrives first.
+        let (nj, ng) = jobs[0].clone();
+        let reply = run_job(srcs[&ServiceId::Netflix].as_ref(), &nj);
+        m.apply(Done { job: nj, pgen: ng, reply }, t);
+        let reply = run_job(srcs[&ServiceId::Disney].as_ref(), &rj);
+        m.apply(Done { job: rj, pgen: rg, reply }, t);
+        let r = &m.home.rows[m.rows_of(ServiceId::Disney).start];
+        assert_eq!((r.service, r.row.items.len(), r.loading), (ServiceId::Disney, 7, false));
+        let n0 = &m.home.rows[0];
+        assert_eq!(n0.service, ServiceId::Netflix);
+        assert!(!n0.loading);
+    }
+
+    /// A source whose home blocks until `release` drops.
+    struct HeldHome {
+        inner: FakeSource,
+        release: Mutex<Receiver<()>>,
+    }
+
+    impl Source for HeldHome {
+        fn home(&self, rows: usize, per_row: usize) -> Res<Home> {
+            let _ = self.release.lock().unwrap().recv();
+            self.inner.home(rows, per_row)
+        }
+        fn row_op(&self, old: &Row, from: u32, rows: usize, per_row: usize) -> Res<RowOutcome> {
+            self.inner.row_op(old, from, rows, per_row)
+        }
+        fn details(&self, id: &str) -> Res<Details> {
+            self.inner.details(id)
+        }
+        fn seasons(&self, show_id: &str) -> Res<Vec<Season>> {
+            self.inner.seasons(show_id)
+        }
+        fn episodes(&self, season_id: &str, from: u32) -> Res<Page<Episode>> {
+            self.inner.episodes(season_id, from)
+        }
+        fn search(&self, term: &str, from: u32) -> Res<Page<TitleRef>> {
+            self.inner.search(term, from)
+        }
+        fn continue_watching(&self) -> Res<Option<Row>> {
+            self.inner.continue_watching()
+        }
+    }
+
+    /// REQ-MSV-002: the home of each service has its own worker lane. A Disney+ home that does
+    /// not end does not hold up the Netflix home; a second Disney+ home waits for the first.
+    #[test]
+    fn loader_home_lane_per_service() {
+        let (release, rx) = mpsc::channel::<()>();
+        let held: Arc<dyn Source> = Arc::new(HeldHome { inner: disney_fake(), release: Mutex::new(rx) });
+        let srcs = Sources::from([(ServiceId::Netflix, Arc::new(fake()) as Arc<dyn Source>), (ServiceId::Disney, held)]);
+        let mut l = Loader::new(srcs, Arc::new(|| {}));
+        l.submit(Job::Home(ServiceId::Disney), 1);
+        l.submit(Job::Home(ServiceId::Netflix), 2);
+        assert_eq!(l.waiting(), 0, "both run");
+        l.submit(Job::Home(ServiceId::Disney), 3);
+        assert_eq!(l.waiting(), 1, "the second Disney+ home waits");
+        let t0 = Instant::now();
+        let mut got = Vec::new();
+        while got.is_empty() && t0.elapsed() < Duration::from_secs(10) {
+            got = l.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(matches!(&got[..], [Done { job: Job::Home(ServiceId::Netflix), pgen: 2, reply: Reply::Home(Ok(_)) }]), "{got:?}");
+        assert!(!l.idle(), "Disney+ home still runs");
+        drop(release);
+        let mut pg = Vec::new();
+        while pg.len() < 2 && t0.elapsed() < Duration::from_secs(10) {
+            pg.extend(l.poll().into_iter().map(|d| d.pgen));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(pg, [1, 3]);
+        assert!(l.idle());
+        // Row jobs: the queue keeps one per row of each service; a home of one service removes
+        // only that service's waiting rows.
+        let h = fake().home(HOME_ROWS, PER_ROW).unwrap();
+        let row = |s: ServiceId, i: usize| Job::Row { service: s, index: i, row: h.rows[i].clone(), from: 20 };
+        l.busy.insert(row(ServiceId::Netflix, 0).lane());
+        l.busy.insert(row(ServiceId::Disney, 0).lane());
+        l.submit(row(ServiceId::Netflix, 1), 0);
+        l.submit(row(ServiceId::Disney, 1), 0);
+        l.submit(row(ServiceId::Disney, 1), 0);
+        assert_eq!(l.waiting(), 2, "same index, other service: two entries; same row: one");
+        l.busy.insert(Job::Home(ServiceId::Disney).lane());
+        l.submit(Job::Home(ServiceId::Disney), 0);
+        assert_eq!(l.rows.len(), 1);
+        assert!(matches!(l.rows[0].0, Job::Row { service: ServiceId::Netflix, .. }));
+    }
+
+    /// TD-MULTISRC review N1: the poster cache key has the service.
+    #[test]
+    fn poster_key_has_service() {
+        assert_eq!(poster_id(&TitleKey::netflix(80_100_172)), 80_100_172, "Netflix cache names unchanged");
+        let d = poster_id(&TitleKey::new(ServiceId::Disney, "80100172"));
+        assert_ne!(d, 80_100_172, "same id, other service");
+        assert_ne!(d & POSTER_OTHER, 0);
+        let e = TitleKey::new(ServiceId::Disney, "entity-00000000-0000-4000-8000-000000000001");
+        assert_eq!(poster_id(&e), poster_id(&e.clone()));
+        assert_ne!(poster_id(&e), poster_id(&TitleKey::new(ServiceId::Netflix, e.id.clone())));
+        assert_ne!(poster_id(&TitleKey::new(ServiceId::Netflix, "abc")) & POSTER_OTHER, 0);
+    }
+
+    /// The layout of the home lines: a title over the first row of each section; scrolled
+    /// down, the page starts at the first visible row (its section title when it is the first).
+    #[test]
+    fn home_lines_titles_and_scroll() {
+        let t = Instant::now();
+        let mut m = Model::new(&[ServiceId::Netflix, ServiceId::Disney], t);
+        settle_all(&mut m, &both(), t);
+        let n = m.rows_of(ServiceId::Netflix).len();
+        let lines = home_lines(&m, 10.0);
+        assert_eq!(lines[0], (Line::Title(0), 10.0));
+        assert_eq!(lines[1], (Line::Row(0), 10.0 + SECTION_H));
+        assert_eq!(lines[n + 1].0, Line::Title(1));
+        assert_eq!(lines[n + 2].0, Line::Row(n));
+        m.home.top = 2;
+        assert_eq!(home_lines(&m, 0.0)[0], (Line::Row(2), 0.0));
+        m.home.top = n;
+        let l = home_lines(&m, 0.0);
+        assert_eq!((l[0].0, l[1]), (Line::Title(1), (Line::Row(n), SECTION_H)));
+        // One section only, as before M1 with a title line.
+        let mut m = Model::new(&[ServiceId::Netflix], t);
+        settle(&mut m, &fake(), t);
+        let l = home_lines(&m, 0.0);
+        assert_eq!(l.len(), 1 + m.home.rows.len());
+    }
+
+    /// A Disney+ title (no opener yet): one neutral line, no start, no play request.
+    #[test]
+    fn not_wired_service_shows_message() {
+        let (mut app, _tx) = start_app();
+        app.services.insert(ServiceId::Disney, Service { source: Arc::new(disney_fake()), opener: None });
+        let id = TitleKey::new(ServiceId::Disney, "entity-00000000-0000-4000-8000-000000000002");
+        app.start_play(PlayReq { id: id.clone(), title: id }, Instant::now());
+        assert!(matches!(app.mode, Mode::Browse), "no start");
+        assert!(!starting(&app));
+        let (msg, _) = app.model.notice.clone().unwrap();
+        assert_eq!(msg, NOT_WIRED);
+        assert!(!msg.contains("Disney"), "no service name in the message");
     }
 }

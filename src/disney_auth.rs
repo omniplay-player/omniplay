@@ -102,6 +102,11 @@ const Q_LOGIN: &str = "mutation login($input: LoginInput!) { login(login: $input
 const Q_REQUEST_OTP: &str = "mutation requestOtp($input: RequestOtpInput!) { requestOtp(requestOtp: $input) { accepted } }";
 const Q_AUTH_OTP: &str = "mutation authenticateWithOtp($input: AuthenticateWithOtpInput!) { authenticateWithOtp(authenticateWithOtp: $input) { actionGrant securityAction } }";
 const Q_LOGIN_GRANT: &str = "mutation loginWithActionGrant($input: LoginWithActionGrantInput!) { loginWithActionGrant(login: $input) { actionGrant } }";
+/// `switchProfile` (research 8.2, D1-PROFILE). [不確定] the web client's query text and input
+/// type name (research T1, T12): the operation and variable names are those of research 8.2.
+pub const Q_SWITCH_PROFILE: &str = "mutation switchProfile($input: SwitchProfileInput!) { switchProfile(switchProfile: $input) { account { activeProfile { id } } } }";
+/// Service error code of a wrong profile PIN (research 8.2).
+pub const PIN_INVALID: &str = "account.profile.pin.invalid";
 
 /// A value that must not reach output: `Debug` and `Display` print `<redacted>`.
 #[derive(Clone, PartialEq, Eq)]
@@ -153,6 +158,8 @@ pub enum DisneyError {
     Cancelled,
     /// `--from-browser`: the refreshed token is not an `Account` token (`Device` or none).
     BrowserNotLoggedIn,
+    /// `switchProfile`: the profile PIN was wrong (`PIN_INVALID`). Nothing was switched.
+    WrongPin,
 }
 
 impl fmt::Display for DisneyError {
@@ -169,6 +176,7 @@ impl fmt::Display for DisneyError {
             DisneyError::InputRejected => f.write_str(INPUT_REJECTED_MSG),
             DisneyError::Cancelled => f.write_str("已取消，沒有送出。"),
             DisneyError::BrowserNotLoggedIn => f.write_str(BROWSER_NOT_LOGGED_IN_MSG),
+            DisneyError::WrongPin => f.write_str("Disney+: wrong profile PIN"),
         }
     }
 }
@@ -463,9 +471,19 @@ impl<'a> Api<'a> {
     /// `gql` with the `X-Request-Yp-Id` value `yp`.
     fn gql_yp(&self, ep: &Endpoint, bearer: &Secret, op: &str, query: &str, variables: Value, yp: &str) -> Result<Value> {
         let body = json!({"query": query, "operationName": op, "variables": variables}).to_string();
-        let headers = request_headers(Some(&self.web), bearer.expose(), "application/json", Some("application/json"), yp, &ep.headers);
-        let req = Req { method: "POST", url: format!("{}?operationName={op}", ep.href), headers, body: Some(body) };
-        let (resp, request_id) = self.http.send_traced(&req)?;
+        let req = Req { method: "POST", url: format!("{}?operationName={op}", ep.href), headers: self.gql_headers(ep, bearer, yp), body: Some(body) };
+        self.send_gql(&req, bearer, op)
+    }
+
+    /// The headers of a GraphQL POST to `ep` (a new `X-Request-ID` each call).
+    fn gql_headers(&self, ep: &Endpoint, bearer: &Secret, yp: &str) -> Vec<(String, String)> {
+        request_headers(Some(&self.web), bearer.expose(), "application/json", Some("application/json"), yp, &ep.headers)
+    }
+
+    /// Send one GraphQL POST; returns the whole response. A GraphQL error is `Service` (code
+    /// only), another status than 200 `Http`.
+    fn send_gql(&self, req: &Req, bearer: &Secret, op: &str) -> Result<Value> {
+        let (resp, request_id) = self.http.send_traced(req)?;
         let v: Option<Value> = serde_json::from_str(&resp.body).ok();
         if let Some(out) = &self.debug {
             out(&debug_line(op, resp.status, v.as_ref(), bearer, request_id));
@@ -833,6 +851,92 @@ impl<'a> Session<'a> {
             r => r,
         }
     }
+}
+
+impl Session<'_> {
+    /// `switchProfile` to `profile_id` (research 8.2, D1-PROFILE). With `pin`, the request has
+    /// `entryPin`. The PIN is copied only into the request body (`switch_body`), and `pin` is
+    /// dropped (zeroed) there; the body is zeroed when the request is dropped (`SecretReq`), after
+    /// the last send. A refused access token is refreshed once and the same body sent again.
+    /// On success the new profile's tokens (`extensions.sdk.token`) replace the login data file,
+    /// so later catalog, playback and license requests use them. A wrong PIN is
+    /// `DisneyError::WrongPin`; then, and on any other error, the login data file is unchanged.
+    pub fn switch_profile(&mut self, profile_id: &str, pin: Option<crate::service::Secret>) -> Result<()> {
+        const OP: &str = "switchProfile";
+        let access = self.access_token()?;
+        let ep = &self.api.ep.query;
+        let mut req = SecretReq(Req {
+            method: "POST",
+            url: format!("{}?operationName={OP}", ep.href),
+            headers: self.api.gql_headers(ep, &access, YP_SERVICE_ID_HOME),
+            body: Some(switch_body(profile_id, pin)),
+        });
+        let mut r = self.api.send_gql(&req.0, &access, OP);
+        if matches!(&r, Err(e) if is_auth_failure(e)) {
+            self.renew()?;
+            req.0.headers = self.api.gql_headers(&self.api.ep.query, &self.tokens.access, YP_SERVICE_ID_HOME);
+            r = self.api.send_gql(&req.0, &self.tokens.access, OP);
+        }
+        drop(req);
+        let v = r.map_err(|e| map_code(e, PIN_INVALID, DisneyError::WrongPin))?;
+        let t = self.api.account_tokens(&v, OP)?;
+        save_tokens(&self.path, &t)?;
+        self.tokens = t;
+        Ok(())
+    }
+}
+
+/// A request whose body has a secret (a profile PIN): the body bytes are zeroed on drop.
+struct SecretReq(Req);
+
+impl Drop for SecretReq {
+    fn drop(&mut self) {
+        if let Some(b) = self.0.body.take() {
+            drop(crate::service::Secret::new(b));
+        }
+    }
+}
+
+/// The `switchProfile` request body. It is built in a `String` with its final capacity, so no
+/// reallocation leaves a copy of the PIN in freed memory (escaping writes at most 6 bytes per
+/// input byte). `pin` is dropped (zeroed) at the end. No `format!`, no `serde_json` value.
+fn switch_body(profile_id: &str, pin: Option<crate::service::Secret>) -> String {
+    let pin_len = pin.as_ref().map_or(0, |p| p.len());
+    let mut b = String::with_capacity(switch_body_capacity(profile_id.len(), pin_len));
+    b.push_str("{\"query\":");
+    push_json_str(&mut b, Q_SWITCH_PROFILE);
+    b.push_str(",\"operationName\":\"switchProfile\",\"variables\":{\"input\":{\"profileId\":");
+    push_json_str(&mut b, profile_id);
+    if let Some(p) = &pin {
+        b.push_str(",\"entryPin\":");
+        push_json_str(&mut b, p.expose());
+    }
+    b.push_str("}}}");
+    b
+}
+
+/// Bytes `switch_body` can need: 6 per escaped byte, and the fixed text (under 128 bytes).
+fn switch_body_capacity(id_len: usize, pin_len: usize) -> usize {
+    6 * (Q_SWITCH_PROFILE.len() + id_len + pin_len) + 128
+}
+
+/// `s` as a JSON string (with the quotes), appended to `out`.
+fn push_json_str(out: &mut String, s: &str) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if (c as u32) < 0x20 => {
+                out.push_str("\\u00");
+                out.push(HEX[(c as usize) >> 4] as char);
+                out.push(HEX[(c as usize) & 15] as char);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
 }
 
 // ---------------------------------------------------------------- login (REQ-DSN-030)
@@ -1970,6 +2074,26 @@ mod tests {
         assert!(is_cancelled(&e.context("outer")));
         assert!(http.seen.borrow().is_empty());
         assert!(!is_cancelled(&anyhow!(DisneyError::InputRejected)));
+    }
+
+    /// D1-PROFILE: the `switchProfile` body is valid JSON, has `entryPin` only with a PIN, and
+    /// fits the capacity it was made with (no reallocation), also when every byte is escaped.
+    #[test]
+    fn switch_body_fields_and_capacity() {
+        let pin = |s: &str| Some(crate::service::Secret::new(s.to_string()));
+        let v: Value = serde_json::from_str(&switch_body("P-1", pin("0042"))).unwrap();
+        assert_eq!(v["operationName"], "switchProfile");
+        assert_eq!(v["query"], Q_SWITCH_PROFILE);
+        assert_eq!(v["variables"], json!({"input": {"profileId": "P-1", "entryPin": "0042"}}));
+        let v: Value = serde_json::from_str(&switch_body("P-1", None)).unwrap();
+        assert_eq!(v["variables"], json!({"input": {"profileId": "P-1"}}));
+        let worst = "\u{1}".repeat(40);
+        for (id, p) in [("P-1", "0042"), (worst.as_str(), worst.as_str()), ("\"\\", "\"\\")] {
+            let b = switch_body(id, pin(p));
+            assert!(b.len() <= switch_body_capacity(id.len(), p.len()), "{}", b.len());
+            let v: Value = serde_json::from_str(&b).unwrap();
+            assert_eq!(v["variables"]["input"], json!({"profileId": id, "entryPin": p}));
+        }
     }
 
     #[test]

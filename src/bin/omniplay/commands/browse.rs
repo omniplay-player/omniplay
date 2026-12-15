@@ -283,6 +283,13 @@ impl Source for DisneyLazy {
     fn continue_watching(&self) -> Res<Option<cat::Row>> {
         self.catalog()?.continue_watching()
     }
+    fn profiles(&self) -> Result<Vec<Profile>, ProfileError> {
+        self.catalog()?.profiles()
+    }
+    /// `pin` is moved on; when the catalog cannot start, it is dropped (zeroed) here.
+    fn switch_profile(&self, id: &str, pin: Option<Secret>) -> Result<(), ProfileError> {
+        self.catalog()?.switch_profile(id, pin)
+    }
 }
 
 /// `NFVIEW_FAKE_AUTH_EXPIRED=<service id>[,<service id>]` (M5, docs/multiservice/plan.md 9):
@@ -528,47 +535,11 @@ fn disney_connect(login: &Path) -> Result<DisneyCatalog> {
     let cfg: Value = serde_json::from_str(&disney_get(&http, &disney_auth::config_url(&web.client_id), "SDK config")?).map_err(|_| anyhow!("Disney+ SDK config is not JSON"))?;
     let auth = disney_auth::parse_endpoints(&cfg)?;
     let explore = explore_endpoints(&cfg)?;
-    let token = DisneyToken { http, web, auth, login: login.to_path_buf(), lock: Mutex::new(()) };
+    let token = disney_catalog::LoginToken::new(Box::new(http), web, auth, login.to_path_buf());
     let session = disney_catalog::Session::from_token(token.access()?.expose());
     let region = session.region.as_deref().unwrap_or("default");
     eprintln!("[disney] catalog ready endpoints={} region={region}", explore.len());
     Ok(DisneyCatalog::new(explore, session, Box::new(token)))
-}
-
-/// The access token of the login data file, refreshed by `disney_auth::Session` when needed.
-struct DisneyToken {
-    http: disney_auth::NetHttp,
-    web: disney_auth::WebClient,
-    auth: disney_auth::Endpoints,
-    login: PathBuf,
-    /// One refresh at a time (a refresh rewrites the login data file).
-    lock: Mutex<()>,
-}
-
-fn unix_now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
-}
-
-impl DisneyToken {
-    /// A valid access token of the login data file (refreshed when it expires soon).
-    fn access(&self) -> Result<disney_auth::Secret> {
-        let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let api = disney_auth::Api::from_parts(&self.http, self.web.clone(), self.auth.clone(), unix_now);
-        disney_auth::Session::open(api, &self.login).and_then(|mut s| s.access_token())
-    }
-}
-
-impl disney_catalog::AccessToken for DisneyToken {
-    fn access_token(&self) -> Res<String> {
-        match self.access() {
-            Ok(t) => Ok(t.expose().to_string()),
-            Err(e) if disney_auth::is_login_expired(&e) => Err(CatalogError::NotLoggedIn("disney")),
-            Err(e) => {
-                eprintln!("[disney] access token: {e:#}");
-                Err(CatalogError::Network)
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -578,6 +549,10 @@ mod tests {
     use omniplay::disney_play::{PlayError, Request};
     use omniplay::hls;
     use std::collections::VecDeque;
+
+    fn unix_now() -> u64 {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+    }
 
     macro_rules! fixture {
         ($f:literal) => {

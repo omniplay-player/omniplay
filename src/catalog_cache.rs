@@ -6,12 +6,17 @@
 //!   `rank` (`Row::rank` of its row), `poster` (URL without the query string, or null) and
 //!   `fetched` (Unix seconds). No cookie, token, `authURL` or key; nothing else of the response.
 //! - Write: a temporary file with the pid in its name, mode 0600, then `rename`. Directories 0700.
-//! - Read: only when a service's login has expired. A cache older than `MAX_AGE` (7 days) is not
-//!   used. When the current profile is not known, the newest cache file of the service is used.
+//! - Write: always to the directory of the profile the catalog uses now, also when it is not the
+//!   profile remembered in `services.json`.
+//! - Read: only when a service's login has expired, from the directory of the profile remembered
+//!   in `services.json` (`remembered_dir`, lead #205 point 4). No remembered profile: no cache
+//!   (never another profile's file, so a kids profile does not show an adult profile's titles).
+//!   A cache older than `MAX_AGE_S` (7 days) is not used.
 //! - Log lines name the service only (`service=<id>`), never a path (it holds the profile hash).
 
-use crate::catalog::{Home, Image, Kind, Row, RowId, TitleRef};
+use crate::catalog::{self, Home, Image, Kind, Row, RowId, TitleRef};
 use crate::service::ServiceId;
+use crate::svcconfig::ServicesConfig;
 use serde_json::{json, Value};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -127,28 +132,22 @@ pub fn fresh(fetched: u64, now: u64) -> bool {
     now.saturating_sub(fetched) <= MAX_AGE_S
 }
 
-/// The newest cache file (modification time) of the profile directories in `service_dir`.
-pub fn newest(service_dir: &Path) -> Option<PathBuf> {
-    std::fs::read_dir(service_dir)
-        .ok()?
-        .filter_map(|e| {
-            let f = e.ok()?.path().join(FILE);
-            let t = std::fs::metadata(&f).ok()?.modified().ok()?;
-            Some((t, f))
-        })
-        .max_by_key(|(t, _)| *t)
-        .map(|(_, f)| f)
+/// The cache directory of the profile of `service` remembered in the service settings file
+/// `services` (`services.json`, P1). None: no remembered profile, or the file cannot be read.
+pub fn remembered_dir(base: &Path, service: ServiceId, services: &Path) -> Option<PathBuf> {
+    let cfg = ServicesConfig::load(services).ok()?;
+    Some(catalog::cache_dir(base, service, cfg.profile(service)?))
 }
 
 /// The cache to show for `service` whose login expired, at `now`: the file of profile
-/// directory `dir`, else (profile not known) the newest one under `base`. None: no cache, or
-/// older than 7 days.
-pub fn load(base: &Path, service: ServiceId, dir: Option<PathBuf>, now: u64) -> Option<Cached> {
-    let file = match dir {
-        Some(d) => d.join(FILE),
-        None => newest(&base.join(service.name()))?,
+/// directory `dir` (`remembered_dir`). None: no remembered profile, no cache, or older than
+/// 7 days.
+pub fn load(service: ServiceId, dir: Option<PathBuf>, now: u64) -> Option<Cached> {
+    let Some(dir) = dir else {
+        eprintln!("[catalog_cache] service={} read none: no remembered profile", service.name());
+        return None;
     };
-    let c = read(&file);
+    let c = read(&dir.join(FILE));
     let line = match &c {
         Some(c) => format!("fetched={} age_s={} fresh={}", c.fetched, now.saturating_sub(c.fetched), fresh(c.fetched, now)),
         None => "none".into(),
@@ -264,30 +263,48 @@ mod tests {
         let base = tdir("age");
         let d = base.join("disney").join("p1");
         write_at(&d, &home(), now - 6 * 24 * 3600).unwrap();
-        assert!(load(&base, ServiceId::Disney, Some(d.clone()), now).is_some());
+        assert!(load(ServiceId::Disney, Some(d.clone()), now).is_some());
         write_at(&d, &home(), now - 8 * 24 * 3600).unwrap();
-        assert_eq!(load(&base, ServiceId::Disney, Some(d.clone()), now), None);
+        assert_eq!(load(ServiceId::Disney, Some(d.clone()), now), None);
         std::fs::remove_file(d.join(FILE)).unwrap();
-        assert_eq!(load(&base, ServiceId::Disney, Some(d), now), None);
+        assert_eq!(load(ServiceId::Disney, Some(d), now), None);
     }
 
-    /// Profile not known: the newest file of the service.
+    /// lead #205 point 4: 2 profiles each have a cache; the remembered one is the older file:
+    /// it is the one shown. No remembered profile (or no settings file): no cache at all.
     #[test]
-    fn newest_of_service() {
-        let base = tdir("newest");
+    fn remembered_profile_only() {
+        let base = tdir("remembered");
+        let services = base.join("services.json");
         let now = unix_now();
-        assert_eq!(load(&base, ServiceId::Netflix, None, now), None);
-        let old = base.join("netflix").join("p-old");
-        let new = base.join("netflix").join("p-new");
-        write_at(&old, &home(), now).unwrap();
+        let kids = catalog::cache_dir(&base, ServiceId::Netflix, "PRF-KIDS");
+        let adult = catalog::cache_dir(&base, ServiceId::Netflix, "PRF-ADULT");
         let one = Home { generation: 1, rows: vec![home().rows[0].clone()] };
-        write_at(&new, &one, now).unwrap();
-        let t = SystemTime::now() - std::time::Duration::from_secs(60);
-        std::fs::File::options().write(true).open(old.join(FILE)).unwrap().set_modified(t).unwrap();
-        assert_eq!(newest(&base.join("netflix")), Some(new.join(FILE)));
-        assert_eq!(load(&base, ServiceId::Netflix, None, now).unwrap().home.rows.len(), 1);
-        // Another service's files are not used.
-        assert_eq!(load(&base, ServiceId::Disney, None, now), None);
+        write_at(&kids, &one, now - 3600).unwrap();
+        write_at(&adult, &home(), now).unwrap();
+        let t = SystemTime::now() - std::time::Duration::from_secs(3600);
+        std::fs::File::options().write(true).open(kids.join(FILE)).unwrap().set_modified(t).unwrap();
+        // No settings file, then no remembered profile of this service: no cache.
+        assert_eq!(remembered_dir(&base, ServiceId::Netflix, &services), None);
+        assert_eq!(load(ServiceId::Netflix, None, now), None);
+        let mut cfg = ServicesConfig::default();
+        cfg.set_profile(ServiceId::Disney, "PRF-ADULT");
+        cfg.save(&services).unwrap();
+        assert_eq!(remembered_dir(&base, ServiceId::Netflix, &services), None);
+        // The remembered (older) profile.
+        cfg.set_profile(ServiceId::Netflix, "PRF-KIDS");
+        cfg.save(&services).unwrap();
+        let dir = remembered_dir(&base, ServiceId::Netflix, &services);
+        assert_eq!(dir, Some(kids.clone()));
+        let c = load(ServiceId::Netflix, dir, now).unwrap();
+        assert_eq!((c.fetched, c.home.rows.len()), (now - 3600, 1));
+        // A remembered profile without a cache: no cache (not the other profile's).
+        cfg.set_profile(ServiceId::Netflix, "PRF-NEW");
+        cfg.save(&services).unwrap();
+        assert_eq!(load(ServiceId::Netflix, remembered_dir(&base, ServiceId::Netflix, &services), now), None);
+        // A settings file that is not JSON: no cache.
+        std::fs::write(&services, b"not json").unwrap();
+        assert_eq!(remembered_dir(&base, ServiceId::Netflix, &services), None);
     }
 
     #[test]

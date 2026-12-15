@@ -29,8 +29,8 @@ pub struct Auth {
     pub file: PathBuf,
     /// Load the login data of the service again (runs on a request thread, before the retry).
     pub reload: Arc<dyn Fn() + Send + Sync>,
-    /// The catalog cache directory of the current profile (`catalog::cache_dir`). None: the
-    /// profile is not known (the newest cache of the service is used).
+    /// The catalog cache directory to read when the login expired: the profile remembered in
+    /// `services.json` (`catalog_cache::remembered_dir`). None: no remembered profile, no cache.
     pub cache_dir: Arc<dyn Fn() -> Option<PathBuf> + Send + Sync>,
 }
 

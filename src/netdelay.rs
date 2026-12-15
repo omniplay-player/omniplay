@@ -1,0 +1,220 @@
+//! Test-only catalog delay: NFVIEW_INJECT_NET_DELAY=<start s>:<duration s>:<ms>:<target> (M1,
+//! REQ-MSV-002).
+//!
+//! `target` is `catalog.netflix` or `catalog.disney`. A catalog request of that service that
+//! starts in the window [start, start + duration) (seconds from `Delay::start`) waits `ms`
+//! milliseconds before it goes to the service's `Source`. The delay is one wrapper around the
+//! `Source` (`Delayed`); the service code is not changed. A value that does not parse prints one
+//! warning and is ignored.
+
+use crate::catalog::{Details, Episode, Home, Page, Row, RowOutcome, Season, TitleRef};
+use crate::service::{Res, ServiceId, Source};
+use anyhow::{bail, Result};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+pub const ENV: &str = "NFVIEW_INJECT_NET_DELAY";
+
+/// One delay window for the catalog of one service.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Delay {
+    pub start: f64,
+    pub dur: f64,
+    pub wait: Duration,
+    pub target: ServiceId,
+}
+
+impl Delay {
+    /// True when a request that starts `elapsed` seconds after the start waits.
+    pub fn hits(&self, elapsed: f64) -> bool {
+        elapsed >= self.start && elapsed < self.start + self.dur
+    }
+}
+
+/// `<start s>:<duration s>:<ms>:<target>`, for example `0:30:10000:catalog.disney`.
+pub fn parse(s: &str) -> Result<Delay> {
+    let p: Vec<&str> = s.trim().split(':').map(str::trim).collect();
+    let [start, dur, ms, target] = p.as_slice() else { bail!("expected <start>:<duration>:<ms>:<target>") };
+    let num = |v: &str, what: &str| -> Result<f64> {
+        match v.parse::<f64>() {
+            Ok(x) if x.is_finite() && x >= 0.0 => Ok(x),
+            _ => bail!("bad {what} {v:?}"),
+        }
+    };
+    let (start, dur) = (num(start, "start")?, num(dur, "duration")?);
+    let Ok(ms) = ms.parse::<u64>() else { bail!("bad ms {ms:?}") };
+    let target = match *target {
+        "catalog.netflix" => ServiceId::Netflix,
+        "catalog.disney" => ServiceId::Disney,
+        x => bail!("unknown target {x:?} (catalog.netflix, catalog.disney)"),
+    };
+    Ok(Delay { start, dur, wait: Duration::from_millis(ms), target })
+}
+
+/// The delay of `NFVIEW_INJECT_NET_DELAY`. None without the variable, or (after one warning)
+/// when it does not parse.
+pub fn from_env() -> Option<Delay> {
+    let v = std::env::var(ENV).ok().filter(|v| !v.trim().is_empty())?;
+    match parse(&v) {
+        Ok(d) => {
+            eprintln!("[netdelay] catalog.{} requests from {:.1} s for {:.1} s wait {} ms", d.target.name(), d.start, d.dur, d.wait.as_millis());
+            Some(d)
+        }
+        Err(e) => {
+            eprintln!("[netdelay] warning: {ENV}={v:?} ignored: {e:#}");
+            None
+        }
+    }
+}
+
+/// `src` of `service`, wrapped in the delay when the delay targets that service.
+pub fn wrap(service: ServiceId, src: Arc<dyn Source>, delay: Option<&Delay>, t0: Instant) -> Arc<dyn Source> {
+    match delay {
+        Some(d) if d.target == service => Arc::new(Delayed { inner: src, delay: d.clone(), t0 }),
+        _ => src,
+    }
+}
+
+/// A `Source` whose requests wait in the delay window, then go to `inner`.
+pub struct Delayed {
+    inner: Arc<dyn Source>,
+    delay: Delay,
+    t0: Instant,
+}
+
+impl Delayed {
+    fn gate(&self, op: &str) {
+        let at = self.t0.elapsed().as_secs_f64();
+        if self.delay.hits(at) {
+            eprintln!("[netdelay] catalog.{} {op} waits {} ms at {at:.3}s", self.delay.target.name(), self.delay.wait.as_millis());
+            std::thread::sleep(self.delay.wait);
+        }
+    }
+}
+
+impl Source for Delayed {
+    fn home(&self, rows: usize, per_row: usize) -> Res<Home> {
+        self.gate("home");
+        self.inner.home(rows, per_row)
+    }
+    fn row_op(&self, old: &Row, from: u32, rows: usize, per_row: usize) -> Res<RowOutcome> {
+        self.gate("row");
+        self.inner.row_op(old, from, rows, per_row)
+    }
+    fn details(&self, id: &str) -> Res<Details> {
+        self.gate("details");
+        self.inner.details(id)
+    }
+    fn seasons(&self, show_id: &str) -> Res<Vec<Season>> {
+        self.gate("seasons");
+        self.inner.seasons(show_id)
+    }
+    fn episodes(&self, season_id: &str, from: u32) -> Res<Page<Episode>> {
+        self.gate("episodes");
+        self.inner.episodes(season_id, from)
+    }
+    fn search(&self, term: &str, from: u32) -> Res<Page<TitleRef>> {
+        self.gate("search");
+        self.inner.search(term, from)
+    }
+    fn continue_watching(&self) -> Res<Option<Row>> {
+        self.gate("continue");
+        self.inner.continue_watching()
+    }
+    fn after_play(&self, id: &str) {
+        self.inner.after_play(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::CatalogError;
+
+    #[test]
+    fn parse_formats() {
+        let d = parse("0:30:10000:catalog.disney").unwrap();
+        assert_eq!(d, Delay { start: 0.0, dur: 30.0, wait: Duration::from_millis(10_000), target: ServiceId::Disney });
+        let d = parse(" 1.5 : 2 : 0 : catalog.netflix ").unwrap();
+        assert_eq!(d, Delay { start: 1.5, dur: 2.0, wait: Duration::ZERO, target: ServiceId::Netflix });
+    }
+
+    #[test]
+    fn parse_errors() {
+        for bad in [
+            "",
+            "0:30:10000",
+            "0:30:10000:catalog.disney:x",
+            "a:30:10000:catalog.disney",
+            "0:b:10000:catalog.disney",
+            "0:30:-1:catalog.disney",
+            "0:30:1.5:catalog.disney",
+            "-1:30:10:catalog.disney",
+            "inf:30:10:catalog.disney",
+            "NaN:30:10:catalog.disney",
+            "0:30:10:catalog",
+            "0:30:10:disney",
+            "0:30:10:catalog.hulu",
+            "0:30:10:media",
+        ] {
+            assert!(parse(bad).is_err(), "{bad:?} should not parse");
+        }
+    }
+
+    #[test]
+    fn window() {
+        let d = parse("2:3:1:catalog.netflix").unwrap();
+        assert!(!d.hits(1.999));
+        assert!(d.hits(2.0));
+        assert!(d.hits(4.999));
+        assert!(!d.hits(5.0));
+    }
+
+    struct Fixed;
+    impl Source for Fixed {
+        fn home(&self, _: usize, _: usize) -> Res<Home> {
+            Ok(Home { generation: 7, rows: Vec::new() })
+        }
+        fn row_op(&self, _: &Row, _: u32, _: usize, _: usize) -> Res<RowOutcome> {
+            Err(CatalogError::StaleRow)
+        }
+        fn details(&self, id: &str) -> Res<Details> {
+            Err(CatalogError::Api(id.into()))
+        }
+        fn seasons(&self, _: &str) -> Res<Vec<Season>> {
+            Ok(Vec::new())
+        }
+        fn episodes(&self, _: &str, _: u32) -> Res<Page<Episode>> {
+            Ok(Page { items: Vec::new(), next: None })
+        }
+        fn search(&self, _: &str, _: u32) -> Res<Page<TitleRef>> {
+            Ok(Page { items: Vec::new(), next: Some(3) })
+        }
+        fn continue_watching(&self) -> Res<Option<Row>> {
+            Ok(None)
+        }
+    }
+
+    #[test]
+    fn wrap_only_the_target_and_only_in_the_window() {
+        let src: Arc<dyn Source> = Arc::new(Fixed);
+        let d = Delay { start: 0.0, dur: 60.0, wait: Duration::from_millis(150), target: ServiceId::Disney };
+        let t0 = Instant::now();
+        // Another service: the same source, no wait.
+        let n = wrap(ServiceId::Netflix, src.clone(), Some(&d), t0);
+        assert!(Arc::ptr_eq(&n, &src));
+        assert!(Arc::ptr_eq(&wrap(ServiceId::Disney, src.clone(), None, t0), &src));
+        // The target: waits, then gives the inner result.
+        let w = wrap(ServiceId::Disney, src.clone(), Some(&d), t0);
+        let at = Instant::now();
+        assert_eq!(w.home(1, 1).unwrap().generation, 7);
+        assert!(at.elapsed() >= Duration::from_millis(150));
+        assert_eq!(w.search("x", 0).unwrap().next, Some(3));
+        // After the window: no wait.
+        let late = Delay { start: 0.0, dur: 0.0, ..d };
+        let w = wrap(ServiceId::Disney, src, Some(&late), t0);
+        let at = Instant::now();
+        assert!(matches!(w.details("x"), Err(CatalogError::Api(m)) if m == "x"));
+        assert!(at.elapsed() < Duration::from_millis(150));
+    }
+}

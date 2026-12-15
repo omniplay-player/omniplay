@@ -26,7 +26,12 @@ enum Target {
     Netflix(Arc<Msl>),
     /// Log only. Keeps the event names for the tests.
     Fake(Arc<Mutex<Vec<String>>>),
+    /// Every snapshot goes to the function (another service's progress reports, D1-PLAY).
+    Observer(Observer),
 }
+
+/// Gets each `Snapshot` on the thread that calls `tick`. Must not block (send to a channel).
+pub type Observer = Arc<dyn Fn(Snapshot) + Send + Sync>;
 
 /// The Netflix side of one playback, from the opener.
 pub struct Link {
@@ -49,6 +54,11 @@ impl Link {
     pub fn fake() -> Link {
         let live = Arc::new(Mutex::new(Some(LiveIds { xid: "fake".into(), events_href: "fake".into() })));
         Link { live, streams: Vec::new(), ui_version: None, target: Target::Fake(Arc::default()) }
+    }
+
+    /// No Netflix events: each snapshot goes to `f` (D1-PLAY).
+    pub fn observer(f: Observer) -> Link {
+        Link { live: Arc::default(), streams: Vec::new(), ui_version: None, target: Target::Observer(f) }
     }
 }
 
@@ -205,6 +215,7 @@ impl State {
             let (sender, mode) = match &self.link.target {
                 Target::Netflix(msl) => (AnySender::Msl(MslSender { msl: msl.clone(), href: ids.events_href }), "msl"),
                 Target::Fake(seen) => (AnySender::Fake(seen.clone()), "fake, log only"),
+                Target::Observer(_) => return None,
             };
             eprintln!("[events] reporting video_id={} start_ms={} ({mode})", t.video_id, self.start_ms);
             self.reporter = Some(Reporter::new(session, sender));
@@ -244,6 +255,9 @@ impl PlayReport {
         let mut g = self.lock();
         if g.finished {
             return;
+        }
+        if let Target::Observer(f) = &g.link.target {
+            return f(s);
         }
         let st = &mut *g;
         let Some(input) = st.feed.next(s, now, &st.link.streams) else { return };
@@ -309,7 +323,7 @@ impl PlayReport {
     fn fake_sent(&self) -> Vec<String> {
         match &self.lock().link.target {
             Target::Fake(seen) => seen.lock().unwrap().clone(),
-            Target::Netflix(_) => Vec::new(),
+            Target::Netflix(_) | Target::Observer(_) => Vec::new(),
         }
     }
 }
@@ -520,5 +534,21 @@ mod tests {
         r.finish();
         assert!(t0.elapsed() < Duration::from_millis(100));
         assert!(r.fake_sent().is_empty());
+    }
+
+    #[test]
+    fn observer_gets_start_pause_end() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tx = Mutex::new(tx);
+        let r = PlayReport::new(Link::observer(Arc::new(move |s| { let _ = tx.lock().unwrap().send(s); })), Title::default());
+        let paused = Snapshot { paused: true, ..snap(3.0) };
+        let ended = Snapshot { ended: true, ..snap(9.0) };
+        for s in [snap(0.0), paused, ended] {
+            r.tick(s);
+        }
+        r.finish();
+        r.tick(snap(10.0));
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), [snap(0.0), paused, ended]);
+        assert!(r.wake_in().is_none());
     }
 }

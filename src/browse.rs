@@ -5,8 +5,9 @@
 //! - Services (TD-MULTISRC): a title is a `TitleKey` (service and id). The window holds one
 //!   `Source` and one optional `Opener` per `ServiceId` (`Services`). A request goes to the
 //!   source of its service; a title plays with the opener of its service (license and progress
-//!   reports too). A service without an opener shows `NOT_WIRED` and sends no play request (M3
-//!   adds the Disney+ one). Search uses `Model::service` only (M2 merges it).
+//!   reports too, M3). A play start logs `play service=<name>` (REQ-MSV-020). A service
+//!   without an opener shows `NOT_WIRED` and sends no play request. Search uses
+//!   `Model::service` only (M2 merges it).
 //! - Home sections (M1, REQ-MSV-001～004): one section per service, in `ServiceId` order
 //!   (Netflix, then Disney+). Its title is the plain service name (`ServiceId::label`) in the
 //!   normal text colour. Each section loads on its own (home and row requests have one worker
@@ -399,7 +400,7 @@ pub type Sources = BTreeMap<ServiceId, Arc<dyn Source>>;
 
 /// One service of the browse window: its catalog, and how its titles open for playback (the
 /// opener also gives the license and the progress reports, `Opened::link`). No opener: its
-/// titles show `NOT_WIRED` instead of playing (Disney+ until M3).
+/// titles show `NOT_WIRED` instead of playing (a service whose playback is not there yet).
 #[derive(Clone)]
 pub struct Service {
     pub source: Arc<dyn Source>,
@@ -1676,7 +1677,8 @@ pub struct Opened {
     pub link: playreport::Link,
 }
 
-/// Opens a title of its service for playback (`netflix::open_title`, or Sintel with `--fake`).
+/// Opens a title of its service for playback (`netflix::open_title`, `disney_play::open`, or the
+/// test content with `--fake`).
 /// Runs on a worker thread. The error text is the message for the user (the opener logs the detail).
 pub type Opener = Arc<dyn Fn(&TitleKey) -> Result<Opened> + Send + Sync>;
 
@@ -1823,6 +1825,11 @@ fn start_work(
         report.clamp_start(view.duration());
         Ok(Started { engine, view, cfg: opened.cfg, report, license })
     }
+}
+
+/// The error of a play request on a service that is not in `Services`.
+fn no_service_msg(req: &PlayReq) -> String {
+    format!("no player for service {}", req.id.service.name())
 }
 
 /// The work of a retry after E123 (G7-RETRY): finish the engine of the failed attempt first
@@ -2303,6 +2310,7 @@ impl App {
             return self.not_wired(req, now);
         }
         self.attempt = 1;
+        self.say(now, format!("play service={} id={}", req.id.service.name(), req.id.id));
         self.say(now, format!("play prepare id={}", req.id.id));
         let Some(work) = self.start_work(&req) else { return self.no_service(req, now) };
         self.spawn_start(req, now, work);
@@ -2323,7 +2331,7 @@ impl App {
     }
 
     fn no_service(&mut self, req: PlayReq, now: Instant) {
-        let msg = format!("no player for service {}", req.id.service.name());
+        let msg = no_service_msg(&req);
         self.play_failed(req, &msg, now);
     }
 
@@ -2345,17 +2353,23 @@ impl App {
         let t0 = self.t0;
         // The E123 attempt had no license, so its `PlayReport` has no `Reporter` (no events);
         // the new attempt gets a new one from `start_work` (B4-WIRE).
-        let Some(start) = self.start_work(&req) else {
-            finish_engine(engine, &report, &license, t0, &req.id.id, "retry");
-            return self.no_service(req, now);
-        };
         let id = req.id.id.clone();
-        let work = retry_work(
-            (engine, report, license),
-            move |(e, r, l): (Engine, PlayReport, LicenseLog)| finish_engine(e, &r, &l, t0, &id, "retry"),
-            start,
-        );
-        self.spawn_start(req, now, work);
+        let old = (engine, report, license);
+        let finish = move |(e, r, l): (Engine, PlayReport, LicenseLog)| finish_engine(e, &r, &l, t0, &id, "retry");
+        match self.start_work(&req) {
+            Some(start) => {
+                let work = retry_work(old, finish, start);
+                self.spawn_start(req, now, work);
+            }
+            None => {
+                // No opener: the old engine is still finished on the start thread (its report
+                // waits up to 3 s, never on the UI thread), then the start fails with the
+                // `no_service` message (TD-MULTISRC review N1).
+                let msg = no_service_msg(&req);
+                let work = retry_work(old, finish, move |_: &AtomicBool| -> StartResult<Started> { Err(msg) });
+                self.spawn_start(req, now, work);
+            }
+        }
     }
 
     fn spawn_start(&mut self, req: PlayReq, now: Instant, work: impl FnOnce(&AtomicBool) -> StartResult<Started> + Send + 'static) {
@@ -4567,7 +4581,7 @@ mod tests {
         assert_eq!(l.len(), 1 + m.home.rows.len());
     }
 
-    /// A Disney+ title (no opener yet): one neutral line, no start, no play request.
+    /// A title of a service without an opener: one neutral line, no start, no play request.
     #[test]
     fn not_wired_service_shows_message() {
         let (mut app, _tx) = start_app();
@@ -4579,5 +4593,27 @@ mod tests {
         let (msg, _) = app.model.notice.clone().unwrap();
         assert_eq!(msg, NOT_WIRED);
         assert!(!msg.contains("Disney"), "no service name in the message");
+    }
+
+    /// M3 (REQ-MSV-020): a Disney+ title starts with the Disney+ opener, not the Netflix one;
+    /// its error shows on the details page.
+    #[test]
+    fn title_plays_with_the_opener_of_its_service() {
+        let (mut app, _tx) = start_app();
+        let seen: Arc<Mutex<Vec<TitleKey>>> = Arc::default();
+        let s = seen.clone();
+        let opener: Opener = Arc::new(move |k: &TitleKey| {
+            s.lock().unwrap().push(k.clone());
+            Err(anyhow!("登入已失效，已停止播放。"))
+        });
+        app.services.insert(ServiceId::Disney, Service { source: Arc::new(disney_fake()), opener: Some(opener) });
+        let id = TitleKey::new(ServiceId::Disney, "entity-00000000-0000-4000-8000-000000000002");
+        app.start_play(PlayReq { id: id.clone(), title: id.clone() }, Instant::now());
+        assert!(matches!(app.mode, Mode::Starting(_)), "started");
+        poll_until_ended(&mut app);
+        assert_eq!(*seen.lock().unwrap(), vec![id]);
+        let (msg, _) = app.model.notice.clone().unwrap();
+        assert_eq!(msg, "無法播放：登入已失效，已停止播放。");
+        assert!(!starting(&app));
     }
 }

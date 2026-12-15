@@ -3,6 +3,7 @@ use anyhow::{bail, Result};
 
 mod browse;
 mod catalog;
+mod disney_open;
 mod login;
 mod play;
 mod test_audio;

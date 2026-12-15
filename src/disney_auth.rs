@@ -47,7 +47,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Public login page of the web client. Its inline settings hold the SDK client id and API key.
-const LOGIN_PAGE: &str = "https://www.disneyplus.com/identity/login";
+/// The one copy: `disney_play` and `browse` use it too (M3).
+pub const LOGIN_PAGE: &str = "https://www.disneyplus.com/identity/login";
 /// SDK configuration host and path prefix (`docs/qa/D0.md` T1).
 const CONFIG_BASE: &str = "https://client-sdk-configs.bamgrid.com/bam-sdk/v7.0";
 /// Web SDK version of the login page JS (`X-BAMSDK-Version`); the config path uses `major.minor`.

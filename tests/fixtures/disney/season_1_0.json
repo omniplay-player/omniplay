@@ -1,0 +1,94 @@
+{
+  "data": {
+    "season": {
+      "id": "season-fake-0001",
+      "visuals": {
+        "name": "Season 1"
+      },
+      "pagination": {
+        "hasMore": true,
+        "offset": 0
+      },
+      "items": [
+        {
+          "id": "00000000-0000-4000-8000-000000000051",
+          "type": "item",
+          "visuals": {
+            "title": "Fake Series One",
+            "episodeTitle": "Fake Episode 1",
+            "seasonNumber": 1,
+            "episodeNumber": 1,
+            "durationMs": 2700000,
+            "artwork": {
+              "standard": {
+                "thumbnail": {
+                  "1.78": {
+                    "imageId": "FAKEEP51"
+                  }
+                }
+              }
+            }
+          },
+          "actions": [
+            {
+              "type": "playback",
+              "deeplinkId": "entity-00000000-0000-4000-8000-000000000051"
+            }
+          ]
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000052",
+          "type": "item",
+          "visuals": {
+            "title": "Fake Series One",
+            "episodeTitle": "Fake Episode 2",
+            "seasonNumber": 1,
+            "episodeNumber": 2,
+            "durationMs": 2700000,
+            "artwork": {
+              "standard": {
+                "thumbnail": {
+                  "1.78": {
+                    "imageId": "FAKEEP52"
+                  }
+                }
+              }
+            }
+          },
+          "actions": [
+            {
+              "type": "playback",
+              "deeplinkId": "entity-00000000-0000-4000-8000-000000000052"
+            }
+          ]
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000053",
+          "type": "item",
+          "visuals": {
+            "title": "Fake Series One",
+            "episodeTitle": "Fake Episode 3",
+            "seasonNumber": 1,
+            "episodeNumber": 3,
+            "durationMs": 2700000,
+            "artwork": {
+              "standard": {
+                "thumbnail": {
+                  "1.78": {
+                    "imageId": "FAKEEP53"
+                  }
+                }
+              }
+            }
+          },
+          "actions": [
+            {
+              "type": "playback",
+              "deeplinkId": "entity-00000000-0000-4000-8000-000000000053"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

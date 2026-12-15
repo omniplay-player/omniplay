@@ -1,0 +1,68 @@
+{
+  "data": {
+    "season": {
+      "id": "season-fake-0001",
+      "visuals": {
+        "name": "Season 1"
+      },
+      "pagination": {
+        "hasMore": false,
+        "offset": 3
+      },
+      "items": [
+        {
+          "id": "00000000-0000-4000-8000-000000000054",
+          "type": "item",
+          "visuals": {
+            "title": "Fake Series One",
+            "episodeTitle": "Fake Episode 4",
+            "seasonNumber": 1,
+            "episodeNumber": 4,
+            "durationMs": 2700000,
+            "artwork": {
+              "standard": {
+                "thumbnail": {
+                  "1.78": {
+                    "imageId": "FAKEEP54"
+                  }
+                }
+              }
+            }
+          },
+          "actions": [
+            {
+              "type": "playback",
+              "deeplinkId": "entity-00000000-0000-4000-8000-000000000054"
+            }
+          ]
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000055",
+          "type": "item",
+          "visuals": {
+            "title": "Fake Series One",
+            "episodeTitle": "Fake Episode 5",
+            "seasonNumber": 1,
+            "episodeNumber": 5,
+            "durationMs": 2700000,
+            "artwork": {
+              "standard": {
+                "thumbnail": {
+                  "1.78": {
+                    "imageId": "FAKEEP55"
+                  }
+                }
+              }
+            }
+          },
+          "actions": [
+            {
+              "type": "playback",
+              "deeplinkId": "entity-00000000-0000-4000-8000-000000000055"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -67,7 +67,7 @@ impl Player {
     /// time since the last mouse movement.
     pub(crate) fn watch_bar(&mut self, now: Instant) -> (bool, Duration) {
         let idle = now - self.last_move;
-        let show_bar = self.view.is_paused() || self.view.ended() || self.menu.is_some() || self.drag.is_some() || idle < HIDE_AFTER;
+        let show_bar = self.bar_stays() || idle < HIDE_AFTER;
         if show_bar != self.bar_shown {
             self.bar_shown = show_bar;
             let what = if show_bar { "shown" } else { "hidden" };
@@ -79,9 +79,16 @@ impl Player {
         (show_bar, idle)
     }
 
-    /// Bar shown, playing, no menu: wait to hide the bar after `idle`.
+    /// The bar does not hide now, whatever the mouse does: paused, ended, a menu is open or the
+    /// progress bar is dragged.
+    fn bar_stays(&self) -> bool {
+        bar_stays(self.view.is_paused(), self.view.ended(), self.menu.is_some(), self.drag.is_some())
+    }
+
+    /// When to wake to hide the bar (see `hide_in`). None while the bar stays (TD-BAR-REDRAW):
+    /// a mouse event or a key ends that state and repaints, so no timer is needed.
     pub(crate) fn bar_hide_in(&self, show_bar: bool, idle: Duration) -> Option<Duration> {
-        (show_bar && !self.view.is_paused() && self.menu.is_none()).then(|| HIDE_AFTER.saturating_sub(idle) + Duration::from_millis(5))
+        hide_in(show_bar, self.bar_stays(), idle)
     }
 
     /// The control bar, and the back button at `back` (embedded player). Gives the widget
@@ -325,6 +332,17 @@ fn icon(ui: &egui::Ui, r: Rect, which: Icon) {
     }
 }
 
+/// The bar stays shown: paused, ended, a menu is open or the progress bar is dragged.
+fn bar_stays(paused: bool, ended: bool, menu: bool, drag: bool) -> bool {
+    paused || ended || menu || drag
+}
+
+/// Bar shown and free to hide: wait until `idle` reaches HIDE_AFTER, plus 5 ms so the check
+/// falls after it. None: the bar is hidden already, or it `stays`.
+fn hide_in(show_bar: bool, stays: bool, idle: Duration) -> Option<Duration> {
+    (show_bar && !stays).then(|| HIDE_AFTER.saturating_sub(idle) + Duration::from_millis(5))
+}
+
 /// `m:ss`, or `h:mm:ss` from one hour.
 pub(crate) fn fmt_time(secs: f64) -> String {
     let s = secs.max(0.0) as u64;
@@ -346,6 +364,23 @@ mod tests {
         assert_eq!(fmt_time(888.05), "14:48");
         assert_eq!(fmt_time(3725.0), "1:02:05");
         assert_eq!(fmt_time(-1.0), "0:00");
+    }
+
+    #[test]
+    fn bar_hide_wait() {
+        let idle = Duration::from_secs(1);
+        // Paused, ended, menu open, progress bar dragged: no wake to hide (TD-BAR-REDRAW).
+        for (paused, ended, menu, drag) in [(true, false, false, false), (false, true, false, false), (false, false, true, false), (false, false, false, true)] {
+            assert_eq!(hide_in(true, bar_stays(paused, ended, menu, drag), idle), None);
+            // Long idle too: this was the 5 ms repaint loop.
+            assert_eq!(hide_in(true, bar_stays(paused, ended, menu, drag), Duration::from_secs(10)), None);
+        }
+        // Playing, idle 1 s: hide in 2 s (and 5 ms).
+        assert_eq!(hide_in(true, bar_stays(false, false, false, false), idle), Some(Duration::from_millis(2005)));
+        // Past HIDE_AFTER but not yet hidden: check again in 5 ms.
+        assert_eq!(hide_in(true, false, Duration::from_secs(4)), Some(Duration::from_millis(5)));
+        // Bar hidden already: nothing to wait for.
+        assert_eq!(hide_in(false, false, idle), None);
     }
 
     #[test]

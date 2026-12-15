@@ -52,7 +52,7 @@ Disney+ 播放的 id 分成 2 種（`TitleRef::Page`、`TitleRef::Deeplink`）�
 ## 沒有驗證的項目
 
 - `--fake` 的 Disney+ opener 用 `open_test`，不經過 `getPage`、`getDeeplink`。這次的修正以 `cargo test`（假的 HTTP 回應）與 review 為準。
-- 真實帳號的 `play`（`entity-` id 與 `/play/` 網址）與選片畫面的 Disney+ 播放：lead 用 `c0f62ff` 的執行檔安排使用者試播。
+- 真實帳號的 `play` 與選片畫面的 Disney+ 播放：platform 沒有實測。lead 在 issue #182 留言：使用者用 `c0f62ff` 播 `/play/` 網址，`getDeeplink` 通過，下一步 `mediaPayload` 回 500（另開 DEF-DSN-MEDIA）。
 
 ## 交給 qa
 

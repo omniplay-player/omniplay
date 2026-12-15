@@ -1,0 +1,15 @@
+{
+  "data": {
+    "set": {
+      "id": "76aed686-1837-49bd-b4f5-5d2a27c0c8d4",
+      "visuals": {
+        "name": "Continue Watching"
+      },
+      "pagination": {
+        "hasMore": false,
+        "offset": 0
+      },
+      "items": []
+    }
+  }
+}

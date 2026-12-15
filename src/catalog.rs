@@ -85,7 +85,8 @@ impl Image {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct TitleRef {
-    pub id: u64,
+    /// The service's own id (`service::TitleKey::id`). Netflix: `u64::to_string`.
+    pub id: String,
     pub kind: Kind,
     pub title: String,
     /// boxarts _665x375
@@ -125,7 +126,7 @@ pub struct Home {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Details {
-    pub id: u64,
+    pub id: String,
     pub kind: Kind,
     pub title: String,
     pub synopsis: String,
@@ -146,7 +147,7 @@ pub struct Details {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Season {
-    pub id: u64,
+    pub id: String,
     pub number: u32,
     pub short_name: String,
     pub episode_count: u32,
@@ -154,8 +155,8 @@ pub struct Season {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Episode {
-    /// manifest viewableId
-    pub id: u64,
+    /// manifest viewableId (Netflix)
+    pub id: String,
     pub season: u32,
     pub number: u32,
     pub title: String,
@@ -179,8 +180,9 @@ pub struct Page<T> {
 pub enum CatalogError {
     /// Connection failed after 3 retries.
     Network,
-    /// Cookies rejected (no reactContext, or not a current member).
-    NotLoggedIn,
+    /// Login rejected (Netflix: no reactContext, or not a current member). The value is the
+    /// `omniplay login` argument of the service, for example `netflix`.
+    NotLoggedIn(&'static str),
     /// The row's list id is no longer valid: fetch the home again (docs/catalog/api.md 6.2).
     StaleRow,
     Api(String),
@@ -191,7 +193,7 @@ impl std::fmt::Display for CatalogError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             CatalogError::Network => f.write_str("catalog: network error (3 retries failed)"),
-            CatalogError::NotLoggedIn => f.write_str("catalog: not logged in (run `omniplay login netflix`)"),
+            CatalogError::NotLoggedIn(s) => write!(f, "catalog: not logged in (run `omniplay login {s}`)"),
             CatalogError::StaleRow => f.write_str("catalog: row expired, reload the home page"),
             CatalogError::Api(m) => write!(f, "catalog: API error: {m}"),
             CatalogError::Parse(m) => write!(f, "catalog: unexpected response: {m}"),
@@ -527,7 +529,7 @@ impl Catalog {
         let tracks = field(&g, v, "trackIds");
         let track_key = if kind == Kind::Episode { "trackId_jawEpisode" } else { "trackId_jaw" };
         let d = Details {
-            id,
+            id: id.to_string(),
             kind,
             title: str_field(&g, v, "title"),
             synopsis: str_field(&g, v, "synopsis"),
@@ -564,7 +566,7 @@ impl Catalog {
             let short_name = sum.get("shortName").and_then(Value::as_str).unwrap_or_default().to_string();
             let digits: String = short_name.chars().skip_while(|c| !c.is_ascii_digit()).take_while(char::is_ascii_digit).collect();
             out.push(Season {
-                id,
+                id: id.to_string(),
                 number: digits.parse().unwrap_or(i as u32 + 1),
                 short_name,
                 episode_count: secs(sum.get("length")).unwrap_or(0),
@@ -594,7 +596,7 @@ impl Catalog {
             let sum = field(&g, v, "summary");
             let Some(id) = num(sum.and_then(|s| s.get("id"))).or_else(|| ref_id(entry)) else { continue };
             items.push(Episode {
-                id,
+                id: id.to_string(),
                 season: secs(sum.and_then(|s| s.get("season"))).unwrap_or(0),
                 number: secs(sum.and_then(|s| s.get("episode"))).unwrap_or(0),
                 title: str_field(&g, v, "title"),
@@ -704,7 +706,8 @@ impl Catalog {
     pub fn invalidate_after_play(&self, id: u64) {
         let mut st = self.lock();
         st.details.remove(&id);
-        st.episodes.retain(|_, c| !c.value.items.iter().any(|e| e.id == id));
+        let key = id.to_string();
+        st.episodes.retain(|_, c| !c.value.items.iter().any(|e| e.id == key));
         let mut cw = Vec::new();
         if let Some(h) = st.home.as_mut() {
             for hr in h.rows.iter_mut().filter(|r| r.row.context == "continueWatching") {
@@ -775,7 +778,7 @@ impl Catalog {
     fn refresh_site(&self) -> Res<()> {
         let site = self.http.fetch_site(&self.cookies).map_err(|e| match e {
             SiteError::Network(_) => CatalogError::Network,
-            SiteError::NotLoggedIn(_) => CatalogError::NotLoggedIn,
+            SiteError::NotLoggedIn(_) => CatalogError::NotLoggedIn(service::ServiceId::Netflix.name()),
             SiteError::Other(_) => CatalogError::Api("site refresh failed".into()),
         })?;
         *self.site.write().unwrap_or_else(|e| e.into_inner()) = site;
@@ -958,7 +961,7 @@ fn parse_title(g: &Value, entry: &Value) -> Option<TitleRef> {
     let sum = field(g, v, "summary");
     let id = num(sum.and_then(|s| s.get("id"))).or_else(|| ref_id(entry))?;
     Some(TitleRef {
-        id,
+        id: id.to_string(),
         kind: Kind::parse(sum.and_then(|s| s.get("type")).and_then(Value::as_str)),
         title: str_field(g, v, "title"),
         poster: image(g, v, "boxarts", POSTER),
@@ -1301,7 +1304,7 @@ mod tests {
         assert_eq!(
             cw.items[0],
             TitleRef {
-                id: 2000,
+                id: "2000".into(),
                 kind: Kind::Movie,
                 title: "Title 2000".into(),
                 poster: Some(Image { url: "https://example.invalid/b/2000.jpg?sig=QSECRET".into(), width: 665, height: 375 }),
@@ -1339,7 +1342,7 @@ mod tests {
         });
         let h = t.cat.home(2, 2).unwrap();
         assert_eq!(h.rows.iter().map(|r| r.id.list_id.as_str()).collect::<Vec<_>>(), ["L-A", "L-C"]);
-        assert_eq!(h.rows[1].items.iter().map(|i| i.id).collect::<Vec<_>>(), [5000, 5001]);
+        assert_eq!(h.rows[1].items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["5000", "5001"]);
         assert_eq!(t.posts(), 2, "home + one fill request");
         assert_eq!(h.generation, 1, "a fill does not start a new generation");
     }
@@ -1359,10 +1362,10 @@ mod tests {
         let pop = &h.rows[1];
         let p0 = t.cat.row(&pop.id, 0).unwrap();
         assert_eq!((p0.items.len(), p0.next), (45, Some(45)));
-        assert_eq!(p0.items[44].id, 5044);
+        assert_eq!(p0.items[44].id, "5044");
         let p1 = t.cat.row(&pop.id, 45).unwrap();
         assert_eq!((p1.items.len(), p1.next), (7, None));
-        assert_eq!(p1.items[0].id, 5045);
+        assert_eq!(p1.items[0].id, "5045");
         t.cat.row(&pop.id, 0).unwrap();
         assert_eq!(t.posts(), 3, "second read of page 0 comes from the cache");
     }
@@ -1391,7 +1394,7 @@ mod tests {
         assert_eq!(
             d,
             Details {
-                id: 11111111,
+                id: "11111111".into(),
                 kind: Kind::Movie,
                 title: "範例電影".into(),
                 synopsis: "簡介".into(),
@@ -1445,8 +1448,8 @@ mod tests {
         assert_eq!(
             s,
             vec![
-                Season { id: 22222221, number: 1, short_name: "第 1 季".into(), episode_count: 8 },
-                Season { id: 22222222, number: 2, short_name: "S2".into(), episode_count: 10 },
+                Season { id: "22222221".into(), number: 1, short_name: "第 1 季".into(), episode_count: 8 },
+                Season { id: "22222222".into(), number: 2, short_name: "S2".into(), episode_count: 10 },
             ]
         );
         let e = t.cat.episodes(22222221, 0).unwrap();
@@ -1454,7 +1457,7 @@ mod tests {
         assert_eq!(
             e.items[0],
             Episode {
-                id: 22222301,
+                id: "22222301".into(),
                 season: 1,
                 number: 1,
                 title: "Pilot".into(),
@@ -1529,7 +1532,7 @@ mod tests {
             },
         );
         let page = t.cat.search(term, 0).unwrap();
-        let got: Vec<(u64, Kind, &str)> = page.items.iter().map(|i| (i.id, i.kind, i.title.as_str())).collect();
+        let got: Vec<(u64, Kind, &str)> = page.items.iter().map(|i| (i.id.parse().unwrap(), i.kind, i.title.as_str())).collect();
         assert_eq!(got, vec![(7003, Kind::Show, "Title 7003"), (7002, Kind::Movie, "Title 7002"), (7004, Kind::Movie, "Title 7004")]);
         assert!(page.items[0].poster.is_some());
         assert_eq!(page.next, None, "one page");
@@ -1559,7 +1562,7 @@ mod tests {
         );
         let page = t.cat.search("many", 0).unwrap();
         assert_eq!(page.items.len(), 46);
-        assert_eq!((page.items[3].id, page.items[4].id), (4, 6));
+        assert_eq!((page.items[3].id.as_str(), page.items[4].id.as_str()), ("4", "6"));
         let logs = t.logs.lock().unwrap().join("\n");
         assert!(logs.contains("[catalog] search: 1 of 47 ids without videos entry (graph keys: videos)"), "{logs}");
     }
@@ -1614,7 +1617,7 @@ mod tests {
             },
             videos_answer,
         );
-        assert_eq!(t.cat.search("x", 0).unwrap().items[0].id, 11);
+        assert_eq!(t.cat.search("x", 0).unwrap().items[0].id, "11");
         assert_eq!((t.posts(), t.sites.load(Ordering::SeqCst)), (3, 1));
         // 401 twice: one refresh, then the error.
         let t = fake_gql(|_, _| Ok((401, String::new())), |_| panic!());
@@ -1714,7 +1717,7 @@ mod tests {
                 assert!(matched);
                 assert_eq!(home.generation, 2);
                 assert_eq!(home.rows[index].id.list_id, "L-NEW-3");
-                assert_eq!(page.items[0].id, 5045, "same from");
+                assert_eq!(page.items[0].id, "5045", "same from");
             }
             o => panic!("{o:?}"),
         }
@@ -1727,7 +1730,7 @@ mod tests {
                 assert!(!matched);
                 assert_eq!(index, 0);
                 assert_eq!(home.rows[0].id.list_id, "L-POP-4");
-                assert_eq!(page.items[0].id, 5000, "from 0");
+                assert_eq!(page.items[0].id, "5000", "from 0");
             }
             o => panic!("{o:?}"),
         }
@@ -1889,8 +1892,15 @@ mod tests {
         t.cat.invalidate_after_play(2000);
         let h2 = t.cat.home(3, 2).unwrap();
         assert_eq!(h2.generation, h.generation, "same list ids stay valid");
-        assert_eq!(h2.rows[0].items.iter().map(|i| i.id).collect::<Vec<_>>(), [5000, 5001]);
+        assert_eq!(h2.rows[0].items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["5000", "5001"]);
         assert_eq!(t.posts(), 2, "home + continueWatching refill");
+    }
+
+    /// The not-logged-in message names the login command of the service (Netflix unchanged).
+    #[test]
+    fn not_logged_in_message() {
+        let e = CatalogError::NotLoggedIn(service::ServiceId::Netflix.name());
+        assert_eq!(e.to_string(), "catalog: not logged in (run `omniplay login netflix`)");
     }
 
     #[test]

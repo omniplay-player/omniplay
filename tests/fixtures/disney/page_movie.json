@@ -1,0 +1,57 @@
+{
+  "data": {
+    "page": {
+      "id": "entity-00000000-0000-4000-8000-000000000012",
+      "visuals": {
+        "title": "Fake Movie Two",
+        "description": {
+          "brief": "Short fake synopsis."
+        },
+        "metastringParts": {
+          "runtime": {
+            "runtimeMs": 6000000
+          },
+          "releaseYearRange": {
+            "startYear": 2021
+          },
+          "ratingInfo": {
+            "rating": {
+              "text": "PG-13"
+            }
+          }
+        },
+        "artwork": {
+          "standard": {
+            "background": {
+              "1.78": {
+                "imageId": "FAKEBG12"
+              }
+            },
+            "tile": {
+              "1.78": {
+                "imageId": "FAKEIMG12"
+              }
+            }
+          }
+        }
+      },
+      "actions": [
+        {
+          "type": "playback",
+          "deeplinkId": "entity-00000000-0000-4000-8000-000000000012"
+        }
+      ],
+      "containers": [
+        {
+          "type": "details",
+          "visuals": {
+            "title": "Fake Movie Two",
+            "description": {
+              "medium": "Medium fake synopsis of the movie."
+            }
+          }
+        }
+      ]
+    }
+  }
+}

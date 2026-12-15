@@ -1,0 +1,134 @@
+{
+  "data": {
+    "page": {
+      "id": "search",
+      "visuals": {
+        "title": "Search"
+      },
+      "containers": [
+        {
+          "type": "set",
+          "id": "search-results",
+          "style": {
+            "name": "standard_compact_grid"
+          },
+          "visuals": {
+            "name": "Results"
+          },
+          "pagination": {
+            "hasMore": false,
+            "offset": 0
+          },
+          "items": [
+            {
+              "id": "00000000-0000-4000-8000-000000000022",
+              "type": "item",
+              "visuals": {
+                "title": "Fake Trending 2",
+                "metastringParts": {
+                  "releaseYearRange": {
+                    "startYear": 2019
+                  },
+                  "genres": {
+                    "values": [
+                      "Drama"
+                    ]
+                  }
+                },
+                "artwork": {
+                  "standard": {
+                    "tile": {
+                      "1.78": {
+                        "imageId": "FAKEIMG22"
+                      }
+                    }
+                  }
+                }
+              },
+              "actions": [
+                {
+                  "type": "browse",
+                  "pageId": "entity-00000000-0000-4000-8000-000000000022"
+                },
+                {
+                  "type": "playback",
+                  "deeplinkId": "entity-00000000-0000-4000-8000-000000000022"
+                }
+              ]
+            },
+            {
+              "id": "00000000-0000-4000-8000-000000000012",
+              "type": "item",
+              "visuals": {
+                "title": "Fake Movie Two",
+                "metastringParts": {
+                  "runtime": {
+                    "runtimeMs": 6000000
+                  },
+                  "releaseYearRange": {
+                    "startYear": 2021
+                  }
+                },
+                "durationMs": 6000000,
+                "artwork": {
+                  "standard": {
+                    "tile": {
+                      "1.78": {
+                        "imageId": "FAKEIMG12"
+                      }
+                    }
+                  }
+                }
+              },
+              "actions": [
+                {
+                  "type": "browse",
+                  "pageId": "entity-00000000-0000-4000-8000-000000000012"
+                },
+                {
+                  "type": "playback",
+                  "deeplinkId": "entity-00000000-0000-4000-8000-000000000012"
+                }
+              ]
+            },
+            {
+              "id": "00000000-0000-4000-8000-000000000041",
+              "type": "item",
+              "visuals": {
+                "title": "Fake New 1",
+                "metastringParts": {
+                  "runtime": {
+                    "runtimeMs": 6000000
+                  },
+                  "releaseYearRange": {
+                    "startYear": 2021
+                  }
+                },
+                "durationMs": 6000000,
+                "artwork": {
+                  "standard": {
+                    "tile": {
+                      "1.78": {
+                        "imageId": "FAKEIMG41"
+                      }
+                    }
+                  }
+                }
+              },
+              "actions": [
+                {
+                  "type": "browse",
+                  "pageId": "entity-00000000-0000-4000-8000-000000000041"
+                },
+                {
+                  "type": "playback",
+                  "deeplinkId": "entity-00000000-0000-4000-8000-000000000041"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

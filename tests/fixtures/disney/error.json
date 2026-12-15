@@ -1,0 +1,11 @@
+{
+  "errors": [
+    {
+      "message": "fake failure message",
+      "extensions": {
+        "code": "fake.error.code"
+      }
+    }
+  ],
+  "data": null
+}

@@ -1,0 +1,123 @@
+{
+  "data": {
+    "set": {
+      "id": "set-trending",
+      "visuals": {
+        "name": "Trending"
+      },
+      "pagination": {
+        "hasMore": true,
+        "offset": 0,
+        "totalCount": 5
+      },
+      "items": [
+        {
+          "id": "00000000-0000-4000-8000-000000000021",
+          "type": "item",
+          "visuals": {
+            "title": "Fake Trending 1",
+            "metastringParts": {
+              "runtime": {
+                "runtimeMs": 6000000
+              },
+              "releaseYearRange": {
+                "startYear": 2021
+              }
+            },
+            "durationMs": 6000000,
+            "artwork": {
+              "standard": {
+                "tile": {
+                  "1.78": {
+                    "imageId": "FAKEIMG21"
+                  }
+                }
+              }
+            }
+          },
+          "actions": [
+            {
+              "type": "browse",
+              "pageId": "entity-00000000-0000-4000-8000-000000000021"
+            },
+            {
+              "type": "playback",
+              "deeplinkId": "entity-00000000-0000-4000-8000-000000000021"
+            }
+          ]
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000022",
+          "type": "item",
+          "visuals": {
+            "title": "Fake Trending 2",
+            "metastringParts": {
+              "releaseYearRange": {
+                "startYear": 2019
+              },
+              "genres": {
+                "values": [
+                  "Drama"
+                ]
+              }
+            },
+            "artwork": {
+              "standard": {
+                "tile": {
+                  "1.78": {
+                    "imageId": "FAKEIMG22"
+                  }
+                }
+              }
+            }
+          },
+          "actions": [
+            {
+              "type": "browse",
+              "pageId": "entity-00000000-0000-4000-8000-000000000022"
+            },
+            {
+              "type": "playback",
+              "deeplinkId": "entity-00000000-0000-4000-8000-000000000022"
+            }
+          ]
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000023",
+          "type": "item",
+          "visuals": {
+            "title": "Fake Trending 3",
+            "metastringParts": {
+              "runtime": {
+                "runtimeMs": 6000000
+              },
+              "releaseYearRange": {
+                "startYear": 2021
+              }
+            },
+            "durationMs": 6000000,
+            "artwork": {
+              "standard": {
+                "tile": {
+                  "1.78": {
+                    "imageId": "FAKEIMG23"
+                  }
+                }
+              }
+            }
+          },
+          "actions": [
+            {
+              "type": "browse",
+              "pageId": "entity-00000000-0000-4000-8000-000000000023"
+            },
+            {
+              "type": "playback",
+              "deeplinkId": "entity-00000000-0000-4000-8000-000000000023"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

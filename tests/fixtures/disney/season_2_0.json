@@ -1,0 +1,68 @@
+{
+  "data": {
+    "season": {
+      "id": "season-fake-0002",
+      "visuals": {
+        "name": "Season 2"
+      },
+      "pagination": {
+        "hasMore": false,
+        "offset": 0
+      },
+      "items": [
+        {
+          "id": "00000000-0000-4000-8000-000000000061",
+          "type": "item",
+          "visuals": {
+            "title": "Fake Series One",
+            "episodeTitle": "Fake Episode S2E1",
+            "seasonNumber": 2,
+            "episodeNumber": 1,
+            "durationMs": 2700000,
+            "artwork": {
+              "standard": {
+                "thumbnail": {
+                  "1.78": {
+                    "imageId": "FAKEEP61"
+                  }
+                }
+              }
+            }
+          },
+          "actions": [
+            {
+              "type": "playback",
+              "deeplinkId": "entity-00000000-0000-4000-8000-000000000061"
+            }
+          ]
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000062",
+          "type": "item",
+          "visuals": {
+            "title": "Fake Series One",
+            "episodeTitle": "Fake Episode S2E2",
+            "seasonNumber": 2,
+            "episodeNumber": 2,
+            "durationMs": 2700000,
+            "artwork": {
+              "standard": {
+                "thumbnail": {
+                  "1.78": {
+                    "imageId": "FAKEEP62"
+                  }
+                }
+              }
+            }
+          },
+          "actions": [
+            {
+              "type": "playback",
+              "deeplinkId": "entity-00000000-0000-4000-8000-000000000062"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

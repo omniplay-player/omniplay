@@ -1669,3 +1669,22 @@ lead 決定：
    - swe 在 issue 留言寫出進度與下一步，然後結束這一輪。lead 用 `tools/agent_close.py` 關 tab，worktree 與分支保留。
 4. 恢復順序：有名額時先恢復 M5，再恢復 TD-DSN-KIDS，再派 TD-NF-PRF-STALE。恢復時用 `handoff/closed-agents.md` 的 session id 接續。
 5. AGENTS.md 的「swe 同時最多 4 個」由 coordinator 改成 2 個。
+
+### lead 決定 86：DEF-DSN-MULTIMAP 的做法（issue #210，triage 06e9088，2026-12-15）
+
+背景：使用者試看 Disney+（main 7d19c2e）。登入、`getDeeplink`、`mediaPayload` 都成功，影片播放清單有多個 `EXT-X-MAP`，engine 不支援，停止播放。triage 報告 `docs/triage/DEF-DSN-MULTIMAP.md`。
+
+1. 採用 triage 第 4 節的做法：
+   - engine 依分段換 init segment。moov 內容不同時，先取出解碼器剩下的畫面，再重新設定。
+   - 每個 discontinuity 區段算 1 個時間位移，照 `EXTINF` 接續。
+   - 音訊也要支援。
+2. 硬界線照第 5 節：
+   - 不加密的部分也送 CDM `DecryptAndDecodeFrame`，不改走 libav。
+   - 不略過片頭、配音卡等任何部分。
+   - 金鑰不在 license 中、加密方式混用、有 TS 分段時，整部片停止播放。
+3. triage 拆成 2 個任務。swe 上限是 2（決定 85），所以合成 1 個任務 DEF-DSN-MULTIMAP，由 1 個 swe 做：
+   - 第 6.2 節的網址遮罩（`src/seek_index.rs`）是第 1 個 commit。
+   - 第 4 節是第 2 個 commit。
+4. 版本 0.4.0（D1-PLAY 的缺陷）。lead 建議排在恢復 M5 之前，理由是使用者已經實際試看 Disney+。排序由 pm 決定。
+5. qa 在合併後照第 8 節確認結構，不在修正前另開任務。之後由 lead 安排使用者再試看 1 次（第 10 節）。
+6. sa：REQ-MSV-061 的驗收加 1 個搜尋 `rg 'hmac=|psid=|aid=|did='`，0 筆（第 6.2 節第 4 項）。

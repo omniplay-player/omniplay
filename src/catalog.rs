@@ -1101,6 +1101,10 @@ impl Catalog {
         }
         let n = self.profile_no(id);
         if msl::read_site(&self.site).profile_guid == id {
+            // No request. The cache is still dropped: the `Site` can show this profile after an
+            // earlier switch that failed after its request (a later /browse re-read on HTTP
+            // 401/404), and cached data may then be from the profile before it.
+            self.clear_profile_data();
             (self.log)(&format!("[catalog] profile {n}: already current, no request"));
             return Ok(());
         }
@@ -1108,22 +1112,28 @@ impl Catalog {
             self.verify_pin(id, pin)?;
         }
         self.switch_request(id)?;
+        // The session is on the new profile from here on, whatever the next steps give.
+        self.clear_profile_data();
         self.refresh_site()?;
         if msl::read_site(&self.site).profile_guid != id {
             return Err(CatalogError::Api("profile switch: the session kept another profile".into()).into());
         }
+        (self.log)(&format!("[catalog] profile {n}: switched"));
+        Ok(())
+    }
+
+    /// Drop all cached catalog data. Fetches started before this store nothing (`profile_epoch`);
+    /// rows of the old home answer StaleRow (`generation`, rule 1).
+    fn clear_profile_data(&self) {
         let mut st = self.lock();
         st.profile_epoch += 1;
-        st.generation += 1; // Rows of the old home answer StaleRow (rule 1).
+        st.generation += 1;
         st.home = None;
         st.rows.clear();
         st.details.clear();
         st.seasons.clear();
         st.episodes.clear();
         st.search.clear();
-        drop(st);
-        (self.log)(&format!("[catalog] profile {n}: switched"));
-        Ok(())
     }
 
     /// The directory of this service's catalog cache for the current profile (see `cache_dir`).
@@ -2488,6 +2498,22 @@ mod tests {
         reqs: Arc<Mutex<Vec<Req>>>,
         sites: Arc<AtomicUsize>,
         pin_answer: Arc<Mutex<Option<(u16, String)>>>,
+        /// `/browse` reads that fail (connection error) before the next good one.
+        site_fails: Arc<AtomicUsize>,
+        /// pathEvaluator requests that answer HTTP 401 before the next good one.
+        path_401: Arc<AtomicUsize>,
+    }
+
+    /// Take one from a fault counter; true when there was one.
+    fn take_fault(n: &AtomicUsize) -> bool {
+        let mut v = n.load(Ordering::SeqCst);
+        while v > 0 {
+            match n.compare_exchange(v, v - 1, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => return true,
+                Err(now) => v = now,
+            }
+        }
+        false
     }
 
     fn auth_of(guid: &str) -> String {
@@ -2511,6 +2537,9 @@ mod tests {
                 return Ok((200, fixture(if ok { "pin_ok" } else { "pin_bad" })));
             }
             assert!(url.ends_with(&format!("/pathEvaluator?{QUERY}")), "{url}");
+            if take_fault(&self.path_401) {
+                return Ok((401, String::new()));
+            }
             let paths: Vec<Value> = body
                 .split('&')
                 .filter_map(|kv| kv.strip_prefix("path="))
@@ -2546,6 +2575,9 @@ mod tests {
         }
         fn fetch_site(&self, _: &Cookies) -> Result<Site, SiteError> {
             self.sites.fetch_add(1, Ordering::SeqCst);
+            if take_fault(&self.site_fails) {
+                return Err(SiteError::Network("site request failed".into()));
+            }
             let cur = self.current.lock().unwrap().clone();
             let mut s = site("https://example.invalid/api", "v1");
             s.auth_url = auth_of(&cur);
@@ -2561,6 +2593,8 @@ mod tests {
         logs: Arc<Mutex<Vec<String>>>,
         shared: Arc<RwLock<Site>>,
         pin_answer: Arc<Mutex<Option<(u16, String)>>>,
+        site_fails: Arc<AtomicUsize>,
+        path_401: Arc<AtomicUsize>,
     }
 
     impl P {
@@ -2582,7 +2616,16 @@ mod tests {
         s.profile_guid = PRF[0].into();
         s.auth_url = auth_of(PRF[0]);
         let shared = msl::shared(s);
-        let http = PFake { current, reqs: reqs.clone(), sites: sites.clone(), pin_answer: pin_answer.clone() };
+        let site_fails = Arc::new(AtomicUsize::new(0));
+        let path_401 = Arc::new(AtomicUsize::new(0));
+        let http = PFake {
+            current,
+            reqs: reqs.clone(),
+            sites: sites.clone(),
+            pin_answer: pin_answer.clone(),
+            site_fails: site_fails.clone(),
+            path_401: path_401.clone(),
+        };
         let l = logs.clone();
         let cat = Catalog::with_parts(
             cookies(),
@@ -2592,7 +2635,7 @@ mod tests {
             Arc::new(move |m| l.lock().unwrap().push(m.to_string())),
             vec![Duration::from_millis(1); 3],
         );
-        P { cat, reqs, sites, logs, shared, pin_answer }
+        P { cat, reqs, sites, logs, shared, pin_answer, site_fails, path_401 }
     }
 
     fn secret(s: &str) -> Option<Secret> {
@@ -2690,6 +2733,52 @@ mod tests {
         // Through the Source trait: back to A.
         service::Source::switch_profile(&t.cat, PRF[0], None).unwrap();
         assert_eq!(t.guid(), PRF[0]);
+    }
+
+    /// Cached data of profile A, as an old `RowId` and a details entry.
+    fn cache_a(t: &P) -> RowId {
+        t.cat.details(1001).unwrap();
+        let cw = t.cat.continue_watching().unwrap().unwrap();
+        assert_eq!(t.cat.lock().details.len(), 1);
+        cw.id
+    }
+
+    fn assert_cache_dropped(t: &P, old: &RowId) {
+        assert_eq!(t.cat.row(old, 0), Err(CatalogError::StaleRow));
+        let st = t.cat.lock();
+        assert!(st.details.is_empty() && st.home.is_none() && st.rows.is_empty());
+    }
+
+    /// F1: the switch request succeeded, the /browse read after it failed. The session is on B,
+    /// so the cache of A is dropped although `switch_profile` returns an error.
+    #[test]
+    fn switch_then_browse_fails_still_drops_cache() {
+        let t = pfake();
+        let old = cache_a(&t);
+        t.site_fails.store(1, Ordering::SeqCst);
+        assert_eq!(t.cat.switch_profile(PRF[1], None), Err(ProfileError::Failed(CatalogError::Network)));
+        assert_eq!(t.guid(), PRF[0], "Site not re-read");
+        assert_cache_dropped(&t, &old);
+        // Again: the switch goes through this time.
+        t.cat.switch_profile(PRF[1], None).unwrap();
+        assert_eq!(t.guid(), PRF[1]);
+    }
+
+    /// Case 2 of the review: after the failed switch above, an HTTP 401 re-reads /browse, so the
+    /// `Site` shows B. Switching to B again sends no request and still drops the cache.
+    #[test]
+    fn switch_to_profile_already_in_site_drops_cache() {
+        let t = pfake();
+        t.site_fails.store(1, Ordering::SeqCst);
+        assert!(t.cat.switch_profile(PRF[1], None).is_err());
+        // A 401 on a catalog request: /browse again, the Site now shows B.
+        t.path_401.store(1, Ordering::SeqCst);
+        let old = cache_a(&t);
+        assert_eq!(t.guid(), PRF[1]);
+        let before = t.reqs().len();
+        t.cat.switch_profile(PRF[1], None).unwrap();
+        assert_eq!(t.reqs().len(), before, "no request");
+        assert_cache_dropped(&t, &old);
     }
 
     #[test]

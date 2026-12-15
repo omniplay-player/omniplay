@@ -1591,3 +1591,14 @@ lead 決定：
 3. PSS 與記憶體：負載不影響記憶體用量。`lowload=0` 時照常採用，報告寫出 `lowload=0` 與 `load_max`。
 4. 改前與改後的比較（例如 TD-BAR-REDRAW 的 CPU 比較）：2 次量測的 `lowload` 要相同。不同時，在同樣的條件下重量。
 5. 第 1、2 點要重跑時，等待 `lowload=1` 超過 2 小時就不再等待。用 `lowload=0` 的結果判定，報告寫出等待的時間與 `load_max`。
+
+### lead 決定 80：`--from-browser` 改用網頁版 identity 的 token（issue #166，2026-12-15）
+
+背景：triage 報告 `docs/triage/DEF-DSN-LOGIN.md` 8.7（731bf1b）。網頁版登入後，首頁把 token 換成 identity SDK 的 token，存在 localStorage 的 `DTCI-DISNEYPLUS.WEB-PROD.token`。使用者第 2 次實測（34f23e6）：用這個鍵的 `refresh_token` 送 BAM 的 `refreshToken`，回 `token.service.invalid.grant`。BAM 不接受 identity 的 refresh token。
+
+1. 輸入改成 `DTCI-DISNEYPLUS.WEB-PROD.token` 的整個 JSON 值。這一點修改決定 78 的「只帶入 refresh token」與「`{` 開頭時拒絕」。
+2. omniplay 只取 `access_token`、`refresh_token`、`expires_in`、`refresh_expires_in`、`access_token_type`、`region`。其他欄位（例如 `id_token`）不存、不印。`access_token_type` 不是 `Account` 時不送請求，判定「瀏覽器還沒有登入」。
+3. 換新：`POST https://login.disney.com/token`，form 內容 `grant_type=refresh_token`、`client_id=DTCI-DISNEYPLUS.WEB`、`refresh_token`。header 有 `Authorization: Bearer <access token>` 與 `X-Disney-Identity-Operation: refreshToken`。不加裝置 token 的 header。User-Agent 照舊。這是網頁用戶端的公開協定，在決定 56 的範圍內。
+4. 換新成功後，用新的 access token 送 1 次現有的帳號檢查請求（唯讀）。BAM 接受才存檔。存檔照 REQ-DSN-030（目錄 0700、檔案 0600），並記下來源 `identity`。
+5. 來源是 `identity` 的登入資料，之後的換新都走第 3 點的請求：access token 到期前 60 秒內，或 BAM 回 401 時。密碼登入的登入資料照舊走 BAM。
+6. 實測失敗時（例如 `/token` 要求裝置 token），只回報狀態碼與錯誤碼，lead 再決定。不偽造裝置資料。

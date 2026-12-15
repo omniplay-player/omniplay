@@ -1144,7 +1144,7 @@ impl Model {
         if req.id == req.title || d.ep_load != Some(Load::Ready) {
             return None;
         }
-        let current = d.episodes.iter().position(|e| key(d.key.service, e.id) == req.id)?;
+        let current = d.episodes.iter().position(|e| key(d.key.service, &e.id) == req.id)?;
         let name = |s: &Season| if s.short_name.is_empty() { format!("第 {} 季", s.number) } else { s.short_name.clone() };
         Some(Episodes {
             season: d.seasons.get(d.season).map(name).unwrap_or_default(),
@@ -1189,7 +1189,7 @@ impl Model {
         let name = d.data.as_ref().map_or(&d.item.title, |x| &x.title);
         let mut t = ui::BarTitle::movie(name.clone());
         if req.id != req.title
-            && let Some(e) = d.episodes.iter().find(|e| key(d.key.service, e.id) == req.id)
+            && let Some(e) = d.episodes.iter().find(|e| key(d.key.service, &e.id) == req.id)
         {
             t.season = Some(e.season);
             t.episode = Some(e.number);
@@ -3530,12 +3530,12 @@ mod tests {
     fn bar_title_from_details() {
         let f = fake();
         let (mut m, t) = ready_model(&f);
-        assert_eq!(m.bar_title(&play_req(1, 1)), ui::BarTitle::default());
+        assert_eq!(m.bar_title(&play_req("1", "1")), ui::BarTitle::default());
         m.click_home(0, 3, t);
         settle(&mut m, &f, t);
         let d = m.details.as_ref().unwrap();
-        let (id, name) = (d.item.id, d.data.as_ref().map_or(d.item.title.clone(), |x| x.title.clone()));
-        assert_eq!(m.bar_title(&play_req(id, id)), ui::BarTitle::movie(name));
+        let (id, name) = (d.item.id.clone(), d.data.as_ref().map_or(d.item.title.clone(), |x| x.title.clone()));
+        assert_eq!(m.bar_title(&play_req(&id, &id)), ui::BarTitle::movie(name));
         m.back(t);
         m.click_home(0, 0, t);
         settle(&mut m, &f, t);
@@ -3543,7 +3543,7 @@ mod tests {
         let show = m.details.as_ref().unwrap();
         let e = show.episodes[1].clone();
         let name = show.data.as_ref().map_or(show.item.title.clone(), |x| x.title.clone());
-        let b = m.bar_title(&play_req(e.id, show.item.id));
+        let b = m.bar_title(&play_req(&e.id, &show.item.id));
         assert_eq!(b, ui::BarTitle { title: Some(name), season: Some(e.season), episode: Some(e.number), episode_title: Some(e.title) });
         assert!(b.text().contains(&format!("第 {} 季第 {} 集", e.season, e.number)));
     }
@@ -3594,39 +3594,39 @@ mod tests {
         use crate::player_next::NextPick;
         let f = fake();
         let hits = f.search("接力測試", 0).unwrap().items;
-        assert_eq!(hits.iter().map(|t| t.id).collect::<Vec<_>>(), vec![89001]);
+        assert_eq!(hits.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), vec!["89001"]);
         let (mut m, t) = ready_model(&f);
         m.open_details(ServiceId::Netflix, hits[0].clone(), t);
         settle(&mut m, &f, t);
         let d = m.details.as_ref().unwrap();
         assert_eq!((d.seasons.len(), d.episodes.len()), (2, 4));
         // Episode 1: 4 episodes, the next season, credits at 20 s, the count passed on.
-        let ep = |m: &Model, i: usize| m.details.as_ref().unwrap().episodes[i].id;
-        let e = m.play_episodes(&play_req(ep(&m, 0), 89001), 2).unwrap();
+        let ep = |m: &Model, i: usize| m.details.as_ref().unwrap().episodes[i].id.clone();
+        let e = m.play_episodes(&play_req(&ep(&m, 0), "89001"), 2).unwrap();
         assert_eq!((e.season.as_str(), e.list.len(), e.current, e.next_season.as_deref(), e.credits_s, e.unattended), ("第 1 季", 4, 0, Some("第 2 季"), Some(20), 2));
         assert_eq!(e.next(), Some(NextPick::Episode(1)));
         // A pick plays that episode of the page.
         m.play_next(NextPick::Episode(1), 1, t);
-        assert_eq!(m.play.take(), Some(play_req(ep(&m, 1), 89001)));
+        assert_eq!(m.play.take(), Some(play_req(&ep(&m, 1), "89001")));
         assert_eq!(std::mem::take(&mut m.play_unattended), 1);
         assert_eq!(m.details.as_ref().unwrap().ep_focus, 1);
         // Last episode of season 1: the next season loads, then its episode 1 plays.
-        assert_eq!(m.play_episodes(&play_req(ep(&m, 3), 89001), 0).unwrap().next(), Some(NextPick::NextSeason));
+        assert_eq!(m.play_episodes(&play_req(&ep(&m, 3), "89001"), 0).unwrap().next(), Some(NextPick::NextSeason));
         m.play_next(NextPick::NextSeason, 2, t);
         assert_eq!(m.play, None, "waits for the episodes of season 2");
         settle(&mut m, &f, t);
         assert_eq!(m.details.as_ref().unwrap().season, 1);
-        assert_eq!(m.play.take(), Some(play_req(89000201, 89001)));
+        assert_eq!(m.play.take(), Some(play_req("89000201", "89001")));
         assert_eq!(std::mem::take(&mut m.play_unattended), 2);
         // Last episode of the last season: no next episode.
-        let e = m.play_episodes(&play_req(89000204, 89001), 0).unwrap();
+        let e = m.play_episodes(&play_req("89000204", "89001"), 0).unwrap();
         assert_eq!((e.current, e.next_season.clone(), e.next()), (3, None, None));
         // A movie: no episodes.
         let movie = m.home.rows[1].row.items[0].clone();
         assert_eq!(movie.kind, Kind::Movie);
         m.open_details(ServiceId::Netflix, movie.clone(), t);
         settle(&mut m, &f, t);
-        assert_eq!(m.play_episodes(&play_req(movie.id, movie.id), 0), None);
+        assert_eq!(m.play_episodes(&play_req(&movie.id, &movie.id), 0), None);
     }
 
     /// A season picked by the user while the next season loads: no play starts by itself.
@@ -3670,7 +3670,7 @@ mod tests {
         // Next season does not load: no play, no count kept.
         m.play_next(NextPick::NextSeason, 2, t);
         let s = m.details.as_ref().unwrap().seasons[1].clone();
-        let d = Done { job: Job::Episodes { season: key(ServiceId::Netflix, s.id), from: 0 }, pgen: m.gens[Slot::Episodes as usize], reply: Reply::Episodes(Err(CatalogError::Network)) };
+        let d = Done { job: Job::Episodes { season: key(ServiceId::Netflix, &s.id), from: 0 }, pgen: m.gens[Slot::Episodes as usize], reply: Reply::Episodes(Err(CatalogError::Network)) };
         m.out.clear();
         m.apply(d, t);
         assert_eq!((m.play.clone(), m.play_first, m.play_unattended), (None, None, 0));

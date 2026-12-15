@@ -285,7 +285,7 @@ impl Source for DisneyCatalog {
             .filter_map(|e| {
                 let v = e.get("visuals")?;
                 Some(Episode {
-                    id: entity_id(e)?,
+                    id: episode_id(e)?,
                     season: num_u32(v.get("seasonNumber")).unwrap_or(0),
                     number: num_u32(v.get("episodeNumber")).unwrap_or(0),
                     title: str_at(v, "/episodeTitle").unwrap_or_default().to_string(),
@@ -354,6 +354,12 @@ fn parse_data(what: &str, body: &str) -> Res<Value> {
     }
 }
 
+/// The query of `getPage` of a title id (also `disney_play`, DEF-DSN-DEEPLINK). The values need
+/// no URL encoding.
+pub fn entity_page_query() -> [(&'static str, String); 3] {
+    [("disableSmartFocus", "true".to_string()), ("limit", PAGE.to_string()), ("enhancedContainersLimit", "0".to_string())]
+}
+
 /// `getPage` of a title id (`entity-<id>`); returns `data.page`. A page fetched in the last
 /// `PAGE_TTL` is taken from `DisneyCatalog::pages` (review N2); errors are not kept.
 fn entity_page(c: &DisneyCatalog, id: &str) -> Res<Value> {
@@ -363,8 +369,7 @@ fn entity_page(c: &DisneyCatalog, id: &str) -> Res<Value> {
     if let Some((_, page)) = pages.get(id) {
         return Ok(page.clone());
     }
-    let q = [("disableSmartFocus", "true".to_string()), ("limit", PAGE.to_string()), ("enhancedContainersLimit", "0".to_string())];
-    let data = c.get("getPage", &c.url("getPage", &[("pageId", id)], &q)?)?;
+    let data = c.get("getPage", &c.url("getPage", &[("pageId", id)], &entity_page_query())?)?;
     let page = data.get("page").cloned().ok_or_else(|| CatalogError::Parse("getPage: no data.page".into()))?;
     pages.insert(id.to_string(), (Instant::now(), page.clone()));
     Ok(page)
@@ -456,6 +461,19 @@ fn entity_id(v: &Value) -> Option<String> {
     let raw = action("browse", "pageId").or_else(|| action("playback", "deeplinkId")).or_else(|| str_at(v, "/id"))?;
     let bare = raw.strip_prefix("entity-").unwrap_or(raw);
     (!bare.is_empty()).then(|| format!("entity-{bare}"))
+}
+
+/// The id of an episode (DEF-DSN-DEEPLINK 7.3): with only a `playback` action (no `browse`),
+/// its `deeplinkId` as it is (no `entity-`), played with `getDeeplink` directly
+/// (`disney_play::TitleRef::from_catalog_id`). Else `entity_id`.
+fn episode_id(v: &Value) -> Option<String> {
+    let actions = v.get("actions").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    let has = |t: &str| actions.iter().any(|a| str_at(a, "/type") == Some(t));
+    let deeplink = actions.iter().find(|a| str_at(a, "/type") == Some("playback")).and_then(|a| str_at(a, "/deeplinkId")).filter(|s| !s.is_empty());
+    match deeplink {
+        Some(d) if !has("browse") => Some(d.to_string()),
+        _ => entity_id(v),
+    }
 }
 
 /// Image of the first `kinds` entry in `visuals.artwork.standard` with `ratio` (research 6.2).
@@ -927,6 +945,12 @@ mod tests {
         assert_eq!(v(serde_json::json!({"id": "c"})), Some("entity-c".into()));
         assert_eq!(v(serde_json::json!({"id": "entity-"})), None);
         assert_eq!(v(serde_json::json!({})), None);
+        // DEF-DSN-DEEPLINK 7.5 case 5: an episode with only a playback action keeps the bare
+        // deeplinkId; with a browse action, the page id.
+        let e = |j: Value| episode_id(&j);
+        assert_eq!(e(serde_json::json!({"id": "x", "actions": [{"type": "playback", "deeplinkId": "d1"}]})), Some("d1".into()));
+        assert_eq!(e(serde_json::json!({"id": "x", "actions": [{"type": "browse", "pageId": "entity-a"}, {"type": "playback", "deeplinkId": "d1"}]})), Some("entity-a".into()));
+        assert_eq!(e(serde_json::json!({"id": "c"})), Some("entity-c".into()));
     }
 
     #[test]

@@ -61,9 +61,14 @@ def heredocs(cmd):
     return HEREDOC.sub(cut, cmd), bodies
 
 
+# A # after one of these (or at the start) starts a comment. Not after ( or ): `$((1))#x`, `$(a)#x`,
+# `@(#x)` are one word in bash, the # is no comment. Missing a comment only makes the hook stricter.
+COMMENT_AFTER = " \t\n;&|"
+
+
 def strip_comments(text):
     """Remove bash comments: a # outside quotes at the start of a word, up to the end of the line.
-    A # inside a word (https://x#.netflix.com) is not a comment. Also removes a line continuation
+    A # inside a word (https://x#.netflix.com) is not a comment (COMMENT_AFTER). Also removes a line continuation
     (backslash, newline) outside single quotes, as bash does: `omniplay \\<newline>play` is `omniplay play`."""
     out, i, n, sq, dq = [], 0, len(text), False, False
     while i < n:
@@ -79,7 +84,7 @@ def strip_comments(text):
             sq = True
         elif c == '"':
             dq = not dq
-        elif c == "#" and not dq and (i == 0 or text[i - 1] in " \t\n;&|()"):
+        elif c == "#" and not dq and (i == 0 or text[i - 1] in COMMENT_AFTER):
             j = text.find("\n", i)
             i = n if j < 0 else j
             continue
@@ -332,7 +337,7 @@ def substitutions(text, comments=True):
             sq = True
         elif c == '"':
             dq = not dq
-        elif comments and c == "#" and not dq and (i == 0 or text[i - 1] in " \t\n;&|()"):
+        elif comments and c == "#" and not dq and (i == 0 or text[i - 1] in COMMENT_AFTER):
             j = text.find("\n", i)
             i = n if j < 0 else j
             continue

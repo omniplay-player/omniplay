@@ -1614,3 +1614,12 @@ lead 決定：
    - 貼上成功後關閉無痕視窗，不要按登出。
    - 失敗訊息有 `invalid_grant` 時，回網頁版重新整理，再複製 1 次。
 3. sa 把 REQ-DSN-032、033 改回決定 78 的輸入格式，加上第 2 點的操作要求。
+
+### lead 決定 82：Netflix 與 YouTube 各有專用的 swe（使用者要求，2026-12-15）
+
+1. swe 上限仍是 4 個。4 個名額分成 4 條線：Netflix、YouTube、Disney+、多服務共用（選片畫面、搜尋、設定檔畫面）。
+2. Netflix 線：目前是 swe-101（P1，設定檔的 catalog 與 MSL）。P1 完成後依序派 P2、G6-SEEK-NFLOW。
+3. YouTube 線：派 Y-JSC（swe-107），之後依 pm 排序派 Y-SABR、Y-BGPROTO。YouTube 的任務版本仍是 0.5.0，不列進 0.4.0。0.4.0 切線前，platform 照規則等切線再合併。
+4. Disney+ 線：目前是 swe-106（DEF-DSN-DEEPLINK），之後派 TD-DSN-PLAY-NITS、D1-PROFILE。
+5. 多服務線：目前是 swe-104（M3），之後派 M2、M5、M6。
+6. 某條線暫時沒有可派的任務時，名額先給其他線的下一個任務。那條線有任務時優先拿回名額。

@@ -1,0 +1,36 @@
+{
+  "jsonGraph": {
+    "profilesList": {
+      "summary": {"$type": "atom", "value": {"length": 3}},
+      "current": {"$type": "ref", "value": ["profiles", "FAKEPRF-AAAA-0001"]},
+      "0": {"$type": "ref", "value": ["profiles", "FAKEPRF-AAAA-0001"]},
+      "1": {"$type": "ref", "value": ["profiles", "FAKEPRF-BBBB-0002"]},
+      "2": {"$type": "ref", "value": ["profiles", "FAKEPRF-CCCC-0003"]}
+    },
+    "profiles": {
+      "FAKEPRF-AAAA-0001": {
+        "summary": {"$type": "atom", "value": {
+          "guid": "FAKEPRF-AAAA-0001", "profileName": "Fake &amp; Owner", "isActive": true, "isKids": false,
+          "isPinLocked": false, "isAccountOwner": true, "language": "en-US", "maturityLevel": 1000}},
+        "avatar": {"$type": "ref", "value": ["avatars", "nf", "FAKE-AVATAR-1"]}
+      },
+      "FAKEPRF-BBBB-0002": {
+        "summary": {"$type": "atom", "value": {
+          "guid": "FAKEPRF-BBBB-0002", "profileName": "Fake Kids &#x5152;&#31461;", "isActive": false, "isKids": true,
+          "isPinLocked": false, "isAccountOwner": false, "language": "zh-TW", "maturityLevel": 50}},
+        "avatar": {"$type": "ref", "value": ["avatars", "nf", "FAKE-AVATAR-2"]}
+      },
+      "FAKEPRF-CCCC-0003": {
+        "summary": {"$type": "atom", "value": {
+          "guid": "FAKEPRF-CCCC-0003", "profileName": "Fake &lt;Locked&gt;", "isActive": false, "isKids": false,
+          "isPinLocked": true, "isAccountOwner": false, "language": "en-US", "maturityLevel": 1000}}
+      }
+    },
+    "avatars": {
+      "nf": {
+        "FAKE-AVATAR-1": {"images": {"byWidth": {"320": {"$type": "atom", "value": "https://example.invalid/avatar/1.png"}}}},
+        "FAKE-AVATAR-2": {"images": {"byWidth": {"320": {"$type": "atom", "value": "https://example.invalid/avatar/2.png"}}}}
+      }
+    }
+  }
+}

@@ -9,11 +9,15 @@
 //!   top-level declarations (also inside the player IIFE), locates the `n` and
 //!   signature functions, and copies only those declarations and the ones they
 //!   reference into the sandbox (REQ-YT-002).
-//! - Every evaluation runs with a 2 s time limit (interrupt handler) and a
-//!   64 MiB memory limit (REQ-YT-003). After a limit error the engine is rebuilt,
-//!   so the same [`Solver`] keeps working.
-//! - Every failure is a [`ProtocolChanged`] error. The log line names the step
-//!   and the cause; it never prints `base.js` source.
+//! - Every evaluation runs with a 2 s time limit (interrupt handler), a
+//!   64 MiB memory limit and a 256 KiB JavaScript stack limit (REQ-YT-003).
+//!   Deep recursion or nesting stops with a `RangeError` or `SyntaxError`
+//!   before the native thread stack runs out. After a time or memory limit
+//!   error the engine is rebuilt, so the same [`Solver`] keeps working.
+//! - Every failure is a [`ProtocolChanged`] error. The log line and the error
+//!   name the step and the cause. For a script exception they keep only the
+//!   standard error name (for example `TypeError`), never its message, so
+//!   neither `base.js` source nor the `n` and `s` values reach the log.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -32,8 +36,23 @@ pub const TIME_LIMIT: Duration = Duration::from_secs(2);
 pub const MEMORY_LIMIT: usize = 64 << 20;
 /// Global name that holds the `{n, sig}` entry points inside the sandbox.
 const ENTRY_GLOBAL: &str = "__omniplay_jsc";
-/// Longest engine message copied into an error or log line.
-const MAX_MESSAGE: usize = 100;
+/// JavaScript stack limit of the sandbox runtime. QuickJS measures it from the
+/// stack position of each call, so a caller needs this much free native stack
+/// plus a margin (tests run on a 2 MiB thread).
+pub const STACK_LIMIT: usize = 256 << 10;
+/// Error names copied into [`Cause::Exception`]. Any other name (a script can
+/// set `name` itself) becomes `Error`.
+const ERROR_NAMES: &[&str] = &[
+    "Error",
+    "EvalError",
+    "RangeError",
+    "ReferenceError",
+    "SyntaxError",
+    "TypeError",
+    "URIError",
+    "InternalError",
+    "AggregateError",
+];
 
 /// Step of the solver that failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,7 +83,9 @@ impl fmt::Display for Step {
 pub enum Cause {
     /// `base.js` does not have the expected structure.
     Extract(String),
-    /// The script threw an exception or returned a wrong value.
+    /// The script threw an exception or returned a wrong value. Holds only a
+    /// fixed text: the standard error name or a short description written by
+    /// this module, never the exception message.
     Exception(String),
     /// The evaluation ran longer than [`TIME_LIMIT`].
     TimeLimit,
@@ -117,6 +138,9 @@ impl std::error::Error for ProtocolChanged {}
 pub type Result<T> = std::result::Result<T, ProtocolChanged>;
 
 /// Runs the `n` and signature functions of one `base.js`.
+///
+/// `Solver` is not `Send` (the QuickJS runtime and the limit state use `Rc`
+/// and `RefCell`). Create it and call it on the same thread.
 pub struct Solver {
     program: String,
     engine: RefCell<Engine>,
@@ -209,6 +233,7 @@ impl Engine {
         let fail = |m: &str| ProtocolChanged::new(Step::Load, Cause::Exception(m.into()));
         let rt = Runtime::new().map_err(|_| fail("cannot create runtime"))?;
         rt.set_memory_limit(MEMORY_LIMIT);
+        rt.set_max_stack_size(STACK_LIMIT);
         let deadline: Rc<Cell<Option<Instant>>> = Rc::new(Cell::new(None));
         let d = deadline.clone();
         rt.set_interrupt_handler(Some(Box::new(move || {
@@ -241,50 +266,75 @@ impl Engine {
     ) -> std::result::Result<T, Cause> {
         let limit_at = Instant::now() + TIME_LIMIT;
         self.deadline.set(Some(limit_at));
-        let res = self.ctx.with(|ctx| {
+        let (res, drained) = self.ctx.with(|ctx| {
             let res = match f(&ctx) {
                 Ok(v) => Ok(v),
-                Err(rquickjs::Error::Exception) => Err(exception_message(&ctx)),
-                Err(rquickjs::Error::Allocation) => Err("out of memory".to_string()),
-                Err(e) => Err(truncate(&e.to_string())),
+                Err(rquickjs::Error::Exception) => Err(classify_exception(&ctx)),
+                Err(rquickjs::Error::Allocation) => Err(Failure::OutOfMemory),
+                Err(_) => Err(Failure::Script("host conversion error")),
             };
             // Settle promise jobs (for example a rejected `import()`) under the
-            // same deadline, so no job is left in the runtime. A failed job
-            // does not change the result.
-            while ctx.drain_jobs().is_err() && Instant::now() < limit_at {}
-            res
+            // same deadline. A failed job does not change the result, but jobs
+            // left at the deadline count as a time limit error.
+            let drained = loop {
+                match ctx.drain_jobs() {
+                    Ok(()) => break true,
+                    Err(_) if Instant::now() < limit_at => {}
+                    Err(_) => break false,
+                }
+            };
+            (res, drained)
         });
         self.deadline.set(None);
-        res.map_err(|msg| {
+        if !drained {
+            return Err(Cause::TimeLimit);
+        }
+        res.map_err(|failure| {
             if Instant::now() >= limit_at {
                 Cause::TimeLimit
-            } else if msg.contains("out of memory")
+            } else if failure == Failure::OutOfMemory
                 || self.rt.memory_usage().malloc_size as usize >= MEMORY_LIMIT
             {
                 Cause::MemoryLimit
             } else {
-                Cause::Exception(msg)
+                match failure {
+                    Failure::Script(name) => Cause::Exception(name.to_string()),
+                    Failure::OutOfMemory => Cause::MemoryLimit,
+                }
             }
         })
     }
 }
 
-/// Name and message of the pending exception, without the stack trace.
-fn exception_message(ctx: &Ctx<'_>) -> String {
-    let v = ctx.catch();
-    if let Some(e) = v.as_exception() {
-        let name: Option<String> = e.get("name").ok();
-        let msg = e.message().unwrap_or_default();
-        return truncate(&format!("{}: {msg}", name.as_deref().unwrap_or("Error")));
-    }
-    if v.is_null() || v.is_undefined() {
-        return "uncatchable exception".to_string();
-    }
-    "thrown value is not an Error".to_string()
+/// Engine failure before it becomes a [`Cause`]. Holds no script text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Failure {
+    /// Standard error name or a fixed description.
+    Script(&'static str),
+    OutOfMemory,
 }
 
-fn truncate(s: &str) -> String {
-    s.chars().take(MAX_MESSAGE).collect()
+/// Takes the pending exception and keeps only its standard error name. The
+/// message is read only to detect QuickJS's own "out of memory" error.
+fn classify_exception(ctx: &Ctx<'_>) -> Failure {
+    let v = ctx.catch();
+    let Some(e) = v.as_exception() else {
+        return Failure::Script(if v.is_null() || v.is_undefined() {
+            "uncatchable exception"
+        } else {
+            "thrown value is not an Error"
+        });
+    };
+    let name: Option<String> = e.get("name").ok();
+    let name = ERROR_NAMES
+        .iter()
+        .find(|n| name.as_deref() == Some(**n))
+        .copied()
+        .unwrap_or("Error");
+    if name == "InternalError" && e.message().as_deref() == Some("out of memory") {
+        return Failure::OutOfMemory;
+    }
+    Failure::Script(name)
 }
 
 // ---------------------------------------------------------------------------
@@ -1166,7 +1216,7 @@ mod tests {
         let s = Solver::from_base_js(src).unwrap();
         let e = s.n("x").unwrap_err();
         assert_eq!(e.step, Step::N);
-        assert_eq!(e.cause, Cause::Exception("TypeError: bad n".into()));
+        assert_eq!(e.cause, Cause::Exception("TypeError".into()));
         assert_eq!(s.sig("xy").unwrap(), "xy");
 
         // A dependency that is missing fails at call time.
@@ -1185,6 +1235,90 @@ mod tests {
         let e = Solver::from_base_js(src).unwrap().n("x").unwrap_err();
         assert_eq!(e.step, Step::N);
         assert_eq!(ProtocolChanged::USER_MESSAGE, "服務協定改變");
+    }
+
+    /// Runs `f` on a thread with a 2 MiB native stack.
+    fn on_small_stack(f: impl FnOnce() + Send + 'static) {
+        std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(f)
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    /// R1: deep recursion and nesting stop at the stack limit with an
+    /// exception; the process does not crash and the solver keeps working.
+    #[test]
+    fn stack_limit_stops_deep_recursion() {
+        on_small_stack(|| {
+            let s = Solver::from_base_js(FIXTURE_A).unwrap();
+            let deep = [
+                ("recursion", "(function f(n){return f(n+1)+1})(0)"),
+                (
+                    "nested parens",
+                    r#"eval("(".repeat(200000)+"1"+")".repeat(200000))"#,
+                ),
+                (
+                    "JSON.parse",
+                    r#"JSON.parse("[".repeat(200000)+"]".repeat(200000))"#,
+                ),
+            ];
+            for (what, code) in deep {
+                let e = s.eval_for_test(code).unwrap_err();
+                eprintln!("{what}: {e}");
+                assert!(
+                    matches!(e.cause, Cause::Exception(ref n) if n == "RangeError" || n == "SyntaxError" || n == "InternalError"),
+                    "{what}: {e}"
+                );
+                assert_eq!(s.n("ab{c").unwrap(), "Z3cba");
+                assert_eq!(s.sig("abcdefghij").unwrap(), "cgfeahbd");
+            }
+        });
+    }
+
+    /// R2: the error text keeps only the error name, not the message that
+    /// contains the input value.
+    #[test]
+    fn error_text_does_not_contain_input() {
+        let src = r#"var N=function(a){throw new Error("bad n "+a)};
+            var S=function(a){a=a.split("");JSON.parse(a.join(""));return a.join("")};
+            function p(a,b){(b=a.get("n"))&&(b=N(b))}"#;
+        let s = Solver::from_base_js(src).unwrap();
+        let secret = "Qx7secretInput";
+        let e = s.n(secret).unwrap_err();
+        assert_eq!(e.cause, Cause::Exception("Error".into()));
+        let e2 = s.sig(&format!("{{{secret}")).unwrap_err();
+        assert_eq!(e2.cause, Cause::Exception("SyntaxError".into()));
+        // A script-chosen error name is not copied either.
+        let e3 = s
+            .eval_for_test(&format!(
+                r#"var e=new Error("m");e.name="{secret}";throw e"#
+            ))
+            .unwrap_err();
+        assert_eq!(e3.cause, Cause::Exception("Error".into()));
+        for e in [e, e2, e3] {
+            let text = format!("{e} {e:?}");
+            assert!(!text.contains(secret), "{text}");
+        }
+    }
+
+    /// S1: promise jobs still running at the deadline give a time limit error
+    /// and a rebuilt engine.
+    #[test]
+    fn pending_jobs_at_deadline_are_time_limit() {
+        let s = Solver::from_base_js(FIXTURE_A).unwrap();
+        let e = s
+            .eval_for_test(r#"Promise.resolve().then(function(){for(;;){}});"ok""#)
+            .unwrap_err();
+        assert_eq!(e.cause, Cause::TimeLimit);
+        let e = s
+            .eval_for_test(r#"function r(){Promise.resolve().then(r)}r();"ok""#)
+            .unwrap_err();
+        assert_eq!(e.cause, Cause::TimeLimit);
+        assert!(flag_unset(&s, "r"));
+        assert_eq!(s.n("ab{c").unwrap(), "Z3cba");
+        assert_eq!(s.sig("abcdefghij").unwrap(), "cgfeahbd");
     }
 
     /// Truncated or broken input returns an error and never panics.

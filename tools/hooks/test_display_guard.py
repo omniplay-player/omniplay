@@ -316,12 +316,44 @@ class Substituted(unittest.TestCase):
                     self.assertEqual(d[0] if d else "allow", "lease")
                     self.assertIn("無法判斷播放目標的服務。目標請寫成字面的 id 或網址", d[1])
 
+    def test_review_1(self):
+        """PR #197 review 1: a ` or $( in a comment, or one without an end, does not hide the next lines."""
+        for c in [f"{L} true # {B}\n{H} omniplay play 81205851", f"{L} true # $(\n{H} omniplay play 81205851\n)",
+                  f"{L} true # {B}\n{H} omniplay play 81205851 {B}",
+                  f"cat > t.sh <<EOF\n{B}true{B} {H} omniplay play 81205851\nEOF",
+                  f"cat > t.sh <<EOF\n{B}true{B} omniplay play 81205851\nEOF",
+                  # syntax errors (bash runs nothing), as before
+                  f"{L} x $(true\n{H} omniplay play 81205851", f'{L} echo "$(" ; {H} omniplay play 81205851']:
+            with self.subTest(cmd=c):
+                self.assertEqual(kind(c), "lease")
+        # a # in a heredoc body is text: the substitution runs
+        self.assertEqual(kind(f"cat > x.md <<EOF\n# see {B}omniplay play 1{B}\nEOF"), "lease")
+
+    def test_single_quotes(self):
+        """A ` in single quotes runs nothing; the target is the text `cat id`, no id or URL of a service.
+        The player stops on it, but the hook keeps the DEF-HOOK-SVC rule: no sure service, refused (stricter)."""
+        for lease in self.LEASES:
+            with self.subTest(lease=lease):
+                d = g.decide(f"{lease}{H} omniplay play '{B}cat id{B}'", OTHER, ROOT)
+                self.assertIn("無法判斷播放目標的服務", d[1])
+
     def test_deep_substitution(self):
         """Below the scan depth (3) the words of a substitution stay in the text: the player is still seen."""
         for c in ["x=$(a $(b $(c $(omniplay play 1))))", f"x=$(a $(b $(c {B}omniplay play 1{B})))",
                   "cat > t.sh <<EOF\n$(a $(b $(c $(omniplay play 1))))\nEOF"]:
             with self.subTest(cmd=c):
-                self.assertEqual(g.scan(c), (True, {"netflix"}))
+                w, l = g.scan(c)
+                self.assertTrue(w)
+                self.assertIn("netflix", l)
+                self.assertEqual(kind(f"{L} {H} {c}"), "lease")
+
+    def test_never_wider(self):
+        """The words as before this change also count (PR #197 review 5): a lease before an unquoted
+        substitution does not cover the player in it, as before."""
+        for c in [f"x={B}omniplay play 123{B}", "c $(omniplay play 1)", f"echo {B}nfview browse{B}",
+                  'x="a $(echo "$(nfview play 2)")"']:
+            with self.subTest(cmd=c):
+                self.assertEqual(kind(f"{L} {H} {c}"), "lease")
 
     def test_line_continuation(self):
         """Backslash, newline: bash joins the lines (`omniplay \\<newline>play 1` is `omniplay play 1`)."""

@@ -1,1 +1,589 @@
 //! Next episode: episode panel, next-episode button and countdown, still-watching prompt (UX-NEXT).
+//!
+//! - The browse window gives the episodes of the playing show in `ui::Config::episodes`
+//!   (`None`: a movie, or `play` and the test commands). Only data the `Source` already gave.
+//! - The player never changes the title itself (lead decision, UX-NEXT 2). A pick (panel, next
+//!   button, `N`, countdown, "繼續播放" of the prompt) closes the player as `Esc` does. The
+//!   browse window then finishes the engine (`license released`), reads `Player::take_next`,
+//!   and starts that episode with its normal playback start.
+//! - Countdown (REQ-UX-031): from the end credits position (`creditsOffset`) of the episode,
+//!   `COUNTDOWN` long; it does not run while paused. No credits position, or no next episode:
+//!   no countdown; the end of play goes back to the details page (REQ-BRW-022).
+//! - Still watching (REQ-UX-033): `Episodes::unattended` counts the episodes before this one
+//!   that played to the countdown end with no key or mouse input. When this episode also had
+//!   none and makes it `ASK_AFTER`, the prompt shows instead of the countdown, and the video
+//!   pauses. Any key or mouse input sets the count to 0.
+//! - Neutral look only (REQ-UX-050): text, the greys of the menus, `ACCENT`.
+//! - Keys (REQ-UX-051): `E` panel, `N` next episode; countdown: `Enter` next, `W` watch the
+//!   credits; prompt: arrows, `Enter`, `Esc` (back). Taken before `Player::keys`.
+
+use crate::player_bar::{bar_rect, ACCENT};
+use crate::ui::Player;
+use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Id, Key, Modifiers, Order, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
+use std::time::{Duration, Instant};
+
+/// Countdown to the next episode (`docs/qa/R-UXDATA-obs.md` B2: about 5 s).
+pub const COUNTDOWN: Duration = Duration::from_secs(5);
+/// Episodes in a row with no input before the prompt (REQ-UX-033).
+pub const ASK_AFTER: u32 = 3;
+/// Repaint interval while the countdown runs (the fill and the seconds).
+const TICK: Duration = Duration::from_millis(100);
+
+const PANEL_BG: Color32 = Color32::from_gray(32);
+const LINE: Color32 = Color32::from_gray(70);
+const DIM: Color32 = Color32::from_gray(160);
+
+/// One episode in the panel.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EpisodeItem {
+    pub number: u32,
+    pub title: String,
+    pub runtime_s: Option<u32>,
+}
+
+/// The episodes of the playing show (`ui::Config::episodes`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Episodes {
+    /// Name of the season of `list` ("第 1 季").
+    pub season: String,
+    /// The episodes of that season, in order.
+    pub list: Vec<EpisodeItem>,
+    /// Index of the playing episode in `list`.
+    pub current: usize,
+    /// Name of the next season, when there is one: after the last episode of `list`, the next
+    /// episode is its first one.
+    pub next_season: Option<String>,
+    /// End credits position of the playing episode, seconds (`creditsOffset`).
+    pub credits_s: Option<u32>,
+    /// Episodes before this one that played to the countdown end with no input (REQ-UX-033).
+    pub unattended: u32,
+}
+
+impl Episodes {
+    /// The episode after the playing one, if any.
+    pub fn next(&self) -> Option<NextPick> {
+        if self.current + 1 < self.list.len() {
+            Some(NextPick::Episode(self.current + 1))
+        } else {
+            self.next_season.as_ref().map(|_| NextPick::NextSeason)
+        }
+    }
+}
+
+/// What to play after this player closes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NextPick {
+    /// Episode index in `Episodes::list`.
+    Episode(usize),
+    /// The first episode of the next season.
+    NextSeason,
+}
+
+/// `Player::take_next`: the episode to play, and the count for its `Episodes::unattended`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NextPlay {
+    pub pick: NextPick,
+    pub unattended: u32,
+}
+
+/// The count for the next episode: 0 after input in this one, else one more.
+pub fn unattended_after(before: u32, touched: bool) -> u32 {
+    if touched { 0 } else { before + 1 }
+}
+
+/// At the credits position: ask (REQ-UX-033) instead of the countdown.
+pub fn ask_now(before: u32, touched: bool) -> bool {
+    !touched && unattended_after(before, touched) >= ASK_AFTER
+}
+
+/// Time left of the countdown after `dt`. It stops while the video is paused and while the
+/// episode panel is open (review N1: the panel hides the countdown), and goes on from there.
+fn countdown_left(left: Duration, dt: Duration, paused: bool, panel_open: bool) -> Duration {
+    if paused || panel_open { left } else { left.saturating_sub(dt) }
+}
+
+/// The pick to play after the player closed as `closed`. Only a close by `play_pick` ("next")
+/// plays it: a key that closed the player later in the same pass (`Esc`, `Q`) wins (review N6).
+fn pick_after(closed: Option<&str>, pick: Option<NextPlay>) -> Option<NextPlay> {
+    pick.filter(|_| closed == Some("next"))
+}
+
+/// The countdown: time left, and the last time it advanced (it does not advance while paused).
+#[derive(Clone, Copy, Debug)]
+struct Countdown {
+    left: Duration,
+    at: Instant,
+}
+
+/// Next-episode state of one player.
+pub(crate) struct NextState {
+    eps: Episodes,
+    /// Panel open, with the highlighted episode; the highlight moved by a key (scroll to it).
+    panel: Option<(usize, bool)>,
+    countdown: Option<Countdown>,
+    /// The credits position was reached (countdown or prompt shown once; "觀看片尾" keeps it).
+    credits_seen: bool,
+    /// The still-watching prompt, with the highlighted button (0 繼續播放, 1 返回).
+    asking: Option<usize>,
+    /// A key or mouse input was seen in this player.
+    touched: bool,
+    pick: Option<NextPlay>,
+}
+
+impl NextState {
+    pub(crate) fn new(eps: Episodes) -> Self {
+        NextState { eps, panel: None, countdown: None, credits_seen: false, asking: None, touched: false, pick: None }
+    }
+}
+
+/// Button pressed in this pass, from the bar, the panel, the countdown or the prompt.
+enum Act {
+    Toggle,
+    Pick(usize, &'static str),
+    Next(&'static str),
+    WatchCredits(&'static str),
+    Answer(usize, &'static str),
+}
+
+impl Player {
+    /// The episode to play after the player closed (browse window).
+    pub fn take_next(&mut self) -> Option<NextPlay> {
+        let pick = self.next.as_mut().and_then(|n| n.pick.take());
+        pick_after(self.closed, pick)
+    }
+
+    /// Once per pass, after the script and before `keys`: note input, take the keys of the
+    /// panel, the countdown and the prompt, and run the countdown.
+    pub(crate) fn next_pass(&mut self, now: Instant) {
+        let Some(n) = &self.next else { return };
+        if !n.touched && self.ctx.input(|i| i.events.iter().any(is_input)) {
+            eprintln!("[ui] t={:.3} next: input seen (unattended count {} -> 0)", self.secs(now), n.eps.unattended);
+            if let Some(n) = &mut self.next {
+                n.touched = true;
+            }
+        }
+        // The audio or subtitle menu opened over the panel: close the panel.
+        if self.menu.is_some() && self.next.as_ref().is_some_and(|n| n.panel.is_some()) {
+            self.next_act(Act::Toggle, "menu");
+        }
+        self.next_keys();
+        self.watch_credits(now);
+        let busy = self.next.as_ref().is_some_and(|n| n.panel.is_some() || n.asking.is_some());
+        if busy {
+            // Keep the control bar shown (fullscreen) while the panel or the prompt is open.
+            self.last_move = now;
+        }
+    }
+
+    fn next_keys(&mut self) {
+        let Some(n) = &self.next else { return };
+        let (panel, asking, counting, len) = (n.panel, n.asking, n.countdown.is_some(), n.eps.list.len());
+        let ctx = self.ctx.clone();
+        let press = |k: Key| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k));
+        let mut acts = Vec::new();
+        if let Some(hi) = asking {
+            if press(Key::ArrowLeft) | press(Key::ArrowUp) {
+                acts.push(Act::Answer(0, ""));
+            }
+            if press(Key::ArrowRight) | press(Key::ArrowDown) {
+                acts.push(Act::Answer(1, ""));
+            }
+            if press(Key::Enter) | press(Key::Space) {
+                acts.push(Act::Answer(hi, "key"));
+            }
+            if press(Key::Escape) {
+                acts.push(Act::Answer(1, "Esc"));
+            }
+        } else {
+            if let Some((hi, _)) = panel {
+                let mut hi2 = hi;
+                if press(Key::ArrowUp) {
+                    hi2 = hi2.saturating_sub(1);
+                }
+                if press(Key::ArrowDown) {
+                    hi2 = (hi2 + 1).min(len.saturating_sub(1));
+                }
+                if hi2 != hi
+                    && let Some(p) = self.next.as_mut().and_then(|n| n.panel.as_mut())
+                {
+                    *p = (hi2, true);
+                }
+                if press(Key::Enter) {
+                    acts.push(Act::Pick(hi2, "panel-key"));
+                } else if press(Key::Escape) {
+                    acts.push(Act::Toggle);
+                }
+            } else if counting {
+                if press(Key::Enter) {
+                    acts.push(Act::Next("countdown-key"));
+                }
+                if press(Key::W) {
+                    acts.push(Act::WatchCredits("W"));
+                }
+            }
+            if press(Key::E) {
+                acts.push(Act::Toggle);
+            }
+            if press(Key::N) {
+                acts.push(Act::Next("N"));
+            }
+        }
+        for a in acts {
+            self.next_act(a, "key");
+        }
+    }
+
+    /// The countdown and the prompt at the credits position.
+    fn watch_credits(&mut self, now: Instant) {
+        let pos = self.view.position();
+        let (paused, ended) = (self.view.is_paused(), self.view.ended());
+        let secs = self.secs(now);
+        let Some(n) = &mut self.next else { return };
+        let (Some(credits), Some(_), Some(pos)) = (n.eps.credits_s, n.eps.next(), pos) else { return };
+        if n.pick.is_some() || n.asking.is_some() {
+            return;
+        }
+        let credits = f64::from(credits);
+        if let Some(c) = &mut n.countdown {
+            if pos < credits {
+                // Seeked back before the credits: the countdown starts again there.
+                eprintln!("[ui] t={secs:.3} next: countdown cancelled via=seek pos={pos:.3}");
+                n.countdown = None;
+                n.credits_seen = false;
+                return;
+            }
+            c.left = countdown_left(c.left, now - c.at, paused, n.panel.is_some());
+            c.at = now;
+            if c.left.is_zero() || ended {
+                self.next_act(Act::Next(if ended { "countdown-ended" } else { "countdown" }), "countdown");
+            }
+            return;
+        }
+        if n.credits_seen {
+            if pos < credits - 0.5 {
+                n.credits_seen = false;
+            }
+            return;
+        }
+        if pos < credits {
+            return;
+        }
+        n.credits_seen = true;
+        if ask_now(n.eps.unattended, n.touched) {
+            n.asking = Some(0);
+            let count = unattended_after(n.eps.unattended, n.touched);
+            eprintln!("[ui] t={secs:.3} next: still watching? asked pos={pos:.3} credits={credits:.0} unattended={count} (paused; the next episode waits)");
+            self.view.pause(true);
+        } else {
+            n.countdown = Some(Countdown { left: COUNTDOWN, at: now });
+            eprintln!("[ui] t={secs:.3} next: countdown start pos={pos:.3} credits={credits:.0} secs={}", COUNTDOWN.as_secs());
+        }
+    }
+
+    /// Run one button or key action.
+    fn next_act(&mut self, a: Act, src: &str) {
+        let secs = self.secs(Instant::now());
+        let Some(n) = &mut self.next else { return };
+        match a {
+            Act::Toggle => match n.panel.take() {
+                Some(_) => eprintln!("[ui] t={secs:.3} next: panel closed via={src}"),
+                None => {
+                    n.panel = Some((n.eps.current, true));
+                    let names: Vec<String> = n.eps.list.iter().map(|e| e.number.to_string()).collect();
+                    eprintln!("[ui] t={secs:.3} next: panel open via={src} season={} episodes={} current={}", n.eps.season, names.join(","), n.eps.current + 1);
+                    self.menu = None;
+                }
+            },
+            Act::Pick(i, via) => {
+                if i == n.eps.current {
+                    eprintln!("[ui] t={secs:.3} next: panel pick episode={} via={via} (playing; panel closed)", i + 1);
+                    n.panel = None;
+                } else if i < n.eps.list.len() {
+                    self.play_pick(NextPick::Episode(i), via);
+                }
+            }
+            Act::Next(via) => {
+                if let Some(p) = n.eps.next() {
+                    self.play_pick(p, via);
+                }
+            }
+            Act::WatchCredits(via) => {
+                if n.countdown.take().is_some() {
+                    eprintln!("[ui] t={secs:.3} next: countdown cancelled via={via} (watch the credits)");
+                }
+            }
+            Act::Answer(i, "") => {
+                n.asking = Some(i);
+            }
+            Act::Answer(0, via) => {
+                eprintln!("[ui] t={secs:.3} next: still watching answer=continue via={via}");
+                n.touched = true;
+                if let Some(p) = n.eps.next() {
+                    self.play_pick(p, "still-watching");
+                }
+            }
+            Act::Answer(_, via) => {
+                eprintln!("[ui] t={secs:.3} next: still watching answer=back via={via}");
+                n.asking = None;
+                self.close("still-watching");
+            }
+        }
+    }
+
+    /// Close the player; the browse window plays `p`.
+    fn play_pick(&mut self, p: NextPick, via: &'static str) {
+        let secs = self.secs(Instant::now());
+        let Some(n) = &mut self.next else { return };
+        // Only the countdown end is a play with no input; every other way is a user action.
+        let touched = n.touched || via != "countdown" && via != "countdown-ended";
+        let unattended = unattended_after(n.eps.unattended, touched);
+        let what = match p {
+            NextPick::Episode(i) => format!("episode={}", n.eps.list[i].number),
+            NextPick::NextSeason => format!("season={} episode=1", n.eps.next_season.as_deref().unwrap_or("")),
+        };
+        eprintln!("[ui] t={secs:.3} next: play {what} via={via} unattended={unattended}");
+        n.pick = Some(NextPlay { pick: p, unattended });
+        n.panel = None;
+        n.countdown = None;
+        n.asking = None;
+        self.close("next");
+    }
+
+    /// The 2 control bar buttons, right to left: "選集", and "下一集" when there is a next
+    /// episode. No buttons for a movie.
+    pub(crate) fn next_buttons(&mut self, ui: &mut egui::Ui, rects: &mut Vec<(&'static str, Rect)>) {
+        let Some(n) = &self.next else { return };
+        let has_next = n.eps.next().is_some();
+        let btn = |ui: &mut egui::Ui, text: &str, w: f32| ui.add(egui::Button::new(egui::RichText::new(text).size(18.0)).min_size(Vec2::new(w, 30.0)));
+        let mut acts = Vec::new();
+        if has_next {
+            let b = btn(ui, "下一集", 64.0);
+            rects.push(("next", b.rect));
+            if b.clicked() {
+                acts.push(Act::Next("button"));
+            }
+        }
+        let b = btn(ui, "選集", 52.0);
+        rects.push(("episodes", b.rect));
+        if b.clicked() {
+            acts.push(Act::Toggle);
+        }
+        for a in acts {
+            self.next_act(a, "button");
+        }
+    }
+
+    /// Panel, countdown and prompt over the video (after the control bar).
+    pub(crate) fn draw_next(&mut self, area: Rect) {
+        let Some(n) = &self.next else { return };
+        let bar_top = bar_rect(area).top();
+        let mut acts = Vec::new();
+        if let Some((hi, scroll)) = n.panel {
+            let (hi, act) = draw_panel(&self.ctx, &n.eps, hi, scroll, Pos2::new(area.right() - 16.0, bar_top - 8.0), area.height() * 0.6);
+            if let Some(p) = self.next.as_mut().and_then(|n| n.panel.as_mut()) {
+                *p = (hi, false);
+            }
+            acts.extend(act);
+        } else if let Some(c) = n.countdown {
+            acts.extend(draw_countdown(&self.ctx, c.left, Pos2::new(area.right() - 24.0, bar_top - 16.0)));
+        }
+        if let Some(n) = &self.next
+            && let Some(hi) = n.asking
+        {
+            acts.extend(draw_prompt(&self.ctx, hi, area.center()));
+        }
+        for a in acts {
+            self.next_act(a, "click");
+        }
+    }
+
+    /// Repaint wait while the countdown runs.
+    pub(crate) fn next_wake(&self) -> Option<Duration> {
+        self.next.as_ref().and_then(|n| n.countdown).map(|c| c.left.min(TICK))
+    }
+}
+
+/// Key, button, wheel and pointer movement events count as input (REQ-UX-033).
+fn is_input(e: &egui::Event) -> bool {
+    use egui::Event as E;
+    matches!(e, E::Key { pressed: true, .. } | E::PointerMoved(_) | E::PointerButton { .. } | E::MouseWheel { .. } | E::Text(_))
+}
+
+/// A button painted at `r`: grey, lighter under the mouse, outlined when `hi` (keyboard).
+fn flat_button(ui: &mut egui::Ui, r: Rect, id: &str, text: &str, hi: bool) -> egui::Response {
+    let resp = ui.interact(r, Id::unique(("next", id)), Sense::click());
+    let p = ui.painter();
+    p.rect_filled(r, 4.0, if resp.hovered() { Color32::from_gray(80) } else { Color32::from_gray(55) });
+    if hi {
+        p.rect_stroke(r, 4.0, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
+    }
+    p.text(r.center(), Align2::CENTER_CENTER, text, FontId::proportional(17.0), Color32::WHITE);
+    resp
+}
+
+fn fmt_minutes(s: Option<u32>) -> String {
+    s.map_or(String::new(), |s| format!("{} 分", s.div_ceil(60)))
+}
+
+/// The episode panel, bottom right corner at `corner`. Returns the highlight and a pick.
+fn draw_panel(ctx: &egui::Context, eps: &Episodes, mut hi: usize, scroll: bool, corner: Pos2, max_h: f32) -> (usize, Option<Act>) {
+    let mut act = None;
+    egui::Area::new(Id::unique("next-panel")).order(Order::Foreground).fixed_pos(corner).pivot(Align2::RIGHT_BOTTOM).show(ctx, |ui| {
+        egui::Frame::new().fill(PANEL_BG).stroke(Stroke::new(1.0, LINE)).corner_radius(4.0).inner_margin(8.0).show(ui, |ui| {
+            let (r, _) = ui.allocate_exact_size(Vec2::new(380.0, 30.0), Sense::hover());
+            ui.painter().text(r.left_center(), Align2::LEFT_CENTER, format!("選集　{}", eps.season), FontId::proportional(18.0), Color32::WHITE);
+            if let Some(s) = &eps.next_season {
+                ui.painter().text(r.right_center(), Align2::RIGHT_CENTER, format!("之後：{s}"), FontId::proportional(14.0), DIM);
+            }
+            egui::ScrollArea::vertical().max_height(max_h).show(ui, |ui| {
+                for (i, e) in eps.list.iter().enumerate() {
+                    let (r, resp) = ui.allocate_exact_size(Vec2::new(380.0, 32.0), Sense::click());
+                    if resp.hovered() {
+                        hi = i;
+                    }
+                    if i == hi {
+                        ui.painter().rect_filled(r, 3.0, LINE);
+                        if scroll {
+                            ui.scroll_to_rect(r, None);
+                        }
+                    }
+                    let mark = if i == eps.current { "（播放中）" } else { "" };
+                    let p = ui.painter();
+                    p.text(r.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, format!("{}　{}{mark}", e.number, e.title), FontId::proportional(16.0), Color32::WHITE);
+                    p.text(r.right_center() - Vec2::new(8.0, 0.0), Align2::RIGHT_CENTER, fmt_minutes(e.runtime_s), FontId::proportional(14.0), DIM);
+                    if resp.clicked() {
+                        act = Some(Act::Pick(i, "panel-click"));
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new("↑↓ 選擇　Enter 播放　E、Esc 關閉").size(13.0).color(DIM));
+        });
+    });
+    (hi, act)
+}
+
+/// The countdown: "觀看片尾" and "下一集" with the seconds left and a fill that drains,
+/// bottom right corner at `corner`.
+fn draw_countdown(ctx: &egui::Context, left: Duration, corner: Pos2) -> Option<Act> {
+    let mut act = None;
+    let (w1, w2, h, gap) = (150.0, 170.0, 40.0, 12.0);
+    let r = Rect::from_min_max(Pos2::new(corner.x - w1 - gap - w2, corner.y - h), corner);
+    egui::Area::new(Id::unique("next-countdown")).order(Order::Foreground).fixed_pos(r.min).show(ctx, |ui| {
+        let (all, _) = ui.allocate_exact_size(r.size(), Sense::hover());
+        let watch = Rect::from_min_size(all.min, Vec2::new(w1, h));
+        let next = Rect::from_min_size(Pos2::new(watch.right() + gap, all.top()), Vec2::new(w2, h));
+        if flat_button(ui, watch, "watch", "觀看片尾（W）", false).clicked() {
+            act = Some(Act::WatchCredits("button"));
+        }
+        let secs = left.as_secs_f64().ceil() as u64;
+        let resp = flat_button(ui, next, "next", &format!("下一集 {secs}（Enter）"), true);
+        // Drains from full to empty as the countdown runs.
+        let frac = (left.as_secs_f32() / COUNTDOWN.as_secs_f32()).clamp(0.0, 1.0);
+        let fill = Rect::from_min_max(Pos2::new(next.left() + 2.0, next.bottom() - 5.0), Pos2::new(next.left() + 2.0 + (next.width() - 4.0) * frac, next.bottom() - 2.0));
+        ui.painter().rect_filled(fill, CornerRadius::same(1), ACCENT);
+        if resp.clicked() {
+            act = Some(Act::Next("countdown-click"));
+        }
+    });
+    act
+}
+
+/// The still-watching prompt in the middle of the video.
+fn draw_prompt(ctx: &egui::Context, hi: usize, center: Pos2) -> Option<Act> {
+    let mut act = None;
+    let size = Vec2::new(420.0, 170.0);
+    egui::Area::new(Id::unique("next-prompt")).order(Order::Foreground).fixed_pos(center - size / 2.0).show(ctx, |ui| {
+        let (r, _) = ui.allocate_exact_size(size, Sense::click());
+        let p = ui.painter();
+        p.rect_filled(r, 8.0, Color32::from_black_alpha(230));
+        p.rect_stroke(r, 8.0, Stroke::new(1.0, LINE), StrokeKind::Inside);
+        p.text(r.center_top() + Vec2::new(0.0, 36.0), Align2::CENTER_CENTER, "還在觀看嗎？", FontId::proportional(24.0), Color32::WHITE);
+        p.text(r.center_top() + Vec2::new(0.0, 70.0), Align2::CENTER_CENTER, format!("已連續播放 {ASK_AFTER} 集"), FontId::proportional(15.0), DIM);
+        let (w, h) = (150.0, 40.0);
+        let y = r.bottom() - 24.0 - h;
+        let go = Rect::from_min_size(Pos2::new(r.center().x - 8.0 - w, y), Vec2::new(w, h));
+        let back = Rect::from_min_size(Pos2::new(r.center().x + 8.0, y), Vec2::new(w, h));
+        if flat_button(ui, go, "continue", "繼續播放", hi == 0).clicked() {
+            act = Some(Act::Answer(0, "click"));
+        }
+        if flat_button(ui, back, "back", "返回", hi == 1).clicked() {
+            act = Some(Act::Answer(1, "click"));
+        }
+    });
+    act
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn eps(n: usize, current: usize, next_season: bool) -> Episodes {
+        Episodes {
+            season: "第 1 季".into(),
+            list: (0..n).map(|i| EpisodeItem { number: i as u32 + 1, title: format!("第 {} 集", i + 1), runtime_s: Some(888) }).collect(),
+            current,
+            next_season: next_season.then(|| "第 2 季".into()),
+            credits_s: Some(20),
+            unattended: 0,
+        }
+    }
+
+    #[test]
+    fn next_episode() {
+        assert_eq!(eps(4, 0, false).next(), Some(NextPick::Episode(1)));
+        assert_eq!(eps(4, 2, true).next(), Some(NextPick::Episode(3)));
+        // Last episode of the season: the next season, else none (no button, no countdown).
+        assert_eq!(eps(4, 3, true).next(), Some(NextPick::NextSeason));
+        assert_eq!(eps(4, 3, false).next(), None);
+    }
+
+    #[test]
+    fn still_watching_rule() {
+        // Episodes 1 and 2 play on; episode 3 (2 before it) asks before episode 4.
+        assert!(!ask_now(0, false));
+        assert!(!ask_now(1, false));
+        assert!(ask_now(2, false));
+        assert_eq!(unattended_after(0, false), 1);
+        assert_eq!(unattended_after(1, false), 2);
+        // Input in an episode: no prompt, and the count starts again.
+        assert!(!ask_now(2, true));
+        assert_eq!(unattended_after(5, true), 0);
+        // REQ-UX-033 second run: input in episode 2, so episode 3 counts 1 and episode 4 plays.
+        let after2 = unattended_after(1, true);
+        assert!(!ask_now(after2, false));
+        assert_eq!(unattended_after(after2, false), 1);
+    }
+
+    /// Review N1: the countdown stops while the panel is open or the video is paused.
+    #[test]
+    fn countdown_stops_with_the_panel() {
+        let s = Duration::from_secs;
+        assert_eq!(countdown_left(s(5), s(1), false, false), s(4));
+        assert_eq!(countdown_left(s(4), s(3), false, true), s(4), "panel open");
+        assert_eq!(countdown_left(s(4), s(3), true, false), s(4), "paused");
+        // Panel closed again: on from the time left.
+        assert_eq!(countdown_left(s(4), s(1), false, false), s(3));
+        assert_eq!(countdown_left(s(1), s(3), false, false), Duration::ZERO);
+    }
+
+    /// Review N6: the countdown ended and `Esc` or `Q` closed the player in the same pass: the
+    /// key wins, no next episode.
+    #[test]
+    fn key_close_wins_over_the_pick() {
+        let p = Some(NextPlay { pick: NextPick::Episode(1), unattended: 1 });
+        assert_eq!(pick_after(Some("next"), p), p);
+        assert_eq!(pick_after(Some("Esc"), p), None);
+        assert_eq!(pick_after(Some("Q"), p), None);
+        assert_eq!(pick_after(Some("still-watching"), p), None);
+        assert_eq!(pick_after(None, p), None);
+        assert_eq!(pick_after(Some("next"), None), None);
+    }
+
+    #[test]
+    fn minutes() {
+        assert_eq!(fmt_minutes(Some(888)), "15 分");
+        assert_eq!(fmt_minutes(Some(60)), "1 分");
+        assert_eq!(fmt_minutes(None), "");
+    }
+}

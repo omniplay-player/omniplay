@@ -1564,3 +1564,18 @@ lead 決定：
 **決定 77 補充（DEF-CDM-CERT-BLOCK，issue #143）：** 測試內容遇到 privacy mode 時，改用 EME 標準流程。把伺服器回應整包交給同一個 session 的 `update`。CDM 會在同一個 session 送出 license 請求。不再用 `set_server_certificate` 加新 session。原因：swe-86 實測，Widevine CDM 不完成「還在等 service certificate 的 session」的 `CloseSession`，關閉一定逾時。`set_server_certificate` 保留給 Netflix 使用。
 
 **決定 77 補充 2（使用者規定，2026-12-15）：** coordinator 不寫、不改程式碼，`tools/` 的腳本也一樣（AGENTS.md 第 13 行）。之後 `tools/` 的修改由 lead 開 issue 派給 swe，出版與合併用的工具交給 platform。e85d283（headless.sh 逾時）與 4aa6a5e（SIGINT）已在 main，triage 與 coordinator 都驗證過，lead 不另外補 review。之後有問題時照一般流程派工。
+
+### lead 決定 78：Disney+ 從瀏覽器帶入登入（使用者提議，2026-12-15）
+
+背景：DEF-DSN-LOGIN（issue #156）的密碼登入實測 4 次都回 `bad-credentials`。使用者在網頁版用同一組密碼可以登入。使用者提議：先在 Chrome 登入，再把登入後的資料交給 omniplay。
+
+決定：做。和 #156 並行，不取代。
+
+1. 帶入的值：網頁版 SDK 的 refresh token。只帶這 1 個。access token 由 omniplay 用 refresh token 換新。不帶 cookie（網頁版的 API 請求不送 cookie，triage 報告 7.6 節）。
+2. 存放位置與欄位：由 triage 從公開 JS 查出網頁版存 token 的 localStorage 鍵與欄位。triage 不用帳號，不讀使用者瀏覽器的資料。
+3. 交給 omniplay 的方式：比照 `omniplay login netflix`。使用者自己在 Chrome DevTools 複製值，在終端機貼上。新增 `omniplay login disney --from-browser`。輸入不顯示。程式立刻用 refresh token 換 1 次 token，成功才存檔（0600）。失敗時不存檔，顯示原因。
+4. refresh：用 D1-LOGIN 現有的 refresh 流程。網頁版的 refresh token 換新後，瀏覽器裡的舊 token 可能失效，網頁版可能要重新登入。在 `docs/usage.md` 寫明。
+5. 身分：refresh 的請求用網頁用戶端的 header 與 UA（決定 56）。帶入的是網頁版自己發的 token，不偽造身分。
+6. 機密：任何角色都不讀、不印、不記錄 token 的值。值只由使用者輸入（AGENTS.md 硬界線）。
+7. 和 #156 的關係：#156 第 2 段（swe-95）照做。2 條路都保留。密碼登入修好前，`docs/usage.md` 建議先用 `--from-browser`。
+8. 風險：如果服務依傳輸層判斷（triage 7.6），服務也可能拒絕 refresh。實測時一起確認。

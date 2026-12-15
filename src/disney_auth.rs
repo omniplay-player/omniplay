@@ -12,8 +12,10 @@
 //! 4. The tokens go to `$XDG_CONFIG_HOME/omniplay/disney/login.json` (directory 0700, file 0600).
 //!
 //! Refresh (research 1.2): before the access token expires, `refreshToken` (API key) returns new
-//! tokens; the login data file is overwritten each time. A failed refresh is "login expired"
-//! (`DisneyError::LoginExpired`).
+//! tokens; the login data file is overwritten each time. A refresh refused with an HTTP 4xx
+//! status or a GraphQL authentication error is "login expired" (`DisneyError::LoginExpired`).
+//! A 5xx status, another GraphQL error or a network failure is "service unavailable"
+//! (`DisneyError::Unavailable`): the login data stays as it is (D1-PLAY, PR #152 review 2).
 //!
 //! Nothing here prints or logs a token, a password, a code or the API key. `Secret` hides its
 //! value in `Debug`; errors carry only the operation name, an HTTP status or a service error code.
@@ -97,6 +99,9 @@ pub enum DisneyError {
     Service { op: String, code: String },
     /// HTTP status other than 200 with no GraphQL error.
     Http { op: String, status: u16 },
+    /// The service did not answer the refresh (5xx, another GraphQL error, network failure).
+    /// The login data is kept; a later try can work.
+    Unavailable,
 }
 
 impl fmt::Display for DisneyError {
@@ -109,6 +114,7 @@ impl fmt::Display for DisneyError {
             DisneyError::BadPasscode => f.write_str("Disney+: wrong or expired code"),
             DisneyError::Service { op, code } => write!(f, "Disney+ {op}: error {code}"),
             DisneyError::Http { op, status } => write!(f, "Disney+ {op}: HTTP {status}"),
+            DisneyError::Unavailable => f.write_str("服務暫時無法使用。請稍後再試。"),
         }
     }
 }
@@ -489,14 +495,12 @@ impl<'a> Api<'a> {
         self.account_tokens(&v, "loginWithActionGrant")
     }
 
-    /// `refreshToken` with the API key. Any refusal is `LoginExpired`; a network failure stays
-    /// a network failure.
+    /// `refreshToken` with the API key. A refusal (`refresh_error`) is `LoginExpired`; a 5xx
+    /// status, another GraphQL error or a network failure is `Unavailable`.
     pub fn refresh(&self, refresh: &Secret) -> Result<Tokens> {
-        let v = match self.gql(&self.ep.refresh, self.api_key(), "refreshToken", Q_REFRESH, json!({"input": {"refreshToken": refresh.expose()}})) {
-            Ok(v) => v,
-            Err(e) if e.downcast_ref::<DisneyError>().is_some() => return Err(DisneyError::LoginExpired.into()),
-            Err(e) => return Err(e),
-        };
+        let v = self
+            .gql(&self.ep.refresh, self.api_key(), "refreshToken", Q_REFRESH, json!({"input": {"refreshToken": refresh.expose()}}))
+            .map_err(refresh_error)?;
         self.account_tokens(&v, "refreshToken").map_err(|_| DisneyError::LoginExpired.into())
     }
 
@@ -527,6 +531,29 @@ fn map_code(e: anyhow::Error, code: &str, to: DisneyError) -> anyhow::Error {
         Some(DisneyError::Service { code: c, .. }) if c == code => to.into(),
         _ => e,
     }
+}
+
+/// The error of a failed refresh. Login expired: an HTTP 4xx status, or a GraphQL error whose
+/// code is an authentication error (`is_auth_code`). A bot check stays `NeedsWebLogin`.
+/// Everything else (5xx, another GraphQL error, a network failure) is `Unavailable`, and the
+/// cause goes to stderr (status or code only).
+fn refresh_error(e: anyhow::Error) -> anyhow::Error {
+    let out = match e.downcast_ref::<DisneyError>() {
+        Some(DisneyError::Http { status: 400..=499, .. }) => DisneyError::LoginExpired,
+        Some(DisneyError::Service { code, .. }) if is_auth_code(code) => DisneyError::LoginExpired,
+        Some(DisneyError::NeedsWebLogin) => DisneyError::NeedsWebLogin,
+        _ => DisneyError::Unavailable,
+    };
+    if out == DisneyError::Unavailable {
+        eprintln!("[disney] refresh failed, login data kept: {e:#}");
+    }
+    out.into()
+}
+
+/// GraphQL error codes that mean the token or the login is not valid.
+fn is_auth_code(code: &str) -> bool {
+    let c = code.to_ascii_lowercase();
+    ["token", "auth", "unauthorized", "forbidden", "credential", "grant", "login", "session"].iter().any(|w| c.contains(w))
 }
 
 /// True for a service answer that the access token is no longer valid.
@@ -1025,6 +1052,40 @@ mod tests {
         let http = Fake::new(vec![("refreshToken", 400, json!({}))]);
         let mut s = Session::open(api(&http), &path).unwrap();
         assert!(is_login_expired(&s.access_token().unwrap_err()));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// PR #152 review 2: 5xx, a GraphQL error that is not about the login, and a network
+    /// failure are "service unavailable"; the login data file stays as it was.
+    #[test]
+    fn refresh_unavailable_keeps_the_login() {
+        struct Down;
+        impl Http for Down {
+            fn send(&self, _: &Req) -> Result<Resp> {
+                bail!("Disney+ request failed: connection refused")
+            }
+        }
+        let (dir, path) = session_file(ACCESS, REFRESH, NOW - 10);
+        let answers = [
+            (503, json!({})),
+            (500, json!({"errors": [{"message": "x", "extensions": {"code": "internal-server-error"}}]})),
+        ];
+        for (status, body) in answers {
+            let http = Fake::new(vec![("refreshToken", status, body)]);
+            let e = Session::open(api(&http), &path).unwrap().access_token().unwrap_err();
+            assert_eq!(e.downcast_ref::<DisneyError>(), Some(&DisneyError::Unavailable), "{status}");
+            assert!(!is_login_expired(&e));
+        }
+        let e = Session::open(api(&Down), &path).unwrap().access_token().unwrap_err();
+        assert_eq!(e.downcast_ref::<DisneyError>(), Some(&DisneyError::Unavailable));
+        assert_eq!(format!("{e:#}"), "服務暫時無法使用。請稍後再試。");
+        let t = load_tokens(&path).unwrap();
+        assert_eq!((t.access.expose(), t.refresh.expose()), (ACCESS, REFRESH));
+        // 401 and an authentication error code: login expired.
+        let http = Fake::new(vec![("refreshToken", 401, json!({}))]);
+        assert!(is_login_expired(&Session::open(api(&http), &path).unwrap().access_token().unwrap_err()));
+        let http = Fake::new(vec![("refreshToken", 200, json!({"errors": [{"extensions": {"code": "unauthorized-client"}}]}))]);
+        assert!(is_login_expired(&Session::open(api(&http), &path).unwrap().access_token().unwrap_err()));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

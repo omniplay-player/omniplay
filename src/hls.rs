@@ -4,7 +4,9 @@
 //! - Media playlist: `EXT-X-MAP`, `EXTINF`, `EXT-X-KEY`, `EXT-X-BYTERANGE`,
 //!   `EXT-X-DISCONTINUITY` (`parse_media`). Segment start times are the sum of the `EXTINF`
 //!   durations before them, also across a discontinuity: the time line never goes back.
-//! - Track choice (`select`, REQ-DSN-021): `avc1` video and AAC audio only.
+//! - Track choice (`select`, REQ-DSN-021): `avc1` video and AAC audio only. Audio by language
+//!   and format only; of 2 tracks with the same language and format the encrypted one
+//!   (`select_with`, REQ-DSN-017, lead decision 59 addition 4).
 //! - Encryption (`key_set_protection`, `combine`, REQ-DSN-022, lead decisions 54, 62):
 //!   `SAMPLE-AES-CTR` with the Widevine `KEYFORMAT` is `cenc`, `SAMPLE-AES` with it is `cbcs`;
 //!   both go through the CDM. `AES-128`, ClearKey and `SAMPLE-AES` without a Widevine
@@ -467,6 +469,15 @@ pub struct Selection {
 /// audio is AAC; ties by bandwidth. Other codecs are skipped, not an error. The variant's
 /// `AUDIO` group must have renditions with a URI (audio in the video stream is not supported).
 pub fn select(m: &Master, max: (u32, u32)) -> Result<Selection> {
+    select_with(m, max, &mut |_| false)
+}
+
+/// `select`, with the audio rule of lead decision 59 addition 4 (REQ-DSN-017): per language,
+/// the format is the channel count (2 channels when there is a choice). When several
+/// renditions have the same language and format, the first encrypted one is taken, else the
+/// first one. `encrypted` says whether a rendition's playlist has an encryption signal; it is
+/// called only for such ties. Encryption never makes a track win over another language or format.
+pub fn select_with(m: &Master, max: (u32, u32), encrypted: &mut dyn FnMut(&Rendition) -> bool) -> Result<Selection> {
     let ok = |v: &&Variant| {
         let kinds: Vec<Codec> = v.codecs.iter().map(|c| codec(c)).collect();
         kinds.contains(&Codec::Avc1)
@@ -497,8 +508,11 @@ pub fn select(m: &Master, max: (u32, u32)) -> Result<Selection> {
     let audio = langs
         .into_iter()
         .filter_map(|l| {
-            let same: Vec<&&Rendition> = all.iter().filter(|r| r.lang.as_ref() == l).collect();
-            same.iter().find(|r| r.channels == Some(2)).or(same.first()).map(|r| (**r).clone())
+            let same: Vec<&Rendition> = all.iter().copied().filter(|r| r.lang.as_ref() == l).collect();
+            let format = if same.iter().any(|r| r.channels == Some(2)) { Some(2) } else { same.first()?.channels };
+            let ties: Vec<&Rendition> = same.into_iter().filter(|r| r.channels == format).collect();
+            let pick = if ties.len() > 1 { ties.iter().find(|r| encrypted(r)).or(ties.first()) } else { ties.first() };
+            pick.map(|r| (*r).clone())
         })
         .collect();
     let subtitles = group(MediaType::Subtitles, &video.subtitles).into_iter().cloned().collect();
@@ -530,7 +544,18 @@ pub struct Title {
 /// An unsupported protection is an error, so nothing is played. Logs one `[hls]` line.
 pub fn open(agent: &ureq::Agent, url: &str, max: (u32, u32)) -> Result<Title> {
     let master = parse_master(&fetch_text(agent, url)?, url).context("master playlist")?;
-    let selection = select(&master, max)?;
+    // Ties of language and format: read the candidates' playlists for their encryption signal.
+    let mut encrypted = |r: &Rendition| {
+        let Some(u) = r.uri.as_deref() else { return false };
+        match fetch_text(agent, u).and_then(|t| parse_media(&t, u)) {
+            Ok(p) => p.key_sets.iter().any(|k| key_set_protection(k) != Protection::Clear),
+            Err(e) => {
+                eprintln!("[hls] audio playlist {} not read for the track choice ({e:#})", seek_index::url_for_log(u));
+                false
+            }
+        }
+    };
+    let selection = select_with(&master, max, &mut encrypted)?;
     let mut playlists = Vec::new();
     for u in std::iter::once(&selection.video.uri).chain(selection.audio.iter().filter_map(|r| r.uri.as_ref())) {
         playlists.push(parse_media(&fetch_text(agent, u)?, u).with_context(|| format!("media playlist {}", seek_index::url_for_log(u)))?);

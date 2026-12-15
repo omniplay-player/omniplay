@@ -234,3 +234,61 @@ fn angel_subtitle_segments_merge() {
     assert!(near(c[1].start, 7.466) && near(c[1].end, 11.845), "{:?}", (c[1].start, c[1].end));
     assert_eq!(c[1].lines.len(), 2);
 }
+
+/// REQ-DSN-017 (lead decision 59 addition 4): a made-up master playlist. `a-*-clear` playlists
+/// have no key (`key-clear.m3u8`), `a-*-enc` playlists have a Widevine key (`key-cenc.m3u8`).
+const AUDIO_MIX: &str = r#"#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aac",LANGUAGE="en",NAME="English",DEFAULT=YES,CHANNELS="2",URI="a-en-clear.m3u8"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aac",LANGUAGE="en",NAME="English",CHANNELS="2",URI="a-en-enc.m3u8"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aac",LANGUAGE="en",NAME="English 5.1",CHANNELS="6",URI="a-en6-clear.m3u8"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aac",LANGUAGE="ja",NAME="Japanese",CHANNELS="2",URI="a-ja-clear.m3u8"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aac",LANGUAGE="ko",NAME="Korean",CHANNELS="2",URI="a-ko-enc.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=2000000,CODECS="avc1.64001f,mp4a.40.2",RESOLUTION=1280x720,AUDIO="aac"
+v.m3u8
+"#;
+
+/// Encryption signal of a made-up audio playlist, read from the fixture its name points to.
+fn audio_mix_encrypted(asked: &mut Vec<String>) -> impl FnMut(&Rendition) -> bool + '_ {
+    move |r| {
+        let u = r.uri.clone().unwrap();
+        let text = if u.ends_with("-enc.m3u8") { fixture!("key-cenc.m3u8") } else { fixture!("key-clear.m3u8") };
+        asked.push(u.rsplit('/').next().unwrap().to_string());
+        media(text).key_sets.iter().any(|k| key_set_protection(k) != Protection::Clear)
+    }
+}
+
+fn audio_mix_choice(default_lang: &str) -> (Vec<(String, String)>, Vec<String>) {
+    let text = AUDIO_MIX.replace("DEFAULT=YES,", "").replace(&format!(r#"LANGUAGE="{default_lang}","#), &format!(r#"LANGUAGE="{default_lang}",DEFAULT=YES,"#));
+    let m = parse_master(&text, B).unwrap();
+    let mut asked = Vec::new();
+    let s = select_with(&m, (1920, 1080), &mut audio_mix_encrypted(&mut asked)).unwrap();
+    let a = s.audio.iter().map(|r| (r.lang.clone().unwrap(), r.uri.as_deref().unwrap().rsplit('/').next().unwrap().to_string())).collect();
+    (a, asked)
+}
+
+fn pair(l: &str, f: &str) -> (String, String) {
+    (l.to_string(), f.to_string())
+}
+
+/// Same language and format, one clear and one encrypted: the encrypted one. The 6-channel
+/// track (another format) is not taken, and only the tie is checked for encryption.
+#[test]
+fn audio_same_language_and_format_takes_the_encrypted_one() {
+    let (a, asked) = audio_mix_choice("en");
+    assert_eq!(a, [pair("en", "a-en-enc.m3u8"), pair("ja", "a-ja-clear.m3u8"), pair("ko", "a-ko-enc.m3u8")]);
+    assert_eq!(asked, ["a-en-clear.m3u8", "a-en-enc.m3u8"]);
+}
+
+/// The preferred language has only a clear track: that track, first.
+#[test]
+fn audio_only_clear_in_the_language() {
+    let (a, _) = audio_mix_choice("ja");
+    assert_eq!(a[0], pair("ja", "a-ja-clear.m3u8"));
+}
+
+/// The preferred language has only an encrypted track: that track, first.
+#[test]
+fn audio_only_encrypted_in_the_language() {
+    let (a, _) = audio_mix_choice("ko");
+    assert_eq!(a[0], pair("ko", "a-ko-enc.m3u8"));
+}

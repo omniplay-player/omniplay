@@ -20,8 +20,16 @@
 //! printable ASCII is accepted. An escape sequence, another control character or a non-ASCII
 //! character (an input method, for example) stops the login before anything is sent
 //! (`DisneyError::InputRejected`); the message has no input character, count or position.
-//! Ctrl-C cancels (`DisneyError::Cancelled`, exit code 130).
+//! Ctrl-C cancels (`DisneyError::Cancelled`; the command exits with `CANCEL_EXIT`, 130). When the
+//! terminal echo cannot be turned off (`tcgetattr` fails), the input is not read.
 //! 4. The tokens go to `$XDG_CONFIG_HOME/omniplay/disney/login.json` (directory 0700, file 0600).
+//!
+//! Login from the browser (`omniplay login disney --from-browser`, D1-LOGIN-BROWSER, REQ-DSN-032,
+//! lead decision 78): the user pastes the web SDK `refreshToken` value at a hidden prompt. The
+//! value is cleaned (`clean_refresh_token`: no spaces or paired `"` at the ends; empty or JSON is
+//! refused before any request), then `refreshToken` is sent once with the same request as
+//! `Api::refresh`. Only an `Account` token is saved; a `Device` token or none means the browser was
+//! not logged in. The login data file changes only on success.
 //!
 //! Refresh (research 1.2): before the access token expires, `refreshToken` (API key) returns new
 //! tokens; the login data file is overwritten each time. A refresh refused with an HTTP 4xx
@@ -68,6 +76,13 @@ pub const IME_HINT: &str = "輸入密碼前，請先關閉輸入法（切到英�
 pub const INPUT_REJECTED_MSG: &str = "輸入中有特殊按鍵或非英數字元（可能是輸入法），已停止，沒有送出。關閉輸入法後，用打字重新輸入。";
 /// Refresh the access token this many seconds before it expires.
 pub const REFRESH_MARGIN: u64 = 60;
+/// `tcgetattr` failed: the input is not read (PR #165 review 1).
+pub const NO_ECHO_OFF_MSG: &str = "無法關閉終端機的回顯，已停止";
+/// `--from-browser` messages. None has an input character.
+pub const TOKEN_EMPTY_MSG: &str = "Disney+: 沒有輸入 refresh token，沒有送出。";
+pub const TOKEN_JSON_MSG: &str = "Disney+: 只貼 refreshToken 的值，不要貼整個 JSON。沒有送出。";
+pub const TOKEN_REFUSED_MSG: &str = "Disney+: 換新 token 失敗，登入資料沒有改變";
+pub const BROWSER_NOT_LOGGED_IN_MSG: &str = "瀏覽器還沒有登入（token 不是帳號的）。在網頁版登入後，再複製 1 次 refreshToken。登入資料沒有改變。";
 /// Login data file name in the Disney+ directory.
 pub const LOGIN_FILE: &str = "login.json";
 /// Largest response body read (the login page is about 7 MB).
@@ -130,6 +145,8 @@ pub enum DisneyError {
     InputRejected,
     /// Ctrl-C during hidden input. Nothing was sent.
     Cancelled,
+    /// `--from-browser`: the refreshed token is not an `Account` token (`Device` or none).
+    BrowserNotLoggedIn,
 }
 
 impl fmt::Display for DisneyError {
@@ -145,6 +162,7 @@ impl fmt::Display for DisneyError {
             DisneyError::Unavailable => f.write_str("服務暫時無法使用。請稍後再試。"),
             DisneyError::InputRejected => f.write_str(INPUT_REJECTED_MSG),
             DisneyError::Cancelled => f.write_str("已取消，沒有送出。"),
+            DisneyError::BrowserNotLoggedIn => f.write_str(BROWSER_NOT_LOGGED_IN_MSG),
         }
     }
 }
@@ -595,10 +613,24 @@ impl<'a> Api<'a> {
     /// `refreshToken` with the API key. A refusal (`refresh_error`) is `LoginExpired`; a 5xx
     /// status, another GraphQL error or a network failure is `Unavailable`.
     pub fn refresh(&self, refresh: &Secret) -> Result<Tokens> {
-        let v = self
-            .gql(&self.ep.refresh, self.api_key(), "refreshToken", Q_REFRESH, json!({"input": {"refreshToken": refresh.expose()}}))
-            .map_err(refresh_error)?;
+        let v = self.refresh_response(refresh).map_err(refresh_error)?;
         self.account_tokens(&v, "refreshToken").map_err(|_| DisneyError::LoginExpired.into())
+    }
+
+    /// The `refreshToken` request of `refresh`: endpoint, API key, headers and variables.
+    fn refresh_response(&self, refresh: &Secret) -> Result<Value> {
+        self.gql(&self.ep.refresh, self.api_key(), "refreshToken", Q_REFRESH, json!({"input": {"refreshToken": refresh.expose()}}))
+    }
+
+    /// `--from-browser`: the `refresh` request with the browser's refresh token. A failure keeps
+    /// the service's cause (operation and HTTP status or error code). The new token must be an
+    /// `Account` token; `Device` or none is `BrowserNotLoggedIn` (triage 8.3).
+    pub fn refresh_from_browser(&self, refresh: &Secret) -> Result<Tokens> {
+        let v = self.refresh_response(refresh).context(TOKEN_REFUSED_MSG)?;
+        if v.pointer("/extensions/sdk/token/accessTokenType").and_then(Value::as_str) != Some("Account") {
+            return Err(DisneyError::BrowserNotLoggedIn.into());
+        }
+        self.account_tokens(&v, "refreshToken").context(TOKEN_REFUSED_MSG)
     }
 
     /// Account query on the GraphQL endpoint.
@@ -791,17 +823,20 @@ impl Prompt for TermPrompt {
     }
 }
 
-/// `omniplay login disney`. Ctrl-C at the hidden input exits with `CANCEL_EXIT` (130).
+/// `omniplay login disney`. Ctrl-C at the hidden input returns `DisneyError::Cancelled`; the
+/// command exits with `CANCEL_EXIT` (130).
 pub fn login() -> Result<()> {
-    let http = NetHttp::new();
-    let r = login_with(&http, &mut TermPrompt, &login_file(), unix_now);
-    if let Err(e) = &r
-        && e.downcast_ref::<DisneyError>() == Some(&DisneyError::Cancelled)
-    {
-        eprintln!("{e}");
-        std::process::exit(CANCEL_EXIT);
-    }
-    r
+    login_with(&NetHttp::new(), &mut TermPrompt, &login_file(), unix_now)
+}
+
+/// `omniplay login disney --from-browser` (REQ-DSN-032). Ctrl-C: as `login`.
+pub fn login_from_browser() -> Result<()> {
+    login_from_browser_with(&NetHttp::new(), &mut TermPrompt, &login_file(), unix_now)
+}
+
+/// True when `e` (or its cause chain) is `DisneyError::Cancelled`.
+pub fn is_cancelled(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.downcast_ref::<DisneyError>() == Some(&DisneyError::Cancelled))
 }
 
 /// Read one hidden line from `r` (DEF-DSN-LOGIN2). Accepted: printable ASCII, Enter (CR or LF)
@@ -867,15 +902,21 @@ pub fn read_hidden(r: &mut dyn std::io::Read) -> Result<Secret> {
 /// output processing stays on). The terminal settings come back on every return, and input left
 /// after a rejected or cancelled line is dropped. Without a terminal, read stdin as it is.
 fn tty_hidden() -> Result<Secret> {
-    use std::os::fd::AsRawFd;
     let Ok(mut tty) = std::fs::File::open("/dev/tty") else {
         return read_hidden(&mut std::io::stdin().lock());
     };
+    hidden_on_terminal(&mut tty)
+}
+
+/// `read_hidden` on `tty` in raw mode. When `tcgetattr` fails, stop without reading
+/// (`NO_ECHO_OFF_MSG`): input with echo on would show the value (PR #165 review 1).
+fn hidden_on_terminal(tty: &mut std::fs::File) -> Result<Secret> {
+    use std::os::fd::AsRawFd;
     let fd = tty.as_raw_fd();
     // SAFETY: `termios` is plain data; `tcgetattr` fills it for a valid open descriptor.
     let mut old: libc::termios = unsafe { std::mem::zeroed() };
     if unsafe { libc::tcgetattr(fd, &mut old) } != 0 {
-        return read_hidden(&mut tty);
+        bail!(NO_ECHO_OFF_MSG);
     }
     struct Restore(i32, libc::termios);
     impl Drop for Restore {
@@ -894,7 +935,7 @@ fn tty_hidden() -> Result<Secret> {
         bail!("Disney+: cannot set the terminal for hidden input");
     }
     let guard = Restore(fd, old);
-    let r = read_hidden(&mut tty);
+    let r = read_hidden(tty);
     if r.is_err() {
         // SAFETY: valid descriptor.
         unsafe { libc::tcflush(fd, libc::TCIFLUSH) };
@@ -947,6 +988,36 @@ pub fn login_api(api: &Api, p: &mut dyn Prompt, email: &str, path: &Path) -> Res
     Ok(())
 }
 
+/// `--from-browser` input: spaces and one pair of `"` at the ends removed (a value copied from
+/// the Application tab can have quotes). Empty or starting with `{` (the whole JSON): refused,
+/// nothing is sent (triage 8.5).
+pub fn clean_refresh_token(input: &Secret) -> Result<Secret> {
+    let mut t = input.expose().trim();
+    if t.len() >= 2 && t.starts_with('"') && t.ends_with('"') {
+        t = t[1..t.len() - 1].trim();
+    }
+    if t.is_empty() {
+        bail!(TOKEN_EMPTY_MSG);
+    }
+    if t.starts_with('{') {
+        bail!(TOKEN_JSON_MSG);
+    }
+    Ok(Secret::new(t))
+}
+
+/// The `--from-browser` flow with a given transport, prompt, file and clock: hidden input,
+/// `clean_refresh_token`, then the login page, the SDK configuration and 1 `refreshToken`. The
+/// login data file is written only for an `Account` token.
+pub fn login_from_browser_with(http: &dyn Http, p: &mut dyn Prompt, path: &Path, now: fn() -> u64) -> Result<()> {
+    p.info("Disney+ login from the browser. Paste the refreshToken value. Input is hidden.");
+    let refresh = clean_refresh_token(&p.hidden("Refresh token: ")?)?;
+    let api = Api::connect_with_clock(http, now)?;
+    let tokens = api.refresh_from_browser(&refresh)?;
+    save_tokens(path, &tokens)?;
+    p.info(&format!("OK: logged in. Login data saved to {} (mode 600).", path.display()));
+    Ok(())
+}
+
 // ---------------------------------------------------------------- tests
 
 #[cfg(test)]
@@ -969,8 +1040,9 @@ mod tests {
     const DEV_TOKEN2: &str = "FAKE-DEVICE-TOKEN-88";
     const DEV_TOKEN3: &str = "FAKE-DEVICE-TOKEN-99";
     const EMAIL: &str = "fake-user-5d1@example.com";
+    const BROWSER_REFRESH: &str = "FAKE-BROWSER-REFRESH-12";
     const NOW: u64 = 1_800_000_000;
-    const SECRETS: &[&str] = &[API_KEY, DEV_TOKEN, ACCESS, REFRESH, ACCESS2, REFRESH2, PASSWORD, GRANT, DEV_TOKEN2, DEV_TOKEN3, EMAIL];
+    const SECRETS: &[&str] = &[API_KEY, DEV_TOKEN, ACCESS, REFRESH, ACCESS2, REFRESH2, PASSWORD, GRANT, DEV_TOKEN2, DEV_TOKEN3, EMAIL, BROWSER_REFRESH];
 
     fn now() -> u64 {
         NOW
@@ -1022,6 +1094,7 @@ mod tests {
         yp: String,
         identity_op: String,
         platform_id: String,
+        cookie: Option<String>,
     }
 
     /// Fake transport: GETs answer the page and the config; POSTs answer from a script keyed by
@@ -1056,6 +1129,7 @@ mod tests {
                 yp: req.header("X-Request-Yp-Id").unwrap_or("").into(),
                 identity_op: req.header("X-Disney-Identity-Operation").unwrap_or("").into(),
                 platform_id: req.header("X-BAMSDK-Platform-Id").unwrap_or("").into(),
+                cookie: req.header("Cookie").map(str::to_string),
             });
             if req.method == "GET" {
                 let body = if req.url == LOGIN_PAGE { login_page() } else { config() };
@@ -1693,6 +1767,162 @@ mod tests {
         let dev = Api::device_input().to_string();
         assert!(dev.contains(r#""deviceFamily":"browser""#) && dev.contains(r#""operatingSystem":"Linux""#));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    // ------------------------------------------------ --from-browser (D1-LOGIN-BROWSER)
+
+    fn refresh_ok(access: &str, refresh: &str, kind: Option<&str>) -> Value {
+        let mut t = json!({"accessToken": access, "refreshToken": refresh, "expiresIn": 14400});
+        if let Some(k) = kind {
+            t["accessTokenType"] = json!(k);
+        }
+        json!({"data": {"refreshToken": {"activeSession": {"sessionId": "s"}}}, "extensions": {"sdk": {"token": t}}})
+    }
+
+    /// Run the `--from-browser` flow with `input` at the hidden prompt. Returns the result, the
+    /// fake transport and every visible text (prompt messages, the error in both formats).
+    fn from_browser(input: &str, script: Vec<(&'static str, u16, Value)>, path: &Path) -> (Result<()>, Fake, Vec<String>) {
+        let http = Fake::new(script);
+        let mut p = Script::new(EMAIL, &[input]);
+        let r = login_from_browser_with(&http, &mut p, path, now);
+        let mut out = p.out;
+        if let Err(e) = &r {
+            out.push(format!("{e:#}"));
+            out.push(format!("{e:?}"));
+        }
+        assert_no_secret(&out);
+        (r, http, out)
+    }
+
+    /// REQ-DSN-032 (1): an `Account` token is saved (file 0600, directory 0700); 1 `refreshToken`
+    /// with the API key, the pasted value, no `Cookie`, a Linux Chrome UA.
+    #[test]
+    fn from_browser_saves_the_account_token() {
+        let dir = tmp();
+        let path = dir.join("disney").join(LOGIN_FILE);
+        let (r, http, out) = from_browser(BROWSER_REFRESH, vec![("refreshToken", 200, refresh_ok(ACCESS, REFRESH, Some("Account")))], &path);
+        r.unwrap();
+        assert_eq!(http.ops(), ["", "", "refreshToken"]);
+        let seen = http.seen.borrow();
+        let req = &seen[2];
+        assert_eq!(req.auth, format!("Bearer {API_KEY}"));
+        assert_eq!(req.identity_op, "refreshToken");
+        let body: Value = serde_json::from_str(&req.body).unwrap();
+        assert_eq!(body.pointer("/variables/input/refreshToken").and_then(Value::as_str), Some(BROWSER_REFRESH));
+        for r in seen.iter() {
+            assert_eq!(r.cookie, None);
+            assert!(r.ua.contains("X11; Linux x86_64") && r.ua.contains("Chrome/") && !r.ua.contains("Android"), "{}", r.ua);
+        }
+        let t = load_tokens(&path).unwrap();
+        assert_eq!((t.access.expose(), t.refresh.expose(), t.expires_at), (ACCESS, REFRESH, NOW + 14400));
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(mode(path.parent().unwrap()), 0o700);
+        assert!(out.last().unwrap().starts_with("OK: logged in"));
+        assert!(out.contains(&"Refresh token: ".to_string()));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// REQ-DSN-032 (2): `refreshToken` refused: no file, or the file as it was (content and
+    /// modification time); the message names the cause.
+    #[test]
+    fn from_browser_refresh_error_keeps_the_file() {
+        let refused = || vec![("refreshToken", 200, json!({"errors": [{"message": "x", "extensions": {"code": "idp.error.refresh-token.invalid"}}]}))];
+        let dir = tmp();
+        let path = dir.join("disney").join(LOGIN_FILE);
+        let (r, _, out) = from_browser(BROWSER_REFRESH, refused(), &path);
+        let e = r.unwrap_err();
+        assert_eq!(format!("{e:#}"), format!("{TOKEN_REFUSED_MSG}: Disney+ refreshToken: error idp.error.refresh-token.invalid"));
+        assert!(!path.exists() && !dir.exists());
+        assert!(!out.iter().any(|m| m.starts_with("OK")));
+
+        // An existing login stays as it was.
+        let (_, path) = session_file(ACCESS, REFRESH, NOW + 3600);
+        let before = (std::fs::read(&path).unwrap(), std::fs::metadata(&path).unwrap().modified().unwrap());
+        std::thread::sleep(Duration::from_millis(20));
+        for script in [refused(), vec![("refreshToken", 400, json!({}))], vec![("refreshToken", 503, json!({}))]] {
+            let (r, _, _) = from_browser(BROWSER_REFRESH, script, &path);
+            let msg = format!("{:#}", r.unwrap_err());
+            assert!(msg.starts_with(TOKEN_REFUSED_MSG) && msg.contains("refreshToken"), "{msg}");
+            assert_eq!((std::fs::read(&path).unwrap(), std::fs::metadata(&path).unwrap().modified().unwrap()), before);
+        }
+        // HTTP status in the message.
+        let (r, _, _) = from_browser(BROWSER_REFRESH, vec![("refreshToken", 400, json!({}))], &path);
+        assert!(format!("{:#}", r.unwrap_err()).ends_with("Disney+ refreshToken: HTTP 400"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Lead decision 4: a `Device` token or no token type means the browser was not logged in:
+    /// nothing saved.
+    #[test]
+    fn from_browser_device_token_is_not_saved() {
+        let dir = tmp();
+        let path = dir.join("disney").join(LOGIN_FILE);
+        for kind in [Some("Device"), None] {
+            let (r, _, out) = from_browser(BROWSER_REFRESH, vec![("refreshToken", 200, refresh_ok(ACCESS, REFRESH, kind))], &path);
+            let e = r.unwrap_err();
+            assert_eq!(e.downcast_ref::<DisneyError>(), Some(&DisneyError::BrowserNotLoggedIn));
+            assert_eq!(format!("{e:#}"), BROWSER_NOT_LOGGED_IN_MSG);
+            assert!(!path.exists());
+            assert!(!out.iter().any(|m| m.starts_with("OK")));
+        }
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// Triage 8.5: empty and JSON input send nothing; spaces and paired quotes are removed.
+    #[test]
+    fn from_browser_input_cleaning() {
+        let dir = tmp();
+        let path = dir.join("disney").join(LOGIN_FILE);
+        for (input, msg) in [
+            ("", TOKEN_EMPTY_MSG),
+            ("   \t ", TOKEN_EMPTY_MSG),
+            ("\"\"", TOKEN_EMPTY_MSG),
+            (&format!(r#"{{"context":{{"refreshToken":"{BROWSER_REFRESH}"}}}}"#) as &str, TOKEN_JSON_MSG),
+            (&format!(r#"  "{{"refreshToken":"{BROWSER_REFRESH}"}}" "#), TOKEN_JSON_MSG),
+        ] {
+            let (r, http, _) = from_browser(input, vec![], &path);
+            assert_eq!(format!("{:#}", r.unwrap_err()), msg);
+            assert!(http.seen.borrow().is_empty(), "a request was sent");
+            assert!(!path.exists());
+        }
+        for input in [format!("\"{BROWSER_REFRESH}\""), format!("  \"{BROWSER_REFRESH}\" \n"), format!(" {BROWSER_REFRESH} ")] {
+            let (r, http, _) = from_browser(&input, vec![("refreshToken", 200, refresh_ok(ACCESS, REFRESH, Some("Account")))], &path);
+            r.unwrap();
+            let body: Value = serde_json::from_str(&http.seen.borrow()[2].body).unwrap();
+            assert_eq!(body.pointer("/variables/input/refreshToken").and_then(Value::as_str), Some(BROWSER_REFRESH));
+        }
+        // A quote at one end only is not a pair: kept.
+        assert_eq!(clean_refresh_token(&Secret::new("\"ab")).unwrap().expose(), "\"ab");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// PR #165 review 1: `tcgetattr` fails (not a terminal): stop, nothing read.
+    #[test]
+    fn no_echo_control_reads_nothing() {
+        use std::io::Seek;
+        let dir = tmp();
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("not-a-tty");
+        std::fs::write(&f, "typed\r").unwrap();
+        let mut file = std::fs::File::open(&f).unwrap();
+        let e = hidden_on_terminal(&mut file).unwrap_err();
+        assert_eq!(format!("{e:#}"), NO_ECHO_OFF_MSG);
+        assert_eq!(file.stream_position().unwrap(), 0);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// PR #165 review 2: the library returns `Cancelled` and never ends the process.
+    #[test]
+    fn cancel_is_an_error_not_an_exit() {
+        let src = include_str!("disney_auth.rs");
+        assert!(!src.contains(concat!("process::", "exit")));
+        let http = Fake::new(vec![]);
+        let mut p = Keys::new(&[b"abc\x03"]);
+        let e = login_from_browser_with(&http, &mut p, &tmp().join(LOGIN_FILE), now).unwrap_err();
+        assert!(is_cancelled(&e));
+        assert!(is_cancelled(&e.context("outer")));
+        assert!(http.seen.borrow().is_empty());
+        assert!(!is_cancelled(&anyhow!(DisneyError::InputRejected)));
     }
 
     #[test]

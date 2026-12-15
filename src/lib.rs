@@ -8,6 +8,7 @@ pub mod catalog;
 pub mod catalog_gql;
 pub mod cdm;
 pub mod disney_auth;
+pub mod disney_catalog;
 pub mod disney_play;
 pub mod engine;
 pub mod events;

@@ -1,0 +1,18 @@
+# Disney+ 目錄的假回應（D1-CATALOG）
+
+這些檔案是手寫的假回應，給 `src/disney_catalog.rs` 的單元測試用。
+
+- 結構依 `docs/disney/research.md` 第 6.2 節的回應路徑。
+- 片名、id、圖片 id 都是假值。
+- 沒有真實回應，沒有 token，沒有帳號資料。
+
+| 檔案 | 對應的請求 |
+|---|---|
+| `deeplink_home.json` | `getDeeplink`（`refId=home`） |
+| `page_home.json` | `getPage`（首頁） |
+| `set_trending_0.json`、`set_trending_3.json` | `getSet`（`offset` 0 與 3） |
+| `set_continue_watching.json`、`set_empty.json` | `getSet`（繼續觀看） |
+| `page_movie.json`、`page_series.json` | `getPage`（`entity-<id>`） |
+| `season_1_0.json`、`season_1_3.json`、`season_2_0.json` | `getSeason`（`offset` 0 與 3） |
+| `search.json`、`search_empty.json` | `search` |
+| `error.json` | 有 `errors` 的回應 |

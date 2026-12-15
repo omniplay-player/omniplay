@@ -19,6 +19,9 @@
 //!   switches. The tokens belong to the profile: after a switch, the login data file has the new
 //!   profile's tokens (`LoginToken`), and every later request (catalog, playback, license) uses
 //!   them. Log lines name a profile only as "profile #n" (REQ-PRF-017).
+//! - `kidsModeEnabled` and `impliedMaturityRating` of the URLs are those of the profile of the
+//!   token (TD-DSN-KIDS): from the `EntitledGraphMeQuery` of `profiles`, else one lookup before
+//!   the first catalog request, and again after each switch.
 
 use crate::catalog::{self, CatalogError, Details, Episode, Home, Image, Kind, Page, Row, RowId, RowOutcome, Season, TitleRef};
 use crate::disney_auth::{self, DisneyError};
@@ -64,8 +67,28 @@ const CODE_CHARS: usize = 60;
 pub const PAGE_TTL: Duration = Duration::from_secs(30);
 
 /// The account query of the profile list (research 8.2). [不確定] the web client's query text
-/// (research T1): the operation and field names are those of research 8.2.
-pub const Q_PROFILES: &str = "query EntitledGraphMeQuery { me { account { activeProfile { id } profiles { id name attributes { kidsModeEnabled parentalControls { isPinProtected } } } } } }";
+/// (research T1): the operation and field names are those of research 8.2. The same response
+/// gives the catalog values of the profile of the token (TD-DSN-KIDS, research 6.2): the active
+/// profile's `kidsModeEnabled`, and `activeSession.preferredMaturityRating.impliedMaturityRating`.
+/// [不確定] `activeSession` as a field of `me` (as `disney_play::Q_ENTITLEMENTS`) and the names
+/// under it are research 6.2's reading of the reference implementation; qa checks them.
+pub const Q_PROFILES: &str = "query EntitledGraphMeQuery { me { account { activeProfile { id } profiles { id name attributes { kidsModeEnabled parentalControls { isPinProtected } } } } activeSession { preferredMaturityRating { impliedMaturityRating } } } }";
+
+/// The `Session` values of the profile of the token in an `EntitledGraphMeQuery` response
+/// (research 6.2): the `kidsModeEnabled` of the profile `active`, and the implied maturity
+/// rating of the active session. `None`: not in the response.
+fn profile_values(v: &Value, active: Option<&str>) -> (Option<bool>, Option<u32>) {
+    let kids = active.and_then(|id| {
+        v.pointer("/data/me/account/profiles")
+            .and_then(Value::as_array)?
+            .iter()
+            .find(|p| str_at(p, "/id") == Some(id))?
+            .pointer("/attributes/kidsModeEnabled")?
+            .as_bool()
+    });
+    let maturity = v.pointer("/data/me/activeSession/preferredMaturityRating/impliedMaturityRating").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
+    (kids, maturity)
+}
 
 /// The login of the account: the access token for each request, and the account calls of the
 /// profiles. `LoginToken` implements it (the login data file, refreshed when expired).
@@ -197,11 +220,20 @@ fn parse_profiles(v: &Value) -> Res<(Vec<Profile>, Option<String>)> {
     Ok((list, active))
 }
 
-/// The profile ids of the last list (for "profile #n" in log lines) and the profile of the token.
+/// The profile ids of the last list (for "profile #n" in log lines), the profile of the token,
+/// and the URL template values (`Session`).
 #[derive(Default)]
 struct ProfileState {
     ids: Vec<String>,
     active: Option<String>,
+    session: Session,
+    /// `session.kids_mode` and `session.implied_maturity_rating` are those of the profile of the
+    /// token (or its defaults after a lookup). False at the start and after a switch: the next
+    /// catalog request looks them up first (`DisneyCatalog::session`).
+    known: bool,
+    /// Switches (and failed switches) so far. A lookup started before a switch does not store
+    /// the old profile's values.
+    switches: u64,
 }
 
 /// Account values for the URL templates (research 6.2). `None`: the default.
@@ -209,9 +241,11 @@ struct ProfileState {
 pub struct Session {
     /// `activeSession.portabilityLocation.countryCode`, else `location.countryCode`.
     pub region: Option<String>,
-    /// `activeSession.preferredMaturityRating.impliedMaturityRating`.
+    /// `activeSession.preferredMaturityRating.impliedMaturityRating` of the profile of the token
+    /// (TD-DSN-KIDS). The catalog sets it from the `EntitledGraphMeQuery` response; the value
+    /// given to `DisneyCatalog::new` is not used.
     pub implied_maturity_rating: Option<u32>,
-    /// The profile's `kidsModeEnabled`.
+    /// The `kidsModeEnabled` of the profile of the token, set as `implied_maturity_rating`.
     pub kids_mode: Option<bool>,
     /// The profile's `appLanguage`.
     pub app_language: Option<String>,
@@ -282,7 +316,6 @@ type Log = Arc<dyn Fn(&str) + Send + Sync>;
 
 pub struct DisneyCatalog {
     endpoints: HashMap<String, String>,
-    session: Session,
     token: Box<dyn AccessToken>,
     http: Box<dyn Http>,
     log: Log,
@@ -292,6 +325,8 @@ pub struct DisneyCatalog {
     /// caller of the same entity waits and takes the kept page.
     pages: Mutex<HashMap<String, (Instant, Value)>>,
     profiles: Mutex<ProfileState>,
+    /// Held during a lookup of the profile values, so parallel first requests send one query.
+    lookup: Mutex<()>,
 }
 
 impl DisneyCatalog {
@@ -302,14 +337,15 @@ impl DisneyCatalog {
     }
 
     fn with_parts(endpoints: HashMap<String, String>, session: Session, token: Box<dyn AccessToken>, http: Box<dyn Http>, log: Log, retry: Vec<Duration>) -> Self {
-        DisneyCatalog { endpoints, session, token, http, log, retry, generation: AtomicU64::new(0), pages: Mutex::new(HashMap::new()), profiles: Mutex::default() }
+        let profiles = Mutex::new(ProfileState { session, ..ProfileState::default() });
+        DisneyCatalog { endpoints, token, http, log, retry, generation: AtomicU64::new(0), pages: Mutex::new(HashMap::new()), profiles, lookup: Mutex::new(()) }
     }
 
     /// The URL of endpoint `name`: template parameters `{x}` from the session and `args`, then
     /// `query` appended. A parameter without a value is an error (the URL would be wrong).
     fn url(&self, name: &str, args: &[(&str, &str)], query: &[(&str, String)]) -> Res<String> {
         let href = self.endpoints.get(name).ok_or_else(|| CatalogError::Api(format!("{name}: endpoint not configured")))?;
-        let s = &self.session;
+        let s = &self.session();
         let maturity = s.implied_maturity_rating.unwrap_or(DEFAULT_MATURITY).to_string();
         let fixed = [
             ("version", EXPLORE_VERSION),
@@ -363,13 +399,77 @@ impl DisneyCatalog {
         }
     }
 
-    /// Drop all cached catalog data of the profile before a switch (lead decision 3): the entity
-    /// pages, and the generation of the rows. A page request running now holds the `pages` lock,
-    /// so its page is stored before this and dropped here; a request after this reads the token
-    /// of the new profile.
+    /// Drop all cached catalog data of the profile after a switch (lead decision 3): the entity
+    /// pages, the generation of the rows, and the profile values of the `Session` (TD-DSN-KIDS
+    /// decision 3): the next catalog request looks them up with the new token, and uses the
+    /// defaults when that fails, never the old profile's values. A page request running now
+    /// holds the `pages` lock, so its page is stored before this and dropped here; a request
+    /// after this reads the token of the new profile.
     fn clear_profile_data(&self) {
+        {
+            let mut st = self.profile_state();
+            st.switches += 1;
+            st.known = false;
+            st.session.kids_mode = None;
+            st.session.implied_maturity_rating = None;
+        }
+        self.clear_pages();
+    }
+
+    fn clear_pages(&self) {
         self.generation.fetch_add(1, Ordering::Relaxed);
         self.pages.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
+    /// The URL template values. The profile values come from the last `EntitledGraphMeQuery` of
+    /// the token (`profiles`, or the lookup here). Not known yet (start, after a switch): one
+    /// lookup first (TD-DSN-KIDS decision 2). A failed lookup gives the defaults and is not
+    /// sent again until the next switch or profile list (decision 4).
+    fn session(&self) -> Session {
+        let _g = self.lookup.lock().unwrap_or_else(|e| e.into_inner());
+        let switches = {
+            let st = self.profile_state();
+            if st.known {
+                return st.session.clone();
+            }
+            st.switches
+        };
+        match self.token.account_query("EntitledGraphMeQuery", Q_PROFILES) {
+            Ok(v) => {
+                let active = parse_profiles(&v).ok().and_then(|(list, active)| {
+                    let mut st = self.profile_state();
+                    if st.switches == switches {
+                        st.ids = list.iter().map(|p| p.id.clone()).collect();
+                        st.active.clone_from(&active);
+                    }
+                    active
+                });
+                self.store_values(Some(&v), active.as_deref(), switches)
+            }
+            Err(e) => {
+                (self.log)(&format!("[disney] session lookup: {e}"));
+                self.store_values(None, None, switches)
+            }
+        }
+    }
+
+    /// Store the profile values of `v` (an `EntitledGraphMeQuery` response of the token; `None`:
+    /// no response) unless a switch came after `switches`. A value not in the response is the
+    /// default, with one log line. Returns the session to use now.
+    fn store_values(&self, v: Option<&Value>, active: Option<&str>, switches: u64) -> Session {
+        let (kids, maturity) = v.map_or((None, None), |v| profile_values(v, active));
+        for (name, got) in [("kidsModeEnabled", kids.is_some()), ("impliedMaturityRating", maturity.is_some())] {
+            if !got {
+                (self.log)(&format!("service=disney session default: {name}"));
+            }
+        }
+        let mut st = self.profile_state();
+        if st.switches == switches {
+            st.session.kids_mode = kids;
+            st.session.implied_maturity_rating = maturity;
+            st.known = true;
+        }
+        st.session.clone()
     }
 
     fn profile_state(&self) -> std::sync::MutexGuard<'_, ProfileState> {
@@ -526,11 +626,16 @@ impl Source for DisneyCatalog {
 
     /// `EntitledGraphMeQuery` (research 8.2): `me.account.profiles` in the service's order.
     fn profiles(&self) -> Result<Vec<Profile>, ProfileError> {
+        let switches = self.profile_state().switches;
         let v = self.token.account_query("EntitledGraphMeQuery", Q_PROFILES)?;
         let (list, active) = parse_profiles(&v)?;
-        let mut st = self.profile_state();
-        st.ids = list.iter().map(|p| p.id.clone()).collect();
-        st.active = active;
+        {
+            let mut st = self.profile_state();
+            st.ids = list.iter().map(|p| p.id.clone()).collect();
+            st.active.clone_from(&active);
+        }
+        // The same response updates the `Session` (TD-DSN-KIDS decision 4: no other request).
+        self.store_values(Some(&v), active.as_deref(), switches);
         Ok(list)
     }
 
@@ -546,7 +651,8 @@ impl Source for DisneyCatalog {
         let n = self.profile_no(id);
         if self.profile_state().active.as_deref() == Some(id) {
             drop(pin);
-            self.clear_profile_data();
+            // The profile values stay: they are those of this profile (decision 4).
+            self.clear_pages();
             (self.log)(&format!("[disney] profile {n}: already current, no request"));
             return Ok(());
         }
@@ -1098,11 +1204,22 @@ mod tests {
         t.cat.search("x", 0).unwrap();
         let u = t.last_url();
         assert!(u.contains("apiVersion=5.1&region=US&impliedMaturityRating=1850&kidsModeEnabled=false&appLanguage=en-US&partner=disney"), "{u}");
-        let s = Session { region: Some("TW".into()), implied_maturity_rating: Some(1450), kids_mode: Some(true), app_language: Some("zh-Hant".into()) };
-        let t = make(fixtures, s, Ok(TOKEN.into()));
-        t.cat.search("x", 0).unwrap();
-        let u = t.last_url();
-        assert!(u.contains("region=TW&impliedMaturityRating=1450&kidsModeEnabled=true&appLanguage=zh-Hant&"), "{u}");
+        // The profile values come from the account query of the token, not from `new` (TD-DSN-KIDS).
+        struct Me;
+        impl AccessToken for Me {
+            fn access_token(&self) -> Res<String> {
+                Ok(TOKEN.into())
+            }
+            fn account_query(&self, _op: &str, _query: &str) -> Res<Value> {
+                Ok(serde_json::from_str(&fixture("profile_me_kids.json")).unwrap())
+            }
+        }
+        let s = Session { region: Some("TW".into()), implied_maturity_rating: Some(1), kids_mode: Some(false), app_language: Some("zh-Hant".into()) };
+        let seen: Seen = Arc::default();
+        let c = DisneyCatalog::with_parts(endpoints(), s, Box::new(Me), Box::new(Fake { route: Box::new(fixtures), seen: seen.clone() }), Arc::new(|_| {}), vec![]);
+        c.search("x", 0).unwrap();
+        let u = seen.lock().unwrap().last().unwrap().0.clone();
+        assert!(u.contains("region=TW&impliedMaturityRating=1050&kidsModeEnabled=true&appLanguage=zh-Hant&"), "{u}");
     }
 
     #[test]
@@ -1182,7 +1299,8 @@ mod tests {
             let t = make(r, Session::default(), Ok(TOKEN.into()));
             errors.push(t.cat.home(5, 5).unwrap_err());
             errors.push(t.cat.details(&e(12)).unwrap_err());
-            logs.extend(t.logs.lock().unwrap().iter().cloned());
+            // The lookup of the profile values (not supported by `Token`) is tested apart.
+            logs.extend(t.logs.lock().unwrap().iter().filter(|l| !l.contains("session")).cloned());
         }
         assert_eq!(errors[0], CatalogError::Network);
         assert_eq!(errors[2], CatalogError::NotLoggedIn(LOGIN));
@@ -1334,6 +1452,10 @@ mod tests {
         ("EntitledGraphMeQuery", 200, fixture("profile_list.json"))
     }
 
+    fn me(name: &str) -> (&'static str, u16, String) {
+        ("EntitledGraphMeQuery", 200, fixture(name))
+    }
+
     fn switched() -> (&'static str, u16, String) {
         ("switchProfile", 200, fixture("profile_switch.json"))
     }
@@ -1381,7 +1503,7 @@ mod tests {
     /// the new access token. Without a PIN, the request has no `entryPin`.
     #[test]
     fn switch_saves_tokens_and_catalog_uses_them() {
-        let t = pfake("switch", vec![list(), switched()]);
+        let t = pfake("switch", vec![list(), switched(), me("profile_me_kids.json")]);
         t.cat.profiles().unwrap();
         t.cat.home(5, 5).unwrap();
         assert_eq!(t.cat.switch_profile(PRF[2], None), Ok(()));
@@ -1412,7 +1534,7 @@ mod tests {
     /// The cache is dropped after a switch, also when the first catalog request after it fails.
     #[test]
     fn switch_clears_cache() {
-        let t = pfake("cache", vec![switched()]);
+        let t = pfake("cache", vec![me("profile_me_adult.json"), switched(), me("profile_me_kids.json")]);
         t.cat.details(&e(12)).unwrap();
         t.cat.details(&e(12)).unwrap();
         assert_eq!(t.gets(), 1, "kept page");
@@ -1426,6 +1548,7 @@ mod tests {
         t.cat.details(&e(12)).unwrap();
         assert_eq!(t.catalog_auth().last().unwrap(), &format!("Bearer {NEW_ACCESS}"));
         assert_eq!(t.cat.home(5, 5).unwrap().generation, generation + 2, "switch and home");
+        assert_eq!(t.gql.left(), 0);
     }
 
     /// A wrong PIN: `WrongPin`; the login data file and the cache stay as they were.
@@ -1474,13 +1597,14 @@ mod tests {
     /// (the service may have switched).
     #[test]
     fn switch_without_token_fails_and_clears() {
-        let t = pfake("notoken", vec![("switchProfile", 200, fixture("profile_switch_no_token.json"))]);
+        let t = pfake("notoken", vec![me("profile_me_adult.json"), ("switchProfile", 200, fixture("profile_switch_no_token.json")), me("profile_me_adult.json")]);
         t.cat.details(&e(12)).unwrap();
         let file = std::fs::read(&t.path).unwrap();
         assert_eq!(t.cat.switch_profile(PRF[1], None), Err(ProfileError::Failed(CatalogError::Api("switchProfile: failed".into()))));
         assert_eq!(std::fs::read(&t.path).unwrap(), file);
         t.cat.details(&e(12)).unwrap();
         assert_eq!(t.gets(), 2, "page fetched again");
+        assert_eq!(t.gql.left(), 0, "profile values looked up again");
     }
 
     /// The profile of the token (the list's `activeProfile`) needs no request.
@@ -1491,6 +1615,8 @@ mod tests {
         assert_eq!(t.cat.switch_profile(PRF[0], secret(PIN)), Ok(()));
         assert_eq!(t.gql.seen.lock().unwrap().len(), 1);
         assert_eq!(t.logs.lock().unwrap().last().unwrap(), "[disney] profile #1: already current, no request");
+        t.cat.home(5, 5).unwrap();
+        assert_eq!(t.gql.seen.lock().unwrap().len(), 1, "the profile values stay (TD-DSN-KIDS decision 4)");
         assert!(t.cat.switch_profile("", None).is_err());
         let d = pfake("default", vec![]);
         struct Plain;
@@ -1541,6 +1667,109 @@ mod tests {
         assert!(text.contains("profile #2: wrong PIN") && text.contains("profile #3: switched") && text.contains("profile #?"), "{text}");
         let bad = [PIN, BAD_PIN, ACCESS1, REFRESH1, ACCESS_R, REFRESH_R, NEW_ACCESS, NEW_REFRESH, API_KEY, "FAKEPRF", "fake failure message"];
         for b in bad.iter().chain(NAMES.iter()) {
+            assert!(!text.contains(b), "{b} in:\n{text}");
+        }
+    }
+
+    // ---- profile values in the URLs (TD-DSN-KIDS)
+
+    /// The `impliedMaturityRating` and `kidsModeEnabled` of each catalog request so far.
+    fn values(t: &P) -> Vec<(String, String)> {
+        let seen = t.seen.lock().unwrap();
+        let param = |u: &str, k: &str| u.split(['?', '&']).find_map(|p| p.strip_prefix(&format!("{k}="))).unwrap().to_string();
+        seen.iter().map(|(u, _)| (param(u, "impliedMaturityRating"), param(u, "kidsModeEnabled"))).collect()
+    }
+
+    fn pair(maturity: &str, kids: &str) -> (String, String) {
+        (maturity.to_string(), kids.to_string())
+    }
+
+    fn defaults_logged(t: &P) -> Vec<String> {
+        t.logs.lock().unwrap().iter().filter(|l| l.contains("session default")).cloned().collect()
+    }
+
+    /// The profile of the token is a kids profile at the start: one account query before the
+    /// first catalog request, then `kidsModeEnabled=true` and the session's rating in every URL.
+    #[test]
+    fn kids_profile_at_connect() {
+        let t = pfake("kids-connect", vec![me("profile_me_kids.json")]);
+        t.cat.home(5, 5).unwrap();
+        t.cat.details(&e(12)).unwrap();
+        t.cat.home(5, 5).unwrap();
+        let v = values(&t);
+        assert_eq!(v.len(), 5);
+        assert!(v.iter().all(|x| *x == pair("1050", "true")), "{v:?}");
+        let bodies = t.gql.bodies("EntitledGraphMeQuery");
+        assert_eq!(bodies.len(), 1, "one lookup");
+        assert_eq!(bodies[0]["query"], Q_PROFILES);
+        assert!(defaults_logged(&t).is_empty());
+        assert_eq!(t.gql.left(), 0);
+    }
+
+    /// Adult, switch to the kids profile, switch back: the URLs follow. The list's query gives
+    /// the values (no other query); after each switch one lookup with the new token.
+    #[test]
+    fn values_follow_switches() {
+        let t = pfake("kids-switch", vec![me("profile_me_adult.json"), switched(), me("profile_me_kids.json"), switched(), me("profile_me_adult.json")]);
+        t.cat.profiles().unwrap();
+        t.cat.home(5, 5).unwrap();
+        assert_eq!(t.gql.bodies("EntitledGraphMeQuery").len(), 1, "the list's response is used");
+        assert_eq!(t.cat.switch_profile(PRF[2], None), Ok(()));
+        t.cat.home(5, 5).unwrap();
+        assert_eq!(t.cat.switch_profile(PRF[0], None), Ok(()));
+        t.cat.home(5, 5).unwrap();
+        let v = values(&t);
+        assert_eq!(v, [pair("1450", "false"), pair("1450", "false"), pair("1050", "true"), pair("1050", "true"), pair("1450", "false"), pair("1450", "false")]);
+        assert_eq!(t.gql.auth("EntitledGraphMeQuery"), [format!("Bearer {ACCESS1}"), format!("Bearer {NEW_ACCESS}"), format!("Bearer {NEW_ACCESS}")]);
+        assert!(defaults_logged(&t).is_empty());
+        assert_eq!(t.gql.left(), 0);
+    }
+
+    /// A value not in the response: the default, with one log line for that field.
+    #[test]
+    fn missing_values_are_defaults_with_a_log_line() {
+        let t = pfake("kids-nomaturity", vec![list()]);
+        t.cat.home(5, 5).unwrap();
+        t.cat.home(5, 5).unwrap();
+        assert!(values(&t).iter().all(|x| *x == pair("1850", "false")));
+        assert_eq!(defaults_logged(&t), ["service=disney session default: impliedMaturityRating"]);
+        // The profile of the token has no `kidsModeEnabled`.
+        let mut v: Value = serde_json::from_str(&fixture("profile_me_kids.json")).unwrap();
+        v["data"]["me"]["account"]["activeProfile"]["id"] = json!(PRF[3]);
+        let t = pfake("kids-noflag", vec![("EntitledGraphMeQuery", 200, v.to_string())]);
+        t.cat.home(5, 5).unwrap();
+        assert!(values(&t).iter().all(|x| *x == pair("1050", "false")));
+        assert_eq!(defaults_logged(&t), ["service=disney session default: kidsModeEnabled"]);
+    }
+
+    /// Switch from the kids profile succeeds, the lookup after it fails: the next catalog request
+    /// uses the defaults, not the kids profile's values; the failed lookup is not sent again.
+    /// No profile id, name or token in the log lines.
+    #[test]
+    fn failed_lookup_after_switch_uses_defaults() {
+        let t = pfake("kids-fail", vec![me("profile_me_kids.json"), switched(), ("EntitledGraphMeQuery", 500, String::new())]);
+        t.cat.home(5, 5).unwrap();
+        assert_eq!(t.cat.switch_profile(PRF[0], None), Ok(()));
+        t.cat.home(5, 5).unwrap();
+        t.cat.home(5, 5).unwrap();
+        let v = values(&t);
+        assert_eq!(v[..2], [pair("1050", "true"), pair("1050", "true")]);
+        assert!(v[2..].iter().all(|x| *x == pair("1850", "false")), "{v:?}");
+        assert_eq!(t.gql.left(), 0);
+        assert_eq!(t.gql.bodies("EntitledGraphMeQuery").len(), 2);
+        let logs = t.logs.lock().unwrap().clone();
+        let tail: Vec<&str> = logs.iter().map(String::as_str).skip_while(|l| !l.contains("switched")).collect();
+        assert_eq!(
+            tail,
+            [
+                "[disney] profile #1: switched",
+                "[disney] session lookup: catalog: API error: EntitledGraphMeQuery: HTTP 500",
+                "service=disney session default: kidsModeEnabled",
+                "service=disney session default: impliedMaturityRating",
+            ]
+        );
+        let text = logs.join("\n");
+        for b in PRF.iter().chain(NAMES.iter()).chain([ACCESS1, REFRESH1, NEW_ACCESS, NEW_REFRESH, API_KEY].iter()) {
             assert!(!text.contains(b), "{b} in:\n{text}");
         }
     }

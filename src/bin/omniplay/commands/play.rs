@@ -56,14 +56,14 @@ enum Target {
 
 /// Service and title id of a `play` argument: a number (a Netflix id); a Disney+ id
 /// (`disney_play::parse_id`); or an `http`/`https` URL, split per RFC 3986 by the `url` crate
-/// (no `://` in the argument: `https://` is put in front). A URL with userinfo (`user@`) is
+/// (no `<scheme>://` at the start: `https://` is put in front). A URL with userinfo (`user@`) is
 /// refused. The host (lowercase) picks the service: netflix.com or a subdomain, with
 /// `/watch/<id>` or `/title/<id>` in the path; disneyplus.com or a subdomain
 /// (`disney_play::parse_url` of scheme, host and path only). The error is the one line for the
-/// user, without the query and fragment of the argument.
+/// user, without the userinfo, query and fragment of the argument (`shown_arg`).
 fn parse_target(arg: &str) -> Result<Target, String> {
     let unknown = || {
-        let shown = arg.split(['?', '#']).next().unwrap_or("");
+        let shown = shown_arg(arg);
         format!("無法播放：不認得的網址或 id：{shown}。可用：Netflix 的 /watch/<id> 或 /title/<id> 網址或數字 id；Disney+ 的 /browse/entity-<id> 或 /play/<id> 網址，或 entity-<id>。")
     };
     let id = |s: &str| if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) { s.parse::<u64>().ok() } else { None };
@@ -73,7 +73,7 @@ fn parse_target(arg: &str) -> Result<Target, String> {
     if let Some(t) = disney_play::parse_id(arg) {
         return Ok(Target::Disney(t));
     }
-    let full = if arg.contains("://") { arg.to_string() } else { format!("https://{arg}") };
+    let full = if scheme_len(arg).is_some() { arg.to_string() } else { format!("https://{arg}") };
     let url = url::Url::parse(&full).map_err(|_| unknown())?;
     if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty() || url.password().is_some() {
         return Err(unknown());
@@ -96,6 +96,26 @@ fn parse_target(arg: &str) -> Result<Target, String> {
         return disney_play::parse_url(&format!("https://{host}{}", url.path())).map(Target::Disney).ok_or_else(unknown);
     }
     Err(unknown())
+}
+
+/// Length of `<scheme>://` at the start of `arg` (RFC 3986: a letter, then letters, digits,
+/// `+`, `-`, `.`), or None.
+fn scheme_len(arg: &str) -> Option<usize> {
+    let i = arg.find("://")?;
+    let s = &arg.as_bytes()[..i];
+    let ok = s.first().is_some_and(u8::is_ascii_alphabetic) && s.iter().all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(b));
+    ok.then_some(i + 3)
+}
+
+/// `arg` for the error line: no query and fragment (from the first `?` or `#`), and no
+/// userinfo (up to the last `@` of the authority).
+fn shown_arg(arg: &str) -> String {
+    let s = arg.split(['?', '#']).next().unwrap_or("");
+    let (scheme, rest) = s.split_at(scheme_len(s).unwrap_or(0));
+    let end = rest.find(['/', '\\']).unwrap_or(rest.len());
+    let (authority, path) = rest.split_at(end);
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    format!("{scheme}{host}{path}")
 }
 
 pub fn run(args: &[String]) -> Result<()> {
@@ -533,5 +553,24 @@ mod tests {
     fn error_without_query_and_fragment() {
         let e = parse_target("https://example.com/x?token=secret#frag").expect_err("example");
         assert!(e.contains("https://example.com/x") && !e.contains("secret") && !e.contains("frag"), "{e}");
+    }
+
+    /// The error line does not show the userinfo: only scheme, host and path.
+    #[test]
+    fn error_without_userinfo() {
+        for arg in ["https://user:pw@evil.com/x", "user:pw@evil.com/x?q=1"] {
+            let e = parse_target(arg).expect_err(arg);
+            assert!(e.contains("evil.com/x") && !e.contains("user") && !e.contains("pw"), "{arg}: {e}");
+        }
+    }
+
+    /// Only `<scheme>://` at the start counts as a scheme; `://` in the query does not.
+    #[test]
+    fn scheme_only_at_start() {
+        assert_eq!(parse_target("www.netflix.com/watch/1?r=https://x"), Ok(Target::Netflix(1)));
+        assert_eq!(scheme_len("https://x"), Some(8));
+        for arg in ["www.netflix.com/watch/1?r=https://x", "1http://x", "://x", "a b://x"] {
+            assert_eq!(scheme_len(arg), None, "{arg}");
+        }
     }
 }

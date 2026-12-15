@@ -29,3 +29,30 @@
 
 - 記錄與截圖：scratchpad 的 `pb.log`、`pb/*.log`、`pb/*.png`、`pb/regress.txt`。
 - 腳本：scratchpad 的 `pb.sh`。
+
+## v0.3.1-rc.1 實測
+
+- **版本：** v0.3.1-rc.1（`fa3da49`，DEF-PLAY-BACK 是 `5551de6`）
+- **執行檔：** `~/.local/bin/nfview-rc`（`~/.local/opt/nfplay/v0.3.1-rc.1/nfview`）
+- **日期：** 2026-12-15 17:14～19:11
+- **執行環境：** 每次都用暫時的 `HOME`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_CACHE_HOME`，經主 tree 的 `tools/headless.sh`，`NFVIEW_UI_LAYOUT=1`。只用 `--fake` 與 Sintel，沒有用 Netflix。截圖用 `NFVIEW_UI_SCRIPT` 的 `shot=`，不進 repo。
+- **結論：** PASS（REQ-BRW-024 的驗收 (1)～(5)，issue #137 的補充 1～4、6）。
+
+| 條件 | 結果 | 證據 |
+|---|---|---|
+| (1) 視窗的按鈕 | PASS | `[ui] layout` 有 `back=16,16..192,56`。截圖 `win.png`（1280x720）：左上角有深灰底的按鈕，白字「← 返回（Esc、Q）」。沒有服務名稱、logo 與品牌色 |
+| (1) 全螢幕的按鈕 | PASS | `fs.png`（1920x1080）：按鈕在左上角。`bar hidden (idle 3005ms)` 之後的 `fs-hidden.png` 沒有按鈕，也沒有控制列 |
+| (2) 按「返回」（補充 1） | PASS | `tap=104,36`：`back via=button`、`play end id=95034000 via=button license released release_ms=8`、`page=details back from play id=81034`。結束碼 0 |
+| (2) 全螢幕按「返回」（補充 2） | PASS | `bar shown (idle 0ms)`、`back via=button`、`license released release_ms=9`、`page=details back from play`。`fs-after.png` 是 1280x720，已離開全螢幕 |
+| (3) 詳細頁按 `Esc` | PASS | win、fs、A、Q 4 次都是 `page=home back` |
+| (4) `Q` | PASS | `back via=Q`、`play end ... via=Q license released release_ms=16`、`page=details back from play`、`page=home back` |
+| (4) `Esc`（補充 4 情況 A） | PASS | `back via=Esc`、`license released release_ms=9`、`page=details back from play`、`page=home back`、`quit via=Q` |
+| (4) 全螢幕 2 次 `Esc`（補充 4 情況 B） | PASS | `fullscreen=true via=F`、`fullscreen=false via=Esc`、`back via=Esc`、`license released release_ms=12`、`page=details back from play` |
+| (5) 不是嵌入時不顯示（補充 3） | PASS | `test-play 8` 的 `[ui] layout` 沒有 `back=`。截圖 `tp.png` 左上角沒有按鈕 |
+| 補充 6 regress | PASS | rc 的 `--base <v0.3.0-rc.1 的結果>`：`summary pass=16 diff=0`。2 版都是 `lowload=0`（`load_max` 4.46、7.79），依決定 79 採用 |
+| 補充 6 `cargo test` | PASS | 依 platform 的 rc log：lib 279 passed，0 failed。`browse::tests::details_back_keeps_focus_and_seasons_switch` ok |
+
+- 6 次執行的結束碼都是 0。
+- 這次沒有跑 `play --fake`。main build 已確認（見上方）。
+
+原始資料：scratchpad 的 `rc031.log`、`rc031/pb-*.log`、`rc031/pb-*.out`、`rc031/*.png`（本機，沒有 commit）。腳本是 `rc031.sh`。

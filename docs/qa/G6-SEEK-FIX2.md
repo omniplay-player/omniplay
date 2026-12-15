@@ -90,3 +90,52 @@ sa 把判定值改成 `resume_ms - (v_ttfb - v_req)`（c331d3c）。暫停中跳
 ## 原始資料
 
 - 記錄：scratchpad 的 `g6f2.log`、`g6f2/c1_1.log`、`g6f2/c1_2.log`、`g6f2/ac2_1.log`～`ac2_3.log`、`g6f2/perf_1.log`～`perf_3.log`、`g6nf/s1.log`、`g6nf/s2.log`、`rdirs/regress2.log`、`kc/kc.out`。
+
+## v0.3.1-rc.1 實測
+
+- **版本：** v0.3.1-rc.1（`fa3da49`）
+- **執行檔：** `~/.local/bin/nfview-rc`（`~/.local/opt/nfplay/v0.3.1-rc.1/nfview`，sha256 開頭 `203d4e9a7621f1e8`）。基準是 v0.3.0-rc.1 的 `nfview`。
+- **日期：** 2026-12-15 17:14～19:11
+- **執行環境：** 每次都用暫時的 `HOME`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_CACHE_HOME`。量測都經 `tools/lowload.sh --max 4` 與主 tree 的 `tools/headless.sh`。只用 Sintel。這次沒有播 Netflix。
+- **結論：** PASS（條件 1～6）。判定值是 `resume_ms - (v_ttfb - v_req)`（c331d3c），暫停中跳轉用 `frame_ms`。
+
+| 條件 | 結果 | 證據 |
+|---|---|---|
+| 1 播放中跳轉 | PASS | 2 次，各 10 筆，都是 `lowload=1`（`load_max` 3.86、3.56）。判定值最大：run1 851.6 ms（793.4），run2 986.2 ms（793.4）。20 筆都 ≤ 1000 ms |
+| 2 暫停中跳轉 | PASS | 2 次，各 4 筆。判定值最大：run1 230.3 ms（716，`lowload=0`，`load_max=4.03`），run2 181.1 ms（716，`lowload=1`）。run1 通過門檻，依決定 79 採用 |
+| 3 `lowres` 記錄 | PASS | 28 次跳轉都有 `seek lowres=on generation N`。2 次都有 `key of the low-resolution file usable`。播放中跳轉都有 `seek lowres end generation N: back to 1920x818`，切回時間 937.1～4655.3 ms。暫停中連續跳轉時，只有最後 1 次在恢復播放後切回（7713.1、7719.1 ms，含暫停時間）。沒有 `no key` |
+| 4 回歸 | PASS | rc 的 `tools/regress.sh --base <v0.3.0-rc.1 的結果>`：`summary pass=16 diff=0`。`play.p95_err_ms=0.7`、`play.dropped_pct=0.00`、`play.nonmono=0`。2 版都是 `lowload=0`（`load_max` 4.46、7.79），依決定 79 採用 |
+| 5 CPU、PSS | PASS | rc 的 `test-play` 量 60 秒 2 次：`cpu_avg` 29.9%、28.8%，`pss_avg` 246、243 MiB。上限 40%、300 MiB。2 次都是 `lowload=0`（`load_max` 5.14、4.56），`partial=0`。依決定 79 採用。main build 時超過的 PSS，這版加了 TD-PSS-VULKAN，已在門檻內 |
+| 6 build、test | PASS | 依 platform 的 rc log（`docs/releases/v0.3.1-rc.1.log`）：4 組 `test result: ok`，lib 279 passed，0 failed。`engine::tests::seek_trace_keeps_the_first_write_of_a_generation` ok |
+
+- 丟棄畫面：條件 1 是 1／1136、0／1132。條件 2 是 0。4 次都是 `cdm: nonmono=0 decode_errors=0`，結束碼 0。
+- `sync_p95_2s` 都是 0.1。
+
+判定值（條件 1）：
+
+| 目標 | run1 `resume_ms` | run1 `v_ttfb - v_req` | run1 判定值 | run2 `resume_ms` | run2 `v_ttfb - v_req` | run2 判定值 |
+|---|---|---|---|---|---|---|
+| 309.7 | 1179 | 533.1 | 645.9 | 1180 | 532.4 | 647.6 |
+| 96 | 600 | 491.6 | 108.4 | 928 | 801.9 | 126.1 |
+| 420.1 | 511 | 391.2 | 119.8 | 346 | 249.2 | 96.8 |
+| 443.7 | 928 | 385.2 | 542.8 | 887 | 351.8 | 535.2 |
+| 400 | 422 | 320.7 | 101.3 | 340 | 245.5 | 94.5 |
+| 548.9 | 965 | 466.4 | 498.6 | 1054 | 532.8 | 521.2 |
+| 460.7 | 924 | 344.9 | 579.1 | 762 | 263.9 | 498.1 |
+| 793.4 | 1341 | 489.4 | 851.6 | 1471 | 484.8 | 986.2 |
+| 716 | 929 | 609.2 | 319.8 | 808 | 540.5 | 267.5 |
+| 652.4 | 887 | 461.8 | 425.2 | 1179 | 665.0 | 514.0 |
+
+判定值（條件 2，`frame_ms`）：
+
+| 目標 | run1 `frame_ms` | run1 `v_ttfb - v_req` | run1 判定值 | run2 `frame_ms` | run2 `v_ttfb - v_req` | run2 判定值 |
+|---|---|---|---|---|---|---|
+| 300 | 502 | 414.0 | 88.0 | 627 | 502.2 | 124.8 |
+| 716 | 668 | 437.7 | 230.3 | 1169 | 987.9 | 181.1 |
+| 96 | 543 | 482.6 | 60.4 | 543 | 489.2 | 53.8 |
+| 400 | 292 | 243.1 | 48.9 | 417 | 384.6 | 32.4 |
+
+- 原本的 `resume_ms` 有 6 筆超過 1000 ms（最大 1471）。扣掉測試內容主機的回應時間後都 ≤ 1000 ms，和 main build 的結果相同。
+- 沒有驗證：Netflix 的跳轉（這次沒有申請租約）。main build 已用 Netflix 做過功能檢查，見上方。
+
+原始資料：scratchpad 的 `rc031.log`、`rc031/c1_*.log`、`rc031/ac2_*.log`、`rc031/m*-tp-new.*`、`rc031/regress-*.log`（本機，沒有 commit）。腳本是 `rc031.sh`。

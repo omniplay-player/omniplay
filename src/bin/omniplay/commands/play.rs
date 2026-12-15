@@ -60,8 +60,11 @@ enum Target {
 /// refused. The host (lowercase) picks the service: netflix.com or a subdomain, with
 /// `/watch/<id>` or `/title/<id>` in the path; disneyplus.com or a subdomain
 /// (`disney_play::parse_url` of scheme, host and path only). The error is the one line for the
-/// user, without the userinfo, query and fragment of the argument (`shown_arg`).
+/// user, without the userinfo, query and fragment of the argument (`shown_arg`). All steps use
+/// the argument as the `url` crate reads it (`url_clean`).
 fn parse_target(arg: &str) -> Result<Target, String> {
+    let arg = url_clean(arg);
+    let arg = arg.as_str();
     let unknown = || {
         let shown = shown_arg(arg);
         format!("無法播放：不認得的網址或 id：{shown}。可用：Netflix 的 /watch/<id> 或 /title/<id> 網址或數字 id；Disney+ 的 /browse/entity-<id> 或 /play/<id> 網址，或 entity-<id>。")
@@ -107,15 +110,21 @@ fn scheme_len(arg: &str) -> Option<usize> {
     ok.then_some(i + 3)
 }
 
-/// `arg` for the error line: no query and fragment (from the first `?` or `#`), and no
-/// userinfo (up to the last `@` of the authority).
+/// `arg` as the `url` crate reads it (WHATWG URL): no leading and trailing C0 control
+/// characters and spaces, and no tab, CR and LF.
+fn url_clean(arg: &str) -> String {
+    arg.trim_matches(|c: char| c <= ' ').chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect()
+}
+
+/// `arg` for the error line: no query and fragment (from the first `?` or `#`), and nothing
+/// before the last `@` but the `<scheme>://` (`<redacted>@` in its place). A string rule, so
+/// the userinfo is not shown also when the URL does not parse.
 fn shown_arg(arg: &str) -> String {
     let s = arg.split(['?', '#']).next().unwrap_or("");
-    let (scheme, rest) = s.split_at(scheme_len(s).unwrap_or(0));
-    let end = rest.find(['/', '\\']).unwrap_or(rest.len());
-    let (authority, path) = rest.split_at(end);
-    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    format!("{scheme}{host}{path}")
+    match s.rsplit_once('@') {
+        Some((_, after)) => format!("{}<redacted>@{after}", &s[..scheme_len(s).unwrap_or(0)]),
+        None => s.to_string(),
+    }
 }
 
 pub fn run(args: &[String]) -> Result<()> {
@@ -569,6 +578,29 @@ mod tests {
             let e = parse_target(arg).expect_err(arg);
             assert!(e.contains("evil.com/x") && !e.contains("user") && !e.contains("pw"), "{arg}: {e}");
         }
+    }
+
+    /// DEF-PLAY-URL-WS: the argument is cleaned as the `url` crate does (leading and trailing
+    /// spaces and C0 controls, tab, CR, LF), and the error line never shows the userinfo.
+    #[test]
+    fn cleaned_like_url_crate() {
+        let refused = [
+            " https://user:pw@evil.com/x",
+            "\thttps://user:pw@evil.com/x",
+            "https://us\ner:pw@evil.com/x",
+            "https://user:pw@[bad",
+            " https:\\\\user:pw@evil.com/x",
+            "https:user:pw@evil.com/x",
+        ];
+        for arg in refused {
+            let e = parse_target(arg).expect_err(arg);
+            assert!(!e.contains("user") && !e.contains("pw") && !e.contains('\n'), "{arg:?}: {e}");
+        }
+        for arg in ["  https://www.netflix.com/watch/123  ", "\nhttps://www.netf\tlix.com/watch/1\r\n23\u{1}"] {
+            assert_eq!(parse_target(arg), Ok(Target::Netflix(123)), "{arg:?}");
+        }
+        assert_eq!(shown_arg("https://user:pw@[bad"), "https://<redacted>@[bad");
+        assert_eq!(shown_arg("https://example.com/x?a=b@c"), "https://example.com/x");
     }
 
     /// Only `<scheme>://` at the start counts as a scheme; `://` in the query does not.

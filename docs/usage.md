@@ -230,26 +230,28 @@ gpu drivers=radeon reason=boot-vga-0x1002 vulkan=true
 token 的位置：
 
 - 來源：`https://www.disneyplus.com` 的 Local storage。
-- 鍵：`__bam_sdk_access--<clientId>_<environment>`。現在是 `__bam_sdk_access--disney-svod-3d9324fc_prod`。
-- 欄位：值是 JSON。refresh token 在 `context.refreshToken`。
-- 只複製 `context.refreshToken`。不要複製 `context.token`（access token）或整個 JSON。
+- 鍵：`DTCI-DISNEYPLUS.WEB-PROD.token`。登入後，網頁版把 token 存在這個鍵。
+- 欄位：值是 JSON。refresh token 在最上層的 `refresh_token`。
+- 只複製 `refresh_token`。不要複製 `access_token`、`id_token` 或整個 JSON。
+- 不要用開頭是 `__bam_sdk_access--` 的鍵。這個鍵可能留著已經失效的舊值。
 
 用 Console 複製（建議）：
 
 1. 在 Chrome 開 1 個無痕視窗（Ctrl+Shift+N）。
-2. 開 `https://www.disneyplus.com`，登入。等畫面到選擇設定檔或首頁。
+2. 開 `https://www.disneyplus.com`，登入。選設定檔，等畫面到首頁。
 3. 按 F12，開 DevTools。
 4. 切到「Console」分頁。
 5. 輸入下面這行，按 Enter。值直接進剪貼簿，畫面不顯示值。
 
    ```
-   copy(JSON.parse(localStorage.getItem("__bam_sdk_access--disney-svod-3d9324fc_prod")).context.refreshToken)
+   (()=>{const v=JSON.parse(localStorage.getItem("DTCI-DISNEYPLUS.WEB-PROD.token"));copy(v.refresh_token);return v.access_token_type})()
    ```
 
-   - 畫面顯示 `undefined` 是正常結果。值已經在剪貼簿。
-   - 如果顯示 `Cannot read properties of null`，表示這個鍵不存在。照「用 Application 分頁複製」的第 3 步找鍵名，再把指令中的鍵名換掉。
+   - 畫面顯示 `"Account"` 時，值已經在剪貼簿。接著做第 6 步。
+   - 畫面顯示 `"Device"` 時，網頁版還沒有登入。回到第 2 步。不要貼上。
+   - 如果顯示 `Cannot read properties of null`，表示這個鍵不存在。確認畫面已經到首頁，再執行 1 次。
    - 如果 Chrome 要求先輸入 `allow pasting`，照畫面的說明輸入。這是 Chrome 的保護機制。
-6. 在終端機執行 `omniplay login disney --from-browser`。
+6. 馬上在終端機執行 `omniplay login disney --from-browser`。複製後，不要重新整理網頁，也不要繼續使用網頁版。網頁版換新 token 時，剛複製的值會失效。
 7. 在 `Refresh token:` 提示後貼上，按 Enter。畫面不顯示輸入的內容。
 8. 確認最後一行以 `OK: logged in.` 開頭。
 9. 直接關閉無痕視窗。不要按登出。
@@ -258,10 +260,11 @@ token 的位置：
 
 1. 照上面第 1～3 步。
 2. 切到「Application」分頁。
-3. 在左邊展開「Storage」>「Local storage」，點 `https://www.disneyplus.com`。找開頭是 `__bam_sdk_access--` 的鍵。
+3. 在左邊展開「Storage」>「Local storage」，點 `https://www.disneyplus.com`。找 `DTCI-DISNEYPLUS.WEB-PROD.token` 這個鍵。
 4. 點這個鍵。下方顯示 JSON 的樹狀結構。
-5. 展開 `context`。在 `refreshToken` 的值上按右鍵，選「Copy value」。
-6. 照上面第 6～9 步。
+5. 確認 `access_token_type` 是 `Account`。是 `Device` 時，網頁版還沒有登入。回到第 1 步。
+6. 在 `refresh_token` 的值上按右鍵，選「Copy value」。
+7. 照上面第 6～9 步。
 
 程式對輸入的處理：
 
@@ -270,12 +273,13 @@ token 的位置：
 - 輸入以 `{` 開頭時，程式不送請求，印 `Disney+: 只貼 refreshToken 的值，不要貼整個 JSON。沒有送出。`。
 - 程式用 refresh token 換 1 次新的 token。成功時，程式才寫登入資料檔。檔案位置與權限和密碼登入相同。
 - 換新失敗時，登入資料檔不變。程式印 `Disney+: 換新 token 失敗，登入資料沒有改變`，後面接服務回應的 HTTP 狀態碼或錯誤碼。結束碼是 1。
+- 錯誤碼是 `token.service.invalid.grant` 時，貼上的 refresh token 已經失效。通常是複製後網頁版又換新了 1 次 token。回到網頁版，重新整理 1 次，再從第 5 步複製 1 次，馬上貼上。
 - 新的 token 不是帳號的 token 時，表示瀏覽器還沒有登入。程式不存檔，印 `瀏覽器還沒有登入（token 不是帳號的）。在網頁版登入後，再複製 1 次 refreshToken。登入資料沒有改變。`。結束碼是 1。
 - 按 Ctrl-C 取消。程式不送請求，結束碼是 130。
 
 注意：
 
-- 截圖或回報問題時，不可包含 token 的值。
+- token 的值不可截圖，也不可貼到終端機以外的地方。回報問題時，只寫訊息與錯誤碼。
 - 程式換新 token 後，瀏覽器的舊 token 可能失效。網頁版可能要重新登入。在無痕視窗登入，複製後直接關閉視窗，可以避免兩邊互相登出。
 - 不要在網頁版按登出。登出可能讓 omniplay 帶入的登入狀態也失效。
 - 之後的換新和密碼登入相同。播放器在 token 到期前自動換新。

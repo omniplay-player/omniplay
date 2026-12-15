@@ -90,7 +90,7 @@
 usage: omniplay [command]
   (no command) [--fake <dir>]  browse window, same as browse
   browse [--fake <dir>]  browse window: home, details, seasons, search (same as no command)
-  login <service>  log in (services: netflix, disney)
+  login <service> [--from-browser]  log in (services: netflix, disney; disney --from-browser: paste the web refresh token)
   play <url|id>  play a title in the window (Netflix /watch/<id> or /title/<id> URL, or a Netflix id; Disney+ /browse/entity-<id> or /play/<id> URL, or entity-<id>)
 
 開發用 (development):
@@ -189,6 +189,8 @@ gpu drivers=radeon reason=boot-vga-0x1002 vulkan=true
 
 `omniplay login disney` 不開瀏覽器。它在終端機問 email，再依服務的回應問密碼或 6 位數驗證碼。程式不從命令列參數或環境變數讀密碼。
 
+密碼登入修好前，建議先用 `omniplay login disney --from-browser`。步驟見本節的「從瀏覽器帶入登入」。
+
 1. 在終端機執行 `omniplay login disney`。
 2. 在 `Email:` 提示後輸入帳號的 email，按 Enter。
 3. 出現 `輸入密碼前，請先關閉輸入法（切到英文）。` 與 `Password:` 時，先關閉輸入法，再用打字輸入密碼，按 Enter。畫面不顯示輸入的內容。
@@ -218,6 +220,65 @@ gpu drivers=radeon reason=boot-vga-0x1002 vulkan=true
 - 按 Ctrl-C 取消登入。程式不送出密碼，印 `已取消，沒有送出。`，結束碼是 130。
 - 程式照原樣送出密碼，不去掉前後的空白。密碼前後有空白時，程式在 stderr 印 `密碼前後有空白，照原樣送出。`。
 - 登入失敗，要查原因時，設 `OMNIPLAY_DISNEY_DEBUG=1` 再登入 1 次：`OMNIPLAY_DISNEY_DEBUG=1 omniplay login disney`。程式對每個 API 請求在 stderr 印 1 行，開頭是 `[disney debug]`。這 1 行只有操作名稱、HTTP 狀態碼、錯誤碼、錯誤的欄位名稱、回應有沒有 token、token 的種類、token 有沒有更新、回應有沒有 `x-request-id`。`check` 那 1 行另外有 `operations=`，值是服務定義的操作名稱，例如 `operations=Login,OTP`。它不印 email、密碼、token、API 金鑰。可以把這幾行貼到 issue。
+
+#### 從瀏覽器帶入登入（`--from-browser`）
+
+`omniplay login disney --from-browser` 用網頁版的登入狀態登入。使用者先在 Chrome 登入網頁版，再把網頁版 SDK 的 refresh token 貼到終端機。程式只接受 refresh token，不接受 cookie。程式不從命令列參數或環境變數讀 token。
+
+密碼登入修好前，建議先用 `--from-browser`。
+
+token 的位置：
+
+- 來源：`https://www.disneyplus.com` 的 Local storage。
+- 鍵：`__bam_sdk_access--<clientId>_<environment>`。現在是 `__bam_sdk_access--disney-svod-3d9324fc_prod`。
+- 欄位：值是 JSON。refresh token 在 `context.refreshToken`。
+- 只複製 `context.refreshToken`。不要複製 `context.token`（access token）或整個 JSON。
+
+用 Console 複製（建議）：
+
+1. 在 Chrome 開 1 個無痕視窗（Ctrl+Shift+N）。
+2. 開 `https://www.disneyplus.com`，登入。等畫面到選擇設定檔或首頁。
+3. 按 F12，開 DevTools。
+4. 切到「Console」分頁。
+5. 輸入下面這行，按 Enter。值直接進剪貼簿，畫面不顯示值。
+
+   ```
+   copy(JSON.parse(localStorage.getItem("__bam_sdk_access--disney-svod-3d9324fc_prod")).context.refreshToken)
+   ```
+
+   - 畫面顯示 `undefined` 是正常結果。值已經在剪貼簿。
+   - 如果顯示 `Cannot read properties of null`，表示這個鍵不存在。照「用 Application 分頁複製」的第 3 步找鍵名，再把指令中的鍵名換掉。
+   - 如果 Chrome 要求先輸入 `allow pasting`，照畫面的說明輸入。這是 Chrome 的保護機制。
+6. 在終端機執行 `omniplay login disney --from-browser`。
+7. 在 `Refresh token:` 提示後貼上，按 Enter。畫面不顯示輸入的內容。
+8. 確認最後一行以 `OK: logged in.` 開頭。
+9. 直接關閉無痕視窗。不要按登出。
+
+用 Application 分頁複製：
+
+1. 照上面第 1～3 步。
+2. 切到「Application」分頁。
+3. 在左邊展開「Storage」>「Local storage」，點 `https://www.disneyplus.com`。找開頭是 `__bam_sdk_access--` 的鍵。
+4. 點這個鍵。下方顯示 JSON 的樹狀結構。
+5. 展開 `context`。在 `refreshToken` 的值上按右鍵，選「Copy value」。
+6. 照上面第 6～9 步。
+
+程式對輸入的處理：
+
+- 程式去掉前後的空白與成對的引號（`"`）。從 Application 分頁複製的值可能有引號。
+- 輸入是空的時，程式不送請求，印 `Disney+: 沒有輸入 refresh token，沒有送出。`。
+- 輸入以 `{` 開頭時，程式不送請求，印 `Disney+: 只貼 refreshToken 的值，不要貼整個 JSON。沒有送出。`。
+- 程式用 refresh token 換 1 次新的 token。成功時，程式才寫登入資料檔。檔案位置與權限和密碼登入相同。
+- 換新失敗時，登入資料檔不變。程式印 `Disney+: 換新 token 失敗，登入資料沒有改變`，後面接服務回應的 HTTP 狀態碼或錯誤碼。結束碼是 1。
+- 新的 token 不是帳號的 token 時，表示瀏覽器還沒有登入。程式不存檔，印 `瀏覽器還沒有登入（token 不是帳號的）。在網頁版登入後，再複製 1 次 refreshToken。登入資料沒有改變。`。結束碼是 1。
+- 按 Ctrl-C 取消。程式不送請求，結束碼是 130。
+
+注意：
+
+- 截圖或回報問題時，不可包含 token 的值。
+- 程式換新 token 後，瀏覽器的舊 token 可能失效。網頁版可能要重新登入。在無痕視窗登入，複製後直接關閉視窗，可以避免兩邊互相登出。
+- 不要在網頁版按登出。登出可能讓 omniplay 帶入的登入狀態也失效。
+- 之後的換新和密碼登入相同。播放器在 token 到期前自動換新。
 
 ## 3. 播放
 

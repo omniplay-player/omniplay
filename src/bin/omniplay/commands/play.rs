@@ -1,6 +1,14 @@
-//! play <url|id>: play a Netflix title in the window (G7-PLAY).
+//! play <url|id>: play a Netflix or Disney+ title in the window (G7-PLAY, D1-PLAY).
 //! The argument picks the service (REQ-CLI-051, `parse_target`): a Netflix `/watch/<id>` or
-//! `/title/<id>` URL, or a number (a Netflix id). Anything else: 1 line on stderr, exit code 2.
+//! `/title/<id>` URL, or a number (a Netflix id); a Disney+ URL (`/browse/entity-<id>`,
+//! `/play/<id>`) or id (`entity-<id>` or the bare UUID). Anything else: 1 line on stderr,
+//! exit code 2.
+//!
+//! Disney+ (`run_disney`, `disney_play`): login data and endpoints -> ad plan check ->
+//! playback URL -> HLS playlists -> `Engine::start` with `DisneyLicense`; progress reports from
+//! the playback screen through `Link::observer`. Errors before the window print a Chinese
+//! message; license errors show on the playback screen. NFVIEW_FAKE_LICENSE_ERR=disney:<kind>
+//! (see `disney_play::fake_license_error`).
 //!
 //! Steps: cookies (`msl::Cookies::load`; the program reads them and never prints them) ->
 //! netflix.com -> MSL handshake -> manifest (from a CDM used only for that request) ->
@@ -24,9 +32,8 @@ use anyhow::{anyhow, bail, Result};
 use omniplay::engine::{Engine, Options, Stopper};
 use omniplay::msl::{self, Cookies, Msl, Site};
 use omniplay::playreport::{Link, PlayReport, Title};
-use omniplay::service::ServiceId;
 use omniplay::ui::{self, Restart, Retry, Session, SubSource, SubSrc};
-use omniplay::{netflix, nfsource, testcontent};
+use omniplay::{disney_play, netflix, nfsource, testcontent};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -39,14 +46,24 @@ const USAGE: &str = "usage: omniplay play <url|id> | omniplay play --fake; optio
 /// Exit code for a URL or id of no known service (REQ-CLI-051).
 const UNKNOWN_EXIT: i32 = 2;
 
+/// The title of a `play` argument, per service.
+#[derive(Debug, PartialEq)]
+enum Target {
+    Netflix(u64),
+    Disney(disney_play::TitleRef),
+}
+
 /// Service and title id of a `play` argument: a Netflix URL (host netflix.com or a subdomain)
-/// with `/watch/<id>` or `/title/<id>` in the path, or a number (a Netflix id). The error is
-/// the one line for the user.
-fn parse_target(arg: &str) -> Result<(ServiceId, u64), String> {
-    let unknown = || format!("無法播放：不認得的網址或 id：{arg}。可用：Netflix 的 /watch/<id> 或 /title/<id> 網址，或 Netflix 的數字 id。");
+/// with `/watch/<id>` or `/title/<id>` in the path, or a number (a Netflix id); a Disney+ URL
+/// or id (`disney_play::parse_url`, `parse_id`). The error is the one line for the user.
+fn parse_target(arg: &str) -> Result<Target, String> {
+    let unknown = || format!("無法播放：不認得的網址或 id：{arg}。可用：Netflix 的 /watch/<id> 或 /title/<id> 網址或數字 id；Disney+ 的 /browse/entity-<id> 或 /play/<id> 網址，或 entity-<id>。");
     let id = |s: &str| if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) { s.parse::<u64>().ok() } else { None };
     if let Some(n) = id(arg) {
-        return Ok((ServiceId::Netflix, n));
+        return Ok(Target::Netflix(n));
+    }
+    if let Some(t) = disney_play::parse_id(arg).or_else(|| disney_play::parse_url(arg)) {
+        return Ok(Target::Disney(t));
     }
     let rest = arg.strip_prefix("https://").or_else(|| arg.strip_prefix("http://")).unwrap_or(arg);
     let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
@@ -59,7 +76,7 @@ fn parse_target(arg: &str) -> Result<(ServiceId, u64), String> {
     segs.windows(2)
         .filter(|w| matches!(w[0], "watch" | "title"))
         .find_map(|w| id(w[1]))
-        .map(|n| (ServiceId::Netflix, n))
+        .map(Target::Netflix)
         .ok_or_else(unknown)
 }
 
@@ -92,7 +109,78 @@ pub fn run(args: &[String]) -> Result<()> {
     signal::install();
     match target {
         None => run_fake(opacity),
-        Some((ServiceId::Netflix, id)) => run_netflix(id, opacity),
+        Some(Target::Netflix(id)) => run_netflix(id, opacity),
+        Some(Target::Disney(t)) => run_disney(t, opacity),
+    }
+}
+
+fn run_disney(t: disney_play::TitleRef, opacity: u8) -> Result<()> {
+    eprintln!("[play] service=disney title {} ({})", t.id, t.kind);
+    let net: Arc<dyn disney_play::Net> = Arc::new(disney_play::UreqNet::new());
+    let account = disney_play::Account::connect(net, &omniplay::disney_auth::login_file())
+        .map_err(|e| user_error(e, "無法連線到服務。請檢查網路後重新播放。"))?;
+    let account = Arc::new(account);
+    exit_if_interrupted();
+    let since = Instant::now();
+    // The same steps again after a retry: a new playback session id and progress reports.
+    let open = Arc::new(move |account: &Arc<disney_play::Account>| -> Result<(nfsource::Source, ui::Config, PlayReport)> {
+        let o = disney_play::open(account, &t).map_err(disney_error)?;
+        let cfg = disney_config(&t.id, o.subs, audio_names(&o.source), opacity);
+        let p = o.progress.clone();
+        let report = PlayReport::new(Link::observer(Arc::new(move |s| p.observe(s))), Title::default());
+        Ok((o.source, cfg, report))
+    });
+    let (source, cfg, report) = open(&account)?;
+    exit_if_interrupted();
+    let current = Current::default();
+    let cur = current.clone();
+    let restart: Restart = Arc::new(move |cancelled| {
+        let (source, cfg, report) = open(&account).map_err(|e| e.to_string())?;
+        if cancelled.load(Ordering::SeqCst) {
+            return Err("cancelled".into());
+        }
+        start(source, cfg, report, &cur).map_err(|e| e.to_string())
+    });
+    play(0, source, cfg, report, since, restart, current)
+}
+
+/// A `disney_play` error before the window: a `PlayError` or a message of the playlist check
+/// as it is (written for the user); anything else is logged, and the user gets a general message.
+fn disney_error(e: anyhow::Error) -> anyhow::Error {
+    if let Some(p) = e.downcast_ref::<disney_play::PlayError>() {
+        eprintln!("[play] {p:?}");
+        return anyhow!("{p}");
+    }
+    let msg = format!("{e:#}");
+    if msg.starts_with("這部片") {
+        return anyhow!("{msg}");
+    }
+    user_error(e, "無法開始播放。請檢查網路後重新播放。")
+}
+
+/// Playback screen settings of a Disney+ title. The HLS subtitle playlists are read in the
+/// ui's background thread, as `test-hls`.
+fn disney_config(id: &str, subs: Vec<(String, bool, String)>, audio: Vec<String>, opacity: u8) -> ui::Config {
+    let list = move || -> Vec<SubSource> {
+        let agent = testcontent::agent();
+        let mut out = Vec::new();
+        for (lang, forced, url) in subs {
+            match omniplay::hls::subtitle_segments(&agent, &url) {
+                Ok(segs) => out.push(SubSource { lang, forced, src: SubSrc::Segments(segs) }),
+                Err(e) => eprintln!("[play] warning: subtitle playlist {lang} not read ({})", omniplay::seek_index::redact_queries(&format!("{e:#}"))),
+            }
+        }
+        out
+    };
+    ui::Config {
+        title: format!("omniplay play {id}"),
+        subs: Vec::new(),
+        subs_later: Some(Box::new(list)),
+        sub_lang: env_sub_lang(),
+        audio,
+        sub_bg_opacity: opacity,
+        test_content: false,
+        exit_on_error: false,
     }
 }
 
@@ -346,10 +434,25 @@ mod tests {
     #[test]
     fn netflix_targets() {
         for arg in ["https://www.netflix.com/watch/123", "https://www.netflix.com/title/123", "123"] {
-            assert_eq!(parse_target(arg), Ok((ServiceId::Netflix, 123)), "{arg}");
+            assert_eq!(parse_target(arg), Ok(Target::Netflix(123)), "{arg}");
         }
         for arg in ["https://www.netflix.com/tw/title/123?s=a", "www.netflix.com/watch/123#t", "http://netflix.com/watch/123/"] {
-            assert_eq!(parse_target(arg), Ok((ServiceId::Netflix, 123)), "{arg}");
+            assert_eq!(parse_target(arg), Ok(Target::Netflix(123)), "{arg}");
+        }
+    }
+
+    #[test]
+    fn disney_targets() {
+        let id = "entity-00000000-0000-4000-8000-000000000001";
+        for arg in [id, "https://www.disneyplus.com/browse/entity-00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000001"] {
+            match parse_target(arg) {
+                Ok(Target::Disney(t)) => assert_eq!((t.kind, t.id.as_str()), (disney_play::REF_ENTITY, id), "{arg}"),
+                other => panic!("{arg}: {other:?}"),
+            }
+        }
+        match parse_target("https://www.disneyplus.com/play/00000000-0000-4000-8000-000000000002") {
+            Ok(Target::Disney(t)) => assert_eq!(t.kind, disney_play::REF_PLAY),
+            other => panic!("{other:?}"),
         }
     }
 

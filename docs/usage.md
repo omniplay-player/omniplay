@@ -90,8 +90,8 @@
 usage: omniplay [command]
   (no command) [--fake <dir>]  browse window, same as browse
   browse [--fake <dir>]  browse window: home, details, seasons, search (same as no command)
-  login <service>  log in (services: netflix)
-  play <url|id>  play a title in the window (Netflix /watch/<id> or /title/<id> URL, or a Netflix id)
+  login <service>  log in (services: netflix, disney)
+  play <url|id>  play a title in the window (Netflix /watch/<id> or /title/<id> URL, or a Netflix id; Disney+ /browse/entity-<id> or /play/<id> URL, or entity-<id>)
 
 開發用 (development):
   catalog <home|details|seasons|episodes|search|continue> [args]  Netflix catalog (B1)
@@ -190,8 +190,9 @@ omniplay play --fake
 - 影片 id，例如 `omniplay play 80000000`。
 - Netflix 的網址，路徑有 `/watch/<id>` 或 `/title/<id>`，例如 `omniplay play https://www.netflix.com/watch/80000000`。
 - `--fake`：播公開測試內容 Sintel，不連到服務，也不需要登入。用在開發測試，見第 9 節。
+- Disney+ 的 id 或網址，見 3.2 節。
 
-程式依參數選服務。只有數字時，程式當作 Netflix 的影片 id。網址時，程式取出 `/watch/` 或 `/title/` 後面的數字。程式不認得參數時，在 stderr 印 1 行錯誤，結束碼是 2。錯誤以 `無法播放：不認得的網址或 id：` 開頭。
+程式依參數選服務。只有數字時，程式當作 Netflix 的影片 id。Netflix 的網址時，程式取出 `/watch/` 或 `/title/` 後面的數字。程式不認得參數時，在 stderr 印 1 行錯誤，結束碼是 2。錯誤以 `無法播放：不認得的網址或 id：` 開頭。
 
 參數數量不是 1 個，或參數是 `--fake` 以外的 `-` 開頭字串時，程式印出 `usage: omniplay play <url|id> | omniplay play --fake`。
 
@@ -225,6 +226,38 @@ omniplay play --fake
 - `omniplay play`：從取得播放授權開始，到視窗關閉為止，第 2 次按 Ctrl-C 只顯示提示，第 3 次才立刻結束。重試中、重試失敗後的 `無法播放：` 畫面、播放畫面上的錯誤訊息（例如取得授權逾時）都照這個規則。
 - `omniplay play`：取得播放授權之前（讀取登入資料、連到服務、建立播放連線），第 2 次按 Ctrl-C 就立刻結束。
 - `omniplay browse`：在瀏覽頁與詳細頁，第 2 次按 Ctrl-C 就立刻結束。詳細頁顯示 `無法播放：` 訊息時也一樣。「準備播放…」與播放中，第 2 次只顯示提示。
+
+### 3.2 Disney+
+
+先執行 `omniplay login disney` 登入（見 2.1 節）。
+
+參數可以用下列任一種：
+
+- 片名的 id：`entity-<UUID>`，或只寫 UUID。例如 `omniplay play entity-00000000-0000-4000-8000-000000000001`。
+- 網址：主機是 `disneyplus.com`，路徑有 `entity-<UUID>`（例如 `/browse/entity-<UUID>`），或 `/play/<UUID>`。
+
+播放流程：
+
+1. 程式讀取登入資料。access token 快過期時，程式先換新的 token。
+2. 程式確認帳號的方案沒有廣告。方案有廣告時，程式不送播放請求，顯示 `這個方案有廣告，目前不支援。`，結束碼是 1。
+3. 程式取得播放網址與播放清單，選影片與音軌。影片最高 1280×720，只用 H.264。
+4. 程式取得播放授權（license），開啟視窗播放。
+
+音軌的選法：
+
+- 程式只依語言與格式（聲道數）選音軌。
+- 同語言、同格式有加密與不加密 2 條時，程式選加密的那條。
+
+觀看進度回報：
+
+- 開始播放、暫停、繼續播放、結束播放時，程式各回報 1 次。播放中每 30 秒回報 1 次。
+- 同一次播放的回報都用同一個播放工作階段 id。
+- 回報失敗時，程式在 log 寫 1 行紀錄，不重送。播放不中斷。
+- 回報的欄位還沒有用真實帳號確認（研究文件 T10）。
+
+結束播放時，程式送出結束的回報，在 log 寫 `license released`，再結束 CDM。服務沒有歸還 license 的請求。
+
+錯誤訊息見 7.5 節。
 
 結束碼：
 
@@ -477,6 +510,20 @@ OMNIPLAY_SUB_BG_OPACITY=60 omniplay play 80000000
 
 在 `omniplay browse` 中，播放錯誤的訊息前面加上 `無法播放：`。目錄讀取失敗時，畫面顯示 `載入失敗：` 與「重試」按鈕。按「重試」再讀一次。
 
+### 7.5 Disney+ 的錯誤
+
+| 訊息 | 處理 |
+|---|---|
+| `同時播放的裝置數已達上限，已停止播放。請先停止其他裝置上的播放，再重新播放。` | 停止其他裝置上的播放，再播放一次。 |
+| `這部片在目前所在的地區不能播放，已停止播放。` | 選別部片。 |
+| `登入已失效，已停止播放。請執行 omniplay login disney 重新登入，再重新播放。` | 執行 `omniplay login disney`，再播放一次。 |
+| `這個方案有廣告，目前不支援。` | 程式只支援沒有廣告的方案。 |
+| `目前的方案不能播放這部片。` | 選別部片。 |
+| `服務暫時無法使用，已停止播放。請稍後再重新播放。` | 等幾分鐘，再播放一次。登入資料不刪除。 |
+
+- 服務回應的錯誤碼還沒有用真實帳號確認（研究文件 T11）。程式碼的對照表在 `src/disney_play.rs` 的 `ERROR_CODES`。
+- 前 3 種訊息可以用 `NFVIEW_FAKE_LICENSE_ERR` 注入，見第 9 節。
+
 ## 8. 播放名額注意事項
 
 - 同一個帳號同一時間只播一部。
@@ -497,6 +544,7 @@ OMNIPLAY_SUB_BG_OPACITY=60 omniplay play 80000000
 | `NFVIEW_INJECT_DECODE_ERR=<fragment no.,...>` | 讓指定的 fragment 解碼失敗（`test-play`） |
 | `NFVIEW_AUDIO_STATS=1` | 每秒印出 1 次音訊訊號強度 |
 | `NFVIEW_FAKE_E123=<n>` | 測試內容的前 `<n>` 次播放授權請求直接回傳 E123，不送出請求。只對公開測試內容有作用，例如 `play --fake`、`browse --fake`、`test-play`、`test-seek`。Netflix 影片不受影響。用來測試重試按鈕。 |
+| `NFVIEW_FAKE_LICENSE_ERR=disney:<種類>` | 播放授權請求直接回傳錯誤，不送出請求。`<種類>` 是 `quota`（名額已滿）、`region`（地區限制）、`auth`（登入失效）。對 Disney+ 影片與公開測試內容（`test-play`、`test-hls`、`play --fake`）有作用。Netflix 影片不受影響。訊息見 7.5 節。 |
 
 `omniplay play --fake` 播公開測試內容 Sintel，不連到服務，不需要登入。它和 `omniplay play <id>` 用同一個播放畫面，也有 E123 的重試按鈕。進度回報只寫在 log。例如：
 

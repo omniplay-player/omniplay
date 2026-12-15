@@ -1,0 +1,1068 @@
+//! Disney+ playback: playback URL, license, release, progress (D1-PLAY, REQ-DSN-010..017,
+//! REQ-MSV-060, 061, 064). Protocol: docs/disney/research.md sections 2 to 7.
+//!
+//! - Identity (lead decision 56, REQ-MSV-064): the web client, Chrome on Linux, as `disney_auth`.
+//!   No value of the TV app client of research section 0.2.
+//! - Endpoints come from the SDK configuration file (`PlayEndpoints::from_config`), never
+//!   hard-coded (lead decision, D1-PLAY point 1).
+//! - Before any playback request, the account must have the no-ads entitlement
+//!   (`Account::ad_free`). An ad plan is "not supported": no playback request, no ad skipping,
+//!   no other stream (REQ-DSN-015, research 2.5).
+//! - Playback URL (research 2.2): `getDeeplink` (`action=playback`) gives the `resourceId`;
+//!   POST `mediaPayload` with it gives the master playlist URL. The playlists then go through
+//!   `hls::open` (track choice, encryption per track, REQ-DSN-017, 022).
+//! - License (`DisneyLicense`, research 4.2): the raw challenge goes to the `widevineLicense`
+//!   endpoint, the answer is the raw license (`cdm::license_exchange`, with CDM privacy mode on
+//!   the same session, lead decision 77 addition). Video only through `DecryptAndDecodeFrame`.
+//! - Release (research 4.3): the service has no release request. At the end the progress
+//!   reports end (`Progress::finish`), `license released` goes to the log, and the engine
+//!   destroys the CDM right after `release` (the CDM session ends with it).
+//! - Progress (REQ-DSN-016, research 6.2, [不確定] T10): start, pause, resume, every 30 s while
+//!   playing, and end, all with the playback session id of the `mediaPayload` request.
+//! - Errors (REQ-DSN-014, research 7): `PlayError`, Chinese messages without the service name
+//!   (the login hint names the login command only). `NFVIEW_FAKE_LICENSE_ERR=disney:<kind>`
+//!   injects one (`fake_license_error`).
+//!
+//! Nothing here prints or logs a token, the license, the challenge or a full URL: errors carry
+//! a request name, an HTTP status or a service error code only (REQ-MSV-061).
+
+use crate::disney_auth::{self, Api, DisneyError, Endpoints, Req, Resp, Secret, Session, WebClient};
+use crate::nfsource::LicenseProvider;
+use crate::playreport::Snapshot;
+use crate::cdm::Cdm;
+use anyhow::{anyhow, bail, Context, Result};
+use serde_json::{json, Value};
+use std::fmt;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+// ---------------------------------------------------------------- constants
+
+/// Public login page of the web client (client id, as `disney_auth`).
+const LOGIN_PAGE: &str = "https://www.disneyplus.com/identity/login";
+/// Web client platform values, as `disney_auth` (Chrome on Linux, REQ-MSV-064).
+const PLATFORM: &str = "javascript/linux/chrome";
+const PLATFORM_ID: &str = "browser";
+const SDK_VERSION: &str = "36.0.8";
+const ORIGIN: &str = "https://www.disneyplus.com";
+/// `{scenario}` of `mediaPayload`: the web client on Linux Chrome (`docs/qa/D0.md` T2).
+pub const SCENARIO: &str = "ctr-regular";
+/// `{version}` of the explore endpoints (research 6.2). [不確定] the web client's version (T1).
+pub const EXPLORE_VERSION: &str = "v1.10";
+/// Resolution limit asked for: the web client's (research 2.2, 5.3). Not higher.
+pub const MAX_RESOLUTION: (u32, u32) = (1280, 720);
+/// Entitlement of a plan without ads (research 2.5, `dsn/api.py:356`). [不確定] the web value.
+pub const NO_ADS_ENTITLEMENT: &str = "DISNEY_PLUS_NO_ADS";
+/// Account query for the entitlements. [不確定] the web client's query (research 8.2, T1).
+pub const Q_ENTITLEMENTS: &str = "query EntitledGraphMeQuery { me { account { id } activeSession { sessionId entitlements } } }";
+/// Where the entitlements may be in the answer. [不確定]
+pub const ENTITLEMENT_PATHS: [&str; 2] = ["/data/me/activeSession/entitlements", "/data/me/account/entitlements"];
+/// `getDeeplink` reference types: a page id `entity-<id>`, and the id of a `/play/<id>` URL.
+/// [不確定] the type of the `/play/` id.
+pub const REF_ENTITY: &str = "deeplinkId";
+pub const REF_PLAY: &str = "playbackId";
+/// Progress events (research 6.2). [不確定] the web client's names and fields (T10): replace
+/// these constants when qa has the real ones.
+pub const EV_START: &str = "playbackStarted";
+pub const EV_PAUSE: &str = "playbackPaused";
+pub const EV_RESUME: &str = "playbackResumed";
+pub const EV_HEARTBEAT: &str = "playbackHeartbeat";
+pub const EV_END: &str = "playbackEnded";
+/// A progress event every this long while playing (research 6.2: 30 s).
+pub const HEARTBEAT: Duration = Duration::from_secs(30);
+/// `Progress::finish` waits at most this long for the last events.
+pub const FINISH_WAIT: Duration = Duration::from_secs(3);
+/// Largest answer read.
+const MAX_BODY: u64 = 8 << 20;
+
+// ---------------------------------------------------------------- errors (REQ-DSN-014, 015)
+
+/// Playback errors the user acts on. `Display` is the message for the screen: Chinese, the
+/// cause and the action, no service name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlayError {
+    /// Too many streams at once (research 7.2, error 75).
+    Quota,
+    /// Not available in the current location.
+    Region,
+    /// Login expired.
+    Auth,
+    /// The plan has ads (REQ-DSN-015).
+    AdPlan,
+    /// The plan does not include this title (`not-entitled`).
+    NotEntitled,
+    /// The service is not available now (5xx, network).
+    Unavailable,
+}
+
+impl fmt::Display for PlayError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(match self {
+            PlayError::Quota => "同時播放的裝置數已達上限，已停止播放。請先停止其他裝置上的播放，再重新播放。",
+            PlayError::Region => "這部片在目前所在的地區不能播放，已停止播放。",
+            PlayError::Auth => "登入已失效，已停止播放。請執行 omniplay login disney 重新登入，再重新播放。",
+            PlayError::AdPlan => "這個方案有廣告，目前不支援。",
+            PlayError::NotEntitled => "目前的方案不能播放這部片。",
+            PlayError::Unavailable => "服務暫時無法使用，已停止播放。請稍後再重新播放。",
+        })
+    }
+}
+
+impl std::error::Error for PlayError {}
+
+/// Service error codes of the playback and license answers (research 7.2). The codes are
+/// [不確定] (research T11): qa adds the real ones. Matched without case, as a part of the code.
+pub const ERROR_CODES: &[(&str, PlayError)] = &[
+    ("not-entitled", PlayError::NotEntitled),
+    // [不確定] quota (error 75 on screen).
+    ("concurrency", PlayError::Quota),
+    ("concurrent", PlayError::Quota),
+    ("too-many", PlayError::Quota),
+    ("stream-limit", PlayError::Quota),
+    // [不確定] region.
+    ("location", PlayError::Region),
+    ("region", PlayError::Region),
+    ("geo", PlayError::Region),
+    ("blackout", PlayError::Region),
+    // [不確定] login.
+    ("unauthorized", PlayError::Auth),
+    ("token", PlayError::Auth),
+    ("auth", PlayError::Auth),
+];
+
+/// The first service error code of an answer: `errors[0].extensions.code`, `errors[0].code` or
+/// `error_code` (research 7.2).
+pub fn error_code(body: &[u8]) -> Option<String> {
+    let v: Value = serde_json::from_slice(body).ok()?;
+    ["/errors/0/extensions/code", "/errors/0/code", "/error_code", "/code"]
+        .iter()
+        .find_map(|p| v.pointer(p).and_then(Value::as_str))
+        .map(str::to_string)
+}
+
+/// The `PlayError` of an answer that is not a success. None: not one of the known errors.
+pub fn classify(status: u16, body: &[u8]) -> Option<PlayError> {
+    if let Some(code) = error_code(body) {
+        let c = code.to_ascii_lowercase();
+        if let Some((_, e)) = ERROR_CODES.iter().find(|(k, _)| c.contains(k)) {
+            return Some(e.clone());
+        }
+    }
+    match status {
+        401 => Some(PlayError::Auth),
+        500..=599 => Some(PlayError::Unavailable),
+        _ => None,
+    }
+}
+
+/// The error for the user of an answer that is not a success; the detail (request name,
+/// status, error code) goes to stderr.
+fn answer_error(op: &str, status: u16, body: &[u8]) -> anyhow::Error {
+    let code = error_code(body).unwrap_or_else(|| "-".into());
+    let code: String = code.chars().take(60).collect();
+    eprintln!("[disney] {op}: HTTP {status}, error code {code}");
+    match classify(status, body) {
+        Some(e) => e.into(),
+        None => anyhow!("無法開始播放（{op}：HTTP {status}），已停止播放。請稍後再重新播放。"),
+    }
+}
+
+/// `NFVIEW_FAKE_LICENSE_ERR=disney:quota|region|auth` (REQ-DSN-014): the license request
+/// fails with that error, without a request. Checked by the license of Disney+ titles and of
+/// the test content, so the messages can be seen without an account.
+pub fn fake_license_error() -> Option<PlayError> {
+    parse_fake(std::env::var("NFVIEW_FAKE_LICENSE_ERR").ok().as_deref())
+}
+
+fn parse_fake(v: Option<&str>) -> Option<PlayError> {
+    let kind = v?.trim().strip_prefix("disney:")?;
+    match kind {
+        "quota" => Some(PlayError::Quota),
+        "region" => Some(PlayError::Region),
+        "auth" => Some(PlayError::Auth),
+        other => {
+            eprintln!("[disney] NFVIEW_FAKE_LICENSE_ERR: unknown kind {other:?} (quota, region, auth); not used");
+            None
+        }
+    }
+}
+
+// ---------------------------------------------------------------- transport
+
+/// One HTTP request with a byte body. No `Debug`: the headers hold the bearer value.
+pub struct Request {
+    pub method: &'static str,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Option<Vec<u8>>,
+}
+
+impl Request {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+    }
+}
+
+/// Transport: every status comes back as (status, body); `Err` is a network failure only.
+pub trait Net: Send + Sync {
+    fn send(&self, req: &Request) -> Result<(u16, Vec<u8>)>;
+}
+
+/// `ureq` transport. Errors name the failure kind only (no URL, no header).
+pub struct UreqNet(ureq::Agent);
+
+impl UreqNet {
+    pub fn new() -> Self {
+        UreqNet(crate::msl::http_agent(Duration::from_secs(30)))
+    }
+}
+
+impl Default for UreqNet {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Net for UreqNet {
+    fn send(&self, req: &Request) -> Result<(u16, Vec<u8>)> {
+        let mut r = self.0.request(req.method, &req.url);
+        for (k, v) in &req.headers {
+            r = r.set(k, v);
+        }
+        let res = match &req.body {
+            Some(b) => r.send_bytes(b),
+            None => r.call(),
+        };
+        let resp = match res {
+            Ok(x) | Err(ureq::Error::Status(_, x)) => x,
+            Err(e) => return Err(crate::seek_index::http_error(e)),
+        };
+        let status = resp.status();
+        let mut body = Vec::new();
+        resp.into_reader().take(MAX_BODY).read_to_end(&mut body).map_err(|e| anyhow!("{}", crate::seek_index::read_error(&e)))?;
+        Ok((status, body))
+    }
+}
+
+/// `disney_auth::Http` over a `Net` (login data, refresh, account queries).
+struct AuthHttp(Arc<dyn Net>);
+
+impl disney_auth::Http for AuthHttp {
+    fn send(&self, req: &Req) -> Result<Resp> {
+        let r = Request { method: req.method, url: req.url.clone(), headers: req.headers.clone(), body: req.body.clone().map(String::into_bytes) };
+        let (status, body) = self.0.send(&r)?;
+        Ok(Resp { status, body: String::from_utf8_lossy(&body).into_owned() })
+    }
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// A random UUID (version 4), for the playback session id.
+pub fn new_uuid() -> String {
+    let mut b: [u8; 16] = rand::random();
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
+}
+
+// ---------------------------------------------------------------- titles and endpoints
+
+/// A title to play, from `omniplay play <url|id>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TitleRef {
+    /// `getDeeplink` `refIdType` (`REF_ENTITY` or `REF_PLAY`).
+    pub kind: &'static str,
+    pub id: String,
+}
+
+/// A UUID (8-4-4-4-12 hex digits).
+fn is_uuid(s: &str) -> bool {
+    let parts: Vec<&str> = s.split('-').collect();
+    parts.iter().map(|p| p.len()).eq([8, 4, 4, 4, 12]) && parts.iter().all(|p| p.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// A Disney+ id: `entity-<uuid>` or a bare UUID (taken as `entity-<uuid>`).
+pub fn parse_id(s: &str) -> Option<TitleRef> {
+    let u = s.strip_prefix("entity-").unwrap_or(s);
+    is_uuid(u).then(|| TitleRef { kind: REF_ENTITY, id: format!("entity-{}", u.to_ascii_lowercase()) })
+}
+
+/// A Disney+ URL (host disneyplus.com or a subdomain): a path segment `entity-<uuid>`
+/// (`/browse/entity-<uuid>`), or `/play/<uuid>`. None for anything else.
+pub fn parse_url(arg: &str) -> Option<TitleRef> {
+    let rest = arg.strip_prefix("https://").or_else(|| arg.strip_prefix("http://")).unwrap_or(arg);
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let host = host.to_ascii_lowercase();
+    if host != "disneyplus.com" && !host.ends_with(".disneyplus.com") {
+        return None;
+    }
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    if let Some(w) = segs.windows(2).find(|w| w[0] == "play" && is_uuid(w[1])) {
+        return Some(TitleRef { kind: REF_PLAY, id: w[1].to_ascii_lowercase() });
+    }
+    segs.iter().filter(|s| s.starts_with("entity-")).find_map(|s| parse_id(s))
+}
+
+/// Playback endpoints from the SDK configuration (research 2.2, 4.2, 6.2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlayEndpoints {
+    /// `services.explore.client.endpoints.getDeeplink.href`.
+    pub deeplink: String,
+    /// `services.media.client.endpoints.mediaPayload.href`, `{scenario}` in it.
+    pub media: String,
+    /// `services.drm.client.endpoints.widevineLicense.href`.
+    pub license: String,
+    /// `services.httpEnvelope.client.endpoints.send.href` (progress). [不確定] (T10)
+    pub progress: Option<String>,
+}
+
+impl PlayEndpoints {
+    pub fn from_config(cfg: &Value) -> Result<PlayEndpoints> {
+        let href = |service: &str, name: &str| -> Option<String> {
+            cfg.pointer(&format!("/services/{service}/client/endpoints/{name}/href")).and_then(Value::as_str).map(str::to_string)
+        };
+        let need = |service: &str, name: &str| -> Result<String> {
+            let h = href(service, name).ok_or_else(|| anyhow!("Disney+ SDK config: no {name} endpoint"))?;
+            if !h.starts_with("https://") {
+                bail!("Disney+ SDK config: {name} endpoint is not https");
+            }
+            Ok(h)
+        };
+        Ok(PlayEndpoints {
+            deeplink: need("explore", "getDeeplink")?,
+            media: need("media", "mediaPayload")?,
+            license: need("drm", "widevineLicense")?,
+            progress: href("httpEnvelope", "send").filter(|h| h.starts_with("https://")),
+        })
+    }
+}
+
+// ---------------------------------------------------------------- account
+
+/// The logged-in web client: endpoints, and the login data file for the access token (refreshed
+/// by `disney_auth::Session` when needed). Shared by the opener, the license and the progress.
+pub struct Account {
+    net: Arc<dyn Net>,
+    web: WebClient,
+    auth: Endpoints,
+    play: PlayEndpoints,
+    path: PathBuf,
+    now: fn() -> u64,
+    /// One token refresh at a time (the login data file is rewritten by a refresh).
+    token_lock: Mutex<()>,
+}
+
+impl Account {
+    /// Read the public login page (client id) and the SDK configuration (endpoints). The login
+    /// data file is read for each request (`access`): missing gives `PlayError::Auth`.
+    pub fn connect(net: Arc<dyn Net>, path: &Path) -> Result<Account> {
+        let get = |url: &str, what: &str| -> Result<Vec<u8>> {
+            let headers = vec![("User-Agent".into(), disney_auth::USER_AGENT.into()), ("Accept-Language".into(), "en-US".into())];
+            let (status, body) = net.send(&Request { method: "GET", url: url.into(), headers, body: None }).with_context(|| format!("Disney+ {what}"))?;
+            if status != 200 {
+                bail!("Disney+ {what}: HTTP {status}");
+            }
+            Ok(body)
+        };
+        let web = disney_auth::parse_web_client(&String::from_utf8_lossy(&get(LOGIN_PAGE, "login page")?))?;
+        let cfg: Value = serde_json::from_slice(&get(&disney_auth::config_url(&web.client_id), "SDK config")?).map_err(|_| anyhow!("Disney+ SDK config is not JSON"))?;
+        Ok(Self::from_parts(net, web, disney_auth::parse_endpoints(&cfg)?, PlayEndpoints::from_config(&cfg)?, path, unix_now))
+    }
+
+    pub fn from_parts(net: Arc<dyn Net>, web: WebClient, auth: Endpoints, play: PlayEndpoints, path: &Path, now: fn() -> u64) -> Account {
+        Account { net, web, auth, play, path: path.to_path_buf(), now, token_lock: Mutex::new(()) }
+    }
+
+    /// Run `f` on a `disney_auth::Session` of the login data file.
+    fn with_session<T>(&self, f: impl FnOnce(&mut Session) -> Result<T>) -> Result<T> {
+        let _g = self.token_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let http = AuthHttp(self.net.clone());
+        let api = Api::from_parts(&http, self.web.clone(), self.auth.clone(), self.now);
+        let r = Session::open(api, &self.path).and_then(|mut s| f(&mut s));
+        r.map_err(auth_error)
+    }
+
+    /// A valid access token (refreshed when it expires soon).
+    fn access(&self) -> Result<Secret> {
+        self.with_session(|s| s.access_token())
+    }
+
+    /// Headers of the web client (as `disney_auth`), with the access token.
+    fn headers(&self, token: &Secret, accept: &str, content_type: Option<&str>) -> Vec<(String, String)> {
+        let mut h: Vec<(String, String)> = [
+            ("Accept", accept.to_string()),
+            ("Authorization", format!("Bearer {}", token.expose())),
+            ("User-Agent", disney_auth::USER_AGENT.to_string()),
+            ("Origin", ORIGIN.to_string()),
+            ("Referer", format!("{ORIGIN}/")),
+            ("X-BAMSDK-Platform-Id", PLATFORM_ID.to_string()),
+            ("X-BAMSDK-Platform", PLATFORM.to_string()),
+            ("X-BAMSDK-Client-ID", self.web.client_id.clone()),
+            ("X-BAMSDK-Version", SDK_VERSION.to_string()),
+            ("X-Application-Version", self.web.app_version.clone()),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        if let Some(c) = content_type {
+            h.push(("Content-Type".into(), c.into()));
+        }
+        h
+    }
+
+    /// Send with the access token; a 200 answer's body, else the error for the user.
+    fn call(&self, op: &str, method: &'static str, url: String, accept: &str, body: Option<(&str, Vec<u8>)>) -> Result<Vec<u8>> {
+        let token = self.access()?;
+        let headers = self.headers(&token, accept, body.as_ref().map(|(c, _)| *c));
+        let req = Request { method, url, headers, body: body.map(|(_, b)| b) };
+        let (status, answer) = self.net.send(&req).map_err(|e| {
+            eprintln!("[disney] {op}: {e:#}");
+            anyhow::Error::from(PlayError::Unavailable)
+        })?;
+        if status != 200 {
+            return Err(answer_error(op, status, &answer));
+        }
+        Ok(answer)
+    }
+
+    /// True when the account has the no-ads entitlement (REQ-DSN-015). Entitlements not found
+    /// in the answer count as "no" (the player does not play a plan it cannot check).
+    pub fn ad_free(&self) -> Result<bool> {
+        let v = self.with_session(|s| s.query("EntitledGraphMeQuery", Q_ENTITLEMENTS, json!({})))?;
+        let Some(list) = ENTITLEMENT_PATHS.iter().find_map(|p| v.pointer(p).and_then(Value::as_array)) else {
+            eprintln!("[disney] entitlements not found in the account answer");
+            return Ok(false);
+        };
+        let names: Vec<&str> = list.iter().filter_map(|e| e.as_str().or_else(|| e.get("name").and_then(Value::as_str))).collect();
+        eprintln!("[disney] entitlements: {} (no-ads: {})", names.len(), names.contains(&NO_ADS_ENTITLEMENT));
+        Ok(names.contains(&NO_ADS_ENTITLEMENT))
+    }
+
+    /// `getDeeplink` with `action=playback`: the `resourceId` of the playback action.
+    pub fn resource_id(&self, t: &TitleRef) -> Result<String> {
+        let base = self.play.deeplink.replace("{version}", EXPLORE_VERSION);
+        if base.contains('{') {
+            bail!("Disney+ getDeeplink endpoint has an unknown parameter");
+        }
+        let sep = if base.contains('?') { '&' } else { '?' };
+        let url = format!("{base}{sep}refId={}&refIdType={}&action=playback", t.id, t.kind);
+        let body = self.call("getDeeplink", "GET", url, "application/json", None)?;
+        let v: Value = serde_json::from_slice(&body).map_err(|_| anyhow!("Disney+ getDeeplink: answer is not JSON"))?;
+        v.pointer("/data/deeplink/actions")
+            .and_then(Value::as_array)
+            .and_then(|a| a.iter().find(|x| x.get("type").and_then(Value::as_str) == Some("playback")))
+            .and_then(|x| x.get("resourceId").and_then(Value::as_str))
+            .map(str::to_string)
+            .ok_or_else(|| anyhow!("Disney+ getDeeplink: no playback action"))
+    }
+
+    /// The `mediaPayload` request body (research 2.2): H.264 only, AAC only, the web client's
+    /// resolution limit, no HDR. [不確定] the web client's other attributes (T2).
+    pub fn media_request(resource_id: &str, session_id: &str) -> Value {
+        json!({
+            "playbackId": resource_id,
+            "playback": {
+                "attributes": {
+                    "codecs": {"supportsMultiCodecMaster": false, "video": ["h264"]},
+                    "protocol": "HTTPS",
+                    "resolution": {"max": [format!("{}x{}", MAX_RESOLUTION.0, MAX_RESOLUTION.1)]},
+                    "videoRanges": [],
+                    "audioTypes": [],
+                    "assetInsertionStrategy": "SGAI",
+                },
+                "tracking": {"playbackSessionId": session_id},
+            },
+        })
+    }
+
+    /// POST `mediaPayload`: the master playlist URL (`stream.sources[0].complete.url`).
+    pub fn master_url(&self, resource_id: &str, session_id: &str) -> Result<String> {
+        let url = self.play.media.replace("{scenario}", SCENARIO);
+        let body = Self::media_request(resource_id, session_id).to_string().into_bytes();
+        let answer = self.call("mediaPayload", "POST", url, "application/vnd.media-service+json", Some(("application/json", body)))?;
+        let v: Value = serde_json::from_slice(&answer).map_err(|_| anyhow!("Disney+ mediaPayload: answer is not JSON"))?;
+        v.pointer("/stream/sources/0/complete/url")
+            .and_then(Value::as_str)
+            .filter(|u| u.starts_with("https://"))
+            .map(str::to_string)
+            .ok_or_else(|| anyhow!("Disney+ mediaPayload: no playlist URL"))
+    }
+
+    /// The master playlist URL of `t`: ad plan check, then `getDeeplink`, then `mediaPayload`.
+    /// An ad plan is `PlayError::AdPlan` before any playback request.
+    pub fn playback_url(&self, t: &TitleRef, session_id: &str) -> Result<String> {
+        if !self.ad_free()? {
+            return Err(PlayError::AdPlan.into());
+        }
+        let rid = self.resource_id(t)?;
+        self.master_url(&rid, session_id)
+    }
+
+    /// POST one CDM message to the license server; the raw answer.
+    pub fn license(&self, msg: &[u8]) -> Result<Vec<u8>> {
+        self.call("license", "POST", self.play.license.clone(), "application/octet-stream", Some(("application/octet-stream", msg.to_vec())))
+    }
+
+    /// POST one progress event. No progress endpoint in the configuration: not sent.
+    pub fn send_event(&self, body: &Value) -> Result<()> {
+        let Some(url) = self.play.progress.clone() else { bail!("no progress endpoint in the SDK config") };
+        self.call("progress", "POST", url, "application/json", Some(("application/json", body.to_string().into_bytes()))).map(|_| ())
+    }
+}
+
+/// Login data errors as playback errors: login expired is `PlayError::Auth`, a refresh the
+/// service did not answer is `PlayError::Unavailable`.
+fn auth_error(e: anyhow::Error) -> anyhow::Error {
+    if disney_auth::is_login_expired(&e) {
+        return PlayError::Auth.into();
+    }
+    match e.downcast_ref::<DisneyError>() {
+        Some(DisneyError::Unavailable) => PlayError::Unavailable.into(),
+        Some(DisneyError::Http { status: 401, .. }) => PlayError::Auth.into(),
+        Some(DisneyError::Http { status: 500..=599, .. }) => PlayError::Unavailable.into(),
+        _ => e,
+    }
+}
+
+// ---------------------------------------------------------------- progress (REQ-DSN-016)
+
+/// One progress event body. [不確定] the web client's fields (research T10): only the names in
+/// the `EV_*` constants and these keys need to change.
+pub fn event_body(kind: &str, session_id: &str, content_id: &str, position_ms: u64) -> Value {
+    let ts = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+    json!({
+        "events": [{
+            "eventType": kind,
+            "playbackSessionId": session_id,
+            "contentId": content_id,
+            "playheadPositionMs": position_ms,
+            "timestamp": ts,
+        }],
+    })
+}
+
+/// Sends one progress event body.
+pub type EventSender = Arc<dyn Fn(&Value) -> Result<()> + Send + Sync>;
+
+#[derive(Default)]
+struct ProgressState {
+    started: bool,
+    paused: bool,
+    finished: bool,
+    position_ms: u64,
+    last_sent: Option<Instant>,
+}
+
+/// Progress reports of one playback: one playback session id for all events. `observe` gets
+/// the player state on the UI thread and never waits: the events go through a channel to the
+/// `disney-progress` thread, which sends them.
+pub struct Progress {
+    session_id: String,
+    content_id: String,
+    state: Mutex<ProgressState>,
+    tx: Mutex<Option<mpsc::Sender<Value>>>,
+    done: Mutex<Option<mpsc::Receiver<()>>>,
+}
+
+impl Progress {
+    pub fn new(send: EventSender, session_id: String, content_id: String) -> Arc<Progress> {
+        let (tx, rx) = mpsc::channel::<Value>();
+        let (done_tx, done_rx) = mpsc::channel();
+        let spawned = std::thread::Builder::new().name("disney-progress".into()).spawn(move || {
+            for body in rx {
+                let kind = body.pointer("/events/0/eventType").and_then(Value::as_str).unwrap_or("?").to_string();
+                match send(&body) {
+                    Ok(()) => eprintln!("[disney] progress {kind} sent"),
+                    Err(e) => eprintln!("[disney] progress {kind} not sent: {}", crate::seek_index::redact_queries(&format!("{e:#}"))),
+                }
+            }
+            let _ = done_tx.send(());
+        });
+        let tx = match spawned {
+            Ok(_) => Some(tx),
+            Err(e) => {
+                eprintln!("[disney] progress thread not started ({e}); no progress reports");
+                None
+            }
+        };
+        Arc::new(Progress { session_id, content_id, state: Mutex::default(), tx: Mutex::new(tx), done: Mutex::new(Some(done_rx)) })
+    }
+
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    fn queue(&self, kind: &str, position_ms: u64) {
+        if let Some(tx) = &*self.tx.lock().unwrap_or_else(|e| e.into_inner()) {
+            let _ = tx.send(event_body(kind, &self.session_id, &self.content_id, position_ms));
+        }
+    }
+
+    /// Player state on one pass (`playreport::Link::observer`).
+    pub fn observe(&self, s: Snapshot) {
+        self.observe_at(s, Instant::now());
+    }
+
+    fn observe_at(&self, s: Snapshot, now: Instant) {
+        let Some(pos) = s.position_s else { return };
+        let ms = (pos.max(0.0) * 1000.0).round() as u64;
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.finished {
+            return;
+        }
+        st.position_ms = ms;
+        let kind = if !st.started {
+            st.started = true;
+            st.paused = s.paused;
+            Some(EV_START)
+        } else if s.paused != st.paused {
+            st.paused = s.paused;
+            Some(if s.paused { EV_PAUSE } else { EV_RESUME })
+        } else if !s.paused && !s.ended && st.last_sent.is_none_or(|t| now.duration_since(t) >= HEARTBEAT) {
+            Some(EV_HEARTBEAT)
+        } else {
+            None
+        };
+        if let Some(k) = kind {
+            st.last_sent = Some(now);
+            drop(st);
+            self.queue(k, ms);
+        }
+    }
+
+    /// Playback has ended: the end event (when a start was sent), then wait at most
+    /// `FINISH_WAIT` for the events to go out. Only the first call does anything.
+    pub fn finish(&self) {
+        let (started, ms) = {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if std::mem::replace(&mut st.finished, true) {
+                return;
+            }
+            (st.started, st.position_ms)
+        };
+        if started {
+            self.queue(EV_END, ms);
+        }
+        // Closing the channel ends the thread after the last event.
+        self.tx.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let done = self.done.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(done) = done
+            && done.recv_timeout(FINISH_WAIT).is_err()
+        {
+            eprintln!("[disney] progress: last events not sent within {} s", FINISH_WAIT.as_secs());
+        }
+    }
+}
+
+// ---------------------------------------------------------------- license (research 4)
+
+/// License of a Disney+ title for the engine. `release` ends the progress reports and logs
+/// `license released`: the service has no release request (research 4.3), and the engine
+/// destroys the CDM (and its session) right after `release`.
+pub struct DisneyLicense {
+    pub account: Arc<Account>,
+    pub progress: Arc<Progress>,
+}
+
+impl LicenseProvider for DisneyLicense {
+    fn license(&mut self, c: &mut Cdm, pssh: &[u8]) -> Result<()> {
+        if let Some(e) = fake_license_error() {
+            eprintln!("[disney] license: fake error (NFVIEW_FAKE_LICENSE_ERR), no request sent");
+            return Err(e.into());
+        }
+        let account = self.account.clone();
+        let x = crate::cdm::license_exchange(c, pssh, &mut |m| account.license(m)).map_err(license_error)?;
+        eprintln!("[disney] license {} bytes (service certificate: {})", x.license, x.cert.map_or("no".into(), |n| format!("{n} bytes")));
+        Ok(())
+    }
+
+    fn release(&mut self) -> bool {
+        self.progress.finish();
+        eprintln!("license released");
+        true
+    }
+}
+
+/// A `PlayError` as it is; any other license failure: the detail to stderr, a general message.
+fn license_error(e: anyhow::Error) -> anyhow::Error {
+    if let Some(p) = e.downcast_ref::<PlayError>() {
+        return p.clone().into();
+    }
+    eprintln!("[disney] license failed: {}", crate::seek_index::redact_queries(&format!("{e:#}")));
+    anyhow!("無法取得授權，已停止播放。請檢查網路後重新播放。")
+}
+
+// ---------------------------------------------------------------- opener
+
+/// A Disney+ title ready for the engine.
+pub struct Opened {
+    pub source: crate::nfsource::Source,
+    /// Subtitle tracks: (language, forced, media playlist URL).
+    pub subs: Vec<(String, bool, String)>,
+    pub progress: Arc<Progress>,
+}
+
+/// Open `t` for playback: playback URL (`Account::playback_url`, one new playback session id),
+/// playlists and track choice (`hls::open`, the web client's resolution limit), and the engine
+/// source with `DisneyLicense`. Titles without an encryption signal are not played here: the
+/// engine has no clear path for HLS yet.
+pub fn open(account: &Arc<Account>, t: &TitleRef) -> Result<Opened> {
+    let session_id = new_uuid();
+    let master = account.playback_url(t, &session_id)?;
+    let title = crate::hls::open(&crate::testcontent::agent(), &master, MAX_RESOLUTION)?;
+    if title.protection == crate::hls::Protection::Clear || title.pssh.is_empty() {
+        bail!("這部片沒有可用的加密資訊，目前不支援，已停止播放。");
+    }
+    let sel = &title.selection;
+    let lang = |r: &crate::hls::Rendition| r.lang.clone().unwrap_or_else(|| r.name.clone());
+    let audio = sel
+        .audio
+        .iter()
+        .filter_map(|r| {
+            let track = crate::nfsource::Track { url: r.uri.clone()?, sidx: None };
+            Some(crate::nfsource::AudioSource { lang: lang(r), name: if r.name.is_empty() { lang(r) } else { r.name.clone() }, track })
+        })
+        .collect();
+    let subs = sel.subtitles.iter().filter_map(|r| Some((lang(r), r.forced, r.uri.clone()?))).collect();
+    let acc = account.clone();
+    let progress = Progress::new(Arc::new(move |b: &Value| acc.send_event(b)), session_id, t.id.clone());
+    let license = DisneyLicense { account: account.clone(), progress: progress.clone() };
+    let source = crate::nfsource::Source {
+        name: t.id.clone(),
+        video: crate::nfsource::Track { url: sel.video.uri.clone(), sidx: None },
+        audio,
+        pssh: title.pssh.clone(),
+        license: Box::new(license),
+    };
+    Ok(Opened { source, subs, progress })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::disney_auth::Tokens;
+    use std::collections::VecDeque;
+
+    // Fake values. Tests search the requests and the errors for them.
+    const ACCESS: &str = "FAKE-ACCESS-TOKEN-D1PLAY";
+    const REFRESH: &str = "FAKE-REFRESH-TOKEN-D1PLAY";
+    const API_KEY: &str = "FAKE-APIKEY-D1PLAY";
+    const NOW: u64 = 1_800_000_000;
+    const ENTITY: &str = "entity-00000000-0000-4000-8000-000000000001";
+
+    macro_rules! fixture {
+        ($f:literal) => {
+            include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/disney/", $f)).to_vec()
+        };
+    }
+
+    /// One request seen by the fake transport (the headers that tests check).
+    #[derive(Clone, Debug)]
+    struct Seen {
+        method: &'static str,
+        url: String,
+        auth: String,
+        ua: String,
+        content_type: String,
+        body: Vec<u8>,
+    }
+
+    /// Fake transport: answers in order from a script of (part of the URL, status, body).
+    #[derive(Default)]
+    struct Fake {
+        script: Mutex<VecDeque<(&'static str, u16, Vec<u8>)>>,
+        seen: Mutex<Vec<Seen>>,
+    }
+
+    impl Fake {
+        fn new(script: Vec<(&'static str, u16, Vec<u8>)>) -> Arc<Fake> {
+            Arc::new(Fake { script: Mutex::new(script.into()), seen: Mutex::default() })
+        }
+        fn seen(&self) -> Vec<Seen> {
+            self.seen.lock().unwrap().clone()
+        }
+        fn names(&self) -> Vec<String> {
+            self.seen().iter().map(|s| name(&s.url).to_string()).collect()
+        }
+    }
+
+    /// A short name of a fake URL, for the order checks.
+    fn name(url: &str) -> &'static str {
+        if url.contains("operationName=EntitledGraphMeQuery") {
+            "me"
+        } else if url.contains("operationName=refreshToken") {
+            "refresh"
+        } else if url.contains("/deeplink") {
+            "deeplink"
+        } else if url.contains("/playback/") {
+            "media"
+        } else if url.contains("obtain-license") {
+            "license"
+        } else if url.contains("/events") {
+            "progress"
+        } else {
+            "other"
+        }
+    }
+
+    impl Net for Fake {
+        fn send(&self, req: &Request) -> Result<(u16, Vec<u8>)> {
+            self.seen.lock().unwrap().push(Seen {
+                method: req.method,
+                url: req.url.clone(),
+                auth: req.header("Authorization").unwrap_or("").into(),
+                ua: req.header("User-Agent").unwrap_or("").into(),
+                content_type: req.header("Content-Type").unwrap_or("").into(),
+                body: req.body.clone().unwrap_or_default(),
+            });
+            let (want, status, body) = self.script.lock().unwrap().pop_front().unwrap_or(("(none)", 500, Vec::new()));
+            assert!(req.url.contains(want), "unexpected request {} (want {want})", name(&req.url));
+            Ok((status, body))
+        }
+    }
+
+    fn tmp() -> PathBuf {
+        let d = std::env::temp_dir().join(format!("omniplay-d1play-{}", new_uuid()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// An account on the fake transport with a valid login data file in `dir`.
+    fn account(net: Arc<Fake>, dir: &Path) -> Arc<Account> {
+        let path = dir.join("login.json");
+        disney_auth::save_tokens(&path, &Tokens { access: Secret::new(ACCESS), refresh: Secret::new(REFRESH), expires_at: NOW + 3600 }).unwrap();
+        let cfg: Value = serde_json::from_slice(&fixture!("play_sdk_config.json")).unwrap();
+        let web = WebClient { client_id: "fake-client".into(), app_version: "1.0.0".into(), api_key: Secret::new(API_KEY) };
+        let net: Arc<dyn Net> = net;
+        Arc::new(Account::from_parts(net, web, disney_auth::parse_endpoints(&cfg).unwrap(), PlayEndpoints::from_config(&cfg).unwrap(), &path, || NOW))
+    }
+
+    fn entity() -> TitleRef {
+        parse_id(ENTITY).unwrap()
+    }
+
+    /// No request, error, header or body carries a token outside the `Authorization` header.
+    fn assert_no_token(seen: &[Seen], texts: &[String]) {
+        for s in seen {
+            for v in [&s.url, &s.ua, &String::from_utf8_lossy(&s.body).into_owned()] {
+                assert!(!v.contains(ACCESS) && !v.contains(REFRESH) && !v.contains(API_KEY), "token in a request");
+            }
+        }
+        for t in texts {
+            assert!(!t.contains(ACCESS) && !t.contains(REFRESH) && !t.contains(API_KEY) && !t.contains("Bearer"), "token in {t}");
+        }
+    }
+
+    #[test]
+    fn targets_from_urls_and_ids() {
+        let e = Some(TitleRef { kind: REF_ENTITY, id: ENTITY.into() });
+        assert_eq!(parse_id(ENTITY), e);
+        assert_eq!(parse_id("00000000-0000-4000-8000-000000000001"), e);
+        assert_eq!(parse_url("https://www.disneyplus.com/browse/entity-00000000-0000-4000-8000-000000000001"), e);
+        assert_eq!(parse_url("https://www.disneyplus.com/zh-tw/browse/entity-00000000-0000-4000-8000-000000000001?x=1"), e);
+        assert_eq!(
+            parse_url("disneyplus.com/play/00000000-0000-4000-8000-0000000000AB"),
+            Some(TitleRef { kind: REF_PLAY, id: "00000000-0000-4000-8000-0000000000ab".into() })
+        );
+        for bad in ["https://www.disneyplus.com/browse", "https://evildisneyplus.com/play/00000000-0000-4000-8000-000000000001", "https://www.netflix.com/browse/entity-00000000-0000-4000-8000-000000000001"] {
+            assert_eq!(parse_url(bad), None, "{bad}");
+        }
+        for bad in ["123", "entity-123", "", "00000000-0000-4000-8000-00000000000g"] {
+            assert_eq!(parse_id(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn endpoints_from_config() {
+        let cfg: Value = serde_json::from_slice(&fixture!("play_sdk_config.json")).unwrap();
+        let ep = PlayEndpoints::from_config(&cfg).unwrap();
+        assert!(ep.media.ends_with("/v7/playback/{scenario}"));
+        assert!(ep.license.ends_with("/widevine/v1/obtain-license"));
+        assert!(ep.progress.is_some());
+        let mut bad = cfg.clone();
+        bad["services"]["drm"] = json!({});
+        assert!(PlayEndpoints::from_config(&bad).is_err());
+    }
+
+    /// Acceptance 1: the 2 playback URL requests, after the ad plan check; Chrome on Linux.
+    #[test]
+    fn playback_url_requests() {
+        let dir = tmp();
+        let net = Fake::new(vec![
+            ("operationName=EntitledGraphMeQuery", 200, fixture!("play_me_no_ads.json")),
+            ("/deeplink", 200, fixture!("play_deeplink.json")),
+            ("/playback/ctr-regular", 200, fixture!("play_media_payload.json")),
+        ]);
+        let a = account(net.clone(), &dir);
+        let url = a.playback_url(&entity(), "sid-1").unwrap();
+        assert_eq!(url, "https://cdn.example.invalid/ps01/disney/fake/ctr-all.m3u8");
+        assert_eq!(net.names(), ["me", "deeplink", "media"]);
+        let seen = net.seen();
+        assert!(seen[1].url.contains("/explore/v1.10/deeplink?refId=entity-00000000-0000-4000-8000-000000000001&refIdType=deeplinkId&action=playback"));
+        assert_eq!(seen[2].method, "POST");
+        let body: Value = serde_json::from_slice(&seen[2].body).unwrap();
+        assert_eq!(body["playbackId"], "fake-resource-id-1");
+        assert_eq!(body["playback"]["tracking"]["playbackSessionId"], "sid-1");
+        assert_eq!(body["playback"]["attributes"]["resolution"]["max"], json!(["1280x720"]));
+        // REQ-MSV-064: every request says Chrome on Linux, nothing of Android.
+        for s in &seen {
+            assert!(s.ua.contains("Linux") && s.ua.contains("Chrome") && !s.ua.contains("Android"), "{}", s.ua);
+            assert_eq!(s.auth, format!("Bearer {ACCESS}"));
+        }
+        assert_no_token(&seen, &[url]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// REQ-DSN-015: no no-ads entitlement (or none found): "not supported", no playback request.
+    #[test]
+    fn ad_plan_is_refused_before_any_playback_request() {
+        let dir = tmp();
+        for me in [fixture!("play_me_ads.json"), b"{\"data\":{\"me\":{}}}".to_vec()] {
+            let net = Fake::new(vec![("operationName=EntitledGraphMeQuery", 200, me)]);
+            let a = account(net.clone(), &dir);
+            let e = a.playback_url(&entity(), "sid").unwrap_err();
+            assert_eq!(e.downcast_ref::<PlayError>(), Some(&PlayError::AdPlan));
+            assert_eq!(e.to_string(), "這個方案有廣告，目前不支援。");
+            assert_eq!(net.names(), ["me"]);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Acceptance 1: the license request: raw challenge, raw answer; errors of the answer.
+    #[test]
+    fn license_request_and_errors() {
+        let dir = tmp();
+        let net = Fake::new(vec![("obtain-license", 200, b"\x08\x02LICENSE".to_vec())]);
+        let a = account(net.clone(), &dir);
+        assert_eq!(a.license(b"\x08\x01CHALLENGE").unwrap(), b"\x08\x02LICENSE");
+        let s = &net.seen()[0];
+        assert_eq!((s.method, s.content_type.as_str(), s.body.as_slice()), ("POST", "application/octet-stream", &b"\x08\x01CHALLENGE"[..]));
+        // REQ-DSN-014: the 3 errors, as answers of the license server.
+        let cases = [
+            (403, fixture!("play_error_quota.json"), PlayError::Quota),
+            (403, fixture!("play_error_region.json"), PlayError::Region),
+            (401, fixture!("play_error_auth.json"), PlayError::Auth),
+            (401, Vec::new(), PlayError::Auth),
+            (503, Vec::new(), PlayError::Unavailable),
+        ];
+        let mut texts = Vec::new();
+        for (status, body, want) in cases {
+            let net = Fake::new(vec![("obtain-license", status, body)]);
+            let e = account(net.clone(), &dir).license(b"c").unwrap_err();
+            assert_eq!(e.downcast_ref::<PlayError>(), Some(&want), "{want:?}");
+            texts.push(format!("{e:#}"));
+        }
+        // The messages: Chinese, no service name.
+        for t in &texts {
+            assert!(!t.contains("Disney") && !t.contains("disney+"), "{t}");
+        }
+        assert_no_token(&net.seen(), &texts);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn fake_license_errors() {
+        assert_eq!(parse_fake(Some("disney:quota")), Some(PlayError::Quota));
+        assert_eq!(parse_fake(Some("disney:region")), Some(PlayError::Region));
+        assert_eq!(parse_fake(Some("disney:auth")), Some(PlayError::Auth));
+        for v in [None, Some(""), Some("quota"), Some("disney:x"), Some("netflix:quota")] {
+            assert_eq!(parse_fake(v), None, "{v:?}");
+        }
+        for e in [PlayError::Quota, PlayError::Region, PlayError::Auth, PlayError::AdPlan] {
+            let m = e.to_string();
+            assert!(!m.contains("Disney") && !m.contains('+'), "{m}");
+        }
+    }
+
+    /// Login data missing: login expired, no request.
+    #[test]
+    fn missing_login_is_auth() {
+        let dir = tmp();
+        let net = Fake::new(vec![]);
+        let a = account(net.clone(), &dir);
+        std::fs::remove_file(dir.join("login.json")).unwrap();
+        let e = a.license(b"c").unwrap_err();
+        assert_eq!(e.downcast_ref::<PlayError>(), Some(&PlayError::Auth));
+        assert!(net.seen().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn snap(pos: f64, paused: bool) -> Snapshot {
+        Snapshot { position_s: Some(pos), paused, ..Snapshot::default() }
+    }
+
+    /// Acceptance 1 and REQ-DSN-016: start, pause, resume, every 30 s, end; one session id.
+    #[test]
+    fn progress_start_pause_heartbeat_end_same_id() {
+        let dir = tmp();
+        let net = Fake::new((0..6).map(|_| ("/events", 200, b"{}".to_vec())).collect());
+        let a = account(net.clone(), &dir);
+        let acc = a.clone();
+        let p = Progress::new(Arc::new(move |b: &Value| acc.send_event(b)), "sid-7".into(), ENTITY.into());
+        let t = Instant::now();
+        p.observe_at(Snapshot::default(), t); // no position yet: nothing
+        p.observe_at(snap(0.0, false), t);
+        p.observe_at(snap(10.0, false), t + Duration::from_secs(10));
+        p.observe_at(snap(12.0, true), t + Duration::from_secs(12));
+        p.observe_at(snap(12.0, true), t + Duration::from_secs(60)); // paused: no heartbeat
+        p.observe_at(snap(12.0, false), t + Duration::from_secs(61));
+        p.observe_at(snap(42.0, false), t + Duration::from_secs(91));
+        p.finish();
+        p.finish();
+        p.observe_at(snap(50.0, false), t + Duration::from_secs(200));
+        let seen = net.seen();
+        let events: Vec<Value> = seen.iter().map(|s| serde_json::from_slice(&s.body).unwrap()).collect();
+        let kinds: Vec<&str> = events.iter().map(|e| e["events"][0]["eventType"].as_str().unwrap()).collect();
+        assert_eq!(kinds, [EV_START, EV_PAUSE, EV_RESUME, EV_HEARTBEAT, EV_END]);
+        assert!(events.iter().all(|e| e["events"][0]["playbackSessionId"] == "sid-7" && e["events"][0]["contentId"] == ENTITY));
+        let pos: Vec<u64> = events.iter().map(|e| e["events"][0]["playheadPositionMs"].as_u64().unwrap()).collect();
+        assert_eq!(pos, [0, 12000, 12000, 42000, 42000]);
+        assert_no_token(&seen, &[]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Playback that never showed a frame: no events at all; `finish` returns at once.
+    #[test]
+    fn progress_without_start_sends_nothing() {
+        let sent = Arc::new(Mutex::new(0));
+        let s2 = sent.clone();
+        let p = Progress::new(Arc::new(move |_: &Value| { *s2.lock().unwrap() += 1; Ok(()) }), "sid".into(), "x".into());
+        let t = Instant::now();
+        p.finish();
+        assert!(t.elapsed() < Duration::from_secs(1));
+        assert_eq!(*sent.lock().unwrap(), 0);
+    }
+
+    /// Release (research 4.3): the end event goes out, then `license released`; true.
+    #[test]
+    fn release_sends_the_end_event() {
+        let dir = tmp();
+        let net = Fake::new(vec![("/events", 200, b"{}".to_vec()), ("/events", 200, b"{}".to_vec())]);
+        let a = account(net.clone(), &dir);
+        let acc = a.clone();
+        let progress = Progress::new(Arc::new(move |b: &Value| acc.send_event(b)), "sid-9".into(), ENTITY.into());
+        progress.observe(snap(1.0, false));
+        let mut l = DisneyLicense { account: a, progress };
+        assert!(l.release());
+        assert_eq!(net.names(), ["progress", "progress"]);
+        let last: Value = serde_json::from_slice(&net.seen()[1].body).unwrap();
+        assert_eq!(last["events"][0]["eventType"], EV_END);
+        assert_eq!(last["events"][0]["playbackSessionId"], "sid-9");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn uuid_v4_form() {
+        let u = new_uuid();
+        assert!(is_uuid(&u), "{u}");
+        assert_eq!(&u[14..15], "4");
+        assert_ne!(u, new_uuid());
+    }
+}

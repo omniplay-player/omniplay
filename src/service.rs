@@ -1,6 +1,7 @@
 //! Multi-service identifiers: ServiceId, TitleKey (TD-MULTISRC, docs/multiservice/plan.md section 4).
 //!
-//! - `ServiceId`: the streaming service a title comes from. Only Netflix now.
+//! - `ServiceId`: the streaming service a title comes from: Netflix, Disney+ (M1). The order of
+//!   the variants is the order of the home page sections (REQ-MSV-002).
 //! - `TitleKey`: a title (or a season) of one service. The id is the service's own id as a
 //!   string. Netflix ids are `u64` in the catalog; they become strings only at the `Source`
 //!   boundary (`TitleKey::netflix`, `netflix_id`).
@@ -15,6 +16,7 @@ pub type Res<T> = Result<T, CatalogError>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ServiceId {
     Netflix,
+    Disney,
 }
 
 impl ServiceId {
@@ -22,6 +24,16 @@ impl ServiceId {
     pub fn name(self) -> &'static str {
         match self {
             ServiceId::Netflix => "netflix",
+            ServiceId::Disney => "disney",
+        }
+    }
+
+    /// Plain-text service name for the source label of a home section and for login prompts
+    /// only (REQ-MSV-004, 062, lead decision 73). Drawn in the normal text colour.
+    pub fn label(self) -> &'static str {
+        match self {
+            ServiceId::Netflix => "Netflix",
+            ServiceId::Disney => "Disney+",
         }
     }
 }
@@ -113,5 +125,10 @@ mod tests {
     #[test]
     fn service_name() {
         assert_eq!(ServiceId::Netflix.name(), "netflix");
+        assert_eq!(ServiceId::Disney.name(), "disney");
+        assert_eq!((ServiceId::Netflix.label(), ServiceId::Disney.label()), ("Netflix", "Disney+"));
+        // Section order (REQ-MSV-002): Netflix first.
+        assert!(ServiceId::Netflix < ServiceId::Disney);
+        assert_eq!(TitleKey::new(ServiceId::Disney, "1").netflix_id(), None);
     }
 }

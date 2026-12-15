@@ -75,6 +75,39 @@ pub struct Session {
     pub app_language: Option<String>,
 }
 
+/// Where the region may be in the claims of the access token (a JWT), in this order: the
+/// portability location first, then the location, as the account query (research 6.2).
+/// [不確定] the claim names of the web client's token: qa checks them with a real account.
+pub const TOKEN_REGION_PATHS: [&str; 5] = [
+    "/context/active_session/portability_location/country_code",
+    "/context/portability_location/country_code",
+    "/context/active_session/location/country_code",
+    "/context/location/country_code",
+    "/region",
+];
+
+impl Session {
+    /// The session of an access token (M3): `region` from the token's claims
+    /// (`TOKEN_REGION_PATHS`, 2 letters, upper case). Not a JWT, or no region: the defaults
+    /// (`DEFAULT_REGION`). The token is only read here; it is not logged.
+    pub fn from_token(access: &str) -> Session {
+        Session { region: token_region(access), ..Session::default() }
+    }
+}
+
+/// The region claim of a JWT access token: the payload (2nd part, base64url) as JSON.
+fn token_region(access: &str) -> Option<String> {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine;
+    let payload = access.split('.').nth(1)?;
+    let claims: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).ok()?).ok()?;
+    TOKEN_REGION_PATHS
+        .iter()
+        .filter_map(|p| claims.pointer(p).and_then(Value::as_str))
+        .find(|r| r.len() == 2 && r.bytes().all(|b| b.is_ascii_alphabetic()))
+        .map(str::to_ascii_uppercase)
+}
+
 /// One HTTP GET. `Err` is a connection error (retried); the string is safe to log.
 trait Http: Send + Sync {
     /// Returns the status code and, for 200, the body.
@@ -752,6 +785,33 @@ mod tests {
         let f = make(|_| Err("request failed".into()), Session::default(), Ok(TOKEN.into()));
         assert!(f.cat.details(&e(11)).is_err());
         assert!(f.cat.pages.lock().unwrap().is_empty());
+    }
+
+    /// M3: the region of the session comes from the access token's claims; none: US.
+    #[test]
+    fn session_region_from_token() {
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        use base64::Engine;
+        let jwt = |claims: serde_json::Value| format!("eyJhbGciOiJub25lIn0.{}.sig", URL_SAFE_NO_PAD.encode(claims.to_string()));
+        let both = serde_json::json!({"context": {"active_session": {"portability_location": {"country_code": "tw"}, "location": {"country_code": "JP"}}}});
+        assert_eq!(Session::from_token(&jwt(both)).region.as_deref(), Some("TW"));
+        let loc = serde_json::json!({"context": {"location": {"country_code": "JP"}}});
+        assert_eq!(Session::from_token(&jwt(loc)).region.as_deref(), Some("JP"));
+        assert_eq!(Session::from_token(&jwt(serde_json::json!({"region": "SG"}))).region.as_deref(), Some("SG"));
+        for bad in [jwt(serde_json::json!({"region": "USA"})), jwt(serde_json::json!({"sub": "x"})), "not-a-jwt".into(), "a.%%%.b".into()] {
+            assert_eq!(Session::from_token(&bad), Session::default(), "{bad}");
+        }
+        // The URL uses the token's region.
+        let s = Session::from_token(&jwt(serde_json::json!({"region": "TW"})));
+        let c = DisneyCatalog::new(HashMap::from([("getSet".into(), "https://x/{region}/".into())]), s, Box::new(NoToken));
+        assert_eq!(c.url("getSet", &[], &[]).unwrap(), "https://x/TW/");
+    }
+
+    struct NoToken;
+    impl AccessToken for NoToken {
+        fn access_token(&self) -> Res<String> {
+            Err(CatalogError::Network)
+        }
     }
 
     #[test]

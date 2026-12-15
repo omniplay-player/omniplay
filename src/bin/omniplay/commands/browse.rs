@@ -2,30 +2,35 @@
 //! details page in the same window (B3-PLAY).
 //! Services (M1): the home page has one section per service. Netflix is always there. Disney+
 //! is there when its login data file exists (only its presence is checked; `disney_auth` reads
-//! the tokens). Disney+ titles do not play yet (M3): the details page shows `browse::NOT_WIRED`.
+//! the tokens). A title plays with the opener of its service (M3, REQ-MSV-020): Netflix
+//! `netflix_opener`, Disney+ `disney_opener`; the log line `play service=<name>` names it.
 //! `--fake <dir>` reads a fake catalog (tests/fixtures/browse) and sends nothing to any service;
 //! both services are there when `dir` has the Disney+ fake (`disney-home.json`), whatever the
 //! login data. Every fake Netflix title plays the public Sintel test content with its subtitle
-//! tracks.
-//! Without `--fake`, the real catalogs with the logged-in accounts (qa only). Playback then uses
-//! one `Msl` for the whole program (handshake at the first playback, on the catalog's `Site`).
+//! tracks; every fake Disney+ title plays the public Axinom cbcs HLS test content
+//! (`disney_open::open_test`).
+//! Without `--fake`, the real catalogs with the logged-in accounts (qa only). Netflix playback
+//! then uses one `Msl` for the whole program (handshake at the first playback, on the catalog's
+//! `Site`); Disney+ playback one `disney_play::Account` (made at the first Disney+ playback).
 //! `--sub-bg-opacity <0-100>`: subtitle box opacity in percent (default OMNIPLAY_SUB_BG_OPACITY, else 0).
 //! Env: OMNIPLAY_SUB_LANG, OMNIPLAY_SUB_BG_OPACITY, OMNIPLAY_NO_AUDIO=1 (the old NFVIEW_ names
 //! still work, see `userenv`); development: NFVIEW_UI_SCRIPT (see `browse::parse_script`),
 //! NFVIEW_INJECT_NET_ERR (see `netinject`), NFVIEW_INJECT_NET_DELAY (see `netdelay`).
 //! Exit code: 0 after the window closes, 1 on an error, 130 after Ctrl-C or SIGTERM.
+use super::disney_open;
 use super::play::{fake_config, ui_config, user_error};
 use anyhow::{anyhow, bail, Context, Result};
 use omniplay::browse::{self, FakeFail, FakeSource, Opened, Opener, Options, Service, Services, Source};
 use omniplay::catalog::{self as cat, Catalog, CatalogError};
 use omniplay::disney_auth::{self, Http as _};
 use omniplay::disney_catalog::{self, DisneyCatalog};
+use omniplay::disney_play::{self, Account};
 use omniplay::msl::{self, Cookies, Msl, Site};
 use omniplay::service::{Res, ServiceId, TitleKey};
 use omniplay::{netdelay, netflix, playreport, poster, testcontent};
 use serde_json::Value;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -75,7 +80,11 @@ pub fn run(args: &[String]) -> Result<()> {
             // `--fake-delay-ms` and `--fake-fail` are for the Netflix fake only.
             if let Some(d) = FakeSource::load_disney(&dir)? {
                 eprintln!("[browse] fake catalog service=disney rows={}", d.row_count());
-                services.insert(ServiceId::Disney, Service { source: Arc::new(d), opener: None });
+                let opener: Opener = Arc::new(move |key: &TitleKey| {
+                    eprintln!("[browse] fake play service=disney id={}: {}", key.id, omniplay::testcontent::HLS_CBCS.name);
+                    disney_open::open_test(&key.id, opacity)
+                });
+                services.insert(ServiceId::Disney, Service { source: Arc::new(d), opener: Some(opener) });
             }
         }
         None => {
@@ -91,7 +100,9 @@ pub fn run(args: &[String]) -> Result<()> {
             let login = disney_auth::login_file();
             if login.exists() {
                 eprintln!("[browse] service=disney logged in: added");
-                services.insert(ServiceId::Disney, Service { source: Arc::new(DisneyLazy::new(login)), opener: None });
+                let net: Arc<dyn disney_play::Net> = Arc::new(disney_play::UreqNet::new());
+                let opener = disney_opener(net, login.clone(), opacity, disney_open::playlists());
+                services.insert(ServiceId::Disney, Service { source: Arc::new(DisneyLazy::new(login)), opener: Some(opener) });
             }
         }
     }
@@ -148,6 +159,30 @@ fn netflix_opener(cookies: Cookies, site: Arc<RwLock<Site>>, opacity: u8) -> Ope
     })
 }
 
+/// Real account: `disney_open::open` with one `Account` for the whole program, made at the
+/// first Disney+ playback (`disney_open::connect`: public login page and SDK configuration). A
+/// failed connect is tried again at the next playback. Errors as the play command: the message
+/// on the details page.
+fn disney_opener(net: Arc<dyn disney_play::Net>, login: PathBuf, opacity: u8, playlists: disney_open::Playlists) -> Opener {
+    let shared: Mutex<Option<Arc<Account>>> = Mutex::new(None);
+    Arc::new(move |key: &TitleKey| {
+        let t = disney_open::title_ref(&key.id).ok_or_else(|| anyhow!("無法播放這部影片。"))?;
+        let account = {
+            let mut g = shared.lock().unwrap_or_else(|e| e.into_inner());
+            match &*g {
+                Some(a) => a.clone(),
+                None => {
+                    let a = disney_open::connect(net.clone(), &login)?;
+                    eprintln!("[browse] service=disney account ready");
+                    *g = Some(a.clone());
+                    a
+                }
+            }
+        };
+        disney_open::open(&account, &t, opacity, &playlists)
+    })
+}
+
 /// The Disney+ catalog, made at its first request (on a request thread): the public login page
 /// (client id), the SDK configuration (endpoints), then `DisneyCatalog` with the tokens of the
 /// login data file. A failed start is tried again at the next request.
@@ -155,9 +190,6 @@ struct DisneyLazy {
     login: PathBuf,
     catalog: Mutex<Option<Arc<DisneyCatalog>>>,
 }
-
-/// The public Disney+ login page (the same page as `disney_auth` and `disney_play`).
-const DISNEY_LOGIN_PAGE: &str = "https://www.disneyplus.com/identity/login";
 
 impl DisneyLazy {
     fn new(login: PathBuf) -> DisneyLazy {
@@ -229,15 +261,19 @@ fn explore_endpoints(cfg: &Value) -> Result<HashMap<String, String>> {
         .collect())
 }
 
-fn disney_connect(login: &std::path::Path) -> Result<DisneyCatalog> {
+/// The catalog: public login page, SDK configuration, then the session values from the
+/// access token (`disney_catalog::Session::from_token`: the region, else US).
+fn disney_connect(login: &Path) -> Result<DisneyCatalog> {
     let http = disney_auth::NetHttp::new();
-    let web = disney_auth::parse_web_client(&disney_get(&http, DISNEY_LOGIN_PAGE, "login page")?)?;
+    let web = disney_auth::parse_web_client(&disney_get(&http, disney_auth::LOGIN_PAGE, "login page")?)?;
     let cfg: Value = serde_json::from_str(&disney_get(&http, &disney_auth::config_url(&web.client_id), "SDK config")?).map_err(|_| anyhow!("Disney+ SDK config is not JSON"))?;
     let auth = disney_auth::parse_endpoints(&cfg)?;
     let explore = explore_endpoints(&cfg)?;
     let token = DisneyToken { http, web, auth, login: login.to_path_buf(), lock: Mutex::new(()) };
-    eprintln!("[disney] catalog ready endpoints={}", explore.len());
-    Ok(DisneyCatalog::new(explore, disney_catalog::Session::default(), Box::new(token)))
+    let session = disney_catalog::Session::from_token(token.access()?.expose());
+    let region = session.region.as_deref().unwrap_or("default");
+    eprintln!("[disney] catalog ready endpoints={} region={region}", explore.len());
+    Ok(DisneyCatalog::new(explore, session, Box::new(token)))
 }
 
 /// The access token of the login data file, refreshed by `disney_auth::Session` when needed.
@@ -254,11 +290,18 @@ fn unix_now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-impl disney_catalog::AccessToken for DisneyToken {
-    fn access_token(&self) -> Res<String> {
+impl DisneyToken {
+    /// A valid access token of the login data file (refreshed when it expires soon).
+    fn access(&self) -> Result<disney_auth::Secret> {
         let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         let api = disney_auth::Api::from_parts(&self.http, self.web.clone(), self.auth.clone(), unix_now);
-        match disney_auth::Session::open(api, &self.login).and_then(|mut s| s.access_token()) {
+        disney_auth::Session::open(api, &self.login).and_then(|mut s| s.access_token())
+    }
+}
+
+impl disney_catalog::AccessToken for DisneyToken {
+    fn access_token(&self) -> Res<String> {
+        match self.access() {
             Ok(t) => Ok(t.expose().to_string()),
             Err(e) if disney_auth::is_login_expired(&e) => Err(CatalogError::NotLoggedIn("disney")),
             Err(e) => {
@@ -266,5 +309,170 @@ impl disney_catalog::AccessToken for DisneyToken {
                 Err(CatalogError::Network)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use omniplay::disney_auth::{Secret, Tokens};
+    use omniplay::disney_play::{PlayError, Request};
+    use omniplay::hls;
+    use std::collections::VecDeque;
+
+    macro_rules! fixture {
+        ($f:literal) => {
+            include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/disney/", $f)).to_vec()
+        };
+    }
+
+    /// Fake values: the tests check that no message shows them.
+    const ACCESS: &str = "FAKE-ACCESS-TOKEN-M3";
+    const REFRESH: &str = "FAKE-REFRESH-TOKEN-M3";
+    const ENTITY: &str = "entity-00000000-0000-4000-8000-000000000001";
+    const MASTER: &str = "https://cdn.example.invalid/ps01/disney/fake/ctr-all.m3u8";
+
+    /// Fake transport: answers in order from a script of (part of the URL, status, body).
+    struct FakeNet {
+        script: Mutex<VecDeque<(&'static str, u16, Vec<u8>)>>,
+        seen: Mutex<Vec<String>>,
+    }
+
+    impl FakeNet {
+        fn new() -> Arc<FakeNet> {
+            Arc::new(FakeNet { script: Mutex::default(), seen: Mutex::default() })
+        }
+        fn push(&self, script: Vec<(&'static str, u16, Vec<u8>)>) {
+            self.script.lock().unwrap().extend(script);
+        }
+        fn left(&self) -> usize {
+            self.script.lock().unwrap().len()
+        }
+    }
+
+    impl disney_play::Net for FakeNet {
+        fn send(&self, req: &Request) -> Result<(u16, Vec<u8>)> {
+            self.seen.lock().unwrap().push(req.url.clone());
+            let (want, status, body) = self.script.lock().unwrap().pop_front().unwrap_or(("(none)", 500, Vec::new()));
+            assert!(req.url.contains(want), "unexpected request {} (want {want})", req.url);
+            Ok((status, body))
+        }
+    }
+
+    /// The fixture playlists in place of `hls::open` (no request).
+    fn playlists() -> disney_open::Playlists {
+        Arc::new(|url: &str| {
+            assert_eq!(url, MASTER);
+            let text = |b: Vec<u8>| String::from_utf8(b).unwrap();
+            let m = hls::parse_master(&text(fixture!("play_master.m3u8")), url)?;
+            let selection = hls::select(&m, disney_play::MAX_RESOLUTION)?;
+            let v = hls::parse_media(&text(fixture!("play_video.m3u8")), &selection.video.uri)?;
+            Ok(hls::Title { protection: hls::title_protection(&m, &[&v]), pssh: hls::widevine_pssh(&m, &[&v]), selection })
+        })
+    }
+
+    /// A login data file with a token that does not need a refresh.
+    fn login_file(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("omniplay-m3-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("login.json");
+        let t = Tokens { access: Secret::new(ACCESS), refresh: Secret::new(REFRESH), expires_at: unix_now() + 3600 };
+        disney_auth::save_tokens(&path, &t).unwrap();
+        path
+    }
+
+    fn connect_script() -> Vec<(&'static str, u16, Vec<u8>)> {
+        vec![("/identity/login", 200, fixture!("play_login_page.html")), ("client-sdk-configs", 200, fixture!("play_sdk_config.json"))]
+    }
+
+    fn me(ads: bool) -> (&'static str, u16, Vec<u8>) {
+        ("operationName=EntitledGraphMeQuery", 200, if ads { fixture!("play_me_ads.json") } else { fixture!("play_me_no_ads.json") })
+    }
+
+    fn key() -> TitleKey {
+        TitleKey::new(ServiceId::Disney, ENTITY)
+    }
+
+    fn open_err(opener: &Opener) -> String {
+        match opener(&key()) {
+            Ok(_) => panic!("opened"),
+            Err(e) => e.to_string(),
+        }
+    }
+
+    /// The opener: one connect (login page, SDK configuration), then the playback requests and
+    /// the fixture playlists. The second playback reuses the account (no second connect).
+    #[test]
+    fn disney_opener_opens() {
+        let net = FakeNet::new();
+        let path = login_file("ok");
+        let opener = disney_opener(net.clone(), path, 0, playlists());
+        for first in [true, false] {
+            if first {
+                net.push(connect_script());
+            }
+            net.push(vec![me(false), ("/deeplink", 200, fixture!("play_deeplink.json")), ("/playback/ctr-regular", 200, fixture!("play_media_payload.json"))]);
+            let o = opener(&key()).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(net.left(), 0);
+            assert_eq!(o.source.name, ENTITY);
+            assert!(o.source.video.url.ends_with("/play_video.m3u8"), "{}", o.source.video.url);
+            assert!(!o.source.pssh.is_empty());
+            assert_eq!(o.cfg.audio, vec!["English".to_string()]);
+            assert!(!o.cfg.test_content);
+        }
+        let seen = net.seen.lock().unwrap().clone();
+        assert_eq!(seen.iter().filter(|u| u.contains("/identity/login")).count(), 1, "{seen:?}");
+        assert_eq!(seen.len(), 2 + 3 * 2);
+    }
+
+    /// The 4 errors of lead decision 5: the `disney_play` message, no service name, no token.
+    #[test]
+    fn disney_opener_errors() {
+        let quota = ("/playback/ctr-regular", 403, fixture!("play_error_quota.json"));
+        let region = ("/playback/ctr-regular", 403, fixture!("play_error_region.json"));
+        let deeplink = ("/deeplink", 200, fixture!("play_deeplink.json"));
+        let cases = [
+            ("ads", vec![me(true)], PlayError::AdPlan),
+            ("quota", vec![me(false), deeplink.clone(), quota], PlayError::Quota),
+            ("region", vec![me(false), deeplink.clone(), region], PlayError::Region),
+            ("auth", vec![me(false), ("/deeplink", 401, fixture!("play_error_auth.json"))], PlayError::Auth),
+        ];
+        for (name, script, want) in cases {
+            let net = FakeNet::new();
+            let opener = disney_opener(net.clone(), login_file(name), 0, playlists());
+            net.push(connect_script());
+            net.push(script);
+            let msg = open_err(&opener);
+            assert_eq!(msg, want.to_string(), "{name}");
+            assert_eq!(net.left(), 0, "{name}");
+            for bad in ["Disney", ACCESS, REFRESH] {
+                assert!(!msg.contains(bad), "{name}: {msg}");
+            }
+        }
+        // Login expired: the message names the login command.
+        assert!(PlayError::Auth.to_string().contains("omniplay login disney"));
+        // No login data file: the same message, before any playback request.
+        let net = FakeNet::new();
+        let opener = disney_opener(net.clone(), std::env::temp_dir().join("omniplay-m3-none/login.json"), 0, playlists());
+        net.push(connect_script());
+        assert_eq!(open_err(&opener), PlayError::Auth.to_string());
+        assert_eq!(net.left(), 0);
+    }
+
+    /// A failed connect: the general message; the next playback connects again.
+    #[test]
+    fn disney_opener_connect_failure() {
+        let net = FakeNet::new();
+        let opener = disney_opener(net.clone(), login_file("connect"), 0, playlists());
+        net.push(vec![("/identity/login", 503, Vec::new())]);
+        assert_eq!(open_err(&opener), "無法連線到服務。請檢查網路後重新播放。");
+        net.push(connect_script());
+        net.push(vec![me(true)]);
+        assert_eq!(open_err(&opener), PlayError::AdPlan.to_string());
+        assert_eq!(net.left(), 0);
+        // A key that is not a Disney+ page id: no request.
+        let k = TitleKey::new(ServiceId::Disney, "season-1");
+        assert!(opener(&k).is_err());
+        assert_eq!(net.left(), 0);
     }
 }

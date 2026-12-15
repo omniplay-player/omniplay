@@ -393,6 +393,8 @@ omniplay browse [--fake <dir>]
 
 在詳細頁按 Enter、按「播放」，或點一集，就在同一個視窗播放。開始播放前，畫面顯示「準備播放…」。這時按 Esc 取消。播放結束後，視窗回到詳細頁。
 
+片子用它所屬服務的播放流程與 license 播放。Netflix 區的片子走 Netflix，Disney+ 區的片子走 Disney+。見 4.7 節。
+
 ### 4.1 從「繼續觀看」的位置開始
 
 在 `omniplay browse` 開始播放時，程式從上次看到的位置（bookmark）開始。規則如下：
@@ -418,7 +420,7 @@ omniplay browse [--fake <dir>]
 
 ### 4.2 `--fake <dir>`
 
-`--fake <dir>` 從 `<dir>` 的 JSON 檔讀取假目錄，不連到服務。Netflix 分區的每部片都播公開測試內容 Sintel。這個模式不需要登入。
+`--fake <dir>` 從 `<dir>` 的 JSON 檔讀取假目錄，不連到服務。Netflix 分區的每部片都播公開測試內容 Sintel。Disney+ 分區的每部片都播公開測試內容 Axinom cbcs（和 `test-hls cbcs` 相同）。這個模式不需要登入。
 
 `<dir>` 有 `disney-home.json` 時，首頁多 1 個 Disney+ 分區，不看登入資料。Disney+ 的假片名在 `disney-titles.json`，由 `gen-disney.py` 產生。`<dir>` 沒有 `disney-home.json` 時，首頁只有 Netflix 分區。
 
@@ -484,7 +486,7 @@ usage: omniplay catalog home [rows] [per_row] | details <id> | seasons <show_id>
 - 同一部片在 2 個服務都有時，程式不合併。2 個分區各有 1 個片名。
 - 上方向鍵與下方向鍵在所有分區的排之間移動，可以跨過分區。
 - 搜尋頁目前只搜尋 Netflix。
-- Disney+ 的片名可以開詳細頁，看季與集。目前不能播放。按播放時，畫面顯示「這個來源的播放還沒有接上」，程式不送出播放請求。
+- Disney+ 的片名可以開詳細頁，看季與集，也可以播放。見 4.7 節。
 
 測試分區各自載入時，用環境變數 `NFVIEW_INJECT_NET_DELAY` 讓 1 個服務的目錄讀取變慢：
 
@@ -497,6 +499,19 @@ NFVIEW_INJECT_NET_DELAY=0:30:10000:catalog.disney tools/headless.sh ./target/rel
 - 在這個時段內開始的讀取，先等指定的毫秒數，再送出。
 - 上面的例子讓 Disney+ 的讀取在前 30 秒內各等 10 秒。Netflix 分區先出現，Disney+ 分區約 10 秒後出現。
 - 格式錯誤時，程式印 1 行警告，不使用這個變數。
+
+### 4.7 播放 Disney+ 的片子
+
+在 Disney+ 分區的詳細頁按 Enter，或點一集，就在同一個視窗播放。流程和 `omniplay play` 的 Disney+ 播放相同（見 3.2 節）。
+
+- 第 1 次播放 Disney+ 時，程式讀取公開的登入頁與設定檔。之後的播放用同一份資料，不再讀取。
+- 連不上服務時，詳細頁底部顯示 `無法播放：無法連線到服務。請檢查網路後重新播放。`。詳細頁不關閉。再按 1 次播放，程式重新連線。
+- 播放失敗時，詳細頁或播放畫面顯示錯誤訊息。訊息與處理見 7.5 節。登入失效時，執行 `omniplay login disney`。
+- 按 Esc 或播放結束時，程式停止播放，回到點選前的詳細頁。log 有 `play end ... license released`。
+- 控制列顯示目錄裡的片名、季與集。
+- 開始播放時，log 有 1 行 `play service=<服務> id=<id>`。`<服務>` 是 `netflix` 或 `disney`。
+
+目錄請求的地區（`region`）取自登入資料的 access token。token 裡沒有地區時，用 `US`。token 的欄位名稱還沒有用真實帳號確認，程式碼的清單在 `src/disney_catalog.rs` 的 `TOKEN_REGION_PATHS`。
 
 ## 5. 字幕
 

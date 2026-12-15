@@ -290,6 +290,73 @@ class ServiceOfTarget(unittest.TestCase):
         self.assertEqual(g.scan(f"echo 1 | {H} xargs omniplay play"), (True, {g.ANY}))
 
 
+B = "`"
+
+
+class Substituted(unittest.TestCase):
+    """DEF-HOOK-BACKTICK (issue #196): a target from a substitution or from stdin is of unknown service:
+    refused under every lease. Commands that play no service content: as before."""
+
+    LEASES = ["", f"{L} ", f"{LD} ", f"python3 -I {ROOT}/tools/nflease.py run --service netflix -- "]
+
+    def test_refused_under_every_lease(self):
+        for c in [f"omniplay play {B}cat id{B}", f'omniplay play "{B}cat id{B}"',
+                  f"omniplay play https://www.netflix.com/watch/{B}cat id{B}", f"omniplay play https://evil.com/{B}cat id{B}",
+                  f"omniplay play 'https://www.disneyplus.com/play/'{B}cat id{B}", "omniplay play https://evil.com/$(cat id)",
+                  "omniplay play <(cat id)", "omniplay play >(cat id)", "omniplay play <<< 81205851",
+                  f"omniplay play <<< {B}cat id{B}", "omniplay play <<EOF\n81205851\nEOF", "omniplay play 81205851 <<< x",
+                  f"omniplay play \\\n{B}cat id{B}", f"omniplay-rc play {B}cat id{B}", f"nfplay play {B}cat id{B}",
+                  # other ways: the command from a substitution or a variable; inside sh -c, eval, a script
+                  f"omniplay {B}echo play{B} 81205851", "omniplay $(echo play) 81205851", "omniplay $CMD 81205851",
+                  f"bash -c 'omniplay play {B}cat id{B}'", f"eval 'omniplay play {B}cat id{B}'",
+                  f"cat > t.sh <<EOF\ntimeout 60 omniplay play {B}cat id{B}\nEOF"]:
+            for lease in self.LEASES:
+                with self.subTest(cmd=lease + c):
+                    d = g.decide(f"{lease}{H} {c}", OTHER, ROOT)
+                    self.assertEqual(d[0] if d else "allow", "lease")
+                    self.assertIn("無法判斷播放目標的服務。目標請寫成字面的 id 或網址", d[1])
+
+    def test_deep_substitution(self):
+        """Below the scan depth (3) the words of a substitution stay in the text: the player is still seen."""
+        for c in ["x=$(a $(b $(c $(omniplay play 1))))", f"x=$(a $(b $(c {B}omniplay play 1{B})))",
+                  "cat > t.sh <<EOF\n$(a $(b $(c $(omniplay play 1))))\nEOF"]:
+            with self.subTest(cmd=c):
+                self.assertEqual(g.scan(c), (True, {"netflix"}))
+
+    def test_line_continuation(self):
+        """Backslash, newline: bash joins the lines (`omniplay \\<newline>play 1` is `omniplay play 1`)."""
+        for c in ["omniplay \\\nplay 81205851", "omniplay pl\\\nay 81205851", "omniplay play \\\n81205851"]:
+            with self.subTest(cmd=c):
+                self.assertEqual(g.scan(f"{H} {c}"), (True, {"netflix"}))
+                self.assertEqual(kind(f"{L} {H} {c}"), "allow")
+                self.assertEqual(kind(f"{LD} {H} {c}"), "lease")
+        self.assertEqual(g.scan("echo 'a\\\nomniplay play 1'"), (False, set()))  # in single quotes: text
+
+    def test_browse(self):
+        """A substitution or variable in the browse arguments may give no words: the Netflix lease."""
+        for c in [f"omniplay browse {B}true{B}", "omniplay browse $X", "omniplay browse $(true)", "omniplay --cache-dir $HOME/c"]:
+            with self.subTest(cmd=c):
+                self.assertEqual(g.scan(f"{H} {c}"), (True, {"netflix"}))
+                self.assertEqual(kind(f"{L} {H} {c}"), "allow")
+        self.assertEqual(g.scan(f"{H} omniplay --fake {B}true{B}"), (True, set()))
+
+    def test_not_service_content(self):
+        """Issue #196 AC 2: the same ways with test-*, --fake, probe, login, catalog: as before."""
+        for c, window in [(f"omniplay test-play {B}cat n{B}", True), ("omniplay test-play <(cat n)", True),
+                          ("omniplay test-play <<< 5", True), ("omniplay test-video $(cat n)", True),
+                          (f"omniplay play --fake {B}cat id{B}", True), ("omniplay play --fake <(cat id)", True),
+                          ("omniplay play --fake <<< 1", True), (f"omniplay --fake tests/fixtures/browse {B}true{B}", True),
+                          (f"omniplay probe {B}cat id{B}", False), ("omniplay probe <(cat id)", False),
+                          (f"omniplay login {B}cat svc{B}", False), ("omniplay login <<< netflix", False),
+                          (f"omniplay catalog {B}cat row{B}", False), ("omniplay catalog <(cat row)", False)]:
+            with self.subTest(cmd=c):
+                self.assertEqual(g.scan(c), (window, set()))
+                self.assertEqual(kind(f"{H} {c}"), "allow")
+        # a plain < redirection gives no target (the player reads no target from stdin): as before
+        self.assertEqual(kind(f"{L} {H} omniplay play 81205851 < /dev/null"), "allow")
+        self.assertEqual(kind(f"{L} {H} omniplay play 81205851 < /dev/null"), "allow")
+
+
 class Fallback(unittest.TestCase):
     """main's old regex rules (new names) also apply; the stricter result wins."""
 

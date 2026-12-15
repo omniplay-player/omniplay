@@ -34,8 +34,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
-const USAGE: &str = "usage: omniplay browse [--fake <dir> [--fake-delay-ms <n>] [--fake-fail <op>:<from_s>:<to_s>]...] [--cache-dir <dir>] [--sub-bg-opacity <0-100>]\n\
-  --fake-fail ops: home row details seasons episodes search continue all";
+const USAGE: &str = "usage: omniplay browse [--fake <dir> [--fake-delay-ms <n>] [--fake-fail [<service>.]<op>:<from_s>:<to_s>]...] [--cache-dir <dir>] [--sub-bg-opacity <0-100>]\n\
+  --fake-fail ops: home row details seasons episodes search continue all; services: netflix (default) disney";
 
 pub fn run(args: &[String]) -> Result<()> {
     omniplay::netinject::init();
@@ -70,16 +70,17 @@ pub fn run(args: &[String]) -> Result<()> {
             if let Some(ms) = fake_delay {
                 f.delay = Duration::from_millis(ms);
             }
-            f.fail.extend(fails);
+            f.fail.extend(FakeFail::of(&fails, ServiceId::Netflix));
             eprintln!("[browse] fake catalog {} rows={} delay_ms={} fail={:?}", dir.display(), f.row_count(), f.delay.as_millis(), f.fail);
             // Fake posters are local files or a local test server.
             posters.allow_files = true;
             posters.allow_http = true;
             let opener: Opener = Arc::new(move |key: &TitleKey| fake_open(key, opacity));
             services.insert(ServiceId::Netflix, Service { source: Arc::new(f), opener: Some(opener) });
-            // `--fake-delay-ms` and `--fake-fail` are for the Netflix fake only.
-            if let Some(d) = FakeSource::load_disney(&dir)? {
-                eprintln!("[browse] fake catalog service=disney rows={}", d.row_count());
+            // `--fake-delay-ms` is for the Netflix fake only; `--fake-fail disney.<op>:..` for the Disney+ fake.
+            if let Some(mut d) = FakeSource::load_disney(&dir)? {
+                d.fail.extend(FakeFail::of(&fails, ServiceId::Disney));
+                eprintln!("[browse] fake catalog service=disney rows={} fail={:?}", d.row_count(), d.fail);
                 let opener: Opener = Arc::new(move |key: &TitleKey| {
                     eprintln!("[browse] fake play service=disney id={}: {}", key.id, omniplay::testcontent::HLS_CBCS.name);
                     disney_open::open_test(&key.id, opacity)
@@ -107,7 +108,8 @@ pub fn run(args: &[String]) -> Result<()> {
         }
     }
     for (id, svc) in services.iter_mut() {
-        svc.source = netdelay::wrap(*id, svc.source.clone(), delay.as_ref(), t0);
+        // NFVIEW_INJECT_NET_ERR `catalog.<service id>` (M2), then the delay of NFVIEW_INJECT_NET_DELAY.
+        svc.source = netdelay::wrap(*id, browse::inject(*id, svc.source.clone()), delay.as_ref(), t0);
         svc.opener = svc.opener.take().map(wait_then_open);
     }
     let names: Vec<&str> = services.keys().map(|s| s.name()).collect();

@@ -25,7 +25,7 @@
 | 2 | 下一集與片尾推薦 | 下一集可行。電影推薦有條件可行 | 0 或 1 個 |
 | 3 | 演員、類型、類似內容 | 有條件可行 | 開詳細頁時 2 個 |
 | 4 | 主打區 | 可行 | 0 個 |
-| 5 | 我的清單 | 讀取可行。寫入等 lead 決定 | 讀取 0 個。寫入 1 個 |
+| 5 | 我的清單 | 讀取可行。寫入等 lead 決定 | 讀取 0 個（和第 3 節共用 `DetailModal`）。寫入 1 個 |
 | 6 | 排名 | 可行 | 0 個 |
 
 ## 1. 片頭與片尾的位置
@@ -85,6 +85,7 @@
 | 資料 | 請求 | 欄位 | 來源 |
 |---|---|---|---|
 | 下一集的 id | Falcor `seasons/<id>/episodes` | 集清單的順序與 `summary.id` | `src/catalog.rs:577-611` |
+| 本季最後 1 集的下一集 | Falcor `seasonList`，再取下一季的 `episodes` | 季清單的順序，下一季集清單的第 1 集 | `src/catalog.rs:553-575`、`:577-611` |
 | 下一集的 track | GraphQL `PlayerMetadataTrackIds` | `nextEpisodeTrackId` | obs 第 112 行 |
 | 倒數秒數 | Falcor `["videos",<id>,"postplay"]` | `currentEpisodeSeamlessData.seamlessCountdownSeconds` | obs 第 132 行 |
 | 按鈕出現的位置 | 同上 | `currentEpisodeSeamlessData.seamlessStart`、`seamlessStartMillis` | obs 第 132 行 |
@@ -104,7 +105,7 @@
 
 ### 請求數
 
-- 下一集，倒數固定 5 秒：0 個。
+- 下一集，倒數固定 5 秒：0 個。本季最後 1 集時，下一季的集清單有快取就是 0 個，沒有快取加 1 到 2 個（`seasons`、`episodes`）。
 - 用服務的倒數秒數，或用 postplay 的電影推薦：每次播放加 1 個 Falcor 請求。時間照網頁用戶端，在播放開始後送。
 - 電影推薦改用 `similars`：開詳細頁時已經取得，0 個（第 3 節）。
 
@@ -178,7 +179,7 @@
 ### 做法 A（建議）：Falcor billboard 排
 
 1. `fetch_home` 不丟掉 billboard 排，改存成主打資料（`src/catalog.rs:403-440`）。
-2. 首頁請求已經取得前幾排項目的片名、簡介與海報（`src/catalog.rs:403-410`、`:809-817`）。
+2. 首頁請求已經取得前幾排項目的片名與海報（`src/catalog.rs:403-410`、`:809-817`）。欄位是 `ITEM_FIELDS`（`src/catalog.rs:29`）。Falcor 的 `summary` 只有 `id` 與 `type`，不是簡介（`src/catalog.rs:526`）。
 3. 主打區要背景圖與完整簡介。在同一個首頁請求加 billboard 項目的 `synopsis` 與 `boxarts _1920x1080` 路徑。詳細頁已經用這 2 個欄位（`src/catalog.rs:514-518`）。
 4. 這個做法不加請求。首頁請求多 2 條路徑。
 
@@ -203,7 +204,7 @@
 
 ### 結論
 
-- 讀取：可行，不加請求。
+- 讀取：可行。首頁與卡片用首頁的清單排，不加請求。詳細頁用 `DetailModal` 的 `isInPlaylist`，和第 3 節共用同 1 個請求，不另外加請求。
 - 寫入：技術上可行，每次操作加 1 個 GraphQL 請求。實作前由 lead 決定。
 
 ### 讀取
@@ -211,10 +212,12 @@
 | 資料 | 請求 | 欄位 | 來源 |
 |---|---|---|---|
 | 我的清單排 | Falcor 首頁 `loco` | `componentSummary.context` 是 `queue` 的排 | `docs/catalog/api.md:212`、`:223`。omniplay 已經取得（`src/catalog.rs:403-440`） |
-| 片子在不在清單（Falcor） | Falcor `videos` | `queue.value.inQueue` | 附加元件 `services/nfsession/directorybuilder/dir_path_requests.py:46` |
-| 片子在不在清單（GraphQL） | `DetailModal`、`AddToPlaylist` 的回應 | `isInPlaylist` | obs 第 77、84 行 |
+| 詳細頁的單片狀態 | GraphQL `DetailModal`、`AddToPlaylist` 的回應 | `isInPlaylist` | obs 第 77、84 行 |
 
-- 在現有的 Falcor 詳細頁請求加 `queue` 欄位，就能知道狀態（`src/catalog.rs:514-517`）。請求數加 0 個。
+- 首頁與展開卡片：片子 id 在清單排的項目中，就是在清單。用現有的首頁請求，請求數加 0 個。
+- 詳細頁：用 `DetailModal` 的 `isInPlaylist`。第 3 節已經採用 `DetailModal`，這裡共用同 1 個請求，不另外加請求。
+- 清單排只有前 `per_row` 個項目在首頁請求中（`src/catalog.rs:403-410`）。清單比這個長時，卡片的狀態要讀清單排的其他頁（`src/catalog.rs:458-490` `row`），每頁加 1 個 Falcor 請求。
+- 替代做法：在現有的 Falcor 詳細頁請求加 `queue` 欄位，讀 `queue.value.inQueue`（附加元件 `services/nfsession/directorybuilder/dir_path_requests.py:46`）。請求數加 0 個。obs 沒有看到網頁用戶端送這個欄位，所以不符合決定 74。和第 3 節的 `cast`、`genres` 相同，要用時由 lead 決定。
 - omniplay 丟掉長度是 0 的排（`src/catalog.rs:422`）。清單是空的時，首頁沒有我的清單排。第 1 次加入後，要重抓首頁，這一排才出現。
 
 ### 寫入的請求與變數
@@ -271,6 +274,7 @@
 - omniplay 的首頁用 Falcor，不用 `FetchMoreSections`。查詢字串已經有 `isTop10Supported=true`（`src/catalog.rs:35`）。
 - `list_entries` 依原始索引排序（`src/catalog.rs:907-922`）。`parse_titles` 保留這個順序（`src/catalog.rs:971-975`）。
 - `parse_title` 失敗的項目會從 `Row.items` 移除。這時過濾後的索引會往前移。名次要用 `list_entries` 的原始索引。
+- `parse_titles` 回傳時丟掉原始索引（`src/catalog.rs:974`）。要用原始索引時，實作要在 `Row.items` 的項目加上索引，或另外存 1 份索引。
 
 ### 請求數
 

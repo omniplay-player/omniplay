@@ -111,13 +111,13 @@ fn token_region(access: &str) -> Option<String> {
 /// One HTTP GET. `Err` is a connection error (retried); the string is safe to log.
 trait Http: Send + Sync {
     /// Returns the status code and, for 200, the body.
-    fn get(&self, url: &str, headers: &[(&str, String)]) -> Result<(u16, String), String>;
+    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<(u16, String), String>;
 }
 
 struct UreqHttp(ureq::Agent);
 
 impl Http for UreqHttp {
-    fn get(&self, url: &str, headers: &[(&str, String)]) -> Result<(u16, String), String> {
+    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<(u16, String), String> {
         let mut req = self.0.get(url);
         for (k, v) in headers {
             req = req.set(k, v);
@@ -361,15 +361,11 @@ impl Source for DisneyCatalog {
     }
 }
 
-/// Request headers. The token goes only into `Authorization`.
-fn headers(token: &str) -> Vec<(&'static str, String)> {
-    vec![
-        // Chrome on Linux (lead decision 56), the same value as the login requests.
-        ("User-Agent", crate::disney_auth::USER_AGENT.to_string()),
-        ("Accept", "application/json".to_string()),
-        ("x-bamsdk-platform", SDK_PLATFORM.to_string()),
-        ("Authorization", format!("Bearer {token}")),
-    ]
+/// Request headers: the web client headers of `disney_auth::request_headers` (Chrome on Linux,
+/// lead decision 56), with the `X-Request-Yp-Id` of the home page (issue #188, lead decision 3).
+/// The token goes only into `Authorization`.
+fn headers(token: &str) -> Vec<(String, String)> {
+    crate::disney_auth::request_headers(None, token, "application/json", None, crate::disney_auth::YP_SERVICE_ID_HOME, &[])
 }
 
 /// The `data` object of a response. A response with `errors` is an API error with the code only
@@ -610,8 +606,8 @@ mod tests {
     }
 
     impl Http for Fake {
-        fn get(&self, url: &str, headers: &[(&str, String)]) -> Reply {
-            self.seen.lock().unwrap().push((url.to_string(), headers.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()));
+        fn get(&self, url: &str, headers: &[(String, String)]) -> Reply {
+            self.seen.lock().unwrap().push((url.to_string(), headers.to_vec()));
             (self.route)(url)
         }
     }
@@ -944,13 +940,18 @@ mod tests {
         assert_eq!(seen.len(), 2);
         let other_os = ["andr", "oid"].concat();
         for (_, h) in seen.iter() {
-            let get = |k: &str| h.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str()).unwrap();
+            let get = |k: &str| h.iter().find(|(n, _)| n.eq_ignore_ascii_case(k)).map(|(_, v)| v.as_str()).unwrap();
             let ua = get("User-Agent");
             assert_eq!(ua, crate::disney_auth::USER_AGENT, "same UA as the login requests");
             assert!(ua.contains("Linux") && ua.contains("Chrome"), "{ua}");
             assert!(!ua.to_ascii_lowercase().contains(&other_os), "{ua}");
             assert!(!get("x-bamsdk-platform").contains(&other_os));
+            assert_eq!(get("x-bamsdk-platform"), SDK_PLATFORM);
             assert_eq!(get("Authorization"), format!("Bearer {TOKEN}"));
+            // Issue #188 acceptance 2: after the login, the home page's `X-Request-Yp-Id`.
+            assert_eq!(get("X-Request-Yp-Id"), crate::disney_auth::YP_SERVICE_ID_HOME);
+            assert_ne!(get("X-Request-Yp-Id"), crate::disney_auth::YP_SERVICE_ID);
+            assert_eq!(get("X-Request-ID").len(), 36);
             for (k, v) in h.iter().filter(|(k, _)| k != "Authorization") {
                 assert!(!v.contains(TOKEN), "token in header {k}");
             }

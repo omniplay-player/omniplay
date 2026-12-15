@@ -64,9 +64,14 @@ pub const USER_AGENT: &str =
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36";
 const BROWSER_VERSION: &str = "156.0.0.0";
 const ORIGIN: &str = "https://www.disneyplus.com";
-/// `X-Request-Yp-Id` (SDK config `commonHeaders`, value `{ypServiceId}`). The login page gives no
-/// `ypServiceId`, so the web SDK uses its public default (login page `_app` JS, module 7958).
-const YP_SERVICE_ID: &str = "624b805dafc5c73635b1a216";
+/// `X-Request-Yp-Id` (SDK config `commonHeaders`, value `{ypServiceId}`) of the login requests.
+/// The login page gives no `ypServiceId`, so the web SDK uses its public default (login page
+/// `_app` JS, module 7958).
+pub const YP_SERVICE_ID: &str = "624b805dafc5c73635b1a216";
+/// `X-Request-Yp-Id` of the requests after the login (account queries, catalog, playback,
+/// license, progress): the `ypServiceId` of the home page, where the web client plays from
+/// (triage DEF-DSN-MEDIA 3.2, lead decision 3 of issue #188).
+pub const YP_SERVICE_ID_HOME: &str = "6930997327b53ccd97512ce3";
 /// Environment variable of the diagnostic output (`debug_line`).
 pub const DEBUG_ENV: &str = "OMNIPLAY_DISNEY_DEBUG";
 /// Exit code after Ctrl-C at the hidden input.
@@ -299,20 +304,23 @@ pub struct Endpoints {
     pub query: Endpoint,
 }
 
+/// Endpoint `name` of `service` in the SDK configuration: `href` (https only) and `headers`.
+pub fn endpoint(cfg: &Value, service: &str, name: &str) -> Result<Endpoint> {
+    let e = cfg.pointer(&format!("/services/{service}/client/endpoints/{name}"));
+    let h = e.and_then(|e| e.get("href")).and_then(Value::as_str).ok_or_else(|| anyhow!("Disney+ SDK config: no {name} endpoint"))?;
+    if !h.starts_with("https://") {
+        bail!("Disney+ SDK config: {name} endpoint is not https");
+    }
+    let headers = e
+        .and_then(|e| e.get("headers"))
+        .and_then(Value::as_object)
+        .map(|m| m.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect())
+        .unwrap_or_default();
+    Ok(Endpoint { href: h.to_string(), headers })
+}
+
 pub fn parse_endpoints(cfg: &Value) -> Result<Endpoints> {
-    let href = |name: &str| -> Result<Endpoint> {
-        let e = cfg.pointer(&format!("/services/orchestration/client/endpoints/{name}"));
-        let h = e.and_then(|e| e.get("href")).and_then(Value::as_str).ok_or_else(|| anyhow!("Disney+ SDK config: no {name} endpoint"))?;
-        if !h.starts_with("https://") {
-            bail!("Disney+ SDK config: {name} endpoint is not https");
-        }
-        let headers = e
-            .and_then(|e| e.get("headers"))
-            .and_then(Value::as_object)
-            .map(|m| m.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect())
-            .unwrap_or_default();
-        Ok(Endpoint { href: h.to_string(), headers })
-    };
+    let href = |name: &str| endpoint(cfg, "orchestration", name);
     Ok(Endpoints {
         register: href("registerDevice")?,
         exchange: href("exchangeDeviceGrantForAccessToken")?,
@@ -430,39 +438,6 @@ impl<'a> Api<'a> {
         Api { http, web, ep, now, debug: None }.debug_from_env()
     }
 
-    /// Headers of one API request: the web client headers, a new `X-Request-ID`, the
-    /// `X-Request-Yp-Id`, then the endpoint headers of the SDK configuration. An endpoint header
-    /// replaces a header of the same name; one with an unknown placeholder is left out.
-    fn headers(&self, ep: &Endpoint, bearer: &Secret) -> Vec<(String, String)> {
-        let mut h: Vec<(String, String)> = [
-            ("Accept", "application/json".to_string()),
-            ("Content-Type", "application/json".to_string()),
-            ("Authorization", format!("Bearer {}", bearer.expose())),
-            ("User-Agent", USER_AGENT.to_string()),
-            ("Origin", ORIGIN.to_string()),
-            ("Referer", format!("{ORIGIN}/")),
-            ("X-BAMSDK-Platform-Id", DEVICE_FAMILY.to_string()),
-            ("X-BAMSDK-Platform", PLATFORM.to_string()),
-            ("X-BAMSDK-Client-ID", self.web.client_id.clone()),
-            ("X-BAMSDK-Version", SDK_VERSION.to_string()),
-            ("X-Application-Version", self.web.app_version.clone()),
-            ("X-DSS-Edge-Accept", "vnd.dss.edge+json; version=2".to_string()),
-            ("X-Request-ID", crate::disney_play::new_uuid()),
-            ("X-Request-Yp-Id", YP_SERVICE_ID.to_string()),
-        ]
-        .into_iter()
-        .map(|(k, v)| (k.to_string(), v))
-        .collect();
-        for (k, v) in &ep.headers {
-            let v = v.replace("{apiKey}", bearer.expose()).replace("{accessToken}", bearer.expose()).replace("{platformId}", DEVICE_FAMILY);
-            if v.contains('{') {
-                continue;
-            }
-            h.retain(|(n, _)| !n.eq_ignore_ascii_case(k));
-            h.push((k.clone(), v));
-        }
-        h
-    }
 
     /// Print diagnostic lines to stderr when `OMNIPLAY_DISNEY_DEBUG=1`.
     fn debug_from_env(self) -> Self {
@@ -479,10 +454,17 @@ impl<'a> Api<'a> {
         self
     }
 
-    /// POST one GraphQL operation. Returns the whole response (`data`, `extensions`).
+    /// POST one GraphQL operation of the login (`YP_SERVICE_ID`). Returns the whole response
+    /// (`data`, `extensions`).
     pub fn gql(&self, ep: &Endpoint, bearer: &Secret, op: &str, query: &str, variables: Value) -> Result<Value> {
+        self.gql_yp(ep, bearer, op, query, variables, YP_SERVICE_ID)
+    }
+
+    /// `gql` with the `X-Request-Yp-Id` value `yp`.
+    fn gql_yp(&self, ep: &Endpoint, bearer: &Secret, op: &str, query: &str, variables: Value, yp: &str) -> Result<Value> {
         let body = json!({"query": query, "operationName": op, "variables": variables}).to_string();
-        let req = Req { method: "POST", url: format!("{}?operationName={op}", ep.href), headers: self.headers(ep, bearer), body: Some(body) };
+        let headers = request_headers(Some(&self.web), bearer.expose(), "application/json", Some("application/json"), yp, &ep.headers);
+        let req = Req { method: "POST", url: format!("{}?operationName={op}", ep.href), headers, body: Some(body) };
         let (resp, request_id) = self.http.send_traced(&req)?;
         let v: Option<Value> = serde_json::from_str(&resp.body).ok();
         if let Some(out) = &self.debug {
@@ -634,10 +616,60 @@ impl<'a> Api<'a> {
         self.account_tokens(&v, "refreshToken").context(TOKEN_REFUSED_MSG)
     }
 
-    /// Account query on the GraphQL endpoint.
+    /// Account query on the GraphQL endpoint, after the login (`YP_SERVICE_ID_HOME`).
     pub fn query(&self, access: &Secret, op: &str, query: &str, variables: Value) -> Result<Value> {
-        self.gql(&self.ep.query, access, op, query, variables)
+        self.gql_yp(&self.ep.query, access, op, query, variables, YP_SERVICE_ID_HOME)
     }
+}
+
+/// Headers of one request of the web client (Chrome on Linux), the one set for the login, the
+/// catalog and the playback requests: the SDK `commonHeaders` (`X-BAMSDK-*`,
+/// `X-Application-Version`, `X-DSS-Edge-Accept`, `X-Request-Yp-Id` = `yp`), a new `X-Request-ID`
+/// (UUID v4), then the endpoint headers of the SDK configuration. An endpoint header replaces a
+/// header of the same name; `{apiKey}` and `{accessToken}` become `bearer`, `{platformId}` the
+/// device family, and one with another placeholder is left out. `client`: the client id and the
+/// app version (None: not known, those 2 headers are left out). `bearer` goes only into
+/// `Authorization` and the placeholders.
+pub fn request_headers(client: Option<&WebClient>, bearer: &str, accept: &str, content_type: Option<&str>, yp: &str, endpoint: &[(String, String)]) -> Vec<(String, String)> {
+    let mut h: Vec<(String, String)> = vec![("Accept".into(), accept.into())];
+    if let Some(c) = content_type {
+        h.push(("Content-Type".into(), c.into()));
+    }
+    h.extend(
+        [
+            ("Authorization", format!("Bearer {bearer}")),
+            ("User-Agent", USER_AGENT.to_string()),
+            ("Origin", ORIGIN.to_string()),
+            ("Referer", format!("{ORIGIN}/")),
+            ("X-BAMSDK-Platform-Id", DEVICE_FAMILY.to_string()),
+            ("X-BAMSDK-Platform", PLATFORM.to_string()),
+        ]
+        .map(|(k, v)| (k.to_string(), v)),
+    );
+    if let Some(c) = client {
+        h.push(("X-BAMSDK-Client-ID".into(), c.client_id.clone()));
+    }
+    h.push(("X-BAMSDK-Version".into(), SDK_VERSION.into()));
+    if let Some(c) = client {
+        h.push(("X-Application-Version".into(), c.app_version.clone()));
+    }
+    h.extend(
+        [
+            ("X-DSS-Edge-Accept", "vnd.dss.edge+json; version=2".to_string()),
+            ("X-Request-ID", crate::disney_play::new_uuid()),
+            ("X-Request-Yp-Id", yp.to_string()),
+        ]
+        .map(|(k, v)| (k.to_string(), v)),
+    );
+    for (k, v) in endpoint {
+        let v = v.replace("{apiKey}", bearer).replace("{accessToken}", bearer).replace("{platformId}", DEVICE_FAMILY);
+        if v.contains('{') {
+            continue;
+        }
+        h.retain(|(n, _)| !n.eq_ignore_ascii_case(k));
+        h.push((k.clone(), v));
+    }
+    h
 }
 
 fn get(http: &dyn Http, url: &str, what: &str) -> Result<String> {
@@ -663,23 +695,7 @@ fn get(http: &dyn Http, url: &str, what: &str) -> Result<String> {
 /// password, token, grant, API key or session value.
 pub fn debug_line(op: &str, status: u16, v: Option<&Value>, sent: &Secret, request_id: Option<bool>) -> String {
     let yes_no = |b: bool| if b { "yes" } else { "no" };
-    let names = |x: Option<&Value>| match x.and_then(Value::as_object) {
-        Some(m) if !m.is_empty() => m.keys().map(String::as_str).collect::<Vec<_>>().join(","),
-        _ => "-".into(),
-    };
-    // A service word only: letters, digits and `. - _`; anything else is not printed.
-    let word = |x: Option<&Value>| match x.and_then(Value::as_str) {
-        Some(s) if !s.is_empty() && s.len() <= 80 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b)) => s.to_string(),
-        Some(_) => "?".into(),
-        None => "-".into(),
-    };
-    let err = v.and_then(|v| v.pointer("/errors/0"));
-    let mut line = format!(
-        "[disney debug] op={op} status={status} error={} error_fields={} error_ext_fields={}",
-        word(err.and_then(|e| e.pointer("/extensions/code"))),
-        names(err),
-        names(err.and_then(|e| e.get("extensions"))),
-    );
+    let mut line = debug_error_line(op, status, v);
     match v.and_then(|v| v.pointer("/extensions/sdk/token")) {
         Some(t) => {
             let same = t.get("accessToken").and_then(Value::as_str) == Some(sent.expose());
@@ -698,6 +714,36 @@ pub fn debug_line(op: &str, status: u16, v: Option<&Value>, sent: &Secret, reque
         line += &format!(" operations={ops}");
     }
     line
+}
+
+/// A service word only: letters, digits and `. - _`; anything else is not printed.
+fn word(x: Option<&Value>) -> String {
+    match x.and_then(Value::as_str) {
+        Some(s) if !s.is_empty() && s.len() <= 80 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b)) => s.to_string(),
+        Some(_) => "?".into(),
+        None => "-".into(),
+    }
+}
+
+/// The field names of an object, comma separated; `-` for none.
+fn names(x: Option<&Value>) -> String {
+    match x.and_then(Value::as_object) {
+        Some(m) if !m.is_empty() => m.keys().map(String::as_str).collect::<Vec<_>>().join(","),
+        _ => "-".into(),
+    }
+}
+
+/// The first part of `debug_line`, also the diagnostic line of a playback request
+/// (`disney_play`): the operation, the HTTP status, the service error code and the field names
+/// of `errors[0]` and `errors[0].extensions`. No value other than the error code.
+pub fn debug_error_line(op: &str, status: u16, v: Option<&Value>) -> String {
+    let err = v.and_then(|v| v.pointer("/errors/0"));
+    format!(
+        "[disney debug] op={op} status={status} error={} error_fields={} error_ext_fields={}",
+        word(err.and_then(|e| e.pointer("/extensions/code"))),
+        names(err),
+        names(err.and_then(|e| e.get("extensions"))),
+    )
 }
 
 /// Replace a `Service` error with `code` by `to`.
@@ -1954,7 +2000,7 @@ mod tests {
         let http = NetHttp::new();
         let api = Api::connect(&http).unwrap();
         let body = json!({"query": Q_REGISTER, "operationName": "registerDevice", "variables": Api::device_input()}).to_string();
-        let req = Req { method: "POST", url: format!("{}?operationName=registerDevice", api.ep.register.href), headers: api.headers(&api.ep.register, api.api_key()), body: Some(body) };
+        let req = Req { method: "POST", url: format!("{}?operationName=registerDevice", api.ep.register.href), headers: request_headers(Some(&api.web), api.api_key().expose(), "application/json", Some("application/json"), YP_SERVICE_ID, &api.ep.register.headers), body: Some(body) };
         let r = http.send(&req).unwrap();
         eprintln!("registerDevice: HTTP {}", r.status);
         let v: Value = serde_json::from_str(&r.body).unwrap_or(Value::Null);

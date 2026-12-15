@@ -8,8 +8,11 @@
 //! - Before any playback request, the account must have the no-ads entitlement
 //!   (`Account::ad_free`). An ad plan is "not supported": no playback request, no ad skipping,
 //!   no other stream (REQ-DSN-015, research 2.5).
-//! - Playback URL (research 2.2): `getDeeplink` (`action=playback`) gives the `resourceId`;
-//!   POST `mediaPayload` with it gives the master playlist URL. The playlists then go through
+//! - Playback URL (research 2.2, triage DEF-DSN-DEEPLINK 7): a page id (`TitleRef::Page`) first
+//!   asks `getPage` for the page's playback action and takes its `deeplinkId`; a `/play/` id or
+//!   a catalog episode id (`TitleRef::Deeplink`) is that `deeplinkId`. `getDeeplink`
+//!   (`refIdType=deeplinkId`, `action=playback`) gives the `resourceId`; POST `mediaPayload`
+//!   with it gives the master playlist URL. The playlists then go through
 //!   `hls::open` (track choice, encryption per track, REQ-DSN-017, 022).
 //! - License (`DisneyLicense`, research 4.2): the raw challenge goes to the `widevineLicense`
 //!   endpoint, the answer is the raw license (`cdm::license_exchange`, with CDM privacy mode on
@@ -60,10 +63,11 @@ pub const NO_ADS_ENTITLEMENT: &str = "DISNEY_PLUS_NO_ADS";
 pub const Q_ENTITLEMENTS: &str = "query EntitledGraphMeQuery { me { account { id } activeSession { sessionId entitlements } } }";
 /// Where the entitlements may be in the answer. [不確定]
 pub const ENTITLEMENT_PATHS: [&str; 2] = ["/data/me/activeSession/entitlements", "/data/me/account/entitlements"];
-/// `getDeeplink` reference types: a page id `entity-<id>`, and the id of a `/play/<id>` URL.
-/// [不確定] the type of the `/play/` id.
-pub const REF_ENTITY: &str = "deeplinkId";
-pub const REF_PLAY: &str = "playbackId";
+/// `getDeeplink` reference type of a page id `entity-<id>` and of the id of a `/play/<id>` URL.
+/// The web client makes `/play/<id>` from the `deeplinkId` of the playback action, and reads it
+/// back with `refIdType=deeplinkId` (triage DEF-DSN-DEEPLINK 3.2, 3.3). `playbackId` is not a
+/// `refIdType`: it is a field of the `mediaPayload` body.
+pub const REF_DEEPLINK: &str = "deeplinkId";
 /// Progress events (research 6.2). [不確定] the web client's names and fields (T10): replace
 /// these constants when qa has the real ones.
 pub const EV_START: &str = "playbackStarted";
@@ -96,6 +100,8 @@ pub enum PlayError {
     NotEntitled,
     /// The service is not available now (5xx, network).
     Unavailable,
+    /// The title page has no playback action (triage DEF-DSN-DEEPLINK 7.4).
+    NoPlayback,
 }
 
 impl fmt::Display for PlayError {
@@ -107,6 +113,7 @@ impl fmt::Display for PlayError {
             PlayError::AdPlan => "這個方案有廣告，目前不支援。",
             PlayError::NotEntitled => "目前的方案不能播放這部片。",
             PlayError::Unavailable => "服務暫時無法使用，已停止播放。請稍後再重新播放。",
+            PlayError::NoPlayback => "這個片名沒有播放動作。",
         })
     }
 }
@@ -273,12 +280,44 @@ pub fn new_uuid() -> String {
 
 // ---------------------------------------------------------------- titles and endpoints
 
-/// A title to play, from `omniplay play <url|id>`.
+/// A title to play, from `omniplay play <url|id>` or a catalog id (`from_catalog_id`). The 2
+/// kinds of id are 2 variants: the id text is never used to guess the kind during playback.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TitleRef {
-    /// `getDeeplink` `refIdType` (`REF_ENTITY` or `REF_PLAY`).
-    pub kind: &'static str,
-    pub id: String,
+pub enum TitleRef {
+    /// A page id `entity-<uuid>` (a details page URL, an `entity-` id, a movie or a show):
+    /// `getPage` gives the `deeplinkId` of the page's playback action (triage 7.2, 7.4).
+    Page(String),
+    /// A `deeplinkId` (a `/play/<uuid>` URL, a catalog episode with only a playback action):
+    /// asked with `getDeeplink` directly (triage 3.3, 7.3).
+    Deeplink(String),
+}
+
+impl TitleRef {
+    pub fn id(&self) -> &str {
+        match self {
+            TitleRef::Page(id) | TitleRef::Deeplink(id) => id,
+        }
+    }
+
+    /// The kind, for the log: `page` or `deeplink`.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            TitleRef::Page(_) => "page",
+            TitleRef::Deeplink(_) => "deeplink",
+        }
+    }
+
+    /// A `disney_catalog` id (`TitleRef.id`, `Episode.id`): a page id always has the prefix
+    /// `entity-` (`disney_catalog::entity_id` adds it); any other id is an episode's
+    /// `deeplinkId` (`disney_catalog::episode_id`).
+    pub fn from_catalog_id(id: &str) -> TitleRef {
+        if id.starts_with("entity-") { TitleRef::Page(id.to_string()) } else { TitleRef::Deeplink(id.to_string()) }
+    }
+}
+
+/// An id that goes into a URL as it is: letters, digits, `-`, `_`, `.` only.
+fn url_safe(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
 }
 
 /// A UUID (8-4-4-4-12 hex digits).
@@ -290,11 +329,12 @@ fn is_uuid(s: &str) -> bool {
 /// A Disney+ id: `entity-<uuid>` or a bare UUID (taken as `entity-<uuid>`).
 pub fn parse_id(s: &str) -> Option<TitleRef> {
     let u = s.strip_prefix("entity-").unwrap_or(s);
-    is_uuid(u).then(|| TitleRef { kind: REF_ENTITY, id: format!("entity-{}", u.to_ascii_lowercase()) })
+    is_uuid(u).then(|| TitleRef::Page(format!("entity-{}", u.to_ascii_lowercase())))
 }
 
 /// A Disney+ URL (host disneyplus.com or a subdomain): a path segment `entity-<uuid>`
-/// (`/browse/entity-<uuid>`), or `/play/<uuid>`. None for anything else.
+/// (`/browse/entity-<uuid>`), or `/play/<uuid>` (the UUID without a prefix). The query
+/// (`contextId`) is not used. None for anything else.
 pub fn parse_url(arg: &str) -> Option<TitleRef> {
     let rest = arg.strip_prefix("https://").or_else(|| arg.strip_prefix("http://")).unwrap_or(arg);
     let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
@@ -305,7 +345,7 @@ pub fn parse_url(arg: &str) -> Option<TitleRef> {
     let path = path.split(['?', '#']).next().unwrap_or("");
     let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
     if let Some(w) = segs.windows(2).find(|w| w[0] == "play" && is_uuid(w[1])) {
-        return Some(TitleRef { kind: REF_PLAY, id: w[1].to_ascii_lowercase() });
+        return Some(TitleRef::Deeplink(w[1].to_ascii_lowercase()));
     }
     segs.iter().filter(|s| s.starts_with("entity-")).find_map(|s| parse_id(s))
 }
@@ -315,6 +355,8 @@ pub fn parse_url(arg: &str) -> Option<TitleRef> {
 pub struct PlayEndpoints {
     /// `services.explore.client.endpoints.getDeeplink.href`.
     pub deeplink: String,
+    /// `services.explore.client.endpoints.getPage.href`, `{pageId}` in it.
+    pub page: String,
     /// `services.media.client.endpoints.mediaPayload.href`, `{scenario}` in it.
     pub media: String,
     /// `services.drm.client.endpoints.widevineLicense.href`.
@@ -337,6 +379,7 @@ impl PlayEndpoints {
         };
         Ok(PlayEndpoints {
             deeplink: need("explore", "getDeeplink")?,
+            page: need("explore", "getPage")?,
             media: need("media", "mediaPayload")?,
             license: need("drm", "widevineLicense")?,
             progress: href("httpEnvelope", "send").filter(|h| h.starts_with("https://")),
@@ -445,14 +488,50 @@ impl Account {
         Ok(names.contains(&NO_ADS_ENTITLEMENT))
     }
 
-    /// `getDeeplink` with `action=playback`: the `resourceId` of the playback action.
+    /// The `deeplinkId` of `t`. A page: `getPage` (the parameters of
+    /// `disney_catalog::entity_page_query`), then the first `playback` action's `deeplinkId`,
+    /// else the first `playbackDeeplink` action's `refId` (triage 7.4). No playback action is
+    /// `PlayError::NoPlayback`.
+    pub fn deeplink_id(&self, t: &TitleRef) -> Result<String> {
+        let page_id = match t {
+            TitleRef::Deeplink(id) => return Ok(id.clone()),
+            TitleRef::Page(id) => id,
+        };
+        if !url_safe(page_id) {
+            bail!("Disney+ page id has a character that is not allowed");
+        }
+        let base = self.play.page.replace("{version}", EXPLORE_VERSION).replace("{pageId}", page_id);
+        if base.contains('{') {
+            bail!("Disney+ getPage endpoint has an unknown parameter");
+        }
+        let mut url = base;
+        for (k, v) in crate::disney_catalog::entity_page_query() {
+            url.push(if url.contains('?') { '&' } else { '?' });
+            url.push_str(&format!("{k}={v}"));
+        }
+        let body = self.call("getPage", "GET", url, "application/json", None)?;
+        let v: Value = serde_json::from_slice(&body).map_err(|_| anyhow!("Disney+ getPage: answer is not JSON"))?;
+        let actions = v.pointer("/data/page/actions").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+        let find = |kind: &str, key: &str| {
+            actions.iter().filter(|a| a.get("type").and_then(Value::as_str) == Some(kind)).find_map(|a| a.get(key).and_then(Value::as_str)).filter(|s| !s.is_empty())
+        };
+        let id = find("playback", "deeplinkId").or_else(|| find("playbackDeeplink", "refId")).ok_or(PlayError::NoPlayback)?;
+        Ok(id.to_string())
+    }
+
+    /// `getDeeplink` (`refId=<deeplinkId>`, `refIdType=deeplinkId`, `action=playback`): the
+    /// `resourceId` of the playback action.
     pub fn resource_id(&self, t: &TitleRef) -> Result<String> {
+        let deeplink_id = self.deeplink_id(t)?;
+        if !url_safe(&deeplink_id) {
+            bail!("Disney+ deeplink id has a character that is not allowed");
+        }
         let base = self.play.deeplink.replace("{version}", EXPLORE_VERSION);
         if base.contains('{') {
             bail!("Disney+ getDeeplink endpoint has an unknown parameter");
         }
         let sep = if base.contains('?') { '&' } else { '?' };
-        let url = format!("{base}{sep}refId={}&refIdType={}&action=playback", t.id, t.kind);
+        let url = format!("{base}{sep}refId={deeplink_id}&refIdType={REF_DEEPLINK}&action=playback");
         let body = self.call("getDeeplink", "GET", url, "application/json", None)?;
         let v: Value = serde_json::from_slice(&body).map_err(|_| anyhow!("Disney+ getDeeplink: answer is not JSON"))?;
         v.pointer("/data/deeplink/actions")
@@ -495,7 +574,8 @@ impl Account {
             .ok_or_else(|| anyhow!("Disney+ mediaPayload: no playlist URL"))
     }
 
-    /// The master playlist URL of `t`: ad plan check, then `getDeeplink`, then `mediaPayload`.
+    /// The master playlist URL of `t`: ad plan check, then (a page) `getPage`, then
+    /// `getDeeplink`, then `mediaPayload`.
     /// An ad plan is `PlayError::AdPlan` before any playback request.
     pub fn playback_url(&self, t: &TitleRef, session_id: &str) -> Result<String> {
         if !self.ad_free()? {
@@ -732,10 +812,10 @@ pub fn open(account: &Arc<Account>, t: &TitleRef) -> Result<Opened> {
         .collect();
     let subs = sel.subtitles.iter().filter_map(|r| Some((lang(r), r.forced, r.uri.clone()?))).collect();
     let acc = account.clone();
-    let progress = Progress::new(Arc::new(move |b: &Value| acc.send_event(b)), session_id, t.id.clone());
+    let progress = Progress::new(Arc::new(move |b: &Value| acc.send_event(b)), session_id, t.id().to_string());
     let license = DisneyLicense { account: account.clone(), progress: progress.clone() };
     let source = crate::nfsource::Source {
-        name: t.id.clone(),
+        name: t.id().to_string(),
         video: crate::nfsource::Track { url: sel.video.uri.clone(), sidx: None },
         audio,
         pssh: title.pssh.clone(),
@@ -801,6 +881,8 @@ mod tests {
             "refresh"
         } else if url.contains("/deeplink") {
             "deeplink"
+        } else if url.contains("/page/") {
+            "page"
         } else if url.contains("/playback/") {
             "media"
         } else if url.contains("obtain-license") {
@@ -862,15 +944,23 @@ mod tests {
 
     #[test]
     fn targets_from_urls_and_ids() {
-        let e = Some(TitleRef { kind: REF_ENTITY, id: ENTITY.into() });
+        let e = Some(TitleRef::Page(ENTITY.into()));
         assert_eq!(parse_id(ENTITY), e);
         assert_eq!(parse_id("00000000-0000-4000-8000-000000000001"), e);
         assert_eq!(parse_url("https://www.disneyplus.com/browse/entity-00000000-0000-4000-8000-000000000001"), e);
         assert_eq!(parse_url("https://www.disneyplus.com/zh-tw/browse/entity-00000000-0000-4000-8000-000000000001?x=1"), e);
         assert_eq!(
             parse_url("disneyplus.com/play/00000000-0000-4000-8000-0000000000AB"),
-            Some(TitleRef { kind: REF_PLAY, id: "00000000-0000-4000-8000-0000000000ab".into() })
+            Some(TitleRef::Deeplink("00000000-0000-4000-8000-0000000000ab".into()))
         );
+        // DEF-DSN-DEEPLINK case 1: the `/play/` UUID is a `deeplinkId`, no `entity-` prefix, no query.
+        assert_eq!(
+            parse_url("https://www.disneyplus.com/zh-hant/play/00000000-0000-4000-8000-0000000000cd?contextId=x"),
+            Some(TitleRef::Deeplink("00000000-0000-4000-8000-0000000000cd".into()))
+        );
+        // Catalog ids: a page id has `entity-`; an episode's `deeplinkId` has not.
+        assert_eq!(TitleRef::from_catalog_id(ENTITY), TitleRef::Page(ENTITY.into()));
+        assert_eq!(TitleRef::from_catalog_id("d1"), TitleRef::Deeplink("d1".into()));
         for bad in ["https://www.disneyplus.com/browse", "https://evildisneyplus.com/play/00000000-0000-4000-8000-000000000001", "https://www.netflix.com/browse/entity-00000000-0000-4000-8000-000000000001"] {
             assert_eq!(parse_url(bad), None, "{bad}");
         }
@@ -897,17 +987,21 @@ mod tests {
         let dir = tmp();
         let net = Fake::new(vec![
             ("operationName=EntitledGraphMeQuery", 200, fixture!("play_me_no_ads.json")),
+            ("/page/entity-00000000-0000-4000-8000-000000000001?", 200, page_with(json!([{"type": "browse"}, {"type": "playback", "deeplinkId": "d1"}]))),
             ("/deeplink", 200, fixture!("play_deeplink.json")),
             ("/playback/ctr-regular", 200, fixture!("play_media_payload.json")),
         ]);
         let a = account(net.clone(), &dir);
         let url = a.playback_url(&entity(), "sid-1").unwrap();
         assert_eq!(url, "https://cdn.example.invalid/ps01/disney/fake/ctr-all.m3u8");
-        assert_eq!(net.names(), ["me", "deeplink", "media"]);
+        assert_eq!(net.names(), ["me", "page", "deeplink", "media"]);
         let seen = net.seen();
-        assert!(seen[1].url.contains("/explore/v1.10/deeplink?refId=entity-00000000-0000-4000-8000-000000000001&refIdType=deeplinkId&action=playback"));
-        assert_eq!(seen[2].method, "POST");
-        let body: Value = serde_json::from_slice(&seen[2].body).unwrap();
+        // DEF-DSN-DEEPLINK 7.5 case 1: getPage of the page id, then the action's deeplinkId.
+        assert!(seen[1].url.contains("/explore/v1.10/page/entity-00000000-0000-4000-8000-000000000001?disableSmartFocus=true&limit="), "{}", seen[1].url);
+        assert!(seen[2].url.ends_with("/explore/v1.10/deeplink?refId=d1&refIdType=deeplinkId&action=playback"), "{}", seen[2].url);
+        assert!(!seen[2].url.contains("refId=entity-"));
+        assert_eq!(seen[3].method, "POST");
+        let body: Value = serde_json::from_slice(&seen[3].body).unwrap();
         assert_eq!(body["playbackId"], "fake-resource-id-1");
         assert_eq!(body["playback"]["tracking"]["playbackSessionId"], "sid-1");
         assert_eq!(body["playback"]["attributes"]["resolution"]["max"], json!(["1280x720"]));
@@ -917,6 +1011,76 @@ mod tests {
             assert_eq!(s.auth, format!("Bearer {ACCESS}"));
         }
         assert_no_token(&seen, &[url]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// DEF-DSN-DEEPLINK cases 3, 5: a `/play/` URL asks `getDeeplink` with `refIdType=deeplinkId`;
+    /// `playbackId` is only the `mediaPayload` body field; `contextId` is not sent.
+    #[test]
+    fn play_url_uses_deeplink_id() {
+        let dir = tmp();
+        let net = Fake::new(vec![
+            ("operationName=EntitledGraphMeQuery", 200, fixture!("play_me_no_ads.json")),
+            ("/deeplink", 200, fixture!("play_deeplink.json")),
+            ("/playback/ctr-regular", 200, fixture!("play_media_payload.json")),
+        ]);
+        let a = account(net.clone(), &dir);
+        let t = parse_url("https://www.disneyplus.com/zh-hant/play/00000000-0000-4000-8000-0000000000CD?contextId=ctx-1").unwrap();
+        a.playback_url(&t, "sid-1").unwrap();
+        let seen = net.seen();
+        // 7.5 case 4: no getPage.
+        assert_eq!(net.names(), ["me", "deeplink", "media"]);
+        let u = &seen[1].url;
+        assert!(u.contains("/explore/v1.10/deeplink?refId=00000000-0000-4000-8000-0000000000cd&refIdType=deeplinkId&action=playback"), "{u}");
+        assert!(!u.contains("playbackId") && !u.contains("contextId") && !u.contains("ctx-1") && !u.contains("entity-"), "{u}");
+        assert_ne!(REF_DEEPLINK, "playbackId");
+        let body: Value = serde_json::from_slice(&seen[2].body).unwrap();
+        assert_eq!(body["playbackId"], "fake-resource-id-1");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A `getPage` answer with these page actions.
+    fn page_with(actions: Value) -> Vec<u8> {
+        json!({"data": {"page": {"id": "x", "actions": actions}}}).to_string().into_bytes()
+    }
+
+    /// DEF-DSN-DEEPLINK 7.5 cases 2, 3: only a `playbackDeeplink` action gives its `refId`; no
+    /// playback action is an error, and no `getDeeplink` or `mediaPayload` is sent.
+    #[test]
+    fn page_playback_actions() {
+        let dir = tmp();
+        let net = Fake::new(vec![
+            ("operationName=EntitledGraphMeQuery", 200, fixture!("play_me_no_ads.json")),
+            ("/page/", 200, page_with(json!([{"type": "trailer"}, {"type": "playbackDeeplink", "refId": "r1"}]))),
+            ("/deeplink", 200, fixture!("play_deeplink.json")),
+            ("/playback/ctr-regular", 200, fixture!("play_media_payload.json")),
+        ]);
+        account(net.clone(), &dir).playback_url(&entity(), "sid").unwrap();
+        assert!(net.seen()[2].url.ends_with("/deeplink?refId=r1&refIdType=deeplinkId&action=playback"), "{}", net.seen()[2].url);
+        for actions in [json!([{"type": "browse", "pageId": "entity-x"}, {"type": "playback"}]), json!([]), json!(null)] {
+            let net = Fake::new(vec![("operationName=EntitledGraphMeQuery", 200, fixture!("play_me_no_ads.json")), ("/page/", 200, page_with(actions.clone()))]);
+            let e = account(net.clone(), &dir).playback_url(&entity(), "sid").unwrap_err();
+            assert_eq!(e.downcast_ref::<PlayError>(), Some(&PlayError::NoPlayback), "{actions}");
+            assert_eq!(e.to_string(), "這個片名沒有播放動作。");
+            assert_eq!(net.names(), ["me", "page"], "{actions}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// DEF-DSN-DEEPLINK 7.5 case 5: a catalog episode id (a bare `deeplinkId`) asks
+    /// `getDeeplink` directly with it.
+    #[test]
+    fn catalog_episode_id_is_a_deeplink() {
+        let dir = tmp();
+        let net = Fake::new(vec![
+            ("operationName=EntitledGraphMeQuery", 200, fixture!("play_me_no_ads.json")),
+            ("/deeplink", 200, fixture!("play_deeplink.json")),
+            ("/playback/ctr-regular", 200, fixture!("play_media_payload.json")),
+        ]);
+        let t = TitleRef::from_catalog_id("00000000-0000-4000-8000-0000000000e1");
+        account(net.clone(), &dir).playback_url(&t, "sid").unwrap();
+        assert_eq!(net.names(), ["me", "deeplink", "media"]);
+        assert!(net.seen()[1].url.ends_with("/deeplink?refId=00000000-0000-4000-8000-0000000000e1&refIdType=deeplinkId&action=playback"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -975,7 +1139,7 @@ mod tests {
         for v in [None, Some(""), Some("quota"), Some("disney:x"), Some("netflix:quota")] {
             assert_eq!(parse_fake(v), None, "{v:?}");
         }
-        for e in [PlayError::Quota, PlayError::Region, PlayError::Auth, PlayError::AdPlan] {
+        for e in [PlayError::Quota, PlayError::Region, PlayError::Auth, PlayError::AdPlan, PlayError::NoPlayback] {
             let m = e.to_string();
             assert!(!m.contains("Disney") && !m.contains('+'), "{m}");
         }

@@ -162,7 +162,7 @@ pub fn run(args: &[String]) -> Result<()> {
 }
 
 fn run_disney(t: disney_play::TitleRef, opacity: u8) -> Result<()> {
-    eprintln!("[play] service=disney title {} ({})", t.id, t.kind);
+    eprintln!("[play] service=disney title {} ({})", t.id(), t.kind());
     let net: Arc<dyn disney_play::Net> = Arc::new(disney_play::UreqNet::new());
     let account = disney_play::Account::connect(net, &omniplay::disney_auth::login_file())
         .map_err(|e| user_error(e, "無法連線到服務。請檢查網路後重新播放。"))?;
@@ -172,7 +172,7 @@ fn run_disney(t: disney_play::TitleRef, opacity: u8) -> Result<()> {
     // The same steps again after a retry: a new playback session id and progress reports.
     let open = Arc::new(move |account: &Arc<disney_play::Account>| -> Result<(nfsource::Source, ui::Config, PlayReport)> {
         let o = disney_play::open(account, &t).map_err(disney_error)?;
-        let cfg = disney_config(&t.id, o.subs, audio_names(&o.source), opacity);
+        let cfg = disney_config(t.id(), o.subs, audio_names(&o.source), opacity);
         let p = o.progress.clone();
         let report = PlayReport::new(Link::observer(Arc::new(move |s| p.observe(s))), Title::default());
         Ok((o.source, cfg, report))
@@ -500,12 +500,12 @@ mod tests {
         let id = "entity-00000000-0000-4000-8000-000000000001";
         for arg in [id, "https://www.disneyplus.com/browse/entity-00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000001"] {
             match parse_target(arg) {
-                Ok(Target::Disney(t)) => assert_eq!((t.kind, t.id.as_str()), (disney_play::REF_ENTITY, id), "{arg}"),
+                Ok(Target::Disney(t)) => assert_eq!(t, disney_play::TitleRef::Page(id.into()), "{arg}"),
                 other => panic!("{arg}: {other:?}"),
             }
         }
         match parse_target("https://www.disneyplus.com/play/00000000-0000-4000-8000-000000000002") {
-            Ok(Target::Disney(t)) => assert_eq!(t.kind, disney_play::REF_PLAY),
+            Ok(Target::Disney(t)) => assert_eq!(t, disney_play::TitleRef::Deeplink("00000000-0000-4000-8000-000000000002".into())),
             other => panic!("{other:?}"),
         }
     }
@@ -558,7 +558,7 @@ mod tests {
         }
         for arg in [format!("https://www.DisneyPlus.com/play/{uuid}"), format!("https://www.disneyplus.com/play/{uuid}?a=b#c")] {
             match parse_target(&arg) {
-                Ok(Target::Disney(t)) => assert_eq!((t.kind, t.id.as_str()), (disney_play::REF_PLAY, uuid), "{arg}"),
+                Ok(Target::Disney(t)) => assert_eq!(t, disney_play::TitleRef::Deeplink(uuid.into()), "{arg}"),
                 other => panic!("{arg}: {other:?}"),
             }
         }

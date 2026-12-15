@@ -15,11 +15,17 @@
 //!   the entity page is kept `PAGE_TTL` (30 s), so the two give one `getPage` (M1, review N2).
 //! - `Row.rank` is the position on the service's page, hidden rows included (gaps such as 1, 2,
 //!   5; review N4). The browse window orders rows by it and never uses it as an index.
+//! - Profiles (D1-PROFILE, research 8): `EntitledGraphMeQuery` lists them, `switchProfile`
+//!   switches. The tokens belong to the profile: after a switch, the login data file has the new
+//!   profile's tokens (`LoginToken`), and every later request (catalog, playback, license) uses
+//!   them. Log lines name a profile only as "profile #n" (REQ-PRF-017).
 
 use crate::catalog::{self, CatalogError, Details, Episode, Home, Image, Kind, Page, Row, RowId, RowOutcome, Season, TitleRef};
-use crate::service::{Res, Source};
-use serde_json::Value;
+use crate::disney_auth::{self, DisneyError};
+use crate::service::{Profile, ProfileError, Res, Secret, Source};
+use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -57,9 +63,145 @@ const CODE_CHARS: usize = 60;
 /// How long an entity page (`getPage` of a title) is kept (review N2).
 pub const PAGE_TTL: Duration = Duration::from_secs(30);
 
-/// Gives the access token for each request. D1-LOGIN implements it (refresh when expired).
+/// The account query of the profile list (research 8.2). [不確定] the web client's query text
+/// (research T1): the operation and field names are those of research 8.2.
+pub const Q_PROFILES: &str = "query EntitledGraphMeQuery { me { account { activeProfile { id } profiles { id name attributes { kidsModeEnabled parentalControls { isPinProtected } } } } } }";
+
+/// The login of the account: the access token for each request, and the account calls of the
+/// profiles. `LoginToken` implements it (the login data file, refreshed when expired).
 pub trait AccessToken: Send + Sync {
     fn access_token(&self) -> Res<String>;
+    /// One account GraphQL query without variables; returns the whole response. A refused
+    /// access token is refreshed once and the query sent again.
+    fn account_query(&self, _op: &str, _query: &str) -> Res<Value> {
+        Err(CatalogError::Api("account query: not supported".into()))
+    }
+    /// `switchProfile`. On success `access_token` gives the new profile's token. `pin` is
+    /// dropped (zeroed) after the request.
+    fn switch_profile(&self, _id: &str, _pin: Option<Secret>) -> Result<(), ProfileError> {
+        Err(ProfileError::Unsupported)
+    }
+}
+
+/// The login data file (`disney_auth::login_file`) as the catalog's `AccessToken`. Each call
+/// opens a `disney_auth::Session` of the file, so a token written by a refresh, a profile switch
+/// or the playback is used at the next request. One call at a time: a refresh and a switch
+/// rewrite the file.
+pub struct LoginToken {
+    http: Box<dyn disney_auth::Http + Send + Sync>,
+    web: disney_auth::WebClient,
+    auth: disney_auth::Endpoints,
+    login: PathBuf,
+    now: fn() -> u64,
+    lock: Mutex<()>,
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+impl LoginToken {
+    pub fn new(http: Box<dyn disney_auth::Http + Send + Sync>, web: disney_auth::WebClient, auth: disney_auth::Endpoints, login: PathBuf) -> Self {
+        Self::with_clock(http, web, auth, login, unix_now)
+    }
+
+    fn with_clock(http: Box<dyn disney_auth::Http + Send + Sync>, web: disney_auth::WebClient, auth: disney_auth::Endpoints, login: PathBuf, now: fn() -> u64) -> Self {
+        LoginToken { http, web, auth, login, now, lock: Mutex::new(()) }
+    }
+
+    fn with_session<T>(&self, f: impl FnOnce(&mut disney_auth::Session) -> anyhow::Result<T>) -> anyhow::Result<T> {
+        let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let api = disney_auth::Api::from_parts(&*self.http, self.web.clone(), self.auth.clone(), self.now);
+        disney_auth::Session::open(api, &self.login).and_then(|mut s| f(&mut s))
+    }
+
+    /// A valid access token of the login data file (refreshed when it expires soon).
+    pub fn access(&self) -> anyhow::Result<disney_auth::Secret> {
+        self.with_session(|s| s.access_token())
+    }
+}
+
+impl AccessToken for LoginToken {
+    fn access_token(&self) -> Res<String> {
+        match self.access() {
+            Ok(t) => Ok(t.expose().to_string()),
+            Err(e) if disney_auth::is_login_expired(&e) => Err(CatalogError::NotLoggedIn(LOGIN)),
+            Err(e) => {
+                eprintln!("[disney] access token: {e:#}");
+                Err(CatalogError::Network)
+            }
+        }
+    }
+
+    fn account_query(&self, op: &str, query: &str) -> Res<Value> {
+        self.with_session(|s| s.query(op, query, json!({}))).map_err(|e| login_error(op, &e))
+    }
+
+    fn switch_profile(&self, id: &str, pin: Option<Secret>) -> Result<(), ProfileError> {
+        self.with_session(|s| s.switch_profile(id, pin)).map_err(|e| match e.downcast_ref::<DisneyError>() {
+            Some(DisneyError::WrongPin) => ProfileError::WrongPin,
+            _ => ProfileError::Failed(login_error("switchProfile", &e)),
+        })
+    }
+}
+
+/// An account call error as a `CatalogError`: the operation and an HTTP status or a service
+/// error code only (the errors of `disney_auth` carry no token; the message text of the service
+/// is not kept). A network failure or the service not answering is `Network`.
+fn login_error(op: &str, e: &anyhow::Error) -> CatalogError {
+    if disney_auth::is_login_expired(e) {
+        return CatalogError::NotLoggedIn(LOGIN);
+    }
+    match e.downcast_ref::<DisneyError>() {
+        Some(DisneyError::Service { code, .. }) => CatalogError::Api(format!("{op}: error {}", clean_code(code))),
+        Some(DisneyError::Http { status, .. }) => CatalogError::Api(format!("{op}: HTTP {status}")),
+        Some(DisneyError::NeedsWebLogin) => CatalogError::Api(format!("{op}: {}", DisneyError::NeedsWebLogin)),
+        Some(DisneyError::Unavailable) => CatalogError::Network,
+        _ => {
+            eprintln!("[disney] {op}: {e:#}");
+            CatalogError::Api(format!("{op}: failed"))
+        }
+    }
+}
+
+/// A service error code as kept in an error: letters, digits and `._-`, at most `CODE_CHARS`.
+fn clean_code(code: &str) -> String {
+    code.chars().filter(|c| c.is_ascii_alphanumeric() || "._-".contains(*c)).take(CODE_CHARS).collect()
+}
+
+/// The profiles of an `EntitledGraphMeQuery` response (research 8.2) and the active profile id.
+/// Entries without an id are left out. The name is shown as the service gives it.
+fn parse_profiles(v: &Value) -> Res<(Vec<Profile>, Option<String>)> {
+    let account = v.pointer("/data/me/account").ok_or_else(|| CatalogError::Parse("EntitledGraphMeQuery: no account".into()))?;
+    let flag = |p: &Value, ptr: &str| p.pointer(ptr).and_then(Value::as_bool).unwrap_or(false);
+    let list: Vec<Profile> = account
+        .get("profiles")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|p| {
+            let id = str_at(p, "/id").filter(|s| !s.is_empty())?;
+            Some(Profile {
+                id: id.to_string(),
+                name: str_at(p, "/name").unwrap_or_default().to_string(),
+                kids: flag(p, "/attributes/kidsModeEnabled"),
+                pin: flag(p, "/attributes/parentalControls/isPinProtected"),
+                avatar: None,
+            })
+        })
+        .collect();
+    if list.is_empty() {
+        return Err(CatalogError::Parse("EntitledGraphMeQuery: no profile in the list".into()));
+    }
+    let active = str_at(account, "/activeProfile/id").filter(|s| !s.is_empty()).map(str::to_string);
+    Ok((list, active))
+}
+
+/// The profile ids of the last list (for "profile #n" in log lines) and the profile of the token.
+#[derive(Default)]
+struct ProfileState {
+    ids: Vec<String>,
+    active: Option<String>,
 }
 
 /// Account values for the URL templates (research 6.2). `None`: the default.
@@ -149,6 +291,7 @@ pub struct DisneyCatalog {
     /// Entity pages of the last `PAGE_TTL`. The lock is held during the request, so a second
     /// caller of the same entity waits and takes the kept page.
     pages: Mutex<HashMap<String, (Instant, Value)>>,
+    profiles: Mutex<ProfileState>,
 }
 
 impl DisneyCatalog {
@@ -159,7 +302,7 @@ impl DisneyCatalog {
     }
 
     fn with_parts(endpoints: HashMap<String, String>, session: Session, token: Box<dyn AccessToken>, http: Box<dyn Http>, log: Log, retry: Vec<Duration>) -> Self {
-        DisneyCatalog { endpoints, session, token, http, log, retry, generation: AtomicU64::new(0), pages: Mutex::new(HashMap::new()) }
+        DisneyCatalog { endpoints, session, token, http, log, retry, generation: AtomicU64::new(0), pages: Mutex::new(HashMap::new()), profiles: Mutex::default() }
     }
 
     /// The URL of endpoint `name`: template parameters `{x}` from the session and `args`, then
@@ -217,6 +360,27 @@ impl DisneyCatalog {
             200 => parse_data(what, &body),
             401 => Err(CatalogError::NotLoggedIn(LOGIN)),
             c => Err(CatalogError::Api(format!("{what}: HTTP {c}"))),
+        }
+    }
+
+    /// Drop all cached catalog data of the profile before a switch (lead decision 3): the entity
+    /// pages, and the generation of the rows. A page request running now holds the `pages` lock,
+    /// so its page is stored before this and dropped here; a request after this reads the token
+    /// of the new profile.
+    fn clear_profile_data(&self) {
+        self.generation.fetch_add(1, Ordering::Relaxed);
+        self.pages.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
+    fn profile_state(&self) -> std::sync::MutexGuard<'_, ProfileState> {
+        self.profiles.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// "#n" (1-based place in the last profile list), or "#?" when not in it.
+    fn profile_no(&self, id: &str) -> String {
+        match self.profile_state().ids.iter().position(|p| p == id) {
+            Some(i) => format!("#{}", i + 1),
+            None => "#?".into(),
         }
     }
 
@@ -359,6 +523,50 @@ impl Source for DisneyCatalog {
             items: page.items,
         }))
     }
+
+    /// `EntitledGraphMeQuery` (research 8.2): `me.account.profiles` in the service's order.
+    fn profiles(&self) -> Result<Vec<Profile>, ProfileError> {
+        let v = self.token.account_query("EntitledGraphMeQuery", Q_PROFILES)?;
+        let (list, active) = parse_profiles(&v)?;
+        let mut st = self.profile_state();
+        st.ids = list.iter().map(|p| p.id.clone()).collect();
+        st.active = active;
+        Ok(list)
+    }
+
+    /// `switchProfile` (research 8.2), through the login (`AccessToken::switch_profile`): the new
+    /// tokens replace the login data file. The cached data is dropped after every result but a
+    /// wrong PIN (lead decision 3, as P1 F1): the service may have switched even when a later
+    /// step (the new tokens, the file) failed. The profile of the token (from the last list or
+    /// the last switch) needs no request; its cache is dropped too, as P1.
+    fn switch_profile(&self, id: &str, pin: Option<Secret>) -> Result<(), ProfileError> {
+        if id.is_empty() {
+            return Err(CatalogError::Api("switchProfile: empty profile id".into()).into());
+        }
+        let n = self.profile_no(id);
+        if self.profile_state().active.as_deref() == Some(id) {
+            drop(pin);
+            self.clear_profile_data();
+            (self.log)(&format!("[disney] profile {n}: already current, no request"));
+            return Ok(());
+        }
+        let r = self.token.switch_profile(id, pin);
+        if r != Err(ProfileError::WrongPin) {
+            self.clear_profile_data();
+        }
+        match &r {
+            Ok(()) => {
+                self.profile_state().active = Some(id.to_string());
+                (self.log)(&format!("[disney] profile {n}: switched"));
+            }
+            Err(ProfileError::WrongPin) => (self.log)(&format!("[disney] profile {n}: wrong PIN")),
+            Err(e) => {
+                self.profile_state().active = None;
+                (self.log)(&format!("[disney] profile {n}: switch failed: {e}"));
+            }
+        }
+        r
+    }
 }
 
 /// Request headers: the web client headers of `disney_auth::request_headers` (Chrome on Linux,
@@ -373,8 +581,7 @@ fn headers(token: &str) -> Vec<(String, String)> {
 fn parse_data(what: &str, body: &str) -> Res<Value> {
     let mut v: Value = serde_json::from_str(body).map_err(|_| CatalogError::Parse(format!("{what}: response is not JSON")))?;
     if let Some(e) = v.get("errors").and_then(Value::as_array).and_then(|a| a.first()) {
-        let code = str_at(e, "/extensions/code").or_else(|| str_at(e, "/code")).unwrap_or("unknown");
-        let code: String = code.chars().filter(|c| c.is_ascii_alphanumeric() || "._-".contains(*c)).take(CODE_CHARS).collect();
+        let code = clean_code(str_at(e, "/extensions/code").or_else(|| str_at(e, "/code")).unwrap_or("unknown"));
         return Err(CatalogError::Api(format!("{what}: error {code}")));
     }
     match v.get_mut("data").map(Value::take) {
@@ -1012,6 +1219,330 @@ mod tests {
         assert_eq!(e(serde_json::json!({"id": "x", "actions": [{"type": "playback", "deeplinkId": "d1"}]})), Some("d1".into()));
         assert_eq!(e(serde_json::json!({"id": "x", "actions": [{"type": "browse", "pageId": "entity-a"}, {"type": "playback", "deeplinkId": "d1"}]})), Some("entity-a".into()));
         assert_eq!(e(serde_json::json!({"id": "c"})), Some("entity-c".into()));
+    }
+
+    // ---- profiles (D1-PROFILE)
+
+    const PIN: &str = "4719";
+    const BAD_PIN: &str = "8302";
+    const ACCESS1: &str = "FAKE-PRF-ACCESS-1";
+    const REFRESH1: &str = "FAKE-PRF-REFRESH-1";
+    const ACCESS_R: &str = "FAKE-PRF-ACCESS-R";
+    const REFRESH_R: &str = "FAKE-PRF-REFRESH-R";
+    const NEW_ACCESS: &str = "FAKE-SWITCH-ACCESS-D2";
+    const NEW_REFRESH: &str = "FAKE-SWITCH-REFRESH-D2";
+    const API_KEY: &str = "FAKE-PRF-APIKEY";
+    const PRF: [&str; 4] = ["FAKEPRF-D-0001", "FAKEPRF-D-0002", "FAKEPRF-D-0003", "FAKEPRF-D-0004"];
+    const NAMES: [&str; 4] = ["Fake Adult", "Fake Locked", "Fake Kid", "Fake No Attributes"];
+    const NOW: u64 = 1_800_000_000;
+
+    fn now() -> u64 {
+        NOW
+    }
+
+    /// Fake GraphQL transport of the login: answers in order from a script of (operation,
+    /// status, body); records the URL, the `Authorization` header and the body of each request.
+    #[derive(Default)]
+    struct Gql {
+        script: Mutex<std::collections::VecDeque<(&'static str, u16, String)>>,
+        seen: Mutex<Vec<(String, String, String)>>,
+    }
+
+    impl Gql {
+        fn left(&self) -> usize {
+            self.script.lock().unwrap().len()
+        }
+        fn bodies(&self, op: &str) -> Vec<Value> {
+            let seen = self.seen.lock().unwrap();
+            seen.iter().filter(|(u, _, _)| u.ends_with(&format!("operationName={op}"))).map(|(_, _, b)| serde_json::from_str(b).unwrap()).collect()
+        }
+        fn auth(&self, op: &str) -> Vec<String> {
+            let seen = self.seen.lock().unwrap();
+            seen.iter().filter(|(u, _, _)| u.ends_with(&format!("operationName={op}"))).map(|(_, a, _)| a.clone()).collect()
+        }
+    }
+
+    impl disney_auth::Http for Arc<Gql> {
+        fn send(&self, req: &disney_auth::Req) -> anyhow::Result<disney_auth::Resp> {
+            let auth = req.header("Authorization").unwrap_or_default().to_string();
+            self.seen.lock().unwrap().push((req.url.clone(), auth, req.body.clone().unwrap_or_default()));
+            let (op, status, body) = self.script.lock().unwrap().pop_front().unwrap_or(("(none)", 500, String::new()));
+            assert!(req.url.ends_with(&format!("?operationName={op}")), "unexpected request {} (want {op})", req.url);
+            Ok(disney_auth::Resp { status, body })
+        }
+    }
+
+    fn web() -> disney_auth::WebClient {
+        disney_auth::WebClient { client_id: "fake-client".into(), app_version: "1.0.0".into(), api_key: disney_auth::Secret::new(API_KEY) }
+    }
+
+    fn auth_endpoints() -> disney_auth::Endpoints {
+        let e = |n: &str| disney_auth::Endpoint { href: format!("https://orchestration.test/{n}"), headers: Vec::new() };
+        disney_auth::Endpoints { register: e("register"), exchange: e("exchange"), refresh: e("refresh"), query: e("graphql") }
+    }
+
+    fn refresh_ok() -> String {
+        json!({"data": {"refreshToken": {"activeSession": {"sessionId": "s"}}}, "extensions": {"sdk": {"token": {"accessToken": ACCESS_R, "refreshToken": REFRESH_R, "expiresIn": 3600}}}}).to_string()
+    }
+
+    struct P {
+        cat: DisneyCatalog,
+        gql: Arc<Gql>,
+        seen: Seen,
+        logs: Arc<Mutex<Vec<String>>>,
+        path: PathBuf,
+        /// Catalog requests answer a connection error while true.
+        down: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl P {
+        fn tokens(&self) -> (String, String) {
+            let t = disney_auth::load_tokens(&self.path).unwrap();
+            (t.access.expose().to_string(), t.refresh.expose().to_string())
+        }
+        fn catalog_auth(&self) -> Vec<String> {
+            let seen = self.seen.lock().unwrap();
+            seen.iter().map(|(_, h)| h.iter().find(|(k, _)| k == "Authorization").unwrap().1.clone()).collect()
+        }
+        fn gets(&self) -> usize {
+            self.seen.lock().unwrap().len()
+        }
+    }
+
+    /// A catalog with `LoginToken` on a login data file (`ACCESS1`, valid 1 hour) and the fake
+    /// GraphQL `script`.
+    fn pfake(name: &str, script: Vec<(&'static str, u16, String)>) -> P {
+        let dir = std::env::temp_dir().join(format!("omniplay-dprf-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("login.json");
+        let t = disney_auth::Tokens { access: disney_auth::Secret::new(ACCESS1), refresh: disney_auth::Secret::new(REFRESH1), expires_at: NOW + 3600 };
+        disney_auth::save_tokens(&path, &t).unwrap();
+        let gql = Arc::new(Gql::default());
+        gql.script.lock().unwrap().extend(script);
+        let token = LoginToken::with_clock(Box::new(gql.clone()), web(), auth_endpoints(), path.clone(), now);
+        let seen: Seen = Arc::default();
+        let logs: Arc<Mutex<Vec<String>>> = Arc::default();
+        let down = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (l, d) = (logs.clone(), down.clone());
+        let route = move |u: &str| if d.load(Ordering::Relaxed) { Err("request failed".to_string()) } else { fixtures(u) };
+        let http = Fake { route: Box::new(route), seen: seen.clone() };
+        let cat = DisneyCatalog::with_parts(endpoints(), Session::default(), Box::new(token), Box::new(http), Arc::new(move |m| l.lock().unwrap().push(m.to_string())), vec![Duration::ZERO; 3]);
+        P { cat, gql, seen, logs, path, down }
+    }
+
+    fn list() -> (&'static str, u16, String) {
+        ("EntitledGraphMeQuery", 200, fixture("profile_list.json"))
+    }
+
+    fn switched() -> (&'static str, u16, String) {
+        ("switchProfile", 200, fixture("profile_switch.json"))
+    }
+
+    fn pin_invalid() -> (&'static str, u16, String) {
+        ("switchProfile", 200, fixture("profile_pin_invalid.json"))
+    }
+
+    fn secret(s: &str) -> Option<Secret> {
+        Some(Secret::new(s.to_string()))
+    }
+
+    /// REQ-PRF-030: the fields of each profile (id, name, PIN, kids); entries without an id are
+    /// left out. The list query uses the token of the login data file.
+    #[test]
+    fn profiles_list_fields() {
+        let t = pfake("list", vec![list()]);
+        let got = t.cat.profiles().unwrap();
+        let ids: Vec<&str> = got.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, PRF);
+        let names: Vec<&str> = got.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, NAMES);
+        assert_eq!(got.iter().map(|p| p.pin).collect::<Vec<_>>(), [false, true, false, false]);
+        assert_eq!(got.iter().map(|p| p.kids).collect::<Vec<_>>(), [false, false, true, false]);
+        assert!(got.iter().all(|p| p.avatar.is_none()));
+        let body = &t.gql.bodies("EntitledGraphMeQuery")[0];
+        assert_eq!(body["operationName"], "EntitledGraphMeQuery");
+        assert_eq!(body["query"], Q_PROFILES);
+        assert_eq!(t.gql.auth("EntitledGraphMeQuery"), [format!("Bearer {ACCESS1}")]);
+        let text = format!("{got:?}");
+        assert!(PRF.iter().chain(NAMES.iter()).all(|x| !text.contains(x)), "{text}");
+    }
+
+    #[test]
+    fn profiles_list_errors() {
+        let empty = json!({"data": {"me": {"account": {"profiles": [{"name": "x"}]}}}}).to_string();
+        let t = pfake("list-err", vec![("EntitledGraphMeQuery", 200, empty), ("EntitledGraphMeQuery", 200, fixture("error.json")), ("EntitledGraphMeQuery", 500, String::new())]);
+        assert_eq!(t.cat.profiles(), Err(ProfileError::Failed(CatalogError::Parse("EntitledGraphMeQuery: no profile in the list".into()))));
+        assert_eq!(t.cat.profiles(), Err(ProfileError::Failed(CatalogError::Api("EntitledGraphMeQuery: error fake.error.code".into()))));
+        assert_eq!(t.cat.profiles(), Err(ProfileError::Failed(CatalogError::Api("EntitledGraphMeQuery: HTTP 500".into()))));
+        assert_eq!(t.gql.left(), 0);
+    }
+
+    /// After a switch, the login data file has the new tokens and the next catalog request uses
+    /// the new access token. Without a PIN, the request has no `entryPin`.
+    #[test]
+    fn switch_saves_tokens_and_catalog_uses_them() {
+        let t = pfake("switch", vec![list(), switched()]);
+        t.cat.profiles().unwrap();
+        t.cat.home(5, 5).unwrap();
+        assert_eq!(t.cat.switch_profile(PRF[2], None), Ok(()));
+        assert_eq!(t.tokens(), (NEW_ACCESS.to_string(), NEW_REFRESH.to_string()));
+        let body = &t.gql.bodies("switchProfile")[0];
+        assert_eq!(body["operationName"], "switchProfile");
+        assert_eq!(body["query"], disney_auth::Q_SWITCH_PROFILE);
+        assert_eq!(body["variables"], json!({"input": {"profileId": PRF[2]}}));
+        assert_eq!(t.gql.auth("switchProfile"), [format!("Bearer {ACCESS1}")]);
+        let before = t.gets();
+        t.cat.home(5, 5).unwrap();
+        let auth = t.catalog_auth();
+        assert!(auth[..before].iter().all(|a| *a == format!("Bearer {ACCESS1}")));
+        assert!(auth.len() > before && auth[before..].iter().all(|a| *a == format!("Bearer {NEW_ACCESS}")), "{auth:?}");
+        assert_eq!(t.logs.lock().unwrap().last().unwrap(), "[disney] profile #3: switched");
+        assert_eq!(t.gql.left(), 0);
+    }
+
+    /// With a PIN, the request has `entryPin`.
+    #[test]
+    fn switch_with_pin_sends_entry_pin() {
+        let t = pfake("pin", vec![list(), switched()]);
+        t.cat.profiles().unwrap();
+        assert_eq!(t.cat.switch_profile(PRF[1], secret(PIN)), Ok(()));
+        assert_eq!(t.gql.bodies("switchProfile")[0]["variables"], json!({"input": {"profileId": PRF[1], "entryPin": PIN}}));
+    }
+
+    /// The cache is dropped after a switch, also when the first catalog request after it fails.
+    #[test]
+    fn switch_clears_cache() {
+        let t = pfake("cache", vec![switched()]);
+        t.cat.details(&e(12)).unwrap();
+        t.cat.details(&e(12)).unwrap();
+        assert_eq!(t.gets(), 1, "kept page");
+        let generation = t.cat.home(5, 5).unwrap().generation;
+        assert_eq!(t.cat.switch_profile(PRF[1], secret(PIN)), Ok(()));
+        let n = t.gets();
+        t.down.store(true, Ordering::Relaxed);
+        assert_eq!(t.cat.details(&e(12)), Err(CatalogError::Network), "not the page of the old profile");
+        assert_eq!(t.gets(), n + 4, "1 request and 3 retries");
+        t.down.store(false, Ordering::Relaxed);
+        t.cat.details(&e(12)).unwrap();
+        assert_eq!(t.catalog_auth().last().unwrap(), &format!("Bearer {NEW_ACCESS}"));
+        assert_eq!(t.cat.home(5, 5).unwrap().generation, generation + 2, "switch and home");
+    }
+
+    /// A wrong PIN: `WrongPin`; the login data file and the cache stay as they were.
+    #[test]
+    fn wrong_pin_keeps_login_and_cache() {
+        let t = pfake("badpin", vec![list(), pin_invalid(), switched()]);
+        t.cat.profiles().unwrap();
+        t.cat.details(&e(12)).unwrap();
+        let file = std::fs::read(&t.path).unwrap();
+        assert_eq!(t.cat.switch_profile(PRF[1], secret(BAD_PIN)), Err(ProfileError::WrongPin));
+        assert_eq!(std::fs::read(&t.path).unwrap(), file);
+        assert_eq!(t.gql.bodies("switchProfile")[0]["variables"]["input"]["entryPin"], BAD_PIN);
+        t.cat.details(&e(12)).unwrap();
+        assert_eq!(t.gets(), 1, "kept page");
+        assert_eq!(t.logs.lock().unwrap().last().unwrap(), "[disney] profile #2: wrong PIN");
+        // Try again with the right PIN.
+        assert_eq!(t.cat.switch_profile(PRF[1], secret(PIN)), Ok(()));
+        assert_eq!(t.tokens().0, NEW_ACCESS);
+        assert_eq!(t.gql.left(), 0);
+    }
+
+    /// HTTP 401: one refresh (the login data file gets the refreshed tokens), then the same body
+    /// again with the refreshed token; then the switch's tokens.
+    #[test]
+    fn switch_401_refreshes_once() {
+        let t = pfake("401", vec![("switchProfile", 401, String::new()), ("refreshToken", 200, refresh_ok()), switched()]);
+        assert_eq!(t.cat.switch_profile(PRF[1], secret(PIN)), Ok(()));
+        let bodies = t.gql.bodies("switchProfile");
+        assert_eq!(bodies.len(), 2);
+        assert_eq!(bodies[0], bodies[1]);
+        assert_eq!(bodies[1]["variables"]["input"]["entryPin"], PIN);
+        assert_eq!(t.gql.auth("switchProfile"), [format!("Bearer {ACCESS1}"), format!("Bearer {ACCESS_R}")]);
+        assert_eq!(t.gql.bodies("refreshToken")[0]["variables"]["input"]["refreshToken"], REFRESH1);
+        assert_eq!(t.tokens(), (NEW_ACCESS.to_string(), NEW_REFRESH.to_string()));
+        // A second 401 after the refresh is an error; the file has the refreshed tokens.
+        let t = pfake("401-twice", vec![("switchProfile", 401, String::new()), ("refreshToken", 200, refresh_ok()), ("switchProfile", 401, String::new())]);
+        assert_eq!(t.cat.switch_profile(PRF[1], None), Err(ProfileError::Failed(CatalogError::Api("switchProfile: HTTP 401".into()))));
+        assert_eq!(t.tokens(), (ACCESS_R.to_string(), REFRESH_R.to_string()));
+        // A refused refresh: not logged in.
+        let t = pfake("401-expired", vec![("switchProfile", 401, String::new()), ("refreshToken", 400, String::new())]);
+        assert_eq!(t.cat.switch_profile(PRF[1], None), Err(ProfileError::Failed(CatalogError::NotLoggedIn(LOGIN))));
+        assert_eq!(t.gql.left(), 0);
+    }
+
+    /// A switch whose response has no token: failure, the file is unchanged, the cache dropped
+    /// (the service may have switched).
+    #[test]
+    fn switch_without_token_fails_and_clears() {
+        let t = pfake("notoken", vec![("switchProfile", 200, fixture("profile_switch_no_token.json"))]);
+        t.cat.details(&e(12)).unwrap();
+        let file = std::fs::read(&t.path).unwrap();
+        assert_eq!(t.cat.switch_profile(PRF[1], None), Err(ProfileError::Failed(CatalogError::Api("switchProfile: failed".into()))));
+        assert_eq!(std::fs::read(&t.path).unwrap(), file);
+        t.cat.details(&e(12)).unwrap();
+        assert_eq!(t.gets(), 2, "page fetched again");
+    }
+
+    /// The profile of the token (the list's `activeProfile`) needs no request.
+    #[test]
+    fn switch_to_active_profile_sends_nothing() {
+        let t = pfake("active", vec![list()]);
+        t.cat.profiles().unwrap();
+        assert_eq!(t.cat.switch_profile(PRF[0], secret(PIN)), Ok(()));
+        assert_eq!(t.gql.seen.lock().unwrap().len(), 1);
+        assert_eq!(t.logs.lock().unwrap().last().unwrap(), "[disney] profile #1: already current, no request");
+        assert!(t.cat.switch_profile("", None).is_err());
+        let d = pfake("default", vec![]);
+        struct Plain;
+        impl AccessToken for Plain {
+            fn access_token(&self) -> Res<String> {
+                Ok(TOKEN.into())
+            }
+        }
+        let c = DisneyCatalog::with_parts(endpoints(), Session::default(), Box::new(Plain), Box::new(Fake { route: Box::new(fixtures), seen: Seen::default() }), Arc::new(|_| {}), Vec::new());
+        assert_eq!(c.switch_profile(PRF[1], None), Err(ProfileError::Unsupported));
+        assert!(matches!(c.profiles(), Err(ProfileError::Failed(CatalogError::Api(_)))));
+        assert_eq!(d.gql.left(), 0);
+    }
+
+    /// REQ-PRF-016, 017, REQ-MSV-061: no PIN, profile id, profile name or token in log lines,
+    /// errors or `Debug` output.
+    #[test]
+    fn no_pin_id_or_token_in_logs_or_errors() {
+        let t = pfake(
+            "secrets",
+            vec![
+                list(),
+                pin_invalid(),
+                ("switchProfile", 500, String::new()),
+                ("switchProfile", 401, String::new()),
+                ("refreshToken", 200, refresh_ok()),
+                ("switchProfile", 200, fixture("profile_switch_no_token.json")),
+                switched(),
+                pin_invalid(),
+            ],
+        );
+        let mut text = vec![format!("{:?}", t.cat.profiles().unwrap())];
+        for r in [
+            t.cat.switch_profile(PRF[1], secret(BAD_PIN)),
+            t.cat.switch_profile(PRF[1], secret(PIN)),
+            t.cat.switch_profile(PRF[1], secret(PIN)),
+            t.cat.switch_profile(PRF[2], None),
+            t.cat.switch_profile(PRF[2], None),
+            t.cat.switch_profile("FAKEPRF-D-GONE", secret(PIN)),
+        ] {
+            if let Err(e) = &r {
+                text.push(format!("{e} {e:?}"));
+            }
+            text.push(format!("{r:?}"));
+        }
+        text.extend(t.logs.lock().unwrap().iter().cloned());
+        let text = text.join("\n");
+        assert!(text.contains("profile #2: wrong PIN") && text.contains("profile #3: switched") && text.contains("profile #?"), "{text}");
+        let bad = [PIN, BAD_PIN, ACCESS1, REFRESH1, ACCESS_R, REFRESH_R, NEW_ACCESS, NEW_REFRESH, API_KEY, "FAKEPRF", "fake failure message"];
+        for b in bad.iter().chain(NAMES.iter()) {
+            assert!(!text.contains(b), "{b} in:\n{text}");
+        }
     }
 
     #[test]

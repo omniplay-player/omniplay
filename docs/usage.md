@@ -552,7 +552,9 @@ NFVIEW_INJECT_NET_ERR=0:60:catalog.disney tools/headless.sh ./target/release/omn
 - 檔案權限是 `0600`，目錄權限是 `0700`。
 - 快取只有 5 種欄位：`title`（片名）、`id`、`rank`（排名）、`poster`（海報網址，不含查詢參數）、`fetched`（取得時間，Unix 秒數）。
 - 快取沒有 cookie、token、`authURL` 或金鑰。
-- Disney+ 目前拿不到設定檔 id，所以不寫 Disney+ 的快取。log 有 `service=disney cache skipped: no profile id`。`--fake` 的 Disney+ 照常寫快取。
+- 快取寫到目前使用的設定檔的目錄。`services.json` 記住的設定檔和目前的設定檔不同時，照目前的設定檔寫。
+- Disney+ 設定檔 id 有 2 個來源：設定檔清單中的 `activeProfile`，或最後 1 次成功切換的設定檔。程式還沒取得設定檔清單時，或切換失敗後，不寫 Disney+ 的快取。log 有 `service=disney cache skipped: no profile id`。
+- `--fake` 的 2 個服務用設定檔 id `fake` 寫快取。
 
 #### 登入失效的分區
 
@@ -560,7 +562,7 @@ NFVIEW_INJECT_NET_ERR=0:60:catalog.disney tools/headless.sh ./target/release/omn
 
 - 快取在 7 天內：分區列出快取的片子。標題旁顯示 `登入已失效　目錄取得時間 <年-月-日 時:分>`。
 - 快取超過 7 天或不存在：分區只顯示 `請重新登入 <服務>` 與「重新登入（L）」按鈕。
-- 程式不知道目前的設定檔時，用這個服務最近寫入的快取。
+- 程式只讀 `services.json` 記住的設定檔的快取。沒有記住的設定檔時，當成沒有快取。程式不讀其他設定檔的快取。
 
 #### 重新登入畫面
 
@@ -604,12 +606,13 @@ NFVIEW_FAKE_AUTH_EXPIRED=disney tools/headless.sh ./target/release/omniplay brow
 - `--fake` 與登入的帳號都有作用。
 - 登入資料檔的修改時間改變後，下一次檢查時注入解除。用 `touch` 改修改時間，可以測試自動檢查與重新登入成功。
 
-測試時，把 `XDG_CONFIG_HOME` 與 `XDG_CACHE_HOME` 設成新的暫存目錄，不要用真實的目錄：
+測試時，把 `XDG_CONFIG_HOME` 與 `XDG_CACHE_HOME` 設成新的暫存目錄，不要用真實的目錄。要顯示 `--fake` 的快取，`services.json` 要記住設定檔 `fake`：
 
 ```
 export XDG_CONFIG_HOME=$(mktemp -d) XDG_CACHE_HOME=$(mktemp -d)
 mkdir -p $XDG_CONFIG_HOME/omniplay/disney
 echo '{"test":true}' > $XDG_CONFIG_HOME/omniplay/disney/login.json
+echo '{"netflix":{"profile":"fake"},"disney":{"profile":"fake"}}' > $XDG_CONFIG_HOME/omniplay/services.json
 ```
 
 ## 5. 字幕

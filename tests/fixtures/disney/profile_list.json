@@ -1,0 +1,11 @@
+{"data": {"me": {"account": {
+  "id": "fake-account-1",
+  "activeProfile": {"id": "FAKEPRF-D-0001"},
+  "profiles": [
+    {"id": "FAKEPRF-D-0001", "name": "Fake Adult", "attributes": {"kidsModeEnabled": false, "isDefault": true, "parentalControls": {"isPinProtected": false}}},
+    {"id": "FAKEPRF-D-0002", "name": "Fake Locked", "attributes": {"kidsModeEnabled": false, "isDefault": false, "parentalControls": {"isPinProtected": true}}},
+    {"id": "FAKEPRF-D-0003", "name": "Fake Kid", "attributes": {"kidsModeEnabled": true, "isDefault": false, "parentalControls": {"isPinProtected": false}}},
+    {"id": "", "name": "No Id", "attributes": {}},
+    {"id": "FAKEPRF-D-0004", "name": "Fake No Attributes"}
+  ]
+}}}}

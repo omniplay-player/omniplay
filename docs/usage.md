@@ -212,6 +212,9 @@ gpu drivers=radeon reason=boot-vga-0x1002 vulkan=true
 | `Disney+: no account for this email` | 確認 email。 |
 | `登入已失效。請執行 omniplay login disney 重新登入。` | 執行 `omniplay login disney`。 |
 
+- 程式照原樣送出密碼，不去掉前後的空白。密碼前後有空白時，程式在 stderr 印 `密碼前後有空白，照原樣送出。`。
+- 登入失敗，要查原因時，設 `OMNIPLAY_DISNEY_DEBUG=1` 再登入 1 次：`OMNIPLAY_DISNEY_DEBUG=1 omniplay login disney`。程式對每個 API 請求在 stderr 印 1 行，開頭是 `[disney debug]`。這 1 行只有操作名稱、HTTP 狀態碼、錯誤碼、錯誤的欄位名稱、回應有沒有 token、token 的種類、token 有沒有更新、回應有沒有 `x-request-id`。它不印 email、密碼、token、API 金鑰。可以把這幾行貼到 issue。
+
 ## 3. 播放
 
 指令：

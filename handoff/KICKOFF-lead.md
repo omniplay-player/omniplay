@@ -2073,3 +2073,17 @@ pm 的請求：DEF-NF-WEB-ORDER 要不要交 triage，TD-AV-TRACE 依 DSN-SYNC-1
    - 比較 omniplay 與網頁版的首頁、搜尋請求。看參數差在哪裡：列種類、數量、語言、設定檔。
    - 需要網頁版的實際請求時，triage 寫觀察計畫交 lead，由 qa 執行。只開網頁、不播放，不需要租約。自我掃描照 R-UXNAV 的規則。
    - 查出可以修時，triage 寫修正交接單，pm 改成 0.5.0 目標任務。只是個人化或時間差時，pm 依結果改 REQ-UX-052 的驗收或取消本任務。
+
+### lead 決定 109：promote 只檢查切線表的任務（2026-12-17）
+
+platform 回報 `promote 0.4.0 --check` 是 WAIT（`wt/lead-build/platform-promote-040.md`）。22 項都是 pm 列為不用 rc 報告的任務：研究、開發工具、第 2 段分支。
+
+- 原因：`cmd_promote` 的任務清單取自 rc 報告的「任務（相對 v0.3.1）」，這是 main 上所有的合併。pm 的例外只寫在 handoff，工具讀不到。
+- 選方法 1：改 `tools/release.py`。不補 20 份空的 qa 報告，以免每版重做。
+- 改法：
+  1. `promote X.Y.Z` 的任務清單改取 `docs/releases/next.md` 版號表中 `X.Y.0` 那一列的第 3 欄（任務清單）。
+  2. 版號表沒有這一列時，照舊用 rc 報告的清單。
+  3. 其他檢查不變：backlog 是 Done 或 Redo，qa 報告寫明 rc 版本，changelog 有該版段落。
+  4. 補 1 個測試或 `--check` 的實測：0.4.0 的 WAIT 只剩切線表內的任務。
+- 由 platform 改。這是出版工具，不是播放器的功能程式碼。commit 訊息寫 `platform: release.py promote reads next.md cut list (lead decision 109)`。
+- 改完 platform 執行 `promote 0.4.0 --check`。READY 時直接 promote，不再問 lead。

@@ -71,7 +71,7 @@ pub fn run(args: &[String]) -> Result<()> {
         subs.iter().map(|s| s.0.as_str()).collect::<Vec<_>>().join(" ")
     );
     let license = HlsLicense { test, raw_cert: std::env::var("NFVIEW_HLS_RAW_CERT").is_ok_and(|v| v == "1") };
-    let content = Source { name: test.name.into(), video: Track { url: sel.video.uri.clone(), sidx: None }, audio, pssh: title.pssh.clone(), license: Box::new(license) };
+    let content = Source { name: test.name.into(), video: Track { url: sel.video.uri.clone(), sidx: None }, video_alternates: Vec::new(), audio, pssh: title.pssh.clone(), license: Box::new(license) };
     let no_audio = omniplay::userenv::flag(omniplay::userenv::NO_AUDIO);
     let inject = match std::env::var("NFVIEW_INJECT_DECODE_ERR") {
         Ok(v) => v.split(',').filter(|s| !s.trim().is_empty()).map(|s| s.trim().parse()).collect::<Result<Vec<u32>, _>>()?,

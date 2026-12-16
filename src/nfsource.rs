@@ -67,6 +67,13 @@ pub struct NfTitle {
     /// `duration`, milliseconds (`msl.md:595`, `converter.py:70`).
     pub duration_ms: u64,
     pub video: NfVideo,
+    /// Lower H.264 streams of `video_tracks[0]` for the seek plan A (G6-SEEK-NFLOW): same
+    /// `isDrm` as `video`, `res_h` below it, one per height (the highest bitrate, last one on
+    /// ties), lowest first. A stream with a broken field is skipped.
+    pub video_alternates: Vec<NfVideo>,
+    /// Heights of every H.264 stream with the chosen `isDrm` (also above `max_height`),
+    /// lowest first, no duplicates. Only for the `[nfsource] video streams:` log line.
+    pub video_heights: Vec<u32>,
     /// One entry per non-ASSISTIVE audio track that has a `heaac*` stream.
     pub audio: Vec<NfAudio>,
     /// Index in `audio` of the `isNative` track, else 0.
@@ -155,11 +162,15 @@ fn stream(s: &Value, at: &str) -> Result<NfStream> {
 /// `h264`, `res_h <= max_height`, then the highest `(res_h, bitrate)` (last one on ties).
 /// A stream whose selection fields (`isDrm`, `content_profile`, `res_h`, `bitrate`) are
 /// broken is skipped. A broken field in the chosen stream is an error.
-fn video(m: &Value, max_height: Option<u32>, skips: &mut Vec<String>) -> Result<NfVideo> {
+/// Also returns the lower alternates and all heights (`NfTitle::video_alternates`,
+/// `NfTitle::video_heights`).
+fn video(m: &Value, max_height: Option<u32>, skips: &mut Vec<String>) -> Result<(NfVideo, Vec<NfVideo>, Vec<u32>)> {
     let tracks = req_arr(m, "video_tracks", "manifest")?;
     let vt = tracks.first().ok_or_else(|| anyhow!("manifest: video_tracks is empty"))?;
     let drm = opt_bool(vt, "hasDrmStreams", "video_tracks[0]")?.unwrap_or(true);
     let mut best: Option<(u32, u32, usize)> = None;
+    // Every usable stream: (res_h, bitrate, index).
+    let mut all: Vec<(u32, u32, usize)> = Vec::new();
     let streams = req_arr(vt, "streams", "video_tracks[0]")?;
     for (i, s) in streams.iter().enumerate() {
         let at = format!("video stream {i}");
@@ -177,6 +188,7 @@ fn video(m: &Value, max_height: Option<u32>, skips: &mut Vec<String>) -> Result<
                 continue;
             }
         };
+        all.push((h, b, i));
         if max_height.is_some_and(|max| h > max) {
             continue;
         }
@@ -184,15 +196,39 @@ fn video(m: &Value, max_height: Option<u32>, skips: &mut Vec<String>) -> Result<
             best = Some((h, b, i));
         }
     }
-    let (_, _, i) = best.ok_or_else(|| anyhow!("no H.264 video stream"))?;
-    let (s, at) = (&streams[i], format!("video stream {i}"));
+    let (main_h, _, i) = best.ok_or_else(|| anyhow!("no H.264 video stream"))?;
+    let main = nf_video(&streams[i], &format!("video stream {i}"))?;
+    // Per height below the main one: the highest bitrate (last one on ties).
+    let mut low: Vec<(u32, u32, usize)> = Vec::new();
+    for &(h, b, i) in all.iter().filter(|(h, _, _)| *h < main_h) {
+        match low.iter_mut().find(|(lh, _, _)| *lh == h) {
+            Some(x) if (b, i) >= (x.1, x.2) => *x = (h, b, i),
+            Some(_) => {}
+            None => low.push((h, b, i)),
+        }
+    }
+    low.sort_unstable();
+    let mut alternates = Vec::new();
+    for (_, _, i) in low {
+        match nf_video(&streams[i], &format!("video stream {i}")) {
+            Ok(v) => alternates.push(v),
+            Err(e) => skip(skips, "video", i, &e),
+        }
+    }
+    let mut heights: Vec<u32> = all.iter().map(|x| x.0).collect();
+    heights.sort_unstable();
+    heights.dedup();
+    Ok((main, alternates, heights))
+}
+
+fn nf_video(s: &Value, at: &str) -> Result<NfVideo> {
     Ok(NfVideo {
-        stream: stream(s, &at)?,
-        width: req_u32(s, "res_w", &at)?,
-        height: req_u32(s, "res_h", &at)?,
+        stream: stream(s, at)?,
+        width: req_u32(s, "res_w", at)?,
+        height: req_u32(s, "res_h", at)?,
         fps: (
-            opt_u32(s, "framerate_value", &at)?.unwrap_or(24000),
-            opt_u32(s, "framerate_scale", &at)?.unwrap_or(1001),
+            opt_u32(s, "framerate_value", at)?.unwrap_or(24000),
+            opt_u32(s, "framerate_scale", at)?.unwrap_or(1001),
         ),
     })
 }
@@ -293,7 +329,14 @@ pub fn from_manifest(m: &Value, max_height: Option<u32>) -> Result<NfTitle> {
     for l in skips {
         eprintln!("{l}");
     }
+    eprintln!("{}", streams_line(&t));
     Ok(t)
+}
+
+/// `[nfsource] video streams: h264 heights [540, 720, 1080], chosen 1080` (no URL, no id).
+fn streams_line(t: &NfTitle) -> String {
+    let h: Vec<String> = t.video_heights.iter().map(u32::to_string).collect();
+    format!("[nfsource] video streams: h264 heights [{}], chosen {}", h.join(", "), t.video.height)
 }
 
 /// `from_manifest`, with the skip lines returned instead of printed.
@@ -302,12 +345,14 @@ fn parse(m: &Value, max_height: Option<u32>) -> Result<(NfTitle, Vec<String>)> {
         bail!("manifest is not an object");
     }
     let mut skips = Vec::new();
-    let video = video(m, max_height, &mut skips).context("manifest video")?;
+    let (video, video_alternates, video_heights) = video(m, max_height, &mut skips).context("manifest video")?;
     let (audio, default_audio) = audio(m, &mut skips).context("manifest audio")?;
     let t = NfTitle {
         movie_id: req_u64(m, "movieId", "manifest")?,
         duration_ms: req_u64(m, "duration", "manifest")?,
         video,
+        video_alternates,
+        video_heights,
         audio,
         default_audio,
         texts: texts(m, &mut skips).context("manifest subtitles")?,
@@ -356,6 +401,9 @@ pub struct Source {
     /// Name in the engine log (`sintel`, `angel`, or the Netflix title id).
     pub name: String,
     pub video: Track,
+    /// Lower-resolution video files of the same title (height, file), for the seek plan A
+    /// (`engine`, G6-SEEK-NFLOW). Empty: plan A is off (`reason=notrack`).
+    pub video_alternates: Vec<(u32, Track)>,
     /// Never empty. The engine starts with `audio[0]`.
     pub audio: Vec<AudioSource>,
     /// Widevine PSSH box, passed to `LicenseProvider::license`.
@@ -370,7 +418,8 @@ impl Track {
 }
 
 impl Source {
-    /// The engine source of a Netflix title: its video stream, the default audio track first
+    /// The engine source of a Netflix title: its video stream and the lower ones (plan A),
+    /// the default audio track first
     /// and then the others in manifest order, with their sidx ranges from the manifest.
     pub fn from_title(t: &NfTitle, pssh: Vec<u8>, license: Box<dyn LicenseProvider>) -> Source {
         let mut order: Vec<usize> = (0..t.audio.len()).collect();
@@ -382,7 +431,8 @@ impl Source {
             .into_iter()
             .map(|i| AudioSource { lang: t.audio[i].lang.clone(), name: t.audio[i].name.clone(), track: Track::of(&t.audio[i].stream) })
             .collect();
-        Source { name: t.movie_id.to_string(), video: Track::of(&t.video.stream), audio, pssh, license }
+        let video_alternates = t.video_alternates.iter().map(|v| (v.height, Track::of(&v.stream))).collect();
+        Source { name: t.movie_id.to_string(), video: Track::of(&t.video.stream), video_alternates, audio, pssh, license }
     }
 }
 
@@ -688,6 +738,8 @@ mod tests {
             ]
         );
         assert_eq!(s.pssh, [1, 2]);
+        let alts: Vec<_> = s.video_alternates.iter().map(|(h, t)| (*h, t.url.as_str(), t.sidx)).collect();
+        assert_eq!(alts, [(540, "https://example.invalid/v540", Some((1200, 3400))), (720, "https://example.invalid/v720", Some((1300, 5600)))]);
         let t = from_manifest(&manifest(), Some(720)).unwrap();
         let s = Source::from_title(&t, vec![], Box::new(NoLicense));
         assert_eq!((s.video.url.as_str(), s.video.sidx), ("https://example.invalid/v720", Some((1300, 5600))));
@@ -696,6 +748,39 @@ mod tests {
         m["audio_tracks"][3]["isNative"] = json!(false);
         let s = Source::from_title(&from_manifest(&m, None).unwrap(), vec![], Box::new(NoLicense));
         assert_eq!(s.audio.iter().map(|a| a.lang.as_str()).collect::<Vec<_>>(), ["fr", "en"]);
+    }
+
+    #[test]
+    fn video_alternates_lower_h264_same_drm() {
+        let t = from_manifest(&manifest(), None).unwrap();
+        // Main 1080 (the 1440 stream is clear, vp9 is not H.264): 540 and 720 remain.
+        let alts: Vec<_> = t.video_alternates.iter().map(|v| (v.height, v.stream.url.as_str(), v.stream.sidx)).collect();
+        assert_eq!(alts, [(540, "https://example.invalid/v540", Some((1200, 3400))), (720, "https://example.invalid/v720", Some((1300, 5600)))]);
+        assert_eq!(t.video_heights, [540, 720, 1080]);
+        assert_eq!(streams_line(&t), "[nfsource] video streams: h264 heights [540, 720, 1080], chosen 1080");
+        // Capped at 720: only 540 is lower; the heights still list 1080.
+        let t = from_manifest(&manifest(), Some(720)).unwrap();
+        assert_eq!(t.video_alternates.iter().map(|v| v.height).collect::<Vec<_>>(), [540]);
+        assert_eq!(streams_line(&t), "[nfsource] video streams: h264 heights [540, 720, 1080], chosen 720");
+        // One per height, the highest bitrate; a broken alternate is skipped with a line.
+        let mut m = manifest();
+        let streams = m["video_tracks"][0]["streams"].as_array_mut().unwrap();
+        let mut hi = streams[0].clone();
+        hi["bitrate"] = json!(1500);
+        hi["urls"] = json!([{"url": "https://example.invalid/v540hi"}]);
+        streams.push(hi);
+        streams[1].as_object_mut().unwrap().remove("res_w");
+        let (t, skips) = parse_ok(&m);
+        assert_eq!(skips, ["[nfsource] skip video 1: video stream 1: res_w missing"]);
+        let alts: Vec<_> = t.video_alternates.iter().map(|v| (v.height, v.stream.url.as_str())).collect();
+        assert_eq!(alts, [(540, "https://example.invalid/v540hi")]);
+        // Only one H.264 stream: no alternate.
+        let mut m = manifest();
+        let streams = m["video_tracks"][0]["streams"].as_array_mut().unwrap();
+        streams.drain(0..2);
+        let t = from_manifest(&m, None).unwrap();
+        assert!(t.video_alternates.is_empty());
+        assert_eq!(t.video_heights, [1080]);
     }
 
     #[test]

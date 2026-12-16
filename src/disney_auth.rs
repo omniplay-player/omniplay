@@ -52,10 +52,10 @@ pub const LOGIN_PAGE: &str = "https://www.disneyplus.com/identity/login";
 /// SDK configuration host and path prefix (`docs/qa/D0.md` T1).
 const CONFIG_BASE: &str = "https://client-sdk-configs.bamgrid.com/bam-sdk/v7.0";
 /// Web SDK version of the login page JS (`X-BAMSDK-Version`); the config path uses `major.minor`.
-const SDK_VERSION: &str = "36.0.8";
+pub(crate) const SDK_VERSION: &str = "36.0.8";
 const SDK_VERSION_SHORT: &str = "36.0";
 /// Web client platform: device family `browser`, device profile `linux`, runtime `chrome`.
-const DEVICE_FAMILY: &str = "browser";
+pub(crate) const DEVICE_FAMILY: &str = "browser";
 const DEVICE_PROFILE: &str = "linux";
 const RUNTIME: &str = "chrome";
 pub(crate) const PLATFORM: &str = "javascript/linux/chrome";

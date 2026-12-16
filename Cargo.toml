@@ -22,6 +22,7 @@ image = { version = "0.25.10", default-features = false, features = ["jpeg", "pn
 libc = "0.2.191"
 libloading = "0.9.1"
 pkcs8 = { version = "0.10", features = ["alloc", "pem"] }
+prost = "0.14.6"
 rand = "0.8"
 regex = "1.13.2"
 rpassword = "7.5.5"

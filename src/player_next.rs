@@ -3,12 +3,15 @@
 //! - The browse window gives the episodes of the playing show in `ui::Config::episodes`
 //!   (`None`: a movie, or `play` and the test commands). Only data the `Source` already gave.
 //! - The player never changes the title itself (lead decision, UX-NEXT 2). A pick (panel, next
-//!   button, `N`, countdown, "繼續播放" of the prompt) closes the player as `Esc` does. The
-//!   browse window then finishes the engine (`license released`), reads `Player::take_next`,
-//!   and starts that episode with its normal playback start.
+//!   button, `N`, countdown, natural end, "繼續播放" of the prompt) closes the player, but keeps
+//!   the window and its fullscreen state (REQ-UX-035, lead decision 88). The browse window then
+//!   finishes the engine (`license released`), reads `Player::take_next`, and starts that
+//!   episode behind its opaque transition screen (no details page, no episode list).
 //! - Countdown (REQ-UX-031): from the end credits position (`creditsOffset`) of the episode,
-//!   `COUNTDOWN` long; it does not run while paused. No credits position, or no next episode:
-//!   no countdown; the end of play goes back to the details page (REQ-BRW-022).
+//!   `COUNTDOWN` long; it does not run while paused. No next episode: no countdown, the last
+//!   frame stays at the end. No credits position (or one after the end): no countdown; the
+//!   next episode follows the natural end of this one (REQ-UX-035, `next_at_end`). "觀看片尾"
+//!   keeps this episode to its end, and it stays there.
 //! - Still watching (REQ-UX-033): `Episodes::unattended` counts the episodes before this one
 //!   that played to the countdown end with no key or mouse input. When this episode also had
 //!   none and makes it `ASK_AFTER`, the prompt shows instead of the countdown, and the video
@@ -100,6 +103,12 @@ pub fn ask_now(before: u32, touched: bool) -> bool {
 /// episode panel is open (review N1: the panel hides the countdown), and goes on from there.
 fn countdown_left(left: Duration, dt: Duration, paused: bool, panel_open: bool) -> Duration {
     if paused || panel_open { left } else { left.saturating_sub(dt) }
+}
+
+/// At the end of the streams with no countdown running: play the next episode (REQ-UX-035).
+/// Only when the credits position was not reached ("觀看片尾" keeps the last frame).
+fn next_at_end(ended: bool, counting: bool, credits_seen: bool) -> bool {
+    ended && !counting && !credits_seen
 }
 
 /// The pick to play after the player closed as `closed`. Only a close by `play_pick` ("next")
@@ -239,10 +248,24 @@ impl Player {
         let (paused, ended) = (self.view.is_paused(), self.view.ended());
         let secs = self.secs(now);
         let Some(n) = &mut self.next else { return };
-        let (Some(credits), Some(_), Some(pos)) = (n.eps.credits_s, n.eps.next(), pos) else { return };
-        if n.pick.is_some() || n.asking.is_some() {
+        if n.eps.next().is_none() || n.pick.is_some() || n.asking.is_some() {
             return;
         }
+        if next_at_end(ended, n.countdown.is_some(), n.credits_seen) {
+            // No credits position, or one after the end: on at the natural end (REQ-UX-035).
+            n.credits_seen = true;
+            let pos = pos.unwrap_or(0.0);
+            if ask_now(n.eps.unattended, n.touched) {
+                n.asking = Some(0);
+                let count = unattended_after(n.eps.unattended, n.touched);
+                eprintln!("[ui] t={secs:.3} next: still watching? asked at the end pos={pos:.3} unattended={count} (the next episode waits)");
+            } else {
+                eprintln!("[ui] t={secs:.3} next: ended with no countdown pos={pos:.3} credits={:?}", n.eps.credits_s);
+                self.next_act(Act::Next("ended"), "end");
+            }
+            return;
+        }
+        let (Some(credits), Some(pos)) = (n.eps.credits_s, pos) else { return };
         let credits = f64::from(credits);
         if let Some(c) = &mut n.countdown {
             if pos < credits {
@@ -334,8 +357,9 @@ impl Player {
     fn play_pick(&mut self, p: NextPick, via: &'static str) {
         let secs = self.secs(Instant::now());
         let Some(n) = &mut self.next else { return };
-        // Only the countdown end is a play with no input; every other way is a user action.
-        let touched = n.touched || via != "countdown" && via != "countdown-ended";
+        // Only the countdown end and the natural end are plays with no input; every other way
+        // is a user action.
+        let touched = n.touched || !matches!(via, "countdown" | "countdown-ended" | "ended");
         let unattended = unattended_after(n.eps.unattended, touched);
         let what = match p {
             NextPick::Episode(i) => format!("episode={}", n.eps.list[i].number),
@@ -346,7 +370,9 @@ impl Player {
         n.panel = None;
         n.countdown = None;
         n.asking = None;
-        self.close("next");
+        // Not `close`: the window keeps its fullscreen state for the transition (REQ-UX-035).
+        eprintln!("[ui] t={secs:.3} back via=next fullscreen={} (kept)", self.fullscreen);
+        self.closed = Some("next");
     }
 
     /// The 2 control bar buttons, right to left: "選集", and "下一集" when there is a next
@@ -578,6 +604,16 @@ mod tests {
         assert_eq!(pick_after(Some("still-watching"), p), None);
         assert_eq!(pick_after(None, p), None);
         assert_eq!(pick_after(Some("next"), None), None);
+    }
+
+    /// REQ-UX-035: the natural end plays the next episode when no countdown ran; after
+    /// "觀看片尾" (credits seen) the last frame stays.
+    #[test]
+    fn next_at_the_end() {
+        assert!(next_at_end(true, false, false), "no credits position");
+        assert!(!next_at_end(false, false, false), "still playing");
+        assert!(!next_at_end(true, true, true), "countdown running: its own end");
+        assert!(!next_at_end(true, false, true), "watch the credits");
     }
 
     #[test]

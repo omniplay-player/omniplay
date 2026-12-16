@@ -207,6 +207,17 @@ class Services(unittest.TestCase):
         self.assertIn("nflease.py run --slot trial --", d[1])
         self.assertIn("return --slot trial", d[1])
 
+    def test_trial_slot_disney(self):
+        """LEASE-2WAY (#229): `run --service disney --slot trial` is a Disney+ lease; the message names it."""
+        LT = f"python3 -I {ROOT}/tools/nflease.py run --service disney --slot trial --"
+        for c, want in [(f"{LT} {H} omniplay play {DSN}", "allow"),
+                        (f"{LT} {H} omniplay play 81205851", "lease"), (f"{LT} omniplay play {DSN}", "display")]:
+            with self.subTest(cmd=c):
+                self.assertEqual(kind(c), want)
+        d = g.decide(f"{H} omniplay play {DSN}", OTHER, ROOT)
+        self.assertIn("nflease.py run --service disney --slot trial --", d[1])
+        self.assertIn("return --service disney --slot trial", d[1])
+
 
 U = "00000000-0000-4000-8000-000000000001"
 

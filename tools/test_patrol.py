@@ -162,5 +162,27 @@ class Kept(unittest.TestCase):
         self.assertEqual(found, ["BLOCKED w1A:pD nf-qa"])
 
 
+class Lease(unittest.TestCase):
+    def test_both_services_both_slots(self):
+        """LEASE-2WAY (#229): blocks and unreleased licenses of both slots of both services."""
+        status = "\n".join([
+            "holder: USER-DSN w1A:pBD since 2026-12-16 10:00:00 expires 12:00",
+            "UNRELEASED: A ended",
+            "disney holder: USER-DSN w1A:pBD since 2026-12-16 10:00:00 expires 12:00 (EXPIRED)",
+            "disney UNRELEASED: B ended",
+            "trial: on",
+            "trial holder: QA-T w1A:p8 since 2026-12-16 10:00:00 expires 10:30 runs 1",
+            "trial BLOCKED: E123 at 10:10:00; lead may clear after 10:20:00: x",
+            "trial UNRELEASED: y",
+            "disney trial: on",
+            "disney trial BLOCKED: Quota at 10:10:00; lead may clear after 10:20:00: z",
+            "disney trial UNRELEASED: w",
+            "disney trial running: QA-D w1A:p8 pid 1 since 2026-12-16 10:00:00",
+        ])
+        self.assertEqual([l.split(":")[0] for l in patrol.lease_alerts(status)],
+                         ["LEASE UNRELEASED", "LEASE disney holder", "LEASE disney UNRELEASED", "LEASE trial BLOCKED",
+                          "LEASE trial UNRELEASED", "LEASE disney trial BLOCKED", "LEASE disney trial UNRELEASED"])
+
+
 if __name__ == "__main__":
     unittest.main()

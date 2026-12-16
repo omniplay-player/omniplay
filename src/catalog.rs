@@ -128,6 +128,20 @@ pub struct Home {
     /// Plus 1 each time the home is fetched again.
     pub generation: u64,
     pub rows: Vec<Row>,
+    /// The billboard (UX-HOME, REQ-UX-001). None: the service gave none. Boxed: `Home` is in
+    /// `RowOutcome::Refreshed`.
+    pub billboard: Option<Box<Billboard>>,
+}
+
+/// The billboard of a home (UX-HOME, REQ-UX-001): the first item of the first `billboard` row
+/// (docs/ux-flow/research.md section 4, way A). Its synopsis and backdrop come with the home
+/// request.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Billboard {
+    pub item: TitleRef,
+    pub synopsis: String,
+    /// boxarts _1920x1080
+    pub backdrop: Option<Image>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -301,6 +315,7 @@ struct HomeCache {
     at: Instant,
     generation: u64,
     rows: Vec<HomeRow>,
+    billboard: Option<Box<Billboard>>,
 }
 
 #[derive(Default)]
@@ -402,13 +417,13 @@ impl Catalog {
                 if st.profile_epoch != epoch {
                     continue; // The profile changed during the fetch: fetch again for the new one.
                 }
-                let mut fetched = r?;
+                let (mut fetched, billboard) = r?;
                 st.generation += 1;
                 let generation = st.generation;
                 for r in &mut fetched {
                     r.row.id.generation = generation;
                 }
-                st.home = Some(HomeCache { at: self.now(), generation, rows: fetched });
+                st.home = Some(HomeCache { at: self.now(), generation, rows: fetched, billboard });
                 continue;
             }
             let h = st.home.as_ref().unwrap();
@@ -419,7 +434,7 @@ impl Catalog {
                     row.items.truncate(per_row);
                     row
                 });
-                return Ok(Home { generation: h.generation, rows: rows.collect() });
+                return Ok(Home { generation: h.generation, rows: rows.collect(), billboard: h.billboard.clone() });
             }
             // Some rows lack items (more per_row, more rows, or cleared after play): fill them.
             let generation = h.generation;
@@ -442,7 +457,10 @@ impl Catalog {
         }
     }
 
-    fn fetch_home(&self, rows: usize, per_row: usize) -> Res<Vec<HomeRow>> {
+    /// Home rows, and the billboard: the first item of the first `billboard` row. The rank of
+    /// that row is not known before the answer, so item 0 of every rank of the request also
+    /// asks for `synopsis` and the backdrop (UX-HOME, docs/ux-flow/research.md section 4).
+    fn fetch_home(&self, rows: usize, per_row: usize) -> Res<(Vec<HomeRow>, Option<Box<Billboard>>)> {
         let ranks = json!({"from": 0, "to": rows + HOME_SLACK - 1});
         let items = json!({"from": 0, "to": per_row - 1});
         let mut paths = vec![
@@ -450,9 +468,13 @@ impl Catalog {
             json!(["loco", {"from": 0, "to": LOCO_ROWS}, "componentSummary"]),
         ];
         paths.extend(item_paths(json!(["loco", ranks, items]), POSTER.0));
+        paths.push(json!(["loco", ranks, 0, "reference", "synopsis"]));
+        paths.push(json!(["loco", ranks, 0, "reference", "boxarts", BACKDROP.0, "jpg"]));
         let g = self.path_request("home", &paths)?;
         let root = resolve(&g, g.get("loco").unwrap_or(&Value::Null)).ok_or_else(|| CatalogError::Parse("home: no loco".into()))?;
         let mut out = Vec::new();
+        let mut billboard = None;
+        let mut billboard_seen = false;
         for (rank, entry) in list_entries(&g, root) {
             let Some(list_id) = ref_path(entry).and_then(|p| (p.len() == 2 && p[0] == "lists").then(|| p[1].clone())) else {
                 continue;
@@ -461,10 +483,18 @@ impl Catalog {
             let Some(sum) = list.get("componentSummary").and_then(|v| resolve(&g, v)) else { continue };
             let context = sum.get("context").and_then(Value::as_str).unwrap_or_default().to_string();
             let length = sum.get("length").and_then(Value::as_u64).unwrap_or(0) as usize;
-            if context == "billboard" || length == 0 {
+            let has_items = rank < rows + HOME_SLACK;
+            if context == "billboard" {
+                // Only the first billboard row counts; its row is not listed.
+                if !billboard_seen && has_items {
+                    billboard = parse_billboard(&g, list);
+                }
+                billboard_seen = true;
                 continue;
             }
-            let has_items = rank < rows + HOME_SLACK;
+            if length == 0 {
+                continue;
+            }
             let items = if has_items { parse_titles(&g, list).0 } else { Vec::new() };
             out.push(HomeRow {
                 row: Row {
@@ -478,7 +508,7 @@ impl Catalog {
                 fetched: if has_items { per_row } else { 0 },
             });
         }
-        Ok(out)
+        Ok((out, billboard))
     }
 
     /// First `per_row` items of each list, in one request. Lists missing from the answer are left out.
@@ -1037,6 +1067,14 @@ fn parse_title(g: &Value, entry: &Value) -> Option<TitleRef> {
         runtime_s: secs(field(g, v, "runtime")),
         bookmark_s: secs(field(g, v, "bookmarkPosition")),
     })
+}
+
+/// The billboard of a `billboard` list node: its first item, with synopsis and backdrop.
+fn parse_billboard(g: &Value, list: &Value) -> Option<Box<Billboard>> {
+    let (_, entry) = list_entries(g, list).into_iter().next()?;
+    let item = parse_title(g, entry)?;
+    let v = resolve(g, entry)?;
+    Some(Box::new(Billboard { item, synopsis: str_field(g, v, "synopsis"), backdrop: image(g, v, "boxarts", BACKDROP) }))
 }
 
 /// Titles of a list node, and the number of list entries (for paging).
@@ -1698,6 +1736,78 @@ mod tests {
         assert_eq!(h.generation, 1, "a fill does not start a new generation");
     }
 
+    /// UX-HOME (REQ-UX-001): the billboard is item 0 of the first billboard row, with synopsis
+    /// and backdrop from the same home request; billboard rows are never listed.
+    #[test]
+    fn home_billboard_rows() {
+        fn with_art(mut g: Value, ids: &[u64]) -> Value {
+            for id in ids {
+                let v = &mut g["videos"][id.to_string()];
+                v["synopsis"] = atom(json!(format!("Synopsis {id}")));
+                v["boxarts"]["_1920x1080"] = json!({"jpg": atom(json!({"url": format!("https://example.invalid/w/{id}.jpg?sig=QSECRET")}))});
+            }
+            g
+        }
+        let cases: [(&[L], &[u64], Option<u64>); 3] = [
+            // No billboard row.
+            (&[L("L-CW", "continueWatching", "Continue", 3), L("L-POP", "popularTitles", "Popular", 30)], &[], None),
+            // One, at rank 1.
+            (&[L("L-CW", "continueWatching", "Continue", 3), L("L-BB", "billboard", "B", 1), L("L-POP", "popularTitles", "Popular", 30)], &[2000], Some(2000)),
+            // Three: the first one wins.
+            (
+                &[L("L-B1", "billboard", "B", 2), L("L-B2", "billboard", "B", 1), L("L-CW", "continueWatching", "Continue", 3), L("L-B3", "billboard", "B", 1), L("L-POP", "popularTitles", "Popular", 30)],
+                &[1000, 2000, 4000],
+                Some(1000),
+            ),
+        ];
+        for (lists, art, want) in cases {
+            let g = with_art(home_graph(lists), art);
+            let t = fake(move |p| {
+                assert!(is_home(p));
+                assert_eq!(p.len(), 6, "one request: 4 paths as before, synopsis, backdrop");
+                assert_eq!(p[4], json!(["loco", {"from": 0, "to": 11}, 0, "reference", "synopsis"]));
+                assert_eq!(p[5], json!(["loco", {"from": 0, "to": 11}, 0, "reference", "boxarts", "_1920x1080", "jpg"]));
+                ok(g.clone())
+            });
+            let h = t.cat.home(10, 2).unwrap();
+            assert_eq!(t.posts(), 1, "no request beyond the home request");
+            assert_eq!(h.rows.iter().map(|r| r.id.list_id.as_str()).collect::<Vec<_>>(), ["L-CW", "L-POP"], "billboard rows are not listed");
+            assert!(h.rows.iter().all(|r| r.context != "billboard"));
+            let Some(id) = want else {
+                assert_eq!(h.billboard, None);
+                continue;
+            };
+            let b = h.billboard.clone().expect("billboard");
+            assert_eq!((b.item.id.clone(), b.item.title.clone(), b.item.kind), (id.to_string(), format!("Title {id}"), Kind::Movie));
+            assert_eq!(b.synopsis, format!("Synopsis {id}"));
+            let bd = b.backdrop.expect("backdrop");
+            assert_eq!((bd.display_url(), bd.width, bd.height), (format!("https://example.invalid/w/{id}.jpg").as_str(), 1920, 1080));
+            // Cached with the rows.
+            assert_eq!(t.cat.home(2, 2).unwrap().billboard, h.billboard);
+            assert_eq!(t.posts(), 1);
+        }
+    }
+
+    /// A billboard row beyond the ranks of the home request has no items: no billboard, no error.
+    #[test]
+    fn home_billboard_beyond_request() {
+        let t = fake(|p| {
+            assert!(is_home(p));
+            let mut g = home_graph(&[
+                L("L-A", "trendingNow", "A", 5),
+                L("L-C", "popularTitles", "C", 5),
+                L("L-D", "newRelease", "D", 5),
+                L("L-E", "genre", "E", 5),
+                L("L-BB", "billboard", "B", 1),
+            ]);
+            g["lists"]["L-BB"] = json!({"componentSummary": atom(json!({"context": "billboard", "displayName": "B", "length": 1}))});
+            ok(g)
+        });
+        let h = t.cat.home(2, 2).unwrap();
+        assert_eq!(h.billboard, None);
+        assert!(h.rows.iter().all(|r| r.context != "billboard"));
+    }
+
     #[test]
     fn row_paging_next() {
         let t = fake(|p| {
@@ -2106,6 +2216,7 @@ mod tests {
         let home = Home {
             generation: 2,
             rows: vec![row(0, "genre", "Drama"), row(3, "genre", "Comedy"), row(6, "genre", "Drama"), row(9, "genre", "Drama")],
+            billboard: None,
         };
         assert_eq!(match_row(&home, &row(7, "genre", "Drama")), Some(2));
         assert_eq!(match_row(&home, &row(1, "genre", "Drama")), Some(0));

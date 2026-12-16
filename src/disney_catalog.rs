@@ -532,7 +532,7 @@ impl Source for DisneyCatalog {
             let context = if style.contains("continue_watching") { "continueWatching".to_string() } else { style.clone() };
             out.push(Row { rank, id: RowId { generation, list_id: id.to_string() }, context, name: name_of(c), length, items: p.items });
         }
-        Ok(Home { generation, rows: out })
+        Ok(Home { generation, rows: out, billboard: None })
     }
 
     /// `getSet` with `offset = from`. Set ids do not expire, so this is never `Refreshed`.

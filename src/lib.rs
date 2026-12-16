@@ -6,6 +6,7 @@ pub mod bench;
 pub mod browse;
 pub mod browse_profile;
 pub mod browse_relogin;
+pub mod browse_services;
 pub mod catalog;
 pub mod catalog_cache;
 pub mod catalog_gql;

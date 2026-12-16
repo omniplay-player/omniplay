@@ -20,7 +20,7 @@ herdr workspace 是 `w1A`。pane 以 `herdr pane list --workspace w1A` 為準。
 | swe-N | 臨時 tab | `swe-N` 或 `nf-swe-N` | 在自己的 worktree 改 code、build、測試、commit | 不碰主 tree、不合併、不播 Netflix |
 | review | 臨時 tab `review` | `nf-review` | 只讀審查一個分支的 diff（沒有 Bash），判定寫回 review 單 | 不改程式碼、不合併 |
 
-- swe 同時最多 4 個（使用者決定，2026-12-15）。N 全域遞增，不重用。一個 swe 同一時間只做一個 Task ID。
+- swe 同時最多 2 個（使用者決定，lead 決定 85，bceb8f1）。N 全域遞增，不重用。一個 swe 同一時間只做一個 Task ID。
 - 常駐角色收到交接單才動作。沒有工作時保持閒置，不要輪詢。
 - lead 讓 swe 名額保持用滿：本版的任務都派出、或在等相依時，用剩下的名額派下一版的任務。依 backlog 順序選沒有相依、不需要使用者的任務（例如研究文件、跳轉）。
 - 下一版的任務可以先開發、審查。切線前，platform 只合併本版的目標任務。其他任務 review PASS 後，等本版切線再合併，以免混進本版。

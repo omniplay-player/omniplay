@@ -149,7 +149,7 @@ D1 的共同條件（lead 決定 59）：
 | REQ-ID | 敘述 | 驗收條件 | 里程碑 |
 |---|---|---|---|
 | REQ-MSV-060 | Disney+ 適用 Netflix 的硬界線：只走 CDM、不取出金鑰、解碼後的畫面與解密後的音訊不離開本程序、不讀取 Disney+ 登入資料檔以外的帳號資料。 | review 檢查 Disney+ 相關的程式碼。沒有違反 AGENTS.md 硬界線的做法。 | D1-HLS、D1-LOGIN、D1-CATALOG、D1-PLAY、D1-PROFILE |
-| REQ-MSV-061 | log、issue、PR、qa 報告不含 Disney+ 的 token、cookie 或金鑰。 | D1-LOGIN、D1-CATALOG、D1-PLAY、D1-PROFILE 與 M 系列任務的 qa 報告附上搜尋結果：用 `rg 'eyJ|Bearer [A-Za-z0-9]'` 搜尋 log，0 筆結果。 | D1-LOGIN、D1-CATALOG、D1-PLAY、D1-PROFILE |
+| REQ-MSV-061 | log、issue、PR、qa 報告不含 Disney+ 的 token、cookie 或金鑰。CDN 網址路徑中的簽章參數（含 `=` 或 `~` 的路徑段）在 log 中遮罩。 | D1-LOGIN、D1-CATALOG、D1-PLAY、D1-PROFILE、DEF-DSN-MULTIMAP 與 M 系列任務的 qa 報告附上 2 個搜尋結果，都是 0 筆：(1) 用 `rg 'eyJ|Bearer [A-Za-z0-9]'` 搜尋 log。(2) 用 `rg 'hmac=|psid=|aid=|did='` 搜尋 log（lead 決定 86 第 6 點）。 | D1-LOGIN、D1-CATALOG、D1-PLAY、D1-PROFILE、DEF-DSN-MULTIMAP |
 | REQ-MSV-062 | 介面不使用 Netflix 與 Disney+ 的商標、logo 與品牌配色。海報是內容提供的圖片，可以顯示。 | review 檢查選片畫面、播放畫面、重新登入畫面的截圖與資源檔。沒有 logo、品牌配色。服務名稱只出現在來源標示與登入提示。其他訊息照 DEF-BRAND-TEXT 不寫服務名稱。 | M1 |
 | REQ-MSV-063 | 0.4.0 起，程式執行期間會出現新檔案的目錄比 REQ-PLAY-113 多 2 個：服務設定檔的目錄 `~/.config/nfview/`、目錄快取的目錄 `$XDG_CACHE_HOME/nfview/catalog/`。Disney+ 的登入資料與 CDM 檔案位置依 D0 結論，由 lead 補列。 | 照 REQ-PLAY-113 的方法，瀏覽、移除與加回服務、播放 60 秒後執行 `fd --newer`。結果只有 REQ-PLAY-113 的目錄與這 2 個目錄的檔案。 | M6 |
 | REQ-MSV-064 | Disney+ 的請求宣告 Linux 上的 Chrome：User-Agent 與 `x-bamsdk-*` 平台字串寫 Chrome 與 Linux。播放器不用研究文件第 0.2 節列出的 Android TV 身分：client id、UA、裝置資訊、App id。 | `cargo test` 檢查 Disney+ 請求的 User-Agent 含 `Linux` 與 `Chrome`，不含 `Android`。用 `rg -n -i 'android|shield|com.disney.disneyplus' src` 搜尋，結果不在 Disney+ 的程式中。review 檢查程式碼：沒有違反 REQ-XPL-025 的身分宣告。 | D1-LOGIN、D1-CATALOG、D1-PLAY |
@@ -268,3 +268,4 @@ lead 決定 68、71 維持這個暫定。R-youtube-free 判定免費帳號不可
 | 從瀏覽器帶入 Disney+ 登入 | 只帶網頁版 SDK 的 refresh token，使用者自己複製貼上，換 token 成功才存檔。和密碼登入並存（REQ-DSN-032、033） | lead 決定 78 |
 | Disney+ 瀏覽器登入改回 refresh token | 決定 80 撤回。輸入照決定 78，只貼 `__bam_sdk_access--disney-svod-3d9324fc_prod` 鍵的 `context.refreshToken` 欄位（決定 83，BAM 不接受 identity 的 refresh token），開頭是 `{` 時拒絕，換新走 BAM。D1-LOGIN-IDENTITY 只改 `docs/usage.md`，補複製後馬上貼上、不按登出、`invalid_grant` 時重新複製的操作要求（REQ-DSN-032、033） | lead 決定 81、83 |
 | YouTube 廣告的略過按鈕 | 只在服務的回應有 `skipAdRenderer`、播放時間到達 `skipOffsetMilliseconds` 時顯示。使用者按下才略過，送 `skip` 回報。不自動略過（REQ-YT-022） | lead 決定 84 第 1 點 |
+| Disney+ CDN 網址的遮罩 | log 遮罩網址路徑中的簽章參數。REQ-MSV-061 的驗收加搜尋 `rg 'hmac=|psid=|aid=|did='`，0 筆 | lead 決定 86 第 6 點（triage `docs/triage/DEF-DSN-MULTIMAP.md` 6.2 節） |

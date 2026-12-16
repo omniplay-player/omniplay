@@ -945,6 +945,31 @@ mod tests {
         assert_eq!(m.details.as_ref().map(|d| d.key.id.clone()), Some(first));
     }
 
+    /// Review F3 of #271: typing in the search field closes the menu; Enter then moves to the
+    /// first result, not to a menu item.
+    #[test]
+    fn browse_menu_closes_on_text() {
+        let f = fake();
+        let (mut m, t) = ready(&f);
+        m.set_pages(ServiceId::Netflix, f.pages());
+        m.set_bar_room(368.0, t);
+        m.open_search(t);
+        m.menu_toggle(t);
+        assert!(m.nav.menu.is_some());
+        // The same text (no change) keeps it.
+        m.search_edit(String::new(), t);
+        assert!(m.nav.menu.is_some());
+        m.search_edit("Blue".into(), t);
+        assert_eq!((m.nav.menu, m.page()), (None, PageKind::Search));
+        assert!(logged(&m, "menu=browse close via=text"));
+        let later = t + std::time::Duration::from_secs(2);
+        m.tick(later);
+        settle(&mut m, &f, later);
+        m.enter(later);
+        assert_eq!(m.page(), PageKind::Search);
+        assert_eq!(m.search.focus, Some((0, 0)), "on the first result");
+    }
+
     /// 瀏覽 with the keys (REQ-UX-060 (2), UX-NAV-BAR2): `→` to 瀏覽, `Enter` opens it, `↓` `↑`
     /// move, `Enter` gives the item; `Esc` closes it; a wider window closes it.
     #[test]

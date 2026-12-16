@@ -2516,6 +2516,10 @@ impl Model {
 
     /// Text field changed.
     pub fn search_edit(&mut self, text: String, now: Instant) {
+        // Typing closes the 瀏覽 menu (review F3 of #271): the next Enter is the search's.
+        if text != self.search.text {
+            self.menu_close("text", now);
+        }
         self.search.text = text;
         self.search.last_edit = Some(now);
     }
@@ -4135,6 +4139,11 @@ impl App {
                 self.model.after_play(now);
             }
             return;
+        }
+        // A full-screen menu (profiles, with its PIN box) or dialog takes the keys: the 瀏覽 menu
+        // closes, whatever opened the screen (review F3 of #271).
+        if self.profiles.menu.is_some() || self.set.dialog.is_some() {
+            self.model.menu_close("dialog", now);
         }
         if self.profiles.menu.is_some() {
             self.profile_input();

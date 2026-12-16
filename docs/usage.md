@@ -613,6 +613,7 @@ XDG_CONFIG_HOME=$(mktemp -d) tools/headless.sh ./target/release/omniplay browse 
 #### 目錄快取
 
 - 每次成功讀取 1 個服務的首頁後，程式覆寫這個服務、這個設定檔的目錄快取。
+- 寫入後，log 有 `[catalog_cache] service=<服務> page=<頁面> wrote titles=<片數>`。首頁的 `<頁面>` 是 `home`。頂端列的頁面用 4.12 節的 log 名稱，例如 `shows`。
 - 位置是 `~/.cache/omniplay/catalog/<服務>/<雜湊>/home.json`。`<雜湊>` 由設定檔 id 算出，路徑中沒有設定檔 id。
 - 檔案權限是 `0600`，目錄權限是 `0700`。
 - 快取只有 5 種欄位：`title`（片名）、`id`、`rank`（排名）、`poster`（海報網址，不含查詢參數）、`fetched`（取得時間，Unix 秒數）。

@@ -363,9 +363,9 @@ impl DisneyCatalog {
 
     /// Write the catalog cache of `home` (M5): only when no switch came since `switches`, to the
     /// directory of `active` (both taken at the start of the home fetch). The profile lock is
-    /// held during the write, so a switch waits for it. `sub`: a top bar page, written to its
+    /// held during the write, so a switch waits for it. `nav`: a top bar page, written to its
     /// own subdirectory of the profile directory (`page_cache_sub`); None: the home.
-    fn store_cache(&self, switches: u64, active: Option<String>, home: &Home, sub: Option<&str>) {
+    fn store_cache(&self, switches: u64, active: Option<String>, home: &Home, nav: Option<NavPage>) {
         let st = self.profile_state();
         if st.switches != switches {
             drop(st);
@@ -373,8 +373,11 @@ impl DisneyCatalog {
             return;
         }
         let dir = self.cache_base.as_ref().and_then(|b| Some(catalog::cache_dir(b, crate::service::ServiceId::Disney, &active?)));
-        let dir = dir.map(|d| sub.map_or_else(|| d.clone(), |s| d.join(s)));
-        crate::catalog_cache::store(dir, crate::service::ServiceId::Disney, home);
+        let dir = dir.map(|d| match nav {
+            Some(k) => d.join(page_cache_sub(k)),
+            None => d,
+        });
+        crate::catalog_cache::store_page(dir, crate::service::ServiceId::Disney, nav.map_or("home", NavPage::name), home);
         drop(st);
     }
 
@@ -540,8 +543,9 @@ impl DisneyCatalog {
     /// `page_ref`): `getDeeplink` gives the page id, `getPage` its rows. Hero and brand rows are
     /// left out (as the reference implementation), and so are empty rows. The rows are those of
     /// the page as the service gives them (not flattened, lead decision 6 of #259). The result
-    /// goes to the catalog cache: the home to the profile directory, a page to `cache_sub`.
-    fn browse_page(&self, ref_id: &str, cache_sub: Option<&str>, rows: usize, per_row: usize) -> Res<Home> {
+    /// goes to the catalog cache: the home to the profile directory, top bar page `nav` to its own
+    /// subdirectory.
+    fn browse_page(&self, ref_id: &str, nav: Option<NavPage>, rows: usize, per_row: usize) -> Res<Home> {
         let (rows, per_row) = (rows.max(1), per_row.clamp(1, PAGE as usize));
         // The profile of this page (M5, #205 review): the profile values first (their lookup
         // also gives the active profile; no extra request, the first `url` does it anyway), then
@@ -587,7 +591,7 @@ impl DisneyCatalog {
             out.push(Row { rank, id: RowId { generation, list_id: id.to_string() }, context, name: name_of(c), length, items: p.items });
         }
         let home = Home { generation, rows: out, billboard: None };
-        self.store_cache(switches, active, &home, cache_sub);
+        self.store_cache(switches, active, &home, nav);
         Ok(home)
     }
 }
@@ -782,7 +786,7 @@ impl Source for DisneyCatalog {
     /// not an error (lead decision 6). Another `kind`: `Unsupported`, no request.
     fn page(&self, kind: NavPage, rows: usize, per_row: usize) -> Result<Home, PageError> {
         let ref_id = page_ref(kind).ok_or(PageError::Unsupported)?;
-        Ok(self.browse_page(ref_id, Some(&page_cache_sub(kind)), rows, per_row)?)
+        Ok(self.browse_page(ref_id, Some(kind), rows, per_row)?)
     }
 }
 

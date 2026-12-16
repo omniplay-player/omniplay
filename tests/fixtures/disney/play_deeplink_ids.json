@@ -1,0 +1,8 @@
+{"data": {"deeplink": {"actions": [
+  {"type": "browse", "pageId": "entity-00000000-0000-4000-8000-000000000001"},
+  {"type": "playback", "resourceId": "fake-resource-id-1", "availId": "fake-avail-1",
+   "deeplinkId": "entity-00000000-0000-4000-8000-0000000000d1",
+   "internalTitle": "fake-internal-title-1",
+   "personalization": {"pid": "FAKEPID-1"},
+   "options": [{"type": "x"}, {"infoBlock": ""}, {"infoBlock": "FAKEACTIONINFO-1"}, {"infoBlock": "FAKEACTIONINFO-2"}]}
+]}}}

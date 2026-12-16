@@ -5461,6 +5461,22 @@ mod tests {
         h.rows.iter().flat_map(|r| r.items.iter().map(|t| t.title.clone())).collect()
     }
 
+    /// The first title of `from` in alphabetical order that is not a part of another title of
+    /// `others` (search matches a part of a title, case-insensitive). A fixed pick keeps the
+    /// test the same on each run (`HashSet` order changes).
+    fn unique_title(from: &HashSet<String>, others: &HashSet<String>) -> String {
+        let mut sorted: Vec<&String> = from.iter().collect();
+        sorted.sort();
+        sorted
+            .into_iter()
+            .find(|t| {
+                let low = t.to_lowercase();
+                !others.iter().any(|o| o != *t && o.to_lowercase().contains(&low))
+            })
+            .unwrap_or_else(|| panic!("each title is a part of another title: the fixture must change"))
+            .clone()
+    }
+
     /// The Netflix fake switches its home with the profile; rows of the home before answer
     /// StaleRow; a PIN profile needs the fixture PIN; search of a later profile finds only the
     /// titles of its home. The Disney+ fake has no profiles.
@@ -5483,9 +5499,9 @@ mod tests {
         let t1 = home_titles(&h1);
         assert!(!t1.is_empty() && t0.is_disjoint(&t1), "no title of the profile before");
         assert!(src.row_op(&h1.rows[0], 0, HOME_ROWS, PER_ROW).is_ok());
-        let any0 = t0.iter().next().unwrap().clone();
+        let any0 = unique_title(&t0, &t0.union(&t1).cloned().collect());
         assert!(src.search(&any0, 0).unwrap().items.is_empty(), "search of a later profile: its own titles only");
-        let any1 = t1.iter().next().unwrap().clone();
+        let any1 = unique_title(&t1, &t1);
         assert_eq!(src.search(&any1, 0).unwrap().items.len(), 1);
         let (pi, pin) = ids.iter().enumerate().find_map(|(i, (_, p))| p.clone().map(|p| (i, p))).unwrap();
         assert_eq!(src.switch_profile(&ids[pi].0, None), Err(ProfileError::WrongPin));

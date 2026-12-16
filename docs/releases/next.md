@@ -93,7 +93,7 @@ TD-AUDIO-SWITCH-GAP ────────────────────
 
 | 版本 | 範圍 | 任務 |
 |---|---|---|
-| 0.6.0 以後 | UX-SMOOTH-SCROLL（USER-SMOOTH-SCROLL）。UX-STYLE 的 4 個子任務（USER-UX-STYLE：UX-STYLE-HOME、UX-STYLE-DETAIL、UX-STYLE-PROFILE、UX-STYLE-PLAYER）。依 `docs/multiservice/roadmap.md` 階段 2 起的順序，每個服務先做研究任務 | 其他任務等使用者回覆訂閱的服務後，pm 排序並登錄 |
+| 0.6.0 以後 | UX-SMOOTH-SCROLL（USER-SMOOTH-SCROLL）、UX-FLICK-SCROLL（USER-FLICK-SCROLL）。UX-STYLE 的 4 個子任務（USER-UX-STYLE：UX-STYLE-HOME、UX-STYLE-DETAIL、UX-STYLE-PROFILE、UX-STYLE-PLAYER）。依 `docs/multiservice/roadmap.md` 階段 2 起的順序，每個服務先做研究任務 | 其他任務等使用者回覆訂閱的服務後，pm 排序並登錄 |
 | 1.0.0 | 待定 | 0.3.0 驗收後決定 |
 
 - 瀏覽排在 0.3.0，不直接用 1.0.0。B0 研究可能判定部分功能不可行。1.0.0 等 0.3.0 驗收後再決定。

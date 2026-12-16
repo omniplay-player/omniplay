@@ -2,12 +2,12 @@
 
 **交給：** platform（w1A:pC）
 
-**背景：** w1A:p8 誤開成 qa 的 session，使用者已關掉，p8 現在是空的 shell。lead 留在 w1A:pAT（coordinator 轉達，2026-12-16）。寫死 w1A:p8 的地方會把通知與租約申請送進空的 p8。
+**背景：** qa 的 session 在 w1A:p8，lead 的 session 在 w1A:pAT。lead 留在 w1A:pAT（coordinator 轉達，2026-12-16）。寫死 w1A:p8 的地方會把給 lead 的通知與租約申請送到 qa。
 
 **lead 決定（根因修正）：** pane 只寫在 `tools/hooks/roles.json` 1 個地方。其他程式的提示文字從 roles.json 讀，不寫死。
 
 **要改的地方：**
-1. `tools/hooks/roles.json`：lead 改成 `w1A:pAT`。qa 的 pane 照 coordinator 告知的值（qa 重開後）。還不知道時維持 `w1A:pD`。
+1. `tools/hooks/roles.json`：lead 改成 `w1A:pAT`，qa 改成 `w1A:p8`（qa 在 tab `w1A:t6` 的 pane `w1A:p8`，`w1A:pD` 已不在，qa 的 roles-fix.md，2026-12-16）。
 2. `tools/hooks/coordinator.json`：`lead` 改成 `w1A:pAT`。這個檔不在 git 時，只改本機的檔，不 commit。
 3. 提示文字改成從 roles.json 讀 lead 的 pane，不寫死：
    - `tools/nflease.py` 211 行（`no lease; ask lead: ...`）。

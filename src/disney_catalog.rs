@@ -23,7 +23,7 @@
 //!   token (TD-DSN-KIDS): from the `EntitledGraphMeQuery` of `profiles`, else one lookup before
 //!   the first catalog request, and again after each switch.
 //! - Top bar pages (UX-NAV-DSN, REQ-UX-060, docs/ux-flow/research-nav.md section 5): 節目,
-//!   電影 and 我的頁面 (the watchlist only), each the home's `getDeeplink` and `getPage` with its
+//!   電影 and 我的清單 (the watchlist only), each the home's `getDeeplink` and `getPage` with its
 //!   own `refId` (`page_ref`). Their rows page with `getSet` as the home rows. Each page has its
 //!   own catalog cache file (`page_cache_sub`), written as the home's.
 
@@ -601,7 +601,7 @@ impl DisneyCatalog {
 pub const PAGES: [NavPage; 3] = [NavPage::Shows, NavPage::Movies, NavPage::My];
 
 /// The `getDeeplink` `refId` of top bar page `kind` (research-nav section 5, lead decision 7 of
-/// #259): 節目 the series page, 電影 the movies page, 我的頁面 the watchlist only. None: no page.
+/// #259): 節目 the series page, 電影 the movies page, 我的清單 the watchlist only. None: no page.
 pub fn page_ref(kind: NavPage) -> Option<&'static str> {
     match kind {
         NavPage::Shows => Some("series"),

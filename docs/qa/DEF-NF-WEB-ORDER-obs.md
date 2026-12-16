@@ -1,4 +1,4 @@
-# qa 觀察：DEF-NF-WEB-ORDER（O1、O2）
+# qa 觀察：DEF-NF-WEB-ORDER（O1～O4）
 
 - **計畫：** `docs/triage/DEF-NF-WEB-ORDER.md` 第 4 節。lead 交接單 `wt/lead-build/qa-nf-web-order-obs.md`。
 - **日期：** 2026-12-17 02:59～03:06
@@ -755,3 +755,99 @@ options
 - 建議清單 10 個，等於 section 0 的 entity 數。section 0 的 `displayString` 出現在畫面上。
 - 卡片的格狀區沒有標題。section 1 的 `displayString` 不在畫面文字中。
 - 結論：畫面第 1 組是 section 0（建議清單，不是片子的卡片）。片子的第 1 組結果是 section 1（`PinotGallerySection`，48 個）。
+
+## O4 搜尋請求的 header 與 `session.id`
+
+- **計畫：** `docs/triage/DEF-NF-WEB-ORDER.md` 第 9.8 節第 1～5 項（lead：`qa-nfsearch-o4.md`）。
+- **日期：** 2026-12-17 05:31～05:35。
+- **瀏覽器：** 9336（無頭），設定檔 #2。只開搜尋，沒有播放。非預期進入播放頁：0 次。
+- **方法：** 點搜尋鈕，在 `navigation+actions+search+input` 逐字輸入。用 CDP 讀 `SearchPageQueryResults` 的請求與回應，只在記憶體處理。寫檔前的自我掃描 3 次都是 0 個命中。
+- **執行：** 3 次。
+  - 第 1 次（05:31～05:33）：第 1～5 項。`requestWillBeSentExtraInfo` 的 header 沒有收到（腳本的問題），所以第 1、2 項用第 2 次的結果。
+  - 第 2 次（05:33:51、05:34:11）：只做第 1、2 項。
+  - 第 3 次（05:34:44、05:35:03）：只做第 3 項，每個 entity 只取 1 個 `videoId`。
+
+### 1. header 名稱
+
+`requestWillBeSent`（19 個）：
+
+```
+accept, content-type, referer, sec-ch-ua, sec-ch-ua-mobile, sec-ch-ua-model,
+sec-ch-ua-platform, sec-ch-ua-platform-version, user-agent,
+x-netflix.context.app-version, x-netflix.context.hawkins-version,
+x-netflix.context.locales, x-netflix.context.operation-name,
+x-netflix.context.ui-flavor, x-netflix.request.attempt,
+x-netflix.request.client.context, x-netflix.request.id,
+x-netflix.request.originating.url, x-netflix.request.toplevel.uuid
+```
+
+`requestWillBeSentExtraInfo`（32 個）：上面 19 個，加下面 13 個。
+
+```
+:authority, :method, :path, :scheme, accept-encoding, accept-language,
+content-length, cookie, origin, priority, sec-fetch-dest, sec-fetch-mode,
+sec-fetch-site
+```
+
+- 「愛情」與「love」的 header 名稱相同。
+- 9.3 節表中 omniplay 有的 `x-netflix.nq.stack`、`x-netflix.request.client.user.guid`、`X-Netflix.browserVersion`、`osName`、`osVersion`、`uiVersion`：網頁版的搜尋請求都沒有。
+
+### 2. header 的值
+
+| header | 值 |
+|---|---|
+| `x-netflix.context.locales` | `zh-TW` |
+| `x-netflix.context.ui-flavor` | `akira` |
+| `x-netflix.context.app-version` | `v9073379c` 或 `vc25d258c`（見下方） |
+| `x-netflix.context.hawkins-version` | `6.2.0` |
+| `accept-language` | `en-US,en;q=0.9`（只在 `requestWillBeSentExtraInfo`） |
+| `x-netflix.request.client.context` | JSON，欄位只有 `appstate` |
+
+- `app-version` 有 2 個值。7 次搜尋中，`v9073379c` 4 次，`vc25d258c` 3 次。每次搜尋前都重新開啟 `/browse`，值在 2 個之間變動 **[不確定]** 原因。
+- `accept-language` 是瀏覽器的值（英文），不是設定檔的語言。`locales` 是 `zh-TW`。
+
+### 3. 回應 section 1 的 `videoId` 與畫面前 5 張卡片
+
+- 回應有 2 個 section：`PinotListSection`、`PinotGallerySection`（和 O3 相同）。section 1 的片子在 `$.entities.edges`，48 個。
+- 下表是第 3 次的結果，每個 entity 取第 1 個 `videoId`。
+
+| 序 | 「愛情」`videoId` | 「愛情」畫面 | 「love」`videoId` | 「love」畫面 |
+|---|---|---|---|---|
+| 1 | `81697769` | 愛情怎麼翻譯？ | `80026506` | Love |
+| 2 | `81989515` | 愛情發芽中 | `81365135` | Love, Death & Robots |
+| 3 | `82175564` | 秒殺愛情 | `80174608` | Temperature of Love |
+| 4 | `81987919` | 夢響年代 | `80999068` | Can This Love Be Translated? |
+| 5 | `80999068` | 愛情的溫度 | `81697769` | Love Next Door |
+| 6 | `81999679` |  | `81739044` |  |
+| 7 | `81611740` |  | `81991076` |  |
+| 8 | `81991076` |  | `81137509` |  |
+| 9 | `83132023` |  | `80168068` |  |
+| 10 | `81686385` |  | `81340910` |  |
+
+- 「愛情」：畫面前 5 張的順序和回應前 5 個相同（用 omniplay 已知的 id 對照：`81697769` 愛情怎麼翻譯？、`81989515` 愛情發芽中、`82175564` 秒殺愛情、`80999068` 愛情的溫度）。
+- 「love」：畫面沒有顯示回應第 2 個的 `81365135`（omniplay 的「裂愛關係」，電影）。畫面 5 張和回應第 1、3、4、5、6 個的順序相同 **[不確定]**（只依片名的意思對照 `80174608`、`81739044`）。
+  - `81365135` 沒有顯示的原因不確定。
+- 「love」第 1 次（05:32）的回應是 `81697769` 在 `80999068` 前面，畫面也是 Can This Love Be Translated? 在 Temperature of Love 前面。第 3 次 2 個對調，畫面也對調。所以畫面照回應的順序。
+- 第 1 次的「愛情」（05:32、05:33 重開後）和第 3 次的回應前 10 個相同。
+- 和驗收 5 的 omniplay（`docs/qa/DEF-NF-WEB-ORDER-SEARCH.md`）比較：
+  - 「愛情」omniplay 第 1、3 輪的前 5 個：`82175564`、`81989515`、`81991076`、`81697769`、`81999679`。網頁版的回應中，`81991076` 在第 8，`81999679` 在第 6。
+  - 「love」omniplay 3 輪的前 5 個：`80026506`、`81365135`、`80999068`、`81137509`、`81739044`。前 2 個和網頁版的回應相同。
+
+### 4. `session.id` 的儲存位置
+
+- `sessionStorage` 的 `search-sessionid`：值等於請求的 `session.id`。
+- `localStorage`（8 個）：沒有相同的值，也沒有包含這個值。
+- cookie：**沒有比對**。規則禁止讀 cookie 的值，在記憶體中比對也不做。
+- 同一個頁面的「愛情」與「love」：`session.id` 相同。每次搜尋內的多個請求也相同。
+
+### 5. 關閉瀏覽器再開
+
+- 05:32:38 用 CDP 的 `Browser.close` 關閉。lead 在 05:32:52 用同一個瀏覽器設定檔重開。
+- 重開後搜尋「愛情」：`session.id` **不同**。
+- 重開後，`sessionStorage` 的 `search-sessionid` 仍然等於新的 `session.id`。
+- 判讀：`sessionStorage` 在分頁關閉後清除，所以關閉瀏覽器後是新的值。O2 第 3 項的「重新開頁後相同」是同一個分頁重新載入，`sessionStorage` 保留。
+- 重開後的回應前 10 個和關閉前相同（`session.id` 不同，結果相同）。
+
+### 原始資料
+
+- qa scratchpad 的 `srch/o4.mjs`、`srch/o4b.mjs`、`srch/o4c.mjs`、`srch/o4.json`、`srch/o4b.json`、`srch/o4c.json`（本機，沒有 commit）。

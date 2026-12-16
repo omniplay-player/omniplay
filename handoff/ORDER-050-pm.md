@@ -53,3 +53,19 @@ DEF-NF-WEB-ORDER-SEARCH 已登錄（0.5.0 目標任務）。交接單是 `docs/t
 | 5～7 | UX-SKIP、UX-MYLIST、UX-SPEED | 不變 |
 
 - 下一次 Netflix 觀察順便做的項目，見 `handoff/NF-OBS-NEXT-pm.md`。
+
+## 更新 5（2026-12-17，designer 角色定案）
+
+- coordinator 定案（924b070）：UX-*、TD-UI-* 任務派給 design-N。design-N 和 swe 共用名額，合計最多 2 個。
+- 順序不變，只換派工對象。下表的「派給」欄是新增的。
+
+| 順序 | 任務 | 派給 | 條件 |
+|---|---|---|---|
+| 1 | DEF-NEXT-START-POS（Redo） | swe | triage 交修正交接單後 |
+| 2 | TD-UI-THEME | design-N | UX-CARD 合併後 |
+| 3 | UX-NAV-MY | design-N | 前面的任務在等相依時先派 |
+| 4～6 | UX-SKIP、UX-MYLIST、UX-SPEED | design-N | 不變 |
+
+- 進行中：DEF-DSN-EPNUM（swe-156）、UX-CARD（swe-157，照常做完）。
+- 0.6.0：UX-SMOOTH-SCROLL（REQ 寫好後）、UX-STYLE-HOME、UX-STYLE-DETAIL、UX-STYLE-PROFILE、UX-STYLE-PLAYER，都派給 design-N。
+- 條件式的 UX-NAV-GENRE、UX-NAV-NEW、UX-NAV-LANG、UX-NOTIFY、UX-CARD-ART，前提滿足時也派給 design-N。

@@ -17,7 +17,7 @@
 | 詳細頁 | 一部片或一部影集的頁面，有片名、簡介、年份、分級、播放鍵 |
 | 選集 | 詳細頁中影集的季與集清單 |
 | 海報 | 片名的封面圖片 |
-| 快取目錄 | `$XDG_CACHE_HOME/nfview/posters/`。如果沒有設定 `XDG_CACHE_HOME`，使用 `~/.cache/nfview/posters/` |
+| 快取目錄 | `$XDG_CACHE_HOME/omniplay/posters/`。如果沒有設定 `XDG_CACHE_HOME`，使用 `~/.cache/omniplay/posters/`。舊的 `~/.cache/nfview/posters/` 不搬、不讀、不刪（REQ-CLI-054，lead 決定 99） |
 | 網頁版 | 同一帳號在 Chrome 開啟的 Netflix 網站，作為對照組 |
 
 ## 1. 目錄 API
@@ -94,7 +94,7 @@
 
 | 項目 | 決定 | 來源 |
 |---|---|---|
-| 快取目錄 | 使用 `$XDG_CACHE_HOME/nfview/posters/`。REQ-PLAY-113 已改成允許這個目錄 | lead 決定 3 |
+| 快取目錄 | 使用 `$XDG_CACHE_HOME/nfview/posters/`。REQ-PLAY-113 已改成允許這個目錄。0.4.0 起改成 `$XDG_CACHE_HOME/omniplay/posters/` | lead 決定 3、99 |
 | 上限數值 | REQ-BRW-042 用 200 MiB，REQ-BRW-043 用 64 MiB，REQ-BRW-061 用 5%。B2 實測後由 lead 調整 | lead 決定 3 |
 | 指令名稱 | `nfview browse`、`nfview play <網址或 id>`、`nfview test-play` | lead 決定 3 |
 | 點卡片到播放、離開、換集的流程 | 完整照 Netflix 網頁版的實際行為，不自訂流程（使用者原話：「不是我要想，而是要完整抄 netflix」）。8d6390d 依 coordinator 第 1 則的轉述寫成「點 1 次直接播放」，已撤回。相關條目標「待觀察：UX-OBS-1」，等 qa 的觀察紀錄再寫 | 使用者（coordinator 更正，2026-12-16）、lead（`wt/lead-build/ux-obs-1b.md`） |

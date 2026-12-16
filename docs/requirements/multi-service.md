@@ -19,13 +19,13 @@
 |---|---|
 | 服務 | 提供影片的串流服務。目前是 Netflix 與 Disney+ |
 | 已加入的服務 | 使用者在選片畫面保留的服務。移除的服務不算 |
-| 服務設定檔 | `$XDG_CONFIG_HOME/nfview/services.json`。沒有設定 `XDG_CONFIG_HOME` 時，用 `~/.config/nfview/services.json` |
+| 服務設定檔 | `$XDG_CONFIG_HOME/omniplay/services.json`。沒有設定 `XDG_CONFIG_HOME` 時，用 `~/.config/omniplay/services.json`（REQ-CLI-054） |
 | 選片畫面 | `nfview browse` 的首頁、搜尋頁與詳細頁 |
 | 來源標示 | 寫出片子屬於哪個服務的純文字，例如「Netflix」「Disney+」。片名旁的標籤與首頁分區的標題都是來源標示 |
 | 登入提示 | 和服務登入有關的提示，例如「請重新登入 Netflix」 |
 | 登入資料 | 播放器連線到服務用的 cookie 或 token。存在本機設定目錄，播放器以外的程序不讀 |
 | 登入失效 | 服務拒絕目前的登入資料，例如 cookie 過期 |
-| 目錄快取 | `$XDG_CACHE_HOME/nfview/catalog/<服務>/<設定檔 id 的雜湊>/home.json`。內容是最後一次成功取得的首頁，用來在登入失效時列出片子 |
+| 目錄快取 | `$XDG_CACHE_HOME/omniplay/catalog/<服務>/<設定檔 id 的雜湊>/home.json`。內容是最後一次成功取得的首頁，用來在登入失效時列出片子 |
 | 設定檔 | 服務帳號下的使用者設定檔（profile），例如網頁版「誰在看？」畫面的項目。每個設定檔屬於 1 個服務 |
 | 設定檔選單 | 選擇設定檔的 GUI 畫面與選單，多服務共用 |
 
@@ -152,7 +152,7 @@ D1 的共同條件（lead 決定 59）：
 | REQ-MSV-060 | Disney+ 適用 Netflix 的硬界線：只走 CDM、不取出金鑰、解碼後的畫面與解密後的音訊不離開本程序、不讀取 Disney+ 登入資料檔以外的帳號資料。 | review 檢查 Disney+ 相關的程式碼。沒有違反 AGENTS.md 硬界線的做法。 | D1-HLS、D1-LOGIN、D1-CATALOG、D1-PLAY、D1-PROFILE |
 | REQ-MSV-061 | log、issue、PR、qa 報告不含 Disney+ 的 token、cookie 或金鑰。CDN 網址路徑中的簽章參數（含 `=` 或 `~` 的路徑段）在 log 中遮罩。 | D1-LOGIN、D1-CATALOG、D1-PLAY、D1-PROFILE、DEF-DSN-MULTIMAP 與 M 系列任務的 qa 報告附上 2 個搜尋結果，都是 0 筆：(1) 用 `rg 'eyJ|Bearer [A-Za-z0-9]'` 搜尋 log。(2) 用 `rg 'hmac=|psid=|aid=|did='` 搜尋 log（lead 決定 86 第 6 點）。 | D1-LOGIN、D1-CATALOG、D1-PLAY、D1-PROFILE、DEF-DSN-MULTIMAP |
 | REQ-MSV-062 | 介面不使用 Netflix 與 Disney+ 的商標、logo 與品牌配色。海報是內容提供的圖片，可以顯示。 | review 檢查選片畫面、播放畫面、重新登入畫面的截圖與資源檔。沒有 logo、品牌配色。服務名稱只出現在來源標示與登入提示。其他訊息照 DEF-BRAND-TEXT 不寫服務名稱。 | M1 |
-| REQ-MSV-063 | 0.4.0 起，程式執行期間會出現新檔案的目錄比 REQ-PLAY-113 多 2 個：服務設定檔的目錄 `~/.config/omniplay/`、目錄快取的目錄 `$XDG_CACHE_HOME/omniplay/catalog/`。路徑照 REQ-CLI-054 的對照表（lead 決定 58、75）；舊名稱 `~/.config/nfview/`、`$XDG_CACHE_HOME/nfview/catalog/` 只用在 TD-RENAME-DIRS 之前的版本。Disney+ 的登入資料在 `~/.config/omniplay/` 下的 Disney+ 子目錄（REQ-DSN-030）。Disney+ 的 CDM 檔案位置依 D0 結論，由 lead 補列。 | 照 REQ-PLAY-113 的方法，瀏覽、移除與加回服務、播放 60 秒後執行 `fd --newer`。結果只有 REQ-PLAY-113 的目錄與這 2 個目錄的檔案。 | M6 |
+| REQ-MSV-063 | 0.4.0 起，程式執行期間會出現新檔案的目錄比 REQ-PLAY-113 多 2 個：服務設定檔的目錄 `~/.config/omniplay/`、目錄快取的目錄 `$XDG_CACHE_HOME/omniplay/catalog/`。REQ-PLAY-113 的海報目錄是 `$XDG_CACHE_HOME/omniplay/posters/`（lead 決定 99）。路徑照 REQ-CLI-054 的對照表（lead 決定 58、75）；舊名稱 `~/.config/nfview/`、`$XDG_CACHE_HOME/nfview/catalog/` 只用在 TD-RENAME-DIRS 之前的版本。Disney+ 的登入資料在 `~/.config/omniplay/` 下的 Disney+ 子目錄（REQ-DSN-030）。Disney+ 的 CDM 檔案位置依 D0 結論，由 lead 補列。 | 照 REQ-PLAY-113 的方法，瀏覽、移除與加回服務、播放 60 秒後執行 `fd --newer`。結果只有 REQ-PLAY-113 的目錄與這 2 個目錄的檔案。 | M6 |
 | REQ-MSV-064 | Disney+ 的請求宣告 Linux 上的 Chrome：User-Agent 與 `x-bamsdk-*` 平台字串寫 Chrome 與 Linux。播放器不用研究文件第 0.2 節列出的 Android TV 身分：client id、UA、裝置資訊、App id。 | `cargo test` 檢查 Disney+ 請求的 User-Agent 含 `Linux` 與 `Chrome`，不含 `Android`。用 `rg -n -i 'android|shield|com.disney.disneyplus' src` 搜尋，結果不在 Disney+ 的程式中。review 檢查程式碼：沒有違反 REQ-XPL-025 的身分宣告。 | D1-LOGIN、D1-CATALOG、D1-PLAY |
 
 ## 10. 設定檔選擇
@@ -251,7 +251,7 @@ lead 決定 68、71 維持這個暫定。R-youtube-free 判定免費帳號不可
 | 項目 | 決定 | 來源 |
 |---|---|---|
 | 來源標示 | 用服務名稱的純文字。服務名稱只可出現在來源標示與登入提示。其他訊息照 DEF-BRAND-TEXT。REQ-BRW-072 已寫明例外 | pm 決定（`handoff/KICKOFF-pm.md`） |
-| 移除服務 | 只把 `enabled` 改成 `false`，不刪除登入資料。加回時不用重新登入。設定放 `~/.config/nfview/services.json` | pm 決定、lead（`docs/multiservice/plan.md` 第 7 節） |
+| 移除服務 | 只把 `enabled` 改成 `false`，不刪除登入資料。加回時不用重新登入。設定放 `~/.config/omniplay/services.json`（0.4.0 之前是 `nfview`） | pm 決定、lead（`docs/multiservice/plan.md` 第 7 節） |
 | 登入失效時列出的片子 | 用最後一次成功取得的首頁，標示「登入已失效」與取得時間。期限 7 天，超過不顯示。目錄快取的位置與內容依 lead 規畫 | pm 決定、sa（期限）、lead（做法） |
 | 名稱與重新登入方式 | 服務 id `netflix`、`disney`。注入變數 `NFVIEW_FAKE_AUTH_EXPIRED`、`NFVIEW_INJECT_NET_ERR` 的 `catalog.<服務 id>` 範圍、`NFVIEW_INJECT_NET_DELAY`、`NFVIEW_FAKE_LICENSE_ERR`。重新登入用終端機指令，畫面不放帳號密碼欄位，遮罩的驗收只留在 PIN | lead（`docs/multiservice/plan.md` 第 9 節） |
 | 目錄快取和 REQ-BRW-071 | REQ-BRW-071 管海報的快取目錄。目錄快取在另一個目錄，由 REQ-MSV-044 規定 | sa |
@@ -272,3 +272,4 @@ lead 決定 68、71 維持這個暫定。R-youtube-free 判定免費帳號不可
 | Disney+ CDN 網址的遮罩 | log 遮罩網址路徑中的簽章參數。REQ-MSV-061 的驗收加搜尋 `rg 'hmac=|psid=|aid=|did='`，0 筆 | lead 決定 86 第 6 點（triage `docs/triage/DEF-DSN-MULTIMAP.md` 6.2 節） |
 | Netflix 第 2 路試用 | 預設單路。lead 啟用後，原路是 USER-BROWSE 時另發 1 路給 qa，限 1 次 30 秒無頭試播，E123 或未釋放就停止（REQ-MSV-031、032） | lead 決定 90 |
 | REQ-MSV-063 的路徑 | 改用 omniplay 名稱：`~/.config/omniplay/`、`$XDG_CACHE_HOME/omniplay/catalog/`，和 REQ-CLI-054 一致（qa `docs/qa/M6.md` 第 49 行） | lead 決定 58、75 |
+| 海報快取的路徑 | `$XDG_CACHE_HOME/omniplay/posters/`，舊目錄不搬、不讀、不刪（DEF-POSTER-CACHE-PATH）。用詞表的服務設定檔與目錄快取也改成 omniplay 名稱 | lead 決定 99 |

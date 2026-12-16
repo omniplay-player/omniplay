@@ -6,7 +6,7 @@
 //! in the memory cache. The UI can call `get` on every frame.
 //!
 //! - Cache key: video id + width + height, not the URL (image URLs can change, B0 2.4).
-//! - Disk cache: `$XDG_CACHE_HOME/nfview/posters/<id>_<w>x<h>.<jpg|png>`. Only image
+//! - Disk cache: `$XDG_CACHE_HOME/omniplay/posters/<id>_<w>x<h>.<jpg|png>`. Only image
 //!   bytes are stored (REQ-BRW-071). Files expire 7 days after the last use (each hit
 //!   sets the mtime). Over the limit (200 MiB), the least recently used files are deleted.
 //! - Memory cache: decoded size (w * h * 4), limit 64 MiB. Over the limit, the entries
@@ -88,13 +88,18 @@ pub struct Config {
     pub log: Log,
 }
 
-/// `$XDG_CACHE_HOME/nfview/posters`, else `~/.cache/nfview/posters`.
+/// `$XDG_CACHE_HOME/omniplay/posters`, else `~/.cache/omniplay/posters`.
+/// The old `nfview/posters` directory is not moved, read or deleted.
 pub fn default_cache_dir() -> PathBuf {
-    let base = std::env::var_os("XDG_CACHE_HOME")
+    cache_dir_from(std::env::var_os("XDG_CACHE_HOME"), std::env::var_os("HOME"))
+}
+
+fn cache_dir_from(xdg_cache: Option<std::ffi::OsString>, home: Option<std::ffi::OsString>) -> PathBuf {
+    let base = xdg_cache
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache"));
-    base.join("nfview/posters")
+        .unwrap_or_else(|| PathBuf::from(home.unwrap_or_default()).join(".cache"));
+    base.join("omniplay/posters")
 }
 
 impl Default for Config {
@@ -950,6 +955,16 @@ mod tests {
         }
         assert_eq!(srv.count(), 0);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn cache_dir_paths() {
+        let d = cache_dir_from(Some("/x/cache".into()), Some("/home/u".into()));
+        assert_eq!(d, PathBuf::from("/x/cache/omniplay/posters"));
+        let d = cache_dir_from(None, Some("/home/u".into()));
+        assert_eq!(d, PathBuf::from("/home/u/.cache/omniplay/posters"));
+        let d = cache_dir_from(Some("".into()), Some("/home/u".into()));
+        assert_eq!(d, PathBuf::from("/home/u/.cache/omniplay/posters"));
     }
 
     #[test]

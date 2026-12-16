@@ -67,3 +67,33 @@
 ## 原始資料
 
 - qa scratchpad 的 `srch/run.sh`、`srch/*a5.json`、`srch/*zh.txt`、`srch/*en.txt`、`uxobs/web_a5.mjs`（本機，沒有 commit）。設定檔名稱只在 scratchpad 的 `srch/gate.json`。
+
+## Redo：帳號驗收 2（2026-12-17，`b60c2ee`）
+
+- **Issue／PR：** issue #280，PR #289（合併 commit `b60c2ee`）。
+- **版本：** platform 合併時 build 的執行檔（`src`、`Cargo.toml`、`Cargo.lock` 和 `b60c2ee` 相同，30884176 bytes，和 platform 報告的改後大小相同），複製到 qa 的 scratchpad。sha256 開頭 `99a2aab504df5ab6`。
+- **日期：** 2026-12-17 07:13～07:16。
+- **判定：** **PASS**（REQ-MSV-010 的 2 項，triage 10.4 節第 2、3 項也符合）。
+
+### 測試條件
+
+- 網頁版：9336（無頭，設定檔 #2，預設語言）。逐字輸入搜尋詞，讀最後 1 個 HTTP 200 的 `SearchPageQueryResults` 回應，取 section 1 每個 entity 的第 1 個 `videoId`（O4、O5 的方法）。
+- omniplay：`omniplay catalog search <詞>`，經主 tree 的 `tools/headless.sh`。網頁版開始後 10 秒（「愛情」）與 23 秒（「love」）執行，和網頁版在同一分鐘內。
+- 3 輪，每輪間隔約 1 分鐘。只開搜尋，沒有播放，沒有租約。寫檔前的自我掃描 3 次都是 0 個命中。
+
+### 結果
+
+| 輪 | 時間 | 「愛情」前 5 個 | 「love」前 5 個 |
+|---|---|---|---|
+| 網頁版 1、2、3 | 07:13、07:14、07:15 | `81697769`、`81989515`、`82175564`、`81987919`、`80999068` | `80026506`、`81365135`、`80174608`、`81697769`、`81739044` |
+| omniplay 1、2、3 | 07:13、07:14、07:15 | 和網頁版相同，順序相同 | 和網頁版相同，順序相同 |
+
+- (1) omniplay 自己穩定：2 個詞的 3 輪前 5 個都相同，順序也相同。PASS。
+- (2) 和網頁版比對：每輪 5 個都相同（要求至少 4 個），順序也相同。PASS。
+- 前 10 個：6 組中有 5 組完全相同。第 2 輪「love」的第 7～10 個不同：網頁版是 `81340910`、`81137509`、`81991076`、`80168068`，omniplay 是 `81914565`、`81340910`、`81137509`、`80168068`。
+- omniplay 每次 48 筆（改前 47 筆）。
+- 網頁版「love」的畫面仍然不顯示回應第 2 個的 `81365135`（O4 第 3 項）。
+
+### 原始資料
+
+- qa scratchpad 的 `srch/redo.sh`、`srch/redo-web*.json`、`srch/redo-zh*.txt`、`srch/redo-en*.txt`（本機，沒有 commit）。

@@ -152,8 +152,12 @@ enum Msg {
 struct Frag {
     /// 1-based fragment number in the stream.
     seq: u32,
-    /// moof followed by mdat, still being downloaded when sent.
+    /// moof followed by mdat, still being downloaded when sent. An HLS segment with more
+    /// than one moof sends one `Frag` per moof; they share the segment's buffer
+    /// (DEF-DSN-MULTIMOOF).
     buf: Arc<FragBuf>,
+    /// The moof at `buf[moof_start..moof_end]`.
+    moof_start: usize,
     moof_end: usize,
     /// µs added to the presentation time of its samples: the time line of an HLS
     /// discontinuity region whose tfdt does not follow the `EXTINF` times (DEF-DSN-MULTIMAP).
@@ -197,8 +201,29 @@ impl FragBuf {
         let end = off.checked_add(size)?;
         (end <= self.have.load(Ordering::Acquire)).then(|| self.data.lock().unwrap()[off..end].to_vec())
     }
-    fn samples(&self, moof_end: usize, crypto: Option<&mp4::TrackCrypto>, trex: u32) -> Result<Vec<mp4::FragSample>> {
-        mp4::fragment_samples_with(&self.data.lock().unwrap(), moof_end, crypto, trex)
+    /// Bytes up to `end` have arrived.
+    fn arrived(&self, end: usize) -> bool {
+        end <= self.have.load(Ordering::Acquire)
+    }
+    fn len(&self) -> usize {
+        self.data.lock().unwrap().len()
+    }
+}
+
+impl Frag {
+    /// Samples of this moof; their offsets are in `buf`. The trun data offsets count from
+    /// the start of this moof (DEF-DSN-MULTIMOOF).
+    fn samples(&self, crypto: Option<&mp4::TrackCrypto>, trex: u32) -> Result<Vec<mp4::FragSample>> {
+        let d = self.buf.data.lock().unwrap();
+        let mut v = mp4::fragment_samples_with(&d[self.moof_start..], self.moof_end - self.moof_start, crypto, trex)?;
+        for s in &mut v {
+            s.off += self.moof_start;
+        }
+        Ok(v)
+    }
+    /// The moof box (it has arrived when the `Frag` is sent).
+    fn moof(&self) -> Option<Vec<u8>> {
+        self.buf.get(self.moof_start, self.moof_end - self.moof_start)
     }
 }
 
@@ -2038,7 +2063,7 @@ fn download_job(
             sh.fail(format!("影片資料損壞，已停止播放（{} fragment {seq} 大小 {total} bytes，超過上限 {MAX_FRAG_BYTES}）。請關閉視窗後重新播放。", STREAM[idx]));
             return Ok(Some(JobEnd::Failed));
         }
-        let mut rx = FragRx { seq, total, pos: 0, head: Vec::new(), buf: None };
+        let mut rx = FragRx::new(seq, total, fix.2.is_some());
         let open = |pos: u64| -> Result<Option<Body>> {
             netinject::check(Scope::Media)?;
             sh.trace(idx, TR_REQ, g);
@@ -2055,12 +2080,18 @@ fn download_job(
             }
             Ok(r)
         };
+        // The shift of the segment, from its first moof; its other moofs use the same.
+        let mut seg_shift: Option<i64> = None;
         let deliver = |mut frag: Frag| {
-            sh.trace(idx, TR_MOOF, g);
+            if frag.moof_start == 0 {
+                sh.trace(idx, TR_MOOF, g);
+            }
             if let Some(h) = &fix.2 {
                 // The time line must go on across the discontinuity (REQ-DSN-023).
-                let tfdt = frag.buf.get(0, frag.moof_end).and_then(|m| mp4::moof_tfdt(&m).ok());
-                frag.shift = region_shift(h, i, tfdt, &mut shifts, idx);
+                frag.shift = *seg_shift.get_or_insert_with(|| {
+                    let tfdt = frag.moof().and_then(|m| mp4::moof_tfdt(&m).ok());
+                    region_shift(h, i, tfdt, &mut shifts, idx)
+                });
             }
             send(tx, sh, idx, Msg::Frag(g, frag))
         };
@@ -2069,6 +2100,9 @@ fn download_job(
             Some(Some(end)) => Ok(Some(end)),
             Some(None) => {
                 sh.trace(idx, TR_FRAG, g);
+                if fix.2.is_some() {
+                    eprintln!("[engine] hls {} segment {seq}: moofs={}", STREAM[idx], rx.moofs);
+                }
                 Ok(None)
             }
         }
@@ -2239,10 +2273,10 @@ fn fetch_fragment<R: Read>(
                 }
                 Err(e) => return Err(anyhow!("{} in fragment {}", seek_index::read_error(&e), rx.seq)),
             };
-            if let Some(frag) = rx.feed(&chunk[..k])?
-                && !deliver(frag)
-            {
-                return Ok(Some(JobEnd::Closed));
+            for frag in rx.feed(&chunk[..k])? {
+                if !deliver(frag) {
+                    return Ok(Some(JobEnd::Closed));
+                }
             }
         }
         if rx.buf.is_none() {
@@ -2271,45 +2305,108 @@ struct FragRx {
     pos: usize,
     head: Vec<u8>,
     buf: Option<Arc<FragBuf>>,
+    /// HLS segment: look for more moofs after the first (DEF-DSN-MULTIMOOF). DASH: one
+    /// moof per sidx fragment, the rest is not read.
+    multi: bool,
+    /// Offset in `buf` of the next box to read when `multi`.
+    scan: usize,
+    /// moofs sent so far.
+    moofs: u32,
 }
 
 impl FragRx {
-    /// Take the next bytes. Returns the fragment once its moof is complete (once).
-    /// Boxes before the moof (styp, free) are skipped.
-    fn feed(&mut self, b: &[u8]) -> Result<Option<Frag>> {
+    fn new(seq: u32, total: usize, multi: bool) -> Self {
+        FragRx { seq, total, pos: 0, head: Vec::new(), buf: None, multi, scan: 0, moofs: 0 }
+    }
+
+    /// Take the next bytes. Returns a fragment for each moof that became complete: the
+    /// first moof (boxes before it, such as styp and free, are skipped), and with `multi`
+    /// each further moof of the segment, in order, sharing the buffer of the first.
+    fn feed(&mut self, b: &[u8]) -> Result<Vec<Frag>> {
         self.pos += b.len();
+        let mut out = Vec::new();
         if let Some(fb) = &self.buf {
             fb.append(b)?;
-            return Ok(None);
+        } else {
+            self.head.extend_from_slice(b);
+            let Some((o, size)) = self.first_moof()? else { return Ok(out) };
+            let fb = Arc::new(FragBuf::new(&self.head[o..], self.total - o)?);
+            self.buf = Some(fb.clone());
+            self.head = Vec::new();
+            self.moofs = 1;
+            self.scan = size;
+            out.push(Frag { seq: self.seq, buf: fb, moof_start: 0, moof_end: size, shift: 0 });
         }
-        self.head.extend_from_slice(b);
+        if self.multi {
+            self.more_moofs(&mut out)?;
+        }
+        Ok(out)
+    }
+
+    /// Offset in `head` and size of the first moof once it is complete.
+    fn first_moof(&self) -> Result<Option<(usize, usize)>> {
+        let h = &self.head;
         let mut o = 0usize;
-        while self.head.len() >= o + 16 || (self.head.len() >= o + 8 && self.head[o..o + 4] != [0, 0, 0, 1]) {
-            let mut size = u32::from_be_bytes(self.head[o..o + 4].try_into().unwrap()) as u64;
-            if size == 1 {
-                size = u64::from_be_bytes(self.head[o + 8..o + 16].try_into().unwrap());
-            }
-            if size < 8 {
-                bail!("fragment {}: bad box size {size} at byte {o}", self.seq);
-            }
-            let size = usize::try_from(size).map_err(|_| anyhow!("fragment {}: box too large", self.seq))?;
-            if &self.head[o + 4..o + 8] != b"moof" {
+        while h.len() >= o + 16 || (h.len() >= o + 8 && h[o..o + 4] != [0, 0, 0, 1]) {
+            let (size, typ) = box_head(&h[o..], self.seq, o)?;
+            if &typ != b"moof" {
                 match o.checked_add(size) {
-                    Some(e) if e <= self.head.len() => o = e,
+                    Some(e) if e <= h.len() => o = e,
                     _ => return Ok(None), // skipped box not complete yet
                 }
                 continue;
             }
-            if self.head.len() < o + size {
-                return Ok(None);
-            }
-            let fb = Arc::new(FragBuf::new(&self.head[o..], self.total - o)?);
-            self.buf = Some(fb.clone());
-            self.head = Vec::new();
-            return Ok(Some(Frag { seq: self.seq, buf: fb, moof_end: size, shift: 0 }));
+            return Ok((h.len() >= o + size).then_some((o, size)));
         }
         Ok(None)
     }
+
+    /// The moofs after `scan` that have arrived (the boxes between them, mdat, are skipped
+    /// by their size). A box size of 0 (to the end) or past the end of the segment ends the
+    /// search: no moof can follow.
+    fn more_moofs(&mut self, out: &mut Vec<Frag>) -> Result<()> {
+        let Some(fb) = self.buf.clone() else { return Ok(()) };
+        let len = fb.len();
+        while self.scan + 8 <= len {
+            let Some(h) = fb.get(self.scan, (len - self.scan).min(16)) else { return Ok(()) };
+            if h.len() < 16 && h[..4] == [0, 0, 0, 1] {
+                self.scan = len; // 64-bit size without room for it
+                break;
+            }
+            if h[..4] == [0, 0, 0, 0] {
+                self.scan = len;
+                break;
+            }
+            let (size, typ) = box_head(&h, self.seq, self.scan)?;
+            let Some(end) = self.scan.checked_add(size).filter(|&e| e <= len) else {
+                self.scan = len;
+                break;
+            };
+            if &typ == b"moof" {
+                if !fb.arrived(end) {
+                    return Ok(());
+                }
+                self.moofs += 1;
+                out.push(Frag { seq: self.seq, buf: fb.clone(), moof_start: self.scan, moof_end: end, shift: 0 });
+            }
+            self.scan = end;
+        }
+        Ok(())
+    }
+}
+
+/// Size and type of the box at the start of `h` (at least 8 bytes; 16 for a 64-bit size).
+/// `o`: its offset in fragment `seq`, for the error.
+fn box_head(h: &[u8], seq: u32, o: usize) -> Result<(usize, [u8; 4])> {
+    let mut size = u32::from_be_bytes(h[..4].try_into().unwrap()) as u64;
+    if size == 1 {
+        size = u64::from_be_bytes(h[8..16].try_into().unwrap());
+    }
+    if size < 8 {
+        bail!("fragment {seq}: bad box size {size} at byte {o}");
+    }
+    let size = usize::try_from(size).map_err(|_| anyhow!("fragment {seq}: box too large"))?;
+    Ok((size, h[4..8].try_into().unwrap()))
 }
 
 fn audio_decode(rx: Receiver<AuMsg>, pcm: &Pcm, sh: &Shared) -> Result<()> {
@@ -2714,7 +2811,7 @@ impl VideoTrack {
             Ok(Msg::Frag(g, frag)) if g == self.g => {
                 sh.trace(VIDEO, TR_CDM, g);
                 let (vi, _, trex, _) = self.info.as_ref().ok_or_else(|| anyhow!("video moof before moov"))?;
-                let samples = frag.buf.samples(frag.moof_end, vi.crypto.as_ref(), *trex)?;
+                let samples = frag.samples(vi.crypto.as_ref(), *trex)?;
                 self.cur = Some(Cur { frag, samples, next: 0 });
             }
             Ok(Msg::End(g)) if g == self.g => self.flushing = true,
@@ -2744,7 +2841,7 @@ impl VideoTrack {
             self.dec_at = Some(Instant::now());
         }
         let seq = cur.frag.seq;
-        let r = if first && self.inject.contains(&seq) {
+        let r = if first && cur.frag.moof_start == 0 && self.inject.contains(&seq) {
             Err(anyhow!("injected decode error (NFVIEW_INJECT_DECODE_ERR)"))
         } else {
             decode_sample(c, vi, ps, *origin - cur.frag.shift, data, s)
@@ -2971,7 +3068,7 @@ impl AudioTrack {
                 if self.timescale == 0 {
                     bail!("audio moof before moov");
                 }
-                let samples = frag.buf.samples(frag.moof_end, self.crypto.as_ref(), self.trex_dur)?;
+                let samples = frag.samples(self.crypto.as_ref(), self.trex_dur)?;
                 self.cur = Some(Cur { frag, samples, next: 0 });
             }
             Ok(Msg::End(g)) if g == self.g => {
@@ -3296,10 +3393,10 @@ mod tests {
         let mut body = bx(b"styp", b"msdh");
         let frag = moof_mdat(20, 100);
         body.extend(&frag);
-        let mut rx = FragRx { seq: 7, total: body.len(), pos: 0, head: Vec::new(), buf: None };
+        let mut rx = FragRx::new(7, body.len(), false);
         let mut got = None;
         for c in body.chunks(5) {
-            if let Some(f) = rx.feed(c).unwrap() {
+            for f in rx.feed(c).unwrap() {
                 assert!(got.is_none(), "the fragment is sent once");
                 // Sent as soon as the moof is complete, before the mdat.
                 assert!(rx.pos < body.len());
@@ -3319,7 +3416,7 @@ mod tests {
         // More bytes than the sidx size is an error.
         assert!(fb.append(&vec![0; frag.len()]).is_err());
         // A bad box size is an error.
-        let mut rx = FragRx { seq: 1, total: 100, pos: 0, head: Vec::new(), buf: None };
+        let mut rx = FragRx::new(1, 100, false);
         assert!(rx.feed(&[0, 0, 0, 4, b'f', b'r', b'e', b'e']).is_err());
     }
 
@@ -3368,7 +3465,7 @@ mod tests {
         let sh = Shared::new(10_000_000);
         let mut body = bx(b"styp", b"msdh");
         body.extend(moof_mdat(20, 2000));
-        let mut rx = FragRx { seq: 1, total: body.len(), pos: 0, head: Vec::new(), buf: None };
+        let mut rx = FragRx::new(1, body.len(), false);
         let mut r = Retries::new(&SHORT_WAITS);
         let mut opens = 0;
         let mut sent = 0;
@@ -3402,7 +3499,7 @@ mod tests {
     fn dropped_connection_reconnects_at_once_then_waits_1s() {
         let sh = Shared::new(10_000_000);
         let body = moof_mdat(20, 1000);
-        let mut rx = FragRx { seq: 3, total: body.len(), pos: 0, head: Vec::new(), buf: None };
+        let mut rx = FragRx::new(3, body.len(), false);
         let mut r = Retries::new(&RETRY_WAITS);
         let mut at = Vec::new();
         let res = fetch_fragment(
@@ -3436,7 +3533,7 @@ mod tests {
     fn connect_failure_waits_from_the_first_retry() {
         let sh = Shared::new(10_000_000);
         let body = moof_mdat(20, 100);
-        let mut rx = FragRx { seq: 1, total: body.len(), pos: 0, head: Vec::new(), buf: None };
+        let mut rx = FragRx::new(1, body.len(), false);
         let mut r = Retries::new(&SHORT_WAITS);
         let mut at = Vec::new();
         let res = fetch_fragment(
@@ -3457,7 +3554,7 @@ mod tests {
         assert!(matches!(res, Ok(Some(None))));
         assert!(at[1] - at[0] >= SHORT_WAITS[0], "{:?}", at[1] - at[0]);
         // A failure to connect never gets the quick reconnect: all retries are counted.
-        let mut rx = FragRx { seq: 1, total: body.len(), pos: 0, head: Vec::new(), buf: None };
+        let mut rx = FragRx::new(1, body.len(), false);
         let mut opens = 0;
         let res = fetch_fragment(
             &sh,
@@ -4035,6 +4132,18 @@ mod tests {
     /// The messages of one `download_job` run on the playlist of `multimap_server`:
     /// "Init(<tag>)@<seq>" or "Frag(<seq>, shift <µs>)".
     fn job_messages(url: &str, target: i64) -> Vec<String> {
+        job_run(url, target, AUDIO)
+            .into_iter()
+            .map(|m| match m {
+                Msg::Init(_, moov, _, seq) => format!("Init({})@{seq}", moov[moov.len() - 1]),
+                Msg::Frag(_, f) => format!("Frag({}, shift {})", f.seq, f.shift),
+                Msg::End(_) => "End".into(),
+            })
+            .collect()
+    }
+
+    /// The messages of one `download_job` run of stream `idx` (timescale 1000).
+    fn job_run(url: &str, target: i64, idx: usize) -> Vec<Msg> {
         let agent = ureq::agent();
         let ix = load_hls_with(&agent, url).unwrap();
         // The test moovs have no trak: timescale 1000 as for the tfdt of `multimap_server`.
@@ -4042,20 +4151,14 @@ mod tests {
         h.as_mut().unwrap().maps.iter_mut().for_each(|m| m.timescale = 1000);
         let ix = Arc::new((moov, index, h));
         let sh = Shared::new(0);
-        let g = sh.current_gen(AUDIO);
+        let g = sh.current_gen(idx);
         let (tx, rx) = mpsc::sync_channel(64);
         let mut cache = HashMap::from([(url.to_string(), ix)]);
         let t = Track { url: url.to_string(), sidx: None };
-        let end = download_job(&agent, &t, 0, None, &mut cache, &tx, &sh, AUDIO, g, target).unwrap();
+        let end = download_job(&agent, &t, 0, None, &mut cache, &tx, &sh, idx, g, target).unwrap();
         assert!(matches!(end, JobEnd::Done));
         drop(tx);
-        rx.iter()
-            .map(|m| match m {
-                Msg::Init(_, moov, _, seq) => format!("Init({})@{seq}", moov[moov.len() - 1]),
-                Msg::Frag(_, f) => format!("Frag({}, shift {})", f.seq, f.shift),
-                Msg::End(_) => "End".into(),
-            })
-            .collect()
+        rx.iter().collect()
     }
 
     /// Cases 6 and 9: from segment 1, a new Init before the first segment of part B. Part B
@@ -4147,6 +4250,191 @@ mod tests {
         assert!(key_licensed(&[(vec![7u8; 16], 3)], enc.crypto.as_ref(), 3).is_err());
     }
 
+    // DEF-DSN-MULTIMOOF: HLS segments with more than one moof + mdat (triage
+    // DEF-DSN-STUTTER 11.5).
+
+    /// moof with one traf (tfhd default-base-is-moof, tfdt `tfdt`, trun with data offset
+    /// and sample sizes `sizes`), then its mdat: sample `j` is `sizes[j]` bytes of `tag + j`.
+    fn moof_group(tfdt: u32, tag: u8, sizes: &[u32]) -> Vec<u8> {
+        let moof = |off: u32| {
+            let tfhd = bx(b"tfhd", &[[0, 2, 0, 0], 1u32.to_be_bytes()].concat());
+            let tfdt = bx(b"tfdt", &[[0u8; 4], tfdt.to_be_bytes()].concat());
+            let mut trun = vec![0, 0, 2, 1];
+            trun.extend((sizes.len() as u32).to_be_bytes());
+            trun.extend(off.to_be_bytes());
+            sizes.iter().for_each(|z| trun.extend(z.to_be_bytes()));
+            bx(b"moof", &bx(b"traf", &[tfhd, tfdt, bx(b"trun", &trun)].concat()))
+        };
+        let len = moof(0).len() as u32;
+        let mdat: Vec<u8> = sizes.iter().enumerate().flat_map(|(j, &z)| vec![tag + j as u8; z as usize]).collect();
+        [moof(len + 8), bx(b"mdat", &mdat)].concat()
+    }
+
+    /// styp, then 3 moof + mdat groups of 4, 3 and 5 samples (tfdt 0, 4, 7; duration 1).
+    fn three_groups() -> Vec<u8> {
+        [bx(b"styp", b"msdh"), moof_group(0, 0x10, &[5, 6, 7, 8]), moof_group(4, 0x20, &[9, 10, 11]), moof_group(7, 0x30, &[3, 4, 5, 6, 7])].concat()
+    }
+
+    /// The fragments of `body` fed in chunks of `chunk` bytes, with `multi`.
+    fn feed_all(body: &[u8], chunk: usize, multi: bool) -> (FragRx, Vec<Frag>) {
+        let mut rx = FragRx::new(2, body.len(), multi);
+        let mut out = Vec::new();
+        for c in body.chunks(chunk) {
+            out.extend(rx.feed(c).unwrap());
+        }
+        (rx, out)
+    }
+
+    /// (moof start, sample count, first dts, sample bytes) of each fragment.
+    fn frag_summary(f: &[Frag]) -> Vec<(usize, usize, u64, Vec<Vec<u8>>)> {
+        f.iter()
+            .map(|f| {
+                let s = f.samples(None, 1).unwrap();
+                let bytes = s.iter().map(|s| f.buf.get(s.off, s.size).unwrap()).collect();
+                (f.moof_start, s.len(), s[0].dts, bytes)
+            })
+            .collect()
+    }
+
+    /// Cases 1 and 3: styp + 3 groups gives 3 fragments in order, each with the samples of
+    /// its own trun; the data offsets count from each moof, so the bytes are right.
+    #[test]
+    fn multimoof_one_frag_per_moof() {
+        let body = three_groups();
+        let (rx, f) = feed_all(&body, body.len(), true);
+        assert_eq!(rx.moofs, 3);
+        assert!(f.iter().all(|x| x.seq == 2 && Arc::ptr_eq(&x.buf, &f[0].buf)), "same segment, same buffer");
+        let s = frag_summary(&f);
+        assert_eq!(s.iter().map(|s| (s.1, s.2)).collect::<Vec<_>>(), [(4, 0), (3, 4), (5, 7)]);
+        let g1 = moof_group(0, 0x10, &[5, 6, 7, 8]).len();
+        assert_eq!((s[0].0, s[1].0), (0, g1));
+        // Case 3: group 2 sample bytes come from group 2's mdat.
+        assert_eq!(s[1].3, [vec![0x20; 9], vec![0x21; 10], vec![0x22; 11]]);
+        assert_eq!(s[2].3[4], vec![0x34; 7]);
+        assert_eq!(f[1].moof().unwrap()[4..8], *b"moof");
+    }
+
+    /// Case 2: the same segment in 7-byte chunks gives the same fragments; each is sent once
+    /// its moof is in, before its mdat.
+    #[test]
+    fn multimoof_in_small_chunks() {
+        let body = three_groups();
+        let whole = frag_summary(&feed_all(&body, body.len(), true).1);
+        let mut rx = FragRx::new(2, body.len(), true);
+        let mut f = Vec::new();
+        for c in body.chunks(7) {
+            for x in rx.feed(c).unwrap() {
+                assert!(!x.buf.arrived(x.moof_end + 9), "sent before its mdat is in");
+                f.push(x);
+            }
+        }
+        assert_eq!(rx.pos, body.len());
+        assert_eq!(frag_summary(&f), whole);
+        // A 64-bit size mdat between the moofs is read the same way.
+        let g = moof_group(0, 0x40, &[2]);
+        let mut big = g[..u32::from_be_bytes(g[..4].try_into().unwrap()) as usize].to_vec();
+        let p = big.windows(4).position(|w| w == b"trun").unwrap() + 12;
+        let d = u32::from_be_bytes(big[p..p + 4].try_into().unwrap()) + 8;
+        big[p..p + 4].copy_from_slice(&d.to_be_bytes());
+        big.extend([0, 0, 0, 1]);
+        big.extend(b"mdat");
+        big.extend(18u64.to_be_bytes());
+        big.extend([0x40; 2]);
+        let body = [big, moof_group(1, 0x50, &[3])].concat();
+        let f = feed_all(&body, 7, true).1;
+        assert_eq!(frag_summary(&f).iter().map(|s| s.3.clone()).collect::<Vec<_>>(), [vec![vec![0x40; 2]], vec![vec![0x50; 3]]]);
+    }
+
+    /// Case 4: a segment with one group (Angel One) gives one fragment as before; DASH
+    /// (`multi` false) reads only the first moof as before; a bad box after the first group
+    /// is an error, a box size 0 ends the search.
+    #[test]
+    fn multimoof_single_group_and_dash_unchanged() {
+        let one = [bx(b"styp", b"msdh"), moof_group(0, 0x10, &[5, 6])].concat();
+        for multi in [true, false] {
+            let (rx, f) = feed_all(&one, 5, multi);
+            assert_eq!((f.len(), f[0].moof_start, rx.moofs), (1, 0, 1));
+        }
+        let (rx, f) = feed_all(&three_groups(), 7, false);
+        assert_eq!((f.len(), rx.moofs), (1, 1));
+        let mut bad = moof_group(0, 0x10, &[5]);
+        bad.extend([0, 0, 0, 4, b'f', b'r', b'e', b'e']);
+        let mut rx = FragRx::new(1, bad.len(), true);
+        assert!(rx.feed(&bad).is_err());
+        let mut tail = moof_group(0, 0x10, &[5]);
+        tail.extend([0, 0, 0, 0, b'm', b'd', b'a', b't', 9, 9]);
+        tail.extend(moof_group(1, 0x20, &[1]));
+        assert_eq!(feed_all(&tail, 3, true).1.len(), 1);
+    }
+
+    /// Playlist of 2 segments (timescale 1000): segment 1 = 1 group, then a discontinuity
+    /// and segment 2 = `seg2` (media time from 0 at EXTINF 4 s).
+    fn multimoof_server(seg2: Vec<u8>) -> String {
+        let pl = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MAP:URI=\"a.mp4\"\n#EXTINF:4.0,\ns1.m4s\n#EXT-X-DISCONTINUITY\n#EXTINF:12.0,\ns2.m4s\n#EXT-X-ENDLIST\n";
+        let files = vec![
+            ("v.m3u8", pl.as_bytes().to_vec()),
+            ("a.mp4", [bx(b"ftyp", b"iso6"), tagged_moov(1)].concat()),
+            ("s1.m4s", moof_group(0, 1, &[4; 4])),
+            ("s2.m4s", seg2),
+        ];
+        format!("{}v.m3u8", serve(files))
+    }
+
+    /// Case 5: the download job sends each group of a segment as a `Msg::Frag` of that
+    /// segment, in order, with the segment's shift; the decoder gets 3 x 4 samples.
+    #[test]
+    fn multimoof_job_sends_every_group() {
+        let seg2 = [bx(b"styp", b"msdh"), moof_group(0, 0x10, &[5; 4]), moof_group(4, 0x20, &[6; 4]), moof_group(8, 0x30, &[7; 4])].concat();
+        let msgs = job_run(&multimoof_server(seg2), UNSET, VIDEO);
+        let frags: Vec<&Frag> = msgs.iter().filter_map(|m| if let Msg::Frag(_, f) = m { Some(f) } else { None }).collect();
+        assert_eq!(frags.iter().map(|f| (f.seq, f.shift)).collect::<Vec<_>>(), [(1, 0), (2, 4_000_000), (2, 4_000_000), (2, 4_000_000)]);
+        let samples: Vec<Vec<mp4::FragSample>> = frags[1..].iter().map(|f| f.samples(None, 1).unwrap()).collect();
+        assert_eq!(samples.iter().map(Vec::len).sum::<usize>(), 12);
+        assert_eq!(samples.iter().map(|s| s[0].dts).collect::<Vec<_>>(), [0, 4, 8]);
+        // All bytes arrived: every sample is read from the mdat of its own group.
+        for ((f, s), tag) in frags[1..].iter().zip(&samples).zip([0x10u8, 0x20, 0x30]) {
+            assert!(s.iter().enumerate().all(|(j, x)| f.buf.get(x.off, x.size).unwrap() == vec![tag + j as u8; x.size]));
+        }
+    }
+
+    /// Case 6: an audio segment of 2 groups: the samples (the PCM after decoding) cover
+    /// both groups, 2 x 1024 ticks.
+    #[test]
+    fn multimoof_audio_two_groups() {
+        let g = |tfdt: u32, tag: u8| {
+            let mut v = moof_group(tfdt, tag, &[3; 2]);
+            // Sample duration 512 from the tfhd default (flag 0x08).
+            let p = v.windows(4).position(|w| w == b"tfhd").unwrap();
+            v[p + 4..p + 8].copy_from_slice(&[0, 2, 0, 8]);
+            v.splice(p + 12..p + 12, 512u32.to_be_bytes());
+            fix_sizes(v)
+        };
+        let seg2 = [g(0, 0x10), g(1024, 0x20)].concat();
+        let msgs = job_run(&multimoof_server(seg2), UNSET, AUDIO);
+        let frags: Vec<&Frag> = msgs.iter().filter_map(|m| if let Msg::Frag(_, f) = m { Some(f) } else { None }).collect();
+        assert_eq!(frags.len(), 3);
+        let s: Vec<mp4::FragSample> = frags[1..].iter().flat_map(|f| f.samples(None, 0).unwrap()).collect();
+        assert_eq!(s.len(), 4);
+        assert_eq!(s.iter().map(|x| x.dur as u64).sum::<u64>(), 2048);
+        assert_eq!(s.iter().map(|x| x.dts).collect::<Vec<_>>(), [0, 512, 1024, 1536]);
+    }
+
+    /// `moof_group` output after a 4-byte insert in its tfhd: fix the tfhd, traf and moof
+    /// sizes and the trun data offset.
+    fn fix_sizes(mut v: Vec<u8>) -> Vec<u8> {
+        let add = |v: &mut Vec<u8>, at: usize, d: u32| {
+            let x = u32::from_be_bytes(v[at..at + 4].try_into().unwrap()) + d;
+            v[at..at + 4].copy_from_slice(&x.to_be_bytes());
+        };
+        let tf = v.windows(4).position(|w| w == b"tfhd").unwrap() - 4;
+        add(&mut v, tf, 4);
+        add(&mut v, 8, 4); // traf
+        add(&mut v, 0, 4); // moof
+        let tr = v.windows(4).position(|w| w == b"trun").unwrap();
+        add(&mut v, tr + 12, 4);
+        v
+    }
+
     /// HLS playlist made of parts of 2 playlists `a` and `b` (text, URL) of the same title:
     /// segments 1-2 of `a`, then `b` from segment 3 to 8, then `a` from 9 on, each part after
     /// `EXT-X-DISCONTINUITY` with its own `EXT-X-MAP` and the `EXT-X-KEY` of its playlist
@@ -4230,5 +4518,117 @@ mod tests {
         assert_eq!((report.decode_errors, report.nonmono, back), (0, 0, 0));
         assert!(report.sync_p95 < 50.0, "sync p95 {}", report.sync_p95);
         assert!(report.shown > 24 * 40, "shown {}", report.shown);
+    }
+
+    /// Files of a test HTTP server (`serve`).
+    type Files = Vec<(&'static str, Vec<u8>)>;
+
+    /// Offset and size of the first moof in `b`.
+    fn first_moof_at(b: &[u8]) -> (usize, usize) {
+        let mut o = 0;
+        loop {
+            let size = u32::from_be_bytes(b[o..o + 4].try_into().unwrap()) as usize;
+            if &b[o + 4..o + 8] == b"moof" {
+                return (o, size);
+            }
+            o += size;
+        }
+    }
+
+    /// One media playlist of Angel One (`text` from `url`) served from `base`: its segments
+    /// 3-5 joined into 1 segment `m.mp4` of 3 moof + mdat groups (the styp of segments 4-5
+    /// dropped), the other segments as `s<k>.mp4`. Returns the playlist, the files, the
+    /// sample count of the whole playlist, and of each joined group.
+    fn multimoof_playlist(agent: &ureq::Agent, text: &str, url: &str) -> (String, Files, usize, Vec<usize>) {
+        let p = hls::parse_media(text, url).unwrap();
+        let get = |u: &str| {
+            let mut b = Vec::new();
+            agent.get(u).call().unwrap().into_reader().read_to_end(&mut b).unwrap();
+            b
+        };
+        let (mut files, mut total, mut groups, mut merged) = (Vec::new(), 0, Vec::new(), Vec::new());
+        for (k, seg) in p.segments.iter().enumerate() {
+            let b = get(&seg.uri);
+            let (o, n) = first_moof_at(&b);
+            let count = mp4::fragment_samples_with(&b[o..], n, None, 0).unwrap().len();
+            total += count;
+            if (2..5).contains(&k) {
+                groups.push(count);
+                merged.extend_from_slice(if k == 2 { &b } else { &b[o..] });
+            } else {
+                files.push((&*Box::leak(format!("s{}.mp4", k + 1).into_boxed_str()), b));
+            }
+        }
+        files.push(("m.mp4", merged));
+        let mut out = String::new();
+        let (mut k, mut extinf) = (0, None);
+        for l in text.lines() {
+            if l.starts_with("#EXTINF") {
+                extinf = Some(l);
+            } else if l.starts_with("#EXT-X-MAP") {
+                out += &format!("#EXT-X-MAP:URI=\"{}\"\n", p.maps[0].uri);
+            } else if l.starts_with('#') || l.is_empty() {
+                out += &format!("{l}\n");
+            } else {
+                match k {
+                    2 => out += &format!("#EXTINF:{:.3},\nm.mp4\n", p.segments[2..5].iter().map(|s| s.duration).sum::<f64>()),
+                    3 | 4 => {}
+                    _ => out += &format!("{}\ns{}.mp4\n", extinf.unwrap(), k + 1),
+                }
+                k += 1;
+            }
+        }
+        (out, files, total, groups)
+    }
+
+    /// DEF-DSN-MULTIMOOF integration test on public content (Shaka Angel One HLS, its public
+    /// Widevine test license): video and audio segments 3-5 joined into 1 segment of 3
+    /// moof + mdat groups, from a local HTTP server. Plays to the end: every frame of the
+    /// playlist is shown (the 3 groups included); the log has `moofs=3` for segment 3 of
+    /// each stream. Network, CDM and audio output: run with `tools/headless.sh <test binary>
+    /// --ignored --exact engine::tests::multimoof_angel_hls --nocapture`.
+    #[test]
+    #[ignore]
+    fn multimoof_angel_hls() {
+        let t = &testcontent::HLS_CENC;
+        let agent = testcontent::agent();
+        let master = hls::parse_master(&hls::fetch_text(&agent, t.master).unwrap(), t.master).unwrap();
+        let v576 = master.variants.iter().find(|v| v.resolution.map(|r| r.1) == Some(576)).unwrap().uri.clone();
+        let en = master.media.iter().find(|r| r.kind == hls::MediaType::Audio && r.lang.as_deref() == Some("en") && r.channels == Some(2)).unwrap().uri.clone().unwrap();
+        // One server per stream: the segment names are the same.
+        let (video, mut vfiles, total, groups) = multimoof_playlist(&agent, &hls::fetch_text(&agent, &v576).unwrap(), &v576);
+        vfiles.push(("p.m3u8", video.into_bytes()));
+        let (audio, mut afiles, _, agroups) = multimoof_playlist(&agent, &hls::fetch_text(&agent, &en).unwrap(), &en);
+        afiles.push(("p.m3u8", audio.into_bytes()));
+        let (vurl, aurl) = (format!("{}p.m3u8", serve(vfiles)), format!("{}p.m3u8", serve(afiles)));
+        println!("[multimoof] video groups {groups:?} of {total} frames; audio groups {agroups:?}");
+        let title = hls::open(&agent, t.master, (1920, 1080)).unwrap();
+        let content = Source {
+            name: "angel-multimoof".into(),
+            video: Track { url: vurl, sidx: None },
+            audio: vec![crate::nfsource::AudioSource { name: "en".into(), lang: "en".into(), track: Track { url: aurl, sidx: None } }],
+            pssh: title.pssh,
+            license: Box::new(testcontent::HlsLicense { test: t, raw_cert: false }),
+        };
+        let (engine, mut view) = Engine::start(Options { limit_secs: f64::INFINITY, no_audio: false, inject_decode_err: Vec::new(), content }).unwrap();
+        let t0 = Instant::now();
+        loop {
+            let tick = view.tick();
+            let Some(wait) = tick.wait else { break };
+            if view.ended() || t0.elapsed() > Duration::from_secs(120) {
+                break;
+            }
+            std::thread::sleep(wait.min(Duration::from_micros(41_667)));
+        }
+        let (ended, played, dur) = (view.ended(), view.position(), view.duration());
+        let report = engine.finish();
+        print!("{report}");
+        println!("ended={ended} played={played:?} duration={dur:?}");
+        assert_eq!(report.error, None);
+        assert!(ended);
+        assert_eq!((report.decode_errors, report.nonmono), (0, 0));
+        assert!(report.sync_p95 < 50.0, "sync p95 {}", report.sync_p95);
+        assert_eq!(groups.len(), 3);
+        assert_eq!(report.shown as usize, total, "every frame shown, the 3 groups included");
     }
 }

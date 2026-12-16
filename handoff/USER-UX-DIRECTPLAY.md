@@ -1,58 +1,53 @@
-# USER-UX-DIRECTPLAY：點卡片直接播放（pm，2026-12-16）
+# USER-UX-DIRECTPLAY：點卡片到播放、離開、換集的流程照網頁版（pm，2026-12-16 修正）
 
-**來源：** coordinator 轉達使用者新需求（比照服務網頁版）。
+**來源：** coordinator 轉達使用者需求，之後更正 2 次。使用者原話：「不是我要想，而是要完整抄 netflix」。
 
-**需求：**
-- 在選片畫面點影片卡片，點 1 次就開始播放，不經過詳細頁。
-- 影集從上次看到的那集開始。沒有進度時從第 1 集開始。
-- 離開播放（`Esc`、`Q`、返回按鈕）時，回到選片畫面，不回到詳細頁。
-- 換集在播放畫面中用選集面板（UX-NEXT 的 REQ-UX-023）。
+**更正：** 本檔第 1 版寫「點 1 次就播放、離開回到選片畫面，以使用者指定為準」。那是 coordinator 第 1 則的轉述，不是使用者的指定。第 1 版作廢，以本版為準。
 
-## 1. 和現有需求與任務的對照
+## 1. 需求
 
-| 項目 | 現有 | 受影響 | pm 決定 |
-|---|---|---|---|
-| 點海報開詳細頁 | REQ-BRW-020 | 選片畫面 | sa 改成「點卡片開始播放」。詳細頁改由「更多資訊」開啟（REQ-UX-004、006） |
-| 播放結束或 `Esc` 回到詳細頁 | REQ-BRW-022、REQ-BRW-024、REQ-UX-010 | 播放結束的返回 | sa 改成回到選片畫面的原位置（捲動位置與焦點不變） |
-| 繼續觀看從上次的位置播放 | REQ-BRW-023、REQ-UX-006 | 沒有 | 不變。本需求把同樣的規則擴到所有卡片 |
-| 播放中的選集面板 | REQ-UX-023（UX-NEXT，Done） | 沒有 | 照用 |
-| 換集時出現詳細頁與選集清單 | lead 決定 88 | DEF-UX-NEXT-TRANSITION | 這個缺陷之前沒有登錄。pm 現在登錄，0.4.0 |
-| 詳細頁開在首頁上方 | REQ-UX-010（UX-DETAILS，review PASS） | 返回的目標 | UX-DETAILS 不重開，照原樣在 0.4.0 切線後合併。返回目標的修改放進新任務 UX-DIRECTPLAY |
+- 點卡片、播放、離開播放、換集的整段流程，完全照服務網頁版的實際行為。
+- 實際行為以觀察記錄為準，不以 coordinator、lead 或 pm 的描述為準。
+- REQ-UX-052 適用：和網頁版不同就算缺陷。
+- 品牌界線不變（REQ-UX-050、REQ-BRW-072）。
 
-## 2. 任務與版本
+## 2. 做法
+
+1. **觀察：** 併入 UX-OBS-1（qa 用測試瀏覽器觀察網頁版，lead 安排 Netflix 租約）。新增第 2 節「流程」，逐步記錄下列項目：
+   - 點各種排（一般排、繼續觀看、我的清單、排行）的卡片，畫面的反應：開資訊視窗、直接播放，或其他。
+   - 資訊視窗的內容：播放鈕、選集、其他按鈕。從資訊視窗開始播放的方法。
+   - 鍵盤：焦點在卡片上時，`Enter` 與其他按鍵的反應。
+   - 影集從哪一集開始播放：有進度、沒有進度。
+   - 離開播放（返回按鈕、`Esc`、播完）後回到哪裡：選片畫面、資訊視窗，捲動位置與焦點是否不變。
+   - 播放中換集的方法：選集選單的位置、換季、換集時畫面的轉場。
+   - 播完自動下一集時的轉場，最後一集播完回到哪裡。
+2. **REQ：** sa 依 UX-OBS-1 的記錄改 REQ。觀察前不改 REQ 的行為內容。
+3. **實作：** 任務 UX-PLAYFLOW（0.5.0），依記錄與 REQ 修改流程。
+
+## 3. 任務與版本
 
 | 任務 | 版本 | 內容 | 依賴 |
 |---|---|---|---|
-| DEF-UX-NEXT-TRANSITION | 0.4.0 | 決定 88：換集時不畫詳細頁與選集清單，直接轉場到下一集 | 沒有 |
-| UX-DIRECTPLAY | 0.5.0 | 點卡片直接播放；離開播放回到選片畫面的原位置；詳細頁只從「更多資訊」開啟 | UX-HOME、UX-DETAILS、DEF-UX-NEXT-TRANSITION |
+| UX-OBS-1 | —（觀察） | qa 觀察網頁版。第 1 節是滾輪（lead 已定）。第 2 節是本檔的流程 | Netflix 租約 |
+| UX-PLAYFLOW | 0.5.0 | 照 UX-OBS-1 的記錄與 sa 的 REQ，改點卡片、播放、離開、換集的流程 | UX-OBS-1、UX-HOME、UX-DETAILS、DEF-DSN-SHOWKIND、DEF-UX-NEXT-TRANSITION |
+| DEF-UX-NEXT-TRANSITION | 0.4.0 | 決定 88：換集時不畫詳細頁與選集清單 | 沒有 |
 
-UX-DIRECTPLAY 排 0.5.0 的理由：
-- 它要改 UX-HOME 與 UX-DETAILS 的程式。這 2 個任務是 0.5.0，等 0.4.0 切線才合併。
-- 0.4.0 已有 5 個 Disney+ 缺陷與 DSN-ACCT-1 在排隊。
+- UX-PLAYFLOW 取代本檔第 1 版的 UX-DIRECTPLAY，也取代 lead 評估建議的 UX-CLICKPLAY。lead 評估的程式重用方式仍可參考（`wt/lead-build/ux-clickplay-eval.md` 第 1 節）。
+- UX-DETAILS 不重開，照原樣合併。
+- UX-CARD 的「繼續觀看」點選行為，照 UX-OBS-1 的記錄，由 UX-PLAYFLOW 處理。
+- DEF-UX-NEXT-TRANSITION 播完後回到哪裡，等 UX-OBS-1 的記錄。觀察前照決定 88 的範圍修轉場。
 
-## 3. 排序（pm）
+## 4. 排序（pm）
 
-1. DEF-DSN-SHOWKIND
-2. DEF-SUB-MENU-SCROLL
-3. DEF-BRW-HWHEEL
-4. DEF-UX-NEXT-TRANSITION
-5. TD-AV-TRACE
-6. UX-DIRECTPLAY（可以用 UX-DETAILS 的分支當基底先開發）
-7. R-UXNAV
-8. UX-CARD
-9. UX-NAV
+- UX-OBS-1：Netflix 租約空出時就做。qa 執行，不占 swe 名額。
+- swe 的順序：DEF-DSN-SHOWKIND → DEF-SUB-MENU-SCROLL → DEF-BRW-HWHEEL → DEF-UX-NEXT-TRANSITION → TD-AV-TRACE → UX-PLAYFLOW → R-UXNAV → UX-CARD → UX-NAV。
+- UX-PLAYFLOW 要等 UX-OBS-1 的記錄與 sa 的 REQ。沒有記錄時，名額先給下一個任務。
 
-UX-DIRECTPLAY 排在 UX-CARD 之前。理由：卡片的點選行為由 UX-DIRECTPLAY 決定，UX-CARD 照用。
+## 5. 請 sa
 
-## 4. 請 sa
+1. 8d6390d 依第 1 版的轉述改了 REQ-BRW-020、022、024 與 REQ-UX-004、010、023、033、034。把這些改動的行為內容改回「依 UX-OBS-1 的記錄」，等記錄出來再寫。
+2. REQ-BRW-020、022 的里程碑寫 UX-PLAYFLOW。
 
-1. 改 REQ-BRW-020、022、024 與 REQ-UX-010 的返回目標。
-2. 新增 REQ：點卡片直接播放的規則（影集要播的集、沒有進度時第 1 集）。
-3. 寫 DEF-UX-NEXT-TRANSITION 的驗收（決定 88 第 3 點）。
+## 6. lead
 
-注意：使用者說「比照網頁版」，同時明確指定「點 1 次就播放」。網頁版一般卡片的點選行為和這個指定可能不同。這次以使用者的明確指定為準（REQ-UX-052 只用在沒有特別指定時）。
-
-## 5. 請 lead
-
-1. 評估 UX-DIRECTPLAY 的做法，以及和 UX-DETAILS 分支的關係。
-2. DEF-UX-NEXT-TRANSITION 要不要先交 triage 確認觸發的分支（決定 88 寫「待確認實際觸發分支」）。
+lead 已把整段流程排進 UX-OBS-1（`wt/lead-build/ux-obs-1b.md`）。R-UXNAV 只補資料來源。UX-PLAYFLOW 的範圍與拆法，由 lead 依觀察記錄決定。

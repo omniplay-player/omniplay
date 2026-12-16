@@ -685,7 +685,10 @@ mod tests {
     /// One frame of the details page on a 1280x720 screen, with `events`.
     fn frame(ctx: &egui::Context, m: &mut Model, events: Vec<egui::Event>, t: Instant) {
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
-        let _ = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| draw_details(ui, screen, m, &mut |_, _, _| None, t));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| draw_details(ui, screen, m, &mut |_, _, _| None, t));
+        // The first pass uploads the font atlas. No renderer applies it here; epaint's debug
+        // assert fails when an unapplied TexturesDelta is dropped.
+        out.textures_delta.clear();
     }
 
     /// A mouse click at `pos`: move, press, release (one frame each).

@@ -11,6 +11,7 @@
 - 設定檔選擇沿用 P1、P2（`docs/requirements/multi-service.md` 第 10 節），本文件只列和網頁版不同的地方。
 - 開視窗的驗收一律加 `tools/headless.sh` 字首。畫面驗收用 `--fake tests/fixtures/browse` 的假資料與 `NFVIEW_UI_SCRIPT`。假資料缺少的欄位（片頭位置、集的縮圖與簡介、我的清單）由 lead 在派工時決定加入方式。
 - 本文件的 `nfview` 在 TD-RENAME 之後讀成 `omniplay`（`docs/requirements/cli.md` 第 6 節）。
+- 需求分工：本文件寫行為與驗收條件。UI/UX 任務的版面與樣式由 designer（design-N）寫在 `docs/design/<TaskID>.md`，樣式的觀察值見 `docs/requirements/ux-style.md`（AGENTS.md，coordinator 924b070）。
 
 ## 用詞
 

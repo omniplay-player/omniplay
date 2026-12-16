@@ -41,3 +41,15 @@ DEF-NF-WEB-ORDER-SEARCH 已登錄（0.5.0 目標任務）。交接單是 `docs/t
 ## 更新 3（2026-12-17）
 
 - TD-DEBUG-TEST-DELTA（只改測試，不列進版本）排在 DEF-NEXT-START-POS 之後、UX-NAV-MY 之前。
+
+## 更新 4（2026-12-17）
+
+| 順序 | 任務 | 說明 |
+|---|---|---|
+| 1 | DEF-DSN-EPNUM | 缺陷，改動小。交接單是 `docs/triage/DEF-DSN-EPNUM.md` 第 5 節 |
+| 2 | UX-CARD | 範圍加 REQ-UX-065、066 |
+| 3 | TD-UI-THEME | UX-CARD 合併後派 |
+| 4 | UX-NAV-MY | 前面的任務在等相依時先派 |
+| 5～7 | UX-SKIP、UX-MYLIST、UX-SPEED | 不變 |
+
+- 下一次 Netflix 觀察順便做的項目，見 `handoff/NF-OBS-NEXT-pm.md`。

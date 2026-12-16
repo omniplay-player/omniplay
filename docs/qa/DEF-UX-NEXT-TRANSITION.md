@@ -63,7 +63,7 @@
 
 - **版本：** v0.4.0-rc.1（`526e24b`）
 - **執行檔：** `~/.local/bin/omniplay-rc`（`~/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
-- **判定：** PASS（不用帳號的範圍），帳號實測待 qa
+- **判定：** PASS（含 Netflix 真實影集的連續 2 集與跨季）
 - **日期：** 2026-12-17 00:32～00:42
 - **執行環境：** 11 種情況用 main 驗收的 `cases.sh`、`run.sh`、`check.py`（複製）。`run.sh` 只改 1 行：工作目錄改成 `526e24b` 的假資料。每次用新的暫時 `HOME` 與 `XDG_*`，設 `OMNIPLAY_NO_AUDIO=1`。開視窗的指令加主 tree 的 `tools/headless.sh`。load 開始 32.29，結束 20.05。
 
@@ -109,6 +109,23 @@
 
 - qa-2 scratchpad 的 `D2/nt/`（`all.sh`、`cases.sh`、`run.sh`、`check.py`、`check.txt`、`out/`）、`D2/nt.txt`。
 
-### 帳號實測
+### 帳號實測（qa，Netflix）
 
-**[待 qa 帳號實測]**
+- **租約：** lead 發的 Netflix 主租約 `RC-v0.4.0`（00:50～01:27）。播放經 `tools/nflease.py run --` 與主 tree 的 `tools/headless.sh`，設 `OMNIPLAY_NO_AUDIO=1`。
+- **日期：** 2026-12-17 01:17～01:26
+- **片子：** 影集 81474718（2 季，第 1 季 12 集）。不在「繼續觀看」排（40 張）內，照 lead 的條件選。
+- **方法：** `browse` 搜尋片名，開詳細頁，用方向鍵選集，按 `Enter` 播放。播放後用 `tap` 點進度列，跳到片尾位置前約 20 秒，等倒數自動換集。新集播放約 30 秒後按 `Q`。視窗模式（沒有按 `F`）。
+
+| 項目 | 判定 | 證據 |
+|---|---|---|
+| 連續 2 集（n4） | PASS | 81474720（第 1 季第 1 集）跳到 1304.5 秒。`countdown start pos=1324.032 credits=1324 secs=5`，5 秒後 `play episode=2 via=countdown`。新集是 81474721（第 1 季第 2 集） |
+| 跨季（n5） | PASS | 用下鍵 11 次選 81474731（第 1 季第 12 集），跳到 1305.4 秒。`countdown start pos=1325.033 credits=1325`，5 秒後 `play season=第 2 季 episode=1 via=countdown`。先讀第 2 季集清單（`episodes ready ms=525 season=2 count=25`），再播 81747872（第 2 季第 1 集） |
+| 換集中不畫詳細頁 | PASS | n4 轉場 5 格、n5 轉場 7 格，每格與 `end` 行都是 `details_draws=0 list_draws=0` |
+| license 順序 | PASS | n4：`license released`，`play end ... via=next license released`（t=70.541），之後 `license request id=81474721`（t=71.172）。n5：`play end ... via=next license released`（t=83.020），之後 `license request id=81747872`（t=84.468） |
+| 視窗與焦點不變 | PASS | 2 次轉場的開始與結束都是 `fullscreen=false focused=true` |
+| 開始到新集播放 | PASS | n4：`ms=630`。n5：`ms=1448`（含讀第 2 季集清單）。都在 10 秒上限內 |
+| 結束 | PASS | n4、n5 都是 `license ok` 2 次，2 次都有 `license released`。按 `Q` 回到詳細頁（`play end ... via=Q license released`），結束碼 0 |
+
+- 全螢幕的轉場只在 `--fake` 測（上方情況 1～5b）。真實影集只測視窗模式。
+- log 檢查：cookie、token、MSL 字串 0 筆，帶 query 的網址 0 筆，32 字元十六進位 0 筆。
+- 原始資料：qa scratchpad 的 `rc040/s1/`（本機，不 commit）。

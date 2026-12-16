@@ -57,9 +57,20 @@
 
 - 補充 2 的 `nfpoc test-license`（2 次）：rc 套件只有 `omniplay`，沒有 `nfpoc`。情況 C 改成只用 `test-hls cbcs 15` 建立。
 - (2) 的「按 `Q`」：和原報告相同，`test-hls` 在錯誤 3 秒後自己結束。
-- Netflix 的確認（lead 要求）：要 Netflix 帳號與租約。本任務不在 qa 的帳號清單（qa-to-qa2 第 5 節），由 qa-2 轉給 qa 判斷。
+- Netflix 的確認：qa 在 rc 套件的 n3 做完，見下方「Netflix 確認」。
 
 ### 原始資料
 
 - 記錄：qa-2 scratchpad 的 `B1/hls/raw.log`、`ok.log`、`c2.log`、`c4.log`。
 - 腳本：`B1/hls.sh`。
+
+### Netflix 確認（qa）
+
+- pm 判定併進 Netflix 播放（`handoff/RC-v0.4.0-pm.md` 第 2 節）。用 rc 套件的 n3（`docs/qa/rc-suite.md`）。
+- **租約：** Netflix 主租約 `RC-v0.4.0`。2026-12-17 01:11:54，片子 81205851，`omniplay-rc play`，經主 tree 的 `tools/headless.sh`。
+
+| 項目 | 判定 | 證據 |
+|---|---|---|
+| `license ok` | PASS | `license ok: 2 usable key(s)` |
+| 跳轉 | PASS | 第 15 秒跳到 600 秒：`seek first frame pts=600.016s (target 600.000s) after 254 ms` |
+| `license released` | PASS | 第 30 秒按 `Q`，`license released`，結束碼 0。`frames: shown=681 dropped=0` |

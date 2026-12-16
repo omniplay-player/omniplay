@@ -191,3 +191,11 @@ sa 把判定值改成 `resume_ms - (v_ttfb - v_req)`（c331d3c）。暫停中跳
 - Netflix 的跳轉功能檢查（main 驗收時的 s1、s2）：要 Netflix 租約，不在這次的範圍。
 
 原始資料：scratchpad 的 `D1/perf.sh`、`D1/perf.log`、`D1/perf/c1_*.log`、`D1/perf/ac2_*.log`、`D1/perf/m*-tp.*`（本機，沒有 commit）。
+
+### Netflix 跳轉檢查（qa）
+
+- pm 判定併進 Netflix 播放，和 DEF-CDM-CERT-BLOCK 同一次跳轉（rc 套件的 n3，`docs/qa/rc-suite.md`）。
+- 2026-12-17 01:11:54，Netflix 主租約 `RC-v0.4.0`，片子 81205851，`omniplay-rc play`。播放中第 15 秒跳到 600 秒，1 次。
+- 結果：`frame_ms=254 resume_ms=260 sync_p95_2s=1.1ms`，`first_pts=600.016`。`resume_ms` 本身就 ≤ 1000 ms。
+- `seek lowres=off reason=notrack`：這部片沒有低解析度的軌，不走 `lowres`。
+- 判定：PASS（功能檢查）。

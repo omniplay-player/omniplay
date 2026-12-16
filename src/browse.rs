@@ -62,10 +62,11 @@ use crate::engine::{self, Engine};
 use crate::playreport::{self, PlayReport};
 use crate::poster::{self, Posters};
 pub use crate::service::{Res, Source};
-use crate::service::{Profile, ProfileError, Secret, ServiceId, TitleKey};
+use crate::service::{NavPage, PageError, Profile, ProfileError, Secret, ServiceId, TitleKey};
 use crate::subs_render;
 use crate::browse_details as details;
 use crate::browse_home::{self as home, BarHit, BarView, Focus, Head, Nav};
+use crate::browse_nav::{NavState, Tab};
 use crate::browse_profile::{self as profile, MenuKey, Profiles};
 use crate::browse_services::{self as svcset, Change, ServiceSet, SetKey};
 use crate::{nfsource, ui};
@@ -200,6 +201,9 @@ pub struct FakeSource {
     /// The rows of `home.json`.
     rows: Arc<Vec<FakeRow>>,
     profiles: Option<FakeProfiles>,
+    /// The top bar pages (UX-NAV-BAR): the rows of `page-<name>.json` (Netflix) or
+    /// `disney-page-<name>.json` (Disney+), one file per page. No file: no such page.
+    pages: BTreeMap<NavPage, Arc<Vec<FakeRow>>>,
     /// The billboard of `FAKE_HOME_UX` (UX-HOME), given with every home of the Netflix fake.
     billboard: Option<Box<Billboard>>,
     pub delay: Duration,
@@ -258,6 +262,14 @@ fn jid_value(v: &Value) -> Option<String> {
 
 fn jid(v: &Value, k: &str) -> Option<String> {
     v.get(k).and_then(jid_value)
+}
+
+/// The file of top bar page `kind` of the fake of `service` (UX-NAV-BAR).
+pub fn fake_page_file(service: ServiceId, kind: NavPage) -> String {
+    match service {
+        ServiceId::Netflix => format!("page-{}.json", kind.name()),
+        ServiceId::Disney => format!("disney-page-{}.json", kind.name()),
+    }
 }
 
 /// Home file of the Disney+ fake (`FakeSource::load_disney`).
@@ -375,8 +387,15 @@ impl FakeSource {
         }
         let rows = Arc::new(Self::home_rows(dir, home_file, &titles)?);
         let profiles = if service == ServiceId::Netflix && dir.join(FAKE_PROFILES).exists() { Some(Self::load_profiles(dir, &titles)?) } else { None };
+        let mut pages = BTreeMap::new();
+        for k in NavPage::ALL {
+            let file = fake_page_file(service, k);
+            if dir.join(&file).exists() {
+                pages.insert(k, Arc::new(Self::home_rows(dir, &file, &titles)?));
+            }
+        }
         let billboard = if service == ServiceId::Netflix { Self::billboard(dir, &titles)? } else { None };
-        let mut src = FakeSource { titles, order, rows, profiles, billboard, delay: Duration::ZERO, fail: Vec::new(), t0: Instant::now(), generation: AtomicU64::new(0), service, cache_base: None };
+        let mut src = FakeSource { titles, order, rows, profiles, pages, billboard, delay: Duration::ZERO, fail: Vec::new(), t0: Instant::now(), generation: AtomicU64::new(0), service, cache_base: None };
         if dir.join("config.json").exists() {
             let c = read_json(dir, "config.json")?;
             if service == ServiceId::Netflix {
@@ -538,8 +557,16 @@ impl Source for FakeSource {
         if old.id.generation <= switched {
             return Err(CatalogError::StaleRow);
         }
-        let i = old.id.list_id.strip_prefix("fake-").and_then(|s| s.parse::<usize>().ok());
-        let Some(r) = i.and_then(|i| rows.get(i)) else { return Err(CatalogError::StaleRow) };
+        // Home rows are `fake-<i>`, page rows `fake-<page name>-<i>` (UX-NAV-BAR).
+        let id = old.id.list_id.strip_prefix("fake-").unwrap_or_default();
+        let (rows, i) = match id.split_once('-') {
+            Some((name, i)) => match NavPage::ALL.into_iter().find(|k| k.name() == name).and_then(|k| self.pages.get(&k)) {
+                Some(p) => (p.clone(), i),
+                None => return Err(CatalogError::StaleRow),
+            },
+            None => (rows, id),
+        };
+        let Some(r) = i.parse::<usize>().ok().and_then(|i| rows.get(i)) else { return Err(CatalogError::StaleRow) };
         Ok(RowOutcome::Page(Self::page(&r.items, from, PAGE as usize)))
     }
 
@@ -617,6 +644,31 @@ impl Source for FakeSource {
             *cur = (i, self.generation.fetch_add(1, Ordering::Relaxed) + 1);
         }
         Ok(())
+    }
+
+    fn pages(&self) -> Vec<NavPage> {
+        self.pages.keys().copied().collect()
+    }
+
+    /// The rows of the page file, as `home` gives the home rows (UX-NAV-BAR).
+    fn page(&self, kind: NavPage, rows: usize, per_row: usize) -> Result<Home, PageError> {
+        let Some(page) = self.pages.get(&kind) else { return Err(PageError::Unsupported) };
+        self.gate("page")?;
+        let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
+        let rows = page
+            .iter()
+            .take(rows)
+            .enumerate()
+            .map(|(i, r)| Row {
+                rank: r.rank,
+                id: RowId { generation, list_id: format!("fake-{}-{i}", kind.name()) },
+                context: r.context.clone(),
+                name: r.name.clone(),
+                length: r.items.len(),
+                items: r.items.iter().take(per_row).cloned().collect(),
+            })
+            .collect();
+        Ok(Home { generation, rows, billboard: None })
     }
 }
 
@@ -704,6 +756,13 @@ impl Source for Injected {
     fn switch_profile(&self, id: &str, pin: Option<Secret>) -> Result<(), ProfileError> {
         self.inner.switch_profile(id, pin)
     }
+    fn pages(&self) -> Vec<NavPage> {
+        self.inner.pages()
+    }
+    fn page(&self, kind: NavPage, rows: usize, per_row: usize) -> Result<Home, PageError> {
+        self.gate("page")?;
+        self.inner.page(kind, rows, per_row)
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -721,6 +780,10 @@ pub enum Job {
     Search { service: ServiceId, term: String },
     /// Re-login check (M5, REQ-MSV-042): reload the login data (`Auth::reload`), then the home.
     Relogin(ServiceId),
+    /// The rows of top bar page `kind` (UX-NAV-BAR, `Source::page`).
+    Page { service: ServiceId, kind: NavPage },
+    /// More items for row `index` of page `kind` (as `Row` for the home).
+    PageRow { service: ServiceId, kind: NavPage, index: usize, row: Row, from: u32 },
 }
 
 /// Job kind, and the service for the kinds with one lane per service.
@@ -736,6 +799,28 @@ impl Job {
             Job::Episodes { .. } => 4,
             Job::Search { .. } => 5,
             Job::Relogin(_) => 6,
+            Job::PageRow { .. } => 7,
+            Job::Page { kind, .. } => 8 + NavPage::ALL.iter().position(|k| k == kind).unwrap_or(0),
+        }
+    }
+
+    /// The tab of the home view whose state the reply changes (UX-NAV-BAR). None: a job of
+    /// another page (details, search).
+    fn tab(&self) -> Option<Tab> {
+        match self {
+            Job::Home(_) | Job::Row { .. } | Job::Relogin(_) => Some(None),
+            Job::Page { kind, .. } | Job::PageRow { kind, .. } => Some(Some(*kind)),
+            _ => None,
+        }
+    }
+
+    /// A row job: its service, page (None: the home) and row index. Home and page rows share
+    /// the row lane and queue of their service.
+    fn row_key(&self) -> Option<(ServiceId, Tab, usize)> {
+        match self {
+            Job::Row { service, index, .. } => Some((*service, None, *index)),
+            Job::PageRow { service, kind, index, .. } => Some((*service, Some(*kind), *index)),
+            _ => None,
         }
     }
 
@@ -744,15 +829,17 @@ impl Job {
     /// have one lane each.
     fn lane(&self) -> Lane {
         match self {
-            Job::Home(s) | Job::Row { service: s, .. } | Job::Search { service: s, .. } | Job::Relogin(s) => (self.kind(), Some(*s)),
+            Job::Home(s) | Job::Row { service: s, .. } | Job::Search { service: s, .. } | Job::Relogin(s) | Job::Page { service: s, .. } => (self.kind(), Some(*s)),
+            // The row lane of the service (the kind of `Job::Row`).
+            Job::PageRow { service: s, .. } => (1, Some(*s)),
             _ => (self.kind(), None),
         }
     }
 
     /// The service whose `Source` runs the job.
-    fn service(&self) -> ServiceId {
+    pub(crate) fn service(&self) -> ServiceId {
         match self {
-            Job::Home(s) | Job::Row { service: s, .. } | Job::Search { service: s, .. } | Job::Relogin(s) => *s,
+            Job::Home(s) | Job::Row { service: s, .. } | Job::Search { service: s, .. } | Job::Relogin(s) | Job::Page { service: s, .. } | Job::PageRow { service: s, .. } => *s,
             Job::Details(k) | Job::Seasons(k) | Job::Episodes { season: k, .. } => k.service,
         }
     }
@@ -763,6 +850,7 @@ impl Job {
             Job::Details(_) | Job::Seasons(_) => Slot::Details,
             Job::Episodes { .. } => Slot::Episodes,
             Job::Search { .. } => Slot::Search,
+            Job::Page { .. } | Job::PageRow { .. } => Slot::Nav,
         }
     }
 }
@@ -775,6 +863,8 @@ pub enum Reply {
     Seasons(Res<Vec<Season>>),
     Episodes(Res<Page<Episode>>),
     Search(Res<Page<TitleRef>>),
+    /// The rows of a top bar page (UX-NAV-BAR).
+    Page(Result<Home, PageError>),
     /// The home of a service whose login expired (M5): its catalog cache, when there is one
     /// not older than 7 days.
     Expired(Option<Cached>),
@@ -796,6 +886,8 @@ pub(crate) fn run_job(src: &dyn Source, job: &Job) -> Reply {
         Job::Seasons(k) => Reply::Seasons(src.seasons(&k.id)),
         Job::Episodes { season, from } => Reply::Episodes(src.episodes(&season.id, *from)),
         Job::Search { term, .. } => Reply::Search(src.search(term, 0)),
+        Job::Page { kind, .. } => Reply::Page(src.page(*kind, HOME_ROWS, PER_ROW)),
+        Job::PageRow { row, from, .. } => Reply::Row(src.row_op(row, *from, HOME_ROWS, PER_ROW)),
     }
 }
 
@@ -807,6 +899,8 @@ fn error_reply(job: &Job, e: CatalogError) -> Reply {
         Job::Seasons(_) => Reply::Seasons(Err(e)),
         Job::Episodes { .. } => Reply::Episodes(Err(e)),
         Job::Search { .. } => Reply::Search(Err(e)),
+        Job::Page { .. } => Reply::Page(Err(PageError::Failed(e))),
+        Job::PageRow { .. } => Reply::Row(Err(e)),
     }
 }
 
@@ -873,13 +967,14 @@ impl Loader {
 
     pub fn submit(&mut self, job: Job, pgen: u64) {
         if let Job::Home(s) | Job::Relogin(s) = job {
-            self.rows.retain(|(j, _)| j.service() != s);
+            // The rows of the home only: page rows stay (UX-NAV-BAR).
+            self.rows.retain(|(j, _)| j.row_key().is_none_or(|(rs, tab, _)| rs != s || tab.is_some()));
         }
         let lane = job.lane();
         if !self.busy.contains(&lane) {
             self.start(job, pgen);
-        } else if let Job::Row { service, index, .. } = job {
-            match self.rows.iter_mut().find(|(j, _)| matches!(j, Job::Row { service: s, index: i, .. } if *s == service && *i == index)) {
+        } else if let Some(key) = job.row_key() {
+            match self.rows.iter_mut().find(|(j, _)| j.row_key() == Some(key)) {
                 Some(w) => *w = (job, pgen),
                 None => self.rows.push_back((job, pgen)),
             }
@@ -943,11 +1038,12 @@ impl Loader {
             let service = d.job.service();
             self.busy.remove(&lane);
             if matches!(d.reply, Reply::Row(Ok(RowOutcome::Refreshed { .. }))) {
-                // Every row of the service is replaced by its new home: the waiting row jobs
-                // carry old rows and would each reset the rows again (B3 review N6).
-                self.rows.retain(|(j, _)| j.service() != service);
+                // Every row of the service is replaced by its new home (or page): the waiting
+                // row jobs carry old rows and would each reset the rows again (B3 review N6).
+                let tab = d.job.row_key().map(|(_, t, _)| t);
+                self.rows.retain(|(j, _)| j.row_key().is_none_or(|(rs, t, _)| rs != service || Some(t) != tab));
             }
-            let next = if matches!(d.job, Job::Row { .. }) {
+            let next = if d.job.row_key().is_some() {
                 self.rows.iter().position(|(j, _)| j.service() == service).and_then(|i| self.rows.remove(i))
             } else {
                 self.queued.remove(&lane)
@@ -1008,6 +1104,8 @@ enum Slot {
     Details = 1,
     Episodes = 2,
     Search = 3,
+    /// The top bar pages (UX-NAV-BAR): one generation for all of them.
+    Nav = 4,
 }
 
 pub struct RowState {
@@ -1028,7 +1126,7 @@ pub struct RowState {
 pub struct Section {
     pub service: ServiceId,
     pub load: Load,
-    since: Instant,
+    pub(crate) since: Instant,
     /// The login of the service expired (M5, REQ-MSV-040). The rows of the section, if any,
     /// come from the catalog cache.
     pub expired: Option<Expired>,
@@ -1190,6 +1288,8 @@ pub struct Model {
     /// Services added back (M6) whose first home has not come yet: an expired one opens the
     /// re-login screen (REQ-MSV-052).
     added: Vec<ServiceId>,
+    /// The top bar pages (UX-NAV-BAR, `browse_nav`).
+    pub nav: NavState,
 }
 
 /// A title to play from the details page.
@@ -1244,6 +1344,7 @@ impl Model {
             relogin: None,
             play_when_ready: None,
             added: Vec::new(),
+            nav: NavState::default(),
         };
         for s in list.into_iter().filter(|s| !held.contains(s)) {
             m.send(Job::Home(s), true);
@@ -1265,6 +1366,7 @@ impl Model {
     /// that was sent goes again to this service only. Other services keep their sections and
     /// search groups.
     pub fn profile_changed(&mut self, service: ServiceId, now: Instant) {
+        self.nav_reset(now);
         if self.section_mut(service).is_none() {
             return;
         }
@@ -1304,6 +1406,7 @@ impl Model {
     /// row and search generations change, so a reply that comes later is dropped (`apply`). A
     /// details page of the service goes too (its replies are dropped the same way).
     pub fn remove_service(&mut self, service: ServiceId, now: Instant) {
+        self.nav_reset(now);
         let Some(i) = self.home.sections.iter().position(|s| s.service == service) else { return };
         self.drop_rows(service);
         self.home.sections.remove(i);
@@ -1336,6 +1439,7 @@ impl Model {
     /// until `load_service` (after its profile is set, as at start). A search that was sent
     /// goes to it too.
     pub fn add_service(&mut self, service: ServiceId, now: Instant) {
+        self.nav_reset(now);
         if self.section_mut(service).is_some() {
             return;
         }
@@ -1368,7 +1472,12 @@ impl Model {
 
     /// The services of the window, in `ServiceId` order.
     fn services(&self) -> Vec<ServiceId> {
-        self.home.sections.iter().map(|s| s.service).collect()
+        self.home_services()
+    }
+
+    /// Drop every top bar page reply in flight (`nav_reset`).
+    pub(crate) fn drop_page_replies(&mut self) {
+        self.bump(Slot::Nav);
     }
 
     /// Drop every search reply in flight (search has one generation per service).
@@ -1393,7 +1502,7 @@ impl Model {
     }
 
     /// Queue `job` with its slot's generation, after a new generation when `fresh`.
-    fn send(&mut self, job: Job, fresh: bool) {
+    pub(crate) fn send(&mut self, job: Job, fresh: bool) {
         let k = Self::gen_key(&job);
         if fresh {
             self.bump_key(k);
@@ -1411,6 +1520,19 @@ impl Model {
             self.billboard_play_check(now);
             return;
         }
+        // Replies for the home or a page go to the state of their tab, shown or not (UX-NAV-BAR).
+        match d.job.tab() {
+            Some(tab) if tab != self.nav.tab => {
+                if self.with_tab(tab, |m| m.dispatch(d, now)).is_none() {
+                    self.log(now, "drop reply of a page not loaded");
+                }
+            }
+            _ => self.dispatch(d, now),
+        }
+        self.billboard_play_check(now);
+    }
+
+    fn dispatch(&mut self, d: Done, now: Instant) {
         match (d.job, d.reply) {
             (Job::Home(service), Reply::Home(r)) => self.home_done(service, r, now),
             (Job::Home(service), Reply::Expired(c)) => self.expired_done(service, c, now),
@@ -1420,9 +1542,10 @@ impl Model {
             (Job::Seasons(_), Reply::Seasons(r)) => self.seasons_done(r, now),
             (Job::Episodes { season, from }, Reply::Episodes(r)) => self.episodes_done(season, from, r, now),
             (Job::Search { service, term }, Reply::Search(r)) => self.search_done(service, term, r, now),
+            (Job::Page { service, kind }, Reply::Page(r)) => self.page_done(service, kind, r, now),
+            (Job::PageRow { service, index, from, .. }, Reply::Row(r)) => self.row_done(service, index, from, r, now),
             (j, r) => self.log(now, format!("reply does not match its job: {j:?} {r:?}")),
         }
-        self.billboard_play_check(now);
     }
 
     /// The rows of `service` in `home.rows` (an empty range at its place when it has none).
@@ -1434,7 +1557,7 @@ impl Model {
     /// Replace the rows of `service` with the rows of `home`, ordered by rank (review N4). The
     /// focus and the first visible row stay on the same rows of the other services. `index`:
     /// a row of `home` (as given); returns its place among the new rows of the service.
-    fn set_rows(&mut self, service: ServiceId, home: Home, index: Option<usize>) -> Option<usize> {
+    pub(crate) fn set_rows(&mut self, service: ServiceId, home: Home, index: Option<usize>) -> Option<usize> {
         let mut rows: Vec<(usize, Row)> = home.rows.into_iter().enumerate().collect();
         rows.sort_by_key(|(_, r)| r.rank);
         let index = index.and_then(|i| rows.iter().position(|(j, _)| *j == i));
@@ -1512,7 +1635,7 @@ impl Model {
 
     /// The expired state of the section of `service`.
     pub fn expired(&self, service: ServiceId) -> Option<Expired> {
-        self.home.sections.iter().find(|s| s.service == service).and_then(|s| s.expired)
+        self.home_tab().sections.iter().find(|s| s.service == service).and_then(|s| s.expired)
     }
 
     /// The home of `service` said "not logged in" (REQ-MSV-040): the section shows the cached
@@ -1562,7 +1685,7 @@ impl Model {
             return;
         }
         let focused = self.home.rows.get(self.home.focus).map(|r| r.service).filter(|s| self.expired(*s).is_some());
-        let first = self.home.sections.iter().find(|s| s.expired.is_some()).map(|s| s.service);
+        let first = self.home_tab().sections.iter().find(|s| s.expired.is_some()).map(|s| s.service);
         if let Some(s) = focused.or(first) {
             self.open_relogin(s, None, now);
         }
@@ -1901,7 +2024,11 @@ impl Model {
         r.loading = true;
         // The row job names the row by its index among the rows of its service: rows of
         // another service may come in before it while it runs.
-        let job = Job::Row { service, index: i - start, row: r.row.clone(), from };
+        let (index, row) = (i - start, r.row.clone());
+        let job = match self.nav.tab {
+            None => Job::Row { service, index, row, from },
+            Some(kind) => Job::PageRow { service, kind, index, row, from },
+        };
         self.send(job, false);
         self.log(now, format!("row={i} request from={from}"));
     }
@@ -2309,7 +2436,10 @@ impl Model {
                     failed.push(s.service);
                 }
                 for s in failed {
-                    self.send(Job::Home(s), true);
+                    match self.nav.tab {
+                        None => self.send(Job::Home(s), true),
+                        Some(kind) => self.send(Job::Page { service: s, kind }, false),
+                    }
                 }
             }
             PageKind::Details => {
@@ -3132,10 +3262,15 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
                 eprintln!("[browse] {l}");
             }
             let enabled = set.enabled();
+            let mut model = Model::held(&enabled, &enabled, now);
+            // The top bar pages of each service (UX-NAV-BAR): no request.
+            for (id, s) in &services {
+                model.set_pages(*id, s.source.pages());
+            }
             let art = Art { posters: None, poster_cfg: opts.posters, tex: HashMap::new(), frame: 0, loading: 0, shown: 0, was_loading: 0 };
             Ok(Box::new(App {
                 // Each home loads once the profile of its service is set (P2).
-                model: Model::held(&enabled, &enabled, now),
+                model,
                 loader,
                 services: services.clone(),
                 mode: Mode::Browse,
@@ -3997,7 +4132,7 @@ impl App {
             Some(Focus::Nav(n)) if page == PageKind::Home => Some(n),
             _ => None,
         };
-        let v = BarView { back: self.model.stack.len() > 1, page, profiles: self.profile_target().is_some(), focus };
+        let v = BarView { back: self.model.stack.len() > 1, page, profiles: self.profile_target().is_some(), focus, pages: self.model.nav_pages(), tab: self.model.nav.tab };
         match home::draw_bar(ui, r, &v) {
             Some(BarHit::Back) => self.model.back(now),
             Some(BarHit::Nav(n)) => self.nav(n, "click", now),
@@ -4017,9 +4152,11 @@ impl App {
         self.say(now, format!("nav={} via={via}", n.name()));
         match n {
             Nav::Home => {
+                self.model.show_home_tab(now);
                 self.model.go_home(now);
                 self.say(now, "page=home top");
             }
+            Nav::Page(kind) => self.model.open_page(kind, now),
             Nav::MyList => self.model.notice = Some((home::MYLIST_LATER.to_string(), now)),
             Nav::Search => self.model.nav_search(now),
             Nav::Profile => {

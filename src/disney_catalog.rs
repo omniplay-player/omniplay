@@ -1141,6 +1141,20 @@ mod tests {
         assert!(t.cat.seasons(&e(12)).unwrap().is_empty());
     }
 
+    /// DEF-DSN-SHOWKIND T7: a show page whose `metastringParts` also has `runtime` is a show
+    /// (the `episodes` container wins over `runtime`).
+    #[test]
+    fn details_show_with_runtime_is_show() {
+        let mut page: Value = serde_json::from_str(&fixture("page_series.json")).unwrap();
+        page.pointer_mut("/data/page/visuals/metastringParts").unwrap().as_object_mut().unwrap().insert("runtime".into(), serde_json::json!({ "runtimeMs": 4061000 }));
+        let body = page.to_string();
+        let series = format!("/getPage/entity-{U}11");
+        let t = make(move |url| if url.split('?').next().unwrap().ends_with(&series) { Ok((200, body.clone())) } else { fixtures(url) }, Session::default(), Ok(TOKEN.into()));
+        let d = t.cat.details(&e(11)).unwrap();
+        assert_eq!((d.kind, d.season_count, d.runtime_s), (Kind::Show, Some(2), Some(4061)));
+        assert_eq!(t.cat.seasons(&e(11)).unwrap().len(), 2);
+    }
+
     /// Review N2: the details page of a show asks `details` and `seasons` of the same entity at
     /// the same time; that is one `getPage`. Another entity, or the same one after `PAGE_TTL`, is
     /// a new request.

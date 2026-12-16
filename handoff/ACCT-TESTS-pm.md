@@ -6,6 +6,13 @@
 - Netflix 用主租約，不用第 2 路。
 - M3 的 REQ-MSV-020、021 要播 Netflix 片。播放共 4 次：Netflix 2 次，Disney+ 2 次。
 
+**lead 決定 103（d95dd60）：** 下列項目不做，qa 記「未驗證」。pm 依本節判定，不等使用者。
+- 2 個服務的設定檔切換：REQ-PRF-020 後半、REQ-PRF-013、TD-NF-PRF-STALE。清單 PASS 就判 Done 附例外。
+- 兒童設定檔：只記選單上有沒有兒童標示。TD-DSN-KIDS 第 3 項未驗證，判 Done 附例外。
+- D1-LOGIN-BROWSER 的真實登入：暫緩，pm 改回 Pending。0.4.0 promote 不等這項。
+- 要用網頁版比對、但 Disney+ 測試瀏覽器要開在使用者桌面的項目：使用者同意前跳過，記「未驗證」。
+- 上面的例外都列在 v0.4.0 changelog 的已知問題。
+
 ## 1. 建議做法
 
 全部併進 DSN-ACCT-1 的 `browse` 步驟：

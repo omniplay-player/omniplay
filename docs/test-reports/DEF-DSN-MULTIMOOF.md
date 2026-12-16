@@ -37,7 +37,17 @@ HLS 的 1 個分段檔有多組 `moof` 加 `mdat` 時，每一組都送去解碼
 | 驗收 4 REQ-MSV-061 | `rg 'hmac=\|psid=\|aid=\|did='`（3 個 log） | 0 筆 |
 | regress | `tools/regress.sh --base <DEF-DSN-PROGRESS 的結果>` | `summary pass=16 diff=0`，exit 0 |
 
-- `load_max`：合併 20.35，整合測試 17.73，`test-hls` 14.49，`test-play` 14.20，regress 14.83。本機有不屬於本專案的負載。結果都通過門檻，依決定 79 採用。
+- `load_max`：
+
+  | 步驟 | load_max |
+  |---|---|
+  | 合併 | 20.35 |
+  | 整合測試 | 17.73 |
+  | `test-hls` | 14.49 |
+  | `test-play` | 14.20 |
+  | regress | 14.83 |
+
+- 本機有不屬於本專案的負載。結果都通過門檻，依決定 79 採用。
 
 ## 沒有驗證的項目
 

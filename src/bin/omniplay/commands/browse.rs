@@ -415,17 +415,34 @@ struct NetflixLive {
     msl: Mutex<Option<Arc<Msl>>>,
 }
 
+/// The connect function of `NetflixLogin` (tests replace it).
+type Connect = fn() -> Result<Arc<NetflixLive>>;
+
 /// The Netflix login of the real account (M5). `reload` reads the login data file and `/browse`
 /// again (after `omniplay login netflix` in a terminal); until then every call is "not logged in".
+/// Netflix removed at the start (M6, `services.json`): not started, no request. The first call
+/// after it is added back connects through `reload` (TD-MSV-LAZY).
 struct NetflixLogin {
-    live: Mutex<std::result::Result<Arc<NetflixLive>, CatalogError>>,
+    /// None: not started.
+    live: Mutex<Option<Res<Arc<NetflixLive>>>>,
+    connect: Connect,
 }
 
 impl NetflixLogin {
     /// The login at the start. Not logged in (`Site::fetch`) is a state, not an error; other
-    /// errors end the program, as before M5.
+    /// errors end the program, as before M5. Netflix removed: no connect.
     fn start() -> Result<NetflixLogin> {
-        let live = match Self::connect() {
+        // A file that cannot be read: every service is in (as `ServiceSet::load`).
+        let enabled = omniplay::svcconfig::ServicesConfig::load(&omniplay::userenv::services_file()).map_or(true, |c| c.enabled(ServiceId::Netflix));
+        Self::start_with(enabled, Self::connect)
+    }
+
+    fn start_with(enabled: bool, connect: Connect) -> Result<NetflixLogin> {
+        if !enabled {
+            eprintln!("[browse] service=netflix removed: not started");
+            return Ok(NetflixLogin { live: Mutex::new(None), connect });
+        }
+        let live = match connect() {
             Ok(l) => Ok(l),
             Err(e) if Self::not_logged_in(&e) => {
                 eprintln!("[browse] service=netflix login expired at the start");
@@ -433,7 +450,7 @@ impl NetflixLogin {
             }
             Err(e) => return Err(e),
         };
-        Ok(NetflixLogin { live: Mutex::new(live) })
+        Ok(NetflixLogin { live: Mutex::new(Some(live)), connect })
     }
 
     fn connect() -> Result<Arc<NetflixLive>> {
@@ -449,7 +466,12 @@ impl NetflixLogin {
 
     /// Re-login: a new login from the login data file. A failure keeps no old login.
     fn reload(&self) {
-        let live = Self::connect().map_err(|e| {
+        let live = self.reconnect();
+        *self.live.lock().unwrap_or_else(|e| e.into_inner()) = Some(live);
+    }
+
+    fn reconnect(&self) -> Res<Arc<NetflixLive>> {
+        let live = (self.connect)().map_err(|e| {
             let expired = Self::not_logged_in(&e) || e.downcast_ref::<msl::SiteError>().is_none();
             // Not the message: it may name the file path.
             eprintln!("[browse] service=netflix reload failed not_logged_in={expired}");
@@ -458,11 +480,23 @@ impl NetflixLogin {
         if live.is_ok() {
             eprintln!("[browse] service=netflix reload ok");
         }
-        *self.live.lock().unwrap_or_else(|e| e.into_inner()) = live;
+        live
     }
 
+    /// Not started: the first call (after Netflix is added back) connects through `reload`,
+    /// under the lock, so one connect only. A network failure stays not started (the next call
+    /// connects again); "not logged in" is kept until the re-login (M5).
     fn live(&self) -> Res<Arc<NetflixLive>> {
-        self.live.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        let mut g = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(l) = &*g {
+            return l.clone();
+        }
+        eprintln!("[browse] service=netflix first use: start");
+        let l = self.reconnect();
+        if !matches!(l, Err(CatalogError::Network)) {
+            *g = Some(l.clone());
+        }
+        l
     }
 
     fn catalog(&self) -> Res<Arc<Catalog>> {
@@ -761,5 +795,63 @@ mod tests {
         std::fs::write(dir.join("new.json"), b"{}").unwrap();
         g.lift_if_changed();
         assert!(g.home(1, 1).is_ok());
+    }
+
+    static EXPIRED_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static NET_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static ON_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// No login data file: not a `SiteError` (as `Cookies::load`).
+    fn connect_expired() -> Result<Arc<NetflixLive>> {
+        EXPIRED_CALLS.fetch_add(1, Ordering::SeqCst);
+        bail!("no login data")
+    }
+    fn connect_net() -> Result<Arc<NetflixLive>> {
+        NET_CALLS.fetch_add(1, Ordering::SeqCst);
+        Err(msl::SiteError::Network("test".into()).into())
+    }
+    fn connect_on() -> Result<Arc<NetflixLive>> {
+        ON_CALLS.fetch_add(1, Ordering::SeqCst);
+        Err(msl::SiteError::NotLoggedIn("test".into()).into())
+    }
+
+    /// TD-MSV-LAZY: Netflix removed at the start, no connect. Added back: the first call
+    /// connects once; "not logged in" is kept (re-login screen, M5) until a reload.
+    #[test]
+    fn netflix_removed_no_connect_until_used() {
+        let n = || EXPIRED_CALLS.load(Ordering::SeqCst);
+        let nf = NetflixLogin::start_with(false, connect_expired).unwrap();
+        assert_eq!(n(), 0);
+        assert!(nf.live.lock().unwrap().is_none());
+        // Added back: the profile flow asks first.
+        assert!(matches!(nf.profiles(), Err(ProfileError::Failed(CatalogError::NotLoggedIn("netflix")))));
+        assert_eq!(n(), 1);
+        assert_eq!(nf.home(5, 5).err(), Some(CatalogError::NotLoggedIn("netflix")));
+        assert_eq!(n(), 1);
+        nf.reload();
+        assert_eq!(n(), 2);
+    }
+
+    /// A network failure at the first use stays not started: the next call connects again.
+    #[test]
+    fn netflix_first_use_network_failure_retries() {
+        let n = || NET_CALLS.load(Ordering::SeqCst);
+        let nf = NetflixLogin::start_with(false, connect_net).unwrap();
+        assert_eq!(n(), 0);
+        assert_eq!(nf.home(5, 5).err(), Some(CatalogError::Network));
+        assert_eq!(n(), 1);
+        assert_eq!(nf.search("x", 0).err(), Some(CatalogError::Network));
+        assert_eq!(n(), 2);
+    }
+
+    /// Netflix in: connect at the start, as before (not logged in is a state).
+    #[test]
+    fn netflix_enabled_connects_at_start() {
+        let nf = NetflixLogin::start_with(true, connect_on).unwrap();
+        assert_eq!(ON_CALLS.load(Ordering::SeqCst), 1);
+        assert_eq!(nf.home(5, 5).err(), Some(CatalogError::NotLoggedIn("netflix")));
+        assert_eq!(ON_CALLS.load(Ordering::SeqCst), 1);
+        // Other errors end the program.
+        assert!(NetflixLogin::start_with(true, || Err(msl::SiteError::Network("test".into()).into())).is_err());
     }
 }

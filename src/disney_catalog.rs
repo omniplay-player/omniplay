@@ -356,6 +356,21 @@ impl DisneyCatalog {
         self.profile_state().active = id;
     }
 
+    /// Write the catalog cache of `home` (M5): only when no switch came since `switches`, to the
+    /// directory of `active` (both taken at the start of the home fetch). The profile lock is
+    /// held during the write, so a switch waits for it.
+    fn store_cache(&self, switches: u64, active: Option<String>, home: &Home) {
+        let st = self.profile_state();
+        if st.switches != switches {
+            drop(st);
+            crate::catalog_cache::skip_profile_changed(crate::service::ServiceId::Disney);
+            return;
+        }
+        let dir = self.cache_base.as_ref().and_then(|b| Some(catalog::cache_dir(b, crate::service::ServiceId::Disney, &active?)));
+        crate::catalog_cache::store(dir, crate::service::ServiceId::Disney, home);
+        drop(st);
+    }
+
     /// The catalog cache directory of the profile of the token (`set_profile_id`,
     /// `catalog::cache_dir`). None: not known, no cache.
     pub fn cache_dir(&self) -> Option<std::path::PathBuf> {
@@ -520,6 +535,14 @@ impl Source for DisneyCatalog {
     /// rows are left out (as the reference implementation), and so are empty rows.
     fn home(&self, rows: usize, per_row: usize) -> Res<Home> {
         let (rows, per_row) = (rows.max(1), per_row.clamp(1, PAGE as usize));
+        // The profile of this home (M5, #205 review): the profile values first (their lookup
+        // also gives the active profile; no extra request, the first `url` does it anyway), then
+        // the switch count and the profile, checked again before the cache write.
+        let _ = self.session();
+        let (switches, active) = {
+            let st = self.profile_state();
+            (st.switches, st.active.clone())
+        };
         let q = [("refId", "home".to_string()), ("refIdType", "deeplinkId".to_string()), ("action", "browse".to_string())];
         let link = self.get("getDeeplink", &self.url("getDeeplink", &[], &q)?)?;
         let page_id = link
@@ -556,7 +579,7 @@ impl Source for DisneyCatalog {
             out.push(Row { rank, id: RowId { generation, list_id: id.to_string() }, context, name: name_of(c), length, items: p.items });
         }
         let home = Home { generation, rows: out };
-        crate::catalog_cache::store(self.cache_dir(), crate::service::ServiceId::Disney, &home);
+        self.store_cache(switches, active, &home);
         Ok(home)
     }
 
@@ -680,19 +703,21 @@ impl Source for DisneyCatalog {
             return Ok(());
         }
         let r = self.token.switch_profile(id, pin);
+        // The cache profile is set before the switch count goes up (`clear_profile_data`): a
+        // home that starts in between takes the new profile with the old count, and its cache
+        // write is then skipped (M5, `store_cache`).
+        match &r {
+            Ok(()) => self.set_profile_id(Some(id.to_string())),
+            Err(ProfileError::WrongPin) => {}
+            Err(_) => self.set_profile_id(None),
+        }
         if r != Err(ProfileError::WrongPin) {
             self.clear_profile_data();
         }
         match &r {
-            Ok(()) => {
-                self.set_profile_id(Some(id.to_string()));
-                (self.log)(&format!("[disney] profile {n}: switched"));
-            }
+            Ok(()) => (self.log)(&format!("[disney] profile {n}: switched")),
             Err(ProfileError::WrongPin) => (self.log)(&format!("[disney] profile {n}: wrong PIN")),
-            Err(e) => {
-                self.set_profile_id(None);
-                (self.log)(&format!("[disney] profile {n}: switch failed: {e}"));
-            }
+            Err(e) => (self.log)(&format!("[disney] profile {n}: switch failed: {e}")),
         }
         r
     }
@@ -1434,7 +1459,11 @@ mod tests {
         path: PathBuf,
         /// Catalog requests answer a connection error while true.
         down: Arc<std::sync::atomic::AtomicBool>,
+        /// Set: the next home `getPage` says so on the first sender, then waits for the second.
+        page_hold: PageHold,
     }
+
+    type PageHold = Arc<Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>>;
 
     impl P {
         fn tokens(&self) -> (String, String) {
@@ -1464,11 +1493,20 @@ mod tests {
         let seen: Seen = Arc::default();
         let logs: Arc<Mutex<Vec<String>>> = Arc::default();
         let down = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (l, d) = (logs.clone(), down.clone());
-        let route = move |u: &str| if d.load(Ordering::Relaxed) { Err("request failed".to_string()) } else { fixtures(u) };
+        let page_hold: PageHold = Arc::default();
+        let (l, d, ph) = (logs.clone(), down.clone(), page_hold.clone());
+        let route = move |u: &str| {
+            if u.contains("/getPage/fake-home-page")
+                && let Some((entered, release)) = ph.lock().unwrap().take()
+            {
+                entered.send(()).unwrap();
+                release.recv().unwrap();
+            }
+            if d.load(Ordering::Relaxed) { Err("request failed".to_string()) } else { fixtures(u) }
+        };
         let http = Fake { route: Box::new(route), seen: seen.clone() };
         let cat = DisneyCatalog::with_parts(endpoints(), Session::default(), Box::new(token), Box::new(http), Arc::new(move |m| l.lock().unwrap().push(m.to_string())), vec![Duration::ZERO; 3]);
-        P { cat, gql, seen, logs, path, down }
+        P { cat, gql, seen, logs, path, down, page_hold }
     }
 
     fn list() -> (&'static str, u16, String) {
@@ -1705,6 +1743,38 @@ mod tests {
         t.cat.set_profile_id(None);
         assert_eq!(t.cat.cache_dir(), None);
         assert_eq!(t.gql.left(), 0);
+    }
+
+    /// #205 review: a switch while the home waits for `getPage` (profile #1 before, #3 after):
+    /// the home is not written to the cache of either profile. The next home, with no switch
+    /// during it, is written to the new profile's directory.
+    #[test]
+    fn home_across_switch_writes_no_cache() {
+        let base = std::env::temp_dir().join(format!("omniplay-m5-dswitch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let file = |id: &str| catalog::cache_dir(&base, crate::service::ServiceId::Disney, id).join(crate::catalog_cache::FILE);
+        let mut t = pfake("cacheswitch", vec![list(), switched(), me("profile_me_kids.json")]);
+        t.cat.cache_base = Some(base.clone());
+        t.cat.profiles().unwrap();
+        let (entered_tx, entered) = std::sync::mpsc::channel();
+        let (release, release_rx) = std::sync::mpsc::channel();
+        *t.page_hold.lock().unwrap() = Some((entered_tx, release_rx));
+        std::thread::scope(|s| {
+            let h = s.spawn(|| t.cat.home(5, 5));
+            entered.recv().unwrap();
+            assert_eq!(t.cat.switch_profile(PRF[2], None), Ok(()));
+            release.send(()).unwrap();
+            assert!(!h.join().unwrap().unwrap().rows.is_empty());
+        });
+        assert!(!file(PRF[0]).exists(), "profile before: no cache");
+        assert!(!file(PRF[2]).exists(), "profile after: no cache");
+        assert!(!base.exists());
+        // No switch during the home: written to the new profile.
+        t.cat.home(5, 5).unwrap();
+        assert!(file(PRF[2]).exists());
+        assert!(!file(PRF[0]).exists());
+        assert_eq!(t.gql.left(), 0);
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     /// REQ-PRF-016, 017, REQ-MSV-061: no PIN, profile id, profile name or token in log lines,

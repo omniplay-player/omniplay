@@ -1879,3 +1879,19 @@ coordinator 轉達使用者的指示：租約上限改成每個服務 2 個。�
    - 隔離測試、review、合併後才啟用。Disney+ 的第 2 路由 lead 執行 `trial on --service disney`。
 4. **第 1 次實播：** 能發第 2 路後，lead 發給 qa。qa 照決定 90 播 30 秒，寫 `docs/qa/NF-LEASE-TRIAL.md`：license 已釋放、已歸還、使用者的播放沒有受影響。
 5. **網頁版觀察：** 第 2 路只用於 omniplay 的無頭播放。UX-OBS-1 用測試瀏覽器，播放不經過 `nflease.py run`，所以仍用主租約，等使用者的播放結束。第 1 次實播通過後，lead 再評估第 2 路能不能用於網頁版觀察。
+
+### lead 決定 99：海報快取的路徑（qa `docs/qa/M6.md` 第 49 行，2026-12-16）
+
+**判斷：** 缺陷。TD-RENAME-DIRS 漏改海報快取的路徑。
+
+- REQ-CLI-054 的對照表（`docs/requirements/cli.md` 第 75 行，lead 決定 58）：`~/.cache/nfview/` 改成 `~/.cache/omniplay/`，舊快取不搬，重新下載。
+- 程式仍用舊名稱：`src/poster.rs` 第 97 行 `base.join("nfview/posters")`。`src` 內其他路徑都已改成 omniplay（`rg` 只剩這 1 處與搬移程式）。
+- 文件也還是舊名稱：REQ-PLAY-113（`player.md` 第 171 行）、`browse.md` 第 20、97 行、`docs/usage.md` 第 57 行。這些是 REQ-CLI-054 之前寫的，以 REQ-CLI-054 為準。
+
+**做法（DEF-POSTER-CACHE-PATH）：**
+
+1. 新路徑：`$XDG_CACHE_HOME/omniplay/posters/`。沒有設定 `XDG_CACHE_HOME` 時用 `~/.cache/omniplay/posters/`。
+2. 舊的 `~/.cache/nfview/posters/` 不搬、不讀、不刪。
+3. swe 的範圍：`src/poster.rs`（含測試）、`docs/usage.md` 第 57、82 行。
+4. sa 修 REQ-PLAY-113、`browse.md` 第 20、97 行、REQ-MSV-063 的目錄清單。
+5. 版本建議 0.4.0：REQ-CLI-054 是 0.4.0 的需求，只改 1 行程式。v0.4.0 還沒切線。排序由 pm 決定。

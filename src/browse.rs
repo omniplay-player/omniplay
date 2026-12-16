@@ -5200,11 +5200,15 @@ mod tests {
         (h.focus, h.rows[h.focus].col)
     }
 
-    /// One frame of input with `events`.
-    fn pass(app: &mut App, events: Vec<Event>) {
+    /// One frame of input with `events`. Returns the frame output.
+    fn pass(app: &mut App, events: Vec<Event>) -> egui::FullOutput {
         app.ctx.begin_pass(egui::RawInput { events, ..Default::default() });
         app.input(Instant::now(), false);
-        let _ = app.ctx.end_pass();
+        let mut out = app.ctx.end_pass();
+        // The first pass uploads the font atlas. No renderer applies it here; epaint's debug
+        // assert fails when an unapplied TexturesDelta is dropped.
+        out.textures_delta.clear();
+        out
     }
 
     // ---- DEF-RELOGIN-Q: keys of the re-login screen (REQ-MSV-041, lead decision 104) ----
@@ -5212,9 +5216,7 @@ mod tests {
     /// One frame with `key` pressed. Returns whether the frame asks the window to close.
     fn key_pass(app: &mut App, key: Key) -> bool {
         let ev = Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
-        app.ctx.begin_pass(egui::RawInput { events: vec![ev], ..Default::default() });
-        app.input(Instant::now(), false);
-        let out = app.ctx.end_pass();
+        let out = pass(app, vec![ev]);
         out.viewport_output.values().flat_map(|v| &v.commands).any(|c| matches!(c, egui::ViewportCommand::Close))
     }
 

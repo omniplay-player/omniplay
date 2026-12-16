@@ -10,7 +10,8 @@ Usage (run from anywhere; operates on the main tree that contains this file):
   release.py revert X.Y.Z <sha>...       revert commits on the line (exclusion after cut)
   release.py rc X.Y.Z                    build + test on the line; PASS -> tag vX.Y.Z-rc.N, install, report
   release.py promote X.Y.Z [--check]     final tag on the latest rc commit when every task is judged;
-                                         links ~/.local/bin/omniplay (and the nfview, nfplay shells) to it
+                                         links ~/.local/bin/omniplay (and the nfview, nfplay shells) to it.
+                                         Tasks: the X.Y.Z row of the version table in next.md (else the rc report)
   release.py abandon X.Y.Z <reason>      give up a line without a final (a newer line ships its tasks);
                                          recorded in docs/releases/abandoned.md, promote skips it
 
@@ -111,6 +112,18 @@ def plan_field(name):
         return []
     m = re.search(rf"^\*\*{name}：\*\*\s*(.*)$", PLAN.read_text(), re.M)
     return m.group(1).split() if m and m.group(1).strip() not in ("", "—", "-") else []
+
+
+def plan_tasks(v):
+    """Tasks of version `v` in the version table of next.md (3rd column), or None without a row.
+    Lead decision 109: promote checks only these, not research or tool merges."""
+    if not PLAN.exists():
+        return None
+    for line in PLAN.read_text().splitlines():
+        cells = [c.strip() for c in line.split("|")]
+        if len(cells) > 4 and cells[1] == v:
+            return [t for t in cells[3].split() if t not in ("-", "—")]
+    return None
 
 
 def task_merges(rev, task):
@@ -400,9 +413,11 @@ def cmd_promote(a):
              and f"v{x.split('/v')[1]}" not in abandoned()]
     if older:
         die(f"older line not final yet: {' '.join(older)} (promote in order, or abandon it)")
-    report = (ROOT / f"docs/releases/{rc}.md")
-    tasks = re.search(r"^- 任務（.*?）：(.*)$", report.read_text(), re.M).group(1).split() if report.exists() else []
-    tasks = [t for t in tasks if t != "-"]
+    tasks = plan_tasks(v)
+    if tasks is None:
+        report = (ROOT / f"docs/releases/{rc}.md")
+        tasks = re.search(r"^- 任務（.*?）：(.*)$", report.read_text(), re.M).group(1).split() if report.exists() else []
+        tasks = [t for t in tasks if t != "-"]
     waits = []
     for t in tasks:
         st = backlog_status(t)

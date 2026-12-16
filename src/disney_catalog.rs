@@ -312,9 +312,16 @@ impl DisneyCatalog {
         DisneyCatalog { endpoints, session, token, http, log, retry, generation: AtomicU64::new(0), pages: Mutex::new(HashMap::new()), profiles: Mutex::default(), cache_base: None }
     }
 
-    /// The catalog cache directory of the profile of the token (M5, `catalog::cache_dir`):
-    /// `ProfileState::active`, set by `profiles` (`activeProfile.id`) and by `switch_profile`
-    /// (also when already current), cleared by a failed switch. None: not known, no cache.
+    /// The profile of the token (M5, #205): the catalog cache goes to its directory
+    /// (`cache_dir`). Called by `profiles` (`activeProfile.id`), by `switch_profile` after a
+    /// switch (also when already current), and with None after a failed switch, so no cache goes
+    /// to a wrong profile. A wrong PIN keeps it.
+    pub fn set_profile_id(&self, id: Option<String>) {
+        self.profile_state().active = id;
+    }
+
+    /// The catalog cache directory of the profile of the token (`set_profile_id`,
+    /// `catalog::cache_dir`). None: not known, no cache.
     pub fn cache_dir(&self) -> Option<std::path::PathBuf> {
         let base = self.cache_base.as_ref()?;
         let id = self.profile_state().active.clone()?;
@@ -546,9 +553,8 @@ impl Source for DisneyCatalog {
     fn profiles(&self) -> Result<Vec<Profile>, ProfileError> {
         let v = self.token.account_query("EntitledGraphMeQuery", Q_PROFILES)?;
         let (list, active) = parse_profiles(&v)?;
-        let mut st = self.profile_state();
-        st.ids = list.iter().map(|p| p.id.clone()).collect();
-        st.active = active;
+        self.profile_state().ids = list.iter().map(|p| p.id.clone()).collect();
+        self.set_profile_id(active);
         Ok(list)
     }
 
@@ -564,6 +570,7 @@ impl Source for DisneyCatalog {
         let n = self.profile_no(id);
         if self.profile_state().active.as_deref() == Some(id) {
             drop(pin);
+            self.set_profile_id(Some(id.to_string()));
             self.clear_profile_data();
             (self.log)(&format!("[disney] profile {n}: already current, no request"));
             return Ok(());
@@ -574,12 +581,12 @@ impl Source for DisneyCatalog {
         }
         match &r {
             Ok(()) => {
-                self.profile_state().active = Some(id.to_string());
+                self.set_profile_id(Some(id.to_string()));
                 (self.log)(&format!("[disney] profile {n}: switched"));
             }
             Err(ProfileError::WrongPin) => (self.log)(&format!("[disney] profile {n}: wrong PIN")),
             Err(e) => {
-                self.profile_state().active = None;
+                self.set_profile_id(None);
                 (self.log)(&format!("[disney] profile {n}: switch failed: {e}"));
             }
         }
@@ -1555,6 +1562,10 @@ mod tests {
         assert_eq!(t.cat.cache_dir(), None);
         t.cat.home(5, 5).unwrap();
         assert!(!base.exists(), "failed switch: nothing written");
+        t.cat.set_profile_id(Some(PRF[0].to_string()));
+        assert_eq!(t.cat.cache_dir(), Some(dir(PRF[0])));
+        t.cat.set_profile_id(None);
+        assert_eq!(t.cat.cache_dir(), None);
         assert_eq!(t.gql.left(), 0);
     }
 

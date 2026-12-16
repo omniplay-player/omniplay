@@ -2194,3 +2194,14 @@ triage 的判讀：`docs/triage/DEF-NF-WEB-ORDER.md` 第 7 節。qa 的觀察：
    - 記錄這筆在回應中的種類（`__typename` 或 `summary.type`），與表示能不能播放的欄位名稱。只記名稱與布林值，不記片名。
    - 點開這筆的詳細頁，記錄網頁版的反應。
 4. 觀察後確定是網頁版刻意過濾，而且 omniplay 能用同一個欄位判斷時，pm 再登錄缺陷。
+
+### lead 決定 115：觸控板手指離開的時間點（REQ-UX-069，2026-12-17）
+
+sa 的問題（`dccc0f0`）：觸控板能不能分出手指離開的時間點。
+
+1. **可以，在 Wayland 上。** 合成器在手指離開觸控板時送 `wl_pointer.axis_stop`。winit 0.30.13 把它轉成 `TouchPhase::Ended`（`platform_impl/linux/wayland/seat/pointer/mod.rs` 182 行）。egui-winit 0.38 把 phase 放進 egui 的 `Event::MouseWheel`（`on_mouse_wheel`）。omniplay 跑在 Wayland（含 `tools/headless.sh` 的 KWin），可以用。
+2. **限制：**
+   - 滑鼠滾輪不一定送 `Ended`（winit 的註解）。滾輪不做慣性，照 REQ-UX-068。
+   - 只有觸控板送的捲動有 `Started`、`Moved`、`Ended`。
+3. **備援：** 最後 1 個 `Moved` 之後 100 ms 內沒有 `Ended`，就當成手指已經離開。log 寫明是哪一種（`ended` 或 `timeout`）。
+4. **驗收：** headless 環境沒有真的觸控板。`NFVIEW_UI_SCRIPT` 加 1 個動作，送帶 phase 的捲動事件（`Point` 單位），用它驗收。實作時 designer 在 `docs/design/UX-FLICK-SCROLL.md` 寫事件序列。

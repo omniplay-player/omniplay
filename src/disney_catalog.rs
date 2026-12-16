@@ -349,9 +349,10 @@ impl DisneyCatalog {
     }
 
     /// The profile of the token (M5, #205): the catalog cache goes to its directory
-    /// (`cache_dir`). Called by `profiles` (`activeProfile.id`), by `switch_profile` after a
-    /// switch (also when already current), and with None after a failed switch, so no cache goes
-    /// to a wrong profile. A wrong PIN keeps it.
+    /// (`cache_dir`). Called by `switch_profile` after a switch (also when already current), and
+    /// with None after a failed switch, so no cache goes to a wrong profile. A wrong PIN keeps
+    /// it. `profiles` and the profile values lookup (`session`) set the same field in their own
+    /// lock, only when no switch came during their query.
     pub fn set_profile_id(&self, id: Option<String>) {
         self.profile_state().active = id;
     }
@@ -677,8 +678,15 @@ impl Source for DisneyCatalog {
         let switches = self.profile_state().switches;
         let v = self.token.account_query("EntitledGraphMeQuery", Q_PROFILES)?;
         let (list, active) = parse_profiles(&v)?;
-        self.profile_state().ids = list.iter().map(|p| p.id.clone()).collect();
-        self.set_profile_id(active.clone());
+        {
+            let mut st = self.profile_state();
+            st.ids = list.iter().map(|p| p.id.clone()).collect();
+            // As `session`: a switch during the query keeps its profile (`set_profile_id`), so
+            // the cache does not go back to the profile of this older answer (#205 review 2).
+            if st.switches == switches {
+                st.active.clone_from(&active);
+            }
+        }
         // The same response updates the `Session` (TD-DSN-KIDS decision 4: no other request).
         self.store_values(Some(&v), active.as_deref(), switches);
         Ok(list)
@@ -1775,6 +1783,49 @@ mod tests {
         assert!(!file(PRF[0]).exists());
         assert_eq!(t.gql.left(), 0);
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// #205 review 2: a switch while the profile list query waits. The older list answer (its
+    /// `activeProfile` is #1) does not take the cache profile back from the switch (#2).
+    #[test]
+    fn profile_list_during_switch_keeps_switched_profile() {
+        type Hold = Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>;
+        struct HoldToken(Hold);
+        impl AccessToken for HoldToken {
+            fn access_token(&self) -> Res<String> {
+                Ok(TOKEN.into())
+            }
+            fn account_query(&self, _op: &str, _query: &str) -> Res<Value> {
+                let hold = self.0.lock().unwrap().take();
+                if let Some((entered, release)) = hold {
+                    entered.send(()).unwrap();
+                    release.recv().unwrap();
+                }
+                Ok(serde_json::from_str(&fixture("profile_list.json")).unwrap())
+            }
+            fn switch_profile(&self, _id: &str, _pin: Option<Secret>) -> Result<(), ProfileError> {
+                Ok(())
+            }
+        }
+        let base = std::env::temp_dir().join(format!("omniplay-m5-dlist-{}", std::process::id()));
+        let dir = |id: &str| catalog::cache_dir(&base, crate::service::ServiceId::Disney, id);
+        let (entered_tx, entered) = std::sync::mpsc::channel();
+        let (release, release_rx) = std::sync::mpsc::channel();
+        let token = HoldToken(Mutex::new(Some((entered_tx, release_rx))));
+        let mut c = DisneyCatalog::with_parts(endpoints(), Session::default(), Box::new(token), Box::new(Fake { route: Box::new(fixtures), seen: Seen::default() }), Arc::new(|_| {}), Vec::new());
+        c.cache_base = Some(base.clone());
+        std::thread::scope(|s| {
+            let h = s.spawn(|| c.profiles());
+            entered.recv().unwrap();
+            assert_eq!(c.switch_profile(PRF[1], None), Ok(()));
+            assert_eq!(c.cache_dir(), Some(dir(PRF[1])));
+            release.send(()).unwrap();
+            assert_eq!(h.join().unwrap().unwrap().len(), 4);
+        });
+        assert_eq!(c.cache_dir(), Some(dir(PRF[1])), "the older list does not set #1");
+        // A list with no switch during it sets its active profile.
+        assert_eq!(c.profiles().unwrap().len(), 4);
+        assert_eq!(c.cache_dir(), Some(dir(PRF[0])));
     }
 
     /// REQ-PRF-016, 017, REQ-MSV-061: no PIN, profile id, profile name or token in log lines,

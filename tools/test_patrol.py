@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+"""Tests of tools/patrol.py (issue #212). Uses made-up `herdr agent list` rows; runs no herdr, gh
+or ps, and changes no file.
+
+  python3 -I tools/test_patrol.py"""
+import importlib.util
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+spec = importlib.util.spec_from_file_location("patrol", ROOT / "tools/patrol.py")
+patrol = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(patrol)  # main() runs only as a script
+
+ROLES = {"coordinator": "w1A:p2", "lead": "w1A:p8", "pm": "w1A:p9", "platform": "w1A:pC", "qa": "w1A:pD"}
+MAIN = "/home/u/Projects/netflix-linux-poc/netflix-linux-poc"
+WT = "/home/u/Projects/netflix-linux-poc/wt"
+
+
+def ag(pane, status="idle", name=None, cwd=MAIN, agent="claude", ws=None):
+    return {"pane_id": pane, "workspace_id": ws or pane.split(":")[0], "name": name, "agent_status": status,
+            "cwd": cwd, "foreground_cwd": cwd, "agent": agent}
+
+
+def run(agents, pending=("A-1",), roles=ROLES):
+    mine, lead, swe = patrol.classify(agents, roles)
+    found, _ = patrol.evaluate(mine, lead, swe, list(pending), roles)
+    return found, lead, swe
+
+
+def kinds(found):
+    return [f.split()[0] for f in found]
+
+
+class Lead(unittest.TestCase):
+    def test_nameless_idle_lead_gives_underused(self):
+        found, lead, _ = run([ag("w1A:p8", "idle", agent="codex"), ag("w1A:pC", "working")])
+        self.assertEqual(lead["pane_id"], "w1A:p8")
+        self.assertEqual(kinds(found), ["UNDERUSED"])
+        self.assertIn("swe 0/2", found[0])
+
+    def test_nameless_done_lead_gives_stall_when_nobody_works(self):
+        found, _, _ = run([ag("w1A:p8", "done"), ag("w1A:p9", "done")])
+        self.assertEqual(kinds(found), ["UNDERUSED", "STALL"])
+
+    def test_working_lead_no_report(self):
+        found, _, _ = run([ag("w1A:p8", "working")])
+        self.assertEqual(found, [])
+
+    def test_rows_without_name_key(self):
+        # herdr leaves the "name" key out for unnamed agents.
+        rows = [ag("w1A:p8", "idle"), ag("w1A:pAM", "working", cwd=f"{WT}/P2-swe-115/netflix-linux-poc")]
+        for r in rows:
+            del r["name"]
+        found, lead, swe = run(rows)
+        self.assertEqual(lead["pane_id"], "w1A:p8")
+        self.assertEqual(len(swe), 1)
+        self.assertEqual(kinds(found), ["UNDERUSED"])
+
+    def test_name_does_not_decide_the_lead(self):
+        # A pane named nf-lead outside the roles.json pane is not the lead.
+        found, lead, _ = run([ag("w1A:p8", "working"), ag("w1A:pX", "idle", name="nf-lead")])
+        self.assertEqual(lead["pane_id"], "w1A:p8")
+        self.assertEqual(found, [])
+
+    def test_lead_missing(self):
+        found, lead, _ = run([ag("w1A:pC", "working")])
+        self.assertIsNone(lead)
+        self.assertEqual(kinds(found), ["NO-LEAD"])
+        self.assertIn("w1A:p8", found[0])
+
+    def test_lead_pane_with_plain_shell_is_missing(self):
+        found, lead, _ = run([ag("w1A:p8", "idle", agent=None)])
+        self.assertIsNone(lead)
+        self.assertEqual(kinds(found), ["NO-LEAD"])
+
+    def test_lead_in_another_workspace(self):
+        # Same pane id in another workspace does not count; a roles pane outside w1A is reported.
+        found, lead, _ = run([ag("w7:p8", "idle", ws="w7")])
+        self.assertIsNone(lead)
+        found, lead, _ = run([ag("w7:p8", "idle")], roles=dict(ROLES, lead="w7:p8"))
+        self.assertIsNone(lead)
+        self.assertIn("not in workspace w1A", found[0])
+
+    def test_no_pending_no_report(self):
+        found, _, _ = run([ag("w1A:p8", "idle")], pending=())
+        self.assertEqual(found, [])
+
+
+class Swe(unittest.TestCase):
+    def test_by_name_and_by_worktree(self):
+        agents = [ag("w1A:p8", "idle"),
+                  ag("w1A:pAP", "working", name="swe-117", cwd=f"{WT}/M5-swe-117/netflix-linux-poc"),
+                  ag("w1A:pAM", "working", cwd=f"{WT}/DEF-DSN-MULTIMAP-swe-119/netflix-linux-poc")]
+        found, _, swe = run(agents)
+        self.assertEqual(sorted(a["pane_id"] for a in swe), ["w1A:pAM", "w1A:pAP"])
+        self.assertEqual(found, [])  # 2 of 2 slots used
+
+    def test_nf_prefix_name(self):
+        _, _, swe = run([ag("w1A:p8"), ag("w1A:pQ", name="nf-swe-12")])
+        self.assertEqual(len(swe), 1)
+
+    def test_waiting_for_review_holds_a_slot(self):
+        agents = [ag("w1A:p8", "idle"),
+                  ag("w1A:pAP", "idle", name="swe-117"),
+                  ag("w1A:pAM", "done", cwd=f"{WT}/P2-swe-115/netflix-linux-poc")]
+        found, _, swe = run(agents)
+        self.assertEqual(len(swe), 2)
+        self.assertNotIn("UNDERUSED", kinds(found))
+
+    def test_one_per_pane(self):
+        row = ag("w1A:pAP", "working", name="swe-117", cwd=f"{WT}/M5-swe-117/netflix-linux-poc")
+        found, _, swe = run([ag("w1A:p8", "idle"), row, dict(row)])
+        self.assertEqual(len(swe), 1)
+        self.assertIn("swe 1/2", found[0])
+
+    def test_plain_shell_in_worktree_not_counted(self):
+        found, _, swe = run([ag("w1A:p8", "idle"), ag("w1A:pS", "idle", agent=None, cwd=f"{WT}/M5-swe-117/netflix-linux-poc")])
+        self.assertEqual(swe, [])
+        self.assertIn("swe 0/2", found[0])
+
+    def test_other_workspace_not_counted(self):
+        found, _, swe = run([ag("w1A:p8", "idle"), ag("w7:p2D", "working", name="swe-3", ws="w7"),
+                             ag("w7:p2E", "working", cwd=f"{WT}/X-swe-9/netflix-linux-poc", ws="w7")])
+        self.assertEqual(swe, [])
+        self.assertIn("swe 0/2", found[0])
+
+    def test_not_swe(self):
+        for a in (ag("w1A:pR", name="nf-review"), ag("w1A:pR", cwd=f"{WT}/platform-merge/netflix-linux-poc"),
+                  ag("w1A:pR", name="answer-1"), ag("w1A:pR", cwd=f"{WT}/swe-notes")):
+            self.assertFalse(patrol.is_swe(a), a)
+
+    def test_lead_pane_never_counts_as_swe(self):
+        _, _, swe = run([ag("w1A:p8", "idle", cwd=f"{WT}/M5-swe-117/netflix-linux-poc")])
+        self.assertEqual(swe, [])
+
+
+class Cap(unittest.TestCase):
+    def test_cap_is_two(self):
+        self.assertEqual(patrol.CAP, 2)
+
+    def test_urgent_adds_no_slot(self):
+        # evaluate() has no flags input: agent:urgent cannot change the cap.
+        agents = [ag("w1A:p8", "idle"), ag("w1A:pAP", "idle", name="swe-117"), ag("w1A:pAQ", "idle", name="swe-118")]
+        found, _, _ = run(agents)
+        self.assertNotIn("UNDERUSED", kinds(found))
+
+    def test_one_swe_is_underused(self):
+        found, _, _ = run([ag("w1A:p8", "done"), ag("w1A:pAP", "working", name="swe-117")])
+        self.assertEqual(kinds(found), ["UNDERUSED"])
+        self.assertIn("swe 1/2", found[0])
+
+
+class Kept(unittest.TestCase):
+    def test_blocked_uses_role_name_when_name_is_null(self):
+        found, _, _ = run([ag("w1A:p8", "working"), ag("w1A:p9", "blocked"),
+                           ag("w1A:pAM", "blocked", cwd=f"{WT}/P2-swe-115/netflix-linux-poc")])
+        self.assertEqual(found, ["BLOCKED w1A:p9 pm", "BLOCKED w1A:pAM swe"])
+
+    def test_blocked_named(self):
+        found, _, _ = run([ag("w1A:p8", "working"), ag("w1A:pD", "blocked", name="nf-qa")])
+        self.assertEqual(found, ["BLOCKED w1A:pD nf-qa"])
+
+
+if __name__ == "__main__":
+    unittest.main()

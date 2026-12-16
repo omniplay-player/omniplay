@@ -433,3 +433,52 @@ header 的值和 omniplay 可以用的來源：
 ```
 cargo test --release --lib catalog_gql
 ```
+
+## 11. 補記 O5 的判讀（2026-12-17）
+
+來源：`docs/qa/DEF-NF-WEB-ORDER-obs.md` 的「O5」。
+
+### 11.1 10.4 節的 header 值
+
+10.3 節第 1 到 4 項都有了。10.4 節的交接單可以派工，header 的值如下：
+
+| header | 值 |
+|---|---|
+| `x-netflix.request.client.context` | `{"appstate":"foreground"}` |
+| `x-netflix.request.id` | 每個請求新產生，32 個小寫 16 進位字元 |
+| `x-netflix.request.toplevel.uuid` | 每次搜尋新產生，小寫 UUID |
+| `x-netflix.request.originating.url` | `https://www.netflix.com/search?q=<詞>`，搜尋詞用網址編碼 |
+| `x-netflix.context.operation-name` | `SearchPageQueryResults` |
+| `x-netflix.request.attempt` | `1`。重試時照網頁版加 1 **[不確定]** |
+| `x-netflix.context.locales` | `Site::locale` |
+| `x-netflix.context.ui-flavor` | `akira` |
+| `x-netflix.context.hawkins-version` | `6.2.0` |
+| `x-netflix.context.app-version` | `Site::ui_version` **[不確定]** |
+| `accept-language` | `en-US,en;q=0.9`（lead 決定，11.2 節） |
+
+### 11.2 `accept-language`
+
+- `--lang=zh-TW` 沒有生效，所以 10.3 節第 5 項不能判斷。lead 決定不重做。
+- lead 決定：Redo 送 O4 觀察到的值 `en-US,en;q=0.9`，和驗收用的網頁測試瀏覽器相同。
+- 這是 Chrome 預設語言的值，不宣告不同的裝置（決定 56）。
+
+### 11.3 網頁版自己的順序也會變
+
+- 「love」第 4、5 個：O4 第 1 次是 `81697769`、`80999068`。O4 第 3 次相反。O5 的 A、B 又和 O4 第 1 次相同。這 4 次都在 10 分鐘內，請求的值也相同。
+- 「愛情」第 6、7 個：O5 的 A、B 對調，`accept-language` 相同。
+- 結論：網頁版同一個請求，前 5 個的集合穩定，但順序在幾分鐘內會有相鄰 2 個對調。所以「同一分鐘前 5 個順序相同」的驗收，即使 omniplay 的請求完全相同，也可能因為服務的變動而失敗。
+
+### 11.4 10.4 節的更新
+
+10.4 節照下面的修改派工。
+
+**Steps 第 1 步：** header 的值照 11.1 節的表。
+
+**Acceptance Criteria 第 2、3 項：** 改照 REQ-MSV-010（`docs/requirements/multi-service.md` 109 行，eb6f65c）：
+
+2. qa 帳號實測，omniplay 自己穩定：「愛情」「love」各搜尋 3 輪，前 5 個 `videoId` 相同，順序也相同。
+3. qa 帳號實測，和網頁版比對：同一分鐘內在網頁版搜尋同一個詞。用回應的 `videoId` 比對前 5 個，至少 4 個相同，不比順序。順序是否相同照實記錄，不影響判定。
+
+第 4 項（交 pm 改驗收）刪除，因為 REQ-MSV-010 已經改好。11.3 節是不比順序的另一個證據。
+
+**Acceptance Criteria 第 1 項加：** `accept-language` 的值等於 `en-US,en;q=0.9`。`x-netflix.request.id` 是 32 個小寫 16 進位字元，2 個請求不同。`x-netflix.request.originating.url` 的搜尋詞有網址編碼。

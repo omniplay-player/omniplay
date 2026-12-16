@@ -1,0 +1,69 @@
+# qa 報告：DEF-NF-WEB-ORDER-SEARCH（帳號驗收 5）
+
+- **Issue／PR：** issue #280，PR #285（合併 commit `6636518`）
+- **版本：** platform 合併時 build 的執行檔（`../wt/platform-merge`，`src`、`Cargo.toml`、`Cargo.lock` 和 `6636518` 相同），複製到 qa 的 scratchpad。sha256 開頭 `b6f9635bd78f09cf`，30775320 bytes（和 platform 的新執行檔大小相同）。
+- **日期：** 2026-12-17 05:23～05:28
+- **判定：** **FAIL**。2 個詞的前 5 筆都和網頁版不同。
+
+## 測試條件
+
+- 網頁版：lead 開的 Netflix 測試瀏覽器（CDP 9336，無頭）。在設定檔選擇畫面選第 2 個設定檔（和 omniplay 相同，`remembered #2`）。5 個設定檔，沒有 PIN。
+- 網頁版搜尋：點搜尋鈕，在 `navigation+actions+search+input` 逐字輸入（O2 的方法）。讀畫面上前 5 張卡片的名稱。
+- omniplay：`omniplay catalog search <詞>`，經主 tree 的 `tools/headless.sh`。和網頁版同一個詞的搜尋同時開始。
+- 2 個詞（O2 的詞）：「愛情」、「love」。各做 3 輪，每輪網頁版與 omniplay 各 1 次。
+- 只開搜尋。非預期進入播放頁：0 次。沒有播放，沒有租約。
+- 網頁版的請求：每輪都是 `SearchPageQueryResults`，persisted query version 102，同一次搜尋內 `session.id` 相同。輸出寫檔前的自我掃描 0 個命中。
+
+## 結果：「愛情」
+
+| 序 | 網頁版（第 1、3 輪相同） | omniplay 第 1 輪（05:24:33） | omniplay 第 2 輪（05:25:55） | omniplay 第 3 輪（05:26:49） |
+|---|---|---|---|---|
+| 1 | 愛情怎麼翻譯？ | 秒殺愛情 | 愛情怎麼翻譯？ | 秒殺愛情 |
+| 2 | 愛情發芽中 | 愛情發芽中 | 愛情沒有神話 | 愛情發芽中 |
+| 3 | 秒殺愛情 | 愚者之夜 | 熾夏 | 愚者之夜 |
+| 4 | 夢響年代 | 愛情怎麼翻譯？ | 愛情而已 | 愛情怎麼翻譯？ |
+| 5 | 愛情的溫度 | 上流愛情 | 愛情設計 | 上流愛情 |
+
+- 網頁版第 1、3 輪的前 5 筆相同，順序相同。第 2 輪網頁版的讀取失敗（見下方）。
+- omniplay 和網頁版共同的片：第 1、3 輪 3 筆（愛情怎麼翻譯？、愛情發芽中、秒殺愛情），順序不同。第 2 輪 1 筆（愛情怎麼翻譯？）。
+- 改前（O2，v0.4.0-rc.1）是 4 筆共同。
+- omniplay 3 輪的結果不一樣：第 1、3 輪相同，第 2 輪不同。O2 時 omniplay 2 次的結果相同。
+- omniplay 每輪都是 47 筆。
+
+## 結果：「love」
+
+| 序 | 網頁版（2 輪相同） | omniplay（3 輪相同） |
+|---|---|---|
+| 1 | Love | 愛（`80026506`） |
+| 2 | Love, Death & Robots | 裂愛關係（`81365135`，電影） |
+| 3 | Can This Love Be Translated? | 愛情的溫度（`80999068`） |
+| 4 | Temperature of Love | First Love 初戀（`81137509`） |
+| 5 | Love Next Door | 媽媽朋友的兒子（`81739044`） |
+
+- 網頁版的「love」結果顯示英文片名，omniplay 顯示中文片名。網頁版的卡片沒有片子 id，所以只能用片名對照。
+- 對照：
+  - Can This Love Be Translated? 是「愛情怎麼翻譯？」（O2 時 2 邊都有）。這部不在 omniplay 的前 5 筆。
+  - Temperature of Love 是「愛情的溫度」：網頁版第 4，omniplay 第 3。
+  - Love 是「愛」、Love Next Door 是「媽媽朋友的兒子」 **[不確定]**（只依片名的意思）。
+  - Love, Death & Robots 不在 omniplay 的前 5 筆。裂愛關係、First Love 初戀不在網頁版的前 5 筆。
+- 共同的片最多 3 筆，順序不同。
+- omniplay 每輪都是 47 筆。
+
+## 判定
+
+- 驗收 5（`docs/triage/DEF-NF-WEB-ORDER.md` 第 7.4 節：前 5 筆相同，順序也相同）：2 個詞都不符合。**FAIL**。
+- 第 5.2 節的舊條件也不符合：共同數量要 ≥ 網頁版 2 次相同數量（5 筆）。
+
+## 其他觀察
+
+- omniplay 沒有印出略過種類的 log 行（第 8.2 節第 4 項）。每輪都是 47 筆，網頁版 O3 的片子 section 是 48 個 **[不確定]**（omniplay 是否略過 1 個，log 看不出來）。
+- 網頁版第 2 輪：讀取片子 id 的腳本有語法錯誤，前 5 筆沒有讀到。修正後做第 3 輪。第 2 輪 omniplay 的結果照實列出。
+
+## 沒有驗證的項目
+
+- 驗收 1～4（單元測試、clippy、regress）：以 platform 的結果為準（`docs/test-reports/DEF-NF-WEB-ORDER-SEARCH.md`：lib 725 passed，`summary pass=16 diff=0`）。
+- omniplay 送出的請求本文：qa 沒有讀 omniplay 的請求內容。
+
+## 原始資料
+
+- qa scratchpad 的 `srch/run.sh`、`srch/*a5.json`、`srch/*zh.txt`、`srch/*en.txt`、`uxobs/web_a5.mjs`（本機，沒有 commit）。設定檔名稱只在 scratchpad 的 `srch/gate.json`。

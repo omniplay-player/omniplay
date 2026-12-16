@@ -482,3 +482,12 @@ cargo test --release --lib catalog_gql
 第 4 項（交 pm 改驗收）刪除，因為 REQ-MSV-010 已經改好。11.3 節是不比順序的另一個證據。
 
 **Acceptance Criteria 第 1 項加：** `accept-language` 的值等於 `en-US,en;q=0.9`。`x-netflix.request.id` 是 32 個小寫 16 進位字元，2 個請求不同。`x-netflix.request.originating.url` 的搜尋詞有網址編碼。
+
+### 11.5 O5 第 5 項重做的判讀
+
+來源：`docs/qa/DEF-NF-WEB-ORDER-obs.md` 的「5 重做」（qa bb1cfc9）。
+
+- `accept-language` 改成 `zh-TW` 在前後，2 個詞的前 10 個 `videoId` 都不變。所以 `accept-language` 不影響順序。
+- 11.2 節 lead 的決定不用改。Redo 照樣送 `en-US,en;q=0.9`。
+- 重做那次的 `app-version` 是另一個值（`vc25d258c`），結果仍然相同。這再次證實 `app-version` 不影響順序。
+- 剩下可能影響順序的 header 是 `x-netflix.context.locales` 與 `x-netflix.request.client.context`。10.4 節照 11.1 節的表送出，不用再觀察。

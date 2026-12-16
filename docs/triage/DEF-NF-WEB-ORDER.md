@@ -364,3 +364,72 @@ lead 交接單 `wt/lead-build/triage-nfsearch-a5.md`。來源：`docs/qa/DEF-NF-
 
 - 修正後如果 omniplay 自己穩定，但仍和網頁版不同：網頁版自己 2 小時內也會變（9.5 節），而且服務可能依 `session.id` 分組。這時建議驗收改成「前 5 筆的集合至少 4 筆相同，omniplay 3 輪相同」，不比順序。
 - 修正前就改驗收也可以，但 omniplay 自己不穩定（9.4 節）仍要修，因為同一個使用者每次搜尋結果不同。
+
+## 10. 觀察 O4 的判讀（2026-12-17）
+
+來源：`docs/qa/DEF-NF-WEB-ORDER-obs.md` 的「O4」（qa 8b99823）。
+
+### 10.1 結論
+
+- **`session.id` 不是原因。** 網頁版關閉瀏覽器後 `session.id` 不同，但回應的前 10 個相同（O4 第 5 項）。所以 9.4 節的推測不成立，9.9 節第 1 步（保存 `session.id`）取消。
+- `session.id` 存在 `sessionStorage`，每個分頁 1 個。omniplay 每個程序 1 個，相當於網頁版每個分頁 1 個，已經相同，不用改。
+- **剩下的差異只有 header。** 網頁版送 `x-netflix.context.locales: zh-TW` 等 header，omniplay 沒有送。omniplay 另外送 6 個網頁版搜尋請求沒有的 header（O4 第 1 項）。這是最可能的原因。**[不確定]** 要用修正後的實測確認。
+- 可以派修正（10.4 節）。開始前要再記 3 個值（10.3 節）。
+
+### 10.2 判讀
+
+- 「愛情」差最多：網頁版前 5 個中，omniplay 只有 3 個。「love」前 2 個相同。搜尋詞是中文時差異較大，和 `locales` 有關的推測相符。**[不確定]**
+- 網頁版「love」畫面沒有顯示回應第 2 個（`81365135`）。原因不確定。所以比對用網頁版的**回應**順序（`videoId`），不用畫面。omniplay 是否也要隱藏它，等修正後再看。
+- 網頁版的 `app-version` 在 2 個值之間變動，回應卻相同。所以這個值不影響結果。
+- `accept-language` 是網頁測試瀏覽器的值（`en-US`），不是 Netflix 設定檔的值。網頁版「love」顯示英文片名，可能和它有關。這只影響顯示的片名，比對用 `videoId` 就不受影響。
+
+header 的值和 omniplay 可以用的來源：
+
+| header | 網頁版的值 | omniplay 的來源 |
+|---|---|---|
+| `x-netflix.context.locales` | `zh-TW` | `Site::locale`（`/browse` 的 `geo.data.preferredLocale.id`，`src/msl.rs` 202 行） |
+| `x-netflix.context.ui-flavor` | `akira` | 常數（omniplay 的 MSL 網址已經用 `clienttype=akira`） |
+| `x-netflix.context.app-version` | `v9073379c` 等 | `Site::ui_version`。**[不確定]** 是否同一個值，swe 看 `/browse` 的假資料確認格式 |
+| `x-netflix.context.hawkins-version` | `6.2.0` | 常數（2026-12-17 的網頁版） |
+| `x-netflix.context.operation-name` | 沒有記值 | `SearchPageQueryResults` |
+| `x-netflix.request.client.context` | JSON，只有 `appstate` | 值要補記（10.3 節） |
+| `x-netflix.request.attempt` | 沒有記值 | `1`，重試時加 1 |
+| `x-netflix.request.id`、`.toplevel.uuid` | 沒有記值 | 格式要補記（10.3 節） |
+| `x-netflix.request.originating.url` | 沒有記值 | 形狀要補記（10.3 節） |
+| `accept-language` | 瀏覽器的值 | 從 `Site::locale` 產生，例如 `zh-TW,zh;q=0.9`。**[不確定]** |
+
+### 10.3 補記（qa，只開網頁版的搜尋，幾分鐘）
+
+這些是網頁 App 的常數或格式，不是帳號資料。
+
+1. `x-netflix.request.client.context` 的 `appstate` 的值。
+2. `x-netflix.request.id` 與 `x-netflix.request.toplevel.uuid`：長度、字元種類（例如 32 個 16 進位字元、UUID）。不記值。
+3. `x-netflix.request.originating.url`：把搜尋詞換成 `<詞>` 後的網址。
+4. `x-netflix.context.operation-name` 與 `x-netflix.request.attempt` 的值。
+5. 第 2 次記錄 O4 第 3 項時，把網頁測試瀏覽器的語言設成 `zh-TW`（例如 Chrome 的 `--lang=zh-TW`）。記錄「愛情」「love」回應前 10 個 `videoId` 是否和 O4 相同。用來判斷 `accept-language` 會不會影響順序。
+
+### 10.4 修正交接單：DEF-NF-WEB-ORDER-SEARCH Redo（取代 9.9 節）
+
+**Scope:** `src/catalog_gql.rs`（`headers` 與測試）。
+
+**Steps:**
+
+1. `catalog_gql::headers` 改成網頁版搜尋請求的 header（O4 第 1 項的 `requestWillBeSent` 19 個，加 `accept-language`、`origin`、`cookie`）。值照 10.2 節的表與 10.3 節的補記。
+2. 移除網頁版沒有的 header：`x-netflix.nq.stack`、`x-netflix.request.client.user.guid`、`X-Netflix.browserVersion`、`X-Netflix.osName`、`X-Netflix.osVersion`、`X-Netflix.uiVersion`。設定檔由 cookie 決定（`src/catalog.rs` 1196 行的註解：GraphQL 用 `NETFLIXID` cookie，跟著 session 的設定檔）。
+3. `sec-ch-ua*` 與 `sec-fetch-*`：照 omniplay 其他網頁請求的做法。沒有時不加，不另外宣告裝置資訊（決定 56）。
+4. `session.id` 不改（每個程序 1 個）。
+5. `SEARCH_MAX` 改成 48。選做。
+6. 更新 `docs/catalog/api.md` 2.5 節的 header 清單。
+
+**Acceptance Criteria:**
+
+1. `cargo test`：header 名稱等於 O4 第 1 項（瀏覽器自動加的 `:authority` 等、`sec-*`、`content-length`、`accept-encoding`、`priority` 除外）。沒有 step 2 的 6 個 header。log 沒有 header 的值。
+2. qa 帳號實測：「愛情」「love」各 3 輪，omniplay 3 輪的前 5 個 `videoId` 相同。
+3. qa 帳號實測：和網頁版同一分鐘的**回應**前 5 個 `videoId` 相同，順序相同。網頁測試瀏覽器的語言照 10.3 節第 5 項的結果設定。
+4. 第 3 項不符、第 2 項符合時：交 pm 依 9.10 節改驗收。
+
+**一行試播：**
+
+```
+cargo test --release --lib catalog_gql
+```

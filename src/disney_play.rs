@@ -21,7 +21,9 @@
 //!   reports end (`Progress::finish`), `license released` goes to the log, and the engine
 //!   destroys the CDM right after `release` (the CDM session ends with it).
 //! - Progress (REQ-DSN-016, research 6.2, [不確定] T10): start, pause, resume, every 30 s while
-//!   playing, and end, all with the playback session id of the `mediaPayload` request.
+//!   playing, and end, all with the playback session id of the `mediaPayload` request. The
+//!   `send` URL's `{condition}` is `fresh`. A failed report is a log line only: the playback
+//!   goes on, the player and the screen get no error (lead decision 93).
 //! - Errors (REQ-DSN-014, research 7): `PlayError`, Chinese messages without the service name
 //!   (the login hint names the login command only). `NFVIEW_FAKE_LICENSE_ERR=disney:<kind>`
 //!   injects one (`fake_license_error`).
@@ -74,6 +76,14 @@ pub const EV_HEARTBEAT: &str = "playbackHeartbeat";
 pub const EV_END: &str = "playbackEnded";
 /// A progress event every this long while playing (research 6.2: 30 s).
 pub const HEARTBEAT: Duration = Duration::from_secs(30);
+/// `{condition}` of the progress `send` URL: the web client's value for the current token
+/// (triage DEF-DSN-PROGRESS 3.2, lead decision 93).
+pub const TOKEN_STATE: &str = "fresh";
+/// Failed progress events of one kind with one cause: the first this many are all logged
+/// (lead decision 93).
+pub const PROGRESS_LOG_FIRST: u32 = 3;
+/// After `PROGRESS_LOG_FIRST`: one line for every this many failures (the 10th, 20th, ...).
+pub const PROGRESS_LOG_EVERY: u32 = 10;
 /// `wait_sent` waits at most this long for the last events.
 pub const FINISH_WAIT: Duration = Duration::from_secs(3);
 /// Largest answer read.
@@ -169,13 +179,46 @@ pub fn classify(status: u16, body: &[u8]) -> Option<PlayError> {
 /// The error for the user of an answer that is not a success; the detail (request name,
 /// status, error code) goes to stderr.
 fn answer_error(op: &str, status: u16, body: &[u8]) -> anyhow::Error {
-    let code = error_code(body).unwrap_or_else(|| "-".into());
-    let code: String = code.chars().take(60).collect();
+    let code = short_code(body);
     eprintln!("[disney] {op}: HTTP {status}, error code {code}");
     match classify(status, body) {
         Some(e) => e.into(),
         None => anyhow!("無法開始播放（{op}：HTTP {status}），已停止播放。請稍後再重新播放。"),
     }
+}
+
+/// The service error code of an answer for the log (at most 60 characters), "-" when none.
+fn short_code(body: &[u8]) -> String {
+    error_code(body).unwrap_or_else(|| "-".into()).chars().take(60).collect()
+}
+
+/// Why a progress event was not sent (`Account::send_event`). `Display` is for the log only:
+/// no URL, no token, no message for the user (lead decision 93).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProgressFailure {
+    /// The service answered with this status (not 200) and error code ("-" when none).
+    Http { status: u16, code: String },
+    /// No answer: the network error kind.
+    Net(String),
+    /// Not sent: no endpoint, or no usable login data.
+    NotSent(&'static str),
+}
+
+impl fmt::Display for ProgressFailure {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            ProgressFailure::Http { status, .. } => write!(f, "HTTP {status}"),
+            ProgressFailure::Net(kind) => write!(f, "network error: {kind}"),
+            ProgressFailure::NotSent(why) => f.write_str(why),
+        }
+    }
+}
+
+impl std::error::Error for ProgressFailure {}
+
+/// The progress `send` URL: `{condition}` replaced with `TOKEN_STATE`; no other change.
+pub fn progress_url(href: &str) -> String {
+    href.replace("{condition}", TOKEN_STATE)
 }
 
 /// Environment variable: progress events of the test content in `browse --fake` (`disney_open`)
@@ -464,21 +507,29 @@ impl Account {
     /// (`disney_auth::debug_error_line`).
     fn call(&self, op: &str, method: &'static str, ep: &Endpoint, url: String, accept: &str, body: Option<(&str, Vec<u8>)>) -> Result<Vec<u8>> {
         let token = self.access()?;
-        let content_type = body.as_ref().map(|(c, _)| *c);
-        let headers = disney_auth::request_headers(Some(&self.web), token.expose(), accept, content_type, disney_auth::YP_SERVICE_ID_HOME, &ep.headers);
-        let req = Request { method, url, headers, body: body.map(|(_, b)| b) };
-        let (status, answer) = self.net.send(&req).map_err(|e| {
+        let (status, answer) = self.send_with(&token, op, method, ep, url, accept, body).map_err(|e| {
             eprintln!("[disney] {op}: {e:#}");
             anyhow::Error::from(PlayError::Unavailable)
         })?;
-        if std::env::var(disney_auth::DEBUG_ENV).is_ok_and(|v| v == "1") {
-            let v: Option<Value> = serde_json::from_slice(&answer).ok();
-            eprintln!("{}", disney_auth::debug_error_line(op, status, v.as_ref()));
-        }
         if status != 200 {
             return Err(answer_error(op, status, &answer));
         }
         Ok(answer)
+    }
+
+    /// The request of `call` with `token`: the status and body of any answer; `Err` is a
+    /// network error only (not logged here).
+    #[allow(clippy::too_many_arguments)]
+    fn send_with(&self, token: &Secret, op: &str, method: &'static str, ep: &Endpoint, url: String, accept: &str, body: Option<(&str, Vec<u8>)>) -> Result<(u16, Vec<u8>)> {
+        let content_type = body.as_ref().map(|(c, _)| *c);
+        let headers = disney_auth::request_headers(Some(&self.web), token.expose(), accept, content_type, disney_auth::YP_SERVICE_ID_HOME, &ep.headers);
+        let req = Request { method, url, headers, body: body.map(|(_, b)| b) };
+        let (status, answer) = self.net.send(&req)?;
+        if std::env::var(disney_auth::DEBUG_ENV).is_ok_and(|v| v == "1") {
+            let v: Option<Value> = serde_json::from_slice(&answer).ok();
+            eprintln!("{}", disney_auth::debug_error_line(op, status, v.as_ref()));
+        }
+        Ok((status, answer))
     }
 
     /// True when the account has the no-ads entitlement (REQ-DSN-015). Entitlements not found
@@ -606,10 +657,26 @@ impl Account {
         self.call("license", "POST", &self.play.license, self.play.license.href.clone(), "application/octet-stream", Some(("application/octet-stream", msg.to_vec())))
     }
 
-    /// POST one progress event. No progress endpoint in the configuration: not sent.
+    /// POST one progress event to the `send` URL (`progress_url`). Any failure is a
+    /// `ProgressFailure`, not a playback error: it does not go through `answer_error` and the
+    /// playback goes on (lead decision 93). No progress endpoint in the configuration: not sent.
     pub fn send_event(&self, body: &Value) -> Result<()> {
-        let Some(ep) = &self.play.progress else { bail!("no progress endpoint in the SDK config") };
-        self.call("progress", "POST", ep, ep.href.clone(), "application/json", Some(("application/json", body.to_string().into_bytes()))).map(|_| ())
+        let Some(ep) = &self.play.progress else { return Err(ProgressFailure::NotSent("no progress endpoint in the SDK config").into()) };
+        let token = self.access().map_err(|e| {
+            ProgressFailure::NotSent(match e.downcast_ref::<PlayError>() {
+                Some(PlayError::Auth) => "login expired",
+                Some(PlayError::Unavailable) => "token refresh failed",
+                _ => "login data not usable",
+            })
+        })?;
+        let url = progress_url(&ep.href);
+        let (status, answer) = self
+            .send_with(&token, "progress", "POST", ep, url, "application/json", Some(("application/json", body.to_string().into_bytes())))
+            .map_err(|e| ProgressFailure::Net(crate::seek_index::redact_queries(&format!("{e:#}"))))?;
+        if status != 200 {
+            return Err(ProgressFailure::Http { status, code: short_code(&answer) }.into());
+        }
+        Ok(())
     }
 }
 
@@ -647,6 +714,45 @@ pub fn event_body(kind: &str, session_id: &str, content_id: &str, position_ms: u
 /// Sends one progress event body.
 pub type EventSender = Arc<dyn Fn(&Value) -> Result<()> + Send + Sync>;
 
+/// The log lines of the progress results of one playback. Repeats of one failure (same event
+/// kind, same cause) are thinned out: the first `PROGRESS_LOG_FIRST` are all logged, then one
+/// line every `PROGRESS_LOG_EVERY`, with the count. A sent event starts the counts again
+/// (lead decision 93).
+#[derive(Default)]
+struct ProgressLog {
+    fails: std::collections::HashMap<(String, String), u32>,
+}
+
+impl ProgressLog {
+    fn lines(&mut self, kind: &str, result: &Result<()>) -> Vec<String> {
+        let e = match result {
+            Ok(()) => {
+                self.fails.clear();
+                return vec![format!("[disney] progress {kind} sent")];
+            }
+            Err(e) => e,
+        };
+        let failure = e.downcast_ref::<ProgressFailure>();
+        let cause = match failure {
+            Some(f) => f.to_string(),
+            None => crate::seek_index::redact_queries(&format!("{e:#}")),
+        };
+        let n = self.fails.entry((kind.to_string(), cause.clone())).or_insert(0);
+        *n = n.saturating_add(1);
+        let n = *n;
+        if n > PROGRESS_LOG_FIRST && !n.is_multiple_of(PROGRESS_LOG_EVERY) {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        if let Some(ProgressFailure::Http { status, code }) = failure {
+            out.push(format!("[disney] progress: HTTP {status}, error code {code}"));
+        }
+        let count = if n > PROGRESS_LOG_FIRST { format!(" ({n} failures since the last sent event)") } else { String::new() };
+        out.push(format!("[disney] progress {kind} not sent ({cause}); playback continues{count}"));
+        out
+    }
+}
+
 #[derive(Default)]
 struct ProgressState {
     started: bool,
@@ -674,11 +780,11 @@ impl Progress {
         let (tx, rx) = mpsc::channel::<Value>();
         let (done_tx, done_rx) = mpsc::channel();
         let spawned = std::thread::Builder::new().name("disney-progress".into()).spawn(move || {
+            let mut log = ProgressLog::default();
             for body in rx {
                 let kind = body.pointer("/events/0/eventType").and_then(Value::as_str).unwrap_or("?").to_string();
-                match send(&body) {
-                    Ok(()) => eprintln!("[disney] progress {kind} sent"),
-                    Err(e) => eprintln!("[disney] progress {kind} not sent: {}", crate::seek_index::redact_queries(&format!("{e:#}"))),
+                for line in log.lines(&kind, &send(&body)) {
+                    eprintln!("{line}");
                 }
             }
             let _ = done_tx.send(());
@@ -1261,6 +1367,159 @@ mod tests {
         let pos: Vec<u64> = events.iter().map(|e| e["events"][0]["playheadPositionMs"].as_u64().unwrap()).collect();
         assert_eq!(pos, [0, 12000, 12000, 42000, 42000]);
         assert_no_token(&seen, &[]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// An account whose progress `send` URL is `href`.
+    fn account_progress(net: Arc<Fake>, dir: &Path, href: &str) -> Arc<Account> {
+        let path = dir.join("login.json");
+        disney_auth::save_tokens(&path, &Tokens { access: Secret::new(ACCESS), refresh: Secret::new(REFRESH), expires_at: NOW + 3600 }).unwrap();
+        let mut cfg: Value = serde_json::from_slice(&fixture!("play_sdk_config.json")).unwrap();
+        cfg["services"]["httpEnvelope"]["client"]["endpoints"]["send"] = json!({"href": href, "method": "POST", "templated": true});
+        let web = WebClient { client_id: "fake-client".into(), app_version: "1.0.0".into(), api_key: Secret::new(API_KEY) };
+        let net: Arc<dyn Net> = net;
+        Arc::new(Account::from_parts(net, web, disney_auth::parse_endpoints(&cfg).unwrap(), PlayEndpoints::from_config(&cfg).unwrap(), &path, || NOW))
+    }
+
+    /// The `not sent` lines of `lines`.
+    fn not_sent(lines: &[String]) -> usize {
+        lines.iter().filter(|l| l.contains(" not sent (")).count()
+    }
+
+    /// REQ-MSV-061: no log line has a token or a signed URL part.
+    fn assert_clean_log(lines: &[String]) {
+        let re = regex::Regex::new("hmac=|psid=|aid=|did=|eyJ|Bearer").unwrap();
+        for l in lines {
+            assert!(!re.is_match(l) && !l.contains(ACCESS) && !l.contains(REFRESH) && !l.contains(API_KEY), "{l}");
+            assert!(!l.contains("已停止播放"), "{l}");
+        }
+    }
+
+    /// DEF-DSN-PROGRESS test 1: `{condition}` becomes `fresh`, no `{` left.
+    #[test]
+    fn progress_url_condition_is_fresh() {
+        let href = "https://disney.api.edge.bamgrid.com/envelope/v2?tokenState={condition}";
+        assert_eq!(progress_url(href), "https://disney.api.edge.bamgrid.com/envelope/v2?tokenState=fresh");
+        let dir = tmp();
+        let net = Fake::new(vec![("/envelope/v2?tokenState=fresh", 200, b"{}".to_vec())]);
+        let a = account_progress(net.clone(), &dir, href);
+        a.send_event(&json!({})).unwrap();
+        let seen = net.seen();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].url, "https://disney.api.edge.bamgrid.com/envelope/v2?tokenState=fresh");
+        assert!(!seen[0].url.contains('{'));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// DEF-DSN-PROGRESS test 2: a URL without `{condition}` is sent as it is.
+    #[test]
+    fn progress_url_without_condition_unchanged() {
+        let href = "https://telemetry.example.invalid/v1/events?x={other}";
+        assert_eq!(progress_url(href), href);
+        let dir = tmp();
+        let net = Fake::new(vec![("/events", 200, b"{}".to_vec())]);
+        let a = account(net.clone(), &dir);
+        a.send_event(&json!({})).unwrap();
+        assert_eq!(net.seen()[0].url, "https://telemetry.example.invalid/v1/events");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// DEF-DSN-PROGRESS tests 3, 4: a 400, 401 or 503 answer is a `ProgressFailure`, not a
+    /// playback error; the log says the playback continues, never "已停止播放".
+    #[test]
+    fn progress_http_errors_log_only() {
+        for status in [400u16, 401, 503] {
+            let dir = tmp();
+            let net = Fake::new(vec![("envelope/v2", status, Vec::new())]);
+            let a = account_progress(net.clone(), &dir, "https://disney.api.edge.bamgrid.com/envelope/v2?tokenState={condition}");
+            let r = a.send_event(&event_body(EV_HEARTBEAT, "sid", ENTITY, 0));
+            let e = r.as_ref().unwrap_err();
+            assert_eq!(e.downcast_ref::<ProgressFailure>(), Some(&ProgressFailure::Http { status, code: "-".into() }));
+            assert!(e.downcast_ref::<PlayError>().is_none(), "{status}");
+            assert!(!format!("{e:#}").contains("已停止播放"));
+            let lines = ProgressLog::default().lines(EV_HEARTBEAT, &r);
+            assert_eq!(
+                lines,
+                [format!("[disney] progress: HTTP {status}, error code -"), format!("[disney] progress {EV_HEARTBEAT} not sent (HTTP {status}); playback continues")]
+            );
+            assert_clean_log(&lines);
+            assert_no_token(&net.seen(), &lines);
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    /// DEF-DSN-PROGRESS test 3: failed reports do not stop the reports or reach the player:
+    /// every later event is still sent, in order.
+    #[test]
+    fn progress_failures_do_not_stop_reports() {
+        let _g = WAIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tmp();
+        let net = Fake::new(vec![("envelope/v2", 400, Vec::new()), ("envelope/v2", 401, Vec::new()), ("envelope/v2", 503, Vec::new()), ("envelope/v2", 200, Vec::new())]);
+        let a = account_progress(net.clone(), &dir, "https://disney.api.edge.bamgrid.com/envelope/v2?tokenState={condition}");
+        let acc = a.clone();
+        let p = Progress::new(Arc::new(move |b: &Value| acc.send_event(b)), "sid-5".into(), ENTITY.into());
+        let t = Instant::now();
+        p.observe_at(snap(0.0, false), t);
+        p.observe_at(snap(5.0, true), t + Duration::from_secs(5));
+        p.observe_at(snap(5.0, false), t + Duration::from_secs(6));
+        p.end();
+        wait_sent();
+        let kinds: Vec<String> = net.seen().iter().map(|s| serde_json::from_slice::<Value>(&s.body).unwrap()["events"][0]["eventType"].as_str().unwrap().to_string()).collect();
+        assert_eq!(kinds, [EV_START, EV_PAUSE, EV_RESUME, EV_END]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// DEF-DSN-PROGRESS test 5: 20 failures in a row (same kind, same status) give the lines
+    /// 1, 2, 3, 10 and 20; a sent event starts the count again; another status or kind has its
+    /// own count.
+    #[test]
+    fn progress_repeated_failures_thinned() {
+        let fail = |status: u16| -> Result<()> { Err(ProgressFailure::Http { status, code: "-".into() }.into()) };
+        let mut log = ProgressLog::default();
+        let mut all = Vec::new();
+        let mut logged = Vec::new();
+        for n in 1..=20u32 {
+            let lines = log.lines(EV_HEARTBEAT, &fail(400));
+            if not_sent(&lines) > 0 {
+                logged.push(n);
+            }
+            all.extend(lines);
+        }
+        assert_eq!(logged, [1, 2, 3, 10, 20]);
+        assert_eq!(not_sent(&all), 5);
+        assert!(all.contains(&format!("[disney] progress {EV_HEARTBEAT} not sent (HTTP 400); playback continues (20 failures since the last sent event)")));
+        assert_clean_log(&all);
+        // Another status and another kind: counted on their own.
+        assert_eq!(not_sent(&log.lines(EV_HEARTBEAT, &fail(503))), 1);
+        assert_eq!(not_sent(&log.lines(EV_PAUSE, &fail(400))), 1);
+        // A sent event: the count starts again.
+        assert_eq!(log.lines(EV_HEARTBEAT, &Ok(())), [format!("[disney] progress {EV_HEARTBEAT} sent")]);
+        let again: Vec<String> = (0..4).flat_map(|_| log.lines(EV_HEARTBEAT, &fail(400))).collect();
+        assert_eq!(not_sent(&again), 3);
+    }
+
+    /// A network error: the error kind only, no URL query, no token (REQ-MSV-061).
+    #[test]
+    fn progress_network_error_kind_only() {
+        struct Down;
+        impl Net for Down {
+            fn send(&self, _: &Request) -> Result<(u16, Vec<u8>)> {
+                bail!("Transport (TimedOut) https://h/x/aid=1~did=2~psid=3~hmac=4/e?tokenState=fresh&sig=eyJabc")
+            }
+        }
+        let dir = tmp();
+        let path = dir.join("login.json");
+        disney_auth::save_tokens(&path, &Tokens { access: Secret::new(ACCESS), refresh: Secret::new(REFRESH), expires_at: NOW + 3600 }).unwrap();
+        let cfg: Value = serde_json::from_slice(&fixture!("play_sdk_config.json")).unwrap();
+        let web = WebClient { client_id: "fake-client".into(), app_version: "1.0.0".into(), api_key: Secret::new(API_KEY) };
+        let a = Account::from_parts(Arc::new(Down), web, disney_auth::parse_endpoints(&cfg).unwrap(), PlayEndpoints::from_config(&cfg).unwrap(), &path, || NOW);
+        let r = a.send_event(&json!({}));
+        assert!(matches!(r.as_ref().unwrap_err().downcast_ref::<ProgressFailure>(), Some(ProgressFailure::Net(_))));
+        let lines = ProgressLog::default().lines(EV_START, &r);
+        assert_eq!(not_sent(&lines), 1);
+        assert!(lines[0].contains("not sent (network error: Transport (TimedOut)"), "{lines:?}");
+        assert!(lines[0].ends_with("; playback continues"), "{lines:?}");
+        assert_clean_log(&lines);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

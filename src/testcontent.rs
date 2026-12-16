@@ -187,14 +187,16 @@ fn fake_e123(seen: &AtomicU32, limit: Option<&str>) -> Option<u32> {
 }
 
 impl Content {
-    /// Engine source: the URLs (sidx found by the engine), the PSSH, `ProxyLicense`.
+    /// Engine source: the URLs (sidx found by the engine), the lower video files
+    /// (`video_alternates`), the PSSH, `ProxyLicense`.
     pub fn source(self) -> Source {
         let audio = self
             .audio
             .into_iter()
             .map(|t| AudioSource { name: t.lang.clone(), lang: t.lang, track: Track { url: t.url, sidx: None } })
             .collect();
-        Source { name: self.name, video: Track { url: self.video, sidx: None }, audio, pssh: self.pssh, license: Box::new(ProxyLicense) }
+        let video_alternates = video_alternates(&self.video).into_iter().map(|(h, url)| (h, Track { url, sidx: None })).collect();
+        Source { name: self.name, video: Track { url: self.video, sidx: None }, video_alternates, audio, pssh: self.pssh, license: Box::new(ProxyLicense) }
     }
 }
 

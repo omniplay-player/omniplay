@@ -1952,7 +1952,7 @@ coordinator 轉達使用者的新需求：omniplay 的 icon 與 banner 設計稿
 | Disney+ 的設定檔切換、Netflix 的設定檔切換 | 不切換。qa 記「未驗證」：REQ-PRF-020 後半、REQ-PRF-013、TD-NF-PRF-STALE |
 | 兒童設定檔 | 不選。qa 只記選單上有沒有兒童標示，其他記「未驗證」 |
 | D1-LOGIN-BROWSER 的真實登入 | 暫緩。pm 保留為 Pending，使用者主動提出時再做 |
-| Disney+ 測試瀏覽器開在使用者桌面 | 問使用者。沒有同意前，不開在桌面。要用網頁版比對的項目先跳過，記「未驗證」 |
+| Disney+ 測試瀏覽器開在使用者桌面 | 使用者同意（2026-12-16 22:4x）。DSN-ACCT-1 開始時，lead 開在使用者桌面（CDP 9335），做完就關 |
 | 恢復 coordinator session | 問使用者 |
 
 2026-12-16 22:31，USER-DSN 租約已過期（20:44）。使用者的 `omniplay-dev browse`（PID 22373）還開著，lead 不停止它。lead 收回 USER-DSN，把 Netflix 主租約發給 qa 做 UX-OBS-1。

@@ -2649,7 +2649,10 @@ mod tests {
     fn shot_commands(allowed: bool) -> (bool, usize) {
         let ctx = egui::Context::default();
         let mut sent = false;
-        let out = ctx.run_ui(egui::RawInput::default(), |ui| sent = shot(ui.ctx(), "/nonexistent/x.png", allowed, "test", Instant::now()));
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| sent = shot(ui.ctx(), "/nonexistent/x.png", allowed, "test", Instant::now()));
+        // The first pass uploads the font atlas. No renderer applies it here; epaint's debug
+        // assert fails when an unapplied TexturesDelta is dropped.
+        out.textures_delta.clear();
         let n = out.viewport_output.values().flat_map(|v| &v.commands).filter(|c| matches!(c, egui::ViewportCommand::Screenshot(_))).count();
         (sent, n)
     }

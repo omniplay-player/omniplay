@@ -227,3 +227,32 @@ cargo test --release --lib catalog_gql
 
 - 首頁：不是可以修的缺陷（7.1 節）。建議改 REQ-MSV-001、REQ-UX-052 的首頁驗收，不比對排的順序。
 - 搜尋：可以修（7.2 節）。O3 之後照 7.4 節派工。
+
+## 8. 觀察 O3 的判讀（2026-12-17）
+
+來源：`docs/qa/DEF-NF-WEB-ORDER-obs.md` 的「O3」一節（qa 1ab1449）。第 7.4 節的交接單可以派工，照本節補充。
+
+### 8.1 和 omniplay 的差異
+
+| 項目 | omniplay | 網頁版 |
+|---|---|---|
+| gallery 的 `canHandleEntityKinds` | `["VIDEO"]`（2026-08 的舊值） | `MOVIE`、`SHOW`、`EPISODE`、`SEASON`、`SUPPLEMENTAL`、`SPORT_EVENT` |
+| gallery 的 entity 處理方式 | `pinotStandardBoxshot`、2 種遊戲、`pinotStandardDestination` | `pinotStandardBoxshot`、2 種遊戲、`pinotChannelBoxshot` |
+| 建議清單的 `canHandleEntityKinds` | 有 `VIDEO` | 改成 6 種影片的種類 |
+| section 種類 | `pinotGallery`、`pinotList` | 另有 `pinotCarousel`、`pinotCharacter`、`pinotEpisodicPodcast`、`pinotStandardChannel` |
+| `maxTotalSections` | 2 | 24 |
+| `variables` | 8 個 | 34 個 |
+
+- 「愛情」的回應只有 2 個 section：第 0 個是建議清單（`PinotListSection`，10 個），第 1 個是片子（`PinotGallerySection`，48 個）。這和 omniplay 的解析方式相同：只讀 `PinotGallerySection`。
+- 所以順序不同的原因在請求，不在解析。最可能的是 `canHandleEntityKinds`：omniplay 宣告的是舊的 `VIDEO`，服務可能用不同的規則挑選與排序。**[不確定]** 改完後用驗收 3 確認。
+
+### 8.2 第 7.4 節的補充
+
+1. Steps 第 2 項：`variables` 照 qa 報告「O3」第 1 項的 JSON 全文（`docs/qa/DEF-NF-WEB-ORDER-obs.md`）。只換 2 個值：`searchTerm` 換成搜尋詞，`options.session.id` 換成程序中共用的 UUID。不要自己刪減欄位。
+2. Steps 第 3 項：仍然只讀 `PinotGallerySection`（O3 第 2、3 項證實它是畫面上的片子）。
+3. Steps 第 3 項的種類：網頁版宣告了 `EPISODE`、`SEASON`、`SUPPLEMENTAL`。回應中有這些種類時，現在的 `parse_search` 會略過。改成：
+   - `Movie`、`Show`：照舊收。
+   - 其他有 `videoId` 的影片種類（`Episode`、`Season`、`Supplemental`）：依回應順序收，`Kind` 照 Falcor `summary.type` 決定。
+   - 遊戲、頻道、運動賽事：略過。log 寫略過的種類名稱與數量，不寫片名與 id。
+4. 驗收加 1 項：`cargo test` 用含 `Episode` 與 `Game` 的假回應，`Episode` 依順序留下，`Game` 略過。
+5. 圖片參數（`imageParamsFor*`）照網頁版送。omniplay 的海報仍然用 Falcor 取，所以畫面不受影響。

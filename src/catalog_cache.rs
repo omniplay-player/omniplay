@@ -88,13 +88,19 @@ pub fn write_at(dir: &Path, home: &Home, fetched: u64) -> std::io::Result<()> {
 /// After a home page of `service` was fetched: overwrite the cache of the profile directory
 /// `dir`. None: the profile is not known, nothing is written. Errors are logged only.
 pub fn store(dir: Option<PathBuf>, service: ServiceId, home: &Home) {
+    store_page(dir, service, "home", home);
+}
+
+/// `store` for a page of the browse window: `page` is `home` or a top bar page name
+/// (`NavPage::name`, UX-NAV-DSN), in the log line only.
+pub fn store_page(dir: Option<PathBuf>, service: ServiceId, page: &str, home: &Home) {
     let Some(dir) = dir else {
         eprintln!("[catalog_cache] service={} cache skipped: no profile id", service.name());
         return;
     };
     let n: usize = home.rows.iter().map(|r| r.items.len()).sum();
     match write_at(&dir, home, unix_now()) {
-        Ok(()) => eprintln!("[catalog_cache] service={} wrote titles={n}", service.name()),
+        Ok(()) => eprintln!("[catalog_cache] service={} page={page} wrote titles={n}", service.name()),
         Err(e) => eprintln!("[catalog_cache] service={} write failed: {}", service.name(), e.kind()),
     }
 }
@@ -129,7 +135,7 @@ pub fn read(file: &Path) -> Option<Cached> {
     for r in &mut rows {
         r.length = r.items.len();
     }
-    Some(Cached { fetched, home: Home { generation: 0, rows } })
+    Some(Cached { fetched, home: Home { generation: 0, rows, billboard: None } })
 }
 
 /// The cache is new enough to show at `now`: at most `MAX_AGE_S` old (a time in the future
@@ -209,6 +215,7 @@ mod tests {
                 row(5, vec![title("c", None)]),
                 row(1, vec![title("a", Some("https://img.example/a.jpg?token=eyJabc&r=1")), title("b", Some("https://img.example/b.jpg#x"))]),
             ],
+            billboard: None,
         }
     }
 
@@ -245,7 +252,7 @@ mod tests {
         assert_eq!(c.home.rows[0].length, 2);
         assert_eq!(c.home.rows[1].context, CONTEXT);
         // Overwrite: the new content only.
-        let one = Home { generation: 1, rows: vec![home().rows[0].clone()] };
+        let one = Home { generation: 1, rows: vec![home().rows[0].clone()], billboard: None };
         write_at(&d, &one, 1_700_000_100).unwrap();
         let c = read(&f).unwrap();
         assert_eq!((c.fetched, c.home.rows.len()), (1_700_000_100, 1));
@@ -285,7 +292,7 @@ mod tests {
         let now = unix_now();
         let kids = catalog::cache_dir(&base, ServiceId::Netflix, "PRF-KIDS");
         let adult = catalog::cache_dir(&base, ServiceId::Netflix, "PRF-ADULT");
-        let one = Home { generation: 1, rows: vec![home().rows[0].clone()] };
+        let one = Home { generation: 1, rows: vec![home().rows[0].clone()], billboard: None };
         write_at(&kids, &one, now - 3600).unwrap();
         write_at(&adult, &home(), now).unwrap();
         let t = SystemTime::now() - std::time::Duration::from_secs(3600);

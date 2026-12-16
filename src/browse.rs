@@ -57,13 +57,16 @@
 
 use crate::browse_relogin::{self, Auth, Auths, Watch};
 use crate::catalog_cache::{self, Cached};
-use crate::catalog::{CatalogError, Details, Episode, Home, Image, Kind, Page, Row, RowId, RowOutcome, Season, TitleRef, PAGE};
+use crate::catalog::{Billboard, CatalogError, Details, Episode, Home, Image, Kind, Page, Row, RowId, RowOutcome, Season, TitleRef, PAGE};
 use crate::engine::{self, Engine};
 use crate::playreport::{self, PlayReport};
 use crate::poster::{self, Posters};
 pub use crate::service::{Res, Source};
-use crate::service::{Profile, ProfileError, Secret, ServiceId, TitleKey};
+use crate::service::{NavPage, PageError, Profile, ProfileError, Secret, ServiceId, TitleKey};
 use crate::subs_render;
+use crate::browse_details as details;
+use crate::browse_home::{self as home, BarHit, BarView, Focus, Head, Nav};
+use crate::browse_nav::{NavState, Tab};
 use crate::browse_profile::{self as profile, MenuKey, Profiles};
 use crate::browse_services::{self as svcset, Change, ServiceSet, SetKey};
 use crate::{nfsource, ui};
@@ -96,7 +99,6 @@ pub const NOT_WIRED: &str = "這個來源的播放還沒有接上";
 // Neutral colours only (REQ-BRW-072). ACCENT is the same light grey as `ui.rs`.
 const ACCENT: Color32 = Color32::from_gray(225);
 const BG: Color32 = Color32::from_gray(18);
-const BAR_BG: Color32 = Color32::from_gray(30);
 const TILE_BG: Color32 = Color32::from_gray(70);
 const DIM: Color32 = Color32::from_gray(160);
 const TRACK: Color32 = Color32::from_gray(90);
@@ -111,7 +113,6 @@ const ROW_H: f32 = ROW_LABEL + TILE_H + 26.0;
 /// Home section title line, and the status box of a section that is loading or failed.
 const SECTION_H: f32 = 36.0;
 const SECTION_BOX_H: f32 = 150.0;
-const EP_H: f32 = 40.0;
 /// Search (M2): the status line of a group with no results, and one row of result tiles.
 const SEARCH_STATUS_H: f32 = 48.0;
 const SEARCH_ROW_H: f32 = TILE_H + 24.0;
@@ -200,6 +201,11 @@ pub struct FakeSource {
     /// The rows of `home.json`.
     rows: Arc<Vec<FakeRow>>,
     profiles: Option<FakeProfiles>,
+    /// The top bar pages (UX-NAV-BAR): the rows of `page-<name>.json` (Netflix) or
+    /// `disney-page-<name>.json` (Disney+), one file per page. No file: no such page.
+    pages: BTreeMap<NavPage, Arc<Vec<FakeRow>>>,
+    /// The billboard of `FAKE_HOME_UX` (UX-HOME), given with every home of the Netflix fake.
+    billboard: Option<Box<Billboard>>,
     pub delay: Duration,
     pub fail: Vec<FakeFail>,
     t0: Instant,
@@ -258,17 +264,35 @@ fn jid(v: &Value, k: &str) -> Option<String> {
     v.get(k).and_then(jid_value)
 }
 
+/// The line of a section with no rows (UX-NAV-DSN lead decision 6): 我的頁面 is the watchlist.
+fn empty_text(tab: Option<NavPage>) -> &'static str {
+    if tab == Some(NavPage::My) { "片單中沒有內容" } else { "沒有內容" }
+}
+
+/// The file of top bar page `kind` of the fake of `service` (UX-NAV-BAR).
+pub fn fake_page_file(service: ServiceId, kind: NavPage) -> String {
+    match service {
+        ServiceId::Netflix => format!("page-{}.json", kind.name()),
+        ServiceId::Disney => format!("disney-page-{}.json", kind.name()),
+    }
+}
+
 /// Home file of the Disney+ fake (`FakeSource::load_disney`).
 pub const FAKE_DISNEY_HOME: &str = "disney-home.json";
 /// Profiles of the Netflix fake (P2).
 pub const FAKE_PROFILES: &str = "profiles.json";
+/// Home of the Netflix fake (and of its first profile).
+const FAKE_HOME: &str = "home.json";
+/// Additions to `FAKE_HOME` (UX-HOME), optional: `{"billboard": <title id>, "rows": [rows as in
+/// `FAKE_HOME`, put after its rows]}`. Without the file the fake home is as before.
+pub const FAKE_HOME_UX: &str = "home-ux.json";
 
 impl FakeSource {
     /// The Netflix fake of `dir`.
     pub fn load(dir: &Path) -> Result<FakeSource> {
         let dir = dir.canonicalize().with_context(|| format!("fake dir {}", dir.display()))?;
         let files = Self::title_files(&dir, "titles")?;
-        Self::load_files(&dir, &files, "home.json", ServiceId::Netflix)
+        Self::load_files(&dir, &files, FAKE_HOME, ServiceId::Netflix)
     }
 
     /// `<base>.json`, then more titles in `<base>-*.json` (UX-NEXT: one file per added test
@@ -334,7 +358,8 @@ impl FakeSource {
                         runtime_s: ju32(e, "runtime_s"),
                         bookmark_s: ju32(e, "bookmark_s"),
                         credits_offset_s: ju32(e, "credits_offset_s"),
-                        still: None,
+                        still: img(e, "still", 665, 375),
+                        synopsis: e.get("synopsis").and_then(Value::as_str).map(str::to_string),
                     })
                     .collect();
                 let season = Season { id: jid(s, "id").unwrap_or_else(|| "0".into()), number, short_name: jstr(s, "short_name"), episode_count: eps.len() as u32 };
@@ -355,6 +380,11 @@ impl FakeSource {
                 request_id: None,
                 track_id: None,
                 backdrop: img(t, "backdrop", 1920, 1080),
+                // `current_episode`: an episode id of the title (as Falcor `current`, UX-DETAILS).
+                current_episode: jid(t, "current_episode").map(|id| crate::catalog::EpisodeRef {
+                    season: seasons.iter().find(|(_, eps)| eps.iter().any(|e| e.id == id)).map(|(s, _)| s.number),
+                    id,
+                }),
             };
             let item = TitleRef { id: id.clone(), kind: card_kind, title, poster: img(t, "poster", 665, 375), runtime_s, bookmark_s: None };
             order.push(id.clone());
@@ -362,7 +392,15 @@ impl FakeSource {
         }
         let rows = Arc::new(Self::home_rows(dir, home_file, &titles)?);
         let profiles = if service == ServiceId::Netflix && dir.join(FAKE_PROFILES).exists() { Some(Self::load_profiles(dir, &titles)?) } else { None };
-        let mut src = FakeSource { titles, order, rows, profiles, delay: Duration::ZERO, fail: Vec::new(), t0: Instant::now(), generation: AtomicU64::new(0), service, cache_base: None };
+        let mut pages = BTreeMap::new();
+        for k in NavPage::ALL {
+            let file = fake_page_file(service, k);
+            if dir.join(&file).exists() {
+                pages.insert(k, Arc::new(Self::home_rows(dir, &file, &titles)?));
+            }
+        }
+        let billboard = if service == ServiceId::Netflix { Self::billboard(dir, &titles)? } else { None };
+        let mut src = FakeSource { titles, order, rows, profiles, pages, billboard, delay: Duration::ZERO, fail: Vec::new(), t0: Instant::now(), generation: AtomicU64::new(0), service, cache_base: None };
         if dir.join("config.json").exists() {
             let c = read_json(dir, "config.json")?;
             if service == ServiceId::Netflix {
@@ -383,15 +421,31 @@ impl FakeSource {
         Ok(src)
     }
 
-    /// The rows of `home_file`, with titles of `titles`.
+    /// The billboard of `FAKE_HOME_UX` (UX-HOME): the title's poster item, synopsis and backdrop.
+    fn billboard(dir: &Path, titles: &HashMap<String, FakeTitle>) -> Result<Option<Box<Billboard>>> {
+        if !dir.join(FAKE_HOME_UX).exists() {
+            return Ok(None);
+        }
+        let Some(id) = jid(&read_json(dir, FAKE_HOME_UX)?, "billboard") else { return Ok(None) };
+        let t = titles.get(&id).ok_or_else(|| anyhow!("{FAKE_HOME_UX}: unknown billboard title {id}"))?;
+        Ok(Some(Box::new(Billboard { item: t.item.clone(), synopsis: t.details.synopsis.clone(), backdrop: t.details.backdrop.clone() })))
+    }
+
+    /// The rows of `home_file`, with titles of `titles`. `FAKE_HOME` gets the rows of
+    /// `FAKE_HOME_UX` after its own.
     fn home_rows(dir: &Path, home_file: &str, titles: &HashMap<String, FakeTitle>) -> Result<Vec<FakeRow>> {
         let hj = read_json(dir, home_file)?;
+        let mut all: Vec<(&str, Value)> = hj.get("rows").and_then(Value::as_array).ok_or_else(|| anyhow!("{home_file}: no rows"))?.iter().map(|r| (home_file, r.clone())).collect();
+        if home_file == FAKE_HOME && dir.join(FAKE_HOME_UX).exists() {
+            let ux = read_json(dir, FAKE_HOME_UX)?;
+            all.extend(ux.get("rows").and_then(Value::as_array).into_iter().flatten().map(|r| (FAKE_HOME_UX, r.clone())));
+        }
         let mut rows = Vec::new();
-        for r in hj.get("rows").and_then(Value::as_array).ok_or_else(|| anyhow!("{home_file}: no rows"))? {
+        for (file, r) in &all {
             let progress = r.get("progress");
             let mut items = Vec::new();
             for id in r.get("items").and_then(Value::as_array).into_iter().flatten().filter_map(jid_value) {
-                let t = titles.get(&id).ok_or_else(|| anyhow!("{home_file}: unknown title {id}"))?;
+                let t = titles.get(&id).ok_or_else(|| anyhow!("{file}: unknown title {id}"))?;
                 let mut item = t.item.clone();
                 if let Some(p) = progress.and_then(|p| p.get(&id)).and_then(Value::as_array) {
                     item.bookmark_s = p.first().and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
@@ -494,7 +548,7 @@ impl Source for FakeSource {
                 items: r.items.iter().take(per_row).cloned().collect(),
             })
             .collect();
-        let home = Home { generation, rows };
+        let home = Home { generation, rows, billboard: self.billboard.clone() };
         if let Some(base) = &self.cache_base {
             let dir = crate::catalog::cache_dir(base, self.service, &self.current_profile());
             catalog_cache::store(Some(dir), self.service, &home);
@@ -508,8 +562,16 @@ impl Source for FakeSource {
         if old.id.generation <= switched {
             return Err(CatalogError::StaleRow);
         }
-        let i = old.id.list_id.strip_prefix("fake-").and_then(|s| s.parse::<usize>().ok());
-        let Some(r) = i.and_then(|i| rows.get(i)) else { return Err(CatalogError::StaleRow) };
+        // Home rows are `fake-<i>`, page rows `fake-<page name>-<i>` (UX-NAV-BAR).
+        let id = old.id.list_id.strip_prefix("fake-").unwrap_or_default();
+        let (rows, i) = match id.split_once('-') {
+            Some((name, i)) => match NavPage::ALL.into_iter().find(|k| k.name() == name).and_then(|k| self.pages.get(&k)) {
+                Some(p) => (p.clone(), i),
+                None => return Err(CatalogError::StaleRow),
+            },
+            None => (rows, id),
+        };
+        let Some(r) = i.parse::<usize>().ok().and_then(|i| rows.get(i)) else { return Err(CatalogError::StaleRow) };
         Ok(RowOutcome::Page(Self::page(&r.items, from, PAGE as usize)))
     }
 
@@ -587,6 +649,31 @@ impl Source for FakeSource {
             *cur = (i, self.generation.fetch_add(1, Ordering::Relaxed) + 1);
         }
         Ok(())
+    }
+
+    fn pages(&self) -> Vec<NavPage> {
+        self.pages.keys().copied().collect()
+    }
+
+    /// The rows of the page file, as `home` gives the home rows (UX-NAV-BAR).
+    fn page(&self, kind: NavPage, rows: usize, per_row: usize) -> Result<Home, PageError> {
+        let Some(page) = self.pages.get(&kind) else { return Err(PageError::Unsupported) };
+        self.gate("page")?;
+        let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
+        let rows = page
+            .iter()
+            .take(rows)
+            .enumerate()
+            .map(|(i, r)| Row {
+                rank: r.rank,
+                id: RowId { generation, list_id: format!("fake-{}-{i}", kind.name()) },
+                context: r.context.clone(),
+                name: r.name.clone(),
+                length: r.items.len(),
+                items: r.items.iter().take(per_row).cloned().collect(),
+            })
+            .collect();
+        Ok(Home { generation, rows, billboard: None })
     }
 }
 
@@ -674,6 +761,13 @@ impl Source for Injected {
     fn switch_profile(&self, id: &str, pin: Option<Secret>) -> Result<(), ProfileError> {
         self.inner.switch_profile(id, pin)
     }
+    fn pages(&self) -> Vec<NavPage> {
+        self.inner.pages()
+    }
+    fn page(&self, kind: NavPage, rows: usize, per_row: usize) -> Result<Home, PageError> {
+        self.gate("page")?;
+        self.inner.page(kind, rows, per_row)
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -691,6 +785,10 @@ pub enum Job {
     Search { service: ServiceId, term: String },
     /// Re-login check (M5, REQ-MSV-042): reload the login data (`Auth::reload`), then the home.
     Relogin(ServiceId),
+    /// The rows of top bar page `kind` (UX-NAV-BAR, `Source::page`).
+    Page { service: ServiceId, kind: NavPage },
+    /// More items for row `index` of page `kind` (as `Row` for the home).
+    PageRow { service: ServiceId, kind: NavPage, index: usize, row: Row, from: u32 },
 }
 
 /// Job kind, and the service for the kinds with one lane per service.
@@ -706,6 +804,28 @@ impl Job {
             Job::Episodes { .. } => 4,
             Job::Search { .. } => 5,
             Job::Relogin(_) => 6,
+            Job::PageRow { .. } => 7,
+            Job::Page { kind, .. } => 8 + NavPage::ALL.iter().position(|k| k == kind).unwrap_or(0),
+        }
+    }
+
+    /// The tab of the home view whose state the reply changes (UX-NAV-BAR). None: a job of
+    /// another page (details, search).
+    fn tab(&self) -> Option<Tab> {
+        match self {
+            Job::Home(_) | Job::Row { .. } | Job::Relogin(_) => Some(None),
+            Job::Page { kind, .. } | Job::PageRow { kind, .. } => Some(Some(*kind)),
+            _ => None,
+        }
+    }
+
+    /// A row job: its service, page (None: the home) and row index. Home and page rows share
+    /// the row lane and queue of their service.
+    fn row_key(&self) -> Option<(ServiceId, Tab, usize)> {
+        match self {
+            Job::Row { service, index, .. } => Some((*service, None, *index)),
+            Job::PageRow { service, kind, index, .. } => Some((*service, Some(*kind), *index)),
+            _ => None,
         }
     }
 
@@ -714,15 +834,17 @@ impl Job {
     /// have one lane each.
     fn lane(&self) -> Lane {
         match self {
-            Job::Home(s) | Job::Row { service: s, .. } | Job::Search { service: s, .. } | Job::Relogin(s) => (self.kind(), Some(*s)),
+            Job::Home(s) | Job::Row { service: s, .. } | Job::Search { service: s, .. } | Job::Relogin(s) | Job::Page { service: s, .. } => (self.kind(), Some(*s)),
+            // The row lane of the service (the kind of `Job::Row`).
+            Job::PageRow { service: s, .. } => (1, Some(*s)),
             _ => (self.kind(), None),
         }
     }
 
     /// The service whose `Source` runs the job.
-    fn service(&self) -> ServiceId {
+    pub(crate) fn service(&self) -> ServiceId {
         match self {
-            Job::Home(s) | Job::Row { service: s, .. } | Job::Search { service: s, .. } | Job::Relogin(s) => *s,
+            Job::Home(s) | Job::Row { service: s, .. } | Job::Search { service: s, .. } | Job::Relogin(s) | Job::Page { service: s, .. } | Job::PageRow { service: s, .. } => *s,
             Job::Details(k) | Job::Seasons(k) | Job::Episodes { season: k, .. } => k.service,
         }
     }
@@ -733,6 +855,7 @@ impl Job {
             Job::Details(_) | Job::Seasons(_) => Slot::Details,
             Job::Episodes { .. } => Slot::Episodes,
             Job::Search { .. } => Slot::Search,
+            Job::Page { .. } | Job::PageRow { .. } => Slot::Nav,
         }
     }
 }
@@ -745,6 +868,8 @@ pub enum Reply {
     Seasons(Res<Vec<Season>>),
     Episodes(Res<Page<Episode>>),
     Search(Res<Page<TitleRef>>),
+    /// The rows of a top bar page (UX-NAV-BAR).
+    Page(Result<Home, PageError>),
     /// The home of a service whose login expired (M5): its catalog cache, when there is one
     /// not older than 7 days.
     Expired(Option<Cached>),
@@ -758,7 +883,7 @@ pub struct Done {
     pub reply: Reply,
 }
 
-fn run_job(src: &dyn Source, job: &Job) -> Reply {
+pub(crate) fn run_job(src: &dyn Source, job: &Job) -> Reply {
     match job {
         Job::Home(_) | Job::Relogin(_) => Reply::Home(src.home(HOME_ROWS, PER_ROW)),
         Job::Row { row, from, .. } => Reply::Row(src.row_op(row, *from, HOME_ROWS, PER_ROW)),
@@ -766,6 +891,8 @@ fn run_job(src: &dyn Source, job: &Job) -> Reply {
         Job::Seasons(k) => Reply::Seasons(src.seasons(&k.id)),
         Job::Episodes { season, from } => Reply::Episodes(src.episodes(&season.id, *from)),
         Job::Search { term, .. } => Reply::Search(src.search(term, 0)),
+        Job::Page { kind, .. } => Reply::Page(src.page(*kind, HOME_ROWS, PER_ROW)),
+        Job::PageRow { row, from, .. } => Reply::Row(src.row_op(row, *from, HOME_ROWS, PER_ROW)),
     }
 }
 
@@ -777,6 +904,8 @@ fn error_reply(job: &Job, e: CatalogError) -> Reply {
         Job::Seasons(_) => Reply::Seasons(Err(e)),
         Job::Episodes { .. } => Reply::Episodes(Err(e)),
         Job::Search { .. } => Reply::Search(Err(e)),
+        Job::Page { .. } => Reply::Page(Err(PageError::Failed(e))),
+        Job::PageRow { .. } => Reply::Row(Err(e)),
     }
 }
 
@@ -843,13 +972,14 @@ impl Loader {
 
     pub fn submit(&mut self, job: Job, pgen: u64) {
         if let Job::Home(s) | Job::Relogin(s) = job {
-            self.rows.retain(|(j, _)| j.service() != s);
+            // The rows of the home only: page rows stay (UX-NAV-BAR).
+            self.rows.retain(|(j, _)| j.row_key().is_none_or(|(rs, tab, _)| rs != s || tab.is_some()));
         }
         let lane = job.lane();
         if !self.busy.contains(&lane) {
             self.start(job, pgen);
-        } else if let Job::Row { service, index, .. } = job {
-            match self.rows.iter_mut().find(|(j, _)| matches!(j, Job::Row { service: s, index: i, .. } if *s == service && *i == index)) {
+        } else if let Some(key) = job.row_key() {
+            match self.rows.iter_mut().find(|(j, _)| j.row_key() == Some(key)) {
                 Some(w) => *w = (job, pgen),
                 None => self.rows.push_back((job, pgen)),
             }
@@ -913,11 +1043,12 @@ impl Loader {
             let service = d.job.service();
             self.busy.remove(&lane);
             if matches!(d.reply, Reply::Row(Ok(RowOutcome::Refreshed { .. }))) {
-                // Every row of the service is replaced by its new home: the waiting row jobs
-                // carry old rows and would each reset the rows again (B3 review N6).
-                self.rows.retain(|(j, _)| j.service() != service);
+                // Every row of the service is replaced by its new home (or page): the waiting
+                // row jobs carry old rows and would each reset the rows again (B3 review N6).
+                let tab = d.job.row_key().map(|(_, t, _)| t);
+                self.rows.retain(|(j, _)| j.row_key().is_none_or(|(rs, t, _)| rs != service || Some(t) != tab));
             }
-            let next = if matches!(d.job, Job::Row { .. }) {
+            let next = if d.job.row_key().is_some() {
                 self.rows.iter().position(|(j, _)| j.service() == service).and_then(|i| self.rows.remove(i))
             } else {
                 self.queued.remove(&lane)
@@ -978,6 +1109,8 @@ enum Slot {
     Details = 1,
     Episodes = 2,
     Search = 3,
+    /// The top bar pages (UX-NAV-BAR): one generation for all of them.
+    Nav = 4,
 }
 
 pub struct RowState {
@@ -998,7 +1131,7 @@ pub struct RowState {
 pub struct Section {
     pub service: ServiceId,
     pub load: Load,
-    since: Instant,
+    pub(crate) since: Instant,
     /// The login of the service expired (M5, REQ-MSV-040). The rows of the section, if any,
     /// come from the catalog cache.
     pub expired: Option<Expired>,
@@ -1042,6 +1175,8 @@ pub struct HomeState {
     /// Fully visible rows and columns (set by the renderer).
     pub vis_rows: usize,
     pub vis_cols: usize,
+    /// Billboard and the focus above the rows (UX-HOME, `browse_home`).
+    pub head: Head,
 }
 
 pub struct DetailsState {
@@ -1060,6 +1195,31 @@ pub struct DetailsState {
     pub ep_focus: usize,
     pub ep_top: usize,
     pub ep_vis: usize,
+    /// The episode of the play button of a show (REQ-UX-011, `Model::settle_pick`).
+    pub pick: Option<details::Pick>,
+    /// The page may still switch once to the season of the pick (`settle_pick`).
+    pub auto_season: bool,
+}
+
+impl DetailsState {
+    /// Start position of the movie (REQ-BRW-023): the details bookmark, else the bookmark of the
+    /// opened item ("continue watching"); 0 when watched (`playreport::start_position_s`).
+    pub fn movie_start_s(&self) -> u32 {
+        let data = self.data.as_ref();
+        let bookmark = data.and_then(|x| x.bookmark_s).or(self.item.bookmark_s);
+        let runtime = data.and_then(|x| x.runtime_s).or(self.item.runtime_s);
+        playreport::start_position_s(bookmark, data.and_then(|x| x.credits_offset_s), runtime)
+    }
+
+    /// Scroll the episode list so the focused episode is visible.
+    pub fn show_focus(&mut self) {
+        let vis = self.ep_vis.max(1);
+        if self.ep_focus < self.ep_top {
+            self.ep_top = self.ep_focus;
+        } else if self.ep_focus >= self.ep_top + vis {
+            self.ep_top = self.ep_focus + 1 - vis;
+        }
+    }
 }
 
 /// The search results of one service (M2, REQ-MSV-012).
@@ -1116,9 +1276,10 @@ pub struct Model {
     pub play: Option<PlayReq>,
     /// Message at the bottom of the page (a failed playback start), and when it was set.
     pub notice: Option<(String, Instant)>,
-    /// Next episode in the next season (UX-NEXT): play episode 0 of this season index of the
-    /// details page once its episodes are loaded, with this `Episodes::unattended` count.
-    pub play_first: Option<(usize, u32)>,
+    /// An episode of another season (UX-NEXT: episode 0 of the next season; UX-DETAILS: the pick
+    /// of the play button): play episode `.1` of season index `.0` of the details page once its
+    /// episodes are loaded, with the `Episodes::unattended` count `.2`.
+    pub play_first: Option<(usize, usize, u32)>,
     /// The episodes of the next season (`play_first`) did not load: the error, for the
     /// transition screen (REQ-UX-035). Taken by the app.
     pub next_failed: Option<String>,
@@ -1132,6 +1293,8 @@ pub struct Model {
     /// Services added back (M6) whose first home has not come yet: an expired one opens the
     /// re-login screen (REQ-MSV-052).
     added: Vec<ServiceId>,
+    /// The top bar pages (UX-NAV-BAR, `browse_nav`).
+    pub nav: NavState,
 }
 
 /// A title to play from the details page.
@@ -1171,7 +1334,7 @@ impl Model {
         let mut m = Model {
             t0: now,
             stack: vec![PageKind::Home],
-            home: HomeState { sections, rows: Vec::new(), focus: 0, top: 0, moved: false, vis_rows: 3, vis_cols: 5 },
+            home: HomeState { sections, rows: Vec::new(), focus: 0, top: 0, moved: false, vis_rows: 3, vis_cols: 5, head: Head::default() },
             details: None,
             search: SearchState::new(),
             gens: HashMap::new(),
@@ -1186,7 +1349,10 @@ impl Model {
             relogin: None,
             play_when_ready: None,
             added: Vec::new(),
+            nav: NavState::default(),
         };
+        // Held services have no profile yet: no page of theirs opens before `load_service`.
+        m.nav.held = held.iter().copied().filter(|s| list.contains(s)).collect();
         for s in list.into_iter().filter(|s| !held.contains(s)) {
             m.send(Job::Home(s), true);
         }
@@ -1194,11 +1360,22 @@ impl Model {
     }
 
     /// Load the home section of `service` (a held one, or again after a profile switch).
+    /// The top bar pages opened before are dropped (UX-NAV-BAR, REQ-PRF-013): they load again,
+    /// with this profile, at their next visit. The section is the one of the home.
     pub fn load_service(&mut self, service: ServiceId, now: Instant) {
-        let Some(sec) = self.section_mut(service) else { return };
-        sec.load = Load::Loading;
-        sec.since = now;
-        self.send(Job::Home(service), true);
+        self.nav.held.retain(|s| *s != service);
+        if self.nav.tab.is_some() || self.nav.has_pages() {
+            self.nav_reset(now);
+        }
+        let found = self.with_tab(None, |m| {
+            let Some(sec) = m.section_mut(service) else { return false };
+            sec.load = Load::Loading;
+            sec.since = now;
+            true
+        });
+        if found == Some(true) {
+            self.send(Job::Home(service), true);
+        }
     }
 
     /// The profile of `service` changed (P2, REQ-PRF-013, REQ-PRF-032): the browse cache of the
@@ -1207,6 +1384,7 @@ impl Model {
     /// that was sent goes again to this service only. Other services keep their sections and
     /// search groups.
     pub fn profile_changed(&mut self, service: ServiceId, now: Instant) {
+        self.nav_reset(now);
         if self.section_mut(service).is_none() {
             return;
         }
@@ -1235,6 +1413,7 @@ impl Model {
         let range = self.rows_of(service);
         let (s, e) = (range.start, range.end);
         self.home.rows.drain(s..e);
+        self.home.head.billboards.remove(&service);
         let shift = |i: usize| if i >= e { i - (e - s) } else { i.min(s) };
         let last = self.home.rows.len().saturating_sub(1);
         self.home.focus = shift(self.home.focus).min(last);
@@ -1245,6 +1424,7 @@ impl Model {
     /// row and search generations change, so a reply that comes later is dropped (`apply`). A
     /// details page of the service goes too (its replies are dropped the same way).
     pub fn remove_service(&mut self, service: ServiceId, now: Instant) {
+        self.nav_reset(now);
         let Some(i) = self.home.sections.iter().position(|s| s.service == service) else { return };
         self.drop_rows(service);
         self.home.sections.remove(i);
@@ -1277,12 +1457,17 @@ impl Model {
     /// until `load_service` (after its profile is set, as at start). A search that was sent
     /// goes to it too.
     pub fn add_service(&mut self, service: ServiceId, now: Instant) {
+        self.nav_reset(now);
         if self.section_mut(service).is_some() {
             return;
         }
         let i = self.home.sections.partition_point(|s| s.service < service);
         self.home.sections.insert(i, Section { service, load: Load::Loading, since: now, expired: None });
         self.added.push(service);
+        // Its profile is set at `load_service` (as at start): no page of it opens before.
+        if !self.nav.held.contains(&service) {
+            self.nav.held.push(service);
+        }
         self.log(now, format!("section={} added", service.name()));
         if let Some(term) = self.search.sent.clone() {
             let g = self.search.groups.partition_point(|g| g.service < service);
@@ -1296,7 +1481,7 @@ impl Model {
         *self.stack.last().unwrap_or(&PageKind::Home)
     }
 
-    fn log(&mut self, now: Instant, msg: impl AsRef<str>) {
+    pub(crate) fn log(&mut self, now: Instant, msg: impl AsRef<str>) {
         self.logs.push(format!("[browse] t={:.3} {}", now.saturating_duration_since(self.t0).as_secs_f64(), msg.as_ref()));
     }
 
@@ -1309,7 +1494,12 @@ impl Model {
 
     /// The services of the window, in `ServiceId` order.
     fn services(&self) -> Vec<ServiceId> {
-        self.home.sections.iter().map(|s| s.service).collect()
+        self.home_services()
+    }
+
+    /// Drop every top bar page reply in flight (`nav_reset`).
+    pub(crate) fn drop_page_replies(&mut self) {
+        self.bump(Slot::Nav);
     }
 
     /// Drop every search reply in flight (search has one generation per service).
@@ -1334,7 +1524,7 @@ impl Model {
     }
 
     /// Queue `job` with its slot's generation, after a new generation when `fresh`.
-    fn send(&mut self, job: Job, fresh: bool) {
+    pub(crate) fn send(&mut self, job: Job, fresh: bool) {
         let k = Self::gen_key(&job);
         if fresh {
             self.bump_key(k);
@@ -1349,8 +1539,22 @@ impl Model {
         let (slot, cur) = (k.0, self.generation(k));
         if d.pgen != cur {
             self.log(now, format!("drop stale {slot:?} pgen={} now={cur}", d.pgen));
+            self.billboard_play_check(now);
             return;
         }
+        // Replies for the home or a page go to the state of their tab, shown or not (UX-NAV-BAR).
+        match d.job.tab() {
+            Some(tab) if tab != self.nav.tab => {
+                if self.with_tab(tab, |m| m.dispatch(d, now)).is_none() {
+                    self.log(now, "drop reply of a page not loaded");
+                }
+            }
+            _ => self.dispatch(d, now),
+        }
+        self.billboard_play_check(now);
+    }
+
+    fn dispatch(&mut self, d: Done, now: Instant) {
         match (d.job, d.reply) {
             (Job::Home(service), Reply::Home(r)) => self.home_done(service, r, now),
             (Job::Home(service), Reply::Expired(c)) => self.expired_done(service, c, now),
@@ -1360,6 +1564,8 @@ impl Model {
             (Job::Seasons(_), Reply::Seasons(r)) => self.seasons_done(r, now),
             (Job::Episodes { season, from }, Reply::Episodes(r)) => self.episodes_done(season, from, r, now),
             (Job::Search { service, term }, Reply::Search(r)) => self.search_done(service, term, r, now),
+            (Job::Page { service, kind }, Reply::Page(r)) => self.page_done(service, kind, r, now),
+            (Job::PageRow { service, index, from, .. }, Reply::Row(r)) => self.row_done(service, index, from, r, now),
             (j, r) => self.log(now, format!("reply does not match its job: {j:?} {r:?}")),
         }
     }
@@ -1373,7 +1579,7 @@ impl Model {
     /// Replace the rows of `service` with the rows of `home`, ordered by rank (review N4). The
     /// focus and the first visible row stay on the same rows of the other services. `index`:
     /// a row of `home` (as given); returns its place among the new rows of the service.
-    fn set_rows(&mut self, service: ServiceId, home: Home, index: Option<usize>) -> Option<usize> {
+    pub(crate) fn set_rows(&mut self, service: ServiceId, home: Home, index: Option<usize>) -> Option<usize> {
         let mut rows: Vec<(usize, Row)> = home.rows.into_iter().enumerate().collect();
         rows.sort_by_key(|(_, r)| r.rank);
         let index = index.and_then(|i| rows.iter().position(|(j, _)| *j == i));
@@ -1402,9 +1608,10 @@ impl Model {
         let Some(since) = self.section_mut(service).map(|s| s.since) else { return };
         self.added.retain(|s| *s != service);
         match r {
-            Ok(h) => {
+            Ok(mut h) => {
                 let was_empty = self.home.rows.is_empty();
                 let focus = self.home.focus;
+                self.set_billboard(service, h.billboard.take(), now);
                 self.set_rows(service, h, None);
                 if let Some(sec) = self.section_mut(service) {
                     sec.load = Load::Ready;
@@ -1450,7 +1657,7 @@ impl Model {
 
     /// The expired state of the section of `service`.
     pub fn expired(&self, service: ServiceId) -> Option<Expired> {
-        self.home.sections.iter().find(|s| s.service == service).and_then(|s| s.expired)
+        self.home_tab().sections.iter().find(|s| s.service == service).and_then(|s| s.expired)
     }
 
     /// The home of `service` said "not logged in" (REQ-MSV-040): the section shows the cached
@@ -1461,7 +1668,7 @@ impl Model {
         }
         let was_empty = self.home.rows.is_empty();
         let fetched = cached.as_ref().map(|c| c.fetched);
-        let home = cached.map_or(Home { generation: 0, rows: Vec::new() }, |c| c.home);
+        let home = cached.map_or(Home { generation: 0, rows: Vec::new(), billboard: None }, |c| c.home);
         self.set_rows(service, home, None);
         if let Some(sec) = self.section_mut(service) {
             sec.load = Load::Ready;
@@ -1500,7 +1707,7 @@ impl Model {
             return;
         }
         let focused = self.home.rows.get(self.home.focus).map(|r| r.service).filter(|s| self.expired(*s).is_some());
-        let first = self.home.sections.iter().find(|s| s.expired.is_some()).map(|s| s.service);
+        let first = self.home_tab().sections.iter().find(|s| s.expired.is_some()).map(|s| s.service);
         if let Some(s) = focused.or(first) {
             self.open_relogin(s, None, now);
         }
@@ -1603,7 +1810,9 @@ impl Model {
                 let (total, next) = (rs.row.items.len(), rs.next);
                 self.log(now, format!("row={index} more from={from} count={count} total={total} next={}", next.map_or("-".into(), |n| n.to_string())));
             }
-            Ok(RowOutcome::Refreshed { home, index: ni, matched, page }) => {
+            Ok(RowOutcome::Refreshed { mut home, index: ni, matched, page }) => {
+                // The home came again: its billboard too (UX-HOME review nit 3).
+                self.set_billboard(service, home.billboard.take(), now);
                 let local = self.set_rows(service, home, Some(ni));
                 let range = self.rows_of(service);
                 if matched
@@ -1669,6 +1878,7 @@ impl Model {
                 self.send(Job::Seasons(id), false);
             }
         }
+        self.settle_pick(now);
         self.play_if_waiting(now);
     }
 
@@ -1680,9 +1890,13 @@ impl Model {
                 let n = s.len();
                 d.seasons = s;
                 d.seasons_load = Some(Load::Ready);
+                // The season of the service's current episode when the details are there (else
+                // `settle_pick` may switch to it later).
+                let cur = d.data.as_ref().and_then(|x| x.current_episode.as_ref()).and_then(|c| c.season);
+                let first = cur.and_then(|n| d.seasons.iter().position(|s| s.number == n)).unwrap_or(0);
                 self.log(now, format!("seasons count={n}"));
                 if n > 0 {
-                    self.select_season(0, now);
+                    self.select_season(first, now);
                 }
             }
             Err(e) => {
@@ -1710,12 +1924,13 @@ impl Model {
                 d.ep_load = Some(Load::Ready);
                 let number = d.seasons[d.season].number;
                 let line = format!("page=episodes ready ms={} season={number} count={}", ms(now - d.ep_since), d.episodes.len());
-                let first = self.play_first.take_if(|(s, _)| *s == d.season);
+                let first = self.play_first.take_if(|(s, _, _)| *s == d.season);
                 self.log(now, line);
-                if let Some((_, unattended)) = first {
-                    self.request_play(Some(0), now);
+                if let Some((_, ep, unattended)) = first {
+                    self.request_play(Some(ep), now);
                     self.play_unattended = unattended;
                 }
+                self.settle_pick(now);
                 self.play_if_waiting(now);
             }
             Err(e) => {
@@ -1757,7 +1972,7 @@ impl Model {
 
     // ---- actions ----
 
-    fn log_focus(&mut self, now: Instant) {
+    pub(crate) fn log_focus(&mut self, now: Instant) {
         let (r, c) = (self.home.focus, self.home.rows.get(self.home.focus).map_or(0, |r| r.col));
         self.log(now, format!("focus row={r} col={c}"));
     }
@@ -1777,6 +1992,7 @@ impl Model {
         }
         let h = &mut self.home;
         h.moved = true;
+        h.head.focus = None;
         match dir {
             Dir::Up => h.focus = h.focus.saturating_sub(1),
             Dir::Down => h.focus = (h.focus + 1).min(h.rows.len() - 1),
@@ -1830,7 +2046,11 @@ impl Model {
         r.loading = true;
         // The row job names the row by its index among the rows of its service: rows of
         // another service may come in before it while it runs.
-        let job = Job::Row { service, index: i - start, row: r.row.clone(), from };
+        let (index, row) = (i - start, r.row.clone());
+        let job = match self.nav.tab {
+            None => Job::Row { service, index, row, from },
+            Some(kind) => Job::PageRow { service, kind, index, row, from },
+        };
         self.send(job, false);
         self.log(now, format!("row={i} request from={from}"));
     }
@@ -1847,6 +2067,7 @@ impl Model {
         r.col = col;
         self.home.focus = row;
         self.home.moved = true;
+        self.home.head.focus = None;
         self.ensure_visible();
         self.log_focus(now);
         self.open_focused(now);
@@ -1931,9 +2152,7 @@ impl Model {
         t.track_id = data.and_then(|x| x.track_id);
         t.request_id = data.and_then(|x| x.request_id.clone());
         t.start_s = if req.id == req.title {
-            let bookmark = data.and_then(|x| x.bookmark_s).or(d.item.bookmark_s);
-            let runtime = data.and_then(|x| x.runtime_s).or(d.item.runtime_s);
-            playreport::start_position_s(bookmark, data.and_then(|x| x.credits_offset_s), runtime)
+            d.movie_start_s()
         } else {
             let e = d.episodes.iter().find(|e| key(d.key.service, &e.id) == req.id);
             playreport::start_position_s(e.and_then(|e| e.bookmark_s), e.and_then(|e| e.credits_offset_s), e.and_then(|e| e.runtime_s))
@@ -1990,7 +2209,7 @@ impl Model {
     /// Load the episodes of season `s`, then play its first one (`play_first`).
     pub fn play_season_first(&mut self, s: usize, unattended: u32, now: Instant) {
         self.select_season(s, now);
-        self.play_first = Some((s, unattended));
+        self.play_first = Some((s, 0, unattended));
     }
 
     /// The name of the episode `pick` plays, for the transition screen (REQ-UX-035): the
@@ -2049,6 +2268,7 @@ impl Model {
 
     pub fn open_details(&mut self, service: ServiceId, t: TitleRef, now: Instant) {
         self.play_first = None;
+        self.home.head.play_pending = None;
         self.bump(Slot::Details);
         self.bump(Slot::Episodes);
         let id = key(service, &t.id);
@@ -2068,6 +2288,8 @@ impl Model {
             ep_focus: 0,
             ep_top: 0,
             ep_vis: 6,
+            pick: None,
+            auto_season: true,
         });
         self.stack.push(PageKind::Details);
         self.log(now, format!("page=details open id={} kind={}", id.id, if show { "show" } else { "movie" }));
@@ -2109,12 +2331,7 @@ impl Model {
                     return;
                 }
                 d.ep_focus = if dir == Dir::Up { d.ep_focus.saturating_sub(1) } else { (d.ep_focus + 1).min(d.episodes.len() - 1) };
-                let vis = d.ep_vis.max(1);
-                if d.ep_focus < d.ep_top {
-                    d.ep_top = d.ep_focus;
-                } else if d.ep_focus >= d.ep_top + vis {
-                    d.ep_top = d.ep_focus + 1 - vis;
-                }
+                d.show_focus();
                 let f = d.ep_focus;
                 self.log(now, format!("focus page=details episode={f}"));
             }
@@ -2198,7 +2415,8 @@ impl Model {
             PageKind::Home => {}
         }
         let page = self.page();
-        self.log(now, format!("page={} back", page.name()));
+        let top = if page == PageKind::Home { format!(" top={}", self.home.top) } else { String::new() };
+        self.log(now, format!("page={} back{top}", page.name()));
         if page == PageKind::Home {
             self.log_focus(now);
         }
@@ -2240,7 +2458,10 @@ impl Model {
                     failed.push(s.service);
                 }
                 for s in failed {
-                    self.send(Job::Home(s), true);
+                    match self.nav.tab {
+                        None => self.send(Job::Home(s), true),
+                        Some(kind) => self.send(Job::Page { service: s, kind }, false),
+                    }
                 }
             }
             PageKind::Details => {
@@ -2320,6 +2541,23 @@ impl Model {
         }
         None
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Page parts shared with `browse_details`
+
+pub(crate) fn status(ui: &egui::Ui, area: Rect, msg: &str) {
+    ui.painter().text(area.center(), Align2::CENTER_CENTER, msg, FontId::proportional(20.0), DIM);
+}
+
+/// Message and retry button. Returns true when the button was clicked.
+pub(crate) fn error_box(ui: &mut egui::Ui, area: Rect, msg: &str) -> bool {
+    let p = ui.painter();
+    let g = p.layout(format!("載入失敗：{msg}"), FontId::proportional(20.0), Color32::WHITE, area.width() * 0.7);
+    let top = area.center().y - g.size().y - 12.0;
+    p.galley(Pos2::new(area.center().x - g.size().x / 2.0, top), g, Color32::WHITE);
+    let b = Rect::from_center_size(Pos2::new(area.center().x, area.center().y + 30.0), Vec2::new(140.0, 40.0));
+    ui.put(b, egui::Button::new(egui::RichText::new("重試（F5）").size(18.0))).clicked()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3048,10 +3286,15 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
                 eprintln!("[browse] {l}");
             }
             let enabled = set.enabled();
+            let mut model = Model::held(&enabled, &enabled, now);
+            // The top bar pages of each service (UX-NAV-BAR): no request.
+            for (id, s) in &services {
+                model.set_pages(*id, s.source.pages());
+            }
             let art = Art { posters: None, poster_cfg: opts.posters, tex: HashMap::new(), frame: 0, loading: 0, shown: 0, was_loading: 0 };
             Ok(Box::new(App {
                 // Each home loads once the profile of its service is set (P2).
-                model: Model::held(&enabled, &enabled, now),
+                model,
                 loader,
                 services: services.clone(),
                 mode: Mode::Browse,
@@ -3632,8 +3875,7 @@ impl App {
     /// The service whose profile menu the top bar and the `P` key open: the service of the
     /// focused home row when it has profiles, else the first service with profiles.
     fn profile_target(&self) -> Option<ServiceId> {
-        let focused = self.model.home.rows.get(self.model.home.focus).map(|r| r.service);
-        focused.filter(|s| self.profiles.supported(*s)).or_else(|| self.model.home.sections.iter().map(|s| s.service).find(|s| self.profiles.supported(*s)))
+        self.model.profile_target(|s| self.profiles.supported(s))
     }
 
     /// Open the switch menu of `service` (home page only: the other pages hold data of the
@@ -3688,6 +3930,13 @@ impl App {
                 "wheel" => match wheel_arg(arg) {
                     Some(n) => self.wheel_steps(n, false, now),
                     None => eprintln!("[browse] script: bad wheel {arg}"),
+                },
+                "hover" => match tap_arg(arg) {
+                    Some(pos) => {
+                        self.inject.push_back(vec![Event::PointerMoved(pos)]);
+                        self.ctx.request_repaint();
+                    }
+                    None => eprintln!("[browse] script: bad hover {arg}"),
                 },
                 "tap" => match tap_arg(arg) {
                     Some(pos) => {
@@ -3763,7 +4012,11 @@ impl App {
             return;
         }
         let page = self.model.page();
-        let mut keys = vec![Key::ArrowUp, Key::ArrowDown, Key::Enter, Key::Escape, Key::F5];
+                let mut keys = vec![Key::ArrowUp, Key::ArrowDown, Key::Enter, Key::F5];
+        // An open drop-down list (the seasons of the details page) closes on Esc first.
+        if !egui::Popup::is_any_open(&self.ctx) {
+            keys.push(Key::Escape);
+        }
         if page == PageKind::Home {
             keys.extend([Key::P, Key::Delete, Key::A]);
         }
@@ -3772,11 +4025,26 @@ impl App {
         }
         let hit: Vec<Key> = keys.into_iter().filter(|k| take(*k)).collect();
         for k in hit {
+            let dir = match k {
+                Key::ArrowUp => Some(Dir::Up),
+                Key::ArrowDown => Some(Dir::Down),
+                Key::ArrowLeft => Some(Dir::Left),
+                Key::ArrowRight => Some(Dir::Right),
+                _ => None,
+            };
+            if let Some(d) = dir {
+                // The top bar and the billboard first (UX-HOME), then the rows as before.
+                if !self.model.head_key(d, now) {
+                    self.model.move_focus(d, now);
+                }
+                continue;
+            }
             match k {
-                Key::ArrowUp => self.model.move_focus(Dir::Up, now),
-                Key::ArrowDown => self.model.move_focus(Dir::Down, now),
-                Key::ArrowLeft => self.model.move_focus(Dir::Left, now),
-                Key::ArrowRight => self.model.move_focus(Dir::Right, now),
+                Key::Enter if page == PageKind::Home && self.model.home.head.focus.is_some() => match self.model.home.head.focus {
+                    Some(Focus::Nav(n)) => self.nav(n, "enter", now),
+                    Some(Focus::Billboard(b)) => self.model.billboard_press(b, now),
+                    None => {}
+                },
                 // Every service removed: Enter opens the add screen (REQ-MSV-053).
                 Key::Enter if page == PageKind::Home && self.model.home.sections.is_empty() => self.open_set(None, now),
                 Key::Enter => self.model.enter(now),
@@ -3881,57 +4149,45 @@ impl App {
 
     // ---- drawing ----
 
+    /// The top bar (UX-HOME, REQ-UX-002, `browse_home::draw_bar`).
     fn top_bar(&mut self, ui: &mut egui::Ui, r: Rect, now: Instant) {
-        ui.painter().rect_filled(r, 0.0, BAR_BG);
         let page = self.model.page();
-        let mut x = r.left() + 16.0;
-        if self.model.stack.len() > 1 {
-            let b = Rect::from_min_size(Pos2::new(x, r.top() + 10.0), Vec2::new(72.0, 32.0));
-            if ui.put(b, egui::Button::new("返回")).clicked() {
-                self.model.back(now);
-            }
-            x += 88.0;
-        }
-        let label = match page {
-            PageKind::Home => "瀏覽",
-            PageKind::Details => "詳細資料",
-            PageKind::Search => "搜尋",
+        let focus = match self.model.home.head.focus {
+            Some(Focus::Nav(n)) if page == PageKind::Home => Some(n),
+            _ => None,
         };
-        ui.painter().text(Pos2::new(x, r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(20.0), Color32::WHITE);
-        if page == PageKind::Home {
-            let b = Rect::from_min_size(Pos2::new(r.right() - 104.0, r.top() + 10.0), Vec2::new(88.0, 32.0));
-            if ui.put(b, egui::Button::new("搜尋 /")).clicked() {
-                self.model.open_search(now);
-            }
-            // The profile entry (REQ-UX-040): the switch menu of the focused service.
-            if let Some(s) = self.profile_target() {
-                let b = Rect::from_min_size(Pos2::new(r.right() - 224.0, r.top() + 10.0), Vec2::new(108.0, 32.0));
-                if ui.put(b, egui::Button::new("設定檔 P")).clicked() {
-                    self.open_profiles(Some(s));
-                }
-            }
-            // The add button (M6): while a service is removed.
-            if !self.set.removed().is_empty() {
-                let b = Rect::from_min_size(Pos2::new(r.right() - 384.0, r.top() + 10.0), Vec2::new(148.0, 32.0));
-                if svcset::add_button(ui, b) {
-                    self.open_set(None, now);
-                }
+        let v = BarView { back: self.model.stack.len() > 1, page, profiles: self.profile_target().is_some(), focus, pages: self.model.nav_pages(), tab: self.model.nav.tab };
+        match home::draw_bar(ui, r, &v) {
+            Some(BarHit::Back) => self.model.back(now),
+            Some(BarHit::Nav(n)) => self.nav(n, "click", now),
+            None => {}
+        }
+        // The add button (M6): while a service is removed.
+        if page == PageKind::Home && !self.set.removed().is_empty() {
+            let b = Rect::from_min_size(Pos2::new(r.right() - 164.0, r.top() + 10.0), Vec2::new(148.0, 32.0));
+            if svcset::add_button(ui, b) {
+                self.open_set(None, now);
             }
         }
     }
 
-    fn status(ui: &egui::Ui, area: Rect, msg: &str) {
-        ui.painter().text(area.center(), Align2::CENTER_CENTER, msg, FontId::proportional(20.0), DIM);
-    }
-
-    /// Message and retry button. Returns true when the button was clicked.
-    fn error_box(ui: &mut egui::Ui, area: Rect, msg: &str) -> bool {
-        let p = ui.painter();
-        let g = p.layout(format!("載入失敗：{msg}"), FontId::proportional(20.0), Color32::WHITE, area.width() * 0.7);
-        let top = area.center().y - g.size().y - 12.0;
-        p.galley(Pos2::new(area.center().x - g.size().x / 2.0, top), g, Color32::WHITE);
-        let b = Rect::from_center_size(Pos2::new(area.center().x, area.center().y + 30.0), Vec2::new(140.0, 40.0));
-        ui.put(b, egui::Button::new(egui::RichText::new("重試（F5）").size(18.0))).clicked()
+    /// A top bar item (click or `Enter`): each goes to the home page first.
+    fn nav(&mut self, n: Nav, via: &str, now: Instant) {
+        self.say(now, format!("nav={} via={via}", n.name()));
+        match n {
+            Nav::Home => {
+                self.model.show_home_tab(now);
+                self.model.go_home(now);
+                self.say(now, "page=home top");
+            }
+            Nav::Page(kind) => self.model.open_page(kind, now),
+            Nav::MyList => self.model.notice = Some((home::MYLIST_LATER.to_string(), now)),
+            Nav::Search => self.model.nav_search(now),
+            Nav::Profile => {
+                let target = self.model.nav_profile(|s| self.profiles.supported(s), now);
+                self.open_profiles(target);
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3991,20 +4247,37 @@ impl App {
         let h = &mut self.model.home;
         h.vis_rows = (((area.height() - SECTION_H) / ROW_H) as usize).max(1);
         h.vis_cols = (((area.width() - 2.0 * MARGIN + GAP) / (TILE_W + GAP)) as usize).max(1);
+        // The billboard (UX-HOME) is above the first section while the page is at its top.
+        let y0 = |m: &Model| area.top() + 12.0 + if m.home.top == 0 && m.home.head.shown().is_some() { home::BILLBOARD_H } else { 0.0 };
         // Section titles take room too: scroll on until the focused row fits.
-        let mut lines = home_lines(&self.model, area.top() + 12.0);
-        while let Some(&(_, y)) = lines.iter().find(|(l, _)| *l == Line::Row(self.model.home.focus))
+        let mut lines = home_lines(&self.model, y0(&self.model));
+        while self.model.home.head.focus.is_none()
+            && let Some(&(_, y)) = lines.iter().find(|(l, _)| *l == Line::Row(self.model.home.focus))
             && y + ROW_H > area.bottom()
             && self.model.home.top < self.model.home.focus
         {
             self.model.home.top += 1;
-            lines = home_lines(&self.model, area.top() + 12.0);
+            lines = home_lines(&self.model, y0(&self.model));
+        }
+        let mut pressed = None;
+        if self.model.home.top == 0
+            && let Some((service, bb)) = self.model.home.head.shown()
+        {
+            let r = Rect::from_min_size(area.min, Vec2::new(area.width(), home::BILLBOARD_H));
+            let tex = bb.backdrop.as_ref().and_then(|img| self.art.texture(ui.ctx(), &key(service, &bb.item.id), img));
+            let focus = match self.model.home.head.focus {
+                Some(Focus::Billboard(b)) => Some(b),
+                _ => None,
+            };
+            pressed = home::draw_billboard(ui, area, r, bb, tex, focus);
         }
         let mut clicked = None;
         let mut retry = false;
         let mut relogin = None;
         let mut switch = None;
         let mut remove = None;
+        let mut arrow = None;
+        let empty = empty_text(self.model.nav.tab);
         let h = &self.model.home;
         for (line, y) in lines {
             if y > area.bottom() {
@@ -4059,11 +4332,11 @@ impl App {
                         Load::Loading => line("載入中…"),
                         Load::Failed(m) => {
                             let m = m.clone();
-                            if Self::error_box(ui, r, &m) {
+                            if error_box(ui, r, &m) {
                                 retry = true;
                             }
                         }
-                        Load::Ready => line("沒有內容"),
+                        Load::Ready => line(empty),
                     }
                 }
                 Line::Row(ri) => {
@@ -4077,9 +4350,12 @@ impl App {
                             break;
                         }
                         let r = Rect::from_min_size(Pos2::new(x, ty), Vec2::new(TILE_W, TILE_H));
-                        let focused = ri == h.focus && ci == rs.col;
+                        let focused = h.head.focus.is_none() && ri == h.focus && ci == rs.col;
                         if Self::tile(&mut self.art, ui, area, r, rs.service, &rs.row.items[ci], focused, egui::Id::unique(("tile", ri, ci))).clicked() {
                             clicked = Some((ri, ci));
+                        }
+                        if let Some(n) = home::rank_of(&rs.row.context, ci) {
+                            home::draw_rank(&p, r, n);
                         }
                         x += TILE_W + GAP;
                     }
@@ -4088,8 +4364,22 @@ impl App {
                         p.rect_filled(r, 4.0, Color32::from_gray(40));
                         p.text(r.center(), Align2::CENTER_CENTER, if rs.loading { "載入中…" } else { "載入失敗，按 → 重試" }, FontId::proportional(15.0), DIM);
                     }
+                    // Row arrows (UX-HOME, REQ-UX-003), after the tiles so they take the click.
+                    let row = Rect::from_min_max(Pos2::new(area.left(), y), Pos2::new(area.right(), y + ROW_H)).intersect(area);
+                    let band = Rect::from_min_size(Pos2::new(area.left(), ty), Vec2::new(area.width(), TILE_H));
+                    let vis = h.vis_cols.max(1);
+                    let (can_l, can_r) = (rs.left > 0, rs.left + vis < rs.row.items.len());
+                    if let Some(right) = home::row_arrows(ui, row, band, can_l, can_r, egui::Id::unique(("row-arrow", ri))) {
+                        arrow = Some((ri, right));
+                    }
                 }
             }
+        }
+        if let Some(b) = pressed {
+            self.model.billboard_press(b, now);
+        }
+        if let Some((ri, right)) = arrow {
+            self.model.row_page(ri, right, now);
         }
         if retry {
             self.model.retry("click", now);
@@ -4108,136 +4398,6 @@ impl App {
         }
     }
 
-    fn draw_details(&mut self, ui: &mut egui::Ui, area: Rect, now: Instant) {
-        let Some(d) = self.model.details.as_ref() else { return };
-        self.flow.draws.0 += 1;
-        if let Load::Failed(m) = &d.load {
-            let m = m.clone();
-            if Self::error_box(ui, area, &m) {
-                self.model.retry("click", now);
-            }
-            return;
-        }
-        let p = ui.painter_at(area);
-        if let Some(bd) = d.data.as_ref().and_then(|x| x.backdrop.as_ref())
-            && let Some(tex) = self.art.texture(ui.ctx(), &d.key, bd)
-        {
-            // Cover the area, keep 16:9, dimmed so the text stays readable.
-            let w = area.width().max(area.height() * 16.0 / 9.0);
-            let r = Rect::from_center_size(area.center(), Vec2::new(w, w * 9.0 / 16.0));
-            p.image(tex, r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::from_gray(70));
-        }
-        let left = area.left() + MARGIN;
-        let wrap = (area.width() * 0.6).max(300.0);
-        let mut y = area.top() + 24.0;
-        let title = d.data.as_ref().map_or(d.item.title.clone(), |x| x.title.clone());
-        let g = p.layout(title, FontId::proportional(32.0), Color32::WHITE, wrap);
-        y += g.size().y;
-        p.galley(Pos2::new(left, y - g.size().y), g, Color32::WHITE);
-        y += 10.0;
-        let Some(x) = d.data.as_ref() else {
-            Self::status(ui, area, "載入中…");
-            return;
-        };
-        let mut meta = Vec::new();
-        if let Some(yr) = x.year {
-            meta.push(yr.to_string());
-        }
-        if let Some(m) = &x.maturity {
-            meta.push(m.clone());
-        }
-        if let Some(r) = x.runtime_s {
-            meta.push(format!("{} 分鐘", r.div_ceil(60)));
-        }
-        if let Some(n) = x.season_count {
-            meta.push(format!("{n} 季"));
-        }
-        let g = p.layout_no_wrap(meta.join("  ·  "), FontId::proportional(17.0), DIM);
-        p.galley(Pos2::new(left, y), g.clone(), DIM);
-        y += g.size().y + 12.0;
-        let g = p.layout(x.synopsis.clone(), FontId::proportional(17.0), Color32::WHITE, wrap);
-        p.galley(Pos2::new(left, y), g.clone(), Color32::WHITE);
-        y += g.size().y + 20.0;
-        if d.item.kind != Kind::Show {
-            let b = Rect::from_min_size(Pos2::new(left, y), Vec2::new(120.0, 40.0));
-            if ui.put(b, egui::Button::new(egui::RichText::new("播放").size(18.0))).clicked() {
-                self.model.request_play(None, now);
-            }
-            p.text(Pos2::new(left + 136.0, b.center().y), Align2::LEFT_CENTER, "Enter：播放  Esc：返回", FontId::proportional(15.0), DIM);
-            return;
-        }
-        // Seasons: buttons, left and right keys.
-        let mut pick = None;
-        let mut play_ep = None;
-        match &d.seasons_load {
-            Some(Load::Loading) => {
-                p.text(Pos2::new(left, y), Align2::LEFT_TOP, "載入季清單…", FontId::proportional(16.0), DIM);
-            }
-            Some(Load::Failed(m)) => {
-                let m = m.clone();
-                if Self::error_box(ui, Rect::from_min_max(Pos2::new(area.left(), y), area.max), &m) {
-                    self.model.retry("click", now);
-                }
-                return;
-            }
-            _ => {
-                let mut bx = left;
-                for (i, s) in d.seasons.iter().enumerate() {
-                    let label = if s.short_name.is_empty() { format!("第 {} 季", s.number) } else { s.short_name.clone() };
-                    let w = (label.chars().count() as f32 * 16.0 + 24.0).max(80.0);
-                    let r = Rect::from_min_size(Pos2::new(bx, y), Vec2::new(w, 32.0));
-                    if ui.put(r, egui::Button::selectable(i == d.season, label)).clicked() {
-                        pick = Some(i);
-                    }
-                    bx += w + 8.0;
-                }
-            }
-        }
-        y += 44.0;
-        let list = Rect::from_min_max(Pos2::new(left, y), Pos2::new(area.right() - MARGIN, area.bottom() - 8.0));
-        let vis = ((list.height() / EP_H) as usize).max(1);
-        match &d.ep_load {
-            Some(Load::Loading) => {
-                p.text(list.left_top(), Align2::LEFT_TOP, "載入集數…", FontId::proportional(16.0), DIM);
-            }
-            Some(Load::Failed(m)) => {
-                let m = m.clone();
-                if Self::error_box(ui, list, &m) {
-                    self.model.retry("click", now);
-                }
-                return;
-            }
-            _ => {
-                self.flow.draws.1 += 1;
-                for (vi, i) in (d.ep_top..d.episodes.len()).enumerate().take(vis) {
-                    let e = &d.episodes[i];
-                    let r = Rect::from_min_size(Pos2::new(list.left(), list.top() + vi as f32 * EP_H), Vec2::new(list.width().min(900.0), EP_H - 4.0));
-                    if ui.interact(r, egui::Id::unique(("episode", i)), Sense::click()).clicked() {
-                        play_ep = Some(i);
-                    }
-                    p.rect_filled(r, 4.0, if i == d.ep_focus { Color32::from_gray(60) } else { Color32::from_black_alpha(120) });
-                    if i == d.ep_focus {
-                        p.rect_stroke(r, 4.0, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
-                    }
-                    p.text(Pos2::new(r.left() + 12.0, r.center().y), Align2::LEFT_CENTER, format!("{}", e.number), FontId::proportional(17.0), DIM);
-                    p.text(Pos2::new(r.left() + 56.0, r.center().y), Align2::LEFT_CENTER, &e.title, FontId::proportional(17.0), Color32::WHITE);
-                    let len = e.runtime_s.map_or("-".into(), |s| format!("{} 分鐘", s.div_ceil(60)));
-                    p.text(Pos2::new(r.right() - 12.0, r.center().y), Align2::RIGHT_CENTER, len, FontId::proportional(15.0), DIM);
-                }
-            }
-        }
-        if let Some(d) = self.model.details.as_mut() {
-            d.ep_vis = vis;
-        }
-        if let Some(i) = pick
-            && self.model.details.as_ref().is_some_and(|d| d.season != i)
-        {
-            self.model.select_season(i, now);
-        } else if let Some(i) = play_ep {
-            self.model.request_play(Some(i), now);
-        }
-    }
-
     /// Returns whether the text field has the keyboard focus.
     fn draw_search(&mut self, ui: &mut egui::Ui, area: Rect, now: Instant) -> bool {
         let field = Rect::from_min_size(Pos2::new(area.left() + MARGIN, area.top() + 16.0), Vec2::new((area.width() - 2.0 * MARGIN).min(640.0), 36.0));
@@ -4246,16 +4406,17 @@ impl App {
         if resp.changed() {
             self.model.search_edit(text, now);
         }
+        // Under the details page (a disabled `ui`), the field keeps the focus it had.
         match self.model.search.focus {
-            None if !resp.has_focus() => resp.request_focus(),
-            Some(_) if resp.has_focus() => resp.surrender_focus(),
+            None if ui.is_enabled() && !resp.has_focus() => resp.request_focus(),
+            Some(_) if ui.is_enabled() && resp.has_focus() => resp.surrender_focus(),
             _ => {}
         }
         let res = Rect::from_min_max(Pos2::new(area.left(), field.bottom() + 16.0), area.max);
         let s = &mut self.model.search;
         s.cols = (((res.width() - 2.0 * MARGIN + GAP) / (TILE_W + GAP)) as usize).max(1);
         if s.groups.is_empty() {
-            Self::status(ui, res, "輸入文字後自動搜尋");
+            status(ui, res, "輸入文字後自動搜尋");
             return resp.has_focus();
         }
         // Scroll on until the focused row fits (lines have different heights).
@@ -4429,18 +4590,39 @@ impl eframe::App for App {
             }
         } else {
             let relogin = self.model.relogin.is_some();
+            // The details page is a panel over the page it was opened from (REQ-UX-010): that
+            // page is drawn first, as it is, and takes no input.
+            let page = self.model.page();
+            let under = match page {
+                PageKind::Details => self.model.stack.iter().rev().nth(1).copied().unwrap_or(PageKind::Home),
+                p => p,
+            };
             ui.scope(|ui| {
                 // Under the re-login screen the page takes no clicks.
                 if relogin {
                     ui.disable();
                 }
                 self.top_bar(ui, bar, now);
-                match self.model.page() {
-                    PageKind::Home => self.draw_home(ui, area, now),
-                    PageKind::Details => self.draw_details(ui, area, now),
-                    PageKind::Search => {
-                        self.draw_search(ui, area, now);
+                ui.scope(|ui| {
+                    if page == PageKind::Details {
+                        ui.disable();
                     }
+                    match under {
+                        PageKind::Search => {
+                            self.draw_search(ui, area, now);
+                        }
+                        _ => self.draw_home(ui, area, now),
+                    }
+                });
+                if page == PageKind::Details {
+                    // Page draws for the next-episode transition log (REQ-UX-035).
+                    self.flow.draws.0 += 1;
+                    if self.model.details.as_ref().is_some_and(|d| d.item.kind == Kind::Show && d.ep_load == Some(Load::Ready)) {
+                        self.flow.draws.1 += 1;
+                    }
+                    let art = &mut self.art;
+                    let mut tex = |ctx: &egui::Context, k: &TitleKey, img: &Image| art.texture(ctx, k, img);
+                    details::draw_details(ui, area, &mut self.model, &mut tex, now);
                 }
             });
             self.sync_profiles(now);
@@ -4550,6 +4732,7 @@ fn tap_events(pos: Pos2) -> [Vec<Event>; 3] {
 /// - `wheel=<n>`: `n` wheel notches (negative: down), -100 to 100.
 /// - `tap=<x>,<y>`: move the mouse to `x`,`y` (points, as in the `[ui] layout` line), then
 ///   press and release the primary button there, one frame each (for the playback screen).
+/// - `hover=<x>,<y>`: move the mouse to `x`,`y` only (the row arrows show, UX-HOME).
 /// - `retry`: the retry button.
 /// - `start-fail`: the next playback start fails (its error message), without opening the title.
 /// - `start-delay=<secs>`: the next playback start waits this long first (a slow start).
@@ -4579,6 +4762,16 @@ fn parse_script(s: &str) -> VecDeque<(Duration, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// UX-NAV-DSN lead decision 6: an empty 我的頁面 says the watchlist is empty; the other tabs
+    /// keep the line of the home.
+    #[test]
+    fn empty_section_text() {
+        assert_eq!(empty_text(Some(NavPage::My)), "片單中沒有內容");
+        for tab in [None, Some(NavPage::Shows), Some(NavPage::Movies), Some(NavPage::New), Some(NavPage::Languages)] {
+            assert_eq!(empty_text(tab), "沒有內容", "{tab:?}");
+        }
+    }
 
     fn fixtures() -> std::path::PathBuf {
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/browse")
@@ -4858,7 +5051,8 @@ mod tests {
         assert!(h.rows.len() >= 5, "rows {}", h.rows.len());
         for r in &h.rows {
             assert_eq!(r.items.len(), PER_ROW.min(r.length), "row {}", r.name);
-            assert!(r.length >= 20);
+            // The ranked row of home-ux.json (UX-HOME) has 10 items.
+            assert!(r.length >= 20 || r.context == "topTen", "row {}", r.name);
         }
         let next = f.row_op(&h.rows[1], PER_ROW as u32, HOME_ROWS, PER_ROW).unwrap();
         let RowOutcome::Page(p) = next else { panic!("not a page") };
@@ -5880,6 +6074,66 @@ mod tests {
                 m.apply(Done { job, pgen, reply }, now);
             }
         }
+    }
+
+    /// UX-HOME review nit 1: 設定檔 of the top bar opens the menu of the service `P` gives (the
+    /// focused row's), not the one of the first row after `go_home`.
+    #[test]
+    fn nav_profile_target_before_home() {
+        let srcs = both();
+        let t = Instant::now();
+        let mut m = Model::new(&[ServiceId::Netflix, ServiceId::Disney], t);
+        settle_all(&mut m, &srcs, t);
+        m.home.focus = m.rows_of(ServiceId::Disney).start;
+        assert_eq!(m.profile_target(|_| true), Some(ServiceId::Disney));
+        assert_eq!(m.nav_profile(|_| true, t), Some(ServiceId::Disney));
+        assert_eq!((m.home.focus, m.page()), (0, PageKind::Home));
+        assert_eq!(m.profile_target(|_| true), Some(ServiceId::Netflix), "after go_home: the first row's");
+        assert_eq!(m.profile_target(|s| s == ServiceId::Netflix), Some(ServiceId::Netflix));
+    }
+
+    /// UX-HOME review nit 2: 搜尋 of the top bar on the search page (also under a details page)
+    /// keeps the text and the results.
+    #[test]
+    fn nav_search_keeps_text() {
+        let f = fake();
+        let (mut m, t) = ready_model(&f);
+        m.nav_search(t);
+        assert_eq!(m.page(), PageKind::Search);
+        m.search_edit("海風".into(), t);
+        m.tick(t + DEBOUNCE);
+        settle(&mut m, &f, t);
+        let n = m.search.groups[0].results.len();
+        assert!(n > 0);
+        m.nav_search(t);
+        assert_eq!((m.page(), m.search.text.as_str(), m.search.groups[0].results.len()), (PageKind::Search, "海風", n));
+        m.move_focus(Dir::Down, t);
+        m.enter(t);
+        assert_eq!(m.page(), PageKind::Details);
+        m.nav_search(t);
+        assert_eq!((m.stack.clone(), m.search.text.as_str()), (vec![PageKind::Home, PageKind::Search], "海風"));
+        // From the home page: a new search page, as `/`.
+        m.back(t);
+        m.nav_search(t);
+        assert_eq!((m.page(), m.search.text.as_str()), (PageKind::Search, ""));
+    }
+
+    /// UX-HOME review nit 3: the billboard of a `Refreshed` home replaces the one shown.
+    #[test]
+    fn refreshed_home_updates_billboard() {
+        let f = fake();
+        let (mut m, t) = ready_model(&f);
+        assert_eq!(m.home.head.shown().map(|(_, b)| b.item.id.clone()), Some("81005".to_string()));
+        let mut home = f.home(HOME_ROWS, PER_ROW).unwrap();
+        let mut b = home.billboard.take().unwrap();
+        b.item = m.home.rows[1].row.items[0].clone();
+        home.billboard = Some(b.clone());
+        let job = Job::Row { service: ServiceId::Netflix, index: 1, row: m.home.rows[1].row.clone(), from: PER_ROW as u32 };
+        let pgen = m.generation((Slot::Home, Some(ServiceId::Netflix)));
+        let reply = Reply::Row(Ok(RowOutcome::Refreshed { home, index: 1, matched: false, page: Page { items: Vec::new(), next: None } }));
+        m.apply(Done { job, pgen, reply }, t);
+        assert_eq!(m.home.head.shown().map(|(_, x)| x.item.id.clone()), Some(b.item.id.clone()));
+        assert_ne!(b.item.id, "81005");
     }
 
     fn titles_of(m: &Model, service: ServiceId) -> Vec<String> {

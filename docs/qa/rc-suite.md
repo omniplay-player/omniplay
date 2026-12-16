@@ -38,7 +38,7 @@
 
 - **版本：** v0.4.0-rc.1（`526e24b`）
 - **執行檔：** `~/.local/bin/omniplay-rc`（`/home/foxdie/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
-- **判定：** 本機項目 PASS。Netflix 的 n1～n3 由 qa 補在本節。
+- **判定：** PASS（本機項目與 Netflix 的 n1～n3）
 - **日期：** 2026-12-17 00:31～00:38（qa-2）
 - **執行環境：** 每次執行都用新的暫時 `HOME` 與 `XDG_*`，設 `OMNIPLAY_NO_AUDIO=1`，經主 tree 的 `tools/headless.sh`。只用 `play --fake` 與 Sintel。1 分鐘負載 19.64～29.73。
 - **core 數：** `coredumpctl list` 中含 `v0.4.0-rc.1` 的項目，開始前 0，結束後 0。
@@ -59,4 +59,16 @@
 
 ### Netflix 項目（qa）
 
-**[待 qa：n1～n3]**
+- **租約：** lead 發的 Netflix 主租約 `RC-v0.4.0`（00:50～01:27）。每次經 `tools/nflease.py run --` 與主 tree 的 `tools/headless.sh`，2 次之間間隔 300 秒以上。片子 81205851。
+- **日期：** 2026-12-17 01:01～01:12
+- 使用者的 `omniplay-dev browse`（PID 22373）在執行期間一直開著，沒有動它（決定 107 第 6 項）。
+
+| run | 項目 | 判定 | 證據 |
+|---|---|---|---|
+| n1 | G7-NET2 第 1 項（`site ok` 前 SIGINT） | PASS | 啟動後 0.33 秒（01:01:21.426）送 SIGINT。結束碼 130。log 0 行：沒有 `site ok`，沒有 license 請求 |
+| n2 | DEF-CTRLC-UAF 條件 2、DEF-RC2-SIGINT | PASS | 播放 10 秒後送第 1 次 SIGINT（01:06:45.718，pid 5649）。出現 `stopping: the license is released first` 後送第 2 次（01:06:45.742）。之後 `finishing license release`、`license released`、`engine finished via=exit`、`interrupted`。結束碼 130。`license ok` 1 次 |
+| n3 | DEF-EXIT-SEGV（按 `Q`） | PASS | 第 15 秒跳轉到 600 秒，第 30 秒 `quit via=Q`。`engine finished via=exit`，`license released`，結束碼 0。`frames: shown=681 dropped=0` |
+
+- n1 的 log 是空的：SIGINT 在程式印出第 1 行以前送到。驗收要的「結束碼 130、沒有 license 請求」符合，但 log 不能證明是 handler 處理的。
+- core：`coredumpctl list --since 00:50` 中 omniplay 的項目 0 筆。
+- log 檢查：n1～n3 的 cookie、token、MSL 字串 0 筆，帶 query 的網址 0 筆，32 字元十六進位 0 筆。

@@ -38,3 +38,15 @@
 | `profile_pin_invalid.json` | `switchProfile` 的 PIN 錯誤（`account.profile.pin.invalid`） |
 | `profile_me_adult.json` | `EntitledGraphMeQuery`，目前的設定檔是一般設定檔，`activeSession.preferredMaturityRating.impliedMaturityRating` 是 1450（TD-DSN-KIDS） |
 | `profile_me_kids.json` | `EntitledGraphMeQuery`，目前的設定檔是兒童設定檔（`kidsModeEnabled` 是 true），分級是 1050（TD-DSN-KIDS） |
+
+## 頂端列的頁面（UX-NAV-DSN）
+
+`src/disney_catalog.rs` 的頁面測試用。id、片名、圖片 id 都是假值。
+
+| 檔案 | 對應的請求 |
+|---|---|
+| `deeplink_series.json`、`deeplink_movies.json`、`deeplink_watchlist.json` | `getDeeplink`（`refId` 是 `series`、`movies`、`watchlist`） |
+| `page_shows.json` | `getPage`（節目頁）。有主打排 1 排、空的排 1 排、還有下一頁的排 1 排 |
+| `page_movies.json` | `getPage`（電影頁）。有品牌排 1 排 |
+| `page_watchlist.json`、`page_watchlist_empty.json` | `getPage`（片單頁）。片單有 3 部片，或是空的 |
+| `set_series_popular_2.json` | `getSet`（節目頁的排，`offset` 2） |

@@ -22,10 +22,14 @@
 //! - `kidsModeEnabled` and `impliedMaturityRating` of the URLs are those of the profile of the
 //!   token (TD-DSN-KIDS): from the `EntitledGraphMeQuery` of `profiles`, else one lookup before
 //!   the first catalog request, and again after each switch.
+//! - Top bar pages (UX-NAV-DSN, REQ-UX-060, docs/ux-flow/research-nav.md section 5): 節目,
+//!   電影 and 我的頁面 (the watchlist only), each the home's `getDeeplink` and `getPage` with its
+//!   own `refId` (`page_ref`). Their rows page with `getSet` as the home rows. Each page has its
+//!   own catalog cache file (`page_cache_sub`), written as the home's.
 
 use crate::catalog::{self, CatalogError, Details, Episode, Home, Image, Kind, Page, Row, RowId, RowOutcome, Season, TitleRef};
 use crate::disney_auth::{self, DisneyError};
-use crate::service::{Profile, ProfileError, Res, Secret, Source};
+use crate::service::{NavPage, PageError, Profile, ProfileError, Res, Secret, Source};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -359,8 +363,9 @@ impl DisneyCatalog {
 
     /// Write the catalog cache of `home` (M5): only when no switch came since `switches`, to the
     /// directory of `active` (both taken at the start of the home fetch). The profile lock is
-    /// held during the write, so a switch waits for it.
-    fn store_cache(&self, switches: u64, active: Option<String>, home: &Home) {
+    /// held during the write, so a switch waits for it. `sub`: a top bar page, written to its
+    /// own subdirectory of the profile directory (`page_cache_sub`); None: the home.
+    fn store_cache(&self, switches: u64, active: Option<String>, home: &Home, sub: Option<&str>) {
         let st = self.profile_state();
         if st.switches != switches {
             drop(st);
@@ -368,6 +373,7 @@ impl DisneyCatalog {
             return;
         }
         let dir = self.cache_base.as_ref().and_then(|b| Some(catalog::cache_dir(b, crate::service::ServiceId::Disney, &active?)));
+        let dir = dir.map(|d| sub.map_or_else(|| d.clone(), |s| d.join(s)));
         crate::catalog_cache::store(dir, crate::service::ServiceId::Disney, home);
         drop(st);
     }
@@ -529,14 +535,15 @@ impl DisneyCatalog {
         let page = titles_page(&set, from);
         Ok((set, page))
     }
-}
 
-impl Source for DisneyCatalog {
-    /// `getDeeplink` (`refId=home`) gives the home page id, `getPage` its rows. Hero and brand
-    /// rows are left out (as the reference implementation), and so are empty rows.
-    fn home(&self, rows: usize, per_row: usize) -> Res<Home> {
+    /// A browse page by its deeplink `ref_id` (the home: `home`; the top bar pages:
+    /// `page_ref`): `getDeeplink` gives the page id, `getPage` its rows. Hero and brand rows are
+    /// left out (as the reference implementation), and so are empty rows. The rows are those of
+    /// the page as the service gives them (not flattened, lead decision 6 of #259). The result
+    /// goes to the catalog cache: the home to the profile directory, a page to `cache_sub`.
+    fn browse_page(&self, ref_id: &str, cache_sub: Option<&str>, rows: usize, per_row: usize) -> Res<Home> {
         let (rows, per_row) = (rows.max(1), per_row.clamp(1, PAGE as usize));
-        // The profile of this home (M5, #205 review): the profile values first (their lookup
+        // The profile of this page (M5, #205 review): the profile values first (their lookup
         // also gives the active profile; no extra request, the first `url` does it anyway), then
         // the switch count and the profile, checked again before the cache write.
         let _ = self.session();
@@ -544,7 +551,7 @@ impl Source for DisneyCatalog {
             let st = self.profile_state();
             (st.switches, st.active.clone())
         };
-        let q = [("refId", "home".to_string()), ("refIdType", "deeplinkId".to_string()), ("action", "browse".to_string())];
+        let q = [("refId", ref_id.to_string()), ("refIdType", "deeplinkId".to_string()), ("action", "browse".to_string())];
         let link = self.get("getDeeplink", &self.url("getDeeplink", &[], &q)?)?;
         let page_id = link
             .pointer("/deeplink/actions")
@@ -580,11 +587,42 @@ impl Source for DisneyCatalog {
             out.push(Row { rank, id: RowId { generation, list_id: id.to_string() }, context, name: name_of(c), length, items: p.items });
         }
         let home = Home { generation, rows: out, billboard: None };
-        self.store_cache(switches, active, &home);
+        self.store_cache(switches, active, &home, cache_sub);
         Ok(home)
     }
+}
 
-    /// `getSet` with `offset = from`. Set ids do not expire, so this is never `Refreshed`.
+/// The top bar pages of Disney+ (UX-NAV-DSN, docs/ux-flow/research-nav.md section 5). The other
+/// pages are Netflix only.
+pub const PAGES: [NavPage; 3] = [NavPage::Shows, NavPage::Movies, NavPage::My];
+
+/// The `getDeeplink` `refId` of top bar page `kind` (research-nav section 5, lead decision 7 of
+/// #259): 節目 the series page, 電影 the movies page, 我的頁面 the watchlist only. None: no page.
+pub fn page_ref(kind: NavPage) -> Option<&'static str> {
+    match kind {
+        NavPage::Shows => Some("series"),
+        NavPage::Movies => Some("movies"),
+        NavPage::My => Some("watchlist"),
+        NavPage::New | NavPage::Languages => None,
+    }
+}
+
+/// The subdirectory of the profile's catalog cache directory for top bar page `kind`: each page
+/// has its own cache file (lead decision 4 of #259), the home keeps `catalog_cache::FILE` in the
+/// profile directory.
+pub fn page_cache_sub(kind: NavPage) -> String {
+    format!("page-{}", kind.name())
+}
+
+impl Source for DisneyCatalog {
+    /// `getDeeplink` (`refId=home`), then `getPage` (`browse_page`).
+    fn home(&self, rows: usize, per_row: usize) -> Res<Home> {
+        self.browse_page("home", None, rows, per_row)
+    }
+
+    /// `getSet` with `offset = from`, for the rows of the home and of the top bar pages. Set ids
+    /// do not expire, so this is never `StaleRow` nor `Refreshed`: a page row never fetches the
+    /// home or its page again (lead decision 5 of #259).
     fn row_op(&self, old: &Row, from: u32, _rows: usize, _per_row: usize) -> Res<RowOutcome> {
         Ok(RowOutcome::Page(self.set_page(&old.id.list_id, from)?.1))
     }
@@ -732,6 +770,19 @@ impl Source for DisneyCatalog {
             Err(e) => (self.log)(&format!("[disney] profile {n}: switch failed: {e}")),
         }
         r
+    }
+
+    /// `PAGES`: no request (lead decision 1 of #259).
+    fn pages(&self) -> Vec<NavPage> {
+        PAGES.to_vec()
+    }
+
+    /// The page of `page_ref(kind)` as the home (`browse_page`), cached apart from the home.
+    /// No hero and no brand row (lead decision 3). An empty watchlist is a page with no rows,
+    /// not an error (lead decision 6). Another `kind`: `Unsupported`, no request.
+    fn page(&self, kind: NavPage, rows: usize, per_row: usize) -> Result<Home, PageError> {
+        let ref_id = page_ref(kind).ok_or(PageError::Unsupported)?;
+        Ok(self.browse_page(ref_id, Some(&page_cache_sub(kind)), rows, per_row)?)
     }
 }
 
@@ -989,10 +1040,19 @@ mod tests {
     fn fixtures(url: &str) -> Reply {
         let path = url.split('?').next().unwrap();
         let offset = url.split(['?', '&']).find_map(|p| p.strip_prefix("offset=")).unwrap_or("0");
+        let ref_id = url.split(['?', '&']).find_map(|p| p.strip_prefix("refId=")).unwrap_or("");
         let name = if path.ends_with("/getDeeplink") {
-            "deeplink_home.json".to_string()
+            format!("deeplink_{ref_id}.json")
         } else if path.ends_with("/getPage/fake-home-page") {
             "page_home.json".into()
+        } else if path.ends_with("/getPage/fake-series-page") {
+            "page_shows.json".into()
+        } else if path.ends_with("/getPage/fake-movies-page") {
+            "page_movies.json".into()
+        } else if path.ends_with("/getPage/fake-watchlist-page") {
+            "page_watchlist.json".into()
+        } else if path.ends_with("/getSet/set-series-popular") {
+            format!("set_series_popular_{offset}.json")
         } else if path.ends_with(&format!("/getPage/entity-{U}12")) {
             "page_movie.json".into()
         } else if path.ends_with(&format!("/getPage/entity-{U}11")) {
@@ -1415,6 +1475,134 @@ mod tests {
         assert_eq!(e(serde_json::json!({"id": "c"})), Some("entity-c".into()));
     }
 
+    // ---- top bar pages (UX-NAV-DSN)
+
+    fn rows_of(h: &Home) -> Vec<(usize, &str, &str, usize, Vec<String>)> {
+        h.rows.iter().map(|r| (r.rank, r.context.as_str(), r.name.as_str(), r.length, ids(&r.items))).collect()
+    }
+
+    /// Lead decision 1: the 3 pages, no request (no lookup either: `Token` has none).
+    #[test]
+    fn pages_sends_no_request() {
+        let t = t();
+        assert_eq!(t.cat.pages(), [NavPage::Shows, NavPage::Movies, NavPage::My]);
+        assert_eq!(t.count(), 0);
+        assert!(t.logs.lock().unwrap().is_empty());
+    }
+
+    /// Lead decision 2: the other pages are `Unsupported`, with no request.
+    #[test]
+    fn other_pages_unsupported() {
+        let t = t();
+        for k in [NavPage::New, NavPage::Languages] {
+            assert_eq!(t.cat.page(k, 10, 20), Err(PageError::Unsupported), "{k:?}");
+            assert_eq!(page_ref(k), None);
+        }
+        assert_eq!(t.count(), 0);
+    }
+
+    /// The 3 pages: the `refId` of each, the rows and titles of the fake pages. Hero, brand and
+    /// empty rows are left out (lead decision 3); the home URLs do not change.
+    #[test]
+    fn page_urls_rows_and_titles() {
+        let t = t();
+        let deeplink = |n: usize| t.urls()[n].clone();
+        let shows = t.cat.page(NavPage::Shows, 10, 20).unwrap();
+        assert_eq!(shows.billboard, None);
+        assert_eq!(
+            rows_of(&shows),
+            [
+                (1, "standard_compact_list", "Fake Popular Series", 2 + PAGE as usize, vec![e(61), e(62)]),
+                (3, "standard_compact_list", "Fake Drama Series", 1, vec![e(63)]),
+            ]
+        );
+        assert!(shows.rows.iter().flat_map(|r| &r.items).all(|i| i.kind == Kind::Show && i.poster.is_some()));
+        assert_eq!(shows.rows[0].items[0].title, "Fake Series 1");
+        assert_eq!(shows.rows[0].id.list_id, "set-series-popular");
+        assert!(deeplink(0).starts_with("https://explore.test/explore/v1.10/getDeeplink?"), "{}", deeplink(0));
+        assert!(deeplink(0).ends_with("&refId=series&refIdType=deeplinkId&action=browse"), "{}", deeplink(0));
+        assert!(t.urls()[1].contains("/getPage/fake-series-page?"), "{}", t.urls()[1]);
+        assert!(t.urls()[1].ends_with("&disableSmartFocus=true&limit=20&enhancedContainersLimit=10"), "{}", t.urls()[1]);
+
+        let movies = t.cat.page(NavPage::Movies, 10, 20).unwrap();
+        assert_eq!(rows_of(&movies), [(1, "standard_compact_list", "Fake New Movies", 2, vec![e(71), e(72)])]);
+        assert!(movies.rows[0].items.iter().all(|i| i.kind == Kind::Movie && i.runtime_s == Some(5400)));
+        assert!(deeplink(2).ends_with("&refId=movies&refIdType=deeplinkId&action=browse"), "{}", deeplink(2));
+        assert!(t.urls()[3].contains("/getPage/fake-movies-page?"), "{}", t.urls()[3]);
+
+        // Lead decision 6: the watchlist rows as the service gives them (one row here).
+        let my = t.cat.page(NavPage::My, 10, 20).unwrap();
+        assert_eq!(rows_of(&my), [(0, "watchlist", "Fake Watchlist", 3, vec![e(11), e(12), e(22)])]);
+        let kinds: Vec<Kind> = my.rows[0].items.iter().map(|i| i.kind).collect();
+        assert_eq!(kinds, [Kind::Show, Kind::Movie, Kind::Show]);
+        assert!(deeplink(4).ends_with("&refId=watchlist&refIdType=deeplinkId&action=browse"), "{}", deeplink(4));
+        assert!(t.urls()[5].contains("/getPage/fake-watchlist-page?"), "{}", t.urls()[5]);
+        assert_eq!(t.count(), 6, "2 requests per page");
+
+        // Each page is a new generation; the home after the pages has its own URLs.
+        assert!(shows.generation < movies.generation && movies.generation < my.generation);
+        t.cat.home(10, 20).unwrap();
+        let urls = t.urls();
+        assert!(urls[6].ends_with("&refId=home&refIdType=deeplinkId&action=browse"), "{}", urls[6]);
+        assert!(urls[7].contains("/getPage/fake-home-page?"), "{}", urls[7]);
+        // The limits apply to a page as to the home.
+        let small = t.cat.page(NavPage::Shows, 1, 1).unwrap();
+        assert_eq!(rows_of(&small), [(1, "standard_compact_list", "Fake Popular Series", 2 + PAGE as usize, vec![e(61)])]);
+        assert!(t.last_url().ends_with("&limit=1&enhancedContainersLimit=1"), "{}", t.last_url());
+    }
+
+    /// Lead decision 6: an empty watchlist is a page with no rows, not an error.
+    #[test]
+    fn empty_watchlist_is_no_rows() {
+        let t = make(
+            |u| if u.split('?').next().unwrap().ends_with("/getPage/fake-watchlist-page") { Ok((200, fixture("page_watchlist_empty.json"))) } else { fixtures(u) },
+            Session::default(),
+            Ok(TOKEN.into()),
+        );
+        let my = t.cat.page(NavPage::My, 10, 20).unwrap();
+        assert!(my.rows.is_empty());
+        assert_eq!(t.count(), 2);
+    }
+
+    /// Errors of a page are `Failed` with the catalog error; a token error sends nothing.
+    #[test]
+    fn page_errors() {
+        let t = make(|_| Ok((500, String::new())), Session::default(), Ok(TOKEN.into()));
+        assert_eq!(t.cat.page(NavPage::Shows, 10, 20), Err(PageError::Failed(CatalogError::Api("getDeeplink: HTTP 500".into()))));
+        let t = make(fixtures, Session::default(), Err(CatalogError::NotLoggedIn(LOGIN)));
+        assert_eq!(t.cat.page(NavPage::My, 10, 20), Err(PageError::Failed(CatalogError::NotLoggedIn(LOGIN))));
+        assert_eq!(t.count(), 0);
+    }
+
+    /// Lead decision 5: a row of a page pages with `getSet` of its set only. Set ids do not
+    /// expire: never `StaleRow` or `Refreshed`, and neither the home nor the page is fetched
+    /// again; an error comes back as it is.
+    #[test]
+    fn page_row_pages_with_its_set_only() {
+        let t = t();
+        let shows = t.cat.page(NavPage::Shows, 10, 20).unwrap();
+        let n = t.count();
+        let RowOutcome::Page(p) = t.cat.row_op(&shows.rows[0], 2, 10, 20).unwrap() else { panic!("not a page") };
+        assert_eq!((ids(&p.items), p.next), (vec![e(64)], None));
+        let urls = t.urls();
+        assert_eq!(urls.len(), n + 1, "one request");
+        assert!(urls[n].contains("/getSet/set-series-popular?") && urls[n].ends_with(&format!("&limit={PAGE}&offset=2")), "{}", urls[n]);
+        // A row of an older page (a later page or home came since) still pages with its set.
+        t.cat.page(NavPage::Shows, 10, 20).unwrap();
+        t.cat.home(10, 20).unwrap();
+        let n = t.count();
+        assert!(matches!(t.cat.row_op(&shows.rows[0], 2, 10, 20), Ok(RowOutcome::Page(_))));
+        assert_eq!(t.count(), n + 1);
+        assert!(t.last_url().contains("/getSet/set-series-popular?"));
+        // An error of the set: returned, no other request.
+        let down = make(|u| if u.contains("/getSet/") { Ok((500, String::new())) } else { fixtures(u) }, Session::default(), Ok(TOKEN.into()));
+        let shows = down.cat.page(NavPage::Shows, 10, 20).unwrap();
+        let n = down.count();
+        assert_eq!(down.cat.row_op(&shows.rows[0], 2, 10, 20), Err(CatalogError::Api("getSet: HTTP 500".into())));
+        assert_eq!(down.count(), n + 1);
+        assert!(down.urls()[n..].iter().all(|u| u.contains("/getSet/set-series-popular?")));
+    }
+
     // ---- profiles (D1-PROFILE)
 
     const PIN: &str = "4719";
@@ -1524,7 +1712,7 @@ mod tests {
         let page_hold: PageHold = Arc::default();
         let (l, d, ph) = (logs.clone(), down.clone(), page_hold.clone());
         let route = move |u: &str| {
-            if u.contains("/getPage/fake-home-page")
+            if u.contains("/getPage/fake-")
                 && let Some((entered, release)) = ph.lock().unwrap().take()
             {
                 entered.send(()).unwrap();
@@ -1801,6 +1989,52 @@ mod tests {
         t.cat.home(5, 5).unwrap();
         assert!(file(PRF[2]).exists());
         assert!(!file(PRF[0]).exists());
+        assert_eq!(t.gql.left(), 0);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// Lead decision 4 of #259: each page has its own cache file, written as the home's: a page
+    /// fetched across a profile switch is written to no profile (as
+    /// `home_across_switch_writes_no_cache`); the next one goes to the new profile, in the
+    /// page's own subdirectory, and does not touch the home file.
+    #[test]
+    fn page_across_switch_writes_no_cache() {
+        let base = std::env::temp_dir().join(format!("omniplay-dsn-pswitch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dir = |id: &str| catalog::cache_dir(&base, crate::service::ServiceId::Disney, id);
+        let page_file = |id: &str, k: NavPage| dir(id).join(page_cache_sub(k)).join(crate::catalog_cache::FILE);
+        let mut t = pfake("pageswitch", vec![list(), switched(), me("profile_me_kids.json")]);
+        t.cat.cache_base = Some(base.clone());
+        t.cat.profiles().unwrap();
+        let (entered_tx, entered) = std::sync::mpsc::channel();
+        let (release, release_rx) = std::sync::mpsc::channel();
+        *t.page_hold.lock().unwrap() = Some((entered_tx, release_rx));
+        std::thread::scope(|s| {
+            let h = s.spawn(|| t.cat.page(NavPage::Shows, 5, 5));
+            entered.recv().unwrap();
+            assert_eq!(t.cat.switch_profile(PRF[2], None), Ok(()));
+            release.send(()).unwrap();
+            assert_eq!(h.join().unwrap().unwrap().rows.len(), 2);
+        });
+        assert!(!base.exists(), "a page across a switch: no cache");
+        // No switch during it: the new profile, the page's own file.
+        t.cat.page(NavPage::Shows, 5, 5).unwrap();
+        assert!(page_file(PRF[2], NavPage::Shows).exists());
+        assert!(!dir(PRF[2]).join(crate::catalog_cache::FILE).exists(), "the home file is not written by a page");
+        assert!(!dir(PRF[0]).exists());
+        let cached = crate::catalog_cache::read(&page_file(PRF[2], NavPage::Shows)).unwrap();
+        let titles: Vec<&str> = cached.home.rows.iter().flat_map(|r| &r.items).map(|i| i.title.as_str()).collect();
+        assert_eq!(titles, ["Fake Series 1", "Fake Series 2", "Fake Series 3"]);
+        // The other pages and the home: each its own file.
+        t.cat.page(NavPage::Movies, 5, 5).unwrap();
+        t.cat.page(NavPage::My, 5, 5).unwrap();
+        t.cat.home(5, 5).unwrap();
+        for k in PAGES {
+            assert!(page_file(PRF[2], k).exists(), "{k:?}");
+        }
+        assert!(dir(PRF[2]).join(crate::catalog_cache::FILE).exists());
+        let home = crate::catalog_cache::read(&dir(PRF[2]).join(crate::catalog_cache::FILE)).unwrap();
+        assert!(home.home.rows.iter().flat_map(|r| &r.items).all(|i| i.title != "Fake Series 1"), "the home file has the home only");
         assert_eq!(t.gql.left(), 0);
         std::fs::remove_dir_all(&base).unwrap();
     }

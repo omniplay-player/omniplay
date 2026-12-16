@@ -36,8 +36,12 @@
 //! - Playback (B3-PLAY): Enter on the details page (or a click on an episode or the play
 //!   button) opens the title on a worker thread (`Opener`, then `Engine::start`) while the page
 //!   shows "準備播放…" (`Esc` cancels). Then the playback screen (`ui::Player`) runs in this
-//!   window. Back on the details page (`Esc`, `Q`, end of play), `Engine::finish` has released
-//!   the license, so the same title can play again at once (no E123).
+//!   window. Back on the details page (`Esc`, `Q`, end of the last episode), `Engine::finish`
+//!   has released the license, so the same title can play again at once (no E123).
+//! - End of a movie (REQ-UX-034, DEF-PLAY-END-MOVIE): the player shows its post-play screen
+//!   and keeps the engine (as while paused). "返回瀏覽", `Esc` or `Enter` there close it like
+//!   `Esc` above; `Q` (`ui::QUIT`) finishes the engine (license released), then ends the
+//!   program.
 //! - Next episode (REQ-UX-035, DEF-UX-NEXT-TRANSITION): when the player closes with a next
 //!   episode, the window keeps its fullscreen state and shows only an opaque transition screen
 //!   with the episode name (`Transit`) until the next player opens: no details page, no episode
@@ -3013,6 +3017,25 @@ fn finish_engine(engine: Engine, events: &PlayReport, license: &LicenseLog, t0: 
     log_at(t0, play_end_line(id, via, license.end(), report_ms, release_ms));
 }
 
+/// What the window does after the player closed and its engine was finished (`end_play`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AfterClose {
+    /// Back to the page before the play (the details page), or the next episode.
+    Back,
+    /// The program ends already (window closed, Ctrl-C).
+    Ends,
+    /// `Q` on the post-play screen (`ui::QUIT`): end the program now.
+    Quit,
+}
+
+fn after_close(via: &str) -> AfterClose {
+    match via {
+        "exit" | "Ctrl-C" => AfterClose::Ends,
+        v if v == ui::QUIT => AfterClose::Quit,
+        _ => AfterClose::Back,
+    }
+}
+
 /// The `play end` line (without the time stamp).
 fn play_end_line(id: &str, via: &str, end: LicenseEnd, report_ms: u128, release_ms: u128) -> String {
     format!("play end id={id} via={via} {} report_ms={report_ms} release_ms={release_ms}", end.text())
@@ -3721,8 +3744,9 @@ impl App {
         }
     }
 
-    /// The playback screen closed (`via` = Esc, Q, ended): finish the engine (the license is
-    /// released), then back to the same details page.
+    /// The playback screen closed (`via` = Esc, Q, ended, a post-play way): finish the engine
+    /// (the license is released), then back to the same details page. `ui::QUIT` (`Q` on the
+    /// post-play screen): the program ends after the finish.
     fn end_play(&mut self, via: &str) {
         let Mode::Playing(p) = std::mem::replace(&mut self.mode, Mode::Browse) else { return };
         let Playing { mut player, engine, req, report, license } = *p;
@@ -3742,9 +3766,15 @@ impl App {
         {
             svc.source.after_play(&req.title.id);
         }
-        if via == "exit" || via == "Ctrl-C" {
+        match after_close(via) {
+            AfterClose::Quit => {
+                eprintln!("[browse] t={:.3} quit via=Q (post-play screen)", self.secs(Instant::now()));
+                self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                return;
+            }
             // The program ends: no new catalog request (review N2).
-            return;
+            AfterClose::Ends => return,
+            AfterClose::Back => {}
         }
         set_style(&self.ctx);
         // After the finish (it can take a while): its own time.
@@ -5994,6 +6024,33 @@ mod tests {
         m.request_play(Some(4), t);
         assert_eq!(m.details.as_ref().unwrap().ep_focus, 4);
         assert_eq!(m.play.map(|p| p.id), Some(TitleKey::new(ServiceId::Netflix, m.details.as_ref().unwrap().episodes[4].id.as_str())));
+    }
+
+    /// DEF-PLAY-END-MOVIE: the ways out of the post-play screen go back to the page before the
+    /// play (`Esc`, "返回瀏覽", `Enter`), `Q` ends the program; a movie played from its details
+    /// page comes back to the same details page.
+    #[test]
+    fn post_play_back_to_details() {
+        assert_eq!(after_close("Esc"), AfterClose::Back);
+        assert_eq!(after_close("post-play-click"), AfterClose::Back);
+        assert_eq!(after_close("post-play-Enter"), AfterClose::Back);
+        assert_eq!(after_close("ended"), AfterClose::Back);
+        assert_eq!(after_close(ui::QUIT), AfterClose::Quit);
+        assert_eq!(after_close("exit"), AfterClose::Ends);
+        assert_eq!(after_close("Ctrl-C"), AfterClose::Ends);
+        let f = fake();
+        let (mut m, t) = ready_model(&f);
+        m.click_home(1, 0, t);
+        settle(&mut m, &f, t);
+        let movie = m.details.as_ref().unwrap().item.id.clone();
+        assert_eq!(m.details.as_ref().unwrap().item.kind, Kind::Movie);
+        let stack = m.stack.clone();
+        m.enter(t);
+        assert_eq!(m.play.take(), Some(play_req(&movie, &movie)));
+        m.after_play(t);
+        assert_eq!(m.page(), PageKind::Details);
+        assert_eq!(m.stack, stack);
+        assert_eq!(m.details.as_ref().unwrap().item.id, movie);
     }
 
     /// UX-NEXT: the test show of `titles-ux-next.json` (2 seasons of 4 episodes, credits at

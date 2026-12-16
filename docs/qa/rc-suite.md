@@ -33,3 +33,30 @@
 | 3 | DEF-EXIT-SEGV（nfview，按 `Q`） | 1 |
 
 - 比 0.3.0 少 nfplay 的 n9、rc9、rc11 共 3 次 license。
+
+## v0.4.0-rc.1 結果
+
+- **版本：** v0.4.0-rc.1（`526e24b`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（`~/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
+- **判定：** 本機項目 PASS。Netflix 的 n1～n3 由 qa 補在本節。
+- **日期：** 2026-12-17 00:31～00:38（qa-2）
+- **執行環境：** 每次執行都用新的暫時 `HOME` 與 `XDG_*`，設 `OMNIPLAY_NO_AUDIO=1`，經主 tree 的 `tools/headless.sh`。只用 `play --fake` 與 Sintel。1 分鐘負載 19.64～29.73。
+- **core 數：** `coredumpctl list` 中含 `v0.4.0-rc.1` 的項目，開始前 0，結束後 0。
+
+### 本機項目（qa-2）
+
+| 項目 | 判定 | 證據 |
+|---|---|---|
+| DEF-CTRLC-UAF 條件 3 | PASS | `play --fake` 出現第 1 個畫面後 3 秒送第 1 次 SIGINT。看到 `stopping: the license is released first` 後，每 2 ms 送 1 次 SIGINT，直到程序結束。3 次都是結束碼 130，追加的 SIGINT 各 8、7、12 次。3 次都印 `finishing license release; press Ctrl-C again to quit now`。log 的 `panic` 0 筆，新 core 0 |
+| DEF-EXIT-SEGV 播到結束 | PASS | `test-play`（60 秒）5 次，結束碼都是 0。時間 62716～64594 ms。`frames: shown=1438～1441`，dropped 0.00%～0.21% |
+| DEF-EXIT-SEGV 按 `Q` | PASS | `test-play`，`NFVIEW_UI_SCRIPT="10:key=q"` 5 次，結束碼都是 0。都有 `quit via=Q`（t=10.000～10.019）。時間 10964～11192 ms |
+| DEF-RC2-SIGINT `SigCgt` | PASS | `play --fake` 播到第 15 秒按 `Q`：每 0.5 秒讀 `/proc/<pid>/status`，31 次都含 SIGINT，結束碼 0 |
+| 參考：`test-play` 的 `SigCgt` | 記錄 | `test-play 20`：45 次都不含 SIGINT。`test-play` 沒有裝 SIGINT handler，Ctrl-C 用預設動作結束。DEF-RC2-SIGINT 的路徑是 `play` 與 `browse`，所以上一列用 `play --fake` |
+| REQ-CLI-030、053、056 | 見 TD-ONEBIN-TOOLS | 寫在 `docs/qa/TD-ONEBIN-TOOLS.md` 的「v0.4.0-rc.1 重測」 |
+
+- rc 的 regress（qa-2，同一個執行檔）：`--base` 是 platform 的 m187 結果。`summary pass=16 diff=0`，`load_max=35.45 lowload=1`（`--max 99 --hold 1`）。`play.frames=719`、`play.dropped_pct=0.14`、`play.p95_err_ms=2.8`、`audio.diff_ms=+0.00`、`index.fragments=222`。
+- 原始資料：qa-2 scratchpad 的 `suite.sh`、`suite/`、`suite2/`、`reg/`（本機，沒有 commit）。
+
+### Netflix 項目（qa）
+
+**[待 qa：n1～n3]**

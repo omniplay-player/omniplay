@@ -478,7 +478,7 @@ def run_trial(a):
         main, t = load("main"), load()
         h = t.get("holder")
         if not h:
-            die('no trial lease; ask lead: herdr agent prompt w1A:p8 "NETFLIX 試用申請 <TaskID>"')
+            die(f'no trial lease; ask lead: herdr agent prompt {ROLES["lead"]} "NETFLIX 試用申請 <TaskID>"')
         if h["pane"] != ME:
             die(f"trial lease is held by {h['task']} {h['pane']}, not you ({ME or '?'})")
         if expired(h):

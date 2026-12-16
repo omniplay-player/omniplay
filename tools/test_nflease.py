@@ -239,7 +239,7 @@ for w in sys.argv[1:]:
         print({"ok": "license ok: 3 usable key(s)", "rel": "license released",
                "e123": "license failed: E123 CONCURRENT_STREAM_QUOTA_EXCEEDED"}[w], file=sys.stderr, flush=True)
 """
-UB, COORD = "w1A:pZZ", "w1A:p2"  # USER-BROWSE's pane (fake), coordinator
+UB, COORD = "w1A:pZZ", ROLES["coordinator"]  # USER-BROWSE's pane (fake), coordinator
 OLD = "f318ced"  # main before NF-LEASE-TRIAL (the tool an old process still runs)
 
 
@@ -395,7 +395,7 @@ class Trial(unittest.TestCase):
         rc, out, _ = e.run("revoke", "test", "--slot", "trial", admin=True)
         self.assertEqual(rc, 0, out)
         self.assertIn("sent SIGINT to trial playback pid", out)
-        self.assertIn("revoked QA-T from w1A:pD (trial)", out)
+        self.assertIn(f"revoked QA-T from {A} (trial)", out)
         pt.communicate(timeout=30)
         self.assertTrue(tmark.exists())
         self.assertIsNone(pm.poll())  # the main playback still runs
@@ -413,7 +413,7 @@ class Trial(unittest.TestCase):
         self.assertEqual(e.run("return", pane=UB)[0], 0)
         self.assertEqual(self.trial(e)["holder"]["task"], "QA-T3")
         rc, out, _ = e.run("revoke", "--slot", "trial", admin=True)
-        self.assertEqual((rc, out), (0, "revoked QA-T3 from w1A:pD (trial)\n"))
+        self.assertEqual((rc, out), (0, f"revoked QA-T3 from {A} (trial)\n"))
         msgs = e.messages()
         self.assertTrue(any(m.startswith(f"agent prompt {A} NETFLIX 試用租約 QA-T 已收回（test）") for m in msgs), msgs)
         self.assertFalse(any(m.startswith(f"agent prompt {UB} NETFLIX 租約") for m in msgs), msgs)
@@ -494,7 +494,7 @@ class Trial(unittest.TestCase):
             t.update(running_pid=other.pid, running_start=1)
             (e.dir / "state/lease-trial.json").write_text(json.dumps(t))
             rc, out, _ = e.run("revoke", "--slot", "trial", admin=True)
-            self.assertEqual((rc, out), (0, "revoked QA-T2 from w1A:pD (trial)\n"))
+            self.assertEqual((rc, out), (0, f"revoked QA-T2 from {A} (trial)\n"))
             self.assertIsNone(other.poll())
             self.assertEqual(e.state()["holder"]["task"], "USER-BROWSE")
         finally:
@@ -568,7 +568,7 @@ class Trial(unittest.TestCase):
         self.assertLess(time.time() - t0, 10)
         self.assertNotIn("LEASE WARN", err)
         self.assertNotIn("blocked", self.trial(e))
-        self.assertRegex(e.run("status")[1], r"(?m)^trial holder: QA-T w1A:pD since .* runs 1$")
+        self.assertRegex(e.run("status")[1], rf"(?m)^trial holder: QA-T {A} since .* runs 1$")
         self.assertIn('TRIAL_MAX = int(os.environ.get("NF_TRIAL_MAX", "30"))', TOOL.read_text())
 
 

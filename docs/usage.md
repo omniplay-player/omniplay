@@ -920,13 +920,48 @@ OMNIPLAY_SUB_BG_OPACITY=60 omniplay play 80000000
 - 值必須是 0～100 的整數。值不正確時，程式在 stderr 印 1 行警告，改用 0，繼續播放。
 - `omniplay test-subs-render` 沒有這個參數，只讀 `OMNIPLAY_SUB_BG_OPACITY`。
 
-### 5.2 環境變數的舊名稱
+### 5.2 台灣用語
+
+字幕軌的語言是正體中文時，程式把大陸用語換成台灣用語，例如「點贊」換成「按讚」。預設開啟。
+
+- 轉換的語言：`zh-Hant`、`zh-TW`、`zh-HK`、`zh-Hant-TW`、`zh-Hant-HK`。大小寫不分。
+- 其他語言、`zh-Hans`、`zh-CN`、`zh` 不轉換。
+- `--subs` 載入的檔案，語言是檔名去掉副檔名。例如 `zh-TW.vtt` 轉換，`subs.vtt` 不轉換。
+- 程式只換用詞。標籤、時間、位置與樣式不變。
+- 字典是 OpenCC 1.4.2 的台灣用語字典，在執行檔中。程式不下載字典，不送請求。
+- 補充表與例外表在 `src/subs_twterms.tsv`。例外表的詞保持原樣，例如「項目」「文件」「登錄」「質量」。
+
+設定方法有 4 種。程式用第 1 個有效的設定：
+
+1. 參數 `--sub-twterms on` 或 `--sub-twterms off`。所有指令都有這個參數。
+2. 環境變數 `OMNIPLAY_SUB_TWTERMS`。`1` 是開啟，`0` 是關閉。
+3. 面板上記住的選擇。
+4. 預設：開啟。
+
+```
+omniplay test-play --subs zh-TW.vtt --sub-lang zh-TW --sub-twterms off
+OMNIPLAY_SUB_TWTERMS=0 omniplay play 80000000
+```
+
+- 值不正確時，程式在 stderr 印 1 行警告，改用下一個設定。
+- 在面板切換「台灣用語」：
+  1. 按 `A` 開啟音軌與字幕面板。
+  2. 用下方向鍵移到字幕欄最下面的「台灣用語」。
+  3. 按 `Enter` 或空白鍵。
+- 切換後，畫面上的字幕立刻換成轉換後或原始的內容。播放不中斷。面板不關閉。
+- 目前的字幕不是正體中文時，項目顯示「（停用）」。按 `Enter` 沒有動作。
+- 程式把面板上的選擇存在 `~/.config/omniplay/settings.json`（`$XDG_CONFIG_HOME/omniplay/settings.json`）。權限是 `0600`。下次播放沿用這個選擇。
+- 參數與環境變數的優先順序仍比記住的選擇高。
+- log 印 `subs twterms on lang=<語言> changed=<改動的字數>` 或 `subs twterms off lang=<語言>`。log 不印字幕內容。
+
+### 5.3 環境變數的舊名稱
 
 給使用者的環境變數有 3 個：`OMNIPLAY_SUB_LANG`、`OMNIPLAY_SUB_BG_OPACITY`、`OMNIPLAY_NO_AUDIO`。舊名稱 `NFVIEW_SUB_LANG`、`NFVIEW_SUB_BG_OPACITY`、`NFVIEW_NO_AUDIO` 仍有效，到 0.5.0 移除相容外殼時（TD-ONEBIN-RMSHELL）才停用。
 
 - 新舊名稱都有設定時，程式用新名稱的值。
 - 值是空字串時，程式當作沒有設定。
 - 第 9 節的開發用環境變數不改名，仍用 `NFVIEW_` 開頭。
+- `OMNIPLAY_SUB_TWTERMS` 是 0.5.0 新增的變數（5.2 節），沒有舊名稱。
 
 ## 6. 快捷鍵
 
@@ -985,7 +1020,7 @@ OMNIPLAY_SUB_BG_OPACITY=60 omniplay play 80000000
 | 上方向鍵、下方向鍵 | 在目前的欄中上移或下移 |
 | 左方向鍵 | 移到音軌欄 |
 | 右方向鍵 | 移到字幕欄 |
-| 空白鍵、Enter | 選擇目前的項目，關閉面板 |
+| 空白鍵、Enter | 選擇目前的項目，關閉面板。在「台灣用語」上按時，切換開關，面板不關閉（5.2 節）。 |
 | `Esc` | 關閉面板。全螢幕時，`Esc` 離開全螢幕。 |
 
 在 `omniplay browse` 的視窗中播放時，有 2 個按鍵不同：
@@ -1172,7 +1207,7 @@ OMNIPLAY_SUB_BG_OPACITY=60 omniplay play 80000000
 
 | 環境變數 | 用途 |
 |---|---|
-| `OMNIPLAY_NO_AUDIO=1` | 不輸出聲音，用系統時鐘播放。舊名稱 `NFVIEW_NO_AUDIO` 仍有效，見 5.2 節。 |
+| `OMNIPLAY_NO_AUDIO=1` | 不輸出聲音，用系統時鐘播放。舊名稱 `NFVIEW_NO_AUDIO` 仍有效，見 5.3 節。 |
 | `NFVIEW_UI_SCRIPT` | 用腳本送出按鍵與操作，給自動測試用 |
 | `NFVIEW_SUB_BOX_LOG=1` | 字幕底框的位置改變時，印出每行底框的矩形，單位是 point。給底框量測用。 |
 | `NFVIEW_INJECT_NET_ERR=<start s>:<duration s>[:<scope>]` | 在指定時段讓網路請求失敗。`<scope>` 可用 `all`（預設）、`media`、`msl`、`catalog`、`catalog.netflix`、`catalog.disney`，用逗號分隔。`catalog` 是 Netflix 目錄內部的檢查（含重試）。`catalog.<服務>` 讓該服務的每個目錄讀取失敗，`browse --fake` 也有作用，見 4.8 節。不認得的範圍會印出警告，整個設定不生效。 |

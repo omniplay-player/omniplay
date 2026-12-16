@@ -54,7 +54,7 @@
 |---|---|
 | `~/.config/omniplay/netflix/` | 登入 cookie（`cookies.json`）與播放連線的資料。如果有設定 `XDG_CONFIG_HOME`，改用 `$XDG_CONFIG_HOME/omniplay/netflix/`。 |
 | `~/.local/share/omniplay/cdm/` | CDM 的裝置資料。如果有設定 `XDG_DATA_HOME`，改用 `$XDG_DATA_HOME/omniplay/cdm/`。 |
-| `~/.cache/nfview/posters/` | 海報快取。如果有設定 `XDG_CACHE_HOME`，改用 `$XDG_CACHE_HOME/nfview/posters/`。 |
+| `~/.cache/omniplay/posters/` | 海報快取。如果有設定 `XDG_CACHE_HOME`，改用 `$XDG_CACHE_HOME/omniplay/posters/`。 |
 | `~/.cache/omniplay/catalog/` | 目錄快取（見 4.10 節）。如果有設定 `XDG_CACHE_HOME`，改用 `$XDG_CACHE_HOME/omniplay/catalog/`。 |
 
 注意：`~/.config/omniplay/netflix/` 的檔案有登入資料。不可把這個目錄的檔案傳給別人，也不可貼到 issue 或 log。
@@ -79,7 +79,7 @@
 - 新舊目錄都存在時，程式用新目錄，不合併。stderr 印出 1 行 `reason=both-exist` 的警告。
 - `rename` 失敗時（例如沒有寫入權限），程式用舊目錄。stderr 印出 1 行 `reason=rename-failed` 的警告。下次執行時，程式再搬 1 次。
 - `--help` 與參數錯誤不觸發搬移。
-- 快取目錄 `~/.cache/nfview/` 不搬。
+- 快取目錄 `~/.cache/nfview/` 不搬。程式不讀也不刪舊的海報快取 `~/.cache/nfview/posters/`。
 - `nfpoc` 不搬移。新目錄存在時，`nfpoc` 用新目錄。只有舊目錄存在時，`nfpoc` 用舊目錄。
 - 有設定 `XDG_CONFIG_HOME` 或 `XDG_DATA_HOME` 時，表格的 `~/.config` 與 `~/.local/share` 改成這 2 個變數的值。
 

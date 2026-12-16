@@ -77,7 +77,7 @@ pub fn run(args: &[String]) -> Result<()> {
     match fake {
         Some(dir) => {
             let mut f = FakeSource::load(&dir)?;
-            f.cache = Some(cat::cache_dir(&base, ServiceId::Netflix, browse::FAKE_PROFILE));
+            f.cache_base = Some(base.clone());
             if let Some(ms) = fake_delay {
                 f.delay = Duration::from_millis(ms);
             }
@@ -92,7 +92,7 @@ pub fn run(args: &[String]) -> Result<()> {
             // `--fake-delay-ms` is for the Netflix fake only; `--fake-fail disney.<op>:..` for the Disney+ fake.
             if let Some(mut d) = FakeSource::load_disney(&dir)? {
                 d.fail.extend(FakeFail::of(&fails, ServiceId::Disney));
-                d.cache = Some(cat::cache_dir(&base, ServiceId::Disney, browse::FAKE_PROFILE));
+                d.cache_base = Some(base.clone());
                 eprintln!("[browse] fake catalog service=disney rows={} fail={:?}", d.row_count(), d.fail);
                 let opener: Opener = Arc::new(move |key: &TitleKey| {
                     eprintln!("[browse] fake play service=disney id={}: {}", key.id, omniplay::testcontent::HLS_CBCS.name);

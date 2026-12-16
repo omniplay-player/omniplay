@@ -939,6 +939,10 @@ impl Player {
                     Some(pos) => self.inject.extend(tap_events(pos)),
                     None => eprintln!("[ui] script: bad point {arg}"),
                 },
+                "wheel" => match wheel_arg(arg) {
+                    Some((pos, dy)) => self.inject.extend(wheel_events(pos, dy)),
+                    None => eprintln!("[ui] script: bad wheel {arg}"),
+                },
                 "sub" if arg == "off" => self.menu_pick(MenuKind::Subs, 0, "script"),
                 "sub" => match self.order.iter().rposition(|&i| self.subs[i].lang == arg) {
                     Some(k) => self.menu_pick(MenuKind::Subs, k + 1, "script"),
@@ -1819,6 +1823,8 @@ const SCRIPT_MAX_SECS: f64 = 86400.0;
 ///   Public test content only (`shot`).
 /// - `move=<x>,<y>`: move the mouse there (points). `tap=<x>,<y>`: move there, press and release
 ///   the left button, one step per frame. Real input events (the window's `raw_input_hook`).
+/// - `wheel=<x>,<y>,<dy>`: move the mouse there, then turn the wheel by `dy` points (egui sign:
+///   negative moves the content up, to show what is below). One step per frame, like `tap=`.
 fn parse_script(s: &str) -> std::collections::VecDeque<(Duration, String)> {
     let mut v: Vec<(Duration, String)> = s
         .split(';')
@@ -1851,6 +1857,25 @@ fn point_arg(arg: &str) -> Option<Pos2> {
 fn tap_events(pos: Pos2) -> [Vec<Event>; 3] {
     let button = |pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
     [vec![Event::PointerMoved(pos)], vec![button(true)], vec![button(false)]]
+}
+
+/// Argument of `wheel=`: `<x>,<y>,<dy>`, three finite numbers.
+fn wheel_arg(arg: &str) -> Option<(Pos2, f32)> {
+    let (point, dy) = arg.rsplit_once(',')?;
+    let dy = dy.trim().parse::<f32>().ok().filter(|d| d.is_finite())?;
+    Some((point_arg(point)?, dy))
+}
+
+/// The input of `wheel=`, one group per frame: move to `pos`, turn the wheel by `dy` points.
+fn wheel_events(pos: Pos2, dy: f32) -> [Vec<Event>; 2] {
+    let wheel = Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::new(0.0, dy),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: Modifiers::NONE,
+    };
+    [vec![Event::PointerMoved(pos)], vec![wheel]]
 }
 
 /// How far to move the subtitles up (points, whole pixels) so their bottom `bottom` ends
@@ -2258,6 +2283,15 @@ mod tests {
         assert_eq!(point_arg("10"), None);
         assert_eq!(point_arg("x,1"), None);
         assert_eq!(point_arg("inf,1"), None);
+        assert_eq!(wheel_arg("10, 20.5, -300"), Some((Pos2::new(10.0, 20.5), -300.0)));
+        assert_eq!(wheel_arg("10,20"), None);
+        assert_eq!(wheel_arg("10,-300"), None);
+        assert_eq!(wheel_arg("10,20,x"), None);
+        assert_eq!(wheel_arg("x,20,5"), None);
+        assert_eq!(wheel_arg("10,20,NaN"), None);
+        let [m, w] = wheel_events(Pos2::new(1.0, 2.0), -5.0);
+        assert!(matches!(m[..], [Event::PointerMoved(q)] if q == Pos2::new(1.0, 2.0)));
+        assert!(matches!(w[..], [Event::MouseWheel { delta, .. }] if delta == Vec2::new(0.0, -5.0)));
         let [m, p, r] = tap_events(Pos2::new(1.0, 2.0));
         assert!(matches!(m[..], [Event::PointerMoved(q)] if q == Pos2::new(1.0, 2.0)));
         assert!(matches!(p[..], [Event::PointerButton { pressed: true, .. }]));

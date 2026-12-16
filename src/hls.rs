@@ -257,6 +257,51 @@ impl MediaPlaylist {
     pub fn duration(&self) -> f64 {
         self.segments.iter().map(|s| s.duration).sum()
     }
+
+    /// Index of the first segment without an `EXT-X-MAP` (a TS segment), if any.
+    pub fn first_unmapped(&self) -> Option<usize> {
+        self.segments.iter().position(|s| s.map.is_none())
+    }
+
+    /// One line per run of segments with the same `EXT-X-MAP`, for the log: the map number,
+    /// the segments (1-based), their time, the key sets (`Protection::name`) and the part
+    /// name from the path (`map_dir`). No URL, key id or PSSH (DEF-DSN-MULTIMAP).
+    pub fn map_summary(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < self.segments.len() {
+            let m = self.segments[i].map;
+            let j = self.segments[i..].iter().position(|s| s.map != m).map_or(self.segments.len(), |k| i + k);
+            let run = &self.segments[i..j];
+            let mut keys: Vec<&str> = Vec::new();
+            for s in run {
+                let n = key_set_protection(&self.key_sets[s.keys]).name();
+                if !keys.contains(&n) {
+                    keys.push(n);
+                }
+            }
+            let map = m.map_or("none".to_string(), |m| format!("{}/{}", m + 1, self.maps.len()));
+            let dir = map_dir(&run[0].uri).map_or(String::new(), |d| format!(", dir {d}"));
+            let secs: f64 = run.iter().map(|s| s.duration).sum();
+            out.push(format!("map {map}: segments {}-{} ({secs:.1}s), keys {}{dir}", i + 1, j, keys.join("+")));
+            i = j;
+        }
+        out
+    }
+}
+
+/// Part name of a segment for the log: the last `-` part of the next-to-last path segment
+/// (`.../x-MAIN/f.mp4` gives `...-MAIN`). None when that path segment holds `=` or `~`
+/// (a signature).
+fn map_dir(uri: &str) -> Option<String> {
+    let path = uri.split(['?', '#']).next().unwrap_or(uri);
+    let mut it = path.rsplit('/');
+    it.next()?;
+    let d = it.next().filter(|d| !d.is_empty() && !d.contains(['=', '~']))?;
+    Some(match d.rsplit_once('-') {
+        Some((_, last)) => format!("...-{last}"),
+        None => d.to_string(),
+    })
 }
 
 /// `<len>[@<offset>]`. Without an offset the range starts where the previous one of the same
@@ -285,13 +330,16 @@ pub fn parse_media(text: &str, base: &str) -> Result<MediaPlaylist> {
     let mut in_keys = false;
     // End of the last byte range, per resource.
     let mut last_end: Option<(String, u64)> = None;
+    // Errors name a segment by its number, never by its URI: a segment URI may hold a
+    // signature in its path or query (REQ-MSV-061, PR #211 review 1).
     for l in lines(text)?.into_iter().skip(1) {
         let was_key = std::mem::replace(&mut in_keys, false);
+        let n = p.segments.len() + 1;
         if let Some(a) = l.strip_prefix("#EXTINF:") {
             let d = a.split(',').next().unwrap_or("").trim();
-            let d: f64 = d.parse().with_context(|| format!("bad EXTINF {a:?}"))?;
+            let d: f64 = d.parse().map_err(|_| anyhow!("segment {n}: bad EXTINF duration"))?;
             if !d.is_finite() || d < 0.0 {
-                bail!("bad EXTINF {a:?}");
+                bail!("segment {n}: bad EXTINF duration {d}");
             }
             dur = Some(d);
         } else if let Some(a) = l.strip_prefix("#EXT-X-BYTERANGE:") {
@@ -318,10 +366,18 @@ pub fn parse_media(text: &str, base: &str) -> Result<MediaPlaylist> {
             let a = attrs(a);
             let uri = resolve(base, attr(&a, "URI").ok_or_else(|| anyhow!("EXT-X-MAP without URI"))?);
             let r = attr(&a, "BYTERANGE").map(|r| byte_range(r, Some(0))).transpose()?;
-            p.maps.push(ByteRef { uri, range: r });
-            map = Some(p.maps.len() - 1);
+            // The same init segment again (same URI and range) keeps its index, as the web
+            // client's cache by URI (DEF-DSN-MULTIMAP): no decoder change for it.
+            let m = ByteRef { uri, range: r };
+            map = Some(match p.maps.iter().position(|x| *x == m) {
+                Some(i) => i,
+                None => {
+                    p.maps.push(m);
+                    p.maps.len() - 1
+                }
+            });
         } else if !l.starts_with('#') {
-            let duration = dur.take().ok_or_else(|| anyhow!("segment {l:?} without EXTINF"))?;
+            let duration = dur.take().ok_or_else(|| anyhow!("segment {n} without EXTINF"))?;
             let uri = resolve(base, l);
             let r = match range.take() {
                 Some(r) => {
@@ -539,6 +595,12 @@ pub struct Title {
     pub pssh: Vec<u8>,
 }
 
+/// Log line of an audio playlist not read for the track choice (`open`): no URL query and
+/// no signed path segment; the error names segments by number (`parse_media`).
+fn audio_skip_log(url: &str, e: &anyhow::Error) -> String {
+    format!("[hls] audio playlist {} not read for the track choice ({})", seek_index::url_for_log(url), seek_index::redact_queries(&format!("{e:#}")))
+}
+
 /// Download the master playlist at `url`, choose the tracks (`select`) and decide the
 /// protection over the master's session keys and the chosen video and audio playlists.
 /// An unsupported protection is an error, so nothing is played. Logs one `[hls]` line.
@@ -550,7 +612,7 @@ pub fn open(agent: &ureq::Agent, url: &str, max: (u32, u32)) -> Result<Title> {
         match fetch_text(agent, u).and_then(|t| parse_media(&t, u)) {
             Ok(p) => p.key_sets.iter().any(|k| key_set_protection(k) != Protection::Clear),
             Err(e) => {
-                eprintln!("[hls] audio playlist {} not read for the track choice ({e:#})", seek_index::url_for_log(u));
+                eprintln!("{}", audio_skip_log(u, &e));
                 false
             }
         }

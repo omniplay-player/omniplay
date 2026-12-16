@@ -14,15 +14,25 @@ Netflix trial slot (REQ-MSV-032, lead decision 90, issue #214): a 2nd Netflix le
                                            USER-BROWSE; the holder is always the qa pane; default 30 min
   nflease.py run --slot trial -- <command...>  (holder)  one headless trial playback, at most
                                            NF_TRIAL_MAX s (default 30); E123 stops it
-  nflease.py return [note] --slot trial    (holder)     refused while the trial playback runs
-  nflease.py revoke [reason] --slot trial  (lead only)  signals only the trial playback
-  nflease.py clear --slot trial            (lead only)  lift a block (E123: not before 10 min)
+  nflease.py return [note] --slot trial    (holder)     refused while the trial playback runs or
+                                           after it ended abnormally (lead revokes it then)
+  nflease.py revoke [reason] --slot trial  (lead only)  signals only the trial playback (pid and start
+                                           time must match the record)
+  nflease.py unblock --slot trial          (lead only)  lift a block (E123: not before 10 min; never
+                                           while the playback still runs). `clear` is the same command
 Without `--slot trial` every command works on the main slot exactly as before; the trial slot has
 its own files (lease-trial.json, lease-trial.lock, state-trial.lock), and trial.json holds on/off.
 account.lock orders the steps that read both slots (trial grant and run, Netflix grant). A main
 grant is refused while the trial slot is held (at most 2 Netflix leases). E123 or a license
 without "license released" in the trial blocks new trial leases and runs and notifies lead and
 the coordinator; nothing retries. The main slot's playback is never signalled by trial commands.
+A trial playback whose wrapper is gone (a recorded pid, but nobody holds lease-trial.lock) is an
+abnormal end: the slot is blocked and lead and the coordinator are told. The wrapper turns SIGTERM
+and SIGHUP into the normal stop (SIGINT, then its end record), and the playback gets SIGINT from
+the kernel when the wrapper dies (PR_SET_PDEATHSIG), so it cannot outlive it unlimited.
+The main slot's `run` does not wait for the trial's NF_LEASE_GAP (the main slot is the user's
+playback; it is not held back) but prints a warning; a main `grant` while the trial slot is blocked
+or has an unreleased license works, warns and tells lead.
 
 Without --service the service is netflix; the usage and output for Netflix are the same as before
 M4 (REQ-MSV-031). State per service: netflix lease.json, lease.lock, state.lock; disney
@@ -39,6 +49,7 @@ User rule (2026-12-14): lead approves leases; one at a time; the lease must alwa
 lead may demand it back at any time (revoke).
 """
 import contextlib
+import ctypes
 import fcntl
 import signal
 import threading
@@ -148,9 +159,10 @@ def running(slot=None):
 
 
 def start_time(pid):
-    """Start time of pid (clock ticks after boot, /proc/<pid>/stat field 22); None when gone."""
+    """Start time of pid (clock ticks after boot, /proc/<pid>/stat field 22); None when gone (or a zombie)."""
     try:
-        return int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19])
+        f = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        return None if f[0] == "Z" else int(f[19])
     except (OSError, IndexError, ValueError):
         return None
 
@@ -164,6 +176,30 @@ def trial_on():
 
 def now():
     return time.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def alert(msg):
+    """Tell lead and the coordinator, and print a warning."""
+    prompt(ROLES["lead"], msg)
+    prompt(ROLES["coordinator"], msg)
+    print(f"LEASE WARN {msg}", file=sys.stderr)
+
+
+def orphan(mine=False):
+    """With account.lock held, SLOT trial: (pid, alive) of a trial playback that ended without a
+    record (its wrapper is gone: nobody holds the trial lock, or `mine`: this process holds it), else
+    None. The first time, the slot is blocked (abnormal) and lead and the coordinator are told.
+    alive: the recorded pid still runs with the recorded start time (the same process, not a reuse)."""
+    t = load()
+    if not (t.get("running_pid") or t.get("running")) or (not mine and running("trial")):
+        return None
+    pid, st = t.get("running_pid"), t.get("running_start")
+    alive = bool(pid) and st is not None and start_time(pid) == st
+    if (t.get("blocked") or {}).get("reason") != "abnormal":
+        note = f"trial run {t.get('running')} ended without a record" + (f"; pid {pid} still runs" if alive else "")
+        update(lambda d: d.__setitem__("blocked", {"reason": "abnormal", "ts": time.time(), "note": note}))
+        alert(f"NETFLIX 試用異常結束：{note}。第 2 路已封鎖，不重試；lead 確認後執行 nflease.py unblock --slot trial")
+    return pid, alive
 
 
 def hms(ts):
@@ -267,6 +303,11 @@ def c_grant(a):
                        "expires": time.strftime("%H:%M", time.localtime(exp))}
         save(d)
     print(f"granted {task} to {pane} until {d['holder']['expires']}" + ("" if SVC == "netflix" else f" ({SVC})"))
+    if t.get("blocked") or t.get("unreleased"):
+        why = t.get("unreleased") or f"{t['blocked']['reason']}: {t['blocked'].get('note', '')}"
+        msg = f"NETFLIX 原路核准 {task}，但第 2 路有未解除的警示（{why}）。名額可能還被占住"
+        print(f"LEASE WARN {msg}", file=sys.stderr)
+        prompt(ROLES["lead"], msg)
     opt = "" if SVC == "netflix" else f" --service {SVC}"
     prompt(pane, f"{S['label']} 核准 {task}。播放指令：{ROOT}/tools/nflease.py run{opt} -- {ROOT}/tools/headless.sh omniplay play <id>（rc 用 omniplay-rc）。"
                  f"一次一部，播完確認 license released。租約 {d['holder']['expires']} 到期，做完或到期一定要執行 {ROOT}/tools/nflease.py return{opt}；lead 可隨時收回")
@@ -283,7 +324,7 @@ def trial_ready(main, t):
         return f"main slot has an unreleased license: {main['unreleased']}"
     b = t.get("blocked")
     if b:
-        return f"trial blocked by {b['reason']} at {hms(b['ts'])}; lead checks and runs: nflease.py clear --slot trial"
+        return f"trial blocked by {b['reason']} at {hms(b['ts'])}; lead checks and runs: nflease.py unblock --slot trial"
     return None
 
 
@@ -293,6 +334,7 @@ def grant_trial(task, pane, minutes):
     if pane != ROLES["qa"]:
         die(f"the trial slot is only for the qa pane ({ROLES['qa']}); not {pane}")
     with account():
+        orphan()
         t = load()
         if t.get("holder"):
             h = t["holder"]
@@ -338,7 +380,8 @@ def c_revoke(a):
 
 def revoke_trial(a):
     """Signals only the recorded trial playback, and only when its start time still matches (a
-    reused pid gets nothing). The holder stays while the playback still runs."""
+    reused pid gets nothing). The holder stays while the playback still runs. A playback whose
+    wrapper is gone gets SIGINT itself; the slot stays blocked, as nobody saw "license released"."""
     if running("trial"):
         t = load()
         pid, st = t.get("running_pid"), t.get("running_start")
@@ -354,8 +397,22 @@ def revoke_trial(a):
         else:
             die("trial playback still running after 30 s; holder kept")
     with account():
+        o = orphan()
+    if o and o[1]:
+        pid, st = o[0], load()["running_start"]
+        os.kill(pid, signal.SIGINT)
+        print(f"sent SIGINT to trial playback pid {pid} (its wrapper is gone)")
+        for _ in range(120):
+            if start_time(pid) != st:
+                break
+            time.sleep(0.25)
+        else:
+            die(f"trial playback pid {pid} still running after 30 s; holder and block kept")
+    with account():
         h = update(lambda d: [d.pop(k, None) for k in ("running", "running_pid", "running_start")] and d.pop("holder", None))
     print(f"revoked {h['task']} from {h['pane']} (trial)" if h else "no trial lease")
+    if o:
+        print("trial stays blocked (abnormal): nobody saw \"license released\"; lead checks the account, then: nflease.py unblock --slot trial")
     if h:
         prompt(h["pane"], f"NETFLIX 試用租約 {h['task']} 已收回（{' '.join(a) or 'lead'}）。停止試播")
 
@@ -382,22 +439,27 @@ def return_trial(a):
             die("you do not hold the Netflix trial lease")
         if running("trial"):
             die("the trial playback is still running; wait for it to end (or lead revokes it)")
+        if orphan():
+            die(f"the trial playback ended abnormally (no end record); the slot is blocked. Ask lead: herdr agent prompt {ROLES['lead']} \"NETFLIX 試用異常 {h['task']}\" (lead runs revoke --slot trial)")
         h = update(lambda d: [d.pop(k, None) for k in ("running", "running_pid", "running_start")] and d.pop("holder", None))
     print(f"returned {h['task']} (trial)")  # a block and an unreleased note stay until lead clears them
     prompt(ROLES["lead"], f"NETFLIX 試用歸還 {h['task']}（{h['pane']}）。{' '.join(a)}")
 
 
-def c_clear(a):
+def c_unblock(a):
     require_lead()
     if SLOT != "trial":
-        die("usage: clear --slot trial")
+        die("usage: unblock --slot trial")
     with account():
+        o = orphan()
+        if running("trial") or (o and o[1]):
+            die("the trial playback still runs; revoke it first: nflease.py revoke --slot trial")
         b = load().get("blocked")
         if not b:
             die("the trial slot is not blocked")
         if b["reason"] == "E123" and time.time() < b["ts"] + E123_WAIT:
             die(f"E123 at {hms(b['ts'])}; wait until {hms(b['ts'] + E123_WAIT)} (10 min), then lead re-evaluates")
-        update(lambda d: (d.pop("blocked", None), d.pop("unreleased", None)))
+        update(lambda d: [d.pop(k, None) for k in ("blocked", "unreleased", "running", "running_pid", "running_start")])
     print(f"cleared trial block ({b['reason']})")
 
 
@@ -424,6 +486,9 @@ def c_run(a):
         die(f"lease expired at {h['expires']}; run nflease.py return and ask lead again")
     if d.get("last_end") and time.time() - d["last_end"] < GAP:
         die(f"previous playback ended {int(time.time() - d['last_end'])} s ago; wait {int(GAP - (time.time() - d['last_end']))} s (NF_LEASE_GAP={GAP})")
+    tl = load("trial").get("last_end") if SVC == "netflix" else None
+    if tl and time.time() - tl < GAP:  # the user's playback is not held back by the trial
+        print(f"LEASE WARN Netflix trial playback ended {int(time.time() - tl)} s ago (NF_LEASE_GAP={GAP}); the main slot is not held back", file=sys.stderr)
     update(lambda d: d.__setitem__("running", f"{h['task']} {ME} pid {os.getpid()} since {now()}"))
     seen = {"ok": False, "released": False}
 
@@ -483,9 +548,8 @@ def run_trial(a):
             die(f"trial lease is held by {h['task']} {h['pane']}, not you ({ME or '?'})")
         if expired(h):
             die(f"trial lease expired at {h['expires']}; run nflease.py return --slot trial")
-        if t.get("running_pid"):  # the last trial wrapper died without recording the end
-            update(lambda d: d.__setitem__("blocked", {"reason": "abnormal", "ts": time.time(), "note": f"trial run {d.get('running')} ended without a record"}))
-            die("the previous trial playback ended abnormally; blocked until lead clears it")
+        if orphan(mine=True):  # the last trial wrapper died without recording the end
+            die("the previous trial playback ended abnormally; blocked until lead unblocks it")
         if h.get("runs", 0) >= 1:
             die("the trial allows one playback; it already ran. Return it: nflease.py return --slot trial")
         why = trial_ready(main, t)
@@ -494,15 +558,26 @@ def run_trial(a):
         for name, d in (("main", main), ("trial", t)):
             if d.get("last_end") and time.time() - d["last_end"] < GAP:
                 die(f"{name} playback ended {int(time.time() - d['last_end'])} s ago; wait {int(GAP - (time.time() - d['last_end']))} s (NF_LEASE_GAP={GAP})")
+        parent = os.getpid()
+
+        def deathsig():  # in the child: SIGINT when this wrapper dies (also by SIGKILL)
+            ctypes.CDLL(None).prctl(1, signal.SIGINT)  # PR_SET_PDEATHSIG
+            if os.getppid() != parent:
+                os.kill(os.getpid(), signal.SIGINT)
+        # Own session (as the main slot): a terminal Ctrl-C reaches only this wrapper, which forwards
+        # it once. The death signal covers the wrapper's end. State is written only after Popen worked.
+        try:
+            p = subprocess.Popen(a, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+                                 preexec_fn=deathsig)
+        except OSError as e:
+            die(f"cannot start {a[0]}: {e}")
+        st = start_time(p.pid)
 
         def start(d):
             d["holder"]["runs"] = d["holder"].get("runs", 0) + 1
-            d["running"] = f"{h['task']} {ME} pid {os.getpid()} since {now()}"
+            d.update(running=f"{h['task']} {ME} pid {os.getpid()} since {now()}", running_pid=p.pid, running_start=st)
         update(start)
     seen = {"ok": False, "released": False, "e123": False, "stop": None}
-    p = subprocess.Popen(a, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
-    st = start_time(p.pid)
-    update(lambda d: d.update(running_pid=p.pid, running_start=st))
 
     def stop(why):
         if not seen["stop"] and p.poll() is None:
@@ -511,8 +586,11 @@ def run_trial(a):
 
     def pump(src, dst):
         for line in iter(src.readline, b""):
-            dst.buffer.write(line)
-            dst.flush()
+            try:
+                dst.buffer.write(line)
+                dst.flush()
+            except OSError:  # the terminal is gone (SIGHUP): keep reading for the license lines
+                pass
             x = line.decode("utf-8", "replace")
             if S["ok"].search(x):
                 seen["ok"] = True
@@ -528,6 +606,8 @@ def run_trial(a):
         x.start()
     timer = threading.Timer(TRIAL_MAX, stop, args=(f"{TRIAL_MAX} s limit",))
     timer.start()
+    for sig in (signal.SIGTERM, signal.SIGHUP):  # stop as usual: SIGINT, then the end record
+        signal.signal(sig, lambda n, _f: stop(signal.Signals(n).name))
     while True:
         try:
             rc = p.wait(timeout=TRIAL_MAX + 30)
@@ -554,18 +634,16 @@ def run_trial(a):
     update(fin)
     msg = None
     if seen["e123"]:
-        msg = f"NETFLIX 試用 E123：{note}。第 2 路已停止，不重試；至少 10 分鐘後由 lead 評估（nflease.py clear --slot trial）"
+        msg = f"NETFLIX 試用 E123：{note}。第 2 路已停止，不重試；至少 10 分鐘後由 lead 評估（nflease.py unblock --slot trial）"
     elif bad:
-        msg = f"NETFLIX 試用警告：{note}：license ok without license released。第 2 路已封鎖，lead 確認釋放後再 clear"
+        msg = f"NETFLIX 試用警告：{note}：license ok without license released。第 2 路已封鎖，lead 確認釋放後再 unblock"
     if msg:
-        prompt(ROLES["lead"], msg)
-        prompt(ROLES["coordinator"], msg)
-        print(f"LEASE WARN {msg}", file=sys.stderr)
+        alert(msg)
     sys.exit(rc)
 
 
 cmds = {"status": c_status, "grant": c_grant, "revoke": c_revoke, "return": c_return, "run": c_run,
-        "trial": c_trial, "clear": c_clear}
+        "trial": c_trial, "unblock": c_unblock, "clear": c_unblock}
 if len(sys.argv) < 2 or sys.argv[1] not in cmds:
     print(__doc__)
     sys.exit(1)

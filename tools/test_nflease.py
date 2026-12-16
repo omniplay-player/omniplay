@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -475,8 +476,10 @@ class Trial(unittest.TestCase):
             (e.dir / "state/lease-trial.json").write_text(json.dumps(t))
             # a new run: blocked (abnormal end), nothing signalled
             rc, out, _ = e.run("run", "--slot", "trial", "--", *self.fake(e, "ok", "rel"))
-            self.assertEqual((rc, out), (1, "LEASE FAIL the previous trial playback ended abnormally; blocked until lead clears it\n"))
+            self.assertEqual((rc, out), (1, "LEASE FAIL the previous trial playback ended abnormally; blocked until lead unblocks it\n"))
             self.assertEqual(self.trial(e)["blocked"]["reason"], "abnormal")
+            self.assertEqual(sum(m.startswith((f"agent prompt {LEAD} NETFLIX 試用異常結束", f"agent prompt {COORD} NETFLIX 試用異常結束"))
+                                 for m in e.messages()), 2)
             # a revoke while another process holds the trial lock: the pid does not match, no signal
             import fcntl
             import threading
@@ -488,13 +491,16 @@ class Trial(unittest.TestCase):
             self.assertIn(f"trial pid {other.pid} does not match the recorded playback; no signal", out)
             self.assertIsNone(other.poll())
             # without the lock (nothing runs): no signal either
-            self.assertEqual(e.run("clear", "--slot", "trial", admin=True)[0], 0)
+            self.assertEqual(e.run("unblock", "--slot", "trial", admin=True)[0], 0)
             self.assertEqual(e.run("grant", "QA-T2", "qa", "--slot", "trial", admin=True)[0], 0)
             t = self.trial(e)
             t.update(running_pid=other.pid, running_start=1)
             (e.dir / "state/lease-trial.json").write_text(json.dumps(t))
             rc, out, _ = e.run("revoke", "--slot", "trial", admin=True)
-            self.assertEqual((rc, out), (0, f"revoked QA-T2 from {A} (trial)\n"))
+            self.assertEqual(rc, 0, out)
+            self.assertTrue(out.startswith(f"revoked QA-T2 from {A} (trial)\ntrial stays blocked (abnormal)"), out)
+            self.assertNotIn("SIGINT", out)
+            self.assertEqual(self.trial(e)["blocked"]["reason"], "abnormal")
             self.assertIsNone(other.poll())
             self.assertEqual(e.state()["holder"]["task"], "USER-BROWSE")
         finally:
@@ -519,14 +525,14 @@ class Trial(unittest.TestCase):
         rc, out, _ = e.run("grant", "QA-T2", "qa", "--slot", "trial", admin=True)
         self.assertEqual(rc, 1)
         self.assertIn("trial blocked by E123", out)
-        rc, out, _ = e.run("clear", "--slot", "trial", admin=True)
+        rc, out, _ = e.run("unblock", "--slot", "trial", admin=True)
         self.assertEqual(rc, 1)
         self.assertRegex(out, r"wait until \d\d:\d\d:\d\d \(10 min\)")
         self.assertIn("trial BLOCKED: E123", e.run("status")[1])
         t = self.trial(e)
         t["blocked"]["ts"] -= 601  # 10 min later
         (e.dir / "state/lease-trial.json").write_text(json.dumps(t))
-        self.assertEqual(e.run("clear", "--slot", "trial", admin=True), (0, "cleared trial block (E123)\n", ""))
+        self.assertEqual(e.run("unblock", "--slot", "trial", admin=True), (0, "cleared trial block (E123)\n", ""))
         self.assertEqual(e.run("grant", "QA-T2", "qa", "--slot", "trial", admin=True)[0], 0)
         self.assertEqual(e.state()["holder"]["task"], "USER-BROWSE")
 
@@ -554,8 +560,8 @@ class Trial(unittest.TestCase):
         self.assertEqual(pm.returncode, 0, out + err)
         self.assertFalse(mmark.exists())
         self.assertNotIn("unreleased", e.state())
-        self.assertEqual(e.run("clear", "--slot", "trial", pane=A)[0], 1)  # lead only
-        self.assertEqual(e.run("clear", "--slot", "trial", admin=True), (0, "cleared trial block (unreleased)\n", ""))
+        self.assertEqual(e.run("unblock", "--slot", "trial", pane=A)[0], 1)  # lead only
+        self.assertEqual(e.run("unblock", "--slot", "trial", admin=True), (0, "cleared trial block (unreleased)\n", ""))
         self.assertEqual(e.run("grant", "QA-T2", "qa", "--slot", "trial", admin=True)[0], 0)
 
     def test_11_limit(self):
@@ -570,6 +576,143 @@ class Trial(unittest.TestCase):
         self.assertNotIn("blocked", self.trial(e))
         self.assertRegex(e.run("status")[1], rf"(?m)^trial holder: QA-T {A} since .* runs 1$")
         self.assertIn('TRIAL_MAX = int(os.environ.get("NF_TRIAL_MAX", "30"))', TOOL.read_text())
+        rc, out, _ = e.run("clear", "--slot", "trial", admin=True)  # `clear` is `unblock`
+        self.assertEqual((rc, out), (1, "LEASE FAIL the trial slot is not blocked\n"))
+
+    def wait_file(self, f, secs=10):
+        for _ in range(int(secs / 0.05)):
+            if f.exists():
+                return True
+            time.sleep(0.05)
+        return False
+
+    def test_12_wrapper_killed(self):
+        """Review #215: the wrapper is SIGKILLed: the playback gets SIGINT (death signal); return is
+        refused, the slot is blocked (abnormal), lead and the coordinator are told, no new trial."""
+        e = self.env("t12")
+        self.assertEqual(e.run("grant", "QA-T", "qa", "--slot", "trial", admin=True)[0], 0)
+        tpid, tmark = e.dir / "t.pid", e.dir / "t.mark"
+        pt = self.bg(e, ["run", "--slot", "trial", "--", *self.fake(e, f"pid={tpid}", "ok", "wait=30", f"mark={tmark}", "intrel")], A)
+        child = self.wait_pid(tpid)
+        pt.kill()  # only the wrapper; the playback is not killed here
+        pt.communicate(timeout=10)
+        self.assertTrue(self.wait_file(tmark, 5), "the playback got no SIGINT after its wrapper died")
+        for _ in range(100):
+            if start_time(child) is None:
+                break
+            time.sleep(0.05)
+        rc, out, err = e.run("return", "--slot", "trial")
+        self.assertEqual(rc, 1)
+        self.assertIn("the trial playback ended abnormally (no end record); the slot is blocked. Ask lead", out)
+        self.assertIn("LEASE WARN NETFLIX 試用異常結束", err)
+        t = self.trial(e)
+        self.assertEqual((t["blocked"]["reason"], t["holder"]["task"]), ("abnormal", "QA-T"))
+        self.assertEqual(sum(m.startswith((f"agent prompt {LEAD} NETFLIX 試用異常結束", f"agent prompt {COORD} NETFLIX 試用異常結束"))
+                             for m in e.messages()), 2)
+        rc, out, _ = e.run("revoke", "--slot", "trial", admin=True)
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("SIGINT", out)  # the playback is gone: nothing to signal
+        self.assertIn("trial stays blocked (abnormal)", out)
+        rc, out, _ = e.run("grant", "QA-T2", "qa", "--slot", "trial", admin=True)
+        self.assertEqual(rc, 1)
+        self.assertIn("trial blocked by abnormal", out)
+        self.assertEqual(sum("試用異常結束" in m for m in e.messages()), 2)  # told once
+        self.assertEqual(e.run("unblock", "--slot", "trial", admin=True), (0, "cleared trial block (abnormal)\n", ""))
+        self.assertEqual(e.run("grant", "QA-T2", "qa", "--slot", "trial", admin=True)[0], 0)
+        self.assertEqual(e.state()["holder"]["task"], "USER-BROWSE")
+
+    def test_13_orphan_alive(self):
+        """Review #215: a playback that outlived its wrapper (same pid and start time): return and a new
+        trial are refused, unblock is refused while it runs, revoke sends it SIGINT; the block stays."""
+        e = self.env("t13")
+        self.assertEqual(e.run("grant", "QA-T", "qa", "--slot", "trial", admin=True)[0], 0)
+        tpid, tmark = e.dir / "t.pid", e.dir / "t.mark"
+        orphan = subprocess.Popen(self.fake(e, f"pid={tpid}", "ok", "wait=30", f"mark={tmark}", "intrel"),
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            self.wait_pid(tpid)
+            t = self.trial(e)
+            t["holder"]["runs"] = 1
+            t.update(running=f"QA-T {A} pid 1 since x", running_pid=orphan.pid, running_start=start_time(orphan.pid))
+            (e.dir / "state/lease-trial.json").write_text(json.dumps(t))
+            rc, out, _ = e.run("return", "--slot", "trial")
+            self.assertEqual(rc, 1)
+            self.assertIn("ended abnormally", out)
+            self.assertIn("still runs", self.trial(e)["blocked"]["note"])
+            rc, out, _ = e.run("unblock", "--slot", "trial", admin=True)
+            self.assertEqual((rc, out), (1, "LEASE FAIL the trial playback still runs; revoke it first: nflease.py revoke --slot trial\n"))
+            self.assertIsNone(orphan.poll())
+            rc, out, _ = e.run("revoke", "--slot", "trial", admin=True)
+            self.assertEqual(rc, 0, out)
+            self.assertIn(f"sent SIGINT to trial playback pid {orphan.pid} (its wrapper is gone)", out)
+            self.assertIn("trial stays blocked (abnormal)", out)
+            orphan.wait(timeout=10)
+            self.assertTrue(tmark.exists())
+            t = self.trial(e)
+            self.assertNotIn("holder", t)
+            self.assertNotIn("running_pid", t)
+            self.assertEqual(t["blocked"]["reason"], "abnormal")
+            self.assertEqual(e.run("grant", "QA-T2", "qa", "--slot", "trial", admin=True)[0], 1)
+            self.assertEqual(e.run("unblock", "--slot", "trial", admin=True)[0], 0)
+            self.assertEqual(e.run("grant", "QA-T2", "qa", "--slot", "trial", admin=True)[0], 0)
+        finally:
+            orphan.kill()
+            orphan.wait()
+
+    def test_14_wrapper_sigterm(self):
+        """Review #215: SIGTERM (or SIGHUP) to the wrapper is the normal stop: SIGINT, end record."""
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(sig=sig.name):
+                e = self.env(f"t14-{sig.name}")
+                e.env["NF_TRIAL_MAX"] = "20"
+                self.assertEqual(e.run("grant", "QA-T", "qa", "--slot", "trial", admin=True)[0], 0)
+                tpid, tmark = e.dir / "t.pid", e.dir / "t.mark"
+                pt = self.bg(e, ["run", "--slot", "trial", "--", *self.fake(e, f"pid={tpid}", "ok", "wait=30", f"mark={tmark}", "intrel")], A)
+                self.wait_pid(tpid)
+                t0 = time.time()
+                pt.send_signal(sig)
+                out, err = pt.communicate(timeout=30)
+                self.assertLess(time.time() - t0, 10)
+                self.assertTrue(tmark.exists())
+                t = self.trial(e)
+                self.assertNotIn("running_pid", t)
+                self.assertNotIn("blocked", t)  # it released the license
+                self.assertEqual(t["holder"]["runs"], 1)
+                self.assertEqual(e.run("return", "--slot", "trial")[0], 0)
+
+    def test_15_start_fails(self):
+        """Review #215: a command that cannot start leaves no `running` and uses no run."""
+        e = self.env("t15")
+        self.assertEqual(e.run("grant", "QA-T", "qa", "--slot", "trial", admin=True)[0], 0)
+        rc, out, _ = e.run("run", "--slot", "trial", "--", str(e.dir / "no-such-player"))
+        self.assertEqual(rc, 1)
+        self.assertTrue(out.startswith(f"LEASE FAIL cannot start {e.dir / 'no-such-player'}: "), out)
+        t = self.trial(e)
+        self.assertNotIn("running", t)
+        self.assertEqual(t["holder"]["runs"], 0)
+        self.assertEqual(e.run("run", "--slot", "trial", "--", *self.fake(e, "ok", "rel"))[0], 0)
+
+    def test_16_main_warnings(self):
+        """Review #215: the main slot is the user's playback: not held back by the trial, but warned."""
+        e = self.env("t16", gap="300")
+        self.assertEqual(e.run("grant", "QA-T", "qa", "--slot", "trial", admin=True)[0], 0)
+        self.assertEqual(e.run("run", "--slot", "trial", "--", *self.fake(e, "ok"))[0], 0)  # unreleased: blocked
+        self.assertEqual(e.run("return", "--slot", "trial")[0], 0)
+        rc, out, err = e.run("run", "--", *self.fake(e, "ok", "rel"), pane=UB)
+        self.assertEqual(rc, 0, out + err)
+        self.assertRegex(err, r"LEASE WARN Netflix trial playback ended \d+ s ago \(NF_LEASE_GAP=300\); the main slot is not held back")
+        self.assertEqual(e.run("return", pane=UB)[0], 0)
+        rc, out, err = e.run("grant", "QA-X", "platform", admin=True)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("LEASE WARN NETFLIX 原路核准 QA-X，但第 2 路有未解除的警示", err)
+        self.assertTrue(any(m.startswith(f"agent prompt {LEAD} NETFLIX 原路核准 QA-X，但第 2 路") for m in e.messages()), e.messages())
+
+
+def start_time(pid):
+    try:
+        return int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19])
+    except (OSError, IndexError, ValueError):
+        return None
 
 
 def norm(text, root):

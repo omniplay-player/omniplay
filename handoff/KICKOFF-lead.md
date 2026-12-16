@@ -2143,7 +2143,7 @@ triage 的判讀：`docs/triage/DEF-NF-WEB-ORDER.md` 第 7 節。qa 的觀察：
 1. swe 先確認首頁資料。影集節點有目前集的 `bookmarkPosition` 與 `runtime` 時，直接用，不加請求。
 2. 首頁資料沒有時，另外讀。條件如下：
    - 只讀「繼續觀看」排。其他排的影集卡片不畫進度條，展開後才顯示（決定 112 第 2 點）。
-   - 每一頁送 1 個請求。Falcor 路徑用片子 id 的清單，一次讀整頁的 `current` 的 `runtime` 與 `bookmarkPosition`（和 `catalog.rs` 讀 `ITEM_FIELDS` 的方式相同）。不要每張卡片各送 1 個請求。
+   - 每一頁送 1 個請求。Falcor 路徑放整頁片子的 id，一次讀 `current` 下面的 `runtime` 與 `bookmarkPosition`。做法和 `catalog.rs` 讀 `ITEM_FIELDS` 相同。不要每張卡片各送 1 個請求。
    - 用背景工作讀，排先畫出來，進度條在結果回來後補上。
    - 結果和展開卡片共用同一個快取（決定 112 第 2 點）。
    - 讀不到或失敗時，不畫進度條。log 印 1 行，不印片名。

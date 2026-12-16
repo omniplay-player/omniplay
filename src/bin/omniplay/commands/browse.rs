@@ -33,7 +33,7 @@ use omniplay::disney_catalog::{self, DisneyCatalog};
 use omniplay::disney_play::{self, Account};
 use omniplay::msl::{self, Cookies, Msl, Site};
 use omniplay::service::{Profile, ProfileError, Res, Secret, ServiceId, TitleKey};
-use omniplay::{netdelay, netflix, playreport, poster, testcontent};
+use omniplay::{events, netdelay, netflix, playreport, poster, testcontent};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -148,8 +148,10 @@ pub fn run(args: &[String]) -> Result<()> {
     eprintln!("[browse] services {}", names.join(","));
     eprintln!("[browse] poster cache {}", posters.cache_dir.display());
     let res = browse::run(services, Options { posters, title: "omniplay 瀏覽".into(), auth });
-    // The last Disney+ end event goes out before the program ends (at most 3 s).
+    // The last Disney+ and Netflix end events go out before the program ends (at most 3 s
+    // each, TD-NF-FINISH-WAIT).
     disney_play::wait_sent();
+    events::wait_sent();
     if browse::interrupt::interrupted() {
         // The window has closed and every engine is finished (CDM threads joined), so exit() is safe.
         eprintln!("interrupted");
@@ -158,12 +160,13 @@ pub fn run(args: &[String]) -> Result<()> {
     res
 }
 
-/// `opener` after `disney_play::wait_sent`: the end event of the last Disney+ playback goes out
-/// before the next playback starts (TD-DSN-PLAY-NITS, lead decision 4). The opener runs on the
-/// start worker, not on the UI thread.
+/// `opener` after `disney_play::wait_sent` and `events::wait_sent`: the end events of the last
+/// Disney+ and Netflix playback go out before the next playback starts (TD-DSN-PLAY-NITS, lead
+/// decision 4; TD-NF-FINISH-WAIT). The opener runs on the start worker, not on the UI thread.
 fn wait_then_open(opener: Opener) -> Opener {
     Arc::new(move |key: &TitleKey| {
         disney_play::wait_sent();
+        events::wait_sent();
         opener(key)
     })
 }

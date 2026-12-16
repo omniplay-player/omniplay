@@ -141,3 +141,89 @@ cargo test --release --lib catalog_gql
 
 - 首頁：不是只有個人化或時間差。API 不同是可以修的原因（第 1 節）。建議維持本任務，觀察（第 4 節）後依第 5.1 節派工。
 - 搜尋：原因還不能判斷。O2 的結果出來後再決定修正，或改 REQ-UX-052 的驗收。
+
+## 7. 觀察 O1、O2 的判讀（2026-12-17）
+
+來源：`docs/qa/DEF-NF-WEB-ORDER-obs.md`（qa 5176664）。沒有播放。
+
+### 7.1 首頁：網頁版自己每次載入都不同
+
+| 比較 | 相同的排名稱 |
+|---|---|
+| 網頁版 03:00:01 和 80 秒後重新整理（讀到 8 排） | 3 個，其中 2 個位置不同 |
+| 網頁版 03:00:01 和 omniplay（各 10 排） | 1 個（「請繼續觀賞」） |
+| 網頁版 2 次的 15 個名稱和 omniplay 的 10 個 | 1 個（同上） |
+
+判斷：
+
+- 網頁版重新整理後，前 8 排中有 5 排改變。所以首頁的排名稱與順序每次載入都會變。這是服務的個人化與輪替，不是 omniplay 的缺陷。
+- REQ-MSV-001 的「排名與順序和網頁版相同」不能用來驗收。這個現象 omniplay 修不了。
+- 第 1 節的 API 不同（`loco` 對 Pinot）仍然成立。omniplay 和網頁版只有 1 個名稱相同，比網頁版自己 2 次之間的 3 個少。但 2 邊的差異大小和網頁版自己的變動差不多，所以 API 不同的影響量不出來。
+
+建議：
+
+- 給 pm：REQ-MSV-001 與 REQ-UX-052 的首頁驗收，改成不依順序的條件。例如：「繼續觀看」排存在，而且它的片子和網頁版相同。排的種類（繼續觀看、排名排、「因為您觀賞過」）都有。
+- 第 5.1 節（首頁改用 Pinot）不列為修正缺陷。它可以當作技術債（Netflix 可能停用舊的 Falcor 路徑），由 lead 決定是否排入。
+
+### 7.2 搜尋：差異是固定的，可以修
+
+| 比較 | 結果 |
+|---|---|
+| 網頁版 2 次（重新開頁，相隔 99 秒） | 前 5 筆相同，順序相同 |
+| omniplay 2 次 | 前 5 筆相同，順序相同 |
+| 網頁版和 omniplay | 前 5 筆有 4 筆共同，順序不同。每次都一樣 |
+
+判斷：2 邊各自穩定，差異每次都一樣。所以原因是請求不同（S1、S2），不是個人化或時間差（S3）。請求的差異：
+
+| 項目 | omniplay | 網頁版 |
+|---|---|---|
+| `persistedQuery.id` | `8d902979-56f2-4886-8c16-f8910f6b52ee` | `2904779b-8938-46ca-90c9-94a45527e40e` |
+| `persistedQuery.version` | 102 | 102 |
+| 頂層的 `carouselPageSize` | 沒有 | 18 |
+| `variables` | 8 個 | 34 個（另有 `enableTheming`、`includeSearchDestinationCards`、`fetchHighResCards`、`channelsCardV2Enabled`、`loceEnabled`、`includeEntryPointSectionBackground`、`carouselAfterCursor`、`carouselVersion`、`eddEnabled` 與 20 個 `imageParamsFor*`） |
+| `options.pageCapabilities.base.capabilitiesBySection` | `pinotGallery`、`pinotList` | 另有 `pinotCarousel` |
+| `maxTotalSections` | 2 | 24 |
+| `pageCapabilities` 的其他欄位 | 沒有 | `canHandleComplexSectionId`、`canSupportPreLaunchGames` |
+| `session.id` | 每次請求新的 UUID | 同一個瀏覽器的搜尋都相同，重新開頁後也相同 |
+
+- omniplay 用的 persisted query 是舊的 id。網頁版已經換新的 id，`options` 也多了 `pinotCarousel`。服務依請求的能力組出不同的 section，排序也可能不同。
+- **[不確定]** 哪一項造成順序不同。修正時一起照網頁版改。
+
+### 7.3 修正前還要的觀察 O3（交 lead，qa 只開網頁）
+
+O2 只記了結構。swe 要照網頁版送，需要下面的值。這些是網頁 App 的常數，不是帳號資料。
+
+1. 1 個 `SearchPageQueryResults` 請求的 `variables` 全文。下面 2 項不記：`searchTerm` 換成 `<詞>`，`options.session.id` 換成 `<uuid>`。
+2. 同一個回應的結構：`data.page.sections.edges[].node.__typename` 的順序，與每個 section 中前 3 個 entity 的 `__typename`。不記片名與 id。
+3. 網頁版搜尋頁畫面上第 1 組結果來自第幾個 section（比對 2 的順序與畫面）。
+4. 自我掃描照 R-UXNAV。`extensions.persistedQuery.id` 照例外。
+
+### 7.4 修正交接單：DEF-NF-WEB-ORDER-SEARCH（O3 之後派工）
+
+**Scope:** `src/catalog_gql.rs`、`docs/catalog/api.md` 2.5 節。
+
+**Steps:**
+
+1. `SEARCH_QUERY_ID` 改成 `2904779b-8938-46ca-90c9-94a45527e40e`，`SEARCH_QUERY_VERSION` 維持 102。
+2. `search_body` 的 `variables` 照 O3 第 1 項。`options.session.id` 在同一個程序中只產生 1 次，之後的搜尋都用同一個（網頁版的行為）。
+3. `parse_search` 照 O3 第 2、3 項，讀網頁版畫面上顯示結果的 section。仍然只收 `Movie`、`Show`，依回應順序，去掉重複。
+4. 新的 id 失效時的行為不變：回錯誤，不改用舊的 id（`docs/catalog/api.md` 2.5.3 節）。
+5. 更新 `docs/catalog/api.md` 2.5 節與 `src/catalog_gql.rs` 開頭的註解（取得日期 2026-12-17）。
+
+**Acceptance Criteria:**
+
+1. `cargo test`：本文的 `extensions`、`variables` 的名稱與值等於 O3 第 1 項（`searchTerm`、`session.id` 除外）。2 次搜尋的 `session.id` 相同。
+2. `cargo test`：用 O3 第 2 項的結構做的假回應，取出的 id 順序正確。
+3. qa 帳號實測（不開播放頁）：「愛情」與「love」各搜尋 1 次。omniplay 的前 5 筆和網頁版同一分鐘的前 5 筆相同，順序也相同。
+4. M2 的 `--fake` 搜尋流程不變。
+
+**一行試播：**
+
+```
+cargo test --release --lib catalog_gql
+```
+
+### 7.5 給 pm
+
+- 首頁：不是可以修的缺陷（7.1 節）。建議改 REQ-MSV-001、REQ-UX-052 的首頁驗收，不比對排的順序。
+- 搜尋：可以修（7.2 節）。O3 之後照 7.4 節派工。

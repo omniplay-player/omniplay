@@ -2183,3 +2183,14 @@ triage 的判讀：`docs/triage/DEF-NF-WEB-ORDER.md` 第 7 節。qa 的觀察：
 5. omniplay 預設的視窗內部寬度是 1280，落在第 2 區間（每排 5 張）。
 6. `src/theme.rs` 用 1 個表放這 3 個區間，不寫成散落的常數。
 7. 區間表放在 UX-STYLE-HOME，不放 TD-UI-THEME。理由：TD-UI-THEME 只搬現有的常數，畫面不變。區間表會改變首頁的版面，屬於 UX-STYLE-HOME 的範圍。TD-UI-THEME 只加 `OMNIPLAY_WINDOW_SIZE`（決定 113 第 2 點）。
+
+### lead 決定 114：網頁版不顯示的搜尋結果（2026-12-17）
+
+來源：`docs/triage/DEF-NF-WEB-ORDER.md` 第 12 節。網頁版「love」的畫面不顯示回應的第 2 個（`81365135`），omniplay 會顯示。
+
+1. 現在不另開任務。REQ-MSV-010 已達成，這個差異只有 1 筆。
+2. 可能的原因：網頁版在用戶端過濾了這筆，例如種類、能不能播放、分級。原因 [不確定]。
+3. 加進下次 Netflix 觀察的選做項目（`handoff/NF-OBS-NEXT-pm.md`）。只開搜尋，不播放：
+   - 記錄這筆在回應中的種類（`__typename` 或 `summary.type`）與可播放相關的欄位名稱。只記名稱與布林值，不記片名。
+   - 點開這筆的詳細頁，記錄網頁版的反應。
+4. 觀察後確定是網頁版刻意過濾，而且 omniplay 能用同一個欄位判斷時，pm 再登錄缺陷。

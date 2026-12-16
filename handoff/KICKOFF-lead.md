@@ -2087,3 +2087,22 @@ platform 回報 `promote 0.4.0 --check` 是 WAIT（`wt/lead-build/platform-promo
   4. 補 1 個測試或 `--check` 的實測：0.4.0 的 WAIT 只剩切線表內的任務。
 - 由 platform 改。這是出版工具，不是播放器的功能程式碼。commit 訊息寫 `platform: release.py promote reads next.md cut list (lead decision 109)`。
 - 改完 platform 執行 `promote 0.4.0 --check`。READY 時直接 promote，不再問 lead。
+
+### lead 決定 110：UX-OBS-2 的結果（2026-12-17）
+
+觀察紀錄：`docs/qa/UX-OBS-2.md`（`3017fdd`）。
+
+1. **電影播完（第 9 項，REQ-BRW-022 (4)）：**
+   - 網頁版停在播放頁的播完畫面。不回詳細頁，不自動播放推薦的片。
+   - omniplay 照網頁版：電影播完時停在播完畫面，有「返回瀏覽」。按「返回瀏覽」或 `Esc` 回到開始播放前的畫面。
+   - 推薦另 1 部片、背景預告、評分按鈕不做。理由：要另外的 API，資料來源還沒有觀察。
+   - sa 依觀察改 REQ-BRW-022 (4)。pm 登錄 DEF-PLAY-END-MOVIE，`docs/usage.md` 第 397 行一起改。
+2. **方向鍵（第 2 項）：** 網頁版的方向鍵只捲動頁面，卡片之間用 `Tab`。omniplay 保留方向鍵移動焦點（REQ-UX-002），不照網頁版改。理由：omniplay 要能只用鍵盤操作。
+3. **寬視窗的頂端列（第 8 項）：**
+   - 1920 px 寬時，對應的項目文字是服務名稱加「我的」。
+   - 路徑是 `/browse/my-list`，就是我的清單頁。
+   - omniplay 維持「我的清單」，不加「我的頁面」。項目名稱不用服務名稱（硬界線）。「看過的預告」排仍然沒有，pm 從 REQ-UX-062 拿掉。
+4. **季選單（第 4 項）與 pageId（第 5 項）：** 記 [不確定]，這次不重跑。
+   - 季選單：UX-DETAILS 的做法不變。之後有其他 Netflix 觀察時，順便取得。
+   - pageId：開頁時沒有值，UX-NOTIFY 仍然不能判定可不可行，維持條件式。
+5. **片尾倒數（第 3 項）：** 片尾前 8 秒出現倒數，約 3 秒後換下一集，下一集從第 32 秒開始。sa 和 DEF-UX-NEXT-TRANSITION 的 REQ 比對。有不同時，pm 另外登錄，不在本決定派工。

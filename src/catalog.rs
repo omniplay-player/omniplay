@@ -315,6 +315,10 @@ struct State {
     search: HashMap<(String, u32), Cached<Page<TitleRef>>>,
     /// Goes up by 1 on each profile switch. A fetch started under an older profile stores nothing.
     profile_epoch: u64,
+    /// The `Site` may be of another profile than the session (M5, #205 review): set when a
+    /// switch request went through, cleared only when a new `Site` was read. While set, no home
+    /// goes to the disk catalog cache.
+    site_stale: bool,
     /// Profile ids of the last `profiles` call, in list order (log lines use "profile #n").
     profile_ids: Vec<String>,
 }
@@ -849,7 +853,16 @@ impl Catalog {
     }
 
     /// Fetch `/browse` outside the lock, then replace the shared `Site` under the write lock.
+    /// Read `/browse` again (HTTP 401/404 of a catalog request). The new `Site` follows the
+    /// session's profile, so `site_stale` is cleared.
     fn refresh_site(&self) -> Res<()> {
+        self.read_new_site()?;
+        self.lock().site_stale = false;
+        Ok(())
+    }
+
+    /// Read `/browse` and replace the shared `Site`.
+    fn read_new_site(&self) -> Res<()> {
         let site = self.http.fetch_site(&self.cookies).map_err(|e| match e {
             SiteError::Network(_) => CatalogError::Network,
             SiteError::NotLoggedIn(_) => CatalogError::NotLoggedIn(service::ServiceId::Netflix.name()),
@@ -1109,7 +1122,7 @@ impl Catalog {
             // No request. The cache is still dropped: the `Site` can show this profile after an
             // earlier switch that failed after its request (a later /browse re-read on HTTP
             // 401/404), and cached data may then be from the profile before it.
-            self.clear_profile_data();
+            self.clear_profile_data(None);
             (self.log)(&format!("[catalog] profile {n}: already current, no request"));
             return Ok(());
         }
@@ -1117,12 +1130,14 @@ impl Catalog {
             self.verify_pin(id, pin)?;
         }
         self.switch_request(id)?;
-        // The session is on the new profile from here on, whatever the next steps give.
-        self.clear_profile_data();
-        self.refresh_site()?;
+        // The session is on the new profile from here on, whatever the next steps give. Until
+        // the new `Site` is read, it is of the old profile: no disk cache (`site_stale`). A
+        // failed read keeps it set until a later read works.
+        self.clear_profile_data(Some(true));
+        self.read_new_site()?;
         // A fetch started between the clear above and the new `Site` has the new epoch but sent
         // the old `authURL` and guid: drop what it stored.
-        self.clear_profile_data();
+        self.clear_profile_data(Some(false));
         if msl::read_site(&self.site).profile_guid != id {
             return Err(CatalogError::Api("profile switch: the session kept another profile".into()).into());
         }
@@ -1131,9 +1146,13 @@ impl Catalog {
     }
 
     /// Drop all cached catalog data. Fetches started before this store nothing (`profile_epoch`);
-    /// rows of the old home answer StaleRow (`generation`, rule 1).
-    fn clear_profile_data(&self) {
+    /// rows of the old home answer StaleRow (`generation`, rule 1). `stale`: the new
+    /// `site_stale`, in the same lock (None: unchanged).
+    fn clear_profile_data(&self, stale: Option<bool>) {
         let mut st = self.lock();
+        if let Some(v) = stale {
+            st.site_stale = v;
+        }
         st.profile_epoch += 1;
         st.generation += 1;
         st.home = None;
@@ -1334,16 +1353,19 @@ fn source_id(id: &str) -> Res<u64> {
 impl service::Source for Catalog {
     /// The home, then the catalog cache of the profile is overwritten (M5, REQ-MSV-044). The
     /// profile (`profile_epoch`, `profile_guid`) is taken before the fetch; the cache is written
-    /// only when no switch came during the fetch, to the directory of that profile (#205 review).
+    /// only when no switch came during the fetch, to the directory of that profile, and only
+    /// when `site_stale` is clear at the start and at the write (#205 review).
     /// The state lock is held during the write, so a switch (`clear_profile_data`) waits for it.
     fn home(&self, rows: usize, per_row: usize) -> Res<Home> {
-        let (epoch, guid) = {
+        let (epoch, guid, stale) = {
             let st = self.lock();
-            (st.profile_epoch, msl::read_site(&self.site).profile_guid.clone())
+            (st.profile_epoch, msl::read_site(&self.site).profile_guid.clone(), st.site_stale)
         };
         let h = Catalog::home(self, rows, per_row)?;
         let st = self.lock();
-        if st.profile_epoch != epoch {
+        // A switch during the fetch, or a `Site` that may be of the profile before a switch
+        // (at the start or now): not written.
+        if st.profile_epoch != epoch || stale || st.site_stale {
             drop(st);
             crate::catalog_cache::skip_profile_changed(ServiceId::Netflix);
             return Ok(h);
@@ -3021,6 +3043,52 @@ mod tests {
         assert!(!file(PRF[0]).exists(), "profile before: no cache");
         assert!(!file(PRF[1]).exists(), "profile after: no cache");
         assert!(!base.exists());
+        service::Source::home(&t.cat, 3, 2).unwrap();
+        assert!(file(PRF[1]).exists());
+        assert!(!file(PRF[0]).exists());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// #205 review 2: a home in the switch window (after the switch request, before the new
+    /// `Site`: new epoch, old guid and `authURL`): no `home.json` for either profile. The next
+    /// home is written to the new profile.
+    #[test]
+    fn home_in_switch_window_writes_no_cache() {
+        let base = std::env::temp_dir().join(format!("omniplay-m5-nwindow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let file = |id: &str| cache_dir(&base, ServiceId::Netflix, id).join(crate::catalog_cache::FILE);
+        let mut t = pfake();
+        t.cat.cache_base = Some(base.clone());
+        let (h, sw) = fetch_in_switch_window(&t, || service::Source::home(&t.cat, 3, 2));
+        assert!(h.is_ok());
+        assert_eq!(sw, Ok(()));
+        assert_eq!(t.guid(), PRF[1]);
+        assert!(!file(PRF[0]).exists(), "profile before: no cache");
+        assert!(!file(PRF[1]).exists(), "profile after: no cache");
+        assert!(!base.exists());
+        service::Source::home(&t.cat, 3, 2).unwrap();
+        assert!(file(PRF[1]).exists());
+        assert!(!file(PRF[0]).exists());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// #205 review 2: the `/browse` read of a switch fails: the `Site` stays of the profile
+    /// before, so no home goes to the disk cache until a new `Site` is read (here the next
+    /// switch, which works).
+    #[test]
+    fn no_cache_after_failed_site_read() {
+        let base = std::env::temp_dir().join(format!("omniplay-m5-nsitefail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let file = |id: &str| cache_dir(&base, ServiceId::Netflix, id).join(crate::catalog_cache::FILE);
+        let mut t = pfake();
+        t.cat.cache_base = Some(base.clone());
+        t.site_fails.store(1, Ordering::SeqCst);
+        assert!(t.cat.switch_profile(PRF[1], None).is_err());
+        assert_eq!(t.guid(), PRF[0], "the old Site stays");
+        let _ = service::Source::home(&t.cat, 3, 2);
+        let _ = service::Source::home(&t.cat, 3, 2);
+        assert!(!base.exists(), "stale Site: nothing written");
+        assert_eq!(t.cat.switch_profile(PRF[1], None), Ok(()));
         service::Source::home(&t.cat, 3, 2).unwrap();
         assert!(file(PRF[1]).exists());
         assert!(!file(PRF[0]).exists());

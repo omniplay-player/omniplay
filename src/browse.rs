@@ -59,6 +59,7 @@ pub use crate::service::{Res, Source};
 use crate::service::{Profile, ProfileError, Secret, ServiceId, TitleKey};
 use crate::subs_render;
 use crate::browse_profile::{self as profile, MenuKey, Profiles};
+use crate::browse_services::{self as svcset, Change, ServiceSet, SetKey};
 use crate::{nfsource, ui};
 use anyhow::{anyhow, bail, Context as _, Result};
 use eframe::egui::{self, Align2, Color32, Event, FontId, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, TextureHandle, Vec2};
@@ -838,6 +839,13 @@ impl Loader {
         }
     }
 
+    /// `service` was removed (M6): its waiting jobs go. A job of it that runs now ends on its
+    /// own; its reply is dropped by its generation (`Model::remove_service`).
+    pub fn drop_service(&mut self, service: ServiceId) {
+        self.rows.retain(|(j, _)| j.service() != service);
+        self.queued.retain(|_, (j, _)| j.service() != service);
+    }
+
     /// Jobs waiting for a free worker of their lane.
     pub fn waiting(&self) -> usize {
         self.rows.len() + self.queued.len()
@@ -1099,6 +1107,9 @@ pub struct Model {
     pub relogin: Option<Relogin>,
     /// Play this title once its details page is ready (after a re-login, REQ-MSV-043).
     pub play_when_ready: Option<TitleKey>,
+    /// Services added back (M6) whose first home has not come yet: an expired one opens the
+    /// re-login screen (REQ-MSV-052).
+    added: Vec<ServiceId>,
 }
 
 /// A title to play from the details page.
@@ -1151,6 +1162,7 @@ impl Model {
             play_unattended: 0,
             relogin: None,
             play_when_ready: None,
+            added: Vec::new(),
         };
         for s in list.into_iter().filter(|s| !held.contains(s)) {
             m.send(Job::Home(s), true);
@@ -1175,13 +1187,7 @@ impl Model {
         if self.section_mut(service).is_none() {
             return;
         }
-        let range = self.rows_of(service);
-        let (s, e) = (range.start, range.end);
-        self.home.rows.drain(s..e);
-        let shift = |i: usize| if i >= e { i - (e - s) } else { i.min(s) };
-        let last = self.home.rows.len().saturating_sub(1);
-        self.home.focus = shift(self.home.focus).min(last);
-        self.home.top = shift(self.home.top).min(last);
+        self.drop_rows(service);
         if self.details.as_ref().is_some_and(|d| d.key.service == service) {
             self.bump(Slot::Details);
             self.bump(Slot::Episodes);
@@ -1195,6 +1201,69 @@ impl Model {
             g.results.clear();
             g.load = Load::Loading;
             g.since = now;
+            self.search.focus = None;
+            self.send(Job::Search { service, term }, true);
+        }
+    }
+
+    /// Drop the rows of `service`. The focus and the first visible row stay on the same rows
+    /// of the other services.
+    fn drop_rows(&mut self, service: ServiceId) {
+        let range = self.rows_of(service);
+        let (s, e) = (range.start, range.end);
+        self.home.rows.drain(s..e);
+        let shift = |i: usize| if i >= e { i - (e - s) } else { i.min(s) };
+        let last = self.home.rows.len().saturating_sub(1);
+        self.home.focus = shift(self.home.focus).min(last);
+        self.home.top = shift(self.home.top).min(last);
+    }
+
+    /// `service` was removed (M6, REQ-MSV-050): its section, rows and search group go. Its home,
+    /// row and search generations change, so a reply that comes later is dropped (`apply`). A
+    /// details page of the service goes too (its replies are dropped the same way).
+    pub fn remove_service(&mut self, service: ServiceId, now: Instant) {
+        let Some(i) = self.home.sections.iter().position(|s| s.service == service) else { return };
+        self.drop_rows(service);
+        self.home.sections.remove(i);
+        self.bump_key((Slot::Home, Some(service)));
+        self.bump_key((Slot::Search, Some(service)));
+        if self.search.groups.iter().any(|g| g.service == service) {
+            self.search.groups.retain(|g| g.service != service);
+            self.search.focus = None;
+            self.search.top = 0;
+        }
+        if self.details.as_ref().is_some_and(|d| d.key.service == service) {
+            self.bump(Slot::Details);
+            self.bump(Slot::Episodes);
+            self.details = None;
+            self.stack.retain(|p| *p != PageKind::Details);
+        }
+        self.added.retain(|s| *s != service);
+        if self.play_when_ready.as_ref().is_some_and(|k| k.service == service) {
+            self.play_when_ready = None;
+        }
+        // Its re-login screen closes (the app stops the login file check with it).
+        if self.relogin.as_ref().is_some_and(|r| r.service == service) {
+            self.relogin = None;
+            self.log(now, format!("relogin closed service={}: removed", service.name()));
+        }
+        self.log(now, format!("section={} removed", service.name()));
+    }
+
+    /// `service` was added back (M6, REQ-MSV-052): its section is back at its place, "載入中…"
+    /// until `load_service` (after its profile is set, as at start). A search that was sent
+    /// goes to it too.
+    pub fn add_service(&mut self, service: ServiceId, now: Instant) {
+        if self.section_mut(service).is_some() {
+            return;
+        }
+        let i = self.home.sections.partition_point(|s| s.service < service);
+        self.home.sections.insert(i, Section { service, load: Load::Loading, since: now, expired: None });
+        self.added.push(service);
+        self.log(now, format!("section={} added", service.name()));
+        if let Some(term) = self.search.sent.clone() {
+            let g = self.search.groups.partition_point(|g| g.service < service);
+            self.search.groups.insert(g, SearchGroup { service, load: Load::Loading, results: Vec::new(), since: now });
             self.search.focus = None;
             self.send(Job::Search { service, term }, true);
         }
@@ -1308,6 +1377,7 @@ impl Model {
 
     fn home_done(&mut self, service: ServiceId, r: Res<Home>, now: Instant) {
         let Some(since) = self.section_mut(service).map(|s| s.since) else { return };
+        self.added.retain(|s| *s != service);
         match r {
             Ok(h) => {
                 let was_empty = self.home.rows.is_empty();
@@ -1381,6 +1451,13 @@ impl Model {
         let n = self.rows_of(service).len();
         let cache = fetched.map_or("none".to_string(), |t| format!("fetched={t} ({})", catalog_cache::local_text(t)));
         self.log(now, format!("section={} expired service={} rows={n} cache={cache}", service.name(), service.name()));
+        // Added back with an expired login (M6, REQ-MSV-052): the re-login screen of M5.
+        if let Some(i) = self.added.iter().position(|s| *s == service) {
+            self.added.remove(i);
+            if self.page() == PageKind::Home {
+                self.open_relogin(service, None, now);
+            }
+        }
     }
 
     /// Open the re-login screen of `service` (REQ-MSV-041). `title`: the title to play after it.
@@ -2767,6 +2844,8 @@ struct App {
     /// Profile menus (P2, `browse_profile`).
     profiles: Profiles,
     profile_worker: profile::Worker,
+    /// Removed services and the remove and add screens (M6, `browse_services`).
+    set: ServiceSet,
 }
 
 pub struct Options {
@@ -2812,10 +2891,16 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
             let profile_worker = profile::Worker::new(sources(&services), wake);
             interrupt::set_ctx(ctx.clone());
             let now = Instant::now();
+            // Removed services (M6): no section, no request, no profile flow.
+            let mut set = ServiceSet::load(&list, crate::userenv::services_file());
+            for l in set.logs.drain(..) {
+                eprintln!("[browse] {l}");
+            }
+            let enabled = set.enabled();
             let art = Art { posters: None, poster_cfg: opts.posters, tex: HashMap::new(), frame: 0, loading: 0, shown: 0, was_loading: 0 };
             Ok(Box::new(App {
                 // Each home loads once the profile of its service is set (P2).
-                model: Model::held(&list, &list, now),
+                model: Model::held(&enabled, &enabled, now),
                 loader,
                 services: services.clone(),
                 mode: Mode::Browse,
@@ -2834,8 +2919,9 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
                 wheel: 0.0,
                 auth: opts.auth,
                 watch: None,
-                profiles: Profiles::new(&list, crate::userenv::services_file()),
+                profiles: Profiles::new(&enabled, crate::userenv::services_file()),
                 profile_worker,
+                set,
             }))
         }),
     )
@@ -3167,6 +3253,65 @@ impl App {
         }
     }
 
+    /// A service removed or added back (M6): the page, the waiting requests and the profile
+    /// state follow. An added service loads after its profile is set (`sync_profiles`).
+    fn apply_change(&mut self, c: Option<Change>, now: Instant) {
+        match c {
+            Some(Change::Removed(s)) => {
+                self.model.remove_service(s, now);
+                self.loader.drop_service(s);
+                self.profiles.remove(s);
+                // The login file check of its re-login screen stops (the thread ends on drop).
+                if self.watch.as_ref().is_some_and(|w| w.service == s) {
+                    self.watch = None;
+                    self.model.log(now, format!("relogin watch stopped service={}", s.name()));
+                }
+            }
+            Some(Change::Added(s)) => {
+                self.model.add_service(s, now);
+                self.profiles.add(s);
+            }
+            None => {}
+        }
+        for l in std::mem::take(&mut self.set.logs) {
+            self.model.log(now, l);
+        }
+        self.sync_profiles(now);
+    }
+
+    /// The service of the focused home row, else the first section: the service that `Delete`
+    /// removes.
+    fn remove_target(&self) -> Option<ServiceId> {
+        let focused = self.model.home.rows.get(self.model.home.focus).map(|r| r.service);
+        focused.or_else(|| self.model.home.sections.first().map(|s| s.service))
+    }
+
+    /// Open the confirm screen of `service` or the add screen (home page only).
+    fn open_set(&mut self, remove: Option<ServiceId>, now: Instant) {
+        if self.model.page() != PageKind::Home || !matches!(self.mode, Mode::Browse) || self.profiles.menu.is_some() {
+            return;
+        }
+        match remove {
+            Some(s) => self.set.open_remove(s),
+            None => self.set.open_add(),
+        };
+        self.apply_change(None, now);
+    }
+
+    /// Keys of the remove and add screens.
+    fn set_input(&mut self, now: Instant) {
+        let keys = [(Key::ArrowUp, SetKey::Up), (Key::ArrowDown, SetKey::Down), (Key::Enter, SetKey::Enter), (Key::Escape, SetKey::Esc)];
+        let hit: Vec<SetKey> = keys.iter().filter(|(k, _)| self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, *k))).map(|(_, s)| *s).collect();
+        for k in hit {
+            let c = self.set.key(k);
+            self.apply_change(c, now);
+        }
+        if self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Q)) {
+            eprintln!("[browse] quit via=Q");
+            self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
     /// The service whose profile menu the top bar and the `P` key open: the service of the
     /// focused home row when it has profiles, else the first service with profiles.
     fn profile_target(&self) -> Option<ServiceId> {
@@ -3279,6 +3424,10 @@ impl App {
             self.profile_input();
             return;
         }
+        if self.set.dialog.is_some() {
+            self.set_input(now);
+            return;
+        }
         let take = |k: Key| self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k));
         if self.model.relogin.is_some() {
             // The re-login screen: Enter checks again, Esc cancels; other keys do nothing.
@@ -3293,7 +3442,7 @@ impl App {
         let page = self.model.page();
         let mut keys = vec![Key::ArrowUp, Key::ArrowDown, Key::Enter, Key::Escape, Key::F5];
         if page == PageKind::Home {
-            keys.push(Key::P);
+            keys.extend([Key::P, Key::Delete, Key::A]);
         }
         if !(page == PageKind::Search && field_focused) {
             keys.extend([Key::ArrowLeft, Key::ArrowRight, Key::Slash, Key::Q, Key::L]);
@@ -3305,12 +3454,20 @@ impl App {
                 Key::ArrowDown => self.model.move_focus(Dir::Down, now),
                 Key::ArrowLeft => self.model.move_focus(Dir::Left, now),
                 Key::ArrowRight => self.model.move_focus(Dir::Right, now),
+                // Every service removed: Enter opens the add screen (REQ-MSV-053).
+                Key::Enter if page == PageKind::Home && self.model.home.sections.is_empty() => self.open_set(None, now),
                 Key::Enter => self.model.enter(now),
                 Key::Escape => self.model.back(now),
                 Key::F5 if self.model.any_failed() => self.model.retry("F5", now),
                 Key::Slash if page == PageKind::Home => self.model.open_search(now),
                 Key::L if page == PageKind::Home => self.model.relogin_key(now),
                 Key::P => self.open_profiles(self.profile_target()),
+                Key::Delete => {
+                    if let Some(s) = self.remove_target() {
+                        self.open_set(Some(s), now);
+                    }
+                }
+                Key::A => self.open_set(None, now),
                 Key::Q => {
                     eprintln!("[browse] t={:.3} quit via=Q", self.secs(now));
                     self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -3415,6 +3572,13 @@ impl App {
                     self.open_profiles(Some(s));
                 }
             }
+            // The add button (M6): while a service is removed.
+            if !self.set.removed().is_empty() {
+                let b = Rect::from_min_size(Pos2::new(r.right() - 384.0, r.top() + 10.0), Vec2::new(148.0, 32.0));
+                if svcset::add_button(ui, b) {
+                    self.open_set(None, now);
+                }
+            }
         }
     }
 
@@ -3479,6 +3643,13 @@ impl App {
     }
 
     fn draw_home(&mut self, ui: &mut egui::Ui, area: Rect, now: Instant) {
+        if self.model.home.sections.is_empty() {
+            // Every service removed (REQ-MSV-053): a message and the add button, no error.
+            if svcset::draw_empty(ui, area) {
+                self.open_set(None, now);
+            }
+            return;
+        }
         let h = &mut self.model.home;
         h.vis_rows = (((area.height() - SECTION_H) / ROW_H) as usize).max(1);
         h.vis_cols = (((area.width() - 2.0 * MARGIN + GAP) / (TILE_W + GAP)) as usize).max(1);
@@ -3495,6 +3666,7 @@ impl App {
         let mut retry = false;
         let mut relogin = None;
         let mut switch = None;
+        let mut remove = None;
         let h = &self.model.home;
         for (line, y) in lines {
             if y > area.bottom() {
@@ -3506,16 +3678,22 @@ impl App {
                     // Plain text in the normal text colour (REQ-MSV-004, 062).
                     let service = h.sections[si].service;
                     let r = p.text(Pos2::new(area.left() + MARGIN, y + SECTION_H / 2.0), Align2::LEFT_CENTER, service.label(), FontId::proportional(22.0), Color32::WHITE);
-                    let mut note_x = r.right() + 16.0;
                     // The switch entry of this service (REQ-PRF-013): its own menu.
+                    let mut x = r.right() + 16.0;
                     if self.profiles.supported(service) {
                         let name = self.profiles.current_name(service).unwrap_or("未選擇");
-                        let b = Rect::from_min_size(Pos2::new(r.right() + 16.0, y + 4.0), Vec2::new(220.0, SECTION_H - 8.0));
+                        let b = Rect::from_min_size(Pos2::new(x, y + 4.0), Vec2::new(220.0, SECTION_H - 8.0));
                         if ui.put(b, egui::Button::new(format!("設定檔：{name}　切換"))).clicked() {
                             switch = Some(service);
                         }
-                        note_x = b.right() + 16.0;
+                        x = b.right() + 12.0;
                     }
+                    // M6: next to the profile entry.
+                    let rb = svcset::remove_button(ui, x, y + 4.0, SECTION_H - 8.0);
+                    if rb.clicked() {
+                        remove = Some(service);
+                    }
+                    let note_x = rb.rect.right() + 16.0;
                     // Expired with a cache (REQ-MSV-040): the notice and the cache fetch time.
                     if let Some(Expired { fetched: Some(t) }) = h.sections[si].expired {
                         let note = format!("登入已失效　目錄取得時間 {}　按 Enter 或 L 重新登入", catalog_cache::local_text(t));
@@ -3586,6 +3764,9 @@ impl App {
         }
         if switch.is_some() {
             self.open_profiles(switch);
+        }
+        if remove.is_some() {
+            self.open_set(remove, now);
         }
     }
 
@@ -3886,6 +4067,12 @@ impl eframe::App for App {
                 profile::click(&mut self.profiles, c);
             }
             self.sync_profiles(now);
+        } else if self.set.dialog.is_some() {
+            // The remove and add screens (M6), full screen like the profile menu.
+            if let Some(c) = svcset::draw(ui, full, &self.set) {
+                let c = self.set.click(c);
+                self.apply_change(c, now);
+            }
         } else {
             let relogin = self.model.relogin.is_some();
             ui.scope(|ui| {
@@ -4085,6 +4272,7 @@ mod tests {
             wheel: 0.0,
             auth: Auths::new(),
             watch: None,
+            set: ServiceSet::load(&[ServiceId::Netflix], std::env::temp_dir().join("browse-start-app-none/services.json")),
         };
         (app, tx)
     }
@@ -6154,5 +6342,243 @@ mod tests {
         assert_eq!(titles_of(&m, dn), dn0);
         assert_eq!(m.search.groups[1].results.len(), groups0[1], "the other group is unchanged");
         assert!(m.search.groups[0].results.iter().all(|t| !nf0.contains(&t.title)));
+    }
+
+    /// M6, REQ-MSV-050: removing a service drops its section and rows; home, row and search
+    /// replies that come later are dropped; the other section and the focus on it stay.
+    #[test]
+    fn remove_service_drops_late_replies() {
+        let t = Instant::now();
+        let srcs = both();
+        let (nf, ds) = (ServiceId::Netflix, ServiceId::Disney);
+        let mut m = Model::new(&[nf, ds], t);
+        m.home.vis_cols = 5;
+        m.home.vis_rows = 3;
+        let jobs = std::mem::take(&mut m.out);
+        // Netflix home in flight; Disney+ ready.
+        let (nf_job, ds_job) = (jobs[0].clone(), jobs[1].clone());
+        let reply = run_job(srcs[&ds].as_ref(), &ds_job.0);
+        m.apply(Done { job: ds_job.0, pgen: ds_job.1, reply }, t);
+        let ds_rows = m.home.rows.len();
+        m.move_focus(Dir::Down, t);
+        let focused = m.home.rows[m.home.focus].row.name.clone();
+        m.remove_service(nf, t);
+        assert_eq!(m.home.sections.iter().map(|s| s.service).collect::<Vec<_>>(), [ds]);
+        let reply = run_job(srcs[&nf].as_ref(), &nf_job.0);
+        m.apply(Done { job: nf_job.0, pgen: nf_job.1, reply }, t);
+        assert_eq!(m.home.rows.len(), ds_rows, "late Netflix home dropped");
+        assert!(m.home.rows.iter().all(|r| r.service == ds));
+        assert!(m.logs.iter().any(|l| l.contains("drop stale Home")));
+        assert_eq!(m.home.rows[m.home.focus].row.name, focused);
+        m.remove_service(ds, t);
+        assert!(m.home.sections.is_empty() && m.home.rows.is_empty());
+        // A Netflix row page in flight, then Netflix removed: dropped too.
+        let mut m2 = Model::new(&[nf, ds], t);
+        m2.home.vis_cols = 5;
+        settle_all(&mut m2, &srcs, t);
+        let i = (0..m2.home.rows.len()).find(|&i| m2.home.rows[i].service == nf && m2.home.rows[i].next.is_some()).expect("a Netflix row with more");
+        m2.home.rows[i].left = m2.home.rows[i].row.items.len();
+        m2.maybe_more(i, t);
+        let (row_job, row_pgen) = m2.out.pop().expect("row job");
+        assert!(matches!(row_job, Job::Row { .. }));
+        m2.remove_service(nf, t);
+        let n = m2.home.rows.len();
+        assert!(m2.home.rows.iter().all(|r| r.service == ds));
+        let reply = run_job(srcs[&nf].as_ref(), &row_job);
+        m2.apply(Done { job: row_job, pgen: row_pgen, reply }, t);
+        assert_eq!(m2.home.rows.len(), n);
+        assert!(m2.logs.iter().any(|l| l.contains("drop stale Home")), "the row reply has the home generation");
+        // Search with no service: no request, no error.
+        m.open_search(t);
+        m.search_edit("river".into(), t);
+        m.tick(t + DEBOUNCE);
+        assert!(m.out.is_empty());
+        assert!(!m.any_failed());
+        m.back(t);
+        assert!(!m.failed());
+        assert!(m.logs.iter().any(|l| l.contains("section=disney removed")));
+    }
+
+    /// M6: a search reply of a removed service is dropped; adding it back puts its section in
+    /// its place, loading until `load_service`.
+    #[test]
+    fn remove_service_search_and_add_back() {
+        let t = Instant::now();
+        let srcs = both();
+        let (nf, ds) = (ServiceId::Netflix, ServiceId::Disney);
+        let mut m = Model::new(&[nf, ds], t);
+        settle_all(&mut m, &srcs, t);
+        m.open_search(t);
+        m.search_edit("海風".into(), t);
+        m.tick(t + DEBOUNCE);
+        let jobs = std::mem::take(&mut m.out);
+        assert_eq!(jobs.len(), 2);
+        m.remove_service(ds, t);
+        assert_eq!(m.search.groups.iter().map(|g| g.service).collect::<Vec<_>>(), [nf]);
+        for (job, pgen) in jobs {
+            let reply = run_job(srcs[&job.service()].as_ref(), &job);
+            m.apply(Done { job, pgen, reply }, t);
+        }
+        assert_eq!(m.search.groups.len(), 1);
+        assert_eq!(m.search.groups[0].load, Load::Ready);
+        assert!(m.logs.iter().any(|l| l.contains("drop stale Search")));
+        m.back(t);
+        // Add back: the section is back after Netflix, loading; no request until load_service.
+        m.add_service(ds, t);
+        m.add_service(ds, t);
+        assert_eq!(m.home.sections.iter().map(|s| s.service).collect::<Vec<_>>(), [nf, ds]);
+        assert_eq!(m.home.sections[1].load, Load::Loading);
+        assert!(m.out.is_empty());
+        m.load_service(ds, t);
+        settle_all(&mut m, &srcs, t);
+        assert_eq!(m.home.sections[1].load, Load::Ready);
+        assert_eq!(m.rows_of(ds).len(), 3);
+        // A search now goes to both again.
+        m.open_search(t);
+        m.search_edit("海風".into(), t);
+        m.tick(t + DEBOUNCE);
+        assert_eq!(m.out.len(), 2);
+    }
+
+    /// M6: the waiting jobs of a removed service go; the other service's stay.
+    #[test]
+    fn loader_drops_waiting_jobs_of_removed_service() {
+        let (gate_tx, gate_rx) = mpsc::channel::<()>();
+        struct Slow(Mutex<mpsc::Receiver<()>>);
+        impl Source for Slow {
+            fn home(&self, _: usize, _: usize) -> Res<Home> {
+                let _ = self.0.lock().unwrap().recv();
+                Err(CatalogError::Network)
+            }
+            fn row_op(&self, _: &Row, _: u32, _: usize, _: usize) -> Res<RowOutcome> {
+                Err(CatalogError::Network)
+            }
+            fn details(&self, _: &str) -> Res<Details> {
+                Err(CatalogError::Network)
+            }
+            fn seasons(&self, _: &str) -> Res<Vec<Season>> {
+                Err(CatalogError::Network)
+            }
+            fn episodes(&self, _: &str, _: u32) -> Res<Page<Episode>> {
+                Err(CatalogError::Network)
+            }
+            fn search(&self, _: &str, _: u32) -> Res<Page<TitleRef>> {
+                Err(CatalogError::Network)
+            }
+            fn continue_watching(&self) -> Res<Option<Row>> {
+                Ok(None)
+            }
+        }
+        let slow: Arc<dyn Source> = Arc::new(Slow(Mutex::new(gate_rx)));
+        let mut srcs = Sources::new();
+        srcs.insert(ServiceId::Netflix, slow.clone());
+        srcs.insert(ServiceId::Disney, slow);
+        let mut l = Loader::new(srcs, Arc::new(|| {}));
+        l.submit(Job::Home(ServiceId::Netflix), 1);
+        l.submit(Job::Home(ServiceId::Disney), 1);
+        l.submit(Job::Home(ServiceId::Netflix), 2);
+        l.submit(Job::Home(ServiceId::Disney), 2);
+        assert_eq!(l.waiting(), 2);
+        l.drop_service(ServiceId::Disney);
+        assert_eq!(l.waiting(), 1);
+        drop(gate_tx);
+        let end = Instant::now() + Duration::from_secs(10);
+        let mut got = Vec::new();
+        while got.len() < 3 {
+            assert!(Instant::now() < end, "replies did not come");
+            got.extend(l.poll().into_iter().map(|d| (d.job, d.pgen)));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        got.extend(l.poll().into_iter().map(|d| (d.job, d.pgen)));
+        got.sort_by_key(|(j, p)| (j.service(), *p));
+        assert_eq!(got, [(Job::Home(ServiceId::Netflix), 1), (Job::Home(ServiceId::Netflix), 2), (Job::Home(ServiceId::Disney), 1)]);
+        assert!(l.idle());
+    }
+
+    // ---- M6 with M5: add back an expired service, remove with the re-login screen open ----
+
+    /// REQ-MSV-052: a service added back whose login is valid shows its section, no re-login
+    /// screen; added back while expired, the re-login screen of M5 opens.
+    #[test]
+    fn add_back_expired_opens_relogin() {
+        let dir = m5_dir("m6-add");
+        let (srcs, d, auth) = m5_setup(&dir, Arc::new(AtomicBool::new(false)));
+        let t = Instant::now();
+        let (nf, ds) = (ServiceId::Netflix, ServiceId::Disney);
+        // Valid login: no screen.
+        d.on.store(false, Ordering::SeqCst);
+        let mut m = Model::new(&[nf, ds], t);
+        settle_auth(&mut m, &srcs, &auth, t);
+        m.remove_service(ds, t);
+        m.add_service(ds, t);
+        m.load_service(ds, t);
+        settle_auth(&mut m, &srcs, &auth, t);
+        assert_eq!(m.expired(ds), None);
+        assert!(m.relogin.is_none());
+        assert_eq!(m.rows_of(ds).len(), 3);
+        // Expired: removed, added back, the re-login screen.
+        d.on.store(true, Ordering::SeqCst);
+        m.remove_service(ds, t);
+        m.add_service(ds, t);
+        m.load_service(ds, t);
+        settle_auth(&mut m, &srcs, &auth, t);
+        assert!(m.expired(ds).is_some());
+        assert_eq!(m.relogin.as_ref().map(|r| r.service), Some(ds));
+        assert!(m.logs.iter().any(|l| l.contains("relogin open service=disney id=-")));
+        // Only the first home after the add: a later expired home opens nothing by itself.
+        m.relogin_cancel(t);
+        m.load_service(ds, t);
+        settle_auth(&mut m, &srcs, &auth, t);
+        assert!(m.relogin.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Removing a service with its re-login screen open closes the screen; a late re-login
+    /// reply is dropped.
+    #[test]
+    fn remove_closes_relogin() {
+        let dir = m5_dir("m6-remove");
+        let lift = Arc::new(AtomicBool::new(true));
+        let (srcs, _d, auth) = m5_setup(&dir, lift);
+        let t = Instant::now();
+        let (nf, ds) = (ServiceId::Netflix, ServiceId::Disney);
+        let mut m = Model::new(&[nf, ds], t);
+        settle_auth(&mut m, &srcs, &auth, t);
+        m.relogin_key(t);
+        assert_eq!(m.relogin.as_ref().map(|r| r.service), Some(ds));
+        m.relogin_check("enter", t);
+        let (job, pgen) = m.out.pop().expect("relogin job");
+        assert_eq!(job, Job::Relogin(ds));
+        m.remove_service(ds, t);
+        assert!(m.relogin.is_none());
+        assert!(m.logs.iter().any(|l| l.contains("relogin closed service=disney: removed")));
+        let reply = run_auth_job(srcs[&ds].as_ref(), &job, auth.get(&ds));
+        m.apply(Done { job, pgen, reply }, t);
+        assert!(m.home.sections.iter().all(|s| s.service == nf));
+        assert!(m.home.rows.iter().all(|r| r.service == nf));
+        assert!(m.relogin.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The app: removing the service of the open re-login screen stops its login file check
+    /// (the watch thread ends).
+    #[test]
+    fn remove_stops_relogin_watch() {
+        let (mut app, _tx) = start_app();
+        let t = Instant::now();
+        let dir = m5_dir("m6-watch");
+        std::fs::create_dir_all(&dir).unwrap();
+        let nf = ServiceId::Netflix;
+        app.model.open_relogin(nf, None, t);
+        app.watch = Some(Watch::start(nf, dir.join("login.json"), Duration::from_millis(20), Arc::new(|| {})));
+        let t0 = Instant::now();
+        app.apply_change(Some(Change::Removed(nf)), t);
+        assert!(t0.elapsed() < Duration::from_millis(500), "the watch thread ended at once");
+        assert!(app.watch.is_none());
+        assert!(app.model.relogin.is_none());
+        assert!(app.model.home.sections.is_empty());
+        assert!(app.model.logs.iter().any(|l| l.contains("relogin watch stopped service=netflix")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

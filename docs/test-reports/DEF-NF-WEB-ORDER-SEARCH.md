@@ -46,3 +46,36 @@ platform 沒有送 Netflix 的請求，也沒有讀登入狀態。
 ## 沒有驗證的項目
 
 - 驗收 5（真實帳號搜尋「愛情」與「love」，和網頁版比較前 5 筆）：由 qa 執行，只開搜尋，不播放。
+
+## Redo：PR #289（2026-12-17）
+
+- **PR：** PR #289（分支 `DEF-NF-WEB-ORDER-SEARCH-redo`，head `52d9777`），review PASS（nf-review-289b）
+- **合併 commit：** `b60c2ee`（`tools/issue.py merge 289`）
+
+### 改動檔案
+
+```
+ docs/catalog/api.md |  27 +++++++--
+ src/catalog.rs      |  37 ++++++++----
+ src/catalog_gql.rs  | 166 +++++++++++++++++++++++++++++++++++++++++++++++-----
+```
+
+搜尋請求的 header 改成網頁版的 17 個。移除 6 個舊 header。搜尋結果的 id 上限從 47 改成 48。
+
+### 結果
+
+| 項目 | 指令或步驟 | 結果 |
+|---|---|---|
+| 合併前 | PR head、`git merge-tree` | head 是 `52d9777`，對 main 沒有衝突 |
+| build、test、clippy | `tools/issue.py merge 289`（platform-merge） | 都通過。lib 736 passed，4 ignored，0 failed（前次 733）。`omniplay` 執行檔 23 passed。log `docs/test-reports/.merge-PR-289.log` |
+| 合併與 push | 同上 | `MERGED PR #289 (DEF-NF-WEB-ORDER-SEARCH-redo) as b60c2ee; pushed main` |
+| 驗收 1 | `headers_match_web_ui`、`headers_without_ui_version_skip_app_version`、`uri_component_like_javascript` | 都是 ok |
+| 搜尋測試 | `search_graphql_*` 5 個（含 log 不寫 header 值的 `search_graphql_404_refreshes_site_once`） | 都是 ok |
+| regress | `tools/regress.sh --bin <新> --base <前次>`（前次是 DEF-DSN-PROGRESS-400 Redo 合併後） | `summary pass=16 diff=0`。`load_max` 是 18.88 |
+| 執行檔大小 | `ls -l` | 前次 30872928 bytes，改後 30884176 bytes，多 11248 bytes |
+
+platform 沒有送 Netflix 的請求，也沒有讀登入狀態。
+
+### 沒有驗證的項目
+
+- 驗收 2（帳號實測）：由 qa 執行，只開搜尋，不播放。

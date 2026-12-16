@@ -377,6 +377,8 @@ path=<路徑1 JSON>&path=<路徑2 JSON>&...&authURL=<authURL>
 
 來源：`CastagnaIT/plugin.video.netflix` PR #1803（2026-08～09，未合併，分支 `Breezyslasher/plugin.video.netflix` `wip`），`resources/lib/services/nfsession/directorybuilder/dir_path_requests.py` 的 `_graphql_headers`、`_search_graphql_variables`、`_search_graphql_options`、`_post_graphql`、`_req_video_list_search_graphql`。本節只依它描述協定，不複製程式碼。實作在 `src/catalog_gql.rs`。
 
+2026-12-17 更新（DEF-NF-WEB-ORDER-SEARCH，issue #280，lead 決定 111）：本文照網頁版現在的請求送。取得日期 2026-12-17，來源是 qa 的觀察 `docs/qa/DEF-NF-WEB-ORDER-obs.md` O2、O3。原因：舊的請求讓結果順序和網頁版不同（`docs/triage/DEF-NF-WEB-ORDER.md` 第 7、8 節）。
+
 #### 2.5.1 第 1 步：GraphQL 取片名 id
 
 請求：`POST https://web.prod.cloud.netflix.com/graphql`，本文是 JSON。
@@ -397,28 +399,27 @@ path=<路徑1 JSON>&path=<路徑2 JSON>&...&authURL=<authURL>
 | 本文欄位 | 值 |
 |---|---|
 | `operationName` | `SearchPageQueryResults` |
-| `extensions.persistedQuery` | `{"id":"8d902979-56f2-4886-8c16-f8910f6b52ee","version":102}` |
+| `extensions.persistedQuery` | `{"id":"2904779b-8938-46ca-90c9-94a45527e40e","version":102}` |
+| `variables` | O3 第 1 項的 JSON 全文（34 個變數），常數 `SEARCH_VARIABLES`。只換下面 2 個值，其他欄位不刪不改 |
 | `variables.searchTerm` | 原字，不加 `\|`，不做 form encode |
-| `variables.pageSize` | `48` |
-| `variables.endCursor`、`variables.selectedSuggestionId` | `null` |
-| `variables.imageParamsForStandardBoxart` | `BOXSHOT`，300 x 420，`fallbackStrategy: STILL` |
-| `variables.imageParamsForCloudGameBoxart`、`imageParamsForMobileGameBoxart` | 遊戲圖片參數，342 x 192 |
-| `variables.options.pageCapabilities` | 可顯示的 section 與 entity 種類（`pinotGallery`、`pinotList`，`maxTotalSections: 2`） |
-| `variables.options.session.id` | 每次請求新的 UUID v4 |
+| `variables.options.session.id` | UUID v4。同一個程序只產生 1 次，之後的搜尋都用同一個（網頁版的行為，O2 第 3 項） |
+
+`variables` 的重點值：`pageSize` 48、`carouselPageSize` 18、`endCursor` 與 `carouselAfterCursor`、`carouselVersion` 是 `null`、`maxTotalSections` 24。section 種類有 `pinotCarousel`、`pinotGallery`、`pinotList`。影片的 `canHandleEntityKinds` 是 `MOVIE`、`SHOW`、`EPISODE`、`SEASON`、`SUPPLEMENTAL`、`SPORT_EVENT`。20 個 `imageParamsFor*` 照網頁版送。海報仍然由第 2 步的 Falcor 取，畫面不受影響。
 
 回應：
 
 | 位置 | 內容 |
 |---|---|
 | `data.page.sections.edges[].node.__typename` | 只讀 `PinotGallerySection`。`PinotListSection` 是建議字，略過 |
-| `….entities.edges[].node.unifiedEntity.__typename` | `Movie` 或 `Show` 才收。`Game`、類型、人物略過 |
+| `….entities.edges[].node.unifiedEntity.__typename` | `Movie`、`Show` 收。`Episode`、`Season`、`Supplemental` 先收，第 2 步再依 `summary.type` 篩選。其他種類（遊戲、頻道、運動賽事等）略過 |
 | `….entities.edges[].node.unifiedEntity.videoId` | 片名 id（數字或字串） |
 | `….entities.edges[].node.displayString` | 片名。我們不用，片名取自第 2 步 |
 | `errors[]` | 有任何一筆就是錯誤。只取 `extensions.code`，沒有時取 `message`，最多 80 字元 |
 
 - id 依回應順序排列，去掉重複，最多 47 個（`SEARCH_MAX`）。
+- 有略過的種類時，印一行 `[catalog] search: skipped GraphQL kinds: <種類>=<數量>, …`。不印片名與 id。
 - 結果只有 1 頁，`next` 是 `None`。`from` 不是 0 時回傳空頁面，不送請求。
-- persisted query id 是 Netflix 網頁版的常數，網頁版改版時可能失效。失效時回應是 `errors` 或非 200，`search` 回傳錯誤，不會變成空結果。新的 id 要從網頁版取得。
+- persisted query id 是 Netflix 網頁版的常數，網頁版改版時可能失效。失效時回應是 `errors` 或非 200，`search` 回傳錯誤，不會變成空結果，也不改用舊的 id。新的 id 要從網頁版取得。
 
 #### 2.5.2 第 2 步：Falcor 取片名與海報
 
@@ -430,6 +431,7 @@ id 清單不是空的時，送 1 個 shakti `pathEvaluator` 請求（1.4 節格�
 ```
 
 - 讀法和首頁排的片名相同（2.1.1 節）。結果依第 1 步的順序。
+- 第 1 步是 `Episode`、`Season`、`Supplemental` 的 id，只在 `summary.type` 是 `movie` 或 `show` 時留下。理由：詳細頁只處理電影與影集。其他略過，並印一行 `[catalog] search: skipped Falcor kinds: <種類>=<數量>, …`。不印片名與 id。
 - 回應中沒有 `videos.<id>` 的 id 會略過，並印一行 `[catalog] search: <n> of <m> ids without videos entry (graph keys: <頂層鍵名>)`。只印鍵名與數量。
 
 #### 2.5.3 錯誤處理
@@ -441,7 +443,7 @@ id 清單不是空的時，送 1 個 shakti `pathEvaluator` 請求（1.4 節格�
 | 其他非 200 | `CatalogError::Api("search: GraphQL HTTP <code>")` |
 | 200，有 `errors` | `CatalogError::Api("search: GraphQL error: <code 或 message 前 80 字元>")` |
 | 200，不是 JSON 或沒有 `data.page` | `CatalogError::Parse("search: GraphQL …")` |
-| 200，沒有 Movie、Show | 空頁面（沒有結果），不送第 2 步 |
+| 200，沒有影片的種類 | 空頁面（沒有結果），不送第 2 步 |
 
 - GraphQL 失敗時不改回 Falcor 的 `search.byTerm`。舊路徑回空資料，使用者會誤判成「沒有結果」。
 - 錯誤訊息與 log 不含回應本文、cookie、`authURL`、profile guid。

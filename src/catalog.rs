@@ -746,9 +746,16 @@ impl Catalog {
             }
             st.profile_epoch
         };
-        let mut ids = self.search_ids(term)?;
+        let found = self.search_ids(term)?;
+        if let Some(line) = found.skipped_log() {
+            (self.log)(&line);
+        }
+        let mut ids = found.ids;
         ids.truncate(SEARCH_MAX as usize);
-        let items = if ids.is_empty() { Vec::new() } else { self.search_titles(&ids)? };
+        let mut items = if ids.is_empty() { Vec::new() } else { self.search_titles(&ids)? };
+        if let Some(line) = catalog_gql::keep_titles(&mut items, &found.check) {
+            (self.log)(&line);
+        }
         let page = Page { items, next: None };
         self.store(epoch, |st, at| {
             st.search.insert(key, Cached { at, value: page.clone() });
@@ -756,9 +763,9 @@ impl Catalog {
         Ok(page)
     }
 
-    /// GraphQL `SearchPageQueryResults`: title ids in answer order. HTTP 404 or 401 re-reads
+    /// GraphQL `SearchPageQueryResults`: video ids in answer order. HTTP 404 or 401 re-reads
     /// `/browse` and tries once more, as `path_request`.
-    fn search_ids(&self, term: &str) -> Res<Vec<u64>> {
+    fn search_ids(&self, term: &str) -> Res<catalog_gql::SearchIds> {
         let body = catalog_gql::search_body(term);
         let mut refreshed = false;
         loop {
@@ -2100,10 +2107,10 @@ mod tests {
         let t = fake_gql(
             move |b, h| {
                 assert_eq!(b["operationName"], "SearchPageQueryResults");
-                assert_eq!(b["extensions"]["persistedQuery"], json!({"id": "8d902979-56f2-4886-8c16-f8910f6b52ee", "version": 102}));
+                assert_eq!(b["extensions"]["persistedQuery"], json!({"id": "2904779b-8938-46ca-90c9-94a45527e40e", "version": 102}));
                 assert_eq!(b["variables"]["searchTerm"], term, "term sent as is");
                 assert_eq!(b["variables"]["pageSize"], 48);
-                assert!(b["variables"]["endCursor"].is_null() && b["variables"]["selectedSuggestionId"].is_null());
+                assert!(b["variables"]["endCursor"].is_null() && b["variables"].get("selectedSuggestionId").is_none());
                 assert_eq!(b["variables"]["options"]["session"]["id"].as_str().unwrap().len(), 36);
                 assert!(h.iter().any(|(k, v)| *k == "Content-Type" && v == "application/json"));
                 assert!(h.iter().any(|(k, v)| *k == "Cookie" && v.contains(COOKIE_VAL)));
@@ -2164,6 +2171,51 @@ mod tests {
         assert_eq!((page.items[3].id.as_str(), page.items[4].id.as_str()), ("4", "6"));
         let logs = t.logs.lock().unwrap().join("\n");
         assert!(logs.contains("[catalog] search: 1 of 47 ids without videos entry (graph keys: videos)"), "{logs}");
+    }
+
+    /// DEF-NF-WEB-ORDER-SEARCH: `Episode` entities stay in answer order when Falcor says show or
+    /// movie, others are dropped; games are skipped. Logs have kind names and counts only.
+    #[test]
+    fn search_graphql_other_video_kinds() {
+        let t = fake_gql(
+            |_, _| {
+                gql_answer(&[(
+                    "PinotGallerySection",
+                    &[
+                        ("Episode", json!(7001)),
+                        ("Game", json!(8000)),
+                        ("Movie", json!(7002)),
+                        ("Episode", json!(7003)),
+                        ("Episode", json!(7005)),
+                        ("Game", json!(8001)),
+                        ("Episode", json!(7004)),
+                    ],
+                )])
+            },
+            |p| {
+                let mut videos = serde_json::Map::new();
+                for k in p[0][1].as_array().unwrap() {
+                    let id: u64 = k.as_str().unwrap().parse().unwrap();
+                    let kind = match id {
+                        7001 => "show",
+                        7003 => "movie",
+                        7005 => "episode",
+                        _ => "movie",
+                    };
+                    videos.insert(k.as_str().unwrap().into(), video(id, kind));
+                }
+                ok(json!({ "videos": videos }))
+            },
+        );
+        let page = t.cat.search("ep", 0).unwrap();
+        let got: Vec<(&str, Kind)> = page.items.iter().map(|i| (i.id.as_str(), i.kind)).collect();
+        assert_eq!(got, vec![("7001", Kind::Show), ("7002", Kind::Movie), ("7003", Kind::Movie), ("7004", Kind::Movie)]);
+        let logs = t.logs.lock().unwrap().join("\n");
+        assert!(logs.contains("[catalog] search: skipped GraphQL kinds: Game=2"), "{logs}");
+        assert!(logs.contains("[catalog] search: skipped Falcor kinds: episode=1"), "{logs}");
+        for s in ["7005", "8000", "8001", "Title"] {
+            assert!(!logs.contains(s), "{s} in {logs}");
+        }
     }
 
     #[test]

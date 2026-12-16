@@ -19,6 +19,10 @@
   - 2 個服務的設定檔切換。
   - 兒童設定檔。
   - D1-LOGIN-BROWSER 的真實登入。
+- 下列 2 項要使用者操作，也記「未驗證」，promote 不等使用者（lead 建議 `wt/lead-build/rc040-exceptions.md`，pm 同意）：
+  - 真實帳號的 PIN 輸入（REQ-PRF-015、016）。`--fake` 的 PIN 驗收照做。
+  - DEF-DSN-LOGIN 的真實密碼登入。
+- 使用者之後用正式版確認時，有問題再開缺陷。
 - Disney+ 的網頁版比對照常做（決定 103 更新）。
 - DEF-UX-NEXT-TRANSITION：Netflix 真實影集的連續 2 集與跨季，用 rc 實測。
 

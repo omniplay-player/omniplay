@@ -491,3 +491,14 @@ cargo test --release --lib catalog_gql
 - 11.2 節 lead 的決定不用改。Redo 照樣送 `en-US,en;q=0.9`。
 - 重做那次的 `app-version` 是另一個值（`vc25d258c`），結果仍然相同。這再次證實 `app-version` 不影響順序。
 - 剩下可能影響順序的 header 是 `x-netflix.context.locales` 與 `x-netflix.request.client.context`。10.4 節照 11.1 節的表送出，不用再觀察。
+
+## 12. Redo 驗收的判讀（2026-12-17）
+
+來源：`docs/qa/DEF-NF-WEB-ORDER-SEARCH.md` 的「Redo」段（`b60c2ee`）。
+
+- **根因確定：** 差異是 header。本文和 O3 相同（9.2 節），`session.id` 不是原因（10.1 節）。改成 11.1 節的 header 後，omniplay 3 輪穩定，前 5 個和網頁版相同，順序也相同。
+- 改前 3 輪中 1 輪不同。這次的請求也是每個程序 1 個新的 `session.id`，3 輪仍相同。所以 9.4 節「`session.id` 分組」的推測不成立。
+- 第 2 輪「love」第 7 到 10 個不同。這和 11.3 節網頁版自己相鄰對調的現象相同，不在驗收範圍（只比前 5 個）。
+- 48 筆：10.4 節第 5 步（選做）已經做了。
+- **還沒有處理的項目：** 網頁版「love」的畫面不顯示回應第 2 個（`81365135`），omniplay 會顯示。原因不確定（10.2 節）。不影響 REQ-MSV-010。要不要另外查，由 pm 與 lead 決定。
+- 本缺陷的 triage 到此結束。

@@ -47,6 +47,7 @@ pub mod ui;
 pub mod userenv;
 pub mod video_out;
 pub mod youtube_jsc;
+pub mod youtube_sabr;
 
 #[allow(non_camel_case_types, non_snake_case, non_upper_case_globals, dead_code, unnecessary_transmutes, clippy::all)]
 pub(crate) mod av_sys {

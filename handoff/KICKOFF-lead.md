@@ -1861,3 +1861,21 @@ lead 的套用方式：
 - 實際移動由使用者自己試看時確認。lead 在合併後通知 coordinator。
 
 **範圍：** `src/ui.rs`（含測試）、`docs/usage.md`。不改 `src/browse.rs`。要改其他檔案時先在 issue 說明。
+
+### lead 決定 98：每個服務 2 個租約（使用者指示，2026-12-16）
+
+coordinator 轉達使用者的指示：租約上限改成每個服務 2 個。使用者持有 1 個時，qa 或開發可以再取 1 個。使用者同意啟用 Netflix 第 2 路，這就是決定 90 要的 coordinator 確認。
+
+1. **Netflix 第 2 路：** lead 已執行 `nflease.py trial on`（`trial: on`）。
+2. **目前發不出第 2 路：** `tools/nflease.py` 第 77 行規定，主租約的持有者是 `USER-BROWSE` 時才能發第 2 路。現在主租約是 `USER-DSN`（使用者在 `w1A:pBD`）。lead 不重發使用者的租約，以免中斷使用者的播放。
+3. **工具任務 LEASE-2WAY（platform）：**
+   - Netflix：主租約的持有者是使用者的任何任務（任務 ID 以 `USER-` 開頭）時，都可以發第 2 路。
+   - Disney+：比照 #214 加第 2 路（`--service disney --slot trial`）。同時播放數超過上限時（`src/disney_play.rs` 的 `PlayError::Quota`），照 E123 的規則處理：停止第 2 路、封鎖、不自動重試、通知 lead 與 coordinator。
+   - 第 2 路的其他限制照決定 90 與 #214：
+     - 持有者是 qa。
+     - 無頭播放，每次最多 `NF_TRIAL_MAX` 秒。
+     - 要確認 license 釋放。
+     - 第 2 路的指令不對主租約的播放送訊號。
+   - 隔離測試、review、合併後才啟用。Disney+ 的第 2 路由 lead 執行 `trial on --service disney`。
+4. **第 1 次實播：** 能發第 2 路後，lead 發給 qa。qa 照決定 90 播 30 秒，寫 `docs/qa/NF-LEASE-TRIAL.md`：license 已釋放、已歸還、使用者的播放沒有受影響。
+5. **網頁版觀察：** 第 2 路只用於 omniplay 的無頭播放。UX-OBS-1 用測試瀏覽器，播放不經過 `nflease.py run`，所以仍用主租約，等使用者的播放結束。第 1 次實播通過後，lead 再評估第 2 路能不能用於網頁版觀察。

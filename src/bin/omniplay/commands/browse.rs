@@ -142,17 +142,30 @@ pub fn run(args: &[String]) -> Result<()> {
     for (id, svc) in services.iter_mut() {
         // NFVIEW_INJECT_NET_ERR `catalog.<service id>` (M2), then the delay of NFVIEW_INJECT_NET_DELAY.
         svc.source = netdelay::wrap(*id, browse::inject(*id, svc.source.clone()), delay.as_ref(), t0);
+        svc.opener = svc.opener.take().map(wait_then_open);
     }
     let names: Vec<&str> = services.keys().map(|s| s.name()).collect();
     eprintln!("[browse] services {}", names.join(","));
     eprintln!("[browse] poster cache {}", posters.cache_dir.display());
     let res = browse::run(services, Options { posters, title: "omniplay 瀏覽".into(), auth });
+    // The last Disney+ end event goes out before the program ends (at most 3 s).
+    disney_play::wait_sent();
     if browse::interrupt::interrupted() {
         // The window has closed and every engine is finished (CDM threads joined), so exit() is safe.
         eprintln!("interrupted");
         std::process::exit(browse::interrupt::EXIT);
     }
     res
+}
+
+/// `opener` after `disney_play::wait_sent`: the end event of the last Disney+ playback goes out
+/// before the next playback starts (TD-DSN-PLAY-NITS, lead decision 4). The opener runs on the
+/// start worker, not on the UI thread.
+fn wait_then_open(opener: Opener) -> Opener {
+    Arc::new(move |key: &TitleKey| {
+        disney_play::wait_sent();
+        opener(key)
+    })
 }
 
 /// `--fake`: every title plays Sintel (public test content, no Netflix request) with its

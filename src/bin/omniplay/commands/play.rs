@@ -179,6 +179,8 @@ fn run_disney(t: disney_play::TitleRef, opacity: u8) -> Result<()> {
     let current = Current::default();
     let cur = current.clone();
     let restart: Restart = Arc::new(move |cancelled| {
+        // The old engine is finished: its end event goes out before the new start event.
+        disney_play::wait_sent();
         let (source, cfg, report) = open(&account).map_err(|e| e.to_string())?;
         if cancelled.load(Ordering::SeqCst) {
             return Err("cancelled".into());
@@ -308,6 +310,9 @@ fn play(movie_id: u64, source: nfsource::Source, cfg: ui::Config, report: PlayRe
         ui::run_retry(first, since, r)
     };
     drop(busy);
+    // The window has closed: the last Disney+ end event goes out now, at most 3 s
+    // (TD-DSN-PLAY-NITS). No Disney+ playback: returns at once.
+    disney_play::wait_sent();
     if signal::interrupted() {
         // Every engine is finished (CDM threads joined), so exit() is safe.
         eprintln!("interrupted");

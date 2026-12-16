@@ -51,3 +51,33 @@
 
 - 記錄：scratchpad 的 `onetools.log`、`onetools/real-before.txt`、`onetools/real-after.txt`、`onetools/names.txt`、`onetools/regress.txt`。
 - 腳本：scratchpad 的 `onetools.sh`。
+
+## v0.4.0-rc.1 重測
+
+- **版本：** v0.4.0-rc.1（`526e24b`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（`~/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
+- **判定：** PASS（不用帳號的範圍）
+- **日期：** 2026-12-17 00:31～00:36
+- **執行環境：** 每次執行播放器都用新的暫時 `HOME`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_CACHE_HOME`，設 `OMNIPLAY_NO_AUDIO=1`。外殼用 rc 安裝的 `~/.local/bin/nfview-rc`、`nfplay-rc`、`omniplay-rc`。安裝檢查用 `526e24b` 的 `tools/release.py` 的 `install()` 與 `link()`，`OMNIPLAY_RELEASE_ROOT=<暫時目錄>`，來源是 rc 的安裝目錄。真的 `~/.local` 沒有重新安裝。沒有用 Netflix，沒有登入。load 30.86～32.56。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| 1 執行檔名稱 | PASS | rc 的安裝目錄 `~/.local/opt/omniplay/v0.4.0-rc.1/` 只有 `omniplay`。沒有 `nfview`、`nfplay`、`nfpoc` |
+| 1 regress | PASS | qa-2 的 rc regress：`summary pass=16 diff=0`，`load_max=35.45 lowload=1`（`--max 99 --hold 1`，`--base` 是 platform 的 m187 結果） |
+| 2 rc 的安裝（唯讀檢查） | PASS | `~/.local/bin/omniplay-rc` 連到 `~/.local/opt/omniplay/v0.4.0-rc.1/omniplay`。`nfview-rc`、`nfplay-rc` 的 `file` 輸出是 `POSIX shell script`。`omniplay-rc` 是 `ELF 64-bit LSB pie executable`。`~/.local/opt/omniplay` 與 `~/.local/bin` 的 `nfpoc` 0 個 |
+| 2 新方式安裝（暫時目錄） | PASS | rc：`installed v0.4.0-rc.1 links ['omniplay-rc', 'nfview-rc', 'nfplay-rc']`，`bin/omniplay-rc` 連到 `v0.4.0-rc.1/omniplay`。正式版（suffix 空字串）：`installed v0.4.0 links ['omniplay', 'nfview', 'nfplay']`，`bin/omniplay` 連到 `v0.4.0/omniplay`。4 個外殼都是 `POSIX shell script`。`nfpoc` 0 個 |
+| 2 舊方式安裝（暫時目錄） | PASS | 用 v0.3.0-rc.1 的 `nfview`、`nfplay`：`installed v0.3.1-rc.1 links ['nfview-rc', 'nfplay-rc']`。`bin/nfview-rc`、`bin/nfplay-rc` 連到 `v0.3.1-rc.1/` 的執行檔。沒有 `omniplay-rc` |
+| 2 舊的安裝目錄不變 | PASS | 開始前與結束後 `ls -lR ~/.local/opt/nfplay/` 相同 |
+| 3 `nfview-rc play https://example.com/x` | PASS | 第 1 行 `nfview-rc 已改名，改用 omniplay-rc（相容外殼，0.5.0 移除）`。第 2 行起和 `omniplay-rc` 相同。2 個結束碼都是 2 |
+| 3 `nfplay-rc play 123`、`test-play` | PASS | 各印 1 行，例如 `nfplay-rc 已停用，改用 omniplay-rc play 123`。結束碼 2。沒有開視窗 |
+| 3 `nfview-rc browse --fake` | PASS | 經 `tools/headless.sh`，結束碼 0。第 1 行是改名提示，`page=home ready ms=59` |
+| 3 `login` | PASS | 見下面 REQ-CLI-030、053 的 2 列 |
+| 4 hook 規則 | PASS | `526e24b` 的 `tools/hooks/test_display_guard.py`：`Ran 32 tests`，`OK`。`tools/test_release.py`：`Ran 10 tests`，`OK`。都用 `python3 -I -B` 在 qa-2 的 scratchpad 執行 |
+| 5 名稱檢查 | PASS | `git grep -n -E 'nfview\b\|nfplay\b' 526e24b -- docs/usage.md tools/headless.sh tools/regress.sh tools/measure.sh`：11 筆，全部在 `docs/usage.md`，都是例外。第 36、37 行是舊的安裝位置。第 41、45、46、47 行是相容外殼。第 64、68、69、70 行是搬移的對照。第 82 行是不搬的快取目錄。main 驗收時 12 筆，第 57 行的海報快取路徑已經不在 |
+| 6 經外殼搬移 | PASS | 暫時 `HOME` 放舊的 `.config/nfplay`（含假檔案 `marker`）、`.config/nfview`、`.local/share/nfplay`。`nfview-rc login netflix` 印 `migrate config ok`、`migrate netflix ok`、`migrate data ok`。3 個舊路徑變成連結，指向 `omniplay` 的新目錄。經舊路徑讀 `marker` 得到 `m` |
+| 7 `cargo test`、clippy | PASS | rc 的 `cargo test --release --locked`（platform，`docs/releases/v0.4.0-rc.1.log`，`526e24b`）：lib 587 passed，0 failed，4 ignored。omniplay bin 19 passed。rc 沒有跑 clippy，clippy 以合併時 platform 的結果為準 |
+| REQ-CLI-030（rc 套件） | PASS | 空的暫時 `HOME` 與 `XDG_CONFIG_HOME`，不輸入任何資料，stdin 是 `/dev/null`（EOF）。`nfplay-rc login`：stderr 第 1 行 `nfplay-rc 已停用，改用 omniplay-rc login netflix`，接著是 Netflix 的登入提示（`Paste cookie values from Chrome ...`）。沒有終端機可以讀隱藏的輸入，結束碼 1：`Error: No such device or address (os error 6)`。暫時目錄沒有登入資料，只有 4 個 mesa 的快取檔。`nfplay-rc play 123`、`nfplay-rc test-play`：各 1 行提示，結束碼 2，沒有開視窗。`file` 顯示 `nfplay-rc` 是 shell 腳本 |
+| REQ-CLI-053（rc 套件） | PASS | 同樣用 EOF。`nfview-rc login netflix` 與 `omniplay-rc login netflix`：stdout 相同，stderr 除了第 1 行提示，其餘相同（暫時目錄的路徑換成同一個字串後比較），2 個結束碼都是 1。`nfplay-rc login` 的 stderr 從第 2 行起也和 `omniplay-rc login netflix` 相同。`nfview-rc browse --fake`、`nfview-rc play https://example.com/x` 見上面條件 3 |
+| REQ-CLI-056（rc 套件） | PASS | 見上面條件 2 的 4 列：暫時目錄的 `omniplay-rc` 指向新版。4 個外殼（`nfview`、`nfview-rc`、`nfplay`、`nfplay-rc`）都是 shell 腳本，不是 ELF。安裝目錄沒有 `nfpoc`。`~/.local/opt/nfplay/` 不變 |
+
+- 記錄：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/1a420cf8-135d-4922-a2ee-592406c46d2f/scratchpad/A/tools.log`、同目錄的 `tools/`、`hooks.log`。

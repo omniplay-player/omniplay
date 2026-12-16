@@ -33,3 +33,33 @@
 
 - 記錄：scratchpad 的 `cb.log`、`cb/*.log`、`cb/regress.txt`、`nfcb.log`、`nfcb/p1.log`（金鑰 id 已遮）。
 - 腳本：scratchpad 的 `cb.sh`、`nfcb.sh`。
+
+## v0.4.0-rc.1 重測
+
+- **版本：** v0.4.0-rc.1（`526e24b`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（`~/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
+- **判定：** PASS（不用帳號的範圍）
+- **日期：** 2026-12-17 00:31～00:37
+- **執行環境：** 每次都用新的暫時 `HOME`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_CACHE_HOME`。設 `OMNIPLAY_NO_AUDIO=1`。視窗經主 tree 的 `tools/headless.sh`。負載（`/proc/loadavg` 1 分鐘值）22.17～35.33。只用公開測試內容。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| (1) 逾時 | PASS | rc 的 `cargo test --release --locked`（platform，`docs/releases/v0.4.0-rc.1.log`，`526e24b`）：lib 587 passed，0 failed，4 ignored。omniplay bin 19 passed。rc 沒有跑 clippy，clippy 以合併時 platform 的結果為準 |
+| (2) 格式錯誤 | PASS | `NFVIEW_HLS_RAW_CERT=1 test-hls cenc 30`：log 有 `service certificate format: SignedMessage type 5, 714 bytes (need field 2)`。畫面顯示錯誤（t=0.016），t=3.019 自己關閉。結束碼 1，不是 124。從啟動到結束 7.4 秒 |
+| (3) 不設變數 | PASS | `test-hls cenc 30`：結束碼 0。第 1 個畫面 t=1.434。`frames: shown=751 dropped=1 (0.13%)`，`cdm: nonmono=0 decode_errors=0` |
+| 補充 2 情況 C 的建立 | PASS | 暫時目錄跑 `test-hls cbcs 15`（結束碼 0）。之後 CDM 目錄有 1 個 `common` |
+| 補充 2 `test-play 30` | PASS | 同一個目錄：`session opened` 1 次。`service certificate 714 bytes to the same session (privacy mode)`，challenge 2176 bytes。`no key` 0 筆。`frames: shown=721 dropped=0`，`decode_errors=0`，結束碼 0 |
+| 補充 3 regress | PASS | qa-2 的 rc regress：`summary pass=16 diff=0`，`load_max=35.45 lowload=1`（`--max 99 --hold 1`，`--base` 是 platform 的 m187 結果） |
+| 補充 3 clippy | PASS | rc 的 `cargo test --release --locked`（platform，`docs/releases/v0.4.0-rc.1.log`，`526e24b`）：lib 587 passed，0 failed，4 ignored。omniplay bin 19 passed。rc 沒有跑 clippy，clippy 以合併時 platform 的結果為準 |
+| 補充 4 log 的內容 | PASS | 本次所有播放 log 中，64 字元以上的 base64 與 40 字元以上的十六進位字串 0 筆 |
+
+### 沒有重測的項目
+
+- 補充 2 的 `nfpoc test-license`（2 次）：rc 套件只有 `omniplay`，沒有 `nfpoc`。情況 C 改成只用 `test-hls cbcs 15` 建立。
+- (2) 的「按 `Q`」：和原報告相同，`test-hls` 在錯誤 3 秒後自己結束。
+- Netflix 的確認（lead 要求）：要 Netflix 帳號與租約。本任務不在 qa 的帳號清單（qa-to-qa2 第 5 節），由 qa-2 轉給 qa 判斷。
+
+### 原始資料
+
+- 記錄：qa-2 scratchpad 的 `B1/hls/raw.log`、`ok.log`、`c2.log`、`c4.log`。
+- 腳本：`B1/hls.sh`。

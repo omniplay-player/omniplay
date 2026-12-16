@@ -1,5 +1,5 @@
 //! The top bar pages other than the home (UX-NAV-BAR, REQ-UX-060, docs/ux-flow/research-nav.md
-//! section 6): 節目, 電影, 最新熱門, 我的頁面, 按照語言瀏覽.
+//! section 6): 節目, 電影, 最新熱門, 我的清單 (`NavPage::My`, UX-NAV-BAR2), 按照語言瀏覽.
 //!
 //! - A page is shown in the home view, with the rows, tiles, scrolling, focus and details page
 //!   of the home (lead decision 4): the view shows one `HomeState` at a time, the one of its
@@ -8,6 +8,8 @@
 //!   A page has one section per service that has it.
 //! - `Source::page` runs only when the user opens the page (lead decision 96). A page seen
 //!   before is shown again as it was, without a request.
+//! - `Esc` on the home view (the home or a page) stays there (UX-NAV-BAR2, REQ-UX-060 (6)):
+//!   `Model::escape`. Above it (details, search), `Esc` goes back as before.
 //! - A profile switch, a removed or an added service drops every page (they load again at the
 //!   next visit) and shows the home. A service whose profile is not set yet (held at the start,
 //!   or added back) has no page until `Model::load_service`; that call drops the pages too.
@@ -39,6 +41,14 @@ pub struct NavState {
     parked: HashMap<Tab, HomeState>,
     /// Services whose profile is not set yet (`Model::held`, `add_service`): not in any page.
     pub(crate) held: Vec<ServiceId>,
+    /// The 瀏覽 menu of the top bar is open, with the keyboard highlight on this menu item
+    /// (UX-NAV-BAR2, `browse_home::BarLayout`).
+    pub menu: Option<usize>,
+    /// The width for the top bar items (`browse_home::bar_room`). None: not drawn yet, every
+    /// item fits.
+    pub(crate) bar_room: Option<f32>,
+    /// The last logged split of the top bar (`Model::set_bar_room`).
+    pub(crate) bar_line: String,
 }
 
 impl NavState {
@@ -150,6 +160,19 @@ impl Model {
         }
     }
 
+    /// `Esc` (UX-NAV-BAR2, REQ-UX-060 (6)): close the 瀏覽 menu when it is open; else back from
+    /// the details or search page; on the home view (the home or a page) stay there.
+    pub fn escape(&mut self, now: Instant) {
+        if self.nav.menu.is_some() {
+            self.menu_close("esc", now);
+        } else if self.stack.len() > 1 {
+            self.back(now);
+        } else {
+            let tab = self.nav.tab.map_or("home", NavPage::name);
+            self.log(now, format!("page={tab} esc stay"));
+        }
+    }
+
     /// The home item of the top bar: the home in the home view.
     pub fn show_home_tab(&mut self, now: Instant) {
         if self.switch_tab(None, now) {
@@ -211,7 +234,7 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::browse::{fake_page_file, run_job, Dir, Done, FakeSource, Sources};
+    use crate::browse::{fake_page_file, run_job, Dir, Done, FakeSource, PageKind, Sources};
     use crate::browse_home::Nav;
     use crate::service::Source;
     use std::path::{Path, PathBuf};
@@ -284,12 +307,73 @@ mod tests {
     fn fake_pages_from_files() {
         let srcs = sources(&fixtures());
         assert_eq!(srcs[&ServiceId::Netflix].pages(), NavPage::ALL.to_vec());
-        assert_eq!(srcs[&ServiceId::Disney].pages(), [NavPage::Shows, NavPage::Movies]);
+        assert_eq!(srcs[&ServiceId::Disney].pages(), [NavPage::Shows, NavPage::Movies, NavPage::My]);
         assert_eq!(srcs[&ServiceId::Disney].page(NavPage::New, 20, 20), Err(PageError::Unsupported));
         let (m, _) = ready(&srcs);
         assert_eq!(m.nav_pages(), NavPage::ALL.to_vec());
         let labels: Vec<&str> = Nav::items(&m.nav_pages()).iter().map(|n| n.label()).collect();
-        assert_eq!(labels, ["首頁", "節目", "電影", "最新熱門", "我的清單", "我的頁面", "按照語言瀏覽", "搜尋 /", "設定檔 P"]);
+        assert_eq!(labels, ["首頁", "節目", "電影", "最新熱門", "我的清單", "按照語言瀏覽", "搜尋 /", "設定檔 P"]);
+    }
+
+    /// UX-NAV-BAR2 (REQ-UX-060, lead decision 106 point 3): 8 items, no 我的頁面 and no 遊戲;
+    /// 我的清單 opens `NavPage::My` with a section of each fake.
+    #[test]
+    fn eight_items_my_list_opens_my_page() {
+        let srcs = sources(&fixtures());
+        let (mut m, t) = ready(&srcs);
+        let items = Nav::items(&m.nav_pages());
+        let pages = [NavPage::Shows, NavPage::Movies, NavPage::New, NavPage::My, NavPage::Languages].map(Nav::Page);
+        let want = [Nav::Home, pages[0], pages[1], pages[2], pages[3], pages[4], Nav::Search, Nav::Profile];
+        assert_eq!(items, want);
+        for n in &items {
+            assert!(!n.label().contains("我的頁面") && !n.label().contains("遊戲"), "{}", n.label());
+            for s in [ServiceId::Netflix, ServiceId::Disney] {
+                assert!(!n.label().contains(s.label()), "{}", n.label());
+            }
+        }
+        assert_eq!(Nav::Page(NavPage::My).label(), "我的清單");
+        m.open_page(NavPage::My, t);
+        settle(&mut m, &srcs, t);
+        assert_eq!(m.nav.tab, Some(NavPage::My));
+        assert_eq!(m.home.sections.iter().map(|s| s.service).collect::<Vec<_>>(), [ServiceId::Netflix, ServiceId::Disney]);
+        let mut want: Vec<(ServiceId, String)> = file_rows("page-my.json").into_iter().map(|n| (ServiceId::Netflix, n)).collect();
+        want.extend(file_rows("disney-page-my.json").into_iter().map(|n| (ServiceId::Disney, n)));
+        assert_eq!(row_names(&m), want);
+        // Only the Disney+ fake has it: 我的清單 still opens the page, with one section.
+        let dir = fixtures_without(&[&fake_page_file(ServiceId::Netflix, NavPage::My)], "my");
+        let srcs = sources(&dir);
+        let (mut m, t) = ready(&srcs);
+        assert!(Nav::items(&m.nav_pages()).contains(&Nav::Page(NavPage::My)));
+        m.open_page(NavPage::My, t);
+        settle(&mut m, &srcs, t);
+        assert_eq!(m.home.sections.iter().map(|s| s.service).collect::<Vec<_>>(), [ServiceId::Disney]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// REQ-UX-060 (6): `Esc` on the home view stays on the page shown; above it, it goes back.
+    #[test]
+    fn escape_stays_on_page() {
+        let srcs = sources(&fixtures());
+        let (mut m, t) = ready(&srcs);
+        m.escape(t);
+        assert_eq!((m.nav.tab, m.page(), m.stack.len()), (None, PageKind::Home, 1));
+        assert!(m.logs.iter().any(|l| l.contains("page=home esc stay")), "{:?}", m.logs);
+        for kind in NavPage::ALL {
+            m.open_page(kind, t);
+            settle(&mut m, &srcs, t);
+            m.move_focus(crate::browse::Dir::Down, t);
+            let focus = m.home.focus;
+            m.escape(t);
+            assert_eq!((m.nav.tab, m.page(), m.stack.len(), m.home.focus), (Some(kind), PageKind::Home, 1, focus));
+            assert!(m.logs.iter().any(|l| l.ends_with(&format!("page={} esc stay", kind.name()))), "{:?}", m.logs);
+            // The details page above it: Esc back to the page.
+            m.enter(t);
+            settle(&mut m, &srcs, t);
+            assert_eq!(m.page(), PageKind::Details);
+            m.escape(t);
+            assert_eq!((m.nav.tab, m.page()), (Some(kind), PageKind::Home));
+        }
+        assert!(m.out.is_empty());
     }
 
     #[test]
@@ -436,7 +520,7 @@ mod tests {
         // Disney+ is set first: 節目 has only its section, no `Job::Page` for Netflix.
         m.load_service(ServiceId::Disney, t);
         settle(&mut m, &srcs, t);
-        assert_eq!(m.nav_pages(), [NavPage::Shows, NavPage::Movies]);
+        assert_eq!(m.nav_pages(), [NavPage::Shows, NavPage::Movies, NavPage::My]);
         m.open_page(NavPage::Shows, t);
         assert!(m.out.iter().all(|(j, _)| matches!(j, Job::Page { service: ServiceId::Disney, .. })), "{:?}", m.out);
         settle(&mut m, &srcs, t);

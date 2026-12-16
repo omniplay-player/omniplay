@@ -74,3 +74,14 @@
 | `license ok` | PASS | `license ok: 2 usable key(s)` |
 | 跳轉 | PASS | 第 15 秒跳到 600 秒：`seek first frame pts=600.016s (target 600.000s) after 254 ms` |
 | `license released` | PASS | 第 30 秒按 `Q`，`license released`，結束碼 0。`frames: shown=681 dropped=0` |
+
+### Netflix 確認（qa，第 2 段）
+
+- **租約與執行檔：** 第 2 段 `RC-v0.4.0-seg2`。`omniplay-rc`（sha256 開頭 `7948add908d8798e`），經主 tree 的 `tools/headless.sh`。使用者的 `omniplay-dev browse`（PID 22373）執行中，照決定 107 第 6 項不算佔用。
+- e（2026-12-17，01:45 結束），片子 81343882，從 `browse` 播放 60 秒後按 `Esc`。
+
+| 項目 | 判定 | 證據 |
+|---|---|---|
+| `license ok` | PASS | `license ok: 2 usable key(s)` |
+| 跳轉 | PASS | 書籤跳轉 `seek first frame pts=3515.012s (target 3515.000s) after 1346 ms`。點進度列跳轉 `after 184 ms` |
+| `license released` | PASS | `play end … via=Esc license released release_ms=211` |

@@ -50,7 +50,7 @@
 
 - **版本：** v0.4.0-rc.1（`526e24b`）
 - **執行檔：** `~/.local/bin/omniplay-rc`（`~/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
-- **判定：** PASS（不用帳號的範圍），帳號實測待 qa
+- **判定：** PASS（不用帳號的範圍）。帳號實測的判定見本節末的「帳號實測」
 - **日期：** 2026-12-17 00:42～00:44
 - **執行環境：** 暫時的 `HOME` 與 `XDG_*`，設 `OMNIPLAY_NO_AUDIO=1`。開視窗的指令加主 tree 的 `tools/headless.sh`。fixture 取自 `526e24b`。load 18.33～19.79。沒有送 Netflix 或 Disney+ 的請求。
 
@@ -72,4 +72,17 @@
 
 ### 帳號實測
 
-**[待 qa 帳號實測]**
+- **租約：** 第 2 段 `RC-v0.4.0-seg2`。Netflix 主租約到 01:49:06 歸還。Disney+ 主租約 01:27:12～02:31:03。
+- **執行檔：** `omniplay-rc`（sha256 開頭 `7948add908d8798e`），經主 tree 的 `tools/headless.sh`。
+- **其他程序：** 使用者的 `omniplay-dev browse`（PID 22373）全程執行中。照決定 107 第 6 項，不算佔用，沒有停止它。
+- **記錄：** log 寫檔前過濾。片名、設定檔名稱、帳號資料只留在 qa 的 scratchpad。截圖寫完報告後刪除。
+- **判定：** PASS（清單與記住設定檔）。切換與 PIN 記未驗證。
+
+| 項目 | 判定 | 證據 |
+|---|---|---|
+| Disney+ 設定檔清單 | PASS | `profile service=disney list count=3` |
+| 記住設定檔 | PASS | `remembered #2`、`#2 in use`、`[disney] profile #2: already current, no request` |
+| REQ-PRF-017 | PASS | log 不含設定檔名稱與 id（只有序號 `#2`） |
+| REQ-PRF-020、012 的 Disney+ 選單 | 未驗證 | 使用者的 omniplay 程序執行中，不刪除 services.json（lead，`qa-rc040-seg2-prf.md`） |
+| REQ-PRF-015、016 Disney+ PIN | 未驗證（決定 103。`handoff/RC-v0.4.0-pm.md` 第 2 節：promote 不等） | |
+| 決定 9 的 GraphQL 欄位名稱 | 未驗證 | 沒有切換，就沒有送切換的請求 |

@@ -35,7 +35,7 @@
 
 - **版本：** v0.4.0-rc.1（`526e24b`）
 - **執行檔：** `~/.local/bin/omniplay-rc`（`~/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
-- **判定：** PASS（不用帳號的範圍），帳號實測待 qa
+- **判定：** PASS（不用帳號的範圍）。帳號實測的判定見本節末的「帳號實測」
 - **日期：** 2026-12-17 00:46～00:47
 - **執行環境：** 本任務的驗收都是 `cargo test` 與程式碼檢查，沒有執行檔的步驟。程式碼用 `git show 526e24b:src/catalog.rs` 檢查。沒有 build。
 
@@ -54,4 +54,13 @@
 
 ### 帳號實測
 
-**[待 qa 帳號實測]**
+- **租約：** 第 2 段 `RC-v0.4.0-seg2`。Netflix 主租約到 01:49:06 歸還。Disney+ 主租約 01:27:12～02:31:03。
+- **執行檔：** `omniplay-rc`（sha256 開頭 `7948add908d8798e`），經主 tree 的 `tools/headless.sh`。
+- **其他程序：** 使用者的 `omniplay-dev browse`（PID 22373）全程執行中。照決定 107 第 6 項，不算佔用，沒有停止它。
+- **記錄：** log 寫檔前過濾。片名、設定檔名稱、帳號資料只留在 qa 的 scratchpad。截圖寫完報告後刪除。
+- **判定：** 未驗證
+
+| 項目 | 判定 | 證據 |
+|---|---|---|
+| 真實帳號的設定檔切換 | 未驗證（決定 103。`handoff/RC-v0.4.0-pm.md` 第 2 節：promote 不等） | 使用者的 omniplay 程序執行中，不刪除 services.json。2 個服務的設定檔切換都不做 |
+| 記住設定檔 | PASS | Netflix `remembered #2`、`#2 in use`、`[catalog] profile #2: already current, no request` |

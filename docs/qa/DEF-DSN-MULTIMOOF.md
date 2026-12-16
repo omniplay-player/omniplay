@@ -38,7 +38,7 @@
 
 - **版本：** v0.4.0-rc.1（`526e24b`）
 - **執行檔：** `~/.local/bin/omniplay-rc`（`~/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
-- **判定：** PASS（不用帳號的範圍），帳號實測待 qa
+- **判定：** PASS（不用帳號的範圍）。帳號實測的判定見本節末的「帳號實測」
 - **日期：** 2026-12-17 00:37～00:45
 - **執行環境：** 每次用新的暫時 `HOME` 與 `XDG_*`。開視窗的指令加主 tree 的 `tools/headless.sh`（聲音送到 null sink）。只用公開測試內容與 `--fake`。沒有經 `tools/lowload.sh`，load 從 `/proc/loadavg` 記錄。沒有送 Netflix 或 Disney+ 的請求。
 
@@ -62,4 +62,14 @@
 
 ### 帳號實測
 
-**[待 qa 帳號實測]**
+- **租約：** 第 2 段 `RC-v0.4.0-seg2`。Netflix 主租約到 01:49:06 歸還。Disney+ 主租約 01:27:12～02:31:03。
+- **執行檔：** `omniplay-rc`（sha256 開頭 `7948add908d8798e`），經主 tree 的 `tools/headless.sh`。
+- **其他程序：** 使用者的 `omniplay-dev browse`（PID 22373）全程執行中。照決定 107 第 6 項，不算佔用，沒有停止它。
+- **記錄：** log 寫檔前過濾。片名、設定檔名稱、帳號資料只留在 qa 的 scratchpad。截圖寫完報告後刪除。
+- **判定：** PASS
+
+| 項目 | 判定 | 證據 |
+|---|---|---|
+| 多組分段（`moofs` 大於 1） | PASS | DSN-SYNC-1 第 2 次的影片分段：`moofs=1` 43、`moofs=2` 14、`moofs=3` 14、`moofs=4` 5、`moofs=5` 4、`moofs=6` 1。e 的片子：`moofs=11` 2、`moofs=12` 1 |
+| `avg_fps` 約 23.9 | PASS | 第 2 次 `avg_fps=23.93`（303.07 秒，`dropped=0`）。第 3 次 `avg_fps=23.56`（66.78 秒，`dropped=1`） |
+| 同步 | PASS | 第 2 次 checkpoint 60 個，`max|err|=2.8ms`。第 3 次 13 個，`max|err|=2.1ms` |

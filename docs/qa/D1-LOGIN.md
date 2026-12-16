@@ -68,3 +68,8 @@
 
 - 記錄：qa-2 scratchpad 的 `B1/login.txt`、`B1/login/l*.err`、`B1/docs.txt`。
 - 腳本：`B1/login.sh`、`B1/docs.sh`。
+
+### 帳號實測（qa）
+
+- Disney+ 真實登入：未驗證（決定 103，`handoff/RC-v0.4.0-pm.md` 第 2 節，promote 不等）。帳密只由使用者輸入。
+- 現有的登入狀態：第 2 段的 Disney+ 播放 5 次都取得 license。

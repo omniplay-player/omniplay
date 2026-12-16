@@ -40,7 +40,7 @@
 
 - **版本：** v0.4.0-rc.1（`526e24b`）
 - **執行檔：** `~/.local/bin/omniplay-rc`（`~/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
-- **判定：** PASS（不用帳號的範圍），帳號實測待 qa
+- **判定：** PASS（不用帳號的範圍）。帳號實測的判定見本節末的「帳號實測」
 - **日期：** 2026-12-17 00:31～00:33
 - **執行環境：** 每次用新的暫時 `HOME` 與 `XDG_*`，設 `OMNIPLAY_NO_AUDIO=1`。開視窗的指令加主 tree 的 `tools/headless.sh`。fixture 取自 `526e24b` 的 `tests/fixtures/browse`。load 19.74～35.41。沒有對 Disney+ 送請求。
 
@@ -63,4 +63,14 @@
 
 ### 帳號實測
 
-**[待 qa 帳號實測]**
+- **租約：** 第 2 段 `RC-v0.4.0-seg2`。Netflix 主租約到 01:49:06 歸還。Disney+ 主租約 01:27:12～02:31:03。
+- **執行檔：** `omniplay-rc`（sha256 開頭 `7948add908d8798e`），經主 tree 的 `tools/headless.sh`。
+- **其他程序：** 使用者的 `omniplay-dev browse`（PID 22373）全程執行中。照決定 107 第 6 項，不算佔用，沒有停止它。
+- **記錄：** log 寫檔前過濾。片名、設定檔名稱、帳號資料只留在 qa 的 scratchpad。截圖寫完報告後刪除。
+- **判定：** PASS（omniplay 的目錄）。T9 的片子比較記 **[不確定]**。
+
+| 項目 | 判定 | 證據 |
+|---|---|---|
+| Disney+ 目錄 | PASS | `catalog ready endpoints=23`，`section=disney ready rows=15`，`catalog_cache wrote titles=246` |
+| 繼續觀看的 `setId` | PASS | 網頁版「繼續收看」的 `setId` 和 `CONTINUE_WATCHING_SET` 相同，回應 200 |
+| 繼續觀看的片子 | **[不確定]** | 網頁版有「繼續收看」列（3 張）。omniplay 第 2 列「繼續收看」43 張。網頁版顯示「您的內容分級設定為 PG」，可能不是同一個設定檔，所以不比較片子 |

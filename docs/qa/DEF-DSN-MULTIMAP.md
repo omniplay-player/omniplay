@@ -76,3 +76,16 @@
 ### 沒有重測的項目
 
 - 多個 map 的真實串流（5 個 init、各段的 key、開始播放、license 釋放）：要 Disney+ 帳號與租約。qa 的帳號清單（qa-to-qa2-rc040.md 第 5 節）沒有列本任務。
+
+### 帳號實測（qa，第 2 段）
+
+- **租約與執行檔：** 第 2 段 `RC-v0.4.0-seg2`。`omniplay-rc`（sha256 開頭 `7948add908d8798e`），經主 tree 的 `tools/headless.sh`。使用者的 `omniplay-dev browse`（PID 22373）執行中，照決定 107 第 6 項不算佔用。
+- DSN-SYNC-1 第 2、3 次播 DEF-DSN-MULTIMAP 那一集（2026-12-17 01:59～02:10）。
+- **判定：** PASS
+
+| 項目 | 判定 | 證據 |
+|---|---|---|
+| 5 個 map | PASS | video 與 audio 都是 `5 init segments`，`4 after EXT-X-DISCONTINUITY`。`map 1/5`～`map 5/5`，video 的 key 都是 `cenc` |
+| 播放 | PASS | 第 2 次 303.07 秒，`shown=7254 dropped=0`，`decode_errors=0`，`license released` |
+| 跳到後段 | PASS | 第 3 次跳到 2495 秒：`frame_ms=551 resume_ms=588`，`license released` |
+| 其他 map 數 | PASS | b 2 個 map，d 4 個 map，e 1 個 map，都播放正常 |

@@ -76,3 +76,11 @@
 
 - 記錄：qa-2 scratchpad 的 `B1/browse2/two.log`、`ep.log`、`two.norm`、`two-mm.norm`、`B1/docs.txt`。
 - 腳本：`B1/browse2.sh`（從 qa 的 `dd.sh`、`mm.sh` 改寫）。
+
+### 帳號實測（qa，第 2 段）
+
+- **租約與執行檔：** 第 2 段 `RC-v0.4.0-seg2`。`omniplay-rc`（sha256 開頭 `7948add908d8798e`），經主 tree 的 `tools/headless.sh`。使用者的 `omniplay-dev browse`（PID 22373）執行中，照決定 107 第 6 項不算佔用。
+- **判定：** PASS（log 的間接證據）
+- `play` 指令：DSN-SYNC-1 第 2、3 次有 `[play] service=disney title <id> (deeplink)`，接著取得 license，播放正常。
+- 詳細頁播放：b、d、e 從 `browse` 的詳細頁播放，都取得 license 與 `license released`。e 回到詳細頁 `season=0 episode=0`。
+- deeplink 的錯誤行：0 行。

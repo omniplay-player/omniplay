@@ -32,7 +32,7 @@ use omniplay::disney_auth::{self, Http as _};
 use omniplay::disney_catalog::{self, DisneyCatalog};
 use omniplay::disney_play::{self, Account};
 use omniplay::msl::{self, Cookies, Msl, Site};
-use omniplay::service::{Profile, ProfileError, Res, Secret, ServiceId, TitleKey};
+use omniplay::service::{NavPage, PageError, Profile, ProfileError, Res, Secret, ServiceId, TitleKey};
 use omniplay::{netdelay, netflix, playreport, poster, testcontent};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -403,6 +403,14 @@ impl Source for AuthExpired {
     fn switch_profile(&self, id: &str, pin: Option<Secret>) -> std::result::Result<(), ProfileError> {
         self.gate()?;
         self.inner.switch_profile(id, pin)
+    }
+    /// No request: the top bar shows the pages of the fake also while its login is expired.
+    fn pages(&self) -> Vec<NavPage> {
+        self.inner.pages()
+    }
+    fn page(&self, kind: NavPage, rows: usize, per_row: usize) -> std::result::Result<cat::Home, PageError> {
+        self.gate()?;
+        self.inner.page(kind, rows, per_row)
     }
 }
 

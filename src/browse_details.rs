@@ -454,7 +454,7 @@ mod tests {
         let t = Instant::now();
         let mut m = Model::new(&[service], t);
         m.home.vis_cols = 5;
-        m.home.vis_rows = 3;
+        m.home.view_h = crate::browse::VIEW_H;
         settle(&mut m, src, t);
         (m, t)
     }

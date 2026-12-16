@@ -293,6 +293,13 @@ impl Source for DisneyLazy {
     fn switch_profile(&self, id: &str, pin: Option<Secret>) -> Result<(), ProfileError> {
         self.catalog()?.switch_profile(id, pin)
     }
+    /// The fixed list: the catalog is not made, no request (UX-NAV-DSN lead decision 1).
+    fn pages(&self) -> Vec<NavPage> {
+        disney_catalog::PAGES.to_vec()
+    }
+    fn page(&self, kind: NavPage, rows: usize, per_row: usize) -> std::result::Result<cat::Home, PageError> {
+        self.catalog()?.page(kind, rows, per_row)
+    }
 }
 
 /// `NFVIEW_FAKE_AUTH_EXPIRED=<service id>[,<service id>]` (M5, docs/multiservice/plan.md 9):
@@ -769,5 +776,14 @@ mod tests {
         std::fs::write(dir.join("new.json"), b"{}").unwrap();
         g.lift_if_changed();
         assert!(g.home(1, 1).is_ok());
+    }
+
+    /// UX-NAV-DSN lead decision 1: the pages of Disney+ come without making the catalog (no
+    /// request, no login data file read).
+    #[test]
+    fn disney_lazy_pages_make_no_catalog() {
+        let lazy = DisneyLazy::new(PathBuf::from("/nonexistent/omniplay-test/login.json"));
+        assert_eq!(lazy.pages(), [NavPage::Shows, NavPage::Movies, NavPage::My]);
+        assert!(lazy.catalog.lock().unwrap().is_none());
     }
 }

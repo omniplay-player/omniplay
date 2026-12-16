@@ -1,0 +1,199 @@
+{
+  "data": {
+    "page": {
+      "id": "fake-series-page",
+      "visuals": {
+        "title": "Series"
+      },
+      "containers": [
+        {
+          "type": "set",
+          "id": "set-series-hero",
+          "style": {
+            "name": "hero_inline"
+          },
+          "visuals": {
+            "name": "Hero"
+          },
+          "pagination": {
+            "hasMore": false,
+            "offset": 0
+          },
+          "items": [
+            {
+              "id": "00000000-0000-4000-8000-000000000060",
+              "type": "item",
+              "visuals": {
+                "title": "Fake Series Hero",
+                "metastringParts": {
+                  "releaseYearRange": {
+                    "startYear": 2020
+                  }
+                },
+                "artwork": {
+                  "standard": {
+                    "tile": {
+                      "1.78": {
+                        "imageId": "FAKEIMG60"
+                      }
+                    }
+                  }
+                }
+              },
+              "actions": [
+                {
+                  "type": "browse",
+                  "pageId": "entity-00000000-0000-4000-8000-000000000060"
+                },
+                {
+                  "type": "playback",
+                  "deeplinkId": "entity-00000000-0000-4000-8000-000000000060"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "set",
+          "id": "set-series-popular",
+          "style": {
+            "name": "standard_compact_list"
+          },
+          "visuals": {
+            "name": "Fake Popular Series"
+          },
+          "pagination": {
+            "hasMore": true,
+            "offset": 0
+          },
+          "items": [
+            {
+              "id": "00000000-0000-4000-8000-000000000061",
+              "type": "item",
+              "visuals": {
+                "title": "Fake Series 1",
+                "metastringParts": {
+                  "releaseYearRange": {
+                    "startYear": 2020
+                  }
+                },
+                "artwork": {
+                  "standard": {
+                    "tile": {
+                      "1.78": {
+                        "imageId": "FAKEIMG61"
+                      }
+                    }
+                  }
+                }
+              },
+              "actions": [
+                {
+                  "type": "browse",
+                  "pageId": "entity-00000000-0000-4000-8000-000000000061"
+                },
+                {
+                  "type": "playback",
+                  "deeplinkId": "entity-00000000-0000-4000-8000-000000000061"
+                }
+              ]
+            },
+            {
+              "id": "00000000-0000-4000-8000-000000000062",
+              "type": "item",
+              "visuals": {
+                "title": "Fake Series 2",
+                "metastringParts": {
+                  "releaseYearRange": {
+                    "startYear": 2020
+                  }
+                },
+                "artwork": {
+                  "standard": {
+                    "tile": {
+                      "1.78": {
+                        "imageId": "FAKEIMG62"
+                      }
+                    }
+                  }
+                }
+              },
+              "actions": [
+                {
+                  "type": "browse",
+                  "pageId": "entity-00000000-0000-4000-8000-000000000062"
+                },
+                {
+                  "type": "playback",
+                  "deeplinkId": "entity-00000000-0000-4000-8000-000000000062"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "set",
+          "id": "set-series-empty",
+          "style": {
+            "name": "standard_compact_list"
+          },
+          "visuals": {
+            "name": "Fake Empty"
+          },
+          "pagination": {
+            "hasMore": false,
+            "offset": 0
+          },
+          "items": []
+        },
+        {
+          "type": "set",
+          "id": "set-series-drama",
+          "style": {
+            "name": "standard_compact_list"
+          },
+          "visuals": {
+            "name": "Fake Drama Series"
+          },
+          "pagination": {
+            "hasMore": false,
+            "offset": 0
+          },
+          "items": [
+            {
+              "id": "00000000-0000-4000-8000-000000000063",
+              "type": "item",
+              "visuals": {
+                "title": "Fake Series 3",
+                "metastringParts": {
+                  "releaseYearRange": {
+                    "startYear": 2020
+                  }
+                },
+                "artwork": {
+                  "standard": {
+                    "tile": {
+                      "1.78": {
+                        "imageId": "FAKEIMG63"
+                      }
+                    }
+                  }
+                }
+              },
+              "actions": [
+                {
+                  "type": "browse",
+                  "pageId": "entity-00000000-0000-4000-8000-000000000063"
+                },
+                {
+                  "type": "playback",
+                  "deeplinkId": "entity-00000000-0000-4000-8000-000000000063"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -22,3 +22,8 @@
 ## 3. 排序
 
 swe 的順序：DEF-DSN-PROGRESS-400、DEF-PLAY-END-MOVIE，然後照 backlog 原來的順序。
+
+## 4. sa 比對片尾倒數後的判定（`handoff/UX-OBS-2-sa.md`）
+
+1. 下一集的開始位置（網頁版第 32 秒）：登錄 DEF-NEXT-START-POS，版本「條件式」。lead 先確認資料來源（片頭位置或觀看進度）。有來源時 sa 寫 REQ，pm 排版號。只能靠帳號觀察時，排在下一次 Netflix 觀察順便取得，不另發租約。
+2. 倒數的出現時間：不另外觀察。下一次 Netflix 觀察時，qa 順便記錄同一集的服務片尾位置。結果寫在 DEF-NEXT-START-POS。

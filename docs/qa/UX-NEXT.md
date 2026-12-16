@@ -47,3 +47,45 @@
 
 - scratchpad 的 `unx.sh`（build、`cargo test`、探測）、`unx2.sh`（A、B、M、改前改後比對、regress）、`unx3.sh`（C、D、E）。
 - log 與截圖：scratchpad 的 `unx/`。
+
+## v0.4.0-rc.1 重測
+
+- **版本：** v0.4.0-rc.1（`526e24b`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（`/home/foxdie/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
+- **判定：** PASS（不用帳號的範圍）
+- **日期：** 2026-12-17 00:32～00:48
+- **執行環境：** 每次執行用新的暫時 `HOME` 與 `XDG_*`，設 `OMNIPLAY_NO_AUDIO=1` 與 `NFVIEW_UI_LAYOUT=1`。設定檔預先選好假資料的第 1 個設定檔（跳過選擇畫面）。開視窗的指令都加主 tree 的 `tools/headless.sh`。只用 `browse --fake`（取自 `526e24b`），內容是 Sintel。只用按鍵。load 約 19～34。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| REQ-UX-023 選集面板 | PASS | 全螢幕播放第 1 集，按 `e`：`panel open via=key season=第 1 季 episodes=1,2,3,4 current=1`。下移再按 `Enter`：`play episode=2 via=panel-key`，`playing id=89000102 ... start_ms=486`。第 2 季也做 1 次：`season=第 2 季 ... current=1`，選第 4 集，`start_ms=431` |
+| REQ-UX-023 視窗模式 | PASS | 第 2 季第 1 集在視窗模式開面板，截圖 1280×720。第 2 集按 `Esc`：`panel closed via=key` |
+| REQ-UX-031 倒數 | PASS | 不操作。播放位置 20.001 秒：`countdown start pos=20.001 credits=20 secs=5`。5.001 秒後 `play episode=2 via=countdown unattended=1`，`start_ms=482` |
+| REQ-UX-031 觀看片尾 | PASS | 第 3 集倒數中按 `w`：`countdown cancelled via=W (watch the credits)`。按左方向鍵往回 10 秒，再到片尾位置：`countdown start pos=20.001`。按 `Enter`：`play episode=4 via=countdown-key` |
+| REQ-UX-032 下一集 | PASS | 第 2 集按 `n`：`play episode=3 via=N`。第 1 季第 4 集按 `n`：`play season=第 2 季 episode=1 via=N`，`playing id=89000201` |
+| REQ-UX-033 詢問 | PASS | 第 2、3 集由倒數播放（`unattended=1`、`2`）。第 3 集到片尾位置：`still watching? asked pos=20.001 credits=20 unattended=3 (paused; the next episode waits)`。截圖有「還在觀看嗎？」「已連續播放 3 集」「繼續播放」「返回」。到 200 秒結束都沒有播放第 4 集 |
+| REQ-UX-033 繼續播放 | PASS | 按 `Enter`：`answer=continue`，`play episode=4 via=still-watching unattended=0`，`start_ms=982` |
+| REQ-UX-033 返回 | PASS | 按 `f`，截圖 1920×1080，詢問仍然顯示。右方向鍵、`Enter`：`answer=back`，`play end id=89000103 via=still-watching license released`，回到詳細頁（截圖 1280×720） |
+| REQ-UX-033 操作歸 0 | PASS | 第 2 集按空白鍵 2 次：`input seen (unattended count 1 -> 0)`。第 3 集 `unattended=0`、第 4 集 `unattended=1`，都由倒數播放，沒有詢問 |
+| 補充 2 換集的 license | PASS | 5 次執行共換集 15 次（`via=next`）。每次 `license released` 都早於下一集的 `license request`。每集正好 release 1 次（程式逐行檢查，0 個例外） |
+| 補充 3 最後一集 | PASS | 第 2 季第 4 集：控制列顯示的 5 行 `[ui] layout` 都有 `episodes=`，沒有 `next=`。過了片尾位置（20 秒），這集播了 28.56 秒，沒有 `countdown start`。第 96 秒按 `n`，沒有 `next: play` |
+| 補充 3 電影 | PASS | 「海風少年 1」（`kind=movie`）：`[ui] layout` 7 行，0 行有 `episodes=` 或 `next=`。按 `e`、`n` 沒有 `next:` 的 log。播放 30 秒，沒有倒數 |
+| 換集時的視窗狀態 | PASS（依 REQ-UX-035） | main 驗收時換集會離開全螢幕。DEF-UX-NEXT-TRANSITION（REQ-UX-035）改成換集時保持原狀態。rc 的 log：全螢幕換集 2 次都是 `back via=next fullscreen=true (kept)`，視窗模式 3 次都是 `fullscreen=false (kept)`。和 REQ-UX-035 相同 |
+| REQ-UX-050 中性外觀 | PASS | 截圖的按鈕與面板只有文字（「選集」「下一集」「還在觀看嗎？」「繼續播放」「返回」）與中性圖示 |
+| REQ-UX-051 文件 | PASS | `git diff c029c92 526e24b -- docs/usage.md`：484 行（之後的任務加的段落）。`526e24b` 的快捷鍵表有 `E`（第 829 行）、`N`（第 830 行）、`W`（第 845 行）。sttc lint：`0 finding(s)` |
+| 補充 4 `browse --fake` | PASS | 首頁、詳細頁、播放 1 集、`a` 開面板、選字幕、返回。exit 0，75 行。`menu panel open`、`subtitles=nl via=menu-key`、`play end ... via=Esc license released` 都有 |
+| 補充 4 regress | — | qa-2 的 rc regress：`summary pass=16 diff=0`，`load_max=35.45 lowload=1`（`--max 99 --hold 1`，`--base` 是 platform 的 m187 結果） |
+| 補充 5 `cargo test` | — | rc 的 `cargo test --release --locked`（platform，`docs/releases/v0.4.0-rc.1.log`，`526e24b`）：lib 587 passed，0 failed，4 ignored。omniplay bin 19 passed。rc 沒有跑 clippy，clippy 以合併時 platform 的結果為準 |
+
+- A、B、M 3 次在播放畫面按 `q`（返回，不是結束），到 `timeout` 才結束（exit 124）。和 main 驗收相同。log 都有 `license released`。
+- 執行 A 的第 137 秒有 1 行 `input seen (unattended count 2 -> 0)`。腳本在這段時間沒有送按鍵。無頭顯示上有其他測試的視窗，判定是游標事件。這行在詢問出現以後，不影響判定。
+- `docs/usage.md` 第 471 行仍是「連續 3 集都由倒數自動播放」。main 驗收的建議（改成「連續播放 3 集」）還沒有改。
+- REQ-MSV-061 的 2 個搜尋式：7 個 log，0 個檔案。
+
+### 沒有重測的項目
+
+- 用真實帳號的影集換集：main 驗收也沒有做（issue 限定 `--fake`）。真實影集的換集在 DEF-UX-NEXT-TRANSITION 的帳號實測。
+
+### 原始資料
+
+- qa-2 scratchpad 的 `D2/uxnext.sh`、`D2/uxnext.txt`、`D2/uxnext/`。

@@ -2106,3 +2106,17 @@ platform 回報 `promote 0.4.0 --check` 是 WAIT（`wt/lead-build/platform-promo
    - 季選單：UX-DETAILS 的做法不變。之後有其他 Netflix 觀察時，順便取得。
    - pageId：開頁時沒有值，UX-NOTIFY 仍然不能判定可不可行，維持條件式。
 5. **片尾倒數（第 3 項）：** 片尾前 8 秒出現倒數，約 3 秒後換下一集，下一集從第 32 秒開始。sa 和 DEF-UX-NEXT-TRANSITION 的 REQ 比對。有不同時，pm 另外登錄，不在本決定派工。
+
+### lead 決定 111：DEF-NF-WEB-ORDER 的判讀（2026-12-17）
+
+triage 的判讀：`docs/triage/DEF-NF-WEB-ORDER.md` 第 7 節。qa 的觀察：`docs/qa/DEF-NF-WEB-ORDER-obs.md`（`5176664`）。
+
+1. **首頁：** 網頁版重新整理後，前 8 排有 5 排改變。排名稱與順序每次載入都變，不是 omniplay 的缺陷。
+   - sa 改 REQ-MSV-001 與 REQ-UX-052 的首頁驗收，改成不依順序的條件（照第 7.1 節的建議）。
+   - 改用 Pinot（第 5.1 節）不當作缺陷修正。pm 登錄技術債 TD-NF-HOME-PINOT，版本條件式。
+   - TD-NF-HOME-PINOT 的前提：`loco` 回錯誤或回空的排。或者 swe 名額空著，而且其他任務都在等相依。
+2. **搜尋：** 2 邊各自穩定，差異固定。原因是 omniplay 的請求過舊，可以修。
+   - qa 做 O3（第 7.3 節）：只開網頁，不播放，不需要租約。
+   - O3 完成後，triage 補完交接單，pm 登錄 DEF-NF-WEB-ORDER-SEARCH（0.5.0）。lead 再派工。
+   - 新的查詢 id 失效時回錯誤，不改用舊的 id。
+3. DEF-NF-WEB-ORDER 本身在 DEF-NF-WEB-ORDER-SEARCH 登錄後由 pm 關閉。

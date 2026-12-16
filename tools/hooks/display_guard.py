@@ -26,6 +26,7 @@ import re
 import shlex
 import sys
 import urllib.parse
+from pathlib import Path
 
 NAME = re.compile(r"(omniplay|nfview|nfplay)(-rc)?")
 GUI_TESTS = {"test-video", "test-play", "test-audio", "test-subs-render"}
@@ -46,6 +47,8 @@ HEREDOC = re.compile(r"(^[^\n]*<<-?\s*['\"]?(\w+)['\"]?[^\n]*\n)(.*?)^\s*\2\s*$"
 WRAPPER = re.compile(r"^(-.+|\d+[smh]|\$.+|[A-Z_][A-Z0-9_]*|env|timeout|nice|setsid|stdbuf|nohup|exec|time|strace|headless\.sh|lowload\.sh"
                      r"|nflease\.py|run|python3?)$")
 SHELL_IN = re.compile(r"(^|[\s/;&|(])(ba|z|da)?sh\b[^<\n]*<<")
+
+ROLES = json.loads((Path(__file__).resolve().parent / "roles.json").read_text())  # panes: only in roles.json
 
 
 def heredocs(cmd):
@@ -437,13 +440,13 @@ def scan(cmd, depth=0):
 LEASE_MSG = {
     "netflix": lambda root: (
         "使用者要求：Netflix license 只由 lead 發放，同一時間只能 1 個。播放或開啟帳號的瀏覽頁要先向 lead 申請租約"
-        "（herdr agent prompt w1A:p8 \"NETFLIX 申請 <TaskID>\"），收到核准後用 "
+        f"（herdr agent prompt {ROLES['lead']} \"NETFLIX 申請 <TaskID>\"），收到核准後用 "
         f"{root}/tools/nflease.py run -- {root}/tools/headless.sh omniplay play <id> 執行；播完執行 {root}/tools/nflease.py return。"
         f"lead 核准第 2 路試用時改用 {root}/tools/nflease.py run --slot trial -- ...，播完執行 {root}/tools/nflease.py return --slot trial。"
         "只有 lead 能執行 nflease.py grant／revoke。公開測試內容用 --fake 或 test-*，不需要租約。"),
     "disney": lambda root: (
         "Disney+ 的播放也要 lead 發放的租約，同一時間只能 1 個。先向 lead 申請 Disney+ 租約"
-        "（herdr agent prompt w1A:p8 \"DISNEY+ 申請 <TaskID>\"），收到核准後用 "
+        f"（herdr agent prompt {ROLES['lead']} \"DISNEY+ 申請 <TaskID>\"），收到核准後用 "
         f"{root}/tools/nflease.py run --service disney -- {root}/tools/headless.sh omniplay play <entity-id> 執行；"
         f"播完執行 {root}/tools/nflease.py return --service disney。Netflix 的租約不能用來播 Disney+。"),
     ANY: lambda root: (

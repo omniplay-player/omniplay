@@ -8,7 +8,7 @@
 //! warning and is ignored.
 
 use crate::catalog::{Details, Episode, Home, Page, Row, RowOutcome, Season, TitleRef};
-use crate::service::{Res, ServiceId, Source};
+use crate::service::{NavPage, PageError, Profile, ProfileError, Res, Secret, ServiceId, Source};
 use anyhow::{bail, Result};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -124,6 +124,22 @@ impl Source for Delayed {
     fn after_play(&self, id: &str) {
         self.inner.after_play(id)
     }
+    /// Profile calls (P2) go to `inner` at once: no delay, no log.
+    fn profiles(&self) -> Result<Vec<Profile>, ProfileError> {
+        self.inner.profiles()
+    }
+    fn switch_profile(&self, id: &str, pin: Option<Secret>) -> Result<(), ProfileError> {
+        self.inner.switch_profile(id, pin)
+    }
+    /// No request: no delay.
+    fn pages(&self) -> Vec<NavPage> {
+        self.inner.pages()
+    }
+    /// A page is fetched as the home: delayed as it.
+    fn page(&self, kind: NavPage, rows: usize, per_row: usize) -> Result<Home, PageError> {
+        self.gate("page");
+        self.inner.page(kind, rows, per_row)
+    }
 }
 
 #[cfg(test)]
@@ -173,7 +189,7 @@ mod tests {
     struct Fixed;
     impl Source for Fixed {
         fn home(&self, _: usize, _: usize) -> Res<Home> {
-            Ok(Home { generation: 7, rows: Vec::new() })
+            Ok(Home { generation: 7, rows: Vec::new(), billboard: None })
         }
         fn row_op(&self, _: &Row, _: u32, _: usize, _: usize) -> Res<RowOutcome> {
             Err(CatalogError::StaleRow)
@@ -193,6 +209,26 @@ mod tests {
         fn continue_watching(&self) -> Res<Option<Row>> {
             Ok(None)
         }
+        fn pages(&self) -> Vec<NavPage> {
+            vec![NavPage::Shows]
+        }
+        fn page(&self, kind: NavPage, _: usize, _: usize) -> Result<Home, PageError> {
+            if kind == NavPage::Shows { Ok(Home { generation: 8, rows: Vec::new(), billboard: None }) } else { Err(PageError::Unsupported) }
+        }
+    }
+
+    /// UX-NAV-DSN: `pages` passes through with no wait; `page` waits as the home.
+    #[test]
+    fn page_calls_pass_through() {
+        let src: Arc<dyn Source> = Arc::new(Fixed);
+        let d = Delay { start: 0.0, dur: 60.0, wait: Duration::from_millis(150), target: ServiceId::Disney };
+        let w = wrap(ServiceId::Disney, src, Some(&d), Instant::now());
+        let at = Instant::now();
+        assert_eq!(w.pages(), [NavPage::Shows]);
+        assert!(at.elapsed() < Duration::from_millis(150));
+        assert_eq!(w.page(NavPage::Shows, 1, 1).unwrap().generation, 8);
+        assert!(at.elapsed() >= Duration::from_millis(150));
+        assert_eq!(w.page(NavPage::New, 1, 1), Err(PageError::Unsupported));
     }
 
     #[test]
@@ -216,5 +252,58 @@ mod tests {
         let at = Instant::now();
         assert!(matches!(w.details("x"), Err(CatalogError::Api(m)) if m == "x"));
         assert!(at.elapsed() < Duration::from_millis(150));
+    }
+
+    /// P2: the profile calls of a wrapped source give the results of the inner source.
+    #[test]
+    fn profile_calls_pass_through() {
+        struct WithProfiles;
+        impl Source for WithProfiles {
+            fn home(&self, a: usize, b: usize) -> Res<Home> {
+                Fixed.home(a, b)
+            }
+            fn row_op(&self, old: &Row, from: u32, a: usize, b: usize) -> Res<RowOutcome> {
+                Fixed.row_op(old, from, a, b)
+            }
+            fn details(&self, id: &str) -> Res<Details> {
+                Fixed.details(id)
+            }
+            fn seasons(&self, id: &str) -> Res<Vec<Season>> {
+                Fixed.seasons(id)
+            }
+            fn episodes(&self, id: &str, from: u32) -> Res<Page<Episode>> {
+                Fixed.episodes(id, from)
+            }
+            fn search(&self, t: &str, from: u32) -> Res<Page<TitleRef>> {
+                Fixed.search(t, from)
+            }
+            fn continue_watching(&self) -> Res<Option<Row>> {
+                Fixed.continue_watching()
+            }
+            fn profiles(&self) -> Result<Vec<Profile>, ProfileError> {
+                Ok(vec![Profile { id: "P1".into(), name: "A".into(), kids: false, pin: true, avatar: None }])
+            }
+            fn switch_profile(&self, id: &str, pin: Option<Secret>) -> Result<(), ProfileError> {
+                match (id, pin.as_ref().map(|p| p.expose() == "1")) {
+                    ("P1", Some(true)) => Ok(()),
+                    ("P1", _) => Err(ProfileError::WrongPin),
+                    _ => Err(ProfileError::Unsupported),
+                }
+            }
+        }
+        let inner: Arc<dyn Source> = Arc::new(WithProfiles);
+        let d = Delay { start: 0.0, dur: 60.0, wait: Duration::from_millis(500), target: ServiceId::Netflix };
+        let w = wrap(ServiceId::Netflix, inner.clone(), Some(&d), Instant::now());
+        assert!(!Arc::ptr_eq(&w, &inner));
+        let at = Instant::now();
+        assert_eq!(w.profiles(), inner.profiles());
+        assert_eq!(w.switch_profile("P1", Some(Secret::new("1".into()))), Ok(()));
+        assert_eq!(w.switch_profile("P1", Some(Secret::new("2".into()))), Err(ProfileError::WrongPin));
+        assert_eq!(w.switch_profile("P1", None), inner.switch_profile("P1", None));
+        assert_eq!(w.switch_profile("P9", None), Err(ProfileError::Unsupported));
+        assert!(at.elapsed() < Duration::from_millis(500), "no delay on profile calls");
+        // The default of a source without profiles is kept.
+        let plain = wrap(ServiceId::Netflix, Arc::new(Fixed), Some(&d), Instant::now());
+        assert_eq!(plain.profiles(), Err(ProfileError::Unsupported));
     }
 }

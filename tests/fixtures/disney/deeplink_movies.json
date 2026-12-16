@@ -1,0 +1,13 @@
+{
+  "data": {
+    "deeplink": {
+      "actions": [
+        {
+          "type": "browse",
+          "pageId": "fake-movies-page",
+          "refId": "movies"
+        }
+      ]
+    }
+  }
+}

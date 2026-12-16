@@ -6,9 +6,11 @@
 //!   `Reporter` about once a second, and at once when pause, seek, end or audio track change.
 //! - The `Reporter` is made at the first tick after the license is in: the xid and the events
 //!   link come from the engine's license step (`netflix::LiveSlot`).
-//! - The play path calls `PlayReport::finish` once, on every way playback ends, before
-//!   `Engine::finish`.
-//! - `--fake` uses a sender that only writes log lines (nothing goes to Netflix).
+//! - The play path calls `PlayReport::end` once, on every way playback ends, before
+//!   `Engine::finish`; it does not wait. `events::wait_sent` waits for the last events after
+//!   the playback screen has closed (TD-NF-FINISH-WAIT).
+//! - `--fake` uses a sender that only writes log lines (nothing goes to Netflix). With
+//!   `NFVIEW_FAKE_PROGRESS_DELAY_MS=<ms>` each of its events takes that long (TD-NF-FINISH-WAIT).
 
 use crate::events::{Input, MslSender, Reporter, Sender, Session, Streams, PAUSE_STOP_AFTER};
 use crate::msl::Msl;
@@ -172,14 +174,18 @@ impl Feed {
 /// The sender of a `Link`.
 enum AnySender {
     Msl(MslSender),
-    Fake(Arc<Mutex<Vec<String>>>),
+    /// Each event takes `Duration` (`NFVIEW_FAKE_PROGRESS_DELAY_MS`, TD-NF-FINISH-WAIT).
+    Fake(Arc<Mutex<Vec<String>>>, Option<Duration>),
 }
 
 impl Sender for AnySender {
     fn send(&self, event: &str, params: &Value) -> Result<()> {
         match self {
             AnySender::Msl(s) => s.send(event, params),
-            AnySender::Fake(seen) => {
+            AnySender::Fake(seen, delay) => {
+                if let Some(d) = delay {
+                    std::thread::sleep(*d);
+                }
                 seen.lock().unwrap_or_else(|e| e.into_inner()).push(event.to_string());
                 Ok(())
             }
@@ -213,8 +219,15 @@ impl State {
                 start_position_ms: self.start_ms,
             };
             let (sender, mode) = match &self.link.target {
-                Target::Netflix(msl) => (AnySender::Msl(MslSender { msl: msl.clone(), href: ids.events_href }), "msl"),
-                Target::Fake(seen) => (AnySender::Fake(seen.clone()), "fake, log only"),
+                Target::Netflix(msl) => (AnySender::Msl(MslSender { msl: msl.clone(), href: ids.events_href }), "msl".to_string()),
+                Target::Fake(seen) => {
+                    let delay = crate::disney_play::fake_progress_delay();
+                    let mode = match delay {
+                        Some(d) => format!("fake, log only, {} ms each", d.as_millis()),
+                        None => "fake, log only".into(),
+                    };
+                    (AnySender::Fake(seen.clone(), delay), mode)
+                }
                 Target::Observer(_) => return None,
             };
             eprintln!("[events] reporting video_id={} start_ms={} ({mode})", t.video_id, self.start_ms);
@@ -225,7 +238,7 @@ impl State {
 }
 
 /// Progress reports of one playback. Clones share it: the player ticks it, the play path
-/// finishes it.
+/// ends it.
 #[derive(Clone)]
 pub struct PlayReport(Arc<Mutex<State>>);
 
@@ -278,10 +291,10 @@ impl PlayReport {
 
     /// Replay from 0 after the end (B4-FIX N4): the next tick makes a new `Reporter` (new
     /// sessionId, `start_position_ms` = 0), which sends `start` and the later events again.
-    /// The old `Reporter` is finished on its own thread, so the player does not wait on the
-    /// network; after the end it has no `start` open and sends nothing more.
+    /// The old `Reporter` is ended (`Reporter::end`, no wait on the network; `events::wait_sent`
+    /// waits for its events too); after the end it has no `start` open and sends nothing more.
     /// `seeks`: `Snapshot::seeks` after the replay seek (not a user seek).
-    /// Does nothing after `finish`. Same engine: no new license.
+    /// Does nothing after `end`. Same engine: no new license.
     pub fn replay(&self, seeks: u64) {
         let old = {
             let mut g = self.lock();
@@ -294,18 +307,13 @@ impl PlayReport {
         };
         eprintln!("[events] replay from 0: new session at the next tick");
         if let Some(r) = old {
-            let spawned = std::thread::Builder::new().name("events-finish".into()).spawn(move || {
-                r.finish();
-            });
-            if let Err(e) = spawned {
-                eprintln!("[events] replay: could not finish the old session ({e})");
-            }
+            r.end();
         }
     }
 
-    /// Playback has stopped: `engage` + `stop` when a `start` is open, then wait at most
-    /// `events::FINISH_WAIT` (3 s). Only the first call does anything.
-    pub fn finish(&self) {
+    /// Playback has stopped: queue `engage` + `stop` when a `start` is open; no wait
+    /// (`events::wait_sent` waits). Only the first call does anything.
+    pub fn end(&self) {
         let r = {
             let mut g = self.lock();
             if std::mem::replace(&mut g.finished, true) {
@@ -314,7 +322,7 @@ impl PlayReport {
             g.reporter.take()
         };
         if let Some(r) = r {
-            r.finish();
+            r.end();
         }
     }
 
@@ -439,7 +447,7 @@ mod tests {
     }
 
     #[test]
-    fn fake_sender_pause_seek_finish() {
+    fn fake_sender_pause_seek_end() {
         let r = PlayReport::new(Link::fake(), Title { video_id: 1, start_s: 60, ..Title::default() });
         let t = Instant::now();
         r.tick_at(snap(60.0), t);
@@ -448,10 +456,10 @@ mod tests {
         assert_eq!(wait_sent(&r, 3), ["start", "engage", "engage"]);
         assert!(r.wake_in().is_some(), "paused");
         let clone = r.clone();
-        r.finish();
-        assert_eq!(r.fake_sent(), ["start", "engage", "engage", "engage", "stop"]);
-        // Only the first finish counts; ticks after it send nothing.
-        clone.finish();
+        r.end();
+        assert_eq!(wait_sent(&r, 5), ["start", "engage", "engage", "engage", "stop"]);
+        // Only the first end counts; ticks after it send nothing.
+        clone.end();
         clone.tick_at(snap(80.0), t + Duration::from_secs(10));
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(r.fake_sent().len(), 5);
@@ -484,14 +492,31 @@ mod tests {
         // pause: engage; seek: engage; end: engage + stop.
         let all = ["start", "engage", "stop", "start", "engage", "engage", "engage", "engage", "stop"];
         assert_eq!(wait_sent(&r, all.len()), all);
-        r.finish();
+        r.end();
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(r.fake_sent(), all, "no second stop from either session");
-        // After finish, replay does nothing.
+        // After end, replay does nothing.
         r.replay(3);
         r.tick_at(snap(0.0), t + Duration::from_secs(10));
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(r.fake_sent(), all);
+    }
+
+    /// TD-NF-FINISH-WAIT: the old `Reporter` of a replay is ended without a thread of its own;
+    /// `events::wait_sent` waits for its events and for those of the new one.
+    #[test]
+    fn replay_then_wait_sent_sends_both_sessions() {
+        let _g = crate::events::WAIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let r = PlayReport::new(Link::fake(), Title::default());
+        let t = Instant::now();
+        r.tick_at(snap(0.0), t);
+        r.replay(0);
+        r.tick_at(snap(0.0), t + Duration::from_secs(1));
+        r.end();
+        assert!(crate::events::wait_sent());
+        let mut sent = r.fake_sent();
+        sent.sort();
+        assert_eq!(sent, ["engage", "engage", "start", "start", "stop", "stop"]);
     }
 
     /// Replay before the end tick reached the `Reporter`: the old session gets its one `stop`.
@@ -505,8 +530,8 @@ mod tests {
         let mut sent = wait_sent(&r, 4);
         sent.sort();
         assert_eq!(sent, ["engage", "start", "start", "stop"]);
-        r.finish();
-        let mut sent = r.fake_sent();
+        r.end();
+        let mut sent = wait_sent(&r, 6);
         sent.sort();
         assert_eq!(sent, ["engage", "engage", "start", "start", "stop", "stop"]);
     }
@@ -522,16 +547,16 @@ mod tests {
         *live.lock().unwrap() = Some(LiveIds { xid: "x".into(), events_href: "h".into() });
         r.tick_at(snap(1.0), t + TICK_EVERY);
         assert_eq!(wait_sent(&r, 1), ["start"]);
-        r.finish();
-        assert_eq!(r.fake_sent(), ["start", "engage", "stop"]);
+        r.end();
+        assert_eq!(wait_sent(&r, 3), ["start", "engage", "stop"]);
     }
 
     #[test]
-    fn finish_without_playback_sends_nothing() {
+    fn end_without_playback_sends_nothing() {
         // E123 or a cancelled start: no license, no tick.
         let r = PlayReport::new(Link::fake(), Title::default());
         let t0 = Instant::now();
-        r.finish();
+        r.end();
         assert!(t0.elapsed() < Duration::from_millis(100));
         assert!(r.fake_sent().is_empty());
     }
@@ -546,7 +571,7 @@ mod tests {
         for s in [snap(0.0), paused, ended] {
             r.tick(s);
         }
-        r.finish();
+        r.end();
         r.tick(snap(10.0));
         assert_eq!(rx.try_iter().collect::<Vec<_>>(), [snap(0.0), paused, ended]);
         assert!(r.wake_in().is_none());

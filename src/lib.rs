@@ -4,7 +4,14 @@
 pub mod audio;
 pub mod bench;
 pub mod browse;
+pub mod browse_details;
+pub mod browse_home;
+pub mod browse_nav;
+pub mod browse_profile;
+pub mod browse_relogin;
+pub mod browse_services;
 pub mod catalog;
+pub mod catalog_cache;
 pub mod catalog_gql;
 pub mod cdm;
 pub mod disney_auth;
@@ -30,13 +37,18 @@ pub mod playreport;
 pub mod poster;
 pub mod seek_index;
 pub mod service;
+pub mod settings;
 pub mod subs;
 pub mod subs_render;
+pub mod subs_twterms;
+pub mod svcconfig;
 pub mod testcontent;
 pub mod ui;
 pub mod userenv;
 pub mod video_out;
 pub mod youtube_bg;
+pub mod youtube_jsc;
+pub mod youtube_sabr;
 
 #[allow(non_camel_case_types, non_snake_case, non_upper_case_globals, dead_code, unnecessary_transmutes, clippy::all)]
 pub(crate) mod av_sys {

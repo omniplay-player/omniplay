@@ -4,6 +4,7 @@
 //! the file from the start of one fragment. Only byte positions and times are read here.
 
 use anyhow::{anyhow, bail, Result};
+use std::borrow::Cow;
 use std::io::Read;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -122,16 +123,29 @@ pub fn range_requests() -> usize {
     RANGE_REQUESTS.load(Ordering::Relaxed)
 }
 
-/// `url` without its query and fragment, for messages: stream URLs carry signature tokens
-/// in the query (G7-PLAY review F1).
-pub fn url_for_log(url: &str) -> &str {
+/// `url` without its query and fragment, as it is: for decisions on the path (file type).
+/// Messages use `url_for_log`, which also masks path segments.
+pub fn url_path(url: &str) -> &str {
     url.split(['?', '#']).next().unwrap_or(url)
 }
 
-/// `text` with every URL query cut (`?...` up to a space, quote or bracket becomes `?…`),
-/// for logs of errors that come from other libraries.
+/// `url` without its query and fragment, and with every path segment that holds `=` or `~`
+/// replaced by `…`, for messages: stream URLs carry signature tokens in the query (G7-PLAY
+/// review F1) or in the path (Disney+ CDN, DEF-DSN-MULTIMAP).
+pub fn url_for_log(url: &str) -> Cow<'_, str> {
+    let base = url_path(url);
+    if !base.contains(['=', '~']) {
+        return Cow::Borrowed(base);
+    }
+    Cow::Owned(base.split('/').map(|s| if s.contains(['=', '~']) { "…" } else { s }).collect::<Vec<_>>().join("/"))
+}
+
+/// `text` with every URL query cut (`?...` up to a space, quote or bracket becomes `?…`) and
+/// every path segment that holds `=` replaced by `/…`, for logs of errors that come from
+/// other libraries.
 pub fn redact_queries(text: &str) -> String {
-    regex::Regex::new(r#"\?[^\s"'()<>\[\]]+"#).unwrap().replace_all(text, "?…").into_owned()
+    let t = regex::Regex::new(r#"\?[^\s"'()<>\[\]]+"#).unwrap().replace_all(text, "?…");
+    regex::Regex::new(r#"/[^/?\s"'()<>\[\]]*=[^/?\s"'()<>\[\]]*"#).unwrap().replace_all(&t, "/…").into_owned()
 }
 
 /// A ureq error without the URL: the status code, or the transport error kind (and the
@@ -429,6 +443,34 @@ mod tests {
             redact_queries("license request failed: https://h/x?reqName=a&t=SECRET: reset (final URL https://h/l?n=1)"),
             "license request failed: https://h/x?… reset (final URL https://h/l?…)"
         );
+    }
+
+    /// DEF-DSN-MULTIMAP (triage case 12): signature in the path.
+    #[test]
+    fn url_for_log_masks_path_signature() {
+        assert_eq!(url_for_log("https://h/a=1~hmac=x/ps01/f.m3u8?x=1"), "https://h/…/ps01/f.m3u8");
+        assert_eq!(url_for_log("https://h/a~b/c=d/f.mp4"), "https://h/…/…/f.mp4");
+        assert!(matches!(url_for_log("https://h/p/f.mp4?t=1"), Cow::Borrowed("https://h/p/f.mp4")));
+        assert!(url_for_log("https://h/a=1~hmac=x/f.m3u8").ends_with(".m3u8"));
+    }
+
+    /// PR #211 review 2: the path for decisions is not masked.
+    #[test]
+    fn url_path_keeps_the_path() {
+        assert_eq!(url_path("https://h/a=1~b/video~main.m3u8?t=1#f"), "https://h/a=1~b/video~main.m3u8");
+        assert_eq!(url_path("https://h/v.mp4#x?y"), "https://h/v.mp4");
+        assert_eq!(url_path("https://h/v.mp4"), "https://h/v.mp4");
+    }
+
+    /// DEF-DSN-MULTIMAP (triage case 14).
+    #[test]
+    fn redact_queries_masks_path_signature() {
+        let r = redact_queries("GET https://h/a=1~hmac=x/f.mp4?y=2 failed");
+        assert!(!r.contains("hmac"), "{r}");
+        assert_eq!(r, "GET https://h/…/f.mp4?… failed");
+        assert_eq!(redact_queries("[video] path=cdm scheme=cenc"), "[video] path=cdm scheme=cenc");
+        let r = redact_queries("media playlist https://h/x/aid=1~did=2~psid=3~hmac=4/v.m3u8: bad");
+        assert!(!r.contains("hmac=") && !r.contains("psid=") && !r.contains("aid=") && !r.contains("did="), "{r}");
     }
 
     #[test]

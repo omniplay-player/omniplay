@@ -1,0 +1,126 @@
+{
+  "data": {
+    "page": {
+      "id": "fake-watchlist-page",
+      "visuals": {
+        "title": "Watchlist"
+      },
+      "containers": [
+        {
+          "type": "set",
+          "id": "set-watchlist",
+          "style": {
+            "name": "watchlist"
+          },
+          "visuals": {
+            "name": "Fake Watchlist"
+          },
+          "pagination": {
+            "hasMore": false,
+            "offset": 0,
+            "totalCount": 3
+          },
+          "items": [
+            {
+              "id": "00000000-0000-4000-8000-000000000011",
+              "type": "item",
+              "visuals": {
+                "title": "Fake Saved 1",
+                "metastringParts": {
+                  "releaseYearRange": {
+                    "startYear": 2020
+                  }
+                },
+                "artwork": {
+                  "standard": {
+                    "tile": {
+                      "1.78": {
+                        "imageId": "FAKEIMG11"
+                      }
+                    }
+                  }
+                }
+              },
+              "actions": [
+                {
+                  "type": "browse",
+                  "pageId": "entity-00000000-0000-4000-8000-000000000011"
+                },
+                {
+                  "type": "playback",
+                  "deeplinkId": "entity-00000000-0000-4000-8000-000000000011"
+                }
+              ]
+            },
+            {
+              "id": "00000000-0000-4000-8000-000000000012",
+              "type": "item",
+              "visuals": {
+                "title": "Fake Saved 2",
+                "metastringParts": {
+                  "releaseYearRange": {
+                    "startYear": 2020
+                  },
+                  "runtime": {
+                    "runtimeMs": 5400000
+                  }
+                },
+                "artwork": {
+                  "standard": {
+                    "tile": {
+                      "1.78": {
+                        "imageId": "FAKEIMG12"
+                      }
+                    }
+                  }
+                },
+                "durationMs": 5400000
+              },
+              "actions": [
+                {
+                  "type": "browse",
+                  "pageId": "entity-00000000-0000-4000-8000-000000000012"
+                },
+                {
+                  "type": "playback",
+                  "deeplinkId": "entity-00000000-0000-4000-8000-000000000012"
+                }
+              ]
+            },
+            {
+              "id": "00000000-0000-4000-8000-000000000022",
+              "type": "item",
+              "visuals": {
+                "title": "Fake Saved 3",
+                "metastringParts": {
+                  "releaseYearRange": {
+                    "startYear": 2020
+                  }
+                },
+                "artwork": {
+                  "standard": {
+                    "tile": {
+                      "1.78": {
+                        "imageId": "FAKEIMG22"
+                      }
+                    }
+                  }
+                }
+              },
+              "actions": [
+                {
+                  "type": "browse",
+                  "pageId": "entity-00000000-0000-4000-8000-000000000022"
+                },
+                {
+                  "type": "playback",
+                  "deeplinkId": "entity-00000000-0000-4000-8000-000000000022"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -26,8 +26,8 @@
 //!
 //! Login from the browser (`omniplay login disney --from-browser`, D1-LOGIN-BROWSER, REQ-DSN-032,
 //! lead decision 78): the user pastes the web SDK `refreshToken` value at a hidden prompt. The
-//! value is cleaned (`clean_refresh_token`: no spaces or paired `"` at the ends; empty or JSON is
-//! refused before any request), then `refreshToken` is sent once with the same request as
+//! value is cleaned (`clean_refresh_token`: no spaces or paired `"` or `'` at the ends; empty,
+//! JSON or a character outside the token set is refused before any request), then `refreshToken` is sent once with the same request as
 //! `Api::refresh`. Only an `Account` token is saved; a `Device` token or none means the browser was
 //! not logged in. The login data file changes only on success.
 //!
@@ -64,9 +64,14 @@ pub const USER_AGENT: &str =
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36";
 const BROWSER_VERSION: &str = "156.0.0.0";
 const ORIGIN: &str = "https://www.disneyplus.com";
-/// `X-Request-Yp-Id` (SDK config `commonHeaders`, value `{ypServiceId}`). The login page gives no
-/// `ypServiceId`, so the web SDK uses its public default (login page `_app` JS, module 7958).
-const YP_SERVICE_ID: &str = "624b805dafc5c73635b1a216";
+/// `X-Request-Yp-Id` (SDK config `commonHeaders`, value `{ypServiceId}`) of the login requests.
+/// The login page gives no `ypServiceId`, so the web SDK uses its public default (login page
+/// `_app` JS, module 7958).
+pub const YP_SERVICE_ID: &str = "624b805dafc5c73635b1a216";
+/// `X-Request-Yp-Id` of the requests after the login (account queries, catalog, playback,
+/// license, progress): the `ypServiceId` of the home page, where the web client plays from
+/// (triage DEF-DSN-MEDIA 3.2, lead decision 3 of issue #188).
+pub const YP_SERVICE_ID_HOME: &str = "6930997327b53ccd97512ce3";
 /// Environment variable of the diagnostic output (`debug_line`).
 pub const DEBUG_ENV: &str = "OMNIPLAY_DISNEY_DEBUG";
 /// Exit code after Ctrl-C at the hidden input.
@@ -82,6 +87,8 @@ pub const NO_ECHO_OFF_MSG: &str = "無法關閉終端機的回顯，已停止";
 /// `--from-browser` messages. None has an input character.
 pub const TOKEN_EMPTY_MSG: &str = "Disney+: 沒有輸入 refresh token，沒有送出。";
 pub const TOKEN_JSON_MSG: &str = "Disney+: 只貼 refreshToken 的值，不要貼整個 JSON。沒有送出。";
+/// A character a token does not have (TD-DSN-LOGIN-INPUT). No input character or position.
+pub const TOKEN_CHARS_MSG: &str = "Disney+: 輸入中有 refresh token 不會有的字元，沒有送出。只貼 refreshToken 的值，不要包含引號或空格。";
 pub const TOKEN_REFUSED_MSG: &str = "Disney+: 換新 token 失敗，登入資料沒有改變";
 pub const BROWSER_NOT_LOGGED_IN_MSG: &str = "瀏覽器還沒有登入（token 不是帳號的）。在網頁版登入後，再複製 1 次 refreshToken。登入資料沒有改變。";
 /// Login data file name in the Disney+ directory.
@@ -97,6 +104,11 @@ const Q_LOGIN: &str = "mutation login($input: LoginInput!) { login(login: $input
 const Q_REQUEST_OTP: &str = "mutation requestOtp($input: RequestOtpInput!) { requestOtp(requestOtp: $input) { accepted } }";
 const Q_AUTH_OTP: &str = "mutation authenticateWithOtp($input: AuthenticateWithOtpInput!) { authenticateWithOtp(authenticateWithOtp: $input) { actionGrant securityAction } }";
 const Q_LOGIN_GRANT: &str = "mutation loginWithActionGrant($input: LoginWithActionGrantInput!) { loginWithActionGrant(login: $input) { actionGrant } }";
+/// `switchProfile` (research 8.2, D1-PROFILE). [不確定] the web client's query text and input
+/// type name (research T1, T12): the operation and variable names are those of research 8.2.
+pub const Q_SWITCH_PROFILE: &str = "mutation switchProfile($input: SwitchProfileInput!) { switchProfile(switchProfile: $input) { account { activeProfile { id } } } }";
+/// Service error code of a wrong profile PIN (research 8.2).
+pub const PIN_INVALID: &str = "account.profile.pin.invalid";
 
 /// A value that must not reach output: `Debug` and `Display` print `<redacted>`.
 #[derive(Clone, PartialEq, Eq)]
@@ -148,6 +160,8 @@ pub enum DisneyError {
     Cancelled,
     /// `--from-browser`: the refreshed token is not an `Account` token (`Device` or none).
     BrowserNotLoggedIn,
+    /// `switchProfile`: the profile PIN was wrong (`PIN_INVALID`). Nothing was switched.
+    WrongPin,
 }
 
 impl fmt::Display for DisneyError {
@@ -164,6 +178,7 @@ impl fmt::Display for DisneyError {
             DisneyError::InputRejected => f.write_str(INPUT_REJECTED_MSG),
             DisneyError::Cancelled => f.write_str("已取消，沒有送出。"),
             DisneyError::BrowserNotLoggedIn => f.write_str(BROWSER_NOT_LOGGED_IN_MSG),
+            DisneyError::WrongPin => f.write_str("Disney+: wrong profile PIN"),
         }
     }
 }
@@ -299,20 +314,23 @@ pub struct Endpoints {
     pub query: Endpoint,
 }
 
+/// Endpoint `name` of `service` in the SDK configuration: `href` (https only) and `headers`.
+pub fn endpoint(cfg: &Value, service: &str, name: &str) -> Result<Endpoint> {
+    let e = cfg.pointer(&format!("/services/{service}/client/endpoints/{name}"));
+    let h = e.and_then(|e| e.get("href")).and_then(Value::as_str).ok_or_else(|| anyhow!("Disney+ SDK config: no {name} endpoint"))?;
+    if !h.starts_with("https://") {
+        bail!("Disney+ SDK config: {name} endpoint is not https");
+    }
+    let headers = e
+        .and_then(|e| e.get("headers"))
+        .and_then(Value::as_object)
+        .map(|m| m.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect())
+        .unwrap_or_default();
+    Ok(Endpoint { href: h.to_string(), headers })
+}
+
 pub fn parse_endpoints(cfg: &Value) -> Result<Endpoints> {
-    let href = |name: &str| -> Result<Endpoint> {
-        let e = cfg.pointer(&format!("/services/orchestration/client/endpoints/{name}"));
-        let h = e.and_then(|e| e.get("href")).and_then(Value::as_str).ok_or_else(|| anyhow!("Disney+ SDK config: no {name} endpoint"))?;
-        if !h.starts_with("https://") {
-            bail!("Disney+ SDK config: {name} endpoint is not https");
-        }
-        let headers = e
-            .and_then(|e| e.get("headers"))
-            .and_then(Value::as_object)
-            .map(|m| m.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect())
-            .unwrap_or_default();
-        Ok(Endpoint { href: h.to_string(), headers })
-    };
+    let href = |name: &str| endpoint(cfg, "orchestration", name);
     Ok(Endpoints {
         register: href("registerDevice")?,
         exchange: href("exchangeDeviceGrantForAccessToken")?,
@@ -430,39 +448,6 @@ impl<'a> Api<'a> {
         Api { http, web, ep, now, debug: None }.debug_from_env()
     }
 
-    /// Headers of one API request: the web client headers, a new `X-Request-ID`, the
-    /// `X-Request-Yp-Id`, then the endpoint headers of the SDK configuration. An endpoint header
-    /// replaces a header of the same name; one with an unknown placeholder is left out.
-    fn headers(&self, ep: &Endpoint, bearer: &Secret) -> Vec<(String, String)> {
-        let mut h: Vec<(String, String)> = [
-            ("Accept", "application/json".to_string()),
-            ("Content-Type", "application/json".to_string()),
-            ("Authorization", format!("Bearer {}", bearer.expose())),
-            ("User-Agent", USER_AGENT.to_string()),
-            ("Origin", ORIGIN.to_string()),
-            ("Referer", format!("{ORIGIN}/")),
-            ("X-BAMSDK-Platform-Id", DEVICE_FAMILY.to_string()),
-            ("X-BAMSDK-Platform", PLATFORM.to_string()),
-            ("X-BAMSDK-Client-ID", self.web.client_id.clone()),
-            ("X-BAMSDK-Version", SDK_VERSION.to_string()),
-            ("X-Application-Version", self.web.app_version.clone()),
-            ("X-DSS-Edge-Accept", "vnd.dss.edge+json; version=2".to_string()),
-            ("X-Request-ID", crate::disney_play::new_uuid()),
-            ("X-Request-Yp-Id", YP_SERVICE_ID.to_string()),
-        ]
-        .into_iter()
-        .map(|(k, v)| (k.to_string(), v))
-        .collect();
-        for (k, v) in &ep.headers {
-            let v = v.replace("{apiKey}", bearer.expose()).replace("{accessToken}", bearer.expose()).replace("{platformId}", DEVICE_FAMILY);
-            if v.contains('{') {
-                continue;
-            }
-            h.retain(|(n, _)| !n.eq_ignore_ascii_case(k));
-            h.push((k.clone(), v));
-        }
-        h
-    }
 
     /// Print diagnostic lines to stderr when `OMNIPLAY_DISNEY_DEBUG=1`.
     fn debug_from_env(self) -> Self {
@@ -479,31 +464,53 @@ impl<'a> Api<'a> {
         self
     }
 
-    /// POST one GraphQL operation. Returns the whole response (`data`, `extensions`).
+    /// POST one GraphQL operation of the login (`YP_SERVICE_ID`). Returns the whole response
+    /// (`data`, `extensions`).
     pub fn gql(&self, ep: &Endpoint, bearer: &Secret, op: &str, query: &str, variables: Value) -> Result<Value> {
+        self.gql_yp(ep, bearer, op, query, variables, YP_SERVICE_ID)
+    }
+
+    /// `gql` with the `X-Request-Yp-Id` value `yp`.
+    fn gql_yp(&self, ep: &Endpoint, bearer: &Secret, op: &str, query: &str, variables: Value, yp: &str) -> Result<Value> {
+        let (status, v) = self.send_raw(&self.gql_req(ep, bearer, op, query, variables, yp), bearer, op)?;
+        gql_answer(op, status, v)
+    }
+
+    /// `gql_yp` for the requests after the login (refresh, account queries): `send_limited`.
+    fn gql_limited(&self, ep: &Endpoint, bearer: &Secret, op: &str, query: &str, variables: Value, yp: &str) -> Result<Value> {
+        self.send_limited(&self.gql_req(ep, bearer, op, query, variables, yp), bearer, op)
+    }
+
+    /// One GraphQL POST of `op` to `ep`.
+    fn gql_req(&self, ep: &Endpoint, bearer: &Secret, op: &str, query: &str, variables: Value, yp: &str) -> Req {
         let body = json!({"query": query, "operationName": op, "variables": variables}).to_string();
-        let req = Req { method: "POST", url: format!("{}?operationName={op}", ep.href), headers: self.headers(ep, bearer), body: Some(body) };
-        let (resp, request_id) = self.http.send_traced(&req)?;
+        Req { method: "POST", url: format!("{}?operationName={op}", ep.href), headers: self.gql_headers(ep, bearer, yp), body: Some(body) }
+    }
+
+    /// The headers of a GraphQL POST to `ep` (a new `X-Request-ID` each call).
+    fn gql_headers(&self, ep: &Endpoint, bearer: &Secret, yp: &str) -> Vec<(String, String)> {
+        request_headers(Some(&self.web), bearer.expose(), "application/json", Some("application/json"), yp, &ep.headers)
+    }
+
+    /// Send one GraphQL POST of a request after the login (refresh, account queries,
+    /// `switchProfile`); returns the whole response. HTTP 429 is `DisneyError::Http { status:
+    /// 429 }` whatever the body (rate limit, not a login error or a bot check; TD-DSN-PLAY-NITS,
+    /// lead decision 1). Else as `gql_answer`.
+    fn send_limited(&self, req: &Req, bearer: &Secret, op: &str) -> Result<Value> {
+        match self.send_raw(req, bearer, op)? {
+            (429, _) => Err(DisneyError::Http { op: op.into(), status: 429 }.into()),
+            (status, v) => gql_answer(op, status, v),
+        }
+    }
+
+    /// Send one GraphQL POST: the HTTP status and the body as JSON (None: not JSON).
+    fn send_raw(&self, req: &Req, bearer: &Secret, op: &str) -> Result<(u16, Option<Value>)> {
+        let (resp, request_id) = self.http.send_traced(req)?;
         let v: Option<Value> = serde_json::from_str(&resp.body).ok();
         if let Some(out) = &self.debug {
             out(&debug_line(op, resp.status, v.as_ref(), bearer, request_id));
         }
-        let code = v
-            .as_ref()
-            .and_then(|v| v.pointer("/errors/0"))
-            .map(|e| e.pointer("/extensions/code").and_then(Value::as_str).unwrap_or("unknown").to_string());
-        if let Some(code) = code {
-            if is_human_check(&code) {
-                return Err(DisneyError::NeedsWebLogin.into());
-            }
-            return Err(DisneyError::Service { op: op.into(), code }.into());
-        }
-        match (resp.status, v) {
-            (200, Some(v)) => Ok(v),
-            // A non-JSON block page (403, 429) is a bot check in front of the API.
-            (403 | 429, None) => Err(DisneyError::NeedsWebLogin.into()),
-            (status, _) => Err(DisneyError::Http { op: op.into(), status }.into()),
-        }
+        Ok((resp.status, v))
     }
 
     fn api_key(&self) -> &Secret {
@@ -612,13 +619,15 @@ impl<'a> Api<'a> {
     }
 
     /// `refreshToken` with the API key. A refusal (`refresh_error`) is `LoginExpired`; a 5xx
-    /// status, another GraphQL error or a network failure is `Unavailable`.
+    /// or 429 status, another GraphQL error or a network failure is `Unavailable`.
     pub fn refresh(&self, refresh: &Secret) -> Result<Tokens> {
-        let v = self.refresh_response(refresh).map_err(refresh_error)?;
+        let vars = json!({"input": {"refreshToken": refresh.expose()}});
+        let v = self.gql_limited(&self.ep.refresh, self.api_key(), "refreshToken", Q_REFRESH, vars, YP_SERVICE_ID).map_err(refresh_error)?;
         self.account_tokens(&v, "refreshToken").map_err(|_| DisneyError::LoginExpired.into())
     }
 
-    /// The `refreshToken` request of `refresh`: endpoint, API key, headers and variables.
+    /// The `refreshToken` request of `refresh_from_browser` (a login): endpoint, API key,
+    /// headers and variables.
     fn refresh_response(&self, refresh: &Secret) -> Result<Value> {
         self.gql(&self.ep.refresh, self.api_key(), "refreshToken", Q_REFRESH, json!({"input": {"refreshToken": refresh.expose()}}))
     }
@@ -634,10 +643,82 @@ impl<'a> Api<'a> {
         self.account_tokens(&v, "refreshToken").context(TOKEN_REFUSED_MSG)
     }
 
-    /// Account query on the GraphQL endpoint.
+    /// Account query on the GraphQL endpoint, after the login (`YP_SERVICE_ID_HOME`). HTTP 429
+    /// is `Http { status: 429 }` (`gql_limited`).
     pub fn query(&self, access: &Secret, op: &str, query: &str, variables: Value) -> Result<Value> {
-        self.gql(&self.ep.query, access, op, query, variables)
+        self.gql_limited(&self.ep.query, access, op, query, variables, YP_SERVICE_ID_HOME)
     }
+}
+
+/// A GraphQL answer: a GraphQL error is `Service` (a human check: `NeedsWebLogin`); else 200
+/// with JSON is the answer, a non-JSON 403 or 429 is a bot check, any other status `Http`.
+fn gql_answer(op: &str, status: u16, v: Option<Value>) -> Result<Value> {
+    let code = v
+        .as_ref()
+        .and_then(|v| v.pointer("/errors/0"))
+        .map(|e| e.pointer("/extensions/code").and_then(Value::as_str).unwrap_or("unknown").to_string());
+    if let Some(code) = code {
+        if is_human_check(&code) {
+            return Err(DisneyError::NeedsWebLogin.into());
+        }
+        return Err(DisneyError::Service { op: op.into(), code }.into());
+    }
+    match (status, v) {
+        (200, Some(v)) => Ok(v),
+        // A non-JSON block page (403, 429) is a bot check in front of the API.
+        (403 | 429, None) => Err(DisneyError::NeedsWebLogin.into()),
+        (status, _) => Err(DisneyError::Http { op: op.into(), status }.into()),
+    }
+}
+
+/// Headers of one request of the web client (Chrome on Linux), the one set for the login, the
+/// catalog and the playback requests: the SDK `commonHeaders` (`X-BAMSDK-*`,
+/// `X-Application-Version`, `X-DSS-Edge-Accept`, `X-Request-Yp-Id` = `yp`), a new `X-Request-ID`
+/// (UUID v4), then the endpoint headers of the SDK configuration. An endpoint header replaces a
+/// header of the same name; `{apiKey}` and `{accessToken}` become `bearer`, `{platformId}` the
+/// device family, and one with another placeholder is left out. `client`: the client id and the
+/// app version (None: not known, those 2 headers are left out). `bearer` goes only into
+/// `Authorization` and the placeholders.
+pub fn request_headers(client: Option<&WebClient>, bearer: &str, accept: &str, content_type: Option<&str>, yp: &str, endpoint: &[(String, String)]) -> Vec<(String, String)> {
+    let mut h: Vec<(String, String)> = vec![("Accept".into(), accept.into())];
+    if let Some(c) = content_type {
+        h.push(("Content-Type".into(), c.into()));
+    }
+    h.extend(
+        [
+            ("Authorization", format!("Bearer {bearer}")),
+            ("User-Agent", USER_AGENT.to_string()),
+            ("Origin", ORIGIN.to_string()),
+            ("Referer", format!("{ORIGIN}/")),
+            ("X-BAMSDK-Platform-Id", DEVICE_FAMILY.to_string()),
+            ("X-BAMSDK-Platform", PLATFORM.to_string()),
+        ]
+        .map(|(k, v)| (k.to_string(), v)),
+    );
+    if let Some(c) = client {
+        h.push(("X-BAMSDK-Client-ID".into(), c.client_id.clone()));
+    }
+    h.push(("X-BAMSDK-Version".into(), SDK_VERSION.into()));
+    if let Some(c) = client {
+        h.push(("X-Application-Version".into(), c.app_version.clone()));
+    }
+    h.extend(
+        [
+            ("X-DSS-Edge-Accept", "vnd.dss.edge+json; version=2".to_string()),
+            ("X-Request-ID", crate::disney_play::new_uuid()),
+            ("X-Request-Yp-Id", yp.to_string()),
+        ]
+        .map(|(k, v)| (k.to_string(), v)),
+    );
+    for (k, v) in endpoint {
+        let v = v.replace("{apiKey}", bearer).replace("{accessToken}", bearer).replace("{platformId}", DEVICE_FAMILY);
+        if v.contains('{') {
+            continue;
+        }
+        h.retain(|(n, _)| !n.eq_ignore_ascii_case(k));
+        h.push((k.clone(), v));
+    }
+    h
 }
 
 fn get(http: &dyn Http, url: &str, what: &str) -> Result<String> {
@@ -663,23 +744,7 @@ fn get(http: &dyn Http, url: &str, what: &str) -> Result<String> {
 /// password, token, grant, API key or session value.
 pub fn debug_line(op: &str, status: u16, v: Option<&Value>, sent: &Secret, request_id: Option<bool>) -> String {
     let yes_no = |b: bool| if b { "yes" } else { "no" };
-    let names = |x: Option<&Value>| match x.and_then(Value::as_object) {
-        Some(m) if !m.is_empty() => m.keys().map(String::as_str).collect::<Vec<_>>().join(","),
-        _ => "-".into(),
-    };
-    // A service word only: letters, digits and `. - _`; anything else is not printed.
-    let word = |x: Option<&Value>| match x.and_then(Value::as_str) {
-        Some(s) if !s.is_empty() && s.len() <= 80 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b)) => s.to_string(),
-        Some(_) => "?".into(),
-        None => "-".into(),
-    };
-    let err = v.and_then(|v| v.pointer("/errors/0"));
-    let mut line = format!(
-        "[disney debug] op={op} status={status} error={} error_fields={} error_ext_fields={}",
-        word(err.and_then(|e| e.pointer("/extensions/code"))),
-        names(err),
-        names(err.and_then(|e| e.get("extensions"))),
-    );
+    let mut line = debug_error_line(op, status, v);
     match v.and_then(|v| v.pointer("/extensions/sdk/token")) {
         Some(t) => {
             let same = t.get("accessToken").and_then(Value::as_str) == Some(sent.expose());
@@ -700,6 +765,36 @@ pub fn debug_line(op: &str, status: u16, v: Option<&Value>, sent: &Secret, reque
     line
 }
 
+/// A service word only: letters, digits and `. - _`; anything else is not printed.
+fn word(x: Option<&Value>) -> String {
+    match x.and_then(Value::as_str) {
+        Some(s) if !s.is_empty() && s.len() <= 80 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b)) => s.to_string(),
+        Some(_) => "?".into(),
+        None => "-".into(),
+    }
+}
+
+/// The field names of an object, comma separated; `-` for none.
+fn names(x: Option<&Value>) -> String {
+    match x.and_then(Value::as_object) {
+        Some(m) if !m.is_empty() => m.keys().map(String::as_str).collect::<Vec<_>>().join(","),
+        _ => "-".into(),
+    }
+}
+
+/// The first part of `debug_line`, also the diagnostic line of a playback request
+/// (`disney_play`): the operation, the HTTP status, the service error code and the field names
+/// of `errors[0]` and `errors[0].extensions`. No value other than the error code.
+pub fn debug_error_line(op: &str, status: u16, v: Option<&Value>) -> String {
+    let err = v.and_then(|v| v.pointer("/errors/0"));
+    format!(
+        "[disney debug] op={op} status={status} error={} error_fields={} error_ext_fields={}",
+        word(err.and_then(|e| e.pointer("/extensions/code"))),
+        names(err),
+        names(err.and_then(|e| e.get("extensions"))),
+    )
+}
+
 /// Replace a `Service` error with `code` by `to`.
 fn map_code(e: anyhow::Error, code: &str, to: DisneyError) -> anyhow::Error {
     match e.downcast_ref::<DisneyError>() {
@@ -708,12 +803,14 @@ fn map_code(e: anyhow::Error, code: &str, to: DisneyError) -> anyhow::Error {
     }
 }
 
-/// The error of a failed refresh. Login expired: an HTTP 4xx status, or a GraphQL error whose
-/// code is an authentication error (`is_auth_code`). A bot check stays `NeedsWebLogin`.
-/// Everything else (5xx, another GraphQL error, a network failure) is `Unavailable`, and the
-/// cause goes to stderr (status or code only).
+/// The error of a failed refresh. Login expired: an HTTP 4xx status other than 429, or a
+/// GraphQL error whose code is an authentication error (`is_auth_code`). A bot check stays
+/// `NeedsWebLogin`. Everything else (429, 5xx, another GraphQL error, a network failure) is
+/// `Unavailable`: the login data stays as it is, and the cause goes to stderr (status or code
+/// only). 429 is a rate limit (TD-DSN-PLAY-NITS, PR #155 review nit 3).
 fn refresh_error(e: anyhow::Error) -> anyhow::Error {
     let out = match e.downcast_ref::<DisneyError>() {
+        Some(DisneyError::Http { status: 429, .. }) => DisneyError::Unavailable,
         Some(DisneyError::Http { status: 400..=499, .. }) => DisneyError::LoginExpired,
         Some(DisneyError::Service { code, .. }) if is_auth_code(code) => DisneyError::LoginExpired,
         Some(DisneyError::NeedsWebLogin) => DisneyError::NeedsWebLogin,
@@ -787,6 +884,92 @@ impl<'a> Session<'a> {
             r => r,
         }
     }
+}
+
+impl Session<'_> {
+    /// `switchProfile` to `profile_id` (research 8.2, D1-PROFILE). With `pin`, the request has
+    /// `entryPin`. The PIN is copied only into the request body (`switch_body`), and `pin` is
+    /// dropped (zeroed) there; the body is zeroed when the request is dropped (`SecretReq`), after
+    /// the last send. A refused access token is refreshed once and the same body sent again.
+    /// On success the new profile's tokens (`extensions.sdk.token`) replace the login data file,
+    /// so later catalog, playback and license requests use them. A wrong PIN is
+    /// `DisneyError::WrongPin`; then, and on any other error, the login data file is unchanged.
+    pub fn switch_profile(&mut self, profile_id: &str, pin: Option<crate::service::Secret>) -> Result<()> {
+        const OP: &str = "switchProfile";
+        let access = self.access_token()?;
+        let ep = &self.api.ep.query;
+        let mut req = SecretReq(Req {
+            method: "POST",
+            url: format!("{}?operationName={OP}", ep.href),
+            headers: self.api.gql_headers(ep, &access, YP_SERVICE_ID_HOME),
+            body: Some(switch_body(profile_id, pin)),
+        });
+        let mut r = self.api.send_limited(&req.0, &access, OP);
+        if matches!(&r, Err(e) if is_auth_failure(e)) {
+            self.renew()?;
+            req.0.headers = self.api.gql_headers(&self.api.ep.query, &self.tokens.access, YP_SERVICE_ID_HOME);
+            r = self.api.send_limited(&req.0, &self.tokens.access, OP);
+        }
+        drop(req);
+        let v = r.map_err(|e| map_code(e, PIN_INVALID, DisneyError::WrongPin))?;
+        let t = self.api.account_tokens(&v, OP)?;
+        save_tokens(&self.path, &t)?;
+        self.tokens = t;
+        Ok(())
+    }
+}
+
+/// A request whose body has a secret (a profile PIN): the body bytes are zeroed on drop.
+struct SecretReq(Req);
+
+impl Drop for SecretReq {
+    fn drop(&mut self) {
+        if let Some(b) = self.0.body.take() {
+            drop(crate::service::Secret::new(b));
+        }
+    }
+}
+
+/// The `switchProfile` request body. It is built in a `String` with its final capacity, so no
+/// reallocation leaves a copy of the PIN in freed memory (escaping writes at most 6 bytes per
+/// input byte). `pin` is dropped (zeroed) at the end. No `format!`, no `serde_json` value.
+fn switch_body(profile_id: &str, pin: Option<crate::service::Secret>) -> String {
+    let pin_len = pin.as_ref().map_or(0, |p| p.len());
+    let mut b = String::with_capacity(switch_body_capacity(profile_id.len(), pin_len));
+    b.push_str("{\"query\":");
+    push_json_str(&mut b, Q_SWITCH_PROFILE);
+    b.push_str(",\"operationName\":\"switchProfile\",\"variables\":{\"input\":{\"profileId\":");
+    push_json_str(&mut b, profile_id);
+    if let Some(p) = &pin {
+        b.push_str(",\"entryPin\":");
+        push_json_str(&mut b, p.expose());
+    }
+    b.push_str("}}}");
+    b
+}
+
+/// Bytes `switch_body` can need: 6 per escaped byte, and the fixed text (under 128 bytes).
+fn switch_body_capacity(id_len: usize, pin_len: usize) -> usize {
+    6 * (Q_SWITCH_PROFILE.len() + id_len + pin_len) + 128
+}
+
+/// `s` as a JSON string (with the quotes), appended to `out`.
+fn push_json_str(out: &mut String, s: &str) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if (c as u32) < 0x20 => {
+                out.push_str("\\u00");
+                out.push(HEX[(c as usize) >> 4] as char);
+                out.push(HEX[(c as usize) & 15] as char);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
 }
 
 // ---------------------------------------------------------------- login (REQ-DSN-030)
@@ -989,13 +1172,17 @@ pub fn login_api(api: &Api, p: &mut dyn Prompt, email: &str, path: &Path) -> Res
     Ok(())
 }
 
-/// `--from-browser` input: spaces and one pair of `"` at the ends removed (a value copied from
-/// the Application tab can have quotes). Empty or starting with `{` (the whole JSON): refused,
-/// nothing is sent (triage 8.5).
+/// `--from-browser` input: spaces and one pair of `"` or `'` at the ends removed (a value copied
+/// from the Application tab or the Console can have quotes). Empty or starting with `{` (the whole
+/// JSON): refused, nothing is sent (triage 8.5). Any other character outside `token_char` is
+/// refused before a request too (TD-DSN-LOGIN-INPUT); the message names no character.
 pub fn clean_refresh_token(input: &Secret) -> Result<Secret> {
     let mut t = input.expose().trim();
-    if t.len() >= 2 && t.starts_with('"') && t.ends_with('"') {
-        t = t[1..t.len() - 1].trim();
+    for q in ['"', '\''] {
+        if t.len() >= 2 && t.starts_with(q) && t.ends_with(q) {
+            t = t[1..t.len() - 1].trim();
+            break;
+        }
     }
     if t.is_empty() {
         bail!(TOKEN_EMPTY_MSG);
@@ -1003,7 +1190,17 @@ pub fn clean_refresh_token(input: &Secret) -> Result<Secret> {
     if t.starts_with('{') {
         bail!(TOKEN_JSON_MSG);
     }
+    if !t.chars().all(token_char) {
+        bail!(TOKEN_CHARS_MSG);
+    }
     Ok(Secret::new(t))
+}
+
+/// A character a web SDK refresh token can have. Assumed set (lead decision, TD-DSN-LOGIN-INPUT):
+/// the token is JWT-like, base64url parts joined by `.`; `+`, `/`, `=` (standard base64) and `~`
+/// are allowed as a margin.
+fn token_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+' | '/' | '=' | '~')
 }
 
 /// The `--from-browser` flow with a given transport, prompt, file and clock: hidden input,
@@ -1722,6 +1919,10 @@ mod tests {
         let answers = [
             (503, json!({})),
             (500, json!({"errors": [{"message": "x", "extensions": {"code": "internal-server-error"}}]})),
+            // TD-DSN-PLAY-NITS: 429 is a rate limit, whatever the body.
+            (429, json!({})),
+            (429, Value::String("<html>".into())),
+            (429, json!({"errors": [{"message": "x", "extensions": {"code": "token.rate-limited"}}]})),
         ];
         for (status, body) in answers {
             let http = Fake::new(vec![("refreshToken", status, body)]);
@@ -1739,6 +1940,28 @@ mod tests {
         assert!(is_login_expired(&Session::open(api(&http), &path).unwrap().access_token().unwrap_err()));
         let http = Fake::new(vec![("refreshToken", 200, json!({"errors": [{"extensions": {"code": "unauthorized-client"}}]}))]);
         assert!(is_login_expired(&Session::open(api(&http), &path).unwrap().access_token().unwrap_err()));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// TD-DSN-PLAY-NITS: `switchProfile` answered 429 is "service unavailable" (`Http 429`, not
+    /// `NeedsWebLogin` or login expired), whatever the body; the login data file is unchanged.
+    #[test]
+    fn switch_profile_429_keeps_the_login() {
+        let (dir, path) = session_file(ACCESS, REFRESH, NOW + 3600);
+        let before = (std::fs::read(&path).unwrap(), std::fs::metadata(&path).unwrap().modified().unwrap());
+        let bodies = ["", "{}", "<html>Too Many Requests</html>", r#"{"errors":[{"message":"x","extensions":{"code":"token.rate-limited"}}]}"#];
+        for body in bodies {
+            let http = Fake::new(vec![]);
+            http.script.borrow_mut().push_back(("switchProfile", 429, body.to_string()));
+            let mut s = Session::open(api(&http), &path).unwrap();
+            let e = s.switch_profile("FAKEPRF-1", None).unwrap_err();
+            assert_eq!(e.downcast_ref::<DisneyError>(), Some(&DisneyError::Http { op: "switchProfile".into(), status: 429 }), "{body}");
+            assert!(!is_login_expired(&e), "{body}");
+            assert_eq!(http.ops(), ["switchProfile"], "{body}");
+            assert_eq!(s.tokens.access.expose(), ACCESS);
+        }
+        let after = (std::fs::read(&path).unwrap(), std::fs::metadata(&path).unwrap().modified().unwrap());
+        assert!(before == after, "login data file changed");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1892,8 +2115,51 @@ mod tests {
             let body: Value = serde_json::from_str(&http.seen.borrow()[2].body).unwrap();
             assert_eq!(body.pointer("/variables/input/refreshToken").and_then(Value::as_str), Some(BROWSER_REFRESH));
         }
-        // A quote at one end only is not a pair: kept.
-        assert_eq!(clean_refresh_token(&Secret::new("\"ab")).unwrap().expose(), "\"ab");
+        // A quote at one end only is not a pair: kept, then refused as a character.
+        for input in ["\"ab", "'ab", "ab'"] {
+            assert_eq!(format!("{:#}", clean_refresh_token(&Secret::new(input)).unwrap_err()), TOKEN_CHARS_MSG);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// TD-DSN-LOGIN-INPUT: paired `'` is removed like `"`; empty after it, or a character a
+    /// token does not have, is refused with no request. The message has no input character.
+    #[test]
+    fn clean_refresh_token_quotes_and_chars() {
+        let dir = tmp();
+        let path = dir.join("disney").join(LOGIN_FILE);
+        for (input, msg) in [
+            ("''", TOKEN_EMPTY_MSG),
+            ("' '", TOKEN_EMPTY_MSG),
+            ("\"''\"", TOKEN_CHARS_MSG),
+            ("'abc def'", TOKEN_CHARS_MSG),
+            ("abc\"def", TOKEN_CHARS_MSG),
+            ("{x}", TOKEN_JSON_MSG),
+            ("x{y}", TOKEN_CHARS_MSG),
+            ("abc\tdef", TOKEN_CHARS_MSG),
+            ("abc測試def", TOKEN_CHARS_MSG),
+            ("abc\u{1b}[Adef", TOKEN_CHARS_MSG),
+        ] {
+            let (r, http, _) = from_browser(input, vec![], &path);
+            let shown = format!("{:#}", r.unwrap_err());
+            assert_eq!(shown, msg, "{input:?}");
+            assert!(http.seen.borrow().is_empty(), "a request was sent for {input:?}");
+            assert!(!path.exists());
+            for c in ['\'', '"', '{', '}', '\t', '測', '試', '\u{1b}'] {
+                assert!(!shown.contains(c), "message has {c:?}");
+            }
+            for w in ["abc", "def"] {
+                assert!(!shown.contains(w), "message has {w:?}");
+            }
+        }
+        for input in ["'abc.DEF_1-2'", "\"abc.DEF_1-2\"", " 'abc.DEF_1-2' \n", "abc.DEF_1-2"] {
+            let (r, http, _) = from_browser(input, vec![("refreshToken", 200, refresh_ok(ACCESS, REFRESH, Some("Account")))], &path);
+            r.unwrap();
+            let body: Value = serde_json::from_str(&http.seen.borrow()[2].body).unwrap();
+            assert_eq!(body.pointer("/variables/input/refreshToken").and_then(Value::as_str), Some("abc.DEF_1-2"));
+            std::fs::remove_file(&path).unwrap();
+        }
+        assert_eq!(clean_refresh_token(&Secret::new("aZ09._-+/=~")).unwrap().expose(), "aZ09._-+/=~");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1926,6 +2192,26 @@ mod tests {
         assert!(!is_cancelled(&anyhow!(DisneyError::InputRejected)));
     }
 
+    /// D1-PROFILE: the `switchProfile` body is valid JSON, has `entryPin` only with a PIN, and
+    /// fits the capacity it was made with (no reallocation), also when every byte is escaped.
+    #[test]
+    fn switch_body_fields_and_capacity() {
+        let pin = |s: &str| Some(crate::service::Secret::new(s.to_string()));
+        let v: Value = serde_json::from_str(&switch_body("P-1", pin("0042"))).unwrap();
+        assert_eq!(v["operationName"], "switchProfile");
+        assert_eq!(v["query"], Q_SWITCH_PROFILE);
+        assert_eq!(v["variables"], json!({"input": {"profileId": "P-1", "entryPin": "0042"}}));
+        let v: Value = serde_json::from_str(&switch_body("P-1", None)).unwrap();
+        assert_eq!(v["variables"], json!({"input": {"profileId": "P-1"}}));
+        let worst = "\u{1}".repeat(40);
+        for (id, p) in [("P-1", "0042"), (worst.as_str(), worst.as_str()), ("\"\\", "\"\\")] {
+            let b = switch_body(id, pin(p));
+            assert!(b.len() <= switch_body_capacity(id.len(), p.len()), "{}", b.len());
+            let v: Value = serde_json::from_str(&b).unwrap();
+            assert_eq!(v["variables"]["input"], json!({"profileId": id, "entryPin": p}));
+        }
+    }
+
     #[test]
     fn secret_hidden_in_debug() {
         let t = Tokens { access: Secret::new(ACCESS), refresh: Secret::new(REFRESH), expires_at: 1 };
@@ -1954,7 +2240,7 @@ mod tests {
         let http = NetHttp::new();
         let api = Api::connect(&http).unwrap();
         let body = json!({"query": Q_REGISTER, "operationName": "registerDevice", "variables": Api::device_input()}).to_string();
-        let req = Req { method: "POST", url: format!("{}?operationName=registerDevice", api.ep.register.href), headers: api.headers(&api.ep.register, api.api_key()), body: Some(body) };
+        let req = Req { method: "POST", url: format!("{}?operationName=registerDevice", api.ep.register.href), headers: request_headers(Some(&api.web), api.api_key().expose(), "application/json", Some("application/json"), YP_SERVICE_ID, &api.ep.register.headers), body: Some(body) };
         let r = http.send(&req).unwrap();
         eprintln!("registerDevice: HTTP {}", r.status);
         let v: Value = serde_json::from_str(&r.body).unwrap_or(Value::Null);

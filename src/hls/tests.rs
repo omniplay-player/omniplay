@@ -292,3 +292,117 @@ fn audio_only_encrypted_in_the_language() {
     let (a, _) = audio_mix_choice("ko");
     assert_eq!(a[0], pair("ko", "a-ko-enc.m3u8"));
 }
+
+/// DEF-DSN-MULTIMAP case 1: init segments A, B, A between `EXT-X-DISCONTINUITY` tags: the
+/// repeated A keeps its index. The summary has one line per run, without the signed path.
+#[test]
+fn multimap_same_init_once() {
+    let p = media(fixture!("multimap-aba.m3u8"));
+    assert_eq!(p.maps.len(), 2);
+    assert_eq!(p.maps[0].uri, "https://example.invalid/t/t-BUMPER/init.mp4");
+    assert_eq!(p.maps[1].uri, "https://example.invalid/t/t-MAIN/init.mp4");
+    assert_eq!(p.segments.iter().map(|s| s.map).collect::<Vec<_>>(), [Some(0), Some(1), Some(1), Some(0)]);
+    assert_eq!(p.first_unmapped(), None);
+    assert_eq!(
+        p.map_summary(),
+        [
+            "map 1/2: segments 1-1 (4.0s), keys clear, dir ...-BUMPER",
+            "map 2/2: segments 2-3 (8.0s), keys clear, dir ...-MAIN",
+            "map 1/2: segments 4-4 (2.0s), keys clear",
+        ]
+    );
+    // Same URI with another byte range is another init segment.
+    let p = media("#EXTM3U\n#EXT-X-MAP:URI=\"i.mp4\",BYTERANGE=\"10@0\"\n#EXTINF:1,\na.mp4\n#EXT-X-MAP:URI=\"i.mp4\",BYTERANGE=\"10@10\"\n#EXTINF:1,\nb.mp4\n");
+    assert_eq!(p.maps.len(), 2);
+}
+
+/// DEF-DSN-MULTIMAP case 2: a segment before the first `EXT-X-MAP` (TS).
+#[test]
+fn multimap_segment_without_map() {
+    let p = media(fixture!("multimap-ts.m3u8"));
+    assert_eq!(p.first_unmapped(), Some(0));
+    assert_eq!(p.map_summary()[0], "map none: segments 1-1 (4.0s), keys clear, dir t");
+}
+
+/// DEF-DSN-MULTIMAP case 3: a clear part with its init segment, then a cenc part with
+/// another one: per segment the key sets differ; the title is cenc (decision 54).
+#[test]
+fn multimap_clear_then_cenc() {
+    let p = media(fixture!("multimap-clear-cenc.m3u8"));
+    assert_eq!(p.maps.len(), 2);
+    assert_eq!(p.segments.iter().map(|s| s.map).collect::<Vec<_>>(), [Some(0), Some(0), Some(1), Some(1)]);
+    assert_eq!(key_set_protection(&p.key_sets[p.segments[0].keys]), Protection::Clear);
+    assert_eq!(key_set_protection(&p.key_sets[p.segments[2].keys]), Protection::Widevine(Scheme::Cenc));
+    let none = Master { variants: Vec::new(), media: Vec::new(), session_keys: Vec::new() };
+    assert_eq!(title_protection(&none, &[&p]), Protection::Widevine(Scheme::Cenc));
+    let s = p.map_summary();
+    assert_eq!(s[0], "map 1/2: segments 1-2 (8.0s), keys clear, dir a");
+    assert_eq!(s[1], "map 2/2: segments 3-4 (8.0s), keys cenc, dir b");
+}
+
+/// A local HTTP server for the tests: `files` by path (query cut), 404 for the rest.
+fn serve(files: Vec<(String, String)>) -> String {
+    use std::io::{BufRead, BufReader, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/", l.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for c in l.incoming() {
+            let Ok(mut c) = c else { continue };
+            let mut r = BufReader::new(c.try_clone().unwrap());
+            let mut line = String::new();
+            if r.read_line(&mut line).is_err() {
+                continue;
+            }
+            loop {
+                let mut h = String::new();
+                if r.read_line(&mut h).map_or(true, |n| n == 0) || h == "\r\n" {
+                    break;
+                }
+            }
+            let path = line.split(' ').nth(1).unwrap_or("/").split('?').next().unwrap_or("").trim_start_matches('/').to_string();
+            let _ = match files.iter().find(|(p, _)| *p == path) {
+                Some((_, b)) => c.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len()).as_bytes()),
+                None => c.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+            };
+        }
+    });
+    base
+}
+
+/// Signature markers of the test URLs: none may be in an error or a log line.
+fn assert_no_signature(t: &str) {
+    for s in ["hmac=", "psid=", "aid=", "did=", "SIG"] {
+        assert!(!t.contains(s), "{s} in {t}");
+    }
+}
+
+/// PR #211 review 1 (REQ-MSV-061): a segment without EXTINF, with a signature in its path
+/// and query, absolute or relative: the error names it by number. The full error of `open`
+/// (the chosen audio playlist) and the track choice log line hold no signature.
+#[test]
+fn segment_uri_not_in_errors() {
+    let dir = "p/a=1~hmac=SIGP~psid=2~aid=3~did=4";
+    for seg in ["s/a=1~hmac=SIG1~psid=p~aid=a~did=d/seg.m4s?hmac=SIG2&psid=x", "https://cdn.invalid/aid=1~did=2~hmac=SIG3/seg.m4s?psid=SIG4#hmac=SIG5"] {
+        let bad = format!("#EXTM3U\n#EXT-X-MAP:URI=\"i.mp4\"\n#EXTINF:4,\nok.m4s\n{seg}\n");
+        let master = "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,URI=\"a1.m3u8?hmac=SIGQ\",GROUP-ID=\"a\",LANGUAGE=\"en\",NAME=\"a1\",CHANNELS=\"2\"\n#EXT-X-MEDIA:TYPE=AUDIO,URI=\"a2.m3u8?psid=SIGR\",GROUP-ID=\"a\",LANGUAGE=\"en\",NAME=\"a2\",CHANNELS=\"2\"\n#EXT-X-STREAM-INF:BANDWIDTH=1,CODECS=\"avc1.4d401f,mp4a.40.2\",RESOLUTION=640x480,AUDIO=\"a\"\nv.m3u8?aid=SIGV\n".to_string();
+        let base = serve(vec![
+            (format!("{dir}/m.m3u8"), master),
+            (format!("{dir}/v.m3u8"), "#EXTM3U\n#EXT-X-MAP:URI=\"i.mp4\"\n#EXTINF:4,\nv1.m4s\n".into()),
+            (format!("{dir}/a1.m3u8"), bad.clone()),
+            (format!("{dir}/a2.m3u8"), bad.clone()),
+        ]);
+        let url = format!("{base}{dir}/a1.m3u8?hmac=SIGQ");
+        let e = parse_media(&bad, &url).unwrap_err();
+        assert_eq!(format!("{e:#}"), "segment 2 without EXTINF");
+        // The track choice log line (both candidates fail; the first is chosen).
+        let log = audio_skip_log(&url, &e);
+        assert!(log.starts_with("[hls] audio playlist ") && log.contains("segment 2 without EXTINF"), "{log}");
+        assert_no_signature(&log);
+        let e = format!("{:#}", open(&ureq::agent(), &format!("{base}{dir}/m.m3u8?did=SIGM"), (1920, 1080)).unwrap_err());
+        assert!(e.contains("segment 2 without EXTINF") && e.contains("/…/a1.m3u8"), "{e}");
+        assert_no_signature(&e);
+    }
+    // A bad EXTINF value: the error has the segment number, not the line.
+    let e = parse_media("#EXTM3U\n#EXTINF:x hmac=SIG,\na.m4s\n", "https://h/v.m3u8").unwrap_err();
+    assert_eq!(format!("{e:#}"), "segment 1: bad EXTINF duration");
+}

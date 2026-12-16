@@ -35,7 +35,7 @@ use omniplay::msl::{self, Cookies, Msl, Site};
 use omniplay::playreport::{Link, PlayReport, Title};
 use super::disney_open;
 use omniplay::ui::{self, Restart, Retry, Session, SubSource, SubSrc};
-use omniplay::{disney_play, netflix, nfsource, testcontent};
+use omniplay::{disney_play, events, netflix, nfsource, testcontent};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -179,6 +179,8 @@ fn run_disney(t: disney_play::TitleRef, opacity: u8) -> Result<()> {
     let current = Current::default();
     let cur = current.clone();
     let restart: Restart = Arc::new(move |cancelled| {
+        // The old engine is finished: its end event goes out before the new start event.
+        disney_play::wait_sent();
         let (source, cfg, report) = open(&account).map_err(|e| e.to_string())?;
         if cancelled.load(Ordering::SeqCst) {
             return Err("cancelled".into());
@@ -209,6 +211,8 @@ fn run_netflix(id: u64, opacity: u8) -> Result<()> {
     let cur = current.clone();
     // The same steps again after E123, on the program's one Msl (no second handshake).
     let restart: Restart = Arc::new(move |cancelled| {
+        // The old engine is finished: its `stop` goes out before the new `start`.
+        events::wait_sent();
         let (source, title, ids) = netflix::open_title(msl.clone(), id).map_err(|e| user_error(e.detail, e.message).to_string())?;
         if cancelled.load(Ordering::SeqCst) {
             return Err("cancelled".into());
@@ -233,6 +237,7 @@ fn run_fake(opacity: u8) -> Result<()> {
     let current = Current::default();
     let cur = current.clone();
     let restart: Restart = Arc::new(move |_| {
+        events::wait_sent();
         let (source, cfg) = open();
         start(source, cfg, new_report(), &cur).map_err(|e| e.to_string())
     });
@@ -254,7 +259,7 @@ fn start(source: nfsource::Source, cfg: ui::Config, report: PlayReport, current:
     let no_audio = omniplay::userenv::flag(omniplay::userenv::NO_AUDIO);
     let opts = Options { limit_secs: f64::INFINITY, no_audio, inject_decode_err: Vec::new(), content: source };
     let (engine, view) = Engine::start(opts).map_err(|e| {
-        report.finish();
+        report.end();
         user_error(e, "無法開始下載影片。請檢查網路後重新播放。")
     })?;
     *current.lock().unwrap_or_else(|e| e.into_inner()) = Some(report.clone());
@@ -266,8 +271,10 @@ fn start(source: nfsource::Source, cfg: ui::Config, report: PlayReport, current:
 /// Ctrl-C / SIGTERM, retry after E123 (the old engine is finished before the new one starts,
 /// G7-RETRY). At the end of the title the last frame stays until the window closes.
 /// `since`: when the start of the first attempt began (the retry gap counts from it).
-/// Progress reports: each attempt's `PlayReport` is finished once, in `finish`, before
-/// `Engine::finish` (so `stop` goes out before the license release, waiting at most 3 s).
+/// Progress reports: each attempt's `PlayReport` is ended once, in `finish`, before
+/// `Engine::finish`: `engage` + `stop` are queued, not waited for. `events::wait_sent` waits
+/// for them (at most 3 s) before a retry starts and after the window has closed
+/// (TD-NF-FINISH-WAIT).
 fn play(movie_id: u64, source: nfsource::Source, cfg: ui::Config, report: PlayReport, since: Instant, restart: Restart, current: Current) -> Result<()> {
     // From the license request of the first start until every engine is finished (also while
     // a retry starts without a stopper), Ctrl-C waits for the release (DEF-BROWSE-CTRLC).
@@ -283,7 +290,7 @@ fn play(movie_id: u64, source: nfsource::Source, cfg: ui::Config, report: PlayRe
         let t = Instant::now();
         let events = current.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(r) = events {
-            r.finish();
+            r.end();
         }
         let report_ms = t.elapsed().as_millis();
         let t = Instant::now();
@@ -308,6 +315,10 @@ fn play(movie_id: u64, source: nfsource::Source, cfg: ui::Config, report: PlayRe
         ui::run_retry(first, since, r)
     };
     drop(busy);
+    // The window has closed: the last Disney+ and Netflix end events go out now, at most 3 s
+    // each (TD-DSN-PLAY-NITS, TD-NF-FINISH-WAIT). No playback ended: returns at once.
+    disney_play::wait_sent();
+    events::wait_sent();
     if signal::interrupted() {
         // Every engine is finished (CDM threads joined), so exit() is safe.
         eprintln!("interrupted");

@@ -40,7 +40,7 @@
 - `revoke` 對正在播放的程序送 SIGINT。程序釋放 license 後結束，租約收回。
 - `run` 檢查輸出。有 `license ok` 但沒有 `license released` 時，工具通知 lead 與 coordinator，`status` 顯示 `UNRELEASED`。REQ-PLAY-092（故意讓 release 失敗）也會觸發這個通知，這是預期的結果。
 
-1. 要播 Netflix 的角色送出：`herdr agent prompt w1A:p8 "NETFLIX 申請 <TaskID>，見 <交接單>"`。
+1. 要播 Netflix 的角色送出：`herdr agent prompt w1A:pAT "NETFLIX 申請 <TaskID>，見 <交接單>"`。
 2. lead 用 probe 確認登入有效。
 3. lead 執行 `tools/nflease.py grant <TaskID> <角色>`。工具通知持有者。已經有人持有時，工具拒絕。
 4. 持有者用下面的指令播放。一次一部：
@@ -76,15 +76,60 @@
   - 歸還：`tools/nflease.py return <說明> --service disney`
   - 收回：`tools/nflease.py revoke <原因> --service disney`
 - 不帶 `--service` 時是 Netflix，用法不變。
-- 申請：`herdr agent prompt w1A:p8 "DISNEY+ 申請 <TaskID>，見 <交接單>"`。
+- 申請：`herdr agent prompt w1A:pAT "DISNEY+ 申請 <TaskID>，見 <交接單>"`。
 - `status` 列出 2 個服務。Disney+ 的行以 `disney ` 開頭，例如 `disney holder: none`。
 - Disney+ 的狀態存在 `~/.local/state/nfplay/lease-disney.json`。
 - `run` 檢查 `[disney] license <N> bytes` 之後有 `license released`。沒有時，工具記錄 `unreleased`，並通知 lead 與 coordinator。
 - 300 秒的間隔依服務分開計算。
 - Bash hook 依播放目標判斷服務。`disneyplus.com` 網址、`entity-<UUID>`、只有 UUID 的參數要 Disney+ 租約。Netflix 的租約不能用來播 Disney+。
 - hook 的服務判斷（DEF-HOOK-SVC，1ff42b5）：hook 用和播放器相同的規則整理目標，再判斷服務。判斷不出服務時一律拒絕，例如變數、`$(...)`、`xargs`、非 ASCII 的網域、不合格式的 id。目標請寫成字面的 id 或網址。
-- 已知缺口（DEF-HOOK-BACKTICK）：沒有引號的反引號代換（例如 `` `cat id` ``）可以繞過租約檢查。修好前，lead 發放租約時先確認播放指令沒有反引號。
+- 反引號與命令替換（DEF-HOOK-BACKTICK，bae709a）：播放指令的參數有反引號、`$(...)`、`<(...)`、`>(...)`、here-string 或 heredoc 時，hook 一律拒絕。註解只在 `#` 是字的開頭時才算。
+- 已知缺口：用 alias 或函式把播放器改名後，hook 看不到播放器，不要求租約。lead 發放租約時，確認播放指令直接寫出執行檔的路徑。
 - Disney+ 實測只由 qa 執行，要先有 Disney+ 的登入（`omniplay login disney`，使用者自己輸入）。
+
+### 第 2 路租約（NF-LEASE-TRIAL #214，LEASE-2WAY #229）
+
+- 每個服務最多 2 個租約：原路 1 個，第 2 路 1 個。規則來源是 lead 決定 90 與 98。
+- 第 2 路預設關閉。lead 依服務啟用：
+  - Netflix：`tools/nflease.py trial on`
+  - Disney+：`tools/nflease.py trial on --service disney`
+  - 關閉時把 `on` 改成 `off`。
+- 發第 2 路的條件：
+  - 原路的持有者是任務 ID 以 `USER-` 開頭的任務，例如 `USER-BROWSE`、`USER-DSN`。
+  - 第 2 路的持有者一定是 qa 的 pane。
+  - 原路沒有 `UNRELEASED`，第 2 路沒有封鎖。
+- 指令（Disney+ 在子指令後加 `--service disney`）：
+  - 發放：`tools/nflease.py grant <TaskID> qa --slot trial [--minutes N]`，預設 30 分鐘。
+  - 播放：`<主 tree>/tools/nflease.py run --slot trial -- <主 tree>/tools/headless.sh omniplay play <id>`
+  - 歸還：`tools/nflease.py return <說明> --slot trial`
+  - 收回：`tools/nflease.py revoke <原因> --slot trial`
+  - 解除封鎖：`tools/nflease.py unblock --slot trial`（`clear` 相同）
+- 第 2 路的限制：
+  - 每個租約只能播 1 次，每次最多 `NF_TRIAL_MAX` 秒（預設 30）。只能無頭播放。
+  - 第 2 路的指令不對原路的播放送訊號。
+  - 收回時，工具比對記錄的 pid 與啟動時間。不相符時不送訊號，重用的 pid 不受影響。
+- 同時播放數超過上限時，工具立刻停止第 2 路並封鎖：
+  - Netflix：log 出現 `E123` 或 `CONCURRENT_STREAM_QUOTA_EXCEEDED`，封鎖原因 `E123`。
+  - Disney+：log 出現 `同時播放的裝置數已達上限`（`PlayError::Quota` 的訊息），封鎖原因 `Quota`。
+  - 工具不重試，並通知 lead 與 coordinator。
+  - lead 至少等 10 分鐘才能解除封鎖。
+- 有 license 但沒有 `license released` 時，工具封鎖第 2 路。包裝程序異常結束時，工具也封鎖第 2 路。lead 確認帳號狀態後再解除封鎖。
+- 狀態檔與鎖檔依服務分開，原路的檔案與格式不變：
+
+  | 服務 | 第 2 路狀態 | 開關 | 帳號鎖 |
+  |---|---|---|---|
+  | Netflix | `lease-trial.json`、`lease-trial.lock`、`state-trial.lock` | `trial.json` | `account.lock` |
+  | Disney+ | `lease-disney-trial.json`、`lease-disney-trial.lock`、`state-disney-trial.lock` | `trial-disney.json` | `account-disney.lock` |
+
+- `status` 的第 2 路行以 `trial ` 開頭。Disney+ 以 `disney trial ` 開頭，例如 `disney trial BLOCKED: Quota ...`。巡查列出 2 個服務、2 路的 `BLOCKED` 與 `UNRELEASED`。
+
+### 使用者的 omniplay 程序（lead 決定 107 第 6 項）
+
+- 使用者自己開的 omniplay 程序不算佔用。不是 qa 或 swe 開的程序，都算使用者的。
+- qa 開始每一段前用 `pgrep -a omniplay` 檢查。看到使用者的程序時，記下 PID，繼續執行。
+- 不停止、不截圖使用者的程序。
+- 只有 qa 以外的程序正在播放時才停止，並通知 lead。正在播放的判斷：它的 pane 或 log 有 `license ok`，還沒有 `license released`。
+- 使用者播放時，qa 用同一服務的另 1 路，上限照決定 98（每個服務 2 個）。
 
 ## 2026-12-14 10:31 租約（lead）
 

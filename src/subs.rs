@@ -31,6 +31,11 @@ pub struct Cue {
 pub struct Track {
     cues: Vec<Cue>,
     max_dur: f64,
+    /// Same cues (times, order, settings) with other text: Taiwan terms (`subs_twterms`,
+    /// TD-SUB-TWTERMS). Kept next to the original, so a switch needs no new parse or download.
+    alt: Option<Vec<Cue>>,
+    /// Characters of the original text that `alt` changes.
+    alt_changed: usize,
 }
 
 impl Track {
@@ -42,10 +47,45 @@ impl Track {
     /// Cues visible at time `t` (seconds): `start <= t < end`. Overlapping cues are all returned,
     /// in start order.
     pub fn at(&self, t: f64) -> Vec<&Cue> {
+        self.at_alt(t, false)
+    }
+
+    /// As `at`, from the `alt` cues when `alt` is true and the track has them. Both lists have
+    /// the same times, so the same indexes are visible.
+    pub fn at_alt(&self, t: f64, alt: bool) -> Vec<&Cue> {
         // A cue visible at t has start in (t - max_dur, t].
         let hi = self.cues.partition_point(|c| c.start <= t);
         let lo = self.cues[..hi].partition_point(|c| c.start < t - self.max_dur);
-        self.cues[lo..hi].iter().filter(|c| t < c.end).collect()
+        let list = match &self.alt {
+            Some(a) if alt => a,
+            _ => &self.cues,
+        };
+        list[lo..hi].iter().filter(|c| t < c.end).collect()
+    }
+
+    /// The alternative cues, if set.
+    pub fn alt(&self) -> Option<&[Cue]> {
+        self.alt.as_deref()
+    }
+
+    /// Characters of the original text that the alternative cues change (0 without them).
+    pub fn alt_changed(&self) -> usize {
+        self.alt_changed
+    }
+
+    /// Set the alternative cues: one per cue, same times and settings, only the text changed.
+    /// `changed`: characters of the original text that they change.
+    pub fn set_alt(&mut self, alt: Vec<Cue>, changed: usize) -> Result<()> {
+        let same = alt.len() == self.cues.len()
+            && alt.iter().zip(&self.cues).all(|(a, c)| {
+                (a.start, a.end, a.line, a.position, &a.align, a.lines.len()) == (c.start, c.end, c.line, c.position, &c.align, c.lines.len())
+            });
+        if !same {
+            bail!("alternative cues differ from the track in count, time or settings");
+        }
+        self.alt = Some(alt);
+        self.alt_changed = changed;
+        Ok(())
     }
 }
 
@@ -64,7 +104,7 @@ pub fn parse(text: &str) -> Result<Track> {
     let mut cues: Vec<Cue> = blocks.filter_map(|b| parse_block(&b)).collect();
     cues.sort_by(|a, b| a.start.total_cmp(&b.start));
     let max_dur = cues.iter().map(|c| c.end - c.start).fold(0.0, f64::max);
-    Ok(Track { cues, max_dur })
+    Ok(Track { cues, max_dur, alt: None, alt_changed: 0 })
 }
 
 /// Merge HLS WebVTT segments (in playlist order) into one WebVTT document for `parse`

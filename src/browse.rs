@@ -38,6 +38,12 @@
 //!   shows "準備播放…" (`Esc` cancels). Then the playback screen (`ui::Player`) runs in this
 //!   window. Back on the details page (`Esc`, `Q`, end of play), `Engine::finish` has released
 //!   the license, so the same title can play again at once (no E123).
+//! - Next episode (REQ-UX-035, DEF-UX-NEXT-TRANSITION): when the player closes with a next
+//!   episode, the window keeps its fullscreen state and shows only an opaque transition screen
+//!   with the episode name (`Transit`) until the next player opens: no details page, no episode
+//!   list, no page input. `Esc` goes back to the details page; a failed start shows the error
+//!   with "重試" and "返回". The log has one `next transition frame=` line per frame with the
+//!   page draws since the start (0).
 //! - Retry after E123 (G7-RETRY): the E123 screen of the player has a retry button (`Enter`).
 //!   The player is dropped, then a start worker finishes the old engine (threads joined) and
 //!   only then opens the title and starts a new engine (`retry_work`), with "準備播放…" (`Esc`
@@ -1113,6 +1119,9 @@ pub struct Model {
     /// Next episode in the next season (UX-NEXT): play episode 0 of this season index of the
     /// details page once its episodes are loaded, with this `Episodes::unattended` count.
     pub play_first: Option<(usize, u32)>,
+    /// The episodes of the next season (`play_first`) did not load: the error, for the
+    /// transition screen (REQ-UX-035). Taken by the app.
+    pub next_failed: Option<String>,
     /// `Episodes::unattended` of `play` (REQ-UX-033): set only by `play_next`; every other play
     /// request (`request_play` from the page) sets 0. Taken with `play`.
     pub play_unattended: u32,
@@ -1172,6 +1181,7 @@ impl Model {
             play: None,
             notice: None,
             play_first: None,
+            next_failed: None,
             play_unattended: 0,
             relogin: None,
             play_when_ready: None,
@@ -1712,7 +1722,8 @@ impl Model {
                 d.ep_load = Some(Load::Failed(e.to_string()));
                 self.log(now, format!("error page=details episodes retry ({e})"));
                 if self.play_first.take().is_some() {
-                    self.log(now, "play next: the next season did not load; stays on the details page");
+                    self.log(now, "play next: the next season did not load");
+                    self.next_failed = Some(e.to_string());
                 }
             }
         }
@@ -1971,10 +1982,41 @@ impl Model {
                     return;
                 }
                 self.log(now, format!("play next season index={s} episode=0 (after its episodes load)"));
-                self.select_season(s, now);
-                self.play_first = Some((s, unattended));
+                self.play_season_first(s, unattended, now);
             }
         }
+    }
+
+    /// Load the episodes of season `s`, then play its first one (`play_first`).
+    pub fn play_season_first(&mut self, s: usize, unattended: u32, now: Instant) {
+        self.select_season(s, now);
+        self.play_first = Some((s, unattended));
+    }
+
+    /// The name of the episode `pick` plays, for the transition screen (REQ-UX-035): the
+    /// control bar text (title, season and episode, episode name). The next season: its first
+    /// episode, without a name (its episodes are not loaded yet).
+    pub fn next_label(&self, pick: crate::player_next::NextPick) -> String {
+        use crate::player_next::NextPick;
+        let Some(d) = self.details.as_ref() else { return String::new() };
+        let name = d.data.as_ref().map_or(&d.item.title, |x| &x.title);
+        let mut t = ui::BarTitle::movie(name.clone());
+        match pick {
+            NextPick::Episode(i) => {
+                if let Some(e) = d.episodes.get(i) {
+                    t.season = Some(e.season);
+                    t.episode = Some(e.number);
+                    t.episode_title = Some(e.title.clone());
+                }
+            }
+            NextPick::NextSeason => {
+                if let Some(s) = d.seasons.get(d.season + 1) {
+                    t.season = Some(s.number);
+                    t.episode = Some(1);
+                }
+            }
+        }
+        t.text()
     }
 
     /// Control bar text of `req` (REQ-UX-020): the details page's title, and for an episode
@@ -2846,6 +2888,69 @@ enum Mode {
     Playing(Box<Playing>),
 }
 
+/// The transition to the next episode (REQ-UX-035, lead decision 88): from the close of the
+/// player (countdown end, "下一集", `N`, panel pick, natural end, "繼續播放") to the next
+/// player. The window keeps its fullscreen state and shows only an opaque screen with the name
+/// of the next episode: no details page, no episode list, no page input (`Esc` cancels). A
+/// failed start or season load shows the error with "重試" and "返回".
+struct Transit {
+    since: Instant,
+    label: String,
+    pick: crate::player_next::NextPick,
+    unattended: u32,
+    /// The play request of the next episode, once made (a retry starts it again).
+    req: Option<PlayReq>,
+    /// The start failed: the message (retry and back shown).
+    failed: Option<String>,
+    /// Highlighted button of the failure screen: 0 retry, 1 back.
+    hi: usize,
+    /// Frames drawn in the transition, and the page draws (`Flow::draws`) at its start.
+    frames: u64,
+    draws: (u64, u64),
+}
+
+/// Next-episode transition state of the window.
+#[derive(Default)]
+struct Flow {
+    transit: Option<Transit>,
+    /// Draws of the details page and of its episode list since the window opened (the
+    /// transition logs how many happened during it: REQ-UX-035 wants 0).
+    draws: (u64, u64),
+    /// `NFVIEW_UI_SCRIPT` test actions: the next starts fail (`start-fail`), or the next start
+    /// waits this long first (`start-delay=<secs>`).
+    fail_starts: u32,
+    delay_start: Option<Duration>,
+}
+
+/// Text of the window focus for the logs (`None`: the window system did not say).
+fn focus_text(f: Option<bool>) -> &'static str {
+    match f {
+        Some(true) => "true",
+        Some(false) => "false",
+        None => "unknown",
+    }
+}
+
+/// A start with the test actions of `Flow`: wait `delay` first (cancel checked every 50 ms),
+/// then fail when `fail`, else run `work`.
+fn injected<T>(fail: bool, delay: Option<Duration>, work: impl FnOnce(&AtomicBool) -> StartResult<T> + Send + 'static) -> impl FnOnce(&AtomicBool) -> StartResult<T> + Send + 'static {
+    move |cancelled| {
+        if let Some(d) = delay {
+            let end = Instant::now() + d;
+            while Instant::now() < end && !cancelled.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(50).min(end.saturating_duration_since(Instant::now())));
+            }
+        }
+        if cancelled.load(Ordering::SeqCst) {
+            return Err("cancelled".into());
+        }
+        if fail {
+            return Err("測試注入的啟動失敗。".into());
+        }
+        work(cancelled)
+    }
+}
+
 struct App {
     model: Model,
     loader: Loader,
@@ -2888,6 +2993,8 @@ struct App {
     profile_worker: profile::Worker,
     /// Removed services and the remove and add screens (M6, `browse_services`).
     set: ServiceSet,
+    /// The transition to the next episode (REQ-UX-035).
+    flow: Flow,
 }
 
 pub struct Options {
@@ -2966,6 +3073,7 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
                 profiles: Profiles::new(&enabled, crate::userenv::services_file()),
                 profile_worker,
                 set,
+                flow: Flow::default(),
             }))
         }),
     )
@@ -3070,7 +3178,13 @@ impl App {
         self.say(now, format!("play service={} id={}", req.id.service.name(), req.id.id));
         self.say(now, format!("play prepare id={}", req.id.id));
         let Some(work) = self.start_work(&req) else { return self.no_service(req, now) };
-        self.spawn_start(req, now, work);
+        let fail = self.flow.fail_starts > 0;
+        self.flow.fail_starts = self.flow.fail_starts.saturating_sub(1);
+        let delay = self.flow.delay_start.take();
+        if fail || delay.is_some() {
+            self.say(now, format!("play start test action id={} fail={fail} delay_ms={}", req.id.id, delay.map_or(0, |d| d.as_millis())));
+        }
+        self.spawn_start(req, now, injected(fail, delay, work));
     }
 
     /// The start work of `req` with the opener of its service.
@@ -3084,6 +3198,9 @@ impl App {
     fn not_wired(&mut self, req: PlayReq, now: Instant) {
         self.unattended = 0;
         self.say(now, format!("play not wired service={} id={}", req.id.service.name(), req.id.id));
+        if self.flow.transit.is_some() {
+            return self.transit_fail(NOT_WIRED.to_string(), now);
+        }
         self.model.notice = Some((NOT_WIRED.to_string(), now));
     }
 
@@ -3175,6 +3292,9 @@ impl App {
     fn play_failed(&mut self, req: PlayReq, msg: &str, now: Instant) {
         self.unattended = 0;
         self.say(now, format!("play error id={} ({msg})", req.id.id));
+        if self.flow.transit.is_some() {
+            return self.transit_fail(msg.to_string(), now);
+        }
         self.model.notice = Some((format!("無法播放：{msg}"), now));
     }
 
@@ -3216,6 +3336,7 @@ impl App {
                     player.enable_retry(since);
                     player.set_report(st.report.clone());
                     self.mode = Mode::Playing(Box::new(Playing { player, engine: st.engine, req, report: st.report, license: st.license }));
+                    self.transit_done(now);
                 }
                 None => {
                     drop(st.view);
@@ -3260,9 +3381,159 @@ impl App {
         if let Some(n) = next {
             // `license released` is in the `play end` line above; the next start comes after it.
             self.say(now, format!("play next from id={} pick={:?} unattended={}", req.id.id, n.pick, n.unattended));
-            self.model.play_next(n.pick, n.unattended, now);
+            self.transit_start(n, now);
         }
         self.flush();
+    }
+
+    /// The window state for the transition logs: fullscreen, and focus.
+    fn window_state(&self) -> (bool, Option<bool>) {
+        self.ctx.input(|i| (i.viewport().fullscreen.unwrap_or(false), i.viewport().focused))
+    }
+
+    /// The player closed with a next episode (`end_play`): the transition screen instead of the
+    /// details page, then the play request of the pick (REQ-UX-035).
+    fn transit_start(&mut self, n: crate::player_next::NextPlay, now: Instant) {
+        let (fs, focused) = self.window_state();
+        let label = self.model.next_label(n.pick);
+        self.say(now, format!("next transition start pick={:?} label={label} fullscreen={fs} focused={} epoch={:.3}", n.pick, focus_text(focused), ui::epoch()));
+        self.flow.transit = Some(Transit { since: now, label, pick: n.pick, unattended: n.unattended, req: None, failed: None, hi: 0, frames: 0, draws: self.flow.draws });
+        self.model.play_next(n.pick, n.unattended, now);
+        if self.model.play.is_none() && self.model.play_first.is_none() {
+            self.transit_fail("找不到下一集。".into(), now);
+        }
+    }
+
+    /// The start of the next episode failed (or its season did not load): the error screen.
+    fn transit_fail(&mut self, msg: String, now: Instant) {
+        let Some(t) = self.flow.transit.as_mut() else { return };
+        let ms = (now - t.since).as_millis();
+        t.failed = Some(msg.clone());
+        t.hi = 0;
+        self.say(now, format!("next transition failed ms={ms} ({msg}); retry or back"));
+    }
+
+    /// The next player is open: the transition ends.
+    fn transit_done(&mut self, now: Instant) {
+        let Some(t) = self.flow.transit.take() else { return };
+        let (fs, focused) = self.window_state();
+        let (d, l) = (self.flow.draws.0 - t.draws.0, self.flow.draws.1 - t.draws.1);
+        let id = t.req.as_ref().map_or("-", |r| r.id.id.as_str()).to_string();
+        self.say(now, format!("next transition end id={id} label={} ms={} frames={} details_draws={d} list_draws={l} fullscreen={fs} focused={}", t.label, (now - t.since).as_millis(), t.frames, focus_text(focused)));
+    }
+
+    /// Retry after a failed start or season load.
+    fn transit_retry(&mut self, via: &str, now: Instant) {
+        let Some(t) = self.flow.transit.as_mut().filter(|t| t.failed.is_some()) else { return };
+        t.failed = None;
+        let (req, pick, unattended) = (t.req.clone(), t.pick, t.unattended);
+        self.say(now, format!("next transition retry via={via} pick={pick:?} epoch={:.3}", ui::epoch()));
+        match req {
+            Some(req) if matches!(self.mode, Mode::Browse) => {
+                self.unattended = unattended;
+                self.start_play(req, now);
+            }
+            Some(_) => {}
+            // The season did not load: load it again, then play its first episode.
+            None => match self.model.details.as_ref().map(|d| d.season) {
+                Some(s) if pick == crate::player_next::NextPick::NextSeason => self.model.play_season_first(s, unattended, now),
+                _ => self.model.play_next(pick, unattended, now),
+            },
+        }
+        if self.flow.transit.as_ref().is_some_and(|t| t.failed.is_none()) && matches!(self.mode, Mode::Browse) && self.model.play.is_none() && self.model.play_first.is_none() {
+            self.transit_fail("找不到下一集。".into(), now);
+        }
+    }
+
+    /// Leave the transition (`Esc`, "返回"): cancel the start, leave fullscreen, back on the
+    /// details page.
+    fn transit_back(&mut self, via: &str, now: Instant) {
+        if self.flow.transit.is_none() {
+            return;
+        }
+        self.cancel_start(via, now);
+        self.model.play = None;
+        self.model.play_first = None;
+        self.unattended = 0;
+        if let Some(t) = self.flow.transit.take() {
+            self.say(now, format!("next transition back via={via} ms={} frames={}", (now - t.since).as_millis(), t.frames));
+        }
+        if self.window_state().0 {
+            self.say(now, format!("fullscreen off via={via} (back from the transition)"));
+            self.ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+        }
+        self.model.after_play(now);
+    }
+
+    /// Keys of the transition: `Esc` back; on the error screen also arrows and `Enter`.
+    fn transit_input(&mut self, now: Instant) {
+        let Some(t) = self.flow.transit.as_ref() else { return };
+        let failed = t.failed.is_some();
+        let take = |k: Key| self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k));
+        let (esc, enter, left, right) = (take(Key::Escape), take(Key::Enter), take(Key::ArrowLeft) | take(Key::ArrowUp), take(Key::ArrowRight) | take(Key::ArrowDown));
+        if esc {
+            return self.transit_back("Esc", now);
+        }
+        if !failed {
+            return;
+        }
+        if let Some(t) = self.flow.transit.as_mut() {
+            if left {
+                t.hi = 0;
+            }
+            if right {
+                t.hi = 1;
+            }
+        }
+        if enter {
+            match self.flow.transit.as_ref().map_or(0, |t| t.hi) {
+                0 => self.transit_retry("Enter", now),
+                _ => self.transit_back("Enter", now),
+            }
+        }
+    }
+
+    /// One frame of the transition screen: opaque black, the next episode's name, and the
+    /// error with "重試" and "返回" after a failure. Logs the page draws since its start.
+    fn transit_frame(&mut self, ui: &mut egui::Ui, full: Rect, now: Instant) {
+        let Some(t) = self.flow.transit.as_mut() else { return };
+        t.frames += 1;
+        let (d, l) = (self.flow.draws.0 - t.draws.0, self.flow.draws.1 - t.draws.1);
+        let line = format!("next transition frame={} details_draws={d} list_draws={l}{}", t.frames, if t.failed.is_some() { " (error shown)" } else { "" });
+        let (label, failed, hi) = (t.label.clone(), t.failed.clone(), t.hi);
+        self.model.log(now, line);
+        let p = ui.painter();
+        p.rect_filled(full, 0.0, Color32::BLACK);
+        let c = full.center();
+        p.text(c - Vec2::new(0.0, 40.0), Align2::CENTER_CENTER, &label, FontId::proportional(26.0), Color32::WHITE);
+        let Some(msg) = failed else {
+            p.text(c + Vec2::new(0.0, 8.0), Align2::CENTER_CENTER, "準備播放下一集…　Esc：取消", FontId::proportional(17.0), DIM);
+            return;
+        };
+        let g = p.layout(format!("無法播放：{msg}"), FontId::proportional(18.0), Color32::WHITE, full.width() * 0.7);
+        p.galley(Pos2::new(c.x - g.size().x / 2.0, c.y), g, Color32::WHITE);
+        let (w, h) = (150.0, 40.0);
+        let y = c.y + 56.0;
+        let mut act = None;
+        for (i, (text, x)) in [("重試", c.x - 8.0 - w), ("返回", c.x + 8.0)].into_iter().enumerate() {
+            let r = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h));
+            let resp = ui.interact(r, egui::Id::unique(("next-transit", i)), Sense::click());
+            let p = ui.painter();
+            p.rect_filled(r, 4.0, if resp.hovered() { Color32::from_gray(80) } else { Color32::from_gray(55) });
+            if i == hi {
+                p.rect_stroke(r, 4.0, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
+            }
+            p.text(r.center(), Align2::CENTER_CENTER, text, FontId::proportional(17.0), Color32::WHITE);
+            if resp.clicked() {
+                act = Some(i);
+            }
+        }
+        ui.painter().text(Pos2::new(c.x, y + h + 24.0), Align2::CENTER_CENTER, "←→ 選擇　Enter 確定　Esc 返回", FontId::proportional(14.0), DIM);
+        match act {
+            Some(0) => self.transit_retry("click", now),
+            Some(_) => self.transit_back("click", now),
+            None => {}
+        }
     }
 
     /// After Ctrl-C, once nothing plays: close the window (the command exits with 130).
@@ -3425,6 +3696,12 @@ impl App {
                     None => eprintln!("[browse] script: bad tap {arg}"),
                 },
                 "retry" => self.model.retry("script", now),
+                // Test actions of the next-episode transition (REQ-UX-035).
+                "start-fail" => self.flow.fail_starts += 1,
+                "start-delay" => match arg.trim().parse::<f64>().ok().and_then(|v| Duration::try_from_secs_f64(v).ok()) {
+                    Some(d) => self.flow.delay_start = Some(d),
+                    None => eprintln!("[browse] script: bad start-delay {arg}"),
+                },
                 "shot" => self.screenshot(arg),
                 _ => eprintln!("[browse] script: unknown action {a}"),
             }
@@ -3831,6 +4108,7 @@ impl App {
 
     fn draw_details(&mut self, ui: &mut egui::Ui, area: Rect, now: Instant) {
         let Some(d) = self.model.details.as_ref() else { return };
+        self.flow.draws.0 += 1;
         if let Load::Failed(m) = &d.load {
             let m = m.clone();
             if Self::error_box(ui, area, &m) {
@@ -3928,6 +4206,7 @@ impl App {
                 return;
             }
             _ => {
+                self.flow.draws.1 += 1;
                 for (vi, i) in (d.ep_top..d.episodes.len()).enumerate().take(vis) {
                     let e = &d.episodes[i];
                     let r = Rect::from_min_size(Pos2::new(list.left(), list.top() + vi as f32 * EP_H), Vec2::new(list.width().min(900.0), EP_H - 4.0));
@@ -4103,8 +4382,18 @@ impl eframe::App for App {
         }
         self.check_interrupt(now);
         self.sync_profiles(now);
-        let field_focused = self.model.page() == PageKind::Search && self.model.search.focus.is_none();
-        self.input(now, field_focused);
+        if let Some(e) = self.model.next_failed.take()
+            && self.flow.transit.is_some()
+        {
+            self.transit_fail(format!("下一季的集數沒有載入（{e}）"), now);
+        }
+        if self.flow.transit.is_some() {
+            // The transition takes the keys; the page takes none (REQ-UX-035).
+            self.transit_input(now);
+        } else {
+            let field_focused = self.model.page() == PageKind::Search && self.model.search.focus.is_none();
+            self.input(now, field_focused);
+        }
 
         self.art.frame += 1;
         self.art.loading = 0;
@@ -4113,7 +4402,11 @@ impl eframe::App for App {
         ui.painter().rect_filled(full, 0.0, BG);
         let bar = Rect::from_min_max(full.min, Pos2::new(full.right(), full.top() + TOP_BAR));
         let area = Rect::from_min_max(Pos2::new(full.left(), bar.bottom()), full.max);
-        if self.profiles.menu.is_some() {
+        let transit = self.flow.transit.is_some();
+        if transit {
+            // Instead of the page: no details page, no episode list (REQ-UX-035).
+            self.transit_frame(ui, full, now);
+        } else if self.profiles.menu.is_some() {
             // The full-screen profile menu (REQ-UX-040) instead of the page.
             let art = &mut self.art;
             let mut avatar = |ctx: &egui::Context, service: ServiceId, p: &Profile| {
@@ -4150,22 +4443,30 @@ impl eframe::App for App {
             });
             self.sync_profiles(now);
         }
-        self.relogin_screen(ui, full, now);
-        // Enter or a click on this page asked to play.
+        if !transit {
+            self.relogin_screen(ui, full, now);
+        }
+        // Enter or a click on this page asked to play (or the next episode, in the transition).
         if let Some(req) = self.model.play.take()
             && matches!(self.mode, Mode::Browse)
             && !interrupt::interrupted()
         {
             self.unattended = std::mem::take(&mut self.model.play_unattended);
+            if let Some(t) = self.flow.transit.as_mut() {
+                t.label = self.model.bar_title(&req).text();
+                t.req = Some(req.clone());
+            }
             self.start_play(req, now);
         }
-        if matches!(self.mode, Mode::Starting(_) | Mode::Waiting(_)) {
+        if matches!(self.mode, Mode::Starting(_) | Mode::Waiting(_)) && self.flow.transit.is_none() {
             let r = Rect::from_center_size(area.center(), Vec2::new(360.0, 72.0));
             ui.painter().rect_filled(r, 8.0, Color32::from_black_alpha(220));
             ui.painter().text(r.center(), Align2::CENTER_CENTER, "準備播放…\nEsc：取消", FontId::proportional(20.0), Color32::WHITE);
         }
         if let Some((msg, at)) = &self.model.notice {
-            if now - *at < NOTICE_FOR {
+            if transit {
+                // Shown on the page after the transition.
+            } else if now - *at < NOTICE_FOR {
                 let p = ui.painter();
                 let g = p.layout(msg.clone(), FontId::proportional(17.0), Color32::WHITE, area.width() * 0.8);
                 let r = Rect::from_center_size(Pos2::new(area.center().x, area.bottom() - 48.0), g.size() + Vec2::new(32.0, 20.0));
@@ -4248,6 +4549,8 @@ fn tap_events(pos: Pos2) -> [Vec<Event>; 3] {
 /// - `tap=<x>,<y>`: move the mouse to `x`,`y` (points, as in the `[ui] layout` line), then
 ///   press and release the primary button there, one frame each (for the playback screen).
 /// - `retry`: the retry button.
+/// - `start-fail`: the next playback start fails (its error message), without opening the title.
+/// - `start-delay=<secs>`: the next playback start waits this long first (a slow start).
 /// - `shot=<file.png>`: save the next frame as PNG (program-internal, not a desktop capture).
 ///   Refused while a Netflix title plays (`App::screenshot`).
 fn parse_script(s: &str) -> VecDeque<(Duration, String)> {
@@ -4334,6 +4637,7 @@ mod tests {
             auth: Auths::new(),
             watch: None,
             set: ServiceSet::load(&[ServiceId::Netflix], std::env::temp_dir().join("browse-start-app-none/services.json")),
+            flow: Flow::default(),
         };
         (app, tx)
     }
@@ -5166,6 +5470,72 @@ mod tests {
         m.select_season(0, t);
         settle(&mut m, &f, t);
         assert_eq!((m.play.clone(), m.play_first), (None, None));
+    }
+
+    /// REQ-UX-035: the transition screen names the next episode; a next season that does not
+    /// load is an error for the transition (retry loads it again, then plays its episode 1).
+    #[test]
+    fn next_label_and_season_retry() {
+        use crate::player_next::NextPick;
+        let f = fake();
+        let (mut m, t) = ready_model(&f);
+        let show = f.search("接力測試", 0).unwrap().items.remove(0);
+        m.open_details(ServiceId::Netflix, show, t);
+        settle(&mut m, &f, t);
+        assert_eq!(m.next_label(NextPick::Episode(1)), "接力測試影集　第 1 季第 2 集　第 2 集：接力 1-2");
+        assert_eq!(m.next_label(NextPick::NextSeason), "接力測試影集　第 2 季第 1 集");
+        m.play_next(NextPick::NextSeason, 1, t);
+        let s = m.details.as_ref().unwrap().seasons[1].clone();
+        let d = Done { job: Job::Episodes { season: key(ServiceId::Netflix, &s.id), from: 0 }, pgen: m.generation((Slot::Episodes, None)), reply: Reply::Episodes(Err(CatalogError::Network)) };
+        m.out.clear();
+        m.apply(d, t);
+        assert!(m.next_failed.take().is_some(), "the transition shows the error");
+        assert_eq!((m.play.clone(), m.play_first), (None, None));
+        // Retry: the same season again, then its first episode with the count.
+        let season = m.details.as_ref().unwrap().season;
+        assert_eq!(season, 1);
+        m.play_season_first(season, 1, t);
+        settle(&mut m, &f, t);
+        assert_eq!(m.play.take(), Some(play_req("89000201", "89001")));
+        assert_eq!(m.play_unattended, 1);
+    }
+
+    /// REQ-UX-035: in the transition a failed start shows the error (not the page notice);
+    /// back leaves it; nothing to play is an error too.
+    #[test]
+    fn transit_fail_and_back() {
+        use crate::player_next::{NextPick, NextPlay};
+        let (mut app, _tx) = start_app();
+        let t = Instant::now();
+        // No details page: no next episode to play.
+        app.transit_start(NextPlay { pick: NextPick::Episode(1), unattended: 0 }, t);
+        assert_eq!(app.flow.transit.as_ref().and_then(|x| x.failed.clone()).as_deref(), Some("找不到下一集。"));
+        app.flow.transit.as_mut().unwrap().failed = None;
+        app.play_failed(play_req("89000102", "89001"), "boom", t);
+        assert_eq!(app.flow.transit.as_ref().and_then(|x| x.failed.clone()).as_deref(), Some("boom"));
+        assert!(app.model.notice.is_none(), "no page notice in the transition");
+        app.transit_back("Esc", t);
+        assert!(app.flow.transit.is_none());
+        // Out of the transition: the page notice as before.
+        app.play_failed(play_req("89000102", "89001"), "boom", t);
+        assert!(app.model.notice.is_some());
+    }
+
+    /// The `start-fail` and `start-delay` test actions of the transition cases.
+    #[test]
+    fn injected_start() {
+        let ok = |_: &AtomicBool| -> StartResult<u8> { Ok(7) };
+        let no = AtomicBool::new(false);
+        assert_eq!(injected(false, None, ok)(&no), Ok(7));
+        assert_eq!(injected(true, None, ok)(&no), Err("測試注入的啟動失敗。".to_string()));
+        let t = Instant::now();
+        assert_eq!(injected(false, Some(Duration::from_millis(120)), ok)(&no), Ok(7));
+        assert!(t.elapsed() >= Duration::from_millis(120));
+        // Cancelled during the wait: ends at once.
+        let yes = AtomicBool::new(true);
+        let t = Instant::now();
+        assert_eq!(injected(false, Some(Duration::from_secs(30)), ok)(&yes), Err("cancelled".to_string()));
+        assert!(t.elapsed() < Duration::from_secs(1));
     }
 
     /// The count of `play_next` goes only with the play it starts (review N2): a play the user

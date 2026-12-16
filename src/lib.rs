@@ -4,6 +4,7 @@
 pub mod audio;
 pub mod bench;
 pub mod browse;
+pub mod browse_profile;
 pub mod catalog;
 pub mod catalog_gql;
 pub mod cdm;

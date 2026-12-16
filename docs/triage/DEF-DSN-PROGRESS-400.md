@@ -264,3 +264,19 @@ lead 交接單 `wt/lead-build/triage-prog400-acc6.md`。來源：`docs/qa/DEF-DS
 ```
 cargo test --release --lib disney_play
 ```
+
+### 6.7 qa 追加資料的判讀（e93cffb）
+
+來源：`docs/qa/DEF-DSN-PROGRESS-400.md` 的「追加：triage 6.5 節第 1、2 項」。
+
+- 第 1 項：`subject without` 是 0 行，所以 `subject` 有 `sessionId` 與 `profileId`。6.4 節的第 3 個原因排除。
+- 第 2 項：不能判定。原因有 2 個：
+  - `browse` 只印前 5 個 id。
+  - 播放用的是 `/play/` 的 deeplink id，「繼續收看」排的是 `entity-` id，2 種 id 不能直接比對。
+- 結論不變：最可能的原因仍是 6.4 節的第 1 個（少了 4 個識別欄位）。6.6 節的交接單照舊派工。
+
+6.6 節驗收 6 的補充（避免 id 不同的問題）：
+
+1. qa 用 1 部電影，不用影集。原因：影集在「繼續收看」排只有 1 張影集卡片，沒有各集。用 `entity-` 的詳細頁網址開始播放（`https://www.disneyplus.com/browse/entity-<uuid>`），不用 `/play/` 網址。omniplay 會從詳細頁取得播放動作（`deeplink_id`），所以 2 種 id 都屬於同一部片。
+2. 主要的判定用 `progress userstate` 行。它讀的就是這部片，不用比對 id。
+3. 「繼續收看」排只當作輔助：這部片的 `entity-` id 在前 5 個時記 PASS。不在前 5 個時記「未判定」，不算 FAIL。

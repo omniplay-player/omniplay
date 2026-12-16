@@ -24,6 +24,21 @@ def arc_dash(r, n, gap):
     return circ, seg, f"{seg - gap:.2f} {circ - seg + gap:.2f}"
 
 
+def text_rect(box, cw):
+    """Estimated box of wordmark + tagline; cw = wordmark char width / font size (kept wide)."""
+    tx, ty, fs, tag = box
+    x1 = max(tx + 8 * cw * fs, tx + fs * 0.04 + len(tag) * 0.62 * fs * 0.26)
+    return tx, ty - fs * 0.8, x1, ty + fs * 0.55 + fs * 0.26 * 0.3
+
+
+def clear_radius(px, py, rect, gap):
+    """Distance from (px, py) to rect, minus gap: a circle around (px, py) inside it stays off the text."""
+    x0, y0, x1, y1 = rect
+    dx = max(x0 - px, 0, px - x1)
+    dy = max(y0 - py, 0, py - y1)
+    return math.hypot(dx, dy) - gap
+
+
 # ---------------------------------------------------------------- styles
 # Each style: key, name, concept, palette, why-not-like, font,
 # icon(p, small) -> inner svg in 512 box, deco(p, w, h, theme) -> svg,
@@ -46,16 +61,19 @@ def facet_icon(p, small):
             f'<polygon points="{tri(266, 256, 128)}" fill="#F2A541" stroke="#F2A541" stroke-width="12" stroke-linejoin="round"/>')
 
 
-def facet_deco(p, w, h, t):
+def facet_deco(p, w, h, t, box=None):
     a = "#0F4C5C" if t == "dark" else "#E9D7B0"
     b = "#F2A541"
     c = "#5FB7AC"
     r = h * 0.9
     cx, cy = w, h
+    sw = h * 0.08
+    if w / h < 2.5:  # 1200x630: keep the arc off the wordmark
+        r = min(r, (clear_radius(cx, cy, text_rect(box, 0.64), h * 0.03) - sw / 2) / 0.6)
     out = f'<polygon points="{w * 0.55:.0f},{h} {w},{h * 0.15:.0f} {w},{h}" fill="{a}"/>'
     circ, seg, dash = arc_dash(r * 0.6, 3, 40)
     for i, col in enumerate([b, c, a]):
-        out += (f'<circle cx="{cx:.0f}" cy="{cy:.0f}" r="{r * 0.6:.0f}" fill="none" stroke="{col}" stroke-width="{h * 0.08:.0f}" '
+        out += (f'<circle cx="{cx:.0f}" cy="{cy:.0f}" r="{r * 0.6:.0f}" fill="none" stroke="{col}" stroke-width="{sw:.0f}" '
                 f'stroke-dasharray="{dash}" stroke-dashoffset="{-i * seg:.2f}" opacity="0.55"/>')
     for i, (x, y, s) in enumerate([(0.62, 0.18, 0.05), (0.7, 0.8, 0.035), (0.9, 0.12, 0.03)]):
         out += f'<polygon points="{tri(w * x, h * y, h * s * 2)}" fill="{[b, c, b][i]}" opacity="0.8"/>'
@@ -79,11 +97,16 @@ def orbit_icon(p, small):
     return out
 
 
-def orbit_deco(p, w, h, t):
+def orbit_deco(p, w, h, t, box=None):
     line = "#7FE0C9" if t == "dark" else "#1F6F63"
     cx, cy = w * 0.92, h * 0.5
+    radii = [h * 0.3, h * 0.5, h * 0.7, h * 0.9]
+    if w / h < 2.5:  # 1200x630: rings around the bottom-right corner, off the text
+        cx, cy = w, h
+        rmax = clear_radius(cx, cy, text_rect(box, 0.66), h * 0.03)
+        radii = [rmax * f for f in (0.35, 0.57, 0.79, 1.0)]
     out = ""
-    for i, r in enumerate([h * 0.3, h * 0.5, h * 0.7, h * 0.9]):
+    for i, r in enumerate(radii):
         out += f'<circle cx="{cx:.0f}" cy="{cy:.0f}" r="{r:.0f}" fill="none" stroke="{line}" stroke-width="2.5" opacity="{0.45 - i * 0.09:.2f}"/>'
         a = math.radians(200 + i * 37)
         out += f'<circle cx="{cx + r * math.cos(a):.0f}" cy="{cy + r * math.sin(a):.0f}" r="{6 + i * 2}" fill="{line}" opacity="0.8"/>'
@@ -113,12 +136,13 @@ def sketch_icon(p, small):
             '</g>')
 
 
-def sketch_deco(p, w, h, t):
+def sketch_deco(p, w, h, t, box=None):
     ink = "#F3E6C8" if t == "dark" else "#2E2A24"
     out = f'<g filter="url(#{p}rough)" fill="none" stroke-linecap="round">'
     out += f'<path d="M{w * 0.55:.0f} {h * 0.82:.0f} C{w * 0.65:.0f} {h * 0.7:.0f} {w * 0.75:.0f} {h * 0.95:.0f} {w * 0.95:.0f} {h * 0.78:.0f}" stroke="#E9B44C" stroke-width="10"/>'
     out += f'<path d="M{w * 0.08:.0f} {h * 0.86:.0f} C{w * 0.2:.0f} {h * 0.82:.0f} {w * 0.3:.0f} {h * 0.9:.0f} {w * 0.42:.0f} {h * 0.84:.0f}" stroke="#5B8E55" stroke-width="8"/>'
-    for i, (x, y, r) in enumerate([(0.82, 0.22, 0.12), (0.93, 0.45, 0.06), (0.74, 0.5, 0.04)]):
+    third = (0.9, 0.72, 0.04) if w / h < 2.5 else (0.74, 0.5, 0.04)  # 1200x630: off the wordmark
+    for i, (x, y, r) in enumerate([(0.82, 0.22, 0.12), (0.93, 0.45, 0.06), third]):
         out += f'<circle cx="{w * x:.0f}" cy="{h * y:.0f}" r="{h * r:.0f}" stroke="{ink}" stroke-width="5" opacity="0.7"/>'
     out += '</g>'
     return out
@@ -143,7 +167,7 @@ def retro_icon(p, small):
             + f'<polygon points="{tri(264, 236, 100)}" fill="#3B2416" stroke="#3B2416" stroke-width="12" stroke-linejoin="round"/>')
 
 
-def retro_deco(p, w, h, t):
+def retro_deco(p, w, h, t, box=None):
     cols = ["#E8772E", "#F2B134", "#8A9A3B"] if t == "dark" else ["#E8772E", "#F2B134", "#8A9A3B"]
     band = h * 0.06
     out = ""
@@ -151,12 +175,22 @@ def retro_deco(p, w, h, t):
         y = h - band * (3 - i) - h * 0.04
         out += f'<rect x="0" y="{y:.0f}" width="{w}" height="{band:.0f}" fill="{c}"/>'
     # sun arcs at right
-    narrow = w / h < 2.5
-    cx, cy = w - h * (0.28 if narrow else 0.42), h - band * 3 - h * 0.04
-    k = 0.22 if narrow else 0.6
+    cy = h - band * 3 - h * 0.04
+    if w / h < 2.5:
+        # 1200x630: keep the sun right of the tagline and below the wordmark.
+        # Text widths are estimates on the wide side (serif, letter-spacing).
+        tx, ty, fs, tagline = box
+        gap = h * 0.03
+        word_bottom = ty + fs * 0.3                      # descender of "y"
+        tag_right = tx + fs * 0.04 + len(tagline) * 0.62 * fs * 0.26
+        outer = min(cy - word_bottom - gap, (w - tag_right) / 2 - gap)
+        r0 = outer / 1.065                               # outer edge = r0 + stroke / 2
+        cx = tag_right + gap + outer
+    else:
+        cx, r0 = w - h * 0.42, h * 0.6
     for i, c in enumerate(cols):
-        r = h * k * (1 - i * 0.24)
-        out += f'<path d="M{cx - r:.0f} {cy:.0f} A{r:.0f} {r:.0f} 0 0 1 {cx + r:.0f} {cy:.0f}" fill="none" stroke="{c}" stroke-width="{h * k * 0.13:.0f}"/>'
+        r = r0 * (1 - i * 0.24)
+        out += f'<path d="M{cx - r:.0f} {cy:.0f} A{r:.0f} {r:.0f} 0 0 1 {cx + r:.0f} {cy:.0f}" fill="none" stroke="{c}" stroke-width="{r0 * 0.13:.0f}"/>'
     return out
 
 
@@ -181,7 +215,7 @@ def aurora_icon(p, small):
             f'<polygon points="{tri(266, 256, 118)}" fill="url(#{p}g)" stroke="url(#{p}g)" stroke-width="14" stroke-linejoin="round"/>')
 
 
-def aurora_deco(p, w, h, t):
+def aurora_deco(p, w, h, t, box=None):
     op = "0.55" if t == "dark" else "0.35"
     out = f'<filter id="{p}blur" x="-20%" y="-50%" width="140%" height="200%"><feGaussianBlur stdDeviation="{h * 0.06:.0f}"/></filter>'
     out += f'<g filter="url(#{p}blur)" opacity="{op}">'
@@ -255,7 +289,7 @@ def banner_svg(st, w, h, theme, p=None, standalone=True):
     tagline = "one player · every stream"
     fill_word = f'url(#{p}g)' if (st["key"] == "aurora" and theme == "dark") else t["fg"]
     body = (f'<defs>{defs}</defs><rect width="{w}" height="{h}" fill="{t["bg"]}"/>'
-            + st["deco"](p, w, h, theme)
+            + st["deco"](p, w, h, theme, box=(tx, ty, fs, tagline))
             + f'<svg x="{ix:.0f}" y="{iy:.0f}" width="{isz:.0f}" height="{isz:.0f}" viewBox="0 0 512 512">{st["icon"](p + "i-", False)}</svg>'
             + f'<text x="{tx:.0f}" y="{ty:.0f}" font-family="{SVG_ESC(st["font"])}" font-size="{fs:.0f}" font-weight="{st["weight"]}" '
               f'letter-spacing="{st["spacing"]}" fill="{fill_word}">omniplay</text>'

@@ -1,0 +1,202 @@
+//! Re-login screen and login file change check (M5, REQ-MSV-041, 042, 043).
+//!
+//! - The screen (`draw`) has a login prompt with the plain service name, the command to run in
+//!   a terminal (`login_command`), and the buttons "重新檢查" (Enter) and "取消" (Esc). No text
+//!   field: the user types the login data in the terminal only (docs/multiservice/plan.md 9).
+//! - While the screen is open, `Watch` checks the modification time of the service's login data
+//!   file every `CHECK_EVERY` (2 s) on its own thread. Only `metadata` is called: the file is
+//!   never opened or read. A change wakes the UI; the browse window then reloads the login data
+//!   (`Auth::reload`) and asks for the home page once (`browse::Job::Relogin`).
+//! - Log lines name the service only (`service=<id>`), never the file path.
+
+use crate::catalog::CatalogError;
+use crate::service::ServiceId;
+use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Vec2};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant, SystemTime};
+
+/// Time between two checks of the login data file.
+pub const CHECK_EVERY: Duration = Duration::from_secs(2);
+
+/// Login hooks of one service.
+#[derive(Clone)]
+pub struct Auth {
+    /// The login data file. Only its modification time is read.
+    pub file: PathBuf,
+    /// Load the login data of the service again (runs on a request thread, before the retry).
+    pub reload: Arc<dyn Fn() + Send + Sync>,
+    /// The catalog cache directory to read when the login expired: the profile remembered in
+    /// `services.json` (`catalog_cache::remembered_dir`). None: no remembered profile, no cache.
+    pub cache_dir: Arc<dyn Fn() -> Option<PathBuf> + Send + Sync>,
+}
+
+/// The login hooks of each service (a service without them has no re-login screen).
+pub type Auths = BTreeMap<ServiceId, Auth>;
+
+/// Modification time of `file` (`metadata` only; the file is not opened). None: no file.
+pub fn mtime(file: &Path) -> Option<SystemTime> {
+    std::fs::metadata(file).ok()?.modified().ok()
+}
+
+/// The login command of `service`, taken from the not-logged-in message of the catalog
+/// (`CatalogError::NotLoggedIn`): the text between the backquotes, for example
+/// `omniplay login disney` (REQ-CLI-002).
+pub fn login_command(service: ServiceId) -> String {
+    let msg = CatalogError::NotLoggedIn(service.name()).to_string();
+    msg.split('`').nth(1).unwrap_or_default().to_string()
+}
+
+/// Checks the modification time of a login data file every `every` on its own thread, until
+/// dropped. `wake` runs after each change found.
+pub struct Watch {
+    pub service: ServiceId,
+    stop: Arc<AtomicBool>,
+    changed: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Watch {
+    pub fn start(service: ServiceId, file: PathBuf, every: Duration, wake: Arc<dyn Fn() + Send + Sync>) -> Watch {
+        let stop = Arc::new(AtomicBool::new(false));
+        let changed = Arc::new(AtomicBool::new(false));
+        let (s, c) = (stop.clone(), changed.clone());
+        let work = move || {
+            let mut last = mtime(&file);
+            loop {
+                let until = Instant::now() + every;
+                while !s.load(Ordering::SeqCst) && Instant::now() < until {
+                    std::thread::park_timeout(until.saturating_duration_since(Instant::now()));
+                }
+                if s.load(Ordering::SeqCst) {
+                    return;
+                }
+                let now = mtime(&file);
+                if now != last {
+                    last = now;
+                    eprintln!("[relogin] service={} login file changed", service.name());
+                    c.store(true, Ordering::SeqCst);
+                    wake();
+                }
+            }
+        };
+        let thread = std::thread::Builder::new()
+            .name("relogin-watch".into())
+            .spawn(work)
+            .map_err(|e| eprintln!("[relogin] service={} cannot start the check thread: {e}", service.name()))
+            .ok();
+        Watch { service, stop, changed, thread }
+    }
+
+    /// True once after each change found.
+    pub fn take_changed(&self) -> bool {
+        self.changed.swap(false, Ordering::SeqCst)
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            t.thread().unpark();
+            let _ = t.join();
+        }
+    }
+}
+
+/// What the user did on the screen this frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    None,
+    Check,
+    Cancel,
+}
+
+/// The re-login screen of `service` over `area`. `status`: one line under the command
+/// (checking, still not logged in, ...).
+pub fn draw(ui: &mut egui::Ui, area: Rect, service: ServiceId, status: &str) -> Action {
+    let p = ui.painter_at(area);
+    p.rect_filled(area, 0.0, Color32::from_black_alpha(200));
+    let r = Rect::from_center_size(area.center(), Vec2::new(area.width().min(640.0), 300.0));
+    p.rect_filled(r, 8.0, Color32::from_gray(32));
+    let x = r.left() + 32.0;
+    let mut y = r.top() + 36.0;
+    let mut line = |text: String, size: f32, color: Color32, mono: bool| {
+        let font = if mono { FontId::monospace(size) } else { FontId::proportional(size) };
+        p.text(Pos2::new(x, y), Align2::LEFT_CENTER, text, font, color);
+        y += size + 18.0;
+    };
+    // The plain service name in the login prompt only (REQ-MSV-062).
+    line(format!("請重新登入 {}", service.label()), 24.0, Color32::WHITE, false);
+    line("在終端機執行下面的指令，照提示登入：".into(), 17.0, Color32::from_gray(200), false);
+    line(login_command(service), 20.0, Color32::WHITE, true);
+    line(status.to_string(), 16.0, Color32::from_gray(160), false);
+    let by = r.bottom() - 64.0;
+    let check = Rect::from_min_size(Pos2::new(x, by), Vec2::new(180.0, 40.0));
+    let cancel = Rect::from_min_size(Pos2::new(x + 196.0, by), Vec2::new(140.0, 40.0));
+    if ui.put(check, egui::Button::new(egui::RichText::new("重新檢查（Enter）").size(17.0))).clicked() {
+        return Action::Check;
+    }
+    if ui.put(cancel, egui::Button::new(egui::RichText::new("取消（Esc）").size(17.0))).clicked() {
+        return Action::Cancel;
+    }
+    Action::None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn login_commands() {
+        assert_eq!(login_command(ServiceId::Netflix), "omniplay login netflix");
+        assert_eq!(login_command(ServiceId::Disney), "omniplay login disney");
+    }
+
+    /// A temporary login file: a change of its modification time is found within 2 checks; no
+    /// change, nothing found. Dropping the watch ends its thread at once.
+    #[test]
+    fn watch_finds_mtime_change() {
+        let dir = std::env::temp_dir().join(format!("omniplay-m5-watch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("login.json");
+        std::fs::write(&file, b"{\"test\":true}").unwrap();
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let w2 = wakes.clone();
+        let every = Duration::from_millis(50);
+        let watch = Watch::start(ServiceId::Disney, file.clone(), every, Arc::new(move || {
+            w2.fetch_add(1, Ordering::SeqCst);
+        }));
+        std::thread::sleep(every * 3);
+        assert!(!watch.take_changed());
+        let t = SystemTime::now() + Duration::from_secs(5);
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(t).unwrap();
+        let until = Instant::now() + Duration::from_secs(2);
+        while !watch.take_changed() {
+            assert!(Instant::now() < until, "no change found");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(wakes.load(Ordering::SeqCst), 1);
+        assert!(!watch.take_changed());
+        // A file that is made later is a change too.
+        let other = dir.join("new.json");
+        let w = Watch::start(ServiceId::Netflix, other.clone(), every, Arc::new(|| {}));
+        std::thread::sleep(every * 2);
+        std::fs::write(&other, b"{}").unwrap();
+        let until = Instant::now() + Duration::from_secs(2);
+        while !w.take_changed() {
+            assert!(Instant::now() < until, "new file not found");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let t0 = Instant::now();
+        drop(watch);
+        drop(w);
+        assert!(t0.elapsed() < Duration::from_millis(500));
+        assert_eq!(mtime(&dir.join("none")), None);
+    }
+}

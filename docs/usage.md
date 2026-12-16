@@ -55,6 +55,7 @@
 | `~/.config/omniplay/netflix/` | 登入 cookie（`cookies.json`）與播放連線的資料。如果有設定 `XDG_CONFIG_HOME`，改用 `$XDG_CONFIG_HOME/omniplay/netflix/`。 |
 | `~/.local/share/omniplay/cdm/` | CDM 的裝置資料。如果有設定 `XDG_DATA_HOME`，改用 `$XDG_DATA_HOME/omniplay/cdm/`。 |
 | `~/.cache/nfview/posters/` | 海報快取。如果有設定 `XDG_CACHE_HOME`，改用 `$XDG_CACHE_HOME/nfview/posters/`。 |
+| `~/.cache/omniplay/catalog/` | 目錄快取（見 4.10 節）。如果有設定 `XDG_CACHE_HOME`，改用 `$XDG_CACHE_HOME/omniplay/catalog/`。 |
 
 注意：`~/.config/omniplay/netflix/` 的檔案有登入資料。不可把這個目錄的檔案傳給別人，也不可貼到 issue 或 log。
 
@@ -607,6 +608,81 @@ XDG_CONFIG_HOME=$(mktemp -d) tools/headless.sh ./target/release/omniplay browse 
 
 - 舊的 `browse --fake` 測試腳本開始時會先遇到設定檔選單。在腳本開頭加 `key=enter`，選擇 #1。#1 的首頁和之前相同。
 
+### 4.10 登入失效與重新登入
+
+#### 目錄快取
+
+- 每次成功讀取 1 個服務的首頁後，程式覆寫這個服務、這個設定檔的目錄快取。
+- 位置是 `~/.cache/omniplay/catalog/<服務>/<雜湊>/home.json`。`<雜湊>` 由設定檔 id 算出，路徑中沒有設定檔 id。
+- 檔案權限是 `0600`，目錄權限是 `0700`。
+- 快取只有 5 種欄位：`title`（片名）、`id`、`rank`（排名）、`poster`（海報網址，不含查詢參數）、`fetched`（取得時間，Unix 秒數）。
+- 快取沒有 cookie、token、`authURL` 或金鑰。
+- 快取寫到目前使用的設定檔的目錄。`services.json` 記住的設定檔和目前的設定檔不同時，照目前的設定檔寫。
+- 程式在取首頁前記下設定檔。取首頁期間切換了設定檔時，這次不寫快取。log 有 `service=<服務> cache skipped: profile changed`。下一次取首頁時照常寫入。
+- Netflix 切換設定檔後，程式重新讀取工作階段資料。讀取失敗時，程式不寫 Netflix 的快取，直到下一次讀取成功。下一次切換成功時，讀取也成功。
+- Disney+ 設定檔 id 有 2 個來源：設定檔清單中的 `activeProfile`，或最後 1 次成功切換的設定檔。程式還沒取得設定檔清單時，或切換失敗後，不寫 Disney+ 的快取。log 有 `service=disney cache skipped: no profile id`。
+- `--fake` 的 Netflix 假目錄用假工作階段目前的設定檔 id 寫快取（見 4.9 節）。切換設定檔後，下一次的快取寫到新設定檔的目錄。上一個設定檔的快取不變。
+- `--fake` 的 Disney+ 假目錄沒有設定檔，用設定檔 id `fake` 寫快取。
+
+#### 登入失效的分區
+
+1 個服務的登入失效時，這個服務的分區改變如下。其他服務的分區不變。
+
+- 快取在 7 天內：分區列出快取的片子。標題旁顯示 `登入已失效　目錄取得時間 <年-月-日 時:分>`。
+- 快取超過 7 天或不存在：分區只顯示 `請重新登入 <服務>` 與「重新登入（L）」按鈕。
+- 程式只讀 `services.json` 記住的設定檔的快取。沒有記住的設定檔時，當成沒有快取。程式不讀其他設定檔的快取。
+
+#### 重新登入畫面
+
+點選登入失效服務的片子、按「重新登入」或按 `L` 時，畫面顯示重新登入畫面。畫面上有：
+
+- 登入提示，例如 `請重新登入 Disney+`。
+- 要在終端機執行的指令：Netflix 是 `omniplay login netflix`，Disney+ 是 `omniplay login disney`。
+- 「重新檢查（Enter）」與「取消（Esc）」按鈕。
+
+畫面沒有文字輸入欄位。帳號與密碼只在終端機輸入。
+
+重新登入的步驟：
+
+1. 在終端機執行畫面上的指令，照提示登入。
+2. 回到選片畫面。程式每 2 秒檢查 1 次登入資料檔的修改時間。修改時間改變時，程式自動重新檢查。
+3. 也可以按 Enter 或「重新檢查」，立刻檢查。
+4. 登入成功時，畫面回到選片畫面，`登入已失效` 消失。如果你是點選片子開啟這個畫面，程式開啟這部片的詳細頁並開始播放。
+5. 登入仍然失效時，畫面顯示 `還沒有登入。請在終端機執行上面的指令，再按「重新檢查」。`。
+
+按 `Esc` 或「取消」，回到選片畫面。
+
+程式只讀取登入資料檔的修改時間，不讀內容。背景執行緒做這個檢查，畫面不會停住。
+
+log：
+
+- 開啟畫面：`relogin open service=<服務> id=<id>`。
+- 每次檢查：`relogin check service=<服務> via=<enter|button|mtime>`，接著 `service=<服務> login reload`。
+- 結果：`relogin ok service=<服務>` 或 `relogin failed service=<服務> still_expired=<true|false>`。
+
+#### 測試用的注入
+
+用環境變數 `NFVIEW_FAKE_AUTH_EXPIRED` 讓程式把服務當成登入失效：
+
+```
+NFVIEW_FAKE_AUTH_EXPIRED=disney tools/headless.sh ./target/release/omniplay browse --fake tests/fixtures/browse
+```
+
+- 格式是 `<服務 id>[,<服務 id>]`。服務 id 是 `netflix` 或 `disney`。
+- 程式只改變對登入狀態的判斷，不改登入資料檔。
+- 不認得的服務 id：程式印 1 行警告，不使用這個 id。
+- `--fake` 與登入的帳號都有作用。
+- 登入資料檔的修改時間改變後，下一次檢查時注入解除。用 `touch` 改修改時間，可以測試自動檢查與重新登入成功。
+
+測試時，把 `XDG_CONFIG_HOME` 與 `XDG_CACHE_HOME` 設成新的暫存目錄，不要用真實的目錄。要顯示 `--fake` 的快取，`services.json` 要記住設定檔：Netflix 是 #1 的 id `FAKEPRF-A1`，Disney+ 是 `fake`。Netflix 記住設定檔時，程式也不顯示第一次的設定檔選單：
+
+```
+export XDG_CONFIG_HOME=$(mktemp -d) XDG_CACHE_HOME=$(mktemp -d)
+mkdir -p $XDG_CONFIG_HOME/omniplay/disney
+echo '{"test":true}' > $XDG_CONFIG_HOME/omniplay/disney/login.json
+echo '{"netflix":{"profile":"FAKEPRF-A1"},"disney":{"profile":"fake"}}' > $XDG_CONFIG_HOME/omniplay/services.json
+```
+
 ## 5. 字幕
 
 播放開始時，程式選 `OMNIPLAY_SUB_LANG` 指定的字幕語言。如果沒有設定，程式選 `zh-Hant`（繁體中文）。
@@ -752,11 +828,13 @@ OMNIPLAY_SUB_BG_OPACITY=60 omniplay play 80000000
 | `Esc` | 回到上一頁 |
 | `/` | 在首頁開啟搜尋頁 |
 | `P` | 在首頁開啟設定檔切換選單。見 4.9 節。 |
+| `L` | 在首頁開啟登入失效服務的重新登入畫面（見 4.10 節） |
 | `F5` | 重新讀取這一頁失敗的部分：首頁的分區、詳細頁、搜尋的服務組。其他分區或組有內容時也有作用。 |
 | `Q` | 結束程式 |
 
-- 在搜尋頁的輸入框輸入文字時，左方向鍵、右方向鍵、`/`、`Q` 只作用在輸入框。
+- 在搜尋頁的輸入框輸入文字時，左方向鍵、右方向鍵、`/`、`Q`、`L` 只作用在輸入框。
 - 設定檔選單開啟時，方向鍵移動焦點，`Enter` 選擇。`Esc` 關閉切換選單，`Q` 結束程式。PIN 輸入框開啟時，數字鍵輸入 PIN，`Backspace` 刪除 1 個數字。`Enter` 送出，`Esc` 取消。
+- 重新登入畫面只接受 2 個按鍵：Enter 重新檢查，`Esc` 取消。
 - 滑鼠滾輪也可以移動焦點。
 
 ## 7. 錯誤訊息與處理

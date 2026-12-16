@@ -26,7 +26,8 @@ REAL = (Path.home() / ".local/state/nfplay").resolve()
 TOP = Path(os.environ.get("NF_LEASE_DIR") or tempfile.mkdtemp(prefix="nflease-test-")).resolve()
 if TOP == REAL or REAL in TOP.parents:
     sys.exit(f"refusing to use the real lease state {REAL}; set NF_LEASE_DIR to a temporary directory")
-A, B, LEAD = "w1A:pD", "w1A:pC", "w1A:p8"  # qa, platform, lead (tools/hooks/roles.json)
+ROLES = json.loads((ROOT / "tools/hooks/roles.json").read_text())  # panes: only in roles.json
+A, B, LEAD = ROLES["qa"], ROLES["platform"], ROLES["lead"]
 
 FAKE_PLAY = """import sys
 for w in sys.argv[1:]:
@@ -163,8 +164,8 @@ class Run(unittest.TestCase):
         self.assertRegex(out, r"(?m)^UNRELEASED: M4-A ")
         self.assertRegex(out, r"(?m)^disney UNRELEASED: M4-B ")
         # both reach lead and the coordinator
-        self.assertEqual(sum(m.startswith(("agent prompt w1A:p8 DISNEY+ 警告", "agent prompt w1A:p2 DISNEY+ 警告")) for m in e.messages()), 2)
-        self.assertEqual(sum(m.startswith(("agent prompt w1A:p8 NETFLIX 警告", "agent prompt w1A:p2 NETFLIX 警告")) for m in e.messages()), 2)
+        self.assertEqual(sum(m.startswith((f"agent prompt {LEAD} DISNEY+ 警告", f"agent prompt {ROLES['coordinator']} DISNEY+ 警告")) for m in e.messages()), 2)
+        self.assertEqual(sum(m.startswith((f"agent prompt {LEAD} NETFLIX 警告", f"agent prompt {ROLES['coordinator']} NETFLIX 警告")) for m in e.messages()), 2)
 
     def test_released_and_other_lines(self):
         e = Env("rel")
@@ -191,7 +192,7 @@ class Run(unittest.TestCase):
     def test_holder_and_lock(self):
         e = Env("hold")
         rc, out, _ = e.run("run", "--service", "disney", "--", "true")
-        self.assertEqual((rc, out), (1, 'LEASE FAIL no lease; ask lead: herdr agent prompt w1A:p8 "DISNEY+ 申請 <TaskID>"\n'))
+        self.assertEqual((rc, out), (1, f'LEASE FAIL no lease; ask lead: herdr agent prompt {LEAD} "DISNEY+ 申請 <TaskID>"\n'))
         self.assertEqual(e.run("grant", "M4-A", A, admin=True)[0], 0)
         rc, out, _ = e.run("run", "--service", "disney", "--", "true")  # a Netflix lease is not a Disney+ lease
         self.assertEqual(rc, 1, out)
@@ -266,7 +267,8 @@ class Compat(unittest.TestCase):
         shutil.copy(ROOT / "tools/hooks/roles.json", old / "tools/hooks/roles.json")
         before = steps(Env("compat-old", gap="300", tool=old / "tools/nflease.py"))
         after = steps(Env("compat-new", gap="300"))
-        before = [norm(x, old) for x in before]
+        # the old tool wrote the lead pane into its "no lease" hint; now it comes from roles.json (LEAD-PANE)
+        before = [norm(x, old).replace("herdr agent prompt w1A:p8 ", f"herdr agent prompt {LEAD} ") for x in before]
         # the one intended change: `status` without --service also lists the other services ("disney ...")
         after = [re.sub(r"(?m)^disney .*\n", "", norm(x, ROOT)) for x in after]
         if os.environ.get("NF_LEASE_COMPAT_OUT"):

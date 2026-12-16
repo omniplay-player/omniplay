@@ -208,7 +208,7 @@ def c_run(a):
     d = load()
     h = d.get("holder")
     if not h:
-        die(f"no lease; ask lead: herdr agent prompt w1A:p8 \"{S['label']} 申請 <TaskID>\"")
+        die(f"no lease; ask lead: herdr agent prompt {ROLES['lead']} \"{S['label']} 申請 <TaskID>\"")
     if h["pane"] != ME:
         die(f"lease is held by {h['task']} {h['pane']}, not you ({ME or '?'})")
     if expired(h):

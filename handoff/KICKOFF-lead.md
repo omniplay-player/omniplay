@@ -1956,3 +1956,13 @@ coordinator 轉達使用者的新需求：omniplay 的 icon 與 banner 設計稿
 | 恢復 coordinator session | 問使用者 |
 
 2026-12-16 22:31，USER-DSN 租約已過期（20:44）。使用者的 `omniplay-dev browse`（PID 22373）還開著，lead 不停止它。lead 收回 USER-DSN，把 Netflix 主租約發給 qa 做 UX-OBS-1。
+
+### lead 決定 104：重新登入畫面的 `Q`（DEF-RELOGIN-Q，2026-12-16）
+
+pm 登錄 DEF-RELOGIN-Q：選片畫面的重新登入畫面開著時，按 `Q` 不會結束程式。
+
+1. 預期行為：重新登入畫面開著時，按 `Q` 結束程式。和設定檔選單相同（`docs/usage.md` 第 886 行：`Esc` 關閉選單，`Q` 結束程式）。選片畫面的其他地方，`Q` 也是結束程式（第 883 行）。
+2. `Esc` 與「取消」照舊：關閉重新登入畫面，回到選片畫面（REQ-MSV-041）。
+3. 結束前照 REQ-PLAY-090 的順序收尾。重新登入畫面開著時沒有播放，沒有 license 要釋放。背景的登入檢查（REQ-MSV-042）照一般結束停止，不再讀登入資料檔。
+4. 對照的 REQ：sa 在 REQ-MSV-041 加 1 句與 1 項驗收：「按 `Q`，程序 2 秒內結束，結束碼 0」。用 REQ-MSV-040 的注入變數開啟畫面，Netflix 與 Disney+ 各做 1 次。
+5. 驗收用 `NFVIEW_UI_SCRIPT` 送 `Q`，不用真實帳號。`docs/usage.md` 的重新登入畫面段落加 `Q` 的說明。

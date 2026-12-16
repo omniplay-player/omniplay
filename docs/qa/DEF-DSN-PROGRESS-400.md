@@ -66,3 +66,38 @@
 ### 要確認時
 
 - 用 `browse` 記錄設定檔 #2「繼續收看」排全部 43 個的 id，同時取得這部片的 `entity-` id。這要用帳號。照 6.5 節的修正後實測做，或由 lead 另行決定。
+
+## Redo：帳號驗收 6、7（2026-12-17，`26fdcac`）
+
+- **Issue／PR：** issue #277，PR #287（合併 commit `26fdcac`）。
+- **版本：** platform 合併時 build 的執行檔（`src`、`Cargo.toml`、`Cargo.lock` 和 `26fdcac` 相同），複製到 qa 的 scratchpad。sha256 開頭 `1a09d28e3ff36901`，30872928 bytes（和 platform 報告的改後大小相同）。
+- **日期：** 2026-12-17 06:09～06:16。
+- **租約：** Disney+ 主租約 `DEF-DSN-PROGRESS-400R`（lead 核准，計畫 `wt/lead-build/qa-prog400r-plan.md`），06:15:58 歸還。
+- **其他程序：** 使用者的 `omniplay-dev browse`（PID 44082）執行中。照決定 107 第 6 項記錄，沒有停止它。
+- **判定：** 驗收 6 **PASS**。驗收 7 不適用（結果相符）。
+
+### 步驟與結果
+
+1. **選片（9335，不播放）：** 開「電影」頁（`/zh-hant/browse/movies`），31 個 `entity-` 連結。選第 1 個：`entity-46bee9e1-…`（`<title>`）。結束時開 `about:blank`。
+2. **播放前（omniplay `browse`，06:10）：** 設定檔 #2，「繼續收看」排（第 21 排）前 5 個沒有這部片。
+3. **播放（06:10:13～06:15:20）：** `play https://www.disneyplus.com/browse/entity-<uuid>`，`NFVIEW_UI_SCRIPT='300:key=q'`。經 `tools/nflease.py run --service disney` 與主 tree 的 `tools/headless.sh`。結束碼 0。
+4. **播放後（omniplay `browse`，06:15，停止後約 1 分鐘）：** 「繼續收看」排第 1 個是這部片（`col=0`）。原本的前 4 個往後移 1 個。
+
+| 項目 | 結果 |
+|---|---|
+| `progress fields` | `entityId=yes actionInfoBlock=yes playbackInfoBlock=yes subscriptionId=yes subject sessionId=yes profileId=yes`（6 項都是 `yes`） |
+| 送出 | `playbackStarted sent` 1 次，`playbackHeartbeat sent` 9 次，`playbackEnded sent` 1 次（`license released` 之後） |
+| `progress: HTTP` | 0 行（沒有 400，也沒有 202 的 `rejected`） |
+| `progress userstate` | `progressPercentage=3 secondsRemaining=6765` |
+| 片長 | `duration 7035.375` |
+| 片長減 300 秒 | 6735.4 秒。和 `secondsRemaining` 差 29.6 秒，小於 60 秒 |
+| 「繼續收看」排 | 播放後第 1 個（PASS，6.7 節第 3 項） |
+| 播放 | 從 0 秒開始。`frames: shown=7179 dropped=2`，`span=299.74s`，`decode_errors=0`。第 300 秒按 `Q`，`license released`，`release_ms=8` |
+| log | `Bearer`、`eyJ`、`hmac=`、`psid=`：0 行。E123、`LEASE WARN`：0 行 |
+
+- `secondsRemaining` 6765 對應的位置是 270.4 秒。比停止的 300 秒早約 30 秒，可能是服務記錄最後 1 次 heartbeat 的位置 **[不確定]**。
+- 改前（f88be48）的驗收 6 是 [不確定]。改後 `userstate` 有這部片的進度，「繼續收看」排也有這部片。
+
+### 原始資料
+
+- qa scratchpad 的 `prog400r/pick.mjs`、`prog400r/pick.json`、`prog400r/play.log`、`prog400r/before.log`、`prog400r/after1.log`（過濾後，本機，沒有 commit）。

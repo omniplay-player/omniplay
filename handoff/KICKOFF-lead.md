@@ -2135,3 +2135,16 @@ triage 的判讀：`docs/triage/DEF-NF-WEB-ORDER.md` 第 7 節。qa 的觀察：
 3. **服務介面：** 讀取放在 `Source` 的新方法，預設回傳空值。沒有這個資料的服務（Disney+、假資料以外）不顯示進度。所有包裝層（`Delayed`、`browse::Injected`、`NetflixLogin`）都要轉送，並有測試（同 DEF-NEXT-START-POS 的做法）。
 4. **假資料：** `tests/fixtures/browse` 補 1 部有進度的電影與 1 部有目前集的影集，供 REQ-UX-004 的驗收使用。
 5. 這個決定滿足 pm 的前提 2。下一個 swe 名額照 pm 的順序派：TD-DEBUG-TEST-DELTA，再來是 UX-CARD。
+
+**決定 112 補充（2026-12-17）：「繼續觀看」排的影集進度**
+
+來源：REQ-UX-006（`158b34c`）的待決事項。
+
+1. swe 先確認首頁資料。影集節點有目前集的 `bookmarkPosition` 與 `runtime` 時，直接用，不加請求。
+2. 首頁資料沒有時，另外讀。條件如下：
+   - 只讀「繼續觀看」排。其他排的影集卡片不畫進度條，展開後才顯示（決定 112 第 2 點）。
+   - 每一頁送 1 個請求。Falcor 路徑用片子 id 的清單，一次讀整頁的 `current` 的 `runtime` 與 `bookmarkPosition`（和 `catalog.rs` 讀 `ITEM_FIELDS` 的方式相同）。不要每張卡片各送 1 個請求。
+   - 用背景工作讀，排先畫出來，進度條在結果回來後補上。
+   - 結果和展開卡片共用同一個快取（決定 112 第 2 點）。
+   - 讀不到或失敗時，不畫進度條。log 印 1 行，不印片名。
+3. 理由：網頁版的「繼續觀看」排一開始就有進度條。每頁 1 個請求的成本小。

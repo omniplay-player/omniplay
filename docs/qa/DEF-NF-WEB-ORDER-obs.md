@@ -877,7 +877,7 @@ sec-fetch-site
 
 ### 5. 瀏覽器語言 `zh-TW`
 
-- **`--lang=zh-TW` 沒有生效。** B 的 `accept-language` 仍是 `en-US,en;q=0.9`，和 A 相同。所以這次不能判斷 `accept-language` 對順序的影響。
+- **`--lang=zh-TW` 沒有生效。** B 的 `accept-language` 仍是 `en-US,en;q=0.9`，和 A 相同。所以 B 不能判斷 `accept-language` 的影響。重做的結果見下一節。
 - 回應 section 1 前 10 個 `videoId`（每個 entity 取第 1 個）：
 
 | 序 | 「愛情」A | 「愛情」B | 「love」A | 「love」B |
@@ -897,8 +897,18 @@ sec-fetch-site
 - 「愛情」第 6、7 個：A 和 B 對調。B 和 O4 第 3 次相同。`accept-language` 沒有改變，所以這個差異和語言無關。
 - 「love」：A 和 B 的 10 個完全相同。和 O4 第 3 次比較，第 7 個起不同（O4 是 `81991076`、`81137509`、`80168068`、`81340910`）。
 - 畫面前 5 張：A、B 都相同。「愛情」：愛情怎麼翻譯？、愛情發芽中、秒殺愛情、夢響年代、愛情的溫度。「love」：Love、Love, Death & Robots、Can This Love Be Translated?、Temperature of Love、Love Next Door（`81365135` 仍然不顯示）。
-- 要再試時，需要別的方法改瀏覽器的語言 **[不確定]**。例如啟動時的 `LANGUAGE` 環境變數，或瀏覽器設定檔的 `intl.accept_languages`。由 lead 決定。
+
+### 5 重做：`Network.setUserAgentOverride`（05:41）
+
+- lead 的方法：9336 改回預設語言重開（05:40:43）後，用 CDP `Network.setUserAgentOverride` 設定。`userAgent` 用 `Browser.getVersion` 的原值，不改。`acceptLanguage` 設為 `zh-TW,zh;q=0.9`。不重開瀏覽器。
+- 這次叫 C（05:41:11、05:41:31）。`accept-language` 實際送出的值是 `zh-TW,zh;q=0.9;q=0.9`。瀏覽器在設定值後面又加了 `;q=0.9`，語言的順序是 `zh-TW` 在前。
+- C 的 `app-version` 是 `vc25d258c`。
+- 回應 section 1 前 10 個 `videoId`：
+  - 「愛情」：和 B 完全相同（第 6 個 `81999679`，第 7 個 `81611740`）。
+  - 「love」：和 A、B 完全相同。
+- 畫面前 5 張：和 A、B 相同。
+- 判讀：`accept-language` 從 `en-US` 改成 `zh-TW` 後，2 個詞的前 10 個都不變。在這次的範圍內，`accept-language` 不影響順序。「愛情」第 6、7 個的對調在 A 與 B、C 之間，和語言無關。
 
 ### 原始資料
 
-- qa scratchpad 的 `srch/o5.mjs`、`srch/o5-default.json`、`srch/o5-zhtw.json`（本機，沒有 commit）。
+- qa scratchpad 的 `srch/o5.mjs`、`srch/o5c.mjs`、`srch/o5-default.json`、`srch/o5-zhtw.json`、`srch/o5-zhtw2.json`（本機，沒有 commit）。

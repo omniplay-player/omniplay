@@ -330,13 +330,16 @@ pub fn parse_media(text: &str, base: &str) -> Result<MediaPlaylist> {
     let mut in_keys = false;
     // End of the last byte range, per resource.
     let mut last_end: Option<(String, u64)> = None;
+    // Errors name a segment by its number, never by its URI: a segment URI may hold a
+    // signature in its path or query (REQ-MSV-061, PR #211 review 1).
     for l in lines(text)?.into_iter().skip(1) {
         let was_key = std::mem::replace(&mut in_keys, false);
+        let n = p.segments.len() + 1;
         if let Some(a) = l.strip_prefix("#EXTINF:") {
             let d = a.split(',').next().unwrap_or("").trim();
-            let d: f64 = d.parse().with_context(|| format!("bad EXTINF {a:?}"))?;
+            let d: f64 = d.parse().map_err(|_| anyhow!("segment {n}: bad EXTINF duration"))?;
             if !d.is_finite() || d < 0.0 {
-                bail!("bad EXTINF {a:?}");
+                bail!("segment {n}: bad EXTINF duration {d}");
             }
             dur = Some(d);
         } else if let Some(a) = l.strip_prefix("#EXT-X-BYTERANGE:") {
@@ -374,7 +377,7 @@ pub fn parse_media(text: &str, base: &str) -> Result<MediaPlaylist> {
                 }
             });
         } else if !l.starts_with('#') {
-            let duration = dur.take().ok_or_else(|| anyhow!("segment {l:?} without EXTINF"))?;
+            let duration = dur.take().ok_or_else(|| anyhow!("segment {n} without EXTINF"))?;
             let uri = resolve(base, l);
             let r = match range.take() {
                 Some(r) => {
@@ -592,6 +595,12 @@ pub struct Title {
     pub pssh: Vec<u8>,
 }
 
+/// Log line of an audio playlist not read for the track choice (`open`): no URL query and
+/// no signed path segment; the error names segments by number (`parse_media`).
+fn audio_skip_log(url: &str, e: &anyhow::Error) -> String {
+    format!("[hls] audio playlist {} not read for the track choice ({})", seek_index::url_for_log(url), seek_index::redact_queries(&format!("{e:#}")))
+}
+
 /// Download the master playlist at `url`, choose the tracks (`select`) and decide the
 /// protection over the master's session keys and the chosen video and audio playlists.
 /// An unsupported protection is an error, so nothing is played. Logs one `[hls]` line.
@@ -603,7 +612,7 @@ pub fn open(agent: &ureq::Agent, url: &str, max: (u32, u32)) -> Result<Title> {
         match fetch_text(agent, u).and_then(|t| parse_media(&t, u)) {
             Ok(p) => p.key_sets.iter().any(|k| key_set_protection(k) != Protection::Clear),
             Err(e) => {
-                eprintln!("[hls] audio playlist {} not read for the track choice ({e:#})", seek_index::url_for_log(u));
+                eprintln!("{}", audio_skip_log(u, &e));
                 false
             }
         }

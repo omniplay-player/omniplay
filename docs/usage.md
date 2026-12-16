@@ -33,20 +33,9 @@
 
 注意：
 
-- 0.3.x 以前的版本裝在 `~/.local/opt/nfplay/`。release.py 不搬、不刪這些版本。
-- 0.3.x 的 hotfix 版本沒有 `omniplay`。release.py 照舊的方式安裝：`~/.local/opt/nfplay/vX.Y.Z-rc.N/`，連結 `~/.local/bin/nfview-rc` 與 `~/.local/bin/nfplay-rc`。
-
-### 1.3.1 相容外殼（0.4.0，0.5.0 移除）
-
-執行檔已改名為 `omniplay`。為了相容舊的指令，release.py 在 `~/.local/bin/` 另裝 4 個 shell 腳本。rc 出版時裝 `nfview-rc` 與 `nfplay-rc`，正式版出版時裝 `nfview` 與 `nfplay`。
-
-| 外殼 | 動作 |
-|---|---|
-| `nfview`、`nfview-rc` | stderr 印 1 行改用 `omniplay` 的提示。再用相同參數執行 `omniplay`（`-rc` 的外殼執行 `omniplay-rc`）。結束碼和 `omniplay` 相同。 |
-| `nfplay login`、`nfplay-rc login` | stderr 印 1 行提示。再執行 `omniplay login netflix`（或 `omniplay-rc login netflix`）。 |
-| `nfplay`、`nfplay-rc` 的其他指令 | stderr 印 1 行提示，寫出改用的 `omniplay` 指令。結束碼是 2。不開視窗。 |
-
-新的指令一律用 `omniplay`。
+- 0.3.x 以前的版本裝在 `~/.local/opt/omniplay/` 以外的舊目錄。release.py 不搬、不刪這些版本。
+- 0.4.0 的舊指令已移除。安裝 0.5.0 以後的版本時，release.py 刪除 `~/.local/bin/` 中 0.4.0 留下的 4 個舊指令檔。同名但不是 release.py 產生的檔案不刪，release.py 印 1 行警告。
+- 一律用 `omniplay` 與 `omniplay-rc`。
 
 ### 1.4 程式使用的目錄
 
@@ -992,7 +981,7 @@ OMNIPLAY_SUB_TWTERMS=0 omniplay play 80000000
 
 ### 5.3 環境變數的舊名稱
 
-給使用者的環境變數有 3 個：`OMNIPLAY_SUB_LANG`、`OMNIPLAY_SUB_BG_OPACITY`、`OMNIPLAY_NO_AUDIO`。舊名稱 `NFVIEW_SUB_LANG`、`NFVIEW_SUB_BG_OPACITY`、`NFVIEW_NO_AUDIO` 仍有效，到 0.5.0 移除相容外殼時（TD-ONEBIN-RMSHELL）才停用。
+給使用者的環境變數有 3 個：`OMNIPLAY_SUB_LANG`、`OMNIPLAY_SUB_BG_OPACITY`、`OMNIPLAY_NO_AUDIO`。舊名稱 `NFVIEW_SUB_LANG`、`NFVIEW_SUB_BG_OPACITY`、`NFVIEW_NO_AUDIO` 仍有效。
 
 - 新舊名稱都有設定時，程式用新名稱的值。
 - 值是空字串時，程式當作沒有設定。

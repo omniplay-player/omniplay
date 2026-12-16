@@ -180,7 +180,7 @@ mod tests {
     struct Fixed;
     impl Source for Fixed {
         fn home(&self, _: usize, _: usize) -> Res<Home> {
-            Ok(Home { generation: 7, rows: Vec::new() })
+            Ok(Home { generation: 7, rows: Vec::new(), billboard: None })
         }
         fn row_op(&self, _: &Row, _: u32, _: usize, _: usize) -> Res<RowOutcome> {
             Err(CatalogError::StaleRow)

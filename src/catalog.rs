@@ -29,8 +29,9 @@ const TTL_SEARCH: Duration = Duration::from_secs(15 * 60);
 /// Waits between the attempts after a connection error (3 retries).
 const RETRY_DELAYS: [Duration; 3] = [Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(4)];
 const ITEM_FIELDS: [&str; 4] = ["title", "summary", "runtime", "bookmarkPosition"];
-/// Episode list fields: `ITEM_FIELDS` and `creditsOffset` (B0 api.md 2.3.2, B4-FIX N5).
-const EPISODE_FIELDS: [&str; 5] = ["title", "summary", "runtime", "bookmarkPosition", "creditsOffset"];
+/// Episode list fields: `ITEM_FIELDS`, `creditsOffset` (B0 api.md 2.3.2, B4-FIX N5) and
+/// `synopsis` (UX-DETAILS, REQ-UX-013).
+const EPISODE_FIELDS: [&str; 6] = ["title", "summary", "runtime", "bookmarkPosition", "creditsOffset", "synopsis"];
 const POSTER: (&str, u32, u32) = ("_665x375", 665, 375);
 const BACKDROP: (&str, u32, u32) = ("_1920x1080", 1920, 1080);
 /// Profile switch (docs/catalog/api.md 2.8.2). On www.netflix.com, not the `memberapi` prefix.
@@ -128,6 +129,20 @@ pub struct Home {
     /// Plus 1 each time the home is fetched again.
     pub generation: u64,
     pub rows: Vec<Row>,
+    /// The billboard (UX-HOME, REQ-UX-001). None: the service gave none. Boxed: `Home` is in
+    /// `RowOutcome::Refreshed`.
+    pub billboard: Option<Box<Billboard>>,
+}
+
+/// The billboard of a home (UX-HOME, REQ-UX-001): the first item of the first `billboard` row
+/// (docs/ux-flow/research.md section 4, way A). Its synopsis and backdrop come with the home
+/// request.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Billboard {
+    pub item: TitleRef,
+    pub synopsis: String,
+    /// boxarts _1920x1080
+    pub backdrop: Option<Image>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -149,6 +164,16 @@ pub struct Details {
     pub track_id: Option<u64>,
     /// boxarts _1920x1080
     pub backdrop: Option<Image>,
+    /// A show: the episode the service plays next (UX-DETAILS, REQ-UX-011). None: not known.
+    pub current_episode: Option<EpisodeRef>,
+}
+
+/// An episode named by a show (`Details::current_episode`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct EpisodeRef {
+    pub id: String,
+    /// Season number, when the service gives it.
+    pub season: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -172,6 +197,8 @@ pub struct Episode {
     pub credits_offset_s: Option<u32>,
     /// interestingMoment _665x375
     pub still: Option<Image>,
+    /// Synopsis of the episode (UX-DETAILS, REQ-UX-013). None: the service gave none.
+    pub synopsis: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -301,6 +328,7 @@ struct HomeCache {
     at: Instant,
     generation: u64,
     rows: Vec<HomeRow>,
+    billboard: Option<Box<Billboard>>,
 }
 
 #[derive(Default)]
@@ -411,13 +439,13 @@ impl Catalog {
                 if st.profile_epoch != epoch {
                     continue; // The profile changed during the fetch: fetch again for the new one.
                 }
-                let mut fetched = r?;
+                let (mut fetched, billboard) = r?;
                 st.generation += 1;
                 let generation = st.generation;
                 for r in &mut fetched {
                     r.row.id.generation = generation;
                 }
-                st.home = Some(HomeCache { at: self.now(), generation, rows: fetched });
+                st.home = Some(HomeCache { at: self.now(), generation, rows: fetched, billboard });
                 continue;
             }
             let h = st.home.as_ref().unwrap();
@@ -428,7 +456,7 @@ impl Catalog {
                     row.items.truncate(per_row);
                     row
                 });
-                return Ok(Home { generation: h.generation, rows: rows.collect() });
+                return Ok(Home { generation: h.generation, rows: rows.collect(), billboard: h.billboard.clone() });
             }
             // Some rows lack items (more per_row, more rows, or cleared after play): fill them.
             let generation = h.generation;
@@ -451,7 +479,10 @@ impl Catalog {
         }
     }
 
-    fn fetch_home(&self, rows: usize, per_row: usize) -> Res<Vec<HomeRow>> {
+    /// Home rows, and the billboard: the first item of the first `billboard` row. The rank of
+    /// that row is not known before the answer, so item 0 of every rank of the request also
+    /// asks for `synopsis` and the backdrop (UX-HOME, docs/ux-flow/research.md section 4).
+    fn fetch_home(&self, rows: usize, per_row: usize) -> Res<(Vec<HomeRow>, Option<Box<Billboard>>)> {
         let ranks = json!({"from": 0, "to": rows + HOME_SLACK - 1});
         let items = json!({"from": 0, "to": per_row - 1});
         let mut paths = vec![
@@ -459,9 +490,13 @@ impl Catalog {
             json!(["loco", {"from": 0, "to": LOCO_ROWS}, "componentSummary"]),
         ];
         paths.extend(item_paths(json!(["loco", ranks, items]), POSTER.0));
+        paths.push(json!(["loco", ranks, 0, "reference", "synopsis"]));
+        paths.push(json!(["loco", ranks, 0, "reference", "boxarts", BACKDROP.0, "jpg"]));
         let g = self.path_request("home", &paths)?;
         let root = resolve(&g, g.get("loco").unwrap_or(&Value::Null)).ok_or_else(|| CatalogError::Parse("home: no loco".into()))?;
         let mut out = Vec::new();
+        let mut billboard = None;
+        let mut billboard_seen = false;
         for (rank, entry) in list_entries(&g, root) {
             let Some(list_id) = ref_path(entry).and_then(|p| (p.len() == 2 && p[0] == "lists").then(|| p[1].clone())) else {
                 continue;
@@ -470,10 +505,18 @@ impl Catalog {
             let Some(sum) = list.get("componentSummary").and_then(|v| resolve(&g, v)) else { continue };
             let context = sum.get("context").and_then(Value::as_str).unwrap_or_default().to_string();
             let length = sum.get("length").and_then(Value::as_u64).unwrap_or(0) as usize;
-            if context == "billboard" || length == 0 {
+            let has_items = rank < rows + HOME_SLACK;
+            if context == "billboard" {
+                // Only the first billboard row counts; its row is not listed.
+                if !billboard_seen && has_items {
+                    billboard = parse_billboard(&g, list);
+                }
+                billboard_seen = true;
                 continue;
             }
-            let has_items = rank < rows + HOME_SLACK;
+            if length == 0 {
+                continue;
+            }
             let items = if has_items { parse_titles(&g, list).0 } else { Vec::new() };
             out.push(HomeRow {
                 row: Row {
@@ -487,7 +530,7 @@ impl Catalog {
                 fetched: if has_items { per_row } else { 0 },
             });
         }
-        Ok(out)
+        Ok((out, billboard))
     }
 
     /// First `per_row` items of each list, in one request. Lists missing from the answer are left out.
@@ -570,7 +613,14 @@ impl Catalog {
             "title", "summary", "synopsis", "releaseYear", "maturity", "runtime", "seasonCount", "episodeCount",
             "bookmarkPosition", "creditsOffset", "requestId", "trackIds",
         ];
-        let paths = [json!(["videos", [id], fields]), json!(["videos", [id], "boxarts", BACKDROP.0, "jpg"])];
+        // `current`: the show's current episode (UX-DETAILS). **[不確定]** The web client asks for
+        // `["videos",<id>,"current",...]` (docs/qa/R-UXDATA-obs.md line 109); its `summary` is
+        // not checked with a real account yet.
+        let paths = [
+            json!(["videos", [id], fields]),
+            json!(["videos", [id], "boxarts", BACKDROP.0, "jpg"]),
+            json!(["videos", [id], "current", "summary"]),
+        ];
         let g = self.path_request("details", &paths)?;
         let v = g
             .get("videos")
@@ -600,6 +650,7 @@ impl Catalog {
             request_id: field(&g, v, "requestId").and_then(|r| r.as_str().map(str::to_string).or_else(|| r.as_u64().map(|n| n.to_string()))),
             track_id: num(tracks.and_then(|t| t.get(track_key))),
             backdrop: image(&g, v, "boxarts", BACKDROP),
+            current_episode: (kind == Kind::Show).then(|| current_episode(&g, v)).flatten(),
         };
         self.store(epoch, |st, at| {
             st.details.insert(id, Cached { at, value: d.clone() });
@@ -669,6 +720,7 @@ impl Catalog {
                 bookmark_s: secs(field(&g, v, "bookmarkPosition")),
                 credits_offset_s: secs(field(&g, v, "creditsOffset")),
                 still: image(&g, v, "interestingMoment", POSTER),
+                synopsis: Some(str_field(&g, v, "synopsis")).filter(|s| !s.is_empty()),
             });
         }
         let page = Page { items, next: if count >= PAGE as usize { from.checked_add(PAGE) } else { None } };
@@ -1065,6 +1117,24 @@ fn parse_title(g: &Value, entry: &Value) -> Option<TitleRef> {
         runtime_s: secs(field(g, v, "runtime")),
         bookmark_s: secs(field(g, v, "bookmarkPosition")),
     })
+}
+
+/// The `current` episode of show node `v`: the id of its summary (else of the ref), and the
+/// summary's season number.
+fn current_episode(g: &Value, v: &Value) -> Option<EpisodeRef> {
+    let raw = v.get("current")?;
+    let node = resolve(g, raw)?;
+    let sum = field(g, node, "summary");
+    let id = num(sum.and_then(|s| s.get("id"))).or_else(|| ref_id(raw))?;
+    Some(EpisodeRef { id: id.to_string(), season: secs(sum.and_then(|s| s.get("season"))).filter(|&n| n > 0) })
+}
+
+/// The billboard of a `billboard` list node: its first item, with synopsis and backdrop.
+fn parse_billboard(g: &Value, list: &Value) -> Option<Box<Billboard>> {
+    let (_, entry) = list_entries(g, list).into_iter().next()?;
+    let item = parse_title(g, entry)?;
+    let v = resolve(g, entry)?;
+    Some(Box::new(Billboard { item, synopsis: str_field(g, v, "synopsis"), backdrop: image(g, v, "boxarts", BACKDROP) }))
 }
 
 /// Titles of a list node, and the number of list entries (for paging).
@@ -1772,6 +1842,78 @@ mod tests {
         assert_eq!(h.generation, 1, "a fill does not start a new generation");
     }
 
+    /// UX-HOME (REQ-UX-001): the billboard is item 0 of the first billboard row, with synopsis
+    /// and backdrop from the same home request; billboard rows are never listed.
+    #[test]
+    fn home_billboard_rows() {
+        fn with_art(mut g: Value, ids: &[u64]) -> Value {
+            for id in ids {
+                let v = &mut g["videos"][id.to_string()];
+                v["synopsis"] = atom(json!(format!("Synopsis {id}")));
+                v["boxarts"]["_1920x1080"] = json!({"jpg": atom(json!({"url": format!("https://example.invalid/w/{id}.jpg?sig=QSECRET")}))});
+            }
+            g
+        }
+        let cases: [(&[L], &[u64], Option<u64>); 3] = [
+            // No billboard row.
+            (&[L("L-CW", "continueWatching", "Continue", 3), L("L-POP", "popularTitles", "Popular", 30)], &[], None),
+            // One, at rank 1.
+            (&[L("L-CW", "continueWatching", "Continue", 3), L("L-BB", "billboard", "B", 1), L("L-POP", "popularTitles", "Popular", 30)], &[2000], Some(2000)),
+            // Three: the first one wins.
+            (
+                &[L("L-B1", "billboard", "B", 2), L("L-B2", "billboard", "B", 1), L("L-CW", "continueWatching", "Continue", 3), L("L-B3", "billboard", "B", 1), L("L-POP", "popularTitles", "Popular", 30)],
+                &[1000, 2000, 4000],
+                Some(1000),
+            ),
+        ];
+        for (lists, art, want) in cases {
+            let g = with_art(home_graph(lists), art);
+            let t = fake(move |p| {
+                assert!(is_home(p));
+                assert_eq!(p.len(), 6, "one request: 4 paths as before, synopsis, backdrop");
+                assert_eq!(p[4], json!(["loco", {"from": 0, "to": 11}, 0, "reference", "synopsis"]));
+                assert_eq!(p[5], json!(["loco", {"from": 0, "to": 11}, 0, "reference", "boxarts", "_1920x1080", "jpg"]));
+                ok(g.clone())
+            });
+            let h = t.cat.home(10, 2).unwrap();
+            assert_eq!(t.posts(), 1, "no request beyond the home request");
+            assert_eq!(h.rows.iter().map(|r| r.id.list_id.as_str()).collect::<Vec<_>>(), ["L-CW", "L-POP"], "billboard rows are not listed");
+            assert!(h.rows.iter().all(|r| r.context != "billboard"));
+            let Some(id) = want else {
+                assert_eq!(h.billboard, None);
+                continue;
+            };
+            let b = h.billboard.clone().expect("billboard");
+            assert_eq!((b.item.id.clone(), b.item.title.clone(), b.item.kind), (id.to_string(), format!("Title {id}"), Kind::Movie));
+            assert_eq!(b.synopsis, format!("Synopsis {id}"));
+            let bd = b.backdrop.expect("backdrop");
+            assert_eq!((bd.display_url(), bd.width, bd.height), (format!("https://example.invalid/w/{id}.jpg").as_str(), 1920, 1080));
+            // Cached with the rows.
+            assert_eq!(t.cat.home(2, 2).unwrap().billboard, h.billboard);
+            assert_eq!(t.posts(), 1);
+        }
+    }
+
+    /// A billboard row beyond the ranks of the home request has no items: no billboard, no error.
+    #[test]
+    fn home_billboard_beyond_request() {
+        let t = fake(|p| {
+            assert!(is_home(p));
+            let mut g = home_graph(&[
+                L("L-A", "trendingNow", "A", 5),
+                L("L-C", "popularTitles", "C", 5),
+                L("L-D", "newRelease", "D", 5),
+                L("L-E", "genre", "E", 5),
+                L("L-BB", "billboard", "B", 1),
+            ]);
+            g["lists"]["L-BB"] = json!({"componentSummary": atom(json!({"context": "billboard", "displayName": "B", "length": 1}))});
+            ok(g)
+        });
+        let h = t.cat.home(2, 2).unwrap();
+        assert_eq!(h.billboard, None);
+        assert!(h.rows.iter().all(|r| r.context != "billboard"));
+    }
+
     #[test]
     fn row_paging_next() {
         let t = fake(|p| {
@@ -1833,12 +1975,42 @@ mod tests {
                 request_id: Some("req-1".into()),
                 track_id: Some(14170286),
                 backdrop: Some(Image { url: "https://example.invalid/big.jpg?x=1".into(), width: 1920, height: 1080 }),
+                current_episode: None,
             }
         );
         assert_eq!(t.cat.details(22222301).unwrap().track_id, Some(14170289), "episode track id");
         // Unknown id: no data.
         let t2 = fake(|_| ok(json!({"videos": {}})));
         assert_eq!(t2.cat.details(1), Err(CatalogError::Api("no data for video 1".into())));
+    }
+
+    /// UX-DETAILS (REQ-UX-011): the details request also asks for the show's `current` episode
+    /// (one request, 3 paths). A movie, or a show without it: None.
+    #[test]
+    fn details_current_episode() {
+        let t = fake(|p| {
+            assert_eq!(p.len(), 3);
+            let id = p[0][1][0].as_u64().unwrap();
+            assert_eq!(p[2], json!(["videos", [id], "current", "summary"]));
+            let mut v = json!({"title": atom(json!("影集")), "summary": atom(json!({"id": id, "type": if id == 1 { "movie" } else { "show" }}))});
+            let mut g = json!({});
+            if id == 33333300 {
+                v["current"] = rf(json!(["videos", "33333402"]));
+                g["33333402"] = json!({"summary": atom(json!({"id": 33333402, "type": "episode", "season": 2, "episode": 2}))});
+            } else if id == 33333310 {
+                // Ref only, no summary: the id of the ref, no season.
+                v["current"] = rf(json!(["videos", "33333411"]));
+                g["33333411"] = json!({"title": atom(json!("x"))});
+            } else if id == 1 {
+                v["current"] = rf(json!(["videos", "1"]));
+            }
+            g[id.to_string()] = v;
+            ok(json!({"videos": g}))
+        });
+        assert_eq!(t.cat.details(33333300).unwrap().current_episode, Some(EpisodeRef { id: "33333402".into(), season: Some(2) }));
+        assert_eq!(t.cat.details(33333310).unwrap().current_episode, Some(EpisodeRef { id: "33333411".into(), season: None }));
+        assert_eq!(t.cat.details(33333320).unwrap().current_episode, None, "no current");
+        assert_eq!(t.cat.details(1).unwrap().current_episode, None, "a movie");
     }
 
     #[test]
@@ -1862,7 +2034,7 @@ mod tests {
                     "seasons": {"22222221": {"episodes": {"0": rf(json!(["videos", "22222301"])), "1": rf(json!(["videos", "22222302"]))}}},
                     "videos": {
                         "22222301": {"title": atom(json!("Pilot")), "summary": atom(json!({"id": 22222301, "type": "episode", "season": 1, "episode": 1})),
-                                     "runtime": atom(json!(3000)), "bookmarkPosition": atom(json!(600)), "creditsOffset": atom(json!(2880)),
+                                     "runtime": atom(json!(3000)), "bookmarkPosition": atom(json!(600)), "creditsOffset": atom(json!(2880)), "synopsis": atom(json!("第 1 集簡介")),
                                      "interestingMoment": {"_665x375": {"jpg": atom(json!({"url": "https://example.invalid/s.jpg"}))}}},
                         "22222302": {"title": atom(json!("Two")), "summary": atom(json!({"id": 22222302, "type": "episode", "season": 1, "episode": 2})),
                                      "runtime": atom(json!(3100)), "bookmarkPosition": atom(json!(-1))}}
@@ -1890,8 +2062,10 @@ mod tests {
                 bookmark_s: Some(600),
                 credits_offset_s: Some(2880),
                 still: Some(Image { url: "https://example.invalid/s.jpg".into(), width: 665, height: 375 }),
+                synopsis: Some("第 1 集簡介".into()),
             }
         );
+        assert_eq!(e.items[1].synopsis, None, "no synopsis: None");
         assert_eq!((e.items[1].number, e.items[1].bookmark_s, e.items[1].credits_offset_s, e.items[1].still.clone()), (2, None, None, None));
     }
 
@@ -2180,6 +2354,7 @@ mod tests {
         let home = Home {
             generation: 2,
             rows: vec![row(0, "genre", "Drama"), row(3, "genre", "Comedy"), row(6, "genre", "Drama"), row(9, "genre", "Drama")],
+            billboard: None,
         };
         assert_eq!(match_row(&home, &row(7, "genre", "Drama")), Some(2));
         assert_eq!(match_row(&home, &row(1, "genre", "Drama")), Some(0));
@@ -2974,6 +3149,7 @@ mod tests {
             request_id: None,
             track_id: None,
             backdrop: None,
+            current_episode: None,
         };
         t.cat.store(epoch, |st, at| {
             st.details.insert(1, Cached { at, value: d.clone() });

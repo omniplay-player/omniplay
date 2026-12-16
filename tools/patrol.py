@@ -22,8 +22,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 WS = "w1A"
 CAP = 2  # lead decision 85 (bceb8f1); an agent:urgent issue adds no slot (issue #212)
-SWE_NAME = re.compile(r"(^|[^a-z])swe-\d+$")
-SWE_CWD = re.compile(r"/wt/[^/]+-swe-\d+(/|$)")
+SWE_NAME = re.compile(r"(^|[^a-z])(swe|design)-\d+$")  # design-N shares the swe slots (coordinator, 2026-12-17)
+SWE_CWD = re.compile(r"/wt/[^/]+-(swe|design)-\d+(/|$)")
 
 
 def load_roles(path=ROOT / "tools/hooks/roles.json"):

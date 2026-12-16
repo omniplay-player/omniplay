@@ -11,13 +11,13 @@
 | 3 | 沒有進度的片子，展開卡片顯示什麼 | 同上 | sa（REQ-UX-004） |
 | 4 | 「本日台灣 Top 10」排：排的 `context` 與畫面上有沒有大的排名數字 | `handoff/USER-UX-HOMEDIFF.md` 第 7 項 | sa（REQ-UX-005），lead |
 | 5 | 季選單的樣式與內容（用有 2 季以上的影集） | lead 決定 110 第 4 點、REQ-STY-007 | sa（REQ-UX-013、023） |
+| 8 | 詳細頁集清單的列：相鄰 2 列之間有沒有分隔線。記錄每列的 `border-top`、`border-bottom`（粗細、顏色）或分隔元素的高度與顏色。1 季與多季的影集各記 1 部 | lead（USER-UX-DETAILDIFF 新項目 1，UX-OBS-3 沒有紀錄） | sa，寫進 REQ-STY-007 |
 
 ## 選做（只開搜尋，不播放）
 
 | # | 項目 | 來源 | 結果給誰 |
 |---|---|---|---|
 | 7 | 搜尋「love」時網頁版不顯示的 `81365135`：記錄它在回應中的種類（`__typename` 或 `summary.type`）與可播放相關的欄位名稱，只記名稱與布林值，不記片名。點開它的詳細頁，記錄網頁版的反應 | lead 決定 114 | lead。確定是刻意過濾，而且 omniplay 能用同一個欄位判斷時，pm 登錄缺陷 |
-| 8 | 詳細頁集清單的列：相鄰 2 列之間有沒有分隔線。記錄每列的 `border-top`、`border-bottom`（粗細、顏色）或分隔元素的高度與顏色。1 季與多季的影集各記 1 部 | lead（USER-UX-DETAILDIFF 新項目 1，UX-OBS-3 沒有紀錄） | sa，寫進 REQ-STY-007 |
 
 ## 要播放（rc 的 Netflix 段）
 

@@ -2,7 +2,7 @@
 
 lead 交接單 `wt/lead-build/triage-next-start-pos.md`。triage，2026-12-17。只查程式、公開資料與現有文件。沒有播放，沒有送 Netflix 的請求。
 
-## 1. 結論
+## 1. 結論（定案見第 6 節：從下一集的 `seamlessStartMillis` 開始）
 
 - 來源不能只靠程式確定。要用帳號觀察 1 次（第 5 節），排進下一次 Netflix 觀察。
 - 「下一集本來就有觀看進度」的可能性較高（第 3 節）。理由：
@@ -76,3 +76,76 @@ lead 交接單 `wt/lead-build/triage-next-start-pos.md`。triage，2026-12-17。
 | 都不相等 | 不能判斷 | triage 再查 |
 
 同一次觀察順便記錄的倒數比較：倒數出現的位置（第 3 項）和 `creditsOffset`、`logicalEndOffsetSec` 的差（REQ-UX-031，pm 的登錄）。
+
+## 6. 觀察結果的判讀（2026-12-17）
+
+來源：`docs/qa/DEF-NEXT-START-POS.md`（qa，併在 G6-SEEK-NFLOW 的租約中）。
+
+### 6.1 定案
+
+依第 5 節的判讀表：
+
+| 第 N+1 集的開始位置 | 比較 | 結果 |
+|---|---|---|
+| 6.246 秒 | 觀察前的 bookmark：沒有 | 不相等 |
+| 6.246 秒 | `endRecapOffsetMs`、`endCreditOffsetMs`：都是 0 | 不相等 |
+| 6.246 秒 | 第 6 集的 `seamlessStartMillis`：5922 | **相等**（差 0.324 秒，在 0.5 秒的讀取間隔內） |
+
+- **定案：網頁版自動換集時，從下一集的銜接位置（`seamlessStartMillis`）開始。** 不是觀看進度，也不是自動跳過片頭或前情提要。
+- 這個值在 2 個地方都有，而且相同：
+  - 第 N 集的 `postplay.value[0].items[0].actions[0].seamlessStartMillis`（下一集的 id 在同一個項目中）。
+  - 第 N+1 集自己的 `postplay.value[0].currentEpisodeSeamlessData.seamlessStartMillis`。
+- UX-OBS-2 的「第 32 秒」很可能也是那一集的 `seamlessStart`。R-UXDATA 從 0 秒開始，很可能是那一集的 `seamlessStart` 為 0。**[不確定]** 這 2 次沒有記錄數值。
+- omniplay 現在換集時用 `start_position_s`：沒有 bookmark 時從 0 開始。所以和網頁版差了 `seamlessStart` 秒（這次 5.9 秒）。
+
+### 6.2 其他發現（不在本修正範圍）
+
+- **倒數的位置：** 網頁版在 3655.209 秒出現倒數。這和 `seamlessEndMillis`（3653.900 秒）差 1.3 秒，和 `logicalEndOffsetSec`（3653）差 2.2 秒，都在讀取間隔與按鈕動畫的誤差內。omniplay 用 `creditsOffset`，這次沒有讀到。所以 REQ-UX-031（倒數的位置）可以改用同一個 `postplay` 的 `currentEpisodeSeamlessData.seamlessEndMillis`。交 pm 與 lead 決定是否另開任務。
+- **倒數長度：** 約 5 秒，等於 `seamlessCountdownSeconds`（5）。
+- **片頭與前情提要：** 這部影集 4 個 `*OffsetMs` 都是 0，沒有「略過」按鈕。第 2 節的 `credit` 是否就是片頭，這次不能確認。
+
+### 6.3 修正交接單：DEF-NEXT-START-POS
+
+**Background:** 6.1 節。網頁版自動換集從下一集的 `seamlessStartMillis` 開始，omniplay 從 0 開始。
+
+**Scope:** `src/catalog.rs`（`postplay` 的請求與解析）、`src/browse.rs`（換集時的開始位置）、`src/playreport.rs`（開始位置的規則與測試）、`docs/catalog/api.md`（新增 `postplay` 一節）。要改 `src/player_next.rs` 時，先向 lead 說明。
+
+**Steps:**
+
+1. `Catalog` 加 `postplay(video_id)`：Falcor `["videos", <id>, "postplay"]`。只讀下面 3 個值，其他欄位不存：
+   - `value[0].items[0]` 的下一集 id（`videoId`，**[不確定]** 欄位名稱，照 qa 原始資料或網頁版的回應確認）。
+   - `value[0].items[0].actions[0].seamlessStartMillis`。
+   - `value[0].currentEpisodeSeamlessData.seamlessEndMillis`（給 6.2 節的後續任務，現在只存不用）。
+   - 沒有 `postplay`、格式不同、請求失敗：回傳 None，記 1 行 `postplay: none (<原因>)`。不影響播放。
+2. 第 N 集播放中，在倒數開始前預先讀第 N 集的 `postplay`（例如播放開始後，或倒數前 60 秒）。用背景工作，不讓畫面等待。
+3. 換集的開始位置（`play_next` 的 `NextPick::Episode` 與下一季第 1 集）：
+   - 下一集有有效的 bookmark（`start_position_s` 不是 0）：照舊從 bookmark 開始。**[不確定]** 網頁版在有 bookmark 時的規則沒有觀察。
+   - 沒有 bookmark，或已經看完：`postplay` 的下一集 id 等於要播的集，而且 `seamlessStartMillis` 大於 0 時，從這個位置開始。
+   - 其他情況：從 0 開始（現在的行為）。
+4. 開始位置的精度：`playreport::Title::start_s` 是整數秒。毫秒無條件進位成秒（5922 → 6），不往前取，以免播出銜接點前的畫面。改成毫秒的成本小時，可以改用毫秒。
+5. 使用者在詳細頁自己選集時，不用 `seamlessStart`（網頁版的這個情況沒有觀察）。
+6. log 1 行：`play next start=<秒> source=bookmark|seamless|zero seamless_ms=<值或 ->`。`seamless_ms` 是內容的時間位置，不是帳號資料。
+7. `docs/catalog/api.md` 新增 `postplay` 的欄位說明，來源寫 `docs/qa/DEF-NEXT-START-POS.md`。
+
+**Acceptance Criteria:**
+
+1. `cargo test`：開始位置的規則。
+   - bookmark 有效時用 bookmark。
+   - 沒有 bookmark、`postplay` 下一集 id 相符、`seamlessStartMillis` 5922：開始位置 6 秒。
+   - id 不相符、值是 0、沒有 `postplay`：0 秒。
+   - 詳細頁自己選集：不用 `seamlessStart`。
+2. `cargo test`：`postplay` 的解析用假回應，含 qa 記錄的結構（`items[0].actions[0]`、`currentEpisodeSeamlessData`）。缺欄位時回傳 None，不 panic。
+3. `--fake` 的換集流程不變（假資料沒有 `postplay` 時從 0 開始）。
+4. qa 帳號實測，需要 Netflix 租約，可以和下一次 Netflix 實測一起做。用 qa 這次的影集（第 1 季）：
+   - 從詳細頁播放第 6 集，跳到最後 5 分鐘，等倒數結束自動換到第 7 集。
+   - 第 7 集沒有 bookmark 時，檢查下面 3 項：
+     - log 有 `play next start=<秒> source=seamless`。
+     - `start` 等於同一行 `seamless_ms` 進位後的秒數，而且大於 0。
+     - 第 7 集的第 1 個畫面時間和 `start` 相差不到 1 秒。
+   - 不用網頁版比對。這次的觀察已經證實網頁版用同一個欄位（6.1 節）。
+
+**一行試播：**
+
+```
+cargo test --release --lib playreport
+```

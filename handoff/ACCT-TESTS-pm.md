@@ -2,7 +2,9 @@
 
 下列任務的 qa 在 `--fake` 範圍都 PASS。驗收條件中要用真實帳號的項目還沒做，pm 維持 Merged。0.4.0 promote 前要做完。
 
-**lead 回覆：** 已併進 DSN-ACCT-1（`wt/lead-build/dsn-acct-add-pm10.md`）。和本檔不同的 2 點以 lead 為準：Netflix 用主租約，不用第 2 路；M3 的 REQ-MSV-020、021 要播 Netflix 片，播放共 4 次（Netflix 2 次、Disney+ 2 次）。
+**lead 回覆：** 已併進 DSN-ACCT-1（`wt/lead-build/dsn-acct-add-pm10.md`）。和本檔不同的 2 點以 lead 為準：
+- Netflix 用主租約，不用第 2 路。
+- M3 的 REQ-MSV-020、021 要播 Netflix 片。播放共 4 次：Netflix 2 次，Disney+ 2 次。
 
 ## 1. 建議做法
 

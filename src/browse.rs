@@ -113,6 +113,10 @@ const ROW_H: f32 = ROW_LABEL + TILE_H + 26.0;
 /// Home section title line, and the status box of a section that is loading or failed.
 const SECTION_H: f32 = 36.0;
 const SECTION_BOX_H: f32 = 150.0;
+/// Space above the first home line (under the billboard) and below the last one.
+const PAGE_PAD: f32 = 12.0;
+/// `HomeState::view_h` until the renderer sets it: a section title and 3 rows.
+pub const VIEW_H: f32 = PAGE_PAD + SECTION_H + 3.0 * ROW_H;
 /// Search (M2): the status line of a group with no results, and one row of result tiles.
 const SEARCH_STATUS_H: f32 = 48.0;
 const SEARCH_ROW_H: f32 = TILE_H + 24.0;
@@ -1162,13 +1166,16 @@ pub struct HomeState {
     /// The rows of all ready sections, in section order: the rows of a service are together.
     pub rows: Vec<RowState>,
     pub focus: usize,
-    /// First visible row.
+    /// Page position (REQ-BRW-011): points the page is scrolled down from its top. Change it
+    /// with `Model::scroll_to`, which keeps it in range and sets `top`.
+    pub scroll: f32,
+    /// First row at least partly in view (from `scroll`, set by `Model::scroll_to`).
     pub top: usize,
     /// The user moved the focus (keys, wheel, click). Until then, a section that comes in
     /// later puts the focus back on the first row of the page.
     pub moved: bool,
-    /// Fully visible rows and columns (set by the renderer).
-    pub vis_rows: usize,
+    /// Height of the page area and the fully visible columns (set by the renderer).
+    pub view_h: f32,
     pub vis_cols: usize,
     /// Billboard and the focus above the rows (UX-HOME, `browse_home`).
     pub head: Head,
@@ -1329,7 +1336,7 @@ impl Model {
         let mut m = Model {
             t0: now,
             stack: vec![PageKind::Home],
-            home: HomeState { sections, rows: Vec::new(), focus: 0, top: 0, moved: false, vis_rows: 3, vis_cols: 5, head: Head::default() },
+            home: HomeState { sections, rows: Vec::new(), focus: 0, scroll: 0.0, top: 0, moved: false, view_h: VIEW_H, vis_cols: 5, head: Head::default() },
             details: None,
             search: SearchState::new(),
             gens: HashMap::new(),
@@ -1407,12 +1414,13 @@ impl Model {
     fn drop_rows(&mut self, service: ServiceId) {
         let range = self.rows_of(service);
         let (s, e) = (range.start, range.end);
+        let anchor = self.anchor();
         self.home.rows.drain(s..e);
         self.home.head.billboards.remove(&service);
         let shift = |i: usize| if i >= e { i - (e - s) } else { i.min(s) };
         let last = self.home.rows.len().saturating_sub(1);
         self.home.focus = shift(self.home.focus).min(last);
-        self.home.top = shift(self.home.top).min(last);
+        self.restore(anchor.map(|(r, off)| (shift(r).min(last), off)));
     }
 
     /// `service` was removed (M6, REQ-MSV-050): its section, rows and search group go. Its home,
@@ -1588,10 +1596,11 @@ impl Model {
         let n = new.len();
         let range = self.rows_of(service);
         let (s, e) = (range.start, range.end);
+        let anchor = self.anchor();
         self.home.rows.splice(s..e, new);
         let shift = |i: usize| if i >= e { i - (e - s) + n } else { i };
         self.home.focus = shift(self.home.focus);
-        self.home.top = shift(self.home.top);
+        self.restore(anchor.map(|(r, off)| (shift(r), off)));
         index
     }
 
@@ -1614,7 +1623,7 @@ impl Model {
                 }
                 if was_empty || !self.home.moved {
                     self.home.focus = 0;
-                    self.home.top = 0;
+                    self.scroll_to(0.0);
                 }
                 let range = self.rows_of(service);
                 let n = range.len();
@@ -1671,7 +1680,7 @@ impl Model {
         }
         if was_empty || !self.home.moved {
             self.home.focus = 0;
-            self.home.top = 0;
+            self.scroll_to(0.0);
         }
         let n = self.rows_of(service).len();
         let cache = fetched.map_or("none".to_string(), |t| format!("fetched={t} ({})", catalog_cache::local_text(t)));
@@ -2008,23 +2017,137 @@ impl Model {
         self.maybe_more(self.home.focus, now);
     }
 
-    /// Scroll so the focused tile is fully visible.
+    /// Scroll so the focused tile is fully visible. The page scrolls only when the focused row
+    /// is not fully in view (REQ-BRW-011): up to the row (with its section title, or to the page
+    /// top for the first row), or down until its bottom is in view.
     pub fn ensure_visible(&mut self) {
-        let h = &mut self.home;
-        let vr = h.vis_rows.max(1);
-        if h.focus < h.top {
-            h.top = h.focus;
-        } else if h.focus >= h.top + vr {
-            h.top = h.focus + 1 - vr;
+        let lay = home_layout(self);
+        let f = self.home.focus;
+        if let Some(i) = lay.iter().position(|&(l, _)| l == Line::Row(f)) {
+            let y = lay[i].1;
+            let (s, v) = (self.home.scroll, self.home.view_h);
+            if y < s {
+                let block = match i.checked_sub(1).map(|j| lay[j]) {
+                    _ if f == 0 => 0.0,
+                    Some((Line::Title(_), ty)) => ty,
+                    _ => y,
+                };
+                self.scroll_to(block);
+            } else if y + ROW_H > s + v {
+                self.scroll_to(y + ROW_H - v);
+            }
         }
-        let vc = h.vis_cols.max(1);
-        if let Some(r) = h.rows.get_mut(h.focus) {
+        self.fit_col(f);
+    }
+
+    /// Scroll row `ri` sideways so its focused tile is fully visible.
+    fn fit_col(&mut self, ri: usize) {
+        let vc = self.home.vis_cols.max(1);
+        if let Some(r) = self.home.rows.get_mut(ri) {
             if r.col < r.left {
                 r.left = r.col;
             } else if r.col >= r.left + vc {
                 r.left = r.col + 1 - vc;
             }
         }
+    }
+
+    /// Set the page position to `y` points, kept between the page top and the end of the page,
+    /// and `HomeState::top` with it.
+    pub fn scroll_to(&mut self, y: f32) {
+        let lay = home_layout(self);
+        let end = lay.last().map_or(0.0, |&(l, ly)| ly + l.height()) + PAGE_PAD;
+        let s = y.min(end - self.home.view_h).max(0.0);
+        self.home.scroll = s;
+        self.home.top = lay
+            .iter()
+            .find_map(|&(l, ly)| match l {
+                Line::Row(r) if ly + ROW_H > s => Some(r),
+                _ => None,
+            })
+            .unwrap_or(0);
+    }
+
+    /// The first row in view, and the page position relative to the top of that row. None at
+    /// the page top: the page stays at its top when lines above change.
+    pub(crate) fn anchor(&self) -> Option<(usize, f32)> {
+        if self.home.scroll <= 0.0 {
+            return None;
+        }
+        let y = row_y(self, self.home.top)?;
+        Some((self.home.top, self.home.scroll - y))
+    }
+
+    /// After lines above changed (rows or a billboard came or went): row `anchor.0` at the
+    /// same place in view as before (`anchor`).
+    pub(crate) fn restore(&mut self, anchor: Option<(usize, f32)>) {
+        let y = anchor.and_then(|(r, off)| Some(row_y(self, r)? + off)).unwrap_or(self.home.scroll);
+        self.scroll_to(y);
+    }
+
+    /// Whether row `ri` is fully in view.
+    pub fn row_in_view(&self, ri: usize) -> bool {
+        let (s, v) = (self.home.scroll, self.home.view_h);
+        row_y(self, ri).is_some_and(|y| y >= s && y + ROW_H <= s + v)
+    }
+
+    /// Vertical wheel on the home page or a top bar page (REQ-BRW-011, lead decision 105): the
+    /// page scrolls by `dy` points (positive: down). The focus stays, unless its row (or the
+    /// billboard) went fully out of view (`focus_into_view`).
+    pub fn wheel_scroll(&mut self, dy: f32, now: Instant) {
+        if self.page() != PageKind::Home || self.home.sections.is_empty() {
+            return;
+        }
+        let before = self.home.scroll;
+        self.scroll_to(before + dy);
+        if self.home.scroll != before {
+            self.home.moved = true;
+        }
+        if dy != 0.0 {
+            self.focus_into_view(dy > 0.0, now);
+        }
+        let h = &self.home;
+        let (c, left) = h.rows.get(h.focus).map_or((0, 0), |r| (r.col, r.left));
+        let line = format!("wheel dy={dy:.0} scroll={:.0} top={} focus row={} col={c} left={left}", h.scroll, h.top, h.focus);
+        self.log(now, line);
+    }
+
+    /// After a wheel scroll: when the focused row is fully out of view, the focus goes to the
+    /// first fully visible row (`down`) or the last one, at the same place in the row (the last
+    /// tile of a shorter row). The page does not scroll. A focus on the billboard goes the same
+    /// way once the billboard is fully out of view; a focus on the top bar stays.
+    fn focus_into_view(&mut self, down: bool, now: Instant) {
+        let (s, v) = (self.home.scroll, self.home.view_h);
+        match self.home.head.focus {
+            Some(Focus::Billboard(_)) if s >= home::BILLBOARD_H => {}
+            Some(_) => return,
+            None => {
+                let f = self.home.focus;
+                if row_y(self, f).is_none_or(|y| y + ROW_H > s && y < s + v) {
+                    return;
+                }
+            }
+        }
+        let rows: Vec<(usize, f32)> = home_layout(self)
+            .into_iter()
+            .filter_map(|(l, y)| match l {
+                Line::Row(r) => Some((r, y)),
+                _ => None,
+            })
+            .collect();
+        let pick = |want: &dyn Fn(f32) -> bool| if down { rows.iter().find(|r| want(r.1)) } else { rows.iter().rev().find(|r| want(r.1)) }.map(|r| r.0);
+        let full = |y: f32| y >= s && y + ROW_H <= s + v;
+        let part = |y: f32| y + ROW_H > s && y < s + v;
+        let Some(ri) = pick(&full).or_else(|| pick(&part)) else { return };
+        let col = self.home.rows.get(self.home.focus).map_or(0, |r| r.col);
+        let r = &mut self.home.rows[ri];
+        r.col = col.min(r.row.items.len().saturating_sub(1));
+        self.home.focus = ri;
+        self.home.head.focus = None;
+        self.fit_col(ri);
+        let c = self.home.rows[ri].col;
+        self.log(now, format!("focus row={ri} col={c} via=wheel"));
+        self.maybe_more(ri, now);
     }
 
     /// Ask for the next page of row `i` when its last loaded item is less than one screen
@@ -2579,40 +2702,38 @@ impl Line {
     }
 }
 
-/// The lines of the home page from the first visible row (`HomeState::top`) down, each with
-/// its top `y`; the first starts at `y0`. A section title shows above the first row of its
-/// section. At `top == 0` the page starts at the first section, so a section that is still
-/// loading above the first rows stays visible.
-pub fn home_lines(m: &Model, y0: f32) -> Vec<(Line, f32)> {
+/// Every line of the home page with its top in page points (0 is the page top). The
+/// billboard (UX-HOME) is above the first line. A section title shows above the first row of
+/// its section; a section without rows has a status line.
+pub fn home_layout(m: &Model) -> Vec<(Line, f32)> {
     let h = &m.home;
+    let mut y = PAGE_PAD + if h.head.shown().is_some() { home::BILLBOARD_H } else { 0.0 };
     let mut all = Vec::new();
     for (si, sec) in h.sections.iter().enumerate() {
-        all.push(Line::Title(si));
         let range = m.rows_of(sec.service);
+        let mut lines = vec![Line::Title(si)];
         if range.is_empty() {
-            all.push(Line::Status(si));
+            lines.push(Line::Status(si));
         }
-        all.extend(range.map(Line::Row));
-    }
-    let start = match all.iter().position(|l| *l == Line::Row(h.top)) {
-        Some(i) if h.top > 0 => {
-            if i > 0 && matches!(all[i - 1], Line::Title(_)) {
-                i - 1
-            } else {
-                i
-            }
-        }
-        _ => 0,
-    };
-    let mut y = y0;
-    all[start..]
-        .iter()
-        .map(|&l| {
-            let at = y;
+        lines.extend(range.map(Line::Row));
+        for l in lines {
+            all.push((l, y));
             y += l.height();
-            (l, at)
-        })
-        .collect()
+        }
+    }
+    all
+}
+
+/// Top of row `ri` in page points.
+fn row_y(m: &Model, ri: usize) -> Option<f32> {
+    home_layout(m).into_iter().find(|&(l, _)| l == Line::Row(ri)).map(|(_, y)| y)
+}
+
+/// The lines of the home page at least partly in view (`HomeState::scroll`, `view_h`), each
+/// with its top on screen, where the page top at scroll 0 is `y0`.
+pub fn home_lines(m: &Model, y0: f32) -> Vec<(Line, f32)> {
+    let (s, v) = (m.home.scroll, m.home.view_h);
+    home_layout(m).into_iter().filter(|&(l, y)| y + l.height() > s && y < s + v).map(|(l, y)| (l, y0 + y - s)).collect()
 }
 
 /// One line of the search results (M2), top to bottom.
@@ -3921,7 +4042,13 @@ impl App {
                     None => eprintln!("[browse] script: bad click {arg}"),
                 },
                 "wheel" => match wheel_arg(arg) {
-                    Some(n) => self.wheel_steps(n, false, now),
+                    // One `Line` event per notch, one frame each, through the normal input.
+                    Some(n) => {
+                        let delta = Vec2::new(0.0, if n < 0 { -1.0 } else { 1.0 });
+                        let ev = Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta, phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Modifiers::NONE };
+                        self.inject.extend((0..n.unsigned_abs()).map(|_| vec![ev.clone()]));
+                        self.ctx.request_repaint();
+                    }
                     None => eprintln!("[browse] script: bad wheel {arg}"),
                 },
                 "hover" => match tap_arg(arg) {
@@ -4059,18 +4186,22 @@ impl App {
                 _ => {}
             }
         }
-        // Wheel: raw events, one focus step per line (about 50 points for pixel wheels).
-        let (dy, dx) = self.ctx.input(|i| {
-            i.events.iter().fold((0.0, 0.0), |(y, x), e| match e {
+        // Wheel: raw events. Steps of the focus: one per line (about 50 points for pixel
+        // wheels). Page scroll (`py`, REQ-BRW-011): points as sent, a line is egui's line scroll
+        // speed (40 points), a page the page height.
+        let line_px = self.ctx.options(|o| o.input_options.line_scroll_speed);
+        let page_px = self.model.home.view_h;
+        let (dy, dx, py) = self.ctx.input(|i| {
+            i.events.iter().fold((0.0, 0.0, 0.0), |(y, x, py), e| match e {
                 Event::MouseWheel { unit, delta, modifiers, .. } => {
-                    let f = match unit {
-                        egui::MouseWheelUnit::Point => 1.0 / 50.0,
-                        egui::MouseWheelUnit::Line => 1.0,
-                        egui::MouseWheelUnit::Page => 3.0,
+                    let (f, px) = match unit {
+                        egui::MouseWheelUnit::Point => (1.0 / 50.0, 1.0),
+                        egui::MouseWheelUnit::Line => (1.0, line_px),
+                        egui::MouseWheelUnit::Page => (3.0, page_px),
                     };
-                    if modifiers.shift { (y, x + (delta.y + delta.x) * f) } else { (y + delta.y * f, x + delta.x * f) }
+                    if modifiers.shift { (y, x + (delta.y + delta.x) * f, py) } else { (y + delta.y * f, x + delta.x * f, py + delta.y * px) }
                 }
-                _ => (y, x),
+                _ => (y, x, py),
             })
         });
         // Horizontal lines left over belong to one page and row. Checked on every frame, so
@@ -4091,6 +4222,9 @@ impl App {
                 let n = self.hwheel.trunc() as i32;
                 self.hwheel -= n as f32;
                 self.wheel_steps(n, true, now);
+            } else if page == PageKind::Home {
+                // The page scrolls; the focus stays (lead decision 105). Positive `py`: up.
+                self.model.wheel_scroll(-py, now);
             } else {
                 self.wheel += dy;
                 let n = self.wheel.trunc() as i32;
@@ -4238,25 +4372,21 @@ impl App {
             return;
         }
         let h = &mut self.model.home;
-        h.vis_rows = (((area.height() - SECTION_H) / ROW_H) as usize).max(1);
+        h.view_h = area.height();
         h.vis_cols = (((area.width() - 2.0 * MARGIN + GAP) / (TILE_W + GAP)) as usize).max(1);
-        // The billboard (UX-HOME) is above the first section while the page is at its top.
-        let y0 = |m: &Model| area.top() + 12.0 + if m.home.top == 0 && m.home.head.shown().is_some() { home::BILLBOARD_H } else { 0.0 };
-        // Section titles take room too: scroll on until the focused row fits.
-        let mut lines = home_lines(&self.model, y0(&self.model));
-        while self.model.home.head.focus.is_none()
-            && let Some(&(_, y)) = lines.iter().find(|(l, _)| *l == Line::Row(self.model.home.focus))
-            && y + ROW_H > area.bottom()
-            && self.model.home.top < self.model.home.focus
-        {
-            self.model.home.top += 1;
-            lines = home_lines(&self.model, y0(&self.model));
-        }
+        // The window size or the page may have changed: keep the page position in range.
+        self.model.scroll_to(self.model.home.scroll);
+        let lines = home_lines(&self.model, area.top());
+        let scroll = self.model.home.scroll;
+        // Lines partly scrolled out of the area are cut at its edges (also their buttons).
+        let clip = ui.clip_rect();
+        ui.set_clip_rect(clip.intersect(area));
         let mut pressed = None;
-        if self.model.home.top == 0
+        // The billboard (UX-HOME) is above the first section and scrolls with the page.
+        if scroll < home::BILLBOARD_H
             && let Some((service, bb)) = self.model.home.head.shown()
         {
-            let r = Rect::from_min_size(area.min, Vec2::new(area.width(), home::BILLBOARD_H));
+            let r = Rect::from_min_size(Pos2::new(area.left(), area.top() - scroll), Vec2::new(area.width(), home::BILLBOARD_H));
             let tex = bb.backdrop.as_ref().and_then(|img| self.art.texture(ui.ctx(), &key(service, &bb.item.id), img));
             let focus = match self.model.home.head.focus {
                 Some(Focus::Billboard(b)) => Some(b),
@@ -4367,6 +4497,7 @@ impl App {
                 }
             }
         }
+        ui.set_clip_rect(clip);
         if let Some(b) = pressed {
             self.model.billboard_press(b, now);
         }
@@ -4877,7 +5008,7 @@ mod tests {
         for _ in 0..3 {
             assert_eq!(wheel(&mut app, p, Vec2::new(-15.0, 0.0), false), (0, 0));
         }
-        assert_eq!(wheel(&mut app, egui::MouseWheelUnit::Line, Vec2::new(0.0, -1.0), false), (1, 0));
+        app.model.move_focus(Dir::Down, Instant::now());
         assert_eq!(wheel(&mut app, p, Vec2::new(-15.0, 0.0), false), (1, 0));
     }
 
@@ -4937,8 +5068,8 @@ mod tests {
         assert_eq!(wheel(&mut app, p, Vec2::new(30.0, 0.0), false), (0, 0));
     }
 
-    /// `Line` units: 1 notch is 1 step, as before (vertical between rows, horizontal and
-    /// Shift in a row).
+    /// `Line` units: 1 notch is 1 step in the row, as before (horizontal and Shift). The
+    /// vertical wheel scrolls the page and leaves the focus (REQ-BRW-011).
     #[test]
     fn line_wheel_unchanged() {
         let mut app = wheel_app();
@@ -4947,8 +5078,10 @@ mod tests {
         assert_eq!(wheel(&mut app, egui::MouseWheelUnit::Line, Vec2::new(1.0, 0.0), false), (0, 2));
         assert_eq!(wheel(&mut app, egui::MouseWheelUnit::Line, Vec2::new(0.0, -1.0), true), (0, 3));
         assert_eq!(wheel(&mut app, egui::MouseWheelUnit::Line, Vec2::new(0.0, 1.0), true), (0, 2));
-        assert_eq!(wheel(&mut app, egui::MouseWheelUnit::Line, Vec2::new(0.0, -1.0), false).0, 1);
-        assert_eq!(wheel(&mut app, egui::MouseWheelUnit::Line, Vec2::new(0.0, 1.0), false).0, 0);
+        assert_eq!(wheel(&mut app, egui::MouseWheelUnit::Line, Vec2::new(0.0, -1.0), false), (0, 2));
+        assert_eq!(app.model.home.scroll, 40.0, "1 line: 40 points down");
+        assert_eq!(wheel(&mut app, egui::MouseWheelUnit::Line, Vec2::new(0.0, 1.0), false), (0, 2));
+        assert_eq!(app.model.home.scroll, 0.0);
     }
 
     #[test]
@@ -5018,7 +5151,7 @@ mod tests {
         let t = Instant::now();
         let mut m = Model::new(&[ServiceId::Netflix], t);
         m.home.vis_cols = 5;
-        m.home.vis_rows = 3;
+        m.home.view_h = VIEW_H;
         settle(&mut m, src, t);
         assert_eq!(m.home.sections[0].load, Load::Ready);
         (m, t)
@@ -5183,6 +5316,136 @@ mod tests {
         assert_eq!(m.details.as_ref().unwrap().episodes, first);
     }
 
+    // ---- DEF-BRW-VWHEEL: the vertical wheel scrolls the page (REQ-BRW-011, lead decision 105) ----
+
+    /// Scroll down by 40 points (one wheel line) until `stop` holds; at most 200 steps.
+    fn wheel_until(m: &mut Model, dy: f32, t: Instant, stop: impl Fn(&Model) -> bool) {
+        for _ in 0..200 {
+            if stop(m) {
+                return;
+            }
+            m.wheel_scroll(dy, t);
+        }
+        panic!("wheel did not get there: scroll={}", m.home.scroll);
+    }
+
+    fn fully_out(m: &Model, ri: usize) -> bool {
+        let (s, v) = (m.home.scroll, m.home.view_h);
+        row_y(m, ri).is_some_and(|y| y + ROW_H <= s || y >= s + v)
+    }
+
+    /// Down: equal steps; the focus stays while its row is partly in view, then goes to the
+    /// first fully visible row at the same place (3rd tile), with no scroll. `→` moves in that
+    /// row and does not scroll back.
+    #[test]
+    fn wheel_down_moves_focus_off_screen_only() {
+        let f = fake();
+        let (mut m, t) = ready_model(&f);
+        m.move_focus(Dir::Right, t);
+        m.move_focus(Dir::Right, t);
+        assert_eq!((m.home.focus, m.home.rows[0].col, m.home.scroll), (0, 2, 0.0));
+        let mut last = 0.0;
+        for i in 0..3 {
+            m.wheel_scroll(40.0, t);
+            assert_eq!(m.home.scroll - last, 40.0, "step {i}");
+            last = m.home.scroll;
+            assert_eq!(m.home.focus, 0, "row 0 still in view");
+        }
+        wheel_until(&mut m, 40.0, t, |m| m.home.focus != 0);
+        assert!(fully_out(&m, 0));
+        let ri = m.home.focus;
+        let first_full = (0..m.home.rows.len()).find(|&r| m.row_in_view(r)).unwrap();
+        assert_eq!((ri, m.home.rows[ri].col), (first_full, 2));
+        assert!(m.logs.iter().any(|l| l.ends_with(&format!("focus row={ri} col=2 via=wheel"))), "{:?}", m.logs);
+        assert!(m.logs.last().unwrap().contains(&format!("wheel dy=40 scroll={:.0} top=", m.home.scroll)));
+        let s = m.home.scroll;
+        m.move_focus(Dir::Right, t);
+        assert_eq!((m.home.focus, m.home.rows[ri].col, m.home.scroll), (ri, 3, s), "no jump back");
+        // Down to a row below the view: the page scrolls only as far as needed.
+        while m.row_in_view(m.home.focus + 1) {
+            m.move_focus(Dir::Down, t);
+            assert_eq!(m.home.scroll, s);
+        }
+        m.move_focus(Dir::Down, t);
+        let y = row_y(&m, m.home.focus).unwrap();
+        assert_eq!(m.home.scroll, y + ROW_H - m.home.view_h);
+        assert!(m.row_in_view(m.home.focus));
+    }
+
+    /// Up: the focused row goes out at the bottom; the focus goes to the last fully visible row.
+    #[test]
+    fn wheel_up_moves_focus_to_last_full_row() {
+        let f = fake();
+        let (mut m, t) = ready_model(&f);
+        wheel_until(&mut m, 40.0, t, |m| m.home.focus >= 3);
+        let start = m.home.focus;
+        m.home.rows[start].col = 1;
+        wheel_until(&mut m, -40.0, t, |m| m.home.focus != start);
+        assert!(fully_out(&m, start));
+        let ri = m.home.focus;
+        let last_full = (0..m.home.rows.len()).rev().find(|&r| m.row_in_view(r)).unwrap();
+        assert_eq!((ri, m.home.rows[ri].col), (last_full, 1));
+        // `↑` from there: the row above is fully in view, no scroll.
+        let s = m.home.scroll;
+        if ri > 0 && m.row_in_view(ri - 1) {
+            m.move_focus(Dir::Up, t);
+            assert_eq!(m.home.scroll, s);
+        }
+    }
+
+    /// A shorter row: the focus goes to its last tile.
+    #[test]
+    fn wheel_focus_to_shorter_row_last_tile() {
+        let f = fake();
+        let (mut m, t) = ready_model(&f);
+        for r in m.home.rows.iter_mut().skip(1) {
+            r.row.items.truncate(3);
+        }
+        m.home.rows[0].col = 5;
+        wheel_until(&mut m, 40.0, t, |m| m.home.focus != 0);
+        assert_eq!(m.home.rows[m.home.focus].col, 2);
+    }
+
+    /// The billboard with the focus: the focus goes to the rows once it is fully out of view.
+    /// The top bar keeps the focus.
+    #[test]
+    fn wheel_billboard_and_bar_focus() {
+        let f = fake();
+        let (mut m, t) = ready_model(&f);
+        assert!(m.home.head.shown().is_some());
+        assert!(m.head_key(Dir::Up, t));
+        assert!(matches!(m.home.head.focus, Some(Focus::Billboard(_))));
+        m.wheel_scroll(home::BILLBOARD_H - 1.0, t);
+        assert!(m.home.head.focus.is_some(), "billboard partly in view");
+        m.wheel_scroll(1.0, t);
+        assert_eq!(m.home.head.focus, None);
+        assert!(m.row_in_view(m.home.focus));
+        m.home.head.focus = Some(Focus::Nav(Nav::Home));
+        m.wheel_scroll(10_000.0, t);
+        assert_eq!(m.home.head.focus, Some(Focus::Nav(Nav::Home)));
+    }
+
+    /// A section that comes in above the view keeps the rows in view in place.
+    #[test]
+    fn wheel_view_stays_when_section_comes_above() {
+        let t = Instant::now();
+        let srcs = both();
+        let mut m = Model::new(&[ServiceId::Netflix, ServiceId::Disney], t);
+        let jobs = std::mem::take(&mut m.out);
+        let ds = jobs.iter().find(|(j, _)| j.service() == ServiceId::Disney).unwrap().clone();
+        let nf = jobs.iter().find(|(j, _)| j.service() == ServiceId::Netflix).unwrap().clone();
+        let reply = run_job(srcs[&ServiceId::Disney].as_ref(), &ds.0);
+        m.apply(Done { job: ds.0, pgen: ds.1, reply }, t);
+        m.wheel_scroll(300.0, t);
+        let top = m.home.top;
+        let (name, off) = (m.home.rows[top].row.name.clone(), m.home.scroll - row_y(&m, top).unwrap());
+        let reply = run_job(srcs[&ServiceId::Netflix].as_ref(), &nf.0);
+        m.apply(Done { job: nf.0, pgen: nf.1, reply }, t);
+        let top = m.home.top;
+        assert_eq!(m.home.rows[top].service, ServiceId::Disney);
+        assert_eq!((m.home.rows[top].row.name.clone(), m.home.scroll - row_y(&m, top).unwrap()), (name, off));
+    }
+
     #[test]
     fn focus_bounds() {
         let f = fake();
@@ -5195,7 +5458,7 @@ mod tests {
             m.move_focus(Dir::Down, t);
         }
         assert_eq!(m.home.focus, m.home.rows.len() - 1, "last row, down");
-        assert!(m.home.top + m.home.vis_rows > m.home.focus && m.home.top <= m.home.focus, "focused row visible");
+        assert!(m.row_in_view(m.home.focus), "focused row visible");
         // Row 4 has 30 items: 20 first, then one more page of 10.
         let ri = 4;
         assert_eq!(m.home.rows[ri].row.length, 30);
@@ -6392,29 +6655,42 @@ mod tests {
         assert_ne!(poster_id(&TitleKey::new(ServiceId::Netflix, "abc")) & POSTER_OTHER, 0);
     }
 
-    /// The layout of the home lines: a title over the first row of each section; scrolled
-    /// down, the page starts at the first visible row (its section title when it is the first).
+    /// The layout of the home lines: a title over the first row of each section. Scrolled
+    /// down, the lines in view move up by the page position; `top` is the first row in view.
     #[test]
     fn home_lines_titles_and_scroll() {
         let t = Instant::now();
         let mut m = Model::new(&[ServiceId::Netflix, ServiceId::Disney], t);
         settle_all(&mut m, &both(), t);
         let n = m.rows_of(ServiceId::Netflix).len();
-        let lines = home_lines(&m, 10.0);
-        assert_eq!(lines[0], (Line::Title(0), 10.0));
-        assert_eq!(lines[1], (Line::Row(0), 10.0 + SECTION_H));
-        assert_eq!(lines[n + 1].0, Line::Title(1));
-        assert_eq!(lines[n + 2].0, Line::Row(n));
-        m.home.top = 2;
+        let y0 = PAGE_PAD + if m.home.head.shown().is_some() { home::BILLBOARD_H } else { 0.0 };
+        let all = home_layout(&m);
+        assert_eq!(all[0], (Line::Title(0), y0));
+        assert_eq!(all[1], (Line::Row(0), y0 + SECTION_H));
+        assert_eq!(all[n + 1].0, Line::Title(1));
+        assert_eq!(all[n + 2].0, Line::Row(n));
+        m.home.view_h = 10_000.0;
+        assert_eq!(home_lines(&m, 10.0)[0], (Line::Title(0), 10.0 + y0));
+        // Row 2 at the top of the view: the lines start with it; 10 points less, with the
+        // bottom of row 1.
+        m.home.view_h = VIEW_H;
+        let y2 = all[3].1;
+        m.scroll_to(y2);
+        assert_eq!((m.home.scroll, m.home.top), (y2, 2));
         assert_eq!(home_lines(&m, 0.0)[0], (Line::Row(2), 0.0));
-        m.home.top = n;
-        let l = home_lines(&m, 0.0);
-        assert_eq!((l[0].0, l[1]), (Line::Title(1), (Line::Row(n), SECTION_H)));
+        m.scroll_to(y2 - 10.0);
+        assert_eq!(m.home.top, 1);
+        assert_eq!(home_lines(&m, 0.0)[..2], [(Line::Row(1), 10.0 - ROW_H), (Line::Row(2), 10.0)]);
+        // Past the end: the page stops with its last line in view.
+        m.scroll_to(1e9);
+        let (last, ly) = *all.last().unwrap();
+        assert_eq!(m.home.scroll, ly + last.height() + PAGE_PAD - VIEW_H);
+        m.scroll_to(-5.0);
+        assert_eq!((m.home.scroll, m.home.top), (0.0, 0));
         // One section only, as before M1 with a title line.
         let mut m = Model::new(&[ServiceId::Netflix], t);
         settle(&mut m, &fake(), t);
-        let l = home_lines(&m, 0.0);
-        assert_eq!(l.len(), 1 + m.home.rows.len());
+        assert_eq!(home_layout(&m).len(), 1 + m.home.rows.len());
     }
 
     /// A title of a service without an opener: one neutral line, no start, no play request.
@@ -7316,7 +7592,7 @@ mod tests {
         let (nf, ds) = (ServiceId::Netflix, ServiceId::Disney);
         let mut m = Model::new(&[nf, ds], t);
         m.home.vis_cols = 5;
-        m.home.vis_rows = 3;
+        m.home.view_h = VIEW_H;
         let jobs = std::mem::take(&mut m.out);
         // Netflix home in flight; Disney+ ready.
         let (nf_job, ds_job) = (jobs[0].clone(), jobs[1].clone());

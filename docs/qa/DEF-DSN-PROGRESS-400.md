@@ -44,3 +44,25 @@
 ## 原始資料
 
 - qa scratchpad 的 `prog400/play.log`、`prog400/b.log`、`prog400/cw-before.json`、`prog400/cw-after.json`、`acct/web_cwpos.mjs`、`acct/web_cwrow.mjs`（本機，沒有 commit）。截圖寫完報告後刪除。
+
+## 追加：triage 6.5 節第 1、2 項（2026-12-17，只讀 qa 的原始資料）
+
+不用帳號，不送請求。只讀 qa scratchpad 的 `prog400/play.log`、`prog400/b.log`、`prog400/cw-after.json`、`prog400/cwrow.json`。
+
+### 第 1 項：`subject without sessionId`／`profileId`
+
+- `play.log` 中 `subject without` 是 0 行（`sessionId` 0 行，`profileId` 0 行）。
+- `f88be48` 的 `src/disney_play.rs` 747、750 行在缺少時一定印這 2 行。所以這次播放的 `subject` 有 `sessionId` 與 `profileId`。
+- 同一個 log 的 `progress` 行：`playbackStarted sent` 1 次，`playbackHeartbeat sent` 9 次，`playbackEnded sent` 1 次，validate 403 1 次。
+
+### 第 2 項：設定檔 #2 的「繼續收看」排有沒有這部片
+
+- **結果：** 原始資料只有前 5 個的 id，前 5 個沒有這部片。第 6～43 個沒有記錄，**不能判定**。
+- `b.log` 只對每個服務的「繼續收看」排印前 5 個（`progress row=21 col=0`～`col=4`）。43 是截圖上的數量，截圖已刪除。
+- `b.log` 的 id 是 `entity-<uuid>`。播放用的 id 是 `/play/` 網址的 id（`play.log` 寫 `(deeplink)`）。2 種 id 不同。`entity-` 後面的 uuid 和播放的 id 也不同。qa 的原始資料沒有這部片的 `entity-` id **[不確定]**。所以前 5 個「沒有」的判定，只依 uuid 不同。
+- `cw-after.json`：網頁版的排，用 `/play/<id>` 比對，`target_index` 是 -1（6 個連結，3 部片）。網頁版可能不是設定檔 #2（見驗收 6）。
+- `cwrow.json`：網頁版的排，3 張卡片的剩餘時間和播放前相同。
+
+### 要確認時
+
+- 用 `browse` 記錄設定檔 #2「繼續收看」排全部 43 個的 id，同時取得這部片的 `entity-` id。這要用帳號。照 6.5 節的修正後實測做，或由 lead 另行決定。

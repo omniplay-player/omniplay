@@ -1,0 +1,1 @@
+{"errors": [{"message": "fake failure message", "path": ["switchProfile"], "extensions": {"code": "account.profile.pin.invalid"}}], "data": {"switchProfile": null}}

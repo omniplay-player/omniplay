@@ -351,10 +351,8 @@ pub struct Player {
     fs_check: bool,
     pub(crate) last_move: Instant,
     pub(crate) bar_shown: bool,
-    /// Release time of a single click on the video, waiting for a possible second click.
-    pending_click: Option<Instant>,
-    /// The next click release on the video is part of a double click or closed a menu.
-    swallow_click: bool,
+    /// Clicks and window drag on the video (REQ-PLAY-011, 040, 044).
+    clicks: VideoPointer,
     pub(crate) layout_log: bool,
     pub(crate) last_layout: String,
     /// Control bar text (`Config::bar_title`).
@@ -444,8 +442,7 @@ impl Player {
             fs_check: false,
             last_move: now,
             bar_shown: true,
-            pending_click: None,
-            swallow_click: false,
+            clicks: VideoPointer::default(),
             layout_log: std::env::var("NFVIEW_UI_LAYOUT").is_ok_and(|v| v == "1"),
             last_layout: String::new(),
             bar_text: cfg.bar_title.text(),
@@ -603,15 +600,15 @@ impl Player {
     /// Download tracks `list` (not cached or loading yet) one after another in one background
     /// thread. Called once, when the track list is complete.
     fn prefetch(&self, list: &[usize], delay: Duration) {
-        let list: Vec<(usize, SubSrc)> = list.iter().filter(|&&i| !self.cache.contains(i) && !self.loading.contains_key(&i)).map(|&i| (i, self.subs[i].src.clone())).collect();
+        let list: Vec<(usize, SubSrc, String)> = list.iter().filter(|&&i| !self.cache.contains(i) && !self.loading.contains_key(&i)).map(|&i| (i, self.subs[i].src.clone(), self.subs[i].lang.clone())).collect();
         if list.is_empty() {
             return;
         }
         let (tx, ctx) = (self.sub_tx.clone(), self.ctx.clone());
         let r = std::thread::Builder::new().name("subs-prefetch".into()).spawn(move || {
             std::thread::sleep(delay);
-            for (i, src) in list {
-                let r = load_sub(&src).map_err(|e| format!("{e:#}"));
+            for (i, src, lang) in list {
+                let r = load_sub(&src, &lang).map_err(|e| format!("{e:#}"));
                 if tx.send((i, false, r)).is_err() {
                     return; // window closed
                 }
@@ -620,6 +617,15 @@ impl Player {
         });
         if let Err(e) = r {
             eprintln!("[ui] subtitles: cannot start the prefetch thread: {e}");
+        }
+    }
+
+    /// The subtitle track on screen: the selected regular track, else the forced track while
+    /// subtitles are off. Its index, and the parsed track when it is loaded.
+    pub(crate) fn screen_sub(&self) -> Option<(usize, Option<Loaded>)> {
+        match self.sel {
+            Some(i) => Some((i, self.shown.as_ref().filter(|(j, _)| *j == i).map(|(_, t)| t.clone()))),
+            None => self.forced.map(|f| (f, self.cache.peek(f).cloned())),
         }
     }
 
@@ -767,9 +773,9 @@ impl Player {
             return;
         }
         self.loading.insert(i, Instant::now());
-        let (src, tx, ctx) = (self.subs[i].src.clone(), self.sub_tx.clone(), self.ctx.clone());
+        let (src, lang, tx, ctx) = (self.subs[i].src.clone(), self.subs[i].lang.clone(), self.sub_tx.clone(), self.ctx.clone());
         let r = std::thread::Builder::new().name("subs-load".into()).spawn(move || {
-            let r = load_sub(&src).map_err(|e| format!("{e:#}"));
+            let r = load_sub(&src, &lang).map_err(|e| format!("{e:#}"));
             let _ = tx.send((i, true, r));
             ctx.request_repaint();
         });
@@ -938,6 +944,14 @@ impl Player {
                     Some(pos) if verb == "move" => self.inject.push_back(vec![Event::PointerMoved(pos)]),
                     Some(pos) => self.inject.extend(tap_events(pos)),
                     None => eprintln!("[ui] script: bad point {arg}"),
+                },
+                "drag" => match drag_arg(arg) {
+                    Some((pos, d)) => self.inject.extend(drag_events(pos, d)),
+                    None => eprintln!("[ui] script: bad drag {arg}"),
+                },
+                "wheel" => match wheel_arg(arg) {
+                    Some((pos, dy)) => self.inject.extend(wheel_events(pos, dy)),
+                    None => eprintln!("[ui] script: bad wheel {arg}"),
                 },
                 "sub" if arg == "off" => self.menu_pick(MenuKind::Subs, 0, "script"),
                 "sub" => match self.order.iter().rposition(|&i| self.subs[i].lang == arg) {
@@ -1296,15 +1310,16 @@ impl Player {
             let mut cues: Vec<&subs::Cue> = Vec::new();
             let regular = self.shown.as_ref().map(|(_, t)| t.clone());
             let forced = if self.sel.is_none() { self.forced.and_then(|f| self.cache.peek(f).cloned()) } else { None };
+            let tw = crate::subs_twterms::enabled();
             if let Some(t) = &regular {
-                cues.extend(t.at(pos));
+                cues.extend(t.at_alt(pos, tw));
                 if let (Some(at), Some(c)) = (self.seek_cue, cues.first()) {
                     self.seek_cue = None;
                     eprintln!("[ui] t={:.3} subtitles after seek: cue {:.3}-{:.3} shown pos={pos:.3} latency={:.0}ms", self.secs(now), c.start, c.end, (now - at).as_secs_f64() * 1000.0);
                 }
             }
             if let Some(t) = &forced {
-                cues.extend(t.at(pos));
+                cues.extend(t.at_alt(pos, tw));
             }
             let layer = ui.layer_id();
             let start = self.ctx.graphics(|g| g.get(layer).map_or(ShapeIdx(0), |l| l.next_idx()));
@@ -1326,34 +1341,21 @@ impl Player {
         // Back button, top left (REQ-BRW-024): only in the browse window, shown with the bar.
         let back = self.embedded.then(|| back_rect(ui, area));
 
-        // Video area: single click = pause (after the double-click wait), double click = fullscreen.
+        // Video area: single click = pause (after the double-click wait), double click =
+        // fullscreen, press and move = drag the window (`VideoPointer`).
         let video_resp = ui.interact(area, Id::unique("video"), Sense::click());
-        let pressed = self.ctx.input(|i| i.pointer.primary_pressed());
-        let press_pos = self.ctx.input(|i| i.pointer.interact_pos());
-        if pressed && video_resp.hovered() {
-            let in_bar = show_bar && press_pos.is_some_and(|p| bar.contains(p) || back.is_some_and(|b| b.contains(p)));
-            let in_menu = press_pos.is_some_and(|p| self.menu_rect.is_some_and(|r| r.contains(p)));
-            if self.menu.is_some() && !in_bar && !in_menu {
-                self.close_menu("click-outside");
-                self.swallow_click = true;
-            } else if !in_bar && self.pending_click.is_some_and(|c| now - c < DOUBLE_CLICK) {
-                self.pending_click = None;
-                self.swallow_click = true;
-                self.toggle_fullscreen("double-click");
+        let controls: Vec<Rect> = if show_bar { std::iter::once(bar).chain(back).collect() } else { Vec::new() };
+        let f = pointer_frame(&self.ctx, &video_resp, now, &controls, self.menu_rect, self.menu.is_some(), self.fullscreen);
+        for a in self.clicks.step(&f) {
+            match a {
+                VideoAction::CloseMenu => self.close_menu("click-outside"),
+                VideoAction::Fullscreen => self.toggle_fullscreen("double-click"),
+                VideoAction::Pause(c) => self.toggle_pause("click", c),
+                VideoAction::StartDrag => {
+                    eprintln!("[ui] t={:.3} window drag start", self.secs(now));
+                    self.ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                }
             }
-        }
-        if video_resp.clicked() {
-            if self.swallow_click {
-                self.swallow_click = false;
-            } else {
-                self.pending_click = Some(now);
-            }
-        }
-        if let Some(c) = self.pending_click
-            && now - c >= DOUBLE_CLICK
-        {
-            self.pending_click = None;
-            self.toggle_pause("click", c);
         }
 
         let rects = if show_bar {
@@ -1384,7 +1386,7 @@ impl Player {
             // (resume after a pause would otherwise wait for the paused-state timeout).
             wait = Duration::ZERO;
         }
-        if let Some(c) = self.pending_click {
+        if let Some(c) = self.clicks.pending_click {
             wait = wait.min((c + DOUBLE_CLICK).saturating_duration_since(now));
         }
         if let Some((_, at)) = &self.notice {
@@ -1404,6 +1406,163 @@ impl Player {
         }
         self.ctx.request_repaint_after(wait);
     }
+}
+
+// ---- clicks and window drag on the video (REQ-PLAY-011, 040, 044) ----
+
+/// Distance from the press position (points = logical pixels) after which a press on the video
+/// drags the window (REQ-PLAY-044). Same as egui's click limit (`max_click_dist`), so a press
+/// is either a click or a drag, never both.
+const DRAG_START: f32 = 6.0;
+
+/// What the pointer did on the video area in one pass (`pointer_frame`), for `VideoPointer::step`.
+#[derive(Clone, Copy, Debug)]
+struct PointerFrame {
+    now: Instant,
+    /// The primary button went down on the video area (it is the top widget under the mouse):
+    /// the press position.
+    pressed: Option<Pos2>,
+    /// The press is on the control bar or the back button.
+    on_controls: bool,
+    /// The press is in the open menu.
+    in_menu: bool,
+    menu_open: bool,
+    fullscreen: bool,
+    /// egui saw a click on the video area (released near the press, not held too long).
+    clicked: bool,
+    /// The primary button went up.
+    released: bool,
+    /// Mouse position while the primary button is held.
+    held_at: Option<Pos2>,
+    /// The mouse left the window or the window focus changed. After a window drag the window
+    /// manager has the pointer, so the release may never come (lead decision 97, item 5).
+    reset: bool,
+    /// Any pointer event (move or button) this pass.
+    pointer_event: bool,
+    /// Window frame rectangle (None on Wayland).
+    outer: Option<Rect>,
+}
+
+/// A press on the video, from press to release.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Gesture {
+    #[default]
+    Idle,
+    /// Pressed, not moved past `DRAG_START` yet. `second`: second press of a double click.
+    /// `can_drag`: windowed, no menu open, not on the controls (REQ-PLAY-044).
+    Pressed { origin: Pos2, second: bool, can_drag: bool },
+    /// `StartDrag` sent; the window manager moves the window. `outer`: window frame then.
+    Dragging { outer: Option<Rect> },
+}
+
+/// What `VideoPointer::step` asks the player to do.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum VideoAction {
+    /// Single click: toggle pause. The time is the click release.
+    Pause(Instant),
+    /// Double click: toggle fullscreen.
+    Fullscreen,
+    /// Press outside the open menu: close it (this click does nothing else).
+    CloseMenu,
+    /// Move the window with the mouse (`ViewportCommand::StartDrag`).
+    StartDrag,
+}
+
+/// Clicks and window drag on the video area. Single click = pause after the double-click wait;
+/// double click = fullscreen, decided at the second release; a press that moves past
+/// `DRAG_START` drags the window and is no click (REQ-PLAY-011, 040, 044, lead decision 97).
+#[derive(Debug, Default)]
+struct VideoPointer {
+    gesture: Gesture,
+    /// Release time of a single click, waiting for a possible second click.
+    pending_click: Option<Instant>,
+    /// The next click release on the video closed a menu: no pause.
+    swallow_click: bool,
+}
+
+impl VideoPointer {
+    fn step(&mut self, f: &PointerFrame) -> Vec<VideoAction> {
+        let mut out = Vec::new();
+        if f.reset {
+            self.gesture = Gesture::Idle;
+        }
+        if let Gesture::Dragging { outer } = self.gesture
+            && f.pointer_event
+            && f.outer != outer
+        {
+            // First pointer event after the window moved: the drag is over.
+            self.gesture = Gesture::Idle;
+        }
+        if let Some(origin) = f.pressed {
+            // A new press also ends a drag whose release never came.
+            self.gesture = Gesture::Idle;
+            if f.menu_open && !f.on_controls && !f.in_menu {
+                out.push(VideoAction::CloseMenu);
+                self.swallow_click = true;
+            } else if !f.on_controls {
+                let second = self.pending_click.is_some_and(|c| f.now - c < DOUBLE_CLICK);
+                if second {
+                    // Decided at the release: a drag is no second click.
+                    self.pending_click = None;
+                }
+                let can_drag = !f.fullscreen && !f.menu_open && !f.in_menu;
+                self.gesture = Gesture::Pressed { origin, second, can_drag };
+            }
+        }
+        if let (Gesture::Pressed { origin, can_drag: true, .. }, Some(pos)) = (self.gesture, f.held_at)
+            && pos.distance(origin) > DRAG_START
+        {
+            self.gesture = Gesture::Dragging { outer: f.outer };
+            self.pending_click = None;
+            out.push(VideoAction::StartDrag);
+        }
+        if f.clicked {
+            if self.swallow_click {
+                self.swallow_click = false;
+            } else if let Gesture::Pressed { second: true, .. } = self.gesture {
+                out.push(VideoAction::Fullscreen);
+            } else {
+                self.pending_click = Some(f.now);
+            }
+        }
+        if f.released {
+            self.gesture = Gesture::Idle;
+            self.swallow_click = false;
+        }
+        if let Some(c) = self.pending_click
+            && f.now - c >= DOUBLE_CLICK
+        {
+            self.pending_click = None;
+            out.push(VideoAction::Pause(c));
+        }
+        out
+    }
+}
+
+/// The pointer input of this pass for `VideoPointer::step`. `resp`: the video area;
+/// `controls`: control bar and back button rectangles while they are shown.
+fn pointer_frame(ctx: &egui::Context, resp: &egui::Response, now: Instant, controls: &[Rect], menu_rect: Option<Rect>, menu_open: bool, fullscreen: bool) -> PointerFrame {
+    // The response reads the context: not inside `ctx.input` (its lock is not reentrant).
+    let (hovered, clicked) = (resp.hovered(), resp.clicked());
+    ctx.input(|i| {
+        let p = &i.pointer;
+        let pressed = (p.primary_pressed() && hovered).then(|| p.press_origin().or(p.interact_pos())).flatten();
+        let at = |r: &Rect| pressed.is_some_and(|q| r.contains(q));
+        PointerFrame {
+            now,
+            pressed,
+            on_controls: controls.iter().any(at),
+            in_menu: menu_rect.as_ref().is_some_and(at),
+            menu_open,
+            fullscreen,
+            clicked,
+            released: p.primary_released(),
+            held_at: p.primary_down().then(|| p.latest_pos()).flatten(),
+            reset: i.events.iter().any(|e| matches!(e, Event::PointerGone | Event::WindowFocused(_))),
+            pointer_event: i.events.iter().any(|e| matches!(e, Event::PointerMoved(_) | Event::PointerButton { .. })),
+            outer: i.viewport().outer_rect,
+        }
+    })
 }
 
 // ---- standalone player with retry (nfview play, G7-RETRY) ----
@@ -1752,7 +1911,9 @@ fn read_sub_file(p: &Path) -> Result<String> {
     Ok(text)
 }
 
-fn load_sub(src: &SubSrc) -> Result<subs::Track> {
+/// Download or read, parse, and convert Traditional Chinese to Taiwan terms
+/// (`subs_twterms::apply`, REQ-PLAY-057). `lang`: the track language.
+fn load_sub(src: &SubSrc, lang: &str) -> Result<subs::Track> {
     let text = match src {
         SubSrc::Url(u) => ureq::AgentBuilder::new()
             .timeout_connect(Duration::from_secs(10))
@@ -1766,7 +1927,9 @@ fn load_sub(src: &SubSrc) -> Result<subs::Track> {
         SubSrc::File(p) => read_sub_file(p)?,
         SubSrc::Segments(u) => crate::hls::subtitle_text(u)?,
     };
-    subs::parse(&text)
+    let mut track = subs::parse(&text)?;
+    crate::subs_twterms::apply(&mut track, lang);
+    Ok(track)
 }
 
 /// Program-internal screenshot of the next frame of `ctx` to the PNG file `path` (no desktop
@@ -1819,6 +1982,10 @@ const SCRIPT_MAX_SECS: f64 = 86400.0;
 ///   Public test content only (`shot`).
 /// - `move=<x>,<y>`: move the mouse there (points). `tap=<x>,<y>`: move there, press and release
 ///   the left button, one step per frame. Real input events (the window's `raw_input_hook`).
+/// - `wheel=<x>,<y>,<dy>`: move the mouse there, then turn the wheel by `dy` points (egui sign:
+///   negative moves the content up, to show what is below). One step per frame, like `tap=`.
+/// - `drag=<x>,<y>,<dx>,<dy>`: move the mouse to `x,y`, press the left button, move by
+///   `dx,dy` points in 10 steps, release. One step per frame, like `tap=` (REQ-PLAY-044).
 fn parse_script(s: &str) -> std::collections::VecDeque<(Duration, String)> {
     let mut v: Vec<(Duration, String)> = s
         .split(';')
@@ -1851,6 +2018,46 @@ fn point_arg(arg: &str) -> Option<Pos2> {
 fn tap_events(pos: Pos2) -> [Vec<Event>; 3] {
     let button = |pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
     [vec![Event::PointerMoved(pos)], vec![button(true)], vec![button(false)]]
+}
+
+/// Argument of `wheel=`: `<x>,<y>,<dy>`, three finite numbers.
+fn wheel_arg(arg: &str) -> Option<(Pos2, f32)> {
+    let (point, dy) = arg.rsplit_once(',')?;
+    let dy = dy.trim().parse::<f32>().ok().filter(|d| d.is_finite())?;
+    Some((point_arg(point)?, dy))
+}
+
+/// Argument of `drag=`: `<x>,<y>,<dx>,<dy>`, four finite numbers.
+fn drag_arg(arg: &str) -> Option<(Pos2, Vec2)> {
+    let (rest, dy) = arg.rsplit_once(',')?;
+    let (pos, dx) = wheel_arg(rest)?;
+    let dy = dy.trim().parse::<f32>().ok().filter(|d| d.is_finite())?;
+    Some((pos, Vec2::new(dx, dy)))
+}
+
+/// Steps of the mouse movement of `drag=`.
+const DRAG_STEPS: usize = 10;
+
+/// The input of `drag=`, one group per frame: move to `pos`, press the left button, move by
+/// `d` in `DRAG_STEPS` equal steps, release.
+fn drag_events(pos: Pos2, d: Vec2) -> Vec<Vec<Event>> {
+    let button = |pos, pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    let mut v = vec![vec![Event::PointerMoved(pos)], vec![button(pos, true)]];
+    v.extend((1..=DRAG_STEPS).map(|i| vec![Event::PointerMoved(pos + d * (i as f32 / DRAG_STEPS as f32))]));
+    v.push(vec![button(pos + d, false)]);
+    v
+}
+
+/// The input of `wheel=`, one group per frame: move to `pos`, turn the wheel by `dy` points.
+fn wheel_events(pos: Pos2, dy: f32) -> [Vec<Event>; 2] {
+    let wheel = Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::new(0.0, dy),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: Modifiers::NONE,
+    };
+    [vec![Event::PointerMoved(pos)], vec![wheel]]
 }
 
 /// How far to move the subtitles up (points, whole pixels) so their bottom `bottom` ends
@@ -2021,6 +2228,247 @@ impl<T: Clone> SubCache<T> {
 mod tests {
     use super::*;
 
+    /// UX-WINDRAG: real mouse events through egui, the same `pointer_frame` and
+    /// `VideoPointer::step` as the player. The video fills an 800x450 window; the control bar
+    /// is a button at the bottom (drawn on top, as in the player).
+    struct Mouse {
+        ctx: egui::Context,
+        vp: VideoPointer,
+        t0: Instant,
+        /// egui time (seconds).
+        t: f64,
+        pos: Pos2,
+        fullscreen: bool,
+        menu: Option<Rect>,
+        outer: Option<Rect>,
+        bar_clicks: usize,
+        acts: Vec<VideoAction>,
+    }
+
+    const AREA: Rect = Rect { min: Pos2::new(0.0, 0.0), max: Pos2::new(800.0, 450.0) };
+    const BAR: Rect = Rect { min: Pos2::new(0.0, 400.0), max: Pos2::new(800.0, 450.0) };
+    const BACK: Rect = Rect { min: Pos2::new(10.0, 10.0), max: Pos2::new(50.0, 50.0) };
+
+    impl Mouse {
+        fn new() -> Self {
+            let mut m = Mouse { ctx: egui::Context::default(), vp: VideoPointer::default(), t0: Instant::now(), t: 0.0, pos: Pos2::new(400.0, 200.0), fullscreen: false, menu: None, outer: None, bar_clicks: 0, acts: Vec::new() };
+            m.frame(vec![Event::PointerMoved(m.pos)], 0);
+            m
+        }
+
+        /// One pass after `ms` milliseconds with these events.
+        fn frame(&mut self, events: Vec<Event>, ms: u64) {
+            self.t += ms as f64 / 1000.0;
+            let now = self.t0 + Duration::from_secs_f64(self.t);
+            let mut raw = egui::RawInput { screen_rect: Some(AREA), time: Some(self.t), events, ..Default::default() };
+            raw.viewports.entry(egui::ViewportId::ROOT).or_default().outer_rect = self.outer;
+            let (vp, acts, clicks) = (&mut self.vp, &mut self.acts, &mut self.bar_clicks);
+            let (fullscreen, menu) = (self.fullscreen, self.menu);
+            let mut out = self.ctx.run_ui(raw, |ui| {
+                let resp = ui.interact(AREA, Id::unique("video"), Sense::click());
+                let f = pointer_frame(ui.ctx(), &resp, now, &[BAR, BACK], menu, menu.is_some(), fullscreen);
+                acts.extend(vp.step(&f));
+                for r in [BAR, BACK] {
+                    if ui.put(r, egui::Button::new("x")).clicked() {
+                        *clicks += 1;
+                    }
+                }
+            });
+            out.textures_delta.clear();
+        }
+
+        fn button(&mut self, pressed: bool, ms: u64) {
+            let e = Event::PointerButton { pos: self.pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            self.frame(vec![e], ms);
+        }
+
+        fn go(&mut self, to: Pos2) -> &mut Self {
+            self.pos = to;
+            self.frame(vec![Event::PointerMoved(to)], 16);
+            self
+        }
+
+        fn press(&mut self) -> &mut Self {
+            self.button(true, 16);
+            self
+        }
+
+        /// Move right by `dx` points in 1-point steps (button held or not).
+        fn drag_by(&mut self, dx: f32) -> &mut Self {
+            for _ in 0..dx as usize {
+                self.go(self.pos + Vec2::new(1.0, 0.0));
+            }
+            self
+        }
+
+        fn release(&mut self) -> &mut Self {
+            self.button(false, 16);
+            self
+        }
+
+        /// Press, move `dx`, release (REQ-PLAY-044 (a) with 5, (b) with 7).
+        fn gesture(&mut self, dx: f32) -> &mut Self {
+            self.press().drag_by(dx).release()
+        }
+
+        /// Past the double-click wait, so a pending single click fires.
+        fn settle(&mut self) -> Vec<VideoAction> {
+            self.frame(Vec::new(), 300);
+            std::mem::take(&mut self.acts)
+        }
+    }
+
+    fn pauses(a: &[VideoAction]) -> usize {
+        a.iter().filter(|x| matches!(x, VideoAction::Pause(_))).count()
+    }
+
+    /// Clicks and drags agree: egui's click limit is the drag threshold (REQ-PLAY-044).
+    #[test]
+    fn windrag_threshold_is_egui_click_limit() {
+        assert_eq!(egui::Context::default().options(|o| o.input_options.max_click_dist), DRAG_START);
+    }
+
+    /// `drag=` script action: move, press, 10 steps, release at the end point.
+    #[test]
+    fn windrag_script_action() {
+        assert_eq!(drag_arg("400,200,100,0"), Some((Pos2::new(400.0, 200.0), Vec2::new(100.0, 0.0))));
+        for bad in ["400,200,100", "400,200,x,0", "400,200,100,inf", ""] {
+            assert_eq!(drag_arg(bad), None, "{bad}");
+        }
+        let ev = drag_events(Pos2::new(400.0, 200.0), Vec2::new(100.0, 0.0));
+        assert_eq!(ev.len(), DRAG_STEPS + 3);
+        assert_eq!(ev[2], vec![Event::PointerMoved(Pos2::new(410.0, 200.0))]);
+        assert!(matches!(ev.last().unwrap()[..], [Event::PointerButton { pos, pressed: false, .. }] if pos == Pos2::new(500.0, 200.0)));
+        // Through egui and `VideoPointer`: one drag, no click.
+        let mut m = Mouse::new();
+        for g in ev {
+            m.frame(g, 16);
+        }
+        assert_eq!(m.settle(), vec![VideoAction::StartDrag]);
+    }
+
+    /// REQ-PLAY-044 (1)(a): press, move 5 px, release = one click (pause), no drag.
+    #[test]
+    fn windrag_a_small_move_is_click() {
+        let mut m = Mouse::new();
+        m.gesture(5.0);
+        let a = m.settle();
+        assert_eq!(pauses(&a), 1, "{a:?}");
+        assert_eq!(a.len(), 1, "{a:?}");
+    }
+
+    /// REQ-PLAY-044 (1)(b): press, move 7 px = one drag; after the release no click.
+    #[test]
+    fn windrag_b_move_past_threshold_drags_once() {
+        let mut m = Mouse::new();
+        m.press().drag_by(7.0);
+        assert_eq!(m.acts, vec![VideoAction::StartDrag]);
+        m.drag_by(50.0).release();
+        assert_eq!(m.settle(), vec![VideoAction::StartDrag]);
+    }
+
+    /// REQ-PLAY-044 (1)(c): two (a) within the double-click time = fullscreen, no pause.
+    #[test]
+    fn windrag_c_double_click_fullscreen() {
+        let mut m = Mouse::new();
+        m.gesture(0.0).gesture(5.0);
+        assert_eq!(m.settle(), vec![VideoAction::Fullscreen]);
+        // Decided at the second release, not at the second press.
+        let mut m = Mouse::new();
+        m.gesture(0.0).press();
+        assert!(m.acts.is_empty(), "{:?}", m.acts);
+        m.release();
+        assert_eq!(m.settle(), vec![VideoAction::Fullscreen]);
+    }
+
+    /// REQ-PLAY-044 (1)(d): (b), then (a) within the double-click time = single click only.
+    /// Also a drag as the second press of a double click: no fullscreen, no pause.
+    #[test]
+    fn windrag_d_drag_is_no_double_click_half() {
+        let mut m = Mouse::new();
+        m.gesture(7.0).gesture(0.0);
+        let a = m.settle();
+        assert_eq!(a.iter().filter(|x| **x == VideoAction::Fullscreen).count(), 0, "{a:?}");
+        assert_eq!(pauses(&a), 1, "{a:?}");
+        let mut m = Mouse::new();
+        m.gesture(0.0).gesture(7.0);
+        assert_eq!(m.settle(), vec![VideoAction::StartDrag]);
+    }
+
+    /// REQ-PLAY-044 (1)(e): fullscreen, (b) = no drag (and no click: moved too far).
+    /// Double click still leaves fullscreen.
+    #[test]
+    fn windrag_e_no_drag_in_fullscreen() {
+        let mut m = Mouse::new();
+        m.fullscreen = true;
+        m.gesture(7.0);
+        assert_eq!(m.settle(), vec![]);
+        m.gesture(0.0).gesture(0.0);
+        assert_eq!(m.settle(), vec![VideoAction::Fullscreen]);
+    }
+
+    /// REQ-PLAY-044 (1)(f): (b) on the control bar, the back button, in the menu, or outside
+    /// the open menu = no drag. The controls still work: a click on the bar or back button
+    /// clicks it, a press outside the menu closes it.
+    #[test]
+    fn windrag_f_no_drag_on_controls_and_menus() {
+        for at in [BAR.center(), BACK.center()] {
+            let mut m = Mouse::new();
+            m.go(at).gesture(7.0);
+            assert_eq!(m.settle(), vec![], "{at:?}");
+            assert_eq!(m.bar_clicks, 0);
+            m.go(at).gesture(0.0);
+            assert_eq!(m.settle(), vec![], "{at:?}");
+            assert_eq!(m.bar_clicks, 1, "{at:?}");
+        }
+        let menu = Rect::from_min_size(Pos2::new(500.0, 100.0), Vec2::new(200.0, 200.0));
+        let mut m = Mouse::new();
+        m.menu = Some(menu);
+        m.go(menu.center()).gesture(7.0);
+        assert_eq!(m.settle(), vec![]);
+        m.go(Pos2::new(100.0, 200.0)).gesture(7.0);
+        assert_eq!(m.settle(), vec![VideoAction::CloseMenu]);
+        // Closed by a click: that click does not pause, the next one does.
+        m.go(Pos2::new(100.0, 200.0)).gesture(0.0);
+        assert_eq!(m.settle(), vec![VideoAction::CloseMenu]);
+        m.menu = None;
+        m.gesture(0.0);
+        assert_eq!(pauses(&m.settle()), 1);
+    }
+
+    /// Lead decision 97 item 5: after a drag the release may never come (the window manager
+    /// has the pointer). The next press, the mouse leaving, a focus change, or the first
+    /// pointer event after the window moved ends the drag, with no click action.
+    #[test]
+    fn windrag_lost_release() {
+        // Next press: a normal single click; the lost release is no first half of a double click.
+        let mut m = Mouse::new();
+        m.press().drag_by(7.0);
+        assert_eq!(m.settle(), vec![VideoAction::StartDrag]);
+        m.gesture(0.0);
+        assert_eq!(pauses(&m.settle()), 1);
+        // Mouse left, focus changed, window moved: back to idle, nothing happens.
+        let end: [fn(&mut Mouse); 3] = [
+            |m| m.frame(vec![Event::PointerGone], 16),
+            |m| m.frame(vec![Event::WindowFocused(false)], 16),
+            |m| {
+                m.outer = Some(Rect::from_min_size(Pos2::new(100.0, 0.0), Vec2::new(800.0, 450.0)));
+                m.go(m.pos);
+            },
+        ];
+        for (i, f) in end.into_iter().enumerate() {
+            let mut m = Mouse::new();
+            m.outer = Some(AREA);
+            m.press().drag_by(7.0);
+            m.acts.clear();
+            f(&mut m);
+            assert_eq!(m.vp.gesture, Gesture::Idle, "case {i}");
+            assert_eq!(m.settle(), vec![], "case {i}");
+            m.gesture(0.0);
+            assert_eq!(pauses(&m.settle()), 1, "case {i}");
+        }
+    }
+
     /// Screenshot commands that one pass sending `shot(.., allowed, ..)` gives.
     fn shot_commands(allowed: bool) -> (bool, usize) {
         let ctx = egui::Context::default();
@@ -2041,7 +2489,7 @@ mod tests {
     /// G7-PLAY review N1: a failed subtitle download names no URL query (token).
     #[test]
     fn load_sub_error_hides_url_query() {
-        let e = format!("{:#}", load_sub(&SubSrc::Url("http://127.0.0.1:9/s.vtt?t=SECRET".into())).err().unwrap());
+        let e = format!("{:#}", load_sub(&SubSrc::Url("http://127.0.0.1:9/s.vtt?t=SECRET".into()), "en").err().unwrap());
         assert!(!e.contains("SECRET") && !e.contains("127.0.0.1"), "{e}");
     }
 
@@ -2258,6 +2706,15 @@ mod tests {
         assert_eq!(point_arg("10"), None);
         assert_eq!(point_arg("x,1"), None);
         assert_eq!(point_arg("inf,1"), None);
+        assert_eq!(wheel_arg("10, 20.5, -300"), Some((Pos2::new(10.0, 20.5), -300.0)));
+        assert_eq!(wheel_arg("10,20"), None);
+        assert_eq!(wheel_arg("10,-300"), None);
+        assert_eq!(wheel_arg("10,20,x"), None);
+        assert_eq!(wheel_arg("x,20,5"), None);
+        assert_eq!(wheel_arg("10,20,NaN"), None);
+        let [m, w] = wheel_events(Pos2::new(1.0, 2.0), -5.0);
+        assert!(matches!(m[..], [Event::PointerMoved(q)] if q == Pos2::new(1.0, 2.0)));
+        assert!(matches!(w[..], [Event::MouseWheel { delta, .. }] if delta == Vec2::new(0.0, -5.0)));
         let [m, p, r] = tap_events(Pos2::new(1.0, 2.0));
         assert!(matches!(m[..], [Event::PointerMoved(q)] if q == Pos2::new(1.0, 2.0)));
         assert!(matches!(p[..], [Event::PointerButton { pressed: true, .. }]));

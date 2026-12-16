@@ -28,3 +28,29 @@
 - 記錄：scratchpad 的 `ps.log`、`ps/*.log`、`ps/*.norm`、`ps/regress-*.txt`、`dl.log`、`dl/regress-split.*`、`dl/poster-*.log`。
 - 截圖（不進 repo）：scratchpad 的 `ps/*.png`。
 - 腳本：scratchpad 的 `ps.sh`、`dl.sh`。
+
+## v0.4.0-rc.1 重測
+
+- **版本：** v0.4.0-rc.1（`526e24b`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（`/home/foxdie/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
+- **判定：** PASS（不用帳號的範圍）
+- **日期：** 2026-12-17 00:38～00:39
+- **執行環境：** 每次都用新的暫時 `HOME`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_CACHE_HOME`，`OMNIPLAY_NO_AUDIO=1`，`NFVIEW_UI_LAYOUT=1`，經主 tree 的 `tools/headless.sh`。只用 `--fake`（`526e24b` 的 `tests/fixtures/browse`）與 Sintel。load 約 30。
+- **說明：** 本任務是重構，main 驗收時比較改前與改後。rc 沒有可比較的改前版本。合併後 UX-BAR、UX-NEXT、DEF-SUB-MENU-SCROLL、TD-BAR-REDRAW 改了控制列與選單，layout 與畫面已經不同。所以這次用同樣的腳本確認控制列與選單的功能正常，不做逐行與逐像素比較。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| 1 regress | PASS | qa-2 的 rc regress：`summary pass=16 diff=0`，`load_max=35.45 lowload=1`（`--max 99 --hold 1`，`--base` 是 platform 的 m187 結果） |
+| 1 `browse --fake` | PASS | 腳本：選設定檔、詳細頁、播放 1 集、開音軌與字幕面板選 `nl`、再開面板選音軌 `en`、返回、搜尋 `sintel`、結束。log：`menu panel open focus=Subs`、`subtitles=nl via=menu-key`、`subtitles=nl shown cues=26 latency=228.1ms`、`menu panel focus=Audio via=key`、`audio track=en via=menu`、`back via=Esc`、`license released release_ms=13`、`page=search open`、`quit via=Q`。結束碼 0 |
+| 1 `test-play 20` | PASS | 結束碼 0。`frames: shown=481 dropped=0 (0.00%) span=20.50s`。`[ui]` 行 15 行。layout：`bar=0,656..1280,720 play=8,680..48,710 back10=56,680..96,710 fwd10=104,680..144,710 fullscreen=1202,680..1272,710 panel=1084,680..1194,710 volume=958,685..1068,705 mute=910,680..950,710 title=296,676..890,714` |
+| 2 截圖 | PASS | `test-play 30`，暫停並跳到 60 秒。視窗模式開字幕面板：`split-win.png` 1280x720。全螢幕開音軌面板：`split-fs.png` 1920x1080。log 有 `menu panel open focus=Subs`、`menu panel closed via=button`、`fullscreen=true via=F`、`menu panel open focus=Audio`。結束碼 0 |
+| 3 行數 | PASS | `526e24b`：`src/ui.rs` 2333 行，`src/player_bar.rs` 396 行，`src/player_menu.rs` 386 行。分割後的 2 個檔仍在。`ui.rs` 比分割前的 2554 行少 221 行 |
+| 4 `cargo test`、clippy | PASS | rc 的 `cargo test --release --locked`（platform，`docs/releases/v0.4.0-rc.1.log`，`526e24b`）：lib 587 passed，0 failed，4 ignored。omniplay bin 19 passed。rc 沒有跑 clippy，clippy 以合併時 platform 的結果為準 |
+
+- `git diff 41bcc65 526e24b`：`src/player_bar.rs` 279 行，`src/player_menu.rs` 432 行。`41bcc65` 之後改到 `ui.rs`、`player_bar.rs`、`player_menu.rs` 的 commit 有 11 個（含合併）。
+
+### 沒有重測的項目
+
+- 驗收 1、2 的逐行與逐像素比較（AE）：比較對象是合併前的 `d4feaf4`。rc 的控制列已經改過，沒有可比較的版本。
+
+原始資料：scratchpad 的 `D1/func.sh`、`D1/func.log`、`D1/func/split-*.log`、`D1/func/split-*.png`、`D1/func/br-*.png`（本機，沒有 commit）。

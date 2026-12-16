@@ -1,0 +1,145 @@
+{
+  "data": {
+    "page": {
+      "id": "fake-movies-page",
+      "visuals": {
+        "title": "Movies"
+      },
+      "containers": [
+        {
+          "type": "set",
+          "id": "set-movies-brands",
+          "style": {
+            "name": "brand_six"
+          },
+          "visuals": {
+            "name": "Brands"
+          },
+          "pagination": {
+            "hasMore": false,
+            "offset": 0
+          },
+          "items": [
+            {
+              "id": "00000000-0000-4000-8000-000000000070",
+              "type": "item",
+              "visuals": {
+                "title": "Fake Brand",
+                "metastringParts": {
+                  "releaseYearRange": {
+                    "startYear": 2020
+                  }
+                },
+                "artwork": {
+                  "standard": {
+                    "tile": {
+                      "1.78": {
+                        "imageId": "FAKEIMG70"
+                      }
+                    }
+                  }
+                }
+              },
+              "actions": [
+                {
+                  "type": "browse",
+                  "pageId": "entity-00000000-0000-4000-8000-000000000070"
+                },
+                {
+                  "type": "playback",
+                  "deeplinkId": "entity-00000000-0000-4000-8000-000000000070"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "set",
+          "id": "set-movies-new",
+          "style": {
+            "name": "standard_compact_list"
+          },
+          "visuals": {
+            "name": "Fake New Movies"
+          },
+          "pagination": {
+            "hasMore": false,
+            "offset": 0
+          },
+          "items": [
+            {
+              "id": "00000000-0000-4000-8000-000000000071",
+              "type": "item",
+              "visuals": {
+                "title": "Fake Film 1",
+                "metastringParts": {
+                  "releaseYearRange": {
+                    "startYear": 2020
+                  },
+                  "runtime": {
+                    "runtimeMs": 5400000
+                  }
+                },
+                "artwork": {
+                  "standard": {
+                    "tile": {
+                      "1.78": {
+                        "imageId": "FAKEIMG71"
+                      }
+                    }
+                  }
+                },
+                "durationMs": 5400000
+              },
+              "actions": [
+                {
+                  "type": "browse",
+                  "pageId": "entity-00000000-0000-4000-8000-000000000071"
+                },
+                {
+                  "type": "playback",
+                  "deeplinkId": "entity-00000000-0000-4000-8000-000000000071"
+                }
+              ]
+            },
+            {
+              "id": "00000000-0000-4000-8000-000000000072",
+              "type": "item",
+              "visuals": {
+                "title": "Fake Film 2",
+                "metastringParts": {
+                  "releaseYearRange": {
+                    "startYear": 2020
+                  },
+                  "runtime": {
+                    "runtimeMs": 5400000
+                  }
+                },
+                "artwork": {
+                  "standard": {
+                    "tile": {
+                      "1.78": {
+                        "imageId": "FAKEIMG72"
+                      }
+                    }
+                  }
+                },
+                "durationMs": 5400000
+              },
+              "actions": [
+                {
+                  "type": "browse",
+                  "pageId": "entity-00000000-0000-4000-8000-000000000072"
+                },
+                {
+                  "type": "playback",
+                  "deeplinkId": "entity-00000000-0000-4000-8000-000000000072"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

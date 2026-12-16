@@ -10,17 +10,17 @@ herdr workspace 是 `w1A`。pane 以 `herdr pane list --workspace w1A` 為準。
 
 | 角色 | pane | agent 名稱 | 做 | 不做 |
 |---|---|---|---|---|
-| coordinator | `w1A:p2` | （使用者對話的 session） | 對使用者回報、開關 tab、處理卡住的 agent、維護本檔 | 不讀不改程式碼、不派開發任務 |
-| lead | `w1A:p8` | `nf-lead` | 技術決策、拆任務、建 worktree、寫交接單、開 swe 與 review tab、管理各服務的登入狀態（`handoff/CREDENTIALS.md`）與 Netflix 播放租約（`handoff/NETFLIX-SESSION.md`） | 不寫程式碼、不合併 |
+| coordinator | `w1A:pCP` | （使用者對話的 session） | 對使用者回報、開關 tab、處理卡住的 agent、維護本檔 | 不讀不改程式碼、不派開發任務 |
+| lead | `w1A:pAT` | `nf-lead` | 技術決策、拆任務、建 worktree、寫交接單、開 swe 與 review tab、管理各服務的登入狀態（`handoff/CREDENTIALS.md`）與 Netflix 播放租約（`handoff/NETFLIX-SESSION.md`） | 不寫程式碼、不合併 |
 | pm | `w1A:p9` | `nf-pm` | `tasks/backlog.md` 唯一登錄者、排序、依 qa 結果判定 Done 或 Redo | 不做技術決策 |
 | sa | `w1A:pA` | `nf-sa` | 寫需求 `docs/requirements/`（REQ-ID 與可量測的驗收條件） | 不寫程式碼、不排序 |
 | triage | `w1A:pB` | `nf-triage` | 查擋路的缺陷（當機、E123、播放失敗），找根因，寫修正交接單交 lead 派工 | 不直接改 main |
-| platform | `w1A:pC` | `nf-platform` | review PASS 後在主 tree 合併、build、`cargo test`、寫 `docs/test-reports/<ID>.md`、清 worktree 與 swe tab | 不改功能程式碼 |
-| qa | `w1A:pD` | `nf-qa` | 用 main 的執行檔逐條實測驗收條件，寫 `docs/qa/<ID>.md`；唯一可以播 Netflix 的角色 | 不改程式碼 |
+| platform | `w1A:pC` | `nf-platform` | review PASS 後在主 tree 合併、build、`cargo test`、寫 `docs/test-reports/<ID>.md`、清 worktree 與 swe tab、解機械式衝突（lead 決定 107） | 不改功能程式碼。機械式衝突的清單行、`Cargo.lock`、並存的文件段落不算功能程式碼 |
+| qa | `w1A:p8` | `nf-qa` | 用 main 的執行檔逐條實測驗收條件，寫 `docs/qa/<ID>.md`；唯一可以播 Netflix 的角色 | 不改程式碼 |
 | swe-N | 臨時 tab | `swe-N` 或 `nf-swe-N` | 在自己的 worktree 改 code、build、測試、commit | 不碰主 tree、不合併、不播 Netflix |
 | review | 臨時 tab `review` | `nf-review` | 只讀審查一個分支的 diff（沒有 Bash），判定寫回 review 單 | 不改程式碼、不合併 |
 
-- swe 同時最多 4 個（使用者決定，2026-12-15）。N 全域遞增，不重用。一個 swe 同一時間只做一個 Task ID。
+- swe 同時最多 2 個（使用者決定，lead 決定 85，bceb8f1）。N 全域遞增，不重用。一個 swe 同一時間只做一個 Task ID。
 - 常駐角色收到交接單才動作。沒有工作時保持閒置，不要輪詢。
 - lead 讓 swe 名額保持用滿：本版的任務都派出、或在等相依時，用剩下的名額派下一版的任務。依 backlog 順序選沒有相依、不需要使用者的任務（例如研究文件、跳轉）。
 - 下一版的任務可以先開發、審查。切線前，platform 只合併本版的目標任務。其他任務 review PASS 後，等本版切線再合併，以免混進本版。
@@ -45,7 +45,7 @@ sa（REQ）→ pm（backlog Pending）→ lead（issue＋worktree）→ swe-N（
 6. swe 在 worktree commit 後，執行主 tree 的 `tools/issue.py pr <N> --body-file <結果與證據> --notify lead`，開 PR 並通知 lead。
 7. lead 開 review tab：`python3 -I tools/agent_tab.py review <agent 名稱> <主 tree> issue:<N> -- --disallowedTools Edit,Write,NotebookEdit`。cwd 一定要是主 tree。review 用 `gh pr diff` 審查，用 `tools/issue.py review <PR> PASS|FAIL` 寫判定，工具會通知 lead。
 8. 判定 PASS：lead 用 `tools/issue.py comment <N> --notify platform` 交給 platform。FAIL：lead 在 issue 留言寫要修的項目，`--notify` 不適用 swe，改用 `herdr agent prompt <swe pane> "請執行 issue #N"`。swe 修完再執行一次 `issue.py pr`，同一個 PR 會更新。
-9. platform 執行 `tools/issue.py merge <PR>`：在 `../wt/platform-merge` 合併最新 main 並 build、test，通過後在主 tree 合併、push，關閉 issue。之後寫測試報告，刪除 swe 的 worktree（分支保留），關 swe 與 review tab，通知 qa 與 pm。失敗時不合併，在 issue 留言並通知 lead。
+9. platform 執行 `tools/issue.py merge <PR>`：在 `../wt/platform-merge` 合併最新 main 並 build、test，通過後在主 tree 合併、push，關閉 issue。之後寫測試報告，刪除 swe 的 worktree（分支保留），關 swe 與 review tab，通知 qa 與 pm。失敗時不合併，在 issue 留言並通知 lead。 只有機械式衝突時，platform 自己解，不退回 swe。範圍只有 4 種：`src/lib.rs` 與 `commands/mod.rs` 的清單行（2 邊都保留，照字母序）、`Cargo.lock`（用 `cargo update -w` 重新產生）、`docs/usage.md` 中 2 邊各自新增的段落（2 邊都保留）、同一行 `use` 的匯入清單 2 邊各加了不同名稱（取聯集，照原本的排序，build 與 clippy 沒有 `unused import` 警告才算解完）。在 `../wt/platform-merge` 把 main 合併進功能分支，build、test、clippy、regress 都通過後才合併。合併訊息寫 `<TaskID>: merge main (mechanical conflict: <檔案>)`。其他衝突照舊退回 swe。規則見 lead 決定 107 與補充。
 10. qa 依 issue 的驗收條件與一行試播，用主 tree 的執行檔實測，寫 `docs/qa/<TaskID>.md`，在 issue 留言結果並通知 pm。
 11. pm 判定 Done 或 Redo，更新 backlog。Redo 時通知 lead 重派，lead 重新開啟 issue。
 

@@ -2,11 +2,27 @@
 """Playback lease per service (netflix, disney). Only lead grants it; per service one lease and
 one license at a time. The leases of 2 services may exist at the same time (REQ-MSV-030).
 
-  nflease.py status [--service S]          the holder of each service (all services without --service)
+  nflease.py status [--service S] [--slot trial]  the holder of each service (all services without --service)
   nflease.py grant <TaskID> <role|pane> [--minutes N] [--service S]  (lead only)  give the lease (expires after N min, default 120)
   nflease.py revoke [reason] [--service S] (lead only)  take the lease back; a running playback gets SIGINT (license released)
   nflease.py run [--service S] -- <command...>  (holder)  run one playback of the service under its lock
   nflease.py return [note] [--service S]   (holder)     give the lease back, notify lead
+
+Netflix trial slot (REQ-MSV-032, lead decision 90, issue #214): a 2nd Netflix lease, off by default.
+  nflease.py trial on|off                  (lead only)  allow / stop new trial leases and runs
+  nflease.py grant <TaskID> qa --slot trial [--minutes N]  (lead only)  only while the main holder is
+                                           USER-BROWSE; the holder is always the qa pane; default 30 min
+  nflease.py run --slot trial -- <command...>  (holder)  one headless trial playback, at most
+                                           NF_TRIAL_MAX s (default 30); E123 stops it
+  nflease.py return [note] --slot trial    (holder)     refused while the trial playback runs
+  nflease.py revoke [reason] --slot trial  (lead only)  signals only the trial playback
+  nflease.py clear --slot trial            (lead only)  lift a block (E123: not before 10 min)
+Without `--slot trial` every command works on the main slot exactly as before; the trial slot has
+its own files (lease-trial.json, lease-trial.lock, state-trial.lock), and trial.json holds on/off.
+account.lock orders the steps that read both slots (trial grant and run, Netflix grant). A main
+grant is refused while the trial slot is held (at most 2 Netflix leases). E123 or a license
+without "license released" in the trial blocks new trial leases and runs and notifies lead and
+the coordinator; nothing retries. The main slot's playback is never signalled by trial commands.
 
 Without --service the service is netflix; the usage and output for Netflix are the same as before
 M4 (REQ-MSV-031). State per service: netflix lease.json, lease.lock, state.lock; disney
@@ -22,6 +38,7 @@ coordinator. State: ~/.local/state/nfplay/ (NF_LEASE_DIR).
 User rule (2026-12-14): lead approves leases; one at a time; the lease must always come back;
 lead may demand it back at any time (revoke).
 """
+import contextlib
 import fcntl
 import signal
 import threading
@@ -43,8 +60,13 @@ SERVICES = {"netflix": {"suffix": "", "label": "NETFLIX", "name": "Netflix", "ok
                        "ok": re.compile(r"\[disney\] license \d+ bytes")}}
 SVC = "netflix"  # set from --service before the command runs
 S = SERVICES[SVC]
+SLOT = "main"  # set from --slot before the command runs; "trial" only for Netflix
 GAP = int(os.environ.get("NF_LEASE_GAP", "300"))
 ME = os.environ.get("HERDR_PANE_ID", "")
+TRIAL_TASK = "USER-BROWSE"  # the trial slot is granted only while this task holds the main slot
+TRIAL_MAX = int(os.environ.get("NF_TRIAL_MAX", "30"))  # seconds of one trial playback
+E123_WAIT = 600  # seconds after an E123 before lead may clear the trial block
+E123 = re.compile(r"E123|CONCURRENT_STREAM_QUOTA_EXCEEDED")
 
 
 def die(msg):
@@ -52,26 +74,34 @@ def die(msg):
     sys.exit(1)
 
 
-def service(a):
-    """(service, args without `--service S`). For `run` only the words before `--` are options."""
+def option(a, name, values):
+    """(value or None, args without `name value`). For `run` only the words before `--` are options."""
     end = a.index("--") if "--" in a else len(a)
-    if "--service" not in a[:end]:
-        return "netflix", a
-    i = a.index("--service")
-    if i + 1 >= end or a[i + 1] not in SERVICES:
-        die(f"--service needs one of: {', '.join(SERVICES)}")
+    if name not in a[:end]:
+        return None, a
+    i = a.index(name)
+    if i + 1 >= end or a[i + 1] not in values:
+        die(f"{name} needs one of: {', '.join(values)}")
     return a[i + 1], a[:i] + a[i + 2:]
 
 
-def path(name):
-    """State file of the service: lease.json -> lease-disney.json (netflix: the names before M4)."""
+def service(a):
+    """(service, args without `--service S`)."""
+    v, a = option(a, "--service", list(SERVICES))
+    return v or "netflix", a
+
+
+def path(name, slot=None):
+    """State file of the service and slot: lease.json -> lease-disney.json, lease-trial.json
+    (netflix main: the names before M4)."""
     stem, ext = name.split(".")
-    return STATE / f"{stem}{S['suffix']}.{ext}"
+    trial = "-trial" if (slot or SLOT) == "trial" else ""
+    return STATE / f"{stem}{S['suffix']}{trial}.{ext}"
 
 
-def load():
+def load(slot=None):
     try:
-        return json.loads(path("lease.json").read_text())
+        return json.loads(path("lease.json", slot).read_text())
     except Exception:
         return {}
 
@@ -94,8 +124,50 @@ def update(fn):
         return r
 
 
+@contextlib.contextmanager
+def account():
+    """Orders the steps that read both Netflix slots (trial grant/run/return/revoke, Netflix grant)."""
+    STATE.mkdir(parents=True, exist_ok=True)
+    with open(STATE / "account.lock", "w") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        yield
+
+
+def running(slot=None):
+    """True while a `run` of the slot holds its playback lock (alive; a dead pid holds no lock)."""
+    f = path("lease.lock", slot)
+    if not f.exists():
+        return False
+    with open(f, "a") as lk:
+        try:
+            fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        fcntl.flock(lk, fcntl.LOCK_UN)
+        return False
+
+
+def start_time(pid):
+    """Start time of pid (clock ticks after boot, /proc/<pid>/stat field 22); None when gone."""
+    try:
+        return int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19])
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def trial_on():
+    try:
+        return json.loads((STATE / "trial.json").read_text()).get("enabled") is True
+    except Exception:
+        return False
+
+
 def now():
     return time.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def hms(ts):
+    return time.strftime("%H:%M:%S", time.localtime(ts))
 
 
 def prompt(pane, text):
@@ -110,32 +182,67 @@ def require_lead():
 
 def c_status(_, every=False):
     """Netflix lines without a prefix (as before M4), the lines of another service start with its
-    name ("disney holder: none"). every (no --service): all services, Netflix first."""
+    name ("disney holder: none"), the trial slot's lines with "trial " (only once it was used).
+    every (no --service): all services, Netflix first."""
     global S
     for name in (SERVICES if every else [SVC]):
         S = SERVICES[name]
         p = "" if name == "netflix" else f"{name} "
-        d = load()
-        h = d.get("holder")
-        print(p + (f"holder: {h['task']} {h['pane']} since {h['since']} expires {h.get('expires', '-')}"
-                   + (" (EXPIRED)" if h and expired(h) else "") if h else "holder: none"))
-        if d.get("unreleased"):
-            print(f"{p}UNRELEASED: {d['unreleased']}")
-        if d.get("running"):
-            print(f"{p}running: {d['running']}")
-        if d.get("last_end"):
-            left = GAP - (time.time() - d["last_end"])
-            print(f"{p}last playback ended {time.strftime('%H:%M:%S', time.localtime(d['last_end']))}"
-                  + (f"; next license allowed in {int(left)} s" if left > 0 else ""))
+        if SLOT == "main":
+            status_lines(p, load())
+        if name == "netflix" and (SLOT == "trial" or (STATE / "trial.json").exists() or path("lease.json", "trial").exists()):
+            trial_status()
+
+
+def status_lines(p, d):
+    h = d.get("holder")
+    print(p + (f"holder: {h['task']} {h['pane']} since {h['since']} expires {h.get('expires', '-')}"
+               + (" (EXPIRED)" if h and expired(h) else "") if h else "holder: none"))
+    if d.get("unreleased"):
+        print(f"{p}UNRELEASED: {d['unreleased']}")
+    if d.get("running"):
+        print(f"{p}running: {d['running']}")
+    if d.get("last_end"):
+        left = GAP - (time.time() - d["last_end"])
+        print(f"{p}last playback ended {time.strftime('%H:%M:%S', time.localtime(d['last_end']))}"
+              + (f"; next license allowed in {int(left)} s" if left > 0 else ""))
+
+
+def trial_status():
+    d = load("trial")
+    print(f"trial: {'on' if trial_on() else 'off'}")
+    h = d.get("holder")
+    if h:
+        print(f"trial holder: {h['task']} {h['pane']} since {h['since']} expires {h.get('expires', '-')}"
+              + (" (EXPIRED)" if expired(h) else "") + f" runs {h.get('runs', 0)}")
+    b = d.get("blocked")
+    if b:
+        after = f"; lead may clear after {hms(b['ts'] + E123_WAIT)}" if b["reason"] == "E123" else "; lead clears after checking"
+        print(f"trial BLOCKED: {b['reason']} at {hms(b['ts'])}{after}: {b.get('note', '')}")
+    for k, v in (("UNRELEASED", d.get("unreleased")), ("running", d.get("running"))):
+        if v:
+            print(f"trial {k}: {v}")
+    if d.get("last_end"):
+        print(f"trial last playback ended {hms(d['last_end'])}")
 
 
 def expired(h):
     return "expires_ts" in h and time.time() > h["expires_ts"]
 
 
+def c_trial(a):
+    require_lead()
+    if SVC != "netflix" or SLOT != "main" or a not in (["on"], ["off"]):
+        die("usage: trial on|off (Netflix only)")
+    with account():
+        STATE.mkdir(parents=True, exist_ok=True)
+        (STATE / "trial.json").write_text(json.dumps({"enabled": a == ["on"], "by": ME or "admin", "since": now()}))
+    print(f"Netflix trial {a[0]}")
+
+
 def c_grant(a):
     require_lead()
-    minutes = 120
+    minutes = 30 if SLOT == "trial" else 120
     if "--minutes" in a:
         i = a.index("--minutes")
         minutes = int(a[i + 1])
@@ -144,22 +251,69 @@ def c_grant(a):
         die("usage: grant <TaskID> <role|pane> [--minutes N]")
     task, who = a
     pane = ROLES.get(who, who)
-    d = load()
-    if d.get("holder"):
-        h = d["holder"]
-        die(f"lease already held by {h['task']} {h['pane']} since {h['since']}; revoke or wait for return")
-    exp = time.time() + minutes * 60
-    d["holder"] = {"task": task, "pane": pane, "since": now(), "expires_ts": exp,
-                   "expires": time.strftime("%H:%M", time.localtime(exp))}
-    save(d)
+    if SLOT == "trial":
+        return grant_trial(task, pane, minutes)
+    with account():
+        d = load()
+        if d.get("holder"):
+            h = d["holder"]
+            die(f"lease already held by {h['task']} {h['pane']} since {h['since']}; revoke or wait for return")
+        t = load("trial") if SVC == "netflix" else {}
+        if t.get("holder"):
+            h = t["holder"]
+            die(f"Netflix trial slot is held by {h['task']} {h['pane']}; at most 2 Netflix leases: return or revoke it (--slot trial) first")
+        exp = time.time() + minutes * 60
+        d["holder"] = {"task": task, "pane": pane, "since": now(), "expires_ts": exp,
+                       "expires": time.strftime("%H:%M", time.localtime(exp))}
+        save(d)
     print(f"granted {task} to {pane} until {d['holder']['expires']}" + ("" if SVC == "netflix" else f" ({SVC})"))
     opt = "" if SVC == "netflix" else f" --service {SVC}"
     prompt(pane, f"{S['label']} 核准 {task}。播放指令：{ROOT}/tools/nflease.py run{opt} -- {ROOT}/tools/headless.sh omniplay play <id>（rc 用 omniplay-rc）。"
                  f"一次一部，播完確認 license released。租約 {d['holder']['expires']} 到期，做完或到期一定要執行 {ROOT}/tools/nflease.py return{opt}；lead 可隨時收回")
 
 
+def trial_ready(main, t):
+    """Reason the trial slot may not be granted or run now, else None (account lock held)."""
+    if not trial_on():
+        return "Netflix trial is off; lead runs: nflease.py trial on"
+    h = main.get("holder")
+    if not h or h["task"] != TRIAL_TASK:
+        return f"the trial slot needs the main Netflix lease held by {TRIAL_TASK}; main holder: {h['task'] if h else 'none'}"
+    if main.get("unreleased"):
+        return f"main slot has an unreleased license: {main['unreleased']}"
+    b = t.get("blocked")
+    if b:
+        return f"trial blocked by {b['reason']} at {hms(b['ts'])}; lead checks and runs: nflease.py clear --slot trial"
+    return None
+
+
+def grant_trial(task, pane, minutes):
+    if SVC != "netflix":
+        die("--slot trial is only for Netflix")
+    if pane != ROLES["qa"]:
+        die(f"the trial slot is only for the qa pane ({ROLES['qa']}); not {pane}")
+    with account():
+        t = load()
+        if t.get("holder"):
+            h = t["holder"]
+            die(f"trial slot already held by {h['task']} {h['pane']} since {h['since']}; at most 2 Netflix leases")
+        why = trial_ready(load("main"), t)
+        if why:
+            die(why)
+        exp = time.time() + minutes * 60
+        t["holder"] = {"task": task, "pane": pane, "since": now(), "expires_ts": exp,
+                       "expires": time.strftime("%H:%M", time.localtime(exp)), "runs": 0}
+        save(t)
+    print(f"granted {task} to {pane} until {t['holder']['expires']} (trial)")
+    prompt(pane, f"NETFLIX 試用核准 {task}（第 2 路）。只能播 1 次、最長 {TRIAL_MAX} 秒：{ROOT}/tools/nflease.py run --slot trial -- "
+                 f"{ROOT}/tools/headless.sh omniplay play <id>。出現 E123 或沒有 license released 時停止並等 lead。"
+                 f"租約 {t['holder']['expires']} 到期，做完一定要執行 {ROOT}/tools/nflease.py return --slot trial")
+
+
 def c_revoke(a):
     require_lead()
+    if SLOT == "trial":
+        return revoke_trial(a)
     d = load()
     pid = d.get("running_pid")
     if pid:
@@ -182,7 +336,33 @@ def c_revoke(a):
         prompt(h["pane"], f"{S['label']} 租約 {h['task']} 已收回（{' '.join(a) or 'lead'}）。停止播放")
 
 
+def revoke_trial(a):
+    """Signals only the recorded trial playback, and only when its start time still matches (a
+    reused pid gets nothing). The holder stays while the playback still runs."""
+    if running("trial"):
+        t = load()
+        pid, st = t.get("running_pid"), t.get("running_start")
+        if pid and st is not None and start_time(pid) == st:
+            os.kill(pid, signal.SIGINT)
+            print(f"sent SIGINT to trial playback pid {pid}")
+        else:
+            print(f"trial pid {pid} does not match the recorded playback; no signal")
+        for _ in range(120):
+            if not running("trial"):
+                break
+            time.sleep(0.25)
+        else:
+            die("trial playback still running after 30 s; holder kept")
+    with account():
+        h = update(lambda d: [d.pop(k, None) for k in ("running", "running_pid", "running_start")] and d.pop("holder", None))
+    print(f"revoked {h['task']} from {h['pane']} (trial)" if h else "no trial lease")
+    if h:
+        prompt(h["pane"], f"NETFLIX 試用租約 {h['task']} 已收回（{' '.join(a) or 'lead'}）。停止試播")
+
+
 def c_return(a):
+    if SLOT == "trial":
+        return return_trial(a)
     d = load()
     h = d.get("holder")
     if not h or h["pane"] != ME:
@@ -192,6 +372,33 @@ def c_return(a):
     save(d)
     print(f"returned {h['task']}")
     prompt(ROLES["lead"], f"{S['label']} 歸還 {h['task']}（{h['pane']}）。{' '.join(a)}")
+
+
+def return_trial(a):
+    with account():
+        t = load()
+        h = t.get("holder")
+        if not h or h["pane"] != ME:
+            die("you do not hold the Netflix trial lease")
+        if running("trial"):
+            die("the trial playback is still running; wait for it to end (or lead revokes it)")
+        h = update(lambda d: [d.pop(k, None) for k in ("running", "running_pid", "running_start")] and d.pop("holder", None))
+    print(f"returned {h['task']} (trial)")  # a block and an unreleased note stay until lead clears them
+    prompt(ROLES["lead"], f"NETFLIX 試用歸還 {h['task']}（{h['pane']}）。{' '.join(a)}")
+
+
+def c_clear(a):
+    require_lead()
+    if SLOT != "trial":
+        die("usage: clear --slot trial")
+    with account():
+        b = load().get("blocked")
+        if not b:
+            die("the trial slot is not blocked")
+        if b["reason"] == "E123" and time.time() < b["ts"] + E123_WAIT:
+            die(f"E123 at {hms(b['ts'])}; wait until {hms(b['ts'] + E123_WAIT)} (10 min), then lead re-evaluates")
+        update(lambda d: (d.pop("blocked", None), d.pop("unreleased", None)))
+    print(f"cleared trial block ({b['reason']})")
 
 
 def c_run(a):
@@ -204,7 +411,9 @@ def c_run(a):
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
-        die(f"another {S['name']} playback is running: {load().get('running')}")
+        die(f"another {S['name']} {'trial ' if SLOT == 'trial' else ''}playback is running: {load().get('running')}")
+    if SLOT == "trial":
+        return run_trial(a)
     d = load()
     h = d.get("holder")
     if not h:
@@ -262,13 +471,111 @@ def c_run(a):
     sys.exit(rc)
 
 
-cmds = {"status": c_status, "grant": c_grant, "revoke": c_revoke, "return": c_return, "run": c_run}
+def run_trial(a):
+    """One trial playback (the trial lock is held): checks under account.lock, at most TRIAL_MAX s,
+    E123 stops it at once, E123 / unreleased / abnormal end block the slot. No retry."""
+    with account():
+        main, t = load("main"), load()
+        h = t.get("holder")
+        if not h:
+            die('no trial lease; ask lead: herdr agent prompt w1A:p8 "NETFLIX 試用申請 <TaskID>"')
+        if h["pane"] != ME:
+            die(f"trial lease is held by {h['task']} {h['pane']}, not you ({ME or '?'})")
+        if expired(h):
+            die(f"trial lease expired at {h['expires']}; run nflease.py return --slot trial")
+        if t.get("running_pid"):  # the last trial wrapper died without recording the end
+            update(lambda d: d.__setitem__("blocked", {"reason": "abnormal", "ts": time.time(), "note": f"trial run {d.get('running')} ended without a record"}))
+            die("the previous trial playback ended abnormally; blocked until lead clears it")
+        if h.get("runs", 0) >= 1:
+            die("the trial allows one playback; it already ran. Return it: nflease.py return --slot trial")
+        why = trial_ready(main, t)
+        if why:
+            die(why)
+        for name, d in (("main", main), ("trial", t)):
+            if d.get("last_end") and time.time() - d["last_end"] < GAP:
+                die(f"{name} playback ended {int(time.time() - d['last_end'])} s ago; wait {int(GAP - (time.time() - d['last_end']))} s (NF_LEASE_GAP={GAP})")
+
+        def start(d):
+            d["holder"]["runs"] = d["holder"].get("runs", 0) + 1
+            d["running"] = f"{h['task']} {ME} pid {os.getpid()} since {now()}"
+        update(start)
+    seen = {"ok": False, "released": False, "e123": False, "stop": None}
+    p = subprocess.Popen(a, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    st = start_time(p.pid)
+    update(lambda d: d.update(running_pid=p.pid, running_start=st))
+
+    def stop(why):
+        if not seen["stop"] and p.poll() is None:
+            seen["stop"] = why
+            p.send_signal(signal.SIGINT)  # the player releases the license on SIGINT
+
+    def pump(src, dst):
+        for line in iter(src.readline, b""):
+            dst.buffer.write(line)
+            dst.flush()
+            x = line.decode("utf-8", "replace")
+            if S["ok"].search(x):
+                seen["ok"] = True
+            if "license released" in x:
+                seen["released"] = True
+            if E123.search(x):
+                seen["e123"] = True
+                stop("E123")
+
+    ts = [threading.Thread(target=pump, args=(p.stdout, sys.stdout)),
+          threading.Thread(target=pump, args=(p.stderr, sys.stderr))]
+    for x in ts:
+        x.start()
+    timer = threading.Timer(TRIAL_MAX, stop, args=(f"{TRIAL_MAX} s limit",))
+    timer.start()
+    while True:
+        try:
+            rc = p.wait(timeout=TRIAL_MAX + 30)
+            break
+        except subprocess.TimeoutExpired:  # did not end after SIGINT: kill the group
+            os.killpg(p.pid, signal.SIGKILL)
+        except KeyboardInterrupt:
+            stop("Ctrl-C")
+    timer.cancel()
+    for x in ts:
+        x.join()
+    bad = seen["ok"] and not seen["released"]
+    note = f"{h['task']} {ME} ended {now()} exit {rc}" + (f" (stopped: {seen['stop']})" if seen["stop"] else "")
+
+    def fin(d):
+        for k in ("running", "running_pid", "running_start"):
+            d.pop(k, None)
+        d["last_end"] = time.time()
+        if seen["e123"]:
+            d["blocked"] = {"reason": "E123", "ts": time.time(), "note": note}
+        elif bad:
+            d["unreleased"] = f"{note}: license ok without license released"
+            d["blocked"] = {"reason": "unreleased", "ts": time.time(), "note": note}
+    update(fin)
+    msg = None
+    if seen["e123"]:
+        msg = f"NETFLIX 試用 E123：{note}。第 2 路已停止，不重試；至少 10 分鐘後由 lead 評估（nflease.py clear --slot trial）"
+    elif bad:
+        msg = f"NETFLIX 試用警告：{note}：license ok without license released。第 2 路已封鎖，lead 確認釋放後再 clear"
+    if msg:
+        prompt(ROLES["lead"], msg)
+        prompt(ROLES["coordinator"], msg)
+        print(f"LEASE WARN {msg}", file=sys.stderr)
+    sys.exit(rc)
+
+
+cmds = {"status": c_status, "grant": c_grant, "revoke": c_revoke, "return": c_return, "run": c_run,
+        "trial": c_trial, "clear": c_clear}
 if len(sys.argv) < 2 or sys.argv[1] not in cmds:
     print(__doc__)
     sys.exit(1)
 SVC, args = service(sys.argv[2:])
 S = SERVICES[SVC]
+slot_opt, args = option(args, "--slot", ["main", "trial"])
+SLOT = slot_opt or "main"
+if SLOT == "trial" and SVC != "netflix":
+    die("--slot trial is only for Netflix")
 if sys.argv[1] == "status":
-    c_status(args, every=SVC == "netflix" and args == sys.argv[2:])  # no --service: all services
+    c_status(args, every=SVC == "netflix" and slot_opt is None and args == sys.argv[2:])  # no --service: all services
 else:
     cmds[sys.argv[1]](args)

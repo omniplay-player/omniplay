@@ -2057,3 +2057,5 @@ lead 寫 `wt/lead-build/ux-obs-2.md`。R-UXNAV 觀察的租約歸還後，再發
 - 合併 commit 的訊息寫 `<TaskID>: merge main (mechanical conflict: <檔案>)`。測試報告列出解了哪些行。
 - 其他衝突（程式內容、同一段文字）照舊退回 swe。
 - AGENTS.md 的 platform 角色「不改功能程式碼」不變：清單行、lock 檔與段落並存不算功能程式碼。coordinator 更新 AGENTS.md 的說明。
+
+**決定 107 補充（2026-12-17）：** 機械式衝突加第 4 種：同一行 `use` 的匯入清單，2 邊各加了不同的名稱。解法是取 2 邊的聯集，照原本的排序。build、clippy 沒有 `unused import` 警告才算解完。例子：#263 的 `commands/browse.rs` 第 36～40 行（`NavPage`、`PageError` 與 `events`）。

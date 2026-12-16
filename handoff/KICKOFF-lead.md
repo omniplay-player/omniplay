@@ -2059,3 +2059,17 @@ lead 寫 `wt/lead-build/ux-obs-2.md`。R-UXNAV 觀察的租約歸還後，再發
 - AGENTS.md 的 platform 角色「不改功能程式碼」不變：清單行、lock 檔與段落並存不算功能程式碼。coordinator 更新 AGENTS.md 的說明。
 
 **決定 107 補充（2026-12-17）：** 機械式衝突加第 4 種：同一行 `use` 的匯入清單，2 邊各加了不同的名稱。解法是取 2 邊的聯集，照原本的排序。build、clippy 沒有 `unused import` 警告才算解完。例子：#263 的 `commands/browse.rs` 第 36～40 行（`NavPage`、`PageError` 與 `events`）。
+
+### lead 決定 108：rc.1 第 2 段之後的 2 個條件式任務（2026-12-17）
+
+pm 的請求：DEF-NF-WEB-ORDER 要不要交 triage，TD-AV-TRACE 依 DSN-SYNC-1 的 `avg_fps` 決定。
+
+1. **TD-AV-TRACE：不派，維持條件式。**
+   - DSN-SYNC-1 第 2、3 次只有 1 路播放：`avg_fps` 23.93（303 秒，`dropped=0`）與 23.56（67 秒，中途切音軌，`dropped=1`）。內容是 23.976 fps，沒有卡頓（`docs/qa/DSN-SYNC-1.md` 第 118、126 行）。
+   - 第 1 次的 9.04 和使用者的播放重疊，不算。
+   - 前提：之後的 qa 報告或使用者回報 Disney+ 卡頓時才派。
+2. **DEF-NF-WEB-ORDER：交 triage，排在 DEF-DSN-PROGRESS 的 HTTP 400 之後。**
+   - 第 1 步只查程式與公開協定，不用帳號。
+   - 比較 omniplay 與網頁版的首頁、搜尋請求。看參數差在哪裡：列種類、數量、語言、設定檔。
+   - 需要網頁版的實際請求時，triage 寫觀察計畫交 lead，由 qa 執行。只開網頁、不播放，不需要租約。自我掃描照 R-UXNAV 的規則。
+   - 查出可以修時，triage 寫修正交接單，pm 改成 0.5.0 目標任務。只是個人化或時間差時，pm 依結果改 REQ-UX-052 的驗收或取消本任務。

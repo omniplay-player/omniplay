@@ -5,9 +5,10 @@
 //! move in the column, left and right go to the other column, space and enter pick, `Esc`
 //! closes (not in fullscreen: there it leaves fullscreen). A pick closes the panel.
 //! Many items (DEF-SUB-MENU-SCROLL, REQ-UX-054): the items of a column that do not fit above
-//! the control bar go in a scroll area (mouse wheel). The subtitle "關閉" stays above it. Keys
-//! scroll the list to the highlighted item; opening the panel scrolls each column to its
-//! current item. Few items: no scroll area, same look as before.
+//! the control bar go in a scroll area (mouse wheel). The subtitle "關閉" is the first item of
+//! the list and scrolls with it, as on the web (DEF-SUB-MENU-CLOSE-POS). Keys scroll the list
+//! to the highlighted item; opening the panel scrolls each column to its current item. Few
+//! items: no scroll area, same look as before.
 //! Below the subtitle list: the "台灣用語" switch (TD-SUB-TWTERMS, REQ-PLAY-059), the last item
 //! of the subtitle column. Space and enter switch it and the panel stays open. It works only when
 //! the subtitle on screen is Traditional Chinese (`subs_twterms::eligible`); else it is grey.
@@ -43,6 +44,12 @@ impl Menu {
         m.scroll_to[col(kind)] = Some(hi);
         m
     }
+
+    /// Up or down key in a column of `n` items: move the highlight and scroll to it.
+    fn step(&mut self, up: bool, n: usize) {
+        self.hi = if up { self.hi.saturating_sub(1) } else { (self.hi + 1).min(n.saturating_sub(1)) };
+        self.scroll_to[col(self.kind)] = Some(self.hi);
+    }
 }
 
 /// Index of column `kind` in the per-column arrays.
@@ -65,10 +72,11 @@ const STROKE: f32 = 1.0;
 const TOP_GAP: f32 = 16.0;
 
 /// Highest list of column items between the window top `top` and the panel bottom `bottom`:
-/// the space less `TOP_GAP`, the frame, the column head and `pinned` items above the list.
-/// `pitch`: item height plus the spacing between items. At least one item.
-fn list_max_h(top: f32, bottom: f32, pinned: usize, pitch: f32) -> f32 {
-    let h = bottom - top - TOP_GAP - 2.0 * (PAD + STROKE) - pitch * (1 + pinned) as f32;
+/// the space less `TOP_GAP`, the frame, the column head and `fixed` items outside the list
+/// (the subtitle "台灣用語" switch below it). `pitch`: item height plus the spacing between
+/// items. At least one item.
+fn list_max_h(top: f32, bottom: f32, fixed: usize, pitch: f32) -> f32 {
+    let h = bottom - top - TOP_GAP - 2.0 * (PAD + STROKE) - pitch * (1 + fixed) as f32;
     h.max(ITEM_H)
 }
 
@@ -210,10 +218,8 @@ impl Player {
         let n = self.menu_len(kind);
         match k {
             Key::ArrowUp | Key::ArrowDown => {
-                let hi = if k == Key::ArrowUp { hi.saturating_sub(1) } else { (hi + 1).min(n.saturating_sub(1)) };
                 if let Some(m) = &mut self.menu {
-                    m.hi = hi;
-                    m.scroll_to[col(kind)] = Some(hi);
+                    m.step(k == Key::ArrowUp, n);
                 }
             }
             Key::ArrowLeft => self.focus_column(MenuKind::Audio, "key"),
@@ -299,14 +305,10 @@ impl Player {
                                         picked = Some((kind, i));
                                     }
                                 };
-                                // The subtitle "關閉" stays above the list.
-                                let pinned = usize::from(kind == MenuKind::Subs);
-                                for i in 0..pinned {
-                                    item(ui, i);
-                                }
+                                // All items, also the subtitle "關閉" (the first), are in the list.
                                 let loading = kind == MenuKind::Subs && loading_list;
                                 let mut list = |ui: &mut egui::Ui| {
-                                    for i in pinned..items.len() {
+                                    for i in 0..items.len() {
                                         item(ui, i);
                                     }
                                     if loading {
@@ -318,13 +320,13 @@ impl Player {
                                 let c = col(kind);
                                 // The subtitle "台灣用語" switch stays below the list.
                                 let below = usize::from(kind == MenuKind::Subs);
-                                let max_h = list_max_h(win.top(), bottom, pinned + below, pitch);
-                                if needs_scroll(items.len() - pinned + usize::from(loading), pitch, max_h) {
+                                let max_h = list_max_h(win.top(), bottom, below, pitch);
+                                if needs_scroll(items.len() + usize::from(loading), pitch, max_h) {
                                     // Exactly `max_h` high: the area's own size from the last
                                     // frame (smaller before a resize) does not limit it.
                                     let mut area = egui::ScrollArea::vertical().id_salt(("menu-list", c)).max_height(max_h).min_scrolled_height(max_h);
                                     if let Some(i) = scroll_to[c] {
-                                        area = area.vertical_scroll_offset(offset_to_show(offset[c], i.saturating_sub(pinned), pitch, max_h));
+                                        area = area.vertical_scroll_offset(offset_to_show(offset[c], i, pitch, max_h));
                                     }
                                     offset[c] = area.show(ui, list).state.clamped_offset().y;
                                 } else {
@@ -386,13 +388,14 @@ mod tests {
     const PITCH: f32 = 32.0;
 
     /// 1280x720: panel button top at 680, panel bottom at 674. Lists get the window height
-    /// less the gap, frame and head; the subtitle list also less the pinned "關閉".
+    /// less the gap, frame and head; the subtitle list also less the "台灣用語" switch below
+    /// it ("關閉" is in the list, not above it).
     #[test]
     fn list_height_limit() {
         let audio = list_max_h(0.0, 674.0, 0, PITCH);
         assert_eq!(audio, 674.0 - 16.0 - 18.0 - 32.0);
         assert_eq!(list_max_h(0.0, 674.0, 1, PITCH), audio - PITCH);
-        // The whole panel (frame, head, pinned item and list) ends `TOP_GAP` below the top.
+        // The whole panel (frame, head, list and switch) ends `TOP_GAP` below the top.
         assert_eq!(18.0 + 2.0 * PITCH + list_max_h(0.0, 674.0, 1, PITCH), 674.0 - TOP_GAP);
         // Fullscreen 1080p: more room.
         assert_eq!(list_max_h(0.0, 1034.0, 1, PITCH) - list_max_h(0.0, 674.0, 1, PITCH), 360.0);
@@ -401,12 +404,12 @@ mod tests {
         assert_eq!(list_max_h(100.0, 90.0, 0, PITCH), ITEM_H);
     }
 
-    /// Few items (Sintel: 10 subtitles, 1 audio track) fit: no scroll area. 50 subtitles do
-    /// not, in 720p and in 1080p.
+    /// Few items (Sintel: "關閉" and 10 subtitles, 1 audio track) fit: no scroll area. 50
+    /// subtitles do not, in 720p and in 1080p.
     #[test]
     fn scroll_only_when_needed() {
         let subs = list_max_h(0.0, 674.0, 1, PITCH);
-        assert!(!needs_scroll(10, PITCH, subs));
+        assert!(!needs_scroll(11, PITCH, subs));
         assert!(!needs_scroll(1, PITCH, list_max_h(0.0, 674.0, 0, PITCH)));
         assert!(!needs_scroll(0, PITCH, subs));
         assert!(needs_scroll(50, PITCH, subs));
@@ -446,5 +449,50 @@ mod tests {
         assert_eq!(m.scroll_to, [None, Some(7)]);
         let m = Menu::new(MenuKind::Audio, 2);
         assert_eq!(m.scroll_to, [Some(2), None]);
+    }
+
+    /// The subtitle list starts with "關閉" (item 0 = list row 0), so the list scrolls to the
+    /// top for it. 1280x720, "關閉" and 50 subtitles: a scroll area.
+    #[test]
+    fn close_is_first_list_row() {
+        let view = list_max_h(0.0, 674.0, 1, PITCH);
+        assert!(needs_scroll(51, PITCH, view));
+        // Opening the panel on "關閉" (no subtitle): the list at the top, from any old offset.
+        let m = Menu::new(MenuKind::Subs, 0);
+        assert_eq!(m.scroll_to, [None, Some(0)]);
+        for off in [0.0, 300.0, 51.0 * PITCH - 4.0 - view] {
+            assert_eq!(offset_to_show(off, 0, PITCH, view), 0.0);
+        }
+        // Opening it on the last subtitle (item 50): the list at the bottom, "關閉" out of view.
+        let m = Menu::new(MenuKind::Subs, 50);
+        assert_eq!(m.scroll_to, [None, Some(50)]);
+        let off = offset_to_show(0.0, 50, PITCH, view);
+        assert_eq!(off, 50.0 * PITCH + ITEM_H - view);
+        assert!(off > ITEM_H, "關閉 (0..{ITEM_H}) is above the view at {off}");
+    }
+
+    /// Up keys from the last subtitle to "關閉": each step asks for a scroll to the new item;
+    /// the last one scrolls the list to the top. The highlight stops at "關閉" (the first item)
+    /// and at the "台灣用語" switch (the last).
+    #[test]
+    fn keys_to_close_scroll_to_top() {
+        let view = list_max_h(0.0, 674.0, 1, PITCH);
+        let n = 52; // "關閉", 50 subtitles, the switch.
+        let mut m = Menu::new(MenuKind::Subs, 50);
+        let mut off = offset_to_show(0.0, 50, PITCH, view);
+        for _ in 0..60 {
+            m.step(true, n);
+            off = offset_to_show(off, m.scroll_to[1].expect("scroll asked"), PITCH, view);
+        }
+        assert_eq!((m.hi, m.scroll_to), (0, [None, Some(0)]));
+        assert_eq!(off, 0.0);
+        for _ in 0..60 {
+            m.step(false, n);
+        }
+        assert_eq!(m.hi, n - 1);
+        // The audio column asks for its own scroll.
+        let mut a = Menu::new(MenuKind::Audio, 0);
+        a.step(false, 3);
+        assert_eq!((a.hi, a.scroll_to), (1, [Some(1), None]));
     }
 }

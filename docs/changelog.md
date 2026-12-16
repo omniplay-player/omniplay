@@ -2,6 +2,89 @@
 
 各版本的變更紀錄。每一版的段落在出版正式版前由 pm 寫入，格式見 `docs/workflow/release.md`。
 
+## v0.4.0
+
+多服務：Disney+ 播放、2 個服務合併的選片畫面、設定檔選擇。程式改名為 omniplay，只有 1 個執行檔。
+
+### 改名與安裝
+
+- 程式改名為 `omniplay`。`omniplay` 不帶參數開啟選片畫面，`omniplay login <服務>` 登入，`omniplay play <網址或 id>` 依網址選服務播放（TD-RENAME-CRATE、TD-RENAME-CLI）。
+- 只安裝 1 個執行檔。`nfview`、`nfplay` 改成相容外殼，轉給 `omniplay`（TD-ONEBIN-SPLIT、TD-ONEBIN-TOOLS）。
+- 使用者環境變數改成 `OMNIPLAY_` 開頭，舊名稱仍可以用（TD-RENAME-CLI）。
+- 資料目錄搬到 `~/.config/omniplay/` 與 `~/.local/share/omniplay/`，舊路徑留符號連結（TD-RENAME-DIRS）。
+- 海報快取改到 `$XDG_CACHE_HOME/omniplay/posters/`。第 1 次開啟時海報重新下載。舊目錄 `~/.cache/nfview/posters/` 不刪除，可以自己刪除（DEF-POSTER-CACHE-PATH）。
+
+### Disney+
+
+- `omniplay login disney --from-browser`：在瀏覽器登入網頁版，複製 refresh token，貼到終端機（D1-LOGIN-BROWSER、D1-LOGIN-IDENTITY）。步驟見 `docs/usage.md` 2.1 節。
+- Disney+ 的目錄、詳細頁、季與集、播放、license（D1-HLS、D1-CATALOG、D1-PLAY、D1-LOGIN）。
+- 修正：播放清單有多個 `EXT-X-MAP` 的片不能播放（DEF-DSN-MULTIMAP）。1 個分段有多組 `moof` 時畫面一頓一頓、聲音比畫面快（DEF-DSN-MULTIMOOF）。部分影集判成電影（DEF-DSN-SHOWKIND）。網頁版 `/play/` 網址不能播放（DEF-DSN-DEEPLINK、DEF-DSN-MEDIA）。
+- 服務回 429 時，顯示「服務暫時無法使用」，不刪除登入資料（TD-DSN-PLAY-NITS）。
+- 觀看進度回報失敗時，播放不停止，不顯示「已停止播放」（DEF-DSN-PROGRESS）。
+
+### 多服務的選片畫面
+
+- 首頁依服務分區。一個服務慢時，其他服務先顯示（M1）。
+- 搜尋同時查所有服務，結果依服務分組（M2）。
+- 點選片子後，自動走該服務的播放與 license（M3）。
+- 某個服務登入失效時，它的片子照樣列出。點選時開啟該服務的重新登入畫面（M5）。
+- 可以從選片畫面拿掉一個服務，之後再加回（M6）。
+
+### 設定檔
+
+- 第 1 次開啟選片畫面時選擇設定檔，之後記住選擇。每個服務各自切換（P1、P2、D1-PROFILE）。
+- 有 PIN 的設定檔用輸入框輸入，字元遮蔽，不寫進 log（P2）。
+- Disney+ 的兒童模式與分級照設定檔的屬性（TD-DSN-KIDS）。
+- 切換設定檔前送出的目錄請求，回應不存進快取（TD-NF-PRF-STALE）。
+
+### 播放
+
+- 控制列顯示片名與集名，有前後 10 秒鍵。視窗模式也自動隱藏。音軌與字幕合成 1 個面板（UX-BAR）。
+- 選集面板、「下一集」按鈕、片尾倒數、連續 3 集後詢問「還在觀看嗎？」（UX-NEXT）。
+- 換集時維持同一個視窗與全螢幕，不顯示詳細頁。先釋放這一集的 license，再請求下一集（DEF-UX-NEXT-TRANSITION）。
+- 字幕面板項目多時可以捲動，每一項都選得到（DEF-SUB-MENU-SCROLL）。
+- 選片畫面的橫向滾輪與 `Shift` 加滾輪可以左右捲動排（DEF-BRW-HWHEEL）。
+- v0.3.1 的修正也在本版：播放畫面的「返回」按鈕（DEF-PLAY-BACK）、跳轉延遲（G6-SEEK-FIX2）、只用 Vulkan 降低記憶體（TD-PSS-VULKAN）。
+
+### 修正
+
+- CDM 收到格式不對的 service certificate 時，10 秒內回報錯誤，不卡住（DEF-CDM-CERT-BLOCK）。
+- 公開測試內容播放時 CDM 進入 privacy mode、拿不到金鑰（DEF-CDM-PRIVACY）。
+- `test-*` 指令播放失敗時以非 0 結束碼結束（DEF-TEST-EXIT）。
+- `omniplay play` 的網址依 host 判斷服務。參數前後有空白時，錯誤訊息不印網址的帳號部分（DEF-PLAY-URL、DEF-PLAY-URL-WS）。
+- 沒有取得 license 時，log 不印 `license released`（DEF-RELEASE-LOG）。
+- 控制列不再每 5 ms 重畫（TD-BAR-REDRAW）。
+
+### 文件
+
+- `docs/usage.md`：Disney+ 登入步驟、換集的行為（D1-LOGIN-IDENTITY、DOC-USAGE-NEXT）。
+- 研究文件：Disney+ 的可行性（D0）、Netflix 設定檔（P0）。
+
+### 測試與工具
+
+- 租約工具每個服務各自計算播放名額（M4）。
+- 播放 hook 無法確定目標或服務時，一律要求租約（DEF-HOOK-SVC、DEF-HOOK-BACKTICK）。
+- PSS 量測腳本結束時改送 SIGTERM（TD-PSS-SIGTERM）。
+- 控制列與選單搬到獨立的檔案，行為不變（TD-UI-PLAYER-SPLIT）。多來源的資料結構（TD-MULTISRC）。
+- 修正偶發失敗的設定檔測試（TD-P2-FLAKY）。
+
+### 未通過驗收，待重做
+
+- **Disney+ 密碼登入：** `omniplay login disney` 用密碼登入，服務回「帳密錯誤」（DEF-DSN-LOGIN、D1-LOGIN 驗收 2）。請改用 `--from-browser`。
+- **和網頁版對照：** Netflix 首頁只有「繼續觀看」的列名和網頁版相同，其他列名與順序不同。6 個搜尋關鍵字的結果也和網頁版不同（REQ-MSV-001、010）。0.5.0 以後查原因（DEF-NF-WEB-ORDER）。Disney+ 的對照因網頁版可能是另一個設定檔，沒有結論。
+- **要使用者帳號操作、本版沒有實測的項目（lead 決定 103）：**
+  - 2 個服務的設定檔切換（REQ-PRF-013、REQ-PRF-020 後半、TD-NF-PRF-STALE）與 Disney+ 設定檔選單。
+  - 兒童設定檔（TD-DSN-KIDS 第 3 項）。
+  - 真實帳號的 PIN（REQ-PRF-015、016）。
+  - 真實帳號的 `--from-browser` 登入（D1-LOGIN-BROWSER）。
+  - 2 個真實設定檔各播 1 次（REQ-PRF-014）。
+
+### 已知問題
+
+- Disney+ 的觀看進度沒有更新：每次回報服務都回 HTTP 400（`invalid-payload`）。播放不受影響。原因調查中（DEF-DSN-PROGRESS-BODY）。
+- 觸控板的橫向捲動沒有在實體裝置上確認（DEF-BRW-HWHEEL）。
+- X11 下換集後離開全螢幕，視窗位置的還原沒有測試（DEF-UX-NEXT-TRANSITION）。
+
 ## v0.3.1
 
 v0.3.0 的修正版：跳轉延遲、播放記憶體、播放畫面的返回按鈕。

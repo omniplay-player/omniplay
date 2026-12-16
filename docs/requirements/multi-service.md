@@ -152,7 +152,7 @@ D1 的共同條件（lead 決定 59）：
 | REQ-MSV-060 | Disney+ 適用 Netflix 的硬界線：只走 CDM、不取出金鑰、解碼後的畫面與解密後的音訊不離開本程序、不讀取 Disney+ 登入資料檔以外的帳號資料。 | review 檢查 Disney+ 相關的程式碼。沒有違反 AGENTS.md 硬界線的做法。 | D1-HLS、D1-LOGIN、D1-CATALOG、D1-PLAY、D1-PROFILE |
 | REQ-MSV-061 | log、issue、PR、qa 報告不含 Disney+ 的 token、cookie 或金鑰。CDN 網址路徑中的簽章參數（含 `=` 或 `~` 的路徑段）在 log 中遮罩。 | D1-LOGIN、D1-CATALOG、D1-PLAY、D1-PROFILE、DEF-DSN-MULTIMAP 與 M 系列任務的 qa 報告附上 2 個搜尋結果，都是 0 筆：(1) 用 `rg 'eyJ|Bearer [A-Za-z0-9]'` 搜尋 log。(2) 用 `rg 'hmac=|psid=|aid=|did='` 搜尋 log（lead 決定 86 第 6 點）。 | D1-LOGIN、D1-CATALOG、D1-PLAY、D1-PROFILE、DEF-DSN-MULTIMAP |
 | REQ-MSV-062 | 介面不使用 Netflix 與 Disney+ 的商標、logo 與品牌配色。海報是內容提供的圖片，可以顯示。 | review 檢查選片畫面、播放畫面、重新登入畫面的截圖與資源檔。沒有 logo、品牌配色。服務名稱只出現在來源標示與登入提示。其他訊息照 DEF-BRAND-TEXT 不寫服務名稱。 | M1 |
-| REQ-MSV-063 | 0.4.0 起，程式執行期間會出現新檔案的目錄比 REQ-PLAY-113 多 2 個：服務設定檔的目錄 `~/.config/nfview/`、目錄快取的目錄 `$XDG_CACHE_HOME/nfview/catalog/`。Disney+ 的登入資料與 CDM 檔案位置依 D0 結論，由 lead 補列。 | 照 REQ-PLAY-113 的方法，瀏覽、移除與加回服務、播放 60 秒後執行 `fd --newer`。結果只有 REQ-PLAY-113 的目錄與這 2 個目錄的檔案。 | M6 |
+| REQ-MSV-063 | 0.4.0 起，程式執行期間會出現新檔案的目錄比 REQ-PLAY-113 多 2 個：服務設定檔的目錄 `~/.config/omniplay/`、目錄快取的目錄 `$XDG_CACHE_HOME/omniplay/catalog/`。路徑照 REQ-CLI-054 的對照表（lead 決定 58、75）；舊名稱 `~/.config/nfview/`、`$XDG_CACHE_HOME/nfview/catalog/` 只用在 TD-RENAME-DIRS 之前的版本。Disney+ 的登入資料在 `~/.config/omniplay/` 下的 Disney+ 子目錄（REQ-DSN-030）。Disney+ 的 CDM 檔案位置依 D0 結論，由 lead 補列。 | 照 REQ-PLAY-113 的方法，瀏覽、移除與加回服務、播放 60 秒後執行 `fd --newer`。結果只有 REQ-PLAY-113 的目錄與這 2 個目錄的檔案。 | M6 |
 | REQ-MSV-064 | Disney+ 的請求宣告 Linux 上的 Chrome：User-Agent 與 `x-bamsdk-*` 平台字串寫 Chrome 與 Linux。播放器不用研究文件第 0.2 節列出的 Android TV 身分：client id、UA、裝置資訊、App id。 | `cargo test` 檢查 Disney+ 請求的 User-Agent 含 `Linux` 與 `Chrome`，不含 `Android`。用 `rg -n -i 'android|shield|com.disney.disneyplus' src` 搜尋，結果不在 Disney+ 的程式中。review 檢查程式碼：沒有違反 REQ-XPL-025 的身分宣告。 | D1-LOGIN、D1-CATALOG、D1-PLAY |
 
 ## 10. 設定檔選擇
@@ -271,3 +271,4 @@ lead 決定 68、71 維持這個暫定。R-youtube-free 判定免費帳號不可
 | YouTube 廣告的略過按鈕 | 只在服務的回應有 `skipAdRenderer`、播放時間到達 `skipOffsetMilliseconds` 時顯示。使用者按下才略過，送 `skip` 回報。不自動略過（REQ-YT-022） | lead 決定 84 第 1 點 |
 | Disney+ CDN 網址的遮罩 | log 遮罩網址路徑中的簽章參數。REQ-MSV-061 的驗收加搜尋 `rg 'hmac=|psid=|aid=|did='`，0 筆 | lead 決定 86 第 6 點（triage `docs/triage/DEF-DSN-MULTIMAP.md` 6.2 節） |
 | Netflix 第 2 路試用 | 預設單路。lead 啟用後，原路是 USER-BROWSE 時另發 1 路給 qa，限 1 次 30 秒無頭試播，E123 或未釋放就停止（REQ-MSV-031、032） | lead 決定 90 |
+| REQ-MSV-063 的路徑 | 改用 omniplay 名稱：`~/.config/omniplay/`、`$XDG_CACHE_HOME/omniplay/catalog/`，和 REQ-CLI-054 一致（qa `docs/qa/M6.md` 第 49 行） | lead 決定 58、75 |

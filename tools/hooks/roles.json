@@ -1,9 +1,9 @@
 {
-  "coordinator": "w1A:p2",
-  "lead": "w1A:pAT",
-  "pm": "w1A:p9",
-  "sa": "w1A:pA",
-  "triage": "w1A:pB",
-  "platform": "w1A:pC",
-  "qa": "w1A:p8"
+ "coordinator": "w1A:pCP",
+ "lead": "w1A:pAT",
+ "pm": "w1A:p9",
+ "sa": "w1A:pA",
+ "triage": "w1A:pB",
+ "platform": "w1A:pC",
+ "qa": "w1A:p8"
 }

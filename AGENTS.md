@@ -10,7 +10,7 @@ herdr workspace 是 `w1A`。pane 以 `herdr pane list --workspace w1A` 為準。
 
 | 角色 | pane | agent 名稱 | 做 | 不做 |
 |---|---|---|---|---|
-| coordinator | `w1A:p2` | （使用者對話的 session） | 對使用者回報、開關 tab、處理卡住的 agent、維護本檔 | 不讀不改程式碼、不派開發任務 |
+| coordinator | `w1A:pCP` | （使用者對話的 session） | 對使用者回報、開關 tab、處理卡住的 agent、維護本檔 | 不讀不改程式碼、不派開發任務 |
 | lead | `w1A:p8` | `nf-lead` | 技術決策、拆任務、建 worktree、寫交接單、開 swe 與 review tab、管理各服務的登入狀態（`handoff/CREDENTIALS.md`）與 Netflix 播放租約（`handoff/NETFLIX-SESSION.md`） | 不寫程式碼、不合併 |
 | pm | `w1A:p9` | `nf-pm` | `tasks/backlog.md` 唯一登錄者、排序、依 qa 結果判定 Done 或 Redo | 不做技術決策 |
 | sa | `w1A:pA` | `nf-sa` | 寫需求 `docs/requirements/`（REQ-ID 與可量測的驗收條件） | 不寫程式碼、不排序 |

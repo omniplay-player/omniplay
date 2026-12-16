@@ -603,15 +603,15 @@ impl Player {
     /// Download tracks `list` (not cached or loading yet) one after another in one background
     /// thread. Called once, when the track list is complete.
     fn prefetch(&self, list: &[usize], delay: Duration) {
-        let list: Vec<(usize, SubSrc)> = list.iter().filter(|&&i| !self.cache.contains(i) && !self.loading.contains_key(&i)).map(|&i| (i, self.subs[i].src.clone())).collect();
+        let list: Vec<(usize, SubSrc, String)> = list.iter().filter(|&&i| !self.cache.contains(i) && !self.loading.contains_key(&i)).map(|&i| (i, self.subs[i].src.clone(), self.subs[i].lang.clone())).collect();
         if list.is_empty() {
             return;
         }
         let (tx, ctx) = (self.sub_tx.clone(), self.ctx.clone());
         let r = std::thread::Builder::new().name("subs-prefetch".into()).spawn(move || {
             std::thread::sleep(delay);
-            for (i, src) in list {
-                let r = load_sub(&src).map_err(|e| format!("{e:#}"));
+            for (i, src, lang) in list {
+                let r = load_sub(&src, &lang).map_err(|e| format!("{e:#}"));
                 if tx.send((i, false, r)).is_err() {
                     return; // window closed
                 }
@@ -620,6 +620,15 @@ impl Player {
         });
         if let Err(e) = r {
             eprintln!("[ui] subtitles: cannot start the prefetch thread: {e}");
+        }
+    }
+
+    /// The subtitle track on screen: the selected regular track, else the forced track while
+    /// subtitles are off. Its index, and the parsed track when it is loaded.
+    pub(crate) fn screen_sub(&self) -> Option<(usize, Option<Loaded>)> {
+        match self.sel {
+            Some(i) => Some((i, self.shown.as_ref().filter(|(j, _)| *j == i).map(|(_, t)| t.clone()))),
+            None => self.forced.map(|f| (f, self.cache.peek(f).cloned())),
         }
     }
 
@@ -767,9 +776,9 @@ impl Player {
             return;
         }
         self.loading.insert(i, Instant::now());
-        let (src, tx, ctx) = (self.subs[i].src.clone(), self.sub_tx.clone(), self.ctx.clone());
+        let (src, lang, tx, ctx) = (self.subs[i].src.clone(), self.subs[i].lang.clone(), self.sub_tx.clone(), self.ctx.clone());
         let r = std::thread::Builder::new().name("subs-load".into()).spawn(move || {
-            let r = load_sub(&src).map_err(|e| format!("{e:#}"));
+            let r = load_sub(&src, &lang).map_err(|e| format!("{e:#}"));
             let _ = tx.send((i, true, r));
             ctx.request_repaint();
         });
@@ -1300,15 +1309,16 @@ impl Player {
             let mut cues: Vec<&subs::Cue> = Vec::new();
             let regular = self.shown.as_ref().map(|(_, t)| t.clone());
             let forced = if self.sel.is_none() { self.forced.and_then(|f| self.cache.peek(f).cloned()) } else { None };
+            let tw = crate::subs_twterms::enabled();
             if let Some(t) = &regular {
-                cues.extend(t.at(pos));
+                cues.extend(t.at_alt(pos, tw));
                 if let (Some(at), Some(c)) = (self.seek_cue, cues.first()) {
                     self.seek_cue = None;
                     eprintln!("[ui] t={:.3} subtitles after seek: cue {:.3}-{:.3} shown pos={pos:.3} latency={:.0}ms", self.secs(now), c.start, c.end, (now - at).as_secs_f64() * 1000.0);
                 }
             }
             if let Some(t) = &forced {
-                cues.extend(t.at(pos));
+                cues.extend(t.at_alt(pos, tw));
             }
             let layer = ui.layer_id();
             let start = self.ctx.graphics(|g| g.get(layer).map_or(ShapeIdx(0), |l| l.next_idx()));
@@ -1756,7 +1766,9 @@ fn read_sub_file(p: &Path) -> Result<String> {
     Ok(text)
 }
 
-fn load_sub(src: &SubSrc) -> Result<subs::Track> {
+/// Download or read, parse, and convert Traditional Chinese to Taiwan terms
+/// (`subs_twterms::apply`, REQ-PLAY-057). `lang`: the track language.
+fn load_sub(src: &SubSrc, lang: &str) -> Result<subs::Track> {
     let text = match src {
         SubSrc::Url(u) => ureq::AgentBuilder::new()
             .timeout_connect(Duration::from_secs(10))
@@ -1770,7 +1782,9 @@ fn load_sub(src: &SubSrc) -> Result<subs::Track> {
         SubSrc::File(p) => read_sub_file(p)?,
         SubSrc::Segments(u) => crate::hls::subtitle_text(u)?,
     };
-    subs::parse(&text)
+    let mut track = subs::parse(&text)?;
+    crate::subs_twterms::apply(&mut track, lang);
+    Ok(track)
 }
 
 /// Program-internal screenshot of the next frame of `ctx` to the PNG file `path` (no desktop
@@ -2066,7 +2080,7 @@ mod tests {
     /// G7-PLAY review N1: a failed subtitle download names no URL query (token).
     #[test]
     fn load_sub_error_hides_url_query() {
-        let e = format!("{:#}", load_sub(&SubSrc::Url("http://127.0.0.1:9/s.vtt?t=SECRET".into())).err().unwrap());
+        let e = format!("{:#}", load_sub(&SubSrc::Url("http://127.0.0.1:9/s.vtt?t=SECRET".into()), "en").err().unwrap());
         assert!(!e.contains("SECRET") && !e.contains("127.0.0.1"), "{e}");
     }
 

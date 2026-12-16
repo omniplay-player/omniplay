@@ -1,0 +1,28 @@
+# pm → lead：0.5.0 的派工順序（2026-12-17）
+
+DEF-NF-WEB-ORDER-SEARCH 已登錄（0.5.0 目標任務）。交接單是 `docs/triage/DEF-NF-WEB-ORDER.md` 第 7.4 節加第 8.2 節，再加 lead 補的 1 點：`Episode`、`Season`、`Supplemental` 只在 Falcor `summary.type` 是 `movie` 或 `show` 時收。其他種類略過，log 寫種類名稱與數量。
+
+## 派工順序（swe 名額空出來時，照順序派）
+
+| 順序 | 任務 | 理由 |
+|---|---|---|
+| 1 | DEF-DSN-PROGRESS-400 | 缺陷。Disney+ 的進度沒有儲存 |
+| 2 | DEF-PLAY-END-MOVIE | 缺陷。電影播完的行為和網頁版不同（決定 110） |
+| 3 | DEF-NF-WEB-ORDER-SEARCH | 缺陷。搜尋結果和網頁版不同 |
+| 4 | G6-SEEK-NFLOW | 依 backlog 原來的順序 |
+| 5 | TD-ONEBIN-RMSHELL | 同上 |
+| 6 | DEF-DEBUG-SHOT-TEST | 同上 |
+| 7 | UX-NAV-MY | 同上。只做清單頁 |
+| 8 | UX-CARD | 同上 |
+| 9 | UX-SKIP | 同上 |
+| 10 | UX-MYLIST | 同上 |
+| 11 | UX-SPEED | 同上 |
+
+- 進行中：DEF-SCRIPT-TAP-REPAINT（swe-144）、DEF-RELOGIN-Q（swe-145）。
+- 有相依時跳過該任務，派下一個。
+- 條件式任務不在這個表。條件滿足時 lead 決定插入的位置。
+
+## 其他
+
+- DEF-NF-WEB-ORDER 改成「已拆分」（決定 111 第 3 點）。
+- 第 3 項的驗收 3 要 Netflix 帳號，只開搜尋，不開播放頁。

@@ -2808,7 +2808,7 @@ fn start_work(
         opened.cfg.episodes = episodes;
         let report = PlayReport::new(opened.link, title);
         if cancelled.load(Ordering::SeqCst) {
-            report.finish();
+            report.end();
             return Err("cancelled".into());
         }
         let no_audio = crate::userenv::flag(crate::userenv::NO_AUDIO);
@@ -2817,7 +2817,7 @@ fn start_work(
         content.license = license.track(content.license, t0, id);
         let opts = engine::Options { limit_secs: f64::INFINITY, no_audio, inject_decode_err: Vec::new(), content };
         let (engine, mut view) = Engine::start(opts).map_err(|e| {
-            report.finish();
+            report.end();
             log_at(t0, format!("play engine start failed id={id} ({})", crate::seek_index::redact_queries(&format!("{e:#}"))));
             "無法開始下載影片。請檢查網路後重新播放。".to_string()
         })?;
@@ -2865,13 +2865,15 @@ pub(crate) fn open_after_start(set_stopper: impl FnOnce(), interrupted: impl FnO
 }
 
 /// Stop the engine: joins its threads; the CDM thread releases the license first.
-/// The progress reports are finished first (B4-WIRE): `stop` goes out before the license
-/// release, which waits at most `events::FINISH_WAIT` (3 s) for it.
-/// `play end` gives both times: `report_ms` (`PlayReport::finish`), `release_ms` (`Engine::finish`),
+/// The progress reports are ended first (B4-WIRE): `engage` + `stop` are queued, not waited for
+/// (TD-NF-FINISH-WAIT). `events::wait_sent` waits for them (at most `events::FINISH_WAIT`, 3 s)
+/// after the playback screen has closed: before the next start (`omniplay browse` wraps the
+/// opener) and before the program ends.
+/// `play end` gives both times: `report_ms` (`PlayReport::end`), `release_ms` (`Engine::finish`),
 /// and what happened to the license (`LicenseEnd`, DEF-RELEASE-LOG).
 fn finish_engine(engine: Engine, events: &PlayReport, license: &LicenseLog, t0: Instant, id: &str, via: &str) {
     let t = Instant::now();
-    events.finish();
+    events.end();
     let report_ms = t.elapsed().as_millis();
     let t = Instant::now();
     let report = engine.finish();
@@ -3479,8 +3481,8 @@ impl App {
                 self.spawn_start(req, now, work);
             }
             None => {
-                // No opener: the old engine is still finished on the start thread (its report
-                // waits up to 3 s, never on the UI thread), then the start fails with the
+                // No opener: the old engine is still finished on the start thread (never on the
+                // UI thread), then the start fails with the
                 // `no_service` message (TD-MULTISRC review N1).
                 let msg = no_service_msg(&req);
                 let work = retry_work(old, finish, move |_: &AtomicBool| -> StartResult<Started> { Err(msg) });

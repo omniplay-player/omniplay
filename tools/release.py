@@ -10,7 +10,7 @@ Usage (run from anywhere; operates on the main tree that contains this file):
   release.py revert X.Y.Z <sha>...       revert commits on the line (exclusion after cut)
   release.py rc X.Y.Z                    build + test on the line; PASS -> tag vX.Y.Z-rc.N, install, report
   release.py promote X.Y.Z [--check]     final tag on the latest rc commit when every task is judged;
-                                         links ~/.local/bin/omniplay (and the nfview, nfplay shells) to it.
+                                         links ~/.local/bin/omniplay to it.
                                          Tasks: the X.Y.Z row of the version table in next.md (else the rc report)
   release.py abandon X.Y.Z <reason>      give up a line without a final (a newer line ships its tasks);
                                          recorded in docs/releases/abandoned.md, promote skips it
@@ -19,16 +19,15 @@ Env: RELEASE_PUBLISH=0 skips push and GitHub Release (for dry runs on a clone).
      OMNIPLAY_RELEASE_ROOT (old name NFPLAY_RELEASE_ROOT) overrides the install root
      (default ~/.local/opt/omniplay) and puts the links in <root>/bin instead of ~/.local/bin.
 
-Install (REQ-CLI-013, 053, 056): a build with target/release/omniplay goes to
-~/.local/opt/omniplay/<tag>/omniplay; rc links ~/.local/bin/omniplay-rc, promote ~/.local/bin/omniplay.
-Next to each link: nfview[-rc] and nfplay[-rc] compatibility shells (shell scripts, 0.4.0 only).
-nfpoc is not installed. A build without omniplay (v0.3.x hotfix: nfview and nfplay) is installed
-the old way: ~/.local/opt/nfplay/<tag>/, links nfview-rc and nfplay-rc, nothing at promote.
-Old installs in ~/.local/opt/nfplay/ are not moved or deleted.
+Install (REQ-CLI-013, 056): target/release/omniplay goes to ~/.local/opt/omniplay/<tag>/omniplay;
+rc links ~/.local/bin/omniplay-rc, promote ~/.local/bin/omniplay. nfpoc is not installed.
+A build without omniplay (v0.3.x) is refused. Old installs in ~/.local/opt/nfplay/ are not moved or deleted.
+The 0.4.0 compatibility shells (nfview, nfview-rc, nfplay, nfplay-rc in ~/.local/bin; TD-ONEBIN-RMSHELL)
+are removed at every install: only files with the shell marker line, or links into ~/.local/opt/nfplay/.
+Any other file with one of these names is kept, with a warning.
 """
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -43,11 +42,13 @@ BACKLOG = ROOT / "tasks/backlog.md"
 CHANGELOG = ROOT / "docs/changelog.md"
 _ROOT_ENV = os.environ.get("OMNIPLAY_RELEASE_ROOT") or os.environ.get("NFPLAY_RELEASE_ROOT")
 INSTALL = Path(_ROOT_ENV) if _ROOT_ENV else Path.home() / ".local/opt/omniplay"
-LEGACY_INSTALL = Path(_ROOT_ENV) if _ROOT_ENV else Path.home() / ".local/opt/nfplay"  # builds without omniplay
+# old install root (v0.3.x and older): links into it are old nfview/nfplay links (removed at install)
+OLD_INSTALL = Path(_ROOT_ENV) if _ROOT_ENV else Path.home() / ".local/opt/nfplay"
 # links: ~/.local/bin normally, <root>/bin when the root is overridden (dry runs)
 LINKS = INSTALL / "bin" if _ROOT_ENV else Path.home() / ".local/bin"
 BIN = "omniplay"
-LEGACY_BINS = ("nfplay", "nfview")
+OLD_SHELLS = ("nfview", "nfview-rc", "nfplay", "nfplay-rc")
+SHELL_MARK = b"\n# Compatibility shell for omniplay"   # 2nd line of the 0.4.0 shells
 PUBLISH = os.environ.get("RELEASE_PUBLISH", "1") != "0"
 VER = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 TASK = re.compile(r"Merge branch '([A-Za-z0-9][A-Za-z0-9_.-]*)'")
@@ -306,13 +307,12 @@ def cmd_rc(a):
 
 
 def install(tag, build):
-    """Copy the user binaries of `build` (a target/release dir) to <root>/<tag>/; return that dir.
-    New layout when build has omniplay, else the old one (nfview, nfplay under the nfplay root)."""
-    new = (build / BIN).is_file()
-    dest = (INSTALL if new else LEGACY_INSTALL) / tag
+    """Copy omniplay of `build` (a target/release dir) to <root>/<tag>/; return that dir."""
+    if not (build / BIN).is_file():
+        die(f"{build / BIN} missing (builds without omniplay, v0.3.x, are no longer installed)")
+    dest = INSTALL / tag
     dest.mkdir(parents=True, exist_ok=True)
-    for name in (BIN,) if new else LEGACY_BINS:
-        shutil.copy2(build / name, dest / name)
+    shutil.copy2(build / BIN, dest / BIN)
     return dest
 
 
@@ -322,57 +322,55 @@ def replace(path):
         path.unlink()
 
 
-def shells(suffix):
-    """Compatibility shells (REQ-CLI-030, 053): name -> script. They run LINKS/omniplay<suffix>."""
-    exe = shlex.quote(str(LINKS / f"{BIN}{suffix}"))
-    nfview = (f"#!/bin/sh\n# Compatibility shell for omniplay (REQ-CLI-053), installed by tools/release.py.\n"
-              f"echo \"nfview{suffix} 已改名，改用 omniplay{suffix}（相容外殼，0.5.0 移除）\" >&2\n"
-              f"exec {exe} \"$@\"\n")
-    nfplay = (f"#!/bin/sh\n# Compatibility shell for omniplay (REQ-CLI-030, 053), installed by tools/release.py.\n"
-              f"if [ \"${{1:-}}\" = login ]; then\n"
-              f"  echo \"nfplay{suffix} 已停用，改用 omniplay{suffix} login netflix\" >&2\n"
-              f"  exec {exe} login netflix\n"
-              f"fi\n"
-              f"echo \"nfplay{suffix} 已停用，改用 omniplay{suffix} $*\" >&2\n"
-              f"exit 2\n")
-    return {f"nfview{suffix}": nfview, f"nfplay{suffix}": nfplay}
+def old_shell(path):
+    """True when path is a 0.4.0 compatibility shell or a link into the old install root."""
+    if path.is_symlink():
+        return Path(os.readlink(path)).is_relative_to(OLD_INSTALL)
+    if not path.is_file():
+        return False
+    with open(path, "rb") as f:
+        return SHELL_MARK in f.read(4096)
+
+
+def remove_old_shells():
+    """Remove the 0.4.0 compatibility shells (TD-ONEBIN-RMSHELL); return the removed names.
+    A file of the same name that release.py did not write is kept, with a warning."""
+    removed = []
+    for n in OLD_SHELLS:
+        p = LINKS / n
+        if not (p.is_symlink() or p.exists()):
+            continue
+        if old_shell(p):
+            p.unlink()
+            removed.append(n)
+        else:
+            print(f"  WARN {p} is not a compatibility shell of release.py; kept")
+    return removed
 
 
 def link(dest, suffix):
-    """Point the links of `suffix` ("-rc" or "" for a final) at dest; return the link names.
-    New layout: omniplay<suffix> plus the shells. Old layout: nfview-rc and nfplay-rc only."""
+    """Point omniplay<suffix> ("-rc", or "" for a final) at dest/omniplay; return the link names.
+    Also removes the old compatibility shells."""
     LINKS.mkdir(parents=True, exist_ok=True)
-    if not (dest / BIN).is_file():
-        if not suffix:
-            return []          # old layout: a final never had links
-        names = [f"nfview{suffix}", f"nfplay{suffix}"]
-        for n in names:
-            replace(LINKS / n)
-            (LINKS / n).symlink_to(dest / n.removesuffix(suffix))
-        return names
     replace(LINKS / f"{BIN}{suffix}")
     (LINKS / f"{BIN}{suffix}").symlink_to(dest / BIN)
-    for n, text in shells(suffix).items():
-        replace(LINKS / n)
-        (LINKS / n).write_text(text)
-        (LINKS / n).chmod(0o755)
-    return [f"{BIN}{suffix}", *shells(suffix)]
+    removed = remove_old_shells()
+    if removed:
+        print(f"  removed old shells: {' '.join(removed)}")
+    return [f"{BIN}{suffix}"]
 
 
 def rc_dir(rc):
-    """Install dir of an rc tag: new layout first, then the old one."""
-    for root in (INSTALL, LEGACY_INSTALL):
-        if (root / rc).is_dir():
-            return root / rc
-    die(f"rc {rc} is not installed in {INSTALL} or {LEGACY_INSTALL}")
+    """Install dir of an rc tag."""
+    if (INSTALL / rc / BIN).is_file():
+        return INSTALL / rc
+    die(f"rc {rc} is not installed in {INSTALL}")
 
 
 def tarball(tag, dest):
     out = dest.parent / f"omniplay-{tag}-x86_64-linux.tar.gz"
     with tarfile.open(out, "w:gz") as t:
-        for name in (BIN, *LEGACY_BINS):
-            if (dest / name).is_file():
-                t.add(dest / name, arcname=name)
+        t.add(dest / BIN, arcname=BIN)
     return out
 
 

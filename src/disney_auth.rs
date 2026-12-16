@@ -470,9 +470,19 @@ impl<'a> Api<'a> {
 
     /// `gql` with the `X-Request-Yp-Id` value `yp`.
     fn gql_yp(&self, ep: &Endpoint, bearer: &Secret, op: &str, query: &str, variables: Value, yp: &str) -> Result<Value> {
+        let (status, v) = self.send_raw(&self.gql_req(ep, bearer, op, query, variables, yp), bearer, op)?;
+        gql_answer(op, status, v)
+    }
+
+    /// `gql_yp` for the requests after the login (refresh, account queries): `send_limited`.
+    fn gql_limited(&self, ep: &Endpoint, bearer: &Secret, op: &str, query: &str, variables: Value, yp: &str) -> Result<Value> {
+        self.send_limited(&self.gql_req(ep, bearer, op, query, variables, yp), bearer, op)
+    }
+
+    /// One GraphQL POST of `op` to `ep`.
+    fn gql_req(&self, ep: &Endpoint, bearer: &Secret, op: &str, query: &str, variables: Value, yp: &str) -> Req {
         let body = json!({"query": query, "operationName": op, "variables": variables}).to_string();
-        let req = Req { method: "POST", url: format!("{}?operationName={op}", ep.href), headers: self.gql_headers(ep, bearer, yp), body: Some(body) };
-        self.send_gql(&req, bearer, op)
+        Req { method: "POST", url: format!("{}?operationName={op}", ep.href), headers: self.gql_headers(ep, bearer, yp), body: Some(body) }
     }
 
     /// The headers of a GraphQL POST to `ep` (a new `X-Request-ID` each call).
@@ -480,30 +490,25 @@ impl<'a> Api<'a> {
         request_headers(Some(&self.web), bearer.expose(), "application/json", Some("application/json"), yp, &ep.headers)
     }
 
-    /// Send one GraphQL POST; returns the whole response. A GraphQL error is `Service` (code
-    /// only), another status than 200 `Http`.
-    fn send_gql(&self, req: &Req, bearer: &Secret, op: &str) -> Result<Value> {
+    /// Send one GraphQL POST of a request after the login (refresh, account queries,
+    /// `switchProfile`); returns the whole response. HTTP 429 is `DisneyError::Http { status:
+    /// 429 }` whatever the body (rate limit, not a login error or a bot check; TD-DSN-PLAY-NITS,
+    /// lead decision 1). Else as `gql_answer`.
+    fn send_limited(&self, req: &Req, bearer: &Secret, op: &str) -> Result<Value> {
+        match self.send_raw(req, bearer, op)? {
+            (429, _) => Err(DisneyError::Http { op: op.into(), status: 429 }.into()),
+            (status, v) => gql_answer(op, status, v),
+        }
+    }
+
+    /// Send one GraphQL POST: the HTTP status and the body as JSON (None: not JSON).
+    fn send_raw(&self, req: &Req, bearer: &Secret, op: &str) -> Result<(u16, Option<Value>)> {
         let (resp, request_id) = self.http.send_traced(req)?;
         let v: Option<Value> = serde_json::from_str(&resp.body).ok();
         if let Some(out) = &self.debug {
             out(&debug_line(op, resp.status, v.as_ref(), bearer, request_id));
         }
-        let code = v
-            .as_ref()
-            .and_then(|v| v.pointer("/errors/0"))
-            .map(|e| e.pointer("/extensions/code").and_then(Value::as_str).unwrap_or("unknown").to_string());
-        if let Some(code) = code {
-            if is_human_check(&code) {
-                return Err(DisneyError::NeedsWebLogin.into());
-            }
-            return Err(DisneyError::Service { op: op.into(), code }.into());
-        }
-        match (resp.status, v) {
-            (200, Some(v)) => Ok(v),
-            // A non-JSON block page (403, 429) is a bot check in front of the API.
-            (403 | 429, None) => Err(DisneyError::NeedsWebLogin.into()),
-            (status, _) => Err(DisneyError::Http { op: op.into(), status }.into()),
-        }
+        Ok((resp.status, v))
     }
 
     fn api_key(&self) -> &Secret {
@@ -612,13 +617,15 @@ impl<'a> Api<'a> {
     }
 
     /// `refreshToken` with the API key. A refusal (`refresh_error`) is `LoginExpired`; a 5xx
-    /// status, another GraphQL error or a network failure is `Unavailable`.
+    /// or 429 status, another GraphQL error or a network failure is `Unavailable`.
     pub fn refresh(&self, refresh: &Secret) -> Result<Tokens> {
-        let v = self.refresh_response(refresh).map_err(refresh_error)?;
+        let vars = json!({"input": {"refreshToken": refresh.expose()}});
+        let v = self.gql_limited(&self.ep.refresh, self.api_key(), "refreshToken", Q_REFRESH, vars, YP_SERVICE_ID).map_err(refresh_error)?;
         self.account_tokens(&v, "refreshToken").map_err(|_| DisneyError::LoginExpired.into())
     }
 
-    /// The `refreshToken` request of `refresh`: endpoint, API key, headers and variables.
+    /// The `refreshToken` request of `refresh_from_browser` (a login): endpoint, API key,
+    /// headers and variables.
     fn refresh_response(&self, refresh: &Secret) -> Result<Value> {
         self.gql(&self.ep.refresh, self.api_key(), "refreshToken", Q_REFRESH, json!({"input": {"refreshToken": refresh.expose()}}))
     }
@@ -634,9 +641,31 @@ impl<'a> Api<'a> {
         self.account_tokens(&v, "refreshToken").context(TOKEN_REFUSED_MSG)
     }
 
-    /// Account query on the GraphQL endpoint, after the login (`YP_SERVICE_ID_HOME`).
+    /// Account query on the GraphQL endpoint, after the login (`YP_SERVICE_ID_HOME`). HTTP 429
+    /// is `Http { status: 429 }` (`gql_limited`).
     pub fn query(&self, access: &Secret, op: &str, query: &str, variables: Value) -> Result<Value> {
-        self.gql_yp(&self.ep.query, access, op, query, variables, YP_SERVICE_ID_HOME)
+        self.gql_limited(&self.ep.query, access, op, query, variables, YP_SERVICE_ID_HOME)
+    }
+}
+
+/// A GraphQL answer: a GraphQL error is `Service` (a human check: `NeedsWebLogin`); else 200
+/// with JSON is the answer, a non-JSON 403 or 429 is a bot check, any other status `Http`.
+fn gql_answer(op: &str, status: u16, v: Option<Value>) -> Result<Value> {
+    let code = v
+        .as_ref()
+        .and_then(|v| v.pointer("/errors/0"))
+        .map(|e| e.pointer("/extensions/code").and_then(Value::as_str).unwrap_or("unknown").to_string());
+    if let Some(code) = code {
+        if is_human_check(&code) {
+            return Err(DisneyError::NeedsWebLogin.into());
+        }
+        return Err(DisneyError::Service { op: op.into(), code }.into());
+    }
+    match (status, v) {
+        (200, Some(v)) => Ok(v),
+        // A non-JSON block page (403, 429) is a bot check in front of the API.
+        (403 | 429, None) => Err(DisneyError::NeedsWebLogin.into()),
+        (status, _) => Err(DisneyError::Http { op: op.into(), status }.into()),
     }
 }
 
@@ -772,12 +801,14 @@ fn map_code(e: anyhow::Error, code: &str, to: DisneyError) -> anyhow::Error {
     }
 }
 
-/// The error of a failed refresh. Login expired: an HTTP 4xx status, or a GraphQL error whose
-/// code is an authentication error (`is_auth_code`). A bot check stays `NeedsWebLogin`.
-/// Everything else (5xx, another GraphQL error, a network failure) is `Unavailable`, and the
-/// cause goes to stderr (status or code only).
+/// The error of a failed refresh. Login expired: an HTTP 4xx status other than 429, or a
+/// GraphQL error whose code is an authentication error (`is_auth_code`). A bot check stays
+/// `NeedsWebLogin`. Everything else (429, 5xx, another GraphQL error, a network failure) is
+/// `Unavailable`: the login data stays as it is, and the cause goes to stderr (status or code
+/// only). 429 is a rate limit (TD-DSN-PLAY-NITS, PR #155 review nit 3).
 fn refresh_error(e: anyhow::Error) -> anyhow::Error {
     let out = match e.downcast_ref::<DisneyError>() {
+        Some(DisneyError::Http { status: 429, .. }) => DisneyError::Unavailable,
         Some(DisneyError::Http { status: 400..=499, .. }) => DisneyError::LoginExpired,
         Some(DisneyError::Service { code, .. }) if is_auth_code(code) => DisneyError::LoginExpired,
         Some(DisneyError::NeedsWebLogin) => DisneyError::NeedsWebLogin,
@@ -871,11 +902,11 @@ impl Session<'_> {
             headers: self.api.gql_headers(ep, &access, YP_SERVICE_ID_HOME),
             body: Some(switch_body(profile_id, pin)),
         });
-        let mut r = self.api.send_gql(&req.0, &access, OP);
+        let mut r = self.api.send_limited(&req.0, &access, OP);
         if matches!(&r, Err(e) if is_auth_failure(e)) {
             self.renew()?;
             req.0.headers = self.api.gql_headers(&self.api.ep.query, &self.tokens.access, YP_SERVICE_ID_HOME);
-            r = self.api.send_gql(&req.0, &self.tokens.access, OP);
+            r = self.api.send_limited(&req.0, &self.tokens.access, OP);
         }
         drop(req);
         let v = r.map_err(|e| map_code(e, PIN_INVALID, DisneyError::WrongPin))?;
@@ -1872,6 +1903,10 @@ mod tests {
         let answers = [
             (503, json!({})),
             (500, json!({"errors": [{"message": "x", "extensions": {"code": "internal-server-error"}}]})),
+            // TD-DSN-PLAY-NITS: 429 is a rate limit, whatever the body.
+            (429, json!({})),
+            (429, Value::String("<html>".into())),
+            (429, json!({"errors": [{"message": "x", "extensions": {"code": "token.rate-limited"}}]})),
         ];
         for (status, body) in answers {
             let http = Fake::new(vec![("refreshToken", status, body)]);
@@ -1889,6 +1924,28 @@ mod tests {
         assert!(is_login_expired(&Session::open(api(&http), &path).unwrap().access_token().unwrap_err()));
         let http = Fake::new(vec![("refreshToken", 200, json!({"errors": [{"extensions": {"code": "unauthorized-client"}}]}))]);
         assert!(is_login_expired(&Session::open(api(&http), &path).unwrap().access_token().unwrap_err()));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// TD-DSN-PLAY-NITS: `switchProfile` answered 429 is "service unavailable" (`Http 429`, not
+    /// `NeedsWebLogin` or login expired), whatever the body; the login data file is unchanged.
+    #[test]
+    fn switch_profile_429_keeps_the_login() {
+        let (dir, path) = session_file(ACCESS, REFRESH, NOW + 3600);
+        let before = (std::fs::read(&path).unwrap(), std::fs::metadata(&path).unwrap().modified().unwrap());
+        let bodies = ["", "{}", "<html>Too Many Requests</html>", r#"{"errors":[{"message":"x","extensions":{"code":"token.rate-limited"}}]}"#];
+        for body in bodies {
+            let http = Fake::new(vec![]);
+            http.script.borrow_mut().push_back(("switchProfile", 429, body.to_string()));
+            let mut s = Session::open(api(&http), &path).unwrap();
+            let e = s.switch_profile("FAKEPRF-1", None).unwrap_err();
+            assert_eq!(e.downcast_ref::<DisneyError>(), Some(&DisneyError::Http { op: "switchProfile".into(), status: 429 }), "{body}");
+            assert!(!is_login_expired(&e), "{body}");
+            assert_eq!(http.ops(), ["switchProfile"], "{body}");
+            assert_eq!(s.tokens.access.expose(), ACCESS);
+        }
+        let after = (std::fs::read(&path).unwrap(), std::fs::metadata(&path).unwrap().modified().unwrap());
+        assert!(before == after, "login data file changed");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

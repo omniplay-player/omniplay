@@ -74,7 +74,7 @@ pub const EV_HEARTBEAT: &str = "playbackHeartbeat";
 pub const EV_END: &str = "playbackEnded";
 /// A progress event every this long while playing (research 6.2: 30 s).
 pub const HEARTBEAT: Duration = Duration::from_secs(30);
-/// `Progress::finish` waits at most this long for the last events.
+/// `wait_sent` waits at most this long for the last events.
 pub const FINISH_WAIT: Duration = Duration::from_secs(3);
 /// Largest answer read.
 const MAX_BODY: u64 = 8 << 20;
@@ -148,7 +148,11 @@ pub fn error_code(body: &[u8]) -> Option<String> {
 }
 
 /// The `PlayError` of an answer that is not a success. None: not one of the known errors.
+/// HTTP 429 is a rate limit: `Unavailable` whatever the error code (TD-DSN-PLAY-NITS).
 pub fn classify(status: u16, body: &[u8]) -> Option<PlayError> {
+    if status == 429 {
+        return Some(PlayError::Unavailable);
+    }
     if let Some(code) = error_code(body) {
         let c = code.to_ascii_lowercase();
         if let Some((_, e)) = ERROR_CODES.iter().find(|(k, _)| c.contains(k)) {
@@ -171,6 +175,28 @@ fn answer_error(op: &str, status: u16, body: &[u8]) -> anyhow::Error {
     match classify(status, body) {
         Some(e) => e.into(),
         None => anyhow!("無法開始播放（{op}：HTTP {status}），已停止播放。請稍後再重新播放。"),
+    }
+}
+
+/// Environment variable: progress events of the test content in `browse --fake` (`disney_open`)
+/// that take this many milliseconds each and send nothing (TD-DSN-PLAY-NITS, lead decision 5).
+/// Not used for a Disney+ title.
+pub const FAKE_PROGRESS_DELAY_ENV: &str = "NFVIEW_FAKE_PROGRESS_DELAY_MS";
+
+/// `NFVIEW_FAKE_PROGRESS_DELAY_MS=<ms>`: the time of one fake progress event. None: not set or
+/// not a number (logged).
+pub fn fake_progress_delay() -> Option<Duration> {
+    parse_delay(std::env::var(FAKE_PROGRESS_DELAY_ENV).ok().as_deref())
+}
+
+fn parse_delay(v: Option<&str>) -> Option<Duration> {
+    let v = v?.trim();
+    match v.parse::<u64>() {
+        Ok(ms) => Some(Duration::from_millis(ms)),
+        Err(_) => {
+            eprintln!("[disney] {FAKE_PROGRESS_DELAY_ENV}: not a number of milliseconds; not used");
+            None
+        }
     }
 }
 
@@ -588,7 +614,7 @@ impl Account {
 }
 
 /// Login data errors as playback errors: login expired is `PlayError::Auth`, a refresh the
-/// service did not answer is `PlayError::Unavailable`.
+/// service did not answer and a 429 or 5xx answer are `PlayError::Unavailable`.
 fn auth_error(e: anyhow::Error) -> anyhow::Error {
     if disney_auth::is_login_expired(&e) {
         return PlayError::Auth.into();
@@ -596,7 +622,7 @@ fn auth_error(e: anyhow::Error) -> anyhow::Error {
     match e.downcast_ref::<DisneyError>() {
         Some(DisneyError::Unavailable) => PlayError::Unavailable.into(),
         Some(DisneyError::Http { status: 401, .. }) => PlayError::Auth.into(),
-        Some(DisneyError::Http { status: 500..=599, .. }) => PlayError::Unavailable.into(),
+        Some(DisneyError::Http { status: 429 | 500..=599, .. }) => PlayError::Unavailable.into(),
         _ => e,
     }
 }
@@ -632,7 +658,9 @@ struct ProgressState {
 
 /// Progress reports of one playback: one playback session id for all events. `observe` gets
 /// the player state on the UI thread and never waits: the events go through a channel to the
-/// `disney-progress` thread, which sends them.
+/// `disney-progress` thread, which sends them. `end` (license release) queues the end event and
+/// does not wait; `wait_sent` waits for the events after the playback screen has closed
+/// (TD-DSN-PLAY-NITS, PR #155 review nit 1).
 pub struct Progress {
     session_id: String,
     content_id: String,
@@ -707,9 +735,9 @@ impl Progress {
         }
     }
 
-    /// Playback has ended: the end event (when a start was sent), then wait at most
-    /// `FINISH_WAIT` for the events to go out. Only the first call does anything.
-    pub fn finish(&self) {
+    /// Playback has ended: queue the end event (when a start was sent) and close the channel;
+    /// no wait. `wait_sent` waits for the events to go out. Only the first call does anything.
+    pub fn end(&self) {
         let (started, ms) = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if std::mem::replace(&mut st.finished, true) {
@@ -722,20 +750,43 @@ impl Progress {
         }
         // Closing the channel ends the thread after the last event.
         self.tx.lock().unwrap_or_else(|e| e.into_inner()).take();
-        let done = self.done.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if let Some(done) = done
-            && done.recv_timeout(FINISH_WAIT).is_err()
-        {
-            eprintln!("[disney] progress: last events not sent within {} s", FINISH_WAIT.as_secs());
+        if let Some(done) = self.done.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            ENDED.lock().unwrap_or_else(|e| e.into_inner()).push(done);
         }
     }
 }
 
+/// The progress threads of the ended playbacks (`Progress::end`) that `wait_sent` has not
+/// waited for yet.
+static ENDED: Mutex<Vec<mpsc::Receiver<()>>> = Mutex::new(Vec::new());
+
+/// Wait at most `FINISH_WAIT` in all for the last events of every ended playback. Called after
+/// the playback screen has closed: before the next playback starts and before the program ends
+/// (`omniplay play`, `omniplay browse`), so the end event goes out before the next start event.
+/// No ended playback: returns at once, with no log line.
+pub fn wait_sent() {
+    let ended = std::mem::take(&mut *ENDED.lock().unwrap_or_else(|e| e.into_inner()));
+    if ended.is_empty() {
+        return;
+    }
+    let t = Instant::now();
+    let deadline = t + FINISH_WAIT;
+    let mut late = false;
+    for done in ended {
+        late |= done.recv_timeout(deadline.saturating_duration_since(Instant::now())).is_err();
+    }
+    if late {
+        eprintln!("[disney] progress: last events not sent within {} s", FINISH_WAIT.as_secs());
+    }
+    eprintln!("[disney] progress: waited {} ms for the last events", t.elapsed().as_millis());
+}
+
 // ---------------------------------------------------------------- license (research 4)
 
-/// License of a Disney+ title for the engine. `release` ends the progress reports and logs
-/// `license released`: the service has no release request (research 4.3), and the engine
-/// destroys the CDM (and its session) right after `release`.
+/// License of a Disney+ title for the engine. `release` ends the progress reports (the end
+/// event is queued, not waited for: `wait_sent`) and logs `license released`: the service has
+/// no release request (research 4.3), and the engine destroys the CDM (and its session) right
+/// after `release`.
 pub struct DisneyLicense {
     pub account: Arc<Account>,
     pub progress: Arc<Progress>,
@@ -754,7 +805,7 @@ impl LicenseProvider for DisneyLicense {
     }
 
     fn release(&mut self) -> bool {
-        self.progress.finish();
+        self.progress.end();
         eprintln!("license released");
         true
     }
@@ -1184,6 +1235,7 @@ mod tests {
     /// Acceptance 1 and REQ-DSN-016: start, pause, resume, every 30 s, end; one session id.
     #[test]
     fn progress_start_pause_heartbeat_end_same_id() {
+        let _g = WAIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tmp();
         let net = Fake::new((0..6).map(|_| ("/events", 200, b"{}".to_vec())).collect());
         let a = account(net.clone(), &dir);
@@ -1197,9 +1249,10 @@ mod tests {
         p.observe_at(snap(12.0, true), t + Duration::from_secs(60)); // paused: no heartbeat
         p.observe_at(snap(12.0, false), t + Duration::from_secs(61));
         p.observe_at(snap(42.0, false), t + Duration::from_secs(91));
-        p.finish();
-        p.finish();
+        p.end();
+        p.end();
         p.observe_at(snap(50.0, false), t + Duration::from_secs(200));
+        wait_sent();
         let seen = net.seen();
         let events: Vec<Value> = seen.iter().map(|s| serde_json::from_slice(&s.body).unwrap()).collect();
         let kinds: Vec<&str> = events.iter().map(|e| e["events"][0]["eventType"].as_str().unwrap()).collect();
@@ -1214,11 +1267,13 @@ mod tests {
     /// Playback that never showed a frame: no events at all; `finish` returns at once.
     #[test]
     fn progress_without_start_sends_nothing() {
+        let _g = WAIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let sent = Arc::new(Mutex::new(0));
         let s2 = sent.clone();
         let p = Progress::new(Arc::new(move |_: &Value| { *s2.lock().unwrap() += 1; Ok(()) }), "sid".into(), "x".into());
         let t = Instant::now();
-        p.finish();
+        p.end();
+        wait_sent();
         assert!(t.elapsed() < Duration::from_secs(1));
         assert_eq!(*sent.lock().unwrap(), 0);
     }
@@ -1226,6 +1281,7 @@ mod tests {
     /// Release (research 4.3): the end event goes out, then `license released`; true.
     #[test]
     fn release_sends_the_end_event() {
+        let _g = WAIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tmp();
         let net = Fake::new(vec![("/events", 200, b"{}".to_vec()), ("/events", 200, b"{}".to_vec())]);
         let a = account(net.clone(), &dir);
@@ -1234,6 +1290,7 @@ mod tests {
         progress.observe(snap(1.0, false));
         let mut l = DisneyLicense { account: a, progress };
         assert!(l.release());
+        wait_sent();
         assert_eq!(net.names(), ["progress", "progress"]);
         let last: Value = serde_json::from_slice(&net.seen()[1].body).unwrap();
         assert_eq!(last["events"][0]["eventType"], EV_END);
@@ -1379,6 +1436,117 @@ mod tests {
         assert_eq!(l, "[disney debug] op=mediaPayload status=500 error=internal-server-error error_fields=extensions,message error_ext_fields=code,detail");
         assert!(!l.contains("SECRET"));
         assert_eq!(disney_auth::debug_error_line("mediaPayload", 200, None), "[disney debug] op=mediaPayload status=200 error=- error_fields=- error_ext_fields=-");
+    }
+
+    /// One scripted answer of `Fake`: part of the URL, status, body.
+    type Answer = (&'static str, u16, Vec<u8>);
+
+    /// The login data file: its bytes and its modification time.
+    fn login_state(dir: &Path) -> (Vec<u8>, std::time::SystemTime) {
+        let p = dir.join("login.json");
+        (std::fs::read(&p).unwrap(), std::fs::metadata(&p).unwrap().modified().unwrap())
+    }
+
+    /// TD-DSN-PLAY-NITS acceptance 1 (PR #155 review nit 3): HTTP 429 of the token refresh,
+    /// the account query, `getDeeplink`, `mediaPayload` and the license is "service not
+    /// available now", never "login expired"; the login data file keeps its content and its
+    /// modification time.
+    #[test]
+    fn http_429_is_unavailable_and_keeps_the_login() {
+        let me = || ("operationName=EntitledGraphMeQuery", 200, fixture!("play_me_no_ads.json"));
+        let deeplink = || ("/deeplink", 200, fixture!("play_deeplink.json"));
+        let auth_code = br#"{"errors":[{"message":"x","extensions":{"code":"token.rate-limited"}}]}"#.to_vec();
+        let bodies = [Vec::new(), b"{}".to_vec(), b"<html>slow down</html>".to_vec(), auth_code];
+        let t = TitleRef::Deeplink("d1".into());
+        for body in bodies {
+            let cases: Vec<(&str, Vec<Answer>, u64)> = vec![
+                ("refresh", vec![("operationName=refreshToken", 429, body.clone())], NOW - 10),
+                ("me", vec![("operationName=EntitledGraphMeQuery", 429, body.clone())], NOW + 3600),
+                ("deeplink", vec![me(), ("/deeplink", 429, body.clone())], NOW + 3600),
+                ("media", vec![me(), deeplink(), ("/playback/ctr-regular", 429, body.clone())], NOW + 3600),
+            ];
+            for (what, script, expires) in cases {
+                let dir = tmp();
+                let net = Fake::new(script);
+                let a = account_with(net.clone(), &dir, expires);
+                let before = login_state(&dir);
+                let e = a.playback_url(&t, "sid").unwrap_err();
+                assert_eq!(e.downcast_ref::<PlayError>(), Some(&PlayError::Unavailable), "{what} {}", String::from_utf8_lossy(&body));
+                assert_eq!(format!("{e:#}"), "服務暫時無法使用，已停止播放。請稍後再重新播放。");
+                assert_eq!(net.names().last().map(String::as_str), Some(what));
+                assert_eq!(login_state(&dir), before, "{what}: login data changed");
+                std::fs::remove_dir_all(dir).unwrap();
+            }
+            let dir = tmp();
+            let net = Fake::new(vec![("obtain-license", 429, body.clone())]);
+            let a = account(net.clone(), &dir);
+            let before = login_state(&dir);
+            let e = a.license(b"c").unwrap_err();
+            assert_eq!(e.downcast_ref::<PlayError>(), Some(&PlayError::Unavailable), "license");
+            assert_eq!(login_state(&dir), before, "license: login data changed");
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+        // The login errors stay: 401 and a refused refresh are "login expired".
+        assert_eq!(classify(401, b""), Some(PlayError::Auth));
+        assert_eq!(classify(429, &fixture!("play_error_auth.json")), Some(PlayError::Unavailable));
+        let dir = tmp();
+        let refused = br#"{"errors":[{"message":"x","extensions":{"code":"refresh.token.invalid"}}]}"#.to_vec();
+        let net = Fake::new(vec![("operationName=refreshToken", 400, refused)]);
+        let e = account_with(net, &dir, NOW - 10).playback_url(&t, "sid").unwrap_err();
+        assert_eq!(e.downcast_ref::<PlayError>(), Some(&PlayError::Auth));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The tests that end progress reports: one at a time (`ENDED` is one list for the program).
+    static WAIT_LOCK: Mutex<()> = Mutex::new(());
+
+    /// TD-DSN-PLAY-NITS (nit 1): the release does not wait for a slow end event; `wait_sent`
+    /// waits for it, at most `FINISH_WAIT` in all, and the event goes out.
+    #[test]
+    fn release_does_not_wait_wait_sent_does() {
+        let _g = WAIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let s2 = sent.clone();
+        let send: EventSender = Arc::new(move |b: &Value| {
+            std::thread::sleep(Duration::from_millis(400));
+            s2.lock().unwrap().push(b["events"][0]["eventType"].as_str().unwrap().to_string());
+            Ok(())
+        });
+        let progress = Progress::new(send, "sid".into(), "x".into());
+        progress.observe(snap(1.0, false));
+        let dir = tmp();
+        let mut l = DisneyLicense { account: account(Fake::new(vec![]), &dir), progress };
+        let t = Instant::now();
+        assert!(l.release());
+        assert!(t.elapsed() < Duration::from_millis(100), "release waited {:?}", t.elapsed());
+        wait_sent();
+        assert!(t.elapsed() >= Duration::from_millis(700) && t.elapsed() < FINISH_WAIT, "{:?}", t.elapsed());
+        assert_eq!(*sent.lock().unwrap(), [EV_START, EV_END]);
+        // Nothing left: returns at once.
+        let t = Instant::now();
+        wait_sent();
+        assert!(t.elapsed() < Duration::from_millis(50));
+        // A sender slower than `FINISH_WAIT`: the wait stops at `FINISH_WAIT`.
+        let slow: EventSender = Arc::new(|_: &Value| {
+            std::thread::sleep(Duration::from_secs(5));
+            Ok(())
+        });
+        let p = Progress::new(slow, "sid".into(), "x".into());
+        p.observe(snap(1.0, false));
+        p.end();
+        let t = Instant::now();
+        wait_sent();
+        let e = t.elapsed();
+        assert!(e >= FINISH_WAIT - Duration::from_millis(50) && e < FINISH_WAIT + Duration::from_secs(1), "{e:?}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn fake_progress_delay_values() {
+        assert_eq!(parse_delay(Some("3000")), Some(Duration::from_secs(3)));
+        assert_eq!(parse_delay(Some(" 0 ")), Some(Duration::ZERO));
+        assert_eq!(parse_delay(Some("3s")), None);
+        assert_eq!(parse_delay(None), None);
     }
 
     #[test]

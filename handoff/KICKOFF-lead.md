@@ -1688,3 +1688,70 @@ lead 決定：
 4. 版本 0.4.0（D1-PLAY 的缺陷）。lead 建議排在恢復 M5 之前，理由是使用者已經實際試看 Disney+。排序由 pm 決定。
 5. qa 在合併後照第 8 節確認結構，不在修正前另開任務。之後由 lead 安排使用者再試看 1 次（第 10 節）。
 6. sa：REQ-MSV-061 的驗收加 1 個搜尋 `rg 'hmac=|psid=|aid=|did='`，0 筆（第 6.2 節第 4 項）。
+
+### lead 接手回報（2026-12-16，交接單第 1～3 節，待 coordinator 確認）
+
+- 沿用決定 82、85、86，Codex 手動檢查交接與回報。新工作階段 HERDR_PANE_ID 已從 w1A:p8X 變為 w1A:p8，與 roles.json、coordinator.json 一致，無須改路由。herdr status 及 agent get w1A:p8 仍回覆 Operation not permitted，尚未從伺服器確認 nf-lead 註冊狀態。
+- PATROL-LEAD：請 platform 核對巡查通知。tools/patrol.py 先排除無名稱 agent，再只找 nf-lead，缺名時不產生 UNDERUSED、STALL。修正時從同 workspace 全部 agent 依 roles.json 的 lead pane 辨識，測試無名、同名不同 workspace、lead 缺席及忙碌情境，確認通知送達。依決定 85 同時上限 2，另核對 urgent 加額。待送達。
+- Netflix status 仍為 USER-BROWSE w1A:pAJ EXPIRED，running pid 34592。隔離環境看不到該 PID，沒有這次 license released 的證據。保留租約與 pane，禁止另發。待宿主確認使用者結束、license released、無後續播放再收回租約並關閉該 pane。Disney+ 無 holder。
+
+### TD-DSN-PLAY-NITS（issue #189、PR #204）複審回報，待同步 GitHub
+
+- 獨立 reviewer 靜態審查 PASS，僅適用 3730f1f6aa5c5bc04414d66ca96cbbd3aec7be87。本機 main fe4049d，merge base 7d19c2e，git diff --check main...3730f1f 通過。未執行 build 或測試。
+- src/disney_auth.rs:499、811、905–909 與 src/disney_play.rs:153、625 將 HTTP 429 判為服務暫時無法使用，涵蓋 switchProfile 與重試，保留登入資料。
+- src/disney_play.rs:740–785、808 的 end 不阻塞，wait_sent 共用 3 秒期限。commands/play.rs:313–315、browse.rs:118–119 在介面退出後等待。
+- GitHub 與 Herdr 未送達。恢復後先核對 PR 狀態、最新留言及完整 head。若 head 變更則重審，若仍開啟、版本相同且無更新判定，由 review 登錄結果，確認 PASS 與 head 相符後再通知 platform。
+- 本機合併預檢：git merge-tree --write-tree main 3730f1f 成功，樹物件 dfd75a13919c826aaeac6d1420c944215dcba95e。相對 main fe4049d 的 5 個變更檔與審查版本逐檔相同，git diff --check 通過。未移動分支或執行合併。
+
+### DEF-DSN-MULTIMAP（issue #210、PR #211）獨立靜態審查 FAIL，待同步 GitHub 與通知 swe-119
+
+審查版本 a0632735d572bf01a4490269f1be3e14583dbb7f。本機 main fe4049d 合併預檢無衝突，git diff --check 通過。未編譯、測試或播放。以下兩項阻擋合併。
+
+1. src/hls.rs:377、603–606。音軌候選清單缺 EXTINF 時，parse_media 將分段原文插入錯誤，open 直接輸出完整錯誤鏈。即使清單網址已遮罩，分段簽章仍可能外洩。移除錯誤中的原始 URI，改以分段編號辨識。測試絕對與相對分段 URI，包含路徑與查詢參數，確認完整錯誤及選軌日誌均無 hmac=、psid=、aid=、did= 及測試簽章值。
+2. src/engine.rs:540–552、src/seek_index.rs:129–134。is_hls 使用日誌遮罩結果判斷副檔名，https://h/video~main.m3u8 的末段會變成 …，導致 load_index 誤走 MP4。格式判斷應使用原始網址去掉查詢與片段後的路徑，遮罩僅用於輸出。補測檔名含 ~ 或 =、大小寫、查詢與片段，另測只有查詢值以 .m3u8 結尾的 MP4。
+
+恢復連線後先比對遠端 head；同版登錄 FAIL 並於 #210 退回 swe-119，更新同一 PR 後重審。若已有新版，先比對修正。
+
+### lead 決定 87：Netflix 短距離快轉重用已下載分段（2026-12-16，待 SA、PM 評估）
+
+使用者希望播放時先緩衝，降低快轉等待。main fe4049d 的 src/engine.rs:65、1241–1271、1878–1892 已有每路 2 段佇列與索引快取，但跳轉會換影音世代，缺少依目標重用已下載分段的機制。
+
+1. 提案 G6-SEEK-BUFFER。先量測 Netflix 常用的 +10 秒及連按兩次，再評估前方 30 秒的預取目標。以現有記憶體預算和實際碼率限制，先保正常播放，不延長起播。SA 先釐清 REQ-PLAY-103 的 2 段限制與預取記憶體上限，不直接擴大佇列。版本、優先序交 PM。
+2. 同次播放只在 RAM 保留原始加密影音分段。依內容、軌道、版本及分段範圍匹配，跳轉後用新世代重新送入原 CDM 路徑，禁止沿用舊畫面、PCM 或跨工作階段重用。完整命中時不重抓目標段，部分命中只補缺段。未命中維持現有跳轉，與 G6-SEEK-NFLOW 分開驗證。停止或換片時釋放。
+3. 先用 Sintel 比較開關預取各 10 次，記錄命中率、目標分段重抓次數、frame_ms、resume_ms 中位數與 P95、記憶體峰值和額外下載量。覆蓋連按、暫停快轉、切音軌、超出範圍與慢網路。完整命中重抓 0 次，延遲須較基準下降，沿用 REQ-PLAY-020～024、102～103。Netflix 僅由 QA 取得租約後驗證。尚未派工或實作。
+
+### lead 決定 88：DEF-UX-NEXT-TRANSITION 換集不顯示選集清單（2026-12-16，待 PM、SA、triage）
+
+使用者回報每次換集都看到選擇清單，要求直接轉場。歸入 UX-NEXT 缺陷，對照 REQ-UX-031～033。main fe4049d 靜態定位：src/browse.rs:2860–2890 結束播放後先 after_play 再 play_next，3590–3611 先畫詳細頁再啟播並疊「準備播放」。docs/qa/UX-NEXT.md:38 曾記錄換集重開詳細頁。另 src/player_next.rs:9–11 無片尾時間時自然播畢返回詳細頁。待確認實際觸發分支。
+
+- 從倒數結束、按「下一集」或 N，到下集第一幀，維持同一視窗與全螢幕狀態。使用不透明的播放器轉場，等待時可顯示下一集集名。禁止繪製或接受背景清單操作。跨季載入沿用同一轉場。仍先釋放本集 license，再請求下一集。
+- 有明確下一集但缺少片尾時間時，於自然播畢直接接續，不提前截斷。保留主動選集、觀看片尾取消、自動連播確認、退出、最後一集與電影原有行為。啟播失敗須可重試或返回，禁止無限黑畫面。
+- 以 browse --fake 在無頭環境驗證同季、跨季、無片尾時間、手動換集、慢載入、取消與失敗。逐幀檢查轉場期間詳細頁及選集清單繪製次數均為 0，驗證焦點、全螢幕、正確集數、授權順序與既有 10 秒上限。僅確認下一集有開始播放不足以驗收。
+
+### lead 決定 89：D1-CATALOG T9（#146，2026-12-16）
+
+已透過 GitHub 連接器核對 [#146 PM 留言](https://github.com/wusung/omniplay/issues/146#issuecomment-7756786899)，與 c92f0fe 一致，維持 Merged。交接單 handoff/D1-CATALOG-T9-qa.md 指定 QA 比對繼續觀看前 5 筆、固定 setId 與海報 HEAD。只查目錄，不播放。Herdr 仍拒絕連線，待確認 QA 可接手時間後才啟用限時交接，未發放帳號或租約。
+
+### lead 決定 90：Netflix 第二路限次試用（2026-12-16）
+
+- 使用者要求保留 USER-BROWSE，開發與 QA 共用另 1 路，由 QA 操作。現行 nflease.py 每服務單 holder、單 lease.lock、單 running_pid，revoke 會送 SIGINT。禁止用另設 NF_LEASE_DIR、覆寫狀態或跳過工具處理。原 w1A:pAJ 保留，不以逾期判斷觀賞結束。
+- https://help.netflix.com/zh-tw/node/24926 標準 2、高級 4。實際方案與占用未知。https://help.netflix.com/zh-tw/node/29 指出停止後可能等待 5～10 分鐘。既有 NETFLIX-E123-qa 記錄曾在釋放後 0～2 分鐘仍發生 E123。
+- platform 先開發 NF-LEASE-TRIAL，隔離測試、審查及合併後才啟用。請 SA 同步 REQ-MSV-031 試用例外，PM 登錄。QA 需要時先經 coordinator 確認方案至少兩路、另有空位及使用者觀賞狀態。檢查共用狀態安全後才發短租約，單次無頭試播 30 秒，確認 license released、歸還與原路不受影響。E123 僅停測試路，禁自動重試，至少等 10 分鐘再評估。未釋放則暫停新試播並回報。無法安全並行就維持單路。
+
+### lead 決定 91：PATROL-LEAD（#212，2026-12-16）
+
+lead 決定 91：限 PR #213 head 49e99afed47600c811490700cf34919689d49764，核准 platform 執行 tools/issue.py merge 213 --force。僅 tools/patrol.py、tools/test_patrol.py，屬開發工具，不列 v0.4.0 目標。只豁免版本範圍，保留 PASS、head、試合併、build、test、clippy，另跑巡查測試。若已在合併勿重複，若 head 變更請停下重審。不授權 git force push，不適用 #214。完成後附報告並通知 lead。
+
+### lead 決定 92：NF-LEASE-TRIAL（#214，PR #215，2026-12-16）
+
+1. 只限 PR #215 head f45e5a15dc8af61ea008608f4b5e4f9e361a0c14：核准 platform 執行 `tools/issue.py merge 215 --force`。
+   - 只改 `tools/`，屬開發工具，不列 v0.4.0 目標。
+   - `--force` 只豁免版本範圍。PASS、head、試合併、build、test、clippy 照常檢查，另外跑 `test_nflease.py`、`test_patrol.py`、`test_display_guard.py`。
+   - head 變更時停下，重新審查。不授權 git force push。
+2. 合併後，第 2 路的試用仍是關閉的。啟用照決定 90：
+   - coordinator 先確認 3 件事：方案至少 2 路、另有空位、使用者觀賞的狀態。
+   - lead 才明確啟用，發短租約給 qa。
+3. review 第 2 輪的 3 個建議不擋合併。下次改 `nflease.py` 時一起處理：
+   - `os.kill` 前再比對 1 次 start time。
+   - 訊號 handler 移到 `Popen` 之前。
+   - 持有 account.lock 時不送通知。

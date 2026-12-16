@@ -8,7 +8,8 @@
     }}},
     "explore": {"client": {"endpoints": {
       "getDeeplink": {"href": "https://api.example.invalid/explore/{version}/deeplink"},
-      "getPage": {"href": "https://api.example.invalid/explore/{version}/page/{pageId}"}
+      "getPage": {"href": "https://api.example.invalid/explore/{version}/page/{pageId}"},
+      "getUserState": {"href": "https://api.example.invalid/explore/{version}/userState"}
     }}},
     "media": {"client": {"endpoints": {
       "mediaPayload": {"href": "https://playback.example.invalid/v7/playback/{scenario}"}

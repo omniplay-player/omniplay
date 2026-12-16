@@ -1,0 +1,4 @@
+{"data": {"me": {"identity": {"subscriber": {"subscriptions": [
+  {"id": "FAKESUB-1", "isEntitled": false},
+  {"id": "FAKESUB-2", "isEntitled": true}
+]}}}}}

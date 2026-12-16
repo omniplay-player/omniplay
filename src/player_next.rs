@@ -8,8 +8,8 @@
 //!   finishes the engine (`license released`), reads `Player::take_next`, and starts that
 //!   episode behind its opaque transition screen (no details page, no episode list).
 //! - Countdown (REQ-UX-031): from the end credits position (`creditsOffset`) of the episode,
-//!   `COUNTDOWN` long; it does not run while paused. No next episode: no countdown, the last
-//!   frame stays at the end. No credits position (or one after the end): no countdown; the
+//!   `COUNTDOWN` long; it does not run while paused. No next episode: no countdown; at the end
+//!   the player closes to the details page (`ui::end_step`, REQ-BRW-022). No credits position (or one after the end): no countdown; the
 //!   next episode follows the natural end of this one (REQ-UX-035, `next_at_end`). "觀看片尾"
 //!   keeps this episode to its end, and it stays there.
 //! - Still watching (REQ-UX-033): `Episodes::unattended` counts the episodes before this one
@@ -142,6 +142,12 @@ pub(crate) struct NextState {
 impl NextState {
     pub(crate) fn new(eps: Episodes) -> Self {
         NextState { eps, panel: None, countdown: None, credits_seen: false, asking: None, touched: false, pick: None }
+    }
+
+    /// There is an episode after the playing one (`ui::end_step`: the last episode closes at
+    /// the end).
+    pub(crate) fn has_next(&self) -> bool {
+        self.eps.next().is_some()
     }
 }
 

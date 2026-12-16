@@ -22,6 +22,25 @@
 | 舊版程序占鎖、輸出和改前相同、異常結束、PID 重用、E123、未釋放、30 秒上限 | PASS | 單元測試的案例 (2)～(11) 與 `Compat`，在主 tree 執行時都通過 |
 | 試用預設關閉，正式租約沒有改變 | PASS | 正式狀態目錄沒有 `trial` 開頭的檔案。執行前後檔案清單相同，`*.json` 的 md5 相同。`status`：原路仍是 USER-BROWSE（`w1A:pAJ`，PID 34592，`EXPIRED` 但仍在播放），沒有 `trial` 行。Disney+ 的持有者不變 |
 
+## 第 1 次實播（第 2 路，2026-12-16）
+
+- **依據：** lead 決定 90、決定 93 第 4 項。lead 18:10:50 發第 2 路租約（`NF-LEASE-TRIAL`，`w1A:p8`，到 18:40）。
+- **主租約：** 使用者的 `USER-DSN`（`w1A:pBD`）持有。這次播放前後，主租約的持有者與到期時間都沒有改變。
+- **工具：** 主 tree `1edd600` 的 `tools/nflease.py`（LEASE-2WAY 合併後）。
+- **執行檔：** `~/.local/opt/omniplay-dev/c77e354/omniplay`（sha256 開頭 `8c62d13dc6a7abf8`）。`c77e354` 到 `1edd600` 只改選片畫面的檔案（M6），播放的程式碼相同。主 tree 沒有 build 好的執行檔，租約只有 30 分鐘，所以沒有重新 build。
+- **指令：** `tools/nflease.py run --slot trial -- tools/headless.sh <執行檔> play 81205851`，只播 1 次。
+
+| 項目 | 結果 |
+|---|---|
+| 播放時間 | 18:11:12～18:11:43（31 秒）。第 1 個畫面在 0.888 秒。工具在 30 秒時送 SIGINT，exit 130 |
+| 畫面 | `frames: shown=534 dropped=0 (0.00%) span=22.77s avg_fps=23.40` |
+| license | `license ok: 2 usable key(s)`。結束時 `license released` 1 次（`release_ms=192`） |
+| E123 | 0 次 |
+| 歸還 | `returned NF-LEASE-TRIAL (trial)`。`status` 顯示第 2 路沒有持有者，`trial last playback ended 18:11:43` |
+| 殘留程序 | 歸還後 `pgrep -fa 'omniplay play'` 沒有播放程序 |
+| log 搜尋 | `rg 'eyJ\|Bearer\|hmac=\|NetflixId\|@'` 0 筆 |
+| 使用者的播放 | qa 不讀使用者的 log，向 lead 確認。lead 回覆前，這一項判定為未確認 |
+
 ## 說明
 
 - 在 `git archive` 取出的目錄執行 `test_nflease.py` 時，有 2 個測試跳過：`Compat.test_same_as_before` 與案例 (2)。這 2 個測試用 `git show` 取舊版，沒有 `.git` 就跳過。改在主 tree 執行（檔案和 `c92d3c3` 相同）時，26 個全部執行並通過。
@@ -29,7 +48,7 @@
 
 ## 沒有驗證的項目
 
-- 真的第 2 路試播：照決定 90，要等 coordinator 確認方案路數、空位與使用者的觀賞狀態。這次沒有做。
+- 真的第 2 路試播：2026-12-16 18:11 做了 1 次，結果見「第 1 次實播」。使用者的播放有沒有受影響，等 lead 確認。
 - 共用登入、MSL、儲存、進度寫入的衝突：只有實播才能確認。以 PR #215 的說明為準。
 
 ## 原始資料

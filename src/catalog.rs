@@ -315,6 +315,10 @@ struct State {
     search: HashMap<(String, u32), Cached<Page<TitleRef>>>,
     /// Goes up by 1 on each profile switch. A fetch started under an older profile stores nothing.
     profile_epoch: u64,
+    /// The `Site` may be of another profile than the session (M5, #205 review): set when a
+    /// switch request went through, cleared only when a new `Site` was read. While set, no home
+    /// goes to the disk catalog cache.
+    site_stale: bool,
     /// Profile ids of the last `profiles` call, in list order (log lines use "profile #n").
     profile_ids: Vec<String>,
 }
@@ -342,17 +346,22 @@ pub struct Catalog {
     retry: Vec<Duration>,
     state: Mutex<State>,
     home_done: Condvar,
+    /// Base directory of the catalog cache (M5, `cache_base`). None: no cache is written (the
+    /// parts of the unit tests, so they never write the user's cache).
+    cache_base: Option<PathBuf>,
 }
 
 impl Catalog {
     /// `site` is shared with `Msl`: a refresh after HTTP 404/401 updates both.
     pub fn new(cookies: Cookies, site: Arc<RwLock<Site>>) -> Self {
         let http = UreqHttp { agent: msl::http_agent(msl::HTTP_READ_TIMEOUT), browse_url: msl::BROWSE_URL.into() };
-        Self::with_parts(cookies, site, Box::new(http), Arc::new(Instant::now), Arc::new(|m| eprintln!("{m}")), RETRY_DELAYS.to_vec())
+        let mut c = Self::with_parts(cookies, site, Box::new(http), Arc::new(Instant::now), Arc::new(|m| eprintln!("{m}")), RETRY_DELAYS.to_vec());
+        c.cache_base = Some(cache_base());
+        c
     }
 
     fn with_parts(cookies: Cookies, site: Arc<RwLock<Site>>, http: Box<dyn Http>, clock: Clock, log: Log, retry: Vec<Duration>) -> Self {
-        Catalog { cookies, site, http, clock, log, retry, state: Mutex::new(State::default()), home_done: Condvar::new() }
+        Catalog { cookies, site, http, clock, log, retry, state: Mutex::new(State::default()), home_done: Condvar::new(), cache_base: None }
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -843,15 +852,34 @@ impl Catalog {
         Err(CatalogError::Network)
     }
 
-    /// Fetch `/browse` outside the lock, then replace the shared `Site` under the write lock.
+    /// Read `/browse` again (HTTP 401/404 of a catalog request), outside the lock. The new
+    /// `Site` replaces the shared one only when no switch came since the request was sent
+    /// (`profile_epoch`, #205 review 3): an older answer must not overwrite the `Site` of a
+    /// switch. Then the `Site` follows the session's profile, so `site_stale` is cleared, in the
+    /// same state lock (lock order state, then site, as `Source::home`). A dropped answer
+    /// changes nothing and gives `Ok`: the caller sends its request again once, with the `Site`
+    /// of the switch.
     fn refresh_site(&self) -> Res<()> {
-        let site = self.http.fetch_site(&self.cookies).map_err(|e| match e {
+        let epoch = self.lock().profile_epoch;
+        let site = self.read_site_page()?;
+        let mut st = self.lock();
+        if st.profile_epoch != epoch {
+            drop(st);
+            (self.log)("[catalog] service=netflix site dropped: profile changed");
+            return Ok(());
+        }
+        *self.site.write().unwrap_or_else(|e| e.into_inner()) = site;
+        st.site_stale = false;
+        Ok(())
+    }
+
+    /// `/browse` of the session as a `Site` (outside the locks; nothing is replaced).
+    fn read_site_page(&self) -> Res<Site> {
+        self.http.fetch_site(&self.cookies).map_err(|e| match e {
             SiteError::Network(_) => CatalogError::Network,
             SiteError::NotLoggedIn(_) => CatalogError::NotLoggedIn(service::ServiceId::Netflix.name()),
             SiteError::Other(_) => CatalogError::Api("site refresh failed".into()),
-        })?;
-        *self.site.write().unwrap_or_else(|e| e.into_inner()) = site;
-        Ok(())
+        })
     }
 }
 
@@ -1104,7 +1132,7 @@ impl Catalog {
             // No request. The cache is still dropped: the `Site` can show this profile after an
             // earlier switch that failed after its request (a later /browse re-read on HTTP
             // 401/404), and cached data may then be from the profile before it.
-            self.clear_profile_data();
+            self.clear_profile_data(None);
             (self.log)(&format!("[catalog] profile {n}: already current, no request"));
             return Ok(());
         }
@@ -1112,12 +1140,25 @@ impl Catalog {
             self.verify_pin(id, pin)?;
         }
         self.switch_request(id)?;
-        // The session is on the new profile from here on, whatever the next steps give.
-        self.clear_profile_data();
-        self.refresh_site()?;
-        // A fetch started between the clear above and the new `Site` has the new epoch but sent
-        // the old `authURL` and guid: drop what it stored.
-        self.clear_profile_data();
+        // The session is on the new profile from here on, whatever the next steps give. Until
+        // the new `Site` is read, it is of the old profile: no disk cache (`site_stale`). A
+        // failed read keeps it set until a later read works.
+        let epoch = self.clear_profile_data(Some(true));
+        let site = self.read_site_page()?;
+        {
+            let mut st = self.lock();
+            // Another switch since the clear above: its `Site` stays (never seen in one UI).
+            if st.profile_epoch != epoch {
+                drop(st);
+                (self.log)("[catalog] service=netflix site dropped: profile changed");
+                return Err(CatalogError::Api("profile switch: another switch came first".into()).into());
+            }
+            // The new `Site` and the second clear in one state lock: a fetch started between
+            // the first clear and here has the new epoch but sent the old `authURL` and guid;
+            // what it stored is dropped, and `site_stale` ends with the new `Site`.
+            *self.site.write().unwrap_or_else(|e| e.into_inner()) = site;
+            Self::clear_state(&mut st, Some(false));
+        }
         if msl::read_site(&self.site).profile_guid != id {
             return Err(CatalogError::Api("profile switch: the session kept another profile".into()).into());
         }
@@ -1126,9 +1167,19 @@ impl Catalog {
     }
 
     /// Drop all cached catalog data. Fetches started before this store nothing (`profile_epoch`);
-    /// rows of the old home answer StaleRow (`generation`, rule 1).
-    fn clear_profile_data(&self) {
+    /// rows of the old home answer StaleRow (`generation`, rule 1). `stale`: the new
+    /// `site_stale`, in the same lock (None: unchanged).
+    /// Returns the new `profile_epoch`.
+    fn clear_profile_data(&self, stale: Option<bool>) -> u64 {
         let mut st = self.lock();
+        Self::clear_state(&mut st, stale);
+        st.profile_epoch
+    }
+
+    fn clear_state(st: &mut State, stale: Option<bool>) {
+        if let Some(v) = stale {
+            st.site_stale = v;
+        }
         st.profile_epoch += 1;
         st.generation += 1;
         st.home = None;
@@ -1327,8 +1378,31 @@ fn source_id(id: &str) -> Res<u64> {
 }
 
 impl service::Source for Catalog {
+    /// The home, then the catalog cache of the profile is overwritten (M5, REQ-MSV-044). The
+    /// profile (`profile_epoch`, `profile_guid`) is taken before the fetch; the cache is written
+    /// only when no switch came during the fetch, to the directory of that profile, and only
+    /// when `site_stale` is clear at the start and at the write (#205 review).
+    /// The state lock is held during the write, so a switch (`clear_profile_data`) waits for it.
     fn home(&self, rows: usize, per_row: usize) -> Res<Home> {
-        Catalog::home(self, rows, per_row)
+        let (epoch, guid, stale) = {
+            let st = self.lock();
+            (st.profile_epoch, msl::read_site(&self.site).profile_guid.clone(), st.site_stale)
+        };
+        let h = Catalog::home(self, rows, per_row)?;
+        let st = self.lock();
+        // A switch during the fetch, or a `Site` that may be of the profile before a switch
+        // (at the start or now): not written.
+        if st.profile_epoch != epoch || stale || st.site_stale {
+            drop(st);
+            crate::catalog_cache::skip_profile_changed(ServiceId::Netflix);
+            return Ok(h);
+        }
+        if let Some(base) = &self.cache_base {
+            let dir = (!guid.is_empty()).then(|| cache_dir(base, ServiceId::Netflix, &guid));
+            crate::catalog_cache::store(dir, ServiceId::Netflix, &h);
+        }
+        drop(st);
+        Ok(h)
     }
     fn row_op(&self, old: &Row, from: u32, rows: usize, per_row: usize) -> Res<RowOutcome> {
         Catalog::row_op(self, old, from, rows, per_row)
@@ -2602,11 +2676,12 @@ mod tests {
         }
         fn fetch_site(&self, _: &Cookies) -> Result<Site, SiteError> {
             self.sites.fetch_add(1, Ordering::SeqCst);
+            // The session's profile when the request is sent: a held answer is of that profile.
+            let cur = self.current.lock().unwrap().clone();
             wait_hold(&self.hold_site);
             if take_fault(&self.site_fails) {
                 return Err(SiteError::Network("site request failed".into()));
             }
-            let cur = self.current.lock().unwrap().clone();
             let mut s = site("https://example.invalid/api", "v1");
             s.auth_url = auth_of(&cur);
             s.profile_guid = cur;
@@ -2978,6 +3053,144 @@ mod tests {
         let st = t.cat.lock();
         assert_eq!(st.home.as_ref().map(|c| c.generation), Some(h.generation));
         assert_eq!(h.generation, st.generation);
+    }
+
+    /// #205 review: a switch (new `profile_epoch` and `profile_guid`) while the home request of
+    /// the catalog cache waits: no `home.json` for either profile. The next home, with no switch
+    /// during it, is written to the new profile's directory.
+    #[test]
+    fn home_across_switch_writes_no_cache() {
+        let base = std::env::temp_dir().join(format!("omniplay-m5-nswitch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let file = |id: &str| cache_dir(&base, ServiceId::Netflix, id).join(crate::catalog_cache::FILE);
+        let mut t = pfake();
+        t.cat.cache_base = Some(base.clone());
+        let h = fetch_across_switch(&t, || service::Source::home(&t.cat, 3, 2)).unwrap();
+        assert!(!h.rows.is_empty());
+        assert_eq!(t.guid(), PRF[1]);
+        assert!(!file(PRF[0]).exists(), "profile before: no cache");
+        assert!(!file(PRF[1]).exists(), "profile after: no cache");
+        assert!(!base.exists());
+        service::Source::home(&t.cat, 3, 2).unwrap();
+        assert!(file(PRF[1]).exists());
+        assert!(!file(PRF[0]).exists());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// #205 review 2: a home in the switch window (after the switch request, before the new
+    /// `Site`: new epoch, old guid and `authURL`): no `home.json` for either profile. The next
+    /// home is written to the new profile.
+    #[test]
+    fn home_in_switch_window_writes_no_cache() {
+        let base = std::env::temp_dir().join(format!("omniplay-m5-nwindow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let file = |id: &str| cache_dir(&base, ServiceId::Netflix, id).join(crate::catalog_cache::FILE);
+        let mut t = pfake();
+        t.cat.cache_base = Some(base.clone());
+        let (h, sw) = fetch_in_switch_window(&t, || service::Source::home(&t.cat, 3, 2));
+        assert!(h.is_ok());
+        assert_eq!(sw, Ok(()));
+        assert_eq!(t.guid(), PRF[1]);
+        assert!(!file(PRF[0]).exists(), "profile before: no cache");
+        assert!(!file(PRF[1]).exists(), "profile after: no cache");
+        assert!(!base.exists());
+        service::Source::home(&t.cat, 3, 2).unwrap();
+        assert!(file(PRF[1]).exists());
+        assert!(!file(PRF[0]).exists());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// #205 review 2: the `/browse` read of a switch fails: the `Site` stays of the profile
+    /// before, so no home goes to the disk cache until a new `Site` is read (here the next
+    /// switch, which works).
+    #[test]
+    fn no_cache_after_failed_site_read() {
+        let base = std::env::temp_dir().join(format!("omniplay-m5-nsitefail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let file = |id: &str| cache_dir(&base, ServiceId::Netflix, id).join(crate::catalog_cache::FILE);
+        let mut t = pfake();
+        t.cat.cache_base = Some(base.clone());
+        t.site_fails.store(1, Ordering::SeqCst);
+        assert!(t.cat.switch_profile(PRF[1], None).is_err());
+        assert_eq!(t.guid(), PRF[0], "the old Site stays");
+        let _ = service::Source::home(&t.cat, 3, 2);
+        let _ = service::Source::home(&t.cat, 3, 2);
+        assert!(!base.exists(), "stale Site: nothing written");
+        assert_eq!(t.cat.switch_profile(PRF[1], None), Ok(()));
+        service::Source::home(&t.cat, 3, 2).unwrap();
+        assert!(file(PRF[1]).exists());
+        assert!(!file(PRF[0]).exists());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// #205 review 3, case 1: a catalog request gets HTTP 401, its `/browse` read (sent before
+    /// the switch request, so of profile A) answers after the first clear of a switch to B. The
+    /// answer is dropped: the `Site` stays as it was and `site_stale` stays set, so a home in the
+    /// rest of the switch window writes no cache. After the switch: `Site` B, no `home.json` of
+    /// A or B; the next home is written to B.
+    #[test]
+    fn old_site_read_in_switch_window_dropped() {
+        let base = std::env::temp_dir().join(format!("omniplay-m5-nsite1-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let file = |id: &str| cache_dir(&base, ServiceId::Netflix, id).join(crate::catalog_cache::FILE);
+        let mut t = pfake();
+        t.cat.cache_base = Some(base.clone());
+        t.path_401.store(1, Ordering::SeqCst);
+        let (old_in, old_go) = arm(&t.hold_site);
+        std::thread::scope(|s| {
+            let old = s.spawn(|| service::Source::home(&t.cat, 3, 2));
+            old_in.recv().unwrap();
+            let (sw_in, sw_go) = arm(&t.hold_site);
+            let sw = s.spawn(|| t.cat.switch_profile(PRF[1], None));
+            sw_in.recv().unwrap();
+            // The old /browse answers inside the switch window (after the first clear).
+            old_go.send(()).unwrap();
+            assert!(old.join().unwrap().is_ok());
+            assert_eq!(t.guid(), PRF[0], "the switch's own Site is not there yet");
+            assert!(t.cat.lock().site_stale, "the dropped answer keeps site_stale");
+            // A home in the rest of the window: new epoch, old Site: not written.
+            assert!(service::Source::home(&t.cat, 3, 2).is_ok());
+            sw_go.send(()).unwrap();
+            assert_eq!(sw.join().unwrap(), Ok(()));
+        });
+        assert_eq!(t.guid(), PRF[1]);
+        assert!(!t.cat.lock().site_stale);
+        assert!(!file(PRF[0]).exists(), "profile before: no cache");
+        assert!(!file(PRF[1]).exists(), "profile after: no cache");
+        assert!(t.logs.lock().unwrap().iter().any(|l| l == "[catalog] service=netflix site dropped: profile changed"));
+        service::Source::home(&t.cat, 3, 2).unwrap();
+        assert!(file(PRF[1]).exists());
+        assert!(!file(PRF[0]).exists());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// #205 review 3, case 2: the old `/browse` read (of A) answers after the switch to B is
+    /// done. It does not put the `Site` of A back: the `Site` stays B, and the next home is
+    /// written to B.
+    #[test]
+    fn old_site_read_after_switch_dropped() {
+        let base = std::env::temp_dir().join(format!("omniplay-m5-nsite2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let file = |id: &str| cache_dir(&base, ServiceId::Netflix, id).join(crate::catalog_cache::FILE);
+        let mut t = pfake();
+        t.cat.cache_base = Some(base.clone());
+        t.path_401.store(1, Ordering::SeqCst);
+        let (old_in, old_go) = arm(&t.hold_site);
+        std::thread::scope(|s| {
+            let old = s.spawn(|| service::Source::home(&t.cat, 3, 2));
+            old_in.recv().unwrap();
+            assert_eq!(t.cat.switch_profile(PRF[1], None), Ok(()));
+            assert_eq!(t.guid(), PRF[1]);
+            old_go.send(()).unwrap();
+            assert!(old.join().unwrap().is_ok());
+        });
+        assert_eq!(t.guid(), PRF[1], "the old answer does not put the Site of A back");
+        assert!(!t.cat.lock().site_stale);
+        assert!(!file(PRF[0]).exists());
+        service::Source::home(&t.cat, 3, 2).unwrap();
+        assert!(file(PRF[1]).exists());
+        assert!(!file(PRF[0]).exists());
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

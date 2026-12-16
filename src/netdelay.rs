@@ -140,6 +140,10 @@ impl Source for Delayed {
         self.gate("page");
         self.inner.page(kind, rows, per_row)
     }
+    /// Read in the background while a title plays: no delay.
+    fn postplay(&self, id: &str) -> Option<crate::catalog::PostPlay> {
+        self.inner.postplay(id)
+    }
 }
 
 #[cfg(test)]
@@ -215,6 +219,23 @@ mod tests {
         fn page(&self, kind: NavPage, _: usize, _: usize) -> Result<Home, PageError> {
             if kind == NavPage::Shows { Ok(Home { generation: 8, rows: Vec::new(), billboard: None }) } else { Err(PageError::Unsupported) }
         }
+        fn postplay(&self, id: &str) -> Option<crate::catalog::PostPlay> {
+            (id == "81697779").then(|| crate::catalog::PostPlay { next_id: "81697780".into(), next_start_ms: 5922, end_ms: Some(3_653_900) })
+        }
+    }
+
+    /// DEF-NEXT-START-POS: `postplay` of a wrapped source is the inner value, with no wait
+    /// (the default `None` of the trait would start the next episode at 0).
+    #[test]
+    fn postplay_passes_through() {
+        let src: Arc<dyn Source> = Arc::new(Fixed);
+        let d = Delay { start: 0.0, dur: 60.0, wait: Duration::from_millis(500), target: ServiceId::Netflix };
+        let w = wrap(ServiceId::Netflix, src, Some(&d), Instant::now());
+        let at = Instant::now();
+        let p = w.postplay("81697779").expect("inner postplay");
+        assert_eq!((p.next_id.as_str(), p.next_start_ms, p.end_ms), ("81697780", 5922, Some(3_653_900)));
+        assert_eq!(w.postplay("1"), None);
+        assert!(at.elapsed() < Duration::from_millis(500));
     }
 
     /// UX-NAV-DSN: `pages` passes through with no wait; `page` waits as the home.

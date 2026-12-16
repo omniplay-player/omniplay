@@ -201,6 +201,19 @@ pub struct Episode {
     pub synopsis: Option<String>,
 }
 
+/// The 3 values of Falcor `videos.<id>.postplay` that omniplay keeps (DEF-NEXT-START-POS,
+/// REQ-UX-036, `docs/catalog/api.md` 2.9). The other fields of the answer are not kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PostPlay {
+    /// The episode the service plays next: `items[0].actions[0].videoId`, else `items[0].videoId`.
+    pub next_id: String,
+    /// Where the next episode starts (`items[0].actions[0].seamlessStartMillis`), ms.
+    pub next_start_ms: u64,
+    /// The seamless end of the episode that plays (`currentEpisodeSeamlessData.seamlessEndMillis`),
+    /// ms. Kept for a later task (countdown position, triage 6.2); not used yet.
+    pub end_ms: Option<u64>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Page<T> {
     pub items: Vec<T>,
@@ -730,6 +743,26 @@ impl Catalog {
         Ok(page)
     }
 
+    /// The postplay data of `id` (the episode that plays): Falcor `["videos",<id>,"postplay"]`.
+    /// None when there is none, its format is not known, or the request fails; one log line
+    /// `postplay: none (<reason>)` then. The reason has no response body.
+    pub fn postplay(&self, id: u64) -> Option<PostPlay> {
+        let r = self
+            .path_request("postplay", &[json!(["videos", id, "postplay"])])
+            .map_err(|e| format!("request failed: {e}"))
+            .and_then(|g| parse_postplay(&g, id).map_err(str::to_string));
+        match r {
+            Ok(p) => {
+                (self.log)(&format!("[catalog] postplay id={id}: next={} seamless_ms={}", p.next_id, p.next_start_ms));
+                Some(p)
+            }
+            Err(why) => {
+                (self.log)(&format!("[catalog] postplay: none ({why})"));
+                None
+            }
+        }
+    }
+
     /// Up to 47 results in one page (`next` is None); an empty page means no result.
     /// Ids come from the GraphQL search (docs/catalog/api.md 2.5), titles and posters from the
     /// Falcor `videos` paths, in GraphQL order. A GraphQL failure is an error, never an empty page.
@@ -940,6 +973,24 @@ impl Catalog {
             SiteError::Other(_) => CatalogError::Api("site refresh failed".into()),
         })
     }
+}
+
+/// `videos.<id>.postplay` of a `jsonGraph` (see `PostPlay`). The atom value is a list whose
+/// first entry is the data (docs/qa/DEF-NEXT-START-POS.md: `postplay.value[0]`); a bare object
+/// is read the same way. Err: the reason, for the log.
+fn parse_postplay(g: &Value, id: u64) -> Result<PostPlay, &'static str> {
+    let node = get_path(g, &["videos", &id.to_string(), "postplay"]).ok_or("no postplay")?;
+    let pp = match node {
+        Value::Array(a) => a.first().ok_or("empty postplay")?,
+        v => v,
+    };
+    let item = pp.get("items").and_then(|i| i.get(0)).ok_or("no items[0]")?;
+    let action = item.get("actions").and_then(|a| a.get(0)).ok_or("no items[0].actions[0]")?;
+    let next_id = num(action.get("videoId")).or_else(|| num(item.get("videoId"))).ok_or("no next videoId")?;
+    let ms = |v: Option<&Value>| v.and_then(|v| v.as_u64().or_else(|| v.as_f64().filter(|f| *f >= 0.0).map(|f| f as u64)));
+    let next_start_ms = ms(action.get("seamlessStartMillis")).ok_or("no seamlessStartMillis")?;
+    let end_ms = ms(pp.get("currentEpisodeSeamlessData").and_then(|c| c.get("seamlessEndMillis")));
+    Ok(PostPlay { next_id: next_id.to_string(), next_start_ms, end_ms })
 }
 
 /// Rule 4 of docs/catalog/api.md 6.2: the row of `home` with the same context and name as `old`,
@@ -1510,6 +1561,9 @@ impl service::Source for Catalog {
     fn switch_profile(&self, id: &str, pin: Option<Secret>) -> Result<(), ProfileError> {
         Catalog::switch_profile(self, id, pin)
     }
+    fn postplay(&self, id: &str) -> Option<PostPlay> {
+        Catalog::postplay(self, service::netflix_id(id)?)
+    }
 }
 
 #[cfg(test)]
@@ -1989,6 +2043,73 @@ mod tests {
         // Unknown id: no data.
         let t2 = fake(|_| ok(json!({"videos": {}})));
         assert_eq!(t2.cat.details(1), Err(CatalogError::Api("no data for video 1".into())));
+    }
+
+    /// DEF-NEXT-START-POS (REQ-UX-036): one request `["videos",<id>,"postplay"]`; only the next
+    /// id, its seamless start and the seamless end of this episode are kept.
+    #[test]
+    fn postplay_parse() {
+        const FIXTURE: &str = include_str!("../tests/fixtures/postplay/episode.json");
+        let t = fake(|p| {
+            assert_eq!(p, [json!(["videos", 81697779, "postplay"])]);
+            Ok((200, FIXTURE.to_string()))
+        });
+        assert_eq!(t.cat.postplay(81697779), Some(PostPlay { next_id: "81697780".into(), next_start_ms: 5922, end_ms: Some(3_653_900) }));
+        assert_eq!(t.posts(), 1);
+        assert_eq!(service::Source::postplay(&t.cat, "81697779").map(|p| p.next_start_ms), Some(5922));
+        assert!(t.logs.lock().unwrap().iter().any(|l| l == "[catalog] postplay id=81697779: next=81697780 seamless_ms=5922"));
+    }
+
+    /// REQ-UX-036: a bare object (no list) reads the same; `items[0].videoId` when the action has
+    /// none; a missing seamless end is None.
+    #[test]
+    fn postplay_shapes() {
+        let g = |pp: Value| json!({"videos": {"5": {"postplay": atom(pp)}}});
+        let one = json!({"items": [{"videoId": "6", "actions": [{"seamlessStartMillis": 5922}]}]});
+        assert_eq!(parse_postplay(&g(one.clone()), 5), Ok(PostPlay { next_id: "6".into(), next_start_ms: 5922, end_ms: None }));
+        assert_eq!(parse_postplay(&g(json!([one])), 5).map(|p| p.next_id), Ok("6".into()));
+        let both = json!([{"items": [{"videoId": 6, "actions": [{"videoId": 7, "seamlessStartMillis": 0.0}]}]}]);
+        assert_eq!(parse_postplay(&g(both), 5), Ok(PostPlay { next_id: "7".into(), next_start_ms: 0, end_ms: None }));
+    }
+
+    /// REQ-UX-036 (2): a missing field, another format or a failed request is None with one log
+    /// line `postplay: none (<reason>)`, never a panic.
+    #[test]
+    fn postplay_missing_fields() {
+        let g = |pp: Value| json!({"videos": {"5": {"postplay": atom(pp)}}});
+        let act = json!({"videoId": 6, "seamlessStartMillis": 5922});
+        for (graph, why) in [
+            (json!({"videos": {}}), "no postplay"),
+            (json!({"videos": {"5": {"postplay": {"$type": "sentinel"}}}}), "no postplay"),
+            (g(json!([])), "empty postplay"),
+            (g(json!([{}])), "no items[0]"),
+            (g(json!({"items": []})), "no items[0]"),
+            (g(json!({"items": [{"videoId": 6}]})), "no items[0].actions[0]"),
+            (g(json!({"items": [{"actions": [{"seamlessStartMillis": 5922}]}]})), "no next videoId"),
+            (g(json!({"items": [{"actions": [{"videoId": 6}]}]})), "no seamlessStartMillis"),
+            (g(json!({"items": [{"actions": [{"videoId": 6, "seamlessStartMillis": -1}]}]})), "no seamlessStartMillis"),
+            (g(json!({"items": [{"actions": [{"videoId": 6, "seamlessStartMillis": "x"}]}]})), "no seamlessStartMillis"),
+            (g(json!({"items": "x", "currentEpisodeSeamlessData": 1})), "no items[0]"),
+            (g(json!(7)), "no items[0]"),
+        ] {
+            assert_eq!(parse_postplay(&graph, 5), Err(why), "{graph}");
+        }
+        assert!(parse_postplay(&g(json!({"items": [{"actions": [act]}], "currentEpisodeSeamlessData": "x"})), 5).is_ok());
+        let t = fake(|_| ok(json!({"videos": {}})));
+        assert_eq!(t.cat.postplay(5), None);
+        let t2 = fake(|_| Err("refused".into()));
+        assert_eq!(t2.cat.postplay(5), None);
+        let t3 = fake(|_| Ok((500, String::new())));
+        assert_eq!(t3.cat.postplay(5), None);
+        let logs: Vec<String> = [&t, &t2, &t3].iter().flat_map(|t| t.logs.lock().unwrap().clone()).filter(|l| l.contains("postplay: none")).collect();
+        assert_eq!(
+            logs,
+            [
+                "[catalog] postplay: none (no postplay)",
+                "[catalog] postplay: none (request failed: catalog: network error (3 retries failed))",
+                "[catalog] postplay: none (request failed: catalog: API error: postplay: HTTP 500)",
+            ]
+        );
     }
 
     /// UX-DETAILS (REQ-UX-011): the details request also asks for the show's `current` episode

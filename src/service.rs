@@ -285,6 +285,12 @@ pub trait Source: Send + Sync {
     fn page(&self, _kind: NavPage, _rows: usize, _per_row: usize) -> Result<Home, PageError> {
         Err(PageError::Unsupported)
     }
+    /// The postplay data of episode `id` while it plays (DEF-NEXT-START-POS, REQ-UX-036): where
+    /// the next episode starts. Default: None (the service has no such data). A wrapper of
+    /// another `Source` must pass this on, or the next episode silently starts at 0.
+    fn postplay(&self, _id: &str) -> Option<crate::catalog::PostPlay> {
+        None
+    }
 }
 
 #[cfg(test)]

@@ -1,0 +1,54 @@
+{
+  "jsonGraph": {
+    "videos": {
+      "81697779": {
+        "postplay": {
+          "$type": "atom",
+          "value": [
+            {
+              "type": "nextEpisodeSeamless",
+              "autoplay": true,
+              "autoplaySeconds": 5,
+              "itemCount": 1,
+              "itemsInitialIndex": 0,
+              "actionsInitialIndex": 0,
+              "requestId": "fake-request",
+              "currentEpisodeSeamlessData": {
+                "seamlessStart": 10,
+                "seamlessStartMillis": 10010,
+                "seamlessEnd": 3653,
+                "seamlessEndMillis": 3653900,
+                "seamlessCountdownSeconds": 5
+              },
+              "items": [
+                {
+                  "type": "episode",
+                  "videoId": 81697780,
+                  "title": "Fake episode 6",
+                  "runtime": 3980,
+                  "actions": [
+                    {
+                      "type": "play",
+                      "name": "play",
+                      "videoId": 81697780,
+                      "trackId": 1,
+                      "episode": 6,
+                      "season": 1,
+                      "autoPlay": true,
+                      "bookmarkPosition": -1,
+                      "ignoreBookmark": false,
+                      "seamlessStart": 5,
+                      "seamlessStartMillis": 5922,
+                      "seamlessEnd": 3698,
+                      "seamlessEndMillis": 3698778
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      }
+    }
+  }
+}

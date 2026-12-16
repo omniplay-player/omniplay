@@ -1941,3 +1941,18 @@ coordinator 轉達使用者的新需求：omniplay 的 icon 與 banner 設計稿
 4. 記住選擇：存在 `~/.config/omniplay/settings.json`（新檔，寫法照 `svcconfig` 的暫存檔、0600、`rename`），下次播放沿用。優先順序：命令列參數 > 環境變數 > 畫面上記住的選擇 > 預設（開）。
 5. 鍵盤可以操作，按鍵寫進 `docs/usage.md`。介面只用文字與中性色。
 6. 本項併進 TD-SUB-TWTERMS（還沒有派工），Scope 加 `src/player_menu.rs` 與設定的讀寫。sa 補 REQ-PLAY-059。
+
+### lead 決定 103：待使用者回答的事，agent 先自己決定（使用者問，2026-12-16）
+
+使用者問 lead、qa、pm、sa 能不能自己決定待回答的 6 件事。只有要使用者的帳號操作、使用者的桌面、使用者自己的 session 才問使用者。其他依下表處理。
+
+| 項目 | 處理 |
+|---|---|
+| 試看何時結束 | 使用者的租約過期就收回，不等使用者回答。使用者的程序不停止。使用者再播放時用第 2 路，每個服務上限 2（決定 98） |
+| Disney+ 的設定檔切換、Netflix 的設定檔切換 | 不切換。qa 記「未驗證」：REQ-PRF-020 後半、REQ-PRF-013、TD-NF-PRF-STALE |
+| 兒童設定檔 | 不選。qa 只記選單上有沒有兒童標示，其他記「未驗證」 |
+| D1-LOGIN-BROWSER 的真實登入 | 暫緩。pm 保留為 Pending，使用者主動提出時再做 |
+| Disney+ 測試瀏覽器開在使用者桌面 | 問使用者。沒有同意前，不開在桌面。要用網頁版比對的項目先跳過，記「未驗證」 |
+| 恢復 coordinator session | 問使用者 |
+
+2026-12-16 22:31，USER-DSN 租約已過期（20:44）。使用者的 `omniplay-dev browse`（PID 22373）還開著，lead 不停止它。lead 收回 USER-DSN，把 Netflix 主租約發給 qa 做 UX-OBS-1。

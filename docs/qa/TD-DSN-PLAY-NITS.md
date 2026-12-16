@@ -33,7 +33,7 @@
 
 - **版本：** v0.4.0-rc.1（`526e24b`）
 - **執行檔：** `~/.local/bin/omniplay-rc`（`/home/foxdie/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
-- **判定：** PASS（不用帳號的範圍），帳號實測待 qa
+- **判定：** PASS（不用帳號的範圍）。帳號實測的判定見本節末的「帳號實測」
 - **日期：** 2026-12-17 00:45～00:47
 - **執行環境：** 每次用新的暫時 `HOME` 與 `XDG_*`，設 `OMNIPLAY_NO_AUDIO=1`。開視窗的指令加主 tree 的 `tools/headless.sh`。fixture 取自 `526e24b`，和 qa 相同拿掉 `profiles.json`。Disney+ 分區播 Axinom cbcs。load 16.77～24.39。沒有送 Disney+ 或 Netflix 的請求。
 
@@ -54,4 +54,14 @@
 
 ### 帳號實測
 
-**[待 qa 帳號實測]**
+- **租約：** 第 2 段 `RC-v0.4.0-seg2`。Netflix 主租約到 01:49:06 歸還。Disney+ 主租約 01:27:12～02:31:03。
+- **執行檔：** `omniplay-rc`（sha256 開頭 `7948add908d8798e`），經主 tree 的 `tools/headless.sh`。
+- **其他程序：** 使用者的 `omniplay-dev browse`（PID 22373）全程執行中。照決定 107 第 6 項，不算佔用，沒有停止它。
+- **記錄：** log 寫檔前過濾。片名、設定檔名稱、帳號資料只留在 qa 的 scratchpad。截圖寫完報告後刪除。
+- **判定：** PASS（播放的部分）。進度回報本身回 HTTP 400，記在 DEF-DSN-PROGRESS（FAIL）。
+
+| 項目 | 判定 | 證據 |
+|---|---|---|
+| 真實的進度事件 | — | 每個事件都回 `HTTP 400, error code invalid-payload`。見 `docs/qa/DEF-DSN-PROGRESS.md` 的帳號實測 |
+| 事件的順序 | PASS | DSN-SYNC-1 第 2 次：`playbackStarted` 1、`playbackHeartbeat` 4（log 減量後）、`playbackEnded` 1。第 3 次：1、2、1 |
+| 失敗時播放不停止 | PASS | 5 次 Disney+ 播放都到按鍵結束，`license released`，「已停止播放」0 行 |

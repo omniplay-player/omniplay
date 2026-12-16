@@ -106,3 +106,22 @@ n=53 mean=-0.4ms max|err|=2.8ms at t=232.3s first5_mean=-0.4ms last5_mean=-0.4ms
 - `avg_fps=9.04`：298 秒顯示 2700 格，`dropped=0`。triage 用公開內容驗證時是 60 秒 1487 格（約 24.8 fps）。這次和使用者的播放重疊，qa 不確定 fps 低是否因為 2 路同時播放。第 2 次以後在只有 1 路播放時再看。
 - 同步：53 個檢查點都在 ±3 ms 內，沒有隨時間變大。
 - 進度回報照舊回 HTTP 400（DEF-DSN-PROGRESS，還沒修）：`progress: HTTP 400` 11 次，開始、heartbeat、結束事件都沒有送出。播放沒有停止。log 的訊息寫「已停止播放」，和實際不符（DEF-DSN-PROGRESS 的範圍）。
+
+## v0.4.0-rc.1：第 2、3 次
+
+- **執行檔：** `omniplay-rc`（sha256 開頭 `7948add908d8798e`）。經 `tools/nflease.py run --service disney` 與主 tree 的 `tools/headless.sh`。
+- **租約：** 第 2 段的 Disney+ 主租約（`RC-v0.4.0-seg2`）。使用者的 `omniplay-dev browse`（PID 22373）執行中，沒有播放。
+
+| 項目 | 第 2 次（01:59:17～02:04:23） | 第 3 次（02:09:30～02:10:41） |
+|---|---|---|
+| 操作 | 播 304 秒。30～56 秒開字幕清單 2 次（DEF-SUB-MENU-SCROLL）。124 秒切音軌到韓語 | 第 8 秒跳到 2495 秒，播到第 68 秒 |
+| frames | `shown=7254 dropped=0`，303.07 秒，`avg_fps=23.93` | `shown=1574 dropped=1`，66.78 秒，`avg_fps=23.56` |
+| 同步 | n=7230，p95 1.4 ms，checkpoint 60 個，最大 2.8 ms | n=1526，p95 2.6 ms，checkpoint 13 個，最大 2.1 ms |
+| 切音軌或跳轉 | `audio switch done … resume_ms=1001 sync_p95_2s=1.7ms` | `seek done … frame_ms=551 resume_ms=588` |
+| `cdm` | `nonmono=0 decode_errors=0` | `nonmono=0 decode_errors=0` |
+| license | `license released` 1 次 | `license released` 1 次 |
+| 進度回報 | 全部 HTTP 400（Started 1、Heartbeat 4、Ended 1） | 全部 HTTP 400（1、2、1） |
+| 「已停止播放」 | 0 行 | 0 行 |
+
+- 第 1 次的 `avg_fps=9.04` 和使用者的播放重疊。這次只有 1 路播放，`avg_fps` 約 23.9。
+- PipeWire 的 `node.latency` 都是 `512/48000`。音訊有 underrun 或 overrun 的訊息：第 2 次 2 行，第 3 次 0 行。

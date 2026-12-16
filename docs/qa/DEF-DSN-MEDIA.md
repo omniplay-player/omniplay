@@ -79,3 +79,10 @@
 
 - 記錄：qa-2 scratchpad 的 `B1/browse2/two.log`、`ep.log`、`B1/docs.txt`。
 - 腳本：`B1/browse2.sh`。
+
+### 帳號實測（qa，第 2 段）
+
+- **租約與執行檔：** 第 2 段 `RC-v0.4.0-seg2`。`omniplay-rc`（sha256 開頭 `7948add908d8798e`），經主 tree 的 `tools/headless.sh`。使用者的 `omniplay-dev browse`（PID 22373）執行中，照決定 107 第 6 項不算佔用。
+- **判定：** PASS（log 的間接證據）
+- Disney+ 播放 5 次（b、d、e、DSN-SYNC-1 第 2、3 次）都取得播放網址與 license（`[disney] license 674 bytes`），都有 `license released`。
+- `mediaPayload` 的錯誤行：0 行。log 不寫 `mediaPayload` 的內容，所以只有間接證據。

@@ -199,3 +199,12 @@ sa 把判定值改成 `resume_ms - (v_ttfb - v_req)`（c331d3c）。暫停中跳
 - 結果：`frame_ms=254 resume_ms=260 sync_p95_2s=1.1ms`，`first_pts=600.016`。`resume_ms` 本身就 ≤ 1000 ms。
 - `seek lowres=off reason=notrack`：這部片沒有低解析度的軌，不走 `lowres`。
 - 判定：PASS（功能檢查）。
+
+### Netflix 跳轉檢查（qa，第 2 段）
+
+- **租約與執行檔：** 第 2 段 `RC-v0.4.0-seg2`。`omniplay-rc`（sha256 開頭 `7948add908d8798e`），經主 tree 的 `tools/headless.sh`。使用者的 `omniplay-dev browse`（PID 22373）執行中，照決定 107 第 6 項不算佔用。
+- e，片子 81343882，`browse` 播放 60 秒。
+- 書籤跳轉：`frame_ms=1346 resume_ms=1353 sync_p95_2s=3.1ms`。
+- 點進度列跳轉：`seek frame shown … latency=184ms`。
+- 2 次都是 `seek lowres=off reason=notrack`。
+- 判定：PASS（功能檢查）。書籤跳轉的 `resume_ms` 超過 1000 ms，是開始播放時的跳轉，記錄供參考。

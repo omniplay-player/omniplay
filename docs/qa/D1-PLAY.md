@@ -58,7 +58,7 @@ privacy mode（條件 4）：
 
 - **版本：** v0.4.0-rc.1（`526e24b`）
 - **執行檔：** `~/.local/bin/omniplay-rc`（`/home/foxdie/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
-- **判定：** PASS（不用帳號的範圍），帳號實測待 qa
+- **判定：** PASS（不用帳號的範圍）。帳號實測的判定見本節末的「帳號實測」
 - **日期：** 2026-12-17 00:33～00:37
 - **執行環境：** 每次用新的暫時 `HOME` 與 `XDG_*`，設 `OMNIPLAY_NO_AUDIO=1`。開視窗的指令加主 tree 的 `tools/headless.sh`。只用公開測試內容（Sintel、Angel One、Axinom）。load 29.87～37.65。沒有對 Disney+ 送請求。
 
@@ -93,4 +93,19 @@ privacy mode（條件 4）：
 
 ### 帳號實測
 
-**[待 qa 帳號實測]**
+- **租約：** 第 2 段 `RC-v0.4.0-seg2`。Netflix 主租約到 01:49:06 歸還。Disney+ 主租約 01:27:12～02:31:03。
+- **執行檔：** `omniplay-rc`（sha256 開頭 `7948add908d8798e`），經主 tree 的 `tools/headless.sh`。
+- **其他程序：** 使用者的 `omniplay-dev browse`（PID 22373）全程執行中。照決定 107 第 6 項，不算佔用，沒有停止它。
+- **記錄：** log 寫檔前過濾。片名、設定檔名稱、帳號資料只留在 qa 的 scratchpad。截圖寫完報告後刪除。
+- **判定：** PASS。進度回報回 HTTP 400，記在 DEF-DSN-PROGRESS。
+
+| 播放 | 來源 | map 數 | discontinuity | 結果 |
+|---|---|---|---|---|
+| b（01:34） | 首頁（同時做 M5） | 2 | 1 | `start` 後播放，`license released` |
+| d（01:54） | 搜尋結果 | 4 | 3 | `start_ms=2195`，`license released` |
+| e（01:45） | Netflix 後立刻播 | 1 | 0 | `start_ms=1726`，`license released`，`release_ms=5` |
+| DSN-SYNC-1 第 2 次 | `play`（deeplink） | 5 | 4 | 303.07 秒，`shown=7254 dropped=0 avg_fps=23.93`，`cdm: nonmono=0 decode_errors=0` |
+| DSN-SYNC-1 第 3 次 | `play`（deeplink） | 5 | 4 | 66.78 秒，`shown=1574 dropped=1 avg_fps=23.56` |
+
+- 每次都有 1 行 `[disney] license 674 bytes`。播放網址、license、release 的錯誤行：0 行。
+- 真實的錯誤碼：這次沒有遇到播放錯誤，所以沒有驗證錯誤碼的顯示。

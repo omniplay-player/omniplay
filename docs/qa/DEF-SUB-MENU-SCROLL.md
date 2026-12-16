@@ -65,3 +65,16 @@
 ### 原始資料
 
 - qa-2 scratchpad 的 `D2/misc.sh`、`D2/misc.txt`、`D2/sms/`。
+
+### 帳號實測（qa，Disney+ 多字幕片）
+
+- **租約與執行檔：** 第 2 段 `RC-v0.4.0-seg2`。`omniplay-rc`（sha256 開頭 `7948add908d8798e`），經主 tree 的 `tools/headless.sh`。使用者的 `omniplay-dev browse`（PID 22373）執行中，照決定 107 第 6 項不算佔用。
+- DSN-SYNC-1 第 2 次（2026-12-17 01:59:17～02:04:23），Disney+ 多字幕片。按鍵腳本開字幕清單。
+- **判定：** PASS（選單操作）。截圖未取得。
+
+| 項目 | 判定 | 證據 |
+|---|---|---|
+| 字幕清單 | PASS | `subtitle menu: 關閉` 加 19 個字幕 |
+| 捲到最下面選擇 | PASS | `a` 開清單，向下 25 次，`Enter`：`subtitles=tr via=menu-key`（最後 1 個） |
+| 捲回最上面選「關閉」 | PASS | `a` 開清單，向上 25 次，`Enter`：`subtitles=關閉 via=menu-key` |
+| 截圖 1 張 | 未取得 | 播放服務的內容時，`shot=` 拒絕截圖（程式的規則） |

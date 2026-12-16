@@ -32,7 +32,7 @@
 
 - **版本：** v0.4.0-rc.1（`526e24b`）
 - **執行檔：** `~/.local/bin/omniplay-rc`（`/home/foxdie/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
-- **判定：** PASS（不用帳號的範圍），帳號實測待 qa
+- **判定：** PASS（不用帳號的範圍）。帳號實測的判定見本節末的「帳號實測」
 - **日期：** 2026-12-17 00:42～00:43
 - **執行環境：** 每次用新的暫時 `HOME` 與 `XDG_*`，設 `OMNIPLAY_NO_AUDIO=1`。開視窗的指令加主 tree 的 `tools/headless.sh`，外面加 `timeout -s TERM`。fixture 取自 `526e24b`（和 `4ec81d7` 相同）。load 19.79～19.88。沒有送 Netflix 或 Disney+ 的請求。
 
@@ -52,4 +52,16 @@
 
 ### 帳號實測
 
-**[待 qa 帳號實測]**
+- **租約：** 第 2 段 `RC-v0.4.0-seg2`。Netflix 主租約到 01:49:06 歸還。Disney+ 主租約 01:27:12～02:31:03。
+- **執行檔：** `omniplay-rc`（sha256 開頭 `7948add908d8798e`），經主 tree 的 `tools/headless.sh`。
+- **其他程序：** 使用者的 `omniplay-dev browse`（PID 22373）全程執行中。照決定 107 第 6 項，不算佔用，沒有停止它。
+- **記錄：** log 寫檔前過濾。片名、設定檔名稱、帳號資料只留在 qa 的 scratchpad。截圖寫完報告後刪除。
+- **判定：** PASS（omniplay 的部分）。網頁版的結構記錄如下，判讀交 triage。
+
+| 項目 | 判定 | 證據 |
+|---|---|---|
+| omniplay 的詳細頁 | PASS | e 開目標片（`entity-ff110180…`）：`page=details open … kind=show`，`ready ms=306` |
+| 播放 | PASS | 從詳細頁播放：`start_ms=1726`，`license released`，回到詳細頁 `season=0 episode=0` |
+| 網頁版的目錄回應結構 | 記錄 | 目標的詳細頁回應：`containers` 的型別 0 個，`visuals.metastringParts` 有 `genres`、`audioVisual`、`ratingInfo`、`releaseYearRange`（物件）與 `seasonsAvailable`（字串），`runtime` 沒有。頂層欄位：`type`、`id`、`deeplinkId`、`style`、`visuals`、`actions`、`containers`、`restrictionCode`、`infoBlock`、`refresh` |
+
+- 「卡片是電影，詳細資料是影集」的網頁版比較：首頁與搜尋都沒有找到同一部的卡片。**[不確定]**

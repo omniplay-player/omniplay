@@ -223,9 +223,9 @@ fn button(ui: &mut egui::Ui, r: Rect, text: &str) -> bool {
     ui.put(r, egui::Button::new(egui::RichText::new(text).size(17.0))).clicked()
 }
 
-/// The remove button of a home section, `x` from the left at line top `y`. True when clicked.
-pub fn remove_button(ui: &mut egui::Ui, x: f32, y: f32, h: f32) -> bool {
-    ui.put(Rect::from_min_size(Pos2::new(x, y), Vec2::new(170.0, h)), egui::Button::new(REMOVE_LABEL)).clicked()
+/// The remove button of a home section, `x` from the left at line top `y`.
+pub fn remove_button(ui: &mut egui::Ui, x: f32, y: f32, h: f32) -> egui::Response {
+    ui.put(Rect::from_min_size(Pos2::new(x, y), Vec2::new(170.0, h)), egui::Button::new(REMOVE_LABEL))
 }
 
 /// The add button of the top bar. True when clicked.

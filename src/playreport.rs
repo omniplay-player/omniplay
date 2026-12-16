@@ -96,6 +96,60 @@ pub fn start_position_s(bookmark_s: Option<u32>, credits_offset_s: Option<u32>, 
     if watched { 0 } else { bookmark }
 }
 
+/// Where a play of an episode starts, and why (DEF-NEXT-START-POS, REQ-UX-036).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartSource {
+    Bookmark,
+    Seamless,
+    Zero,
+}
+
+impl StartSource {
+    pub fn name(self) -> &'static str {
+        match self {
+            StartSource::Bookmark => "bookmark",
+            StartSource::Seamless => "seamless",
+            StartSource::Zero => "zero",
+        }
+    }
+}
+
+/// The start of an episode play (`next_start`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Start {
+    pub s: u32,
+    pub source: StartSource,
+    /// The seamless start the service gave for this episode (ms), when it named this episode.
+    pub seamless_ms: Option<u64>,
+}
+
+impl Start {
+    /// The log line of a next-episode play: `play next start=<s> source=<..> seamless_ms=<ms or ->`.
+    /// `seamless_ms` is a position in the content, not account data.
+    pub fn line(&self) -> String {
+        let ms = self.seamless_ms.map_or_else(|| "-".to_string(), |m| m.to_string());
+        format!("play next start={} source={} seamless_ms={ms}", self.s, self.source.name())
+    }
+}
+
+/// Start position of episode `id` (REQ-UX-036), in this order:
+/// 1. A bookmark > 0 that is not `watched` (`start_position_s` gives 0 for it): the bookmark.
+/// 2. A next-episode play (`next`; not a pick of the user on the page) and `seamless`
+///    (`(next id, seamlessStartMillis)` of the episode before, `catalog::PostPlay`) names `id`
+///    with a start > 0: that start, rounded up to whole seconds (5922 ms: 6 s), so no frame
+///    before the seamless point plays.
+/// 3. Else 0.
+pub fn next_start(bookmark_s: Option<u32>, watched: bool, seamless: Option<(&str, u64)>, id: &str, next: bool) -> Start {
+    let seamless_ms = seamless.filter(|(n, _)| *n == id).map(|(_, ms)| ms);
+    if let Some(b) = bookmark_s.filter(|&b| b > 0 && !watched) {
+        return Start { s: b, source: StartSource::Bookmark, seamless_ms };
+    }
+    match seamless_ms.filter(|&ms| next && ms > 0) {
+        Some(ms) => Start { s: u32::try_from(ms.div_ceil(1000)).unwrap_or(u32::MAX), source: StartSource::Seamless, seamless_ms },
+        None => Start { s: 0, source: StartSource::Zero, seamless_ms },
+    }
+}
+
 /// `start_s` in ms, clamped to [0, duration - 0.5 s] as `View::seek` does. The duration is
 /// unknown: not clamped.
 pub fn clamp_start_ms(start_s: u32, duration_s: Option<f64>) -> u64 {
@@ -342,6 +396,35 @@ mod tests {
 
     fn snap(pos: f64) -> Snapshot {
         Snapshot { position_s: Some(pos), ..Snapshot::default() }
+    }
+
+    /// REQ-UX-036 (1): the 4 cases of the next-episode start.
+    #[test]
+    fn next_start_rule() {
+        let pp = Some(("81697780", 5922));
+        let ep = "81697780";
+        // A valid bookmark: the bookmark, also with a seamless start.
+        let s = next_start(Some(300), false, pp, ep, true);
+        assert_eq!((s.s, s.source), (300, StartSource::Bookmark));
+        // No bookmark (none, -1 read as None, 0) or watched; the id matches; 5922 ms: 6 s.
+        for (b, watched) in [(None, false), (Some(0), false), (Some(3650), true)] {
+            let s = next_start(b, watched, pp, ep, true);
+            assert_eq!(s, Start { s: 6, source: StartSource::Seamless, seamless_ms: Some(5922) }, "{b:?} {watched}");
+        }
+        assert_eq!(next_start(None, false, pp, ep, true).line(), "play next start=6 source=seamless seamless_ms=5922");
+        // Rounded up, never down: 1 ms is 1 s, 5000 ms is 5 s.
+        assert_eq!(next_start(None, false, Some((ep, 1)), ep, true).s, 1);
+        assert_eq!(next_start(None, false, Some((ep, 5000)), ep, true).s, 5);
+        // Another next id, a start of 0, no postplay: 0.
+        let s = next_start(None, false, Some(("81697781", 5922)), ep, true);
+        assert_eq!(s, Start { s: 0, source: StartSource::Zero, seamless_ms: None });
+        assert_eq!(s.line(), "play next start=0 source=zero seamless_ms=-");
+        let s = next_start(None, false, Some((ep, 0)), ep, true);
+        assert_eq!((s.s, s.source, s.seamless_ms), (0, StartSource::Zero, Some(0)));
+        assert_eq!(next_start(None, false, None, ep, true), Start { s: 0, source: StartSource::Zero, seamless_ms: None });
+        // A pick of the user on the page: no seamless start.
+        assert_eq!(next_start(None, false, pp, ep, false).s, 0);
+        assert_eq!(next_start(Some(300), false, pp, ep, false).s, 300);
     }
 
     #[test]

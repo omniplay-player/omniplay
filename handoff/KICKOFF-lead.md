@@ -2033,3 +2033,27 @@ lead 寫 `wt/lead-build/ux-obs-2.md`。R-UXNAV 觀察的租約歸還後，再發
 5. **看過的預告（sa 第 3 點）：** 這次沒有找到。UX-NAV-MY 只做清單。UX-OBS-2 用 1920 px 寬再找 1 次。還是找不到時，pm 從 REQ-UX-062 拿掉。
 6. **卡片的片名（sa 第 4 點）：** 網頁版的卡片圖已有片名字樣，卡片下方沒有文字。omniplay 照網頁版：卡片有圖時，不顯示下方的片名文字。沒有圖時，顯示片名文字（REQ-UX-063 的備用）。放在 UX-CARD。
 7. **通知鈴（sa 第 5 點）：** 照觀察寫。未讀只顯示 1 個點，不顯示數字。滑鼠停留或點選都開清單。資料來源還不確定（首頁內嵌快取的 `notifications(...)` 沒有解析）。UX-NOTIFY 等 UX-OBS-2 的第 5 項（n2）有結果再決定可不可行。
+
+### lead 決定 107：會卡住的流程與改法（使用者要求，2026-12-17）
+
+使用者要求檢查流程中會卡住的地方，並改善。lead 找到 6 個，處理如下。
+
+| # | 卡住的地方 | 這次的例子 | 改法 |
+|---|---|---|---|
+| 1 | 新模組都在 `src/lib.rs` 的同一處加 `pub mod`，平行的分支互相衝突 | #191、#194 和 #187 衝突 | lead 派工前先在 main 建空檔與 `pub mod` 行（AGENTS.md 已有這條，lead 沒有照做）。之後派工一律照做 |
+| 2 | 只有清單行或 `Cargo.lock` 的衝突，也要等 swe 名額 | #191、#194 等名額 | platform 可以自己解「機械式衝突」，見下方規則 |
+| 3 | 下一版的 PR 堆在佇列，等切線時和 main 的差距變大 | 0.5.0 有 11 個 PR 等切線 | 切線條件只看「目標任務已合併」。條件式或要使用者帳號的任務不放進目標任務，改用 hotfix 或下一版（照決定 103 的例外） |
+| 4 | 疊在一起的分支（UX-HOME → UX-DETAILS → UX-NAV-BAR）照順序合併時，下層的 PR 和 main 衝突 | #220、#226 衝突，#257 沒有 | 合併最上層 PASS 的 PR。下層的 commit 已在其中，下層的 PR 隨它合併後關閉，不另外解衝突 |
+| 5 | `/tmp`（32G tmpfs）被 build 產物塞滿，build 與 Bash 輸出失敗 | rc.1 第 1 次 build 失敗、swe-141 停住 | platform 合併後刪除該 swe 的 scratchpad 中的 `target/`（絕對路徑）。lead 關 swe tab 時檢查 `df -h /tmp`，用量超過 80% 時清理已關閉的 swe 的 `target/` |
+| 6 | qa 的停止條件「有其他 omniplay 程序就停」被使用者自己長時間開著的程序擋住 | 使用者的 `omniplay-dev browse` 開了數小時 | 使用者的程序（不是 qa 或 swe 開的、pane 不是 qa）不算。qa 記下 PID 並繼續，不停止它。只有在播放中（log 有 `license ok`）才算佔用名額 |
+
+**機械式衝突的規則（第 2 項）：**
+
+- 範圍只有 3 種：
+  - `src/lib.rs` 與 `commands/mod.rs` 的清單行：2 邊都保留，照字母序。
+  - `Cargo.lock`：用 `cargo update -w` 重新產生，不升級其他套件。
+  - `docs/usage.md` 中 2 邊各自新增的段落：2 邊都保留，不改內容。
+- platform 在 `../wt/platform-merge` 把 main 合併進功能分支，解完衝突、build、`cargo test`、clippy、regress 都通過後，在功能分支 commit 合併，再照常合併到 main。
+- 合併 commit 的訊息寫 `<TaskID>: merge main (mechanical conflict: <檔案>)`。測試報告列出解了哪些行。
+- 其他衝突（程式內容、同一段文字）照舊退回 swe。
+- AGENTS.md 的 platform 角色「不改功能程式碼」不變：清單行、lock 檔與段落並存不算功能程式碼。coordinator 更新 AGENTS.md 的說明。

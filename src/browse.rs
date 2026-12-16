@@ -261,15 +261,20 @@ impl FakeSource {
     /// The Netflix fake of `dir`.
     pub fn load(dir: &Path) -> Result<FakeSource> {
         let dir = dir.canonicalize().with_context(|| format!("fake dir {}", dir.display()))?;
-        let mut files = vec!["titles.json".to_string()];
-        // More titles in `titles-*.json` (UX-NEXT: one file per added test title), in name order.
-        let mut extra: Vec<String> = std::fs::read_dir(&dir)?
+        let files = Self::title_files(&dir, "titles")?;
+        Self::load_files(&dir, &files, "home.json", ServiceId::Netflix)
+    }
+
+    /// `<base>.json`, then more titles in `<base>-*.json` (UX-NEXT: one file per added test
+    /// title), in name order.
+    fn title_files(dir: &Path, base: &str) -> Result<Vec<String>> {
+        let prefix = format!("{base}-");
+        let mut extra: Vec<String> = std::fs::read_dir(dir)?
             .filter_map(|e| e.ok()?.file_name().into_string().ok())
-            .filter(|n| n.starts_with("titles-") && n.ends_with(".json"))
+            .filter(|n| n.starts_with(&prefix) && n.ends_with(".json"))
             .collect();
         extra.sort();
-        files.extend(extra);
-        Self::load_files(&dir, &files, "home.json", ServiceId::Netflix)
+        Ok(std::iter::once(format!("{base}.json")).chain(extra).collect())
     }
 
     /// The Disney+ fake of `dir` (M1). None when `dir` has no `FAKE_DISNEY_HOME`.
@@ -278,7 +283,8 @@ impl FakeSource {
         if !dir.join(FAKE_DISNEY_HOME).exists() {
             return Ok(None);
         }
-        Self::load_files(&dir, &["disney-titles.json".to_string()], FAKE_DISNEY_HOME, ServiceId::Disney).map(Some)
+        let files = Self::title_files(&dir, "disney-titles")?;
+        Self::load_files(&dir, &files, FAKE_DISNEY_HOME, ServiceId::Disney).map(Some)
     }
 
     /// Titles of `title_files`, rows of `home_file`, and the `config.json` settings of `service`
@@ -297,6 +303,13 @@ impl FakeSource {
                 bail!("{name}: title id {id} is already in an earlier file");
             }
             let kind = if jstr(t, "kind") == "show" { Kind::Show } else { Kind::Movie };
+            // `card_kind`: the kind of the home and search tile when it is not the kind of the
+            // details (DEF-DSN-SHOWKIND: a Disney+ show whose card says movie).
+            let card_kind = match jstr(t, "card_kind").as_str() {
+                "" => kind,
+                "show" => Kind::Show,
+                _ => Kind::Movie,
+            };
             let title = jstr(t, "title");
             let runtime_s = ju32(t, "runtime_s");
             let mut seasons = Vec::new();
@@ -337,7 +350,7 @@ impl FakeSource {
                 track_id: None,
                 backdrop: img(t, "backdrop", 1920, 1080),
             };
-            let item = TitleRef { id: id.clone(), kind, title, poster: img(t, "poster", 665, 375), runtime_s, bookmark_s: None };
+            let item = TitleRef { id: id.clone(), kind: card_kind, title, poster: img(t, "poster", 665, 375), runtime_s, bookmark_s: None };
             order.push(id.clone());
             titles.insert(id, FakeTitle { item, details, seasons });
         }
@@ -1610,9 +1623,26 @@ impl Model {
 
     fn details_done(&mut self, r: Res<Details>, now: Instant) {
         let Some(d) = self.details.as_mut() else { return };
+        let mut changed = None;
         let line = match r {
             Ok(x) => {
                 d.load = Load::Ready;
+                // The kind of the details wins over the kind of the card (DEF-DSN-SHOWKIND): a
+                // Disney+ card can say movie (a `runtime` part) for a show. Netflix gives both
+                // from the same field, so nothing changes there.
+                let card = d.item.kind;
+                if x.kind == Kind::Show && card != Kind::Show {
+                    d.item.kind = Kind::Show;
+                    d.seasons_load = Some(Load::Loading);
+                    changed = Some(("show", card, d.key.clone()));
+                } else if x.kind == Kind::Movie && card == Kind::Show {
+                    d.item.kind = Kind::Movie;
+                    d.seasons.clear();
+                    d.episodes.clear();
+                    d.seasons_load = None;
+                    d.ep_load = None;
+                    changed = Some(("movie", card, d.key.clone()));
+                }
                 d.data = Some(x);
                 format!("page=details ready ms={} id={}", ms(now - d.since), d.key.id)
             }
@@ -1622,11 +1652,19 @@ impl Model {
             }
         };
         self.log(now, line);
+        if let Some((kind, card, id)) = changed {
+            let card = format!("{card:?}").to_lowercase();
+            self.log(now, format!("page=details kind={kind} (card={card}) id={}", id.id));
+            if kind == "show" {
+                self.send(Job::Seasons(id), false);
+            }
+        }
         self.play_if_waiting(now);
     }
 
     fn seasons_done(&mut self, r: Res<Vec<Season>>, now: Instant) {
-        let Some(d) = self.details.as_mut() else { return };
+        // Not a show any more (the details said movie): the seasons asked for the card stay out.
+        let Some(d) = self.details.as_mut().filter(|d| d.item.kind == Kind::Show) else { return };
         match r {
             Ok(s) => {
                 let n = s.len();
@@ -5906,6 +5944,191 @@ mod tests {
         settle_all(&mut m, &both(), t);
         assert!(m.home.sections.iter().all(|s| s.load == Load::Ready));
         assert!(!m.any_failed());
+    }
+
+    // ---- DEF-DSN-SHOWKIND: the kind of the details wins over the kind of the card ----
+
+    /// The Disney+ fake show whose card says movie (`disney-titles-showkind.json`).
+    const SHOWKIND: &str = "entity-00000000-0000-4000-8000-000000009001";
+    /// Its season 1 episode 1.
+    const SHOWKIND_S1E1: &str = "entity-00000000-0000-4000-8000-000000009101";
+
+    /// A Disney+ model on the details page of `t` (the jobs of the open still queued).
+    fn disney_details(t: TitleRef, now: Instant) -> Model {
+        let mut m = Model::new(&[ServiceId::Disney], now);
+        settle(&mut m, &disney_fake(), now);
+        m.open_details(ServiceId::Disney, t, now);
+        m
+    }
+
+    fn showkind_card(d: &FakeSource) -> TitleRef {
+        let hits = d.search("潮汐對照組", 0).unwrap().items;
+        assert_eq!(ids_of(&hits), [SHOWKIND]);
+        hits[0].clone()
+    }
+
+    fn ids_of(items: &[TitleRef]) -> Vec<&str> {
+        items.iter().map(|t| t.id.as_str()).collect()
+    }
+
+    fn jobs(m: &Model) -> Vec<Job> {
+        m.out.iter().map(|(j, _)| j.clone()).collect()
+    }
+
+    /// The details reply of the fake for `id`, with its kind set to `kind`.
+    fn details_as(src: &FakeSource, id: &str, kind: Kind) -> Reply {
+        let mut x = src.details(id).unwrap();
+        x.kind = kind;
+        Reply::Details(Ok(x))
+    }
+
+    /// Apply the queued job of `m` that matches `pick`, with `reply`.
+    fn reply_to(m: &mut Model, pick: impl Fn(&Job) -> bool, reply: Reply, now: Instant) {
+        let i = m.out.iter().position(|(j, _)| pick(j)).expect("job queued");
+        let (job, pgen) = m.out.remove(i);
+        m.apply(Done { job, pgen, reply }, now);
+    }
+
+    /// T1: card movie, details show (2 seasons): seasons and episodes load, play picks S1E1.
+    #[test]
+    fn showkind_card_movie_details_show() {
+        let now = Instant::now();
+        let d = disney_fake();
+        let card = showkind_card(&d);
+        assert_eq!(card.kind, Kind::Movie);
+        let mut m = disney_details(card, now);
+        let key = TitleKey::new(ServiceId::Disney, SHOWKIND);
+        assert_eq!(jobs(&m), [Job::Details(key.clone())], "a movie card asks only the details");
+        reply_to(&mut m, |j| matches!(j, Job::Details(_)), run_job(&d, &Job::Details(key.clone())), now);
+        assert_eq!(m.details.as_ref().unwrap().item.kind, Kind::Show);
+        assert_eq!(m.details.as_ref().unwrap().seasons_load, Some(Load::Loading));
+        assert_eq!(jobs(&m), [Job::Seasons(key.clone())]);
+        settle(&mut m, &d, now);
+        let dd = m.details.as_ref().unwrap();
+        assert_eq!((dd.seasons.len(), dd.seasons_load.clone(), dd.ep_load.clone(), dd.episodes.len()), (2, Some(Load::Ready), Some(Load::Ready), 3));
+        m.request_play(None, now);
+        let play = m.play.take().expect("plays");
+        assert_eq!((play.id.id.as_str(), play.title.id.as_str()), (SHOWKIND_S1E1, SHOWKIND));
+        let want = format!("page=details kind=show (card=movie) id={SHOWKIND}");
+        assert_eq!(m.logs.iter().filter(|l| l.contains(&want)).count(), 1, "{:?}", m.logs);
+        assert!(m.logs.iter().any(|l| l.contains("seasons count=2")), "{:?}", m.logs);
+    }
+
+    /// T2: card show, details movie: no seasons and episodes (also when they came first), play
+    /// picks the title id.
+    #[test]
+    fn showkind_card_show_details_movie() {
+        let now = Instant::now();
+        let d = disney_fake();
+        let show = d.order.iter().map(|id| &d.titles[id]).find(|t| t.item.kind == Kind::Show && t.item.id != SHOWKIND).unwrap().item.clone();
+        let id = show.id.clone();
+        let mut m = disney_details(show, now);
+        let key = TitleKey::new(ServiceId::Disney, id.clone());
+        assert_eq!(jobs(&m), [Job::Details(key.clone()), Job::Seasons(key.clone())]);
+        // The seasons and the first episodes come first.
+        reply_to(&mut m, |j| matches!(j, Job::Seasons(_)), run_job(&d, &Job::Seasons(key.clone())), now);
+        let ep = m.out.iter().find(|(j, _)| matches!(j, Job::Episodes { .. })).map(|(j, _)| j.clone()).unwrap();
+        reply_to(&mut m, |j| matches!(j, Job::Episodes { .. }), run_job(&d, &ep), now);
+        assert_eq!(m.details.as_ref().unwrap().ep_load, Some(Load::Ready));
+        reply_to(&mut m, |j| matches!(j, Job::Details(_)), details_as(&d, &id, Kind::Movie), now);
+        let dd = m.details.as_ref().unwrap();
+        assert_eq!(dd.item.kind, Kind::Movie);
+        assert!(dd.seasons.is_empty() && dd.episodes.is_empty());
+        assert_eq!((dd.seasons_load.clone(), dd.ep_load.clone()), (None, None));
+        assert!(m.out.is_empty(), "{:?}", m.out);
+        m.request_play(None, now);
+        let play = m.play.take().expect("plays");
+        assert_eq!((play.id.id.as_str(), play.title.id.as_str()), (id.as_str(), id.as_str()));
+        assert!(m.logs.iter().any(|l| l.contains(&format!("page=details kind=movie (card=show) id={id}"))), "{:?}", m.logs);
+    }
+
+    /// T2: card show, details movie before the seasons: the late seasons stay out.
+    #[test]
+    fn showkind_late_seasons_dropped() {
+        let now = Instant::now();
+        let d = disney_fake();
+        let show = d.order.iter().map(|id| &d.titles[id]).find(|t| t.item.kind == Kind::Show && t.item.id != SHOWKIND).unwrap().item.clone();
+        let id = show.id.clone();
+        let mut m = disney_details(show, now);
+        let key = TitleKey::new(ServiceId::Disney, id.clone());
+        reply_to(&mut m, |j| matches!(j, Job::Details(_)), details_as(&d, &id, Kind::Movie), now);
+        reply_to(&mut m, |j| matches!(j, Job::Seasons(_)), run_job(&d, &Job::Seasons(key)), now);
+        let dd = m.details.as_ref().unwrap();
+        assert!(dd.seasons.is_empty() && dd.seasons_load.is_none() && dd.ep_load.is_none());
+        assert!(m.out.is_empty(), "no episodes asked: {:?}", m.out);
+    }
+
+    /// T3: card movie, details unknown: the kind stays, no seasons asked.
+    #[test]
+    fn showkind_details_unknown_keeps_card() {
+        let now = Instant::now();
+        let d = disney_fake();
+        let mut m = disney_details(showkind_card(&d), now);
+        reply_to(&mut m, |j| matches!(j, Job::Details(_)), details_as(&d, SHOWKIND, Kind::Unknown), now);
+        assert_eq!(m.details.as_ref().unwrap().item.kind, Kind::Movie);
+        assert_eq!(m.details.as_ref().unwrap().seasons_load, None);
+        assert!(m.out.is_empty(), "{:?}", m.out);
+        assert!(!m.logs.iter().any(|l| l.contains("(card=")), "{:?}", m.logs);
+    }
+
+    /// T4: card movie, details show, but the user went back and opened another title first:
+    /// the old reply changes nothing and asks no seasons.
+    #[test]
+    fn showkind_stale_details_reply() {
+        let now = Instant::now();
+        let d = disney_fake();
+        let mut m = disney_details(showkind_card(&d), now);
+        let (old, pgen) = m.out.remove(0);
+        m.back(now);
+        let other = d.order.iter().map(|id| &d.titles[id]).find(|t| t.item.kind == Kind::Movie && t.item.id != SHOWKIND).unwrap().item.clone();
+        let other_id = other.id.clone();
+        m.open_details(ServiceId::Disney, other, now);
+        let before = jobs(&m);
+        let reply = run_job(&d, &old);
+        m.apply(Done { job: old, pgen, reply }, now);
+        let dd = m.details.as_ref().unwrap();
+        assert_eq!((dd.key.id.as_str(), dd.item.kind, dd.load.clone()), (other_id.as_str(), Kind::Movie, Load::Loading));
+        assert_eq!(jobs(&m), before, "no seasons asked");
+        assert!(!m.logs.iter().any(|l| l.contains("(card=")), "{:?}", m.logs);
+    }
+
+    /// T5: after a re-login (`relogin_done` sets `play_when_ready`), a show whose card says
+    /// movie plays once its episodes are ready, and plays the episode id.
+    #[test]
+    fn showkind_relogin_play_waits_for_episodes() {
+        let now = Instant::now();
+        let d = disney_fake();
+        let mut m = disney_details(showkind_card(&d), now);
+        m.play_when_ready = m.details.as_ref().map(|d| d.key.clone());
+        let key = TitleKey::new(ServiceId::Disney, SHOWKIND);
+        reply_to(&mut m, |j| matches!(j, Job::Details(_)), run_job(&d, &Job::Details(key)), now);
+        assert!(m.play.is_none(), "not before the episodes");
+        assert!(m.play_when_ready.is_some());
+        settle(&mut m, &d, now);
+        let play = m.play.take().expect("plays");
+        assert_eq!(play.id.id, SHOWKIND_S1E1);
+        assert_eq!(m.play_when_ready, None);
+    }
+
+    /// T6: Netflix (card and details kinds from the same field): the jobs are as before, no
+    /// kind line.
+    #[test]
+    fn showkind_netflix_unchanged() {
+        let now = Instant::now();
+        let src = fake();
+        for kind in [Kind::Movie, Kind::Show] {
+            let t = src.order.iter().map(|id| &src.titles[id]).find(|t| t.item.kind == kind).unwrap().item.clone();
+            let key = TitleKey::new(ServiceId::Netflix, t.id.clone());
+            let mut m = Model::new(&[ServiceId::Netflix], now);
+            settle(&mut m, &src, now);
+            m.open_details(ServiceId::Netflix, t, now);
+            let want = if kind == Kind::Show { vec![Job::Details(key.clone()), Job::Seasons(key.clone())] } else { vec![Job::Details(key.clone())] };
+            assert_eq!(jobs(&m), want);
+            reply_to(&mut m, |j| matches!(j, Job::Details(_)), run_job(&src, &Job::Details(key)), now);
+            assert_eq!(m.details.as_ref().unwrap().item.kind, kind);
+            assert_eq!(jobs(&m), want[1..], "no more jobs after the details");
+            assert!(!m.logs.iter().any(|l| l.contains("(card=")), "{:?}", m.logs);
+        }
     }
 
     /// N5: the Disney+ fake has failure windows too: `disney.<op>` in `--fake-fail` and in

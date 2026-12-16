@@ -603,29 +603,61 @@ const TITLE_KINDS: [&str; 2] = ["Movie", "Show"];
 /// Other GraphQL video kinds: kept only when Falcor `summary.type` is movie or show.
 const OTHER_VIDEO_KINDS: [&str; 3] = ["Episode", "Season", "Supplemental"];
 
-/// Headers of a GraphQL request. Optional browser headers are sent only when `/browse` had them.
-pub(crate) fn headers(site: &Site, cookies: &Cookies) -> Vec<(&'static str, String)> {
+/// `x-netflix.context.ui-flavor` of the web UI (the MSL URL also uses `clienttype=akira`).
+const UI_FLAVOR: &str = "akira";
+/// `x-netflix.context.hawkins-version` of the web UI of 2026-12-17.
+const HAWKINS_VERSION: &str = "6.2.0";
+/// `x-netflix.request.client.context` of the web UI.
+const CLIENT_CONTEXT: &str = r#"{"appstate":"foreground"}"#;
+/// `accept-language` of the web test browser (lead decision, docs/triage/DEF-NF-WEB-ORDER.md
+/// 11.2). It does not change the order of the results (11.5).
+const ACCEPT_LANGUAGE: &str = "en-US,en;q=0.9";
+
+/// Headers of a `SearchPageQueryResults` request for `term`, as the web UI sends them
+/// (docs/qa/DEF-NF-WEB-ORDER-obs.md O4 item 1, values O4 item 2 and O5; triage 11.1). Headers
+/// that the browser adds itself (`sec-*`, `accept-encoding`, ...) are not sent. The profile comes
+/// from the cookie, so no profile guid is sent. `x-netflix.request.id` and
+/// `x-netflix.request.toplevel.uuid` are new on each call; `x-netflix.context.app-version` is sent
+/// only when `/browse` had a `uiVersion`. Never log the values.
+pub(crate) fn headers(site: &Site, cookies: &Cookies, term: &str) -> Vec<(&'static str, String)> {
     let mut h = vec![
-        ("User-Agent", UA.to_string()),
-        ("Cookie", cookies.header()),
         ("Accept", "*/*".to_string()),
+        ("Accept-Language", ACCEPT_LANGUAGE.to_string()),
         ("Content-Type", "application/json".to_string()),
+        ("Cookie", cookies.header()),
         ("Origin", "https://www.netflix.com".to_string()),
         ("Referer", "https://www.netflix.com/browse".to_string()),
-        ("x-netflix.nq.stack", "prod".to_string()),
-        ("x-netflix.request.client.user.guid", site.profile_guid.clone()),
+        ("User-Agent", UA.to_string()),
+        ("x-netflix.context.hawkins-version", HAWKINS_VERSION.to_string()),
+        ("x-netflix.context.locales", site.locale.clone()),
+        ("x-netflix.context.operation-name", SEARCH_OPERATION.to_string()),
+        ("x-netflix.context.ui-flavor", UI_FLAVOR.to_string()),
+        ("x-netflix.request.attempt", "1".to_string()),
+        ("x-netflix.request.client.context", CLIENT_CONTEXT.to_string()),
+        ("x-netflix.request.id", hex(&rand::random::<[u8; 16]>())),
+        ("x-netflix.request.originating.url", format!("https://www.netflix.com/search?q={}", uri_component(term))),
+        ("x-netflix.request.toplevel.uuid", uuid_v4()),
     ];
-    for (k, v) in [
-        ("X-Netflix.browserVersion", &site.browser_version),
-        ("X-Netflix.osName", &site.os_name),
-        ("X-Netflix.osVersion", &site.os_version),
-        ("X-Netflix.uiVersion", &site.ui_version),
-    ] {
-        if !v.is_empty() {
-            h.push((k, v.clone()));
-        }
+    if !site.ui_version.is_empty() {
+        h.push(("x-netflix.context.app-version", site.ui_version.clone()));
     }
     h
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// `s` encoded as JavaScript `encodeURIComponent` does (UTF-8, upper-case `%XX`).
+fn uri_component(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
 }
 
 /// A random UUID v4 string.
@@ -633,7 +665,7 @@ fn uuid_v4() -> String {
     let mut b: [u8; 16] = rand::random();
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
-    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    let h = hex(&b);
     format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
 }
 
@@ -789,6 +821,108 @@ mod tests {
         assert_eq!(&u[14..15], "4");
         assert!(matches!(&u[19..20], "8" | "9" | "a" | "b"), "{u}");
         assert_ne!(u, uuid_v4());
+    }
+
+    /// Header names of the web UI search request: docs/qa/DEF-NF-WEB-ORDER-obs.md O4 item 1
+    /// (`requestWillBeSentExtraInfo`, 32 names), as qa recorded them on 2026-12-17.
+    const WEB_HEADERS: [&str; 32] = [
+        "accept", "content-type", "referer", "sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-model",
+        "sec-ch-ua-platform", "sec-ch-ua-platform-version", "user-agent",
+        "x-netflix.context.app-version", "x-netflix.context.hawkins-version",
+        "x-netflix.context.locales", "x-netflix.context.operation-name",
+        "x-netflix.context.ui-flavor", "x-netflix.request.attempt",
+        "x-netflix.request.client.context", "x-netflix.request.id",
+        "x-netflix.request.originating.url", "x-netflix.request.toplevel.uuid",
+        ":authority", ":method", ":path", ":scheme", "accept-encoding", "accept-language",
+        "content-length", "cookie", "origin", "priority", "sec-fetch-dest", "sec-fetch-mode",
+        "sec-fetch-site",
+    ];
+
+    fn test_site(ui_version: &str) -> Site {
+        Site {
+            esn: "NFCDCH-02-TESTESN".into(),
+            build_identifier: "v1".into(),
+            locale: "zh-TW".into(),
+            ui_version: ui_version.into(),
+            browser_version: "BV".into(),
+            os_name: "OSN".into(),
+            os_version: "OSV".into(),
+            client_version: String::new(),
+            auth_url: "AUTH".into(),
+            api_url: "https://example.invalid/api".into(),
+            profile_guid: "GUID1".into(),
+            ads_plan: false,
+            catalog_diag: String::new(),
+        }
+    }
+
+    fn test_cookies() -> Cookies {
+        Cookies { netflix_id: "NID".into(), secure_netflix_id: "SNID".into(), nfvdid: None }
+    }
+
+    fn value<'a>(h: &'a [(&str, String)], name: &str) -> &'a str {
+        h.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str()).unwrap_or_else(|| panic!("no {name}"))
+    }
+
+    /// DEF-NF-WEB-ORDER-SEARCH Redo acceptance 1: the header names are the web UI names but the
+    /// ones the browser adds itself; the 6 old headers are gone; values per triage 11.1.
+    #[test]
+    fn headers_match_web_ui() {
+        let h = headers(&test_site("v9073379c"), &test_cookies(), "愛情 a&b");
+        let mut got: Vec<String> = h.iter().map(|(k, _)| k.to_ascii_lowercase()).collect();
+        got.sort();
+        let browser_only = |n: &str| {
+            n.starts_with(':') || n.starts_with("sec-") || matches!(n, "content-length" | "accept-encoding" | "priority")
+        };
+        let mut want: Vec<String> = WEB_HEADERS.iter().filter(|n| !browser_only(n)).map(|n| n.to_string()).collect();
+        want.sort();
+        assert_eq!(got, want);
+        for old in [
+            "x-netflix.nq.stack",
+            "x-netflix.request.client.user.guid",
+            "x-netflix.browserversion",
+            "x-netflix.osname",
+            "x-netflix.osversion",
+            "x-netflix.uiversion",
+        ] {
+            assert!(!got.iter().any(|n| n == old), "{old} is not sent");
+        }
+        assert!(!h.iter().any(|(_, v)| v.contains("GUID1")), "no profile guid");
+        assert_eq!(value(&h, "accept-language"), "en-US,en;q=0.9");
+        assert_eq!(value(&h, "x-netflix.context.locales"), "zh-TW");
+        assert_eq!(value(&h, "x-netflix.context.ui-flavor"), "akira");
+        assert_eq!(value(&h, "x-netflix.context.hawkins-version"), "6.2.0");
+        assert_eq!(value(&h, "x-netflix.context.app-version"), "v9073379c");
+        assert_eq!(value(&h, "x-netflix.context.operation-name"), "SearchPageQueryResults");
+        assert_eq!(value(&h, "x-netflix.request.attempt"), "1");
+        assert_eq!(value(&h, "x-netflix.request.client.context"), r#"{"appstate":"foreground"}"#);
+        assert_eq!(
+            value(&h, "x-netflix.request.originating.url"),
+            "https://www.netflix.com/search?q=%E6%84%9B%E6%83%85%20a%26b"
+        );
+        let id = value(&h, "x-netflix.request.id");
+        assert!(id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')), "{id}");
+        let top = value(&h, "x-netflix.request.toplevel.uuid");
+        assert_eq!((top.len(), &top[14..15]), (36, "4"), "{top}");
+        assert_eq!(top, top.to_ascii_lowercase());
+        let h2 = headers(&test_site("v9073379c"), &test_cookies(), "love");
+        assert_ne!(value(&h2, "x-netflix.request.id"), id, "new id per request");
+        assert_ne!(value(&h2, "x-netflix.request.toplevel.uuid"), top);
+        assert_eq!(value(&h2, "x-netflix.request.originating.url"), "https://www.netflix.com/search?q=love");
+    }
+
+    #[test]
+    fn headers_without_ui_version_skip_app_version() {
+        let h = headers(&test_site(""), &test_cookies(), "x");
+        assert!(!h.iter().any(|(k, _)| *k == "x-netflix.context.app-version"));
+        assert_eq!(h.len(), 16);
+    }
+
+    #[test]
+    fn uri_component_like_javascript() {
+        assert_eq!(uri_component("aZ09-_.!~*'()"), "aZ09-_.!~*'()");
+        assert_eq!(uri_component("a b+c/d?e=f#100%"), "a%20b%2Bc%2Fd%3Fe%3Df%23100%25");
+        assert_eq!(uri_component("é"), "%C3%A9");
     }
 
     #[test]

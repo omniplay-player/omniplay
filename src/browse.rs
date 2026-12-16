@@ -264,12 +264,12 @@ fn jid(v: &Value, k: &str) -> Option<String> {
     v.get(k).and_then(jid_value)
 }
 
-/// The file of top bar page `kind` of the fake of `service` (UX-NAV-BAR).
 /// The line of a section with no rows (UX-NAV-DSN lead decision 6): 我的頁面 is the watchlist.
 fn empty_text(tab: Option<NavPage>) -> &'static str {
     if tab == Some(NavPage::My) { "片單中沒有內容" } else { "沒有內容" }
 }
 
+/// The file of top bar page `kind` of the fake of `service` (UX-NAV-BAR).
 pub fn fake_page_file(service: ServiceId, kind: NavPage) -> String {
     match service {
         ServiceId::Netflix => format!("page-{}.json", kind.name()),

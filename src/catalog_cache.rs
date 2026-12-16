@@ -88,13 +88,19 @@ pub fn write_at(dir: &Path, home: &Home, fetched: u64) -> std::io::Result<()> {
 /// After a home page of `service` was fetched: overwrite the cache of the profile directory
 /// `dir`. None: the profile is not known, nothing is written. Errors are logged only.
 pub fn store(dir: Option<PathBuf>, service: ServiceId, home: &Home) {
+    store_page(dir, service, "home", home);
+}
+
+/// `store` for a page of the browse window: `page` is `home` or a top bar page name
+/// (`NavPage::name`, UX-NAV-DSN), in the log line only.
+pub fn store_page(dir: Option<PathBuf>, service: ServiceId, page: &str, home: &Home) {
     let Some(dir) = dir else {
         eprintln!("[catalog_cache] service={} cache skipped: no profile id", service.name());
         return;
     };
     let n: usize = home.rows.iter().map(|r| r.items.len()).sum();
     match write_at(&dir, home, unix_now()) {
-        Ok(()) => eprintln!("[catalog_cache] service={} wrote titles={n}", service.name()),
+        Ok(()) => eprintln!("[catalog_cache] service={} page={page} wrote titles={n}", service.name()),
         Err(e) => eprintln!("[catalog_cache] service={} write failed: {}", service.name(), e.kind()),
     }
 }

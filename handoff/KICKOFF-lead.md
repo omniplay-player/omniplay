@@ -1792,3 +1792,13 @@ triage 報告 `docs/triage/DEF-DSN-PROGRESS.md`（e566bc5）。Disney+ 的進度
    - 交付：`docs/ux-flow/research-nav.md`。每項寫可行、有條件可行或不可行，以及 UX-CARD、UX-NAV 的範圍建議。
    - 研究任務，不排版號。platform 用 `--force` 合併（決定 69）。
 4. sa 寫完 REQ 後，lead 照 pm 的順序派工：DEF-DSN-PROGRESS → R-UXNAV → UX-CARD → UX-NAV。
+
+### lead 決定 95：DEF-DSN-MULTIMOOF（2026-12-16）
+
+triage `docs/triage/DEF-DSN-STUTTER.md` 第 11 節（cdea0ce）。Disney+ 畫面一頓一頓的根因：HLS 的 1 個分段檔中有多組 `moof` 加 `mdat` 時，`FragRx::feed` 只回傳第 1 組，其他組的樣本沒有送進 CDM。DSN-SYNC-1 第 1 次 `avg_fps=9.04`（37.7%），和 72/192=37.5% 吻合。
+
+1. 開缺陷任務 `DEF-DSN-MULTIMOOF`，0.4.0，排在下一個 swe 名額的第 1 位（在 TD-AV-TRACE、R-UXNAV 之前）。做法照 triage 第 11.4 節，測試照第 11.5 節。範圍 `src/engine.rs`（含測試），必要時 `src/mp4.rs`。DASH 路徑不改。
+2. 不另做「只加 log」的確認改動。修正本身就印每段的組數（`moofs=N`），合併後 qa 重跑 DSN-SYNC-1 第 1 次的條件確認。組數是 1 且格數仍不足時，退回 triage。
+3. 硬界線：每一組的影片樣本都送 CDM `DecryptAndDecodeFrame`，不改走 libav，不略過任何組。
+4. TD-AV-TRACE 不取消，順序移到 DEF-DSN-MULTIMOOF 之後。修正後仍有卡頓時才用它量；沒有卡頓時，pm 可以降低優先順序。
+5. DSN-SYNC-1 第 2、3 次等 DEF-DSN-MULTIMOOF 合併後，用新版本一起重跑。

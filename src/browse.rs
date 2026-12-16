@@ -2837,6 +2837,8 @@ struct App {
     /// Pointer events of `tap=` actions, one group per frame (`raw_input_hook`).
     inject: VecDeque<Vec<Event>>,
     wheel: f32,
+    /// Horizontal wheel lines not yet used (smooth scrolling, DEF-BRW-HWHEEL).
+    hwheel: f32,
     /// Login hooks of the services (M5): the login data file of the re-login screen.
     auth: Auths,
     /// The login data file check while the re-login screen is open (REQ-MSV-042).
@@ -2917,6 +2919,7 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
                 script: parse_script(&std::env::var("NFVIEW_UI_SCRIPT").unwrap_or_default()),
                 inject: VecDeque::new(),
                 wheel: 0.0,
+                hwheel: 0.0,
                 auth: opts.auth,
                 watch: None,
                 profiles: Profiles::new(&enabled, crate::userenv::services_file()),
@@ -3491,7 +3494,15 @@ impl App {
         });
         if page != PageKind::Search && (dy != 0.0 || dx != 0.0) {
             if dx.abs() > dy.abs() {
-                self.wheel_steps(dx.round() as i32, true, now);
+                // Same as vertical, and a change of direction starts again from 0 (smooth
+                // scrolling sends about 0.2 to 0.4 lines per event).
+                if self.hwheel * dx < 0.0 {
+                    self.hwheel = 0.0;
+                }
+                self.hwheel += dx;
+                let n = self.hwheel.trunc() as i32;
+                self.hwheel -= n as f32;
+                self.wheel_steps(n, true, now);
             } else {
                 self.wheel += dy;
                 let n = self.wheel.trunc() as i32;
@@ -4270,6 +4281,7 @@ mod tests {
             script: VecDeque::new(),
             inject: VecDeque::new(),
             wheel: 0.0,
+            hwheel: 0.0,
             auth: Auths::new(),
             watch: None,
             set: ServiceSet::load(&[ServiceId::Netflix], std::env::temp_dir().join("browse-start-app-none/services.json")),
@@ -4298,6 +4310,82 @@ mod tests {
     /// A `Sources` with `src` as the only (Netflix) source.
     fn netflix(src: Arc<dyn Source>) -> Sources {
         Sources::from([(ServiceId::Netflix, src)])
+    }
+
+    // ---- DEF-BRW-HWHEEL: wheel events (REQ-BRW-011, REQ-UX-053) ----
+
+    /// The app on the home page of the fake source, focus on the first title of the first row.
+    fn wheel_app() -> App {
+        let (mut app, _tx) = start_app();
+        settle_all(&mut app.model, &netflix(Arc::new(fake())), Instant::now());
+        assert!(app.model.home.rows.len() >= 2 && app.model.home.rows[0].row.items.len() >= 3);
+        app
+    }
+
+    /// One pass with one wheel event (`delta` in `unit`; negative x: right, negative y: down).
+    /// Returns the focused (row, column).
+    fn wheel(app: &mut App, unit: egui::MouseWheelUnit, delta: Vec2, shift: bool) -> (usize, usize) {
+        let modifiers = if shift { Modifiers::SHIFT } else { Modifiers::NONE };
+        let ev = Event::MouseWheel { unit, delta, phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers };
+        app.ctx.begin_pass(egui::RawInput { events: vec![ev], ..Default::default() });
+        app.input(Instant::now(), false);
+        let _ = app.ctx.end_pass();
+        let h = &app.model.home;
+        (h.focus, h.rows[h.focus].col)
+    }
+
+    /// Smooth horizontal scrolling: 0.3 lines (15 points) per event, 4 events: 1 title right.
+    #[test]
+    fn smooth_horizontal_wheel_adds_up() {
+        let mut app = wheel_app();
+        let p = egui::MouseWheelUnit::Point;
+        for _ in 0..3 {
+            assert_eq!(wheel(&mut app, p, Vec2::new(-15.0, 0.0), false), (0, 0), "below 1 line: no move");
+        }
+        assert_eq!(wheel(&mut app, p, Vec2::new(-15.0, 0.0), false), (0, 1));
+        // The rest (0.2) stays: 3 more events make 1.1 lines.
+        for _ in 0..2 {
+            wheel(&mut app, p, Vec2::new(-15.0, 0.0), false);
+        }
+        assert_eq!(wheel(&mut app, p, Vec2::new(-15.0, 0.0), false), (0, 2));
+    }
+
+    /// Shift + smooth vertical scrolling moves in the row like horizontal scrolling.
+    #[test]
+    fn shift_smooth_vertical_wheel_moves_in_row() {
+        let mut app = wheel_app();
+        let p = egui::MouseWheelUnit::Point;
+        for _ in 0..3 {
+            assert_eq!(wheel(&mut app, p, Vec2::new(0.0, -15.0), true), (0, 0));
+        }
+        assert_eq!(wheel(&mut app, p, Vec2::new(0.0, -15.0), true), (0, 1));
+    }
+
+    /// A change of direction starts again from 0: right 0.6, then left 0.6: no move.
+    #[test]
+    fn horizontal_wheel_direction_change_resets() {
+        let mut app = wheel_app();
+        let p = egui::MouseWheelUnit::Point;
+        assert_eq!(wheel(&mut app, egui::MouseWheelUnit::Line, Vec2::new(-1.0, 0.0), false), (0, 1));
+        assert_eq!(wheel(&mut app, p, Vec2::new(-30.0, 0.0), false), (0, 1));
+        assert_eq!(wheel(&mut app, p, Vec2::new(30.0, 0.0), false), (0, 1));
+        // Left 0.6 more makes 1.2 to the left: 1 title left. Without the reset, 0.6 right
+        // and 1.2 left would give 0.6 left: no move.
+        assert_eq!(wheel(&mut app, p, Vec2::new(30.0, 0.0), false), (0, 0));
+    }
+
+    /// `Line` units: 1 notch is 1 step, as before (vertical between rows, horizontal and
+    /// Shift in a row).
+    #[test]
+    fn line_wheel_unchanged() {
+        let mut app = wheel_app();
+        assert_eq!(wheel(&mut app, egui::MouseWheelUnit::Line, Vec2::new(-1.0, 0.0), false), (0, 1));
+        assert_eq!(wheel(&mut app, egui::MouseWheelUnit::Line, Vec2::new(-2.0, 0.0), false), (0, 3));
+        assert_eq!(wheel(&mut app, egui::MouseWheelUnit::Line, Vec2::new(1.0, 0.0), false), (0, 2));
+        assert_eq!(wheel(&mut app, egui::MouseWheelUnit::Line, Vec2::new(0.0, -1.0), true), (0, 3));
+        assert_eq!(wheel(&mut app, egui::MouseWheelUnit::Line, Vec2::new(0.0, 1.0), true), (0, 2));
+        assert_eq!(wheel(&mut app, egui::MouseWheelUnit::Line, Vec2::new(0.0, -1.0), false).0, 1);
+        assert_eq!(wheel(&mut app, egui::MouseWheelUnit::Line, Vec2::new(0.0, 1.0), false).0, 0);
     }
 
     #[test]

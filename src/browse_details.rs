@@ -653,4 +653,77 @@ mod tests {
         m.back(t);
         assert_eq!((m.page(), m.search.text.as_str(), m.search.groups[0].results.len(), m.search.focus), (PageKind::Search, "詳細頁", 5, Some((0, 0))));
     }
+
+    /// REQ-BRW-020, REQ-UX-006 (UX-PLAYFLOW): a click or `Enter` on a "continue watching" card
+    /// opens its details page, as on the other rows; nothing plays. The play button of that
+    /// page plays from the bookmark (REQ-BRW-023).
+    #[test]
+    fn continue_watching_opens_details() {
+        let f = fake();
+        let (mut m, t) = ready(&f, ServiceId::Netflix);
+        assert_eq!(m.home.rows[0].row.context, "continueWatching");
+        // Column 3: a movie with a bookmark of 1140 s on the item.
+        let item = m.home.rows[0].row.items[3].clone();
+        assert_eq!((item.kind, item.bookmark_s), (Kind::Movie, Some(1140)));
+        m.click_home(0, 3, t);
+        settle(&mut m, &f, t);
+        assert_eq!((m.page(), m.details.as_ref().map(|d| d.item.id.clone())), (PageKind::Details, Some(item.id.clone())), "click");
+        assert_eq!(m.play, None, "click: no play");
+        m.back(t);
+        assert_eq!((m.page(), m.home.focus, m.home.rows[0].col), (PageKind::Home, 0, 3));
+        m.enter(t);
+        settle(&mut m, &f, t);
+        assert_eq!((m.page(), m.details.as_ref().map(|d| d.item.id.clone())), (PageKind::Details, Some(item.id.clone())), "Enter");
+        assert_eq!(m.play, None, "Enter: no play");
+        assert!(!m.logs.iter().any(|l| l.contains("play start")), "{:?}", m.logs);
+        assert_eq!(button(m.details.as_ref().unwrap()), ("繼續播放".to_string(), true));
+        m.play_button(t);
+        let req = m.play.take().expect("the play button plays");
+        assert_eq!((req.id.id.as_str(), m.play_title(&req).start_s), (item.id.as_str(), 1140));
+    }
+
+    /// One frame of the details page on a 1280x720 screen, with `events`.
+    fn frame(ctx: &egui::Context, m: &mut Model, events: Vec<egui::Event>, t: Instant) {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+        let _ = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| draw_details(ui, screen, m, &mut |_, _, _| None, t));
+    }
+
+    /// A mouse click at `pos`: move, press, release (one frame each).
+    fn click(ctx: &egui::Context, m: &mut Model, pos: Pos2, t: Instant) {
+        frame(ctx, m, vec![egui::Event::PointerMoved(pos)], t);
+        for pressed in [true, false] {
+            frame(ctx, m, vec![egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }], t);
+        }
+    }
+
+    /// REQ-BRW-020, REQ-UX-010 (UX-PLAYFLOW): a click outside the details panel closes the page;
+    /// the home focus and scroll are as before. A click on the panel itself does not close it.
+    #[test]
+    fn click_outside_closes() {
+        let f = fake();
+        let (mut m, t) = ready(&f, ServiceId::Netflix);
+        for _ in 0..5 {
+            m.move_focus(Dir::Down, t);
+        }
+        m.move_focus(Dir::Right, t);
+        m.move_focus(Dir::Right, t);
+        let before = (m.home.focus, m.home.top, m.home.rows[5].col, m.home.rows[5].left);
+        assert!(before.1 > 0, "scrolled");
+        m.enter(t);
+        settle(&mut m, &f, t);
+        assert_eq!(m.page(), PageKind::Details);
+        let ctx = egui::Context::default();
+        frame(&ctx, &mut m, Vec::new(), t);
+        // The panel is 1000 wide, in the middle: x 140 to 1140, from y 12. The empty top of its
+        // header: a click on the panel, not on a button or an episode.
+        click(&ctx, &mut m, Pos2::new(640.0, 60.0), t);
+        assert_eq!(m.page(), PageKind::Details, "a click on the panel keeps the page");
+        assert_eq!(m.play, None);
+        // Left of the panel: the dark layer.
+        click(&ctx, &mut m, Pos2::new(60.0, 400.0), t);
+        assert_eq!(m.page(), PageKind::Home, "a click outside closes the page");
+        assert_eq!((m.home.focus, m.home.top, m.home.rows[5].col, m.home.rows[5].left), before);
+        assert!(m.logs.iter().any(|l| l.ends_with(&format!("page=home back top={}", before.1))));
+        assert_eq!(m.play, None);
+    }
 }

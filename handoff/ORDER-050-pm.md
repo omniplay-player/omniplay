@@ -37,3 +37,7 @@ DEF-NF-WEB-ORDER-SEARCH 已登錄（0.5.0 目標任務）。交接單是 `docs/t
 
 - DEF-NEXT-START-POS 列進 0.5.0 目標任務（REQ-UX-036）。交接單是 `docs/triage/DEF-NEXT-START-POS.md` 6.3 節。排在下一個名額，在 UX-NAV-MY 之前。
 - 之後的順序：UX-NAV-MY、UX-CARD、UX-SKIP、UX-MYLIST、UX-SPEED。
+
+## 更新 3（2026-12-17）
+
+- TD-DEBUG-TEST-DELTA（只改測試，不列進版本）排在 DEF-NEXT-START-POS 之後、UX-NAV-MY 之前。

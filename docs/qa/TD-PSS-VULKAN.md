@@ -86,3 +86,38 @@
 - rc 的 browse 第 2 輪 `pss_avg` 是 266 MiB，比其他 3 次高約 20 MiB。分類中 `cdm_heap` 是 46.3（第 1 輪是 23.6），仍在門檻內。
 
 原始資料：scratchpad 的 `rc031.log`、`rc031/m*.txt`、`rc031/m*.log`、`rc031/user.*`、`rc031/noadapter*.*`、`rc031/regress-*`（本機，沒有 commit）。腳本是 `rc031.sh`。
+
+## v0.4.0-rc.1 重測
+
+- **版本：** v0.4.0-rc.1（`526e24b`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（`~/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
+- **判定：** PASS（不用帳號的範圍）
+- **日期：** 2026-12-17 00:39～01:04
+- **執行環境：** 每次都用暫時的 `HOME`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_CACHE_HOME`，經主 tree 的 `tools/headless.sh`。只用 Sintel 與 `--fake`。量測經 `tools/lowload.sh --max 99 --hold 1`，一次只跑 1 個，播放有聲音（送到 headless.sh 的 null sink）。量測用 scratchpad 的 `D1/bin/omniplay`（rc 執行檔複本，sha256 開頭 `7948add908d8798e`），讓 pattern 只比對 qa-2 自己的程序。條件 3、4 用 `~/.local/bin/omniplay-rc`，`OMNIPLAY_NO_AUDIO=1`。本機 load 約 15～27（其他 agent 同時在測試）。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| 1 PSS ≤ 300 MiB | PASS | rc 4 次：`test-play` 212、205 MiB，browse 播放 195、246 MiB |
+| 1 CPU ≤ 40% | PASS | `cpu_avg`：`test-play` 35.5%、36.2%，browse 播放 35.0%、37.0%。4 次都是 `lowload=1`（`--max 99`），`load_max` 16.20、15.61、15.99、26.97 |
+| 1 分類 | PASS | 4 次的 `gpu_nvidia` 都是 0.0。`heap` 7.4～11.2。`gpu_mesa` 14.8～33.0 |
+| 2 log | PASS | 4 次都有 `gpu drivers=radeon reason=boot-vga-0x1002 vulkan=true` |
+| 3 使用者的設定 | PASS | `VK_LOADER_DRIVERS_SELECT=nosuchdriver test-play 15`：`gpu drivers=user reason=user-set-VK_LOADER_DRIVERS_SELECT vulkan=false`，`[ui] GPU: AMD Radeon Graphics (radeonsi, renoir, ...) (Other, Gl)`。`frames: shown=361 dropped=0`，結束碼 0 |
+| 3 單元測試 | PASS | rc 的 `cargo test --release --locked`（platform，`docs/releases/v0.4.0-rc.1.log`，`526e24b`）：lib 587 passed，0 failed，4 ignored。omniplay bin 19 passed。rc 沒有跑 clippy，clippy 以合併時 platform 的結果為準 |
+| 4 沒有 adapter | PASS | `bwrap` 遮住 radeon 的 manifest：`gpu drivers=all reason=no-adapter-radeon vulkan=true`，`[ui] GPU: NVIDIA GeForce RTX 3080 Laptop GPU (DiscreteGpu, Vulkan)`，`frames: shown=361 dropped=0`，結束碼 0。radeon 與 nvidia 都遮住：`gpu drivers=all reason=no-adapter-radeon vulkan=false`，改用 GL（radeonsi），`frames: shown=361 dropped=0`，結束碼 0 |
+| 5 regress | PASS | qa-2 的 rc regress：`summary pass=16 diff=0`，`load_max=35.45 lowload=1`（`--max 99 --hold 1`，`--base` 是 platform 的 m187 結果） |
+| 6 文件 | PASS | `526e24b` 的 `docs/usage.md`、`docs/perf/memory.md`：`sttc_lint.mjs` 都是 `0 finding(s)`。clippy：rc 的 `cargo test --release --locked`（platform，`docs/releases/v0.4.0-rc.1.log`，`526e24b`）：lib 587 passed，0 failed，4 ignored。omniplay bin 19 passed。rc 沒有跑 clippy，clippy 以合併時 platform 的結果為準 |
+
+量測的原始數字（量 60 秒，`samples=60 partial=0`）：
+
+| 輪 | 情境 | `cpu_avg` | `pss_avg` | `gpu_nvidia` | `gpu_mesa` | `cdm_heap` | `heap` | `load_max` | `lowload` |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | test-play | 35.5% | 212 MiB | 0.0 | 16.9 | 47.1 | 7.4 | 16.20 | 1 |
+| 1 | browse | 35.0% | 195 MiB | 0.0 | 14.8 | 28.2 | 8.3 | 15.99 | 1 |
+| 2 | test-play | 36.2% | 205 MiB | 0.0 | 18.2 | 46.3 | 7.4 | 15.61 | 1 |
+| 2 | browse | 37.0% | 246 MiB | 0.0 | 33.0 | 46.4 | 11.2 | 26.97 | 1 |
+
+- browse 播放的腳本是 `2:key=enter;4:key=enter;6:key=enter`。rc 啟動時先顯示設定檔選單，所以比 main 驗收時多按 1 次 `Enter`。開始前等 12 秒。2 次都有 `play start`。
+- `cpu_avg` 比 v0.3.1-rc.1 的 27.8%～29.9% 高約 6～8 個百分點。這次 load 是 15～27，v0.3.1-rc.1 是 4～5。4 次仍在 40% 的門檻內。
+- 文件比對：`git diff 388bccd 526e24b -- src/gpu_select.rs` 是 0 行。`docs/perf/memory.md` 是 0 行。`docs/usage.md` 是 612 行（之後其他任務的段落）。
+
+原始資料：scratchpad 的 `D1/perf.sh`、`D1/perf.log`、`D1/perf/m*.txt`、`D1/perf/m*.log`、`D1/func/user.*`、`D1/func/noadapter*.*`（本機，沒有 commit）。

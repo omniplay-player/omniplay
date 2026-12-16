@@ -50,3 +50,24 @@ SIGKILL 的路徑（改後，platform 報告沒有驗證的項目）：
 
 - 記錄：scratchpad 的 `psig.out`、`psig/*.log`（有時間戳記）、`psig/*.play.log`、`psig/keys-old`、`psig/keys-new`。
 - 腳本：scratchpad 的 `psig.sh`。
+
+## v0.4.0-rc.1 重測
+
+- **版本：** v0.4.0-rc.1（`526e24b`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（`~/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
+- **判定：** PASS（不用帳號的範圍）
+- **日期：** 2026-12-17 00:40～00:51
+- **執行環境：** `tools/perf/pss_breakdown.sh` 用 `526e24b` 的版本（`git archive` 取出，和主 tree 相同）。播放器是 scratchpad 的 `D1/bin/omniplay`（rc 執行檔的複本，sha256 開頭 `7948add908d8798e`，相同）。用複本的原因：pss_breakdown 的 pattern 只比對 qa-2 自己的程序，不比對其他人同時執行的 rc。暫時的 `HOME`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_CACHE_HOME`。每次都經 `tools/lowload.sh --max 99 --hold 1`，播放加主 tree 的 `tools/headless.sh` 字首。只用 Sintel。
+- **文件比對：** `git diff 98dd8b2 526e24b -- tools/perf/pss_breakdown.sh | wc -l` 是 0（相同）。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| 1 量測結束後停止播放 | PASS | `PSS_WARMUP=5 pss_breakdown.sh "^<rc> test-play" 20 -- headless.sh <rc> test-play 60`：最後 1 行結果到腳本結束 0.077 s，到 `lowload.sh` 的最後 1 行 0.085 s。結束後的 `test-play` 0 個。播放 log 停在 `sync t=20.0s`，沒有 `queues max:` 與 `cdm:` 結尾行。結束碼 0。`lowload: load_max=23.22 lowload=1` |
+| 2 格式 | PASS | 輸出欄位有 `cpu_avg`、`cpu_max`、`pss_avg`、`pss_max`、`partial`、`samples`、`diff` 與 `cdm_heap`、`cdm_so` 等分類。`cpu_avg=35.5% pss_avg=200MiB diff=0.5%`，`samples=20 partial=0` |
+| 3 pattern 找不到程序 | PASS | 訊息 `no process matches after start: ^qa-no-such-process` 到腳本結束 0.106 s。結束碼 1。結束後 2 秒的 `test-play` 0 個。`lowload: load_max=23.20 lowload=1` |
+| SIGKILL 的路徑 | PASS | `bash -c 'trap "" TERM INT; while :; do sleep 1; done'`：結果到腳本結束 5.138 s，結束後的程序 0 個，結束碼 0。`lowload: load_max=22.07 lowload=1` |
+| 4 lowload 與 headless | PASS | 3 次都經 `tools/lowload.sh`，播放經 `tools/headless.sh` |
+
+- 本任務的驗收是結束的時間，不是 CPU 的比較。load 在 19.88～23.22 之間，時間仍在 0.11 s 內（SIGKILL 路徑是設計上的 5 秒）。
+
+原始資料：scratchpad 的 `D1/perf.sh`、`D1/perf.log`、`D1/perf/sig-*.log`（有時間戳記）、`D1/perf/sig-*.play.log`（本機，沒有 commit）。

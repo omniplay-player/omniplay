@@ -619,6 +619,7 @@ XDG_CONFIG_HOME=$(mktemp -d) tools/headless.sh ./target/release/omniplay browse 
 - 快取沒有 cookie、token、`authURL` 或金鑰。
 - 快取寫到目前使用的設定檔的目錄。`services.json` 記住的設定檔和目前的設定檔不同時，照目前的設定檔寫。
 - 程式在取首頁前記下設定檔。取首頁期間切換了設定檔時，這次不寫快取。log 有 `service=<服務> cache skipped: profile changed`。下一次取首頁時照常寫入。
+- Netflix 切換設定檔後，程式重新讀取工作階段資料。讀取失敗時，程式不寫 Netflix 的快取，直到下一次讀取成功。下一次切換成功時，讀取也成功。
 - Disney+ 設定檔 id 有 2 個來源：設定檔清單中的 `activeProfile`，或最後 1 次成功切換的設定檔。程式還沒取得設定檔清單時，或切換失敗後，不寫 Disney+ 的快取。log 有 `service=disney cache skipped: no profile id`。
 - `--fake` 的 Netflix 假目錄用假工作階段目前的設定檔 id 寫快取（見 4.9 節）。切換設定檔後，下一次的快取寫到新設定檔的目錄。上一個設定檔的快取不變。
 - `--fake` 的 Disney+ 假目錄沒有設定檔，用設定檔 id `fake` 寫快取。

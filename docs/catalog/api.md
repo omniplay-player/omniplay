@@ -662,6 +662,47 @@ id 清單不是空的時，送 1 個 shakti `pathEvaluator` 請求（1.4 節格�
 
 ---
 
+### 2.9 片尾資料（postplay）
+
+來源：qa `docs/qa/DEF-NEXT-START-POS.md` 第 2 節（數值）、`docs/qa/R-UXDATA-obs.md` B3（欄位名稱）。用途：換集時下一集的開始位置（REQ-UX-036，DEF-NEXT-START-POS）。本節用 2.9 的節號，不移動第 3～7 節的節號。
+
+請求：
+
+```
+["videos",<播放中的集 id>,"postplay"]
+```
+
+- 網頁版在播放開始後約 2.7 秒送出（R-UXDATA-obs B1）。omniplay 在播放畫面開啟後，用背景工作送 1 次（`Catalog::postplay`）。
+- 回應的 `videos.<id>.postplay` 是 atom。值是清單，第 1 項是資料（`postplay.value[0]`）。值是單一物件時，照同樣的方式讀。
+
+omniplay 只讀下面 3 個值，其他欄位不存：
+
+| 值 | 欄位 | 用途 |
+|---|---|---|
+| 下一集 id | `items[0].actions[0].videoId`。沒有時用 `items[0].videoId` | 和要播的集比對 |
+| 下一集的銜接位置（毫秒） | `items[0].actions[0].seamlessStartMillis` | 下一集的開始位置 |
+| 本集的銜接結束位置（毫秒） | `currentEpisodeSeamlessData.seamlessEndMillis` | 只存，不用（倒數的位置，triage 6.2 節的後續任務） |
+
+qa 的數值（影集 81697769 第 1 季，第 5 集 81697779）：
+
+| 欄位 | `currentEpisodeSeamlessData`（第 5 集） | `items[0].actions[0]`（第 6 集 81697780） |
+|---|---|---|
+| `seamlessStartMillis` | 10010 | 5922 |
+| `seamlessEndMillis` | 3653900 | 3698778 |
+| `seamlessCountdownSeconds` | 5 | 沒有 |
+
+- 網頁版自動換到第 6 集，第 1 次讀到的位置是 6.246 秒。這和 5922 毫秒相符（triage 6.1 節）。
+- 下面的情況回傳 None，log 印 1 行 `postplay: none (<原因>)`：沒有 `postplay`、清單是空的、缺上表的下一集 id 或 `seamlessStartMillis`、請求失敗。播放不受影響，下一集從 0 秒開始。
+- 單元測試的假回應：`tests/fixtures/postplay/episode.json`。
+
+開始位置的規則（`playreport::next_start`）：
+
+1. 下一集有 bookmark，而且沒有看完（2.6 節）：從 bookmark 開始。
+2. 倒數結束、按「下一集」或 `N` 換集，而且下一集 id 等於要播的集，`seamlessStartMillis` 大於 0：從這個位置開始。毫秒無條件進位成秒（5922 毫秒是 6 秒）。
+3. 其他情況從 0 秒開始。使用者在詳細頁或選集面板自己選集時，不用第 2 條。
+
+**[不確定]** 電影的 `postplay` 結構沒有觀察（R-UXDATA-obs B3）。電影不讀 `postplay`。
+
 ## 3. 觀看進度回報（B4）
 
 ### 3.1 端點與請求

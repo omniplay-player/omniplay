@@ -87,6 +87,10 @@ pub enum NextPick {
 pub struct NextPlay {
     pub pick: NextPick,
     pub unattended: u32,
+    /// The user picked the episode in the episode panel (`Act::Pick`). False for the countdown
+    /// end, "下一集", `N`, the natural end and "繼續播放". A panel pick starts without the
+    /// seamless start (REQ-UX-036).
+    pub picked: bool,
 }
 
 /// The count for the next episode: 0 after input in this one, else one more.
@@ -328,12 +332,12 @@ impl Player {
                     eprintln!("[ui] t={secs:.3} next: panel pick episode={} via={via} (playing; panel closed)", i + 1);
                     n.panel = None;
                 } else if i < n.eps.list.len() {
-                    self.play_pick(NextPick::Episode(i), via);
+                    self.play_pick(NextPick::Episode(i), via, true);
                 }
             }
             Act::Next(via) => {
                 if let Some(p) = n.eps.next() {
-                    self.play_pick(p, via);
+                    self.play_pick(p, via, false);
                 }
             }
             Act::WatchCredits(via) => {
@@ -348,7 +352,7 @@ impl Player {
                 eprintln!("[ui] t={secs:.3} next: still watching answer=continue via={via}");
                 n.touched = true;
                 if let Some(p) = n.eps.next() {
-                    self.play_pick(p, "still-watching");
+                    self.play_pick(p, "still-watching", false);
                 }
             }
             Act::Answer(_, via) => {
@@ -360,7 +364,7 @@ impl Player {
     }
 
     /// Close the player; the browse window plays `p`.
-    fn play_pick(&mut self, p: NextPick, via: &'static str) {
+    fn play_pick(&mut self, p: NextPick, via: &'static str, picked: bool) {
         let secs = self.secs(Instant::now());
         let Some(n) = &mut self.next else { return };
         // Only the countdown end and the natural end are plays with no input; every other way
@@ -372,7 +376,7 @@ impl Player {
             NextPick::NextSeason => format!("season={} episode=1", n.eps.next_season.as_deref().unwrap_or("")),
         };
         eprintln!("[ui] t={secs:.3} next: play {what} via={via} unattended={unattended}");
-        n.pick = Some(NextPlay { pick: p, unattended });
+        n.pick = Some(NextPlay { pick: p, unattended, picked });
         n.panel = None;
         n.countdown = None;
         n.asking = None;
@@ -603,7 +607,7 @@ mod tests {
     /// key wins, no next episode.
     #[test]
     fn key_close_wins_over_the_pick() {
-        let p = Some(NextPlay { pick: NextPick::Episode(1), unattended: 1 });
+        let p = Some(NextPlay { pick: NextPick::Episode(1), unattended: 1, picked: false });
         assert_eq!(pick_after(Some("next"), p), p);
         assert_eq!(pick_after(Some("Esc"), p), None);
         assert_eq!(pick_after(Some("Q"), p), None);

@@ -555,6 +555,9 @@ impl Source for NetflixLogin {
     fn switch_profile(&self, id: &str, pin: Option<Secret>) -> std::result::Result<(), ProfileError> {
         Source::switch_profile(self.catalog()?.as_ref(), id, pin)
     }
+    fn postplay(&self, id: &str) -> Option<cat::PostPlay> {
+        Source::postplay(self.catalog().ok()?.as_ref(), id)
+    }
 }
 
 /// One GET of a public Disney+ page with the web client's User-Agent.

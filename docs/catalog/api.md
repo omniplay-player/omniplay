@@ -383,16 +383,31 @@ path=<路徑1 JSON>&path=<路徑2 JSON>&...&authURL=<authURL>
 
 請求：`POST https://web.prod.cloud.netflix.com/graphql`，本文是 JSON。
 
+2026-12-17 更新（DEF-NF-WEB-ORDER-SEARCH Redo，issue #280）：header 照網頁版的搜尋請求送。來源是 qa 的觀察 `docs/qa/DEF-NF-WEB-ORDER-obs.md` O4、O5，值見 `docs/triage/DEF-NF-WEB-ORDER.md` 11.1 節。
+
 | header | 值 |
 |---|---|
-| `Content-Type` | `application/json` |
 | `Accept` | `*/*` |
+| `Accept-Language` | `en-US,en;q=0.9`（lead 決定，triage 11.2 節。不影響順序，11.5 節） |
+| `Content-Type` | `application/json` |
+| `Cookie`、`User-Agent` | 和 shakti 請求相同 |
 | `Origin` | `https://www.netflix.com` |
 | `Referer` | `https://www.netflix.com/browse` |
-| `x-netflix.nq.stack` | `prod` |
-| `x-netflix.request.client.user.guid` | `Site.profile_guid` |
-| `Cookie`、`User-Agent` | 和 shakti 請求相同 |
-| `X-Netflix.browserVersion`、`X-Netflix.osName`、`X-Netflix.osVersion`、`X-Netflix.uiVersion` | `Site` 的 `browser_version`、`os_name`、`os_version`、`ui_version`。值是空字串時不送 |
+| `x-netflix.context.app-version` | `Site.ui_version`（`/browse` 的 `uiVersion`）。值是空字串時不送 |
+| `x-netflix.context.hawkins-version` | `6.2.0` |
+| `x-netflix.context.locales` | `Site.locale`（`/browse` 的 `geo.data.preferredLocale.id`，例如 `zh-TW`） |
+| `x-netflix.context.operation-name` | `SearchPageQueryResults` |
+| `x-netflix.context.ui-flavor` | `akira` |
+| `x-netflix.request.attempt` | `1` |
+| `x-netflix.request.client.context` | `{"appstate":"foreground"}` |
+| `x-netflix.request.id` | 每個請求新產生，32 個小寫 16 進位字元 |
+| `x-netflix.request.originating.url` | `https://www.netflix.com/search?q=<詞>`。詞照 JavaScript `encodeURIComponent` 編碼 |
+| `x-netflix.request.toplevel.uuid` | 每個請求新產生，小寫 UUID v4 |
+
+- 不送瀏覽器自己加的 header：`sec-ch-ua*`、`sec-fetch-*`、`accept-encoding`、`content-length`、`priority`。omniplay 其他的網頁請求也不送這些（lead 決定 56）。
+- 不送網頁版搜尋請求沒有的 header：`x-netflix.nq.stack`、`x-netflix.request.client.user.guid`、`X-Netflix.browserVersion`、`X-Netflix.osName`、`X-Netflix.osVersion`、`X-Netflix.uiVersion`。設定檔由 `NetflixId` cookie 決定。
+- log 不寫 header 的值與 cookie。
+- 401 或 404 重讀 `/browse` 後再送時，header 重新產生（新的 `request.id` 與 `toplevel.uuid`）。連線錯誤的重試用同一組 header，`attempt` 仍是 `1`。
 
 本文不帶 `authURL`。
 
@@ -416,7 +431,7 @@ path=<路徑1 JSON>&path=<路徑2 JSON>&...&authURL=<authURL>
 | `….entities.edges[].node.displayString` | 片名。我們不用，片名取自第 2 步 |
 | `errors[]` | 有任何一筆就是錯誤。只取 `extensions.code`，沒有時取 `message`，最多 80 字元 |
 
-- id 依回應順序排列，去掉重複，最多 47 個（`SEARCH_MAX`）。
+- id 依回應順序排列，去掉重複，最多 48 個（`SEARCH_MAX`，網頁版的 `pageSize`）。
 - 有略過的種類時，印一行 `[catalog] search: skipped GraphQL kinds: <種類>=<數量>, …`。不印片名與 id。
 - 結果只有 1 頁，`next` 是 `None`。`from` 不是 0 時回傳空頁面，不送請求。
 - persisted query id 是 Netflix 網頁版的常數，網頁版改版時可能失效。失效時回應是 `errors` 或非 200，`search` 回傳錯誤，不會變成空結果，也不改用舊的 id。新的 id 要從網頁版取得。

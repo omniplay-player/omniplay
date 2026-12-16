@@ -164,5 +164,23 @@ class Install(unittest.TestCase):
             self.assertEqual(sorted(t.getnames()), ["nfplay", "nfview"])
 
 
+class PlanTasks(unittest.TestCase):
+    """Lead decision 109: promote reads the task list of the version table in next.md."""
+
+    def test_row_of_the_version(self):
+        with tempfile.TemporaryDirectory() as d:
+            r = load(Path(d) / "root")
+            r.PLAN = Path(d) / "next.md"
+            r.PLAN.write_text(
+                "| 版本 | 切線 | 任務 | 狀態 |\n|---|---|---|---|\n"
+                "| 0.3.1 | `hotfix/v0.3.1` | G6-SEEK-FIX2 TD-PSS-VULKAN | 正式版 |\n"
+                "| 0.4.0 | `release/v0.4.0` @ `526e24b` | D1-HLS UX-BAR | 已切線 |\n")
+            self.assertEqual(r.plan_tasks("0.4.0"), ["D1-HLS", "UX-BAR"])
+            self.assertEqual(r.plan_tasks("0.3.1"), ["G6-SEEK-FIX2", "TD-PSS-VULKAN"])
+            self.assertIsNone(r.plan_tasks("0.5.0"), "no row: promote uses the rc report")
+            r.PLAN = Path(d) / "missing.md"
+            self.assertIsNone(r.plan_tasks("0.4.0"))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

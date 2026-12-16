@@ -18,7 +18,7 @@ DEF-NF-WEB-ORDER-SEARCH 已登錄（0.5.0 目標任務）。交接單是 `docs/t
 | 10 | UX-MYLIST | 同上 |
 | 11 | UX-SPEED | 同上 |
 
-- 進行中：DEF-SCRIPT-TAP-REPAINT（swe-144）、DEF-RELOGIN-Q（swe-145）。
+- 正在做：DEF-SCRIPT-TAP-REPAINT（swe-144）、DEF-RELOGIN-Q（swe-145）。
 - 有相依時跳過該任務，派下一個。
 - 條件式任務不在這個表。條件滿足時 lead 決定插入的位置。
 

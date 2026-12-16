@@ -941,16 +941,31 @@ impl Player {
                     shot(&self.ctx, arg, self.test_content, "ui", self.t0);
                 }
                 "move" | "tap" => match point_arg(arg) {
-                    Some(pos) if verb == "move" => self.inject.push_back(vec![Event::PointerMoved(pos)]),
-                    Some(pos) => self.inject.extend(tap_events(pos)),
+                    Some(pos) => {
+                        if verb == "move" {
+                            self.inject.push_back(vec![Event::PointerMoved(pos)]);
+                        } else {
+                            self.inject.extend(tap_events(pos));
+                        }
+                        // The events go in at the next frame (`raw_input`): make one now.
+                        self.ctx.request_repaint();
+                    }
                     None => eprintln!("[ui] script: bad point {arg}"),
                 },
                 "drag" => match drag_arg(arg) {
-                    Some((pos, d)) => self.inject.extend(drag_events(pos, d)),
+                    Some((pos, d)) => {
+                        self.inject.extend(drag_events(pos, d));
+                        // The events go in at the next frame (`raw_input`): make one now.
+                        self.ctx.request_repaint();
+                    }
                     None => eprintln!("[ui] script: bad drag {arg}"),
                 },
                 "wheel" => match wheel_arg(arg) {
-                    Some((pos, dy)) => self.inject.extend(wheel_events(pos, dy)),
+                    Some((pos, dy)) => {
+                        self.inject.extend(wheel_events(pos, dy));
+                        // The events go in at the next frame (`raw_input`): make one now.
+                        self.ctx.request_repaint();
+                    }
                     None => eprintln!("[ui] script: bad wheel {arg}"),
                 },
                 "sub" if arg == "off" => self.menu_pick(MenuKind::Subs, 0, "script"),

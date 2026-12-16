@@ -2182,3 +2182,4 @@ triage 的判讀：`docs/triage/DEF-NF-WEB-ORDER.md` 第 7 節。qa 的觀察：
 4. 主打區：這個設定檔的首頁沒有主打區，數值 [不確定]。REQ-UX-001 的主打區維持現在的版面，等下次觀察有主打區的設定檔。
 5. omniplay 預設的視窗內部寬度是 1280，落在第 2 區間（每排 5 張）。
 6. `src/theme.rs` 用 1 個表放這 3 個區間，不寫成散落的常數。
+7. 區間表放在 UX-STYLE-HOME，不放 TD-UI-THEME。理由：TD-UI-THEME 只搬現有的常數，畫面不變。區間表會改變首頁的版面，屬於 UX-STYLE-HOME 的範圍。TD-UI-THEME 只加 `OMNIPLAY_WINDOW_SIZE`（決定 113 第 2 點）。

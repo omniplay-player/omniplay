@@ -1895,3 +1895,13 @@ coordinator 轉達使用者的指示：租約上限改成每個服務 2 個。�
 3. swe 的範圍：`src/poster.rs`（含測試）、`docs/usage.md` 第 57、82 行。
 4. sa 修 REQ-PLAY-113、`browse.md` 第 20、97 行、REQ-MSV-063 的目錄清單。
 5. 版本建議 0.4.0：REQ-CLI-054 是 0.4.0 的需求，只改 1 行程式。v0.4.0 還沒切線。排序由 pm 決定。
+
+### lead 決定 100：BRAND-ICONS 由臨時 tab 做（2026-12-16）
+
+coordinator 轉達使用者的新需求：omniplay 的 icon 與 banner 設計稿，5 種風格，1 個 HTML 頁面並排比較。
+
+- 執行者：臨時 tab `design-1`。只寫 `docs/brand/` 的設計稿，不改程式，不佔 swe 名額（swe 名額 2 個是開發程式用，決定 85）。流程照 issue：PR、review、platform 合併。
+- 位置：`docs/brand/index.html`，各風格的 SVG 在 `docs/brand/<風格代號>/`。
+- 版本：不排版號，不在執行檔內，不擋出版。合併時版本範圍檢查要豁免，同決定 92。
+- 界線：原創，不用任何服務的名稱、標誌、配色、字型。頁面不載入外部資源。
+- 完成後 lead 把檔案路徑回報 coordinator。

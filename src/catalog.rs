@@ -17,8 +17,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Items per page (`from` .. `from + 44`), as in the reference implementation.
 pub const PAGE: u32 = 45;
-/// Search result limit (5th path element of the search request).
-const SEARCH_MAX: u32 = 47;
+/// Search result limit: the web UI `pageSize` of `SearchPageQueryResults`.
+const SEARCH_MAX: u32 = 48;
 /// LoCo rows read for the home structure (`componentSummary` only).
 const LOCO_ROWS: usize = 50;
 /// Extra LoCo ranks whose items come with the first home request (billboard and empty rows are dropped).
@@ -769,7 +769,7 @@ impl Catalog {
         let body = catalog_gql::search_body(term);
         let mut refreshed = false;
         loop {
-            let headers = catalog_gql::headers(&msl::read_site(&self.site), &self.cookies);
+            let headers = catalog_gql::headers(&msl::read_site(&self.site), &self.cookies, term);
             let (code, text) = self.post_retry("search", catalog_gql::URL, &headers, &body)?;
             match code {
                 200 => {
@@ -1576,12 +1576,12 @@ mod tests {
 
     impl Http for Fake {
         fn post(&self, url: &str, headers: &[(&str, String)], body: &str) -> Result<(u16, String), String> {
-            assert!(headers.iter().any(|(k, v)| *k == "x-netflix.request.client.user.guid" && v == "GUID1"));
             self.posts.fetch_add(1, Ordering::SeqCst);
             self.bodies.lock().unwrap().push(body.to_string());
             if url == catalog_gql::URL {
                 return (self.gql)(&serde_json::from_str(body).expect("GraphQL body is JSON"), headers);
             }
+            assert!(headers.iter().any(|(k, v)| *k == "x-netflix.request.client.user.guid" && v == "GUID1"));
             assert!(url.ends_with(&format!("/pathEvaluator?{QUERY}")), "{url}");
             let paths: Vec<Value> = body
                 .split('&')
@@ -2114,7 +2114,9 @@ mod tests {
                 assert_eq!(b["variables"]["options"]["session"]["id"].as_str().unwrap().len(), 36);
                 assert!(h.iter().any(|(k, v)| *k == "Content-Type" && v == "application/json"));
                 assert!(h.iter().any(|(k, v)| *k == "Cookie" && v.contains(COOKIE_VAL)));
-                assert!(!h.iter().any(|(k, _)| k.starts_with("X-Netflix.")), "empty Site values are not sent");
+                assert!(!h.iter().any(|(k, _)| k.starts_with("X-Netflix.")), "no old X-Netflix.* headers");
+                assert!(!h.iter().any(|(k, _)| k.contains("user.guid") || k.contains("nq.stack")), "no old headers");
+                assert!(h.iter().any(|(k, v)| *k == "x-netflix.context.locales" && v == "zh-TW"));
                 gql_answer(&[
                     ("PinotListSection", &[("Movie", json!(9999))]),
                     (
@@ -2159,7 +2161,7 @@ mod tests {
             move |_, _| gql_answer(&[("PinotGallerySection", &ids)]),
             |p| {
                 let asked = p[0][1].as_array().unwrap();
-                assert_eq!(asked.len(), 47, "SEARCH_MAX ids");
+                assert_eq!(asked.len(), 48, "SEARCH_MAX ids");
                 // Netflix gives no entry for id 5.
                 let mut r: Value = serde_json::from_str(&videos_answer(p).unwrap().1).unwrap();
                 r["jsonGraph"]["videos"].as_object_mut().unwrap().remove("5");
@@ -2167,10 +2169,10 @@ mod tests {
             },
         );
         let page = t.cat.search("many", 0).unwrap();
-        assert_eq!(page.items.len(), 46);
+        assert_eq!(page.items.len(), 47);
         assert_eq!((page.items[3].id.as_str(), page.items[4].id.as_str()), ("4", "6"));
         let logs = t.logs.lock().unwrap().join("\n");
-        assert!(logs.contains("[catalog] search: 1 of 47 ids without videos entry (graph keys: videos)"), "{logs}");
+        assert!(logs.contains("[catalog] search: 1 of 48 ids without videos entry (graph keys: videos)"), "{logs}");
     }
 
     /// DEF-NF-WEB-ORDER-SEARCH: `Episode` entities stay in answer order when Falcor says show or
@@ -2261,15 +2263,28 @@ mod tests {
     #[test]
     fn search_graphql_404_refreshes_site_once() {
         let n = Arc::new(AtomicUsize::new(0));
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let s = sent.clone();
         let t = fake_gql(
-            move |_, _| match n.fetch_add(1, Ordering::SeqCst) {
-                0 => Ok((404, String::new())),
-                _ => gql_answer(&[("PinotGallerySection", &[("Show", json!(11))])]),
+            move |_, h| {
+                s.lock().unwrap().extend(h.iter().map(|(_, v)| v.clone()));
+                match n.fetch_add(1, Ordering::SeqCst) {
+                    0 => Ok((404, String::new())),
+                    _ => gql_answer(&[("PinotGallerySection", &[("Show", json!(11))])]),
+                }
             },
             videos_answer,
         );
         assert_eq!(t.cat.search("x", 0).unwrap().items[0].id, "11");
         assert_eq!((t.posts(), t.sites.load(Ordering::SeqCst)), (3, 1));
+        // The log has no header values (DEF-NF-WEB-ORDER-SEARCH Redo acceptance 1).
+        let logs = t.logs.lock().unwrap().join("\n");
+        assert!(logs.contains("GraphQL HTTP 404"), "{logs}");
+        let sent = sent.lock().unwrap();
+        assert!(sent.len() >= 30);
+        for v in sent.iter().filter(|v| v.len() >= 5) {
+            assert!(!logs.contains(v.as_str()), "header value in log: {logs}");
+        }
         // 401 twice: one refresh, then the error.
         let t = fake_gql(|_, _| Ok((401, String::new())), |_| panic!());
         assert_eq!(t.cat.search("x", 0), Err(CatalogError::Api("search: GraphQL HTTP 401".into())));

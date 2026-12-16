@@ -25,8 +25,11 @@
 //!   report is a batch of CloudEvents envelopes and a `client` block, the web SDK's format
 //!   (`event_body`, triage DEF-DSN-PROGRESS-400 2). The `send` URL's `{condition}` is `fresh`.
 //!   A failed report is a log line only: the playback goes on, the player and the screen get no
-//!   error (lead decision 93). `NFVIEW_DSN_PROGRESS_VALIDATE=1` also sends the first batch to the
-//!   `validate` endpoint (`VALIDATE_ENV`).
+//!   error (lead decision 93). The `data` of each envelope has the ids of the playback that the
+//!   service needs to store the position (triage DEF-DSN-PROGRESS-400 6.4, 6.6): `entityId`,
+//!   `actionInfoBlock` (`getDeeplink`), `playbackInfoBlock` (`mediaPayload`) and
+//!   `subscriptionId` (one account query per program). After the end, one `getUserState` read
+//!   gives the stored position for the log (`progress userstate`).
 //! - Errors (REQ-DSN-014, research 7): `PlayError`, Chinese messages without the service name
 //!   (the login hint names the login command only). `NFVIEW_FAKE_LICENSE_ERR=disney:<kind>`
 //!   injects one (`fake_license_error`).
@@ -74,8 +77,8 @@ pub const ENTITLEMENT_PATHS: [&str; 2] = ["/data/me/activeSession/entitlements",
 /// `refIdType`: it is a field of the `mediaPayload` body.
 pub const REF_DEEPLINK: &str = "deeplinkId";
 /// The progress events of one playback, by the names of the log lines. `event_body` gives the
-/// envelopes of each one (triage DEF-DSN-PROGRESS-400 2.5): `EV_START` is startup `requested`
-/// and `ready`, event `started` and one heartbeat; `EV_PAUSE`, `EV_RESUME`, `EV_END` are event
+/// envelopes of each one (triage DEF-DSN-PROGRESS-400 2.5): `EV_START` is the startup
+/// envelopes of `STARTUP_ACTIVITIES`, event `started` and one heartbeat; `EV_PAUSE`, `EV_RESUME`, `EV_END` are event
 /// `paused`, `resumed`, `ended`; `EV_HEARTBEAT` is one periodic heartbeat.
 pub const EV_START: &str = "playbackStarted";
 pub const EV_PAUSE: &str = "playbackPaused";
@@ -90,10 +93,12 @@ pub const T_HEARTBEAT: &str = "urn:dss:event:client:playback:heartbeat:v1";
 pub const DATA_CONTENT_TYPE: &str = "application/json;charset=utf-8";
 /// `client.device` values the player does not know (lead addition 2 of issue #277).
 pub const UNKNOWN_DEVICE: &str = "n/a";
-/// Environment variable: `1` also POSTs the first batch of a playback to the SDK config's
-/// `validate` endpoint (triage DEF-DSN-PROGRESS-400 4 step 6). The log gets the status and the
-/// error codes and field paths of the answer only.
-pub const VALIDATE_ENV: &str = "NFVIEW_DSN_PROGRESS_VALIDATE";
+/// `startupActivity` of the startup envelopes of `EV_START`, in order (triage
+/// DEF-DSN-PROGRESS-400 6.6 step 5; SG `progress.py` `STARTUP_ACTIVITIES`).
+pub const STARTUP_ACTIVITIES: [&str; 9] = ["requested", "fetched", "preparing", "masterFetched", "drmKeyFetched", "variantFetched", "variantFetched", "initialized", "ready"];
+/// Account query for the progress `subscriptionId` (triage 6.6 step 4). [不確定] the web
+/// client's query: this is SG's `SubscriptionQuery`.
+pub const Q_SUBSCRIPTIONS: &str = "query SubscriptionQuery { me { identity { subscriber { subscriptions { id isEntitled } } } } }";
 /// A progress event every this long while playing (research 6.2: 30 s).
 pub const HEARTBEAT: Duration = Duration::from_secs(30);
 /// `{condition}` of the progress `send` URL: the web client's value for the current token
@@ -222,6 +227,8 @@ pub enum ProgressFailure {
     Net(String),
     /// Not sent: no endpoint, or no usable login data.
     NotSent(&'static str),
+    /// HTTP 202: the service refused some events; the `status` of each one.
+    Rejected(Vec<String>),
 }
 
 impl fmt::Display for ProgressFailure {
@@ -230,6 +237,7 @@ impl fmt::Display for ProgressFailure {
             ProgressFailure::Http { status, .. } => write!(f, "HTTP {status}"),
             ProgressFailure::Net(kind) => write!(f, "network error: {kind}"),
             ProgressFailure::NotSent(why) => f.write_str(why),
+            ProgressFailure::Rejected(_) => f.write_str("HTTP 202"),
         }
     }
 }
@@ -456,8 +464,9 @@ pub struct PlayEndpoints {
     pub license: Endpoint,
     /// `services.httpEnvelope.client.endpoints.send` (progress). [不確定] (T10)
     pub progress: Option<Endpoint>,
-    /// `services.httpEnvelope.client.endpoints.validate` (`VALIDATE_ENV` only).
-    pub validate: Option<Endpoint>,
+    /// `services.explore.client.endpoints.getUserState`, `{version}` in the href: the stored
+    /// position after the end (`Account::user_state_line`).
+    pub user_state: Option<Endpoint>,
 }
 
 impl PlayEndpoints {
@@ -469,7 +478,7 @@ impl PlayEndpoints {
             media: need("media", "mediaPayload")?,
             license: need("drm", "widevineLicense")?,
             progress: need("httpEnvelope", "send").ok(),
-            validate: need("httpEnvelope", "validate").ok(),
+            user_state: need("explore", "getUserState").ok(),
         })
     }
 }
@@ -490,6 +499,49 @@ pub struct Account {
     /// `client.application.id` of the progress batches: the login page's `application.id`
     /// (`parse_app_id`), else `UNKNOWN_DEVICE`.
     app_id: String,
+    /// The progress `subscriptionId`: asked once per program (`subscription_id`).
+    subscription: std::sync::OnceLock<Option<String>>,
+}
+
+/// What `getDeeplink` (and `getPage`) give for the progress reports of one playback (triage
+/// DEF-DSN-PROGRESS-400 6.6 steps 1, 3, 8).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PlaybackTarget {
+    /// `resourceId` of the playback action (the `mediaPayload` `playbackId`).
+    pub resource_id: String,
+    /// `data.entityId`: the playback action's `deeplinkId` (else the one asked for), without
+    /// an `entity-` prefix, as SG.
+    pub entity_id: String,
+    /// `data.actionInfoBlock`: the first non-empty `infoBlock` of the action's `options[]`.
+    /// [不確定] the place (SG `plugin.py` 903 to 907).
+    pub action_info: Option<String>,
+    /// `data.mediaTitle`: the action's `internalTitle`.
+    pub media_title: Option<String>,
+    /// `personalization.pid` of the title, for `getUserState`. [不確定] the place.
+    pub pid: Option<String>,
+}
+
+/// What the `mediaPayload` answer gives besides the playlist URL (`tracking.qoe`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MediaQoe {
+    /// `data.playbackInfoBlock`.
+    pub playback_info: Option<String>,
+    /// `data.pboVersion`.
+    pub pbo_version: Option<u64>,
+}
+
+/// One playback: the master playlist URL, the account answer and the progress ids.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Playback {
+    pub master: String,
+    pub me: Me,
+    pub target: PlaybackTarget,
+    pub qoe: MediaQoe,
+}
+
+/// A non-empty string at `ptr` of `v`.
+fn str_at(v: &Value, ptr: &str) -> Option<String> {
+    v.pointer(ptr).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string)
 }
 
 /// The account answer of `Account::me`: the ad plan check and the progress `subject` ids.
@@ -535,7 +587,7 @@ impl Account {
     }
 
     pub fn from_parts(net: Arc<dyn Net>, web: WebClient, auth: Endpoints, play: PlayEndpoints, path: &Path, now: fn() -> u64) -> Account {
-        Account { net, web, auth, play, path: path.to_path_buf(), now, token_lock: Mutex::new(()), app_id: UNKNOWN_DEVICE.into() }
+        Account { net, web, auth, play, path: path.to_path_buf(), now, token_lock: Mutex::new(()), app_id: UNKNOWN_DEVICE.into(), subscription: std::sync::OnceLock::new() }
     }
 
     /// Run `f` on a `disney_auth::Session` of the login data file.
@@ -607,10 +659,10 @@ impl Account {
     /// The `deeplinkId` of `t`. A page: `getPage` (the parameters of
     /// `disney_catalog::entity_page_query`), then the first `playback` action's `deeplinkId`,
     /// else the first `playbackDeeplink` action's `refId` (triage 7.4). No playback action is
-    /// `PlayError::NoPlayback`.
-    pub fn deeplink_id(&self, t: &TitleRef) -> Result<String> {
+    /// `PlayError::NoPlayback`. With the page's `personalization.pid` when it has one.
+    pub fn deeplink_id(&self, t: &TitleRef) -> Result<(String, Option<String>)> {
         let page_id = match t {
-            TitleRef::Deeplink(id) => return Ok(id.clone()),
+            TitleRef::Deeplink(id) => return Ok((id.clone(), None)),
             TitleRef::Page(id) => id,
         };
         if !url_safe(page_id) {
@@ -632,13 +684,14 @@ impl Account {
             actions.iter().filter(|a| a.get("type").and_then(Value::as_str) == Some(kind)).find_map(|a| a.get(key).and_then(Value::as_str)).filter(|s| !s.is_empty())
         };
         let id = find("playback", "deeplinkId").or_else(|| find("playbackDeeplink", "refId")).ok_or(PlayError::NoPlayback)?;
-        Ok(id.to_string())
+        Ok((id.to_string(), str_at(&v, "/data/page/personalization/pid")))
     }
 
     /// `getDeeplink` (`refId=<deeplinkId>`, `refIdType=deeplinkId`, `action=playback`): the
-    /// `resourceId` of the playback action.
-    pub fn resource_id(&self, t: &TitleRef) -> Result<String> {
-        let deeplink_id = self.deeplink_id(t)?;
+    /// `resourceId` of the playback action, with the progress ids of the same answer. No
+    /// `infoBlock`: one log line `progress field actionInfoBlock missing` (no value in it).
+    pub fn playback_target(&self, t: &TitleRef) -> Result<PlaybackTarget> {
+        let (deeplink_id, page_pid) = self.deeplink_id(t)?;
         if !url_safe(&deeplink_id) {
             bail!("Disney+ deeplink id has a character that is not allowed");
         }
@@ -650,12 +703,24 @@ impl Account {
         let url = format!("{base}{sep}refId={deeplink_id}&refIdType={REF_DEEPLINK}&action=playback");
         let body = self.call("getDeeplink", "GET", &self.play.deeplink, url, "application/json", None)?;
         let v: Value = serde_json::from_slice(&body).map_err(|_| anyhow!("Disney+ getDeeplink: answer is not JSON"))?;
-        v.pointer("/data/deeplink/actions")
+        let action = v
+            .pointer("/data/deeplink/actions")
             .and_then(Value::as_array)
-            .and_then(|a| a.iter().find(|x| x.get("type").and_then(Value::as_str) == Some("playback")))
-            .and_then(|x| x.get("resourceId").and_then(Value::as_str))
-            .map(str::to_string)
-            .ok_or_else(|| anyhow!("Disney+ getDeeplink: no playback action"))
+            .and_then(|a| a.iter().find(|x| x.get("type").and_then(Value::as_str) == Some("playback")));
+        let resource_id = action.and_then(|x| str_at(x, "/resourceId")).ok_or_else(|| anyhow!("Disney+ getDeeplink: no playback action"))?;
+        let action = action.cloned().unwrap_or_default();
+        let action_info = action.get("options").and_then(Value::as_array).and_then(|o| o.iter().find_map(|x| str_at(x, "/infoBlock")));
+        if action_info.is_none() {
+            eprintln!("[disney] progress field actionInfoBlock missing");
+        }
+        let entity = str_at(&action, "/deeplinkId").unwrap_or(deeplink_id);
+        Ok(PlaybackTarget {
+            resource_id,
+            entity_id: entity.strip_prefix("entity-").unwrap_or(&entity).to_string(),
+            action_info,
+            media_title: str_at(&action, "/internalTitle"),
+            pid: str_at(&action, "/personalization/pid").or_else(|| str_at(&v, "/data/deeplink/personalization/pid")).or(page_pid),
+        })
     }
 
     /// The `mediaPayload` request body: the shape of the web client's playback session on
@@ -684,37 +749,104 @@ impl Account {
         })
     }
 
-    /// POST `mediaPayload`: the master playlist URL (`stream.sources[0].complete.url`). The
-    /// request has `X-Disney-PlaybackId` = `resource_id`, as the web client (triage 3.2).
-    pub fn master_url(&self, resource_id: &str, session_id: &str) -> Result<String> {
+    /// POST `mediaPayload`: the master playlist URL (`stream.sources[0].complete.url`) and the
+    /// progress values of `tracking.qoe` (no `playbackInfoBlock`: one log line
+    /// `progress field playbackInfoBlock missing`). The request has `X-Disney-PlaybackId` =
+    /// `resource_id`, as the web client (triage 3.2).
+    pub fn master_url(&self, resource_id: &str, session_id: &str) -> Result<(String, MediaQoe)> {
         let mut ep = self.play.media.clone();
         let url = ep.href.replace("{scenario}", SCENARIO);
         ep.headers.push(("X-Disney-PlaybackId".into(), resource_id.into()));
         let body = Self::media_request(resource_id, session_id).to_string().into_bytes();
         let answer = self.call("mediaPayload", "POST", &ep, url, "application/vnd.media-service+json", Some(("application/json", body)))?;
         let v: Value = serde_json::from_slice(&answer).map_err(|_| anyhow!("Disney+ mediaPayload: answer is not JSON"))?;
-        v.pointer("/stream/sources/0/complete/url")
+        let url = v
+            .pointer("/stream/sources/0/complete/url")
             .and_then(Value::as_str)
             .filter(|u| u.starts_with("https://"))
             .map(str::to_string)
-            .ok_or_else(|| anyhow!("Disney+ mediaPayload: no playlist URL"))
+            .ok_or_else(|| anyhow!("Disney+ mediaPayload: no playlist URL"))?;
+        let qoe = MediaQoe {
+            playback_info: str_at(&v, "/tracking/qoe/playbackInfoBlock"),
+            pbo_version: v.pointer("/tracking/qoe/pboVersion").and_then(|p| p.as_u64().or_else(|| p.as_str().and_then(|s| s.parse().ok()))),
+        };
+        if qoe.playback_info.is_none() {
+            eprintln!("[disney] progress field playbackInfoBlock missing");
+        }
+        Ok((url, qoe))
     }
 
     /// The master playlist URL of `t`: ad plan check, then (a page) `getPage`, then
     /// `getDeeplink`, then `mediaPayload`.
     /// An ad plan is `PlayError::AdPlan` before any playback request.
     pub fn playback_url(&self, t: &TitleRef, session_id: &str) -> Result<String> {
-        Ok(self.playback(t, session_id)?.0)
+        Ok(self.playback(t, session_id)?.master)
     }
 
-    /// `playback_url`, with the account answer (`me`) for the progress reports.
-    pub fn playback(&self, t: &TitleRef, session_id: &str) -> Result<(String, Me)> {
+    /// `playback_url`, with the account answer (`me`) and the ids for the progress reports.
+    pub fn playback(&self, t: &TitleRef, session_id: &str) -> Result<Playback> {
         let me = self.me()?;
         if !me.ad_free {
             return Err(PlayError::AdPlan.into());
         }
-        let rid = self.resource_id(t)?;
-        Ok((self.master_url(&rid, session_id)?, me))
+        let target = self.playback_target(t)?;
+        let (master, qoe) = self.master_url(&target.resource_id, session_id)?;
+        Ok(Playback { master, me, target, qoe })
+    }
+
+    /// The progress `subscriptionId` (triage 6.6 step 4): the id of the first subscription with
+    /// `isEntitled` true, from `Q_SUBSCRIPTIONS`. Asked once per program; a failure or no such
+    /// subscription is None for the program, with one log line
+    /// `progress field subscriptionId missing` (no id, no answer in it).
+    pub fn subscription_id(&self) -> Option<String> {
+        self.subscription
+            .get_or_init(|| {
+                let id = self.with_session(|s| s.query("SubscriptionQuery", Q_SUBSCRIPTIONS, json!({}))).ok().and_then(|v| {
+                    v.pointer("/data/me/identity/subscriber/subscriptions")
+                        .and_then(Value::as_array)?
+                        .iter()
+                        .filter(|r| r.get("isEntitled").and_then(Value::as_bool) == Some(true))
+                        .find_map(|r| str_at(r, "/id"))
+                });
+                if id.is_none() {
+                    eprintln!("[disney] progress field subscriptionId missing");
+                }
+                id
+            })
+            .clone()
+    }
+
+    /// The log line of the stored position of the title with `pid` (triage 6.6 step 8): POST
+    /// `{"pids": [pid]}` to `getUserState`, then `progressPercentage` and `secondsRemaining` of
+    /// `data.entityStates[pid].progress`. One request, only numbers in the line:
+    /// `[disney] progress userstate: progressPercentage=<n> secondsRemaining=<n>`, or
+    /// `no state`, or `not read (<reason>)`. No pid: `not read (no pid)` with no request.
+    pub fn user_state_line(&self, pid: Option<&str>) -> String {
+        let head = "[disney] progress userstate:";
+        let Some(pid) = pid else { return format!("{head} not read (no pid)") };
+        let Some(ep) = &self.play.user_state else { return format!("{head} not read (no getUserState endpoint in the SDK config)") };
+        let url = ep.href.replace("{version}", EXPLORE_VERSION);
+        if url.contains('{') {
+            return format!("{head} not read (getUserState endpoint has an unknown parameter)");
+        }
+        let Ok(token) = self.access() else { return format!("{head} not read (login data not usable)") };
+        let body = json!({"pids": [pid]}).to_string().into_bytes();
+        let (status, answer) = match self.send_with(&token, "getUserState", "POST", ep, url, "application/json", Some(("application/json", body))) {
+            Ok(r) => r,
+            Err(_) => return format!("{head} not read (network error)"),
+        };
+        if status != 200 {
+            return format!("{head} not read (HTTP {status}, error code {})", short_code(&answer));
+        }
+        let Ok(v) = serde_json::from_slice::<Value>(&answer) else { return format!("{head} not read (answer is not JSON)") };
+        let state = match v.pointer("/data/entityStates") {
+            Some(Value::Object(m)) => m.get(pid),
+            Some(Value::Array(a)) => a.iter().find(|s| s.get("pid").and_then(Value::as_str) == Some(pid)),
+            _ => None,
+        };
+        let Some(progress) = state.and_then(|s| s.get("progress")).filter(|p| p.is_object()) else { return format!("{head} no state") };
+        let num = |k: &str| progress.get(k).filter(|n| n.is_number()).map_or("-".to_string(), Value::to_string);
+        format!("{head} progressPercentage={} secondsRemaining={}", num("progressPercentage"), num("secondsRemaining"))
     }
 
     /// The `client` block of the progress batches (triage DEF-DSN-PROGRESS-400 2.3): the web
@@ -740,9 +872,11 @@ impl Account {
     }
 
     /// The context of the progress events of one playback: `session_id` (the `mediaPayload`
-    /// playback session id), the `subject` ids of `me`, the master playlist URL `stream_url`.
-    /// No service session id: one log line `subject without sessionId` (no id in it).
-    pub fn progress_context(&self, session_id: &str, me: &Me, stream_url: &str) -> ProgressContext {
+    /// playback session id), the `subject` ids of `p.me`, the master playlist URL and the ids of
+    /// `p.target` and `p.qoe`. No service session id: one log line `subject without sessionId`
+    /// (no id in it). The `subscriptionId` is not asked here (`Progress::for_account`).
+    pub fn progress_context(&self, session_id: &str, p: &Playback) -> ProgressContext {
+        let me = &p.me;
         if me.session_id.is_none() {
             eprintln!("[disney] progress: subject without sessionId");
         }
@@ -752,7 +886,12 @@ impl Account {
         let mut c = ProgressContext::new(session_id);
         c.subject = subject(me.session_id.as_deref(), me.profile_id.as_deref());
         c.client = self.progress_client();
-        c.stream_url = stream_url.to_string();
+        c.stream_url = p.master.clone();
+        c.entity_id = Some(p.target.entity_id.clone()).filter(|s| !s.is_empty());
+        c.action_info = p.target.action_info.clone();
+        c.playback_info = p.qoe.playback_info.clone();
+        c.pbo_version = p.qoe.pbo_version;
+        c.media_title = p.target.media_title.clone();
         c
     }
 
@@ -764,6 +903,8 @@ impl Account {
     /// POST one progress event to the `send` URL (`progress_url`). Any failure is a
     /// `ProgressFailure`, not a playback error: it does not go through `answer_error` and the
     /// playback goes on (lead decision 93). No progress endpoint in the configuration: not sent.
+    /// 202 (some events refused) is `ProgressFailure::Rejected` with the `status` of each
+    /// refused event (`rejected_statuses`).
     pub fn send_event(&self, body: &Value) -> Result<()> {
         let Some(ep) = &self.play.progress else { return Err(ProgressFailure::NotSent("no progress endpoint in the SDK config").into()) };
         let token = self.access().map_err(|e| {
@@ -777,66 +918,40 @@ impl Account {
         let (status, answer) = self
             .send_with(&token, "progress", "POST", ep, url, "application/json", Some(("application/json", body.to_string().into_bytes())))
             .map_err(|e| ProgressFailure::Net(crate::seek_index::redact_queries(&format!("{e:#}"))))?;
-        if status != 200 {
-            return Err(ProgressFailure::Http { status, code: short_code(&answer) }.into());
-        }
-        Ok(())
-    }
-
-    /// `VALIDATE_ENV`: POST `body` to the `validate` endpoint. The log line: the HTTP status and
-    /// the error codes and field paths of the answer (`validate_line`); no value, no body.
-    pub fn validate_event(&self, body: &Value) -> String {
-        let Some(ep) = &self.play.validate else { return "[disney] progress validate: no validate endpoint in the SDK config".into() };
-        let Ok(token) = self.access() else { return "[disney] progress validate: not sent (login data not usable)".into() };
-        match self.send_with(&token, "progressValidate", "POST", ep, ep.href.clone(), "application/json", Some(("application/json", body.to_string().into_bytes()))) {
-            Ok((status, answer)) => validate_line(status, &answer),
-            Err(e) => format!("[disney] progress validate: not sent (network error: {})", crate::seek_index::redact_queries(&format!("{e:#}"))),
+        match status {
+            200 => Ok(()),
+            202 => Err(ProgressFailure::Rejected(rejected_statuses(&answer)).into()),
+            _ => Err(ProgressFailure::Http { status, code: short_code(&answer) }.into()),
         }
     }
 }
 
-/// The log line of a `validate` answer: `HTTP <status>`, then up to 10 `<code>@<path>` of the
-/// answer's `errors` (or a top-level array). Only the fields `code` and `path` (or `field`,
-/// `location`, `pointer`), only the characters of names and paths, at most 80 each: no value
-/// of the body gets into the log.
-pub fn validate_line(status: u16, answer: &[u8]) -> String {
-    let clean = |v: Option<&Value>| -> String {
-        let s: String = v.and_then(Value::as_str).unwrap_or("-").chars().filter(|c| c.is_ascii_alphanumeric() || "._/[]$:-".contains(*c)).take(80).collect();
-        if s.is_empty() { "-".into() } else { s }
-    };
+/// The `status` of each event a 202 answer refused (`failAcks`, triage 6.2; or a top-level
+/// array): only the characters of a status name, at most 40 each, at most 10. No `eventId`.
+pub fn rejected_statuses(answer: &[u8]) -> Vec<String> {
     let v: Option<Value> = serde_json::from_slice(answer).ok();
-    let list = v.as_ref().and_then(|v| v.get("errors").or(Some(v))).and_then(Value::as_array);
-    let items: Vec<String> = list
-        .map(|l| {
-            l.iter()
-                .take(10)
-                .map(|e| {
-                    let path = ["path", "field", "location", "pointer"].iter().find_map(|k| e.get(*k));
-                    format!("{}@{}", clean(e.get("code")), clean(path))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let n = list.map_or(0, Vec::len);
-    format!("[disney] progress validate: HTTP {status}, errors {n}: {}", if items.is_empty() { "-".into() } else { items.join(", ") })
-}
-
-/// `NFVIEW_DSN_PROGRESS_VALIDATE=1`.
-pub fn validate_enabled() -> bool {
-    std::env::var(VALIDATE_ENV).is_ok_and(|v| v == "1")
-}
-
-/// The sender of the progress batches of `account`. `validate`: the first batch also goes to
-/// the `validate` endpoint first (`Account::validate_event`), one log line.
-pub fn progress_sender(account: &Arc<Account>, validate: bool) -> EventSender {
-    let acc = account.clone();
-    let first = std::sync::atomic::AtomicBool::new(validate);
-    Arc::new(move |b: &Value| {
-        if first.swap(false, std::sync::atomic::Ordering::Relaxed) {
-            eprintln!("{}", acc.validate_event(b));
-        }
-        acc.send_event(b)
+    let list = v.as_ref().and_then(|v| v.get("failAcks").or(Some(v))).and_then(Value::as_array);
+    list.map(|l| {
+        l.iter()
+            .take(10)
+            .map(|e| {
+                let s = match e.get("status") {
+                    Some(Value::String(s)) => s.clone(),
+                    Some(n @ Value::Number(_)) => n.to_string(),
+                    _ => String::new(),
+                };
+                let s: String = s.chars().filter(|c| c.is_ascii_alphanumeric() || "._:-".contains(*c)).take(40).collect();
+                if s.is_empty() { "-".into() } else { s }
+            })
+            .collect()
     })
+    .unwrap_or_default()
+}
+
+/// The sender of the progress batches of `account`.
+pub fn progress_sender(account: &Arc<Account>) -> EventSender {
+    let acc = account.clone();
+    Arc::new(move |b: &Value| acc.send_event(b))
 }
 
 /// Login data errors as playback errors: login expired is `PlayError::Auth`, a refresh the
@@ -901,6 +1016,15 @@ pub struct ProgressContext {
     pub page_view_id: String,
     pub interaction_id: String,
     pub cp_session_id: String,
+    /// The ids of the playback the service needs to store the position (triage 6.4): each one
+    /// is in `data` only when known and not empty.
+    pub entity_id: Option<String>,
+    pub action_info: Option<String>,
+    pub playback_info: Option<String>,
+    pub subscription_id: Option<String>,
+    /// `data.pboVersion` (else 0) and `data.mediaTitle` (else `unknown`).
+    pub pbo_version: Option<u64>,
+    pub media_title: Option<String>,
 }
 
 impl ProgressContext {
@@ -916,14 +1040,37 @@ impl ProgressContext {
             page_view_id: new_uuid(),
             interaction_id: new_uuid(),
             cp_session_id: new_uuid(),
+            entity_id: None,
+            action_info: None,
+            playback_info: None,
+            subscription_id: None,
+            pbo_version: None,
+            media_title: None,
         }
+    }
+
+    /// The log line of the progress ids (triage 6.6 step 8): `yes` or `no` for each, no value.
+    pub fn fields_line(&self) -> String {
+        let yn = |b: bool| if b { "yes" } else { "no" };
+        let has = |v: &Option<String>| yn(v.as_deref().is_some_and(|s| !s.is_empty()));
+        let part = |k: &str| yn(self.subject.split(',').any(|p| p.strip_prefix(k).and_then(|r| r.strip_prefix('=')).is_some_and(|v| !v.is_empty())));
+        format!(
+            "[disney] progress fields: entityId={} actionInfoBlock={} playbackInfoBlock={} subscriptionId={} subject sessionId={} profileId={}",
+            has(&self.entity_id),
+            has(&self.action_info),
+            has(&self.playback_info),
+            has(&self.subscription_id),
+            part("sessionId"),
+            part("profileId"),
+        )
     }
 }
 
 /// The `data` fields of every envelope: the field names of the SG set (triage 2.6; SG: without
 /// the whole set the service answers 200 and stores no position). Values: the player's own
 /// (`playbackSessionId`, `streamUrl`, SGAI of `media_request`, the no-ads plan that `ad_free`
-/// requires, `MAX_RESOLUTION`) or neutral (`0`, `false`, `unknown`, empty). No value of SG's
+/// requires, `MAX_RESOLUTION`), the service's own (the ids of triage 6.4, `pboVersion`,
+/// `mediaTitle`, as they came) or neutral (`0`, `false`, `unknown`, empty). No value of SG's
 /// Android TV capture (lead decision 56).
 fn base_data(c: &ProgressContext, now_ms: u64) -> serde_json::Map<String, Value> {
     let u = "unknown";
@@ -967,14 +1114,14 @@ fn base_data(c: &ProgressContext, now_ms: u64) -> serde_json::Map<String, Value>
         "partner": "disney",
         "productType": "VOD",
         "streamType": "VOD",
-        "pboVersion": 0,
+        "pboVersion": c.pbo_version.unwrap_or(0),
         "playbackSessionId": c.playback_session_id,
         "activitySessionId": c.activity_session_id,
         "pageViewId": c.page_view_id,
         "interactionId": c.interaction_id,
         "cpSessionId": c.cp_session_id,
         "cpVideoIndex": 0,
-        "mediaTitle": u,
+        "mediaTitle": c.media_title.as_deref().unwrap_or(u),
         "streamUrl": c.stream_url,
         "contentKeys": {},
         "contentDurationMs": 0,
@@ -987,10 +1134,13 @@ fn base_data(c: &ProgressContext, now_ms: u64) -> serde_json::Map<String, Value>
         "subscriptionType": "NO_ADS_REQUIRED",
         "monotonicTimestamp": since,
     });
-    match v {
-        Value::Object(m) => m,
-        _ => unreachable!(),
+    let Value::Object(mut m) = v else { unreachable!() };
+    for (k, val) in [("entityId", &c.entity_id), ("actionInfoBlock", &c.action_info), ("playbackInfoBlock", &c.playback_info), ("subscriptionId", &c.subscription_id)] {
+        if let Some(val) = val.as_deref().filter(|s| !s.is_empty()) {
+            m.insert(k.into(), val.into());
+        }
     }
+    m
 }
 
 /// One envelope (triage 2.2): `base_data` with `extra`.
@@ -1043,7 +1193,7 @@ pub fn event_body(kind: &str, c: &ProgressContext, position_ms: u64, now_ms: u64
         )
     };
     let events = match kind {
-        EV_START => vec![startup("requested"), startup("ready"), event("started"), heartbeat(0)],
+        EV_START => STARTUP_ACTIVITIES.iter().map(|a| startup(a)).chain([event("started"), heartbeat(0)]).collect(),
         EV_PAUSE => vec![event("paused")],
         EV_RESUME => vec![event("resumed")],
         EV_END => vec![event("ended")],
@@ -1085,8 +1235,10 @@ impl ProgressLog {
             return Vec::new();
         }
         let mut out = Vec::new();
-        if let Some(ProgressFailure::Http { status, code }) = failure {
-            out.push(format!("[disney] progress: HTTP {status}, error code {code}"));
+        match failure {
+            Some(ProgressFailure::Http { status, code }) => out.push(format!("[disney] progress: HTTP {status}, error code {code}")),
+            Some(ProgressFailure::Rejected(st)) => out.push(format!("[disney] progress: HTTP 202, rejected {}: {}", st.len(), if st.is_empty() { "-".into() } else { st.join(", ") })),
+            _ => {}
         }
         let count = if n > PROGRESS_LOG_FIRST { format!(" ({n} failures since the last sent event)") } else { String::new() };
         out.push(format!("[disney] progress {kind} not sent ({cause}); playback continues{count}"));
@@ -1103,15 +1255,27 @@ struct ProgressState {
     last_sent: Option<Instant>,
 }
 
+/// One queued event: kind (`EV_*`), position and time in milliseconds.
+type Queued = (&'static str, u64, u64);
+
+/// The account side of the progress of one playback besides the sending
+/// (`Progress::for_account`), both on the `disney-progress` thread: `subscription` before the
+/// first batch (then the `progress fields` line), `user_state` (the `progress userstate` line)
+/// after the end event.
+pub struct ProgressAccount {
+    pub subscription: Box<dyn FnOnce() -> Option<String> + Send>,
+    pub user_state: Box<dyn FnOnce() -> String + Send>,
+}
+
 /// Progress reports of one playback: one playback session id for all events. `observe` gets
-/// the player state on the UI thread and never waits: the events go through a channel to the
-/// `disney-progress` thread, which sends them. `end` (license release) queues the end event and
-/// does not wait; `wait_sent` waits for the events after the playback screen has closed
-/// (TD-DSN-PLAY-NITS, PR #155 review nit 1).
+/// the player state on the UI thread and never waits: the event kind, position and time go
+/// through a channel to the `disney-progress` thread, which makes the batches and sends them.
+/// `end` (license release) queues the end event and does not wait; `wait_sent` waits for the
+/// events after the playback screen has closed (TD-DSN-PLAY-NITS, PR #155 review nit 1).
 pub struct Progress {
-    ctx: ProgressContext,
+    session_id: String,
     state: Mutex<ProgressState>,
-    tx: Mutex<Option<mpsc::Sender<(&'static str, Value)>>>,
+    tx: Mutex<Option<mpsc::Sender<Queued>>>,
     done: Mutex<Option<mpsc::Receiver<()>>>,
 }
 
@@ -1124,13 +1288,41 @@ impl Progress {
     }
 
     pub fn with_context(send: EventSender, ctx: ProgressContext) -> Arc<Progress> {
-        let (tx, rx) = mpsc::channel::<(&'static str, Value)>();
+        Self::spawn(send, ctx, None)
+    }
+
+    /// The reports of a Disney+ playback on `account` (`open_with`): `ctx` gets the
+    /// `subscriptionId` before the first batch (`Account::subscription_id`), and after the end
+    /// event one `getUserState` read of the title `pid` (`Account::user_state_line`).
+    pub fn for_account(account: &Arc<Account>, ctx: ProgressContext, pid: Option<String>) -> Arc<Progress> {
+        let (a, b) = (account.clone(), account.clone());
+        let extra = ProgressAccount { subscription: Box::new(move || a.subscription_id()), user_state: Box::new(move || b.user_state_line(pid.as_deref())) };
+        Self::spawn(progress_sender(account), ctx, Some(extra))
+    }
+
+    fn spawn(send: EventSender, ctx: ProgressContext, extra: Option<ProgressAccount>) -> Arc<Progress> {
+        let session_id = ctx.playback_session_id.clone();
+        let (tx, rx) = mpsc::channel::<Queued>();
         let (done_tx, done_rx) = mpsc::channel();
         let spawned = std::thread::Builder::new().name("disney-progress".into()).spawn(move || {
+            let mut ctx = ctx;
+            let (mut subscription, mut user_state) = match extra {
+                Some(x) => (Some(x.subscription), Some(x.user_state)),
+                None => (None, None),
+            };
             let mut log = ProgressLog::default();
-            for (kind, body) in rx {
-                for line in log.lines(kind, &send(&body)) {
+            for (kind, position_ms, now_ms) in rx {
+                if let Some(f) = subscription.take() {
+                    ctx.subscription_id = f();
+                    eprintln!("{}", ctx.fields_line());
+                }
+                for line in log.lines(kind, &send(&event_body(kind, &ctx, position_ms, now_ms))) {
                     eprintln!("{line}");
+                }
+                if kind == EV_END
+                    && let Some(f) = user_state.take()
+                {
+                    eprintln!("{}", f());
                 }
             }
             let _ = done_tx.send(());
@@ -1142,16 +1334,16 @@ impl Progress {
                 None
             }
         };
-        Arc::new(Progress { ctx, state: Mutex::default(), tx: Mutex::new(tx), done: Mutex::new(Some(done_rx)) })
+        Arc::new(Progress { session_id, state: Mutex::default(), tx: Mutex::new(tx), done: Mutex::new(Some(done_rx)) })
     }
 
     pub fn session_id(&self) -> &str {
-        &self.ctx.playback_session_id
+        &self.session_id
     }
 
     fn queue(&self, kind: &'static str, position_ms: u64) {
         if let Some(tx) = &*self.tx.lock().unwrap_or_else(|e| e.into_inner()) {
-            let _ = tx.send((kind, event_body(kind, &self.ctx, position_ms, unix_now_ms())));
+            let _ = tx.send((kind, position_ms, unix_now_ms()));
         }
     }
 
@@ -1294,8 +1486,8 @@ pub fn open(account: &Arc<Account>, t: &TitleRef) -> Result<Opened> {
 /// the `browse` opener give fixture playlists).
 pub fn open_with(account: &Arc<Account>, t: &TitleRef, playlists: impl FnOnce(&str) -> Result<crate::hls::Title>) -> Result<Opened> {
     let session_id = new_uuid();
-    let (master, me) = account.playback(t, &session_id)?;
-    let title = playlists(&master)?;
+    let pb = account.playback(t, &session_id)?;
+    let title = playlists(&pb.master)?;
     if title.protection == crate::hls::Protection::Clear || title.pssh.is_empty() {
         bail!("這部片沒有可用的加密資訊，目前不支援，已停止播放。");
     }
@@ -1310,8 +1502,8 @@ pub fn open_with(account: &Arc<Account>, t: &TitleRef, playlists: impl FnOnce(&s
         })
         .collect();
     let subs = sel.subtitles.iter().filter_map(|r| Some((lang(r), r.forced, r.uri.clone()?))).collect();
-    let ctx = account.progress_context(&session_id, &me, &master);
-    let progress = Progress::with_context(progress_sender(account, validate_enabled()), ctx);
+    let ctx = account.progress_context(&session_id, &pb);
+    let progress = Progress::for_account(account, ctx, pb.target.pid.clone());
     let license = DisneyLicense { account: account.clone(), progress: progress.clone() };
     let source = crate::nfsource::Source {
         name: t.id().to_string(),
@@ -1387,6 +1579,10 @@ mod tests {
             "me"
         } else if url.contains("operationName=refreshToken") {
             "refresh"
+        } else if url.contains("operationName=SubscriptionQuery") {
+            "subscription"
+        } else if url.contains("/userState") {
+            "userstate"
         } else if url.contains("/deeplink") {
             "deeplink"
         } else if url.contains("/page/") {
@@ -1499,10 +1695,10 @@ mod tests {
         assert!(ep.media.href.ends_with("/v7/playback/{scenario}"));
         assert!(ep.license.href.ends_with("/widevine/v1/obtain-license"));
         assert!(ep.progress.is_some());
-        assert!(ep.validate.is_none(), "the fixture has no validate endpoint");
+        assert!(ep.user_state.unwrap().href.ends_with("/explore/{version}/userState"));
         let mut v = cfg.clone();
-        v["services"]["httpEnvelope"]["client"]["endpoints"]["validate"] = json!({"href": "https://disney.api.edge.bamgrid.com/validate/envelope/v2"});
-        assert_eq!(PlayEndpoints::from_config(&v).unwrap().validate.unwrap().href, "https://disney.api.edge.bamgrid.com/validate/envelope/v2");
+        v["services"]["explore"]["client"]["endpoints"]["getUserState"] = Value::Null;
+        assert!(PlayEndpoints::from_config(&v).unwrap().user_state.is_none(), "getUserState is optional");
         let mut bad = cfg.clone();
         bad["services"]["drm"] = json!({});
         assert!(PlayEndpoints::from_config(&bad).is_err());
@@ -1710,7 +1906,8 @@ mod tests {
     /// A context as `open_with` makes it, on an account whose login page gave `disneyplus`.
     fn full_context(a: &Account) -> ProgressContext {
         let me = Me { ad_free: true, session_id: Some("FAKESESS-55".into()), profile_id: Some("FAKEPRF-77".into()) };
-        a.progress_context("sid-1", &me, "https://cdn.example.invalid/ps01/disney/fake/ctr-all.m3u8")
+        let pb = Playback { master: "https://cdn.example.invalid/ps01/disney/fake/ctr-all.m3u8".into(), me, ..Playback::default() };
+        a.progress_context("sid-1", &pb)
     }
 
     /// DEF-DSN-PROGRESS-400 acceptance 1: a batch has `events` and `client`; each envelope has
@@ -1823,7 +2020,7 @@ mod tests {
         let dir = tmp();
         let net = Fake::new((0..5).map(|_| ("/events", 200, b"{}".to_vec())).collect());
         let a = account(net.clone(), &dir);
-        let p = Progress::with_context(progress_sender(&a, false), full_context(&a));
+        let p = Progress::with_context(progress_sender(&a), full_context(&a));
         let t = Instant::now();
         p.observe_at(snap(3.0, false), t);
         p.observe_at(snap(10.0, true), t + Duration::from_secs(7));
@@ -1849,10 +2046,12 @@ mod tests {
             })
             .collect();
         let w = |t: &str, v: &str| (t.to_string(), v.to_string());
+        let mut start: Vec<(String, String)> = STARTUP_ACTIVITIES.iter().map(|a| w("startup", a)).collect();
+        start.extend([w("event", "started"), w("heartbeat", "periodic")]);
         assert_eq!(
             got,
             [
-                vec![w("startup", "requested"), w("startup", "ready"), w("event", "started"), w("heartbeat", "periodic")],
+                start,
                 vec![w("event", "paused")],
                 vec![w("event", "resumed")],
                 vec![w("heartbeat", "periodic")],
@@ -1860,8 +2059,8 @@ mod tests {
             ]
         );
         let batches: Vec<Value> = net.seen().iter().map(|s| serde_json::from_slice(&s.body).unwrap()).collect();
-        assert_eq!(batches[0]["events"][3]["data"]["playbackState"], "playing");
-        assert_eq!(batches[0]["events"][3]["data"]["playbackDuration"], 0);
+        assert_eq!(batches[0]["events"][10]["data"]["playbackState"], "playing");
+        assert_eq!(batches[0]["events"][10]["data"]["playbackDuration"], 0);
         assert_eq!(batches[3]["events"][0]["data"]["playbackDuration"], 30_000);
         assert_eq!(batches[3]["events"][0]["data"]["playheadPosition"], 40_000);
         assert_eq!(batches[4]["events"][0]["data"]["playheadPosition"], 40_000);
@@ -1869,67 +2068,230 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// DEF-DSN-PROGRESS-400 acceptance 4: with `VALIDATE_ENV`, the first batch also goes to
-    /// `validate` (one more POST, before the `send`); later batches do not. The log line has the
-    /// status, error codes and field paths only: no token, no id, no body value.
-    #[test]
-    fn progress_validate_first_batch_only() {
-        let dir = tmp();
-        let answer = json!({"errors": [
-            {"code": "invalid-value", "path": "$.events[0].data.playheadPosition", "description": "got FAKESESS-55 eyJx", "value": "FAKEPRF-77"},
-            {"code": "missing-field", "field": "events[1].subject"},
-        ]});
-        let net = Fake::new(vec![
-            ("/validate/envelope/v2", 400, answer.to_string().into_bytes()),
-            ("/envelope/v2?tokenState=fresh", 200, Vec::new()),
-            ("/envelope/v2?tokenState=fresh", 200, Vec::new()),
-        ]);
-        let path = dir.join("login.json");
-        disney_auth::save_tokens(&path, &Tokens { access: Secret::new(ACCESS), refresh: Secret::new(REFRESH), expires_at: NOW + 3600 }).unwrap();
-        let mut cfg: Value = serde_json::from_slice(&fixture!("play_sdk_config.json")).unwrap();
-        cfg["services"]["httpEnvelope"]["client"]["endpoints"] = json!({
-            "send": {"href": "https://disney.api.edge.bamgrid.com/envelope/v2?tokenState={condition}"},
-            "validate": {"href": "https://disney.api.edge.bamgrid.com/validate/envelope/v2"},
-        });
-        let web = WebClient { client_id: "fake-client".into(), app_version: "1.0.0".into(), api_key: Secret::new(API_KEY) };
-        let fake: Arc<dyn Net> = net.clone();
-        let a = Arc::new(Account::from_parts(fake, web, disney_auth::parse_endpoints(&cfg).unwrap(), PlayEndpoints::from_config(&cfg).unwrap(), &path, || NOW));
-        let c = full_context(&a);
-        let line = a.validate_event(&event_body(EV_START, &c, 0, NOW * 1000));
-        assert_eq!(line, "[disney] progress validate: HTTP 400, errors 2: invalid-value@$.events[0].data.playheadPosition, missing-field@events[1].subject");
-        // The sender: validate only before the first `send`.
-        let net2 = Fake::new(vec![("/validate/envelope/v2", 200, b"{}".to_vec()), ("tokenState=fresh", 200, Vec::new()), ("tokenState=fresh", 200, Vec::new())]);
-        let fake2: Arc<dyn Net> = net2.clone();
-        let a2 = Arc::new(Account::from_parts(fake2, a.web.clone(), disney_auth::parse_endpoints(&cfg).unwrap(), PlayEndpoints::from_config(&cfg).unwrap(), &path, || NOW));
-        let send = progress_sender(&a2, true);
-        let first = event_body(EV_START, &c, 0, NOW * 1000);
-        send(&first).unwrap();
-        send(&event_body(EV_HEARTBEAT, &c, 30_000, NOW * 1000)).unwrap();
-        let seen = net2.seen();
-        assert_eq!(seen.iter().map(|s| s.url.as_str()).collect::<Vec<_>>(), [
-            "https://disney.api.edge.bamgrid.com/validate/envelope/v2",
-            "https://disney.api.edge.bamgrid.com/envelope/v2?tokenState=fresh",
-            "https://disney.api.edge.bamgrid.com/envelope/v2?tokenState=fresh",
-        ]);
-        assert_eq!(seen[0].body, seen[1].body, "the same first batch");
-        assert_eq!(seen[0].method, "POST");
-        // Without the variable: no validate request.
-        let net3 = Fake::new(vec![("tokenState=fresh", 200, Vec::new())]);
-        let fake3: Arc<dyn Net> = net3.clone();
-        let a3 = Arc::new(Account::from_parts(fake3, a.web.clone(), disney_auth::parse_endpoints(&cfg).unwrap(), PlayEndpoints::from_config(&cfg).unwrap(), &path, || NOW));
-        progress_sender(&a3, false)(&first).unwrap();
-        assert_eq!(net3.seen().len(), 1);
-        // The log lines: no token, no id, no body value.
-        let ok = validate_line(200, b"{}");
-        assert_eq!(ok, "[disney] progress validate: HTTP 200, errors 0: -");
-        for l in [&line, &ok] {
-            for bad in ["FAKESESS", "FAKEPRF", "sid-1", "eyJ", "cdn.example", "got "] {
-                assert!(!l.contains(bad), "{bad} in {l}");
+    /// The fake values of the progress ids; no log line may have one.
+    const IDS: [&str; 9] = ["FAKEPID", "FAKESUB", "FAKEACTIONINFO", "FAKEPLAYINFO", "FAKESESS", "FAKEPRF", "fake-internal-title", "0000000000d1", "sid-1"];
+
+    fn assert_no_ids(lines: &[String]) {
+        for l in lines {
+            for id in IDS {
+                assert!(!l.contains(id), "{id} in {l}");
             }
         }
-        assert_clean_log(&[line, ok]);
-        assert_no_token(&seen, &[]);
-        assert!(!validate_line(400, b"not json").contains("not json"));
+        assert_clean_log(lines);
+    }
+
+    /// The playback of `TitleRef::Deeplink("d1")` with these `getDeeplink` and `mediaPayload`
+    /// answers.
+    fn playback_with(deeplink: Vec<u8>, media: Vec<u8>) -> (Arc<Account>, Playback, PathBuf) {
+        let dir = tmp();
+        let net = Fake::new(vec![("operationName=EntitledGraphMeQuery", 200, me_full()), ("/deeplink", 200, deeplink), ("/playback/ctr-regular", 200, media)]);
+        let a = account(net.clone(), &dir);
+        let pb = a.playback(&TitleRef::Deeplink("d1".into()), "sid-1").unwrap();
+        assert_eq!(net.names(), ["me", "deeplink", "media"], "no other request");
+        (a, pb, dir)
+    }
+
+    /// Redo acceptance 1 (triage 6.6): with `infoBlock` and `playbackInfoBlock` in the answers,
+    /// the `data` of every envelope of the 3 types has `entityId`, `actionInfoBlock`,
+    /// `playbackInfoBlock` (and `subscriptionId` when known), the service's `pboVersion` and
+    /// `internalTitle`; without them the fields are not there (not empty strings).
+    #[test]
+    fn progress_ids_in_every_data() {
+        let (a, pb, dir) = playback_with(fixture!("play_deeplink_ids.json"), fixture!("play_media_payload_qoe.json"));
+        assert_eq!(
+            pb.target,
+            PlaybackTarget {
+                resource_id: "fake-resource-id-1".into(),
+                entity_id: "00000000-0000-4000-8000-0000000000d1".into(),
+                action_info: Some("FAKEACTIONINFO-1".into()),
+                media_title: Some("fake-internal-title-1".into()),
+                pid: Some("FAKEPID-1".into()),
+            }
+        );
+        assert_eq!(pb.qoe, MediaQoe { playback_info: Some("FAKEPLAYINFO-1".into()), pbo_version: Some(7) });
+        let mut c = a.progress_context("sid-1", &pb);
+        c.subscription_id = Some("FAKESUB-2".into());
+        let mut types = std::collections::BTreeSet::new();
+        for kind in [EV_START, EV_PAUSE, EV_RESUME, EV_HEARTBEAT, EV_END] {
+            for e in event_body(kind, &c, 0, NOW * 1000)["events"].as_array().unwrap() {
+                types.insert(e["type"].as_str().unwrap().to_string());
+                let d = &e["data"];
+                assert_eq!(d["entityId"], "00000000-0000-4000-8000-0000000000d1", "{kind}");
+                assert_eq!(d["actionInfoBlock"], "FAKEACTIONINFO-1", "{kind}");
+                assert_eq!(d["playbackInfoBlock"], "FAKEPLAYINFO-1", "{kind}");
+                assert_eq!(d["subscriptionId"], "FAKESUB-2", "{kind}");
+                assert_eq!(d["pboVersion"], 7);
+                assert_eq!(d["mediaTitle"], "fake-internal-title-1");
+            }
+        }
+        assert_eq!(types.len(), 3);
+        std::fs::remove_dir_all(dir).unwrap();
+        // Without the ids in the answers: the fields are left out.
+        let (a, pb, dir) = playback_with(fixture!("play_deeplink.json"), fixture!("play_media_payload.json"));
+        assert_eq!(pb.target.action_info, None);
+        assert_eq!(pb.qoe, MediaQoe::default());
+        assert_eq!(pb.target.entity_id, "d1", "the deeplinkId asked for");
+        let mut c = a.progress_context("sid-1", &pb);
+        c.entity_id = None;
+        for kind in [EV_START, EV_PAUSE, EV_RESUME, EV_HEARTBEAT, EV_END] {
+            for e in event_body(kind, &c, 0, NOW * 1000)["events"].as_array().unwrap() {
+                let d = &e["data"];
+                for k in ["entityId", "actionInfoBlock", "playbackInfoBlock", "subscriptionId"] {
+                    assert!(d.get(k).is_none(), "{kind} {k}");
+                }
+                assert_eq!(d["pboVersion"], 0);
+                assert_eq!(d["mediaTitle"], "unknown");
+            }
+        }
+        // Empty values count as missing.
+        c.action_info = Some(String::new());
+        assert!(event_body(EV_END, &c, 0, NOW * 1000)["events"][0]["data"].get("actionInfoBlock").is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Redo acceptance 2: the start batch is 9 startup envelopes (SG's activities, in order), one
+    /// event `started` and one heartbeat.
+    #[test]
+    fn progress_start_batch_counts() {
+        let b = event_body(EV_START, &ProgressContext::new("sid"), 0, NOW * 1000);
+        let ev = b["events"].as_array().unwrap();
+        let of = |t: &str| ev.iter().filter(|e| e["type"] == t).count();
+        assert_eq!((ev.len(), of(T_STARTUP), of(T_EVENT), of(T_HEARTBEAT)), (11, 9, 1, 1));
+        let acts: Vec<&str> = ev[..9].iter().map(|e| e["data"]["startupActivity"].as_str().unwrap()).collect();
+        assert_eq!(acts, ["requested", "fetched", "preparing", "masterFetched", "drmKeyFetched", "variantFetched", "variantFetched", "initialized", "ready"]);
+        assert_eq!(ev[9]["data"]["playbackActivity"], "started");
+        assert_eq!(ev[10]["data"]["sampleType"], "periodic");
+    }
+
+    /// Redo acceptance 3: a 202 answer is `Rejected`; the log has `rejected`, the count and the
+    /// `status` of each refused event, no `eventId`.
+    #[test]
+    fn progress_202_logs_rejected_statuses() {
+        let dir = tmp();
+        let answer = json!({"failAcks": [{"eventId": "FAKEEVT-1", "status": "invalid-schema"}, {"eventId": "FAKEEVT-2", "status": "missing <field> FAKEEVT-3"}]});
+        let net = Fake::new(vec![("envelope/v2", 202, answer.to_string().into_bytes())]);
+        let a = account_progress(net.clone(), &dir, "https://disney.api.edge.bamgrid.com/envelope/v2?tokenState={condition}");
+        let r = a.send_event(&event_body(EV_HEARTBEAT, &ProgressContext::new("sid"), 0, NOW * 1000));
+        let lines = ProgressLog::default().lines(EV_HEARTBEAT, &r);
+        assert_eq!(lines, [
+            "[disney] progress: HTTP 202, rejected 2: invalid-schema, missingfieldFAKEEVT-3".to_string(),
+            format!("[disney] progress {EV_HEARTBEAT} not sent (HTTP 202); playback continues"),
+        ]);
+        assert_eq!(rejected_statuses(b"[{\"eventId\":\"FAKEEVT-1\",\"status\":409}]"), ["409"]);
+        assert_eq!(rejected_statuses(b"not json"), Vec::<String>::new());
+        let all = lines.join("\n");
+        assert!(!all.contains("FAKEEVT-1") && !all.contains("FAKEEVT-2") && !all.contains("eventId"), "{all}");
+        assert_clean_log(&lines);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Redo acceptance 4: the validate diagnostic is gone: no environment variable, no validate
+    /// endpoint, no validate request in a whole playback's progress.
+    #[test]
+    fn no_validate_diagnostic() {
+        let src = include_str!("disney_play.rs");
+        for gone in [concat!("NFVIEW_DSN_PROGRESS_", "VALIDATE"), concat!("validate", "_event"), concat!("validate", "_line"), concat!("\"httpEnvelope\", \"", "validate\"")] {
+            assert!(!src.contains(gone), "{gone}");
+        }
+        let _g = WAIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (net, _) = account_flow(Some("FAKEPID-1"));
+        assert!(net.seen().iter().all(|s| !s.url.contains("validate")));
+    }
+
+    /// The progress of one playback through `Progress::for_account` (start, end) on a fresh
+    /// account: the requests and the log lines of the account side.
+    fn account_flow(pid: Option<&str>) -> (Arc<Fake>, Arc<Account>) {
+        let mut script = vec![("operationName=SubscriptionQuery", 200, fixture!("play_subscriptions.json")), ("/events", 200, Vec::new()), ("/events", 200, Vec::new())];
+        if pid.is_some() {
+            script.push(("/userState", 200, fixture!("play_user_state.json")));
+        }
+        let net = Fake::new(script);
+        let dir = tmp();
+        let a = account(net.clone(), &dir);
+        let p = Progress::for_account(&a, full_context(&a), pid.map(str::to_string));
+        p.observe(snap(1.0, false));
+        p.end();
+        wait_sent();
+        std::fs::remove_dir_all(dir).unwrap();
+        (net, a)
+    }
+
+    /// `for_account`: the subscription query before the first batch (its id in the `data`),
+    /// once per program; `getUserState` once, after the end event, with the title's pid; no pid:
+    /// no `getUserState` request.
+    #[test]
+    fn progress_account_side_requests() {
+        let _g = WAIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (net, a) = account_flow(Some("FAKEPID-1"));
+        assert_eq!(net.names(), ["subscription", "progress", "progress", "userstate"]);
+        let seen = net.seen();
+        let start: Value = serde_json::from_slice(&seen[1].body).unwrap();
+        assert!(start["events"].as_array().unwrap().iter().all(|e| e["data"]["subscriptionId"] == "FAKESUB-2"));
+        let end: Value = serde_json::from_slice(&seen[2].body).unwrap();
+        assert_eq!(kind_of(&end), EV_END);
+        assert_eq!((seen[3].method, serde_json::from_slice::<Value>(&seen[3].body).unwrap()), ("POST", json!({"pids": ["FAKEPID-1"]})));
+        assert!(seen[3].url.ends_with("/explore/v1.10/userState"), "{}", seen[3].url);
+        // The same account again: no second subscription query.
+        assert_eq!(a.subscription_id().as_deref(), Some("FAKESUB-2"));
+        assert_eq!(net.seen().len(), 4);
+        let (net, _) = account_flow(None);
+        assert_eq!(net.names(), ["subscription", "progress", "progress"]);
+        assert_no_token(&net.seen(), &[]);
+    }
+
+    /// A failed subscription query: no `subscriptionId`, the reports go on.
+    #[test]
+    fn subscription_failure_keeps_reports() {
+        for (status, body) in [(500u16, Vec::new()), (200, br#"{"data":{"me":{"identity":{"subscriber":{"subscriptions":[{"id":"FAKESUB-1","isEntitled":false}]}}}}}"#.to_vec())] {
+            let dir = tmp();
+            let net = Fake::new(vec![("operationName=SubscriptionQuery", status, body.clone())]);
+            let a = account(net.clone(), &dir);
+            assert_eq!(a.subscription_id(), None, "{status}");
+            assert_eq!(a.subscription_id(), None);
+            assert_eq!(net.names(), ["subscription"], "asked once");
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    /// Redo acceptance 5: the `progress fields` and `progress userstate` lines have `yes`, `no`
+    /// and numbers only: no id, no `infoBlock`.
+    #[test]
+    fn progress_fields_and_userstate_lines() {
+        let dir = tmp();
+        let a = account(Fake::new(vec![]), &dir);
+        let mut c = full_context(&a);
+        c.entity_id = Some("00000000-0000-4000-8000-0000000000d1".into());
+        c.action_info = Some("FAKEACTIONINFO-1".into());
+        c.playback_info = Some("FAKEPLAYINFO-1".into());
+        c.subscription_id = Some("FAKESUB-2".into());
+        let all = c.fields_line();
+        assert_eq!(all, "[disney] progress fields: entityId=yes actionInfoBlock=yes playbackInfoBlock=yes subscriptionId=yes subject sessionId=yes profileId=yes");
+        let none = ProgressContext::new("sid-1").fields_line();
+        assert_eq!(none, "[disney] progress fields: entityId=no actionInfoBlock=no playbackInfoBlock=no subscriptionId=no subject sessionId=no profileId=no");
+        c.subject = subject(None, Some("FAKEPRF-77"));
+        assert!(c.fields_line().ends_with("subject sessionId=no profileId=yes"));
+        let mut lines = vec![all, none];
+        // userstate: numbers, no state, errors; no pid: no request.
+        let state = |body: Vec<u8>, status: u16| {
+            let net = Fake::new(vec![("/userState", status, body)]);
+            let l = account(net.clone(), &dir).user_state_line(Some("FAKEPID-1"));
+            assert_eq!(net.names(), ["userstate"]);
+            l
+        };
+        let ok = state(fixture!("play_user_state.json"), 200);
+        assert_eq!(ok, "[disney] progress userstate: progressPercentage=23 secondsRemaining=6900");
+        let arr = state(br#"{"data":{"entityStates":[{"pid":"FAKEPID-1","progress":{"progressPercentage":1.5}}]}}"#.to_vec(), 200);
+        assert_eq!(arr, "[disney] progress userstate: progressPercentage=1.5 secondsRemaining=-");
+        let other = state(br#"{"data":{"entityStates":{"FAKEPID-9":{"progress":{"progressPercentage":5}}}}}"#.to_vec(), 200);
+        assert_eq!(other, "[disney] progress userstate: no state");
+        let err = state(fixture!("error.json"), 403);
+        assert!(err.starts_with("[disney] progress userstate: not read (HTTP 403, error code "), "{err}");
+        let net = Fake::new(vec![]);
+        let no_pid = account(net.clone(), &dir).user_state_line(None);
+        assert_eq!(no_pid, "[disney] progress userstate: not read (no pid)");
+        assert!(net.seen().is_empty());
+        lines.extend([ok, arr, other, err, no_pid]);
+        assert_no_ids(&lines);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

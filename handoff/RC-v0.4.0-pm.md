@@ -36,6 +36,7 @@ qa-2 的進度：`wt/lead-build/qa2-progress.md`。下列 5 項都不增加播�
 | D1-LOGIN | Disney+ 真實登入記「未驗證」，和 DEF-DSN-LOGIN 相同 |
 | DEF-DSN-DEEPLINK、DEF-DSN-MEDIA | 用 DSN-ACCT-1 的 Disney+ 播放 log 確認，看 `getDeeplink` 與 `mediaPayload` 的結果 |
 | DEF-DSN-MULTIMAP | DSN-ACCT-1 的 Disney+ 播放能選到多段 map 的片時一起確認。選不到時記「未驗證」 |
+| DEF-SUB-MENU-SCROLL（第 2 批） | DSN-ACCT-1 的 Disney+ 播放中開字幕面板，捲到最下面，選到「關閉」。截圖 1 張 |
 
 ## 3. pm 的判定
 

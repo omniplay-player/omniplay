@@ -36,3 +36,5 @@
 | `profile_switch.json` | `switchProfile` 成功（`extensions.sdk.token` 有新的 token） |
 | `profile_switch_no_token.json` | `switchProfile` 成功，但沒有新的 token |
 | `profile_pin_invalid.json` | `switchProfile` 的 PIN 錯誤（`account.profile.pin.invalid`） |
+| `profile_me_adult.json` | `EntitledGraphMeQuery`，目前的設定檔是一般設定檔，`activeSession.preferredMaturityRating.impliedMaturityRating` 是 1450（TD-DSN-KIDS） |
+| `profile_me_kids.json` | `EntitledGraphMeQuery`，目前的設定檔是兒童設定檔（`kidsModeEnabled` 是 true），分級是 1050（TD-DSN-KIDS） |

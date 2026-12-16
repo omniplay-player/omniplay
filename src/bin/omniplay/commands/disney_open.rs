@@ -79,7 +79,7 @@ pub fn open_test(id: &str, opacity: u8) -> Result<Opened> {
         }
         None => (Box::new(license), Link::fake()),
     };
-    let source = Source { name: test.name.into(), video: Track { url: sel.video.uri.clone(), sidx: None }, audio, pssh: title.pssh.clone(), license };
+    let source = Source { name: test.name.into(), video: Track { url: sel.video.uri.clone(), sidx: None }, video_alternates: Vec::new(), audio, pssh: title.pssh.clone(), license };
     let mut cfg = config(id, subs, audio_names(&source), opacity);
     cfg.title = format!("omniplay browse {id}");
     cfg.test_content = true;

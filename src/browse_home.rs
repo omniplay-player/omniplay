@@ -1,8 +1,8 @@
 //! Home page: billboard, top bar, row arrows, rank numbers (UX-HOME, REQ-UX-001, 002, 003, 005).
 //!
 //! - Billboard (REQ-UX-001): `Home::billboard` of each service (`Source::home`). The page shows
-//!   the one of the first service (in `ServiceId` order) that has one, above the first section,
-//!   while the page is at its top (`HomeState::top == 0`). No billboard: the page starts with the
+//!   the one of the first service (in `ServiceId` order) that has one, above the first section.
+//!   It scrolls with the page (`HomeState::scroll`). No billboard: the page starts with the
 //!   first section, as before. Backdrop (`boxarts`), title, synopsis, "播放" and "更多資訊". No
 //!   trailer (REQ-UX-009), no title logo image (REQ-BRW-072).
 //!   - "更多資訊" opens the details page of the title.
@@ -17,10 +17,12 @@
 //!   按照語言瀏覽 (`Nav::Page`), each shown when a service has it (`Nav::items`).
 //! - Keys (REQ-UX-051): `↑` on the first row goes to the billboard, then to the top bar. `←`
 //!   `→` move in the bar or between the billboard buttons, `↓` goes back down, `Enter` runs the
-//!   item. The rows keep their keys; the wheel and clicks put the focus back on the rows.
+//!   item. The rows keep their keys; clicks put the focus back on the rows. The wheel scrolls
+//!   the page and leaves the focus there, unless the billboard with the focus goes fully out of
+//!   view (REQ-BRW-011, `Model::wheel_scroll`).
 //! - Row arrows (REQ-UX-003): while the mouse is on a row, both ends of the row show an arrow.
-//!   A click scrolls the row by one page (the fully visible tiles). Arrow keys and the wheel are
-//!   unchanged.
+//!   A click scrolls the row by one page (the fully visible tiles). Arrow keys and the
+//!   horizontal wheel are unchanged.
 //! - Rank numbers (REQ-UX-005): items 1 to 10 of a ranked row (`is_ranked`) show their place
 //!   beside the poster, in the normal text colour and font. Normal posters.
 //! - Neutral colours and text only (REQ-UX-050).
@@ -176,10 +178,13 @@ impl Model {
             Some(b) => format!("billboard service={} id={}", service.name(), b.item.id),
             None => format!("billboard service={} none", service.name()),
         };
+        // The rows in view stay in place when the billboard above them comes or goes.
+        let anchor = self.anchor();
         match b {
             Some(b) => self.home.head.billboards.insert(service, *b),
             None => self.home.head.billboards.remove(&service),
         };
+        self.restore(anchor);
         self.log(now, line);
         if self.home.head.shown().is_none() && matches!(self.home.head.focus, Some(Focus::Billboard(_))) {
             self.home.head.focus = None;
@@ -212,7 +217,10 @@ impl Model {
         };
         self.home.head.focus = next;
         if matches!(next, Some(Focus::Billboard(_))) {
-            self.home.top = 0;
+            self.scroll_to(0.0);
+        } else if next.is_none() {
+            // Back down on the rows: the focused row comes into view when it is not.
+            self.ensure_visible();
         }
         match next {
             Some(Focus::Nav(n)) => self.log(now, format!("focus bar={}", n.name())),
@@ -268,9 +276,9 @@ impl Model {
         while self.stack.len() > 1 {
             self.back(now);
         }
-        self.home.top = 0;
         self.home.focus = 0;
         self.home.head.focus = None;
+        self.scroll_to(0.0);
     }
 
     /// The service whose profile menu the top bar and the `P` key open: the service of the
@@ -526,7 +534,7 @@ mod tests {
         let t = Instant::now();
         let mut m = Model::new(&[ServiceId::Netflix], t);
         m.home.vis_cols = 4;
-        m.home.vis_rows = 3;
+        m.home.view_h = crate::browse::VIEW_H;
         settle(&mut m, src, t);
         (m, t)
     }

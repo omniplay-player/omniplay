@@ -13,6 +13,8 @@
 //!   first goes back to the home page. 首頁 scrolls the home page to its top. 我的清單 is not
 //!   there yet (UX-MYLIST): it is dimmed and only shows "之後的版本提供". 搜尋 opens search (as
 //!   `/`). 設定檔 opens the switch menu of P2 (as `P`).
+//! - The top bar pages (UX-NAV-BAR, REQ-UX-060, `browse_nav`): 節目, 電影, 最新熱門, 我的頁面,
+//!   按照語言瀏覽 (`Nav::Page`), each shown when a service has it (`Nav::items`).
 //! - Keys (REQ-UX-051): `↑` on the first row goes to the billboard, then to the top bar. `←`
 //!   `→` move in the bar or between the billboard buttons, `↓` goes back down, `Enter` runs the
 //!   item. The rows keep their keys; the wheel and clicks put the focus back on the rows.
@@ -25,7 +27,7 @@
 
 use crate::browse::{Dir, Load, Model, PageKind};
 use crate::catalog::{Billboard, Kind};
-use crate::service::{ServiceId, TitleKey};
+use crate::service::{NavPage, ServiceId, TitleKey};
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -47,17 +49,30 @@ const MARGIN: f32 = 32.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Nav {
     Home,
+    /// A top bar page (UX-NAV-BAR).
+    Page(NavPage),
     MyList,
     Search,
     Profile,
 }
 
 impl Nav {
-    pub const ALL: [Nav; 4] = [Nav::Home, Nav::MyList, Nav::Search, Nav::Profile];
+    /// The items of the top bar, left to right, with the pages of `pages` (REQ-UX-060): 首頁,
+    /// 節目, 電影, 最新熱門, 我的清單, 我的頁面, 按照語言瀏覽, 搜尋, 設定檔.
+    pub fn items(pages: &[NavPage]) -> Vec<Nav> {
+        let page = |k: NavPage| pages.contains(&k).then_some(Nav::Page(k));
+        let mut out = vec![Nav::Home];
+        out.extend([NavPage::Shows, NavPage::Movies, NavPage::New].into_iter().filter_map(page));
+        out.push(Nav::MyList);
+        out.extend([NavPage::My, NavPage::Languages].into_iter().filter_map(page));
+        out.extend([Nav::Search, Nav::Profile]);
+        out
+    }
 
     pub fn label(self) -> &'static str {
         match self {
             Nav::Home => "首頁",
+            Nav::Page(k) => k.label(),
             Nav::MyList => "我的清單",
             Nav::Search => "搜尋 /",
             Nav::Profile => "設定檔 P",
@@ -67,6 +82,7 @@ impl Nav {
     pub fn name(self) -> &'static str {
         match self {
             Nav::Home => "home",
+            Nav::Page(k) => k.name(),
             Nav::MyList => "mylist",
             Nav::Search => "search",
             Nav::Profile => "profile",
@@ -76,6 +92,7 @@ impl Nav {
     fn width(self) -> f32 {
         match self {
             Nav::Home => 72.0,
+            Nav::Page(k) => (k.label().chars().count() as f32 * 18.0 + 24.0).max(72.0),
             Nav::MyList => 104.0,
             Nav::Search => 88.0,
             Nav::Profile => 108.0,
@@ -181,9 +198,10 @@ impl Model {
             (None, Dir::Up) if self.home.focus == 0 => first(bb).or(Some(Focus::Nav(Nav::Home))),
             (None, _) => return false,
             (Some(Focus::Nav(n)), Dir::Left | Dir::Right) => {
-                let i = Nav::ALL.iter().position(|x| *x == n).unwrap_or(0);
-                let i = if dir == Dir::Left { i.saturating_sub(1) } else { (i + 1).min(Nav::ALL.len() - 1) };
-                Some(Focus::Nav(Nav::ALL[i]))
+                let items = Nav::items(&self.nav_pages());
+                let i = items.iter().position(|x| *x == n).unwrap_or(0);
+                let i = if dir == Dir::Left { i.saturating_sub(1) } else { (i + 1).min(items.len() - 1) };
+                Some(Focus::Nav(items[i]))
             }
             (Some(Focus::Nav(n)), Dir::Up) => Some(Focus::Nav(n)),
             (Some(Focus::Nav(_)), Dir::Down) => first(bb),
@@ -309,6 +327,10 @@ pub struct BarView {
     pub profiles: bool,
     /// The keyboard focus (home page only).
     pub focus: Option<Nav>,
+    /// The top bar pages (UX-NAV-BAR, `Model::nav_pages`).
+    pub pages: Vec<NavPage>,
+    /// The page shown in the home view (None: the home).
+    pub tab: Option<NavPage>,
 }
 
 /// A click in the top bar.
@@ -330,10 +352,15 @@ pub fn draw_bar(ui: &mut egui::Ui, r: Rect, v: &BarView) -> Option<BarHit> {
         }
         x += 88.0;
     }
-    for n in Nav::ALL {
+    for n in Nav::items(&v.pages) {
         let b = Rect::from_min_size(Pos2::new(x, r.top() + 10.0), Vec2::new(n.width(), 32.0));
         x += n.width() + 8.0;
-        let active = matches!((n, v.page), (Nav::Home, PageKind::Home) | (Nav::Search, PageKind::Search));
+        let active = match (n, v.page) {
+            (Nav::Home, PageKind::Home) => v.tab.is_none(),
+            (Nav::Page(k), PageKind::Home) => v.tab == Some(k),
+            (Nav::Search, PageKind::Search) => true,
+            _ => false,
+        };
         let enabled = match n {
             Nav::MyList => false,
             Nav::Profile => v.profiles,

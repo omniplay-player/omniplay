@@ -44,3 +44,11 @@ qa-2 的進度：`wt/lead-build/qa2-progress.md`。下列 5 項都不增加播�
 - 每份 rc 報告出來後，pm 判 Done 或 Redo。
 - 預先定好的規則（TD-DSN-KIDS、DEF-DSN-MULTIMOOF、DEF-DSN-PROGRESS、DEF-DSN-SHOWKIND、D1-PROFILE、P2）見各任務在 `tasks/backlog.md` 的備註。
 - 全部判定後，pm 寫 `docs/changelog.md` 的 v0.4.0 段落，再通知 platform promote。
+
+## 4. 進度（2026-12-17 01:1x）
+
+- qa-2 完成 55/55，FAIL 0 份（`wt/lead-build/QA2-RC040.md` 的 Reply）。
+- 38 份是完整報告，pm 已判定，promote 條件已滿足。
+- 17 份等 qa 的帳號一節：D1-CATALOG、D1-PLAY、D1-PROFILE、TD-DSN-KIDS、M1、M2、M3、M5、P2、TD-NF-PRF-STALE、DEF-DSN-PROGRESS、DEF-DSN-MULTIMOOF、DEF-DSN-SHOWKIND、TD-DSN-PLAY-NITS、DEF-UX-NEXT-TRANSITION、D1-LOGIN-BROWSER、DEF-DSN-LOGIN。
+- 第 2 節的表列出併進 DSN-ACCT-1 的確認項目。
+- rc 不含 `nfpoc`（REQ-CLI-013）。TD-ONEBIN-SPLIT、TD-RENAME-DIRS、DEF-CDM-CERT-BLOCK 的 `nfpoc` 步驟不做，pm 接受。

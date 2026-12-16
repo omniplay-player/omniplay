@@ -40,7 +40,7 @@
 - `revoke` 對正在播放的程序送 SIGINT。程序釋放 license 後結束，租約收回。
 - `run` 檢查輸出。有 `license ok` 但沒有 `license released` 時，工具通知 lead 與 coordinator，`status` 顯示 `UNRELEASED`。REQ-PLAY-092（故意讓 release 失敗）也會觸發這個通知，這是預期的結果。
 
-1. 要播 Netflix 的角色送出：`herdr agent prompt w1A:p8 "NETFLIX 申請 <TaskID>，見 <交接單>"`。
+1. 要播 Netflix 的角色送出：`herdr agent prompt w1A:pAT "NETFLIX 申請 <TaskID>，見 <交接單>"`。
 2. lead 用 probe 確認登入有效。
 3. lead 執行 `tools/nflease.py grant <TaskID> <角色>`。工具通知持有者。已經有人持有時，工具拒絕。
 4. 持有者用下面的指令播放。一次一部：
@@ -76,7 +76,7 @@
   - 歸還：`tools/nflease.py return <說明> --service disney`
   - 收回：`tools/nflease.py revoke <原因> --service disney`
 - 不帶 `--service` 時是 Netflix，用法不變。
-- 申請：`herdr agent prompt w1A:p8 "DISNEY+ 申請 <TaskID>，見 <交接單>"`。
+- 申請：`herdr agent prompt w1A:pAT "DISNEY+ 申請 <TaskID>，見 <交接單>"`。
 - `status` 列出 2 個服務。Disney+ 的行以 `disney ` 開頭，例如 `disney holder: none`。
 - Disney+ 的狀態存在 `~/.local/state/nfplay/lease-disney.json`。
 - `run` 檢查 `[disney] license <N> bytes` 之後有 `license released`。沒有時，工具記錄 `unreleased`，並通知 lead 與 coordinator。

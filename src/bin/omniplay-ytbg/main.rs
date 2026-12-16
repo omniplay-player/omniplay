@@ -1,0 +1,318 @@
+//! omniplay-ytbg: YouTube PO token helper (Y-BGPROTO, REQ-YT-021, 026, 027, lead decision 72 L2 option A).
+//!
+//! Loads the real YouTube page in WebKitGTK and asks the page's own `WebPoClient` for a PO token.
+//! - stdin: 1 JSON line `{"cookies":[...], "content_binding":"<video id>"}`.
+//! - stdout: 1 JSON line `{"po_token":..., "ttl_s":..., "innertube_context":{...}}`
+//!   or `{"error":"<kind>"}`. Nothing else is written to stdout.
+//!
+//! Engine settings: media and MediaSource off, media needs a user gesture, ephemeral
+//! website data, the engine's own User-Agent (not changed), all permission requests denied.
+//! No browser-environment emulation is injected; the page's BotGuard code runs unchanged.
+//! The view is never added to a window, so nothing appears on any display.
+//! stderr logs carry cookie names and count, token length and `ttl_s`, never values.
+
+use std::cell::Cell;
+use std::io::{BufRead, Read};
+use std::rc::Rc;
+
+use javascriptcore::ValueExt;
+use serde_json::{Value, json};
+use webkit2gtk::glib;
+use webkit2gtk::glib::prelude::ToVariant;
+use webkit2gtk::{
+    CookieManagerExt, LoadEvent, PermissionRequestExt, Settings, SettingsExt, WebContext, WebView, WebViewExt,
+    WebsiteDataManager, WebsiteDataManagerExt,
+};
+
+const DEFAULT_URL: &str = "https://www.youtube.com";
+/// The helper stops itself before the player's 30 s limit.
+const SELF_LIMIT_S: u32 = 25;
+/// `mws` does not report a lifetime. 6 h is the token cache time of bgutil-ytdlp-pot-provider
+/// (research-free 2.3); the real value is measured in T3. Tokens are minted per playback anyway.
+const TTL_S: u64 = 21600;
+const MAX_INPUT: u64 = 1 << 20;
+
+/// Runs in the page's main world. Reads `ytcfg` INNERTUBE_CONTEXT and calls the page's own
+/// WebPoClient (same object path as yt-dlp-getpot-wpc). `binding` is passed as an argument,
+/// not spliced into the source. Returns a JSON string.
+const MINT_JS: &str = r#"
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const top = window.top;
+let ctx = null;
+for (let i = 0; i < 10 && !ctx; i++) {
+  ctx = top.ytcfg && typeof top.ytcfg.get === 'function' ? top.ytcfg.get('INNERTUBE_CONTEXT') : null;
+  if (!ctx) await sleep(1000);
+}
+if (!ctx || typeof ctx !== 'object') return JSON.stringify({ error: 'ytcfg_unavailable' });
+let wpc = null;
+for (let i = 0; i < 10 && !wpc; i++) {
+  const o = top['havuokmhhs-0'];
+  wpc = o && o.bevasrs && typeof o.bevasrs.wpc === 'function' ? o.bevasrs.wpc : null;
+  if (!wpc) await sleep(1000);
+}
+if (!wpc) return JSON.stringify({ error: 'web_po_client_unavailable' });
+for (let i = 0; i < 10; i++) {
+  try {
+    const client = await wpc();
+    const token = await client.mws({ c: binding, mc: false, me: false });
+    if (typeof token !== 'string' || token === '') return JSON.stringify({ error: 'mint_failed' });
+    return JSON.stringify({ po_token: token, innertube_context: ctx });
+  } catch (e) {
+    if (!String(e).includes('SDF:notready')) return JSON.stringify({ error: 'mint_failed' });
+  }
+  await sleep(1000);
+}
+return JSON.stringify({ error: 'web_po_client_not_ready' });
+"#;
+
+struct CookieIn {
+    name: String,
+    value: String,
+    domain: String,
+    path: String,
+    secure: bool,
+    http_only: bool,
+    expires: Option<i64>,
+}
+
+struct Input {
+    cookies: Vec<CookieIn>,
+    content_binding: String,
+}
+
+fn log(line: &str) {
+    eprintln!("[ytbg] {line}");
+}
+
+fn parse_input(line: &str) -> Option<Input> {
+    let v: Value = serde_json::from_str(line.trim()).ok()?;
+    let binding = v.get("content_binding")?.as_str()?;
+    if binding.is_empty() || binding.len() > 256 || binding.chars().any(char::is_control) {
+        return None;
+    }
+    let mut cookies = Vec::new();
+    for c in v.get("cookies")?.as_array()? {
+        let s = |k: &str| c.get(k).and_then(Value::as_str).map(str::to_string);
+        let b = |k: &str| c.get(k).and_then(Value::as_bool).unwrap_or(false);
+        let name = s("name").filter(|n| !n.is_empty())?;
+        cookies.push(CookieIn {
+            name,
+            value: s("value")?,
+            domain: s("domain").filter(|d| !d.is_empty())?,
+            path: s("path").unwrap_or_else(|| "/".into()),
+            secure: b("secure"),
+            http_only: b("http_only"),
+            expires: match c.get("expires") {
+                None | Some(Value::Null) => None,
+                Some(e) => Some(e.as_i64()?),
+            },
+        });
+    }
+    Some(Input { cookies, content_binding: binding.to_string() })
+}
+
+fn now_s() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+fn soup_cookie(c: &CookieIn) -> soup::Cookie {
+    // max_age -1 is a session cookie.
+    let max_age = match c.expires {
+        Some(e) => (e - now_s()).clamp(0, i32::MAX as i64) as i32,
+        None => -1,
+    };
+    let mut sc = soup::Cookie::new(&c.name, &c.value, &c.domain, &c.path, max_age);
+    sc.set_secure(c.secure);
+    sc.set_http_only(c.http_only);
+    sc
+}
+
+/// Writes the single stdout line once and quits the main loop.
+struct Done {
+    written: Cell<bool>,
+    ok: Cell<bool>,
+}
+
+impl Done {
+    fn finish(&self, out: Value) {
+        if self.written.replace(true) {
+            return;
+        }
+        self.ok.set(out.get("error").is_none());
+        println!("{out}");
+        gtk::main_quit();
+    }
+
+    fn error(&self, kind: &str) {
+        log(&format!("error: {kind}"));
+        self.finish(json!({ "error": kind }));
+    }
+}
+
+fn usage() -> ! {
+    eprintln!("usage: omniplay-ytbg [--url <start URL, for tests>] < input.json");
+    std::process::exit(2);
+}
+
+fn main() {
+    let mut url = DEFAULT_URL.to_string();
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--url" => url = args.next().unwrap_or_else(|| usage()),
+            _ => usage(),
+        }
+    }
+
+    let mut line = String::new();
+    let read = std::io::BufReader::new(std::io::stdin().take(MAX_INPUT)).read_line(&mut line);
+    let input = match read.ok().and_then(|_| parse_input(&line)) {
+        Some(i) => i,
+        None => {
+            log("error: bad_input");
+            println!("{}", json!({ "error": "bad_input" }));
+            std::process::exit(1);
+        }
+    };
+    line.clear();
+    let names: Vec<&str> = input.cookies.iter().map(|c| c.name.as_str()).collect();
+    log(&format!("cookies n={} names={names:?}", input.cookies.len()));
+
+    if gtk::init().is_err() {
+        log("error: gtk_init_failed");
+        println!("{}", json!({ "error": "gtk_init_failed" }));
+        std::process::exit(1);
+    }
+
+    let done = Rc::new(Done { written: Cell::new(false), ok: Cell::new(false) });
+
+    let data = WebsiteDataManager::new_ephemeral();
+    let context = WebContext::with_website_data_manager(&data);
+    let settings = Settings::new();
+    settings.set_enable_media(false);
+    settings.set_enable_mediasource(false);
+    settings.set_media_playback_requires_user_gesture(true);
+    let view = WebView::builder().web_context(&context).settings(&settings).build();
+    log(&format!("ephemeral={} user_agent=engine default", data.is_ephemeral()));
+
+    view.connect_permission_request(|_, req| {
+        req.deny();
+        true
+    });
+
+    let failed = Rc::new(Cell::new(false));
+    {
+        let done = done.clone();
+        let failed = failed.clone();
+        view.connect_load_failed(move |_, _, _, err| {
+            failed.set(true);
+            log(&format!("load failed: {err}"));
+            done.error("load_failed");
+            true
+        });
+    }
+    {
+        let done = done.clone();
+        let failed = failed.clone();
+        let binding = input.content_binding.clone();
+        let started = Cell::new(false);
+        view.connect_load_changed(move |view, ev| {
+            if ev != LoadEvent::Finished || failed.get() || started.replace(true) {
+                return;
+            }
+            log("page loaded; asking WebPoClient");
+            let args = glib::VariantDict::new(None);
+            args.insert_value("binding", &binding.to_variant());
+            let done = done.clone();
+            view.call_async_javascript_function(
+                MINT_JS,
+                Some(&args.end()),
+                None,
+                None,
+                None::<&gtk::gio::Cancellable>,
+                move |res| match res {
+                    Ok(v) => on_result(&done, &v.to_str()),
+                    Err(e) => {
+                        log(&format!("script error: {e}"));
+                        done.error("js_error");
+                    }
+                },
+            );
+        });
+    }
+
+    // The view is never put in a shown window. A GtkOffscreenWindow aborts on Wayland
+    // (GDK cannot create a GL context for it), so no window is used at all.
+
+    {
+        let done = done.clone();
+        glib::timeout_add_seconds_local(SELF_LIMIT_S, move || {
+            done.error("timeout");
+            glib::ControlFlow::Break
+        });
+    }
+
+    // Cookies go into the ephemeral store first; the page loads after the last one is set.
+    let cookies = data.cookie_manager();
+    let pending = Rc::new(Cell::new(input.cookies.len()));
+    // `view` stays owned here until exit; the closure holds its own reference.
+    let loader = view.clone();
+    let start_load = move || {
+        log(&format!("loading {url}"));
+        loader.load_uri(&url);
+    };
+    match (cookies, input.cookies.is_empty()) {
+        (_, true) => start_load(),
+        (None, false) => {
+            // gtk::main_quit only works inside the loop, so report from the first iteration.
+            let done = done.clone();
+            glib::idle_add_local_once(move || done.error("cookie_store_unavailable"));
+        }
+        (Some(cm), false) => {
+            let start_load = Rc::new(start_load);
+            for c in &input.cookies {
+                let mut sc = soup_cookie(c);
+                let pending = pending.clone();
+                let done = done.clone();
+                let start_load = start_load.clone();
+                let name = c.name.clone();
+                cm.add_cookie(&mut sc, None::<&gtk::gio::Cancellable>, move |r| {
+                    if r.is_err() {
+                        log(&format!("cookie {name} rejected"));
+                        done.error("cookie_rejected");
+                        return;
+                    }
+                    pending.set(pending.get() - 1);
+                    if pending.get() == 0 {
+                        start_load();
+                    }
+                });
+            }
+        }
+    }
+    drop(input);
+
+    gtk::main();
+    drop(view);
+    // Exit without tearing down WebKit; its subprocesses exit when this process ends.
+    std::process::exit(if done.ok.get() { 0 } else { 1 });
+}
+
+fn on_result(done: &Done, s: &str) {
+    let v: Value = match serde_json::from_str(s) {
+        Ok(v) => v,
+        Err(_) => return done.error("js_bad_result"),
+    };
+    if let Some(kind) = v.get("error").and_then(Value::as_str) {
+        return done.error(kind);
+    }
+    let token = v.get("po_token").and_then(Value::as_str).unwrap_or("");
+    let ctx = v.get("innertube_context").filter(|c| c.is_object());
+    match ctx {
+        Some(ctx) if !token.is_empty() => {
+            log(&format!("po_token len={} ttl_s={TTL_S}", token.len()));
+            done.finish(json!({ "po_token": token, "ttl_s": TTL_S, "innertube_context": ctx }));
+        }
+        _ => done.error("js_bad_result"),
+    }
+}

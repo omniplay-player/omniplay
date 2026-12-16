@@ -1,8 +1,8 @@
 //! Service settings file `services.json` (P1, REQ-PRF-031). Path: `userenv::services_file()`.
 //!
 //! Format: one object per service id, for example `{"netflix":{"profile":"<id>"}}`. Only the
-//! profile id is stored: no profile name, no PIN. Fields this module does not know (M6 adds
-//! `enabled`) are kept on read and write. The directory is 0700 and the file 0600; the
+//! profile id is stored: no profile name, no PIN. M6 adds `enabled` (`false`: the service was
+//! removed from the browse window). Fields this module does not know are kept on read and write. The directory is 0700 and the file 0600; the
 //! permissions are set before the content is written.
 //!
 //! Errors never contain the file content (a profile id is in it, REQ-PRF-017).
@@ -86,11 +86,27 @@ impl ServicesConfig {
 
     /// Remember `id` as the profile of `svc`. Other fields of the service object stay.
     pub fn set_profile(&mut self, svc: ServiceId, id: &str) {
+        self.entry(svc).insert("profile".into(), Value::String(id.into()));
+    }
+
+    /// `svc` is in the browse window (M6, REQ-MSV-050, 054): true unless its `enabled` field is
+    /// `false`. No file, no service object or no `enabled` field: true.
+    pub fn enabled(&self, svc: ServiceId) -> bool {
+        self.root.get(svc.name()).and_then(|v| v.get("enabled")).and_then(Value::as_bool) != Some(false)
+    }
+
+    /// Set the `enabled` field of `svc`. Other fields of the service object stay.
+    pub fn set_enabled(&mut self, svc: ServiceId, on: bool) {
+        self.entry(svc).insert("enabled".into(), Value::Bool(on));
+    }
+
+    /// The object of `svc`, made (or replaced when it is not an object).
+    fn entry(&mut self, svc: ServiceId) -> &mut Map<String, Value> {
         let entry = self.root.entry(svc.name()).or_insert_with(|| Value::Object(Map::new()));
         if !entry.is_object() {
             *entry = Value::Object(Map::new());
         }
-        entry.as_object_mut().unwrap().insert("profile".into(), Value::String(id.into()));
+        entry.as_object_mut().unwrap()
     }
 
     /// The remembered profile of `svc` checked against `list` (the account's profiles).
@@ -226,6 +242,51 @@ mod tests {
         assert_eq!(c.profile(ServiceId::Netflix), None);
         c.set_profile(ServiceId::Netflix, IDS[0]);
         assert_eq!(c.profile(ServiceId::Netflix), Some(IDS[0]));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// M6, REQ-MSV-054: no file, no service object or no `enabled` field: enabled.
+    #[test]
+    fn svcconfig_enabled_default_true() {
+        let d = tmpdir("enabled-default");
+        let c = ServicesConfig::load(&d.join("services.json")).unwrap();
+        assert!(c.enabled(ServiceId::Netflix) && c.enabled(ServiceId::Disney));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("services.json");
+        std::fs::write(&p, r#"{"netflix":{"profile":"P"},"disney":"x"}"#).unwrap();
+        let c = ServicesConfig::load(&p).unwrap();
+        assert!(c.enabled(ServiceId::Netflix) && c.enabled(ServiceId::Disney));
+        // Only a JSON `false` removes: other values count as enabled.
+        std::fs::write(&p, r#"{"netflix":{"enabled":"false"},"disney":{"enabled":null}}"#).unwrap();
+        let c = ServicesConfig::load(&p).unwrap();
+        assert!(c.enabled(ServiceId::Netflix) && c.enabled(ServiceId::Disney));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// M6, REQ-MSV-050, 051, 054: `enabled` round trip, other fields kept, 0600.
+    #[test]
+    fn svcconfig_enabled_round_trip_keeps_fields() {
+        let d = tmpdir("enabled-rt");
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("services.json");
+        std::fs::write(&p, format!(r#"{{"version":1,"netflix":{{"profile":"{}"}}}}"#, IDS[0])).unwrap();
+        let mut c = ServicesConfig::load(&p).unwrap();
+        c.set_enabled(ServiceId::Disney, false);
+        c.save(&p).unwrap();
+        let back = ServicesConfig::load(&p).unwrap();
+        assert!(!back.enabled(ServiceId::Disney) && back.enabled(ServiceId::Netflix));
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(v, serde_json::json!({"version": 1, "netflix": {"profile": IDS[0]}, "disney": {"enabled": false}}));
+        assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
+        let mut c = back;
+        c.set_enabled(ServiceId::Netflix, false);
+        c.set_enabled(ServiceId::Disney, true);
+        c.save(&p).unwrap();
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(v, serde_json::json!({"version": 1, "netflix": {"profile": IDS[0], "enabled": false}, "disney": {"enabled": true}}));
+        let c = ServicesConfig::load(&p).unwrap();
+        assert_eq!(c.profile(ServiceId::Netflix), Some(IDS[0]));
+        assert!(!c.enabled(ServiceId::Netflix) && c.enabled(ServiceId::Disney));
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

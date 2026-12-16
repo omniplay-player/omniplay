@@ -481,6 +481,37 @@ impl Profiles {
         }
     }
 
+    /// The service was removed from the browse window (M6): its profile state goes, and its
+    /// menu closes (an open PIN box with it: the `Secret` is zeroed on drop). Its requests not
+    /// yet sent go too. A list or switch reply that comes later takes the "late reply dropped"
+    /// way: no menu, not ready.
+    pub fn remove(&mut self, service: ServiceId) {
+        if self.svcs.remove(&service).is_none() {
+            return;
+        }
+        if self.menu.as_ref().is_some_and(|m| m.service == service) {
+            self.menu = None;
+        }
+        self.reqs.retain(|r| match r {
+            Req::List(s) | Req::Switch { service: s, .. } => *s != service,
+        });
+        self.ready.retain(|s| *s != service);
+        self.changed.retain(|s| *s != service);
+        self.log(format!("profile service={} removed", service.name()));
+        self.open_next();
+    }
+
+    /// The service was added back (M6): its profiles are asked for again, then the start flow of
+    /// P2 (the remembered profile without a menu, else the first-choice menu).
+    pub fn add(&mut self, service: ServiceId) {
+        if self.svcs.contains_key(&service) {
+            return;
+        }
+        self.svcs.insert(service, Svc { list: Vec::new(), current: None, supported: false, stage: Stage::Listing, since: Instant::now() });
+        self.reqs.push(Req::List(service));
+        self.log(format!("profile service={} added: list", service.name()));
+    }
+
     /// Close the switch menu (Esc). The first-choice menu stays.
     pub fn close(&mut self) {
         let Some(m) = self.menu.as_ref() else { return };
@@ -1072,5 +1103,92 @@ mod tests {
         assert!(p.logs.iter().any(|l| l.contains("not asked for by a menu: dropped")));
         let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
     }
-}
 
+    /// M6: after `remove`, a late list or switch reply opens no menu and marks nothing ready;
+    /// requests not yet sent go; an open PIN box closes; the menu of the next service opens.
+    #[test]
+    fn remove_drops_late_replies() {
+        let path = tmp("remove");
+        let list = fake().profiles().unwrap();
+        // Late list reply: dropped.
+        let mut p = Profiles::new(&[NF, DS], path.clone());
+        p.remove(NF);
+        assert!(p.reqs.iter().all(|r| matches!(r, Req::List(s) if *s == DS)), "the Netflix list request goes");
+        p.reply(Reply::Listed(NF, Ok(list.clone())));
+        assert!(p.menu.is_none() && p.ready.is_empty() && !p.supported(NF));
+        assert!(p.logs.iter().any(|l| l == "profile service=netflix late list reply dropped"));
+        // Disney+ no longer waits for Netflix.
+        p.reply(Reply::Listed(DS, Ok(list.clone())));
+        assert_eq!(p.menu.as_ref().map(|m| m.service), Some(DS));
+        // Late start switch reply: dropped.
+        let mut cfg = ServicesConfig::default();
+        cfg.set_profile(NF, &list[0].id);
+        cfg.save(&path).unwrap();
+        let mut p = Profiles::new(&[NF], path.clone());
+        p.reqs.clear();
+        p.reply(Reply::Listed(NF, Ok(list.clone())));
+        assert!(matches!(p.reqs.as_slice(), [Req::Switch { service: NF, .. }]));
+        p.remove(NF);
+        assert!(p.reqs.is_empty());
+        p.reply(Reply::Switched { service: NF, index: 0, result: Ok(()) });
+        assert!(p.menu.is_none() && p.ready.is_empty() && p.current(NF).is_none());
+        // An open PIN box closes; the late reply is dropped.
+        let src = fake();
+        let path2 = tmp("remove-pin");
+        let mut p = Profiles::new(&[NF], path2.clone());
+        drive(&mut p, &src);
+        p.key(MenuKey::Enter);
+        drive(&mut p, &src);
+        let (pi, _) = pin_profile();
+        assert!(p.open_switch(NF));
+        p.pick(pi);
+        typed(&mut p, "12");
+        assert!(p.pin_open());
+        p.remove(NF);
+        assert!(p.menu.is_none() && !p.pin_open());
+        p.reply(Reply::Switched { service: NF, index: pi, result: Ok(()) });
+        assert!(p.changed.is_empty() && p.menu.is_none());
+        // Logs: the service id only, no profile id or name.
+        for l in &p.logs {
+            for x in &list {
+                assert!(!l.contains(&x.id) && !l.contains(&x.name), "{l}");
+            }
+        }
+        for d in [path, path2] {
+            let _ = std::fs::remove_dir_all(d.parent().unwrap().parent().unwrap());
+        }
+    }
+
+    /// M6: `add` runs the P2 start flow again: the remembered profile without a menu, else the
+    /// first-choice menu.
+    #[test]
+    fn add_runs_start_flow() {
+        let path = tmp("add");
+        let src = fake();
+        let mut p = Profiles::new(&[NF], path.clone());
+        drive(&mut p, &src);
+        p.key(MenuKey::Right);
+        p.key(MenuKey::Enter);
+        drive(&mut p, &src);
+        p.ready.clear();
+        p.remove(NF);
+        p.add(NF);
+        p.add(NF);
+        assert!(matches!(p.reqs.as_slice(), [Req::List(NF)]), "one list request");
+        // Remembered (#2 from the menu above): switched to without a menu.
+        drive(&mut p, &src);
+        assert!(p.menu.is_none());
+        assert_eq!(p.ready, vec![NF]);
+        assert_eq!(p.current(NF), Some(1));
+        // Nothing remembered: the first-choice menu; the home waits.
+        let path2 = tmp("add-none");
+        let mut q = Profiles::new(&[], path2.clone());
+        q.add(NF);
+        drive(&mut q, &src);
+        assert!(q.menu.as_ref().is_some_and(|m| m.first && m.service == NF));
+        assert!(q.ready.is_empty());
+        for d in [path, path2] {
+            let _ = std::fs::remove_dir_all(d.parent().unwrap().parent().unwrap());
+        }
+    }
+}

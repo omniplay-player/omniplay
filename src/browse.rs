@@ -4155,12 +4155,19 @@ impl App {
         }
         let take = |k: Key| self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k));
         if self.model.relogin.is_some() {
-            // The re-login screen: Enter checks again, Esc cancels; other keys do nothing.
+            // The re-login screen: Enter checks again, Esc cancels, Q ends the program as in the
+            // rest of the browse window (lead decision 104, REQ-MSV-041). The screen has no text
+            // field, so Q is never typed text here. Other keys do nothing.
             if take(Key::Enter) {
                 self.model.relogin_check("enter", now);
             }
             if take(Key::Escape) {
                 self.model.relogin_cancel(now);
+            }
+            if take(Key::Q) {
+                let s = self.model.relogin.as_ref().map_or("", |r| r.service.name());
+                eprintln!("[browse] t={:.3} quit via=Q relogin={s}", self.secs(now));
+                self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             return;
         }
@@ -5082,6 +5089,55 @@ mod tests {
         app.ctx.begin_pass(egui::RawInput { events, ..Default::default() });
         app.input(Instant::now(), false);
         let _ = app.ctx.end_pass();
+    }
+
+    // ---- DEF-RELOGIN-Q: keys of the re-login screen (REQ-MSV-041, lead decision 104) ----
+
+    /// One frame with `key` pressed. Returns whether the frame asks the window to close.
+    fn key_pass(app: &mut App, key: Key) -> bool {
+        let ev = Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        app.ctx.begin_pass(egui::RawInput { events: vec![ev], ..Default::default() });
+        app.input(Instant::now(), false);
+        let out = app.ctx.end_pass();
+        out.viewport_output.values().flat_map(|v| &v.commands).any(|c| matches!(c, egui::ViewportCommand::Close))
+    }
+
+    /// The app with the re-login screen of `service` open.
+    fn relogin_app(service: ServiceId) -> App {
+        let (mut app, _tx) = start_app();
+        app.model.open_relogin(service, None, Instant::now());
+        assert!(app.model.relogin.is_some());
+        app
+    }
+
+    /// `Q` on the re-login screen asks the window to close (Netflix and Disney+).
+    #[test]
+    fn relogin_q_quits() {
+        for s in [ServiceId::Netflix, ServiceId::Disney] {
+            let mut app = relogin_app(s);
+            assert!(key_pass(&mut app, Key::Q), "{s:?}: Q closes the window");
+        }
+    }
+
+    /// `Esc` on the re-login screen closes the screen only: back to the browse screen, the
+    /// window stays. `Q` after that still ends the program.
+    #[test]
+    fn relogin_esc_closes_screen_not_program() {
+        let mut app = relogin_app(ServiceId::Disney);
+        assert!(!key_pass(&mut app, Key::Escape), "Esc does not close the window");
+        assert_eq!(app.model.relogin, None);
+        assert_eq!(app.model.page(), PageKind::Home);
+        assert!(key_pass(&mut app, Key::Q));
+    }
+
+    /// Other keys do not close the window or the screen.
+    #[test]
+    fn relogin_other_keys_stay() {
+        let mut app = relogin_app(ServiceId::Netflix);
+        for k in [Key::A, Key::L, Key::P, Key::ArrowDown] {
+            assert!(!key_pass(&mut app, k), "{k:?}");
+            assert!(app.model.relogin.is_some(), "{k:?}: the screen stays");
+        }
     }
 
     /// Right 0.9 lines, another row, right 0.3 lines: no move (the rest is not kept).

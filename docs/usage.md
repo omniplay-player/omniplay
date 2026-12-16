@@ -656,6 +656,8 @@ XDG_CONFIG_HOME=$(mktemp -d) tools/headless.sh ./target/release/omniplay browse 
 
 按 `Esc` 或「取消」，回到選片畫面。
 
+按 `Q` 結束程式，和選片畫面的其他地方相同。畫面沒有文字輸入欄位，所以 `Q` 一定是結束程式。程式停止檢查登入資料檔，照一般結束的順序收尾。log 是 `[browse] t=<秒> quit via=Q relogin=<服務>`。
+
 程式只讀取登入資料檔的修改時間，不讀內容。背景執行緒做這個檢查，畫面不會停住。
 
 log：

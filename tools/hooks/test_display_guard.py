@@ -195,6 +195,18 @@ class Services(unittest.TestCase):
         self.assertIn("NETFLIX 申請", d[1])
         self.assertIn("--service disney", d[1])
 
+    def test_trial_slot(self):
+        """NF-LEASE-TRIAL (REQ-MSV-032): `run --slot trial` is a Netflix lease; the message names the slot."""
+        LT = f"python3 -I {ROOT}/tools/nflease.py run --slot trial --"
+        for c, want in [(f"{LT} {H} omniplay play 81205851", "allow"),
+                        (f"{LT} {H} omniplay-rc play https://www.netflix.com/watch/80000000", "allow"),
+                        (f"{LT} {H} omniplay play {DSN}", "lease"), (f"{LT} omniplay play 81205851", "display")]:
+            with self.subTest(cmd=c):
+                self.assertEqual(kind(c), want)
+        d = g.decide(f"{H} omniplay play 123", OTHER, ROOT)
+        self.assertIn("nflease.py run --slot trial --", d[1])
+        self.assertIn("return --slot trial", d[1])
+
 
 U = "00000000-0000-4000-8000-000000000001"
 

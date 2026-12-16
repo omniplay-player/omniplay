@@ -1802,3 +1802,15 @@ triage `docs/triage/DEF-DSN-STUTTER.md` 第 11 節（cdea0ce）。Disney+ 畫面
 3. 硬界線：每一組的影片樣本都送 CDM `DecryptAndDecodeFrame`，不改走 libav，不略過任何組。
 4. TD-AV-TRACE 不取消，順序移到 DEF-DSN-MULTIMOOF 之後。修正後仍有卡頓時才用它量；沒有卡頓時，pm 可以降低優先順序。
 5. DSN-SYNC-1 第 2、3 次等 DEF-DSN-MULTIMOOF 合併後，用新版本一起重跑。
+
+### lead 決定 96：UX／UI 預設參考網頁版（使用者通用原則，2026-12-16）
+
+coordinator 轉達使用者的通用原則：沒有特別指定時，所有 UX／UI（選片畫面、詳細頁、播放控制、選單、捲動、滑鼠與鍵盤操作）都完整參考 Netflix 網頁版的做法。品牌界線（REQ-UX-050、REQ-BRW-072）照舊。pm 記入 backlog 規則，sa 寫成通用 REQ。
+
+lead 的套用方式：
+
+1. **派工：** 每個有 UI 的任務，issue 的 Background 加 1 行「操作照 Netflix 網頁版（決定 96）」，並寫出這個任務對應的網頁版行為。網頁版的行為不清楚時，先列成觀察項目，由 qa 用測試瀏覽器觀察（只記操作與版面，不記帳號資料），不讓 swe 猜。
+2. **review：** review 重點加 1 項：和網頁版的操作是否一致；不一致的地方 PR 要寫理由（例如硬界線、平台限制）。
+3. **缺陷判定：** 使用者回報「和網頁版不同」的操作，算缺陷，不算需求變更。現有 REQ 和網頁版衝突時，以網頁版為準，請 sa 修 REQ。
+4. **界線不變：** 不用服務的名稱、標誌、配色、字型、圖示。預告自動播放（REQ-UX-009）、會占播放名額或取得 license 的功能，照現有的決定，不因本原則自動加入。
+5. **已排隊的任務：** DEF-DSN-SHOWKIND、DEF-SUB-MENU-SCROLL、DEF-BRW-HWHEEL、R-UXNAV、UX-CARD、UX-NAV 派工時都套用第 1 點。DEF-BRW-HWHEEL 的「一般滾輪在排之間移動」是否和網頁版一致，列進 qa 的觀察項目；觀察前先照派工內容修正平滑捲動被歸零的缺陷。

@@ -2120,3 +2120,18 @@ triage 的判讀：`docs/triage/DEF-NF-WEB-ORDER.md` 第 7 節。qa 的觀察：
    - O3 完成後，triage 補完交接單，pm 登錄 DEF-NF-WEB-ORDER-SEARCH（0.5.0）。lead 再派工。
    - 新的查詢 id 失效時回錯誤，不改用舊的 id。
 3. DEF-NF-WEB-ORDER 本身在 DEF-NF-WEB-ORDER-SEARCH 登錄後由 pm 關閉。
+
+### lead 決定 112：UX-CARD 展開卡片的進度與集名的資料來源（2026-12-17）
+
+來源：`handoff/USER-UX-HOVERCARD.md` 第 2 點、`handoff/HOVERCARD-ORDER-pm.md` 前提 2、REQ-UX-004（`9aa5dc5`）。
+
+1. **電影：** 首頁的資料已有 `runtime` 與 `bookmarkPosition`（`catalog::TitleRef` 的 `runtime_s`、`bookmark_s`）。進度條與「已看/總分鐘」用這 2 個值，不加請求。
+2. **影集：** 首頁的資料只有影集本身的欄位，沒有「目前這一集」的集名、季、集數與進度。要另外讀。
+   - 讀法：Falcor `["videos", <id>, "current", ...]`，和詳細頁現有的 `current` 請求相同（`Catalog::details`，`docs/qa/R-UXDATA-obs.md` 第 109 行）。欄位加 `title`、`runtime`、`bookmarkPosition`。
+   - 不用網頁版的 `MiniModalQuery`（GraphQL）。它的查詢 id 沒有觀察記錄。
+   - 時機：卡片開始展開時（停留 0.4 秒後）用背景工作讀 1 次，不在滑鼠經過時讀。結果依片子 id 快取到首頁重新載入。網頁版每次展開也送 1 個請求，次數相同。
+   - 集數：`summary` 有沒有集數 [不確定]。swe 依 qa 的原始紀錄確認。沒有集數時，只顯示季與集名。
+   - 讀不到或失敗時，卡片照常展開，不顯示進度與集名。log 印 1 行，不印片名。
+3. **服務介面：** 讀取放在 `Source` 的新方法，預設回傳空值。沒有這個資料的服務（Disney+、假資料以外）不顯示進度。所有包裝層（`Delayed`、`browse::Injected`、`NetflixLogin`）都要轉送，並有測試（同 DEF-NEXT-START-POS 的做法）。
+4. **假資料：** `tests/fixtures/browse` 補 1 部有進度的電影與 1 部有目前集的影集，供 REQ-UX-004 的驗收使用。
+5. 這個決定滿足 pm 的前提 2。下一個 swe 名額照 pm 的順序派：TD-DEBUG-TEST-DELTA，再來是 UX-CARD。

@@ -38,7 +38,7 @@ def agents():
 
 def kind(a):
     n = a["name"]
-    return "review" if "review" in n else "swe" if "swe" in n else None
+    return "review" if "review" in n else "swe" if re.search(r"(swe|design)-\d+", n) else None  # design-N closes like swe
 
 
 def pr_done(a):
@@ -46,7 +46,7 @@ def pr_done(a):
     m = re.search(r"/wt/([^/]+)/", a.get("cwd", "") + "/")
     if not m:
         return False, "no worktree"
-    branch = m.group(1).rsplit("-swe", 1)[0]
+    branch = re.sub(r"-(swe|design)-\d+$", "", m.group(1))
     prs = json.loads(sh("gh", "pr", "list", "-R", REPO, "--state", "all", "--head", branch,
                         "--json", "number,state,headRefOid,comments") or "[]")
     if not prs:

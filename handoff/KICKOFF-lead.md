@@ -1755,3 +1755,16 @@ lead 決定 91：限 PR #213 head 49e99afed47600c811490700cf34919689d49764，核
    - `os.kill` 前再比對 1 次 start time。
    - 訊號 handler 移到 `Popen` 之前。
    - 持有 account.lock 時不送通知。
+
+### lead 決定 93：DEF-DSN-PROGRESS（2026-12-16）
+
+triage 報告 `docs/triage/DEF-DSN-PROGRESS.md`（e566bc5）。Disney+ 的進度回報每次都回 HTTP 400：網址的 `{condition}` 沒有替換，本文格式也不是網頁用戶端的信封批次。錯誤訊息共用播放請求的「已停止播放」，播放實際上沒有停。
+
+1. 分 2 個任務：
+   - `DEF-DSN-PROGRESS`：triage 第 6.1 節（網址換成 `fresh`、錯誤處理與 log 照實際行為、連續失敗不刷 log）。0.4.0。不需要帳號觀察，swe 名額空出時先派。範圍只有 `src/disney_play.rs`（含測試）。測試照 triage 第 8 節第 1～6 項。
+   - `DEF-DSN-PROGRESS-BODY`：triage 第 6.2 節（信封批次）。等第 7 節的帳號觀察做完才派。版本由 pm 決定。觀察結果是只用 WebSocket 時，退回 triage 評估範圍。
+2. 進度回報失敗不停止播放，不顯示在畫面上，只寫 log（research 6.3：進度回報不是播放的必要條件）。
+3. 第 7 節的帳號觀察併進 DSN-ACCT-1，由 qa 用測試瀏覽器（CDP `127.0.0.1:9335`）的網頁版播放約 2 分鐘，中間暫停、繼續各 1 次。
+   - 只記欄位名稱、型別與非帳號的值。不記 token、cookie、email、session id、設定檔 id。原始的請求內容不寫進檔案，只寫整理後的欄位表。
+   - 網頁版播放占 Disney+ 的播放名額，和 omniplay 的播放錯開。
+4. 硬界線：`client` 與 `data` 的裝置、SDK、播放器值只用網頁用戶端（Chrome on Linux）的值，不用 SG 的 Android TV 值（決定 56）。

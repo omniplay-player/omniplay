@@ -122,7 +122,8 @@ D1 的共同條件（lead 決定 59）：
 | REQ-ID | 敘述 | 驗收條件 | 里程碑 |
 |---|---|---|---|
 | REQ-MSV-030 | `tools/nflease.py` 依服務分別計算租約。每個服務同一時間最多 1 個租約，兩個服務的租約可以同時存在。 | lead 把 Netflix 租約發給 A，再把 Disney+ 租約發給 B，兩次都成功。再發第 2 個 Netflix 租約，工具拒絕並印出目前的持有者。`status` 列出 2 個服務的持有者。 | M4 |
-| REQ-MSV-031 | Netflix 的現有規則不變：同一時間 1 個租約，播完檢查 license 已釋放。 | 用 M4 之前的 `tools/nflease.py` 使用方式執行 `grant`、`run`、`return`。結果和 M4 之前相同。 | M4 |
+| REQ-MSV-031 | Netflix 的現有規則不變：同一時間 1 個租約，播完檢查 license 已釋放。唯一的例外是 REQ-MSV-032 的第 2 路試用（lead 決定 90）。lead 沒有啟用試用時，行為和 M4 之前相同。 | 用 M4 之前的 `tools/nflease.py` 使用方式執行 `grant`、`run`、`return`。結果和 M4 之前相同。沒有啟用試用時，再發第 2 個 Netflix 租約，工具拒絕。 | M4、NF-LEASE-TRIAL |
+| REQ-MSV-032 | Netflix 第 2 路試用（lead 決定 90，issue #214）。預設關閉，只有 lead 明確啟用才有效。原路照舊用現有的檔案、鎖與格式，舊版程序可以繼續更新與歸還。原路的租約過期但仍在播放時，保留原路。第 2 路只在原路的持有者是 USER-BROWSE 時核發，持有者只能是 qa 的 pane，代表開發與 qa 共用。Netflix 同一時間合計最多 2 路，一般的 `grant` 不產生第 3 路。Disney+ 的規則不變。第 2 路有自己的狀態與播放鎖。操作第 2 路要明確指定槽位。錯誤的 pane、過期、重複 `run` 都拒絕。`return` 與撤銷不跨槽，執行中不直接清除持有者，不誤殺重用的 PID。`status`、巡查與 hook 列出 2 路。試用每次只允許 1 次無頭試播，最長 30 秒。出現 E123 或 license 未釋放時，工具停止第 2 路的試用，通知 lead 與 coordinator，不自動重試。E123 後至少等 10 分鐘，由 lead 再評估。未釋放時，解除前不發新的試用租約。原路的播放不受影響。 | 用 `tools/test_nflease.py` 在獨立的暫存狀態目錄執行，子程序用 mock，不操作正式租約，不發真的通知。測試至少有這些案例，全部通過：(1) 沒有啟用試用：行為和 REQ-MSV-031 相同。(2) 舊版程序占著原路的鎖：第 2 路可以發放，原路照常更新與歸還。(3) 原路不是 USER-BROWSE：拒絕發放第 2 路。(4) 2 路並行時要求第 3 路：拒絕。(5) 錯誤的 pane、過期、重複 `run`、沒有指定槽位：拒絕。(6) 2 路交錯歸還與撤銷：只影響指定的槽位，原路的程序沒有收到訊號。(7) 原路過期但仍在播放：原路保留。(8) 第 2 路的程序異常結束、PID 被重用：工具不對新的程序送訊號。(9) mock 回報 E123：第 2 路停止，通知的內容送到 mock，10 分鐘內再發第 2 路被拒絕。(10) mock 回報 license 未釋放：新的試用被拒絕，原路的播放沒有中斷。PR 附回歸結果與回退步驟。實際試播由 qa 在 coordinator 確認方案至少 2 路、有空位與使用者的觀賞狀態後才做，不屬於本條驗收。 | NF-LEASE-TRIAL |
 
 ## 7. 登入失效
 
@@ -269,3 +270,4 @@ lead 決定 68、71 維持這個暫定。R-youtube-free 判定免費帳號不可
 | Disney+ 瀏覽器登入改回 refresh token | 決定 80 撤回。輸入照決定 78，只貼 `__bam_sdk_access--disney-svod-3d9324fc_prod` 鍵的 `context.refreshToken` 欄位（決定 83，BAM 不接受 identity 的 refresh token），開頭是 `{` 時拒絕，換新走 BAM。D1-LOGIN-IDENTITY 只改 `docs/usage.md`，補複製後馬上貼上、不按登出、`invalid_grant` 時重新複製的操作要求（REQ-DSN-032、033） | lead 決定 81、83 |
 | YouTube 廣告的略過按鈕 | 只在服務的回應有 `skipAdRenderer`、播放時間到達 `skipOffsetMilliseconds` 時顯示。使用者按下才略過，送 `skip` 回報。不自動略過（REQ-YT-022） | lead 決定 84 第 1 點 |
 | Disney+ CDN 網址的遮罩 | log 遮罩網址路徑中的簽章參數。REQ-MSV-061 的驗收加搜尋 `rg 'hmac=|psid=|aid=|did='`，0 筆 | lead 決定 86 第 6 點（triage `docs/triage/DEF-DSN-MULTIMAP.md` 6.2 節） |
+| Netflix 第 2 路試用 | 預設單路。lead 啟用後，原路是 USER-BROWSE 時另發 1 路給 qa，限 1 次 30 秒無頭試播，E123 或未釋放就停止（REQ-MSV-031、032） | lead 決定 90 |

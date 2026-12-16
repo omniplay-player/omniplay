@@ -9,7 +9,8 @@ use anyhow::{anyhow, bail, Result};
 use omniplay::browse::Opened;
 use omniplay::disney_play::{self, Account, Net, TitleRef};
 use omniplay::hls;
-use omniplay::nfsource::{AudioSource, Source, Track};
+use omniplay::cdm::Cdm;
+use omniplay::nfsource::{AudioSource, LicenseProvider, Source, Track};
 use omniplay::playreport::Link;
 use omniplay::testcontent::{self, HlsLicense};
 use omniplay::ui::{self, SubSource, SubSrc};
@@ -52,6 +53,8 @@ pub fn title_ref(id: &str) -> Option<TitleRef> {
 /// `browse --fake`: the public Axinom cbcs HLS test content (`testcontent::HLS_CBCS`) with its
 /// own license server, as `test-hls cbcs`. No Disney+ request; progress reports only in the
 /// log (`Link::fake`). `NFVIEW_FAKE_LICENSE_ERR=disney:<kind>` works here too (`HlsLicense`).
+/// `NFVIEW_FAKE_PROGRESS_DELAY_MS=<ms>`: a `disney_play::Progress` whose events take that long
+/// and send nothing, ended by the license release as a Disney+ title (`FakeProgressLicense`).
 pub fn open_test(id: &str, opacity: u8) -> Result<Opened> {
     let test = &testcontent::HLS_CBCS;
     let title = hls::open(&testcontent::agent(), test.master, disney_play::MAX_RESOLUTION).map_err(|e| user_error(e, "無法開始播放。請檢查網路後重新播放。"))?;
@@ -63,11 +66,42 @@ pub fn open_test(id: &str, opacity: u8) -> Result<Opened> {
     let audio: Vec<AudioSource> = sel.audio.iter().filter_map(|r| Some(AudioSource { lang: lang(r), name: lang(r), track: Track { url: r.uri.clone()?, sidx: None } })).collect();
     let subs = sel.subtitles.iter().filter_map(|r| Some((lang(r), r.forced, r.uri.clone()?))).collect();
     let license = HlsLicense { test, raw_cert: false };
-    let source = Source { name: test.name.into(), video: Track { url: sel.video.uri.clone(), sidx: None }, audio, pssh: title.pssh.clone(), license: Box::new(license) };
+    let (license, link): (Box<dyn LicenseProvider>, Link) = match disney_play::fake_progress_delay() {
+        Some(d) => {
+            eprintln!("[browse] fake progress events of {} ms", d.as_millis());
+            let send: disney_play::EventSender = Arc::new(move |_| {
+                std::thread::sleep(d);
+                Ok(())
+            });
+            let progress = disney_play::Progress::new(send, disney_play::new_uuid(), id.to_string());
+            let p = progress.clone();
+            (Box::new(FakeProgressLicense { inner: license, progress }), Link::observer(Arc::new(move |s| p.observe(s))))
+        }
+        None => (Box::new(license), Link::fake()),
+    };
+    let source = Source { name: test.name.into(), video: Track { url: sel.video.uri.clone(), sidx: None }, audio, pssh: title.pssh.clone(), license };
     let mut cfg = config(id, subs, audio_names(&source), opacity);
     cfg.title = format!("omniplay browse {id}");
     cfg.test_content = true;
-    Ok(Opened { source, cfg, link: Link::fake() })
+    Ok(Opened { source, cfg, link })
+}
+
+/// The test content's license with the progress reports of `NFVIEW_FAKE_PROGRESS_DELAY_MS`:
+/// `release` ends them first, as `disney_play::DisneyLicense`.
+struct FakeProgressLicense {
+    inner: HlsLicense,
+    progress: Arc<disney_play::Progress>,
+}
+
+impl LicenseProvider for FakeProgressLicense {
+    fn license(&mut self, c: &mut Cdm, pssh: &[u8]) -> Result<()> {
+        self.inner.license(c, pssh)
+    }
+
+    fn release(&mut self) -> bool {
+        self.progress.end();
+        self.inner.release()
+    }
 }
 
 fn audio_names(source: &Source) -> Vec<String> {

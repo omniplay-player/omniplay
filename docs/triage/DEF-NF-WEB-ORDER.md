@@ -256,3 +256,111 @@ cargo test --release --lib catalog_gql
    - 遊戲、頻道、運動賽事：略過。log 寫略過的種類名稱與數量，不寫片名與 id。
 4. 驗收加 1 項：`cargo test` 用含 `Episode` 與 `Game` 的假回應，`Episode` 依順序留下，`Game` 略過。
 5. 圖片參數（`imageParamsFor*`）照網頁版送。omniplay 的海報仍然用 Falcor 取，所以畫面不受影響。
+
+## 9. 驗收 5 FAIL 的判讀（2026-12-17）
+
+lead 交接單 `wt/lead-build/triage-nfsearch-a5.md`。來源：`docs/qa/DEF-NF-WEB-ORDER-SEARCH.md`（main `6636518`）。只查程式與 qa 的文件。沒有送 Netflix 的請求。
+
+### 9.1 結論
+
+- 本文已經等於 O3（9.2 節）。所以第 7.2 節「原因是本文不同」的判斷不完整，這是本 triage 的判讀錯誤。
+- 剩下的請求差異有 2 個：
+  - `session.id`：omniplay 每個程序產生新的值。網頁版的值在重新開頁後仍然相同，表示它存在瀏覽器中。
+  - header：網頁版送 10 個 `x-netflix.*`，含 `x-netflix.context.locales`。omniplay 1 個都沒有送，另外送 6 個網頁版沒有記錄的 header（9.3 節）。
+- omniplay 3 輪中 1 輪不同，最可能的原因是每個程序換 1 個 `session.id`（9.4 節）。**[不確定]**
+- 網頁版自己的前 5 筆在 2 小時內也變了（9.5 節）。所以「同一分鐘前 5 筆相同、順序相同」只有在請求完全相同時才可能達成。
+- 47 筆是 omniplay 的上限 `SEARCH_MAX`，不是略過（9.6 節）。
+- 英文片名是顯示的差異，不影響順序（9.7 節）。
+- 處理：先做觀察 O4（9.8 節），再派修正（9.9 節）。修正後仍不符時，pm 改驗收為比對集合（9.10 節）。
+
+### 9.2 本文和 O3 相同
+
+- `search_body`（`src/catalog_gql.rs` 648 行）把 `SEARCH_VARIABLES` 整段送出，只換 `searchTerm` 與 `options.session.id`。
+- 單元測試 `body_matches_web_ui` 讀 `docs/qa/DEF-NF-WEB-ORDER-obs.md` 的 O3 JSON，逐欄比對。`searchTerm` 與 `session.id` 換回佔位字後完全相等（platform 的測試報告：lib 725 passed）。
+- `extensions.persistedQuery` 也和 O3 相同（`2904779b-…`，102）。
+- `variables` 中沒有語言或地區的欄位。語言只可能來自 header 或 cookie。
+
+### 9.3 header 的差異
+
+網頁版：`docs/qa/DEF-NF-WEB-ORDER-obs.md` O1 第 4 項（`FetchMoreSections`，同一個 GraphQL 端點）。omniplay：`catalog_gql::headers`（`src/catalog_gql.rs` 567 行）。
+
+| header | 網頁版 | omniplay |
+|---|---|---|
+| `x-netflix.context.locales` | 有 | 沒有 |
+| `x-netflix.context.app-version` | 有 | 沒有 |
+| `x-netflix.context.hawkins-version` | 有 | 沒有 |
+| `x-netflix.context.operation-name` | 有 | 沒有 |
+| `x-netflix.context.ui-flavor` | 有 | 沒有 |
+| `x-netflix.request.client.context` | 有 | 沒有 |
+| `x-netflix.request.id`、`.attempt`、`.toplevel.uuid`、`.originating.url` | 有 | 沒有 |
+| `accept-language` | 有 | 沒有 |
+| `x-netflix.nq.stack` | 沒有記錄 | 有（`prod`） |
+| `x-netflix.request.client.user.guid` | 沒有記錄 | 有（設定檔 guid） |
+| `X-Netflix.browserVersion`、`osName`、`osVersion`、`uiVersion` | 沒有記錄 | 有（`/browse` 的值） |
+
+- O1 記的是首頁的 `FetchMoreSections`，不是搜尋。**[不確定]** 搜尋請求的 header 是否相同。
+- `x-netflix.context.locales` 與 `accept-language` 很可能影響搜尋的語言比對與排序。omniplay 2 個都沒有送。
+
+### 9.4 omniplay 自己不穩定的原因
+
+- `session_id()`（642 行）在每個程序產生 1 次。`catalog search` 每次是新的程序，所以 3 輪是 3 個不同的 `session.id`。
+- O2 第 3 項：網頁版的 `session.id` 在重新開頁後仍然相同。所以它不是每頁新產生的值，而是存在瀏覽器（例如 localStorage 或 cookie）中的長期值。
+- 改前 omniplay 用舊的 persisted query，每個請求都換新的 UUID，但 O2 的 2 次結果相同。改後換成網頁版的新查詢，結果開始變動。一個合理的解釋是：新的搜尋服務用 `session.id` 分組（例如實驗分組或個人化），舊的沒有。**[不確定]**
+- 第 2 輪的前 5 筆是愛情沒有神話、熾夏、愛情而已、愛情設計。它們和第 1、3 輪差很多，比較像不同的分組，不像小的排序差異。
+- 其他每次不同的值：本文中只有 `session.id`。header 中沒有每次不同的值（omniplay 沒有送 `request.id` 等）。
+
+### 9.5 網頁版自己也在變
+
+| 序 | 網頁版 O2（03:04、03:05） | 網頁版 驗收 5（05:2x） |
+|---|---|---|
+| 1 | 愛情怎麼翻譯？ | 愛情怎麼翻譯？ |
+| 2 | 愛情發芽中 | 愛情發芽中 |
+| 3 | 秒殺愛情 | 秒殺愛情 |
+| 4 | 愛情的溫度 | 夢響年代 |
+| 5 | 愛情的理解 | 愛情的溫度 |
+
+- 「love」也一樣：O2 是 Love、Love, Death & Robots、Temperature of Love、Can This Love Be Translated?、First Love 初戀。驗收 5 是 Love、Love, Death & Robots、Can This Love Be Translated?、Temperature of Love、Love Next Door。
+- 同一個瀏覽器、同一個設定檔，2 小時後第 4、5 筆不同。所以服務端的排序本來就會隨時間變動。驗收 3 用「同一分鐘」比對是對的，但只要請求有 1 個值不同，結果就可能不同。
+
+### 9.6 47 筆
+
+- `SEARCH_MAX` 是 47（`src/catalog.rs` 21 行）。`Catalog::search` 在 754 行把 id 清單截到 47 個。這是舊的 Falcor 搜尋留下的上限，不是略過。
+- 沒有 `skipped GraphQL kinds` 行，表示 48 個都是 `Movie` 或 `Show`。沒有 `without videos entry` 行，表示 47 個都取到片名。
+- 不影響前 5 筆。上限可以改成 48（網頁版 `pageSize`），不是必要的修正。
+
+### 9.7 顯示順序與片名語言
+
+- `search_titles`（`src/catalog.rs` 793 行）依 `ids` 的順序組出清單，Falcor 回應的 map 順序不影響結果。`catalog search` 印出的順序就是 GraphQL 回應的順序。
+- 片名：omniplay 用 Falcor `videos.<id>.title`，一律是設定檔的語言（中文）。網頁版用 GraphQL 回應中的片名。網頁版「愛情」顯示中文、「love」顯示英文，表示網頁版顯示的是和搜尋詞語言相符的片名。這是顯示的差異，不影響順序。
+- qa 比對時要用片子 id，不要用片名。網頁版卡片的 DOM 沒有 id 時，改讀 GraphQL 回應中 section 1 的 `videoId` 順序（9.8 節第 3 項）。
+
+### 9.8 觀察 O4（qa，只開網頁版的搜尋）
+
+只記名稱與下列的值。這些是網頁 App 的常數，不是帳號資料。自我掃描照 R-UXNAV。
+
+1. 搜尋請求 `SearchPageQueryResults` 的 header 名稱全部（`requestWillBeSent` 與 `requestWillBeSentExtraInfo`）。
+2. 下列 header 的值：`x-netflix.context.locales`、`x-netflix.context.ui-flavor`、`x-netflix.context.app-version`、`x-netflix.context.hawkins-version`、`accept-language`。`x-netflix.request.client.context` 只記 JSON 的欄位名稱。
+3. 「愛情」與「love」各 1 次：記回應 section 1 的前 10 個 `videoId`，與畫面前 5 張卡片的片名。片子 id 不是帳號資料。
+4. `session.id` 存在哪裡：在 localStorage、sessionStorage、cookie 的名稱中，找值等於 `session.id` 的那一項，只記名稱與儲存種類，不記值。
+5. 關閉瀏覽器再開（同一個瀏覽器設定檔）後，`session.id` 是否相同。只記「相同」或「不同」。
+
+### 9.9 修正方向（O4 之後派工，DEF-NF-WEB-ORDER-SEARCH Redo）
+
+**Scope:** `src/catalog_gql.rs`、`src/catalog.rs`（`SEARCH_MAX` 與存放 `session.id` 的位置）。
+
+**Steps:**
+
+1. `session.id` 照 O4 第 4、5 項：網頁版長期保存時，omniplay 也保存。產生 1 次，存在 catalog 快取目錄中，依設定檔分開，之後的程序都讀同一個值。不寫進 log。
+2. header 照 O4 第 1、2 項加上 `x-netflix.context.*` 與 `accept-language`。值用網頁 App 的常數。`x-netflix.request.id` 等每個請求不同的值，照網頁版的格式產生。
+3. 不送網頁版沒有的 header。O4 沒有看到 `x-netflix.nq.stack`、`X-Netflix.osName` 等時，移除。
+4. `SEARCH_MAX` 改成 48（網頁版 `pageSize`）。選做。
+
+**Acceptance Criteria:**
+
+1. `cargo test`：header 名稱等於 O4 第 1 項（`cookie` 等瀏覽器自動加的除外）。2 個程序的 `session.id` 相同。
+2. qa 帳號實測：omniplay 3 輪的前 5 筆相同。和網頁版同一分鐘的前 5 筆用 `videoId` 比對，相同而且順序相同。
+
+### 9.10 給 pm
+
+- 修正後如果 omniplay 自己穩定，但仍和網頁版不同：網頁版自己 2 小時內也會變（9.5 節），而且服務可能依 `session.id` 分組。這時建議驗收改成「前 5 筆的集合至少 4 筆相同，omniplay 3 輪相同」，不比順序。
+- 修正前就改驗收也可以，但 omniplay 自己不穩定（9.4 節）仍要修，因為同一個使用者每次搜尋結果不同。

@@ -8,7 +8,8 @@
 //!   link come from the engine's license step (`netflix::LiveSlot`).
 //! - The play path calls `PlayReport::finish` once, on every way playback ends, before
 //!   `Engine::finish`.
-//! - `--fake` uses a sender that only writes log lines (nothing goes to Netflix).
+//! - `--fake` uses a sender that only writes log lines (nothing goes to Netflix). With
+//!   `NFVIEW_FAKE_PROGRESS_DELAY_MS=<ms>` each of its events takes that long (TD-NF-FINISH-WAIT).
 
 use crate::events::{Input, MslSender, Reporter, Sender, Session, Streams, PAUSE_STOP_AFTER};
 use crate::msl::Msl;
@@ -172,14 +173,18 @@ impl Feed {
 /// The sender of a `Link`.
 enum AnySender {
     Msl(MslSender),
-    Fake(Arc<Mutex<Vec<String>>>),
+    /// Each event takes `Duration` (`NFVIEW_FAKE_PROGRESS_DELAY_MS`, TD-NF-FINISH-WAIT).
+    Fake(Arc<Mutex<Vec<String>>>, Option<Duration>),
 }
 
 impl Sender for AnySender {
     fn send(&self, event: &str, params: &Value) -> Result<()> {
         match self {
             AnySender::Msl(s) => s.send(event, params),
-            AnySender::Fake(seen) => {
+            AnySender::Fake(seen, delay) => {
+                if let Some(d) = delay {
+                    std::thread::sleep(*d);
+                }
                 seen.lock().unwrap_or_else(|e| e.into_inner()).push(event.to_string());
                 Ok(())
             }
@@ -213,8 +218,15 @@ impl State {
                 start_position_ms: self.start_ms,
             };
             let (sender, mode) = match &self.link.target {
-                Target::Netflix(msl) => (AnySender::Msl(MslSender { msl: msl.clone(), href: ids.events_href }), "msl"),
-                Target::Fake(seen) => (AnySender::Fake(seen.clone()), "fake, log only"),
+                Target::Netflix(msl) => (AnySender::Msl(MslSender { msl: msl.clone(), href: ids.events_href }), "msl".to_string()),
+                Target::Fake(seen) => {
+                    let delay = crate::disney_play::fake_progress_delay();
+                    let mode = match delay {
+                        Some(d) => format!("fake, log only, {} ms each", d.as_millis()),
+                        None => "fake, log only".into(),
+                    };
+                    (AnySender::Fake(seen.clone(), delay), mode)
+                }
                 Target::Observer(_) => return None,
             };
             eprintln!("[events] reporting video_id={} start_ms={} ({mode})", t.video_id, self.start_ms);

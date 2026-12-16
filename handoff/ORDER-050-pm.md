@@ -66,6 +66,6 @@ DEF-NF-WEB-ORDER-SEARCH 已登錄（0.5.0 目標任務）。交接單是 `docs/t
 | 3 | UX-NAV-MY | design-N | 前面的任務在等相依時先派 |
 | 4～6 | UX-SKIP、UX-MYLIST、UX-SPEED | design-N | 不變 |
 
-- 進行中：DEF-DSN-EPNUM（swe-156）、UX-CARD（swe-157，照常做完）。
+- 正在做：DEF-DSN-EPNUM（swe-156）、UX-CARD（swe-157，照常做完）。
 - 0.6.0：UX-SMOOTH-SCROLL（REQ 寫好後）、UX-STYLE-HOME、UX-STYLE-DETAIL、UX-STYLE-PROFILE、UX-STYLE-PLAYER，都派給 design-N。
 - 條件式的 UX-NAV-GENRE、UX-NAV-NEW、UX-NAV-LANG、UX-NOTIFY、UX-CARD-ART，前提滿足時也派給 design-N。

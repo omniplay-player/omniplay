@@ -161,7 +161,8 @@ impl NavPage {
             NavPage::Shows => "節目",
             NavPage::Movies => "電影",
             NavPage::New => "最新熱門",
-            NavPage::My => "我的頁面",
+            // The page of 我的清單 (lead decision 106 point 3, REQ-UX-060): no 我的頁面 item.
+            NavPage::My => "我的清單",
             NavPage::Languages => "按照語言瀏覽",
         }
     }
@@ -368,7 +369,7 @@ mod tests {
     #[test]
     fn nav_page_names() {
         let labels: Vec<&str> = NavPage::ALL.iter().map(|k| k.label()).collect();
-        assert_eq!(labels, ["節目", "電影", "最新熱門", "我的頁面", "按照語言瀏覽"]);
+        assert_eq!(labels, ["節目", "電影", "最新熱門", "我的清單", "按照語言瀏覽"]);
         for k in NavPage::ALL {
             // Plain names only (REQ-UX-050): no service name in a top bar item.
             for s in [ServiceId::Netflix, ServiceId::Disney] {

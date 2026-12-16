@@ -26,3 +26,9 @@ DEF-NF-WEB-ORDER-SEARCH 已登錄（0.5.0 目標任務）。交接單是 `docs/t
 
 - DEF-NF-WEB-ORDER 改成「已拆分」（決定 111 第 3 點）。
 - 第 3 項的驗收 3 要 Netflix 帳號，只開搜尋，不開播放頁。
+
+## 更新（2026-12-17）
+
+- DEF-DSN-PROGRESS-400 判 Redo。交接單是 `docs/triage/DEF-DSN-PROGRESS-400.md` 6.6 節。排在下一個名額，在 DEF-DEBUG-SHOT-TEST 之前。
+- 已派：DEF-NF-WEB-ORDER-SEARCH（swe-148）、TD-ONEBIN-RMSHELL（swe-149，已 PASS）、G6-SEEK-NFLOW（swe-150）。
+- 之後的順序：DEF-DEBUG-SHOT-TEST、UX-NAV-MY、UX-CARD、UX-SKIP、UX-MYLIST、UX-SPEED。

@@ -26,7 +26,7 @@
 | 4 | UX-NAV-MY | 不變 |
 | 5～7 | UX-SKIP、UX-MYLIST、UX-SPEED | 不變 |
 
-- TD-UI-THEME 開發中，其他任務改到同一批畫面檔時，由 lead 決定要不要等。
+- TD-UI-THEME 開發中，其他任務改到同一批畫面檔時，由 lead 決定那個任務要不要延後派。
 - UX-STYLE 的首頁任務排在 UX-CARD 與 TD-UI-THEME 之後（lead 意見第 4 點）。
 
 ## 請 sa

@@ -11,12 +11,12 @@ herdr workspace 是 `w1A`。pane 以 `herdr pane list --workspace w1A` 為準。
 | 角色 | pane | agent 名稱 | 做 | 不做 |
 |---|---|---|---|---|
 | coordinator | `w1A:pCP` | （使用者對話的 session） | 對使用者回報、開關 tab、處理卡住的 agent、維護本檔 | 不讀不改程式碼、不派開發任務 |
-| lead | `w1A:p8` | `nf-lead` | 技術決策、拆任務、建 worktree、寫交接單、開 swe 與 review tab、管理各服務的登入狀態（`handoff/CREDENTIALS.md`）與 Netflix 播放租約（`handoff/NETFLIX-SESSION.md`） | 不寫程式碼、不合併 |
+| lead | `w1A:pAT` | `nf-lead` | 技術決策、拆任務、建 worktree、寫交接單、開 swe 與 review tab、管理各服務的登入狀態（`handoff/CREDENTIALS.md`）與 Netflix 播放租約（`handoff/NETFLIX-SESSION.md`） | 不寫程式碼、不合併 |
 | pm | `w1A:p9` | `nf-pm` | `tasks/backlog.md` 唯一登錄者、排序、依 qa 結果判定 Done 或 Redo | 不做技術決策 |
 | sa | `w1A:pA` | `nf-sa` | 寫需求 `docs/requirements/`（REQ-ID 與可量測的驗收條件） | 不寫程式碼、不排序 |
 | triage | `w1A:pB` | `nf-triage` | 查擋路的缺陷（當機、E123、播放失敗），找根因，寫修正交接單交 lead 派工 | 不直接改 main |
 | platform | `w1A:pC` | `nf-platform` | review PASS 後在主 tree 合併、build、`cargo test`、寫 `docs/test-reports/<ID>.md`、清 worktree 與 swe tab、解機械式衝突（lead 決定 107） | 不改功能程式碼。機械式衝突的清單行、`Cargo.lock`、並存的文件段落不算功能程式碼 |
-| qa | `w1A:pD` | `nf-qa` | 用 main 的執行檔逐條實測驗收條件，寫 `docs/qa/<ID>.md`；唯一可以播 Netflix 的角色 | 不改程式碼 |
+| qa | `w1A:p8` | `nf-qa` | 用 main 的執行檔逐條實測驗收條件，寫 `docs/qa/<ID>.md`；唯一可以播 Netflix 的角色 | 不改程式碼 |
 | swe-N | 臨時 tab | `swe-N` 或 `nf-swe-N` | 在自己的 worktree 改 code、build、測試、commit | 不碰主 tree、不合併、不播 Netflix |
 | review | 臨時 tab `review` | `nf-review` | 只讀審查一個分支的 diff（沒有 Bash），判定寫回 review 單 | 不改程式碼、不合併 |
 

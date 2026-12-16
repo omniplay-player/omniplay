@@ -123,11 +123,17 @@ pub fn range_requests() -> usize {
     RANGE_REQUESTS.load(Ordering::Relaxed)
 }
 
+/// `url` without its query and fragment, as it is: for decisions on the path (file type).
+/// Messages use `url_for_log`, which also masks path segments.
+pub fn url_path(url: &str) -> &str {
+    url.split(['?', '#']).next().unwrap_or(url)
+}
+
 /// `url` without its query and fragment, and with every path segment that holds `=` or `~`
 /// replaced by `…`, for messages: stream URLs carry signature tokens in the query (G7-PLAY
 /// review F1) or in the path (Disney+ CDN, DEF-DSN-MULTIMAP).
 pub fn url_for_log(url: &str) -> Cow<'_, str> {
-    let base = url.split(['?', '#']).next().unwrap_or(url);
+    let base = url_path(url);
     if !base.contains(['=', '~']) {
         return Cow::Borrowed(base);
     }
@@ -446,6 +452,14 @@ mod tests {
         assert_eq!(url_for_log("https://h/a~b/c=d/f.mp4"), "https://h/…/…/f.mp4");
         assert!(matches!(url_for_log("https://h/p/f.mp4?t=1"), Cow::Borrowed("https://h/p/f.mp4")));
         assert!(url_for_log("https://h/a=1~hmac=x/f.m3u8").ends_with(".m3u8"));
+    }
+
+    /// PR #211 review 2: the path for decisions is not masked.
+    #[test]
+    fn url_path_keeps_the_path() {
+        assert_eq!(url_path("https://h/a=1~b/video~main.m3u8?t=1#f"), "https://h/a=1~b/video~main.m3u8");
+        assert_eq!(url_path("https://h/v.mp4#x?y"), "https://h/v.mp4");
+        assert_eq!(url_path("https://h/v.mp4"), "https://h/v.mp4");
     }
 
     /// DEF-DSN-MULTIMAP (triage case 14).

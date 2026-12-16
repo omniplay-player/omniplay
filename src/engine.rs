@@ -536,9 +536,10 @@ const MAX_INITS: usize = 16;
 /// keeps its sample times (rounding of `EXTINF`, DEF-DSN-MULTIMAP).
 const SHIFT_MIN_US: i64 = 500_000;
 
-/// The track is an HLS media playlist (the URL path ends in `.m3u8`).
+/// The track is an HLS media playlist (the URL path ends in `.m3u8`). The path as it is,
+/// not the masked one for the log (PR #211 review 2).
 fn is_hls(url: &str) -> bool {
-    seek_index::url_for_log(url).to_ascii_lowercase().ends_with(".m3u8")
+    seek_index::url_path(url).to_ascii_lowercase().ends_with(".m3u8")
 }
 
 /// Read the init segment and sidx of `url` (two Range requests at most), or for an HLS media
@@ -3893,6 +3894,13 @@ mod tests {
         assert!(is_hls("https://h.invalid/a/V.M3U8?token=x"));
         assert!(!is_hls("https://h.invalid/a/v.mp4"));
         assert!(!is_hls("https://h.invalid/a/v.mp4?x=.m3u8"));
+        // PR #211 review 2: `~` or `=` in the file name or the path, case, query, fragment.
+        assert!(is_hls("https://h.invalid/video~main.m3u8"));
+        assert!(is_hls("https://h.invalid/a=1~hmac=x/v=2.M3u8?t=1#frag"));
+        assert!(is_hls("https://h.invalid/a/video~main.m3u8#x.mp4"));
+        assert!(!is_hls("https://h.invalid/a~b/v=1.mp4?u=x.m3u8"));
+        assert!(!is_hls("https://h.invalid/a/v.mp4#x.m3u8"));
+        assert!(!is_hls("https://h.invalid/a/v.m3u8.mp4"));
     }
 
     #[test]

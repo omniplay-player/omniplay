@@ -7,6 +7,17 @@ edition = "2024"
 name = "omniplay"
 path = "src/bin/omniplay/main.rs"
 
+# YouTube PO token helper (Y-BGPROTO). Only this binary uses WebKitGTK.
+[[bin]]
+name = "omniplay-ytbg"
+path = "src/bin/omniplay-ytbg/main.rs"
+required-features = ["ytbg"]
+
+[features]
+# WebKitGTK helper `omniplay-ytbg` (Y-BGPROTO). Off by default: the player and other
+# platforms build without WebKitGTK, GTK 3 and libsoup development files.
+ytbg = ["dep:gtk", "dep:javascriptcore-rs", "dep:soup3", "dep:webkit2gtk"]
+
 [dependencies]
 aes = "0.8"
 anyhow = "1.0.105"
@@ -34,6 +45,13 @@ sha2 = "0.10"
 spki = { version = "0.7", features = ["alloc"] }
 ureq = "2"
 url = "2.5.9"
+
+# Used only by `omniplay-ytbg` (feature `ytbg`).
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = { version = "0.19.0", optional = true }
+javascriptcore-rs = { version = "2.1.0", optional = true }
+soup3 = { version = "0.9.0", optional = true }
+webkit2gtk = { version = "3.1.0", features = ["v2_40"], optional = true }
 
 [build-dependencies]
 bindgen = "0.73.2"

@@ -448,7 +448,9 @@ LEASE_MSG = {
         "Disney+ 的播放也要 lead 發放的租約，同一時間只能 1 個。先向 lead 申請 Disney+ 租約"
         f"（herdr agent prompt {ROLES['lead']} \"DISNEY+ 申請 <TaskID>\"），收到核准後用 "
         f"{root}/tools/nflease.py run --service disney -- {root}/tools/headless.sh omniplay play <entity-id> 執行；"
-        f"播完執行 {root}/tools/nflease.py return --service disney。Netflix 的租約不能用來播 Disney+。"),
+        f"播完執行 {root}/tools/nflease.py return --service disney。"
+        f"lead 核准第 2 路試用時改用 {root}/tools/nflease.py run --service disney --slot trial -- ...，播完執行 {root}/tools/nflease.py return --service disney --slot trial。"
+        "Netflix 的租約不能用來播 Disney+。"),
     ANY: lambda root: (
         "無法判斷播放目標的服務。目標請寫成字面的 id 或網址（Netflix 的數字 id 或網址、Disney+ 的 `entity-<UUID>` 或網址），"
         "不要用變數或指令代換。持有任何服務的租約也不放行。"),

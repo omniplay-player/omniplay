@@ -1115,6 +1115,9 @@ impl Catalog {
         // The session is on the new profile from here on, whatever the next steps give.
         self.clear_profile_data();
         self.refresh_site()?;
+        // A fetch started between the clear above and the new `Site` has the new epoch but sent
+        // the old `authURL` and guid: drop what it stored.
+        self.clear_profile_data();
         if msl::read_site(&self.site).profile_guid != id {
             return Err(CatalogError::Api("profile switch: the session kept another profile".into()).into());
         }
@@ -1364,6 +1367,7 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc::{channel, Receiver, Sender};
 
     const AUTH: &str = "AUTHURL-SECRET-0123";
     const COOKIE_VAL: &str = "COOKIE-SECRET-4567";
@@ -2502,6 +2506,28 @@ mod tests {
         site_fails: Arc<AtomicUsize>,
         /// pathEvaluator requests that answer HTTP 401 before the next good one.
         path_401: Arc<AtomicUsize>,
+        hold_post: Hold,
+        hold_site: Hold,
+    }
+
+    /// One-shot hold of the next request: it sends on the first channel when it arrives, then
+    /// waits for one message on the second before it answers.
+    type Hold = Arc<Mutex<Option<(Sender<()>, Receiver<()>)>>>;
+
+    fn wait_hold(h: &Hold) {
+        let held = h.lock().unwrap().take();
+        if let Some((entered, release)) = held {
+            entered.send(()).unwrap();
+            release.recv().unwrap();
+        }
+    }
+
+    /// Arm `h`: (request arrived, let it answer).
+    fn arm(h: &Hold) -> (Receiver<()>, Sender<()>) {
+        let (entered_tx, entered_rx) = channel();
+        let (release_tx, release_rx) = channel();
+        *h.lock().unwrap() = Some((entered_tx, release_rx));
+        (entered_rx, release_tx)
     }
 
     /// Take one from a fault counter; true when there was one.
@@ -2537,6 +2563,7 @@ mod tests {
                 return Ok((200, fixture(if ok { "pin_ok" } else { "pin_bad" })));
             }
             assert!(url.ends_with(&format!("/pathEvaluator?{QUERY}")), "{url}");
+            wait_hold(&self.hold_post);
             if take_fault(&self.path_401) {
                 return Ok((401, String::new()));
             }
@@ -2575,6 +2602,7 @@ mod tests {
         }
         fn fetch_site(&self, _: &Cookies) -> Result<Site, SiteError> {
             self.sites.fetch_add(1, Ordering::SeqCst);
+            wait_hold(&self.hold_site);
             if take_fault(&self.site_fails) {
                 return Err(SiteError::Network("site request failed".into()));
             }
@@ -2595,6 +2623,8 @@ mod tests {
         pin_answer: Arc<Mutex<Option<(u16, String)>>>,
         site_fails: Arc<AtomicUsize>,
         path_401: Arc<AtomicUsize>,
+        hold_post: Hold,
+        hold_site: Hold,
     }
 
     impl P {
@@ -2618,6 +2648,8 @@ mod tests {
         let shared = msl::shared(s);
         let site_fails = Arc::new(AtomicUsize::new(0));
         let path_401 = Arc::new(AtomicUsize::new(0));
+        let hold_post: Hold = Arc::default();
+        let hold_site: Hold = Arc::default();
         let http = PFake {
             current,
             reqs: reqs.clone(),
@@ -2625,6 +2657,8 @@ mod tests {
             pin_answer: pin_answer.clone(),
             site_fails: site_fails.clone(),
             path_401: path_401.clone(),
+            hold_post: hold_post.clone(),
+            hold_site: hold_site.clone(),
         };
         let l = logs.clone();
         let cat = Catalog::with_parts(
@@ -2635,7 +2669,7 @@ mod tests {
             Arc::new(move |m| l.lock().unwrap().push(m.to_string())),
             vec![Duration::from_millis(1); 3],
         );
-        P { cat, reqs, sites, logs, shared, pin_answer, site_fails, path_401 }
+        P { cat, reqs, sites, logs, shared, pin_answer, site_fails, path_401, hold_post, hold_site }
     }
 
     fn secret(s: &str) -> Option<Secret> {
@@ -2875,6 +2909,119 @@ mod tests {
             st.details.insert(1, Cached { at, value: d });
         });
         assert_eq!(t.cat.lock().details.len(), 1);
+    }
+
+    /// Run `fetch` on another thread, held in its pathEvaluator request; switch to B meanwhile,
+    /// then let the request answer (data of A, epoch and generation of before the switch).
+    fn fetch_across_switch<R: Send>(t: &P, fetch: impl FnOnce() -> R + Send) -> R {
+        let (entered, release) = arm(&t.hold_post);
+        std::thread::scope(|s| {
+            let h = s.spawn(fetch);
+            entered.recv().unwrap();
+            t.cat.switch_profile(PRF[1], None).unwrap();
+            release.send(()).unwrap();
+            h.join().unwrap()
+        })
+    }
+
+    /// Switch to B on another thread, held in its `/browse` read (after the first cache drop);
+    /// run `fetch` in that window (new epoch, old `Site`), then let `/browse` answer.
+    fn fetch_in_switch_window<R>(t: &P, fetch: impl FnOnce() -> R) -> (R, Result<(), ProfileError>) {
+        let (entered, release) = arm(&t.hold_site);
+        std::thread::scope(|s| {
+            let h = s.spawn(|| t.cat.switch_profile(PRF[1], None));
+            entered.recv().unwrap();
+            let r = fetch();
+            release.send(()).unwrap();
+            (r, h.join().unwrap())
+        })
+    }
+
+    /// POST requests after index `n` all use profile B (guid and authURL).
+    fn assert_posts_for_b(t: &P, n: usize) {
+        let after: Vec<Req> = t.reqs().into_iter().skip(n).filter(|q| q.method == "POST").collect();
+        assert!(!after.is_empty());
+        for q in &after {
+            assert_eq!(q.guid(), PRF[1], "{}", q.url);
+            assert!(q.body.ends_with(&format!("authURL={}", form_encode(&auth_of(PRF[1])))));
+        }
+    }
+
+    #[test]
+    fn details_started_before_switch_not_cached() {
+        let t = pfake();
+        assert_eq!(fetch_across_switch(&t, || t.cat.details(1001)).unwrap().title, "x");
+        assert!(t.cat.lock().details.is_empty());
+        let n = t.reqs().len();
+        t.cat.details(1001).unwrap();
+        assert_posts_for_b(&t, n);
+    }
+
+    #[test]
+    fn row_started_before_switch_not_cached() {
+        let t = pfake();
+        let id = t.cat.home(3, 2).unwrap().rows[0].id.clone();
+        assert!(fetch_across_switch(&t, || t.cat.row(&id, 0)).is_ok());
+        assert!(t.cat.lock().rows.is_empty());
+        assert_eq!(t.cat.row(&id, 0), Err(CatalogError::StaleRow));
+    }
+
+    #[test]
+    fn home_started_before_switch_fetched_again() {
+        let t = pfake();
+        let h = fetch_across_switch(&t, || t.cat.home(3, 2)).unwrap();
+        let r = t.reqs();
+        let posts: Vec<&Req> = r.iter().filter(|q| q.method == "POST").collect();
+        assert_eq!(posts.len(), 2, "the answer of A is dropped, home fetched again");
+        assert_eq!(posts[0].guid(), PRF[0]);
+        assert_eq!(posts[1].guid(), PRF[1]);
+        let st = t.cat.lock();
+        assert_eq!(st.home.as_ref().map(|c| c.generation), Some(h.generation));
+        assert_eq!(h.generation, st.generation);
+    }
+
+    #[test]
+    fn details_in_switch_window_not_cached() {
+        let t = pfake();
+        let (stored, sw) = fetch_in_switch_window(&t, || {
+            t.cat.details(1001).unwrap();
+            t.cat.lock().details.len()
+        });
+        assert_eq!(sw, Ok(()));
+        assert_eq!(stored, 1, "stored in the window (epoch after the first drop)");
+        let r = t.reqs();
+        let window = r.iter().find(|q| q.method == "POST").unwrap();
+        assert_eq!(window.guid(), PRF[0], "the window fetch used the old Site");
+        assert!(t.cat.lock().details.is_empty(), "dropped after the new Site");
+        let n = t.reqs().len();
+        t.cat.details(1001).unwrap();
+        assert_posts_for_b(&t, n);
+    }
+
+    #[test]
+    fn home_in_switch_window_not_cached() {
+        let t = pfake();
+        let (h, sw) = fetch_in_switch_window(&t, || t.cat.home(3, 2).unwrap());
+        assert_eq!(sw, Ok(()));
+        assert!(t.cat.lock().home.is_none());
+        let n = t.reqs().len();
+        let h2 = t.cat.home(3, 2).unwrap();
+        assert!(h2.generation > h.generation);
+        assert_posts_for_b(&t, n);
+    }
+
+    #[test]
+    fn row_in_switch_window_not_cached() {
+        let t = pfake();
+        let (id, sw) = fetch_in_switch_window(&t, || {
+            let id = t.cat.home(3, 2).unwrap().rows[0].id.clone();
+            t.cat.row(&id, 0).unwrap();
+            assert_eq!(t.cat.lock().rows.len(), 1);
+            id
+        });
+        assert_eq!(sw, Ok(()));
+        assert!(t.cat.lock().rows.is_empty());
+        assert_eq!(t.cat.row(&id, 0), Err(CatalogError::StaleRow));
     }
 
     #[test]

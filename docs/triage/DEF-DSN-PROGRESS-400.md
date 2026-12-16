@@ -280,3 +280,11 @@ cargo test --release --lib disney_play
 1. qa 用 1 部電影，不用影集。原因：影集在「繼續收看」排只有 1 張影集卡片，沒有各集。用 `entity-` 的詳細頁網址開始播放（`https://www.disneyplus.com/browse/entity-<uuid>`），不用 `/play/` 網址。omniplay 會從詳細頁取得播放動作（`deeplink_id`），所以 2 種 id 都屬於同一部片。
 2. 主要的判定用 `progress userstate` 行。它讀的就是這部片，不用比對 id。
 3. 「繼續收看」排只當作輔助：這部片的 `entity-` id 在前 5 個時記 PASS。不在前 5 個時記「未判定」，不算 FAIL。
+
+### 6.8 Redo 實測的判讀（2026-12-17）
+
+來源：`docs/qa/DEF-DSN-PROGRESS-400.md` 的「Redo」段（main `26fdcac`）。
+
+- 6.4 節的根因確定：補上 4 個識別欄位後，`getUserState` 有這部片的進度，「繼續收看」排的第 1 個是這部片。改前 2 項都沒有。
+- 儲存的位置是 270.4 秒，停止的位置是 300 秒，差 29.6 秒。這和 heartbeat 的間隔（30 秒）相同。所以服務很可能只用 heartbeat 的 `playheadPosition`，不用 `ended` 事件的位置。**[不確定]**
+- 驗收的門檻是 60 秒，所以不算缺陷。要讓位置更準時，可以在暫停與結束時多送 1 個 heartbeat。網頁版 SDK 有 `sampleType` 不是 `periodic` 的 heartbeat（例如 `responsive`、`state`），但送出的時機沒有查。交 lead 決定是否另開改善任務。

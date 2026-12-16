@@ -392,6 +392,9 @@ pub struct Player {
     error_exit: ErrorExit,
     /// `Config::episodes` and the next-episode state (`player_next`).
     pub(crate) next: Option<crate::player_next::NextState>,
+    /// Embedded player, a movie played to the end: the post-play screen is shown, since then
+    /// (`end_step`, REQ-UX-034).
+    post_play: Option<Instant>,
 }
 
 impl Player {
@@ -464,6 +467,7 @@ impl Player {
             seeks: 0,
             error_exit: ErrorExit::new(cfg.exit_on_error),
             next: cfg.episodes.map(crate::player_next::NextState::new),
+            post_play: None,
         };
         let tracks = p.view.audio_tracks();
         p.title_audio = if tracks.is_empty() { cfg.audio } else { tracks };
@@ -1165,6 +1169,130 @@ impl Player {
     }
 }
 
+// ---- end of the title in the browse window (DEF-PLAY-END-MOVIE) ----
+
+/// What the player does at the end of the streams (`View::ended`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EndStep {
+    /// Nothing here: not at the end, the standalone player (the last frame stays, play =
+    /// replay, REQ-PLAY-014), or an episode with a next one (`player_next` plays it, or the
+    /// last frame stays after "觀看片尾").
+    Stay,
+    /// A movie in the browse window: the post-play screen (REQ-UX-034, lead decision 110).
+    PostPlay,
+    /// The last episode of a show in the browse window: back to the details page
+    /// (REQ-BRW-022 [待觀察]).
+    Close,
+}
+
+/// `has_next`: `None` for a movie, else whether the show has an episode after this one.
+pub(crate) fn end_step(embedded: bool, ended: bool, has_next: Option<bool>) -> EndStep {
+    match (embedded && ended, has_next) {
+        (false, _) | (true, Some(true)) => EndStep::Stay,
+        (true, None) => EndStep::PostPlay,
+        (true, Some(false)) => EndStep::Close,
+    }
+}
+
+/// A key on the post-play screen: close the player with this `via`. `Esc` and `Enter` (the
+/// only button) go back to the page before the play; `Q` ends the program (`QUIT`).
+pub(crate) fn post_play_key(k: Key) -> Option<&'static str> {
+    match k {
+        Key::Escape => Some("Esc"),
+        Key::Enter => Some("post-play-Enter"),
+        Key::Q => Some(QUIT),
+        _ => None,
+    }
+}
+
+/// `PlayerState::Closed` via: `Q` on the post-play screen. The caller finishes the engine
+/// (license released), then ends the program.
+pub const QUIT: &str = "quit";
+
+/// The button of the post-play screen: text, size, and margin from the top left corner.
+const POST_PLAY_TEXT: &str = "返回瀏覽（Esc）";
+const POST_PLAY_MARGIN: f32 = 16.0;
+const POST_PLAY_HEIGHT: f32 = 40.0;
+const POST_PLAY_PAD: f32 = 12.0;
+const POST_PLAY_ARROW: f32 = 22.0;
+/// Repaint interval of the post-play screen with no input (progress reports and the script
+/// have their own times).
+const POST_PLAY_WAIT: Duration = Duration::from_secs(1);
+
+impl Player {
+    /// At the end of the streams: the post-play screen for a movie, back to the details page
+    /// after the last episode (`end_step`). The post-play screen stays with no time limit; the
+    /// engine (and its license) stays as while paused, until the player closes.
+    fn watch_end(&mut self, now: Instant) {
+        if self.post_play.is_some() || self.closed.is_some() {
+            return;
+        }
+        let has_next = self.next.as_ref().map(|n| n.has_next());
+        let pos = self.view.position().unwrap_or(0.0);
+        match end_step(self.embedded, self.view.ended(), has_next) {
+            EndStep::Stay => {}
+            EndStep::PostPlay => {
+                self.post_play = Some(now);
+                self.menu = None;
+                self.drag = None;
+                eprintln!("[ui] t={:.3} epoch={:.3} post-play screen shown pos={pos:.3} (back button only; license kept until back)", self.secs(now), epoch());
+            }
+            EndStep::Close => {
+                eprintln!("[ui] t={:.3} last episode ended pos={pos:.3}; back to the details page", self.secs(now));
+                self.close("ended");
+            }
+        }
+    }
+
+    /// One pass of the post-play screen: no video, no control bar, only the back button at
+    /// the top left. Keys: `post_play_key`; other keys do nothing.
+    fn post_play_pass(&mut self, ui: &mut egui::Ui, over: bool, now: Instant) {
+        if over {
+            // Ctrl-C: the engine stopped (`end_play` names it).
+            self.close("ended");
+            return;
+        }
+        let keys = [Key::Escape, Key::Enter, Key::Q];
+        let hit = keys.into_iter().find(|k| self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, *k)));
+        if let Some(via) = hit.and_then(post_play_key) {
+            self.leave_post_play(via, now);
+            return;
+        }
+        let area = ui.max_rect();
+        ui.painter().rect_filled(area, 0.0, Color32::BLACK);
+        let galley = ui.painter().layout_no_wrap(POST_PLAY_TEXT.to_string(), FontId::proportional(18.0), Color32::WHITE);
+        let w = POST_PLAY_PAD + POST_PLAY_ARROW + galley.size().x + POST_PLAY_PAD;
+        let r = Rect::from_min_size(area.min + Vec2::splat(POST_PLAY_MARGIN), Vec2::new(w, POST_PLAY_HEIGHT));
+        let resp = ui.interact(r, Id::unique("post-play-back"), Sense::click());
+        let p = ui.painter();
+        p.rect_filled(r, 6.0, Color32::from_gray(if resp.hovered() { 70 } else { 40 }));
+        let c = Pos2::new(r.left() + POST_PLAY_PAD + POST_PLAY_ARROW / 2.0 - 2.0, r.center().y);
+        let s = Stroke::new(2.0, Color32::WHITE);
+        p.line_segment([Pos2::new(c.x - 7.0, c.y), Pos2::new(c.x + 7.0, c.y)], s);
+        p.line_segment([Pos2::new(c.x - 7.0, c.y), Pos2::new(c.x - 1.0, c.y - 6.0)], s);
+        p.line_segment([Pos2::new(c.x - 7.0, c.y), Pos2::new(c.x - 1.0, c.y + 6.0)], s);
+        p.galley(Pos2::new(r.left() + POST_PLAY_PAD + POST_PLAY_ARROW, r.center().y - galley.size().y / 2.0), galley, Color32::WHITE);
+        if resp.hovered() {
+            self.ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if resp.clicked() {
+            self.leave_post_play("post-play-click", now);
+            return;
+        }
+        let mut wait = POST_PLAY_WAIT;
+        if let Some(d) = self.report.as_ref().and_then(PlayReport::wake_in) {
+            wait = wait.min(d);
+        }
+        self.ctx.request_repaint_after(wait);
+    }
+
+    fn leave_post_play(&mut self, via: &'static str, now: Instant) {
+        let shown = self.post_play.map_or(0.0, |at| (now - at).as_secs_f64());
+        eprintln!("[ui] t={:.3} post-play screen left via={via} shown_s={shown:.1}", self.secs(now));
+        self.close(via);
+    }
+}
+
 /// A message box in the middle of `ui` (error messages on the video).
 pub fn draw_message(ui: &egui::Ui, msg: &str) {
     let area = ui.max_rect();
@@ -1277,6 +1405,14 @@ impl Player {
         }
         self.run_script(now);
         self.next_pass(now);
+        self.watch_end(now);
+        if self.closed.is_some() {
+            return;
+        }
+        if self.post_play.is_some() {
+            self.post_play_pass(ui, t.wait.is_none(), now);
+            return;
+        }
         self.keys();
         if self.retry.is_some_and(|g| g.due(now)) && self.e123() {
             self.start_retry("countdown", now);
@@ -2227,6 +2363,31 @@ impl<T: Clone> SubCache<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// DEF-PLAY-END-MOVIE: a movie in the browse window gets the post-play screen at the end;
+    /// an episode with a next one stays for `player_next` (it plays the next episode); the last
+    /// episode goes back to the details page; the standalone player keeps the last frame.
+    #[test]
+    fn end_of_title() {
+        assert_eq!(end_step(true, false, None), EndStep::Stay, "not at the end");
+        assert_eq!(end_step(true, true, None), EndStep::PostPlay, "movie");
+        assert_eq!(end_step(true, true, Some(true)), EndStep::Stay, "episode with a next one");
+        assert_eq!(end_step(true, true, Some(false)), EndStep::Close, "last episode");
+        assert_eq!(end_step(false, true, None), EndStep::Stay, "standalone movie");
+        assert_eq!(end_step(false, true, Some(false)), EndStep::Stay, "standalone episode");
+    }
+
+    /// Keys of the post-play screen: `Esc` and `Enter` go back, `Q` ends the program, the
+    /// playback keys do nothing (no replay, no seek).
+    #[test]
+    fn post_play_keys() {
+        assert_eq!(post_play_key(Key::Escape), Some("Esc"));
+        assert_eq!(post_play_key(Key::Enter), Some("post-play-Enter"));
+        assert_eq!(post_play_key(Key::Q), Some(QUIT));
+        for k in [Key::Space, Key::K, Key::ArrowLeft, Key::ArrowRight, Key::F, Key::N] {
+            assert_eq!(post_play_key(k), None, "{k:?}");
+        }
+    }
 
     /// UX-WINDRAG: real mouse events through egui, the same `pointer_frame` and
     /// `VideoPointer::step` as the player. The video fills an 800x450 window; the control bar

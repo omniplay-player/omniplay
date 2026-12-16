@@ -149,3 +149,66 @@ lead 交接單 `wt/lead-build/triage-next-start-pos.md`。triage，2026-12-17。
 ```
 cargo test --release --lib playreport
 ```
+
+## 7. 驗收 5 FAIL 的判讀（2026-12-17）
+
+lead 交接單 `wt/lead-build/triage-postplay-none.md`。來源：`docs/qa/DEF-NEXT-START-POS.md` 第 6、7 節。
+
+### 7.1 結論
+
+- **服務對 omniplay 的請求不回 `postplay`。** 回應是 HTTP 200，但 `jsonGraph` 是空的。omniplay 的解析沒有錯。
+- 同一個請求加上 `["videos",<id>,["title","runtime"]]` 時，這 2 個值有回來。所以 `videos.<id>` 這一層正常，只有 `postplay` 沒有回。
+- `materialize=true` 也是空的。
+- 網址的路徑和網頁版相同（`.../memberapi/release/pathEvaluator`）。差異只可能在查詢參數、本文的格式或 header。網頁版的這 3 項沒有記錄，所以要先觀察（7.4 節），再寫修正交接單。
+- 可能性最高的是 header。DEF-NF-WEB-ORDER-SEARCH 的根因也是 header：補上網頁版的 `x-netflix.context.*` 等 header 後，結果才和網頁版相同（`docs/triage/DEF-NF-WEB-ORDER.md` 第 12 節）。**[不確定]**
+
+### 7.2 實測（triage，Netflix 租約，只送目錄請求）
+
+- 執行檔：`8c3d08f` 加 1 個診斷用子指令，只在 scratchpad 編譯，沒有 commit。請求的網址、header、本文和 `Catalog::path_request` 相同。
+- 只印 key 名稱與 JSON 型別，不印值。id 是第 6 集 81697780（qa 實測同一集）。
+- 3 個請求，沒有播放，沒有申請 license。用完歸還租約。
+
+| 請求 | path | 查詢參數 | HTTP | 本文長度 | `jsonGraph` |
+|---|---|---|---|---|---|
+| A | `["videos",<id>,"postplay"]` | 現在的 `QUERY` | 200 | 57 bytes | 空的 |
+| B | A 加 `["videos",<id>,["title","runtime"]]` | 現在的 `QUERY` | 200 | 185 bytes | `videos.<id>` 只有 `title`、`runtime`（都是 `atom`） |
+| C | 同 A | `materialize=true`，其他相同 | 200 | 57 bytes | 空的 |
+
+- 回應頂層 3 次都是 `jsonGraph`（object）與 `paths`（array）。沒有 `status: error`。
+- 沒有 `$type: "atom"` 而沒有 `value` 的情況，也沒有回到別的位置。服務直接略過這個 path。
+- 所以 `parse_postplay` 回傳 `no postplay` 是正確的結果。`tests/fixtures/postplay/episode.json` 的結構不是原因。
+
+### 7.3 和網頁版的差異
+
+| 項目 | omniplay | 網頁版 |
+|---|---|---|
+| 網址路徑 | `<memberapi>/pathEvaluator`，`memberapi` 以 `release` 結尾 | `/nq/website/memberapi/release/pathEvaluator`（`docs/qa/R-UXDATA-obs.md` B1） |
+| path | `["videos",<id>,"postplay"]` | 相同（qa 的紀錄） |
+| 查詢參數 | `docs/catalog/api.md` 1.4 節的 8 個 | 沒有記錄 |
+| 本文 | `path=<JSON>&authURL=<值>` | 沒有記錄 |
+| header | `docs/catalog/api.md` 1.3 節的 6 個 | 沒有記錄 |
+| 方法 | POST | 沒有記錄 |
+| 時間 | 播放器開啟後 | 開始播放後 2.7 秒（B1） |
+
+- 時間的差異不太可能是原因。網頁版在第 5 集片尾前讀到第 5 集的 `postplay`，在開播後 2.7 秒也讀過。omniplay 在第 6 集播放中讀，也沒有回。**[不確定]** 這次的診斷沒有在播放中送出，所以「服務只在播放中回 `postplay`」還不能排除。7.4 節第 5 項用來判斷。
+
+### 7.4 觀察 O-PP（qa，網頁版，下一次 Netflix 觀察時做）
+
+只記名稱與網頁 App 的常數。不記 cookie、`authURL` 的值、設定檔 id。自我掃描照 R-UXNAV。
+
+1. 網頁版開始播放 1 集影集。找 path 含 `postplay` 的 `pathEvaluator` 請求。
+2. 記錄：
+   1. 方法（GET 或 POST）。
+   2. 查詢參數的名稱與值。`authURL` 只記名稱。
+   3. 本文參數的名稱。`path` 記完整的值，把 id 換成 `<id>`。同一個本文有其他 path 時，也照樣記。
+   4. header 名稱全部（`requestWillBeSent` 與 `requestWillBeSentExtraInfo`）。`x-netflix.*` 記值。`x-netflix.request.id` 等每次不同的值只記格式。`cookie` 不記值。
+3. 回應 `jsonGraph.videos.<id>` 下面的 key 名稱。
+4. 同一頁開著，不播放（例如停在詳細頁）時，網頁版有沒有送 `postplay` 的請求。
+5. 選做：在**沒有播放**的頁面重送 1 次 `postplay`。用 DevTools 主控台，網址、header、本文照第 2 項。記錄 `jsonGraph` 是否有 `postplay`。有：原因是請求的差異。沒有：服務只在播放中回。
+
+### 7.5 修正方向（O-PP 之後寫交接單）
+
+- 原因是 header 或查詢參數時：`Catalog::postplay` 用網頁版的值送出。產生 header 時，可以共用 DEF-NF-WEB-ORDER-SEARCH 改好的 `catalog_gql::headers`（11.1 節的值）。Scope：`src/catalog.rs`、`docs/catalog/api.md`。
+- 原因是服務只在播放中回時：把 `prefetch_postplay` 移到 license 取得之後。**[不確定]** 這需要 O-PP 第 5 項的結果。
+- 不影響其他目錄請求。首頁、詳細頁、集清單的 `pathEvaluator` 請求現在都有回應。
+- 第 6.3 節的 Steps 第 3 到 7 步與 Acceptance Criteria 不變。現在的實作在 `postplay` 有回應時已經可以用（單元測試）。

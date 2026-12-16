@@ -34,11 +34,14 @@
 
 | 頁面 | Netflix | Disney+ | 條件 |
 |---|---|---|---|
-| 節目 | 有條件可行 | 有條件可行 | Netflix：O-1、O-6，lead 選做法。Disney+：和首頁同一組端點（研究 T1） |
+| 節目 | 有條件可行 | 有條件可行 | Netflix：O-1、O-6 找到網頁用戶端的請求。Disney+：和首頁同一組端點（研究 T1） |
 | 電影 | 有條件可行 | 有條件可行 | 同上（O-2） |
 | 最新熱門 | 有條件可行 | 只有 Netflix | O-3 |
 | 我的頁面 | 有條件可行 | 有條件可行（只有清單） | O-4。清單排可以先用首頁的 `queue` 排 |
 | 按照語言瀏覽 | 有條件可行 **[不確定]** | 只有 Netflix | O-5。沒有任何現有來源 |
+
+- Netflix 的條件只看做法 A（第 0 節）與 O-n。如果 O-n 找不到網頁用戶端的請求，這一頁判定不可行，頂端列不顯示這一項（REQ-UX-060）。
+- 各頁的操作推定和首頁相同，都標 **[待觀察]**，交 UX-OBS-1（第 7 節 O-11）。
 
 ## 0. 共通：網頁用戶端怎麼取得頁面
 
@@ -53,7 +56,7 @@
 
 - omniplay 用 Falcor `loco` 取得首頁，1 個請求（`src/catalog.rs:454-500`）。
 - obs 的請求清單沒有 Falcor `loco`。網頁用戶端只有播放時送 Falcor（obs 第 109-115 行）。
-- 所以新頁面有 2 種做法。
+- 所以新頁面用做法 A。附加元件的 Falcor 路徑只當參考資料。
 
 ### 做法 A：照網頁用戶端用 pinot
 
@@ -62,17 +65,17 @@
 - 缺點：要新寫 pinot 的解析器。persisted query 的 id 是網頁 UI 的常數，改版時會失效（`src/catalog_gql.rs:13-18`）。
 - 條件：O-1 到 O-6 記下 operation 名稱、id、版本、變數名稱與 `pageId` 的格式。
 
-### 做法 B：Falcor 的類型 LoCo
+### 參考資料：附加元件的 Falcor 路徑（不建議）
 
 - 附加元件用 Falcor 取得類型頁與「最新熱門」（第 1.1、1.3 節）。回應的格式和首頁的 `loco` 相同（附加元件 `services/nfsession/directorybuilder/dir_path_requests.py:67`、`:85` 都回傳 `LoCo` 類別）。
-- 優點：可以重用 `fetch_home` 的解析與 `row` 的換頁（`src/catalog.rs:454-542`）。
-- 缺點：obs 沒有看到網頁用戶端送這些路徑。這和 R-UXDATA 第 3 節的 `cast`、`genres` 相同，不符合決定 74。要用時，由 lead 決定。
+- obs 沒有看到網頁用戶端送這些路徑。所以這些路徑不符合界線（lead 決定 94 第 3 點、決定 74），不建議。
+- 本文件的 Falcor 參考路徑都屬於這一類：`genres/<id>/rw`、`genres/<id>/subgenres`、`lolomoByCategory`、`mylist`、`storyArt`、`artWorkByType LOGO_BRANDED_HORIZONTAL`。它們只說明服務有這些資料，不當作實作的來源。
 
 ### 建議
 
 1. 先做 O-1 到 O-6。
-2. 如果網頁用戶端換頁時送 pinot 請求，用做法 A。
-3. 做法 B 只在 lead 決定後使用，當作備案。
+2. 用做法 A。
+3. 如果 O-n 找不到網頁用戶端的請求，這一項判定不可行，畫面不顯示（REQ-UX-060）。
 
 ### 和 `Source` 的關係
 
@@ -85,9 +88,9 @@
 
 ### 1.1 節目、1.2 電影
 
-**結論：** 有條件可行。條件是 O-1、O-2、O-6，加上 lead 選做法 A 或 B。
+**結論：** 有條件可行。條件是 O-1、O-2、O-6 找到網頁用戶端的請求。找不到時不可行。
 
-| 資料 | 做法 A | 做法 B | 來源 |
+| 資料 | 做法 A | 參考資料（不建議，第 0 節） | 來源 |
 |---|---|---|---|
 | 網頁的網址 | `/browse/genre/<類型 id>` **[不確定]** | — | O-1 |
 | 類型 id | 節目 83，電影 34399 | 同左 | 附加元件 `globals.py:147-163` |
@@ -96,25 +99,40 @@
 | 子類型選單 | **[不確定]** | `["genres",<id>,"subgenres",{"from":0,"to":30},["id","name"]]` | 附加元件 `dir_path_requests.py:81-82`、`:266-271` |
 | 頁面名稱 | **[不確定]** | `["genres",<id>,"name"]` | 附加元件 `dir_path_requests.py:73` |
 
-- 開頁的請求數：做法 B 是 1 個 Falcor 請求，和首頁相同。做法 A 推定是 1 個 GraphQL 請求，捲動時每批再加 1 個 `FetchMoreSections`。
-- 排的 `context`：附加元件把類型頁的排稱為 `genre`（附加元件 `globals.py:148`、`services/nfsession/directorybuilder/dir_builder_items.py:203-205`）。其他排的 `context` 和首頁相同，例如 `topTen`、`popularTitles`。**[不確定]** 實際的 `context` 清單（O-1）。
-- `Source` 重用：做法 B 可以重用 `fetch_home` 的解析，只換路徑字首 `loco` 為 `genres/<id>/rw`。換頁可以重用 `row`，因為排一樣是 `lists/<id>`。做法 A 要新寫解析器。
+- 開頁的請求數：推定是 1 個 GraphQL 請求，捲動時每批再加 1 個 `FetchMoreSections`。**[不確定]**（O-1、O-6）。
+- 排的 `context`：附加元件把類型頁的排稱為 `genre`（附加元件 `globals.py:148`、`services/nfsession/directorybuilder/dir_builder_items.py:203-205`）。這是 Falcor 的值，只當參考。pinot 的排用 `sectionTreatment` 與 `loggingData` 區分（obs 第 91 行）。**[不確定]** 實際的值（O-1）。
+- `Source` 重用：不能直接重用 `fetch_home`，因為它解析 Falcor。要新寫 pinot 解析器。`row_op` 要改成重抓所屬的頁面（第 0 節）。
 - 子類型選單（網頁版頁首的類型下拉選單）不在 REQ-UX-060。建議另開需求，不放在 UX-NAV。
+
+操作（決定 96）：
+
+- 滑鼠：推定和首頁相同。點卡片、排的箭頭、停留展開卡片（REQ-UX-003、004）。**[待觀察]**
+- 鍵盤：推定和首頁相同。方向鍵移動焦點，`Enter` 開啟，`Esc` 關閉詳細頁（REQ-UX-002、010）。**[待觀察]** `Esc` 在這一頁是否回到首頁。
+- 捲動：排內用箭頭或水平捲動，頁面用滾輪往下捲。往下捲時載入更多排（obs 第 92 行是首頁的例子）。**[待觀察]**
+- 選單：頁首有類型下拉選單。**[待觀察]** 開啟方式、選項數、選後換整頁或只換排。
+- 以上交 UX-OBS-1（O-11）。
 
 ### 1.3 最新熱門
 
-**結論：** 有條件可行。條件是 O-3。
+**結論：** 有條件可行。條件是 O-3 找到網頁用戶端的請求。找不到時不可行。
 
-| 資料 | 做法 A | 做法 B | 來源 |
+| 資料 | 做法 A | 參考資料（不建議，第 0 節） | 來源 |
 |---|---|---|---|
 | 網頁的網址 | `/latest` **[不確定]** | — | O-3 |
 | 頁面的排 | **[不確定]** | Falcor `["lolomoByCategory","comingSoon",{"from":0,"to":10},"componentSummary"]` | 附加元件 `globals.py:80-81`、`services/nfsession/directorybuilder/dir_path_requests.py:307-322` |
 | 排內的片 | 同第 1.1 節 | `["lolomoByCategory","comingSoon",<排>,<片>,"reference",<欄位>]` | 同上 |
 
-- 開頁的請求數：做法 B 是 1 個。做法 A 推定是 1 個。
-- 排的 `context`：附加元件只確認 `mostWatched`（排行排，附加元件 `dir_builder_items.py:390`）。附加元件每次重抓 `mostWatched`，不用快取。omniplay 也建議這一排不快取，或用較短的時間。**[不確定]** 其他排的 `context`（O-3）。
+- 開頁的請求數：推定是 1 個，捲動時每批 1 個。**[不確定]**（O-3）。
+- 排的 `context`：附加元件只確認 Falcor 的 `mostWatched`（排行排，附加元件 `dir_builder_items.py:390`），只當參考。附加元件每次重抓這一排，不用快取。omniplay 也建議排行排不快取，或用較短的時間。**[不確定]** pinot 的排怎麼區分（O-3）。
 - 網頁版這一頁有「即將上線」的片。這些片還不能播放，詳細頁的播放鍵要停用。**[不確定]** 判斷用的欄位（O-3）。
 - `Source` 重用：同第 1.1 節。
+
+操作（決定 96）：
+
+- 滑鼠、鍵盤、排內捲動：推定和第 1.1 節相同。**[待觀察]**
+- 頁面捲動：**[待觀察]** 往下捲時是否載入更多排。
+- 選單：**[待觀察]** 頁首有沒有分頁或篩選。「即將上線」的片可能有「提醒我」按鈕，它會改帳號資料，lead 決定前不做。
+- 以上交 UX-OBS-1（O-11）。
 
 ### 1.4 我的頁面
 
@@ -124,13 +142,22 @@
 |---|---|---|---|
 | 頁面本身 | **[不確定]** | **[不確定]** | O-4 |
 | 我的清單排 | Falcor 首頁 `loco` | `context` 是 `queue` 的排 | `docs/ux-flow/research.md` 第 5 節，`src/catalog.rs:454-500` |
-| 我的清單（全部） | Falcor `["mylist","az",<範圍>,...]` | 片的欄位 | 附加元件 `globals.py:70-76`、`dir_path_requests.py:161-190` |
+| 我的清單（全部，參考資料，不建議） | Falcor `["mylist","az",<範圍>,...]` | 片的欄位 | 附加元件 `globals.py:70-76`、`dir_path_requests.py:161-190`。網頁用戶端沒有送過（第 0 節） |
 | 看過的預告排 | **[不確定]** | **[不確定]** | 第 4 節，O-4 |
 
 - 附加元件沒有「我的頁面」。這一頁可能是網頁版較新的頁面。**[不確定]** 網址與請求（O-4）。
-- 開頁的請求數：清單排用首頁的 `queue` 排時，0 個。做法 A 推定是 1 個 GraphQL 請求。
+- 開頁的請求數：清單排用首頁的 `queue` 排時，0 個（omniplay 現有的首頁請求）。其他排推定是 1 個 GraphQL 請求。**[不確定]**（O-4）。
+- 排的 `context`：清單排是 `queue`（現有首頁）。看過的預告排見第 4 節。其他排 **[不確定]**（O-4）。
 - `Source` 重用：清單排直接用 `home` 的結果。其他排要等 O-4。
 - 網頁版的頁面可能有「通知」與「按讚的片」等區塊。REQ-UX-060 只要求多排的頁面。其他區塊等 O-4 的結果再由 sa 決定。
+
+操作（決定 96）：
+
+- 滑鼠、鍵盤、排內捲動：推定和第 1.1 節相同。**[待觀察]**
+- 頁面捲動：**[待觀察]** 區塊數少時是否不能捲動。
+- 選單：**[待觀察]** 頁面有沒有子分頁，例如清單、通知、按讚的片。
+- 看過的預告排：點卡片開詳細頁，不播預告（REQ-UX-009）。**[待觀察]** 滑鼠停留時網頁版是否展開卡片並播預告。omniplay 只展開，不播。
+- 以上交 UX-OBS-1（O-11）。
 
 ### 1.5 按照語言瀏覽
 
@@ -139,8 +166,17 @@
 - 網頁版這一頁有 3 個選擇：原音、配音或字幕，語言，排序。**[不確定]** 每個選擇改變時送哪個請求（O-5）。
 - 頁面的內容是 1 個大格狀清單，不是多排。REQ-UX-060 寫「頁面由服務的資料組成多排」。如果 O-5 確認是格狀清單，sa 要改這條 REQ。
 - 開頁的請求數：**[不確定]**。推定是開頁 1 個，每次改選擇 1 個。
+- 排的 `context`：如果 O-5 確認是 1 個格狀清單，不適用。如果是多排，**[不確定]**（O-5）。
 - `Source` 重用：不能直接重用。要新增「語言清單」與「依語言取片」2 個功能。
-- 建議最後做。如果 O-5 找不到請求，這一項不顯示（REQ-UX-060）。
+- 建議最後做。如果 O-5 找不到網頁用戶端的請求，判定不可行，這一項不顯示（REQ-UX-060）。
+
+操作（決定 96）：
+
+- 選單：3 個下拉選單（原音、配音或字幕，語言，排序）。**[待觀察]** 開啟與關閉方式、鍵盤能不能操作、選後是否馬上更新。
+- 滑鼠：點卡片開詳細頁。**[待觀察]** 停留時是否展開卡片。
+- 鍵盤：**[待觀察]** 格狀清單內方向鍵的移動方式（上下左右），`Esc` 的行為。
+- 捲動：**[待觀察]** 頁面往下捲時是否載入更多片。
+- 以上交 UX-OBS-1（O-11）。
 
 ## 2. 圖片
 
@@ -153,13 +189,15 @@
 | `boxarts` | `_665x375`、`_1280x720`、`_1920x1080` | 16:9 | 片的代表圖 | 卡片用 `_665x375`，詳細頁用 `_1920x1080` | `src/catalog.rs:34-35`、`:602`、`:1064`，附加元件 `utils/api_paths.py:24-27`、`:39` |
 | `boxarts` | `_342x684` | 直向 1:2 | 海報 | 沒有用 | 附加元件 `utils/api_paths.py:24`、`:39` |
 | `interestingMoment` | `_665x375`、`_1920x1080` | 16:9 | 劇照 | 集清單用 `_665x375` | `src/catalog.rs:652`、`:671`，附加元件 `utils/api_paths.py:40` |
-| `storyArt` | `_665x375` | 16:9 | 背景圖 | 沒有用 | 附加元件 `utils/api_paths.py:42` |
-| `artWorkByType` `LOGO_BRANDED_HORIZONTAL` | `_550x124`，`png` | 約 4.4:1 | 片名圖 | 沒有用 | 附加元件 `utils/api_paths.py:41` |
+| `storyArt`（參考資料，不建議） | `_665x375` | 16:9 | 背景圖 | 沒有用 | 附加元件 `utils/api_paths.py:42`。網頁用戶端沒有送過 |
+| `artWorkByType` `LOGO_BRANDED_HORIZONTAL`（參考資料，不建議） | `_550x124`，`png` | 約 4.4:1 | 片名圖 | 沒有用 | 附加元件 `utils/api_paths.py:41`。網頁用戶端沒有送過 |
 
 - 路徑的格式：`[<片>,<欄位>,<尺寸>,<格式>]`，例如 `["videos",<id>,"boxarts","_665x375","jpg"]`（`src/catalog.rs:905-916`）。
 - 附加元件的註解寫：`LOGO_BRANDED_HORIZONTAL` 和舊的 `bb2OGLogo` 是同一張圖，`storyArt` 和舊的 `BGImages` 是同一張圖（附加元件 `utils/api_paths.py:41-47`）。
 - 尺寸參數只有上表的值確認過。其他尺寸 **[不確定]**。
-- 請求數：在現有的首頁、排、詳細頁請求多加路徑，請求數加 0 個。
+- `storyArt` 與 `LOGO_BRANDED_HORIZONTAL` 不符合界線（lead 決定 94 第 3 點、決定 74），不建議。上表只當參考資料。
+- 現有的 `boxarts`、`interestingMoment` 是 omniplay 現有請求的路徑。卡片可以照舊用。
+- 請求數：0 個。
 
 ### 2.2 Netflix 的 GraphQL 圖片參數
 
@@ -177,17 +215,17 @@
 |---|---|---|---|
 | `boxarts _665x375`（現有卡片） | **[不確定]** 推定服務自製內容有 | **[不確定]** 推定有 | 沒有記錄。O-8 |
 | `interestingMoment _665x375`（現有集劇照） | **[不確定]** 推定沒有 | **[不確定]** 推定沒有 | 沒有記錄。O-8 |
-| `storyArt` | **[不確定]** | **[不確定]** | 本機與 obs 都沒有取得過 |
-| `LOGO_BRANDED_HORIZONTAL` | **[不確定]** 名稱的 `BRANDED` 可能表示有服務標誌 | 是片名圖 | 本機與 obs 都沒有取得過 |
+| `storyArt`（不建議） | **[不確定]** | **[不確定]** | 本機與 obs 都沒有取得過 |
+| `LOGO_BRANDED_HORIZONTAL`（不建議） | **[不確定]** 名稱的 `BRANDED` 可能表示有服務標誌 | 是片名圖 | 本機與 obs 都沒有取得過 |
 | pinot `contextualArtwork` | **[不確定]** 受 `features` 影響 | **[不確定]** | O-7 |
 
 重要風險：
 
 - 如果 `boxarts _665x375` 已經含片名字樣，REQ-UX-063 在上面再疊片名圖，同一個片名會出現 2 次。
 - 處理方式由 sa 與 lead 在 O-8 之後決定。2 個選項：
-  1. 卡片用沒有字樣的 16:9 圖（例如 `interestingMoment` 或 `storyArt`），再疊片名圖。
+  1. 卡片用網頁用戶端請求的、沒有字樣的 16:9 圖（pinot 的 `artworkType`，O-7），再疊片名圖。
   2. 卡片用 `boxarts`，不疊片名圖。片名圖只用在主打區。
-- `storyArt` 與 `LOGO_BRANDED_HORIZONTAL` 網頁用戶端沒有送過，omniplay 也沒有送過。要確認它們，要送新的 Falcor 路徑。這要 lead 決定（同第 0 節做法 B）。
+- `storyArt` 與 `LOGO_BRANDED_HORIZONTAL` 網頁用戶端沒有送過，omniplay 也沒有送過。它們不符合界線，不建議，也不為了確認而送。
 
 沒有角標的版本：
 
@@ -216,8 +254,10 @@
 | 服務 | 欄位 | 請求數 | 條件 |
 |---|---|---|---|
 | Netflix 做法 A | pinot 的片名圖 `artworkType` | 0 個 | O-7 |
-| Netflix 做法 B | `artWorkByType LOGO_BRANDED_HORIZONTAL _550x124 png` | 0 個（加路徑） | lead 決定。角標 **[不確定]** |
 | Disney+ | `title_treatment` | 0 個 | 研究 T1 |
+
+- Netflix 的 `artWorkByType LOGO_BRANDED_HORIZONTAL` 不符合界線，不建議（第 0 節）。
+- 如果 O-7 找不到網頁用戶端請求的片名圖，Netflix 的片名圖判定不可行。卡片與主打區用文字片名（REQ-UX-063）。
 
 ## 3. 通知
 
@@ -239,6 +279,15 @@
 - omniplay 現在只讀 `reactContext`（`src/msl.rs:166-215`）。內嵌的 GraphQL 快取要新寫解析器。**[不確定]** 快取的格式（O-6）。
 - 標成已讀會改帳號的資料。和我的清單的寫入相同，lead 決定前不送（`docs/ux-flow/research.md` 第 5 節）。
 - 附加元件沒有讀通知。
+- 如果 O-6 找不到網頁用戶端讀通知的方式，判定不可行，按鈕不顯示（REQ-UX-061）。
+
+操作（決定 96）：
+
+- 滑鼠：**[待觀察]** 點鈴開啟清單，或停留就開啟。點 1 則開詳細頁（REQ-UX-061）。
+- 鍵盤：**[待觀察]** 方向鍵能不能移到鈴，`Enter` 開啟，清單內上下移動，`Esc` 關閉。
+- 捲動：**[待觀察]** 清單的則數上限，超過時能不能捲動。
+- 選單：清單是頂端列下方的下拉選單。**[待觀察]** 關閉方式（點外面、移開滑鼠、`Esc`）。未讀數字的顯示方式也 **[待觀察]**。
+- 以上交 UX-OBS-1（O-11）。
 
 ## 4. 看過的預告
 
@@ -291,7 +340,7 @@
 | 任務 | 內容 | REQ | 前提 |
 |---|---|---|---|
 | UX-NAV-BAR | 頂端列加 5 項。`Source` 加 `page` 方法，預設 `Unsupported`，畫面不顯示這一項。假資料的頁面 | REQ-UX-060 的畫面與假資料部分 | 無。可以先做 |
-| UX-NAV-GENRE | 節目、電影。Netflix 與 Disney+ | REQ-UX-060 | Netflix：O-1、O-2、O-6 與 lead 選做法。Disney+：可以先做 |
+| UX-NAV-GENRE | 節目、電影。Netflix 與 Disney+ | REQ-UX-060 | Netflix：O-1、O-2、O-6。Disney+：可以先做 |
 | UX-NAV-NEW | 最新熱門。只有 Netflix | REQ-UX-060 | O-3 |
 | UX-NAV-MY | 我的頁面：清單排、看過的預告排。Disney+ 只有片單 | REQ-UX-060、062 | 清單排可以先做。看過的預告等 O-4 |
 | UX-NAV-LANG | 按照語言瀏覽。只有 Netflix | REQ-UX-060 | O-5。sa 確認多排或格狀 |
@@ -300,6 +349,8 @@
 - 順序建議：UX-NAV-BAR → UX-NAV-GENRE → UX-NAV-MY → UX-NAV-NEW → UX-NOTIFY → UX-NAV-LANG。
 - UX-NAV-BAR 先建好 `page` 方法與畫面。之後的任務只改各服務的實作，不改畫面，可以 2 個 swe 並行。
 - 做法 A 的 pinot 解析器給 4 個任務共用。建議放在 UX-NAV-GENRE，新增 1 個檔（例如 `src/catalog_pinot.rs`）。
+- 每個任務的操作等 UX-OBS-1 的 O-11 結果。O-11 完成前，操作照首頁（REQ-UX-002～004）。
+- 如果某一頁的 O-n 找不到網頁用戶端的請求，這個任務取消，頂端列不顯示這一項。
 
 ## 7. 觀察清單
 
@@ -319,10 +370,12 @@
 | O-8 | 圖上的角標與字樣 | 在首頁看 1 部服務自製的片與 1 部非自製的片。再用 omniplay 看同 2 部片的卡片與集劇照 | 不看請求，看畫面 | 網頁版卡片、omniplay `boxarts _665x375`、omniplay `interestingMoment _665x375` | 每張圖：有沒有角標、有沒有片名字樣（是或否）。不截圖進 repo |
 | O-9 | 網頁版卡片與 omniplay 圖是否相同 | 同 O-8 | 網頁版卡片的圖片網址 | 圖片網址的路徑部分，不含查詢字串 | 網頁版卡片的圖和 omniplay `boxarts` 是否同一張（是或否） |
 | O-10 | Disney+ 頂端列 | 在 Disney+ 測試瀏覽器點「電影」「影集」「片單」 | explore 端點的請求 | 端點名稱、`refId` 的值 | 名稱與值。片單是 1 排或格狀 |
+| O-11 | 各頁與通知鈴的操作（交 UX-OBS-1） | 在 5 頁與通知鈴各用滑鼠、鍵盤、滾輪操作 1 次。項目見第 1 節與第 3 節「操作」的 **[待觀察]** | 不看請求，看畫面 | 焦點位置、開啟與關閉的畫面、捲動的單位、選單的開關方式 | 每個 **[待觀察]** 項目的結果。只記操作與版面，不記帳號資料 |
 
 - O-8 用 omniplay 看圖時，只用 omniplay 現有的請求。omniplay 不送新的圖片路徑。
 - O-10 用 Disney+ 的測試瀏覽器，規則照 `handoff/CREDENTIALS.md`。Disney+ 不需要 Netflix 租約。
 - O-1 到 O-6 的 id 與版本是網頁 UI 的常數，不是帳號資料。可以記錄。
+- O-11 是 UX-OBS-1 的一部分，由 lead 併入 UX-OBS-1 的觀察項目。O-11 也要 Netflix 租約。
 
 ## 8. 風險
 

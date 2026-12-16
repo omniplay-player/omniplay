@@ -1,4 +1,4 @@
-# qa 觀察：DEF-NF-WEB-ORDER（O1～O4）
+# qa 觀察：DEF-NF-WEB-ORDER（O1～O5）
 
 - **計畫：** `docs/triage/DEF-NF-WEB-ORDER.md` 第 4 節。lead 交接單 `wt/lead-build/qa-nf-web-order-obs.md`。
 - **日期：** 2026-12-17 02:59～03:06
@@ -851,3 +851,54 @@ sec-fetch-site
 ### 原始資料
 
 - qa scratchpad 的 `srch/o4.mjs`、`srch/o4b.mjs`、`srch/o4c.mjs`、`srch/o4.json`、`srch/o4b.json`、`srch/o4c.json`（本機，沒有 commit）。
+
+## O5 補記（triage 10.3 節）
+
+- **計畫：** `docs/triage/DEF-NF-WEB-ORDER.md` 第 10.3 節第 1～5 項（lead：`qa-nfsearch-103.md`）。
+- **日期：** 2026-12-17 05:38～05:40。
+- **瀏覽器：** 9336（無頭），設定檔 #2。只開搜尋，沒有播放。非預期進入播放頁：0 次。
+- **方法：** 和 O4 相同。「愛情」「love」各搜尋 1 次，讀最後 1 個 HTTP 200 的 `SearchPageQueryResults`。寫檔前的自我掃描 2 次都是 0 個命中。
+- **執行：**
+  - A（05:38:57、05:39:17）：預設語言。第 1～4 項，與第 5 項的比較基準。做完用 `Browser.close` 關閉。
+  - B（05:39:56、05:40:16）：lead 加 `--lang=zh-TW` 重開（05:39:31）。第 5 項。做完用 `Browser.close` 關閉。
+
+### 1～4. header 的值與格式
+
+| header | A、B 2 個詞都相同 |
+|---|---|
+| `x-netflix.request.client.context` 的 `appstate` | `foreground` |
+| `x-netflix.request.id` | 32 個字元，小寫 16 進位 |
+| `x-netflix.request.toplevel.uuid` | 36 個字元，小寫 UUID |
+| `x-netflix.request.originating.url` | `https://www.netflix.com/search?q=<詞>`（沒有其他 id） |
+| `x-netflix.context.operation-name` | `SearchPageQueryResults` |
+| `x-netflix.request.attempt` | `1` |
+
+- 其他值和 O4 相同：`locales` 是 `zh-TW`，`ui-flavor` 是 `akira`，`hawkins-version` 是 `6.2.0`。這 4 次的 `app-version` 都是 `v9073379c`。
+
+### 5. 瀏覽器語言 `zh-TW`
+
+- **`--lang=zh-TW` 沒有生效。** B 的 `accept-language` 仍是 `en-US,en;q=0.9`，和 A 相同。所以這次不能判斷 `accept-language` 對順序的影響。
+- 回應 section 1 前 10 個 `videoId`（每個 entity 取第 1 個）：
+
+| 序 | 「愛情」A | 「愛情」B | 「love」A | 「love」B |
+|---|---|---|---|---|
+| 1 | `81697769` | `81697769` | `80026506` | `80026506` |
+| 2 | `81989515` | `81989515` | `81365135` | `81365135` |
+| 3 | `82175564` | `82175564` | `80174608` | `80174608` |
+| 4 | `81987919` | `81987919` | `81697769` | `81697769` |
+| 5 | `80999068` | `80999068` | `80999068` | `80999068` |
+| 6 | `81611740` | `81999679` | `81739044` | `81739044` |
+| 7 | `81999679` | `81611740` | `81914565` | `81914565` |
+| 8 | `81991076` | `81991076` | `81137509` | `81137509` |
+| 9 | `83132023` | `83132023` | `80168068` | `80168068` |
+| 10 | `81686385` | `81686385` | `81991076` | `81991076` |
+
+- 前 5 個的集合：A、B 與 O4 第 3 次相同。「愛情」的順序也相同。「love」第 4、5 個的順序和 O4 第 3 次相反，和 O4 第 1 次相同。
+- 「愛情」第 6、7 個：A 和 B 對調。B 和 O4 第 3 次相同。`accept-language` 沒有改變，所以這個差異和語言無關。
+- 「love」：A 和 B 的 10 個完全相同。和 O4 第 3 次比較，第 7 個起不同（O4 是 `81991076`、`81137509`、`80168068`、`81340910`）。
+- 畫面前 5 張：A、B 都相同。「愛情」：愛情怎麼翻譯？、愛情發芽中、秒殺愛情、夢響年代、愛情的溫度。「love」：Love、Love, Death & Robots、Can This Love Be Translated?、Temperature of Love、Love Next Door（`81365135` 仍然不顯示）。
+- 要再試時，需要別的方法改瀏覽器的語言 **[不確定]**。例如啟動時的 `LANGUAGE` 環境變數，或瀏覽器設定檔的 `intl.accept_languages`。由 lead 決定。
+
+### 原始資料
+
+- qa scratchpad 的 `srch/o5.mjs`、`srch/o5-default.json`、`srch/o5-zhtw.json`（本機，沒有 commit）。

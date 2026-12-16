@@ -47,3 +47,35 @@
 - 真實請求的 header 與本文：qa 沒有看實際送出的內容。只用 `cargo test` 與原始碼驗證。
 - `OMNIPLAY_DISNEY_DEBUG=1` 的實際輸出：沒有實測。
 - 選片畫面播放真實的 Disney+：沒有實測。真實播放只有 `play` 指令 1 次（DEF-DSN-MULTIMAP）。
+
+## v0.4.0-rc.1 重測
+
+- **版本：** v0.4.0-rc.1（`526e24b`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（`/home/foxdie/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
+- **判定：** PASS（不用帳號的範圍）
+- **日期：** 2026-12-17 00:35～00:37
+- **執行環境：** 每組用新的暫時 `HOME`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_CACHE_HOME`。設 `OMNIPLAY_NO_AUDIO=1`。視窗經主 tree 的 `tools/headless.sh`，操作只用 `NFVIEW_UI_SCRIPT` 的按鍵。假資料是 `526e24b` 的 `tests/fixtures/browse`。負載（`/proc/loadavg` 1 分鐘值）32.91～35.33。沒有送 Netflix 或 Disney+ 的請求。
+- **按鍵腳本的調整：** 和 DEF-DSN-DEEPLINK 的 rc 一節相同（P2 的設定檔選單多按 1 次 Enter）。2 個 run 和 DEF-DSN-DEEPLINK 共用。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| 條件 1～4：`cargo test` | PASS | rc 的 `cargo test --release --locked`（platform，`docs/releases/v0.4.0-rc.1.log`，`526e24b`）：lib 587 passed，0 failed，4 ignored。omniplay bin 19 passed。rc 沒有跑 clippy，clippy 以合併時 platform 的結果為準 |
+| 本文（原始碼） | PASS | `src/disney_play.rs:615` `"assetInsertionStrategies": {"point": "SGAI", "range": "SGAI"}`。`:619` `codecs` 只有 `h.264` 與 `aac`（`muxed: false`） |
+| 決定 56 | PASS | `h.265`、`hevc`、`eac3`、`atmos`、`hdr10`、`dolby_vision`、`1920x1080`、`3840x2160`、`"h264"` 只出現在說明（606 行）與測試（1583、1597 行，`mod tests` 從 981 行開始） |
+| header 函式 | PASS | 共用的是 `disney_auth::request_headers`（`src/disney_auth.rs:680`）。`disney_catalog::headers`（737 行）另外存在，和原報告相同 |
+| `X-Disney-PlaybackId` | PASS | 只在 `src/disney_play.rs:633` 加上（`mediaPayload`）。其他 5 行是說明與測試，測試確認其他請求沒有 |
+| 2 個服務播放 | PASS | 結束碼 0。`license released` 2 次（`release_ms=30`、`release_ms=9`），2 次都回到詳細頁。Disney+：`frames: shown=520 dropped=0`，`cdm: nonmono=0 decode_errors=0` |
+| 和 `2ba4543` 的 log 比較 | PASS | qa 的 `mm/two.log`（`2ba4543`）對 rc：行數 275 對 294。差異只有後來的任務加的行（P2 設定檔選單、M5 `catalog_cache`、M6 `services enabled`、DEF-DSN-MULTIMAP 與 DEF-DSN-MULTIMOOF 的 HLS 行）與 ms 數值 |
+| Disney+ 詳細頁播放 | PASS | 開 Disney+ 第 1 部（`kind=movie`），按播放，`Esc`。結束碼 0。`license released`，`release_ms=15`，回到詳細頁 |
+| regress | PASS | qa-2 的 rc regress：`summary pass=16 diff=0`，`load_max=35.45 lowload=1`（`--max 99 --hold 1`，`--base` 是 platform 的 m187 結果） |
+| 文件 | PASS | `526e24b` 的 `docs/usage.md`：`sttc_lint.mjs` `0 finding(s)` |
+| log 搜尋 | PASS | 所有 log 的 JWT 字首與 bearer token：0 個檔案 |
+
+### 沒有重測的項目
+
+- 真實請求的 header 與本文、`OMNIPLAY_DISNEY_DEBUG=1` 的實際輸出、選片畫面播放真實的 Disney+：要用 Disney+ 帳號。原報告也沒有實測。本任務不在 qa 的帳號清單，由 qa-2 轉給 qa 判斷。
+
+### 原始資料
+
+- 記錄：qa-2 scratchpad 的 `B1/browse2/two.log`、`ep.log`、`B1/docs.txt`。
+- 腳本：`B1/browse2.sh`。

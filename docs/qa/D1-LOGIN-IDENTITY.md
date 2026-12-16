@@ -38,3 +38,33 @@
 ## 原始資料
 
 - scratchpad 的 `dli/usage.md`、`dli/snip.js`、`dli/snip2.js`、`dli/snip3.js`。
+
+## v0.4.0-rc.1 重測
+
+- **版本：** v0.4.0-rc.1（`526e24b`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（`/home/foxdie/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
+- **判定：** PASS（不用帳號的範圍）
+- **日期：** 2026-12-17 00:33
+- **執行環境：** 只讀 `526e24b` 的檔案（`git show`、`git grep`）。Console 指令用 node 與假的 localStorage 執行。沒有對 Disney+ 送請求，沒有開瀏覽器。
+- **比對的版本：** 本任務 Redo 後，qa 驗收的是 `cb2e184`（`docs/qa/D1-LOGIN-IDENTITY-2.md`，決定 83）。本節以 `cb2e184` 為準。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| 2.1 節和驗收版相同 | PASS | 2.1 節（到 `## 3.` 前）：`cb2e184` 與 `526e24b` 差 0 行。和第 1 版 `c721af7` 差 24 行（決定 83 的修改）。整個 `docs/usage.md` 和 `cb2e184` 差 334 行，都在 2.1 節以外 |
+| 鍵名與欄位 | PASS | 鍵是 `__bam_sdk_access--disney-svod-3d9324fc_prod`，欄位是 `context.refreshToken` 與 `context.accessTokenType`。`DTCI-DISNEYPLUS.WEB-PROD.token` 只有「不要用這個鍵」1 行 |
+| Console 指令 | PASS | 用 node 執行文件中的那行（159 字元）。`Account` 時回傳 `"Account"`，剪貼簿是假的 `refreshToken`。`Device` 時回傳 `"Device"`。沒有這個鍵時，錯誤是 `TypeError: Cannot read properties of null (reading 'context')`。只有舊的鍵時結果相同，剪貼簿是空的 |
+| 文件與程式一致 | PASS | `git grep -F 526e24b -- src` 找到 `Refresh token:`、`沒有輸入 refresh token，沒有送出。`、`只貼 refreshToken 的值，不要貼整個 JSON。沒有送出。`、`換新 token 失敗，登入資料沒有改變`、`瀏覽器還沒有登入（token 不是帳號的）`、`OK: logged in.`，各 1 個檔案 |
+| 執行檔的字串 | PASS | rc 執行檔的 `--from-browser` 實測：空白輸入、`{` 開頭的訊息和文件相同（見 `docs/qa/D1-LOGIN-BROWSER.md` 的 rc 一節） |
+| 沒有 token 的值 | PASS | `rg 'eyJ\|Bearer [A-Za-z0-9]\|refresh_token":\|[A-Za-z0-9_-]{60,}'` 0 筆 |
+| `--from-browser` 出現在文件 | PASS | `rg -c -- --from-browser` 6 行 |
+| 文件寫法 | PASS | `sttc_lint.mjs`：`0 finding(s)` |
+| build、test、clippy | PASS | rc 的 `cargo test --release --locked`（platform，`docs/releases/v0.4.0-rc.1.log`，`526e24b`）：lib 587 passed，0 failed，4 ignored。omniplay bin 19 passed。rc 沒有跑 clippy，clippy 以合併時 platform 的結果為準 |
+
+### 沒有重測的項目
+
+- 真實帳號的 `--from-browser`：lead 判定本任務不需要帳號實測（issue #180 留言）。
+
+### 原始資料
+
+- 記錄：qa-2 scratchpad 的 `B1/docs.txt`、`B1/docs/s21-*.md`。
+- 腳本：`B1/docs.sh`、`B1/snip.js`（從 qa 的 `dli2/snip.js` 複製）。

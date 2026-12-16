@@ -27,3 +27,27 @@
 ## 原始資料
 
 `/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/onebin/` 與 `/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/onebin.log`（本機，沒有 commit）。腳本是 `/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/onebin.sh`。
+
+## v0.4.0-rc.1 重測
+
+- **版本：** v0.4.0-rc.1（`526e24b`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（`~/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
+- **判定：** PASS（不用帳號的範圍）
+- **日期：** 2026-12-17 00:34～00:36
+- **執行環境：** 原始碼的檢查用 `git grep 526e24b`。`ldd` 看 rc 的執行檔。load 32.89。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| 1 `src/bin/nfplay.rs` | PASS | `526e24b` 沒有這個檔 |
+| 2 mpv 的連結 | PASS | `git grep -n 'link(name = "mpv")' 526e24b -- src`：0 筆 |
+| 2 `ldd` | PASS | rc 的 `omniplay` 含 mpv 的行：0 |
+| 3 `nfplay login` | PASS | `git grep -n 'nfplay login' 526e24b -- src docs/usage.md`：1 筆，在 `docs/usage.md` 第 46 行。這行是 TD-ONEBIN-TOOLS 加的相容外殼說明（`nfplay login` 改執行 `omniplay login netflix`），不是登入的用法。`src` 是 0 筆 |
+| 4 regress | PASS | qa-2 的 rc regress：`summary pass=16 diff=0`，`load_max=35.45 lowload=1`（`--max 99 --hold 1`，`--base` 是 platform 的 m187 結果） |
+| 4 `cargo test`、clippy | PASS | rc 的 `cargo test --release --locked`（platform，`docs/releases/v0.4.0-rc.1.log`，`526e24b`）：lib 587 passed，0 failed，4 ignored。omniplay bin 19 passed。rc 沒有跑 clippy，clippy 以合併時 platform 的結果為準 |
+
+### 沒有重測的項目
+
+- 條件 1 的 `nfpoc` 不帶參數、條件 5 的 `test-license`、`test-decrypt`、`probe`：`nfpoc` 是開發用的執行檔，release 不安裝（REQ-CLI-013）。rc 的安裝目錄沒有 `nfpoc`。qa-2 不 build，所以沒有執行。
+- `probe` 與 `bench` 要用 Netflix，main 驗收時也沒有執行。
+
+- 記錄：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/1a420cf8-135d-4922-a2ee-592406c46d2f/scratchpad/A/cli.log`。

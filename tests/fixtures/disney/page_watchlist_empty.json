@@ -1,0 +1,27 @@
+{
+  "data": {
+    "page": {
+      "id": "fake-watchlist-page",
+      "visuals": {
+        "title": "Watchlist"
+      },
+      "containers": [
+        {
+          "type": "set",
+          "id": "set-watchlist",
+          "style": {
+            "name": "watchlist"
+          },
+          "visuals": {
+            "name": "Fake Watchlist"
+          },
+          "pagination": {
+            "hasMore": false,
+            "offset": 0
+          },
+          "items": []
+        }
+      ]
+    }
+  }
+}

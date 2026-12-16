@@ -1,0 +1,228 @@
+// SABR request and UMP response messages used by src/youtube_sabr.rs (Y-SABR).
+//
+// Source: googlevideo (GV), https://github.com/LuanRT/googlevideo
+// commit 407a418cf23d2a17fb82d32ca3b04a8bc0521bb0, files:
+//   protos/misc/common.proto                                (FormatId, Range)
+//   protos/video_streaming/time_range.proto                 (TimeRange)
+//   protos/video_streaming/buffered_range.proto             (BufferedRange)
+//   protos/video_streaming/client_abr_state.proto           (ClientAbrState)
+//   protos/video_streaming/streamer_context.proto           (StreamerContext, ClientInfo)
+//   protos/video_streaming/video_playback_abr_request.proto (VideoPlaybackAbrRequest)
+//   protos/video_streaming/media_header.proto               (MediaHeader)
+//   protos/video_streaming/next_request_policy.proto        (NextRequestPolicy)
+//   protos/video_streaming/format_initialization_metadata.proto
+//   protos/video_streaming/sabr_redirect.proto              (SabrRedirect)
+//   protos/video_streaming/sabr_error.proto                 (SabrError)
+//   protos/video_streaming/stream_protection_status.proto   (StreamProtectionStatus)
+//   protos/video_streaming/cuepoint_list.proto              (CuepointList)
+//   protos/video_streaming/cuepoint_info.proto              (CuepointInfo)
+//   protos/video_streaming/cuepoint.proto                   (Cuepoint)
+//   protos/video_streaming/ump_part_id.proto                (UMP part ids, as comments)
+//
+// Changes from GV: only the messages and fields this task uses are kept.
+// Field numbers and types are unchanged. The nested StreamerContext.ClientInfo
+// is a top-level message here (the wire format does not change). All messages
+// are in one package.
+//
+// GV license (MIT):
+//
+// Copyright (c) 2024 LuanRT
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+//
+// UMP part ids decoded by youtube_sabr.rs (GV ump_part_id.proto):
+//   MEDIA_HEADER = 20; MEDIA = 21; MEDIA_END = 22; NEXT_REQUEST_POLICY = 35;
+//   FORMAT_INITIALIZATION_METADATA = 42; SABR_REDIRECT = 43; SABR_ERROR = 44;
+//   STREAM_PROTECTION_STATUS = 58; CUEPOINT_LIST = 69.
+
+syntax = "proto2";
+package video_streaming;
+
+// ---- misc/common.proto ----
+
+message FormatId {
+  optional int32 itag = 1;
+  optional uint64 last_modified = 2;
+  optional string xtags = 3;
+}
+
+message Range {
+  optional int32 legacy_start = 1;
+  optional int32 legacy_end = 2;
+  optional int32 start = 3;
+  optional int32 end = 4;
+}
+
+enum CompressionType {
+  UNKNOWN = 0;
+  GZIP = 1;
+  BROTLI = 2;
+}
+
+// ---- request ----
+
+message TimeRange {
+  optional int64 start_ticks = 1;
+  optional int64 duration_ticks = 2;
+  optional int32 timescale = 3;
+}
+
+message BufferedRange {
+  required FormatId format_id = 1;
+  required int64 start_time_ms = 2;
+  required int64 duration_ms = 3;
+  required int32 start_segment_index = 4;
+  required int32 end_segment_index = 5;
+  optional TimeRange time_range = 6;
+}
+
+message ClientAbrState {
+  optional int64 time_since_last_manual_format_selection_ms = 13;
+  optional int32 last_manual_selected_resolution = 16;
+  optional int32 client_viewport_width = 18;
+  optional int32 client_viewport_height = 19;
+  optional int32 sticky_resolution = 21;
+  optional int64 bandwidth_estimate_bytes_per_sec = 23;
+  optional int64 player_time_ms = 28;
+  optional int32 visibility = 34;
+  optional float playback_rate = 35;
+  optional int32 enabled_track_types_bitfield = 40;
+  optional bool drc_enabled = 46;
+  optional string audio_track_id = 69;
+}
+
+// GV: StreamerContext.ClientInfo
+message ClientInfo {
+  optional string hl = 1;
+  optional string device_make = 12;
+  optional string device_model = 13;
+  optional int32 client_name = 16;
+  optional string client_version = 17;
+  optional string os_name = 18;
+  optional string os_version = 19;
+}
+
+message StreamerContext {
+  optional ClientInfo client_info = 1;
+  optional bytes po_token = 2;
+  optional bytes playback_cookie = 3;
+}
+
+message VideoPlaybackAbrRequest {
+  optional ClientAbrState client_abr_state = 1;
+  repeated FormatId initialization_format_ids = 2;
+  repeated BufferedRange buffered_ranges = 3;
+  optional bytes video_playback_ustreamer_config = 5;
+  repeated FormatId selected_audio_format_ids = 16;
+  repeated FormatId selected_video_format_ids = 17;
+  optional StreamerContext streamer_context = 19;
+}
+
+// ---- response parts ----
+
+message MediaHeader {
+  optional uint32 header_id = 1;
+  optional string video_id = 2;
+  optional int32 itag = 3;
+  optional uint64 lmt = 4;
+  optional string xtags = 5;
+  optional int64 segment_byte_range_start = 6;
+  optional CompressionType compression_type = 7;
+  optional bool is_initialization_segment = 8;
+  optional int32 segment_num = 9;
+  optional int64 bitrate_bps = 10;
+  optional int64 start_ms = 11;
+  optional int64 duration_ms = 12;
+  optional FormatId format_id = 13;
+  optional int64 segment_length_bytes = 14;
+  optional TimeRange time_range = 15;
+  optional uint64 segment_lmt = 16;
+  optional int64 offset_from_start_of_segment = 17;
+  optional int64 partial_bytes_to_return = 18;
+}
+
+message NextRequestPolicy {
+  optional int32 target_audio_readahead_ms = 1;
+  optional int32 target_video_readahead_ms = 2;
+  optional int32 max_time_since_last_request_ms = 3;
+  optional int32 backoff_time_ms = 4;
+  optional int32 min_audio_readahead_ms = 5;
+  optional int32 min_video_readahead_ms = 6;
+  optional bytes playback_cookie = 7;
+  optional string video_id = 8;
+  optional bool send_initial_sabr_request = 9;
+}
+
+message FormatInitializationMetadata {
+  optional string video_id = 1;
+  optional FormatId format_id = 2;
+  optional int64 end_time_ms = 3;
+  optional int64 end_segment_num = 4;
+  optional string mime_type = 5;
+  optional Range init_segment_range = 6;
+  optional Range index_range = 7;
+  optional int64 end_time_ticks = 9;
+  optional int64 end_time_timescale = 10;
+}
+
+message SabrRedirect {
+  optional string url = 1;
+}
+
+message SabrError {
+  optional string type = 1;
+  optional int32 code = 2;
+}
+
+message StreamProtectionStatus {
+  optional int32 status = 1;
+  optional int32 max_retries = 2;
+}
+
+message Cuepoint {
+  enum CuepointEvent {
+    CUEPOINT_EVENT_UNKNOWN = 0;
+    START = 1;
+    CONTINUE = 2;
+    STOP = 3;
+    INSERTION = 4;
+    PREDICT_START = 5;
+    PREFETCH = 6;
+  }
+  optional int32 type = 1;
+  optional CuepointEvent event = 2;
+  optional double total_duration_sec = 3;
+  optional double playhead_time_sec = 4;
+  optional string identifier = 6;
+}
+
+message CuepointInfo {
+  enum TrackType {
+    AUDIO = 1;
+    VIDEO = 2;
+  }
+  optional Cuepoint cuepoint = 1;
+  optional TrackType track_type = 2;
+  optional int32 sequence_number = 3;
+  optional TimeRange time_range = 4;
+}
+
+message CuepointList {
+  repeated CuepointInfo ssap_infos = 1;
+}

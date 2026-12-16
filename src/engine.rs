@@ -140,8 +140,10 @@ const STREAM: [&str; 2] = ["video", "audio"];
 
 /// Download thread -> CDM thread. `u64` = generation.
 enum Msg {
-    /// moov box of the stream; `usize` = audio track index.
-    Init(u64, Vec<u8>, usize),
+    /// moov box of the stream; `usize` = audio track index (video: `V_MAIN`, `V_LOW`);
+    /// `u32` = 1-based number of the next fragment (for the log). Also sent in the middle of
+    /// a generation when an HLS segment has another init segment (DEF-DSN-MULTIMAP).
+    Init(u64, Vec<u8>, usize, u32),
     Frag(u64, Frag),
     /// The last fragment of the stream was sent.
     End(u64),
@@ -150,9 +152,16 @@ enum Msg {
 struct Frag {
     /// 1-based fragment number in the stream.
     seq: u32,
-    /// moof followed by mdat, still being downloaded when sent.
+    /// moof followed by mdat, still being downloaded when sent. An HLS segment with more
+    /// than one moof sends one `Frag` per moof; they share the segment's buffer
+    /// (DEF-DSN-MULTIMOOF).
     buf: Arc<FragBuf>,
+    /// The moof at `buf[moof_start..moof_end]`.
+    moof_start: usize,
     moof_end: usize,
+    /// µs added to the presentation time of its samples: the time line of an HLS
+    /// discontinuity region whose tfdt does not follow the `EXTINF` times (DEF-DSN-MULTIMAP).
+    shift: i64,
 }
 
 /// Bytes of one fragment from its moof on. The download thread sends the fragment as soon
@@ -192,8 +201,29 @@ impl FragBuf {
         let end = off.checked_add(size)?;
         (end <= self.have.load(Ordering::Acquire)).then(|| self.data.lock().unwrap()[off..end].to_vec())
     }
-    fn samples(&self, moof_end: usize, crypto: Option<&mp4::TrackCrypto>, trex: u32) -> Result<Vec<mp4::FragSample>> {
-        mp4::fragment_samples_with(&self.data.lock().unwrap(), moof_end, crypto, trex)
+    /// Bytes up to `end` have arrived.
+    fn arrived(&self, end: usize) -> bool {
+        end <= self.have.load(Ordering::Acquire)
+    }
+    fn len(&self) -> usize {
+        self.data.lock().unwrap().len()
+    }
+}
+
+impl Frag {
+    /// Samples of this moof; their offsets are in `buf`. The trun data offsets count from
+    /// the start of this moof (DEF-DSN-MULTIMOOF).
+    fn samples(&self, crypto: Option<&mp4::TrackCrypto>, trex: u32) -> Result<Vec<mp4::FragSample>> {
+        let d = self.buf.data.lock().unwrap();
+        let mut v = mp4::fragment_samples_with(&d[self.moof_start..], self.moof_end - self.moof_start, crypto, trex)?;
+        for s in &mut v {
+            s.off += self.moof_start;
+        }
+        Ok(v)
+    }
+    /// The moof box (it has arrived when the `Frag` is sent).
+    fn moof(&self) -> Option<Vec<u8>> {
+        self.buf.get(self.moof_start, self.moof_end - self.moof_start)
     }
 }
 
@@ -487,16 +517,54 @@ type Indexed = Arc<(Vec<u8>, SegIndex, Option<HlsSegs>)>;
 /// The segments of an HLS media playlist: fragment `i` of the index is segment `i`.
 struct HlsSegs {
     segs: Vec<hls::Segment>,
-    /// Media timescale of the track (mdhd), for the tfdt log after a discontinuity.
+    /// The init segments: `Segment::map` is the index (DEF-DSN-MULTIMAP).
+    maps: Vec<HlsMap>,
+}
+
+/// One `EXT-X-MAP` init segment of an HLS media playlist.
+struct HlsMap {
+    /// Its moov box.
+    moov: Vec<u8>,
+    /// Media timescale of the track (mdhd), for the tfdt of its segments.
     timescale: u32,
+    /// Edit list origin in µs (`mp4::EditList::origin_us`).
+    origin: i64,
+}
+
+impl HlsMap {
+    fn new(moov: Vec<u8>) -> Self {
+        let timescale = match mp4::video_info(&moov) {
+            Ok(v) => v.timescale,
+            Err(_) => mp4::audio_info(&moov).map_or(0, |a| a.timescale),
+        };
+        let origin = mp4::edit_list(&moov).ok().flatten().map_or(0, |e| e.origin_us);
+        HlsMap { moov, timescale, origin }
+    }
+}
+
+impl HlsSegs {
+    /// Index into `maps` of segment `i` (every segment has one, `load_hls`).
+    fn map_of(&self, i: usize) -> usize {
+        self.segs.get(i).and_then(|s| s.map).unwrap_or(0)
+    }
+    /// Discontinuity region of segment `i`: the number of `EXT-X-DISCONTINUITY` tags up to it.
+    fn region(&self, i: usize) -> usize {
+        self.segs.iter().take(i + 1).filter(|s| s.discontinuity).count()
+    }
 }
 
 /// Largest init segment read (bytes).
 const MAX_INIT_BYTES: u64 = 4 << 20;
+/// Most `EXT-X-MAP` init segments read for one HLS media playlist.
+const MAX_INITS: usize = 16;
+/// A discontinuity region whose time differs from the `EXTINF` times by less than this
+/// keeps its sample times (rounding of `EXTINF`, DEF-DSN-MULTIMAP).
+const SHIFT_MIN_US: i64 = 500_000;
 
-/// The track is an HLS media playlist (the URL path ends in `.m3u8`).
+/// The track is an HLS media playlist (the URL path ends in `.m3u8`). The path as it is,
+/// not the masked one for the log (PR #211 review 2).
 fn is_hls(url: &str) -> bool {
-    seek_index::url_for_log(url).to_ascii_lowercase().ends_with(".m3u8")
+    seek_index::url_path(url).to_ascii_lowercase().ends_with(".m3u8")
 }
 
 /// Read the init segment and sidx of `url` (two Range requests at most), or for an HLS media
@@ -519,55 +587,74 @@ fn moov_of(init: &[u8], url: &str) -> Result<Vec<u8>> {
 }
 
 /// HLS (D1-HLS, REQ-DSN-023): read the media playlist at `url` and its `EXT-X-MAP` init
-/// segment. The seek index comes from the `EXTINF` times (`hls_fragments`), so a seek starts
-/// at a segment start. A key set this player does not support is an error (REQ-DSN-022).
+/// segments (one or more: a title made of parts, each with its own init segment after an
+/// `EXT-X-DISCONTINUITY`, DEF-DSN-MULTIMAP). The seek index comes from the `EXTINF` times
+/// (`hls_fragments`), so a seek starts at a segment start. A key set this player does not
+/// support, or key sets of both cenc and cbcs, is an error (REQ-DSN-022). `Indexed.0` is the
+/// moov of the first segment.
 fn load_hls(url: &str) -> Result<Indexed> {
-    let agent = testcontent::agent();
-    let p = hls::parse_media(&hls::fetch_text(&agent, url)?, url).with_context(|| format!("media playlist {}", seek_index::url_for_log(url)))?;
-    for set in &p.key_sets {
-        if let hls::Protection::Unsupported(r) = hls::key_set_protection(set) {
-            bail!("這部片的加密方式不支援（{r}），已停止播放。");
-        }
+    load_hls_with(&testcontent::agent(), url)
+}
+
+fn load_hls_with(agent: &ureq::Agent, url: &str) -> Result<Indexed> {
+    let p = hls::parse_media(&hls::fetch_text(agent, url)?, url).with_context(|| format!("media playlist {}", seek_index::url_for_log(url)))?;
+    if let hls::Protection::Unsupported(r) = hls::combine(p.key_sets.iter().map(|s| hls::key_set_protection(s))) {
+        bail!("這部片的加密方式不支援（{r}），已停止播放。");
     }
-    let map = match p.maps.as_slice() {
-        [m] if p.segments.iter().all(|s| s.map == Some(0)) => m,
-        [] => bail!("{}: no EXT-X-MAP (only fMP4 segments are supported)", seek_index::url_for_log(url)),
-        _ => bail!("{}: a segment without EXT-X-MAP or more than one EXT-X-MAP (not supported)", seek_index::url_for_log(url)),
-    };
-    let init = {
-        let size = map.range.map_or(0, |r| r.len);
-        if size > MAX_INIT_BYTES {
-            bail!("{}: init segment of {size} bytes", seek_index::url_for_log(&map.uri));
-        }
-        let mut body: Body = match map.range {
-            Some(r) => Box::new(open_range(&agent, &map.uri, r.offset, r.len, 0)?),
-            None => open_whole(&agent, &map.uri)?.0,
-        };
-        let mut v = Vec::new();
-        body.by_ref().take(MAX_INIT_BYTES + 1).read_to_end(&mut v).map_err(|e| anyhow!("{} (init segment)", seek_index::read_error(&e)))?;
-        if v.len() as u64 > MAX_INIT_BYTES {
-            bail!("{}: init segment larger than {MAX_INIT_BYTES} bytes", seek_index::url_for_log(&map.uri));
-        }
-        v
-    };
-    let moov = moov_of(&init, &map.uri)?;
-    let origin = mp4::edit_list(&moov).ok().flatten().map_or(0, |e| e.origin_us);
-    let fragments = hls_fragments(&p, origin)?;
+    if p.maps.is_empty() {
+        bail!("這部片的分段格式不支援（沒有 EXT-X-MAP，只支援 fMP4 分段），已停止播放。");
+    }
+    if let Some(i) = p.first_unmapped() {
+        bail!("這部片的分段格式不支援（分段 {} 沒有 EXT-X-MAP，TS 分段不支援），已停止播放。", i + 1);
+    }
+    if p.maps.len() > MAX_INITS {
+        bail!("這部片的分段格式不支援（{} 個 EXT-X-MAP，上限 {MAX_INITS}），已停止播放。", p.maps.len());
+    }
+    let mut maps = Vec::with_capacity(p.maps.len());
+    let mut bytes = 0;
+    for map in &p.maps {
+        let init = read_init(agent, map)?;
+        bytes += init.len();
+        maps.push(HlsMap::new(moov_of(&init, &map.uri)?));
+    }
+    let first = &maps[p.segments[0].map.unwrap_or(0)];
+    let fragments = hls_fragments(&p, first.origin)?;
     let ranged = p.segments.iter().filter(|s| s.range.is_some()).count();
+    let stream = if mp4::video_info(&first.moov).is_ok() { "video" } else { "audio" };
     eprintln!(
-        "[engine] hls {}: {} segments ({} with EXT-X-BYTERANGE, {} after EXT-X-DISCONTINUITY), {:.3}s, init {} bytes",
+        "[engine] hls {}: {} segments ({} with EXT-X-BYTERANGE, {} after EXT-X-DISCONTINUITY), {:.3}s, {} init segments {} bytes",
         seek_index::url_for_log(url).rsplit('/').next().unwrap_or(""),
         p.segments.len(),
         ranged,
         p.segments.iter().filter(|s| s.discontinuity).count(),
         p.duration(),
-        init.len()
+        maps.len(),
+        bytes
     );
-    let timescale = match mp4::video_info(&moov) {
-        Ok(v) => v.timescale,
-        Err(_) => mp4::audio_info(&moov).map_or(0, |a| a.timescale),
+    // Structure of the parts, without URL, key id or PSSH (triage 4.6).
+    for l in p.map_summary() {
+        eprintln!("[engine] hls {stream} {l}");
+    }
+    let moov = first.moov.clone();
+    Ok(Arc::new((moov, SegIndex { timescale: 1_000_000, fragments }, Some(HlsSegs { segs: p.segments, maps }))))
+}
+
+/// The bytes of one `EXT-X-MAP` init segment (at most `MAX_INIT_BYTES`).
+fn read_init(agent: &ureq::Agent, map: &hls::ByteRef) -> Result<Vec<u8>> {
+    let size = map.range.map_or(0, |r| r.len);
+    if size > MAX_INIT_BYTES {
+        bail!("{}: init segment of {size} bytes", seek_index::url_for_log(&map.uri));
+    }
+    let mut body: Body = match map.range {
+        Some(r) => Box::new(open_range(agent, &map.uri, r.offset, r.len, 0)?),
+        None => open_whole(agent, &map.uri)?.0,
     };
-    Ok(Arc::new((moov, SegIndex { timescale: 1_000_000, fragments }, Some(HlsSegs { segs: p.segments, timescale }))))
+    let mut v = Vec::new();
+    body.by_ref().take(MAX_INIT_BYTES + 1).read_to_end(&mut v).map_err(|e| anyhow!("{} (init segment)", seek_index::read_error(&e)))?;
+    if v.len() as u64 > MAX_INIT_BYTES {
+        bail!("{}: init segment larger than {MAX_INIT_BYTES} bytes", seek_index::url_for_log(&map.uri));
+    }
+    Ok(v)
 }
 
 /// Seek index of an HLS media playlist, in µs of media time: segment `k` starts at the sum
@@ -707,7 +794,9 @@ impl Engine {
         });
         let (vidx, aidx) = (vidx?, aidx?);
         let low = lowres_start(&vidx.0, alt.zip(lidx));
-        let duration = movie_duration_us(&vidx.0).unwrap_or((vidx.1.duration_secs() * 1e6) as i64);
+        // HLS: the playlist's length (the first part's mvhd may be an intro, DEF-DSN-MULTIMAP).
+        let index_us = (vidx.1.duration_secs() * 1e6) as i64;
+        let duration = if vidx.2.is_some() { index_us } else { movie_duration_us(&vidx.0).unwrap_or(index_us) };
         eprintln!(
             "[engine] {}: video {} fragments, audio {} tracks ({}), duration {:.3}s",
             content.name,
@@ -1942,6 +2031,8 @@ fn download_job(
             Err(e) => eprintln!("[engine] seek {}: early request not started: {e:#}", STREAM[idx]),
         }
     }
+    // HLS: time shift of each discontinuity region in this generation (`region_shift`).
+    let mut shifts: HashMap<usize, i64> = HashMap::new();
     // One fragment: `Ok(None)` when it is complete, `Ok(Some(end))` when the job ends.
     let mut fetch = |furl: &str, fix: &Indexed, i: usize, seq: u32| -> Result<Option<JobEnd>> {
         let mut total = fix.1.fragments[i].size as usize;
@@ -1972,7 +2063,7 @@ fn download_job(
             sh.fail(format!("影片資料損壞，已停止播放（{} fragment {seq} 大小 {total} bytes，超過上限 {MAX_FRAG_BYTES}）。請關閉視窗後重新播放。", STREAM[idx]));
             return Ok(Some(JobEnd::Failed));
         }
-        let mut rx = FragRx { seq, total, pos: 0, head: Vec::new(), buf: None };
+        let mut rx = FragRx::new(seq, total, fix.2.is_some());
         let open = |pos: u64| -> Result<Option<Body>> {
             netinject::check(Scope::Media)?;
             sh.trace(idx, TR_REQ, g);
@@ -1989,15 +2080,18 @@ fn download_job(
             }
             Ok(r)
         };
-        let deliver = |frag: Frag| {
-            sh.trace(idx, TR_MOOF, g);
-            if let Some(h) = &fix.2
-                && let Some(seg) = h.segs.get(i).filter(|s| s.discontinuity)
-            {
+        // The shift of the segment, from its first moof; its other moofs use the same.
+        let mut seg_shift: Option<i64> = None;
+        let deliver = |mut frag: Frag| {
+            if frag.moof_start == 0 {
+                sh.trace(idx, TR_MOOF, g);
+            }
+            if let Some(h) = &fix.2 {
                 // The time line must go on across the discontinuity (REQ-DSN-023).
-                let tfdt = frag.buf.get(0, frag.moof_end).and_then(|m| mp4::moof_tfdt(&m).ok());
-                let t = tfdt.map_or("?".into(), |t| format!("{:.3}s", t as f64 / h.timescale.max(1) as f64));
-                eprintln!("[engine] hls {} segment {} after EXT-X-DISCONTINUITY: EXTINF start {:.3}s, tfdt {t}", STREAM[idx], i + 1, seg.start);
+                frag.shift = *seg_shift.get_or_insert_with(|| {
+                    let tfdt = frag.moof().and_then(|m| mp4::moof_tfdt(&m).ok());
+                    region_shift(h, i, tfdt, &mut shifts, idx)
+                });
             }
             send(tx, sh, idx, Msg::Frag(g, frag))
         };
@@ -2006,12 +2100,15 @@ fn download_job(
             Some(Some(end)) => Ok(Some(end)),
             Some(None) => {
                 sh.trace(idx, TR_FRAG, g);
+                if fix.2.is_some() {
+                    eprintln!("[engine] hls {} segment {seq}: moofs={}", STREAM[idx], rx.moofs);
+                }
                 Ok(None)
             }
         }
     };
     if let Some((l, lix, i)) = &lowres {
-        if !send(tx, sh, idx, Msg::Init(g, lix.0.clone(), V_LOW)) {
+        if !send(tx, sh, idx, Msg::Init(g, lix.0.clone(), V_LOW, next as u32 + 1)) {
             return Ok(JobEnd::Closed);
         }
         if let Some(end) = fetch(&l.url, lix, *i, next as u32 + 1)? {
@@ -2022,7 +2119,19 @@ fn download_job(
             return Ok(JobEnd::Superseded);
         }
     }
-    if !send(tx, sh, idx, Msg::Init(g, moov.clone(), track)) {
+    // The init segment of fragment `i`: an HLS segment's `EXT-X-MAP` (its index), else the
+    // file's moov.
+    let init_of = |i: usize| -> (Option<usize>, &Vec<u8>) {
+        match &ix.2 {
+            Some(h) => {
+                let m = h.map_of(i);
+                (Some(m), &h.maps[m].moov)
+            }
+            None => (None, moov),
+        }
+    };
+    let (mut sent, first) = init_of(next.min(n.saturating_sub(1)));
+    if !send(tx, sh, idx, Msg::Init(g, first.clone(), track, next as u32 + 1)) {
         return Ok(JobEnd::Closed);
     }
     // One Range request per fragment: the connection stays in the agent's pool between
@@ -2032,12 +2141,58 @@ fn download_job(
         if sh.current_gen(idx) != g || sh.stopped() {
             return Ok(JobEnd::Superseded);
         }
+        // HLS: a segment with another init segment than the last one sent (DEF-DSN-MULTIMAP).
+        let (m, mv) = init_of(next);
+        if m != sent {
+            if let (Some(k), Some(h)) = (m, &ix.2) {
+                eprintln!("[engine] hls {} segment {}: init segment {}/{}", STREAM[idx], next + 1, k + 1, h.maps.len());
+            }
+            if !send(tx, sh, idx, Msg::Init(g, mv.clone(), track, next as u32 + 1)) {
+                return Ok(JobEnd::Closed);
+            }
+            sent = m;
+        }
         if let Some(end) = fetch(url, &ix, next, next as u32 + 1)? {
             return Ok(end);
         }
         next += 1;
     }
     Ok(JobEnd::Done)
+}
+
+/// Time shift in µs of HLS segment `i` (`Frag::shift`, DEF-DSN-MULTIMAP). One per
+/// discontinuity region and generation, from the first segment of the region that arrives
+/// (`shifts`): 0 for the region of the first segment; else the `EXTINF` start minus the
+/// sample time of its tfdt (`shift_us`). Logs the segments after a discontinuity and the
+/// first one of a region.
+fn region_shift(h: &HlsSegs, i: usize, tfdt: Option<u64>, shifts: &mut HashMap<usize, i64>, idx: usize) -> i64 {
+    let (r, r0) = (h.region(i), h.region(0));
+    let Some(seg) = h.segs.get(i) else { return 0 };
+    let map = &h.maps[h.map_of(i)];
+    let known = shifts.get(&r).copied();
+    let shift = known.unwrap_or_else(|| {
+        // No tfdt or no timescale (moov not read): the sample times as they are.
+        let s = match tfdt {
+            Some(t) if r != r0 && map.timescale > 0 => shift_us(seg.start, t, map.timescale, map.origin),
+            _ => 0,
+        };
+        shifts.insert(r, s);
+        s
+    });
+    if seg.discontinuity || (known.is_none() && r != r0) {
+        let t = tfdt.map_or("?".into(), |t| format!("{:.3}s", t as f64 / map.timescale.max(1) as f64));
+        let at = if seg.discontinuity { "after EXT-X-DISCONTINUITY".to_string() } else { format!("first of region {r}") };
+        eprintln!("[engine] hls {} segment {} {at}: EXTINF start {:.3}s, tfdt {t}, shift {:.3}s", STREAM[idx], i + 1, seg.start, shift as f64 / 1e6);
+    }
+    shift
+}
+
+/// Shift in µs that puts a sample at media time `tfdt` (track `timescale`, edit list origin
+/// `origin` µs) at the `EXTINF` start `start` s. 0 when less than `SHIFT_MIN_US`.
+fn shift_us(start: f64, tfdt: u64, timescale: u32, origin: i64) -> i64 {
+    let sample = presentation_us(tfdt, 0, timescale, origin);
+    let d = ((start * 1e6).round() as i64).saturating_sub(sample);
+    if d.abs() < SHIFT_MIN_US { 0 } else { d }
 }
 
 /// Plan A: the fragment of the low-resolution file `lix` that stands in for fragment `next`
@@ -2118,10 +2273,10 @@ fn fetch_fragment<R: Read>(
                 }
                 Err(e) => return Err(anyhow!("{} in fragment {}", seek_index::read_error(&e), rx.seq)),
             };
-            if let Some(frag) = rx.feed(&chunk[..k])?
-                && !deliver(frag)
-            {
-                return Ok(Some(JobEnd::Closed));
+            for frag in rx.feed(&chunk[..k])? {
+                if !deliver(frag) {
+                    return Ok(Some(JobEnd::Closed));
+                }
             }
         }
         if rx.buf.is_none() {
@@ -2150,45 +2305,108 @@ struct FragRx {
     pos: usize,
     head: Vec<u8>,
     buf: Option<Arc<FragBuf>>,
+    /// HLS segment: look for more moofs after the first (DEF-DSN-MULTIMOOF). DASH: one
+    /// moof per sidx fragment, the rest is not read.
+    multi: bool,
+    /// Offset in `buf` of the next box to read when `multi`.
+    scan: usize,
+    /// moofs sent so far.
+    moofs: u32,
 }
 
 impl FragRx {
-    /// Take the next bytes. Returns the fragment once its moof is complete (once).
-    /// Boxes before the moof (styp, free) are skipped.
-    fn feed(&mut self, b: &[u8]) -> Result<Option<Frag>> {
+    fn new(seq: u32, total: usize, multi: bool) -> Self {
+        FragRx { seq, total, pos: 0, head: Vec::new(), buf: None, multi, scan: 0, moofs: 0 }
+    }
+
+    /// Take the next bytes. Returns a fragment for each moof that became complete: the
+    /// first moof (boxes before it, such as styp and free, are skipped), and with `multi`
+    /// each further moof of the segment, in order, sharing the buffer of the first.
+    fn feed(&mut self, b: &[u8]) -> Result<Vec<Frag>> {
         self.pos += b.len();
+        let mut out = Vec::new();
         if let Some(fb) = &self.buf {
             fb.append(b)?;
-            return Ok(None);
+        } else {
+            self.head.extend_from_slice(b);
+            let Some((o, size)) = self.first_moof()? else { return Ok(out) };
+            let fb = Arc::new(FragBuf::new(&self.head[o..], self.total - o)?);
+            self.buf = Some(fb.clone());
+            self.head = Vec::new();
+            self.moofs = 1;
+            self.scan = size;
+            out.push(Frag { seq: self.seq, buf: fb, moof_start: 0, moof_end: size, shift: 0 });
         }
-        self.head.extend_from_slice(b);
+        if self.multi {
+            self.more_moofs(&mut out)?;
+        }
+        Ok(out)
+    }
+
+    /// Offset in `head` and size of the first moof once it is complete.
+    fn first_moof(&self) -> Result<Option<(usize, usize)>> {
+        let h = &self.head;
         let mut o = 0usize;
-        while self.head.len() >= o + 16 || (self.head.len() >= o + 8 && self.head[o..o + 4] != [0, 0, 0, 1]) {
-            let mut size = u32::from_be_bytes(self.head[o..o + 4].try_into().unwrap()) as u64;
-            if size == 1 {
-                size = u64::from_be_bytes(self.head[o + 8..o + 16].try_into().unwrap());
-            }
-            if size < 8 {
-                bail!("fragment {}: bad box size {size} at byte {o}", self.seq);
-            }
-            let size = usize::try_from(size).map_err(|_| anyhow!("fragment {}: box too large", self.seq))?;
-            if &self.head[o + 4..o + 8] != b"moof" {
+        while h.len() >= o + 16 || (h.len() >= o + 8 && h[o..o + 4] != [0, 0, 0, 1]) {
+            let (size, typ) = box_head(&h[o..], self.seq, o)?;
+            if &typ != b"moof" {
                 match o.checked_add(size) {
-                    Some(e) if e <= self.head.len() => o = e,
+                    Some(e) if e <= h.len() => o = e,
                     _ => return Ok(None), // skipped box not complete yet
                 }
                 continue;
             }
-            if self.head.len() < o + size {
-                return Ok(None);
-            }
-            let fb = Arc::new(FragBuf::new(&self.head[o..], self.total - o)?);
-            self.buf = Some(fb.clone());
-            self.head = Vec::new();
-            return Ok(Some(Frag { seq: self.seq, buf: fb, moof_end: size }));
+            return Ok((h.len() >= o + size).then_some((o, size)));
         }
         Ok(None)
     }
+
+    /// The moofs after `scan` that have arrived (the boxes between them, mdat, are skipped
+    /// by their size). A box size of 0 (to the end) or past the end of the segment ends the
+    /// search: no moof can follow.
+    fn more_moofs(&mut self, out: &mut Vec<Frag>) -> Result<()> {
+        let Some(fb) = self.buf.clone() else { return Ok(()) };
+        let len = fb.len();
+        while self.scan + 8 <= len {
+            let Some(h) = fb.get(self.scan, (len - self.scan).min(16)) else { return Ok(()) };
+            if h.len() < 16 && h[..4] == [0, 0, 0, 1] {
+                self.scan = len; // 64-bit size without room for it
+                break;
+            }
+            if h[..4] == [0, 0, 0, 0] {
+                self.scan = len;
+                break;
+            }
+            let (size, typ) = box_head(&h, self.seq, self.scan)?;
+            let Some(end) = self.scan.checked_add(size).filter(|&e| e <= len) else {
+                self.scan = len;
+                break;
+            };
+            if &typ == b"moof" {
+                if !fb.arrived(end) {
+                    return Ok(());
+                }
+                self.moofs += 1;
+                out.push(Frag { seq: self.seq, buf: fb.clone(), moof_start: self.scan, moof_end: end, shift: 0 });
+            }
+            self.scan = end;
+        }
+        Ok(())
+    }
+}
+
+/// Size and type of the box at the start of `h` (at least 8 bytes; 16 for a 64-bit size).
+/// `o`: its offset in fragment `seq`, for the error.
+fn box_head(h: &[u8], seq: u32, o: usize) -> Result<(usize, [u8; 4])> {
+    let mut size = u32::from_be_bytes(h[..4].try_into().unwrap()) as u64;
+    if size == 1 {
+        size = u64::from_be_bytes(h[8..16].try_into().unwrap());
+    }
+    if size < 8 {
+        bail!("fragment {seq}: bad box size {size} at byte {o}");
+    }
+    let size = usize::try_from(size).map_err(|_| anyhow!("fragment {seq}: box too large"))?;
+    Ok((size, h[4..8].try_into().unwrap()))
 }
 
 fn audio_decode(rx: Receiver<AuMsg>, pcm: &Pcm, sh: &Shared) -> Result<()> {
@@ -2294,6 +2512,7 @@ fn cdm_main(
         track: V_MAIN,
         fed_since_init: false,
         switch_to: None,
+        moov: Vec::new(),
         log_back: false,
     };
     let mut a = match (arx, autx) {
@@ -2308,6 +2527,7 @@ fn cdm_main(
             origin: 0,
             logged: None,
             crypto: None,
+            moov: Vec::new(),
             cur: None,
             pending: None,
             done: false,
@@ -2445,9 +2665,12 @@ struct VideoTrack {
     track: usize,
     /// A sample went to the decoder since it was configured or reset.
     fed_since_init: bool,
-    /// Plan A switch in the middle of a generation: (moov, track) to configure once the
-    /// decoder has given out the frames of the other file (flush).
-    switch_to: Option<(Vec<u8>, usize)>,
+    /// Plan A switch, or another HLS init segment, in the middle of a generation: (moov,
+    /// track, fragment number) to configure once the decoder has given out the frames of
+    /// the old one (flush).
+    switch_to: Option<(Vec<u8>, usize, u32)>,
+    /// moov the decoder is configured for.
+    moov: Vec<u8>,
     /// Log the first frame after the switch back to the main file.
     log_back: bool,
 }
@@ -2475,8 +2698,9 @@ impl VideoTrack {
         self.fed_since_init = false;
     }
 
-    /// Configure the decoder for the file of `moov` (`track`: `V_MAIN` or `V_LOW`).
-    fn configure(&mut self, c: &mut cdm::Cdm, moov: &[u8], track: usize) -> Result<()> {
+    /// Configure the decoder for the file of `moov` (`track`: `V_MAIN` or `V_LOW`) from
+    /// fragment `seq` on.
+    fn configure(&mut self, c: &mut cdm::Cdm, moov: &[u8], track: usize, seq: u32) -> Result<()> {
         let vi = mp4::video_info(moov)?;
         let cbcs = vi.crypto.as_ref().is_some_and(|c| &c.scheme == b"cbcs");
         let first = self.info.is_none();
@@ -2487,10 +2711,12 @@ impl VideoTrack {
         c.init_video_h264(vi.width, vi.height, &[], cbcs)?;
         if first {
             eprintln!("video {}x{} timescale {}", vi.width, vi.height, vi.timescale);
-            // Decision 54: every video sample, clear lead included, goes through the CDM.
-            let scheme = vi.crypto.as_ref().map_or("clear", |c| if &c.scheme == b"cbcs" { "cbcs" } else { "cenc" });
-            eprintln!("[video] path=cdm scheme={scheme}");
-        } else {
+        }
+        // Decision 54: every video sample, clear parts included, goes through the CDM. One
+        // line per init segment (DEF-DSN-MULTIMAP).
+        let scheme = vi.crypto.as_ref().map_or("clear", |c| if &c.scheme == b"cbcs" { "cbcs" } else { "cenc" });
+        eprintln!("[video] path=cdm scheme={scheme} segment={seq} {}x{}", vi.width, vi.height);
+        if !first {
             let which = if track == V_LOW { "low-resolution" } else { "main" };
             eprintln!("[engine] video decoder {}x{} ({which} file, generation {}) in {:.1} ms", vi.width, vi.height, self.g, t0.elapsed().as_secs_f64() * 1000.0);
         }
@@ -2502,6 +2728,7 @@ impl VideoTrack {
         let origin = if first { edit_origin("video", moov)? } else { mp4::edit_list(moov)?.map_or(0, |e| e.origin_us) };
         self.info = Some((vi, ps, trex, origin));
         self.track = track;
+        self.moov = moov.to_vec();
         self.fed_since_init = false;
         Ok(())
     }
@@ -2533,8 +2760,8 @@ impl VideoTrack {
             match c.decode(None, 0)? {
                 Some(f) => self.emit(f, sh),
                 None => {
-                    let (moov, t) = self.switch_to.take().unwrap();
-                    self.configure(c, &moov, t)?;
+                    let (moov, t, seq) = self.switch_to.take().unwrap();
+                    self.configure(c, &moov, t, seq)?;
                     self.log_back = t == V_MAIN;
                 }
             }
@@ -2562,17 +2789,29 @@ impl VideoTrack {
             return Ok(true);
         }
         match sh.frag_recv(VIDEO, &self.rx) {
-            Ok(Msg::Init(g, moov, t)) if g == self.g => {
-                if self.info.is_none() || (t != self.track && !self.fed_since_init) {
-                    self.configure(c, &moov, t)?;
-                } else if t != self.track {
-                    self.switch_to = Some((moov, t));
+            Ok(Msg::Init(g, moov, t, seq)) if g == self.g => {
+                let action = init_action(self.info.is_some(), self.fed_since_init, (self.track, &self.moov), (t, &moov));
+                // Another init segment of the same file (HLS part): its key must be in the
+                // license; no new license is asked (DEF-DSN-MULTIMAP, decision 54).
+                if action != InitAction::Keep
+                    && self.info.is_some()
+                    && t == self.track
+                    && let Err(m) = key_licensed(&c.keys(), mp4::video_info(&moov)?.crypto.as_ref(), seq)
+                {
+                    sh.fail(m);
+                    self.done = true;
+                    return Ok(false);
+                }
+                match action {
+                    InitAction::Configure => self.configure(c, &moov, t, seq)?,
+                    InitAction::Drain => self.switch_to = Some((moov, t, seq)),
+                    InitAction::Keep => {}
                 }
             }
             Ok(Msg::Frag(g, frag)) if g == self.g => {
                 sh.trace(VIDEO, TR_CDM, g);
                 let (vi, _, trex, _) = self.info.as_ref().ok_or_else(|| anyhow!("video moof before moov"))?;
-                let samples = frag.buf.samples(frag.moof_end, vi.crypto.as_ref(), *trex)?;
+                let samples = frag.samples(vi.crypto.as_ref(), *trex)?;
                 self.cur = Some(Cur { frag, samples, next: 0 });
             }
             Ok(Msg::End(g)) if g == self.g => self.flushing = true,
@@ -2602,10 +2841,10 @@ impl VideoTrack {
             self.dec_at = Some(Instant::now());
         }
         let seq = cur.frag.seq;
-        let r = if first && self.inject.contains(&seq) {
+        let r = if first && cur.frag.moof_start == 0 && self.inject.contains(&seq) {
             Err(anyhow!("injected decode error (NFVIEW_INJECT_DECODE_ERR)"))
         } else {
-            decode_sample(c, vi, ps, *origin, data, s)
+            decode_sample(c, vi, ps, *origin - cur.frag.shift, data, s)
         };
         match r {
             Ok(Some(f)) => self.emit(f, sh),
@@ -2651,6 +2890,44 @@ impl VideoTrack {
     }
 }
 
+/// What the video decoder does with a `Msg::Init`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InitAction {
+    /// Same file and moov: nothing.
+    Keep,
+    /// Configure now (first moov, or no sample given to the decoder since the last one).
+    Configure,
+    /// Give out the frames of the old moov first (`VideoTrack::switch_to`), then configure.
+    Drain,
+}
+
+/// `InitAction` for a new (track, moov) when the decoder is configured (`configured`) for
+/// `cur` and has had samples since (`fed`). Another moov of the same track is a change too:
+/// an HLS part with its own init segment (DEF-DSN-MULTIMAP).
+fn init_action(configured: bool, fed: bool, cur: (usize, &[u8]), new: (usize, &[u8])) -> InitAction {
+    if !configured {
+        InitAction::Configure
+    } else if cur == new {
+        InitAction::Keep
+    } else if fed {
+        InitAction::Drain
+    } else {
+        InitAction::Configure
+    }
+}
+
+/// Error message when the key of an init segment from fragment `seq` (`crypto`, None: clear)
+/// is not a usable key of the license (`cdm::Cdm::keys`).
+fn key_licensed(keys: &[(Vec<u8>, u32)], crypto: Option<&mp4::TrackCrypto>, seq: u32) -> Result<(), String> {
+    match crypto {
+        Some(cr) if !keys.iter().any(|(id, st)| id[..] == cr.kid[..] && *st == cdm::KEY_USABLE) => {
+            eprintln!("[engine] init segment from fragment {seq}: key not in the license");
+            Err("這部片有一部分的金鑰不在授權中，已停止播放。".into())
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Decrypt and decode one video sample inside the CDM (DecryptAndDecodeFrame only).
 /// `data`: the sample's bytes. `origin`: edit list origin in µs.
 fn decode_sample(c: &mut cdm::Cdm, vi: &mp4::VideoInfo, ps: &[u8], origin: i64, mut data: Vec<u8>, s: &mut mp4::FragSample) -> Result<Option<cdm::VideoFrame>> {
@@ -2666,14 +2943,20 @@ fn decode_sample(c: &mut cdm::Cdm, vi: &mp4::VideoInfo, ps: &[u8], origin: i64, 
             s.subs = vec![ps.len() as u32, s.size as u32];
         }
     }
+    c.decode(Some(&cdm_sample(vi, &data, s)), pts_us)
+}
+
+/// The CDM sample of video sample `s` (bytes `data`) of the track `vi`. A clear moov (an
+/// HLS part without key, the clear lead) gives no key id and no IV: the CDM decodes it all
+/// the same (decision 54).
+fn cdm_sample<'a>(vi: &'a mp4::VideoInfo, data: &'a [u8], s: &'a mp4::FragSample) -> cdm::Sample<'a> {
     let (kid, scheme): (&[u8], _) = match &vi.crypto {
         Some(cr) if &cr.scheme == b"cbcs" => (&cr.kid, cdm::Scheme::Cbcs { crypt: cr.crypt, skip: cr.skip }),
         Some(cr) => (&cr.kid, cdm::Scheme::Cenc),
         None => (&[], cdm::Scheme::Cenc),
     };
     let iv: &[u8] = if s.encrypted { &s.iv } else { &[] };
-    let smp = cdm::Sample { data: &data, key_id: kid, iv, subsamples: &s.subs, scheme };
-    c.decode(Some(&smp), pts_us)
+    cdm::Sample { data, key_id: kid, iv, subsamples: &s.subs, scheme }
 }
 
 struct AudioTrack {
@@ -2690,6 +2973,8 @@ struct AudioTrack {
     /// Track whose edit list line was printed last.
     logged: Option<usize>,
     crypto: Option<mp4::TrackCrypto>,
+    /// moov of the last `Msg::Init` (DEF-DSN-MULTIMAP: an HLS part with another one).
+    moov: Vec<u8>,
     cur: Option<Cur>,
     pending: Option<AuMsg>,
     /// The end of this generation was sent; idle until the next one.
@@ -2732,7 +3017,7 @@ impl AudioTrack {
             let s = &cur.samples[cur.next];
             let Some(data) = cur.frag.buf.get(s.off, s.size) else { return Ok(false) };
             cur.next += 1;
-            let pts = presentation_us(s.dts, s.cto, self.timescale, self.origin);
+            let pts = presentation_us(s.dts, s.cto, self.timescale, self.origin - cur.frag.shift);
             if self.target == UNSET && sh.audio_origin_us.load(Ordering::SeqCst) == UNSET {
                 // The priming before 0 is cut (`cut_frames`): the first sample heard is at 0.
                 sh.audio_origin_us.store(pts.max(0), Ordering::SeqCst);
@@ -2753,8 +3038,20 @@ impl AudioTrack {
             return Ok(true);
         }
         match sh.frag_recv(AUDIO, &self.rx) {
-            Ok(Msg::Init(g, moov, track)) if g == self.g => {
+            Ok(Msg::Init(g, moov, track, seq)) if g == self.g => {
                 let ai = mp4::audio_info(&moov)?;
+                // Another init segment of the same track (HLS part): its key must be in the
+                // license (DEF-DSN-MULTIMAP). The decode thread only flushes for the same
+                // AudioSpecificConfig; the clock and the PCM queue go on.
+                if self.logged == Some(track)
+                    && moov != self.moov
+                    && let Err(m) = key_licensed(&c.keys(), ai.crypto.as_ref(), seq)
+                {
+                    sh.fail(m);
+                    self.done = true;
+                    return Ok(false);
+                }
+                self.moov = moov.clone();
                 self.timescale = ai.timescale;
                 self.crypto = ai.crypto;
                 self.trex_dur = mp4::trex_default_duration(&moov).unwrap_or(0);
@@ -2771,7 +3068,7 @@ impl AudioTrack {
                 if self.timescale == 0 {
                     bail!("audio moof before moov");
                 }
-                let samples = frag.buf.samples(frag.moof_end, self.crypto.as_ref(), self.trex_dur)?;
+                let samples = frag.samples(self.crypto.as_ref(), self.trex_dur)?;
                 self.cur = Some(Cur { frag, samples, next: 0 });
             }
             Ok(Msg::End(g)) if g == self.g => {
@@ -3096,10 +3393,10 @@ mod tests {
         let mut body = bx(b"styp", b"msdh");
         let frag = moof_mdat(20, 100);
         body.extend(&frag);
-        let mut rx = FragRx { seq: 7, total: body.len(), pos: 0, head: Vec::new(), buf: None };
+        let mut rx = FragRx::new(7, body.len(), false);
         let mut got = None;
         for c in body.chunks(5) {
-            if let Some(f) = rx.feed(c).unwrap() {
+            for f in rx.feed(c).unwrap() {
                 assert!(got.is_none(), "the fragment is sent once");
                 // Sent as soon as the moof is complete, before the mdat.
                 assert!(rx.pos < body.len());
@@ -3119,7 +3416,7 @@ mod tests {
         // More bytes than the sidx size is an error.
         assert!(fb.append(&vec![0; frag.len()]).is_err());
         // A bad box size is an error.
-        let mut rx = FragRx { seq: 1, total: 100, pos: 0, head: Vec::new(), buf: None };
+        let mut rx = FragRx::new(1, 100, false);
         assert!(rx.feed(&[0, 0, 0, 4, b'f', b'r', b'e', b'e']).is_err());
     }
 
@@ -3168,7 +3465,7 @@ mod tests {
         let sh = Shared::new(10_000_000);
         let mut body = bx(b"styp", b"msdh");
         body.extend(moof_mdat(20, 2000));
-        let mut rx = FragRx { seq: 1, total: body.len(), pos: 0, head: Vec::new(), buf: None };
+        let mut rx = FragRx::new(1, body.len(), false);
         let mut r = Retries::new(&SHORT_WAITS);
         let mut opens = 0;
         let mut sent = 0;
@@ -3202,7 +3499,7 @@ mod tests {
     fn dropped_connection_reconnects_at_once_then_waits_1s() {
         let sh = Shared::new(10_000_000);
         let body = moof_mdat(20, 1000);
-        let mut rx = FragRx { seq: 3, total: body.len(), pos: 0, head: Vec::new(), buf: None };
+        let mut rx = FragRx::new(3, body.len(), false);
         let mut r = Retries::new(&RETRY_WAITS);
         let mut at = Vec::new();
         let res = fetch_fragment(
@@ -3236,7 +3533,7 @@ mod tests {
     fn connect_failure_waits_from_the_first_retry() {
         let sh = Shared::new(10_000_000);
         let body = moof_mdat(20, 100);
-        let mut rx = FragRx { seq: 1, total: body.len(), pos: 0, head: Vec::new(), buf: None };
+        let mut rx = FragRx::new(1, body.len(), false);
         let mut r = Retries::new(&SHORT_WAITS);
         let mut at = Vec::new();
         let res = fetch_fragment(
@@ -3257,7 +3554,7 @@ mod tests {
         assert!(matches!(res, Ok(Some(None))));
         assert!(at[1] - at[0] >= SHORT_WAITS[0], "{:?}", at[1] - at[0]);
         // A failure to connect never gets the quick reconnect: all retries are counted.
-        let mut rx = FragRx { seq: 1, total: body.len(), pos: 0, head: Vec::new(), buf: None };
+        let mut rx = FragRx::new(1, body.len(), false);
         let mut opens = 0;
         let res = fetch_fragment(
             &sh,
@@ -3694,11 +3991,644 @@ mod tests {
         assert!(is_hls("https://h.invalid/a/V.M3U8?token=x"));
         assert!(!is_hls("https://h.invalid/a/v.mp4"));
         assert!(!is_hls("https://h.invalid/a/v.mp4?x=.m3u8"));
+        // PR #211 review 2: `~` or `=` in the file name or the path, case, query, fragment.
+        assert!(is_hls("https://h.invalid/video~main.m3u8"));
+        assert!(is_hls("https://h.invalid/a=1~hmac=x/v=2.M3u8?t=1#frag"));
+        assert!(is_hls("https://h.invalid/a/video~main.m3u8#x.mp4"));
+        assert!(!is_hls("https://h.invalid/a~b/v=1.mp4?u=x.m3u8"));
+        assert!(!is_hls("https://h.invalid/a/v.mp4#x.m3u8"));
+        assert!(!is_hls("https://h.invalid/a/v.m3u8.mp4"));
     }
 
     #[test]
     fn duration_missing() {
         assert_eq!(movie_duration_us(&bx(b"moov", &mvhd_v0(1000, 0))), None);
         assert_eq!(movie_duration_us(&bx(b"moov", &[])), None);
+    }
+
+    // DEF-DSN-MULTIMAP: HLS playlists with more than one EXT-X-MAP (triage cases 4-11).
+
+    /// A local HTTP server for the tests: `files` by path, 404 for the rest. Base URL.
+    fn serve(files: Vec<(&'static str, Vec<u8>)>) -> String {
+        use std::io::{BufRead, BufReader, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                let Ok(mut c) = c else { continue };
+                let mut r = BufReader::new(c.try_clone().unwrap());
+                let mut line = String::new();
+                if r.read_line(&mut line).is_err() {
+                    continue;
+                }
+                loop {
+                    let mut h = String::new();
+                    if r.read_line(&mut h).map_or(true, |n| n == 0) || h == "\r\n" {
+                        break;
+                    }
+                }
+                let path = line.split(" ").nth(1).unwrap_or("/").split("?").next().unwrap_or("").trim_start_matches("/").to_string();
+                let _ = match files.iter().find(|(p, _)| *p == path) {
+                    Some((_, b)) => c.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", b.len()).as_bytes()).and_then(|_| c.write_all(b)),
+                    None => c.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+                };
+            }
+        });
+        base
+    }
+
+    /// A moov told apart by `tag` (mvhd timescale 1000, no trak).
+    fn tagged_moov(tag: u8) -> Vec<u8> {
+        let mut m = mvhd_v0(1000, 0);
+        m.extend(bx(b"free", &[tag; 4]));
+        bx(b"moov", &m)
+    }
+
+    /// moof with a tfdt (version 0) of `tfdt`, then an mdat.
+    fn moof_tfdt(tfdt: u32) -> Vec<u8> {
+        let mut t = vec![0u8; 4];
+        t.extend(tfdt.to_be_bytes());
+        let mut v = bx(b"moof", &bx(b"traf", &bx(b"tfdt", &t)));
+        v.extend(bx(b"mdat", &[9; 16]));
+        v
+    }
+
+    /// Playlist: segment 1 with init A, then a discontinuity and segments 2-3 with init B
+    /// (4 s each). Segment 2 starts its media time at 0 (another encoding); timescale 1000.
+    fn multimap_server(extra: &str) -> (String, Vec<u8>, Vec<u8>) {
+        let (a, b) = (tagged_moov(1), tagged_moov(2));
+        let pl = format!(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MAP:URI=\"a.mp4\"\n#EXTINF:4.0,\ns1.m4s\n#EXT-X-DISCONTINUITY\n#EXT-X-MAP:URI=\"b.mp4\"\n#EXTINF:4.0,\ns2.m4s\n#EXTINF:4.0,\ns3.m4s\n{extra}#EXT-X-ENDLIST\n"
+        );
+        let files = vec![
+            ("v.m3u8", pl.into_bytes()),
+            ("a.mp4", [bx(b"ftyp", b"iso6"), a.clone()].concat()),
+            ("b.mp4", [bx(b"ftyp", b"iso6"), b.clone()].concat()),
+            ("s1.m4s", moof_tfdt(0)),
+            ("s2.m4s", moof_tfdt(0)),
+            ("s3.m4s", moof_tfdt(4000)),
+        ];
+        (format!("{}v.m3u8", serve(files)), a, b)
+    }
+
+    /// Case 4: two init segments are read; `Indexed.0` is the moov of the first segment.
+    #[test]
+    fn hls_reads_every_init_segment() {
+        let (url, a, b) = multimap_server("");
+        let ix = load_hls_with(&ureq::agent(), &url).unwrap();
+        let h = ix.2.as_ref().unwrap();
+        assert_eq!(h.maps.iter().map(|m| m.moov.clone()).collect::<Vec<_>>(), [a.clone(), b]);
+        assert_eq!(ix.0, a);
+        assert_eq!(h.maps[1].timescale, 0); // no trak in the test moov
+        // Length from the playlist, not from the first part's mvhd.
+        assert_eq!(ix.1.duration_secs(), 12.0);
+    }
+
+    /// Case 5: a segment without EXT-X-MAP (TS) stops with its number; no request for it.
+    #[test]
+    fn hls_segment_without_map_is_an_error() {
+        let pl = "#EXTM3U\n#EXT-X-MAP:URI=\"a.mp4\"\n#EXTINF:4.0,\ns1.m4s\n".to_string();
+        let ts = "#EXTM3U\n#EXTINF:4.0,\ns0.ts\n#EXT-X-MAP:URI=\"a.mp4\"\n#EXTINF:4.0,\ns1.m4s\n".to_string();
+        let base = serve(vec![("ok.m3u8", pl.into_bytes()), ("ts.m3u8", ts.into_bytes()), ("none.m3u8", b"#EXTM3U\n#EXTINF:4.0,\ns0.ts\n".to_vec())]);
+        let e = format!("{:#}", load_hls_with(&ureq::agent(), &format!("{base}ts.m3u8")).err().unwrap());
+        assert!(e.contains("分段 1") && e.contains("TS 分段不支援") && e.starts_with("這部片"), "{e}");
+        let e = format!("{:#}", load_hls_with(&ureq::agent(), &format!("{base}none.m3u8")).err().unwrap());
+        assert!(e.contains("沒有 EXT-X-MAP") && e.starts_with("這部片"), "{e}");
+        // The ok playlist fails only on the missing init segment (404), not on its structure.
+        let e = format!("{:#}", load_hls_with(&ureq::agent(), &format!("{base}ok.m3u8")).err().unwrap());
+        assert!(e.contains("HTTP 404"), "{e}");
+    }
+
+    /// Mixed cenc and cbcs parts stop the play (decision 54, triage 5).
+    #[test]
+    fn hls_mixed_schemes_is_an_error() {
+        let k = |m: &str| format!("#EXT-X-KEY:METHOD={m},URI=\"data:text/plain;base64,AA==\",KEYFORMAT=\"urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed\"\n");
+        let pl = format!("#EXTM3U\n{}#EXT-X-MAP:URI=\"a.mp4\"\n#EXTINF:4.0,\ns1.m4s\n#EXT-X-DISCONTINUITY\n{}#EXT-X-MAP:URI=\"b.mp4\"\n#EXTINF:4.0,\ns2.m4s\n", k("SAMPLE-AES-CTR"), k("SAMPLE-AES"));
+        let base = serve(vec![("m.m3u8", pl.into_bytes())]);
+        let e = format!("{:#}", load_hls_with(&ureq::agent(), &format!("{base}m.m3u8")).err().unwrap());
+        assert!(e.contains("both cenc and cbcs") && e.starts_with("這部片"), "{e}");
+    }
+
+    /// REQ-MSV-061 (DEF-DSN-MULTIMAP): a signature in the path of the playlist and segment
+    /// URLs is not in the errors. Its log lines (stderr, `--nocapture`) are checked with
+    /// `rg 'hmac=|psid=|aid=|did='` in the PR.
+    #[test]
+    fn signed_path_not_in_errors() {
+        let d = "p/a=1~hmac=SECRET~psid=2~aid=3~did=4";
+        let pl = "#EXTM3U\n#EXT-X-MAP:URI=\"i.mp4\"\n#EXTINF:4.0,\ns1.m4s\n#EXT-X-DISCONTINUITY\n#EXT-X-MAP:URI=\"j.mp4\"\n#EXTINF:4.0,\ns2.m4s\n";
+        let files: Vec<(&'static str, Vec<u8>)> = vec![
+            (Box::leak(format!("{d}/v.m3u8").into_boxed_str()), pl.as_bytes().to_vec()),
+            (Box::leak(format!("{d}/i.mp4").into_boxed_str()), tagged_moov(1)),
+            (Box::leak(format!("{d}/ts.m3u8").into_boxed_str()), b"#EXTM3U\n#EXTINF:4,\ns.ts\n".to_vec()),
+        ];
+        let base = serve(files);
+        for f in ["v.m3u8", "ts.m3u8", "missing.m3u8"] {
+            let e = format!("{:#}", load_hls_with(&ureq::agent(), &format!("{base}{d}/{f}?t=Q")).err().unwrap());
+            assert!(!e.contains("hmac=") && !e.contains("psid=") && !e.contains("SECRET") && !e.contains("t=Q"), "{e}");
+            eprintln!("[test] error: {e}");
+        }
+    }
+
+    /// The messages of one `download_job` run on the playlist of `multimap_server`:
+    /// "Init(<tag>)@<seq>" or "Frag(<seq>, shift <µs>)".
+    fn job_messages(url: &str, target: i64) -> Vec<String> {
+        job_run(url, target, AUDIO)
+            .into_iter()
+            .map(|m| match m {
+                Msg::Init(_, moov, _, seq) => format!("Init({})@{seq}", moov[moov.len() - 1]),
+                Msg::Frag(_, f) => format!("Frag({}, shift {})", f.seq, f.shift),
+                Msg::End(_) => "End".into(),
+            })
+            .collect()
+    }
+
+    /// The messages of one `download_job` run of stream `idx` (timescale 1000).
+    fn job_run(url: &str, target: i64, idx: usize) -> Vec<Msg> {
+        let agent = ureq::agent();
+        let ix = load_hls_with(&agent, url).unwrap();
+        // The test moovs have no trak: timescale 1000 as for the tfdt of `multimap_server`.
+        let (moov, index, mut h) = Arc::try_unwrap(ix).ok().unwrap();
+        h.as_mut().unwrap().maps.iter_mut().for_each(|m| m.timescale = 1000);
+        let ix = Arc::new((moov, index, h));
+        let sh = Shared::new(0);
+        let g = sh.current_gen(idx);
+        let (tx, rx) = mpsc::sync_channel(64);
+        let mut cache = HashMap::from([(url.to_string(), ix)]);
+        let t = Track { url: url.to_string(), sidx: None };
+        let end = download_job(&agent, &t, 0, None, &mut cache, &tx, &sh, idx, g, target).unwrap();
+        assert!(matches!(end, JobEnd::Done));
+        drop(tx);
+        rx.iter().collect()
+    }
+
+    /// Cases 6 and 9: from segment 1, a new Init before the first segment of part B. Part B
+    /// starts its media time at 0 at EXTINF 4 s: its samples move 4 s later (both segments).
+    #[test]
+    fn fetcher_sends_init_at_each_part() {
+        let (url, _, _) = multimap_server("");
+        assert_eq!(job_messages(&url, UNSET), ["Init(1)@1", "Frag(1, shift 0)", "Init(2)@2", "Frag(2, shift 4000000)", "Frag(3, shift 4000000)"]);
+    }
+
+    /// Case 7: a seek into part B starts with B's Init (and its shift).
+    #[test]
+    fn fetcher_seek_into_second_part() {
+        let (url, _, _) = multimap_server("");
+        assert_eq!(job_messages(&url, 9_000_000), ["Init(2)@3", "Frag(3, shift 4000000)"]);
+    }
+
+    /// The same init segment again (A, B, A) gives a new Init for each change.
+    #[test]
+    fn fetcher_init_back_to_the_first_part() {
+        let (url, _, _) = multimap_server("#EXT-X-DISCONTINUITY\n#EXT-X-MAP:URI=\"a.mp4\"\n#EXTINF:4.0,\ns1.m4s\n");
+        let m = job_messages(&url, UNSET);
+        assert_eq!(m[5..], ["Init(1)@4", "Frag(4, shift 12000000)"]);
+    }
+
+    /// Cases 9 and 10: the shift of a region, from the tfdt of its first segment.
+    #[test]
+    fn region_shift_cases() {
+        let p = hls::parse_media("#EXTM3U\n#EXT-X-MAP:URI=\"a\"\n#EXTINF:8.0,\n1\n#EXT-X-DISCONTINUITY\n#EXT-X-MAP:URI=\"b\"\n#EXTINF:4.0,\n2\n#EXTINF:4.0,\n3\n", "http://h/v.m3u8").unwrap();
+        let m = |timescale, origin| HlsMap { moov: Vec::new(), timescale, origin };
+        let h = HlsSegs { segs: p.segments, maps: vec![m(1000, 0), m(90000, 0)] };
+        assert_eq!((h.region(0), h.region(1), h.region(2)), (0, 1, 1));
+        // Case 9: tfdt 0 at EXTINF 8 s; the next segment of the region keeps the shift.
+        let mut sh = HashMap::new();
+        assert_eq!(region_shift(&h, 0, Some(123), &mut sh, VIDEO), 0);
+        assert_eq!(region_shift(&h, 1, Some(0), &mut sh, VIDEO), 8_000_000);
+        assert_eq!(region_shift(&h, 2, Some(360_000), &mut sh, VIDEO), 8_000_000);
+        // Sample times from 8 s on, going up.
+        let pts: Vec<i64> = [0u64, 3000, 6000, 360_000].iter().map(|&d| presentation_us(d, 0, 90000, -8_000_000)).collect();
+        assert_eq!(pts, [8_000_000, 8_033_333, 8_066_666, 12_000_000]);
+        // Case 10: 0.1 s off (EXTINF rounding): no shift. 0.5 s or more: shifted.
+        assert_eq!(shift_us(8.0, 7900, 1000, 0), 0);
+        assert_eq!(shift_us(8.0, 8100, 1000, 0), 0);
+        assert_eq!(shift_us(8.0, 7500, 1000, 0), 500_000);
+        // The edit list origin of the part counts: media 8.2 s with origin 0.2 s is 8 s.
+        assert_eq!(shift_us(8.0, 8200 + 600, 1000, 800_000), 0);
+        // Seek into region 1 (no earlier segment of it in this generation).
+        let mut sh = HashMap::new();
+        assert_eq!(region_shift(&h, 2, Some(360_000), &mut sh, VIDEO), 8_000_000);
+        // No tfdt, or no timescale: no shift.
+        let mut sh = HashMap::new();
+        assert_eq!(region_shift(&h, 1, None, &mut sh, VIDEO), 0);
+        let h0 = HlsSegs { segs: h.segs.clone(), maps: vec![m(0, 0), m(0, 0)] };
+        assert_eq!(region_shift(&h0, 1, Some(0), &mut HashMap::new(), VIDEO), 0);
+    }
+
+    /// Case 8: another moov of the same track drains the decoder first, then configures; the
+    /// same moov keeps the decoder. Plan A behaves as before.
+    #[test]
+    fn init_action_on_moov_change() {
+        let (a, b) = (tagged_moov(1), tagged_moov(2));
+        assert_eq!(init_action(false, false, (V_MAIN, &[]), (V_MAIN, &a)), InitAction::Configure);
+        assert_eq!(init_action(true, true, (V_MAIN, &a), (V_MAIN, &a)), InitAction::Keep);
+        assert_eq!(init_action(true, false, (V_MAIN, &a), (V_MAIN, &a)), InitAction::Keep);
+        assert_eq!(init_action(true, true, (V_MAIN, &a), (V_MAIN, &b)), InitAction::Drain);
+        // Seek into another part: nothing fed in the new generation yet.
+        assert_eq!(init_action(true, false, (V_MAIN, &a), (V_MAIN, &b)), InitAction::Configure);
+        assert_eq!(init_action(true, true, (V_LOW, &b), (V_MAIN, &a)), InitAction::Drain);
+        assert_eq!(init_action(true, false, (V_MAIN, &a), (V_LOW, &b)), InitAction::Configure);
+    }
+
+    /// Case 11: a clear part, then an encrypted part: both give a CDM sample (the decode
+    /// path is `DecryptAndDecodeFrame` for both); the clear one has no key id and no IV.
+    /// A key not in the license stops the play; a clear part needs none.
+    #[test]
+    fn clear_and_encrypted_parts_both_to_the_cdm() {
+        let s = mp4::FragSample { off: 0, size: 4, iv: [5; 16], subs: vec![1, 3], dts: 0, dur: 0, cto: 0, encrypted: false };
+        let clear = vinfo(480, None);
+        let c = cdm_sample(&clear, &[1, 2, 3, 4], &s);
+        assert!(c.key_id.is_empty() && c.iv.is_empty());
+        let enc = vinfo(576, Some(b"cenc"));
+        let s = mp4::FragSample { encrypted: true, ..s };
+        let e = cdm_sample(&enc, &[1, 2, 3, 4], &s);
+        assert_eq!((e.key_id, e.iv), (&[7u8; 16][..], &[5u8; 16][..]));
+        let keys = [(vec![7u8; 16], cdm::KEY_USABLE)];
+        assert_eq!(key_licensed(&keys, clear.crypto.as_ref(), 3), Ok(()));
+        assert_eq!(key_licensed(&keys, enc.crypto.as_ref(), 3), Ok(()));
+        assert!(key_licensed(&[(vec![1u8; 16], cdm::KEY_USABLE)], enc.crypto.as_ref(), 3).unwrap_err().contains("金鑰不在授權中"));
+        assert!(key_licensed(&[(vec![7u8; 16], 3)], enc.crypto.as_ref(), 3).is_err());
+    }
+
+    // DEF-DSN-MULTIMOOF: HLS segments with more than one moof + mdat (triage
+    // DEF-DSN-STUTTER 11.5).
+
+    /// moof with one traf (tfhd default-base-is-moof, tfdt `tfdt`, trun with data offset
+    /// and sample sizes `sizes`), then its mdat: sample `j` is `sizes[j]` bytes of `tag + j`.
+    fn moof_group(tfdt: u32, tag: u8, sizes: &[u32]) -> Vec<u8> {
+        let moof = |off: u32| {
+            let tfhd = bx(b"tfhd", &[[0, 2, 0, 0], 1u32.to_be_bytes()].concat());
+            let tfdt = bx(b"tfdt", &[[0u8; 4], tfdt.to_be_bytes()].concat());
+            let mut trun = vec![0, 0, 2, 1];
+            trun.extend((sizes.len() as u32).to_be_bytes());
+            trun.extend(off.to_be_bytes());
+            sizes.iter().for_each(|z| trun.extend(z.to_be_bytes()));
+            bx(b"moof", &bx(b"traf", &[tfhd, tfdt, bx(b"trun", &trun)].concat()))
+        };
+        let len = moof(0).len() as u32;
+        let mdat: Vec<u8> = sizes.iter().enumerate().flat_map(|(j, &z)| vec![tag + j as u8; z as usize]).collect();
+        [moof(len + 8), bx(b"mdat", &mdat)].concat()
+    }
+
+    /// styp, then 3 moof + mdat groups of 4, 3 and 5 samples (tfdt 0, 4, 7; duration 1).
+    fn three_groups() -> Vec<u8> {
+        [bx(b"styp", b"msdh"), moof_group(0, 0x10, &[5, 6, 7, 8]), moof_group(4, 0x20, &[9, 10, 11]), moof_group(7, 0x30, &[3, 4, 5, 6, 7])].concat()
+    }
+
+    /// The fragments of `body` fed in chunks of `chunk` bytes, with `multi`.
+    fn feed_all(body: &[u8], chunk: usize, multi: bool) -> (FragRx, Vec<Frag>) {
+        let mut rx = FragRx::new(2, body.len(), multi);
+        let mut out = Vec::new();
+        for c in body.chunks(chunk) {
+            out.extend(rx.feed(c).unwrap());
+        }
+        (rx, out)
+    }
+
+    /// (moof start, sample count, first dts, sample bytes) of each fragment.
+    fn frag_summary(f: &[Frag]) -> Vec<(usize, usize, u64, Vec<Vec<u8>>)> {
+        f.iter()
+            .map(|f| {
+                let s = f.samples(None, 1).unwrap();
+                let bytes = s.iter().map(|s| f.buf.get(s.off, s.size).unwrap()).collect();
+                (f.moof_start, s.len(), s[0].dts, bytes)
+            })
+            .collect()
+    }
+
+    /// Cases 1 and 3: styp + 3 groups gives 3 fragments in order, each with the samples of
+    /// its own trun; the data offsets count from each moof, so the bytes are right.
+    #[test]
+    fn multimoof_one_frag_per_moof() {
+        let body = three_groups();
+        let (rx, f) = feed_all(&body, body.len(), true);
+        assert_eq!(rx.moofs, 3);
+        assert!(f.iter().all(|x| x.seq == 2 && Arc::ptr_eq(&x.buf, &f[0].buf)), "same segment, same buffer");
+        let s = frag_summary(&f);
+        assert_eq!(s.iter().map(|s| (s.1, s.2)).collect::<Vec<_>>(), [(4, 0), (3, 4), (5, 7)]);
+        let g1 = moof_group(0, 0x10, &[5, 6, 7, 8]).len();
+        assert_eq!((s[0].0, s[1].0), (0, g1));
+        // Case 3: group 2 sample bytes come from group 2's mdat.
+        assert_eq!(s[1].3, [vec![0x20; 9], vec![0x21; 10], vec![0x22; 11]]);
+        assert_eq!(s[2].3[4], vec![0x34; 7]);
+        assert_eq!(f[1].moof().unwrap()[4..8], *b"moof");
+    }
+
+    /// Case 2: the same segment in 7-byte chunks gives the same fragments; each is sent once
+    /// its moof is in, before its mdat.
+    #[test]
+    fn multimoof_in_small_chunks() {
+        let body = three_groups();
+        let whole = frag_summary(&feed_all(&body, body.len(), true).1);
+        let mut rx = FragRx::new(2, body.len(), true);
+        let mut f = Vec::new();
+        for c in body.chunks(7) {
+            for x in rx.feed(c).unwrap() {
+                assert!(!x.buf.arrived(x.moof_end + 9), "sent before its mdat is in");
+                f.push(x);
+            }
+        }
+        assert_eq!(rx.pos, body.len());
+        assert_eq!(frag_summary(&f), whole);
+        // A 64-bit size mdat between the moofs is read the same way.
+        let g = moof_group(0, 0x40, &[2]);
+        let mut big = g[..u32::from_be_bytes(g[..4].try_into().unwrap()) as usize].to_vec();
+        let p = big.windows(4).position(|w| w == b"trun").unwrap() + 12;
+        let d = u32::from_be_bytes(big[p..p + 4].try_into().unwrap()) + 8;
+        big[p..p + 4].copy_from_slice(&d.to_be_bytes());
+        big.extend([0, 0, 0, 1]);
+        big.extend(b"mdat");
+        big.extend(18u64.to_be_bytes());
+        big.extend([0x40; 2]);
+        let body = [big, moof_group(1, 0x50, &[3])].concat();
+        let f = feed_all(&body, 7, true).1;
+        assert_eq!(frag_summary(&f).iter().map(|s| s.3.clone()).collect::<Vec<_>>(), [vec![vec![0x40; 2]], vec![vec![0x50; 3]]]);
+    }
+
+    /// Case 4: a segment with one group (Angel One) gives one fragment as before; DASH
+    /// (`multi` false) reads only the first moof as before; a bad box after the first group
+    /// is an error, a box size 0 ends the search.
+    #[test]
+    fn multimoof_single_group_and_dash_unchanged() {
+        let one = [bx(b"styp", b"msdh"), moof_group(0, 0x10, &[5, 6])].concat();
+        for multi in [true, false] {
+            let (rx, f) = feed_all(&one, 5, multi);
+            assert_eq!((f.len(), f[0].moof_start, rx.moofs), (1, 0, 1));
+        }
+        let (rx, f) = feed_all(&three_groups(), 7, false);
+        assert_eq!((f.len(), rx.moofs), (1, 1));
+        let mut bad = moof_group(0, 0x10, &[5]);
+        bad.extend([0, 0, 0, 4, b'f', b'r', b'e', b'e']);
+        let mut rx = FragRx::new(1, bad.len(), true);
+        assert!(rx.feed(&bad).is_err());
+        let mut tail = moof_group(0, 0x10, &[5]);
+        tail.extend([0, 0, 0, 0, b'm', b'd', b'a', b't', 9, 9]);
+        tail.extend(moof_group(1, 0x20, &[1]));
+        assert_eq!(feed_all(&tail, 3, true).1.len(), 1);
+    }
+
+    /// Playlist of 2 segments (timescale 1000): segment 1 = 1 group, then a discontinuity
+    /// and segment 2 = `seg2` (media time from 0 at EXTINF 4 s).
+    fn multimoof_server(seg2: Vec<u8>) -> String {
+        let pl = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MAP:URI=\"a.mp4\"\n#EXTINF:4.0,\ns1.m4s\n#EXT-X-DISCONTINUITY\n#EXTINF:12.0,\ns2.m4s\n#EXT-X-ENDLIST\n";
+        let files = vec![
+            ("v.m3u8", pl.as_bytes().to_vec()),
+            ("a.mp4", [bx(b"ftyp", b"iso6"), tagged_moov(1)].concat()),
+            ("s1.m4s", moof_group(0, 1, &[4; 4])),
+            ("s2.m4s", seg2),
+        ];
+        format!("{}v.m3u8", serve(files))
+    }
+
+    /// Case 5: the download job sends each group of a segment as a `Msg::Frag` of that
+    /// segment, in order, with the segment's shift; the decoder gets 3 x 4 samples.
+    #[test]
+    fn multimoof_job_sends_every_group() {
+        let seg2 = [bx(b"styp", b"msdh"), moof_group(0, 0x10, &[5; 4]), moof_group(4, 0x20, &[6; 4]), moof_group(8, 0x30, &[7; 4])].concat();
+        let msgs = job_run(&multimoof_server(seg2), UNSET, VIDEO);
+        let frags: Vec<&Frag> = msgs.iter().filter_map(|m| if let Msg::Frag(_, f) = m { Some(f) } else { None }).collect();
+        assert_eq!(frags.iter().map(|f| (f.seq, f.shift)).collect::<Vec<_>>(), [(1, 0), (2, 4_000_000), (2, 4_000_000), (2, 4_000_000)]);
+        let samples: Vec<Vec<mp4::FragSample>> = frags[1..].iter().map(|f| f.samples(None, 1).unwrap()).collect();
+        assert_eq!(samples.iter().map(Vec::len).sum::<usize>(), 12);
+        assert_eq!(samples.iter().map(|s| s[0].dts).collect::<Vec<_>>(), [0, 4, 8]);
+        // All bytes arrived: every sample is read from the mdat of its own group.
+        for ((f, s), tag) in frags[1..].iter().zip(&samples).zip([0x10u8, 0x20, 0x30]) {
+            assert!(s.iter().enumerate().all(|(j, x)| f.buf.get(x.off, x.size).unwrap() == vec![tag + j as u8; x.size]));
+        }
+    }
+
+    /// Case 6: an audio segment of 2 groups: the samples (the PCM after decoding) cover
+    /// both groups, 2 x 1024 ticks.
+    #[test]
+    fn multimoof_audio_two_groups() {
+        let g = |tfdt: u32, tag: u8| {
+            let mut v = moof_group(tfdt, tag, &[3; 2]);
+            // Sample duration 512 from the tfhd default (flag 0x08).
+            let p = v.windows(4).position(|w| w == b"tfhd").unwrap();
+            v[p + 4..p + 8].copy_from_slice(&[0, 2, 0, 8]);
+            v.splice(p + 12..p + 12, 512u32.to_be_bytes());
+            fix_sizes(v)
+        };
+        let seg2 = [g(0, 0x10), g(1024, 0x20)].concat();
+        let msgs = job_run(&multimoof_server(seg2), UNSET, AUDIO);
+        let frags: Vec<&Frag> = msgs.iter().filter_map(|m| if let Msg::Frag(_, f) = m { Some(f) } else { None }).collect();
+        assert_eq!(frags.len(), 3);
+        let s: Vec<mp4::FragSample> = frags[1..].iter().flat_map(|f| f.samples(None, 0).unwrap()).collect();
+        assert_eq!(s.len(), 4);
+        assert_eq!(s.iter().map(|x| x.dur as u64).sum::<u64>(), 2048);
+        assert_eq!(s.iter().map(|x| x.dts).collect::<Vec<_>>(), [0, 512, 1024, 1536]);
+    }
+
+    /// `moof_group` output after a 4-byte insert in its tfhd: fix the tfhd, traf and moof
+    /// sizes and the trun data offset.
+    fn fix_sizes(mut v: Vec<u8>) -> Vec<u8> {
+        let add = |v: &mut Vec<u8>, at: usize, d: u32| {
+            let x = u32::from_be_bytes(v[at..at + 4].try_into().unwrap()) + d;
+            v[at..at + 4].copy_from_slice(&x.to_be_bytes());
+        };
+        let tf = v.windows(4).position(|w| w == b"tfhd").unwrap() - 4;
+        add(&mut v, tf, 4);
+        add(&mut v, 8, 4); // traf
+        add(&mut v, 0, 4); // moof
+        let tr = v.windows(4).position(|w| w == b"trun").unwrap();
+        add(&mut v, tr + 12, 4);
+        v
+    }
+
+    /// HLS playlist made of parts of 2 playlists `a` and `b` (text, URL) of the same title:
+    /// segments 1-2 of `a`, then `b` from segment 3 to 8, then `a` from 9 on, each part after
+    /// `EXT-X-DISCONTINUITY` with its own `EXT-X-MAP` and the `EXT-X-KEY` of its playlist
+    /// (DEF-DSN-MULTIMAP integration test).
+    fn spliced_playlist(a: (&str, &str), b: (&str, &str)) -> String {
+        let pa = hls::parse_media(a.0, a.1).unwrap();
+        let pb = hls::parse_media(b.0, b.1).unwrap();
+        let key = |t: &str| t.lines().find(|l| l.starts_with("#EXT-X-KEY:") && !l.contains("METHOD=NONE")).map(|l| format!("{l}\n")).unwrap_or_default();
+        let part = |p: &hls::MediaPlaylist, r: std::ops::Range<usize>| {
+            r.map(|i| format!("#EXTINF:{:.3},\n{}\n", p.segments[i].duration, p.segments[i].uri)).collect::<String>()
+        };
+        let n = pa.segments.len().min(pb.segments.len());
+        format!(
+            "#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:5\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-MAP:URI=\"{}\"\n{}#EXT-X-DISCONTINUITY\n{}#EXT-X-MAP:URI=\"{}\"\n{}#EXT-X-DISCONTINUITY\n{}#EXT-X-MAP:URI=\"{}\"\n{}#EXT-X-ENDLIST\n",
+            pa.maps[0].uri,
+            part(&pa, 0..2),
+            key(b.0),
+            pb.maps[0].uri,
+            part(&pb, 2..8),
+            key(a.0),
+            pa.maps[0].uri,
+            part(&pa, 8..n),
+        )
+    }
+
+    /// DEF-DSN-MULTIMAP integration test on public content (Shaka Angel One HLS, its public
+    /// Widevine test license): video 480p / 576p / 480p and audio en / fr / en parts, each
+    /// with its own init segment, from a local HTTP server. Plays 0-12 s (part 1 to 2), seeks
+    /// to 30 s, plays to the end (part 2 to 3). Network, CDM and audio output: run with
+    /// `tools/headless.sh cargo test --release -- --ignored multimap_angel_hls --nocapture`.
+    #[test]
+    #[ignore]
+    fn multimap_angel_hls() {
+        let t = &testcontent::HLS_CENC;
+        let agent = testcontent::agent();
+        let master = hls::parse_master(&hls::fetch_text(&agent, t.master).unwrap(), t.master).unwrap();
+        let var = |h: u32| master.variants.iter().find(|v| v.resolution.map(|r| r.1) == Some(h)).unwrap().uri.clone();
+        let aud = |l: &str| master.media.iter().find(|r| r.kind == hls::MediaType::Audio && r.lang.as_deref() == Some(l) && r.channels == Some(2)).unwrap().uri.clone().unwrap();
+        let text = |u: &str| hls::fetch_text(&agent, u).unwrap();
+        let (v480, v576, en, fr) = (var(480), var(576), aud("en"), aud("fr"));
+        let video = spliced_playlist((&text(&v480), &v480), (&text(&v576), &v576));
+        let audio = spliced_playlist((&text(&en), &en), (&text(&fr), &fr));
+        let base = serve(vec![("video.m3u8", video.into_bytes()), ("audio.m3u8", audio.into_bytes())]);
+        let title = hls::open(&agent, t.master, (1920, 1080)).unwrap();
+        let content = Source {
+            name: "angel-multimap".into(),
+            video: Track { url: format!("{base}video.m3u8"), sidx: None },
+            audio: vec![crate::nfsource::AudioSource { name: "en".into(), lang: "en".into(), track: Track { url: format!("{base}audio.m3u8"), sidx: None } }],
+            pssh: title.pssh,
+            license: Box::new(testcontent::HlsLicense { test: t, raw_cert: false }),
+        };
+        let (engine, mut view) = Engine::start(Options { limit_secs: f64::INFINITY, no_audio: false, inject_decode_err: Vec::new(), content }).unwrap();
+        let t0 = Instant::now();
+        let (mut sought, mut last, mut back) = (false, -1.0f64, 0);
+        loop {
+            let tick = view.tick();
+            let Some(wait) = tick.wait else { break };
+            if view.ended() || t0.elapsed() > Duration::from_secs(120) {
+                break;
+            }
+            if let Some(p) = view.position() {
+                if p + 0.05 < last {
+                    back += 1;
+                    eprintln!("[multimap] position back from {last:.3}s to {p:.3}s");
+                }
+                last = p;
+                if !sought && p >= 12.0 {
+                    eprintln!("[multimap] seek to 30 s at {p:.3}s");
+                    view.seek(30.0);
+                    (sought, last) = (true, -1.0);
+                }
+            }
+            std::thread::sleep(wait.min(Duration::from_micros(41_667)));
+        }
+        let (ended, played, dur) = (view.ended(), view.position(), view.duration());
+        let report = engine.finish();
+        print!("{report}");
+        println!("ended={ended} played={played:?} duration={dur:?} back={back}");
+        assert_eq!(report.error, None);
+        assert!(ended && sought, "ended={ended} sought={sought}");
+        assert_eq!((report.decode_errors, report.nonmono, back), (0, 0, 0));
+        assert!(report.sync_p95 < 50.0, "sync p95 {}", report.sync_p95);
+        assert!(report.shown > 24 * 40, "shown {}", report.shown);
+    }
+
+    /// Files of a test HTTP server (`serve`).
+    type Files = Vec<(&'static str, Vec<u8>)>;
+
+    /// Offset and size of the first moof in `b`.
+    fn first_moof_at(b: &[u8]) -> (usize, usize) {
+        let mut o = 0;
+        loop {
+            let size = u32::from_be_bytes(b[o..o + 4].try_into().unwrap()) as usize;
+            if &b[o + 4..o + 8] == b"moof" {
+                return (o, size);
+            }
+            o += size;
+        }
+    }
+
+    /// One media playlist of Angel One (`text` from `url`) served from `base`: its segments
+    /// 3-5 joined into 1 segment `m.mp4` of 3 moof + mdat groups (the styp of segments 4-5
+    /// dropped), the other segments as `s<k>.mp4`. Returns the playlist, the files, the
+    /// sample count of the whole playlist, and of each joined group.
+    fn multimoof_playlist(agent: &ureq::Agent, text: &str, url: &str) -> (String, Files, usize, Vec<usize>) {
+        let p = hls::parse_media(text, url).unwrap();
+        let get = |u: &str| {
+            let mut b = Vec::new();
+            agent.get(u).call().unwrap().into_reader().read_to_end(&mut b).unwrap();
+            b
+        };
+        let (mut files, mut total, mut groups, mut merged) = (Vec::new(), 0, Vec::new(), Vec::new());
+        for (k, seg) in p.segments.iter().enumerate() {
+            let b = get(&seg.uri);
+            let (o, n) = first_moof_at(&b);
+            let count = mp4::fragment_samples_with(&b[o..], n, None, 0).unwrap().len();
+            total += count;
+            if (2..5).contains(&k) {
+                groups.push(count);
+                merged.extend_from_slice(if k == 2 { &b } else { &b[o..] });
+            } else {
+                files.push((&*Box::leak(format!("s{}.mp4", k + 1).into_boxed_str()), b));
+            }
+        }
+        files.push(("m.mp4", merged));
+        let mut out = String::new();
+        let (mut k, mut extinf) = (0, None);
+        for l in text.lines() {
+            if l.starts_with("#EXTINF") {
+                extinf = Some(l);
+            } else if l.starts_with("#EXT-X-MAP") {
+                out += &format!("#EXT-X-MAP:URI=\"{}\"\n", p.maps[0].uri);
+            } else if l.starts_with('#') || l.is_empty() {
+                out += &format!("{l}\n");
+            } else {
+                match k {
+                    2 => out += &format!("#EXTINF:{:.3},\nm.mp4\n", p.segments[2..5].iter().map(|s| s.duration).sum::<f64>()),
+                    3 | 4 => {}
+                    _ => out += &format!("{}\ns{}.mp4\n", extinf.unwrap(), k + 1),
+                }
+                k += 1;
+            }
+        }
+        (out, files, total, groups)
+    }
+
+    /// DEF-DSN-MULTIMOOF integration test on public content (Shaka Angel One HLS, its public
+    /// Widevine test license): video and audio segments 3-5 joined into 1 segment of 3
+    /// moof + mdat groups, from a local HTTP server. Plays to the end: every frame of the
+    /// playlist is shown (the 3 groups included); the log has `moofs=3` for segment 3 of
+    /// each stream. Network, CDM and audio output: run with `tools/headless.sh <test binary>
+    /// --ignored --exact engine::tests::multimoof_angel_hls --nocapture`.
+    #[test]
+    #[ignore]
+    fn multimoof_angel_hls() {
+        let t = &testcontent::HLS_CENC;
+        let agent = testcontent::agent();
+        let master = hls::parse_master(&hls::fetch_text(&agent, t.master).unwrap(), t.master).unwrap();
+        let v576 = master.variants.iter().find(|v| v.resolution.map(|r| r.1) == Some(576)).unwrap().uri.clone();
+        let en = master.media.iter().find(|r| r.kind == hls::MediaType::Audio && r.lang.as_deref() == Some("en") && r.channels == Some(2)).unwrap().uri.clone().unwrap();
+        // One server per stream: the segment names are the same.
+        let (video, mut vfiles, total, groups) = multimoof_playlist(&agent, &hls::fetch_text(&agent, &v576).unwrap(), &v576);
+        vfiles.push(("p.m3u8", video.into_bytes()));
+        let (audio, mut afiles, _, agroups) = multimoof_playlist(&agent, &hls::fetch_text(&agent, &en).unwrap(), &en);
+        afiles.push(("p.m3u8", audio.into_bytes()));
+        let (vurl, aurl) = (format!("{}p.m3u8", serve(vfiles)), format!("{}p.m3u8", serve(afiles)));
+        println!("[multimoof] video groups {groups:?} of {total} frames; audio groups {agroups:?}");
+        let title = hls::open(&agent, t.master, (1920, 1080)).unwrap();
+        let content = Source {
+            name: "angel-multimoof".into(),
+            video: Track { url: vurl, sidx: None },
+            audio: vec![crate::nfsource::AudioSource { name: "en".into(), lang: "en".into(), track: Track { url: aurl, sidx: None } }],
+            pssh: title.pssh,
+            license: Box::new(testcontent::HlsLicense { test: t, raw_cert: false }),
+        };
+        let (engine, mut view) = Engine::start(Options { limit_secs: f64::INFINITY, no_audio: false, inject_decode_err: Vec::new(), content }).unwrap();
+        let t0 = Instant::now();
+        loop {
+            let tick = view.tick();
+            let Some(wait) = tick.wait else { break };
+            if view.ended() || t0.elapsed() > Duration::from_secs(120) {
+                break;
+            }
+            std::thread::sleep(wait.min(Duration::from_micros(41_667)));
+        }
+        let (ended, played, dur) = (view.ended(), view.position(), view.duration());
+        let report = engine.finish();
+        print!("{report}");
+        println!("ended={ended} played={played:?} duration={dur:?}");
+        assert_eq!(report.error, None);
+        assert!(ended);
+        assert_eq!((report.decode_errors, report.nonmono), (0, 0));
+        assert!(report.sync_p95 < 50.0, "sync p95 {}", report.sync_p95);
+        assert_eq!(groups.len(), 3);
+        assert_eq!(report.shown as usize, total, "every frame shown, the 3 groups included");
     }
 }

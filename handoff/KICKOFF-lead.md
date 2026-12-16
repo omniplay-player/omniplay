@@ -1623,3 +1623,439 @@ lead 決定：
 4. Disney+ 線：目前是 swe-106（DEF-DSN-DEEPLINK），之後派 TD-DSN-PLAY-NITS、D1-PROFILE。
 5. 多服務線：目前是 swe-104（M3），之後派 M2、M5、M6。
 6. 某條線暫時沒有可派的任務時，名額先給其他線的下一個任務。那條線有任務時優先拿回名額。
+
+### lead 決定 83：`--from-browser` 的複製位置改回 `__bam_sdk_access--` 鍵（issue #180，2026-12-15）
+
+背景：使用者回答（coordinator 轉達）：第 3 次成功時，貼上的值來自 localStorage 的 `__bam_sdk_access--` 鍵，不是 `DTCI-DISNEYPLUS.WEB-PROD.token`，也不是 Network 分頁。決定 81 推定的來源是錯的。第 2 次用 `DTCI-DISNEYPLUS.WEB-PROD.token` 的 `refresh_token`，BAM 回 `token.service.invalid.grant`。所以 BAM 不接受 identity 的 refresh token，只接受 BAM SDK 的 refresh token。
+
+1. 複製位置改成 localStorage 的 `__bam_sdk_access--disney-svod-3d9324fc_prod` 鍵，欄位 `context.refreshToken`（triage 報告 `docs/triage/DEF-DSN-LOGIN.md` 第 8 節）。貼上前確認 `context.accessTokenType` 是 `Account`。
+2. Console 指令只回傳 `accessTokenType`，不在畫面顯示 token 的值。
+3. 決定 81 的操作要求保留：複製後馬上貼上、不重新整理、不按登出、成功後關閉無痕視窗。`invalid_grant` 時回網頁版重新整理，再複製 1 次。
+4. 程式不改。輸入照決定 78。
+5. `docs/usage.md` 2.1 節與 REQ-DSN-032、033 的鍵名與欄位名要改。D1-LOGIN-IDENTITY 判 Redo，只改文件，派給 Disney+ 線的 swe。
+6. 決定 80 仍然撤回。
+
+### lead 決定 84：Y-ADS 研究的 L1～L4 與 T6（issue #199，PR #201，2026-12-15）
+
+背景：Y-ADS 研究（PR #201，review PASS，head 22b1809）判定免費帳號的廣告「有條件可行」。研究第 8 節列出 4 個要 lead 決定的事項。
+
+1. L1 略過按鈕：選 A。
+   - 只在服務的回應有 `skipAdRenderer`，而且播放時間到達 `skipOffsetMilliseconds` 時，才顯示略過按鈕。
+   - 只在使用者按下時略過，送服務的 `skip` 回報。不自動略過，不提前顯示。
+   - 這是照服務的規則讓使用者選擇，不是播放器自己縮短。決定 71 第 5 點的「不跳過」指播放器自己跳過，意思不變。
+   - sa 在 REQ-YT-022 加上這個規則。
+2. L2 SSAP 的時間算法：選 A。Y-PLAY 照網頁播放器（BJS2）的 `timescale` 預設值與取整。Y-SABR 已經 review PASS，不退回。
+3. L3 可見度回報：選 A。
+   - 播放器自己量測，值只來自視窗的實際狀態（是否顯示、是否最小化、是否在前景、播放器區域的大小）。
+   - 其他視窗遮住播放器或視窗最小化時，照實回報。不寫固定值，不寫「一直可見」。
+   - 不執行 Google 與第三方的量測程式。
+   - T4 證實服務不接受時，改成 C：判定不可行，L5 改 B。
+4. L4 廣告影片的 PO token：T2 之後決定。
+5. T6 的步驟照 review 的建議修改：
+   - 只封鎖 2 個網址（`/instream/ad_status.js`、`/pagead/id`），不封鎖整個主機。
+   - 判定方式加 1 條：`pings` 的請求都有送出。
+   - 文件由 Y-PLAY 拆任務時一起修改。在那之前，qa 照本決定的步驟做 T6。
+
+### lead 決定 85：swe 上限降為 2 個（使用者要求，2026-12-15）
+
+1. swe 同時最多 2 個。決定 82 的 4 條線保留，排序照 pm 的 backlog，同一時間只有 2 條線有 swe。
+2. 目前 4 個 swe 中，保留 2 個最接近合併的 0.4.0 任務：
+   - swe-109：TD-DSN-PLAY-NITS（PR #204，只差合併 main 後的修正）。
+   - swe-115：P2（PR #209，只差 F3）。
+3. 暫停 2 個：
+   - swe-117：M5（PR #208，要合併 main 並接上 `set_profile_id()`）。
+   - swe-118：TD-DSN-KIDS（issue #207，剛開始）。
+   - 做法：swe 停在可以 build 的狀態，commit 到自己的分支，不開新的 PR。
+   - swe 在 issue 留言寫出進度與下一步，然後結束這一輪。lead 用 `tools/agent_close.py` 關 tab，worktree 與分支保留。
+4. 恢復順序：有名額時先恢復 M5，再恢復 TD-DSN-KIDS，再派 TD-NF-PRF-STALE。恢復時用 `handoff/closed-agents.md` 的 session id 接續。
+5. AGENTS.md 的「swe 同時最多 4 個」由 coordinator 改成 2 個。
+
+### lead 決定 86：DEF-DSN-MULTIMAP 的做法（issue #210，triage 06e9088，2026-12-15）
+
+背景：使用者試看 Disney+（main 7d19c2e）。登入、`getDeeplink`、`mediaPayload` 都成功，影片播放清單有多個 `EXT-X-MAP`，engine 不支援，停止播放。triage 報告 `docs/triage/DEF-DSN-MULTIMAP.md`。
+
+1. 採用 triage 第 4 節的做法：
+   - engine 依分段換 init segment。moov 內容不同時，先取出解碼器剩下的畫面，再重新設定。
+   - 每個 discontinuity 區段算 1 個時間位移，照 `EXTINF` 接續。
+   - 音訊也要支援。
+2. 硬界線照第 5 節：
+   - 不加密的部分也送 CDM `DecryptAndDecodeFrame`，不改走 libav。
+   - 不略過片頭、配音卡等任何部分。
+   - 金鑰不在 license 中、加密方式混用、有 TS 分段時，整部片停止播放。
+3. triage 拆成 2 個任務。swe 上限是 2（決定 85），所以合成 1 個任務 DEF-DSN-MULTIMAP，由 1 個 swe 做：
+   - 第 6.2 節的網址遮罩（`src/seek_index.rs`）是第 1 個 commit。
+   - 第 4 節是第 2 個 commit。
+4. 版本 0.4.0（D1-PLAY 的缺陷）。lead 建議排在恢復 M5 之前，理由是使用者已經實際試看 Disney+。排序由 pm 決定。
+5. qa 在合併後照第 8 節確認結構，不在修正前另開任務。之後由 lead 安排使用者再試看 1 次（第 10 節）。
+6. sa：REQ-MSV-061 的驗收加 1 個搜尋 `rg 'hmac=|psid=|aid=|did='`，0 筆（第 6.2 節第 4 項）。
+
+### lead 接手回報（2026-12-16，交接單第 1～3 節，待 coordinator 確認）
+
+- 沿用決定 82、85、86，Codex 手動檢查交接與回報。新工作階段 HERDR_PANE_ID 已從 w1A:p8X 變為 w1A:p8，與 roles.json、coordinator.json 一致，無須改路由。herdr status 及 agent get w1A:p8 仍回覆 Operation not permitted，尚未從伺服器確認 nf-lead 註冊狀態。
+- PATROL-LEAD：請 platform 核對巡查通知。tools/patrol.py 先排除無名稱 agent，再只找 nf-lead，缺名時不產生 UNDERUSED、STALL。修正時從同 workspace 全部 agent 依 roles.json 的 lead pane 辨識，測試無名、同名不同 workspace、lead 缺席及忙碌情境，確認通知送達。依決定 85 同時上限 2，另核對 urgent 加額。待送達。
+- Netflix status 仍為 USER-BROWSE w1A:pAJ EXPIRED，running pid 34592。隔離環境看不到該 PID，沒有這次 license released 的證據。保留租約與 pane，禁止另發。待宿主確認使用者結束、license released、無後續播放再收回租約並關閉該 pane。Disney+ 無 holder。
+
+### TD-DSN-PLAY-NITS（issue #189、PR #204）複審回報，待同步 GitHub
+
+- 獨立 reviewer 靜態審查 PASS，僅適用 3730f1f6aa5c5bc04414d66ca96cbbd3aec7be87。本機 main fe4049d，merge base 7d19c2e，git diff --check main...3730f1f 通過。未執行 build 或測試。
+- src/disney_auth.rs:499、811、905–909 與 src/disney_play.rs:153、625 將 HTTP 429 判為服務暫時無法使用，涵蓋 switchProfile 與重試，保留登入資料。
+- src/disney_play.rs:740–785、808 的 end 不阻塞，wait_sent 共用 3 秒期限。commands/play.rs:313–315、browse.rs:118–119 在介面退出後等待。
+- GitHub 與 Herdr 未送達。恢復後先核對 PR 狀態、最新留言及完整 head。若 head 變更則重審，若仍開啟、版本相同且無更新判定，由 review 登錄結果，確認 PASS 與 head 相符後再通知 platform。
+- 本機合併預檢：git merge-tree --write-tree main 3730f1f 成功，樹物件 dfd75a13919c826aaeac6d1420c944215dcba95e。相對 main fe4049d 的 5 個變更檔與審查版本逐檔相同，git diff --check 通過。未移動分支或執行合併。
+
+### DEF-DSN-MULTIMAP（issue #210、PR #211）獨立靜態審查 FAIL，待同步 GitHub 與通知 swe-119
+
+審查版本 a0632735d572bf01a4490269f1be3e14583dbb7f。本機 main fe4049d 合併預檢無衝突，git diff --check 通過。未編譯、測試或播放。以下兩項阻擋合併。
+
+1. src/hls.rs:377、603–606。音軌候選清單缺 EXTINF 時，parse_media 將分段原文插入錯誤，open 直接輸出完整錯誤鏈。即使清單網址已遮罩，分段簽章仍可能外洩。移除錯誤中的原始 URI，改以分段編號辨識。測試絕對與相對分段 URI，包含路徑與查詢參數，確認完整錯誤及選軌日誌均無 hmac=、psid=、aid=、did= 及測試簽章值。
+2. src/engine.rs:540–552、src/seek_index.rs:129–134。is_hls 使用日誌遮罩結果判斷副檔名，https://h/video~main.m3u8 的末段會變成 …，導致 load_index 誤走 MP4。格式判斷應使用原始網址去掉查詢與片段後的路徑，遮罩僅用於輸出。補測檔名含 ~ 或 =、大小寫、查詢與片段，另測只有查詢值以 .m3u8 結尾的 MP4。
+
+恢復連線後先比對遠端 head；同版登錄 FAIL 並於 #210 退回 swe-119，更新同一 PR 後重審。若已有新版，先比對修正。
+
+### lead 決定 87：Netflix 短距離快轉重用已下載分段（2026-12-16，待 SA、PM 評估）
+
+使用者希望播放時先緩衝，降低快轉等待。main fe4049d 的 src/engine.rs:65、1241–1271、1878–1892 已有每路 2 段佇列與索引快取，但跳轉會換影音世代，缺少依目標重用已下載分段的機制。
+
+1. 提案 G6-SEEK-BUFFER。先量測 Netflix 常用的 +10 秒及連按兩次，再評估前方 30 秒的預取目標。以現有記憶體預算和實際碼率限制，先保正常播放，不延長起播。SA 先釐清 REQ-PLAY-103 的 2 段限制與預取記憶體上限，不直接擴大佇列。版本、優先序交 PM。
+2. 同次播放只在 RAM 保留原始加密影音分段。依內容、軌道、版本及分段範圍匹配，跳轉後用新世代重新送入原 CDM 路徑，禁止沿用舊畫面、PCM 或跨工作階段重用。完整命中時不重抓目標段，部分命中只補缺段。未命中維持現有跳轉，與 G6-SEEK-NFLOW 分開驗證。停止或換片時釋放。
+3. 先用 Sintel 比較開關預取各 10 次，記錄命中率、目標分段重抓次數、frame_ms、resume_ms 中位數與 P95、記憶體峰值和額外下載量。覆蓋連按、暫停快轉、切音軌、超出範圍與慢網路。完整命中重抓 0 次，延遲須較基準下降，沿用 REQ-PLAY-020～024、102～103。Netflix 僅由 QA 取得租約後驗證。尚未派工或實作。
+
+### lead 決定 88：DEF-UX-NEXT-TRANSITION 換集不顯示選集清單（2026-12-16，待 PM、SA、triage）
+
+使用者回報每次換集都看到選擇清單，要求直接轉場。歸入 UX-NEXT 缺陷，對照 REQ-UX-031～033。main fe4049d 靜態定位：src/browse.rs:2860–2890 結束播放後先 after_play 再 play_next，3590–3611 先畫詳細頁再啟播並疊「準備播放」。docs/qa/UX-NEXT.md:38 曾記錄換集重開詳細頁。另 src/player_next.rs:9–11 無片尾時間時自然播畢返回詳細頁。待確認實際觸發分支。
+
+- 從倒數結束、按「下一集」或 N，到下集第一幀，維持同一視窗與全螢幕狀態。使用不透明的播放器轉場，等待時可顯示下一集集名。禁止繪製或接受背景清單操作。跨季載入沿用同一轉場。仍先釋放本集 license，再請求下一集。
+- 有明確下一集但缺少片尾時間時，於自然播畢直接接續，不提前截斷。保留主動選集、觀看片尾取消、自動連播確認、退出、最後一集與電影原有行為。啟播失敗須可重試或返回，禁止無限黑畫面。
+- 以 browse --fake 在無頭環境驗證同季、跨季、無片尾時間、手動換集、慢載入、取消與失敗。逐幀檢查轉場期間詳細頁及選集清單繪製次數均為 0，驗證焦點、全螢幕、正確集數、授權順序與既有 10 秒上限。僅確認下一集有開始播放不足以驗收。
+
+### lead 決定 89：D1-CATALOG T9（#146，2026-12-16）
+
+已透過 GitHub 連接器核對 [#146 PM 留言](https://github.com/wusung/omniplay/issues/146#issuecomment-7756786899)，與 c92f0fe 一致，維持 Merged。交接單 handoff/D1-CATALOG-T9-qa.md 指定 QA 比對繼續觀看前 5 筆、固定 setId 與海報 HEAD。只查目錄，不播放。Herdr 仍拒絕連線，待確認 QA 可接手時間後才啟用限時交接，未發放帳號或租約。
+
+### lead 決定 90：Netflix 第二路限次試用（2026-12-16）
+
+- 使用者要求保留 USER-BROWSE，開發與 QA 共用另 1 路，由 QA 操作。現行 nflease.py 每服務單 holder、單 lease.lock、單 running_pid，revoke 會送 SIGINT。禁止用另設 NF_LEASE_DIR、覆寫狀態或跳過工具處理。原 w1A:pAJ 保留，不以逾期判斷觀賞結束。
+- https://help.netflix.com/zh-tw/node/24926 標準 2、高級 4。實際方案與占用未知。https://help.netflix.com/zh-tw/node/29 指出停止後可能等待 5～10 分鐘。既有 NETFLIX-E123-qa 記錄曾在釋放後 0～2 分鐘仍發生 E123。
+- platform 先開發 NF-LEASE-TRIAL，隔離測試、審查及合併後才啟用。請 SA 同步 REQ-MSV-031 試用例外，PM 登錄。QA 需要時先經 coordinator 確認方案至少兩路、另有空位及使用者觀賞狀態。檢查共用狀態安全後才發短租約，單次無頭試播 30 秒，確認 license released、歸還與原路不受影響。E123 僅停測試路，禁自動重試，至少等 10 分鐘再評估。未釋放則暫停新試播並回報。無法安全並行就維持單路。
+
+### lead 決定 91：PATROL-LEAD（#212，2026-12-16）
+
+lead 決定 91：限 PR #213 head 49e99afed47600c811490700cf34919689d49764，核准 platform 執行 tools/issue.py merge 213 --force。僅 tools/patrol.py、tools/test_patrol.py，屬開發工具，不列 v0.4.0 目標。只豁免版本範圍，保留 PASS、head、試合併、build、test、clippy，另跑巡查測試。若已在合併勿重複，若 head 變更請停下重審。不授權 git force push，不適用 #214。完成後附報告並通知 lead。
+
+### lead 決定 92：NF-LEASE-TRIAL（#214，PR #215，2026-12-16）
+
+1. 只限 PR #215 head f45e5a15dc8af61ea008608f4b5e4f9e361a0c14：核准 platform 執行 `tools/issue.py merge 215 --force`。
+   - 只改 `tools/`，屬開發工具，不列 v0.4.0 目標。
+   - `--force` 只豁免版本範圍。PASS、head、試合併、build、test、clippy 照常檢查，另外跑 `test_nflease.py`、`test_patrol.py`、`test_display_guard.py`。
+   - head 變更時停下，重新審查。不授權 git force push。
+2. 合併後，第 2 路的試用仍是關閉的。啟用照決定 90：
+   - coordinator 先確認 3 件事：方案至少 2 路、另有空位、使用者觀賞的狀態。
+   - lead 才明確啟用，發短租約給 qa。
+3. review 第 2 輪的 3 個建議不擋合併。下次改 `nflease.py` 時一起處理：
+   - `os.kill` 前再比對 1 次 start time。
+   - 訊號 handler 移到 `Popen` 之前。
+   - 持有 account.lock 時不送通知。
+
+### lead 決定 93：DEF-DSN-PROGRESS（2026-12-16）
+
+triage 報告 `docs/triage/DEF-DSN-PROGRESS.md`（e566bc5）。Disney+ 的進度回報每次都回 HTTP 400：網址的 `{condition}` 沒有替換，本文格式也不是網頁用戶端的信封批次。錯誤訊息共用播放請求的「已停止播放」，播放實際上沒有停。
+
+1. 分 2 個任務：
+   - `DEF-DSN-PROGRESS`：triage 第 6.1 節（網址換成 `fresh`、錯誤處理與 log 照實際行為、連續失敗不刷 log）。0.4.0。不需要帳號觀察，swe 名額空出時先派。範圍只有 `src/disney_play.rs`（含測試）。測試照 triage 第 8 節第 1～6 項。
+   - `DEF-DSN-PROGRESS-BODY`：triage 第 6.2 節（信封批次）。等第 7 節的帳號觀察做完才派。版本由 pm 決定。觀察結果是只用 WebSocket 時，退回 triage 評估範圍。
+2. 進度回報失敗不停止播放，不顯示在畫面上，只寫 log（research 6.3：進度回報不是播放的必要條件）。
+3. 第 7 節的帳號觀察併進 DSN-ACCT-1，由 qa 用測試瀏覽器（CDP `127.0.0.1:9335`）的網頁版播放約 2 分鐘，中間暫停、繼續各 1 次。
+   - 只記欄位名稱、型別與非帳號的值。不記 token、cookie、email、session id、設定檔 id。原始的請求內容不寫進檔案，只寫整理後的欄位表。
+   - 網頁版播放占 Disney+ 的播放名額，和 omniplay 的播放錯開。
+4. 硬界線：`client` 與 `data` 的裝置、SDK、播放器值只用網頁用戶端（Chrome on Linux）的值，不用 SG 的 Android TV 值（決定 56）。
+
+### lead 決定 94：USER-UX-WEB 的圖片界線與 R-UXNAV 範圍（2026-12-16）
+
+回答 `handoff/USER-UX-WEB.md` 第 3 節第 4、5 項與第 4 節（pm 8e879c6）。
+
+1. **卡片圖上的服務角標（第 3 節第 4 項）：**
+   - 卡片圖、海報、劇照是服務提供的內容圖片（REQ-BRW-072），照原樣顯示。程式不裁切、不遮蓋、不修改圖片。理由：裁切位置因圖而異，容易切到內容；現有的 `_665x375` 海報也照原樣顯示。
+   - 服務對同一個欄位提供沒有角標的版本時，一律用沒有角標的版本。R-UXNAV 查出有沒有這種版本與取法。
+   - 介面元件（按鈕、頂端列、卡片框、進度條、徽章）不可以畫服務的標誌，也不可以自己加「服務自製」之類的角標。這條照 REQ-UX-050，不放寬。
+   - REQ 寫成：「優先用沒有服務角標的圖。服務只提供有角標的圖時，照原樣顯示，不裁切、不遮蓋。」不寫成「圖上不可以有服務的標誌」。
+2. **片名圖（第 3 節第 5 項）：**
+   - 片名圖（片子自己的片名字樣）算內容的圖片，不算服務的標誌。可以用在卡片與主打區，規則同第 1 點（優先用沒有角標的版本，不修改）。
+   - 只用在它所屬的片子上。取不到片名圖時，用介面字型的文字片名。
+   - `docs/ux-flow/research.md` 第 199 行「主打區不用片名標誌圖」是 UX-HOME 當時的範圍決定，不是硬界線。UX-HOME（PR #220）照原樣合併。主打區改用片名圖併進 UX-CARD，等 R-UXNAV 確認欄位。
+3. **R-UXNAV 的範圍（第 4 節）：**
+   - 頁面：節目、電影、最新熱門、我的頁面、按照語言瀏覽。每頁記資料來源（請求的種類、路徑或 GraphQL 操作名稱）、請求數、排的 `context` 名稱，以及 omniplay 現有的 `Source` 能不能直接重用。
+   - 圖片：16:9 卡片圖與片名圖的欄位名稱、尺寸參數、有沒有沒有角標的版本。現有的 `_665x375`（`boxarts`、`interestingMoment`）有沒有角標。
+   - 通知：資料來源、請求的時機（開頁時或定時）、是否需要另外的權限。定時輪詢的話寫出間隔。
+   - 「看過的預告」排：資料來源與 `context` 名稱。只列片子，不播預告（REQ-UX-009）。
+   - Disney+：同樣 5 頁在 Disney+ 有沒有對應（例如品牌頁、類型頁）。沒有時寫「只有 Netflix」。
+   - 限制：只用網頁用戶端本身送的請求，不送網頁用戶端不送的請求。研究的 swe 只讀程式、公開的網頁程式碼與現有的觀察紀錄。需要帳號觀察時，寫出觀察項目交 lead，由 qa 用 lead 管理的測試瀏覽器執行（照 DSN-ACCT-1 的記錄方式：只記欄位名稱與非帳號的值）。
+   - 交付：`docs/ux-flow/research-nav.md`。每項寫可行、有條件可行或不可行，以及 UX-CARD、UX-NAV 的範圍建議。
+   - 研究任務，不排版號。platform 用 `--force` 合併（決定 69）。
+4. sa 寫完 REQ 後，lead 照 pm 的順序派工：DEF-DSN-PROGRESS → R-UXNAV → UX-CARD → UX-NAV。
+
+### lead 決定 95：DEF-DSN-MULTIMOOF（2026-12-16）
+
+triage `docs/triage/DEF-DSN-STUTTER.md` 第 11 節（cdea0ce）。Disney+ 畫面一頓一頓的根因：HLS 的 1 個分段檔中有多組 `moof` 加 `mdat` 時，`FragRx::feed` 只回傳第 1 組，其他組的樣本沒有送進 CDM。DSN-SYNC-1 第 1 次 `avg_fps=9.04`（37.7%），和 72/192=37.5% 吻合。
+
+1. 開缺陷任務 `DEF-DSN-MULTIMOOF`，0.4.0，排在下一個 swe 名額的第 1 位（在 TD-AV-TRACE、R-UXNAV 之前）。做法照 triage 第 11.4 節，測試照第 11.5 節。範圍 `src/engine.rs`（含測試），必要時 `src/mp4.rs`。DASH 路徑不改。
+2. 不另做「只加 log」的確認改動。修正本身就印每段的組數（`moofs=N`），合併後 qa 重跑 DSN-SYNC-1 第 1 次的條件確認。組數是 1 且格數仍不足時，退回 triage。
+3. 硬界線：每一組的影片樣本都送 CDM `DecryptAndDecodeFrame`，不改走 libav，不略過任何組。
+4. TD-AV-TRACE 不取消，順序移到 DEF-DSN-MULTIMOOF 之後。修正後仍有卡頓時才用它量；沒有卡頓時，pm 可以降低優先順序。
+5. DSN-SYNC-1 第 2、3 次等 DEF-DSN-MULTIMOOF 合併後，用新版本一起重跑。
+
+### lead 決定 96：UX／UI 預設參考網頁版（使用者通用原則，2026-12-16）
+
+coordinator 轉達使用者的通用原則：沒有特別指定時，所有 UX／UI（選片畫面、詳細頁、播放控制、選單、捲動、滑鼠與鍵盤操作）都完整參考 Netflix 網頁版的做法。品牌界線（REQ-UX-050、REQ-BRW-072）照舊。pm 記入 backlog 規則，sa 寫成通用 REQ。
+
+lead 的套用方式：
+
+1. **派工：** 每個有 UI 的任務，issue 的 Background 加 1 行「操作照 Netflix 網頁版（決定 96）」，並寫出這個任務對應的網頁版行為。網頁版的行為不清楚時，先列成觀察項目，由 qa 用測試瀏覽器觀察（只記操作與版面，不記帳號資料），不讓 swe 猜。
+2. **review：** review 重點加 1 項：和網頁版的操作是否一致；不一致的地方 PR 要寫理由（例如硬界線、平台限制）。
+3. **缺陷判定：** 使用者回報「和網頁版不同」的操作，算缺陷，不算需求變更。現有 REQ 和網頁版衝突時，以網頁版為準，請 sa 修 REQ。
+4. **界線不變：** 不用服務的名稱、標誌、配色、字型、圖示。預告自動播放（REQ-UX-009）、會占播放名額或取得 license 的功能，照現有的決定，不因本原則自動加入。
+5. **已排隊的任務：** DEF-DSN-SHOWKIND、DEF-SUB-MENU-SCROLL、DEF-BRW-HWHEEL、R-UXNAV、UX-CARD、UX-NAV 派工時都套用第 1 點。DEF-BRW-HWHEEL 的「一般滾輪在排之間移動」是否和網頁版一致，列進 qa 的觀察項目；觀察前先照派工內容修正平滑捲動被歸零的缺陷。
+
+### lead 決定 97：UX-WINDRAG 的拖動做法（2026-12-16）
+
+使用者指定：在影片畫面上按住左鍵拖動，移動整個視窗（像 mpv）。REQ-UX-052 的例外。pm 登錄在 0.5.0，TD-AV-TRACE 之後。需求：REQ-PLAY-044（ae747e4），門檻 6 個邏輯像素。本決定回答 REQ 留給 lead 的 2 件事：視窗移動的做法、X11 驗收的拖動方式。
+
+**做法：** 用 egui 的 `ViewportCommand::StartDrag`。不自己寫 Wayland 或 X11 的程式。
+
+- egui-winit 0.38（`egui-winit-0.38.0/src/lib.rs` 第 1981 行）收到這個指令時呼叫 winit 的 `Window::drag_window()`。
+- Wayland：winit 0.30 送 `xdg_toplevel.move`，用最後 1 次按下按鍵的 serial。視窗管理員接手指標，移動視窗。
+- X11（含 XWayland）：winit 送 `_NET_WM_MOVERESIZE`。egui-winit 只在視窗有焦點時送，避免 X11 一直占住指標。
+- 2 種後端都要在左鍵還按著時送。放開後再送，視窗管理員不處理。
+- 不加新的相依套件。
+
+**狀態機（`src/ui.rs` 影片區的點選處理，第 1329～1357 行）：**
+
+1. 按下：位置在影片區，不在控制列、返回鈕、選單內，不是全螢幕，沒有開選單。記下按下的位置，進入「可能拖動」。
+2. 按著移動超過門檻：送 1 次 `StartDrag`，進入「拖動中」。取消 `pending_click`，這次按下不算單擊，也不算雙擊的第 1 下。門檻 6 個邏輯像素（REQ-PLAY-044）。
+3. 放開時沒有超過門檻：照現有的單擊與雙擊規則。
+4. 雙擊的判定：第 2 下按下後移動超過門檻時，改成拖動，不切換全螢幕。所以雙擊的切換從「第 2 下按下時」改成「第 2 下放開時，且沒有超過門檻」。延遲只多 1 次按下到放開的時間。
+5. 拖動結束時，視窗管理員接手指標，程式可能收不到放開的事件。下列任一事件發生時，回到閒置狀態：
+   - 下一次按下。
+   - 指標離開或進入視窗。
+   - 視窗焦點改變。
+   - 視窗位置改變後的第 1 個指標事件。
+
+   回到閒置狀態時，不觸發任何點選動作。
+6. 全螢幕、選單開著、控制列或返回鈕上按下：不進入「可能拖動」，行為和現在相同。
+7. 內嵌在選片視窗的播放器：移動的是選片視窗，同一套規則。
+
+**log：** 每次拖動 1 行 `[ui] t=<秒> window drag start`。不印座標以外的資料。
+
+**驗收的限制：**
+
+- 無頭 KWin（`tools/headless.sh`）沒有實體指標。`NFVIEW_UI_SCRIPT` 的事件只進 egui，不經過視窗管理員，所以量不到視窗真的移動。
+- swe 做：狀態機的單元測試（門檻內放開、超過門檻、雙擊的第 2 下拖動、全螢幕、控制列、選單、收不到放開事件）。用 `NFVIEW_UI_SCRIPT` 加拖動的測試動作，驗收送出 `StartDrag` 的 log，而且沒有 `pause` 與 `fullscreen` 的 log。
+- X11 的實際移動（REQ-PLAY-044 驗收 (3)）：用無頭顯示的 X11 模式（`tools/headless.sh` 的 XWayland）與 `xdotool`（`/usr/bin/xdotool`，XTest）。步驟：
+  1. `xdotool search --pid <omniplay 的 PID>` 找視窗，`xdotool getwindowgeometry` 記位置。
+  2. `xdotool mousemove <影片畫面中央>`、`mousedown 1`、分 10 步 `mousemove_relative 10 0`（每步隔 20 ms）、`mouseup 1`。
+  3. 再用 `getwindowgeometry` 記位置。x 增加 ≥ 80 px，y 變化 ≤ 20 px。
+  4. 同樣的步驟移動 5 px，位置不變，log 有 1 次播放狀態切換。
+- 下列情況時，PR 附指令與輸出，寫「X11 實測不可行」，不擋判定。X11 的實際移動改由使用者確認。
+  - XWayland 不接受 XTest 的指標事件。
+  - KWin 不處理 `_NET_WM_MOVERESIZE`。
+- 這是 swe 在自己 worktree 的驗收，只用 Sintel。不開在使用者桌面。
+- 實際移動由使用者自己試看時確認。lead 在合併後通知 coordinator。
+
+**範圍：** `src/ui.rs`（含測試）、`docs/usage.md`。不改 `src/browse.rs`。要改其他檔案時先在 issue 說明。
+
+### lead 決定 98：每個服務 2 個租約（使用者指示，2026-12-16）
+
+coordinator 轉達使用者的指示：租約上限改成每個服務 2 個。使用者持有 1 個時，qa 或開發可以再取 1 個。使用者同意啟用 Netflix 第 2 路，這就是決定 90 要的 coordinator 確認。
+
+1. **Netflix 第 2 路：** lead 已執行 `nflease.py trial on`（`trial: on`）。
+2. **目前發不出第 2 路：** `tools/nflease.py` 第 77 行規定，主租約的持有者是 `USER-BROWSE` 時才能發第 2 路。現在主租約是 `USER-DSN`（使用者在 `w1A:pBD`）。lead 不重發使用者的租約，以免中斷使用者的播放。
+3. **工具任務 LEASE-2WAY（platform）：**
+   - Netflix：主租約的持有者是使用者的任何任務（任務 ID 以 `USER-` 開頭）時，都可以發第 2 路。
+   - Disney+：比照 #214 加第 2 路（`--service disney --slot trial`）。同時播放數超過上限時（`src/disney_play.rs` 的 `PlayError::Quota`），照 E123 的規則處理：停止第 2 路、封鎖、不自動重試、通知 lead 與 coordinator。
+   - 第 2 路的其他限制照決定 90 與 #214：
+     - 持有者是 qa。
+     - 無頭播放，每次最多 `NF_TRIAL_MAX` 秒。
+     - 要確認 license 釋放。
+     - 第 2 路的指令不對主租約的播放送訊號。
+   - 隔離測試、review、合併後才啟用。Disney+ 的第 2 路由 lead 執行 `trial on --service disney`。
+4. **第 1 次實播：** 能發第 2 路後，lead 發給 qa。qa 照決定 90 播 30 秒，寫 `docs/qa/NF-LEASE-TRIAL.md`：license 已釋放、已歸還、使用者的播放沒有受影響。
+5. **網頁版觀察：** 第 2 路只用於 omniplay 的無頭播放。UX-OBS-1 用測試瀏覽器，播放不經過 `nflease.py run`，所以仍用主租約，等使用者的播放結束。第 1 次實播通過後，lead 再評估第 2 路能不能用於網頁版觀察。
+
+### lead 決定 99：海報快取的路徑（qa `docs/qa/M6.md` 第 49 行，2026-12-16）
+
+**判斷：** 缺陷。TD-RENAME-DIRS 漏改海報快取的路徑。
+
+- REQ-CLI-054 的對照表（`docs/requirements/cli.md` 第 75 行，lead 決定 58）：`~/.cache/nfview/` 改成 `~/.cache/omniplay/`，舊快取不搬，重新下載。
+- 程式仍用舊名稱：`src/poster.rs` 第 97 行 `base.join("nfview/posters")`。`src` 內其他路徑都已改成 omniplay（`rg` 只剩這 1 處與搬移程式）。
+- 文件也還是舊名稱：REQ-PLAY-113（`player.md` 第 171 行）、`browse.md` 第 20、97 行、`docs/usage.md` 第 57 行。這些是 REQ-CLI-054 之前寫的，以 REQ-CLI-054 為準。
+
+**做法（DEF-POSTER-CACHE-PATH）：**
+
+1. 新路徑：`$XDG_CACHE_HOME/omniplay/posters/`。沒有設定 `XDG_CACHE_HOME` 時用 `~/.cache/omniplay/posters/`。
+2. 舊的 `~/.cache/nfview/posters/` 不搬、不讀、不刪。
+3. swe 的範圍：`src/poster.rs`（含測試）、`docs/usage.md` 第 57、82 行。
+4. sa 修 REQ-PLAY-113、`browse.md` 第 20、97 行、REQ-MSV-063 的目錄清單。
+5. 版本建議 0.4.0：REQ-CLI-054 是 0.4.0 的需求，只改 1 行程式。v0.4.0 還沒切線。排序由 pm 決定。
+
+### lead 決定 100：BRAND-ICONS 由臨時 tab 做（2026-12-16）
+
+coordinator 轉達使用者的新需求：omniplay 的 icon 與 banner 設計稿，5 種風格，1 個 HTML 頁面並排比較。
+
+- 執行者：臨時 tab `design-1`。只寫 `docs/brand/` 的設計稿，不改程式，不佔 swe 名額（swe 名額 2 個是開發程式用，決定 85）。流程照 issue：PR、review、platform 合併。
+- 位置：`docs/brand/index.html`，各風格的 SVG 在 `docs/brand/<風格代號>/`。
+- 版本：不排版號，不在執行檔內，不擋出版。合併時版本範圍檢查要豁免，同決定 92。
+- 界線：原創，不用任何服務的名稱、標誌、配色、字型。頁面不載入外部資源。
+- 完成後 lead 把檔案路徑回報 coordinator。
+
+### lead 決定 101：正體字幕轉台灣用語（使用者需求，2026-12-16）
+
+使用者需求：字幕語言是正體中文時，把大陸用語轉成台灣用語。只轉用詞，其他語言與簡體字幕不動。使用者附了 opencc-js 的驗證結果與歧義詞清單。
+
+**判斷：** 可行。omniplay 自己解析字幕（`src/subs.rs` 的 `parse` 產生 `Track`），字幕軌的語言來自 manifest，不需要網頁版那種攔截 fetch 的做法。
+
+**做法（TD-SUB-TWTERMS，暫名）：**
+
+1. 位置：字幕解析成 `Cue` 之後、交給畫面之前，轉換每個 `Span` 的文字。整份字幕轉 1 次，不在每格畫面轉。標籤、時間碼、樣式不受影響。
+2. 條件：字幕軌的語言是 `zh-Hant`、`zh-TW`、`zh-HK`（HK 也轉成台灣用語）。其他語言、`zh-Hans`、圖片字幕不轉。本機字幕（`--subs`）依檔名或設定的語言判斷，不確定時不轉。
+3. 字典：OpenCC 1.4.2 的 `t→twp`（正體轉台灣用語含詞組）。
+   - OpenCC 與 opencc-js 最新的正式版都是 1.4.2（2026-08-22）。1.5.0-beta.0（2026-09-21）是測試版，不用。
+   - Rust 實作優先選純 Rust（例如 `ferrous-opencc`），不連結 C 函式庫。純 Rust 套件有沒有 `t2twp` 的字典是 **[不確定]**，swe 先確認。沒有時，把 OpenCC 1.4.2 的 TW 詞組字典（Apache-2.0）放進 repo，自己做最長比對。
+4. 補充表與例外表：
+   - 補充：`點贊→按讚`、`質量→品質` 等 OpenCC 沒有轉的詞。
+   - 例外：歧義詞不換，例如「項目」「文件」「質量（物理）」「登錄」。原則是不確定就不換。「質量」放在補充表或例外表，由 sa 依語料決定。
+   - 2 個表放在 1 個資料檔，swe 不在程式中寫死。
+5. 開關：預設開啟。設定或環境變數可以關閉，sa 定名稱。log 印 1 行 `subs twterms on lang=<語言> changed=<改動的字數>`，不印字幕內容。
+6. 界線：字幕不是加密內容，在本程序內轉換可以。不送任何新請求，不下載字典（字典隨程式提供）。介面不用服務名稱。
+7. 驗收語料：
+   - 使用者的 5 句、歧義詞 4 個、OpenCC 漏轉的 2 個。
+   - 不該轉的句子：簡體、英文、已是台灣用語。
+
+**分工：** pm 登錄並排版本（建議 0.5.0）。sa 寫 REQ：語言條件、補充表與例外表的內容、開關、驗收語料。lead 在 REQ 完成後派工。
+
+### lead 決定 102：台灣用語轉換加畫面上的開關（使用者需求，2026-12-16）
+
+使用者要求「正體中文校正要有選項可以開關」。REQ-PLAY-059 已有命令列參數與環境變數，這次加畫面上的開關。
+
+1. 位置：播放器的音軌與字幕面板（`src/player_menu.rs`）。字幕欄的下方加 1 個切換項目「台灣用語」，顯示目前的狀態（開、關）。
+2. 只在目前的字幕軌符合 REQ-PLAY-057 的語言條件時可以切換。其他語言時項目顯示停用。
+3. 切換後 1 秒內，畫面上的字幕換成轉換後或原始的內容。播放不中斷，不重新下載字幕。做法：保留原始的 cue，切換時重新套用或還原。
+4. 記住選擇：存在 `~/.config/omniplay/settings.json`（新檔，寫法照 `svcconfig` 的暫存檔、0600、`rename`），下次播放沿用。優先順序：命令列參數 > 環境變數 > 畫面上記住的選擇 > 預設（開）。
+5. 鍵盤可以操作，按鍵寫進 `docs/usage.md`。介面只用文字與中性色。
+6. 本項併進 TD-SUB-TWTERMS（還沒有派工），Scope 加 `src/player_menu.rs` 與設定的讀寫。sa 補 REQ-PLAY-059。
+
+### lead 決定 103：待使用者回答的事，agent 先自己決定（使用者問，2026-12-16）
+
+使用者問 lead、qa、pm、sa 能不能自己決定待回答的 6 件事。只有要使用者的帳號操作、使用者的桌面、使用者自己的 session 才問使用者。其他依下表處理。
+
+| 項目 | 處理 |
+|---|---|
+| 試看何時結束 | 使用者的租約過期就收回，不等使用者回答。使用者的程序不停止。使用者再播放時用第 2 路，每個服務上限 2（決定 98） |
+| Disney+ 的設定檔切換、Netflix 的設定檔切換 | 不切換。qa 記「未驗證」：REQ-PRF-020 後半、REQ-PRF-013、TD-NF-PRF-STALE |
+| 兒童設定檔 | 不選。qa 只記選單上有沒有兒童標示，其他記「未驗證」 |
+| D1-LOGIN-BROWSER 的真實登入 | 暫緩。pm 保留為 Pending，使用者主動提出時再做 |
+| Disney+ 測試瀏覽器開在使用者桌面 | 使用者同意（2026-12-16 22:4x）。DSN-ACCT-1 開始時，lead 開在使用者桌面（CDP 9335），做完就關 |
+| 恢復 coordinator session | 問使用者 |
+
+2026-12-16 22:31，USER-DSN 租約已過期（20:44）。使用者的 `omniplay-dev browse`（PID 22373）還開著，lead 不停止它。lead 收回 USER-DSN，把 Netflix 主租約發給 qa 做 UX-OBS-1。
+
+### lead 決定 104：重新登入畫面的 `Q`（DEF-RELOGIN-Q，2026-12-16）
+
+pm 登錄 DEF-RELOGIN-Q：選片畫面的重新登入畫面開著時，按 `Q` 不會結束程式。
+
+1. 預期行為：重新登入畫面開著時，按 `Q` 結束程式。和設定檔選單相同（`docs/usage.md` 第 886 行：`Esc` 關閉選單，`Q` 結束程式）。選片畫面的其他地方，`Q` 也是結束程式（第 883 行）。
+2. `Esc` 與「取消」照舊：關閉重新登入畫面，回到選片畫面（REQ-MSV-041）。
+3. 結束前照 REQ-PLAY-090 的順序收尾。重新登入畫面開著時沒有播放，沒有 license 要釋放。背景的登入檢查（REQ-MSV-042）照一般結束停止，不再讀登入資料檔。
+4. 對照的 REQ：sa 在 REQ-MSV-041 加 1 句與 1 項驗收：「按 `Q`，程序 2 秒內結束，結束碼 0」。用 REQ-MSV-040 的注入變數開啟畫面，Netflix 與 Disney+ 各做 1 次。
+5. 驗收用 `NFVIEW_UI_SCRIPT` 送 `Q`，不用真實帳號。`docs/usage.md` 的重新登入畫面段落加 `Q` 的說明。
+
+### lead 決定 105：UX-OBS-1 之後的 4 項（2026-12-16）
+
+pm 的請求見 `handoff/UX-OBS-1-pm.md` 第 4 節。觀察紀錄是 `docs/qa/UX-OBS-1.md`（6fb3e13）。sa 已改 REQ（06c49fe）。
+
+**1. UX-PLAYFLOW 的範圍與拆法**
+
+- 不拆，1 個任務。網頁版的流程大多已有對應的實作：
+  - 詳細頁開在首頁上方：UX-DETAILS。
+  - 返回鍵回到詳細頁：DEF-PLAY-BACK。
+  - 片尾自動換集：DEF-UX-NEXT-TRANSITION。
+- 本任務只補 REQ-BRW-020、022、024 與 REQ-UX-006、010 的驗收中沒有通過的部分。做法：swe 先在基底逐條執行這些驗收，在 PR 列出每條的結果，再只修沒有通過的項目。預期要修的有 2 項：
+  - 「繼續觀看」的卡片改成開詳細頁，不直接播放。
+  - 點詳細頁外面時關閉詳細頁。
+- 「繼續觀看直接播放」作廢（REQ-UX-006 已改）。UX-CARD 拿掉這一項。
+- 基底用 `origin/UX-NAV-BAR`（含 UX-HOME、UX-DETAILS）。PR 在 #257 之後合併。
+- `Esc`、`Q` 先照 REQ-BRW-024 保留。使用者回答拿掉時，再開 1 個小任務。
+- 不播預告（REQ-UX-009）。hover 展開卡片屬於 UX-CARD，不在本任務。
+
+**2. DEF-SUB-MENU-CLOSE-POS 的做法**
+
+- `src/player_menu.rs`：字幕的「關閉」改成捲動清單第 1 項，不再固定在上方，和其他字幕一起捲動。
+- 鍵盤的焦點順序不變：「關閉」仍是字幕欄的第 1 項。用方向鍵移到「關閉」時，清單自動捲到最上方。
+- 開面板時捲到目前選中的項目（REQ-UX-054）。選中的是「關閉」時，清單在最上方。
+- 可見範圍的計算拿掉「關閉」固定區的高度。
+- TD-SUB-TWTERMS（#255，等切線）也改 `src/player_menu.rs`，加「台灣用語」開關。所以基底用 `origin/TD-SUB-TWTERMS`，PR 在 #255 之後合併。
+- 驗收：REQ-UX-054。另加 1 張截圖：清單捲到最下方時，「關閉」不在畫面內。
+
+**3. UX-OBS-2 的交接單**
+
+lead 寫 `wt/lead-build/ux-obs-2.md`。R-UXNAV 觀察的租約歸還後，再發 UX-OBS-2 的租約。
+
+**4. DEF-BRW-VWHEEL：捲出畫面時的焦點**
+
+- 直向滾輪只捲動頁面，不移動焦點。
+- 焦點所在的排完全捲出畫面時，焦點移到畫面內的排：
+  - 往下捲時，移到第 1 個完整看得到的排。
+  - 往上捲時，移到最後 1 個完整看得到的排。
+  - 欄位置保留排內的同一個位置。新排的卡片較少時，移到最後 1 張。
+- 焦點移動時不自動捲動頁面，也不展開卡片（REQ-UX-004：鍵盤焦點不展開）。
+- 之後按方向鍵，從新的焦點移動。移動後焦點的排要在畫面內，必要時才捲動。
+- 滑鼠停在卡片上時照 REQ-UX-004，和焦點無關。
+- 驗收加 1 項：焦點在第 1 排，往下捲到第 1 排完全不在畫面內，按右鍵 1 次。焦點在畫面內的排，頁面沒有跳回第 1 排。
+
+### lead 決定 106：R-UXNAV 觀察的後續（2026-12-16）
+
+觀察紀錄：`docs/qa/UX-OBS-1.md` 的「R-UXNAV 觀察」（109f58c）。
+
+1. **`pageId` 是 UUID：** 判定為頁面的識別值，不是登入資料。但它可能依帳號或設定檔而不同，所以值不寫檔。只記下列 4 件事：
+   - 格式：UUID 的版本位元（第 13 個字元），長度。
+   - 同一頁重新開啟 2 次，值相同或不同。
+   - 不同頁之間，值相同或不同。
+   - 換頁後 `FetchMoreSections` 的 `pageId` 和開頁的值相同或不同。
+   比較只在記憶體做，輸出只有「相同」「不同」。其他變數的值照原規則。`pageId` 以外的 UUID 命中仍照原規則停止。
+2. **補觀察併進 UX-OBS-2 的租約：** 不另外申請。UX-OBS-2 的交接單加第 5～7 項：
+   - 5：n2 重跑（O-1～O-5），用第 1 點的 `pageId` 規則。
+   - 6：O-7 的圖片參數（n3 的請求清單），照原規則記錄。
+   - 7：O-8 的自製片。從節目或電影頁找 1 部有自製標示的片，記錄卡片圖有沒有角標與片名字樣。找不到時記 **[不確定]**。
+3. **頂端列（sa 第 1 點）：** 網頁版沒有「我的頁面」。`nav-myProfile` 連到 `/browse/my-list`，就是「我的清單」。
+   - 頂端列只留「我的清單」，拿掉「我的頁面」。「我的清單」開 `NavPage::My` 的頁面。項目變成 8 個：首頁、節目、電影、最新熱門、我的清單、按照語言瀏覽、搜尋、設定檔。
+   - UX-NAV-DSN 用 `NavPage::My` 做 Disney+ 片單頁，這頁也放在「我的清單」。
+   - 913 px 的視窗只看到這些項目。較寬的視窗是否另有「我的頁面」，UX-OBS-2 用 1920 px 寬確認。有的話再加回。
+   - 實作放在 UX-NAV-MY：改頂端列的名稱與項目數，不另開任務。
+4. **按照語言瀏覽（sa 第 2 點）：** 照觀察改成格狀清單加 2 個下拉選單，不是排。sa 依觀察改 REQ-UX-060 的這一頁。UX-NAV-LANG 照新的 REQ 做。
+5. **看過的預告（sa 第 3 點）：** 這次沒有找到。UX-NAV-MY 只做清單。UX-OBS-2 用 1920 px 寬再找 1 次。還是找不到時，pm 從 REQ-UX-062 拿掉。
+6. **卡片的片名（sa 第 4 點）：** 網頁版的卡片圖已有片名字樣，卡片下方沒有文字。omniplay 照網頁版：卡片有圖時，不顯示下方的片名文字。沒有圖時，顯示片名文字（REQ-UX-063 的備用）。放在 UX-CARD。
+7. **通知鈴（sa 第 5 點）：** 照觀察寫。未讀只顯示 1 個點，不顯示數字。滑鼠停留或點選都開清單。資料來源還不確定（首頁內嵌快取的 `notifications(...)` 沒有解析）。UX-NOTIFY 等 UX-OBS-2 的第 5 項（n2）有結果再決定可不可行。
+
+### lead 決定 107：會卡住的流程與改法（使用者要求，2026-12-17）
+
+使用者要求檢查流程中會卡住的地方，並改善。lead 找到 6 個，處理如下。
+
+| # | 卡住的地方 | 這次的例子 | 改法 |
+|---|---|---|---|
+| 1 | 新模組都在 `src/lib.rs` 的同一處加 `pub mod`，平行的分支互相衝突 | #191、#194 和 #187 衝突 | lead 派工前先在 main 建空檔與 `pub mod` 行（AGENTS.md 已有這條，lead 沒有照做）。之後派工一律照做 |
+| 2 | 只有清單行或 `Cargo.lock` 的衝突，也要等 swe 名額 | #191、#194 等名額 | platform 可以自己解「機械式衝突」，見下方規則 |
+| 3 | 下一版的 PR 堆在佇列，等切線時和 main 的差距變大 | 0.5.0 有 11 個 PR 等切線 | 切線條件只看「目標任務已合併」。條件式或要使用者帳號的任務不放進目標任務，改用 hotfix 或下一版（照決定 103 的例外） |
+| 4 | 疊在一起的分支（UX-HOME → UX-DETAILS → UX-NAV-BAR）照順序合併時，下層的 PR 和 main 衝突 | #220、#226 衝突，#257 沒有 | 合併最上層 PASS 的 PR。下層的 commit 已在其中，下層的 PR 隨它合併後關閉，不另外解衝突 |
+| 5 | `/tmp`（32G tmpfs）被 build 產物塞滿，build 與 Bash 輸出失敗 | rc.1 第 1 次 build 失敗、swe-141 停住 | platform 合併後刪除該 swe 的 scratchpad 中的 `target/`（絕對路徑）。lead 關 swe tab 時檢查 `df -h /tmp`，用量超過 80% 時清理已關閉的 swe 的 `target/` |
+| 6 | qa 的停止條件「有其他 omniplay 程序就停」被使用者自己長時間開著的程序擋住 | 使用者的 `omniplay-dev browse` 開了數小時 | 使用者的程序（不是 qa 或 swe 開的、pane 不是 qa）不算。qa 記下 PID 並繼續，不停止它。只有在播放中（log 有 `license ok`）才算佔用名額 |
+
+**機械式衝突的規則（第 2 項）：**
+
+- 範圍只有 3 種：
+  - `src/lib.rs` 與 `commands/mod.rs` 的清單行：2 邊都保留，照字母序。
+  - `Cargo.lock`：用 `cargo update -w` 重新產生，不升級其他套件。
+  - `docs/usage.md` 中 2 邊各自新增的段落：2 邊都保留，不改內容。
+- platform 在 `../wt/platform-merge` 把 main 合併進功能分支，解完衝突、build、`cargo test`、clippy、regress 都通過後，在功能分支 commit 合併，再照常合併到 main。
+- 合併 commit 的訊息寫 `<TaskID>: merge main (mechanical conflict: <檔案>)`。測試報告列出解了哪些行。
+- 其他衝突（程式內容、同一段文字）照舊退回 swe。
+- AGENTS.md 的 platform 角色「不改功能程式碼」不變：清單行、lock 檔與段落並存不算功能程式碼。coordinator 更新 AGENTS.md 的說明。
+
+**決定 107 補充（2026-12-17）：** 機械式衝突加第 4 種：同一行 `use` 的匯入清單，2 邊各加了不同的名稱。解法是取 2 邊的聯集，照原本的排序。build、clippy 沒有 `unused import` 警告才算解完。例子：#263 的 `commands/browse.rs` 第 36～40 行（`NavPage`、`PageError` 與 `events`）。

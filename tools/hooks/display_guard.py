@@ -26,6 +26,7 @@ import re
 import shlex
 import sys
 import urllib.parse
+from pathlib import Path
 
 NAME = re.compile(r"(omniplay|nfview|nfplay)(-rc)?")
 GUI_TESTS = {"test-video", "test-play", "test-audio", "test-subs-render"}
@@ -47,6 +48,8 @@ WRAPPER = re.compile(r"^(-.+|\d+[smh]|\$.+|[A-Z_][A-Z0-9_]*|env|timeout|nice|set
                      r"|nflease\.py|run|python3?)$")
 SHELL_IN = re.compile(r"(^|[\s/;&|(])(ba|z|da)?sh\b[^<\n]*<<")
 
+ROLES = json.loads((Path(__file__).resolve().parent / "roles.json").read_text())  # panes: only in roles.json
+
 
 def heredocs(cmd):
     """(command text without heredoc bodies, [(body, quoted)]). A body that a shell reads stays in the text.
@@ -61,23 +64,30 @@ def heredocs(cmd):
     return HEREDOC.sub(cut, cmd), bodies
 
 
+# A # after one of these (or at the start) starts a comment. Not after ( or ): `$((1))#x`, `$(a)#x`,
+# `@(#x)` are one word in bash, the # is no comment. Missing a comment only makes the hook stricter.
+COMMENT_AFTER = " \t\n;&|"
+
+
 def strip_comments(text):
     """Remove bash comments: a # outside quotes at the start of a word, up to the end of the line.
-    A # inside a word (https://x#.netflix.com) is not a comment."""
+    A # inside a word (https://x#.netflix.com) is not a comment (COMMENT_AFTER). Also removes a line continuation
+    (backslash, newline) outside single quotes, as bash does: `omniplay \\<newline>play` is `omniplay play`."""
     out, i, n, sq, dq = [], 0, len(text), False, False
     while i < n:
         c = text[i]
         if sq:
             sq = c != "'"
         elif c == "\\":
-            out.append(text[i:i + 2])
+            if text[i + 1:i + 2] != "\n":
+                out.append(text[i:i + 2])
             i += 2
             continue
         elif c == "'" and not dq:
             sq = True
         elif c == '"':
             dq = not dq
-        elif c == "#" and not dq and (i == 0 or text[i - 1] in " \t\n;&|()"):
+        elif c == "#" and not dq and (i == 0 or text[i - 1] in COMMENT_AFTER):
             j = text.find("\n", i)
             i = n if j < 0 else j
             continue
@@ -88,7 +98,8 @@ def strip_comments(text):
 
 def segments(cmd):
     """Simple commands of a shell command line as token lists (quotes removed).
-    Splits at ; & | ( ) and newlines; drops redirections (operator, target, fd number)."""
+    Splits at ; & | ( ) and newlines; drops redirections (operator, target, fd number). A heredoc or
+    here-string (<<, <<-, <<<) leaves the word STDIN in its place: text on stdin (DEF-HOOK-BACKTICK)."""
     cmd = re.sub(r"(?<![^\s;&|(])\d+(?=[<>])", "", cmd)  # fd number of a redirection (2>&1)
     cmd = strip_comments(cmd)
     try:
@@ -109,6 +120,8 @@ def segments(cmd):
             cur = []
         elif REDIR.match(t):
             skip = True
+            if t.startswith("<<"):
+                cur.append(STDIN)
         else:
             cur.append(t)
     if cur:
@@ -143,6 +156,7 @@ def invocation(toks, strict=False):
     for i, t in enumerate(toks):
         if strict and ("<" in t or ">" in t or not (
                 ASSIGN.match(t) or NAME.fullmatch(t.rsplit("/", 1)[-1]) or WRAPPER.match(t.rsplit("/", 1)[-1])
+                or MARK in t  # a substitution, as a $word: maybe a wrapper or nothing (DEF-HOOK-BACKTICK)
                 or (t.isdigit() and i and toks[i - 1] in ("timeout", "-n")))):
             return None
         if (ASSIGN.match(t) or not NAME.fullmatch(t.rsplit("/", 1)[-1])
@@ -162,6 +176,10 @@ def invocation(toks, strict=False):
 UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 SERVICES = ("netflix", "disney")
 ANY = "any"  # service unknown: refused under any lease (DEF-HOOK-SVC, lead decision 2 revised)
+# DEF-HOOK-BACKTICK: `scan` puts MARK in place of each `...`, $(...), <(...), >(...) (its words are known only
+# when it runs); `segments` puts the word STDIN in place of a heredoc or here-string. No shell text has them.
+MARK = "\x00"
+STDIN = "\x01"
 SERVICE_DOMAIN = {"netflix": "netflix.com", "disney": "disneyplus.com"}
 
 
@@ -209,11 +227,14 @@ def target_services(target):
         netflix.com or a subdomain: netflix; disneyplus.com or a subdomain: disney; any other
         host: none (no license of these 2) only with `http(s)://` written in the argument, else ANY.
       - anything else (other scheme, bad %, non-ASCII host, IP, empty host, $ID, $(...), ...): ANY.
+      - a MARK anywhere in it (a substitution, also in the middle of a URL): ANY.
     Stricter, as in M4: "netflix.com" / "disneyplus.com" anywhere in it also asks for that lease.
     ANY is refused under every lease (`uncovered`)."""
     t = url_clean(target)
     low = t.lower()
-    if re.fullmatch(r"\d+", t):
+    if MARK in target:
+        need = {ANY}
+    elif re.fullmatch(r"\d+", t):
         need = {"netflix"}
     elif re.fullmatch(rf"(entity-)?{UUID}", low):
         need = {"disney"}
@@ -255,13 +276,23 @@ NONE = frozenset()
 
 def classify(args, xargs=False):
     """(window, services whose lease is needed) for the arguments of a player run.
-    xargs: more arguments come from stdin."""
+    xargs: more arguments come from stdin.
+    DEF-HOOK-BACKTICK (lead): a substitution (MARK) in the arguments of `play`, or a heredoc or
+    here-string on its stdin: ANY. A substitution or a $variable as the command: ANY. One in the
+    browse arguments: the browse lease (it may give no words, or options)."""
+    stdin = STDIN in args
+    args = [a for a in args if a != STDIN]
+    dyn = any(MARK in a for a in args)
     if not args:
         return True, NETFLIX
     c, rest = args[0], args[1:]
+    if MARK in c or "$" in c:  # the command itself is known only when it runs
+        return True, NONE if "--fake" in args else frozenset({ANY})
     if c in ("help", "--help", "-h"):
         return False, NONE
     if c.startswith("-") or c == "browse":  # the browse window; options only = browse
+        if any(MARK in a or "$" in a for a in args):
+            return True, NONE if "--fake" in args else NETFLIX
         words, ok = options(args if c.startswith("-") else rest, BROWSE_OPTS)
         if not ok or words:
             return False, NONE
@@ -270,6 +301,8 @@ def classify(args, xargs=False):
         targets, ok = options(rest, PLAY_OPTS)
         if "--fake" in rest:
             return True, NONE
+        if dyn or stdin:
+            return True, frozenset({ANY})
         if xargs and ok and not targets:  # xargs adds the target from stdin: the hook cannot see it
             return True, frozenset({ANY})
         if not ok or not targets or targets[0].startswith("<"):  # usage error or a <placeholder>
@@ -291,9 +324,11 @@ def under_lease(toks):
             if t.endswith("nflease.py") and toks[i + 1:i + 2] == ["run"]}
 
 
-def substitutions(text):
-    """[(inner command, text before it)] for each $(...), <(...), >(...) and `...` outside single quotes,
-    also inside double quotes (bash runs $(...) and `...` there too). A backslash escapes the next character."""
+def substitutions(text, comments=True):
+    """[(inner command, text before it, end index)] for each outermost $(...), <(...), >(...) and `...`
+    outside single quotes, also inside double quotes (bash runs $(...) and `...` there too). A backslash
+    escapes the next character. end index is None when the substitution has no end (`mask` keeps that text).
+    comments (command text, not a heredoc body): a comment (`strip_comments`) holds no substitution."""
     out, i, n, sq, dq = [], 0, len(text), False, False
     while i < n:
         c = text[i]
@@ -305,20 +340,35 @@ def substitutions(text):
             sq = True
         elif c == '"':
             dq = not dq
+        elif comments and c == "#" and not dq and (i == 0 or text[i - 1] in COMMENT_AFTER):
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+            continue
         elif c == "`":
             j = text.find("`", i + 1)
-            j = n if j < 0 else j
-            out.append((text[i + 1:j], text[:i]))
-            i = j
+            out.append((text[i + 1:] if j < 0 else text[i + 1:j], text[:i], None if j < 0 else j + 1))
+            i = n if j < 0 else j
         elif text.startswith(("$(", "<(", ">("), i) and not text.startswith("$((", i):
             depth, j = 1, i + 2
             while j < n and depth:
                 depth += {"(": 1, ")": -1}.get(text[j], 0)
                 j += 1
-            out.append((text[i + 2:j - 1], text[:i]))
+            out.append((text[i + 2:j - 1] if not depth else text[i + 2:], text[:i], None if depth else j))
             i = j - 1
         i += 1
     return out
+
+
+def mask(text, subs):
+    """text with MARK in place of each substitution of `subs` (`substitutions(text)`) that has an end.
+    One without an end (a syntax error) stays: its words stay visible."""
+    out, pos = [], 0
+    for _, prefix, end in subs:
+        if end is None:
+            continue
+        out += [text[pos:len(prefix)], MARK]
+        pos = end
+    return "".join(out) + text[pos:]
 
 
 def lease_before(prefix):
@@ -352,13 +402,22 @@ def scan(cmd, depth=0):
     $(...) and `...` are scanned too. A lease covers only its own service (`nflease.py run --service S`)."""
     window, lease = False, set()
     text, bodies = heredocs(cmd)
-    if depth < 3:
-        for inner, prefix in substitutions(text) + [x for b, quoted in bodies if not quoted for x in substitutions(b)]:
-            w, l = scan(inner, depth + 1)
-            window, lease = window or w, lease | uncovered(l, lease_before(prefix))
+    subs = substitutions(text) if depth < 3 else []
+    for inner, prefix, _ in subs + [x for b, quoted in bodies if not quoted and depth < 3 for x in substitutions(b, False)]:
+        w, l = scan(inner, depth + 1)
+        window, lease = window or w, lease | uncovered(l, lease_before(prefix))
+    # Simple commands as before this change (a substitution splits the words), and again with MARK in
+    # place of each substitution (its words are known only when it runs: DEF-HOOK-BACKTICK). Both count,
+    # so the result is never wider than before.
     lines = [p.strip().lstrip("(").split() for b, quoted in bodies
              for p in re.split(r"[;&|\n]+" if quoted else r"[;&|\n`]+|\$\(", b)]
-    for toks, strict in [(t, False) for t in segments(text)] + [(t, True) for t in lines if t]:
+    lines += [p.strip().lstrip("(").split() for b, quoted in bodies if not quoted and depth < 3
+              for p in re.split(r"[;&|\n]+", mask(b, substitutions(b, False)))]
+    words = [(t, False) for t in segments(text)] + [(t, True) for t in lines if t]
+    if subs:
+        words += [(t, False) for t in segments(mask(text, subs))]
+    for toks, strict in dict.fromkeys((tuple(t), strict) for t, strict in words):
+        toks = list(toks)
         for i, t in enumerate(toks):
             if depth < 3 and i and toks[i - 1] == "-c" and " " in t:
                 w, l = scan(t, depth + 1)
@@ -381,14 +440,17 @@ def scan(cmd, depth=0):
 LEASE_MSG = {
     "netflix": lambda root: (
         "使用者要求：Netflix license 只由 lead 發放，同一時間只能 1 個。播放或開啟帳號的瀏覽頁要先向 lead 申請租約"
-        "（herdr agent prompt w1A:p8 \"NETFLIX 申請 <TaskID>\"），收到核准後用 "
+        f"（herdr agent prompt {ROLES['lead']} \"NETFLIX 申請 <TaskID>\"），收到核准後用 "
         f"{root}/tools/nflease.py run -- {root}/tools/headless.sh omniplay play <id> 執行；播完執行 {root}/tools/nflease.py return。"
+        f"lead 核准第 2 路試用時改用 {root}/tools/nflease.py run --slot trial -- ...，播完執行 {root}/tools/nflease.py return --slot trial。"
         "只有 lead 能執行 nflease.py grant／revoke。公開測試內容用 --fake 或 test-*，不需要租約。"),
     "disney": lambda root: (
         "Disney+ 的播放也要 lead 發放的租約，同一時間只能 1 個。先向 lead 申請 Disney+ 租約"
-        "（herdr agent prompt w1A:p8 \"DISNEY+ 申請 <TaskID>\"），收到核准後用 "
+        f"（herdr agent prompt {ROLES['lead']} \"DISNEY+ 申請 <TaskID>\"），收到核准後用 "
         f"{root}/tools/nflease.py run --service disney -- {root}/tools/headless.sh omniplay play <entity-id> 執行；"
-        f"播完執行 {root}/tools/nflease.py return --service disney。Netflix 的租約不能用來播 Disney+。"),
+        f"播完執行 {root}/tools/nflease.py return --service disney。"
+        f"lead 核准第 2 路試用時改用 {root}/tools/nflease.py run --service disney --slot trial -- ...，播完執行 {root}/tools/nflease.py return --service disney --slot trial。"
+        "Netflix 的租約不能用來播 Disney+。"),
     ANY: lambda root: (
         "無法判斷播放目標的服務。目標請寫成字面的 id 或網址（Netflix 的數字 id 或網址、Disney+ 的 `entity-<UUID>` 或網址），"
         "不要用變數或指令代換。持有任何服務的租約也不放行。"),

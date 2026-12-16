@@ -39,3 +39,29 @@
 
 - 記錄：scratchpad 的 `dsn.log`、`dsn/test.log`、`dsn/build.log`、`dsn/e1.err`、`dsn/e2.err`。
 - 腳本：scratchpad 的 `dsn.sh`。
+
+## v0.4.0-rc.1 重測
+
+- **版本：** v0.4.0-rc.1（`526e24b`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（`~/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
+- **判定：** PASS（不用帳號的範圍），帳號實測待 qa
+- **日期：** 2026-12-17 00:32～00:33
+- **執行環境：** 每次都用新的暫時 `HOME`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_CACHE_HOME`。設 `OMNIPLAY_NO_AUDIO=1`。`login` 一律在 `unshare -rn`（沒有網路）內執行。只跑送出請求前就停止的路徑。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| `cargo test`（5-1、5-2、7.5 驗收 1、2 的測試） | PASS | rc 的 `cargo test --release --locked`（platform，`docs/releases/v0.4.0-rc.1.log`，`526e24b`）：lib 587 passed，0 failed，4 ignored。omniplay bin 19 passed。rc 沒有跑 clippy，clippy 以合併時 platform 的結果為準 |
+| 輸入法提示 | PASS | `git grep -F 526e24b -- src`：`輸入密碼前，請先關閉輸入法（切到英文）。` 1 個檔案。`已取消，沒有送出。` 1 個檔案 |
+| 錯誤的 email | PASS | `OMNIPLAY_DISNEY_DEBUG=1`，輸入 `not-an-email`：`Disney+: enter an email address`，結束碼 1。`[disney debug]` 0 行，表示沒有送請求。暫時 `HOME` 有 4 個檔案，都是 `XDG_CACHE_HOME` 的 Mesa 快取，和原報告的說明相同 |
+| 沒有服務名稱 | PASS | `omniplay login`：結束碼 2，`usage: omniplay login <service>; services: netflix, disney`。下一行多了 `--from-browser` 的用法（D1-LOGIN-BROWSER） |
+| 機密 | PASS | 本次所有 stdout、stderr：`rg 'eyJ\|Bearer [A-Za-z0-9]'` 0 個檔案 |
+| clippy、regress | PASS | rc 的 `cargo test --release --locked`（platform，`docs/releases/v0.4.0-rc.1.log`，`526e24b`）：lib 587 passed，0 failed，4 ignored。omniplay bin 19 passed。rc 沒有跑 clippy，clippy 以合併時 platform 的結果為準。qa-2 的 rc regress：`summary pass=16 diff=0`，`load_max=35.45 lowload=1`（`--max 99 --hold 1`，`--base` 是 platform 的 m187 結果） |
+
+### 沒有重測的項目
+
+- 真實帳號的密碼登入：要用帳號，見下節。
+- 終端機的 raw mode 與還原：本次沒有終端機，以 `cargo test` 為準。
+
+### 帳號實測
+
+**[待 qa 帳號實測]**

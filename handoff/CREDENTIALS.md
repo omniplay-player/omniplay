@@ -26,7 +26,7 @@
 ## 登入
 
 1. lead 開瀏覽器或登入指令，停在登入頁。
-2. lead 通知 coordinator（`w1A:p2`）。coordinator 通知使用者。
+2. lead 通知 coordinator（`w1A:pCP`）。coordinator 通知使用者。
 3. 使用者自己輸入帳密。
 4. lead 確認登入成功。只看畫面或狀態碼，不讀 cookie。
 
@@ -36,10 +36,10 @@ YouTube 與 Disney+ 帳號實測的瀏覽器視窗開在使用者桌面，聲音
 
 - Netflix：照 `handoff/NETFLIX-SESSION.md` 的租約。
 - 其他服務：
-  1. 申請：`herdr agent prompt w1A:p8 "CRED 申請 <服務> <TaskID>"`。
+  1. 申請：`herdr agent prompt w1A:pAT "CRED 申請 <服務> <TaskID>"`。
   2. lead 在下方「目前交接」寫下交給誰、可以做什麼、到幾點。lead 在 issue 留言通知申請方。
   3. 申請方只用 lead 交給它的瀏覽器或指令。不自己開新的瀏覽器，不改設定檔目錄。
-  4. 用完：`herdr agent prompt w1A:p8 "CRED 歸還 <服務> <TaskID>"`。lead 關閉瀏覽器，清空「目前交接」。
+  4. 用完：`herdr agent prompt w1A:pAT "CRED 歸還 <服務> <TaskID>"`。lead 關閉瀏覽器，清空「目前交接」。
 - 同一個服務同一時間只交給 1 個角色。
 
 ## 目前交接

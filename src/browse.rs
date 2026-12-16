@@ -6,8 +6,14 @@
 //!   `Source` and one optional `Opener` per `ServiceId` (`Services`). A request goes to the
 //!   source of its service; a title plays with the opener of its service (license and progress
 //!   reports too, M3). A play start logs `play service=<name>` (REQ-MSV-020). A service
-//!   without an opener shows `NOT_WIRED` and sends no play request. Search uses
-//!   `Model::service` only (M2 merges it).
+//!   without an opener shows `NOT_WIRED` and sends no play request.
+//! - Search (M2, REQ-MSV-010～012): a term goes to every service at once (one search lane per
+//!   service). The results are grouped by service, in the home section order, under the plain
+//!   service name; the same title in two services stays in both groups. Each group shows when
+//!   its own reply comes; a failed group shows "<service> 搜尋失敗" while the others show their
+//!   results. A reply for an older term is dropped (one generation per service).
+//! - Retry by key (review N2, REQ-UX-050): `F5` sends the failed parts of the page again (home
+//!   sections, details, search groups), also while other sections or groups have content.
 //! - Home sections (M1, REQ-MSV-001～004): one section per service, in `ServiceId` order
 //!   (Netflix, then Disney+). Its title is the plain service name (`ServiceId::label`) in the
 //!   normal text colour. Each section loads on its own (home and row requests have one worker
@@ -32,6 +38,12 @@
 //!   shows "準備播放…" (`Esc` cancels). Then the playback screen (`ui::Player`) runs in this
 //!   window. Back on the details page (`Esc`, `Q`, end of play), `Engine::finish` has released
 //!   the license, so the same title can play again at once (no E123).
+//! - Next episode (REQ-UX-035, DEF-UX-NEXT-TRANSITION): when the player closes with a next
+//!   episode, the window keeps its fullscreen state and shows only an opaque transition screen
+//!   with the episode name (`Transit`) until the next player opens: no details page, no episode
+//!   list, no page input. `Esc` goes back to the details page; a failed start shows the error
+//!   with "重試" and "返回". The log has one `next transition frame=` line per frame with the
+//!   page draws since the start (0).
 //! - Retry after E123 (G7-RETRY): the E123 screen of the player has a retry button (`Enter`).
 //!   The player is dropped, then a start worker finishes the old engine (threads joined) and
 //!   only then opens the title and starts a new engine (`retry_work`), with "準備播放…" (`Esc`
@@ -43,13 +55,20 @@
 //! - Logs start with `[browse] t=<secs>`. They never contain a search term, an image URL query
 //!   string, a cookie or a catalog response body. Catalog responses stay in memory (REQ-BRW-071).
 
-use crate::catalog::{CatalogError, Details, Episode, Home, Image, Kind, Page, Row, RowId, RowOutcome, Season, TitleRef, PAGE};
+use crate::browse_relogin::{self, Auth, Auths, Watch};
+use crate::catalog_cache::{self, Cached};
+use crate::catalog::{Billboard, CatalogError, Details, Episode, Home, Image, Kind, Page, Row, RowId, RowOutcome, Season, TitleRef, PAGE};
 use crate::engine::{self, Engine};
 use crate::playreport::{self, PlayReport};
 use crate::poster::{self, Posters};
 pub use crate::service::{Res, Source};
-use crate::service::{ServiceId, TitleKey};
+use crate::service::{NavPage, PageError, Profile, ProfileError, Secret, ServiceId, TitleKey};
 use crate::subs_render;
+use crate::browse_details as details;
+use crate::browse_home::{self as home, BarHit, BarView, Focus, Head, Nav};
+use crate::browse_nav::{NavState, Tab};
+use crate::browse_profile::{self as profile, MenuKey, Profiles};
+use crate::browse_services::{self as svcset, Change, ServiceSet, SetKey};
 use crate::{nfsource, ui};
 use anyhow::{anyhow, bail, Context as _, Result};
 use eframe::egui::{self, Align2, Color32, Event, FontId, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, TextureHandle, Vec2};
@@ -80,7 +99,6 @@ pub const NOT_WIRED: &str = "這個來源的播放還沒有接上";
 // Neutral colours only (REQ-BRW-072). ACCENT is the same light grey as `ui.rs`.
 const ACCENT: Color32 = Color32::from_gray(225);
 const BG: Color32 = Color32::from_gray(18);
-const BAR_BG: Color32 = Color32::from_gray(30);
 const TILE_BG: Color32 = Color32::from_gray(70);
 const DIM: Color32 = Color32::from_gray(160);
 const TRACK: Color32 = Color32::from_gray(90);
@@ -95,7 +113,13 @@ const ROW_H: f32 = ROW_LABEL + TILE_H + 26.0;
 /// Home section title line, and the status box of a section that is loading or failed.
 const SECTION_H: f32 = 36.0;
 const SECTION_BOX_H: f32 = 150.0;
-const EP_H: f32 = 40.0;
+/// Space above the first home line (under the billboard) and below the last one.
+const PAGE_PAD: f32 = 12.0;
+/// `HomeState::view_h` until the renderer sets it: a section title and 3 rows.
+pub const VIEW_H: f32 = PAGE_PAD + SECTION_H + 3.0 * ROW_H;
+/// Search (M2): the status line of a group with no results, and one row of result tiles.
+const SEARCH_STATUS_H: f32 = 48.0;
+const SEARCH_ROW_H: f32 = TILE_H + 24.0;
 
 // ---------------------------------------------------------------------------------------------
 // Sources
@@ -103,6 +127,8 @@ const EP_H: f32 = 40.0;
 /// Requests of `op` (`home`, `row`, `details`, `seasons`, `episodes`, `search`, `continue` or
 /// `all`) started between `from` and `to` after the source was created fail with
 /// `CatalogError::Network` (the error `Catalog` returns after its 3 retries).
+/// `op` may start with a service id (`disney.search`, `netflix.home`, M2): the window is for the
+/// fake of that service. Without one it is for the Netflix fake (`FakeFail::of`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct FakeFail {
     pub op: String,
@@ -111,17 +137,42 @@ pub struct FakeFail {
 }
 
 impl FakeFail {
-    /// `<op>:<from_s>:<to_s>`, for example `home:0:30`.
+    /// `[<service>.]<op>:<from_s>:<to_s>`, for example `home:0:30` or `disney.search:0:60`.
     pub fn parse(s: &str) -> Result<FakeFail> {
         let p: Vec<&str> = s.split(':').collect();
         let secs = |x: &str| x.parse::<f64>().ok().and_then(|v| Duration::try_from_secs_f64(v).ok());
         match p.as_slice() {
             [op, a, b] => match (secs(a), secs(b)) {
-                (Some(from), Some(to)) => Ok(FakeFail { op: op.to_string(), from, to }),
-                _ => bail!("bad fail window {s:?} (want <op>:<from_s>:<to_s>)"),
+                (Some(from), Some(to)) => {
+                    let f = FakeFail { op: op.to_string(), from, to };
+                    f.service()?;
+                    Ok(f)
+                }
+                _ => bail!("bad fail window {s:?} (want [<service>.]<op>:<from_s>:<to_s>)"),
             },
-            _ => bail!("bad fail window {s:?} (want <op>:<from_s>:<to_s>)"),
+            _ => bail!("bad fail window {s:?} (want [<service>.]<op>:<from_s>:<to_s>)"),
         }
+    }
+
+    /// The service of the window and the op without its service prefix.
+    fn service(&self) -> Result<(ServiceId, &str)> {
+        match self.op.split_once('.') {
+            None => Ok((ServiceId::Netflix, &self.op)),
+            Some((name, op)) => match [ServiceId::Netflix, ServiceId::Disney].into_iter().find(|s| s.name() == name) {
+                Some(s) => Ok((s, op)),
+                None => bail!("fail window op {:?}: unknown service {name:?} (netflix, disney)", self.op),
+            },
+        }
+    }
+
+    /// The windows of `all` for the fake of `service`, without the service prefix.
+    pub fn of(all: &[FakeFail], service: ServiceId) -> Vec<FakeFail> {
+        all.iter()
+            .filter_map(|f| match f.service() {
+                Ok((s, op)) if s == service => Some(FakeFail { op: op.to_string(), from: f.from, to: f.to }),
+                _ => None,
+            })
+            .collect()
     }
 }
 
@@ -143,15 +194,51 @@ struct FakeRow {
 /// in any `titles-*.json`; search finds them), `home.json`, `config.json` (`delay_ms`, `fail` list of `{op, from_s, to_s}`). Image paths are files
 /// relative to the directory (`poster::Config::allow_files`). No network.
 /// The Disney+ fake (`load_disney`, M1): `disney-titles.json` and `disney-home.json`, string
-/// ids, no delay and no failure windows of its own. Ids are numbers or strings.
+/// ids, no delay. Its failure windows are the `fail` entries of `config.json` whose `op` starts
+/// with `disney.` (M2, review N5). Ids are numbers or strings.
+/// Profiles (P2, Netflix fake only): `profiles.json` (see `tests/fixtures/browse/gen-profiles.py`)
+/// lists the profiles, each with its own home file. The fake session starts on the first one
+/// (its home is `home.json`). Without the file, the fake has no profiles (`Unsupported`).
 pub struct FakeSource {
     titles: HashMap<String, FakeTitle>,
     order: Vec<String>,
-    rows: Vec<FakeRow>,
+    /// The rows of `home.json`.
+    rows: Arc<Vec<FakeRow>>,
+    profiles: Option<FakeProfiles>,
+    /// The top bar pages (UX-NAV-BAR): the rows of `page-<name>.json` (Netflix) or
+    /// `disney-page-<name>.json` (Disney+), one file per page. No file: no such page.
+    pages: BTreeMap<NavPage, Arc<Vec<FakeRow>>>,
+    /// The billboard of `FAKE_HOME_UX` (UX-HOME), given with every home of the Netflix fake.
+    billboard: Option<Box<Billboard>>,
     pub delay: Duration,
     pub fail: Vec<FakeFail>,
     t0: Instant,
     generation: AtomicU64,
+    /// The service of this fake (catalog cache log lines).
+    service: ServiceId,
+    /// Catalog cache base (M5, `catalog::cache_base`): each home overwrites the cache of the
+    /// fake session's current profile (`current_profile`). None: no cache (tests).
+    pub cache_base: Option<std::path::PathBuf>,
+}
+
+/// Profile id in the catalog cache path (`catalog::cache_dir`) of a fake without profiles (the
+/// Disney+ fake, or a Netflix fake without `profiles.json`).
+pub const FAKE_PROFILE: &str = "fake";
+
+struct FakeProfile {
+    profile: Profile,
+    /// Fake test PIN of the fixture.
+    pin: Option<String>,
+    rows: Arc<Vec<FakeRow>>,
+    /// Search finds every title (else only the titles of its home rows).
+    search_all: bool,
+}
+
+struct FakeProfiles {
+    list: Vec<FakeProfile>,
+    /// The profile of the fake session, and the home generation of the last switch: rows of an
+    /// older home answer `StaleRow` (as `Catalog` does after a switch).
+    current: Mutex<(usize, u64)>,
 }
 
 fn read_json(dir: &Path, name: &str) -> Result<Value> {
@@ -181,22 +268,47 @@ fn jid(v: &Value, k: &str) -> Option<String> {
     v.get(k).and_then(jid_value)
 }
 
+/// The line of a section with no rows (UX-NAV-DSN lead decision 6): 我的頁面 is the watchlist.
+fn empty_text(tab: Option<NavPage>) -> &'static str {
+    if tab == Some(NavPage::My) { "片單中沒有內容" } else { "沒有內容" }
+}
+
+/// The file of top bar page `kind` of the fake of `service` (UX-NAV-BAR).
+pub fn fake_page_file(service: ServiceId, kind: NavPage) -> String {
+    match service {
+        ServiceId::Netflix => format!("page-{}.json", kind.name()),
+        ServiceId::Disney => format!("disney-page-{}.json", kind.name()),
+    }
+}
+
 /// Home file of the Disney+ fake (`FakeSource::load_disney`).
 pub const FAKE_DISNEY_HOME: &str = "disney-home.json";
+/// Profiles of the Netflix fake (P2).
+pub const FAKE_PROFILES: &str = "profiles.json";
+/// Home of the Netflix fake (and of its first profile).
+const FAKE_HOME: &str = "home.json";
+/// Additions to `FAKE_HOME` (UX-HOME), optional: `{"billboard": <title id>, "rows": [rows as in
+/// `FAKE_HOME`, put after its rows]}`. Without the file the fake home is as before.
+pub const FAKE_HOME_UX: &str = "home-ux.json";
 
 impl FakeSource {
     /// The Netflix fake of `dir`.
     pub fn load(dir: &Path) -> Result<FakeSource> {
         let dir = dir.canonicalize().with_context(|| format!("fake dir {}", dir.display()))?;
-        let mut files = vec!["titles.json".to_string()];
-        // More titles in `titles-*.json` (UX-NEXT: one file per added test title), in name order.
-        let mut extra: Vec<String> = std::fs::read_dir(&dir)?
+        let files = Self::title_files(&dir, "titles")?;
+        Self::load_files(&dir, &files, FAKE_HOME, ServiceId::Netflix)
+    }
+
+    /// `<base>.json`, then more titles in `<base>-*.json` (UX-NEXT: one file per added test
+    /// title), in name order.
+    fn title_files(dir: &Path, base: &str) -> Result<Vec<String>> {
+        let prefix = format!("{base}-");
+        let mut extra: Vec<String> = std::fs::read_dir(dir)?
             .filter_map(|e| e.ok()?.file_name().into_string().ok())
-            .filter(|n| n.starts_with("titles-") && n.ends_with(".json"))
+            .filter(|n| n.starts_with(&prefix) && n.ends_with(".json"))
             .collect();
         extra.sort();
-        files.extend(extra);
-        Self::load_files(&dir, &files, "home.json", true)
+        Ok(std::iter::once(format!("{base}.json")).chain(extra).collect())
     }
 
     /// The Disney+ fake of `dir` (M1). None when `dir` has no `FAKE_DISNEY_HOME`.
@@ -205,11 +317,13 @@ impl FakeSource {
         if !dir.join(FAKE_DISNEY_HOME).exists() {
             return Ok(None);
         }
-        Self::load_files(&dir, &["disney-titles.json".to_string()], FAKE_DISNEY_HOME, false).map(Some)
+        let files = Self::title_files(&dir, "disney-titles")?;
+        Self::load_files(&dir, &files, FAKE_DISNEY_HOME, ServiceId::Disney).map(Some)
     }
 
-    /// Titles of `title_files`, rows of `home_file`, and `config.json` when `config`.
-    fn load_files(dir: &Path, title_files: &[String], home_file: &str, config: bool) -> Result<FakeSource> {
+    /// Titles of `title_files`, rows of `home_file`, and the `config.json` settings of `service`
+    /// (`delay_ms` is for Netflix only).
+    fn load_files(dir: &Path, title_files: &[String], home_file: &str, service: ServiceId) -> Result<FakeSource> {
         let img = |v: &Value, k: &str, w: u32, h: u32| {
             v.get(k).and_then(Value::as_str).map(|p| Image { url: dir.join(p).to_string_lossy().into_owned(), width: w, height: h })
         };
@@ -223,6 +337,13 @@ impl FakeSource {
                 bail!("{name}: title id {id} is already in an earlier file");
             }
             let kind = if jstr(t, "kind") == "show" { Kind::Show } else { Kind::Movie };
+            // `card_kind`: the kind of the home and search tile when it is not the kind of the
+            // details (DEF-DSN-SHOWKIND: a Disney+ show whose card says movie).
+            let card_kind = match jstr(t, "card_kind").as_str() {
+                "" => kind,
+                "show" => Kind::Show,
+                _ => Kind::Movie,
+            };
             let title = jstr(t, "title");
             let runtime_s = ju32(t, "runtime_s");
             let mut seasons = Vec::new();
@@ -241,7 +362,8 @@ impl FakeSource {
                         runtime_s: ju32(e, "runtime_s"),
                         bookmark_s: ju32(e, "bookmark_s"),
                         credits_offset_s: ju32(e, "credits_offset_s"),
-                        still: None,
+                        still: img(e, "still", 665, 375),
+                        synopsis: e.get("synopsis").and_then(Value::as_str).map(str::to_string),
                     })
                     .collect();
                 let season = Season { id: jid(s, "id").unwrap_or_else(|| "0".into()), number, short_name: jstr(s, "short_name"), episode_count: eps.len() as u32 };
@@ -262,18 +384,72 @@ impl FakeSource {
                 request_id: None,
                 track_id: None,
                 backdrop: img(t, "backdrop", 1920, 1080),
+                // `current_episode`: an episode id of the title (as Falcor `current`, UX-DETAILS).
+                current_episode: jid(t, "current_episode").map(|id| crate::catalog::EpisodeRef {
+                    season: seasons.iter().find(|(_, eps)| eps.iter().any(|e| e.id == id)).map(|(s, _)| s.number),
+                    id,
+                }),
             };
-            let item = TitleRef { id: id.clone(), kind, title, poster: img(t, "poster", 665, 375), runtime_s, bookmark_s: None };
+            let item = TitleRef { id: id.clone(), kind: card_kind, title, poster: img(t, "poster", 665, 375), runtime_s, bookmark_s: None };
             order.push(id.clone());
             titles.insert(id, FakeTitle { item, details, seasons });
         }
+        let rows = Arc::new(Self::home_rows(dir, home_file, &titles)?);
+        let profiles = if service == ServiceId::Netflix && dir.join(FAKE_PROFILES).exists() { Some(Self::load_profiles(dir, &titles)?) } else { None };
+        let mut pages = BTreeMap::new();
+        for k in NavPage::ALL {
+            let file = fake_page_file(service, k);
+            if dir.join(&file).exists() {
+                pages.insert(k, Arc::new(Self::home_rows(dir, &file, &titles)?));
+            }
+        }
+        let billboard = if service == ServiceId::Netflix { Self::billboard(dir, &titles)? } else { None };
+        let mut src = FakeSource { titles, order, rows, profiles, pages, billboard, delay: Duration::ZERO, fail: Vec::new(), t0: Instant::now(), generation: AtomicU64::new(0), service, cache_base: None };
+        if dir.join("config.json").exists() {
+            let c = read_json(dir, "config.json")?;
+            if service == ServiceId::Netflix {
+                src.delay = Duration::from_millis(ju64(&c, "delay_ms").unwrap_or(0));
+            }
+            let mut all = Vec::new();
+            for f in c.get("fail").and_then(Value::as_array).into_iter().flatten() {
+                let secs = |k: &str| {
+                    let v = f.get(k).and_then(Value::as_f64).ok_or_else(|| anyhow!("config.json: fail entry without number {k}"))?;
+                    Duration::try_from_secs_f64(v).map_err(|e| anyhow!("config.json: fail {k}={v}: {e}"))
+                };
+                let w = FakeFail { op: jstr(f, "op"), from: secs("from_s")?, to: secs("to_s")? };
+                w.service().map_err(|e| anyhow!("config.json: {e}"))?;
+                all.push(w);
+            }
+            src.fail = FakeFail::of(&all, service);
+        }
+        Ok(src)
+    }
+
+    /// The billboard of `FAKE_HOME_UX` (UX-HOME): the title's poster item, synopsis and backdrop.
+    fn billboard(dir: &Path, titles: &HashMap<String, FakeTitle>) -> Result<Option<Box<Billboard>>> {
+        if !dir.join(FAKE_HOME_UX).exists() {
+            return Ok(None);
+        }
+        let Some(id) = jid(&read_json(dir, FAKE_HOME_UX)?, "billboard") else { return Ok(None) };
+        let t = titles.get(&id).ok_or_else(|| anyhow!("{FAKE_HOME_UX}: unknown billboard title {id}"))?;
+        Ok(Some(Box::new(Billboard { item: t.item.clone(), synopsis: t.details.synopsis.clone(), backdrop: t.details.backdrop.clone() })))
+    }
+
+    /// The rows of `home_file`, with titles of `titles`. `FAKE_HOME` gets the rows of
+    /// `FAKE_HOME_UX` after its own.
+    fn home_rows(dir: &Path, home_file: &str, titles: &HashMap<String, FakeTitle>) -> Result<Vec<FakeRow>> {
         let hj = read_json(dir, home_file)?;
+        let mut all: Vec<(&str, Value)> = hj.get("rows").and_then(Value::as_array).ok_or_else(|| anyhow!("{home_file}: no rows"))?.iter().map(|r| (home_file, r.clone())).collect();
+        if home_file == FAKE_HOME && dir.join(FAKE_HOME_UX).exists() {
+            let ux = read_json(dir, FAKE_HOME_UX)?;
+            all.extend(ux.get("rows").and_then(Value::as_array).into_iter().flatten().map(|r| (FAKE_HOME_UX, r.clone())));
+        }
         let mut rows = Vec::new();
-        for r in hj.get("rows").and_then(Value::as_array).ok_or_else(|| anyhow!("{home_file}: no rows"))? {
+        for (file, r) in &all {
             let progress = r.get("progress");
             let mut items = Vec::new();
             for id in r.get("items").and_then(Value::as_array).into_iter().flatten().filter_map(jid_value) {
-                let t = titles.get(&id).ok_or_else(|| anyhow!("{home_file}: unknown title {id}"))?;
+                let t = titles.get(&id).ok_or_else(|| anyhow!("{file}: unknown title {id}"))?;
                 let mut item = t.item.clone();
                 if let Some(p) = progress.and_then(|p| p.get(&id)).and_then(Value::as_array) {
                     item.bookmark_s = p.first().and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
@@ -284,23 +460,56 @@ impl FakeSource {
             let rank = ju64(r, "rank").and_then(|n| usize::try_from(n).ok()).unwrap_or(rows.len());
             rows.push(FakeRow { rank, context: jstr(r, "context"), name: jstr(r, "name"), items });
         }
-        let mut src = FakeSource { titles, order, rows, delay: Duration::ZERO, fail: Vec::new(), t0: Instant::now(), generation: AtomicU64::new(0) };
-        if config && dir.join("config.json").exists() {
-            let c = read_json(dir, "config.json")?;
-            src.delay = Duration::from_millis(ju64(&c, "delay_ms").unwrap_or(0));
-            for f in c.get("fail").and_then(Value::as_array).into_iter().flatten() {
-                let secs = |k: &str| {
-                    let v = f.get(k).and_then(Value::as_f64).ok_or_else(|| anyhow!("config.json: fail entry without number {k}"))?;
-                    Duration::try_from_secs_f64(v).map_err(|e| anyhow!("config.json: fail {k}={v}: {e}"))
-                };
-                src.fail.push(FakeFail { op: jstr(f, "op"), from: secs("from_s")?, to: secs("to_s")? });
+        Ok(rows)
+    }
+
+    /// `FAKE_PROFILES`: `{"profiles":[{id, name, kids, pin (null or digits), home, search}]}`.
+    fn load_profiles(dir: &Path, titles: &HashMap<String, FakeTitle>) -> Result<FakeProfiles> {
+        let pj = read_json(dir, FAKE_PROFILES)?;
+        let mut list = Vec::new();
+        for p in pj.get("profiles").and_then(Value::as_array).ok_or_else(|| anyhow!("{FAKE_PROFILES}: no profiles"))? {
+            let id = jstr(p, "id");
+            if id.is_empty() {
+                bail!("{FAKE_PROFILES}: profile without id");
             }
+            let pin = p.get("pin").and_then(Value::as_str).map(str::to_string);
+            let home = jstr(p, "home");
+            let profile = Profile { id, name: jstr(p, "name"), kids: p.get("kids").and_then(Value::as_bool).unwrap_or(false), pin: pin.is_some(), avatar: None };
+            list.push(FakeProfile { profile, pin, rows: Arc::new(Self::home_rows(dir, &home, titles)?), search_all: jstr(p, "search") == "all" });
         }
-        Ok(src)
+        if list.is_empty() {
+            bail!("{FAKE_PROFILES}: empty list");
+        }
+        Ok(FakeProfiles { list, current: Mutex::new((0, 0)) })
     }
 
     pub fn row_count(&self) -> usize {
         self.rows.len()
+    }
+
+    /// The home rows of the session's profile, its search scope, and the generation of the last
+    /// profile switch.
+    fn now_rows(&self) -> (Arc<Vec<FakeRow>>, bool, u64) {
+        match &self.profiles {
+            Some(ps) => {
+                let (i, g) = *ps.current.lock().unwrap_or_else(|e| e.into_inner());
+                let p = &ps.list[i];
+                (p.rows.clone(), p.search_all, g)
+            }
+            None => (self.rows.clone(), true, 0),
+        }
+    }
+
+    /// The id of the fake session's current profile (P2), or `FAKE_PROFILE` without profiles:
+    /// the catalog cache of a home goes to this profile (M5).
+    pub fn current_profile(&self) -> String {
+        match &self.profiles {
+            Some(ps) => {
+                let (i, _) = *ps.current.lock().unwrap_or_else(|e| e.into_inner());
+                ps.list[i].profile.id.clone()
+            }
+            None => FAKE_PROFILE.to_string(),
+        }
     }
 
     /// Wait `delay`, then fail when a window covers `op` at the start time.
@@ -329,8 +538,8 @@ impl Source for FakeSource {
     fn home(&self, rows: usize, per_row: usize) -> Res<Home> {
         self.gate("home")?;
         let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
-        let rows = self
-            .rows
+        let (now_rows, _, _) = self.now_rows();
+        let rows = now_rows
             .iter()
             .take(rows)
             .enumerate()
@@ -343,13 +552,30 @@ impl Source for FakeSource {
                 items: r.items.iter().take(per_row).cloned().collect(),
             })
             .collect();
-        Ok(Home { generation, rows })
+        let home = Home { generation, rows, billboard: self.billboard.clone() };
+        if let Some(base) = &self.cache_base {
+            let dir = crate::catalog::cache_dir(base, self.service, &self.current_profile());
+            catalog_cache::store(Some(dir), self.service, &home);
+        }
+        Ok(home)
     }
 
     fn row_op(&self, old: &Row, from: u32, _rows: usize, _per_row: usize) -> Res<RowOutcome> {
         self.gate("row")?;
-        let i = old.id.list_id.strip_prefix("fake-").and_then(|s| s.parse::<usize>().ok());
-        let Some(r) = i.and_then(|i| self.rows.get(i)) else { return Err(CatalogError::StaleRow) };
+        let (rows, _, switched) = self.now_rows();
+        if old.id.generation <= switched {
+            return Err(CatalogError::StaleRow);
+        }
+        // Home rows are `fake-<i>`, page rows `fake-<page name>-<i>` (UX-NAV-BAR).
+        let id = old.id.list_id.strip_prefix("fake-").unwrap_or_default();
+        let (rows, i) = match id.split_once('-') {
+            Some((name, i)) => match NavPage::ALL.into_iter().find(|k| k.name() == name).and_then(|k| self.pages.get(&k)) {
+                Some(p) => (p.clone(), i),
+                None => return Err(CatalogError::StaleRow),
+            },
+            None => (rows, id),
+        };
+        let Some(r) = i.parse::<usize>().ok().and_then(|i| rows.get(i)) else { return Err(CatalogError::StaleRow) };
         Ok(RowOutcome::Page(Self::page(&r.items, from, PAGE as usize)))
     }
 
@@ -375,13 +601,25 @@ impl Source for FakeSource {
         if term.is_empty() {
             return Ok(Page { items: Vec::new(), next: None });
         }
-        let hits: Vec<TitleRef> = self.order.iter().filter_map(|id| self.titles.get(id)).filter(|t| t.item.title.to_lowercase().contains(&term)).map(|t| t.item.clone()).take(47).collect();
+        // A profile other than the first one finds only the titles of its home (P2).
+        let (rows, all, _) = self.now_rows();
+        let scope: HashSet<&str> = if all { HashSet::new() } else { rows.iter().flat_map(|r| r.items.iter().map(|t| t.id.as_str())).collect() };
+        let hits: Vec<TitleRef> = self
+            .order
+            .iter()
+            .filter(|id| all || scope.contains(id.as_str()))
+            .filter_map(|id| self.titles.get(id))
+            .filter(|t| t.item.title.to_lowercase().contains(&term))
+            .map(|t| t.item.clone())
+            .take(47)
+            .collect();
         Ok(Self::page(&hits, from, PAGE as usize))
     }
 
     fn continue_watching(&self) -> Res<Option<Row>> {
         self.gate("continue")?;
-        Ok(self.rows.iter().enumerate().find(|(_, r)| r.context == "continueWatching").map(|(i, r)| Row {
+        let (rows, _, _) = self.now_rows();
+        Ok(rows.iter().enumerate().find(|(_, r)| r.context == "continueWatching").map(|(i, r)| Row {
             rank: r.rank,
             id: self.row_id(i),
             context: r.context.clone(),
@@ -389,6 +627,57 @@ impl Source for FakeSource {
             length: r.items.len(),
             items: r.items.iter().take(PAGE as usize).cloned().collect(),
         }))
+    }
+
+    fn profiles(&self) -> Result<Vec<Profile>, ProfileError> {
+        let Some(ps) = &self.profiles else { return Err(ProfileError::Unsupported) };
+        self.gate("profiles")?;
+        Ok(ps.list.iter().map(|p| p.profile.clone()).collect())
+    }
+
+    /// As `Catalog::switch_profile`: the current profile needs no request and no PIN; a profile
+    /// with a PIN needs the fixture's PIN (`WrongPin` otherwise, nothing switched).
+    fn switch_profile(&self, id: &str, pin: Option<Secret>) -> Result<(), ProfileError> {
+        let Some(ps) = &self.profiles else { return Err(ProfileError::Unsupported) };
+        self.gate("switch")?;
+        let Some(i) = ps.list.iter().position(|p| p.profile.id == id) else {
+            return Err(ProfileError::Failed(CatalogError::Api("profile switch: unknown profile".into())));
+        };
+        let mut cur = ps.current.lock().unwrap_or_else(|e| e.into_inner());
+        if cur.0 != i {
+            if let Some(want) = &ps.list[i].pin
+                && pin.as_ref().is_none_or(|p| p.expose() != want.as_str())
+            {
+                return Err(ProfileError::WrongPin);
+            }
+            *cur = (i, self.generation.fetch_add(1, Ordering::Relaxed) + 1);
+        }
+        Ok(())
+    }
+
+    fn pages(&self) -> Vec<NavPage> {
+        self.pages.keys().copied().collect()
+    }
+
+    /// The rows of the page file, as `home` gives the home rows (UX-NAV-BAR).
+    fn page(&self, kind: NavPage, rows: usize, per_row: usize) -> Result<Home, PageError> {
+        let Some(page) = self.pages.get(&kind) else { return Err(PageError::Unsupported) };
+        self.gate("page")?;
+        let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
+        let rows = page
+            .iter()
+            .take(rows)
+            .enumerate()
+            .map(|(i, r)| Row {
+                rank: r.rank,
+                id: RowId { generation, list_id: format!("fake-{}-{i}", kind.name()) },
+                context: r.context.clone(),
+                name: r.name.clone(),
+                length: r.items.len(),
+                items: r.items.iter().take(per_row).cloned().collect(),
+            })
+            .collect();
+        Ok(Home { generation, rows, billboard: None })
     }
 }
 
@@ -415,6 +704,76 @@ fn key(service: ServiceId, id: &str) -> TitleKey {
     TitleKey::new(service, id)
 }
 
+/// `src` of `service` with the `NFVIEW_INJECT_NET_ERR` scope `catalog.<service id>` (M2,
+/// REQ-MSV-011): inside the window every request fails with `CatalogError::Network` before it
+/// reaches `src`. Real and fake catalogs alike. Outside the window, or without the variable,
+/// the request goes to `src`.
+pub fn inject(service: ServiceId, src: Arc<dyn Source>) -> Arc<dyn Source> {
+    Arc::new(Injected { service, inner: src })
+}
+
+struct Injected {
+    service: ServiceId,
+    inner: Arc<dyn Source>,
+}
+
+impl Injected {
+    fn gate(&self, op: &str) -> Res<()> {
+        if crate::netinject::check_catalog(self.service).is_err() {
+            eprintln!("[netinject] catalog.{} {op} failed (injected)", self.service.name());
+            return Err(CatalogError::Network);
+        }
+        Ok(())
+    }
+}
+
+impl Source for Injected {
+    fn home(&self, rows: usize, per_row: usize) -> Res<Home> {
+        self.gate("home")?;
+        self.inner.home(rows, per_row)
+    }
+    fn row_op(&self, old: &Row, from: u32, rows: usize, per_row: usize) -> Res<RowOutcome> {
+        self.gate("row")?;
+        self.inner.row_op(old, from, rows, per_row)
+    }
+    fn details(&self, id: &str) -> Res<Details> {
+        self.gate("details")?;
+        self.inner.details(id)
+    }
+    fn seasons(&self, show_id: &str) -> Res<Vec<Season>> {
+        self.gate("seasons")?;
+        self.inner.seasons(show_id)
+    }
+    fn episodes(&self, season_id: &str, from: u32) -> Res<Page<Episode>> {
+        self.gate("episodes")?;
+        self.inner.episodes(season_id, from)
+    }
+    fn search(&self, term: &str, from: u32) -> Res<Page<TitleRef>> {
+        self.gate("search")?;
+        self.inner.search(term, from)
+    }
+    fn continue_watching(&self) -> Res<Option<Row>> {
+        self.gate("continue")?;
+        self.inner.continue_watching()
+    }
+    fn after_play(&self, id: &str) {
+        self.inner.after_play(id)
+    }
+    fn profiles(&self) -> Result<Vec<Profile>, ProfileError> {
+        self.inner.profiles()
+    }
+    fn switch_profile(&self, id: &str, pin: Option<Secret>) -> Result<(), ProfileError> {
+        self.inner.switch_profile(id, pin)
+    }
+    fn pages(&self) -> Vec<NavPage> {
+        self.inner.pages()
+    }
+    fn page(&self, kind: NavPage, rows: usize, per_row: usize) -> Result<Home, PageError> {
+        self.gate("page")?;
+        self.inner.page(kind, rows, per_row)
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Requests
 
@@ -428,6 +787,12 @@ pub enum Job {
     /// Episodes of a season (the key of the season).
     Episodes { season: TitleKey, from: u32 },
     Search { service: ServiceId, term: String },
+    /// Re-login check (M5, REQ-MSV-042): reload the login data (`Auth::reload`), then the home.
+    Relogin(ServiceId),
+    /// The rows of top bar page `kind` (UX-NAV-BAR, `Source::page`).
+    Page { service: ServiceId, kind: NavPage },
+    /// More items for row `index` of page `kind` (as `Row` for the home).
+    PageRow { service: ServiceId, kind: NavPage, index: usize, row: Row, from: u32 },
 }
 
 /// Job kind, and the service for the kinds with one lane per service.
@@ -442,33 +807,59 @@ impl Job {
             Job::Seasons(_) => 3,
             Job::Episodes { .. } => 4,
             Job::Search { .. } => 5,
+            Job::Relogin(_) => 6,
+            Job::PageRow { .. } => 7,
+            Job::Page { kind, .. } => 8 + NavPage::ALL.iter().position(|k| k == kind).unwrap_or(0),
         }
     }
 
-    /// Jobs of one lane run one at a time. Home and row pages have one lane per service, so a
-    /// slow service does not hold up the home of another (REQ-MSV-002). The other kinds have
-    /// one lane each.
+    /// The tab of the home view whose state the reply changes (UX-NAV-BAR). None: a job of
+    /// another page (details, search).
+    fn tab(&self) -> Option<Tab> {
+        match self {
+            Job::Home(_) | Job::Row { .. } | Job::Relogin(_) => Some(None),
+            Job::Page { kind, .. } | Job::PageRow { kind, .. } => Some(Some(*kind)),
+            _ => None,
+        }
+    }
+
+    /// A row job: its service, page (None: the home) and row index. Home and page rows share
+    /// the row lane and queue of their service.
+    fn row_key(&self) -> Option<(ServiceId, Tab, usize)> {
+        match self {
+            Job::Row { service, index, .. } => Some((*service, None, *index)),
+            Job::PageRow { service, kind, index, .. } => Some((*service, Some(*kind), *index)),
+            _ => None,
+        }
+    }
+
+    /// Jobs of one lane run one at a time. Home, row and search jobs have one lane per service,
+    /// so a slow service does not hold up another (REQ-MSV-002, REQ-MSV-010). The other kinds
+    /// have one lane each.
     fn lane(&self) -> Lane {
         match self {
-            Job::Home(s) | Job::Row { service: s, .. } => (self.kind(), Some(*s)),
+            Job::Home(s) | Job::Row { service: s, .. } | Job::Search { service: s, .. } | Job::Relogin(s) | Job::Page { service: s, .. } => (self.kind(), Some(*s)),
+            // The row lane of the service (the kind of `Job::Row`).
+            Job::PageRow { service: s, .. } => (1, Some(*s)),
             _ => (self.kind(), None),
         }
     }
 
     /// The service whose `Source` runs the job.
-    fn service(&self) -> ServiceId {
+    pub(crate) fn service(&self) -> ServiceId {
         match self {
-            Job::Home(s) | Job::Row { service: s, .. } | Job::Search { service: s, .. } => *s,
+            Job::Home(s) | Job::Row { service: s, .. } | Job::Search { service: s, .. } | Job::Relogin(s) | Job::Page { service: s, .. } | Job::PageRow { service: s, .. } => *s,
             Job::Details(k) | Job::Seasons(k) | Job::Episodes { season: k, .. } => k.service,
         }
     }
 
     fn slot(&self) -> Slot {
         match self {
-            Job::Home(_) | Job::Row { .. } => Slot::Home,
+            Job::Home(_) | Job::Row { .. } | Job::Relogin(_) => Slot::Home,
             Job::Details(_) | Job::Seasons(_) => Slot::Details,
             Job::Episodes { .. } => Slot::Episodes,
             Job::Search { .. } => Slot::Search,
+            Job::Page { .. } | Job::PageRow { .. } => Slot::Nav,
         }
     }
 }
@@ -481,6 +872,11 @@ pub enum Reply {
     Seasons(Res<Vec<Season>>),
     Episodes(Res<Page<Episode>>),
     Search(Res<Page<TitleRef>>),
+    /// The rows of a top bar page (UX-NAV-BAR).
+    Page(Result<Home, PageError>),
+    /// The home of a service whose login expired (M5): its catalog cache, when there is one
+    /// not older than 7 days.
+    Expired(Option<Cached>),
 }
 
 /// A finished request: the job, the generation it was sent with, and the result.
@@ -491,25 +887,47 @@ pub struct Done {
     pub reply: Reply,
 }
 
-fn run_job(src: &dyn Source, job: &Job) -> Reply {
+pub(crate) fn run_job(src: &dyn Source, job: &Job) -> Reply {
     match job {
-        Job::Home(_) => Reply::Home(src.home(HOME_ROWS, PER_ROW)),
+        Job::Home(_) | Job::Relogin(_) => Reply::Home(src.home(HOME_ROWS, PER_ROW)),
         Job::Row { row, from, .. } => Reply::Row(src.row_op(row, *from, HOME_ROWS, PER_ROW)),
         Job::Details(k) => Reply::Details(src.details(&k.id)),
         Job::Seasons(k) => Reply::Seasons(src.seasons(&k.id)),
         Job::Episodes { season, from } => Reply::Episodes(src.episodes(&season.id, *from)),
         Job::Search { term, .. } => Reply::Search(src.search(term, 0)),
+        Job::Page { kind, .. } => Reply::Page(src.page(*kind, HOME_ROWS, PER_ROW)),
+        Job::PageRow { row, from, .. } => Reply::Row(src.row_op(row, *from, HOME_ROWS, PER_ROW)),
     }
 }
 
 fn error_reply(job: &Job, e: CatalogError) -> Reply {
     match job {
-        Job::Home(_) => Reply::Home(Err(e)),
+        Job::Home(_) | Job::Relogin(_) => Reply::Home(Err(e)),
         Job::Row { .. } => Reply::Row(Err(e)),
         Job::Details(_) => Reply::Details(Err(e)),
         Job::Seasons(_) => Reply::Seasons(Err(e)),
         Job::Episodes { .. } => Reply::Episodes(Err(e)),
         Job::Search { .. } => Reply::Search(Err(e)),
+        Job::Page { .. } => Reply::Page(Err(PageError::Failed(e))),
+        Job::PageRow { .. } => Reply::Row(Err(e)),
+    }
+}
+
+/// `run_job` with the login hooks of the service (M5). Home: a not-logged-in reply becomes the
+/// catalog cache (`Reply::Expired`). Relogin: reload the login data first.
+fn run_auth_job(src: &dyn Source, job: &Job, auth: Option<&Auth>) -> Reply {
+    let Some(a) = auth else { return run_job(src, job) };
+    match job {
+        Job::Home(s) => match src.home(HOME_ROWS, PER_ROW) {
+            Err(CatalogError::NotLoggedIn(_)) => Reply::Expired(catalog_cache::load(*s, (a.cache_dir)(), catalog_cache::unix_now())),
+            r => Reply::Home(r),
+        },
+        Job::Relogin(s) => {
+            eprintln!("[browse] service={} login reload", s.name());
+            (a.reload)();
+            Reply::Home(src.home(HOME_ROWS, PER_ROW))
+        }
+        _ => run_job(src, job),
     }
 }
 
@@ -521,6 +939,8 @@ fn error_reply(job: &Job, e: CatalogError) -> Reply {
 /// - Other lanes: one waiting job; a newer one replaces it (only the latest matters).
 pub struct Loader {
     sources: Sources,
+    /// Login hooks (M5): the catalog cache of an expired service, and the re-login reload.
+    auth: Auths,
     tx: Sender<Done>,
     rx: Receiver<Done>,
     busy: HashSet<Lane>,
@@ -537,6 +957,7 @@ impl Loader {
         let (tx, rx) = mpsc::channel();
         Loader {
             sources,
+            auth: Auths::new(),
             tx,
             rx,
             busy: HashSet::new(),
@@ -548,21 +969,34 @@ impl Loader {
         }
     }
 
+    /// The login hooks of the services (`run_auth_job`).
+    pub fn set_auth(&mut self, auth: Auths) {
+        self.auth = auth;
+    }
+
     pub fn submit(&mut self, job: Job, pgen: u64) {
-        if let Job::Home(s) = job {
-            self.rows.retain(|(j, _)| j.service() != s);
+        if let Job::Home(s) | Job::Relogin(s) = job {
+            // The rows of the home only: page rows stay (UX-NAV-BAR).
+            self.rows.retain(|(j, _)| j.row_key().is_none_or(|(rs, tab, _)| rs != s || tab.is_some()));
         }
         let lane = job.lane();
         if !self.busy.contains(&lane) {
             self.start(job, pgen);
-        } else if let Job::Row { service, index, .. } = job {
-            match self.rows.iter_mut().find(|(j, _)| matches!(j, Job::Row { service: s, index: i, .. } if *s == service && *i == index)) {
+        } else if let Some(key) = job.row_key() {
+            match self.rows.iter_mut().find(|(j, _)| j.row_key() == Some(key)) {
                 Some(w) => *w = (job, pgen),
                 None => self.rows.push_back((job, pgen)),
             }
         } else {
             self.queued.insert(lane, (job, pgen));
         }
+    }
+
+    /// `service` was removed (M6): its waiting jobs go. A job of it that runs now ends on its
+    /// own; its reply is dropped by its generation (`Model::remove_service`).
+    pub fn drop_service(&mut self, service: ServiceId) {
+        self.rows.retain(|(j, _)| j.service() != service);
+        self.queued.retain(|_, (j, _)| j.service() != service);
     }
 
     /// Jobs waiting for a free worker of their lane.
@@ -574,10 +1008,11 @@ impl Loader {
         let lane = job.lane();
         self.busy.insert(lane);
         let (src, tx, wake) = (self.sources.get(&job.service()).cloned(), self.tx.clone(), self.wake.clone());
+        let auth = self.auth.get(&job.service()).cloned();
         let failed = job.clone();
         let work = move || {
             let reply = match src {
-                Some(src) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_job(src.as_ref(), &job)))
+                Some(src) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_auth_job(src.as_ref(), &job, auth.as_ref())))
                     .unwrap_or_else(|_| error_reply(&job, CatalogError::Api("request thread panicked".into()))),
                 None => error_reply(&job, CatalogError::Api(format!("no source for service {}", job.service().name()))),
             };
@@ -612,11 +1047,12 @@ impl Loader {
             let service = d.job.service();
             self.busy.remove(&lane);
             if matches!(d.reply, Reply::Row(Ok(RowOutcome::Refreshed { .. }))) {
-                // Every row of the service is replaced by its new home: the waiting row jobs
-                // carry old rows and would each reset the rows again (B3 review N6).
-                self.rows.retain(|(j, _)| j.service() != service);
+                // Every row of the service is replaced by its new home (or page): the waiting
+                // row jobs carry old rows and would each reset the rows again (B3 review N6).
+                let tab = d.job.row_key().map(|(_, t, _)| t);
+                self.rows.retain(|(j, _)| j.row_key().is_none_or(|(rs, t, _)| rs != service || Some(t) != tab));
             }
-            let next = if matches!(d.job, Job::Row { .. }) {
+            let next = if d.job.row_key().is_some() {
                 self.rows.iter().position(|(j, _)| j.service() == service).and_then(|i| self.rows.remove(i))
             } else {
                 self.queued.remove(&lane)
@@ -677,6 +1113,8 @@ enum Slot {
     Details = 1,
     Episodes = 2,
     Search = 3,
+    /// The top bar pages (UX-NAV-BAR): one generation for all of them.
+    Nav = 4,
 }
 
 pub struct RowState {
@@ -697,8 +1135,35 @@ pub struct RowState {
 pub struct Section {
     pub service: ServiceId,
     pub load: Load,
-    since: Instant,
+    pub(crate) since: Instant,
+    /// The login of the service expired (M5, REQ-MSV-040). The rows of the section, if any,
+    /// come from the catalog cache.
+    pub expired: Option<Expired>,
 }
+
+/// An expired section: the fetch time of its catalog cache (Unix seconds). None: no cache, or
+/// older than 7 days; the section shows only the login prompt and the "重新登入" button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Expired {
+    pub fetched: Option<u64>,
+}
+
+/// The re-login screen (M5, REQ-MSV-041～043).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Relogin {
+    pub service: ServiceId,
+    /// The title the user picked (None: the "重新登入" button). It plays after the login.
+    pub title: Option<TitleRef>,
+    /// A check (reload, then home) is running.
+    pub checking: bool,
+    /// The line under the command.
+    pub status: String,
+}
+
+/// Status line of the re-login screen while it waits.
+pub const RELOGIN_WAIT: &str = "登入後會自動檢查（每 2 秒）。也可以按「重新檢查」。";
+pub const RELOGIN_CHECKING: &str = "檢查中…";
+pub const RELOGIN_STILL: &str = "還沒有登入。請在終端機執行上面的指令，再按「重新檢查」。";
 
 pub struct HomeState {
     /// One per service, in `ServiceId` order (REQ-MSV-002).
@@ -706,14 +1171,19 @@ pub struct HomeState {
     /// The rows of all ready sections, in section order: the rows of a service are together.
     pub rows: Vec<RowState>,
     pub focus: usize,
-    /// First visible row.
+    /// Page position (REQ-BRW-011): points the page is scrolled down from its top. Change it
+    /// with `Model::scroll_to`, which keeps it in range and sets `top`.
+    pub scroll: f32,
+    /// First row at least partly in view (from `scroll`, set by `Model::scroll_to`).
     pub top: usize,
     /// The user moved the focus (keys, wheel, click). Until then, a section that comes in
     /// later puts the focus back on the first row of the page.
     pub moved: bool,
-    /// Fully visible rows and columns (set by the renderer).
-    pub vis_rows: usize,
+    /// Height of the page area and the fully visible columns (set by the renderer).
+    pub view_h: f32,
     pub vis_cols: usize,
+    /// Billboard and the focus above the rows (UX-HOME, `browse_home`).
+    pub head: Head,
 }
 
 pub struct DetailsState {
@@ -732,28 +1202,65 @@ pub struct DetailsState {
     pub ep_focus: usize,
     pub ep_top: usize,
     pub ep_vis: usize,
+    /// The episode of the play button of a show (REQ-UX-011, `Model::settle_pick`).
+    pub pick: Option<details::Pick>,
+    /// The page may still switch once to the season of the pick (`settle_pick`).
+    pub auto_season: bool,
+}
+
+impl DetailsState {
+    /// Start position of the movie (REQ-BRW-023): the details bookmark, else the bookmark of the
+    /// opened item ("continue watching"); 0 when watched (`playreport::start_position_s`).
+    pub fn movie_start_s(&self) -> u32 {
+        let data = self.data.as_ref();
+        let bookmark = data.and_then(|x| x.bookmark_s).or(self.item.bookmark_s);
+        let runtime = data.and_then(|x| x.runtime_s).or(self.item.runtime_s);
+        playreport::start_position_s(bookmark, data.and_then(|x| x.credits_offset_s), runtime)
+    }
+
+    /// Scroll the episode list so the focused episode is visible.
+    pub fn show_focus(&mut self) {
+        let vis = self.ep_vis.max(1);
+        if self.ep_focus < self.ep_top {
+            self.ep_top = self.ep_focus;
+        } else if self.ep_focus >= self.ep_top + vis {
+            self.ep_top = self.ep_focus + 1 - vis;
+        }
+    }
+}
+
+/// The search results of one service (M2, REQ-MSV-012).
+pub struct SearchGroup {
+    pub service: ServiceId,
+    pub load: Load,
+    pub results: Vec<TitleRef>,
+    since: Instant,
 }
 
 pub struct SearchState {
     pub text: String,
     last_edit: Option<Instant>,
-    /// Term of the last search sent.
+    /// Term of the last search sent (to every service).
     pub sent: Option<String>,
-    since: Instant,
-    /// None: nothing sent yet.
-    pub load: Option<Load>,
-    /// Each result with the service it comes from.
-    pub results: Vec<(ServiceId, TitleRef)>,
-    /// None: the text field has the focus.
-    pub focus: Option<usize>,
+    /// One group per service in `ServiceId` order (the order of the home sections), from the
+    /// first search sent on; empty before.
+    pub groups: Vec<SearchGroup>,
+    /// None: the text field has the focus. Else result `.1` of group `.0`.
+    pub focus: Option<(usize, usize)>,
+    /// First visible line (`search_lines`).
     pub top: usize,
     pub cols: usize,
-    pub vis_rows: usize,
 }
 
 impl SearchState {
-    fn new(now: Instant) -> SearchState {
-        SearchState { text: String::new(), last_edit: None, sent: None, since: now, load: None, results: Vec::new(), focus: None, top: 0, cols: 5, vis_rows: 2 }
+    fn new() -> SearchState {
+        SearchState { text: String::new(), last_edit: None, sent: None, groups: Vec::new(), focus: None, top: 0, cols: 5 }
+    }
+
+    /// Result `i` of group `g` with its service.
+    pub fn result(&self, (g, i): (usize, usize)) -> Option<(ServiceId, TitleRef)> {
+        let grp = self.groups.get(g)?;
+        Some((grp.service, grp.results.get(i)?.clone()))
     }
 }
 
@@ -762,8 +1269,6 @@ type GenKey = (Slot, Option<ServiceId>);
 
 pub struct Model {
     t0: Instant,
-    /// The service of search (Netflix when present; M2 merges search).
-    pub service: ServiceId,
     pub stack: Vec<PageKind>,
     pub home: HomeState,
     pub details: Option<DetailsState>,
@@ -778,12 +1283,25 @@ pub struct Model {
     pub play: Option<PlayReq>,
     /// Message at the bottom of the page (a failed playback start), and when it was set.
     pub notice: Option<(String, Instant)>,
-    /// Next episode in the next season (UX-NEXT): play episode 0 of this season index of the
-    /// details page once its episodes are loaded, with this `Episodes::unattended` count.
-    pub play_first: Option<(usize, u32)>,
+    /// An episode of another season (UX-NEXT: episode 0 of the next season; UX-DETAILS: the pick
+    /// of the play button): play episode `.1` of season index `.0` of the details page once its
+    /// episodes are loaded, with the `Episodes::unattended` count `.2`.
+    pub play_first: Option<(usize, usize, u32)>,
+    /// The episodes of the next season (`play_first`) did not load: the error, for the
+    /// transition screen (REQ-UX-035). Taken by the app.
+    pub next_failed: Option<String>,
     /// `Episodes::unattended` of `play` (REQ-UX-033): set only by `play_next`; every other play
     /// request (`request_play` from the page) sets 0. Taken with `play`.
     pub play_unattended: u32,
+    /// The re-login screen, when open (M5).
+    pub relogin: Option<Relogin>,
+    /// Play this title once its details page is ready (after a re-login, REQ-MSV-043).
+    pub play_when_ready: Option<TitleKey>,
+    /// Services added back (M6) whose first home has not come yet: an expired one opens the
+    /// re-login screen (REQ-MSV-052).
+    added: Vec<ServiceId>,
+    /// The top bar pages (UX-NAV-BAR, `browse_nav`).
+    pub nav: NavState,
 }
 
 /// A title to play from the details page.
@@ -810,18 +1328,22 @@ fn ms(d: Duration) -> u128 {
 impl Model {
     /// The home page with one section per service of `services` (any order, at least one).
     pub fn new(services: &[ServiceId], now: Instant) -> Model {
+        Self::held(services, &[], now)
+    }
+
+    /// As `new`, but the sections of `held` load only at `load_service` (P2: after the profile
+    /// of the service is set). They show "載入中…" until then.
+    pub fn held(services: &[ServiceId], held: &[ServiceId], now: Instant) -> Model {
         let mut list = services.to_vec();
         list.sort();
         list.dedup();
-        let service = if list.contains(&ServiceId::Netflix) { ServiceId::Netflix } else { list.first().copied().unwrap_or(ServiceId::Netflix) };
-        let sections = list.iter().map(|&service| Section { service, load: Load::Loading, since: now }).collect();
+        let sections = list.iter().map(|&service| Section { service, load: Load::Loading, since: now, expired: None }).collect();
         let mut m = Model {
             t0: now,
-            service,
             stack: vec![PageKind::Home],
-            home: HomeState { sections, rows: Vec::new(), focus: 0, top: 0, moved: false, vis_rows: 3, vis_cols: 5 },
+            home: HomeState { sections, rows: Vec::new(), focus: 0, scroll: 0.0, top: 0, moved: false, view_h: VIEW_H, vis_cols: 5, head: Head::default() },
             details: None,
-            search: SearchState::new(now),
+            search: SearchState::new(),
             gens: HashMap::new(),
             next_gen: 0,
             out: Vec::new(),
@@ -829,26 +1351,169 @@ impl Model {
             play: None,
             notice: None,
             play_first: None,
+            next_failed: None,
             play_unattended: 0,
+            relogin: None,
+            play_when_ready: None,
+            added: Vec::new(),
+            nav: NavState::default(),
         };
-        for s in list {
+        // Held services have no profile yet: no page of theirs opens before `load_service`.
+        m.nav.held = held.iter().copied().filter(|s| list.contains(s)).collect();
+        for s in list.into_iter().filter(|s| !held.contains(s)) {
             m.send(Job::Home(s), true);
         }
         m
+    }
+
+    /// Load the home section of `service` (a held one, or again after a profile switch).
+    /// The top bar pages opened before are dropped (UX-NAV-BAR, REQ-PRF-013): they load again,
+    /// with this profile, at their next visit. The section is the one of the home.
+    pub fn load_service(&mut self, service: ServiceId, now: Instant) {
+        self.nav.held.retain(|s| *s != service);
+        if self.nav.tab.is_some() || self.nav.has_pages() {
+            self.nav_reset(now);
+        }
+        let found = self.with_tab(None, |m| {
+            let Some(sec) = m.section_mut(service) else { return false };
+            sec.load = Load::Loading;
+            sec.since = now;
+            true
+        });
+        if found == Some(true) {
+            self.send(Job::Home(service), true);
+        }
+    }
+
+    /// The profile of `service` changed (P2, REQ-PRF-013, REQ-PRF-032): the browse cache of the
+    /// service goes. Its rows are dropped and its home and search generations change, so a
+    /// reply sent for the profile before is dropped (`apply`). Its home loads again, and a search
+    /// that was sent goes again to this service only. Other services keep their sections and
+    /// search groups.
+    pub fn profile_changed(&mut self, service: ServiceId, now: Instant) {
+        self.nav_reset(now);
+        if self.section_mut(service).is_none() {
+            return;
+        }
+        self.drop_rows(service);
+        if self.details.as_ref().is_some_and(|d| d.key.service == service) {
+            self.bump(Slot::Details);
+            self.bump(Slot::Episodes);
+        }
+        self.bump_key((Slot::Search, Some(service)));
+        self.log(now, format!("section={} profile changed: reload", service.name()));
+        self.load_service(service, now);
+        if let Some(term) = self.search.sent.clone()
+            && let Some(g) = self.search.groups.iter_mut().find(|g| g.service == service)
+        {
+            g.results.clear();
+            g.load = Load::Loading;
+            g.since = now;
+            self.search.focus = None;
+            self.send(Job::Search { service, term }, true);
+        }
+    }
+
+    /// Drop the rows of `service`. The focus and the first visible row stay on the same rows
+    /// of the other services.
+    fn drop_rows(&mut self, service: ServiceId) {
+        let range = self.rows_of(service);
+        let (s, e) = (range.start, range.end);
+        let anchor = self.anchor();
+        self.home.rows.drain(s..e);
+        self.home.head.billboards.remove(&service);
+        let shift = |i: usize| if i >= e { i - (e - s) } else { i.min(s) };
+        let last = self.home.rows.len().saturating_sub(1);
+        self.home.focus = shift(self.home.focus).min(last);
+        self.restore(anchor.map(|(r, off)| (shift(r).min(last), off)));
+    }
+
+    /// `service` was removed (M6, REQ-MSV-050): its section, rows and search group go. Its home,
+    /// row and search generations change, so a reply that comes later is dropped (`apply`). A
+    /// details page of the service goes too (its replies are dropped the same way).
+    pub fn remove_service(&mut self, service: ServiceId, now: Instant) {
+        self.nav_reset(now);
+        let Some(i) = self.home.sections.iter().position(|s| s.service == service) else { return };
+        self.drop_rows(service);
+        self.home.sections.remove(i);
+        self.bump_key((Slot::Home, Some(service)));
+        self.bump_key((Slot::Search, Some(service)));
+        if self.search.groups.iter().any(|g| g.service == service) {
+            self.search.groups.retain(|g| g.service != service);
+            self.search.focus = None;
+            self.search.top = 0;
+        }
+        if self.details.as_ref().is_some_and(|d| d.key.service == service) {
+            self.bump(Slot::Details);
+            self.bump(Slot::Episodes);
+            self.details = None;
+            self.stack.retain(|p| *p != PageKind::Details);
+        }
+        self.added.retain(|s| *s != service);
+        if self.play_when_ready.as_ref().is_some_and(|k| k.service == service) {
+            self.play_when_ready = None;
+        }
+        // Its re-login screen closes (the app stops the login file check with it).
+        if self.relogin.as_ref().is_some_and(|r| r.service == service) {
+            self.relogin = None;
+            self.log(now, format!("relogin closed service={}: removed", service.name()));
+        }
+        self.log(now, format!("section={} removed", service.name()));
+    }
+
+    /// `service` was added back (M6, REQ-MSV-052): its section is back at its place, "載入中…"
+    /// until `load_service` (after its profile is set, as at start). A search that was sent
+    /// goes to it too.
+    pub fn add_service(&mut self, service: ServiceId, now: Instant) {
+        self.nav_reset(now);
+        if self.section_mut(service).is_some() {
+            return;
+        }
+        let i = self.home.sections.partition_point(|s| s.service < service);
+        self.home.sections.insert(i, Section { service, load: Load::Loading, since: now, expired: None });
+        self.added.push(service);
+        // Its profile is set at `load_service` (as at start): no page of it opens before.
+        if !self.nav.held.contains(&service) {
+            self.nav.held.push(service);
+        }
+        self.log(now, format!("section={} added", service.name()));
+        if let Some(term) = self.search.sent.clone() {
+            let g = self.search.groups.partition_point(|g| g.service < service);
+            self.search.groups.insert(g, SearchGroup { service, load: Load::Loading, results: Vec::new(), since: now });
+            self.search.focus = None;
+            self.send(Job::Search { service, term }, true);
+        }
     }
 
     pub fn page(&self) -> PageKind {
         *self.stack.last().unwrap_or(&PageKind::Home)
     }
 
-    fn log(&mut self, now: Instant, msg: impl AsRef<str>) {
+    pub(crate) fn log(&mut self, now: Instant, msg: impl AsRef<str>) {
         self.logs.push(format!("[browse] t={:.3} {}", now.saturating_duration_since(self.t0).as_secs_f64(), msg.as_ref()));
     }
 
     fn gen_key(job: &Job) -> GenKey {
         match job.slot() {
-            Slot::Home => (Slot::Home, Some(job.service())),
+            s @ (Slot::Home | Slot::Search) => (s, Some(job.service())),
             s => (s, None),
+        }
+    }
+
+    /// The services of the window, in `ServiceId` order.
+    fn services(&self) -> Vec<ServiceId> {
+        self.home_services()
+    }
+
+    /// Drop every top bar page reply in flight (`nav_reset`).
+    pub(crate) fn drop_page_replies(&mut self) {
+        self.bump(Slot::Nav);
+    }
+
+    /// Drop every search reply in flight (search has one generation per service).
+    fn bump_search(&mut self) {
+        for s in self.services() {
+            self.bump_key((Slot::Search, Some(s)));
         }
     }
 
@@ -867,7 +1532,7 @@ impl Model {
     }
 
     /// Queue `job` with its slot's generation, after a new generation when `fresh`.
-    fn send(&mut self, job: Job, fresh: bool) {
+    pub(crate) fn send(&mut self, job: Job, fresh: bool) {
         let k = Self::gen_key(&job);
         if fresh {
             self.bump_key(k);
@@ -882,15 +1547,33 @@ impl Model {
         let (slot, cur) = (k.0, self.generation(k));
         if d.pgen != cur {
             self.log(now, format!("drop stale {slot:?} pgen={} now={cur}", d.pgen));
+            self.billboard_play_check(now);
             return;
         }
+        // Replies for the home or a page go to the state of their tab, shown or not (UX-NAV-BAR).
+        match d.job.tab() {
+            Some(tab) if tab != self.nav.tab => {
+                if self.with_tab(tab, |m| m.dispatch(d, now)).is_none() {
+                    self.log(now, "drop reply of a page not loaded");
+                }
+            }
+            _ => self.dispatch(d, now),
+        }
+        self.billboard_play_check(now);
+    }
+
+    fn dispatch(&mut self, d: Done, now: Instant) {
         match (d.job, d.reply) {
             (Job::Home(service), Reply::Home(r)) => self.home_done(service, r, now),
+            (Job::Home(service), Reply::Expired(c)) => self.expired_done(service, c, now),
+            (Job::Relogin(service), Reply::Home(r)) => self.relogin_done(service, r, now),
             (Job::Row { service, index, from, .. }, Reply::Row(r)) => self.row_done(service, index, from, r, now),
             (Job::Details(_), Reply::Details(r)) => self.details_done(r, now),
             (Job::Seasons(_), Reply::Seasons(r)) => self.seasons_done(r, now),
             (Job::Episodes { season, from }, Reply::Episodes(r)) => self.episodes_done(season, from, r, now),
             (Job::Search { service, term }, Reply::Search(r)) => self.search_done(service, term, r, now),
+            (Job::Page { service, kind }, Reply::Page(r)) => self.page_done(service, kind, r, now),
+            (Job::PageRow { service, index, from, .. }, Reply::Row(r)) => self.row_done(service, index, from, r, now),
             (j, r) => self.log(now, format!("reply does not match its job: {j:?} {r:?}")),
         }
     }
@@ -904,7 +1587,7 @@ impl Model {
     /// Replace the rows of `service` with the rows of `home`, ordered by rank (review N4). The
     /// focus and the first visible row stay on the same rows of the other services. `index`:
     /// a row of `home` (as given); returns its place among the new rows of the service.
-    fn set_rows(&mut self, service: ServiceId, home: Home, index: Option<usize>) -> Option<usize> {
+    pub(crate) fn set_rows(&mut self, service: ServiceId, home: Home, index: Option<usize>) -> Option<usize> {
         let mut rows: Vec<(usize, Row)> = home.rows.into_iter().enumerate().collect();
         rows.sort_by_key(|(_, r)| r.rank);
         let index = index.and_then(|i| rows.iter().position(|(j, _)| *j == i));
@@ -918,10 +1601,11 @@ impl Model {
         let n = new.len();
         let range = self.rows_of(service);
         let (s, e) = (range.start, range.end);
+        let anchor = self.anchor();
         self.home.rows.splice(s..e, new);
         let shift = |i: usize| if i >= e { i - (e - s) + n } else { i };
         self.home.focus = shift(self.home.focus);
-        self.home.top = shift(self.home.top);
+        self.restore(anchor.map(|(r, off)| (shift(r), off)));
         index
     }
 
@@ -931,17 +1615,20 @@ impl Model {
 
     fn home_done(&mut self, service: ServiceId, r: Res<Home>, now: Instant) {
         let Some(since) = self.section_mut(service).map(|s| s.since) else { return };
+        self.added.retain(|s| *s != service);
         match r {
-            Ok(h) => {
+            Ok(mut h) => {
                 let was_empty = self.home.rows.is_empty();
                 let focus = self.home.focus;
+                self.set_billboard(service, h.billboard.take(), now);
                 self.set_rows(service, h, None);
                 if let Some(sec) = self.section_mut(service) {
                     sec.load = Load::Ready;
+                    sec.expired = None;
                 }
                 if was_empty || !self.home.moved {
                     self.home.focus = 0;
-                    self.home.top = 0;
+                    self.scroll_to(0.0);
                 }
                 let range = self.rows_of(service);
                 let n = range.len();
@@ -975,6 +1662,135 @@ impl Model {
         }
     }
 
+    // ---- login expired (M5) ----
+
+    /// The expired state of the section of `service`.
+    pub fn expired(&self, service: ServiceId) -> Option<Expired> {
+        self.home_tab().sections.iter().find(|s| s.service == service).and_then(|s| s.expired)
+    }
+
+    /// The home of `service` said "not logged in" (REQ-MSV-040): the section shows the cached
+    /// titles (`cached`), else only the login prompt. The other sections do not change.
+    fn expired_done(&mut self, service: ServiceId, cached: Option<Cached>, now: Instant) {
+        if self.section_mut(service).is_none() {
+            return;
+        }
+        let was_empty = self.home.rows.is_empty();
+        let fetched = cached.as_ref().map(|c| c.fetched);
+        let home = cached.map_or(Home { generation: 0, rows: Vec::new(), billboard: None }, |c| c.home);
+        self.set_rows(service, home, None);
+        if let Some(sec) = self.section_mut(service) {
+            sec.load = Load::Ready;
+            sec.expired = Some(Expired { fetched });
+        }
+        if was_empty || !self.home.moved {
+            self.home.focus = 0;
+            self.scroll_to(0.0);
+        }
+        let n = self.rows_of(service).len();
+        let cache = fetched.map_or("none".to_string(), |t| format!("fetched={t} ({})", catalog_cache::local_text(t)));
+        self.log(now, format!("section={} expired service={} rows={n} cache={cache}", service.name(), service.name()));
+        // Added back with an expired login (M6, REQ-MSV-052): the re-login screen of M5.
+        if let Some(i) = self.added.iter().position(|s| *s == service) {
+            self.added.remove(i);
+            if self.page() == PageKind::Home {
+                self.open_relogin(service, None, now);
+            }
+        }
+    }
+
+    /// Open the re-login screen of `service` (REQ-MSV-041). `title`: the title to play after it.
+    pub fn open_relogin(&mut self, service: ServiceId, title: Option<TitleRef>, now: Instant) {
+        if self.relogin.is_some() {
+            return;
+        }
+        let id = title.as_ref().map_or("-".to_string(), |t| t.id.clone());
+        self.log(now, format!("relogin open service={} id={id}", service.name()));
+        self.relogin = Some(Relogin { service, title, checking: false, status: RELOGIN_WAIT.into() });
+    }
+
+    /// The `L` key on the home page: the re-login screen of the focused row's service when it
+    /// is expired, else of the first expired section.
+    pub fn relogin_key(&mut self, now: Instant) {
+        if self.page() != PageKind::Home || self.relogin.is_some() {
+            return;
+        }
+        let focused = self.home.rows.get(self.home.focus).map(|r| r.service).filter(|s| self.expired(*s).is_some());
+        let first = self.home_tab().sections.iter().find(|s| s.expired.is_some()).map(|s| s.service);
+        if let Some(s) = focused.or(first) {
+            self.open_relogin(s, None, now);
+        }
+    }
+
+    /// "重新檢查" (`via` button, enter, mtime): reload the login data, then ask for the home
+    /// once (REQ-MSV-042). One check at a time.
+    pub fn relogin_check(&mut self, via: &str, now: Instant) {
+        let Some(r) = self.relogin.as_mut() else { return };
+        if r.checking {
+            return;
+        }
+        r.checking = true;
+        r.status = RELOGIN_CHECKING.into();
+        let service = r.service;
+        self.log(now, format!("relogin check service={} via={via}", service.name()));
+        self.send(Job::Relogin(service), true);
+    }
+
+    /// "取消": back to the page under the screen.
+    pub fn relogin_cancel(&mut self, now: Instant) {
+        if let Some(r) = self.relogin.take() {
+            self.log(now, format!("relogin cancel service={}", r.service.name()));
+        }
+    }
+
+    /// The result of a re-login check. Logged in: the section shows the new home, the screen
+    /// closes, and the picked title opens and plays (REQ-MSV-043). Else the screen stays.
+    fn relogin_done(&mut self, service: ServiceId, r: Res<Home>, now: Instant) {
+        let open = self.relogin.as_ref().is_some_and(|x| x.service == service);
+        match r {
+            Ok(h) => {
+                self.home_done(service, Ok(h), now);
+                self.log(now, format!("relogin ok service={}", service.name()));
+                if !open {
+                    return;
+                }
+                let picked = self.relogin.take().and_then(|x| x.title);
+                if let Some(t) = picked {
+                    // The title as the new home gives it (the cache has no kind), else as picked.
+                    let range = self.rows_of(service);
+                    let t = self.home.rows[range].iter().flat_map(|r| r.row.items.iter()).find(|x| x.id == t.id).cloned().unwrap_or(t);
+                    while self.page() != PageKind::Home {
+                        self.back(now);
+                    }
+                    self.open_details(service, t, now);
+                    self.play_when_ready = self.details.as_ref().map(|d| d.key.clone());
+                }
+            }
+            Err(e) => {
+                let still = matches!(e, CatalogError::NotLoggedIn(_));
+                self.log(now, format!("relogin failed service={} still_expired={still} ({e})", service.name()));
+                if let Some(x) = self.relogin.as_mut().filter(|_| open) {
+                    x.checking = false;
+                    x.status = if still { RELOGIN_STILL.into() } else { format!("檢查失敗：{e}") };
+                }
+            }
+        }
+    }
+
+    /// After a re-login: play the title of the details page once it can play.
+    fn play_if_waiting(&mut self, now: Instant) {
+        let Some(d) = self.details.as_ref() else { return };
+        if self.play_when_ready.as_ref() != Some(&d.key) {
+            return;
+        }
+        let ready = if d.item.kind == Kind::Show { d.ep_load == Some(Load::Ready) } else { d.load == Load::Ready };
+        if ready {
+            self.play_when_ready = None;
+            self.log(now, "relogin play picked title");
+            self.request_play(None, now);
+        }
+    }
+
     /// Row `index` of the rows of `service`, and its index in `home.rows`.
     fn service_row(&mut self, service: ServiceId, index: usize) -> Option<(usize, &mut RowState)> {
         let range = self.rows_of(service);
@@ -1003,7 +1819,9 @@ impl Model {
                 let (total, next) = (rs.row.items.len(), rs.next);
                 self.log(now, format!("row={index} more from={from} count={count} total={total} next={}", next.map_or("-".into(), |n| n.to_string())));
             }
-            Ok(RowOutcome::Refreshed { home, index: ni, matched, page }) => {
+            Ok(RowOutcome::Refreshed { mut home, index: ni, matched, page }) => {
+                // The home came again: its billboard too (UX-HOME review nit 3).
+                self.set_billboard(service, home.billboard.take(), now);
                 let local = self.set_rows(service, home, Some(ni));
                 let range = self.rows_of(service);
                 if matched
@@ -1033,9 +1851,26 @@ impl Model {
 
     fn details_done(&mut self, r: Res<Details>, now: Instant) {
         let Some(d) = self.details.as_mut() else { return };
+        let mut changed = None;
         let line = match r {
             Ok(x) => {
                 d.load = Load::Ready;
+                // The kind of the details wins over the kind of the card (DEF-DSN-SHOWKIND): a
+                // Disney+ card can say movie (a `runtime` part) for a show. Netflix gives both
+                // from the same field, so nothing changes there.
+                let card = d.item.kind;
+                if x.kind == Kind::Show && card != Kind::Show {
+                    d.item.kind = Kind::Show;
+                    d.seasons_load = Some(Load::Loading);
+                    changed = Some(("show", card, d.key.clone()));
+                } else if x.kind == Kind::Movie && card == Kind::Show {
+                    d.item.kind = Kind::Movie;
+                    d.seasons.clear();
+                    d.episodes.clear();
+                    d.seasons_load = None;
+                    d.ep_load = None;
+                    changed = Some(("movie", card, d.key.clone()));
+                }
                 d.data = Some(x);
                 format!("page=details ready ms={} id={}", ms(now - d.since), d.key.id)
             }
@@ -1045,18 +1880,32 @@ impl Model {
             }
         };
         self.log(now, line);
+        if let Some((kind, card, id)) = changed {
+            let card = format!("{card:?}").to_lowercase();
+            self.log(now, format!("page=details kind={kind} (card={card}) id={}", id.id));
+            if kind == "show" {
+                self.send(Job::Seasons(id), false);
+            }
+        }
+        self.settle_pick(now);
+        self.play_if_waiting(now);
     }
 
     fn seasons_done(&mut self, r: Res<Vec<Season>>, now: Instant) {
-        let Some(d) = self.details.as_mut() else { return };
+        // Not a show any more (the details said movie): the seasons asked for the card stay out.
+        let Some(d) = self.details.as_mut().filter(|d| d.item.kind == Kind::Show) else { return };
         match r {
             Ok(s) => {
                 let n = s.len();
                 d.seasons = s;
                 d.seasons_load = Some(Load::Ready);
+                // The season of the service's current episode when the details are there (else
+                // `settle_pick` may switch to it later).
+                let cur = d.data.as_ref().and_then(|x| x.current_episode.as_ref()).and_then(|c| c.season);
+                let first = cur.and_then(|n| d.seasons.iter().position(|s| s.number == n)).unwrap_or(0);
                 self.log(now, format!("seasons count={n}"));
                 if n > 0 {
-                    self.select_season(0, now);
+                    self.select_season(first, now);
                 }
             }
             Err(e) => {
@@ -1084,46 +1933,55 @@ impl Model {
                 d.ep_load = Some(Load::Ready);
                 let number = d.seasons[d.season].number;
                 let line = format!("page=episodes ready ms={} season={number} count={}", ms(now - d.ep_since), d.episodes.len());
-                let first = self.play_first.take_if(|(s, _)| *s == d.season);
+                let first = self.play_first.take_if(|(s, _, _)| *s == d.season);
                 self.log(now, line);
-                if let Some((_, unattended)) = first {
-                    self.request_play(Some(0), now);
+                if let Some((_, ep, unattended)) = first {
+                    self.request_play(Some(ep), now);
                     self.play_unattended = unattended;
                 }
+                self.settle_pick(now);
+                self.play_if_waiting(now);
             }
             Err(e) => {
                 d.ep_load = Some(Load::Failed(e.to_string()));
                 self.log(now, format!("error page=details episodes retry ({e})"));
                 if self.play_first.take().is_some() {
-                    self.log(now, "play next: the next season did not load; stays on the details page");
+                    self.log(now, "play next: the next season did not load");
+                    self.next_failed = Some(e.to_string());
                 }
             }
         }
     }
 
+    /// The result of one service shows at once, whatever the others do (REQ-MSV-010, 011). A
+    /// reply for another term than the one sent last is dropped (`apply` drops it first by its
+    /// generation).
     fn search_done(&mut self, service: ServiceId, term: String, r: Res<Page<TitleRef>>, now: Instant) {
         if self.search.sent.as_deref() != Some(term.as_str()) {
+            self.log(now, format!("drop stale search service={}", service.name()));
             return;
         }
-        match r {
+        let Some(g) = self.search.groups.iter_mut().find(|g| g.service == service) else { return };
+        let took = ms(now - g.since);
+        let line = match r {
             Ok(p) => {
-                self.search.results = p.items.into_iter().map(|t| (service, t)).collect();
-                self.search.load = Some(Load::Ready);
-                self.search.focus = None;
-                self.search.top = 0;
-                let n = self.search.results.len();
-                self.log(now, format!("page=search ready ms={} count={n}{}", ms(now - self.search.since), if n == 0 { " (沒有結果)" } else { "" }));
+                g.results = p.items;
+                g.load = Load::Ready;
+                let n = g.results.len();
+                format!("page=search ready service={} ms={took} count={n}{}", service.name(), if n == 0 { " (沒有結果)" } else { "" })
             }
             Err(e) => {
-                self.search.load = Some(Load::Failed(e.to_string()));
-                self.log(now, format!("error page=search retry ({e})"));
+                g.results.clear();
+                g.load = Load::Failed(e.to_string());
+                format!("error page=search service={} ms={took} retry ({e})", service.name())
             }
-        }
+        };
+        self.log(now, line);
     }
 
     // ---- actions ----
 
-    fn log_focus(&mut self, now: Instant) {
+    pub(crate) fn log_focus(&mut self, now: Instant) {
         let (r, c) = (self.home.focus, self.home.rows.get(self.home.focus).map_or(0, |r| r.col));
         self.log(now, format!("focus row={r} col={c}"));
     }
@@ -1143,6 +2001,7 @@ impl Model {
         }
         let h = &mut self.home;
         h.moved = true;
+        h.head.focus = None;
         match dir {
             Dir::Up => h.focus = h.focus.saturating_sub(1),
             Dir::Down => h.focus = (h.focus + 1).min(h.rows.len() - 1),
@@ -1163,23 +2022,137 @@ impl Model {
         self.maybe_more(self.home.focus, now);
     }
 
-    /// Scroll so the focused tile is fully visible.
+    /// Scroll so the focused tile is fully visible. The page scrolls only when the focused row
+    /// is not fully in view (REQ-BRW-011): up to the row (with its section title, or to the page
+    /// top for the first row), or down until its bottom is in view.
     pub fn ensure_visible(&mut self) {
-        let h = &mut self.home;
-        let vr = h.vis_rows.max(1);
-        if h.focus < h.top {
-            h.top = h.focus;
-        } else if h.focus >= h.top + vr {
-            h.top = h.focus + 1 - vr;
+        let lay = home_layout(self);
+        let f = self.home.focus;
+        if let Some(i) = lay.iter().position(|&(l, _)| l == Line::Row(f)) {
+            let y = lay[i].1;
+            let (s, v) = (self.home.scroll, self.home.view_h);
+            if y < s {
+                let block = match i.checked_sub(1).map(|j| lay[j]) {
+                    _ if f == 0 => 0.0,
+                    Some((Line::Title(_), ty)) => ty,
+                    _ => y,
+                };
+                self.scroll_to(block);
+            } else if y + ROW_H > s + v {
+                self.scroll_to(y + ROW_H - v);
+            }
         }
-        let vc = h.vis_cols.max(1);
-        if let Some(r) = h.rows.get_mut(h.focus) {
+        self.fit_col(f);
+    }
+
+    /// Scroll row `ri` sideways so its focused tile is fully visible.
+    fn fit_col(&mut self, ri: usize) {
+        let vc = self.home.vis_cols.max(1);
+        if let Some(r) = self.home.rows.get_mut(ri) {
             if r.col < r.left {
                 r.left = r.col;
             } else if r.col >= r.left + vc {
                 r.left = r.col + 1 - vc;
             }
         }
+    }
+
+    /// Set the page position to `y` points, kept between the page top and the end of the page,
+    /// and `HomeState::top` with it.
+    pub fn scroll_to(&mut self, y: f32) {
+        let lay = home_layout(self);
+        let end = lay.last().map_or(0.0, |&(l, ly)| ly + l.height()) + PAGE_PAD;
+        let s = y.min(end - self.home.view_h).max(0.0);
+        self.home.scroll = s;
+        self.home.top = lay
+            .iter()
+            .find_map(|&(l, ly)| match l {
+                Line::Row(r) if ly + ROW_H > s => Some(r),
+                _ => None,
+            })
+            .unwrap_or(0);
+    }
+
+    /// The first row in view, and the page position relative to the top of that row. None at
+    /// the page top: the page stays at its top when lines above change.
+    pub(crate) fn anchor(&self) -> Option<(usize, f32)> {
+        if self.home.scroll <= 0.0 {
+            return None;
+        }
+        let y = row_y(self, self.home.top)?;
+        Some((self.home.top, self.home.scroll - y))
+    }
+
+    /// After lines above changed (rows or a billboard came or went): row `anchor.0` at the
+    /// same place in view as before (`anchor`).
+    pub(crate) fn restore(&mut self, anchor: Option<(usize, f32)>) {
+        let y = anchor.and_then(|(r, off)| Some(row_y(self, r)? + off)).unwrap_or(self.home.scroll);
+        self.scroll_to(y);
+    }
+
+    /// Whether row `ri` is fully in view.
+    pub fn row_in_view(&self, ri: usize) -> bool {
+        let (s, v) = (self.home.scroll, self.home.view_h);
+        row_y(self, ri).is_some_and(|y| y >= s && y + ROW_H <= s + v)
+    }
+
+    /// Vertical wheel on the home page or a top bar page (REQ-BRW-011, lead decision 105): the
+    /// page scrolls by `dy` points (positive: down). The focus stays, unless its row (or the
+    /// billboard) went fully out of view (`focus_into_view`).
+    pub fn wheel_scroll(&mut self, dy: f32, now: Instant) {
+        if self.page() != PageKind::Home || self.home.sections.is_empty() {
+            return;
+        }
+        let before = self.home.scroll;
+        self.scroll_to(before + dy);
+        if self.home.scroll != before {
+            self.home.moved = true;
+        }
+        if dy != 0.0 {
+            self.focus_into_view(dy > 0.0, now);
+        }
+        let h = &self.home;
+        let (c, left) = h.rows.get(h.focus).map_or((0, 0), |r| (r.col, r.left));
+        let line = format!("wheel dy={dy:.0} scroll={:.0} top={} focus row={} col={c} left={left}", h.scroll, h.top, h.focus);
+        self.log(now, line);
+    }
+
+    /// After a wheel scroll: when the focused row is fully out of view, the focus goes to the
+    /// first fully visible row (`down`) or the last one, at the same place in the row (the last
+    /// tile of a shorter row). The page does not scroll. A focus on the billboard goes the same
+    /// way once the billboard is fully out of view; a focus on the top bar stays.
+    fn focus_into_view(&mut self, down: bool, now: Instant) {
+        let (s, v) = (self.home.scroll, self.home.view_h);
+        match self.home.head.focus {
+            Some(Focus::Billboard(_)) if s >= home::BILLBOARD_H => {}
+            Some(_) => return,
+            None => {
+                let f = self.home.focus;
+                if row_y(self, f).is_none_or(|y| y + ROW_H > s && y < s + v) {
+                    return;
+                }
+            }
+        }
+        let rows: Vec<(usize, f32)> = home_layout(self)
+            .into_iter()
+            .filter_map(|(l, y)| match l {
+                Line::Row(r) => Some((r, y)),
+                _ => None,
+            })
+            .collect();
+        let pick = |want: &dyn Fn(f32) -> bool| if down { rows.iter().find(|r| want(r.1)) } else { rows.iter().rev().find(|r| want(r.1)) }.map(|r| r.0);
+        let full = |y: f32| y >= s && y + ROW_H <= s + v;
+        let part = |y: f32| y + ROW_H > s && y < s + v;
+        let Some(ri) = pick(&full).or_else(|| pick(&part)) else { return };
+        let col = self.home.rows.get(self.home.focus).map_or(0, |r| r.col);
+        let r = &mut self.home.rows[ri];
+        r.col = col.min(r.row.items.len().saturating_sub(1));
+        self.home.focus = ri;
+        self.home.head.focus = None;
+        self.fit_col(ri);
+        let c = self.home.rows[ri].col;
+        self.log(now, format!("focus row={ri} col={c} via=wheel"));
+        self.maybe_more(ri, now);
     }
 
     /// Ask for the next page of row `i` when its last loaded item is less than one screen
@@ -1196,14 +2169,18 @@ impl Model {
         r.loading = true;
         // The row job names the row by its index among the rows of its service: rows of
         // another service may come in before it while it runs.
-        let job = Job::Row { service, index: i - start, row: r.row.clone(), from };
+        let (index, row) = (i - start, r.row.clone());
+        let job = match self.nav.tab {
+            None => Job::Row { service, index, row, from },
+            Some(kind) => Job::PageRow { service, kind, index, row, from },
+        };
         self.send(job, false);
         self.log(now, format!("row={i} request from={from}"));
     }
 
     /// Click on a home tile (or `click=<row>,<col>`): focus it and open its details.
     pub fn click_home(&mut self, row: usize, col: usize, now: Instant) {
-        if self.page() != PageKind::Home {
+        if self.page() != PageKind::Home || self.relogin.is_some() {
             return;
         }
         let Some(r) = self.home.rows.get_mut(row) else { return };
@@ -1213,6 +2190,7 @@ impl Model {
         r.col = col;
         self.home.focus = row;
         self.home.moved = true;
+        self.home.head.focus = None;
         self.ensure_visible();
         self.log_focus(now);
         self.open_focused(now);
@@ -1220,6 +2198,14 @@ impl Model {
 
     /// Enter: open the focused title, or retry on an error page.
     pub fn enter(&mut self, now: Instant) {
+        if self.relogin.is_some() {
+            self.relogin_check("enter", now);
+            return;
+        }
+        if self.page() == PageKind::Home && self.home.rows.is_empty() && self.home.sections.iter().any(|s| s.expired.is_some()) {
+            self.relogin_key(now);
+            return;
+        }
         if self.failed() {
             self.retry("enter", now);
             return;
@@ -1232,20 +2218,22 @@ impl Model {
             PageKind::Home => {
                 let h = &self.home;
                 if let Some((service, t)) = h.rows.get(h.focus).and_then(|r| Some((r.service, r.row.items.get(r.col)?.clone()))) {
-                    self.open_details(service, t, now);
-                }
-            }
-            PageKind::Search => match self.search.focus {
-                Some(i) => {
-                    if let Some((service, t)) = self.search.results.get(i).cloned() {
+                    // A title of an expired service: the re-login screen (REQ-MSV-041).
+                    if self.expired(service).is_some() {
+                        self.open_relogin(service, Some(t), now);
+                    } else {
                         self.open_details(service, t, now);
                     }
                 }
-                None if !self.search.results.is_empty() => {
-                    self.search.focus = Some(0);
-                    self.log(now, "focus page=search row=0 col=0");
+            }
+            PageKind::Search => match self.search.focus {
+                Some(f) => {
+                    if let Some((service, t)) = self.search.result(f) {
+                        self.open_details(service, t, now);
+                    }
                 }
-                None => {}
+                // From the text field: the first result.
+                None => self.search_move(Dir::Down, now),
             },
             PageKind::Details => self.request_play(None, now),
         }
@@ -1287,9 +2275,7 @@ impl Model {
         t.track_id = data.and_then(|x| x.track_id);
         t.request_id = data.and_then(|x| x.request_id.clone());
         t.start_s = if req.id == req.title {
-            let bookmark = data.and_then(|x| x.bookmark_s).or(d.item.bookmark_s);
-            let runtime = data.and_then(|x| x.runtime_s).or(d.item.runtime_s);
-            playreport::start_position_s(bookmark, data.and_then(|x| x.credits_offset_s), runtime)
+            d.movie_start_s()
         } else {
             let e = d.episodes.iter().find(|e| key(d.key.service, &e.id) == req.id);
             playreport::start_position_s(e.and_then(|e| e.bookmark_s), e.and_then(|e| e.credits_offset_s), e.and_then(|e| e.runtime_s))
@@ -1338,10 +2324,41 @@ impl Model {
                     return;
                 }
                 self.log(now, format!("play next season index={s} episode=0 (after its episodes load)"));
-                self.select_season(s, now);
-                self.play_first = Some((s, unattended));
+                self.play_season_first(s, unattended, now);
             }
         }
+    }
+
+    /// Load the episodes of season `s`, then play its first one (`play_first`).
+    pub fn play_season_first(&mut self, s: usize, unattended: u32, now: Instant) {
+        self.select_season(s, now);
+        self.play_first = Some((s, 0, unattended));
+    }
+
+    /// The name of the episode `pick` plays, for the transition screen (REQ-UX-035): the
+    /// control bar text (title, season and episode, episode name). The next season: its first
+    /// episode, without a name (its episodes are not loaded yet).
+    pub fn next_label(&self, pick: crate::player_next::NextPick) -> String {
+        use crate::player_next::NextPick;
+        let Some(d) = self.details.as_ref() else { return String::new() };
+        let name = d.data.as_ref().map_or(&d.item.title, |x| &x.title);
+        let mut t = ui::BarTitle::movie(name.clone());
+        match pick {
+            NextPick::Episode(i) => {
+                if let Some(e) = d.episodes.get(i) {
+                    t.season = Some(e.season);
+                    t.episode = Some(e.number);
+                    t.episode_title = Some(e.title.clone());
+                }
+            }
+            NextPick::NextSeason => {
+                if let Some(s) = d.seasons.get(d.season + 1) {
+                    t.season = Some(s.number);
+                    t.episode = Some(1);
+                }
+            }
+        }
+        t.text()
     }
 
     /// Control bar text of `req` (REQ-UX-020): the details page's title, and for an episode
@@ -1374,6 +2391,7 @@ impl Model {
 
     pub fn open_details(&mut self, service: ServiceId, t: TitleRef, now: Instant) {
         self.play_first = None;
+        self.home.head.play_pending = None;
         self.bump(Slot::Details);
         self.bump(Slot::Episodes);
         let id = key(service, &t.id);
@@ -1393,6 +2411,8 @@ impl Model {
             ep_focus: 0,
             ep_top: 0,
             ep_vis: 6,
+            pick: None,
+            auto_season: true,
         });
         self.stack.push(PageKind::Details);
         self.log(now, format!("page=details open id={} kind={}", id.id, if show { "show" } else { "movie" }));
@@ -1434,43 +2454,51 @@ impl Model {
                     return;
                 }
                 d.ep_focus = if dir == Dir::Up { d.ep_focus.saturating_sub(1) } else { (d.ep_focus + 1).min(d.episodes.len() - 1) };
-                let vis = d.ep_vis.max(1);
-                if d.ep_focus < d.ep_top {
-                    d.ep_top = d.ep_focus;
-                } else if d.ep_focus >= d.ep_top + vis {
-                    d.ep_top = d.ep_focus + 1 - vis;
-                }
+                d.show_focus();
                 let f = d.ep_focus;
                 self.log(now, format!("focus page=details episode={f}"));
             }
         }
     }
 
+    /// Arrow keys on the search page. The results are a grid per group; up and down go on to
+    /// the nearest row of the group above or below that has results (same column, or its
+    /// last tile). Up from the first row of the first group goes to the text field.
     fn search_move(&mut self, dir: Dir, now: Instant) {
         let s = &mut self.search;
-        let n = s.results.len();
         let cols = s.cols.max(1);
+        let lens: Vec<usize> = s.groups.iter().map(|g| g.results.len()).collect();
+        let with = |g: &usize| lens[*g] > 0;
         let next = match (s.focus, dir) {
-            (None, Dir::Down) if n > 0 => Some(0),
+            (None, Dir::Down) => match (0..lens.len()).find(with) {
+                Some(g) => Some((g, 0)),
+                None => return,
+            },
             (None, _) => return,
-            (Some(i), Dir::Up) if i < cols => None,
-            (Some(i), Dir::Up) => Some(i - cols),
-            (Some(i), Dir::Down) => Some(if i + cols < n { i + cols } else { i }),
-            (Some(i), Dir::Left) => Some(if i % cols > 0 { i - 1 } else { i }),
-            (Some(i), Dir::Right) => Some(if i % cols + 1 < cols && i + 1 < n { i + 1 } else { i }),
+            (Some((g, i)), Dir::Up) if i >= cols => Some((g, i - cols)),
+            (Some((g, i)), Dir::Up) => (0..g).rev().find(with).map(|h| (h, ((lens[h] - 1) / cols * cols + i % cols).min(lens[h] - 1))),
+            (Some((g, i)), Dir::Down) if i / cols < lens[g].saturating_sub(1) / cols => Some((g, (i + cols).min(lens[g] - 1))),
+            (Some((g, i)), Dir::Down) => Some((g + 1..lens.len()).find(with).map_or((g, i), |h| (h, (i % cols).min(lens[h] - 1)))),
+            (Some((g, i)), Dir::Left) => Some((g, if i % cols > 0 { i - 1 } else { i })),
+            (Some((g, i)), Dir::Right) => Some((g, if i % cols + 1 < cols && i + 1 < lens[g] { i + 1 } else { i })),
         };
         s.focus = next;
-        if let Some(i) = next {
-            let row = i / cols;
-            let vis = s.vis_rows.max(1);
-            if row < s.top {
-                s.top = row;
-            } else if row >= s.top + vis {
-                s.top = row + 1 - vis;
+        match next {
+            Some((g, i)) => {
+                let all = search_all(s);
+                if let Some(li) = all.iter().position(|l| *l == SLine::Row(g, i / cols))
+                    && li < s.top
+                {
+                    // Show the group title with its first row.
+                    s.top = if li > 0 && all[li - 1] == SLine::Title(g) { li - 1 } else { li };
+                }
+                let line = format!("focus page=search service={} row={} col={}", s.groups[g].service.name(), i / cols, i % cols);
+                self.log(now, line);
             }
-            self.log(now, format!("focus page=search row={} col={}", i / cols, i % cols));
-        } else {
-            self.log(now, "focus page=search field");
+            None => {
+                s.top = 0;
+                self.log(now, "focus page=search field");
+            }
         }
     }
 
@@ -1478,8 +2506,8 @@ impl Model {
         if self.page() == PageKind::Search {
             return;
         }
-        self.bump(Slot::Search);
-        self.search = SearchState::new(now);
+        self.bump_search();
+        self.search = SearchState::new();
         self.stack.push(PageKind::Search);
         self.log(now, "page=search open");
     }
@@ -1501,28 +2529,42 @@ impl Model {
                 self.bump(Slot::Details);
                 self.bump(Slot::Episodes);
                 self.details = None;
+                self.play_when_ready = None;
             }
             PageKind::Search => {
-                self.bump(Slot::Search);
-                self.search = SearchState::new(now);
+                self.bump_search();
+                self.search = SearchState::new();
             }
             PageKind::Home => {}
         }
         let page = self.page();
-        self.log(now, format!("page={} back", page.name()));
+        let top = if page == PageKind::Home { format!(" top={}", self.home.top) } else { String::new() };
+        self.log(now, format!("page={} back{top}", page.name()));
         if page == PageKind::Home {
             self.log_focus(now);
         }
     }
 
+    /// Enter retries (instead of opening a title): the page has a failed part and nothing to open.
     pub fn failed(&self) -> bool {
         match self.page() {
             // A failed section with no other rows to open: Enter retries.
-            PageKind::Home => self.home.rows.is_empty() && self.home.sections.iter().any(|s| matches!(s.load, Load::Failed(_))),
+            PageKind::Home => self.home.rows.is_empty() && self.any_failed(),
+            PageKind::Details => self.any_failed(),
+            // A failed group and no result to open.
+            PageKind::Search => self.any_failed() && self.search.groups.iter().all(|g| g.results.is_empty()),
+        }
+    }
+
+    /// The page has a failed part that `retry` sends again (the `F5` key, review N2, REQ-UX-050):
+    /// a home section, a part of the details page, or a search group.
+    pub fn any_failed(&self) -> bool {
+        match self.page() {
+            PageKind::Home => self.home.sections.iter().any(|s| matches!(s.load, Load::Failed(_))),
             PageKind::Details => self.details.as_ref().is_some_and(|d| {
                 matches!(d.load, Load::Failed(_)) || matches!(d.seasons_load, Some(Load::Failed(_))) || matches!(d.ep_load, Some(Load::Failed(_)))
             }),
-            PageKind::Search => matches!(self.search.load, Some(Load::Failed(_))),
+            PageKind::Search => self.search.groups.iter().any(|g| matches!(g.load, Load::Failed(_))),
         }
     }
 
@@ -1539,7 +2581,10 @@ impl Model {
                     failed.push(s.service);
                 }
                 for s in failed {
-                    self.send(Job::Home(s), true);
+                    match self.nav.tab {
+                        None => self.send(Job::Home(s), true),
+                        Some(kind) => self.send(Job::Page { service: s, kind }, false),
+                    }
                 }
             }
             PageKind::Details => {
@@ -1564,21 +2609,36 @@ impl Model {
                 }
             }
             PageKind::Search => {
-                if let Some(term) = self.search.sent.clone().filter(|_| matches!(self.search.load, Some(Load::Failed(_)))) {
-                    self.search.sent = None;
-                    self.send_search(term, now);
+                // Only the failed groups; the others keep their results.
+                let Some(term) = self.search.sent.clone() else { return };
+                let mut failed = Vec::new();
+                for g in self.search.groups.iter_mut().filter(|g| matches!(g.load, Load::Failed(_))) {
+                    g.load = Load::Loading;
+                    g.since = now;
+                    failed.push(g.service);
+                }
+                for service in failed {
+                    self.log(now, format!("search send term_len={} service={}", term.chars().count(), service.name()));
+                    self.send(Job::Search { service, term: term.clone() }, true);
                 }
             }
         }
     }
 
+    /// Search `term` in every service at once (REQ-MSV-010): one job per service, each on its
+    /// own lane, each shown when it comes back.
     fn send_search(&mut self, term: String, now: Instant) {
-        self.search.since = now;
-        self.search.load = Some(Load::Loading);
+        let services = self.services();
         self.search.sent = Some(term.clone());
+        self.search.focus = None;
+        self.search.top = 0;
+        self.search.groups = services.iter().map(|&service| SearchGroup { service, load: Load::Loading, results: Vec::new(), since: now }).collect();
         // Length only: the term itself may be personal data.
-        self.log(now, format!("search send term_len={}", term.chars().count()));
-        self.send(Job::Search { service: self.service, term }, true);
+        let names: Vec<&str> = services.iter().map(|s| s.name()).collect();
+        self.log(now, format!("search send term_len={} services={}", term.chars().count(), names.join(",")));
+        for service in services {
+            self.send(Job::Search { service, term: term.clone() }, true);
+        }
     }
 
     /// Timers: the search debounce. Returns the time until the next timer, if any.
@@ -1594,16 +2654,33 @@ impl Model {
         self.search.last_edit = None;
         let term = self.search.text.trim().to_string();
         if term.is_empty() {
-            self.bump(Slot::Search);
+            self.bump_search();
             self.search.sent = None;
-            self.search.load = None;
-            self.search.results.clear();
+            self.search.groups.clear();
             self.search.focus = None;
+            self.search.top = 0;
         } else if self.search.sent.as_deref() != Some(term.as_str()) {
             self.send_search(term, now);
         }
         None
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Page parts shared with `browse_details`
+
+pub(crate) fn status(ui: &egui::Ui, area: Rect, msg: &str) {
+    ui.painter().text(area.center(), Align2::CENTER_CENTER, msg, FontId::proportional(20.0), DIM);
+}
+
+/// Message and retry button. Returns true when the button was clicked.
+pub(crate) fn error_box(ui: &mut egui::Ui, area: Rect, msg: &str) -> bool {
+    let p = ui.painter();
+    let g = p.layout(format!("載入失敗：{msg}"), FontId::proportional(20.0), Color32::WHITE, area.width() * 0.7);
+    let top = area.center().y - g.size().y - 12.0;
+    p.galley(Pos2::new(area.center().x - g.size().x / 2.0, top), g, Color32::WHITE);
+    let b = Rect::from_center_size(Pos2::new(area.center().x, area.center().y + 30.0), Vec2::new(140.0, 40.0));
+    ui.put(b, egui::Button::new(egui::RichText::new("重試（F5）").size(18.0))).clicked()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1630,35 +2707,83 @@ impl Line {
     }
 }
 
-/// The lines of the home page from the first visible row (`HomeState::top`) down, each with
-/// its top `y`; the first starts at `y0`. A section title shows above the first row of its
-/// section. At `top == 0` the page starts at the first section, so a section that is still
-/// loading above the first rows stays visible.
-pub fn home_lines(m: &Model, y0: f32) -> Vec<(Line, f32)> {
+/// Every line of the home page with its top in page points (0 is the page top). The
+/// billboard (UX-HOME) is above the first line. A section title shows above the first row of
+/// its section; a section without rows has a status line.
+pub fn home_layout(m: &Model) -> Vec<(Line, f32)> {
     let h = &m.home;
+    let mut y = PAGE_PAD + if h.head.shown().is_some() { home::BILLBOARD_H } else { 0.0 };
     let mut all = Vec::new();
     for (si, sec) in h.sections.iter().enumerate() {
-        all.push(Line::Title(si));
         let range = m.rows_of(sec.service);
+        let mut lines = vec![Line::Title(si)];
         if range.is_empty() {
-            all.push(Line::Status(si));
+            lines.push(Line::Status(si));
         }
-        all.extend(range.map(Line::Row));
+        lines.extend(range.map(Line::Row));
+        for l in lines {
+            all.push((l, y));
+            y += l.height();
+        }
     }
-    let start = match all.iter().position(|l| *l == Line::Row(h.top)) {
-        Some(i) if h.top > 0 => {
-            if i > 0 && matches!(all[i - 1], Line::Title(_)) {
-                i - 1
-            } else {
-                i
-            }
+    all
+}
+
+/// Top of row `ri` in page points.
+fn row_y(m: &Model, ri: usize) -> Option<f32> {
+    home_layout(m).into_iter().find(|&(l, _)| l == Line::Row(ri)).map(|(_, y)| y)
+}
+
+/// The lines of the home page at least partly in view (`HomeState::scroll`, `view_h`), each
+/// with its top on screen, where the page top at scroll 0 is `y0`.
+pub fn home_lines(m: &Model, y0: f32) -> Vec<(Line, f32)> {
+    let (s, v) = (m.home.scroll, m.home.view_h);
+    home_layout(m).into_iter().filter(|&(l, y)| y + l.height() > s && y < s + v).map(|(l, y)| (l, y0 + y - s)).collect()
+}
+
+/// One line of the search results (M2), top to bottom.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SLine {
+    /// The title of group `g` (the plain service name, like a home section).
+    Title(usize),
+    /// Group `g` has no results: searching, failed or none found.
+    Status(usize),
+    /// Tile row `r` of group `g`.
+    Row(usize, usize),
+}
+
+impl SLine {
+    fn height(self) -> f32 {
+        match self {
+            SLine::Title(_) => SECTION_H,
+            SLine::Status(_) => SEARCH_STATUS_H,
+            SLine::Row(..) => SEARCH_ROW_H,
         }
-        _ => 0,
-    };
+    }
+}
+
+/// Every line of the search results.
+fn search_all(s: &SearchState) -> Vec<SLine> {
+    let cols = s.cols.max(1);
+    let mut all = Vec::new();
+    for (g, grp) in s.groups.iter().enumerate() {
+        all.push(SLine::Title(g));
+        if grp.results.is_empty() {
+            all.push(SLine::Status(g));
+        }
+        all.extend((0..grp.results.len().div_ceil(cols)).map(|r| SLine::Row(g, r)));
+    }
+    all
+}
+
+/// The lines of the search results from the first visible one (`SearchState::top`) down, each
+/// with its top `y`; the first starts at `y0`.
+pub fn search_lines(s: &SearchState, y0: f32) -> Vec<(SLine, f32)> {
+    let all = search_all(s);
     let mut y = y0;
-    all[start..]
-        .iter()
-        .map(|&l| {
+    all.into_iter()
+        .skip(s.top)
+        .map(|l| {
             let at = y;
             y += l.height();
             (l, at)
@@ -1804,7 +2929,7 @@ fn start_work(
         opened.cfg.episodes = episodes;
         let report = PlayReport::new(opened.link, title);
         if cancelled.load(Ordering::SeqCst) {
-            report.finish();
+            report.end();
             return Err("cancelled".into());
         }
         let no_audio = crate::userenv::flag(crate::userenv::NO_AUDIO);
@@ -1813,7 +2938,7 @@ fn start_work(
         content.license = license.track(content.license, t0, id);
         let opts = engine::Options { limit_secs: f64::INFINITY, no_audio, inject_decode_err: Vec::new(), content };
         let (engine, mut view) = Engine::start(opts).map_err(|e| {
-            report.finish();
+            report.end();
             log_at(t0, format!("play engine start failed id={id} ({})", crate::seek_index::redact_queries(&format!("{e:#}"))));
             "無法開始下載影片。請檢查網路後重新播放。".to_string()
         })?;
@@ -1861,13 +2986,15 @@ pub(crate) fn open_after_start(set_stopper: impl FnOnce(), interrupted: impl FnO
 }
 
 /// Stop the engine: joins its threads; the CDM thread releases the license first.
-/// The progress reports are finished first (B4-WIRE): `stop` goes out before the license
-/// release, which waits at most `events::FINISH_WAIT` (3 s) for it.
-/// `play end` gives both times: `report_ms` (`PlayReport::finish`), `release_ms` (`Engine::finish`),
+/// The progress reports are ended first (B4-WIRE): `engage` + `stop` are queued, not waited for
+/// (TD-NF-FINISH-WAIT). `events::wait_sent` waits for them (at most `events::FINISH_WAIT`, 3 s)
+/// after the playback screen has closed: before the next start (`omniplay browse` wraps the
+/// opener) and before the program ends.
+/// `play end` gives both times: `report_ms` (`PlayReport::end`), `release_ms` (`Engine::finish`),
 /// and what happened to the license (`LicenseEnd`, DEF-RELEASE-LOG).
 fn finish_engine(engine: Engine, events: &PlayReport, license: &LicenseLog, t0: Instant, id: &str, via: &str) {
     let t = Instant::now();
-    events.finish();
+    events.end();
     let report_ms = t.elapsed().as_millis();
     let t = Instant::now();
     let report = engine.finish();
@@ -2122,6 +3249,69 @@ enum Mode {
     Playing(Box<Playing>),
 }
 
+/// The transition to the next episode (REQ-UX-035, lead decision 88): from the close of the
+/// player (countdown end, "下一集", `N`, panel pick, natural end, "繼續播放") to the next
+/// player. The window keeps its fullscreen state and shows only an opaque screen with the name
+/// of the next episode: no details page, no episode list, no page input (`Esc` cancels). A
+/// failed start or season load shows the error with "重試" and "返回".
+struct Transit {
+    since: Instant,
+    label: String,
+    pick: crate::player_next::NextPick,
+    unattended: u32,
+    /// The play request of the next episode, once made (a retry starts it again).
+    req: Option<PlayReq>,
+    /// The start failed: the message (retry and back shown).
+    failed: Option<String>,
+    /// Highlighted button of the failure screen: 0 retry, 1 back.
+    hi: usize,
+    /// Frames drawn in the transition, and the page draws (`Flow::draws`) at its start.
+    frames: u64,
+    draws: (u64, u64),
+}
+
+/// Next-episode transition state of the window.
+#[derive(Default)]
+struct Flow {
+    transit: Option<Transit>,
+    /// Draws of the details page and of its episode list since the window opened (the
+    /// transition logs how many happened during it: REQ-UX-035 wants 0).
+    draws: (u64, u64),
+    /// `NFVIEW_UI_SCRIPT` test actions: the next starts fail (`start-fail`), or the next start
+    /// waits this long first (`start-delay=<secs>`).
+    fail_starts: u32,
+    delay_start: Option<Duration>,
+}
+
+/// Text of the window focus for the logs (`None`: the window system did not say).
+fn focus_text(f: Option<bool>) -> &'static str {
+    match f {
+        Some(true) => "true",
+        Some(false) => "false",
+        None => "unknown",
+    }
+}
+
+/// A start with the test actions of `Flow`: wait `delay` first (cancel checked every 50 ms),
+/// then fail when `fail`, else run `work`.
+fn injected<T>(fail: bool, delay: Option<Duration>, work: impl FnOnce(&AtomicBool) -> StartResult<T> + Send + 'static) -> impl FnOnce(&AtomicBool) -> StartResult<T> + Send + 'static {
+    move |cancelled| {
+        if let Some(d) = delay {
+            let end = Instant::now() + d;
+            while Instant::now() < end && !cancelled.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(50).min(end.saturating_duration_since(Instant::now())));
+            }
+        }
+        if cancelled.load(Ordering::SeqCst) {
+            return Err("cancelled".into());
+        }
+        if fail {
+            return Err("測試注入的啟動失敗。".into());
+        }
+        work(cancelled)
+    }
+}
+
 struct App {
     model: Model,
     loader: Loader,
@@ -2151,15 +3341,33 @@ struct App {
     /// Pointer events of `tap=` actions, one group per frame (`raw_input_hook`).
     inject: VecDeque<Vec<Event>>,
     wheel: f32,
+    /// Horizontal wheel lines not yet used (smooth scrolling, DEF-BRW-HWHEEL).
+    hwheel: f32,
+    /// Page and home row of `hwheel`.
+    hwheel_at: (PageKind, usize),
+    /// Login hooks of the services (M5): the login data file of the re-login screen.
+    auth: Auths,
+    /// The login data file check while the re-login screen is open (REQ-MSV-042).
+    watch: Option<Watch>,
+    /// Profile menus (P2, `browse_profile`).
+    profiles: Profiles,
+    profile_worker: profile::Worker,
+    /// Removed services and the remove and add screens (M6, `browse_services`).
+    set: ServiceSet,
+    /// The transition to the next episode (REQ-UX-035).
+    flow: Flow,
 }
 
 pub struct Options {
     pub posters: poster::Config,
     pub title: String,
+    /// Login hooks per service (M5): catalog cache, re-login screen. A service without them
+    /// shows a not-logged-in home as an error.
+    pub auth: Auths,
 }
 
 /// Open the browse window and run until it closes. The home page has one section per service
-/// of `services`; search uses Netflix (`Model::service`).
+/// of `services`; search asks every service.
 pub fn run(services: Services, opts: Options) -> Result<()> {
     let list: Vec<ServiceId> = services.keys().copied().collect();
     if list.is_empty() {
@@ -2187,12 +3395,27 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
             let opts = opts.take().expect("app created once");
             let ctx = cc.egui_ctx.clone();
             let wake_ctx = ctx.clone();
-            let loader = Loader::new(sources(&services), Arc::new(move || wake_ctx.request_repaint()));
+            let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || wake_ctx.request_repaint());
+            let mut loader = Loader::new(sources(&services), wake.clone());
+            loader.set_auth(opts.auth.clone());
+            let profile_worker = profile::Worker::new(sources(&services), wake);
             interrupt::set_ctx(ctx.clone());
             let now = Instant::now();
+            // Removed services (M6): no section, no request, no profile flow.
+            let mut set = ServiceSet::load(&list, crate::userenv::services_file());
+            for l in set.logs.drain(..) {
+                eprintln!("[browse] {l}");
+            }
+            let enabled = set.enabled();
+            let mut model = Model::held(&enabled, &enabled, now);
+            // The top bar pages of each service (UX-NAV-BAR): no request.
+            for (id, s) in &services {
+                model.set_pages(*id, s.source.pages());
+            }
             let art = Art { posters: None, poster_cfg: opts.posters, tex: HashMap::new(), frame: 0, loading: 0, shown: 0, was_loading: 0 };
             Ok(Box::new(App {
-                model: Model::new(&list, now),
+                // Each home loads once the profile of its service is set (P2).
+                model,
                 loader,
                 services: services.clone(),
                 mode: Mode::Browse,
@@ -2209,6 +3432,14 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
                 script: parse_script(&std::env::var("NFVIEW_UI_SCRIPT").unwrap_or_default()),
                 inject: VecDeque::new(),
                 wheel: 0.0,
+                hwheel: 0.0,
+                hwheel_at: (PageKind::Home, 0),
+                auth: opts.auth,
+                watch: None,
+                profiles: Profiles::new(&enabled, crate::userenv::services_file()),
+                profile_worker,
+                set,
+                flow: Flow::default(),
             }))
         }),
     )
@@ -2313,7 +3544,13 @@ impl App {
         self.say(now, format!("play service={} id={}", req.id.service.name(), req.id.id));
         self.say(now, format!("play prepare id={}", req.id.id));
         let Some(work) = self.start_work(&req) else { return self.no_service(req, now) };
-        self.spawn_start(req, now, work);
+        let fail = self.flow.fail_starts > 0;
+        self.flow.fail_starts = self.flow.fail_starts.saturating_sub(1);
+        let delay = self.flow.delay_start.take();
+        if fail || delay.is_some() {
+            self.say(now, format!("play start test action id={} fail={fail} delay_ms={}", req.id.id, delay.map_or(0, |d| d.as_millis())));
+        }
+        self.spawn_start(req, now, injected(fail, delay, work));
     }
 
     /// The start work of `req` with the opener of its service.
@@ -2327,6 +3564,9 @@ impl App {
     fn not_wired(&mut self, req: PlayReq, now: Instant) {
         self.unattended = 0;
         self.say(now, format!("play not wired service={} id={}", req.id.service.name(), req.id.id));
+        if self.flow.transit.is_some() {
+            return self.transit_fail(NOT_WIRED.to_string(), now);
+        }
         self.model.notice = Some((NOT_WIRED.to_string(), now));
     }
 
@@ -2362,8 +3602,8 @@ impl App {
                 self.spawn_start(req, now, work);
             }
             None => {
-                // No opener: the old engine is still finished on the start thread (its report
-                // waits up to 3 s, never on the UI thread), then the start fails with the
+                // No opener: the old engine is still finished on the start thread (never on the
+                // UI thread), then the start fails with the
                 // `no_service` message (TD-MULTISRC review N1).
                 let msg = no_service_msg(&req);
                 let work = retry_work(old, finish, move |_: &AtomicBool| -> StartResult<Started> { Err(msg) });
@@ -2418,6 +3658,9 @@ impl App {
     fn play_failed(&mut self, req: PlayReq, msg: &str, now: Instant) {
         self.unattended = 0;
         self.say(now, format!("play error id={} ({msg})", req.id.id));
+        if self.flow.transit.is_some() {
+            return self.transit_fail(msg.to_string(), now);
+        }
         self.model.notice = Some((format!("無法播放：{msg}"), now));
     }
 
@@ -2459,6 +3702,7 @@ impl App {
                     player.enable_retry(since);
                     player.set_report(st.report.clone());
                     self.mode = Mode::Playing(Box::new(Playing { player, engine: st.engine, req, report: st.report, license: st.license }));
+                    self.transit_done(now);
                 }
                 None => {
                     drop(st.view);
@@ -2503,9 +3747,159 @@ impl App {
         if let Some(n) = next {
             // `license released` is in the `play end` line above; the next start comes after it.
             self.say(now, format!("play next from id={} pick={:?} unattended={}", req.id.id, n.pick, n.unattended));
-            self.model.play_next(n.pick, n.unattended, now);
+            self.transit_start(n, now);
         }
         self.flush();
+    }
+
+    /// The window state for the transition logs: fullscreen, and focus.
+    fn window_state(&self) -> (bool, Option<bool>) {
+        self.ctx.input(|i| (i.viewport().fullscreen.unwrap_or(false), i.viewport().focused))
+    }
+
+    /// The player closed with a next episode (`end_play`): the transition screen instead of the
+    /// details page, then the play request of the pick (REQ-UX-035).
+    fn transit_start(&mut self, n: crate::player_next::NextPlay, now: Instant) {
+        let (fs, focused) = self.window_state();
+        let label = self.model.next_label(n.pick);
+        self.say(now, format!("next transition start pick={:?} label={label} fullscreen={fs} focused={} epoch={:.3}", n.pick, focus_text(focused), ui::epoch()));
+        self.flow.transit = Some(Transit { since: now, label, pick: n.pick, unattended: n.unattended, req: None, failed: None, hi: 0, frames: 0, draws: self.flow.draws });
+        self.model.play_next(n.pick, n.unattended, now);
+        if self.model.play.is_none() && self.model.play_first.is_none() {
+            self.transit_fail("找不到下一集。".into(), now);
+        }
+    }
+
+    /// The start of the next episode failed (or its season did not load): the error screen.
+    fn transit_fail(&mut self, msg: String, now: Instant) {
+        let Some(t) = self.flow.transit.as_mut() else { return };
+        let ms = (now - t.since).as_millis();
+        t.failed = Some(msg.clone());
+        t.hi = 0;
+        self.say(now, format!("next transition failed ms={ms} ({msg}); retry or back"));
+    }
+
+    /// The next player is open: the transition ends.
+    fn transit_done(&mut self, now: Instant) {
+        let Some(t) = self.flow.transit.take() else { return };
+        let (fs, focused) = self.window_state();
+        let (d, l) = (self.flow.draws.0 - t.draws.0, self.flow.draws.1 - t.draws.1);
+        let id = t.req.as_ref().map_or("-", |r| r.id.id.as_str()).to_string();
+        self.say(now, format!("next transition end id={id} label={} ms={} frames={} details_draws={d} list_draws={l} fullscreen={fs} focused={}", t.label, (now - t.since).as_millis(), t.frames, focus_text(focused)));
+    }
+
+    /// Retry after a failed start or season load.
+    fn transit_retry(&mut self, via: &str, now: Instant) {
+        let Some(t) = self.flow.transit.as_mut().filter(|t| t.failed.is_some()) else { return };
+        t.failed = None;
+        let (req, pick, unattended) = (t.req.clone(), t.pick, t.unattended);
+        self.say(now, format!("next transition retry via={via} pick={pick:?} epoch={:.3}", ui::epoch()));
+        match req {
+            Some(req) if matches!(self.mode, Mode::Browse) => {
+                self.unattended = unattended;
+                self.start_play(req, now);
+            }
+            Some(_) => {}
+            // The season did not load: load it again, then play its first episode.
+            None => match self.model.details.as_ref().map(|d| d.season) {
+                Some(s) if pick == crate::player_next::NextPick::NextSeason => self.model.play_season_first(s, unattended, now),
+                _ => self.model.play_next(pick, unattended, now),
+            },
+        }
+        if self.flow.transit.as_ref().is_some_and(|t| t.failed.is_none()) && matches!(self.mode, Mode::Browse) && self.model.play.is_none() && self.model.play_first.is_none() {
+            self.transit_fail("找不到下一集。".into(), now);
+        }
+    }
+
+    /// Leave the transition (`Esc`, "返回"): cancel the start, leave fullscreen, back on the
+    /// details page.
+    fn transit_back(&mut self, via: &str, now: Instant) {
+        if self.flow.transit.is_none() {
+            return;
+        }
+        self.cancel_start(via, now);
+        self.model.play = None;
+        self.model.play_first = None;
+        self.unattended = 0;
+        if let Some(t) = self.flow.transit.take() {
+            self.say(now, format!("next transition back via={via} ms={} frames={}", (now - t.since).as_millis(), t.frames));
+        }
+        if self.window_state().0 {
+            self.say(now, format!("fullscreen off via={via} (back from the transition)"));
+            self.ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+        }
+        self.model.after_play(now);
+    }
+
+    /// Keys of the transition: `Esc` back; on the error screen also arrows and `Enter`.
+    fn transit_input(&mut self, now: Instant) {
+        let Some(t) = self.flow.transit.as_ref() else { return };
+        let failed = t.failed.is_some();
+        let take = |k: Key| self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k));
+        let (esc, enter, left, right) = (take(Key::Escape), take(Key::Enter), take(Key::ArrowLeft) | take(Key::ArrowUp), take(Key::ArrowRight) | take(Key::ArrowDown));
+        if esc {
+            return self.transit_back("Esc", now);
+        }
+        if !failed {
+            return;
+        }
+        if let Some(t) = self.flow.transit.as_mut() {
+            if left {
+                t.hi = 0;
+            }
+            if right {
+                t.hi = 1;
+            }
+        }
+        if enter {
+            match self.flow.transit.as_ref().map_or(0, |t| t.hi) {
+                0 => self.transit_retry("Enter", now),
+                _ => self.transit_back("Enter", now),
+            }
+        }
+    }
+
+    /// One frame of the transition screen: opaque black, the next episode's name, and the
+    /// error with "重試" and "返回" after a failure. Logs the page draws since its start.
+    fn transit_frame(&mut self, ui: &mut egui::Ui, full: Rect, now: Instant) {
+        let Some(t) = self.flow.transit.as_mut() else { return };
+        t.frames += 1;
+        let (d, l) = (self.flow.draws.0 - t.draws.0, self.flow.draws.1 - t.draws.1);
+        let line = format!("next transition frame={} details_draws={d} list_draws={l}{}", t.frames, if t.failed.is_some() { " (error shown)" } else { "" });
+        let (label, failed, hi) = (t.label.clone(), t.failed.clone(), t.hi);
+        self.model.log(now, line);
+        let p = ui.painter();
+        p.rect_filled(full, 0.0, Color32::BLACK);
+        let c = full.center();
+        p.text(c - Vec2::new(0.0, 40.0), Align2::CENTER_CENTER, &label, FontId::proportional(26.0), Color32::WHITE);
+        let Some(msg) = failed else {
+            p.text(c + Vec2::new(0.0, 8.0), Align2::CENTER_CENTER, "準備播放下一集…　Esc：取消", FontId::proportional(17.0), DIM);
+            return;
+        };
+        let g = p.layout(format!("無法播放：{msg}"), FontId::proportional(18.0), Color32::WHITE, full.width() * 0.7);
+        p.galley(Pos2::new(c.x - g.size().x / 2.0, c.y), g, Color32::WHITE);
+        let (w, h) = (150.0, 40.0);
+        let y = c.y + 56.0;
+        let mut act = None;
+        for (i, (text, x)) in [("重試", c.x - 8.0 - w), ("返回", c.x + 8.0)].into_iter().enumerate() {
+            let r = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h));
+            let resp = ui.interact(r, egui::Id::unique(("next-transit", i)), Sense::click());
+            let p = ui.painter();
+            p.rect_filled(r, 4.0, if resp.hovered() { Color32::from_gray(80) } else { Color32::from_gray(55) });
+            if i == hi {
+                p.rect_stroke(r, 4.0, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
+            }
+            p.text(r.center(), Align2::CENTER_CENTER, text, FontId::proportional(17.0), Color32::WHITE);
+            if resp.clicked() {
+                act = Some(i);
+            }
+        }
+        ui.painter().text(Pos2::new(c.x, y + h + 24.0), Align2::CENTER_CENTER, "←→ 選擇　Enter 確定　Esc 返回", FontId::proportional(14.0), DIM);
+        match act {
+            Some(0) => self.transit_retry("click", now),
+            Some(_) => self.transit_back("click", now),
+            None => {}
+        }
     }
 
     /// After Ctrl-C, once nothing plays: close the window (the command exits with 130).
@@ -2518,6 +3912,102 @@ impl App {
         self.say(now, "interrupted; closing");
         self.closing = true;
         self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    /// Profile replies in, profile requests out; homes to load or reload (P2).
+    fn sync_profiles(&mut self, now: Instant) {
+        for r in self.profile_worker.poll() {
+            self.profiles.reply(r);
+        }
+        self.profiles.tick(now);
+        for r in self.profiles.reqs.drain(..) {
+            self.profile_worker.run(r);
+        }
+        for s in std::mem::take(&mut self.profiles.ready) {
+            self.model.load_service(s, now);
+        }
+        for s in std::mem::take(&mut self.profiles.changed) {
+            self.model.profile_changed(s, now);
+        }
+        for l in std::mem::take(&mut self.profiles.logs) {
+            self.model.log(now, l);
+        }
+    }
+
+    /// A service removed or added back (M6): the page, the waiting requests and the profile
+    /// state follow. An added service loads after its profile is set (`sync_profiles`).
+    fn apply_change(&mut self, c: Option<Change>, now: Instant) {
+        match c {
+            Some(Change::Removed(s)) => {
+                self.model.remove_service(s, now);
+                self.loader.drop_service(s);
+                self.profiles.remove(s);
+                // The login file check of its re-login screen stops (the thread ends on drop).
+                if self.watch.as_ref().is_some_and(|w| w.service == s) {
+                    self.watch = None;
+                    self.model.log(now, format!("relogin watch stopped service={}", s.name()));
+                }
+            }
+            Some(Change::Added(s)) => {
+                self.model.add_service(s, now);
+                self.profiles.add(s);
+            }
+            None => {}
+        }
+        for l in std::mem::take(&mut self.set.logs) {
+            self.model.log(now, l);
+        }
+        self.sync_profiles(now);
+    }
+
+    /// The service of the focused home row, else the first section: the service that `Delete`
+    /// removes.
+    fn remove_target(&self) -> Option<ServiceId> {
+        let focused = self.model.home.rows.get(self.model.home.focus).map(|r| r.service);
+        focused.or_else(|| self.model.home.sections.first().map(|s| s.service))
+    }
+
+    /// Open the confirm screen of `service` or the add screen (home page only).
+    fn open_set(&mut self, remove: Option<ServiceId>, now: Instant) {
+        if self.model.page() != PageKind::Home || !matches!(self.mode, Mode::Browse) || self.profiles.menu.is_some() {
+            return;
+        }
+        match remove {
+            Some(s) => self.set.open_remove(s),
+            None => self.set.open_add(),
+        };
+        self.apply_change(None, now);
+    }
+
+    /// Keys of the remove and add screens.
+    fn set_input(&mut self, now: Instant) {
+        let keys = [(Key::ArrowUp, SetKey::Up), (Key::ArrowDown, SetKey::Down), (Key::Enter, SetKey::Enter), (Key::Escape, SetKey::Esc)];
+        let hit: Vec<SetKey> = keys.iter().filter(|(k, _)| self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, *k))).map(|(_, s)| *s).collect();
+        for k in hit {
+            let c = self.set.key(k);
+            self.apply_change(c, now);
+        }
+        if self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Q)) {
+            eprintln!("[browse] quit via=Q");
+            self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    /// The service whose profile menu the top bar and the `P` key open: the service of the
+    /// focused home row when it has profiles, else the first service with profiles.
+    fn profile_target(&self) -> Option<ServiceId> {
+        self.model.profile_target(|s| self.profiles.supported(s))
+    }
+
+    /// Open the switch menu of `service` (home page only: the other pages hold data of the
+    /// current profile).
+    fn open_profiles(&mut self, service: Option<ServiceId>) {
+        if self.model.page() == PageKind::Home
+            && matches!(self.mode, Mode::Browse)
+            && let Some(s) = service
+        {
+            self.profiles.open_switch(s);
+        }
     }
 
     fn flush(&mut self) {
@@ -2536,7 +4026,14 @@ impl App {
             let (_, a) = self.script.pop_front().unwrap();
             let (verb, arg) = a.split_once('=').unwrap_or((a.as_str(), ""));
             // Text is not printed (a search term may be personal data).
-            let shown = if verb == "text" { format!("text len={}", arg.chars().count()) } else { a.clone() };
+            // Keys in the PIN box are not printed either (REQ-PRF-016).
+            let shown = if verb == "text" {
+                format!("text len={}", arg.chars().count())
+            } else if verb == "key" && self.profiles.pin_open() {
+                "key (PIN box)".to_string()
+            } else {
+                a.clone()
+            };
             eprintln!("[browse] t={:.3} script {shown}", self.secs(now));
             match verb {
                 "key" => match Key::ALL.iter().find(|k| k.name().eq_ignore_ascii_case(arg) || format!("{k:?}").eq_ignore_ascii_case(arg)) {
@@ -2552,14 +4049,37 @@ impl App {
                     None => eprintln!("[browse] script: bad click {arg}"),
                 },
                 "wheel" => match wheel_arg(arg) {
-                    Some(n) => self.wheel_steps(n, false, now),
+                    // One `Line` event per notch, one frame each, through the normal input.
+                    Some(n) => {
+                        let delta = Vec2::new(0.0, if n < 0 { -1.0 } else { 1.0 });
+                        let ev = Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta, phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Modifiers::NONE };
+                        self.inject.extend((0..n.unsigned_abs()).map(|_| vec![ev.clone()]));
+                        self.ctx.request_repaint();
+                    }
                     None => eprintln!("[browse] script: bad wheel {arg}"),
                 },
+                "hover" => match tap_arg(arg) {
+                    Some(pos) => {
+                        self.inject.push_back(vec![Event::PointerMoved(pos)]);
+                        self.ctx.request_repaint();
+                    }
+                    None => eprintln!("[browse] script: bad hover {arg}"),
+                },
                 "tap" => match tap_arg(arg) {
-                    Some(pos) => self.inject.extend(tap_events(pos)),
+                    Some(pos) => {
+                        self.inject.extend(tap_events(pos));
+                        // The events go in at the next frame (`raw_input_hook`): make one now.
+                        self.ctx.request_repaint();
+                    }
                     None => eprintln!("[browse] script: bad tap {arg}"),
                 },
                 "retry" => self.model.retry("script", now),
+                // Test actions of the next-episode transition (REQ-UX-035).
+                "start-fail" => self.flow.fail_starts += 1,
+                "start-delay" => match arg.trim().parse::<f64>().ok().and_then(|v| Duration::try_from_secs_f64(v).ok()) {
+                    Some(d) => self.flow.delay_start = Some(d),
+                    None => eprintln!("[browse] script: bad start-delay {arg}"),
+                },
                 "shot" => self.screenshot(arg),
                 _ => eprintln!("[browse] script: unknown action {a}"),
             }
@@ -2599,22 +4119,73 @@ impl App {
             }
             return;
         }
-        let page = self.model.page();
+        if self.profiles.menu.is_some() {
+            self.profile_input();
+            return;
+        }
+        if self.set.dialog.is_some() {
+            self.set_input(now);
+            return;
+        }
         let take = |k: Key| self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k));
-        let mut keys = vec![Key::ArrowUp, Key::ArrowDown, Key::Enter, Key::Escape];
+        if self.model.relogin.is_some() {
+            // The re-login screen: Enter checks again, Esc cancels; other keys do nothing.
+            if take(Key::Enter) {
+                self.model.relogin_check("enter", now);
+            }
+            if take(Key::Escape) {
+                self.model.relogin_cancel(now);
+            }
+            return;
+        }
+        let page = self.model.page();
+                let mut keys = vec![Key::ArrowUp, Key::ArrowDown, Key::Enter, Key::F5];
+        // An open drop-down list (the seasons of the details page) closes on Esc first.
+        if !egui::Popup::is_any_open(&self.ctx) {
+            keys.push(Key::Escape);
+        }
+        if page == PageKind::Home {
+            keys.extend([Key::P, Key::Delete, Key::A]);
+        }
         if !(page == PageKind::Search && field_focused) {
-            keys.extend([Key::ArrowLeft, Key::ArrowRight, Key::Slash, Key::Q]);
+            keys.extend([Key::ArrowLeft, Key::ArrowRight, Key::Slash, Key::Q, Key::L]);
         }
         let hit: Vec<Key> = keys.into_iter().filter(|k| take(*k)).collect();
         for k in hit {
+            let dir = match k {
+                Key::ArrowUp => Some(Dir::Up),
+                Key::ArrowDown => Some(Dir::Down),
+                Key::ArrowLeft => Some(Dir::Left),
+                Key::ArrowRight => Some(Dir::Right),
+                _ => None,
+            };
+            if let Some(d) = dir {
+                // The top bar and the billboard first (UX-HOME), then the rows as before.
+                if !self.model.head_key(d, now) {
+                    self.model.move_focus(d, now);
+                }
+                continue;
+            }
             match k {
-                Key::ArrowUp => self.model.move_focus(Dir::Up, now),
-                Key::ArrowDown => self.model.move_focus(Dir::Down, now),
-                Key::ArrowLeft => self.model.move_focus(Dir::Left, now),
-                Key::ArrowRight => self.model.move_focus(Dir::Right, now),
+                Key::Enter if page == PageKind::Home && self.model.home.head.focus.is_some() => match self.model.home.head.focus {
+                    Some(Focus::Nav(n)) => self.nav(n, "enter", now),
+                    Some(Focus::Billboard(b)) => self.model.billboard_press(b, now),
+                    None => {}
+                },
+                // Every service removed: Enter opens the add screen (REQ-MSV-053).
+                Key::Enter if page == PageKind::Home && self.model.home.sections.is_empty() => self.open_set(None, now),
                 Key::Enter => self.model.enter(now),
                 Key::Escape => self.model.back(now),
+                Key::F5 if self.model.any_failed() => self.model.retry("F5", now),
                 Key::Slash if page == PageKind::Home => self.model.open_search(now),
+                Key::L if page == PageKind::Home => self.model.relogin_key(now),
+                Key::P => self.open_profiles(self.profile_target()),
+                Key::Delete => {
+                    if let Some(s) = self.remove_target() {
+                        self.open_set(Some(s), now);
+                    }
+                }
+                Key::A => self.open_set(None, now),
                 Key::Q => {
                     eprintln!("[browse] t={:.3} quit via=Q", self.secs(now));
                     self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -2622,23 +4193,45 @@ impl App {
                 _ => {}
             }
         }
-        // Wheel: raw events, one focus step per line (about 50 points for pixel wheels).
-        let (dy, dx) = self.ctx.input(|i| {
-            i.events.iter().fold((0.0, 0.0), |(y, x), e| match e {
+        // Wheel: raw events. Steps of the focus: one per line (about 50 points for pixel
+        // wheels). Page scroll (`py`, REQ-BRW-011): points as sent, a line is egui's line scroll
+        // speed (40 points), a page the page height.
+        let line_px = self.ctx.options(|o| o.input_options.line_scroll_speed);
+        let page_px = self.model.home.view_h;
+        let (dy, dx, py) = self.ctx.input(|i| {
+            i.events.iter().fold((0.0, 0.0, 0.0), |(y, x, py), e| match e {
                 Event::MouseWheel { unit, delta, modifiers, .. } => {
-                    let f = match unit {
-                        egui::MouseWheelUnit::Point => 1.0 / 50.0,
-                        egui::MouseWheelUnit::Line => 1.0,
-                        egui::MouseWheelUnit::Page => 3.0,
+                    let (f, px) = match unit {
+                        egui::MouseWheelUnit::Point => (1.0 / 50.0, 1.0),
+                        egui::MouseWheelUnit::Line => (1.0, line_px),
+                        egui::MouseWheelUnit::Page => (3.0, page_px),
                     };
-                    if modifiers.shift { (y, x + (delta.y + delta.x) * f) } else { (y + delta.y * f, x + delta.x * f) }
+                    if modifiers.shift { (y, x + (delta.y + delta.x) * f, py) } else { (y + delta.y * f, x + delta.x * f, py + delta.y * px) }
                 }
-                _ => (y, x),
+                _ => (y, x, py),
             })
         });
+        // Horizontal lines left over belong to one page and row. Checked on every frame, so
+        // another row, or a page opened and closed again (details, search), starts from 0.
+        let at = (self.model.page(), self.model.home.focus);
+        if self.hwheel_at != at {
+            self.hwheel = 0.0;
+            self.hwheel_at = at;
+        }
         if page != PageKind::Search && (dy != 0.0 || dx != 0.0) {
             if dx.abs() > dy.abs() {
-                self.wheel_steps(dx.round() as i32, true, now);
+                // Same as vertical, and a change of direction starts again from 0 (smooth
+                // scrolling sends about 0.2 to 0.4 lines per event).
+                if self.hwheel * dx < 0.0 {
+                    self.hwheel = 0.0;
+                }
+                self.hwheel += dx;
+                let n = self.hwheel.trunc() as i32;
+                self.hwheel -= n as f32;
+                self.wheel_steps(n, true, now);
+            } else if page == PageKind::Home {
+                // The page scrolls; the focus stays (lead decision 105). Positive `py`: up.
+                self.model.wheel_scroll(-py, now);
             } else {
                 self.wheel += dy;
                 let n = self.wheel.trunc() as i32;
@@ -2648,45 +4241,87 @@ impl App {
         }
     }
 
+    /// Keys of the profile menu. Digits come from key events only (text events are dropped
+    /// while the PIN box is open, `raw_input_hook`).
+    fn profile_input(&mut self) {
+        // `Q` ends the program from the menu too (not in the PIN box).
+        if !self.profiles.pin_open() && self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Q)) {
+            eprintln!("[browse] quit via=Q");
+            self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        let mut keys = vec![
+            (Key::ArrowUp, MenuKey::Up),
+            (Key::ArrowDown, MenuKey::Down),
+            (Key::ArrowLeft, MenuKey::Left),
+            (Key::ArrowRight, MenuKey::Right),
+            (Key::Enter, MenuKey::Enter),
+            (Key::Escape, MenuKey::Esc),
+            (Key::Backspace, MenuKey::Backspace),
+        ];
+        let digits = [Key::Num0, Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
+        keys.extend(digits.iter().enumerate().map(|(d, k)| (*k, MenuKey::Digit(d as u8))));
+        // In the order pressed (digits of a PIN typed in one frame keep their order).
+        let hit: Vec<MenuKey> = self.ctx.input_mut(|i| {
+            let mut out = Vec::new();
+            i.events.retain(|e| match e {
+                Event::Key { key, pressed: true, modifiers, .. } if modifiers.is_none() => match keys.iter().find(|(k, _)| k == key) {
+                    Some((_, m)) => {
+                        out.push(*m);
+                        false
+                    }
+                    None => true,
+                },
+                _ => true,
+            });
+            out
+        });
+        for k in hit {
+            self.profiles.key(k);
+        }
+    }
+
     // ---- drawing ----
 
+    /// The top bar (UX-HOME, REQ-UX-002, `browse_home::draw_bar`).
     fn top_bar(&mut self, ui: &mut egui::Ui, r: Rect, now: Instant) {
-        ui.painter().rect_filled(r, 0.0, BAR_BG);
         let page = self.model.page();
-        let mut x = r.left() + 16.0;
-        if self.model.stack.len() > 1 {
-            let b = Rect::from_min_size(Pos2::new(x, r.top() + 10.0), Vec2::new(72.0, 32.0));
-            if ui.put(b, egui::Button::new("返回")).clicked() {
-                self.model.back(now);
-            }
-            x += 88.0;
-        }
-        let label = match page {
-            PageKind::Home => "瀏覽",
-            PageKind::Details => "詳細資料",
-            PageKind::Search => "搜尋",
+        let focus = match self.model.home.head.focus {
+            Some(Focus::Nav(n)) if page == PageKind::Home => Some(n),
+            _ => None,
         };
-        ui.painter().text(Pos2::new(x, r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(20.0), Color32::WHITE);
-        if page == PageKind::Home {
-            let b = Rect::from_min_size(Pos2::new(r.right() - 104.0, r.top() + 10.0), Vec2::new(88.0, 32.0));
-            if ui.put(b, egui::Button::new("搜尋 /")).clicked() {
-                self.model.open_search(now);
+        let v = BarView { back: self.model.stack.len() > 1, page, profiles: self.profile_target().is_some(), focus, pages: self.model.nav_pages(), tab: self.model.nav.tab };
+        match home::draw_bar(ui, r, &v) {
+            Some(BarHit::Back) => self.model.back(now),
+            Some(BarHit::Nav(n)) => self.nav(n, "click", now),
+            None => {}
+        }
+        // The add button (M6): while a service is removed.
+        if page == PageKind::Home && !self.set.removed().is_empty() {
+            let b = Rect::from_min_size(Pos2::new(r.right() - 164.0, r.top() + 10.0), Vec2::new(148.0, 32.0));
+            if svcset::add_button(ui, b) {
+                self.open_set(None, now);
             }
         }
     }
 
-    fn status(ui: &egui::Ui, area: Rect, msg: &str) {
-        ui.painter().text(area.center(), Align2::CENTER_CENTER, msg, FontId::proportional(20.0), DIM);
-    }
-
-    /// Message and retry button. Returns true when the button was clicked.
-    fn error_box(ui: &mut egui::Ui, area: Rect, msg: &str) -> bool {
-        let p = ui.painter();
-        let g = p.layout(format!("載入失敗：{msg}"), FontId::proportional(20.0), Color32::WHITE, area.width() * 0.7);
-        let top = area.center().y - g.size().y - 12.0;
-        p.galley(Pos2::new(area.center().x - g.size().x / 2.0, top), g, Color32::WHITE);
-        let b = Rect::from_center_size(Pos2::new(area.center().x, area.center().y + 30.0), Vec2::new(120.0, 40.0));
-        ui.put(b, egui::Button::new(egui::RichText::new("重試").size(18.0))).clicked()
+    /// A top bar item (click or `Enter`): each goes to the home page first.
+    fn nav(&mut self, n: Nav, via: &str, now: Instant) {
+        self.say(now, format!("nav={} via={via}", n.name()));
+        match n {
+            Nav::Home => {
+                self.model.show_home_tab(now);
+                self.model.go_home(now);
+                self.say(now, "page=home top");
+            }
+            Nav::Page(kind) => self.model.open_page(kind, now),
+            Nav::MyList => self.model.notice = Some((home::MYLIST_LATER.to_string(), now)),
+            Nav::Search => self.model.nav_search(now),
+            Nav::Profile => {
+                let target = self.model.nav_profile(|s| self.profiles.supported(s), now);
+                self.open_profiles(target);
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2712,21 +4347,67 @@ impl App {
         ui.interact(r.intersect(clip), id, Sense::click())
     }
 
+    /// The re-login screen (M5) over `area`, and the login data file check while it is open.
+    fn relogin_screen(&mut self, ui: &mut egui::Ui, area: Rect, now: Instant) {
+        let want = self.model.relogin.as_ref().map(|r| r.service);
+        if self.watch.as_ref().map(|w| w.service) != want {
+            self.watch = None;
+            if let Some((s, a)) = want.and_then(|s| Some((s, self.auth.get(&s)?))) {
+                let ctx = self.ctx.clone();
+                self.watch = Some(Watch::start(s, a.file.clone(), browse_relogin::CHECK_EVERY, Arc::new(move || ctx.request_repaint())));
+                self.model.log(now, format!("relogin watch service={} every_s={}", s.name(), browse_relogin::CHECK_EVERY.as_secs()));
+            }
+        }
+        let checking = self.model.relogin.as_ref().is_some_and(|r| r.checking);
+        if !checking && self.watch.as_ref().is_some_and(|w| w.take_changed()) {
+            self.model.relogin_check("mtime", now);
+        }
+        let Some(r) = &self.model.relogin else { return };
+        match browse_relogin::draw(ui, area, r.service, &r.status) {
+            browse_relogin::Action::Check => self.model.relogin_check("button", now),
+            browse_relogin::Action::Cancel => self.model.relogin_cancel(now),
+            browse_relogin::Action::None => {}
+        }
+    }
+
     fn draw_home(&mut self, ui: &mut egui::Ui, area: Rect, now: Instant) {
+        if self.model.home.sections.is_empty() {
+            // Every service removed (REQ-MSV-053): a message and the add button, no error.
+            if svcset::draw_empty(ui, area) {
+                self.open_set(None, now);
+            }
+            return;
+        }
         let h = &mut self.model.home;
-        h.vis_rows = (((area.height() - SECTION_H) / ROW_H) as usize).max(1);
+        h.view_h = area.height();
         h.vis_cols = (((area.width() - 2.0 * MARGIN + GAP) / (TILE_W + GAP)) as usize).max(1);
-        // Section titles take room too: scroll on until the focused row fits.
-        let mut lines = home_lines(&self.model, area.top() + 12.0);
-        while let Some(&(_, y)) = lines.iter().find(|(l, _)| *l == Line::Row(self.model.home.focus))
-            && y + ROW_H > area.bottom()
-            && self.model.home.top < self.model.home.focus
+        // The window size or the page may have changed: keep the page position in range.
+        self.model.scroll_to(self.model.home.scroll);
+        let lines = home_lines(&self.model, area.top());
+        let scroll = self.model.home.scroll;
+        // Lines partly scrolled out of the area are cut at its edges (also their buttons).
+        let clip = ui.clip_rect();
+        ui.set_clip_rect(clip.intersect(area));
+        let mut pressed = None;
+        // The billboard (UX-HOME) is above the first section and scrolls with the page.
+        if scroll < home::BILLBOARD_H
+            && let Some((service, bb)) = self.model.home.head.shown()
         {
-            self.model.home.top += 1;
-            lines = home_lines(&self.model, area.top() + 12.0);
+            let r = Rect::from_min_size(Pos2::new(area.left(), area.top() - scroll), Vec2::new(area.width(), home::BILLBOARD_H));
+            let tex = bb.backdrop.as_ref().and_then(|img| self.art.texture(ui.ctx(), &key(service, &bb.item.id), img));
+            let focus = match self.model.home.head.focus {
+                Some(Focus::Billboard(b)) => Some(b),
+                _ => None,
+            };
+            pressed = home::draw_billboard(ui, area, r, bb, tex, focus);
         }
         let mut clicked = None;
         let mut retry = false;
+        let mut relogin = None;
+        let mut switch = None;
+        let mut remove = None;
+        let mut arrow = None;
+        let empty = empty_text(self.model.nav.tab);
         let h = &self.model.home;
         for (line, y) in lines {
             if y > area.bottom() {
@@ -2736,8 +4417,29 @@ impl App {
             match line {
                 Line::Title(si) => {
                     // Plain text in the normal text colour (REQ-MSV-004, 062).
-                    let label = h.sections[si].service.label();
-                    p.text(Pos2::new(area.left() + MARGIN, y + SECTION_H / 2.0), Align2::LEFT_CENTER, label, FontId::proportional(22.0), Color32::WHITE);
+                    let service = h.sections[si].service;
+                    let r = p.text(Pos2::new(area.left() + MARGIN, y + SECTION_H / 2.0), Align2::LEFT_CENTER, service.label(), FontId::proportional(22.0), Color32::WHITE);
+                    // The switch entry of this service (REQ-PRF-013): its own menu.
+                    let mut x = r.right() + 16.0;
+                    if self.profiles.supported(service) {
+                        let name = self.profiles.current_name(service).unwrap_or("未選擇");
+                        let b = Rect::from_min_size(Pos2::new(x, y + 4.0), Vec2::new(220.0, SECTION_H - 8.0));
+                        if ui.put(b, egui::Button::new(format!("設定檔：{name}　切換"))).clicked() {
+                            switch = Some(service);
+                        }
+                        x = b.right() + 12.0;
+                    }
+                    // M6: next to the profile entry.
+                    let rb = svcset::remove_button(ui, x, y + 4.0, SECTION_H - 8.0);
+                    if rb.clicked() {
+                        remove = Some(service);
+                    }
+                    let note_x = rb.rect.right() + 16.0;
+                    // Expired with a cache (REQ-MSV-040): the notice and the cache fetch time.
+                    if let Some(Expired { fetched: Some(t) }) = h.sections[si].expired {
+                        let note = format!("登入已失效　目錄取得時間 {}　按 Enter 或 L 重新登入", catalog_cache::local_text(t));
+                        p.text(Pos2::new(note_x, y + SECTION_H / 2.0), Align2::LEFT_CENTER, note, FontId::proportional(17.0), DIM);
+                    }
                 }
                 Line::Status(si) => {
                     let r = Rect::from_min_size(Pos2::new(area.left(), y), Vec2::new(area.width(), SECTION_BOX_H));
@@ -2746,15 +4448,25 @@ impl App {
                     let line = |msg: &str| {
                         p.text(Pos2::new(area.left() + MARGIN, y + 20.0), Align2::LEFT_CENTER, msg, FontId::proportional(18.0), DIM);
                     };
-                    match &h.sections[si].load {
+                    let sec = &h.sections[si];
+                    if sec.expired.is_some() {
+                        // Expired without a cache: the login prompt and the button only.
+                        line(&format!("請重新登入 {}", sec.service.label()));
+                        let b = Rect::from_min_size(Pos2::new(area.left() + MARGIN, y + 44.0), Vec2::new(160.0, 40.0));
+                        if ui.put(b, egui::Button::new(egui::RichText::new("重新登入（L）").size(18.0))).clicked() {
+                            relogin = Some(sec.service);
+                        }
+                        continue;
+                    }
+                    match &sec.load {
                         Load::Loading => line("載入中…"),
                         Load::Failed(m) => {
                             let m = m.clone();
-                            if Self::error_box(ui, r, &m) {
+                            if error_box(ui, r, &m) {
                                 retry = true;
                             }
                         }
-                        Load::Ready => line("沒有內容"),
+                        Load::Ready => line(empty),
                     }
                 }
                 Line::Row(ri) => {
@@ -2768,9 +4480,12 @@ impl App {
                             break;
                         }
                         let r = Rect::from_min_size(Pos2::new(x, ty), Vec2::new(TILE_W, TILE_H));
-                        let focused = ri == h.focus && ci == rs.col;
+                        let focused = h.head.focus.is_none() && ri == h.focus && ci == rs.col;
                         if Self::tile(&mut self.art, ui, area, r, rs.service, &rs.row.items[ci], focused, egui::Id::unique(("tile", ri, ci))).clicked() {
                             clicked = Some((ri, ci));
+                        }
+                        if let Some(n) = home::rank_of(&rs.row.context, ci) {
+                            home::draw_rank(&p, r, n);
                         }
                         x += TILE_W + GAP;
                     }
@@ -2779,142 +4494,38 @@ impl App {
                         p.rect_filled(r, 4.0, Color32::from_gray(40));
                         p.text(r.center(), Align2::CENTER_CENTER, if rs.loading { "載入中…" } else { "載入失敗，按 → 重試" }, FontId::proportional(15.0), DIM);
                     }
+                    // Row arrows (UX-HOME, REQ-UX-003), after the tiles so they take the click.
+                    let row = Rect::from_min_max(Pos2::new(area.left(), y), Pos2::new(area.right(), y + ROW_H)).intersect(area);
+                    let band = Rect::from_min_size(Pos2::new(area.left(), ty), Vec2::new(area.width(), TILE_H));
+                    let vis = h.vis_cols.max(1);
+                    let (can_l, can_r) = (rs.left > 0, rs.left + vis < rs.row.items.len());
+                    if let Some(right) = home::row_arrows(ui, row, band, can_l, can_r, egui::Id::unique(("row-arrow", ri))) {
+                        arrow = Some((ri, right));
+                    }
                 }
             }
+        }
+        ui.set_clip_rect(clip);
+        if let Some(b) = pressed {
+            self.model.billboard_press(b, now);
+        }
+        if let Some((ri, right)) = arrow {
+            self.model.row_page(ri, right, now);
         }
         if retry {
             self.model.retry("click", now);
         }
+        if let Some(s) = relogin {
+            self.model.open_relogin(s, None, now);
+        }
         if let Some((r, c)) = clicked {
             self.model.click_home(r, c, now);
         }
-    }
-
-    fn draw_details(&mut self, ui: &mut egui::Ui, area: Rect, now: Instant) {
-        let Some(d) = self.model.details.as_ref() else { return };
-        if let Load::Failed(m) = &d.load {
-            let m = m.clone();
-            if Self::error_box(ui, area, &m) {
-                self.model.retry("click", now);
-            }
-            return;
+        if switch.is_some() {
+            self.open_profiles(switch);
         }
-        let p = ui.painter_at(area);
-        if let Some(bd) = d.data.as_ref().and_then(|x| x.backdrop.as_ref())
-            && let Some(tex) = self.art.texture(ui.ctx(), &d.key, bd)
-        {
-            // Cover the area, keep 16:9, dimmed so the text stays readable.
-            let w = area.width().max(area.height() * 16.0 / 9.0);
-            let r = Rect::from_center_size(area.center(), Vec2::new(w, w * 9.0 / 16.0));
-            p.image(tex, r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::from_gray(70));
-        }
-        let left = area.left() + MARGIN;
-        let wrap = (area.width() * 0.6).max(300.0);
-        let mut y = area.top() + 24.0;
-        let title = d.data.as_ref().map_or(d.item.title.clone(), |x| x.title.clone());
-        let g = p.layout(title, FontId::proportional(32.0), Color32::WHITE, wrap);
-        y += g.size().y;
-        p.galley(Pos2::new(left, y - g.size().y), g, Color32::WHITE);
-        y += 10.0;
-        let Some(x) = d.data.as_ref() else {
-            Self::status(ui, area, "載入中…");
-            return;
-        };
-        let mut meta = Vec::new();
-        if let Some(yr) = x.year {
-            meta.push(yr.to_string());
-        }
-        if let Some(m) = &x.maturity {
-            meta.push(m.clone());
-        }
-        if let Some(r) = x.runtime_s {
-            meta.push(format!("{} 分鐘", r.div_ceil(60)));
-        }
-        if let Some(n) = x.season_count {
-            meta.push(format!("{n} 季"));
-        }
-        let g = p.layout_no_wrap(meta.join("  ·  "), FontId::proportional(17.0), DIM);
-        p.galley(Pos2::new(left, y), g.clone(), DIM);
-        y += g.size().y + 12.0;
-        let g = p.layout(x.synopsis.clone(), FontId::proportional(17.0), Color32::WHITE, wrap);
-        p.galley(Pos2::new(left, y), g.clone(), Color32::WHITE);
-        y += g.size().y + 20.0;
-        if d.item.kind != Kind::Show {
-            let b = Rect::from_min_size(Pos2::new(left, y), Vec2::new(120.0, 40.0));
-            if ui.put(b, egui::Button::new(egui::RichText::new("播放").size(18.0))).clicked() {
-                self.model.request_play(None, now);
-            }
-            p.text(Pos2::new(left + 136.0, b.center().y), Align2::LEFT_CENTER, "Enter：播放  Esc：返回", FontId::proportional(15.0), DIM);
-            return;
-        }
-        // Seasons: buttons, left and right keys.
-        let mut pick = None;
-        let mut play_ep = None;
-        match &d.seasons_load {
-            Some(Load::Loading) => {
-                p.text(Pos2::new(left, y), Align2::LEFT_TOP, "載入季清單…", FontId::proportional(16.0), DIM);
-            }
-            Some(Load::Failed(m)) => {
-                let m = m.clone();
-                if Self::error_box(ui, Rect::from_min_max(Pos2::new(area.left(), y), area.max), &m) {
-                    self.model.retry("click", now);
-                }
-                return;
-            }
-            _ => {
-                let mut bx = left;
-                for (i, s) in d.seasons.iter().enumerate() {
-                    let label = if s.short_name.is_empty() { format!("第 {} 季", s.number) } else { s.short_name.clone() };
-                    let w = (label.chars().count() as f32 * 16.0 + 24.0).max(80.0);
-                    let r = Rect::from_min_size(Pos2::new(bx, y), Vec2::new(w, 32.0));
-                    if ui.put(r, egui::Button::selectable(i == d.season, label)).clicked() {
-                        pick = Some(i);
-                    }
-                    bx += w + 8.0;
-                }
-            }
-        }
-        y += 44.0;
-        let list = Rect::from_min_max(Pos2::new(left, y), Pos2::new(area.right() - MARGIN, area.bottom() - 8.0));
-        let vis = ((list.height() / EP_H) as usize).max(1);
-        match &d.ep_load {
-            Some(Load::Loading) => {
-                p.text(list.left_top(), Align2::LEFT_TOP, "載入集數…", FontId::proportional(16.0), DIM);
-            }
-            Some(Load::Failed(m)) => {
-                let m = m.clone();
-                if Self::error_box(ui, list, &m) {
-                    self.model.retry("click", now);
-                }
-                return;
-            }
-            _ => {
-                for (vi, i) in (d.ep_top..d.episodes.len()).enumerate().take(vis) {
-                    let e = &d.episodes[i];
-                    let r = Rect::from_min_size(Pos2::new(list.left(), list.top() + vi as f32 * EP_H), Vec2::new(list.width().min(900.0), EP_H - 4.0));
-                    if ui.interact(r, egui::Id::unique(("episode", i)), Sense::click()).clicked() {
-                        play_ep = Some(i);
-                    }
-                    p.rect_filled(r, 4.0, if i == d.ep_focus { Color32::from_gray(60) } else { Color32::from_black_alpha(120) });
-                    if i == d.ep_focus {
-                        p.rect_stroke(r, 4.0, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
-                    }
-                    p.text(Pos2::new(r.left() + 12.0, r.center().y), Align2::LEFT_CENTER, format!("{}", e.number), FontId::proportional(17.0), DIM);
-                    p.text(Pos2::new(r.left() + 56.0, r.center().y), Align2::LEFT_CENTER, &e.title, FontId::proportional(17.0), Color32::WHITE);
-                    let len = e.runtime_s.map_or("-".into(), |s| format!("{} 分鐘", s.div_ceil(60)));
-                    p.text(Pos2::new(r.right() - 12.0, r.center().y), Align2::RIGHT_CENTER, len, FontId::proportional(15.0), DIM);
-                }
-            }
-        }
-        if let Some(d) = self.model.details.as_mut() {
-            d.ep_vis = vis;
-        }
-        if let Some(i) = pick
-            && self.model.details.as_ref().is_some_and(|d| d.season != i)
-        {
-            self.model.select_season(i, now);
-        } else if let Some(i) = play_ep {
-            self.model.request_play(Some(i), now);
+        if remove.is_some() {
+            self.open_set(remove, now);
         }
     }
 
@@ -2926,45 +4537,82 @@ impl App {
         if resp.changed() {
             self.model.search_edit(text, now);
         }
+        // Under the details page (a disabled `ui`), the field keeps the focus it had.
         match self.model.search.focus {
-            None if !resp.has_focus() => resp.request_focus(),
-            Some(_) if resp.has_focus() => resp.surrender_focus(),
+            None if ui.is_enabled() && !resp.has_focus() => resp.request_focus(),
+            Some(_) if ui.is_enabled() && resp.has_focus() => resp.surrender_focus(),
             _ => {}
         }
         let res = Rect::from_min_max(Pos2::new(area.left(), field.bottom() + 16.0), area.max);
         let s = &mut self.model.search;
         s.cols = (((res.width() - 2.0 * MARGIN + GAP) / (TILE_W + GAP)) as usize).max(1);
-        s.vis_rows = ((res.height() / (TILE_H + 24.0)) as usize).max(1);
-        match &s.load {
-            None => Self::status(ui, res, "輸入文字後自動搜尋"),
-            Some(Load::Loading) => Self::status(ui, res, "搜尋中…"),
-            Some(Load::Failed(m)) => {
-                let m = m.clone();
-                if Self::error_box(ui, res, &m) {
-                    self.model.retry("click", now);
+        if s.groups.is_empty() {
+            status(ui, res, "輸入文字後自動搜尋");
+            return resp.has_focus();
+        }
+        // Scroll on until the focused row fits (lines have different heights).
+        let y0 = res.top() + 8.0;
+        if let Some((g, i)) = s.focus {
+            let target = SLine::Row(g, i / s.cols);
+            if let Some(ti) = search_all(s).iter().position(|l| *l == target) {
+                s.top = s.top.min(ti);
+                while s.top < ti && search_lines(s, y0).iter().find(|(l, _)| *l == target).is_some_and(|&(_, y)| y + SEARCH_ROW_H > res.bottom()) {
+                    s.top += 1;
                 }
             }
-            Some(Load::Ready) if s.results.is_empty() => Self::status(ui, res, "沒有結果"),
-            Some(Load::Ready) => {
-                let mut open = None;
-                let s = &self.model.search;
-                for i in s.top * s.cols..s.results.len() {
-                    let (row, col) = (i / s.cols - s.top, i % s.cols);
-                    let r = Rect::from_min_size(Pos2::new(res.left() + MARGIN + col as f32 * (TILE_W + GAP), res.top() + 8.0 + row as f32 * (TILE_H + 24.0)), Vec2::new(TILE_W, TILE_H));
-                    if r.top() > res.bottom() {
-                        break;
-                    }
-                    let (service, t) = &s.results[i];
-                    if Self::tile(&mut self.art, ui, res, r, *service, t, s.focus == Some(i), egui::Id::unique(("result", i))).clicked() {
-                        open = Some(i);
+        }
+        let (mut open, mut retry) = (None, false);
+        let s = &self.model.search;
+        let left = res.left() + MARGIN;
+        for (line, y) in search_lines(s, y0) {
+            if y > res.bottom() {
+                break;
+            }
+            let p = ui.painter_at(res);
+            match line {
+                SLine::Title(g) => {
+                    // Plain text in the normal text colour, like a home section (REQ-MSV-012, 062).
+                    p.text(Pos2::new(left, y + SECTION_H / 2.0), Align2::LEFT_CENTER, s.groups[g].service.label(), FontId::proportional(22.0), Color32::WHITE);
+                }
+                SLine::Status(g) => {
+                    let grp = &s.groups[g];
+                    let cy = y + SEARCH_STATUS_H / 2.0 - 4.0;
+                    match &grp.load {
+                        Load::Loading => {
+                            p.text(Pos2::new(left, cy), Align2::LEFT_CENTER, "搜尋中…", FontId::proportional(18.0), DIM);
+                        }
+                        Load::Ready => {
+                            p.text(Pos2::new(left, cy), Align2::LEFT_CENTER, "沒有結果", FontId::proportional(18.0), DIM);
+                        }
+                        Load::Failed(m) => {
+                            // REQ-MSV-011: name the failed service; F5 or the button retries.
+                            let msg = format!("{} 搜尋失敗（{m}）。按 F5 重試。", grp.service.label());
+                            let r = p.text(Pos2::new(left, cy), Align2::LEFT_CENTER, msg, FontId::proportional(18.0), Color32::WHITE);
+                            let b = Rect::from_min_size(Pos2::new(r.right() + 16.0, cy - 16.0), Vec2::new(80.0, 32.0));
+                            if ui.put(b, egui::Button::new("重試")).clicked() {
+                                retry = true;
+                            }
+                        }
                     }
                 }
-                if let Some(i) = open {
-                    self.model.search.focus = Some(i);
-                    if let Some((service, t)) = self.model.search.results.get(i).cloned() {
-                        self.model.open_details(service, t, now);
+                SLine::Row(g, r) => {
+                    let grp = &s.groups[g];
+                    for i in r * s.cols..((r + 1) * s.cols).min(grp.results.len()) {
+                        let t = Rect::from_min_size(Pos2::new(left + (i % s.cols) as f32 * (TILE_W + GAP), y), Vec2::new(TILE_W, TILE_H));
+                        if Self::tile(&mut self.art, ui, res, t, grp.service, &grp.results[i], s.focus == Some((g, i)), egui::Id::unique(("result", g, i))).clicked() {
+                            open = Some((g, i));
+                        }
                     }
                 }
+            }
+        }
+        if retry {
+            self.model.retry("click", now);
+        }
+        if let Some(f) = open {
+            self.model.search.focus = Some(f);
+            if let Some((service, t)) = self.model.search.result(f) {
+                self.model.open_details(service, t, now);
             }
         }
         resp.has_focus()
@@ -2986,6 +4634,9 @@ impl eframe::App for App {
 
     /// `tap=` input (`run_script`): one group per frame, ahead of the frame's own input.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if self.profiles.pin_open() {
+            profile::strip_text(&mut raw.events);
+        }
         if let Some(group) = self.inject.pop_front() {
             raw.events.extend(group);
             ctx.request_repaint();
@@ -3024,8 +4675,19 @@ impl eframe::App for App {
             }
         }
         self.check_interrupt(now);
-        let field_focused = self.model.page() == PageKind::Search && self.model.search.focus.is_none();
-        self.input(now, field_focused);
+        self.sync_profiles(now);
+        if let Some(e) = self.model.next_failed.take()
+            && self.flow.transit.is_some()
+        {
+            self.transit_fail(format!("下一季的集數沒有載入（{e}）"), now);
+        }
+        if self.flow.transit.is_some() {
+            // The transition takes the keys; the page takes none (REQ-UX-035).
+            self.transit_input(now);
+        } else {
+            let field_focused = self.model.page() == PageKind::Search && self.model.search.focus.is_none();
+            self.input(now, field_focused);
+        }
 
         self.art.frame += 1;
         self.art.loading = 0;
@@ -3034,29 +4696,92 @@ impl eframe::App for App {
         ui.painter().rect_filled(full, 0.0, BG);
         let bar = Rect::from_min_max(full.min, Pos2::new(full.right(), full.top() + TOP_BAR));
         let area = Rect::from_min_max(Pos2::new(full.left(), bar.bottom()), full.max);
-        self.top_bar(ui, bar, now);
-        match self.model.page() {
-            PageKind::Home => self.draw_home(ui, area, now),
-            PageKind::Details => self.draw_details(ui, area, now),
-            PageKind::Search => {
-                self.draw_search(ui, area, now);
+        let transit = self.flow.transit.is_some();
+        if transit {
+            // Instead of the page: no details page, no episode list (REQ-UX-035).
+            self.transit_frame(ui, full, now);
+        } else if self.profiles.menu.is_some() {
+            // The full-screen profile menu (REQ-UX-040) instead of the page.
+            let art = &mut self.art;
+            let mut avatar = |ctx: &egui::Context, service: ServiceId, p: &Profile| {
+                let url = p.avatar.as_ref()?;
+                // Picture key from the URL hash: no profile id in the poster cache names.
+                let key = TitleKey::new(service, format!("avatar-{}", crate::catalog::profile_hash(url)));
+                art.texture(ctx, &key, &Image { url: url.clone(), width: 320, height: 320 })
+            };
+            if let Some(c) = profile::draw(ui, full, &mut self.profiles, &mut avatar) {
+                profile::click(&mut self.profiles, c);
             }
+            self.sync_profiles(now);
+        } else if self.set.dialog.is_some() {
+            // The remove and add screens (M6), full screen like the profile menu.
+            if let Some(c) = svcset::draw(ui, full, &self.set) {
+                let c = self.set.click(c);
+                self.apply_change(c, now);
+            }
+        } else {
+            let relogin = self.model.relogin.is_some();
+            // The details page is a panel over the page it was opened from (REQ-UX-010): that
+            // page is drawn first, as it is, and takes no input.
+            let page = self.model.page();
+            let under = match page {
+                PageKind::Details => self.model.stack.iter().rev().nth(1).copied().unwrap_or(PageKind::Home),
+                p => p,
+            };
+            ui.scope(|ui| {
+                // Under the re-login screen the page takes no clicks.
+                if relogin {
+                    ui.disable();
+                }
+                self.top_bar(ui, bar, now);
+                ui.scope(|ui| {
+                    if page == PageKind::Details {
+                        ui.disable();
+                    }
+                    match under {
+                        PageKind::Search => {
+                            self.draw_search(ui, area, now);
+                        }
+                        _ => self.draw_home(ui, area, now),
+                    }
+                });
+                if page == PageKind::Details {
+                    // Page draws for the next-episode transition log (REQ-UX-035).
+                    self.flow.draws.0 += 1;
+                    if self.model.details.as_ref().is_some_and(|d| d.item.kind == Kind::Show && d.ep_load == Some(Load::Ready)) {
+                        self.flow.draws.1 += 1;
+                    }
+                    let art = &mut self.art;
+                    let mut tex = |ctx: &egui::Context, k: &TitleKey, img: &Image| art.texture(ctx, k, img);
+                    details::draw_details(ui, area, &mut self.model, &mut tex, now);
+                }
+            });
+            self.sync_profiles(now);
         }
-        // Enter or a click on this page asked to play.
+        if !transit {
+            self.relogin_screen(ui, full, now);
+        }
+        // Enter or a click on this page asked to play (or the next episode, in the transition).
         if let Some(req) = self.model.play.take()
             && matches!(self.mode, Mode::Browse)
             && !interrupt::interrupted()
         {
             self.unattended = std::mem::take(&mut self.model.play_unattended);
+            if let Some(t) = self.flow.transit.as_mut() {
+                t.label = self.model.bar_title(&req).text();
+                t.req = Some(req.clone());
+            }
             self.start_play(req, now);
         }
-        if matches!(self.mode, Mode::Starting(_) | Mode::Waiting(_)) {
+        if matches!(self.mode, Mode::Starting(_) | Mode::Waiting(_)) && self.flow.transit.is_none() {
             let r = Rect::from_center_size(area.center(), Vec2::new(360.0, 72.0));
             ui.painter().rect_filled(r, 8.0, Color32::from_black_alpha(220));
             ui.painter().text(r.center(), Align2::CENTER_CENTER, "準備播放…\nEsc：取消", FontId::proportional(20.0), Color32::WHITE);
         }
         if let Some((msg, at)) = &self.model.notice {
-            if now - *at < NOTICE_FOR {
+            if transit {
+                // Shown on the page after the transition.
+            } else if now - *at < NOTICE_FOR {
                 let p = ui.painter();
                 let g = p.layout(msg.clone(), FontId::proportional(17.0), Color32::WHITE, area.width() * 0.8);
                 let r = Rect::from_center_size(Pos2::new(area.center().x, area.bottom() - 48.0), g.size() + Vec2::new(32.0, 20.0));
@@ -3090,6 +4815,10 @@ impl eframe::App for App {
         }
         if let Some((_, t)) = &self.model.notice {
             at((*t + NOTICE_FOR).saturating_duration_since(now));
+        }
+        // A profile list or start switch that may time out (`browse_profile::START_TIMEOUT`).
+        if let Some(d) = self.profiles.deadline(now) {
+            at(d);
         }
         // `is_finished` turns true only after the thread's last `wake()`: check again soon (review N5).
         if matches!(self.mode, Mode::Waiting(_)) {
@@ -3128,13 +4857,16 @@ fn tap_events(pos: Pos2) -> [Vec<Event>; 3] {
 /// `NFVIEW_UI_SCRIPT`: `<secs>:<action>` items separated by `;`, time since the window opened
 /// (same format as `ui.rs`). Actions:
 /// - `key=<name>`: press a key (egui name or variant, any case: `down`, `arrowright`, `enter`,
-///   `escape`, `slash`, `q`).
+///   `escape`, `slash`, `q`, `f5`).
 /// - `text=<text>`: text input, as an IME commit or typed characters would give (`;` not allowed).
 /// - `click=<row>,<col>`: click a home tile.
 /// - `wheel=<n>`: `n` wheel notches (negative: down), -100 to 100.
 /// - `tap=<x>,<y>`: move the mouse to `x`,`y` (points, as in the `[ui] layout` line), then
 ///   press and release the primary button there, one frame each (for the playback screen).
+/// - `hover=<x>,<y>`: move the mouse to `x`,`y` only (the row arrows show, UX-HOME).
 /// - `retry`: the retry button.
+/// - `start-fail`: the next playback start fails (its error message), without opening the title.
+/// - `start-delay=<secs>`: the next playback start waits this long first (a slow start).
 /// - `shot=<file.png>`: save the next frame as PNG (program-internal, not a desktop capture).
 ///   Refused while a Netflix title plays (`App::screenshot`).
 fn parse_script(s: &str) -> VecDeque<(Duration, String)> {
@@ -3161,6 +4893,16 @@ fn parse_script(s: &str) -> VecDeque<(Duration, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// UX-NAV-DSN lead decision 6: an empty 我的頁面 says the watchlist is empty; the other tabs
+    /// keep the line of the home.
+    #[test]
+    fn empty_section_text() {
+        assert_eq!(empty_text(Some(NavPage::My)), "片單中沒有內容");
+        for tab in [None, Some(NavPage::Shows), Some(NavPage::Movies), Some(NavPage::New), Some(NavPage::Languages)] {
+            assert_eq!(empty_text(tab), "沒有內容", "{tab:?}");
+        }
+    }
 
     fn fixtures() -> std::path::PathBuf {
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/browse")
@@ -3199,6 +4941,8 @@ mod tests {
         let app = App {
             model: Model::new(&[ServiceId::Netflix], now),
             loader: Loader::new(netflix(src.clone()), Arc::new(|| {})),
+            profiles: Profiles::new(&[], std::env::temp_dir().join("browse-start-app-services.json")),
+            profile_worker: profile::Worker::new(netflix(src.clone()), Arc::new(|| {})),
             services: Services::from([(ServiceId::Netflix, Service { source: src, opener: Some(opener) })]),
             mode: Mode::Browse,
             pending: Vec::new(),
@@ -3214,6 +4958,12 @@ mod tests {
             script: VecDeque::new(),
             inject: VecDeque::new(),
             wheel: 0.0,
+            hwheel: 0.0,
+            hwheel_at: (PageKind::Home, 0),
+            auth: Auths::new(),
+            watch: None,
+            set: ServiceSet::load(&[ServiceId::Netflix], std::env::temp_dir().join("browse-start-app-none/services.json")),
+            flow: Flow::default(),
         };
         (app, tx)
     }
@@ -3239,6 +4989,117 @@ mod tests {
     /// A `Sources` with `src` as the only (Netflix) source.
     fn netflix(src: Arc<dyn Source>) -> Sources {
         Sources::from([(ServiceId::Netflix, src)])
+    }
+
+    // ---- DEF-BRW-HWHEEL: wheel events (REQ-BRW-011, REQ-UX-053) ----
+
+    /// The app on the home page of the fake source, focus on the first title of the first row.
+    fn wheel_app() -> App {
+        let (mut app, _tx) = start_app();
+        settle_all(&mut app.model, &netflix(Arc::new(fake())), Instant::now());
+        assert!(app.model.home.rows.len() >= 2 && app.model.home.rows[0].row.items.len() >= 3);
+        app
+    }
+
+    /// One pass with one wheel event (`delta` in `unit`; negative x: right, negative y: down).
+    /// Returns the focused (row, column).
+    fn wheel(app: &mut App, unit: egui::MouseWheelUnit, delta: Vec2, shift: bool) -> (usize, usize) {
+        let modifiers = if shift { Modifiers::SHIFT } else { Modifiers::NONE };
+        let ev = Event::MouseWheel { unit, delta, phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers };
+        pass(app, vec![ev]);
+        let h = &app.model.home;
+        (h.focus, h.rows[h.focus].col)
+    }
+
+    /// One frame of input with `events`.
+    fn pass(app: &mut App, events: Vec<Event>) {
+        app.ctx.begin_pass(egui::RawInput { events, ..Default::default() });
+        app.input(Instant::now(), false);
+        let _ = app.ctx.end_pass();
+    }
+
+    /// Right 0.9 lines, another row, right 0.3 lines: no move (the rest is not kept).
+    #[test]
+    fn horizontal_wheel_rest_reset_on_row_change() {
+        let mut app = wheel_app();
+        let p = egui::MouseWheelUnit::Point;
+        for _ in 0..3 {
+            assert_eq!(wheel(&mut app, p, Vec2::new(-15.0, 0.0), false), (0, 0));
+        }
+        app.model.move_focus(Dir::Down, Instant::now());
+        assert_eq!(wheel(&mut app, p, Vec2::new(-15.0, 0.0), false), (1, 0));
+    }
+
+    /// Right 0.9 lines, details page opened and closed, right 0.3 lines: no move.
+    #[test]
+    fn horizontal_wheel_rest_reset_after_details() {
+        let mut app = wheel_app();
+        let p = egui::MouseWheelUnit::Point;
+        for _ in 0..3 {
+            assert_eq!(wheel(&mut app, p, Vec2::new(-15.0, 0.0), false), (0, 0));
+        }
+        app.model.enter(Instant::now());
+        assert_eq!(app.model.page(), PageKind::Details);
+        pass(&mut app, Vec::new());
+        app.model.back(Instant::now());
+        assert_eq!(app.model.page(), PageKind::Home);
+        assert_eq!(wheel(&mut app, p, Vec2::new(-15.0, 0.0), false), (0, 0));
+    }
+
+    /// Smooth horizontal scrolling: 0.3 lines (15 points) per event, 4 events: 1 title right.
+    #[test]
+    fn smooth_horizontal_wheel_adds_up() {
+        let mut app = wheel_app();
+        let p = egui::MouseWheelUnit::Point;
+        for _ in 0..3 {
+            assert_eq!(wheel(&mut app, p, Vec2::new(-15.0, 0.0), false), (0, 0), "below 1 line: no move");
+        }
+        assert_eq!(wheel(&mut app, p, Vec2::new(-15.0, 0.0), false), (0, 1));
+        // The rest (0.2) stays: 3 more events make 1.1 lines.
+        for _ in 0..2 {
+            wheel(&mut app, p, Vec2::new(-15.0, 0.0), false);
+        }
+        assert_eq!(wheel(&mut app, p, Vec2::new(-15.0, 0.0), false), (0, 2));
+    }
+
+    /// Shift + smooth vertical scrolling moves in the row like horizontal scrolling.
+    #[test]
+    fn shift_smooth_vertical_wheel_moves_in_row() {
+        let mut app = wheel_app();
+        let p = egui::MouseWheelUnit::Point;
+        for _ in 0..3 {
+            assert_eq!(wheel(&mut app, p, Vec2::new(0.0, -15.0), true), (0, 0));
+        }
+        assert_eq!(wheel(&mut app, p, Vec2::new(0.0, -15.0), true), (0, 1));
+    }
+
+    /// A change of direction starts again from 0: right 0.6, then left 0.6: no move.
+    #[test]
+    fn horizontal_wheel_direction_change_resets() {
+        let mut app = wheel_app();
+        let p = egui::MouseWheelUnit::Point;
+        assert_eq!(wheel(&mut app, egui::MouseWheelUnit::Line, Vec2::new(-1.0, 0.0), false), (0, 1));
+        assert_eq!(wheel(&mut app, p, Vec2::new(-30.0, 0.0), false), (0, 1));
+        assert_eq!(wheel(&mut app, p, Vec2::new(30.0, 0.0), false), (0, 1));
+        // Left 0.6 more makes 1.2 to the left: 1 title left. Without the reset, 0.6 right
+        // and 1.2 left would give 0.6 left: no move.
+        assert_eq!(wheel(&mut app, p, Vec2::new(30.0, 0.0), false), (0, 0));
+    }
+
+    /// `Line` units: 1 notch is 1 step in the row, as before (horizontal and Shift). The
+    /// vertical wheel scrolls the page and leaves the focus (REQ-BRW-011).
+    #[test]
+    fn line_wheel_unchanged() {
+        let mut app = wheel_app();
+        assert_eq!(wheel(&mut app, egui::MouseWheelUnit::Line, Vec2::new(-1.0, 0.0), false), (0, 1));
+        assert_eq!(wheel(&mut app, egui::MouseWheelUnit::Line, Vec2::new(-2.0, 0.0), false), (0, 3));
+        assert_eq!(wheel(&mut app, egui::MouseWheelUnit::Line, Vec2::new(1.0, 0.0), false), (0, 2));
+        assert_eq!(wheel(&mut app, egui::MouseWheelUnit::Line, Vec2::new(0.0, -1.0), true), (0, 3));
+        assert_eq!(wheel(&mut app, egui::MouseWheelUnit::Line, Vec2::new(0.0, 1.0), true), (0, 2));
+        assert_eq!(wheel(&mut app, egui::MouseWheelUnit::Line, Vec2::new(0.0, -1.0), false), (0, 2));
+        assert_eq!(app.model.home.scroll, 40.0, "1 line: 40 points down");
+        assert_eq!(wheel(&mut app, egui::MouseWheelUnit::Line, Vec2::new(0.0, 1.0), false), (0, 2));
+        assert_eq!(app.model.home.scroll, 0.0);
     }
 
     #[test]
@@ -3308,7 +5169,7 @@ mod tests {
         let t = Instant::now();
         let mut m = Model::new(&[ServiceId::Netflix], t);
         m.home.vis_cols = 5;
-        m.home.vis_rows = 3;
+        m.home.view_h = VIEW_H;
         settle(&mut m, src, t);
         assert_eq!(m.home.sections[0].load, Load::Ready);
         (m, t)
@@ -3323,7 +5184,8 @@ mod tests {
         assert!(h.rows.len() >= 5, "rows {}", h.rows.len());
         for r in &h.rows {
             assert_eq!(r.items.len(), PER_ROW.min(r.length), "row {}", r.name);
-            assert!(r.length >= 20);
+            // The ranked row of home-ux.json (UX-HOME) has 10 items.
+            assert!(r.length >= 20 || r.context == "topTen", "row {}", r.name);
         }
         let next = f.row_op(&h.rows[1], PER_ROW as u32, HOME_ROWS, PER_ROW).unwrap();
         let RowOutcome::Page(p) = next else { panic!("not a page") };
@@ -3452,9 +5314,9 @@ mod tests {
         m.tick(t + DEBOUNCE * 2);
         let reply = run_job(&f, &old.0);
         m.apply(Done { job: old.0, pgen: old.1, reply }, t);
-        assert_eq!(m.search.load, Some(Load::Loading));
+        assert_eq!(m.search.groups[0].load, Load::Loading);
         settle(&mut m, &f, t);
-        assert!(m.search.results.iter().all(|(_, r)| r.title.to_lowercase().contains("river")));
+        assert!(m.search.groups[0].results.iter().all(|r| r.title.to_lowercase().contains("river")));
 
         // Episodes of a season the user left are dropped.
         m.back(t);
@@ -3472,6 +5334,136 @@ mod tests {
         assert_eq!(m.details.as_ref().unwrap().episodes, first);
     }
 
+    // ---- DEF-BRW-VWHEEL: the vertical wheel scrolls the page (REQ-BRW-011, lead decision 105) ----
+
+    /// Scroll down by 40 points (one wheel line) until `stop` holds; at most 200 steps.
+    fn wheel_until(m: &mut Model, dy: f32, t: Instant, stop: impl Fn(&Model) -> bool) {
+        for _ in 0..200 {
+            if stop(m) {
+                return;
+            }
+            m.wheel_scroll(dy, t);
+        }
+        panic!("wheel did not get there: scroll={}", m.home.scroll);
+    }
+
+    fn fully_out(m: &Model, ri: usize) -> bool {
+        let (s, v) = (m.home.scroll, m.home.view_h);
+        row_y(m, ri).is_some_and(|y| y + ROW_H <= s || y >= s + v)
+    }
+
+    /// Down: equal steps; the focus stays while its row is partly in view, then goes to the
+    /// first fully visible row at the same place (3rd tile), with no scroll. `→` moves in that
+    /// row and does not scroll back.
+    #[test]
+    fn wheel_down_moves_focus_off_screen_only() {
+        let f = fake();
+        let (mut m, t) = ready_model(&f);
+        m.move_focus(Dir::Right, t);
+        m.move_focus(Dir::Right, t);
+        assert_eq!((m.home.focus, m.home.rows[0].col, m.home.scroll), (0, 2, 0.0));
+        let mut last = 0.0;
+        for i in 0..3 {
+            m.wheel_scroll(40.0, t);
+            assert_eq!(m.home.scroll - last, 40.0, "step {i}");
+            last = m.home.scroll;
+            assert_eq!(m.home.focus, 0, "row 0 still in view");
+        }
+        wheel_until(&mut m, 40.0, t, |m| m.home.focus != 0);
+        assert!(fully_out(&m, 0));
+        let ri = m.home.focus;
+        let first_full = (0..m.home.rows.len()).find(|&r| m.row_in_view(r)).unwrap();
+        assert_eq!((ri, m.home.rows[ri].col), (first_full, 2));
+        assert!(m.logs.iter().any(|l| l.ends_with(&format!("focus row={ri} col=2 via=wheel"))), "{:?}", m.logs);
+        assert!(m.logs.last().unwrap().contains(&format!("wheel dy=40 scroll={:.0} top=", m.home.scroll)));
+        let s = m.home.scroll;
+        m.move_focus(Dir::Right, t);
+        assert_eq!((m.home.focus, m.home.rows[ri].col, m.home.scroll), (ri, 3, s), "no jump back");
+        // Down to a row below the view: the page scrolls only as far as needed.
+        while m.row_in_view(m.home.focus + 1) {
+            m.move_focus(Dir::Down, t);
+            assert_eq!(m.home.scroll, s);
+        }
+        m.move_focus(Dir::Down, t);
+        let y = row_y(&m, m.home.focus).unwrap();
+        assert_eq!(m.home.scroll, y + ROW_H - m.home.view_h);
+        assert!(m.row_in_view(m.home.focus));
+    }
+
+    /// Up: the focused row goes out at the bottom; the focus goes to the last fully visible row.
+    #[test]
+    fn wheel_up_moves_focus_to_last_full_row() {
+        let f = fake();
+        let (mut m, t) = ready_model(&f);
+        wheel_until(&mut m, 40.0, t, |m| m.home.focus >= 3);
+        let start = m.home.focus;
+        m.home.rows[start].col = 1;
+        wheel_until(&mut m, -40.0, t, |m| m.home.focus != start);
+        assert!(fully_out(&m, start));
+        let ri = m.home.focus;
+        let last_full = (0..m.home.rows.len()).rev().find(|&r| m.row_in_view(r)).unwrap();
+        assert_eq!((ri, m.home.rows[ri].col), (last_full, 1));
+        // `↑` from there: the row above is fully in view, no scroll.
+        let s = m.home.scroll;
+        if ri > 0 && m.row_in_view(ri - 1) {
+            m.move_focus(Dir::Up, t);
+            assert_eq!(m.home.scroll, s);
+        }
+    }
+
+    /// A shorter row: the focus goes to its last tile.
+    #[test]
+    fn wheel_focus_to_shorter_row_last_tile() {
+        let f = fake();
+        let (mut m, t) = ready_model(&f);
+        for r in m.home.rows.iter_mut().skip(1) {
+            r.row.items.truncate(3);
+        }
+        m.home.rows[0].col = 5;
+        wheel_until(&mut m, 40.0, t, |m| m.home.focus != 0);
+        assert_eq!(m.home.rows[m.home.focus].col, 2);
+    }
+
+    /// The billboard with the focus: the focus goes to the rows once it is fully out of view.
+    /// The top bar keeps the focus.
+    #[test]
+    fn wheel_billboard_and_bar_focus() {
+        let f = fake();
+        let (mut m, t) = ready_model(&f);
+        assert!(m.home.head.shown().is_some());
+        assert!(m.head_key(Dir::Up, t));
+        assert!(matches!(m.home.head.focus, Some(Focus::Billboard(_))));
+        m.wheel_scroll(home::BILLBOARD_H - 1.0, t);
+        assert!(m.home.head.focus.is_some(), "billboard partly in view");
+        m.wheel_scroll(1.0, t);
+        assert_eq!(m.home.head.focus, None);
+        assert!(m.row_in_view(m.home.focus));
+        m.home.head.focus = Some(Focus::Nav(Nav::Home));
+        m.wheel_scroll(10_000.0, t);
+        assert_eq!(m.home.head.focus, Some(Focus::Nav(Nav::Home)));
+    }
+
+    /// A section that comes in above the view keeps the rows in view in place.
+    #[test]
+    fn wheel_view_stays_when_section_comes_above() {
+        let t = Instant::now();
+        let srcs = both();
+        let mut m = Model::new(&[ServiceId::Netflix, ServiceId::Disney], t);
+        let jobs = std::mem::take(&mut m.out);
+        let ds = jobs.iter().find(|(j, _)| j.service() == ServiceId::Disney).unwrap().clone();
+        let nf = jobs.iter().find(|(j, _)| j.service() == ServiceId::Netflix).unwrap().clone();
+        let reply = run_job(srcs[&ServiceId::Disney].as_ref(), &ds.0);
+        m.apply(Done { job: ds.0, pgen: ds.1, reply }, t);
+        m.wheel_scroll(300.0, t);
+        let top = m.home.top;
+        let (name, off) = (m.home.rows[top].row.name.clone(), m.home.scroll - row_y(&m, top).unwrap());
+        let reply = run_job(srcs[&ServiceId::Netflix].as_ref(), &nf.0);
+        m.apply(Done { job: nf.0, pgen: nf.1, reply }, t);
+        let top = m.home.top;
+        assert_eq!(m.home.rows[top].service, ServiceId::Disney);
+        assert_eq!((m.home.rows[top].row.name.clone(), m.home.scroll - row_y(&m, top).unwrap()), (name, off));
+    }
+
     #[test]
     fn focus_bounds() {
         let f = fake();
@@ -3484,7 +5476,7 @@ mod tests {
             m.move_focus(Dir::Down, t);
         }
         assert_eq!(m.home.focus, m.home.rows.len() - 1, "last row, down");
-        assert!(m.home.top + m.home.vis_rows > m.home.focus && m.home.top <= m.home.focus, "focused row visible");
+        assert!(m.row_in_view(m.home.focus), "focused row visible");
         // Row 4 has 30 items: 20 first, then one more page of 10.
         let ri = 4;
         assert_eq!(m.home.rows[ri].row.length, 30);
@@ -3939,6 +5931,72 @@ mod tests {
         assert_eq!((m.play.clone(), m.play_first), (None, None));
     }
 
+    /// REQ-UX-035: the transition screen names the next episode; a next season that does not
+    /// load is an error for the transition (retry loads it again, then plays its episode 1).
+    #[test]
+    fn next_label_and_season_retry() {
+        use crate::player_next::NextPick;
+        let f = fake();
+        let (mut m, t) = ready_model(&f);
+        let show = f.search("接力測試", 0).unwrap().items.remove(0);
+        m.open_details(ServiceId::Netflix, show, t);
+        settle(&mut m, &f, t);
+        assert_eq!(m.next_label(NextPick::Episode(1)), "接力測試影集　第 1 季第 2 集　第 2 集：接力 1-2");
+        assert_eq!(m.next_label(NextPick::NextSeason), "接力測試影集　第 2 季第 1 集");
+        m.play_next(NextPick::NextSeason, 1, t);
+        let s = m.details.as_ref().unwrap().seasons[1].clone();
+        let d = Done { job: Job::Episodes { season: key(ServiceId::Netflix, &s.id), from: 0 }, pgen: m.generation((Slot::Episodes, None)), reply: Reply::Episodes(Err(CatalogError::Network)) };
+        m.out.clear();
+        m.apply(d, t);
+        assert!(m.next_failed.take().is_some(), "the transition shows the error");
+        assert_eq!((m.play.clone(), m.play_first), (None, None));
+        // Retry: the same season again, then its first episode with the count.
+        let season = m.details.as_ref().unwrap().season;
+        assert_eq!(season, 1);
+        m.play_season_first(season, 1, t);
+        settle(&mut m, &f, t);
+        assert_eq!(m.play.take(), Some(play_req("89000201", "89001")));
+        assert_eq!(m.play_unattended, 1);
+    }
+
+    /// REQ-UX-035: in the transition a failed start shows the error (not the page notice);
+    /// back leaves it; nothing to play is an error too.
+    #[test]
+    fn transit_fail_and_back() {
+        use crate::player_next::{NextPick, NextPlay};
+        let (mut app, _tx) = start_app();
+        let t = Instant::now();
+        // No details page: no next episode to play.
+        app.transit_start(NextPlay { pick: NextPick::Episode(1), unattended: 0 }, t);
+        assert_eq!(app.flow.transit.as_ref().and_then(|x| x.failed.clone()).as_deref(), Some("找不到下一集。"));
+        app.flow.transit.as_mut().unwrap().failed = None;
+        app.play_failed(play_req("89000102", "89001"), "boom", t);
+        assert_eq!(app.flow.transit.as_ref().and_then(|x| x.failed.clone()).as_deref(), Some("boom"));
+        assert!(app.model.notice.is_none(), "no page notice in the transition");
+        app.transit_back("Esc", t);
+        assert!(app.flow.transit.is_none());
+        // Out of the transition: the page notice as before.
+        app.play_failed(play_req("89000102", "89001"), "boom", t);
+        assert!(app.model.notice.is_some());
+    }
+
+    /// The `start-fail` and `start-delay` test actions of the transition cases.
+    #[test]
+    fn injected_start() {
+        let ok = |_: &AtomicBool| -> StartResult<u8> { Ok(7) };
+        let no = AtomicBool::new(false);
+        assert_eq!(injected(false, None, ok)(&no), Ok(7));
+        assert_eq!(injected(true, None, ok)(&no), Err("測試注入的啟動失敗。".to_string()));
+        let t = Instant::now();
+        assert_eq!(injected(false, Some(Duration::from_millis(120)), ok)(&no), Ok(7));
+        assert!(t.elapsed() >= Duration::from_millis(120));
+        // Cancelled during the wait: ends at once.
+        let yes = AtomicBool::new(true);
+        let t = Instant::now();
+        assert_eq!(injected(false, Some(Duration::from_secs(30)), ok)(&yes), Err("cancelled".to_string()));
+        assert!(t.elapsed() < Duration::from_secs(1));
+    }
+
     /// The count of `play_next` goes only with the play it starts (review N2): a play the user
     /// starts on the page has 0, also after a `play_next` that did not start (the next season
     /// was cancelled or did not load).
@@ -4281,6 +6339,66 @@ mod tests {
         }
     }
 
+    /// UX-HOME review nit 1: 設定檔 of the top bar opens the menu of the service `P` gives (the
+    /// focused row's), not the one of the first row after `go_home`.
+    #[test]
+    fn nav_profile_target_before_home() {
+        let srcs = both();
+        let t = Instant::now();
+        let mut m = Model::new(&[ServiceId::Netflix, ServiceId::Disney], t);
+        settle_all(&mut m, &srcs, t);
+        m.home.focus = m.rows_of(ServiceId::Disney).start;
+        assert_eq!(m.profile_target(|_| true), Some(ServiceId::Disney));
+        assert_eq!(m.nav_profile(|_| true, t), Some(ServiceId::Disney));
+        assert_eq!((m.home.focus, m.page()), (0, PageKind::Home));
+        assert_eq!(m.profile_target(|_| true), Some(ServiceId::Netflix), "after go_home: the first row's");
+        assert_eq!(m.profile_target(|s| s == ServiceId::Netflix), Some(ServiceId::Netflix));
+    }
+
+    /// UX-HOME review nit 2: 搜尋 of the top bar on the search page (also under a details page)
+    /// keeps the text and the results.
+    #[test]
+    fn nav_search_keeps_text() {
+        let f = fake();
+        let (mut m, t) = ready_model(&f);
+        m.nav_search(t);
+        assert_eq!(m.page(), PageKind::Search);
+        m.search_edit("海風".into(), t);
+        m.tick(t + DEBOUNCE);
+        settle(&mut m, &f, t);
+        let n = m.search.groups[0].results.len();
+        assert!(n > 0);
+        m.nav_search(t);
+        assert_eq!((m.page(), m.search.text.as_str(), m.search.groups[0].results.len()), (PageKind::Search, "海風", n));
+        m.move_focus(Dir::Down, t);
+        m.enter(t);
+        assert_eq!(m.page(), PageKind::Details);
+        m.nav_search(t);
+        assert_eq!((m.stack.clone(), m.search.text.as_str()), (vec![PageKind::Home, PageKind::Search], "海風"));
+        // From the home page: a new search page, as `/`.
+        m.back(t);
+        m.nav_search(t);
+        assert_eq!((m.page(), m.search.text.as_str()), (PageKind::Search, ""));
+    }
+
+    /// UX-HOME review nit 3: the billboard of a `Refreshed` home replaces the one shown.
+    #[test]
+    fn refreshed_home_updates_billboard() {
+        let f = fake();
+        let (mut m, t) = ready_model(&f);
+        assert_eq!(m.home.head.shown().map(|(_, b)| b.item.id.clone()), Some("81005".to_string()));
+        let mut home = f.home(HOME_ROWS, PER_ROW).unwrap();
+        let mut b = home.billboard.take().unwrap();
+        b.item = m.home.rows[1].row.items[0].clone();
+        home.billboard = Some(b.clone());
+        let job = Job::Row { service: ServiceId::Netflix, index: 1, row: m.home.rows[1].row.clone(), from: PER_ROW as u32 };
+        let pgen = m.generation((Slot::Home, Some(ServiceId::Netflix)));
+        let reply = Reply::Row(Ok(RowOutcome::Refreshed { home, index: 1, matched: false, page: Page { items: Vec::new(), next: None } }));
+        m.apply(Done { job, pgen, reply }, t);
+        assert_eq!(m.home.head.shown().map(|(_, x)| x.item.id.clone()), Some(b.item.id.clone()));
+        assert_ne!(b.item.id, "81005");
+    }
+
     fn titles_of(m: &Model, service: ServiceId) -> Vec<String> {
         m.home.rows[m.rows_of(service)].iter().flat_map(|r| r.row.items.iter().map(|t| t.title.clone())).collect()
     }
@@ -4313,7 +6431,6 @@ mod tests {
         let mut m = Model::new(&[ServiceId::Disney, ServiceId::Netflix], t);
         let order: Vec<ServiceId> = m.home.sections.iter().map(|s| s.service).collect();
         assert_eq!(order, [ServiceId::Netflix, ServiceId::Disney]);
-        assert_eq!(m.service, ServiceId::Netflix, "search stays on Netflix");
         let jobs: Vec<Job> = m.out.iter().map(|(j, _)| j.clone()).collect();
         assert_eq!(jobs, [Job::Home(ServiceId::Netflix), Job::Home(ServiceId::Disney)]);
         settle_all(&mut m, &both(), t);
@@ -4556,29 +6673,42 @@ mod tests {
         assert_ne!(poster_id(&TitleKey::new(ServiceId::Netflix, "abc")) & POSTER_OTHER, 0);
     }
 
-    /// The layout of the home lines: a title over the first row of each section; scrolled
-    /// down, the page starts at the first visible row (its section title when it is the first).
+    /// The layout of the home lines: a title over the first row of each section. Scrolled
+    /// down, the lines in view move up by the page position; `top` is the first row in view.
     #[test]
     fn home_lines_titles_and_scroll() {
         let t = Instant::now();
         let mut m = Model::new(&[ServiceId::Netflix, ServiceId::Disney], t);
         settle_all(&mut m, &both(), t);
         let n = m.rows_of(ServiceId::Netflix).len();
-        let lines = home_lines(&m, 10.0);
-        assert_eq!(lines[0], (Line::Title(0), 10.0));
-        assert_eq!(lines[1], (Line::Row(0), 10.0 + SECTION_H));
-        assert_eq!(lines[n + 1].0, Line::Title(1));
-        assert_eq!(lines[n + 2].0, Line::Row(n));
-        m.home.top = 2;
+        let y0 = PAGE_PAD + if m.home.head.shown().is_some() { home::BILLBOARD_H } else { 0.0 };
+        let all = home_layout(&m);
+        assert_eq!(all[0], (Line::Title(0), y0));
+        assert_eq!(all[1], (Line::Row(0), y0 + SECTION_H));
+        assert_eq!(all[n + 1].0, Line::Title(1));
+        assert_eq!(all[n + 2].0, Line::Row(n));
+        m.home.view_h = 10_000.0;
+        assert_eq!(home_lines(&m, 10.0)[0], (Line::Title(0), 10.0 + y0));
+        // Row 2 at the top of the view: the lines start with it; 10 points less, with the
+        // bottom of row 1.
+        m.home.view_h = VIEW_H;
+        let y2 = all[3].1;
+        m.scroll_to(y2);
+        assert_eq!((m.home.scroll, m.home.top), (y2, 2));
         assert_eq!(home_lines(&m, 0.0)[0], (Line::Row(2), 0.0));
-        m.home.top = n;
-        let l = home_lines(&m, 0.0);
-        assert_eq!((l[0].0, l[1]), (Line::Title(1), (Line::Row(n), SECTION_H)));
+        m.scroll_to(y2 - 10.0);
+        assert_eq!(m.home.top, 1);
+        assert_eq!(home_lines(&m, 0.0)[..2], [(Line::Row(1), 10.0 - ROW_H), (Line::Row(2), 10.0)]);
+        // Past the end: the page stops with its last line in view.
+        m.scroll_to(1e9);
+        let (last, ly) = *all.last().unwrap();
+        assert_eq!(m.home.scroll, ly + last.height() + PAGE_PAD - VIEW_H);
+        m.scroll_to(-5.0);
+        assert_eq!((m.home.scroll, m.home.top), (0.0, 0));
         // One section only, as before M1 with a title line.
         let mut m = Model::new(&[ServiceId::Netflix], t);
         settle(&mut m, &fake(), t);
-        let l = home_lines(&m, 0.0);
-        assert_eq!(l.len(), 1 + m.home.rows.len());
+        assert_eq!(home_layout(&m).len(), 1 + m.home.rows.len());
     }
 
     /// A title of a service without an opener: one neutral line, no start, no play request.
@@ -4615,5 +6745,1097 @@ mod tests {
         let (msg, _) = app.model.notice.clone().unwrap();
         assert_eq!(msg, "無法播放：登入已失效，已停止播放。");
         assert!(!starting(&app));
+    }
+
+    // ---- M2: search in every service ----
+
+    /// The search page of a window with both services, `term` typed and its debounce over.
+    fn searched(term: &str) -> (Model, Instant) {
+        let t = Instant::now();
+        let mut m = Model::new(&[ServiceId::Netflix, ServiceId::Disney], t);
+        settle_all(&mut m, &both(), t);
+        m.open_search(t);
+        m.search.cols = 5;
+        m.search_edit(term.into(), t);
+        m.tick(t + DEBOUNCE);
+        (m, t + DEBOUNCE)
+    }
+
+    fn group_titles(m: &Model, g: usize) -> Vec<String> {
+        m.search.groups[g].results.iter().map(|t| t.title.clone()).collect()
+    }
+
+    /// REQ-MSV-010, 012: one job per service, results grouped in the home section order, the
+    /// same title kept once in each group; logs with service, count and time, never the term.
+    #[test]
+    fn search_groups_by_service() {
+        let (mut m, t) = searched("海風少年 1");
+        let jobs: Vec<Job> = m.out.iter().map(|(j, _)| j.clone()).collect();
+        let term = "海風少年 1".to_string();
+        assert_eq!(jobs, [Job::Search { service: ServiceId::Netflix, term: term.clone() }, Job::Search { service: ServiceId::Disney, term }]);
+        assert_ne!(jobs[0].lane(), jobs[1].lane(), "one lane per service");
+        assert!(m.search.groups.iter().all(|g| g.load == Load::Loading));
+        settle_all(&mut m, &both(), t);
+        let order: Vec<ServiceId> = m.search.groups.iter().map(|g| g.service).collect();
+        assert_eq!(order, [ServiceId::Netflix, ServiceId::Disney]);
+        for g in 0..2 {
+            assert_eq!(m.search.groups[g].load, Load::Ready);
+            assert_eq!(group_titles(&m, g).iter().filter(|x| *x == "海風少年 1").count(), 1, "group {g}");
+        }
+        assert_eq!(m.search.result((1, 0)).map(|(s, t)| (s, t.title)), Some((ServiceId::Disney, "海風少年 1".into())));
+        for svc in ["netflix", "disney"] {
+            assert!(m.logs.iter().any(|l| l.contains(&format!("page=search ready service={svc} ms=")) && l.contains("count=")), "{svc}");
+        }
+        assert!(m.logs.iter().any(|l| l.contains("search send term_len=6 services=netflix,disney")));
+        assert!(!m.logs.iter().any(|l| l.contains("海風少年")), "term not logged");
+    }
+
+    /// REQ-MSV-010: the result of one service shows while the other is still searching.
+    #[test]
+    fn search_group_shows_alone() {
+        let (mut m, t) = searched("Harbor");
+        let srcs = both();
+        let (job, pgen) = m.out.remove(1);
+        assert_eq!(job.service(), ServiceId::Disney);
+        let reply = run_job(srcs[&ServiceId::Disney].as_ref(), &job);
+        m.apply(Done { job, pgen, reply }, t);
+        assert_eq!(m.search.groups[0].load, Load::Loading);
+        assert_eq!(m.search.groups[1].load, Load::Ready);
+        assert_eq!(group_titles(&m, 1), ["Harbor Lights"]);
+        let lines: Vec<SLine> = search_lines(&m.search, 0.0).into_iter().map(|(l, _)| l).collect();
+        assert_eq!(lines, [SLine::Title(0), SLine::Status(0), SLine::Title(1), SLine::Row(1, 0)]);
+    }
+
+    /// A reply for an older term is dropped per service, even when the other service already
+    /// answered the new term.
+    #[test]
+    fn search_stale_term_dropped_per_service() {
+        let (mut m, t) = searched("Harbor");
+        let old = std::mem::take(&mut m.out);
+        m.search_edit("山城".into(), t);
+        m.tick(t + DEBOUNCE);
+        let srcs = both();
+        settle_all(&mut m, &srcs, t);
+        let now: Vec<Vec<String>> = (0..2).map(|g| group_titles(&m, g)).collect();
+        for (job, pgen) in old {
+            let reply = run_job(srcs[&job.service()].as_ref(), &job);
+            m.apply(Done { job, pgen, reply }, t);
+        }
+        assert_eq!((0..2).map(|g| group_titles(&m, g)).collect::<Vec<_>>(), now);
+        assert!(group_titles(&m, 1).iter().all(|x| x.contains("山城")));
+        assert_eq!(m.logs.iter().filter(|l| l.contains("drop stale Search")).count(), 2);
+        // A reply of the right generation but another term (cannot happen through `send`) is dropped too.
+        let pgen = m.generation((Slot::Search, Some(ServiceId::Disney)));
+        m.apply(Done { job: Job::Search { service: ServiceId::Disney, term: "x".into() }, pgen, reply: Reply::Search(Err(CatalogError::Network)) }, t);
+        assert_eq!(m.search.groups[1].load, Load::Ready);
+        // Leaving the page drops every reply in flight.
+        m.search_edit("Harbor".into(), t);
+        m.tick(t + DEBOUNCE * 2);
+        let late = std::mem::take(&mut m.out);
+        m.back(t);
+        m.open_search(t);
+        for (job, pgen) in late {
+            let reply = run_job(srcs[&job.service()].as_ref(), &job);
+            m.apply(Done { job, pgen, reply }, t);
+        }
+        assert!(m.search.groups.is_empty());
+    }
+
+    fn fail_search(mut f: FakeSource) -> Arc<dyn Source> {
+        f.fail.push(FakeFail::parse("search:0:3600").unwrap());
+        Arc::new(f)
+    }
+
+    /// REQ-MSV-011: one service fails, the other shows its results; Enter opens a result, `F5`
+    /// (`any_failed`, `retry`) asks only the failed service again, and the group then fills.
+    #[test]
+    fn search_one_service_fails_then_retry() {
+        for failing in [ServiceId::Disney, ServiceId::Netflix] {
+            let ok = if failing == ServiceId::Disney { ServiceId::Netflix } else { ServiceId::Disney };
+            let mut srcs = both();
+            srcs.insert(failing, fail_search(if failing == ServiceId::Disney { disney_fake() } else { fake() }));
+            let (mut m, t) = searched("海風少年 1");
+            settle_all(&mut m, &srcs, t);
+            let (gf, go) = if failing == ServiceId::Netflix { (0, 1) } else { (1, 0) };
+            assert!(matches!(m.search.groups[gf].load, Load::Failed(_)), "{failing:?}");
+            assert_eq!(m.search.groups[go].load, Load::Ready);
+            assert!(!group_titles(&m, go).is_empty());
+            assert!(m.logs.iter().any(|l| l.starts_with("[browse]") && l.contains(&format!("error page=search service={} ms=", failing.name()))));
+            assert!(m.any_failed());
+            assert!(!m.failed(), "results to open: Enter opens, F5 retries");
+            m.enter(t);
+            assert_eq!(m.search.focus, Some((go, 0)));
+            // Retry: only the failed service, the other group keeps its results.
+            m.retry("F5", t);
+            let jobs: Vec<ServiceId> = m.out.iter().map(|(j, _)| j.service()).collect();
+            assert_eq!(jobs, [failing]);
+            assert_eq!(m.search.groups[gf].load, Load::Loading);
+            assert_eq!(m.search.focus, Some((go, 0)), "focus stays");
+            // Still failing: failed again. Then the failure ends: the retry fills the group.
+            settle_all(&mut m, &srcs, t);
+            assert!(matches!(m.search.groups[gf].load, Load::Failed(_)));
+            srcs = both();
+            m.retry("F5", t);
+            settle_all(&mut m, &srcs, t);
+            assert_eq!(m.search.groups[gf].load, Load::Ready);
+            assert_eq!(group_titles(&m, gf).iter().filter(|x| *x == "海風少年 1").count(), 1);
+            assert!(!m.any_failed());
+            assert!(m.logs.iter().any(|l| l.contains("retry page=search via=F5")));
+            assert_eq!(m.search.result((go, 0)).map(|(s, _)| s), Some(ok));
+        }
+        // Both fail: nothing to open, Enter retries both.
+        let srcs = Sources::from([(ServiceId::Netflix, fail_search(fake())), (ServiceId::Disney, fail_search(disney_fake()))]);
+        let (mut m, t) = searched("海風少年 1");
+        settle_all(&mut m, &srcs, t);
+        assert!(m.failed());
+        m.enter(t);
+        assert_eq!(m.out.len(), 2);
+    }
+
+    /// Arrow keys go across the groups; up from the first row goes back to the text field.
+    #[test]
+    fn search_focus_across_groups() {
+        let (mut m, t) = searched("海風少年 1");
+        settle_all(&mut m, &both(), t);
+        assert_eq!((group_titles(&m, 0).len(), group_titles(&m, 1).len()), (2, 1));
+        // Two columns: the Netflix group is one row of 2, the Disney+ group one row of 1.
+        m.search.cols = 2;
+        m.move_focus(Dir::Down, t);
+        assert_eq!(m.search.focus, Some((0, 0)));
+        m.move_focus(Dir::Right, t);
+        assert_eq!(m.search.focus, Some((0, 1)));
+        m.move_focus(Dir::Right, t);
+        assert_eq!(m.search.focus, Some((0, 1)), "end of the row");
+        m.move_focus(Dir::Down, t);
+        assert_eq!(m.search.focus, Some((1, 0)), "column 1 clamps to the one Disney+ result");
+        m.move_focus(Dir::Down, t);
+        assert_eq!(m.search.focus, Some((1, 0)), "nothing below");
+        m.move_focus(Dir::Up, t);
+        assert_eq!(m.search.focus, Some((0, 0)), "same column in the last row above");
+        m.move_focus(Dir::Up, t);
+        assert_eq!(m.search.focus, None, "the text field");
+        assert!(m.logs.iter().any(|l| l.contains("focus page=search service=disney row=0 col=0")));
+        assert!(m.logs.iter().any(|l| l.ends_with("focus page=search field")));
+        // One column: down goes row by row, then on to the next group.
+        m.search.cols = 1;
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            m.move_focus(Dir::Down, t);
+            seen.push(m.search.focus.unwrap());
+        }
+        assert_eq!(seen, [(0, 0), (0, 1), (1, 0), (1, 0)]);
+        m.move_focus(Dir::Up, t);
+        assert_eq!(m.search.focus, Some((0, 1)), "last row of the group above");
+        // Enter opens the focused result with its service.
+        m.move_focus(Dir::Down, t);
+        m.enter(t);
+        assert_eq!(m.page(), PageKind::Details);
+        assert_eq!(m.details.as_ref().unwrap().key.service, ServiceId::Disney);
+        // Enter in the text field focuses the first result.
+        m.back(t);
+        m.open_search(t);
+        m.search_edit("Harbor".into(), t);
+        m.tick(t + DEBOUNCE);
+        settle_all(&mut m, &both(), t);
+        m.enter(t);
+        assert_eq!(m.search.focus, Some((0, 0)));
+    }
+
+    /// Scrolling up to a group shows its title line too.
+    #[test]
+    fn search_scroll_keeps_group_title() {
+        let (mut m, t) = searched("海風少年 1");
+        settle_all(&mut m, &both(), t);
+        m.search.cols = 1;
+        let all = search_all(&m.search);
+        assert_eq!(all, [SLine::Title(0), SLine::Row(0, 0), SLine::Row(0, 1), SLine::Title(1), SLine::Row(1, 0)]);
+        for _ in 0..3 {
+            m.move_focus(Dir::Down, t);
+        }
+        assert_eq!(m.search.focus, Some((1, 0)));
+        // The renderer scrolled down to the Disney+ row.
+        m.search.top = 4;
+        m.move_focus(Dir::Up, t);
+        assert_eq!(search_lines(&m.search, 0.0)[0].0, SLine::Row(0, 1), "the row above, no title between");
+        m.move_focus(Dir::Up, t);
+        assert_eq!(search_lines(&m.search, 0.0)[0].0, SLine::Title(0), "first row: its group title shows too");
+        let ys: Vec<f32> = search_lines(&m.search, 10.0).iter().map(|(_, y)| *y).collect();
+        assert_eq!(ys[..3], [10.0, 10.0 + SECTION_H, 10.0 + SECTION_H + SEARCH_ROW_H]);
+    }
+
+    /// N2 (REQ-UX-050): a failed home section can be retried by key while the other section
+    /// has rows (`any_failed` is the F5 condition; Enter still opens a title).
+    #[test]
+    fn home_failed_section_retry_by_key() {
+        let mut f = fake();
+        f.fail.push(FakeFail::parse("home:0:3600").unwrap());
+        let srcs = Sources::from([(ServiceId::Netflix, Arc::new(f) as Arc<dyn Source>), (ServiceId::Disney, Arc::new(disney_fake()) as Arc<dyn Source>)]);
+        let t = Instant::now();
+        let mut m = Model::new(&[ServiceId::Netflix, ServiceId::Disney], t);
+        settle_all(&mut m, &srcs, t);
+        assert!(!m.failed() && m.any_failed());
+        m.retry("F5", t);
+        settle_all(&mut m, &both(), t);
+        assert!(m.home.sections.iter().all(|s| s.load == Load::Ready));
+        assert!(!m.any_failed());
+    }
+
+    // ---- DEF-DSN-SHOWKIND: the kind of the details wins over the kind of the card ----
+
+    /// The Disney+ fake show whose card says movie (`disney-titles-showkind.json`).
+    const SHOWKIND: &str = "entity-00000000-0000-4000-8000-000000009001";
+    /// Its season 1 episode 1.
+    const SHOWKIND_S1E1: &str = "entity-00000000-0000-4000-8000-000000009101";
+
+    /// A Disney+ model on the details page of `t` (the jobs of the open still queued).
+    fn disney_details(t: TitleRef, now: Instant) -> Model {
+        let mut m = Model::new(&[ServiceId::Disney], now);
+        settle(&mut m, &disney_fake(), now);
+        m.open_details(ServiceId::Disney, t, now);
+        m
+    }
+
+    fn showkind_card(d: &FakeSource) -> TitleRef {
+        let hits = d.search("潮汐對照組", 0).unwrap().items;
+        assert_eq!(ids_of(&hits), [SHOWKIND]);
+        hits[0].clone()
+    }
+
+    fn ids_of(items: &[TitleRef]) -> Vec<&str> {
+        items.iter().map(|t| t.id.as_str()).collect()
+    }
+
+    fn jobs(m: &Model) -> Vec<Job> {
+        m.out.iter().map(|(j, _)| j.clone()).collect()
+    }
+
+    /// The details reply of the fake for `id`, with its kind set to `kind`.
+    fn details_as(src: &FakeSource, id: &str, kind: Kind) -> Reply {
+        let mut x = src.details(id).unwrap();
+        x.kind = kind;
+        Reply::Details(Ok(x))
+    }
+
+    /// Apply the queued job of `m` that matches `pick`, with `reply`.
+    fn reply_to(m: &mut Model, pick: impl Fn(&Job) -> bool, reply: Reply, now: Instant) {
+        let i = m.out.iter().position(|(j, _)| pick(j)).expect("job queued");
+        let (job, pgen) = m.out.remove(i);
+        m.apply(Done { job, pgen, reply }, now);
+    }
+
+    /// T1: card movie, details show (2 seasons): seasons and episodes load, play picks S1E1.
+    #[test]
+    fn showkind_card_movie_details_show() {
+        let now = Instant::now();
+        let d = disney_fake();
+        let card = showkind_card(&d);
+        assert_eq!(card.kind, Kind::Movie);
+        let mut m = disney_details(card, now);
+        let key = TitleKey::new(ServiceId::Disney, SHOWKIND);
+        assert_eq!(jobs(&m), [Job::Details(key.clone())], "a movie card asks only the details");
+        reply_to(&mut m, |j| matches!(j, Job::Details(_)), run_job(&d, &Job::Details(key.clone())), now);
+        assert_eq!(m.details.as_ref().unwrap().item.kind, Kind::Show);
+        assert_eq!(m.details.as_ref().unwrap().seasons_load, Some(Load::Loading));
+        assert_eq!(jobs(&m), [Job::Seasons(key.clone())]);
+        settle(&mut m, &d, now);
+        let dd = m.details.as_ref().unwrap();
+        assert_eq!((dd.seasons.len(), dd.seasons_load.clone(), dd.ep_load.clone(), dd.episodes.len()), (2, Some(Load::Ready), Some(Load::Ready), 3));
+        m.request_play(None, now);
+        let play = m.play.take().expect("plays");
+        assert_eq!((play.id.id.as_str(), play.title.id.as_str()), (SHOWKIND_S1E1, SHOWKIND));
+        let want = format!("page=details kind=show (card=movie) id={SHOWKIND}");
+        assert_eq!(m.logs.iter().filter(|l| l.contains(&want)).count(), 1, "{:?}", m.logs);
+        assert!(m.logs.iter().any(|l| l.contains("seasons count=2")), "{:?}", m.logs);
+    }
+
+    /// T2: card show, details movie: no seasons and episodes (also when they came first), play
+    /// picks the title id.
+    #[test]
+    fn showkind_card_show_details_movie() {
+        let now = Instant::now();
+        let d = disney_fake();
+        let show = d.order.iter().map(|id| &d.titles[id]).find(|t| t.item.kind == Kind::Show && t.item.id != SHOWKIND).unwrap().item.clone();
+        let id = show.id.clone();
+        let mut m = disney_details(show, now);
+        let key = TitleKey::new(ServiceId::Disney, id.clone());
+        assert_eq!(jobs(&m), [Job::Details(key.clone()), Job::Seasons(key.clone())]);
+        // The seasons and the first episodes come first.
+        reply_to(&mut m, |j| matches!(j, Job::Seasons(_)), run_job(&d, &Job::Seasons(key.clone())), now);
+        let ep = m.out.iter().find(|(j, _)| matches!(j, Job::Episodes { .. })).map(|(j, _)| j.clone()).unwrap();
+        reply_to(&mut m, |j| matches!(j, Job::Episodes { .. }), run_job(&d, &ep), now);
+        assert_eq!(m.details.as_ref().unwrap().ep_load, Some(Load::Ready));
+        reply_to(&mut m, |j| matches!(j, Job::Details(_)), details_as(&d, &id, Kind::Movie), now);
+        let dd = m.details.as_ref().unwrap();
+        assert_eq!(dd.item.kind, Kind::Movie);
+        assert!(dd.seasons.is_empty() && dd.episodes.is_empty());
+        assert_eq!((dd.seasons_load.clone(), dd.ep_load.clone()), (None, None));
+        assert!(m.out.is_empty(), "{:?}", m.out);
+        m.request_play(None, now);
+        let play = m.play.take().expect("plays");
+        assert_eq!((play.id.id.as_str(), play.title.id.as_str()), (id.as_str(), id.as_str()));
+        assert!(m.logs.iter().any(|l| l.contains(&format!("page=details kind=movie (card=show) id={id}"))), "{:?}", m.logs);
+    }
+
+    /// T2: card show, details movie before the seasons: the late seasons stay out.
+    #[test]
+    fn showkind_late_seasons_dropped() {
+        let now = Instant::now();
+        let d = disney_fake();
+        let show = d.order.iter().map(|id| &d.titles[id]).find(|t| t.item.kind == Kind::Show && t.item.id != SHOWKIND).unwrap().item.clone();
+        let id = show.id.clone();
+        let mut m = disney_details(show, now);
+        let key = TitleKey::new(ServiceId::Disney, id.clone());
+        reply_to(&mut m, |j| matches!(j, Job::Details(_)), details_as(&d, &id, Kind::Movie), now);
+        reply_to(&mut m, |j| matches!(j, Job::Seasons(_)), run_job(&d, &Job::Seasons(key)), now);
+        let dd = m.details.as_ref().unwrap();
+        assert!(dd.seasons.is_empty() && dd.seasons_load.is_none() && dd.ep_load.is_none());
+        assert!(m.out.is_empty(), "no episodes asked: {:?}", m.out);
+    }
+
+    /// T3: card movie, details unknown: the kind stays, no seasons asked.
+    #[test]
+    fn showkind_details_unknown_keeps_card() {
+        let now = Instant::now();
+        let d = disney_fake();
+        let mut m = disney_details(showkind_card(&d), now);
+        reply_to(&mut m, |j| matches!(j, Job::Details(_)), details_as(&d, SHOWKIND, Kind::Unknown), now);
+        assert_eq!(m.details.as_ref().unwrap().item.kind, Kind::Movie);
+        assert_eq!(m.details.as_ref().unwrap().seasons_load, None);
+        assert!(m.out.is_empty(), "{:?}", m.out);
+        assert!(!m.logs.iter().any(|l| l.contains("(card=")), "{:?}", m.logs);
+    }
+
+    /// T4: card movie, details show, but the user went back and opened another title first:
+    /// the old reply changes nothing and asks no seasons.
+    #[test]
+    fn showkind_stale_details_reply() {
+        let now = Instant::now();
+        let d = disney_fake();
+        let mut m = disney_details(showkind_card(&d), now);
+        let (old, pgen) = m.out.remove(0);
+        m.back(now);
+        let other = d.order.iter().map(|id| &d.titles[id]).find(|t| t.item.kind == Kind::Movie && t.item.id != SHOWKIND).unwrap().item.clone();
+        let other_id = other.id.clone();
+        m.open_details(ServiceId::Disney, other, now);
+        let before = jobs(&m);
+        let reply = run_job(&d, &old);
+        m.apply(Done { job: old, pgen, reply }, now);
+        let dd = m.details.as_ref().unwrap();
+        assert_eq!((dd.key.id.as_str(), dd.item.kind, dd.load.clone()), (other_id.as_str(), Kind::Movie, Load::Loading));
+        assert_eq!(jobs(&m), before, "no seasons asked");
+        assert!(!m.logs.iter().any(|l| l.contains("(card=")), "{:?}", m.logs);
+    }
+
+    /// T5: after a re-login (`relogin_done` sets `play_when_ready`), a show whose card says
+    /// movie plays once its episodes are ready, and plays the episode id.
+    #[test]
+    fn showkind_relogin_play_waits_for_episodes() {
+        let now = Instant::now();
+        let d = disney_fake();
+        let mut m = disney_details(showkind_card(&d), now);
+        m.play_when_ready = m.details.as_ref().map(|d| d.key.clone());
+        let key = TitleKey::new(ServiceId::Disney, SHOWKIND);
+        reply_to(&mut m, |j| matches!(j, Job::Details(_)), run_job(&d, &Job::Details(key)), now);
+        assert!(m.play.is_none(), "not before the episodes");
+        assert!(m.play_when_ready.is_some());
+        settle(&mut m, &d, now);
+        let play = m.play.take().expect("plays");
+        assert_eq!(play.id.id, SHOWKIND_S1E1);
+        assert_eq!(m.play_when_ready, None);
+    }
+
+    /// T6: Netflix (card and details kinds from the same field): the jobs are as before, no
+    /// kind line.
+    #[test]
+    fn showkind_netflix_unchanged() {
+        let now = Instant::now();
+        let src = fake();
+        for kind in [Kind::Movie, Kind::Show] {
+            let t = src.order.iter().map(|id| &src.titles[id]).find(|t| t.item.kind == kind).unwrap().item.clone();
+            let key = TitleKey::new(ServiceId::Netflix, t.id.clone());
+            let mut m = Model::new(&[ServiceId::Netflix], now);
+            settle(&mut m, &src, now);
+            m.open_details(ServiceId::Netflix, t, now);
+            let want = if kind == Kind::Show { vec![Job::Details(key.clone()), Job::Seasons(key.clone())] } else { vec![Job::Details(key.clone())] };
+            assert_eq!(jobs(&m), want);
+            reply_to(&mut m, |j| matches!(j, Job::Details(_)), run_job(&src, &Job::Details(key)), now);
+            assert_eq!(m.details.as_ref().unwrap().item.kind, kind);
+            assert_eq!(jobs(&m), want[1..], "no more jobs after the details");
+            assert!(!m.logs.iter().any(|l| l.contains("(card=")), "{:?}", m.logs);
+        }
+    }
+
+    /// N5: the Disney+ fake has failure windows too: `disney.<op>` in `--fake-fail` and in
+    /// `config.json`; an op without a service stays the Netflix fake's.
+    #[test]
+    fn disney_fake_fail_windows() {
+        let all: Vec<FakeFail> = ["home:0:1", "disney.search:0:60", "netflix.row:2:3"].iter().map(|s| FakeFail::parse(s).unwrap()).collect();
+        let ops = |s| FakeFail::of(&all, s).into_iter().map(|f| f.op).collect::<Vec<_>>();
+        assert_eq!(ops(ServiceId::Netflix), ["home", "row"]);
+        assert_eq!(ops(ServiceId::Disney), ["search"]);
+        assert!(FakeFail::parse("hulu.search:0:1").is_err());
+        let mut d = disney_fake();
+        d.fail = FakeFail::of(&all, ServiceId::Disney);
+        assert_eq!(d.search("Harbor", 0), Err(CatalogError::Network));
+        assert!(d.home(1, 1).is_ok());
+        // config.json
+        let dir = std::env::temp_dir().join(format!("nfm2-config-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for n in ["titles.json", "home.json", "disney-titles.json", FAKE_DISNEY_HOME] {
+            std::fs::copy(fixtures().join(n), dir.join(n)).unwrap();
+        }
+        std::fs::write(dir.join("config.json"), r#"{"delay_ms": 7, "fail": [{"op": "disney.search", "from_s": 0, "to_s": 60}, {"op": "home", "from_s": 0, "to_s": 1}]}"#).unwrap();
+        let n = FakeSource::load(&dir).unwrap();
+        let d = FakeSource::load_disney(&dir).unwrap().unwrap();
+        assert_eq!(n.fail, vec![FakeFail { op: "home".into(), from: Duration::ZERO, to: Duration::from_secs(1) }]);
+        assert_eq!(d.fail, vec![FakeFail { op: "search".into(), from: Duration::ZERO, to: Duration::from_secs(60) }]);
+        assert_eq!((n.delay, d.delay), (Duration::from_millis(7), Duration::ZERO), "delay_ms is the Netflix fake's");
+        std::fs::write(dir.join("config.json"), r#"{"fail": [{"op": "hulu.home", "from_s": 0, "to_s": 1}]}"#).unwrap();
+        assert!(FakeSource::load(&dir).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `inject` passes every request on outside an injection window (this test process never
+    /// calls `netinject::init`; the window itself is tested in `netinject`).
+    #[test]
+    fn inject_passes_through() {
+        let src = inject(ServiceId::Disney, Arc::new(disney_fake()));
+        assert_eq!(src.search("Harbor", 0).unwrap().items.len(), 1);
+        assert!(src.home(HOME_ROWS, PER_ROW).is_ok());
+    }
+
+    // ---- M5: login expired, catalog cache, re-login ----
+
+    /// A source that is "not logged in" while `on`, else the Disney+ fake.
+    struct Expiring {
+        on: AtomicBool,
+        inner: FakeSource,
+    }
+
+    impl Expiring {
+        fn gate(&self) -> Res<()> {
+            if self.on.load(Ordering::SeqCst) { Err(CatalogError::NotLoggedIn("disney")) } else { Ok(()) }
+        }
+    }
+
+    impl Source for Expiring {
+        fn home(&self, rows: usize, per_row: usize) -> Res<Home> {
+            self.gate()?;
+            self.inner.home(rows, per_row)
+        }
+        fn row_op(&self, old: &Row, from: u32, rows: usize, per_row: usize) -> Res<RowOutcome> {
+            self.gate()?;
+            self.inner.row_op(old, from, rows, per_row)
+        }
+        fn details(&self, id: &str) -> Res<Details> {
+            self.gate()?;
+            self.inner.details(id)
+        }
+        fn seasons(&self, show_id: &str) -> Res<Vec<Season>> {
+            self.gate()?;
+            self.inner.seasons(show_id)
+        }
+        fn episodes(&self, season_id: &str, from: u32) -> Res<Page<Episode>> {
+            self.gate()?;
+            self.inner.episodes(season_id, from)
+        }
+        fn search(&self, term: &str, from: u32) -> Res<Page<TitleRef>> {
+            self.gate()?;
+            self.inner.search(term, from)
+        }
+        fn continue_watching(&self) -> Res<Option<Row>> {
+            self.gate()?;
+            self.inner.continue_watching()
+        }
+    }
+
+    fn m5_dir(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("omniplay-m5-browse-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    /// Netflix fake and an expiring Disney+ fake, with login hooks for Disney+: the reload ends
+    /// the expiry when `lift` is set; the cache is in `dir`.
+    fn m5_setup(dir: &std::path::Path, lift: Arc<AtomicBool>) -> (Sources, Arc<Expiring>, Auths) {
+        let d = Arc::new(Expiring { on: AtomicBool::new(true), inner: disney_fake() });
+        let srcs = Sources::from([(ServiceId::Netflix, Arc::new(fake()) as Arc<dyn Source>), (ServiceId::Disney, d.clone() as Arc<dyn Source>)]);
+        let (d2, cache) = (d.clone(), dir.to_path_buf());
+        let auth = Auth {
+            file: dir.join("login.json"),
+            reload: Arc::new(move || {
+                if lift.load(Ordering::SeqCst) {
+                    d2.on.store(false, Ordering::SeqCst);
+                }
+            }),
+            cache_dir: Arc::new(move || Some(cache.clone())),
+        };
+        (srcs, d, Auths::from([(ServiceId::Disney, auth)]))
+    }
+
+    fn settle_auth(m: &mut Model, srcs: &Sources, auth: &Auths, now: Instant) {
+        while !m.out.is_empty() {
+            for (job, pgen) in std::mem::take(&mut m.out) {
+                let reply = run_auth_job(srcs[&job.service()].as_ref(), &job, auth.get(&job.service()));
+                m.apply(Done { job, pgen, reply }, now);
+            }
+        }
+    }
+
+    /// REQ-MSV-040: a cache not older than 7 days: the section lists the cached titles and is
+    /// expired with the cache fetch time. Netflix is not changed. Older than 7 days, or no
+    /// cache: no rows, only the prompt.
+    #[test]
+    fn expired_section_from_cache() {
+        let dir = m5_dir("cache");
+        let (srcs, _d, auth) = m5_setup(&dir, Arc::new(AtomicBool::new(false)));
+        let home = disney_fake().home(HOME_ROWS, PER_ROW).unwrap();
+        let now_s = catalog_cache::unix_now();
+        catalog_cache::write_at(&dir, &home, now_s - 3600).unwrap();
+        let now = Instant::now();
+        let mut m = Model::new(&[ServiceId::Netflix, ServiceId::Disney], now);
+        settle_auth(&mut m, &srcs, &auth, now);
+        let nf = titles_of(&m, ServiceId::Netflix);
+        assert!(!nf.is_empty());
+        assert_eq!(m.expired(ServiceId::Netflix), None);
+        assert_eq!(m.expired(ServiceId::Disney), Some(Expired { fetched: Some(now_s - 3600) }));
+        let want: Vec<String> = home.rows.iter().flat_map(|r| r.items.iter().map(|t| t.title.clone())).collect();
+        assert_eq!(titles_of(&m, ServiceId::Disney), want);
+        assert!(m.logs.iter().any(|l| l.contains("section=disney expired service=disney") && l.contains(&format!("fetched={}", now_s - 3600))), "{:?}", m.logs);
+        // 8 days old: prompt only.
+        catalog_cache::write_at(&dir, &home, now_s - 8 * 24 * 3600).unwrap();
+        let mut m = Model::new(&[ServiceId::Netflix, ServiceId::Disney], now);
+        settle_auth(&mut m, &srcs, &auth, now);
+        assert_eq!(m.expired(ServiceId::Disney), Some(Expired { fetched: None }));
+        assert!(titles_of(&m, ServiceId::Disney).is_empty());
+        assert_eq!(titles_of(&m, ServiceId::Netflix), nf);
+        // No cache: the same.
+        std::fs::remove_file(dir.join(catalog_cache::FILE)).unwrap();
+        let mut m = Model::new(&[ServiceId::Netflix, ServiceId::Disney], now);
+        settle_auth(&mut m, &srcs, &auth, now);
+        assert_eq!(m.expired(ServiceId::Disney), Some(Expired { fetched: None }));
+        // Without login hooks a not-logged-in home stays an error (as before M5).
+        let mut m = Model::new(&[ServiceId::Netflix, ServiceId::Disney], now);
+        settle_all(&mut m, &srcs, now);
+        assert_eq!(m.expired(ServiceId::Disney), None);
+        assert!(matches!(m.home.sections[1].load, Load::Failed(_)));
+    }
+
+    /// REQ-MSV-041～043: a cached title opens the re-login screen (no details request). Cancel
+    /// goes back. A check while still expired keeps the screen; after the reload ends the
+    /// expiry, the section shows the new home, the screen closes, and the title opens and plays.
+    #[test]
+    fn relogin_flow() {
+        let dir = m5_dir("flow");
+        let lift = Arc::new(AtomicBool::new(false));
+        let (srcs, d, auth) = m5_setup(&dir, lift.clone());
+        catalog_cache::write_at(&dir, &disney_fake().home(HOME_ROWS, PER_ROW).unwrap(), catalog_cache::unix_now()).unwrap();
+        let now = Instant::now();
+        let mut m = Model::new(&[ServiceId::Netflix, ServiceId::Disney], now);
+        settle_auth(&mut m, &srcs, &auth, now);
+        let first = m.rows_of(ServiceId::Disney).start;
+        let picked = m.home.rows[first].row.items[0].clone();
+        assert_eq!(picked.kind, Kind::Unknown);
+        m.click_home(first, 0, now);
+        assert_eq!(m.page(), PageKind::Home);
+        assert!(m.out.is_empty(), "{:?}", m.out);
+        let r = m.relogin.clone().unwrap();
+        assert_eq!((r.service, r.title.as_ref().map(|t| t.id.clone()), r.checking), (ServiceId::Disney, Some(picked.id.clone()), false));
+        // Cancel.
+        m.relogin_cancel(now);
+        assert_eq!(m.relogin, None);
+        assert_eq!(m.page(), PageKind::Home);
+        // Enter on the title: the screen again; Enter there checks.
+        m.home.focus = first;
+        m.enter(now);
+        assert!(m.relogin.is_some());
+        m.enter(now);
+        assert!(m.relogin.as_ref().unwrap().checking);
+        assert_eq!(m.out.iter().map(|(j, _)| j.clone()).collect::<Vec<_>>(), [Job::Relogin(ServiceId::Disney)]);
+        // A second check while one runs: nothing more.
+        m.relogin_check("button", now);
+        assert_eq!(m.out.len(), 1);
+        settle_auth(&mut m, &srcs, &auth, now);
+        let r = m.relogin.clone().unwrap();
+        assert_eq!((r.checking, r.status.as_str()), (false, RELOGIN_STILL));
+        assert!(m.expired(ServiceId::Disney).is_some());
+        // The login data was updated: the reload ends the expiry.
+        lift.store(true, Ordering::SeqCst);
+        m.relogin_check("mtime", now);
+        settle_auth(&mut m, &srcs, &auth, now);
+        assert!(!d.on.load(Ordering::SeqCst));
+        assert_eq!(m.relogin, None);
+        assert_eq!(m.expired(ServiceId::Disney), None);
+        assert!(m.home.rows[m.rows_of(ServiceId::Disney)].iter().all(|r| r.row.context != catalog_cache::CONTEXT));
+        assert_eq!(m.page(), PageKind::Details);
+        let key = TitleKey::new(ServiceId::Disney, picked.id.clone());
+        assert_eq!(m.details.as_ref().unwrap().key, key);
+        // The kind comes from the new home (the cache has none).
+        assert_ne!(m.details.as_ref().unwrap().item.kind, Kind::Unknown);
+        let play = m.play.take().expect("the picked title plays");
+        assert_eq!(play.title, key);
+        assert_eq!(m.play_when_ready, None);
+        for l in ["relogin open service=disney", "relogin check service=disney via=enter", "relogin failed service=disney still_expired=true", "relogin check service=disney via=mtime", "relogin ok service=disney"] {
+            assert!(m.logs.iter().any(|x| x.contains(l)), "{l}: {:?}", m.logs);
+        }
+    }
+
+    /// No cache: Enter on a home without rows, or `L`, opens the screen of the expired service;
+    /// a check that succeeds without a picked title only updates the section.
+    #[test]
+    fn relogin_without_title() {
+        let dir = m5_dir("notitle");
+        let lift = Arc::new(AtomicBool::new(true));
+        let (srcs, _d, auth) = m5_setup(&dir, lift);
+        let now = Instant::now();
+        let mut m = Model::new(&[ServiceId::Disney], now);
+        settle_auth(&mut m, &srcs, &auth, now);
+        assert!(m.home.rows.is_empty());
+        m.enter(now);
+        assert_eq!(m.relogin.as_ref().map(|r| (r.service, r.title.is_none())), Some((ServiceId::Disney, true)));
+        m.relogin_cancel(now);
+        m.relogin_key(now);
+        assert!(m.relogin.is_some());
+        m.relogin_check("button", now);
+        settle_auth(&mut m, &srcs, &auth, now);
+        assert_eq!(m.relogin, None);
+        assert_eq!(m.page(), PageKind::Home);
+        assert!(m.play.is_none());
+        assert!(!m.home.rows.is_empty());
+        // `L` with no expired section: nothing.
+        m.relogin_key(now);
+        assert_eq!(m.relogin, None);
+    }
+
+    /// A fake catalog with a cache base overwrites the cache of its profile after each home (a
+    /// fake without profiles: `FAKE_PROFILE`).
+    #[test]
+    fn fake_home_writes_cache() {
+        let base = m5_dir("fakewrite");
+        let mut f = disney_fake();
+        f.cache_base = Some(base.clone());
+        let h = f.home(HOME_ROWS, PER_ROW).unwrap();
+        let dir = crate::catalog::cache_dir(&base, ServiceId::Disney, FAKE_PROFILE);
+        let c = catalog_cache::read(&dir.join(catalog_cache::FILE)).unwrap();
+        assert_eq!(c.home.rows.iter().map(|r| r.items.len()).sum::<usize>(), h.rows.iter().map(|r| r.items.len()).sum::<usize>());
+        assert!(catalog_cache::fresh(c.fetched, catalog_cache::unix_now()));
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    fn cached_titles(dir: &Path) -> HashSet<String> {
+        let c = catalog_cache::read(&dir.join(catalog_cache::FILE)).unwrap();
+        c.home.rows.iter().flat_map(|r| r.items.iter().map(|t| t.title.clone())).collect()
+    }
+
+    /// Cache per profile after a P2 switch (#205): each home goes to the cache of the current
+    /// profile; the cache of the profile before is not touched. The expired view reads only the
+    /// profile remembered in `services.json`, also when another profile wrote later.
+    #[test]
+    fn fake_cache_follows_profile_switch() {
+        let base = m5_dir("fakeswitch");
+        let mut f = FakeSource::load(&fixtures()).unwrap();
+        f.cache_base = Some(base.clone());
+        let list = f.profiles().unwrap();
+        let (a, b) = (list[0].id.clone(), list.iter().skip(1).find(|p| !p.pin).unwrap().id.clone());
+        let nf = ServiceId::Netflix;
+        let (dir_a, dir_b) = (crate::catalog::cache_dir(&base, nf, &a), crate::catalog::cache_dir(&base, nf, &b));
+        assert_eq!(f.current_profile(), a);
+        let ta = home_titles(&f.home(HOME_ROWS, PER_ROW).unwrap());
+        assert_eq!(cached_titles(&dir_a), ta);
+        assert!(!dir_b.exists());
+        let before = std::fs::read(dir_a.join(catalog_cache::FILE)).unwrap();
+        f.switch_profile(&b, None).unwrap();
+        assert_eq!(f.current_profile(), b);
+        let tb = home_titles(&f.home(HOME_ROWS, PER_ROW).unwrap());
+        assert!(ta.is_disjoint(&tb));
+        assert_eq!(cached_titles(&dir_b), tb, "the new profile's cache");
+        assert_eq!(std::fs::read(dir_a.join(catalog_cache::FILE)).unwrap(), before, "the profile before is untouched");
+        // A failed switch (wrong PIN) keeps the profile: the next home goes to the same cache.
+        let locked = list.iter().find(|p| p.pin).unwrap();
+        assert_eq!(f.switch_profile(&locked.id, None), Err(ProfileError::WrongPin));
+        f.home(HOME_ROWS, PER_ROW).unwrap();
+        assert!(!crate::catalog::cache_dir(&base, nf, &locked.id).exists());
+        // Expired view: profile A is remembered (its cache is older than B's): A's titles.
+        let services = base.join("services.json");
+        let mut cfg = crate::svcconfig::ServicesConfig::default();
+        cfg.set_profile(nf, &a);
+        cfg.save(&services).unwrap();
+        let dir = catalog_cache::remembered_dir(&base, nf, &services);
+        assert_eq!(dir.as_deref(), Some(dir_a.as_path()));
+        let c = catalog_cache::load(nf, dir, catalog_cache::unix_now()).unwrap();
+        assert_eq!(c.home.rows.iter().flat_map(|r| r.items.iter().map(|t| t.title.clone())).collect::<HashSet<_>>(), ta);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    // ---- P2: profiles ----
+
+    /// The fixture's fake profiles: (id, PIN).
+    fn fixture_profiles() -> Vec<(String, Option<String>)> {
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(fixtures().join(FAKE_PROFILES)).unwrap()).unwrap();
+        v["profiles"].as_array().unwrap().iter().map(|p| (p["id"].as_str().unwrap().to_string(), p["pin"].as_str().map(str::to_string))).collect()
+    }
+
+    fn home_titles(h: &Home) -> HashSet<String> {
+        h.rows.iter().flat_map(|r| r.items.iter().map(|t| t.title.clone())).collect()
+    }
+
+    /// The first title of `from` in alphabetical order that is not a part of another title of
+    /// `others` (search matches a part of a title, case-insensitive). A fixed pick keeps the
+    /// test the same on each run (`HashSet` order changes).
+    fn unique_title(from: &HashSet<String>, others: &HashSet<String>) -> String {
+        let mut sorted: Vec<&String> = from.iter().collect();
+        sorted.sort();
+        sorted
+            .into_iter()
+            .find(|t| {
+                let low = t.to_lowercase();
+                !others.iter().any(|o| o != *t && o.to_lowercase().contains(&low))
+            })
+            .unwrap_or_else(|| panic!("each title is a part of another title: the fixture must change"))
+            .clone()
+    }
+
+    /// The Netflix fake switches its home with the profile; rows of the home before answer
+    /// StaleRow; a PIN profile needs the fixture PIN; search of a later profile finds only the
+    /// titles of its home. The Disney+ fake has no profiles.
+    #[test]
+    fn fake_profiles_switch_home() {
+        let src = fake();
+        let list = src.profiles().unwrap();
+        let ids = fixture_profiles();
+        assert_eq!(list.iter().map(|p| p.id.clone()).collect::<Vec<_>>(), ids.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>());
+        assert!(list.len() >= 2 && list.iter().any(|p| p.pin) && list.iter().any(|p| p.kids));
+        assert_eq!(disney_fake().profiles(), Err(ProfileError::Unsupported));
+        let h0 = src.home(HOME_ROWS, PER_ROW).unwrap();
+        // Before any switch: the home of main (home.json).
+        assert_eq!(h0.rows.len(), FakeSource::load(&fixtures()).unwrap().row_count());
+        let t0 = home_titles(&h0);
+        let free = list.iter().skip(1).find(|p| !p.pin).unwrap();
+        src.switch_profile(&free.id, None).unwrap();
+        assert!(matches!(src.row_op(&h0.rows[0], PER_ROW as u32, HOME_ROWS, PER_ROW), Err(CatalogError::StaleRow)));
+        let h1 = src.home(HOME_ROWS, PER_ROW).unwrap();
+        let t1 = home_titles(&h1);
+        assert!(!t1.is_empty() && t0.is_disjoint(&t1), "no title of the profile before");
+        assert!(src.row_op(&h1.rows[0], 0, HOME_ROWS, PER_ROW).is_ok());
+        let any0 = unique_title(&t0, &t0.union(&t1).cloned().collect());
+        assert!(src.search(&any0, 0).unwrap().items.is_empty(), "search of a later profile: its own titles only");
+        let any1 = unique_title(&t1, &t1);
+        assert_eq!(src.search(&any1, 0).unwrap().items.len(), 1);
+        let (pi, pin) = ids.iter().enumerate().find_map(|(i, (_, p))| p.clone().map(|p| (i, p))).unwrap();
+        assert_eq!(src.switch_profile(&ids[pi].0, None), Err(ProfileError::WrongPin));
+        let wrong: String = pin.chars().map(|c| if c == '1' { '2' } else { '1' }).collect();
+        assert_eq!(src.switch_profile(&ids[pi].0, Some(Secret::new(wrong))), Err(ProfileError::WrongPin));
+        assert_eq!(home_titles(&src.home(HOME_ROWS, PER_ROW).unwrap()), t1, "a wrong PIN switches nothing");
+        src.switch_profile(&ids[pi].0, Some(Secret::new(pin))).unwrap();
+        assert!(home_titles(&src.home(HOME_ROWS, PER_ROW).unwrap()).is_disjoint(&t1));
+        assert!(src.switch_profile("NO-SUCH-PROFILE", None).is_err());
+        // The injection wrapper (M2) passes the profile calls on.
+        let wrapped = inject(ServiceId::Netflix, Arc::new(fake()));
+        assert_eq!(wrapped.profiles(), fake().profiles());
+        assert_eq!(wrapped.switch_profile(&ids[pi].0, None), Err(ProfileError::WrongPin));
+        assert!(wrapped.switch_profile(&free.id, None).is_ok());
+        assert_eq!(home_titles(&wrapped.home(HOME_ROWS, PER_ROW).unwrap()), t1, "the switch reached the inner source");
+    }
+
+    /// Held sections load only at `load_service` (P2: after the profile is set).
+    #[test]
+    fn held_sections_wait() {
+        let now = Instant::now();
+        let mut m = Model::held(&[ServiceId::Netflix, ServiceId::Disney], &[ServiceId::Netflix], now);
+        assert_eq!(m.out.iter().map(|(j, _)| j.clone()).collect::<Vec<_>>(), vec![Job::Home(ServiceId::Disney)]);
+        let srcs = both();
+        settle_all(&mut m, &srcs, now);
+        assert!(m.rows_of(ServiceId::Netflix).is_empty());
+        assert_eq!(m.home.sections[0].load, Load::Loading);
+        m.load_service(ServiceId::Netflix, now);
+        settle_all(&mut m, &srcs, now);
+        assert!(!m.rows_of(ServiceId::Netflix).is_empty());
+        // `new` holds nothing (main behaviour).
+        let m = Model::new(&[ServiceId::Netflix, ServiceId::Disney], now);
+        assert_eq!(m.out.len(), 2);
+    }
+
+    /// REQ-PRF-013, REQ-PRF-032 (browse cache key): a switch changes the home and search keys
+    /// of that service only; a reply for the profile before is dropped; the section and the
+    /// search group get the new profile's data; the other service keeps its section.
+    #[test]
+    fn profile_change_drops_old_profile_data() {
+        let now = Instant::now();
+        let srcs = both();
+        let (nf, dn) = (ServiceId::Netflix, ServiceId::Disney);
+        let mut m = Model::new(&[nf, dn], now);
+        settle_all(&mut m, &srcs, now);
+        let (nf0, dn0) = (titles_of(&m, nf), titles_of(&m, dn));
+        // A search in both services, still shown on the search page.
+        m.open_search(now);
+        m.search_edit("片".into(), now);
+        m.tick(now + DEBOUNCE);
+        settle_all(&mut m, &srcs, now);
+        let groups0: Vec<usize> = m.search.groups.iter().map(|g| g.results.len()).collect();
+        let keys = |m: &Model| [m.generation((Slot::Home, Some(nf))), m.generation((Slot::Search, Some(nf))), m.generation((Slot::Home, Some(dn))), m.generation((Slot::Search, Some(dn)))];
+        let k0 = keys(&m);
+        // Replies of the old profile, sent before the switch.
+        let old_home = Done { job: Job::Home(nf), pgen: k0[0], reply: run_job(srcs[&nf].as_ref(), &Job::Home(nf)) };
+        let term = m.search.sent.clone().unwrap();
+        let old_search = Done { job: Job::Search { service: nf, term: term.clone() }, pgen: k0[1], reply: run_job(srcs[&nf].as_ref(), &Job::Search { service: nf, term }) };
+        let list = srcs[&nf].profiles().unwrap();
+        let free = list.iter().skip(1).find(|p| !p.pin).unwrap();
+        srcs[&nf].switch_profile(&free.id, None).unwrap();
+        m.profile_changed(nf, now);
+        let k1 = keys(&m);
+        assert_ne!(k1[0], k0[0], "home key of the switched service changes");
+        assert_ne!(k1[1], k0[1], "search key of the switched service changes");
+        assert_eq!((k1[2], k1[3]), (k0[2], k0[3]), "the other service keeps its keys");
+        assert!(m.rows_of(nf).is_empty(), "rows of the profile before are gone at once");
+        assert_eq!(titles_of(&m, dn), dn0);
+        m.apply(old_home, now);
+        m.apply(old_search, now);
+        assert!(m.rows_of(nf).is_empty(), "old home reply dropped");
+        assert_eq!(m.search.groups[0].load, Load::Loading, "old search reply dropped");
+        settle_all(&mut m, &srcs, now);
+        let nf1 = titles_of(&m, nf);
+        assert!(!nf1.is_empty());
+        assert!(nf1.iter().all(|t| !nf0.contains(t)), "no title of the profile before");
+        assert_eq!(titles_of(&m, dn), dn0);
+        assert_eq!(m.search.groups[1].results.len(), groups0[1], "the other group is unchanged");
+        assert!(m.search.groups[0].results.iter().all(|t| !nf0.contains(&t.title)));
+    }
+
+    /// M6, REQ-MSV-050: removing a service drops its section and rows; home, row and search
+    /// replies that come later are dropped; the other section and the focus on it stay.
+    #[test]
+    fn remove_service_drops_late_replies() {
+        let t = Instant::now();
+        let srcs = both();
+        let (nf, ds) = (ServiceId::Netflix, ServiceId::Disney);
+        let mut m = Model::new(&[nf, ds], t);
+        m.home.vis_cols = 5;
+        m.home.view_h = VIEW_H;
+        let jobs = std::mem::take(&mut m.out);
+        // Netflix home in flight; Disney+ ready.
+        let (nf_job, ds_job) = (jobs[0].clone(), jobs[1].clone());
+        let reply = run_job(srcs[&ds].as_ref(), &ds_job.0);
+        m.apply(Done { job: ds_job.0, pgen: ds_job.1, reply }, t);
+        let ds_rows = m.home.rows.len();
+        m.move_focus(Dir::Down, t);
+        let focused = m.home.rows[m.home.focus].row.name.clone();
+        m.remove_service(nf, t);
+        assert_eq!(m.home.sections.iter().map(|s| s.service).collect::<Vec<_>>(), [ds]);
+        let reply = run_job(srcs[&nf].as_ref(), &nf_job.0);
+        m.apply(Done { job: nf_job.0, pgen: nf_job.1, reply }, t);
+        assert_eq!(m.home.rows.len(), ds_rows, "late Netflix home dropped");
+        assert!(m.home.rows.iter().all(|r| r.service == ds));
+        assert!(m.logs.iter().any(|l| l.contains("drop stale Home")));
+        assert_eq!(m.home.rows[m.home.focus].row.name, focused);
+        m.remove_service(ds, t);
+        assert!(m.home.sections.is_empty() && m.home.rows.is_empty());
+        // A Netflix row page in flight, then Netflix removed: dropped too.
+        let mut m2 = Model::new(&[nf, ds], t);
+        m2.home.vis_cols = 5;
+        settle_all(&mut m2, &srcs, t);
+        let i = (0..m2.home.rows.len()).find(|&i| m2.home.rows[i].service == nf && m2.home.rows[i].next.is_some()).expect("a Netflix row with more");
+        m2.home.rows[i].left = m2.home.rows[i].row.items.len();
+        m2.maybe_more(i, t);
+        let (row_job, row_pgen) = m2.out.pop().expect("row job");
+        assert!(matches!(row_job, Job::Row { .. }));
+        m2.remove_service(nf, t);
+        let n = m2.home.rows.len();
+        assert!(m2.home.rows.iter().all(|r| r.service == ds));
+        let reply = run_job(srcs[&nf].as_ref(), &row_job);
+        m2.apply(Done { job: row_job, pgen: row_pgen, reply }, t);
+        assert_eq!(m2.home.rows.len(), n);
+        assert!(m2.logs.iter().any(|l| l.contains("drop stale Home")), "the row reply has the home generation");
+        // Search with no service: no request, no error.
+        m.open_search(t);
+        m.search_edit("river".into(), t);
+        m.tick(t + DEBOUNCE);
+        assert!(m.out.is_empty());
+        assert!(!m.any_failed());
+        m.back(t);
+        assert!(!m.failed());
+        assert!(m.logs.iter().any(|l| l.contains("section=disney removed")));
+    }
+
+    /// M6: a search reply of a removed service is dropped; adding it back puts its section in
+    /// its place, loading until `load_service`.
+    #[test]
+    fn remove_service_search_and_add_back() {
+        let t = Instant::now();
+        let srcs = both();
+        let (nf, ds) = (ServiceId::Netflix, ServiceId::Disney);
+        let mut m = Model::new(&[nf, ds], t);
+        settle_all(&mut m, &srcs, t);
+        m.open_search(t);
+        m.search_edit("海風".into(), t);
+        m.tick(t + DEBOUNCE);
+        let jobs = std::mem::take(&mut m.out);
+        assert_eq!(jobs.len(), 2);
+        m.remove_service(ds, t);
+        assert_eq!(m.search.groups.iter().map(|g| g.service).collect::<Vec<_>>(), [nf]);
+        for (job, pgen) in jobs {
+            let reply = run_job(srcs[&job.service()].as_ref(), &job);
+            m.apply(Done { job, pgen, reply }, t);
+        }
+        assert_eq!(m.search.groups.len(), 1);
+        assert_eq!(m.search.groups[0].load, Load::Ready);
+        assert!(m.logs.iter().any(|l| l.contains("drop stale Search")));
+        m.back(t);
+        // Add back: the section is back after Netflix, loading; no request until load_service.
+        m.add_service(ds, t);
+        m.add_service(ds, t);
+        assert_eq!(m.home.sections.iter().map(|s| s.service).collect::<Vec<_>>(), [nf, ds]);
+        assert_eq!(m.home.sections[1].load, Load::Loading);
+        assert!(m.out.is_empty());
+        m.load_service(ds, t);
+        settle_all(&mut m, &srcs, t);
+        assert_eq!(m.home.sections[1].load, Load::Ready);
+        assert_eq!(m.rows_of(ds).len(), 3);
+        // A search now goes to both again.
+        m.open_search(t);
+        m.search_edit("海風".into(), t);
+        m.tick(t + DEBOUNCE);
+        assert_eq!(m.out.len(), 2);
+    }
+
+    /// M6: the waiting jobs of a removed service go; the other service's stay.
+    #[test]
+    fn loader_drops_waiting_jobs_of_removed_service() {
+        let (gate_tx, gate_rx) = mpsc::channel::<()>();
+        struct Slow(Mutex<mpsc::Receiver<()>>);
+        impl Source for Slow {
+            fn home(&self, _: usize, _: usize) -> Res<Home> {
+                let _ = self.0.lock().unwrap().recv();
+                Err(CatalogError::Network)
+            }
+            fn row_op(&self, _: &Row, _: u32, _: usize, _: usize) -> Res<RowOutcome> {
+                Err(CatalogError::Network)
+            }
+            fn details(&self, _: &str) -> Res<Details> {
+                Err(CatalogError::Network)
+            }
+            fn seasons(&self, _: &str) -> Res<Vec<Season>> {
+                Err(CatalogError::Network)
+            }
+            fn episodes(&self, _: &str, _: u32) -> Res<Page<Episode>> {
+                Err(CatalogError::Network)
+            }
+            fn search(&self, _: &str, _: u32) -> Res<Page<TitleRef>> {
+                Err(CatalogError::Network)
+            }
+            fn continue_watching(&self) -> Res<Option<Row>> {
+                Ok(None)
+            }
+        }
+        let slow: Arc<dyn Source> = Arc::new(Slow(Mutex::new(gate_rx)));
+        let mut srcs = Sources::new();
+        srcs.insert(ServiceId::Netflix, slow.clone());
+        srcs.insert(ServiceId::Disney, slow);
+        let mut l = Loader::new(srcs, Arc::new(|| {}));
+        l.submit(Job::Home(ServiceId::Netflix), 1);
+        l.submit(Job::Home(ServiceId::Disney), 1);
+        l.submit(Job::Home(ServiceId::Netflix), 2);
+        l.submit(Job::Home(ServiceId::Disney), 2);
+        assert_eq!(l.waiting(), 2);
+        l.drop_service(ServiceId::Disney);
+        assert_eq!(l.waiting(), 1);
+        drop(gate_tx);
+        let end = Instant::now() + Duration::from_secs(10);
+        let mut got = Vec::new();
+        while got.len() < 3 {
+            assert!(Instant::now() < end, "replies did not come");
+            got.extend(l.poll().into_iter().map(|d| (d.job, d.pgen)));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        got.extend(l.poll().into_iter().map(|d| (d.job, d.pgen)));
+        got.sort_by_key(|(j, p)| (j.service(), *p));
+        assert_eq!(got, [(Job::Home(ServiceId::Netflix), 1), (Job::Home(ServiceId::Netflix), 2), (Job::Home(ServiceId::Disney), 1)]);
+        assert!(l.idle());
+    }
+
+    // ---- M6 with M5: add back an expired service, remove with the re-login screen open ----
+
+    /// REQ-MSV-052: a service added back whose login is valid shows its section, no re-login
+    /// screen; added back while expired, the re-login screen of M5 opens.
+    #[test]
+    fn add_back_expired_opens_relogin() {
+        let dir = m5_dir("m6-add");
+        let (srcs, d, auth) = m5_setup(&dir, Arc::new(AtomicBool::new(false)));
+        let t = Instant::now();
+        let (nf, ds) = (ServiceId::Netflix, ServiceId::Disney);
+        // Valid login: no screen.
+        d.on.store(false, Ordering::SeqCst);
+        let mut m = Model::new(&[nf, ds], t);
+        settle_auth(&mut m, &srcs, &auth, t);
+        m.remove_service(ds, t);
+        m.add_service(ds, t);
+        m.load_service(ds, t);
+        settle_auth(&mut m, &srcs, &auth, t);
+        assert_eq!(m.expired(ds), None);
+        assert!(m.relogin.is_none());
+        assert_eq!(m.rows_of(ds).len(), 3);
+        // Expired: removed, added back, the re-login screen.
+        d.on.store(true, Ordering::SeqCst);
+        m.remove_service(ds, t);
+        m.add_service(ds, t);
+        m.load_service(ds, t);
+        settle_auth(&mut m, &srcs, &auth, t);
+        assert!(m.expired(ds).is_some());
+        assert_eq!(m.relogin.as_ref().map(|r| r.service), Some(ds));
+        assert!(m.logs.iter().any(|l| l.contains("relogin open service=disney id=-")));
+        // Only the first home after the add: a later expired home opens nothing by itself.
+        m.relogin_cancel(t);
+        m.load_service(ds, t);
+        settle_auth(&mut m, &srcs, &auth, t);
+        assert!(m.relogin.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Removing a service with its re-login screen open closes the screen; a late re-login
+    /// reply is dropped.
+    #[test]
+    fn remove_closes_relogin() {
+        let dir = m5_dir("m6-remove");
+        let lift = Arc::new(AtomicBool::new(true));
+        let (srcs, _d, auth) = m5_setup(&dir, lift);
+        let t = Instant::now();
+        let (nf, ds) = (ServiceId::Netflix, ServiceId::Disney);
+        let mut m = Model::new(&[nf, ds], t);
+        settle_auth(&mut m, &srcs, &auth, t);
+        m.relogin_key(t);
+        assert_eq!(m.relogin.as_ref().map(|r| r.service), Some(ds));
+        m.relogin_check("enter", t);
+        let (job, pgen) = m.out.pop().expect("relogin job");
+        assert_eq!(job, Job::Relogin(ds));
+        m.remove_service(ds, t);
+        assert!(m.relogin.is_none());
+        assert!(m.logs.iter().any(|l| l.contains("relogin closed service=disney: removed")));
+        let reply = run_auth_job(srcs[&ds].as_ref(), &job, auth.get(&ds));
+        m.apply(Done { job, pgen, reply }, t);
+        assert!(m.home.sections.iter().all(|s| s.service == nf));
+        assert!(m.home.rows.iter().all(|r| r.service == nf));
+        assert!(m.relogin.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The app: removing the service of the open re-login screen stops its login file check
+    /// (the watch thread ends).
+    #[test]
+    fn remove_stops_relogin_watch() {
+        let (mut app, _tx) = start_app();
+        let t = Instant::now();
+        let dir = m5_dir("m6-watch");
+        std::fs::create_dir_all(&dir).unwrap();
+        let nf = ServiceId::Netflix;
+        app.model.open_relogin(nf, None, t);
+        app.watch = Some(Watch::start(nf, dir.join("login.json"), Duration::from_millis(20), Arc::new(|| {})));
+        let t0 = Instant::now();
+        app.apply_change(Some(Change::Removed(nf)), t);
+        assert!(t0.elapsed() < Duration::from_millis(500), "the watch thread ended at once");
+        assert!(app.watch.is_none());
+        assert!(app.model.relogin.is_none());
+        assert!(app.model.home.sections.is_empty());
+        assert!(app.model.logs.iter().any(|l| l.contains("relogin watch stopped service=netflix")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

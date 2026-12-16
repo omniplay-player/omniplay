@@ -3,9 +3,15 @@
 //! Seconds count from `init()` (called at the start of `test-seek` and `test-play`). In the
 //! window [start, start + duration) every `check` for a listed scope returns an error, so
 //! the caller takes its normal network-error path. Scopes: `all` (default), `media`, `msl`,
-//! `catalog`, comma separated. A value that does not parse prints one warning and is ignored.
+//! `catalog`, `catalog.netflix`, `catalog.disney`, comma separated. A value that does not parse
+//! (an unknown service id too) prints one warning and is ignored.
+//! - `catalog`: the checks inside the Netflix catalog (`catalog::inject_check`, with its retries).
+//! - `catalog.<service id>` (M2, `docs/multiservice/plan.md` 9): every catalog request of that
+//!   service in the browse window (`check_catalog`, applied by `browse::inject`), fake catalogs too.
+//!
 //! Without `init()`, or without the variable, `check` never fails.
 
+use crate::service::ServiceId;
 use anyhow::{bail, Result};
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -20,14 +26,17 @@ pub enum Scope {
     Msl,
     /// Catalog API.
     Catalog,
+    /// Every catalog request of one service (`catalog.<service id>`).
+    CatalogOf(ServiceId),
 }
 
 impl Scope {
-    fn name(self) -> &'static str {
+    fn name(self) -> String {
         match self {
-            Scope::Media => "media",
-            Scope::Msl => "msl",
-            Scope::Catalog => "catalog",
+            Scope::Media => "media".into(),
+            Scope::Msl => "msl".into(),
+            Scope::Catalog => "catalog".into(),
+            Scope::CatalogOf(s) => format!("catalog.{}", s.name()),
         }
     }
 }
@@ -66,7 +75,9 @@ fn parse(s: &str) -> Result<Window> {
             "media" => scopes.push(Scope::Media),
             "msl" => scopes.push(Scope::Msl),
             "catalog" => scopes.push(Scope::Catalog),
-            x => bail!("unknown scope {x:?} (all, media, msl, catalog)"),
+            "catalog.netflix" => scopes.push(Scope::CatalogOf(ServiceId::Netflix)),
+            "catalog.disney" => scopes.push(Scope::CatalogOf(ServiceId::Disney)),
+            x => bail!("unknown scope {x:?} (all, media, msl, catalog, catalog.netflix, catalog.disney)"),
         }
     }
     Ok(Window { start, dur, scopes })
@@ -77,7 +88,7 @@ pub fn init() {
     CFG.get_or_init(|| {
         let w = std::env::var(ENV).ok().filter(|v| !v.trim().is_empty()).and_then(|v| match parse(&v) {
             Ok(w) => {
-                let names: Vec<&str> = w.scopes.iter().map(|s| s.name()).collect();
+                let names: Vec<String> = w.scopes.iter().map(|s| s.name()).collect();
                 eprintln!("[netinject] network errors from {:.1} s for {:.1} s, scope {}", w.start, w.dur, names.join(","));
                 Some(w)
             }
@@ -98,6 +109,12 @@ pub fn check(scope: Scope) -> Result<()> {
         bail!("injected network error ({})", scope.name());
     }
     Ok(())
+}
+
+/// Err(`injected network error (catalog.<service id>)`) inside the injection window for the
+/// catalog of `service` (`catalog.<service id>` only; `catalog` keeps its meaning).
+pub fn check_catalog(service: ServiceId) -> Result<()> {
+    check(Scope::CatalogOf(service))
 }
 
 #[cfg(test)]
@@ -133,6 +150,28 @@ mod tests {
         assert!(w.hits(15.0, Scope::Msl) && w.hits(15.0, Scope::Catalog) && w.hits(15.0, Scope::Media));
         // Zero duration never hits.
         assert!(!parse("10:0").unwrap().hits(10.0, Scope::Media));
+    }
+
+    #[test]
+    fn catalog_of_service() {
+        let w = parse("0:60:catalog.disney").unwrap();
+        assert_eq!(w.scopes, vec![Scope::CatalogOf(ServiceId::Disney)]);
+        assert!(w.hits(1.0, Scope::CatalogOf(ServiceId::Disney)));
+        assert!(!w.hits(1.0, Scope::CatalogOf(ServiceId::Netflix)));
+        // `catalog.<id>` does not reach the Netflix catalog's own check, and `catalog` keeps
+        // its meaning: only that check, not the per-service one.
+        assert!(!w.hits(1.0, Scope::Catalog));
+        let w = parse("0:60:catalog").unwrap();
+        assert!(w.hits(1.0, Scope::Catalog));
+        assert!(!w.hits(1.0, Scope::CatalogOf(ServiceId::Netflix)) && !w.hits(1.0, Scope::CatalogOf(ServiceId::Disney)));
+        // `all` stays media, msl and catalog.
+        assert_eq!(parse("0:60").unwrap().scopes, vec![Scope::Media, Scope::Msl, Scope::Catalog]);
+        assert_eq!(parse("0:60:catalog.netflix,msl").unwrap().scopes, vec![Scope::CatalogOf(ServiceId::Netflix), Scope::Msl]);
+        assert_eq!(Scope::CatalogOf(ServiceId::Disney).name(), "catalog.disney");
+        // An unknown service id: the whole value is refused (one warning at `init`).
+        for bad in ["0:60:catalog.foo", "0:60:catalog.", "0:60:catalog.disney,catalog.hulu", "0:60:disney"] {
+            assert!(parse(bad).is_err(), "{bad:?} should not parse");
+        }
     }
 
     #[test]

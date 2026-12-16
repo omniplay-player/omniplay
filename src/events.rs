@@ -4,7 +4,8 @@
 //! play paths is B4-WIRE.
 //!
 //! - The caller builds one `Reporter` per playback, calls `tick` about once a second and
-//!   `finish` when playback stops.
+//!   `end` when playback stops. `wait_sent` waits for the last events after the playback
+//!   screen has closed (TD-NF-FINISH-WAIT).
 //! - Requests go out on one background thread with a queue of at most `QUEUE_CAP` events.
 //!   When the queue is full the oldest event is dropped (one log line).
 //! - A failed request writes one log line. No retry, playback goes on (REQ-BRW-052).
@@ -23,7 +24,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub const KEEPALIVE_EVERY: Duration = Duration::from_secs(60);
 /// A pause longer than this sends `engage` + `stop`; playing again sends a new `start`.
 pub const PAUSE_STOP_AFTER: Duration = Duration::from_secs(30 * 60);
-/// Longest wait in `finish` for queued events.
+/// Longest wait in `wait_sent` for queued events.
 pub const FINISH_WAIT: Duration = Duration::from_secs(3);
 /// Queue size (reference `msl/events_handler.py:42`).
 pub const QUEUE_CAP: usize = 10;
@@ -234,33 +235,23 @@ impl Reporter {
     }
 
     /// Call when playback stops: queues `engage` + `stop` (when a `start` is open) at the last
-    /// ticked position, waits at most `FINISH_WAIT` for the queue, then returns.
-    /// Returns false when events were still unsent at the deadline (they may still go out).
-    pub fn finish(mut self) -> bool {
-        self.finish_within(FINISH_WAIT)
+    /// ticked position and closes the queue; no wait (TD-NF-FINISH-WAIT). `wait_sent` waits
+    /// for the events to go out.
+    pub fn end(mut self) {
+        let shared = self.close();
+        ENDED.lock().unwrap_or_else(|e| e.into_inner()).push(shared);
     }
 
-    fn finish_within(&mut self, wait: Duration) -> bool {
+    /// `end` without the program-wide list: the queue of this `Reporter`, closed.
+    fn close(&mut self) -> Arc<Shared> {
         if !self.done {
             let last = self.last.clone();
             self.stop_pair(&last, Instant::now());
             self.done = true;
         }
-        let deadline = Instant::now() + wait;
-        let mut q = self.shared.lock();
-        q.closed = true;
+        self.shared.lock().closed = true;
         self.shared.cv.notify_all();
-        while !q.jobs.is_empty() || q.busy {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                let n = q.jobs.len() + usize::from(q.busy);
-                drop(q);
-                (self.shared.log)(&format!("[events] finish: {n} event(s) not sent after {} s", wait.as_secs()));
-                return false;
-            }
-            q = self.shared.cv.wait_timeout(q, left).unwrap_or_else(|e| e.into_inner()).0;
-        }
-        true
+        self.shared.clone()
     }
 
     fn tick_at(&mut self, input: &Input, now: Instant) {
@@ -404,8 +395,50 @@ impl Reporter {
     }
 }
 
+/// The queues of the ended `Reporter`s (`Reporter::end`) that `wait_sent` has not waited for yet.
+static ENDED: Mutex<Vec<Arc<Shared>>> = Mutex::new(Vec::new());
+
+/// The tests that call `wait_sent`: one at a time (`ENDED` is one list for the program).
+#[cfg(test)]
+pub(crate) static WAIT_LOCK: Mutex<()> = Mutex::new(());
+
+/// Wait at most `FINISH_WAIT` in all for the last events of every ended `Reporter`. Called after
+/// the playback screen has closed: before the next playback starts and before the program ends
+/// (`omniplay play`, `omniplay browse`), so `stop` goes out before the next `start`
+/// (TD-NF-FINISH-WAIT, as `disney_play::wait_sent`). Returns false when events were still unsent
+/// at the deadline (they may still go out). No ended `Reporter`: returns at once, no log line.
+pub fn wait_sent() -> bool {
+    let ended = std::mem::take(&mut *ENDED.lock().unwrap_or_else(|e| e.into_inner()));
+    wait_all(&ended, FINISH_WAIT)
+}
+
+/// `wait_sent` for the queues `ended`, at most `wait` in all. Logs one `not sent` line per queue
+/// with events left, then one `waited` line.
+fn wait_all(ended: &[Arc<Shared>], wait: Duration) -> bool {
+    let Some(first) = ended.first() else { return true };
+    let t = Instant::now();
+    let deadline = t + wait;
+    let mut all_sent = true;
+    for s in ended {
+        let mut q = s.lock();
+        while !q.jobs.is_empty() || q.busy {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                let n = q.jobs.len() + usize::from(q.busy);
+                drop(q);
+                (s.log)(&format!("[events] finish: {n} event(s) not sent after {} s", wait.as_secs()));
+                all_sent = false;
+                break;
+            }
+            q = s.cv.wait_timeout(q, left).unwrap_or_else(|e| e.into_inner()).0;
+        }
+    }
+    (first.log)(&format!("[events] finish: waited {} ms for the last events", t.elapsed().as_millis()));
+    all_sent
+}
+
 impl Drop for Reporter {
-    /// Without `finish`: stop the worker after the queued events, do not wait.
+    /// Without `end`: stop the worker after the queued events, do not wait.
     fn drop(&mut self) {
         self.shared.lock().closed = true;
         self.shared.cv.notify_all();
@@ -518,6 +551,10 @@ mod tests {
             self.drain();
             self.sent.lock().unwrap().iter().map(|(_, p)| p.clone()).collect()
         }
+        /// `end` and `wait_sent` for this reporter only (not the program-wide list).
+        fn end_wait(&mut self) -> bool {
+            wait_all(&[self.r.close()], FINISH_WAIT)
+        }
         fn drain(&self) {
             let mut q = self.r.shared.lock();
             while !q.jobs.is_empty() || q.busy {
@@ -604,7 +641,7 @@ mod tests {
         t.tick(30, Input { ended: true, ..play(30) });
         t.tick(31, play(31));
         assert_eq!(t.events(), ["start", "engage", "stop"]);
-        assert!(t.r.finish_within(FINISH_WAIT));
+        assert!(t.end_wait());
         assert_eq!(t.events().len(), 3, "finish after end sends nothing more");
     }
 
@@ -613,10 +650,10 @@ mod tests {
         let mut t = setup();
         t.tick(0, play(0));
         t.tick(42, play(42));
-        assert!(t.r.finish_within(FINISH_WAIT));
+        assert!(t.end_wait());
         assert_eq!(t.events(), ["start", "engage", "stop"]);
         assert_eq!(t.params()[2]["position"], 42_000);
-        assert_eq!(t.logs.lock().unwrap().as_slice(), [
+        assert_eq!(t.logs.lock().unwrap()[..3], [
             "[events] start position=0 ok",
             "[events] engage position=42 ok",
             "[events] stop position=42 ok"
@@ -627,7 +664,7 @@ mod tests {
     fn finish_without_start_sends_nothing() {
         let mut t = setup();
         t.tick(0, Input { paused: true, ..play(0) });
-        assert!(t.r.finish_within(FINISH_WAIT));
+        assert!(t.end_wait());
         assert!(t.events().is_empty());
     }
 
@@ -839,7 +876,7 @@ mod tests {
     }
 
     #[test]
-    fn finish_returns_in_3_s_when_sender_is_stuck() {
+    fn wait_returns_in_3_s_when_sender_is_stuck() {
         let (entered_tx, entered) = mpsc::channel();
         let (release, release_rx) = mpsc::channel::<()>();
         let (logs, log) = logger();
@@ -847,12 +884,59 @@ mod tests {
         r.tick(&play(0));
         entered.recv_timeout(Duration::from_secs(2)).unwrap();
         let t0 = Instant::now();
-        let ok = r.finish();
+        let ok = wait_all(&[r.close()], FINISH_WAIT);
         let dt = t0.elapsed();
-        eprintln!("finish returned after {dt:?}");
+        eprintln!("wait returned after {dt:?}");
         assert!(!ok);
         assert!(dt >= Duration::from_millis(2900) && dt < Duration::from_millis(3500), "{dt:?}");
-        assert_eq!(logs.lock().unwrap().last().unwrap(), "[events] finish: 3 event(s) not sent after 3 s");
+        let logs = logs.lock().unwrap();
+        assert_eq!(logs[logs.len() - 2], "[events] finish: 3 event(s) not sent after 3 s");
+        assert!(logs[logs.len() - 1].starts_with("[events] finish: waited 3"), "{logs:?}");
         drop(release);
+    }
+
+    /// Sends each event after `delay`.
+    struct Slow {
+        delay: Duration,
+        sent: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Sender for Slow {
+        fn send(&self, event: &str, _: &Value) -> Result<()> {
+            std::thread::sleep(self.delay);
+            self.sent.lock().unwrap().push(event.to_string());
+            Ok(())
+        }
+    }
+
+    /// TD-NF-FINISH-WAIT: `end` does not wait for a slow sender; `wait_sent` waits for the
+    /// events, at most `FINISH_WAIT` in all, and they go out.
+    #[test]
+    fn end_does_not_wait_wait_sent_does() {
+        let _g = WAIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let mut r = Reporter::with_log(session(), Slow { delay: Duration::from_millis(400), sent: sent.clone() }, logger().1);
+        r.tick(&play(0));
+        let t = Instant::now();
+        r.end();
+        assert!(t.elapsed() < Duration::from_millis(50), "end waited {:?}", t.elapsed());
+        assert!(wait_sent());
+        // start, engage, stop: 3 x 400 ms from the first tick.
+        assert!(t.elapsed() >= Duration::from_millis(700) && t.elapsed() < FINISH_WAIT, "{:?}", t.elapsed());
+        assert_eq!(*sent.lock().unwrap(), ["start", "engage", "stop"]);
+        // Nothing ended: returns at once, no log line (other tests may end reporters at any
+        // time, so not checked through `wait_sent`).
+        let t = Instant::now();
+        assert!(wait_all(&[], FINISH_WAIT));
+        assert!(t.elapsed() < Duration::from_millis(50));
+        // A sender slower than `FINISH_WAIT`: the wait stops at `FINISH_WAIT`.
+        let mut r = Reporter::with_log(session(), Slow { delay: Duration::from_secs(5), sent: Arc::default() }, logger().1);
+        r.tick(&play(0));
+        let t = Instant::now();
+        r.end();
+        assert!(t.elapsed() < Duration::from_millis(50), "end waited {:?}", t.elapsed());
+        assert!(!wait_sent());
+        let e = t.elapsed();
+        assert!(e >= FINISH_WAIT - Duration::from_millis(50) && e < FINISH_WAIT + Duration::from_secs(1), "{e:?}");
     }
 }

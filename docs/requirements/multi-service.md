@@ -19,13 +19,13 @@
 |---|---|
 | 服務 | 提供影片的串流服務。目前是 Netflix 與 Disney+ |
 | 已加入的服務 | 使用者在選片畫面保留的服務。移除的服務不算 |
-| 服務設定檔 | `$XDG_CONFIG_HOME/nfview/services.json`。沒有設定 `XDG_CONFIG_HOME` 時，用 `~/.config/nfview/services.json` |
+| 服務設定檔 | `$XDG_CONFIG_HOME/omniplay/services.json`。沒有設定 `XDG_CONFIG_HOME` 時，用 `~/.config/omniplay/services.json`（REQ-CLI-054） |
 | 選片畫面 | `nfview browse` 的首頁、搜尋頁與詳細頁 |
 | 來源標示 | 寫出片子屬於哪個服務的純文字，例如「Netflix」「Disney+」。片名旁的標籤與首頁分區的標題都是來源標示 |
 | 登入提示 | 和服務登入有關的提示，例如「請重新登入 Netflix」 |
 | 登入資料 | 播放器連線到服務用的 cookie 或 token。存在本機設定目錄，播放器以外的程序不讀 |
 | 登入失效 | 服務拒絕目前的登入資料，例如 cookie 過期 |
-| 目錄快取 | `$XDG_CACHE_HOME/nfview/catalog/<服務>/<設定檔 id 的雜湊>/home.json`。內容是最後一次成功取得的首頁，用來在登入失效時列出片子 |
+| 目錄快取 | `$XDG_CACHE_HOME/omniplay/catalog/<服務>/<設定檔 id 的雜湊>/home.json`。內容是最後一次成功取得的首頁，用來在登入失效時列出片子 |
 | 設定檔 | 服務帳號下的使用者設定檔（profile），例如網頁版「誰在看？」畫面的項目。每個設定檔屬於 1 個服務 |
 | 設定檔選單 | 選擇設定檔的 GUI 畫面與選單，多服務共用 |
 
@@ -71,8 +71,8 @@ D1 的共同條件（lead 決定 59）：
 |---|---|---|---|
 | REQ-DSN-030 | `omniplay login disney` 在終端機提示 email，再依服務的回應提示密碼或 email 收到的 6 位數驗證碼。密碼輸入時不顯示字元。登入資料寫到設定目錄下的 Disney+ 子目錄，檔案權限 0600，目錄權限 0700。播放器不印出、不記錄 token 與密碼。播放器不從命令列參數或環境變數接受密碼。 | `cargo test` 用假的 HTTP 回應各跑 1 次密碼流程與驗證碼流程：登入資料檔的內容是假回應的 token，權限 0600。用假 token 與假密碼搜尋 stdout、stderr 與 log，0 筆結果。review 檢查程式碼：沒有讀取密碼的參數或環境變數。選做：使用者用真實帳號登入 1 次，qa 接著播放 1 部片成功。 | D1-LOGIN |
 | REQ-DSN-031 | access token 過期時，播放器用 refresh token 取得新的 token，再送原本的請求，並覆寫登入資料檔。refresh 失敗時，結果是登入失效，走 REQ-MSV-040、041 的流程，不當機。 | `cargo test` 用假的 HTTP 回應檢查：access token 過期時送 1 次 refresh，登入資料檔換成新 token，原本的請求成功。refresh 回傳錯誤時，結果是「登入失效」。 | D1-LOGIN |
-| REQ-DSN-032 | `omniplay login disney --from-browser` 讓使用者貼上網頁版 SDK 的 refresh token（lead 決定 78、81）。值是 localStorage 的 `DTCI-DISNEYPLUS.WEB-PROD.token` 的 `refresh_token` 欄位。使用者先在 Chrome 登入網頁版，自己從 DevTools 複製值，在終端機貼上。輸入時不顯示字元。只接受 refresh token 的值。輸入的開頭是 `{` 時，不送請求，提示只貼 `refresh_token` 欄位的值。不接受 cookie，也不從命令列參數或環境變數接受 token。程式立刻用 refresh token 換 1 次 token。成功時，才把登入資料寫到 REQ-DSN-030 的檔案（0600，目錄 0700）。失敗時，不改登入資料檔，顯示原因，結束碼不是 0。refresh 請求用網頁用戶端的 header 與 UA（lead 決定 56），不送 cookie。之後的換新照 REQ-DSN-031。任何時候都不印出、不記錄 token 的值。 | `cargo test` 用假的 HTTP 回應檢查 3 種情況。(1) 換 token 成功：登入資料檔的內容是假回應的 token，權限 0600，目錄 0700。(2) 換 token 回傳錯誤：登入資料檔不存在，或和執行前相同（`stat` 的修改時間不變）；訊息寫出原因；結束碼不是 0。(3) 輸入空白、輸入的開頭是 `{`：不送請求，結果同 (2)。用假 token 搜尋 stdout、stderr 與 log，0 筆結果。`cargo test` 也檢查 refresh 請求：沒有 `Cookie` header，UA 是 Linux 的 Chrome。review 檢查程式碼：終端機輸入關閉回顯，沒有讀取 token 的參數或環境變數。帳號實測：使用者貼上 1 次，qa 接著播放 1 部片成功。通過時，REQ-DSN-030 的帳號實測也算通過。服務拒絕 refresh 時，qa 記錄回應的狀態碼與錯誤代碼，不記錄 token，lead 依決定 78 第 8 點處理。錯誤碼是 `invalid_grant` 時，先照 REQ-DSN-033 重新複製 1 次再判定。 | D1-LOGIN-BROWSER |
-| REQ-DSN-033 | `docs/usage.md` 2.1 節說明 `--from-browser` 的步驟（lead 決定 81）：用無痕視窗登入網頁版、選設定檔、到首頁。在 DevTools 的 Console 執行 1 行指令，複製 `DTCI-DISNEYPLUS.WEB-PROD.token` 的 `refresh_token` 欄位並顯示 `access_token_type`。結果是 `"Account"` 才貼到終端機。文件寫明 6 件事：(1) 複製後馬上貼上，複製後不要重新整理或繼續使用網頁版，以免 token 輪替。(2) 貼上成功後關閉無痕視窗，不要按登出。(3) 失敗訊息有 `invalid_grant` 時，回網頁版重新整理，再複製 1 次。(4) token 的值不要截圖、不要貼到其他地方。(5) 網頁版的 token 換新後，網頁版可能要重新登入。(6) 密碼登入（DEF-DSN-LOGIN）修好前，建議先用 `--from-browser`。文件與範例不含任何 token 的值。 | `rg -n -- --from-browser docs/usage.md` 有結果。review 檢查文件：有 localStorage 的鍵名與 `refresh_token` 欄位、Console 指令、`"Account"` 的確認、6 件注意事項。範例只用 `<refresh token>` 這類佔位文字。`omniplay login --help` 列出 `--from-browser`。 | D1-LOGIN-IDENTITY |
+| REQ-DSN-032 | `omniplay login disney --from-browser` 讓使用者貼上網頁版 SDK 的 refresh token（lead 決定 78、83）。值是 localStorage 的 `__bam_sdk_access--disney-svod-3d9324fc_prod` 鍵的 `context.refreshToken` 欄位。使用者先在 Chrome 登入網頁版，自己從 DevTools 複製值，在終端機貼上。輸入時不顯示字元。只接受 refresh token 的值。輸入的開頭是 `{` 時，不送請求，提示只貼 `context.refreshToken` 欄位的值。不接受 cookie，也不從命令列參數或環境變數接受 token。程式立刻用 refresh token 換 1 次 token。成功時，才把登入資料寫到 REQ-DSN-030 的檔案（0600，目錄 0700）。失敗時，不改登入資料檔，顯示原因，結束碼不是 0。refresh 請求用網頁用戶端的 header 與 UA（lead 決定 56），不送 cookie。之後的換新照 REQ-DSN-031。任何時候都不印出、不記錄 token 的值。 | `cargo test` 用假的 HTTP 回應檢查 3 種情況。(1) 換 token 成功：登入資料檔的內容是假回應的 token，權限 0600，目錄 0700。(2) 換 token 回傳錯誤：登入資料檔不存在，或和執行前相同（`stat` 的修改時間不變）；訊息寫出原因；結束碼不是 0。(3) 輸入空白、輸入的開頭是 `{`：不送請求，結果同 (2)。用假 token 搜尋 stdout、stderr 與 log，0 筆結果。`cargo test` 也檢查 refresh 請求：沒有 `Cookie` header，UA 是 Linux 的 Chrome。review 檢查程式碼：終端機輸入關閉回顯，沒有讀取 token 的參數或環境變數。帳號實測：使用者貼上 1 次，qa 接著播放 1 部片成功。通過時，REQ-DSN-030 的帳號實測也算通過。服務拒絕 refresh 時，qa 記錄回應的狀態碼與錯誤代碼，不記錄 token，lead 依決定 78 第 8 點處理。錯誤碼是 `invalid_grant` 時，先照 REQ-DSN-033 重新複製 1 次再判定。 | D1-LOGIN-BROWSER |
+| REQ-DSN-033 | `docs/usage.md` 2.1 節說明 `--from-browser` 的步驟（lead 決定 81、83）：用無痕視窗登入網頁版、選設定檔、到首頁。在 DevTools 的 Console 執行 1 行指令，複製 `__bam_sdk_access--disney-svod-3d9324fc_prod` 鍵的 `context.refreshToken` 欄位。指令只回傳 `context.accessTokenType`，不在畫面顯示 token 的值。結果是 `"Account"` 才貼到終端機。文件寫明 6 件事：(1) 複製後馬上貼上，複製後不要重新整理或繼續使用網頁版，以免 token 輪替。(2) 貼上成功後關閉無痕視窗，不要按登出。(3) 失敗訊息有 `invalid_grant` 時，回網頁版重新整理，再複製 1 次。(4) token 的值不要截圖、不要貼到其他地方。(5) 網頁版的 token 換新後，網頁版可能要重新登入。(6) 密碼登入（DEF-DSN-LOGIN）修好前，建議先用 `--from-browser`。文件與範例不含任何 token 的值。 | `rg -n -- --from-browser docs/usage.md` 有結果。review 檢查文件：有 localStorage 的鍵名 `__bam_sdk_access--disney-svod-3d9324fc_prod` 與 `context.refreshToken` 欄位、只回傳 `accessTokenType` 的 Console 指令、`"Account"` 的確認、6 件注意事項。範例只用 `<refresh token>` 這類佔位文字。`omniplay login --help` 列出 `--from-browser`。 | D1-LOGIN-IDENTITY |
 
 ### 2.3 目錄
 
@@ -122,14 +122,15 @@ D1 的共同條件（lead 決定 59）：
 | REQ-ID | 敘述 | 驗收條件 | 里程碑 |
 |---|---|---|---|
 | REQ-MSV-030 | `tools/nflease.py` 依服務分別計算租約。每個服務同一時間最多 1 個租約，兩個服務的租約可以同時存在。 | lead 把 Netflix 租約發給 A，再把 Disney+ 租約發給 B，兩次都成功。再發第 2 個 Netflix 租約，工具拒絕並印出目前的持有者。`status` 列出 2 個服務的持有者。 | M4 |
-| REQ-MSV-031 | Netflix 的現有規則不變：同一時間 1 個租約，播完檢查 license 已釋放。 | 用 M4 之前的 `tools/nflease.py` 使用方式執行 `grant`、`run`、`return`。結果和 M4 之前相同。 | M4 |
+| REQ-MSV-031 | Netflix 的現有規則不變：同一時間 1 個租約，播完檢查 license 已釋放。唯一的例外是 REQ-MSV-032 的第 2 路試用（lead 決定 90）。lead 沒有啟用試用時，行為和 M4 之前相同。 | 用 M4 之前的 `tools/nflease.py` 使用方式執行 `grant`、`run`、`return`。結果和 M4 之前相同。沒有啟用試用時，再發第 2 個 Netflix 租約，工具拒絕。 | M4、NF-LEASE-TRIAL |
+| REQ-MSV-032 | Netflix 第 2 路試用（lead 決定 90，issue #214）。預設關閉，只有 lead 明確啟用才有效。原路照舊用現有的檔案、鎖與格式，舊版程序可以繼續更新與歸還。原路的租約過期但仍在播放時，保留原路。第 2 路只在原路的持有者是 USER-BROWSE 時核發，持有者只能是 qa 的 pane，代表開發與 qa 共用。Netflix 同一時間合計最多 2 路，一般的 `grant` 不產生第 3 路。Disney+ 的規則不變。第 2 路有自己的狀態與播放鎖。操作第 2 路要明確指定槽位。錯誤的 pane、過期、重複 `run` 都拒絕。`return` 與撤銷不跨槽，執行中不直接清除持有者，不誤殺重用的 PID。`status`、巡查與 hook 列出 2 路。試用每次只允許 1 次無頭試播，最長 30 秒。出現 E123 或 license 未釋放時，工具停止第 2 路的試用，通知 lead 與 coordinator，不自動重試。E123 後至少等 10 分鐘，由 lead 再評估。未釋放時，解除前不發新的試用租約。原路的播放不受影響。 | 用 `tools/test_nflease.py` 在獨立的暫存狀態目錄執行，子程序用 mock，不操作正式租約，不發真的通知。測試至少有這些案例，全部通過：(1) 沒有啟用試用：行為和 REQ-MSV-031 相同。(2) 舊版程序占著原路的鎖：第 2 路可以發放，原路照常更新與歸還。(3) 原路不是 USER-BROWSE：拒絕發放第 2 路。(4) 2 路並行時要求第 3 路：拒絕。(5) 錯誤的 pane、過期、重複 `run`、沒有指定槽位：拒絕。(6) 2 路交錯歸還與撤銷：只影響指定的槽位，原路的程序沒有收到訊號。(7) 原路過期但仍在播放：原路保留。(8) 第 2 路的程序異常結束、PID 被重用：工具不對新的程序送訊號。(9) mock 回報 E123：第 2 路停止，通知的內容送到 mock，10 分鐘內再發第 2 路被拒絕。(10) mock 回報 license 未釋放：新的試用被拒絕，原路的播放沒有中斷。PR 附回歸結果與回退步驟。實際試播由 qa 在 coordinator 確認方案至少 2 路、有空位與使用者的觀賞狀態後才做，不屬於本條驗收。 | NF-LEASE-TRIAL |
 
 ## 7. 登入失效
 
 | REQ-ID | 敘述 | 驗收條件 | 里程碑 |
 |---|---|---|---|
 | REQ-MSV-040 | 一個服務登入失效時，選片畫面照樣列出這個服務的片子。片子來自目錄快取。分區顯示「登入已失效」與目錄快取的取得時間。目錄快取超過 7 天或不存在時，分區只顯示登入提示與「重新登入」按鈕。 | 先正常執行 `nfview browse` 1 次，產生目錄快取。設注入變數 `NFVIEW_FAKE_AUTH_EXPIRED=disney` 再執行。Netflix 分區正常。Disney+ 分區列出目錄快取的片子，顯示「登入已失效」與取得時間，時間和快取檔的取得時間相同。把快取檔的取得時間改成 8 天前，再執行 1 次，Disney+ 分區只有登入提示與按鈕。刪除快取檔，結果相同。對 Netflix 重做 1 次。 | M5 |
-| REQ-MSV-041 | 使用者點選登入失效服務的片子時，播放器開啟這個服務的重新登入畫面。畫面有 3 項：登入提示、要在終端機執行的登入指令、「重新檢查」與「取消」按鈕。畫面不放帳號密碼的輸入欄位。使用者在終端機執行登入指令，自己輸入登入資料。 | 用 REQ-MSV-040 的注入點選 1 部 Disney+ 片。1 秒內出現重新登入畫面，登入提示寫出 Disney+，指令和 D0 結論相同。對 Netflix 重做 1 次，指令照 REQ-CLI-002（`omniplay login netflix`）。畫面沒有文字輸入欄位。按「取消」，回到選片畫面。 | M5 |
+| REQ-MSV-041 | 使用者點選登入失效服務的片子時，播放器開啟這個服務的重新登入畫面。畫面有 3 項：登入提示、要在終端機執行的登入指令、「重新檢查」與「取消」按鈕。畫面不放帳號密碼的輸入欄位。使用者在終端機執行登入指令，自己輸入登入資料。`Esc` 與「取消」關閉畫面，回到選片畫面。按 `Q` 結束程式，和選片畫面的其他地方相同（lead 決定 104）。畫面開著時沒有播放，結束時照 REQ-PLAY-090 的順序收尾，背景的登入檢查（REQ-MSV-042）停止。`docs/usage.md` 的重新登入畫面段落寫出 `Q`。 | 用 REQ-MSV-040 的注入點選 1 部 Disney+ 片。1 秒內出現重新登入畫面，登入提示寫出 Disney+，指令和 D0 結論相同。對 Netflix 重做 1 次，指令照 REQ-CLI-002（`omniplay login netflix`）。畫面沒有文字輸入欄位。按「取消」，回到選片畫面。再開啟畫面，按 `Esc`，回到選片畫面。用 `NFVIEW_UI_SCRIPT` 開啟畫面後送 `Q`，程序 2 秒內結束，結束碼 0，Netflix 與 Disney+ 各做 1 次，不用真實帳號。 | M5、DEF-RELOGIN-Q |
 | REQ-MSV-042 | 重新登入畫面開啟期間，播放器每 2 秒檢查這個服務的登入資料檔有沒有更新。檢查只看修改時間，不讀內容。登入資料檔有更新或使用者按「重新檢查」時，播放器重新載入登入資料，再試 1 次。 | 用測試用的登入資料檔（路徑由 lead 寫在派工內容），不動真實的登入資料檔。開啟重新登入畫面後，更新測試檔的修改時間。3 秒內 log 有重新載入的紀錄。按「重新檢查」，1 秒內 log 有重新載入的紀錄。review 檢查程式碼：檢查更新只讀修改時間。 | M5 |
 | REQ-MSV-043 | 重新登入成功後，播放器回到選片畫面並開始播放使用者點選的片子，不用重新啟動程式。 | 選做：使用者用 `nfview-rc` 人工確認時，在終端機執行登入指令並輸入真實的登入資料。10 秒內開始播放點選的片子。分區的「登入已失效」消失。 | M5 |
 | REQ-MSV-044 | 目錄快取只有片名、id、排名、海報網址（不含查詢參數）與取得時間。目錄快取不含 cookie、token、`authURL`、金鑰。每次成功取得首頁後，播放器覆寫目錄快取。 | 兩個服務都正常執行 1 次 `nfview browse`。用 `jq` 列出快取檔的欄位，只有上述 5 種。用 cookie 名稱、`authURL`、`eyJ`、`Bearer` 與 `?` 搜尋快取檔，0 筆結果。 | M5 |
@@ -149,9 +150,9 @@ D1 的共同條件（lead 決定 59）：
 | REQ-ID | 敘述 | 驗收條件 | 里程碑 |
 |---|---|---|---|
 | REQ-MSV-060 | Disney+ 適用 Netflix 的硬界線：只走 CDM、不取出金鑰、解碼後的畫面與解密後的音訊不離開本程序、不讀取 Disney+ 登入資料檔以外的帳號資料。 | review 檢查 Disney+ 相關的程式碼。沒有違反 AGENTS.md 硬界線的做法。 | D1-HLS、D1-LOGIN、D1-CATALOG、D1-PLAY、D1-PROFILE |
-| REQ-MSV-061 | log、issue、PR、qa 報告不含 Disney+ 的 token、cookie 或金鑰。 | D1-LOGIN、D1-CATALOG、D1-PLAY、D1-PROFILE 與 M 系列任務的 qa 報告附上搜尋結果：用 `rg 'eyJ|Bearer [A-Za-z0-9]'` 搜尋 log，0 筆結果。 | D1-LOGIN、D1-CATALOG、D1-PLAY、D1-PROFILE |
+| REQ-MSV-061 | log、issue、PR、qa 報告不含 Disney+ 的 token、cookie 或金鑰。CDN 網址路徑中的簽章參數（含 `=` 或 `~` 的路徑段）在 log 中遮罩。 | D1-LOGIN、D1-CATALOG、D1-PLAY、D1-PROFILE、DEF-DSN-MULTIMAP 與 M 系列任務的 qa 報告附上 2 個搜尋結果，都是 0 筆：(1) 用 `rg 'eyJ|Bearer [A-Za-z0-9]'` 搜尋 log。(2) 用 `rg 'hmac=|psid=|aid=|did='` 搜尋 log（lead 決定 86 第 6 點）。 | D1-LOGIN、D1-CATALOG、D1-PLAY、D1-PROFILE、DEF-DSN-MULTIMAP |
 | REQ-MSV-062 | 介面不使用 Netflix 與 Disney+ 的商標、logo 與品牌配色。海報是內容提供的圖片，可以顯示。 | review 檢查選片畫面、播放畫面、重新登入畫面的截圖與資源檔。沒有 logo、品牌配色。服務名稱只出現在來源標示與登入提示。其他訊息照 DEF-BRAND-TEXT 不寫服務名稱。 | M1 |
-| REQ-MSV-063 | 0.4.0 起，程式執行期間會出現新檔案的目錄比 REQ-PLAY-113 多 2 個：服務設定檔的目錄 `~/.config/nfview/`、目錄快取的目錄 `$XDG_CACHE_HOME/nfview/catalog/`。Disney+ 的登入資料與 CDM 檔案位置依 D0 結論，由 lead 補列。 | 照 REQ-PLAY-113 的方法，瀏覽、移除與加回服務、播放 60 秒後執行 `fd --newer`。結果只有 REQ-PLAY-113 的目錄與這 2 個目錄的檔案。 | M6 |
+| REQ-MSV-063 | 0.4.0 起，程式執行期間會出現新檔案的目錄比 REQ-PLAY-113 多 2 個：服務設定檔的目錄 `~/.config/omniplay/`、目錄快取的目錄 `$XDG_CACHE_HOME/omniplay/catalog/`。REQ-PLAY-113 的海報目錄是 `$XDG_CACHE_HOME/omniplay/posters/`（lead 決定 99）。路徑照 REQ-CLI-054 的對照表（lead 決定 58、75）；舊名稱 `~/.config/nfview/`、`$XDG_CACHE_HOME/nfview/catalog/` 只用在 TD-RENAME-DIRS 之前的版本。Disney+ 的登入資料在 `~/.config/omniplay/` 下的 Disney+ 子目錄（REQ-DSN-030）。Disney+ 的 CDM 檔案位置依 D0 結論，由 lead 補列。 | 照 REQ-PLAY-113 的方法，瀏覽、移除與加回服務、播放 60 秒後執行 `fd --newer`。結果只有 REQ-PLAY-113 的目錄與這 2 個目錄的檔案。 | M6 |
 | REQ-MSV-064 | Disney+ 的請求宣告 Linux 上的 Chrome：User-Agent 與 `x-bamsdk-*` 平台字串寫 Chrome 與 Linux。播放器不用研究文件第 0.2 節列出的 Android TV 身分：client id、UA、裝置資訊、App id。 | `cargo test` 檢查 Disney+ 請求的 User-Agent 含 `Linux` 與 `Chrome`，不含 `Android`。用 `rg -n -i 'android|shield|com.disney.disneyplus' src` 搜尋，結果不在 Disney+ 的程式中。review 檢查程式碼：沒有違反 REQ-XPL-025 的身分宣告。 | D1-LOGIN、D1-CATALOG、D1-PLAY |
 
 ## 10. 設定檔選擇
@@ -232,7 +233,7 @@ lead 決定 68、71 維持這個暫定。R-youtube-free 判定免費帳號不可
 |---|---|---|---|
 | REQ-YT-020 | 播放器宣告網頁用戶端與 Linux 上的 WebKitGTK（lead 決定 72）。User-Agent 是 WebKitGTK 實際的值，也就是 Linux 上的 Safari 字串。`INNERTUBE_CONTEXT` 用輔助程序從網頁取得的值（REQ-YT-027）。執行 BotGuard 時，宣告的身分是這個引擎的身分，見 REQ-YT-021。播放器不用其他用戶端身分，例如 Android、iOS、TV 的用戶端。 | `cargo test` 檢查 YouTube 請求的 User-Agent 含 `Linux` 與 `Safari`，不含 `Chrome`，和引擎回報的 User-Agent 相同。review 檢查程式碼：沒有其他用戶端名稱，沒有違反 REQ-XPL-025 的身分宣告。 | Y-PLAY |
 | REQ-YT-021 | BotGuard 只在實際的瀏覽器引擎內不修改地執行。innertube 與串流的所有請求都用這個引擎實際的 User-Agent，不混用其他身分。播放器不回報不實的環境資料，例如 JSDOM、空的 canvas 函式。引擎只把 PO token、有效期與 `INNERTUBE_CONTEXT` 傳回播放器（REQ-YT-027），不傳任何影音內容，也不接觸影音內容。 | `cargo test` 檢查：所有 YouTube 請求的 User-Agent 和引擎回報的 User-Agent 相同。review 檢查程式碼與相依套件：沒有 JSDOM 這類模擬瀏覽器環境的套件。引擎和播放器之間只傳 REQ-YT-027 的資料。照 REQ-PLAY-112 檢查 `/proc/<pid>/fd`，影音資料沒有送到引擎的程序。R-youtube-free 完成後細修驗收。 | Y-BGPROTO、Y-PLAY |
-| REQ-YT-022 | 免費帳號的廣告照原樣播放，包含用戶端插入與伺服器插入的廣告。播放器不跳過、不封鎖、不縮短任何廣告。播放器照服務的要求回報廣告的播放事件。 | `cargo test` 用含片頭與片中廣告的假回應檢查：每則廣告都排進播放順序，播放時間和假回應相同，回報事件和假回應要求的相同。review 檢查程式碼：沒有跳過、封鎖或縮短廣告的程式。選做：qa 用使用者的免費帳號播放 1 部有廣告的影片，廣告完整播放。R-youtube-free 完成後細修驗收。 | Y-PLAY |
+| REQ-YT-022 | 免費帳號的廣告照原樣播放，包含用戶端插入與伺服器插入的廣告。播放器不自己跳過、不封鎖、不縮短任何廣告。播放器照服務的要求回報廣告的播放事件。略過按鈕照服務的規則顯示（lead 決定 84 第 1 點）：服務的回應有 `skipAdRenderer`，而且廣告的播放時間到達 `skipOffsetMilliseconds` 時，才顯示略過按鈕。使用者按下按鈕時，播放器才略過這則廣告，並送服務的 `skip` 回報。播放器不自動略過，不提前顯示按鈕。這是照服務的規則讓使用者選擇，不違反決定 71 的「不跳過」。 | `cargo test` 用含片頭與片中廣告的假回應檢查：每則廣告都排進播放順序，播放時間和假回應相同，回報事件和假回應要求的相同。略過按鈕另檢查 3 種情況：(1) 有 `skipAdRenderer` 的廣告，按鈕在 `skipOffsetMilliseconds` 之前不出現，之後 500 ms 內出現。(2) 按下按鈕：這則廣告結束，送出 1 次 `skip` 回報，接著播下一則廣告或正片。不按時，廣告播完，沒有 `skip` 回報。(3) 沒有 `skipAdRenderer` 的廣告，整則播放期間都沒有按鈕。review 檢查程式碼：除了使用者按下略過按鈕，沒有跳過、封鎖或縮短廣告的程式。選做：qa 用使用者的免費帳號播放 1 部有廣告的影片，廣告完整播放。R-youtube-free 完成後細修驗收。 | Y-PLAY |
 | REQ-YT-023 | 取得 PO token 後，播放器顯示 YouTube 的字幕（lead 決定 72）。字幕選單列出影片的字幕軌，字幕請求帶 PO token。沒有 PO token 時，字幕選單只有「關閉」，播放器不送字幕請求，影片照常播放。 | `cargo test` 用假的 HTTP 回應各播放 1 次。有 PO token：字幕選單的軌和假回應相同，字幕請求帶 PO token。沒有 PO token：字幕選單只有「關閉」，沒有字幕請求。選做：qa 用使用者的帳號播放 1 部有字幕的一般影片，開啟 1 條字幕，30 秒內畫面出現字幕。 | Y-PLAY |
 | REQ-YT-025 | 使用者把瀏覽器的 cookie 貼給播放器登入（lead 決定 72）。cookie 的正本存在播放器的設定目錄，權限 0600。log 只寫 cookie 的名稱與數量，不寫值。 | `cargo test` 用假的 cookie 檢查：存檔後權限 0600，內容和假 cookie 相同。用假 cookie 的值搜尋 stdout、stderr 與 log，0 筆結果，log 有名稱與數量。review 檢查程式碼：cookie 不從命令列參數或環境變數讀取。 | Y-PLAY |
 | REQ-YT-026 | 每次播放啟動 1 次 WebKitGTK 輔助程序，取得 PO token 後結束。輔助程序和解碼不同時執行。引擎的 `enable-media` 是 false。影音資料一律不經過引擎。播放器程序的 PSS 上限維持 300 MiB（REQ-PLAY-101）。 | 播放 1 部影片 60 秒。log 有輔助程序的啟動與結束，結束時間早於第 1 個畫面。開始播放後，`pgrep` 找不到輔助程序。review 檢查程式碼：`enable-media` 是 false，引擎沒有收到分段資料。照 REQ-PLAY-101 量播放器程序的 PSS，結果不超過 300 MiB。輔助程序的上限等 T4 量測後再定。 | Y-BGPROTO |
@@ -250,7 +251,7 @@ lead 決定 68、71 維持這個暫定。R-youtube-free 判定免費帳號不可
 | 項目 | 決定 | 來源 |
 |---|---|---|
 | 來源標示 | 用服務名稱的純文字。服務名稱只可出現在來源標示與登入提示。其他訊息照 DEF-BRAND-TEXT。REQ-BRW-072 已寫明例外 | pm 決定（`handoff/KICKOFF-pm.md`） |
-| 移除服務 | 只把 `enabled` 改成 `false`，不刪除登入資料。加回時不用重新登入。設定放 `~/.config/nfview/services.json` | pm 決定、lead（`docs/multiservice/plan.md` 第 7 節） |
+| 移除服務 | 只把 `enabled` 改成 `false`，不刪除登入資料。加回時不用重新登入。設定放 `~/.config/omniplay/services.json`（0.4.0 之前是 `nfview`） | pm 決定、lead（`docs/multiservice/plan.md` 第 7 節） |
 | 登入失效時列出的片子 | 用最後一次成功取得的首頁，標示「登入已失效」與取得時間。期限 7 天，超過不顯示。目錄快取的位置與內容依 lead 規畫 | pm 決定、sa（期限）、lead（做法） |
 | 名稱與重新登入方式 | 服務 id `netflix`、`disney`。注入變數 `NFVIEW_FAKE_AUTH_EXPIRED`、`NFVIEW_INJECT_NET_ERR` 的 `catalog.<服務 id>` 範圍、`NFVIEW_INJECT_NET_DELAY`、`NFVIEW_FAKE_LICENSE_ERR`。重新登入用終端機指令，畫面不放帳號密碼欄位，遮罩的驗收只留在 PIN | lead（`docs/multiservice/plan.md` 第 9 節） |
 | 目錄快取和 REQ-BRW-071 | REQ-BRW-071 管海報的快取目錄。目錄快取在另一個目錄，由 REQ-MSV-044 規定 | sa |
@@ -266,4 +267,9 @@ lead 決定 68、71 維持這個暫定。R-youtube-free 判定免費帳號不可
 | YouTube 引擎與登入 | 引擎用 WebKitGTK，請求的身分是它實際的 User-Agent。使用者貼 cookie 登入，cookie 經 stdin 交給引擎。輔助程序每次播放啟動 1 次，取得 token 後結束。有 PO token 後顯示字幕。廣告（L5）等 T5、T6 後再定 | lead 決定 72 |
 | 每條軌各自判斷加密 | Disney+ 的音訊分段可能沒有加密。每條軌各自判斷：影片有加密只走 `DecryptAndDecodeFrame`，加密的音軌用 CDM `Decrypt` 加 libav，不加密的音軌用 libav。選音軌不因為沒有加密而優先 | lead 決定 59 補充 3、4 |
 | 從瀏覽器帶入 Disney+ 登入 | 只帶網頁版 SDK 的 refresh token，使用者自己複製貼上，換 token 成功才存檔。和密碼登入並存（REQ-DSN-032、033） | lead 決定 78 |
-| Disney+ 瀏覽器登入改回 refresh token | 決定 80 撤回。輸入照決定 78，只貼 `DTCI-DISNEYPLUS.WEB-PROD.token` 的 `refresh_token` 欄位，開頭是 `{` 時拒絕，換新走 BAM。D1-LOGIN-IDENTITY 只改 `docs/usage.md`，補複製後馬上貼上、不按登出、`invalid_grant` 時重新複製的操作要求（REQ-DSN-032、033） | lead 決定 81 |
+| Disney+ 瀏覽器登入改回 refresh token | 決定 80 撤回。輸入照決定 78，只貼 `__bam_sdk_access--disney-svod-3d9324fc_prod` 鍵的 `context.refreshToken` 欄位（決定 83，BAM 不接受 identity 的 refresh token），開頭是 `{` 時拒絕，換新走 BAM。D1-LOGIN-IDENTITY 只改 `docs/usage.md`，補複製後馬上貼上、不按登出、`invalid_grant` 時重新複製的操作要求（REQ-DSN-032、033） | lead 決定 81、83 |
+| YouTube 廣告的略過按鈕 | 只在服務的回應有 `skipAdRenderer`、播放時間到達 `skipOffsetMilliseconds` 時顯示。使用者按下才略過，送 `skip` 回報。不自動略過（REQ-YT-022） | lead 決定 84 第 1 點 |
+| Disney+ CDN 網址的遮罩 | log 遮罩網址路徑中的簽章參數。REQ-MSV-061 的驗收加搜尋 `rg 'hmac=|psid=|aid=|did='`，0 筆 | lead 決定 86 第 6 點（triage `docs/triage/DEF-DSN-MULTIMAP.md` 6.2 節） |
+| Netflix 第 2 路試用 | 預設單路。lead 啟用後，原路是 USER-BROWSE 時另發 1 路給 qa，限 1 次 30 秒無頭試播，E123 或未釋放就停止（REQ-MSV-031、032） | lead 決定 90 |
+| REQ-MSV-063 的路徑 | 改用 omniplay 名稱：`~/.config/omniplay/`、`$XDG_CACHE_HOME/omniplay/catalog/`，和 REQ-CLI-054 一致（qa `docs/qa/M6.md` 第 49 行） | lead 決定 58、75 |
+| 海報快取的路徑 | `$XDG_CACHE_HOME/omniplay/posters/`，舊目錄不搬、不讀、不刪（DEF-POSTER-CACHE-PATH）。用詞表的服務設定檔與目錄快取也改成 omniplay 名稱 | lead 決定 99 |

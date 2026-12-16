@@ -7,11 +7,13 @@
 use crate::catalog_gql::{self, GqlError};
 use crate::msl::{self, Cookies, Site, SiteError};
 use crate::netinject::{self, Scope};
-use crate::service;
+use crate::service::{self, Profile, ProfileError, Secret, ServiceId};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Items per page (`from` .. `from + 44`), as in the reference implementation.
 pub const PAGE: u32 = 45;
@@ -27,10 +29,15 @@ const TTL_SEARCH: Duration = Duration::from_secs(15 * 60);
 /// Waits between the attempts after a connection error (3 retries).
 const RETRY_DELAYS: [Duration; 3] = [Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(4)];
 const ITEM_FIELDS: [&str; 4] = ["title", "summary", "runtime", "bookmarkPosition"];
-/// Episode list fields: `ITEM_FIELDS` and `creditsOffset` (B0 api.md 2.3.2, B4-FIX N5).
-const EPISODE_FIELDS: [&str; 5] = ["title", "summary", "runtime", "bookmarkPosition", "creditsOffset"];
+/// Episode list fields: `ITEM_FIELDS`, `creditsOffset` (B0 api.md 2.3.2, B4-FIX N5) and
+/// `synopsis` (UX-DETAILS, REQ-UX-013).
+const EPISODE_FIELDS: [&str; 6] = ["title", "summary", "runtime", "bookmarkPosition", "creditsOffset", "synopsis"];
 const POSTER: (&str, u32, u32) = ("_665x375", 665, 375);
 const BACKDROP: (&str, u32, u32) = ("_1920x1080", 1920, 1080);
+/// Profile switch (docs/catalog/api.md 2.8.2). On www.netflix.com, not the `memberapi` prefix.
+const PROFILE_SWITCH_URL: &str = "https://www.netflix.com/api/shakti/mre/profiles/switch";
+/// Profile PIN check (docs/catalog/api.md 2.8.4).
+const PROFILE_LOCK_URL: &str = "https://www.netflix.com/api/shakti/mre/profileLock";
 const QUERY: &str = "drmSystem=widevine&falcor_server=0.1.0&withSize=false&materialize=false\
 &routeAPIRequestsThroughFTL=false&isVolatileBillboardsEnabled=true&isTop10Supported=true\
 &original_path=%2Fshakti%2Fmre%2FpathEvaluator";
@@ -122,6 +129,20 @@ pub struct Home {
     /// Plus 1 each time the home is fetched again.
     pub generation: u64,
     pub rows: Vec<Row>,
+    /// The billboard (UX-HOME, REQ-UX-001). None: the service gave none. Boxed: `Home` is in
+    /// `RowOutcome::Refreshed`.
+    pub billboard: Option<Box<Billboard>>,
+}
+
+/// The billboard of a home (UX-HOME, REQ-UX-001): the first item of the first `billboard` row
+/// (docs/ux-flow/research.md section 4, way A). Its synopsis and backdrop come with the home
+/// request.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Billboard {
+    pub item: TitleRef,
+    pub synopsis: String,
+    /// boxarts _1920x1080
+    pub backdrop: Option<Image>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -143,6 +164,16 @@ pub struct Details {
     pub track_id: Option<u64>,
     /// boxarts _1920x1080
     pub backdrop: Option<Image>,
+    /// A show: the episode the service plays next (UX-DETAILS, REQ-UX-011). None: not known.
+    pub current_episode: Option<EpisodeRef>,
+}
+
+/// An episode named by a show (`Details::current_episode`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct EpisodeRef {
+    pub id: String,
+    /// Season number, when the service gives it.
+    pub season: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -166,6 +197,8 @@ pub struct Episode {
     pub credits_offset_s: Option<u32>,
     /// interestingMoment _665x375
     pub still: Option<Image>,
+    /// Synopsis of the episode (UX-DETAILS, REQ-UX-013). None: the service gave none.
+    pub synopsis: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -222,6 +255,8 @@ type Log = Arc<dyn Fn(&str) + Send + Sync>;
 trait Http: Send + Sync {
     /// POST a form; returns the status code and, for 200, the body.
     fn post(&self, url: &str, headers: &[(&str, String)], body: &str) -> Result<(u16, String), String>;
+    /// GET; returns the status code and, for 200, the body.
+    fn get(&self, url: &str, headers: &[(&str, String)]) -> Result<(u16, String), String>;
     /// Read `/browse` again.
     fn fetch_site(&self, cookies: &Cookies) -> Result<Site, SiteError>;
 }
@@ -242,6 +277,21 @@ impl Http for UreqHttp {
             req = req.set(k, v);
         }
         match req.send_string(body) {
+            Ok(r) => {
+                let code = r.status();
+                r.into_string().map(|b| (code, b)).map_err(|e| transport_msg(&e))
+            }
+            Err(ureq::Error::Status(code, _)) => Ok((code, String::new())),
+            Err(e) => Err(transport_msg(&e)),
+        }
+    }
+
+    fn get(&self, url: &str, headers: &[(&str, String)]) -> Result<(u16, String), String> {
+        let mut req = self.agent.get(url);
+        for (k, v) in headers {
+            req = req.set(k, v);
+        }
+        match req.call() {
             Ok(r) => {
                 let code = r.status();
                 r.into_string().map(|b| (code, b)).map_err(|e| transport_msg(&e))
@@ -278,6 +328,7 @@ struct HomeCache {
     at: Instant,
     generation: u64,
     rows: Vec<HomeRow>,
+    billboard: Option<Box<Billboard>>,
 }
 
 #[derive(Default)]
@@ -290,6 +341,14 @@ struct State {
     seasons: HashMap<u64, Cached<Vec<Season>>>,
     episodes: HashMap<(u64, u32), Cached<Page<Episode>>>,
     search: HashMap<(String, u32), Cached<Page<TitleRef>>>,
+    /// Goes up by 1 on each profile switch. A fetch started under an older profile stores nothing.
+    profile_epoch: u64,
+    /// The `Site` may be of another profile than the session (M5, #205 review): set when a
+    /// switch request went through, cleared only when a new `Site` was read. While set, no home
+    /// goes to the disk catalog cache.
+    site_stale: bool,
+    /// Profile ids of the last `profiles` call, in list order (log lines use "profile #n").
+    profile_ids: Vec<String>,
 }
 
 /// Held during a home fetch (lock not held). If the fetch panics, clears `home_busy` and wakes
@@ -315,17 +374,22 @@ pub struct Catalog {
     retry: Vec<Duration>,
     state: Mutex<State>,
     home_done: Condvar,
+    /// Base directory of the catalog cache (M5, `cache_base`). None: no cache is written (the
+    /// parts of the unit tests, so they never write the user's cache).
+    cache_base: Option<PathBuf>,
 }
 
 impl Catalog {
     /// `site` is shared with `Msl`: a refresh after HTTP 404/401 updates both.
     pub fn new(cookies: Cookies, site: Arc<RwLock<Site>>) -> Self {
         let http = UreqHttp { agent: msl::http_agent(msl::HTTP_READ_TIMEOUT), browse_url: msl::BROWSE_URL.into() };
-        Self::with_parts(cookies, site, Box::new(http), Arc::new(Instant::now), Arc::new(|m| eprintln!("{m}")), RETRY_DELAYS.to_vec())
+        let mut c = Self::with_parts(cookies, site, Box::new(http), Arc::new(Instant::now), Arc::new(|m| eprintln!("{m}")), RETRY_DELAYS.to_vec());
+        c.cache_base = Some(cache_base());
+        c
     }
 
     fn with_parts(cookies: Cookies, site: Arc<RwLock<Site>>, http: Box<dyn Http>, clock: Clock, log: Log, retry: Vec<Duration>) -> Self {
-        Catalog { cookies, site, http, clock, log, retry, state: Mutex::new(State::default()), home_done: Condvar::new() }
+        Catalog { cookies, site, http, clock, log, retry, state: Mutex::new(State::default()), home_done: Condvar::new(), cache_base: None }
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -338,6 +402,15 @@ impl Catalog {
 
     fn fresh(&self, at: Instant, ttl: Duration) -> bool {
         self.now().saturating_duration_since(at) < ttl
+    }
+
+    /// Store a fetched value, unless the profile changed since the fetch started (`epoch`).
+    fn store(&self, epoch: u64, f: impl FnOnce(&mut State, Instant)) {
+        let at = self.now();
+        let mut st = self.lock();
+        if st.profile_epoch == epoch {
+            f(&mut st, at);
+        }
     }
 
     /// Home rows (billboard and empty rows removed), first `per_row` items of the first `rows` rows.
@@ -355,6 +428,7 @@ impl Catalog {
             if !valid {
                 st.home = None;
                 st.home_busy = true;
+                let epoch = st.profile_epoch;
                 drop(st);
                 let busy = BusyGuard(self);
                 let r = self.fetch_home(rows, per_row);
@@ -362,13 +436,16 @@ impl Catalog {
                 st = self.lock();
                 st.home_busy = false;
                 self.home_done.notify_all();
-                let mut fetched = r?;
+                if st.profile_epoch != epoch {
+                    continue; // The profile changed during the fetch: fetch again for the new one.
+                }
+                let (mut fetched, billboard) = r?;
                 st.generation += 1;
                 let generation = st.generation;
                 for r in &mut fetched {
                     r.row.id.generation = generation;
                 }
-                st.home = Some(HomeCache { at: self.now(), generation, rows: fetched });
+                st.home = Some(HomeCache { at: self.now(), generation, rows: fetched, billboard });
                 continue;
             }
             let h = st.home.as_ref().unwrap();
@@ -379,7 +456,7 @@ impl Catalog {
                     row.items.truncate(per_row);
                     row
                 });
-                return Ok(Home { generation: h.generation, rows: rows.collect() });
+                return Ok(Home { generation: h.generation, rows: rows.collect(), billboard: h.billboard.clone() });
             }
             // Some rows lack items (more per_row, more rows, or cleared after play): fill them.
             let generation = h.generation;
@@ -402,7 +479,10 @@ impl Catalog {
         }
     }
 
-    fn fetch_home(&self, rows: usize, per_row: usize) -> Res<Vec<HomeRow>> {
+    /// Home rows, and the billboard: the first item of the first `billboard` row. The rank of
+    /// that row is not known before the answer, so item 0 of every rank of the request also
+    /// asks for `synopsis` and the backdrop (UX-HOME, docs/ux-flow/research.md section 4).
+    fn fetch_home(&self, rows: usize, per_row: usize) -> Res<(Vec<HomeRow>, Option<Box<Billboard>>)> {
         let ranks = json!({"from": 0, "to": rows + HOME_SLACK - 1});
         let items = json!({"from": 0, "to": per_row - 1});
         let mut paths = vec![
@@ -410,9 +490,13 @@ impl Catalog {
             json!(["loco", {"from": 0, "to": LOCO_ROWS}, "componentSummary"]),
         ];
         paths.extend(item_paths(json!(["loco", ranks, items]), POSTER.0));
+        paths.push(json!(["loco", ranks, 0, "reference", "synopsis"]));
+        paths.push(json!(["loco", ranks, 0, "reference", "boxarts", BACKDROP.0, "jpg"]));
         let g = self.path_request("home", &paths)?;
         let root = resolve(&g, g.get("loco").unwrap_or(&Value::Null)).ok_or_else(|| CatalogError::Parse("home: no loco".into()))?;
         let mut out = Vec::new();
+        let mut billboard = None;
+        let mut billboard_seen = false;
         for (rank, entry) in list_entries(&g, root) {
             let Some(list_id) = ref_path(entry).and_then(|p| (p.len() == 2 && p[0] == "lists").then(|| p[1].clone())) else {
                 continue;
@@ -421,10 +505,18 @@ impl Catalog {
             let Some(sum) = list.get("componentSummary").and_then(|v| resolve(&g, v)) else { continue };
             let context = sum.get("context").and_then(Value::as_str).unwrap_or_default().to_string();
             let length = sum.get("length").and_then(Value::as_u64).unwrap_or(0) as usize;
-            if context == "billboard" || length == 0 {
+            let has_items = rank < rows + HOME_SLACK;
+            if context == "billboard" {
+                // Only the first billboard row counts; its row is not listed.
+                if !billboard_seen && has_items {
+                    billboard = parse_billboard(&g, list);
+                }
+                billboard_seen = true;
                 continue;
             }
-            let has_items = rank < rows + HOME_SLACK;
+            if length == 0 {
+                continue;
+            }
             let items = if has_items { parse_titles(&g, list).0 } else { Vec::new() };
             out.push(HomeRow {
                 row: Row {
@@ -438,7 +530,7 @@ impl Catalog {
                 fetched: if has_items { per_row } else { 0 },
             });
         }
-        Ok(out)
+        Ok((out, billboard))
     }
 
     /// First `per_row` items of each list, in one request. Lists missing from the answer are left out.
@@ -510,14 +602,25 @@ impl Catalog {
     }
 
     pub fn details(&self, id: u64) -> Res<Details> {
-        if let Some(c) = self.lock().details.get(&id).filter(|c| self.fresh(c.at, TTL_DETAILS)) {
-            return Ok(c.value.clone());
-        }
+        let epoch = {
+            let st = self.lock();
+            if let Some(c) = st.details.get(&id).filter(|c| self.fresh(c.at, TTL_DETAILS)) {
+                return Ok(c.value.clone());
+            }
+            st.profile_epoch
+        };
         let fields = [
             "title", "summary", "synopsis", "releaseYear", "maturity", "runtime", "seasonCount", "episodeCount",
             "bookmarkPosition", "creditsOffset", "requestId", "trackIds",
         ];
-        let paths = [json!(["videos", [id], fields]), json!(["videos", [id], "boxarts", BACKDROP.0, "jpg"])];
+        // `current`: the show's current episode (UX-DETAILS). **[不確定]** The web client asks for
+        // `["videos",<id>,"current",...]` (docs/qa/R-UXDATA-obs.md line 109); its `summary` is
+        // not checked with a real account yet.
+        let paths = [
+            json!(["videos", [id], fields]),
+            json!(["videos", [id], "boxarts", BACKDROP.0, "jpg"]),
+            json!(["videos", [id], "current", "summary"]),
+        ];
         let g = self.path_request("details", &paths)?;
         let v = g
             .get("videos")
@@ -547,15 +650,22 @@ impl Catalog {
             request_id: field(&g, v, "requestId").and_then(|r| r.as_str().map(str::to_string).or_else(|| r.as_u64().map(|n| n.to_string()))),
             track_id: num(tracks.and_then(|t| t.get(track_key))),
             backdrop: image(&g, v, "boxarts", BACKDROP),
+            current_episode: (kind == Kind::Show).then(|| current_episode(&g, v)).flatten(),
         };
-        self.lock().details.insert(id, Cached { at: self.now(), value: d.clone() });
+        self.store(epoch, |st, at| {
+            st.details.insert(id, Cached { at, value: d.clone() });
+        });
         Ok(d)
     }
 
     pub fn seasons(&self, show_id: u64) -> Res<Vec<Season>> {
-        if let Some(c) = self.lock().seasons.get(&show_id).filter(|c| self.fresh(c.at, TTL_DETAILS)) {
-            return Ok(c.value.clone());
-        }
+        let epoch = {
+            let st = self.lock();
+            if let Some(c) = st.seasons.get(&show_id).filter(|c| self.fresh(c.at, TTL_DETAILS)) {
+                return Ok(c.value.clone());
+            }
+            st.profile_epoch
+        };
         let paths = [json!(["videos", show_id, "seasonList", {"from": 0, "to": PAGE - 1}, "summary"])];
         let g = self.path_request("seasons", &paths)?;
         let list = get_path(&g, &["videos", &show_id.to_string(), "seasonList"]);
@@ -572,14 +682,20 @@ impl Catalog {
                 episode_count: secs(sum.get("length")).unwrap_or(0),
             });
         }
-        self.lock().seasons.insert(show_id, Cached { at: self.now(), value: out.clone() });
+        self.store(epoch, |st, at| {
+            st.seasons.insert(show_id, Cached { at, value: out.clone() });
+        });
         Ok(out)
     }
 
     pub fn episodes(&self, season_id: u64, from: u32) -> Res<Page<Episode>> {
-        if let Some(c) = self.lock().episodes.get(&(season_id, from)).filter(|c| self.fresh(c.at, TTL_DETAILS)) {
-            return Ok(c.value.clone());
-        }
+        let epoch = {
+            let st = self.lock();
+            if let Some(c) = st.episodes.get(&(season_id, from)).filter(|c| self.fresh(c.at, TTL_DETAILS)) {
+                return Ok(c.value.clone());
+            }
+            st.profile_epoch
+        };
         let Some(to) = from.checked_add(PAGE - 1) else { return Ok(Page { items: Vec::new(), next: None }) };
         let range = json!({"from": from, "to": to});
         let paths = [
@@ -604,10 +720,13 @@ impl Catalog {
                 bookmark_s: secs(field(&g, v, "bookmarkPosition")),
                 credits_offset_s: secs(field(&g, v, "creditsOffset")),
                 still: image(&g, v, "interestingMoment", POSTER),
+                synopsis: Some(str_field(&g, v, "synopsis")).filter(|s| !s.is_empty()),
             });
         }
         let page = Page { items, next: if count >= PAGE as usize { from.checked_add(PAGE) } else { None } };
-        self.lock().episodes.insert((season_id, from), Cached { at: self.now(), value: page.clone() });
+        self.store(epoch, |st, at| {
+            st.episodes.insert((season_id, from), Cached { at, value: page.clone() });
+        });
         Ok(page)
     }
 
@@ -620,14 +739,20 @@ impl Catalog {
             return Ok(Page { items: Vec::new(), next: None });
         }
         let key = (term.to_string(), from);
-        if let Some(c) = self.lock().search.get(&key).filter(|c| self.fresh(c.at, TTL_SEARCH)) {
-            return Ok(c.value.clone());
-        }
+        let epoch = {
+            let st = self.lock();
+            if let Some(c) = st.search.get(&key).filter(|c| self.fresh(c.at, TTL_SEARCH)) {
+                return Ok(c.value.clone());
+            }
+            st.profile_epoch
+        };
         let mut ids = self.search_ids(term)?;
         ids.truncate(SEARCH_MAX as usize);
         let items = if ids.is_empty() { Vec::new() } else { self.search_titles(&ids)? };
         let page = Page { items, next: None };
-        self.lock().search.insert(key, Cached { at: self.now(), value: page.clone() });
+        self.store(epoch, |st, at| {
+            st.search.insert(key, Cached { at, value: page.clone() });
+        });
         Ok(page)
     }
 
@@ -758,9 +883,14 @@ impl Catalog {
     }
 
     fn post_retry(&self, what: &str, url: &str, headers: &[(&str, String)], body: &str) -> Res<(u16, String)> {
+        self.with_retry(what, || self.http.post(url, headers, body))
+    }
+
+    /// Run `send` with the fault injection check; connection errors are retried 3 times.
+    fn with_retry(&self, what: &str, send: impl Fn() -> Result<(u16, String), String>) -> Res<(u16, String)> {
         let attempts = self.retry.len() + 1;
         for i in 0..attempts {
-            let r = inject_check().and_then(|()| self.http.post(url, headers, body));
+            let r = inject_check().and_then(|()| send());
             match r {
                 Ok(r) => return Ok(r),
                 Err(e) if i + 1 < attempts => {
@@ -774,15 +904,34 @@ impl Catalog {
         Err(CatalogError::Network)
     }
 
-    /// Fetch `/browse` outside the lock, then replace the shared `Site` under the write lock.
+    /// Read `/browse` again (HTTP 401/404 of a catalog request), outside the lock. The new
+    /// `Site` replaces the shared one only when no switch came since the request was sent
+    /// (`profile_epoch`, #205 review 3): an older answer must not overwrite the `Site` of a
+    /// switch. Then the `Site` follows the session's profile, so `site_stale` is cleared, in the
+    /// same state lock (lock order state, then site, as `Source::home`). A dropped answer
+    /// changes nothing and gives `Ok`: the caller sends its request again once, with the `Site`
+    /// of the switch.
     fn refresh_site(&self) -> Res<()> {
-        let site = self.http.fetch_site(&self.cookies).map_err(|e| match e {
+        let epoch = self.lock().profile_epoch;
+        let site = self.read_site_page()?;
+        let mut st = self.lock();
+        if st.profile_epoch != epoch {
+            drop(st);
+            (self.log)("[catalog] service=netflix site dropped: profile changed");
+            return Ok(());
+        }
+        *self.site.write().unwrap_or_else(|e| e.into_inner()) = site;
+        st.site_stale = false;
+        Ok(())
+    }
+
+    /// `/browse` of the session as a `Site` (outside the locks; nothing is replaced).
+    fn read_site_page(&self) -> Res<Site> {
+        self.http.fetch_site(&self.cookies).map_err(|e| match e {
             SiteError::Network(_) => CatalogError::Network,
             SiteError::NotLoggedIn(_) => CatalogError::NotLoggedIn(service::ServiceId::Netflix.name()),
             SiteError::Other(_) => CatalogError::Api("site refresh failed".into()),
-        })?;
-        *self.site.write().unwrap_or_else(|e| e.into_inner()) = site;
-        Ok(())
+        })
     }
 }
 
@@ -970,6 +1119,24 @@ fn parse_title(g: &Value, entry: &Value) -> Option<TitleRef> {
     })
 }
 
+/// The `current` episode of show node `v`: the id of its summary (else of the ref), and the
+/// summary's season number.
+fn current_episode(g: &Value, v: &Value) -> Option<EpisodeRef> {
+    let raw = v.get("current")?;
+    let node = resolve(g, raw)?;
+    let sum = field(g, node, "summary");
+    let id = num(sum.and_then(|s| s.get("id"))).or_else(|| ref_id(raw))?;
+    Some(EpisodeRef { id: id.to_string(), season: secs(sum.and_then(|s| s.get("season"))).filter(|&n| n > 0) })
+}
+
+/// The billboard of a `billboard` list node: its first item, with synopsis and backdrop.
+fn parse_billboard(g: &Value, list: &Value) -> Option<Box<Billboard>> {
+    let (_, entry) = list_entries(g, list).into_iter().next()?;
+    let item = parse_title(g, entry)?;
+    let v = resolve(g, entry)?;
+    Some(Box::new(Billboard { item, synopsis: str_field(g, v, "synopsis"), backdrop: image(g, v, "boxarts", BACKDROP) }))
+}
+
 /// Titles of a list node, and the number of list entries (for paging).
 fn parse_titles(g: &Value, list: &Value) -> (Vec<TitleRef>, usize) {
     let entries = list_entries(g, list);
@@ -977,6 +1144,301 @@ fn parse_titles(g: &Value, list: &Value) -> (Vec<TitleRef>, usize) {
     (entries.into_iter().filter_map(|(_, e)| parse_title(g, e)).collect(), n)
 }
 
+// ---------------------------------------------------------------------------------------------
+// Profiles (P1): list, PIN check, switch (docs/catalog/api.md 2.8). Profile ids and the PIN
+// never go into log lines or error messages; logs say "profile #n" (REQ-PRF-017).
+
+impl Catalog {
+    /// The account's profiles in display order (api.md 2.8.1). Two pathEvaluator requests: the
+    /// list length, then the summaries and avatars of profiles 0 to length - 1.
+    pub fn profiles(&self) -> Res<Vec<Profile>> {
+        let g = self.path_request("profiles", &[json!(["profilesList", "summary"]), json!(["profilesList", "current", "summary"])])?;
+        let n = get_path(&g, &["profilesList", "summary"])
+            .and_then(|s| num(s.get("length")))
+            .ok_or_else(|| CatalogError::Parse("profiles: no list length".into()))? as usize;
+        if n == 0 {
+            return Err(CatalogError::Parse("profiles: empty list".into()));
+        }
+        let range = json!({"from": 0, "to": n - 1});
+        let paths = [
+            json!(["profilesList", range, "summary"]),
+            json!(["profilesList", range, "avatar", "images", "byWidth", 320]),
+        ];
+        let g = self.path_request("profiles", &paths)?;
+        let list = g.get("profilesList").and_then(|l| resolve(&g, l)).ok_or_else(|| CatalogError::Parse("profiles: no list".into()))?;
+        let mut out = Vec::new();
+        for i in 0..n {
+            let Some(p) = list.get(i.to_string()).and_then(|e| resolve(&g, e)) else { continue };
+            let Some(sum) = field(&g, p, "summary") else { continue };
+            let Some(id) = sum.get("guid").and_then(Value::as_str).filter(|s| !s.is_empty()) else { continue };
+            let flag = |k: &str| sum.get(k).and_then(Value::as_bool).unwrap_or(false);
+            out.push(Profile {
+                id: id.to_string(),
+                name: decode_html(sum.get("profileName").and_then(Value::as_str).unwrap_or_default()),
+                kids: flag("isKids"),
+                pin: flag("isPinLocked"),
+                avatar: walk(&g, p, &["avatar", "images", "byWidth", "320"]).and_then(Value::as_str).map(str::to_string),
+            });
+        }
+        if out.is_empty() {
+            return Err(CatalogError::Parse("profiles: no profile in the list".into()));
+        }
+        self.lock().profile_ids = out.iter().map(|p| p.id.clone()).collect();
+        Ok(out)
+    }
+
+    /// Make `id` the profile of the web session (api.md 2.8.2, 2.8.4). With `pin`, the PIN check
+    /// comes first; the PIN goes only into that request and is zeroed after it. Then the switch
+    /// request, then `/browse` again (new `authURL` and `userGuid`, shared with `Msl`), then all
+    /// cached catalog data of the old profile is dropped. Manifest, license and playback events
+    /// use the `NETFLIXID` cookies, so they follow the session's profile (api.md 2.8.3).
+    /// The caller must not switch during a playback (api.md 2.8.2).
+    pub fn switch_profile(&self, id: &str, pin: Option<Secret>) -> Result<(), ProfileError> {
+        if id.is_empty() {
+            return Err(CatalogError::Api("profile switch: empty profile id".into()).into());
+        }
+        let n = self.profile_no(id);
+        if msl::read_site(&self.site).profile_guid == id {
+            // No request. The cache is still dropped: the `Site` can show this profile after an
+            // earlier switch that failed after its request (a later /browse re-read on HTTP
+            // 401/404), and cached data may then be from the profile before it.
+            self.clear_profile_data(None);
+            (self.log)(&format!("[catalog] profile {n}: already current, no request"));
+            return Ok(());
+        }
+        if let Some(pin) = pin {
+            self.verify_pin(id, pin)?;
+        }
+        self.switch_request(id)?;
+        // The session is on the new profile from here on, whatever the next steps give. Until
+        // the new `Site` is read, it is of the old profile: no disk cache (`site_stale`). A
+        // failed read keeps it set until a later read works.
+        let epoch = self.clear_profile_data(Some(true));
+        let site = self.read_site_page()?;
+        {
+            let mut st = self.lock();
+            // Another switch since the clear above: its `Site` stays (never seen in one UI).
+            if st.profile_epoch != epoch {
+                drop(st);
+                (self.log)("[catalog] service=netflix site dropped: profile changed");
+                return Err(CatalogError::Api("profile switch: another switch came first".into()).into());
+            }
+            // The new `Site` and the second clear in one state lock: a fetch started between
+            // the first clear and here has the new epoch but sent the old `authURL` and guid;
+            // what it stored is dropped, and `site_stale` ends with the new `Site`.
+            *self.site.write().unwrap_or_else(|e| e.into_inner()) = site;
+            Self::clear_state(&mut st, Some(false));
+        }
+        if msl::read_site(&self.site).profile_guid != id {
+            return Err(CatalogError::Api("profile switch: the session kept another profile".into()).into());
+        }
+        (self.log)(&format!("[catalog] profile {n}: switched"));
+        Ok(())
+    }
+
+    /// Drop all cached catalog data. Fetches started before this store nothing (`profile_epoch`);
+    /// rows of the old home answer StaleRow (`generation`, rule 1). `stale`: the new
+    /// `site_stale`, in the same lock (None: unchanged).
+    /// Returns the new `profile_epoch`.
+    fn clear_profile_data(&self, stale: Option<bool>) -> u64 {
+        let mut st = self.lock();
+        Self::clear_state(&mut st, stale);
+        st.profile_epoch
+    }
+
+    fn clear_state(st: &mut State, stale: Option<bool>) {
+        if let Some(v) = stale {
+            st.site_stale = v;
+        }
+        st.profile_epoch += 1;
+        st.generation += 1;
+        st.home = None;
+        st.rows.clear();
+        st.details.clear();
+        st.seasons.clear();
+        st.episodes.clear();
+        st.search.clear();
+    }
+
+    /// The directory of this service's catalog cache for the current profile (see `cache_dir`).
+    pub fn cache_dir(&self) -> PathBuf {
+        cache_dir(&cache_base(), ServiceId::Netflix, &msl::read_site(&self.site).profile_guid)
+    }
+
+    /// "#n" (1-based place in the last profile list), or "#?" when not in it.
+    fn profile_no(&self, id: &str) -> String {
+        match self.lock().profile_ids.iter().position(|p| p == id) {
+            Some(i) => format!("#{}", i + 1),
+            None => "#?".into(),
+        }
+    }
+
+    fn profile_headers(&self, s: &Site, accept: &str) -> Vec<(&'static str, String)> {
+        vec![
+            ("User-Agent", msl::UA.to_string()),
+            ("Cookie", self.cookies.header()),
+            ("Accept", accept.to_string()),
+            ("x-netflix.nq.stack", "prod".to_string()),
+            ("x-netflix.request.client.user.guid", s.profile_guid.clone()),
+        ]
+    }
+
+    /// POST the PIN check (api.md 2.8.4). The body is built in a `Secret` with enough capacity,
+    /// so no copy of the PIN is left in freed memory by a reallocation.
+    fn verify_pin(&self, id: &str, pin: Secret) -> Result<(), ProfileError> {
+        let (headers, body) = {
+            let s = msl::read_site(&self.site);
+            if s.auth_url.is_empty() {
+                return Err(CatalogError::Parse(format!("reactContext without authURL ({})", s.catalog_diag)).into());
+            }
+            let mut body = Secret::with_capacity(6 * (pin.len() + id.len() + s.auth_url.len()) + 64);
+            body.push_str("{\"pin\":");
+            push_json_str(&mut body, pin.expose());
+            body.push_str(",\"action\":\"verify\",\"guid\":");
+            push_json_str(&mut body, id);
+            body.push_str(",\"authURL\":");
+            push_json_str(&mut body, &s.auth_url);
+            body.push('}');
+            let mut headers = self.profile_headers(&s, "application/json, text/javascript, */*");
+            headers.push(("Content-Type", "application/json".to_string()));
+            (headers, body)
+        };
+        drop(pin);
+        let r = self.post_retry("profile PIN", PROFILE_LOCK_URL, &headers, body.expose());
+        drop(body);
+        let (code, text) = r?;
+        match code {
+            200 => {}
+            401 => return Err(ProfileError::WrongPin),
+            c => return Err(CatalogError::Api(format!("profile PIN: HTTP {c}")).into()),
+        }
+        let v: Value = serde_json::from_str(&text).map_err(|_| CatalogError::Parse("profile PIN: response is not JSON".into()))?;
+        if v.get("status").and_then(Value::as_str) == Some("error") {
+            return Err(CatalogError::Api("profile PIN: the service returned an error".into()).into());
+        }
+        if v.get("success") == Some(&Value::Bool(true)) { Ok(()) } else { Err(ProfileError::WrongPin) }
+    }
+
+    /// GET the switch (api.md 2.8.2). The guid header is the profile before the switch.
+    fn switch_request(&self, id: &str) -> Result<(), ProfileError> {
+        let (url, headers) = {
+            let s = msl::read_site(&self.site);
+            if s.auth_url.is_empty() {
+                return Err(CatalogError::Parse(format!("reactContext without authURL ({})", s.catalog_diag)).into());
+            }
+            let ms = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+            let url = format!(
+                "{PROFILE_SWITCH_URL}?switchProfileGuid={}&_={ms}&authURL={}",
+                form_encode(id),
+                form_encode(&s.auth_url)
+            );
+            (url, self.profile_headers(&s, "*/*"))
+        };
+        let (code, text) = self.with_retry("profile switch", || self.http.get(&url, &headers))?;
+        match code {
+            200 => {}
+            c => return Err(CatalogError::Api(format!("profile switch: HTTP {c}")).into()),
+        }
+        let v: Value = serde_json::from_str(&text).map_err(|_| CatalogError::Parse("profile switch: response is not JSON".into()))?;
+        match v.get("status").and_then(Value::as_str) {
+            Some("success") => Ok(()),
+            _ => Err(CatalogError::Api("profile switch: the service refused the profile".into()).into()),
+        }
+    }
+}
+
+/// Base directory of the catalog cache: `$XDG_CACHE_HOME/omniplay/catalog`, else
+/// `~/.cache/omniplay/catalog`.
+pub fn cache_base() -> PathBuf {
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache"));
+    base.join("omniplay").join("catalog")
+}
+
+/// Catalog cache directory of one profile (REQ-PRF-032): `<base>/<service>/<hash>`. The hash is
+/// the first 16 hex characters of SHA-256 of the profile id, so the path has no plain id.
+pub fn cache_dir(base: &Path, svc: ServiceId, profile_id: &str) -> PathBuf {
+    base.join(svc.name()).join(profile_hash(profile_id))
+}
+
+/// First 16 hex characters of SHA-256 of `id`.
+pub fn profile_hash(id: &str) -> String {
+    Sha256::digest(id.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect()
+}
+
+/// Append `s` as a JSON string literal (quotes and escapes), without a temporary copy.
+fn push_json_str(out: &mut Secret, s: &str) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if (c as u32) < 0x20 => {
+                out.push_str("\\u00");
+                out.push(HEX[(c as usize) >> 4] as char);
+                out.push(HEX[(c as usize) & 15] as char);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+/// Follow `keys` from `v`, resolving refs and atoms on the way.
+fn walk<'a>(g: &'a Value, v: &'a Value, keys: &[&str]) -> Option<&'a Value> {
+    let mut cur = v;
+    for k in keys {
+        cur = resolve(g, cur)?.get(*k)?;
+    }
+    resolve(g, cur)
+}
+
+/// Decode the HTML entities of a profile name (api.md 2.8.1): the named ones Netflix uses and
+/// numeric ones. An unknown entity stays as is.
+fn decode_html(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find('&') {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        let end = rest.find(';').filter(|&e| e <= 10);
+        let decoded = end.and_then(|e| {
+            let name = &rest[1..e];
+            let c = match name {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                "nbsp" => Some('\u{a0}'),
+                _ => {
+                    let n = if let Some(h) = name.strip_prefix("#x").or_else(|| name.strip_prefix("#X")) {
+                        u32::from_str_radix(h, 16).ok()
+                    } else {
+                        name.strip_prefix('#').and_then(|d| d.parse().ok())
+                    };
+                    n.and_then(char::from_u32)
+                }
+            };
+            c.map(|c| (c, e))
+        });
+        match decoded {
+            Some((c, e)) => {
+                out.push(c);
+                rest = &rest[e + 1..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
 
 // ---------------------------------------------------------------------------------------------
 // Source (TD-MULTISRC): the browse pages give ids as strings; the catalog keeps its u64 ids.
@@ -986,8 +1448,31 @@ fn source_id(id: &str) -> Res<u64> {
 }
 
 impl service::Source for Catalog {
+    /// The home, then the catalog cache of the profile is overwritten (M5, REQ-MSV-044). The
+    /// profile (`profile_epoch`, `profile_guid`) is taken before the fetch; the cache is written
+    /// only when no switch came during the fetch, to the directory of that profile, and only
+    /// when `site_stale` is clear at the start and at the write (#205 review).
+    /// The state lock is held during the write, so a switch (`clear_profile_data`) waits for it.
     fn home(&self, rows: usize, per_row: usize) -> Res<Home> {
-        Catalog::home(self, rows, per_row)
+        let (epoch, guid, stale) = {
+            let st = self.lock();
+            (st.profile_epoch, msl::read_site(&self.site).profile_guid.clone(), st.site_stale)
+        };
+        let h = Catalog::home(self, rows, per_row)?;
+        let st = self.lock();
+        // A switch during the fetch, or a `Site` that may be of the profile before a switch
+        // (at the start or now): not written.
+        if st.profile_epoch != epoch || stale || st.site_stale {
+            drop(st);
+            crate::catalog_cache::skip_profile_changed(ServiceId::Netflix);
+            return Ok(h);
+        }
+        if let Some(base) = &self.cache_base {
+            let dir = (!guid.is_empty()).then(|| cache_dir(base, ServiceId::Netflix, &guid));
+            crate::catalog_cache::store(dir, ServiceId::Netflix, &h);
+        }
+        drop(st);
+        Ok(h)
     }
     fn row_op(&self, old: &Row, from: u32, rows: usize, per_row: usize) -> Res<RowOutcome> {
         Catalog::row_op(self, old, from, rows, per_row)
@@ -1012,6 +1497,12 @@ impl service::Source for Catalog {
             self.invalidate_after_play(id);
         }
     }
+    fn profiles(&self) -> Result<Vec<Profile>, ProfileError> {
+        Ok(Catalog::profiles(self)?)
+    }
+    fn switch_profile(&self, id: &str, pin: Option<Secret>) -> Result<(), ProfileError> {
+        Catalog::switch_profile(self, id, pin)
+    }
 }
 
 #[cfg(test)]
@@ -1020,6 +1511,7 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc::{channel, Receiver, Sender};
 
     const AUTH: &str = "AUTHURL-SECRET-0123";
     const COOKIE_VAL: &str = "COOKIE-SECRET-4567";
@@ -1091,6 +1583,9 @@ mod tests {
                 .collect();
             assert!(body.ends_with(&format!("authURL={}", form_encode(AUTH))));
             (self.handler)(&paths)
+        }
+        fn get(&self, url: &str, _: &[(&str, String)]) -> Result<(u16, String), String> {
+            panic!("unexpected GET {url}")
         }
         fn fetch_site(&self, _: &Cookies) -> Result<Site, SiteError> {
             self.sites.fetch_add(1, Ordering::SeqCst);
@@ -1347,6 +1842,78 @@ mod tests {
         assert_eq!(h.generation, 1, "a fill does not start a new generation");
     }
 
+    /// UX-HOME (REQ-UX-001): the billboard is item 0 of the first billboard row, with synopsis
+    /// and backdrop from the same home request; billboard rows are never listed.
+    #[test]
+    fn home_billboard_rows() {
+        fn with_art(mut g: Value, ids: &[u64]) -> Value {
+            for id in ids {
+                let v = &mut g["videos"][id.to_string()];
+                v["synopsis"] = atom(json!(format!("Synopsis {id}")));
+                v["boxarts"]["_1920x1080"] = json!({"jpg": atom(json!({"url": format!("https://example.invalid/w/{id}.jpg?sig=QSECRET")}))});
+            }
+            g
+        }
+        let cases: [(&[L], &[u64], Option<u64>); 3] = [
+            // No billboard row.
+            (&[L("L-CW", "continueWatching", "Continue", 3), L("L-POP", "popularTitles", "Popular", 30)], &[], None),
+            // One, at rank 1.
+            (&[L("L-CW", "continueWatching", "Continue", 3), L("L-BB", "billboard", "B", 1), L("L-POP", "popularTitles", "Popular", 30)], &[2000], Some(2000)),
+            // Three: the first one wins.
+            (
+                &[L("L-B1", "billboard", "B", 2), L("L-B2", "billboard", "B", 1), L("L-CW", "continueWatching", "Continue", 3), L("L-B3", "billboard", "B", 1), L("L-POP", "popularTitles", "Popular", 30)],
+                &[1000, 2000, 4000],
+                Some(1000),
+            ),
+        ];
+        for (lists, art, want) in cases {
+            let g = with_art(home_graph(lists), art);
+            let t = fake(move |p| {
+                assert!(is_home(p));
+                assert_eq!(p.len(), 6, "one request: 4 paths as before, synopsis, backdrop");
+                assert_eq!(p[4], json!(["loco", {"from": 0, "to": 11}, 0, "reference", "synopsis"]));
+                assert_eq!(p[5], json!(["loco", {"from": 0, "to": 11}, 0, "reference", "boxarts", "_1920x1080", "jpg"]));
+                ok(g.clone())
+            });
+            let h = t.cat.home(10, 2).unwrap();
+            assert_eq!(t.posts(), 1, "no request beyond the home request");
+            assert_eq!(h.rows.iter().map(|r| r.id.list_id.as_str()).collect::<Vec<_>>(), ["L-CW", "L-POP"], "billboard rows are not listed");
+            assert!(h.rows.iter().all(|r| r.context != "billboard"));
+            let Some(id) = want else {
+                assert_eq!(h.billboard, None);
+                continue;
+            };
+            let b = h.billboard.clone().expect("billboard");
+            assert_eq!((b.item.id.clone(), b.item.title.clone(), b.item.kind), (id.to_string(), format!("Title {id}"), Kind::Movie));
+            assert_eq!(b.synopsis, format!("Synopsis {id}"));
+            let bd = b.backdrop.expect("backdrop");
+            assert_eq!((bd.display_url(), bd.width, bd.height), (format!("https://example.invalid/w/{id}.jpg").as_str(), 1920, 1080));
+            // Cached with the rows.
+            assert_eq!(t.cat.home(2, 2).unwrap().billboard, h.billboard);
+            assert_eq!(t.posts(), 1);
+        }
+    }
+
+    /// A billboard row beyond the ranks of the home request has no items: no billboard, no error.
+    #[test]
+    fn home_billboard_beyond_request() {
+        let t = fake(|p| {
+            assert!(is_home(p));
+            let mut g = home_graph(&[
+                L("L-A", "trendingNow", "A", 5),
+                L("L-C", "popularTitles", "C", 5),
+                L("L-D", "newRelease", "D", 5),
+                L("L-E", "genre", "E", 5),
+                L("L-BB", "billboard", "B", 1),
+            ]);
+            g["lists"]["L-BB"] = json!({"componentSummary": atom(json!({"context": "billboard", "displayName": "B", "length": 1}))});
+            ok(g)
+        });
+        let h = t.cat.home(2, 2).unwrap();
+        assert_eq!(h.billboard, None);
+        assert!(h.rows.iter().all(|r| r.context != "billboard"));
+    }
+
     #[test]
     fn row_paging_next() {
         let t = fake(|p| {
@@ -1408,12 +1975,42 @@ mod tests {
                 request_id: Some("req-1".into()),
                 track_id: Some(14170286),
                 backdrop: Some(Image { url: "https://example.invalid/big.jpg?x=1".into(), width: 1920, height: 1080 }),
+                current_episode: None,
             }
         );
         assert_eq!(t.cat.details(22222301).unwrap().track_id, Some(14170289), "episode track id");
         // Unknown id: no data.
         let t2 = fake(|_| ok(json!({"videos": {}})));
         assert_eq!(t2.cat.details(1), Err(CatalogError::Api("no data for video 1".into())));
+    }
+
+    /// UX-DETAILS (REQ-UX-011): the details request also asks for the show's `current` episode
+    /// (one request, 3 paths). A movie, or a show without it: None.
+    #[test]
+    fn details_current_episode() {
+        let t = fake(|p| {
+            assert_eq!(p.len(), 3);
+            let id = p[0][1][0].as_u64().unwrap();
+            assert_eq!(p[2], json!(["videos", [id], "current", "summary"]));
+            let mut v = json!({"title": atom(json!("影集")), "summary": atom(json!({"id": id, "type": if id == 1 { "movie" } else { "show" }}))});
+            let mut g = json!({});
+            if id == 33333300 {
+                v["current"] = rf(json!(["videos", "33333402"]));
+                g["33333402"] = json!({"summary": atom(json!({"id": 33333402, "type": "episode", "season": 2, "episode": 2}))});
+            } else if id == 33333310 {
+                // Ref only, no summary: the id of the ref, no season.
+                v["current"] = rf(json!(["videos", "33333411"]));
+                g["33333411"] = json!({"title": atom(json!("x"))});
+            } else if id == 1 {
+                v["current"] = rf(json!(["videos", "1"]));
+            }
+            g[id.to_string()] = v;
+            ok(json!({"videos": g}))
+        });
+        assert_eq!(t.cat.details(33333300).unwrap().current_episode, Some(EpisodeRef { id: "33333402".into(), season: Some(2) }));
+        assert_eq!(t.cat.details(33333310).unwrap().current_episode, Some(EpisodeRef { id: "33333411".into(), season: None }));
+        assert_eq!(t.cat.details(33333320).unwrap().current_episode, None, "no current");
+        assert_eq!(t.cat.details(1).unwrap().current_episode, None, "a movie");
     }
 
     #[test]
@@ -1437,7 +2034,7 @@ mod tests {
                     "seasons": {"22222221": {"episodes": {"0": rf(json!(["videos", "22222301"])), "1": rf(json!(["videos", "22222302"]))}}},
                     "videos": {
                         "22222301": {"title": atom(json!("Pilot")), "summary": atom(json!({"id": 22222301, "type": "episode", "season": 1, "episode": 1})),
-                                     "runtime": atom(json!(3000)), "bookmarkPosition": atom(json!(600)), "creditsOffset": atom(json!(2880)),
+                                     "runtime": atom(json!(3000)), "bookmarkPosition": atom(json!(600)), "creditsOffset": atom(json!(2880)), "synopsis": atom(json!("第 1 集簡介")),
                                      "interestingMoment": {"_665x375": {"jpg": atom(json!({"url": "https://example.invalid/s.jpg"}))}}},
                         "22222302": {"title": atom(json!("Two")), "summary": atom(json!({"id": 22222302, "type": "episode", "season": 1, "episode": 2})),
                                      "runtime": atom(json!(3100)), "bookmarkPosition": atom(json!(-1))}}
@@ -1465,8 +2062,10 @@ mod tests {
                 bookmark_s: Some(600),
                 credits_offset_s: Some(2880),
                 still: Some(Image { url: "https://example.invalid/s.jpg".into(), width: 665, height: 375 }),
+                synopsis: Some("第 1 集簡介".into()),
             }
         );
+        assert_eq!(e.items[1].synopsis, None, "no synopsis: None");
         assert_eq!((e.items[1].number, e.items[1].bookmark_s, e.items[1].credits_offset_s, e.items[1].still.clone()), (2, None, None, None));
     }
 
@@ -1755,6 +2354,7 @@ mod tests {
         let home = Home {
             generation: 2,
             rows: vec![row(0, "genre", "Drama"), row(3, "genre", "Comedy"), row(6, "genre", "Drama"), row(9, "genre", "Drama")],
+            billboard: None,
         };
         assert_eq!(match_row(&home, &row(7, "genre", "Drama")), Some(2));
         assert_eq!(match_row(&home, &row(1, "genre", "Drama")), Some(0));
@@ -2106,5 +2706,792 @@ mod tests {
         }
         // Without init() in this process, check never fails.
         assert_eq!(inject_check(), Ok(()));
+    }
+
+    // ---- profiles (P1) ----
+
+    const PRF: [&str; 3] = ["FAKEPRF-AAAA-0001", "FAKEPRF-BBBB-0002", "FAKEPRF-CCCC-0003"];
+    /// The fake PIN of `PRF[2]`, and a wrong one.
+    const PIN: &str = "97531";
+    const BAD_PIN: &str = "13579";
+
+    fn fixture(name: &str) -> String {
+        match name {
+            "list" => include_str!("../tests/fixtures/profiles/list.json"),
+            "switch_ok" => include_str!("../tests/fixtures/profiles/switch_ok.json"),
+            "switch_error" => include_str!("../tests/fixtures/profiles/switch_error.json"),
+            "pin_ok" => include_str!("../tests/fixtures/profiles/pin_ok.json"),
+            "pin_bad" => include_str!("../tests/fixtures/profiles/pin_bad.json"),
+            _ => unreachable!(),
+        }
+        .to_string()
+    }
+
+    #[derive(Clone, Debug)]
+    struct Req {
+        method: &'static str,
+        url: String,
+        headers: Vec<(String, String)>,
+        body: String,
+    }
+
+    impl Req {
+        fn header(&self, k: &str) -> Option<&str> {
+            self.headers.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str())
+        }
+        fn guid(&self) -> &str {
+            self.header("x-netflix.request.client.user.guid").unwrap()
+        }
+    }
+
+    /// Fake server with a web session: the switch changes its current profile, `/browse` reports it
+    /// (with a new `authURL` per profile). `pin_answer` overrides the PIN check answer.
+    struct PFake {
+        current: Arc<Mutex<String>>,
+        reqs: Arc<Mutex<Vec<Req>>>,
+        sites: Arc<AtomicUsize>,
+        pin_answer: Arc<Mutex<Option<(u16, String)>>>,
+        /// `/browse` reads that fail (connection error) before the next good one.
+        site_fails: Arc<AtomicUsize>,
+        /// pathEvaluator requests that answer HTTP 401 before the next good one.
+        path_401: Arc<AtomicUsize>,
+        hold_post: Hold,
+        hold_site: Hold,
+    }
+
+    /// One-shot hold of the next request: it sends on the first channel when it arrives, then
+    /// waits for one message on the second before it answers.
+    type Hold = Arc<Mutex<Option<(Sender<()>, Receiver<()>)>>>;
+
+    fn wait_hold(h: &Hold) {
+        let held = h.lock().unwrap().take();
+        if let Some((entered, release)) = held {
+            entered.send(()).unwrap();
+            release.recv().unwrap();
+        }
+    }
+
+    /// Arm `h`: (request arrived, let it answer).
+    fn arm(h: &Hold) -> (Receiver<()>, Sender<()>) {
+        let (entered_tx, entered_rx) = channel();
+        let (release_tx, release_rx) = channel();
+        *h.lock().unwrap() = Some((entered_tx, release_rx));
+        (entered_rx, release_tx)
+    }
+
+    /// Take one from a fault counter; true when there was one.
+    fn take_fault(n: &AtomicUsize) -> bool {
+        let mut v = n.load(Ordering::SeqCst);
+        while v > 0 {
+            match n.compare_exchange(v, v - 1, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => return true,
+                Err(now) => v = now,
+            }
+        }
+        false
+    }
+
+    fn auth_of(guid: &str) -> String {
+        format!("{AUTH}-{}", PRF.iter().position(|p| *p == guid).unwrap())
+    }
+
+    impl Http for PFake {
+        fn post(&self, url: &str, headers: &[(&str, String)], body: &str) -> Result<(u16, String), String> {
+            self.reqs.lock().unwrap().push(Req {
+                method: "POST",
+                url: url.into(),
+                headers: headers.iter().map(|(k, v)| (k.to_string(), v.clone())).collect(),
+                body: body.into(),
+            });
+            if url == PROFILE_LOCK_URL {
+                if let Some(a) = self.pin_answer.lock().unwrap().clone() {
+                    return Ok(a);
+                }
+                let v: Value = serde_json::from_str(body).unwrap();
+                let ok = v["pin"] == PIN && v["guid"] == PRF[2];
+                return Ok((200, fixture(if ok { "pin_ok" } else { "pin_bad" })));
+            }
+            assert!(url.ends_with(&format!("/pathEvaluator?{QUERY}")), "{url}");
+            wait_hold(&self.hold_post);
+            if take_fault(&self.path_401) {
+                return Ok((401, String::new()));
+            }
+            let paths: Vec<Value> = body
+                .split('&')
+                .filter_map(|kv| kv.strip_prefix("path="))
+                .map(|p| serde_json::from_str(&form_decode(p)).unwrap())
+                .collect();
+            if paths[0][0] == "profilesList" {
+                return Ok((200, fixture("list")));
+            }
+            if is_home(&paths) {
+                return ok(home_graph(HOME1));
+            }
+            if paths[0][0] == "videos" {
+                return ok(json!({"videos": {"1001": {"title": atom(json!("x"))}}}));
+            }
+            let list = first_list(&paths).unwrap();
+            ok(row_graph(&list, 0, 3))
+        }
+        fn get(&self, url: &str, headers: &[(&str, String)]) -> Result<(u16, String), String> {
+            self.reqs.lock().unwrap().push(Req {
+                method: "GET",
+                url: url.into(),
+                headers: headers.iter().map(|(k, v)| (k.to_string(), v.clone())).collect(),
+                body: String::new(),
+            });
+            let q = url.strip_prefix(&format!("{PROFILE_SWITCH_URL}?")).expect("switch URL");
+            let guid = q.split('&').find_map(|kv| kv.strip_prefix("switchProfileGuid=")).unwrap();
+            if PRF.contains(&guid) {
+                *self.current.lock().unwrap() = guid.to_string();
+                Ok((200, fixture("switch_ok")))
+            } else {
+                Ok((200, fixture("switch_error")))
+            }
+        }
+        fn fetch_site(&self, _: &Cookies) -> Result<Site, SiteError> {
+            self.sites.fetch_add(1, Ordering::SeqCst);
+            // The session's profile when the request is sent: a held answer is of that profile.
+            let cur = self.current.lock().unwrap().clone();
+            wait_hold(&self.hold_site);
+            if take_fault(&self.site_fails) {
+                return Err(SiteError::Network("site request failed".into()));
+            }
+            let mut s = site("https://example.invalid/api", "v1");
+            s.auth_url = auth_of(&cur);
+            s.profile_guid = cur;
+            Ok(s)
+        }
+    }
+
+    struct P {
+        cat: Catalog,
+        reqs: Arc<Mutex<Vec<Req>>>,
+        sites: Arc<AtomicUsize>,
+        logs: Arc<Mutex<Vec<String>>>,
+        shared: Arc<RwLock<Site>>,
+        pin_answer: Arc<Mutex<Option<(u16, String)>>>,
+        site_fails: Arc<AtomicUsize>,
+        path_401: Arc<AtomicUsize>,
+        hold_post: Hold,
+        hold_site: Hold,
+    }
+
+    impl P {
+        fn reqs(&self) -> Vec<Req> {
+            self.reqs.lock().unwrap().clone()
+        }
+        fn guid(&self) -> String {
+            msl::read_site(&self.shared).profile_guid.clone()
+        }
+    }
+
+    fn pfake() -> P {
+        let current = Arc::new(Mutex::new(PRF[0].to_string()));
+        let reqs = Arc::new(Mutex::new(Vec::new()));
+        let sites = Arc::new(AtomicUsize::new(0));
+        let logs = Arc::new(Mutex::new(Vec::new()));
+        let pin_answer = Arc::new(Mutex::new(None));
+        let mut s = site("https://example.invalid/api", "v1");
+        s.profile_guid = PRF[0].into();
+        s.auth_url = auth_of(PRF[0]);
+        let shared = msl::shared(s);
+        let site_fails = Arc::new(AtomicUsize::new(0));
+        let path_401 = Arc::new(AtomicUsize::new(0));
+        let hold_post: Hold = Arc::default();
+        let hold_site: Hold = Arc::default();
+        let http = PFake {
+            current,
+            reqs: reqs.clone(),
+            sites: sites.clone(),
+            pin_answer: pin_answer.clone(),
+            site_fails: site_fails.clone(),
+            path_401: path_401.clone(),
+            hold_post: hold_post.clone(),
+            hold_site: hold_site.clone(),
+        };
+        let l = logs.clone();
+        let cat = Catalog::with_parts(
+            cookies(),
+            shared.clone(),
+            Box::new(http),
+            Arc::new(Instant::now),
+            Arc::new(move |m| l.lock().unwrap().push(m.to_string())),
+            vec![Duration::from_millis(1); 3],
+        );
+        P { cat, reqs, sites, logs, shared, pin_answer, site_fails, path_401, hold_post, hold_site }
+    }
+
+    fn secret(s: &str) -> Option<Secret> {
+        Some(Secret::new(s.to_string()))
+    }
+
+    #[test]
+    fn profiles_list_matches_fixture() {
+        let t = pfake();
+        let list = t.cat.profiles().unwrap();
+        let want = vec![
+            Profile {
+                id: PRF[0].into(),
+                name: "Fake & Owner".into(),
+                kids: false,
+                pin: false,
+                avatar: Some("https://example.invalid/avatar/1.png".into()),
+            },
+            Profile {
+                id: PRF[1].into(),
+                name: "Fake Kids 兒童".into(),
+                kids: true,
+                pin: false,
+                avatar: Some("https://example.invalid/avatar/2.png".into()),
+            },
+            Profile { id: PRF[2].into(), name: "Fake <Locked>".into(), kids: false, pin: true, avatar: None },
+        ];
+        assert_eq!(list, want);
+        // Through the Source trait too.
+        assert_eq!(service::Source::profiles(&t.cat).unwrap(), want);
+        // Two requests: the length, then the range 0..length-1 (not a fixed 0..5).
+        let r = t.reqs();
+        assert_eq!(r.len(), 4);
+        let paths = |b: &str| -> Vec<Value> {
+            b.split('&').filter_map(|kv| kv.strip_prefix("path=")).map(|p| serde_json::from_str(&form_decode(p)).unwrap()).collect()
+        };
+        assert_eq!(paths(&r[0].body), vec![json!(["profilesList", "summary"]), json!(["profilesList", "current", "summary"])]);
+        assert_eq!(
+            paths(&r[1].body),
+            vec![
+                json!(["profilesList", {"from": 0, "to": 2}, "summary"]),
+                json!(["profilesList", {"from": 0, "to": 2}, "avatar", "images", "byWidth", 320])
+            ]
+        );
+        assert!(r.iter().all(|q| q.guid() == PRF[0]));
+    }
+
+    #[test]
+    fn profiles_empty_or_bad_list_is_error() {
+        let t = fake(|_| ok(json!({"profilesList": {"summary": atom(json!({"length": 0}))}})));
+        assert_eq!(t.cat.profiles(), Err(CatalogError::Parse("profiles: empty list".into())));
+        let t = fake(|_| ok(json!({})));
+        assert_eq!(t.cat.profiles(), Err(CatalogError::Parse("profiles: no list length".into())));
+    }
+
+    #[test]
+    fn switch_without_pin_then_all_requests_use_new_profile() {
+        let t = pfake();
+        t.cat.profiles().unwrap();
+        // Data of profile A is cached before the switch.
+        let home_a = t.cat.home(3, 2).unwrap();
+        let cw_a = t.cat.continue_watching().unwrap().unwrap();
+        let before = t.reqs().len();
+        t.cat.switch_profile(PRF[1], None).unwrap();
+        let r = t.reqs();
+        let sw = &r[before];
+        assert_eq!(r.len(), before + 1, "only the switch request (no PIN check)");
+        assert_eq!(sw.method, "GET");
+        assert!(sw.url.starts_with(&format!("{PROFILE_SWITCH_URL}?switchProfileGuid={}&_=", PRF[1])), "{}", sw.url);
+        assert!(sw.url.ends_with(&format!("&authURL={}", form_encode(&auth_of(PRF[0])))));
+        assert_eq!(sw.guid(), PRF[0], "the guid header is the profile before the switch");
+        assert_eq!(sw.header("x-netflix.nq.stack"), Some("prod"));
+        assert_eq!(sw.header("Accept"), Some("*/*"));
+        assert_eq!(sw.header("Cookie"), Some(cookies().header().as_str()));
+        assert_eq!(t.sites.load(Ordering::SeqCst), 1, "/browse read again after the switch");
+        // Shared Site (also read by Msl for manifest, license and events) has the new profile and authURL.
+        assert_eq!(t.guid(), PRF[1]);
+        assert_eq!(msl::read_site(&t.shared).auth_url, auth_of(PRF[1]));
+        // Old rows are stale; home, continue watching and list rows are fetched again for B.
+        assert_eq!(t.cat.row(&cw_a.id, 0), Err(CatalogError::StaleRow));
+        let home_b = t.cat.home(3, 2).unwrap();
+        assert!(home_b.generation > home_a.generation);
+        let cw_b = t.cat.continue_watching().unwrap().unwrap();
+        let list = home_b.rows.iter().find(|r| r.context == "popularTitles").unwrap();
+        t.cat.row(&list.id, 0).unwrap();
+        assert_eq!(t.cat.details(1001).unwrap().title, "x");
+        let after: Vec<Req> = t.reqs().into_iter().skip(before + 1).collect();
+        assert!(after.len() >= 4, "{}", after.len());
+        for q in &after {
+            assert_eq!(q.guid(), PRF[1], "{}", q.url);
+            assert!(q.body.ends_with(&format!("authURL={}", form_encode(&auth_of(PRF[1])))));
+            assert_eq!(q.header("Cookie"), Some(cookies().header().as_str()), "same web session as Msl");
+        }
+        assert_eq!(cw_b.context, "continueWatching");
+        // Through the Source trait: back to A.
+        service::Source::switch_profile(&t.cat, PRF[0], None).unwrap();
+        assert_eq!(t.guid(), PRF[0]);
+    }
+
+    /// Cached data of profile A, as an old `RowId` and a details entry.
+    fn cache_a(t: &P) -> RowId {
+        t.cat.details(1001).unwrap();
+        let cw = t.cat.continue_watching().unwrap().unwrap();
+        assert_eq!(t.cat.lock().details.len(), 1);
+        cw.id
+    }
+
+    fn assert_cache_dropped(t: &P, old: &RowId) {
+        assert_eq!(t.cat.row(old, 0), Err(CatalogError::StaleRow));
+        let st = t.cat.lock();
+        assert!(st.details.is_empty() && st.home.is_none() && st.rows.is_empty());
+    }
+
+    /// F1: the switch request succeeded, the /browse read after it failed. The session is on B,
+    /// so the cache of A is dropped although `switch_profile` returns an error.
+    #[test]
+    fn switch_then_browse_fails_still_drops_cache() {
+        let t = pfake();
+        let old = cache_a(&t);
+        t.site_fails.store(1, Ordering::SeqCst);
+        assert_eq!(t.cat.switch_profile(PRF[1], None), Err(ProfileError::Failed(CatalogError::Network)));
+        assert_eq!(t.guid(), PRF[0], "Site not re-read");
+        assert_cache_dropped(&t, &old);
+        // Again: the switch goes through this time.
+        t.cat.switch_profile(PRF[1], None).unwrap();
+        assert_eq!(t.guid(), PRF[1]);
+    }
+
+    /// Case 2 of the review: after the failed switch above, an HTTP 401 re-reads /browse, so the
+    /// `Site` shows B. Switching to B again sends no request and still drops the cache.
+    #[test]
+    fn switch_to_profile_already_in_site_drops_cache() {
+        let t = pfake();
+        t.site_fails.store(1, Ordering::SeqCst);
+        assert!(t.cat.switch_profile(PRF[1], None).is_err());
+        // A 401 on a catalog request: /browse again, the Site now shows B.
+        t.path_401.store(1, Ordering::SeqCst);
+        let old = cache_a(&t);
+        assert_eq!(t.guid(), PRF[1]);
+        let before = t.reqs().len();
+        t.cat.switch_profile(PRF[1], None).unwrap();
+        assert_eq!(t.reqs().len(), before, "no request");
+        assert_cache_dropped(&t, &old);
+    }
+
+    #[test]
+    fn switch_to_current_profile_sends_nothing() {
+        let t = pfake();
+        t.cat.switch_profile(PRF[0], secret(PIN)).unwrap();
+        assert!(t.reqs().is_empty());
+        assert_eq!(t.sites.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn switch_with_pin_right_and_wrong() {
+        let t = pfake();
+        t.cat.profiles().unwrap();
+        let n0 = t.reqs().len();
+        // Wrong PIN: WrongPin, no switch request, still A.
+        assert_eq!(t.cat.switch_profile(PRF[2], secret(BAD_PIN)), Err(ProfileError::WrongPin));
+        let r = t.reqs();
+        assert_eq!(r.len(), n0 + 1);
+        assert_eq!(r[n0].url, PROFILE_LOCK_URL);
+        assert_eq!(t.guid(), PRF[0]);
+        // Right PIN: the check, then the switch.
+        t.cat.switch_profile(PRF[2], secret(PIN)).unwrap();
+        let r = t.reqs();
+        assert_eq!(r.len(), n0 + 3);
+        let lock = &r[n0 + 1];
+        assert_eq!((lock.method, lock.url.as_str()), ("POST", PROFILE_LOCK_URL));
+        assert_eq!(lock.header("Content-Type"), Some("application/json"));
+        assert_eq!(lock.header("Accept"), Some("application/json, text/javascript, */*"));
+        assert_eq!(lock.guid(), PRF[0]);
+        assert!(!lock.body.contains(' '), "no spaces in the JSON body");
+        let v: Value = serde_json::from_str(&lock.body).unwrap();
+        assert_eq!(v, json!({"pin": PIN, "action": "verify", "guid": PRF[2], "authURL": auth_of(PRF[0])}));
+        assert_eq!(r[n0 + 2].method, "GET");
+        assert_eq!(t.guid(), PRF[2]);
+    }
+
+    #[test]
+    fn pin_check_answers() {
+        let cases = [
+            ((401, ""), Err(ProfileError::WrongPin)),
+            ((200, r#"{"success":false,"message":"x"}"#), Err(ProfileError::WrongPin)),
+            ((200, r#"{"status":"error","message":"x"}"#), Err(ProfileError::Failed(CatalogError::Api("profile PIN: the service returned an error".into())))),
+            ((500, ""), Err(ProfileError::Failed(CatalogError::Api("profile PIN: HTTP 500".into())))),
+            ((200, "<html>"), Err(ProfileError::Failed(CatalogError::Parse("profile PIN: response is not JSON".into())))),
+        ];
+        for ((code, body), want) in cases {
+            let t = pfake();
+            *t.pin_answer.lock().unwrap() = Some((code, body.into()));
+            assert_eq!(t.cat.switch_profile(PRF[2], secret(PIN)), want, "{code} {body}");
+            assert_eq!(t.guid(), PRF[0], "not switched");
+            assert!(t.reqs().iter().all(|q| q.method == "POST"), "no switch request");
+        }
+    }
+
+    #[test]
+    fn switch_refused_is_other_error() {
+        let t = pfake();
+        let e = t.cat.switch_profile("FAKEPRF-GONE-9999", None).unwrap_err();
+        assert_eq!(e, ProfileError::Failed(CatalogError::Api("profile switch: the service refused the profile".into())));
+        assert!(!e.to_string().contains("FAKEPRF"));
+        assert_eq!(t.guid(), PRF[0]);
+        assert_eq!(t.sites.load(Ordering::SeqCst), 0);
+        assert!(t.cat.switch_profile("", None).is_err());
+    }
+
+    #[test]
+    fn fetch_started_before_switch_is_not_cached() {
+        let t = pfake();
+        let epoch = t.cat.lock().profile_epoch;
+        t.cat.switch_profile(PRF[1], None).unwrap();
+        let d = Details {
+            id: "1".into(),
+            kind: Kind::Movie,
+            title: "old".into(),
+            synopsis: String::new(),
+            year: None,
+            maturity: None,
+            runtime_s: None,
+            season_count: None,
+            episode_count: None,
+            bookmark_s: None,
+            credits_offset_s: None,
+            request_id: None,
+            track_id: None,
+            backdrop: None,
+            current_episode: None,
+        };
+        t.cat.store(epoch, |st, at| {
+            st.details.insert(1, Cached { at, value: d.clone() });
+        });
+        assert!(t.cat.lock().details.is_empty());
+        let now = t.cat.lock().profile_epoch;
+        t.cat.store(now, |st, at| {
+            st.details.insert(1, Cached { at, value: d });
+        });
+        assert_eq!(t.cat.lock().details.len(), 1);
+    }
+
+    /// Run `fetch` on another thread, held in its pathEvaluator request; switch to B meanwhile,
+    /// then let the request answer (data of A, epoch and generation of before the switch).
+    fn fetch_across_switch<R: Send>(t: &P, fetch: impl FnOnce() -> R + Send) -> R {
+        let (entered, release) = arm(&t.hold_post);
+        std::thread::scope(|s| {
+            let h = s.spawn(fetch);
+            entered.recv().unwrap();
+            t.cat.switch_profile(PRF[1], None).unwrap();
+            release.send(()).unwrap();
+            h.join().unwrap()
+        })
+    }
+
+    /// Switch to B on another thread, held in its `/browse` read (after the first cache drop);
+    /// run `fetch` in that window (new epoch, old `Site`), then let `/browse` answer.
+    fn fetch_in_switch_window<R>(t: &P, fetch: impl FnOnce() -> R) -> (R, Result<(), ProfileError>) {
+        let (entered, release) = arm(&t.hold_site);
+        std::thread::scope(|s| {
+            let h = s.spawn(|| t.cat.switch_profile(PRF[1], None));
+            entered.recv().unwrap();
+            let r = fetch();
+            release.send(()).unwrap();
+            (r, h.join().unwrap())
+        })
+    }
+
+    /// POST requests after index `n` all use profile B (guid and authURL).
+    fn assert_posts_for_b(t: &P, n: usize) {
+        let after: Vec<Req> = t.reqs().into_iter().skip(n).filter(|q| q.method == "POST").collect();
+        assert!(!after.is_empty());
+        for q in &after {
+            assert_eq!(q.guid(), PRF[1], "{}", q.url);
+            assert!(q.body.ends_with(&format!("authURL={}", form_encode(&auth_of(PRF[1])))));
+        }
+    }
+
+    #[test]
+    fn details_started_before_switch_not_cached() {
+        let t = pfake();
+        assert_eq!(fetch_across_switch(&t, || t.cat.details(1001)).unwrap().title, "x");
+        assert!(t.cat.lock().details.is_empty());
+        let n = t.reqs().len();
+        t.cat.details(1001).unwrap();
+        assert_posts_for_b(&t, n);
+    }
+
+    #[test]
+    fn row_started_before_switch_not_cached() {
+        let t = pfake();
+        let id = t.cat.home(3, 2).unwrap().rows[0].id.clone();
+        assert!(fetch_across_switch(&t, || t.cat.row(&id, 0)).is_ok());
+        assert!(t.cat.lock().rows.is_empty());
+        assert_eq!(t.cat.row(&id, 0), Err(CatalogError::StaleRow));
+    }
+
+    #[test]
+    fn home_started_before_switch_fetched_again() {
+        let t = pfake();
+        let h = fetch_across_switch(&t, || t.cat.home(3, 2)).unwrap();
+        let r = t.reqs();
+        let posts: Vec<&Req> = r.iter().filter(|q| q.method == "POST").collect();
+        assert_eq!(posts.len(), 2, "the answer of A is dropped, home fetched again");
+        assert_eq!(posts[0].guid(), PRF[0]);
+        assert_eq!(posts[1].guid(), PRF[1]);
+        let st = t.cat.lock();
+        assert_eq!(st.home.as_ref().map(|c| c.generation), Some(h.generation));
+        assert_eq!(h.generation, st.generation);
+    }
+
+    /// #205 review: a switch (new `profile_epoch` and `profile_guid`) while the home request of
+    /// the catalog cache waits: no `home.json` for either profile. The next home, with no switch
+    /// during it, is written to the new profile's directory.
+    #[test]
+    fn home_across_switch_writes_no_cache() {
+        let base = std::env::temp_dir().join(format!("omniplay-m5-nswitch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let file = |id: &str| cache_dir(&base, ServiceId::Netflix, id).join(crate::catalog_cache::FILE);
+        let mut t = pfake();
+        t.cat.cache_base = Some(base.clone());
+        let h = fetch_across_switch(&t, || service::Source::home(&t.cat, 3, 2)).unwrap();
+        assert!(!h.rows.is_empty());
+        assert_eq!(t.guid(), PRF[1]);
+        assert!(!file(PRF[0]).exists(), "profile before: no cache");
+        assert!(!file(PRF[1]).exists(), "profile after: no cache");
+        assert!(!base.exists());
+        service::Source::home(&t.cat, 3, 2).unwrap();
+        assert!(file(PRF[1]).exists());
+        assert!(!file(PRF[0]).exists());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// #205 review 2: a home in the switch window (after the switch request, before the new
+    /// `Site`: new epoch, old guid and `authURL`): no `home.json` for either profile. The next
+    /// home is written to the new profile.
+    #[test]
+    fn home_in_switch_window_writes_no_cache() {
+        let base = std::env::temp_dir().join(format!("omniplay-m5-nwindow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let file = |id: &str| cache_dir(&base, ServiceId::Netflix, id).join(crate::catalog_cache::FILE);
+        let mut t = pfake();
+        t.cat.cache_base = Some(base.clone());
+        let (h, sw) = fetch_in_switch_window(&t, || service::Source::home(&t.cat, 3, 2));
+        assert!(h.is_ok());
+        assert_eq!(sw, Ok(()));
+        assert_eq!(t.guid(), PRF[1]);
+        assert!(!file(PRF[0]).exists(), "profile before: no cache");
+        assert!(!file(PRF[1]).exists(), "profile after: no cache");
+        assert!(!base.exists());
+        service::Source::home(&t.cat, 3, 2).unwrap();
+        assert!(file(PRF[1]).exists());
+        assert!(!file(PRF[0]).exists());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// #205 review 2: the `/browse` read of a switch fails: the `Site` stays of the profile
+    /// before, so no home goes to the disk cache until a new `Site` is read (here the next
+    /// switch, which works).
+    #[test]
+    fn no_cache_after_failed_site_read() {
+        let base = std::env::temp_dir().join(format!("omniplay-m5-nsitefail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let file = |id: &str| cache_dir(&base, ServiceId::Netflix, id).join(crate::catalog_cache::FILE);
+        let mut t = pfake();
+        t.cat.cache_base = Some(base.clone());
+        t.site_fails.store(1, Ordering::SeqCst);
+        assert!(t.cat.switch_profile(PRF[1], None).is_err());
+        assert_eq!(t.guid(), PRF[0], "the old Site stays");
+        let _ = service::Source::home(&t.cat, 3, 2);
+        let _ = service::Source::home(&t.cat, 3, 2);
+        assert!(!base.exists(), "stale Site: nothing written");
+        assert_eq!(t.cat.switch_profile(PRF[1], None), Ok(()));
+        service::Source::home(&t.cat, 3, 2).unwrap();
+        assert!(file(PRF[1]).exists());
+        assert!(!file(PRF[0]).exists());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// #205 review 3, case 1: a catalog request gets HTTP 401, its `/browse` read (sent before
+    /// the switch request, so of profile A) answers after the first clear of a switch to B. The
+    /// answer is dropped: the `Site` stays as it was and `site_stale` stays set, so a home in the
+    /// rest of the switch window writes no cache. After the switch: `Site` B, no `home.json` of
+    /// A or B; the next home is written to B.
+    #[test]
+    fn old_site_read_in_switch_window_dropped() {
+        let base = std::env::temp_dir().join(format!("omniplay-m5-nsite1-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let file = |id: &str| cache_dir(&base, ServiceId::Netflix, id).join(crate::catalog_cache::FILE);
+        let mut t = pfake();
+        t.cat.cache_base = Some(base.clone());
+        t.path_401.store(1, Ordering::SeqCst);
+        let (old_in, old_go) = arm(&t.hold_site);
+        std::thread::scope(|s| {
+            let old = s.spawn(|| service::Source::home(&t.cat, 3, 2));
+            old_in.recv().unwrap();
+            let (sw_in, sw_go) = arm(&t.hold_site);
+            let sw = s.spawn(|| t.cat.switch_profile(PRF[1], None));
+            sw_in.recv().unwrap();
+            // The old /browse answers inside the switch window (after the first clear).
+            old_go.send(()).unwrap();
+            assert!(old.join().unwrap().is_ok());
+            assert_eq!(t.guid(), PRF[0], "the switch's own Site is not there yet");
+            assert!(t.cat.lock().site_stale, "the dropped answer keeps site_stale");
+            // A home in the rest of the window: new epoch, old Site: not written.
+            assert!(service::Source::home(&t.cat, 3, 2).is_ok());
+            sw_go.send(()).unwrap();
+            assert_eq!(sw.join().unwrap(), Ok(()));
+        });
+        assert_eq!(t.guid(), PRF[1]);
+        assert!(!t.cat.lock().site_stale);
+        assert!(!file(PRF[0]).exists(), "profile before: no cache");
+        assert!(!file(PRF[1]).exists(), "profile after: no cache");
+        assert!(t.logs.lock().unwrap().iter().any(|l| l == "[catalog] service=netflix site dropped: profile changed"));
+        service::Source::home(&t.cat, 3, 2).unwrap();
+        assert!(file(PRF[1]).exists());
+        assert!(!file(PRF[0]).exists());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// #205 review 3, case 2: the old `/browse` read (of A) answers after the switch to B is
+    /// done. It does not put the `Site` of A back: the `Site` stays B, and the next home is
+    /// written to B.
+    #[test]
+    fn old_site_read_after_switch_dropped() {
+        let base = std::env::temp_dir().join(format!("omniplay-m5-nsite2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let file = |id: &str| cache_dir(&base, ServiceId::Netflix, id).join(crate::catalog_cache::FILE);
+        let mut t = pfake();
+        t.cat.cache_base = Some(base.clone());
+        t.path_401.store(1, Ordering::SeqCst);
+        let (old_in, old_go) = arm(&t.hold_site);
+        std::thread::scope(|s| {
+            let old = s.spawn(|| service::Source::home(&t.cat, 3, 2));
+            old_in.recv().unwrap();
+            assert_eq!(t.cat.switch_profile(PRF[1], None), Ok(()));
+            assert_eq!(t.guid(), PRF[1]);
+            old_go.send(()).unwrap();
+            assert!(old.join().unwrap().is_ok());
+        });
+        assert_eq!(t.guid(), PRF[1], "the old answer does not put the Site of A back");
+        assert!(!t.cat.lock().site_stale);
+        assert!(!file(PRF[0]).exists());
+        service::Source::home(&t.cat, 3, 2).unwrap();
+        assert!(file(PRF[1]).exists());
+        assert!(!file(PRF[0]).exists());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn details_in_switch_window_not_cached() {
+        let t = pfake();
+        let (stored, sw) = fetch_in_switch_window(&t, || {
+            t.cat.details(1001).unwrap();
+            t.cat.lock().details.len()
+        });
+        assert_eq!(sw, Ok(()));
+        assert_eq!(stored, 1, "stored in the window (epoch after the first drop)");
+        let r = t.reqs();
+        let window = r.iter().find(|q| q.method == "POST").unwrap();
+        assert_eq!(window.guid(), PRF[0], "the window fetch used the old Site");
+        assert!(t.cat.lock().details.is_empty(), "dropped after the new Site");
+        let n = t.reqs().len();
+        t.cat.details(1001).unwrap();
+        assert_posts_for_b(&t, n);
+    }
+
+    #[test]
+    fn home_in_switch_window_not_cached() {
+        let t = pfake();
+        let (h, sw) = fetch_in_switch_window(&t, || t.cat.home(3, 2).unwrap());
+        assert_eq!(sw, Ok(()));
+        assert!(t.cat.lock().home.is_none());
+        let n = t.reqs().len();
+        let h2 = t.cat.home(3, 2).unwrap();
+        assert!(h2.generation > h.generation);
+        assert_posts_for_b(&t, n);
+    }
+
+    #[test]
+    fn row_in_switch_window_not_cached() {
+        let t = pfake();
+        let (id, sw) = fetch_in_switch_window(&t, || {
+            let id = t.cat.home(3, 2).unwrap().rows[0].id.clone();
+            t.cat.row(&id, 0).unwrap();
+            assert_eq!(t.cat.lock().rows.len(), 1);
+            id
+        });
+        assert_eq!(sw, Ok(()));
+        assert!(t.cat.lock().rows.is_empty());
+        assert_eq!(t.cat.row(&id, 0), Err(CatalogError::StaleRow));
+    }
+
+    #[test]
+    fn catalog_cache_dir_per_profile_hashed() {
+        let base = Path::new("/cache/omniplay/catalog");
+        let a = cache_dir(base, ServiceId::Netflix, PRF[0]);
+        let b = cache_dir(base, ServiceId::Netflix, PRF[1]);
+        assert_ne!(a, b);
+        for (p, id) in [(&a, PRF[0]), (&b, PRF[1])] {
+            let s = p.to_str().unwrap();
+            assert!(!s.contains(id) && !s.contains("FAKEPRF"), "{s}");
+            let h = p.file_name().unwrap().to_str().unwrap();
+            assert_eq!(h.len(), 16);
+            assert!(h.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+            assert_eq!(p.parent().unwrap(), base.join("netflix"));
+        }
+        // SHA-256("abc") = ba7816bf8f01cfea...
+        assert_eq!(profile_hash("abc"), "ba7816bf8f01cfea");
+        // The catalog's own directory follows the switch.
+        let t = pfake();
+        let before = t.cat.cache_dir();
+        t.cat.switch_profile(PRF[1], None).unwrap();
+        let after = t.cat.cache_dir();
+        assert_ne!(before, after);
+        assert_eq!(after.file_name(), b.file_name());
+        assert!(after.ends_with(Path::new("omniplay/catalog/netflix").join(b.file_name().unwrap())));
+    }
+
+    #[test]
+    fn decode_html_entities() {
+        for (i, o) in [
+            ("Tom &amp; Jerry", "Tom & Jerry"),
+            ("&lt;a&gt; &quot;b&quot; &apos;c&#39;", "<a> \"b\" 'c'"),
+            ("&#x5152;&#31461;", "兒童"),
+            ("a & b", "a & b"),
+            ("&unknown; &", "&unknown; &"),
+            ("&#xZZ;&#99999999;", "&#xZZ;&#99999999;"),
+            ("", ""),
+        ] {
+            assert_eq!(decode_html(i), o, "{i}");
+        }
+    }
+
+    #[test]
+    fn push_json_str_escapes() {
+        let mut s = Secret::with_capacity(64);
+        push_json_str(&mut s, "a\"b\\c\n\u{1}é");
+        let v: Value = serde_json::from_str(s.expose()).unwrap();
+        assert_eq!(v, json!("a\"b\\c\n\u{1}é"));
+    }
+
+    /// REQ-PRF-017, REQ-PRF-033: no profile id and no PIN in logs, errors or Debug output.
+    #[test]
+    fn profile_ids_and_pin_not_in_logs_or_errors() {
+        let t = pfake();
+        let mut text = Vec::new();
+        let list = t.cat.profiles().unwrap();
+        text.push(format!("{list:?}"));
+        for r in [
+            t.cat.switch_profile(PRF[2], secret(BAD_PIN)),
+            t.cat.switch_profile(PRF[2], secret(PIN)),
+            t.cat.switch_profile(PRF[1], None),
+            t.cat.switch_profile(PRF[1], None),
+            t.cat.switch_profile("FAKEPRF-GONE-9999", secret(PIN)),
+            t.cat.switch_profile("FAKEPRF-GONE-9999", None),
+        ] {
+            text.push(format!("{r:?}"));
+            if let Err(e) = r {
+                text.push(e.to_string());
+            }
+        }
+        *t.pin_answer.lock().unwrap() = Some((500, String::new()));
+        let e = t.cat.switch_profile(PRF[2], secret(PIN)).unwrap_err();
+        text.push(format!("{e} {e:?}"));
+        let logs = t.logs.lock().unwrap().clone();
+        assert!(logs.iter().any(|l| l.contains("profile #2: switched")), "{logs:?}");
+        assert!(logs.iter().any(|l| l.contains("profile #3: switched")), "{logs:?}");
+        text.extend(logs);
+        let all = text.join("\n");
+        for s in PRF.iter().chain(&["FAKEPRF", PIN, BAD_PIN, "Fake &", "Fake Kids", "Locked"]) {
+            assert!(!all.contains(s), "{s} in {all}");
+        }
     }
 }

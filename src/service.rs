@@ -7,6 +7,10 @@
 //!   boundary (`TitleKey::netflix`, `netflix_id`).
 //! - `Source`: the catalog calls the browse pages use. Each service has one. Ids in the calls
 //!   are the service's own ids (`TitleKey::id`); the data types are those of `catalog`.
+//! - `Profile`, `ProfileError`, `Secret`: profile selection (P1, docs/multiservice/plan.md 8.3).
+//!   A profile id never goes into a log line or an error message (REQ-PRF-017).
+//! - `NavPage`, `PageError`: the top bar pages other than the home (UX-NAV-BAR, REQ-UX-060,
+//!   docs/ux-flow/research-nav.md section 6).
 
 use crate::catalog::{CatalogError, Details, Episode, Home, Page, Row, RowOutcome, Season, TitleRef};
 
@@ -71,6 +75,185 @@ pub fn netflix_id(id: &str) -> Option<u64> {
     (n.to_string() == id).then_some(n)
 }
 
+/// One profile of a service account (REQ-PRF-030). `Debug` shows neither the id nor the name,
+/// so the value can go into a log line or a panic message (REQ-PRF-017).
+#[derive(Clone, PartialEq, Eq)]
+pub struct Profile {
+    /// The service's profile id (Netflix: `guid`).
+    pub id: String,
+    /// Display name, HTML entities decoded.
+    pub name: String,
+    pub kids: bool,
+    /// The profile has a PIN: `Source::switch_profile` needs one.
+    pub pin: bool,
+    pub avatar: Option<String>,
+}
+
+impl std::fmt::Debug for Profile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Profile")
+            .field("id", &"<redacted>")
+            .field("name", &"<redacted>")
+            .field("kids", &self.kids)
+            .field("pin", &self.pin)
+            .field("avatar", &self.avatar.is_some())
+            .finish()
+    }
+}
+
+/// Why a profile call failed. Messages carry no profile id and no PIN.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ProfileError {
+    /// The service has no profiles (the default `Source` methods).
+    Unsupported,
+    /// The PIN was wrong (or missing for a profile with a PIN). Nothing was switched.
+    WrongPin,
+    /// Any other failure.
+    Failed(CatalogError),
+}
+
+impl std::fmt::Display for ProfileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ProfileError::Unsupported => f.write_str("profiles: not supported by this service"),
+            ProfileError::WrongPin => f.write_str("profiles: wrong PIN"),
+            ProfileError::Failed(e) => write!(f, "profiles: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for ProfileError {}
+
+impl From<CatalogError> for ProfileError {
+    fn from(e: CatalogError) -> Self {
+        ProfileError::Failed(e)
+    }
+}
+
+/// A top bar page other than the home (UX-NAV, REQ-UX-060). Each page is rows of titles, as the
+/// home. The names are the plain Chinese names of the pages, never a service name (REQ-UX-050).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum NavPage {
+    Shows,
+    Movies,
+    New,
+    My,
+    Languages,
+}
+
+impl NavPage {
+    pub const ALL: [NavPage; 5] = [NavPage::Shows, NavPage::Movies, NavPage::New, NavPage::My, NavPage::Languages];
+
+    /// Lower-case name (logs, `--fake` file names).
+    pub fn name(self) -> &'static str {
+        match self {
+            NavPage::Shows => "shows",
+            NavPage::Movies => "movies",
+            NavPage::New => "new",
+            NavPage::My => "my",
+            NavPage::Languages => "languages",
+        }
+    }
+
+    /// The name in the top bar.
+    pub fn label(self) -> &'static str {
+        match self {
+            NavPage::Shows => "節目",
+            NavPage::Movies => "電影",
+            NavPage::New => "最新熱門",
+            NavPage::My => "我的頁面",
+            NavPage::Languages => "按照語言瀏覽",
+        }
+    }
+}
+
+/// Why a `Source::page` call failed.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PageError {
+    /// The service does not have this page (the default `Source::page`).
+    Unsupported,
+    /// Any other failure.
+    Failed(CatalogError),
+}
+
+impl std::fmt::Display for PageError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PageError::Unsupported => f.write_str("page: not supported by this service"),
+            PageError::Failed(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for PageError {}
+
+impl From<CatalogError> for PageError {
+    fn from(e: CatalogError) -> Self {
+        PageError::Failed(e)
+    }
+}
+
+/// A secret string (a profile PIN, REQ-PRF-033). `Debug` and `Display` print `<redacted>`.
+/// Not `Clone`. On drop the bytes are overwritten with zeros.
+pub struct Secret(String);
+
+impl Secret {
+    pub fn new(s: String) -> Secret {
+        Secret(s)
+    }
+
+    /// An empty secret that can take `capacity` bytes without moving (no copy left behind).
+    pub fn with_capacity(capacity: usize) -> Secret {
+        Secret(String::with_capacity(capacity))
+    }
+
+    /// The value. Pass it only to the request that needs it.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+
+    /// Append to the value. Keep the total within the capacity given to `with_capacity`.
+    pub fn push_str(&mut self, s: &str) {
+        self.0.push_str(s);
+    }
+
+    pub fn push(&mut self, c: char) {
+        self.0.push(c);
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl Drop for Secret {
+    fn drop(&mut self) {
+        // SAFETY: zero bytes are valid UTF-8; the String is dropped right after.
+        let bytes = unsafe { self.0.as_mut_vec() };
+        for b in bytes.iter_mut() {
+            // SAFETY: `b` is a valid, aligned, exclusive reference.
+            unsafe { std::ptr::write_volatile(b, 0) };
+        }
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
+impl std::fmt::Display for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
 /// The catalog calls the browse pages use. `catalog::Catalog` is the Netflix one.
 pub trait Source: Send + Sync {
     fn home(&self, rows: usize, per_row: usize) -> Res<Home>;
@@ -82,6 +265,25 @@ pub trait Source: Send + Sync {
     fn continue_watching(&self) -> Res<Option<Row>>;
     /// After a playback of `id`: forget cached data that the playback changed.
     fn after_play(&self, _id: &str) {}
+    /// The profiles of the account, in the service's display order.
+    fn profiles(&self) -> Result<Vec<Profile>, ProfileError> {
+        Err(ProfileError::Unsupported)
+    }
+    /// Make `id` the profile of all later calls (catalog and playback). `pin` is needed for a
+    /// profile with a PIN; it is sent only to the PIN check and dropped (zeroed) after it.
+    fn switch_profile(&self, _id: &str, _pin: Option<Secret>) -> Result<(), ProfileError> {
+        Err(ProfileError::Unsupported)
+    }
+    /// The top bar pages this service has (UX-NAV-BAR). Sends no request: the top bar shows a
+    /// page when one service has it. Default: none.
+    fn pages(&self) -> Vec<NavPage> {
+        Vec::new()
+    }
+    /// The rows of top bar page `kind`, as `home` gives the home: asked for only when the user
+    /// opens the page. Rows of the page go to `row_op` as home rows do. Default: `Unsupported`.
+    fn page(&self, _kind: NavPage, _rows: usize, _per_row: usize) -> Result<Home, PageError> {
+        Err(PageError::Unsupported)
+    }
 }
 
 #[cfg(test)]
@@ -120,6 +322,84 @@ mod tests {
             assert_eq!(netflix_id(s), None, "{s:?}");
             assert_eq!(TitleKey::new(ServiceId::Netflix, s).netflix_id(), None, "{s:?}");
         }
+    }
+
+    struct NoProfiles;
+
+    impl Source for NoProfiles {
+        fn home(&self, _: usize, _: usize) -> Res<Home> {
+            unreachable!()
+        }
+        fn row_op(&self, _: &Row, _: u32, _: usize, _: usize) -> Res<RowOutcome> {
+            unreachable!()
+        }
+        fn details(&self, _: &str) -> Res<Details> {
+            unreachable!()
+        }
+        fn seasons(&self, _: &str) -> Res<Vec<Season>> {
+            unreachable!()
+        }
+        fn episodes(&self, _: &str, _: u32) -> Res<Page<Episode>> {
+            unreachable!()
+        }
+        fn search(&self, _: &str, _: u32) -> Res<Page<TitleRef>> {
+            unreachable!()
+        }
+        fn continue_watching(&self) -> Res<Option<Row>> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn default_profile_methods_unsupported() {
+        assert_eq!(NoProfiles.profiles(), Err(ProfileError::Unsupported));
+        assert_eq!(NoProfiles.switch_profile("P", Some(Secret::new("1234".into()))), Err(ProfileError::Unsupported));
+    }
+
+    #[test]
+    fn default_page_methods_unsupported() {
+        assert!(NoProfiles.pages().is_empty());
+        for k in NavPage::ALL {
+            assert_eq!(NoProfiles.page(k, 20, 20), Err(PageError::Unsupported));
+        }
+        assert_eq!(PageError::from(CatalogError::Network), PageError::Failed(CatalogError::Network));
+    }
+
+    #[test]
+    fn nav_page_names() {
+        let labels: Vec<&str> = NavPage::ALL.iter().map(|k| k.label()).collect();
+        assert_eq!(labels, ["節目", "電影", "最新熱門", "我的頁面", "按照語言瀏覽"]);
+        for k in NavPage::ALL {
+            // Plain names only (REQ-UX-050): no service name in a top bar item.
+            for s in [ServiceId::Netflix, ServiceId::Disney] {
+                assert!(!k.label().contains(s.label()) && !k.label().to_lowercase().contains(s.name()));
+            }
+        }
+        let names: HashSet<&str> = NavPage::ALL.iter().map(|k| k.name()).collect();
+        assert_eq!(names.len(), 5);
+    }
+
+    #[test]
+    fn secret_and_profile_debug_redacted() {
+        let s = Secret::new("97531".into());
+        assert_eq!(s.expose(), "97531");
+        assert_eq!(format!("{s} {s:?}"), "<redacted> <redacted>");
+        let p = Profile { id: "FAKEPRF-ID".into(), name: "Name".into(), kids: true, pin: false, avatar: Some("u".into()) };
+        let d = format!("{p:?}");
+        assert!(!d.contains("FAKEPRF-ID") && !d.contains("Name"), "{d}");
+        assert!(d.contains("kids: true"), "{d}");
+        for e in [ProfileError::Unsupported, ProfileError::WrongPin, ProfileError::Failed(CatalogError::Network)] {
+            assert!(!e.to_string().is_empty());
+        }
+    }
+
+    #[test]
+    fn secret_with_capacity_does_not_move() {
+        let mut s = Secret::with_capacity(32);
+        let p = s.expose().as_ptr();
+        s.push_str("{\"pin\":");
+        s.push('1');
+        assert_eq!((s.expose().as_ptr(), s.len(), s.is_empty()), (p, 8, false));
     }
 
     #[test]

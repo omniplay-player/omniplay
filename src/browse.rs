@@ -1346,6 +1346,8 @@ impl Model {
             added: Vec::new(),
             nav: NavState::default(),
         };
+        // Held services have no profile yet: no page of theirs opens before `load_service`.
+        m.nav.held = held.iter().copied().filter(|s| list.contains(s)).collect();
         for s in list.into_iter().filter(|s| !held.contains(s)) {
             m.send(Job::Home(s), true);
         }
@@ -1353,11 +1355,22 @@ impl Model {
     }
 
     /// Load the home section of `service` (a held one, or again after a profile switch).
+    /// The top bar pages opened before are dropped (UX-NAV-BAR, REQ-PRF-013): they load again,
+    /// with this profile, at their next visit. The section is the one of the home.
     pub fn load_service(&mut self, service: ServiceId, now: Instant) {
-        let Some(sec) = self.section_mut(service) else { return };
-        sec.load = Load::Loading;
-        sec.since = now;
-        self.send(Job::Home(service), true);
+        self.nav.held.retain(|s| *s != service);
+        if self.nav.tab.is_some() || self.nav.has_pages() {
+            self.nav_reset(now);
+        }
+        let found = self.with_tab(None, |m| {
+            let Some(sec) = m.section_mut(service) else { return false };
+            sec.load = Load::Loading;
+            sec.since = now;
+            true
+        });
+        if found == Some(true) {
+            self.send(Job::Home(service), true);
+        }
     }
 
     /// The profile of `service` changed (P2, REQ-PRF-013, REQ-PRF-032): the browse cache of the
@@ -1446,6 +1459,10 @@ impl Model {
         let i = self.home.sections.partition_point(|s| s.service < service);
         self.home.sections.insert(i, Section { service, load: Load::Loading, since: now, expired: None });
         self.added.push(service);
+        // Its profile is set at `load_service` (as at start): no page of it opens before.
+        if !self.nav.held.contains(&service) {
+            self.nav.held.push(service);
+        }
         self.log(now, format!("section={} added", service.name()));
         if let Some(term) = self.search.sent.clone() {
             let g = self.search.groups.partition_point(|g| g.service < service);

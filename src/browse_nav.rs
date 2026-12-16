@@ -9,7 +9,15 @@
 //! - `Source::page` runs only when the user opens the page (lead decision 96). A page seen
 //!   before is shown again as it was, without a request.
 //! - A profile switch, a removed or an added service drops every page (they load again at the
-//!   next visit) and shows the home.
+//!   next visit) and shows the home. A service whose profile is not set yet (held at the start,
+//!   or added back) has no page until `Model::load_service`; that call drops the pages too.
+//!
+//! For the tasks that implement `Source::page` for a real service (review N1, N2 of #257):
+//! - `row_op` of a page row must not answer `RowOutcome::Refreshed` with the home: `row_done`
+//!   puts those rows into the page. On `StaleRow`, fetch the page again (not the home), or
+//!   change `dispatch` so that a page row's `Refreshed` reloads the page.
+//! - A service whose login expired: its page fails with `NotLoggedIn` and the section shows
+//!   the error, not the login prompt of the home (M5). Decide this when the real page is there.
 
 use crate::browse::{HomeState, Job, Load, Model, Section};
 use crate::catalog::Home;
@@ -29,9 +37,16 @@ pub struct NavState {
     pages: BTreeMap<ServiceId, Vec<NavPage>>,
     /// The tabs not shown: the home while a page is shown, and the pages opened before.
     parked: HashMap<Tab, HomeState>,
+    /// Services whose profile is not set yet (`Model::held`, `add_service`): not in any page.
+    pub(crate) held: Vec<ServiceId>,
 }
 
 impl NavState {
+    /// A page was opened (shown or not).
+    pub fn has_pages(&self) -> bool {
+        self.parked.keys().any(|t| t.is_some())
+    }
+
     /// The pages of the top bar for `services`: those that one of them has, in `NavPage` order.
     pub fn available(&self, services: &[ServiceId]) -> Vec<NavPage> {
         NavPage::ALL.into_iter().filter(|k| !self.services_of(*k, services).is_empty()).collect()
@@ -39,7 +54,7 @@ impl NavState {
 
     /// The services of `services` that have page `kind`, in the given order.
     pub fn services_of(&self, kind: NavPage, services: &[ServiceId]) -> Vec<ServiceId> {
-        services.iter().copied().filter(|s| self.pages.get(s).is_some_and(|p| p.contains(&kind))).collect()
+        services.iter().copied().filter(|s| !self.held.contains(s) && self.pages.get(s).is_some_and(|p| p.contains(&kind))).collect()
     }
 }
 
@@ -82,7 +97,9 @@ impl Model {
             Some(s) => s,
             None => new_state(&[], now),
         };
-        let old = std::mem::replace(&mut self.home, new);
+        let mut old = std::mem::replace(&mut self.home, new);
+        // Back on it later, the focus is on its rows (not on a top bar item, review N3).
+        old.head.focus = None;
         self.nav.parked.insert(self.nav.tab, old);
         self.nav.tab = tab;
         true
@@ -399,6 +416,56 @@ mod tests {
         assert_eq!(m.out.len(), 2);
         settle(&mut m, &srcs, t);
         assert!(m.home.sections.iter().all(|s| s.load == Load::Ready));
+    }
+
+    /// Review F1 of #257: a service whose profile is not set yet (held) has no page; its
+    /// `load_service` while a page is shown leaves no section loading and drops the page.
+    #[test]
+    fn held_service_has_no_page_until_loaded() {
+        let srcs = sources(&fixtures());
+        let t = Instant::now();
+        let both = [ServiceId::Netflix, ServiceId::Disney];
+        let mut m = Model::held(&both, &both, t);
+        for (s, src) in &srcs {
+            m.set_pages(*s, src.pages());
+        }
+        // Both held: no page in the top bar, opening one sends nothing.
+        assert!(m.nav_pages().is_empty());
+        m.open_page(NavPage::Shows, t);
+        assert!(m.out.is_empty() && m.nav.tab.is_none());
+        // Disney+ is set first: 節目 has only its section, no `Job::Page` for Netflix.
+        m.load_service(ServiceId::Disney, t);
+        settle(&mut m, &srcs, t);
+        assert_eq!(m.nav_pages(), [NavPage::Shows, NavPage::Movies]);
+        m.open_page(NavPage::Shows, t);
+        assert!(m.out.iter().all(|(j, _)| matches!(j, Job::Page { service: ServiceId::Disney, .. })), "{:?}", m.out);
+        settle(&mut m, &srcs, t);
+        assert_eq!(m.home.sections.iter().map(|s| s.service).collect::<Vec<_>>(), [ServiceId::Disney]);
+        // Netflix is set while the page is shown: the page goes, the home section of Netflix
+        // loads (not a page section), and no section stays loading.
+        let t2 = t + Duration::from_millis(250);
+        m.load_service(ServiceId::Netflix, t2);
+        assert_eq!(m.nav.tab, None);
+        assert_eq!(m.home.sections.iter().find(|s| s.service == ServiceId::Netflix).map(|s| s.since), Some(t2));
+        settle(&mut m, &srcs, t2);
+        assert!(m.home.sections.iter().all(|s| s.load == Load::Ready));
+        // 節目 again: read again, now with a Netflix section too.
+        m.open_page(NavPage::Shows, t2);
+        let sent: Vec<ServiceId> = m.out.iter().map(|(j, _)| j.service()).collect();
+        assert_eq!(sent, [ServiceId::Netflix, ServiceId::Disney]);
+        settle(&mut m, &srcs, t2);
+        assert!(m.home.sections.iter().all(|s| s.load == Load::Ready));
+        assert_eq!(m.home.sections.len(), 2);
+    }
+
+    #[test]
+    fn home_focus_back_on_rows() {
+        let srcs = sources(&fixtures());
+        let (mut m, t) = ready(&srcs);
+        m.home.head.focus = Some(crate::browse_home::Focus::Nav(Nav::Page(NavPage::Shows)));
+        m.open_page(NavPage::Shows, t);
+        m.profile_changed(ServiceId::Disney, t);
+        assert_eq!((m.nav.tab, m.home.head.focus), (None, None));
     }
 
     #[test]

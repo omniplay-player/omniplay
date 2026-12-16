@@ -23,7 +23,7 @@
 1. 合併前確認 PR head 是 `0fc18aa`。`git merge-tree` 對 UX-NAV-BAR 合併後的 main 沒有衝突。
 2. 合併經 `tools/lowload.sh --max 99 --hold 1` 取得 `nfperf.lock` 後執行（等待 1 s），再執行 `tools/issue.py merge 261`。
 3. 從 `../wt/platform-merge` 複製執行檔。它的 `src` 和合併 commit 相同。
-4. 改前（UX-NAV-BAR 合併後）與改後的執行檔跑同一個 `--fake` 腳本：點頂端列 5 頁，在語言頁開詳細頁再返回，回首頁。用主 tree 的 `tools/headless.sh`，暫時的 `HOME` 與 `XDG_*`。2 份 log 去掉時間與路徑後比較。
+4. 改前與改後的執行檔跑同一個 `--fake` 腳本。改前是 UX-NAV-BAR 合併後的執行檔。腳本點頂端列 5 頁，在語言頁開詳細頁再返回，再回首頁。用主 tree 的 `tools/headless.sh`，暫時的 `HOME` 與 `XDG_*`。2 份 log 去掉時間與路徑後比較。
 5. 用 `tools/regress.sh` 比較新執行檔與 UX-NAV-BAR 合併後的結果。
 
 ## 結果

@@ -4,6 +4,10 @@
 //! The panel has one highlighted item, in the focused column (`Menu::kind`). Keys: up and down
 //! move in the column, left and right go to the other column, space and enter pick, `Esc`
 //! closes (not in fullscreen: there it leaves fullscreen). A pick closes the panel.
+//! Many items (DEF-SUB-MENU-SCROLL, REQ-UX-054): the items of a column that do not fit above
+//! the control bar go in a scroll area (mouse wheel). The subtitle "關閉" stays above it. Keys
+//! scroll the list to the highlighted item; opening the panel scrolls each column to its
+//! current item. Few items: no scroll area, same look as before.
 
 use crate::ui::Player;
 use eframe::egui::{self, Align2, Color32, FontId, Id, Key, Order, Rect, Sense, Stroke, Vec2};
@@ -21,11 +25,67 @@ pub(crate) struct Menu {
     pub(crate) kind: MenuKind,
     /// Highlighted item of the focused column (keyboard and mouse hover).
     pub(crate) hi: usize,
+    /// Per column (`col`): scroll its list to this item at the next draw.
+    scroll_to: [Option<usize>; 2],
+    /// Per column: scroll offset of its list at the last draw.
+    offset: [f32; 2],
+    /// Window height at the last draw: a change scrolls to the highlight again.
+    win_h: f32,
+}
+
+impl Menu {
+    fn new(kind: MenuKind, hi: usize) -> Self {
+        let mut m = Menu { kind, hi, scroll_to: [None; 2], offset: [0.0; 2], win_h: 0.0 };
+        m.scroll_to[col(kind)] = Some(hi);
+        m
+    }
+}
+
+/// Index of column `kind` in the per-column arrays.
+fn col(kind: MenuKind) -> usize {
+    match kind {
+        MenuKind::Audio => 0,
+        MenuKind::Subs => 1,
+    }
 }
 
 /// Width of one column item.
 const ITEM_W: f32 = 180.0;
 const ITEM_H: f32 = 28.0;
+/// Panel bottom: this far above the panel button.
+const ANCHOR_GAP: f32 = 6.0;
+/// Inner margin and stroke of the panel frame.
+const PAD: f32 = 8.0;
+const STROKE: f32 = 1.0;
+/// Free space between the window top and a full-height panel.
+const TOP_GAP: f32 = 16.0;
+
+/// Highest list of column items between the window top `top` and the panel bottom `bottom`:
+/// the space less `TOP_GAP`, the frame, the column head and `pinned` items above the list.
+/// `pitch`: item height plus the spacing between items. At least one item.
+fn list_max_h(top: f32, bottom: f32, pinned: usize, pitch: f32) -> f32 {
+    let h = bottom - top - TOP_GAP - 2.0 * (PAD + STROKE) - pitch * (1 + pinned) as f32;
+    h.max(ITEM_H)
+}
+
+/// A list of `rows` items (`pitch` apart) needs a scroll area when it is higher than `max_h`.
+fn needs_scroll(rows: usize, pitch: f32, max_h: f32) -> bool {
+    rows > 0 && rows as f32 * pitch - (pitch - ITEM_H) > max_h
+}
+
+/// Scroll offset that shows list item `i` (items `pitch` apart) in a view `view_h` high, now
+/// at offset `off`: no change when the item is fully visible; else the least move that shows it.
+fn offset_to_show(off: f32, i: usize, pitch: f32, view_h: f32) -> f32 {
+    let top = i as f32 * pitch;
+    let bottom = top + ITEM_H;
+    if top < off {
+        top
+    } else if bottom > off + view_h {
+        bottom - view_h
+    } else {
+        off
+    }
+}
 
 impl Player {
     pub(crate) fn log_sub_menu(&self) {
@@ -82,7 +142,11 @@ impl Player {
             self.secs(Instant::now()),
             langs.join(" ")
         );
-        self.menu = Some(Menu { kind, hi: self.current_item(kind) });
+        let mut m = Menu::new(kind, self.current_item(kind));
+        // Both columns show their current item.
+        let other = if kind == MenuKind::Subs { MenuKind::Audio } else { MenuKind::Subs };
+        m.scroll_to[col(other)] = Some(self.current_item(other));
+        self.menu = Some(m);
     }
 
     /// Move the focus to column `kind`, on its current item.
@@ -91,7 +155,8 @@ impl Player {
         if let Some(m) = &mut self.menu
             && m.kind != kind
         {
-            *m = Menu { kind, hi };
+            let (offset, win_h) = (m.offset, m.win_h);
+            *m = Menu { offset, win_h, ..Menu::new(kind, hi) };
             eprintln!("[ui] t={:.3} menu panel focus={kind:?} via={via}", self.secs(Instant::now()));
         }
     }
@@ -107,6 +172,7 @@ impl Player {
                 let hi = if k == Key::ArrowUp { hi.saturating_sub(1) } else { (hi + 1).min(n.saturating_sub(1)) };
                 if let Some(m) = &mut self.menu {
                     m.hi = hi;
+                    m.scroll_to[col(kind)] = Some(hi);
                 }
             }
             Key::ArrowLeft => self.focus_column(MenuKind::Audio, "key"),
@@ -139,6 +205,12 @@ impl Player {
     pub(crate) fn draw_panel(&mut self, anchor: Rect) {
         let Some(m) = &self.menu else { return };
         let (focus, mut hi) = (m.kind, m.hi);
+        let (mut scroll_to, mut offset) = (m.scroll_to, m.offset);
+        let win = self.ctx.content_rect();
+        if m.win_h != win.height() {
+            // New window size (also fullscreen): show the highlight in the new height.
+            scroll_to[col(focus)] = Some(hi);
+        }
         let subs: Vec<(String, bool)> = std::iter::once(("關閉".to_string(), self.sel.is_none()))
             .chain(self.order.iter().map(|&i| {
                 let s = &self.subs[i];
@@ -151,18 +223,21 @@ impl Player {
         let mut picked = None;
         let mut hover: Option<(MenuKind, usize)> = None;
         let loading_list = self.list_rx.is_some();
+        let bottom = anchor.top() - ANCHOR_GAP;
+        let pitch = ITEM_H + self.ctx.global_style().spacing.item_spacing.y;
         let resp = egui::Area::new(Id::unique("menu"))
             .order(Order::Foreground)
-            .fixed_pos(anchor.right_top() - Vec2::new(0.0, 6.0))
+            .fixed_pos(anchor.right_top() - Vec2::new(0.0, ANCHOR_GAP))
             .pivot(Align2::RIGHT_BOTTOM)
             .show(&self.ctx, |ui| {
-                egui::Frame::new().fill(Color32::from_gray(32)).stroke(Stroke::new(1.0, Color32::from_gray(70))).corner_radius(4.0).inner_margin(8.0).show(ui, |ui| {
+                egui::Frame::new().fill(Color32::from_gray(32)).stroke(Stroke::new(STROKE, Color32::from_gray(70))).corner_radius(4.0).inner_margin(PAD).show(ui, |ui| {
                     ui.horizontal_top(|ui| {
                         for (kind, head, items) in [(MenuKind::Audio, "音軌", &audio), (MenuKind::Subs, "字幕", &subs)] {
                             ui.vertical(|ui| {
                                 let (r, _) = ui.allocate_exact_size(Vec2::new(ITEM_W, ITEM_H), Sense::hover());
                                 ui.painter().text(r.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, head, FontId::proportional(14.0), Color32::from_gray(170));
-                                for (i, (name, on)) in items.iter().enumerate() {
+                                let mut item = |ui: &mut egui::Ui, i: usize| {
+                                    let (name, on) = &items[i];
                                     let (r, resp) = ui.allocate_exact_size(Vec2::new(ITEM_W, ITEM_H), Sense::click());
                                     if resp.hovered() {
                                         hover = Some((kind, i));
@@ -175,11 +250,36 @@ impl Player {
                                     if resp.clicked() {
                                         picked = Some((kind, i));
                                     }
+                                };
+                                // The subtitle "關閉" stays above the list.
+                                let pinned = usize::from(kind == MenuKind::Subs);
+                                for i in 0..pinned {
+                                    item(ui, i);
                                 }
-                                if kind == MenuKind::Subs && loading_list {
-                                    // Not an item: keys and clicks skip it.
-                                    let (r, _) = ui.allocate_exact_size(Vec2::new(ITEM_W, ITEM_H), Sense::hover());
-                                    ui.painter().text(r.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, "   載入中…", FontId::proportional(16.0), Color32::from_gray(160));
+                                let loading = kind == MenuKind::Subs && loading_list;
+                                let mut list = |ui: &mut egui::Ui| {
+                                    for i in pinned..items.len() {
+                                        item(ui, i);
+                                    }
+                                    if loading {
+                                        // Not an item: keys and clicks skip it.
+                                        let (r, _) = ui.allocate_exact_size(Vec2::new(ITEM_W, ITEM_H), Sense::hover());
+                                        ui.painter().text(r.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, "   載入中…", FontId::proportional(16.0), Color32::from_gray(160));
+                                    }
+                                };
+                                let c = col(kind);
+                                let max_h = list_max_h(win.top(), bottom, pinned, pitch);
+                                if needs_scroll(items.len() - pinned + usize::from(loading), pitch, max_h) {
+                                    // Exactly `max_h` high: the area's own size from the last
+                                    // frame (smaller before a resize) does not limit it.
+                                    let mut area = egui::ScrollArea::vertical().id_salt(("menu-list", c)).max_height(max_h).min_scrolled_height(max_h);
+                                    if let Some(i) = scroll_to[c] {
+                                        area = area.vertical_scroll_offset(offset_to_show(offset[c], i.saturating_sub(pinned), pitch, max_h));
+                                    }
+                                    offset[c] = area.show(ui, list).state.clamped_offset().y;
+                                } else {
+                                    list(ui);
+                                    offset[c] = 0.0;
                                 }
                             });
                             ui.add_space(8.0);
@@ -188,11 +288,18 @@ impl Player {
                 });
             });
         self.menu_rect = Some(resp.response.rect);
+        if let Some(m) = &mut self.menu {
+            (m.scroll_to, m.offset, m.win_h) = ([None; 2], offset, win.height());
+        }
         // The mouse moves the highlight, also to the other column.
         let mut kind = focus;
         if let Some((k, i)) = hover {
             if k != focus {
                 self.focus_column(k, "mouse");
+                if let Some(m) = &mut self.menu {
+                    // The mouse is on the item: no scroll.
+                    m.scroll_to = [None; 2];
+                }
             }
             kind = k;
             hi = i;
@@ -204,5 +311,76 @@ impl Player {
         if let Some((k, i)) = picked {
             self.menu_pick(k, i, "menu-click");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Items 28 high, 4 apart (egui's default spacing).
+    const PITCH: f32 = 32.0;
+
+    /// 1280x720: panel button top at 680, panel bottom at 674. Lists get the window height
+    /// less the gap, frame and head; the subtitle list also less the pinned "關閉".
+    #[test]
+    fn list_height_limit() {
+        let audio = list_max_h(0.0, 674.0, 0, PITCH);
+        assert_eq!(audio, 674.0 - 16.0 - 18.0 - 32.0);
+        assert_eq!(list_max_h(0.0, 674.0, 1, PITCH), audio - PITCH);
+        // The whole panel (frame, head, pinned item and list) ends `TOP_GAP` below the top.
+        assert_eq!(18.0 + 2.0 * PITCH + list_max_h(0.0, 674.0, 1, PITCH), 674.0 - TOP_GAP);
+        // Fullscreen 1080p: more room.
+        assert_eq!(list_max_h(0.0, 1034.0, 1, PITCH) - list_max_h(0.0, 674.0, 1, PITCH), 360.0);
+        // A tiny window still shows one item.
+        assert_eq!(list_max_h(0.0, 50.0, 1, PITCH), ITEM_H);
+        assert_eq!(list_max_h(100.0, 90.0, 0, PITCH), ITEM_H);
+    }
+
+    /// Few items (Sintel: 10 subtitles, 1 audio track) fit: no scroll area. 50 subtitles do
+    /// not, in 720p and in 1080p.
+    #[test]
+    fn scroll_only_when_needed() {
+        let subs = list_max_h(0.0, 674.0, 1, PITCH);
+        assert!(!needs_scroll(10, PITCH, subs));
+        assert!(!needs_scroll(1, PITCH, list_max_h(0.0, 674.0, 0, PITCH)));
+        assert!(!needs_scroll(0, PITCH, subs));
+        assert!(needs_scroll(50, PITCH, subs));
+        assert!(needs_scroll(50, PITCH, list_max_h(0.0, 1034.0, 1, PITCH)));
+        // Exactly full (no spacing after the last item): no scroll.
+        assert!(!needs_scroll(10, PITCH, 10.0 * PITCH - 4.0));
+        assert!(needs_scroll(10, PITCH, 10.0 * PITCH - 5.0));
+    }
+
+    /// The highlighted item ends up in the visible range `[off, off + view_h]`.
+    #[test]
+    fn focus_in_view() {
+        let view = 5.5 * PITCH;
+        // Visible: no move.
+        assert_eq!(offset_to_show(0.0, 0, PITCH, view), 0.0);
+        assert_eq!(offset_to_show(0.0, 4, PITCH, view), 0.0);
+        assert_eq!(offset_to_show(2.0 * PITCH, 3, PITCH, view), 2.0 * PITCH);
+        // Below: its bottom at the view bottom.
+        assert_eq!(offset_to_show(0.0, 5, PITCH, view), 5.0 * PITCH + ITEM_H - view);
+        assert_eq!(offset_to_show(0.0, 49, PITCH, view), 49.0 * PITCH + ITEM_H - view);
+        // Above: its top at the view top.
+        assert_eq!(offset_to_show(10.0 * PITCH, 3, PITCH, view), 3.0 * PITCH);
+        // Every item of a 50-item list, from any start, is visible after the move.
+        for start in [0.0, 100.0, 50.0 * PITCH - 4.0 - view] {
+            for i in 0..50 {
+                let off = offset_to_show(start, i, PITCH, view);
+                let top = i as f32 * PITCH;
+                assert!(top >= off && top + ITEM_H <= off + view, "item {i} from {start}: offset {off}");
+            }
+        }
+    }
+
+    /// A key move and opening the panel ask for a scroll of that column.
+    #[test]
+    fn new_menu_scrolls_to_its_item() {
+        let m = Menu::new(MenuKind::Subs, 7);
+        assert_eq!(m.scroll_to, [None, Some(7)]);
+        let m = Menu::new(MenuKind::Audio, 2);
+        assert_eq!(m.scroll_to, [Some(2), None]);
     }
 }

@@ -136,14 +136,18 @@ def main():
             a["agent_status"] = "working"
     found, busy = evaluate(mine, lead, swe, pending, roles)
     found += [f"AWAIT-USER #{n} {t}" for n, t in flags.get("agent:await-user", [])]
-    ls = subprocess.run(["python3", "-I", str(ROOT / "tools/nflease.py"), "status"], capture_output=True, text=True).stdout
-    # Netflix lines as before M4; other services' lines start with the service name ("disney UNRELEASED: ..."),
-    # the Netflix trial slot's lines with "trial " ("trial BLOCKED: E123 ...", NF-LEASE-TRIAL).
-    found += [f"LEASE {l}" for l in ls.splitlines() if "EXPIRED" in l or re.match(r"([a-z]+ )?(UNRELEASED|BLOCKED)", l)]
+    found += lease_alerts(subprocess.run(["python3", "-I", str(ROOT / "tools/nflease.py"), "status"], capture_output=True, text=True).stdout)
     cl = subprocess.run(["python3", "-I", str(ROOT / "tools/agent_close.py"), "--candidates"], capture_output=True, text=True).stdout
     found += [l.replace("CLOSEABLE", "CLOSEABLE-TAB", 1) for l in cl.splitlines() if l.startswith("CLOSEABLE")]
     found += hung_tests()
     print("\n".join(found) or f"OK agents={len(mine)} working={len(busy)} swe={len(swe)}/{CAP} pending={len(pending)}")
+
+
+def lease_alerts(status):
+    """LEASE lines of `nflease.py status`. Netflix lines as before M4; other services' lines start with
+    the service name ("disney UNRELEASED: ..."), the trial slot's lines with "trial " ("trial BLOCKED:
+    E123 ...", NF-LEASE-TRIAL; "disney trial BLOCKED: Quota ...", LEASE-2WAY)."""
+    return [f"LEASE {l}" for l in status.splitlines() if "EXPIRED" in l or re.match(r"([a-z]+ ){0,2}(UNRELEASED|BLOCKED)", l)]
 
 
 if __name__ == "__main__":

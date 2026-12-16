@@ -1,8 +1,41 @@
-**版本：** 0.4.0
-**目標任務：** TD-RENAME-CRATE TD-MULTISRC TD-RENAME-CLI TD-ONEBIN-SPLIT TD-RENAME-DIRS TD-ONEBIN-TOOLS D0 M1 M2 M3 M4 M5 M6 P0 P1 P2 TD-P2-FLAKY TD-NF-PRF-STALE D1-HLS D1-LOGIN D1-CATALOG D1-PLAY DEF-DSN-MULTIMAP DEF-DSN-PROGRESS DEF-DSN-MULTIMOOF DEF-DSN-SHOWKIND DEF-SUB-MENU-SCROLL DEF-BRW-HWHEEL DEF-UX-NEXT-TRANSITION DOC-USAGE-NEXT DEF-POSTER-CACHE-PATH TD-AV-TRACE D1-PROFILE TD-DSN-KIDS TD-PSS-SIGTERM G6-SEEK-FIX2 DEF-RELEASE-LOG TD-PSS-VULKAN DEF-PLAY-URL DEF-PLAY-BACK TD-UI-PLAYER-SPLIT UX-BAR UX-NEXT DEF-CDM-CERT-BLOCK DEF-TEST-EXIT DEF-CDM-PRIVACY TD-DSN-PLAY-NITS DEF-DSN-LOGIN TD-BAR-REDRAW DEF-PLAY-URL-WS D1-LOGIN-BROWSER DEF-HOOK-SVC DEF-HOOK-BACKTICK D1-LOGIN-IDENTITY DEF-DSN-DEEPLINK DEF-DSN-MEDIA
+**版本：** 0.5.0
+**目標任務：** DEF-DEBUG-SHOT-TEST TD-DSN-LOGIN-INPUT TD-NF-FINISH-WAIT DEF-SUB-MENU-CLOSE-POS DEF-BRW-VWHEEL DEF-SCRIPT-TAP-REPAINT DEF-RELOGIN-Q TD-MSV-LAZY Y-SABR Y-JSC Y-BGPROTO G6-SEEK-NFLOW TD-ONEBIN-RMSHELL UX-WINDRAG UX-PLAYFLOW TD-SUB-TWTERMS UX-NAV-BAR UX-NAV-DSN UX-NAV-BAR2 UX-NAV-MY UX-DETAILS UX-CARD UX-HOME UX-SKIP UX-POSTPLAY UX-MYLIST UX-SPEED
 **排除：** —
 
-## v0.4.0 範圍
+## v0.5.0 範圍
+
+UX 照服務網頁版（REQ-UX-052、lead 決定 96）、頂端列的頁面、字幕台灣用語、YouTube（Y-JSC、Y-SABR、Y-BGPROTO）。
+
+- 任務說明（原「後續版號線」0.5.0 列）：TD-ONEBIN-RMSHELL（移除 `nfplay` 相容外殼）、G6-SEEK-NFLOW（Netflix 跳轉用低解析度軌）、DEF-DSN-PROGRESS-BODY（Disney+ 進度回報的信封批次，等帳號觀察）。UX-DETAILS、UX-WINDRAG、UX-PLAYFLOW、UX-CARD、UX-CARD-ART、UX-NAV-BAR、UX-NAV-DSN、UX-NAV-GENRE、UX-NAV-MY、UX-NAV-NEW、UX-NOTIFY、UX-NAV-LANG、TD-SUB-TWTERMS、DEF-BRW-VWHEEL、DEF-SUB-MENU-CLOSE-POS、DEF-RELOGIN-Q、DEF-SCRIPT-TAP-REPAINT、TD-AV-TRACE、TD-MSV-LAZY、TD-DSN-LOGIN-INPUT、UX-HOME、UX-SKIP、UX-POSTPLAY、UX-MYLIST、UX-SPEED（UX-FLOW，lead 決定 74）。Y-JSC、Y-SABR、Y-BGPROTO（YouTube）。DEF-DEBUG-SHOT-TEST（debug profile 的 UI 測試）。TD-NF-FINISH-WAIT（Netflix 結束時不擋視窗關閉）。其他任務等使用者回覆訂閱的服務後，pm 排序並登錄
+- 0.4.0 切線前 review PASS 的任務，切線後由 platform 依佇列合併。UX-NAV-DSN（#261）在 UX-NAV-BAR（#257）之後，DEF-SUB-MENU-CLOSE-POS 在 TD-SUB-TWTERMS（#255）之後。
+- UX-NAV（拆成子任務，Done）與 UX-FLOW（總覽）不列進目標任務。研究與觀察任務（R-*、UX-OBS-*）不列進任何版本。
+- 條件式任務（lead 決定 107 第 3 項，pm 2026-12-17）：TD-AV-TRACE、DEF-DSN-PROGRESS-BODY、UX-NAV-GENRE、UX-NAV-NEW、UX-NAV-LANG、UX-NOTIFY、UX-CARD-ART。有前提（UX-OBS-2 的觀察、帳號、量測），不列進目標任務，不擋切線。完成時隨當時的版號線出版。
+- 切線條件：上方「目標任務」全部合併到 main。
+- Netflix 實測需要 qa 申請租約（`handoff/NETFLIX-SESSION.md`）。
+
+## 已切線
+
+| 版本 | 切線 | 任務 | 狀態 |
+|---|---|---|---|
+| 0.1.0 | `release/v0.1.0`，main `051611e` | G2-AUDIO G4-SUBS DEF-EXIT-SEGV DEF-CTRLC-UAF DEF-CDM-EARLY-DESTROY G3-VIDEO G3-SYNC G4-RENDER G4-FONTMEM G5 G5-FIX | 放棄，任務含在 v0.2.0（`docs/releases/abandoned.md`） |
+| 0.2.0 | `release/v0.2.0` @ `bffb396` | G6-INDEX TD-AUDIO-STATS TD-UI-REPAINT G7-NET DEF-X11-FS-POS G7-NET2 TD-X11-FS-RAPID G6-SEEK G7-NET3 G6-UI G6-SEEK-FIX G6-UI-FIX G7-PLAY G7-SUBS G7-AV G7-SUBS-FIX | 正式版 `v0.2.0`（`0eea37a`，2026-12-14），https://github.com/wusung/netflix-player/releases/tag/v0.2.0 |
+| 0.3.0 | `release/v0.3.0` @ `fff5da5` | B0 B1 B2 B-INJECT B3 B4 TD-AUDIO-SWITCH-GAP B3-PLAY TD-SWITCH-END DOC-USAGE G7-RETRY B4-WIRE DEF-SEEK-FROM DEF-CATALOG-SITE DOC-USAGE-2 B4-FIX DEF-NFVIEW-CTRLC2 DEF-BROWSE-CTRLC DEF-BRAND-TEXT TD-CLIPPY DEF-MEASURE TD-REGRESS DEF-FLAKY-ROW TD-LOADGATE DOC-MEASURE DOC-MEASURE-2 DEF-E123-MSG DEF-SEARCH DEF-SUB-BG DEF-RC2-SIGINT TD-SEEK-LATENCY TD-PSS-BUDGET | 正式版 `v0.3.0`（`fff5da5`，2026-12-15），https://github.com/wusung/omniplay/releases/tag/v0.3.0。v0.3.1（G6-SEEK-FIX2、TD-PSS-VULKAN）走 hotfix |
+| 0.3.1 | `hotfix/v0.3.1`（從 `v0.3.0`） | G6-SEEK-FIX2 DEF-PLAY-BACK TD-PSS-VULKAN | 正式版 `v0.3.1`（`fa3da49`，同 v0.3.1-rc.1，2026-12-15），https://github.com/wusung/omniplay/releases/tag/v0.3.1 |
+| 0.4.0 | `release/v0.4.0` @ `526e24b` | TD-RENAME-CRATE TD-MULTISRC TD-RENAME-CLI TD-ONEBIN-SPLIT TD-RENAME-DIRS TD-ONEBIN-TOOLS D0 M1 M2 M3 M4 M5 M6 P0 P1 P2 TD-P2-FLAKY TD-NF-PRF-STALE D1-HLS D1-LOGIN D1-CATALOG D1-PLAY DEF-DSN-MULTIMAP DEF-DSN-PROGRESS DEF-DSN-MULTIMOOF DEF-DSN-SHOWKIND DEF-SUB-MENU-SCROLL DEF-BRW-HWHEEL DEF-UX-NEXT-TRANSITION DOC-USAGE-NEXT DEF-POSTER-CACHE-PATH D1-PROFILE TD-DSN-KIDS TD-PSS-SIGTERM G6-SEEK-FIX2 DEF-RELEASE-LOG TD-PSS-VULKAN DEF-PLAY-URL DEF-PLAY-BACK TD-UI-PLAYER-SPLIT UX-BAR UX-NEXT DEF-CDM-CERT-BLOCK DEF-TEST-EXIT DEF-CDM-PRIVACY TD-DSN-PLAY-NITS DEF-DSN-LOGIN TD-BAR-REDRAW DEF-PLAY-URL-WS D1-LOGIN-BROWSER DEF-HOOK-SVC DEF-HOOK-BACKTICK D1-LOGIN-IDENTITY DEF-DSN-DEEPLINK DEF-DSN-MEDIA | 已切線（2026-12-16）。`v0.4.0-rc.1`（`526e24b`，2026-12-17，`docs/releases/v0.4.0-rc.1.md`），qa 實測中，promote 條件見 `handoff/RC-v0.4.0-pm.md`。DEF-CDM-PRIVACY 隨 D1-HLS（`072b4a4`）合併，rc 任務清單不單列 |
+
+- promote 條件：rc 的每個任務都有寫明 `**版本：** <rc>` 的 qa 報告，backlog 狀態是 Done 或 Redo，changelog 有該版段落。main 上的 qa 報告不算。
+- promote 順序：`release.py` 要求舊版號線先出正式版。
+  - v0.1.0-rc.1 的任務清單只有 v0.1.0 的 11 項。v0.2.0-rc.1 的任務清單「相對 開始」，也含 v0.1.0 的 11 項（lead 決定 46）。
+  - pm 計畫：先出 v0.1.0，再出 v0.2.0。v0.1.0 出正式版後，v0.2.0 的下一個 rc 只列 v0.2.0 的 16 項，qa 不必對 v0.2.0 rc 重測 v0.1.0 的 11 項。
+  - `nfview-rc` 已改指 v0.2.0-rc.1。v0.1.0-rc.1 的執行檔在 `~/.local/opt/nfplay/v0.1.0-rc.1/`（`nfview`、`nfplay`）。
+- 修正先進 main，再由 platform 用 `release.py pick` 送進對應的 release 分支。
+- DEF-SEEK-FROM（pm 登錄，目標 0.2.0）：`test-seek` 結果行 `from=-`，影響 G6-SEEK 條件 2 的量測。修正進 main 後 pick 到 release/v0.2.0。它的合併 commit 在 main 的 first-parent 鏈上，所以也列進 v0.3.0 目標任務（lead 決定 48）。
+- 規則（lead 決定 48）：目標是已切線版本的修正時，pm 登錄時同時列進下一版的目標任務。
+- v0.1.0 範圍：用 `nfview test-play` 在 GUI 播放 Sintel：影音同步、字幕、控制列。不含切換音軌與跳 10 秒。
+- v0.2.0 範圍：任意位置跳轉、切換音軌（REQ-PLAY-060、061，用 Angel One 驗收）、接 Netflix 播放（`nfview play`）、字幕預先下載限制、elst 與 AAC priming 對齊、第二次效能量測（REQ-PLAY-101）。E123 只顯示訊息後結束（REQ-PLAY-080），「重試」按鈕在 0.3.0。
+- v0.2.0 的 G7-PLAY qa Netflix 驗收含：DEF-EXIT-SEGV 條件 2、DEF-CTRLC-UAF 條件 1 與 2（Netflix 部分）、Q-VTT-TSMAP，以及 G7-AV 的 REQ-PLAY-101 與 fragment 數、PSS 量測。同一張租約，最多 10 次 license。
+
+### v0.4.0 的範圍與備註
 
 多服務：Disney+ 播放、兩個服務合併的選片畫面、Netflix 設定檔選擇（使用者要求，2026-12-14）。改名為 omniplay，nfplay 併入單一執行檔（TD-RENAME、TD-ONEBIN）。
 
@@ -16,27 +49,6 @@
 - G6-SEEK-FIX2：v0.3.1 的修正，合併到 main 就在 0.4.0（lead 決定 48）。
 - 切線條件：上方「目標任務」全部合併到 main。
 - Netflix 實測需要 qa 申請租約（`handoff/NETFLIX-SESSION.md`）。
-
-## 已切線
-
-| 版本 | 切線 | 任務 | 狀態 |
-|---|---|---|---|
-| 0.1.0 | `release/v0.1.0`，main `051611e` | G2-AUDIO G4-SUBS DEF-EXIT-SEGV DEF-CTRLC-UAF DEF-CDM-EARLY-DESTROY G3-VIDEO G3-SYNC G4-RENDER G4-FONTMEM G5 G5-FIX | 放棄，任務含在 v0.2.0（`docs/releases/abandoned.md`） |
-| 0.2.0 | `release/v0.2.0` @ `bffb396` | G6-INDEX TD-AUDIO-STATS TD-UI-REPAINT G7-NET DEF-X11-FS-POS G7-NET2 TD-X11-FS-RAPID G6-SEEK G7-NET3 G6-UI G6-SEEK-FIX G6-UI-FIX G7-PLAY G7-SUBS G7-AV G7-SUBS-FIX | 正式版 `v0.2.0`（`0eea37a`，2026-12-14），https://github.com/wusung/netflix-player/releases/tag/v0.2.0 |
-| 0.3.0 | `release/v0.3.0` @ `fff5da5` | B0 B1 B2 B-INJECT B3 B4 TD-AUDIO-SWITCH-GAP B3-PLAY TD-SWITCH-END DOC-USAGE G7-RETRY B4-WIRE DEF-SEEK-FROM DEF-CATALOG-SITE DOC-USAGE-2 B4-FIX DEF-NFVIEW-CTRLC2 DEF-BROWSE-CTRLC DEF-BRAND-TEXT TD-CLIPPY DEF-MEASURE TD-REGRESS DEF-FLAKY-ROW TD-LOADGATE DOC-MEASURE DOC-MEASURE-2 DEF-E123-MSG DEF-SEARCH DEF-SUB-BG DEF-RC2-SIGINT TD-SEEK-LATENCY TD-PSS-BUDGET | 正式版 `v0.3.0`（`fff5da5`，2026-12-15），https://github.com/wusung/omniplay/releases/tag/v0.3.0。v0.3.1（G6-SEEK-FIX2、TD-PSS-VULKAN）走 hotfix |
-| 0.3.1 | `hotfix/v0.3.1`（從 `v0.3.0`） | G6-SEEK-FIX2 DEF-PLAY-BACK TD-PSS-VULKAN | 正式版 `v0.3.1`（`fa3da49`，同 v0.3.1-rc.1，2026-12-15），https://github.com/wusung/omniplay/releases/tag/v0.3.1 |
-
-- promote 條件：rc 的每個任務都有寫明 `**版本：** <rc>` 的 qa 報告，backlog 狀態是 Done 或 Redo，changelog 有該版段落。main 上的 qa 報告不算。
-- promote 順序：`release.py` 要求舊版號線先出正式版。
-  - v0.1.0-rc.1 的任務清單只有 v0.1.0 的 11 項。v0.2.0-rc.1 的任務清單「相對 開始」，也含 v0.1.0 的 11 項（lead 決定 46）。
-  - pm 計畫：先出 v0.1.0，再出 v0.2.0。v0.1.0 出正式版後，v0.2.0 的下一個 rc 只列 v0.2.0 的 16 項，qa 不必對 v0.2.0 rc 重測 v0.1.0 的 11 項。
-  - `nfview-rc` 已改指 v0.2.0-rc.1。v0.1.0-rc.1 的執行檔在 `~/.local/opt/nfplay/v0.1.0-rc.1/`（`nfview`、`nfplay`）。
-- 修正先進 main，再由 platform 用 `release.py pick` 送進對應的 release 分支。
-- DEF-SEEK-FROM（pm 登錄，目標 0.2.0）：`test-seek` 結果行 `from=-`，影響 G6-SEEK 條件 2 的量測。修正進 main 後 pick 到 release/v0.2.0。它的合併 commit 在 main 的 first-parent 鏈上，所以也列進 v0.3.0 目標任務（lead 決定 48）。
-- 規則（lead 決定 48）：目標是已切線版本的修正時，pm 登錄時同時列進下一版的目標任務。
-- v0.1.0 範圍：用 `nfview test-play` 在 GUI 播放 Sintel：影音同步、字幕、控制列。不含切換音軌與跳 10 秒。
-- v0.2.0 範圍：任意位置跳轉、切換音軌（REQ-PLAY-060、061，用 Angel One 驗收）、接 Netflix 播放（`nfview play`）、字幕預先下載限制、elst 與 AAC priming 對齊、第二次效能量測（REQ-PLAY-101）。E123 只顯示訊息後結束（REQ-PLAY-080），「重試」按鈕在 0.3.0。
-- v0.2.0 的 G7-PLAY qa Netflix 驗收含：DEF-EXIT-SEGV 條件 2、DEF-CTRLC-UAF 條件 1 與 2（Netflix 部分）、Q-VTT-TSMAP，以及 G7-AV 的 REQ-PLAY-101 與 fragment 數、PSS 量測。同一張租約，最多 10 次 license。
 
 ### v0.3.0 的範圍與備註
 
@@ -81,7 +93,7 @@ TD-AUDIO-SWITCH-GAP ────────────────────
 
 | 版本 | 範圍 | 任務 |
 |---|---|---|
-| 0.5.0 以後 | 依 `docs/multiservice/roadmap.md` 階段 2 起的順序，每個服務先做研究任務 | TD-ONEBIN-RMSHELL（移除 `nfplay` 相容外殼）、G6-SEEK-NFLOW（Netflix 跳轉用低解析度軌）、DEF-DSN-PROGRESS-BODY（Disney+ 進度回報的信封批次，等帳號觀察）。UX-DETAILS、UX-WINDRAG、UX-PLAYFLOW、UX-CARD、UX-CARD-ART、UX-NAV-BAR、UX-NAV-GENRE、UX-NAV-MY、UX-NAV-NEW、UX-NOTIFY、UX-NAV-LANG、TD-SUB-TWTERMS、DEF-SCRIPT-TAP-REPAINT、TD-MSV-LAZY、TD-DSN-LOGIN-INPUT、UX-HOME、UX-SKIP、UX-POSTPLAY、UX-MYLIST、UX-SPEED（UX-FLOW，lead 決定 74）。Y-JSC、Y-SABR、Y-BGPROTO（YouTube）。DEF-DEBUG-SHOT-TEST（debug profile 的 UI 測試）。TD-NF-FINISH-WAIT（Netflix 結束時不擋視窗關閉）。其他任務等使用者回覆訂閱的服務後，pm 排序並登錄 |
+| 0.6.0 以後 | 依 `docs/multiservice/roadmap.md` 階段 2 起的順序，每個服務先做研究任務 | 其他任務等使用者回覆訂閱的服務後，pm 排序並登錄 |
 | 1.0.0 | 待定 | 0.3.0 驗收後決定 |
 
 - 瀏覽排在 0.3.0，不直接用 1.0.0。B0 研究可能判定部分功能不可行。1.0.0 等 0.3.0 驗收後再決定。

@@ -264,6 +264,11 @@ fn jid(v: &Value, k: &str) -> Option<String> {
     v.get(k).and_then(jid_value)
 }
 
+/// The line of a section with no rows (UX-NAV-DSN lead decision 6): 我的頁面 is the watchlist.
+fn empty_text(tab: Option<NavPage>) -> &'static str {
+    if tab == Some(NavPage::My) { "片單中沒有內容" } else { "沒有內容" }
+}
+
 /// The file of top bar page `kind` of the fake of `service` (UX-NAV-BAR).
 pub fn fake_page_file(service: ServiceId, kind: NavPage) -> String {
     match service {
@@ -4270,6 +4275,7 @@ impl App {
         let mut switch = None;
         let mut remove = None;
         let mut arrow = None;
+        let empty = empty_text(self.model.nav.tab);
         let h = &self.model.home;
         for (line, y) in lines {
             if y > area.bottom() {
@@ -4328,7 +4334,7 @@ impl App {
                                 retry = true;
                             }
                         }
-                        Load::Ready => line("沒有內容"),
+                        Load::Ready => line(empty),
                     }
                 }
                 Line::Row(ri) => {
@@ -4754,6 +4760,16 @@ fn parse_script(s: &str) -> VecDeque<(Duration, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// UX-NAV-DSN lead decision 6: an empty 我的頁面 says the watchlist is empty; the other tabs
+    /// keep the line of the home.
+    #[test]
+    fn empty_section_text() {
+        assert_eq!(empty_text(Some(NavPage::My)), "片單中沒有內容");
+        for tab in [None, Some(NavPage::Shows), Some(NavPage::Movies), Some(NavPage::New), Some(NavPage::Languages)] {
+            assert_eq!(empty_text(tab), "沒有內容", "{tab:?}");
+        }
+    }
 
     fn fixtures() -> std::path::PathBuf {
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/browse")

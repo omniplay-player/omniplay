@@ -26,6 +26,17 @@
 - Disney+ 的網頁版比對照常做（決定 103 更新）。
 - DEF-UX-NEXT-TRANSITION：Netflix 真實影集的連續 2 集與跨季，用 rc 實測。
 
+### qa-2 第 1 批問的 5 項（pm 判定，2026-12-17）
+
+qa-2 的進度：`wt/lead-build/qa2-progress.md`。下列 5 項都不增加播放次數：
+
+| 任務 | 處理 |
+|---|---|
+| DEF-CDM-CERT-BLOCK | DSN-ACCT-1 的 Netflix 播放中確認 `license ok`、跳轉、`license released` |
+| D1-LOGIN | Disney+ 真實登入記「未驗證」，和 DEF-DSN-LOGIN 相同 |
+| DEF-DSN-DEEPLINK、DEF-DSN-MEDIA | 用 DSN-ACCT-1 的 Disney+ 播放 log 確認，看 `getDeeplink` 與 `mediaPayload` 的結果 |
+| DEF-DSN-MULTIMAP | DSN-ACCT-1 的 Disney+ 播放能選到多段 map 的片時一起確認。選不到時記「未驗證」 |
+
 ## 3. pm 的判定
 
 - 每份 rc 報告出來後，pm 判 Done 或 Redo。

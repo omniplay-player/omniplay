@@ -564,6 +564,8 @@ impl Source for DisneyCatalog {
             request_id: None,
             track_id: None,
             backdrop: image(v, &["background", "hero", "tile"], "1.78", BACKDROP),
+            // No current-episode data (UX-DETAILS): the play button uses the episode list.
+            current_episode: None,
         })
     }
 
@@ -590,6 +592,8 @@ impl Source for DisneyCatalog {
                     bookmark_s: None,
                     credits_offset_s: None,
                     still: image(v, &["thumbnail", "tile"], "1.78", POSTER),
+                    // **[不確定]** the episode's `visuals.description`, as for a title (UX-DETAILS).
+                    synopsis: description(Some(v)),
                 })
             })
             .collect();
@@ -1169,6 +1173,8 @@ mod tests {
         assert_eq!((s2.items.len() as u32, s2.next), (s[1].episode_count, None));
         assert_eq!(p0.items[0].runtime_s, Some(2700));
         assert!(p0.items[0].still.as_ref().unwrap().url.contains("/FAKEEP51/"));
+        // UX-DETAILS: no description in the fixture: no synopsis; no progress data.
+        assert!(p0.items.iter().all(|e| e.synopsis.is_none() && e.bookmark_s.is_none()));
     }
 
     #[test]

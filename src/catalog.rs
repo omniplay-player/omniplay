@@ -29,8 +29,9 @@ const TTL_SEARCH: Duration = Duration::from_secs(15 * 60);
 /// Waits between the attempts after a connection error (3 retries).
 const RETRY_DELAYS: [Duration; 3] = [Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(4)];
 const ITEM_FIELDS: [&str; 4] = ["title", "summary", "runtime", "bookmarkPosition"];
-/// Episode list fields: `ITEM_FIELDS` and `creditsOffset` (B0 api.md 2.3.2, B4-FIX N5).
-const EPISODE_FIELDS: [&str; 5] = ["title", "summary", "runtime", "bookmarkPosition", "creditsOffset"];
+/// Episode list fields: `ITEM_FIELDS`, `creditsOffset` (B0 api.md 2.3.2, B4-FIX N5) and
+/// `synopsis` (UX-DETAILS, REQ-UX-013).
+const EPISODE_FIELDS: [&str; 6] = ["title", "summary", "runtime", "bookmarkPosition", "creditsOffset", "synopsis"];
 const POSTER: (&str, u32, u32) = ("_665x375", 665, 375);
 const BACKDROP: (&str, u32, u32) = ("_1920x1080", 1920, 1080);
 /// Profile switch (docs/catalog/api.md 2.8.2). On www.netflix.com, not the `memberapi` prefix.
@@ -163,6 +164,16 @@ pub struct Details {
     pub track_id: Option<u64>,
     /// boxarts _1920x1080
     pub backdrop: Option<Image>,
+    /// A show: the episode the service plays next (UX-DETAILS, REQ-UX-011). None: not known.
+    pub current_episode: Option<EpisodeRef>,
+}
+
+/// An episode named by a show (`Details::current_episode`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct EpisodeRef {
+    pub id: String,
+    /// Season number, when the service gives it.
+    pub season: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -186,6 +197,8 @@ pub struct Episode {
     pub credits_offset_s: Option<u32>,
     /// interestingMoment _665x375
     pub still: Option<Image>,
+    /// Synopsis of the episode (UX-DETAILS, REQ-UX-013). None: the service gave none.
+    pub synopsis: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -591,7 +604,14 @@ impl Catalog {
             "title", "summary", "synopsis", "releaseYear", "maturity", "runtime", "seasonCount", "episodeCount",
             "bookmarkPosition", "creditsOffset", "requestId", "trackIds",
         ];
-        let paths = [json!(["videos", [id], fields]), json!(["videos", [id], "boxarts", BACKDROP.0, "jpg"])];
+        // `current`: the show's current episode (UX-DETAILS). **[不確定]** The web client asks for
+        // `["videos",<id>,"current",...]` (docs/qa/R-UXDATA-obs.md line 109); its `summary` is
+        // not checked with a real account yet.
+        let paths = [
+            json!(["videos", [id], fields]),
+            json!(["videos", [id], "boxarts", BACKDROP.0, "jpg"]),
+            json!(["videos", [id], "current", "summary"]),
+        ];
         let g = self.path_request("details", &paths)?;
         let v = g
             .get("videos")
@@ -621,6 +641,7 @@ impl Catalog {
             request_id: field(&g, v, "requestId").and_then(|r| r.as_str().map(str::to_string).or_else(|| r.as_u64().map(|n| n.to_string()))),
             track_id: num(tracks.and_then(|t| t.get(track_key))),
             backdrop: image(&g, v, "boxarts", BACKDROP),
+            current_episode: (kind == Kind::Show).then(|| current_episode(&g, v)).flatten(),
         };
         self.store(epoch, |st, at| {
             st.details.insert(id, Cached { at, value: d.clone() });
@@ -690,6 +711,7 @@ impl Catalog {
                 bookmark_s: secs(field(&g, v, "bookmarkPosition")),
                 credits_offset_s: secs(field(&g, v, "creditsOffset")),
                 still: image(&g, v, "interestingMoment", POSTER),
+                synopsis: Some(str_field(&g, v, "synopsis")).filter(|s| !s.is_empty()),
             });
         }
         let page = Page { items, next: if count >= PAGE as usize { from.checked_add(PAGE) } else { None } };
@@ -1067,6 +1089,16 @@ fn parse_title(g: &Value, entry: &Value) -> Option<TitleRef> {
         runtime_s: secs(field(g, v, "runtime")),
         bookmark_s: secs(field(g, v, "bookmarkPosition")),
     })
+}
+
+/// The `current` episode of show node `v`: the id of its summary (else of the ref), and the
+/// summary's season number.
+fn current_episode(g: &Value, v: &Value) -> Option<EpisodeRef> {
+    let raw = v.get("current")?;
+    let node = resolve(g, raw)?;
+    let sum = field(g, node, "summary");
+    let id = num(sum.and_then(|s| s.get("id"))).or_else(|| ref_id(raw))?;
+    Some(EpisodeRef { id: id.to_string(), season: secs(sum.and_then(|s| s.get("season"))).filter(|&n| n > 0) })
 }
 
 /// The billboard of a `billboard` list node: its first item, with synopsis and backdrop.
@@ -1869,12 +1901,42 @@ mod tests {
                 request_id: Some("req-1".into()),
                 track_id: Some(14170286),
                 backdrop: Some(Image { url: "https://example.invalid/big.jpg?x=1".into(), width: 1920, height: 1080 }),
+                current_episode: None,
             }
         );
         assert_eq!(t.cat.details(22222301).unwrap().track_id, Some(14170289), "episode track id");
         // Unknown id: no data.
         let t2 = fake(|_| ok(json!({"videos": {}})));
         assert_eq!(t2.cat.details(1), Err(CatalogError::Api("no data for video 1".into())));
+    }
+
+    /// UX-DETAILS (REQ-UX-011): the details request also asks for the show's `current` episode
+    /// (one request, 3 paths). A movie, or a show without it: None.
+    #[test]
+    fn details_current_episode() {
+        let t = fake(|p| {
+            assert_eq!(p.len(), 3);
+            let id = p[0][1][0].as_u64().unwrap();
+            assert_eq!(p[2], json!(["videos", [id], "current", "summary"]));
+            let mut v = json!({"title": atom(json!("影集")), "summary": atom(json!({"id": id, "type": if id == 1 { "movie" } else { "show" }}))});
+            let mut g = json!({});
+            if id == 33333300 {
+                v["current"] = rf(json!(["videos", "33333402"]));
+                g["33333402"] = json!({"summary": atom(json!({"id": 33333402, "type": "episode", "season": 2, "episode": 2}))});
+            } else if id == 33333310 {
+                // Ref only, no summary: the id of the ref, no season.
+                v["current"] = rf(json!(["videos", "33333411"]));
+                g["33333411"] = json!({"title": atom(json!("x"))});
+            } else if id == 1 {
+                v["current"] = rf(json!(["videos", "1"]));
+            }
+            g[id.to_string()] = v;
+            ok(json!({"videos": g}))
+        });
+        assert_eq!(t.cat.details(33333300).unwrap().current_episode, Some(EpisodeRef { id: "33333402".into(), season: Some(2) }));
+        assert_eq!(t.cat.details(33333310).unwrap().current_episode, Some(EpisodeRef { id: "33333411".into(), season: None }));
+        assert_eq!(t.cat.details(33333320).unwrap().current_episode, None, "no current");
+        assert_eq!(t.cat.details(1).unwrap().current_episode, None, "a movie");
     }
 
     #[test]
@@ -1898,7 +1960,7 @@ mod tests {
                     "seasons": {"22222221": {"episodes": {"0": rf(json!(["videos", "22222301"])), "1": rf(json!(["videos", "22222302"]))}}},
                     "videos": {
                         "22222301": {"title": atom(json!("Pilot")), "summary": atom(json!({"id": 22222301, "type": "episode", "season": 1, "episode": 1})),
-                                     "runtime": atom(json!(3000)), "bookmarkPosition": atom(json!(600)), "creditsOffset": atom(json!(2880)),
+                                     "runtime": atom(json!(3000)), "bookmarkPosition": atom(json!(600)), "creditsOffset": atom(json!(2880)), "synopsis": atom(json!("第 1 集簡介")),
                                      "interestingMoment": {"_665x375": {"jpg": atom(json!({"url": "https://example.invalid/s.jpg"}))}}},
                         "22222302": {"title": atom(json!("Two")), "summary": atom(json!({"id": 22222302, "type": "episode", "season": 1, "episode": 2})),
                                      "runtime": atom(json!(3100)), "bookmarkPosition": atom(json!(-1))}}
@@ -1926,8 +1988,10 @@ mod tests {
                 bookmark_s: Some(600),
                 credits_offset_s: Some(2880),
                 still: Some(Image { url: "https://example.invalid/s.jpg".into(), width: 665, height: 375 }),
+                synopsis: Some("第 1 集簡介".into()),
             }
         );
+        assert_eq!(e.items[1].synopsis, None, "no synopsis: None");
         assert_eq!((e.items[1].number, e.items[1].bookmark_s, e.items[1].credits_offset_s, e.items[1].still.clone()), (2, None, None, None));
     }
 
@@ -3010,6 +3074,7 @@ mod tests {
             request_id: None,
             track_id: None,
             backdrop: None,
+            current_episode: None,
         };
         t.cat.store(epoch, |st, at| {
             st.details.insert(1, Cached { at, value: d.clone() });

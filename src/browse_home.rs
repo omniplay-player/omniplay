@@ -255,6 +255,34 @@ impl Model {
         self.home.head.focus = None;
     }
 
+    /// The service whose profile menu the top bar and the `P` key open: the service of the
+    /// focused home row when it has profiles, else the first service with profiles.
+    pub fn profile_target(&self, supported: impl Fn(ServiceId) -> bool) -> Option<ServiceId> {
+        let focused = self.home.rows.get(self.home.focus).map(|r| r.service);
+        focused.filter(|s| supported(*s)).or_else(|| self.home.sections.iter().map(|s| s.service).find(|s| supported(*s)))
+    }
+
+    /// 設定檔 of the top bar: the menu's service as `P` gives it (from the focus before), then the
+    /// home page (UX-HOME review nit 1: `go_home` moves the focus to the first row).
+    pub fn nav_profile(&mut self, supported: impl Fn(ServiceId) -> bool, now: Instant) -> Option<ServiceId> {
+        let target = self.profile_target(supported);
+        self.go_home(now);
+        target
+    }
+
+    /// 搜尋 of the top bar: the search page. When it is open (also under a details page), back
+    /// to it with its text and results (UX-HOME review nit 2); else from the home page, as `/`.
+    pub fn nav_search(&mut self, now: Instant) {
+        if self.stack.contains(&PageKind::Search) {
+            while self.page() != PageKind::Search {
+                self.back(now);
+            }
+            return;
+        }
+        self.go_home(now);
+        self.open_search(now);
+    }
+
     /// An arrow of row `i` (REQ-UX-003): scroll the row by one page, the focus of the row to
     /// its first visible tile.
     pub fn row_page(&mut self, i: usize, right: bool, now: Instant) {
@@ -390,7 +418,8 @@ pub fn draw_billboard(ui: &mut egui::Ui, clip: Rect, r: Rect, b: &Billboard, tex
 /// as the page), shown while the mouse is on `row`. Returns Some(true) for a click on the right
 /// arrow, Some(false) on the left one. Call it after the tiles, so the arrows get the click.
 pub fn row_arrows(ui: &mut egui::Ui, row: Rect, tiles: Rect, can_left: bool, can_right: bool, id: egui::Id) -> Option<bool> {
-    if !ui.rect_contains_pointer(row) {
+    // Not under the details page (a disabled `ui`).
+    if !ui.is_enabled() || !ui.rect_contains_pointer(row) {
         return None;
     }
     let w = MARGIN - 4.0;
@@ -627,7 +656,9 @@ mod tests {
         assert!(seen_details_without_play);
         let d = m.details.as_ref().unwrap();
         let p = m.play.take().expect("play request");
-        assert_eq!((p.title.id.as_str(), p.id.id.as_str()), (show.id.as_str(), d.episodes[0].id.as_str()));
+        // The episode of the play button (UX-DETAILS, REQ-UX-011).
+        let pick = d.pick.expect("pick");
+        assert_eq!((p.title.id.as_str(), p.id.id.as_str()), (show.id.as_str(), d.episodes[pick.index].id.as_str()));
     }
 
     #[test]

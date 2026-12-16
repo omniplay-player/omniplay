@@ -1316,6 +1316,7 @@ pub fn open_with(account: &Arc<Account>, t: &TitleRef, playlists: impl FnOnce(&s
     let source = crate::nfsource::Source {
         name: t.id().to_string(),
         video: crate::nfsource::Track { url: sel.video.uri.clone(), sidx: None },
+        video_alternates: Vec::new(),
         audio,
         pssh: title.pssh.clone(),
         license: Box::new(license),

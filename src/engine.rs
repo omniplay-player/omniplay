@@ -29,12 +29,16 @@
 //! (DEF-EXIT-SEGV). Call it before main returns.
 //!
 //! Seek, plan A (G6-SEEK-FIX2, lead decision 64): when the title has a lower-resolution
-//! video file (`testcontent::video_alternates`, the height nearest 480p), the first video
+//! video file (`Source::video_alternates`, the height nearest 480p), the first video
 //! fragment after a seek comes from it (fewer bytes before the first frame), then the main
 //! file goes on at the next fragment. Both files go through the same CDM path
 //! (`DecryptAndDecodeFrame`); a clear file for an encrypted title is never used (decision
 //! 54). Without a usable key for it in the license: `seek lowres=off reason=nokey`, seeks
 //! use the main file. Each seek logs `seek lowres=on|off`, the switch back logs its time.
+//! Seek while paused with plan A (G6-SEEK-NFLOW): once the low-resolution frame is shown,
+//! the View starts one more video generation at the same target that uses only the main
+//! file (`Req::main_only_g`, `reason=refine`); its first frame replaces the shown one
+//! (`seek refine generation N`). The audio generation stays, so its PCM is kept.
 //! Plan C: a seek interrupts the old generation's request while it waits for the response
 //! headers (`open_interruptible`), not only between reads.
 //!
@@ -270,6 +274,9 @@ struct Req {
     track: usize,
     /// When the last seek was asked (the plan A switch-back log).
     seek_at: Option<Instant>,
+    /// Video generation that must not use plan A (the main-file frame of a seek while
+    /// paused, `View::refine`). 0: none (generation 0 never seeks).
+    main_only_g: u64,
 }
 
 /// Plan A state (`Shared::lowres`).
@@ -316,6 +323,9 @@ struct Shared {
     /// `NFVIEW_SEEK_TRACE=1` only; None: no time is taken.
     trace: Option<SeekTrace>,
     lowres: Mutex<Lowres>,
+    /// Last video generation whose first fragment came from the low-resolution file
+    /// (u64::MAX: none). Set by the download thread before it sends that fragment.
+    lowres_g: AtomicU64,
 }
 
 /// Rows of `SeekTrace` (VIDEO and AUDIO are the download, CDM and decode steps).
@@ -420,7 +430,7 @@ impl Shared {
             waker: Mutex::new(None),
             error: Mutex::new(None),
             net_error: Mutex::new(None),
-            req: Mutex::new(Req { g: [0, 0], target: [UNSET, UNSET], track: 0, seek_at: None }),
+            req: Mutex::new(Req { g: [0, 0], target: [UNSET, UNSET], track: 0, seek_at: None, main_only_g: 0 }),
             req_cv: Condvar::new(),
             audio_origin_us: AtomicI64::new(UNSET),
             audio_end_gen: AtomicU64::new(u64::MAX),
@@ -434,6 +444,7 @@ impl Shared {
             gui: Mutex::new(GuiStats::default()),
             trace: None,
             lowres: Mutex::new(Lowres::Off("notrack")),
+            lowres_g: AtomicU64::new(u64::MAX),
         }
     }
     fn wake(&self) {
@@ -781,9 +792,8 @@ impl Engine {
     pub fn start(opts: Options) -> Result<(Engine, View)> {
         let content = opts.content;
         // Plan A: the alternate video file nearest 480p (its height is checked below).
-        let alts = testcontent::video_alternates(&content.video.url);
-        let heights: Vec<u32> = alts.iter().map(|a| a.0).collect();
-        let alt = pick_lowres(u32::MAX, &heights).map(|i| Track { url: alts[i].1.clone(), sidx: None });
+        let heights: Vec<u32> = content.video_alternates.iter().map(|a| a.0).collect();
+        let alt = pick_lowres(u32::MAX, &heights).map(|i| content.video_alternates[i].1.clone());
         // Seek indexes of the video, the first audio track and the alternate, in parallel.
         let (vidx, aidx, lidx) = std::thread::scope(|s| {
             let join = |h: std::thread::ScopedJoinHandle<'_, Result<Indexed>>| h.join().unwrap_or_else(|_| Err(anyhow!("index thread panicked")));
@@ -1164,6 +1174,8 @@ pub struct View {
     stall: Option<Instant>,
     /// pts of the last frame shown.
     last_shown: Option<i64>,
+    /// A refine generation (`View::refine`) waits for its first frame.
+    refining: bool,
 }
 
 impl View {
@@ -1193,6 +1205,7 @@ impl View {
             cb_seen: (0, Instant::now()),
             stall: None,
             last_shown: None,
+            refining: false,
         }
     }
 
@@ -1353,6 +1366,7 @@ impl View {
         self.mono = None;
         self.stall = None;
         self.last_shown = None;
+        self.refining = false;
         self.last_clock = Some(us);
         self.phase = Phase::Buffering { since: None, first_ts: None, first_shown: false, initial: false, target: us };
         let r = EventReport { track: None, target: t_secs, clamped, from, first_pts: None, frame_ms: None, resume_ms: None, gap_ms: None, sync_p95_2s: None, superseded: false };
@@ -1561,7 +1575,11 @@ impl View {
                 g.first.get_or_insert(now);
                 g.last = Some(now);
                 drop(g);
-                if let Some(ev) = &mut self.ev
+                // The refine frame replaces the shown one; the seek event keeps its frame_ms.
+                if std::mem::take(&mut self.refining) {
+                    let after = self.sh.req.lock().unwrap().seek_at.map_or("-".into(), |t| format!("{:.1}", now.saturating_duration_since(t).as_secs_f64() * 1000.0));
+                    eprintln!("[engine] seek refine generation {}: {}x{} at pts={:.3}s after {after} ms", self.g[VIDEO], f.width, f.height, f.ts as f64 / 1e6);
+                } else if let Some(ev) = &mut self.ev
                     && ev.r.track.is_none()
                 {
                     let ms = now.duration_since(ev.called).as_secs_f64() * 1000.0;
@@ -1579,6 +1597,10 @@ impl View {
             }
             let ts = frame.as_ref().map(|f| f.ts);
             self.phase = Phase::Buffering { since: Some(now), first_ts: ts, first_shown: true, initial, target };
+        }
+        if self.paused && !initial && self.last_shown.is_some() && self.sh.lowres_g.load(Ordering::SeqCst) == self.g[VIDEO] {
+            self.refine(target);
+            return Tick { frame, wait: Some(PAUSED_WAIT) };
         }
         let waited = now.saturating_duration_since(since.unwrap_or(now));
         let need = if initial { AUDIO_LOW_FRAMES } else { SEEK_AUDIO_FRAMES };
@@ -1620,6 +1642,27 @@ impl View {
         self.phase = Phase::Playing { resume_clock: c0, resume_play: self.play_us };
         self.play_mark = Some(now);
         Tick { frame, wait: Some(Duration::ZERO) }
+    }
+
+    /// Seek while paused, plan A (G6-SEEK-NFLOW): the shown frame came from the
+    /// low-resolution file. Start one more video generation at the same target that uses
+    /// only the main file; its first frame replaces the shown one. The audio generation
+    /// stays, so the PCM already decoded is kept. Resume before that frame: the usual
+    /// buffering (first frame and audio).
+    fn refine(&mut self, target: i64) {
+        self.g[VIDEO] += 1;
+        {
+            let mut r = self.sh.req.lock().unwrap();
+            r.g[VIDEO] = self.g[VIDEO];
+            r.target[VIDEO] = target;
+            r.main_only_g = self.g[VIDEO];
+            self.sh.req_cv.notify_all();
+        }
+        self.take_next();
+        self.vend = false;
+        self.refining = true;
+        self.phase = Phase::Buffering { since: None, first_ts: None, first_shown: false, initial: false, target };
+        eprintln!("[engine] seek refine: paused on the low-resolution frame, main file at {:.3}s (generation {})", target as f64 / 1e6, self.g[VIDEO]);
     }
 
     /// The audio decoder pushed the last PCM of the current generation.
@@ -1986,7 +2029,9 @@ fn download_job(
     // Plan A: the low-resolution file and its fragment for `next`.
     let lowres = if idx == VIDEO && target != UNSET {
         let state = *sh.lowres.lock().unwrap();
+        let refine = sh.req.lock().unwrap().main_only_g == g;
         let plan = match (state, low.and_then(|l| cache.get(&l.url).map(|ix| (l, ix.clone())))) {
+            (Lowres::On, _) if refine => Err("refine"),
             (Lowres::On, Some((l, lix))) => lowres_fragment(index, origin, next, &lix, target).map(|i| (l, lix, i)),
             (Lowres::On, None) => Err("notrack"),
             (Lowres::Wait, _) => Err("nolicense"),
@@ -2108,6 +2153,7 @@ fn download_job(
         }
     };
     if let Some((l, lix, i)) = &lowres {
+        sh.lowres_g.store(g, Ordering::SeqCst);
         if !send(tx, sh, idx, Msg::Init(g, lix.0.clone(), V_LOW, next as u32 + 1)) {
             return Ok(JobEnd::Closed);
         }
@@ -3678,6 +3724,64 @@ mod tests {
     }
 
     #[test]
+    fn refine_after_a_paused_lowres_seek() {
+        let sh = Arc::new(Shared::new(888_000_000));
+        let (tx, rx) = mpsc::sync_channel(100);
+        let mut v = View::new(sh.clone(), rx, None, f64::INFINITY, vec!["en".into()]);
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let send = |g: u64, ts: i64| {
+            sh.frames_q.fetch_add(1, Ordering::SeqCst);
+            tx.send(VOut::Frame(g, frame(ts))).unwrap();
+        };
+        let req = |sh: &Shared| {
+            let r = sh.req.lock().unwrap();
+            (r.g, r.target, r.main_only_g)
+        };
+        // Seek while paused; generation 1 used plan A: one more video generation at the same
+        // target, main file only; the audio generation stays.
+        v.pause_at(true, t0);
+        v.seek_at(300.0, t0);
+        sh.lowres_g.store(1, Ordering::SeqCst);
+        send(1, 300_000_000);
+        let t = v.tick_at(t0 + ms(300));
+        assert_eq!(t.frame.map(|f| f.ts), Some(300_000_000));
+        assert_eq!(v.g, [2, 1]);
+        assert_eq!(req(&sh), ([2, 1], [300_000_000, 300_000_000], 2));
+        let e = v.take_event().expect("complete while paused");
+        assert_eq!(e.frame_ms, Some(300.0));
+        // A late low-resolution frame is dropped; the main-file frame replaces the shown one.
+        send(1, 300_040_000);
+        assert!(v.tick_at(t0 + ms(350)).frame.is_none());
+        send(2, 300_000_000);
+        let t = v.tick_at(t0 + ms(900));
+        assert_eq!(t.frame.map(|f| f.ts), Some(300_000_000));
+        assert!(!v.refining);
+        // Once only, and no second seek event.
+        assert!(v.tick_at(t0 + ms(1000)).frame.is_none());
+        assert_eq!(v.g, [2, 1]);
+        assert!(v.take_event().is_none() && v.take_pending_event().is_none());
+
+        // Seek while playing with plan A: no refine generation.
+        v.pause_at(false, t0 + ms(1100));
+        v.seek_at(584.0, t0 + ms(1200));
+        assert_eq!(v.g, [3, 2]);
+        sh.lowres_g.store(3, Ordering::SeqCst);
+        send(3, 584_000_000);
+        v.tick_at(t0 + ms(1300));
+        assert_eq!(v.g, [3, 2]);
+        assert_eq!(req(&sh).2, 2);
+
+        // Seek while paused without plan A: no refine generation.
+        v.pause_at(true, t0 + ms(1400));
+        v.seek_at(100.0, t0 + ms(1400));
+        send(4, 100_000_000);
+        assert!(v.tick_at(t0 + ms(1500)).frame.is_some());
+        assert_eq!(v.g, [4, 3]);
+        assert_eq!(req(&sh).2, 2);
+    }
+
+    #[test]
     fn seek_from_before_the_clock_starts() {
         // DEF-SEEK-FROM: no clock yet; the first seek is from the start (0), a seek while
         // the previous one buffers is from that one's clamped target.
@@ -4482,6 +4586,7 @@ mod tests {
         let content = Source {
             name: "angel-multimap".into(),
             video: Track { url: format!("{base}video.m3u8"), sidx: None },
+            video_alternates: Vec::new(),
             audio: vec![crate::nfsource::AudioSource { name: "en".into(), lang: "en".into(), track: Track { url: format!("{base}audio.m3u8"), sidx: None } }],
             pssh: title.pssh,
             license: Box::new(testcontent::HlsLicense { test: t, raw_cert: false }),
@@ -4606,6 +4711,7 @@ mod tests {
         let content = Source {
             name: "angel-multimoof".into(),
             video: Track { url: vurl, sidx: None },
+            video_alternates: Vec::new(),
             audio: vec![crate::nfsource::AudioSource { name: "en".into(), lang: "en".into(), track: Track { url: aurl, sidx: None } }],
             pssh: title.pssh,
             license: Box::new(testcontent::HlsLicense { test: t, raw_cert: false }),

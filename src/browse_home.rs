@@ -129,6 +129,21 @@ const BACK_W: f32 = 88.0;
 /// Height of an item of the 瀏覽 menu.
 pub const MENU_ITEM_H: f32 = 36.0;
 
+/// The add button of M6 at the right end of the top bar, with its gap (`add_rect`).
+pub const ADD_W: f32 = 164.0;
+
+/// The add button in top bar `r`.
+pub fn add_rect(r: Rect) -> Rect {
+    Rect::from_min_size(Pos2::new(r.right() - ADD_W, r.top() + 10.0), Vec2::new(ADD_W - BAR_PAD, 32.0))
+}
+
+/// The narrowest window (review F1 of #271): 瀏覽, 搜尋 and 設定檔 with the ends, and the wider of
+/// the 返回 button and the add button (never both: 返回 is above the home page, the add button
+/// on it only).
+pub fn bar_min_width() -> f32 {
+    row_width(&[Nav::Browse, Nav::Search, Nav::Profile]) + 2.0 * BAR_PAD + BACK_W.max(ADD_W)
+}
+
 /// The width for the items of a top bar `width` wide: less the ends, the 返回 button when
 /// `back`, and `reserve` at the right (the add button of M6).
 pub fn bar_room(width: f32, back: bool, reserve: f32) -> f32 {
@@ -152,7 +167,8 @@ fn row_width(items: &[Nav]) -> f32 {
 /// The top bar for `room` points (`bar_room`): every item when they fit; else 瀏覽 at the place
 /// of the items that do not fit. The items from the right end of 首頁..按照語言瀏覽 go into the
 /// menu first; 搜尋 and 設定檔 stay. Narrower than 瀏覽, 搜尋 and 設定檔: every item but those in
-/// the menu (the bar then goes past its right end).
+/// the menu (the bar would go past its right end; the window is never that narrow,
+/// `bar_min_width`).
 pub fn bar_layout(items: &[Nav], room: f32) -> BarLayout {
     if row_width(items) <= room {
         return BarLayout { shown: items.to_vec(), menu: Vec::new() };
@@ -878,6 +894,55 @@ mod tests {
         // The room: the 返回 button and the add button take theirs.
         assert_eq!(bar_room(1280.0, false, 0.0), 1248.0);
         assert_eq!(bar_room(1280.0, true, 164.0), 1248.0 - 88.0 - 164.0);
+    }
+
+    /// Review F1 of #271: at the narrowest window, with 返回 (details page) or with the add button
+    /// (home with a removed service), the items stay in their room and off the add button.
+    #[test]
+    fn bar_min_width_fits() {
+        let w = bar_min_width();
+        assert_eq!(w, 300.0 + 32.0 + 164.0);
+        let bar = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, 52.0));
+        for (back, add) in [(true, false), (false, true), (false, false)] {
+            let room = bar_room(w, back, if add { ADD_W } else { 0.0 });
+            let l = bar_layout(&eight(), room);
+            let used = row_width(&l.shown);
+            assert!(used <= room, "back={back} add={add} used={used} room={room}");
+            let left = bar.left() + BAR_PAD + if back { BACK_W } else { 0.0 };
+            let right = left + used;
+            assert!(right <= bar.right() - BAR_PAD, "back={back}: {right}");
+            if add {
+                assert!(right < add_rect(bar).left(), "{right} {:?}", add_rect(bar));
+            }
+            assert!(l.shown.ends_with(&[Nav::Search, Nav::Profile]));
+        }
+    }
+
+    /// Review F2 of #271: `/` with the menu open closes it (`open_search`), then `Enter` is the
+    /// search's (the first result), not a menu item.
+    #[test]
+    fn browse_menu_closes_on_search() {
+        let f = fake();
+        let (mut m, t) = ready(&f);
+        m.set_pages(ServiceId::Netflix, f.pages());
+        m.set_bar_room(368.0, t);
+        m.menu_toggle(t);
+        assert!(m.nav.menu.is_some());
+        m.open_search(t);
+        assert_eq!((m.nav.menu, m.page()), (None, PageKind::Search));
+        assert!(logged(&m, "menu=browse close via=page"));
+        let later = t + std::time::Duration::from_secs(2);
+        m.search_edit("Blue".into(), t);
+        m.tick(later);
+        settle(&mut m, &f, later);
+        assert!(!m.search.groups.iter().all(|g| g.results.is_empty()), "results");
+        // Enter from the field: the first result; again: its details page.
+        m.enter(later);
+        let first = m.search.focus.and_then(|f| m.search.result(f)).map(|(_, t)| t.id).expect("focus on a result");
+        m.enter(later);
+        settle(&mut m, &f, later);
+        assert_eq!((m.page(), m.nav.menu), (PageKind::Details, None));
+        assert_eq!(m.details.as_ref().map(|d| d.key.id.clone()), Some(first));
     }
 
     /// 瀏覽 with the keys (REQ-UX-060 (2), UX-NAV-BAR2): `→` to 瀏覽, `Enter` opens it, `↓` `↑`

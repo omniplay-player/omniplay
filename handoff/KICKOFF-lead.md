@@ -1814,3 +1814,50 @@ lead 的套用方式：
 3. **缺陷判定：** 使用者回報「和網頁版不同」的操作，算缺陷，不算需求變更。現有 REQ 和網頁版衝突時，以網頁版為準，請 sa 修 REQ。
 4. **界線不變：** 不用服務的名稱、標誌、配色、字型、圖示。預告自動播放（REQ-UX-009）、會占播放名額或取得 license 的功能，照現有的決定，不因本原則自動加入。
 5. **已排隊的任務：** DEF-DSN-SHOWKIND、DEF-SUB-MENU-SCROLL、DEF-BRW-HWHEEL、R-UXNAV、UX-CARD、UX-NAV 派工時都套用第 1 點。DEF-BRW-HWHEEL 的「一般滾輪在排之間移動」是否和網頁版一致，列進 qa 的觀察項目；觀察前先照派工內容修正平滑捲動被歸零的缺陷。
+
+### lead 決定 97：UX-WINDRAG 的拖動做法（2026-12-16）
+
+使用者指定：在影片畫面上按住左鍵拖動，移動整個視窗（像 mpv）。REQ-UX-052 的例外。pm 登錄在 0.5.0，TD-AV-TRACE 之後。需求：REQ-PLAY-044（ae747e4），門檻 6 個邏輯像素。本決定回答 REQ 留給 lead 的 2 件事：視窗移動的做法、X11 驗收的拖動方式。
+
+**做法：** 用 egui 的 `ViewportCommand::StartDrag`。不自己寫 Wayland 或 X11 的程式。
+
+- egui-winit 0.38（`egui-winit-0.38.0/src/lib.rs` 第 1981 行）收到這個指令時呼叫 winit 的 `Window::drag_window()`。
+- Wayland：winit 0.30 送 `xdg_toplevel.move`，用最後 1 次按下按鍵的 serial。視窗管理員接手指標，移動視窗。
+- X11（含 XWayland）：winit 送 `_NET_WM_MOVERESIZE`。egui-winit 只在視窗有焦點時送，避免 X11 一直占住指標。
+- 2 種後端都要在左鍵還按著時送。放開後再送，視窗管理員不處理。
+- 不加新的相依套件。
+
+**狀態機（`src/ui.rs` 影片區的點選處理，第 1329～1357 行）：**
+
+1. 按下：位置在影片區，不在控制列、返回鈕、選單內，不是全螢幕，沒有開選單。記下按下的位置，進入「可能拖動」。
+2. 按著移動超過門檻：送 1 次 `StartDrag`，進入「拖動中」。取消 `pending_click`，這次按下不算單擊，也不算雙擊的第 1 下。門檻 6 個邏輯像素（REQ-PLAY-044）。
+3. 放開時沒有超過門檻：照現有的單擊與雙擊規則。
+4. 雙擊的判定：第 2 下按下後移動超過門檻時，改成拖動，不切換全螢幕。所以雙擊的切換從「第 2 下按下時」改成「第 2 下放開時，且沒有超過門檻」。延遲只多 1 次按下到放開的時間。
+5. 拖動結束時，視窗管理員接手指標，程式可能收不到放開的事件。下列任一事件發生時，回到閒置狀態：
+   - 下一次按下。
+   - 指標離開或進入視窗。
+   - 視窗焦點改變。
+   - 視窗位置改變後的第 1 個指標事件。
+
+   回到閒置狀態時，不觸發任何點選動作。
+6. 全螢幕、選單開著、控制列或返回鈕上按下：不進入「可能拖動」，行為和現在相同。
+7. 內嵌在選片視窗的播放器：移動的是選片視窗，同一套規則。
+
+**log：** 每次拖動 1 行 `[ui] t=<秒> window drag start`。不印座標以外的資料。
+
+**驗收的限制：**
+
+- 無頭 KWin（`tools/headless.sh`）沒有實體指標。`NFVIEW_UI_SCRIPT` 的事件只進 egui，不經過視窗管理員，所以量不到視窗真的移動。
+- swe 做：狀態機的單元測試（門檻內放開、超過門檻、雙擊的第 2 下拖動、全螢幕、控制列、選單、收不到放開事件）。用 `NFVIEW_UI_SCRIPT` 加拖動的測試動作，驗收送出 `StartDrag` 的 log，而且沒有 `pause` 與 `fullscreen` 的 log。
+- X11 的實際移動（REQ-PLAY-044 驗收 (3)）：用無頭顯示的 X11 模式（`tools/headless.sh` 的 XWayland）與 `xdotool`（`/usr/bin/xdotool`，XTest）。步驟：
+  1. `xdotool search --pid <omniplay 的 PID>` 找視窗，`xdotool getwindowgeometry` 記位置。
+  2. `xdotool mousemove <影片畫面中央>`、`mousedown 1`、分 10 步 `mousemove_relative 10 0`（每步隔 20 ms）、`mouseup 1`。
+  3. 再用 `getwindowgeometry` 記位置。x 增加 ≥ 80 px，y 變化 ≤ 20 px。
+  4. 同樣的步驟移動 5 px，位置不變，log 有 1 次播放狀態切換。
+- 下列情況時，PR 附指令與輸出，寫「X11 實測不可行」，不擋判定。X11 的實際移動改由使用者確認。
+  - XWayland 不接受 XTest 的指標事件。
+  - KWin 不處理 `_NET_WM_MOVERESIZE`。
+- 這是 swe 在自己 worktree 的驗收，只用 Sintel。不開在使用者桌面。
+- 實際移動由使用者自己試看時確認。lead 在合併後通知 coordinator。
+
+**範圍：** `src/ui.rs`（含測試）、`docs/usage.md`。不改 `src/browse.rs`。要改其他檔案時先在 issue 說明。

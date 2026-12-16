@@ -8,7 +8,11 @@
 //! the control bar go in a scroll area (mouse wheel). The subtitle "關閉" stays above it. Keys
 //! scroll the list to the highlighted item; opening the panel scrolls each column to its
 //! current item. Few items: no scroll area, same look as before.
+//! Below the subtitle list: the "台灣用語" switch (TD-SUB-TWTERMS, REQ-PLAY-059), the last item
+//! of the subtitle column. Space and enter switch it and the panel stays open. It works only when
+//! the subtitle on screen is Traditional Chinese (`subs_twterms::eligible`); else it is grey.
 
+use crate::subs_twterms;
 use crate::ui::Player;
 use eframe::egui::{self, Align2, Color32, FontId, Id, Key, Order, Rect, Sense, Stroke, Vec2};
 use std::time::Instant;
@@ -96,9 +100,45 @@ impl Player {
 
     pub(crate) fn menu_len(&self, kind: MenuKind) -> usize {
         match kind {
-            MenuKind::Subs => self.subs.len() + 1,
+            MenuKind::Subs => self.subs.len() + 2,
             MenuKind::Audio => self.title_audio.len(),
         }
+    }
+
+    /// Subtitle column item of the "台灣用語" switch: after "關閉" and the tracks.
+    fn twterms_item(&self) -> usize {
+        self.subs.len() + 1
+    }
+
+    /// The subtitle on screen is Traditional Chinese: the switch works.
+    fn twterms_usable(&self) -> bool {
+        self.screen_sub().is_some_and(|(i, _)| subs_twterms::eligible(&self.subs[i].lang))
+    }
+
+    /// The switch state for the log: on, off, or disabled.
+    fn twterms_state(&self) -> &'static str {
+        match (self.twterms_usable(), subs_twterms::enabled()) {
+            (false, _) => "disabled",
+            (true, true) => "on",
+            (true, false) => "off",
+        }
+    }
+
+    /// Switch Taiwan terms on or off (REQ-PLAY-059). The shown subtitle changes at the next
+    /// frame from the kept text (no new download); the choice is saved for the next play.
+    fn toggle_twterms(&mut self, via: &str) {
+        let now = Instant::now();
+        let Some((i, track)) = self.screen_sub().filter(|(i, _)| subs_twterms::eligible(&self.subs[*i].lang)) else {
+            eprintln!("[ui] t={:.3} twterms switch ignored: subtitle not Traditional Chinese via={via}", self.secs(now));
+            return;
+        };
+        let on = !subs_twterms::enabled();
+        subs_twterms::set_enabled(on);
+        eprintln!("[ui] t={:.3} twterms switch {} via={via}", self.secs(now), if on { "on" } else { "off" });
+        if let Some(t) = track {
+            subs_twterms::log_state(&self.subs[i].lang, &t);
+        }
+        self.ctx.request_repaint();
     }
 
     /// Item of the current setting in column `kind`.
@@ -138,9 +178,10 @@ impl Player {
         let cur_sub = self.sel.map_or("關閉", |i| self.subs[i].lang.as_str());
         let loading = if self.list_rx.is_some() { " 載入中" } else { "" };
         eprintln!(
-            "[ui] t={:.3} menu panel open focus={kind:?} audio: {audio} (current {cur_audio}) subs: 關閉 {}{loading} (current {cur_sub})",
+            "[ui] t={:.3} menu panel open focus={kind:?} audio: {audio} (current {cur_audio}) subs: 關閉 {}{loading} (current {cur_sub}) twterms={}",
             self.secs(Instant::now()),
-            langs.join(" ")
+            langs.join(" "),
+            self.twterms_state()
         );
         let mut m = Menu::new(kind, self.current_item(kind));
         // Both columns show their current item.
@@ -185,6 +226,10 @@ impl Player {
     }
 
     pub(crate) fn menu_pick(&mut self, kind: MenuKind, item: usize, via: &str) {
+        if kind == MenuKind::Subs && item == self.twterms_item() {
+            // A switch: the panel stays open.
+            return self.toggle_twterms(via);
+        }
         match kind {
             MenuKind::Subs => {
                 let i = match item.checked_sub(1) {
@@ -223,6 +268,9 @@ impl Player {
         let mut picked = None;
         let mut hover: Option<(MenuKind, usize)> = None;
         let loading_list = self.list_rx.is_some();
+        let tw_item = self.twterms_item();
+        let tw_usable = self.twterms_usable();
+        let tw_text = format!("   台灣用語：{}{}", if subs_twterms::enabled() { "開" } else { "關" }, if tw_usable { "" } else { "（停用）" });
         let bottom = anchor.top() - ANCHOR_GAP;
         let pitch = ITEM_H + self.ctx.global_style().spacing.item_spacing.y;
         let resp = egui::Area::new(Id::unique("menu"))
@@ -268,7 +316,9 @@ impl Player {
                                     }
                                 };
                                 let c = col(kind);
-                                let max_h = list_max_h(win.top(), bottom, pinned, pitch);
+                                // The subtitle "台灣用語" switch stays below the list.
+                                let below = usize::from(kind == MenuKind::Subs);
+                                let max_h = list_max_h(win.top(), bottom, pinned + below, pitch);
                                 if needs_scroll(items.len() - pinned + usize::from(loading), pitch, max_h) {
                                     // Exactly `max_h` high: the area's own size from the last
                                     // frame (smaller before a resize) does not limit it.
@@ -280,6 +330,20 @@ impl Player {
                                 } else {
                                     list(ui);
                                     offset[c] = 0.0;
+                                }
+                                if below == 1 {
+                                    let (r, resp) = ui.allocate_exact_size(Vec2::new(ITEM_W, ITEM_H), Sense::click());
+                                    if resp.hovered() {
+                                        hover = Some((kind, tw_item));
+                                    }
+                                    if (kind, tw_item) == (focus, hi) || hover == Some((kind, tw_item)) {
+                                        ui.painter().rect_filled(r, 3.0, Color32::from_gray(70));
+                                    }
+                                    let color = if tw_usable { Color32::WHITE } else { Color32::from_gray(120) };
+                                    ui.painter().text(r.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, &tw_text, FontId::proportional(15.0), color);
+                                    if resp.clicked() {
+                                        picked = Some((kind, tw_item));
+                                    }
                                 }
                             });
                             ui.add_space(8.0);

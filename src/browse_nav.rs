@@ -61,7 +61,7 @@ impl NavState {
 /// An empty view state with one loading section per service of `services`.
 fn new_state(services: &[ServiceId], now: Instant) -> HomeState {
     let sections = services.iter().map(|&service| Section { service, load: Load::Loading, since: now, expired: None }).collect();
-    HomeState { sections, rows: Vec::new(), focus: 0, top: 0, moved: false, vis_rows: 3, vis_cols: 5, head: Default::default() }
+    HomeState { sections, rows: Vec::new(), focus: 0, scroll: 0.0, top: 0, moved: false, view_h: crate::browse::VIEW_H, vis_cols: 5, head: Default::default() }
 }
 
 impl Model {
@@ -135,7 +135,7 @@ impl Model {
             self.nav.parked.insert(Some(kind), new_state(&services, now));
         }
         self.switch_tab(Some(kind), now);
-        self.home.top = 0;
+        self.scroll_to(0.0);
         self.home.focus = 0;
         self.home.head.focus = None;
         if first {
@@ -182,7 +182,7 @@ impl Model {
                 }
                 if was_empty || !self.home.moved {
                     self.home.focus = 0;
-                    self.home.top = 0;
+                    self.scroll_to(0.0);
                 }
                 let n = self.rows_of(service).len();
                 self.log(now, format!("page={} ready ms={} service={} rows={n}", kind.name(), now.saturating_duration_since(since).as_millis(), service.name()));

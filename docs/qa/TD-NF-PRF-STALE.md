@@ -30,3 +30,28 @@
 ## 原始資料
 
 - scratchpad 的 `stale.sh`、`stale2.sh`、`stale2.log`、`stale2/fail/`。
+
+## v0.4.0-rc.1 重測
+
+- **版本：** v0.4.0-rc.1（`526e24b`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（`/home/foxdie/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
+- **判定：** PASS（不用帳號的範圍），帳號實測待 qa
+- **日期：** 2026-12-17 00:46～00:47
+- **執行環境：** 本任務的驗收都是 `cargo test` 與程式碼檢查，沒有執行檔的步驟。程式碼用 `git show 526e24b:src/catalog.rs` 檢查。沒有 build。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| 程式碼改動 | — | `git diff --stat e4efff9 526e24b -- src/catalog.rs`：231 行加入，18 行刪除 |
+| 7 個驗收測試仍在 | PASS | `526e24b` 的 `src/catalog.rs` 有 `switch_then_browse_fails_still_drops_cache`（第 2864 行）、`details_started_before_switch_not_cached`（3026）、`row_started_before_switch_not_cached`（3036）、`home_started_before_switch_fetched_again`（3045）、`details_in_switch_window_not_cached`（3197）、`home_in_switch_window_not_cached`（3215）、`row_in_switch_window_not_cached`（3227） |
+| 寫入快取都有比對 | PASS | `store()` 在第 383 行比對 `profile_epoch`。`home` 在第 403、411 行比對 `profile_epoch`，不同時重抓。`Site` 的寫入在第 866、1151 行比對。磁碟快取的寫入在第 1395 行比對。`clear_profile_data()` 在第 1183 行把 `profile_epoch` 加 1 |
+| 測試結果 | — | rc 的 `cargo test --release --locked`（platform，`docs/releases/v0.4.0-rc.1.log`，`526e24b`）：lib 587 passed，0 failed，4 ignored。omniplay bin 19 passed。rc 沒有跑 clippy，clippy 以合併時 platform 的結果為準 |
+| 連跑 100 次 | PASS | qa-2 用 `git archive 526e24b` build 的 lib 測試執行檔（`cargo test --release --locked --no-run`）。`catalog::tests:: -q` 連跑 100 次：0 次失敗，每次 `91 passed; 0 failed`。加 `--test-threads 1` 連跑 30 次：0 次失敗。負載 19.26～19.64 |
+| regress | — | qa-2 的 rc regress：`summary pass=16 diff=0`，`load_max=35.45 lowload=1`（`--max 99 --hold 1`，`--base` 是 platform 的 m187 結果） |
+
+### 沒有重測的項目
+
+- 真實帳號的設定檔切換：要用 Netflix 帳號（併到 P2 的 REQ-PRF-018）。
+
+### 帳號實測
+
+**[待 qa 帳號實測]**

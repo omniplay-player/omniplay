@@ -99,6 +99,12 @@ pub fn store(dir: Option<PathBuf>, service: ServiceId, home: &Home) {
     }
 }
 
+/// A home fetched while the profile changed (a switch between the start of the fetch and the
+/// write): not written, so the cache of no profile gets the titles of another (#205 review).
+pub fn skip_profile_changed(service: ServiceId) {
+    eprintln!("[catalog_cache] service={} cache skipped: profile changed", service.name());
+}
+
 /// The cache file `file` as a home: rows grouped by `rank` (in rank order, titles in file
 /// order), no row names. None: no file, not this format, or no title.
 pub fn read(file: &Path) -> Option<Cached> {

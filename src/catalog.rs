@@ -342,17 +342,22 @@ pub struct Catalog {
     retry: Vec<Duration>,
     state: Mutex<State>,
     home_done: Condvar,
+    /// Base directory of the catalog cache (M5, `cache_base`). None: no cache is written (the
+    /// parts of the unit tests, so they never write the user's cache).
+    cache_base: Option<PathBuf>,
 }
 
 impl Catalog {
     /// `site` is shared with `Msl`: a refresh after HTTP 404/401 updates both.
     pub fn new(cookies: Cookies, site: Arc<RwLock<Site>>) -> Self {
         let http = UreqHttp { agent: msl::http_agent(msl::HTTP_READ_TIMEOUT), browse_url: msl::BROWSE_URL.into() };
-        Self::with_parts(cookies, site, Box::new(http), Arc::new(Instant::now), Arc::new(|m| eprintln!("{m}")), RETRY_DELAYS.to_vec())
+        let mut c = Self::with_parts(cookies, site, Box::new(http), Arc::new(Instant::now), Arc::new(|m| eprintln!("{m}")), RETRY_DELAYS.to_vec());
+        c.cache_base = Some(cache_base());
+        c
     }
 
     fn with_parts(cookies: Cookies, site: Arc<RwLock<Site>>, http: Box<dyn Http>, clock: Clock, log: Log, retry: Vec<Duration>) -> Self {
-        Catalog { cookies, site, http, clock, log, retry, state: Mutex::new(State::default()), home_done: Condvar::new() }
+        Catalog { cookies, site, http, clock, log, retry, state: Mutex::new(State::default()), home_done: Condvar::new(), cache_base: None }
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -1327,11 +1332,27 @@ fn source_id(id: &str) -> Res<u64> {
 }
 
 impl service::Source for Catalog {
-    /// The home, then the catalog cache of the current profile is overwritten (M5, REQ-MSV-044).
+    /// The home, then the catalog cache of the profile is overwritten (M5, REQ-MSV-044). The
+    /// profile (`profile_epoch`, `profile_guid`) is taken before the fetch; the cache is written
+    /// only when no switch came during the fetch, to the directory of that profile (#205 review).
+    /// The state lock is held during the write, so a switch (`clear_profile_data`) waits for it.
     fn home(&self, rows: usize, per_row: usize) -> Res<Home> {
+        let (epoch, guid) = {
+            let st = self.lock();
+            (st.profile_epoch, msl::read_site(&self.site).profile_guid.clone())
+        };
         let h = Catalog::home(self, rows, per_row)?;
-        let known = !msl::read_site(&self.site).profile_guid.is_empty();
-        crate::catalog_cache::store(known.then(|| self.cache_dir()), ServiceId::Netflix, &h);
+        let st = self.lock();
+        if st.profile_epoch != epoch {
+            drop(st);
+            crate::catalog_cache::skip_profile_changed(ServiceId::Netflix);
+            return Ok(h);
+        }
+        if let Some(base) = &self.cache_base {
+            let dir = (!guid.is_empty()).then(|| cache_dir(base, ServiceId::Netflix, &guid));
+            crate::catalog_cache::store(dir, ServiceId::Netflix, &h);
+        }
+        drop(st);
         Ok(h)
     }
     fn row_op(&self, old: &Row, from: u32, rows: usize, per_row: usize) -> Res<RowOutcome> {
@@ -2982,6 +3003,28 @@ mod tests {
         let st = t.cat.lock();
         assert_eq!(st.home.as_ref().map(|c| c.generation), Some(h.generation));
         assert_eq!(h.generation, st.generation);
+    }
+
+    /// #205 review: a switch (new `profile_epoch` and `profile_guid`) while the home request of
+    /// the catalog cache waits: no `home.json` for either profile. The next home, with no switch
+    /// during it, is written to the new profile's directory.
+    #[test]
+    fn home_across_switch_writes_no_cache() {
+        let base = std::env::temp_dir().join(format!("omniplay-m5-nswitch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let file = |id: &str| cache_dir(&base, ServiceId::Netflix, id).join(crate::catalog_cache::FILE);
+        let mut t = pfake();
+        t.cat.cache_base = Some(base.clone());
+        let h = fetch_across_switch(&t, || service::Source::home(&t.cat, 3, 2)).unwrap();
+        assert!(!h.rows.is_empty());
+        assert_eq!(t.guid(), PRF[1]);
+        assert!(!file(PRF[0]).exists(), "profile before: no cache");
+        assert!(!file(PRF[1]).exists(), "profile after: no cache");
+        assert!(!base.exists());
+        service::Source::home(&t.cat, 3, 2).unwrap();
+        assert!(file(PRF[1]).exists());
+        assert!(!file(PRF[0]).exists());
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

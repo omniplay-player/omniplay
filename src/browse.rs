@@ -2839,6 +2839,8 @@ struct App {
     wheel: f32,
     /// Horizontal wheel lines not yet used (smooth scrolling, DEF-BRW-HWHEEL).
     hwheel: f32,
+    /// Page and home row of `hwheel`.
+    hwheel_at: (PageKind, usize),
     /// Login hooks of the services (M5): the login data file of the re-login screen.
     auth: Auths,
     /// The login data file check while the re-login screen is open (REQ-MSV-042).
@@ -2920,6 +2922,7 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
                 inject: VecDeque::new(),
                 wheel: 0.0,
                 hwheel: 0.0,
+                hwheel_at: (PageKind::Home, 0),
                 auth: opts.auth,
                 watch: None,
                 profiles: Profiles::new(&enabled, crate::userenv::services_file()),
@@ -3492,6 +3495,13 @@ impl App {
                 _ => (y, x),
             })
         });
+        // Horizontal lines left over belong to one page and row. Checked on every frame, so
+        // another row, or a page opened and closed again (details, search), starts from 0.
+        let at = (self.model.page(), self.model.home.focus);
+        if self.hwheel_at != at {
+            self.hwheel = 0.0;
+            self.hwheel_at = at;
+        }
         if page != PageKind::Search && (dy != 0.0 || dx != 0.0) {
             if dx.abs() > dy.abs() {
                 // Same as vertical, and a change of direction starts again from 0 (smooth
@@ -4282,6 +4292,7 @@ mod tests {
             inject: VecDeque::new(),
             wheel: 0.0,
             hwheel: 0.0,
+            hwheel_at: (PageKind::Home, 0),
             auth: Auths::new(),
             watch: None,
             set: ServiceSet::load(&[ServiceId::Netflix], std::env::temp_dir().join("browse-start-app-none/services.json")),
@@ -4327,11 +4338,44 @@ mod tests {
     fn wheel(app: &mut App, unit: egui::MouseWheelUnit, delta: Vec2, shift: bool) -> (usize, usize) {
         let modifiers = if shift { Modifiers::SHIFT } else { Modifiers::NONE };
         let ev = Event::MouseWheel { unit, delta, phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers };
-        app.ctx.begin_pass(egui::RawInput { events: vec![ev], ..Default::default() });
-        app.input(Instant::now(), false);
-        let _ = app.ctx.end_pass();
+        pass(app, vec![ev]);
         let h = &app.model.home;
         (h.focus, h.rows[h.focus].col)
+    }
+
+    /// One frame of input with `events`.
+    fn pass(app: &mut App, events: Vec<Event>) {
+        app.ctx.begin_pass(egui::RawInput { events, ..Default::default() });
+        app.input(Instant::now(), false);
+        let _ = app.ctx.end_pass();
+    }
+
+    /// Right 0.9 lines, another row, right 0.3 lines: no move (the rest is not kept).
+    #[test]
+    fn horizontal_wheel_rest_reset_on_row_change() {
+        let mut app = wheel_app();
+        let p = egui::MouseWheelUnit::Point;
+        for _ in 0..3 {
+            assert_eq!(wheel(&mut app, p, Vec2::new(-15.0, 0.0), false), (0, 0));
+        }
+        assert_eq!(wheel(&mut app, egui::MouseWheelUnit::Line, Vec2::new(0.0, -1.0), false), (1, 0));
+        assert_eq!(wheel(&mut app, p, Vec2::new(-15.0, 0.0), false), (1, 0));
+    }
+
+    /// Right 0.9 lines, details page opened and closed, right 0.3 lines: no move.
+    #[test]
+    fn horizontal_wheel_rest_reset_after_details() {
+        let mut app = wheel_app();
+        let p = egui::MouseWheelUnit::Point;
+        for _ in 0..3 {
+            assert_eq!(wheel(&mut app, p, Vec2::new(-15.0, 0.0), false), (0, 0));
+        }
+        app.model.enter(Instant::now());
+        assert_eq!(app.model.page(), PageKind::Details);
+        pass(&mut app, Vec::new());
+        app.model.back(Instant::now());
+        assert_eq!(app.model.page(), PageKind::Home);
+        assert_eq!(wheel(&mut app, p, Vec2::new(-15.0, 0.0), false), (0, 0));
     }
 
     /// Smooth horizontal scrolling: 0.3 lines (15 points) per event, 4 events: 1 title right.

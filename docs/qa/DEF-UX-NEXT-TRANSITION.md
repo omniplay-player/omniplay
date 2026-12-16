@@ -58,3 +58,57 @@
 - X11 換集後離開全螢幕時的視窗位置還原（PR 的已知限制）：qa 的無頭顯示是 Wayland（KWin），不能測。
 - `docs/usage.md` 第 477、478 行和新行為不同（PR 的已知限制），要另派文件修改。
 - clippy、regress：qa 沒有重跑，以 platform 的結果為準（`docs/test-reports/DEF-UX-NEXT-TRANSITION.md`）。
+
+## v0.4.0-rc.1 重測
+
+- **版本：** v0.4.0-rc.1（`526e24b`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（`~/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
+- **判定：** PASS（不用帳號的範圍），帳號實測待 qa
+- **日期：** 2026-12-17 00:32～00:42
+- **執行環境：** 11 種情況用 main 驗收的 `cases.sh`、`run.sh`、`check.py`（複製）。`run.sh` 只改 1 行：工作目錄改成 `526e24b` 的假資料。每次用新的暫時 `HOME` 與 `XDG_*`，設 `OMNIPLAY_NO_AUDIO=1`。開視窗的指令加主 tree 的 `tools/headless.sh`。load 開始 32.29，結束 20.05。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| 1、3：11 種情況 | PASS | 11 個都 exit 0 |
+| 4：`cargo test` | — | rc 的 `cargo test --release --locked`（platform，`docs/releases/v0.4.0-rc.1.log`，`526e24b`）：lib 587 passed，0 failed，4 ignored。omniplay bin 19 passed。rc 沒有跑 clippy，clippy 以合併時 platform 的結果為準 |
+| 換集中不畫詳細頁 | PASS | 每次轉場的 `frame` 行與 `end` 行都是 `details_draws=0 list_draws=0` |
+| license 順序 | PASS | `check.py` 對 10 次換集都判定 `order=OK`（released 在前，request 在後） |
+| 全螢幕與焦點不變 | PASS | 每次轉場的開始與結束狀態相同（`same_state=yes`），見下表 |
+| 啟播失敗與返回 | PASS | 情況 7：`next transition failed`，按 `Enter` 重試後播放第 2 集。7b：`back via=Enter`。8：`back via=Esc`。7b 與 8 的截圖是 1280×720 詳細頁 |
+| 觀看片尾 | PASS | 情況 6：`countdown cancelled via=W (watch the credits)`，沒有轉場 |
+| 畫面 | PASS | 轉場開始後的 45 張截圖都是 1920×1080，平均亮度 0.251～0.261（黑底）。截圖有集名與「準備播放下一集…　Esc：取消」。失敗畫面有「無法播放：測試注入的啟動失敗。」「重試」「返回」 |
+| REQ-MSV-061 | PASS | 2 個搜尋式搜尋 11 個 log，0 個檔案 |
+
+每次轉場（`check.py` 的輸出）：
+
+| 情況 | 換集 | 記錄的格數，有頁面繪製的格數 | 全螢幕／焦點 開始→結束 | license 順序（released → request） | 開始到新集第 1 格 |
+|---|---|---|---|---|---|
+| 1 同季，倒數結束 | 89000101 → 89000102 | 9，0 | true/false → true/false | 38.111 → 38.599 | 1.287 s |
+| 2 跨季，`N` | 89000104 → 89000201 | 19，0 | true/false → true/false | 18.084 → 19.147 | 1.982 s |
+| 3 沒有片尾時間 | 95001000 → 95001001 | 9，0 | true/false → true/false | 28.708 → 29.193 | 1.352 s |
+| 4 選集面板選第 3 集 | 89000101 → 89000103 | 12，0 | true/false → true/false | 18.034 → 18.516 | 2.273 s |
+| 5a 慢啟播（`start-delay=5`） | 89000101 → 89000102 | 11，0 | true/false → true/false | 18.040 → 23.582 | 6.342 s |
+| 5b 慢載入下一季（`--fake-delay-ms 5000`） | 89000104 → 89000201 | 12，0 | true/false → true/false | 45.077 → 50.617 | 6.262 s |
+| 6 觀看片尾（`W`） | 沒有換集 | 沒有轉場 | — | — | — |
+| 7 啟播失敗後重試 | 89000101 → 89000102 | 21，0 | true/false → true/false | 18.029 → 22.490 | 5.955 s |
+| 7b 啟播失敗後返回 | — | 6，0 | — | — | `back via=Enter` |
+| 8 轉場中按 `Esc` | — | 5，0 | — | — | `back via=Esc` |
+| 9 連播確認，第 1～3 次 | 89000101 → 102 → 103 → 104 | 3、3、3，0 | 3 次都是 false/false → false/false | 3 次都是 released 在前 | 1.159、1.133、1.169 s |
+
+- 焦點：這次 11 種情況的開始都是 `focused=false`，結束也是 `false`。main 驗收時大多是 `true`。這次無頭顯示上同時有其他測試的視窗，焦點在其他視窗。焦點在轉場前後沒有改變，所以判定 PASS。
+- 5a、5b 扣掉注入的 5 秒後是 1.342 s 與 1.262 s，在 10 秒上限內。
+- 情況 1 的前 8 張截圖（36.6～38.0 秒）在轉場開始（38.111 秒）以前，畫面是播放中的影片，不算轉場畫面。
+
+### 沒有重測的項目
+
+- X11 換集後離開全螢幕時的視窗位置：無頭顯示是 Wayland（KWin），不能測。和 main 驗收相同。
+- `docs/usage.md` 的舊說明：main 驗收時第 477、478 行和新行為不同。`526e24b` 的第 477、478 行已改成新行為（「先結束目前這一集並釋放授權」「視窗與全螢幕狀態不變，不回到詳細頁」）。`git diff fcd15ac 526e24b -- docs/usage.md`：23 行。
+- clippy、regress：qa-2 的 rc regress：`summary pass=16 diff=0`，`load_max=35.45 lowload=1`（`--max 99 --hold 1`，`--base` 是 platform 的 m187 結果）
+
+### 原始資料
+
+- qa-2 scratchpad 的 `D2/nt/`（`all.sh`、`cases.sh`、`run.sh`、`check.py`、`check.txt`、`out/`）、`D2/nt.txt`。
+
+### 帳號實測
+
+**[待 qa 帳號實測]**

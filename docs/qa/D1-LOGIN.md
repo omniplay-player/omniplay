@@ -38,3 +38,33 @@
 - 記錄：scratchpad 的 `dl.log`、`dl/test-login.log`、`dl/l*.err`、`dl/l*.out`。
 - 程式碼：scratchpad 的 `dl/disney_auth.rs`、`dl/login.rs`、`dl/usage.md`（`git show 9be20de:<路徑>`）。
 - 腳本：scratchpad 的 `dl.sh`。
+
+## v0.4.0-rc.1 重測
+
+- **版本：** v0.4.0-rc.1（`526e24b`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（`~/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
+- **判定：** PASS（不用帳號的範圍）
+- **日期：** 2026-12-17 00:32～00:33
+- **執行環境：** 每次都用新的暫時 `HOME`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_CACHE_HOME`。設 `OMNIPLAY_NO_AUDIO=1`。`login` 一律在 `unshare -rn`（沒有網路）內執行，所以沒有請求送到服務。程式碼檢查用 `git grep 526e24b`。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| REQ-DSN-030、031、CAPTCHA、REQ-MSV-064、061 的單元測試 | PASS | rc 的 `cargo test --release --locked`（platform，`docs/releases/v0.4.0-rc.1.log`，`526e24b`）：lib 587 passed，0 failed，4 ignored。omniplay bin 19 passed。rc 沒有跑 clippy，clippy 以合併時 platform 的結果為準 |
+| REQ-DSN-030 權限 | PASS | `src/disney_auth.rs` 有 `0o600` 或 `0o700` 的行 9 行 |
+| REQ-DSN-030 密碼不從參數或環境變數讀 | PASS | `disney_auth.rs` 與 `login.rs` 的 `env::var` 只有 1 行（`disney_auth.rs:452`），讀的是 `OMNIPLAY_DISNEY_DEBUG`（DEF-DSN-LOGIN 加的診斷開關），不是密碼。`Cargo.toml` 有 `rpassword` |
+| REQ-MSV-064 身分 | PASS | `rg -i 'android\|shield\|com.disney.disneyplus'`：Disney+ 的程式中 5 行，都是測試的註解與斷言。另 1 行在 `src/msl.rs`（Netflix） |
+| 驗收 3 用法 | PASS | `omniplay login`：結束碼 2，stderr `usage: omniplay login <service>; services: netflix, disney`，下一行是 `--from-browser` 的用法。`omniplay login bogus`：結束碼 2，多 1 行 `unknown service: bogus` |
+| email 不正確 | PASS | 輸入 `not-an-email`，或 stdin 是空的：結束碼 1，stderr `Disney+: enter an email address`。暫時 `HOME` 只有 `XDG_CACHE_HOME` 的 4 個 Mesa 快取檔，和 DEF-DSN-LOGIN 報告說明的相同。沒有登入資料檔 |
+| 驗收 5 寫死的金鑰 | PASS | `disney_auth.rs` 中 32 字元以上的十六進位字串 0 筆 |
+| `docs/usage.md` | PASS | `526e24b` 的 `sttc_lint.mjs`：`0 finding(s)`。和 `9be20de` 比，整個檔差 718 行，2.1 節差 78 行。差異是之後的任務（DEF-DSN-LOGIN、D1-LOGIN-BROWSER、D1-LOGIN-IDENTITY 等）加的段落 |
+| 機密 | PASS | 本次所有 stdout、stderr：`rg 'eyJ\|Bearer [A-Za-z0-9]'` 0 個檔案 |
+
+### 沒有重測的項目
+
+- 真實帳號的登入（REQ-DSN-030 選做）：要用帳號。原報告也沒有驗證。本任務不在 qa 的帳號清單，由 qa-2 轉給 qa 判斷。
+- 驗收 2 匿名 `registerDevice`：要對服務送請求。原報告也沒有送。
+
+### 原始資料
+
+- 記錄：qa-2 scratchpad 的 `B1/login.txt`、`B1/login/l*.err`、`B1/docs.txt`。
+- 腳本：`B1/login.sh`、`B1/docs.sh`。

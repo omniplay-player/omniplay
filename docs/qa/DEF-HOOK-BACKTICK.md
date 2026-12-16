@@ -86,3 +86,19 @@
 
 - 記錄：scratchpad 的 `hb/cmp.out`（150 格）、`hb/test-new.log`、`hb/test-oldtests.log`、`hb/nflease.log`。
 - 腳本：scratchpad 的 `hb/cmp.py`、`hb/stdin.sh`。
+
+## v0.4.0-rc.1 重測
+
+- **版本：** v0.4.0-rc.1（`526e24b`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（`~/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
+- **判定：** PASS（不用帳號的範圍）
+- **日期：** 2026-12-17 00:31～00:34
+- **執行環境：** `git archive` 取出 `2823151`、`bae709a`、`526e24b` 的 `tools/hooks/` 到 qa-2 的 scratchpad，用 `python3 -I -B` 執行。主 tree 的 `.claude/` 與 `tools/hooks/` 沒有改。只呼叫 `decide()` 與測試，沒有執行播放器，沒有拿租約。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| 1、2、4 qa 的 150 格（改前 `2823151` → `526e24b`） | PASS | qa 的 `hb/cmp.py`：`cases=50 cells=150 looser=0`。輸出和 main 驗收時的 `hb/cmp.out` 逐行相同（`diff` 0 行）：ac1 `lease(any)` 39、`lease` 2、`allow` 4。ac2 `allow` 39。lit `lease` 8、`allow` 4。byp `lease(any)` 48、`allow` 6 |
+| `bae709a` → `526e24b` | PASS | 同 150 格：變寬鬆 0 格，變嚴格 0 格。`git diff bae709a 526e24b -- tools/hooks/display_guard.py`：42 行，是 NF-LEASE-TRIAL、LEAD-PANE、LEASE-2WAY 的改動 |
+| 3 測試 | PASS | `526e24b` 的 `test_display_guard.py`：`Ran 32 tests`，`OK`（`bae709a` 時 30 個）。`test_nflease.py`（暫時的 `NF_LEASE_DIR`）：`Ran 32 tests`，`OK (skipped=2)` |
+
+- 記錄：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/1a420cf8-135d-4922-a2ee-592406c46d2f/scratchpad/A/cmp-old-new.out`、`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/1a420cf8-135d-4922-a2ee-592406c46d2f/scratchpad/A/cmp-bae-new.out`、`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/1a420cf8-135d-4922-a2ee-592406c46d2f/scratchpad/A/hook-test.txt`、`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/1a420cf8-135d-4922-a2ee-592406c46d2f/scratchpad/A/nflease-test.txt`。

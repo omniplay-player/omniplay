@@ -35,3 +35,27 @@
 
 - 記錄：scratchpad 的 `ms2.log`、`ms3.log`、`ms2/browse-*.log`、`ms2/browse-*.norm`、`ms2/regress-*.txt`、`ms2/test-ms.log`。
 - 腳本：scratchpad 的 `ms2.sh`、`ms3.sh`。
+
+## v0.4.0-rc.1 重測
+
+- **版本：** v0.4.0-rc.1（`526e24b`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（`~/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
+- **判定：** PASS（不用帳號的範圍）
+- **日期：** 2026-12-17 00:40～00:42
+- **執行環境：** 暫時的 `HOME`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_CACHE_HOME`，設 `OMNIPLAY_NO_AUDIO=1`，經主 tree 的 `tools/headless.sh`。只用 `--fake`。load 23.04～24.13。
+- **腳本的調整：** 用 main 驗收時的 `browse --fake` 腳本（`ms2.sh`）。rc 的首頁先顯示 Netflix 的設定檔選單，所以第 2 秒多按 1 次 Enter，之後的步驟各延後 2 秒。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| 1 `cargo test` | PASS | rc 的 `cargo test --release --locked`（platform，`docs/releases/v0.4.0-rc.1.log`，`526e24b`）：lib 587 passed，0 failed，4 ignored。omniplay bin 19 passed。rc 沒有跑 clippy，clippy 以合併時 platform 的結果為準。`service.rs` 的 4 個測試在 `526e24b` 仍存在：`title_key_eq_and_hash`、`netflix_id_round_trip`、`netflix_id_rejects_other_forms`、`service_name` |
+| 2 regress | PASS | qa-2 的 rc regress：`summary pass=16 diff=0`，`load_max=35.45 lowload=1`（`--max 99 --hold 1`，`--base` 是 platform 的 m187 結果） |
+| 3 `browse --fake` | PASS | 結束碼 0，239 行，panic 0。首頁、詳細頁、換季、播放、`q`、`Esc`、電影播放、搜尋 `river`、詳細頁、返回、結束都完成。2 次播放的 id 和 `28d2f09` 相同：`play end id=95034100 via=Q license released`、`play end id=81014 via=Q license released`。Netflix 的搜尋 `count=4`，和 `28d2f09` 相同 |
+| 3 頁面的次數 | PASS | `page=details ready` 5 次、`page=episodes ready` 3 次，和 `28d2f09` 相同。`page=home ready` 2 次、`page=search ready` 2 次（`28d2f09` 各 1 次），多的 1 次是 Disney+ 的首頁分區與搜尋結果（多服務的改動） |
+| 4 clippy | PASS | rc 的 `cargo test --release --locked`（platform，`docs/releases/v0.4.0-rc.1.log`，`526e24b`）：lib 587 passed，0 failed，4 ignored。omniplay bin 19 passed。rc 沒有跑 clippy，clippy 以合併時 platform 的結果為準 |
+| 5 log 字串 | PASS | `28d2f09` 的 log 的每個 `[tag]` 字首在 rc 都有。rc 另有 `[catalog_cache]`、`[cdm]`、`[video]`，是 main 驗收以後的任務加的 |
+
+### 沒有重測的項目
+
+- 條件 3、5 的改前改後逐行比對：要 `c99dbd2` 與 `28d2f09` 的 2 個 build。這是重構前後的比對，rc 含之後的任務，log 的欄位已經改變（例如 `services=netflix,disney`），逐行比對不適用。qa-2 不 build。
+
+- 記錄：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/1a420cf8-135d-4922-a2ee-592406c46d2f/scratchpad/A/ms.log`、同目錄的 `ms/browse-rc.log`。腳本是同目錄的 `ms.sh`。

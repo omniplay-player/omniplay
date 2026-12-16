@@ -53,3 +53,44 @@ privacy mode（條件 4）：
 - 記錄：scratchpad 的 `dp.log`、`dp/*.log`、`dp/test-new.log`、`dp/regress-*.log`、`dp2.log`、`dp2/pc-*.log`、`dp2/bogus.log`。
 - 截圖（不進 repo）：scratchpad 的 `dp/err-*.png`。
 - 腳本：scratchpad 的 `dp.sh`、`dp2.sh`。
+
+## v0.4.0-rc.1 重測
+
+- **版本：** v0.4.0-rc.1（`526e24b`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（`~/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
+- **判定：** PASS（不用帳號的範圍），帳號實測待 qa
+- **日期：** 2026-12-17 00:33～00:37
+- **執行環境：** 每次用新的暫時 `HOME` 與 `XDG_*`，設 `OMNIPLAY_NO_AUDIO=1`。開視窗的指令加主 tree 的 `tools/headless.sh`。只用公開測試內容（Sintel、Angel One、Axinom）。load 29.87～37.65。沒有對 Disney+ 送請求。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| 1 `disney_play` 的假回應測試 | PASS | rc 的 `cargo test --release --locked`（platform，`docs/releases/v0.4.0-rc.1.log`，`526e24b`）：lib 587 passed，0 failed，4 ignored。omniplay bin 19 passed。rc 沒有跑 clippy，clippy 以合併時 platform 的結果為準 |
+| 2 REQ-DSN-017（`hls::tests` 的音軌選擇） | PASS | rc 的 `cargo test --release --locked`（platform，`docs/releases/v0.4.0-rc.1.log`，`526e24b`）：lib 587 passed，0 failed，4 ignored。omniplay bin 19 passed。rc 沒有跑 clippy，clippy 以合併時 platform 的結果為準 |
+| 3 錯誤注入 `test-play 30` quota | PASS | 結束碼 1。log 有 `license request: fake error (NFVIEW_FAKE_LICENSE_ERR), no request sent`。t=0.010 顯示訊息。t=1.5 的截圖和 qa 的截圖逐像素比較：`AE=0` |
+| 3 錯誤注入 `test-play 30` region | PASS | 結束碼 1。t=0.059 顯示訊息。截圖 `AE=0` |
+| 3 錯誤注入 `test-play 30` auth | PASS | 結束碼 1。t=0.011 顯示訊息，文字有 `omniplay login disney`。截圖 `AE=0` |
+| 3 錯誤注入 `test-hls cenc 30` quota | PASS | 結束碼 1。t=0.014 顯示訊息。截圖 `AE=0` |
+| 3 不存在的種類 `disney:bogus` | PASS | `unknown kind "bogus" (quota, region, auth); not used`。`test-play 10`：`frames: shown=241 dropped=0`，結束碼 0 |
+| 4 privacy mode：`test-hls cbcs 15` | PASS | 結束碼 0，之後暫時目錄有 1 個 `common`。`frames: shown=361 dropped=0`，`decode_errors=0` |
+| 4 privacy mode：同一個目錄 `test-play 30` | PASS | 結束碼 0。session 建立 1 次。`service certificate 714 bytes to the same session (privacy mode)`。`no key` 0 行。`frames: shown=721 dropped=0`，`decode_errors=0` |
+| 4 privacy mode：同一個目錄 `test-hls cenc 30` | PASS | 結束碼 0。session 建立 1 次。privacy mode 的 log 同上。`no key` 0 行。`frames: shown=747 dropped=5 (0.66%)`，`decode_errors=0`。單獨重跑 1 次：`shown=747 dropped=4 (0.53%)`，load 32.03。見說明 |
+| 5 REQ-MSV-061 | PASS | 本次所有 log 搜尋 `eyJ`、`Bearer <字>`、`hmac=`、`psid=`、`aid=`、`did=`：0 個檔 |
+| 6 REQ-MSV-064 | PASS | rc 的 `cargo test --release --locked`（platform，`docs/releases/v0.4.0-rc.1.log`，`526e24b`）：lib 587 passed，0 failed，4 ignored。omniplay bin 19 passed。rc 沒有跑 clippy，clippy 以合併時 platform 的結果為準（`playback_url_requests`） |
+| 7 regress | PASS | qa-2 的 rc regress：`summary pass=16 diff=0`，`load_max=35.45 lowload=1`（`--max 99 --hold 1`，`--base` 是 platform 的 m187 結果） |
+| 8 測試數量、clippy | PASS | rc 的 `cargo test --release --locked`（platform，`docs/releases/v0.4.0-rc.1.log`，`526e24b`）：lib 587 passed，0 failed，4 ignored。omniplay bin 19 passed。rc 沒有跑 clippy，clippy 以合併時 platform 的結果為準 |
+| `play not-a-title` | PASS | 結束碼 2。錯誤 1 行，列出 Netflix 與 Disney+ 的格式 |
+| `--help` 的 `login` 行 | PASS | `log in (services: netflix, disney; disney --from-browser: paste the web refresh token)`。`--from-browser` 是 D1-LOGIN-BROWSER 加的 |
+
+說明：
+
+- `test-hls cenc 30` 有 4～5 張掉格。qa 在 main 驗收時是 `dropped=0`。本次 load 約 32～37。本項的驗收是 privacy mode（session 數、`no key`、`decode_errors`），不含掉格數。DEF-DSN-MULTIMOOF 一節的 `test-hls cenc 60` 是 `dropped=0`。
+- rc 沒有 `nfpoc test-license`（TD-ONEBIN-TOOLS）。privacy mode 的暫時目錄由 `test-hls cbcs 15` 開始。
+
+### 沒有重測的項目
+
+- Disney+ 真實帳號的播放網址、license、release、進度回報、真實錯誤碼：要 Disney+ 帳號與租約。
+- `play <Disney+ id>`：會對服務送請求。
+
+### 帳號實測
+
+**[待 qa 帳號實測]**

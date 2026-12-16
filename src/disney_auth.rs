@@ -26,8 +26,8 @@
 //!
 //! Login from the browser (`omniplay login disney --from-browser`, D1-LOGIN-BROWSER, REQ-DSN-032,
 //! lead decision 78): the user pastes the web SDK `refreshToken` value at a hidden prompt. The
-//! value is cleaned (`clean_refresh_token`: no spaces or paired `"` at the ends; empty or JSON is
-//! refused before any request), then `refreshToken` is sent once with the same request as
+//! value is cleaned (`clean_refresh_token`: no spaces or paired `"` or `'` at the ends; empty,
+//! JSON or a character outside the token set is refused before any request), then `refreshToken` is sent once with the same request as
 //! `Api::refresh`. Only an `Account` token is saved; a `Device` token or none means the browser was
 //! not logged in. The login data file changes only on success.
 //!
@@ -87,6 +87,8 @@ pub const NO_ECHO_OFF_MSG: &str = "無法關閉終端機的回顯，已停止";
 /// `--from-browser` messages. None has an input character.
 pub const TOKEN_EMPTY_MSG: &str = "Disney+: 沒有輸入 refresh token，沒有送出。";
 pub const TOKEN_JSON_MSG: &str = "Disney+: 只貼 refreshToken 的值，不要貼整個 JSON。沒有送出。";
+/// A character a token does not have (TD-DSN-LOGIN-INPUT). No input character or position.
+pub const TOKEN_CHARS_MSG: &str = "Disney+: 輸入中有 refresh token 不會有的字元，沒有送出。只貼 refreshToken 的值，不要包含引號或空格。";
 pub const TOKEN_REFUSED_MSG: &str = "Disney+: 換新 token 失敗，登入資料沒有改變";
 pub const BROWSER_NOT_LOGGED_IN_MSG: &str = "瀏覽器還沒有登入（token 不是帳號的）。在網頁版登入後，再複製 1 次 refreshToken。登入資料沒有改變。";
 /// Login data file name in the Disney+ directory.
@@ -1170,13 +1172,17 @@ pub fn login_api(api: &Api, p: &mut dyn Prompt, email: &str, path: &Path) -> Res
     Ok(())
 }
 
-/// `--from-browser` input: spaces and one pair of `"` at the ends removed (a value copied from
-/// the Application tab can have quotes). Empty or starting with `{` (the whole JSON): refused,
-/// nothing is sent (triage 8.5).
+/// `--from-browser` input: spaces and one pair of `"` or `'` at the ends removed (a value copied
+/// from the Application tab or the Console can have quotes). Empty or starting with `{` (the whole
+/// JSON): refused, nothing is sent (triage 8.5). Any other character outside `token_char` is
+/// refused before a request too (TD-DSN-LOGIN-INPUT); the message names no character.
 pub fn clean_refresh_token(input: &Secret) -> Result<Secret> {
     let mut t = input.expose().trim();
-    if t.len() >= 2 && t.starts_with('"') && t.ends_with('"') {
-        t = t[1..t.len() - 1].trim();
+    for q in ['"', '\''] {
+        if t.len() >= 2 && t.starts_with(q) && t.ends_with(q) {
+            t = t[1..t.len() - 1].trim();
+            break;
+        }
     }
     if t.is_empty() {
         bail!(TOKEN_EMPTY_MSG);
@@ -1184,7 +1190,17 @@ pub fn clean_refresh_token(input: &Secret) -> Result<Secret> {
     if t.starts_with('{') {
         bail!(TOKEN_JSON_MSG);
     }
+    if !t.chars().all(token_char) {
+        bail!(TOKEN_CHARS_MSG);
+    }
     Ok(Secret::new(t))
+}
+
+/// A character a web SDK refresh token can have. Assumed set (lead decision, TD-DSN-LOGIN-INPUT):
+/// the token is JWT-like, base64url parts joined by `.`; `+`, `/`, `=` (standard base64) and `~`
+/// are allowed as a margin.
+fn token_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+' | '/' | '=' | '~')
 }
 
 /// The `--from-browser` flow with a given transport, prompt, file and clock: hidden input,
@@ -2099,8 +2115,51 @@ mod tests {
             let body: Value = serde_json::from_str(&http.seen.borrow()[2].body).unwrap();
             assert_eq!(body.pointer("/variables/input/refreshToken").and_then(Value::as_str), Some(BROWSER_REFRESH));
         }
-        // A quote at one end only is not a pair: kept.
-        assert_eq!(clean_refresh_token(&Secret::new("\"ab")).unwrap().expose(), "\"ab");
+        // A quote at one end only is not a pair: kept, then refused as a character.
+        for input in ["\"ab", "'ab", "ab'"] {
+            assert_eq!(format!("{:#}", clean_refresh_token(&Secret::new(input)).unwrap_err()), TOKEN_CHARS_MSG);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// TD-DSN-LOGIN-INPUT: paired `'` is removed like `"`; empty after it, or a character a
+    /// token does not have, is refused with no request. The message has no input character.
+    #[test]
+    fn clean_refresh_token_quotes_and_chars() {
+        let dir = tmp();
+        let path = dir.join("disney").join(LOGIN_FILE);
+        for (input, msg) in [
+            ("''", TOKEN_EMPTY_MSG),
+            ("' '", TOKEN_EMPTY_MSG),
+            ("\"''\"", TOKEN_CHARS_MSG),
+            ("'abc def'", TOKEN_CHARS_MSG),
+            ("abc\"def", TOKEN_CHARS_MSG),
+            ("{x}", TOKEN_JSON_MSG),
+            ("x{y}", TOKEN_CHARS_MSG),
+            ("abc\tdef", TOKEN_CHARS_MSG),
+            ("abc測試def", TOKEN_CHARS_MSG),
+            ("abc\u{1b}[Adef", TOKEN_CHARS_MSG),
+        ] {
+            let (r, http, _) = from_browser(input, vec![], &path);
+            let shown = format!("{:#}", r.unwrap_err());
+            assert_eq!(shown, msg, "{input:?}");
+            assert!(http.seen.borrow().is_empty(), "a request was sent for {input:?}");
+            assert!(!path.exists());
+            for c in ['\'', '"', '{', '}', '\t', '測', '試', '\u{1b}'] {
+                assert!(!shown.contains(c), "message has {c:?}");
+            }
+            for w in ["abc", "def"] {
+                assert!(!shown.contains(w), "message has {w:?}");
+            }
+        }
+        for input in ["'abc.DEF_1-2'", "\"abc.DEF_1-2\"", " 'abc.DEF_1-2' \n", "abc.DEF_1-2"] {
+            let (r, http, _) = from_browser(input, vec![("refreshToken", 200, refresh_ok(ACCESS, REFRESH, Some("Account")))], &path);
+            r.unwrap();
+            let body: Value = serde_json::from_str(&http.seen.borrow()[2].body).unwrap();
+            assert_eq!(body.pointer("/variables/input/refreshToken").and_then(Value::as_str), Some("abc.DEF_1-2"));
+            std::fs::remove_file(&path).unwrap();
+        }
+        assert_eq!(clean_refresh_token(&Secret::new("aZ09._-+/=~")).unwrap().expose(), "aZ09._-+/=~");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

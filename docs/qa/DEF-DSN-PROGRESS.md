@@ -27,3 +27,26 @@
 
 - 真實帳號的進度回報：伺服器仍可能回 400。要確認 log 寫 `not sent (HTTP 400); playback continues`，播放不停止，沒有「已停止播放」。lead 決定併進 DSN-ACCT-1 的 REQ-MSV-021（Disney+ 播 5 分鐘）與 DSN-SYNC-1 第 2、3 次，結果補進本報告。
 - clippy、regress：qa 沒有重跑，以 platform 的結果為準（`docs/test-reports/DEF-DSN-PROGRESS.md`）。
+
+## v0.4.0-rc.1 重測
+
+- **版本：** v0.4.0-rc.1（`526e24b`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（`~/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
+- **判定：** PASS（不用帳號的範圍），帳號實測待 qa
+- **日期：** 2026-12-17 00:37～00:38
+- **執行環境：** 暫時的 `HOME` 與 `XDG_*`，設 `OMNIPLAY_NO_AUDIO=1`。`services.json` 預先選好設定檔（和 qa 相同）。開視窗的指令加主 tree 的 `tools/headless.sh`。fixture 取自 `526e24b`。load 29.87。沒有送 Netflix 或 Disney+ 的請求。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| 1 進度回報的測試、3 `cargo test` | PASS | rc 的 `cargo test --release --locked`（platform，`docs/releases/v0.4.0-rc.1.log`，`526e24b`）：lib 587 passed，0 failed，4 ignored。omniplay bin 19 passed。rc 沒有跑 clippy，clippy 以合併時 platform 的結果為準 |
+| `--fake` 的 Disney+ 播放，再按 `Esc` | PASS | 結束碼 0。160 行（qa 的 `62ad90a` 也是 160 行）。`license released` 1 次，「已停止播放」0 行，`[disney] progress` 0 行。去掉數字後和 qa 的 log 比較：只差 fixture 的路徑 1 行 |
+| 2 REQ-MSV-061 | PASS | 本次的 log 搜尋 `eyJ`、`Bearer <字>`、`hmac=`、`psid=`、`aid=`、`did=`：0 個檔 |
+| clippy、regress | PASS | qa-2 的 rc regress：`summary pass=16 diff=0`，`load_max=35.45 lowload=1`（`--max 99 --hold 1`，`--base` 是 platform 的 m187 結果） |
+
+### 沒有重測的項目
+
+- 真實帳號的進度回報（HTTP 400 時播放不停止）：要 Disney+ 帳號與租約。
+
+### 帳號實測
+
+**[待 qa 帳號實測]**

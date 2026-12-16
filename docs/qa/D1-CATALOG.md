@@ -35,3 +35,32 @@
 
 - scratchpad 的 `cat.sh`、`cat.log`、`cat/`（build、test、`browse --fake` 的 log 與截圖）。
 - regress：scratchpad 的 `catr.sh`、`catr/`（改前）、`catr2.sh`、`catr2/`（改後）。
+
+## v0.4.0-rc.1 重測
+
+- **版本：** v0.4.0-rc.1（`526e24b`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（`~/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
+- **判定：** PASS（不用帳號的範圍），帳號實測待 qa
+- **日期：** 2026-12-17 00:31～00:33
+- **執行環境：** 每次用新的暫時 `HOME` 與 `XDG_*`，設 `OMNIPLAY_NO_AUDIO=1`。開視窗的指令加主 tree 的 `tools/headless.sh`。fixture 取自 `526e24b` 的 `tests/fixtures/browse`。load 19.74～35.41。沒有對 Disney+ 送請求。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| 1～4 `cargo test`（`disney_catalog::tests`、`posters_have_no_token`、`request_headers_chrome_linux`、`token_not_in_errors_or_logs`） | PASS | rc 的 `cargo test --release --locked`（platform，`docs/releases/v0.4.0-rc.1.log`，`526e24b`）：lib 587 passed，0 failed，4 ignored。omniplay bin 19 passed。rc 沒有跑 clippy，clippy 以合併時 platform 的結果為準 |
+| 3 User-Agent 的程式碼 | PASS | `git grep -i 'android\|shield\|com.disney.disneyplus' 526e24b -- src/disney_catalog.rs`：0 行 |
+| 4 fixture 不含 token | PASS | `526e24b` 的 `tests/fixtures/disney` 搜尋 `eyJ`、`Bearer <字>`：0 個檔 |
+| 5 `browse --fake`（A） | PASS | exit 0。按鍵腳本前面加 1 個 `Enter`（P2 的設定檔選單），其他時間往後 3 秒。`play request id=95034000`，`license released` 1 次。搜尋 `sintel` 的 2 個服務都是 `count=0 (沒有結果)`，和 qa 的結果相同。和 qa 的 `3f897cb` log 比較（正規化後 60 行對 71 行）：多的行只有之後加的功能（Disney+ 分區、`services`、海報載入、`service=` 欄位），快取目錄 `nfview` 改成 `omniplay` |
+| 5 `browse --fake`（B，換季） | PASS | exit 0。搜尋「接力」、開詳細頁、`season index=1 number=2`、`episodes ready ... season=2 count=4`、`play request id=89000201`、`license released` 1 次。第 1 季與第 2 季的截圖和 qa 的 `3f897cb` 截圖逐像素比較：2 張都是 `AE=0` |
+| 5 regress | PASS | qa-2 的 rc regress：`summary pass=16 diff=0`，`load_max=35.45 lowload=1`（`--max 99 --hold 1`，`--base` 是 platform 的 m187 結果） |
+| 6 `cargo test` 數量、clippy | PASS | rc 的 `cargo test --release --locked`（platform，`docs/releases/v0.4.0-rc.1.log`，`526e24b`）：lib 587 passed，0 failed，4 ignored。omniplay bin 19 passed。rc 沒有跑 clippy，clippy 以合併時 platform 的結果為準 |
+| log 不含 token | PASS | 本次所有 log 搜尋 `eyJ`、`Bearer <字>`、`hmac=`、`psid=`、`aid=`、`did=`：0 個檔 |
+
+- `src/disney_catalog.rs` 從 `3f897cb` 到 `526e24b` 有 1373 行 diff（後續任務的改動）。本次結果以 rc 的執行結果為準。
+
+### 沒有重測的項目
+
+- 研究 T9（真實帳號的目錄比對、繼續觀看的 `setId`）：要 Disney+ 帳號。
+
+### 帳號實測
+
+**[待 qa 帳號實測]**

@@ -123,6 +123,14 @@
 
 - `status` 的第 2 路行以 `trial ` 開頭。Disney+ 以 `disney trial ` 開頭，例如 `disney trial BLOCKED: Quota ...`。巡查列出 2 個服務、2 路的 `BLOCKED` 與 `UNRELEASED`。
 
+### 使用者的 omniplay 程序（lead 決定 107 第 6 項）
+
+- 使用者自己開的 omniplay 程序不算佔用。不是 qa 或 swe 開的程序，都算使用者的。
+- qa 開始每一段前用 `pgrep -a omniplay` 檢查。看到使用者的程序時，記下 PID，繼續執行。
+- 不停止、不截圖使用者的程序。
+- 只有 qa 以外的程序正在播放時才停止，並通知 lead。正在播放的判斷：它的 pane 或 log 有 `license ok`，還沒有 `license released`。
+- 使用者播放時，qa 用同一服務的另 1 路，上限照決定 98（每個服務 2 個）。
+
 ## 2026-12-14 10:31 租約（lead）
 
 - coordinator 轉達使用者要求：確認 license 是否可取得。

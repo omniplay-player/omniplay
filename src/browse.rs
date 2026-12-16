@@ -1107,6 +1107,9 @@ pub struct Model {
     pub relogin: Option<Relogin>,
     /// Play this title once its details page is ready (after a re-login, REQ-MSV-043).
     pub play_when_ready: Option<TitleKey>,
+    /// Services added back (M6) whose first home has not come yet: an expired one opens the
+    /// re-login screen (REQ-MSV-052).
+    added: Vec<ServiceId>,
 }
 
 /// A title to play from the details page.
@@ -1159,6 +1162,7 @@ impl Model {
             play_unattended: 0,
             relogin: None,
             play_when_ready: None,
+            added: Vec::new(),
         };
         for s in list.into_iter().filter(|s| !held.contains(s)) {
             m.send(Job::Home(s), true);
@@ -1234,6 +1238,15 @@ impl Model {
             self.details = None;
             self.stack.retain(|p| *p != PageKind::Details);
         }
+        self.added.retain(|s| *s != service);
+        if self.play_when_ready.as_ref().is_some_and(|k| k.service == service) {
+            self.play_when_ready = None;
+        }
+        // Its re-login screen closes (the app stops the login file check with it).
+        if self.relogin.as_ref().is_some_and(|r| r.service == service) {
+            self.relogin = None;
+            self.log(now, format!("relogin closed service={}: removed", service.name()));
+        }
         self.log(now, format!("section={} removed", service.name()));
     }
 
@@ -1246,6 +1259,7 @@ impl Model {
         }
         let i = self.home.sections.partition_point(|s| s.service < service);
         self.home.sections.insert(i, Section { service, load: Load::Loading, since: now, expired: None });
+        self.added.push(service);
         self.log(now, format!("section={} added", service.name()));
         if let Some(term) = self.search.sent.clone() {
             let g = self.search.groups.partition_point(|g| g.service < service);
@@ -1363,6 +1377,7 @@ impl Model {
 
     fn home_done(&mut self, service: ServiceId, r: Res<Home>, now: Instant) {
         let Some(since) = self.section_mut(service).map(|s| s.since) else { return };
+        self.added.retain(|s| *s != service);
         match r {
             Ok(h) => {
                 let was_empty = self.home.rows.is_empty();
@@ -1436,6 +1451,13 @@ impl Model {
         let n = self.rows_of(service).len();
         let cache = fetched.map_or("none".to_string(), |t| format!("fetched={t} ({})", catalog_cache::local_text(t)));
         self.log(now, format!("section={} expired service={} rows={n} cache={cache}", service.name(), service.name()));
+        // Added back with an expired login (M6, REQ-MSV-052): the re-login screen of M5.
+        if let Some(i) = self.added.iter().position(|s| *s == service) {
+            self.added.remove(i);
+            if self.page() == PageKind::Home {
+                self.open_relogin(service, None, now);
+            }
+        }
     }
 
     /// Open the re-login screen of `service` (REQ-MSV-041). `title`: the title to play after it.
@@ -3239,6 +3261,11 @@ impl App {
                 self.model.remove_service(s, now);
                 self.loader.drop_service(s);
                 self.profiles.remove(s);
+                // The login file check of its re-login screen stops (the thread ends on drop).
+                if self.watch.as_ref().is_some_and(|w| w.service == s) {
+                    self.watch = None;
+                    self.model.log(now, format!("relogin watch stopped service={}", s.name()));
+                }
             }
             Some(Change::Added(s)) => {
                 self.model.add_service(s, now);
@@ -6467,5 +6494,91 @@ mod tests {
         got.sort_by_key(|(j, p)| (j.service(), *p));
         assert_eq!(got, [(Job::Home(ServiceId::Netflix), 1), (Job::Home(ServiceId::Netflix), 2), (Job::Home(ServiceId::Disney), 1)]);
         assert!(l.idle());
+    }
+
+    // ---- M6 with M5: add back an expired service, remove with the re-login screen open ----
+
+    /// REQ-MSV-052: a service added back whose login is valid shows its section, no re-login
+    /// screen; added back while expired, the re-login screen of M5 opens.
+    #[test]
+    fn add_back_expired_opens_relogin() {
+        let dir = m5_dir("m6-add");
+        let (srcs, d, auth) = m5_setup(&dir, Arc::new(AtomicBool::new(false)));
+        let t = Instant::now();
+        let (nf, ds) = (ServiceId::Netflix, ServiceId::Disney);
+        // Valid login: no screen.
+        d.on.store(false, Ordering::SeqCst);
+        let mut m = Model::new(&[nf, ds], t);
+        settle_auth(&mut m, &srcs, &auth, t);
+        m.remove_service(ds, t);
+        m.add_service(ds, t);
+        m.load_service(ds, t);
+        settle_auth(&mut m, &srcs, &auth, t);
+        assert_eq!(m.expired(ds), None);
+        assert!(m.relogin.is_none());
+        assert_eq!(m.rows_of(ds).len(), 3);
+        // Expired: removed, added back, the re-login screen.
+        d.on.store(true, Ordering::SeqCst);
+        m.remove_service(ds, t);
+        m.add_service(ds, t);
+        m.load_service(ds, t);
+        settle_auth(&mut m, &srcs, &auth, t);
+        assert!(m.expired(ds).is_some());
+        assert_eq!(m.relogin.as_ref().map(|r| r.service), Some(ds));
+        assert!(m.logs.iter().any(|l| l.contains("relogin open service=disney id=-")));
+        // Only the first home after the add: a later expired home opens nothing by itself.
+        m.relogin_cancel(t);
+        m.load_service(ds, t);
+        settle_auth(&mut m, &srcs, &auth, t);
+        assert!(m.relogin.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Removing a service with its re-login screen open closes the screen; a late re-login
+    /// reply is dropped.
+    #[test]
+    fn remove_closes_relogin() {
+        let dir = m5_dir("m6-remove");
+        let lift = Arc::new(AtomicBool::new(true));
+        let (srcs, _d, auth) = m5_setup(&dir, lift);
+        let t = Instant::now();
+        let (nf, ds) = (ServiceId::Netflix, ServiceId::Disney);
+        let mut m = Model::new(&[nf, ds], t);
+        settle_auth(&mut m, &srcs, &auth, t);
+        m.relogin_key(t);
+        assert_eq!(m.relogin.as_ref().map(|r| r.service), Some(ds));
+        m.relogin_check("enter", t);
+        let (job, pgen) = m.out.pop().expect("relogin job");
+        assert_eq!(job, Job::Relogin(ds));
+        m.remove_service(ds, t);
+        assert!(m.relogin.is_none());
+        assert!(m.logs.iter().any(|l| l.contains("relogin closed service=disney: removed")));
+        let reply = run_auth_job(srcs[&ds].as_ref(), &job, auth.get(&ds));
+        m.apply(Done { job, pgen, reply }, t);
+        assert!(m.home.sections.iter().all(|s| s.service == nf));
+        assert!(m.home.rows.iter().all(|r| r.service == nf));
+        assert!(m.relogin.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The app: removing the service of the open re-login screen stops its login file check
+    /// (the watch thread ends).
+    #[test]
+    fn remove_stops_relogin_watch() {
+        let (mut app, _tx) = start_app();
+        let t = Instant::now();
+        let dir = m5_dir("m6-watch");
+        std::fs::create_dir_all(&dir).unwrap();
+        let nf = ServiceId::Netflix;
+        app.model.open_relogin(nf, None, t);
+        app.watch = Some(Watch::start(nf, dir.join("login.json"), Duration::from_millis(20), Arc::new(|| {})));
+        let t0 = Instant::now();
+        app.apply_change(Some(Change::Removed(nf)), t);
+        assert!(t0.elapsed() < Duration::from_millis(500), "the watch thread ended at once");
+        assert!(app.watch.is_none());
+        assert!(app.model.relogin.is_none());
+        assert!(app.model.home.sections.is_empty());
+        assert!(app.model.logs.iter().any(|l| l.contains("relogin watch stopped service=netflix")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

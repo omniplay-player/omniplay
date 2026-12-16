@@ -776,6 +776,10 @@ impl Source for Injected {
         self.gate("page")?;
         self.inner.page(kind, rows, per_row)
     }
+    fn postplay(&self, id: &str) -> Option<crate::catalog::PostPlay> {
+        self.gate("postplay").ok()?;
+        self.inner.postplay(id)
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2287,6 +2291,17 @@ impl Model {
         t
     }
 
+    /// The start of episode `req` played as the next episode (REQ-UX-036): its bookmark when it
+    /// is valid, else the seamless start of `seamless` (`(next id, ms)` of the episode before)
+    /// when it names `req` and `next` (not a pick in the episode panel), else 0
+    /// (`playreport::next_start`).
+    pub fn next_start(&self, req: &PlayReq, seamless: Option<(&str, u64)>, next: bool) -> playreport::Start {
+        let e = self.details.as_ref().and_then(|d| d.episodes.iter().find(|e| key(d.key.service, &e.id) == req.id));
+        let bookmark = e.and_then(|e| e.bookmark_s);
+        let watched = playreport::start_position_s(bookmark, e.and_then(|e| e.credits_offset_s), e.and_then(|e| e.runtime_s)) == 0;
+        playreport::next_start(bookmark, watched, seamless, &req.id.id, next)
+    }
+
     /// The episodes for the playing screen of `req` (UX-NEXT): the season of the details page
     /// (where `req` was picked), the position of `req` in it, and its credits position. None
     /// for a movie. Only data already on the page (no new request).
@@ -3288,6 +3303,8 @@ struct Transit {
     label: String,
     pick: crate::player_next::NextPick,
     unattended: u32,
+    /// A pick in the episode panel (`NextPlay::picked`): no seamless start (REQ-UX-036).
+    picked: bool,
     /// The play request of the next episode, once made (a retry starts it again).
     req: Option<PlayReq>,
     /// The start failed: the message (retry and back shown).
@@ -3310,6 +3327,20 @@ struct Flow {
     /// waits this long first (`start-delay=<secs>`).
     fail_starts: u32,
     delay_start: Option<Duration>,
+    /// The postplay data of the episode that plays (REQ-UX-036), read on a worker thread after
+    /// its player opened (`App::prefetch_postplay`).
+    postplay: Arc<Mutex<PostplaySlot>>,
+    /// The start of the last next-episode request (`App::next_start`): a retry after E123
+    /// starts the same episode at the same position.
+    next_start: Option<(TitleKey, u32)>,
+}
+
+/// The postplay read of one play: `play` names the play (a newer play drops an older answer),
+/// `value` is None while the request runs.
+#[derive(Default)]
+struct PostplaySlot {
+    play: u64,
+    value: Option<Option<crate::catalog::PostPlay>>,
 }
 
 /// Text of the window focus for the logs (`None`: the window system did not say).
@@ -3573,6 +3604,7 @@ impl App {
         self.attempt = 1;
         self.say(now, format!("play service={} id={}", req.id.service.name(), req.id.id));
         self.say(now, format!("play prepare id={}", req.id.id));
+        self.next_start(&req, now);
         let Some(work) = self.start_work(&req) else { return self.no_service(req, now) };
         let fail = self.flow.fail_starts > 0;
         self.flow.fail_starts = self.flow.fail_starts.saturating_sub(1);
@@ -3586,7 +3618,60 @@ impl App {
     /// The start work of `req` with the opener of its service.
     fn start_work(&self, req: &PlayReq) -> Option<impl FnOnce(&AtomicBool) -> StartResult<Started> + Send + 'static> {
         let opener = self.services.get(&req.id.service)?.opener.clone()?;
-        Some(start_work(opener, req.id.clone(), self.model.play_title(req), self.model.bar_title(req), self.model.play_episodes(req, self.unattended), self.t0))
+        let mut title = self.model.play_title(req);
+        if let Some((_, s)) = self.flow.next_start.as_ref().filter(|(k, _)| *k == req.id) {
+            title.start_s = *s;
+        }
+        Some(start_work(opener, req.id.clone(), title, self.model.bar_title(req), self.model.play_episodes(req, self.unattended), self.t0))
+    }
+
+    /// The start of `req` when it is the next episode (the transition is on, REQ-UX-035):
+    /// `playreport::next_start` with the postplay data of the episode before, as far as it has
+    /// come (no wait, REQ-UX-036). One log line. Another play: no next start.
+    fn next_start(&mut self, req: &PlayReq, now: Instant) {
+        self.flow.next_start = None;
+        let Some(next) = self.flow.transit.as_ref().map(|t| !t.picked) else { return };
+        if req.id == req.title {
+            return;
+        }
+        let pp = match &self.flow.postplay.lock().unwrap_or_else(|e| e.into_inner()).value {
+            Some(v) => v.clone(),
+            None => {
+                eprintln!("[browse] postplay: none (not read yet)");
+                None
+            }
+        };
+        let start = self.model.next_start(req, pp.as_ref().map(|p| (p.next_id.as_str(), p.next_start_ms)), next);
+        self.say(now, start.line());
+        self.flow.next_start = Some((req.id.clone(), start.s));
+    }
+
+    /// Read the postplay data of the episode `req` that now plays, on a worker thread
+    /// (REQ-UX-036: before its countdown). A movie: nothing. The slot holds None until the
+    /// answer comes; an answer of an older play is dropped.
+    fn prefetch_postplay(&mut self, req: &PlayReq) {
+        if req.id == req.title {
+            return;
+        }
+        let Some(src) = self.services.get(&req.id.service).map(|s| s.source.clone()) else { return };
+        let slot = self.flow.postplay.clone();
+        let play = {
+            let mut g = slot.lock().unwrap_or_else(|e| e.into_inner());
+            g.play += 1;
+            g.value = None;
+            g.play
+        };
+        let id = req.id.id.clone();
+        let r = std::thread::Builder::new().name("postplay".into()).spawn(move || {
+            let v = src.postplay(&id);
+            let mut g = slot.lock().unwrap_or_else(|e| e.into_inner());
+            if g.play == play {
+                g.value = Some(v);
+            }
+        });
+        if let Err(e) = r {
+            eprintln!("[browse] postplay: none (no thread: {e})");
+        }
     }
 
     /// A title of a service without an opener (M1): one neutral line, no play request, the
@@ -3731,6 +3816,7 @@ impl App {
                     let mut player = ui::Player::new(st.view, st.cfg, rs, self.ctx.clone(), self.x11, true);
                     player.enable_retry(since);
                     player.set_report(st.report.clone());
+                    self.prefetch_postplay(&req);
                     self.mode = Mode::Playing(Box::new(Playing { player, engine: st.engine, req, report: st.report, license: st.license }));
                     self.transit_done(now);
                 }
@@ -3800,7 +3886,7 @@ impl App {
         let (fs, focused) = self.window_state();
         let label = self.model.next_label(n.pick);
         self.say(now, format!("next transition start pick={:?} label={label} fullscreen={fs} focused={} epoch={:.3}", n.pick, focus_text(focused), ui::epoch()));
-        self.flow.transit = Some(Transit { since: now, label, pick: n.pick, unattended: n.unattended, req: None, failed: None, hi: 0, frames: 0, draws: self.flow.draws });
+        self.flow.transit = Some(Transit { since: now, label, pick: n.pick, unattended: n.unattended, picked: n.picked, req: None, failed: None, hi: 0, frames: 0, draws: self.flow.draws });
         self.model.play_next(n.pick, n.unattended, now);
         if self.model.play.is_none() && self.model.play_first.is_none() {
             self.transit_fail("找不到下一集。".into(), now);
@@ -6146,7 +6232,7 @@ mod tests {
         let (mut app, _tx) = start_app();
         let t = Instant::now();
         // No details page: no next episode to play.
-        app.transit_start(NextPlay { pick: NextPick::Episode(1), unattended: 0 }, t);
+        app.transit_start(NextPlay { pick: NextPick::Episode(1), unattended: 0, picked: false }, t);
         assert_eq!(app.flow.transit.as_ref().and_then(|x| x.failed.clone()).as_deref(), Some("找不到下一集。"));
         app.flow.transit.as_mut().unwrap().failed = None;
         app.play_failed(play_req("89000102", "89001"), "boom", t);
@@ -6157,6 +6243,61 @@ mod tests {
         // Out of the transition: the page notice as before.
         app.play_failed(play_req("89000102", "89001"), "boom", t);
         assert!(app.model.notice.is_some());
+    }
+
+    /// REQ-UX-036: the start of the next episode in the transition. The postplay data of the
+    /// episode before names it: its seamless start, rounded up; not for a panel pick, nor for
+    /// another episode, nor before the answer came; a bookmark wins. Out of the transition: none.
+    #[test]
+    fn next_start_in_the_transition() {
+        use crate::catalog::PostPlay;
+        use crate::player_next::{NextPick, NextPlay};
+        let (mut app, _tx) = start_app();
+        let f = fake();
+        let (m, t) = ready_model(&f);
+        app.model = m;
+        let show = f.search("接力測試", 0).unwrap().items.remove(0);
+        app.model.open_details(ServiceId::Netflix, show, t);
+        settle(&mut app.model, &f, t);
+        let (title, ep2) = { let d = app.model.details.as_ref().unwrap(); (d.key.id.clone(), d.episodes[1].id.clone()) };
+        let req = play_req(&ep2, &title);
+        let set = |app: &App, v: Option<Option<PostPlay>>| app.flow.postplay.lock().unwrap().value = v;
+        let pp = |id: &str| Some(Some(PostPlay { next_id: id.into(), next_start_ms: 5922, end_ms: Some(3_653_900) }));
+        let start_of = |app: &mut App, picked: bool, v: Option<Option<PostPlay>>| {
+            set(app, v);
+            app.transit_start(NextPlay { pick: NextPick::Episode(1), unattended: 0, picked }, t);
+            let r = app.model.play.take().expect("next episode requested");
+            assert_eq!(r, req);
+            app.next_start(&r, t);
+            app.flow.transit = None;
+            let s = app.flow.next_start.clone().map(|(k, s)| (k.id, s));
+            (s, app.start_work(&r).is_some())
+        };
+        // Countdown end, "下一集", `N`: the seamless start, 5922 ms is 6 s.
+        assert_eq!(start_of(&mut app, false, pp(&ep2)), (Some((ep2.clone(), 6)), true));
+        // A panel pick of the same episode: from 0.
+        assert_eq!(start_of(&mut app, true, pp(&ep2)).0, Some((ep2.clone(), 0)));
+        // Another next id, no data, not read yet: from 0.
+        assert_eq!(start_of(&mut app, false, pp("1")).0, Some((ep2.clone(), 0)));
+        assert_eq!(start_of(&mut app, false, Some(None)).0, Some((ep2.clone(), 0)));
+        assert_eq!(start_of(&mut app, false, None).0, Some((ep2.clone(), 0)));
+        // A valid bookmark wins (not watched: runtime 3000 s, no credits position).
+        let e = &mut app.model.details.as_mut().unwrap().episodes[1];
+        (e.bookmark_s, e.runtime_s, e.credits_offset_s) = (Some(300), Some(3000), None);
+        assert_eq!(start_of(&mut app, false, pp(&ep2)).0, Some((ep2.clone(), 300)));
+        app.model.details.as_mut().unwrap().episodes[1].bookmark_s = None;
+        // A play out of the transition (a pick on the details page): no next start.
+        set(&app, pp(&ep2));
+        app.next_start(&req, t);
+        assert_eq!(app.flow.next_start, None);
+        assert_eq!(app.model.play_title(&req).start_s, 0);
+        // The prefetch of a play drops the data of the play before; the fake has none.
+        app.prefetch_postplay(&req);
+        let until = Instant::now() + Duration::from_secs(5);
+        while app.flow.postplay.lock().unwrap().value.is_none() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(app.flow.postplay.lock().unwrap().value, Some(None));
     }
 
     /// The `start-fail` and `start-delay` test actions of the transition cases.

@@ -50,3 +50,14 @@
 | `page_movies.json` | `getPage`（電影頁）。有品牌排 1 排 |
 | `page_watchlist.json`、`page_watchlist_empty.json` | `getPage`（片單頁）。片單有 3 部片，或是空的 |
 | `set_series_popular_2.json` | `getSet`（節目頁的排，`offset` 2） |
+
+## 進度回報的識別欄位（DEF-DSN-PROGRESS-400）
+
+`src/disney_play.rs` 的進度測試用。id、`infoBlock`、片名都是假值。`play_sdk_config.json` 另有 `getUserState` 端點。
+
+| 檔案 | 對應的請求 |
+|---|---|
+| `play_deeplink_ids.json` | `getDeeplink`。播放動作有 `deeplinkId`、`internalTitle`、`personalization.pid`、`options[].infoBlock` |
+| `play_media_payload_qoe.json` | `mediaPayload`。有 `tracking.qoe.playbackInfoBlock` 與 `pboVersion` |
+| `play_subscriptions.json` | `SubscriptionQuery`。2 個訂閱，第 2 個的 `isEntitled` 是 true |
+| `play_user_state.json` | `getUserState`。`entityStates` 有 1 部片的 `progress` |

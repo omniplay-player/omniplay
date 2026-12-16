@@ -50,3 +50,36 @@
 - 不從命令列參數或環境變數接受 token、refresh 請求的 header 與 UA、不送 cookie：屬於程式碼檢查，以 review 為準。
 - REQ-DSN-033 文件的內容（鍵名、Console 指令、6 件事）：以 review 為準。qa 只確認有 `--from-browser` 的說明與 lint 結果。
 - clippy、regress：qa 沒有執行。以 platform 的結果為準：clippy exit 0，regress `summary pass=16 diff=0`（`docs/test-reports/D1-LOGIN-BROWSER.md`）。
+
+## v0.4.0-rc.1 重測
+
+- **版本：** v0.4.0-rc.1（`526e24b`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（`/home/foxdie/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
+- **判定：** PASS（不用帳號的範圍），帳號實測待 qa
+- **日期：** 2026-12-17 00:32～00:33
+- **執行環境：** 每組用新的暫時 `HOME`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_CACHE_HOME`。設 `OMNIPLAY_NO_AUDIO=1`。輸入經 stdin，用 `setsid` 執行，沒有控制終端機。`login` 一律在 `unshare -rn`（沒有網路）內執行。沒有貼上 token，沒有開瀏覽器。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| `cargo test` | PASS | rc 的 `cargo test --release --locked`（platform，`docs/releases/v0.4.0-rc.1.log`，`526e24b`）：lib 587 passed，0 failed，4 ignored。omniplay bin 19 passed。rc 沒有跑 clippy，clippy 以合併時 platform 的結果為準 |
+| 空白輸入 | PASS | exit 1。提示 `Refresh token:`。訊息 `Disney+: 沒有輸入 refresh token，沒有送出。` |
+| 只有空白 | PASS | exit 1。訊息和空白輸入相同 |
+| `{` 開頭 | PASS | exit 1。訊息 `Disney+: 只貼 refreshToken 的值，不要貼整個 JSON。沒有送出。` |
+| 成對的 `"` | PASS | exit 1。訊息 `Disney+: 沒有輸入 refresh token，沒有送出。` |
+| 登入資料檔 | PASS | 4 組都只有 `XDG_CACHE_HOME` 的 4 個 Mesa 快取檔。沒有登入資料檔 |
+| stdout | PASS | 4 組的 `.out` 都是 0 bytes |
+| 不明選項 | PASS | `login disney --bogus`：exit 2。`unknown option: --bogus`，再印用法 |
+| `login --help` | PASS | exit 0。列出 `omniplay login disney --from-browser  paste the web refreshToken value` |
+| `--help` | PASS | exit 0。`login <service> [--from-browser]` 這 1 行有 `--from-browser` |
+| REQ-DSN-033 | PASS | `526e24b` 的 `docs/usage.md`：`--from-browser` 6 行，sttc lint `0 finding(s)`。和 `34f23e6` 比，2.1 節差 45 行（D1-LOGIN-IDENTITY 改了複製位置） |
+| REQ-MSV-061 | PASS | 本次所有輸出：`rg 'eyJ\|Bearer [A-Za-z0-9]'` 0 個檔案 |
+| clippy、regress | PASS | rc 的 `cargo test --release --locked`（platform，`docs/releases/v0.4.0-rc.1.log`，`526e24b`）：lib 587 passed，0 failed，4 ignored。omniplay bin 19 passed。rc 沒有跑 clippy，clippy 以合併時 platform 的結果為準。qa-2 的 rc regress：`summary pass=16 diff=0`，`load_max=35.45 lowload=1`（`--max 99 --hold 1`，`--base` 是 platform 的 m187 結果） |
+
+### 沒有重測的項目
+
+- 原報告的第 5 組（`''`）：這組會對 Disney+ 送出 1 個 refresh 請求。本次只跑送出前就停止的輸入。
+- 真實帳號的 `--from-browser`：要用帳號，見下節。
+
+### 帳號實測
+
+**[待 qa 帳號實測]**

@@ -37,3 +37,28 @@ PR #216 的「[不確定]」要用真實帳號確認。lead 決定這次不做�
 ## 原始資料
 
 - scratchpad 的 `kids.sh`、`kids.log`。
+
+## v0.4.0-rc.1 重測
+
+- **版本：** v0.4.0-rc.1（`526e24b`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（`/home/foxdie/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
+- **判定：** PASS（不用帳號的範圍），帳號實測待 qa
+- **日期：** 2026-12-17 00:40
+- **執行環境：** 本任務的驗收都是假 HTTP 回應的 `cargo test`。本次沒有執行 `omniplay-rc`，只檢查 `526e24b` 的 fixture 與程式碼。沒有送 Disney+ 或 Netflix 的請求。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| `kids_profile_at_connect`、`values_follow_switches`、`missing_values_are_defaults_with_a_log_line`、`failed_lookup_after_switch_uses_defaults` | PASS | rc 的 `cargo test --release --locked`（platform，`docs/releases/v0.4.0-rc.1.log`，`526e24b`）：lib 587 passed，0 failed，4 ignored。omniplay bin 19 passed。rc 沒有跑 clippy，clippy 以合併時 platform 的結果為準 |
+| log 與錯誤沒有設定檔 id、名稱、token | PASS | rc 的 `cargo test --release --locked`（platform，`docs/releases/v0.4.0-rc.1.log`，`526e24b`）：lib 587 passed，0 failed，4 ignored。omniplay bin 19 passed。rc 沒有跑 clippy，clippy 以合併時 platform 的結果為準 |
+| 測試資料 | PASS | `git diff c451297 526e24b -- tests/fixtures/disney`：0 行。`profile_me_adult.json` 的 `impliedMaturityRating` 1450，`profile_me_kids.json` 1050，和 qa 的結果相同 |
+| regress | PASS | qa-2 的 rc regress：`summary pass=16 diff=0`，`load_max=35.45 lowload=1`（`--max 99 --hold 1`，`--base` 是 platform 的 m187 結果） |
+
+- `src/disney_catalog.rs` 從 `c451297` 到 `526e24b` 有 335 行 diff（226 行新增，15 行刪除），是後續任務的改動。
+
+### 沒有重測的項目
+
+- PR #216 標「[不確定]」的 3 項（設定檔清單、`impliedMaturityRating` 的預設值 log、兒童設定檔的 `kidsModeEnabled=true`）：要 Disney+ 帳號。
+
+### 帳號實測
+
+**[待 qa 帳號實測]**

@@ -20,7 +20,7 @@ for q in qs:
     lines.append(f"{q.get('question', '')}（選項：{opts}）")
 notify_coordinator(f"【上報使用者】{name}（{pane}）想問使用者：" + "；".join(lines))
 reason = (
-    "依 AGENTS.md，agent 不直接問使用者。這個問題已經轉給 coordinator（w1A:p2），由 coordinator 問使用者後回覆你。"
+    f"依 AGENTS.md，agent 不直接問使用者。這個問題已經轉給 coordinator（{ROLES['coordinator']}），由 coordinator 問使用者後回覆你。"
     "現在請：1) 在交接單 Reply 區寫 Needs Clarification 與問題；"
     f"2) 需求範圍問 pm（{ROLES['pm']}），技術做法問 lead（{ROLES['lead']}），用 herdr agent prompt 通知；"
     "任務是 issue 時，改用 tools/issue.py comment <N> --flag await-user 寫問題，coordinator 會轉給使用者；使用者回覆後由 coordinator 移除這個 label。"

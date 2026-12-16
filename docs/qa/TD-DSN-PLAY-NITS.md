@@ -28,3 +28,30 @@
 ## 原始資料
 
 - scratchpad 的 `nits.sh`、`nits.log`、`nits/`。
+
+## v0.4.0-rc.1 重測
+
+- **版本：** v0.4.0-rc.1（`526e24b`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（`/home/foxdie/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
+- **判定：** PASS（不用帳號的範圍），帳號實測待 qa
+- **日期：** 2026-12-17 00:45～00:47
+- **執行環境：** 每次用新的暫時 `HOME` 與 `XDG_*`，設 `OMNIPLAY_NO_AUDIO=1`。開視窗的指令加主 tree 的 `tools/headless.sh`。fixture 取自 `526e24b`，和 qa 相同拿掉 `profiles.json`。Disney+ 分區播 Axinom cbcs。load 16.77～24.39。沒有送 Disney+ 或 Netflix 的請求。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| 1 HTTP 429 | PASS | rc 的 `cargo test --release --locked`（platform，`docs/releases/v0.4.0-rc.1.log`，`526e24b`）：lib 587 passed，0 failed，4 ignored。omniplay bin 19 passed。rc 沒有跑 clippy，clippy 以合併時 platform 的結果為準 |
+| 2 按 `Esc` 到結束播放（結束事件延遲 3 秒） | PASS | 2 次播放：0.016 秒、0.021 秒。都不到 0.5 秒 |
+| 2 按 `Esc` 到結束播放（不延遲） | PASS | 2 次播放：0.164 秒、0.015 秒。都不到 0.5 秒 |
+| 2 log | PASS | 延遲 3 秒時：`play end ... via=Esc license released` 先出現，之後才有 `progress playbackEnded sent` 與 `waited 2504 ms for the last events`。第 2 次播放在上一次的結束事件送出後才開始 |
+| 3 `browse --fake` | PASS | 2 個條件都是結束碼 0。和 qa 的 `3a6314d` log 比較（正規化後）：不延遲 128 對 143 行，延遲 3 秒 129 對 145 行。多的行只有之後加的功能：`services enabled=`、`catalog_cache`、HLS 的 `map 1/1` 與 `moofs=1` |
+| 3 regress | PASS | qa-2 的 rc regress：`summary pass=16 diff=0`，`load_max=35.45 lowload=1`（`--max 99 --hold 1`，`--base` 是 platform 的 m187 結果） |
+| 4 `cargo test`、clippy | PASS | rc 的 `cargo test --release --locked`（platform，`docs/releases/v0.4.0-rc.1.log`，`526e24b`）：lib 587 passed，0 failed，4 ignored。omniplay bin 19 passed。rc 沒有跑 clippy，clippy 以合併時 platform 的結果為準 |
+| token | PASS | 本次所有 log 搜尋 `eyJ`、`Bearer <字>`、`hmac=`、`psid=`、`aid=`、`did=`：0 個檔 |
+
+### 沒有重測的項目
+
+- 真實帳號的 Disney+ 進度事件：要 Disney+ 帳號與租約。
+
+### 帳號實測
+
+**[待 qa 帳號實測]**

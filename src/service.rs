@@ -9,6 +9,8 @@
 //!   are the service's own ids (`TitleKey::id`); the data types are those of `catalog`.
 //! - `Profile`, `ProfileError`, `Secret`: profile selection (P1, docs/multiservice/plan.md 8.3).
 //!   A profile id never goes into a log line or an error message (REQ-PRF-017).
+//! - `NavPage`, `PageError`: the top bar pages other than the home (UX-NAV-BAR, REQ-UX-060,
+//!   docs/ux-flow/research-nav.md section 6).
 
 use crate::catalog::{CatalogError, Details, Episode, Home, Page, Row, RowOutcome, Season, TitleRef};
 
@@ -128,6 +130,69 @@ impl From<CatalogError> for ProfileError {
     }
 }
 
+/// A top bar page other than the home (UX-NAV, REQ-UX-060). Each page is rows of titles, as the
+/// home. The names are the plain Chinese names of the pages, never a service name (REQ-UX-050).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum NavPage {
+    Shows,
+    Movies,
+    New,
+    My,
+    Languages,
+}
+
+impl NavPage {
+    pub const ALL: [NavPage; 5] = [NavPage::Shows, NavPage::Movies, NavPage::New, NavPage::My, NavPage::Languages];
+
+    /// Lower-case name (logs, `--fake` file names).
+    pub fn name(self) -> &'static str {
+        match self {
+            NavPage::Shows => "shows",
+            NavPage::Movies => "movies",
+            NavPage::New => "new",
+            NavPage::My => "my",
+            NavPage::Languages => "languages",
+        }
+    }
+
+    /// The name in the top bar.
+    pub fn label(self) -> &'static str {
+        match self {
+            NavPage::Shows => "節目",
+            NavPage::Movies => "電影",
+            NavPage::New => "最新熱門",
+            NavPage::My => "我的頁面",
+            NavPage::Languages => "按照語言瀏覽",
+        }
+    }
+}
+
+/// Why a `Source::page` call failed.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PageError {
+    /// The service does not have this page (the default `Source::page`).
+    Unsupported,
+    /// Any other failure.
+    Failed(CatalogError),
+}
+
+impl std::fmt::Display for PageError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PageError::Unsupported => f.write_str("page: not supported by this service"),
+            PageError::Failed(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for PageError {}
+
+impl From<CatalogError> for PageError {
+    fn from(e: CatalogError) -> Self {
+        PageError::Failed(e)
+    }
+}
+
 /// A secret string (a profile PIN, REQ-PRF-033). `Debug` and `Display` print `<redacted>`.
 /// Not `Clone`. On drop the bytes are overwritten with zeros.
 pub struct Secret(String);
@@ -209,6 +274,16 @@ pub trait Source: Send + Sync {
     fn switch_profile(&self, _id: &str, _pin: Option<Secret>) -> Result<(), ProfileError> {
         Err(ProfileError::Unsupported)
     }
+    /// The top bar pages this service has (UX-NAV-BAR). Sends no request: the top bar shows a
+    /// page when one service has it. Default: none.
+    fn pages(&self) -> Vec<NavPage> {
+        Vec::new()
+    }
+    /// The rows of top bar page `kind`, as `home` gives the home: asked for only when the user
+    /// opens the page. Rows of the page go to `row_op` as home rows do. Default: `Unsupported`.
+    fn page(&self, _kind: NavPage, _rows: usize, _per_row: usize) -> Result<Home, PageError> {
+        Err(PageError::Unsupported)
+    }
 }
 
 #[cfg(test)]
@@ -279,6 +354,29 @@ mod tests {
     fn default_profile_methods_unsupported() {
         assert_eq!(NoProfiles.profiles(), Err(ProfileError::Unsupported));
         assert_eq!(NoProfiles.switch_profile("P", Some(Secret::new("1234".into()))), Err(ProfileError::Unsupported));
+    }
+
+    #[test]
+    fn default_page_methods_unsupported() {
+        assert!(NoProfiles.pages().is_empty());
+        for k in NavPage::ALL {
+            assert_eq!(NoProfiles.page(k, 20, 20), Err(PageError::Unsupported));
+        }
+        assert_eq!(PageError::from(CatalogError::Network), PageError::Failed(CatalogError::Network));
+    }
+
+    #[test]
+    fn nav_page_names() {
+        let labels: Vec<&str> = NavPage::ALL.iter().map(|k| k.label()).collect();
+        assert_eq!(labels, ["節目", "電影", "最新熱門", "我的頁面", "按照語言瀏覽"]);
+        for k in NavPage::ALL {
+            // Plain names only (REQ-UX-050): no service name in a top bar item.
+            for s in [ServiceId::Netflix, ServiceId::Disney] {
+                assert!(!k.label().contains(s.label()) && !k.label().to_lowercase().contains(s.name()));
+            }
+        }
+        let names: HashSet<&str> = NavPage::ALL.iter().map(|k| k.name()).collect();
+        assert_eq!(names.len(), 5);
     }
 
     #[test]

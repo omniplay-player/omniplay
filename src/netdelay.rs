@@ -8,7 +8,7 @@
 //! warning and is ignored.
 
 use crate::catalog::{Details, Episode, Home, Page, Row, RowOutcome, Season, TitleRef};
-use crate::service::{Profile, ProfileError, Res, Secret, ServiceId, Source};
+use crate::service::{NavPage, PageError, Profile, ProfileError, Res, Secret, ServiceId, Source};
 use anyhow::{bail, Result};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -131,6 +131,15 @@ impl Source for Delayed {
     fn switch_profile(&self, id: &str, pin: Option<Secret>) -> Result<(), ProfileError> {
         self.inner.switch_profile(id, pin)
     }
+    /// No request: no delay.
+    fn pages(&self) -> Vec<NavPage> {
+        self.inner.pages()
+    }
+    /// A page is fetched as the home: delayed as it.
+    fn page(&self, kind: NavPage, rows: usize, per_row: usize) -> Result<Home, PageError> {
+        self.gate("page");
+        self.inner.page(kind, rows, per_row)
+    }
 }
 
 #[cfg(test)]
@@ -180,7 +189,7 @@ mod tests {
     struct Fixed;
     impl Source for Fixed {
         fn home(&self, _: usize, _: usize) -> Res<Home> {
-            Ok(Home { generation: 7, rows: Vec::new() })
+            Ok(Home { generation: 7, rows: Vec::new(), billboard: None })
         }
         fn row_op(&self, _: &Row, _: u32, _: usize, _: usize) -> Res<RowOutcome> {
             Err(CatalogError::StaleRow)
@@ -200,6 +209,26 @@ mod tests {
         fn continue_watching(&self) -> Res<Option<Row>> {
             Ok(None)
         }
+        fn pages(&self) -> Vec<NavPage> {
+            vec![NavPage::Shows]
+        }
+        fn page(&self, kind: NavPage, _: usize, _: usize) -> Result<Home, PageError> {
+            if kind == NavPage::Shows { Ok(Home { generation: 8, rows: Vec::new(), billboard: None }) } else { Err(PageError::Unsupported) }
+        }
+    }
+
+    /// UX-NAV-DSN: `pages` passes through with no wait; `page` waits as the home.
+    #[test]
+    fn page_calls_pass_through() {
+        let src: Arc<dyn Source> = Arc::new(Fixed);
+        let d = Delay { start: 0.0, dur: 60.0, wait: Duration::from_millis(150), target: ServiceId::Disney };
+        let w = wrap(ServiceId::Disney, src, Some(&d), Instant::now());
+        let at = Instant::now();
+        assert_eq!(w.pages(), [NavPage::Shows]);
+        assert!(at.elapsed() < Duration::from_millis(150));
+        assert_eq!(w.page(NavPage::Shows, 1, 1).unwrap().generation, 8);
+        assert!(at.elapsed() >= Duration::from_millis(150));
+        assert_eq!(w.page(NavPage::New, 1, 1), Err(PageError::Unsupported));
     }
 
     #[test]

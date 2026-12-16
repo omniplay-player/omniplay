@@ -4,6 +4,9 @@
 pub mod audio;
 pub mod bench;
 pub mod browse;
+pub mod browse_details;
+pub mod browse_home;
+pub mod browse_nav;
 pub mod browse_profile;
 pub mod browse_relogin;
 pub mod browse_services;
@@ -41,6 +44,7 @@ pub mod testcontent;
 pub mod ui;
 pub mod userenv;
 pub mod video_out;
+pub mod youtube_jsc;
 
 #[allow(non_camel_case_types, non_snake_case, non_upper_case_globals, dead_code, unnecessary_transmutes, clippy::all)]
 pub(crate) mod av_sys {

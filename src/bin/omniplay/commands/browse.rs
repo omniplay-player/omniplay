@@ -32,8 +32,8 @@ use omniplay::disney_auth::{self, Http as _};
 use omniplay::disney_catalog::{self, DisneyCatalog};
 use omniplay::disney_play::{self, Account};
 use omniplay::msl::{self, Cookies, Msl, Site};
-use omniplay::service::{Profile, ProfileError, Res, Secret, ServiceId, TitleKey};
-use omniplay::{netdelay, netflix, playreport, poster, testcontent};
+use omniplay::service::{NavPage, PageError, Profile, ProfileError, Res, Secret, ServiceId, TitleKey};
+use omniplay::{events, netdelay, netflix, playreport, poster, testcontent};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -148,8 +148,10 @@ pub fn run(args: &[String]) -> Result<()> {
     eprintln!("[browse] services {}", names.join(","));
     eprintln!("[browse] poster cache {}", posters.cache_dir.display());
     let res = browse::run(services, Options { posters, title: "omniplay 瀏覽".into(), auth });
-    // The last Disney+ end event goes out before the program ends (at most 3 s).
+    // The last Disney+ and Netflix end events go out before the program ends (at most 3 s
+    // each, TD-NF-FINISH-WAIT).
     disney_play::wait_sent();
+    events::wait_sent();
     if browse::interrupt::interrupted() {
         // The window has closed and every engine is finished (CDM threads joined), so exit() is safe.
         eprintln!("interrupted");
@@ -158,12 +160,13 @@ pub fn run(args: &[String]) -> Result<()> {
     res
 }
 
-/// `opener` after `disney_play::wait_sent`: the end event of the last Disney+ playback goes out
-/// before the next playback starts (TD-DSN-PLAY-NITS, lead decision 4). The opener runs on the
-/// start worker, not on the UI thread.
+/// `opener` after `disney_play::wait_sent` and `events::wait_sent`: the end events of the last
+/// Disney+ and Netflix playback go out before the next playback starts (TD-DSN-PLAY-NITS, lead
+/// decision 4; TD-NF-FINISH-WAIT). The opener runs on the start worker, not on the UI thread.
 fn wait_then_open(opener: Opener) -> Opener {
     Arc::new(move |key: &TitleKey| {
         disney_play::wait_sent();
+        events::wait_sent();
         opener(key)
     })
 }
@@ -293,6 +296,13 @@ impl Source for DisneyLazy {
     fn switch_profile(&self, id: &str, pin: Option<Secret>) -> Result<(), ProfileError> {
         self.catalog()?.switch_profile(id, pin)
     }
+    /// The fixed list: the catalog is not made, no request (UX-NAV-DSN lead decision 1).
+    fn pages(&self) -> Vec<NavPage> {
+        disney_catalog::PAGES.to_vec()
+    }
+    fn page(&self, kind: NavPage, rows: usize, per_row: usize) -> std::result::Result<cat::Home, PageError> {
+        self.catalog()?.page(kind, rows, per_row)
+    }
 }
 
 /// `NFVIEW_FAKE_AUTH_EXPIRED=<service id>[,<service id>]` (M5, docs/multiservice/plan.md 9):
@@ -403,6 +413,14 @@ impl Source for AuthExpired {
     fn switch_profile(&self, id: &str, pin: Option<Secret>) -> std::result::Result<(), ProfileError> {
         self.gate()?;
         self.inner.switch_profile(id, pin)
+    }
+    /// No request: the top bar shows the pages of the fake also while its login is expired.
+    fn pages(&self) -> Vec<NavPage> {
+        self.inner.pages()
+    }
+    fn page(&self, kind: NavPage, rows: usize, per_row: usize) -> std::result::Result<cat::Home, PageError> {
+        self.gate()?;
+        self.inner.page(kind, rows, per_row)
     }
 }
 
@@ -853,5 +871,14 @@ mod tests {
         assert_eq!(ON_CALLS.load(Ordering::SeqCst), 1);
         // Other errors end the program.
         assert!(NetflixLogin::start_with(true, || Err(msl::SiteError::Network("test".into()).into())).is_err());
+    }
+
+    /// UX-NAV-DSN lead decision 1: the pages of Disney+ come without making the catalog (no
+    /// request, no login data file read).
+    #[test]
+    fn disney_lazy_pages_make_no_catalog() {
+        let lazy = DisneyLazy::new(PathBuf::from("/nonexistent/omniplay-test/login.json"));
+        assert_eq!(lazy.pages(), [NavPage::Shows, NavPage::Movies, NavPage::My]);
+        assert!(lazy.catalog.lock().unwrap().is_none());
     }
 }

@@ -45,3 +45,31 @@
 - 決定 9 標 **[不確定]** 的 GraphQL 欄位名稱：需要真實帳號確認，沒有做。
 - REQ-MSV-060：以 review 為準。
 - PIN 與 JSON 暫存內容送出後清除記憶體：以 `cargo test` 與 review 為準。qa 沒有檢查記憶體內容。
+
+## v0.4.0-rc.1 重測
+
+- **版本：** v0.4.0-rc.1（`526e24b`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（`/home/foxdie/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
+- **判定：** PASS（不用帳號的範圍），帳號實測待 qa
+- **日期：** 2026-12-17 00:42～00:44
+- **執行環境：** 暫時的 `HOME` 與 `XDG_*`，設 `OMNIPLAY_NO_AUDIO=1`。開視窗的指令加主 tree 的 `tools/headless.sh`。fixture 取自 `526e24b`。load 18.33～19.79。沒有送 Netflix 或 Disney+ 的請求。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| 條件 1、2 的 `cargo test`（清單、切換、快取、PIN、401、log 不含 PIN 與 token） | PASS | rc 的 `cargo test --release --locked`（platform，`docs/releases/v0.4.0-rc.1.log`，`526e24b`）：lib 587 passed，0 failed，4 ignored。omniplay bin 19 passed。rc 沒有跑 clippy，clippy 以合併時 platform 的結果為準 |
+| 條件 3：PIN 的程式碼 | PASS | `526e24b` 的 `disney_catalog.rs` 測試以外的部分，含 `pin` 的行再搜尋 `clone`、`to_string`、`format!`、`{:?}`：1 行，`format!("[disney] profile {n}: wrong PIN")`，和 qa 的結果相同 |
+| 決定 2：寫入登入資料檔 | PASS | `526e24b` 的 `disney_auth.rs`：`create_new(true).mode(0o600)`，再 `rename`。註解寫目錄 0700 |
+| 條件 4：`browse --fake` | PASS | 和 qa 相同的按鍵腳本。`services.json` 預先選好設定檔，略過 P2 的開始選單。結束碼 0。Netflix `frames: shown=461 dropped=0`，Disney+ `shown=536 dropped=0`，2 個都是 `decode_errors=0`。`license released` 2 次。行數 275 對 290。排序後多的行只有之後加的功能：設定檔記憶（P2）、`services enabled=`（M6）、`catalog_cache`、HLS 的 `map 1/1` 與 `moofs=1`（DEF-DSN-MULTIMAP、DEF-DSN-MULTIMOOF）、`[video] path=cdm` 的 `segment=` 欄位 |
+| 條件 4：regress | PASS | qa-2 的 rc regress：`summary pass=16 diff=0`，`load_max=35.45 lowload=1`（`--max 99 --hold 1`，`--base` 是 platform 的 m187 結果） |
+| REQ-MSV-061 | PASS | 本次所有 log 搜尋 `eyJ`、`Bearer <字>`、`hmac=`、`psid=`、`aid=`、`did=`：0 個檔 |
+
+- 從 `b27f7df` 到 `526e24b` 的 diff：`src/disney_catalog.rs` 734 行，`src/disney_auth.rs` 197 行，`commands/browse.rs` 450 行（P2 等後續任務）。條件 3 與決定 2 的檢查在 `526e24b` 重做。
+
+### 沒有重測的項目
+
+- REQ-PRF-020、REQ-PRF-012、015、016、017 的 Disney+ 部分、決定 9 的 GraphQL 欄位名稱：要 Disney+ 帳號。
+- clippy：見 qa-2 的 rc build。
+
+### 帳號實測
+
+**[待 qa 帳號實測]**

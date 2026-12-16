@@ -54,3 +54,25 @@
 ## 原始資料
 
 - scratchpad 的 `mm86-run.sh`、`mm86-lines.txt`（過濾後）。原始的 stderr 只留在 scratchpad，不進 repo。
+
+## v0.4.0-rc.1 重測
+
+- **版本：** v0.4.0-rc.1（`526e24b`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（`/home/foxdie/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
+- **判定：** PASS（不用帳號的範圍）
+- **日期：** 2026-12-17 00:33～00:44
+- **執行環境：** 每次用新的暫時 `HOME` 與 `XDG_*`，設 `OMNIPLAY_NO_AUDIO=1`。開視窗的指令加主 tree 的 `tools/headless.sh`。只用公開測試內容（Angel One、Axinom）。load 18.33～37.65。沒有對 Disney+ 送請求。log 取自 D1-PLAY 與 D1-PROFILE 的 rc 重測。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| 新的單元測試、完整的 `cargo test` | PASS | rc 的 `cargo test --release --locked`（platform，`docs/releases/v0.4.0-rc.1.log`，`526e24b`）：lib 587 passed，0 failed，4 ignored。omniplay bin 19 passed。rc 沒有跑 clippy，clippy 以合併時 platform 的結果為準 |
+| `multimap_angel_hls`（ignored） | PASS | rc 的 `cargo test --release --locked`（platform，`docs/releases/v0.4.0-rc.1.log`，`526e24b`）：lib 587 passed，0 failed，4 ignored。omniplay bin 19 passed。rc 沒有跑 clippy，clippy 以合併時 platform 的結果為準 |
+| 單一 map 的 HLS（Angel One cenc） | PASS | `test-hls cenc 30`：audio 與 video 都是 `1 init segments`（audio 1042 bytes，video 1096 bytes），`map 1/1: segments 1-15 (60.0s)`，`1 after EXT-X-DISCONTINUITY`。結束碼 0，`decode_errors=0` |
+| 單一 map 的 HLS（Axinom cbcs，`browse --fake` 的 Disney+ 播放） | PASS | audio 與 video 都是 `1 init segments`，`map 1/1: segments 1-123 (734.2s), keys cbcs`。`license released` 1 次 |
+| log 不含簽章與 token | PASS | 本次所有 log 搜尋 `eyJ`、`Bearer <字>`、`hmac=`、`psid=`、`aid=`、`did=`：0 個檔 |
+
+- `src/engine.rs` 從 `3f21231` 到 `526e24b` 只有 1 個 commit（`9594505` DEF-DSN-MULTIMOOF）。`src/hls.rs` 沒有改動。
+
+### 沒有重測的項目
+
+- 多個 map 的真實串流（5 個 init、各段的 key、開始播放、license 釋放）：要 Disney+ 帳號與租約。qa 的帳號清單（qa-to-qa2-rc040.md 第 5 節）沒有列本任務。

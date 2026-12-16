@@ -45,3 +45,34 @@
 - 詳細頁網址 `/browse/entity-<UUID>` 的真實播放（先查 `getPage`）：沒有實測。只用 `cargo test` 驗證。
 - 選片畫面播放真實的 Disney+ 集數（`deeplinkId` 的 id）：沒有實測。
 - 有語系與 query 的網址（例如 `/zh-hant/play/<UUID>?contextId=...`）：真實播放用的是沒有語系的網址。解析只用 `cargo test` 驗證。
+
+## v0.4.0-rc.1 重測
+
+- **版本：** v0.4.0-rc.1（`526e24b`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（`/home/foxdie/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
+- **判定：** PASS（不用帳號的範圍）
+- **日期：** 2026-12-17 00:35～00:37
+- **執行環境：** 每組用新的暫時 `HOME`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_CACHE_HOME`。設 `OMNIPLAY_NO_AUDIO=1`。視窗經主 tree 的 `tools/headless.sh`，操作只用 `NFVIEW_UI_SCRIPT` 的按鍵。假資料是 `526e24b` 的 `tests/fixtures/browse`。負載（`/proc/loadavg` 1 分鐘值）32.91～35.33。沒有送 Netflix 或 Disney+ 的請求。
+- **按鍵腳本的調整：** rc 有 P2 的設定檔選單。啟動後 Netflix 先顯示選單。所以 2 個服務的腳本在 4 秒多按 1 次 Enter（選第 1 個設定檔），之後的步驟都延後 2 秒。詳細頁的腳本在 3 秒多按 1 次 Enter。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| `cargo test`（`disney_play`、`disney_catalog`） | PASS | rc 的 `cargo test --release --locked`（platform，`docs/releases/v0.4.0-rc.1.log`，`526e24b`）：lib 587 passed，0 failed，4 ignored。omniplay bin 19 passed。rc 沒有跑 clippy，clippy 以合併時 platform 的結果為準 |
+| 條件 2：`REF_PLAY` 與 `playbackId` | PASS | `git grep -n -E 'REF_PLAY\|"playbackId"' 526e24b -- src`：`REF_PLAY` 0 筆。`"playbackId"` 只在 `src/disney_play.rs:610`（`mediaPayload` 本文）與測試的 6 行 |
+| `refIdType` 的值 | PASS | 只有 `refIdType=deeplinkId`（9 筆）。常數是 `REF_DEEPLINK: &str = "deeplinkId"` |
+| `contextId` | PASS | 5 行，都是說明與測試。測試確認送出的網址沒有 `contextId` |
+| 文件 | PASS | `526e24b` 的 `docs/usage.md`：`sttc_lint.mjs` `0 finding(s)` |
+| 2 個服務播放 | PASS | 結束碼 0。Netflix（Sintel）與 Disney+（Axinom）各播 1 次，按 `Esc` 結束。`license released` 2 次（`release_ms=30`、`release_ms=9`），2 次都回到詳細頁。Disney+：`frames: shown=520 dropped=0`，`cdm: nonmono=0 decode_errors=0` |
+| 和 `2ba4543` 的 log 比較 | PASS | 行數 275 對 294。去掉時間與暫時路徑後，差異有 4 類：設定檔選單（P2）、`catalog_cache` 寫入（M5）、`services enabled`（M6）、HLS 的 `map` 與 `moofs` 行（DEF-DSN-MULTIMAP、DEF-DSN-MULTIMOOF），其他只有 ms 數值。播放、license、回詳細頁的行都相同 |
+| Disney+ 詳細頁播放 | PASS | 開 Disney+ 第 1 部（`kind=movie`），按播放，`Esc`。結束碼 0。`play service=disney`，`license released`，`release_ms=15`，回到詳細頁 |
+| regress | PASS | qa-2 的 rc regress：`summary pass=16 diff=0`，`load_max=35.45 lowload=1`（`--max 99 --hold 1`，`--base` 是 platform 的 m187 結果） |
+| log 搜尋 | PASS | 所有 log 的 JWT 字首與 bearer token：0 個檔案 |
+
+### 沒有重測的項目
+
+- 真實帳號的播放（`/play/` 網址、詳細頁網址、集數、有語系的網址）：要用 Disney+ 帳號。原報告也只有間接證據。本任務不在 qa 的帳號清單，由 qa-2 轉給 qa 判斷。
+
+### 原始資料
+
+- 記錄：qa-2 scratchpad 的 `B1/browse2/two.log`、`ep.log`、`two.norm`、`two-mm.norm`、`B1/docs.txt`。
+- 腳本：`B1/browse2.sh`（從 qa 的 `dd.sh`、`mm.sh` 改寫）。

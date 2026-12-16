@@ -26,3 +26,29 @@
 - 驗收 2：腳本不能送橫向與 `Point` 單位的事件，只用 `cargo test`。
 - 真實的觸控板與橫向滾輪：測試視窗不可以開在使用者的桌面，qa 不能操作實機。交使用者用 rc 確認：觸控板橫向滑 1 次，焦點只移 1 張，不跳過多張。
 - clippy、regress：qa 沒有重跑，以 platform 的結果為準（`docs/test-reports/DEF-BRW-HWHEEL.md`）。
+
+## v0.4.0-rc.1 重測
+
+- **版本：** v0.4.0-rc.1（`526e24b`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（`/home/foxdie/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
+- **判定：** PASS（不用帳號的範圍）
+- **日期：** 2026-12-17 00:34
+- **執行環境：** 只用 `--fake`（`526e24b` 的 `tests/fixtures/browse`）。新的暫時 `HOME` 與 `XDG_*`，設定檔預先選好假資料的第 1 個設定檔。設 `OMNIPLAY_NO_AUDIO=1`。開視窗的指令加主 tree 的 `tools/headless.sh`。load 約 34。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| 3：`cargo test` | — | rc 的 `cargo test --release --locked`（platform，`docs/releases/v0.4.0-rc.1.log`，`526e24b`）：lib 587 passed，0 failed，4 ignored。omniplay bin 19 passed。rc 沒有跑 clippy，clippy 以合併時 platform 的結果為準 |
+| 1：滾輪的計算 | — | 單元測試，見 rc 的 `cargo test --release --locked`（platform，`docs/releases/v0.4.0-rc.1.log`，`526e24b`）：lib 587 passed，0 failed，4 ignored。omniplay bin 19 passed。rc 沒有跑 clippy，clippy 以合併時 platform 的結果為準 |
+| 1：`Line` 單位不變 | PASS | 直向滾輪往下 1 格、往下 2 格、往上 1 格，右、右、左方向鍵，再往下 1 格。焦點：`row=0 col=0` → `row=1` → `row=3`（經 `row=2`）→ `row=2` → `col=1` → `col=2` → `col=1` → `row=3 col=0`。和 main 驗收時 base 與新版的順序相同。exit 0，88 行（main 驗收也是 88 行） |
+| 截圖 | PASS | 5 個時間點的截圖都有存檔。這次只有 rc，沒有 base 的逐像素比較 |
+| REQ-MSV-061 | PASS | 2 個搜尋式搜尋 1 個 log，0 個檔案 |
+
+### 沒有重測的項目
+
+- 驗收 2（橫向與 `Point` 單位）：腳本不能送這種事件，只靠 `cargo test`。和 main 驗收相同。
+- 真實的觸控板與橫向滾輪：測試視窗不可以開在使用者的桌面。交使用者用 rc 確認。
+- clippy、regress：qa-2 的 rc regress：`summary pass=16 diff=0`，`load_max=35.45 lowload=1`（`--max 99 --hold 1`，`--base` 是 platform 的 m187 結果）
+
+### 原始資料
+
+- qa-2 scratchpad 的 `D2/misc.sh`、`D2/misc.txt`、`D2/hw/`。

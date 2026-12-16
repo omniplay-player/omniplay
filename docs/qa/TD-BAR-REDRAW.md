@@ -25,3 +25,31 @@
 ## 原始資料
 
 - scratchpad 的 `br.sh`、`brm.sh`、`br.log`、`br/`。
+
+## v0.4.0-rc.1 重測
+
+- **版本：** v0.4.0-rc.1（`526e24b`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（`/home/foxdie/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
+- **判定：** PASS（不用帳號的範圍）
+- **日期：** 2026-12-17 00:33～00:52
+- **執行環境：** 每次用新的暫時 `HOME` 與 `XDG_*`，設 `OMNIPLAY_NO_AUDIO=1`。開視窗的指令都加主 tree 的 `tools/headless.sh`。只用 `--fake`（`526e24b` 的假資料）與 Sintel。CPU 量測經 `tools/lowload.sh --max 99 --hold 1`，一次只量 1 個。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| 1 單元測試 | — | rc 的 `cargo test --release --locked`（platform，`docs/releases/v0.4.0-rc.1.log`，`526e24b`）：lib 587 passed，0 failed，4 ignored。omniplay bin 19 passed。rc 沒有跑 clippy，clippy 以合併時 platform 的結果為準 |
+| 2 結束畫面的 CPU | PASS | `test-play 899`，跳到 879 秒，`ended ... pos=887.959s` 後量 30 秒（`tools/measure.sh`）。`cpu_avg=0.6% cpu_max=2.0%`，`procs=1 samples=30 partial=0`。main 驗收：改前 7.4%，改後 1.1%。`lowload: load_start=20.20 load_end=16.05 load_max=20.28 lowload=1` |
+| 3 `browse --fake` | PASS | 播放 1 集、拖曳進度條 2 次、等控制列隱藏。exit 0，72 行。控制列顯示與隱藏共 6 次（main 驗收也是 6 次）：shown 1.527、hidden 3.036、shown 4.184、hidden 7.223、shown 11.173、hidden 14.210。拖曳 2 次都有 `seek done`。`play end ... license released` |
+| 3 regress | — | qa-2 的 rc regress：`summary pass=16 diff=0`，`load_max=35.45 lowload=1`（`--max 99 --hold 1`，`--base` 是 platform 的 m187 結果） |
+| 4 `cargo test` | — | rc 的 `cargo test --release --locked`（platform，`docs/releases/v0.4.0-rc.1.log`，`526e24b`）：lib 587 passed，0 failed，4 ignored。omniplay bin 19 passed。rc 沒有跑 clippy，clippy 以合併時 platform 的結果為準 |
+
+- 量測用 `test-play 899`（不是 900），讓 `measure.sh` 的搜尋式只對到這次的程序。結果 `procs=1`。
+- REQ-MSV-061 的 2 個搜尋式：2 個 log，0 個檔案。
+
+### 沒有重測的項目
+
+- 改前與改後的比較：rc 只有 1 個執行檔。數值和 main 驗收的改後（1.1%）同一個等級，低於改前（7.4%）。
+- 用真實帳號的播放：main 驗收也沒有做。
+
+### 原始資料
+
+- qa-2 scratchpad 的 `D2/barm.sh`、`D2/misc.sh`、`D2/misc.txt`、`D2/bar/`。

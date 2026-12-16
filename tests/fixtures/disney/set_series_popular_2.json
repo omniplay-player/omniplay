@@ -1,0 +1,47 @@
+{
+  "data": {
+    "set": {
+      "id": "set-series-popular",
+      "visuals": {
+        "name": "Fake Popular Series"
+      },
+      "pagination": {
+        "hasMore": false,
+        "offset": 2
+      },
+      "items": [
+        {
+          "id": "00000000-0000-4000-8000-000000000064",
+          "type": "item",
+          "visuals": {
+            "title": "Fake Series 4",
+            "metastringParts": {
+              "releaseYearRange": {
+                "startYear": 2020
+              }
+            },
+            "artwork": {
+              "standard": {
+                "tile": {
+                  "1.78": {
+                    "imageId": "FAKEIMG64"
+                  }
+                }
+              }
+            }
+          },
+          "actions": [
+            {
+              "type": "browse",
+              "pageId": "entity-00000000-0000-4000-8000-000000000064"
+            },
+            {
+              "type": "playback",
+              "deeplinkId": "entity-00000000-0000-4000-8000-000000000064"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

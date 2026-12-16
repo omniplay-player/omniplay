@@ -4,8 +4,9 @@ directory: python3 gen-pages.py
 
 - Netflix fake: page-<name>.json for the 5 pages (shows, movies, new, my, languages), with
   titles of titles.json (ids 81000..81149; ids 81001 + 3k are shows).
-- Disney+ fake: disney-page-shows.json and disney-page-movies.json only (the other pages are not
-  supported by the Disney+ fake: a page with one service has one section).
+- Disney+ fake: disney-page-shows.json, disney-page-movies.json and disney-page-my.json (the
+  watchlist, opened by 我的清單, UX-NAV-BAR2) only. The other pages are not supported by the
+  Disney+ fake: a page with one service has one section.
 - The format is the format of home.json: {"rows": [{"context", "name", "items"}]}.
 - Without a file, the fake does not support the page (`Source::pages`). Remove a file to test
   a page that no service supports: its top bar item is not shown.
@@ -48,6 +49,9 @@ PAGES = {
     ],
     "disney-page-movies.json": [
         ("電影", "genre", [disney(n) for n in (1, 2, 4, 5, 6, 8, 9, 10, 12)]),
+    ],
+    "disney-page-my.json": [
+        ("片單", "watchlist", [disney(n) for n in (2, 7, 9)]),
     ],
 }
 

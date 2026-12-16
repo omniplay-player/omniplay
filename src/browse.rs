@@ -268,7 +268,7 @@ fn jid(v: &Value, k: &str) -> Option<String> {
     v.get(k).and_then(jid_value)
 }
 
-/// The line of a section with no rows (UX-NAV-DSN lead decision 6): 我的頁面 is the watchlist.
+/// The line of a section with no rows (UX-NAV-DSN lead decision 6): 我的清單 is the watchlist.
 fn empty_text(tab: Option<NavPage>) -> &'static str {
     if tab == Some(NavPage::My) { "片單中沒有內容" } else { "沒有內容" }
 }
@@ -2503,6 +2503,8 @@ impl Model {
     }
 
     pub fn open_search(&mut self, now: Instant) {
+        // Another page: the 瀏覽 menu of the top bar closes (review F2 of #271).
+        self.menu_close("page", now);
         if self.page() == PageKind::Search {
             return;
         }
@@ -2514,6 +2516,10 @@ impl Model {
 
     /// Text field changed.
     pub fn search_edit(&mut self, text: String, now: Instant) {
+        // Typing closes the 瀏覽 menu (review F3 of #271): the next Enter is the search's.
+        if text != self.search.text {
+            self.menu_close("text", now);
+        }
         self.search.text = text;
         self.search.last_edit = Some(now);
     }
@@ -3380,7 +3386,8 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
         c.instance_descriptor.backends = crate::gpu_select::backends();
     }
     let native = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title(opts.title.clone()).with_inner_size([1280.0, 720.0]),
+        // No narrower than the narrowest top bar (review F1 of #271, `home::bar_min_width`).
+        viewport: egui::ViewportBuilder::default().with_title(opts.title.clone()).with_inner_size([1280.0, 720.0]).with_min_inner_size([home::bar_min_width(), 0.0]),
         wgpu_options,
         ..Default::default()
     };
@@ -3972,6 +3979,7 @@ impl App {
         if self.model.page() != PageKind::Home || !matches!(self.mode, Mode::Browse) || self.profiles.menu.is_some() {
             return;
         }
+        self.model.menu_close("dialog", now);
         match remove {
             Some(s) => self.set.open_remove(s),
             None => self.set.open_add(),
@@ -4006,6 +4014,7 @@ impl App {
             && matches!(self.mode, Mode::Browse)
             && let Some(s) = service
         {
+            self.model.menu_close("dialog", Instant::now());
             self.profiles.open_switch(s);
         }
     }
@@ -4073,6 +4082,18 @@ impl App {
                     }
                     None => eprintln!("[browse] script: bad tap {arg}"),
                 },
+                "size" => match tap_arg(arg).filter(|p| p.x >= 200.0 && p.y >= 200.0) {
+                    // The window's least width (`with_min_inner_size`): the compositor keeps a user
+                    // resize to it, but not a resize the program asks for, so clamp here too.
+                    Some(p) => {
+                        let w = p.x.max(home::bar_min_width());
+                        if w > p.x {
+                            eprintln!("[browse] script: size width {} below the least width, {w}", p.x);
+                        }
+                        self.ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(w, p.y)));
+                    }
+                    None => eprintln!("[browse] script: bad size {arg}"),
+                },
                 "retry" => self.model.retry("script", now),
                 // Test actions of the next-episode transition (REQ-UX-035).
                 "start-fail" => self.flow.fail_starts += 1,
@@ -4119,6 +4140,11 @@ impl App {
             }
             return;
         }
+        // A full-screen menu (profiles, with its PIN box) or dialog takes the keys: the 瀏覽 menu
+        // closes, whatever opened the screen (review F3 of #271).
+        if self.profiles.menu.is_some() || self.set.dialog.is_some() {
+            self.model.menu_close("dialog", now);
+        }
         if self.profiles.menu.is_some() {
             self.profile_input();
             return;
@@ -4152,6 +4178,11 @@ impl App {
         }
         let hit: Vec<Key> = keys.into_iter().filter(|k| take(*k)).collect();
         for k in hit {
+            // The 瀏覽 menu takes the arrows, Enter and Esc only: another key closes it first,
+            // then does what it does (review F2 of #271).
+            if self.model.nav.menu.is_some() && closes_menu(k) {
+                self.model.menu_close("key", now);
+            }
             let dir = match k {
                 Key::ArrowUp => Some(Dir::Up),
                 Key::ArrowDown => Some(Dir::Down),
@@ -4167,6 +4198,12 @@ impl App {
                 continue;
             }
             match k {
+                // The 瀏覽 menu is open: Enter opens its highlighted item (UX-NAV-BAR2).
+                Key::Enter if self.model.nav.menu.is_some() => {
+                    if let Some(n) = self.model.menu_pick(now) {
+                        self.nav(n, "menu-enter", now);
+                    }
+                }
                 Key::Enter if page == PageKind::Home && self.model.home.head.focus.is_some() => match self.model.home.head.focus {
                     Some(Focus::Nav(n)) => self.nav(n, "enter", now),
                     Some(Focus::Billboard(b)) => self.model.billboard_press(b, now),
@@ -4175,7 +4212,8 @@ impl App {
                 // Every service removed: Enter opens the add screen (REQ-MSV-053).
                 Key::Enter if page == PageKind::Home && self.model.home.sections.is_empty() => self.open_set(None, now),
                 Key::Enter => self.model.enter(now),
-                Key::Escape => self.model.back(now),
+                // Closes the 瀏覽 menu; on the home view (the home or a page) stays (REQ-UX-060 (6)).
+                Key::Escape => self.model.escape(now),
                 Key::F5 if self.model.any_failed() => self.model.retry("F5", now),
                 Key::Slash if page == PageKind::Home => self.model.open_search(now),
                 Key::L if page == PageKind::Home => self.model.relogin_key(now),
@@ -4290,25 +4328,35 @@ impl App {
             Some(Focus::Nav(n)) if page == PageKind::Home => Some(n),
             _ => None,
         };
-        let v = BarView { back: self.model.stack.len() > 1, page, profiles: self.profile_target().is_some(), focus, pages: self.model.nav_pages(), tab: self.model.nav.tab };
+        let back = self.model.stack.len() > 1;
+        // The add button (M6): while a service is removed.
+        let add = page == PageKind::Home && !self.set.removed().is_empty();
+        self.model.set_bar_room(home::bar_room(r.width(), back, if add { home::ADD_W } else { 0.0 }), now);
+        let v = BarView { back, page, profiles: self.profile_target().is_some(), focus, tab: self.model.nav.tab, layout: self.model.bar_layout(), menu: self.model.nav.menu };
         match home::draw_bar(ui, r, &v) {
             Some(BarHit::Back) => self.model.back(now),
             Some(BarHit::Nav(n)) => self.nav(n, "click", now),
+            Some(BarHit::Menu(n)) => self.nav(n, "menu-click", now),
+            Some(BarHit::MenuClose) => self.model.menu_close("click", now),
             None => {}
         }
-        // The add button (M6): while a service is removed.
-        if page == PageKind::Home && !self.set.removed().is_empty() {
-            let b = Rect::from_min_size(Pos2::new(r.right() - 164.0, r.top() + 10.0), Vec2::new(148.0, 32.0));
+        if add {
+            let b = home::add_rect(r);
             if svcset::add_button(ui, b) {
                 self.open_set(None, now);
             }
         }
     }
 
-    /// A top bar item (click or `Enter`): each goes to the home page first.
+    /// A top bar item (click or `Enter`): each goes to the home page first. 瀏覽 opens or closes
+    /// its menu; any other item closes it.
     fn nav(&mut self, n: Nav, via: &str, now: Instant) {
         self.say(now, format!("nav={} via={via}", n.name()));
+        if n != Nav::Browse {
+            self.model.menu_close("nav", now);
+        }
         match n {
+            Nav::Browse => self.model.menu_toggle(now),
             Nav::Home => {
                 self.model.show_home_tab(now);
                 self.model.go_home(now);
@@ -4830,6 +4878,11 @@ impl eframe::App for App {
     }
 }
 
+/// A key that closes the open 瀏覽 menu before it runs: all but the arrows, Enter and Esc.
+fn closes_menu(k: Key) -> bool {
+    !matches!(k, Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight | Key::Enter | Key::Escape)
+}
+
 /// Largest `wheel=` step count of one script action.
 const WHEEL_MAX: i32 = 100;
 /// Latest `NFVIEW_UI_SCRIPT` time (one day).
@@ -4864,6 +4917,8 @@ fn tap_events(pos: Pos2) -> [Vec<Event>; 3] {
 /// - `tap=<x>,<y>`: move the mouse to `x`,`y` (points, as in the `[ui] layout` line), then
 ///   press and release the primary button there, one frame each (for the playback screen).
 /// - `hover=<x>,<y>`: move the mouse to `x`,`y` only (the row arrows show, UX-HOME).
+/// - `size=<w>,<h>`: resize the window to `w` x `h` points (200 or more each), for the 瀏覽
+///   menu of a narrow top bar (UX-NAV-BAR2). Not narrower than `home::bar_min_width`.
 /// - `retry`: the retry button.
 /// - `start-fail`: the next playback start fails (its error message), without opening the title.
 /// - `start-delay=<secs>`: the next playback start waits this long first (a slow start).
@@ -4894,7 +4949,18 @@ fn parse_script(s: &str) -> VecDeque<(Duration, String)> {
 mod tests {
     use super::*;
 
-    /// UX-NAV-DSN lead decision 6: an empty 我的頁面 says the watchlist is empty; the other tabs
+    /// Review F2 of #271: with the 瀏覽 menu open, only the arrows, Enter and Esc keep it.
+    #[test]
+    fn keys_that_close_menu() {
+        for k in [Key::ArrowUp, Key::ArrowDown, Key::ArrowLeft, Key::ArrowRight, Key::Enter, Key::Escape] {
+            assert!(!closes_menu(k), "{k:?}");
+        }
+        for k in [Key::Slash, Key::P, Key::L, Key::A, Key::Delete, Key::F5, Key::Q] {
+            assert!(closes_menu(k), "{k:?}");
+        }
+    }
+
+    /// UX-NAV-DSN lead decision 6: an empty 我的清單 says the watchlist is empty; the other tabs
     /// keep the line of the home.
     #[test]
     fn empty_section_text() {

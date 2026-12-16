@@ -10,11 +10,16 @@
 //!     the details page needs (details, and for a show its episodes): the same play flow (lease,
 //!     license release, back to the details page after the play).
 //! - Top bar (REQ-UX-002): 首頁, 我的清單, 搜尋, 設定檔, fixed at the top of every page. Each item
-//!   first goes back to the home page. 首頁 scrolls the home page to its top. 我的清單 is not
-//!   there yet (UX-MYLIST): it is dimmed and only shows "之後的版本提供". 搜尋 opens search (as
-//!   `/`). 設定檔 opens the switch menu of P2 (as `P`).
-//! - The top bar pages (UX-NAV-BAR, REQ-UX-060, `browse_nav`): 節目, 電影, 最新熱門, 我的頁面,
-//!   按照語言瀏覽 (`Nav::Page`), each shown when a service has it (`Nav::items`).
+//!   first goes back to the home page. 首頁 scrolls the home page to its top. 我的清單 opens the
+//!   page `NavPage::My` (UX-NAV-BAR2, lead decision 106 point 3); while no service has that
+//!   page it is dimmed and only shows "之後的版本提供". 搜尋 opens search (as `/`). 設定檔 opens
+//!   the switch menu of P2 (as `P`).
+//! - The top bar pages (UX-NAV-BAR, REQ-UX-060, `browse_nav`): 節目, 電影, 最新熱門, 按照語言瀏覽
+//!   (`Nav::Page`), each shown when a service has it (`Nav::items`). 8 items in all, no 我的頁面.
+//! - 瀏覽 menu (UX-NAV-BAR2, REQ-UX-060 (2)): when the bar is too narrow for every item, the
+//!   items from the right end of 首頁..按照語言瀏覽 go into the menu of a 瀏覽 item
+//!   (`bar_layout`); 搜尋 and 設定檔 stay in the bar. A click or `Enter` on 瀏覽 opens it, `↑`
+//!   `↓` move in it, `Enter` or a click opens an item, `Esc` or a click outside closes it.
 //! - Keys (REQ-UX-051): `↑` on the first row goes to the billboard, then to the top bar. `←`
 //!   `→` move in the bar or between the billboard buttons, `↓` goes back down, `Enter` runs the
 //!   item. The rows keep their keys; clicks put the focus back on the rows. The wheel scrolls
@@ -51,22 +56,26 @@ const MARGIN: f32 = 32.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Nav {
     Home,
-    /// A top bar page (UX-NAV-BAR).
+    /// A top bar page (UX-NAV-BAR). `NavPage::My` is the 我的清單 item (UX-NAV-BAR2).
     Page(NavPage),
+    /// 我的清單 while no service has `NavPage::My`: dimmed, "之後的版本提供".
     MyList,
     Search,
     Profile,
+    /// The 瀏覽 menu: the items that do not fit (UX-NAV-BAR2, `bar_layout`).
+    Browse,
 }
 
 impl Nav {
     /// The items of the top bar, left to right, with the pages of `pages` (REQ-UX-060): 首頁,
-    /// 節目, 電影, 最新熱門, 我的清單, 我的頁面, 按照語言瀏覽, 搜尋, 設定檔.
+    /// 節目, 電影, 最新熱門, 我的清單, 按照語言瀏覽, 搜尋, 設定檔. 我的清單 is `Page(My)` when a
+    /// service has that page, else `MyList`. No 瀏覽 here (`bar_layout` adds it).
     pub fn items(pages: &[NavPage]) -> Vec<Nav> {
         let page = |k: NavPage| pages.contains(&k).then_some(Nav::Page(k));
         let mut out = vec![Nav::Home];
         out.extend([NavPage::Shows, NavPage::Movies, NavPage::New].into_iter().filter_map(page));
-        out.push(Nav::MyList);
-        out.extend([NavPage::My, NavPage::Languages].into_iter().filter_map(page));
+        out.push(page(NavPage::My).unwrap_or(Nav::MyList));
+        out.extend(page(NavPage::Languages));
         out.extend([Nav::Search, Nav::Profile]);
         out
     }
@@ -78,6 +87,7 @@ impl Nav {
             Nav::MyList => "我的清單",
             Nav::Search => "搜尋 /",
             Nav::Profile => "設定檔 P",
+            Nav::Browse => "瀏覽",
         }
     }
 
@@ -88,17 +98,91 @@ impl Nav {
             Nav::MyList => "mylist",
             Nav::Search => "search",
             Nav::Profile => "profile",
+            Nav::Browse => "browse",
         }
     }
 
-    fn width(self) -> f32 {
+    /// The width of the item in the bar.
+    pub fn width(self) -> f32 {
         match self {
             Nav::Home => 72.0,
             Nav::Page(k) => (k.label().chars().count() as f32 * 18.0 + 24.0).max(72.0),
             Nav::MyList => 104.0,
             Nav::Search => 88.0,
             Nav::Profile => 108.0,
+            Nav::Browse => 88.0,
         }
+    }
+
+    /// Stays in the bar when it is narrow (not in the 瀏覽 menu).
+    fn fixed(self) -> bool {
+        matches!(self, Nav::Search | Nav::Profile | Nav::Browse)
+    }
+}
+
+/// Space between two top bar items.
+pub const BAR_GAP: f32 = 8.0;
+/// Space at the left and the right end of the top bar.
+const BAR_PAD: f32 = 16.0;
+/// The 返回 button and its gap.
+const BACK_W: f32 = 88.0;
+/// Height of an item of the 瀏覽 menu.
+pub const MENU_ITEM_H: f32 = 36.0;
+
+/// The add button of M6 at the right end of the top bar, with its gap (`add_rect`).
+pub const ADD_W: f32 = 164.0;
+
+/// The add button in top bar `r`.
+pub fn add_rect(r: Rect) -> Rect {
+    Rect::from_min_size(Pos2::new(r.right() - ADD_W, r.top() + 10.0), Vec2::new(ADD_W - BAR_PAD, 32.0))
+}
+
+/// The narrowest window (review F1 of #271): 瀏覽, 搜尋 and 設定檔 with the ends, and the wider of
+/// the 返回 button and the add button (never both: 返回 is above the home page, the add button
+/// on it only).
+pub fn bar_min_width() -> f32 {
+    row_width(&[Nav::Browse, Nav::Search, Nav::Profile]) + 2.0 * BAR_PAD + BACK_W.max(ADD_W)
+}
+
+/// The width for the items of a top bar `width` wide: less the ends, the 返回 button when
+/// `back`, and `reserve` at the right (the add button of M6).
+pub fn bar_room(width: f32, back: bool, reserve: f32) -> f32 {
+    width - 2.0 * BAR_PAD - if back { BACK_W } else { 0.0 } - reserve
+}
+
+/// The items in the bar and in the 瀏覽 menu (UX-NAV-BAR2, REQ-UX-060 (2)).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BarLayout {
+    /// In the bar, left to right. Has `Nav::Browse` when `menu` is not empty.
+    pub shown: Vec<Nav>,
+    /// In the 瀏覽 menu, top to bottom (the bar order).
+    pub menu: Vec<Nav>,
+}
+
+/// The width of `items` in a row, with the gaps between them.
+fn row_width(items: &[Nav]) -> f32 {
+    items.iter().map(|n| n.width() + BAR_GAP).sum::<f32>() - if items.is_empty() { 0.0 } else { BAR_GAP }
+}
+
+/// The top bar for `room` points (`bar_room`): every item when they fit; else 瀏覽 at the place
+/// of the items that do not fit. The items from the right end of 首頁..按照語言瀏覽 go into the
+/// menu first; 搜尋 and 設定檔 stay. Narrower than 瀏覽, 搜尋 and 設定檔: every item but those in
+/// the menu (the bar would go past its right end; the window is never that narrow,
+/// `bar_min_width`).
+pub fn bar_layout(items: &[Nav], room: f32) -> BarLayout {
+    if row_width(items) <= room {
+        return BarLayout { shown: items.to_vec(), menu: Vec::new() };
+    }
+    let (links, fixed): (Vec<Nav>, Vec<Nav>) = items.iter().partition(|n| !n.fixed());
+    let mut keep = links.len();
+    loop {
+        let mut shown = links[..keep].to_vec();
+        shown.push(Nav::Browse);
+        shown.extend(&fixed);
+        if keep == 0 || row_width(&shown) <= room {
+            return BarLayout { shown, menu: links[keep..].to_vec() };
+        }
+        keep -= 1;
     }
 }
 
@@ -194,25 +278,30 @@ impl Model {
     /// An arrow key on the home page, for the top bar and the billboard. True: the key was used
     /// here (else it moves the row focus as before).
     pub fn head_key(&mut self, dir: Dir, now: Instant) -> bool {
+        if self.nav.menu.is_some() {
+            self.menu_key(dir, now);
+            return true;
+        }
         if self.page() != PageKind::Home {
             return false;
         }
         let bb = self.home.head.shown().is_some();
         let first = |bb: bool| if bb { Some(Focus::Billboard(BbButton::Play)) } else { None };
+        let bar = self.bar_layout().shown;
         let next = match (self.home.head.focus, dir) {
-            (None, Dir::Up) if self.home.focus == 0 => first(bb).or(Some(Focus::Nav(Nav::Home))),
+            (None, Dir::Up) if self.home.focus == 0 => first(bb).or(Some(Focus::Nav(bar[0]))),
             (None, _) => return false,
             (Some(Focus::Nav(n)), Dir::Left | Dir::Right) => {
-                let items = Nav::items(&self.nav_pages());
-                let i = items.iter().position(|x| *x == n).unwrap_or(0);
-                let i = if dir == Dir::Left { i.saturating_sub(1) } else { (i + 1).min(items.len() - 1) };
-                Some(Focus::Nav(items[i]))
+                // An item that went into the menu (the window got narrower): from 瀏覽.
+                let i = bar.iter().position(|x| *x == n).or_else(|| bar.iter().position(|x| *x == Nav::Browse)).unwrap_or(0);
+                let i = if dir == Dir::Left { i.saturating_sub(1) } else { (i + 1).min(bar.len() - 1) };
+                Some(Focus::Nav(bar[i]))
             }
             (Some(Focus::Nav(n)), Dir::Up) => Some(Focus::Nav(n)),
             (Some(Focus::Nav(_)), Dir::Down) => first(bb),
             (Some(Focus::Billboard(_)), Dir::Left) => Some(Focus::Billboard(BbButton::Play)),
             (Some(Focus::Billboard(_)), Dir::Right) => Some(Focus::Billboard(BbButton::Info)),
-            (Some(Focus::Billboard(_)), Dir::Up) => Some(Focus::Nav(Nav::Home)),
+            (Some(Focus::Billboard(_)), Dir::Up) => Some(Focus::Nav(bar[0])),
             (Some(Focus::Billboard(_)), Dir::Down) => None,
         };
         self.home.head.focus = next;
@@ -309,6 +398,75 @@ impl Model {
         self.open_search(now);
     }
 
+    /// The top bar items and the 瀏覽 menu for the last drawn width (UX-NAV-BAR2).
+    pub fn bar_layout(&self) -> BarLayout {
+        bar_layout(&Nav::items(&self.nav_pages()), self.nav.bar_room.unwrap_or(f32::INFINITY))
+    }
+
+    /// The width for the top bar items (`bar_room`), each frame. A new split of the bar is
+    /// logged (`bar room=<points> shown=<items> menu=<items>`); without a menu the 瀏覽 menu
+    /// closes.
+    pub fn set_bar_room(&mut self, room: f32, now: Instant) {
+        self.nav.bar_room = Some(room);
+        let l = self.bar_layout();
+        let names = |v: &[Nav]| v.iter().map(|n| n.name()).collect::<Vec<_>>().join(",");
+        let line = format!("shown={} menu={}", names(&l.shown), names(&l.menu));
+        if line != self.nav.bar_line {
+            self.log(now, format!("bar room={room:.0} {line}"));
+            self.nav.bar_line = line;
+        }
+        if l.menu.is_empty() && self.nav.menu.is_some() {
+            self.menu_close("resize", now);
+        }
+        if let Some(i) = self.nav.menu {
+            self.nav.menu = Some(i.min(l.menu.len().saturating_sub(1)));
+        }
+    }
+
+    /// 瀏覽 (click or `Enter`): open the menu with the first item highlighted, or close it.
+    pub fn menu_toggle(&mut self, now: Instant) {
+        if self.nav.menu.is_some() {
+            self.menu_close("browse", now);
+            return;
+        }
+        let items = self.bar_layout().menu;
+        if items.is_empty() {
+            return;
+        }
+        self.nav.menu = Some(0);
+        let names: Vec<&str> = items.iter().map(|n| n.name()).collect();
+        self.log(now, format!("menu=browse open items={}", names.join(",")));
+    }
+
+    /// Close the 瀏覽 menu (`via`: what closed it).
+    pub fn menu_close(&mut self, via: &str, now: Instant) {
+        if self.nav.menu.take().is_some() {
+            self.log(now, format!("menu=browse close via={via}"));
+        }
+    }
+
+    /// An arrow key while the 瀏覽 menu is open: `↑` `↓` move the highlight, `←` `→` do nothing.
+    fn menu_key(&mut self, dir: Dir, now: Instant) {
+        let (Some(i), n) = (self.nav.menu, self.bar_layout().menu.len()) else { return };
+        let j = match dir {
+            Dir::Up => i.saturating_sub(1),
+            Dir::Down => (i + 1).min(n.saturating_sub(1)),
+            Dir::Left | Dir::Right => i,
+        };
+        self.nav.menu = Some(j);
+        if let Some(item) = self.bar_layout().menu.get(j) {
+            self.log(now, format!("focus menu={}", item.name()));
+        }
+    }
+
+    /// `Enter` while the 瀏覽 menu is open: close it; the highlighted item to run.
+    pub fn menu_pick(&mut self, now: Instant) -> Option<Nav> {
+        let i = self.nav.menu?;
+        let item = self.bar_layout().menu.get(i).copied();
+        self.menu_close("pick", now);
+        item
+    }
+
     /// An arrow of row `i` (REQ-UX-003): scroll the row by one page, the focus of the row to
     /// its first visible tile.
     pub fn row_page(&mut self, i: usize, right: bool, now: Instant) {
@@ -335,53 +493,98 @@ pub struct BarView {
     pub profiles: bool,
     /// The keyboard focus (home page only).
     pub focus: Option<Nav>,
-    /// The top bar pages (UX-NAV-BAR, `Model::nav_pages`).
-    pub pages: Vec<NavPage>,
     /// The page shown in the home view (None: the home).
     pub tab: Option<NavPage>,
+    /// The items in the bar and in the 瀏覽 menu (`Model::bar_layout`).
+    pub layout: BarLayout,
+    /// The 瀏覽 menu is open, with this item highlighted.
+    pub menu: Option<usize>,
 }
 
 /// A click in the top bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BarHit {
     Back,
+    /// An item of the bar (`Nav::Browse`: open or close the menu).
     Nav(Nav),
+    /// An item of the 瀏覽 menu.
+    Menu(Nav),
+    /// A click outside the open 瀏覽 menu.
+    MenuClose,
 }
 
-/// The top bar (REQ-UX-002) in `r`.
+/// The top bar item `n` is the page shown.
+fn nav_active(n: Nav, v: &BarView) -> bool {
+    match (n, v.page) {
+        (Nav::Home, PageKind::Home) => v.tab.is_none(),
+        (Nav::Page(k), PageKind::Home) => v.tab == Some(k),
+        (Nav::Search, PageKind::Search) => true,
+        // 瀏覽 while the page shown is in its menu.
+        (Nav::Browse, _) => v.layout.menu.iter().any(|m| nav_active(*m, v)),
+        _ => false,
+    }
+}
+
+/// The rectangle of item `i` of the 瀏覽 menu that opens under `browse` (the 瀏覽 item).
+pub fn menu_item_rect(browse: Rect, i: usize) -> Rect {
+    Rect::from_min_size(Pos2::new(browse.left(), browse.bottom() + 6.0 + i as f32 * MENU_ITEM_H), Vec2::new(180.0, MENU_ITEM_H))
+}
+
+/// The top bar (REQ-UX-002) in `r`, with the 瀏覽 menu when it is open.
 pub fn draw_bar(ui: &mut egui::Ui, r: Rect, v: &BarView) -> Option<BarHit> {
     ui.painter().rect_filled(r, 0.0, BAR_BG);
     let mut hit = None;
-    let mut x = r.left() + 16.0;
+    let mut x = r.left() + BAR_PAD;
     if v.back {
         let b = Rect::from_min_size(Pos2::new(x, r.top() + 10.0), Vec2::new(72.0, 32.0));
         if ui.put(b, egui::Button::new("返回")).clicked() {
             hit = Some(BarHit::Back);
         }
-        x += 88.0;
+        x += BACK_W;
     }
-    for n in Nav::items(&v.pages) {
+    let mut browse = None;
+    for &n in &v.layout.shown {
         let b = Rect::from_min_size(Pos2::new(x, r.top() + 10.0), Vec2::new(n.width(), 32.0));
-        x += n.width() + 8.0;
-        let active = match (n, v.page) {
-            (Nav::Home, PageKind::Home) => v.tab.is_none(),
-            (Nav::Page(k), PageKind::Home) => v.tab == Some(k),
-            (Nav::Search, PageKind::Search) => true,
-            _ => false,
-        };
+        x += n.width() + BAR_GAP;
+        if n == Nav::Browse {
+            browse = Some(b);
+        }
         let enabled = match n {
             Nav::MyList => false,
             Nav::Profile => v.profiles,
             _ => true,
         };
         let text = egui::RichText::new(n.label()).color(if enabled { Color32::WHITE } else { DIM });
-        let resp = ui.put(b, egui::Button::selectable(active, text));
+        let resp = ui.put(b, egui::Button::selectable(nav_active(n, v) || (n == Nav::Browse && v.menu.is_some()), text));
         let resp = if n == Nav::MyList { resp.on_hover_text(MYLIST_LATER) } else { resp };
         if v.focus == Some(n) {
             ui.painter().rect_stroke(b, 4.0, Stroke::new(2.0, ACCENT), StrokeKind::Outside);
         }
         if resp.clicked() && (enabled || n == Nav::MyList) {
             hit = Some(BarHit::Nav(n));
+        }
+    }
+    if let (Some(sel), Some(b)) = (v.menu, browse) {
+        let area = Rect::from_min_max(menu_item_rect(b, 0).min, menu_item_rect(b, v.layout.menu.len().saturating_sub(1)).max);
+        egui::Area::new(egui::Id::unique("browse-menu")).order(egui::Order::Foreground).fixed_pos(area.min).show(ui.ctx(), |ui| {
+            ui.painter().rect_filled(area.expand(4.0), 4.0, BAR_BG);
+            for (i, &n) in v.layout.menu.iter().enumerate() {
+                let ir = menu_item_rect(b, i);
+                let enabled = n != Nav::MyList;
+                let text = egui::RichText::new(n.label()).color(if enabled { Color32::WHITE } else { DIM });
+                let resp = ui.put(ir, egui::Button::selectable(nav_active(n, v), text));
+                if i == sel {
+                    ui.painter().rect_stroke(ir.shrink(1.0), 4.0, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
+                }
+                if resp.clicked() {
+                    hit = Some(BarHit::Menu(n));
+                }
+            }
+        });
+        // A click anywhere else closes the menu (a click on 瀏覽 toggles it).
+        let outside = ui.ctx().input(|i| i.pointer.primary_released() && i.pointer.interact_pos().is_some_and(|p| !area.expand(4.0).contains(p) && !b.contains(p)));
+        if hit.is_none() && outside {
+            hit = Some(BarHit::MenuClose);
         }
     }
     hit
@@ -641,6 +844,173 @@ mod tests {
         assert_eq!(m.home.head.focus, Some(Focus::Nav(Nav::Home)));
         assert!(m.head_key(Dir::Down, t));
         assert_eq!(m.home.head.focus, None);
+    }
+
+    /// The 8 items with every page (`fake_pages_from_files` in `browse_nav`).
+    fn eight() -> Vec<Nav> {
+        Nav::items(&NavPage::ALL)
+    }
+
+    fn names(v: &[Nav]) -> Vec<&'static str> {
+        v.iter().map(|n| n.name()).collect()
+    }
+
+    /// REQ-UX-060 (2), UX-NAV-BAR2: the items that do not fit go into 瀏覽, from the right end of
+    /// 首頁..按照語言瀏覽; 搜尋 and 設定檔 stay; nothing goes past the room while 瀏覽 has room.
+    #[test]
+    fn bar_layout_browse_menu() {
+        let items = eight();
+        let all = row_width(&items);
+        assert_eq!(all, 792.0);
+        // Every item fits: no 瀏覽.
+        for room in [f32::INFINITY, 1248.0, all] {
+            assert_eq!(bar_layout(&items, room), BarLayout { shown: items.clone(), menu: Vec::new() });
+        }
+        // One point short: 按照語言瀏覽 goes into the menu, 瀏覽 at its place.
+        let l = bar_layout(&items, all - 1.0);
+        assert_eq!(names(&l.shown), ["home", "shows", "movies", "new", "my", "browse", "search", "profile"]);
+        assert_eq!(names(&l.menu), ["languages"]);
+        let l = bar_layout(&items, 668.0);
+        assert_eq!(names(&l.menu), ["my", "languages"]);
+        assert_eq!(names(&l.shown), ["home", "shows", "movies", "new", "browse", "search", "profile"]);
+        // The narrowest: every link in the menu; 瀏覽, 搜尋, 設定檔 in the bar.
+        for room in [368.0, 300.0, 100.0] {
+            let l = bar_layout(&items, room);
+            assert_eq!(names(&l.shown), ["browse", "search", "profile"]);
+            assert_eq!(names(&l.menu), ["home", "shows", "movies", "new", "my", "languages"]);
+        }
+        // Each width: the bar fits its room (down to the narrowest bar), and every item is
+        // either in the bar or in the menu, once, in the bar order.
+        let min = row_width(&[Nav::Browse, Nav::Search, Nav::Profile]);
+        for room in (0..900).step_by(4).map(|r| r as f32) {
+            let l = bar_layout(&items, room);
+            assert!(row_width(&l.shown) <= room.max(min), "room={room} {:?}", l);
+            let back: Vec<Nav> = l.menu.iter().chain(l.shown.iter()).copied().filter(|n| *n != Nav::Browse).collect();
+            assert_eq!(back.len(), items.len());
+            assert!(items.iter().all(|n| back.contains(n)));
+            assert_eq!(l.shown.contains(&Nav::Browse), !l.menu.is_empty());
+            assert!(l.shown.ends_with(&[Nav::Search, Nav::Profile]));
+        }
+        // The room: the 返回 button and the add button take theirs.
+        assert_eq!(bar_room(1280.0, false, 0.0), 1248.0);
+        assert_eq!(bar_room(1280.0, true, 164.0), 1248.0 - 88.0 - 164.0);
+    }
+
+    /// Review F1 of #271: at the narrowest window, with 返回 (details page) or with the add button
+    /// (home with a removed service), the items stay in their room and off the add button.
+    #[test]
+    fn bar_min_width_fits() {
+        let w = bar_min_width();
+        assert_eq!(w, 300.0 + 32.0 + 164.0);
+        let bar = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, 52.0));
+        for (back, add) in [(true, false), (false, true), (false, false)] {
+            let room = bar_room(w, back, if add { ADD_W } else { 0.0 });
+            let l = bar_layout(&eight(), room);
+            let used = row_width(&l.shown);
+            assert!(used <= room, "back={back} add={add} used={used} room={room}");
+            let left = bar.left() + BAR_PAD + if back { BACK_W } else { 0.0 };
+            let right = left + used;
+            assert!(right <= bar.right() - BAR_PAD, "back={back}: {right}");
+            if add {
+                assert!(right < add_rect(bar).left(), "{right} {:?}", add_rect(bar));
+            }
+            assert!(l.shown.ends_with(&[Nav::Search, Nav::Profile]));
+        }
+    }
+
+    /// Review F2 of #271: `/` with the menu open closes it (`open_search`), then `Enter` is the
+    /// search's (the first result), not a menu item.
+    #[test]
+    fn browse_menu_closes_on_search() {
+        let f = fake();
+        let (mut m, t) = ready(&f);
+        m.set_pages(ServiceId::Netflix, f.pages());
+        m.set_bar_room(368.0, t);
+        m.menu_toggle(t);
+        assert!(m.nav.menu.is_some());
+        m.open_search(t);
+        assert_eq!((m.nav.menu, m.page()), (None, PageKind::Search));
+        assert!(logged(&m, "menu=browse close via=page"));
+        let later = t + std::time::Duration::from_secs(2);
+        m.search_edit("Blue".into(), t);
+        m.tick(later);
+        settle(&mut m, &f, later);
+        assert!(!m.search.groups.iter().all(|g| g.results.is_empty()), "results");
+        // Enter from the field: the first result; again: its details page.
+        m.enter(later);
+        let first = m.search.focus.and_then(|f| m.search.result(f)).map(|(_, t)| t.id).expect("focus on a result");
+        m.enter(later);
+        settle(&mut m, &f, later);
+        assert_eq!((m.page(), m.nav.menu), (PageKind::Details, None));
+        assert_eq!(m.details.as_ref().map(|d| d.key.id.clone()), Some(first));
+    }
+
+    /// Review F3 of #271: typing in the search field closes the menu; Enter then moves to the
+    /// first result, not to a menu item.
+    #[test]
+    fn browse_menu_closes_on_text() {
+        let f = fake();
+        let (mut m, t) = ready(&f);
+        m.set_pages(ServiceId::Netflix, f.pages());
+        m.set_bar_room(368.0, t);
+        m.open_search(t);
+        m.menu_toggle(t);
+        assert!(m.nav.menu.is_some());
+        // The same text (no change) keeps it.
+        m.search_edit(String::new(), t);
+        assert!(m.nav.menu.is_some());
+        m.search_edit("Blue".into(), t);
+        assert_eq!((m.nav.menu, m.page()), (None, PageKind::Search));
+        assert!(logged(&m, "menu=browse close via=text"));
+        let later = t + std::time::Duration::from_secs(2);
+        m.tick(later);
+        settle(&mut m, &f, later);
+        m.enter(later);
+        assert_eq!(m.page(), PageKind::Search);
+        assert_eq!(m.search.focus, Some((0, 0)), "on the first result");
+    }
+
+    /// 瀏覽 with the keys (REQ-UX-060 (2), UX-NAV-BAR2): `→` to 瀏覽, `Enter` opens it, `↓` `↑`
+    /// move, `Enter` gives the item; `Esc` closes it; a wider window closes it.
+    #[test]
+    fn browse_menu_keys() {
+        let f = fake();
+        let (mut m, t) = ready(&f);
+        m.set_pages(ServiceId::Netflix, f.pages());
+        m.set_bar_room(668.0, t);
+        assert!(logged(&m, "bar room=668 shown=home,shows,movies,new,browse,search,profile menu=my,languages"));
+        m.home.head.focus = Some(Focus::Nav(Nav::Page(NavPage::New)));
+        assert!(m.head_key(Dir::Right, t));
+        assert_eq!(m.home.head.focus, Some(Focus::Nav(Nav::Browse)));
+        m.menu_toggle(t);
+        assert_eq!(m.nav.menu, Some(0));
+        assert!(logged(&m, "menu=browse open items=my,languages"));
+        // The arrows move in the menu, not in the bar.
+        assert!(m.head_key(Dir::Down, t) && m.head_key(Dir::Down, t));
+        assert_eq!(m.nav.menu, Some(1));
+        assert!(m.head_key(Dir::Right, t));
+        assert_eq!((m.nav.menu, m.home.head.focus), (Some(1), Some(Focus::Nav(Nav::Browse))));
+        assert!(m.head_key(Dir::Up, t));
+        assert_eq!(m.nav.menu, Some(0));
+        assert_eq!(m.menu_pick(t), Some(Nav::Page(NavPage::My)));
+        assert_eq!(m.nav.menu, None);
+        // Esc closes it and stays.
+        m.menu_toggle(t);
+        m.escape(t);
+        assert_eq!((m.nav.menu, m.page(), m.nav.tab), (None, PageKind::Home, None));
+        assert!(logged(&m, "menu=browse close via=esc"));
+        assert!(!logged(&m, "page=home esc stay"), "the first Esc only closes the menu");
+        // 瀏覽 twice: closed. Wider: no menu, it closes.
+        m.menu_toggle(t);
+        m.menu_toggle(t);
+        assert_eq!(m.nav.menu, None);
+        m.menu_toggle(t);
+        m.set_bar_room(1248.0, t);
+        assert_eq!(m.nav.menu, None);
+        assert!(logged(&m, "menu=browse close via=resize"));
+        // The focus was on 瀏覽, gone from the bar: the arrows go on from the first item.
+        assert!(m.head_key(Dir::Right, t));
+        assert_eq!(m.home.head.focus, Some(Focus::Nav(Nav::Page(NavPage::Shows))));
     }
 
     #[test]

@@ -112,3 +112,15 @@ DEF-NF-WEB-ORDER-SEARCH 已登錄（0.5.0 目標任務）。交接單是 `docs/t
 | 2 | PLAY-NEXT-AUDIO | swe | sa 寫好 REQ 後 |
 | 3 | UX-STYLE-PLAYER | design-N | TD-UI-THEME 合併後 |
 | 4～6 | UX-SKIP、UX-MYLIST、UX-SPEED | design-N | 不變 |
+
+## 更新 10（2026-12-17，BRAND-ORBIT）
+
+- 新登錄 BRAND-ORBIT（swe，0.5.0 目標任務）：套用使用者選定的 icon「Orbit 藍色版」。
+- 正在做：TD-UI-THEME（design-3）、DEF-FAKE-SERVICES-WRITE（swe-161）。
+
+| 順序 | 任務 | 派給 | 條件 |
+|---|---|---|---|
+| 1 | PLAY-NEXT-AUDIO | swe | 下一個空出的名額 |
+| 2 | BRAND-ORBIT | swe | sa 寫好 REQ 後 |
+| 3 | UX-STYLE-PLAYER | design-N | TD-UI-THEME 合併後 |
+| 4～6 | UX-SKIP、UX-MYLIST、UX-SPEED | design-N | 不變 |

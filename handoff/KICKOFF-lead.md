@@ -2240,3 +2240,11 @@ sa 的問題（`dccc0f0`）：觸控板能不能分出手指離開的時間點�
 1. 不改回 private。去識別化在公開的狀態下做。補充第 4 點作廢。
 2. 順序不變，但盡快做完：TD-SCRUB-USERNAME 合併後馬上凍結與改寫，不等其他任務。
 3. 第 7 步只剩：GitHub Support 處理完後，lead 再掃描 1 次，以及 PUB-REPO 的 Windows Actions。不再有「改成 public」這一步。
+
+#### 決定 116 補充 3（只處理 commit，2026-12-17）
+
+使用者說：「留言 不用處理。 處理 commits 就好」。
+
+1. 第 3 項第 4 步（ISSUE-SCRUB）取消。issue 與 PR 的標題、內文、留言都不改。
+2. 只做 git 歷史的改寫（HIST-REWRITE）與 TD-SCRUB-USERNAME。
+3. 第 5 步（GitHub Support）只申請清除舊 commit 的 PR 參照（`refs/pull/*`）與快取的 commit 頁面，不申請清除留言的編輯紀錄。

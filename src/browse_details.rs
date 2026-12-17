@@ -23,20 +23,11 @@ use crate::service::TitleKey;
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use std::time::Instant;
 
-// Neutral colours, the same values as in `browse.rs` (REQ-BRW-072).
-const ACCENT: Color32 = Color32::from_gray(225);
-const DIM: Color32 = Color32::from_gray(160);
-const TRACK: Color32 = Color32::from_gray(90);
-const PANEL_BG: Color32 = Color32::from_gray(24);
-const MARGIN: f32 = 32.0;
-/// Widest panel.
-const PANEL_W: f32 = 1000.0;
-/// Backdrop band at the top of the panel, with the title and the play button.
-const HEADER_H: f32 = 220.0;
-/// One episode line, and its still (16:9).
-pub const EP_H: f32 = 92.0;
-const STILL_W: f32 = 144.0;
-const STILL_H: f32 = 81.0;
+// Style constants (colours, font sizes, margins, radii, sizes) live in `theme::detail`.
+use crate::theme::detail::{
+    ACCENT, BACKDROP_TINT, DIM, EP_BG, EP_BG_FOCUSED, EP_H, FONT_EP_LEN, FONT_EP_NUM, FONT_EP_SYNOPSIS, FONT_EP_TITLE, FONT_HEADING, FONT_KEYS, FONT_META, FONT_PLAY, FONT_SEASON, FONT_STATUS,
+    FONT_SYNOPSIS, FONT_TITLE, HEADER_BG, HEADER_H, HEADER_SHADE, MARGIN, PANEL_BG, PANEL_W, RADIUS_EP, RADIUS_HEADER, RADIUS_PANEL, RADIUS_STILL, SCRIM, STILL_BG, STILL_H, STILL_W, TRACK,
+};
 
 /// The episode of the play button (REQ-UX-011), from the episodes of one season.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -240,7 +231,7 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
     let Some(d) = m.details.as_ref() else { return };
     // The dark layer: a click on it closes the page. The panel takes the clicks on it.
     let mut hit = None;
-    ui.painter().rect_filled(area, 0.0, Color32::from_black_alpha(190));
+    ui.painter().rect_filled(area, 0.0, SCRIM);
     if ui.interact(area, layer_id(), Sense::click()).clicked() {
         hit = Some(Hit::Close);
     }
@@ -248,27 +239,27 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
     let panel = Rect::from_min_max(Pos2::new(area.center().x - w / 2.0, area.top() + 12.0), Pos2::new(area.center().x + w / 2.0, area.bottom()));
     ui.interact(panel, panel_id(), Sense::click());
     let p = ui.painter_at(panel);
-    p.rect_filled(panel, 8.0, PANEL_BG);
+    p.rect_filled(panel, RADIUS_PANEL, PANEL_BG);
 
     // Header: backdrop, title, play button, close button.
     let header = Rect::from_min_size(panel.min, Vec2::new(panel.width(), HEADER_H));
     match d.data.as_ref().and_then(|x| x.backdrop.as_ref()).and_then(|bd| tex(ui.ctx(), &d.key, bd)) {
-        Some(t) => p.image(t, header, cover_uv(header), Color32::from_gray(110)),
-        None => p.rect_filled(header, 8.0, Color32::from_gray(40)),
+        Some(t) => p.image(t, header, cover_uv(header), BACKDROP_TINT),
+        None => p.rect_filled(header, RADIUS_HEADER, HEADER_BG),
     };
     let bottom = Rect::from_min_max(Pos2::new(header.left(), header.bottom() - 90.0), header.max);
-    p.rect_filled(bottom, 0.0, Color32::from_black_alpha(110));
+    p.rect_filled(bottom, 0.0, HEADER_SHADE);
     let left = panel.left() + MARGIN;
     let wrap = (panel.width() - 2.0 * MARGIN).max(200.0);
     let title = d.data.as_ref().map_or(d.item.title.clone(), |x| x.title.clone());
     let by = header.bottom() - 56.0;
-    let g = p.layout(title, FontId::proportional(32.0), Color32::WHITE, wrap);
+    let g = p.layout(title, FontId::proportional(FONT_TITLE), Color32::WHITE, wrap);
     p.galley(Pos2::new(left, by - 12.0 - g.size().y), g, Color32::WHITE);
     if d.load == Load::Ready {
         let (label, can) = button(d);
         let bw = (label.chars().count() as f32 * 18.0 + 40.0).max(120.0);
         let b = Rect::from_min_size(Pos2::new(left, by), Vec2::new(bw, 40.0));
-        if ui.put(b, egui::Button::new(egui::RichText::new(label).size(18.0))).clicked() && can {
+        if ui.put(b, egui::Button::new(egui::RichText::new(label).size(FONT_PLAY))).clicked() && can {
             hit = Some(Hit::Play);
         }
         let keys = match d.item.kind {
@@ -276,7 +267,7 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
             Kind::Show => "Enter：播放選取的集　↑↓：選集　Esc：關閉",
             _ => "Enter：播放　Esc：關閉",
         };
-        p.text(Pos2::new(b.right() + 16.0, b.center().y), Align2::LEFT_CENTER, keys, FontId::proportional(15.0), DIM);
+        p.text(Pos2::new(b.right() + 16.0, b.center().y), Align2::LEFT_CENTER, keys, FontId::proportional(FONT_KEYS), DIM);
     }
     let close = Rect::from_min_size(Pos2::new(header.right() - 96.0, header.top() + 12.0), Vec2::new(84.0, 32.0));
     if ui.put(close, egui::Button::new("關閉 Esc")).clicked() {
@@ -312,10 +303,10 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
     if let Some(n) = x.season_count {
         meta.push(format!("{n} 季"));
     }
-    let g = p.layout_no_wrap(meta.join("  ·  "), FontId::proportional(16.0), DIM);
+    let g = p.layout_no_wrap(meta.join("  ·  "), FontId::proportional(FONT_META), DIM);
     p.galley(Pos2::new(left, y), g.clone(), DIM);
     y += g.size().y + 8.0;
-    let mut job = egui::text::LayoutJob::simple(x.synopsis.clone(), FontId::proportional(16.0), Color32::WHITE, wrap);
+    let mut job = egui::text::LayoutJob::simple(x.synopsis.clone(), FontId::proportional(FONT_SYNOPSIS), Color32::WHITE, wrap);
     job.wrap.max_rows = 3;
     let g = ui.fonts_mut(|f| f.layout_job(job));
     p.galley(Pos2::new(left, y), g.clone(), Color32::WHITE);
@@ -325,10 +316,10 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
     }
 
     // Episodes: heading, season drop-down list, then the list.
-    p.text(Pos2::new(left, y + 16.0), Align2::LEFT_CENTER, "選集", FontId::proportional(20.0), Color32::WHITE);
+    p.text(Pos2::new(left, y + 16.0), Align2::LEFT_CENTER, "選集", FontId::proportional(FONT_HEADING), Color32::WHITE);
     match &d.seasons_load {
         Some(Load::Loading) => {
-            p.text(Pos2::new(left + 64.0, y + 16.0), Align2::LEFT_CENTER, "載入季清單…", FontId::proportional(16.0), DIM);
+            p.text(Pos2::new(left + 64.0, y + 16.0), Align2::LEFT_CENTER, "載入季清單…", FontId::proportional(FONT_STATUS), DIM);
         }
         Some(Load::Failed(msg)) => {
             if error_box(ui, Rect::from_min_max(Pos2::new(body.left(), y), body.max), msg) {
@@ -340,9 +331,9 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
             let r = Rect::from_min_size(Pos2::new(panel.right() - MARGIN - 200.0, y), Vec2::new(200.0, 32.0));
             let cur = d.seasons.get(d.season).map(season_name).unwrap_or_default();
             ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| {
-                egui::ComboBox::from_id_salt("details-season").width(200.0).selected_text(egui::RichText::new(cur).size(16.0)).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("details-season").width(200.0).selected_text(egui::RichText::new(cur).size(FONT_SEASON)).show_ui(ui, |ui| {
                     for (i, s) in d.seasons.iter().enumerate() {
-                        if ui.selectable_label(i == d.season, egui::RichText::new(season_name(s)).size(16.0)).clicked() {
+                        if ui.selectable_label(i == d.season, egui::RichText::new(season_name(s)).size(FONT_SEASON)).clicked() {
                             hit = Some(Hit::Season(i));
                         }
                     }
@@ -356,7 +347,7 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
     let vis = ((list.height() / EP_H) as usize).max(1);
     match &d.ep_load {
         Some(Load::Loading) => {
-            p.text(list.left_top(), Align2::LEFT_TOP, "載入集數…", FontId::proportional(16.0), DIM);
+            p.text(list.left_top(), Align2::LEFT_TOP, "載入集數…", FontId::proportional(FONT_STATUS), DIM);
         }
         Some(Load::Failed(msg)) => {
             if error_box(ui, list, msg) {
@@ -373,16 +364,16 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
                     hit = Some(Hit::Episode(i));
                 }
                 let focused = i == d.ep_focus;
-                lp.rect_filled(r, 4.0, if focused { Color32::from_gray(60) } else { Color32::from_gray(32) });
+                lp.rect_filled(r, RADIUS_EP, if focused { EP_BG_FOCUSED } else { EP_BG });
                 if focused {
-                    lp.rect_stroke(r, 4.0, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
+                    lp.rect_stroke(r, RADIUS_EP, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
                 }
-                lp.text(Pos2::new(r.left() + 22.0, r.center().y), Align2::CENTER_CENTER, e.number.to_string(), FontId::proportional(22.0), DIM);
+                lp.text(Pos2::new(r.left() + 22.0, r.center().y), Align2::CENTER_CENTER, e.number.to_string(), FontId::proportional(FONT_EP_NUM), DIM);
                 let still = Rect::from_min_size(Pos2::new(r.left() + 44.0, r.center().y - STILL_H / 2.0), Vec2::new(STILL_W, STILL_H));
                 let key = TitleKey::new(d.key.service, e.id.clone());
                 match e.still.as_ref().and_then(|img| tex(ui.ctx(), &key, img)) {
                     Some(t) => lp.image(t, still, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE),
-                    None => lp.rect_filled(still, 2.0, Color32::from_gray(70)),
+                    None => lp.rect_filled(still, RADIUS_STILL, STILL_BG),
                 };
                 // Progress (neutral colours), at the bottom of the still.
                 if let (Some(b), Some(rt)) = (e.bookmark_s.filter(|&b| b > 0), e.runtime_s.filter(|&r| r > 0)) {
@@ -394,15 +385,15 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
                 let tx = still.right() + 14.0;
                 let tw = (r.right() - 12.0 - tx).max(80.0);
                 let len = e.runtime_s.map_or(String::new(), |s| format!("{} 分鐘", s.div_ceil(60)));
-                let lg = lp.layout_no_wrap(len, FontId::proportional(15.0), DIM);
+                let lg = lp.layout_no_wrap(len, FontId::proportional(FONT_EP_LEN), DIM);
                 let top = r.top() + 8.0;
                 lp.galley(Pos2::new(r.right() - 12.0 - lg.size().x, top), lg.clone(), DIM);
-                let mut tj = egui::text::LayoutJob::simple_singleline(e.title.clone(), FontId::proportional(17.0), Color32::WHITE);
+                let mut tj = egui::text::LayoutJob::simple_singleline(e.title.clone(), FontId::proportional(FONT_EP_TITLE), Color32::WHITE);
                 tj.wrap = egui::text::TextWrapping::truncate_at_width((tw - lg.size().x - 12.0).max(40.0));
                 let tg = ui.fonts_mut(|f| f.layout_job(tj));
                 lp.galley(Pos2::new(tx, top), tg.clone(), Color32::WHITE);
                 if let Some(s) = e.synopsis.as_deref().filter(|s| !s.is_empty()) {
-                    let mut sj = egui::text::LayoutJob::simple(s.to_string(), FontId::proportional(14.0), DIM, tw);
+                    let mut sj = egui::text::LayoutJob::simple(s.to_string(), FontId::proportional(FONT_EP_SYNOPSIS), DIM, tw);
                     sj.wrap.max_rows = 2;
                     let sg = ui.fonts_mut(|f| f.layout_job(sj));
                     lp.galley(Pos2::new(tx, top + tg.size().y + 6.0), sg, DIM);

@@ -25,6 +25,9 @@ use crate::player_menu::{Menu, MenuKind};
 use crate::playreport::{PlayReport, Snapshot};
 use crate::subs;
 use crate::subs_render;
+use crate::theme::player::{
+    E123_BG, E123_BUTTON, E123_GAP, E123_PAD, FONT_E123, FONT_E123_BUTTON, FONT_MESSAGE, FONT_NOTICE, FONT_POST_PLAY, FONT_WAIT, MESSAGE_BG, NOTICE_BG, POST_PLAY_ARROW, POST_PLAY_BG, POST_PLAY_HEIGHT, POST_PLAY_HOVER, POST_PLAY_MARGIN, POST_PLAY_PAD, RADIUS_E123, RADIUS_MESSAGE, RADIUS_NOTICE, RADIUS_POST_PLAY, RADIUS_WAIT, SUB_BAR_GAP, WAIT_BG, WIDGET_ACTIVE_BG, WIDGET_HOVERED_BG, WIDGET_INACTIVE_BG, WINDOW_FILL,
+};
 use crate::video_out::VideoOut;
 use anyhow::{anyhow, Result};
 use eframe::egui::{self, Color32, Event, FontId, Id, Key, LayerId, Modifiers, Pos2, Rect, Sense, Stroke, Vec2};
@@ -66,8 +69,6 @@ const NOTICE_FOR: Duration = Duration::from_secs(3);
 /// The loading notice of a picked subtitle track stays until the download ends, at most this
 /// long; then the pick counts as failed (G7-SUBS-FIX).
 const LOADING_MAX: Duration = Duration::from_secs(30);
-/// Room between the lowest subtitle row and the top of the shown control bar (REQ-UX-026).
-const SUB_BAR_GAP: f32 = 8.0;
 /// Largest subtitle file read from disk (`SubSrc::File`).
 pub const SUB_FILE_MAX: u64 = 10 << 20;
 
@@ -178,7 +179,7 @@ pub fn run(view: View, cfg: Config) -> Result<()> {
         c.instance_descriptor.backends = crate::gpu_select::backends();
     }
     let opts = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title(cfg.title.clone()).with_inner_size([1280.0, 720.0]),
+        viewport: egui::ViewportBuilder::default().with_title(cfg.title.clone()).with_inner_size(crate::theme::window_size()),
         wgpu_options,
         ..Default::default()
     };
@@ -207,16 +208,16 @@ pub fn set_style(ctx: &egui::Context) {
     v.selection.bg_fill = ACCENT;
     v.selection.stroke = Stroke::new(1.0, Color32::BLACK);
     for (w, g) in [
-        (&mut v.widgets.inactive, 55),
-        (&mut v.widgets.hovered, 80),
-        (&mut v.widgets.active, 105),
+        (&mut v.widgets.inactive, WIDGET_INACTIVE_BG),
+        (&mut v.widgets.hovered, WIDGET_HOVERED_BG),
+        (&mut v.widgets.active, WIDGET_ACTIVE_BG),
     ] {
-        w.weak_bg_fill = Color32::from_gray(g);
-        w.bg_fill = Color32::from_gray(g);
+        w.weak_bg_fill = g;
+        w.bg_fill = g;
         w.fg_stroke = Stroke::new(1.5, Color32::WHITE);
     }
     v.widgets.inactive.bg_fill = TRACK_BG;
-    v.window_fill = Color32::from_gray(32);
+    v.window_fill = WINDOW_FILL;
     ctx.set_visuals(v);
 }
 
@@ -1159,9 +1160,9 @@ impl Player {
 
     /// Short message at the top of the video area.
     fn draw_notice(&self, ui: &egui::Ui, area: Rect, msg: &str) {
-        let galley = ui.painter().layout_no_wrap(msg.to_string(), FontId::proportional(20.0), Color32::WHITE);
+        let galley = ui.painter().layout_no_wrap(msg.to_string(), FontId::proportional(FONT_NOTICE), Color32::WHITE);
         let rect = Rect::from_center_size(Pos2::new(area.center().x, area.top() + 40.0), galley.size() + Vec2::new(28.0, 16.0));
-        ui.painter().rect_filled(rect, 6.0, Color32::from_black_alpha(200));
+        ui.painter().rect_filled(rect, RADIUS_NOTICE, NOTICE_BG);
         ui.painter().galley(rect.min + Vec2::new(14.0, 8.0), galley, Color32::WHITE);
     }
 
@@ -1170,12 +1171,12 @@ impl Player {
     fn draw_e123(&mut self, ui: &mut egui::Ui, msg: &str, now: Instant) {
         let Some(g) = self.retry else { return };
         let area = ui.max_rect();
-        let galley = ui.painter().layout(msg.to_string(), FontId::proportional(22.0), Color32::WHITE, area.width() * 0.8);
-        let btn = Vec2::new(170.0, 40.0);
-        let (gap, pad) = (16.0, Vec2::new(16.0, 12.0));
+        let galley = ui.painter().layout(msg.to_string(), FontId::proportional(FONT_E123), Color32::WHITE, area.width() * 0.8);
+        let btn = E123_BUTTON;
+        let (gap, pad) = (E123_GAP, E123_PAD);
         let inner = Vec2::new(galley.size().x.max(btn.x * 2.0 + gap), galley.size().y + gap + btn.y);
         let rect = Rect::from_center_size(area.center(), inner + pad * 2.0);
-        ui.painter().rect_filled(rect, 8.0, Color32::from_black_alpha(200));
+        ui.painter().rect_filled(rect, RADIUS_E123, E123_BG);
         ui.painter().galley(Pos2::new(rect.center().x - galley.size().x / 2.0, rect.top() + pad.y), galley, Color32::WHITE);
         let y = rect.bottom() - pad.y - btn.y;
         let left = g.left(now);
@@ -1185,7 +1186,7 @@ impl Player {
             None => "重試（Enter）".to_string(),
         };
         let back = if self.embedded { "返回（Esc）" } else { "關閉（Esc）" };
-        let button = |t: &str| egui::Button::new(egui::RichText::new(t).size(18.0));
+        let button = |t: &str| egui::Button::new(egui::RichText::new(t).size(FONT_E123_BUTTON));
         if ui.put(Rect::from_min_size(Pos2::new(rect.center().x - gap / 2.0 - btn.x, y), btn), button(&label)).clicked() {
             self.press_retry("click");
         }
@@ -1271,10 +1272,6 @@ pub const QUIT: &str = "quit";
 
 /// The button of the post-play screen: text, size, and margin from the top left corner.
 const POST_PLAY_TEXT: &str = "返回瀏覽（Esc）";
-const POST_PLAY_MARGIN: f32 = 16.0;
-const POST_PLAY_HEIGHT: f32 = 40.0;
-const POST_PLAY_PAD: f32 = 12.0;
-const POST_PLAY_ARROW: f32 = 22.0;
 /// Repaint interval of the post-play screen with no input (progress reports and the script
 /// have their own times).
 const POST_PLAY_WAIT: Duration = Duration::from_secs(1);
@@ -1320,12 +1317,12 @@ impl Player {
         }
         let area = ui.max_rect();
         ui.painter().rect_filled(area, 0.0, Color32::BLACK);
-        let galley = ui.painter().layout_no_wrap(POST_PLAY_TEXT.to_string(), FontId::proportional(18.0), Color32::WHITE);
+        let galley = ui.painter().layout_no_wrap(POST_PLAY_TEXT.to_string(), FontId::proportional(FONT_POST_PLAY), Color32::WHITE);
         let w = POST_PLAY_PAD + POST_PLAY_ARROW + galley.size().x + POST_PLAY_PAD;
         let r = Rect::from_min_size(area.min + Vec2::splat(POST_PLAY_MARGIN), Vec2::new(w, POST_PLAY_HEIGHT));
         let resp = ui.interact(r, Id::unique("post-play-back"), Sense::click());
         let p = ui.painter();
-        p.rect_filled(r, 6.0, Color32::from_gray(if resp.hovered() { 70 } else { 40 }));
+        p.rect_filled(r, RADIUS_POST_PLAY, if resp.hovered() { POST_PLAY_HOVER } else { POST_PLAY_BG });
         let c = Pos2::new(r.left() + POST_PLAY_PAD + POST_PLAY_ARROW / 2.0 - 2.0, r.center().y);
         let s = Stroke::new(2.0, Color32::WHITE);
         p.line_segment([Pos2::new(c.x - 7.0, c.y), Pos2::new(c.x + 7.0, c.y)], s);
@@ -1356,9 +1353,9 @@ impl Player {
 /// A message box in the middle of `ui` (error messages on the video).
 pub fn draw_message(ui: &egui::Ui, msg: &str) {
     let area = ui.max_rect();
-    let galley = ui.painter().layout(msg.to_string(), FontId::proportional(22.0), Color32::WHITE, area.width() * 0.8);
+    let galley = ui.painter().layout(msg.to_string(), FontId::proportional(FONT_MESSAGE), Color32::WHITE, area.width() * 0.8);
     let rect = Rect::from_center_size(area.center(), galley.size() + Vec2::new(32.0, 24.0));
-    ui.painter().rect_filled(rect, 8.0, Color32::from_black_alpha(200));
+    ui.painter().rect_filled(rect, RADIUS_MESSAGE, MESSAGE_BG);
     ui.painter().galley(rect.min + Vec2::new(16.0, 12.0), galley, Color32::WHITE);
 }
 
@@ -1374,6 +1371,7 @@ impl eframe::App for Standalone {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        crate::theme::log_window_inner(ui.ctx());
         self.0.update(ui, frame);
     }
 
@@ -1841,7 +1839,7 @@ pub fn run_retry(first: Session, since: Instant, r: Retry) -> Result<()> {
         c.instance_descriptor.backends = crate::gpu_select::backends();
     }
     let opts = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title(first.cfg.title.clone()).with_inner_size([1280.0, 720.0]),
+        viewport: egui::ViewportBuilder::default().with_title(first.cfg.title.clone()).with_inner_size(crate::theme::window_size()),
         wgpu_options,
         ..Default::default()
     };
@@ -1980,9 +1978,9 @@ impl Retrying {
         let next = script.items.front().map(|(at, _)| (script.t0 + *at).saturating_duration_since(now));
         self.ctx.request_repaint_after(next.map_or(START_POLL, |d| d.min(START_POLL)));
         let area = ui.max_rect();
-        let galley = ui.painter().layout(msg, FontId::proportional(20.0), Color32::WHITE, area.width() * 0.8);
+        let galley = ui.painter().layout(msg, FontId::proportional(FONT_WAIT), Color32::WHITE, area.width() * 0.8);
         let rect = Rect::from_center_size(area.center(), galley.size() + Vec2::new(32.0, 24.0));
-        ui.painter().rect_filled(rect, 8.0, Color32::from_black_alpha(220));
+        ui.painter().rect_filled(rect, RADIUS_WAIT, WAIT_BG);
         ui.painter().galley(rect.min + Vec2::new(16.0, 12.0), galley, Color32::WHITE);
         let esc = self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape) || i.consume_key(Modifiers::NONE, Key::Q));
         if esc || (self.r.interrupted)() {
@@ -2001,6 +1999,7 @@ impl eframe::App for Retrying {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        crate::theme::log_window_inner(ui.ctx());
         let now = Instant::now();
         self.poll_start(frame);
         if let Stage::Playing(p, _) = &mut self.stage

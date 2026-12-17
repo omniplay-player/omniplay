@@ -26,3 +26,9 @@
 
 - sa：列觀察項目，寫 REQ。
 - pm：登錄與排序。
+
+## 補充：REQ-UX-071 的暫定樣式（2026-12-17）
+
+- `src/theme.rs` 現在還沒有，要等 TD-UI-THEME 合併才會建立。
+- lead 決定：DEF-EP-UNRELEASED 不依賴 TD-UI-THEME。暫定樣式用選片畫面現有的顏色常數，透明度 0.5。TD-UI-THEME 合併後，這些值照 REQ-STY-001 移到 `src/theme.rs`。
+- sa：REQ-UX-071 的「`src/theme.rs` 的現有數值」請改成上面的寫法。

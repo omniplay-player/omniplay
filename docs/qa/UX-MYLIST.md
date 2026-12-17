@@ -49,5 +49,5 @@
 | log | PASS | 5 次執行（myd、myc、mye、myn、myu）結束碼都是 0。`panic`、`error`、`warn` 0 行 |
 
 - 從 `list send` 到 `list row` 都是 500～502 ms，在 2 秒內。
-- platform 與 qa 的報告中，每次執行由 `timeout` 結束（結束碼 124）。這次腳本加 `key=q`，結束碼都是 0。
+- platform 的報告中，每次執行由 `timeout` 結束（結束碼 124）。這次腳本加 `key=q`，結束碼都是 0。
 - 帳號實測，qa 另做：REQ-UX-007 的選做項目（真實帳號加入與移除），要等 Netflix 寫入的任務。

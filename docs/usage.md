@@ -37,6 +37,22 @@ Windows 版只能建置，不能使用。`omniplay.exe` 只印說明（`--help`�
 
 正式版出版時，`tools/release.py promote` 更新連結 `~/.local/bin/omniplay`，指向正式版。
 
+rc 與 promote 也安裝桌面項目與圖示（REQ-CLI-066）。共 7 個檔：
+
+| 檔案 | 位置 |
+|---|---|
+| 桌面項目 | `$XDG_DATA_HOME/applications/omniplay.desktop` |
+| 圖示（6 個尺寸） | `$XDG_DATA_HOME/icons/hicolor/<N>x<N>/apps/omniplay.png`，N 是 16、32、48、64、128、256 |
+
+- 沒有設 `XDG_DATA_HOME` 時，位置是 `~/.local/share`。
+- 桌面項目的 `Exec` 是 `~/.local/bin/omniplay` 的絕對路徑。
+- 每次安裝都覆寫這 7 個檔，不改其他檔。
+- 有 `gtk-update-icon-cache` 或 `update-desktop-database` 時，release.py 執行它們。沒有時略過。
+
+omniplay 的每個視窗都設 app id `omniplay` 與圖示（REQ-CLI-065）。桌面環境依 app id 找上面的桌面項目與圖示。設 `NFVIEW_UI_LAYOUT=1` 時，開視窗時 log 印 1 行 `[ui] window app_id=omniplay icon=128x128`。
+
+圖示的原稿在 `docs/brand/orbit/blue/`。原稿改了以後，執行 `tools/brand_icons.sh` 重新產生 `assets/icons/` 的 PNG，再 commit。
+
 本文件的指令都寫成 `omniplay`。用候選版時，改用 `omniplay-rc`。
 
 注意：

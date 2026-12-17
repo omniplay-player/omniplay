@@ -1,19 +1,24 @@
 #!/usr/bin/env python3
-"""Tests of the install steps of release.py (REQ-CLI-013, 056; TD-ONEBIN-RMSHELL) in a temporary root.
+"""Tests of the install steps of release.py (REQ-CLI-013, 056, 066; TD-ONEBIN-RMSHELL) in a temporary root.
 Run: python3 -I -B tools/test_release.py
-Never touches ~/.local: OMNIPLAY_RELEASE_ROOT points every install and link into a temporary directory."""
+Never touches ~/.local: OMNIPLAY_RELEASE_ROOT and XDG_DATA_HOME point every install, link and
+desktop entry into a temporary directory."""
 import contextlib
+import hashlib
 import importlib
 import io
 import os
+import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
+REPO = HERE.parent
 sys.path.insert(0, str(HERE))
 # The fake omniplay records its arguments and exits with $FAKE_EXIT (default 0).
 FAKE = '#!/bin/sh\necho "$0 $*" >> "$FAKE_LOG"\necho "fake stderr line" >&2\nexit "${FAKE_EXIT:-0}"\n'
@@ -185,6 +190,102 @@ class Install(unittest.TestCase):
         self.assertIn("removed old shells: nfview nfplay-rc", out)
         self.assertEqual(sorted(os.listdir(bindir)), ["nfplay", "nfview-rc", "omniplay", "omniplay-rc"])
         self.assertEqual((bindir / "nfplay").read_text(), mine)
+
+
+def tree(d):
+    """{relative path: sha256} of every file and link under d."""
+    return {str(p.relative_to(d)): hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else "link"
+            for p in sorted(d.rglob("*")) if p.is_file() or p.is_symlink()}
+
+
+class Desktop(unittest.TestCase):
+    """REQ-CLI-066 (2): the desktop entry and the 6 icons, installed twice from the repo files."""
+    ICONS = [f"icons/hicolor/{n}x{n}/apps/omniplay.png" for n in (16, 32, 48, 64, 128, 256)]
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.t = Path(self.tmp.name)
+        self.root = self.t / "root"
+        self.data = self.t / "data"
+        os.environ["XDG_DATA_HOME"] = str(self.data)
+        self.r = load(self.root)
+        self.calls = []
+
+    def tearDown(self):
+        os.environ.pop("XDG_DATA_HOME", None)
+        self.tmp.cleanup()
+
+    def read(self, rel):
+        return (REPO / rel).read_bytes()
+
+    def install(self, which=lambda _: None):
+        with mock.patch.object(self.r.shutil, "which", which):
+            return quiet(self.r.install_desktop, self.read)
+
+    def test_seven_files_twice(self):
+        (self.data / "applications").mkdir(parents=True)
+        (self.data / "applications/other.desktop").write_text("keep")
+        files, out = self.install()
+        self.assertEqual(len(files), 7)
+        self.assertEqual(out, f"  desktop entry: 7 files in {self.data}\n")
+        first = tree(self.t)
+        self.assertEqual(sorted(first), sorted(["data/applications/omniplay.desktop", "data/applications/other.desktop"]
+                                               + [f"data/{i}" for i in self.ICONS]))
+        self.assertEqual((self.data / "applications/other.desktop").read_text(), "keep")
+        for n, rel in zip((16, 32, 48, 64, 128, 256), self.ICONS):
+            self.assertEqual((self.data / rel).read_bytes(), self.read(f"assets/icons/omniplay-{n}.png"))
+        entry = (self.data / "applications/omniplay.desktop").read_text()
+        self.assertIn(f"\nExec={self.root}/bin/omniplay\n", entry)
+        self.assertEqual(entry.replace(f"Exec={self.root}/bin/omniplay", "Exec=omniplay"), self.read("assets/omniplay.desktop").decode())
+        self.install()
+        self.assertEqual(tree(self.t), first)
+
+    @unittest.skipUnless(shutil.which("desktop-file-validate"), "desktop-file-validate missing")
+    def test_installed_entry_valid(self):
+        self.install()
+        r = subprocess.run(["desktop-file-validate", str(self.data / "applications/omniplay.desktop")], capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout + r.stderr), (0, ""))
+
+    def test_entry_fields(self):
+        """REQ-CLI-066 fields; Name and Comment name no service."""
+        lines = self.read("assets/omniplay.desktop").decode().splitlines()
+        for want in ("Type=Application", "Name=omniplay", "Icon=omniplay", "Terminal=false",
+                     "StartupWMClass=omniplay", "Categories=AudioVideo;Video;Player;"):
+            self.assertIn(want, lines)
+        for l in lines:
+            if l.startswith(("Name", "Comment")):
+                for svc in ("netflix", "disney", "youtube"):
+                    self.assertNotIn(svc, l.lower())
+
+    def test_cache_tools_run_when_present(self):
+        def which(tool):
+            return f"/fake/{tool}"
+        with mock.patch.object(self.r.subprocess, "run", lambda a: self.calls.append(a) or subprocess.CompletedProcess(a, 0)):
+            self.install(which)
+        self.assertEqual(self.calls, [["/fake/gtk-update-icon-cache", "-q", "-t", "-f", str(self.data / "icons/hicolor")],
+                                      ["/fake/update-desktop-database", "-q", str(self.data / "applications")]])
+
+    def test_cache_tool_failure_is_warning(self):
+        with mock.patch.object(self.r.subprocess, "run", lambda a: subprocess.CompletedProcess(a, 1)):
+            files, out = self.install(lambda tool: f"/fake/{tool}")
+        self.assertEqual(len(files), 7)
+        self.assertIn("WARN gtk-update-icon-cache failed", out)
+
+    def test_build_without_entry_skipped(self):
+        def missing(rel):
+            raise FileNotFoundError(rel)
+        files, out = quiet(self.r.install_desktop, missing)
+        self.assertEqual((files, out), ([], "  desktop entry: none in this build; skipped\n"))
+        self.assertFalse(self.data.exists())
+
+    def test_data_home_default(self):
+        os.environ.pop("XDG_DATA_HOME")
+        self.assertEqual(self.r.data_home(), self.root / "share")
+
+    def test_exec_quoting(self):
+        self.assertEqual(self.r.desktop_exec(Path("/a b/omniplay")), '"/a b/omniplay"')
+        with self.assertRaises(SystemExit), contextlib.redirect_stdout(io.StringIO()):
+            self.r.desktop_exec(Path("/a$b/omniplay"))
 
 
 class PlanTasks(unittest.TestCase):

@@ -1,6 +1,7 @@
 #![recursion_limit = "256"]
 //! nfplay library: CDM host, Netflix MSL client, fMP4 handling, playback.
 
+pub mod app_window;
 pub mod audio;
 pub mod bench;
 pub mod browse;

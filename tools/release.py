@@ -25,6 +25,12 @@ A build without omniplay (v0.3.x) is refused. Old installs in ~/.local/opt/nfpla
 The 0.4.0 compatibility shells (nfview, nfview-rc, nfplay, nfplay-rc in ~/.local/bin; TD-ONEBIN-RMSHELL)
 are removed at every install: only files with the shell marker line, or links into ~/.local/opt/nfplay/.
 Any other file with one of these names is kept, with a warning.
+
+Desktop entry (REQ-CLI-066): rc and promote also install assets/omniplay.desktop to
+$XDG_DATA_HOME/applications/ and the 6 PNG icons to $XDG_DATA_HOME/icons/hicolor/<n>x<n>/apps/omniplay.png
+(XDG_DATA_HOME unset: <root>/share when the root is overridden, else ~/.local/share). Exec is the
+absolute path of the omniplay link. Only these 7 files are written; the caches are updated when
+gtk-update-icon-cache or update-desktop-database exists. A build without these files skips this step.
 """
 import os
 import re
@@ -49,6 +55,9 @@ LINKS = INSTALL / "bin" if _ROOT_ENV else Path.home() / ".local/bin"
 BIN = "omniplay"
 OLD_SHELLS = ("nfview", "nfview-rc", "nfplay", "nfplay-rc")
 SHELL_MARK = b"\n# Compatibility shell for omniplay"   # 2nd line of the 0.4.0 shells
+DESKTOP = "assets/omniplay.desktop"
+ICON_SIZES = (16, 32, 48, 64, 128, 256)
+EXEC_LINE = "Exec=omniplay\n"                         # placeholder in the repo file
 PUBLISH = os.environ.get("RELEASE_PUBLISH", "1") != "0"
 VER = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 TASK = re.compile(r"Merge branch '([A-Za-z0-9][A-Za-z0-9_.-]*)'")
@@ -291,6 +300,7 @@ def cmd_rc(a):
         die(f"build/test failed on {b} @ {head[:9]}; log {log}; triage {fail}")
     dest = install(tag, p / "target/release")
     links = link(dest, "-rc")
+    install_desktop(lambda rel: (p / rel).read_bytes())
     git("tag", "-a", tag, "-m", f"{tag}", head)
     base = finals()[-1] if finals() else None
     tasks = tasks_in(tag, base)
@@ -358,6 +368,58 @@ def link(dest, suffix):
     if removed:
         print(f"  removed old shells: {' '.join(removed)}")
     return [f"{BIN}{suffix}"]
+
+
+def git_bytes(obj):
+    """Content of a git object (`<rev>:<path>`) of the main tree; FileNotFoundError when missing."""
+    r = subprocess.run(["git", "cat-file", "blob", obj], cwd=ROOT, capture_output=True)
+    if r.returncode:
+        raise FileNotFoundError(obj)
+    return r.stdout
+
+
+def data_home():
+    """$XDG_DATA_HOME; unset: <root>/share when the root is overridden (dry runs), else ~/.local/share."""
+    x = os.environ.get("XDG_DATA_HOME")
+    if x:
+        return Path(x)
+    return INSTALL / "share" if _ROOT_ENV else Path.home() / ".local/share"
+
+
+def desktop_exec(path):
+    """Exec value for path (Desktop Entry spec: quote when it has a space; no other reserved characters)."""
+    s = str(path)
+    if any(c in s for c in '"`$\\\t\n'):
+        die(f"install path {s} has a character the desktop entry cannot quote")
+    return f'"{s}"' if " " in s else s
+
+
+def install_desktop(read):
+    """Install the desktop entry and the 6 icons (REQ-CLI-066) from `read(<repo path>) -> bytes`.
+    Writes only these 7 files; return their paths ([] when the build has no desktop entry)."""
+    try:
+        entry = read(DESKTOP).decode()
+        icons = {n: read(f"assets/icons/omniplay-{n}.png") for n in ICON_SIZES}
+    except FileNotFoundError:
+        print("  desktop entry: none in this build; skipped")
+        return []
+    if entry.count(EXEC_LINE) != 1:
+        die(f"{DESKTOP}: needs exactly one line {EXEC_LINE.strip()}")
+    entry = entry.replace(EXEC_LINE, f"Exec={desktop_exec(LINKS / BIN)}\n")
+    data = data_home()
+    files = {data / "applications/omniplay.desktop": entry.encode()}
+    files |= {data / f"icons/hicolor/{n}x{n}/apps/omniplay.png": b for n, b in icons.items()}
+    for path, b in files.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        replace(path)
+        path.write_bytes(b)
+    for tool, args in (("gtk-update-icon-cache", ["-q", "-t", "-f", data / "icons/hicolor"]),
+                       ("update-desktop-database", ["-q", data / "applications"])):
+        exe = shutil.which(tool)
+        if exe and subprocess.run([exe, *map(str, args)]).returncode:
+            print(f"  WARN {tool} failed (not an install error)")
+    print(f"  desktop entry: {len(files)} files in {data}")
+    return list(files)
 
 
 def rc_dir(rc):
@@ -439,6 +501,7 @@ def cmd_promote(a):
     git("tag", "-a", f"v{v}", "-m", f"v{v}", commit)
     asset = tarball(f"v{v}", dest)
     links = link(dest, "")
+    install_desktop(lambda rel: git_bytes(f"{commit}:{rel}"))
     publish(f"v{v}")
     gh_release(f"v{v}", changelog_section(f"v{v}"), asset, False)
     print(f"RELEASE FINAL v{v} @ {commit[:9]} (same commit as {rc})" + (f"; links {' '.join(links)} -> {dest}" if links else ""))

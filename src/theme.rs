@@ -295,6 +295,8 @@ pub mod home {
     pub const BAR_PAD: f32 = 16.0;
     /// Inner padding of the open card.
     pub const CARD_PAD: f32 = 12.0;
+    /// Space between a round card button and its keyboard focus ring (`ACCENT`, UX-MYLIST).
+    pub const CARD_FOCUS_GAP: f32 = 3.0;
 
     // --- 圓角 ---
     /// Focus ring of a top bar item.
@@ -389,6 +391,9 @@ pub mod detail {
     // --- 間距 ---
     /// Side margin of the panel content (and around the panel).
     pub const MARGIN: f32 = 32.0;
+    /// Space between the play button and the 我的清單 button, and between that one and the key
+    /// hints (UX-MYLIST).
+    pub const LIST_GAP: f32 = 12.0;
 
     // --- 圓角 ---
     /// Details panel background.
@@ -397,6 +402,8 @@ pub mod detail {
     pub const RADIUS_HEADER: f32 = 8.0;
     /// Episode line background and focus ring.
     pub const RADIUS_EP: f32 = 4.0;
+    /// Keyboard focus ring (`ACCENT`) of the play and 我的清單 buttons (UX-MYLIST).
+    pub const RADIUS_BUTTON_FOCUS: f32 = 4.0;
     /// Episode still placeholder.
     pub const RADIUS_STILL: f32 = 2.0;
 

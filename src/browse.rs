@@ -69,7 +69,7 @@ pub use crate::service::{Res, Source};
 use crate::service::{NavPage, PageError, Profile, ProfileError, Secret, ServiceId, TitleKey};
 use crate::subs_render;
 use crate::browse_details as details;
-use crate::browse_home::{self as home, BarHit, BarView, Focus, Head, Nav};
+use crate::browse_home::{self as home, BarHit, BarView, Focus, Head, Lists, Nav};
 use crate::browse_nav::{NavState, Tab};
 use crate::browse_profile::{self as profile, MenuKey, Profiles};
 use crate::browse_services::{self as svcset, Change, ServiceSet, SetKey};
@@ -119,8 +119,8 @@ const SEARCH_ROW_H: f32 = TILE_H + 24.0;
 // ---------------------------------------------------------------------------------------------
 // Sources
 
-/// Requests of `op` (`home`, `row`, `details`, `seasons`, `episodes`, `search`, `continue` or
-/// `all`) started between `from` and `to` after the source was created fail with
+/// Requests of `op` (`home`, `row`, `details`, `seasons`, `episodes`, `search`, `continue`,
+/// `list` or `all`) started between `from` and `to` after the source was created fail with
 /// `CatalogError::Network` (the error `Catalog` returns after its 3 retries).
 /// `op` may start with a service id (`disney.search`, `netflix.home`, M2): the window is for the
 /// fake of that service. Without one it is for the Netflix fake (`FakeFail::of`).
@@ -179,6 +179,7 @@ struct FakeTitle {
     content: Option<String>,
 }
 
+#[derive(Clone)]
 struct FakeRow {
     /// `rank` of the row in the file, else its position.
     rank: usize,
@@ -216,7 +217,13 @@ pub struct FakeSource {
     /// Catalog cache base (M5, `catalog::cache_base`): each home overwrites the cache of the
     /// fake session's current profile (`current_profile`). None: no cache (tests).
     pub cache_base: Option<std::path::PathBuf>,
+    /// My list of each profile (index, 0 without profiles) after its first change (UX-MYLIST):
+    /// the items of its `queue` row. In memory only, never written (REQ-CLI-063).
+    lists: Mutex<HashMap<usize, Vec<TitleRef>>>,
 }
+
+/// `Row::context` of the my list row (the `queue` row of the home, UX-MYLIST).
+pub const LIST_CONTEXT: &str = "queue";
 
 /// Profile id in the catalog cache path (`catalog::cache_dir`) of a fake without profiles (the
 /// Disney+ fake, or a Netflix fake without `profiles.json`).
@@ -414,7 +421,7 @@ impl FakeSource {
             }
         }
         let billboard = if service == ServiceId::Netflix { Self::billboard(dir, &titles)? } else { None };
-        let mut src = FakeSource { titles, order, rows, profiles, pages, billboard, delay: Duration::ZERO, fail: Vec::new(), t0: Instant::now(), generation: AtomicU64::new(0), service, cache_base: None };
+        let mut src = FakeSource { titles, order, rows, profiles, pages, billboard, delay: Duration::ZERO, fail: Vec::new(), t0: Instant::now(), generation: AtomicU64::new(0), service, cache_base: None, lists: Mutex::new(HashMap::new()) };
         if dir.join("config.json").exists() {
             let c = read_json(dir, "config.json")?;
             if service == ServiceId::Netflix {
@@ -510,6 +517,41 @@ impl FakeSource {
         }
     }
 
+    /// The index of the fake session's current profile (0 without profiles).
+    fn profile_index(&self) -> usize {
+        self.profiles.as_ref().map_or(0, |ps| ps.current.lock().unwrap_or_else(|e| e.into_inner()).0)
+    }
+
+    /// `rows` with the my list of the session's profile (UX-MYLIST), each with its index in
+    /// `rows` (its row id, so the ids of the other rows do not change). The first `queue` row
+    /// has the items of the list once the list was changed. An empty `queue` row is not given
+    /// (the real catalog drops empty rows). `append`: a list with no row gets one after the last
+    /// row (the home and the 我的清單 page).
+    fn listed(&self, rows: &[FakeRow], append: bool) -> Vec<(usize, FakeRow)> {
+        let lists = self.lists.lock().unwrap_or_else(|e| e.into_inner());
+        let list = lists.get(&self.profile_index());
+        let mut seen = false;
+        let mut out = Vec::new();
+        for (i, r) in rows.iter().enumerate() {
+            let mut r = r.clone();
+            if r.context == LIST_CONTEXT && !seen {
+                seen = true;
+                if let Some(l) = list {
+                    r.items = l.clone();
+                }
+            }
+            if r.context == LIST_CONTEXT && r.items.is_empty() {
+                continue;
+            }
+            out.push((i, r));
+        }
+        if let Some(l) = list.filter(|l| append && !seen && !l.is_empty()) {
+            let rank = rows.iter().map(|r| r.rank + 1).max().unwrap_or(0);
+            out.push((rows.len(), FakeRow { rank, context: LIST_CONTEXT.into(), name: NavPage::My.label().into(), items: l.clone() }));
+        }
+        out
+    }
+
     /// The id of the fake session's current profile (P2), or `FAKE_PROFILE` without profiles:
     /// the catalog cache of a home goes to this profile (M5).
     pub fn current_profile(&self) -> String {
@@ -549,10 +591,10 @@ impl Source for FakeSource {
         self.gate("home")?;
         let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
         let (now_rows, _, _) = self.now_rows();
-        let rows = now_rows
-            .iter()
+        let rows = self
+            .listed(&now_rows, true)
+            .into_iter()
             .take(rows)
-            .enumerate()
             .map(|(i, r)| Row {
                 rank: r.rank,
                 id: RowId { generation, list_id: format!("fake-{i}") },
@@ -578,14 +620,15 @@ impl Source for FakeSource {
         }
         // Home rows are `fake-<i>`, page rows `fake-<page name>-<i>` (UX-NAV-BAR).
         let id = old.id.list_id.strip_prefix("fake-").unwrap_or_default();
-        let (rows, i) = match id.split_once('-') {
-            Some((name, i)) => match NavPage::ALL.into_iter().find(|k| k.name() == name).and_then(|k| self.pages.get(&k)) {
-                Some(p) => (p.clone(), i),
+        let (rows, i, append) = match id.split_once('-') {
+            Some((name, i)) => match NavPage::ALL.into_iter().find(|k| k.name() == name).and_then(|k| Some((k, self.pages.get(&k)?))) {
+                Some((k, p)) => (p.clone(), i, k == NavPage::My),
                 None => return Err(CatalogError::StaleRow),
             },
-            None => (rows, id),
+            None => (rows, id, true),
         };
-        let Some(r) = i.parse::<usize>().ok().and_then(|i| rows.get(i)) else { return Err(CatalogError::StaleRow) };
+        let listed = self.listed(&rows, append);
+        let Some((_, r)) = i.parse::<usize>().ok().and_then(|i| listed.iter().find(|(j, _)| *j == i)) else { return Err(CatalogError::StaleRow) };
         Ok(RowOutcome::Page(Self::page(&r.items, from, PAGE as usize)))
     }
 
@@ -629,7 +672,7 @@ impl Source for FakeSource {
     fn continue_watching(&self) -> Res<Option<Row>> {
         self.gate("continue")?;
         let (rows, _, _) = self.now_rows();
-        Ok(rows.iter().enumerate().find(|(_, r)| r.context == "continueWatching").map(|(i, r)| Row {
+        Ok(self.listed(&rows, true).into_iter().find(|(_, r)| r.context == "continueWatching").map(|(i, r)| Row {
             rank: r.rank,
             id: self.row_id(i),
             context: r.context.clone(),
@@ -674,10 +717,10 @@ impl Source for FakeSource {
         let Some(page) = self.pages.get(&kind) else { return Err(PageError::Unsupported) };
         self.gate("page")?;
         let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
-        let rows = page
-            .iter()
+        let rows = self
+            .listed(page, kind == NavPage::My)
+            .into_iter()
             .take(rows)
-            .enumerate()
             .map(|(i, r)| Row {
                 rank: r.rank,
                 id: RowId { generation, list_id: format!("fake-{}-{i}", kind.name()) },
@@ -706,6 +749,37 @@ impl Source for FakeSource {
                 Some((id.clone(), ep))
             })
             .collect())
+    }
+
+    /// The Netflix fake has a my list (UX-MYLIST); the Disney+ fake has none, as the real
+    /// Disney+ catalog (its pages show no 我的清單 button).
+    fn list_supported(&self) -> bool {
+        self.service == ServiceId::Netflix
+    }
+
+    /// Add `id` to the front of the list of the session's profile, or remove it (UX-MYLIST).
+    /// The list starts as the first `queue` row of the profile's home. In memory only
+    /// (REQ-CLI-063). One line `[fake] list id=<id> add=<bool> items=<n>` per call (one call is
+    /// one request of a real catalog). Failure window op: `list`.
+    fn set_in_list(&self, id: &str, add: bool) -> Res<bool> {
+        if !self.list_supported() {
+            return Err(CatalogError::Api(crate::service::LIST_UNSUPPORTED.into()));
+        }
+        self.gate("list")?;
+        let item = self.titles.get(id).map(|t| t.item.clone()).ok_or_else(|| CatalogError::Api(format!("no data for video {id}")))?;
+        let (rows, _, _) = self.now_rows();
+        let mut lists = self.lists.lock().unwrap_or_else(|e| e.into_inner());
+        let list = lists.entry(self.profile_index()).or_insert_with(|| rows.iter().find(|r| r.context == LIST_CONTEXT).map(|r| r.items.clone()).unwrap_or_default());
+        let at = list.iter().position(|t| t.id == id);
+        match (add, at) {
+            (true, None) => list.insert(0, item),
+            (false, Some(i)) => {
+                list.remove(i);
+            }
+            _ => {}
+        }
+        eprintln!("[fake] list id={id} add={add} items={}", list.len());
+        Ok(add)
     }
 }
 
@@ -808,6 +882,13 @@ impl Source for Injected {
         self.gate("current")?;
         self.inner.current(ids)
     }
+    fn list_supported(&self) -> bool {
+        self.inner.list_supported()
+    }
+    fn set_in_list(&self, id: &str, add: bool) -> Res<bool> {
+        self.gate("list")?;
+        self.inner.set_in_list(id, add)
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -832,6 +913,9 @@ pub enum Job {
     /// The current episode of shows `ids` for their cards (UX-CARD, `Source::current`). Not in a
     /// lane: each one starts at once, so none is replaced by a later one.
     Current { service: ServiceId, ids: Vec<String> },
+    /// Add `item` to my list (`add`) or remove it (UX-MYLIST, `Source::set_in_list`). Not in a
+    /// lane, as `Current`: one per press of the button (the button waits for the reply).
+    List { service: ServiceId, item: TitleRef, add: bool },
 }
 
 /// Job kind, and the service for the kinds with one lane per service.
@@ -850,6 +934,7 @@ impl Job {
             Job::PageRow { .. } => 7,
             Job::Page { kind, .. } => 8 + NavPage::ALL.iter().position(|k| k == kind).unwrap_or(0),
             Job::Current { .. } => 8 + NavPage::ALL.len(),
+            Job::List { .. } => 9 + NavPage::ALL.len(),
         }
     }
 
@@ -894,7 +979,8 @@ impl Job {
             | Job::Relogin(s)
             | Job::Page { service: s, .. }
             | Job::PageRow { service: s, .. }
-            | Job::Current { service: s, .. } => *s,
+            | Job::Current { service: s, .. }
+            | Job::List { service: s, .. } => *s,
             Job::Details(k) | Job::Seasons(k) | Job::Episodes { season: k, .. } => k.service,
         }
     }
@@ -907,12 +993,13 @@ impl Job {
             Job::Search { .. } => Slot::Search,
             Job::Page { .. } | Job::PageRow { .. } => Slot::Nav,
             Job::Current { .. } => Slot::Card,
+            Job::List { .. } => Slot::List,
         }
     }
 
     /// Runs at once, outside the lanes (`Loader::submit`).
     fn unqueued(&self) -> bool {
-        matches!(self, Job::Current { .. })
+        matches!(self, Job::Current { .. } | Job::List { .. })
     }
 }
 
@@ -930,6 +1017,8 @@ pub enum Reply {
     /// not older than 7 days.
     Expired(Option<Cached>),
     Current(Res<Vec<(String, CurrentEp)>>),
+    /// Whether the title is in my list after the change (UX-MYLIST).
+    List(Res<bool>),
 }
 
 /// A finished request: the job, the generation it was sent with, and the result.
@@ -951,6 +1040,7 @@ pub(crate) fn run_job(src: &dyn Source, job: &Job) -> Reply {
         Job::Page { kind, .. } => Reply::Page(src.page(*kind, HOME_ROWS, PER_ROW)),
         Job::PageRow { row, from, .. } => Reply::Row(src.row_op(row, *from, HOME_ROWS, PER_ROW)),
         Job::Current { ids, .. } => Reply::Current(src.current(ids)),
+        Job::List { item, add, .. } => Reply::List(src.set_in_list(&item.id, *add)),
     }
 }
 
@@ -965,6 +1055,7 @@ fn error_reply(job: &Job, e: CatalogError) -> Reply {
         Job::Page { .. } => Reply::Page(Err(PageError::Failed(e))),
         Job::PageRow { .. } => Reply::Row(Err(e)),
         Job::Current { .. } => Reply::Current(Err(e)),
+        Job::List { .. } => Reply::List(Err(e)),
     }
 }
 
@@ -1179,6 +1270,9 @@ enum Slot {
     /// The current episodes of show cards (UX-CARD): one generation per service, new with each
     /// home of the service (the cache goes with it).
     Card = 5,
+    /// My list changes (UX-MYLIST): one generation per service, new at a profile switch or a
+    /// removed service (a reply for the profile before is dropped).
+    List = 6,
 }
 
 pub struct RowState {
@@ -1270,6 +1364,8 @@ pub struct DetailsState {
     pub pick: Option<details::Pick>,
     /// The page may still switch once to the season of the pick (`settle_pick`).
     pub auto_season: bool,
+    /// The keyboard focus is on the 我的清單 button (`Tab`, UX-MYLIST): `Enter` presses it.
+    pub list_focus: bool,
 }
 
 impl DetailsState {
@@ -1369,6 +1465,8 @@ pub struct Model {
     /// The current episode of show cards (UX-CARD, lead decision 112), by title, until the home
     /// of the service loads again. Shared by the open cards and the "continue watching" row.
     pub cur: HashMap<TitleKey, Cur>,
+    /// My list (UX-MYLIST, `browse_home`): the services that have one, the changes in flight.
+    pub lists: Lists,
 }
 
 /// The current episode of a show card (`Model::cur`).
@@ -1445,6 +1543,7 @@ impl Model {
             added: Vec::new(),
             nav: NavState::default(),
             cur: HashMap::new(),
+            lists: Lists::default(),
         };
         // Held services have no profile yet: no page of theirs opens before `load_service`.
         m.nav.held = held.iter().copied().filter(|s| list.contains(s)).collect();
@@ -1489,6 +1588,7 @@ impl Model {
             self.bump(Slot::Episodes);
         }
         self.bump_key((Slot::Search, Some(service)));
+        self.drop_list_replies(service);
         self.log(now, format!("section={} profile changed: reload", service.name()));
         self.load_service(service, now);
         if let Some(term) = self.search.sent.clone()
@@ -1526,6 +1626,7 @@ impl Model {
         self.home.sections.remove(i);
         self.bump_key((Slot::Home, Some(service)));
         self.bump_key((Slot::Search, Some(service)));
+        self.drop_list_replies(service);
         if self.search.groups.iter().any(|g| g.service == service) {
             self.search.groups.retain(|g| g.service != service);
             self.search.focus = None;
@@ -1583,7 +1684,7 @@ impl Model {
 
     fn gen_key(job: &Job) -> GenKey {
         match job.slot() {
-            s @ (Slot::Home | Slot::Search | Slot::Card) => (s, Some(job.service())),
+            s @ (Slot::Home | Slot::Search | Slot::Card | Slot::List) => (s, Some(job.service())),
             s => (s, None),
         }
     }
@@ -1596,6 +1697,12 @@ impl Model {
     /// Drop every top bar page reply in flight (`nav_reset`).
     pub(crate) fn drop_page_replies(&mut self) {
         self.bump(Slot::Nav);
+    }
+
+    /// Drop the my list replies of `service` in flight (UX-MYLIST): its buttons take a press again.
+    fn drop_list_replies(&mut self, service: ServiceId) {
+        self.bump_key((Slot::List, Some(service)));
+        self.lists.busy.retain(|k, _| k.service != service);
     }
 
     /// Drop every search reply in flight (search has one generation per service).
@@ -1663,6 +1770,7 @@ impl Model {
             (Job::Page { service, kind }, Reply::Page(r)) => self.page_done(service, kind, r, now),
             (Job::PageRow { service, index, from, .. }, Reply::Row(r)) => self.row_done(service, index, from, r, now),
             (Job::Current { service, ids }, Reply::Current(r)) => self.current_done(service, ids, r, now),
+            (Job::List { service, item, add }, Reply::List(r)) => self.list_done(service, item, add, r, now),
             (j, r) => self.log(now, format!("reply does not match its job: {j:?} {r:?}")),
         }
     }
@@ -2409,6 +2517,7 @@ impl Model {
                 // From the text field: the first result.
                 None => self.search_move(Dir::Down, now),
             },
+            PageKind::Details if self.details.as_ref().is_some_and(|d| d.list_focus) => self.details_list_press(now),
             PageKind::Details => self.request_play(None, now),
         }
     }
@@ -2598,6 +2707,7 @@ impl Model {
             ep_vis: 6,
             pick: None,
             auto_season: true,
+            list_focus: false,
         });
         self.stack.push(PageKind::Details);
         self.log(now, format!("page=details open id={} kind={}", id.id, if show { "show" } else { "movie" }));
@@ -3618,6 +3728,11 @@ struct App {
     card_rect: Option<Rect>,
     /// `hover_card` ran in this frame (else the card closes).
     card_frame: bool,
+    /// The button of the open card with the keyboard focus (`Tab`, UX-MYLIST, REQ-UX-051).
+    card_focus: Option<home::CardHit>,
+    /// `Tab` presses taken from the raw input (`raw_input_hook`), `true` with Shift: on the
+    /// details page and an open card the app moves the focus, not egui.
+    tabs: Vec<bool>,
     /// The hand pointer is shown (REQ-UX-065, `cursor`).
     hand: bool,
     /// `NFVIEW_UI_LAYOUT=1`: layout and pointer lines for tests (REQ-UX-063, 065, 066).
@@ -3679,6 +3794,10 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
             // The top bar pages of each service (UX-NAV-BAR): no request.
             for (id, s) in &services {
                 model.set_pages(*id, s.source.pages());
+                // My list (UX-MYLIST): no request.
+                if s.source.list_supported() {
+                    model.lists.supported.insert(*id);
+                }
             }
             let art = Art { posters: None, poster_cfg: opts.posters, tex: HashMap::new(), frame: 0, loading: 0, shown: 0, was_loading: 0 };
             Ok(Box::new(App {
@@ -3711,6 +3830,8 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
                 hover: None,
                 card_rect: None,
                 card_frame: false,
+                card_focus: None,
+                tabs: Vec::new(),
                 hand: false,
                 layout_log: std::env::var("NFVIEW_UI_LAYOUT").is_ok_and(|v| v == "1"),
                 last_layout: HashMap::new(),
@@ -4494,6 +4615,23 @@ impl App {
             self.set_input(now);
             return;
         }
+        // `Tab` (UX-MYLIST, REQ-UX-051): the focus between the buttons of the details page or of
+        // the open card. Presses from the window come through `raw_input_hook`, script presses
+        // here.
+        let tabs = std::mem::take(&mut self.tabs);
+        if self.model.relogin.is_none() && (self.model.page() == PageKind::Details || self.card_full()) {
+            let mut tabs = tabs;
+            if self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab)) {
+                tabs.push(false);
+            }
+            for back in tabs {
+                if self.model.page() == PageKind::Details {
+                    self.model.details_tab(now);
+                } else {
+                    self.card_tab(back, now);
+                }
+            }
+        }
         let take = |k: Key| self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k));
         if self.model.relogin.is_some() {
             // The re-login screen: Enter checks again, Esc cancels, Q ends the program as in the
@@ -4546,6 +4684,8 @@ impl App {
                 continue;
             }
             match k {
+                // The focused button of the open card (`Tab`, UX-MYLIST).
+                Key::Enter if page == PageKind::Home && self.card_focus.is_some() && self.card_full() => self.card_enter(now),
                 // The 瀏覽 menu is open: Enter opens its highlighted item (UX-NAV-BAR2).
                 Key::Enter if self.model.nav.menu.is_some() => {
                     if let Some(n) = self.model.menu_pick(now) {
@@ -4800,12 +4940,15 @@ impl App {
         let h = self.hover.clone()?;
         let (prog, ep) = self.model.card_progress(h.service, &h.item, h.cw, true);
         let tex = h.item.poster.as_ref().and_then(|img| self.art.texture(ctx, &key(h.service, &h.item.id), img));
+        let list = self.model.list_button(&key(h.service, &h.item.id));
         let v = home::CardView {
             tex,
             title: h.item.title.clone(),
             facts: home::facts_text(h.item.kind, h.item.runtime_s),
             episode: ep.filter(|_| prog.is_some()).map(home::episode_text),
             progress: prog.map(|(f, w, t)| (f, home::minutes_text(w, t))),
+            list,
+            focus: self.card_focus.filter(|_| h.full),
         };
         let (rect, hit, rects) = home::draw_card(ctx, area, &h, &v, now);
         self.card_rect = Some(rect);
@@ -4821,14 +4964,47 @@ impl App {
             let r = |r: Rect| format!("{:.0},{:.0},{:.0},{:.0}", r.left(), r.top(), r.width(), r.height());
             let btns: Vec<String> = rects.iter().map(|(b, x)| format!("{}={}", b.name(), r(*x))).collect();
             self.layout("card", format!("[ui] layout card row={} col={} card={} {}", h.row, h.col, r(rect), btns.join(" ")));
+            // The 我的清單 button (UX-MYLIST): its state and the keyboard focus.
+            let focus = v.focus.map_or("-", |f| f.name());
+            let line = format!("[ui] mylist card id={} button={} focus={focus}", h.item.id, list.map_or("none", |b| b.name()));
+            self.layout("mylist-card", line);
         }
         let b = hit?;
-        self.close_card("click", now);
+        // 我的清單 keeps the card open: its button shows the new state.
+        if b != home::CardHit::MyList {
+            self.close_card("click", now);
+        }
         Some((h.service, h.item, b))
     }
 
-    /// Close the card (and forget the tile under the mouse). `via`: `leave`, `page`, `click`.
+    /// The card is fully open (its buttons take `Tab` and `Enter`).
+    fn card_full(&self) -> bool {
+        self.hover.as_ref().is_some_and(|h| h.full) && self.model.page() == PageKind::Home
+    }
+
+    /// `Tab` (`back`: Shift+`Tab`) on the fully open card: the keyboard focus goes to its next
+    /// button (REQ-UX-051).
+    fn card_tab(&mut self, back: bool, now: Instant) {
+        let Some(h) = self.hover.as_ref() else { return };
+        let list = self.model.list_button(&key(h.service, &h.item.id)).is_some();
+        self.card_focus = home::card_tab(&home::card_buttons(list), self.card_focus, back);
+        let line = format!("card focus id={} button={}", h.item.id, self.card_focus.map_or("-", |b| b.name()));
+        self.model.log(now, line);
+    }
+
+    /// `Enter` on the focused button of the open card: as a click on it.
+    fn card_enter(&mut self, now: Instant) {
+        let (Some(h), Some(b)) = (self.hover.clone(), self.card_focus) else { return };
+        if b != home::CardHit::MyList {
+            self.close_card("enter", now);
+        }
+        self.model.card_press(h.service, h.item, b, now);
+    }
+
+    /// Close the card (and forget the tile under the mouse). `via`: `leave`, `page`, `click`,
+    /// `enter`.
     fn close_card(&mut self, via: &str, now: Instant) {
+        self.card_focus = None;
         if let Some(h) = self.hover.take()
             && h.open.is_some()
         {
@@ -5177,6 +5353,19 @@ impl eframe::App for App {
             raw.events.extend(group);
             ctx.request_repaint();
         }
+        // `Tab` on the details page and an open card moves the app's focus (UX-MYLIST): egui
+        // does not see it, so it puts no focus of its own on a widget.
+        if matches!(self.mode, Mode::Browse) && self.flow.transit.is_none() && (self.model.page() == PageKind::Details || self.card_full()) {
+            raw.events.retain(|e| match e {
+                Event::Key { key: Key::Tab, pressed, modifiers, .. } if !modifiers.ctrl && !modifiers.alt && !modifiers.command => {
+                    if *pressed {
+                        self.tabs.push(modifiers.shift);
+                    }
+                    false
+                }
+                _ => true,
+            });
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
@@ -5291,7 +5480,15 @@ impl eframe::App for App {
                     }
                     let art = &mut self.art;
                     let mut tex = |ctx: &egui::Context, k: &TitleKey, img: &Image| art.texture(ctx, k, img);
-                    details::draw_details(ui, area, &mut self.model, &mut tex, now);
+                    let list = details::draw_details(ui, area, &mut self.model, &mut tex, now);
+                    if self.layout_log
+                        && let (Some(l), Some(d)) = (list, self.model.details.as_ref())
+                    {
+                        // The 我的清單 button (UX-MYLIST): its state, the keyboard focus, its place.
+                        let r = l.rect;
+                        let line = format!("[ui] mylist details id={} button={} focus={} rect={:.0},{:.0},{:.0},{:.0}", d.key.id, l.button.name(), if l.focused { "mylist" } else { "play" }, r.left(), r.top(), r.width(), r.height());
+                        self.layout("mylist-details", line);
+                    }
                 }
             });
             self.sync_profiles(now);
@@ -5562,6 +5759,8 @@ mod tests {
             hover: None,
             card_rect: None,
             card_frame: false,
+            card_focus: None,
+            tabs: Vec::new(),
             hand: false,
             layout_log: false,
             last_layout: HashMap::new(),

@@ -11,10 +11,15 @@
 //!   A profile id never goes into a log line or an error message (REQ-PRF-017).
 //! - `NavPage`, `PageError`: the top bar pages other than the home (UX-NAV-BAR, REQ-UX-060,
 //!   docs/ux-flow/research-nav.md section 6).
+//! - My list (UX-MYLIST, REQ-UX-007): `Source::list_supported` and `Source::set_in_list`. A
+//!   service without them shows no 我的清單 button.
 
 use crate::catalog::{CatalogError, Details, Episode, Home, Page, Row, RowOutcome, Season, TitleRef};
 
 pub type Res<T> = Result<T, CatalogError>;
+
+/// The error of the default `Source::set_in_list` (the service has no my list).
+pub const LIST_UNSUPPORTED: &str = "my list: not supported by this service";
 
 /// A streaming service.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -298,6 +303,18 @@ pub trait Source: Send + Sync {
     fn current(&self, _ids: &[String]) -> Res<Vec<(String, crate::catalog::CurrentEp)>> {
         Ok(Vec::new())
     }
+    /// The service can add titles to my list and remove them (UX-MYLIST, REQ-UX-007). Sends no
+    /// request. False: the browse pages show no 我的清單 button. Default: false. A wrapper of
+    /// another `Source` must pass this on.
+    fn list_supported(&self) -> bool {
+        false
+    }
+    /// Add title `id` to my list (`add`) or remove it: one request, sent only when the user
+    /// presses the button. Returns whether the title is in the list after the call. Default: an
+    /// error (`LIST_UNSUPPORTED`), no request. A wrapper of another `Source` must pass this on.
+    fn set_in_list(&self, _id: &str, _add: bool) -> Res<bool> {
+        Err(CatalogError::Api(LIST_UNSUPPORTED.into()))
+    }
 }
 
 #[cfg(test)]
@@ -368,6 +385,14 @@ mod tests {
     fn default_profile_methods_unsupported() {
         assert_eq!(NoProfiles.profiles(), Err(ProfileError::Unsupported));
         assert_eq!(NoProfiles.switch_profile("P", Some(Secret::new("1234".into()))), Err(ProfileError::Unsupported));
+    }
+
+    #[test]
+    fn default_list_unsupported() {
+        assert!(!NoProfiles.list_supported());
+        for add in [true, false] {
+            assert_eq!(NoProfiles.set_in_list("1", add), Err(CatalogError::Api(LIST_UNSUPPORTED.into())));
+        }
     }
 
     #[test]

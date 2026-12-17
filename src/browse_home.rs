@@ -30,18 +30,28 @@
 //!   horizontal wheel are unchanged.
 //! - Rank numbers (REQ-UX-005): items 1 to 10 of a ranked row (`is_ranked`) show their place
 //!   beside the poster, in the normal text colour and font. Normal posters.
+//! - My list (UX-MYLIST, REQ-UX-007): the details page and the open card have a 我的清單
+//!   button for a service whose `Source::list_supported` is true (none for the others). A title
+//!   is in the list when it is in the `queue` row of the home (`Model::list_button`, no
+//!   request). A press sends one `Job::List`; the button takes no press until the reply. On
+//!   success the `queue` row of the home (and of the 我的清單 page) changes in place, no
+//!   request: the title goes to its front or out of it, the row comes when the list was empty
+//!   and goes when it becomes empty (`Model::list_done`). On failure nothing changes and one
+//!   line of error shows at the bottom. Keys: `Tab` moves the keyboard focus to the button,
+//!   `Enter` presses it (REQ-UX-051).
 //! - Neutral colours and text only (REQ-UX-050).
 
-use crate::browse::{Dir, Load, Model, PageKind};
-use crate::catalog::{Billboard, Kind};
-use crate::service::{NavPage, ServiceId, TitleKey};
+use crate::browse::{Dir, Job, Load, Model, PageKind, RowState, LIST_CONTEXT};
+use crate::browse_nav::Tab;
+use crate::catalog::{Billboard, Kind, Row, RowId, TitleRef};
+use crate::service::{NavPage, Res, ServiceId, TitleKey};
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Instant;
 // Style values live in `theme` (TD-UI-THEME). `pub use` keeps `home::X` paths of other files valid.
 pub use crate::theme::home::{ADD_W, BAR_GAP, BILLBOARD_H, MENU_ITEM_H, TILE_MAX_W, TRACK};
 use crate::theme::home::{
-    ACCENT, ARROW_BG, ARROW_DISABLED, BACK_W, BAR_BG, BAR_PAD, BILLBOARD_EMPTY, BILLBOARD_SHADE, BILLBOARD_TINT, CARD_BG, CARD_BTN, CARD_BTN_BG, CARD_BTN_RING, CARD_PAD, CARD_PIC_EMPTY, CARD_SHADOW, CARD_TEXT, DIM, FONT_BILLBOARD_BUTTON, FONT_BILLBOARD_SYNOPSIS,
+    ACCENT, ARROW_BG, ARROW_DISABLED, BACK_W, BAR_BG, BAR_PAD, BILLBOARD_EMPTY, BILLBOARD_SHADE, BILLBOARD_TINT, CARD_BG, CARD_BTN, CARD_BTN_BG, CARD_BTN_RING, CARD_FOCUS_GAP, CARD_PAD, CARD_PIC_EMPTY, CARD_SHADOW, CARD_TEXT, DIM, FONT_BILLBOARD_BUTTON, FONT_BILLBOARD_SYNOPSIS,
     FONT_BILLBOARD_TITLE, FONT_CARD_LINE, FONT_CARD_PIC_TITLE, FONT_CARD_PROGRESS, FONT_RANK, MARGIN, RADIUS_ARROW, RADIUS_BAR_FOCUS, RADIUS_BILLBOARD_FOCUS, RADIUS_CARD, RADIUS_CARD_PIC, RADIUS_MENU, RADIUS_MENU_FOCUS, RADIUS_PROGRESS, RADIUS_RANK, RANK_BG,
 };
 
@@ -325,11 +335,11 @@ impl Model {
     }
 
     /// A button of the open card (UX-CARD, REQ-UX-004): 播放 and 更多資訊 as the billboard
-    /// buttons; 我的清單 shows the message of the top bar item until UX-MYLIST.
+    /// buttons; 我的清單 adds the title to my list or removes it (UX-MYLIST).
     pub fn card_press(&mut self, service: ServiceId, item: crate::catalog::TitleRef, b: CardHit, now: Instant) {
         self.log(now, format!("card {} id={}", b.name(), item.id));
         match b {
-            CardHit::MyList => self.notice = Some((MYLIST_LATER.to_string(), now)),
+            CardHit::MyList => self.list_press(service, &item, "card", now),
             CardHit::Play => self.open_then_play(service, item, true, now),
             CardHit::Info | CardHit::Open => self.open_then_play(service, item, false, now),
         }
@@ -693,6 +703,200 @@ pub fn draw_rank(p: &egui::Painter, tile: Rect, n: usize) {
 }
 
 // ---------------------------------------------------------------------------------------------
+// My list (UX-MYLIST, REQ-UX-007)
+
+/// Text of the 我的清單 button while the title is not in the list.
+pub const LIST_ADD: &str = "加入我的清單";
+/// Text of the 我的清單 button while the title is in the list.
+pub const LIST_REMOVE: &str = "移除";
+
+/// My list state of the browse window (`Model::lists`).
+#[derive(Default)]
+pub struct Lists {
+    /// The services whose `Source::list_supported` is true (set at the start). The titles of
+    /// the others have no 我的清單 button.
+    pub supported: BTreeSet<ServiceId>,
+    /// Changes sent and not answered yet, with the time of the press: the button takes no
+    /// press until the reply (no add and remove from a double press).
+    pub busy: HashMap<TitleKey, Instant>,
+    /// The rank of a list row dropped when it became empty, by tab and service: the row comes
+    /// back at the same place.
+    gone: HashMap<(Tab, ServiceId), usize>,
+}
+
+/// The state of the 我的清單 button of a title.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ListButton {
+    pub in_list: bool,
+    /// A change was sent: the button waits for the reply.
+    pub busy: bool,
+}
+
+impl ListButton {
+    /// The text of the button: what a press does.
+    pub fn label(self) -> &'static str {
+        if self.in_list { LIST_REMOVE } else { LIST_ADD }
+    }
+
+    /// For log lines: `add`, `remove` or `busy`.
+    pub fn name(self) -> &'static str {
+        match (self.busy, self.in_list) {
+            (true, _) => "busy",
+            (false, true) => "remove",
+            (false, false) => "add",
+        }
+    }
+}
+
+impl Model {
+    /// The 我的清單 button of `key`. None: the service has no my list (no button, REQ-UX-007).
+    /// The title is in the list when it is in a `queue` row of the service on the home.
+    pub fn list_button(&self, key: &TitleKey) -> Option<ListButton> {
+        if !self.lists.supported.contains(&key.service) {
+            return None;
+        }
+        let in_list = self.home_tab().rows.iter().any(|r| r.service == key.service && r.row.context == LIST_CONTEXT && r.row.items.iter().any(|t| t.id == key.id));
+        Some(ListButton { in_list, busy: self.lists.busy.contains_key(key) })
+    }
+
+    /// A press of the 我的清單 button of `item` (`via`: `details` or `card`): add it, or remove
+    /// it when it is in the list. One request; none while one for the title is in flight.
+    pub fn list_press(&mut self, service: ServiceId, item: &TitleRef, via: &str, now: Instant) {
+        let key = TitleKey::new(service, item.id.clone());
+        let Some(b) = self.list_button(&key) else {
+            self.log(now, format!("list press id={} via={via}: no my list", item.id));
+            return;
+        };
+        if b.busy {
+            self.log(now, format!("list press id={} via={via}: busy", item.id));
+            return;
+        }
+        let add = !b.in_list;
+        self.lists.busy.insert(key, now);
+        self.log(now, format!("list send id={} add={add} via={via}", item.id));
+        self.send(Job::List { service, item: item.clone(), add }, false);
+    }
+
+    /// `Enter` on the 我的清單 button of the details page.
+    pub(crate) fn details_list_press(&mut self, now: Instant) {
+        let Some((service, item)) = self.details.as_ref().map(|d| (d.key.service, d.item.clone())) else { return };
+        self.list_press(service, &item, "details", now);
+    }
+
+    /// `Tab` on the details page (REQ-UX-051): the keyboard focus goes from the play button to
+    /// the 我的清單 button and back. No button (no my list): the focus stays on play.
+    pub fn details_tab(&mut self, now: Instant) {
+        let Some(key) = self.details.as_ref().map(|d| d.key.clone()) else { return };
+        let has = self.list_button(&key).is_some();
+        let Some(d) = self.details.as_mut() else { return };
+        d.list_focus = has && !d.list_focus;
+        let to = if d.list_focus { "mylist" } else { "play" };
+        self.log(now, format!("details focus={to}"));
+    }
+
+    /// The reply of a `Job::List`: on success the list rows change (`list_rows`), else one line
+    /// of error at the bottom and the button as before.
+    pub(crate) fn list_done(&mut self, service: ServiceId, item: TitleRef, add: bool, r: Res<bool>, now: Instant) {
+        let key = TitleKey::new(service, item.id.clone());
+        let ms = self.lists.busy.remove(&key).map_or(0, |t| now.saturating_duration_since(t).as_millis());
+        match r {
+            Ok(in_list) => {
+                self.log(now, format!("list done id={} add={add} in_list={in_list} ms={ms}", item.id));
+                for tab in [None, Some(NavPage::My)] {
+                    self.with_tab(tab, |m| m.list_rows(tab, service, &item, in_list, now));
+                }
+            }
+            Err(e) => {
+                self.log(now, format!("error list id={} add={add} ms={ms} ({e})", item.id));
+                self.notice = Some((format!("我的清單沒有更新：{e}"), now));
+            }
+        }
+    }
+
+    /// Put `item` in the list row of `service` in the shown state (`self.home`, the state of
+    /// `tab`), or take it out (`in_list` false), with no request. The row is the first `queue`
+    /// row of the service. A new title goes to its front, as the service puts it. No row and a
+    /// title to add: a new row, at the place of the row dropped before, else after the last row
+    /// of the service. The row is dropped when it becomes empty. The focus stays on the same
+    /// row and title.
+    fn list_rows(&mut self, tab: Tab, service: ServiceId, item: &TitleRef, in_list: bool, now: Instant) {
+        if !self.home.sections.iter().any(|s| s.service == service && s.load == Load::Ready && s.expired.is_none()) {
+            return;
+        }
+        let range = self.rows_of(service);
+        let tab_name = tab.map_or("home", NavPage::name);
+        let found = range.clone().find(|&i| self.home.rows[i].row.context == LIST_CONTEXT);
+        match (found, in_list) {
+            (Some(ri), true) => {
+                let r = &mut self.home.rows[ri];
+                if r.row.items.iter().any(|t| t.id == item.id) {
+                    return;
+                }
+                r.row.items.insert(0, item.clone());
+                r.row.length += 1;
+                // The focus and the first visible column stay on the same titles.
+                r.col += 1;
+                if r.left > 0 {
+                    r.left += 1;
+                }
+                let n = r.row.items.len();
+                r.next = (n < r.row.length).then_some(n as u32);
+                let len = r.row.length;
+                self.log(now, format!("list row tab={tab_name} service={} id={} op=insert row={ri} items={len}", service.name(), item.id));
+            }
+            (Some(ri), false) => {
+                let r = &mut self.home.rows[ri];
+                let Some(c) = r.row.items.iter().position(|t| t.id == item.id) else { return };
+                r.row.items.remove(c);
+                r.row.length = r.row.length.saturating_sub(1);
+                let n = r.row.items.len();
+                r.next = (n < r.row.length).then_some(n as u32);
+                if c < r.col {
+                    r.col -= 1;
+                }
+                if c < r.left {
+                    r.left -= 1;
+                }
+                r.col = r.col.min(n.saturating_sub(1));
+                r.left = r.left.min(r.col);
+                let (rank, len) = (r.row.rank, r.row.length);
+                if n > 0 || len > 0 {
+                    self.log(now, format!("list row tab={tab_name} service={} id={} op=remove row={ri} items={len}", service.name(), item.id));
+                    return;
+                }
+                // The list is empty: its row goes, as the service gives no empty row.
+                self.lists.gone.insert((tab, service), rank);
+                let anchor = self.anchor();
+                self.home.rows.remove(ri);
+                let last = self.home.rows.len().saturating_sub(1);
+                if self.home.focus > ri {
+                    self.home.focus -= 1;
+                }
+                self.home.focus = self.home.focus.min(last);
+                self.restore(anchor.map(|(a, off)| (if a > ri { a - 1 } else { a.min(last) }, off)));
+                self.log(now, format!("list row tab={tab_name} service={} id={} op=drop row={ri} items=0", service.name(), item.id));
+            }
+            (None, true) => {
+                let rows = &self.home.rows[range.clone()];
+                let rank = self.lists.gone.get(&(tab, service)).copied().unwrap_or_else(|| rows.iter().map(|r| r.row.rank + 1).max().unwrap_or(0));
+                let generation = rows.first().map_or(0, |r| r.row.id.generation);
+                let at = range.start + rows.partition_point(|r| r.row.rank <= rank);
+                let row = Row { rank, id: RowId { generation, list_id: format!("mylist-{}", service.name()) }, context: LIST_CONTEXT.into(), name: NavPage::My.label().into(), length: 1, items: vec![item.clone()] };
+                let anchor = self.anchor();
+                let had = !self.home.rows.is_empty();
+                self.home.rows.insert(at, RowState { service, row, next: None, loading: false, failed: false, col: 0, left: 0 });
+                if had && self.home.focus >= at {
+                    self.home.focus += 1;
+                }
+                self.restore(anchor.map(|(a, off)| (if a >= at { a + 1 } else { a }, off)));
+                self.log(now, format!("list row tab={tab_name} service={} id={} op=add row={at} items=1", service.name(), item.id));
+            }
+            (None, false) => {}
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // Cards (UX-CARD, REQ-UX-004, 006, 063)
 
 /// Part of the next tile that shows at the right end of a row (REQ-UX-063: 10 % to 50 %).
@@ -772,6 +976,31 @@ pub struct CardView {
     pub episode: Option<String>,
     /// Watched fraction and "已看/總長" text, e.g. "19 分鐘/59 分鐘".
     pub progress: Option<(f32, String)>,
+    /// The 我的清單 button (UX-MYLIST). None: the service has no my list, no button.
+    pub list: Option<ListButton>,
+    /// The button with the keyboard focus (`Tab`, REQ-UX-051).
+    pub focus: Option<CardHit>,
+}
+
+/// The buttons of the open card, in `Tab` order: 我的清單 only with `list` (UX-MYLIST).
+pub fn card_buttons(list: bool) -> Vec<CardHit> {
+    if list { vec![CardHit::Play, CardHit::MyList, CardHit::Info] } else { vec![CardHit::Play, CardHit::Info] }
+}
+
+/// `Tab` on the open card: the next button of `buttons` after `focus` (`back`: the one before),
+/// round from the last to the first.
+pub fn card_tab(buttons: &[CardHit], focus: Option<CardHit>, back: bool) -> Option<CardHit> {
+    let n = buttons.len();
+    if n == 0 {
+        return None;
+    }
+    let i = match (focus.and_then(|f| buttons.iter().position(|b| *b == f)), back) {
+        (None, false) => 0,
+        (None, true) => n - 1,
+        (Some(i), false) => (i + 1) % n,
+        (Some(i), true) => (i + n - 1) % n,
+    };
+    Some(buttons[i])
 }
 
 /// "<watched> 分鐘/<total> 分鐘" (REQ-UX-006), whole minutes, rounded.
@@ -824,11 +1053,20 @@ pub fn card_rects(tile: Rect, area: Rect, info_h: f32) -> (Rect, Rect) {
     (img, Rect::from_min_max(img.min, Pos2::new(img.right(), img.bottom() + info_h)))
 }
 
-/// The round button `hit` in `r`: a neutral icon (REQ-UX-050).
-fn card_button(ui: &mut egui::Ui, r: Rect, hit: CardHit, id: egui::Id) -> bool {
+/// The round button `hit` in `r`: a neutral icon (REQ-UX-050). `list`: the state of the
+/// 我的清單 button (a check mark while the title is in the list, dimmed while busy, its text on
+/// hover). `focused`: a ring around it (keyboard focus).
+fn card_button(ui: &mut egui::Ui, r: Rect, hit: CardHit, id: egui::Id, list: Option<ListButton>, focused: bool) -> bool {
     let resp = ui.interact(r, id, Sense::click());
+    let resp = match list.filter(|_| hit == CardHit::MyList) {
+        Some(b) => resp.on_hover_text(b.label()),
+        None => resp,
+    };
     let p = ui.painter();
     let (c, rad) = (r.center(), r.width() / 2.0);
+    if focused {
+        p.circle_stroke(c, rad + CARD_FOCUS_GAP, Stroke::new(2.0, ACCENT));
+    }
     let ink = if hit == CardHit::Play {
         p.circle_filled(c, rad, if resp.hovered() { ACCENT } else { Color32::WHITE });
         Color32::BLACK
@@ -837,12 +1075,17 @@ fn card_button(ui: &mut egui::Ui, r: Rect, hit: CardHit, id: egui::Id) -> bool {
         p.circle_stroke(c, rad - 1.0, Stroke::new(2.0, if resp.hovered() { Color32::WHITE } else { CARD_BTN_RING }));
         Color32::WHITE
     };
+    let ink = if list.is_some_and(|b| b.busy) { CARD_BTN_RING } else { ink };
     let s = Stroke::new(2.0, ink);
     let d = rad * 0.4;
     match hit {
         CardHit::Play => {
             let pts = vec![Pos2::new(c.x - d * 0.7, c.y - d), Pos2::new(c.x + d, c.y), Pos2::new(c.x - d * 0.7, c.y + d)];
             p.add(egui::Shape::convex_polygon(pts, ink, Stroke::NONE));
+        }
+        CardHit::MyList if list.is_some_and(|b| b.in_list) => {
+            p.line_segment([Pos2::new(c.x - d, c.y), Pos2::new(c.x - d * 0.25, c.y + d * 0.7)], s);
+            p.line_segment([Pos2::new(c.x - d * 0.25, c.y + d * 0.7), Pos2::new(c.x + d, c.y - d * 0.7)], s);
         }
         CardHit::MyList => {
             p.line_segment([Pos2::new(c.x - d, c.y), Pos2::new(c.x + d, c.y)], s);
@@ -895,7 +1138,7 @@ pub fn draw_card(ctx: &egui::Context, area: Rect, h: &Hover, v: &CardView, now: 
         }
         let mut x = whole.left() + CARD_PAD;
         let by = img.bottom() + CARD_PAD;
-        for b in [CardHit::Play, CardHit::MyList, CardHit::Info] {
+        for b in card_buttons(v.list.is_some()) {
             let r = if b == CardHit::Info {
                 Rect::from_min_size(Pos2::new(whole.right() - CARD_PAD - CARD_BTN, by), Vec2::splat(CARD_BTN))
             } else {
@@ -903,7 +1146,7 @@ pub fn draw_card(ctx: &egui::Context, area: Rect, h: &Hover, v: &CardView, now: 
                 x = r.right() + 8.0;
                 r
             };
-            if card_button(ui, r, b, egui::Id::unique(("home-card-btn", b.name()))) {
+            if card_button(ui, r, b, egui::Id::unique(("home-card-btn", b.name())), v.list, v.focus == Some(b)) {
                 hit = Some(b);
             }
             rects.push((b, r));
@@ -1400,4 +1643,206 @@ mod tests {
             }
         }
     }
+
+    // ---- my list (UX-MYLIST) ----
+
+    /// The ids of the first `queue` row of the Netflix rows of the shown tab, or None.
+    fn list_ids(m: &Model) -> Option<Vec<String>> {
+        m.home.rows.iter().find(|r| r.service == ServiceId::Netflix && r.row.context == LIST_CONTEXT).map(|r| r.row.items.iter().map(|t| t.id.clone()).collect())
+    }
+
+    /// The ids of the `queue` row of a new home of `f`, or None.
+    fn fake_list(f: &FakeSource) -> Option<Vec<String>> {
+        let h = f.home(crate::browse::HOME_ROWS, PER_ROW).unwrap();
+        h.rows.iter().find(|r| r.context == LIST_CONTEXT).map(|r| r.items.iter().map(|t| t.id.clone()).collect())
+    }
+
+    /// A title of the rows of `m` that is not in its 我的清單 row.
+    fn not_listed(m: &Model) -> TitleRef {
+        let list = list_ids(m).unwrap_or_default();
+        m.home.rows.iter().flat_map(|r| &r.row.items).find(|t| !list.contains(&t.id)).unwrap().clone()
+    }
+
+    fn title(m: &Model, context: &str, col: usize) -> TitleRef {
+        m.home.rows.iter().find(|r| r.row.context == context).unwrap().row.items[col].clone()
+    }
+
+    fn with_list(src: &FakeSource) -> (Model, Instant) {
+        let (mut m, t) = ready(src);
+        assert!(src.list_supported());
+        m.lists.supported.insert(ServiceId::Netflix);
+        (m, t)
+    }
+
+    /// REQ-UX-007: add a title, it is at the front of the 我的清單 row and the button says 移除;
+    /// remove it, it is gone and the button says 加入我的清單. One request each, the fake's
+    /// list (its next home) changes the same way. The focus stays on its title.
+    #[test]
+    fn list_add_and_remove() {
+        let f = fake();
+        let (mut m, t) = with_list(&f);
+        let item = not_listed(&m);
+        let key = TitleKey::new(ServiceId::Netflix, item.id.clone());
+        let before = list_ids(&m).unwrap();
+        assert!(!before.contains(&item.id));
+        let b = m.list_button(&key).unwrap();
+        assert_eq!((b, b.label(), b.name()), (ListButton { in_list: false, busy: false }, LIST_ADD, "add"));
+        let qi = m.home.rows.iter().position(|r| r.row.context == LIST_CONTEXT).unwrap();
+        let len = m.home.rows[qi].row.length;
+        m.home.rows[qi].col = 2;
+        let focused = m.home.rows[qi].row.items[2].id.clone();
+        m.card_press(ServiceId::Netflix, item.clone(), CardHit::MyList, t);
+        assert!(matches!(m.out.as_slice(), [(Job::List { add: true, .. }, _)]), "{:?}", m.out);
+        assert!(m.list_button(&key).unwrap().busy);
+        // A second press before the reply sends nothing.
+        m.list_press(ServiceId::Netflix, &item, "card", t);
+        assert_eq!(m.out.len(), 1);
+        assert!(logged(&m, &format!("list press id={} via=card: busy", item.id)));
+        settle(&mut m, &f, t);
+        let after = list_ids(&m).unwrap();
+        assert_eq!(after[0], item.id);
+        assert_eq!(&after[1..], &before[..]);
+        let r = &m.home.rows[qi];
+        assert_eq!((r.row.length, &r.row.items[r.col].id), (len + 1, &focused));
+        assert_eq!(m.list_button(&key).unwrap(), ListButton { in_list: true, busy: false });
+        assert_eq!(m.list_button(&key).unwrap().label(), LIST_REMOVE);
+        assert_eq!(fake_list(&f).unwrap()[0], item.id);
+        assert!(logged(&m, &format!("list done id={} add=true in_list=true", item.id)));
+        assert!(logged(&m, &format!("op=insert row={qi}")));
+        // Remove it again.
+        m.list_press(ServiceId::Netflix, &item, "details", t);
+        assert!(matches!(m.out.as_slice(), [(Job::List { add: false, .. }, _)]));
+        settle(&mut m, &f, t);
+        assert_eq!(list_ids(&m).unwrap(), before);
+        assert_eq!(m.home.rows[qi].row.length, len);
+        assert!(!m.list_button(&key).unwrap().in_list);
+        assert!(!fake_list(&f).unwrap().contains(&item.id));
+        assert!(m.notice.is_none());
+    }
+
+    /// REQ-UX-007: a profile whose home has no 我的清單 row (the kids profile of the fixture):
+    /// the first add brings the row, after the last row; removing the last title takes it out
+    /// again, and the next add brings it back at the same place. The fake's home does the same.
+    #[test]
+    fn list_row_comes_and_goes() {
+        let f = fake();
+        f.switch_profile("FAKEPRF-K3", None).unwrap();
+        let (mut m, t) = with_list(&f);
+        assert_eq!(list_ids(&m), None);
+        assert_eq!(fake_list(&f), None);
+        let rows = m.home.rows.len();
+        let item = title(&m, "genre", 1);
+        m.list_press(ServiceId::Netflix, &item, "details", t);
+        settle(&mut m, &f, t);
+        assert_eq!(list_ids(&m), Some(vec![item.id.clone()]));
+        assert_eq!(m.home.rows.len(), rows + 1);
+        let r = m.home.rows.last().unwrap();
+        assert_eq!((r.row.name.as_str(), r.row.length, r.next), (NavPage::My.label(), 1, None));
+        assert_eq!(fake_list(&f), Some(vec![item.id.clone()]));
+        let fh = f.home(crate::browse::HOME_ROWS, PER_ROW).unwrap();
+        assert_eq!((fh.rows.len(), fh.rows.last().unwrap().rank), (rows + 1, r.row.rank));
+        // The other rows keep their ids (the fake gives the new row the next index).
+        let fr = f.row_op(&fh.rows[0], 0, crate::browse::HOME_ROWS, PER_ROW).unwrap();
+        assert!(matches!(fr, crate::catalog::RowOutcome::Page(p) if p.items[0].id == fh.rows[0].items[0].id));
+        m.home.focus = rows;
+        m.list_press(ServiceId::Netflix, &item, "card", t);
+        settle(&mut m, &f, t);
+        assert_eq!(list_ids(&m), None);
+        assert_eq!(m.home.rows.len(), rows);
+        assert_eq!(m.home.focus, rows - 1);
+        assert_eq!(fake_list(&f), None);
+        assert!(logged(&m, "op=drop"));
+        m.list_press(ServiceId::Netflix, &item, "card", t);
+        settle(&mut m, &f, t);
+        assert_eq!(m.home.rows.len(), rows + 1);
+        assert_eq!(m.home.rows.last().unwrap().row.context, LIST_CONTEXT);
+    }
+
+    /// A failed change (fail window `list`): the button as before, one line at the bottom, a
+    /// press takes again.
+    #[test]
+    fn list_failure_keeps_button() {
+        let mut f = fake();
+        f.fail = vec![crate::browse::FakeFail { op: "list".into(), from: std::time::Duration::ZERO, to: std::time::Duration::from_secs(3600) }];
+        let (mut m, t) = with_list(&f);
+        let item = not_listed(&m);
+        let key = TitleKey::new(ServiceId::Netflix, item.id.clone());
+        let before = list_ids(&m);
+        m.list_press(ServiceId::Netflix, &item, "card", t);
+        settle(&mut m, &f, t);
+        assert_eq!(list_ids(&m), before);
+        assert_eq!(m.list_button(&key).unwrap(), ListButton { in_list: false, busy: false });
+        let (msg, _) = m.notice.clone().unwrap();
+        assert!(msg.starts_with("我的清單沒有更新") && !msg.contains('\n'), "{msg}");
+        assert!(logged(&m, &format!("error list id={} add=true", item.id)));
+        m.list_press(ServiceId::Netflix, &item, "card", t);
+        assert_eq!(m.out.len(), 1);
+    }
+
+    /// REQ-UX-007: no my list (the Disney+ fake, the real Netflix and Disney+ catalogs for now):
+    /// no button, a press sends nothing.
+    #[test]
+    fn list_unsupported_no_button() {
+        let d = FakeSource::load_disney(&fixtures()).unwrap().unwrap();
+        assert!(!d.list_supported());
+        assert!(d.set_in_list("1", true).is_err());
+        let f = fake();
+        let (mut m, t) = ready(&f);
+        // The service is not in `lists.supported`: no button.
+        let item = not_listed(&m);
+        assert_eq!(m.list_button(&TitleKey::new(ServiceId::Netflix, item.id.clone())), None);
+        assert_eq!(m.list_button(&TitleKey::new(ServiceId::Disney, item.id.clone())), None);
+        m.list_press(ServiceId::Netflix, &item, "card", t);
+        assert!(m.out.is_empty());
+        assert!(logged(&m, "no my list"));
+        assert_eq!(card_buttons(false), [CardHit::Play, CardHit::Info]);
+        // The real catalogs: the default methods, no request.
+        let site = crate::msl::Site {
+            esn: String::new(),
+            build_identifier: String::new(),
+            locale: String::new(),
+            ui_version: String::new(),
+            browser_version: String::new(),
+            os_name: String::new(),
+            os_version: String::new(),
+            client_version: String::new(),
+            auth_url: String::new(),
+            api_url: String::new(),
+            profile_guid: String::new(),
+            ads_plan: false,
+            catalog_diag: String::new(),
+        };
+        let cookies = crate::msl::Cookies { netflix_id: String::new(), secure_netflix_id: String::new(), nfvdid: None };
+        let nf = crate::catalog::Catalog::new(cookies, std::sync::Arc::new(std::sync::RwLock::new(site)));
+        struct NoToken;
+        impl crate::disney_catalog::AccessToken for NoToken {
+            fn access_token(&self) -> Res<String> {
+                Err(crate::catalog::CatalogError::Network)
+            }
+        }
+        let ds = crate::disney_catalog::DisneyCatalog::new(HashMap::new(), crate::disney_catalog::Session::default(), Box::new(NoToken));
+        for src in [&nf as &dyn Source, &ds] {
+            assert!(!src.list_supported());
+            assert_eq!(src.set_in_list("1", true), Err(crate::catalog::CatalogError::Api(crate::service::LIST_UNSUPPORTED.into())));
+        }
+    }
+
+    /// REQ-UX-051: `Tab` order of the card buttons, both ways, round.
+    #[test]
+    fn card_tab_order() {
+        let all = card_buttons(true);
+        assert_eq!(all, [CardHit::Play, CardHit::MyList, CardHit::Info]);
+        let mut f = None;
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            f = card_tab(&all, f, false);
+            seen.push(f.unwrap());
+        }
+        assert_eq!(seen, [CardHit::Play, CardHit::MyList, CardHit::Info, CardHit::Play]);
+        assert_eq!(card_tab(&all, None, true), Some(CardHit::Info));
+        assert_eq!(card_tab(&all, Some(CardHit::Play), true), Some(CardHit::Info));
+        assert_eq!(card_tab(&card_buttons(false), Some(CardHit::Play), false), Some(CardHit::Info));
+        assert_eq!(card_tab(&[], None, false), None);
+    }
+
 }

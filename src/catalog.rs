@@ -23,6 +23,10 @@ const SEARCH_MAX: u32 = 48;
 const LOCO_ROWS: usize = 50;
 /// Extra LoCo ranks whose items come with the first home request (billboard and empty rows are dropped).
 const HOME_SLACK: usize = 2;
+/// `context` of the home row of 我的清單 (UX-NAV-MY).
+const QUEUE: &str = "queue";
+/// The top bar pages of the Netflix catalog (UX-NAV-MY, `Source::pages`).
+pub const PAGES: [service::NavPage; 1] = [service::NavPage::My];
 const TTL_HOME: Duration = Duration::from_secs(10 * 60);
 const TTL_DETAILS: Duration = Duration::from_secs(60 * 60);
 const TTL_SEARCH: Duration = Duration::from_secs(15 * 60);
@@ -901,6 +905,31 @@ impl Catalog {
         Ok(Some(row))
     }
 
+    /// The 我的清單 page (UX-NAV-MY, REQ-UX-060): one row, the `queue` row of the home, with its
+    /// items in the order of the home. It is the same data as the home: with a fresh home in the
+    /// cache no request is sent; without one the home is fetched (`home(rows, per_row)`). A queue
+    /// row past the rows with items gets its items as `home` fills rows (one "home rows" request).
+    /// No `queue` row (an empty list is not in the home): a page without rows.
+    pub fn my_list(&self, rows: usize, per_row: usize) -> Res<Home> {
+        let index = match self.queue_index() {
+            Some(i) => i,
+            None => {
+                self.home(rows, per_row)?;
+                self.queue_index().flatten()
+            }
+        };
+        let Some(index) = index else { return Ok(Home { generation: self.lock().generation, rows: Vec::new(), billboard: None }) };
+        let home = self.home(index + 1, per_row)?;
+        Ok(Home { generation: home.generation, rows: home.rows.into_iter().filter(|r| r.context == QUEUE).take(1).collect(), billboard: None })
+    }
+
+    /// The index of the `queue` row in the cached home. None: no fresh home in the cache.
+    fn queue_index(&self) -> Option<Option<usize>> {
+        let st = self.lock();
+        let h = st.home.as_ref().filter(|h| self.fresh(h.at, TTL_HOME))?;
+        Some(h.rows.iter().position(|r| r.row.context == QUEUE))
+    }
+
     /// After playback: drop the cached details and episode pages of `id`, and the continueWatching
     /// items (the next `home` or `continue_watching` reads them again, without a new generation).
     pub fn invalidate_after_play(&self, id: u64) {
@@ -1637,6 +1666,16 @@ impl service::Source for Catalog {
     fn current(&self, ids: &[String]) -> Res<Vec<(String, CurrentEp)>> {
         let nums: Vec<u64> = ids.iter().filter_map(|id| service::netflix_id(id)).collect();
         Ok(Catalog::current(self, &nums)?.into_iter().map(|(id, c)| (id.to_string(), c)).collect())
+    }
+    /// 我的清單 only (UX-NAV-MY). No request.
+    fn pages(&self) -> Vec<service::NavPage> {
+        PAGES.to_vec()
+    }
+    fn page(&self, kind: service::NavPage, rows: usize, per_row: usize) -> Result<Home, service::PageError> {
+        match kind {
+            service::NavPage::My => Ok(Catalog::my_list(self, rows, per_row)?),
+            _ => Err(service::PageError::Unsupported),
+        }
     }
 }
 
@@ -2631,6 +2670,98 @@ mod tests {
         // A profile without the row.
         let t2 = fake(|_| ok(home_graph(&[L("L-POP", "popularTitles", "Popular", 3)])));
         assert_eq!(t2.cat.continue_watching().unwrap(), None);
+    }
+
+    /// UX-NAV-MY: 我的清單 is the `queue` row of the home, the same data: no request after the
+    /// home, items in the home order.
+    #[test]
+    fn my_list_is_home_queue_row() {
+        use crate::service::{NavPage, PageError, Source};
+        const LISTS: &[L] = &[
+            L("L-CW", "continueWatching", "Continue", 3),
+            L("L-MY", "queue", "My List", 2),
+            L("L-POP", "popularTitles", "Popular", 30),
+        ];
+        let t = fake(|p| {
+            assert!(is_home(p), "only the home is asked for");
+            ok(home_graph(LISTS))
+        });
+        assert_eq!(Source::pages(&t.cat), [NavPage::My]);
+        assert_eq!(t.posts(), 0, "pages sends no request");
+        let home = Source::home(&t.cat, 10, 20).unwrap();
+        assert_eq!(t.posts(), 1);
+        let my = Source::page(&t.cat, NavPage::My, 10, 20).unwrap();
+        assert_eq!(t.posts(), 1, "the page uses the home data");
+        assert_eq!(my.generation, home.generation);
+        assert_eq!(my.billboard, None);
+        assert_eq!(my.rows, [home.rows[1].clone()]);
+        let ids: Vec<&str> = my.rows[0].items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, ["2000", "2001"], "the order of the home row");
+        // Paging the row is paging the home row (same RowId).
+        assert_eq!(my.rows[0].id, RowId { generation: 1, list_id: "L-MY".into() });
+        for k in [NavPage::Shows, NavPage::Movies, NavPage::New, NavPage::Languages] {
+            assert_eq!(Source::page(&t.cat, k, 10, 20), Err(PageError::Unsupported));
+        }
+        assert_eq!(t.posts(), 1);
+    }
+
+    /// UX-NAV-MY: no `queue` row (an empty list is left out of the home): an empty page, no error.
+    #[test]
+    fn my_list_without_queue_row_is_empty() {
+        use crate::service::{NavPage, Source};
+        let t = fake(|_| ok(home_graph(HOME1)));
+        let home = t.cat.home(10, 20).unwrap();
+        let my = Source::page(&t.cat, NavPage::My, 10, 20).unwrap();
+        assert!(my.rows.is_empty());
+        assert_eq!(my.generation, home.generation);
+        assert_eq!(t.posts(), 1);
+    }
+
+    /// UX-NAV-MY: without a fresh home the page fetches the home (one request, the same kind),
+    /// and the home after it comes from the cache.
+    #[test]
+    fn my_list_fetches_home_when_not_cached() {
+        use crate::service::{NavPage, Source};
+        const LISTS: &[L] = &[L("L-MY", "queue", "My List", 2), L("L-POP", "popularTitles", "Popular", 30)];
+        let t = fake(|p| {
+            assert!(is_home(p));
+            ok(home_graph(LISTS))
+        });
+        let my = Source::page(&t.cat, NavPage::My, 10, 20).unwrap();
+        assert_eq!(t.posts(), 1);
+        assert_eq!((my.rows.len(), my.rows[0].context.as_str(), my.rows[0].items.len()), (1, "queue", 2));
+        t.cat.home(10, 20).unwrap();
+        assert_eq!(t.posts(), 1);
+        // An old home is fetched again: a new generation.
+        t.advance(TTL_HOME);
+        let again = Source::page(&t.cat, NavPage::My, 10, 20).unwrap();
+        assert_eq!((t.posts(), again.generation), (2, 2));
+    }
+
+    /// UX-NAV-MY: a queue row past the rows with items gets its items as `home` fills rows.
+    #[test]
+    fn my_list_far_row_filled_once() {
+        use crate::service::{NavPage, Source};
+        const LISTS: &[L] = &[
+            L("L-A", "genre", "A", 5),
+            L("L-B", "genre", "B", 5),
+            L("L-C", "genre", "C", 5),
+            L("L-MY", "queue", "My List", 5),
+        ];
+        let t = fake(|p| {
+            if is_home(p) {
+                return ok(home_graph(LISTS));
+            }
+            assert_eq!(first_list(p).as_deref(), Some("L-MY"), "only the queue row lacks items");
+            ok(row_graph("L-MY", 0, 3))
+        });
+        t.cat.home(1, 3).unwrap();
+        assert_eq!(t.posts(), 1);
+        let my = Source::page(&t.cat, NavPage::My, 1, 3).unwrap();
+        assert_eq!(t.posts(), 2);
+        assert_eq!(my.rows[0].items.len(), 3);
+        Source::page(&t.cat, NavPage::My, 1, 3).unwrap();
+        assert_eq!(t.posts(), 2, "filled once");
     }
 
     /// Server whose home is regenerated on each home request (list ids "L-POP-N", "L-NEW-N").

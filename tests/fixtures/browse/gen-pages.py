@@ -3,7 +3,8 @@
 directory: python3 gen-pages.py
 
 - Netflix fake: page-<name>.json for the 5 pages (shows, movies, new, my, languages), with
-  titles of titles.json (ids 81000..81149; ids 81001 + 3k are shows).
+  titles of titles.json (ids 81000..81149; ids 81001 + 3k are shows). page-my.json is the
+  `queue` row of home.json, as the real catalog gives 我的清單 (UX-NAV-MY): run gen.py first.
 - Disney+ fake: disney-page-shows.json, disney-page-movies.json and disney-page-my.json (the
   watchlist, opened by 我的清單, UX-NAV-BAR2) only. The other pages are not supported by the
   Disney+ fake: a page with one service has one section.
@@ -22,6 +23,13 @@ def disney(n):
     return f"entity-00000000-0000-4000-8000-{n:012d}"
 
 
+def home_queue():
+    """The items of the `queue` row of home.json, in its order."""
+    with open("home.json", encoding="utf-8") as f:
+        rows = json.load(f)["rows"]
+    return next(r["items"] for r in rows if r["context"] == "queue")
+
+
 PAGES = {
     "page-shows.json": [
         ("熱門影集", "genre", SHOWS[:30]),
@@ -38,7 +46,7 @@ PAGES = {
         ("本週熱門", "topTen", NF[:10]),
     ],
     "page-my.json": [
-        ("我的清單", "queue", NF[60:86]),
+        ("我的清單", "queue", home_queue()),
     ],
     "page-languages.json": [
         ("日語", "genre", NF[90:112]),

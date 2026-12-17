@@ -199,3 +199,13 @@ DEF-NF-WEB-ORDER-SEARCH 已登錄（0.5.0 目標任務）。交接單是 `docs/t
 | 2～4 | UX-SKIP、UX-MYLIST、UX-SPEED | design-N | 不變 |
 
 - PUB-REPO 排第 1 的理由：使用者的公開要求只剩這一項。它只改 CI 設定，不碰 UI 檔，不和 design-N 的任務衝突。
+
+## 更新 18（2026-12-17，PLAY-BUFFER-BAR）
+
+- 新登錄 PLAY-BUFFER-BAR（swe，0.5.0 目標任務）：進度列畫出已緩衝的部分。依賴 UX-STYLE-PLAYER 合併。
+
+| 順序 | 任務 | 派給 | 條件 |
+|---|---|---|---|
+| 1 | PUB-REPO | swe | 下一個空出的名額 |
+| 2 | PLAY-BUFFER-BAR | swe | UX-STYLE-PLAYER 合併後 |
+| 3～5 | UX-SKIP、UX-MYLIST、UX-SPEED | design-N | 不變 |

@@ -129,4 +129,5 @@ main ──cut──> release/v0.1.0 ──rc──> v0.1.0-rc.1 ──qa 實測
 - 沒有共同的歷史時，release.py 印 1 行 `RELEASE FAIL base vX.Y.Z shares no history with <rev>: local tags may be stale; run git fetch --force --tags origin`，exit code 是 1。原因通常是本機 tag 還是改寫前的舊歷史（決定 116 補充 9）。release.py 不自動修正 tag。
 - `rc` 在 build 之前檢查。檢查失敗時，不打 tag、不安裝、不寫報告與 log。
 - base 不是終點的祖先，但有共同的歷史時，照常計算。例如：有 pick 的正式版、hotfix 的正式版。
-- rc 報告與 release.py 印出的訊息中，家目錄下的路徑一律寫成 `~/`。其他路徑照原樣寫。
+- rc 報告、build log 與 release.py 印出的訊息中，家目錄下的路徑一律寫成 `~/`。其他路徑照原樣寫。
+- rc 報告的任務（DEF-RELEASE-TASKMAP）：next.md 版本表有該版的列時，`任務（next.md）` 一行是該列的任務。下面另列合併紀錄與 2 個差集，只供參考。沒有該列時，用合併紀錄。

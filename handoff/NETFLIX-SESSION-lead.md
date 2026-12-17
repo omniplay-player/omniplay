@@ -26,3 +26,7 @@
 5. 在本檔 Reply 區寫結果，通知 coordinator：`herdr agent prompt w1A:p2 "NETFLIX-SESSION 完成，見 ~/Projects/netflix-linux-poc/netflix-linux-poc/handoff/NETFLIX-SESSION-lead.md"`。
 
 ## Reply
+- 步驟 1：`nfplay probe 81205851` 結束碼 0，輸出 `movieId 81205851 duration 4431218`。登入有效（2026-12-14 08:40），不需要重新登入，沒有開 login pane。
+- 步驟 3、4：已建立 `handoff/NETFLIX-SESSION.md`（不含 credential），記錄登入狀態、檢查方式、title id 81205851／83132062、租約表（目前：無）、申請／核准／歸還／E123 規則。
+- 沒有讀取 `~/.config/nfplay/` 的任何檔案。
+- `handoff/USER-REQUESTS.md` B 項 1、2 已依此更新。

@@ -5,3 +5,4 @@
 2. 在本檔 Reply 區寫一行 Received。之後保持閒置，收到交接單或通知才動作。不要輪詢。
 
 ## Reply
+Received

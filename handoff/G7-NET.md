@@ -81,3 +81,98 @@
 **一行試播：** `cd ~/Projects/netflix-linux-poc/wt/G7-NET-swe-13/netflix-linux-poc && cargo test --lib nfsource`
 
 ## Reply
+
+**狀態：** 完成。commit `3e201bd`（分支 G7-NET）。只改 Scope 內 4 個檔。沒有新增相依套件。沒有送任何請求到 Netflix。
+
+### sidx 欄位查證（步驟 3）
+
+- 欄位：串流物件的 `sidx.offset`、`sidx.size`，單位都是位元組。`offset` 是 sidx box 在檔案中的起點，`size` 是 box 長度。init segment 是 `0 .. offset-1`。
+- 來源：plugin.video.netflix `resources/lib/services/nfsession/msl/converter.py:129-146`（commit 7accc24）：`indexRange = offset-(offset+size)`、`Initialization range = 0-(offset-1)`。`docs/player/msl.md:627` 相同。影片與音訊串流都有（`converter.py:262-263`、`:322-323` 都呼叫 `_add_segment_base`；`msl.md:629`）。
+- 對應 `seek_index::load(agent, url, sidx_range: Option<(u64, u32)>)` 的 `(offset, size)`，直接傳入。manifest 沒有 `sidx` 時是 `None`。
+
+### 實作
+
+1. `src/nfsource.rs`：照設計決定 1 的 struct 與 `from_manifest`。每個欄位的 doc comment 註明 `msl.md` 與 `converter.py` 行號。
+   - 錯誤訊息只寫欄位位置（例如 `video stream 2: urls is empty`），不含網址。struct 刻意不 derive `Debug`，避免 `{:?}` 印出網址。
+   - 數字欄位型別不對、`urls` 空陣列、`sidx` 欄位型別不對都回傳錯誤。只檢查候選串流（H.264 影片、heaac 音訊），其他串流不檢查。
+   - `framerate_*` 缺漏時用 24000/1001（沿用舊 `pick_streams` 的預設）。`timedtexttracks` 缺漏時字幕清單是空的（舊行為）。
+   - `name`：取 `languageDescription`，沒有時用 `lang`。**不確定**：這個欄位不在 `msl.md` 與附加元件原始碼中，請 qa 實測時確認。只影響顯示名稱，不影響選軌。
+2. `src/netflix.rs`：
+   - `pick_streams` 改成 `prepare()`（呼叫 `nfsource::from_manifest`，回傳 `Prepared` 與兩行 stderr）＋印出。`NFPLAY_MAX_HEIGHT`、`NFPLAY_SUB_LANG` 行為不變。
+   - `negotiate` 回傳 `Negotiated { manifest, release: Option<Release>, xid }`。`Release` 移除 `xid` 欄位，release 改用 `Negotiated.xid`（同一個值）。
+   - 和舊選法的差異（只在異常 manifest 出現）：舊版在 native 音軌沒有 heaac 時直接失敗；新版改用第 0 條可用音軌。舊版取第一條同語言字幕軌，那條沒有 webvtt 時就是 not available；新版跳過沒有 webvtt 的軌。
+3. `src/msl.rs`：`HTTP_CONNECT_TIMEOUT` = 10 s、`HTTP_READ_TIMEOUT` = 20 s（常數）。寫入逾時也用 20 s。`http_post` 收 `&ureq::Agent` 與請求名稱；agent 存在 `Msl` 內（新增私有欄位 `agent`，沒動 `Site`、`Cookies`）。`Site::fetch` 也用有逾時的 agent，名稱 `site`。錯誤格式：`<名稱> request timed out: ...`、`<名稱> request failed: ...`、`<名稱> request: HTTP <code>: ...`。注意：ureq 的錯誤文字含請求網址（MSL 端點與查詢參數，無 cookie），和改前相同。
+4. `src/player.rs`：
+   - `install_signal_handler` 改 `pub`。狀態移到 `SignalState { pending, started, interrupted }`，handler 與 `play` 都在持有 `SIGNAL_MPV` 鎖時改它。
+   - `interrupted()`：mpv 開始前按過 Ctrl-C 時為 true。播放結束後（release 期間）按 Ctrl-C 不會讓它變 true。
+   - 補洞：`netflix::play` 檢查 `interrupted()` 之後、`player::play` 登錄 mpv 之前按 Ctrl-C，`player::play` 在登錄時發現已中斷，直接回傳 `Ok(())` 不播放。`netflix::play` 播放後再檢查一次，所以這種情況也印 `interrupted before playback` 並結束碼 130。
+   - 第 2 次 Ctrl-C（沒有 mpv 時）仍是 `_exit(130)`。播放中 Ctrl-C 仍送 `quit`。
+   - `netflix::play` 一開始就安裝 handler（在 `Site::fetch` 與 `spawn_cdm` 之前）。中斷時：release → `h.shutdown()`（join CDM 執行緒）→ `std::process::exit(130)`。CDM 已銷毀才 exit，不會觸發 DEF-EXIT-SEGV。沒有改 `src/bin/nfplay.rs`。
+
+### 驗收輸出
+
+1＋2＋4（單元測試）：
+```
+$ cargo test --lib nfsource
+test nfsource::tests::error_not_object ... ok
+test nfsource::tests::error_no_h264 ... ok
+test nfsource::tests::default_audio_without_native_is_first ... ok
+test nfsource::tests::error_no_usable_audio ... ok
+test nfsource::tests::error_no_video_tracks ... ok
+test nfsource::tests::audio_tracks_and_default ... ok
+test nfsource::tests::max_height_720 ... ok
+test nfsource::tests::error_empty_urls ... ok
+test nfsource::tests::picks_highest_h264_matching_drm ... ok
+test nfsource::tests::subtitles ... ok
+test nfsource::tests::error_number_as_string ... ok
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 58 filtered out; finished in 0.00s
+```
+- `pick_streams` 回歸：測試內保留 main 958706d 的舊 `pick_streams`（改成回傳兩行），4 組（max_h None/720/540 × 語言 zh-Hant/de/fr）比對 `Prepared` 全部欄位與兩行字串完全相同：
+```
+None zh-Hant: video playready-h264hpl40-dash 1920x1080 4500 kbps | audio en heaac-2hq-dash 128 kbps / subtitles zh-Hant: found
+Some(720) zh-Hant: video playready-h264mpl31-dash 1280x720 2500 kbps | audio en heaac-2hq-dash 128 kbps / subtitles zh-Hant: found
+Some(540) de: video playready-h264mpl30-dash 960x540 1000 kbps | audio en heaac-2hq-dash 128 kbps / subtitles de: not available
+None fr: video playready-h264hpl40-dash 1920x1080 4500 kbps | audio en heaac-2hq-dash 128 kbps / subtitles fr: not available
+test netflix::tests::pick_streams_regression ... ok
+```
+3（逾時，讀取逾時用參數設 1 s）：
+```
+elapsed 1.042505802s: manifest request timed out: http://127.0.0.1:34169/msl: Network Error: Network Error: Error encountered in the status line: timed out reading response
+test msl::tests::http_post_read_timeout_names_request ... ok
+test msl::tests::production_timeouts ... ok
+test player::tests::ctrl_c_during_and_after_playback ... ok
+test player::tests::ctrl_c_before_playback ... ok
+```
+5：
+```
+$ cargo build --release
+    Finished `release` profile [optimized] target(s) in 9.98s
+$ cargo test
+test result: ok. 70 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.00s
+```
+（另一個 test result 是 0 tests 的 bin/doc。）`cargo clippy --lib --bin nfplay --bin nfview`：改的 4 個檔剩下的警告都在既有程式碼（`msl.rs:137`、`netflix.rs:57`、`netflix.rs:130`、`player.rs:153`、`:193`、`:436` 附近的 `if let Err(e) = res`），本任務新增的程式碼沒有警告。`player.rs:153` 的 unused `mut` 是既有警告。
+
+6：
+```
+$ ~/Projects/netflix-linux-poc/netflix-linux-poc/tools/headless.sh ./target/release/nfview test-play 20
+exit=0
+frames: shown=481 dropped=0 (0.00%) span=20.03s avg_fps=23.96
+sync (pts - clock, after 1 s): n=457 mean=-1.0ms p95|err|=3.3ms max|err|=15.5ms; startup max|err|=14.0ms; checkpoints=4 max|err|=3.1ms
+cdm: nonmono=0 decode_errors=0
+```
+
+commit：
+```
+commit 3e201bdc877f834453115d83fbd83f812e178cca
+    G7-NET: nfsource manifest parser, MSL HTTP timeouts, negotiate xid, Ctrl-C before playback releases license
+
+ src/msl.rs      | 103 +++++++++++--
+ src/netflix.rs  | 195 ++++++++++++++++--------
+ src/nfsource.rs | 454 ++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ src/player.rs   | 111 ++++++++++++--
+ 4 files changed, 774 insertions(+), 89 deletions(-)
+```
+
+### 給 qa 的補充
+- 中斷時的 handler 提示仍是 `[nfplay] finishing license release; press Ctrl-C again to quit now`，接著印 `interrupted before playback`、`license released`，結束碼 130。
+- 附加元件原始碼放在 swe-13 scratchpad 的獨立目錄（commit 7accc24），只讀，沒有執行，沒有進 repo。

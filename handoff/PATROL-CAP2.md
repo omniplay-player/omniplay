@@ -18,3 +18,15 @@
 3. 在本檔的 Reply 區寫 commit 與驗收輸出，通知 lead（w1A:p8）。
 
 ## Reply
+
+platform（2026-12-15）：完成。commit `aaabe21`，已 push。
+
+```
+$ git log -1 --stat
+aaabe21 PATROL-CAP2: swe cap 2 (lead decision 85)
+ tools/patrol.py | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+```
+
+- `git diff` 只有第 5 行（說明的 `(4,` 改成 `(2,`）與第 54 行（`CAP = 4 +` 改成 `CAP = 2 +`）。
+- 驗收 1：`python3 -I tools/patrol.py` exit 0，輸出 `OK agents=5 working=3 pending=18`，沒有 UNDERUSED。當時 swe tab 有 4 個（swe-109、swe-115、swe-117、swe-118）。

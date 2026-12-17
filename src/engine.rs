@@ -334,6 +334,12 @@ struct Shared {
 
 /// `Shared::buffered` value: generation `g` in the high 24 bits, `end_us` (0 or more, at
 /// most `TR_LOW`) in the low 40 bits.
+/// Only the low 24 bits of the generation are kept, so generation `g + 2^24` reads the value
+/// of `g` (known and accepted, `buffered_pack_generation_wraps`). It does not show an old
+/// position in practice: each stream has one download thread, which runs the jobs in
+/// generation order, so a value lives only until the next complete fragment. To be read
+/// after a wrap, a value must stay through 16,777,216 generation changes in a row without
+/// any fragment completed in between.
 fn buffer_pack(g: u64, end_us: i64) -> u64 {
     (g & (u64::MAX >> TR_GEN_SHIFT)) << TR_GEN_SHIFT | (end_us.max(0) as u64).min(TR_LOW)
 }
@@ -3467,6 +3473,16 @@ mod tests {
         assert_eq!(buffer_unpack(u64::MAX, 0), None, "none yet");
         assert_eq!(buffer_unpack(buffer_pack(0, -5), 0), Some(0), "negative end saturates at 0");
         assert_eq!(buffer_unpack(buffer_pack(1, i64::MAX), 1), Some(TR_LOW as i64));
+    }
+
+    /// PLAY-BUFFER-BAR: known and accepted behaviour (see `buffer_pack`): only 24 bits of the
+    /// generation are kept, so a value is read again 2^24 generations later. That needs
+    /// 16,777,216 generation changes in a row with no fragment completed in between.
+    #[test]
+    fn buffered_pack_generation_wraps() {
+        let x = 12_345_678;
+        assert_eq!(buffer_unpack(buffer_pack(3, x), 3 + (1 << 24)), Some(x));
+        assert_eq!(buffer_unpack(buffer_pack(3, x), 4 + (1 << 24)), None);
     }
 
     #[test]

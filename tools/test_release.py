@@ -310,6 +310,8 @@ GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid", "GIT
            "GIT_COMMITTER_EMAIL": "t@example.invalid", "GIT_CONFIG_NOSYSTEM": "1"}
 # Fake cargo: `build` writes target/release/omniplay; every call is recorded.
 CARGO = ('#!/bin/sh\necho "cargo $*" >> "$CARGO_LOG"\n'
+         'echo "   Compiling omniplay v0.5.0 ($PWD)"\necho "$HOME/.cargo/registry: fake warning" >&2\n'
+         'echo "keep ${HOME}x/sibling"\n'
          'if [ "$1" = build ]; then mkdir -p target/release && printf "#!/bin/sh\\n" > target/release/omniplay '
          '&& chmod 755 target/release/omniplay; fi\n')
 
@@ -395,7 +397,8 @@ class Range(unittest.TestCase):
         r = self.release("rc", "0.5.0")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         report = (self.repo / "docs/releases/v0.5.0-rc.1.md").read_text()
-        self.assertIn("\n- 任務（相對 v0.4.0）：NEW-B NEW-C\n", report)
+        self.assertIn("\n- 任務（合併紀錄，相對 v0.4.0）：NEW-B NEW-C\n- 時間：", report)
+        self.assertNotIn("合併紀錄（", report, "no next.md row: no reference lines")
         self.assertIn("\n- 安裝：`~/opt/v0.5.0-rc.1`，`~/opt/bin/omniplay-rc` 指向這版\n", report)
         self.assertIn("  tasks: NEW-B NEW-C  (qa: test with ~/opt/bin/omniplay-rc,", r.stdout)
         self.assertIn("installed ~/opt/v0.5.0-rc.1; report ~/src/netflix-linux-poc/docs/releases/v0.5.0-rc.1.md", r.stdout)
@@ -406,6 +409,45 @@ class Range(unittest.TestCase):
         r = self.release("status")
         self.assertEqual(r.returncode, 0, r.stdout)
         self.assertIn("open line (main since v0.4.0): NEW-B NEW-C NEXT-D", r.stdout)
+
+    def plan_row(self, tasks):
+        (self.repo / "docs/releases").mkdir(parents=True, exist_ok=True)
+        (self.repo / "docs/releases/next.md").write_text(
+            "| 版本 | 切線 | 任務 | 狀態 |\n|---|---|---|---|\n"
+            f"| 0.5.0 | `release/v0.5.0` | {tasks} | 已切線 |\n")
+
+    def test_tasks_from_next_md_row(self):
+        """DEF-RELEASE-TASKMAP: a next.md row is the task line; merge log and differences for reference."""
+        self.merge("NEW-B-redo")
+        self.git("branch", "release/v0.5.0", "main")
+        self.plan_row("NEW-B NEW-C PLAN-ONLY")
+        r = self.release("rc", "0.5.0")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        report = (self.repo / "docs/releases/v0.5.0-rc.1.md").read_text()
+        self.assertIn("\n- 任務（next.md）：NEW-B NEW-C PLAN-ONLY\n"
+                      "- 合併紀錄（相對 v0.4.0，只供參考）：NEW-B NEW-C NEW-B-redo\n"
+                      "- 只在 next.md：PLAN-ONLY\n"
+                      "- 只在合併紀錄：NEW-B-redo\n- 時間：", report)
+        self.assertIn("  tasks: NEW-B NEW-C PLAN-ONLY  (qa:", r.stdout)
+
+    def test_task_report_without_base(self):
+        r = load(self.t / "root")
+        r.PLAN = self.t / "missing.md"
+        with mock.patch.object(r, "tasks_in", return_value=[]) as m:
+            self.assertEqual(r.task_report("0.5.0", "HEAD", None), ([], ["任務（合併紀錄，相對 開始）：-"]))
+        m.assert_called_once_with("HEAD", None)
+
+    def test_log_paths_written_as_tilde(self):
+        """DEF-RELEASE-TASKMAP (B): build output with HOME paths (line start and mid-line) -> ~/ in the log."""
+        self.git("branch", "release/v0.5.0", "main")
+        r = self.release("rc", "0.5.0")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        log = (self.repo / "docs/releases/v0.5.0-rc.1.log").read_text()
+        wt = "~/src/wt/release-v0.5.0/netflix-linux-poc"
+        self.assertIn(f"   Compiling omniplay v0.5.0 ({wt})\n", log)
+        self.assertIn("~/.cargo/registry: fake warning\n", log)
+        self.assertIn(f"keep {self.home}x/sibling\n", log, "a sibling of HOME is not HOME")
+        self.assertNotIn(str(self.home) + "/", log)
 
     def test_base_with_picks_is_valid(self):
         """A final with picks (or a hotfix final) is not an ancestor of main but shares its history."""
@@ -427,6 +469,12 @@ class Tilde(unittest.TestCase):
         self.assertEqual(r.tilde(home), "~")
         self.assertEqual(r.tilde(str(home) + "x/a"), str(home) + "x/a", "a sibling of home is not under home")
         self.assertEqual(r.tilde("/tmp/root/bin"), "/tmp/root/bin")
+
+    def test_text(self):
+        r = load(Path(tempfile.gettempdir()) / "root")
+        home = str(Path.home())
+        self.assertEqual(r.tilde_text(f"{home}/a b ({home}/c) {home}\n"), "~/a b (~/c) ~\n")
+        self.assertEqual(r.tilde_text(f"{home}x/a /opt{home}/b"), f"{home}x/a /opt{home}/b")
 
 
 if __name__ == "__main__":

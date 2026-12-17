@@ -142,13 +142,19 @@ def task_merges(rev, task):
     return [l.split()[0] for l in out.splitlines() if (m := TASK.search(l)) and m.group(1) == task]
 
 
+def tilde_text(text):
+    """Text with every home directory path written as ~ (start of line or mid-line, e.g. cargo's
+    `Compiling omniplay v0.5.0 (<path>)`). Only a whole path component: a sibling such as <home>x stays."""
+    home = str(Path.home()).rstrip("/")
+    if not home:
+        return text
+    return re.sub(rf"(?<![\w.-]){re.escape(home)}(?![\w.-])", "~", text)
+
+
 def tilde(path):
     """Path as text for reports and messages: a path under the home directory starts with ~/.
     Every path that release.py prints or writes into a report goes through this."""
-    s, home = str(path), str(Path.home()).rstrip("/")
-    if home and (s == home or s.startswith(home + "/")):
-        return "~" + s[len(home):]
-    return s
+    return tilde_text(str(path))
 
 
 def check_base(rev, base):
@@ -175,6 +181,21 @@ def tasks_in(rev, since=None):
     return found
 
 
+def task_report(v, rev, base):
+    """(tasks, report lines) of an rc. With a row of v in next.md: the row's tasks (lead decision 109),
+    then the merge log and the 2 differences for reference. Without a row: the merge log since base."""
+    merged = tasks_in(rev, base)
+    since = base or "開始"
+    plan = plan_tasks(v)
+    j = lambda ts: " ".join(ts) or "-"
+    if plan is None:
+        return merged, [f"任務（合併紀錄，相對 {since}）：{j(merged)}"]
+    return plan, [f"任務（next.md）：{j(plan)}",
+                  f"合併紀錄（相對 {since}，只供參考）：{j(merged)}",
+                  f"只在 next.md：{j([t for t in plan if t not in merged])}",
+                  f"只在合併紀錄：{j([t for t in merged if t not in plan])}"]
+
+
 def backlog_status(task):
     for line in BACKLOG.read_text().splitlines():
         cells = [c.strip() for c in line.split("|")]
@@ -191,10 +212,17 @@ def changelog_section(tag):
 
 
 def run(cmd, cwd, log):
+    """Run cmd, append its output to log line by line; every line goes through tilde_text()
+    (the log is committed to the public repo)."""
     with open(log, "a") as f:
-        f.write(f"$ {' '.join(cmd)}\n")
+        f.write(tilde_text(f"$ {' '.join(cmd)}\n"))
         f.flush()
-        return subprocess.run(cmd, cwd=cwd, stdout=f, stderr=subprocess.STDOUT).returncode == 0
+        p = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             text=True, errors="replace")
+        for line in p.stdout:
+            f.write(tilde_text(line))
+            f.flush()
+        return p.wait() == 0
 
 
 def publish(*refs):
@@ -311,7 +339,7 @@ def cmd_rc(a):
     tag = f"v{v}-rc.{n}"
     base = finals()[-1] if finals() else None
     check_base(head, base)   # before build, install and tag: a failed check leaves no half rc
-    tasks = tasks_in(head, base)
+    tasks, task_lines = task_report(v, head, base)
     log = ROOT / f"docs/releases/{tag}.log"
     log.parent.mkdir(parents=True, exist_ok=True)
     log.write_text(f"# {tag} build log, {b} @ {head}\n")
@@ -330,10 +358,11 @@ def cmd_rc(a):
     report.write_text(
         f"# {tag}\n\n- 線：{b}\n- commit：{head}\n- build／test：PASS（本機，log `docs/releases/{tag}.log`）\n"
         f"- 安裝：`{tilde(dest)}`，{'、'.join(f'`{tilde(LINKS / n)}`' for n in links)} 指向這版\n"
-        f"- 任務（相對 {base or '開始'}）：{' '.join(tasks) or '-'}\n- 時間：{time.strftime('%Y-%m-%d %H:%M:%S %z')}\n")
+        + "".join(f"- {line}\n" for line in task_lines) + f"- 時間：{time.strftime('%Y-%m-%d %H:%M:%S %z')}\n")
     asset = tarball(tag, dest)
     publish(b, tag)
-    gh_release(tag, changelog_section(tag) or f"Release candidate {tag}. 任務：{' '.join(tasks) or '-'}", asset, True)
+    notes = f"Release candidate {tag}.\n\n" + "".join(f"- {line}\n" for line in task_lines)
+    gh_release(tag, changelog_section(tag) or notes, asset, True)
     print(f"RELEASE RC {tag} @ {head[:9]}; installed {tilde(dest)}; report {tilde(report)}")
     print(f"  tasks: {' '.join(tasks) or '-'}  (qa: test with {tilde(LINKS / links[0])}, write **版本：** {tag} in docs/qa/<ID>.md)")
 

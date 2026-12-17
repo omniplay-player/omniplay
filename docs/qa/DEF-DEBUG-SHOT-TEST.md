@@ -38,3 +38,13 @@ browse_details::tests::click_outside_closes
 ## 原始資料
 
 - qa scratchpad 的 `dbgshot/run.sh`、`dbgshot/one-*.log`、`dbgshot/full-a3cec0a.log`（本機，沒有 commit）。debug build 的 `target/` 寫完報告後刪除。
+
+## v0.5.0-rc.2
+
+- **版本：** v0.5.0-rc.2（`a5726faa`）
+- **判定：** PASS（短確認，不用實測。`handoff/RC-v0.5.0-pm.md` 第 11 節）
+- **日期：** 2026-12-18
+
+| 項目 | 判定 | 證據 |
+|---|---|---|
+| 測試在 rc.2 存在並通過 | PASS | `docs/releases/v0.5.0-rc.2.log`：`test ui::tests::shot_only_for_test_content ... ok`。lib `812 passed; 0 failed; 4 ignored` |

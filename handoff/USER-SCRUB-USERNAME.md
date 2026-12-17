@@ -39,3 +39,20 @@
 ## 請求
 
 - pm：登錄與排序。repo 要不要公開還沒定，這個任務不等那個決定。
+
+## 補充：公開前的去識別化（使用者決定，2026-12-17）
+
+使用者說：「要公開 但必改的要先改 要去識別化」。
+
+### 範圍加上
+
+- 本機使用者名稱（上面的 771 行）。
+- 真實姓名與 email：`git grep` 有 gmail 帳號 9 行、真實姓名 17 行（例如 commit 輸出貼進 `handoff/` 的作者欄位）。改成 `wusung`，email 刪除或改成 `wusung@users.noreply.github.com`。
+- 驗收的 `git grep` 加上這 2 種，結果都是 0。
+
+### 公開的方式（lead 決定）
+
+- git 歷史有使用者名稱，2122 個 commit 的作者欄位也都是 gmail。規則禁止改寫歷史，所以不直接公開 `wusung/omniplay`。
+- 改成另開 1 個 public repo（名稱由使用者定），只放 TD-SCRUB-USERNAME 合併後的 main 快照。從 1 個新的 commit 開始，作者是 `wusung <wusung@users.noreply.github.com>`，沒有舊歷史。
+- 開發照舊在 private 的 `wusung/omniplay`。快照同步與 Windows 的 GitHub Actions 另開任務，由 pm 登錄。
+- 第 1 次公開前，lead 再掃描 1 次快照：使用者名稱、姓名、email、cookie、token、ESN、帳號 guid、設定檔名稱，全部 0 筆才公開。

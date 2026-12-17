@@ -132,6 +132,19 @@ path=<路徑1 JSON>&path=<路徑2 JSON>&...&authURL=<authURL>
 - 回應是 JSON，要用的部分在 `jsonGraph`（`session/path_requests.py:34`）。
 - 回應的 JSON 含 `"status":"error"` 時，代表 API 錯誤，訊息在 `message`（`session/http_requests.py:214-217`）。
 
+**get 與 call 的差別：** 上面的格式是 Falcor **get**（讀取路徑）。Falcor **call** 呼叫服務端的函式，格式不同。
+
+| 項目 | get | call |
+|---|---|---|
+| 查詢參數 | 上表的 8 個（`QUERY`） | `webp=true`、`drmSystem=widevine`、`isVolatileBillboardsEnabled=true`、`isTop10Supported=true`、`hasVideoMerchInBob=true`、`hasVideoMerchInJaw=true`、`falcor_server=0.1.0`、`withSize=true`、`materialize=true`、`original_path=/shakti/mre/pathEvaluator`、`method=call`（`CALL_QUERY`） |
+| 本文 | `path=<路徑>`，可以有多個，再加 `authURL=` | `callPath=<路徑>`，1 個。每個參數 1 個 `param=<JSON>`，照順序。最後加 `authURL=` |
+| 用在 | 2.1～2.6、2.8 節的讀取 | 2.9 節 `postplay` |
+
+- call 的查詢參數取自網頁版的 `postplay` 請求（`docs/qa/DEF-NEXT-START-POS.md` 第 8 節）。`withSize=true`、`materialize=true` 只用在 call。get 的查詢參數不改。
+- call 的每個值也是不含空白的 JSON，再做表單編碼。參考實作的註解：數字、字串、空白的格式不對時，服務回 HTTP 401（`session/path_requests.py:116-141`）。
+- header、重試、HTTP 401／404 時重新讀 `/browse` 的處理，get 與 call 相同（1.7 節）。回應一樣讀 `jsonGraph`。
+- 服務對某些路徑只回 call，不回 get。例如 `["videos",<id>,"postplay"]` 用 get 時，HTTP 200，但 `jsonGraph` 是空的（`docs/triage/DEF-NEXT-START-POS.md` 7.2 節）。
+
 **[不確定]** 參考實作把本文當原始字串送出，沒有 URL 編碼（`session/http_requests.py:195-199`）。Python `json.dumps` 預設把非 ASCII 字元寫成 `\uXXXX`，所以中文搜尋字也是 ASCII。Rust 版可以照樣用 `\uXXXX`，或對每個值做表單編碼。搜尋字含 `&`、`+`、`%` 時，不編碼會破壞表單。第 7 節 Q7 驗證。
 
 ### 1.5 jsonGraph 的讀法
@@ -495,7 +508,7 @@ id 清單不是空的時，送 1 個 shakti `pathEvaluator` 請求（1.4 節格�
 | `/api/shakti/mre/playlistop` | 加入或移除我的片單 | `session/endpoints.py:133-138` |
 | `/api/shakti/mre/viewingactivity` | 觀看紀錄。參考實作已停用 | `session/endpoints.py:140-145`、`utils/api_requests.py:302` |
 | `/api/shakti/mre/profiles/switch` | 切換 profile。見 2.8 節 | `session/endpoints.py:80-85` |
-| `pathEvaluator` 的 `callPath` 方法 | 呼叫 `refreshListByContext` 更新一排 | `session/path_requests.py:116-141`、`nfsession/nfsession_ops.py:225-249` |
+| `pathEvaluator` 的 `callPath` 方法 | 呼叫 `refreshListByContext` 更新一排。`postplay` 也用這個方法讀（2.9 節，omniplay 有用） | `session/path_requests.py:116-141`、`nfsession/nfsession_ops.py:225-249` |
 
 - 參考實作的註解：網站從 2023-01-15 起，停止播放後不再呼叫 `refreshListByContext`（`msl/events_handler.py:87-88`）。B4 不用它。
 
@@ -664,14 +677,18 @@ id 清單不是空的時，送 1 個 shakti `pathEvaluator` 請求（1.4 節格�
 
 ### 2.9 片尾資料（postplay）
 
-來源：qa `docs/qa/DEF-NEXT-START-POS.md` 第 2 節（數值）、`docs/qa/R-UXDATA-obs.md` B3（欄位名稱）。用途：換集時下一集的開始位置（REQ-UX-036，DEF-NEXT-START-POS）。本節用 2.9 的節號，不移動第 3～7 節的節號。
+來源：qa `docs/qa/DEF-NEXT-START-POS.md` 第 2 節（數值）、第 8、9 節（call 的格式與參數），`docs/qa/R-UXDATA-obs.md` B3（欄位名稱）。用途：換集時下一集的開始位置（REQ-UX-036，DEF-NEXT-START-POS）。本節用 2.9 的節號，不移動第 3～7 節的節號。
 
-請求：
+請求是 Falcor **call**（1.4 節），不是 get：
 
 ```
-["videos",<播放中的集 id>,"postplay"]
+POST <memberapi>/pathEvaluator?<CALL_QUERY>
+本文：callPath=["videos",<播放中的集 id>,"postplay"]&param="webp"&param=false&param=false&authURL=<authURL>
 ```
 
+- 3 個 `param` 依序是 `"webp"`、`false`、`false`。都是常數，沒有識別碼（`docs/qa/DEF-NEXT-START-POS.md` 第 9 節）。不送片子 id 以外的識別碼。
+- 用 get（`path=`）送同一個路徑時，服務回 HTTP 200，但 `jsonGraph` 是空的（`docs/triage/DEF-NEXT-START-POS.md` 7.2、8.1 節）。
+- log 不印本文、`authURL` 與 `param` 的值。
 - 網頁版在播放開始後約 2.7 秒送出（R-UXDATA-obs B1）。omniplay 在播放畫面開啟後，用背景工作送 1 次（`Catalog::postplay`）。
 - 回應的 `videos.<id>.postplay` 是 atom。值是清單，第 1 項是資料（`postplay.value[0]`）。值是單一物件時，照同樣的方式讀。
 

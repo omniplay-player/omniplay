@@ -8,7 +8,8 @@
 //! the control bar go in a scroll area (mouse wheel). The subtitle "關閉" is the first item of
 //! the list and scrolls with it, as on the web (DEF-SUB-MENU-CLOSE-POS). Keys scroll the list
 //! to the highlighted item; opening the panel scrolls each column to its current item. Few
-//! items: no scroll area, same look as before.
+//! items: no scroll area, same look as before. The wheel and the keys move the list smoothly
+//! (UX-SMOOTH-SCROLL, `browse_scroll::ScrollAnim`); opening the panel and a new window size jump.
 //! Below the subtitle list: the "台灣用語" switch (TD-SUB-TWTERMS, REQ-PLAY-059), the last item
 //! of the subtitle column. Space and enter switch it and the panel stays open. It works only when
 //! the subtitle on screen is Traditional Chinese (`subs_twterms::eligible`); else it is grey.
@@ -18,6 +19,7 @@
 //! do nothing there.
 
 use crate::atempo::{self, SPEEDS};
+use crate::browse_scroll::{self, ScrollAnim};
 use crate::subs_twterms;
 use crate::theme::player_menu::{
     ANCHOR_GAP, COLUMN_GAP, DISABLED_TEXT, FONT_HEAD, FONT_ITEM, FONT_LOADING, FONT_SWITCH, FRAME_LINE, HEAD_TEXT, HIGHLIGHT, ITEM_H, ITEM_W, LOADING_TEXT, PAD, PANEL_BG, RADIUS_HIGHLIGHT, RADIUS_PANEL, SPEED_ITEM_W, STROKE, TOP_GAP,
@@ -42,15 +44,18 @@ pub(crate) struct Menu {
     pub(crate) hi: usize,
     /// Per column (`col`): scroll its list to this item at the next draw.
     scroll_to: [Option<usize>; 2],
-    /// Per column: scroll offset of its list at the last draw.
-    offset: [f32; 2],
+    /// Per column: the list offset, animated (UX-SMOOTH-SCROLL, REQ-UX-068); its target is
+    /// the offset the keys and the wheel asked for.
+    anim: [ScrollAnim; 2],
+    /// Per column: the list area at the last draw (the wheel scrolls the list under the mouse).
+    list_rect: [Option<Rect>; 2],
     /// Window height at the last draw: a change scrolls to the highlight again.
     win_h: f32,
 }
 
 impl Menu {
     fn new(kind: MenuKind, hi: usize) -> Self {
-        let mut m = Menu { kind, hi, scroll_to: [None; 2], offset: [0.0; 2], win_h: 0.0 };
+        let mut m = Menu { kind, hi, scroll_to: [None; 2], anim: [ScrollAnim::at(0.0); 2], list_rect: [None; 2], win_h: 0.0 };
         m.scroll_to[col(kind)] = Some(hi);
         m
     }
@@ -230,8 +235,8 @@ impl Player {
             && m.kind != MenuKind::Speed
             && kind != MenuKind::Speed
         {
-            let (offset, win_h) = (m.offset, m.win_h);
-            *m = Menu { offset, win_h, ..Menu::new(kind, hi) };
+            let (anim, list_rect, win_h) = (m.anim, m.list_rect, m.win_h);
+            *m = Menu { anim, list_rect, win_h, ..Menu::new(kind, hi) };
             eprintln!("[ui] t={:.3} menu panel focus={kind:?} via={via}", self.secs(Instant::now()));
         }
     }
@@ -327,12 +332,33 @@ impl Player {
     pub(crate) fn draw_panel(&mut self, anchor: Rect) {
         let Some(m) = &self.menu else { return };
         let (focus, mut hi) = (m.kind, m.hi);
-        let (mut scroll_to, mut offset) = (m.scroll_to, m.offset);
+        let (mut scroll_to, mut anim, mut list_rect) = (m.scroll_to, m.anim, m.list_rect);
         let win = self.ctx.content_rect();
-        if m.win_h != win.height() {
-            // New window size (also fullscreen): show the highlight in the new height.
+        // Opened, or a new window size (also fullscreen): show the highlight in the new height
+        // at once, no animation.
+        let jump = m.win_h != win.height();
+        if jump {
             scroll_to[col(focus)] = Some(hi);
         }
+        let now = Instant::now();
+        // The wheel scrolls the list under the mouse by its amount (points; egui sign: positive
+        // moves the content down), animated like a key move.
+        let line_px = self.ctx.options(|o| o.input_options.line_scroll_speed);
+        let pointer = self.ctx.pointer_hover_pos();
+        let wheel = self.ctx.input(|i| {
+            i.events
+                .iter()
+                .map(|e| match e {
+                    egui::Event::MouseWheel { unit, delta, .. } => match unit {
+                        egui::MouseWheelUnit::Point => delta.y,
+                        egui::MouseWheelUnit::Line => delta.y * line_px,
+                        egui::MouseWheelUnit::Page => delta.y * win.height(),
+                    },
+                    _ => 0.0,
+                })
+                .sum::<f32>()
+        });
+        let layout_log = self.layout_log;
         let subs: Vec<(String, bool)> = std::iter::once(("關閉".to_string(), self.sel.is_none()))
             .chain(self.order.iter().map(|&i| {
                 let s = &self.subs[i];
@@ -395,14 +421,36 @@ impl Player {
                                 if needs_scroll(items.len() + usize::from(loading), pitch, max_h) {
                                     // Exactly `max_h` high: the area's own size from the last
                                     // frame (smaller before a resize) does not limit it.
-                                    let mut area = egui::ScrollArea::vertical().id_salt(("menu-list", c)).max_height(max_h).min_scrolled_height(max_h);
+                                    // The wheel is ours (the animation), the scroll bar egui's.
+                                    let src = egui::scroll_area::ScrollSource { mouse_wheel: false, ..Default::default() };
+                                    let mut area = egui::ScrollArea::vertical().id_salt(("menu-list", c)).max_height(max_h).min_scrolled_height(max_h).scroll_source(src);
+                                    let rows = items.len() + usize::from(loading);
+                                    let end = (rows as f32 * pitch - (pitch - ITEM_H) - max_h).max(0.0);
+                                    let a = &mut anim[c];
                                     if let Some(i) = scroll_to[c] {
-                                        area = area.vertical_scroll_offset(offset_to_show(offset[c], i, pitch, max_h));
+                                        let to = offset_to_show(a.target(), i, pitch, max_h).clamp(0.0, end);
+                                        if jump { a.jump(to) } else { a.scroll_to(to, crate::theme::scroll::STEP, now) }
                                     }
-                                    offset[c] = area.show(ui, list).state.clamped_offset().y;
+                                    if wheel != 0.0 && pointer.is_some_and(|p| list_rect[c].is_some_and(|r| r.contains(p))) {
+                                        a.scroll_to((a.target() - wheel).clamp(0.0, end), crate::theme::scroll::STEP, now);
+                                    }
+                                    if a.running() || jump || scroll_to[c].is_some() {
+                                        area = area.vertical_scroll_offset(a.pos(now));
+                                    }
+                                    if layout_log && let Some(f) = a.frame(now) {
+                                        eprintln!("{}", browse_scroll::log_line(&format!("menu={}", if c == 0 { "audio" } else { "subs" }), f, 1.0));
+                                    }
+                                    let out = area.show(ui, list);
+                                    list_rect[c] = Some(out.inner_rect);
+                                    // The scroll bar moved it, or the range cut it: from there on.
+                                    let off = out.state.clamped_offset().y;
+                                    if !a.running() && (off - a.target()).abs() > 0.5 {
+                                        a.jump(off);
+                                    }
                                 } else {
                                     list(ui);
-                                    offset[c] = 0.0;
+                                    anim[c].jump(0.0);
+                                    list_rect[c] = None;
                                 }
                                 if below == 1 {
                                     let (r, resp) = ui.allocate_exact_size(Vec2::new(ITEM_W, ITEM_H), Sense::click());
@@ -425,8 +473,15 @@ impl Player {
                 });
             });
         self.menu_rect = Some(resp.response.rect);
+        let mut running = false;
+        for a in &mut anim {
+            running |= a.settle(now);
+        }
+        if running {
+            self.ctx.request_repaint();
+        }
         if let Some(m) = &mut self.menu {
-            (m.scroll_to, m.offset, m.win_h) = ([None; 2], offset, win.height());
+            (m.scroll_to, m.anim, m.list_rect, m.win_h) = ([None; 2], anim, list_rect, win.height());
         }
         // The mouse moves the highlight, also to the other column.
         let mut kind = focus;

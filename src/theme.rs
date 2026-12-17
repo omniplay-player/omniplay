@@ -1137,6 +1137,19 @@ pub mod subs {
     }
 }
 
+/// Smooth scrolling of the browse screens and the long player menus (UX-SMOOTH-SCROLL,
+/// REQ-UX-068, `docs/design/UX-SMOOTH-SCROLL.md` section 2). The web values are [待觀察]: only
+/// these change after the observation.
+pub mod scroll {
+    use std::time::Duration;
+
+    // --- 時間 ---
+    /// One wheel step, a key move, the details page and the long menus.
+    pub const STEP: Duration = Duration::from_millis(200);
+    /// One page of a row (the row arrows, REQ-UX-003).
+    pub const PAGE: Duration = Duration::from_millis(400);
+}
+
 pub mod test_window {
     use eframe::egui::Color32;
 

@@ -2275,3 +2275,12 @@ lead 的補充 5 的 commit 用了全域設定的身分（真實姓名與 gmail�
 2. platform 用 `git rebase --exec 'git commit --amend --reset-author --no-edit' origin/main` 重設 2 個未 push 的 commit。結果：作者與提交者都是 wusung 的 noreply 地址，內容不變，已 push（main `1cdd2dc6`）。
 3. 只能改還沒 push 的 commit。已 push 的歷史仍然禁止改寫。
 4. platform 每次 push 前檢查 `git log origin/main..main --format='%an %ae'`，只能有 wusung。有其他身分時不 push，通知 lead。
+
+#### 決定 116 補充 7（不申請 GitHub Support，2026-12-17）
+
+使用者說：「不處理 github support」。
+
+1. 第 5 步取消。不向 GitHub Support 申請。
+2. 結果：舊 commit 仍可以從 PR 的 `refs/pull/*` 與快取的 commit 頁面打開。這些內容有本機使用者名稱與 gmail。使用者已知道這個結果。
+3. PUB-REPO 的派工條件改成：lead 再掃描 1 次 0 筆。lead 已掃描 `origin/main`（`1cdd2dc6`）：使用者名稱、真實姓名、姓（整個詞）、gmail 帳號、`gmail.com`，在作者、提交者、commit 訊息、檔案內容中都是 0 筆，`c895a66` 之後的新 patch 也是 0 筆。條件已滿足。
+4. PUB-REPO 的順序由 pm 排，有空出的名額時派。

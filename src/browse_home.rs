@@ -39,6 +39,10 @@
 //!   and goes when it becomes empty (`Model::list_done`). On failure nothing changes and one
 //!   line of error shows at the bottom. Keys: `Tab` moves the keyboard focus to the button,
 //!   `Enter` presses it (REQ-UX-051).
+//! - Style (UX-STYLE-HOME, REQ-STY-002 to 005, 010, design: `docs/design/UX-STYLE-HOME.md`): the
+//!   top bar, the rows, the cards, the progress bars, the open card and the keyboard focus ring
+//!   follow the web layout with neutral colours. The values are in `theme::home`; the card count,
+//!   the left edge, the row title font and the card radius come from its band table.
 //! - Neutral colours and text only (REQ-UX-050).
 
 use crate::browse::{Dir, Job, Load, Model, PageKind, RowState, LIST_CONTEXT};
@@ -49,10 +53,12 @@ use eframe::egui::{self, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind,
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Instant;
 // Style values live in `theme` (TD-UI-THEME). `pub use` keeps `home::X` paths of other files valid.
-pub use crate::theme::home::{ADD_W, BAR_GAP, BILLBOARD_H, MENU_ITEM_H, TILE_MAX_W, TRACK};
+pub use crate::theme::home::{ADD_W, BAR_GAP, BILLBOARD_H, MENU_ITEM_H};
 use crate::theme::home::{
-    ACCENT, ARROW_BG, ARROW_DISABLED, BACK_W, BAR_BG, BAR_PAD, BILLBOARD_EMPTY, BILLBOARD_SHADE, BILLBOARD_TINT, CARD_BG, CARD_BTN, CARD_BTN_BG, CARD_BTN_RING, CARD_FOCUS_GAP, CARD_PAD, CARD_PIC_EMPTY, CARD_SHADOW, CARD_TEXT, DIM, FONT_BILLBOARD_BUTTON, FONT_BILLBOARD_SYNOPSIS,
-    FONT_BILLBOARD_TITLE, FONT_CARD_LINE, FONT_CARD_PIC_TITLE, FONT_CARD_PROGRESS, FONT_RANK, MARGIN, RADIUS_ARROW, RADIUS_BAR_FOCUS, RADIUS_BILLBOARD_FOCUS, RADIUS_CARD, RADIUS_CARD_PIC, RADIUS_MENU, RADIUS_MENU_FOCUS, RADIUS_PROGRESS, RADIUS_RANK, RANK_BG,
+    band_style, card_w, ARROW_BG, ARROW_DISABLED, BAR_BG_HOVER, BAR_BG_SELECTED, BAR_ITEM_H, BAR_ITEM_PAD_X, BAR_NARROW_CHAR, BAR_SCROLLED, BAR_SHADE, BAR_TEXT, BAR_TEXT_DISABLED, BAR_TEXT_SELECTED, BILLBOARD_EMPTY, BILLBOARD_SHADE, BILLBOARD_TINT,
+    CARD_BG, CARD_BTN, CARD_BTN_BG, CARD_BTN_GAP, CARD_BTN_ICON, CARD_BTN_PAD, CARD_BTN_RING, CARD_FOCUS_GAP, CARD_LINE_H, CARD_PAD, CARD_PIC_EMPTY, CARD_PLAY, CARD_PLAY_BG, CARD_PLAY_HOVER, CARD_PLAY_ICON, CARD_SHADOW, CARD_SHADOW_BLUR, CARD_SHADOW_Y,
+    CARD_TEXT, CARD_TEXT_GAP, FOCUS, FOCUS_W, FONT_BAR, FONT_BILLBOARD_BUTTON, FONT_BILLBOARD_SYNOPSIS, FONT_BILLBOARD_TITLE, FONT_CARD_LINE, FONT_CARD_PIC_TITLE, FONT_RANK, MARGIN, MENU_BG, PROGRESS_H, RADIUS_ARROW, RADIUS_BAR_ITEM, RADIUS_BILLBOARD_FOCUS,
+    RADIUS_CARD, RADIUS_MENU, RADIUS_MENU_FOCUS, RADIUS_RANK, RANK_BG, SCROLLBAR_W, TRACK, WATCHED,
 };
 
 /// Rows with rank numbers show them on the first this many items (REQ-UX-005).
@@ -110,16 +116,9 @@ impl Nav {
         }
     }
 
-    /// The width of the item in the bar.
+    /// The width of the item in the bar: its label and the padding at both sides (REQ-STY-002).
     pub fn width(self) -> f32 {
-        match self {
-            Nav::Home => 72.0,
-            Nav::Page(k) => (k.label().chars().count() as f32 * 18.0 + 24.0).max(72.0),
-            Nav::MyList => 104.0,
-            Nav::Search => 88.0,
-            Nav::Profile => 108.0,
-            Nav::Browse => 88.0,
-        }
+        item_width(self.label())
     }
 
     /// Stays in the bar when it is narrow (not in the 瀏覽 menu).
@@ -128,22 +127,48 @@ impl Nav {
     }
 }
 
-/// The add button in top bar `r`.
+/// Label of the 返回 button of the top bar.
+const BACK_LABEL: &str = "返回";
+
+/// Width of a top bar item with `label`: the text (`FONT_BAR` per CJK character,
+/// `BAR_NARROW_CHAR` of it for others) and `BAR_ITEM_PAD_X` at both sides.
+pub fn item_width(label: &str) -> f32 {
+    let text: f32 = label.chars().map(|c| if c.is_ascii() { FONT_BAR * BAR_NARROW_CHAR } else { FONT_BAR }).sum();
+    (text + 2.0 * BAR_ITEM_PAD_X).round()
+}
+
+/// The 返回 button with its gap.
+fn back_w() -> f32 {
+    item_width(BACK_LABEL) + BAR_GAP
+}
+
+/// The top bar padding at the left and the right: L of the band of the window width (REQ-STY-002).
+pub fn bar_pad(width: f32) -> f32 {
+    band_style(width).left
+}
+
+/// The top bar item rectangle at `x` in top bar `r`, `w` wide: centred in the height.
+fn item_rect(r: Rect, x: f32, w: f32) -> Rect {
+    Rect::from_min_size(Pos2::new(x, r.center().y - BAR_ITEM_H / 2.0), Vec2::new(w, BAR_ITEM_H))
+}
+
+/// The add button in top bar `r`: at the right end, inside the padding.
 pub fn add_rect(r: Rect) -> Rect {
-    Rect::from_min_size(Pos2::new(r.right() - ADD_W, r.top() + 10.0), Vec2::new(ADD_W - BAR_PAD, 32.0))
+    let w = ADD_W - BAR_GAP;
+    item_rect(r, r.right() - bar_pad(r.width()) - w, w)
 }
 
 /// The narrowest window (review F1 of #271): 瀏覽, 搜尋 and 設定檔 with the ends, and the wider of
 /// the 返回 button and the add button (never both: 返回 is above the home page, the add button
-/// on it only).
+/// on it only). Band 1: the narrowest padding.
 pub fn bar_min_width() -> f32 {
-    row_width(&[Nav::Browse, Nav::Search, Nav::Profile]) + 2.0 * BAR_PAD + BACK_W.max(ADD_W)
+    row_width(&[Nav::Browse, Nav::Search, Nav::Profile]) + 2.0 * bar_pad(0.0) + back_w().max(ADD_W)
 }
 
 /// The width for the items of a top bar `width` wide: less the ends, the 返回 button when
 /// `back`, and `reserve` at the right (the add button of M6).
 pub fn bar_room(width: f32, back: bool, reserve: f32) -> f32 {
-    width - 2.0 * BAR_PAD - if back { BACK_W } else { 0.0 } - reserve
+    width - 2.0 * bar_pad(width) - if back { back_w() } else { 0.0 } - reserve
 }
 
 /// The items in the bar and in the 瀏覽 menu (UX-NAV-BAR2, REQ-UX-060 (2)).
@@ -512,6 +537,10 @@ pub struct BarView {
     pub layout: BarLayout,
     /// The 瀏覽 menu is open, with this item highlighted.
     pub menu: Option<usize>,
+    /// The page under the bar is scrolled down: black background, else the shade (REQ-STY-002).
+    pub scrolled: bool,
+    /// Room kept at the right end (the add button of M6).
+    pub reserve: f32,
 }
 
 /// A click in the top bar.
@@ -524,6 +553,15 @@ pub enum BarHit {
     Menu(Nav),
     /// A click outside the open 瀏覽 menu.
     MenuClose,
+}
+
+/// One drawn top bar item, for the `NFVIEW_UI_LAYOUT` line: name, rectangle, text width, the
+/// page shown.
+pub struct BarItem {
+    pub name: &'static str,
+    pub rect: Rect,
+    pub text_w: f32,
+    pub selected: bool,
 }
 
 /// The top bar item `n` is the page shown.
@@ -543,21 +581,82 @@ pub fn menu_item_rect(browse: Rect, i: usize) -> Rect {
     Rect::from_min_size(Pos2::new(browse.left(), browse.bottom() + 6.0 + i as f32 * MENU_ITEM_H), Vec2::new(180.0, MENU_ITEM_H))
 }
 
-/// The top bar (REQ-UX-002) in `r`, with the 瀏覽 menu when it is open.
-pub fn draw_bar(ui: &mut egui::Ui, r: Rect, v: &BarView) -> Option<BarHit> {
-    ui.painter().rect_filled(r, 0.0, BAR_BG);
+/// The keyboard focus ring around `r` with corner radius `radius` (REQ-STY-010): white, 2 wide,
+/// outside the element.
+pub fn focus_ring(p: &egui::Painter, r: Rect, radius: f32) {
+    p.rect_stroke(r, radius, Stroke::new(FOCUS_W, FOCUS), StrokeKind::Outside);
+}
+
+/// One top bar item in `r` (REQ-STY-002): a pill with the label centred. The page shown has a
+/// light background and white text; the others have no background and dimmer text. Returns the
+/// response and the text width.
+fn bar_item(ui: &mut egui::Ui, r: Rect, label: &str, id: egui::Id, selected: bool, enabled: bool, focused: bool) -> (egui::Response, f32) {
+    let resp = ui.interact(r, id, Sense::click());
+    let hover = enabled && resp.hovered();
+    let p = ui.painter();
+    if selected {
+        p.rect_filled(r, RADIUS_BAR_ITEM, BAR_BG_SELECTED);
+    } else if hover {
+        p.rect_filled(r, RADIUS_BAR_ITEM, BAR_BG_HOVER);
+    }
+    let colour = match (enabled, selected || hover) {
+        (false, _) => BAR_TEXT_DISABLED,
+        (true, true) => BAR_TEXT_SELECTED,
+        (true, false) => BAR_TEXT,
+    };
+    let g = p.layout_no_wrap(label.to_string(), FontId::proportional(FONT_BAR), colour);
+    let text_w = g.size().x;
+    p.galley(r.center() - g.size() / 2.0, g, colour);
+    if focused {
+        focus_ring(p, r, RADIUS_BAR_ITEM);
+    }
+    (resp, text_w)
+}
+
+/// The top bar background in `r` (REQ-STY-002): black once the page scrolled, else a shade
+/// from black at 0.8 at the top to clear at the bottom.
+fn bar_background(p: &egui::Painter, r: Rect, scrolled: bool) {
+    if scrolled {
+        p.rect_filled(r, 0.0, BAR_SCROLLED);
+        return;
+    }
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(r.left_top(), BAR_SHADE);
+    mesh.colored_vertex(r.right_top(), BAR_SHADE);
+    mesh.colored_vertex(r.right_bottom(), Color32::TRANSPARENT);
+    mesh.colored_vertex(r.left_bottom(), Color32::TRANSPARENT);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    p.add(mesh);
+}
+
+/// The top bar (REQ-UX-002, REQ-STY-002) in `r`, with the 瀏覽 menu when it is open. 返回, the
+/// pages and 瀏覽 start at the left padding; 搜尋 and 設定檔 end at the right padding (left of
+/// the reserve). Returns the click and the drawn items.
+pub fn draw_bar(ui: &mut egui::Ui, r: Rect, v: &BarView) -> (Option<BarHit>, Vec<BarItem>) {
+    bar_background(ui.painter(), r, v.scrolled);
+    let pad = bar_pad(r.width());
     let mut hit = None;
-    let mut x = r.left() + BAR_PAD;
+    let mut items = Vec::new();
+    let mut x = r.left() + pad;
     if v.back {
-        let b = Rect::from_min_size(Pos2::new(x, r.top() + 10.0), Vec2::new(72.0, 32.0));
-        if ui.put(b, egui::Button::new("返回")).clicked() {
+        let b = item_rect(r, x, item_width(BACK_LABEL));
+        let (resp, text_w) = bar_item(ui, b, BACK_LABEL, egui::Id::unique("bar-back"), false, true, false);
+        if resp.clicked() {
             hit = Some(BarHit::Back);
         }
-        x += BACK_W;
+        items.push(BarItem { name: "back", rect: b, text_w, selected: false });
+        x += back_w();
     }
+    // 搜尋 and 設定檔 at the right end, the others from the left.
+    let right_from = v.layout.shown.iter().position(|n| matches!(n, Nav::Search | Nav::Profile)).unwrap_or(v.layout.shown.len());
+    let right_w = row_width(&v.layout.shown[right_from..]);
     let mut browse = None;
-    for &n in &v.layout.shown {
-        let b = Rect::from_min_size(Pos2::new(x, r.top() + 10.0), Vec2::new(n.width(), 32.0));
+    for (i, &n) in v.layout.shown.iter().enumerate() {
+        if i == right_from {
+            x = x.max(r.right() - pad - v.reserve - right_w);
+        }
+        let b = item_rect(r, x, n.width());
         x += n.width() + BAR_GAP;
         if n == Nav::Browse {
             browse = Some(b);
@@ -567,27 +666,25 @@ pub fn draw_bar(ui: &mut egui::Ui, r: Rect, v: &BarView) -> Option<BarHit> {
             Nav::Profile => v.profiles,
             _ => true,
         };
-        let text = egui::RichText::new(n.label()).color(if enabled { Color32::WHITE } else { DIM });
-        let resp = ui.put(b, egui::Button::selectable(nav_active(n, v) || (n == Nav::Browse && v.menu.is_some()), text));
+        let selected = nav_active(n, v) || (n == Nav::Browse && v.menu.is_some());
+        let (resp, text_w) = bar_item(ui, b, n.label(), egui::Id::unique(("bar-item", n.name())), selected, enabled, v.focus == Some(n));
         let resp = if n == Nav::MyList { resp.on_hover_text(MYLIST_LATER) } else { resp };
-        if v.focus == Some(n) {
-            ui.painter().rect_stroke(b, RADIUS_BAR_FOCUS, Stroke::new(2.0, ACCENT), StrokeKind::Outside);
-        }
         if resp.clicked() && (enabled || n == Nav::MyList) {
             hit = Some(BarHit::Nav(n));
         }
+        items.push(BarItem { name: n.name(), rect: b, text_w, selected });
     }
     if let (Some(sel), Some(b)) = (v.menu, browse) {
         let area = Rect::from_min_max(menu_item_rect(b, 0).min, menu_item_rect(b, v.layout.menu.len().saturating_sub(1)).max);
         egui::Area::new(egui::Id::unique("browse-menu")).order(egui::Order::Foreground).fixed_pos(area.min).show(ui.ctx(), |ui| {
-            ui.painter().rect_filled(area.expand(4.0), RADIUS_MENU, BAR_BG);
+            ui.painter().rect_filled(area.expand(4.0), RADIUS_MENU, MENU_BG);
             for (i, &n) in v.layout.menu.iter().enumerate() {
                 let ir = menu_item_rect(b, i);
                 let enabled = n != Nav::MyList;
-                let text = egui::RichText::new(n.label()).color(if enabled { Color32::WHITE } else { DIM });
+                let text = egui::RichText::new(n.label()).color(if enabled { Color32::WHITE } else { BAR_TEXT_DISABLED });
                 let resp = ui.put(ir, egui::Button::selectable(nav_active(n, v), text));
                 if i == sel {
-                    ui.painter().rect_stroke(ir.shrink(1.0), RADIUS_MENU_FOCUS, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
+                    ui.painter().rect_stroke(ir.shrink(1.0), RADIUS_MENU_FOCUS, Stroke::new(FOCUS_W, FOCUS), StrokeKind::Inside);
                 }
                 if resp.clicked() {
                     hit = Some(BarHit::Menu(n));
@@ -600,7 +697,7 @@ pub fn draw_bar(ui: &mut egui::Ui, r: Rect, v: &BarView) -> Option<BarHit> {
             hit = Some(BarHit::MenuClose);
         }
     }
-    hit
+    (hit, items)
 }
 
 /// The billboard in `r` (REQ-UX-001). `tex`: the backdrop texture when it is ready. Returns the
@@ -658,7 +755,7 @@ pub fn draw_billboard(ui: &mut egui::Ui, clip: Rect, r: Rect, b: &Billboard, tex
             hit = Some(btn);
         }
         if focus == Some(btn) {
-            p.rect_stroke(br, RADIUS_BILLBOARD_FOCUS, Stroke::new(3.0, ACCENT), StrokeKind::Outside);
+            focus_ring(&p, br, RADIUS_BILLBOARD_FOCUS);
         }
         x += w + 16.0;
     }
@@ -666,14 +763,15 @@ pub fn draw_billboard(ui: &mut egui::Ui, clip: Rect, r: Rect, b: &Billboard, tex
 }
 
 /// The arrows of a row (REQ-UX-003) at both ends of `tiles` (the tile band of the row, as wide
-/// as the page), shown while the mouse is on `row`. Returns Some(true) for a click on the right
+/// as the window), shown while the mouse is on `row`. Returns Some(true) for a click on the right
 /// arrow, Some(false) on the left one. Call it after the tiles, so the arrows get the click.
 pub fn row_arrows(ui: &mut egui::Ui, row: Rect, tiles: Rect, can_left: bool, can_right: bool, id: egui::Id) -> Option<bool> {
     // Not under the details page (a disabled `ui`).
     if !ui.is_enabled() || !ui.rect_contains_pointer(row) {
         return None;
     }
-    let w = MARGIN - 4.0;
+    // In the left edge L of the band, less 4.
+    let w = band_style(tiles.width()).left - 4.0;
     let mut hit = None;
     for (right, can) in [(false, can_left), (true, can_right)] {
         let x = if right { tiles.right() - w } else { tiles.left() };
@@ -899,8 +997,6 @@ impl Model {
 // ---------------------------------------------------------------------------------------------
 // Cards (UX-CARD, REQ-UX-004, 006, 063)
 
-/// Part of the next tile that shows at the right end of a row (REQ-UX-063: 10 % to 50 %).
-pub const PEEK: f32 = 0.3;
 /// The mouse stays this long on a tile, then its card opens (REQ-UX-004: about 0.4 s).
 pub const CARD_WAIT: std::time::Duration = std::time::Duration::from_millis(400);
 /// The card grows to its full size in this time (fully open within 0.8 s of the stop).
@@ -908,13 +1004,32 @@ pub const CARD_GROW: std::time::Duration = std::time::Duration::from_millis(300)
 /// Width of the open card over the width of its tile (REQ-STY-005: about 1.5).
 pub const CARD_SCALE: f32 = 1.5;
 
-/// Tile size of a home row `room` points wide (from the left edge of its first tile to the right
-/// edge of the page) with `gap` between tiles, and the number of fully visible tiles: 16:9, at
-/// most `TILE_MAX_W` wide, and `PEEK` of the next tile in view at the right end.
-pub fn tile_size(room: f32, gap: f32) -> (Vec2, usize) {
-    let n = ((room - PEEK * TILE_MAX_W) / (TILE_MAX_W + gap)).ceil().max(1.0);
-    let w = ((room - n * gap) / (n + PEEK)).max(16.0);
-    (Vec2::new(w, w * 9.0 / 16.0), n as usize)
+/// Card size of a home row in a window `w` points wide, and the number of fully visible cards
+/// (REQ-STY-003): the band table and the card width formula, 16:9. Part of the next card shows
+/// at the right end.
+pub fn card_size(w: f32) -> (Vec2, usize) {
+    let cw = card_w(w);
+    (Vec2::new(cw, cw * 9.0 / 16.0), band_style(w).cards)
+}
+
+/// The progress bar on card `tile` (REQ-STY-004): inside the picture at the bottom, 60 % of the
+/// card wide, centred.
+pub fn progress_rect(tile: Rect) -> Rect {
+    use crate::theme::home::{PROGRESS_BOTTOM, PROGRESS_W};
+    let w = tile.width() * PROGRESS_W;
+    Rect::from_min_size(Pos2::new(tile.center().x - w / 2.0, tile.bottom() - PROGRESS_BOTTOM - PROGRESS_H), Vec2::new(w, PROGRESS_H))
+}
+
+/// The progress bar `r` with `f` (0 to 1) watched: grey track, white watched part, square ends.
+pub fn draw_progress(p: &egui::Painter, r: Rect, f: f32) {
+    p.rect_filled(r, 0.0, TRACK);
+    p.rect_filled(Rect::from_min_size(r.min, Vec2::new(r.width() * f.clamp(0.0, 1.0), r.height())), 0.0, WATCHED);
+}
+
+/// The picture `tex` in `r` with corner radius `radius`.
+pub fn rounded_image(p: &egui::Painter, tex: egui::TextureId, r: Rect, radius: impl Into<egui::CornerRadius>) {
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    p.add(egui::epaint::RectShape::filled(r, radius, Color32::WHITE).with_texture(tex, uv));
 }
 
 /// A button of the open card.
@@ -1037,25 +1152,55 @@ pub fn facts_text(kind: Kind, runtime_s: Option<u32>) -> String {
     }
 }
 
-/// Height of the part of the card under its picture.
-pub fn card_info_h(v: &CardView) -> f32 {
-    CARD_PAD + CARD_BTN + 10.0 + 22.0 + if v.episode.is_some() { 22.0 } else { 0.0 } + if v.progress.is_some() { 26.0 } else { 0.0 } + CARD_PAD
+/// Height of the part of the card under its picture, in a window `w` points wide (REQ-STY-005).
+pub fn card_info_h(w: f32) -> f32 {
+    band_style(w).card_info_h
 }
 
-/// The picture and the whole card of the full card for `tile`, inside `area`: `CARD_SCALE` times
-/// the tile's width, centred on the tile, moved in so it stays in `area` (REQ-STY-005).
+/// The picture and the whole card of the full card for `tile`, inside `area` (the home page,
+/// as wide as the window): `CARD_SCALE` times the tile's width, centred on the tile, moved in so
+/// it stays between the left edge L and the right end of the last full card, or at least in
+/// `area` (REQ-STY-005).
 pub fn card_rects(tile: Rect, area: Rect, info_h: f32) -> (Rect, Rect) {
     let w = (tile.width() * CARD_SCALE).min(area.width());
     let h = w * 9.0 / 16.0;
-    let x = (tile.center().x - w / 2.0).clamp(area.left(), area.right() - w);
+    let edge = band_style(area.width()).left;
+    let (lo, hi) = (area.left() + edge, area.right() - edge - SCROLLBAR_W);
+    let (lo, hi) = if hi - lo >= w { (lo, hi) } else { (area.left(), area.right()) };
+    let x = (tile.center().x - w / 2.0).clamp(lo, hi - w);
     let y = (tile.center().y - h / 2.0).clamp(area.top(), (area.bottom() - h - info_h).max(area.top()));
     let img = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h));
     (img, Rect::from_min_max(img.min, Pos2::new(img.right(), img.bottom() + info_h)))
 }
 
-/// The round button `hit` in `r`: a neutral icon (REQ-UX-050). `list`: the state of the
-/// 我的清單 button (a check mark while the title is in the list, dimmed while busy, its text on
-/// hover). `focused`: a ring around it (keyboard focus).
+/// The buttons of the full card `whole` whose picture ends at `pic_bottom` (REQ-STY-005): play
+/// (34) then 我的清單 (38) from the left, `CARD_BTN_GAP` apart, centred on one line; 更多資訊 (38)
+/// at the right end.
+pub fn card_button_rects(whole: Rect, pic_bottom: f32, list: bool) -> Vec<(CardHit, Rect)> {
+    let top = pic_bottom + CARD_PAD;
+    let cy = top + CARD_BTN / 2.0;
+    let mut x = whole.left() + CARD_PAD;
+    card_buttons(list)
+        .into_iter()
+        .map(|b| {
+            let r = match b {
+                CardHit::Info => Rect::from_center_size(Pos2::new(whole.right() - CARD_PAD - CARD_BTN / 2.0, cy), Vec2::splat(CARD_BTN)),
+                _ => {
+                    let d = if b == CardHit::Play { CARD_PLAY } else { CARD_BTN };
+                    let r = Rect::from_center_size(Pos2::new(x + d / 2.0, cy), Vec2::splat(d));
+                    x = r.right() + CARD_BTN_GAP;
+                    r
+                }
+            };
+            (b, r)
+        })
+        .collect()
+}
+
+/// The round button `hit` in `r` (REQ-STY-005): play is white with a black icon; the others
+/// have a dark see-through fill, a grey ring (white under the mouse) and a white icon. `list`:
+/// the state of the 我的清單 button (a check mark while the title is in the list, dimmed while
+/// busy, its text on hover). `focused`: the keyboard focus ring around it (REQ-STY-010).
 fn card_button(ui: &mut egui::Ui, r: Rect, hit: CardHit, id: egui::Id, list: Option<ListButton>, focused: bool) -> bool {
     let resp = ui.interact(r, id, Sense::click());
     let resp = match list.filter(|_| hit == CardHit::MyList) {
@@ -1065,19 +1210,20 @@ fn card_button(ui: &mut egui::Ui, r: Rect, hit: CardHit, id: egui::Id, list: Opt
     let p = ui.painter();
     let (c, rad) = (r.center(), r.width() / 2.0);
     if focused {
-        p.circle_stroke(c, rad + CARD_FOCUS_GAP, Stroke::new(2.0, ACCENT));
+        p.circle_stroke(c, rad + CARD_FOCUS_GAP + FOCUS_W / 2.0, Stroke::new(FOCUS_W, FOCUS));
     }
     let ink = if hit == CardHit::Play {
-        p.circle_filled(c, rad, if resp.hovered() { ACCENT } else { Color32::WHITE });
-        Color32::BLACK
+        p.circle_filled(c, rad, if resp.hovered() { CARD_PLAY_HOVER } else { CARD_PLAY_BG });
+        CARD_PLAY_ICON
     } else {
         p.circle_filled(c, rad, CARD_BTN_BG);
         p.circle_stroke(c, rad - 1.0, Stroke::new(2.0, if resp.hovered() { Color32::WHITE } else { CARD_BTN_RING }));
-        Color32::WHITE
+        CARD_BTN_ICON
     };
     let ink = if list.is_some_and(|b| b.busy) { CARD_BTN_RING } else { ink };
     let s = Stroke::new(2.0, ink);
-    let d = rad * 0.4;
+    // The icon in the button less its padding (38 − 2 × 8).
+    let d = (CARD_BTN / 2.0 - CARD_BTN_PAD) * 0.7;
     match hit {
         CardHit::Play => {
             let pts = vec![Pos2::new(c.x - d * 0.7, c.y - d), Pos2::new(c.x + d, c.y), Pos2::new(c.x - d * 0.7, c.y + d)];
@@ -1099,12 +1245,14 @@ fn card_button(ui: &mut egui::Ui, r: Rect, hit: CardHit, id: egui::Id, list: Opt
     resp.clicked()
 }
 
-/// The card of `h` in `area` on its own layer above the page (REQ-UX-004). While it grows only
-/// the picture shows; the full card has the buttons, the facts, the episode line and the
-/// progress bar. Returns the whole card's rectangle, the button clicked, and the button
-/// rectangles once full (for the `NFVIEW_UI_LAYOUT` line).
+/// The card of `h` in `area` on its own layer above the page (REQ-UX-004, REQ-STY-005). While it
+/// grows only the picture shows; the full card has the shadow, the buttons, the facts, the
+/// episode line and the progress bar. `tile_radius`: the corner radius of the row cards (the
+/// picture starts with it). Returns the whole card's rectangle, the button clicked, and the
+/// button rectangles once full (for the `NFVIEW_UI_LAYOUT` line).
 pub fn draw_card(ctx: &egui::Context, area: Rect, h: &Hover, v: &CardView, now: Instant) -> (Rect, Option<CardHit>, Vec<(CardHit, Rect)>) {
-    let info_h = card_info_h(v);
+    let info_h = card_info_h(area.width());
+    let tile_radius = band_style(area.width()).radius_card;
     let (img, whole) = card_rects(h.tile, area, info_h);
     let t = h.grow(now);
     let lerp = |a: f32, b: f32| a + (b - a) * t;
@@ -1120,32 +1268,29 @@ pub fn draw_card(ctx: &egui::Context, area: Rect, h: &Hover, v: &CardView, now: 
             hit = Some(CardHit::Open);
         }
         let p = ui.painter().clone();
+        // Growing: the card corners; full: the top corners of the card.
+        let radius = if full {
+            let r = RADIUS_CARD as u8;
+            egui::CornerRadius { nw: r, ne: r, sw: 0, se: 0 }
+        } else {
+            egui::CornerRadius::same(lerp(tile_radius, RADIUS_CARD).round() as u8)
+        };
         if full {
-            p.rect_filled(whole.expand(1.0), RADIUS_CARD, CARD_SHADOW);
+            let shadow = egui::epaint::Shadow { offset: [0, CARD_SHADOW_Y], blur: CARD_SHADOW_BLUR, spread: 0, color: CARD_SHADOW };
+            p.add(shadow.as_shape(whole, RADIUS_CARD));
             p.rect_filled(whole, RADIUS_CARD, CARD_BG);
         }
         match v.tex {
-            Some(tex) => {
-                p.image(tex, pic, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
-            }
+            Some(tex) => rounded_image(&p, tex, pic, radius),
             None => {
-                p.rect_filled(pic, RADIUS_CARD_PIC, CARD_PIC_EMPTY);
+                p.rect_filled(pic, radius, CARD_PIC_EMPTY);
                 p.text(pic.center(), egui::Align2::CENTER_CENTER, &v.title, FontId::proportional(FONT_CARD_PIC_TITLE), Color32::WHITE);
             }
         }
         if !full {
             return;
         }
-        let mut x = whole.left() + CARD_PAD;
-        let by = img.bottom() + CARD_PAD;
-        for b in card_buttons(v.list.is_some()) {
-            let r = if b == CardHit::Info {
-                Rect::from_min_size(Pos2::new(whole.right() - CARD_PAD - CARD_BTN, by), Vec2::splat(CARD_BTN))
-            } else {
-                let r = Rect::from_min_size(Pos2::new(x, by), Vec2::splat(CARD_BTN));
-                x = r.right() + 8.0;
-                r
-            };
+        for (b, r) in card_button_rects(whole, img.bottom(), v.list.is_some()) {
             if card_button(ui, r, b, egui::Id::unique(("home-card-btn", b.name())), v.list, v.focus == Some(b)) {
                 hit = Some(b);
             }
@@ -1153,27 +1298,29 @@ pub fn draw_card(ctx: &egui::Context, area: Rect, h: &Hover, v: &CardView, now: 
         }
         let left = whole.left() + CARD_PAD;
         let width = whole.width() - 2.0 * CARD_PAD;
-        let mut y = by + CARD_BTN + 10.0;
-        let line = |y: f32, text: &str, colour: Color32| {
-            let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), FontId::proportional(FONT_CARD_LINE), colour);
+        let mut y = img.bottom() + CARD_PAD + CARD_BTN + CARD_TEXT_GAP;
+        // One text line, centred in `CARD_LINE_H`.
+        let line = |y: f32, text: &str| {
+            let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), FontId::proportional(FONT_CARD_LINE), CARD_TEXT);
             job.wrap.max_width = width;
             job.wrap.max_rows = 1;
             let g = ctx.fonts_mut(|f| f.layout_job(job));
-            p.galley(Pos2::new(left, y), g, colour);
+            p.galley(Pos2::new(left, y + (CARD_LINE_H - g.size().y) / 2.0), g, CARD_TEXT);
         };
-        line(y, &v.facts, Color32::WHITE);
-        y += 22.0;
+        line(y, &v.facts);
+        y += CARD_LINE_H;
         if let Some(e) = &v.episode {
-            line(y, e, CARD_TEXT);
-            y += 22.0;
+            line(y, e);
+            y += CARD_LINE_H;
         }
         if let Some((f, text)) = &v.progress {
-            let g = p.layout_no_wrap(text.clone(), FontId::proportional(FONT_CARD_PROGRESS), CARD_TEXT);
-            let track_w = (width - g.size().x - 10.0).max(20.0);
-            let track = Rect::from_min_size(Pos2::new(left, y + 8.0), Vec2::new(track_w, 4.0));
-            p.rect_filled(track, RADIUS_PROGRESS, TRACK);
-            p.rect_filled(Rect::from_min_size(track.min, Vec2::new(track_w * f.clamp(0.0, 1.0), 4.0)), RADIUS_PROGRESS, ACCENT);
-            p.galley(Pos2::new(track.right() + 10.0, y + 10.0 - g.size().y / 2.0), g, CARD_TEXT);
+            // The minutes at the right end, the bar in the rest of the line.
+            let g = p.layout_no_wrap(text.clone(), FontId::proportional(FONT_CARD_LINE), CARD_TEXT);
+            let text_w = g.size().x;
+            let track_w = (width - text_w - 10.0).max(20.0);
+            let track = Rect::from_min_size(Pos2::new(left, y + (CARD_LINE_H - PROGRESS_H) / 2.0), Vec2::new(track_w, PROGRESS_H));
+            draw_progress(&p, track, *f);
+            p.galley(Pos2::new(track.right() + 10.0, y + (CARD_LINE_H - g.size().y) / 2.0), g, CARD_TEXT);
         }
     });
     (shown, hit, rects)
@@ -1352,7 +1499,7 @@ mod tests {
     fn bar_layout_browse_menu() {
         let items = eight();
         let all = row_width(&items);
-        assert_eq!(all, 792.0);
+        assert_eq!(all, 720.0);
         // Every item fits: no 瀏覽.
         for room in [f32::INFINITY, 1248.0, all] {
             assert_eq!(bar_layout(&items, room), BarLayout { shown: items.clone(), menu: Vec::new() });
@@ -1361,11 +1508,11 @@ mod tests {
         let l = bar_layout(&items, all - 1.0);
         assert_eq!(names(&l.shown), ["home", "shows", "movies", "new", "my", "browse", "search", "profile"]);
         assert_eq!(names(&l.menu), ["languages"]);
-        let l = bar_layout(&items, 668.0);
+        let l = bar_layout(&items, 600.0);
         assert_eq!(names(&l.menu), ["my", "languages"]);
         assert_eq!(names(&l.shown), ["home", "shows", "movies", "new", "browse", "search", "profile"]);
         // The narrowest: every link in the menu; 瀏覽, 搜尋, 設定檔 in the bar.
-        for room in [368.0, 300.0, 100.0] {
+        for room in [300.0, 242.0, 100.0] {
             let l = bar_layout(&items, room);
             assert_eq!(names(&l.shown), ["browse", "search", "profile"]);
             assert_eq!(names(&l.menu), ["home", "shows", "movies", "new", "my", "languages"]);
@@ -1383,8 +1530,9 @@ mod tests {
             assert!(l.shown.ends_with(&[Nav::Search, Nav::Profile]));
         }
         // The room: the 返回 button and the add button take theirs.
-        assert_eq!(bar_room(1280.0, false, 0.0), 1248.0);
-        assert_eq!(bar_room(1280.0, true, 164.0), 1248.0 - 88.0 - 164.0);
+        // Band 2 at 1280: L = 48 at both ends (REQ-STY-002).
+        assert_eq!(bar_room(1280.0, false, 0.0), 1184.0);
+        assert_eq!(bar_room(1280.0, true, ADD_W), 1184.0 - back_w() - ADD_W);
     }
 
     /// Review F1 of #271: at the narrowest window, with 返回 (details page) or with the add button
@@ -1392,16 +1540,17 @@ mod tests {
     #[test]
     fn bar_min_width_fits() {
         let w = bar_min_width();
-        assert_eq!(w, 300.0 + 32.0 + 164.0);
-        let bar = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, 52.0));
+        // 瀏覽 64, 搜尋 75, 設定檔 91 with 2 gaps, L = 36 at both ends, the add button with its gap.
+        assert_eq!(w, 242.0 + 72.0 + 154.0);
+        let bar = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, 80.0));
         for (back, add) in [(true, false), (false, true), (false, false)] {
             let room = bar_room(w, back, if add { ADD_W } else { 0.0 });
             let l = bar_layout(&eight(), room);
             let used = row_width(&l.shown);
             assert!(used <= room, "back={back} add={add} used={used} room={room}");
-            let left = bar.left() + BAR_PAD + if back { BACK_W } else { 0.0 };
+            let left = bar.left() + bar_pad(w) + if back { back_w() } else { 0.0 };
             let right = left + used;
-            assert!(right <= bar.right() - BAR_PAD, "back={back}: {right}");
+            assert!(right <= bar.right() - bar_pad(w), "back={back}: {right}");
             if add {
                 assert!(right < add_rect(bar).left(), "{right} {:?}", add_rect(bar));
             }
@@ -1468,8 +1617,8 @@ mod tests {
         let f = fake();
         let (mut m, t) = ready(&f);
         m.set_pages(ServiceId::Netflix, f.pages());
-        m.set_bar_room(668.0, t);
-        assert!(logged(&m, "bar room=668 shown=home,shows,movies,new,browse,search,profile menu=my,languages"));
+        m.set_bar_room(600.0, t);
+        assert!(logged(&m, "bar room=600 shown=home,shows,movies,new,browse,search,profile menu=my,languages"));
         m.home.head.focus = Some(Focus::Nav(Nav::Page(NavPage::New)));
         assert!(m.head_key(Dir::Right, t));
         assert_eq!(m.home.head.focus, Some(Focus::Nav(Nav::Browse)));
@@ -1589,23 +1738,45 @@ mod tests {
         assert_eq!(m.home.rows[1].col, 13);
     }
 
-    /// REQ-UX-063: 16:9 tiles (within 2 %), and the last tile in view shows 10 % to 50 % of
-    /// itself, at any window width from the least one up.
+    /// REQ-STY-003: the card width formula against the 11 widths of the web record (within
+    /// 0.05), n full cards per band, 16:9, and part of the next card in view at the right end
+    /// (REQ-UX-063: 10 % to 50 %) from the least window width up.
     #[test]
-    fn tile_size_peek() {
-        let gap = 12.0;
+    fn card_size_formula() {
+        let web = [(1248.0, 284.3), (1279.0, 292.0), (1280.0, 227.4), (1366.0, 244.6), (1440.0, 259.4), (1536.0, 278.6), (1599.0, 291.2), (1600.0, 237.5), (1680.0, 250.8), (1760.0, 264.2), (1888.0, 285.5)];
+        for (w, cw) in web {
+            let (t, n) = card_size(w);
+            assert!((t.x - cw).abs() <= 0.05 + 1e-3, "{w}: {} vs {cw}", t.x);
+            assert_eq!(n, [4, 5, 6][crate::theme::band(w) as usize - 1], "{w}");
+        }
         let mut w = bar_min_width();
         while w <= 3000.0 {
-            let room = w - MARGIN;
-            let (t, n) = tile_size(room, gap);
-            assert!(t.x <= TILE_MAX_W + 0.01 && n >= 1, "{w}: {t:?} {n}");
-            assert!(((t.x / t.y) / (16.0 / 9.0) - 1.0).abs() < 0.02, "{w}: {t:?}");
-            let peek = (room - n as f32 * (t.x + gap)) / t.x;
-            assert!((0.1..=0.5).contains(&peek), "{w}: peek {peek}");
+            let (t, n) = card_size(w);
+            let b = band_style(w);
+            assert!(((t.x / t.y) / (16.0 / 9.0) - 1.0).abs() < 1e-4, "{w}: {t:?}");
+            // The n full cards end inside the window; the next one starts in it too.
+            let end = b.left + n as f32 * (t.x + 8.0);
+            assert!(end < w, "{w}");
+            if w >= 1000.0 {
+                let peek = (w - end) / t.x;
+                assert!((0.1..=0.5).contains(&peek), "{w}: peek {peek}");
+            }
             w += 7.0;
         }
-        // 1280 wide: 5 full tiles.
-        assert_eq!(tile_size(1280.0 - MARGIN, gap).1, 5);
+        // 1280 wide (the default window): 5 full cards.
+        assert_eq!(card_size(1280.0).1, 5);
+    }
+
+    /// REQ-STY-004: the progress bar is in the card, 60 % wide, centred, 3 high, its bottom 0 to
+    /// 3 above the card bottom.
+    #[test]
+    fn progress_in_card() {
+        let tile = Rect::from_min_size(Pos2::new(36.0, 100.0), Vec2::new(284.25, 159.9));
+        let r = progress_rect(tile);
+        assert!((r.width() - 0.6 * tile.width()).abs() < 1e-3);
+        assert!(((r.left() - tile.left()) - (tile.right() - r.right())).abs() < 1e-3);
+        assert_eq!(r.height(), 3.0);
+        assert!((0.0..=3.0).contains(&(tile.bottom() - r.bottom())));
     }
 
     /// REQ-UX-004, 006: the text of the open card.
@@ -1626,21 +1797,38 @@ mod tests {
         assert_eq!(facts_text(Kind::Show, Some(10)), "影集");
     }
 
-    /// REQ-STY-005: the open card is 1.5 times the tile's width, 16:9 picture, and stays in the
-    /// page at both ends of a row and at the bottom.
+    /// REQ-STY-005: the open card is 1.5 times the tile's width, 16:9 picture, stays in the
+    /// page at both ends of a row and at the bottom, and starts at the left edge L for the first
+    /// card. Narrow 426×399, wide 428×407 (±2).
     #[test]
     fn card_rects_in_area() {
-        let area = Rect::from_min_size(Pos2::new(0.0, 50.0), Vec2::new(1280.0, 670.0));
-        let (t, _) = tile_size(area.width() - MARGIN, 12.0);
-        for x in [MARGIN, 600.0, area.right() - t.x * 0.3] {
-            for y in [60.0, 400.0, area.bottom() - t.y] {
-                let tile = Rect::from_min_size(Pos2::new(x, y), t);
-                let (img, whole) = card_rects(tile, area, 130.0);
-                assert!((img.width() / tile.width() - CARD_SCALE).abs() < 1e-3);
-                assert!((img.width() / img.height() - 16.0 / 9.0).abs() < 1e-3);
-                assert!(area.contains_rect(whole), "{tile:?} {whole:?}");
-                assert_eq!(whole.height(), img.height() + 130.0);
+        for (w, size) in [(1248.0, Vec2::new(426.0, 399.0)), (1440.0, Vec2::new(389.0, 385.0)), (1888.0, Vec2::new(428.0, 407.0))] {
+            let area = Rect::from_min_size(Pos2::new(0.0, 80.0), Vec2::new(w, 870.0));
+            let (t, n) = card_size(w);
+            let l = band_style(w).left;
+            let info = card_info_h(w);
+            for x in [l, 600.0, l + (n - 1) as f32 * (t.x + 8.0), l + n as f32 * (t.x + 8.0)] {
+                for y in [90.0, 400.0, area.bottom() - t.y] {
+                    let tile = Rect::from_min_size(Pos2::new(x, y), t);
+                    let (img, whole) = card_rects(tile, area, info);
+                    assert!((img.width() / tile.width() - CARD_SCALE).abs() < 1e-3);
+                    assert!((img.width() / img.height() - 16.0 / 9.0).abs() < 1e-3);
+                    assert!(area.contains_rect(whole), "{tile:?} {whole:?}");
+                    assert!(whole.left() >= l - 1e-3 && whole.right() <= w - l - 15.0 + 1e-3, "{w}: {whole:?}");
+                    assert_eq!(whole.height(), img.height() + info);
+                    assert!((whole.width() - size.x).abs() <= 2.0 && (whole.height() - size.y).abs() <= 2.0, "{w}: {whole:?}");
+                }
             }
+            // The first card: the open card starts at its left edge.
+            let (_, whole) = card_rects(Rect::from_min_size(Pos2::new(l, 200.0), t), area, info);
+            assert!((whole.left() - l).abs() < 1e-3);
+            // Buttons: play 34, the others 38, 8 apart, one centre line.
+            let b = card_button_rects(whole, whole.top() + whole.width() * 9.0 / 16.0, true);
+            assert_eq!(b.iter().map(|(h, _)| *h).collect::<Vec<_>>(), [CardHit::Play, CardHit::MyList, CardHit::Info]);
+            assert_eq!((b[0].1.width(), b[1].1.width(), b[2].1.width()), (34.0, 38.0, 38.0));
+            assert!((b[1].1.left() - b[0].1.right() - 8.0).abs() < 1e-3);
+            assert!((b[0].1.center().y - b[2].1.center().y).abs() < 1e-3);
+            assert!(whole.contains_rect(b[2].1));
         }
     }
 

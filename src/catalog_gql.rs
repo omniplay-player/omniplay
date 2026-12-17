@@ -853,6 +853,7 @@ mod tests {
             profile_guid: "GUID1".into(),
             ads_plan: false,
             catalog_diag: String::new(),
+            pinot: None,
         }
     }
 

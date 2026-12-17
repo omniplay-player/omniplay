@@ -199,7 +199,116 @@ path=<路徑1 JSON>&path=<路徑2 JSON>&...&authURL=<authURL>
 
 這些數字只是示意。它們可能和真實的 video id 重複。
 
-### 2.1 首頁清單（LoCo 各排）
+### 2.1 首頁清單（Pinot，失敗時用 LoCo）
+
+2026-12-18 更新（TD-NF-HOME-PINOT，issue #350，lead 決定 111 與 issue 的 lead 決定）：首頁改用網頁版的 GraphQL Pinot 頁面。Pinot 失敗時改用下面 2.1.6 節的 `loco`。實作在 `src/catalog_pinot.rs`，請求由 `src/catalog.rs` 送。來源是 qa 的觀察 `docs/qa/DEF-NF-WEB-ORDER-obs.md` O1 與 `docs/qa/R-UXDATA-obs.md` A3、A4。做法依 `docs/triage/DEF-NF-WEB-ORDER.md` 第 5.1 節。
+
+**[不確定]** qa 只記了型別名稱與欄位名稱，沒有記快取與回應的結構。本節的結構是推測（Apollo 正規化快取的常見形式），待 qa 觀察 O6 確認。結構不符時改用 `loco`，首頁仍可以開。
+
+#### 2.1.1 Pinot 的請求
+
+| 步驟 | 請求 | 什麼時候送 |
+|---|---|---|
+| 1 | `GET /browse` | 啟動時讀的 `Site` 已有 Pinot 區塊，而且讀取後不到 10 分鐘：不送。其他情況送 1 次 |
+| 2 | `POST https://web.prod.cloud.netflix.com/graphql` `FetchMoreSections` | 有影片的排少於 `rows`，而且頁面還有下一批時。1 次取足缺少的排。1 次首頁最多送 3 次。回應的 `endCursor` 和送出的相同時停止 |
+| 3 | shakti `pathEvaluator`（Falcor `videos`） | 1 次。取前 `rows` 排、每排前 `per_row` 個片子與主打區的片名、海報、書籤 |
+
+- 第 1 步：GraphQL 快取在 `/browse` 的 `netflix.reactContext.models.graphql.data`，和 `authURL` 在同一個物件。`Site::parse` 讀 `/browse` 時同時取出 Pinot 區塊，只留在記憶體。不寫檔，不印出。
+- 第 3 步的路徑和搜尋相同（2.5.2 節），另外對主打區的片子加 `synopsis` 與 `boxarts._1920x1080.jpg`。
+
+請求數（`browse` 的首頁是 `rows` 20、`per_row` 20。數字是假資料的計數，`src/catalog.rs` 測試 `pinot_home_rows_order_billboard`、`pinot_home_request_counts`）：
+
+| 情況 | 改前（`loco`） | 改後（Pinot） |
+|---|---|---|
+| 啟動後第 1 次首頁，`rows` ≤ 內嵌的排數 | 1 | 1（`videos`） |
+| 啟動後第 1 次首頁，`rows` 大於內嵌的排數 | 1 | 2（`FetchMoreSections`、`videos`） |
+| 10 分鐘後重新取首頁 | 1 | 2～3（再加 `GET /browse`） |
+
+#### 2.1.2 內嵌快取的讀法
+
+| 位置 | 內容 |
+|---|---|
+| `ROOT_QUERY."pinotBrowsePage(...)"` | 頁面。鍵名帶參數（O1：`categoryId`、`options`），用名稱開頭比對 |
+| 頁面的 `id` | `FetchMoreSections` 的 `pageId` |
+| 頁面的 `sections(...)` | 區塊的 connection：`edges[].cursor`、`edges[].node`、`pageInfo.hasNextPage`、`pageInfo.endCursor` |
+| `{"__ref": "<鍵>"}` | 指到快取中的另一個物件 |
+
+區塊：
+
+| `__typename` | 處理 |
+|---|---|
+| `PinotCarouselSection` | 一排。`id` 是 list id，`displayString` 是排名稱，`entities(...)` 是片子 |
+| `PinotSingleItemSection` | 主打區。`entity.promotedEntity` 的 `videoId`。只用第 1 個，這個區塊不列成排 |
+| 其他 | 略過 |
+
+片子：`entities.edges[].node.unifiedEntity`。`__typename` 是 `Movie`、`Show`、`Episode`、`Season`、`Supplemental` 時收 `videoId`。沒有 `videoId` 時，從 `__ref` 的鍵（例如 `Movie:{"videoId":1}`）取。遊戲等其他種類略過。
+
+排的欄位：
+
+| `Row` 欄位 | 來源 |
+|---|---|
+| `rank` | 區塊在頁面中的順序，從 0 開始（主打區與空排保留名次，不列出） |
+| `id.list_id` | 區塊的 `id` |
+| `name` | `displayString` |
+| `length` | `entities.totalCount`。沒有時：沒有下一頁是片子數，有下一頁是片子數加 45（估計值） |
+| `context` | 照下表的順序決定 |
+
+| 順序 | 條件 | `context` |
+|---|---|---|
+| 1 | `loggingData.listContext` 是字串 **[不確定]** | 該值 |
+| 2 | 有 `PinotContinueWatchingEntityTreatment` 的片子 | `continueWatching` |
+| 3 | 有 `PinotRankedBoxshotEntityTreatment` 的片子 | `topTen` |
+| 4 | 區塊的 `eventListeners` 有 `PinotAddToPlaylistEventListener`（R-UXDATA A3）**[不確定]** | `queue`（我的清單） |
+| 5 | 其他 | 空字串 |
+
+#### 2.1.3 `FetchMoreSections`
+
+- 本文：`operationName` `FetchMoreSections`，`extensions.persistedQuery` `{"id":"9c523c6d-5a35-4420-aa9e-369570afc52d","version":102}`（O1 第 3 項）。
+- `variables`：只送有記值的欄位。
+
+| 變數 | 值 |
+|---|---|
+| `pageId` | 頁面的 `id` |
+| `sectionsAfterCursor` | 首頁：上一批的 `endCursor`。整排分頁：前一個區塊的 `cursor`（第 1 個區塊是 `null`） |
+| `sectionCount` | 首頁：缺少的排數，最少 8（O1）。整排分頁：1 |
+| `pageSize` | 40（O1） |
+| `carouselPageSize` | 首頁：`per_row`，最少 13（O1）。整排分頁：`from` 加 45 |
+| 7 個開關與 20 個 `imageParamsFor*` | 搜尋請求的值（O3 第 1 項） |
+
+- O1 記了 41 個變數名稱。有 5 個 `imageParamsFor*` 沒有記值，不送。**[不確定]** 服務是否接受。
+- header：和搜尋相同（2.5.1 節），只改 2 個：`x-netflix.context.operation-name` 是 `FetchMoreSections`，`x-netflix.request.originating.url` 是 `https://www.netflix.com/browse`。
+- 回應：`data.page.sections`，結構和內嵌快取相同，但物件直接內嵌，沒有 `__ref`。
+
+#### 2.1.4 整排分頁與失效
+
+- 首頁的排保留片子 id、前一個區塊的 cursor 與「有下一頁」。整排分頁（`row`、`row_op`）先用保留的 id。不夠時，用前一個區塊的 cursor 再取這個區塊（`sectionCount` 1）。
+- 回應的區塊 `id` 不同，或沒有區塊：`row` 回傳 `StaleRow`，並丟掉首頁快取（6.2 節規則 2）。
+- 前一個區塊沒有 cursor：這一排只能用保留的 id，不再分頁。
+- 取到的頁面沒有片子時，`next` 是 `None`。服務仍然說有下一頁也一樣（服務可能限制 `carouselPageSize` 的上限）。
+- 播放後，「繼續觀看」排在下次取首頁時用 cursor 重新取 1 次，順序和書籤都是新的。
+- `FetchMoreSections` 在整排分頁失敗：`CatalogError::Api("row: pinot <種類>")`，連線錯誤是 `CatalogError::Network`。不改用 `loco`。
+
+#### 2.1.5 改用 `loco`
+
+`FetchMoreSections` 因為次數上限或 cursor 沒有前進而停止時，已有的排照常回傳。
+
+下列情況，首頁改用 2.1.6 節的 `loco`，log 印 1 行 `[catalog] pinot failed: <種類>; using loco`：
+
+| 情況 | `<種類>` |
+|---|---|
+| `/browse` 沒有 GraphQL 快取（含沒有 `reactContext`） | `no cache` |
+| 欄位不符 | `field <名稱>`，例如 `field pinotBrowsePage`、`field entities` |
+| `/browse` 或 `FetchMoreSections` 不是 200 | `http <狀態碼>` |
+| `FetchMoreSections` 回應有 `errors` | `graphql error` |
+| `FetchMoreSections` 連線錯誤（重試 3 次後） | `network` |
+| `FetchMoreSections` 送了 3 次，仍然 1 排都沒有 | `fetch-more limit` |
+| `FetchMoreSections` 的 `endCursor` 沒有前進，而且 1 排都沒有 | `cursor stuck` |
+
+- log 只印種類，不印回應內容、cookie、`authURL`。
+- `GET /browse` 連線錯誤時回傳 `CatalogError::Network`，不改用 `loco`。Falcor `videos` 失敗時照 1.7 節處理。
+- 用 `loco` 取得的首頁，整排分頁照 2.1.7 節的 Falcor 路徑。
+
+#### 2.1.6 LoCo（失敗時用）
 
 來源：`dirbuilder/dir_path_requests.py:51-67`、`utils/data_types.py:19-66`。
 
@@ -211,7 +320,7 @@ path=<路徑1 JSON>&path=<路徑2 JSON>&...&authURL=<authURL>
 ["loco",{"from":0,"to":50},{"from":0,"to":3},"reference",["title","summary"]]
 ```
 
-- 第 3 個路徑取每排前 4 個片名。B1 要列出整排時，改用 2.1.1 節的整排請求。
+- 第 3 個路徑取每排前 4 個片名。B1 要列出整排時，改用 2.1.7 節的整排請求。
 - 參考實作另外對每排第 1 個片名加上圖片路徑（`dirbuilder/dir_path_requests.py:63-64`）。
 
 回應中要用的欄位：
@@ -251,7 +360,7 @@ path=<路徑1 JSON>&path=<路徑2 JSON>&...&authURL=<authURL>
                         "summary":{"$type":"atom","value":{"id":11111111,"type":"movie"}}}}}}
 ```
 
-#### 2.1.1 整排片名
+#### 2.1.7 整排片名（LoCo）
 
 來源：`dirbuilder/dir_path_requests.py:144-159`、`utils/api_paths.py:50-57`。
 
@@ -358,7 +467,7 @@ path=<路徑1 JSON>&path=<路徑2 JSON>&...&authURL=<authURL>
 
 來源：`utils/api_paths.py:24-43`、`kodi/infolabels.py:245-263`。
 
-在 2.1.1、2.2、2.3 節的請求中加上下面的路徑。路徑前面接 `["videos",<id>]`，或接清單項目的 `reference`：
+在 2.1.7、2.2、2.3 節的請求中加上下面的路徑。路徑前面接 `["videos",<id>]`，或接清單項目的 `reference`：
 
 ```
 ["boxarts",["_665x375","_1920x1080","_342x684"],"jpg"]
@@ -458,7 +567,7 @@ id 清單不是空的時，送 1 個 shakti `pathEvaluator` 請求（1.4 節格�
 ["videos",["<id1>","<id2>",…],"boxarts","_665x375","jpg"]
 ```
 
-- 讀法和首頁排的片名相同（2.1.1 節）。結果依第 1 步的順序。
+- 讀法和首頁排的片名相同（2.1.7 節）。結果依第 1 步的順序。
 - 第 1 步是 `Episode`、`Season`、`Supplemental` 的 id，只在 `summary.type` 是 `movie` 或 `show` 時留下。理由：詳細頁只處理電影與影集。其他略過，並印一行 `[catalog] search: skipped Falcor kinds: <種類>=<數量>, …`。不印片名與 id。
 - 回應中沒有 `videos.<id>` 的 id 會略過，並印一行 `[catalog] search: <n> of <m> ids without videos entry (graph keys: <頂層鍵名>)`。只印鍵名與數量。
 
@@ -485,7 +594,7 @@ id 清單不是空的時，送 1 個 shakti `pathEvaluator` 請求（1.4 節格�
 
 來源：`resources/lib/globals.py:77-79`、`dirbuilder/dir_builder.py:174-184`、`nfsession/nfsession_ops.py:274-294`、`kodi/infolabels.py:318-345`。
 
-- 「繼續觀看」是首頁中 `context` 等於 `continueWatching` 的排。用 2.1 節取得 list id，再用 2.1.1 節取整排。
+- 「繼續觀看」是首頁中 `context` 等於 `continueWatching` 的排。用 2.1 節取得 list id，再用 2.1.7 節取整排。
 - 也可以只查這一排的位置：
 
 ```
@@ -1056,7 +1165,7 @@ fn list_refs<'a>(graph: &'a Value, list: &'a Value) -> Vec<&'a Value>; // 依數
 
 設計重點：
 
-- `row` 用首頁回傳的 `RowId`（list id 加上首頁的 `generation`）指定一排，不用 `context`。原因：原始碼沒有證明一般分類排的 `context` 不重複（2.1.1 節）。
+- `row` 用首頁回傳的 `RowId`（list id 加上首頁的 `generation`）指定一排，不用 `context`。原因：原始碼沒有證明一般分類排的 `context` 不重複（2.1.7 節）。
 - list id 過期時重新取得首頁，規則如下：
   1. 如果 `RowId.generation` 比 `Catalog` 目前的首頁舊，`row` 回傳 `CatalogError::StaleRow`，不送請求。
   2. 如果回應沒有 `lists.<list id>`，或它是 `sentinel`，`row` 回傳 `CatalogError::StaleRow`。同時，`Catalog` 丟掉首頁快取。
@@ -1107,7 +1216,7 @@ fn list_refs<'a>(graph: &'a Value, list: &'a Value) -> Vec<&'a Value>; // 依數
 | Q10 | B1 | `profile_guid` header 的作用 | B1 指令印出首頁，比對網頁版目前 profile 的首頁 | 兩者相同 |
 | Q11 | G6-SEEK、B4 | 從書籤位置開始播放（REQ-BRW-023） | 播放 1 部電影到 10:00 後結束。從「繼續觀看」再開啟（2.6 節的 `bookmarkPosition`，3.4 節的跳轉） | 開始時間和書籤位置相差小於 30 秒。Q4 確認影集書籤指哪一集後，再用 1 集測同樣的步驟（REQ-BRW-023 的驗收用 1 集），預期結果相同 |
 | Q12 | B1 | B1～B3 沒有請求片名標誌圖（REQ-BRW-072） | 不需要請求。檢查 B1～B3 的程式與 log | 沒有 `artWorkByType` 請求。顯示的圖片只有 `boxarts` 與 `interestingMoment` |
-| Q13 | B1 | 舊 list id 失效時的回應形式 | B1 指令印出首頁，記下 1 個 list id。15 分鐘後重新取得首頁，再用舊 list id 查 2.1.1 節的整排請求 | 記下回應：沒有 `lists.<list id>`、`sentinel`，或仍有資料。B1 依結果確認 `StaleRow` 的判斷 |
+| Q13 | B1 | 舊 list id 失效時的回應形式 | B1 指令印出首頁，記下 1 個 list id。15 分鐘後重新取得首頁，再用舊 list id 查 2.1.7 節的整排請求 | 記下回應：沒有 `lists.<list id>`、`sentinel`，或仍有資料。B1 依結果確認 `StaleRow` 的判斷 |
 | Q14 | P1 | 設定檔清單與欄位（2.8.1 節） | P1 指令列出設定檔。再切換到另一個沒有 PIN 的設定檔，比較切換前後 `/browse` 的 `preferredLocale` | 數量、名稱、順序和網頁版「誰在看？」相同。`isKids`、`isPinLocked` 和網頁版相符。記下 `summary` 的欄位名稱，不記值。記下 `preferredLocale` 是否改變 |
 | Q15 | P1 | 切換後 cookie 與 `authURL` 是否改變（2.8.2 節） | 切換到另一個沒有 PIN 的設定檔 | 回應的 `status` 是 `success`。記下回應 `Set-Cookie` 中的 cookie 名稱。記下切換前後的 `authURL` 是否相同。只記名稱與「相同」或「不同」，不記值 |
 | Q16 | P1 | 切換後目錄用新設定檔 | 從設定檔 A 切換到設定檔 B，印出首頁 | 前 3 排和網頁版 B 的首頁相同 |

@@ -1,0 +1,109 @@
+{
+ "_note": "TD-NF-HOME-PINOT 的假 FetchMoreSections 回應。內容全部是假的。結構是推測，待 qa 觀察 O6 確認。",
+ "data": {
+  "page": {
+   "__typename": "PinotDefaultBrowsePage",
+   "sections": {
+    "edges": [
+     {
+      "cursor": "C-04",
+      "node": {
+       "__typename": "PinotCarouselSection",
+       "_id": "SEC-LIST",
+       "id": "SEC-LIST",
+       "displayString": "我的清單（假）",
+       "entities": {
+        "edges": [
+         {
+          "node": {
+           "__typename": "PinotStandardBoxshotEntityTreatment",
+           "id": "e90000041",
+           "displayString": "假片 90000041",
+           "unifiedEntity": {
+            "__typename": "Movie",
+            "videoId": 90000041
+           }
+          }
+         }
+        ],
+        "pageInfo": {
+         "hasNextPage": false
+        }
+       },
+       "loggingData": {},
+       "eventListeners": [
+        {
+         "__typename": "PinotAddToPlaylistEventListener"
+        },
+        {
+         "__typename": "PinotRemoveFromPlaylistEventListener"
+        }
+       ]
+      }
+     },
+     {
+      "cursor": "C-05",
+      "node": {
+       "__typename": "PinotCarouselSection",
+       "_id": "SEC-B",
+       "id": "SEC-B",
+       "displayString": "一般排 B（假）",
+       "entities": {
+        "edges": [
+         {
+          "node": {
+           "__typename": "PinotStandardBoxshotEntityTreatment",
+           "id": "e90000051",
+           "displayString": "假片 90000051",
+           "unifiedEntity": {
+            "__typename": "Movie",
+            "videoId": 90000051
+           }
+          }
+         },
+         {
+          "node": {
+           "__typename": "PinotStandardBoxshotEntityTreatment",
+           "id": "e90000052",
+           "displayString": "假片 90000052",
+           "unifiedEntity": {
+            "__typename": "Show",
+            "videoId": 90000052
+           }
+          }
+         }
+        ],
+        "pageInfo": {
+         "hasNextPage": false
+        }
+       },
+       "loggingData": {},
+       "eventListeners": []
+      }
+     },
+     {
+      "cursor": "C-06",
+      "node": {
+       "__typename": "PinotCarouselSection",
+       "_id": "SEC-EMPTY",
+       "id": "SEC-EMPTY",
+       "displayString": "空排（假）",
+       "entities": {
+        "edges": [],
+        "pageInfo": {
+         "hasNextPage": false
+        }
+       },
+       "loggingData": {},
+       "eventListeners": []
+      }
+     }
+    ],
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": "C-06"
+    }
+   }
+  }
+ }
+}

@@ -1,0 +1,3 @@
+{"titles": [
+{"id": 89002, "kind": "show", "content": "angel", "title": "音軌測試影集", "synopsis": "虛構的測試影集，用來檢查換集時沿用音軌語言與字幕（PLAY-NEXT-AUDIO，REQ-PLAY-063）。每集播放公開測試內容 Angel One（5 種音軌語言）。片尾位置在第 20 秒。", "year": 2026, "maturity": "普遍級", "runtime_s": null, "poster": "posters/p06.png", "backdrop": "backdrops/b1.png", "seasons": [{"id": 89201, "number": 1, "short_name": "第 1 季", "episodes": [{"id": 89000301, "number": 1, "title": "第 1 集：音軌 1", "runtime_s": 60, "credits_offset_s": 20}, {"id": 89000302, "number": 2, "title": "第 2 集：音軌 2", "runtime_s": 60, "credits_offset_s": 20}, {"id": 89000303, "number": 3, "title": "第 3 集：音軌 3", "runtime_s": 60, "credits_offset_s": 20}, {"id": 89000304, "number": 4, "title": "第 4 集：音軌 4", "runtime_s": 60, "credits_offset_s": 20}]}]}
+]}

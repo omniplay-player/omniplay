@@ -71,6 +71,7 @@ main ──cut──> release/v0.1.0 ──rc──> v0.1.0-rc.1 ──qa 實測
 3. 通過時，release.py 做下列動作：
    - 打 tag `vX.Y.Z-rc.N`。
    - 把執行檔裝到 `~/.local/opt/omniplay/vX.Y.Z-rc.N/`，並更新 `~/.local/bin/omniplay-rc`。v0.3.x 的 hotfix 沒有 `omniplay` 執行檔，照舊裝到 `~/.local/opt/nfplay/`，更新 `nfview-rc`、`nfplay-rc`。
+   - 安裝桌面項目與 6 個圖示（REQ-CLI-066）：`$XDG_DATA_HOME/applications/omniplay.desktop`、`$XDG_DATA_HOME/icons/hicolor/<N>x<N>/apps/omniplay.png`。沒有設 `XDG_DATA_HOME` 時用 `~/.local/share`。build 沒有這些檔時略過。promote 從 rc 的 commit 再安裝 1 次。
    - 寫出版報告 `docs/releases/vX.Y.Z-rc.N.md`，列出這個 rc 包含的任務。
    - push release 分支與 tag，建立 GitHub prerelease，附上執行檔壓縮檔。
 4. 失敗時，release.py 不打 tag，寫 `handoff/RELEASE-fail-vX.Y.Z-rc.N-triage.md`。platform 通知 triage。
@@ -120,4 +121,4 @@ main ──cut──> release/v0.1.0 ──rc──> v0.1.0-rc.1 ──qa 實測
 
 - release 分支、hotfix 分支、`v*` tag 只由 `tools/release.py` 建立。agent 不手動建立、不刪除、不改 tag。
 - GitHub Release 只由 release.py 建立。改 Release 內文要改 changelog，再由 platform 用 `gh release edit vX.Y.Z --notes-file` 同步。
-- 試跑 release.py 時，設定 `RELEASE_PUBLISH=0` 與 `OMNIPLAY_RELEASE_ROOT=<暫存目錄>`（舊名稱 `NFPLAY_RELEASE_ROOT` 仍可用），在 repo 的 clone 上執行。這樣不會 push，也不會改到 `~/.local/bin`。
+- 試跑 release.py 時，設定 `RELEASE_PUBLISH=0` 與 `OMNIPLAY_RELEASE_ROOT=<暫存目錄>`（舊名稱 `NFPLAY_RELEASE_ROOT` 仍可用），在 repo 的 clone 上執行。這樣不會 push，也不會改到 `~/.local/bin`。桌面項目裝到 `<暫存目錄>/share`。如果設了 `XDG_DATA_HOME`，改設成暫存目錄。

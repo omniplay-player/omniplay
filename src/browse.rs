@@ -3648,7 +3648,7 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
     }
     let native = eframe::NativeOptions {
         // No narrower than the narrowest top bar (review F1 of #271, `home::bar_min_width`).
-        viewport: egui::ViewportBuilder::default().with_title(opts.title.clone()).with_inner_size(crate::theme::window_size()).with_min_inner_size([home::bar_min_width(), 0.0]),
+        viewport: crate::app_window::viewport(opts.title.clone()).with_min_inner_size([home::bar_min_width(), 0.0]),
         wgpu_options,
         ..Default::default()
     };

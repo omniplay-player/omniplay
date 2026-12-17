@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=omniplay
+Comment=Video player
+Icon=omniplay
+Exec=omniplay
+Terminal=false
+StartupWMClass=omniplay
+Categories=AudioVideo;Video;Player;

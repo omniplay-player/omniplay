@@ -65,3 +65,42 @@ NFVIEW_SEEK_TRACE=1 NFVIEW_UI_SCRIPT='20:seek=600;40:seek=120;60:key=space;62:se
 ## 原始資料
 
 - qa scratchpad 的 `nflow/a.sh`、`nflow/a.log`、`nflow/a.out`（過濾後，本機，沒有 commit）。
+
+## v0.5.0-rc.1 重測
+
+- **版本：** v0.5.0-rc.1（`0121c5a4`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `af6eb69ae0a11b30`）
+- **判定：** PASS（不用帳號的範圍，帳號實測另記）。每個腳本的第 1 次在高負載下偏慢，見下方「異常」
+- **日期：** 2026-12-17 23:38～23:40
+- **執行環境：** 每次新的暫時 HOME 與 XDG_*，主 tree 的 tools/headless.sh，`OMNIPLAY_NO_AUDIO=1`。`NFVIEW_SEEK_TRACE=1`，公開測試內容 Sintel。負載（loadavg 1 分鐘）：驗收 2 是 65.85～67.77 與 66.90～61.61，驗收 3 是 62.52～47.25 與 41.13～42.76（16 核）
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| 1 `video_alternates` 只有較低的 H.264 | PASS | 引用 rc 的 `cargo test`（`docs/releases/v0.5.0-rc.1.log`）：`nfsource::tests::video_alternates_lower_h264_same_drm ... ok`、`nfsource::tests::source_from_title ... ok` |
+| 1 暫停中跳轉的 refine 世代 | PASS | `engine::tests::refine_after_a_paused_lowres_seek ... ok` |
+| 2 暫停中（12 秒前）有 refine | PASS | 第 2 次：`seek refine generation 2: 1920x818 at pts=400.000s after 1966.5 ms` 在 `[seek] t=12.007 action=play` 之前。第 1 次也有（`after 3017.4 ms`） |
+| 2 `target=400.000` 的 `frame_ms` 同等級（PR 501 ms） | PASS（第 2 次） | 第 2 次 `frame_ms=545`（`v_locate=29.3`）。第 1 次 `frame_ms=2346`（`v_locate=1734.8`），見異常 |
+| 2 恢復播放後沒有 854x364 的畫面 | PASS | 2 次都沒有 `lowres end` 行。854x364 的解碼器只在 generation 1（暫停中）與 generation 3（播放中跳到 96 s）出現 |
+| 2 播放中跳到 96 s | PASS | 第 2 次 `frame_ms=503 resume_ms=503`，第 1 次 `frame_ms=501 resume_ms=501` |
+| 3 條件 1：播放中跳轉 `resume_ms` ≤ 1000 | PASS（第 2 次） | 第 2 次 `resume_ms` 506、585。第 1 次 1757、586，見異常 |
+| 3 條件 2：暫停中跳轉 `frame_ms` ≤ 1000 | PASS（第 2 次） | 第 2 次 716 s `frame_ms=795`，300 s `frame_ms=585`。第 1 次 716 s `superseded=1`，300 s `frame_ms=1339`，見異常 |
+| 3 條件 3：每次跳轉用低解析度軌，refine 取代 | PASS（第 2 次） | 第 2 次 generation 1、2、3、5 都有 `seek lowres=on`。播放中 2 次都有 `lowres end … back to 1920x818`。暫停中 generation 4 的 refine 被跳到 300 s 取代，最後 `seek refine generation 6: 1920x818 at pts=300.000s after 1464.1 ms` |
+| 畫面與結束 | PASS | 第 2 次：驗收 2 `frames: shown=230 dropped=0`，驗收 3 `frames: shown=528 dropped=0`。4 次都是 `cdm: nonmono=0 decode_errors=0`、`exit=0`，`panic` 0 行 |
+| 全部測試 | PASS | 引用 rc 的 `cargo test`（`docs/releases/v0.5.0-rc.1.log`）：lib `test result: ok. 811 passed; 0 failed; 4 ignored`，`omniplay` 執行檔 `24 passed; 0 failed` |
+
+指令：
+
+```
+tools/headless.sh ~/.local/bin/omniplay-rc test-seek '3:pause;4:seek=400;12:play;18:seek=96;22:quit'
+tools/headless.sh ~/.local/bin/omniplay-rc test-seek '3:seek=400;10:seek=96;16:pause;17:seek=716;18:seek=300;21:play;30:quit'
+```
+
+### 異常（第 1 次，負載 62～68）
+
+- 驗收 2 第 1 次：`frame_ms=2346`。`[seek-trace]` 的 `v_locate=1734.8`，時間花在找片段的位置，不在解碼（`v_dec` 到 `v_frame` 是 17.3 ms）。
+- 驗收 3 第 1 次：t=3 跳到 400 s 時 license 還沒好，`seek lowres=off reason=nolicense generation 1`，用主檔，`frame_ms=1757 resume_ms=1757`（`v_req=1110.5`）。跳到 716 s 的第 1 張畫面還沒出現，t=18 就跳到 300 s，所以 716 s 是 `superseded=1`。300 s 的 `frame_ms=1339`。
+- 2 次重跑（負載 41～67）都和合併時的結果同等級。判讀：第 1 次的差異來自網路與負載 **[不確定]**，不是 rc 的回歸。qa 的判定：rc 判 PASS。2 次重跑都符合條件，第 1 次的偏慢出現在找片段位置與等 license，不在這次改的低解析度軌路徑。第 1 次的數字照實記錄。
+
+### 帳號實測，qa 另做
+
+- Netflix 的低解析度軌與 refine（`docs/triage/G6-SEEK-NFLOW.md` 第 7 節）：要 Netflix 帳號與 lead 發的租約，片子 81205851，看 `[nfsource] video streams:`、`seek refine generation N`、`reason=refine`、`license released`。

@@ -97,3 +97,34 @@
 ### 原始資料
 
 - qa scratchpad 的 `srch/redo.sh`、`srch/redo-web*.json`、`srch/redo-zh*.txt`、`srch/redo-en*.txt`（本機，沒有 commit）。
+
+## v0.5.0-rc.1 重測
+
+- **版本：** v0.5.0-rc.1（`0121c5a4`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `af6eb69ae0a11b30`）
+- **判定：** PASS（不用帳號的範圍，帳號實測另記）
+- **日期：** 2026-12-17 23:42
+- **執行環境：** 新的暫時 HOME 與 XDG_*，主 tree 的 tools/headless.sh，`OMNIPLAY_NO_AUDIO=1`。假資料 rc 的 `tests/fixtures/browse`。負載（loadavg 1 分鐘）24.30～22.60
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| 第 1 輪驗收 1：本文和網頁版相同 | PASS | 引用 rc 的 `cargo test`（`docs/releases/v0.5.0-rc.1.log`）：`catalog_gql::tests::body_matches_web_ui ... ok` |
+| 第 1 輪驗收 2：其他種類 | PASS | `catalog::tests::search_graphql_other_video_kinds ... ok`、`catalog_gql::tests::parse_keeps_video_kinds_in_order ... ok`、`catalog_gql::tests::keep_titles_by_falcor_kind ... ok` |
+| 第 1 輪驗收 3：`session.id` | PASS | `catalog_gql::tests::session_id_same_for_all_searches ... ok` |
+| Redo 驗收 1：header 與網頁版相同 | PASS | `catalog_gql::tests::headers_match_web_ui ... ok`、`headers_without_ui_version_skip_app_version ... ok`、`uri_component_like_javascript ... ok` |
+| 其他搜尋測試 | PASS | `search_graphql_request_order_and_titles ... ok`、`search_graphql_limit_and_missing_videos ... ok`、`search_graphql_empty_and_errors ... ok`、`search_graphql_404_refreshes_site_once ... ok`、`errors_are_short_and_clean ... ok`、`uuid_v4_format ... ok` |
+| 假資料的搜尋頁（冒煙測試） | PASS | `profile service=netflix switch #1`、`t=4.000 page=search open`、`t=8.000 script key=escape`、`t=9.000 quit via=Q`、`exit=0`。`panic` 0 行 |
+| 全部測試 | PASS | 引用 rc 的 `cargo test`（`docs/releases/v0.5.0-rc.1.log`）：lib `test result: ok. 811 passed; 0 failed; 4 ignored`，`omniplay` 執行檔 `24 passed; 0 failed` |
+
+冒煙測試的指令：
+
+```
+NFVIEW_UI_SCRIPT='2:key=enter;4:key=slash;8:key=escape;9:key=q' \
+  tools/headless.sh ~/.local/bin/omniplay-rc browse --fake <rc 的 tests/fixtures/browse>
+```
+
+- 合併時的腳本中間有省略（`…`）。本次只開搜尋頁再關閉。`key=` 不輸入文字，所以沒有送出搜尋。`--fake` 的搜尋流程不經過本任務改的 GraphQL 程式。
+
+### 帳號實測，qa 另做
+
+- Redo 驗收 2（REQ-MSV-010）：要 Netflix 帳號（不播放，不用租約）與 lead 開的網頁版測試瀏覽器。「愛情」、「love」各 3 輪，`omniplay catalog search <詞>` 的前 5 個 id 和網頁版相同、順序相同。

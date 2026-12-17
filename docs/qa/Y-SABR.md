@@ -1,0 +1,30 @@
+# qa 報告：Y-SABR
+
+- **Issue：** #190
+- **說明：** 合併時沒有 qa 報告。本檔從 v0.5.0-rc.1 的 rc 重測開始。
+
+## v0.5.0-rc.1 重測
+
+- **版本：** v0.5.0-rc.1（`0121c5a4`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `af6eb69ae0a11b30`）
+- **判定：** PASS（不用帳號的範圍，帳號實測另記）
+- **日期：** 2026-12-17 23:37（只讀檢查，沒有執行視窗）
+- **執行環境：** 沒有執行 omniplay。只讀 rc 的 `cargo test` log 與 `git show`／`git ls-tree 0121c5a4`
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| 1 合成 UMP：區塊種類、長度、內容 | PASS | 引用 rc 的 `cargo test`（`docs/releases/v0.5.0-rc.1.log`）：`youtube_sabr::tests::fixture_parts_kind_and_size ... ok`、`fixture_events_content ... ok`、`varint_forms ... ok` |
+| 1 跨批輸入（1 位元組、7 位元組、整份） | PASS | `youtube_sabr::tests::chunk_sizes_give_same_result ... ok` |
+| 2 損壞資料 3 種與未知種類略過 | PASS | `bad_length_is_error ... ok`、`unknown_required_kind_is_error ... ok`、`truncated_is_error ... ok`、`protobuf_decode_failure_names_field ... ok`、`unknown_kind_is_skipped ... ok` |
+| 3 SABR 請求 round trip | PASS | `request_round_trip ... ok`、`structs_match_proto_file ... ok` |
+| 4 `CUEPOINT_LIST` 的時間與長度 | PASS | `cuepoint_list_times ... ok`、`cuepoint_without_time_is_error ... ok` |
+| log 不印秘密值 | PASS | `debug_hides_secret_values ... ok` |
+| 5 `src/engine.rs` 沒有 sabr、ump | PASS | `git show 0121c5a4:src/engine.rs \| rg -n -i -w 'sabr\|ump'`：0 行，結束碼 1 |
+| `youtube_sabr` 測試數量 | PASS | 14 項都是 `ok`（和合併時的 14 項相同） |
+| 全部測試 | PASS | 引用 rc 的 `cargo test`（`docs/releases/v0.5.0-rc.1.log`）：lib `test result: ok. 811 passed; 0 failed; 4 ignored`，`omniplay` 執行檔 `24 passed; 0 failed` |
+
+- `omniplay` 的指令沒有呼叫 `youtube_sabr`，所以沒有執行檔的實測項目。
+
+### 帳號或網路實測，qa 另做
+
+- 真實 YouTube 的 SABR 回應解析：要連 YouTube（網路），要 Y-PLAY 之類把模組接上播放流程的指令。

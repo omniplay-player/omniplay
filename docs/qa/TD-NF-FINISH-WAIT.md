@@ -1,0 +1,35 @@
+# qa 報告：TD-NF-FINISH-WAIT
+
+- **Issue：** #260
+- **說明：** 合併時沒有 qa 報告。本檔從 v0.5.0-rc.1 的 rc 重測開始。
+
+## v0.5.0-rc.1 重測
+
+- **版本：** v0.5.0-rc.1（`0121c5a4`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `af6eb69ae0a11b30`）
+- **判定：** PASS（不用帳號的範圍，帳號實測另記）
+- **日期：** 2026-12-17 23:40～23:42
+- **執行環境：** 每次新的暫時 HOME 與 XDG_*，主 tree 的 tools/headless.sh，`OMNIPLAY_NO_AUDIO=1`。`NFVIEW_FAKE_PROGRESS_DELAY_MS=1000`，假資料 rc 的 `tests/fixtures/browse` 拿掉 `profiles.json`，Netflix 分區播公開測試內容 Sintel。負載（loadavg 1 分鐘）41.66～24.15
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| 1 `end()` 不等，`wait_sent()` 等到送完 | PASS | 引用 rc 的 `cargo test`（`docs/releases/v0.5.0-rc.1.log`）：`events::tests::end_does_not_wait_wait_sent_does ... ok`、`events::tests::wait_returns_in_3_s_when_sender_is_stuck ... ok`、`playreport::tests::replay_then_wait_sent_sends_both_sessions ... ok` |
+| 2 按 `Q` 到畫面關閉（事件延遲 1000 ms，送出端合計 2 秒） | PASS | 3 次，第 1 個 `Q`：6 ms（`t=12.000` 到 `t=12.006`）、7 ms（`t=12.000` 到 `t=12.007`）、11 ms（`t=12.001` 到 `t=12.012`）。第 2 個 `Q`：7、37、10 ms。都是 `report_ms=0`。PR 的改前是 2010～2012 ms |
+| 2 下一次播放前等上一次的事件 | PASS | 3 次的 `[events] finish: waited` 是 1000、1000、1001 ms，之後才 `play start`（`t=14.501`、`14.500`、`14.484`） |
+| 3 `stop` 在 `license released` 之後、下一次 `start` 之前 | PASS | 3 次都是 `play end … license released` → `[events] engage` → `[events] stop` → 下一次 `[events] start`。第 2 次播放的 `stop` 在 `t=25.000 quit via=Q` 之前 |
+| 程式結束 | PASS | 3 次都是 `quit via=Q`、`[events] finish: waited 0 ms for the last events`、`exit=0`。`panic` 0 行 |
+| 全部測試 | PASS | 引用 rc 的 `cargo test`（`docs/releases/v0.5.0-rc.1.log`）：lib `test result: ok. 811 passed; 0 failed; 4 ignored`，`omniplay` 執行檔 `24 passed; 0 failed` |
+
+指令：
+
+```
+NFVIEW_FAKE_PROGRESS_DELAY_MS=1000 \
+NFVIEW_UI_SCRIPT='2:key=enter;4:key=enter;12:key=q;13:key=enter;21:key=q;25:key=q' \
+  tools/headless.sh ~/.local/bin/omniplay-rc browse --fake <fixture 拿掉 profiles.json>
+```
+
+- 片子 id 是 `95034003`（PR 時是 `95034000`）。rc 的 fixture 和 PR 時不同，第 4 秒的 `Enter` 開的是另一張卡片。不影響判定。
+
+### 帳號實測，qa 另做
+
+- Netflix 真實播放：要 Netflix 帳號與 lead 發的租約。判定照 issue #260 review N1：`stop` 在程式結束前、而且在下一次 `start` 之前出現。`stop` 在 release 之前不算失敗。

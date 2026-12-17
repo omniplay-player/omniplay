@@ -24,3 +24,26 @@
 ## 原始資料
 
 - qa scratchpad 的 `card/dsn.log`，本機，沒有 commit。
+
+## v0.5.0-rc.1 重測
+
+- **版本：** v0.5.0-rc.1（`0121c5a4`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `af6eb69ae0a11b30`）
+- **判定：** PASS（不用帳號的範圍，帳號實測另記）
+- **日期：** 2026-12-17 23:37（只讀檢查）
+- **執行環境：** 沒有用執行檔重做（見下方）。只讀 rc 的 `cargo test` log
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| 1 集數欄位：數字、字串 `"2"`、`episodeSequenceNumber` | PASS | 引用 rc 的 `cargo test`（`docs/releases/v0.5.0-rc.1.log`）：`disney_catalog::tests::episode_number_fields ... ok`、`number_or_string ... ok` |
+| 1 沒有集數欄位時用位置（`offset` 3 → 4、5、6），log 有 `by position (3/3)`，沒有值 | PASS | `episode_number_by_position ... ok`。rc 原始碼中這個測試的期望值是 `[(2, 4), (2, 5), (2, 6)]` |
+| 1 沒有季數欄位，季名讀出季數 2 | PASS | 同 `episode_number_by_position`：期望值的季數是 2，季數來自季名 |
+| 1 略過沒有 `deeplinkId` 的項目後位置仍正確 | PASS | `episode_number_position_counts_skipped ... ok` |
+| 1 分頁 | PASS | `episodes_paging ... ok` |
+| 全部測試 | PASS | 引用 rc 的 `cargo test`（`docs/releases/v0.5.0-rc.1.log`）：lib `test result: ok. 811 passed; 0 failed; 4 ignored`，`omniplay` 執行檔 `24 passed; 0 failed` |
+
+- 沒有用執行檔重做：`--fake` 的 Disney+ 假目錄讀自己的 JSON（`disney-titles*.json`），不經過 `getSeason` 回應的解析，所以測不到本任務的改動。
+
+### 帳號實測，qa 另做
+
+- triage 第 5 節驗收 2、3：要 Disney+ 帳號（不播放）。開使用者回報的影集詳細頁，集清單是 1、2、3、4，播放鍵是第 1 季第 1 集。另開 1 部集數正常的影集，集數不變。看 log 的 `episode number by position` 與 `is a string` 行。

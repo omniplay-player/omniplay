@@ -101,3 +101,34 @@
 ### 原始資料
 
 - qa scratchpad 的 `prog400r/pick.mjs`、`prog400r/pick.json`、`prog400r/play.log`、`prog400r/before.log`、`prog400r/after1.log`（過濾後，本機，沒有 commit）。
+
+## v0.5.0-rc.1 重測
+
+- **版本：** v0.5.0-rc.1（`0121c5a4`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `af6eb69ae0a11b30`）
+- **判定：** PASS（不用帳號的範圍，帳號實測另記）
+- **日期：** 2026-12-17 23:42～23:43
+- **執行環境：** 新的暫時 HOME 與 XDG_*，主 tree 的 tools/headless.sh，`OMNIPLAY_NO_AUDIO=1`。`NFVIEW_FAKE_PROGRESS_DELAY_MS=200`，假資料 rc 的 `tests/fixtures/browse`，Disney+ 分區播公開測試內容 Axinom cbcs。負載（loadavg 1 分鐘）16.50～12.39
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| 第 1 輪驗收 1～4（信封、身分、順序） | PASS | 引用 rc 的 `cargo test`（`docs/releases/v0.5.0-rc.1.log`）：`disney_play::tests::progress_batch_is_envelopes ... ok`、`progress_identity_is_linux_chrome ... ok`、`progress_envelope_order_and_values ... ok`、`me_has_subject_ids ... ok`、`subject_and_time ... ok`、`app_id_from_login_page ... ok`、`endpoints_from_config ... ok` |
+| Redo 驗收 1～5 | PASS | `progress_ids_in_every_data ... ok`、`progress_start_batch_counts ... ok`、`progress_envelope_order_and_values ... ok`、`progress_202_logs_rejected_statuses ... ok`、`no_validate_diagnostic ... ok`、`progress_fields_and_userstate_lines ... ok` |
+| Redo 其他 | PASS | `progress_account_side_requests ... ok`、`subscription_failure_keeps_reports ... ok`、`commands::browse::tests::disney_opener_opens ... ok` |
+| `disney_play` 測試數量 | PASS | 42 項都是 `ok`（和 Redo 合併時的 42 項相同） |
+| 假播放的進度事件（補充，冒煙測試） | PASS | Disney+ 分區第 1 部影集，`play pick season=1 episode=1`。`[browse] fake progress events of 200 ms`、`[disney] progress playbackStarted sent`、`license released report_ms=0 release_ms=4` 之後 `[disney] progress playbackEnded sent`、`[disney] progress: waited 0 ms for the last events`。`frames: shown=199 dropped=0`，`exit=0`，`panic` 0 行 |
+| 全部測試 | PASS | 引用 rc 的 `cargo test`（`docs/releases/v0.5.0-rc.1.log`）：lib `test result: ok. 811 passed; 0 failed; 4 ignored`，`omniplay` 執行檔 `24 passed; 0 failed` |
+
+冒煙測試的指令：
+
+```
+NFVIEW_FAKE_PROGRESS_DELAY_MS=200 \
+NFVIEW_UI_SCRIPT='2:key=enter;3:key=down;3.5:key=down;4:key=down;4.5:key=down;5:key=enter;7:key=enter;20:key=q;23:key=q' \
+  tools/headless.sh ~/.local/bin/omniplay-rc browse --fake <rc 的 tests/fixtures/browse>
+```
+
+- 假的 sender 只睡 200 ms，不送出，也不印信封內容。所以冒煙測試只確認開始與結束事件的流程，不驗信封的欄位。
+
+### 帳號實測，qa 另做
+
+- Redo 驗收 6、7（triage 6.7 節）：要 Disney+ 帳號與 lead 發的租約。看 `progress fields` 6 項 `yes`、`progress: HTTP` 0 行、`progress userstate` 的 `secondsRemaining` 和片長減播放秒數差 60 秒以內、「繼續收看」排第 1 個是這部片。

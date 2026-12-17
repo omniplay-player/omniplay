@@ -2205,3 +2205,23 @@ sa 的問題（`dccc0f0`）：觸控板能不能分出手指離開的時間點�
    - 只有觸控板送的捲動有 `Started`、`Moved`、`Ended`。
 3. **備援：** 最後 1 個 `Moved` 之後 100 ms 內沒有 `Ended`，就當成手指已經離開。log 寫明是哪一種（`ended` 或 `timeout`）。
 4. **驗收：** headless 環境沒有真的觸控板。`NFVIEW_UI_SCRIPT` 加 1 個動作，送帶 phase 的捲動事件（`Point` 單位），用它驗收。實作時 designer 在 `docs/design/UX-FLICK-SCROLL.md` 寫事件序列。
+
+### lead 決定 116：公開前改寫 git 歷史（使用者授權的 1 次例外，2026-12-17）
+
+來源：使用者要直接公開 `wusung/omniplay` 並先去識別化，選了改寫歷史（選項 2），看過完整做法後說：「要改」。`handoff/USER-SCRUB-USERNAME.md` 補充 1、2。
+
+1. **例外範圍：** AGENTS.md「禁止改寫歷史」與「只有 platform 可以 push」照舊。本決定只授權 1 次：platform 用 `git filter-repo` 改寫 `wusung/omniplay` 的所有分支與 tag，並強制 push。其他時候仍禁止。
+2. **改寫的內容：**
+   - 檔案內容：本機使用者名稱的絕對路徑換成 `~/`，真實姓名換成 `wusung`，gmail 換成 `wusung@users.noreply.github.com`。
+   - commit 的作者與提交者：都改成 `wusung <wusung@users.noreply.github.com>`。
+   - 不改其他內容。
+3. **順序：**
+   1. TD-SCRUB-USERNAME（issue #311）合併。
+   2. 凍結：lead 停止派工，等進行中的 PR 合併或關閉。凍結開始時通知所有角色。
+   3. platform 在新的 mirror clone 改寫。lead 掃描改寫結果（3 種字串、cookie、token、ESN、帳號 guid），0 筆後 platform 強制 push。
+   4. ISSUE-SCRUB：swe 寫腳本，platform 執行，用 API 改掉 issue 與 PR 的內文和留言中的同 3 種字串（約 185 則）。
+   5. 使用者向 GitHub Support 申請清除舊的 PR 參照（`refs/pull/*`）與快取的頁面，coordinator 協助。
+   6. platform 重新 clone 主 tree，lead 重建 worktree，所有角色重新同步。不用 `reset --hard`。
+   7. GitHub Support 處理完、lead 再掃描 1 次 0 筆後，coordinator 改成 public。之後做 PUB-REPO 的 Windows Actions。
+4. **影響：** 所有 commit id 改變。文件中記錄的舊 commit id 不再對應，不回頭修改。
+5. pm 登錄 HIST-REWRITE（platform）與 ISSUE-SCRUB（swe），排在 TD-SCRUB-USERNAME 之後。coordinator 在 AGENTS.md 註明本例外。

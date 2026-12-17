@@ -2294,3 +2294,10 @@ lead 的補充 5 的 commit 用了全域設定的身分（真實姓名與 gmail�
 3. 送出前執行 `rg -c '/home/|/tmp/claude-' <內文檔>`，結果要是 0。
 4. 2026-12-17 以前的 issue 與 PR 文字照使用者決定不處理（決定 116 補充 3）。
 5. 根本的防止：`tools/issue.py` 送出前檢查內文，有這 2 種路徑時拒絕送出。lead 請 pm 登錄成任務 TD-ISSUE-PATH-GUARD。
+
+#### 決定 116 補充 9（本機 tag 沒有換成新歷史，2026-12-17）
+
+`v0.5.0-rc.1` 的報告列進 0.1.0～0.4.0 的任務。根因：第 6 步沒有更新主 tree 的本機 tag，`v0.4.0` 等 tag 還是舊歷史的物件，不是新歷史的祖先。`release.py` 的範圍算法本身沒錯。
+
+1. platform 執行 `git fetch --force --tags origin`，本機 tag 改成和 remote 相同。只改本機，不 push。這是第 6 步漏做的部分。
+2. DEF-RELEASE-RANGE（swe）：`release.py` 算範圍前檢查 base 是祖先，不是時停下；rc 報告等輸出不寫家目錄的完整路徑。

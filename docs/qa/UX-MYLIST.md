@@ -26,3 +26,28 @@
 ## 原始資料
 
 - qa scratchpad 的 `myl/run.sh` 與各次的 log、檔案清單（本機，沒有 commit）。
+
+## v0.5.0-rc.1 重測
+
+- **版本：** v0.5.0-rc.1（`0121c5a4`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `af6eb69ae0a11b30`）
+- **判定：** PASS（不用帳號的範圍。REQ-UX-007 的選做真實帳號項目另記）
+- **日期：** 2026-12-17 23:37～23:53
+- **執行環境：** 每次執行用新的暫時 `HOME` 與 4 個 `XDG_*`。主 tree 的 `tools/headless.sh`。`browse --fake tests/fixtures/browse`（取自 `0121c5a4`）。`OMNIPLAY_NO_AUDIO=1`，`NFVIEW_UI_LAYOUT=1`。按鈕只用按鍵操作。腳本照 platform 報告的 d、c、e、n，最後加 `key=q`。負載 load1 在 5.63～61.77 之間
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| 1. 詳細頁加入 | PASS | d：`t=6.201 list send id=81021 add=true via=details`，`t=6.701 list done ... in_list=true ms=500`，`list row tab=home service=netflix id=81021 op=insert row=7 items=27`。按鈕 `add` → `busy` → `remove` |
+| 1. 詳細頁移除 | PASS | d：再開同一部是 `button=remove`。`t=12.400 list send id=81021 add=false`，`t=12.901 list done ... in_list=false ms=500`，`op=remove row=7 items=26`。按鈕變回 `add` |
+| 1. 卡片加入 | PASS | c：`t=7.401 list send id=81065 add=true via=card`，`t=7.903 list done ... ms=501`，`op=insert row=7 items=27`，`button=remove focus=mylist`，卡片沒有收回 |
+| 1. 卡片移除 | PASS | c：同一張卡片再按 `Enter`：`t=10.000 list send id=81065 add=false via=card`，`t=10.501 list done ... ms=500`，`op=remove row=7 items=26`，`button=add` |
+| 2. 截圖與按鍵 | PASS | 詳細頁：「播放」與「移除」，「移除」有淺色焦點框，提示「Tab：換按鈕　Enter：移除　Esc：關閉」。卡片：我的清單鈕是勾，有焦點圈。只用中性色，沒有服務名稱與品牌色。只用 `key=tab` 與 `key=enter` |
+| 3. 清單原本是空的 | PASS | e（設定檔 #3）：`t=5.801 list send id=82100 add=true`，`t=6.301 list done ... ms=500`，`list row ... id=82100 op=add row=2 items=1`。截圖首頁第 3 排是「我的清單」，計數 `#2 1/1` |
+| 4. 不支援的服務 | PASS | 引用 rc 的 `cargo test`（`docs/releases/v0.5.0-rc.1.log`）：`browse_home::tests::list_unsupported_no_button`、`list_row_comes_and_goes`、`list_add_and_remove`、`list_failure_keeps_button`、`browse_details::tests::list_button_keys` 都是 ok。Disney+ 假資料的卡片：`mylist card id=entity-... button=none`，`layout card ... play=… info=…`，沒有 `mylist=` |
+| 5. 不寫檔 | PASS | d、c 與 n 的檔案清單相同（不含 GPU 驅動快取與海報），各 106 個檔。e 只差 `home.json` 的設定檔目錄名稱。`cfg/` 只有 `omniplay/fake/services.json` 與 `pulse/cookie` |
+| 6. test、clippy | PASS | 引用 rc log：lib `811 passed; 0 failed; 4 ignored`，`omniplay` 執行檔 24 passed |
+| log | PASS | 5 次執行（myd、myc、mye、myn、myu）結束碼都是 0。`panic`、`error`、`warn` 0 行 |
+
+- 從 `list send` 到 `list row` 都是 500～502 ms，在 2 秒內。
+- platform 與 qa 的報告中，每次執行由 `timeout` 結束（結束碼 124）。這次腳本加 `key=q`，結束碼都是 0。
+- 帳號實測，qa 另做：REQ-UX-007 的選做項目（真實帳號加入與移除），要等 Netflix 寫入的任務。

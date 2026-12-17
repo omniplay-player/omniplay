@@ -1,0 +1,24 @@
+# qa 報告：UX-NAV-DSN
+
+- **Issue：** #259
+- **說明：** 合併時沒有 qa 報告。本檔從 v0.5.0-rc.1 的 rc 重測開始。
+
+## v0.5.0-rc.1 重測
+
+- **版本：** v0.5.0-rc.1（`0121c5a4`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `af6eb69ae0a11b30`）
+- **判定：** PASS（不用帳號的範圍。Disney+ 真實帳號的 3 頁另記）
+- **日期：** 2026-12-17 23:37～23:53
+- **執行環境：** 每次執行用新的暫時 `HOME` 與 4 個 `XDG_*`。主 tree 的 `tools/headless.sh`。`browse --fake tests/fixtures/browse`（取自 `0121c5a4`，含 Disney+ 假資料 `disney-page-*.json`）。`OMNIPLAY_NO_AUDIO=1`，`NFVIEW_UI_LAYOUT=1`。負載 load1 在 5.63～61.77 之間
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| 1. 3 頁的請求網址、解析、`pages()` 不送請求、其他 kind 不支援、`home` 網址不變 | PASS | 引用 rc 的 `cargo test`（`docs/releases/v0.5.0-rc.1.log`）：`disney_catalog::tests::page_urls_rows_and_titles`、`pages_sends_no_request`、`other_pages_unsupported`、`page_errors`、`home_rows_names_ranks_ids`、`commands::browse::tests::disney_lazy_pages_make_no_catalog` 都是 ok |
+| 2. 頁面的排換頁（lead 同意改成這個測試） | PASS | 引用 rc log：`disney_catalog::tests::page_row_pages_with_its_set_only ... ok` |
+| 3. 設定檔切換中取得的頁面不寫快取 | PASS | 引用 rc log：`disney_catalog::tests::page_across_switch_writes_no_cache ... ok`、`home_across_switch_writes_no_cache ... ok` |
+| 4. test、clippy | PASS | 引用 rc log：lib `811 passed; 0 failed; 4 ignored`，`omniplay` 執行檔 24 passed |
+| Disney+ 假資料的頁面（畫面） | PASS | 點頂端列：`page=shows ready ms=11 service=disney rows=1`、`page=movies ready ms=14 service=disney rows=1`、`page=my ready ms=15 service=disney rows=1`。最新熱門與語言頁 `open services=netflix`，沒有 Disney+ 分區。「我的清單」截圖有 Disney+ 分區「片單」3 張卡片 |
+| 快取 log 的 `page=` | PASS | `[catalog_cache] service=disney page=home wrote titles=17`、`[catalog_cache] service=netflix page=home wrote titles=175`。netflix 的片數是 175，main 合併時是 170，差的 5 部是之後 UX-CARD 加的「卡片測試」排（`home-ux.json`） |
+| 5. 開視窗加 `tools/headless.sh` | PASS | 所有執行都經主 tree 的 `tools/headless.sh`。結束碼 0，`panic`、`error`、`warn` 0 行 |
+
+- 帳號實測，qa 另做：Disney+ 真實帳號的節目、電影、片單頁（`--fake` 的假 `Source` 不經 `DisneyCatalog`）。

@@ -1,0 +1,29 @@
+# qa 報告：UX-NAV-BAR2
+
+- **Issue：** #270
+- **說明：** 合併時沒有 qa 報告。本檔從 v0.5.0-rc.1 的 rc 重測開始。
+
+## v0.5.0-rc.1 重測
+
+- **版本：** v0.5.0-rc.1（`0121c5a4`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `af6eb69ae0a11b30`）
+- **判定：** PASS（不用帳號的範圍。真實服務的「我的清單」頁另記）
+- **日期：** 2026-12-17 23:37～23:53
+- **執行環境：** 每次執行用新的暫時 `HOME` 與 4 個 `XDG_*`。主 tree 的 `tools/headless.sh`。`browse --fake tests/fixtures/browse`（取自 `0121c5a4`）。`OMNIPLAY_NO_AUDIO=1`，`NFVIEW_UI_LAYOUT=1`。用 `size=` 改視窗寬度。負載 load1 在 5.63～61.77 之間
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| 1. 頂端列 8 項（寬 1280） | PASS | `bar room=1248 shown=home,shows,movies,new,my,languages,search,profile menu=`。截圖：首頁、節目、電影、最新熱門、我的清單、按照語言瀏覽、搜尋 /、設定檔 P。沒有「我的頁面」與「遊戲」 |
+| 2. 「我的清單」開頁面 | PASS | `tap=408,26`：`nav=my via=click`，`page=my ready ms=15 service=disney rows=1`，`page=my ready ms=514 service=netflix rows=1`。截圖有 Netflix「我的清單」排與 Disney+「片單」排 |
+| 3. 寬 700（收 2 項） | PASS | `size=700,720`：`bar room=668 shown=home,shows,movies,new,browse,search,profile menu=my,languages`。截圖沒有重疊或切掉 |
+| 3. 最小寬度（收最多項） | PASS | `size=400,720`：`script: size width 400 below the least width, 496`，`bar room=464 shown=home,shows,browse,search,profile menu=movies,new,my,languages`。頂端列截圖沒有重疊或切掉 |
+| 3. 從選單開每個收進去的項目（寬 496） | PASS | `menu=browse open items=movies,new,my,languages`。`nav=movies via=menu-enter` → `ms=502`；`nav=new via=menu-enter` → `ms=504`；`nav=my via=menu-enter` → `ms=501`；`nav=languages via=menu-enter` → `ms=500`。都在 2 秒內 |
+| 4. 選單用滑鼠與按鍵操作 | PASS | 寬 700：`tap=404,26` → `nav=browse via=click`、`menu=browse open items=my,languages`；`key=down` → `focus menu=languages`；`key=enter` → `menu=browse close via=pick`、`nav=languages via=menu-enter`，500 ms ready |
+| 4. 選單開著時按 `Esc` | PASS | `menu=browse close via=esc`，頁面不變。再按 `Esc`：`page=languages esc stay` |
+| 5. 頁面上按 `Esc` 留在頁面 | PASS | `page=shows esc stay`、`page=languages esc stay` |
+| 6. 項目名稱沒有服務名稱 | PASS | 3 種寬度的截圖與選單截圖（「我的清單」、「按照語言瀏覽」） |
+| 7. 單元測試 | PASS | 引用 rc 的 `cargo test`（`docs/releases/v0.5.0-rc.1.log`）：`browse_nav::tests::eight_items_my_list_opens_my_page`、`browse_home::tests::bar_layout_browse_menu`、`browse_home::tests::bar_min_width_fits`、`browse_home::tests::browse_menu_keys`、`browse_nav::tests::escape_stays_on_page` 都是 ok。lib `811 passed; 0 failed` |
+| log | PASS | 4 次執行（w700、w496、w496b、keys）結束碼都是 0。`panic`、`error`、`warn` 0 行 |
+
+- 帳號實測，qa 另做：真實服務的「我的清單」頁。
+- 寬 496 的截圖中，Netflix 分區的「移除這個服務（Del）」按鈕右端超出視窗。這是分區標題列，不是頂端列，不在本任務的驗收範圍。

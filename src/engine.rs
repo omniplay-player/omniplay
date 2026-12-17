@@ -326,6 +326,38 @@ struct Shared {
     /// Last video generation whose first fragment came from the low-resolution file
     /// (u64::MAX: none). Set by the download thread before it sends that fragment.
     lowres_g: AtomicU64,
+    /// Per stream: end in µs (presentation time) of the last fragment that the download
+    /// thread has received in full and sent on, packed with its generation like a
+    /// `SeekTrace` slot (`buffer_pack`). u64::MAX: none. PLAY-BUFFER-BAR.
+    buffered: [AtomicU64; 2],
+}
+
+/// `Shared::buffered` value: generation `g` in the high 24 bits, `end_us` (0 or more, at
+/// most `TR_LOW`) in the low 40 bits.
+/// Only the low 24 bits of the generation are kept, so generation `g + 2^24` reads the value
+/// of `g` (known and accepted, `buffered_pack_generation_wraps`). It does not show an old
+/// position in practice: each stream has one download thread, which runs the jobs in
+/// generation order, so a value lives only until the next complete fragment. To be read
+/// after a wrap, a value must stay through 16,777,216 generation changes in a row without
+/// any fragment completed in between.
+fn buffer_pack(g: u64, end_us: i64) -> u64 {
+    (g & (u64::MAX >> TR_GEN_SHIFT)) << TR_GEN_SHIFT | (end_us.max(0) as u64).min(TR_LOW)
+}
+
+/// The end in µs of a `buffer_pack` value when it is of generation `g`.
+fn buffer_unpack(v: u64, g: u64) -> Option<i64> {
+    (v != u64::MAX && v >> TR_GEN_SHIFT == g & (u64::MAX >> TR_GEN_SHIFT)).then_some((v & TR_LOW) as i64)
+}
+
+/// Buffered-to time in µs (PLAY-BUFFER-BAR, lead decision 1): the smaller of the video and
+/// the audio end. `audio` None: no audio stream, the video end only. None while a stream has
+/// no data of its current generation.
+fn buffered_min(video: Option<i64>, audio: Option<Option<i64>>) -> Option<i64> {
+    let v = video?;
+    match audio {
+        None => Some(v),
+        Some(a) => Some(v.min(a?)),
+    }
 }
 
 /// Rows of `SeekTrace` (VIDEO and AUDIO are the download, CDM and decode steps).
@@ -445,6 +477,7 @@ impl Shared {
             trace: None,
             lowres: Mutex::new(Lowres::Off("notrack")),
             lowres_g: AtomicU64::new(u64::MAX),
+            buffered: [AtomicU64::new(u64::MAX), AtomicU64::new(u64::MAX)],
         }
     }
     fn wake(&self) {
@@ -504,6 +537,15 @@ impl Shared {
         if self.starved.swap(false, Ordering::SeqCst) {
             self.wake();
         }
+    }
+    /// Stream `i` has every sample up to `end_us` of generation `g` (`View::buffered_end`).
+    /// Wakes the GUI, so the progress bar shows it also while paused.
+    fn set_buffered(&self, i: usize, g: u64, end_us: i64) {
+        self.buffered[i].store(buffer_pack(g, end_us), Ordering::Release);
+        self.wake();
+    }
+    fn buffered_us(&self, i: usize, g: u64) -> Option<i64> {
+        buffer_unpack(self.buffered[i].load(Ordering::Acquire), g)
     }
     fn frag_sent(&self, i: usize) {
         let mut n = self.frag_q[i].lock().unwrap();
@@ -1314,6 +1356,19 @@ impl View {
     /// starts): the seek target.
     pub fn position(&self) -> Option<f64> {
         self.last_clock.map(|c| c as f64 / 1e6)
+    }
+
+    /// Buffered to, in seconds on the `position` scale (PLAY-BUFFER-BAR, REQ-STY-008): the
+    /// end of the last fragment downloaded in full and sent on, the smaller of video and
+    /// audio (video only without audio), current generation only, at most the duration.
+    /// None until both streams have such a fragment, so after a seek or a track switch the
+    /// old position is not shown.
+    pub fn buffered_end(&self) -> Option<f64> {
+        let v = self.sh.buffered_us(VIDEO, self.g[VIDEO]);
+        let a = self.has_audio().then(|| self.sh.buffered_us(AUDIO, self.g[AUDIO]));
+        let end = buffered_min(v, a)?;
+        let d = self.sh.duration_us.load(Ordering::Relaxed);
+        Some((if d > 0 { end.min(d) } else { end }) as f64 / 1e6)
     }
 
     /// Movie duration in seconds.
@@ -2152,6 +2207,13 @@ fn download_job(
             }
         }
     };
+    // Fragment `i` of the main file is complete and sent: its end, as a presentation time
+    // (an HLS index holds the `EXTINF` times plus the same origin).
+    let buffered_to = |i: usize| {
+        if let Some((_, end)) = index.bounds_us(i) {
+            sh.set_buffered(idx, g, end - origin);
+        }
+    };
     if let Some((l, lix, i)) = &lowres {
         sh.lowres_g.store(g, Ordering::SeqCst);
         if !send(tx, sh, idx, Msg::Init(g, lix.0.clone(), V_LOW, next as u32 + 1)) {
@@ -2160,6 +2222,8 @@ fn download_job(
         if let Some(end) = fetch(&l.url, lix, *i, next as u32 + 1)? {
             return Ok(end);
         }
+        // It covers the same times as fragment `next` of the main file (`lowres_fragment`).
+        buffered_to(next);
         next += 1;
         if sh.current_gen(idx) != g || sh.stopped() {
             return Ok(JobEnd::Superseded);
@@ -2201,6 +2265,7 @@ fn download_job(
         if let Some(end) = fetch(url, &ix, next, next as u32 + 1)? {
             return Ok(end);
         }
+        buffered_to(next);
         next += 1;
     }
     Ok(JobEnd::Done)
@@ -3386,6 +3451,83 @@ mod tests {
 
     fn frame(ts: i64) -> cdm::VideoFrame {
         cdm::VideoFrame { ts, width: 2, height: 2, data: vec![0; 6] }
+    }
+
+    /// PLAY-BUFFER-BAR: the smaller of video and audio; video only without audio; none while
+    /// a stream has no data.
+    #[test]
+    fn buffered_min_cases() {
+        assert_eq!(buffered_min(Some(8_000_000), Some(Some(6_000_000))), Some(6_000_000));
+        assert_eq!(buffered_min(Some(4_000_000), Some(Some(6_000_000))), Some(4_000_000));
+        assert_eq!(buffered_min(Some(8_000_000), None), Some(8_000_000), "no audio: video only");
+        assert_eq!(buffered_min(Some(8_000_000), Some(None)), None, "audio has no data yet");
+        assert_eq!(buffered_min(None, Some(Some(6_000_000))), None);
+        assert_eq!(buffered_min(None, None), None);
+    }
+
+    /// PLAY-BUFFER-BAR: only the current generation counts; the value is kept within 40 bits.
+    #[test]
+    fn buffered_pack_generation() {
+        assert_eq!(buffer_unpack(buffer_pack(3, 12_345_678), 3), Some(12_345_678));
+        assert_eq!(buffer_unpack(buffer_pack(3, 12_345_678), 4), None, "other generation");
+        assert_eq!(buffer_unpack(u64::MAX, 0), None, "none yet");
+        assert_eq!(buffer_unpack(buffer_pack(0, -5), 0), Some(0), "negative end saturates at 0");
+        assert_eq!(buffer_unpack(buffer_pack(1, i64::MAX), 1), Some(TR_LOW as i64));
+    }
+
+    /// PLAY-BUFFER-BAR: known and accepted behaviour (see `buffer_pack`): only 24 bits of the
+    /// generation are kept, so a value is read again 2^24 generations later. That needs
+    /// 16,777,216 generation changes in a row with no fragment completed in between.
+    #[test]
+    fn buffered_pack_generation_wraps() {
+        let x = 12_345_678;
+        assert_eq!(buffer_unpack(buffer_pack(3, x), 3 + (1 << 24)), Some(x));
+        assert_eq!(buffer_unpack(buffer_pack(3, x), 4 + (1 << 24)), None);
+    }
+
+    #[test]
+    fn view_buffered_end() {
+        // With audio: the smaller of the 2 streams.
+        let sh = Arc::new(Shared::new(10_000_000));
+        let (_tx, rx) = mpsc::sync_channel(FRAME_CHAN);
+        let pcm = Arc::new(Pcm::new(OUT_RATE as usize * 3, false));
+        let mut v = View::new(sh.clone(), rx, Some(pcm), f64::INFINITY, vec!["en".into(), "es".into()]);
+        assert_eq!(v.buffered_end(), None, "nothing downloaded");
+        sh.set_buffered(VIDEO, 0, 4_000_000);
+        assert_eq!(v.buffered_end(), None, "audio has no data yet");
+        sh.set_buffered(AUDIO, 0, 3_000_000);
+        assert_eq!(v.buffered_end(), Some(3.0));
+        sh.set_buffered(AUDIO, 0, 6_000_000);
+        assert_eq!(v.buffered_end(), Some(4.0));
+        // At most the duration.
+        sh.set_buffered(VIDEO, 0, 12_000_000);
+        sh.set_buffered(AUDIO, 0, 12_000_000);
+        assert_eq!(v.buffered_end(), Some(10.0));
+        // Seek: the old position is not shown; a late write of the old generation neither.
+        v.seek(7.0);
+        assert_eq!(v.buffered_end(), None);
+        sh.set_buffered(VIDEO, 0, 9_000_000);
+        assert_eq!(v.buffered_end(), None, "old generation");
+        sh.set_buffered(VIDEO, 1, 8_000_000);
+        sh.set_buffered(AUDIO, 1, 9_000_000);
+        assert_eq!(v.buffered_end(), Some(8.0), "from the new position");
+        // Audio track switch: a new audio generation only; none until its data comes.
+        v.set_audio_track(1);
+        assert_eq!(v.g, [1, 2]);
+        assert_eq!(v.buffered_end(), None);
+        sh.set_buffered(AUDIO, 2, 8_500_000);
+        assert_eq!(v.buffered_end(), Some(8.0));
+
+        // Without audio: the video only.
+        let sh = Arc::new(Shared::new(10_000_000));
+        let (_tx, rx) = mpsc::sync_channel(FRAME_CHAN);
+        let mut v = View::new(sh.clone(), rx, None, f64::INFINITY, vec!["en".into()]);
+        sh.set_buffered(VIDEO, 0, 4_000_000);
+        assert_eq!(v.buffered_end(), Some(4.0));
+        v.seek(2.0);
+        assert_eq!(v.buffered_end(), None);
+        sh.set_buffered(VIDEO, 1, 6_000_000);
+        assert_eq!(v.buffered_end(), Some(6.0));
     }
 
     #[test]

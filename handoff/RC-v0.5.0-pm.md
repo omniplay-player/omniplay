@@ -1,0 +1,42 @@
+# pm → platform、qa、lead：v0.5.0 的切線與 rc 驗收（2026-12-17）
+
+## 1. 切線
+
+- 切線條件：`docs/releases/next.md` 的 41 個目標任務都合併到 main。
+- 最後 1 個是 UX-SKIP（PR #327，review PASS，在 platform）。
+- platform：UX-SKIP 合併後，執行 `python3 -I tools/release.py cut 0.5.0`，再出 `rc 0.5.0`。不用再等 pm 通知。
+- 切線後，pm 把 `**版本：**` 改成 0.6.0。UX-STYLE-HOME 這類 0.6.0 的任務在切線後才合併。
+
+## 2. 要有 rc 報告的任務
+
+- 41 個目標任務，每個都要有寫明 `**版本：** v0.5.0-rc.N` 的 qa 報告。main 上的報告不算。
+- 下列任務不用 rc 報告：
+  - 只改測試或文件：DEF-DEBUG-SHOT-TEST、DOC-USAGE-STILL。
+  - 開發工具與維護：TD-SCRUB-USERNAME。
+- 下列任務的 rc 報告只要短的確認：
+  - PUB-REPO：rc 的 commit 上，GitHub Actions 的 `linux`、`windows` 都通過。
+  - TD-ONEBIN-RMSHELL：rc 安裝後，`~/.local/bin` 沒有 `nfplay`、`nfview` 這類相容外殼。changelog 會寫這件事。
+
+## 3. 合併時沒有驗證、rc 要補的項目
+
+| 任務 | 項目 | 方式 |
+|---|---|---|
+| UX-CARD | 展開卡片的季、集數與分鐘數的真實值 | Netflix 帳號，不播放 |
+| PLAY-VOLUME-REMEMBER | REQ-PLAY-034 的 `test-play` 驗收，讀寫 `fake/settings.json` | 暫時的 `HOME` |
+| TD-SUB-TWTERMS | Netflix 或 Disney+ 的正體中文字幕，台灣用語有轉換 | 帳號，播放 |
+| PLAY-NEXT-AUDIO | 驗收 4：換集時沿用音軌與字幕 | Netflix 與 Disney+ 帳號，播放 |
+| DEF-NEXT-START-POS | 驗收 3：`postplay` 的 call 與 `source=seamless` 的換集 | Netflix 帳號，播放 |
+| UX-NAV-MY | 驗收 4：我的清單頁的片和首頁「我的清單」排相同 | Netflix 帳號，不播放 |
+| BRAND-ORBIT | 桌面上的圖示是 Orbit 藍色版 | 使用者用 `omniplay-rc` 確認。promote 不等使用者，沒有確認時記「未驗證」 |
+
+## 4. 同一次 Netflix 租約順便做的觀察
+
+- 照 `handoff/NF-OBS-NEXT-pm.md`。第 15、16 項是 UX-SKIP-NF、UX-MYLIST-NF 的前提，第 12e 項是 DEF-EP-UNRELEASED 的前提，先做。
+- 第 16 項會改帳號資料：只用原本不在清單的片，做完移除。
+- lead 安排租約。要等使用者重新選好設定檔。
+
+## 5. pm 的判定
+
+- 每份 rc 報告出來後，pm 判定 Done 或 Redo。
+- 全部判定後，pm 寫 `docs/changelog.md` 的 v0.5.0 段落，再通知 platform promote。
+- Redo 的任務不擋正式版，changelog 寫在「未通過驗收，待重做」小節。

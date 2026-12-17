@@ -399,6 +399,9 @@ pub struct Player {
     /// Embedded player, a movie played to the end: the post-play screen is shown, since then
     /// (`end_step`, REQ-UX-034).
     post_play: Option<Instant>,
+    /// The choice carried from the episode before (`carry_tracks`, REQ-PLAY-063), until the
+    /// subtitle track is picked.
+    carry: Option<crate::player_next::NextTracks>,
 }
 
 impl Player {
@@ -473,6 +476,7 @@ impl Player {
             error_exit: ErrorExit::new(cfg.exit_on_error),
             next: cfg.episodes.map(crate::player_next::NextState::new),
             post_play: None,
+            carry: None,
         };
         let tracks = p.view.audio_tracks();
         p.title_audio = if tracks.is_empty() { cfg.audio } else { tracks };
@@ -557,11 +561,11 @@ impl Player {
                 self.request(f);
             }
         }
-        if self.sel.is_none() && !self.sub_chosen {
-            // The last match in menu order wins, so a `--subs` file (after the title's
-            // tracks) is preferred.
+        if self.carry.is_some() {
+            self.carry_subs();
+        } else if self.sel.is_none() && !self.sub_chosen {
             let lang = self.sub_lang.clone();
-            match self.order.iter().rev().copied().find(|&i| !self.subs[i].forced && self.subs[i].lang == lang) {
+            match self.default_sub() {
                 Some(i) => {
                     eprintln!("[ui] subtitles: default {lang} found");
                     self.sub_default = Some(i);
@@ -578,6 +582,49 @@ impl Player {
             eprintln!("[ui] subtitles: prefetch {}", if langs.is_empty() { "(none)".to_string() } else { langs.join(",") });
             self.prefetch(&list, PREFETCH_AFTER.saturating_sub(self.t0.elapsed()));
         }
+    }
+
+    /// The regular track of the default rule (REQ-PLAY-052): `sub_lang`. The last match in menu
+    /// order wins, so a `--subs` file (after the title's tracks) is preferred.
+    fn default_sub(&self) -> Option<usize> {
+        self.order.iter().rev().copied().find(|&i| !self.subs[i].forced && self.subs[i].lang == self.sub_lang)
+    }
+
+    /// The next episode of a show starts with the choice of the episode before (REQ-PLAY-063):
+    /// `t.audio` is the engine's first track already; the subtitle setting follows here once
+    /// the track list is known.
+    pub fn carry_tracks(&mut self, t: crate::player_next::NextTracks) {
+        self.carry = Some(t);
+        self.carry_subs();
+    }
+
+    /// The subtitle track of `carry` (`player_next::pick_sub`), and the `next tracks` line.
+    /// Waits for the `subs_later` list while the carried language is not in the menu yet.
+    fn carry_subs(&mut self) {
+        let Some(t) = self.carry.clone() else { return };
+        if self.sub_chosen {
+            // The user chose before the list came: that choice stays.
+            self.carry = None;
+            return;
+        }
+        let regular: Vec<usize> = self.order.iter().copied().filter(|&i| !self.subs[i].forced).collect();
+        let tracks: Vec<(String, crate::player_next::SubKind)> = regular.iter().map(|&i| (self.subs[i].lang.clone(), crate::player_next::SubKind::Regular)).collect();
+        let default = self.default_sub().and_then(|d| regular.iter().position(|&i| i == d));
+        let (pick, matched) = crate::player_next::pick_sub(&t.subs, &tracks, default);
+        if !matched && self.list_rx.is_some() {
+            eprintln!("[ui] subtitles: carried track not in the list yet; waiting for the track list");
+            return;
+        }
+        self.carry = None;
+        let pick = pick.map(|p| regular[p]);
+        self.sub_default = pick;
+        if pick != self.sel {
+            self.select_sub(pick, "next");
+        }
+        // A later default does not change it.
+        self.sub_chosen = true;
+        let lang = pick.map(|i| self.subs[i].lang.clone());
+        eprintln!("[ui] {}", crate::player_next::tracks_line(&t, lang.as_deref(), matched));
     }
 
     /// The `subs_later` list arrived: put it first in the menu.
@@ -862,7 +909,7 @@ impl Player {
                         self.request(i);
                         // The user's choice is not cached and is downloading (a failed start
                         // has shown the failure notice): show that it is loading.
-                        if via != "default" && self.loading.contains_key(&i) {
+                        if via != "default" && via != "next" && self.loading.contains_key(&i) {
                             let msg = loading_msg(&name);
                             eprintln!("[ui] t={:.3} notice: {msg}", self.secs(now));
                             let n = LoadingNotice { track: i, since: now };

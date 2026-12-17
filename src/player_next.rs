@@ -93,6 +93,101 @@ pub struct NextPlay {
     pub picked: bool,
 }
 
+// ---- tracks of the next episode (REQ-PLAY-063) ---------------------------------------------
+//
+// A move to the next episode (countdown end, "下一集", `N`, the episode panel) carries the
+// choice of this episode: the audio language and kind, the subtitle language and kind or
+// "off". Never a list index (lead decision 1 of PLAY-NEXT-AUDIO). A play started on the
+// details page carries nothing.
+
+/// Kind of an audio track: regular, or audio description.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioKind {
+    Regular,
+    Described,
+}
+
+/// Kind of a subtitle track: regular, or for the deaf and hard of hearing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubKind {
+    Regular,
+    Sdh,
+}
+
+/// One audio track: its language code and kind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AudioPick {
+    pub lang: String,
+    pub kind: AudioKind,
+}
+
+/// The subtitle setting: off, or one regular (not forced) track.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SubPick {
+    Off,
+    On { lang: String, kind: SubKind },
+}
+
+/// What the episode before carries to the next one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Carry {
+    /// None: the language of the playing track is not known (the default rule then).
+    pub audio: Option<AudioPick>,
+    pub subs: SubPick,
+}
+
+/// The carried choice after the audio step (`browse`), for the player: it picks the subtitle
+/// track once its list is known and logs the `next tracks` line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NextTracks {
+    /// Language of the audio track the engine starts with.
+    pub audio: String,
+    pub audio_match: bool,
+    pub subs: SubPick,
+}
+
+fn same_lang(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b)
+}
+
+/// The audio track of the next episode: the track with the language and kind of `prev`, else
+/// the default track `default` (index into `tracks`). Of several such tracks (formats) the
+/// default one when it is one of them, else the first. Returns the index and whether it
+/// matched `prev`.
+pub fn pick_audio(prev: Option<&AudioPick>, tracks: &[AudioPick], default: usize) -> (usize, bool) {
+    let Some(p) = prev else { return (default, false) };
+    let ok = |t: &AudioPick| t.kind == p.kind && same_lang(&t.lang, &p.lang);
+    if tracks.get(default).is_some_and(ok) {
+        return (default, true);
+    }
+    match tracks.iter().position(ok) {
+        Some(i) => (i, true),
+        None => (default, false),
+    }
+}
+
+/// The subtitle track of the next episode among the regular tracks `tracks` (forced tracks
+/// are not in it; REQ-PLAY-051 shows them while subtitles are off): off stays off; the
+/// track with the language and kind of `prev`; else `default`, the result of the default rule
+/// (REQ-PLAY-052; None: off). The carried choice wins over `--sub-lang`. Returns the index and
+/// whether it matched `prev`.
+pub fn pick_sub(prev: &SubPick, tracks: &[(String, SubKind)], default: Option<usize>) -> (Option<usize>, bool) {
+    match prev {
+        SubPick::Off => (None, true),
+        SubPick::On { lang, kind } => match tracks.iter().position(|(l, k)| k == kind && same_lang(l, lang)) {
+            Some(i) => (Some(i), true),
+            None => (default, false),
+        },
+    }
+}
+
+/// The log line of REQ-PLAY-063: `next tracks audio=<lang> audio_match=<yes|no>
+/// subs=<lang|off> subs_match=<yes|no>`.
+pub fn tracks_line(t: &NextTracks, subs: Option<&str>, subs_match: bool) -> String {
+    let yn = |b: bool| if b { "yes" } else { "no" };
+    format!("next tracks audio={} audio_match={} subs={} subs_match={}", t.audio, yn(t.audio_match), subs.unwrap_or("off"), yn(subs_match))
+}
+
 /// The count for the next episode: 0 after input in this one, else one more.
 pub fn unattended_after(before: u32, touched: bool) -> u32 {
     if touched { 0 } else { before + 1 }
@@ -165,6 +260,19 @@ enum Act {
 }
 
 impl Player {
+    /// The audio and subtitle choice of this player, carried to the next episode
+    /// (REQ-PLAY-063). `langs`: language codes of the engine's audio tracks, in its order.
+    /// Every track counts as regular: no source gives an audio description or SDH track as a
+    /// track of its own (`nfsource` leaves out ASSISTIVE, `hls::select` keeps one per language).
+    pub fn carry(&self, langs: &[String]) -> Carry {
+        let audio = langs.get(self.view.audio_track()).map(|l| AudioPick { lang: l.clone(), kind: AudioKind::Regular });
+        let subs = match self.sel {
+            Some(i) => SubPick::On { lang: self.subs[i].lang.clone(), kind: SubKind::Regular },
+            None => SubPick::Off,
+        };
+        Carry { audio, subs }
+    }
+
     /// The episode to play after the player closed (browse window).
     pub fn take_next(&mut self) -> Option<NextPlay> {
         let pick = self.next.as_mut().and_then(|n| n.pick.take());
@@ -624,6 +732,101 @@ mod tests {
         assert!(!next_at_end(false, false, false), "still playing");
         assert!(!next_at_end(true, true, true), "countdown running: its own end");
         assert!(!next_at_end(true, false, true), "watch the credits");
+    }
+
+    fn a(lang: &str, kind: AudioKind) -> AudioPick {
+        AudioPick { lang: lang.into(), kind }
+    }
+
+    fn reg(langs: &[&str]) -> Vec<AudioPick> {
+        langs.iter().map(|l| a(l, AudioKind::Regular)).collect()
+    }
+
+    fn subs(langs: &[&str]) -> Vec<(String, SubKind)> {
+        langs.iter().map(|l| (l.to_string(), SubKind::Regular)).collect()
+    }
+
+    fn on(lang: &str) -> SubPick {
+        SubPick::On { lang: lang.into(), kind: SubKind::Regular }
+    }
+
+    /// REQ-PLAY-063 (1)(a): `ko` before, the next has `en` and `ko`, default `en`: `ko`.
+    #[test]
+    fn next_audio_same_language() {
+        let ko = a("ko", AudioKind::Regular);
+        assert_eq!(pick_audio(Some(&ko), &reg(&["en", "ko"]), 0), (1, true));
+        // Nothing carried (a play from the details page): the default.
+        assert_eq!(pick_audio(None, &reg(&["en", "ko"]), 0), (0, false));
+    }
+
+    /// (1)(b): no `ko` in the next episode: the default, no match.
+    #[test]
+    fn next_audio_missing_language() {
+        assert_eq!(pick_audio(Some(&a("ko", AudioKind::Regular)), &reg(&["en", "ja"]), 0), (0, false));
+        assert_eq!(pick_audio(Some(&a("ko", AudioKind::Regular)), &reg(&["en", "ja"]), 1), (1, false));
+    }
+
+    /// (1)(c): regular `en` before; the next has `en` audio description and regular `en`: the
+    /// regular one. And the other way round.
+    #[test]
+    fn next_audio_same_kind() {
+        let tracks = vec![a("en", AudioKind::Described), a("en", AudioKind::Regular)];
+        assert_eq!(pick_audio(Some(&a("en", AudioKind::Regular)), &tracks, 0), (1, true));
+        assert_eq!(pick_audio(Some(&a("en", AudioKind::Described)), &tracks, 1), (0, true));
+        // Only the other kind: the default, no match.
+        assert_eq!(pick_audio(Some(&a("en", AudioKind::Described)), &reg(&["en", "ko"]), 0), (0, false));
+    }
+
+    /// (1)(d): the lists of the 2 episodes have another order (`ko` 2nd, then 3rd): `ko`, by
+    /// language, never by index.
+    #[test]
+    fn next_audio_other_order() {
+        let ep1 = reg(&["en", "ko", "ja"]);
+        let ep2 = reg(&["en", "ja", "ko"]);
+        assert_eq!(ep1[1].lang, "ko");
+        assert_eq!(pick_audio(Some(&ep1[1]), &ep2, 0), (2, true));
+        // Language codes compare without case.
+        assert_eq!(pick_audio(Some(&a("KO", AudioKind::Regular)), &ep2, 0), (2, true));
+    }
+
+    /// Several tracks of the language (formats): the default one when it is one of them.
+    #[test]
+    fn next_audio_default_format() {
+        let tracks = reg(&["ko", "en", "ko"]);
+        assert_eq!(pick_audio(Some(&a("ko", AudioKind::Regular)), &tracks, 2), (2, true));
+        assert_eq!(pick_audio(Some(&a("ko", AudioKind::Regular)), &tracks, 1), (0, true));
+    }
+
+    /// (1)(e): subtitles off: off in the next episode (the default rule would turn them on).
+    #[test]
+    fn next_subs_off() {
+        assert_eq!(pick_sub(&SubPick::Off, &subs(&["en", "zh-Hant"]), Some(1)), (None, true));
+    }
+
+    /// (1)(f): `zh-Hant` before: `zh-Hant` when the next has it, else the default rule
+    /// (REQ-PLAY-052: `sub_lang` or off).
+    #[test]
+    fn next_subs_language() {
+        assert_eq!(pick_sub(&on("zh-Hant"), &subs(&["en", "ja", "zh-Hant"]), Some(0)), (Some(2), true));
+        assert_eq!(pick_sub(&on("zh-Hant"), &subs(&["en", "ja"]), Some(0)), (Some(0), false));
+        assert_eq!(pick_sub(&on("zh-Hant"), &subs(&["en", "ja"]), None), (None, false));
+        // The kind: an SDH track does not match a regular one.
+        let t = vec![("en".to_string(), SubKind::Sdh), ("en".to_string(), SubKind::Regular)];
+        assert_eq!(pick_sub(&on("en"), &t, None), (Some(1), true));
+    }
+
+    /// (1)(g): `--sub-lang en` (the default rule gives `en`), `zh-Hant` before: `zh-Hant`.
+    #[test]
+    fn next_subs_win_over_sub_lang() {
+        assert_eq!(pick_sub(&on("zh-Hant"), &subs(&["en", "zh-Hant"]), Some(0)), (Some(1), true));
+    }
+
+    #[test]
+    fn next_tracks_line() {
+        let t = NextTracks { audio: "ko".into(), audio_match: true, subs: on("en") };
+        assert_eq!(tracks_line(&t, Some("en"), true), "next tracks audio=ko audio_match=yes subs=en subs_match=yes");
+        let t = NextTracks { audio: "en".into(), audio_match: false, subs: SubPick::Off };
+        assert_eq!(tracks_line(&t, None, true), "next tracks audio=en audio_match=no subs=off subs_match=yes");
     }
 
     #[test]

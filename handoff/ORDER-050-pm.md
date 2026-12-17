@@ -101,3 +101,14 @@ DEF-NF-WEB-ORDER-SEARCH 已登錄（0.5.0 目標任務）。交接單是 `docs/t
 | 1 | DEF-FAKE-SERVICES-WRITE | swe | 下一個空出的名額 |
 | 2 | UX-STYLE-PLAYER | design-N | TD-UI-THEME 合併後 |
 | 3～5 | UX-SKIP、UX-MYLIST、UX-SPEED | design-N | 不變 |
+
+## 更新 9（2026-12-17，PLAY-NEXT-AUDIO）
+
+- 新登錄 PLAY-NEXT-AUDIO（swe，0.5.0 目標任務）：換下一集時沿用目前的音軌語言。不和 DSN-AUDIO-PREF 合併。
+
+| 順序 | 任務 | 派給 | 條件 |
+|---|---|---|---|
+| 1 | DEF-FAKE-SERVICES-WRITE | swe | 下一個空出的名額 |
+| 2 | PLAY-NEXT-AUDIO | swe | sa 寫好 REQ 後 |
+| 3 | UX-STYLE-PLAYER | design-N | TD-UI-THEME 合併後 |
+| 4～6 | UX-SKIP、UX-MYLIST、UX-SPEED | design-N | 不變 |

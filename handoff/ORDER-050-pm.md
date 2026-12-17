@@ -181,3 +181,9 @@ DEF-NF-WEB-ORDER-SEARCH 已登錄（0.5.0 目標任務）。交接單是 `docs/t
 - TD-SCRUB-USERNAME 合併後，馬上凍結並做 HIST-REWRITE，不等其他任務。
 - PUB-REPO 只剩 Windows Actions。GitHub Support 處理完、lead 再掃描 1 次 0 筆後派。
 - 更新 14 的表照舊，第 4 列改成「swe 做 Windows Actions」。
+
+## 更新 16（2026-12-17，決定 116 補充 3）
+
+- ISSUE-SCRUB 取消。issue 與 PR 的內容不改。
+- 公開相關的任務只剩：TD-SCRUB-USERNAME、HIST-REWRITE、PUB-REPO（Windows Actions）。
+- swe-164 的名額空出。凍結開始前，照更新 11 的順序派：BRAND-ORBIT、UX-STYLE-PLAYER。凍結時段由 lead 決定。

@@ -537,19 +537,30 @@ pub mod detail {
 pub mod profile {
     use eframe::egui::Color32;
 
+    // Layout and values: `docs/design/UX-STYLE-PROFILE.md` (REQ-STY-009, 010). Every window size
+    // uses the same values, the group centred: **[不確定]**, REQ-STY-009 (only 913×901 measured).
+
     // --- 顏色 ---
-    /// Primary text: title, initials, badges, focused name, error, PIN dialog.
+    /// Primary text: title, initials, badges, hovered or focused name, close label, error, PIN dialog.
     pub const FG: Color32 = Color32::WHITE;
-    /// Secondary text: subtitle, names not focused, busy text, PIN hint.
+    /// Profile name not hovered or focused, hint and busy text: rgba(255, 255, 255, 0.7).
+    pub const NAME: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 179);
+    /// PIN dialog hint text.
     pub const DIM: Color32 = Color32::from_gray(160);
-    /// Focus ring of a tile and border of the PIN field.
+    /// Border of the PIN field.
     pub const ACCENT: Color32 = Color32::from_gray(225);
-    /// Full-screen background of the profile menu.
-    pub const BG: Color32 = Color32::from_gray(18);
-    /// Tile fill when there is no profile picture.
+    /// Full-screen background of the profile menu: rgb(0, 0, 0), no gradient.
+    pub const BG: Color32 = Color32::BLACK;
+    /// Profile button background under the mouse: rgba(255, 255, 255, 0.1).
+    pub const BTN_HOVER_BG: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 26);
+    /// Close button background (the 管理設定檔 style): rgba(0, 0, 0, 0.7).
+    pub const CLOSE_BG: Color32 = Color32::from_black_alpha(179);
+    /// Close button background under the mouse (design: visible on the black background).
+    pub const CLOSE_HOVER_BG: Color32 = BTN_HOVER_BG;
+    /// Avatar fill when there is no profile picture.
     pub const TILE_BG: Color32 = Color32::from_gray(70);
-    /// Background of a tile badge ("PIN 鎖", "兒童").
-    pub const BADGE_BG: Color32 = Color32::from_black_alpha(180);
+    /// Background of an avatar badge ("PIN 鎖", "兒童", "使用中"): rgba(0, 0, 0, 0.7).
+    pub const BADGE_BG: Color32 = Color32::from_black_alpha(179);
     /// Dark layer behind the PIN dialog.
     pub const PIN_SCRIM: Color32 = Color32::from_black_alpha(160);
     /// Background of the PIN dialog.
@@ -558,19 +569,21 @@ pub mod profile {
     pub const PIN_FIELD_BG: Color32 = Color32::from_gray(20);
 
     // --- 字級 ---
-    /// Menu title.
+    /// Menu title (weight 700: the bold face when there is one).
     pub const FONT_TITLE: f32 = 32.0;
-    /// Subtitle under the menu title.
-    pub const FONT_SUB: f32 = 17.0;
-    /// First character of the name on a tile without a picture.
-    pub const FONT_INITIAL: f32 = 64.0;
-    /// Tile badge text.
-    pub const FONT_BADGE: f32 = 14.0;
-    /// Profile name under a tile.
-    pub const FONT_NAME: f32 = 18.0;
-    /// Busy and error text under the grid.
-    pub const FONT_STATUS: f32 = 18.0;
-    /// Labels of the close, OK and cancel buttons.
+    /// First character of the name on an avatar without a picture.
+    pub const FONT_INITIAL: f32 = 32.0;
+    /// Avatar badge text.
+    pub const FONT_BADGE: f32 = 11.0;
+    /// Profile name under an avatar (weight 500: the regular face).
+    pub const FONT_NAME: f32 = 14.0;
+    /// Close button label (weight 500: the regular face).
+    pub const FONT_CLOSE: f32 = 16.0;
+    /// Key hint under the close row.
+    pub const FONT_HINT: f32 = 14.0;
+    /// Busy and error text under the hint.
+    pub const FONT_STATUS: f32 = 16.0;
+    /// Labels of the PIN dialog OK and cancel buttons.
     pub const FONT_BUTTON: f32 = 17.0;
     /// Title of the PIN dialog.
     pub const FONT_PIN_TITLE: f32 = 22.0;
@@ -580,24 +593,54 @@ pub mod profile {
     pub const FONT_PIN_MSG: f32 = 17.0;
 
     // --- 間距 ---
-    /// Gap between tiles in the profile grid.
-    pub const GAP: f32 = 36.0;
+    /// Gap between profile buttons, across and down.
+    pub const GAP: f32 = 8.0;
+    /// Padding inside a profile button (the avatar is at its top left + this).
+    pub const BTN_PAD: f32 = 12.0;
+    /// Avatar bottom to the name box (observed 913×901).
+    pub const AVATAR_NAME_GAP: f32 = 11.0;
+    /// Title bottom to the profile buttons (observed).
+    pub const TITLE_GAP: f32 = 16.0;
+    /// Profile buttons bottom to the close row (observed).
+    pub const CLOSE_GAP: f32 = 36.0;
+    /// Close button padding: top and bottom, left and right.
+    pub const CLOSE_PAD: [f32; 2] = [6.0, 16.0];
+    /// The group sits this much below the vertical centre (title y 363 at 913×901, observed).
+    pub const GROUP_DROP: f32 = 40.0;
+    /// Least space at the window sides and top.
+    pub const EDGE: f32 = 24.0;
+    /// Close row bottom to the hint centre, and hint centre to the status centre.
+    pub const LINE_STEP: f32 = 28.0;
+    /// Badge padding: left and right, top and bottom; inset from the avatar edge.
+    pub const BADGE_PAD: [f32; 2] = [4.0, 1.0];
+    pub const BADGE_INSET: f32 = 3.0;
 
     // --- 圓角 ---
-    /// Tile fill and focus ring.
-    pub const RADIUS_TILE: f32 = 8.0;
-    /// Tile badge.
-    pub const RADIUS_BADGE: f32 = 4.0;
+    /// Profile button background and its focus ring.
+    pub const RADIUS_BTN: f32 = 16.0;
+    /// Avatar picture or fill.
+    pub const RADIUS_AVATAR: f32 = 12.0;
+    /// Close button (half its height: a pill).
+    pub const RADIUS_CLOSE: f32 = 20.0;
+    /// Avatar badge.
+    pub const RADIUS_BADGE: f32 = 3.0;
     /// PIN dialog panel.
     pub const RADIUS_PIN_PANEL: f32 = 10.0;
     /// PIN input field fill and border.
     pub const RADIUS_PIN_FIELD: f32 = 6.0;
 
     // --- 尺寸 ---
-    /// Side of a square profile tile.
-    pub const TILE: f32 = 150.0;
-    /// Height of the name row under a tile.
-    pub const NAME_H: f32 = 40.0;
+    /// Profile button (width, height).
+    pub const BTN: [f32; 2] = [96.0, 125.0];
+    /// Side of the square avatar.
+    pub const AVATAR: f32 = 72.0;
+    /// Height of the name box.
+    pub const NAME_H: f32 = 18.0;
+    /// Height of the title box (line height 38.4).
+    pub const TITLE_H: f32 = 38.0;
+    /// Height of the close button.
+    pub const CLOSE_H: f32 = 40.0;
+    // The keyboard focus ring: `browse_home::focus_ring` with `home::FOCUS` and `home::FOCUS_W`.
 }
 
 pub mod services {

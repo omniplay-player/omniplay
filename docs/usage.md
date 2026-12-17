@@ -1002,6 +1002,7 @@ Netflix 的主打片是首頁資料中第 1 個 billboard 排的第 1 部片。�
 - `[ui] layout card row=<排> col=<位置> card=<x>,<y>,<寬>,<高> play=<矩形> mylist=<矩形> info=<矩形> radius=<圓角> shadow=<顏色>:<x>,<y>:<模糊> bg=<顏色> btn_bg=<顏色> play_bg=<顏色> text=<顏色> font=<字級> focus=<按鈕>:<焦點框的外框>`：完全展開的卡片與按鈕。`NFVIEW_UI_SCRIPT` 的 `hover=` 與 `tap=` 用這些座標。服務不支援我的清單時，沒有 `mylist=`。
 - `[ui] mylist card id=<id> button=<add|remove|busy|none> focus=<play|mylist|info|->`：展開卡片的我的清單按鈕。`none`：沒有按鈕。
 - `[ui] mylist details id=<id> button=<add|remove|busy> focus=<play|mylist> rect=<x>,<y>,<寬>,<高>`：詳細頁的我的清單按鈕。
+- `[ui] layout profile <元素>`：設定檔畫面的背景、標題、各設定檔按鈕、焦點框與「關閉」。每種元素 1 行。欄位見 `docs/design/UX-STYLE-PROFILE.md` 第 5 節。
 
 #### 假目錄的主打區與排行排
 

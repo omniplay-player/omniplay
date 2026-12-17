@@ -53,3 +53,11 @@
 - DEF-NAVBAR-HIGHLIGHT：導覽列反白錯一格。release 線有這個缺陷時，修正 pick 到 `release/v0.5.0`。
 - 2 個都合併後，platform 出 rc.2。
 - promote 只認最新 rc 的報告。rc.1 已驗收的任務，每份報告都要加寫 `**版本：** v0.5.0-rc.2`。實測只重跑和這 2 個修正有關的項目，其他項目引用 rc.1 的結果。
+
+## 8. rc 的任務清單還有差異（2026-12-18）
+
+- DEF-RELEASE-RANGE 已合併，清單不再有 0.4.0 以前的任務。
+- pm 乾跑比對，清單和 next.md 的 41 個仍有 8 個不同：
+  - 多 3 個 `-redo` 分支名，和 3 個用 `--force` 合併的工具任務。
+  - 少 UX-DETAILS、UX-HOME。
+- pm 登錄 DEF-RELEASE-TASKMAP，排在下一個 swe 名額第 1 個。rc.2 等它合併後再出。

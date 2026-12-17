@@ -76,3 +76,12 @@
   - rc.2 的版本行（第 7 節）。
 - UX-PLAYFLOW 的附註「REQ-BRW-022 (4) 是已知的 FAIL」已經過時。這一項由 DEF-PLAY-END-MOVIE 修正（Done），也是 0.5.0 的目標任務。qa 在 DEF-PLAY-END-MOVIE 的 rc 報告確認 (4)。UX-PLAYFLOW 的報告改寫成引用它。
 - TD-UI-THEME 的改前改後像素比較不用重做。rc 只確認畫面能正常顯示。
+
+## 10. rc.2 出版（2026-12-18）
+
+- `v0.5.0-rc.2`，`release/v0.5.0` @ `a5726faa`。報告：`docs/releases/v0.5.0-rc.2.md`。
+- 加入 DEF-NAVBAR-HIGHLIGHT。pm 把它加進 next.md 的 0.5.0 列，promote 檢查的任務變成 42 個。
+- qa：
+  - DEF-NAVBAR-HIGHLIGHT：在 rc.2 實測 3 種頁面開詳細頁的反白，寫新的 qa 報告。
+  - 其他 41 個：照第 7 節，每份報告加寫 `**版本：** v0.5.0-rc.2`。實測只重跑導覽列（UX-NAV-BAR、UX-NAV-BAR2），其他引用 rc.1 的結果。
+  - 帳號實測（第 3 節）改用 rc.2 的執行檔。

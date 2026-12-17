@@ -600,18 +600,12 @@ pub enum Click {
 
 // Style constants (colours, font sizes, gaps, radii, sizes) live in `theme::profile`. Layout:
 // `docs/design/UX-STYLE-PROFILE.md`.
+use crate::theme::home::{FOCUS, FOCUS_W};
 use crate::theme::profile::{
-    ACCENT, AVATAR, AVATAR_NAME_GAP, BADGE_BG, BADGE_INSET, BADGE_PAD, BG, BTN, BTN_HOVER_BG, BTN_PAD, CLOSE_BG, CLOSE_GAP, CLOSE_H, CLOSE_HOVER_BG, CLOSE_PAD, DIM, EDGE, FG, FOCUS, FOCUS_W, FONT_BADGE,
+    ACCENT, AVATAR, AVATAR_NAME_GAP, BADGE_BG, BADGE_INSET, BADGE_PAD, BG, BTN, BTN_HOVER_BG, BTN_PAD, CLOSE_BG, CLOSE_GAP, CLOSE_H, CLOSE_HOVER_BG, CLOSE_PAD, DIM, EDGE, FG, FONT_BADGE,
     FONT_BUTTON, FONT_CLOSE, FONT_HINT, FONT_INITIAL, FONT_NAME, FONT_PIN_MASK, FONT_PIN_MSG, FONT_PIN_TITLE, FONT_STATUS, FONT_TITLE, GAP, GROUP_DROP, LINE_STEP, NAME, NAME_H, PIN_FIELD_BG, PIN_PANEL_BG,
     PIN_SCRIM, RADIUS_AVATAR, RADIUS_BADGE, RADIUS_BTN, RADIUS_CLOSE, RADIUS_PIN_FIELD, RADIUS_PIN_PANEL, TILE_BG, TITLE_GAP, TITLE_H,
 };
-
-/// The keyboard focus ring around `r` with corner radius `radius` (REQ-STY-010): white, 2 wide,
-/// outside the element. Drawn as `browse_home::focus_ring` of UX-STYLE-HOME; the task merged
-/// second uses the function of the other.
-fn focus_ring(p: &egui::Painter, r: Rect, radius: f32) {
-    p.rect_stroke(r, radius, Stroke::new(FOCUS_W, FOCUS), StrokeKind::Outside);
-}
 
 /// Profile buttons per line in a window `width` wide: at least `EDGE` at each side, 1 to `n`.
 fn columns(width: f32, n: usize) -> usize {
@@ -717,7 +711,7 @@ pub fn draw(ui: &mut egui::Ui, area: Rect, p: &mut Profiles, avatar: &mut dyn Fn
     let title_r = Rect::from_center_size(lay.title.center(), Vec2::new(tg.size().x, TITLE_H));
     painter.galley(Pos2::new(title_r.left(), title_r.center().y - tg.size().y / 2.0), tg, FG);
     if log {
-        let group = lay.btns.iter().fold(Rect::NOTHING, |a, b| a.union(*b));
+        let group = lay.btns.iter().copied().reduce(|a, b| a.union(b)).unwrap_or(Rect::from_center_size(area.center(), Vec2::ZERO));
         let (l, r) = (group.left() - area.left(), area.right() - group.right());
         lines.push(("screen".into(), format!("screen={} bg={} cols={} rows={} group={} margin_l={l:.1} margin_r={r:.1} gap={GAP}", xywh(area), rgba(BG), lay.cols, lay.rows, xywh(group))));
         lines.push(("title".into(), format!("title={} font={FONT_TITLE} weight={title_weight} color={}", xywh(title_r), rgba(FG))));
@@ -769,7 +763,7 @@ pub fn draw(ui: &mut egui::Ui, area: Rect, p: &mut Profiles, avatar: &mut dyn Fn
         }
         let focused = i == focus;
         if focused {
-            focus_ring(&painter, b, RADIUS_BTN);
+            crate::browse_home::focus_ring(&painter, b, RADIUS_BTN);
         }
         let name_color = if hover || focused { FG } else { NAME };
         let nr = name_rect(b);

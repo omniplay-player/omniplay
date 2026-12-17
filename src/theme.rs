@@ -549,8 +549,6 @@ pub mod profile {
     pub const DIM: Color32 = Color32::from_gray(160);
     /// Border of the PIN field.
     pub const ACCENT: Color32 = Color32::from_gray(225);
-    /// Keyboard focus ring of a profile button (REQ-STY-010): rgb(255, 255, 255).
-    pub const FOCUS: Color32 = Color32::WHITE;
     /// Full-screen background of the profile menu: rgb(0, 0, 0), no gradient.
     pub const BG: Color32 = Color32::BLACK;
     /// Profile button background under the mouse: rgba(255, 255, 255, 0.1).
@@ -642,8 +640,7 @@ pub mod profile {
     pub const TITLE_H: f32 = 38.0;
     /// Height of the close button.
     pub const CLOSE_H: f32 = 40.0;
-    /// Keyboard focus ring width (REQ-STY-010).
-    pub const FOCUS_W: f32 = 2.0;
+    // The keyboard focus ring: `browse_home::focus_ring` with `home::FOCUS` and `home::FOCUS_W`.
 }
 
 pub mod services {

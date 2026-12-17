@@ -1298,6 +1298,7 @@ OMNIPLAY_SUB_TWTERMS=0 omniplay play 80000000
 |---|---|
 | `OMNIPLAY_NO_AUDIO=1` | 不輸出聲音，用系統時鐘播放。舊名稱 `NFVIEW_NO_AUDIO` 仍有效，見 5.3 節。 |
 | `NFVIEW_UI_SCRIPT` | 用腳本送出按鍵與操作，給自動測試用 |
+| `OMNIPLAY_WINDOW_SIZE=<寬>x<高>` | 設定視窗內部的大小，單位是邏輯像素，例如 `1248x591`。沒有設定時是 1280×720。格式錯誤時不套用，stderr 印 `[ui] window size: invalid <值>`。每個視窗的第 1 格畫面印 1 行 `[ui] window inner=<寬>x<高> ppp=<值>`，寬高是實際的大小。 |
 | `NFVIEW_SUB_BOX_LOG=1` | 字幕底框的位置改變時，印出每行底框的矩形，單位是 point。給底框量測用。 |
 | `NFVIEW_INJECT_NET_ERR=<start s>:<duration s>[:<scope>]` | 在指定時段讓網路請求失敗。`<scope>` 可用 `all`（預設）、`media`、`msl`、`catalog`、`catalog.netflix`、`catalog.disney`，用逗號分隔。`catalog` 是 Netflix 目錄內部的檢查（含重試）。`catalog.<服務>` 讓該服務的每個目錄讀取失敗，`browse --fake` 也有作用，見 4.8 節。不認得的範圍會印出警告，整個設定不生效。 |
 | `NFVIEW_INJECT_DECODE_ERR=<fragment no.,...>` | 讓指定的 fragment 解碼失敗（`test-play`） |

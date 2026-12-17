@@ -8,6 +8,7 @@
 //! the text many times and costs CPU).
 
 use crate::subs::Cue;
+use crate::theme::subs::{box_bg, SHADOW};
 use eframe::egui::{
     self,
     text::{LayoutJob, TextFormat},
@@ -40,8 +41,6 @@ const MAX_WIDTH: f32 = 0.9;
 const BOX_LOG_ENV: &str = "NFVIEW_SUB_BOX_LOG";
 /// Below this box opacity (percent) each row gets a drop shadow.
 const SHADOW_BELOW: u8 = 50;
-/// Shadow: black at this alpha.
-const SHADOW_ALPHA: u8 = 200;
 /// Shadow offset (right and down) as a fraction of the text height; at least 1 pixel.
 const SHADOW_OFFSET: f32 = 0.06;
 
@@ -250,12 +249,12 @@ pub fn paint_with(painter: &egui::Painter, video: Rect, cues: &[&Cue], opacity: 
             }
             prev = Some(b);
             if alpha > 0 {
-                painter.rect_filled(b, 0.0, Color32::from_black_alpha(alpha));
+                painter.rect_filled(b, 0.0, box_bg(alpha));
             }
             boxes.push(b);
         }
         if let Some(d) = shadow {
-            painter.galley_with_override_text_color(origin + d, galley.clone(), Color32::from_black_alpha(SHADOW_ALPHA));
+            painter.galley_with_override_text_color(origin + d, galley.clone(), SHADOW);
         }
         painter.galley(origin, galley, Color32::WHITE);
     }

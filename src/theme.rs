@@ -799,6 +799,19 @@ pub mod player_next {
     pub const PROMPT_BUTTON_H: f32 = 40.0;
 }
 
+pub mod subs {
+    use eframe::egui::Color32;
+
+    // --- 顏色 ---
+    /// Drop shadow of subtitle text (rows whose box opacity is below `SHADOW_BELOW`).
+    pub const SHADOW: Color32 = Color32::from_black_alpha(200);
+
+    /// Subtitle row box: black at `alpha`, which comes from the box opacity setting at run time.
+    pub const fn box_bg(alpha: u8) -> Color32 {
+        Color32::from_black_alpha(alpha)
+    }
+}
+
 pub mod test_window {
     use eframe::egui::Color32;
 

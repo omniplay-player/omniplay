@@ -23,6 +23,7 @@
 | `theme::player_menu` | `src/player_menu.rs` | 音軌與字幕面板 | UX-STYLE-PLAYER |
 | `theme::player_next` | `src/player_next.rs` | 選集面板、下一集提示 | UX-STYLE-PLAYER |
 | `theme::test_window` | `commands/test_subs_render.rs` | 測試視窗的影片替代區 | 無 |
+| `theme::subs` | `src/subs_render.rs` | 字幕陰影與底框的顏色。底框的透明度依設定在執行時算出，所以是函式 `box_bg(alpha)`（lead 同意擴大 Scope） | 無 |
 
 每個子模組依用途分 5 組，順序固定：
 
@@ -55,7 +56,7 @@
   - 線寬，例如 `Stroke::new(1.5, ..)`。
   - 圓角 0。
   - `Color32::WHITE`、`BLACK` 等 egui 內建顏色的直接使用。
-  - `src/subs_render.rs`：字幕底框的透明度在執行時才算出來，不是固定常數。檔案也不在本任務的範圍。字幕樣式照 REQ-SUB 系列。
+  - `src/subs_render.rs` 只搬顏色。字幕的字級、位置照 REQ-SUB 系列，留在原處。
 - 新增畫面時，在 `theme.rs` 加 1 個子模組，不在畫面檔案定義顏色。
 
 ## 4. 視窗大小（lead 決定 113）
@@ -74,6 +75,6 @@
 
 ## 5. 驗證
 
-- 顏色：`rg -n 'Color32::from_' src --glob '!theme.rs'` 只剩 `src/subs_render.rs` 的執行時透明度（第 3 節）。
-- 畫面不變：改前（`edcd5b1`）與改後的執行檔，用同一份 `NFVIEW_UI_SCRIPT` 取首頁、詳細頁、設定檔畫面、播放控制列的截圖，逐像素比較，差異 0。
+- 顏色：`rg -n 'Color32::from_' src --glob '!theme.rs'` 沒有輸出。
+- 畫面不變：改前與改後的執行檔用同一份 `NFVIEW_UI_SCRIPT` 截圖。畫面包含首頁、詳細頁、設定檔畫面、播放控制列。逐像素比較，差異 0。
 - 視窗大小：`1248x591`、`1888x951`、`abc` 各執行 1 次 `browse --fake`，對照 log。

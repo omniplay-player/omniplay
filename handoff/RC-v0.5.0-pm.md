@@ -40,3 +40,9 @@
 - 每份 rc 報告出來後，pm 判定 Done 或 Redo。
 - 全部判定後，pm 寫 `docs/changelog.md` 的 v0.5.0 段落，再通知 platform promote。
 - Redo 的任務不擋正式版，changelog 寫在「未通過驗收，待重做」小節。
+
+## 6. rc.1 出版（2026-12-17）
+
+- `v0.5.0-rc.1`，`release/v0.5.0` @ `0121c5a4`。執行檔 `~/.local/bin/omniplay-rc`。報告：`docs/releases/v0.5.0-rc.1.md`。
+- rc 報告的任務清單有誤，列進 0.1.0～0.4.0 的任務。qa 照 next.md 的 41 個任務驗收，不驗收舊任務。
+- pm 登錄 DEF-RELEASE-RANGE。修正前 `promote --check` 會失敗，所以 promote 要等這個修正與重出的 rc。

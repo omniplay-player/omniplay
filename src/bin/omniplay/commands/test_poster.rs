@@ -22,6 +22,10 @@ fn parse_item(s: &str) -> Result<(Key, String)> {
 pub fn run(args: &[String]) -> Result<()> {
     omniplay::netinject::init();
     let mut cfg = Config { allow_files: true, ..Config::default() };
+    // Fake data mode (REQ-CLI-063): not the real poster cache unless --cache-dir.
+    if let Some(c) = omniplay::userenv::state_dirs().cache {
+        cfg.cache_dir = c.join("posters");
+    }
     let mut items = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {

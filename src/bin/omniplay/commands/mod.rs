@@ -54,9 +54,16 @@ fn help() -> String {
     h
 }
 
+/// Fake data mode (REQ-CLI-063): `browse --fake`, `play --fake` and every `test-*` command use
+/// the `omniplay/fake/` state directories, never the user's real state files.
+fn fake_mode(cmd: &str, args: &[String]) -> bool {
+    cmd.starts_with("test-") || (matches!(cmd, "browse" | "play") && args.iter().any(|a| a == "--fake"))
+}
+
 /// Run `cmd`. `help`: the help on stdout. Unknown command: the help on stderr and an error.
 pub fn run(cmd: &str, args: &[String]) -> Result<()> {
     if let Some((_, f, _)) = USER.iter().chain(DEV).find(|(n, _, _)| *n == cmd) {
+        omniplay::userenv::init_fake(fake_mode(cmd, args));
         return f(args);
     }
     if cmd == "help" {
@@ -70,6 +77,19 @@ pub fn run(cmd: &str, args: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fake_mode_commands() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(fake_mode("browse", &a(&["--fake", "tests/fixtures/browse"])));
+        assert!(fake_mode("play", &a(&["--fake"])));
+        assert!(fake_mode("test-play", &a(&["20"])));
+        assert!(fake_mode("test-poster", &[]));
+        assert!(!fake_mode("browse", &[]));
+        assert!(!fake_mode("play", &a(&["80100172"])));
+        assert!(!fake_mode("catalog", &a(&["home"])));
+        assert!(!fake_mode("login", &a(&["netflix"])));
+    }
 
     #[test]
     fn help_has_two_parts() {

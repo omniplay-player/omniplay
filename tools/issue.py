@@ -28,6 +28,22 @@ SECRET = re.compile(r"(NetflixId|SecureNetflixId|nfvdid)\s*[=:]\s*\"?[A-Za-z0-9%
                     r"|-----BEGIN [A-Z ]*PRIVATE KEY-----", re.I)
 
 
+# Decision 116 addendum 8: the repo is public, so no text sent to GitHub may hold a local home
+# directory or a scratchpad path. One check for every send; no rewrite, no override flag.
+# A path inside a URL or a relative path (example.com/home/x, ./home/x, ~/home/x) is not a local path.
+LOCAL_PATH = re.compile(r"(?<![A-Za-z0-9_.~-])(?:/home/[^/\s]+|/tmp/claude-)")
+
+
+def check_local_paths(text, what="body"):
+    home = os.environ.get("HOME", "").rstrip("/")
+    own = re.compile(r"(?<![A-Za-z0-9_.~-])" + re.escape(home) + r"(?![A-Za-z0-9_.-])") if len(home) > 1 else None
+    for i, line in enumerate(text.splitlines(), 1):
+        if LOCAL_PATH.search(line) or (own and own.search(line)):
+            print(f"issue.py: {what} has local path (line {i}): use ~/ or a file name", file=sys.stderr)
+            sys.exit(1)
+    return text
+
+
 def die(msg):
     print(f"ISSUE FAIL {msg}")
     sys.exit(1)
@@ -41,6 +57,10 @@ def run(cmd, cwd=None, check=True, inp=None):
 
 
 def gh(*a, **kw):
+    for flag, what in (("--body", "body"), ("--title", "title")):
+        for i, x in enumerate(a[:-1]):
+            if x == flag:
+                check_local_paths(a[i + 1], what)
     return run(["gh", *a, "-R", REPO], **kw)
 
 
@@ -50,7 +70,7 @@ def body_of(path):
         die("empty body")
     if SECRET.search(text):
         die("body looks like it contains a credential or private key; not sent")
-    return text
+    return check_local_paths(text)
 
 
 def ensure_label(name):
@@ -107,14 +127,15 @@ def task_of(n):
 def c_open(a):
     if a.status not in STATUSES:
         die(f"status must be one of {STATUSES}")
+    title = check_local_paths(f"[{a.task}] {a.title}", "title")
+    body = body_of(a.body_file)
     if c_find_num(a.task):
         die(f"issue for {a.task} already exists: #{c_find_num(a.task)}")
-    body = body_of(a.body_file)
     if bad := [f for f in a.flag if f not in FLAGS]:
         die(f"flag must be one of {FLAGS}: {bad}")
     for l in (f"role:{a.role}", f"status:{a.status}"):
         ensure_label(l)
-    url = gh("issue", "create", "--title", f"[{a.task}] {a.title}", "--body", body,
+    url = gh("issue", "create", "--title", title, "--body", body,
              "--label", f"role:{a.role}", "--label", f"status:{a.status}")
     n = url.rsplit("/", 1)[1]
     set_flags(n, add=a.flag)
@@ -273,4 +294,5 @@ def main():
     {"open": c_open, "comment": c_comment, "view": c_view, "find": c_find, "pr": c_pr, "review": c_review, "merge": c_merge}[a.cmd](a)
 
 
-main()
+if __name__ == "__main__":
+    main()

@@ -185,5 +185,5 @@ DEF-NF-WEB-ORDER-SEARCH 已登錄（0.5.0 目標任務）。交接單是 `docs/t
 ## 更新 16（2026-12-17，決定 116 補充 3）
 
 - ISSUE-SCRUB 取消。issue 與 PR 的內容不改。
-- 公開相關的任務只剩：TD-SCRUB-USERNAME、HIST-REWRITE、PUB-REPO（Windows Actions）。
+- 為了公開要做的任務只剩：TD-SCRUB-USERNAME、HIST-REWRITE、PUB-REPO（Windows Actions）。
 - swe-164 的名額空出。凍結開始前，照更新 11 的順序派：BRAND-ORBIT、UX-STYLE-PLAYER。凍結時段由 lead 決定。

@@ -60,6 +60,10 @@ pub enum PinotError {
     Errors,
     /// Connection errors (after the retries).
     Network,
+    /// `FetchMoreSections` sent the maximum number of times without any row.
+    FetchMoreLimit,
+    /// `FetchMoreSections` gave the same `endCursor` again, without any row.
+    CursorStuck,
 }
 
 impl std::fmt::Display for PinotError {
@@ -70,6 +74,8 @@ impl std::fmt::Display for PinotError {
             PinotError::Http(c) => write!(f, "http {c}"),
             PinotError::Errors => f.write_str("graphql error"),
             PinotError::Network => f.write_str("network"),
+            PinotError::FetchMoreLimit => f.write_str("fetch-more limit"),
+            PinotError::CursorStuck => f.write_str("cursor stuck"),
         }
     }
 }
@@ -388,6 +394,8 @@ pub(crate) mod tests {
             (PinotError::Http(500), "http 500"),
             (PinotError::Errors, "graphql error"),
             (PinotError::Network, "network"),
+            (PinotError::FetchMoreLimit, "fetch-more limit"),
+            (PinotError::CursorStuck, "cursor stuck"),
         ] {
             assert_eq!(e.to_string(), s);
         }

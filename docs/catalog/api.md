@@ -210,7 +210,7 @@ path=<路徑1 JSON>&path=<路徑2 JSON>&...&authURL=<authURL>
 | 步驟 | 請求 | 什麼時候送 |
 |---|---|---|
 | 1 | `GET /browse` | 啟動時讀的 `Site` 已有 Pinot 區塊，而且讀取後不到 10 分鐘：不送。其他情況送 1 次 |
-| 2 | `POST https://web.prod.cloud.netflix.com/graphql` `FetchMoreSections` | 有影片的排少於 `rows`，而且頁面還有下一批時。1 次取足缺少的排 |
+| 2 | `POST https://web.prod.cloud.netflix.com/graphql` `FetchMoreSections` | 有影片的排少於 `rows`，而且頁面還有下一批時。1 次取足缺少的排。1 次首頁最多送 3 次。回應的 `endCursor` 和送出的相同時停止 |
 | 3 | shakti `pathEvaluator`（Falcor `videos`） | 1 次。取前 `rows` 排、每排前 `per_row` 個片子與主打區的片名、海報、書籤 |
 
 - 第 1 步：GraphQL 快取在 `/browse` 的 `netflix.reactContext.models.graphql.data`，和 `authURL` 在同一個物件。`Site::parse` 讀 `/browse` 時同時取出 Pinot 區塊，只留在記憶體。不寫檔，不印出。
@@ -284,10 +284,13 @@ path=<路徑1 JSON>&path=<路徑2 JSON>&...&authURL=<authURL>
 - 首頁的排保留片子 id、前一個區塊的 cursor 與「有下一頁」。整排分頁（`row`、`row_op`）先用保留的 id。不夠時，用前一個區塊的 cursor 再取這個區塊（`sectionCount` 1）。
 - 回應的區塊 `id` 不同，或沒有區塊：`row` 回傳 `StaleRow`，並丟掉首頁快取（6.2 節規則 2）。
 - 前一個區塊沒有 cursor：這一排只能用保留的 id，不再分頁。
+- 取到的頁面沒有片子時，`next` 是 `None`。服務仍然說有下一頁也一樣（服務可能限制 `carouselPageSize` 的上限）。
 - 播放後，「繼續觀看」排在下次取首頁時用 cursor 重新取 1 次，順序和書籤都是新的。
 - `FetchMoreSections` 在整排分頁失敗：`CatalogError::Api("row: pinot <種類>")`，連線錯誤是 `CatalogError::Network`。不改用 `loco`。
 
 #### 2.1.5 改用 `loco`
+
+`FetchMoreSections` 因為次數上限或 cursor 沒有前進而停止時，已有的排照常回傳。
 
 下列情況，首頁改用 2.1.6 節的 `loco`，log 印 1 行 `[catalog] pinot failed: <種類>; using loco`：
 
@@ -298,6 +301,8 @@ path=<路徑1 JSON>&path=<路徑2 JSON>&...&authURL=<authURL>
 | `/browse` 或 `FetchMoreSections` 不是 200 | `http <狀態碼>` |
 | `FetchMoreSections` 回應有 `errors` | `graphql error` |
 | `FetchMoreSections` 連線錯誤（重試 3 次後） | `network` |
+| `FetchMoreSections` 送了 3 次，仍然 1 排都沒有 | `fetch-more limit` |
+| `FetchMoreSections` 的 `endCursor` 沒有前進，而且 1 排都沒有 | `cursor stuck` |
 
 - log 只印種類，不印回應內容、cookie、`authURL`。
 - `GET /browse` 連線錯誤時回傳 `CatalogError::Network`，不改用 `loco`。Falcor `videos` 失敗時照 1.7 節處理。

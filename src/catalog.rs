@@ -24,6 +24,9 @@ const SEARCH_MAX: u32 = 48;
 const LOCO_ROWS: usize = 50;
 /// Extra LoCo ranks whose items come with the first home request (billboard and empty rows are dropped).
 const HOME_SLACK: usize = 2;
+/// `FetchMoreSections` requests of one Pinot home at most (lead, PR #351): the service may keep
+/// saying `hasNextPage` with empty sections.
+const FETCH_MORE_MAX: usize = 3;
 /// `context` of the home row of 我的清單 (UX-NAV-MY).
 const QUEUE: &str = "queue";
 /// The top bar pages of the Netflix catalog (UX-NAV-MY, `Source::pages`).
@@ -650,14 +653,26 @@ impl Catalog {
         let page_id = page.page_id;
         let Sections { mut sections, mut end_cursor, mut has_next } = page.first;
         let listed = |s: &[pinot::Section]| s.iter().filter(|s| matches!(&s.kind, SectionKind::Row(r) if !r.ids.is_empty())).count();
+        // Why the loop stopped before `rows` rows (an error only when no row came at all).
+        let mut stopped = None;
+        let mut calls = 0;
         while listed(&sections) < rows && has_next {
+            if calls == FETCH_MORE_MAX {
+                stopped = Some(PinotError::FetchMoreLimit);
+                break;
+            }
             let Some(after) = end_cursor.clone() else { return Err(PinotFail::Pinot(PinotError::Field("endCursor"))) };
             let count = (rows - listed(&sections)).max(pinot::SECTION_COUNT);
+            calls += 1;
             let more = self.fetch_more(&page_id, Some(&after), count, per_row.max(pinot::CAROUSEL_PAGE_SIZE)).map_err(PinotFail::Pinot)?;
             if more.sections.is_empty() {
                 break;
             }
             sections.extend(more.sections);
+            if more.end_cursor.as_deref() == Some(after.as_str()) {
+                stopped = Some(PinotError::CursorStuck);
+                break;
+            }
             (end_cursor, has_next) = (more.end_cursor, more.has_next);
         }
         let mut out = Vec::new();
@@ -687,7 +702,7 @@ impl Catalog {
             }
         }
         if out.is_empty() {
-            return Err(PinotFail::Pinot(PinotError::Field("sections")));
+            return Err(PinotFail::Pinot(stopped.unwrap_or(PinotError::Field("sections"))));
         }
         let mut ids: Vec<u64> = Vec::new();
         for hr in out.iter().take(rows) {
@@ -887,7 +902,9 @@ impl Catalog {
         }
         let slice = &r.ids[(from as usize).min(r.ids.len())..end.min(r.ids.len())];
         let items = if slice.is_empty() { Vec::new() } else { self.titles_in("row", &self.videos_graph("row", slice, None)?, slice) };
-        let next = (end < r.ids.len() || (r.more && r.pageable)).then(|| from.checked_add(PAGE)).flatten();
+        // An empty page ends the row, even when the service still says `more` (it may cap
+        // `carouselPageSize`): no next page that would come back empty again.
+        let next = (!slice.is_empty() && (end < r.ids.len() || (r.more && r.pageable))).then(|| from.checked_add(PAGE)).flatten();
         let page = Page { items, next };
         let mut st = self.lock();
         if id.generation == st.generation {
@@ -2649,6 +2666,102 @@ mod tests {
         assert_eq!(sent.lock().unwrap().len(), n + 1);
         assert_eq!(h.rows[0].items.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["60000", "60001"]);
         assert_eq!(t.cat.continue_watching().unwrap().unwrap().items.len(), 3);
+    }
+
+    /// A `/browse` page whose embedded sections are a billboard and `rows` carousels of 1 video,
+    /// with `hasNextPage` and `endCursor` E-0.
+    fn small_page(rows: u64) -> String {
+        let mut edges = vec![json!({"cursor": "B-0", "node": {"__typename": "PinotSingleItemSection", "id": "BB", "entity": {"promotedEntity": {"__typename": "Show", "videoId": 1}}}})];
+        for i in 0..rows {
+            let es = json!({"edges": [{"node": {"unifiedEntity": {"__typename": "Movie", "videoId": 100 + i}}}], "pageInfo": {"hasNextPage": false}});
+            edges.push(json!({"cursor": format!("R-{i}"), "node": {"__typename": "PinotCarouselSection", "id": format!("ROW-{i}"), "displayString": "r", "entities": es}}));
+        }
+        let page = json!({"__typename": "PinotDefaultBrowsePage", "id": "P", "sections": {"edges": edges, "pageInfo": {"hasNextPage": true, "endCursor": "E-0"}}});
+        let ctx = json!({"models": {"graphql": {"data": {"ROOT_QUERY": {"pinotBrowsePage({})": page}}}}});
+        format!("<script>netflix.reactContext = {ctx};</script>")
+    }
+
+    /// A `FetchMoreSections` answer: one carousel without videos, `hasNextPage`, `endCursor` `end`.
+    fn empty_more(end: &str) -> Result<(u16, String), String> {
+        let node = json!({"__typename": "PinotCarouselSection", "id": format!("EMPTY-{end}"), "entities": {"edges": []}});
+        Ok((200, json!({"data": {"page": {"sections": {"edges": [{"cursor": end, "node": node}], "pageInfo": {"hasNextPage": true, "endCursor": end}}}}}).to_string()))
+    }
+
+    /// The service always says `hasNextPage` (new cursors, rows without videos): at most
+    /// `FETCH_MORE_MAX` requests. No row at all: `loco`, reason `fetch-more limit`; some rows:
+    /// those rows.
+    #[test]
+    fn pinot_fetch_more_limit() {
+        for embedded in [0, 2] {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let c = calls.clone();
+            let locos = Arc::new(AtomicUsize::new(0));
+            let t = fake_gql(
+                move |b, _| {
+                    let n = c.fetch_add(1, Ordering::SeqCst) + 1;
+                    assert_eq!(vars(b).0, Some(format!("E-{}", n - 1)), "the cursor of the answer before");
+                    empty_more(&format!("E-{n}"))
+                },
+                pinot_falcor(locos.clone()),
+            );
+            *t.page.lock().unwrap() = Some(small_page(embedded));
+            let h = t.cat.home(20, 2).unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), FETCH_MORE_MAX, "embedded {embedded}");
+            if embedded == 0 {
+                assert_eq!(locos.load(Ordering::SeqCst), 1);
+                assert_eq!(*t.logs.lock().unwrap(), vec!["[catalog] pinot failed: fetch-more limit; using loco".to_string()]);
+                assert_eq!(h.rows[0].id.list_id, "L-CW");
+            } else {
+                assert_eq!(locos.load(Ordering::SeqCst), 0);
+                assert_eq!(h.rows.iter().map(|r| r.id.list_id.as_str()).collect::<Vec<_>>(), ["ROW-0", "ROW-1"]);
+                assert!(t.logs.lock().unwrap().is_empty());
+            }
+        }
+    }
+
+    /// `FetchMoreSections` gives the same `endCursor` again: one request, then stop. No row:
+    /// `loco`, reason `cursor stuck`; some rows: those rows.
+    #[test]
+    fn pinot_fetch_more_cursor_stuck() {
+        for embedded in [0, 1] {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let c = calls.clone();
+            let locos = Arc::new(AtomicUsize::new(0));
+            let t = fake_gql(
+                move |b, _| {
+                    c.fetch_add(1, Ordering::SeqCst);
+                    assert_eq!(vars(b).0.as_deref(), Some("E-0"));
+                    empty_more("E-0")
+                },
+                pinot_falcor(locos.clone()),
+            );
+            *t.page.lock().unwrap() = Some(small_page(embedded));
+            let h = t.cat.home(20, 2).unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 1, "embedded {embedded}");
+            if embedded == 0 {
+                assert_eq!(locos.load(Ordering::SeqCst), 1);
+                assert_eq!(*t.logs.lock().unwrap(), vec!["[catalog] pinot failed: cursor stuck; using loco".to_string()]);
+            } else {
+                assert_eq!(locos.load(Ordering::SeqCst), 0);
+                assert_eq!(h.rows.iter().map(|r| r.id.list_id.as_str()).collect::<Vec<_>>(), ["ROW-0"]);
+            }
+        }
+    }
+
+    /// The section asked again has fewer videos than `from` but still says `more`: an empty page
+    /// with `next` None, and no Falcor request for it.
+    #[test]
+    fn pinot_row_empty_slice_ends() {
+        let (t, _, sent) = pinot_fake(|b| {
+            assert_eq!(vars(b), (Some("C-02".into()), 1, 90));
+            one_section("SEC-A", 70000, 10, true)
+        });
+        let h = t.cat.home(5, 2).unwrap();
+        let a = h.rows.iter().find(|r| r.id.list_id == "SEC-A").unwrap().clone();
+        let posts = t.posts();
+        assert_eq!(t.cat.row(&a.id, 45).unwrap(), Page { items: Vec::new(), next: None });
+        assert_eq!(sent.lock().unwrap().len(), 2, "the home's FetchMoreSections and this one");
+        assert_eq!(t.posts(), posts + 1, "FetchMoreSections only");
     }
 
     #[test]

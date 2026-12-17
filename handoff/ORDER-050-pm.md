@@ -187,3 +187,15 @@ DEF-NF-WEB-ORDER-SEARCH 已登錄（0.5.0 目標任務）。交接單是 `docs/t
 - ISSUE-SCRUB 取消。issue 與 PR 的內容不改。
 - 為了公開要做的任務只剩：TD-SCRUB-USERNAME、HIST-REWRITE、PUB-REPO（Windows Actions）。
 - swe-164 的名額空出。凍結開始前，照更新 11 的順序派：BRAND-ORBIT、UX-STYLE-PLAYER。凍結時段由 lead 決定。
+
+## 更新 17（2026-12-17，PUB-REPO 可以派）
+
+- 決定 116 補充 7：使用者不申請 GitHub Support。lead 再掃描 0 筆，PUB-REPO 的派工條件已滿足。
+- 正在做：BRAND-ORBIT（swe-165）、UX-STYLE-PLAYER（design-4）。
+
+| 順序 | 任務 | 派給 | 條件 |
+|---|---|---|---|
+| 1 | PUB-REPO | swe | 下一個空出的名額。只做 Windows 的 GitHub Actions |
+| 2～4 | UX-SKIP、UX-MYLIST、UX-SPEED | design-N | 不變 |
+
+- PUB-REPO 排第 1 的理由：使用者的公開要求只剩這一項。它只改 CI 設定，不碰 UI 檔，不和 design-N 的任務衝突。

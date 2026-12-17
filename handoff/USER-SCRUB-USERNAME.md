@@ -56,3 +56,10 @@
 - 改成另開 1 個 public repo（名稱由使用者定），只放 TD-SCRUB-USERNAME 合併後的 main 快照。從 1 個新的 commit 開始，作者是 `wusung <wusung@users.noreply.github.com>`，沒有舊歷史。
 - 開發照舊在 private 的 `wusung/omniplay`。快照同步與 Windows 的 GitHub Actions 另開任務，由 pm 登錄。
 - 第 1 次公開前，lead 再掃描 1 次快照：使用者名稱、姓名、email、cookie、token、ESN、帳號 guid、設定檔名稱，全部 0 筆才公開。
+
+## 補充 2：直接公開 omniplay（使用者決定，2026-12-17）
+
+使用者說：「直接公開 omniplay 。 不建新 repo」。取代補充 1 的「另開 public repo」。
+
+- 不建新 repo。PUB-SNAPSHOT 的範圍改成：TD-SCRUB-USERNAME 合併後，lead 掃描 main，0 筆後把 `wusung/omniplay` 改成 public，再加 Windows 的 GitHub Actions。
+- git 歷史中的本機使用者名稱與 commit 作者的 gmail 會隨 repo 公開。要不要另外處理歷史，等使用者決定（lead 已詢問）。決定前不改公開設定。

@@ -8,7 +8,7 @@
 
 - 派工順序：`handoff/ORDER-060-pm.md`。UX-STYLE-HOME（design-5）、UX-STYLE-PROFILE（design-6）在 0.5.0 切線前開始，切線後合併。
 - UX-LOADING 要等 `handoff/NF-OBS-NEXT-pm.md` 第 11 項的觀察，UX-STYLE-DETAIL 要等 DEF-EP-UNRELEASED 合併。
-- 條件式任務（pm，2026-12-17，從 0.5.0 線延續）：TD-AV-TRACE、UX-NAV-GENRE、UX-NAV-NEW、UX-NAV-LANG、UX-NOTIFY、UX-CARD-ART、TD-NF-HOME-PINOT、TD-DSN-PROGRESS-HB、DSN-AUDIO-PREF、DEF-EP-UNRELEASED、UX-MYLIST-NF、UX-SKIP-NF。有前提，不列進目標任務，不擋切線。完成時隨當時的版號線出版。
+- 條件式任務（pm，2026-12-17，從 0.5.0 線延續）：TD-AV-TRACE、UX-NAV-GENRE、UX-NAV-NEW、UX-NAV-LANG、UX-NOTIFY、UX-CARD-ART、TD-NF-HOME-PINOT、TD-DSN-PROGRESS-HB、DSN-AUDIO-PREF、DEF-EP-UNRELEASED、UX-MYLIST-NF、UX-SKIP-NF、UX-TRAILER-BTN。有前提，不列進目標任務，不擋切線。完成時隨當時的版號線出版。
 - 0.5.0 的修正：先進 main，再 pick 到 `release/v0.5.0`。照 lead 決定 48，登錄時同時列進 0.6.0 的目標任務。
 - 切線條件：上方「目標任務」全部合併到 main。
 

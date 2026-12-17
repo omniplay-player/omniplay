@@ -75,11 +75,11 @@ use crate::browse_profile::{self as profile, MenuKey, Profiles};
 use crate::browse_services::{self as svcset, Change, ServiceSet, SetKey};
 use crate::{nfsource, ui};
 use crate::theme::browse::{
-    ACCENT, BG, DIM, FONT_ERROR, FONT_NOTICE, FONT_RELOGIN_BUTTON, FONT_RETRY_BUTTON, FONT_ROW_COUNT, FONT_ROW_PLACEHOLDER, FONT_ROW_TITLE,
+    ACCENT, BG, DIM, FONT_ERROR, FONT_NOTICE, FONT_RELOGIN_BUTTON, FONT_RETRY_BUTTON, FONT_ROW_COUNT, FONT_ROW_PLACEHOLDER, 
     FONT_SEARCH_FIELD, FONT_SEARCH_GROUP_TITLE, FONT_SEARCH_STATUS, FONT_SECTION_NOTE, FONT_SECTION_STATUS, FONT_SECTION_TITLE, FONT_STARTING,
     FONT_STATUS, FONT_TILE_TITLE, FONT_TRANSIT_BUTTON, FONT_TRANSIT_ERROR, FONT_TRANSIT_HINT, FONT_TRANSIT_NOTE, FONT_TRANSIT_TITLE, GAP, MARGIN,
     NOTICE_BG, PAGE_PAD, PROFILE_BUTTON_W, RADIUS_NOTICE, RADIUS_PROGRESS, RADIUS_STARTING, RADIUS_TILE, RADIUS_TRANSIT_BUTTON, RELOGIN_BUTTON,
-    RETRY_BUTTON, ROW_LABEL, ROW_PLACEHOLDER_BG, SEARCH_FIELD_H, SEARCH_FIELD_MAX_W, SEARCH_STATUS_H, SECTION_BOX_H, SECTION_H, SELECTION_BG,
+    RETRY_BUTTON, ROW_PLACEHOLDER_BG, SEARCH_FIELD_H, SEARCH_FIELD_MAX_W, SEARCH_STATUS_H, SECTION_BOX_H, SECTION_H, SELECTION_BG,
     STARTING_BG, STARTING_BOX, TILE_BAND, TILE_BG, TILE_H, TILE_W, TOP_BAR, TRACK, TRANSIT_BUTTON, TRANSIT_BUTTON_H, TRANSIT_BUTTON_HOVER,
     TRANSIT_BUTTON_W, WIDGET_ACTIVE, WIDGET_HOVERED, WIDGET_INACTIVE, WINDOW_FILL,
 };
@@ -110,7 +110,8 @@ const TEX_KEEP: usize = 48;
 pub const NOT_WIRED: &str = "這個來源的播放還沒有接上";
 
 // Colours and sizes: `theme::browse` (neutral colours only, REQ-BRW-072).
-const ROW_H: f32 = ROW_LABEL + TILE_H + 26.0;
+/// `HomeState::row_h` until the renderer sets it: a home row in the default window width.
+pub const ROW_H: f32 = crate::theme::home::row_h(crate::theme::WINDOW_SIZE_DEFAULT[0]);
 /// `HomeState::view_h` until the renderer sets it: a section title and 3 rows.
 pub const VIEW_H: f32 = PAGE_PAD + SECTION_H + 3.0 * ROW_H;
 /// Search (M2): one row of result tiles.
@@ -1347,9 +1348,11 @@ pub struct HomeState {
     /// The user moved the focus (keys, wheel, click). Until then, a section that comes in
     /// later puts the focus back on the first row of the page.
     pub moved: bool,
-    /// Height of the page area and the fully visible columns (set by the renderer).
+    /// Height of the page area, the fully visible columns and the height of one row (set by
+    /// the renderer; the row height follows the window width, REQ-STY-003).
     pub view_h: f32,
     pub vis_cols: usize,
+    pub row_h: f32,
     /// Billboard and the focus above the rows (UX-HOME, `browse_home`).
     pub head: Head,
 }
@@ -1536,7 +1539,7 @@ impl Model {
         let mut m = Model {
             t0: now,
             stack: vec![PageKind::Home],
-            home: HomeState { sections, rows: Vec::new(), focus: 0, scroll: 0.0, top: 0, moved: false, view_h: VIEW_H, vis_cols: 5, head: Head::default() },
+            home: HomeState { sections, rows: Vec::new(), focus: 0, scroll: 0.0, top: 0, moved: false, view_h: VIEW_H, vis_cols: 5, row_h: ROW_H, head: Head::default() },
             details: None,
             search: SearchState::new(),
             gens: HashMap::new(),
@@ -2330,8 +2333,8 @@ impl Model {
                     _ => y,
                 };
                 self.scroll_to(block);
-            } else if y + ROW_H > s + v {
-                self.scroll_to(y + ROW_H - v);
+            } else if y + self.home.row_h > s + v {
+                self.scroll_to(y + self.home.row_h - v);
             }
         }
         self.fit_col(f);
@@ -2353,13 +2356,14 @@ impl Model {
     /// and `HomeState::top` with it.
     pub fn scroll_to(&mut self, y: f32) {
         let lay = home_layout(self);
-        let end = lay.last().map_or(0.0, |&(l, ly)| ly + l.height()) + PAGE_PAD;
+        let row_h = self.home.row_h;
+        let end = lay.last().map_or(0.0, |&(l, ly)| ly + l.height(row_h)) + PAGE_PAD;
         let s = y.min(end - self.home.view_h).max(0.0);
         self.home.scroll = s;
         self.home.top = lay
             .iter()
             .find_map(|&(l, ly)| match l {
-                Line::Row(r) if ly + ROW_H > s => Some(r),
+                Line::Row(r) if ly + row_h > s => Some(r),
                 _ => None,
             })
             .unwrap_or(0);
@@ -2384,8 +2388,8 @@ impl Model {
 
     /// Whether row `ri` is fully in view.
     pub fn row_in_view(&self, ri: usize) -> bool {
-        let (s, v) = (self.home.scroll, self.home.view_h);
-        row_y(self, ri).is_some_and(|y| y >= s && y + ROW_H <= s + v)
+        let (s, v, h) = (self.home.scroll, self.home.view_h, self.home.row_h);
+        row_y(self, ri).is_some_and(|y| y >= s && y + h <= s + v)
     }
 
     /// Vertical wheel on the home page or a top bar page (REQ-BRW-011, lead decision 105): the
@@ -2414,13 +2418,13 @@ impl Model {
     /// tile of a shorter row). The page does not scroll. A focus on the billboard goes the same
     /// way once the billboard is fully out of view; a focus on the top bar stays.
     fn focus_into_view(&mut self, down: bool, now: Instant) {
-        let (s, v) = (self.home.scroll, self.home.view_h);
+        let (s, v, row_h) = (self.home.scroll, self.home.view_h, self.home.row_h);
         match self.home.head.focus {
             Some(Focus::Billboard(_)) if s >= home::BILLBOARD_H => {}
             Some(_) => return,
             None => {
                 let f = self.home.focus;
-                if row_y(self, f).is_none_or(|y| y + ROW_H > s && y < s + v) {
+                if row_y(self, f).is_none_or(|y| y + row_h > s && y < s + v) {
                     return;
                 }
             }
@@ -2433,8 +2437,8 @@ impl Model {
             })
             .collect();
         let pick = |want: &dyn Fn(f32) -> bool| if down { rows.iter().find(|r| want(r.1)) } else { rows.iter().rev().find(|r| want(r.1)) }.map(|r| r.0);
-        let full = |y: f32| y >= s && y + ROW_H <= s + v;
-        let part = |y: f32| y + ROW_H > s && y < s + v;
+        let full = |y: f32| y >= s && y + row_h <= s + v;
+        let part = |y: f32| y + row_h > s && y < s + v;
         let Some(ri) = pick(&full).or_else(|| pick(&part)) else { return };
         let col = self.home.rows.get(self.home.focus).map_or(0, |r| r.col);
         let r = &mut self.home.rows[ri];
@@ -3019,11 +3023,12 @@ pub enum Line {
 }
 
 impl Line {
-    fn height(self) -> f32 {
+    /// The height of the line; a row is `row_h` high (`HomeState::row_h`).
+    fn height(self, row_h: f32) -> f32 {
         match self {
             Line::Title(_) => SECTION_H,
             Line::Status(_) => SECTION_BOX_H,
-            Line::Row(_) => ROW_H,
+            Line::Row(_) => row_h,
         }
     }
 }
@@ -3044,7 +3049,7 @@ pub fn home_layout(m: &Model) -> Vec<(Line, f32)> {
         lines.extend(range.map(Line::Row));
         for l in lines {
             all.push((l, y));
-            y += l.height();
+            y += l.height(h.row_h);
         }
     }
     all
@@ -3058,8 +3063,8 @@ fn row_y(m: &Model, ri: usize) -> Option<f32> {
 /// The lines of the home page at least partly in view (`HomeState::scroll`, `view_h`), each
 /// with its top on screen, where the page top at scroll 0 is `y0`.
 pub fn home_lines(m: &Model, y0: f32) -> Vec<(Line, f32)> {
-    let (s, v) = (m.home.scroll, m.home.view_h);
-    home_layout(m).into_iter().filter(|&(l, y)| y + l.height() > s && y < s + v).map(|(l, y)| (l, y0 + y - s)).collect()
+    let (s, v, h) = (m.home.scroll, m.home.view_h, m.home.row_h);
+    home_layout(m).into_iter().filter(|&(l, y)| y + l.height(h) > s && y < s + v).map(|(l, y)| (l, y0 + y - s)).collect()
 }
 
 /// One line of the search results (M2), top to bottom.
@@ -3889,6 +3894,12 @@ fn copy_cfg(c: &poster::Config) -> poster::Config {
         debug: c.debug,
         log: c.log.clone(),
     }
+}
+
+/// `rrggbbaa` of `c` (not premultiplied), for the `NFVIEW_UI_LAYOUT` lines.
+fn rgba(c: Color32) -> String {
+    let [r, g, b, a] = c.to_srgba_unmultiplied();
+    format!("{r:02x}{g:02x}{b:02x}{a:02x}")
 }
 
 fn set_style(ctx: &egui::Context) {
@@ -4844,9 +4855,43 @@ impl App {
         let back = self.model.stack.len() > 1;
         // The add button (M6): while a service is removed.
         let add = page == PageKind::Home && !self.set.removed().is_empty();
-        self.model.set_bar_room(home::bar_room(r.width(), back, if add { home::ADD_W } else { 0.0 }), now);
-        let v = BarView { back, page, profiles: self.profile_target().is_some(), focus, tab: self.model.nav.tab, layout: self.model.bar_layout(), menu: self.model.nav.menu };
-        match home::draw_bar(ui, r, &v) {
+        let reserve = if add { home::ADD_W } else { 0.0 };
+        self.model.set_bar_room(home::bar_room(r.width(), back, reserve), now);
+        // The page under the bar (under the details page: the page it opened from) scrolled
+        // down: the bar is black (REQ-STY-002).
+        let under = match page {
+            PageKind::Details => self.model.stack.iter().rev().nth(1).copied().unwrap_or(PageKind::Home),
+            p => p,
+        };
+        let scrolled = match under {
+            PageKind::Home => self.model.home.scroll > 0.0,
+            PageKind::Search => self.model.search.top > 0,
+            PageKind::Details => false,
+        };
+        let v = BarView { back, page, profiles: self.profile_target().is_some(), focus, tab: self.model.nav.tab, layout: self.model.bar_layout(), menu: self.model.nav.menu, scrolled, reserve };
+        let (hit, items) = home::draw_bar(ui, r, &v);
+        if self.layout_log {
+            let f = |r: Rect| format!("{:.0},{:.0},{:.0},{:.0}", r.left(), r.top(), r.width(), r.height());
+            let list: Vec<String> = items.iter().map(|i| format!("{}@{}:{:.0}{}", i.name, f(i.rect), i.text_w, if i.selected { ":sel" } else { "" })).collect();
+            let focus = items.iter().find(|i| v.focus.is_some_and(|n| n.name() == i.name)).map_or("-".to_string(), |i| f(i.rect));
+            let line = format!(
+                "[ui] layout bar rect={} pad={:.0} bg={} font={:.0} radius={:.0} gap={:.0} text={} sel_text={} sel_bg={} focus={focus} ring={:.0}:{} items={}",
+                f(r),
+                home::bar_pad(r.width()),
+                if scrolled { rgba(crate::theme::home::BAR_SCROLLED) } else { format!("shade:{}", rgba(crate::theme::home::BAR_SHADE)) },
+                crate::theme::home::FONT_BAR,
+                crate::theme::home::RADIUS_BAR_ITEM,
+                home::BAR_GAP,
+                rgba(crate::theme::home::BAR_TEXT),
+                rgba(crate::theme::home::BAR_TEXT_SELECTED),
+                rgba(crate::theme::home::BAR_BG_SELECTED),
+                crate::theme::home::FOCUS_W,
+                rgba(crate::theme::home::FOCUS),
+                list.join(" ")
+            );
+            self.layout("bar", line);
+        }
+        match hit {
             Some(BarHit::Back) => self.model.back(now),
             Some(BarHit::Nav(n)) => self.nav(n, "click", now),
             Some(BarHit::Menu(n)) => self.nav(n, "menu-click", now),
@@ -4886,30 +4931,37 @@ impl App {
     }
 
     /// A tile: its picture, or without one the title on a grey box (REQ-UX-063: the picture has
-    /// the title on it, so no title text under it). `bar`: the progress bar under the picture.
+    /// the title on it, so no title text under it). `bar`: the progress bar. `home`: the corner
+    /// radius of a home card (REQ-STY-003), whose progress bar is inside the picture
+    /// (REQ-STY-004); None: a search tile, the bar under the picture. `focused`: the keyboard
+    /// focus ring (REQ-STY-010).
     #[allow(clippy::too_many_arguments)]
-    fn tile(art: &mut Art, ui: &mut egui::Ui, clip: Rect, r: Rect, service: ServiceId, t: &TitleRef, bar: Option<f32>, focused: bool, id: egui::Id) -> egui::Response {
+    fn tile(art: &mut Art, ui: &mut egui::Ui, clip: Rect, r: Rect, service: ServiceId, t: &TitleRef, bar: Option<f32>, focused: bool, home: Option<f32>, id: egui::Id) -> egui::Response {
         let p = ui.painter_at(clip);
+        let radius = home.unwrap_or(RADIUS_TILE);
         let tex = t.poster.as_ref().and_then(|img| art.texture(ui.ctx(), &key(service, &t.id), img));
         match tex {
-            Some(tex) => {
-                p.image(tex, r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
-            }
+            Some(tex) => home::rounded_image(&p, tex, r, radius),
             None => {
-                p.rect_filled(r, RADIUS_TILE, TILE_BG);
+                p.rect_filled(r, radius, TILE_BG);
                 let band = Rect::from_min_max(Pos2::new(r.left(), r.bottom() - 26.0), r.max);
-                p.rect_filled(band, 0.0, TILE_BAND);
+                let r8 = radius.round() as u8;
+                p.rect_filled(band, egui::CornerRadius { nw: 0, ne: 0, sw: r8, se: r8 }, TILE_BAND);
                 let g = p.layout_no_wrap(t.title.clone(), FontId::proportional(FONT_TILE_TITLE), Color32::WHITE);
                 p.with_clip_rect(band.intersect(clip)).galley(Pos2::new(band.left() + 8.0, band.center().y - g.size().y / 2.0), g, Color32::WHITE);
             }
         }
-        if let Some(f) = bar {
-            let track = Rect::from_min_size(Pos2::new(r.left(), r.bottom() + 6.0), Vec2::new(r.width(), 5.0));
-            p.rect_filled(track, RADIUS_PROGRESS, TRACK);
-            p.rect_filled(Rect::from_min_size(track.min, Vec2::new(track.width() * f, track.height())), RADIUS_PROGRESS, ACCENT);
+        match (bar, home) {
+            (Some(f), Some(_)) => home::draw_progress(&p, home::progress_rect(r), f),
+            (Some(f), None) => {
+                let track = Rect::from_min_size(Pos2::new(r.left(), r.bottom() + 6.0), Vec2::new(r.width(), 5.0));
+                p.rect_filled(track, RADIUS_PROGRESS, TRACK);
+                p.rect_filled(Rect::from_min_size(track.min, Vec2::new(track.width() * f, track.height())), RADIUS_PROGRESS, ACCENT);
+            }
+            (None, _) => {}
         }
         if focused {
-            p.rect_stroke(r, RADIUS_TILE, Stroke::new(3.0, ACCENT), StrokeKind::Outside);
+            home::focus_ring(&p, r, radius);
         }
         ui.interact(r.intersect(clip), id, Sense::click())
     }
@@ -4988,7 +5040,21 @@ impl App {
         if self.layout_log && h.full {
             let r = |r: Rect| format!("{:.0},{:.0},{:.0},{:.0}", r.left(), r.top(), r.width(), r.height());
             let btns: Vec<String> = rects.iter().map(|(b, x)| format!("{}={}", b.name(), r(*x))).collect();
-            self.layout("card", format!("[ui] layout card row={} col={} card={} {}", h.row, h.col, r(rect), btns.join(" ")));
+            use crate::theme::home as th;
+            let style = format!(
+                "radius={:.0} shadow={}:0,{}:{} bg={} btn_bg={} play_bg={} text={} font={:.0}",
+                th::RADIUS_CARD,
+                rgba(th::CARD_SHADOW),
+                th::CARD_SHADOW_Y,
+                th::CARD_SHADOW_BLUR,
+                rgba(th::CARD_BG),
+                rgba(th::CARD_BTN_BG),
+                rgba(th::CARD_PLAY_BG),
+                rgba(th::CARD_TEXT),
+                th::FONT_CARD_LINE
+            );
+            let focus = v.focus.and_then(|f| rects.iter().find(|(b, _)| *b == f)).map_or("-".to_string(), |(b, x)| format!("{}:{}", b.name(), r(x.expand(th::CARD_FOCUS_GAP + th::FOCUS_W))));
+            self.layout("card", format!("[ui] layout card row={} col={} card={} {} {style} focus={focus}", h.row, h.col, r(rect), btns.join(" ")));
             // The 我的清單 button (UX-MYLIST): its state and the keyboard focus.
             let focus = v.focus.map_or("-", |f| f.name());
             let line = format!("[ui] mylist card id={} button={} focus={focus}", h.item.id, list.map_or("none", |b| b.name()));
@@ -5089,10 +5155,18 @@ impl App {
         }
         let h = &mut self.model.home;
         h.view_h = area.height();
-        // 16:9 tiles, the next one partly in view at the right end (REQ-UX-063).
-        let room = area.width() - MARGIN;
-        let (tile, vis) = home::tile_size(room, GAP);
+        // 16:9 cards from the band table, the next one partly in view at the right end
+        // (REQ-STY-003, REQ-UX-063). The page is as wide as the window.
+        let win_w = area.width();
+        let band = crate::theme::home::band_style(win_w);
+        let (tile, vis) = home::card_size(win_w);
+        let (gap, edge) = (crate::theme::home::CARD_GAP, band.left);
         h.vis_cols = vis;
+        h.row_h = crate::theme::home::row_h(win_w);
+        let row_h = h.row_h;
+        let mut titles = Vec::new();
+        let mut bars = Vec::new();
+        let mut focus_ring = None;
         let mut row_tops = Vec::new();
         // A card opens only for the mouse on the home rows of this page (REQ-UX-004).
         let hover_ok = ui.is_enabled() && self.model.page() != PageKind::Search && self.model.nav.menu.is_none() && matches!(self.mode, Mode::Browse);
@@ -5134,7 +5208,7 @@ impl App {
                 Line::Title(si) => {
                     // Plain text in the normal text colour (REQ-MSV-004, 062).
                     let service = h.sections[si].service;
-                    let r = p.text(Pos2::new(area.left() + MARGIN, y + SECTION_H / 2.0), Align2::LEFT_CENTER, service.label(), FontId::proportional(FONT_SECTION_TITLE), Color32::WHITE);
+                    let r = p.text(Pos2::new(area.left() + edge, y + SECTION_H / 2.0), Align2::LEFT_CENTER, service.label(), FontId::proportional(FONT_SECTION_TITLE), Color32::WHITE);
                     // The switch entry of this service (REQ-PRF-013): its own menu.
                     let mut x = r.right() + 16.0;
                     if self.profiles.supported(service) {
@@ -5162,13 +5236,13 @@ impl App {
                     // Loading and empty: one line under the title, so it shows even when only
                     // the top of the box is in view.
                     let line = |msg: &str| {
-                        p.text(Pos2::new(area.left() + MARGIN, y + 20.0), Align2::LEFT_CENTER, msg, FontId::proportional(FONT_SECTION_STATUS), DIM);
+                        p.text(Pos2::new(area.left() + edge, y + 20.0), Align2::LEFT_CENTER, msg, FontId::proportional(FONT_SECTION_STATUS), DIM);
                     };
                     let sec = &h.sections[si];
                     if sec.expired.is_some() {
                         // Expired without a cache: the login prompt and the button only.
                         line(&format!("請重新登入 {}", sec.service.label()));
-                        let b = Rect::from_min_size(Pos2::new(area.left() + MARGIN, y + 44.0), RELOGIN_BUTTON);
+                        let b = Rect::from_min_size(Pos2::new(area.left() + edge, y + 44.0), RELOGIN_BUTTON);
                         if ui.put(b, egui::Button::new(egui::RichText::new("重新登入（L）").size(FONT_RELOGIN_BUTTON))).clicked() {
                             relogin = Some(sec.service);
                         }
@@ -5187,15 +5261,17 @@ impl App {
                 }
                 Line::Row(ri) => {
                     let rs = &h.rows[ri];
-                    p.text(Pos2::new(area.left() + MARGIN, y + ROW_LABEL / 2.0), Align2::LEFT_CENTER, &rs.row.name, FontId::proportional(FONT_ROW_TITLE), Color32::WHITE);
+                    // The row title (REQ-STY-003): at L, centred in its line, `ROW_TITLE_GAP` above the cards.
+                    let tr = p.text(Pos2::new(area.left() + edge, y + band.row_title_h / 2.0), Align2::LEFT_CENTER, &rs.row.name, FontId::proportional(band.font_row), Color32::WHITE);
+                    titles.push(format!("{ri}@{:.0},{:.0},{:.0}", tr.left(), tr.top(), tr.height()));
                     // The row count is test information: only with `NFVIEW_UI_LAYOUT=1` (REQ-UX-066).
                     if self.layout_log {
-                        p.text(Pos2::new(area.right() - MARGIN, y + ROW_LABEL / 2.0), Align2::RIGHT_CENTER, format!("#{}  {}/{}", rs.row.rank, rs.row.items.len(), rs.row.length), FontId::proportional(FONT_ROW_COUNT), DIM);
+                        p.text(Pos2::new(area.right() - edge, y + band.row_title_h / 2.0), Align2::RIGHT_CENTER, format!("#{}  {}/{}", rs.row.rank, rs.row.items.len(), rs.row.length), FontId::proportional(FONT_ROW_COUNT), DIM);
                     }
-                    let ty = y + ROW_LABEL;
+                    let ty = y + band.row_title_h + crate::theme::home::ROW_TITLE_GAP;
                     row_tops.push(format!("{ri}@{ty:.0}"));
                     let cw = rs.row.context == CONTINUE;
-                    let mut x = area.left() + MARGIN;
+                    let mut x = area.left() + edge;
                     for ci in rs.left..rs.row.items.len() {
                         if x > area.right() {
                             break;
@@ -5204,7 +5280,14 @@ impl App {
                         let focused = h.head.focus.is_none() && ri == h.focus && ci == rs.col;
                         let t = &rs.row.items[ci];
                         let bar = self.model.card_progress(rs.service, t, cw, false).0.map(|w| w.0);
-                        let resp = Self::tile(&mut self.art, ui, area, r, rs.service, t, bar, focused, egui::Id::unique(("tile", ri, ci)));
+                        if let Some(f) = bar.filter(|_| self.layout_log && r.right() <= area.right()) {
+                            let b = home::progress_rect(r);
+                            bars.push(format!("{ri}:{ci}@{:.1},{:.1},{:.1},{:.1}:{:.1}:{f:.3}", b.left(), b.top(), b.width(), b.height(), b.width() * f.clamp(0.0, 1.0)));
+                        }
+                        if focused {
+                            focus_ring = Some(r);
+                        }
+                        let resp = Self::tile(&mut self.art, ui, area, r, rs.service, t, bar, focused, Some(band.radius_card), egui::Id::unique(("tile", ri, ci)));
                         if resp.clicked() {
                             clicked = Some((ri, ci));
                         }
@@ -5214,15 +5297,15 @@ impl App {
                         if let Some(n) = home::rank_of(&rs.row.context, ci) {
                             home::draw_rank(&p, r, n);
                         }
-                        x += tile.x + GAP;
+                        x += tile.x + gap;
                     }
                     if x <= area.right() && (rs.loading || rs.failed) {
                         let r = Rect::from_min_size(Pos2::new(x, ty), tile);
-                        p.rect_filled(r, RADIUS_TILE, ROW_PLACEHOLDER_BG);
+                        p.rect_filled(r, band.radius_card, ROW_PLACEHOLDER_BG);
                         p.text(r.center(), Align2::CENTER_CENTER, if rs.loading { "載入中…" } else { "載入失敗，按 → 重試" }, FontId::proportional(FONT_ROW_PLACEHOLDER), DIM);
                     }
                     // Row arrows (UX-HOME, REQ-UX-003), after the tiles so they take the click.
-                    let row = Rect::from_min_max(Pos2::new(area.left(), y), Pos2::new(area.right(), y + ROW_H)).intersect(area);
+                    let row = Rect::from_min_max(Pos2::new(area.left(), y), Pos2::new(area.right(), y + row_h)).intersect(area);
                     let band = Rect::from_min_size(Pos2::new(area.left(), ty), Vec2::new(area.width(), tile.y));
                     let vis = h.vis_cols.max(1);
                     let (can_l, can_r) = (rs.left > 0, rs.left + vis < rs.row.items.len());
@@ -5235,9 +5318,29 @@ impl App {
         ui.set_clip_rect(clip);
         if self.layout_log {
             // Tile size, and the top of the tiles of each row in view (for `hover=` and `tap=`).
-            let peek = (room - vis as f32 * (tile.x + GAP)) / tile.x;
-            let x0 = area.left() + MARGIN;
-            self.layout("home", format!("[ui] layout home tile={:.1}x{:.1} ratio={:.3} cols={vis} peek={peek:.2} x0={x0:.0} step={:.1} rows={}", tile.x, tile.y, tile.x / tile.y, tile.x + GAP, row_tops.join(",")));
+            // Then the band values (REQ-STY-003), the row titles (x, y, height) and the progress
+            // bars of the cards in view (REQ-STY-004).
+            let peek = (win_w - edge - vis as f32 * (tile.x + gap)) / tile.x;
+            let x0 = area.left() + edge;
+            let line = format!(
+                "[ui] layout home tile={:.1}x{:.1} ratio={:.3} cols={vis} peek={peek:.2} x0={x0:.0} step={:.1} rows={} band={} radius={:.0} gap={gap:.0} row_gap={:.0} title_gap={:.0} title_font={:.0} titles={}",
+                tile.x,
+                tile.y,
+                tile.x / tile.y,
+                tile.x + gap,
+                row_tops.join(","),
+                band.band,
+                band.radius_card,
+                crate::theme::home::ROW_GAP,
+                crate::theme::home::ROW_TITLE_GAP,
+                band.font_row,
+                titles.join(",")
+            );
+            self.layout("home", line);
+            let c = |c: Color32| rgba(c);
+            self.layout("progress", format!("[ui] layout progress track={} watched={} bars={}", c(crate::theme::home::TRACK), c(crate::theme::home::WATCHED), if bars.is_empty() { "-".to_string() } else { bars.join(",") }));
+            let f = focus_ring.map_or("-".to_string(), |r| format!("{:.0},{:.0},{:.0},{:.0} ring={:.0}:{} radius={:.0}", r.left(), r.top(), r.width(), r.height(), crate::theme::home::FOCUS_W, c(crate::theme::home::FOCUS), band.radius_card));
+            self.layout("focus-tile", format!("[ui] layout focus tile={f}"));
         }
         let card = self.hover_card(ui.ctx(), area, under, hover_ok, now);
         if let Some(b) = pressed {
@@ -5336,7 +5439,7 @@ impl App {
                     let grp = &s.groups[g];
                     for i in r * s.cols..((r + 1) * s.cols).min(grp.results.len()) {
                         let t = Rect::from_min_size(Pos2::new(left + (i % s.cols) as f32 * (TILE_W + GAP), y), Vec2::new(TILE_W, TILE_H));
-                        if Self::tile(&mut self.art, ui, res, t, grp.service, &grp.results[i], progress(&grp.results[i]), s.focus == Some((g, i)), egui::Id::unique(("result", g, i))).clicked() {
+                        if Self::tile(&mut self.art, ui, res, t, grp.service, &grp.results[i], progress(&grp.results[i]), s.focus == Some((g, i)), None, egui::Id::unique(("result", g, i))).clicked() {
                             open = Some((g, i));
                         }
                     }
@@ -7681,11 +7784,14 @@ mod tests {
         assert_eq!(home_lines(&m, 0.0)[0], (Line::Row(2), 0.0));
         m.scroll_to(y2 - 10.0);
         assert_eq!(m.home.top, 1);
-        assert_eq!(home_lines(&m, 0.0)[..2], [(Line::Row(1), 10.0 - ROW_H), (Line::Row(2), 10.0)]);
+        // The row height follows the window width (REQ-STY-003): not a whole number of points.
+        let l = home_lines(&m, 0.0);
+        assert_eq!((l[0].0, l[1]), (Line::Row(1), (Line::Row(2), 10.0)));
+        assert!((l[0].1 - (10.0 - ROW_H)).abs() < 1e-3, "{l:?}");
         // Past the end: the page stops with its last line in view.
         m.scroll_to(1e9);
         let (last, ly) = *all.last().unwrap();
-        assert_eq!(m.home.scroll, ly + last.height() + PAGE_PAD - VIEW_H);
+        assert_eq!(m.home.scroll, ly + last.height(ROW_H) + PAGE_PAD - VIEW_H);
         m.scroll_to(-5.0);
         assert_eq!((m.home.scroll, m.home.top), (0.0, 0));
         // One section only, as before M1 with a title line.

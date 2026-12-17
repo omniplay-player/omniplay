@@ -500,7 +500,7 @@ mod tests {
     }
 
     fn ep(id: &str, bookmark: Option<u32>) -> Episode {
-        Episode { id: id.into(), season: 1, number: 1, title: String::new(), runtime_s: Some(2700), bookmark_s: bookmark, credits_offset_s: Some(2580), still: None, synopsis: None }
+        Episode { id: id.into(), season: 1, number: 1, title: String::new(), runtime_s: Some(2700), bookmark_s: bookmark, credits_offset_s: Some(2580), intro_s: None, still: None, synopsis: None }
     }
 
     /// The test title `id` of `titles-ux-details.json`, found by search.

@@ -937,6 +937,36 @@ pub mod player_next {
     pub const PROMPT_BUTTON_H: f32 = 40.0;
 }
 
+/// 「跳過片頭」按鈕（UX-SKIP，REQ-UX-030）。只用中性色（REQ-UX-050），和 `player_next` 的按鈕同一組灰階。
+pub mod player_skip {
+    use eframe::egui::{self, Color32};
+
+    // --- 顏色 ---
+    /// Button at rest (`player_next::BUTTON_BG`).
+    pub const BG: Color32 = Color32::from_gray(55);
+    /// Button under the mouse (`player_next::BUTTON_HOVER`).
+    pub const HOVER: Color32 = Color32::from_gray(80);
+    /// Outline: the button takes `Enter` (`player::ACCENT`).
+    pub const ACCENT: Color32 = Color32::from_gray(225);
+    /// Label.
+    pub const TEXT: Color32 = Color32::WHITE;
+
+    // --- 字級 ---
+    pub const FONT: f32 = 17.0;
+
+    // --- 尺寸與間距 ---
+    /// Button size.
+    pub const SIZE: egui::Vec2 = egui::Vec2::new(180.0, 40.0);
+    /// Outline width.
+    pub const STROKE: f32 = 2.0;
+    /// Corner radius.
+    pub const RADIUS: f32 = 4.0;
+    /// Right edge of the button from the right edge of the video (as the countdown).
+    pub const MARGIN_RIGHT: f32 = 24.0;
+    /// Bottom edge of the button above the top of the control bar (as the countdown).
+    pub const MARGIN_BOTTOM: f32 = 16.0;
+}
+
 pub mod subs {
     use eframe::egui::Color32;
 

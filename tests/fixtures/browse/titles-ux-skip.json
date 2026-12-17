@@ -1,0 +1,5 @@
+{"titles": [
+{"id": 89501, "kind": "movie", "title": "片頭測試電影", "synopsis": "虛構的測試電影，用來檢查「跳過片頭」按鈕（UX-SKIP，REQ-UX-030）。片頭在第 10～40 秒。", "year": 2026, "maturity": "普遍級", "runtime_s": 888, "intro_s": [10, 40], "poster": "posters/p03.png", "backdrop": "backdrops/b0.png"},
+{"id": 89502, "kind": "movie", "title": "片頭測試電影 沒有片頭", "synopsis": "虛構的測試電影，沒有片頭位置，用來檢查不顯示「跳過片頭」按鈕（UX-SKIP，REQ-UX-030）。", "year": 2026, "maturity": "普遍級", "runtime_s": 888, "poster": "posters/p04.png", "backdrop": "backdrops/b0.png"},
+{"id": 89503, "kind": "show", "title": "片頭測試影集", "synopsis": "虛構的測試影集，用來檢查單集的「跳過片頭」按鈕（UX-SKIP，REQ-UX-030）。第 1 集的片頭在第 10～40 秒，第 2 集沒有片頭位置。", "year": 2026, "maturity": "普遍級", "runtime_s": null, "poster": "posters/p05.png", "backdrop": "backdrops/b1.png", "seasons": [{"id": 89551, "number": 1, "short_name": "第 1 季", "episodes": [{"id": 89503101, "number": 1, "title": "第 1 集：有片頭", "runtime_s": 888, "intro_s": [10, 40]}, {"id": 89503102, "number": 2, "title": "第 2 集：沒有片頭", "runtime_s": 888}]}]}
+]}

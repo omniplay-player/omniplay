@@ -91,6 +91,16 @@ REQ-CLI-021、022 已刪除，編號不重用。目錄搬移改由第 6 節的 R
 | REQ-CLI-057 | 租約規則（REQ-CLI-043）改比對 omniplay，也比對外殼名稱。不帶參數的 `omniplay`、`omniplay browse`（含 `-rc`）沒有 `--fake` 時要租約。`omniplay play <網址或 id>` 不是公開測試內容時要租約。 | 規則測試至少有這些案例，全部通過：(1) 擋下：`omniplay`、`omniplay-rc`、`omniplay browse`、`omniplay play 123`、`nfview play 123`、`nfview-rc browse`；(2) 放行（只要 `tools/headless.sh` 字首）：`omniplay --fake tests/fixtures/browse`、`omniplay test-play`；(3) 放行：在 `tools/nflease.py run --` 之後的 `omniplay` 與 `omniplay play 123`。 | TD-ONEBIN-TOOLS |
 | REQ-CLI-058 | `docs/usage.md` 與 `tools/headless.sh`、`tools/regress.sh`、`tools/measure.sh` 的範例與預設路徑改用 `omniplay`。`nfview`、`nfplay` 只出現在相容外殼的說明、舊路徑與開發用環境變數。AGENTS.md 由 coordinator 依 lead 列的行修改。 | 用 `rg -n 'nfview\b|nfplay\b' docs/usage.md tools/headless.sh tools/regress.sh tools/measure.sh` 搜尋，每 1 筆結果都是上述例外。 | TD-ONEBIN-TOOLS |
 
+## 7. 圖示與桌面項目
+
+來源是使用者選定的 icon「Orbit 軌道・藍色版」（`handoff/USER-BRAND-ORBIT.md`），原稿在 `docs/brand/orbit/blue/`。banner 目前沒有用到的地方，本節不套用。圖示是 BRAND-ICONS 的原創設計，不含任何服務的名稱、標誌與配色。
+
+| REQ-ID | 敘述 | 驗收條件 | 里程碑 |
+|---|---|---|---|
+| REQ-CLI-064 | repo 有 6 種尺寸的 PNG 圖示：16、32、48、64、128、256 px，都是正方形、RGBA。16 與 32 px 從 `icon-small.svg` 轉換，48 px 以上從 `icon.svg` 轉換，原稿都在 `docs/brand/orbit/blue/`。轉換用 `rsvg-convert`，PNG 放進 repo。repo 有 1 個腳本重新產生這 6 個檔，放的位置由 lead 決定。程式執行時不轉換 SVG，不加新的相依套件。原稿改了以後，重新執行腳本，再 commit PNG。 | (1) 用 `file` 或 `identify` 檢查 6 個 PNG：尺寸和檔名相同，是 RGBA。(2) 執行產生腳本，6 個檔和 repo 中的檔相同（sha256 相同）。(3) review 檢查：`Cargo.toml` 沒有新的相依套件，程式沒有呼叫 SVG 轉換。 | BRAND-ORBIT |
+| REQ-CLI-065 | omniplay 開的每個視窗都設 app id `omniplay` 與視窗圖示：`browse`、不帶參數的 `omniplay`、`play`、`test-*`。`omniplay-rc` 也用同一個 app id。視窗圖示用 REQ-CLI-064 的 PNG，在 build 時放進執行檔，沒有安裝 `.desktop` 檔時也有圖示（桌面環境支援時）。REQ-CLI-062 已規定 app id 是 omniplay，但程式還沒有設（lead 查程式），本條補上。Wayland 的桌面環境依 app id 找 `.desktop` 檔與圖示主題，所以要配合 REQ-CLI-066。設 `NFVIEW_UI_LAYOUT=1` 時，開視窗後 log 印 1 行 `[ui] window app_id=omniplay icon=<寬>x<高>`。 | 設 `NFVIEW_UI_LAYOUT=1`，各執行 1 次，開視窗 3 秒後結束：`tools/headless.sh ./target/release/omniplay browse --fake tests/fixtures/browse`、`tools/headless.sh ./target/release/omniplay test-play 5`。(1) 每次的 log 都有 `[ui] window app_id=omniplay`，`icon=` 的尺寸是 REQ-CLI-064 的 1 種。(2) review 檢查程式：開視窗的每個地方都設 app id 與圖示，用的是同 1 個函式或常數。 | BRAND-ORBIT |
+| REQ-CLI-066 | repo 有 `omniplay.desktop`。內容：`Type=Application`、`Name=omniplay`、`Icon=omniplay`、`Exec` 是 `~/.local/bin/omniplay` 展開後的絕對路徑、`Terminal=false`、`StartupWMClass=omniplay`、`Categories=AudioVideo;Video;Player;`。`Name` 與 `Comment` 不寫任何服務的名稱。`tools/release.py` 的 rc 與 promote 安裝執行檔時，也安裝這 2 種檔：`.desktop` 放到 `$XDG_DATA_HOME/applications/`，6 個 PNG 放到 `$XDG_DATA_HOME/icons/hicolor/<尺寸>x<尺寸>/apps/omniplay.png`。沒有設 `XDG_DATA_HOME` 時用 `~/.local/share`。重複安裝的結果相同，只覆寫這 7 個檔，不改其他檔。有 `gtk-update-icon-cache` 或 `update-desktop-database` 時執行，沒有時略過，不算失敗。 | (1) `desktop-file-validate omniplay.desktop` 沒有錯誤。(2) `tools/test_release.py` 用暫時的 `OMNIPLAY_RELEASE_ROOT` 與 `XDG_DATA_HOME` 執行 rc 安裝 2 次：7 個檔都在上面的位置，內容和 repo 相同，`Exec` 是暫時目錄的絕對路徑。2 次的結果相同，暫時目錄沒有其他新的檔案。(3) 使用者用 `omniplay-rc` 開 1 次視窗，確認工作列與視窗的圖示是 Orbit 藍色版。agent 不截桌面的圖。 | BRAND-ORBIT |
+
 ## 決定紀錄
 
 | 項目 | 決定 | 來源 |
@@ -104,3 +114,4 @@ REQ-CLI-021、022 已刪除，編號不重用。目錄搬移改由第 6 節的 R
 | 改名為 omniplay | 單一入口 `omniplay`，各服務是內部來源模組。`nfview` 相容外殼 0.4.0 保留、0.5.0 移除。給使用者的環境變數改成 `OMNIPLAY_`，開發用的不改，log 字串不改 | 使用者決定（coordinator 轉達）、pm（backlog TD-RENAME 列）、lead 決定 58 |
 | `catalog` 的位置 | `catalog` 列在說明的「開發用」段，不列在使用者指令段。REQ-CLI-010 與 050 一致 | lead（9fd1669，issue #123） |
 | `--fake` 不碰真實的狀態檔 | `--fake` 的 `services.json`、`settings.json` 改用 `omniplay/fake/` 目錄，不寫真實的檔、目錄快取與登入資料。用專用目錄而不是只放記憶體，因為 REQ-PRF-010～013 的驗收要用 `--fake` 檢查重新啟動後的記憶。CDM 狀態改用 `omniplay/fake/cdm`。快取改用 `$XDG_CACHE_HOME/omniplay/fake/catalog`、`fake/posters`，登入失效只看 `fake/` 下登入資料檔的修改時間（issue #307）。`test-*` 指令也照同樣的規則（REQ-CLI-063，lead 決定） | lead（`handoff/DEF-FAKE-SERVICES-WRITE-lead.md`，design-3 用假資料改到真實的 `services.json`）、sa |
+| 圖示與桌面項目 | 用使用者選定的 Orbit 藍色版。PNG 6 種尺寸放 repo，不在執行時轉 SVG。所有視窗設 app id `omniplay` 與圖示。`.desktop` 與圖示由 `tools/release.py` 安裝到 `$XDG_DATA_HOME`。banner 不套用（REQ-CLI-064～066） | 使用者（lead 轉達，`handoff/USER-BRAND-ORBIT.md`）、lead |

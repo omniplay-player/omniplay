@@ -142,6 +142,24 @@ def task_merges(rev, task):
     return [l.split()[0] for l in out.splitlines() if (m := TASK.search(l)) and m.group(1) == task]
 
 
+def tilde(path):
+    """Path as text for reports and messages: a path under the home directory starts with ~/.
+    Every path that release.py prints or writes into a report goes through this."""
+    s, home = str(path), str(Path.home()).rstrip("/")
+    if home and (s == home or s.startswith(home + "/")):
+        return "~" + s[len(home):]
+    return s
+
+
+def check_base(rev, base):
+    """Stop before a range is computed when base and rev share no history (decision 116 addendum 9:
+    local tags left over from the rewritten history). A base that is not an ancestor but shares
+    history (a final with picks, a hotfix final) is valid: the range is still since..rev."""
+    if base and subprocess.run(["git", "merge-base", base, rev], cwd=ROOT, capture_output=True).returncode != 0:
+        die(f"base {base} shares no history with {rev}: local tags may be stale; "
+            "run git fetch --force --tags origin")
+
+
 def tasks_in(rev, since=None):
     """Task IDs whose merge (or cherry-picked merge) is in rev and not in since."""
     rng = f"{since}..{rev}" if since else rev
@@ -210,6 +228,7 @@ def cmd_status(_):
         print(f"line v{v} ({b}) {state}; rcs: {' '.join(r) or '-'}; tip {git('rev-parse', '--short', b)}")
     print(f"plan: version={' '.join(plan_field('版本')) or '-'} exclude={' '.join(plan_field('排除')) or '-'}")
     base = finals()[-1] if finals() else None
+    check_base("main", base)
     print(f"open line (main since {base or 'start'}): {' '.join(tasks_in('main', base)) or '-'}")
 
 
@@ -223,6 +242,8 @@ def cmd_cut(a):
         die(f"v{v} is not newer than existing tags")
     b = f"release/v{v}"
     main = git("rev-parse", "main")
+    base = finals()[-1] if finals() else None
+    check_base(main, base)
     git("branch", b, main)
     p = worktree(v, b)
     excluded = plan_field("排除")
@@ -230,8 +251,8 @@ def cmd_cut(a):
         for sha in task_merges("main", task):
             git("revert", "--no-edit", "-m", "1", sha, cwd=p)
             print(f"  revert {task} {sha[:9]} (排除)")
-    print(f"RELEASE CUT v{v} at main {main[:9]}; worktree {p}")
-    print(f"  tasks: {' '.join(t for t in tasks_in(b, finals()[-1] if finals() else None) if t not in excluded) or '-'}")
+    print(f"RELEASE CUT v{v} at main {main[:9]}; worktree {tilde(p)}")
+    print(f"  tasks: {' '.join(t for t in tasks_in(b, base) if t not in excluded) or '-'}")
 
 
 def cmd_hotfix(a):
@@ -244,7 +265,7 @@ def cmd_hotfix(a):
         die(f"v{nv} exists")
     b = f"hotfix/v{nv}"
     git("branch", b, f"v{v}")
-    print(f"RELEASE HOTFIX v{nv} from v{v}; worktree {worktree(nv, b)}; next: pick {nv} <main merge sha>")
+    print(f"RELEASE HOTFIX v{nv} from v{v}; worktree {tilde(worktree(nv, b))}; next: pick {nv} <main merge sha>")
 
 
 def cmd_pick(a):
@@ -288,6 +309,9 @@ def cmd_rc(a):
         die(f"nothing new on {b} since {prev[-1]}")
     n = int(prev[-1].rsplit(".", 1)[1]) + 1 if prev else 1
     tag = f"v{v}-rc.{n}"
+    base = finals()[-1] if finals() else None
+    check_base(head, base)   # before build, install and tag: a failed check leaves no half rc
+    tasks = tasks_in(head, base)
     log = ROOT / f"docs/releases/{tag}.log"
     log.parent.mkdir(parents=True, exist_ok=True)
     log.write_text(f"# {tag} build log, {b} @ {head}\n")
@@ -296,30 +320,28 @@ def cmd_rc(a):
         fail = ROOT / f"handoff/RELEASE-fail-{tag}-triage.md"
         fail.write_text(
             f"**Task ID:** RELEASE-fail-{tag}\n**Assignee:** triage\n**Line:** {b} @ {head}\n"
-            f"**Log:** {log}\n**Background:** release.py rc 的 build 或 test 失敗。修正先進 main，再由 platform pick 到本線重出 rc。\n\n## Reply\n")
-        die(f"build/test failed on {b} @ {head[:9]}; log {log}; triage {fail}")
+            f"**Log:** {tilde(log)}\n**Background:** release.py rc 的 build 或 test 失敗。修正先進 main，再由 platform pick 到本線重出 rc。\n\n## Reply\n")
+        die(f"build/test failed on {b} @ {head[:9]}; log {tilde(log)}; triage {tilde(fail)}")
     dest = install(tag, p / "target/release")
     links = link(dest, "-rc")
     install_desktop(lambda rel: (p / rel).read_bytes())
     git("tag", "-a", tag, "-m", f"{tag}", head)
-    base = finals()[-1] if finals() else None
-    tasks = tasks_in(tag, base)
     report = ROOT / f"docs/releases/{tag}.md"
     report.write_text(
         f"# {tag}\n\n- 線：{b}\n- commit：{head}\n- build／test：PASS（本機，log `docs/releases/{tag}.log`）\n"
-        f"- 安裝：`{dest}`，{'、'.join(f'`~/.local/bin/{n}`' for n in links)} 指向這版\n"
+        f"- 安裝：`{tilde(dest)}`，{'、'.join(f'`{tilde(LINKS / n)}`' for n in links)} 指向這版\n"
         f"- 任務（相對 {base or '開始'}）：{' '.join(tasks) or '-'}\n- 時間：{time.strftime('%Y-%m-%d %H:%M:%S %z')}\n")
     asset = tarball(tag, dest)
     publish(b, tag)
     gh_release(tag, changelog_section(tag) or f"Release candidate {tag}. 任務：{' '.join(tasks) or '-'}", asset, True)
-    print(f"RELEASE RC {tag} @ {head[:9]}; installed {dest}; report {report}")
-    print(f"  tasks: {' '.join(tasks) or '-'}  (qa: test with ~/.local/bin/{links[0]}, write **版本：** {tag} in docs/qa/<ID>.md)")
+    print(f"RELEASE RC {tag} @ {head[:9]}; installed {tilde(dest)}; report {tilde(report)}")
+    print(f"  tasks: {' '.join(tasks) or '-'}  (qa: test with {tilde(LINKS / links[0])}, write **版本：** {tag} in docs/qa/<ID>.md)")
 
 
 def install(tag, build):
     """Copy omniplay of `build` (a target/release dir) to <root>/<tag>/; return that dir."""
     if not (build / BIN).is_file():
-        die(f"{build / BIN} missing (builds without omniplay, v0.3.x, are no longer installed)")
+        die(f"{tilde(build / BIN)} missing (builds without omniplay, v0.3.x, are no longer installed)")
     dest = INSTALL / tag
     dest.mkdir(parents=True, exist_ok=True)
     shutil.copy2(build / BIN, dest / BIN)
@@ -354,7 +376,7 @@ def remove_old_shells():
             p.unlink()
             removed.append(n)
         else:
-            print(f"  WARN {p} is not a compatibility shell of release.py; kept")
+            print(f"  WARN {tilde(p)} is not a compatibility shell of release.py; kept")
     return removed
 
 
@@ -390,7 +412,7 @@ def desktop_exec(path):
     """Exec value for path (Desktop Entry spec: quote when it has a space; no other reserved characters)."""
     s = str(path)
     if any(c in s for c in '"`$\\\t\n'):
-        die(f"install path {s} has a character the desktop entry cannot quote")
+        die(f"install path {tilde(s)} has a character the desktop entry cannot quote")
     return f'"{s}"' if " " in s else s
 
 
@@ -418,7 +440,7 @@ def install_desktop(read):
         exe = shutil.which(tool)
         if exe and subprocess.run([exe, *map(str, args)]).returncode:
             print(f"  WARN {tool} failed (not an install error)")
-    print(f"  desktop entry: {len(files)} files in {data}")
+    print(f"  desktop entry: {len(files)} files in {tilde(data)}")
     return list(files)
 
 
@@ -426,7 +448,7 @@ def rc_dir(rc):
     """Install dir of an rc tag."""
     if (INSTALL / rc / BIN).is_file():
         return INSTALL / rc
-    die(f"rc {rc} is not installed in {INSTALL}")
+    die(f"rc {rc} is not installed in {tilde(INSTALL)}")
 
 
 def tarball(tag, dest):
@@ -504,7 +526,7 @@ def cmd_promote(a):
     install_desktop(lambda rel: git_bytes(f"{commit}:{rel}"))
     publish(f"v{v}")
     gh_release(f"v{v}", changelog_section(f"v{v}"), asset, False)
-    print(f"RELEASE FINAL v{v} @ {commit[:9]} (same commit as {rc})" + (f"; links {' '.join(links)} -> {dest}" if links else ""))
+    print(f"RELEASE FINAL v{v} @ {commit[:9]} (same commit as {rc})" + (f"; links {' '.join(links)} -> {tilde(dest)}" if links else ""))
 
 
 CMDS = {"status": cmd_status, "cut": cmd_cut, "hotfix": cmd_hotfix, "pick": cmd_pick,

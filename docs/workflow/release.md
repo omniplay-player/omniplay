@@ -122,3 +122,11 @@ main ──cut──> release/v0.1.0 ──rc──> v0.1.0-rc.1 ──qa 實測
 - release 分支、hotfix 分支、`v*` tag 只由 `tools/release.py` 建立。agent 不手動建立、不刪除、不改 tag。
 - GitHub Release 只由 release.py 建立。改 Release 內文要改 changelog，再由 platform 用 `gh release edit vX.Y.Z --notes-file` 同步。
 - 試跑 release.py 時，設定 `RELEASE_PUBLISH=0` 與 `OMNIPLAY_RELEASE_ROOT=<暫存目錄>`（舊名稱 `NFPLAY_RELEASE_ROOT` 仍可用），在 repo 的 clone 上執行。這樣不會 push，也不會改到 `~/.local/bin`。桌面項目裝到 `<暫存目錄>/share`。如果設了 `XDG_DATA_HOME`，改設成暫存目錄。
+
+## 範圍檢查與報告路徑（DEF-RELEASE-RANGE）
+
+- `status`、`cut`、`rc` 用最新的正式版 tag（base）算任務範圍。算之前，release.py 檢查 base 和範圍的終點有共同的歷史（`git merge-base`）。
+- 沒有共同的歷史時，release.py 印 1 行 `RELEASE FAIL base vX.Y.Z shares no history with <rev>: local tags may be stale; run git fetch --force --tags origin`，exit code 是 1。原因通常是本機 tag 還是改寫前的舊歷史（決定 116 補充 9）。release.py 不自動修正 tag。
+- `rc` 在 build 之前檢查。檢查失敗時，不打 tag、不安裝、不寫報告與 log。
+- base 不是終點的祖先，但有共同的歷史時，照常計算。例如：有 pick 的正式版、hotfix 的正式版。
+- rc 報告與 release.py 印出的訊息中，家目錄下的路徑一律寫成 `~/`。其他路徑照原樣寫。

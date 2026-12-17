@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests of the install steps of release.py (REQ-CLI-013, 056, 066; TD-ONEBIN-RMSHELL) in a temporary root.
+"""Tests of release.py (REQ-CLI-013, 056, 066; TD-ONEBIN-RMSHELL; DEF-RELEASE-RANGE) in a temporary root.
 Run: python3 -I -B tools/test_release.py
 Never touches ~/.local: OMNIPLAY_RELEASE_ROOT and XDG_DATA_HOME point every install, link and
 desktop entry into a temporary directory."""
@@ -304,6 +304,129 @@ class PlanTasks(unittest.TestCase):
             self.assertIsNone(r.plan_tasks("0.5.0"), "no row: promote uses the rc report")
             r.PLAN = Path(d) / "missing.md"
             self.assertIsNone(r.plan_tasks("0.4.0"))
+
+
+GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid", "GIT_COMMITTER_NAME": "t",
+           "GIT_COMMITTER_EMAIL": "t@example.invalid", "GIT_CONFIG_NOSYSTEM": "1"}
+# Fake cargo: `build` writes target/release/omniplay; every call is recorded.
+CARGO = ('#!/bin/sh\necho "cargo $*" >> "$CARGO_LOG"\n'
+         'if [ "$1" = build ]; then mkdir -p target/release && printf "#!/bin/sh\\n" > target/release/omniplay '
+         '&& chmod 755 target/release/omniplay; fi\n')
+
+
+class Range(unittest.TestCase):
+    """DEF-RELEASE-RANGE: rc in a temporary repo (copy of release.py, fake cargo, temporary HOME).
+    No push, no GitHub Release, nothing outside the temporary directory."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.t = Path(self.tmp.name)
+        self.home = self.t / "home"
+        self.repo = self.home / "src/netflix-linux-poc"
+        (self.repo / "tools").mkdir(parents=True)
+        shutil.copy2(HERE / "release.py", self.repo / "tools/release.py")
+        fakebin = self.t / "fakebin"
+        fakebin.mkdir()
+        (fakebin / "cargo").write_text(CARGO)
+        (fakebin / "cargo").chmod(0o755)
+        self.cargo_log = self.t / "cargo.log"
+        self.root = self.home / "opt"
+        self.env = {**os.environ, **GIT_ENV, "HOME": str(self.home), "XDG_DATA_HOME": str(self.home / "share"),
+                    "OMNIPLAY_RELEASE_ROOT": str(self.root), "RELEASE_PUBLISH": "0",
+                    "CARGO_LOG": str(self.cargo_log), "PATH": f"{fakebin}:{os.environ['PATH']}"}
+        self.env.pop("NFPLAY_RELEASE_ROOT", None)
+        self.git("init", "-q", "-b", "main")
+        self.commit("start")
+        self.merge("OLD-A")
+        self.git("tag", "-a", "v0.4.0", "-m", "v0.4.0")
+        self.merge("NEW-B")
+        self.merge("NEW-C")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def git(self, *a):
+        return subprocess.run(["git", *a], cwd=self.repo, env=self.env, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    def commit(self, msg):
+        self.git("commit", "-q", "--allow-empty", "-m", msg)
+
+    def merge(self, task):
+        self.git("switch", "-q", "-c", task)
+        self.commit(f"{task}: work")
+        self.git("switch", "-q", "main")
+        self.git("merge", "-q", "--no-ff", "-m", f"Merge branch '{task}'", task)
+
+    def release(self, *a):
+        return subprocess.run([sys.executable, "-I", "tools/release.py", *a], cwd=self.repo, env=self.env,
+                              capture_output=True, text=True)
+
+    def rc_leftovers(self):
+        return {"tag": self.git("tag", "-l", "v0.5.0-rc.*"), "install": self.root.exists(),
+                "report": (self.repo / "docs/releases/v0.5.0-rc.1.md").exists(),
+                "log": (self.repo / "docs/releases/v0.5.0-rc.1.log").exists(),
+                "cargo": self.cargo_log.exists()}
+
+    def test_stale_base_stops_before_build(self):
+        """AC 1: base from another history (a stale local tag) -> rc stops before build; nothing left."""
+        self.git("branch", "release/v0.5.0", "main")
+        self.git("switch", "-q", "--orphan", "old-history")
+        self.commit("old root")
+        self.git("tag", "-f", "-a", "v0.4.0", "-m", "v0.4.0")   # stale tag, like before decision 116 addendum 9
+        self.git("switch", "-q", "main")
+        r = self.release("rc", "0.5.0")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.splitlines()[-1],
+                         "RELEASE FAIL base v0.4.0 shares no history with "
+                         f"{self.git('rev-parse', 'release/v0.5.0')}: local tags may be stale; "
+                         "run git fetch --force --tags origin")
+        self.assertEqual(self.rc_leftovers(), {"tag": "", "install": False, "report": False, "log": False, "cargo": False})
+        for cmd in (["status"], ["cut", "0.6.0"]):
+            r = self.release(*cmd)
+            self.assertEqual(r.returncode, 1, cmd)
+            self.assertIn("RELEASE FAIL base v0.4.0 shares no history with", r.stdout)
+        self.assertEqual(self.git("branch", "-l", "release/v0.6.0"), "", "cut stops before the branch")
+
+    def test_tasks_only_in_range_and_tilde_paths(self):
+        """AC 1: base is an ancestor -> only the tasks after it; paths under HOME are written as ~/."""
+        self.git("branch", "release/v0.5.0", "main")
+        self.merge("NEXT-D")                                     # main after the cut: not in 0.5.0
+        r = self.release("rc", "0.5.0")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        report = (self.repo / "docs/releases/v0.5.0-rc.1.md").read_text()
+        self.assertIn("\n- 任務（相對 v0.4.0）：NEW-B NEW-C\n", report)
+        self.assertIn("\n- 安裝：`~/opt/v0.5.0-rc.1`，`~/opt/bin/omniplay-rc` 指向這版\n", report)
+        self.assertIn("  tasks: NEW-B NEW-C  (qa: test with ~/opt/bin/omniplay-rc,", r.stdout)
+        self.assertIn("installed ~/opt/v0.5.0-rc.1; report ~/src/netflix-linux-poc/docs/releases/v0.5.0-rc.1.md", r.stdout)
+        for text in (report, r.stdout, r.stderr):
+            self.assertNotIn(str(self.home), text)
+        self.assertEqual(self.git("tag", "-l", "v0.5.0-rc.*"), "v0.5.0-rc.1")
+        self.assertTrue((self.root / "v0.5.0-rc.1/omniplay").is_file())
+        r = self.release("status")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("open line (main since v0.4.0): NEW-B NEW-C NEXT-D", r.stdout)
+
+    def test_base_with_picks_is_valid(self):
+        """A final with picks (or a hotfix final) is not an ancestor of main but shares its history."""
+        self.git("switch", "-q", "-c", "release/v0.4.0", "v0.4.0")
+        self.commit("pick of a fix")
+        self.git("tag", "-f", "-a", "v0.4.0", "-m", "v0.4.0")
+        self.git("switch", "-q", "main")
+        self.git("branch", "release/v0.5.0", "main")
+        r = self.release("rc", "0.5.0")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("  tasks: NEW-B NEW-C  (qa:", r.stdout)
+
+
+class Tilde(unittest.TestCase):
+    def test_paths(self):
+        r = load(Path(tempfile.gettempdir()) / "root")
+        home = Path.home()
+        self.assertEqual(r.tilde(home / ".local/bin/omniplay-rc"), "~/.local/bin/omniplay-rc")
+        self.assertEqual(r.tilde(home), "~")
+        self.assertEqual(r.tilde(str(home) + "x/a"), str(home) + "x/a", "a sibling of home is not under home")
+        self.assertEqual(r.tilde("/tmp/root/bin"), "/tmp/root/bin")
 
 
 if __name__ == "__main__":

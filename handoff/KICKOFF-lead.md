@@ -2302,3 +2302,13 @@ lead 的補充 5 的 commit 用了全域設定的身分（真實姓名與 gmail�
 1. platform 執行 `git fetch --force --tags origin`，本機 tag 改成和 remote 相同。只改本機，不 push。這是第 6 步漏做的部分。
 2. DEF-RELEASE-RANGE（swe）：`release.py` 算範圍前檢查 base 是祖先，不是時停下；rc 報告等輸出不寫家目錄的完整路徑。
 3. 本機的 release 分支也是舊歷史（`release/v0.1.0`～`v0.4.0`、`hotfix/v0.3.1`）。platform 確認和 origin 的差異只有改寫的文字與 `__pycache__` 後，用 `git switch -C` 換成 `origin/<分支>`。只改本機，不 push。完成後 `release.py status` 的 tip 都是新歷史。
+
+### lead 決定 117：release 線的 pick 有非機械式衝突時（2026-12-18）
+
+來源：DEF-NAVBAR-HIGHLIGHT（PR #341）pick 到 `release/v0.5.0` 時，`browse.rs`、`browse_home.rs` 有衝突，測試要改寫（release 線沒有 UX-STYLE-HOME 的改動）。
+
+1. 不用 `release.py pick` 解這種衝突，也不交 platform 手動解。
+2. 原任務的 swe 從 `origin/release/vX.Y.0` 建本機分支 `<TaskID>-<版本>`（例如 `DEF-NAVBAR-HIGHLIGHT-050`），用 `git cherry-pick -x <main 上的合併 commit>` 後解衝突，必要時改寫測試。只帶這個修正，不帶 release 線沒有的其他改動。
+3. 分支不 push。swe 在 issue 留言 commit id、diff 統計與測試結果，通知 lead。
+4. lead 開 review，審 `origin/release/vX.Y.0..<分支>` 的 diff。
+5. review PASS 後，platform 在 release 線的 worktree 執行 `git merge --ff-only <分支>`，再用 `release.py rc` 出下一個 rc（由它 push 分支與 tag）。

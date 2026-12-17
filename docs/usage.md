@@ -531,7 +531,7 @@ usage: omniplay catalog home [rows] [per_row] | details <id> | seasons <show_id>
 - 按鈕沒有顯示時，Enter 的動作和以前相同。
 - 片頭位置來自服務的資料。Netflix 與 Disney+ 目前沒有提供片頭位置，所以不顯示按鈕。用 `omniplay play` 與 `test-*` 指令播放時也不顯示。
 - 播放開始時，log 有 1 行 `[ui] skip intro: <開始>-<結束>s`。沒有片頭位置時是 `[ui] skip intro: (none)`。
-- 設 `NFVIEW_UI_LAYOUT=1` 時，按鈕出現時 log 印 `[ui] t=<秒> skip intro show=<播放位置>`。按鈕消失時印 `[ui] t=<秒> skip intro hide=<播放位置> reason=<原因>`。原因是 `end`（播到片頭結束）、`skip`（按了按鈕或 Enter）或 `seek`（往回跳到片頭之前）。
+- 設 `NFVIEW_UI_LAYOUT=1` 時，按鈕出現時 log 印 `[ui] t=<秒> skip intro show=<播放位置>`。按鈕消失時印 `[ui] t=<秒> skip intro hide=<播放位置> reason=<原因>`。原因是 `end`（播到片頭結束）、`skip`（按了按鈕或 Enter）、`seek`（往回跳到片頭之前）或 `none`（沒有播放位置，例如播放錯誤）。
 - 跳轉的 log 是 `seek via=skip-intro-Enter` 或 `seek via=skip-intro-click`。
 
 假目錄的片頭位置寫在片名或單集的 `intro_s` 欄位，格式是 `[開始, 結束]`，單位是秒，例如 `"intro_s": [10, 40]`。開始要小於結束，否則程式當作沒有片頭位置。`--fake tests/fixtures/browse` 的測試片在 `titles-ux-skip.json`，在搜尋頁輸入「片頭測試」可以找到：

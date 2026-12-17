@@ -5,13 +5,14 @@
 //!   and Disney+ give none yet; `play` and the test commands give none).
 //! - The button shows while the position is in `[start, end)`, at the bottom right above the
 //!   control bar. A click or `Enter` seeks to `end` (`Player::seek_to`) and hides it. It also
-//!   hides when the position leaves the intro (`end`: played past it, `seek`: sought out of it).
+//!   hides when the position leaves the intro (`end`: played past it, `seek`: sought out of it,
+//!   `none`: no position, for example a play error).
 //! - `Enter` skips only while the button shows. The audio and subtitle menu, the episode
 //!   panel, the countdown and the still-watching prompt take `Enter` first; the button is not
 //!   drawn while one of them is open. Otherwise `Enter` works as before (`Player::keys`).
 //! - Neutral look only (REQ-UX-050): sizes and greys of `theme::player_skip`.
 //! - `NFVIEW_UI_LAYOUT=1`: `[ui] t=<t> skip intro show=<pos>` and
-//!   `[ui] t=<t> skip intro hide=<pos> reason=<end|skip|seek>`.
+//!   `[ui] t=<t> skip intro hide=<pos> reason=<end|skip|seek|none>`.
 
 use crate::player_bar::bar_rect;
 use crate::theme::player_skip::{ACCENT, BG, FONT, HOVER, MARGIN_BOTTOM, MARGIN_RIGHT, RADIUS, SIZE, STROKE, TEXT};
@@ -34,7 +35,7 @@ pub fn in_intro(intro: Option<(u32, u32)>, pos: Option<f64>) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SkipChange {
     Show,
-    /// Hidden, and why: `end` or `seek` (`SkipState::update`).
+    /// Hidden, and why: `end`, `seek` or `none` (`SkipState::update`).
     Hide(&'static str),
 }
 
@@ -70,8 +71,12 @@ impl SkipState {
         if want {
             return Some(SkipChange::Show);
         }
-        let past = matches!((self.intro, pos), (Some((_, e)), Some(p)) if p >= f64::from(e));
-        Some(SkipChange::Hide(if past { "end" } else { "seek" }))
+        let why = match (self.intro, pos) {
+            (_, None) => "none",
+            (Some((_, e)), Some(p)) if p >= f64::from(e) => "end",
+            _ => "seek",
+        };
+        Some(SkipChange::Hide(why))
     }
 
     /// Skip: hide the button and return the intro end to seek to. None while it is hidden.
@@ -188,6 +193,9 @@ mod tests {
         // Sought back into the intro: it shows again; out before the start: `seek`.
         assert_eq!(s.update(Some(15.0)), Some(SkipChange::Show));
         assert_eq!(s.update(Some(3.0)), Some(SkipChange::Hide("seek")));
+        // No position (a play error) in the intro: `none`.
+        assert_eq!(s.update(Some(20.0)), Some(SkipChange::Show));
+        assert_eq!(s.update(None), Some(SkipChange::Hide("none")));
     }
 
     #[test]

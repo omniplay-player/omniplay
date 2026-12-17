@@ -829,4 +829,39 @@ mod tests {
         assert_eq!(fmt_minutes(Some(60)), "1 分");
         assert_eq!(fmt_minutes(None), "");
     }
+
+    /// UX-SKIP: the panel, the countdown or the prompt is open (the skip button hides).
+    #[test]
+    fn overlay_open_for_each_screen() {
+        let mut n = NextState::new(eps(4, 0, false));
+        assert!(!n.overlay_open(), "none open");
+        n.panel = Some((1, false));
+        assert!(n.overlay_open(), "panel");
+        n.panel = None;
+        n.countdown = Some(Countdown { left: Duration::from_secs(5), at: Instant::now() });
+        assert!(n.overlay_open(), "countdown");
+        n.countdown = None;
+        n.asking = Some(0);
+        assert!(n.overlay_open(), "prompt");
+        n.asking = None;
+        assert!(!n.overlay_open(), "all closed");
+    }
+
+    /// UX-SKIP: in the intro the button shows; with the panel open `Enter` does not skip and the
+    /// state stays; with the panel closed `Enter` skips to the intro end (40 s).
+    #[test]
+    fn skip_waits_for_the_panel() {
+        use crate::player_skip::{enter_skips, SkipChange, SkipState};
+        let mut n = NextState::new(eps(4, 0, false));
+        let mut s = SkipState::new(Some((10, 40)));
+        assert_eq!(s.update(Some(12.0)), Some(SkipChange::Show));
+        n.panel = Some((0, false));
+        assert!(!enter_skips(s.shown(), n.overlay_open()), "panel open: Enter goes to the panel");
+        assert_eq!(s.update(Some(13.0)), None);
+        assert!(s.shown(), "state unchanged");
+        n.panel = None;
+        assert!(enter_skips(s.shown(), n.overlay_open()), "panel closed: the button shows again");
+        assert_eq!(s.skip(), Some(40));
+        assert!(!s.shown());
+    }
 }

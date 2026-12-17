@@ -2248,3 +2248,12 @@ sa 的問題（`dccc0f0`）：觸控板能不能分出手指離開的時間點�
 1. 第 3 項第 4 步（ISSUE-SCRUB）取消。issue 與 PR 的標題、內文、留言都不改。
 2. 只做 git 歷史的改寫（HIST-REWRITE）與 TD-SCRUB-USERNAME。
 3. 第 5 步（GitHub Support）只申請清除舊 commit 的 PR 參照（`refs/pull/*`）與快取的 commit 頁面，不申請清除留言的編輯紀錄。
+
+#### 決定 116 補充 4（主 tree 沒 commit 的 handoff 檔，2026-12-17）
+
+platform 回報：主 tree 有 21 個 `handoff/` 檔改了還沒 commit（多數是 2026-12-14 舊交接單的 Reply 區與 `closed-agents.md`），其中 19 個 PR #314 也有改，`git merge` 會停下。
+
+1. 用 platform 提的選項 2：用已存的 patch 備份，`git restore` 這 21 個檔，合併 PR #314，再用 `git apply --3way` 加回改動，對這 21 個檔套用和 PR #314 相同的 3 種替換，最後 commit 成 1 個 commit：`handoff: commit pending Reply sections (scrubbed)`。
+2. 這是決定 116 的一部分，lead 授權 platform 這 1 次 commit 別的角色的檔。理由：HIST-REWRITE 之後要重新 clone 主 tree，沒 commit 的內容會遺失，而且內容也要去識別化。
+3. 執行前，platform 通知 pm、sa、qa、triage、coordinator 暫停寫 `handoff/`，完成後通知恢復。lead 也暫停寫 `handoff/closed-agents.md`。
+4. `git apply --3way` 有衝突時停下，通知 lead，不要猜。

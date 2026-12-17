@@ -15,6 +15,7 @@
 | 9 | 捲動的動畫時間：排的箭頭滑動 1 頁的時間、直向滾輪 1 格的捲動時間 | REQ-UX-068（UX-SMOOTH-SCROLL） | sa、designer（REQ-UX-068 的暫定值） |
 | 12 | 還沒上線的集：網頁版詳細頁的選集清單怎麼顯示（顏色或透明度、上線日期的文字格式、能不能點選，點選時的反應）。集資料回應中 `availability` 的欄位名稱與型別。只記數值、欄位名稱與文字格式，不截圖，不點還沒上線的集。細項 12a～12f 照 `handoff/UX-UNRELEASED-sa.md`。12e 是 DEF-EP-UNRELEASED 的派工前提，先做 | `handoff/USER-UX-UNRELEASED.md`、REQ-UX-071（DEF-EP-UNRELEASED） | sa，lead |
 | 13 | 同第 12 項，改用 Disney+ 網頁版：有沒有還沒上線的集，用哪個欄位判斷。用 Disney+ 帳號，不用 Netflix 租約，可以另外做 | 同上 | sa，lead |
+| 17 | 展開卡片的 HD 標記：資料來自哪個請求（Falcor 的 `delivery`、GraphQL 的某個欄位，或展開時另外的請求），記錄請求的種類與欄位名稱、型別。不記值 | `wt/lead-build/hd-badge-sa.md`（REQ-STY-005） | lead，sa。找到來源後 pm 另開任務；要另加請求時由 lead 決定 |
 
 ## 選做（只開搜尋，不播放）
 
@@ -36,4 +37,4 @@
 ## 規則
 
 - 只記版面、欄位名稱與數值。不截服務內容的畫面，不記帳號資料。
-- 第 1～5、7～9、11～16 項的結果出來前，這些項目對應的程式不改。
+- 第 1～5、7～9、11～17 項的結果出來前，這些項目對應的程式不改。

@@ -15,3 +15,14 @@
 - `90a42728` 的 artifact 下載後只有 1 個檔：`omniplay.exe`，22968832 bytes。`file` 的結果是 `PE32+ executable for MS Windows 6.00 (console), x86-64`。
 - 沒有在 Windows 上執行 `omniplay.exe`。這次的驗收不包含執行。
 - 下載的檔只在 qa scratchpad，確認後已刪除。
+
+## v0.5.0-rc.1 確認
+
+- **版本：** v0.5.0-rc.1（`0121c5a4`）
+- **判定：** PASS
+- **日期：** 2026-12-17 23:36
+
+| 項目 | 判定 | 證據 |
+|---|---|---|
+| rc commit 的 Actions | PASS | run 50088962360，`headSha` 開頭 `0121c5a4`，結論 success。`linux` success，`windows` success |
+| Windows 的 artifact | PASS | `omniplay-windows`，9555872 bytes |

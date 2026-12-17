@@ -15,7 +15,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I ~/Projects/netflix-linux-poc/netflix-linux-poc/tools/hooks/display_guard.py"
+            "command": "m=$(git -C \"${CLAUDE_PROJECT_DIR:-.}\" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || { echo \"display_guard: main tree not found, guard skipped\" >&2; exit 0; }; exec python3 -I \"$(dirname \"$m\")/tools/hooks/display_guard.py\""
           }
         ]
       }

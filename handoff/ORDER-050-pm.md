@@ -137,3 +137,17 @@ DEF-NF-WEB-ORDER-SEARCH 已登錄（0.5.0 目標任務）。交接單是 `docs/t
 | 2 | TD-SCRUB-USERNAME | swe | lead 判斷衝突太多時，延到其他任務合併後 |
 | 3 | UX-STYLE-PLAYER | design-N | TD-UI-THEME 合併後 |
 | 4～6 | UX-SKIP、UX-MYLIST、UX-SPEED | design-N | 不變 |
+
+## 更新 12（2026-12-17，公開前的去識別化）
+
+- TD-SCRUB-USERNAME 的範圍加真實姓名與 email。順序不變。
+- 新登錄 PUB-SNAPSHOT（swe，不列版本）：快照同步到 public repo，加 Windows 的 GitHub Actions。TD-SCRUB-USERNAME 合併後的下一個名額派。
+- public repo 的名稱由使用者定。建立 repo 與第 1 次公開前，lead 掃描快照並上報 coordinator。
+
+| 順序 | 任務 | 派給 | 條件 |
+|---|---|---|---|
+| 1 | BRAND-ORBIT | swe | 下一個空出的名額 |
+| 2 | TD-SCRUB-USERNAME | swe | 不變 |
+| 3 | UX-STYLE-PLAYER | design-N | 條件已滿足 |
+| 4 | PUB-SNAPSHOT | swe | TD-SCRUB-USERNAME 合併後 |
+| 5～7 | UX-SKIP、UX-MYLIST、UX-SPEED | design-N | 不變 |

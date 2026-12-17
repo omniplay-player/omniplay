@@ -14,9 +14,13 @@
 //!   neutral colours when it has a bookmark. The stills load as the posters do (`Art`). The
 //!   seasons are a drop-down list, not shown for one season. `←` `→` still switch the season
 //!   (REQ-BRW-021).
+//! - 我的清單 button (UX-MYLIST, REQ-UX-007): right of the play button, "加入我的清單" or "移除"
+//!   (`browse_home::ListButton`), only for a service with a my list. `Tab` moves the keyboard
+//!   focus between the two buttons (a ring on the focused one), `Enter` presses the focused one.
 //! - Neutral colours and text only (REQ-UX-050).
 
 use crate::browse::{error_box, status, DetailsState, Load, Model};
+use crate::browse_home::ListButton;
 use crate::catalog::{Episode, Image, Kind};
 use crate::playreport::start_position_s;
 use crate::service::TitleKey;
@@ -26,7 +30,7 @@ use std::time::Instant;
 // Style constants (colours, font sizes, margins, radii, sizes) live in `theme::detail`.
 use crate::theme::detail::{
     ACCENT, BACKDROP_TINT, DIM, EP_BG, EP_BG_FOCUSED, EP_H, FONT_EP_LEN, FONT_EP_NUM, FONT_EP_SYNOPSIS, FONT_EP_TITLE, FONT_HEADING, FONT_KEYS, FONT_META, FONT_PLAY, FONT_SEASON, FONT_STATUS,
-    FONT_SYNOPSIS, FONT_TITLE, HEADER_BG, HEADER_H, HEADER_SHADE, MARGIN, PANEL_BG, PANEL_W, RADIUS_EP, RADIUS_HEADER, RADIUS_PANEL, RADIUS_STILL, SCRIM, STILL_BG, STILL_H, STILL_W, TRACK,
+    FONT_SYNOPSIS, FONT_TITLE, HEADER_BG, HEADER_H, HEADER_SHADE, LIST_GAP, MARGIN, PANEL_BG, PANEL_W, RADIUS_BUTTON_FOCUS, RADIUS_EP, RADIUS_HEADER, RADIUS_PANEL, RADIUS_STILL, SCRIM, STILL_BG, STILL_H, STILL_W, TRACK,
 };
 
 /// The episode of the play button (REQ-UX-011), from the episodes of one season.
@@ -195,6 +199,7 @@ enum Hit {
     Close,
     Retry,
     Play,
+    List,
     Season(usize),
     Episode(usize),
 }
@@ -225,10 +230,20 @@ pub fn no_hand(id: egui::Id) -> bool {
     id == layer_id() || id == panel_id()
 }
 
+/// The 我的清單 button of a drawn details page, for the `NFVIEW_UI_LAYOUT` line.
+pub struct ListShown {
+    pub rect: Rect,
+    pub button: ListButton,
+    pub focused: bool,
+}
+
 /// The details page as a panel over the page under it (drawn before, in `area`). `tex`: the
-/// texture of an image of a title or an episode (the poster loader of `browse.rs`).
-pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn FnMut(&egui::Context, &TitleKey, &Image) -> Option<egui::TextureId>, now: Instant) {
-    let Some(d) = m.details.as_ref() else { return };
+/// texture of an image of a title or an episode (the poster loader of `browse.rs`). Returns the
+/// 我的清單 button when it is drawn.
+pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn FnMut(&egui::Context, &TitleKey, &Image) -> Option<egui::TextureId>, now: Instant) -> Option<ListShown> {
+    let list = m.details.as_ref().and_then(|d| m.list_button(&d.key));
+    let mut shown = None;
+    let d = m.details.as_ref()?;
     // The dark layer: a click on it closes the page. The panel takes the clicks on it.
     let mut hit = None;
     ui.painter().rect_filled(area, 0.0, SCRIM);
@@ -257,17 +272,35 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
     p.galley(Pos2::new(left, by - 12.0 - g.size().y), g, Color32::WHITE);
     if d.load == Load::Ready {
         let (label, can) = button(d);
-        let bw = (label.chars().count() as f32 * 18.0 + 40.0).max(120.0);
-        let b = Rect::from_min_size(Pos2::new(left, by), Vec2::new(bw, 40.0));
+        let width = |label: &str| (label.chars().count() as f32 * 18.0 + 40.0).max(120.0);
+        let b = Rect::from_min_size(Pos2::new(left, by), Vec2::new(width(&label), 40.0));
         if ui.put(b, egui::Button::new(egui::RichText::new(label).size(FONT_PLAY))).clicked() && can {
             hit = Some(Hit::Play);
+        }
+        let mut right = b.right();
+        if let Some(lb) = list {
+            let r = Rect::from_min_size(Pos2::new(b.right() + LIST_GAP, by), Vec2::new(width(lb.label()), 40.0));
+            if ui.put(r, egui::Button::new(egui::RichText::new(lb.label()).size(FONT_PLAY))).clicked() {
+                hit = Some(Hit::List);
+            }
+            // The keyboard focus (`Tab`): a ring on the play button or on this one.
+            let ring = if d.list_focus { r } else { b };
+            ui.painter().rect_stroke(ring, RADIUS_BUTTON_FOCUS, Stroke::new(2.0, ACCENT), StrokeKind::Outside);
+            shown = Some(ListShown { rect: r, button: lb, focused: d.list_focus });
+            right = r.right();
         }
         let keys = match d.item.kind {
             Kind::Show if season_menu(d) => "Enter：播放選取的集　↑↓：選集　←→：換季　Esc：關閉",
             Kind::Show => "Enter：播放選取的集　↑↓：選集　Esc：關閉",
             _ => "Enter：播放　Esc：關閉",
         };
-        p.text(Pos2::new(b.right() + 16.0, b.center().y), Align2::LEFT_CENTER, keys, FontId::proportional(FONT_KEYS), DIM);
+        let keys = match list {
+            // `Enter` presses the 我的清單 button while it has the focus.
+            Some(lb) if d.list_focus => format!("Tab：換按鈕　Enter：{}　Esc：關閉", lb.label()),
+            Some(_) => format!("Tab：換按鈕　{keys}"),
+            None => keys.to_string(),
+        };
+        p.text(Pos2::new(right + 16.0, b.center().y), Align2::LEFT_CENTER, keys, FontId::proportional(FONT_KEYS), DIM);
     }
     let close = Rect::from_min_size(Pos2::new(header.right() - 96.0, header.top() + 12.0), Vec2::new(84.0, 32.0));
     if ui.put(close, egui::Button::new("關閉 Esc")).clicked() {
@@ -281,15 +314,15 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
             if error_box(ui, body, msg) {
                 hit = Some(Hit::Retry);
             }
-            return apply(m, hit, None, now);
+            return apply(m, hit, None, now, shown);
         }
         Load::Loading => {
             status(ui, body, "載入中…");
-            return apply(m, hit, None, now);
+            return apply(m, hit, None, now, shown);
         }
         Load::Ready => {}
     }
-    let Some(x) = d.data.as_ref() else { return apply(m, hit, None, now) };
+    let Some(x) = d.data.as_ref() else { return apply(m, hit, None, now, shown) };
     let mut meta = Vec::new();
     if let Some(yr) = x.year {
         meta.push(yr.to_string());
@@ -312,7 +345,7 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
     p.galley(Pos2::new(left, y), g.clone(), Color32::WHITE);
     y += g.size().y + 16.0;
     if d.item.kind != Kind::Show {
-        return apply(m, hit, None, now);
+        return apply(m, hit, None, now, shown);
     }
 
     // Episodes: heading, season drop-down list, then the list.
@@ -325,7 +358,7 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
             if error_box(ui, Rect::from_min_max(Pos2::new(body.left(), y), body.max), msg) {
                 hit = Some(Hit::Retry);
             }
-            return apply(m, hit, None, now);
+            return apply(m, hit, None, now, shown);
         }
         _ if season_menu(d) => {
             let r = Rect::from_min_size(Pos2::new(panel.right() - MARGIN - 200.0, y), Vec2::new(200.0, 32.0));
@@ -353,7 +386,7 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
             if error_box(ui, list, msg) {
                 hit = Some(Hit::Retry);
             }
-            return apply(m, hit, Some(vis), now);
+            return apply(m, hit, Some(vis), now, shown);
         }
         _ => {
             let lp = ui.painter_at(list);
@@ -401,11 +434,11 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
             }
         }
     }
-    apply(m, hit, Some(vis), now);
+    apply(m, hit, Some(vis), now, shown)
 }
 
-/// Act on `hit` after the drawing; `vis`: the episode lines that fit.
-fn apply(m: &mut Model, hit: Option<Hit>, vis: Option<usize>, now: Instant) {
+/// Act on `hit` after the drawing; `vis`: the episode lines that fit. Returns `shown`.
+fn apply(m: &mut Model, hit: Option<Hit>, vis: Option<usize>, now: Instant, shown: Option<ListShown>) -> Option<ListShown> {
     if let (Some(v), Some(d)) = (vis, m.details.as_mut()) {
         d.ep_vis = v;
     }
@@ -413,6 +446,7 @@ fn apply(m: &mut Model, hit: Option<Hit>, vis: Option<usize>, now: Instant) {
         Some(Hit::Close) => m.back(now),
         Some(Hit::Retry) => m.retry("click", now),
         Some(Hit::Play) => m.play_button(now),
+        Some(Hit::List) => m.details_list_press(now),
         Some(Hit::Season(i)) => {
             if m.details.as_ref().is_some_and(|d| d.season != i) {
                 m.select_season(i, now);
@@ -421,6 +455,7 @@ fn apply(m: &mut Model, hit: Option<Hit>, vis: Option<usize>, now: Instant) {
         Some(Hit::Episode(i)) => m.request_play(Some(i), now),
         None => {}
     }
+    shown
 }
 
 #[cfg(test)]
@@ -690,7 +725,7 @@ mod tests {
     /// One frame of the details page on a 1280x720 screen, with `events`.
     fn frame(ctx: &egui::Context, m: &mut Model, events: Vec<egui::Event>, t: Instant) {
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
-        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| draw_details(ui, screen, m, &mut |_, _, _| None, t));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| { draw_details(ui, screen, m, &mut |_, _, _| None, t); });
         // The first pass uploads the font atlas. No renderer applies it here; epaint's debug
         // assert fails when an unapplied TexturesDelta is dropped.
         out.textures_delta.clear();
@@ -734,4 +769,34 @@ mod tests {
         assert!(m.logs.iter().any(|l| l.ends_with(&format!("page=home back top={}", before.1))));
         assert_eq!(m.play, None);
     }
+
+    /// REQ-UX-007, 051: `Tab` puts the focus on the 我的清單 button, `Enter` presses it (one
+    /// request, no play), `Tab` goes back to play. Without a my list `Tab` stays on play.
+    #[test]
+    fn list_button_keys() {
+        let f = fake();
+        let (mut m, t) = ready(&f, ServiceId::Netflix);
+        let queue: Vec<String> = m.home.rows.iter().filter(|r| r.row.context == crate::browse::LIST_CONTEXT).flat_map(|r| r.row.items.iter().map(|t| t.id.clone())).collect();
+        let item = m.home.rows.iter().flat_map(|r| &r.row.items).find(|t| t.kind == crate::catalog::Kind::Movie && !queue.contains(&t.id)).unwrap().clone();
+        m.open_details(ServiceId::Netflix, item.clone(), t);
+        settle(&mut m, &f, t);
+        m.details_tab(t);
+        assert!(!m.details.as_ref().unwrap().list_focus, "no my list: the focus stays");
+        m.lists.supported.insert(ServiceId::Netflix);
+        let key = m.details.as_ref().unwrap().key.clone();
+        assert_eq!(m.list_button(&key).map(|b| b.label()), Some(crate::browse_home::LIST_ADD));
+        m.details_tab(t);
+        assert!(m.details.as_ref().unwrap().list_focus);
+        m.enter(t);
+        assert!(m.play.is_none());
+        assert!(matches!(m.out.as_slice(), [(crate::browse::Job::List { add: true, .. }, _)]), "{:?}", m.out);
+        settle(&mut m, &f, t);
+        assert_eq!(m.list_button(&key).map(|b| b.label()), Some(crate::browse_home::LIST_REMOVE));
+        assert_eq!(m.page(), PageKind::Details);
+        m.details_tab(t);
+        assert!(!m.details.as_ref().unwrap().list_focus);
+        m.enter(t);
+        assert!(m.play.is_some(), "Enter on play plays");
+    }
+
 }

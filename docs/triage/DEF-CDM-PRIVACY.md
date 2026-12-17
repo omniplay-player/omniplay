@@ -142,4 +142,4 @@ Sintel 的 log（`ac2_3.log`、swe-77 `new-play-1.try4.log`）沒有印長度。
 
 - 只向公開測試內容的 license 伺服器（Shaka proxy、D1-HLS 的 2 台測試伺服器）送請求。沒有播 Netflix，沒有讀 `~/.config/omniplay/`。
 - `~/.local/share/omniplay/` 只看了檔名與時間。情況 B 由程式自己讀取這個目錄，triage 沒有讀檔案內容。
-- 輸出檔在 triage 的 scratchpad（`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/990fbfd6-20c5-4c41-9070-aceddd214ee7/scratchpad/priv3/`，`hls.log`、`tp-err2.log` 等）。
+- 輸出檔在 triage 的 scratchpad（`priv3/`，`hls.log`、`tp-err2.log` 等）。

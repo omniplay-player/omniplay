@@ -46,3 +46,10 @@
 - `v0.5.0-rc.1`，`release/v0.5.0` @ `0121c5a4`。執行檔 `~/.local/bin/omniplay-rc`。報告：`docs/releases/v0.5.0-rc.1.md`。
 - rc 報告的任務清單有誤，列進 0.1.0～0.4.0 的任務。qa 照 next.md 的 41 個任務驗收，不驗收舊任務。
 - pm 登錄 DEF-RELEASE-RANGE。修正前 `promote --check` 會失敗，所以 promote 要等這個修正與重出的 rc。
+
+## 7. rc.2 要包含的修正（2026-12-17）
+
+- DEF-RELEASE-RANGE（swe-173）：rc 報告的任務清單。修正只進 main。
+- DEF-NAVBAR-HIGHLIGHT：導覽列反白錯一格。release 線有這個缺陷時，修正 pick 到 `release/v0.5.0`。
+- 2 個都合併後，platform 出 rc.2。
+- promote 只認最新 rc 的報告。rc.1 已驗收的任務，每份報告都要加寫 `**版本：** v0.5.0-rc.2`。實測只重跑和這 2 個修正有關的項目，其他項目引用 rc.1 的結果。

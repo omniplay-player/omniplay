@@ -20,3 +20,28 @@
 ## 原始資料
 
 - qa scratchpad 的 `card/n1.log`、`card/d1.log`、`card/n2.log`（過濾後），本機，沒有 commit。
+
+## v0.5.0-rc.1 重測
+
+- **版本：** v0.5.0-rc.1（`0121c5a4`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `af6eb69ae0a11b30`）
+- **判定：** PASS（不用帳號的範圍，帳號實測另記）
+- **日期：** 2026-12-17 23:41～23:43
+- **執行環境：** REQ-PLAY-034 的 `test-play 20` 驗收。暫時的 `HOME` 與 `XDG_*`，(1)～(3)、(5)～(7) 共用 1 個，(4) 另用 1 個。設定檔是 `$XDG_CONFIG_HOME/omniplay/fake/settings.json`。主 tree 的 `tools/headless.sh`。`NFVIEW_AUDIO_STATS=1`，不設 `OMNIPLAY_NO_AUDIO`（聲音送到 nfnull）。Sintel。負載 load average 12～47（16 核）。
+- **帳號實測，qa 另做：** 驗收 4（Netflix 與 Disney+ 之間沿用音量）。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| (1) 沒有存過 | PASS | `warning: saved volume not used (no saved volume); default used`，`volume restored=100 muted=false`，`gain=1.00` |
+| (2) 下鍵 3 次 | PASS | `volume=90%`、`80%`、`70% ... via=down`，`volume saved=70 muted=false`。檔案權限 600，內容 `{"muted":false,"volume":70}` |
+| (2) 下次播放 | PASS | `volume restored=70 muted=false`，`t=0.000 volume=70% muted=false output=70% via=restore`，`[audio] stats ... gain=0.70 track=en` |
+| (3) 靜音 | PASS | `volume=70% muted=true output=0% via=M`，`volume saved=70 muted=true`。下次播放 `volume restored=70 muted=true`，`gain=0.00`。按 `M`：`volume=70% muted=false output=70% via=M`，`volume saved=70 muted=false` |
+| (4) 拖動滑桿 | PASS | `drag=427,668,-73,0`（`[ui] layout` 的 `volume=318,658..428,678`）。滑桿 10 行，`97%` 到 `30% ... via=slider`。`volume saved` 只有 1 行：`volume saved=30 muted=false`。檔案 `{"muted":false,"volume":30}`，權限 600 |
+| (5) 值超出範圍 | PASS | `volume` 改成 150：`warning: saved volume not used (volume 150 is not 0 to 100); default used`，`volume restored=100 muted=false`，播放正常，結束碼 0 |
+| (5) 型別錯誤 | PASS | `volume` 改成 `"abc"`：`warning: saved volume not used (volume: not an integer); default used`，`volume restored=100 muted=false`。警告沒有檔案內容 |
+| (6) 其他鍵保留 | PASS | 檔案有 `sub_twterms:false` 與巢狀 `other`，下鍵 1 次：`volume saved=40 muted=false`。之後的檔案 `{"muted":false,"other":{"a":[1,2]},"sub_twterms":false,"volume":40}` |
+| 離開時補存 | PASS | `3:key=down;3.1:key=q`：`t=3.101 quit via=Q` 之後 `volume saved=30 muted=false` |
+| 單元測試 | PASS | 引用 rc 的 `cargo test`（`docs/releases/v0.5.0-rc.1.log`）：`settings::tests::settings_int_round_trip_and_types ... ok`、`settings::tests::settings_saved_volume_defaults ... ok` |
+| log | PASS | 11 次執行，結束碼都是 0。`panic` 0 行 |
+
+- 第 1 次拖動用 platform 報告的座標 `drag=1067,695,-73,0`，沒有碰到滑桿（這次視窗是 1280x720），音量不變。改用 `[ui] layout` 的座標重做。第 2 次 `-77` 停在 26%，`volume saved=26` 也只有 1 行。表中是第 3 次 `-73` 的結果。

@@ -37,3 +37,25 @@
 ## 原始資料
 
 - qa scratchpad 的 `relogq/run.sh`、`relogq/*.log`（本機，沒有 commit）。
+
+## v0.5.0-rc.1 重測
+
+- **版本：** v0.5.0-rc.1（`0121c5a4`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `af6eb69ae0a11b30`）
+- **判定：** PASS（不用帳號的範圍，帳號實測另記）
+- **日期：** 2026-12-18 00:06
+- **執行環境：** `browse --fake tests/fixtures/browse`（取自 `0121c5a4`），主 tree 的 `tools/headless.sh`。每次新的暫時 `HOME` 與 `XDG_*`，`OMNIPLAY_NO_AUDIO=1`。`NFVIEW_FAKE_AUTH_EXPIRED` 讓 1 個服務的登入過期。`L` 開重新登入畫面。stderr 每行加上收到的時間（從啟動算的秒數），量 `quit via=Q` 那行到程序結束的時間。負載 load average 12～47（16 核）。
+- **帳號實測，qa 另做：** 真實服務的登入過期。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| 1 Netflix，按 `Q` | PASS | `2:key=l;3:key=q`：`t=2.000 relogin open service=netflix`，`t=3.000 quit via=Q relogin=netflix`。結束碼 0。`quit` 行（3.250）到結束（3.273）0.023 秒 |
+| 1 Disney+，按 `Q` | PASS | `1:key=enter;2:key=l;3:key=q`：`t=2.000 relogin open service=disney`，`t=3.010 quit via=Q relogin=disney`。結束碼 0。`quit` 行（3.258）到結束（3.280）0.022 秒 |
+| 2 Netflix，`Esc` | PASS | `2:key=l;3:key=escape;5:key=q`：`t=3.000 relogin cancel service=netflix`。程式沒有結束。`t=5.002 quit via=Q`，結束碼 0 |
+| 2 Disney+，`Esc` | PASS | `1:key=enter;2:key=l;3:key=escape;5:key=q`：`t=3.016 relogin cancel service=disney`。程式沒有結束。`t=5.000 quit via=Q`，結束碼 0 |
+| 2 Netflix，「取消」按鈕 | PASS | `2:key=l;3:tap=618,466;5:key=q`：`t=3.046 relogin cancel service=netflix`。程式沒有結束。`t=5.000 quit via=Q`，結束碼 0 |
+| 3 輸入框 | PASS | 第 2.5 秒截圖：畫面只有「請重新登入 Netflix」、說明文字、指令 `omniplay login netflix` 與 2 個按鈕「重新檢查（Enter）」「取消（Esc）」。沒有會接收文字的輸入框 |
+| 決定 104 第 3 項 | PASS | `Q` 的 2 個 log：`quit` 之後只有結束碼。5 個 log 的 `relogin check` 與 `login file changed` 都是 0 行 |
+| 4 單元測試 | PASS | 引用 rc 的 `cargo test`（`docs/releases/v0.5.0-rc.1.log`）：`browse::tests::relogin_q_quits`、`browse::tests::relogin_esc_closes_screen_not_program`、`browse::tests::relogin_other_keys_stay`，都是 ok |
+| 6 `docs/usage.md` | PASS | `0121c5a4` 的 4.10 節有「按 `Q` 結束程式……log 是 `[browse] t=<秒> quit via=Q relogin=<服務>`。」 |
+| log | PASS | 5 次執行，結束碼都是 0。`panic` 與 `error` 0 行 |

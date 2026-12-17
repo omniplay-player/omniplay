@@ -29,3 +29,29 @@
 ## 原始資料
 
 - qa scratchpad 的 `fakew/tw.sh` 與各次的 log（本機，沒有 commit）。截圖判讀後已刪除。
+
+## v0.5.0-rc.1 重測
+
+- **版本：** v0.5.0-rc.1（`0121c5a4`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `af6eb69ae0a11b30`）
+- **判定：** PASS（不用帳號的範圍，帳號實測另記）
+- **日期：** 2026-12-17 23:36～23:40
+- **執行環境：** 每次新的暫時 `HOME` 與 `XDG_*`（第 6、7 項共用 1 個），主 tree 的 `tools/headless.sh`，`OMNIPLAY_NO_AUDIO=1`。指令 `test-play 20`（第 6 項 `test-play 30`）`--subs tests/fixtures/subs/twterms/zh-TW.vtt --sub-lang zh-TW`。字幕檔取自 `0121c5a4`。Sintel。負載 load average 35～62（16 核）。
+- **帳號實測，qa 另做：** Netflix 與 Disney+ 的正體中文字幕。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| (1) 不設參數 | PASS | `subs twterms on lang=zh-TW changed=9`。第 9 秒截圖「請安裝這個軟體」 |
+| (2) `--sub-twterms off` | PASS | `subs twterms off lang=zh-TW`。截圖「軟件」 |
+| (3) `OMNIPLAY_SUB_TWTERMS=0` | PASS | `subs twterms off lang=zh-TW`。截圖「軟件」 |
+| (4) 環境變數 0 加 `--sub-twterms on` | PASS | `subs twterms on lang=zh-TW changed=9`。截圖「軟體」 |
+| (5) `--sub-twterms abc` | PASS | `warning: --sub-twterms "abc": use on or off; the next setting is used`，接著 `subs twterms on lang=zh-TW changed=9`。截圖「軟體」 |
+| (6) 面板切換 | PASS | `a`、下方向鍵、`Enter`：`t=7.001 twterms switch off via=menu-key`，`Esc` 關面板後截圖「軟件」，面板項目「台灣用語：關」。再切換：`t=12.003 twterms switch on via=menu-key`，截圖「軟體」，項目「開」。`subtitles=` 只有開始時的 2 行（`t=0.002`、`t=0.015`），沒有重新讀取字幕 |
+| (7) 切換成關閉後結束 | PASS | `fake/settings.json` 是 `{"sub_twterms":false}`，權限 600 |
+| (7) 不設參數重新執行 | PASS | `subs twterms off lang=zh-TW`。截圖「軟件」。開面板時 log `twterms=off` |
+| (7) `OMNIPLAY_SUB_TWTERMS=1` | PASS | `subs twterms on lang=zh-TW changed=9`。截圖「軟體」。`settings.json` 仍是 `{"sub_twterms": false}` |
+| (8) 英文字幕 | PASS | `--subs en.vtt --sub-lang en`，面板 log `twterms=disabled`。按 `Enter`：`twterms switch ignored: subtitle not Traditional Chinese via=menu-key`。`.config` 下沒有 `omniplay/`。截圖項目「台灣用語：開（停用）」 |
+| (9) 說明 | PASS | `--help`：`--sub-twterms <on\|off>  Traditional Chinese subtitles: Taiwan terms on or off, any command (env OMNIPLAY_SUB_TWTERMS=1\|0; panel item 台灣用語; default on)`。`0121c5a4` 的 `docs/usage.md` 有「### 5.2 台灣用語」 |
+| log | PASS | 11 次執行，結束碼都是 0。`panic` 0 行 |
+
+- 面板開著時會蓋住字幕後半，所以第 6 項改成先按 `Esc` 關面板再截圖。

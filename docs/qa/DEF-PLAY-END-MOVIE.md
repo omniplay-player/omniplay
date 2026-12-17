@@ -53,3 +53,28 @@
 ## 原始資料
 
 - qa scratchpad 的 `pem/run.sh`、`pem/*.err`（本機，沒有 commit）。截圖寫完報告後刪除。
+
+## v0.5.0-rc.1 重測
+
+- **版本：** v0.5.0-rc.1（`0121c5a4`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `af6eb69ae0a11b30`）
+- **判定：** PASS
+- **日期：** 2026-12-17 23:55～00:05
+- **執行環境：** `browse --fake tests/fixtures/browse`（取自 `0121c5a4`），主 tree 的 `tools/headless.sh`。每次新的暫時 `HOME` 與 `XDG_*`，`OMNIPLAY_NO_AUDIO=1`。負載 load average 12～47（16 核）。
+- **片子：** 電影 81065（「繼續觀看」第 4 張，`kind=movie`，bookmark 1140 s，Sintel 888 s）。開頭腳本 `2:key=enter;4:click=0,3;6:key=enter`，開始後約 1.5 秒播完。影集 81034（「繼續觀看」第 1 張，`kind=show`，bookmark 600 s）。
+- **和 main 的 qa 報告不同的地方：** 電影改用 platform 的方法（bookmark 1140 s，直接播完），不點進度條。影集播放中的「返回」用 `[ui] layout` 的 `back=30,30..74,74`，點 `52,52`。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| 1 (1) 1 秒內出現播完畫面 | PASS | `end of stream at 887.959s` 之後，`t=1.500 ended` 與 `t=1.500 post-play screen shown pos=887.959` 同一個時間。截圖是黑底，左上只有「← 返回瀏覽（Esc）」 |
+| 1 (2) 不操作 60 秒 | PASS | browse `t=12` 與 `t=72` 的 2 張截圖逐位元組相同（`cmp`）。這段時間沒有 `playing id`，沒有 `page=details` |
+| 1 (3) 點「返回瀏覽」 | PASS | `73:tap=105,36`：`post-play screen left via=post-play-click shown_s=64.2`。`t=73.058 play end id=81065 via=post-play-click license released release_ms=9`，同一個時間 `page=details back from play id=81065`。76 秒的截圖是 81065 的詳細頁 |
+| 1 (4) 按 `Esc` | PASS | `post-play screen left via=Esc shown_s=4.0`。`t=12.007 play end id=81065 via=Esc license released release_ms=7`，同一個時間 `page=details back from play id=81065`。14 秒的截圖是 81065 的詳細頁 |
+| 2 (1) 點第 2 集 | PASS | 詳細頁的焦點在第 4 集（`play pick season=1 episode=4 ... resume=true`），上鍵 2 次到「第 2 集：紙鳶」，`Enter`。`t=9.000 play request id=95034001`，`t=10.303 playing id=95034001`，中間沒有確認畫面 |
+| 2 (2) 播 60 秒後點「返回」 | PASS | `69:tap=52,52`：`back via=button`，`t=69.047 play end id=95034001 via=button license released release_ms=5`，同一個時間 `page=details back from play id=81034`。`72:key=enter` 再播，`t=72.946 playing id=95034001`，沒有 E123 |
+| 2 (3) 「繼續觀看」從 bookmark 開始 | PASS | `play start position id=95034003 start_s=600 (bookmark)`，`start position=600 ok`。`Esc` 返回（`t=66.032 play end ... license released`）後再播，同樣 `start_s=600 (bookmark)` |
+| 3 播完畫面按 `Q` | PASS | `post-play screen left via=quit shown_s=3.4`，`t=12.006 play end id=81065 via=quit license released release_ms=5`，同一個時間 `quit via=Q (post-play screen)`。結束碼 0 |
+| 4 單元測試 | PASS | 引用 rc 的 `cargo test`（`docs/releases/v0.5.0-rc.1.log`）：`ui::tests::end_of_title`、`ui::tests::post_play_keys`、`browse::tests::post_play_back_to_details`、`player_next::tests::next_at_the_end`，都是 ok |
+| log | PASS | 7 次執行，結束碼都是 0。`panic` 0 行，`E123` 0 行 |
+
+- 第 1 次的 2 (2) 用 main qa 報告的 `tap=105,36`。播放中這個位置不是按鈕（`back=30,30..74,74`），沒有返回。`72:key=enter` 也沒有作用，到 `80:key=escape` 才返回（`back via=Esc`，`license released`）。這是腳本座標的問題，不是程式的問題。播完畫面的「返回瀏覽」在 `105,36` 可以點（1 (3)）。

@@ -257,3 +257,20 @@
 - 3 個都是 JSON 編碼的常數。沒有片子 id、帳號、設定檔或裝置的識別碼。
 - 本文中的形式是 `param="webp"`、`param=false`、`param=false`（URL 編碼前）。
 - 原始資料：qa scratchpad 的 `opp/opp2.mjs`、`opp/opp2.json`（本機，沒有 commit）。
+
+## v0.5.0-rc.1 重測
+
+- **版本：** v0.5.0-rc.1（`0121c5a4`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `af6eb69ae0a11b30`）
+- **判定：** PASS（不用帳號的範圍，帳號實測另記）
+- **日期：** 2026-12-17 23:53
+- **執行環境：** 暫時的 `HOME` 與 3 個 XDG 變數。主 tree 的 `tools/headless.sh`，`OMNIPLAY_NO_AUDIO=1`。`browse --fake tests/fixtures/browse`（取自 `0121c5a4`），「接力測試影集」（Sintel）。腳本和合併時相同：`2:key=enter;4:key=slash;5:text=接力測試;8:key=down;9:key=enter;12:key=enter;55:key=escape;57:key=q`。負載 load average 12～47（16 核）。
+- **帳號實測，qa 另做：** Redo 驗收 3（Netflix 的 `postplay` call 請求與 `source=seamless` 的換集）。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| 驗收 1：單元測試 | PASS | 引用 rc 的 `cargo test`（`docs/releases/v0.5.0-rc.1.log`）：`catalog::tests::postplay_call_request`、`postplay_call_refresh_and_retry`、`postplay_parse`、`postplay_shapes`、`postplay_missing_fields`、`playreport::tests::next_start_rule`、`netdelay::tests::postplay_passes_through`、`browse::tests::next_start_in_the_transition`，8 個都是 ok |
+| 驗收 2：fake 倒數結束換集 | PASS | `play pick season=1 episode=1 id=89000101`。`next: countdown start pos=20.000 credits=20 secs=5`，`next: play episode=2 via=countdown`。`t=39.046 play end id=89000101 via=next license released`，同一個時間 `play next start=0 source=zero seamless_ms=-`。`t=39.656 license request id=89000102`（先釋放再請求）。轉場 5 格都是 `details_draws=0 list_draws=0`。第 2 集 `start position=0 ok` |
+| log | PASS | 1 次執行，結束碼 0。`panic` 0 行。第 2 集 `play end ... via=Esc license released` |
+
+- 假資料沒有 `postplay`，所以 fake 的換集一定是 `source=zero`，和合併時相同。

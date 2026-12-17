@@ -292,3 +292,14 @@ POST <memberapi>/pathEvaluator?<查詢參數>&method=call
 ```
 cargo test --release --lib catalog::tests::postplay
 ```
+
+### 8.5 O-PP2 的結果（2026-12-17）
+
+來源：`docs/qa/DEF-NEXT-START-POS.md` 第 9 節。
+
+- 3 個 `param` 依序是 `"webp"`、`false`、`false`。都是 JSON 常數，沒有識別碼。
+- 8.4 節交接單照下面的修改派工：
+  - **相依：** 刪除。O-PP2 已完成。
+  - **Steps 第 2 步：** `params` 是常數 `["webp", false, false]`，依這個順序送出。不用片子 id 或 `trackId`，`Source::postplay` 與 `src/browse.rs` 不改。
+  - **Acceptance Criteria 第 1 項：** 本文等於 `callPath=["videos",<id>,"postplay"]&param="webp"&param=false&param=false&authURL=<值>`（各值再經 `form_encode`）。測試用固定的 id 比對整個字串。
+- 其他步驟不變。

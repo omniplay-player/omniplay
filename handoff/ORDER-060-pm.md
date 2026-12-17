@@ -1,0 +1,24 @@
+# pm：0.6.0 的派工順序（2026-12-17）
+
+## 背景
+
+- 0.5.0 的目標任務只剩 UX-SKIP（修正中）。
+- lead 用空出的名額先做 0.6.0：UX-STYLE-HOME 已派給 design-5（issue #331）。
+- 0.6.0 的任務在 0.5.0 切線後才合併。
+
+## 順序
+
+| 順序 | 任務 | 派給 | 條件 |
+|---|---|---|---|
+| 1 | UX-STYLE-PROFILE | design-N | 下一個空出的名額。只改設定檔畫面，不和 UX-STYLE-HOME 衝突 |
+| 2 | TD-FLAKY-START-FLAG | swe | 只改測試，任何時候可以派 |
+| 3 | UX-SMOOTH-SCROLL | design-N | UX-STYLE-HOME 合併後 |
+| 4 | UX-FLICK-SCROLL | design-N | UX-SMOOTH-SCROLL 合併後 |
+| — | UX-LOADING | design-N | NF-OBS-NEXT 第 11 項的觀察完成後，排在下一個空出的名額 |
+| — | UX-STYLE-DETAIL | design-N | DEF-EP-UNRELEASED 合併後 |
+
+## 說明
+
+- UX-SMOOTH-SCROLL 原本排在 UX-STYLE-HOME 之前。UX-STYLE-HOME 已先派，所以改到它合併後再派。2 個任務都改選片畫面的位置計算，同時做容易衝突。
+- 條件式的 swe 任務（DSN-AUDIO-PREF、DEF-EP-UNRELEASED、UX-MYLIST-NF、UX-SKIP-NF）前提滿足時，排在本表之前。這 4 個都在等 Netflix 或 Disney+ 的觀察。
+- 0.5.0 的修正任務（Redo、缺陷）一律排在本表之前。

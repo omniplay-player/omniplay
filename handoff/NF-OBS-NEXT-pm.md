@@ -39,6 +39,7 @@
 - 來源：`wt/lead-build/trailer-obs-pm.md`。細節在 `docs/ux-flow/research-trailer.md` 第 7 節（PR #349）。
 - 網頁版的自動預告會取得 license。第 18～20 項要用 Netflix 租約，和要播放的項目排在同一次租約內做。做完確認 license 已釋放。
 - 用 nf-web Chrome（CDP 9336，無頭）。只記欄位名稱、數量、種類與 id。不記 URL 的查詢參數、token 與 license 內容。
+- 第 22～26 項是 UX-TRAILER-BTN（REQ-UX-072）的觀察，可以和第 19、20 項一起做。第 24～26 項要播預告，用同一次 Netflix 租約。
 - research-trailer 的 T-5（名額已滿時開詳細視窗）不做（lead 決定）。它要同時播 2 部，違反單一租約的規則。
 
 | # | 項目 | 研究文件 | 結果給誰 |
@@ -47,8 +48,13 @@
 | 19 | 開 1 部電影的詳細視窗，預告播 10 秒後關閉。記錄第 18 項的內容。另記錄 `promoVideoId` 和播放的 `<video>` 來源是否對應，license 請求是預告的還是正片的 | T-2 | 同上 |
 | 20 | 在詳細視窗的「預告片和更多」區塊點 1 個預告。記錄網址的 id、`<video>` 有沒有加密、播放時有沒有 license 請求 | T-3 | 同上 |
 | 21 | Disney+：停在 1 張卡片 10 秒，再開 1 部片的詳細頁 10 秒。記錄網頁版是否自動播預告、`getPage` 回應的 `actions[].type` 清單、`mediaPayload` 的次數、播放清單 `#EXT-X-KEY` 的 `METHOD`、license 請求的次數。用 Disney+ 帳號，不用 Netflix 租約 | T-4 | 同上 |
+| 22 | 預告按鈕的位置：詳細視窗中手動播預告的入口在哪裡（上方按鈕列，或「預告片和更多」區塊）。是第幾個區塊，在集數清單的上面或下面。不用播放 | `handoff/UX-TRAILER-BTN-obs-sa.md` A | sa（REQ-UX-072） |
+| 23 | 預告按鈕的樣式：入口的寬高、圓角、底色、文字或圖示、字級與顏色，滑鼠停留時的變化。區塊中每個預告的縮圖大小與標題的字級。不用播放 | `handoff/UX-TRAILER-BTN-obs-sa.md` B | sa（REQ-UX-072） |
+| 24 | 預告結束：預告播完時與按返回時，各回到哪個畫面（詳細視窗、首頁或其他） | `handoff/UX-TRAILER-BTN-obs-sa.md` C | sa（REQ-UX-072） |
+| 25 | 觀看進度：播預告 30 秒再返回。記錄「繼續觀看」排有沒有出現這部片或改變位置，這部片的詳細視窗播放鍵文字有沒有變成「繼續播放」 | `handoff/UX-TRAILER-BTN-obs-sa.md` D | sa（REQ-UX-072） |
+| 26 | 預告的播放畫面：有沒有下一集按鈕、選集清單、跳過按鈕 | `handoff/UX-TRAILER-BTN-obs-sa.md` E | sa（REQ-UX-072） |
 
 ## 規則
 
 - 只記版面、欄位名稱與數值。不截服務內容的畫面，不記帳號資料。
-- 第 1～5、7～9、11～21 項的結果出來前，這些項目對應的程式不改。
+- 第 1～5、7～9、11～26 項的結果出來前，這些項目對應的程式不改。

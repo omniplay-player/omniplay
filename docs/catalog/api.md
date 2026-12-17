@@ -731,6 +731,21 @@ qa 的數值（影集 81697769 第 1 季，第 5 集 81697779）：
 - **[不確定]** `current` 的 `summary` 有沒有 `episode`，沒有真實回應的紀錄（`docs/qa/R-UXDATA-obs.md` 沒有記錄 `current` 的回應內容）。沒有集數時，卡片只顯示季與集名。首頁的影集節點有沒有目前集的 `bookmarkPosition` 與 `runtime` 也沒有確認（第 7 節 Q4 只確認有 bookmark）。有的時候直接用，不送請求。
 - Disney+ 沒有這個資料（`Source::current` 的預設值是空的），卡片不顯示影集的進度與集名。
 
+### 2.11 我的清單頁
+
+來源：issue #305 的 lead 決定（UX-NAV-MY）。需求是 REQ-UX-060。研究見 `docs/ux-flow/research-nav.md` 第 139～145 行。
+
+- `Source::pages` 回傳 `[NavPage::My]`（`catalog::PAGES`），不送請求。其他頁回傳 `PageError::Unsupported`。
+- `Source::page(NavPage::My)` 呼叫 `Catalog::my_list`。結果是 1 排：首頁中 `context` 等於 `queue` 的排（2.1 節）。片的順序和首頁相同。`generation` 與 `RowId` 和首頁的排相同，所以翻頁和首頁的排一樣用 `row_op`。`billboard` 是空的。
+- 不新增請求的種類。不用 `["mylist","az",…]`，網頁用戶端沒有送過（研究第 0 節）。
+- 快取中有 10 分鐘內的首頁：不送請求。
+- 快取中沒有首頁或首頁已過期：送 1 次首頁請求（`Catalog::home`）。
+- `queue` 排在首頁有片的排之後（沒有片）：照 `home` 補片的方式送 1 次 `home rows` 請求。之後不再送。
+- 首頁沒有 `queue` 排：回傳沒有排的頁，不是錯誤。空的清單（`length` 是 0）不列在首頁中，結果相同。畫面顯示「片單中沒有內容」。
+- 只讀。不加入、不移除我的清單的片。
+- **[不確定]** 網頁版的我的清單頁有 6 排（UX-OBS-2 第 8 項）。其他 5 排的內容沒有確認，本版不做。
+- 假資料：`tests/fixtures/browse/page-my.json` 由 `gen-pages.py` 產生，內容是 `home.json` 的 `queue` 排。
+
 ## 3. 觀看進度回報（B4）
 
 ### 3.1 端點與請求

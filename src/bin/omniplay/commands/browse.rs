@@ -561,6 +561,14 @@ impl Source for NetflixLogin {
     fn current(&self, ids: &[String]) -> Res<Vec<(String, cat::CurrentEp)>> {
         Source::current(self.catalog()?.as_ref(), ids)
     }
+    /// UX-NAV-MY: no connect, no request (as `AuthExpired::pages`): the top bar shows 我的清單
+    /// also before the first use and while the login is expired.
+    fn pages(&self) -> Vec<NavPage> {
+        cat::PAGES.to_vec()
+    }
+    fn page(&self, kind: NavPage, rows: usize, per_row: usize) -> std::result::Result<cat::Home, PageError> {
+        Source::page(self.catalog()?.as_ref(), kind, rows, per_row)
+    }
 }
 
 /// One GET of a public Disney+ page with the web client's User-Agent.
@@ -852,6 +860,10 @@ mod tests {
         assert_eq!(n(), 1);
         assert_eq!(nf.home(5, 5).err(), Some(CatalogError::NotLoggedIn("netflix")));
         assert_eq!(n(), 1);
+        // UX-NAV-MY: the pages need no login; the page gives the login error, no panic.
+        assert_eq!(nf.pages(), [NavPage::My]);
+        assert_eq!(nf.page(NavPage::My, 5, 5), Err(PageError::Failed(CatalogError::NotLoggedIn("netflix"))));
+        assert_eq!(n(), 1);
         nf.reload();
         assert_eq!(n(), 2);
     }
@@ -861,6 +873,8 @@ mod tests {
     fn netflix_first_use_network_failure_retries() {
         let n = || NET_CALLS.load(Ordering::SeqCst);
         let nf = NetflixLogin::start_with(false, connect_net).unwrap();
+        assert_eq!(n(), 0);
+        assert_eq!(nf.pages(), [NavPage::My], "UX-NAV-MY: no connect for the pages");
         assert_eq!(n(), 0);
         assert_eq!(nf.home(5, 5).err(), Some(CatalogError::Network));
         assert_eq!(n(), 1);

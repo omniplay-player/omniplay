@@ -24,3 +24,10 @@
 
 - pm：登錄與排序。
 - sa：寫 REQ。
+
+## 補充：REQ-CLI-064 的位置（lead 決定，2026-12-17）
+
+- PNG 放在 `assets/icons/omniplay-<尺寸>.png`，例如 `assets/icons/omniplay-256.png`。
+- 產生腳本是 `tools/brand_icons.sh`，只呼叫 `rsvg-convert`，輸出到上面的位置。
+- `omniplay.desktop` 放在 `assets/omniplay.desktop`。
+- 派工時寫進 issue，REQ 不用改。

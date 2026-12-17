@@ -1,0 +1,185 @@
+{
+ "titles": [
+  {
+   "id": 89301,
+   "kind": "movie",
+   "title": "卡片測試電影 有進度",
+   "synopsis": "虛構的測試電影「卡片測試電影 有進度」（UX-CARD）。",
+   "year": 2026,
+   "maturity": "普遍級",
+   "runtime_s": 5400,
+   "poster": "posters/p03.png",
+   "backdrop": "backdrops/b0.png"
+  },
+  {
+   "id": 89302,
+   "kind": "show",
+   "title": "卡片測試影集 繼續觀看",
+   "synopsis": "虛構的測試影集「卡片測試影集 繼續觀看」，用來檢查展開卡片的集名與進度（UX-CARD）。",
+   "year": 2026,
+   "maturity": "普遍級",
+   "runtime_s": null,
+   "poster": "posters/p04.png",
+   "backdrop": "backdrops/b1.png",
+   "current_episode": 89302204,
+   "seasons": [
+    {
+     "id": 89451,
+     "number": 1,
+     "short_name": "第 1 季",
+     "episodes": [
+      {
+       "id": 89302101,
+       "number": 1,
+       "title": "卡片測試 1-1",
+       "runtime_s": 3540,
+       "still": "posters/p02.png",
+       "synopsis": "虛構的第 1 季第 1 集簡介（UX-CARD）。",
+       "bookmark_s": 3500
+      },
+      {
+       "id": 89302102,
+       "number": 2,
+       "title": "卡片測試 1-2",
+       "runtime_s": 3540,
+       "still": "posters/p03.png",
+       "synopsis": "虛構的第 1 季第 2 集簡介（UX-CARD）。",
+       "bookmark_s": 3500
+      }
+     ]
+    },
+    {
+     "id": 89452,
+     "number": 2,
+     "short_name": "第 2 季",
+     "episodes": [
+      {
+       "id": 89302201,
+       "number": 1,
+       "title": "卡片測試 2-1",
+       "runtime_s": 3540,
+       "still": "posters/p03.png",
+       "synopsis": "虛構的第 2 季第 1 集簡介（UX-CARD）。",
+       "bookmark_s": 3500
+      },
+      {
+       "id": 89302202,
+       "number": 2,
+       "title": "卡片測試 2-2",
+       "runtime_s": 3540,
+       "still": "posters/p04.png",
+       "synopsis": "虛構的第 2 季第 2 集簡介（UX-CARD）。",
+       "bookmark_s": 3500
+      },
+      {
+       "id": 89302203,
+       "number": 3,
+       "title": "卡片測試 2-3",
+       "runtime_s": 3540,
+       "still": "posters/p05.png",
+       "synopsis": "虛構的第 2 季第 3 集簡介（UX-CARD）。",
+       "bookmark_s": 3500
+      },
+      {
+       "id": 89302204,
+       "number": 4,
+       "title": "卡片測試 2-4",
+       "runtime_s": 3540,
+       "still": "posters/p06.png",
+       "synopsis": "虛構的第 2 季第 4 集簡介（UX-CARD）。",
+       "bookmark_s": 1140
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": 89303,
+   "kind": "show",
+   "title": "卡片測試影集 目前這一集",
+   "synopsis": "虛構的測試影集「卡片測試影集 目前這一集」，用來檢查展開卡片的集名與進度（UX-CARD）。",
+   "year": 2026,
+   "maturity": "普遍級",
+   "runtime_s": null,
+   "poster": "posters/p05.png",
+   "backdrop": "backdrops/b1.png",
+   "current_episode": 89303103,
+   "seasons": [
+    {
+     "id": 89453,
+     "number": 1,
+     "short_name": "第 1 季",
+     "episodes": [
+      {
+       "id": 89303101,
+       "number": 1,
+       "title": "卡片測試 1-1",
+       "runtime_s": 3840,
+       "still": "posters/p02.png",
+       "synopsis": "虛構的第 1 季第 1 集簡介（UX-CARD）。",
+       "bookmark_s": 3800
+      },
+      {
+       "id": 89303102,
+       "number": 2,
+       "title": "卡片測試 1-2",
+       "runtime_s": 3840,
+       "still": "posters/p03.png",
+       "synopsis": "虛構的第 1 季第 2 集簡介（UX-CARD）。",
+       "bookmark_s": 3800
+      },
+      {
+       "id": 89303103,
+       "number": 3,
+       "title": "卡片測試 1-3",
+       "runtime_s": 3840,
+       "still": "posters/p04.png",
+       "synopsis": "虛構的第 1 季第 3 集簡介（UX-CARD）。",
+       "bookmark_s": 1620
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": 89304,
+   "kind": "movie",
+   "title": "卡片測試電影 沒有進度",
+   "synopsis": "虛構的測試電影「卡片測試電影 沒有進度」（UX-CARD）。",
+   "year": 2026,
+   "maturity": "普遍級",
+   "runtime_s": 6000,
+   "poster": "posters/p06.png",
+   "backdrop": "backdrops/b0.png"
+  },
+  {
+   "id": 89305,
+   "kind": "show",
+   "title": "卡片測試影集 沒有目前這一集",
+   "synopsis": "虛構的測試影集「卡片測試影集 沒有目前這一集」，用來檢查展開卡片的集名與進度（UX-CARD）。",
+   "year": 2026,
+   "maturity": "普遍級",
+   "runtime_s": null,
+   "poster": "posters/p07.png",
+   "backdrop": "backdrops/b1.png",
+   "current_episode": null,
+   "seasons": [
+    {
+     "id": 89454,
+     "number": 1,
+     "short_name": "第 1 季",
+     "episodes": [
+      {
+       "id": 89305101,
+       "number": 1,
+       "title": "卡片測試 1-1",
+       "runtime_s": 2700,
+       "still": "posters/p02.png",
+       "synopsis": "虛構的第 1 季第 1 集簡介（UX-CARD）。"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

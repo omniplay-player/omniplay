@@ -1,0 +1,54 @@
+{
+  "data": {
+    "season": {
+      "id": "season-fake-0005",
+      "visuals": {
+        "name": "Season 1"
+      },
+      "pagination": {
+        "hasMore": false,
+        "offset": 0
+      },
+      "items": [
+        {
+          "type": "item",
+          "visuals": {
+            "title": "Fake Series Two",
+            "episodeTitle": "Fake Episode H",
+            "durationMs": 1800000
+          },
+          "id": "00000000-0000-4000-8000-000000000091",
+          "actions": [
+            {
+              "type": "playback",
+              "deeplinkId": "entity-00000000-0000-4000-8000-000000000091"
+            }
+          ]
+        },
+        {
+          "type": "item",
+          "visuals": {
+            "title": "Fake Series Two",
+            "episodeTitle": "Fake Episode I",
+            "durationMs": 1800000
+          }
+        },
+        {
+          "type": "item",
+          "visuals": {
+            "title": "Fake Series Two",
+            "episodeTitle": "Fake Episode J",
+            "durationMs": 1800000
+          },
+          "id": "00000000-0000-4000-8000-000000000093",
+          "actions": [
+            {
+              "type": "playback",
+              "deeplinkId": "entity-00000000-0000-4000-8000-000000000093"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

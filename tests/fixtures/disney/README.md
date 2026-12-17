@@ -14,8 +14,21 @@
 | `set_continue_watching.json`、`set_empty.json` | `getSet`（繼續觀看） |
 | `page_movie.json`、`page_series.json` | `getPage`（`entity-<id>`） |
 | `season_1_0.json`、`season_1_3.json`、`season_2_0.json` | `getSeason`（`offset` 0 與 3） |
+| `season_3_0.json` | `getSeason`。集數是字串、`episodeSequenceNumber`、布林值（DEF-DSN-EPNUM） |
+| `season_4_3.json` | `getSeason`（`offset` 3）。沒有集數與季數欄位，季名是 `Season 2`（DEF-DSN-EPNUM） |
+| `season_5_0.json` | `getSeason`。沒有集數欄位，第 2 個項目沒有 id（DEF-DSN-EPNUM） |
 | `search.json`、`search_empty.json` | `search` |
 | `error.json` | 有 `errors` 的回應 |
+
+## 推測的欄位（DEF-DSN-EPNUM）
+
+`season_3_0.json`、`season_4_3.json`、`season_5_0.json` 的下列內容是推測，不是真實回應。
+
+- `visuals.episodeSequenceNumber`、`visuals.seasonSequenceNumber`、項目本身的 `episodeSequenceNumber` 與 `seasonSequenceNumber`：[不確定] 來源是舊內容 API 的欄位名稱（`docs/triage/DEF-DSN-EPNUM.md` 第 6 節）。新的 explore API 是否送出這些欄位，不確定。
+- 字串型別的 `episodeNumber`、`seasonNumber`（`season_3_0.json`）：[不確定] 推測的型別。
+- 沒有任何集數與季數欄位的項目（`season_4_3.json`、`season_5_0.json`）：[不確定] 推測的結構。
+- 真實的欄位名稱與型別，由 qa 在合併後用帳號實測確認（triage 第 5 節驗收 2、3）。
+- 限制：`episode_number_fields` 測試斷言 `is a string` 只記 1 次。這個 log 是每個程序只記 1 次，所以前提是只有這個測試讀到字串集數。新增讀字串集數的測試時，要一起改這個斷言。
 
 ## 播放分派（M3）
 

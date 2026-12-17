@@ -64,6 +64,7 @@
 | REQ-PLAY-031 | 使用者可用按鍵調整音量，每次 10%。 | 按上方向鍵與下方向鍵各 5 次。控制列音量每次改變 10%。音量到 0% 或 100% 後不再改變。 | G5 |
 | REQ-PLAY-032 | 使用者可切換靜音。取消靜音時，音量回到靜音前的值。 | 把音量設為 70%，按 `M` 兩次。`[ui]` 行出現 `muted=true` 後，`gain=0.00`，`rms_out=-inf`。`[ui]` 行出現 `muted=false` 後，`gain=0.70`，`rms_out − rms_src` 條件和 REQ-PLAY-030 相同。 | G5 |
 | REQ-PLAY-033 | 調整音量與靜音不改變影音同步。 | 切換靜音 10 次，再量同步誤差。誤差小於 50 ms。 | G5 |
+| REQ-PLAY-034 | 播放器記住上次的音量與靜音狀態，下次播放沿用（使用者要求，`handoff/USER-VOLUME-REMEMBER.md`）。所有服務與本機播放共用 1 組值，因為輸出的是同 1 個裝置。音量用 0～100 的整數存，靜音另存 1 個開關。靜音時，靜音前的音量照樣保存，取消靜音時回到這個音量（REQ-PLAY-032）。存在 `~/.config/omniplay/settings.json`，寫法和 REQ-PLAY-059 相同：暫存檔、權限 0600、`rename`。存的時機：音量或靜音改變後，0.5 秒內沒有再改變時存 1 次。離開播放時，有沒存的改變就再存 1 次。拖動滑桿時不每格都寫檔。每次寫檔，log 印 1 行 `volume saved=<0～100> muted=<true 或 false>`。播放開始時讀回。沒有存過、檔案損壞、值超出 0～100 時，用預設值（音量 100%，不靜音），log 印 1 行警告，不中斷播放。log 印 1 行 `volume restored=<0～100> muted=<true 或 false>`。 | 每項開始前刪除暫時 `HOME` 的 `settings.json`。用 `tools/headless.sh ./target/release/omniplay test-play 20` 播放。(1) 不設定：log 有 `volume restored=100 muted=false`。(2) 按下鍵 3 次，音量 70%，停 1 秒後結束。`settings.json` 的權限是 0600，音量是 70。重新播放，log 有 `volume restored=70 muted=false`，控制列音量是 70%，`gain=0.70`。(3) 按 `M` 靜音後結束。重新播放：log 有 `muted=true`，`gain=0.00`。按 `M`，音量回到 70%。(4) 用 `NFVIEW_UI_SCRIPT` 在 1 秒內把滑桿從 100% 拖到 30%：log 的 `volume saved` 最多 2 行，最後 1 行是 30。(5) 把 `settings.json` 的音量改成 150，與改成文字：各重新播放 1 次，log 有警告與 `volume restored=100`，播放正常。(6) 改了音量之後，`settings.json` 中的其他設定（例如台灣用語）不變。 | PLAY-VOLUME-REMEMBER |
 
 ## 5. 全螢幕
 

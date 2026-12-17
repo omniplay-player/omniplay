@@ -291,6 +291,13 @@ pub trait Source: Send + Sync {
     fn postplay(&self, _id: &str) -> Option<crate::catalog::PostPlay> {
         None
     }
+    /// The current episode of each show of `ids`, in one request (UX-CARD, lead decision 112):
+    /// its title, season, episode number, runtime and bookmark for the card. A show without one
+    /// is not in the result. Default: empty (the service has no such data; the card shows no
+    /// progress). A wrapper of another `Source` must pass this on.
+    fn current(&self, _ids: &[String]) -> Res<Vec<(String, crate::catalog::CurrentEp)>> {
+        Ok(Vec::new())
+    }
 }
 
 #[cfg(test)]
@@ -361,6 +368,11 @@ mod tests {
     fn default_profile_methods_unsupported() {
         assert_eq!(NoProfiles.profiles(), Err(ProfileError::Unsupported));
         assert_eq!(NoProfiles.switch_profile("P", Some(Secret::new("1234".into()))), Err(ProfileError::Unsupported));
+    }
+
+    #[test]
+    fn default_current_empty() {
+        assert_eq!(NoProfiles.current(&["1".to_string()]), Ok(Vec::new()));
     }
 
     #[test]

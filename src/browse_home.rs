@@ -324,11 +324,28 @@ impl Model {
     pub fn billboard_press(&mut self, b: BbButton, now: Instant) {
         let Some((service, item)) = self.home.head.shown().map(|(s, bb)| (s, bb.item.clone())) else { return };
         self.log(now, format!("billboard {} id={}", b.name(), item.id));
+        self.open_then_play(service, item, b == BbButton::Play, now);
+    }
+
+    /// Open the details page of `item`; with `play`, play it from there once the page has what
+    /// a play needs (`billboard_play_check`).
+    fn open_then_play(&mut self, service: ServiceId, item: crate::catalog::TitleRef, play: bool, now: Instant) {
         let key = TitleKey::new(service, item.id.clone());
         self.open_details(service, item, now);
-        if b == BbButton::Play {
+        if play {
             self.home.head.play_pending = Some(key);
             self.billboard_play_check(now);
+        }
+    }
+
+    /// A button of the open card (UX-CARD, REQ-UX-004): 播放 and 更多資訊 as the billboard
+    /// buttons; 我的清單 shows the message of the top bar item until UX-MYLIST.
+    pub fn card_press(&mut self, service: ServiceId, item: crate::catalog::TitleRef, b: CardHit, now: Instant) {
+        self.log(now, format!("card {} id={}", b.name(), item.id));
+        match b {
+            CardHit::MyList => self.notice = Some((MYLIST_LATER.to_string(), now)),
+            CardHit::Play => self.open_then_play(service, item, true, now),
+            CardHit::Info | CardHit::Open => self.open_then_play(service, item, false, now),
         }
     }
 
@@ -689,6 +706,260 @@ pub fn draw_rank(p: &egui::Painter, tile: Rect, n: usize) {
     p.galley(r.center() - g.size() / 2.0, g, Color32::WHITE);
 }
 
+// ---------------------------------------------------------------------------------------------
+// Cards (UX-CARD, REQ-UX-004, 006, 063)
+
+/// Widest tile of a home row. Tiles get narrower so `PEEK` of the next tile shows at the right
+/// end of the row (REQ-UX-063).
+pub const TILE_MAX_W: f32 = 240.0;
+/// Part of the next tile that shows at the right end of a row (REQ-UX-063: 10 % to 50 %).
+pub const PEEK: f32 = 0.3;
+/// The mouse stays this long on a tile, then its card opens (REQ-UX-004: about 0.4 s).
+pub const CARD_WAIT: std::time::Duration = std::time::Duration::from_millis(400);
+/// The card grows to its full size in this time (fully open within 0.8 s of the stop).
+pub const CARD_GROW: std::time::Duration = std::time::Duration::from_millis(300);
+/// Width of the open card over the width of its tile (REQ-STY-005: about 1.5).
+pub const CARD_SCALE: f32 = 1.5;
+/// The round buttons of the open card.
+const CARD_BTN: f32 = 38.0;
+const CARD_PAD: f32 = 12.0;
+const CARD_BG: Color32 = Color32::from_gray(24);
+const CARD_TEXT: Color32 = Color32::from_gray(188);
+/// Track of a progress bar: neutral grey, the watched part `ACCENT` (REQ-UX-006, 050).
+pub const TRACK: Color32 = Color32::from_gray(90);
+
+/// Tile size of a home row `room` points wide (from the left edge of its first tile to the right
+/// edge of the page) with `gap` between tiles, and the number of fully visible tiles: 16:9, at
+/// most `TILE_MAX_W` wide, and `PEEK` of the next tile in view at the right end.
+pub fn tile_size(room: f32, gap: f32) -> (Vec2, usize) {
+    let n = ((room - PEEK * TILE_MAX_W) / (TILE_MAX_W + gap)).ceil().max(1.0);
+    let w = ((room - n * gap) / (n + PEEK)).max(16.0);
+    (Vec2::new(w, w * 9.0 / 16.0), n as usize)
+}
+
+/// A button of the open card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CardHit {
+    Play,
+    MyList,
+    Info,
+    /// A click on the card outside the buttons: as a click on the tile (the details page).
+    Open,
+}
+
+impl CardHit {
+    pub fn name(self) -> &'static str {
+        match self {
+            CardHit::Play => "play",
+            CardHit::MyList => "mylist",
+            CardHit::Info => "info",
+            CardHit::Open => "open",
+        }
+    }
+}
+
+/// The tile under the mouse, and its card (REQ-UX-004). Only the mouse opens a card: the keyboard
+/// focus does not.
+#[derive(Clone, Debug)]
+pub struct Hover {
+    /// Home row (of the shown tab) and column of the tile.
+    pub row: usize,
+    pub col: usize,
+    pub service: ServiceId,
+    pub item: crate::catalog::TitleRef,
+    /// The tile is in the "continue watching" row.
+    pub cw: bool,
+    pub tile: Rect,
+    /// The mouse came on the tile.
+    pub since: Instant,
+    /// The card started to open (`CARD_WAIT` after `since`).
+    pub open: Option<Instant>,
+    /// The card is fully open (`CARD_GROW` after `open`).
+    pub full: bool,
+}
+
+impl Hover {
+    /// 0 (the tile) to 1 (the full card).
+    pub fn grow(&self, now: Instant) -> f32 {
+        self.open.map_or(0.0, |o| (now.saturating_duration_since(o).as_secs_f32() / CARD_GROW.as_secs_f32()).clamp(0.0, 1.0))
+    }
+}
+
+/// What the open card shows under its picture.
+pub struct CardView {
+    pub tex: Option<egui::TextureId>,
+    /// Shown only without a picture (REQ-UX-063: the picture has the title on it).
+    pub title: String,
+    /// Kind and length, e.g. "電影　1 小時 30 分鐘".
+    pub facts: String,
+    /// Season, episode and episode title of a show with progress, e.g. "第 2 季第 4 集：集名".
+    pub episode: Option<String>,
+    /// Watched fraction and "已看/總長" text, e.g. "19 分鐘/59 分鐘".
+    pub progress: Option<(f32, String)>,
+}
+
+/// "<watched> 分鐘/<total> 分鐘" (REQ-UX-006), whole minutes, rounded.
+pub fn minutes_text(watched_s: u32, total_s: u32) -> String {
+    let m = |s: u32| (s + 30) / 60;
+    format!("{} 分鐘/{} 分鐘", m(watched_s), m(total_s))
+}
+
+/// The episode line of a card: "第 2 季第 4 集：集名". Without an episode number: "第 2 季：集名"
+/// (lead decision 112: the number is [不確定] in the service data).
+pub fn episode_text(c: &crate::catalog::CurrentEp) -> String {
+    let head = match (c.season, c.number) {
+        (Some(s), Some(n)) => format!("第 {s} 季第 {n} 集"),
+        (Some(s), None) => format!("第 {s} 季"),
+        (None, Some(n)) => format!("第 {n} 集"),
+        (None, None) => String::new(),
+    };
+    match (head.is_empty(), c.title.is_empty()) {
+        (true, _) => c.title.clone(),
+        (false, true) => head,
+        (false, false) => format!("{head}：{}", c.title),
+    }
+}
+
+/// Kind and length of a card: "電影　1 小時 30 分鐘", "電影　45 分鐘", "影集".
+pub fn facts_text(kind: Kind, runtime_s: Option<u32>) -> String {
+    match (kind, runtime_s.filter(|&s| s > 0)) {
+        (Kind::Show, _) => "影集".to_string(),
+        (_, None) => "電影".to_string(),
+        (_, Some(s)) => {
+            let m = (s + 30) / 60;
+            if m >= 60 { format!("電影　{} 小時 {} 分鐘", m / 60, m % 60) } else { format!("電影　{m} 分鐘") }
+        }
+    }
+}
+
+/// Height of the part of the card under its picture.
+pub fn card_info_h(v: &CardView) -> f32 {
+    CARD_PAD + CARD_BTN + 10.0 + 22.0 + if v.episode.is_some() { 22.0 } else { 0.0 } + if v.progress.is_some() { 26.0 } else { 0.0 } + CARD_PAD
+}
+
+/// The picture and the whole card of the full card for `tile`, inside `area`: `CARD_SCALE` times
+/// the tile's width, centred on the tile, moved in so it stays in `area` (REQ-STY-005).
+pub fn card_rects(tile: Rect, area: Rect, info_h: f32) -> (Rect, Rect) {
+    let w = (tile.width() * CARD_SCALE).min(area.width());
+    let h = w * 9.0 / 16.0;
+    let x = (tile.center().x - w / 2.0).clamp(area.left(), area.right() - w);
+    let y = (tile.center().y - h / 2.0).clamp(area.top(), (area.bottom() - h - info_h).max(area.top()));
+    let img = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h));
+    (img, Rect::from_min_max(img.min, Pos2::new(img.right(), img.bottom() + info_h)))
+}
+
+/// The round button `hit` in `r`: a neutral icon (REQ-UX-050).
+fn card_button(ui: &mut egui::Ui, r: Rect, hit: CardHit, id: egui::Id) -> bool {
+    let resp = ui.interact(r, id, Sense::click());
+    let p = ui.painter();
+    let (c, rad) = (r.center(), r.width() / 2.0);
+    let ink = if hit == CardHit::Play {
+        p.circle_filled(c, rad, if resp.hovered() { ACCENT } else { Color32::WHITE });
+        Color32::BLACK
+    } else {
+        p.circle_filled(c, rad, Color32::from_black_alpha(150));
+        p.circle_stroke(c, rad - 1.0, Stroke::new(2.0, if resp.hovered() { Color32::WHITE } else { Color32::from_gray(140) }));
+        Color32::WHITE
+    };
+    let s = Stroke::new(2.0, ink);
+    let d = rad * 0.4;
+    match hit {
+        CardHit::Play => {
+            let pts = vec![Pos2::new(c.x - d * 0.7, c.y - d), Pos2::new(c.x + d, c.y), Pos2::new(c.x - d * 0.7, c.y + d)];
+            p.add(egui::Shape::convex_polygon(pts, ink, Stroke::NONE));
+        }
+        CardHit::MyList => {
+            p.line_segment([Pos2::new(c.x - d, c.y), Pos2::new(c.x + d, c.y)], s);
+            p.line_segment([Pos2::new(c.x, c.y - d), Pos2::new(c.x, c.y + d)], s);
+        }
+        CardHit::Info | CardHit::Open => {
+            p.line_segment([Pos2::new(c.x - d, c.y - d * 0.4), Pos2::new(c.x, c.y + d * 0.5)], s);
+            p.line_segment([Pos2::new(c.x, c.y + d * 0.5), Pos2::new(c.x + d, c.y - d * 0.4)], s);
+        }
+    }
+    resp.clicked()
+}
+
+/// The card of `h` in `area` on its own layer above the page (REQ-UX-004). While it grows only
+/// the picture shows; the full card has the buttons, the facts, the episode line and the
+/// progress bar. Returns the whole card's rectangle, the button clicked, and the button
+/// rectangles once full (for the `NFVIEW_UI_LAYOUT` line).
+pub fn draw_card(ctx: &egui::Context, area: Rect, h: &Hover, v: &CardView, now: Instant) -> (Rect, Option<CardHit>, Vec<(CardHit, Rect)>) {
+    let info_h = card_info_h(v);
+    let (img, whole) = card_rects(h.tile, area, info_h);
+    let t = h.grow(now);
+    let lerp = |a: f32, b: f32| a + (b - a) * t;
+    let pic = Rect::from_min_max(Pos2::new(lerp(h.tile.left(), img.left()), lerp(h.tile.top(), img.top())), Pos2::new(lerp(h.tile.right(), img.right()), lerp(h.tile.bottom(), img.bottom())));
+    let full = t >= 1.0;
+    let shown = if full { whole } else { pic };
+    let mut hit = None;
+    let mut rects = Vec::new();
+    egui::Area::new(egui::Id::unique("home-card")).order(egui::Order::Foreground).fixed_pos(shown.min).constrain(false).show(ctx, |ui| {
+        ui.set_clip_rect(area);
+        ui.allocate_rect(Rect::from_min_size(shown.min, Vec2::ZERO), Sense::hover());
+        if full && ui.interact(whole, egui::Id::unique("home-card-body"), Sense::click()).clicked() {
+            hit = Some(CardHit::Open);
+        }
+        let p = ui.painter().clone();
+        if full {
+            p.rect_filled(whole.expand(1.0), 6.0, Color32::from_black_alpha(160));
+            p.rect_filled(whole, 6.0, CARD_BG);
+        }
+        match v.tex {
+            Some(tex) => {
+                p.image(tex, pic, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+            }
+            None => {
+                p.rect_filled(pic, 4.0, Color32::from_gray(70));
+                p.text(pic.center(), egui::Align2::CENTER_CENTER, &v.title, FontId::proportional(18.0), Color32::WHITE);
+            }
+        }
+        if !full {
+            return;
+        }
+        let mut x = whole.left() + CARD_PAD;
+        let by = img.bottom() + CARD_PAD;
+        for b in [CardHit::Play, CardHit::MyList, CardHit::Info] {
+            let r = if b == CardHit::Info {
+                Rect::from_min_size(Pos2::new(whole.right() - CARD_PAD - CARD_BTN, by), Vec2::splat(CARD_BTN))
+            } else {
+                let r = Rect::from_min_size(Pos2::new(x, by), Vec2::splat(CARD_BTN));
+                x = r.right() + 8.0;
+                r
+            };
+            if card_button(ui, r, b, egui::Id::unique(("home-card-btn", b.name()))) {
+                hit = Some(b);
+            }
+            rects.push((b, r));
+        }
+        let left = whole.left() + CARD_PAD;
+        let width = whole.width() - 2.0 * CARD_PAD;
+        let mut y = by + CARD_BTN + 10.0;
+        let line = |y: f32, text: &str, colour: Color32| {
+            let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), FontId::proportional(16.0), colour);
+            job.wrap.max_width = width;
+            job.wrap.max_rows = 1;
+            let g = ctx.fonts_mut(|f| f.layout_job(job));
+            p.galley(Pos2::new(left, y), g, colour);
+        };
+        line(y, &v.facts, Color32::WHITE);
+        y += 22.0;
+        if let Some(e) = &v.episode {
+            line(y, e, CARD_TEXT);
+            y += 22.0;
+        }
+        if let Some((f, text)) = &v.progress {
+            let g = p.layout_no_wrap(text.clone(), FontId::proportional(15.0), CARD_TEXT);
+            let track_w = (width - g.size().x - 10.0).max(20.0);
+            let track = Rect::from_min_size(Pos2::new(left, y + 8.0), Vec2::new(track_w, 4.0));
+            p.rect_filled(track, 2.0, TRACK);
+            p.rect_filled(Rect::from_min_size(track.min, Vec2::new(track_w * f.clamp(0.0, 1.0), 4.0)), 2.0, ACCENT);
+            p.galley(Pos2::new(track.right() + 10.0, y + 10.0 - g.size().y / 2.0), g, CARD_TEXT);
+        }
+    });
+    (shown, hit, rects)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -787,7 +1058,8 @@ mod tests {
         let plain = no_delay(FakeSource::load(&plain_dir("plain")).unwrap());
         let p = plain.home(crate::browse::HOME_ROWS, PER_ROW).unwrap();
         assert_eq!(p.billboard, None);
-        assert_eq!(p.rows.len() + 1, h.rows.len());
+        // home-ux.json adds the card test row (UX-CARD) and the ranked row.
+        assert_eq!(p.rows.len() + 2, h.rows.len());
         for (a, b) in p.rows.iter().zip(&h.rows) {
             let ids = |r: &crate::catalog::Row| r.items.iter().map(|t| (t.id.clone(), t.bookmark_s)).collect::<Vec<_>>();
             assert_eq!((a.rank, &a.context, &a.name, ids(a)), (b.rank, &b.context, &b.name, ids(b)));
@@ -1096,5 +1368,60 @@ mod tests {
         m.home.focus = 1;
         m.move_focus(Dir::Right, t);
         assert_eq!(m.home.rows[1].col, 13);
+    }
+
+    /// REQ-UX-063: 16:9 tiles (within 2 %), and the last tile in view shows 10 % to 50 % of
+    /// itself, at any window width from the least one up.
+    #[test]
+    fn tile_size_peek() {
+        let gap = 12.0;
+        let mut w = bar_min_width();
+        while w <= 3000.0 {
+            let room = w - MARGIN;
+            let (t, n) = tile_size(room, gap);
+            assert!(t.x <= TILE_MAX_W + 0.01 && n >= 1, "{w}: {t:?} {n}");
+            assert!(((t.x / t.y) / (16.0 / 9.0) - 1.0).abs() < 0.02, "{w}: {t:?}");
+            let peek = (room - n as f32 * (t.x + gap)) / t.x;
+            assert!((0.1..=0.5).contains(&peek), "{w}: peek {peek}");
+            w += 7.0;
+        }
+        // 1280 wide: 5 full tiles.
+        assert_eq!(tile_size(1280.0 - MARGIN, gap).1, 5);
+    }
+
+    /// REQ-UX-004, 006: the text of the open card.
+    #[test]
+    fn card_texts() {
+        use crate::catalog::CurrentEp;
+        assert_eq!(minutes_text(1140, 3540), "19 分鐘/59 分鐘");
+        assert_eq!(minutes_text(1620, 3840), "27 分鐘/64 分鐘");
+        assert_eq!(minutes_text(29, 89), "0 分鐘/1 分鐘");
+        let ep = |season, number, title: &str| CurrentEp { id: "1".into(), season, number, title: title.into(), runtime_s: None, bookmark_s: None };
+        assert_eq!(episode_text(&ep(Some(2), Some(4), "集名")), "第 2 季第 4 集：集名");
+        assert_eq!(episode_text(&ep(Some(2), None, "集名")), "第 2 季：集名");
+        assert_eq!(episode_text(&ep(None, None, "集名")), "集名");
+        assert_eq!(episode_text(&ep(Some(1), Some(3), "")), "第 1 季第 3 集");
+        assert_eq!(facts_text(Kind::Movie, Some(5400)), "電影　1 小時 30 分鐘");
+        assert_eq!(facts_text(Kind::Movie, Some(2700)), "電影　45 分鐘");
+        assert_eq!(facts_text(Kind::Movie, None), "電影");
+        assert_eq!(facts_text(Kind::Show, Some(10)), "影集");
+    }
+
+    /// REQ-STY-005: the open card is 1.5 times the tile's width, 16:9 picture, and stays in the
+    /// page at both ends of a row and at the bottom.
+    #[test]
+    fn card_rects_in_area() {
+        let area = Rect::from_min_size(Pos2::new(0.0, 50.0), Vec2::new(1280.0, 670.0));
+        let (t, _) = tile_size(area.width() - MARGIN, 12.0);
+        for x in [MARGIN, 600.0, area.right() - t.x * 0.3] {
+            for y in [60.0, 400.0, area.bottom() - t.y] {
+                let tile = Rect::from_min_size(Pos2::new(x, y), t);
+                let (img, whole) = card_rects(tile, area, 130.0);
+                assert!((img.width() / tile.width() - CARD_SCALE).abs() < 1e-3);
+                assert!((img.width() / img.height() - 16.0 / 9.0).abs() < 1e-3);
+                assert!(area.contains_rect(whole), "{tile:?} {whole:?}");
+                assert_eq!(whole.height(), img.height() + 130.0);
+            }
+        }
     }
 }

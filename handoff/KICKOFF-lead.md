@@ -2225,3 +2225,10 @@ sa 的問題（`dccc0f0`）：觸控板能不能分出手指離開的時間點�
    7. GitHub Support 處理完、lead 再掃描 1 次 0 筆後，coordinator 改成 public。之後做 PUB-REPO 的 Windows Actions。
 4. **影響：** 所有 commit id 改變。文件中記錄的舊 commit id 不再對應，不回頭修改。
 5. pm 登錄 HIST-REWRITE（platform）與 ISSUE-SCRUB（swe），排在 TD-SCRUB-USERNAME 之後。coordinator 在 AGENTS.md 註明本例外。
+
+#### 決定 116 補充（platform 的 4 項問題，2026-12-17）
+
+1. **`.pyc`：同意。** 用 `--path tools/hooks/__pycache__/ --invert-paths` 從所有歷史刪除這個目錄。這是唯一的刪除，其他內容照第 2 點。
+2. **Claude 專案目錄名稱 `-home-<名稱>-`：** 換成 `-home-user-`。TD-SCRUB-USERNAME（#311）在 main 的寫法也用 `-home-user-`，lead 通知 swe-163。
+3. **`GitHub <noreply@github.com>` 的提交者：** 也改成 `wusung <wusung@users.noreply.github.com>`。
+4. **repo 已經是 public：** lead 已請 coordinator 向使用者確認後改回 private。改寫照原定順序，第 7 步才再改成 public。

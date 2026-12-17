@@ -4845,7 +4845,7 @@ impl App {
         // The add button (M6): while a service is removed.
         let add = page == PageKind::Home && !self.set.removed().is_empty();
         self.model.set_bar_room(home::bar_room(r.width(), back, if add { home::ADD_W } else { 0.0 }), now);
-        let v = BarView { back, page, profiles: self.profile_target().is_some(), focus, tab: self.model.nav.tab, layout: self.model.bar_layout(), menu: self.model.nav.menu };
+        let v = BarView { back, page: home::bar_page(&self.model.stack), profiles: self.profile_target().is_some(), focus, tab: self.model.nav.tab, layout: self.model.bar_layout(), menu: self.model.nav.menu };
         match home::draw_bar(ui, r, &v) {
             Some(BarHit::Back) => self.model.back(now),
             Some(BarHit::Nav(n)) => self.nav(n, "click", now),

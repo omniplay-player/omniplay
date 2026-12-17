@@ -501,6 +501,7 @@ impl Model {
 pub struct BarView {
     /// A page above the home page: the 返回 button.
     pub back: bool,
+    /// The page the bar highlights (`bar_page`): under a details page, the page it opened from.
     pub page: PageKind,
     /// A service has profiles: 設定檔 is enabled.
     pub profiles: bool,
@@ -524,6 +525,13 @@ pub enum BarHit {
     Menu(Nav),
     /// A click outside the open 瀏覽 menu.
     MenuClose,
+}
+
+/// The page the top bar highlights for the page stack `stack`: the top page, or under a details
+/// page the page it opened from (DEF-NAVBAR-HIGHLIGHT). Details from 節目 highlight 節目, from the
+/// home 首頁, from 搜尋 搜尋, also with 返回 in the bar.
+pub fn bar_page(stack: &[PageKind]) -> PageKind {
+    stack.iter().rev().copied().find(|p| *p != PageKind::Details).unwrap_or(PageKind::Home)
 }
 
 /// The top bar item `n` is the page shown.
@@ -1385,6 +1393,34 @@ mod tests {
         // The room: the 返回 button and the add button take theirs.
         assert_eq!(bar_room(1280.0, false, 0.0), 1248.0);
         assert_eq!(bar_room(1280.0, true, 164.0), 1248.0 - 88.0 - 164.0);
+    }
+
+    /// DEF-NAVBAR-HIGHLIGHT: a details page highlights the item of the page it opened from (節目,
+    /// 按照語言瀏覽, 首頁, 搜尋), the same item as that page without 返回.
+    #[test]
+    fn bar_details_highlight() {
+        fn selected(stack: &[PageKind], tab: Option<NavPage>) -> Vec<&'static str> {
+            let v = BarView {
+                back: stack.len() > 1,
+                page: bar_page(stack),
+                profiles: true,
+                focus: None,
+                tab,
+                layout: bar_layout(&Nav::items(&NavPage::ALL), f32::INFINITY),
+                menu: None,
+            };
+            v.layout.shown.iter().filter(|n| nav_active(**n, &v)).map(|n| n.name()).collect()
+        }
+        use PageKind::{Details, Home, Search};
+        for (tab, want) in [(Some(NavPage::Shows), "shows"), (Some(NavPage::Languages), "languages"), (None, "home")] {
+            let page = selected(&[Home], tab);
+            assert_eq!(page, [want], "{tab:?}");
+            assert_eq!(selected(&[Home, Details], tab), page, "details from {tab:?}");
+        }
+        let page = selected(&[Home, Search], None);
+        assert_eq!(page, ["search"]);
+        assert_eq!(selected(&[Home, Search, Details], None), page);
+        assert_eq!(bar_page(&[]), Home);
     }
 
     /// Review F1 of #271: at the narrowest window, with 返回 (details page) or with the add button

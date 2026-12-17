@@ -212,3 +212,83 @@ lead 交接單 `wt/lead-build/triage-postplay-none.md`。來源：`docs/qa/DEF-N
 - 原因是服務只在播放中回時：把 `prefetch_postplay` 移到 license 取得之後。**[不確定]** 這需要 O-PP 第 5 項的結果。
 - 不影響其他目錄請求。首頁、詳細頁、集清單的 `pathEvaluator` 請求現在都有回應。
 - 第 6.3 節的 Steps 第 3 到 7 步與 Acceptance Criteria 不變。現在的實作在 `postplay` 有回應時已經可以用（單元測試）。
+
+## 8. O-PP 的判讀與修正交接單（2026-12-17）
+
+來源：`docs/qa/DEF-NEXT-START-POS.md` 第 8 節（qa `c25adfe`）。
+
+### 8.1 結論
+
+- **根因：** 網頁版用 Falcor **call** 讀 `postplay`：查詢參數 `method=call`，本文 `callPath=<路徑>`，加 3 個 `param`。omniplay 用 Falcor **get**（本文 `path=<路徑>`）。服務對 get 不回 `postplay`（7.2 節：HTTP 200，`jsonGraph` 是空的）。
+- 播放狀態不是原因：網頁版在 `/browse` 重送同一個請求，也有 `postplay`（qa 8.4 節）。所以 `prefetch_postplay` 的時間不用改。
+- 回應的位置和 get 相同：`jsonGraph.videos.<id>.postplay`，`atom`，`value[0]`（qa 8.2 節）。現在的 `parse_postplay` 可以照用。
+- **[不確定]**
+  - 3 個 `param` 的值沒有記錄。修正前要先補記（8.3 節）。
+  - header 的影響沒有分開測（qa 8.4 節）。修正先只改成 call，header 不改（8.4 節第 5 步）。
+
+### 8.2 call 請求的格式
+
+參考實作 `plugin.video.netflix` 的 `callpath_request`（`session/path_requests.py` 116～141 行）和 qa 8.1 節的紀錄相同：
+
+```
+POST <memberapi>/pathEvaluator?<查詢參數>&method=call
+本文：callPath=<路徑 JSON>&param=<參數 1 JSON>&param=<參數 2 JSON>&param=<參數 3 JSON>&authURL=<authURL>
+```
+
+- JSON 不含空白。參考實作的註解：數字、字串、空白的格式不對時，服務回 HTTP 401。
+- 查詢參數用 qa 8.1 節網頁版的值：`webp=true`、`drmSystem=widevine`、`isVolatileBillboardsEnabled=true`、`isTop10Supported=true`、`hasVideoMerchInBob=true`、`hasVideoMerchInJaw=true`、`falcor_server=0.1.0`、`withSize=true`、`materialize=true`、`original_path=/shakti/mre/pathEvaluator`，加 `method=call`。
+- `withSize=true`、`materialize=true` 只用在這個請求。其他 get 請求的 `QUERY` 不改。
+
+### 8.3 補記 O-PP2（qa，網頁版，幾分鐘，下一次 Netflix 觀察時做）
+
+- 開始播放 1 集影集。在 `postplay` 的 call 請求中，記錄 3 個 `param`。
+- 每個 `param` 記：JSON 型別。字串與數字記值，但下面 2 種只記格式：
+  - 和片子 id、`trackId` 相同的值：記「等於片子 id」或「數字，N 位」。
+  - 帳號、設定檔、裝置的識別碼（例如 ESN、guid）：只記格式。
+- 物件只記 key 名稱與每個 key 的型別。值是常數（例如 `true`、`"foreground"`）時，記值。
+- 記錄前照 qa 8.5 節的規則掃描 ESN 與帳號識別碼的格式。
+- 不播放也可以：在 `/browse` 開著，用 qa 8.4 節的方法讀已經記錄過的請求。**[不確定]** 網頁版不播放時不送 `postplay`（qa 8.3 節），所以還是要開播 1 次。
+
+### 8.4 修正交接單：DEF-NEXT-START-POS Redo
+
+**Background:** 第 7 節與 8.1 節。omniplay 用 Falcor get 讀 `postplay`，服務不回。網頁版用 Falcor call。
+
+**相依：** 8.3 節 O-PP2 的 3 個 `param`。lead 可以先派工，swe 先寫第 1～4 步。O-PP2 完成後再填 `param` 的值。
+
+**Scope:** `src/catalog.rs`（`postplay`、新的 call 請求函式、測試）、`docs/catalog/api.md`（2.9 節、1.4 節、2.7 節的 `callPath` 列）。
+
+**Steps:**
+
+1. `Catalog` 新增 1 個 call 請求函式（例如 `call_request(what, call_path, params)`）。
+   - 網址與查詢參數照 8.2 節。
+   - 本文：`callPath=`、每個參數 1 個 `param=`、`authURL=`。每個值是不含空白的 JSON，再用 `form_encode`。
+   - header、重試、HTTP 401／404 時重新讀 `/browse` 的處理，和 `path_request` 相同。可以把共用的部分抽成 1 個函式。
+   - 回應用 `parse_graph` 取 `jsonGraph`。
+2. `Catalog::postplay` 改用第 1 步的函式：`call_path` 是 `["videos",<id>,"postplay"]`，`params` 是 O-PP2 的 3 個值。
+   - 值要用片子 id 或 `trackId` 時，`Source::postplay` 的參數照需要增加。改 `src/browse.rs` 的呼叫時，先向 lead 說明 Scope。
+3. `parse_postplay` 不改。
+4. log 不改：成功時 `postplay id=<id>: next=<id> seamless_ms=<值>`，失敗時 `postplay: none (<原因>)`。不印本文與 `param` 的值。
+5. header 不改。qa 實測仍是 `postplay: none (no postplay)` 時，triage 再判讀 header（qa 8.1 節的表）。
+6. `docs/catalog/api.md`：
+   - 2.9 節改成 call 的格式（8.2 節），來源寫 `docs/qa/DEF-NEXT-START-POS.md` 第 8 節。
+   - 1.4 節加 1 段：get 與 call 的差別。
+   - 2.7 節 `callPath` 那一列加上 `postplay`。
+
+**Acceptance Criteria:**
+
+1. `cargo test`：
+   - call 請求的網址有 `method=call`、`withSize=true`、`materialize=true`。其他 get 請求的網址不變（現有測試）。
+   - 本文等於 `callPath=<編碼後的路徑>&param=...&param=...&param=...&authURL=...`，JSON 不含空白，`param` 依順序。
+   - `postplay` 的假回應照舊解析（現有的 `postplay_parse`、`postplay_shapes`、`postplay_missing_fields`）。
+   - 請求失敗、HTTP 401 後重新讀 `/browse` 的處理和 get 相同。
+2. `--fake` 的換集流程不變。
+3. qa 帳號實測（Netflix 租約）：照 6.3 節的驗收 4。lead 指示：從第 8 集最後 5 分鐘開始，等倒數結束自動換到第 9 集（qa 8.5 節）。
+   - 第 8 集開播後，log 有 `postplay id=<第 8 集>: next=<第 9 集> seamless_ms=5922`。
+   - 換集時有 `play next start=6 source=seamless seamless_ms=5922`。
+   - 第 9 集的第 1 個畫面時間和 6 秒相差不到 1 秒。
+
+**一行試播：**
+
+```
+cargo test --release --lib catalog::tests::postplay
+```

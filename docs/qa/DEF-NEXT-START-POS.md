@@ -237,3 +237,23 @@
 ### 8.6 原始資料
 
 - qa scratchpad 的 `opp/opp.mjs`（本機，沒有 commit）。`opp.json` 已刪除，本節的數值從它抄錄，識別碼已改成格式。
+
+## 9. 觀察 O-PP2：call 請求的 3 個 `param`（triage 8.3 節）
+
+- **計畫：** `wt/lead-build/qa-opp2-plan.md`。
+- **日期：** 2026-12-17 08:02:41～08:02:49。Netflix 主租約 `DEF-NEXT-START-POS`（08:02:37～08:12），08:03 歸還。
+- **間隔：** 開播前 `nflease.py status` 沒有 `next license allowed in`（前次播放 07:55:24 結束）。腳本開頭的檢查通過。
+- **瀏覽器：** 9336。開 `/watch/81697782`（第 8 集），3.7 秒後 call 請求送出，`currentTime` 0.7 秒時開 `about:blank`。license 請求 1 次，release 請求 3 次（路徑名稱的計數）。沒有重送請求。
+- **記錄：** 只在記憶體解析。寫檔前掃描 `eyJ`、`Bearer`、`@`、`http`、UUID、ESN 與帳號識別碼的格式、`authURL` 的值：0 個命中。
+
+本文參數依序是 `callPath`、`param`、`param`、`param`、`authURL`。`callPath` 是 `["videos",<片子 id>,"postplay"]`。
+
+| 順序 | 原始字串長度 | JSON 型別 | 值 |
+|---|---|---|---|
+| 1 | 6 | string | `"webp"` |
+| 2 | 5 | boolean | `false` |
+| 3 | 5 | boolean | `false` |
+
+- 3 個都是 JSON 編碼的常數。沒有片子 id、帳號、設定檔或裝置的識別碼。
+- 本文中的形式是 `param="webp"`、`param=false`、`param=false`（URL 編碼前）。
+- 原始資料：qa scratchpad 的 `opp/opp2.mjs`、`opp/opp2.json`（本機，沒有 commit）。

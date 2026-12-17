@@ -62,6 +62,7 @@ pub const DEFAULT_CDM: &str =
 
 /// CDM private state directory (device certificate).
 /// `$XDG_DATA_HOME/omniplay/cdm`; the first call may move the old directory (see `migrate`).
+/// Fake data mode (`--fake`, `test-*`): `$XDG_DATA_HOME/omniplay/fake/cdm` (REQ-CLI-063).
 pub fn storage_dir() -> PathBuf {
-    migrate::paths().data.join("cdm")
+    userenv::state_dirs().data.join("cdm")
 }

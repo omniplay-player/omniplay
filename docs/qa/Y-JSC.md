@@ -27,3 +27,9 @@
 ### 帳號或網路實測，qa 另做
 
 - 真實 YouTube `base.js` 的 `n` 與 `sig`（T13）：要從 YouTube 下載 `base.js`（網路），由 lead 安排。
+
+### 帳號實測的結果（2026-12-18）
+
+- 真實 YouTube `base.js` 的 `n` 與 `sig`（T13）：**未驗證**。
+  - 原因：YouTube 還沒接上播放流程，rc 沒有指令可以下載 `base.js`。
+  - 依據：lead 的決定（2026-12-18）。0.5.0 記未驗證，不擋 promote。

@@ -22,3 +22,9 @@
 ### 帳號實測，qa 另做
 
 - 真的 refresh token 的字元集（PR #251 寫明是推定）：要 Disney+ 帳號，在網頁版取得 refresh token，執行 `omniplay login disney --from-browser`，確認程式接受貼上的 token。要向 lead 申請登入。
+
+### 帳號實測的結果（2026-12-18）
+
+- 真的 refresh token 的字元集（`login disney --from-browser`）：**未驗證**。
+  - 原因：要用使用者的瀏覽器登入。使用者有空時另外安排。
+  - 依據：lead 的決定與 pm 的判定（2026-12-18）。不擋 promote。

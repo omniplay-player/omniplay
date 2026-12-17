@@ -30,3 +30,9 @@
 ### 帳號或網路實測，qa 另做
 
 - 真實 YouTube 的 PO token（REQ-YT-021、026、027，T3、T4）：要連 YouTube、要用 `--features ytbg` build 的 `omniplay-ytbg`、要 lead 安排（cookie 用帳號時另外申請）。
+
+### 帳號實測的結果（2026-12-18）
+
+- 真實 YouTube 的 PO token（REQ-YT-021、026、027，T3、T4）與 `omniplay-ytbg` 的第 3 項：**未驗證**。
+  - 原因：YouTube 還沒接上播放流程。rc 沒有打包 `omniplay-ytbg`。lead 決定不開瀏覽器、不 build。
+  - 依據：lead 的決定（2026-12-18）。0.5.0 記未驗證，不擋 promote。

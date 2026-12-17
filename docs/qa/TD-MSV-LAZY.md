@@ -21,3 +21,9 @@
 | 4：`cargo test` 全過 | PASS | 同一個 log：lib `test result: ok. 811 passed; 0 failed; 4 ignored`，`omniplay` 執行檔 `test result: ok. 24 passed; 0 failed` |
 | 2：Netflix 停用 | PASS | `3:key=q`：結束碼 0。`service=netflix removed: not started`，`services enabled=- removed=netflix`。`AF_INET` connect 0 次（只有 7 次 `AF_UNIX`）。`panic` 0 行 |
 | 2：加回 Netflix | PASS | `2:key=a;3:key=enter;6:key=escape;7:key=q`：結束碼 0。`t=2.009 services add open count=1`，`service=netflix first use: start`，`reload failed not_logged_in=true`，`t=3.084 relogin open service=netflix`。`AF_INET` connect 0 次。`services.json` 的 netflix 變成 `"enabled": true`。`panic` 0 行 |
+
+### 帳號實測的結果（2026-12-18）
+
+- 有登入資料時，加回 Netflix 後的第 1 次連線：**未驗證**。
+  - 原因：要在真實的 `services.json` 先停用 Netflix 再加回，會改使用者的設定。
+  - 依據：lead 同意 qa 的提案（2026-12-18），不改真實設定。

@@ -26,7 +26,7 @@
 |---|---|---|
 | 6 | DEF-NEXT-START-POS 驗收 4：自動換集後從 `seamlessStart` 開始 | `docs/triage/DEF-NEXT-START-POS.md` 6.3 節 |
 | 10 | O-PP2：網頁版 `postplay` 的 Falcor call 送出的 3 個 `param` 的值。DEF-NEXT-START-POS Redo 要用，越早越好 | `docs/triage/DEF-NEXT-START-POS.md` 8.3 節 |
-| 11 | 開始播放時的載入畫面：是不是全畫面、底色、轉圈圖示的大小、位置與顏色、有沒有片名、返回鍵與文字、到播放畫面出現的時間。換下一集時有沒有同樣的畫面。只記數值，不截圖。sa 可以補細項 | `handoff/USER-UX-LOADING.md`（UX-LOADING） |
+| 11 | 開始播放時的載入畫面：是不是全畫面、底色、轉圈圖示的大小、位置與顏色、有沒有片名、返回鍵與文字、到播放畫面出現的時間。換下一集時有沒有同樣的畫面。只記數值，不截圖。細項 11a～11i 照 `handoff/UX-LOADING-sa.md` | `handoff/USER-UX-LOADING.md`、REQ-UX-070（UX-LOADING） |
 
 ## 規則
 

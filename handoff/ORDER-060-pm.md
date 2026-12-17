@@ -22,3 +22,15 @@
 - UX-SMOOTH-SCROLL 原本排在 UX-STYLE-HOME 之前。UX-STYLE-HOME 已先派，所以改到它合併後再派。2 個任務都改選片畫面的位置計算，同時做容易衝突。
 - 條件式的 swe 任務（DSN-AUDIO-PREF、DEF-EP-UNRELEASED、UX-MYLIST-NF、UX-SKIP-NF）前提滿足時，排在本表之前。這 4 個都在等 Netflix 或 Disney+ 的觀察。
 - 0.5.0 的修正任務（Redo、缺陷）一律排在本表之前。
+
+## 更新 1（2026-12-18，空出的 swe 名額）
+
+- 0.6.0 剩下的任務都在等條件：UX-LOADING 等第 11 項觀察，UX-STYLE-DETAIL 等 DEF-EP-UNRELEASED。條件式任務也都在等觀察。
+- 空出的 swe 名額照下表派：
+
+| 順序 | 任務 | 理由 |
+|---|---|---|
+| 1 | R-UXTRAILER | 研究文件，不和其他任務衝突。前提已滿足 |
+| 2 | TD-NF-HOME-PINOT | 前提是「名額空著、其他任務都在等相依」。派工時仍成立才派 |
+
+- 條件式任務的前提滿足時，排在本表之前。

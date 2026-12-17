@@ -5746,9 +5746,20 @@ mod tests {
     /// flag (tests run in parallel). The opener waits for one message on `gate` (or for the
     /// sender to drop), then fails: no engine starts.
     fn start_app() -> (App, mpsc::Sender<()>) {
+        let (app, tx, _entered) = gated_app();
+        (app, tx)
+    }
+
+    /// `start_app`, and a message on `entered` each time a start thread is in the opener.
+    /// A start cancelled before it is in the opener ends at once (`injected` checks the cancel
+    /// first), so a test that needs a cancelled start that still runs waits on `entered`
+    /// before the cancel (TD-FLAKY-START-FLAG).
+    fn gated_app() -> (App, mpsc::Sender<()>, mpsc::Receiver<()>) {
         let (tx, rx) = mpsc::channel::<()>();
+        let (in_tx, entered) = mpsc::channel::<()>();
         let rx = Mutex::new(rx);
         let opener: Opener = Arc::new(move |_| {
+            let _ = in_tx.send(());
             let _ = rx.lock().unwrap().recv();
             Err(anyhow!("test opener"))
         });
@@ -5790,7 +5801,7 @@ mod tests {
             layout_log: false,
             last_layout: HashMap::new(),
         };
-        (app, tx)
+        (app, tx, entered)
     }
 
     fn starting(app: &App) -> bool {
@@ -5994,8 +6005,9 @@ mod tests {
     #[test]
     fn start_flag_cancel_then_join() {
         // Esc or Ctrl-C (`check_interrupt`): cancel, then join the start thread.
-        let (mut app, tx) = start_app();
+        let (mut app, tx, entered) = gated_app();
         app.start_play(play_req("7", "7"), Instant::now());
+        entered.recv_timeout(Duration::from_secs(10)).expect("the start thread is in the opener");
         app.cancel_start("Ctrl-C", Instant::now());
         assert!(matches!(app.mode, Mode::Browse));
         assert!(starting(&app), "the cancelled start thread may still hold a license");
@@ -6007,8 +6019,9 @@ mod tests {
     #[test]
     fn start_flag_waiting_then_start() {
         // A new start while a cancelled one runs: "準備播放…" (Waiting), then the start.
-        let (mut app, tx) = start_app();
+        let (mut app, tx, entered) = gated_app();
         app.start_play(play_req("7", "7"), Instant::now());
+        entered.recv_timeout(Duration::from_secs(10)).expect("the start thread is in the opener");
         app.cancel_start("Esc", Instant::now());
         app.start_play(play_req("7", "7"), Instant::now());
         assert!(matches!(app.mode, Mode::Waiting(_)));
@@ -6027,8 +6040,9 @@ mod tests {
 
     #[test]
     fn start_flag_pending_done() {
-        let (mut app, tx) = start_app();
+        let (mut app, tx, entered) = gated_app();
         app.start_play(play_req("7", "7"), Instant::now());
+        entered.recv_timeout(Duration::from_secs(10)).expect("the start thread is in the opener");
         app.cancel_start("Esc", Instant::now());
         assert!(!app.pending_done());
         assert!(starting(&app));

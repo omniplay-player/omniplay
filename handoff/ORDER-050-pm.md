@@ -90,3 +90,14 @@ DEF-NF-WEB-ORDER-SEARCH 已登錄（0.5.0 目標任務）。交接單是 `docs/t
 | 6～8 | UX-SKIP、UX-MYLIST、UX-SPEED | design-N | 不變 |
 
 - 和其他任務的衝突要另排時，照 lead 的判斷。
+
+## 更新 8（2026-12-17，DEF-FAKE-SERVICES-WRITE）
+
+- 新登錄 DEF-FAKE-SERVICES-WRITE（swe，0.5.0 目標任務）。`browse --fake` 會改掉使用者真實的 `services.json`，影響每個用 `--fake` 的人，所以排第 1。
+- 正在做：TD-UI-THEME（design-3）、UX-NAV-MY（swe-160）。DEF-NEXT-START-POS（Redo）在 platform。
+
+| 順序 | 任務 | 派給 | 條件 |
+|---|---|---|---|
+| 1 | DEF-FAKE-SERVICES-WRITE | swe | 下一個空出的名額 |
+| 2 | UX-STYLE-PLAYER | design-N | TD-UI-THEME 合併後 |
+| 3～5 | UX-SKIP、UX-MYLIST、UX-SPEED | design-N | 不變 |

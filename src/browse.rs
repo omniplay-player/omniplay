@@ -4868,7 +4868,7 @@ impl App {
             PageKind::Search => self.model.search.top > 0,
             PageKind::Details => false,
         };
-        let v = BarView { back, page, profiles: self.profile_target().is_some(), focus, tab: self.model.nav.tab, layout: self.model.bar_layout(), menu: self.model.nav.menu, scrolled, reserve };
+        let v = BarView { back, page: home::bar_page(&self.model.stack), profiles: self.profile_target().is_some(), focus, tab: self.model.nav.tab, layout: self.model.bar_layout(), menu: self.model.nav.menu, scrolled, reserve };
         let (hit, items) = home::draw_bar(ui, r, &v);
         if self.layout_log {
             let f = |r: Rect| format!("{:.0},{:.0},{:.0},{:.0}", r.left(), r.top(), r.width(), r.height());

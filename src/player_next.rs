@@ -21,9 +21,9 @@
 //!   credits; prompt: arrows, `Enter`, `Esc` (back). Taken before `Player::keys`.
 
 use crate::player_bar::bar_rect;
-use crate::theme::player::{ACCENT, BUTTON_HEIGHT, FONT_BUTTON};
+use crate::theme::player::ACCENT;
 use crate::theme::player_next::{
-    BUTTON_BG, BUTTON_HOVER, BUTTON_W_EPISODES, BUTTON_W_NEXT, COUNTDOWN_GAP, COUNTDOWN_H, COUNTDOWN_NEXT_W, COUNTDOWN_WATCH_W, DIM, FONT_EPISODE, FONT_FLAT_BUTTON, FONT_HINT, FONT_PANEL_HEAD, FONT_PANEL_NOTE, FONT_PROMPT_TEXT, FONT_PROMPT_TITLE, FONT_RUNTIME, HINT_GAP, LINE, PANEL_BG, PANEL_HEAD, PANEL_ITEM, PANEL_PAD, PROMPT_BG, PROMPT_BUTTON_H, PROMPT_BUTTON_W, PROMPT_SIZE, RADIUS_BUTTON, RADIUS_COUNTDOWN_FILL, RADIUS_ITEM, RADIUS_PANEL, RADIUS_PROMPT,
+    BUTTON_BG, BUTTON_HOVER, COUNTDOWN_GAP, COUNTDOWN_H, COUNTDOWN_NEXT_W, COUNTDOWN_WATCH_W, DIM, FONT_EPISODE, FONT_FLAT_BUTTON, FONT_HINT, FONT_PANEL_HEAD, FONT_PANEL_NOTE, FONT_PROMPT_TEXT, FONT_PROMPT_TITLE, FONT_RUNTIME, HINT_GAP, LINE, PANEL_BG, PANEL_HEAD, PANEL_ITEM, PANEL_PAD, PROMPT_BG, PROMPT_BUTTON_H, PROMPT_BUTTON_W, PROMPT_SIZE, RADIUS_BUTTON, RADIUS_COUNTDOWN_FILL, RADIUS_ITEM, RADIUS_PANEL, RADIUS_PROMPT,
 };
 use crate::ui::Player;
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Id, Key, Modifiers, Order, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
@@ -493,28 +493,16 @@ impl Player {
         self.closed = Some("next");
     }
 
-    /// The 2 control bar buttons, right to left: "選集", and "下一集" when there is a next
-    /// episode. No buttons for a movie.
-    pub(crate) fn next_buttons(&mut self, ui: &mut egui::Ui, rects: &mut Vec<(&'static str, Rect)>) {
-        let Some(n) = &self.next else { return };
-        let has_next = n.eps.next().is_some();
-        let btn = |ui: &mut egui::Ui, text: &str, w: f32| ui.add(egui::Button::new(egui::RichText::new(text).size(FONT_BUTTON)).min_size(Vec2::new(w, BUTTON_HEIGHT)));
-        let mut acts = Vec::new();
-        if has_next {
-            let b = btn(ui, "下一集", BUTTON_W_NEXT);
-            rects.push(("next", b.rect));
-            if b.clicked() {
-                acts.push(Act::Next("button"));
-            }
-        }
-        let b = btn(ui, "選集", BUTTON_W_EPISODES);
-        rects.push(("episodes", b.rect));
-        if b.clicked() {
-            acts.push(Act::Toggle);
-        }
-        for a in acts {
-            self.next_act(a, "button");
-        }
+    /// Which control bar buttons this play has: "下一集" (a next episode exists) and "選集"
+    /// (an episode list exists). Both false for a movie (`player_bar` leaves them out).
+    pub(crate) fn next_slots(&self) -> (bool, bool) {
+        self.next.as_ref().map_or((false, false), |n| (n.eps.next().is_some(), true))
+    }
+
+    /// A click on the "下一集" (`next`) or "選集" control bar button.
+    pub(crate) fn next_click(&mut self, next: bool) {
+        let a = if next { Act::Next("button") } else { Act::Toggle };
+        self.next_act(a, "button");
     }
 
     /// Panel, countdown and prompt over the video (after the control bar).

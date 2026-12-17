@@ -20,7 +20,7 @@
 use crate::browse::Starter;
 use crate::engine::{Engine, Stopper, View};
 pub use crate::player_bar::BarTitle;
-use crate::player_bar::{back_rect, bar_rect, fmt_time, ACCENT, TRACK_BG};
+use crate::player_bar::{back_rect, bar_rect, fmt_time, ACCENT, SLIDER_RAIL};
 use crate::player_menu::{Menu, MenuKind};
 use crate::playreport::{PlayReport, Snapshot};
 use crate::subs;
@@ -216,7 +216,7 @@ pub fn set_style(ctx: &egui::Context) {
         w.bg_fill = g;
         w.fg_stroke = Stroke::new(1.5, Color32::WHITE);
     }
-    v.widgets.inactive.bg_fill = TRACK_BG;
+    v.widgets.inactive.bg_fill = SLIDER_RAIL;
     v.window_fill = WINDOW_FILL;
     ctx.set_visuals(v);
 }
@@ -1580,7 +1580,7 @@ impl Player {
         }
 
         // Back button, top left (REQ-BRW-024): only in the browse window, shown with the bar.
-        let back = self.embedded.then(|| back_rect(ui, area));
+        let back = self.embedded.then(|| back_rect(area));
 
         // Video area: single click = pause (after the double-click wait), double click =
         // fullscreen, press and move = drag the window (`VideoPointer`).

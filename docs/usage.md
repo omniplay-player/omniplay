@@ -1047,6 +1047,16 @@ OMNIPLAY_SUB_TWTERMS=0 omniplay play 80000000
 | `A` | 開啟或關閉音軌與字幕面板。面板開啟時，焦點在字幕欄。 |
 | `Q` | 結束播放器 |
 
+播放器記住上次的音量與靜音狀態，下次播放沿用：
+
+- 所有服務與本機播放共用 1 組值。
+- 程式把值存在 `~/.config/omniplay/settings.json`（`$XDG_CONFIG_HOME/omniplay/settings.json`）。權限是 `0600`。欄位是 `volume`（0～100 的整數）與 `muted`（`true` 或 `false`）。檔案中的其他欄位不變。
+- 靜音時，程式照樣存靜音前的音量。取消靜音時，音量回到這個值。
+- 音量或靜音改變後，0.5 秒內沒有再改變時，程式存 1 次。結束播放時，有沒存的改變就再存 1 次。拖動滑桿時，程式不每格都存。
+- 每次存檔，log 印 `[ui] volume saved=<音量> muted=<true 或 false>`。
+- 播放開始時，log 印 `[ui] volume restored=<音量> muted=<true 或 false>`。
+- 沒有存過、檔案損壞、值不是 0～100 的整數時，程式用預設值：音量 100%，不靜音。log 印 1 行 `[ui] warning: saved volume not used`。播放不中斷。
+
 音軌與字幕面板開啟時，按鍵的動作不同：
 
 | 按鍵 | 動作 |

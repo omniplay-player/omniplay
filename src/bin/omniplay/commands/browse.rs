@@ -91,8 +91,10 @@ pub fn run(args: &[String]) -> Result<()> {
             // Fake posters are local files or a local test server.
             posters.allow_files = true;
             posters.allow_http = true;
-            let opener: Opener = Arc::new(move |key: &TitleKey| fake_open(key, opacity));
-            services.insert(ServiceId::Netflix, Service { source: Arc::new(f), opener: Some(opener) });
+            let f = Arc::new(f);
+            let fc = f.clone();
+            let opener: Opener = Arc::new(move |key: &TitleKey| fake_open(key, fc.content(&key.id) == Some("angel"), opacity));
+            services.insert(ServiceId::Netflix, Service { source: f, opener: Some(opener) });
             auth.insert(ServiceId::Netflix, fake_auth(netflix_login_file(), &base, ServiceId::Netflix));
             // `--fake-delay-ms` is for the Netflix fake only; `--fake-fail disney.<op>:..` for the Disney+ fake.
             if let Some(mut d) = FakeSource::load_disney(&dir)? {
@@ -177,11 +179,14 @@ fn wait_then_open(opener: Opener) -> Opener {
 }
 
 /// `--fake`: every title plays Sintel (public test content, no Netflix request) with its
-/// subtitle tracks. Progress reports are only written to the log.
-fn fake_open(key: &TitleKey, opacity: u8) -> Result<Opened> {
+/// subtitle tracks. Progress reports are only written to the log. `angel`: the title has
+/// `"content": "angel"` (`FakeSource::content`, PLAY-NEXT-AUDIO): it plays Angel One (5 audio
+/// languages), with the Sintel subtitle tracks.
+fn fake_open(key: &TitleKey, angel: bool, opacity: u8) -> Result<Opened> {
     let id = &key.id;
-    eprintln!("[browse] fake play id={id}: sintel");
-    let source = testcontent::sintel().source();
+    eprintln!("[browse] fake play id={id}: {}", if angel { "angel" } else { "sintel" });
+    let content = if angel { testcontent::angel().map_err(|e| user_error(e, "無法開始播放。請檢查網路後重新播放。"))? } else { testcontent::sintel() };
+    let source = content.source();
     let audio = source.audio.iter().map(|a| a.name.clone()).collect();
     let cfg = fake_config(format!("omniplay browse {id}"), audio, opacity);
     Ok(Opened { source, cfg, link: playreport::Link::fake() })

@@ -175,6 +175,8 @@ struct FakeTitle {
     item: TitleRef,
     details: Details,
     seasons: Vec<(Season, Vec<Episode>)>,
+    /// `content` of the title: the test content its episodes play (`FakeSource::content`).
+    content: Option<String>,
 }
 
 struct FakeRow {
@@ -290,6 +292,15 @@ pub const FAKE_HOME_UX: &str = "home-ux.json";
 pub const FAKE_TITLES_CARD: &str = "titles-ux-card.json";
 
 impl FakeSource {
+    /// The `content` field of the title `id`, or of the show of the episode `id` (PLAY-NEXT-AUDIO:
+    /// `angel` plays Angel One, with 5 audio languages). None: no field (Sintel).
+    pub fn content(&self, id: &str) -> Option<&str> {
+        self.titles
+            .values()
+            .find(|t| t.details.id == id || t.seasons.iter().any(|(_, eps)| eps.iter().any(|e| e.id == id)))
+            .and_then(|t| t.content.as_deref())
+    }
+
     /// The Netflix fake of `dir`.
     pub fn load(dir: &Path) -> Result<FakeSource> {
         let dir = dir.canonicalize().with_context(|| format!("fake dir {}", dir.display()))?;
@@ -390,7 +401,8 @@ impl FakeSource {
             };
             let item = TitleRef { id: id.clone(), kind: card_kind, title, poster: img(t, "poster", 665, 375), runtime_s, bookmark_s: None };
             order.push(id.clone());
-            titles.insert(id, FakeTitle { item, details, seasons });
+            let content = t.get("content").and_then(Value::as_str).map(str::to_string);
+            titles.insert(id, FakeTitle { item, details, seasons, content });
         }
         let rows = Arc::new(Self::home_rows(dir, home_file, &titles)?);
         let profiles = if service == ServiceId::Netflix && dir.join(FAKE_PROFILES).exists() { Some(Self::load_profiles(dir, &titles)?) } else { None };
@@ -3080,6 +3092,10 @@ pub struct Started {
     report: PlayReport,
     /// The license of this engine, for the `play end` line.
     license: LicenseLog,
+    /// Language codes of the engine's audio tracks, in its order (`Player::carry`).
+    audio_langs: Vec<String>,
+    /// The choice carried from the episode before (REQ-PLAY-063), for `Player::carry_tracks`.
+    tracks: Option<crate::player_next::NextTracks>,
 }
 
 /// Log line with the browse time base, printed at once (worker threads).
@@ -3092,12 +3108,15 @@ fn log_at(t0: Instant, msg: impl AsRef<str>) {
 /// Then seeks to the start position (REQ-BRW-023). A new `PlayReport` for each start (no
 /// state of an earlier playback); finished here when no engine starts.
 /// `episodes`: `ui::Config::episodes` of the playing screen (UX-NEXT).
+/// `carry`: the next episode of a show starts with the choice of the episode before
+/// (REQ-PLAY-063, `carry_audio`).
 fn start_work(
     opener: Opener,
     key: TitleKey,
     title: playreport::Title,
     bar: ui::BarTitle,
     episodes: Option<crate::player_next::Episodes>,
+    carry: Option<crate::player_next::Carry>,
     t0: Instant,
 ) -> impl FnOnce(&AtomicBool) -> StartResult<Started> + Send + 'static {
     move |cancelled| {
@@ -3115,6 +3134,8 @@ fn start_work(
         let license = LicenseLog::default();
         let mut content = opened.source;
         content.license = license.track(content.license, t0, id);
+        let tracks = carry.map(|c| carry_audio(&mut content.audio, c));
+        let audio_langs = content.audio.iter().map(|a| a.lang.clone()).collect();
         let opts = engine::Options { limit_secs: f64::INFINITY, no_audio, inject_decode_err: Vec::new(), content };
         let (engine, mut view) = Engine::start(opts).map_err(|e| {
             report.end();
@@ -3127,8 +3148,22 @@ fn start_work(
         }
         // The actual start: the engine clamps the seek to the movie (review N6).
         report.clamp_start(view.duration());
-        Ok(Started { engine, view, cfg: opened.cfg, report, license })
+        Ok(Started { engine, view, cfg: opened.cfg, report, license, audio_langs, tracks })
     }
+}
+
+/// The audio track of the carried choice (`player_next::pick_audio`) goes first in `audio`: the
+/// engine starts with `audio[0]`, the default track of the source (both services). The other
+/// tracks keep their order. Every track counts as regular (`Player::carry`).
+fn carry_audio(audio: &mut Vec<nfsource::AudioSource>, c: crate::player_next::Carry) -> crate::player_next::NextTracks {
+    use crate::player_next::{pick_audio, AudioKind, AudioPick, NextTracks};
+    let tracks: Vec<AudioPick> = audio.iter().map(|a| AudioPick { lang: a.lang.clone(), kind: AudioKind::Regular }).collect();
+    let (i, audio_match) = pick_audio(c.audio.as_ref(), &tracks, 0);
+    if i < audio.len() {
+        let a = audio.remove(i);
+        audio.insert(0, a);
+    }
+    NextTracks { audio: audio.first().map_or_else(|| "-".into(), |a| a.lang.clone()), audio_match, subs: c.subs }
 }
 
 /// The error of a play request on a service that is not in `Services`.
@@ -3435,6 +3470,8 @@ struct Playing {
     req: PlayReq,
     report: PlayReport,
     license: LicenseLog,
+    /// `Started::audio_langs`.
+    audio_langs: Vec<String>,
 }
 
 enum Mode {
@@ -3459,6 +3496,8 @@ struct Transit {
     unattended: u32,
     /// A pick in the episode panel (`NextPlay::picked`): no seamless start (REQ-UX-036).
     picked: bool,
+    /// The audio and subtitle choice of the episode before (REQ-PLAY-063).
+    carry: Option<crate::player_next::Carry>,
     /// The play request of the next episode, once made (a retry starts it again).
     req: Option<PlayReq>,
     /// The start failed: the message (retry and back shown).
@@ -3487,6 +3526,9 @@ struct Flow {
     /// The start of the last next-episode request (`App::next_start`): a retry after E123
     /// starts the same episode at the same position.
     next_start: Option<(TitleKey, u32)>,
+    /// The choice carried to the last next-episode request (`App::next_start`, REQ-PLAY-063):
+    /// a retry after E123 starts with it again.
+    carry: Option<(TitleKey, crate::player_next::Carry)>,
 }
 
 /// The postplay read of one play: `play` names the play (a newer play drops an older answer),
@@ -3793,7 +3835,8 @@ impl App {
         if let Some((_, s)) = self.flow.next_start.as_ref().filter(|(k, _)| *k == req.id) {
             title.start_s = *s;
         }
-        Some(start_work(opener, req.id.clone(), title, self.model.bar_title(req), self.model.play_episodes(req, self.unattended), self.t0))
+        let carry = self.flow.carry.as_ref().filter(|(k, _)| *k == req.id).map(|(_, c)| c.clone());
+        Some(start_work(opener, req.id.clone(), title, self.model.bar_title(req), self.model.play_episodes(req, self.unattended), carry, self.t0))
     }
 
     /// The start of `req` when it is the next episode (the transition is on, REQ-UX-035):
@@ -3801,10 +3844,13 @@ impl App {
     /// come (no wait, REQ-UX-036). One log line. Another play: no next start.
     fn next_start(&mut self, req: &PlayReq, now: Instant) {
         self.flow.next_start = None;
-        let Some(next) = self.flow.transit.as_ref().map(|t| !t.picked) else { return };
+        self.flow.carry = None;
+        let Some((next, carry)) = self.flow.transit.as_ref().map(|t| (!t.picked, t.carry.clone())) else { return };
         if req.id == req.title {
             return;
         }
+        // Every way to the next episode carries the choice, also the panel (REQ-PLAY-063).
+        self.flow.carry = carry.map(|c| (req.id.clone(), c));
         let pp = match &self.flow.postplay.lock().unwrap_or_else(|e| e.into_inner()).value {
             Some(v) => v.clone(),
             None => {
@@ -3865,7 +3911,7 @@ impl App {
     /// engine and start a new one (`retry_work`). "準備播放…" shows meanwhile; `Esc` cancels.
     fn retry_play(&mut self, now: Instant) {
         let Mode::Playing(p) = std::mem::replace(&mut self.mode, Mode::Browse) else { return };
-        let Playing { mut player, engine, req, report, license } = *p;
+        let Playing { mut player, engine, req, report, license, .. } = *p;
         self.restore = player.take_fs_restore();
         drop(player);
         // The old engine is finished on the start thread: busy before the stopper goes.
@@ -3987,8 +4033,11 @@ impl App {
                     let mut player = ui::Player::new(st.view, st.cfg, rs, self.ctx.clone(), self.x11, true);
                     player.enable_retry(since);
                     player.set_report(st.report.clone());
+                    if let Some(t) = st.tracks {
+                        player.carry_tracks(t);
+                    }
                     self.prefetch_postplay(&req);
-                    self.mode = Mode::Playing(Box::new(Playing { player, engine: st.engine, req, report: st.report, license: st.license }));
+                    self.mode = Mode::Playing(Box::new(Playing { player, engine: st.engine, req, report: st.report, license: st.license, audio_langs: st.audio_langs }));
                     self.transit_done(now);
                 }
                 None => {
@@ -4006,10 +4055,11 @@ impl App {
     /// post-play screen): the program ends after the finish.
     fn end_play(&mut self, via: &str) {
         let Mode::Playing(p) = std::mem::replace(&mut self.mode, Mode::Browse) else { return };
-        let Playing { mut player, engine, req, report, license } = *p;
+        let Playing { mut player, engine, req, report, license, audio_langs } = *p;
         self.restore = player.take_fs_restore();
-        // The episode to play next (UX-NEXT), after this engine is finished.
-        let next = player.take_next();
+        // The episode to play next (UX-NEXT), after this engine is finished, with the audio and
+        // subtitle choice of this one (REQ-PLAY-063).
+        let next = player.take_next().map(|n| (n, player.carry(&audio_langs)));
         drop(player);
         // The stopper ends the play like the end of the title: name the cause (review N4).
         let via = if via == "ended" && interrupt::interrupted() { "Ctrl-C" } else { via };
@@ -4038,10 +4088,14 @@ impl App {
         let now = Instant::now();
         self.model.after_play(now);
         self.unattended = 0;
-        if let Some(n) = next {
+        if let Some((n, carry)) = next {
             // `license released` is in the `play end` line above; the next start comes after it.
             self.say(now, format!("play next from id={} pick={:?} unattended={}", req.id.id, n.pick, n.unattended));
-            self.transit_start(n, now);
+            self.say(now, format!("next carry audio={} subs={}", carry.audio.as_ref().map_or("-", |a| a.lang.as_str()), match &carry.subs {
+                crate::player_next::SubPick::Off => "off",
+                crate::player_next::SubPick::On { lang, .. } => lang.as_str(),
+            }));
+            self.transit_start(n, Some(carry), now);
         }
         self.flush();
     }
@@ -4053,11 +4107,11 @@ impl App {
 
     /// The player closed with a next episode (`end_play`): the transition screen instead of the
     /// details page, then the play request of the pick (REQ-UX-035).
-    fn transit_start(&mut self, n: crate::player_next::NextPlay, now: Instant) {
+    fn transit_start(&mut self, n: crate::player_next::NextPlay, carry: Option<crate::player_next::Carry>, now: Instant) {
         let (fs, focused) = self.window_state();
         let label = self.model.next_label(n.pick);
         self.say(now, format!("next transition start pick={:?} label={label} fullscreen={fs} focused={} epoch={:.3}", n.pick, focus_text(focused), ui::epoch()));
-        self.flow.transit = Some(Transit { since: now, label, pick: n.pick, unattended: n.unattended, picked: n.picked, req: None, failed: None, hi: 0, frames: 0, draws: self.flow.draws });
+        self.flow.transit = Some(Transit { since: now, label, pick: n.pick, unattended: n.unattended, picked: n.picked, carry, req: None, failed: None, hi: 0, frames: 0, draws: self.flow.draws });
         self.model.play_next(n.pick, n.unattended, now);
         if self.model.play.is_none() && self.model.play_first.is_none() {
             self.transit_fail("找不到下一集。".into(), now);
@@ -5389,6 +5443,41 @@ fn parse_script(s: &str) -> VecDeque<(Duration, String)> {
 mod tests {
     use super::*;
 
+    /// REQ-PLAY-063: the carried audio language goes first (the engine starts with `audio[0]`);
+    /// the other tracks keep their order. No match: the source order stays (default first).
+    #[test]
+    fn carry_audio_first() {
+        use crate::player_next::{AudioKind, AudioPick, Carry, SubPick};
+        let src = |langs: &[&str]| -> Vec<nfsource::AudioSource> {
+            langs.iter().map(|l| nfsource::AudioSource { lang: l.to_string(), name: l.to_string(), track: nfsource::Track { url: format!("https://example.invalid/{l}"), sidx: None } }).collect()
+        };
+        let langs = |a: &[nfsource::AudioSource]| a.iter().map(|t| t.lang.clone()).collect::<Vec<_>>();
+        let carry = |l: &str, subs: SubPick| Carry { audio: Some(AudioPick { lang: l.into(), kind: AudioKind::Regular }), subs };
+        let mut a = src(&["en", "ja", "ko", "fr"]);
+        let t = carry_audio(&mut a, carry("ko", SubPick::Off));
+        assert_eq!((t.audio.as_str(), t.audio_match, t.subs), ("ko", true, SubPick::Off));
+        assert_eq!(langs(&a), ["ko", "en", "ja", "fr"]);
+        let mut a = src(&["en", "ja"]);
+        let t = carry_audio(&mut a, carry("ko", SubPick::Off));
+        assert_eq!((t.audio.as_str(), t.audio_match), ("en", false));
+        assert_eq!(langs(&a), ["en", "ja"]);
+        let mut a = src(&["en", "ja"]);
+        let t = carry_audio(&mut a, Carry { audio: None, subs: SubPick::Off });
+        assert_eq!((t.audio.as_str(), t.audio_match), ("en", false));
+    }
+
+    /// PLAY-NEXT-AUDIO: the `content` field of the fake show, for the show and its episodes.
+    #[test]
+    fn fake_content_field() {
+        let f = FakeSource::load(&fixtures()).unwrap();
+        assert_eq!(f.content("89002"), Some("angel"));
+        assert_eq!(f.content("89000301"), Some("angel"));
+        assert_eq!(f.content("89000304"), Some("angel"));
+        assert_eq!(f.content("89001"), None);
+        assert_eq!(f.content("89000101"), None);
+        assert_eq!(f.content("nope"), None);
+    }
+
     /// Review F2 of #271: with the 瀏覽 menu open, only the arrows, Enter and Esc keep it.
     #[test]
     fn keys_that_close_menu() {
@@ -6557,7 +6646,7 @@ mod tests {
         let (mut app, _tx) = start_app();
         let t = Instant::now();
         // No details page: no next episode to play.
-        app.transit_start(NextPlay { pick: NextPick::Episode(1), unattended: 0, picked: false }, t);
+        app.transit_start(NextPlay { pick: NextPick::Episode(1), unattended: 0, picked: false }, None, t);
         assert_eq!(app.flow.transit.as_ref().and_then(|x| x.failed.clone()).as_deref(), Some("找不到下一集。"));
         app.flow.transit.as_mut().unwrap().failed = None;
         app.play_failed(play_req("89000102", "89001"), "boom", t);
@@ -6590,7 +6679,7 @@ mod tests {
         let pp = |id: &str| Some(Some(PostPlay { next_id: id.into(), next_start_ms: 5922, end_ms: Some(3_653_900) }));
         let start_of = |app: &mut App, picked: bool, v: Option<Option<PostPlay>>| {
             set(app, v);
-            app.transit_start(NextPlay { pick: NextPick::Episode(1), unattended: 0, picked }, t);
+            app.transit_start(NextPlay { pick: NextPick::Episode(1), unattended: 0, picked }, None, t);
             let r = app.model.play.take().expect("next episode requested");
             assert_eq!(r, req);
             app.next_start(&r, t);

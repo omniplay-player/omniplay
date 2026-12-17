@@ -51,7 +51,7 @@ pub const BAND_3_MIN: f32 = 1600.0;
 
 /// Width band of a window inner width `w` in logical points: 1 (below 1280), 2 (1280 to 1599),
 /// 3 (1600 and more). Each screen picks its values by band (lead decision 113, UX-STYLE-PLAYER).
-pub fn band(w: f32) -> u8 {
+pub const fn band(w: f32) -> u8 {
     if w < BAND_2_MIN {
         1
     } else if w < BAND_3_MIN {
@@ -63,7 +63,7 @@ pub fn band(w: f32) -> u8 {
 
 #[cfg(test)]
 mod tests {
-    use super::{band, parse_window_size, player};
+    use super::{band, home, parse_window_size, player};
 
     #[test]
     fn window_size_parse() {
@@ -94,6 +94,21 @@ mod tests {
         }
         assert_eq!(player::BAR_WIDE.height(), 114.0);
         assert_eq!(player::BAR_NARROW.height(), 91.0);
+    }
+
+    /// REQ-STY 區間表: cards n, left edge L, row title font and card radius per band; the card
+    /// width formula; 16:9 cards; the row height.
+    #[test]
+    fn home_band_table() {
+        for (w, n, l, font, radius) in [(1248.0, 4, 36.0, 18.0, 8.0), (1279.0, 4, 36.0, 18.0, 8.0), (1280.0, 5, 48.0, 24.0, 12.0), (1599.0, 5, 48.0, 24.0, 12.0), (1600.0, 6, 60.0, 24.0, 12.0), (1888.0, 6, 60.0, 24.0, 12.0)] {
+            let b = home::band_style(w);
+            assert_eq!((b.band, b.cards, b.left, b.font_row, b.radius_card), (band(w), n, l, font, radius), "{w}");
+        }
+        assert!((home::card_w(1248.0) - 284.25).abs() < 1e-3);
+        assert!((home::card_w(1440.0) - 259.4).abs() < 1e-3);
+        assert!((home::card_w(1888.0) - 285.5).abs() < 1e-3);
+        assert!((home::row_h(1888.0) - (28.0 + 10.0 + 285.5 * 9.0 / 16.0 + 32.0)).abs() < 1e-3);
+        assert!((home::row_h(1248.0) - (21.0 + 10.0 + 284.25 * 9.0 / 16.0 + 32.0)).abs() < 1e-3);
     }
 }
 
@@ -162,8 +177,6 @@ pub mod browse {
     pub const FONT_SECTION_STATUS: f32 = 18.0;
     /// Home section "重新登入（L）" button label.
     pub const FONT_RELOGIN_BUTTON: f32 = 18.0;
-    /// Home row title.
-    pub const FONT_ROW_TITLE: f32 = 18.0;
     /// Home row rank and item count (debug line at the right).
     pub const FONT_ROW_COUNT: f32 = 13.0;
     /// Placeholder tile text of a row ("載入中…", "載入失敗").
@@ -200,14 +213,12 @@ pub mod browse {
     pub const RADIUS_NOTICE: f32 = 6.0;
 
     // --- 尺寸 ---
-    /// Top bar height.
-    pub const TOP_BAR: f32 = 52.0;
+    /// Top bar height, the same in every band (REQ-STY-002).
+    pub const TOP_BAR: f32 = 80.0;
     /// Poster tile width (search results).
     pub const TILE_W: f32 = 240.0;
     /// Poster tile height (search results).
     pub const TILE_H: f32 = 135.0;
-    /// Home row title line height.
-    pub const ROW_LABEL: f32 = 30.0;
     /// Home section title line, and the status box of a section that is loading or failed.
     pub const SECTION_H: f32 = 36.0;
     /// Status box height of a home section that is loading or failed.
@@ -235,14 +246,79 @@ pub mod browse {
 pub mod home {
     use eframe::egui::Color32;
 
+    // --- 區間表 ---
+    /// The values of one width band of the home page (REQ-STY 區間表, lead decision 113 point 7,
+    /// design: `docs/design/UX-STYLE-HOME.md` 2). `cards`, `left`, `font_row` and `radius_card`
+    /// come from the band table. `row_title_h` and `card_info_h` are "other values": narrow in
+    /// band 1, wide in bands 2 and 3 (band 2 **[不確定]**, REQ-STY-003).
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Band {
+        /// 1, 2 or 3 (`theme::band`).
+        pub band: u8,
+        /// Fully visible cards in a row (n).
+        pub cards: usize,
+        /// Left edge L: top bar padding left and right, row and section titles, first card.
+        /// Band 2: **[不確定]**, REQ-STY-002.
+        pub left: f32,
+        /// Row title font size.
+        pub font_row: f32,
+        /// Card corner radius (also its focus ring). Band 2: **[不確定]**, REQ-STY-003.
+        pub radius_card: f32,
+        /// Row title line: the text is centred in it. Design value: the text height of the
+        /// interface font at `font_row` (18: 21, 24: 28), so the gap to the cards is 10.
+        pub row_title_h: f32,
+        /// Open card: height under the picture (REQ-STY-005: narrow card 399 high, wide 407,
+        /// less the 16:9 picture).
+        pub card_info_h: f32,
+    }
+
+    /// Band 1 (below 1280), 2 (1280 to 1599), 3 (1600 and more).
+    pub const BANDS: [Band; 3] = [
+        Band { band: 1, cards: 4, left: 36.0, font_row: 18.0, radius_card: 8.0, row_title_h: 21.0, card_info_h: 159.0 },
+        Band { band: 2, cards: 5, left: 48.0, font_row: 24.0, radius_card: 12.0, row_title_h: 28.0, card_info_h: 166.0 },
+        Band { band: 3, cards: 6, left: 60.0, font_row: 24.0, radius_card: 12.0, row_title_h: 28.0, card_info_h: 166.0 },
+    ];
+
+    /// The band values for a window inner width `w`.
+    pub const fn band_style(w: f32) -> Band {
+        BANDS[super::band(w) as usize - 1]
+    }
+
+    /// Card width for a window inner width `w` (REQ-STY 卡片寬度的公式):
+    /// (w − 2 L − gap (n − 1) − scrollbar) ÷ n. The height is 9/16 of it.
+    pub const fn card_w(w: f32) -> f32 {
+        let b = band_style(w);
+        let n = b.cards as f32;
+        let cw = (w - 2.0 * b.left - CARD_GAP * (n - 1.0) - SCROLLBAR_W) / n;
+        if cw < 16.0 { 16.0 } else { cw }
+    }
+
+    /// Height of one home row for a window inner width `w`: the title line, the gap under it,
+    /// the cards and the gap to the next row.
+    pub const fn row_h(w: f32) -> f32 {
+        band_style(w).row_title_h + ROW_TITLE_GAP + card_w(w) * 9.0 / 16.0 + ROW_GAP
+    }
+
     // --- 顏色 ---
-    // Neutral colours, the same values as in `browse.rs` (REQ-BRW-072).
-    /// Focus ring of bar/menu items and billboard buttons, hovered play button, watched progress.
-    pub const ACCENT: Color32 = Color32::from_gray(225);
-    /// Background of the top bar and the 瀏覽 menu.
-    pub const BAR_BG: Color32 = Color32::from_gray(30);
-    /// Text of disabled top bar and 瀏覽 menu items.
-    pub const DIM: Color32 = Color32::from_gray(160);
+    // Neutral colours only (REQ-STY-001, REQ-UX-050). Brand colours of the web are white or grey here.
+    /// Keyboard focus ring (bar items, billboard buttons, cards, card buttons): rgb(255, 255, 255).
+    pub const FOCUS: Color32 = Color32::WHITE;
+    /// Top bar before the page scrolls: top of the shade, rgba(0, 0, 0, 0.8), to clear at the bottom.
+    pub const BAR_SHADE: Color32 = Color32::from_black_alpha(204);
+    /// Top bar once the page scrolled down: rgb(0, 0, 0).
+    pub const BAR_SCROLLED: Color32 = Color32::BLACK;
+    /// Text of the top bar item of the page shown: rgb(255, 255, 255).
+    pub const BAR_TEXT_SELECTED: Color32 = Color32::WHITE;
+    /// Background of the top bar item of the page shown: rgba(255, 255, 255, 0.2).
+    pub const BAR_BG_SELECTED: Color32 = Color32::from_rgba_premultiplied(51, 51, 51, 51);
+    /// Text of the other top bar items: rgba(255, 255, 255, 0.7).
+    pub const BAR_TEXT: Color32 = Color32::from_rgba_premultiplied(179, 179, 179, 179);
+    /// Background of a top bar item under the mouse (design): rgba(255, 255, 255, 0.1).
+    pub const BAR_BG_HOVER: Color32 = Color32::from_rgba_premultiplied(26, 26, 26, 26);
+    /// Text of a disabled top bar or 瀏覽 menu item (design): rgba(255, 255, 255, 0.4).
+    pub const BAR_TEXT_DISABLED: Color32 = Color32::from_rgba_premultiplied(102, 102, 102, 102);
+    /// Background of the 瀏覽 menu.
+    pub const MENU_BG: Color32 = Color32::from_gray(30);
     /// Tint of the billboard backdrop image.
     pub const BILLBOARD_TINT: Color32 = Color32::from_gray(170);
     /// Billboard background while the backdrop is not ready.
@@ -255,83 +331,121 @@ pub mod home {
     pub const ARROW_DISABLED: Color32 = Color32::from_gray(90);
     /// Box behind a rank number.
     pub const RANK_BG: Color32 = Color32::from_black_alpha(190);
+    /// Progress bar track, on the card and on the open card: rgb(128, 128, 128) (REQ-STY-004).
+    pub const TRACK: Color32 = Color32::from_gray(128);
+    /// Progress bar watched part: rgb(255, 255, 255) (REQ-STY-004, a brand colour on the web).
+    pub const WATCHED: Color32 = Color32::WHITE;
     /// Background of the open card.
     pub const CARD_BG: Color32 = Color32::from_gray(24);
-    /// Episode line and progress text of the open card.
+    /// Facts, episode line and progress text of the open card: rgb(188, 188, 188).
     pub const CARD_TEXT: Color32 = Color32::from_gray(188);
-    /// Shadow edge around the open card.
-    pub const CARD_SHADOW: Color32 = Color32::from_black_alpha(160);
+    /// Shadow of the open card: rgba(0, 0, 0, 0.75).
+    pub const CARD_SHADOW: Color32 = Color32::from_black_alpha(191);
     /// Card picture background while the texture is not ready.
     pub const CARD_PIC_EMPTY: Color32 = Color32::from_gray(70);
-    /// Fill of the round card buttons other than play.
-    pub const CARD_BTN_BG: Color32 = Color32::from_black_alpha(150);
+    /// Fill of the round card buttons other than play: rgba(42, 42, 42, 0.6).
+    pub const CARD_BTN_BG: Color32 = Color32::from_rgba_premultiplied(25, 25, 25, 153);
     /// Ring of the round card buttons other than play, not hovered.
     pub const CARD_BTN_RING: Color32 = Color32::from_gray(140);
-    /// Track of a progress bar: neutral grey, the watched part `ACCENT` (REQ-UX-006, 050).
-    pub const TRACK: Color32 = Color32::from_gray(90);
+    /// Icon of the round card buttons: rgb(255, 255, 255).
+    pub const CARD_BTN_ICON: Color32 = Color32::WHITE;
+    /// Play button of the open card: rgb(255, 255, 255), its icon rgb(0, 0, 0).
+    pub const CARD_PLAY_BG: Color32 = Color32::WHITE;
+    /// Play button of the open card under the mouse (design).
+    pub const CARD_PLAY_HOVER: Color32 = Color32::from_gray(225);
+    /// Icon of the play button.
+    pub const CARD_PLAY_ICON: Color32 = Color32::BLACK;
 
     // --- 字級 ---
+    /// Top bar items (REQ-STY-002).
+    pub const FONT_BAR: f32 = 16.0;
     /// Billboard title.
     pub const FONT_BILLBOARD_TITLE: f32 = 34.0;
     /// Billboard synopsis.
     pub const FONT_BILLBOARD_SYNOPSIS: f32 = 17.0;
     /// Billboard buttons (播放, 更多資訊).
     pub const FONT_BILLBOARD_BUTTON: f32 = 18.0;
-    /// Rank number on a tile.
+    /// Rank number on a card.
     pub const FONT_RANK: f32 = 30.0;
     /// Title on the card picture while the texture is not ready.
     pub const FONT_CARD_PIC_TITLE: f32 = 18.0;
-    /// Facts and episode lines of the open card.
+    /// Facts, episode and progress lines of the open card (REQ-STY-005 資訊文字).
     pub const FONT_CARD_LINE: f32 = 16.0;
-    /// Progress text of the open card.
-    pub const FONT_CARD_PROGRESS: f32 = 15.0;
 
     // --- 間距 ---
-    /// Left margin of the billboard text; row arrows are this minus 4 wide.
+    /// Left margin of the billboard text (REQ-UX-001 layout, unchanged).
     pub const MARGIN: f32 = 32.0;
-    /// Space between two top bar items.
-    pub const BAR_GAP: f32 = 8.0;
-    /// Space at the left and the right end of the top bar.
-    pub const BAR_PAD: f32 = 16.0;
-    /// Inner padding of the open card.
-    pub const CARD_PAD: f32 = 12.0;
-    /// Space between a round card button and its keyboard focus ring (`ACCENT`, UX-MYLIST).
+    /// Space between two top bar items (REQ-STY-002).
+    pub const BAR_GAP: f32 = 6.0;
+    /// Top bar item padding left and right (REQ-STY-002).
+    pub const BAR_ITEM_PAD_X: f32 = 16.0;
+    /// Space between two cards of a row (REQ-STY-003).
+    pub const CARD_GAP: f32 = 8.0;
+    /// Web scrollbar width, kept in the card width formula (REQ-STY 卡片寬度的公式).
+    pub const SCROLLBAR_W: f32 = 15.0;
+    /// Space between the cards of a row and the title of the next row (REQ-STY-003).
+    pub const ROW_GAP: f32 = 32.0;
+    /// Space between a row title and its cards (REQ-STY-003).
+    pub const ROW_TITLE_GAP: f32 = 10.0;
+    /// Progress bar on a card: its bottom this far above the card bottom (REQ-STY-004: 0 to 3).
+    pub const PROGRESS_BOTTOM: f32 = 2.0;
+    /// Inner padding of the open card (design).
+    pub const CARD_PAD: f32 = 16.0;
+    /// Space between the buttons of the open card (REQ-STY-005).
+    pub const CARD_BTN_GAP: f32 = 8.0;
+    /// Inner padding of a round card button: the icon is 38 − 2 × 8 wide (REQ-STY-005).
+    pub const CARD_BTN_PAD: f32 = 8.0;
+    /// Space between the buttons and the first text line of the open card (design).
+    pub const CARD_TEXT_GAP: f32 = 12.0;
+    /// Line pitch of the open card text: 20.8 (REQ-STY-005 類型文字), rounded.
+    pub const CARD_LINE_H: f32 = 21.0;
+    /// Space between a round card button and its keyboard focus ring (UX-MYLIST).
     pub const CARD_FOCUS_GAP: f32 = 3.0;
 
     // --- 圓角 ---
-    /// Focus ring of a top bar item.
-    pub const RADIUS_BAR_FOCUS: f32 = 4.0;
+    /// Top bar item, its background and its focus ring (REQ-STY-002).
+    pub const RADIUS_BAR_ITEM: f32 = 24.0;
     /// Background of the 瀏覽 menu.
     pub const RADIUS_MENU: f32 = 4.0;
     /// Focus ring of a 瀏覽 menu item.
     pub const RADIUS_MENU_FOCUS: f32 = 4.0;
-    /// Focus ring of a billboard button.
-    pub const RADIUS_BILLBOARD_FOCUS: f32 = 4.0;
+    /// Focus ring of a billboard button: the egui button radius (REQ-STY-010).
+    pub const RADIUS_BILLBOARD_FOCUS: f32 = 2.0;
     /// Background of a row arrow.
     pub const RADIUS_ARROW: f32 = 4.0;
     /// Box behind a rank number.
     pub const RADIUS_RANK: f32 = 4.0;
-    /// The open card and its shadow.
+    /// The open card, its shadow and the top corners of its picture (REQ-STY-005).
     pub const RADIUS_CARD: f32 = 6.0;
-    /// Card picture placeholder.
-    pub const RADIUS_CARD_PIC: f32 = 4.0;
-    /// Progress bar track and watched part on the card.
-    pub const RADIUS_PROGRESS: f32 = 2.0;
 
     // --- 尺寸 ---
+    /// Top bar item height (REQ-STY-002: padding 10, line 24, padding 10).
+    pub const BAR_ITEM_H: f32 = 44.0;
+    /// Width of one top bar text character that is not CJK, over the font size (design: the
+    /// measured average of the item labels).
+    pub const BAR_NARROW_CHAR: f32 = 0.35;
+    /// Focus ring line width (REQ-STY-010).
+    pub const FOCUS_W: f32 = 2.0;
     /// Height of the billboard on the home page.
     pub const BILLBOARD_H: f32 = 320.0;
-    /// The 返回 button and its gap.
-    pub const BACK_W: f32 = 88.0;
     /// Height of an item of the 瀏覽 menu.
     pub const MENU_ITEM_H: f32 = 36.0;
-    /// The add button of M6 at the right end of the top bar, with its gap (`add_rect`).
-    pub const ADD_W: f32 = 164.0;
-    /// Widest tile of a home row. Tiles get narrower so `PEEK` of the next tile shows at the right
-    /// end of the row (REQ-UX-063).
-    pub const TILE_MAX_W: f32 = 240.0;
-    /// The round buttons of the open card.
+    /// Width of the add button of M6 at the right end of the top bar.
+    pub const ADD_BUTTON_W: f32 = 148.0;
+    /// The add button with its gap (`add_rect`, the room it takes from the items).
+    pub const ADD_W: f32 = ADD_BUTTON_W + BAR_GAP;
+    /// Progress bar on a card: width over the card width (REQ-STY-004).
+    pub const PROGRESS_W: f32 = 0.6;
+    /// Progress bar height, on the card and on the open card (REQ-STY-004).
+    pub const PROGRESS_H: f32 = 3.0;
+    /// The round buttons of the open card (REQ-STY-005).
     pub const CARD_BTN: f32 = 38.0;
+    /// The play button of the open card (REQ-STY-005).
+    pub const CARD_PLAY: f32 = 34.0;
+    /// Shadow of the open card: down this far (REQ-STY-005).
+    pub const CARD_SHADOW_Y: i8 = 3;
+    /// Shadow of the open card: blur width (REQ-STY-005).
+    pub const CARD_SHADOW_BLUR: u8 = 10;
 }
 
 pub mod detail {
@@ -981,6 +1095,36 @@ pub mod player_next {
     pub const PROMPT_BUTTON_W: f32 = 150.0;
     /// Still-watching prompt: height of each button.
     pub const PROMPT_BUTTON_H: f32 = 40.0;
+}
+
+/// 「跳過片頭」按鈕（UX-SKIP，REQ-UX-030）。只用中性色（REQ-UX-050），和 `player_next` 的按鈕同一組灰階。
+pub mod player_skip {
+    use eframe::egui::{self, Color32};
+
+    // --- 顏色 ---
+    /// Button at rest (`player_next::BUTTON_BG`).
+    pub const BG: Color32 = Color32::from_gray(55);
+    /// Button under the mouse (`player_next::BUTTON_HOVER`).
+    pub const HOVER: Color32 = Color32::from_gray(80);
+    /// Outline: the button takes `Enter` (`player::ACCENT`).
+    pub const ACCENT: Color32 = Color32::from_gray(225);
+    /// Label.
+    pub const TEXT: Color32 = Color32::WHITE;
+
+    // --- 字級 ---
+    pub const FONT: f32 = 17.0;
+
+    // --- 尺寸與間距 ---
+    /// Button size.
+    pub const SIZE: egui::Vec2 = egui::Vec2::new(180.0, 40.0);
+    /// Outline width.
+    pub const STROKE: f32 = 2.0;
+    /// Corner radius.
+    pub const RADIUS: f32 = 4.0;
+    /// Right edge of the button from the right edge of the video (as the countdown).
+    pub const MARGIN_RIGHT: f32 = 24.0;
+    /// Bottom edge of the button above the top of the control bar (as the countdown).
+    pub const MARGIN_BOTTOM: f32 = 16.0;
 }
 
 pub mod subs {

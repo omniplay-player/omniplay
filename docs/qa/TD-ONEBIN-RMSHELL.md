@@ -34,3 +34,15 @@
 
 - 實際執行 `release.py rc` 與 `promote`：要等 0.5.0 切線。
 - `NFVIEW_*` 環境變數名稱：`docs/usage.md` 沒有出現，程式沒有改（lead 決定第 3 點）。
+
+## v0.5.0-rc.1 確認
+
+- **版本：** v0.5.0-rc.1（`0121c5a4`）
+- **執行檔：** `~/.local/bin/omniplay-rc` → `~/.local/opt/omniplay/v0.5.0-rc.1/omniplay`（sha256 開頭 `af6eb69ae0a11b30`）
+- **判定：** PASS
+- **日期：** 2026-12-17 23:36
+
+| 項目 | 判定 | 證據 |
+|---|---|---|
+| `~/.local/bin` 沒有相容外殼 | PASS | `ls ~/.local/bin \| rg -c 'nfplay\|nfview'`：0。`omniplay` 開頭的只有 `omniplay`、`omniplay-dev`、`omniplay-rc` |
+| `omniplay-rc` 指向 rc | PASS | `readlink`：`~/.local/opt/omniplay/v0.5.0-rc.1/omniplay`。安裝目錄只有 `omniplay` 1 個檔 |

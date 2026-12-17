@@ -17,3 +17,9 @@
 ## 請求
 
 - pm：登錄缺陷與排序。sa 判斷要不要補 REQ。
+
+## 補充：REQ-CLI-063 的 2 個 [不確定]（lead 決定，2026-12-17）
+
+- (a) CDM 的狀態目錄：改用假資料專用的位置 `$XDG_DATA_HOME/omniplay/fake/cdm`。理由：CDM 的狀態也是使用者真實的狀態。真實目錄的 CDM 狀態也會讓測試內容播不出來（記錄在 CDM 與測試內容的已知問題）。
+- (b) `test-*` 指令：和 `--fake` 相同，`services.json`、`settings.json` 與 CDM 狀態都用 `fake/` 下的位置，不讀寫真實的檔。理由：agent 常用 `test-play` 測試，不能改到使用者的音量與台灣用語。啟動時同樣印 `[fake] state dir=<目錄>`。
+- 影響：REQ-PLAY-034、REQ-PLAY-059 用 `test-play` 的驗收，「`settings.json`」改讀成 `fake/` 下的檔。sa 請一併改寫這 2 條的驗收。

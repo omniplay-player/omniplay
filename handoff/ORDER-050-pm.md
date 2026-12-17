@@ -159,3 +159,18 @@ DEF-NF-WEB-ORDER-SEARCH 已登錄（0.5.0 目標任務）。交接單是 `docs/t
 - 範圍：TD-SCRUB-USERNAME 合併，lead 掃描 main 為 0 筆後，改成 public。再加 Windows 的 GitHub Actions。
 - git 歷史要不要另外處理，等使用者決定。決定前不改公開設定。
 - 順序不變：更新 12 表中的 PUB-SNAPSHOT 讀成 PUB-REPO。
+
+## 更新 14（2026-12-17，lead 決定 116）
+
+- 新登錄 HIST-REWRITE（platform）與 ISSUE-SCRUB（swe）。都不列版本。
+- 公開前的順序：
+
+| 順序 | 任務 | 負責 | 條件 |
+|---|---|---|---|
+| 1 | TD-SCRUB-USERNAME | swe-163 | 正在做 |
+| 2 | HIST-REWRITE | platform | 1 合併後，lead 凍結派工 |
+| 3 | ISSUE-SCRUB | swe 寫腳本，platform 執行 | 2 完成後執行。腳本可以先寫 |
+| 4 | PUB-REPO | coordinator 改公開設定，swe 做 Windows Actions | GitHub Support 處理完，lead 再掃描 0 筆後 |
+
+- 凍結期間 pm 不 commit。重新同步後再更新 backlog。
+- 0.5.0 的其他任務照更新 11 的順序，凍結結束後繼續派。

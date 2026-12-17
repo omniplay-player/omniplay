@@ -652,6 +652,7 @@ impl Source for DisneyCatalog {
             episode_count: show.then(|| seasons.iter().map(|s| s.episode_count).sum()),
             bookmark_s: None,
             credits_offset_s: None,
+            intro_s: None,
             request_id: None,
             track_id: None,
             backdrop: image(v, &["background", "hero", "tile"], "1.78", BACKDROP),
@@ -701,6 +702,7 @@ impl Source for DisneyCatalog {
                     runtime_s: ms_to_s(v.get("durationMs")),
                     bookmark_s: None,
                     credits_offset_s: None,
+                    intro_s: None,
                     still: image(v, &["thumbnail", "tile"], "1.78", POSTER),
                     // **[不確定]** the episode's `visuals.description`, as for a title (UX-DETAILS).
                     synopsis: description(Some(v)),

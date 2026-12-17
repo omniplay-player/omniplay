@@ -403,6 +403,8 @@ pub struct Player {
     /// The choice carried from the episode before (`carry_tracks`, REQ-PLAY-063), until the
     /// subtitle track is picked.
     carry: Option<crate::player_next::NextTracks>,
+    /// The "跳過片頭" button (`set_intro`, UX-SKIP).
+    pub(crate) skip: crate::player_skip::SkipState,
 }
 
 impl Player {
@@ -478,6 +480,7 @@ impl Player {
             next: cfg.episodes.map(crate::player_next::NextState::new),
             post_play: None,
             carry: None,
+            skip: Default::default(),
         };
         let tracks = p.view.audio_tracks();
         p.title_audio = if tracks.is_empty() { cfg.audio } else { tracks };
@@ -1518,6 +1521,7 @@ impl Player {
             self.post_play_pass(ui, t.wait.is_none(), now);
             return;
         }
+        self.skip_pass(now);
         self.keys();
         if self.retry.is_some_and(|g| g.due(now)) && self.e123() {
             self.start_retry("countdown", now);
@@ -1607,6 +1611,7 @@ impl Player {
         };
         self.log_layout(bar, rects.as_deref(), sub_area);
         self.draw_next(area);
+        self.draw_skip(area);
 
         // Repaint plan.
         let Some(mut wait) = t.wait else {

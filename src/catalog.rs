@@ -169,6 +169,9 @@ pub struct Details {
     pub episode_count: Option<u32>,
     pub bookmark_s: Option<u32>,
     pub credits_offset_s: Option<u32>,
+    /// Intro (start, end), seconds (UX-SKIP, REQ-UX-030): the "跳過片頭" button. None: not
+    /// known. Netflix gives none yet (the source is not observed, `docs/ux-flow/research.md`).
+    pub intro_s: Option<(u32, u32)>,
     /// For progress reports (B4).
     pub request_id: Option<String>,
     /// trackId_jaw (movie) or trackId_jawEpisode (episode).
@@ -221,6 +224,8 @@ pub struct Episode {
     pub bookmark_s: Option<u32>,
     /// End credits start, seconds (`creditsOffset`), as in `Details`.
     pub credits_offset_s: Option<u32>,
+    /// Intro (start, end), seconds, as in `Details`.
+    pub intro_s: Option<(u32, u32)>,
     /// interestingMoment _665x375
     pub still: Option<Image>,
     /// Synopsis of the episode (UX-DETAILS, REQ-UX-013). None: the service gave none.
@@ -686,6 +691,8 @@ impl Catalog {
             episode_count: secs(field(&g, v, "episodeCount")),
             bookmark_s: secs(field(&g, v, "bookmarkPosition")),
             credits_offset_s: secs(field(&g, v, "creditsOffset")),
+            // UX-SKIP: the intro source is not observed yet (lead decision, issue #325).
+            intro_s: None,
             request_id: field(&g, v, "requestId").and_then(|r| r.as_str().map(str::to_string).or_else(|| r.as_u64().map(|n| n.to_string()))),
             track_id: num(tracks.and_then(|t| t.get(track_key))),
             backdrop: image(&g, v, "boxarts", BACKDROP),
@@ -758,6 +765,7 @@ impl Catalog {
                 runtime_s: secs(field(&g, v, "runtime")),
                 bookmark_s: secs(field(&g, v, "bookmarkPosition")),
                 credits_offset_s: secs(field(&g, v, "creditsOffset")),
+                intro_s: None,
                 still: image(&g, v, "interestingMoment", POSTER),
                 synopsis: Some(str_field(&g, v, "synopsis")).filter(|s| !s.is_empty()),
             });
@@ -2148,6 +2156,7 @@ mod tests {
                 episode_count: None,
                 bookmark_s: None,
                 credits_offset_s: Some(5200),
+                intro_s: None,
                 request_id: Some("req-1".into()),
                 track_id: Some(14170286),
                 backdrop: Some(Image { url: "https://example.invalid/big.jpg?x=1".into(), width: 1920, height: 1080 }),
@@ -2424,6 +2433,7 @@ mod tests {
                 runtime_s: Some(3000),
                 bookmark_s: Some(600),
                 credits_offset_s: Some(2880),
+                intro_s: None,
                 still: Some(Image { url: "https://example.invalid/s.jpg".into(), width: 665, height: 375 }),
                 synopsis: Some("第 1 集簡介".into()),
             }
@@ -3661,6 +3671,7 @@ mod tests {
             episode_count: None,
             bookmark_s: None,
             credits_offset_s: None,
+            intro_s: None,
             request_id: None,
             track_id: None,
             backdrop: None,

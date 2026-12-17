@@ -243,6 +243,12 @@ impl NextState {
         NextState { eps, panel: None, countdown: None, credits_seen: false, asking: None, touched: false, pick: None }
     }
 
+    /// The panel, the countdown or the prompt is open: it takes `Enter` and covers the bottom
+    /// right corner (`player_skip` hides its button then).
+    pub(crate) fn overlay_open(&self) -> bool {
+        self.panel.is_some() || self.countdown.is_some() || self.asking.is_some()
+    }
+
     /// There is an episode after the playing one (`ui::end_step`: the last episode closes at
     /// the end).
     pub(crate) fn has_next(&self) -> bool {

@@ -252,6 +252,14 @@ fn ju32(v: &Value, k: &str) -> Option<u32> {
     ju64(v, k).and_then(|n| u32::try_from(n).ok())
 }
 
+/// A `[start, end]` pair of seconds with start < end (`intro_s`, UX-SKIP). Else None.
+fn jrange(v: &Value, k: &str) -> Option<(u32, u32)> {
+    let a = v.get(k)?.as_array()?;
+    let n = |i: usize| a.get(i).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
+    let (s, e) = (n(0)?, n(1)?);
+    (a.len() == 2 && s < e).then_some((s, e))
+}
+
 fn jstr(v: &Value, k: &str) -> String {
     v.get(k).and_then(Value::as_str).unwrap_or_default().to_string()
 }
@@ -371,6 +379,7 @@ impl FakeSource {
                         runtime_s: ju32(e, "runtime_s"),
                         bookmark_s: ju32(e, "bookmark_s"),
                         credits_offset_s: ju32(e, "credits_offset_s"),
+                        intro_s: jrange(e, "intro_s"),
                         still: img(e, "still", 665, 375),
                         synopsis: e.get("synopsis").and_then(Value::as_str).map(str::to_string),
                     })
@@ -390,6 +399,7 @@ impl FakeSource {
                 episode_count: (kind == Kind::Show).then(|| seasons.iter().map(|(s, _)| s.episode_count).sum()),
                 bookmark_s: ju32(t, "bookmark_s"),
                 credits_offset_s: ju32(t, "credits_offset_s"),
+                intro_s: jrange(t, "intro_s"),
                 request_id: None,
                 track_id: None,
                 backdrop: img(t, "backdrop", 1920, 1080),
@@ -2489,6 +2499,16 @@ impl Model {
         })
     }
 
+    /// The intro of `req` (UX-SKIP, REQ-UX-030), for the "跳過片頭" button: the movie's
+    /// `Details::intro_s`, or the episode's. Only data already on the page (no new request).
+    pub fn play_intro(&self, req: &PlayReq) -> Option<(u32, u32)> {
+        let d = self.details.as_ref()?;
+        if req.id == req.title {
+            return d.data.as_ref()?.intro_s;
+        }
+        d.episodes.iter().find(|e| key(d.key.service, &e.id) == req.id)?.intro_s
+    }
+
     /// The player closed with an episode to play (UX-NEXT): play it like a pick on this page.
     /// The next season: load its episodes first (the request of a season pick), then play its
     /// first episode. `unattended`: the count for that episode (`NextPlay::unattended`).
@@ -3096,6 +3116,8 @@ pub struct Started {
     audio_langs: Vec<String>,
     /// The choice carried from the episode before (REQ-PLAY-063), for `Player::carry_tracks`.
     tracks: Option<crate::player_next::NextTracks>,
+    /// The intro of the title (UX-SKIP), for `Player::set_intro`.
+    intro: Option<(u32, u32)>,
 }
 
 /// Log line with the browse time base, printed at once (worker threads).
@@ -3109,7 +3131,8 @@ fn log_at(t0: Instant, msg: impl AsRef<str>) {
 /// state of an earlier playback); finished here when no engine starts.
 /// `episodes`: `ui::Config::episodes` of the playing screen (UX-NEXT).
 /// `carry`: the next episode of a show starts with the choice of the episode before
-/// (REQ-PLAY-063, `carry_audio`).
+/// (REQ-PLAY-063, `carry_audio`). `intro`: `Started::intro` (UX-SKIP).
+#[allow(clippy::too_many_arguments)]
 fn start_work(
     opener: Opener,
     key: TitleKey,
@@ -3117,6 +3140,7 @@ fn start_work(
     bar: ui::BarTitle,
     episodes: Option<crate::player_next::Episodes>,
     carry: Option<crate::player_next::Carry>,
+    intro: Option<(u32, u32)>,
     t0: Instant,
 ) -> impl FnOnce(&AtomicBool) -> StartResult<Started> + Send + 'static {
     move |cancelled| {
@@ -3148,7 +3172,7 @@ fn start_work(
         }
         // The actual start: the engine clamps the seek to the movie (review N6).
         report.clamp_start(view.duration());
-        Ok(Started { engine, view, cfg: opened.cfg, report, license, audio_langs, tracks })
+        Ok(Started { engine, view, cfg: opened.cfg, report, license, audio_langs, tracks, intro })
     }
 }
 
@@ -3836,7 +3860,7 @@ impl App {
             title.start_s = *s;
         }
         let carry = self.flow.carry.as_ref().filter(|(k, _)| *k == req.id).map(|(_, c)| c.clone());
-        Some(start_work(opener, req.id.clone(), title, self.model.bar_title(req), self.model.play_episodes(req, self.unattended), carry, self.t0))
+        Some(start_work(opener, req.id.clone(), title, self.model.bar_title(req), self.model.play_episodes(req, self.unattended), carry, self.model.play_intro(req), self.t0))
     }
 
     /// The start of `req` when it is the next episode (the transition is on, REQ-UX-035):
@@ -4036,6 +4060,7 @@ impl App {
                     if let Some(t) = st.tracks {
                         player.carry_tracks(t);
                     }
+                    player.set_intro(st.intro);
                     self.prefetch_postplay(&req);
                     self.mode = Mode::Playing(Box::new(Playing { player, engine: st.engine, req, report: st.report, license: st.license, audio_langs: st.audio_langs }));
                     self.transit_done(now);
@@ -6551,6 +6576,31 @@ mod tests {
         assert_eq!(m.page(), PageKind::Details);
         assert_eq!(m.stack, stack);
         assert_eq!(m.details.as_ref().unwrap().item.id, movie);
+    }
+
+    /// UX-SKIP: the intro of `titles-ux-skip.json` (movie and episode 1: 10-40 s, the others
+    /// none) reaches the playing screen (`play_intro`).
+    #[test]
+    fn skip_intro_from_fixture() {
+        let f = fake();
+        let hits = f.search("片頭測試", 0).unwrap().items;
+        let ids: Vec<&str> = hits.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids.len(), 3, "{ids:?}");
+        let (mut m, t) = ready_model(&f);
+        for (id, want) in [("89501", Some((10, 40))), ("89502", None)] {
+            m.open_details(ServiceId::Netflix, hits.iter().find(|h| h.id == id).unwrap().clone(), t);
+            settle(&mut m, &f, t);
+            assert_eq!(m.play_intro(&play_req(id, id)), want, "movie {id}");
+            m.back(t);
+        }
+        m.open_details(ServiceId::Netflix, hits.iter().find(|h| h.id == "89503").unwrap().clone(), t);
+        settle(&mut m, &f, t);
+        assert_eq!(m.play_intro(&play_req("89503101", "89503")), Some((10, 40)));
+        assert_eq!(m.play_intro(&play_req("89503102", "89503")), None);
+        // A pair that is not `[start, end]` with start < end: no intro.
+        for bad in [r#"{"intro_s": [40, 10]}"#, r#"{"intro_s": [10]}"#, r#"{"intro_s": [1, 2, 3]}"#, r#"{"intro_s": "10-40"}"#, "{}"] {
+            assert_eq!(jrange(&serde_json::from_str(bad).unwrap(), "intro_s"), None, "{bad}");
+        }
     }
 
     /// UX-NEXT: the test show of `titles-ux-next.json` (2 seasons of 4 episodes, credits at

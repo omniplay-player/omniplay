@@ -240,7 +240,9 @@ pub struct ListShown {
 /// The details page as a panel over the page under it (drawn before, in `area`). `tex`: the
 /// texture of an image of a title or an episode (the poster loader of `browse.rs`). Returns the
 /// 我的清單 button when it is drawn.
-pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn FnMut(&egui::Context, &TitleKey, &Image) -> Option<egui::TextureId>, now: Instant) -> Option<ListShown> {
+/// `ep_pos`: the animated first episode line (UX-SMOOTH-SCROLL, `DetailsState::ep_top` is the
+/// target).
+pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn FnMut(&egui::Context, &TitleKey, &Image) -> Option<egui::TextureId>, ep_pos: f32, now: Instant) -> Option<ListShown> {
     let list = m.details.as_ref().and_then(|d| m.list_button(&d.key));
     let mut shown = None;
     let d = m.details.as_ref()?;
@@ -390,10 +392,14 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
         }
         _ => {
             let lp = ui.painter_at(list);
-            for (vi, i) in (d.ep_top..d.episodes.len()).enumerate().take(vis) {
+            // While it moves, the first line is cut at the list top and one more line fills
+            // the bottom (cut at the list bottom).
+            let first = ep_pos.max(0.0).floor() as usize;
+            let off = (ep_pos.max(0.0) - first as f32) * EP_H;
+            for (vi, i) in (first..d.episodes.len()).enumerate().take(vis + usize::from(off > 0.0)) {
                 let e = &d.episodes[i];
-                let r = Rect::from_min_size(Pos2::new(list.left(), list.top() + vi as f32 * EP_H), Vec2::new(list.width(), EP_H - 6.0));
-                if ui.interact(r, egui::Id::unique(("episode", i)), Sense::click()).clicked() {
+                let r = Rect::from_min_size(Pos2::new(list.left(), list.top() + vi as f32 * EP_H - off), Vec2::new(list.width(), EP_H - 6.0));
+                if ui.interact(r.intersect(list), egui::Id::unique(("episode", i)), Sense::click()).clicked() {
                     hit = Some(Hit::Episode(i));
                 }
                 let focused = i == d.ep_focus;
@@ -725,7 +731,10 @@ mod tests {
     /// One frame of the details page on a 1280x720 screen, with `events`.
     fn frame(ctx: &egui::Context, m: &mut Model, events: Vec<egui::Event>, t: Instant) {
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
-        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| { draw_details(ui, screen, m, &mut |_, _, _| None, t); });
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+            let ep = m.details.as_ref().map_or(0.0, |d| d.ep_top as f32);
+            draw_details(ui, screen, m, &mut |_, _, _| None, ep, t);
+        });
         // The first pass uploads the font atlas. No renderer applies it here; epaint's debug
         // assert fails when an unapplied TexturesDelta is dropped.
         out.textures_delta.clear();

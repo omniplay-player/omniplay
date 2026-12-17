@@ -2317,6 +2317,17 @@ impl Model {
         self.maybe_more(self.home.focus, now);
     }
 
+    /// The scroll targets for the smooth scrolling (UX-SMOOTH-SCROLL): the page, each home row,
+    /// the episode list of the details page (its title and season).
+    pub(crate) fn scroll_targets(&self) -> crate::browse_scroll::Targets {
+        crate::browse_scroll::Targets {
+            page_key: self.nav.tab.map_or("home", NavPage::name).to_string(),
+            page: self.home.scroll,
+            rows: self.home.rows.iter().map(|r| r.left as f32).collect(),
+            ep: self.details.as_ref().map(|d| (format!("{}:{}:{}", d.key.service.name(), d.key.id, d.season), d.ep_top as f32)),
+        }
+    }
+
     /// Scroll so the focused tile is fully visible. The page scrolls only when the focused row
     /// is not fully in view (REQ-BRW-011): up to the row (with its section title, or to the page
     /// top for the first row), or down until its bottom is in view.
@@ -3063,7 +3074,12 @@ fn row_y(m: &Model, ri: usize) -> Option<f32> {
 /// The lines of the home page at least partly in view (`HomeState::scroll`, `view_h`), each
 /// with its top on screen, where the page top at scroll 0 is `y0`.
 pub fn home_lines(m: &Model, y0: f32) -> Vec<(Line, f32)> {
-    let (s, v, h) = (m.home.scroll, m.home.view_h, m.home.row_h);
+    home_lines_at(m, y0, m.home.scroll)
+}
+
+/// `home_lines` with the page scrolled to `s` points (the animated position, UX-SMOOTH-SCROLL).
+pub fn home_lines_at(m: &Model, y0: f32, s: f32) -> Vec<(Line, f32)> {
+    let (v, h) = (m.home.view_h, m.home.row_h);
     home_layout(m).into_iter().filter(|&(l, y)| y + l.height(h) > s && y < s + v).map(|(l, y)| (l, y0 + y - s)).collect()
 }
 
@@ -3767,6 +3783,8 @@ struct App {
     /// `NFVIEW_UI_LAYOUT=1`: layout and pointer lines for tests (REQ-UX-063, 065, 066).
     layout_log: bool,
     last_layout: HashMap<&'static str, String>,
+    /// Smooth scrolling of the page, the home rows and the episode list (UX-SMOOTH-SCROLL).
+    scroll: crate::browse_scroll::Scrolls,
 }
 
 pub struct Options {
@@ -3864,6 +3882,7 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
                 hand: false,
                 layout_log: std::env::var("NFVIEW_UI_LAYOUT").is_ok_and(|v| v == "1"),
                 last_layout: HashMap::new(),
+                scroll: Default::default(),
             }))
         }),
     )
@@ -4555,10 +4574,11 @@ impl App {
                     Some((r, c)) => self.model.click_home(r, c, now),
                     None => eprintln!("[browse] script: bad click {arg}"),
                 },
-                "wheel" => match wheel_arg(arg) {
+                "wheel" | "hwheel" => match wheel_arg(arg) {
                     // One `Line` event per notch, one frame each, through the normal input.
                     Some(n) => {
-                        let delta = Vec2::new(0.0, if n < 0 { -1.0 } else { 1.0 });
+                        let d = if n < 0 { -1.0 } else { 1.0 };
+                        let delta = if verb == "hwheel" { Vec2::new(d, 0.0) } else { Vec2::new(0.0, d) };
                         let ev = Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta, phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Modifiers::NONE };
                         self.inject.extend((0..n.unsigned_abs()).map(|_| vec![ev.clone()]));
                         self.ctx.request_repaint();
@@ -4614,6 +4634,20 @@ impl App {
             _ => true,
         };
         ui::shot(&self.ctx, path, allowed, "browse", self.t0);
+    }
+
+    /// The input of this frame. Smooth scrolling (UX-SMOOTH-SCROLL): targets changed before
+    /// (data, script clicks) jump; the ones the input changes move in `STEP`.
+    fn scrolled_input(&mut self, now: Instant) {
+        self.scroll.sync(&self.model.scroll_targets(), None, now);
+        if self.flow.transit.is_some() {
+            // The transition takes the keys; the page takes none (REQ-UX-035).
+            self.transit_input(now);
+        } else {
+            let field_focused = self.model.page() == PageKind::Search && self.model.search.focus.is_none();
+            self.input(now, field_focused);
+        }
+        self.scroll.sync(&self.model.scroll_targets(), Some(crate::theme::scroll::STEP), now);
     }
 
     /// One focus step per wheel notch: vertical between rows, horizontal (or Shift) in a row.
@@ -5173,8 +5207,16 @@ impl App {
         let mut under = None;
         // The window size or the page may have changed: keep the page position in range.
         self.model.scroll_to(self.model.home.scroll);
-        let lines = home_lines(&self.model, area.top());
-        let scroll = self.model.home.scroll;
+        // Drawn at the animated position (UX-SMOOTH-SCROLL); a target changed in this frame
+        // outside the input (the range kept above) jumps.
+        self.scroll.page.follow(self.model.home.scroll);
+        let scroll = self.scroll.page.pos(now);
+        if self.layout_log
+            && let Some(f) = self.scroll.page.frame(now)
+        {
+            eprintln!("{}", crate::browse_scroll::log_line("page", f, 1.0));
+        }
+        let lines = home_lines_at(&self.model, area.top(), scroll);
         // Lines partly scrolled out of the area are cut at its edges (also their buttons).
         let clip = ui.clip_rect();
         ui.set_clip_rect(clip.intersect(area));
@@ -5271,8 +5313,24 @@ impl App {
                     let ty = y + band.row_title_h + crate::theme::home::ROW_TITLE_GAP;
                     row_tops.push(format!("{ri}@{ty:.0}"));
                     let cw = rs.row.context == CONTINUE;
-                    let mut x = area.left() + edge;
-                    for ci in rs.left..rs.row.items.len() {
+                    // The animated first column (UX-SMOOTH-SCROLL): from its whole part on, the
+                    // first card moved left by the rest (cut at the page edge).
+                    let step = tile.x + gap;
+                    let c = match self.scroll.rows.get_mut(ri) {
+                        Some(a) => {
+                            a.follow(rs.left as f32);
+                            if self.layout_log
+                                && let Some(f) = a.frame(now)
+                            {
+                                eprintln!("{}", crate::browse_scroll::log_line(&format!("row={ri}"), f, step));
+                            }
+                            a.pos(now).max(0.0)
+                        }
+                        None => rs.left as f32,
+                    };
+                    let first = c.floor() as usize;
+                    let mut x = area.left() + edge - (c - first as f32) * step;
+                    for ci in first..rs.row.items.len() {
                         if x > area.right() {
                             break;
                         }
@@ -5297,7 +5355,7 @@ impl App {
                         if let Some(n) = home::rank_of(&rs.row.context, ci) {
                             home::draw_rank(&p, r, n);
                         }
-                        x += tile.x + gap;
+                        x += step;
                     }
                     if x <= area.right() && (rs.loading || rs.failed) {
                         let r = Rect::from_min_size(Pos2::new(x, ty), tile);
@@ -5351,6 +5409,10 @@ impl App {
         }
         if let Some((ri, right)) = arrow {
             self.model.row_page(ri, right, now);
+            // One page moves in `PAGE` (UX-SMOOTH-SCROLL).
+            if let (Some(a), Some(r)) = (self.scroll.rows.get_mut(ri), self.model.home.rows.get(ri)) {
+                a.scroll_to(r.left as f32, crate::theme::scroll::PAGE, now);
+            }
         }
         if retry {
             self.model.retry("click", now);
@@ -5535,13 +5597,7 @@ impl eframe::App for App {
         {
             self.transit_fail(format!("下一季的集數沒有載入（{e}）"), now);
         }
-        if self.flow.transit.is_some() {
-            // The transition takes the keys; the page takes none (REQ-UX-035).
-            self.transit_input(now);
-        } else {
-            let field_focused = self.model.page() == PageKind::Search && self.model.search.focus.is_none();
-            self.input(now, field_focused);
-        }
+        self.scrolled_input(now);
 
         self.art.frame += 1;
         self.art.loading = 0;
@@ -5608,7 +5664,15 @@ impl eframe::App for App {
                     }
                     let art = &mut self.art;
                     let mut tex = |ctx: &egui::Context, k: &TitleKey, img: &Image| art.texture(ctx, k, img);
-                    let list = details::draw_details(ui, area, &mut self.model, &mut tex, now);
+                    // The episode list at its animated line (UX-SMOOTH-SCROLL), in `EP_H` points.
+                    let ep = self.model.details.as_ref().map_or(0.0, |d| d.ep_top as f32);
+                    self.scroll.ep.follow(ep);
+                    if self.layout_log
+                        && let Some(f) = self.scroll.ep.frame(now)
+                    {
+                        eprintln!("{}", crate::browse_scroll::log_line("details", f, crate::theme::detail::EP_H));
+                    }
+                    let list = details::draw_details(ui, area, &mut self.model, &mut tex, self.scroll.ep.pos(now), now);
                     if self.layout_log
                         && let (Some(l), Some(d)) = (list, self.model.details.as_ref())
                     {
@@ -5667,6 +5731,10 @@ impl eframe::App for App {
         }
         self.art.was_loading = loading;
         self.art.end_frame();
+        // A scroll animation runs: the next frame now; none once it ended (idle CPU).
+        if self.scroll.settle(now) {
+            self.ctx.request_repaint();
+        }
         // Debounce after the text field ran this frame.
         let debounce = self.model.tick(now);
         self.flush();
@@ -5733,6 +5801,7 @@ fn tap_events(pos: Pos2) -> [Vec<Event>; 3] {
 /// - `text=<text>`: text input, as an IME commit or typed characters would give (`;` not allowed).
 /// - `click=<row>,<col>`: click a home tile.
 /// - `wheel=<n>`: `n` wheel notches (negative: down), -100 to 100.
+/// - `hwheel=<n>`: `n` horizontal wheel notches (negative: right, egui's sign), -100 to 100.
 /// - `tap=<x>,<y>`: move the mouse to `x`,`y` (points, as in the `[ui] layout` line), then
 ///   press and release the primary button there, one frame each (for the playback screen).
 /// - `hover=<x>,<y>`: move the mouse to `x`,`y` only (the row arrows show, UX-HOME).
@@ -5753,7 +5822,7 @@ fn parse_script(s: &str) -> VecDeque<(Duration, String)> {
                 .split_once(':')
                 .and_then(|(t, a)| Some((t.trim().parse::<f64>().ok().filter(|t| *t <= SCRIPT_MAX_SECS)?, a)))
                 .and_then(|(t, a)| Some((Duration::try_from_secs_f64(t).ok()?, a.to_string())))
-                .filter(|(_, a)| a.strip_prefix("wheel=").is_none_or(|n| wheel_arg(n).is_some()));
+                .filter(|(_, a)| a.strip_prefix("wheel=").or_else(|| a.strip_prefix("hwheel=")).is_none_or(|n| wheel_arg(n).is_some()));
             if item.is_none() {
                 eprintln!("[browse] NFVIEW_UI_SCRIPT: bad item {x}");
             }
@@ -5892,6 +5961,7 @@ mod tests {
             hand: false,
             layout_log: false,
             last_layout: HashMap::new(),
+            scroll: Default::default(),
         };
         (app, tx)
     }
@@ -6079,6 +6149,76 @@ mod tests {
         assert_eq!(app.model.home.scroll, 40.0, "1 line: 40 points down");
         assert_eq!(wheel(&mut app, egui::MouseWheelUnit::Line, Vec2::new(0.0, 1.0), false), (0, 2));
         assert_eq!(app.model.home.scroll, 0.0);
+    }
+
+    // ---- UX-SMOOTH-SCROLL: input moves smoothly, other changes jump (REQ-UX-068) ----
+
+    /// One frame of input as `ui` runs it (`scrolled_input`), at `now`.
+    fn scroll_pass(app: &mut App, events: Vec<Event>, now: Instant) {
+        app.ctx.begin_pass(egui::RawInput { events, ..Default::default() });
+        app.scrolled_input(now);
+        app.ctx.end_pass().textures_delta.clear();
+    }
+
+    /// The vertical wheel: the target is 1 line down at once, the drawn position gets there
+    /// in `STEP`, only down. 3 notches add up; one up from the middle goes back from there.
+    /// A change outside the input (a data reload) jumps.
+    #[test]
+    fn wheel_moves_smoothly() {
+        use crate::theme::scroll::STEP;
+        let mut app = wheel_app();
+        let t0 = Instant::now();
+        let notch = |dy: f32| Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: Vec2::new(0.0, dy), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Modifiers::NONE };
+        let down = notch(-1.0);
+        scroll_pass(&mut app, vec![down.clone()], t0);
+        assert_eq!(app.model.home.scroll, 40.0);
+        assert_eq!((app.scroll.page.pos(t0), app.scroll.page.target()), (0.0, 40.0));
+        let mut last = 0.0;
+        for ms in (0..=200).step_by(10) {
+            let p = app.scroll.page.pos(t0 + Duration::from_millis(ms));
+            assert!(p >= last && p <= 40.0);
+            last = p;
+        }
+        assert_eq!(app.scroll.page.pos(t0 + STEP), 40.0);
+        // 3 notches within 100 ms: 3 lines in all, no jump back.
+        let t1 = t0 + Duration::from_secs(1);
+        for k in 0..3 {
+            let t = t1 + Duration::from_millis(30 * k);
+            let before = app.scroll.page.pos(t);
+            scroll_pass(&mut app, vec![down.clone()], t);
+            assert_eq!(app.scroll.page.pos(t), before);
+        }
+        assert_eq!(app.scroll.page.target(), 160.0);
+        // One up in the middle: from where it is, up.
+        let t2 = t1 + Duration::from_millis(120);
+        let mid = app.scroll.page.pos(t2);
+        assert!(mid > 40.0 && mid < 160.0, "{mid}");
+        scroll_pass(&mut app, vec![notch(1.0)], t2);
+        assert_eq!((app.scroll.page.pos(t2), app.scroll.page.target()), (mid, 120.0));
+        assert!(app.scroll.page.pos(t2 + Duration::from_millis(50)) < mid);
+        // Not by the input (e.g. lines above came in): a jump.
+        app.scroll.settle(t2 + STEP);
+        app.model.scroll_to(200.0);
+        scroll_pass(&mut app, vec![], t2 + STEP);
+        assert!(!app.scroll.page.running());
+        assert_eq!(app.scroll.page.pos(t2 + STEP), app.model.home.scroll);
+    }
+
+    /// A key that moves the row: the row's first column moves smoothly to its new place.
+    #[test]
+    fn row_moves_smoothly() {
+        let mut app = wheel_app();
+        app.model.home.vis_cols = 2;
+        let t0 = Instant::now();
+        let right = Event::Key { key: Key::ArrowRight, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        scroll_pass(&mut app, vec![right.clone()], t0);
+        assert!(!app.scroll.rows[0].running(), "col 1 is in view: no scroll");
+        scroll_pass(&mut app, vec![right], t0);
+        assert_eq!(app.model.home.rows[0].left, 1);
+        let a = app.scroll.rows[0];
+        assert!(a.running());
+        assert_eq!((a.pos(t0), a.target()), (0.0, 1.0));
+        assert_eq!(a.pos(t0 + crate::theme::scroll::STEP), 1.0);
     }
 
     #[test]

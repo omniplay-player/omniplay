@@ -35,7 +35,7 @@
 
 ## 結果
 
-`[ui] scroll` 的分段（`ms_eq` 是 pos 等於 target 的第 1 行的 ms）：
+`[ui] scroll` 依觸發步驟分段。`ms_eq` 是 pos 第 1 次等於 target 時的 ms：
 
 ```
 page      by=[t=3.000 wheel=-1] n=13 start=0.0 end=40.0 ms_eq=184 mono=True err=0.0

@@ -237,12 +237,19 @@ pub struct ListShown {
     pub focused: bool,
 }
 
+/// The episode list and drags (UX-FLICK-SCROLL): `clicks` false drops the clicks of this frame
+/// (a drag ended, or the press stopped a fling); `list` is set to the episode list's rectangle.
+pub struct EpDrag {
+    pub clicks: bool,
+    pub list: Option<Rect>,
+}
+
 /// The details page as a panel over the page under it (drawn before, in `area`). `tex`: the
 /// texture of an image of a title or an episode (the poster loader of `browse.rs`). Returns the
 /// 我的清單 button when it is drawn.
 /// `ep_pos`: the animated first episode line (UX-SMOOTH-SCROLL, `DetailsState::ep_top` is the
 /// target).
-pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn FnMut(&egui::Context, &TitleKey, &Image) -> Option<egui::TextureId>, ep_pos: f32, now: Instant) -> Option<ListShown> {
+pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn FnMut(&egui::Context, &TitleKey, &Image) -> Option<egui::TextureId>, ep_pos: f32, drag: &mut EpDrag, now: Instant) -> Option<ListShown> {
     let list = m.details.as_ref().and_then(|d| m.list_button(&d.key));
     let mut shown = None;
     let d = m.details.as_ref()?;
@@ -391,6 +398,7 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
             return apply(m, hit, Some(vis), now, shown);
         }
         _ => {
+            drag.list = Some(list);
             let lp = ui.painter_at(list);
             // While it moves, the first line is cut at the list top and one more line fills
             // the bottom (cut at the list bottom).
@@ -440,7 +448,7 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
             }
         }
     }
-    apply(m, hit, Some(vis), now, shown)
+    apply(m, hit.filter(|_| drag.clicks), Some(vis), now, shown)
 }
 
 /// Act on `hit` after the drawing; `vis`: the episode lines that fit. Returns `shown`.
@@ -733,7 +741,7 @@ mod tests {
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
         let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
             let ep = m.details.as_ref().map_or(0.0, |d| d.ep_top as f32);
-            draw_details(ui, screen, m, &mut |_, _, _| None, ep, t);
+            draw_details(ui, screen, m, &mut |_, _, _| None, ep, &mut EpDrag { clicks: true, list: None }, t);
         });
         // The first pass uploads the font atlas. No renderer applies it here; epaint's debug
         // assert fails when an unapplied TexturesDelta is dropped.

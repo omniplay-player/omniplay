@@ -703,6 +703,34 @@ qa 的數值（影集 81697769 第 1 季，第 5 集 81697779）：
 
 **[不確定]** 電影的 `postplay` 結構沒有觀察（R-UXDATA-obs B3）。電影不讀 `postplay`。
 
+### 2.10 影集目前這一集（卡片）
+
+來源：lead 決定 112 與補充（`handoff/KICKOFF-lead.md`）。用途：展開卡片與「繼續觀看」排的影集進度與集名（REQ-UX-004、006，UX-CARD）。本節用 2.10 的節號，不移動第 3～7 節的節號。
+
+請求（1 個請求，`Catalog::current`）：
+
+```
+["videos",[<影集 id>,…],"current",["title","summary","runtime","bookmarkPosition"]]
+```
+
+- `current` 的讀法和 2.2 節詳細資料的 `current` 相同（`Catalog::details`，UX-DETAILS）：`videos.<影集 id>.current` 是指向集節點的 ref。
+- 欄位清單和首頁的片名欄位相同（`ITEM_FIELDS`）。集名是 `title`，季與集數是 `summary.season`、`summary.episode`（和 2.3.2 節集清單的 `summary` 相同的欄位名稱）。長度與 bookmark 的單位是秒，-1 代表沒有。
+- 沒有 `current` 的影集不在結果中。缺欄位時該值是空的，不 panic。
+
+送出時機（瀏覽畫面的 `Model::want_current`）：
+
+| 時機 | id 清單 | 次數 |
+|---|---|---|
+| 卡片開始展開（滑鼠停留 0.4 秒） | 這部影集 1 個 | 每部影集 1 次 |
+| 「繼續觀看」排的 1 頁載入完成 | 這一頁中、首頁資料沒有進度的影集 | 每頁 1 次 |
+
+- 結果依片子 id 快取，首頁重新載入時清除。快取中已有的影集不再送出。
+- 請求失敗時，這些影集記成失敗，卡片不顯示進度與集名。首頁重新載入前不再送出。
+- log：`card current request service=<服務> why=<card|row> ids=<數量>`，結果是 `card current ready ... found=<數量>` 或 `card current failed ...`。不印片名。
+- 電影不送這個請求：首頁資料已有 `runtime` 與 `bookmarkPosition`。
+- **[不確定]** `current` 的 `summary` 有沒有 `episode`，沒有真實回應的紀錄（`docs/qa/R-UXDATA-obs.md` 沒有記錄 `current` 的回應內容）。沒有集數時，卡片只顯示季與集名。首頁的影集節點有沒有目前集的 `bookmarkPosition` 與 `runtime` 也沒有確認（第 7 節 Q4 只確認有 bookmark）。有的時候直接用，不送請求。
+- Disney+ 沒有這個資料（`Source::current` 的預設值是空的），卡片不顯示影集的進度與集名。
+
 ## 3. 觀看進度回報（B4）
 
 ### 3.1 端點與請求

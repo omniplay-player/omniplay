@@ -117,7 +117,9 @@ for i, tid in enumerate(cw_ids):
     bookmarks[str(tid)] = [total * (5 + (i * 5) % 95) // 100, total]
 
 rows = [
-    {"context": "continueWatching", "name": "繼續觀看", "items": cw_ids, "progress": bookmarks},
+    # The last 2 items are shows of titles-ux-card.json (gen-ux-card.py) without home progress:
+    # their progress comes from their current episode (UX-CARD, REQ-UX-006).
+    {"context": "continueWatching", "name": "繼續觀看", "items": cw_ids + [89302, 89305], "progress": bookmarks},
     {"context": "trendingNow", "name": "熱門話題", "items": pick(90, 2)},
     {"context": "newRelease", "name": "新上架", "items": pick(60, 3)},
     {"context": "genre", "name": "動作與冒險", "items": pick(48, 4)},

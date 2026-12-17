@@ -34,7 +34,21 @@
 | 15 | 片頭的位置：播 1 部有片頭的影集，網頁版有沒有「跳過片頭」按鈕，出現與消失的時間。manifest 或其他回應中片頭區段的欄位名稱與型別（`docs/ux-flow/research.md` 第 7 節第 1、2 項：manifest 有沒有片頭位置、「略過介紹」對應什麼區段）。Disney+ 同樣的項目用 Disney+ 帳號另外做。只記欄位名稱、型別與時間 | `docs/ux-flow/research.md` 第 1、7 節（UX-SKIP-NF） |
 | 16 | 我的清單的寫入：網頁版加入與移出我的清單時，`AddToPlaylist`、`RemoveFromPlaylist` 的 persistedQuery `id` 與版本、`entityId` 的格式、`trackId` 和哪個回應的欄位相同。會改帳號資料：只用原本不在清單的片，做完移除。不用播放 | `docs/ux-flow/research.md` 第 7 節第 8 項（UX-MYLIST-NF） |
 
+## 預告片（R-UXTRAILER，2026-12-18）
+
+- 來源：`wt/lead-build/trailer-obs-pm.md`。細節在 `docs/ux-flow/research-trailer.md` 第 7 節（PR #349）。
+- 網頁版的自動預告會取得 license。第 18～20 項要用 Netflix 租約，和要播放的項目排在同一次租約內做。做完確認 license 已釋放。
+- 用 nf-web Chrome（CDP 9336，無頭）。只記欄位名稱、數量、種類與 id。不記 URL 的查詢參數、token 與 license 內容。
+- research-trailer 的 T-5（名額已滿時開詳細視窗）不做（lead 決定）。它要同時播 2 部，違反單一租約的規則。
+
+| # | 項目 | 研究文件 | 結果給誰 |
+|---|---|---|---|
+| 18 | 滑鼠停在一般排的 1 張卡片，等預告播 10 秒，再移開。記錄：預告 id 的欄位名稱、`licensedmanifest` 的次數、license 請求的次數與時間點、移開後 10 秒內有沒有 release 請求、`<video>` 的解析度、編碼與有沒有加密 | T-1 | swe 或 sa（research-trailer 的 [待觀察]），lead |
+| 19 | 開 1 部電影的詳細視窗，預告播 10 秒後關閉。記錄第 18 項的內容。另記錄 `promoVideoId` 和播放的 `<video>` 來源是否對應，license 請求是預告的還是正片的 | T-2 | 同上 |
+| 20 | 在詳細視窗的「預告片和更多」區塊點 1 個預告。記錄網址的 id、`<video>` 有沒有加密、播放時有沒有 license 請求 | T-3 | 同上 |
+| 21 | Disney+：停在 1 張卡片 10 秒，再開 1 部片的詳細頁 10 秒。記錄網頁版是否自動播預告、`getPage` 回應的 `actions[].type` 清單、`mediaPayload` 的次數、播放清單 `#EXT-X-KEY` 的 `METHOD`、license 請求的次數。用 Disney+ 帳號，不用 Netflix 租約 | T-4 | 同上 |
+
 ## 規則
 
 - 只記版面、欄位名稱與數值。不截服務內容的畫面，不記帳號資料。
-- 第 1～5、7～9、11～17 項的結果出來前，這些項目對應的程式不改。
+- 第 1～5、7～9、11～21 項的結果出來前，這些項目對應的程式不改。

@@ -2266,3 +2266,12 @@ platform 回報第 6 步完成：主 tree 與 `../wt/platform-merge` 都在 `c89
 2. 新的 worktree 一律從 `origin/main`（新歷史）建立。舊歷史的本機分支與 worktree 不再合併，不 push，保留不刪。
 3. 新歷史的 commit id 和舊的不同。文件中已記錄的舊 commit id 不改，查詢時以 commit 訊息為準。
 4. 第 5 步（GitHub Support）由使用者送出，不擋派工。PUB-REPO 照補充 2 的條件，等 Support 處理完、lead 再掃描 1 次 0 筆後派。
+
+#### 決定 116 補充 6（未 push 的 commit 的作者，2026-12-17）
+
+lead 的補充 5 的 commit 用了全域設定的身分（真實姓名與 gmail）。這個 commit 還沒 push。
+
+1. coordinator 在主 tree 加 `git config --local` 的 wusung 身分。worktree 共用這個設定。
+2. platform 用 `git rebase --exec 'git commit --amend --reset-author --no-edit' origin/main` 重設 2 個未 push 的 commit。結果：作者與提交者都是 wusung 的 noreply 地址，內容不變，已 push（main `1cdd2dc6`）。
+3. 只能改還沒 push 的 commit。已 push 的歷史仍然禁止改寫。
+4. platform 每次 push 前檢查 `git log origin/main..main --format='%an %ae'`，只能有 wusung。有其他身分時不 push，通知 lead。

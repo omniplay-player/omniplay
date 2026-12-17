@@ -253,7 +253,7 @@ POST <memberapi>/pathEvaluator?<查詢參數>&method=call
 
 **Background:** 第 7 節與 8.1 節。omniplay 用 Falcor get 讀 `postplay`，服務不回。網頁版用 Falcor call。
 
-**相依：** 8.3 節 O-PP2 的 3 個 `param`。lead 可以先派工，swe 先寫第 1～4 步。O-PP2 完成後再填 `param` 的值。
+**相依：** 沒有。O-PP2 已完成（8.5 節）。
 
 **Scope:** `src/catalog.rs`（`postplay`、新的 call 請求函式、測試）、`docs/catalog/api.md`（2.9 節、1.4 節、2.7 節的 `callPath` 列）。
 
@@ -264,8 +264,9 @@ POST <memberapi>/pathEvaluator?<查詢參數>&method=call
    - 本文：`callPath=`、每個參數 1 個 `param=`、`authURL=`。每個值是不含空白的 JSON，再用 `form_encode`。
    - header、重試、HTTP 401／404 時重新讀 `/browse` 的處理，和 `path_request` 相同。可以把共用的部分抽成 1 個函式。
    - 回應用 `parse_graph` 取 `jsonGraph`。
-2. `Catalog::postplay` 改用第 1 步的函式：`call_path` 是 `["videos",<id>,"postplay"]`，`params` 是 O-PP2 的 3 個值。
-   - 值要用片子 id 或 `trackId` 時，`Source::postplay` 的參數照需要增加。改 `src/browse.rs` 的呼叫時，先向 lead 說明 Scope。
+2. `Catalog::postplay` 改用第 1 步的函式：`call_path` 是 `["videos",<id>,"postplay"]`。
+   - `params` 是常數 `["webp", false, false]`，依這個順序送出（O-PP2）。
+   - 不用片子 id 或 `trackId`。`Source::postplay` 與 `src/browse.rs` 不改。
 3. `parse_postplay` 不改。
 4. log 不改：成功時 `postplay id=<id>: next=<id> seamless_ms=<值>`，失敗時 `postplay: none (<原因>)`。不印本文與 `param` 的值。
 5. header 不改。qa 實測仍是 `postplay: none (no postplay)` 時，triage 再判讀 header（qa 8.1 節的表）。
@@ -278,7 +279,7 @@ POST <memberapi>/pathEvaluator?<查詢參數>&method=call
 
 1. `cargo test`：
    - call 請求的網址有 `method=call`、`withSize=true`、`materialize=true`。其他 get 請求的網址不變（現有測試）。
-   - 本文等於 `callPath=<編碼後的路徑>&param=...&param=...&param=...&authURL=...`，JSON 不含空白，`param` 依順序。
+   - 本文等於 `callPath=["videos",<id>,"postplay"]&param="webp"&param=false&param=false&authURL=<值>`。各值再經 `form_encode`，JSON 不含空白。測試用固定的 id 比對整個字串。
    - `postplay` 的假回應照舊解析（現有的 `postplay_parse`、`postplay_shapes`、`postplay_missing_fields`）。
    - 請求失敗、HTTP 401 後重新讀 `/browse` 的處理和 get 相同。
 2. `--fake` 的換集流程不變。
@@ -298,8 +299,4 @@ cargo test --release --lib catalog::tests::postplay
 來源：`docs/qa/DEF-NEXT-START-POS.md` 第 9 節。
 
 - 3 個 `param` 依序是 `"webp"`、`false`、`false`。都是 JSON 常數，沒有識別碼。
-- 8.4 節交接單照下面的修改派工：
-  - **相依：** 刪除。O-PP2 已完成。
-  - **Steps 第 2 步：** `params` 是常數 `["webp", false, false]`，依這個順序送出。不用片子 id 或 `trackId`，`Source::postplay` 與 `src/browse.rs` 不改。
-  - **Acceptance Criteria 第 1 項：** 本文等於 `callPath=["videos",<id>,"postplay"]&param="webp"&param=false&param=false&authURL=<值>`（各值再經 `form_encode`）。測試用固定的 id 比對整個字串。
-- 其他步驟不變。
+- 已經寫進 8.4 節的「相依」、Steps 第 2 步與 Acceptance Criteria 第 1 項。

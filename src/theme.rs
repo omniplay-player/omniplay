@@ -1150,6 +1150,31 @@ pub mod scroll {
     pub const PAGE: Duration = Duration::from_millis(400);
 }
 
+/// Drag and fling scrolling (UX-FLICK-SCROLL, REQ-UX-069, `docs/design/UX-FLICK-SCROLL.md`).
+pub mod flick {
+    use std::time::Duration;
+
+    // --- 距離 ---
+    /// A press that moves more than this (logical pixels) is a drag, not a click. Same as the
+    /// window drag of the player (REQ-PLAY-044, `ui.rs` `DRAG_START`) and egui's click limit
+    /// (`max_click_dist`).
+    pub const DRAG_START: f32 = 6.0;
+
+    // --- 速度 ---
+    /// Below this speed (logical pixels per second) a release does not fling.
+    pub const MIN_SPEED: f32 = 200.0;
+    /// Speeds above this count as this (a fling of at most `MAX_SPEED` x `FLING` / 3 points).
+    pub const MAX_SPEED: f32 = 8000.0;
+
+    // --- 時間 ---
+    /// The speed of a release: the average over this time before it.
+    pub const SPEED_WINDOW: Duration = Duration::from_millis(100);
+    /// The longest fling (it stops sooner at an end of the page or row).
+    pub const FLING: Duration = Duration::from_millis(1500);
+    /// No touchpad `End` this long after its last move: the fingers left (lead decision 115).
+    pub const PAN_TIMEOUT: Duration = Duration::from_millis(100);
+}
+
 pub mod test_window {
     use eframe::egui::Color32;
 

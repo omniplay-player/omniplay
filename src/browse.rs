@@ -2416,7 +2416,7 @@ impl Model {
             self.home.moved = true;
         }
         if dy != 0.0 {
-            self.focus_into_view(dy > 0.0, now);
+            self.focus_into_view(dy > 0.0, "wheel", now);
         }
         let h = &self.home;
         let (c, left) = h.rows.get(h.focus).map_or((0, 0), |r| (r.col, r.left));
@@ -2424,11 +2424,68 @@ impl Model {
         self.log(now, line);
     }
 
-    /// After a wheel scroll: when the focused row is fully out of view, the focus goes to the
+    /// A drag or fling of the page (UX-FLICK-SCROLL, REQ-UX-069): the page position to `y`
+    /// points, kept in range (`scroll_to`). The focus as for the wheel (REQ-BRW-011, lead
+    /// decision 105). Returns the position.
+    pub fn drag_page(&mut self, y: f32, now: Instant) -> f32 {
+        if self.page() != PageKind::Home || self.home.sections.is_empty() {
+            return self.home.scroll;
+        }
+        let before = self.home.scroll;
+        self.scroll_to(y);
+        let s = self.home.scroll;
+        if s != before {
+            self.home.moved = true;
+            self.focus_into_view(s > before, "drag", now);
+        }
+        s
+    }
+
+    /// A drag or fling of row `ri` (UX-FLICK-SCROLL): its first column to `c` (columns, may be
+    /// between two cards), kept between the row's two ends. The target `RowState::left` is the
+    /// nearest whole card. When the focused card of the row goes out of view, the focus goes to
+    /// the row's first card in view (REQ-UX-069). Returns the kept position.
+    pub fn drag_row(&mut self, ri: usize, c: f32, now: Instant) -> f32 {
+        let vis = self.home.vis_cols.max(1);
+        let Some(r) = self.home.rows.get_mut(ri) else { return c.max(0.0) };
+        let len = r.row.items.len();
+        let c = c.clamp(0.0, len.saturating_sub(vis) as f32);
+        let left = c.round() as usize;
+        if left != r.left {
+            r.left = left;
+            if r.col < left || r.col >= left + vis {
+                r.col = left.min(len.saturating_sub(1));
+            }
+            let col = r.col;
+            self.log(now, format!("row={ri} drag left={left} col={col}"));
+            self.maybe_more(ri, now);
+        }
+        c
+    }
+
+    /// A drag or fling of the episode list of the details page (UX-FLICK-SCROLL): its first
+    /// line to `e` (lines, may be between two), kept in range. The target `ep_top` is the
+    /// nearest whole line; the focused episode stays in view. Returns the kept position.
+    pub fn drag_ep(&mut self, e: f32, now: Instant) -> f32 {
+        let Some(d) = self.details.as_mut() else { return 0.0 };
+        let vis = d.ep_vis.max(1);
+        let len = d.episodes.len();
+        let e = e.clamp(0.0, len.saturating_sub(vis) as f32);
+        let top = e.round() as usize;
+        if top != d.ep_top {
+            d.ep_top = top;
+            d.ep_focus = d.ep_focus.clamp(top, (top + vis - 1).min(len.saturating_sub(1)).max(top));
+            let f = d.ep_focus;
+            self.log(now, format!("details drag top={top} focus={f}"));
+        }
+        e
+    }
+
+    /// After a wheel scroll or a drag (`via`): when the focused row is fully out of view, the focus goes to the
     /// first fully visible row (`down`) or the last one, at the same place in the row (the last
     /// tile of a shorter row). The page does not scroll. A focus on the billboard goes the same
     /// way once the billboard is fully out of view; a focus on the top bar stays.
-    fn focus_into_view(&mut self, down: bool, now: Instant) {
+    fn focus_into_view(&mut self, down: bool, via: &str, now: Instant) {
         let (s, v, row_h) = (self.home.scroll, self.home.view_h, self.home.row_h);
         match self.home.head.focus {
             Some(Focus::Billboard(_)) if s >= home::BILLBOARD_H => {}
@@ -2458,7 +2515,7 @@ impl Model {
         self.home.head.focus = None;
         self.fit_col(ri);
         let c = self.home.rows[ri].col;
-        self.log(now, format!("focus row={ri} col={c} via=wheel"));
+        self.log(now, format!("focus row={ri} col={c} via={via}"));
         self.maybe_more(ri, now);
     }
 
@@ -3785,6 +3842,8 @@ struct App {
     last_layout: HashMap<&'static str, String>,
     /// Smooth scrolling of the page, the home rows and the episode list (UX-SMOOTH-SCROLL).
     scroll: crate::browse_scroll::Scrolls,
+    /// Drag and fling (UX-FLICK-SCROLL).
+    flick: crate::browse_scroll::Flick,
 }
 
 pub struct Options {
@@ -3883,6 +3942,7 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
                 layout_log: std::env::var("NFVIEW_UI_LAYOUT").is_ok_and(|v| v == "1"),
                 last_layout: HashMap::new(),
                 scroll: Default::default(),
+                flick: Default::default(),
             }))
         }),
     )
@@ -4600,6 +4660,41 @@ impl App {
                     }
                     None => eprintln!("[browse] script: bad tap {arg}"),
                 },
+                // Drag and touchpad input (UX-FLICK-SCROLL): one group per frame; moves due in
+                // the same frame go into one group (the last position counts).
+                "press" | "release" => match tap_arg(arg) {
+                    Some(pos) => {
+                        let pressed = verb == "press";
+                        let button = Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+                        if pressed {
+                            self.inject.push_back(vec![Event::PointerMoved(pos)]);
+                        }
+                        self.inject.push_back(vec![button]);
+                        self.ctx.request_repaint();
+                    }
+                    None => eprintln!("[browse] script: bad {verb} {arg}"),
+                },
+                "move" => match tap_arg(arg) {
+                    Some(pos) => self.inject_merged(Event::PointerMoved(pos)),
+                    None => eprintln!("[browse] script: bad move {arg}"),
+                },
+                "pan" => match pan_arg(arg) {
+                    Some((phase, delta)) => {
+                        let ev = Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, phase, source: egui::MouseWheelSource::Unknown, modifiers: Modifiers::NONE };
+                        if phase == egui::TouchPhase::Move {
+                            self.inject_merged(ev);
+                        } else {
+                            self.inject.push_back(vec![ev]);
+                            self.ctx.request_repaint();
+                        }
+                    }
+                    None => eprintln!("[browse] script: bad pan {arg}"),
+                },
+                // The browse window full screen or back (REQ-UX-069 (9): the same drag rules).
+                "fullscreen" => match arg {
+                    "on" | "off" => self.ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(arg == "on")),
+                    _ => eprintln!("[browse] script: bad fullscreen {arg}"),
+                },
                 "size" => match tap_arg(arg).filter(|p| p.x >= 200.0 && p.y >= 200.0) {
                     // The window's least width (`with_min_inner_size`): the compositor keeps a user
                     // resize to it, but not a resize the program asks for, so clamp here too.
@@ -4625,6 +4720,22 @@ impl App {
         }
     }
 
+    /// Inject `ev` (a pointer move or a touchpad move) at the next frame: into the last waiting
+    /// group when that has only the same kind of event, so the moves do not lag behind.
+    fn inject_merged(&mut self, ev: Event) {
+        let kind = |e: &Event| match e {
+            Event::PointerMoved(_) => 1,
+            Event::MouseWheel { phase: egui::TouchPhase::Move, unit: egui::MouseWheelUnit::Point, .. } => 2,
+            _ => 0,
+        };
+        let k = kind(&ev);
+        match self.inject.back_mut() {
+            Some(g) if k != 0 && !g.is_empty() && g.iter().all(|e| kind(e) == k) => g.push(ev),
+            _ => self.inject.push_back(vec![ev]),
+        }
+        self.ctx.request_repaint();
+    }
+
     /// Program-internal screenshot of the next frame to a PNG file (no desktop capture).
     /// While a title plays, only of public test content (`--fake`): a Netflix frame is refused
     /// (`ui::shot`).
@@ -4640,6 +4751,7 @@ impl App {
     /// (data, script clicks) jump; the ones the input changes move in `STEP`.
     fn scrolled_input(&mut self, now: Instant) {
         self.scroll.sync(&self.model.scroll_targets(), None, now);
+        self.flick_input(now);
         if self.flow.transit.is_some() {
             // The transition takes the keys; the page takes none (REQ-UX-035).
             self.transit_input(now);
@@ -4648,6 +4760,277 @@ impl App {
             self.input(now, field_focused);
         }
         self.scroll.sync(&self.model.scroll_targets(), Some(crate::theme::scroll::STEP), now);
+    }
+
+    /// Drag and fling (UX-FLICK-SCROLL, REQ-UX-069, `docs/design/UX-FLICK-SCROLL.md`): the
+    /// presses, moves and releases of the primary button, and the touchpad sequences (wheel
+    /// events from `Start` to `End`). Those wheel events are taken out of the input, so the
+    /// wheel code (`input`) does not see them. A press, a wheel event or a key stops a fling.
+    /// Not on the playback screen (`ui` returns before this) and not under a menu or dialog.
+    fn flick_input(&mut self, now: Instant) {
+        use crate::browse_scroll::{Gesture, Src};
+        use egui::TouchPhase;
+        self.flick.no_click = false;
+        let page = self.model.page();
+        let ok = matches!(self.mode, Mode::Browse)
+            && self.flow.transit.is_none()
+            && self.profiles.menu.is_none()
+            && self.set.dialog.is_none()
+            && self.model.relogin.is_none()
+            && self.model.nav.menu.is_none()
+            && page != PageKind::Search;
+        if !ok {
+            self.drop_gesture(now);
+            self.flick.stopped = false;
+            return;
+        }
+        // The touchpad fingers left without `End` (lead decision 115).
+        if let Some(g) = self.flick.g.as_ref().filter(|g| g.pad) {
+            let due = g.last + crate::theme::flick::PAN_TIMEOUT;
+            if now >= due {
+                let last = g.last;
+                self.release(Src::Timeout, last, now);
+            } else {
+                self.ctx.request_repaint_after(due - now);
+            }
+        }
+        let (home, details) = (page == PageKind::Home && !self.model.home.sections.is_empty(), page == PageKind::Details);
+        let hover = self.ctx.input(|i| i.pointer.latest_pos());
+        let pad_ok = hover.is_some_and(|p| self.flick.under(p, home, details).any());
+        let pad_on = self.flick.g.as_ref().is_some_and(|g| g.pad);
+        let line_px = self.ctx.options(|o| o.input_options.line_scroll_speed);
+        let page_px = self.model.home.view_h;
+        // The events of this frame in order; the touchpad's are taken out.
+        let (events, stop) = self.ctx.input_mut(|i| {
+            let (mut out, mut stop, mut pad) = (Vec::new(), false, pad_on);
+            i.events.retain(|e| match e {
+                Event::PointerButton { button: egui::PointerButton::Primary, .. } | Event::PointerMoved(_) => {
+                    out.push(e.clone());
+                    true
+                }
+                Event::MouseWheel { phase: TouchPhase::Start, .. } if pad_ok => {
+                    pad = true;
+                    out.push(e.clone());
+                    false
+                }
+                Event::MouseWheel { phase, .. } if pad => {
+                    if matches!(phase, TouchPhase::End | TouchPhase::Cancel) {
+                        pad = false;
+                    }
+                    out.push(e.clone());
+                    false
+                }
+                Event::MouseWheel { .. } | Event::Key { pressed: true, .. } => {
+                    stop = true;
+                    true
+                }
+                _ => true,
+            });
+            (out, stop)
+        });
+        if stop {
+            self.stop_flings(now);
+        }
+        for e in events {
+            match e {
+                Event::PointerButton { pos, pressed: true, .. } => {
+                    self.flick.stopped = self.stop_flings(now);
+                    self.drop_gesture(now);
+                    let u = self.flick.under(pos, home, details);
+                    self.flick.g = u.any().then(|| Gesture::press(pos.to_vec2(), u, now));
+                }
+                Event::PointerMoved(pos) => {
+                    if let Some(g) = self.flick.g.as_mut().filter(|g| !g.pad) {
+                        let d = g.to(pos.to_vec2(), now);
+                        self.drag_move(d, now);
+                    }
+                }
+                Event::PointerButton { pressed: false, .. } => {
+                    if self.flick.g.as_ref().is_some_and(|g| !g.pad) {
+                        self.release(Src::Drag, now, now);
+                    }
+                    // Dragged, or the press only stopped a fling: no click (REQ-UX-069).
+                    self.flick.no_click |= self.flick.stopped;
+                    self.flick.stopped = false;
+                }
+                Event::MouseWheel { phase: TouchPhase::Start, .. } => {
+                    self.stop_flings(now);
+                    self.drop_gesture(now);
+                    let u = hover.map_or_else(Default::default, |p| self.flick.under(p, home, details));
+                    self.flick.g = Some(Gesture::pan(u, now));
+                }
+                Event::MouseWheel { phase: TouchPhase::Move, unit, delta, .. } => {
+                    let f = match unit {
+                        egui::MouseWheelUnit::Point => 1.0,
+                        egui::MouseWheelUnit::Line => line_px,
+                        egui::MouseWheelUnit::Page => page_px,
+                    };
+                    if let Some(g) = self.flick.g.as_mut().filter(|g| g.pad) {
+                        let cur = g.cur() + delta * f;
+                        let d = g.to(cur, now);
+                        if self.layout_log {
+                            eprintln!("[ui] pan dx={:.1} dy={:.1} t={:.3}", delta.x * f, delta.y * f, self.secs(now));
+                        }
+                        self.drag_move(d, now);
+                    }
+                }
+                Event::MouseWheel { .. } if self.flick.g.as_ref().is_some_and(|g| g.pad) => self.release(Src::Ended, now, now),
+                _ => {}
+            }
+        }
+    }
+
+    /// End a gesture without a release (another press, a dialog): a row or the episode list
+    /// held between two cards aligns.
+    fn drop_gesture(&mut self, now: Instant) {
+        if let Some(Some(s)) = self.flick.g.take().and_then(|g| g.on)
+            && let Some(a) = self.flick_anim(s)
+        {
+            a.snap(crate::theme::scroll::STEP, now);
+        }
+    }
+
+    /// The units of `s` in points: a row's card column, an episode line.
+    fn flick_unit(&self, s: crate::browse_scroll::Scroller) -> f32 {
+        use crate::browse_scroll::Scroller;
+        match s {
+            Scroller::Page => 1.0,
+            Scroller::Row(_) => self.flick.step.max(1.0),
+            Scroller::Ep => crate::theme::detail::EP_H,
+        }
+    }
+
+    /// The animation of `s`.
+    fn flick_anim(&mut self, s: crate::browse_scroll::Scroller) -> Option<&mut crate::browse_scroll::ScrollAnim> {
+        use crate::browse_scroll::Scroller;
+        match s {
+            Scroller::Page => Some(&mut self.scroll.page),
+            Scroller::Row(ri) => self.scroll.rows.get_mut(ri),
+            Scroller::Ep => Some(&mut self.scroll.ep),
+        }
+    }
+
+    /// The gesture moved; `decided`: the drag started in this move (`Gesture::to`). The
+    /// scroller follows the pointer: no animation (`ScrollAnim::jump`, `hold`).
+    fn drag_move(&mut self, decided: Option<Option<crate::browse_scroll::Scroller>>, now: Instant) {
+        use crate::browse_scroll::Scroller;
+        if let Some(d) = decided {
+            let start = d.and_then(|s| self.flick_anim(s).map(|a| a.pos(now)));
+            if let Some(g) = self.flick.g.as_mut() {
+                g.start = start.unwrap_or(0.0);
+            }
+            if self.layout_log {
+                let what = match d {
+                    Some(Scroller::Page) => "page".to_string(),
+                    Some(Scroller::Row(ri)) => format!("row={ri}"),
+                    Some(Scroller::Ep) => "details".to_string(),
+                    None => "none".to_string(),
+                };
+                eprintln!("[ui] drag {what} t={:.3}", self.secs(now));
+            }
+            // No card while it drags (REQ-UX-004).
+            self.close_card("drag", now);
+        }
+        let Some((Some(Some(s)), start, off)) = self.flick.g.as_ref().map(|g| (g.on, g.start, g.offset())) else { return };
+        let x = start + off / self.flick_unit(s);
+        self.scroll_at(s, x, now);
+    }
+
+    /// `s` at `x` (its units), kept in range by the model; the animation holds there.
+    fn scroll_at(&mut self, s: crate::browse_scroll::Scroller, x: f32, now: Instant) {
+        use crate::browse_scroll::Scroller;
+        match s {
+            Scroller::Page => {
+                let y = self.model.drag_page(x, now);
+                self.scroll.page.jump(y);
+            }
+            Scroller::Row(ri) => {
+                let c = self.model.drag_row(ri, x, now);
+                let left = self.model.home.rows.get(ri).map_or(0.0, |r| r.left as f32);
+                if let Some(a) = self.scroll.rows.get_mut(ri) {
+                    a.hold(c, left);
+                }
+            }
+            Scroller::Ep => {
+                let e = self.model.drag_ep(x, now);
+                let top = self.model.details.as_ref().map_or(0.0, |d| d.ep_top as f32);
+                self.scroll.ep.hold(e, top);
+            }
+        }
+    }
+
+    /// The gesture ended (`src`), its speed taken up to `end`. Fast enough: a fling, slowing
+    /// down to a stop in `FLING` at most, at an end of the page or row sooner; a row then
+    /// aligns to its nearest card in `STEP`. Else it stays (a row aligns).
+    fn release(&mut self, src: crate::browse_scroll::Src, end: Instant, now: Instant) {
+        use crate::browse_scroll::{fling_end, fling_time, Scroller};
+        use crate::theme::flick::{FLING, MAX_SPEED, MIN_SPEED, SPEED_WINDOW};
+        let Some(g) = self.flick.g.take() else { return };
+        if !g.pad {
+            self.flick.no_click = self.flick.stopped || g.on.is_some();
+        }
+        let Some(Some(s)) = g.on else { return };
+        let v = g.speed(end, SPEED_WINDOW).clamp(-MAX_SPEED, MAX_SPEED);
+        if self.layout_log {
+            eprintln!("[ui] fling v={:.0} src={} t={:.3} last={:.3}", v.abs(), src.name(), self.secs(now), self.secs(g.last));
+        }
+        let unit = self.flick_unit(s);
+        let Some(p) = self.flick_anim(s).map(|a| a.pos(now)) else { return };
+        let what = match s {
+            Scroller::Page => "page".to_string(),
+            Scroller::Row(ri) => format!("row={ri}"),
+            Scroller::Ep => "details".to_string(),
+        };
+        self.model.log(now, format!("drag end {what} pos={:.1} v={v:.0} src={}", p * unit, src.name()));
+        let step = crate::theme::scroll::STEP;
+        if v.abs() < MIN_SPEED {
+            if let Some(a) = self.flick_anim(s) {
+                a.snap(step, now);
+            }
+            return;
+        }
+        let vu = v / unit;
+        let to = fling_end(p, vu, FLING);
+        let kept = match s {
+            Scroller::Page => self.model.drag_page(to, now),
+            Scroller::Row(ri) => self.model.drag_row(ri, to, now),
+            Scroller::Ep => self.model.drag_ep(to, now),
+        };
+        let target = match s {
+            Scroller::Page => kept,
+            Scroller::Row(ri) => self.model.home.rows.get(ri).map_or(kept, |r| r.left as f32),
+            Scroller::Ep => self.model.details.as_ref().map_or(kept, |d| d.ep_top as f32),
+        };
+        let fd = fling_time(p, kept, vu, FLING);
+        if let Some(a) = self.flick_anim(s) {
+            a.fling(kept, fd, target, step, now);
+        }
+    }
+
+    /// Stop every fling where it is (REQ-UX-069): the page stays there, a row or the episode
+    /// list aligns from there. Returns whether one ran.
+    fn stop_flings(&mut self, now: Instant) -> bool {
+        use crate::browse_scroll::Scroller;
+        let mut any = false;
+        let mut list = vec![Scroller::Page, Scroller::Ep];
+        list.extend((0..self.scroll.rows.len()).map(Scroller::Row));
+        for s in list {
+            let Some(p) = self.flick_anim(s).filter(|a| a.flinging()).map(|a| a.pos(now)) else { continue };
+            any = true;
+            self.scroll_at(s, p, now);
+            if let Some(a) = self.flick_anim(s) {
+                a.snap(crate::theme::scroll::STEP, now);
+            }
+        }
+        if any {
+            self.model.log(now, "fling stop");
+        }
+        any
+    }
+
+    /// A drag or a fling is on: no card opens (REQ-UX-004).
+    fn flicking(&self) -> bool {
+        self.flick.dragging() || self.scroll.page.flinging() || self.scroll.ep.flinging() || self.scroll.rows.iter().any(|a| a.flinging())
     }
 
     /// One focus step per wheel notch: vertical between rows, horizontal (or Shift) in a row.
@@ -5180,6 +5563,8 @@ impl App {
     }
 
     fn draw_home(&mut self, ui: &mut egui::Ui, area: Rect, now: Instant) {
+        self.flick.area = None;
+        self.flick.rows.clear();
         if self.model.home.sections.is_empty() {
             // Every service removed (REQ-MSV-053): a message and the add button, no error.
             if svcset::draw_empty(ui, area) {
@@ -5202,8 +5587,12 @@ impl App {
         let mut bars = Vec::new();
         let mut focus_ring = None;
         let mut row_tops = Vec::new();
-        // A card opens only for the mouse on the home rows of this page (REQ-UX-004).
-        let hover_ok = ui.is_enabled() && self.model.page() != PageKind::Search && self.model.nav.menu.is_none() && matches!(self.mode, Mode::Browse);
+        // A card opens only for the mouse on the home rows of this page (REQ-UX-004), not while
+        // a drag or fling moves them (UX-FLICK-SCROLL).
+        let hover_ok = ui.is_enabled() && self.model.page() != PageKind::Search && self.model.nav.menu.is_none() && matches!(self.mode, Mode::Browse) && !self.flicking();
+        // Drags start on this area, sideways on a row's cards (UX-FLICK-SCROLL).
+        self.flick.area = Some(area);
+        self.flick.step = tile.x + gap;
         let mut under = None;
         // The window size or the page may have changed: keep the page position in range.
         self.model.scroll_to(self.model.home.scroll);
@@ -5365,6 +5754,7 @@ impl App {
                     // Row arrows (UX-HOME, REQ-UX-003), after the tiles so they take the click.
                     let row = Rect::from_min_max(Pos2::new(area.left(), y), Pos2::new(area.right(), y + row_h)).intersect(area);
                     let band = Rect::from_min_size(Pos2::new(area.left(), ty), Vec2::new(area.width(), tile.y));
+                    self.flick.rows.push((ri, band.intersect(area)));
                     let vis = h.vis_cols.max(1);
                     let (can_l, can_r) = (rs.left > 0, rs.left + vis < rs.row.items.len());
                     if let Some(right) = home::row_arrows(ui, row, band, can_l, can_r, egui::Id::unique(("row-arrow", ri))) {
@@ -5400,7 +5790,11 @@ impl App {
             let f = focus_ring.map_or("-".to_string(), |r| format!("{:.0},{:.0},{:.0},{:.0} ring={:.0}:{} radius={:.0}", r.left(), r.top(), r.width(), r.height(), crate::theme::home::FOCUS_W, c(crate::theme::home::FOCUS), band.radius_card));
             self.layout("focus-tile", format!("[ui] layout focus tile={f}"));
         }
-        let card = self.hover_card(ui.ctx(), area, under, hover_ok, now);
+        let mut card = self.hover_card(ui.ctx(), area, under, hover_ok, now);
+        if self.flick.no_click {
+            // A drag ended, or the press stopped a fling: no click (REQ-UX-069).
+            (clicked, pressed, arrow, card) = (None, None, None, None);
+        }
         if let Some(b) = pressed {
             self.model.billboard_press(b, now);
         }
@@ -5672,7 +6066,9 @@ impl eframe::App for App {
                     {
                         eprintln!("{}", crate::browse_scroll::log_line("details", f, crate::theme::detail::EP_H));
                     }
-                    let list = details::draw_details(ui, area, &mut self.model, &mut tex, self.scroll.ep.pos(now), now);
+                    let mut drag = details::EpDrag { clicks: !self.flick.no_click, list: None };
+                    let list = details::draw_details(ui, area, &mut self.model, &mut tex, self.scroll.ep.pos(now), &mut drag, now);
+                    self.flick.ep = drag.list;
                     if self.layout_log
                         && let (Some(l), Some(d)) = (list, self.model.details.as_ref())
                     {
@@ -5787,6 +6183,65 @@ fn tap_arg(arg: &str) -> Option<Pos2> {
     (x.is_finite() && y.is_finite()).then(|| Pos2::new(x, y))
 }
 
+/// `pan=<start|end|cancel|dx,dy>`: a touchpad wheel event, its phase and delta (points; a
+/// `dx,dy` is a `Move`, negative `dy`: the page down, egui's sign as for `wheel=`).
+fn pan_arg(arg: &str) -> Option<(egui::TouchPhase, Vec2)> {
+    match arg.trim() {
+        "start" => Some((egui::TouchPhase::Start, Vec2::ZERO)),
+        "end" => Some((egui::TouchPhase::End, Vec2::ZERO)),
+        "cancel" => Some((egui::TouchPhase::Cancel, Vec2::ZERO)),
+        a => tap_arg(a).map(|p| (egui::TouchPhase::Move, p.to_vec2())),
+    }
+}
+
+/// Numbers of a script argument `a,b,...`: `min` to `max` finite numbers.
+fn nums(arg: &str, min: usize, max: usize) -> Option<Vec<f32>> {
+    let v: Vec<f32> = arg.split(',').map(|x| x.trim().parse::<f32>().ok().filter(|x| x.is_finite())).collect::<Option<_>>()?;
+    (min..=max).contains(&v.len()).then_some(v)
+}
+
+/// Longest `drag=` or `swipe=` (ms), and most `swipe=` moves.
+const GESTURE_MAX_MS: f32 = 10_000.0;
+const SWIPE_MAX: f32 = 100.0;
+
+/// The items of a `drag=` or `swipe=` at `t` (UX-FLICK-SCROLL); None: another action (kept as
+/// it is), Some(None): bad.
+/// - `drag=<x>,<y>,<dx>,<dy>,<ms>[,<hold ms>]`: press at `x`,`y`, move by `dx`,`dy` in `ms`
+///   (one move per 10 ms), stay `hold` ms, release.
+/// - `swipe=<dx>,<dy>,<n>,<ms>[,noend]`: touchpad `start`, `n` moves of `dx`,`dy` every `ms`, then
+///   `end` `ms` after the last move (none with `noend`).
+#[allow(clippy::option_option)]
+fn expand(t: Duration, a: &str) -> Option<Option<Vec<(Duration, String)>>> {
+    let at = |ms: f32| t + Duration::from_micros((ms.max(0.0) * 1000.0).round() as u64);
+    if let Some(arg) = a.strip_prefix("drag=") {
+        let Some(v) = nums(arg, 5, 6).filter(|v| (0.0..=GESTURE_MAX_MS).contains(&v[4]) && v.get(5).is_none_or(|h| (0.0..=GESTURE_MAX_MS).contains(h))) else { return Some(None) };
+        let (x, y, dx, dy, ms, hold) = (v[0], v[1], v[2], v[3], v[4], v.get(5).copied().unwrap_or(0.0));
+        let n = ((ms / 10.0).round() as usize).max(1);
+        let mut out = vec![(t, format!("press={x},{y}"))];
+        for k in 1..=n {
+            let f = k as f32 / n as f32;
+            out.push((at(ms * f), format!("move={:.1},{:.1}", x + dx * f, y + dy * f)));
+        }
+        out.push((at(ms + hold), format!("release={:.1},{:.1}", x + dx, y + dy)));
+        return Some(Some(out));
+    }
+    if let Some(arg) = a.strip_prefix("swipe=") {
+        let (arg, end) = match arg.strip_suffix(",noend") {
+            Some(a) => (a, false),
+            None => (arg, true),
+        };
+        let Some(v) = nums(arg, 4, 4).filter(|v| (1.0..=SWIPE_MAX).contains(&v[2]) && v[2].fract() == 0.0 && (0.0..=GESTURE_MAX_MS).contains(&v[3])) else { return Some(None) };
+        let (dx, dy, n, ms) = (v[0], v[1], v[2] as usize, v[3]);
+        let mut out = vec![(t, "pan=start".to_string())];
+        out.extend((1..=n).map(|k| (at(ms * k as f32), format!("pan={dx},{dy}"))));
+        if end {
+            out.push((at(ms * (n + 1) as f32), "pan=end".to_string()));
+        }
+        return Some(Some(out));
+    }
+    None
+}
+
 /// The input of `tap=` at `pos`, one group per frame: move there (so the widgets under the
 /// mouse are known, and the hidden control bar shows), press, release.
 fn tap_events(pos: Pos2) -> [Vec<Event>; 3] {
@@ -5807,6 +6262,12 @@ fn tap_events(pos: Pos2) -> [Vec<Event>; 3] {
 /// - `hover=<x>,<y>`: move the mouse to `x`,`y` only (the row arrows show, UX-HOME).
 /// - `size=<w>,<h>`: resize the window to `w` x `h` points (200 or more each), for the 瀏覽
 ///   menu of a narrow top bar (UX-NAV-BAR2). Not narrower than `home::bar_min_width`.
+/// - `press=<x>,<y>`, `move=<x>,<y>`, `release=<x>,<y>`: the primary button down at `x`,`y`
+///   (after a move there), the mouse to `x`,`y`, the button up (UX-FLICK-SCROLL).
+/// - `drag=<x>,<y>,<dx>,<dy>,<ms>[,<hold ms>]`: press, moves and release at given times (`expand`).
+/// - `pan=<start|end|cancel|dx,dy>`: one touchpad wheel event with its phase, `Point` units.
+/// - `swipe=<dx>,<dy>,<n>,<ms>[,noend]`: a touchpad sequence (`expand`).
+/// - `fullscreen=<on|off>`: the browse window full screen or back.
 /// - `retry`: the retry button.
 /// - `start-fail`: the next playback start fails (its error message), without opening the title.
 /// - `start-delay=<secs>`: the next playback start waits this long first (a slow start).
@@ -5816,17 +6277,21 @@ fn parse_script(s: &str) -> VecDeque<(Duration, String)> {
     let mut v: Vec<(Duration, String)> = s
         .split(';')
         .filter(|x| !x.trim().is_empty())
-        .filter_map(|x| {
+        .flat_map(|x| {
             let item = x
                 .trim_start()
                 .split_once(':')
                 .and_then(|(t, a)| Some((t.trim().parse::<f64>().ok().filter(|t| *t <= SCRIPT_MAX_SECS)?, a)))
                 .and_then(|(t, a)| Some((Duration::try_from_secs_f64(t).ok()?, a.to_string())))
-                .filter(|(_, a)| a.strip_prefix("wheel=").or_else(|| a.strip_prefix("hwheel=")).is_none_or(|n| wheel_arg(n).is_some()));
+                .filter(|(_, a)| a.strip_prefix("wheel=").or_else(|| a.strip_prefix("hwheel=")).is_none_or(|n| wheel_arg(n).is_some()))
+                .and_then(|(t, a)| match expand(t, &a) {
+                    None => Some(vec![(t, a)]),
+                    Some(items) => items,
+                });
             if item.is_none() {
                 eprintln!("[browse] NFVIEW_UI_SCRIPT: bad item {x}");
             }
-            item
+            item.unwrap_or_default()
         })
         .collect();
     v.sort_by_key(|(t, _)| *t);
@@ -5973,6 +6438,7 @@ mod tests {
             layout_log: false,
             last_layout: HashMap::new(),
             scroll: Default::default(),
+            flick: Default::default(),
         };
         (app, tx, entered)
     }
@@ -6230,6 +6696,233 @@ mod tests {
         assert!(a.running());
         assert_eq!((a.pos(t0), a.target()), (0.0, 1.0));
         assert_eq!(a.pos(t0 + crate::theme::scroll::STEP), 1.0);
+    }
+
+    // ---- UX-FLICK-SCROLL: drag and fling (REQ-UX-069) ----
+
+    /// `wheel_app` with the areas the drawing would set: the page under a 80 px top bar, row 1's
+    /// cards at y 400 to 535, one card column 250 px.
+    fn flick_app() -> App {
+        let mut app = wheel_app();
+        app.flick.area = Some(Rect::from_min_max(Pos2::new(0.0, 80.0), Pos2::new(1280.0, 720.0)));
+        app.flick.rows = vec![(1, Rect::from_min_max(Pos2::new(0.0, 400.0), Pos2::new(1280.0, 535.0)))];
+        app.flick.step = 250.0;
+        app.model.home.view_h = 640.0;
+        app
+    }
+
+    fn at(t0: Instant, ms: u64) -> Instant {
+        t0 + Duration::from_millis(ms)
+    }
+
+    fn button(x: f32, y: f32, pressed: bool) -> Event {
+        Event::PointerButton { pos: Pos2::new(x, y), button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE }
+    }
+
+    fn moved(x: f32, y: f32) -> Event {
+        Event::PointerMoved(Pos2::new(x, y))
+    }
+
+    fn pan(phase: egui::TouchPhase, dx: f32, dy: f32) -> Event {
+        Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: Vec2::new(dx, dy), phase, source: egui::MouseWheelSource::Unknown, modifiers: Modifiers::NONE }
+    }
+
+    /// Press at `x`,`y` at `t0`, `n` moves of `dx`,`dy` every 10 ms. Returns the time of the
+    /// last move.
+    fn drag_by(app: &mut App, x: f32, y: f32, dx: f32, dy: f32, n: u64, t0: Instant) -> Instant {
+        scroll_pass(app, vec![moved(x, y), button(x, y, true)], t0);
+        for k in 1..=n {
+            scroll_pass(app, vec![moved(x + dx * k as f32, y + dy * k as f32)], at(t0, 10 * k));
+        }
+        at(t0, 10 * n)
+    }
+
+    /// REQ-UX-069 (1): up 300 px in 300 ms, 200 ms still, release: the page 300 px down, no
+    /// fling, no click.
+    #[test]
+    fn flick_slow_drag_no_fling() {
+        let mut app = flick_app();
+        let t0 = Instant::now();
+        let t = drag_by(&mut app, 600.0, 650.0, 0.0, -10.0, 30, t0);
+        assert_eq!(app.model.home.scroll, 300.0);
+        assert_eq!(app.scroll.page.pos(t), 300.0);
+        assert!(!app.scroll.page.running(), "follows the hand, no animation");
+        scroll_pass(&mut app, vec![button(600.0, 350.0, false)], at(t, 200));
+        assert!(app.flick.no_click, "a drag is no click");
+        assert!(app.flick.g.is_none());
+        assert!(!app.scroll.page.flinging());
+        assert_eq!(app.scroll.page.pos(at(t, 1000)), 300.0);
+        scroll_pass(&mut app, vec![], at(t, 210));
+        assert!(!app.flick.no_click, "the next frame takes clicks again");
+    }
+
+    /// REQ-UX-069 (2), (5): up 300 px in 100 ms and release: it goes on down, one way only,
+    /// stops within 2 s, more than 300 px in all. A press while it slides stops it where it is,
+    /// and its release is no click.
+    #[test]
+    fn flick_fast_drag_flings_and_press_stops() {
+        let mut app = flick_app();
+        let t0 = Instant::now();
+        let t = drag_by(&mut app, 600.0, 650.0, 0.0, -30.0, 10, t0);
+        scroll_pass(&mut app, vec![button(600.0, 350.0, false)], t);
+        assert!(app.scroll.page.flinging());
+        let target = app.scroll.page.target();
+        assert!(target > 300.0 && app.model.home.scroll == target, "{target}");
+        let mut last = 300.0;
+        for ms in (0..=2000).step_by(10) {
+            let p = app.scroll.page.pos(at(t, ms));
+            assert!(p >= last && p <= target, "{ms}: {p}");
+            last = p;
+        }
+        assert_eq!(app.scroll.page.pos(at(t, 2000)), target);
+        // A press at 300 ms, no move: it stops there.
+        let ts = at(t, 300);
+        let p = app.scroll.page.pos(ts);
+        assert!(p > 300.0 && p < target);
+        scroll_pass(&mut app, vec![moved(600.0, 350.0), button(600.0, 350.0, true)], ts);
+        assert!(!app.scroll.page.flinging() && !app.scroll.page.running());
+        assert_eq!((app.scroll.page.pos(at(ts, 500)), app.model.home.scroll), (p, p));
+        assert!(!app.flick.no_click, "not yet: on the release");
+        scroll_pass(&mut app, vec![button(600.0, 350.0, false)], at(ts, 50));
+        assert!(app.flick.no_click, "stopped a fling: no click");
+    }
+
+    /// REQ-UX-069 (4): a press that moves 4 px is a click; 10 px is a drag (no click).
+    #[test]
+    fn flick_click_threshold() {
+        let mut app = flick_app();
+        let t0 = Instant::now();
+        drag_by(&mut app, 600.0, 450.0, 0.0, -4.0, 1, t0);
+        assert!(!app.flick.dragging());
+        scroll_pass(&mut app, vec![button(600.0, 446.0, false)], at(t0, 50));
+        assert!(!app.flick.no_click);
+        assert_eq!(app.model.home.scroll, 0.0);
+        let t1 = at(t0, 1000);
+        drag_by(&mut app, 600.0, 450.0, 10.0, 0.0, 1, t1);
+        assert!(app.flick.dragging());
+        scroll_pass(&mut app, vec![button(610.0, 450.0, false)], at(t1, 50));
+        assert!(app.flick.no_click);
+    }
+
+    /// REQ-UX-069 (3), (7): left 200 px on row 1 (with 20 px down): the row moves on, the page
+    /// stays; the release aligns it to a whole card in `STEP`.
+    #[test]
+    fn flick_row_drag_aligns() {
+        let mut app = flick_app();
+        app.model.home.vis_cols = 2;
+        let t0 = Instant::now();
+        let t = drag_by(&mut app, 900.0, 450.0, -20.0, 2.0, 10, t0);
+        assert_eq!(app.scroll.rows[1].pos(t), 0.8, "200 / 250 columns");
+        assert_eq!(app.model.home.rows[1].left, 1, "the target: the nearest card");
+        assert_eq!(app.model.home.scroll, 0.0, "the page stays");
+        scroll_pass(&mut app, vec![button(700.0, 470.0, false)], at(t, 200));
+        let a = app.scroll.rows[1];
+        assert!(a.running() && !a.flinging(), "slow: it aligns");
+        assert_eq!(a.pos(at(t, 200) + crate::theme::scroll::STEP), 1.0);
+        assert_eq!(app.model.home.scroll, 0.0);
+        // Fast: a fling, then aligned to a whole card, within 2 s.
+        let t1 = at(t, 1000);
+        let t2 = drag_by(&mut app, 900.0, 450.0, -30.0, 0.0, 10, t1);
+        scroll_pass(&mut app, vec![button(600.0, 450.0, false)], t2);
+        let a = app.scroll.rows[1];
+        assert!(a.flinging());
+        let left = app.model.home.rows[1].left as f32;
+        assert!(left > 2.0, "{left}");
+        assert_eq!((a.target(), a.pos(at(t2, 2000))), (left, left));
+        let r = &app.model.home.rows[1];
+        assert!(r.col >= r.left && r.col < r.left + 2, "the focus card in view: {} {}", r.col, r.left);
+    }
+
+    /// REQ-UX-069 (6): a fast fling near the bottom stops at the page end, never past it.
+    #[test]
+    fn flick_stops_at_page_end() {
+        let mut app = flick_app();
+        app.model.scroll_to(f32::MAX);
+        let end = app.model.home.scroll;
+        assert!(end > 300.0);
+        app.model.scroll_to(end - 100.0);
+        scroll_pass(&mut app, vec![], Instant::now());
+        let t0 = Instant::now();
+        let t = drag_by(&mut app, 600.0, 650.0, 0.0, -5.0, 10, t0);
+        scroll_pass(&mut app, vec![button(600.0, 600.0, false)], t);
+        assert_eq!(app.scroll.page.target(), end);
+        for ms in 0..=2000 {
+            assert!(app.scroll.page.pos(at(t, ms)) <= end);
+        }
+        assert_eq!(app.scroll.page.pos(at(t, 2000)), end);
+    }
+
+    /// REQ-UX-069 (8), lead decision 115: a touchpad sequence scrolls with the fingers, `End`
+    /// flings; without `End` the fling starts 100 ms after the last move. Wheel events without
+    /// `Start` are the wheel: no fling.
+    #[test]
+    fn flick_touchpad() {
+        use egui::TouchPhase::{End, Move, Start};
+        let mut app = flick_app();
+        let t0 = Instant::now();
+        scroll_pass(&mut app, vec![moved(600.0, 200.0), pan(Start, 0.0, 0.0)], t0);
+        for k in 1..=10 {
+            scroll_pass(&mut app, vec![pan(Move, 0.0, -30.0)], at(t0, 10 * k));
+        }
+        assert_eq!(app.model.home.scroll, 300.0);
+        assert!(!app.scroll.page.running());
+        scroll_pass(&mut app, vec![pan(End, 0.0, 0.0)], at(t0, 110));
+        assert!(app.flick.g.is_none() && app.scroll.page.flinging());
+        assert!(app.scroll.page.target() > 300.0);
+        assert!(!app.flick.no_click, "the touchpad is no press");
+        // Again without `End`: nothing before 100 ms, the fling at 100 ms.
+        let t1 = at(t0, 3000);
+        scroll_pass(&mut app, vec![pan(Start, 0.0, 0.0)], t1);
+        assert!(!app.scroll.page.flinging(), "Start stops the fling");
+        let base = app.model.home.scroll;
+        for k in 1..=5 {
+            scroll_pass(&mut app, vec![pan(Move, 0.0, 30.0)], at(t1, 10 * k));
+        }
+        assert_eq!(app.model.home.scroll, base - 150.0);
+        scroll_pass(&mut app, vec![], at(t1, 50 + 99));
+        assert!(app.flick.g.is_some());
+        scroll_pass(&mut app, vec![], at(t1, 50 + 100));
+        assert!(app.flick.g.is_none() && app.scroll.page.flinging());
+        assert!(app.scroll.page.target() < base - 150.0);
+        // A key stops it.
+        let key = Event::Key { key: Key::ArrowDown, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        scroll_pass(&mut app, vec![key], at(t1, 300));
+        assert!(!app.scroll.page.flinging());
+        // `Move` without `Start` (a wheel): the wheel scroll (REQ-BRW-011), no gesture.
+        let mut app = flick_app();
+        scroll_pass(&mut app, vec![moved(600.0, 200.0), pan(Move, 0.0, -30.0)], t0);
+        assert!(app.flick.g.is_none() && !app.scroll.page.flinging());
+        assert_eq!(app.model.home.scroll, 30.0);
+        // Sideways on a row: the row moves with the fingers.
+        let mut app = flick_app();
+        scroll_pass(&mut app, vec![moved(600.0, 450.0), pan(Start, 0.0, 0.0)], t0);
+        scroll_pass(&mut app, vec![pan(Move, -125.0, 0.0)], at(t0, 10));
+        assert_eq!(app.scroll.rows[1].pos(at(t0, 10)), 0.5);
+        assert_eq!(app.model.home.scroll, 0.0);
+    }
+
+    /// The script's drag and touchpad actions expand to timed items.
+    #[test]
+    fn script_drag_items() {
+        let s = parse_script("1:drag=100,200,0,-300,100,50;3:swipe=0,-30,3,10;4:swipe=5,0,1,10,noend;5:drag=1,2;6:pan=start");
+        let items: Vec<(u128, &str)> = s.iter().map(|(t, a)| (t.as_millis(), a.as_str())).collect();
+        assert_eq!(items[0], (1000, "press=100,200"));
+        assert_eq!(items[1], (1010, "move=100.0,170.0"));
+        assert_eq!(items[10], (1100, "move=100.0,-100.0"));
+        assert_eq!(items[11], (1150, "release=100.0,-100.0"));
+        assert_eq!(&items[12..17], &[(3000, "pan=start"), (3010, "pan=0,-30"), (3020, "pan=0,-30"), (3030, "pan=0,-30"), (3040, "pan=end")]);
+        assert_eq!(&items[17..19], &[(4000, "pan=start"), (4010, "pan=5,0")]);
+        assert_eq!(items[19], (6000, "pan=start"), "the bad drag is dropped");
+        assert_eq!(items.len(), 20);
+        assert_eq!(pan_arg("0,-30"), Some((egui::TouchPhase::Move, Vec2::new(0.0, -30.0))));
+        assert_eq!(pan_arg("end"), Some((egui::TouchPhase::End, Vec2::ZERO)));
+        assert_eq!(pan_arg("x"), None);
+    }
+
+    /// The drag threshold is egui's click limit, as for the player (REQ-PLAY-044).
+    #[test]
+    fn flick_threshold_is_egui_click_limit() {
+        assert_eq!(egui::Context::default().options(|o| o.input_options.max_click_dist), crate::theme::flick::DRAG_START);
     }
 
     #[test]

@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""Tests of the local-path guard in tools/issue.py (issue #319, decision 116 addendum 8).
+A fake `run` stands in for gh, git and herdr; nothing is sent to GitHub. All names are made up.
+
+  python3 -I tools/test_issue.py"""
+import contextlib
+import importlib.util
+import io
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+ROOT = Path(__file__).resolve().parent.parent
+spec = importlib.util.spec_from_file_location("issue", ROOT / "tools/issue.py")
+issue = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(issue)  # main() runs only as a script
+
+FAKE_HOME = "/srv/fakehome-q7"
+BAD = {
+    "home": "/home/fakeuser/x",
+    "own_home": FAKE_HOME + "/x",
+    "scratchpad": "/tmp/claude-1000/x",
+}
+GOOD = {"tilde": "~/x", "other_tmp": "/tmp/other/x", "file_name": "wide.png"}
+
+
+def fake_run(calls):
+    def run(cmd, cwd=None, check=True, inp=None):
+        calls.append(cmd)
+        s = " ".join(cmd)
+        if cmd[0] == "git":
+            return "TASK-X" if "rev-parse" in cmd else ""
+        if cmd[0] == "herdr":
+            return ""
+        if "issue list" in s or "pr list" in s:
+            return "[]"
+        if "issue create" in s:
+            return "https://github.com/o/r/issues/7"
+        if "pr create" in s:
+            return "https://github.com/o/r/pull/8"
+        if "--json title" in s:
+            return json.dumps({"title": "[TASK-X] demo"})
+        if "--json labels" in s:
+            return json.dumps({"labels": []})
+        if "--json headRefOid" in s:
+            return json.dumps({"headRefOid": "a" * 40})
+        return ""
+    return run
+
+
+class Guard(unittest.TestCase):
+    def setUp(self):
+        self.calls = []
+        self.old = issue.run, issue.notify, os.environ.get("HOME")
+        issue.run = fake_run(self.calls)
+        issue.notify = lambda role, text: self.calls.append(["herdr", role])
+        os.environ["HOME"] = FAKE_HOME
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        issue.run, issue.notify, home = self.old
+        if home is None:
+            os.environ.pop("HOME", None)
+        else:
+            os.environ["HOME"] = home
+        self.tmp.cleanup()
+
+    def body(self, text):
+        p = Path(self.tmp.name) / "body.md"
+        p.write_text(text)
+        return str(p)
+
+    def args(self, cmd, body_file, title="demo"):
+        return {
+            "open": SimpleNamespace(task="TASK-X", title=title, role="swe", status="pending", body_file=body_file, flag=[]),
+            "comment": SimpleNamespace(n=7, role="swe", body_file=body_file, notify=None, status=None, flag=[], unflag=[]),
+            "pr": SimpleNamespace(n=7, role="swe", body_file=body_file, notify=None),
+            "review": SimpleNamespace(pr=8, verdict="PASS", body_file=body_file),
+        }[cmd]
+
+    def call(self, cmd, a):
+        fn = {"open": issue.c_open, "comment": issue.c_comment, "pr": issue.c_pr, "review": issue.c_review}[cmd]
+        err, out = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(out):
+            try:
+                fn(a)
+                code = 0
+            except SystemExit as e:
+                code = e.code
+        return code, err.getvalue() + out.getvalue()
+
+    def assert_blocked(self, code, output, line, what="body", secret=None):
+        self.assertNotEqual(code, 0)
+        self.assertEqual(self.calls, [], "gh/git/herdr must not run")
+        self.assertEqual(output, f"issue.py: {what} has local path (line {line}): use ~/ or a file name\n")
+        if secret:
+            self.assertNotIn(secret, output)
+
+    def test_every_command_blocks_each_path_kind(self):
+        for cmd in ("open", "comment", "pr", "review"):
+            for kind, path in BAD.items():
+                with self.subTest(cmd=cmd, kind=kind):
+                    self.calls.clear()
+                    code, out = self.call(cmd, self.args(cmd, self.body(f"first line\n\nlog at {path}\n")))
+                    self.assert_blocked(code, out, 3, secret="log at")
+
+    def test_every_command_sends_clean_bodies(self):
+        for cmd in ("open", "comment", "pr", "review"):
+            for kind, text in GOOD.items():
+                with self.subTest(cmd=cmd, kind=kind):
+                    self.calls.clear()
+                    code, out = self.call(cmd, self.args(cmd, self.body(f"result\nsee {text}\n")))
+                    self.assertEqual(code, 0, out)
+                    sent = [c for c in self.calls if c[0] == "gh" and "--body" in c]
+                    self.assertEqual(len(sent), 1)
+                    self.assertIn(f"see {text}", sent[0][sent[0].index("--body") + 1])
+
+    def test_open_blocks_title(self):
+        for kind, path in BAD.items():
+            with self.subTest(kind=kind):
+                self.calls.clear()
+                code, out = self.call("open", self.args("open", self.body("ok\n"), title=f"fix {path}"))
+                self.assert_blocked(code, out, 1, what="title", secret="fix")
+
+    def test_url_and_relative_paths_pass(self):
+        for text in ("https://example.com/home/page", "./home/x", "~/home/x", "src/tmp/claude-notes"):
+            with self.subTest(text=text):
+                self.assertEqual(issue.check_local_paths(text), text)
+
+    def test_path_after_cjk_text_is_blocked(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            issue.check_local_paths("路徑/home/fakeuser/x")
+
+    def test_own_home_prefix_of_other_dir_passes(self):
+        self.assertEqual(issue.check_local_paths(FAKE_HOME + "2/x"), FAKE_HOME + "2/x")
+
+    def test_gh_wrapper_blocks_body_and_title(self):
+        # merge and the composed PR title send no user file; they reach GitHub only through gh().
+        for flag, what in (("--body", "body"), ("--title", "title")):
+            for path in BAD.values():
+                with self.subTest(flag=flag, path=path):
+                    self.calls.clear()
+                    err = io.StringIO()
+                    with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as e:
+                        issue.gh("pr", "comment", "8", flag, f"ok\n{path}")
+                    self.assert_blocked(e.exception.code, err.getvalue(), 2, what=what)
+
+
+if __name__ == "__main__":
+    unittest.main()

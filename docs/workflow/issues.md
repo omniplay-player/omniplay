@@ -68,6 +68,11 @@ tools/issue.py merge <PR> [--force]
 
 - issue 與 PR 的內容會上傳到 GitHub。不可以貼 cookie、MSL 金鑰、內容金鑰、解密後的資料。
 - `tools/issue.py` 寫入前檢查內容。發現 `NetflixId`、`SecureNetflixId`、`nfvdid` 後面接值，或疑似私鑰時，拒絕送出。
+- repo 是公開的。`tools/issue.py` 送出前檢查標題與內文，有本機路徑時拒絕送出（lead 決定 116 補充 8）：
+  - 擋下的路徑：`/home/<名稱>`、執行者自己的 `$HOME` 展開後的值、`/tmp/claude-` 開頭的路徑。
+  - 擋下時不送任何請求，exit code 是 1，印 1 行 `issue.py: body has local path (line <行號>): use ~/ or a file name`。標題的訊息是 `title has local path`。訊息不印該行內容。
+  - 工具不自動改寫內文，也沒有例外旗標。自己改內文：家目錄寫成 `~/`，scratchpad 的檔案只寫檔名。
+  - 網址中的路徑（例如 `example.com/home/x`）與相對路徑（`./home/x`、`~/home/x`）不擋。
 - 所有留言都以 repo 擁有者的帳號送出。用開頭的角色標記區分是誰寫的。
 
 ## hook

@@ -52,6 +52,8 @@ const GEOMETRY_LOG: Duration = Duration::from_secs(3);
 const SETTLE: Duration = Duration::from_millis(250);
 /// Volume step of the up and down keys, in percent.
 const VOLUME_STEP: i32 = 10;
+/// A volume or mute change is saved once no other change came for this long (REQ-PLAY-034).
+const VOLUME_SAVE_AFTER: Duration = Duration::from_millis(500);
 /// Seek step of the left and right keys and of the 10 s buttons, in seconds (REQ-PLAY-021,
 /// REQ-UX-021).
 pub(crate) const SEEK_STEP: f64 = 10.0;
@@ -332,6 +334,8 @@ pub struct Player {
     /// Volume in percent, kept while muted.
     pub(crate) volume: i32,
     pub(crate) muted: bool,
+    /// Last volume or mute change not saved yet (REQ-PLAY-034).
+    volume_unsaved: Option<Instant>,
     pub(crate) menu: Option<Menu>,
     /// Menu rectangle of the last pass (for click-outside).
     pub(crate) menu_rect: Option<Rect>,
@@ -435,6 +439,7 @@ impl Player {
             forced: None,
             volume: 100,
             muted: false,
+            volume_unsaved: None,
             menu: None,
             menu_rect: None,
             fullscreen: false,
@@ -475,6 +480,7 @@ impl Player {
         if let Some(f) = cfg.subs_later {
             p.list_rx = spawn_list(p.ctx.clone(), f);
         }
+        p.restore_volume();
         p.log_sub_menu();
         eprintln!("[ui] audio menu: {}", p.title_audio.join(" "));
         eprintln!("[ui] bar title: {}", if p.bar_text.is_empty() { "(none)" } else { &p.bar_text });
@@ -745,9 +751,48 @@ impl Player {
     }
 
     pub(crate) fn apply_volume(&mut self, via: &str) {
+        self.output_volume(via);
+        self.volume_unsaved = Some(Instant::now());
+    }
+
+    fn output_volume(&mut self, via: &str) {
         let eff = if self.muted { 0 } else { self.volume };
         self.view.set_volume(eff as f32 / 100.0);
         eprintln!("[ui] t={:.3} volume={}% muted={} output={eff}% via={via}", self.secs(Instant::now()), self.volume, self.muted);
+    }
+
+    /// The volume and mute of the last play (REQ-PLAY-034), shared by all services.
+    fn restore_volume(&mut self) {
+        let (volume, muted, warn) = crate::settings::saved_volume(crate::settings::Settings::load(&crate::settings::file()));
+        if let Some(w) = warn {
+            eprintln!("[ui] warning: saved volume not used ({w}); default used");
+        }
+        self.volume = volume;
+        self.muted = muted;
+        eprintln!("[ui] volume restored={volume} muted={muted}");
+        self.output_volume("restore");
+    }
+
+    /// Save the volume and mute when the last change is `VOLUME_SAVE_AFTER` old, or at once
+    /// (`force`, leaving the play). Returns the time until the save is due.
+    fn save_volume(&mut self, now: Instant, force: bool) -> Option<Duration> {
+        let at = self.volume_unsaved?;
+        let left = (at + VOLUME_SAVE_AFTER).saturating_duration_since(now);
+        if !force && !left.is_zero() {
+            return Some(left);
+        }
+        self.volume_unsaved = None;
+        let path = crate::settings::file();
+        let r = crate::settings::Settings::load(&path).and_then(|mut s| {
+            s.set_int(crate::settings::VOLUME, self.volume.into());
+            s.set_bool(crate::settings::MUTED, self.muted);
+            s.save(&path)
+        });
+        match r {
+            Ok(()) => eprintln!("[ui] volume saved={} muted={}", self.volume, self.muted),
+            Err(e) => eprintln!("[ui] warning: cannot save the volume: {e}"),
+        }
+        None
     }
 
     fn step_volume(&mut self, d: i32, via: &str) {
@@ -1553,7 +1598,17 @@ impl Player {
         if let Some(d) = self.next_wake() {
             wait = wait.min(d);
         }
+        if let Some(d) = self.save_volume(now, false) {
+            wait = wait.min(d);
+        }
         self.ctx.request_repaint_after(wait);
+    }
+}
+
+/// Leaving the play (window closed, back to browse, retry): save a volume change not saved yet.
+impl Drop for Player {
+    fn drop(&mut self) {
+        self.save_volume(Instant::now(), true);
     }
 }
 

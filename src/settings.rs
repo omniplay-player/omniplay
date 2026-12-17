@@ -62,6 +62,61 @@ impl Settings {
     pub fn set_bool(&mut self, key: &str, v: bool) {
         self.root.insert(key.to_string(), Value::Bool(v));
     }
+
+    /// The integer field `key`. Missing: Ok(None). Not an integer: Err (the error has no value).
+    pub fn int(&self, key: &str) -> Result<Option<i64>, String> {
+        match self.root.get(key) {
+            None => Ok(None),
+            Some(v) => v.as_i64().map(Some).ok_or_else(|| format!("{key}: not an integer")),
+        }
+    }
+
+    pub fn set_int(&mut self, key: &str, v: i64) {
+        self.root.insert(key.to_string(), Value::from(v));
+    }
+
+    /// The field `key` exists (of any type).
+    pub fn has(&self, key: &str) -> bool {
+        self.root.contains_key(key)
+    }
+}
+
+/// `settings.json` fields of the saved volume (REQ-PLAY-034): 0 to 100, and the mute switch.
+pub const VOLUME: &str = "volume";
+pub const MUTED: &str = "muted";
+
+/// The saved volume and mute (REQ-PLAY-034) from the result of `Settings::load`. Not saved, a
+/// bad file, a value out of 0 to 100 or of the wrong type: the default (100, not muted) for
+/// that value, and a warning (no file content).
+pub fn saved_volume(loaded: io::Result<Settings>) -> (i32, bool, Option<String>) {
+    let s = match loaded {
+        Ok(s) => s,
+        Err(e) => return (100, false, Some(format!("settings.json not used: {e}"))),
+    };
+    let mut warn = Vec::new();
+    let volume = match s.int(VOLUME) {
+        Ok(Some(v)) if (0..=100).contains(&v) => v as i32,
+        Ok(Some(v)) => {
+            warn.push(format!("{VOLUME} {v} is not 0 to 100"));
+            100
+        }
+        Ok(None) => {
+            warn.push(format!("no saved {VOLUME}"));
+            100
+        }
+        Err(e) => {
+            warn.push(e);
+            100
+        }
+    };
+    let muted = match s.root.get(MUTED) {
+        None => false,
+        Some(v) => v.as_bool().unwrap_or_else(|| {
+            warn.push(format!("{MUTED}: not true or false"));
+            false
+        }),
+    };
+    (volume, muted, (!warn.is_empty()).then(|| warn.join("; ")))
 }
 
 /// Create `tmp` (0600, must not exist), write `v`, flush to disk.
@@ -109,6 +164,60 @@ mod tests {
         // No temporary file is left.
         let names: Vec<_> = std::fs::read_dir(p.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(names, vec![std::ffi::OsString::from("settings.json")]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn settings_int_round_trip_and_types() {
+        let d = tmpdir("int");
+        let p = d.join("settings.json");
+        let mut s = Settings::default();
+        assert_eq!(s.int("volume"), Ok(None));
+        s.set_bool("sub_twterms", false);
+        s.set_int("volume", 70);
+        s.save(&p).unwrap();
+        let mut back = Settings::load(&p).unwrap();
+        assert_eq!(back.int("volume"), Ok(Some(70)));
+        assert_eq!(back.bool("sub_twterms"), Some(false));
+        back.set_int("volume", 30);
+        assert_eq!(back.int("volume"), Ok(Some(30)));
+        assert_eq!(back.bool("sub_twterms"), Some(false));
+        std::fs::write(&p, r#"{"volume":"loud","a":1.5,"b":150}"#).unwrap();
+        let t = Settings::load(&p).unwrap();
+        assert!(t.int("volume").unwrap_err().contains("volume"));
+        assert!(!t.int("volume").unwrap_err().contains("loud"));
+        assert!(t.int("a").is_err());
+        assert_eq!(t.int("b"), Ok(Some(150)));
+        assert!(t.has("volume") && !t.has("muted"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn settings_saved_volume_defaults() {
+        let with = |text: &str| Settings { root: serde_json::from_str(text).unwrap() };
+        assert_eq!(saved_volume(Ok(with(r#"{"volume":70,"muted":true}"#))), (70, true, None));
+        assert_eq!(saved_volume(Ok(with(r#"{"volume":0}"#))), (0, false, None));
+        assert_eq!(saved_volume(Ok(with(r#"{"volume":100,"muted":false}"#))), (100, false, None));
+        let (v, m, w) = saved_volume(Ok(Settings::default()));
+        assert_eq!((v, m), (100, false));
+        assert!(w.unwrap().contains("no saved volume"));
+        for bad in [r#"{"volume":150}"#, r#"{"volume":-1}"#, r#"{"volume":"SECRET"}"#, r#"{"volume":50.5}"#] {
+            let (v, m, w) = saved_volume(Ok(with(bad)));
+            assert_eq!((v, m), (100, false), "{bad}");
+            let w = w.unwrap();
+            assert!(!w.contains("SECRET"), "{w}");
+        }
+        let (v, m, w) = saved_volume(Ok(with(r#"{"volume":40,"muted":"yes"}"#)));
+        assert_eq!((v, m), (40, false));
+        assert!(w.unwrap().contains("muted"));
+        // A bad file.
+        let d = tmpdir("vol");
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("settings.json");
+        std::fs::write(&p, "{SECRET").unwrap();
+        let (v, m, w) = saved_volume(Settings::load(&p));
+        assert_eq!((v, m), (100, false));
+        assert!(!w.unwrap().contains("SECRET"));
         let _ = std::fs::remove_dir_all(&d);
     }
 

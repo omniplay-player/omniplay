@@ -595,14 +595,11 @@ pub enum Click {
     Close,
 }
 
-const TILE: f32 = 150.0;
-const GAP: f32 = 36.0;
-const NAME_H: f32 = 40.0;
-const FG: Color32 = Color32::WHITE;
-const DIM: Color32 = Color32::from_gray(160);
-const ACCENT: Color32 = Color32::from_gray(225);
-const BG: Color32 = Color32::from_gray(18);
-const TILE_BG: Color32 = Color32::from_gray(70);
+// Style constants (colours, font sizes, gaps, radii, sizes) live in `theme::profile`.
+use crate::theme::profile::{
+    ACCENT, BADGE_BG, BG, DIM, FG, FONT_BADGE, FONT_BUTTON, FONT_INITIAL, FONT_NAME, FONT_PIN_MASK, FONT_PIN_MSG, FONT_PIN_TITLE, FONT_STATUS, FONT_SUB, FONT_TITLE, GAP, NAME_H, PIN_FIELD_BG,
+    PIN_PANEL_BG, PIN_SCRIM, RADIUS_BADGE, RADIUS_PIN_FIELD, RADIUS_PIN_PANEL, RADIUS_TILE, TILE, TILE_BG,
+};
 
 /// Draw the full-screen menu (REQ-UX-040): a grid of profiles, each with its picture (or the
 /// first character of its name) and name. `avatar` gives the texture of a profile picture when
@@ -622,8 +619,8 @@ pub fn draw(ui: &mut egui::Ui, area: Rect, p: &mut Profiles, avatar: &mut dyn Fn
     let grid_h = rows as f32 * (TILE + NAME_H) + (rows - 1) as f32 * GAP;
     let grid_w = cols as f32 * TILE + (cols - 1) as f32 * GAP;
     let top = (area.center().y - grid_h / 2.0).max(area.top() + 130.0);
-    painter.text(Pos2::new(area.center().x, top - 90.0), Align2::CENTER_CENTER, title, FontId::proportional(32.0), FG);
-    painter.text(Pos2::new(area.center().x, top - 48.0), Align2::CENTER_CENTER, sub, FontId::proportional(17.0), DIM);
+    painter.text(Pos2::new(area.center().x, top - 90.0), Align2::CENTER_CENTER, title, FontId::proportional(FONT_TITLE), FG);
+    painter.text(Pos2::new(area.center().x, top - 48.0), Align2::CENTER_CENTER, sub, FontId::proportional(FONT_SUB), DIM);
     let left = area.center().x - grid_w / 2.0;
     let (focus, busy, error, pin_open) = (m.focus, m.busy, m.error, m.pin.is_some());
     let mut click = None;
@@ -635,15 +632,15 @@ pub fn draw(ui: &mut egui::Ui, area: Rect, p: &mut Profiles, avatar: &mut dyn Fn
                 painter.image(tex, tile, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
             }
             None => {
-                painter.rect_filled(tile, 8.0, TILE_BG);
+                painter.rect_filled(tile, RADIUS_TILE, TILE_BG);
                 let initial: String = prof.name.chars().next().map(String::from).unwrap_or_default();
-                painter.text(tile.center(), Align2::CENTER_CENTER, initial, FontId::proportional(64.0), FG);
+                painter.text(tile.center(), Align2::CENTER_CENTER, initial, FontId::proportional(FONT_INITIAL), FG);
             }
         }
         let badge = |text: &str, y: f32| {
-            let g = painter.layout_no_wrap(text.to_string(), FontId::proportional(14.0), FG);
+            let g = painter.layout_no_wrap(text.to_string(), FontId::proportional(FONT_BADGE), FG);
             let b = Rect::from_min_size(Pos2::new(tile.right() - g.size().x - 14.0, tile.top() + y), g.size() + Vec2::new(10.0, 4.0));
-            painter.rect_filled(b, 4.0, Color32::from_black_alpha(180));
+            painter.rect_filled(b, RADIUS_BADGE, BADGE_BG);
             painter.galley(b.min + Vec2::new(5.0, 2.0), g, FG);
         };
         if prof.pin {
@@ -654,10 +651,10 @@ pub fn draw(ui: &mut egui::Ui, area: Rect, p: &mut Profiles, avatar: &mut dyn Fn
             badge("兒童", if prof.pin { 32.0 } else { 6.0 });
         }
         if i == focus {
-            painter.rect_stroke(tile, 8.0, Stroke::new(4.0, ACCENT), StrokeKind::Outside);
+            painter.rect_stroke(tile, RADIUS_TILE, Stroke::new(4.0, ACCENT), StrokeKind::Outside);
         }
         let name = if current == Some(i) { format!("{}（使用中）", prof.name) } else { prof.name.clone() };
-        painter.text(Pos2::new(tile.center().x, tile.bottom() + NAME_H / 2.0), Align2::CENTER_CENTER, name, FontId::proportional(18.0), if i == focus { FG } else { DIM });
+        painter.text(Pos2::new(tile.center().x, tile.bottom() + NAME_H / 2.0), Align2::CENTER_CENTER, name, FontId::proportional(FONT_NAME), if i == focus { FG } else { DIM });
         let hit = Rect::from_min_max(tile.min, Pos2::new(tile.right(), tile.bottom() + NAME_H));
         if ui.interact(hit, egui::Id::unique(("profile-tile", i)), Sense::click()).clicked() && !pin_open {
             click = Some(Click::Pick(i));
@@ -665,28 +662,28 @@ pub fn draw(ui: &mut egui::Ui, area: Rect, p: &mut Profiles, avatar: &mut dyn Fn
     }
     let below = top + grid_h + 40.0;
     if busy && !pin_open {
-        painter.text(Pos2::new(area.center().x, below), Align2::CENTER_CENTER, "切換中…", FontId::proportional(18.0), DIM);
+        painter.text(Pos2::new(area.center().x, below), Align2::CENTER_CENTER, "切換中…", FontId::proportional(FONT_STATUS), DIM);
     } else if let Some(e) = error {
-        painter.text(Pos2::new(area.center().x, below), Align2::CENTER_CENTER, e, FontId::proportional(18.0), FG);
+        painter.text(Pos2::new(area.center().x, below), Align2::CENTER_CENTER, e, FontId::proportional(FONT_STATUS), FG);
     }
     if !m.first && !pin_open {
         let b = Rect::from_center_size(Pos2::new(area.center().x, below + 50.0), Vec2::new(140.0, 40.0));
-        if ui.put(b, egui::Button::new(egui::RichText::new("關閉（Esc）").size(17.0))).clicked() {
+        if ui.put(b, egui::Button::new(egui::RichText::new("關閉（Esc）").size(FONT_BUTTON))).clicked() {
             click = Some(Click::Close);
         }
     }
     if let Some(b) = m.pin.as_ref() {
         let name = list.get(b.index).map_or(String::new(), |p| p.name.clone());
         let panel = Rect::from_center_size(area.center(), Vec2::new(460.0, 270.0));
-        painter.rect_filled(area, 0.0, Color32::from_black_alpha(160));
-        painter.rect_filled(panel, 10.0, Color32::from_gray(36));
-        painter.text(Pos2::new(panel.center().x, panel.top() + 36.0), Align2::CENTER_CENTER, format!("輸入「{name}」的 PIN"), FontId::proportional(22.0), FG);
+        painter.rect_filled(area, 0.0, PIN_SCRIM);
+        painter.rect_filled(panel, RADIUS_PIN_PANEL, PIN_PANEL_BG);
+        painter.text(Pos2::new(panel.center().x, panel.top() + 36.0), Align2::CENTER_CENTER, format!("輸入「{name}」的 PIN"), FontId::proportional(FONT_PIN_TITLE), FG);
         // Mask characters only (REQ-PRF-015): the count of digits, never the digits.
         let field = Rect::from_center_size(Pos2::new(panel.center().x, panel.top() + 96.0), Vec2::new(260.0, 48.0));
-        painter.rect_filled(field, 6.0, Color32::from_gray(20));
-        painter.rect_stroke(field, 6.0, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
+        painter.rect_filled(field, RADIUS_PIN_FIELD, PIN_FIELD_BG);
+        painter.rect_stroke(field, RADIUS_PIN_FIELD, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
         let masked: String = std::iter::repeat_n(MASK, b.pin.len()).collect();
-        painter.text(field.center(), Align2::CENTER_CENTER, masked, FontId::proportional(26.0), FG);
+        painter.text(field.center(), Align2::CENTER_CENTER, masked, FontId::proportional(FONT_PIN_MASK), FG);
         let msg = if busy {
             "確認中…"
         } else if b.wrong {
@@ -694,13 +691,13 @@ pub fn draw(ui: &mut egui::Ui, area: Rect, p: &mut Profiles, avatar: &mut dyn Fn
         } else {
             "用數字鍵輸入 PIN。"
         };
-        painter.text(Pos2::new(panel.center().x, panel.top() + 150.0), Align2::CENTER_CENTER, msg, FontId::proportional(17.0), if b.wrong { FG } else { DIM });
+        painter.text(Pos2::new(panel.center().x, panel.top() + 150.0), Align2::CENTER_CENTER, msg, FontId::proportional(FONT_PIN_MSG), if b.wrong { FG } else { DIM });
         let ok = Rect::from_center_size(Pos2::new(panel.center().x - 80.0, panel.bottom() - 44.0), Vec2::new(140.0, 40.0));
         let cancel = Rect::from_center_size(Pos2::new(panel.center().x + 80.0, panel.bottom() - 44.0), Vec2::new(140.0, 40.0));
-        if ui.put(ok, egui::Button::new(egui::RichText::new("確定（Enter）").size(17.0))).clicked() {
+        if ui.put(ok, egui::Button::new(egui::RichText::new("確定（Enter）").size(FONT_BUTTON))).clicked() {
             click = Some(Click::PinOk);
         }
-        if ui.put(cancel, egui::Button::new(egui::RichText::new("取消（Esc）").size(17.0))).clicked() {
+        if ui.put(cancel, egui::Button::new(egui::RichText::new("取消（Esc）").size(FONT_BUTTON))).clicked() {
             click = Some(Click::PinCancel);
         }
     }

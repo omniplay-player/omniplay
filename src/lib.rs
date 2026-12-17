@@ -43,6 +43,7 @@ pub mod subs_render;
 pub mod subs_twterms;
 pub mod svcconfig;
 pub mod testcontent;
+pub mod theme;
 pub mod ui;
 pub mod userenv;
 pub mod video_out;

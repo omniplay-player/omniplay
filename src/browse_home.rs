@@ -38,19 +38,17 @@ use crate::service::{NavPage, ServiceId, TitleKey};
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use std::collections::BTreeMap;
 use std::time::Instant;
+// Style values live in `theme` (TD-UI-THEME). `pub use` keeps `home::X` paths of other files valid.
+pub use crate::theme::home::{ADD_W, BAR_GAP, BILLBOARD_H, MENU_ITEM_H, TILE_MAX_W, TRACK};
+use crate::theme::home::{
+    ACCENT, ARROW_BG, ARROW_DISABLED, BACK_W, BAR_BG, BAR_PAD, BILLBOARD_EMPTY, BILLBOARD_SHADE, BILLBOARD_TINT, CARD_BG, CARD_BTN, CARD_BTN_BG, CARD_BTN_RING, CARD_PAD, CARD_PIC_EMPTY, CARD_SHADOW, CARD_TEXT, DIM, FONT_BILLBOARD_BUTTON, FONT_BILLBOARD_SYNOPSIS,
+    FONT_BILLBOARD_TITLE, FONT_CARD_LINE, FONT_CARD_PIC_TITLE, FONT_CARD_PROGRESS, FONT_RANK, MARGIN, RADIUS_ARROW, RADIUS_BAR_FOCUS, RADIUS_BILLBOARD_FOCUS, RADIUS_CARD, RADIUS_CARD_PIC, RADIUS_MENU, RADIUS_MENU_FOCUS, RADIUS_PROGRESS, RADIUS_RANK, RANK_BG,
+};
 
-/// Height of the billboard on the home page.
-pub const BILLBOARD_H: f32 = 320.0;
 /// Rows with rank numbers show them on the first this many items (REQ-UX-005).
 pub const RANK_MAX: usize = 10;
 /// Message of the 我的清單 item until UX-MYLIST.
 pub const MYLIST_LATER: &str = "我的清單：之後的版本提供";
-
-// Neutral colours, the same values as in `browse.rs` (REQ-BRW-072).
-const ACCENT: Color32 = Color32::from_gray(225);
-const BAR_BG: Color32 = Color32::from_gray(30);
-const DIM: Color32 = Color32::from_gray(160);
-const MARGIN: f32 = 32.0;
 
 /// An item of the top bar, left to right.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,18 +117,6 @@ impl Nav {
         matches!(self, Nav::Search | Nav::Profile | Nav::Browse)
     }
 }
-
-/// Space between two top bar items.
-pub const BAR_GAP: f32 = 8.0;
-/// Space at the left and the right end of the top bar.
-const BAR_PAD: f32 = 16.0;
-/// The 返回 button and its gap.
-const BACK_W: f32 = 88.0;
-/// Height of an item of the 瀏覽 menu.
-pub const MENU_ITEM_H: f32 = 36.0;
-
-/// The add button of M6 at the right end of the top bar, with its gap (`add_rect`).
-pub const ADD_W: f32 = 164.0;
 
 /// The add button in top bar `r`.
 pub fn add_rect(r: Rect) -> Rect {
@@ -575,7 +561,7 @@ pub fn draw_bar(ui: &mut egui::Ui, r: Rect, v: &BarView) -> Option<BarHit> {
         let resp = ui.put(b, egui::Button::selectable(nav_active(n, v) || (n == Nav::Browse && v.menu.is_some()), text));
         let resp = if n == Nav::MyList { resp.on_hover_text(MYLIST_LATER) } else { resp };
         if v.focus == Some(n) {
-            ui.painter().rect_stroke(b, 4.0, Stroke::new(2.0, ACCENT), StrokeKind::Outside);
+            ui.painter().rect_stroke(b, RADIUS_BAR_FOCUS, Stroke::new(2.0, ACCENT), StrokeKind::Outside);
         }
         if resp.clicked() && (enabled || n == Nav::MyList) {
             hit = Some(BarHit::Nav(n));
@@ -584,14 +570,14 @@ pub fn draw_bar(ui: &mut egui::Ui, r: Rect, v: &BarView) -> Option<BarHit> {
     if let (Some(sel), Some(b)) = (v.menu, browse) {
         let area = Rect::from_min_max(menu_item_rect(b, 0).min, menu_item_rect(b, v.layout.menu.len().saturating_sub(1)).max);
         egui::Area::new(egui::Id::unique("browse-menu")).order(egui::Order::Foreground).fixed_pos(area.min).show(ui.ctx(), |ui| {
-            ui.painter().rect_filled(area.expand(4.0), 4.0, BAR_BG);
+            ui.painter().rect_filled(area.expand(4.0), RADIUS_MENU, BAR_BG);
             for (i, &n) in v.layout.menu.iter().enumerate() {
                 let ir = menu_item_rect(b, i);
                 let enabled = n != Nav::MyList;
                 let text = egui::RichText::new(n.label()).color(if enabled { Color32::WHITE } else { DIM });
                 let resp = ui.put(ir, egui::Button::selectable(nav_active(n, v), text));
                 if i == sel {
-                    ui.painter().rect_stroke(ir.shrink(1.0), 4.0, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
+                    ui.painter().rect_stroke(ir.shrink(1.0), RADIUS_MENU_FOCUS, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
                 }
                 if resp.clicked() {
                     hit = Some(BarHit::Menu(n));
@@ -622,15 +608,15 @@ pub fn draw_billboard(ui: &mut egui::Ui, clip: Rect, r: Rect, b: &Billboard, tex
                 let w = ra / ia;
                 Rect::from_min_max(Pos2::new((1.0 - w) / 2.0, 0.0), Pos2::new((1.0 + w) / 2.0, 1.0))
             };
-            p.image(tex, r, uv, Color32::from_gray(170));
+            p.image(tex, r, uv, BILLBOARD_TINT);
         }
         None => {
-            p.rect_filled(r, 0.0, Color32::from_gray(40));
+            p.rect_filled(r, 0.0, BILLBOARD_EMPTY);
         }
     }
     // Dark to the left, so the text stays readable.
     let mid = r.left() + r.width() * 0.6;
-    let dark = Color32::from_black_alpha(200);
+    let dark = BILLBOARD_SHADE;
     p.rect_filled(Rect::from_min_max(r.min, Pos2::new(r.left() + r.width() * 0.2, r.bottom())), 0.0, dark);
     let mut mesh = egui::Mesh::default();
     let x0 = r.left() + r.width() * 0.2;
@@ -644,11 +630,11 @@ pub fn draw_billboard(ui: &mut egui::Ui, clip: Rect, r: Rect, b: &Billboard, tex
 
     let left = r.left() + MARGIN;
     let wrap = (r.width() * 0.45).clamp(280.0, 620.0);
-    let g = p.layout(b.item.title.clone(), FontId::proportional(34.0), Color32::WHITE, wrap);
+    let g = p.layout(b.item.title.clone(), FontId::proportional(FONT_BILLBOARD_TITLE), Color32::WHITE, wrap);
     let mut y = r.top() + 36.0;
     p.galley(Pos2::new(left, y), g.clone(), Color32::WHITE);
     y += g.size().y + 12.0;
-    let mut job = egui::text::LayoutJob::simple(b.synopsis.clone(), FontId::proportional(17.0), Color32::WHITE, wrap);
+    let mut job = egui::text::LayoutJob::simple(b.synopsis.clone(), FontId::proportional(FONT_BILLBOARD_SYNOPSIS), Color32::WHITE, wrap);
     job.wrap.max_rows = 4;
     let g = ui.fonts_mut(|f| f.layout_job(job));
     p.galley(Pos2::new(left, y), g, Color32::WHITE);
@@ -658,11 +644,11 @@ pub fn draw_billboard(ui: &mut egui::Ui, clip: Rect, r: Rect, b: &Billboard, tex
     let mut x = left;
     for (btn, label, w) in [(BbButton::Play, "播放", 120.0), (BbButton::Info, "更多資訊", 140.0)] {
         let br = Rect::from_min_size(Pos2::new(x, by), Vec2::new(w, 40.0));
-        if ui.put(br, egui::Button::new(egui::RichText::new(label).size(18.0))).clicked() {
+        if ui.put(br, egui::Button::new(egui::RichText::new(label).size(FONT_BILLBOARD_BUTTON))).clicked() {
             hit = Some(btn);
         }
         if focus == Some(btn) {
-            p.rect_stroke(br, 4.0, Stroke::new(3.0, ACCENT), StrokeKind::Outside);
+            p.rect_stroke(br, RADIUS_BILLBOARD_FOCUS, Stroke::new(3.0, ACCENT), StrokeKind::Outside);
         }
         x += w + 16.0;
     }
@@ -683,10 +669,10 @@ pub fn row_arrows(ui: &mut egui::Ui, row: Rect, tiles: Rect, can_left: bool, can
         let x = if right { tiles.right() - w } else { tiles.left() };
         let a = Rect::from_min_size(Pos2::new(x, tiles.top()), Vec2::new(w, tiles.height()));
         let p = ui.painter();
-        p.rect_filled(a, 4.0, Color32::from_black_alpha(170));
+        p.rect_filled(a, RADIUS_ARROW, ARROW_BG);
         let c = a.center();
         let (dx, dy) = (if right { 5.0 } else { -5.0 }, 10.0);
-        let colour = if can { Color32::WHITE } else { Color32::from_gray(90) };
+        let colour = if can { Color32::WHITE } else { ARROW_DISABLED };
         let stroke = Stroke::new(3.0, colour);
         p.line_segment([Pos2::new(c.x - dx, c.y - dy), Pos2::new(c.x + dx, c.y)], stroke);
         p.line_segment([Pos2::new(c.x + dx, c.y), Pos2::new(c.x - dx, c.y + dy)], stroke);
@@ -700,18 +686,15 @@ pub fn row_arrows(ui: &mut egui::Ui, row: Rect, tiles: Rect, can_left: bool, can
 /// The rank number `n` beside the poster in `tile` (REQ-UX-005): the normal text colour and
 /// font on a dark box at the top left corner.
 pub fn draw_rank(p: &egui::Painter, tile: Rect, n: usize) {
-    let g = p.layout_no_wrap(n.to_string(), FontId::proportional(30.0), Color32::WHITE);
+    let g = p.layout_no_wrap(n.to_string(), FontId::proportional(FONT_RANK), Color32::WHITE);
     let r = Rect::from_min_size(tile.min + Vec2::new(6.0, 6.0), g.size() + Vec2::new(16.0, 4.0));
-    p.rect_filled(r, 4.0, Color32::from_black_alpha(190));
+    p.rect_filled(r, RADIUS_RANK, RANK_BG);
     p.galley(r.center() - g.size() / 2.0, g, Color32::WHITE);
 }
 
 // ---------------------------------------------------------------------------------------------
 // Cards (UX-CARD, REQ-UX-004, 006, 063)
 
-/// Widest tile of a home row. Tiles get narrower so `PEEK` of the next tile shows at the right
-/// end of the row (REQ-UX-063).
-pub const TILE_MAX_W: f32 = 240.0;
 /// Part of the next tile that shows at the right end of a row (REQ-UX-063: 10 % to 50 %).
 pub const PEEK: f32 = 0.3;
 /// The mouse stays this long on a tile, then its card opens (REQ-UX-004: about 0.4 s).
@@ -720,13 +703,6 @@ pub const CARD_WAIT: std::time::Duration = std::time::Duration::from_millis(400)
 pub const CARD_GROW: std::time::Duration = std::time::Duration::from_millis(300);
 /// Width of the open card over the width of its tile (REQ-STY-005: about 1.5).
 pub const CARD_SCALE: f32 = 1.5;
-/// The round buttons of the open card.
-const CARD_BTN: f32 = 38.0;
-const CARD_PAD: f32 = 12.0;
-const CARD_BG: Color32 = Color32::from_gray(24);
-const CARD_TEXT: Color32 = Color32::from_gray(188);
-/// Track of a progress bar: neutral grey, the watched part `ACCENT` (REQ-UX-006, 050).
-pub const TRACK: Color32 = Color32::from_gray(90);
 
 /// Tile size of a home row `room` points wide (from the left edge of its first tile to the right
 /// edge of the page) with `gap` between tiles, and the number of fully visible tiles: 16:9, at
@@ -857,8 +833,8 @@ fn card_button(ui: &mut egui::Ui, r: Rect, hit: CardHit, id: egui::Id) -> bool {
         p.circle_filled(c, rad, if resp.hovered() { ACCENT } else { Color32::WHITE });
         Color32::BLACK
     } else {
-        p.circle_filled(c, rad, Color32::from_black_alpha(150));
-        p.circle_stroke(c, rad - 1.0, Stroke::new(2.0, if resp.hovered() { Color32::WHITE } else { Color32::from_gray(140) }));
+        p.circle_filled(c, rad, CARD_BTN_BG);
+        p.circle_stroke(c, rad - 1.0, Stroke::new(2.0, if resp.hovered() { Color32::WHITE } else { CARD_BTN_RING }));
         Color32::WHITE
     };
     let s = Stroke::new(2.0, ink);
@@ -902,16 +878,16 @@ pub fn draw_card(ctx: &egui::Context, area: Rect, h: &Hover, v: &CardView, now: 
         }
         let p = ui.painter().clone();
         if full {
-            p.rect_filled(whole.expand(1.0), 6.0, Color32::from_black_alpha(160));
-            p.rect_filled(whole, 6.0, CARD_BG);
+            p.rect_filled(whole.expand(1.0), RADIUS_CARD, CARD_SHADOW);
+            p.rect_filled(whole, RADIUS_CARD, CARD_BG);
         }
         match v.tex {
             Some(tex) => {
                 p.image(tex, pic, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
             }
             None => {
-                p.rect_filled(pic, 4.0, Color32::from_gray(70));
-                p.text(pic.center(), egui::Align2::CENTER_CENTER, &v.title, FontId::proportional(18.0), Color32::WHITE);
+                p.rect_filled(pic, RADIUS_CARD_PIC, CARD_PIC_EMPTY);
+                p.text(pic.center(), egui::Align2::CENTER_CENTER, &v.title, FontId::proportional(FONT_CARD_PIC_TITLE), Color32::WHITE);
             }
         }
         if !full {
@@ -936,7 +912,7 @@ pub fn draw_card(ctx: &egui::Context, area: Rect, h: &Hover, v: &CardView, now: 
         let width = whole.width() - 2.0 * CARD_PAD;
         let mut y = by + CARD_BTN + 10.0;
         let line = |y: f32, text: &str, colour: Color32| {
-            let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), FontId::proportional(16.0), colour);
+            let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), FontId::proportional(FONT_CARD_LINE), colour);
             job.wrap.max_width = width;
             job.wrap.max_rows = 1;
             let g = ctx.fonts_mut(|f| f.layout_job(job));
@@ -949,11 +925,11 @@ pub fn draw_card(ctx: &egui::Context, area: Rect, h: &Hover, v: &CardView, now: 
             y += 22.0;
         }
         if let Some((f, text)) = &v.progress {
-            let g = p.layout_no_wrap(text.clone(), FontId::proportional(15.0), CARD_TEXT);
+            let g = p.layout_no_wrap(text.clone(), FontId::proportional(FONT_CARD_PROGRESS), CARD_TEXT);
             let track_w = (width - g.size().x - 10.0).max(20.0);
             let track = Rect::from_min_size(Pos2::new(left, y + 8.0), Vec2::new(track_w, 4.0));
-            p.rect_filled(track, 2.0, TRACK);
-            p.rect_filled(Rect::from_min_size(track.min, Vec2::new(track_w * f.clamp(0.0, 1.0), 4.0)), 2.0, ACCENT);
+            p.rect_filled(track, RADIUS_PROGRESS, TRACK);
+            p.rect_filled(Rect::from_min_size(track.min, Vec2::new(track_w * f.clamp(0.0, 1.0), 4.0)), RADIUS_PROGRESS, ACCENT);
             p.galley(Pos2::new(track.right() + 10.0, y + 10.0 - g.size().y / 2.0), g, CARD_TEXT);
         }
     });

@@ -50,7 +50,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut decoder = None;
 
     let opts = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title("omniplay test-video").with_inner_size([1280.0, 720.0]),
+        viewport: egui::ViewportBuilder::default().with_title("omniplay test-video").with_inner_size(omniplay::theme::window_size()),
         ..Default::default()
     };
     let res = eframe::run_native(
@@ -334,6 +334,7 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        omniplay::theme::log_window_inner(&ctx);
         let error = self.error.lock().unwrap().clone();
         if let Some(msg) = error {
             // Stopped on an error: the last frame and the message, then close.

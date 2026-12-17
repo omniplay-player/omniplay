@@ -41,6 +41,13 @@ const PROFILE_LOCK_URL: &str = "https://www.netflix.com/api/shakti/mre/profileLo
 const QUERY: &str = "drmSystem=widevine&falcor_server=0.1.0&withSize=false&materialize=false\
 &routeAPIRequestsThroughFTL=false&isVolatileBillboardsEnabled=true&isTop10Supported=true\
 &original_path=%2Fshakti%2Fmre%2FpathEvaluator";
+/// Query of a Falcor call (`method=call`, docs/catalog/api.md 1.4): the values of the web
+/// client's `postplay` call (docs/qa/DEF-NEXT-START-POS.md 8.1). Only for calls; get keeps `QUERY`.
+const CALL_QUERY: &str = "webp=true&drmSystem=widevine&isVolatileBillboardsEnabled=true&isTop10Supported=true\
+&hasVideoMerchInBob=true&hasVideoMerchInJaw=true&falcor_server=0.1.0&withSize=true&materialize=true\
+&original_path=%2Fshakti%2Fmre%2FpathEvaluator&method=call";
+/// The 3 `param` values of the `postplay` call, in this order (docs/qa/DEF-NEXT-START-POS.md 9).
+const POSTPLAY_PARAMS: [&str; 3] = ["\"webp\"", "false", "false"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -743,12 +750,13 @@ impl Catalog {
         Ok(page)
     }
 
-    /// The postplay data of `id` (the episode that plays): Falcor `["videos",<id>,"postplay"]`.
+    /// The postplay data of `id` (the episode that plays): Falcor call `["videos",<id>,"postplay"]`
+    /// (the service does not answer a get of this path, docs/triage/DEF-NEXT-START-POS.md 8.1).
     /// None when there is none, its format is not known, or the request fails; one log line
     /// `postplay: none (<reason>)` then. The reason has no response body.
     pub fn postplay(&self, id: u64) -> Option<PostPlay> {
         let r = self
-            .path_request("postplay", &[json!(["videos", id, "postplay"])])
+            .call_request("postplay", &json!(["videos", id, "postplay"]), &POSTPLAY_PARAMS)
             .map_err(|e| format!("request failed: {e}"))
             .and_then(|g| parse_postplay(&g, id).map_err(str::to_string));
         match r {
@@ -884,9 +892,24 @@ impl Catalog {
         st.rows.retain(|(l, _), _| !cw.contains(l));
     }
 
-    /// POST the paths to shakti; returns the `jsonGraph`. Connection errors are retried 3 times;
-    /// HTTP 404 or 401 re-reads `/browse` and tries once more.
+    /// POST the paths to shakti (Falcor get); returns the `jsonGraph`.
     fn path_request(&self, what: &str, paths: &[Value]) -> Res<Value> {
+        let body: Vec<String> = paths.iter().map(|p| format!("path={}", form_encode(&p.to_string()))).collect();
+        self.falcor_request(what, QUERY, &body)
+    }
+
+    /// POST a Falcor call to shakti: `callPath=<path>`, one `param=` per value of `params` (JSON
+    /// text, sent in order). Returns the `jsonGraph`.
+    fn call_request(&self, what: &str, call_path: &Value, params: &[&str]) -> Res<Value> {
+        let mut body = vec![format!("callPath={}", form_encode(&call_path.to_string()))];
+        body.extend(params.iter().map(|p| format!("param={}", form_encode(p))));
+        self.falcor_request(what, CALL_QUERY, &body)
+    }
+
+    /// POST `body` (form fields, `authURL` is added last) to `pathEvaluator?<query>`; returns the
+    /// `jsonGraph`. Connection errors are retried 3 times; HTTP 404 or 401 re-reads `/browse` and
+    /// tries once more.
+    fn falcor_request(&self, what: &str, query: &str, fields: &[String]) -> Res<Value> {
         let mut refreshed = false;
         loop {
             let (url, headers, body) = {
@@ -897,7 +920,7 @@ impl Catalog {
                         s.catalog_diag
                     )));
                 }
-                let mut body: Vec<String> = paths.iter().map(|p| format!("path={}", form_encode(&p.to_string()))).collect();
+                let mut body = fields.to_vec();
                 body.push(format!("authURL={}", form_encode(&s.auth_url)));
                 let headers = vec![
                     ("User-Agent", msl::UA.to_string()),
@@ -907,7 +930,7 @@ impl Catalog {
                     ("x-netflix.nq.stack", "prod".to_string()),
                     ("x-netflix.request.client.user.guid", s.profile_guid.clone()),
                 ];
-                (format!("{}/pathEvaluator?{QUERY}", s.api_url), headers, body.join("&"))
+                (format!("{}/pathEvaluator?{query}", s.api_url), headers, body.join("&"))
             };
             let (code, text) = self.post_retry(what, &url, &headers, &body)?;
             match code {
@@ -1636,10 +1659,12 @@ mod tests {
                 return (self.gql)(&serde_json::from_str(body).expect("GraphQL body is JSON"), headers);
             }
             assert!(headers.iter().any(|(k, v)| *k == "x-netflix.request.client.user.guid" && v == "GUID1"));
-            assert!(url.ends_with(&format!("/pathEvaluator?{QUERY}")), "{url}");
+            // A Falcor call (`callPath=`) goes to `CALL_QUERY`, every get to `QUERY`.
+            let query = if body.starts_with("callPath=") { CALL_QUERY } else { QUERY };
+            assert!(url.ends_with(&format!("/pathEvaluator?{query}")), "{url}");
             let paths: Vec<Value> = body
                 .split('&')
-                .filter_map(|kv| kv.strip_prefix("path="))
+                .filter_map(|kv| kv.strip_prefix("path=").or_else(|| kv.strip_prefix("callPath=")))
                 .map(|p| serde_json::from_str(&form_decode(p)).unwrap())
                 .collect();
             assert!(body.ends_with(&format!("authURL={}", form_encode(AUTH))));
@@ -2058,6 +2083,69 @@ mod tests {
         assert_eq!(t.posts(), 1);
         assert_eq!(service::Source::postplay(&t.cat, "81697779").map(|p| p.next_start_ms), Some(5922));
         assert!(t.logs.lock().unwrap().iter().any(|l| l == "[catalog] postplay id=81697779: next=81697780 seamless_ms=5922"));
+    }
+
+    /// DEF-NEXT-START-POS Redo (triage 8.4, AC 1): `postplay` is one Falcor call. The URL has
+    /// `method=call`, `withSize=true`, `materialize=true` (the fake checks it ends with
+    /// `CALL_QUERY`); the body is `callPath`, the 3 constant `param`s in order, then `authURL`,
+    /// JSON without spaces. The log has no body, `authURL` or `param` value.
+    #[test]
+    fn postplay_call_request() {
+        for q in ["method=call", "withSize=true", "materialize=true", "webp=true", "hasVideoMerchInBob=true", "hasVideoMerchInJaw=true"] {
+            assert!(CALL_QUERY.split('&').any(|kv| kv == q), "{q}");
+        }
+        assert!(!QUERY.contains("method=") && QUERY.contains("withSize=false&materialize=false"), "get query unchanged");
+        let t = fake(|_| ok(json!({"videos": {}})));
+        assert_eq!(t.cat.postplay(81697782), None);
+        let want = format!(
+            "callPath={}&param={}&param={}&param={}&authURL={}",
+            form_encode(r#"["videos",81697782,"postplay"]"#),
+            form_encode(r#""webp""#),
+            form_encode("false"),
+            form_encode("false"),
+            form_encode(AUTH)
+        );
+        assert_eq!(t.bodies.lock().unwrap().clone(), [want]);
+        assert_eq!(
+            form_decode(&t.bodies.lock().unwrap()[0]),
+            format!(r#"callPath=["videos",81697782,"postplay"]&param="webp"&param=false&param=false&authURL={AUTH}"#)
+        );
+        // A get request after it still uses `path=` and `QUERY` (checked by the fake).
+        assert!(t.cat.details(1).is_err());
+        assert!(t.bodies.lock().unwrap()[1].starts_with("path="));
+        let text = t.logs.lock().unwrap().join("\n");
+        assert!(!text.contains(AUTH) && !text.contains("webp") && !text.contains("callPath"), "{text}");
+    }
+
+    /// Triage 8.4 AC 1: HTTP 401/404 of the call re-reads `/browse` once and sends it again, as a
+    /// get; a connection error is retried 3 times.
+    #[test]
+    fn postplay_call_refresh_and_retry() {
+        const FIXTURE: &str = include_str!("../tests/fixtures/postplay/episode.json");
+        for code in [401, 404] {
+            let n = Arc::new(AtomicUsize::new(0));
+            let t = fake(move |p| {
+                assert_eq!(p, [json!(["videos", 81697779, "postplay"])]);
+                match n.fetch_add(1, Ordering::SeqCst) {
+                    0 => Ok((code, String::new())),
+                    _ => Ok((200, FIXTURE.to_string())),
+                }
+            });
+            assert_eq!(t.cat.postplay(81697779).map(|p| p.next_start_ms), Some(5922));
+            assert_eq!((t.posts(), t.sites.load(Ordering::SeqCst)), (2, 1));
+            assert_eq!(msl::read_site(&t.shared).build_identifier, "v2", "shared Site replaced");
+            assert!(t.logs.lock().unwrap().contains(&format!("[catalog] postplay: HTTP {code}, reading /browse again")));
+            assert!(t.bodies.lock().unwrap().iter().all(|b| b.starts_with("callPath=")));
+        }
+        // 401 twice: one refresh, then None.
+        let t = fake(|_| Ok((401, String::new())));
+        assert_eq!(t.cat.postplay(5), None);
+        assert_eq!((t.posts(), t.sites.load(Ordering::SeqCst)), (2, 1));
+        assert!(t.logs.lock().unwrap().contains(&"[catalog] postplay: none (request failed: catalog: API error: postplay: HTTP 401)".to_string()));
+        // Connection errors: 1 attempt + 3 retries.
+        let t = fake(|_| Err("refused".into()));
+        assert_eq!(t.cat.postplay(5), None);
+        assert_eq!(t.posts(), 4);
     }
 
     /// REQ-UX-036: a bare object (no list) reads the same; `items[0].videoId` when the action has

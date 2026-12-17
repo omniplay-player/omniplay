@@ -666,6 +666,10 @@ pub mod player {
     // --- 圓角 ---
     /// Back button of the embedded player.
     pub const RADIUS_BACK: f32 = 6.0;
+    /// The 2 bars of the pause icon.
+    pub const RADIUS_PAUSE_ICON: f32 = 1.0;
+    /// Front card outline of the episodes icon.
+    pub const RADIUS_EPISODES_ICON: f32 = 1.0;
     /// `ui::draw_notice` box.
     pub const RADIUS_NOTICE: f32 = 6.0;
     /// `ui::draw_e123` box.
@@ -729,6 +733,8 @@ pub mod player {
         pub icon_stroke: f32,
         /// "10" inside the back and forward 10 s icons.
         pub font_icon_10: f32,
+        /// Corner radius of the speech bubble of the audio and subtitle icon.
+        pub radius_bubble: f32,
     }
 
     impl BarStyle {
@@ -760,6 +766,7 @@ pub mod player {
         icon: 11.0,
         icon_stroke: 1.8,
         font_icon_10: 8.0,
+        radius_bubble: 1.65,
     };
 
     /// Wide values (bands 2 and 3, web 1888×951).
@@ -784,6 +791,7 @@ pub mod player {
         icon: 14.0,
         icon_stroke: 2.2,
         font_icon_10: 10.0,
+        radius_bubble: 2.1,
     };
 
     /// The control bar values for a window inner width `w`: narrow in band 1, wide in bands 2

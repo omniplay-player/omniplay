@@ -4,7 +4,7 @@
 //! auto-hide in a window and in fullscreen (REQ-UX-022), one audio and subtitle panel button
 //! (REQ-UX-024).
 
-use crate::theme::player::{bar_style, BarStyle, BACK_HOVER, BAR_BG, BAR_TEXT, BUTTON_HOVER_BG, BUTTON_PRESS_BG, ICON, KNOB, RADIUS_BACK, TRACK_PLAYED};
+use crate::theme::player::{bar_style, BarStyle, BACK_HOVER, BAR_BG, BAR_TEXT, BUTTON_HOVER_BG, BUTTON_PRESS_BG, ICON, KNOB, RADIUS_BACK, RADIUS_EPISODES_ICON, RADIUS_PAUSE_ICON, TRACK_PLAYED};
 use crate::ui::{epoch, Player, SEEK_STEP};
 use eframe::egui::{self, Color32, CursorIcon, FontId, Id, Pos2, Rect, Sense, Stroke, Vec2};
 use std::time::{Duration, Instant};
@@ -403,8 +403,8 @@ fn paint_icon(p: &egui::Painter, c: Pos2, st: &BarStyle, which: Icon) {
             fill(vec![pt(-0.6, -0.85), pt(0.85, 0.0), pt(-0.6, 0.85)]);
         }
         Icon::Pause => {
-            p.rect_filled(Rect::from_min_max(pt(-0.7, -0.85), pt(-0.2, 0.85)), 1.0, col);
-            p.rect_filled(Rect::from_min_max(pt(0.2, -0.85), pt(0.7, 0.85)), 1.0, col);
+            p.rect_filled(Rect::from_min_max(pt(-0.7, -0.85), pt(-0.2, 0.85)), RADIUS_PAUSE_ICON, col);
+            p.rect_filled(Rect::from_min_max(pt(0.2, -0.85), pt(0.7, 0.85)), RADIUS_PAUSE_ICON, col);
         }
         Icon::Replay => circle_arrow(-1.0),
         Icon::Back10 | Icon::Fwd10 => {
@@ -433,13 +433,13 @@ fn paint_icon(p: &egui::Painter, c: Pos2, st: &BarStyle, which: Icon) {
         }
         Icon::Episodes => {
             // A front card, and 2 cards behind it (top and right edges only).
-            p.rect_stroke(Rect::from_min_max(pt(-0.9, -0.3), pt(0.5, 0.8)), 1.0, s, egui::StrokeKind::Middle);
+            p.rect_stroke(Rect::from_min_max(pt(-0.9, -0.3), pt(0.5, 0.8)), RADIUS_EPISODES_ICON, s, egui::StrokeKind::Middle);
             line(vec![pt(-0.65, -0.55), pt(0.75, -0.55), pt(0.75, 0.55)]);
             line(vec![pt(-0.4, -0.8), pt(1.0, -0.8), pt(1.0, 0.3)]);
         }
         Icon::Panel => {
             // A speech bubble with 2 text lines.
-            p.rect_stroke(Rect::from_min_max(pt(-0.95, -0.75), pt(0.95, 0.5)), 0.15 * h, s, egui::StrokeKind::Middle);
+            p.rect_stroke(Rect::from_min_max(pt(-0.95, -0.75), pt(0.95, 0.5)), st.radius_bubble, s, egui::StrokeKind::Middle);
             line(vec![pt(-0.55, 0.5), pt(-0.7, 0.9), pt(-0.2, 0.5)]);
             line(vec![pt(-0.6, -0.3), pt(0.6, -0.3)]);
             line(vec![pt(-0.6, 0.08), pt(0.3, 0.08)]);

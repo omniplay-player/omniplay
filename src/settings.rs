@@ -11,9 +11,10 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// `$XDG_CONFIG_HOME/omniplay/settings.json`.
+/// `$XDG_CONFIG_HOME/omniplay/settings.json`; fake data mode (`--fake`, `test-*`):
+/// `$XDG_CONFIG_HOME/omniplay/fake/settings.json` (REQ-CLI-063).
 pub fn file() -> PathBuf {
-    crate::migrate::paths().config.join("settings.json")
+    crate::userenv::state_dirs().config.join("settings.json")
 }
 
 /// The content of `settings.json`.

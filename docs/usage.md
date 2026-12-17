@@ -431,6 +431,24 @@ omniplay browse [--fake <dir>]
 omniplay browse --fake tests/fixtures/browse
 ```
 
+#### 假資料模式的狀態檔
+
+`--fake` 的指令（`browse --fake`、`play --fake`）與所有 `test-*` 指令使用假資料模式（REQ-CLI-063）。這些指令不讀、不寫真實的狀態檔。
+
+| 狀態 | 真實的位置 | 假資料模式的位置 |
+|---|---|---|
+| 服務設定檔 `services.json`、播放設定 `settings.json` | `$XDG_CONFIG_HOME/omniplay/` | `$XDG_CONFIG_HOME/omniplay/fake/` |
+| CDM 狀態 | `$XDG_DATA_HOME/omniplay/cdm` | `$XDG_DATA_HOME/omniplay/fake/cdm` |
+| 目錄快取 | `$XDG_CACHE_HOME/omniplay/catalog` | `$XDG_CACHE_HOME/omniplay/fake/catalog` |
+| 海報快取 | `$XDG_CACHE_HOME/omniplay/posters` | `$XDG_CACHE_HOME/omniplay/fake/posters`。有 `--cache-dir <dir>` 時用 `<dir>`。 |
+| 登入資料檔（只看修改時間，見 4.10 節） | `$XDG_CONFIG_HOME/omniplay/netflix/cookies.json`、`$XDG_CONFIG_HOME/omniplay/disney/login.json` | `$XDG_CONFIG_HOME/omniplay/fake/netflix/cookies.json`、`$XDG_CONFIG_HOME/omniplay/fake/disney/login.json` |
+
+- 檔名、格式、權限與寫法和真實的檔相同。
+- 假資料模式不移動舊的 `nfview`、`nfplay` 目錄。
+- 啟動時，stderr 印 1 行 `[fake] state dir=<目錄> cdm=<目錄> cache=<目錄>`。
+- 要從乾淨的狀態測試時，刪除 `$XDG_CONFIG_HOME/omniplay/fake/`。
+- 測試時仍然設暫時的 `HOME`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME` 與 `XDG_CACHE_HOME`。
+
 ### 4.3 其他參數
 
 `omniplay browse` 也接受下列參數。`omniplay help` 沒有列出這些參數。
@@ -601,7 +619,7 @@ Netflix 與 Disney+ 都有設定檔。在瀏覽視窗選擇與切換設定檔。
 
 - #2～#4 的首頁只有自己的測試片名。搜尋也只找到自己首頁的片名。
 - 目錄沒有 `profiles.json` 時，Netflix 假目錄沒有設定檔，不顯示選單。
-- 測試時設暫時的 `XDG_CONFIG_HOME`，不要改到真實的 `services.json`：
+- `--fake` 把選擇的設定檔寫在 `$XDG_CONFIG_HOME/omniplay/fake/services.json`，不改真實的 `services.json`（4.2 節）。測試時仍然設暫時的 `XDG_CONFIG_HOME`：
 
 ```
 XDG_CONFIG_HOME=$(mktemp -d) tools/headless.sh ./target/release/omniplay browse --fake tests/fixtures/browse
@@ -625,6 +643,7 @@ XDG_CONFIG_HOME=$(mktemp -d) tools/headless.sh ./target/release/omniplay browse 
 - Disney+ 設定檔 id 有 2 個來源：設定檔清單中的 `activeProfile`，或最後 1 次成功切換的設定檔。程式還沒取得設定檔清單時，或切換失敗後，不寫 Disney+ 的快取。log 有 `service=disney cache skipped: no profile id`。
 - `--fake` 的 Netflix 假目錄用假工作階段目前的設定檔 id 寫快取（見 4.9 節）。切換設定檔後，下一次的快取寫到新設定檔的目錄。上一個設定檔的快取不變。
 - `--fake` 的 Disney+ 假目錄沒有設定檔，用設定檔 id `fake` 寫快取。
+- `--fake` 的快取寫在 `~/.cache/omniplay/fake/catalog/`，不寫真實的目錄快取（4.2 節）。
 
 #### 登入失效的分區
 
@@ -677,14 +696,15 @@ NFVIEW_FAKE_AUTH_EXPIRED=disney tools/headless.sh ./target/release/omniplay brow
 - 不認得的服務 id：程式印 1 行警告，不使用這個 id。
 - `--fake` 與登入的帳號都有作用。
 - 登入資料檔的修改時間改變後，下一次檢查時注入解除。用 `touch` 改修改時間，可以測試自動檢查與重新登入成功。
+- `--fake` 看的登入資料檔在 `$XDG_CONFIG_HOME/omniplay/fake/` 下面：`netflix/cookies.json` 與 `disney/login.json`。`touch` 這 2 個檔。
 
-測試時，把 `XDG_CONFIG_HOME` 與 `XDG_CACHE_HOME` 設成新的暫存目錄，不要用真實的目錄。要顯示 `--fake` 的快取，`services.json` 要記住設定檔：Netflix 是 #1 的 id `FAKEPRF-A1`，Disney+ 是 `fake`。Netflix 記住設定檔時，程式也不顯示第一次的設定檔選單：
+測試時，把 `XDG_CONFIG_HOME` 與 `XDG_CACHE_HOME` 設成新的暫存目錄，不要用真實的目錄。要顯示 `--fake` 的快取，`fake/services.json` 要記住設定檔：Netflix 是 #1 的 id `FAKEPRF-A1`，Disney+ 是 `fake`。Netflix 記住設定檔時，程式也不顯示第一次的設定檔選單：
 
 ```
 export XDG_CONFIG_HOME=$(mktemp -d) XDG_CACHE_HOME=$(mktemp -d)
-mkdir -p $XDG_CONFIG_HOME/omniplay/disney
-echo '{"test":true}' > $XDG_CONFIG_HOME/omniplay/disney/login.json
-echo '{"netflix":{"profile":"FAKEPRF-A1"},"disney":{"profile":"fake"}}' > $XDG_CONFIG_HOME/omniplay/services.json
+mkdir -p $XDG_CONFIG_HOME/omniplay/fake/disney
+echo '{"test":true}' > $XDG_CONFIG_HOME/omniplay/fake/disney/login.json
+echo '{"netflix":{"profile":"FAKEPRF-A1"},"disney":{"profile":"fake"}}' > $XDG_CONFIG_HOME/omniplay/fake/services.json
 ```
 
 ### 4.11 移除與加回服務
@@ -730,7 +750,7 @@ echo '{"netflix":{"profile":"FAKEPRF-A1"},"disney":{"profile":"fake"}}' > $XDG_C
 - 檔案的權限是 `0600`。檔案只有 `enabled` 與設定檔 id，沒有登入資料。
 - 檔案不是正確的 JSON 時，程式不改寫檔案。畫面顯示「無法寫入服務設定檔，服務沒有改變。」。
 - log 只寫 `service=<服務 id> removed` 與 `service=<服務 id> added`，不寫檔案內容。
-- 測試時設暫時的 `XDG_CONFIG_HOME`，不要改到真實的 `services.json`。
+- 測試時設暫時的 `XDG_CONFIG_HOME`，不要改到真實的 `services.json`。`--fake` 改寫的是 `$XDG_CONFIG_HOME/omniplay/fake/services.json`（4.2 節）。
 
 ### 4.12 頂端列、主打區、排的箭頭與排名
 
@@ -1022,7 +1042,7 @@ OMNIPLAY_SUB_TWTERMS=0 omniplay play 80000000
   3. 按 `Enter` 或空白鍵。
 - 切換後，畫面上的字幕立刻換成轉換後或原始的內容。播放不中斷。面板不關閉。
 - 目前的字幕不是正體中文時，項目顯示「（停用）」。按 `Enter` 沒有動作。
-- 程式把面板上的選擇存在 `~/.config/omniplay/settings.json`（`$XDG_CONFIG_HOME/omniplay/settings.json`）。權限是 `0600`。下次播放沿用這個選擇。
+- 程式把面板上的選擇存在 `~/.config/omniplay/settings.json`（`$XDG_CONFIG_HOME/omniplay/settings.json`）。權限是 `0600`。下次播放沿用這個選擇。`--fake` 與 `test-*` 指令改用 `$XDG_CONFIG_HOME/omniplay/fake/settings.json`（4.2 節）。
 - 參數與環境變數的優先順序仍比記住的選擇高。
 - log 印 `subs twterms on lang=<語言> changed=<改動的字數>` 或 `subs twterms off lang=<語言>`。log 不印字幕內容。
 
@@ -1088,7 +1108,7 @@ OMNIPLAY_SUB_TWTERMS=0 omniplay play 80000000
 播放器記住上次的音量與靜音狀態，下次播放沿用：
 
 - 所有服務與本機播放共用 1 組值。
-- 程式把值存在 `~/.config/omniplay/settings.json`（`$XDG_CONFIG_HOME/omniplay/settings.json`）。權限是 `0600`。欄位是 `volume`（0～100 的整數）與 `muted`（`true` 或 `false`）。檔案中的其他欄位不變。
+- 程式把值存在 `~/.config/omniplay/settings.json`（`$XDG_CONFIG_HOME/omniplay/settings.json`）。權限是 `0600`。欄位是 `volume`（0～100 的整數）與 `muted`（`true` 或 `false`）。檔案中的其他欄位不變。`--fake` 與 `test-*` 指令改用 `$XDG_CONFIG_HOME/omniplay/fake/settings.json`（4.2 節）。
 - 靜音時，程式照樣存靜音前的音量。取消靜音時，音量回到這個值。
 - 音量或靜音改變後，0.5 秒內沒有再改變時，程式存 1 次。結束播放時，有沒存的改變就再存 1 次。拖動滑桿時，程式不每格都存。
 - 每次存檔，log 印 `[ui] volume saved=<音量> muted=<true 或 false>`。

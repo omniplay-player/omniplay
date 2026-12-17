@@ -66,14 +66,19 @@ pub fn run(args: &[String]) -> Result<()> {
         }
     }
     let opacity = omniplay::subs_render::bg_opacity(opacity.as_deref());
+    // Fake data mode (REQ-CLI-063): catalog and poster caches under `omniplay/fake/`.
+    let fake_cache = omniplay::userenv::state_dirs().cache;
     let mut posters = poster::Config::default();
+    if let Some(c) = &fake_cache {
+        posters.cache_dir = c.join("posters");
+    }
     if let Some(d) = cache_dir {
         posters.cache_dir = d;
     }
     let expired = parse_expired(&std::env::var("NFVIEW_FAKE_AUTH_EXPIRED").unwrap_or_default());
     let mut services = Services::new();
     let mut auth = Auths::new();
-    let base = cat::cache_base();
+    let base = fake_cache.map_or_else(cat::cache_base, |c| c.join("catalog"));
     match fake {
         Some(dir) => {
             let mut f = FakeSource::load(&dir)?;
@@ -319,9 +324,10 @@ fn parse_expired(s: &str) -> Vec<ServiceId> {
     out
 }
 
-/// The Netflix login data file (`Cookies::load` reads it). Only its modification time is used here.
+/// The Netflix login data file (`Cookies::load` reads it). Only its modification time is used
+/// here. Fake data mode: `omniplay/fake/netflix/cookies.json` (REQ-CLI-063).
 fn netflix_login_file() -> PathBuf {
-    msl::config_dir().join("cookies.json")
+    omniplay::userenv::netflix_dir().join("cookies.json")
 }
 
 /// The catalog cache to read when the login of `id` expired: the profile remembered in
@@ -331,8 +337,8 @@ fn remembered_cache(base: &Path, id: ServiceId) -> Arc<dyn Fn() -> Option<PathBu
     Arc::new(move || omniplay::catalog_cache::remembered_dir(&base, id, &omniplay::userenv::services_file()))
 }
 
-/// Login hooks of a `--fake` service: the real login data file path (tests set
-/// `XDG_CONFIG_HOME`), nothing to reload. The fakes write their cache as `browse::FAKE_PROFILE`;
+/// Login hooks of a `--fake` service: the login data file path under `omniplay/fake/`
+/// (REQ-CLI-063), nothing to reload. The fakes write their cache as `browse::FAKE_PROFILE`;
 /// it is read when `services.json` remembers that profile.
 fn fake_auth(file: PathBuf, base: &Path, id: ServiceId) -> Auth {
     Auth { file, reload: Arc::new(|| {}), cache_dir: remembered_cache(base, id) }

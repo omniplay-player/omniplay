@@ -2257,3 +2257,12 @@ platform 回報：主 tree 有 21 個 `handoff/` 檔改了還沒 commit（多數
 2. 這是決定 116 的一部分，lead 授權 platform 這 1 次 commit 別的角色的檔。理由：HIST-REWRITE 之後要重新 clone 主 tree，沒 commit 的內容會遺失，而且內容也要去識別化。
 3. 執行前，platform 通知 pm、sa、qa、triage、coordinator 暫停寫 `handoff/`，完成後通知恢復。lead 也暫停寫 `handoff/closed-agents.md`。
 4. `git apply --3way` 有衝突時停下，通知 lead，不要猜。
+
+#### 決定 116 補充 5（凍結解除，2026-12-17）
+
+platform 回報第 6 步完成：主 tree 與 `../wt/platform-merge` 都在 `c895a66`（新歷史），`cargo build --release --locked` 成功。lead 確認主 tree 的 `git log -1` 與 `origin/main` 相同。
+
+1. 凍結解除。lead 恢復派工，pm、sa、qa、triage、platform 恢復寫 `handoff/` 與 commit。
+2. 新的 worktree 一律從 `origin/main`（新歷史）建立。舊歷史的本機分支與 worktree 不再合併，不 push，保留不刪。
+3. 新歷史的 commit id 和舊的不同。文件中已記錄的舊 commit id 不改，查詢時以 commit 訊息為準。
+4. 第 5 步（GitHub Support）由使用者送出，不擋派工。PUB-REPO 照補充 2 的條件，等 Support 處理完、lead 再掃描 1 次 0 筆後派。

@@ -2301,3 +2301,4 @@ lead 的補充 5 的 commit 用了全域設定的身分（真實姓名與 gmail�
 
 1. platform 執行 `git fetch --force --tags origin`，本機 tag 改成和 remote 相同。只改本機，不 push。這是第 6 步漏做的部分。
 2. DEF-RELEASE-RANGE（swe）：`release.py` 算範圍前檢查 base 是祖先，不是時停下；rc 報告等輸出不寫家目錄的完整路徑。
+3. 本機的 release 分支也是舊歷史（`release/v0.1.0`～`v0.4.0`、`hotfix/v0.3.1`）。platform 確認和 origin 的差異只有改寫的文字與 `__pycache__` 後，用 `git switch -C` 換成 `origin/<分支>`。只改本機，不 push。完成後 `release.py status` 的 tip 都是新歷史。

@@ -2217,7 +2217,7 @@ sa 的問題（`dccc0f0`）：觸控板能不能分出手指離開的時間點�
    - 不改其他內容。
 3. **順序：**
    1. TD-SCRUB-USERNAME（issue #311）合併。
-   2. 凍結：lead 停止派工，等進行中的 PR 合併或關閉。凍結開始時通知所有角色。
+   2. 凍結：lead 停止派工，等還沒合併的 PR 合併或關閉。凍結開始時通知所有角色。
    3. platform 在新的 mirror clone 改寫。lead 掃描改寫結果（3 種字串、cookie、token、ESN、帳號 guid），0 筆後 platform 強制 push。
    4. ISSUE-SCRUB：swe 寫腳本，platform 執行，用 API 改掉 issue 與 PR 的內文和留言中的同 3 種字串（約 185 則）。
    5. 使用者向 GitHub Support 申請清除舊的 PR 參照（`refs/pull/*`）與快取的頁面，coordinator 協助。

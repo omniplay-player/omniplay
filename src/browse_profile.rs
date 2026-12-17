@@ -186,6 +186,9 @@ pub struct Profiles {
     pub logs: Vec<String>,
     /// `services.json`.
     path: PathBuf,
+    /// `NFVIEW_UI_LAYOUT=1`: the last `[ui] layout profile` line of each element (printed when it
+    /// changes).
+    layout: Option<BTreeMap<String, String>>,
 }
 
 /// `#n` of profile `i` (from 1).
@@ -196,7 +199,7 @@ fn no(i: usize) -> String {
 impl Profiles {
     /// Ask every service of `services` for its profiles. `path`: `services.json`.
     pub fn new(services: &[ServiceId], path: PathBuf) -> Profiles {
-        let mut p = Profiles { svcs: BTreeMap::new(), menu: None, reqs: Vec::new(), ready: Vec::new(), changed: Vec::new(), logs: Vec::new(), path };
+        let mut p = Profiles { svcs: BTreeMap::new(), menu: None, reqs: Vec::new(), ready: Vec::new(), changed: Vec::new(), logs: Vec::new(), path, layout: std::env::var("NFVIEW_UI_LAYOUT").is_ok_and(|v| v == "1").then(BTreeMap::new) };
         let now = Instant::now();
         for &s in services {
             p.svcs.insert(s, Svc { list: Vec::new(), current: None, supported: false, stage: Stage::Listing, since: now });
@@ -595,82 +598,211 @@ pub enum Click {
     Close,
 }
 
-// Style constants (colours, font sizes, gaps, radii, sizes) live in `theme::profile`.
+// Style constants (colours, font sizes, gaps, radii, sizes) live in `theme::profile`. Layout:
+// `docs/design/UX-STYLE-PROFILE.md`.
 use crate::theme::profile::{
-    ACCENT, BADGE_BG, BG, DIM, FG, FONT_BADGE, FONT_BUTTON, FONT_INITIAL, FONT_NAME, FONT_PIN_MASK, FONT_PIN_MSG, FONT_PIN_TITLE, FONT_STATUS, FONT_SUB, FONT_TITLE, GAP, NAME_H, PIN_FIELD_BG,
-    PIN_PANEL_BG, PIN_SCRIM, RADIUS_BADGE, RADIUS_PIN_FIELD, RADIUS_PIN_PANEL, RADIUS_TILE, TILE, TILE_BG,
+    ACCENT, AVATAR, AVATAR_NAME_GAP, BADGE_BG, BADGE_INSET, BADGE_PAD, BG, BTN, BTN_HOVER_BG, BTN_PAD, CLOSE_BG, CLOSE_GAP, CLOSE_H, CLOSE_HOVER_BG, CLOSE_PAD, DIM, EDGE, FG, FOCUS, FOCUS_W, FONT_BADGE,
+    FONT_BUTTON, FONT_CLOSE, FONT_HINT, FONT_INITIAL, FONT_NAME, FONT_PIN_MASK, FONT_PIN_MSG, FONT_PIN_TITLE, FONT_STATUS, FONT_TITLE, GAP, GROUP_DROP, LINE_STEP, NAME, NAME_H, PIN_FIELD_BG, PIN_PANEL_BG,
+    PIN_SCRIM, RADIUS_AVATAR, RADIUS_BADGE, RADIUS_BTN, RADIUS_CLOSE, RADIUS_PIN_FIELD, RADIUS_PIN_PANEL, TILE_BG, TITLE_GAP, TITLE_H,
 };
 
-/// Draw the full-screen menu (REQ-UX-040): a grid of profiles, each with its picture (or the
-/// first character of its name) and name. `avatar` gives the texture of a profile picture when
-/// it is loaded. Plain text and greys only (no service logo or colours).
+/// The keyboard focus ring around `r` with corner radius `radius` (REQ-STY-010): white, 2 wide,
+/// outside the element. Drawn as `browse_home::focus_ring` of UX-STYLE-HOME; the task merged
+/// second uses the function of the other.
+fn focus_ring(p: &egui::Painter, r: Rect, radius: f32) {
+    p.rect_stroke(r, radius, Stroke::new(FOCUS_W, FOCUS), StrokeKind::Outside);
+}
+
+/// Profile buttons per line in a window `width` wide: at least `EDGE` at each side, 1 to `n`.
+fn columns(width: f32, n: usize) -> usize {
+    (((width - 2.0 * EDGE + GAP) / (BTN[0] + GAP)).floor().max(1.0) as usize).clamp(1, n.max(1))
+}
+
+/// The rectangles of the menu in `area` (`docs/design/UX-STYLE-PROFILE.md` 2).
+struct Layout {
+    cols: usize,
+    rows: usize,
+    title: Rect,
+    /// The profile buttons, in list order.
+    btns: Vec<Rect>,
+    /// Centre y of the close row.
+    close_y: f32,
+}
+
+impl Layout {
+    fn new(area: Rect, n: usize) -> Layout {
+        let cols = columns(area.width(), n);
+        let rows = n.div_ceil(cols).max(1);
+        let grid_h = rows as f32 * BTN[1] + (rows - 1) as f32 * GAP;
+        let grid_w = cols as f32 * BTN[0] + (cols - 1) as f32 * GAP;
+        // The close row counts also when there is no close button: the buttons stay in place.
+        let group_h = TITLE_H + TITLE_GAP + grid_h + CLOSE_GAP + CLOSE_H;
+        let top = (area.top() + (area.height() - group_h) / 2.0 + GROUP_DROP).max(area.top() + EDGE);
+        let title = Rect::from_min_size(Pos2::new(area.left(), top), Vec2::new(area.width(), TITLE_H));
+        let left = area.center().x - grid_w / 2.0;
+        let grid_top = title.bottom() + TITLE_GAP;
+        let btns = (0..n).map(|i| Rect::from_min_size(Pos2::new(left + (i % cols) as f32 * (BTN[0] + GAP), grid_top + (i / cols) as f32 * (BTN[1] + GAP)), Vec2::new(BTN[0], BTN[1]))).collect();
+        Layout { cols, rows, title, btns, close_y: grid_top + grid_h + CLOSE_GAP + CLOSE_H / 2.0 }
+    }
+}
+
+/// The avatar of a profile button `b`.
+fn avatar_rect(b: Rect) -> Rect {
+    Rect::from_min_size(b.min + Vec2::splat(BTN_PAD), Vec2::splat(AVATAR))
+}
+
+/// The name box of a profile button `b`.
+fn name_rect(b: Rect) -> Rect {
+    Rect::from_min_size(Pos2::new(b.left() + BTN_PAD, avatar_rect(b).bottom() + AVATAR_NAME_GAP), Vec2::new(AVATAR, NAME_H))
+}
+
+/// One line of `text` at most `width` wide, ended with "…" when longer.
+fn one_line(painter: &egui::Painter, text: String, font: FontId, color: Color32, width: f32) -> Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text, font, color);
+    job.wrap = egui::text::TextWrapping { max_width: width, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+    painter.layout_job(job)
+}
+
+/// `rgba(r,g,b,a)` of `c` for the layout line, `a` from 0 to 1.
+fn rgba(c: Color32) -> String {
+    let [r, g, b, a] = c.to_srgba_unmultiplied();
+    format!("rgba({r},{g},{b},{:.2})", a as f32 / 255.0)
+}
+
+/// `x,y,w,h` of `r` for the layout line.
+fn xywh(r: Rect) -> String {
+    let n = |v: f32| format!("{}", (v * 10.0).round() / 10.0);
+    format!("{},{},{},{}", n(r.left()), n(r.top()), n(r.width()), n(r.height()))
+}
+
+/// The bold family of the UI font when it is installed (title weight 700), else the regular one.
+fn title_font(ctx: &egui::Context) -> (FontId, u16) {
+    let bold = egui::FontFamily::Name(crate::subs_render::FAMILY_BOLD.into());
+    let has_bold = ctx.fonts(|f| f.definitions().font_data.contains_key("subs-cjk-bold") && f.definitions().families.contains_key(&bold));
+    if has_bold {
+        (FontId::new(FONT_TITLE, bold), 700)
+    } else {
+        (FontId::proportional(FONT_TITLE), 400)
+    }
+}
+
+/// State word of a button for the layout line.
+fn state(hover: bool, focus: bool) -> &'static str {
+    match (focus, hover) {
+        (true, true) => "focus+hover",
+        (true, false) => "focus",
+        (false, true) => "hover",
+        (false, false) => "normal",
+    }
+}
+
+/// Draw the full-screen menu (REQ-UX-040, REQ-STY-009): the title, a centred group of profile
+/// buttons (avatar picture or the first character of the name, and the name), the close button
+/// of the switch menu, the key hint and the busy or error text. `avatar` gives the texture of a
+/// profile picture when it is loaded. Neutral colours only (no service logo or colours).
 pub fn draw(ui: &mut egui::Ui, area: Rect, p: &mut Profiles, avatar: &mut dyn FnMut(&egui::Context, ServiceId, &Profile) -> Option<egui::TextureId>) -> Option<Click> {
     let m = p.menu.as_ref()?;
     let service = m.service;
     let list = p.list(service).to_vec();
     let current = p.current(service);
     let n = list.len();
-    let cols = (((area.width() - 2.0 * GAP + GAP) / (TILE + GAP)) as usize).clamp(1, n.max(1));
-    let rows = n.div_ceil(cols).max(1);
+    let lay = Layout::new(area, n);
     let painter = ui.painter_at(area);
     painter.rect_filled(area, 0.0, BG);
+    let mut lines: Vec<(String, String)> = Vec::new();
+    let log = p.layout.is_some();
+    let (title_font, title_weight) = title_font(ui.ctx());
     let title = format!("{} 設定檔", service.label());
-    let sub = if m.first { "選擇要使用的設定檔（方向鍵與 Enter，或用滑鼠點選）" } else { "切換設定檔（Esc：關閉）" };
-    let grid_h = rows as f32 * (TILE + NAME_H) + (rows - 1) as f32 * GAP;
-    let grid_w = cols as f32 * TILE + (cols - 1) as f32 * GAP;
-    let top = (area.center().y - grid_h / 2.0).max(area.top() + 130.0);
-    painter.text(Pos2::new(area.center().x, top - 90.0), Align2::CENTER_CENTER, title, FontId::proportional(FONT_TITLE), FG);
-    painter.text(Pos2::new(area.center().x, top - 48.0), Align2::CENTER_CENTER, sub, FontId::proportional(FONT_SUB), DIM);
-    let left = area.center().x - grid_w / 2.0;
+    let tg = painter.layout_no_wrap(title, title_font, FG);
+    let title_r = Rect::from_center_size(lay.title.center(), Vec2::new(tg.size().x, TITLE_H));
+    painter.galley(Pos2::new(title_r.left(), title_r.center().y - tg.size().y / 2.0), tg, FG);
+    if log {
+        let group = lay.btns.iter().fold(Rect::NOTHING, |a, b| a.union(*b));
+        let (l, r) = (group.left() - area.left(), area.right() - group.right());
+        lines.push(("screen".into(), format!("screen={} bg={} cols={} rows={} group={} margin_l={l:.1} margin_r={r:.1} gap={GAP}", xywh(area), rgba(BG), lay.cols, lay.rows, xywh(group))));
+        lines.push(("title".into(), format!("title={} font={FONT_TITLE} weight={title_weight} color={}", xywh(title_r), rgba(FG))));
+    }
+    let hint = if m.first { "選擇要使用的設定檔（方向鍵與 Enter，或用滑鼠點選）" } else { "切換設定檔（Esc：關閉）" };
     let (focus, busy, error, pin_open) = (m.focus, m.busy, m.error, m.pin.is_some());
     let mut click = None;
     for (i, prof) in list.iter().enumerate() {
-        let (r, c) = (i / cols, i % cols);
-        let tile = Rect::from_min_size(Pos2::new(left + c as f32 * (TILE + GAP), top + r as f32 * (TILE + NAME_H + GAP)), Vec2::splat(TILE));
-        match avatar(ui.ctx(), service, prof) {
-            Some(tex) => {
-                painter.image(tex, tile, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
-            }
-            None => {
-                painter.rect_filled(tile, RADIUS_TILE, TILE_BG);
-                let initial: String = prof.name.chars().next().map(String::from).unwrap_or_default();
-                painter.text(tile.center(), Align2::CENTER_CENTER, initial, FontId::proportional(FONT_INITIAL), FG);
-            }
-        }
-        let badge = |text: &str, y: f32| {
-            let g = painter.layout_no_wrap(text.to_string(), FontId::proportional(FONT_BADGE), FG);
-            let b = Rect::from_min_size(Pos2::new(tile.right() - g.size().x - 14.0, tile.top() + y), g.size() + Vec2::new(10.0, 4.0));
-            painter.rect_filled(b, RADIUS_BADGE, BADGE_BG);
-            painter.galley(b.min + Vec2::new(5.0, 2.0), g, FG);
-        };
-        if prof.pin {
-            // The lock mark of REQ-PRF-010, as text.
-            badge("PIN 鎖", 6.0);
-        }
-        if prof.kids {
-            badge("兒童", if prof.pin { 32.0 } else { 6.0 });
-        }
-        if i == focus {
-            painter.rect_stroke(tile, RADIUS_TILE, Stroke::new(4.0, ACCENT), StrokeKind::Outside);
-        }
-        let name = if current == Some(i) { format!("{}（使用中）", prof.name) } else { prof.name.clone() };
-        painter.text(Pos2::new(tile.center().x, tile.bottom() + NAME_H / 2.0), Align2::CENTER_CENTER, name, FontId::proportional(FONT_NAME), if i == focus { FG } else { DIM });
-        let hit = Rect::from_min_max(tile.min, Pos2::new(tile.right(), tile.bottom() + NAME_H));
-        if ui.interact(hit, egui::Id::unique(("profile-tile", i)), Sense::click()).clicked() && !pin_open {
+        let b = lay.btns[i];
+        let resp = ui.interact(b, egui::Id::unique(("profile-tile", i)), Sense::click());
+        let hover = !pin_open && resp.hovered();
+        if resp.clicked() && !pin_open {
             click = Some(Click::Pick(i));
         }
+        if hover {
+            painter.rect_filled(b, RADIUS_BTN, BTN_HOVER_BG);
+        }
+        let av = avatar_rect(b);
+        match avatar(ui.ctx(), service, prof) {
+            Some(tex) => {
+                egui::Image::from_texture(egui::load::SizedTexture::new(tex, av.size())).corner_radius(RADIUS_AVATAR).paint_at(ui, av);
+            }
+            None => {
+                painter.rect_filled(av, RADIUS_AVATAR, TILE_BG);
+                let initial: String = prof.name.chars().next().map(String::from).unwrap_or_default();
+                painter.text(av.center(), Align2::CENTER_CENTER, initial, FontId::proportional(FONT_INITIAL), FG);
+            }
+        }
+        // A badge at the place `at` gives for its size; returns its rectangle.
+        let badge = |text: &str, at: &dyn Fn(Vec2) -> Pos2| {
+            let g = painter.layout_no_wrap(text.to_string(), FontId::proportional(FONT_BADGE), FG);
+            let pad = Vec2::new(BADGE_PAD[0], BADGE_PAD[1]);
+            let r = Rect::from_min_size(at(g.size() + 2.0 * pad), g.size() + 2.0 * pad);
+            painter.rect_filled(r, RADIUS_BADGE, BADGE_BG);
+            painter.galley(r.min + pad, g, FG);
+            r
+        };
+        let top_right = |y: f32| move |s: Vec2| Pos2::new(av.right() - BADGE_INSET - s.x, y);
+        let mut y = av.top() + BADGE_INSET;
+        if prof.pin {
+            // The lock mark of REQ-PRF-010, as text.
+            y = badge("PIN 鎖", &top_right(y)).bottom() + BADGE_INSET;
+        }
+        if prof.kids {
+            badge("兒童", &top_right(y));
+        }
+        if current == Some(i) {
+            badge("使用中", &|s: Vec2| Pos2::new(av.center().x - s.x / 2.0, av.bottom() - BADGE_INSET - s.y));
+        }
+        let focused = i == focus;
+        if focused {
+            focus_ring(&painter, b, RADIUS_BTN);
+        }
+        let name_color = if hover || focused { FG } else { NAME };
+        let nr = name_rect(b);
+        let g = one_line(&painter, prof.name.clone(), FontId::proportional(FONT_NAME), name_color, nr.width());
+        painter.galley(Pos2::new(nr.center().x - g.size().x / 2.0, nr.center().y - g.size().y / 2.0), g, name_color);
+        if log {
+            lines.push((format!("btn{i}"), format!("btn={} rect={} radius={RADIUS_BTN} pad={BTN_PAD} state={} bg={} avatar={} avatar_radius={RADIUS_AVATAR} name={} name_font={FONT_NAME} name_weight=400 name_color={}", i + 1, xywh(b), state(hover, focused), if hover { rgba(BTN_HOVER_BG) } else { "none".into() }, xywh(av), xywh(nr), rgba(name_color))));
+        }
     }
-    let below = top + grid_h + 40.0;
-    if busy && !pin_open {
-        painter.text(Pos2::new(area.center().x, below), Align2::CENTER_CENTER, "切換中…", FontId::proportional(FONT_STATUS), DIM);
-    } else if let Some(e) = error {
-        painter.text(Pos2::new(area.center().x, below), Align2::CENTER_CENTER, e, FontId::proportional(FONT_STATUS), FG);
+    if log {
+        lines.push(("focus".into(), format!("focus={} ring={} ring_w={FOCUS_W} ring_radius={RADIUS_BTN}", focus + 1, rgba(FOCUS))));
     }
     if !m.first && !pin_open {
-        let b = Rect::from_center_size(Pos2::new(area.center().x, below + 50.0), Vec2::new(140.0, 40.0));
-        if ui.put(b, egui::Button::new(egui::RichText::new("關閉（Esc）").size(FONT_BUTTON))).clicked() {
+        let label = "關閉（Esc）";
+        let g = painter.layout_no_wrap(label.to_string(), FontId::proportional(FONT_CLOSE), FG);
+        let r = Rect::from_center_size(Pos2::new(area.center().x, lay.close_y), Vec2::new(g.size().x + 2.0 * CLOSE_PAD[1], CLOSE_H));
+        let resp = ui.interact(r, egui::Id::unique("profile-close"), Sense::click());
+        let bg = if resp.hovered() { CLOSE_HOVER_BG } else { CLOSE_BG };
+        painter.rect_filled(r, RADIUS_CLOSE, bg);
+        painter.galley(r.center() - g.size() / 2.0, g, FG);
+        if resp.clicked() {
             click = Some(Click::Close);
         }
+        if log {
+            lines.push(("close".into(), format!("close={} radius={RADIUS_CLOSE} pad={},{} font={FONT_CLOSE} weight=400 color={} bg={} state={}", xywh(r), CLOSE_PAD[0], CLOSE_PAD[1], rgba(FG), rgba(bg), state(resp.hovered(), false))));
+        }
+    }
+    let hint_y = lay.close_y + CLOSE_H / 2.0 + LINE_STEP;
+    painter.text(Pos2::new(area.center().x, hint_y), Align2::CENTER_CENTER, hint, FontId::proportional(FONT_HINT), NAME);
+    if busy && !pin_open {
+        painter.text(Pos2::new(area.center().x, hint_y + LINE_STEP), Align2::CENTER_CENTER, "切換中…", FontId::proportional(FONT_STATUS), NAME);
+    } else if let Some(e) = error {
+        painter.text(Pos2::new(area.center().x, hint_y + LINE_STEP), Align2::CENTER_CENTER, e, FontId::proportional(FONT_STATUS), FG);
     }
     if let Some(b) = m.pin.as_ref() {
         let name = list.get(b.index).map_or(String::new(), |p| p.name.clone());
@@ -702,7 +834,15 @@ pub fn draw(ui: &mut egui::Ui, area: Rect, p: &mut Profiles, avatar: &mut dyn Fn
         }
     }
     if let Some(m) = p.menu.as_mut() {
-        m.cols = cols;
+        m.cols = lay.cols;
+    }
+    if let Some(last) = p.layout.as_mut() {
+        for (kind, line) in lines {
+            if last.get(&kind) != Some(&line) {
+                eprintln!("[ui] layout profile {line}");
+                last.insert(kind, line);
+            }
+        }
     }
     click
 }
@@ -955,6 +1095,40 @@ mod tests {
         strip_text(&mut ev);
         assert_eq!(ev.len(), 1);
         assert!(matches!(ev[0], egui::Event::Key { key: egui::Key::Num5, .. }));
+    }
+
+    /// REQ-STY-009: at 913×901 the menu sits where the web page has it (UX-OBS-3 item 7): title
+    /// y 363, buttons 96×125 from y 417 with gaps of 8, avatar 72 at +12, name at y 512, close row
+    /// at y 578; the group has the same space left and right. Other sizes: same values, centred.
+    #[test]
+    fn layout_913x901() {
+        let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(913.0, 901.0));
+        for n in [3, 4, 5] {
+            let l = Layout::new(area, n);
+            assert_eq!((l.cols, l.rows), (n, 1));
+            assert_eq!(l.title.top(), 363.0);
+            assert_eq!(l.title.height(), 38.0);
+            let (first, last) = (l.btns[0], l.btns[n - 1]);
+            assert_eq!(first.top(), 417.0);
+            assert_eq!(first.size(), Vec2::new(96.0, 125.0));
+            assert_eq!(l.btns[1].left() - first.right(), 8.0);
+            assert!((first.left() - (913.0 - last.right())).abs() < 0.01, "centred");
+            assert_eq!(avatar_rect(first), Rect::from_min_size(first.min + Vec2::splat(12.0), Vec2::splat(72.0)));
+            assert_eq!(name_rect(first).top(), 512.0);
+            assert_eq!(l.close_y - 20.0, 578.0);
+        }
+        // The 5 buttons of the web page: x 201 (observed), here 200.5.
+        assert!((Layout::new(area, 5).btns[0].left() - 201.0).abs() <= 1.0);
+        let wide = Rect::from_min_size(Pos2::ZERO, Vec2::new(1888.0, 951.0));
+        let l = Layout::new(wide, 3);
+        assert_eq!(l.btns[0].size(), Vec2::new(96.0, 125.0));
+        assert!((l.btns[0].left() - (1888.0 - l.btns[2].right())).abs() < 0.01);
+        // Narrow: more lines, at least 24 at the sides.
+        let narrow = Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 600.0));
+        let l = Layout::new(narrow, 4);
+        assert_eq!((l.cols, l.rows), (2, 2));
+        assert_eq!(l.btns[2].top() - l.btns[0].bottom(), 8.0);
+        assert!(l.btns[0].left() >= 24.0 && l.title.top() >= 24.0);
     }
 
     /// Grid moves stay in the list.

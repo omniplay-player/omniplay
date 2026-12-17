@@ -11,6 +11,10 @@
 
 use crate::catalog::CatalogError;
 use crate::service::ServiceId;
+use crate::theme::relogin::{
+    CANCEL_BUTTON_SIZE, CHECK_BUTTON_SIZE, FONT_BODY, FONT_BUTTON, FONT_COMMAND, FONT_STATUS, FONT_TITLE, LINE_GAP, OVERLAY_BG,
+    PANEL_BG, PANEL_H, PANEL_MAX_W, PANEL_PAD_TOP, PANEL_PAD_X, PANEL_RADIUS, TEXT_BODY, TEXT_STATUS,
+};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Vec2};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -119,28 +123,28 @@ pub enum Action {
 /// (checking, still not logged in, ...).
 pub fn draw(ui: &mut egui::Ui, area: Rect, service: ServiceId, status: &str) -> Action {
     let p = ui.painter_at(area);
-    p.rect_filled(area, 0.0, Color32::from_black_alpha(200));
-    let r = Rect::from_center_size(area.center(), Vec2::new(area.width().min(640.0), 300.0));
-    p.rect_filled(r, 8.0, Color32::from_gray(32));
-    let x = r.left() + 32.0;
-    let mut y = r.top() + 36.0;
+    p.rect_filled(area, 0.0, OVERLAY_BG);
+    let r = Rect::from_center_size(area.center(), Vec2::new(area.width().min(PANEL_MAX_W), PANEL_H));
+    p.rect_filled(r, PANEL_RADIUS, PANEL_BG);
+    let x = r.left() + PANEL_PAD_X;
+    let mut y = r.top() + PANEL_PAD_TOP;
     let mut line = |text: String, size: f32, color: Color32, mono: bool| {
         let font = if mono { FontId::monospace(size) } else { FontId::proportional(size) };
         p.text(Pos2::new(x, y), Align2::LEFT_CENTER, text, font, color);
-        y += size + 18.0;
+        y += size + LINE_GAP;
     };
     // The plain service name in the login prompt only (REQ-MSV-062).
-    line(format!("請重新登入 {}", service.label()), 24.0, Color32::WHITE, false);
-    line("在終端機執行下面的指令，照提示登入：".into(), 17.0, Color32::from_gray(200), false);
-    line(login_command(service), 20.0, Color32::WHITE, true);
-    line(status.to_string(), 16.0, Color32::from_gray(160), false);
+    line(format!("請重新登入 {}", service.label()), FONT_TITLE, Color32::WHITE, false);
+    line("在終端機執行下面的指令，照提示登入：".into(), FONT_BODY, TEXT_BODY, false);
+    line(login_command(service), FONT_COMMAND, Color32::WHITE, true);
+    line(status.to_string(), FONT_STATUS, TEXT_STATUS, false);
     let by = r.bottom() - 64.0;
-    let check = Rect::from_min_size(Pos2::new(x, by), Vec2::new(180.0, 40.0));
-    let cancel = Rect::from_min_size(Pos2::new(x + 196.0, by), Vec2::new(140.0, 40.0));
-    if ui.put(check, egui::Button::new(egui::RichText::new("重新檢查（Enter）").size(17.0))).clicked() {
+    let check = Rect::from_min_size(Pos2::new(x, by), CHECK_BUTTON_SIZE);
+    let cancel = Rect::from_min_size(Pos2::new(x + 196.0, by), CANCEL_BUTTON_SIZE);
+    if ui.put(check, egui::Button::new(egui::RichText::new("重新檢查（Enter）").size(FONT_BUTTON))).clicked() {
         return Action::Check;
     }
-    if ui.put(cancel, egui::Button::new(egui::RichText::new("取消（Esc）").size(17.0))).clicked() {
+    if ui.put(cancel, egui::Button::new(egui::RichText::new("取消（Esc）").size(FONT_BUTTON))).clicked() {
         return Action::Cancel;
     }
     Action::None

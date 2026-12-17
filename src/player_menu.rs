@@ -14,6 +14,9 @@
 //! the subtitle on screen is Traditional Chinese (`subs_twterms::eligible`); else it is grey.
 
 use crate::subs_twterms;
+use crate::theme::player_menu::{
+    ANCHOR_GAP, COLUMN_GAP, DISABLED_TEXT, FONT_HEAD, FONT_ITEM, FONT_LOADING, FONT_SWITCH, FRAME_LINE, HEAD_TEXT, HIGHLIGHT, ITEM_H, ITEM_W, LOADING_TEXT, PAD, PANEL_BG, RADIUS_HIGHLIGHT, RADIUS_PANEL, STROKE, TOP_GAP,
+};
 use crate::ui::Player;
 use eframe::egui::{self, Align2, Color32, FontId, Id, Key, Order, Rect, Sense, Stroke, Vec2};
 use std::time::Instant;
@@ -59,17 +62,6 @@ fn col(kind: MenuKind) -> usize {
         MenuKind::Subs => 1,
     }
 }
-
-/// Width of one column item.
-const ITEM_W: f32 = 180.0;
-const ITEM_H: f32 = 28.0;
-/// Panel bottom: this far above the panel button.
-const ANCHOR_GAP: f32 = 6.0;
-/// Inner margin and stroke of the panel frame.
-const PAD: f32 = 8.0;
-const STROKE: f32 = 1.0;
-/// Free space between the window top and a full-height panel.
-const TOP_GAP: f32 = 16.0;
 
 /// Highest list of column items between the window top `top` and the panel bottom `bottom`:
 /// the space less `TOP_GAP`, the frame, the column head and `fixed` items outside the list
@@ -284,12 +276,12 @@ impl Player {
             .fixed_pos(anchor.right_top() - Vec2::new(0.0, ANCHOR_GAP))
             .pivot(Align2::RIGHT_BOTTOM)
             .show(&self.ctx, |ui| {
-                egui::Frame::new().fill(Color32::from_gray(32)).stroke(Stroke::new(STROKE, Color32::from_gray(70))).corner_radius(4.0).inner_margin(PAD).show(ui, |ui| {
+                egui::Frame::new().fill(PANEL_BG).stroke(Stroke::new(STROKE, FRAME_LINE)).corner_radius(RADIUS_PANEL).inner_margin(PAD).show(ui, |ui| {
                     ui.horizontal_top(|ui| {
                         for (kind, head, items) in [(MenuKind::Audio, "音軌", &audio), (MenuKind::Subs, "字幕", &subs)] {
                             ui.vertical(|ui| {
                                 let (r, _) = ui.allocate_exact_size(Vec2::new(ITEM_W, ITEM_H), Sense::hover());
-                                ui.painter().text(r.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, head, FontId::proportional(14.0), Color32::from_gray(170));
+                                ui.painter().text(r.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, head, FontId::proportional(FONT_HEAD), HEAD_TEXT);
                                 let mut item = |ui: &mut egui::Ui, i: usize| {
                                     let (name, on) = &items[i];
                                     let (r, resp) = ui.allocate_exact_size(Vec2::new(ITEM_W, ITEM_H), Sense::click());
@@ -297,10 +289,10 @@ impl Player {
                                         hover = Some((kind, i));
                                     }
                                     if (kind, i) == (focus, hi) || hover == Some((kind, i)) {
-                                        ui.painter().rect_filled(r, 3.0, Color32::from_gray(70));
+                                        ui.painter().rect_filled(r, RADIUS_HIGHLIGHT, HIGHLIGHT);
                                     }
                                     let mark = if *on { "✓ " } else { "   " };
-                                    ui.painter().text(r.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, format!("{mark}{name}"), FontId::proportional(16.0), Color32::WHITE);
+                                    ui.painter().text(r.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, format!("{mark}{name}"), FontId::proportional(FONT_ITEM), Color32::WHITE);
                                     if resp.clicked() {
                                         picked = Some((kind, i));
                                     }
@@ -314,7 +306,7 @@ impl Player {
                                     if loading {
                                         // Not an item: keys and clicks skip it.
                                         let (r, _) = ui.allocate_exact_size(Vec2::new(ITEM_W, ITEM_H), Sense::hover());
-                                        ui.painter().text(r.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, "   載入中…", FontId::proportional(16.0), Color32::from_gray(160));
+                                        ui.painter().text(r.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, "   載入中…", FontId::proportional(FONT_LOADING), LOADING_TEXT);
                                     }
                                 };
                                 let c = col(kind);
@@ -339,16 +331,16 @@ impl Player {
                                         hover = Some((kind, tw_item));
                                     }
                                     if (kind, tw_item) == (focus, hi) || hover == Some((kind, tw_item)) {
-                                        ui.painter().rect_filled(r, 3.0, Color32::from_gray(70));
+                                        ui.painter().rect_filled(r, RADIUS_HIGHLIGHT, HIGHLIGHT);
                                     }
-                                    let color = if tw_usable { Color32::WHITE } else { Color32::from_gray(120) };
-                                    ui.painter().text(r.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, &tw_text, FontId::proportional(15.0), color);
+                                    let color = if tw_usable { Color32::WHITE } else { DISABLED_TEXT };
+                                    ui.painter().text(r.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, &tw_text, FontId::proportional(FONT_SWITCH), color);
                                     if resp.clicked() {
                                         picked = Some((kind, tw_item));
                                     }
                                 }
                             });
-                            ui.add_space(8.0);
+                            ui.add_space(COLUMN_GAP);
                         }
                     });
                 });

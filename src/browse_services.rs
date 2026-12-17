@@ -18,7 +18,12 @@
 
 use crate::service::ServiceId;
 use crate::svcconfig::ServicesConfig;
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
+use crate::theme::services::{
+    ACCENT, ADD_BUTTON_SIZE, BG, DIALOG_BUTTON_SIZE, DIM, FG, FOCUS_STROKE_W, FONT_BODY, FONT_BUTTON, FONT_EMPTY_HINT,
+    FONT_EMPTY_TITLE, FONT_ERROR, FONT_ITEM, FONT_KEEP_LOGIN, FONT_KEYS, FONT_TITLE, ITEM_BG, ITEM_GAP, ITEM_H, ITEM_RADIUS,
+    ITEM_W, REMOVE_BUTTON_W,
+};
+use eframe::egui::{self, Align2, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
@@ -211,21 +216,13 @@ impl ServiceSet {
 // ---------------------------------------------------------------------------------------------
 // Drawing (plain text and greys)
 
-const FG: Color32 = Color32::WHITE;
-const DIM: Color32 = Color32::from_gray(160);
-const ACCENT: Color32 = Color32::from_gray(225);
-const BG: Color32 = Color32::from_gray(18);
-const ITEM_BG: Color32 = Color32::from_gray(45);
-const ITEM_W: f32 = 320.0;
-const ITEM_H: f32 = 48.0;
-
 fn button(ui: &mut egui::Ui, r: Rect, text: &str) -> bool {
-    ui.put(r, egui::Button::new(egui::RichText::new(text).size(17.0))).clicked()
+    ui.put(r, egui::Button::new(egui::RichText::new(text).size(FONT_BUTTON))).clicked()
 }
 
 /// The remove button of a home section, `x` from the left at line top `y`.
 pub fn remove_button(ui: &mut egui::Ui, x: f32, y: f32, h: f32) -> egui::Response {
-    ui.put(Rect::from_min_size(Pos2::new(x, y), Vec2::new(170.0, h)), egui::Button::new(REMOVE_LABEL))
+    ui.put(Rect::from_min_size(Pos2::new(x, y), Vec2::new(REMOVE_BUTTON_W, h)), egui::Button::new(REMOVE_LABEL))
 }
 
 /// The add button of the top bar. True when clicked.
@@ -238,9 +235,9 @@ pub fn add_button(ui: &mut egui::Ui, r: Rect) -> bool {
 pub fn draw_empty(ui: &mut egui::Ui, area: Rect) -> bool {
     let p = ui.painter_at(area);
     let c = area.center();
-    p.text(Pos2::new(c.x, c.y - 60.0), Align2::CENTER_CENTER, "沒有加入的服務。", FontId::proportional(24.0), FG);
-    p.text(Pos2::new(c.x, c.y - 24.0), Align2::CENTER_CENTER, "按 A 或下面的按鈕，把服務加回來。", FontId::proportional(18.0), DIM);
-    button(ui, Rect::from_center_size(Pos2::new(c.x, c.y + 30.0), Vec2::new(180.0, 44.0)), ADD_LABEL)
+    p.text(Pos2::new(c.x, c.y - 60.0), Align2::CENTER_CENTER, "沒有加入的服務。", FontId::proportional(FONT_EMPTY_TITLE), FG);
+    p.text(Pos2::new(c.x, c.y - 24.0), Align2::CENTER_CENTER, "按 A 或下面的按鈕，把服務加回來。", FontId::proportional(FONT_EMPTY_HINT), DIM);
+    button(ui, Rect::from_center_size(Pos2::new(c.x, c.y + 30.0), ADD_BUTTON_SIZE), ADD_LABEL)
 }
 
 /// Draw the open screen over `area` (full screen, like the profile menu).
@@ -253,45 +250,45 @@ pub fn draw(ui: &mut egui::Ui, area: Rect, set: &ServiceSet) -> Option<Click> {
     let msg_at = |y: f32| Pos2::new(c.x, y);
     let below = match d {
         Dialog::Remove { service } => {
-            p.text(msg_at(c.y - 110.0), Align2::CENTER_CENTER, format!("移除「{}」？", service.label()), FontId::proportional(30.0), FG);
-            p.text(msg_at(c.y - 60.0), Align2::CENTER_CENTER, "這個服務的分區與搜尋結果會消失。", FontId::proportional(18.0), DIM);
-            p.text(msg_at(c.y - 28.0), Align2::CENTER_CENTER, KEEP_LOGIN, FontId::proportional(20.0), FG);
+            p.text(msg_at(c.y - 110.0), Align2::CENTER_CENTER, format!("移除「{}」？", service.label()), FontId::proportional(FONT_TITLE), FG);
+            p.text(msg_at(c.y - 60.0), Align2::CENTER_CENTER, "這個服務的分區與搜尋結果會消失。", FontId::proportional(FONT_BODY), DIM);
+            p.text(msg_at(c.y - 28.0), Align2::CENTER_CENTER, KEEP_LOGIN, FontId::proportional(FONT_KEEP_LOGIN), FG);
             let keys = if set.enabled().len() > 1 { "Enter：移除　Esc：取消　↑ ↓：換服務" } else { "Enter：移除　Esc：取消" };
-            p.text(msg_at(c.y + 6.0), Align2::CENTER_CENTER, keys, FontId::proportional(16.0), DIM);
-            if button(ui, Rect::from_center_size(Pos2::new(c.x - 90.0, c.y + 64.0), Vec2::new(150.0, 42.0)), "移除（Enter）") {
+            p.text(msg_at(c.y + 6.0), Align2::CENTER_CENTER, keys, FontId::proportional(FONT_KEYS), DIM);
+            if button(ui, Rect::from_center_size(Pos2::new(c.x - 90.0, c.y + 64.0), DIALOG_BUTTON_SIZE), "移除（Enter）") {
                 click = Some(Click::Confirm);
             }
-            if button(ui, Rect::from_center_size(Pos2::new(c.x + 90.0, c.y + 64.0), Vec2::new(150.0, 42.0)), "取消（Esc）") {
+            if button(ui, Rect::from_center_size(Pos2::new(c.x + 90.0, c.y + 64.0), DIALOG_BUTTON_SIZE), "取消（Esc）") {
                 click = Some(Click::Close);
             }
             c.y + 120.0
         }
         Dialog::Add { focus } => {
             let list = set.removed();
-            let top = c.y - (list.len() as f32 * (ITEM_H + 12.0)) / 2.0;
-            p.text(msg_at(top - 90.0), Align2::CENTER_CENTER, "加入服務", FontId::proportional(30.0), FG);
-            p.text(msg_at(top - 50.0), Align2::CENTER_CENTER, "↑ ↓：選擇　Enter：加入　Esc：關閉", FontId::proportional(16.0), DIM);
+            let top = c.y - (list.len() as f32 * (ITEM_H + ITEM_GAP)) / 2.0;
+            p.text(msg_at(top - 90.0), Align2::CENTER_CENTER, "加入服務", FontId::proportional(FONT_TITLE), FG);
+            p.text(msg_at(top - 50.0), Align2::CENTER_CENTER, "↑ ↓：選擇　Enter：加入　Esc：關閉", FontId::proportional(FONT_KEYS), DIM);
             let mut y = top;
             for (i, s) in list.iter().enumerate() {
                 let r = Rect::from_center_size(Pos2::new(c.x, y + ITEM_H / 2.0), Vec2::new(ITEM_W, ITEM_H));
-                p.rect_filled(r, 6.0, ITEM_BG);
-                p.text(r.center(), Align2::CENTER_CENTER, s.label(), FontId::proportional(20.0), FG);
+                p.rect_filled(r, ITEM_RADIUS, ITEM_BG);
+                p.text(r.center(), Align2::CENTER_CENTER, s.label(), FontId::proportional(FONT_ITEM), FG);
                 if i == *focus {
-                    p.rect_stroke(r, 6.0, Stroke::new(3.0, ACCENT), StrokeKind::Outside);
+                    p.rect_stroke(r, ITEM_RADIUS, Stroke::new(FOCUS_STROKE_W, ACCENT), StrokeKind::Outside);
                 }
                 if ui.interact(r, egui::Id::unique(("service-add", i)), Sense::click()).clicked() {
                     click = Some(Click::Add(i));
                 }
-                y += ITEM_H + 12.0;
+                y += ITEM_H + ITEM_GAP;
             }
-            if button(ui, Rect::from_center_size(Pos2::new(c.x, y + 30.0), Vec2::new(150.0, 42.0)), "關閉（Esc）") {
+            if button(ui, Rect::from_center_size(Pos2::new(c.x, y + 30.0), DIALOG_BUTTON_SIZE), "關閉（Esc）") {
                 click = Some(Click::Close);
             }
             y + 80.0
         }
     };
     if let Some(e) = set.error {
-        p.text(msg_at(below), Align2::CENTER_CENTER, e, FontId::proportional(18.0), FG);
+        p.text(msg_at(below), Align2::CENTER_CENTER, e, FontId::proportional(FONT_ERROR), FG);
     }
     click
 }

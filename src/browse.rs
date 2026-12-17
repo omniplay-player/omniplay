@@ -74,6 +74,15 @@ use crate::browse_nav::{NavState, Tab};
 use crate::browse_profile::{self as profile, MenuKey, Profiles};
 use crate::browse_services::{self as svcset, Change, ServiceSet, SetKey};
 use crate::{nfsource, ui};
+use crate::theme::browse::{
+    ACCENT, BG, DIM, FONT_ERROR, FONT_NOTICE, FONT_RELOGIN_BUTTON, FONT_RETRY_BUTTON, FONT_ROW_COUNT, FONT_ROW_PLACEHOLDER, FONT_ROW_TITLE,
+    FONT_SEARCH_FIELD, FONT_SEARCH_GROUP_TITLE, FONT_SEARCH_STATUS, FONT_SECTION_NOTE, FONT_SECTION_STATUS, FONT_SECTION_TITLE, FONT_STARTING,
+    FONT_STATUS, FONT_TILE_TITLE, FONT_TRANSIT_BUTTON, FONT_TRANSIT_ERROR, FONT_TRANSIT_HINT, FONT_TRANSIT_NOTE, FONT_TRANSIT_TITLE, GAP, MARGIN,
+    NOTICE_BG, PAGE_PAD, PROFILE_BUTTON_W, RADIUS_NOTICE, RADIUS_PROGRESS, RADIUS_STARTING, RADIUS_TILE, RADIUS_TRANSIT_BUTTON, RELOGIN_BUTTON,
+    RETRY_BUTTON, ROW_LABEL, ROW_PLACEHOLDER_BG, SEARCH_FIELD_H, SEARCH_FIELD_MAX_W, SEARCH_STATUS_H, SECTION_BOX_H, SECTION_H, SELECTION_BG,
+    STARTING_BG, STARTING_BOX, TILE_BAND, TILE_BG, TILE_H, TILE_W, TOP_BAR, TRACK, TRANSIT_BUTTON, TRANSIT_BUTTON_H, TRANSIT_BUTTON_HOVER,
+    TRANSIT_BUTTON_W, WIDGET_ACTIVE, WIDGET_HOVERED, WIDGET_INACTIVE, WINDOW_FILL,
+};
 use anyhow::{anyhow, bail, Context as _, Result};
 use eframe::egui::{self, Align2, Color32, Event, FontId, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, TextureHandle, Vec2};
 use eframe::egui_wgpu::{self, wgpu};
@@ -100,29 +109,11 @@ const TEX_KEEP: usize = 48;
 /// Message of a play request on a title of a service without an opener (M1; M3 adds it).
 pub const NOT_WIRED: &str = "這個來源的播放還沒有接上";
 
-// Neutral colours only (REQ-BRW-072). ACCENT is the same light grey as `ui.rs`.
-const ACCENT: Color32 = Color32::from_gray(225);
-const BG: Color32 = Color32::from_gray(18);
-const TILE_BG: Color32 = Color32::from_gray(70);
-const DIM: Color32 = Color32::from_gray(160);
-const TRACK: Color32 = Color32::from_gray(90);
-
-const TOP_BAR: f32 = 52.0;
-const MARGIN: f32 = 32.0;
-const TILE_W: f32 = 240.0;
-const TILE_H: f32 = 135.0;
-const GAP: f32 = 12.0;
-const ROW_LABEL: f32 = 30.0;
+// Colours and sizes: `theme::browse` (neutral colours only, REQ-BRW-072).
 const ROW_H: f32 = ROW_LABEL + TILE_H + 26.0;
-/// Home section title line, and the status box of a section that is loading or failed.
-const SECTION_H: f32 = 36.0;
-const SECTION_BOX_H: f32 = 150.0;
-/// Space above the first home line (under the billboard) and below the last one.
-const PAGE_PAD: f32 = 12.0;
 /// `HomeState::view_h` until the renderer sets it: a section title and 3 rows.
 pub const VIEW_H: f32 = PAGE_PAD + SECTION_H + 3.0 * ROW_H;
-/// Search (M2): the status line of a group with no results, and one row of result tiles.
-const SEARCH_STATUS_H: f32 = 48.0;
+/// Search (M2): one row of result tiles.
 const SEARCH_ROW_H: f32 = TILE_H + 24.0;
 
 // ---------------------------------------------------------------------------------------------
@@ -2858,17 +2849,17 @@ impl Model {
 // Page parts shared with `browse_details`
 
 pub(crate) fn status(ui: &egui::Ui, area: Rect, msg: &str) {
-    ui.painter().text(area.center(), Align2::CENTER_CENTER, msg, FontId::proportional(20.0), DIM);
+    ui.painter().text(area.center(), Align2::CENTER_CENTER, msg, FontId::proportional(FONT_STATUS), DIM);
 }
 
 /// Message and retry button. Returns true when the button was clicked.
 pub(crate) fn error_box(ui: &mut egui::Ui, area: Rect, msg: &str) -> bool {
     let p = ui.painter();
-    let g = p.layout(format!("載入失敗：{msg}"), FontId::proportional(20.0), Color32::WHITE, area.width() * 0.7);
+    let g = p.layout(format!("載入失敗：{msg}"), FontId::proportional(FONT_ERROR), Color32::WHITE, area.width() * 0.7);
     let top = area.center().y - g.size().y - 12.0;
     p.galley(Pos2::new(area.center().x - g.size().x / 2.0, top), g, Color32::WHITE);
-    let b = Rect::from_center_size(Pos2::new(area.center().x, area.center().y + 30.0), Vec2::new(140.0, 40.0));
-    ui.put(b, egui::Button::new(egui::RichText::new("重試（F5）").size(18.0))).clicked()
+    let b = Rect::from_center_size(Pos2::new(area.center().x, area.center().y + 30.0), RETRY_BUTTON);
+    ui.put(b, egui::Button::new(egui::RichText::new("重試（F5）").size(FONT_RETRY_BUTTON))).clicked()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3615,7 +3606,7 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
     }
     let native = eframe::NativeOptions {
         // No narrower than the narrowest top bar (review F1 of #271, `home::bar_min_width`).
-        viewport: egui::ViewportBuilder::default().with_title(opts.title.clone()).with_inner_size([1280.0, 720.0]).with_min_inner_size([home::bar_min_width(), 0.0]),
+        viewport: egui::ViewportBuilder::default().with_title(opts.title.clone()).with_inner_size(crate::theme::window_size()).with_min_inner_size([home::bar_min_width(), 0.0]),
         wgpu_options,
         ..Default::default()
     };
@@ -3715,15 +3706,15 @@ fn copy_cfg(c: &poster::Config) -> poster::Config {
 
 fn set_style(ctx: &egui::Context) {
     let mut v = egui::Visuals::dark();
-    v.selection.bg_fill = Color32::from_gray(90);
+    v.selection.bg_fill = SELECTION_BG;
     v.selection.stroke = Stroke::new(1.0, ACCENT);
-    for (w, g) in [(&mut v.widgets.inactive, 55), (&mut v.widgets.hovered, 80), (&mut v.widgets.active, 105)] {
-        w.weak_bg_fill = Color32::from_gray(g);
-        w.bg_fill = Color32::from_gray(g);
+    for (w, g) in [(&mut v.widgets.inactive, WIDGET_INACTIVE), (&mut v.widgets.hovered, WIDGET_HOVERED), (&mut v.widgets.active, WIDGET_ACTIVE)] {
+        w.weak_bg_fill = g;
+        w.bg_fill = g;
         w.fg_stroke = Stroke::new(1.5, Color32::WHITE);
     }
     v.text_cursor.stroke = Stroke::new(2.0, ACCENT);
-    v.window_fill = Color32::from_gray(32);
+    v.window_fill = WINDOW_FILL;
     v.panel_fill = BG;
     ctx.set_visuals(v);
 }
@@ -4174,30 +4165,30 @@ impl App {
         let p = ui.painter();
         p.rect_filled(full, 0.0, Color32::BLACK);
         let c = full.center();
-        p.text(c - Vec2::new(0.0, 40.0), Align2::CENTER_CENTER, &label, FontId::proportional(26.0), Color32::WHITE);
+        p.text(c - Vec2::new(0.0, 40.0), Align2::CENTER_CENTER, &label, FontId::proportional(FONT_TRANSIT_TITLE), Color32::WHITE);
         let Some(msg) = failed else {
-            p.text(c + Vec2::new(0.0, 8.0), Align2::CENTER_CENTER, "準備播放下一集…　Esc：取消", FontId::proportional(17.0), DIM);
+            p.text(c + Vec2::new(0.0, 8.0), Align2::CENTER_CENTER, "準備播放下一集…　Esc：取消", FontId::proportional(FONT_TRANSIT_NOTE), DIM);
             return;
         };
-        let g = p.layout(format!("無法播放：{msg}"), FontId::proportional(18.0), Color32::WHITE, full.width() * 0.7);
+        let g = p.layout(format!("無法播放：{msg}"), FontId::proportional(FONT_TRANSIT_ERROR), Color32::WHITE, full.width() * 0.7);
         p.galley(Pos2::new(c.x - g.size().x / 2.0, c.y), g, Color32::WHITE);
-        let (w, h) = (150.0, 40.0);
+        let (w, h) = (TRANSIT_BUTTON_W, TRANSIT_BUTTON_H);
         let y = c.y + 56.0;
         let mut act = None;
         for (i, (text, x)) in [("重試", c.x - 8.0 - w), ("返回", c.x + 8.0)].into_iter().enumerate() {
             let r = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h));
             let resp = ui.interact(r, egui::Id::unique(("next-transit", i)), Sense::click());
             let p = ui.painter();
-            p.rect_filled(r, 4.0, if resp.hovered() { Color32::from_gray(80) } else { Color32::from_gray(55) });
+            p.rect_filled(r, RADIUS_TRANSIT_BUTTON, if resp.hovered() { TRANSIT_BUTTON_HOVER } else { TRANSIT_BUTTON });
             if i == hi {
-                p.rect_stroke(r, 4.0, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
+                p.rect_stroke(r, RADIUS_TRANSIT_BUTTON, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
             }
-            p.text(r.center(), Align2::CENTER_CENTER, text, FontId::proportional(17.0), Color32::WHITE);
+            p.text(r.center(), Align2::CENTER_CENTER, text, FontId::proportional(FONT_TRANSIT_BUTTON), Color32::WHITE);
             if resp.clicked() {
                 act = Some(i);
             }
         }
-        ui.painter().text(Pos2::new(c.x, y + h + 24.0), Align2::CENTER_CENTER, "←→ 選擇　Enter 確定　Esc 返回", FontId::proportional(14.0), DIM);
+        ui.painter().text(Pos2::new(c.x, y + h + 24.0), Align2::CENTER_CENTER, "←→ 選擇　Enter 確定　Esc 返回", FontId::proportional(FONT_TRANSIT_HINT), DIM);
         match act {
             Some(0) => self.transit_retry("click", now),
             Some(_) => self.transit_back("click", now),
@@ -4686,20 +4677,20 @@ impl App {
                 p.image(tex, r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
             }
             None => {
-                p.rect_filled(r, 4.0, TILE_BG);
+                p.rect_filled(r, RADIUS_TILE, TILE_BG);
                 let band = Rect::from_min_max(Pos2::new(r.left(), r.bottom() - 26.0), r.max);
-                p.rect_filled(band, 0.0, Color32::from_black_alpha(150));
-                let g = p.layout_no_wrap(t.title.clone(), FontId::proportional(15.0), Color32::WHITE);
+                p.rect_filled(band, 0.0, TILE_BAND);
+                let g = p.layout_no_wrap(t.title.clone(), FontId::proportional(FONT_TILE_TITLE), Color32::WHITE);
                 p.with_clip_rect(band.intersect(clip)).galley(Pos2::new(band.left() + 8.0, band.center().y - g.size().y / 2.0), g, Color32::WHITE);
             }
         }
         if let Some(f) = bar {
             let track = Rect::from_min_size(Pos2::new(r.left(), r.bottom() + 6.0), Vec2::new(r.width(), 5.0));
-            p.rect_filled(track, 2.0, TRACK);
-            p.rect_filled(Rect::from_min_size(track.min, Vec2::new(track.width() * f, track.height())), 2.0, ACCENT);
+            p.rect_filled(track, RADIUS_PROGRESS, TRACK);
+            p.rect_filled(Rect::from_min_size(track.min, Vec2::new(track.width() * f, track.height())), RADIUS_PROGRESS, ACCENT);
         }
         if focused {
-            p.rect_stroke(r, 4.0, Stroke::new(3.0, ACCENT), StrokeKind::Outside);
+            p.rect_stroke(r, RADIUS_TILE, Stroke::new(3.0, ACCENT), StrokeKind::Outside);
         }
         ui.interact(r.intersect(clip), id, Sense::click())
     }
@@ -4888,12 +4879,12 @@ impl App {
                 Line::Title(si) => {
                     // Plain text in the normal text colour (REQ-MSV-004, 062).
                     let service = h.sections[si].service;
-                    let r = p.text(Pos2::new(area.left() + MARGIN, y + SECTION_H / 2.0), Align2::LEFT_CENTER, service.label(), FontId::proportional(22.0), Color32::WHITE);
+                    let r = p.text(Pos2::new(area.left() + MARGIN, y + SECTION_H / 2.0), Align2::LEFT_CENTER, service.label(), FontId::proportional(FONT_SECTION_TITLE), Color32::WHITE);
                     // The switch entry of this service (REQ-PRF-013): its own menu.
                     let mut x = r.right() + 16.0;
                     if self.profiles.supported(service) {
                         let name = self.profiles.current_name(service).unwrap_or("未選擇");
-                        let b = Rect::from_min_size(Pos2::new(x, y + 4.0), Vec2::new(220.0, SECTION_H - 8.0));
+                        let b = Rect::from_min_size(Pos2::new(x, y + 4.0), Vec2::new(PROFILE_BUTTON_W, SECTION_H - 8.0));
                         if ui.put(b, egui::Button::new(format!("設定檔：{name}　切換"))).clicked() {
                             switch = Some(service);
                         }
@@ -4908,7 +4899,7 @@ impl App {
                     // Expired with a cache (REQ-MSV-040): the notice and the cache fetch time.
                     if let Some(Expired { fetched: Some(t) }) = h.sections[si].expired {
                         let note = format!("登入已失效　目錄取得時間 {}　按 Enter 或 L 重新登入", catalog_cache::local_text(t));
-                        p.text(Pos2::new(note_x, y + SECTION_H / 2.0), Align2::LEFT_CENTER, note, FontId::proportional(17.0), DIM);
+                        p.text(Pos2::new(note_x, y + SECTION_H / 2.0), Align2::LEFT_CENTER, note, FontId::proportional(FONT_SECTION_NOTE), DIM);
                     }
                 }
                 Line::Status(si) => {
@@ -4916,14 +4907,14 @@ impl App {
                     // Loading and empty: one line under the title, so it shows even when only
                     // the top of the box is in view.
                     let line = |msg: &str| {
-                        p.text(Pos2::new(area.left() + MARGIN, y + 20.0), Align2::LEFT_CENTER, msg, FontId::proportional(18.0), DIM);
+                        p.text(Pos2::new(area.left() + MARGIN, y + 20.0), Align2::LEFT_CENTER, msg, FontId::proportional(FONT_SECTION_STATUS), DIM);
                     };
                     let sec = &h.sections[si];
                     if sec.expired.is_some() {
                         // Expired without a cache: the login prompt and the button only.
                         line(&format!("請重新登入 {}", sec.service.label()));
-                        let b = Rect::from_min_size(Pos2::new(area.left() + MARGIN, y + 44.0), Vec2::new(160.0, 40.0));
-                        if ui.put(b, egui::Button::new(egui::RichText::new("重新登入（L）").size(18.0))).clicked() {
+                        let b = Rect::from_min_size(Pos2::new(area.left() + MARGIN, y + 44.0), RELOGIN_BUTTON);
+                        if ui.put(b, egui::Button::new(egui::RichText::new("重新登入（L）").size(FONT_RELOGIN_BUTTON))).clicked() {
                             relogin = Some(sec.service);
                         }
                         continue;
@@ -4941,10 +4932,10 @@ impl App {
                 }
                 Line::Row(ri) => {
                     let rs = &h.rows[ri];
-                    p.text(Pos2::new(area.left() + MARGIN, y + ROW_LABEL / 2.0), Align2::LEFT_CENTER, &rs.row.name, FontId::proportional(18.0), Color32::WHITE);
+                    p.text(Pos2::new(area.left() + MARGIN, y + ROW_LABEL / 2.0), Align2::LEFT_CENTER, &rs.row.name, FontId::proportional(FONT_ROW_TITLE), Color32::WHITE);
                     // The row count is test information: only with `NFVIEW_UI_LAYOUT=1` (REQ-UX-066).
                     if self.layout_log {
-                        p.text(Pos2::new(area.right() - MARGIN, y + ROW_LABEL / 2.0), Align2::RIGHT_CENTER, format!("#{}  {}/{}", rs.row.rank, rs.row.items.len(), rs.row.length), FontId::proportional(13.0), DIM);
+                        p.text(Pos2::new(area.right() - MARGIN, y + ROW_LABEL / 2.0), Align2::RIGHT_CENTER, format!("#{}  {}/{}", rs.row.rank, rs.row.items.len(), rs.row.length), FontId::proportional(FONT_ROW_COUNT), DIM);
                     }
                     let ty = y + ROW_LABEL;
                     row_tops.push(format!("{ri}@{ty:.0}"));
@@ -4972,8 +4963,8 @@ impl App {
                     }
                     if x <= area.right() && (rs.loading || rs.failed) {
                         let r = Rect::from_min_size(Pos2::new(x, ty), tile);
-                        p.rect_filled(r, 4.0, Color32::from_gray(40));
-                        p.text(r.center(), Align2::CENTER_CENTER, if rs.loading { "載入中…" } else { "載入失敗，按 → 重試" }, FontId::proportional(15.0), DIM);
+                        p.rect_filled(r, RADIUS_TILE, ROW_PLACEHOLDER_BG);
+                        p.text(r.center(), Align2::CENTER_CENTER, if rs.loading { "載入中…" } else { "載入失敗，按 → 重試" }, FontId::proportional(FONT_ROW_PLACEHOLDER), DIM);
                     }
                     // Row arrows (UX-HOME, REQ-UX-003), after the tiles so they take the click.
                     let row = Rect::from_min_max(Pos2::new(area.left(), y), Pos2::new(area.right(), y + ROW_H)).intersect(area);
@@ -5022,9 +5013,9 @@ impl App {
 
     /// Returns whether the text field has the keyboard focus.
     fn draw_search(&mut self, ui: &mut egui::Ui, area: Rect, now: Instant) -> bool {
-        let field = Rect::from_min_size(Pos2::new(area.left() + MARGIN, area.top() + 16.0), Vec2::new((area.width() - 2.0 * MARGIN).min(640.0), 36.0));
+        let field = Rect::from_min_size(Pos2::new(area.left() + MARGIN, area.top() + 16.0), Vec2::new((area.width() - 2.0 * MARGIN).min(SEARCH_FIELD_MAX_W), SEARCH_FIELD_H));
         let mut text = self.model.search.text.clone();
-        let resp = ui.put(field, egui::TextEdit::singleline(&mut text).hint_text("輸入片名（中文或英文）").font(FontId::proportional(20.0)));
+        let resp = ui.put(field, egui::TextEdit::singleline(&mut text).hint_text("輸入片名（中文或英文）").font(FontId::proportional(FONT_SEARCH_FIELD)));
         if resp.changed() {
             self.model.search_edit(text, now);
         }
@@ -5063,22 +5054,22 @@ impl App {
             match line {
                 SLine::Title(g) => {
                     // Plain text in the normal text colour, like a home section (REQ-MSV-012, 062).
-                    p.text(Pos2::new(left, y + SECTION_H / 2.0), Align2::LEFT_CENTER, s.groups[g].service.label(), FontId::proportional(22.0), Color32::WHITE);
+                    p.text(Pos2::new(left, y + SECTION_H / 2.0), Align2::LEFT_CENTER, s.groups[g].service.label(), FontId::proportional(FONT_SEARCH_GROUP_TITLE), Color32::WHITE);
                 }
                 SLine::Status(g) => {
                     let grp = &s.groups[g];
                     let cy = y + SEARCH_STATUS_H / 2.0 - 4.0;
                     match &grp.load {
                         Load::Loading => {
-                            p.text(Pos2::new(left, cy), Align2::LEFT_CENTER, "搜尋中…", FontId::proportional(18.0), DIM);
+                            p.text(Pos2::new(left, cy), Align2::LEFT_CENTER, "搜尋中…", FontId::proportional(FONT_SEARCH_STATUS), DIM);
                         }
                         Load::Ready => {
-                            p.text(Pos2::new(left, cy), Align2::LEFT_CENTER, "沒有結果", FontId::proportional(18.0), DIM);
+                            p.text(Pos2::new(left, cy), Align2::LEFT_CENTER, "沒有結果", FontId::proportional(FONT_SEARCH_STATUS), DIM);
                         }
                         Load::Failed(m) => {
                             // REQ-MSV-011: name the failed service; F5 or the button retries.
                             let msg = format!("{} 搜尋失敗（{m}）。按 F5 重試。", grp.service.label());
-                            let r = p.text(Pos2::new(left, cy), Align2::LEFT_CENTER, msg, FontId::proportional(18.0), Color32::WHITE);
+                            let r = p.text(Pos2::new(left, cy), Align2::LEFT_CENTER, msg, FontId::proportional(FONT_SEARCH_STATUS), Color32::WHITE);
                             let b = Rect::from_min_size(Pos2::new(r.right() + 16.0, cy - 16.0), Vec2::new(80.0, 32.0));
                             if ui.put(b, egui::Button::new("重試")).clicked() {
                                 retry = true;
@@ -5135,6 +5126,7 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        crate::theme::log_window_inner(ui.ctx());
         let mut now = Instant::now();
         for d in self.loader.poll() {
             self.model.apply(d, now);
@@ -5270,18 +5262,18 @@ impl eframe::App for App {
             self.start_play(req, now);
         }
         if matches!(self.mode, Mode::Starting(_) | Mode::Waiting(_)) && self.flow.transit.is_none() {
-            let r = Rect::from_center_size(area.center(), Vec2::new(360.0, 72.0));
-            ui.painter().rect_filled(r, 8.0, Color32::from_black_alpha(220));
-            ui.painter().text(r.center(), Align2::CENTER_CENTER, "準備播放…\nEsc：取消", FontId::proportional(20.0), Color32::WHITE);
+            let r = Rect::from_center_size(area.center(), STARTING_BOX);
+            ui.painter().rect_filled(r, RADIUS_STARTING, STARTING_BG);
+            ui.painter().text(r.center(), Align2::CENTER_CENTER, "準備播放…\nEsc：取消", FontId::proportional(FONT_STARTING), Color32::WHITE);
         }
         if let Some((msg, at)) = &self.model.notice {
             if transit {
                 // Shown on the page after the transition.
             } else if now - *at < NOTICE_FOR {
                 let p = ui.painter();
-                let g = p.layout(msg.clone(), FontId::proportional(17.0), Color32::WHITE, area.width() * 0.8);
+                let g = p.layout(msg.clone(), FontId::proportional(FONT_NOTICE), Color32::WHITE, area.width() * 0.8);
                 let r = Rect::from_center_size(Pos2::new(area.center().x, area.bottom() - 48.0), g.size() + Vec2::new(32.0, 20.0));
-                p.rect_filled(r, 6.0, Color32::from_gray(45));
+                p.rect_filled(r, RADIUS_NOTICE, NOTICE_BG);
                 p.galley(r.min + Vec2::new(16.0, 10.0), g, Color32::WHITE);
             } else {
                 self.model.notice = None;

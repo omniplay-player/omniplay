@@ -61,3 +61,9 @@
   - 多 3 個 `-redo` 分支名，和 3 個用 `--force` 合併的工具任務。
   - 少 UX-DETAILS、UX-HOME。
 - pm 登錄 DEF-RELEASE-TASKMAP，排在下一個 swe 名額第 1 個。rc.2 等它合併後再出。
+
+### 第 8 節更正（2026-12-18）
+
+- lead 查程式：promote 用 next.md 版本表的 41 個任務檢查，不用 rc 報告的清單。
+- DEF-RELEASE-TASKMAP 不擋 promote，也不擋 rc.2。rc.2 照第 7 節，等 DEF-NAVBAR-HIGHLIGHT 合併並 pick 後就出。
+- 排序：DEF-AGENT-TAB-READY 先，DEF-RELEASE-TASKMAP 其後。

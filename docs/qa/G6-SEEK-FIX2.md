@@ -94,7 +94,7 @@ sa 把判定值改成 `resume_ms - (v_ttfb - v_req)`（c331d3c）。暫停中跳
 ## v0.3.1-rc.1 實測
 
 - **版本：** v0.3.1-rc.1（`fa3da49`）
-- **執行檔：** `~/.local/bin/nfview-rc`（`/home/foxdie/.local/opt/nfplay/v0.3.1-rc.1/nfview`，sha256 開頭 `203d4e9a7621f1e8`）。基準是 v0.3.0-rc.1 的 `nfview`。
+- **執行檔：** `~/.local/bin/nfview-rc`（`~/.local/opt/nfplay/v0.3.1-rc.1/nfview`，sha256 開頭 `203d4e9a7621f1e8`）。基準是 v0.3.0-rc.1 的 `nfview`。
 - **日期：** 2026-12-15 17:14～19:11
 - **執行環境：** 每次都用暫時的 `HOME`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_CACHE_HOME`。量測都經 `tools/lowload.sh --max 4` 與主 tree 的 `tools/headless.sh`。只用 Sintel。這次沒有播 Netflix。
 - **結論：** PASS（條件 1～6）。判定值是 `resume_ms - (v_ttfb - v_req)`（c331d3c），暫停中跳轉用 `frame_ms`。
@@ -143,7 +143,7 @@ sa 把判定值改成 `resume_ms - (v_ttfb - v_req)`（c331d3c）。暫停中跳
 ## v0.4.0-rc.1 重測
 
 - **版本：** v0.4.0-rc.1（`526e24b`）
-- **執行檔：** `~/.local/bin/omniplay-rc`（`/home/foxdie/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（`~/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
 - **判定：** PASS（不用帳號的範圍）
 - **日期：** 2026-12-17 00:51～01:04
 - **執行環境：** 每次都用暫時的 `HOME`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_CACHE_HOME`（`XDG_DATA_HOME` 是空的，避開 DEF-CDM-PRIVACY）。跳轉與量測都經 `tools/lowload.sh --max 99 --hold 1` 與主 tree 的 `tools/headless.sh`，一次只跑 1 個，播放有聲音（送到 headless.sh 的 null sink）。只用 Sintel，沒有播 Netflix。播放器是 scratchpad 的 `D1/bin/omniplay`（rc 執行檔的複本，sha256 開頭 `7948add908d8798e`），讓量測的 pattern 只比對 qa-2 自己的程序。本機 load 約 15～27（其他 agent 同時在測試）。判定值是 `resume_ms - (v_ttfb - v_req)`（c331d3c），暫停中跳轉用 `frame_ms`。

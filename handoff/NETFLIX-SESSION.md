@@ -172,7 +172,7 @@ qa 申請 8 次播放，計畫寫在 `handoff/G7-PLAY-qa.md`。lead 的意見：
 - G7-AV（9c5e9df 已合併）：qa 提議把 REQ-PLAY-101 效能量測與 `edit list` 行併入 G7-PLAY 第 8 次（播放 85 秒，量測 60 秒）。lead 同意，總次數不變（11 次）。口型確認需要使用者。
 - 11:32 v0.2.0-rc.1 已出，`~/.local/bin/nfview-rc` 與 `nfplay-rc` 改成指向 v0.2.0-rc.1。lead 更新 Netflix 計畫：
   - G7-PLAY 的 9 次（含 G7-AV 的第 8 次）改用 `~/.local/bin/nfview-rc`，也就是 v0.2.0-rc.1。理由：promote 需要「對這個 rc 的 qa 報告」，用 rc 的執行檔播放，一次就同時完成 G7-PLAY、G7-AV 的驗收與 rc 報告。報告寫 `**版本：** v0.2.0-rc.1`。
-  - v0.1.0-rc.1 的 2 次，原本寫 `nfplay-rc`。現在 `nfplay-rc` 指向 v0.2.0-rc.1，所以改用完整路徑 `/home/foxdie/.local/opt/nfplay/v0.1.0-rc.1/nfplay`，不要用 `nfplay-rc`。
+  - v0.1.0-rc.1 的 2 次，原本寫 `nfplay-rc`。現在 `nfplay-rc` 指向 v0.2.0-rc.1，所以改用完整路徑 `~/.local/opt/nfplay/v0.1.0-rc.1/nfplay`，不要用 `nfplay-rc`。
   - 總次數仍是 11 次，仍要等使用者答覆才 grant。
 - qa 申請把 B1（issue #5）、B2（issue #17）、B3（issue #20）的真實帳號項目併入 G7-PLAY 租約。lead 決定：
   - 同意併入同一張租約，license 次數不變（11 次）。仍然要等使用者答覆才 grant。
@@ -204,7 +204,7 @@ qa 申請 8 次播放，計畫寫在 `handoff/G7-PLAY-qa.md`。lead 的意見：
   1. B1～B3 的 catalog 與 browse（不取 license）。catalog 指令盡量放在同一次 `run` 裡（例如 1 個 shell 腳本），避免每次 `run` 之間的 300 秒間隔。
   2. B3-PLAY A 段（2 次），再 B 段（最多 3 次）。
   3. G7-PLAY 第 1～6 次、第 8 次（含 G7-AV），用 `~/.local/bin/nfview-rc`（v0.2.0-rc.1）。
-  4. v0.1.0-rc.1 的 2 次，用 `/home/foxdie/.local/opt/nfplay/v0.1.0-rc.1/nfplay`。
+  4. v0.1.0-rc.1 的 2 次，用 `~/.local/opt/nfplay/v0.1.0-rc.1/nfplay`。
   5. G7-PLAY 第 7 次（REQ-PLAY-092，release 失敗）最後。播之前先通知 lead，lead 通知 coordinator 後回覆 qa 才播。播完立刻 return，之後 30 分鐘不排播放。`run` 會回報 `unreleased`，屬預期。
 - 停止條件：除了第 7 次以外，任何一次 `unreleased` 或 E123，就停止，return 租約並通知 lead。
 - 到 16:28 還沒做完時，先 return，通知 lead 剩下的項目，lead 再 grant。

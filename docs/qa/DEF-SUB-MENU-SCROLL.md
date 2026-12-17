@@ -38,7 +38,7 @@
 ## v0.4.0-rc.1 重測
 
 - **版本：** v0.4.0-rc.1（`526e24b`）
-- **執行檔：** `~/.local/bin/omniplay-rc`（`/home/foxdie/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（`~/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
 - **判定：** PASS（不用帳號的範圍）
 - **日期：** 2026-12-17 00:33～00:35
 - **執行環境：** Sintel 加 `526e24b` 的 `tests/fixtures/subs-40/`（40 個字幕，每個檔案 1 個 `--subs`）。每次用新的暫時 `HOME` 與 `XDG_*`，設 `OMNIPLAY_NO_AUDIO=1` 與 `NFVIEW_UI_LAYOUT=1`。開視窗的指令加主 tree 的 `tools/headless.sh`。操作只用 `NFVIEW_UI_SCRIPT`，方向鍵每 0.12 秒按 1 次。load 約 34。

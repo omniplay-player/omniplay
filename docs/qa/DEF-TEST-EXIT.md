@@ -30,7 +30,7 @@
 ## v0.4.0-rc.1 重測
 
 - **版本：** v0.4.0-rc.1（`526e24b`）
-- **執行檔：** `~/.local/bin/omniplay-rc`（`/home/foxdie/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（`~/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
 - **判定：** PASS（不用帳號的範圍）
 - **日期：** 2026-12-17 00:37～00:40
 - **執行環境：** 每次都用新的暫時 `HOME`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_CACHE_HOME`，設 `OMNIPLAY_NO_AUDIO=1`，經主 tree 的 `tools/headless.sh`。只用 Sintel、Angel One 與 `--fake`。解碼錯誤用 `NFVIEW_INJECT_DECODE_ERR=5,6,7` 注入。stderr 每行加上收到的時間，用來算到程序結束的秒數。load 23.70～25.78。
@@ -47,4 +47,4 @@
 | 補充 4 `cargo test`、clippy | PASS | rc 的 `cargo test --release --locked`（platform，`docs/releases/v0.4.0-rc.1.log`，`526e24b`）：lib 587 passed，0 failed，4 ignored。omniplay bin 19 passed。rc 沒有跑 clippy，clippy 以合併時 platform 的結果為準 |
 
 - rc 執行檔的 core dump：0 個。
-- 記錄：`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/1a420cf8-135d-4922-a2ee-592406c46d2f/scratchpad/A/rt2.log`、同目錄的 `rt2/`。腳本是同目錄的 `rt2.sh`。
+- 記錄：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/1a420cf8-135d-4922-a2ee-592406c46d2f/scratchpad/A/rt2.log`、同目錄的 `rt2/`。腳本是同目錄的 `rt2.sh`。

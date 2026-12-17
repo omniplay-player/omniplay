@@ -146,7 +146,7 @@ cores_after=0 04:47:48
 ## v0.2.0-rc.2 重測
 
 - **版本：** v0.2.0-rc.3（`0eea37a`）。沿用 v0.2.0-rc.2 的結果，rc.3 的差異只有 nfplay。下表的結果是 v0.2.0-rc.2（`e66788a`）的執行檔測得（pm 決定，`handoff/KICKOFF-pm.md`）
-- **執行檔：** `~/.local/bin/nfview-rc`（`/home/foxdie/.local/opt/nfplay/v0.2.0-rc.2/nfview`）
+- **執行檔：** `~/.local/bin/nfview-rc`（`~/.local/opt/nfplay/v0.2.0-rc.2/nfview`）
 - **日期：** 2026-12-14 17:12～17:17
 - **執行環境：** 主 tree 的 `tools/headless.sh`，聲音送 `nfnull`。load 約 11～13。
 - **結論：** 條件 2～6、9～11、13 PASS。條件 7 只記錄。
@@ -165,4 +165,4 @@ cores_after=0 04:47:48
 
 - 效能數字只記錄，不判定。這次量測沒有經 `tools/lowload.sh`（決定 53）。
 
-原始資料：`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc022/`（本機，沒有 commit）。
+原始資料：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc022/`（本機，沒有 commit）。

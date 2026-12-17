@@ -38,7 +38,7 @@
 第 1 次的結果檔：
 
 ```
-bin=/home/foxdie/Projects/netflix-linux-poc/netflix-linux-poc/target/release/nfview
+bin=~/Projects/netflix-linux-poc/netflix-linux-poc/target/release/nfview
 commit=v0.2.0-rc.1-202-gccd1b3b
 load_start=28.40
 load_end=37.20

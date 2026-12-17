@@ -71,7 +71,7 @@
 | `--max` | 4 | load 門檻。值是 `/proc/loadavg` 第 1 欄（1 分鐘 load）。 |
 | `--hold` | 30 | load 連續低於 `--max` 這麼多秒後，才執行指令。 |
 | `--wait` | 3600 | 超過這麼多秒還沒開始，就放棄。等鎖的時間也算在內。 |
-| `--lock` | `/home/foxdie/.cache/nfperf.lock` | 等 load 前先用 flock 取得這個鎖。同一時間只有 1 個量測。 |
+| `--lock` | `~/.cache/nfperf.lock` | 等 load 前先用 flock 取得這個鎖。同一時間只有 1 個量測。 |
 | `--no-lock` | 無 | 不取鎖。 |
 
 - 等待：每秒取樣 1 次。有 1 次 ≥ `--max`，就重新計時。
@@ -149,7 +149,7 @@
 | 播放時間 ≥ 啟動等待秒數 + 量測秒數 + 10 s。 | lead 決定 53 第 2 點 |
 | `docs/test-reports/B3-PLAY.md` 的「多 15 s 以上」是舊版 `measure.sh` 的注意事項，不再適用。 | lead 決定 53 第 2 點 |
 | `lowload=0` 的結果不採用。 | lead 決定 51、53 第 6 點、`tools/lowload.sh` 說明 |
-| 量測共用鎖 `/home/foxdie/.cache/nfperf.lock`，同一時間只量 1 個。 | lead 紀錄 2026-12-14「派工佇列」、`tools/lowload.sh` 預設 `--lock` |
+| 量測共用鎖 `~/.cache/nfperf.lock`，同一時間只量 1 個。 | lead 紀錄 2026-12-14「派工佇列」、`tools/lowload.sh` 預設 `--lock` |
 | 拿著 `nfperf.lock` 量測時，其他 swe 不可開始 `cargo build`。 | lead 決定 51 |
 | 一直等不到低負載時，lead 通知 coordinator，請使用者安排低負載時段。判定量測的 `--wait` 逾時也照這條處理。 | lead 決定 51、53 第 6 點 |
 | 停止 lowload 時先送 TERM。不可對群組直接送 KILL。 | issue #73 lead 留言（R1～R3） |

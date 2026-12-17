@@ -1,8 +1,8 @@
 **Task ID:** G4-FONTMEM
 **Assignee:** swe-6
-**Worktree:** /home/foxdie/Projects/netflix-linux-poc/wt/G4-FONTMEM-swe-6/netflix-linux-poc（分支 G4-FONTMEM）
+**Worktree:** ~/Projects/netflix-linux-poc/wt/G4-FONTMEM-swe-6/netflix-linux-poc（分支 G4-FONTMEM）
 **基底:** main 79be28f（含 G4-RENDER）。
-**Background:** G4-RENDER 的 `src/subs_render.rs:105` 用 `std::fs::read` 把 Noto Sans CJK Regular 與 Bold 兩個 `.ttc` 整個讀進 heap（各約 20 MB），全部計入 PSS。G3-SYNC 的完整播放已是 PSS 276 MiB，G5 把字幕接進 test-play 後估計約 316 MiB，超過 REQ-PLAY-100 的 300 MiB。G4-RENDER review（/home/foxdie/Projects/netflix-linux-poc/netflix-linux-poc/handoff/G4-RENDER-review.md 建議 1～4）提出改法與 3 個小問題，本任務一起修。
+**Background:** G4-RENDER 的 `src/subs_render.rs:105` 用 `std::fs::read` 把 Noto Sans CJK Regular 與 Bold 兩個 `.ttc` 整個讀進 heap（各約 20 MB），全部計入 PSS。G3-SYNC 的完整播放已是 PSS 276 MiB，G5 把字幕接進 test-play 後估計約 316 MiB，超過 REQ-PLAY-100 的 300 MiB。G4-RENDER review（~/Projects/netflix-linux-poc/netflix-linux-poc/handoff/G4-RENDER-review.md 建議 1～4）提出改法與 3 個小問題，本任務一起修。
 
 **設計決定（lead）:**
 1. 字型檔改用 mmap（review 建議 4 的 A）：用既有相依 `libc` 寫一個小型別，`open` → `mmap(PROT_READ, MAP_PRIVATE)` → `close` fd，實作 `AsRef<[u8]> + Send + Sync`，`Drop` 時 `munmap`。用 `FontData::from_blob(Arc::new(map), index)` 交給 egui。不新增套件。mmap 失敗時退回 `std::fs::read`，印一行警告。
@@ -25,13 +25,13 @@
 7. `cargo clippy --lib --bin nfview`：本任務的檔案沒有新警告。
 
 **Steps:**
-1. Read /home/foxdie/Projects/netflix-linux-poc/netflix-linux-poc/AGENTS.md，照規則做。
+1. Read ~/Projects/netflix-linux-poc/netflix-linux-poc/AGENTS.md，照規則做。
 2. Read `handoff/G4-RENDER.md`（Reply）、`handoff/G4-RENDER-review.md`（建議 1～4）、`src/subs_render.rs`、`test_subs_render.rs`。
 3. 先 `cargo build --release --bin nfview`，量改前的 PSS（條件 1 的改前值）。
 4. 實作設計決定 1～5，再 build，執行驗收條件 1～7，輸出貼到 Reply 區。
 5. commit：`git commit -m "G4-FONTMEM: <說明>" -- <自己改的檔案>`，在 Reply 區貼 `git log -1 --stat`。
-6. 通知 lead：`herdr agent prompt w1A:p8 "G4-FONTMEM 完成，見 /home/foxdie/Projects/netflix-linux-poc/netflix-linux-poc/handoff/G4-FONTMEM.md"`。
+6. 通知 lead：`herdr agent prompt w1A:p8 "G4-FONTMEM 完成，見 ~/Projects/netflix-linux-poc/netflix-linux-poc/handoff/G4-FONTMEM.md"`。
 
-**一行試播：** `cd /home/foxdie/Projects/netflix-linux-poc/wt/G4-FONTMEM-swe-6/netflix-linux-poc && cargo run --release --bin nfview -- test-subs-render tests/fixtures/subs/zh-Hant.vtt`
+**一行試播：** `cd ~/Projects/netflix-linux-poc/wt/G4-FONTMEM-swe-6/netflix-linux-poc && cargo run --release --bin nfview -- test-subs-render tests/fixtures/subs/zh-Hant.vtt`
 
 ## Reply

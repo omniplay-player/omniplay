@@ -69,8 +69,8 @@
 ### rc11 的細節（lead 要求）
 
 - **項目：** rc11 是 rc-2（DEF-CTRLC-UAF 條件 2：mpv 結束後、release 完成前送第 2 次 SIGINT，不送第 3 次）。rc9 是 rc-1。
-- **執行檔：** `~/.local/bin/nfplay-rc` → `/home/foxdie/.local/opt/nfplay/v0.2.0-rc.2/nfplay`（v0.2.0-rc.2，`e66788a`）。指令：`tools/nflease.py run -- tools/headless.sh nfplay-rc play 81205851 input-ipc-server=<socket>`。
-- **rc.1 時的 rc-2：** 用 `/home/foxdie/.local/opt/nfplay/v0.1.0-rc.1/nfplay`，不是 v0.2.0 的 nfplay。結果是 `finishing license release` 後 `license released`，結束碼 0。
+- **執行檔：** `~/.local/bin/nfplay-rc` → `~/.local/opt/nfplay/v0.2.0-rc.2/nfplay`（v0.2.0-rc.2，`e66788a`）。指令：`tools/nflease.py run -- tools/headless.sh nfplay-rc play 81205851 input-ipc-server=<socket>`。
+- **rc.1 時的 rc-2：** 用 `~/.local/opt/nfplay/v0.1.0-rc.1/nfplay`，不是 v0.2.0 的 nfplay。結果是 `finishing license release` 後 `license released`，結束碼 0。
 - **訊號送給哪個程序：** 腳本用 `pgrep -P <nflease 的 PID>` 取 nflease 啟動的程序。`headless.sh` 最後用 `exec env ... nfplay-rc`，所以這個 PID 就是 nfplay-rc 本身，不是 nflease 包裝。PID 的數字腳本沒有記錄。
 - **訊號時間：**
   1. 第 1 次 SIGINT：看到 `playing title` 後 `sleep 15` 再送。腳本沒有記錄時間。
@@ -128,7 +128,7 @@ LEASE WARN NETFLIX 警告：RC-v0.2.0 w1A:pD ended 2026-12-14 18:16:20 exit -2: 
 
 ## rc.3 的 Netflix 項目（租約到 20:00）
 
-- 執行檔：`~/.local/bin/nfplay-rc` → `/home/foxdie/.local/opt/nfplay/v0.2.0-rc.3/nfplay`。第 7 次用 `nfview-rc`（rc.3）。
+- 執行檔：`~/.local/bin/nfplay-rc` → `~/.local/opt/nfplay/v0.2.0-rc.3/nfplay`。第 7 次用 `nfview-rc`（rc.3）。
 - 順序：n2 → n9 → rc9 → rc11 → 第 7 次。18:46:25 後開始，間隔 300 秒。19:47 前沒開始的項目不播。
 
 | 項目 | 驗收 | license |
@@ -165,7 +165,7 @@ LEASE WARN NETFLIX 警告：RC-v0.2.0 w1A:pD ended 2026-12-14 18:16:20 exit -2: 
 
 ## 第 7 次結果（19:15）：預期的 unreleased，租約已 return
 
-- 執行檔：`~/.local/bin/nfview-rc` → `/home/foxdie/.local/opt/nfplay/v0.2.0-rc.3/nfview`。片名 81205851。
+- 執行檔：`~/.local/bin/nfview-rc` → `~/.local/opt/nfplay/v0.2.0-rc.3/nfview`。片名 81205851。
 - 19:13:29 開始，設 `NFVIEW_INJECT_NET_ERR=60:600:msl`。第 1 個畫面在啟動後 0.441 s。
 - 第 70 秒按 `Q`（`[ui] t=70.001 quit via=Q`）。log 印 `license release failed: release request failed: injected network error (msl)`。
 - 19:14:45 結束，結束碼 0。按 `Q` 到結束約 1 s（≤ 10 s）。

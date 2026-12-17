@@ -58,12 +58,12 @@
 
 ## 原始資料
 
-`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/sbg/`（本機，沒有 commit）。腳本是同一目錄上一層的 `sbg.sh`。CPU 量測在上一層的 `sbgcpu/`，Netflix 拒絕的 log 是上一層的 `nfs.log`。
+`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/sbg/`（本機，沒有 commit）。腳本是同一目錄上一層的 `sbg.sh`。CPU 量測在上一層的 `sbgcpu/`，Netflix 拒絕的 log 是上一層的 `nfs.log`。
 
 ## v0.3.0-rc.1 重測
 
 - **版本：** v0.3.0-rc.1（`fff5da5`）
-- **執行檔：** `~/.local/bin/nfview-rc`（`/home/foxdie/.local/opt/nfplay/v0.3.0-rc.1/`）
+- **執行檔：** `~/.local/bin/nfview-rc`（`~/.local/opt/nfplay/v0.3.0-rc.1/`）
 - **執行環境：** 主 tree 的 `tools/headless.sh`，聲音送 `nfnull`。只用公開測試內容與假資料。
 - **日期：** 2026-12-14 23:08～2026-12-15 00:2x
 - **結論：** PASS（REQ-PLAY-056 (1)～(6)）。CPU 只記錄。
@@ -92,4 +92,4 @@ CPU（只記錄，方法和上方相同，每次經 `tools/lowload.sh --max 4`�
 
 - 不透明度 60 的 2 次都是 `lowload=0`，負載來自其他角色。CPU 只記錄，所以不再重跑。數值和 0 相差 1 個百分點以內。
 
-原始資料：`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc030/sbg/`、`sbgb/`、`sbgcpu/`、`sbgcpu2/`（本機，沒有 commit）。
+原始資料：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc030/sbg/`、`sbgb/`、`sbgcpu/`、`sbgcpu2/`（本機，沒有 commit）。

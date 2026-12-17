@@ -31,4 +31,4 @@
 | 1 clippy | PASS | `cargo clippy` 加 `-D warnings`：`clippy rc=0` |
 | 3 回歸 | PASS | `tools/regress.sh`（rc 對 main 的基準）：`summary pass=16 diff=0`，見 `docs/qa/TD-REGRESS.md` |
 
-原始資料：`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/clippy030.log`（本機，沒有 commit）。
+原始資料：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/clippy030.log`（本機，沒有 commit）。

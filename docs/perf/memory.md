@@ -55,8 +55,8 @@
 ### 2.4 指令
 
 ```
-W=/home/foxdie/Projects/netflix-linux-poc/wt/TD-PSS-BUDGET-swe-42/netflix-linux-poc
-H=/home/foxdie/Projects/netflix-linux-poc/netflix-linux-poc/tools/headless.sh
+W=~/Projects/netflix-linux-poc/wt/TD-PSS-BUDGET-swe-42/netflix-linux-poc
+H=~/Projects/netflix-linux-poc/netflix-linux-poc/tools/headless.sh
 B=$W/target/release/nfview
 PSS_DETAIL=1 tools/lowload.sh --wait 7200 -- tools/perf/pss_breakdown.sh "^$B test-play" 60 -- $H $B test-play 120
 NFVIEW_UI_SCRIPT="2:key=enter;4:key=enter" XDG_CACHE_HOME=<空目錄> PSS_WARMUP=10 PSS_DETAIL=1 \

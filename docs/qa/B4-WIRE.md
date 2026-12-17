@@ -5,7 +5,7 @@
 ## v0.3.0-rc.1 重測
 
 - **版本：** v0.3.0-rc.1（`fff5da5`）
-- **執行檔：** `~/.local/bin/nfview-rc` 與 `~/.local/bin/nfplay-rc`（`/home/foxdie/.local/opt/nfplay/v0.3.0-rc.1/`）
+- **執行檔：** `~/.local/bin/nfview-rc` 與 `~/.local/bin/nfplay-rc`（`~/.local/opt/nfplay/v0.3.0-rc.1/`）
 - **執行環境：** `RC-v0.3.0` 租約內（22:49:07～23:45:47），經 `tools/nflease.py run --` 與主 tree 的 `tools/headless.sh`。
 - **日期：** 2026-12-14 23:10:40～23:18:08（b4a、b4b，各 1 次 license）
 - **結論：** PASS（REQ-BRW-051、052、023 與條件 4、6）。條件 7、8 是原始碼項目，rc build log 的 `cargo test` 是 lib 265 passed。
@@ -21,4 +21,4 @@
 
 - b4b：nfb 的 `home1.txt` 沒有 81205851。照計畫開「繼續觀看」第 1 部（影集 81205849），它的下一集是 81205851。
 
-原始資料：`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/nf30/` 與 `/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/nf30.log`（本機，沒有 commit）。租約紀錄見 `handoff/RC-v0.3.0-qa.md`。
+原始資料：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/nf30/` 與 `/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/nf30.log`（本機，沒有 commit）。租約紀錄見 `handoff/RC-v0.3.0-qa.md`。

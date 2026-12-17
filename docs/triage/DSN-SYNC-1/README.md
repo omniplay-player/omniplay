@@ -43,8 +43,8 @@ c77e354 的執行檔，Angel One（`test-hls cenc`），暫時的 `HOME` 與 `XD
 1. 設定變數：
 
    ```
-   M=/home/foxdie/Projects/netflix-linux-poc/netflix-linux-poc
-   BIN=/home/foxdie/.local/opt/omniplay-dev/c77e354/omniplay
+   M=~/Projects/netflix-linux-poc/netflix-linux-poc
+   BIN=~/.local/opt/omniplay-dev/c77e354/omniplay
    OUT=<這次的輸出目錄>
    ```
 

@@ -234,7 +234,7 @@ $ cargo build --release --locked --bins
    Compiling egui v0.38.0
    Compiling wgpu-core-deps-windows-linux-android v30.0.2
    Compiling idna_adapter v1.2.2
-   Compiling nfplay v0.1.0 (/home/foxdie/Projects/netflix-linux-poc/wt/hotfix-v0.3.1/netflix-linux-poc)
+   Compiling nfplay v0.1.0 (~/Projects/netflix-linux-poc/wt/hotfix-v0.3.1/netflix-linux-poc)
    Compiling image v0.25.10
    Compiling sha2 v0.10.9
    Compiling signature v2.2.0
@@ -259,7 +259,7 @@ $ cargo build --release --locked --bins
    Compiling eframe v0.38.0
     Finished `release` profile [optimized] target(s) in 12m 17s
 $ cargo test --release --locked --no-fail-fast
-   Compiling nfplay v0.1.0 (/home/foxdie/Projects/netflix-linux-poc/wt/hotfix-v0.3.1/netflix-linux-poc)
+   Compiling nfplay v0.1.0 (~/Projects/netflix-linux-poc/wt/hotfix-v0.3.1/netflix-linux-poc)
     Finished `release` profile [optimized] target(s) in 12.58s
      Running unittests src/lib.rs (target/release/build/nfplay/05a8b0dfb4b09c53/out/nfplay-05a8b0dfb4b09c53)
 

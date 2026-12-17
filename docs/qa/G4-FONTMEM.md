@@ -98,7 +98,7 @@ test subs_render::tests::mmap_reads_file ... ok
 ## v0.2.0-rc.2 重測
 
 - **版本：** v0.2.0-rc.3（`0eea37a`）。沿用 v0.2.0-rc.2 的結果，rc.3 的差異只有 nfplay。下表的結果是 v0.2.0-rc.2（`e66788a`）的執行檔測得（pm 決定，`handoff/KICKOFF-pm.md`）
-- **執行檔：** `~/.local/bin/nfview-rc`（`/home/foxdie/.local/opt/nfplay/v0.2.0-rc.2/nfview`）
+- **執行檔：** `~/.local/bin/nfview-rc`（`~/.local/opt/nfplay/v0.2.0-rc.2/nfview`）
 - **日期：** 2026-12-14 17:17～17:18
 - **執行環境：** 主 tree 的 `tools/headless.sh`，聲音送 `nfnull`。
 - **結論：** 條件 2、5、6 PASS。條件 1 只記錄，見觀察。
@@ -112,7 +112,7 @@ test subs_render::tests::mmap_reads_file ... ok
 
 - 觀察：PSS 比 main 報告的改後值多約 40 MiB，和改前值（157 MiB）相近。main 報告之後 `tools/measure.sh` 有改動（DEF-MEASURE）。差距可能來自量測方法，也可能是記憶體增加。沒有用同一版 measure.sh 量改前與改後，所以不判定。請 pm 判斷是否要重量。
 
-原始資料：`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc022/`（本機，沒有 commit）。
+原始資料：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc022/`（本機，沒有 commit）。
 
 ## v0.2.0 重量（pm 要求，`0285c8e`）
 
@@ -142,4 +142,4 @@ Pss:                1514 kB
 - 2 個數值都比上方 main 報告高：改前 157→201 MiB，改後 120→165 MiB。差距相近（37 與 36 MiB）。絕對值變高的原因沒有查。
 - `.ttc` 的 Rss 和 main 報告相同，Pss 比較高（595→1514 kB）。Pss 依共用的程序數分攤，這次共用的程序比較少。原因沒有查。
 
-原始資料：`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/fm2/`（本機，沒有 commit）。腳本是上一層的 `fm2.sh`。
+原始資料：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/fm2/`（本機，沒有 commit）。腳本是上一層的 `fm2.sh`。

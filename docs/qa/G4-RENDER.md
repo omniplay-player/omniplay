@@ -131,7 +131,7 @@ src/netflix.rs:56  src/netflix.rs:144  src/player.rs:152  src/player.rs:192  src
 ## v0.2.0-rc.2 重測
 
 - **版本：** v0.2.0-rc.3（`0eea37a`）。沿用 v0.2.0-rc.2 的結果，rc.3 的差異只有 nfplay。下表的結果是 v0.2.0-rc.2（`e66788a`）的執行檔測得（pm 決定，`handoff/KICKOFF-pm.md`）
-- **執行檔：** `~/.local/bin/nfview-rc`（`/home/foxdie/.local/opt/nfplay/v0.2.0-rc.2/nfview`）
+- **執行檔：** `~/.local/bin/nfview-rc`（`~/.local/opt/nfplay/v0.2.0-rc.2/nfview`）
 - **日期：** 2026-12-14 17:09～17:12
 - **執行環境：** 主 tree 的 `tools/headless.sh`，聲音送 `nfnull`。
 - **結論：** 條件 1、3、5 PASS。條件 2 沒有重測。條件 4、6 是原始碼項目。
@@ -144,4 +144,4 @@ src/netflix.rs:56  src/netflix.rs:144  src/player.rs:152  src/player.rs:192  src
 
 - 條件 2（樣式）要截圖比對。繪製程式和 main 報告時相同，這次沒有重測。
 
-原始資料：`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc022/`（本機，沒有 commit）。
+原始資料：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc022/`（本機，沒有 commit）。

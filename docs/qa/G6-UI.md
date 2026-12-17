@@ -81,12 +81,12 @@
 
 ## 原始資料
 
-`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/ui6.log` 與同目錄的 `ui6/`（本機，沒有 commit）。
+`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/ui6.log` 與同目錄的 `ui6/`（本機，沒有 commit）。
 
 ## v0.2.0-rc.2 重測
 
 - **版本：** v0.2.0-rc.3（`0eea37a`）。沿用 v0.2.0-rc.2 的結果，rc.3 的差異只有 nfplay。下表的結果是 v0.2.0-rc.2（`e66788a`）的執行檔測得（pm 決定，`handoff/KICKOFF-pm.md`）
-- **執行檔：** `~/.local/bin/nfview-rc`（`/home/foxdie/.local/opt/nfplay/v0.2.0-rc.2/nfview`）
+- **執行檔：** `~/.local/bin/nfview-rc`（`~/.local/opt/nfplay/v0.2.0-rc.2/nfview`）
 - **日期：** 2026-12-14 18:02～18:10
 - **執行環境：** 主 tree 的 `tools/headless.sh`，聲音送 `nfnull`。load 約 3～4。
 - **結論：** PASS（條件 1～8 的重測項目，用 main 報告的門檻）。見觀察。
@@ -105,4 +105,4 @@
 
 - 觀察：條件 1 用現行 REQ-PLAY-020 的門檻（fragment 開頭 ≤ 1000 ms）時，2 筆超過：第 1 次 500.0 是 1112 ms，第 2 次 300.0 是 1115 ms。和 `docs/qa/G6-SEEK.md` 條件 1 是同一個問題。
 
-原始資料：`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc022/`（本機，沒有 commit）。
+原始資料：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc022/`（本機，沒有 commit）。

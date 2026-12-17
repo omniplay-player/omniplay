@@ -2,7 +2,7 @@
 
 - **Issue／PR：** issue #21，PR #26
 - **版本：** v0.2.0-rc.3（`0eea37a`）。第 1～6、8、9 次沿用 v0.2.0-rc.2（`e66788a`）的結果，rc.3 的差異只有 nfplay。第 7 次在 rc.3 測
-- **執行檔：** `~/.local/bin/nfview-rc`。第 1～6、8 次是 `/home/foxdie/.local/opt/nfplay/v0.2.0-rc.2/nfview`，第 7 次是 `/home/foxdie/.local/opt/nfplay/v0.2.0-rc.3/nfview`。第 9 次用 `nfplay-rc`（rc.2）
+- **執行檔：** `~/.local/bin/nfview-rc`。第 1～6、8 次是 `~/.local/opt/nfplay/v0.2.0-rc.2/nfview`，第 7 次是 `~/.local/opt/nfplay/v0.2.0-rc.3/nfview`。第 9 次用 `nfplay-rc`（rc.2）
 - **日期：** 2026-12-14 17:06～19:15
 - **執行環境：** `RC-v0.2.0` 租約內，經 `tools/nflease.py run --` 與主 tree 的 `tools/headless.sh`，聲音送 `nfnull`。片名 81205851。
 - **結論：** PASS（REQ-PLAY-001、080、084、090、091、092、114）。
@@ -30,4 +30,4 @@
 
 ## 原始資料
 
-`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/` 的 `nfr.log`、`nfr2.log`、`nfr6.log`（本機，沒有 commit，key id 已遮蔽）。
+`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/` 的 `nfr.log`、`nfr2.log`、`nfr6.log`（本機，沒有 commit，key id 已遮蔽）。

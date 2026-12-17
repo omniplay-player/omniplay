@@ -45,7 +45,7 @@ int run3 exit=130 sigint_sent=36 finishing_msg=1
 ## v0.2.0-rc.2 重測
 
 - **版本：** v0.2.0-rc.2（`e66788a`）
-- **執行檔：** `~/.local/bin/nfplay-rc`（`/home/foxdie/.local/opt/nfplay/v0.2.0-rc.2/nfplay`）
+- **執行檔：** `~/.local/bin/nfplay-rc`（`~/.local/opt/nfplay/v0.2.0-rc.2/nfplay`）
 - **日期：** 2026-12-14 17:00、18:05、18:15
 - **執行環境：** 主 tree 的 `tools/headless.sh`，聲音送 `nfnull`。Netflix 項目在 `RC-v0.2.0` 租約內，經 `tools/nflease.py run --`，片名 81205851。
 - **結論：** 條件 1、3 PASS。條件 2 沒有通過，原因待 lead 與 triage 確認。
@@ -60,12 +60,12 @@ int run3 exit=130 sigint_sent=36 finishing_msg=1
 - 條件 2 的腳本在 mpv 的 IPC 查詢第 1 次失敗時就送第 2 次 SIGINT。2 次 SIGINT 可能只差幾毫秒，送出時 mpv 可能還在。這是推測，腳本沒有記錄第 1 次的時間。
 - 這次沒有 core dump（`coredumpctl list --since 18:15`：`No coredumps found.`）。
 
-原始資料：`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc022/`（本機，沒有 commit）。
+原始資料：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc022/`（本機，沒有 commit）。
 
 ## v0.2.0-rc.3 重測
 
 - **版本：** v0.2.0-rc.3（`0eea37a`）。條件 1 沿用 v0.2.0-rc.2 的結果（第 9 次），rc.3 的差異只有 nfplay 的 SIGINT handler。條件 2、3 在 rc.3 重測
-- **執行檔：** `~/.local/bin/nfplay-rc`（`/home/foxdie/.local/opt/nfplay/v0.2.0-rc.3/nfplay`）
+- **執行檔：** `~/.local/bin/nfplay-rc`（`~/.local/opt/nfplay/v0.2.0-rc.3/nfplay`）
 - **執行環境：** 主 tree 的 `tools/headless.sh`，聲音送 `nfnull`。Netflix 項目在 `RC-v0.2.0` 租約內，經 `tools/nflease.py run --`，片名 81205851。
 - **日期：** 2026-12-14 18:41～19:03
 - **結論：** PASS（條件 1、2、3）。
@@ -79,4 +79,4 @@ int run3 exit=130 sigint_sent=36 finishing_msg=1
 - 條件 3 的提示文字和 rc.2 不同。rc.3 印 `[nfplay] stopping before license; press Ctrl-C again to quit now`。原因是 DEF-RC2-SIGINT 讓 `test-play` 在開頭安裝 handler，和 Netflix 路徑相同。test-play 沒有 license，所以印「before license」的提示（G7-NET2 的提示區分）。結束碼與沒有 core 的判定不受影響。
 - rc11 腳本的改法見 `docs/qa/DEF-RC2-SIGINT.md`。
 
-原始資料：`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc3/`（本機，沒有 commit）。
+原始資料：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc3/`（本機，沒有 commit）。

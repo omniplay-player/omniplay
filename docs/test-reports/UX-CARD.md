@@ -58,7 +58,7 @@ platform 沒有送 Netflix 或 Disney+ 的請求。截圖只用假資料與 Sint
 | regress 第 2 次 | 依決定 79 重跑 1 次 | `summary pass=16 diff=0`。`load_max` 是 52.80 |
 | 執行檔大小 | `ls -l` | 前次 30852976 bytes，改後 30927504 bytes，多 74528 bytes |
 
-截圖在 `/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/7e64df26-8465-459b-8a7d-5a8c44c1a9da/scratchpad/m300/out/`（暫存）。swe 的截圖與 log 在 `/home/foxdie/Projects/netflix-linux-poc/wt/UX-CARD-swe-157/evidence/`，worktree 刪除後保留。
+截圖在 `/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/7e64df26-8465-459b-8a7d-5a8c44c1a9da/scratchpad/m300/out/`（暫存）。swe 的截圖與 log 在 `~/Projects/netflix-linux-poc/wt/UX-CARD-swe-157/evidence/`，worktree 刪除後保留。
 
 ## 沒有驗證的項目
 

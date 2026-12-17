@@ -1,14 +1,14 @@
 **Task ID:** KICKOFF-lead
 **Assignee:** lead（nf-lead，w1A:p8）
-**Background:** 分工從今天起改成完整角色（見 /home/foxdie/Projects/netflix-linux-poc/netflix-linux-poc/AGENTS.md）。之前由 coordinator 暫代 lead，已派出的工作由你接手。
+**Background:** 分工從今天起改成完整角色（見 ~/Projects/netflix-linux-poc/netflix-linux-poc/AGENTS.md）。之前由 coordinator 暫代 lead，已派出的工作由你接手。
 **目前狀態:**
 | 任務 | 執行者 | 狀態 |
 |---|---|---|
-| G2-AUDIO | swe-1（w1A:p4），worktree /home/foxdie/Projects/netflix-linux-poc/wt/G2-AUDIO-swe-1/netflix-linux-poc | 開發中 |
-| G3-VIDEO | swe-2（w1A:p5），worktree /home/foxdie/Projects/netflix-linux-poc/wt/G3-VIDEO-swe-2/netflix-linux-poc | 開發中 |
-| G4-SUBS | nf-swe-3（w1A:p6）已完成，commit 37bc91f | review 審查中（nf-review，w1A:p7），判定會寫在 /home/foxdie/Projects/netflix-linux-poc/netflix-linux-poc/handoff/G4-SUBS-review.md 的 Reply 區 |
+| G2-AUDIO | swe-1（w1A:p4），worktree ~/Projects/netflix-linux-poc/wt/G2-AUDIO-swe-1/netflix-linux-poc | 開發中 |
+| G3-VIDEO | swe-2（w1A:p5），worktree ~/Projects/netflix-linux-poc/wt/G3-VIDEO-swe-2/netflix-linux-poc | 開發中 |
+| G4-SUBS | nf-swe-3（w1A:p6）已完成，commit 37bc91f | review 審查中（nf-review，w1A:p7），判定會寫在 ~/Projects/netflix-linux-poc/netflix-linux-poc/handoff/G4-SUBS-review.md 的 Reply 區 |
 **Steps:**
-1. Read /home/foxdie/Projects/netflix-linux-poc/netflix-linux-poc/AGENTS.md、/home/foxdie/Projects/netflix-linux-poc/netflix-linux-poc/docs/gui/spec.md、/home/foxdie/Projects/netflix-linux-poc/netflix-linux-poc/docs/gui/plan.md、三張交接單 /home/foxdie/Projects/netflix-linux-poc/netflix-linux-poc/handoff/G2-AUDIO.md、G3-VIDEO.md、G4-SUBS.md。
+1. Read ~/Projects/netflix-linux-poc/netflix-linux-poc/AGENTS.md、~/Projects/netflix-linux-poc/netflix-linux-poc/docs/gui/spec.md、~/Projects/netflix-linux-poc/netflix-linux-poc/docs/gui/plan.md、三張交接單 ~/Projects/netflix-linux-poc/netflix-linux-poc/handoff/G2-AUDIO.md、G3-VIDEO.md、G4-SUBS.md。
 2. swe-1、swe-2 的交接單寫的通知對象是 w1A:p2（coordinator）。coordinator 收到會轉給你，你不用改它們的交接單。
 3. 等 review 結束：背景執行 `herdr agent wait w1A:p7 --until idle`。結束後讀 G4-SUBS-review.md 的判定，依 AGENTS.md 流程第 7 步處理（PASS 通知 platform w1A:pC；FAIL 退回 nf-swe-3）。
 4. 預寫 G3-SYNC 交接單（影片依音訊時鐘同步，plan.md G3 後半，含第一次效能量測），G2-AUDIO 與 G3-VIDEO 都合併後再派。
@@ -22,7 +22,7 @@
 **已做：**
 - 讀完 AGENTS.md、`docs/gui/spec.md`、`docs/gui/plan.md`、G2-AUDIO、G3-VIDEO、G4-SUBS 交接單與 G4-SUBS-review.md。
 - G4-SUBS：review 判定 PASS（w1A:p7 狀態是 done，不再等待）。已通知 platform（w1A:pC）合併。7 項建議不擋合併：`<ruby>` 的 `<rt>` 處理併入 G4-RENDER，`X-TIMESTAMP-MAP` 由 qa 在 G7 確認（backlog Q-VTT-TSMAP），其餘小項留到之後的字幕修正一併處理。
-- G3-SYNC 交接單已預寫：/home/foxdie/Projects/netflix-linux-poc/netflix-linux-poc/handoff/G3-SYNC.md。設計決定：只用一個 Cdm 實例（CDM 執行緒同時處理影片解碼與音訊解密）、音訊時鐘扣輸出延遲（cpal timestamp）、以音訊第一個 pts 為時鐘原點、程式放新模組 `src/engine.rs`、`nfview test-play`、含第一次效能量測。
+- G3-SYNC 交接單已預寫：~/Projects/netflix-linux-poc/netflix-linux-poc/handoff/G3-SYNC.md。設計決定：只用一個 Cdm 實例（CDM 執行緒同時處理影片解碼與音訊解密）、音訊時鐘扣輸出延遲（cpal timestamp）、以音訊第一個 pts 為時鐘原點、程式放新模組 `src/engine.rs`、`nfview test-play`、含第一次效能量測。
 
 **目前狀態（觀察）：**
 - G2-AUDIO（swe-1）：20 秒驗收已過（PCM 與音軌差 0 frame，時鐘最大誤差 10.6 ms），正在背景播完整音軌，尚未 commit。
@@ -692,7 +692,7 @@ G3-VIDEO（swe-2，最後驗收中）─┬─> G3-SYNC（swe-5）──> G5
 
 - 名額 3/3：swe-40 B4-FIX（#53）、swe-42 TD-PSS-BUDGET（#56）、swe-43 TD-SEEK-LATENCY（#57）。
 - 下一個空出的名額派 DEF-NFVIEW-CTRLC2（pm 已列 0.3.0）。做法：`src/signal.rs`（或 `Stopper` 所在的模組）的計數改成「release 期間第 1 次只印提示，第 2 次才 `_exit(130)`」，play 指令與 browse 共用。
-- 研究任務的量測共用 `flock /home/foxdie/.cache/nfperf.lock`，同時只量 1 個，load < 4。
+- 研究任務的量測共用 `flock ~/.cache/nfperf.lock`，同時只量 1 個，load < 4。
 
 ### lead 紀錄（2026-12-14）：DEF-BRAND-TEXT 的排序
 
@@ -842,12 +842,12 @@ G3-VIDEO（swe-2，最後驗收中）─┬─> G3-SYNC（swe-5）──> G5
 ### lead 紀錄：nfperf.lock 被 sccache server 占住（2026-12-14 18:2x）
 
 - 現象：所有量測卡在等 `nfperf.lock`。`/proc/locks` 的持有者 pid 23721 已經結束，但 sccache server（pid 50018）的 fd 3 指向這個鎖，鎖一直沒有釋放。swe-58 回報（swe-58 scratchpad `nfperf-lock-leak.md`）。
-- 根因：有人用 `flock /home/foxdie/.cache/nfperf.lock cargo build` 包住 build（swe-42 的 `progress3.md`：「build 包在 `flock nfperf.lock` 裡」）。`flock <檔案> <指令>` 預設把鎖的 fd 留給指令。cargo 啟動的 sccache server 變成常駐程序，繼承了這個 fd，所以 build 結束後鎖仍在。`tools/lowload.sh` 已經對指令關閉鎖的 fd（`{lfd}>&-`），沒有這個問題。
+- 根因：有人用 `flock ~/.cache/nfperf.lock cargo build` 包住 build（swe-42 的 `progress3.md`：「build 包在 `flock nfperf.lock` 裡」）。`flock <檔案> <指令>` 預設把鎖的 fd 留給指令。cargo 啟動的 sccache server 變成常駐程序，繼承了這個 fd，所以 build 結束後鎖仍在。`tools/lowload.sh` 已經對指令關閉鎖的 fd（`{lfd}>&-`），沒有這個問題。
 - 處理：等目前的 build 結束後，lead 執行 `sccache --stop-server`，再從沒有鎖 fd 的環境用 `SCCACHE_IDLE_TIMEOUT=0` 啟動常駐的 sccache server，之後的 build 共用它，不會在鎖底下產生新的 server。
 - 規則（補充決定 51）：
-  1. build 不拿 `nfperf.lock`。build 前只檢查：`flock -n /home/foxdie/.cache/nfperf.lock true`，失敗就等。
+  1. build 不拿 `nfperf.lock`。build 前只檢查：`flock -n ~/.cache/nfperf.lock true`，失敗就等。
   2. 量測一律用 `tools/lowload.sh`。不要直接用 `flock <檔案> <指令>`；非用不可時加 `-o`（`flock -o`，執行指令前關閉鎖的 fd）。
-  3. 舊派工單寫的 `flock /home/foxdie/.cache/nfperf.lock <指令>` 改成 `tools/lowload.sh -- <指令>`。
+  3. 舊派工單寫的 `flock ~/.cache/nfperf.lock <指令>` 改成 `tools/lowload.sh -- <指令>`。
 
 ### lead 決定 57：TD-ONEBIN（nfplay 併入 nfview）的版本、拆分與指令去留
 

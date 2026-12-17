@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Seek latency trace (TD-SEEK-LATENCY, docs/perf/seek.md).
 # Usage: tools/perf/seek-trace.sh <omniplay> <runs> <out dir> [script]
-# Each run goes through tools/lowload.sh (lock /home/foxdie/.cache/nfperf.lock, load < 4 for
+# Each run goes through tools/lowload.sh (lock $HOME/.cache/nfperf.lock, load < 4 for
 # 30 s) and runs test-seek with NFVIEW_SEEK_TRACE=1 under tools/headless.sh of the main tree.
 # A run with lowload=0 is kept as <out dir>/rejected<N>.log and run again; <runs> runs with
 # lowload=1 go to <out dir>/run<N>.log (stdout + stderr, the lowload line last).
@@ -9,7 +9,7 @@
 set -euo pipefail
 bin=$(realpath "$1"); runs=$2; out=$3
 script=${4:-'3:seek=96;10:seek=400;17:seek=716;24:quit'}
-main=/home/foxdie/Projects/netflix-linux-poc/netflix-linux-poc
+main=$(dirname "$(git -C "$(dirname "$0")" rev-parse --path-format=absolute --git-common-dir)")
 mkdir -p "$out"
 i=1 rej=0
 while [ "$i" -le "$runs" ]; do

@@ -37,12 +37,12 @@
 
 ## 原始資料
 
-`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/tsl/`（本機，沒有 commit）。腳本是上一層的 `tsl.sh`。
+`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/tsl/`（本機，沒有 commit）。腳本是上一層的 `tsl.sh`。
 
 ## v0.3.0-rc.1 重測
 
 - **版本：** v0.3.0-rc.1（`fff5da5`）
-- **執行檔：** `~/.local/bin/nfview-rc` 與 `~/.local/bin/nfplay-rc`（`/home/foxdie/.local/opt/nfplay/v0.3.0-rc.1/`）
+- **執行檔：** `~/.local/bin/nfview-rc` 與 `~/.local/bin/nfplay-rc`（`~/.local/opt/nfplay/v0.3.0-rc.1/`）
 - **執行環境：** 主 tree 的 `tools/headless.sh`，聲音送 `nfnull`。只用公開測試內容與假資料。 每次都經 `tools/lowload.sh --max 4`。
 - **日期：** 2026-12-14 23:26～23:43
 - **結論：** PASS（條件 2 與 `[seek-trace]` 行）。
@@ -64,4 +64,4 @@
 
 - 第 2 次的第 1 輪 `load_max=5.55 lowload=0`，不採用，重跑。
 
-原始資料：`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc030/`（本機，沒有 commit）。腳本是上一層的 `rc030.sh` 與 `r30-*.sh`。
+原始資料：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc030/`（本機，沒有 commit）。腳本是上一層的 `rc030.sh` 與 `r30-*.sh`。

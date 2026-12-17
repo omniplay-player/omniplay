@@ -39,7 +39,7 @@
 ## v0.4.0-rc.1 重測
 
 - **版本：** v0.4.0-rc.1（`526e24b`）
-- **執行檔：** `~/.local/bin/omniplay-rc`（`/home/foxdie/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（`~/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
 - **判定：** PASS（不用帳號的範圍）
 - **日期：** 2026-12-17 00:40～00:42
 - **執行環境：** 暫時的 `HOME`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_CACHE_HOME`，設 `OMNIPLAY_NO_AUDIO=1`，經主 tree 的 `tools/headless.sh`。只用 `--fake`。load 23.04～24.13。
@@ -58,4 +58,4 @@
 
 - 條件 3、5 的改前改後逐行比對：要 `c99dbd2` 與 `28d2f09` 的 2 個 build。這是重構前後的比對，rc 含之後的任務，log 的欄位已經改變（例如 `services=netflix,disney`），逐行比對不適用。qa-2 不 build。
 
-- 記錄：`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/1a420cf8-135d-4922-a2ee-592406c46d2f/scratchpad/A/ms.log`、同目錄的 `ms/browse-rc.log`。腳本是同目錄的 `ms.sh`。
+- 記錄：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/1a420cf8-135d-4922-a2ee-592406c46d2f/scratchpad/A/ms.log`、同目錄的 `ms/browse-rc.log`。腳本是同目錄的 `ms.sh`。

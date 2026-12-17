@@ -8,7 +8,7 @@
 |---|---|
 | Repo | https://github.com/CastagnaIT/plugin.video.netflix |
 | Commit | `7accc24cfbf2bf798c037996119e08e6334d64cb`（2025-08-24，「Version bump (1.23.5)」） |
-| 本機副本 | `/tmp/claude-1000/-home-foxdie-Projects/0677efdc-61d8-4ec5-ba4d-a59c81b8fed0/scratchpad/ref/plugin.video.netflix`（暫存，可能消失） |
+| 本機副本 | `/tmp/claude-1000/-home-user-Projects/0677efdc-61d8-4ec5-ba4d-a59c81b8fed0/scratchpad/ref/plugin.video.netflix`（暫存，可能消失） |
 
 引用格式：`檔名:行號`。路徑字首省略如下：
 

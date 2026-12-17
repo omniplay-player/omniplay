@@ -39,7 +39,7 @@
 
 ## 結果（23:46）：10 次 run 都完成，租約已 return
 
-- 執行檔：`nfview-rc`、`nfplay-rc` 都是 `/home/foxdie/.local/opt/nfplay/v0.3.0-rc.1/`。片名 81205851（b3b 是 20557937，b4b、bc 開「繼續觀看」第 1 部 81205849 的 81205851）。
+- 執行檔：`nfview-rc`、`nfplay-rc` 都是 `~/.local/opt/nfplay/v0.3.0-rc.1/`。片名 81205851（b3b 是 20557937，b4b、bc 開「繼續觀看」第 1 部 81205849 的 81205851）。
 - 22:49:07～23:45:47。license 9 次，都有 `license released`。沒有 E123、`LEASE WARN`、`license release failed`。
 - 23:45:47 return（`returned RC-v0.3.0`，`holder: none`）。
 

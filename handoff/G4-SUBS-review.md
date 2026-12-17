@@ -2,11 +2,11 @@
 **Assignee:** review
 **Background:** swe-3 完成 G4-SUBS（WebVTT 解析）。你只讀、只審，不改程式碼，不合併。這個 tab 沒有 Bash。
 **輸入:**
-- 交接單與 swe 的 Reply：/home/foxdie/Projects/netflix-linux-poc/netflix-linux-poc/handoff/G4-SUBS.md
-- 完整 diff（main...G4-SUBS）：/home/foxdie/Projects/netflix-linux-poc/netflix-linux-poc/handoff/.review/G4-SUBS.diff
-- 規則：/home/foxdie/Projects/netflix-linux-poc/netflix-linux-poc/AGENTS.md
-- 設計：/home/foxdie/Projects/netflix-linux-poc/netflix-linux-poc/docs/gui/spec.md 的「字幕」一節
-- 分支原始碼：/home/foxdie/Projects/netflix-linux-poc/wt/G4-SUBS-swe-3/netflix-linux-poc/src/subs.rs、src/subs/tests.rs、src/bin/nfview/commands/test_subs.rs
+- 交接單與 swe 的 Reply：~/Projects/netflix-linux-poc/netflix-linux-poc/handoff/G4-SUBS.md
+- 完整 diff（main...G4-SUBS）：~/Projects/netflix-linux-poc/netflix-linux-poc/handoff/.review/G4-SUBS.diff
+- 規則：~/Projects/netflix-linux-poc/netflix-linux-poc/AGENTS.md
+- 設計：~/Projects/netflix-linux-poc/netflix-linux-poc/docs/gui/spec.md 的「字幕」一節
+- 分支原始碼：~/Projects/netflix-linux-poc/wt/G4-SUBS-swe-3/netflix-linux-poc/src/subs.rs、src/subs/tests.rs、src/bin/nfview/commands/test_subs.rs
 **審查重點:**
 1. 正確性：時間解析、cue 設定、巢狀標記、entity、`at()` 的二分搜尋與 `max_dur` 下界是否有邊界錯誤（例如 end == t、空 track、全部重疊、NaN）。
 2. 會不會 panic：索引越界、UTF-8 切片切在多位元組字元中間、`unwrap`。

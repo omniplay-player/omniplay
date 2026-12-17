@@ -5,7 +5,7 @@
 ## v0.3.0-rc.1 重測
 
 - **版本：** v0.3.0-rc.1（`fff5da5`）
-- **執行檔：** `~/.local/bin/nfview-rc`（`/home/foxdie/.local/opt/nfplay/v0.3.0-rc.1/`）
+- **執行檔：** `~/.local/bin/nfview-rc`（`~/.local/opt/nfplay/v0.3.0-rc.1/`）
 - **執行環境：** 假資料項目用主 tree 的 `tools/headless.sh`，聲音送 `nfnull`。真實帳號項目在 `RC-v0.3.0` 租約內（b3a、b3b），經 `tools/nflease.py run --`。
 - **日期：** 2026-12-14 22:57～2026-12-15 00:35
 - **結論：** 條件 1～6 與 REQ-BRW-022 PASS。條件 7（REQ-BRW-062）：CPU PASS，PSS 327 MiB 超過 300 MiB。單獨 `test-play` 的對照也是 325～326 MiB。判定交 pm。條件 8～10 是原始碼與 PR 項目，rc build log 的 `cargo test` 是 lib 265 passed。
@@ -37,4 +37,4 @@
 - b3a 在租約內量到 `cpu_avg=30.6% pss_avg=333MiB`（load 5.47），只記錄（lead 決定 53）。
 - 假資料的 `play prepare` 很快，條件 4 在真實帳號測。cookie、token 與帶 query 的網址在 log 中都是 0 筆。
 
-原始資料：`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc030/b3p/`、`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc030/b3pf/`、`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/nf30/`（本機，沒有 commit）。
+原始資料：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc030/b3p/`、`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc030/b3pf/`、`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/nf30/`（本機，沒有 commit）。

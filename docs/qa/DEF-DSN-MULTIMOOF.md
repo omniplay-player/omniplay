@@ -37,7 +37,7 @@
 ## v0.4.0-rc.1 重測
 
 - **版本：** v0.4.0-rc.1（`526e24b`）
-- **執行檔：** `~/.local/bin/omniplay-rc`（`/home/foxdie/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（`~/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
 - **判定：** PASS（不用帳號的範圍）。帳號實測的判定見本節末的「帳號實測」
 - **日期：** 2026-12-17 00:37～00:45
 - **執行環境：** 每次用新的暫時 `HOME` 與 `XDG_*`。開視窗的指令加主 tree 的 `tools/headless.sh`（聲音送到 null sink）。只用公開測試內容與 `--fake`。沒有經 `tools/lowload.sh`，load 從 `/proc/loadavg` 記錄。沒有送 Netflix 或 Disney+ 的請求。

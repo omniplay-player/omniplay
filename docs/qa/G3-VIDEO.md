@@ -57,10 +57,10 @@ strace -f -e trace=openat,creat,rename,renameat2 -o v.strace ./target/release/nf
      31 "/dev/nvidia0"
      57 "/dev/nvidiactl"
       1 "/dev/nvidia-modeset"
-      2 "/home/foxdie/.cache/mesa_shader_cache/index"
-      1 "/home/foxdie/.cache/nvidia/GLCache/.../cef159b18fa562ea.bin"
-      1 "/home/foxdie/.cache/nvidia/GLCache/.../cef159b18fa562ea.toc"
-      1 "/home/foxdie/.cache/radv_builtin_shaders/index"
+      2 "~/.cache/mesa_shader_cache/index"
+      1 "~/.cache/nvidia/GLCache/.../cef159b18fa562ea.bin"
+      1 "~/.cache/nvidia/GLCache/.../cef159b18fa562ea.toc"
+      1 "~/.cache/radv_builtin_shaders/index"
       3 "/proc/self/task/N/comm"
 ```
 
@@ -69,7 +69,7 @@ strace -f -e trace=openat,creat,rename,renameat2 -o v.strace ./target/release/nf
 ## v0.2.0-rc.2 重測
 
 - **版本：** v0.2.0-rc.3（`0eea37a`）。沿用 v0.2.0-rc.2 的結果，rc.3 的差異只有 nfplay。下表的結果是 v0.2.0-rc.2（`e66788a`）的執行檔測得（pm 決定，`handoff/KICKOFF-pm.md`）
-- **執行檔：** `~/.local/bin/nfview-rc`（`/home/foxdie/.local/opt/nfplay/v0.2.0-rc.2/nfview`）
+- **執行檔：** `~/.local/bin/nfview-rc`（`~/.local/opt/nfplay/v0.2.0-rc.2/nfview`）
 - **日期：** 2026-12-14 17:00～17:05
 - **執行環境：** 主 tree 的 `tools/headless.sh`，聲音送 `nfnull`。load 約 11～13。
 - **結論：** 條件 2、5 PASS。條件 1、3 沒有重測。條件 4 只記錄。
@@ -83,4 +83,4 @@ strace -f -e trace=openat,creat,rename,renameat2 -o v.strace ./target/release/nf
 - 條件 1（顏色）要截圖，條件 3（重畫）要讀程式碼。解碼與繪製的程式和 main 報告時相同，這次沒有重測。
 - 效能數字只記錄，不判定。這次量測沒有經 `tools/lowload.sh`（決定 53）。
 
-原始資料：`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc022/`（本機，沒有 commit）。
+原始資料：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc022/`（本機，沒有 commit）。

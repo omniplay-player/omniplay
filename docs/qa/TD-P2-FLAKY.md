@@ -24,7 +24,7 @@
 ## v0.4.0-rc.1 重測
 
 - **版本：** v0.4.0-rc.1（`526e24b`）
-- **執行檔：** `~/.local/bin/omniplay-rc`（`/home/foxdie/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）。本任務只改測試，所以用同一個 commit 的 lib 測試執行檔。
+- **執行檔：** `~/.local/bin/omniplay-rc`（`~/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）。本任務只改測試，所以用同一個 commit 的 lib 測試執行檔。
 - **判定：** PASS（不用帳號的範圍）
 - **日期：** 2026-12-17 01:05～01:06
 - **執行環境：** qa-2 用 `git archive 526e24b` 取出，`CARGO_TARGET_DIR` 新建，`cargo test --release --locked --no-run`（36 分 28 秒，沒有拿 `nfperf.lock`）。lib 測試執行檔 sha256 開頭 `19e67322650df089`，路徑的雜湊 `de776fcb7e63ccbc` 和 platform 的 rc log 相同。暫時的 `HOME` 與 `XDG_*`。負載 19.64～20.29。

@@ -1,7 +1,7 @@
 **Task ID:** RELEASE-fail-v0.4.0-rc.1
 **Assignee:** triage
 **Line:** release/v0.4.0 @ 526e24b38bdd6666dac1db45f0cdf5f7ea80215d
-**Log:** /home/foxdie/Projects/netflix-linux-poc/netflix-linux-poc/docs/releases/v0.4.0-rc.1.log
+**Log:** ~/Projects/netflix-linux-poc/netflix-linux-poc/docs/releases/v0.4.0-rc.1.log
 **Background:** release.py rc 的 build 或 test 失敗。修正先進 main，再由 platform pick 到本線重出 rc。
 
 ## Reply

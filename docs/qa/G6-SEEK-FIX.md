@@ -57,12 +57,12 @@
 
 ## 原始資料
 
-`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/fix2.log` 與同目錄的 `fix2/`、`bset/test.log`（本機，沒有 commit）。
+`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/fix2.log` 與同目錄的 `fix2/`、`bset/test.log`（本機，沒有 commit）。
 
 ## v0.2.0-rc.2 重測
 
 - **版本：** v0.2.0-rc.3（`0eea37a`）。沿用 v0.2.0-rc.2 的結果，rc.3 的差異只有 nfplay。下表的結果是 v0.2.0-rc.2（`e66788a`）的執行檔測得（pm 決定，`handoff/KICKOFF-pm.md`）
-- **執行檔：** `~/.local/bin/nfview-rc`（`/home/foxdie/.local/opt/nfplay/v0.2.0-rc.2/nfview`）
+- **執行檔：** `~/.local/bin/nfview-rc`（`~/.local/opt/nfplay/v0.2.0-rc.2/nfview`）
 - **日期：** 2026-12-14 17:59～18:02
 - **執行環境：** 主 tree 的 `tools/headless.sh`，聲音送 `nfnull`。load 約 3～5。
 - **結論：** 條件 2、3、4 的重測項目 PASS。「暫停 60 s 後第一次續傳」仍觀察不到。
@@ -74,4 +74,4 @@
 | 3 暫停 60 s 後播放 | 觀察不到 | 暫停 60 s 後播放，7 s 內前進 6.953 s。沒有網路中斷，所以看不到續傳的等待 |
 | 4 `test-play 30` | PASS | rc=0，`dropped=0 (0.00%)`，`p95|err|=0.6ms`，`nonmono=0` |
 
-原始資料：`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc022/`（本機，沒有 commit）。
+原始資料：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc022/`（本機，沒有 commit）。

@@ -1,6 +1,6 @@
 **Task ID:** TD-UI-REPAINT
 **Assignee:** swe-10
-**Worktree:** /home/foxdie/Projects/netflix-linux-poc/wt/TD-UI-REPAINT-swe-10/netflix-linux-poc（分支 TD-UI-REPAINT）
+**Worktree:** ~/Projects/netflix-linux-poc/wt/TD-UI-REPAINT-swe-10/netflix-linux-poc（分支 TD-UI-REPAINT）
 **基底:** main（含 G5-FIX）。目標 v0.2.0。review PASS 後等 v0.1.0 切線才合併。
 **Background:** G5 實測：控制列顯示時 CPU 34.2%，隱藏（全螢幕）時 27.2%。每張影片畫面都會跑一次完整的 egui pass，控制列的版面配置與文字排版每秒做 24 次。G7 的 Netflix 播放可能更接近 REQ-PLAY-101 的 40% 上限。本任務先量出這 7 個百分點花在哪裡，再降低。另外處理 G5-FIX review 的建議 1～3（`NFVIEW_UI_SCRIPT` 的邊界情況、字幕清單執行緒結束沒有 log）。
 
@@ -22,7 +22,7 @@
 
 **Acceptance Criteria:**
 1. 量測（同一台機器、同一個指令、各量 60 秒）：
-   - 控制列顯示：`/home/foxdie/Projects/netflix-linux-poc/netflix-linux-poc/tools/headless.sh ./target/release/nfview test-play 100 --subs tests/fixtures/subs/zh-Hant.vtt`，開播 8 秒後 `tools/measure.sh '^\./target/release/nfview test-play' 60`。
+   - 控制列顯示：`~/Projects/netflix-linux-poc/netflix-linux-poc/tools/headless.sh ./target/release/nfview test-play 100 --subs tests/fixtures/subs/zh-Hant.vtt`，開播 8 秒後 `tools/measure.sh '^\./target/release/nfview test-play' 60`。
    - 控制列隱藏：同上加 `NFVIEW_UI_SCRIPT="3.0:key=f"`，log 出現 `bar hidden` 後量。
    - 改前（main）與改後各量一次。貼出 4 次輸出。
    - 目標：改後「顯示」與「隱藏」的 `cpu_avg` 差距 ≤ 3 個百分點，或「顯示」的 `cpu_avg` 比改前少 4 個百分點以上。PSS 不增加超過 5 MiB。
@@ -34,13 +34,13 @@
 **測試規則:** 開視窗的指令一律加 `tools/headless.sh` 前綴（主 tree 的絕對路徑）。可以用 `NF_HEADLESS=nfswe10` 開自己的無頭實例，測完用同一個名稱 `--stop`；不要停共用的 `nftest`。禁止 `xdotool`、`ydotool`、`/dev/uinput`、KWin script。不截圖。
 
 **Steps:**
-1. Read /home/foxdie/Projects/netflix-linux-poc/netflix-linux-poc/AGENTS.md，照規則做。
+1. Read ~/Projects/netflix-linux-poc/netflix-linux-poc/AGENTS.md，照規則做。
 2. Read `src/ui.rs`、`src/video_out.rs`、`handoff/G5.md` 與 `handoff/G5-FIX.md` 的 Reply（log 格式、`NFVIEW_UI_SCRIPT` 語法）、`handoff/G5-FIX-review.md`（建議 1～3）。
 3. 先 build main 的版本，量改前數字與 perf 熱點。
 4. 實作，執行驗收條件 1～4，輸出貼到 Reply 區。
 5. commit：`git commit -m "TD-UI-REPAINT: <說明>" -- <自己改的檔案>`，在 Reply 區貼 `git log -1 --stat`。
-6. 通知 lead：`herdr agent prompt w1A:p8 "TD-UI-REPAINT 完成，見 /home/foxdie/Projects/netflix-linux-poc/netflix-linux-poc/handoff/TD-UI-REPAINT.md"`。
+6. 通知 lead：`herdr agent prompt w1A:p8 "TD-UI-REPAINT 完成，見 ~/Projects/netflix-linux-poc/netflix-linux-poc/handoff/TD-UI-REPAINT.md"`。
 
-**一行試播：** `cd /home/foxdie/Projects/netflix-linux-poc/wt/TD-UI-REPAINT-swe-10/netflix-linux-poc && /home/foxdie/Projects/netflix-linux-poc/netflix-linux-poc/tools/headless.sh ./target/release/nfview test-play 30`
+**一行試播：** `cd ~/Projects/netflix-linux-poc/wt/TD-UI-REPAINT-swe-10/netflix-linux-poc && ~/Projects/netflix-linux-poc/netflix-linux-poc/tools/headless.sh ./target/release/nfview test-play 30`
 
 ## Reply

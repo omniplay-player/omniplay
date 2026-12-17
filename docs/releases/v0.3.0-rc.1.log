@@ -249,7 +249,7 @@ $ cargo build --release --locked --bins
    Compiling base64 v0.23.1
    Compiling gpu-allocator v0.28.0
    Compiling vello_cpu v0.4.0
-   Compiling nfplay v0.1.0 (/home/foxdie/Projects/netflix-linux-poc/wt/release-v0.3.0/netflix-linux-poc)
+   Compiling nfplay v0.1.0 (~/Projects/netflix-linux-poc/wt/release-v0.3.0/netflix-linux-poc)
    Compiling epaint v0.38.0
    Compiling egui v0.38.0
    Compiling wgpu-naga-bridge v30.0.2
@@ -259,7 +259,7 @@ $ cargo build --release --locked --bins
    Compiling eframe v0.38.0
     Finished `release` profile [optimized] target(s) in 59.78s
 $ cargo test --release --locked --no-fail-fast
-   Compiling nfplay v0.1.0 (/home/foxdie/Projects/netflix-linux-poc/wt/release-v0.3.0/netflix-linux-poc)
+   Compiling nfplay v0.1.0 (~/Projects/netflix-linux-poc/wt/release-v0.3.0/netflix-linux-poc)
     Finished `release` profile [optimized] target(s) in 10.70s
      Running unittests src/lib.rs (target/release/build/nfplay/05a8b0dfb4b09c53/out/nfplay-05a8b0dfb4b09c53)
 

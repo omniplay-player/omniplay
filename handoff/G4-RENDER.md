@@ -1,6 +1,6 @@
 **Task ID:** G4-RENDER
 **Assignee:** swe-4
-**Worktree:** /home/foxdie/Projects/netflix-linux-poc/wt/G4-RENDER-swe-4/netflix-linux-poc（分支 G4-RENDER）
+**Worktree:** ~/Projects/netflix-linux-poc/wt/G4-RENDER-swe-4/netflix-linux-poc（分支 G4-RENDER）
 **基底:** main 5e3c376（含 G3-VIDEO 的 eframe 0.38.0）。`src/subs_render.rs` 與 `test_subs_render.rs` 的空檔、`lib.rs` 與 `commands/mod.rs` 的清單項目已建好。與 G3-SYNC（swe-5）並行，兩邊的 Scope 不重疊。
 **Background:** `docs/gui/plan.md` 的 G4 後半：字幕繪製。G4-SUBS 已提供 `subs::parse`、`Track::at`。本任務做一個不依賴 engine 的字幕繪製模組，和自己的測試指令。接進 `test-play` 由 G5 做。設計見 `docs/gui/spec.md`「字幕」。
 Sintel 沒有中文字幕（只有 nl en fr de it pl pt ru es vi）。中文、標記與定位用 repo 內自己寫的測試字幕驗證。
@@ -38,13 +38,13 @@ Sintel 沒有中文字幕（只有 nl en fr de it pl pt ru es vi）。中文、�
 6. `cargo clippy --lib --bin nfview`：新檔沒有警告。
 
 **Steps:**
-1. Read /home/foxdie/Projects/netflix-linux-poc/netflix-linux-poc/AGENTS.md，照規則做。
+1. Read ~/Projects/netflix-linux-poc/netflix-linux-poc/AGENTS.md，照規則做。
 2. Read `docs/gui/spec.md`「字幕」、`src/subs.rs`、`src/video_out.rs`（egui 用法）、`src/bin/nfview/commands/test_subs.rs`、`test_video.rs`。
 3. 寫測試字幕、`subs_render.rs`、`<rt>` 修正、`test_subs_render.rs`。
 4. `cargo build --release --bin nfview`、`cargo test --lib subs`，執行驗收條件 1～6，輸出貼到 Reply 區。
 5. commit：`git commit -m "G4-RENDER: <說明>" -- <自己改的檔案>`，在 Reply 區貼 `git log -1 --stat`。
-6. 通知 lead：`herdr agent prompt w1A:p8 "G4-RENDER 完成，見 /home/foxdie/Projects/netflix-linux-poc/netflix-linux-poc/handoff/G4-RENDER.md"`。
+6. 通知 lead：`herdr agent prompt w1A:p8 "G4-RENDER 完成，見 ~/Projects/netflix-linux-poc/netflix-linux-poc/handoff/G4-RENDER.md"`。
 
-**一行試播：** `cd /home/foxdie/Projects/netflix-linux-poc/wt/G4-RENDER-swe-4/netflix-linux-poc && cargo run --release --bin nfview -- test-subs-render tests/fixtures/subs/zh-Hant.vtt`
+**一行試播：** `cd ~/Projects/netflix-linux-poc/wt/G4-RENDER-swe-4/netflix-linux-poc && cargo run --release --bin nfview -- test-subs-render tests/fixtures/subs/zh-Hant.vtt`
 
 ## Reply

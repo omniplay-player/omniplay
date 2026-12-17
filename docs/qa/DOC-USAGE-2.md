@@ -40,7 +40,7 @@
 ## v0.3.0-rc.1 重測
 
 - **版本：** v0.3.0-rc.1（`fff5da5`）
-- **檢查對象：** tag `v0.3.0-rc.1` 的檔案（`git show v0.3.0-rc.1:<檔案>`）。rc 執行檔在 `/home/foxdie/.local/opt/nfplay/v0.3.0-rc.1/`
+- **檢查對象：** tag `v0.3.0-rc.1` 的檔案（`git show v0.3.0-rc.1:<檔案>`）。rc 執行檔在 `~/.local/opt/nfplay/v0.3.0-rc.1/`
 - **日期：** 2026-12-14 23:50
 - **結論：** PASS（條件 4）。tag 的 `docs/usage.md` 和 main 相同，條件 1～3、5 沿用 main 的結果。
 
@@ -50,4 +50,4 @@
 | 與 main 比較 | 相同 | `git diff v0.3.0-rc.1 main -- docs/usage.md` 沒有差異 |
 | 2 E123 畫面按鍵 | PASS | rc 實測：Enter 重試（`retry via=Enter`），`Esc` 結束（`quit via=Esc`）。見 `docs/qa/G7-RETRY.md` |
 
-原始資料：`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/docchk/`（本機，沒有 commit）。腳本是上一層的 `docchk.sh`。
+原始資料：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/docchk/`（本機，沒有 commit）。腳本是上一層的 `docchk.sh`。

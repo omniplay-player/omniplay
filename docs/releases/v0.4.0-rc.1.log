@@ -78,7 +78,7 @@ $ cargo build --release --locked --bins
    Compiling pkcs1 v0.7.5
    Compiling wgpu-core-deps-windows-linux-android v30.0.2
    Compiling egui v0.38.0
-   Compiling omniplay v0.1.0 (/home/foxdie/Projects/netflix-linux-poc/wt/release-v0.4.0/netflix-linux-poc)
+   Compiling omniplay v0.1.0 (~/Projects/netflix-linux-poc/wt/release-v0.4.0/netflix-linux-poc)
    Compiling sha1 v0.10.7
    Compiling alsa v0.11.0
    Compiling webpki-roots v0.26.11
@@ -107,7 +107,7 @@ $ cargo build --release --locked --bins
    Compiling eframe v0.38.0
     Finished `release` profile [optimized] target(s) in 11m 31s
 $ cargo test --release --locked --no-fail-fast
-   Compiling omniplay v0.1.0 (/home/foxdie/Projects/netflix-linux-poc/wt/release-v0.4.0/netflix-linux-poc)
+   Compiling omniplay v0.1.0 (~/Projects/netflix-linux-poc/wt/release-v0.4.0/netflix-linux-poc)
     Finished `release` profile [optimized] target(s) in 1m 22s
      Running unittests src/lib.rs (target/release/build/omniplay/de776fcb7e63ccbc/out/omniplay-de776fcb7e63ccbc)
 

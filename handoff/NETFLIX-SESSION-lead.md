@@ -6,13 +6,13 @@
 - 登入結果只存在 `~/.config/nfplay/cookies.json`（權限 600）。任何角色都不讀、不印、不複製這個檔。nfplay／nfview 自己會讀它，其他 tab 不需要知道內容。
 - 「向 lead 拿」的意思是取得使用許可（租約），不是取得 cookie 內容。
 **Steps:**
-1. 檢查目前的登入是否有效（只取 manifest，不取 license，不占播放名額）：`cd /home/foxdie/Projects/netflix-linux-poc/netflix-linux-poc && ./target/release/nfplay probe 81205851 2>&1 | tail -3`。輸出有 `movieId` 就是有效。
+1. 檢查目前的登入是否有效（只取 manifest，不取 license，不占播放名額）：`cd ~/Projects/netflix-linux-poc/netflix-linux-poc && ./target/release/nfplay probe 81205851 2>&1 | tail -3`。輸出有 `movieId` 就是有效。
 2. 無效時，或使用者要求重新登入時：
    a. 在你的 pane 右邊開新 pane：`herdr pane split w1A:p8 --direction right`，記下回傳的 pane id。
-   b. 在新 pane 執行：`herdr pane run <pane id> 'cd /home/foxdie/Projects/netflix-linux-poc/netflix-linux-poc && ./target/release/nfplay login'`。
+   b. 在新 pane 執行：`herdr pane run <pane id> 'cd ~/Projects/netflix-linux-poc/netflix-linux-poc && ./target/release/nfplay login'`。
    c. 通知 coordinator：`herdr agent prompt w1A:p2 "【上報使用者】請到 lead tab 右邊的 pane（<pane id>）輸入 Netflix cookie（NetflixId、SecureNetflixId），輸入時不會顯示"`。
    d. 背景等結果：`herdr pane wait-output <pane id> --source visible --regex 'OK: cookies accepted|Error'`。成功後關掉這個 pane。失敗時把錯誤訊息（不含輸入值）告訴 coordinator。
-3. 用 Write 建立 /home/foxdie/Projects/netflix-linux-poc/netflix-linux-poc/handoff/NETFLIX-SESSION.md（不含任何 credential），記錄：
+3. 用 Write 建立 ~/Projects/netflix-linux-poc/netflix-linux-poc/handoff/NETFLIX-SESSION.md（不含任何 credential），記錄：
    - 登入狀態（有效／無效）、最後檢查時間、檢查方式。
    - 測試用 title id：81205851、83132062（之前 POC 用過）。
    - 租約：目前持有者（Task ID 與 pane）、開始時間。沒有人持有時寫「無」。
@@ -23,6 +23,6 @@
    - 持有者播完要確認輸出有 `license released`，再送 `herdr agent prompt w1A:p8 "NETFLIX 歸還 <TaskID>，license released"`。lead 把租約改成「無」。
    - 出現 E123 時，持有者停止播放並通知 lead。lead 不再發租約，通知 coordinator。
    - Netflix 測試視窗同樣要用 `tools/headless.sh`。
-5. 在本檔 Reply 區寫結果，通知 coordinator：`herdr agent prompt w1A:p2 "NETFLIX-SESSION 完成，見 /home/foxdie/Projects/netflix-linux-poc/netflix-linux-poc/handoff/NETFLIX-SESSION-lead.md"`。
+5. 在本檔 Reply 區寫結果，通知 coordinator：`herdr agent prompt w1A:p2 "NETFLIX-SESSION 完成，見 ~/Projects/netflix-linux-poc/netflix-linux-poc/handoff/NETFLIX-SESSION-lead.md"`。
 
 ## Reply

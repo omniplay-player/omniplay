@@ -1,6 +1,6 @@
 **Task ID:** G3-SYNC
 **Assignee:** swe-5
-**Worktree:** /home/foxdie/Projects/netflix-linux-poc/wt/G3-SYNC-swe-5/netflix-linux-poc（分支 G3-SYNC）
+**Worktree:** ~/Projects/netflix-linux-poc/wt/G3-SYNC-swe-5/netflix-linux-poc（分支 G3-SYNC）
 **基底:** main 5e3c376（含 G2-AUDIO、G3-VIDEO、DEF-EXIT-SEGV、DEF-CTRLC-UAF、DEF-CDM-EARLY-DESTROY）。`src/engine.rs` 與 `test_play.rs` 的空檔、`lib.rs` 與 `commands/mod.rs` 的清單項目已建好，build 通過。
 **Background:** `docs/gui/plan.md` 的 G3 後半。G3-VIDEO 已能用單調時鐘播畫面，G2-AUDIO 已能播音訊並提供樣本計數時鐘（`audio::Pcm::clock`）。本任務把兩者接起來：音訊是主時鐘，畫面依音訊時鐘顯示。設計見 `docs/gui/spec.md`「時鐘與同步」「佇列與記憶體上限」。本任務含第一次效能量測。
 
@@ -50,14 +50,14 @@
 12. REQ-PLAY-110～112：不印出金鑰；影片只走 `DecryptAndDecodeFrame`；解碼後的畫面與解密後的音訊不寫檔。播放中執行 `ls -l /proc/<pid>/fd`，貼出輸出：除了 GPU、音訊裝置、網路連線、log，沒有其他檔案或管線。
 
 **Steps:**
-1. Read /home/foxdie/Projects/netflix-linux-poc/netflix-linux-poc/AGENTS.md，照規則做。
+1. Read ~/Projects/netflix-linux-poc/netflix-linux-poc/AGENTS.md，照規則做。
 2. Read `docs/gui/spec.md`（時鐘與同步、佇列與記憶體上限）、`docs/requirements/player.md`（驗收條件列出的 REQ）、`handoff/G3-VIDEO.md` 與 `handoff/G2-AUDIO.md` 的 Reply（實測數據與已知問題）、`src/audio.rs`、`src/video_out.rs`、`src/bin/nfview/commands/test_audio.rs`、`test_video.rs`、`src/cdm.rs`、`src/testcontent.rs`。
 3. 實作 `src/engine.rs` 與 `test_play.rs`，依上面的設計決定。
 4. `cargo build --release --bin nfview`，`cargo clippy --lib --bin nfview`（新檔不可有警告）。
 5. 執行驗收條件 1～13，把輸出貼到 Reply 區。數字從輸出複製。
 6. commit：`git commit -m "G3-SYNC: <說明>" -- <自己改的檔案>`，在 Reply 區貼 `git log -1 --stat`。
-7. 通知 lead：`herdr agent prompt w1A:p8 "G3-SYNC 完成，見 /home/foxdie/Projects/netflix-linux-poc/netflix-linux-poc/handoff/G3-SYNC.md"`。
+7. 通知 lead：`herdr agent prompt w1A:p8 "G3-SYNC 完成，見 ~/Projects/netflix-linux-poc/netflix-linux-poc/handoff/G3-SYNC.md"`。
 
-**一行試播：** `cd /home/foxdie/Projects/netflix-linux-poc/wt/G3-SYNC-swe-5/netflix-linux-poc && cargo run --release --bin nfview -- test-play 60`
+**一行試播：** `cd ~/Projects/netflix-linux-poc/wt/G3-SYNC-swe-5/netflix-linux-poc && cargo run --release --bin nfview -- test-play 60`
 
 ## Reply

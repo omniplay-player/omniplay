@@ -41,7 +41,7 @@ PR #216 的「[不確定]」要用真實帳號確認。lead 決定這次不做�
 ## v0.4.0-rc.1 重測
 
 - **版本：** v0.4.0-rc.1（`526e24b`）
-- **執行檔：** `~/.local/bin/omniplay-rc`（`/home/foxdie/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（`~/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
 - **判定：** PASS（不用帳號的範圍）。帳號實測的判定見本節末的「帳號實測」
 - **日期：** 2026-12-17 00:40
 - **執行環境：** 本任務的驗收都是假 HTTP 回應的 `cargo test`。本次沒有執行 `omniplay-rc`，只檢查 `526e24b` 的 fixture 與程式碼。沒有送 Disney+ 或 Netflix 的請求。

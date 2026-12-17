@@ -61,7 +61,7 @@ cores 2 -> 2
 ## v0.2.0-rc.2 重測
 
 - **版本：** v0.2.0-rc.3（`0eea37a`）。沿用 v0.2.0-rc.2 的結果，rc.3 的差異只有 nfplay。下表的結果是 v0.2.0-rc.2（`e66788a`）的執行檔測得（pm 決定，`handoff/KICKOFF-pm.md`）
-- **執行檔：** `~/.local/bin/nfview-rc`（`/home/foxdie/.local/opt/nfplay/v0.2.0-rc.2/nfview`）。條件 2 用 `051611e` 改壞 `LICENSE_URL` 後的 build
+- **執行檔：** `~/.local/bin/nfview-rc`（`~/.local/opt/nfplay/v0.2.0-rc.2/nfview`）。條件 2 用 `051611e` 改壞 `LICENSE_URL` 後的 build
 - **日期：** 2026-12-14 17:05～17:09
 - **執行環境：** 主 tree 的 `tools/headless.sh`，聲音送 `nfnull`。
 - **結論：** PASS（條件 1～3）。
@@ -74,4 +74,4 @@ cores 2 -> 2
 
 - 條件 2 要改原始碼再 build，所以不能用 rc 執行檔。改動只有 `src/testcontent.rs` 的 1 行網址。
 
-原始資料：`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc022/`（本機，沒有 commit）。
+原始資料：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc022/`（本機，沒有 commit）。

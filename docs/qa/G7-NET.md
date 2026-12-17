@@ -5,7 +5,7 @@
 ## v0.2.0-rc.2 重測
 
 - **版本：** v0.2.0-rc.2（`e66788a`）
-- **執行檔：** `~/.local/bin/nfview-rc` 與 `~/.local/bin/nfplay-rc`（`/home/foxdie/.local/opt/nfplay/v0.2.0-rc.2/`）
+- **執行檔：** `~/.local/bin/nfview-rc` 與 `~/.local/bin/nfplay-rc`（`~/.local/opt/nfplay/v0.2.0-rc.2/`）
 - **日期：** 2026-12-14 17:06～18:11
 - **執行環境：** `RC-v0.2.0` 租約內，經 `tools/nflease.py run --` 與主 tree 的 `tools/headless.sh`，片名 81205851。
 - **結論：** qa 驗收第 1、3 項 PASS。第 2 項（畫面出現前按 Ctrl-C）沒有測到。
@@ -23,7 +23,7 @@
 ## v0.2.0-rc.3 重測
 
 - **版本：** v0.2.0-rc.3（`0eea37a`）。第 1、3 項沿用 v0.2.0-rc.2 的結果，rc.3 的差異只有 nfplay。第 2 項依 main 第 9 次的結果維持 Done（pm 判定，`b6c19b9`）
-- **執行檔：** `~/.local/bin/nfplay-rc`（`/home/foxdie/.local/opt/nfplay/v0.2.0-rc.3/nfplay`）
+- **執行檔：** `~/.local/bin/nfplay-rc`（`~/.local/opt/nfplay/v0.2.0-rc.3/nfplay`）
 - **日期：** 2026-12-14 18:51
 - **執行環境：** `RC-v0.2.0` 租約內，經 `tools/nflease.py run --` 與主 tree 的 `tools/headless.sh`，片名 81205851。
 - **結論：** 第 1、3 項 PASS（沿用）。第 2 項在 rc.3 測不到，pm 判定依 main 的結果。
@@ -37,4 +37,4 @@
 - nfplay 幾乎同時印出 `license ok` 與 `playing title`。用 log 觸發的訊號打不到這段時間。lead 決定 n9 不重播。
 - log 中 cookie、token 與帶 query 的網址都是 0 筆。
 
-原始資料：`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/nfr4.log`（本機，沒有 commit）。
+原始資料：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/nfr4.log`（本機，沒有 commit）。

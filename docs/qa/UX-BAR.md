@@ -56,7 +56,7 @@ REQ-UX-026 的字幕區。數值是 log 中 `subs=` 欄位的上緣與下緣，�
 ## v0.4.0-rc.1 重測
 
 - **版本：** v0.4.0-rc.1（`526e24b`）
-- **執行檔：** `~/.local/bin/omniplay-rc`（`/home/foxdie/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（`~/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
 - **判定：** PASS（不用帳號的範圍）
 - **日期：** 2026-12-17 00:32～00:37
 - **執行環境：** 每次執行用新的暫時 `HOME` 與 `XDG_*`，設 `OMNIPLAY_NO_AUDIO=1` 與 `NFVIEW_UI_LAYOUT=1`。音軌切換的 1 次不設 `OMNIPLAY_NO_AUDIO`（聲音送到 headless.sh 的 null sink）。開視窗的指令都加主 tree 的 `tools/headless.sh`。假資料與字幕檔取自 `526e24b`。只用 `--fake`、Sintel、Angel One。load 約 29～34（`/proc/loadavg` 第 1 欄）。

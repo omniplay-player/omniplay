@@ -1,8 +1,8 @@
 **Task ID:** G5-FIX
 **Assignee:** swe-8
-**Worktree:** /home/foxdie/Projects/netflix-linux-poc/wt/G5-FIX-swe-8/netflix-linux-poc（分支 G5-FIX）
+**Worktree:** ~/Projects/netflix-linux-poc/wt/G5-FIX-swe-8/netflix-linux-poc（分支 G5-FIX）
 **基底:** main（含 G5 合併）。
-**Background:** G5 review（/home/foxdie/Projects/netflix-linux-poc/netflix-linux-poc/handoff/G5-review.md）判定 PASS，留下 5 項建議，本任務修正。目標 v0.1.0。v0.1.0 等本任務合併後才切線（pm 決定），不需要 pick。
+**Background:** G5 review（~/Projects/netflix-linux-poc/netflix-linux-poc/handoff/G5-review.md）判定 PASS，留下 5 項建議，本任務修正。目標 v0.1.0。v0.1.0 等本任務合併後才切線（pm 決定），不需要 pick。
 
 **修正項目（lead 決定）:**
 1. 建議 1｜`src/engine.rs` 約 549～559 行：有音訊、第一個 cpal callback 之前就暫停時，`tick` 每 5 ms 要求重畫。在這個分支也檢查暫停狀態，暫停時回傳和其他暫停情況相同的等待。
@@ -29,12 +29,12 @@
 7. `cargo clippy --lib --bin nfview`：本任務改的檔案沒有新警告。
 
 **Steps:**
-1. Read /home/foxdie/Projects/netflix-linux-poc/netflix-linux-poc/AGENTS.md，照規則做。
+1. Read ~/Projects/netflix-linux-poc/netflix-linux-poc/AGENTS.md，照規則做。
 2. Read `handoff/G5-review.md`、`handoff/G5.md`（Reply）、Scope 內的檔案。
 3. 實作項目 1～5，`cargo build --release --bin nfview`、`cargo test`，執行驗收條件 1～7，輸出貼到 Reply 區。
 4. commit：`git commit -m "G5-FIX: <說明>" -- <自己改的檔案>`，在 Reply 區貼 `git log -1 --stat`。
-5. 通知 lead：`herdr agent prompt w1A:p8 "G5-FIX 完成，見 /home/foxdie/Projects/netflix-linux-poc/netflix-linux-poc/handoff/G5-FIX.md"`。
+5. 通知 lead：`herdr agent prompt w1A:p8 "G5-FIX 完成，見 ~/Projects/netflix-linux-poc/netflix-linux-poc/handoff/G5-FIX.md"`。
 
-**一行試播：** `cd /home/foxdie/Projects/netflix-linux-poc/wt/G5-FIX-swe-8/netflix-linux-poc && cargo run --release --bin nfview -- test-play --subs tests/fixtures/subs/zh-Hant.vtt`
+**一行試播：** `cd ~/Projects/netflix-linux-poc/wt/G5-FIX-swe-8/netflix-linux-poc && cargo run --release --bin nfview -- test-play --subs tests/fixtures/subs/zh-Hant.vtt`
 
 ## Reply

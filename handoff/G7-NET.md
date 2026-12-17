@@ -1,6 +1,6 @@
 **Task ID:** G7-NET
 **Assignee:** swe-13
-**Worktree:** /home/foxdie/Projects/netflix-linux-poc/wt/G7-NET-swe-13/netflix-linux-poc（分支 G7-NET）
+**Worktree:** ~/Projects/netflix-linux-poc/wt/G7-NET-swe-13/netflix-linux-poc（分支 G7-NET）
 **基底:** main 958706d（含 G6-INDEX）。目標 v0.2.0。
 **Background:** G7 是「nfview 播 Netflix」。依 lead 意見 26，G7 先拆出不碰 `engine.rs`、`ui.rs` 的一段，就是本任務 G7-NET。G6-SEEK 合併後，再由 G7 本體把它接進 engine。本任務做 4 件事：
 - 把 manifest 解析成結構化的串流清單，供 engine 與跳轉使用：全部音軌、字幕軌、每條串流的 sidx 位置。
@@ -11,7 +11,7 @@
 **限制（硬界線）:**
 - swe 不送任何請求到 Netflix。不執行 `nfplay probe`、`nfplay play`、`nfview` 的 Netflix 指令。不讀 `~/.config/nfplay/`。Netflix 的實測在合併後由 qa 執行（經 lead 的租約）。
 - 單元測試用自己編的假 manifest JSON（虛構的 id、`https://example.invalid/...` 網址）。不要把真實的 manifest、網址、key id 存進 repo。
-- manifest 欄位名稱的依據：現有 `src/netflix.rs` 的 `pick_streams`、`docs/player/msl.md`、`docs/catalog/api.md`（B0 分支：/home/foxdie/Projects/netflix-linux-poc/wt/B0-swe-11/netflix-linux-poc/docs/catalog/api.md），以及 plugin.video.netflix 的原始碼（只讀，放 scratchpad 的獨立目錄，不執行；commit 用 `7accc24cfbf2bf798c037996119e08e6334d64cb`，和 `docs/player/msl.md` 相同）。每個欄位在 doc comment 註明來源 `檔名:行號`。不複製該專案的程式碼。
+- manifest 欄位名稱的依據：現有 `src/netflix.rs` 的 `pick_streams`、`docs/player/msl.md`、`docs/catalog/api.md`（B0 分支：~/Projects/netflix-linux-poc/wt/B0-swe-11/netflix-linux-poc/docs/catalog/api.md），以及 plugin.video.netflix 的原始碼（只讀，放 scratchpad 的獨立目錄，不執行；commit 用 `7accc24cfbf2bf798c037996119e08e6334d64cb`，和 `docs/player/msl.md` 相同）。每個欄位在 doc comment 註明來源 `檔名:行號`。不複製該專案的程式碼。
 
 **設計決定（lead）:**
 1. 新模組 `src/nfsource.rs`（空檔與 `pub mod` 已建好）：
@@ -59,7 +59,7 @@
 3. 逾時：用本機的 `std::net::TcpListener` 接受連線但不回應。測試時把讀取逾時縮短成 1 s（用參數傳入，不用環境變數），`http_post` 在 1 s ± 0.5 s 內回傳逾時錯誤，訊息包含請求名稱。寫成單元測試。正式的逾時值（連線 10 s、讀取 20 s）寫成常數。
 4. Ctrl-C：`interrupted()` 的狀態轉換寫成單元測試。實際 Netflix 流程由 qa 驗收（下面「qa 驗收」）。
 5. `cargo build --release`、`cargo test` 全部通過。`cargo clippy --lib --bin nfplay --bin nfview`：本任務改的檔案沒有新警告。
-6. 回歸（不碰 Netflix）：`/home/foxdie/Projects/netflix-linux-poc/netflix-linux-poc/tools/headless.sh ./target/release/nfview test-play 20`，結束碼 0，統計行正常。
+6. 回歸（不碰 Netflix）：`~/Projects/netflix-linux-poc/netflix-linux-poc/tools/headless.sh ./target/release/nfview test-play 20`，結束碼 0，統計行正常。
 
 **qa 驗收（合併後，經 lead 租約，swe 不執行）:**
 - `nfplay probe 81205851`：輸出的 `video ... | audio ...`、`subtitles ...` 兩行和合併前相同。
@@ -67,17 +67,17 @@
 - 播放中按 q：印 `license released`（DEF-EXIT-SEGV 條件 2）。
 
 **測試規則:**
-- 開視窗或會出聲的指令一律加主 tree 的字首 `/home/foxdie/Projects/netflix-linux-poc/netflix-linux-poc/tools/headless.sh`。聲音會送到不出聲的 `nfnull`。不要用 worktree 內的 `tools/headless.sh`，不要自己設 `WAYLAND_DISPLAY`。
+- 開視窗或會出聲的指令一律加主 tree 的字首 `~/Projects/netflix-linux-poc/netflix-linux-poc/tools/headless.sh`。聲音會送到不出聲的 `nfnull`。不要用 worktree 內的 `tools/headless.sh`，不要自己設 `WAYLAND_DISPLAY`。
 - 禁止 `xdotool`、`ydotool`、`/dev/uinput`、KWin script。不截圖。
 
 **Steps:**
-1. Read /home/foxdie/Projects/netflix-linux-poc/netflix-linux-poc/AGENTS.md，照規則做。
+1. Read ~/Projects/netflix-linux-poc/netflix-linux-poc/AGENTS.md，照規則做。
 2. Read `src/netflix.rs`、`src/msl.rs`、`src/player.rs`、`src/seek_index.rs`（`load` 的 `sidx_range` 參數）、`docs/player/msl.md`、`handoff/DEF-CTRLC-UAF-review.md`（建議 2）。
 3. 查證 manifest 的 sidx 欄位名稱與單位，寫在 Reply 區，附來源。
 4. 實作設計決定 1～4，執行驗收條件 1～6，輸出貼到 Reply 區。
 5. commit：`git commit -m "G7-NET: <說明>" -- <自己改的檔案>`，在 Reply 區貼 `git log -1 --stat`。
-6. 通知 lead：`herdr agent prompt w1A:p8 "G7-NET 完成，見 /home/foxdie/Projects/netflix-linux-poc/netflix-linux-poc/handoff/G7-NET.md"`。
+6. 通知 lead：`herdr agent prompt w1A:p8 "G7-NET 完成，見 ~/Projects/netflix-linux-poc/netflix-linux-poc/handoff/G7-NET.md"`。
 
-**一行試播：** `cd /home/foxdie/Projects/netflix-linux-poc/wt/G7-NET-swe-13/netflix-linux-poc && cargo test --lib nfsource`
+**一行試播：** `cd ~/Projects/netflix-linux-poc/wt/G7-NET-swe-13/netflix-linux-poc && cargo test --lib nfsource`
 
 ## Reply

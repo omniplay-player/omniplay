@@ -76,7 +76,7 @@ strace -f -e trace=openat,creat,rename,renameat2 -o full.strace ./target/release
 ## v0.2.0-rc.2 重測
 
 - **版本：** v0.2.0-rc.3（`0eea37a`）。沿用 v0.2.0-rc.2 的結果，rc.3 的差異只有 nfplay。下表的結果是 v0.2.0-rc.2（`e66788a`）的執行檔測得（pm 決定，`handoff/KICKOFF-pm.md`）
-- **執行檔：** `~/.local/bin/nfview-rc`（`/home/foxdie/.local/opt/nfplay/v0.2.0-rc.2/nfview`）
+- **執行檔：** `~/.local/bin/nfview-rc`（`~/.local/opt/nfplay/v0.2.0-rc.2/nfview`）
 - **日期：** 2026-12-14 17:23～17:38
 - **執行環境：** 主 tree 的 `tools/headless.sh`，聲音送 `nfnull`。
 - **結論：** 條件 2～5 PASS。條件 1 仍待人耳確認。
@@ -90,4 +90,4 @@ strace -f -e trace=openat,creat,rename,renameat2 -o full.strace ./target/release
 
 - v0.2.0-rc.1 時（load 約 15）完整播放的時鐘最大誤差是 141.3 ms。rc.2 時 load 較低，是 34.2 ms。
 
-原始資料：`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc022/`（本機，沒有 commit）。
+原始資料：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/rc022/`（本機，沒有 commit）。

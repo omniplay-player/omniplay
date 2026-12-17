@@ -52,7 +52,7 @@
 ## v0.3.1-rc.1 實測
 
 - **版本：** v0.3.1-rc.1（`fa3da49`，TD-PSS-VULKAN 是 `a0a90a5`、`630a3d7`、`33d3c61`、`5aedb24` 與 `fa3da49`）
-- **執行檔：** `~/.local/bin/nfview-rc`（`/home/foxdie/.local/opt/nfplay/v0.3.1-rc.1/nfview`）。改前是 v0.3.0-rc.1 的 `nfview`。
+- **執行檔：** `~/.local/bin/nfview-rc`（`~/.local/opt/nfplay/v0.3.1-rc.1/nfview`）。改前是 v0.3.0-rc.1 的 `nfview`。
 - **日期：** 2026-12-15 17:14～19:11
 - **執行環境：** 每次都用暫時的 `HOME`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_CACHE_HOME`，經主 tree 的 `tools/headless.sh`。只用 Sintel 與 `--fake`。量測與 regress 經 `tools/lowload.sh --max 4`。
 - **結論：** PASS（驗收 1～6）。
@@ -90,7 +90,7 @@
 ## v0.4.0-rc.1 重測
 
 - **版本：** v0.4.0-rc.1（`526e24b`）
-- **執行檔：** `~/.local/bin/omniplay-rc`（`/home/foxdie/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（`~/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
 - **判定：** PASS（不用帳號的範圍）
 - **日期：** 2026-12-17 00:39～01:04
 - **執行環境：** 每次都用暫時的 `HOME`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_CACHE_HOME`，經主 tree 的 `tools/headless.sh`。只用 Sintel 與 `--fake`。量測經 `tools/lowload.sh --max 99 --hold 1`，一次只跑 1 個，播放有聲音（送到 headless.sh 的 null sink）。量測用 scratchpad 的 `D1/bin/omniplay`（rc 執行檔複本，sha256 開頭 `7948add908d8798e`），讓 pattern 只比對 qa-2 自己的程序。條件 3、4 用 `~/.local/bin/omniplay-rc`，`OMNIPLAY_NO_AUDIO=1`。本機 load 約 15～27（其他 agent 同時在測試）。

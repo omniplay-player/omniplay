@@ -1,8 +1,8 @@
 **Task ID:** TD-AUDIO-STATS
 **Assignee:** swe-12
-**Worktree:** /home/foxdie/Projects/netflix-linux-poc/wt/TD-AUDIO-STATS-swe-12/netflix-linux-poc（分支 TD-AUDIO-STATS）
+**Worktree:** ~/Projects/netflix-linux-poc/wt/TD-AUDIO-STATS-swe-12/netflix-linux-poc（分支 TD-AUDIO-STATS）
 **基底:** main 95e27c8。目標 v0.2.0，要在 G6-SEEK 派工前合併。
-**Background:** 測試聲音一律送到不出聲的 null sink `nfnull`，qa 不能再用耳朵驗收 REQ-PLAY-002、010、023、030、032、060。lead 決定 27：在程式內統計送到裝置的訊號，印到 log，qa 讀 log 判定。不用 `parec` 錄 monitor：那等於把解密後的音訊送給另一個程序，違反硬界線。規格正本：/home/foxdie/Projects/netflix-linux-poc/netflix-linux-poc/handoff/KICKOFF-lead.md 的「lead 決定 27」。
+**Background:** 測試聲音一律送到不出聲的 null sink `nfnull`，qa 不能再用耳朵驗收 REQ-PLAY-002、010、023、030、032、060。lead 決定 27：在程式內統計送到裝置的訊號，印到 log，qa 讀 log 判定。不用 `parec` 錄 monitor：那等於把解密後的音訊送給另一個程序，違反硬界線。規格正本：~/Projects/netflix-linux-poc/netflix-linux-poc/handoff/KICKOFF-lead.md 的「lead 決定 27」。
 
 **設計決定（lead）:**
 1. 只在環境變數 `NFVIEW_AUDIO_STATS=1` 時啟用。沒設時，行為、log、效能都和現在相同。
@@ -42,17 +42,17 @@
 5. `cargo clippy --lib --bin nfview`：`src/audio.rs` 沒有新警告。
 
 **測試規則（必讀）:**
-- 開視窗或會出聲的指令（`test-play`、`test-audio`、`test-video`）一律加主 tree 的字首：`/home/foxdie/Projects/netflix-linux-poc/netflix-linux-poc/tools/headless.sh`。它把聲音送到不出聲的 `nfnull`，視窗開在私有的無頭顯示。不要用 worktree 內的 `tools/headless.sh`（舊版不導聲音）。
+- 開視窗或會出聲的指令（`test-play`、`test-audio`、`test-video`）一律加主 tree 的字首：`~/Projects/netflix-linux-poc/netflix-linux-poc/tools/headless.sh`。它把聲音送到不出聲的 `nfnull`，視窗開在私有的無頭顯示。不要用 worktree 內的 `tools/headless.sh`（舊版不導聲音）。
 - 不要自己設 `WAYLAND_DISPLAY`。可以用 `NF_HEADLESS=nfswe12` 開自己的無頭實例，測完用同一個名稱 `--stop`。不要停共用的 `nftest`。
 - 禁止 `xdotool`、`ydotool`、`/dev/uinput`、KWin script。不截圖。不播 Netflix。
 
 **Steps:**
-1. Read /home/foxdie/Projects/netflix-linux-poc/netflix-linux-poc/AGENTS.md，照規則做。
+1. Read ~/Projects/netflix-linux-poc/netflix-linux-poc/AGENTS.md，照規則做。
 2. Read `src/audio.rs`、`src/engine.rs`（`set_volume`、`AudioReport`）、`src/ui.rs` 的 `apply_volume` 與 `run_script`（只讀）、`handoff/G5-FIX.md` 的 Reply（`NFVIEW_UI_SCRIPT` 語法）。
 3. 實作設計決定 1～6，`cargo build --release --bin nfview`、`cargo test`，執行驗收條件 1～5，輸出貼到 Reply 區。
 4. commit：`git commit -m "TD-AUDIO-STATS: <說明>" -- src/audio.rs`，在 Reply 區貼 `git log -1 --stat`。
-5. 通知 lead：`herdr agent prompt w1A:p8 "TD-AUDIO-STATS 完成，見 /home/foxdie/Projects/netflix-linux-poc/netflix-linux-poc/handoff/TD-AUDIO-STATS.md"`。
+5. 通知 lead：`herdr agent prompt w1A:p8 "TD-AUDIO-STATS 完成，見 ~/Projects/netflix-linux-poc/netflix-linux-poc/handoff/TD-AUDIO-STATS.md"`。
 
-**一行試播：** `cd /home/foxdie/Projects/netflix-linux-poc/wt/TD-AUDIO-STATS-swe-12/netflix-linux-poc && NFVIEW_AUDIO_STATS=1 /home/foxdie/Projects/netflix-linux-poc/netflix-linux-poc/tools/headless.sh ./target/release/nfview test-play 20 2>&1 | rg '^\[audio\]'`
+**一行試播：** `cd ~/Projects/netflix-linux-poc/wt/TD-AUDIO-STATS-swe-12/netflix-linux-poc && NFVIEW_AUDIO_STATS=1 ~/Projects/netflix-linux-poc/netflix-linux-poc/tools/headless.sh ./target/release/nfview test-play 20 2>&1 | rg '^\[audio\]'`
 
 ## Reply

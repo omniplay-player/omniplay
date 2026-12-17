@@ -6,8 +6,9 @@
 # then tools/measure.sh for 60 s from t=5 s, then Q. Box opacity: default (0, with shadow).
 # Binary paths are run as given; use ./target/release/omniplay for the worktree build.
 set -euo pipefail
-HEADLESS=${HEADLESS:-/home/foxdie/Projects/netflix-linux-poc/netflix-linux-poc/tools/headless.sh}
-MEASURE=${MEASURE:-/home/foxdie/Projects/netflix-linux-poc/netflix-linux-poc/tools/measure.sh}
+main=$(dirname "$(git -C "$(dirname "$0")" rev-parse --path-format=absolute --git-common-dir)")
+HEADLESS=${HEADLESS:-$main/tools/headless.sh}
+MEASURE=${MEASURE:-$main/tools/measure.sh}
 out=${3:-.}
 for bin in "$1" "$2"; do
   name=$(basename "$bin")

@@ -33,7 +33,7 @@
 ## v0.3.1-rc.1 實測
 
 - **版本：** v0.3.1-rc.1（`fa3da49`，DEF-PLAY-BACK 是 `5551de6`）
-- **執行檔：** `~/.local/bin/nfview-rc`（`/home/foxdie/.local/opt/nfplay/v0.3.1-rc.1/nfview`）
+- **執行檔：** `~/.local/bin/nfview-rc`（`~/.local/opt/nfplay/v0.3.1-rc.1/nfview`）
 - **日期：** 2026-12-15 17:14～19:11
 - **執行環境：** 每次都用暫時的 `HOME`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_CACHE_HOME`，經主 tree 的 `tools/headless.sh`，`NFVIEW_UI_LAYOUT=1`。只用 `--fake` 與 Sintel，沒有用 Netflix。截圖用 `NFVIEW_UI_SCRIPT` 的 `shot=`，不進 repo。
 - **結論：** PASS（REQ-BRW-024 的驗收 (1)～(5)，issue #137 的補充 1～4、6）。
@@ -60,7 +60,7 @@
 ## v0.4.0-rc.1 重測
 
 - **版本：** v0.4.0-rc.1（`526e24b`）
-- **執行檔：** `~/.local/bin/omniplay-rc`（`/home/foxdie/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（`~/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
 - **判定：** PASS（不用帳號的範圍）
 - **日期：** 2026-12-17 00:36～00:38
 - **執行環境：** 每次都用新的暫時 `HOME`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_CACHE_HOME`，`OMNIPLAY_NO_AUDIO=1`，`NFVIEW_UI_LAYOUT=1`，經主 tree 的 `tools/headless.sh`。只用 `--fake`（`526e24b` 的 `tests/fixtures/browse`）與 Sintel。截圖用 `NFVIEW_UI_SCRIPT` 的 `shot=`，不進 repo。load 約 30～36。

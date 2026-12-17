@@ -54,7 +54,7 @@ SIGKILL 的路徑（改後，platform 報告沒有驗證的項目）：
 ## v0.4.0-rc.1 重測
 
 - **版本：** v0.4.0-rc.1（`526e24b`）
-- **執行檔：** `~/.local/bin/omniplay-rc`（`/home/foxdie/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（`~/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
 - **判定：** PASS（不用帳號的範圍）
 - **日期：** 2026-12-17 00:40～00:51
 - **執行環境：** `tools/perf/pss_breakdown.sh` 用 `526e24b` 的版本（`git archive` 取出，和主 tree 相同）。播放器是 scratchpad 的 `D1/bin/omniplay`（rc 執行檔的複本，sha256 開頭 `7948add908d8798e`，相同）。用複本的原因：pss_breakdown 的 pattern 只比對 qa-2 自己的程序，不比對其他人同時執行的 rc。暫時的 `HOME`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_CACHE_HOME`。每次都經 `tools/lowload.sh --max 99 --hold 1`，播放加主 tree 的 `tools/headless.sh` 字首。只用 Sintel。

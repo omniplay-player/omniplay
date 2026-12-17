@@ -1,7 +1,7 @@
 # qa 報告：TD-ONEBIN-SPLIT
 
 - **Issue／PR：** issue #128，PR #129（合併 commit `6069e00`）
-- **版本：** main `370b2f7`（含 `6069e00`）。執行檔是主 tree 的 `target/release/nfview` 與 `nfpoc`（01:20:31 build），複製一份後測。對照是 v0.3.0-rc.1 的 `nfplay`（`/home/foxdie/.local/opt/nfplay/v0.3.0-rc.1/`）。不是 rc（v0.4.0）。
+- **版本：** main `370b2f7`（含 `6069e00`）。執行檔是主 tree 的 `target/release/nfview` 與 `nfpoc`（01:20:31 build），複製一份後測。對照是 v0.3.0-rc.1 的 `nfplay`（`~/.local/opt/nfplay/v0.3.0-rc.1/`）。不是 rc（v0.4.0）。
 - **日期：** 2026-12-15 01:21～01:55
 - **執行環境：** 只用公開測試內容，不連 Netflix。regress 經 `tools/lowload.sh --max 4`。
 - **結論：** PASS（驗收條件 1～5）。
@@ -26,12 +26,12 @@
 
 ## 原始資料
 
-`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/onebin/` 與 `/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/onebin.log`（本機，沒有 commit）。腳本是 `/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/onebin.sh`。
+`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/onebin/` 與 `/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/onebin.log`（本機，沒有 commit）。腳本是 `/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/3ddc8284-e2f1-4c86-bc7c-2ad6a7a5b40f/scratchpad/onebin.sh`。
 
 ## v0.4.0-rc.1 重測
 
 - **版本：** v0.4.0-rc.1（`526e24b`）
-- **執行檔：** `~/.local/bin/omniplay-rc`（`/home/foxdie/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（`~/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
 - **判定：** PASS（不用帳號的範圍）
 - **日期：** 2026-12-17 00:34～00:36
 - **執行環境：** 原始碼的檢查用 `git grep 526e24b`。`ldd` 看 rc 的執行檔。load 32.89。
@@ -50,4 +50,4 @@
 - 條件 1 的 `nfpoc` 不帶參數、條件 5 的 `test-license`、`test-decrypt`、`probe`：`nfpoc` 是開發用的執行檔，release 不安裝（REQ-CLI-013）。rc 的安裝目錄沒有 `nfpoc`。qa-2 不 build，所以沒有執行。
 - `probe` 與 `bench` 要用 Netflix，main 驗收時也沒有執行。
 
-- 記錄：`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/1a420cf8-135d-4922-a2ee-592406c46d2f/scratchpad/A/cli.log`。
+- 記錄：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/1a420cf8-135d-4922-a2ee-592406c46d2f/scratchpad/A/cli.log`。

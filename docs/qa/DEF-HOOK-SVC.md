@@ -33,7 +33,7 @@
 ## v0.4.0-rc.1 重測
 
 - **版本：** v0.4.0-rc.1（`526e24b`）
-- **執行檔：** `~/.local/bin/omniplay-rc`（`/home/foxdie/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（`~/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
 - **判定：** PASS（不用帳號的範圍）
 - **日期：** 2026-12-17 00:31～00:34
 - **執行環境：** `git archive 526e24b tools` 取出到 qa-2 的 scratchpad，用 `python3 -I -B` 執行。主 tree 的 `.claude/` 與 `tools/hooks/` 沒有改。只呼叫判斷函式 `decide`，沒有執行播放器，沒有拿租約。load 21.40。
@@ -47,4 +47,4 @@
 | 2 既有測試 | PASS | `526e24b` 的 `test_nflease.py`（暫時的 `NF_LEASE_DIR`，`HERDR_BIN_PATH=/bin/true`）：`Ran 32 tests`，`OK (skipped=2)` |
 | 3 不播放 | PASS | 只呼叫判斷函式。真的狀態檔 `~/.local/state/nfplay/lease.json` 的修改時間是 2026-12-16 23:44:17，在測試開始（00:31:50）以前 |
 
-- 記錄：`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/1a420cf8-135d-4922-a2ee-592406c46d2f/scratchpad/A/hooks.log`、`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/1a420cf8-135d-4922-a2ee-592406c46d2f/scratchpad/A/hook-test.txt`、`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/1a420cf8-135d-4922-a2ee-592406c46d2f/scratchpad/A/nflease-test.txt`、`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/1a420cf8-135d-4922-a2ee-592406c46d2f/scratchpad/A/hk.out`。
+- 記錄：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/1a420cf8-135d-4922-a2ee-592406c46d2f/scratchpad/A/hooks.log`、`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/1a420cf8-135d-4922-a2ee-592406c46d2f/scratchpad/A/hook-test.txt`、`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/1a420cf8-135d-4922-a2ee-592406c46d2f/scratchpad/A/nflease-test.txt`、`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/1a420cf8-135d-4922-a2ee-592406c46d2f/scratchpad/A/hk.out`。

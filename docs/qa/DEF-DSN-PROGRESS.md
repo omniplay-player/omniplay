@@ -31,7 +31,7 @@
 ## v0.4.0-rc.1 重測
 
 - **版本：** v0.4.0-rc.1（`526e24b`）
-- **執行檔：** `~/.local/bin/omniplay-rc`（`/home/foxdie/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（`~/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
 - **判定：** FAIL。不用帳號的範圍是 PASS。帳號實測的進度回報回 HTTP 400，見本節末的「帳號實測」
 - **日期：** 2026-12-17 00:37～00:38
 - **執行環境：** 暫時的 `HOME` 與 `XDG_*`，設 `OMNIPLAY_NO_AUDIO=1`。`services.json` 預先選好設定檔（和 qa 相同）。開視窗的指令加主 tree 的 `tools/headless.sh`。fixture 取自 `526e24b`。load 29.87。沒有送 Netflix 或 Disney+ 的請求。

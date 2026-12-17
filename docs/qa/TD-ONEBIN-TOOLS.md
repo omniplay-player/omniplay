@@ -55,7 +55,7 @@
 ## v0.4.0-rc.1 重測
 
 - **版本：** v0.4.0-rc.1（`526e24b`）
-- **執行檔：** `~/.local/bin/omniplay-rc`（`/home/foxdie/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（`~/.local/opt/omniplay/v0.4.0-rc.1/omniplay`，sha256 開頭 `7948add908d8798e`）
 - **判定：** PASS（不用帳號的範圍）
 - **日期：** 2026-12-17 00:31～00:36
 - **執行環境：** 每次執行播放器都用新的暫時 `HOME`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_CACHE_HOME`，設 `OMNIPLAY_NO_AUDIO=1`。外殼用 rc 安裝的 `~/.local/bin/nfview-rc`、`nfplay-rc`、`omniplay-rc`。安裝檢查用 `526e24b` 的 `tools/release.py` 的 `install()` 與 `link()`，`OMNIPLAY_RELEASE_ROOT=<暫時目錄>`，來源是 rc 的安裝目錄。真的 `~/.local` 沒有重新安裝。沒有用 Netflix，沒有登入。load 30.86～32.56。
@@ -64,7 +64,7 @@
 |---|---|---|
 | 1 執行檔名稱 | PASS | rc 的安裝目錄 `~/.local/opt/omniplay/v0.4.0-rc.1/` 只有 `omniplay`。沒有 `nfview`、`nfplay`、`nfpoc` |
 | 1 regress | PASS | qa-2 的 rc regress：`summary pass=16 diff=0`，`load_max=35.45 lowload=1`（`--max 99 --hold 1`，`--base` 是 platform 的 m187 結果） |
-| 2 rc 的安裝（唯讀檢查） | PASS | `~/.local/bin/omniplay-rc` 連到 `/home/foxdie/.local/opt/omniplay/v0.4.0-rc.1/omniplay`。`nfview-rc`、`nfplay-rc` 的 `file` 輸出是 `POSIX shell script`。`omniplay-rc` 是 `ELF 64-bit LSB pie executable`。`~/.local/opt/omniplay` 與 `~/.local/bin` 的 `nfpoc` 0 個 |
+| 2 rc 的安裝（唯讀檢查） | PASS | `~/.local/bin/omniplay-rc` 連到 `~/.local/opt/omniplay/v0.4.0-rc.1/omniplay`。`nfview-rc`、`nfplay-rc` 的 `file` 輸出是 `POSIX shell script`。`omniplay-rc` 是 `ELF 64-bit LSB pie executable`。`~/.local/opt/omniplay` 與 `~/.local/bin` 的 `nfpoc` 0 個 |
 | 2 新方式安裝（暫時目錄） | PASS | rc：`installed v0.4.0-rc.1 links ['omniplay-rc', 'nfview-rc', 'nfplay-rc']`，`bin/omniplay-rc` 連到 `v0.4.0-rc.1/omniplay`。正式版（suffix 空字串）：`installed v0.4.0 links ['omniplay', 'nfview', 'nfplay']`，`bin/omniplay` 連到 `v0.4.0/omniplay`。4 個外殼都是 `POSIX shell script`。`nfpoc` 0 個 |
 | 2 舊方式安裝（暫時目錄） | PASS | 用 v0.3.0-rc.1 的 `nfview`、`nfplay`：`installed v0.3.1-rc.1 links ['nfview-rc', 'nfplay-rc']`。`bin/nfview-rc`、`bin/nfplay-rc` 連到 `v0.3.1-rc.1/` 的執行檔。沒有 `omniplay-rc` |
 | 2 舊的安裝目錄不變 | PASS | 開始前與結束後 `ls -lR ~/.local/opt/nfplay/` 相同 |
@@ -80,4 +80,4 @@
 | REQ-CLI-053（rc 套件） | PASS | 同樣用 EOF。`nfview-rc login netflix` 與 `omniplay-rc login netflix`：stdout 相同，stderr 除了第 1 行提示，其餘相同（暫時目錄的路徑換成同一個字串後比較），2 個結束碼都是 1。`nfplay-rc login` 的 stderr 從第 2 行起也和 `omniplay-rc login netflix` 相同。`nfview-rc browse --fake`、`nfview-rc play https://example.com/x` 見上面條件 3 |
 | REQ-CLI-056（rc 套件） | PASS | 見上面條件 2 的 4 列：暫時目錄的 `omniplay-rc` 指向新版。4 個外殼（`nfview`、`nfview-rc`、`nfplay`、`nfplay-rc`）都是 shell 腳本，不是 ELF。安裝目錄沒有 `nfpoc`。`~/.local/opt/nfplay/` 不變 |
 
-- 記錄：`/tmp/claude-1000/-home-foxdie-Projects-netflix-linux-poc-netflix-linux-poc/1a420cf8-135d-4922-a2ee-592406c46d2f/scratchpad/A/tools.log`、同目錄的 `tools/`、`hooks.log`。
+- 記錄：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-netflix-linux-poc/1a420cf8-135d-4922-a2ee-592406c46d2f/scratchpad/A/tools.log`、同目錄的 `tools/`、`hooks.log`。

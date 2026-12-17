@@ -1,6 +1,6 @@
 **Task ID:** G6-INDEX
 **Assignee:** swe-9
-**Worktree:** /home/foxdie/Projects/netflix-linux-poc/wt/G6-INDEX-swe-9/netflix-linux-poc（分支 G6-INDEX）
+**Worktree:** ~/Projects/netflix-linux-poc/wt/G6-INDEX-swe-9/netflix-linux-poc（分支 G6-INDEX）
 **基底:** main（含 G5-FIX）。目標 v0.2.0。review PASS 後等 v0.1.0 切線才合併（AGENTS.md「角色」下方的規則）。
 **Background:** `docs/gui/plan.md` 的 G6（跳轉）拆成兩段：本任務 G6-INDEX 做「時間 → 位元組位置」索引與 HTTP Range 下載，不碰 engine 與 ui；下一段 G6-SEEK 用它在 engine 與 ui 實作跳轉、切換音軌。設計見 `docs/gui/spec.md`「跳轉」第 1、2 步。本任務同時處理兩項技術債：TD-FRAGSAMPLE-DUR、TD-TESTAUDIO-BOXES，以及 G5-FIX review 的建議 5、6（mp4 解析對網路輸入的邊界檢查）。
 
@@ -27,19 +27,19 @@
 1. `nfview test-index video` 與 `nfview test-index audio`：fragment 數；所有 `dur` 加總 ÷ timescale 與 `mehd`（或 `mvhd`）總長相差小於 1 個 fragment；10 個隨機 fragment 的 `tfdt` 全部相符；每個 Range 請求回應 206。貼出輸出。
 2. 單元測試：`parse_sidx` 的 version 0、version 1、`reference_type = 1`、box 被截斷；`locate` 的片頭前、片尾後、邊界、中間；`read_box` size 0 的上限；`frma`／`tenc`／`avc1` 欄位越界回傳錯誤。`cargo test` 全部通過。
 3. `nfview test-audio 20` 與改前 main 的輸出比對：`samples=`、`pcm=`、`track=` 三個數字相同。音訊不需要開視窗，不用 headless.sh。貼出兩次輸出。
-4. `test-play` 回歸（`mp4.rs` 有改）：`/home/foxdie/Projects/netflix-linux-poc/netflix-linux-poc/tools/headless.sh ./target/release/nfview test-play 30`，貼出統計行與結束碼 0。
+4. `test-play` 回歸（`mp4.rs` 有改）：`~/Projects/netflix-linux-poc/netflix-linux-poc/tools/headless.sh ./target/release/nfview test-play 30`，貼出統計行與結束碼 0。
 5. `cargo clippy --lib --bin nfview`：本任務改的檔案沒有新警告。
 
 **測試規則:** 開視窗的指令一律加 `tools/headless.sh` 前綴（主 tree 的絕對路徑，見上）。禁止 `xdotool`、`ydotool`、`/dev/uinput`、KWin script。不截圖。
 
 **Steps:**
-1. Read /home/foxdie/Projects/netflix-linux-poc/netflix-linux-poc/AGENTS.md，照規則做。
+1. Read ~/Projects/netflix-linux-poc/netflix-linux-poc/AGENTS.md，照規則做。
 2. Read `docs/gui/spec.md`「跳轉」、`src/mp4.rs`、`src/testcontent.rs`、`test_audio.rs`、`handoff/G5-FIX-review.md`（建議 5、6）。
 3. 先跑一次改前的 `nfview test-audio 20`，存下輸出。
 4. 實作設計決定 1～5，`cargo build --release --bin nfview`、`cargo test`，執行驗收條件 1～5，輸出貼到 Reply 區。
 5. commit：`git commit -m "G6-INDEX: <說明>" -- <自己改的檔案>`，在 Reply 區貼 `git log -1 --stat`。
-6. 通知 lead：`herdr agent prompt w1A:p8 "G6-INDEX 完成，見 /home/foxdie/Projects/netflix-linux-poc/netflix-linux-poc/handoff/G6-INDEX.md"`。
+6. 通知 lead：`herdr agent prompt w1A:p8 "G6-INDEX 完成，見 ~/Projects/netflix-linux-poc/netflix-linux-poc/handoff/G6-INDEX.md"`。
 
-**一行試播：** `cd /home/foxdie/Projects/netflix-linux-poc/wt/G6-INDEX-swe-9/netflix-linux-poc && cargo run --release --bin nfview -- test-index video`
+**一行試播：** `cd ~/Projects/netflix-linux-poc/wt/G6-INDEX-swe-9/netflix-linux-poc && cargo run --release --bin nfview -- test-index video`
 
 ## Reply

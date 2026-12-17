@@ -29,7 +29,7 @@
 | — | layout 的 style 欄位 | `icon=ffffff`，`track_bg=808080`，`played=ffffff`，`knob_c=ffffff` | 相同 |
 | log | 4 次執行 | 結束碼都是 0，`panic` 0 行 | — |
 
-- 已緩衝部分的顏色 rgb(211, 211, 211)：本機的 Sintel 沒有已緩衝的區段，截圖中沒有這個顏色。layout 行也沒有它的欄位。REQ-STY-008 把這部分歸給 PLAY-BUFFER-BAR，這次沒有驗證。
+- 已緩衝部分的顏色 rgb(211, 211, 211)：本機的 Sintel 沒有已緩衝的區段，截圖中沒有這個顏色。layout 行也沒有它的欄位。REQ-STY-008 把這部分歸給 PLAY-BUFFER-BAR，這次沒有驗證。PLAY-BUFFER-BAR 合併後已補測，結果是 PASS，見 `docs/qa/PLAY-BUFFER-BAR.md`。
 - 窄版的值是寬版的 0.8 倍：44→35、38→30、68→54、20→16、30→24、16→12.8、20→16，都符合（35 與 15→12 是四捨五入）。
 - 數值和 platform 報告的 layout 行相同。
 

@@ -13,3 +13,6 @@ msl_data.json
 *.png
 *.jpg
 handoff/.review/
+
+# Python bytecode (contains absolute paths)
+__pycache__/

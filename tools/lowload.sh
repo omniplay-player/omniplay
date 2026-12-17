@@ -8,7 +8,7 @@
 #   --wait  give up when the command has not started after this many seconds. Default: 3600
 #           The time spent waiting for the lock counts.
 #   --lock  lock file, taken with flock before the load wait (one measurement at a time).
-#           Default: ~/.cache/nfperf.lock (also used by other measurement tasks)
+#           Default: $HOME/.cache/nfperf.lock (also used by other measurement tasks)
 #   --no-lock  do not take a lock.
 #
 # Wait: sample the load once per second. Start the command when every sample for --hold seconds
@@ -38,7 +38,7 @@
 # Example: tools/lowload.sh --max 4 -- tools/measure.sh '^yes' 10
 set -euo pipefail
 
-max=4 hold=30 wait_s=3600 lock=~/.cache/nfperf.lock
+max=4 hold=30 wait_s=3600 lock=$HOME/.cache/nfperf.lock
 usage() { sed -n '3,12p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 num() { [[ $2 =~ ^[0-9]+([.][0-9]+)?$ ]] || { echo "lowload: $1 needs a number: $2" >&2; exit 2; }; }
 while [ $# -gt 0 ]; do

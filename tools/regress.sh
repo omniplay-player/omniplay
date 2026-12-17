@@ -44,7 +44,7 @@
 # A 1-minute load >= 4 at start prints a warning only. High load can push play.p95_err_ms over the rule.
 set -uo pipefail
 
-MAIN=~/Projects/netflix-linux-poc/netflix-linux-poc
+MAIN=$(dirname "$(git -C "$(dirname "$0")" rev-parse --path-format=absolute --git-common-dir)")
 HEADLESS=$MAIN/tools/headless.sh
 BIN=$MAIN/target/release/omniplay
 OUT=regress-$(date -u +%Y%m%dT%H%M%SZ).txt

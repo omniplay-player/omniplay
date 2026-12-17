@@ -603,8 +603,8 @@ pub mod player {
     pub const BUTTON_PRESS_BG: Color32 = Color32::from_rgba_premultiplied(77, 77, 77, 77);
     /// Progress track: the part not played (REQ-STY-008), rgb(128, 128, 128).
     pub const TRACK_BG: Color32 = Color32::from_gray(128);
-    /// Progress track: the buffered part, rgb(211, 211, 211). Not drawn yet: `View` gives no
-    /// buffered position (`docs/design/UX-STYLE-PLAYER.md` 5).
+    /// Progress track: the buffered part, rgb(211, 211, 211), from 0 to `View::buffered_end`
+    /// (PLAY-BUFFER-BAR).
     pub const TRACK_BUFFERED: Color32 = Color32::from_gray(211);
     /// Progress track: the played part (a brand colour on the web, neutral here).
     pub const TRACK_PLAYED: Color32 = Color32::WHITE;

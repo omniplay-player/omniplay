@@ -4,7 +4,7 @@
 //! auto-hide in a window and in fullscreen (REQ-UX-022), one audio and subtitle panel button
 //! (REQ-UX-024).
 
-use crate::theme::player::{bar_style, BarStyle, BACK_HOVER, BAR_BG, BAR_TEXT, BUTTON_HOVER_BG, BUTTON_PRESS_BG, ICON, KNOB, RADIUS_BACK, RADIUS_EPISODES_ICON, RADIUS_PAUSE_ICON, TRACK_PLAYED};
+use crate::theme::player::{bar_style, BarStyle, BACK_HOVER, BAR_BG, BAR_TEXT, BUTTON_HOVER_BG, BUTTON_PRESS_BG, ICON, KNOB, RADIUS_BACK, RADIUS_EPISODES_ICON, RADIUS_PAUSE_ICON, TRACK_BUFFERED, TRACK_PLAYED};
 use crate::ui::{epoch, Player, SEEK_STEP};
 use eframe::egui::{self, Color32, CursorIcon, FontId, Id, Pos2, Rect, Sense, Stroke, Vec2};
 use std::time::{Duration, Instant};
@@ -142,9 +142,14 @@ impl Player {
             }
         }
         let pos = self.drag.unwrap_or_else(|| self.view.position().unwrap_or(0.0));
+        // Bottom to top (PLAY-BUFFER-BAR): the track, the buffered part from 0, the played part.
         painter.rect_filled(track, st.track_radius, TRACK_BG);
         if let Some(d) = dur {
-            let x = track.left() + track.width() * (pos / d).clamp(0.0, 1.0) as f32;
+            let x_of = |t: f64| track.left() + track.width() * (t / d).clamp(0.0, 1.0) as f32;
+            if let Some(b) = self.view.buffered_end() {
+                painter.rect_filled(Rect::from_min_max(track.min, Pos2::new(x_of(b), track.bottom())), st.track_radius, TRACK_BUFFERED);
+            }
+            let x = x_of(pos);
             painter.rect_filled(Rect::from_min_max(track.min, Pos2::new(x, track.bottom())), st.track_radius, TRACK_PLAYED);
             // Not in the `[ui] layout` line: it moves while playing (the line gives its size).
             painter.circle_filled(Pos2::new(x, cy), st.knob / 2.0, KNOB);
@@ -262,7 +267,8 @@ impl Player {
 
     /// With `NFVIEW_UI_LAYOUT=1`: one `[ui] layout` line each time it changes. `rects`: the bar
     /// widgets (None: bar hidden). `subs`: the subtitle area after the move above the bar
-    /// (REQ-UX-026), in points with one decimal; `none` when no cue shows.
+    /// (REQ-UX-026), in points with one decimal; `none` when no cue shows. `buffered`:
+    /// `View::buffered_end` in seconds, `none` when not known (PLAY-BUFFER-BAR).
     pub(crate) fn log_layout(&mut self, bar: Rect, rects: Option<&[Named]>, subs: Option<Rect>) {
         if !self.layout_log {
             return;
@@ -277,7 +283,8 @@ impl Player {
             None => "bar=hidden".into(),
         };
         let subs = subs.map_or("none".into(), |r| format!("{:.1},{:.1}..{:.1},{:.1}", r.min.x, r.min.y, r.max.x, r.max.y));
-        let line = format!("ppp={ppp} {bar}{style} subs={subs}");
+        let buffered = self.view.buffered_end().map_or("none".into(), |b| format!("{b:.3}"));
+        let line = format!("ppp={ppp} {bar}{style} subs={subs} buffered={buffered}");
         if line != self.last_layout {
             eprintln!("[ui] layout {line}");
             self.last_layout = line;

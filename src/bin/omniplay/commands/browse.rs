@@ -558,6 +558,9 @@ impl Source for NetflixLogin {
     fn postplay(&self, id: &str) -> Option<cat::PostPlay> {
         Source::postplay(self.catalog().ok()?.as_ref(), id)
     }
+    fn current(&self, ids: &[String]) -> Res<Vec<(String, cat::CurrentEp)>> {
+        Source::current(self.catalog()?.as_ref(), ids)
+    }
 }
 
 /// One GET of a public Disney+ page with the web client's User-Agent.

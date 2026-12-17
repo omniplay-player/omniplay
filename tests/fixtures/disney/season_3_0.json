@@ -1,0 +1,85 @@
+{
+  "data": {
+    "season": {
+      "id": "season-fake-0003",
+      "visuals": {
+        "name": "Season 1"
+      },
+      "pagination": {
+        "hasMore": false,
+        "offset": 0
+      },
+      "items": [
+        {
+          "type": "item",
+          "visuals": {
+            "title": "Fake Series Two",
+            "episodeTitle": "Fake Episode A",
+            "durationMs": 1800000,
+            "seasonNumber": "1",
+            "episodeNumber": "2"
+          },
+          "id": "00000000-0000-4000-8000-000000000071",
+          "actions": [
+            {
+              "type": "playback",
+              "deeplinkId": "entity-00000000-0000-4000-8000-000000000071"
+            }
+          ]
+        },
+        {
+          "type": "item",
+          "visuals": {
+            "title": "Fake Series Two",
+            "episodeTitle": "Fake Episode B",
+            "durationMs": 1800000,
+            "seasonSequenceNumber": 1,
+            "episodeSequenceNumber": 7
+          },
+          "id": "00000000-0000-4000-8000-000000000072",
+          "actions": [
+            {
+              "type": "playback",
+              "deeplinkId": "entity-00000000-0000-4000-8000-000000000072"
+            }
+          ]
+        },
+        {
+          "type": "item",
+          "visuals": {
+            "title": "Fake Series Two",
+            "episodeTitle": "Fake Episode C",
+            "durationMs": 1800000
+          },
+          "id": "00000000-0000-4000-8000-000000000073",
+          "actions": [
+            {
+              "type": "playback",
+              "deeplinkId": "entity-00000000-0000-4000-8000-000000000073"
+            }
+          ],
+          "seasonSequenceNumber": 1,
+          "episodeSequenceNumber": 8
+        },
+        {
+          "type": "item",
+          "visuals": {
+            "title": "Fake Series Two",
+            "episodeTitle": "Fake Episode D",
+            "durationMs": 1800000,
+            "seasonNumber": 1,
+            "episodeNumber": true,
+            "episodeSequenceNumber": "9"
+          },
+          "id": "00000000-0000-4000-8000-000000000074",
+          "actions": [
+            {
+              "type": "playback",
+              "deeplinkId": "entity-00000000-0000-4000-8000-000000000074"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

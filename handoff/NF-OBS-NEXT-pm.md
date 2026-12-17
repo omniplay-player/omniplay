@@ -13,6 +13,8 @@
 | 5 | 季選單的樣式與內容（用有 2 季以上的影集） | lead 決定 110 第 4 點、REQ-STY-007 | sa（REQ-UX-013、023） |
 | 8 | 詳細頁集清單的列：相鄰 2 列之間有沒有分隔線。記錄每列的 `border-top`、`border-bottom`（粗細、顏色）或分隔元素的高度與顏色。1 季與多季的影集各記 1 部 | lead（USER-UX-DETAILDIFF 新項目 1，UX-OBS-3 沒有紀錄） | sa，寫進 REQ-STY-007 |
 | 9 | 捲動的動畫時間：排的箭頭滑動 1 頁的時間、直向滾輪 1 格的捲動時間 | REQ-UX-068（UX-SMOOTH-SCROLL） | sa、designer（REQ-UX-068 的暫定值） |
+| 12 | 還沒上線的集：網頁版詳細頁的選集清單怎麼顯示（顏色或透明度、上線日期的文字格式、能不能點選，點選時的反應）。集資料回應中 `availability` 的欄位名稱與型別。只記數值、欄位名稱與文字格式，不截圖，不點還沒上線的集。細項 12a～12f 照 `handoff/UX-UNRELEASED-sa.md`。12e 是 DEF-EP-UNRELEASED 的派工前提，先做 | `handoff/USER-UX-UNRELEASED.md`、REQ-UX-071（DEF-EP-UNRELEASED） | sa，lead |
+| 13 | 同第 12 項，改用 Disney+ 網頁版：有沒有還沒上線的集，用哪個欄位判斷。用 Disney+ 帳號，不用 Netflix 租約，可以另外做 | 同上 | sa，lead |
 
 ## 選做（只開搜尋，不播放）
 
@@ -25,8 +27,10 @@
 | # | 項目 | 來源 |
 |---|---|---|
 | 6 | DEF-NEXT-START-POS 驗收 4：自動換集後從 `seamlessStart` 開始 | `docs/triage/DEF-NEXT-START-POS.md` 6.3 節 |
+| 10 | O-PP2：網頁版 `postplay` 的 Falcor call 送出的 3 個 `param` 的值。DEF-NEXT-START-POS Redo 要用，越早越好 | `docs/triage/DEF-NEXT-START-POS.md` 8.3 節 |
+| 11 | 開始播放時的載入畫面：是不是全畫面、底色、轉圈圖示的大小、位置與顏色、有沒有片名、返回鍵與文字、到播放畫面出現的時間。換下一集時有沒有同樣的畫面。只記數值，不截圖。細項 11a～11i 照 `handoff/UX-LOADING-sa.md` | `handoff/USER-UX-LOADING.md`、REQ-UX-070（UX-LOADING） |
 
 ## 規則
 
 - 只記版面、欄位名稱與數值。不截服務內容的畫面，不記帳號資料。
-- 第 1～5、7～9 項的結果出來前，這些項目對應的程式不改。
+- 第 1～5、7～9、11～13 項的結果出來前，這些項目對應的程式不改。

@@ -33,7 +33,7 @@ use crate::service::{NavPage, PageError, Profile, ProfileError, Res, Secret, Sou
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -670,14 +670,33 @@ impl Source for DisneyCatalog {
         let data = self.get("getSeason", &url)?;
         let season = data.get("season").ok_or_else(|| CatalogError::Parse("getSeason: no data.season".into()))?;
         let raw = season.get("items").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
-        let items = raw
+        // DEF-DSN-EPNUM: the season of the season name when no episode has a season field, as
+        // `parse_seasons`.
+        let season_no = str_at(season, "/visuals/name").and_then(first_number).unwrap_or(0);
+        let mut by_position: Vec<&Value> = Vec::new();
+        let mut string_number = false;
+        let items: Vec<Episode> = raw
             .iter()
-            .filter_map(|e| {
+            .enumerate()
+            .filter_map(|(i, e)| {
                 let v = e.get("visuals")?;
+                let id = episode_id(e)?;
+                let number = match first_field(e, EPISODE_FIELDS) {
+                    Some((n, is_str)) => {
+                        string_number |= is_str;
+                        n
+                    }
+                    None => {
+                        // The index in the raw `items`, so a skipped item does not move the
+                        // later numbers (lead decision 2).
+                        by_position.push(v);
+                        u32::try_from(i).ok().and_then(|i| from.checked_add(i)).and_then(|n| n.checked_add(1)).unwrap_or(0)
+                    }
+                };
                 Some(Episode {
-                    id: episode_id(e)?,
-                    season: num_u32(v.get("seasonNumber")).unwrap_or(0),
-                    number: num_u32(v.get("episodeNumber")).unwrap_or(0),
+                    id,
+                    season: first_field(e, SEASON_FIELDS).map_or(season_no, |(n, _)| n),
+                    number,
                     title: str_at(v, "/episodeTitle").unwrap_or_default().to_string(),
                     runtime_s: ms_to_s(v.get("durationMs")),
                     bookmark_s: None,
@@ -688,6 +707,15 @@ impl Source for DisneyCatalog {
                 })
             })
             .collect();
+        // Field names only, never values (lead decision 3): the names are the API structure.
+        if let Some(first) = by_position.first() {
+            let mut keys: Vec<&str> = first.as_object().map(|o| o.keys().map(String::as_str).collect()).unwrap_or_default();
+            keys.sort_unstable();
+            (self.log)(&format!("[disney] getSeason: episode number by position ({}/{}), visuals keys: {}", by_position.len(), items.len(), keys.join(",")));
+        }
+        if string_number && !STRING_NUMBER_LOGGED.swap(true, Ordering::Relaxed) {
+            (self.log)("[disney] getSeason: episode number is a string");
+        }
         Ok(Page { items, next: next_from(season, from, raw.len()) })
     }
 
@@ -962,6 +990,30 @@ fn num_u32(v: Option<&Value>) -> Option<u32> {
     v.and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok())
 }
 
+/// A JSON number, or a string of digits only (`"3"`), as u32 (DEF-DSN-EPNUM). The bool is true
+/// for a string. Any other type: None.
+fn num_or_str_u32(v: Option<&Value>) -> Option<(u32, bool)> {
+    match v? {
+        Value::String(s) if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) => s.parse().ok().map(|n| (n, true)),
+        n => num_u32(Some(n)).map(|n| (n, false)),
+    }
+}
+
+/// The episode number fields of a `getSeason` item, in order (DEF-DSN-EPNUM). [不確定] which
+/// one the service sends: `episodeNumber` is the field of SG, the `SequenceNumber` names are
+/// those of the older content API.
+const EPISODE_FIELDS: [&str; 3] = ["/visuals/episodeNumber", "/visuals/episodeSequenceNumber", "/episodeSequenceNumber"];
+/// The season number fields of a `getSeason` item, as `EPISODE_FIELDS`.
+const SEASON_FIELDS: [&str; 3] = ["/visuals/seasonNumber", "/visuals/seasonSequenceNumber", "/seasonSequenceNumber"];
+
+/// The first of `fields` (JSON pointers) with a number (`num_or_str_u32`).
+fn first_field(item: &Value, fields: [&str; 3]) -> Option<(u32, bool)> {
+    fields.iter().find_map(|f| num_or_str_u32(item.pointer(f)))
+}
+
+/// The string log line of `episodes` is written once per process (DEF-DSN-EPNUM step 5).
+static STRING_NUMBER_LOGGED: AtomicBool = AtomicBool::new(false);
+
 fn ms_to_s(v: Option<&Value>) -> Option<u32> {
     v.and_then(Value::as_u64).and_then(|ms| u32::try_from(ms / 1000).ok())
 }
@@ -1065,10 +1117,8 @@ mod tests {
             format!("set_trending_{offset}.json")
         } else if path.ends_with(&format!("/getSet/{CONTINUE_WATCHING_SET}")) {
             "set_continue_watching.json".into()
-        } else if path.ends_with("/getSeason/season-fake-0001") {
-            format!("season_1_{offset}.json")
-        } else if path.ends_with("/getSeason/season-fake-0002") {
-            format!("season_2_{offset}.json")
+        } else if let Some(n) = path.split("/getSeason/season-fake-000").nth(1) {
+            format!("season_{n}_{offset}.json")
         } else if path.ends_with("/search") {
             if url.contains("query=nothing") { "search_empty.json".into() } else { "search.json".into() }
         } else {
@@ -1309,6 +1359,61 @@ mod tests {
         assert!(p0.items[0].still.as_ref().unwrap().url.contains("/FAKEEP51/"));
         // UX-DETAILS: no description in the fixture: no synopsis; no progress data.
         assert!(p0.items.iter().all(|e| e.synopsis.is_none() && e.bookmark_s.is_none()));
+    }
+
+    /// DEF-DSN-EPNUM: number fields of other names and types (triage 5, acceptance 1).
+    #[test]
+    fn episode_number_fields() {
+        let t = t();
+        let p = t.cat.episodes("season-fake-0003", 0).unwrap();
+        let got: Vec<(u32, u32)> = p.items.iter().map(|e| (e.season, e.number)).collect();
+        // A string "2"; `visuals.episodeSequenceNumber`; the item's `episodeSequenceNumber`;
+        // a bool `episodeNumber` is not a number, the next field (a string "9") is used.
+        assert_eq!(got, [(1, 2), (1, 7), (1, 8), (1, 9)]);
+        let logs = t.logs.lock().unwrap();
+        assert!(!logs.iter().any(|l| l.contains("by position")), "{logs:?}");
+        // Once per process (a static flag): this holds only while no other test reads a
+        // string episode number. A new test with one must change this assertion.
+        assert_eq!(logs.iter().filter(|l| *l == "[disney] getSeason: episode number is a string").count(), 1, "{logs:?}");
+        drop(logs);
+        t.cat.episodes("season-fake-0003", 0).unwrap();
+        assert_eq!(t.logs.lock().unwrap().iter().filter(|l| l.contains("is a string")).count(), 1);
+    }
+
+    /// DEF-DSN-EPNUM: no number fields: the position in the season (`from` + raw index + 1) and
+    /// the season of the season name. The log line has field names only.
+    #[test]
+    fn episode_number_by_position() {
+        let t = t();
+        let p = t.cat.episodes("season-fake-0004", 3).unwrap();
+        let got: Vec<(u32, u32)> = p.items.iter().map(|e| (e.season, e.number)).collect();
+        assert_eq!(got, [(2, 4), (2, 5), (2, 6)]);
+        let logs = t.logs.lock().unwrap();
+        let line = logs.iter().find(|l| l.contains("by position")).expect("by position line");
+        assert_eq!(line, "[disney] getSeason: episode number by position (3/3), visuals keys: durationMs,episodeTitle,title");
+        assert!(!line.contains("Fake") && !line.contains("1800000"), "no values: {line}");
+        assert!(!logs.iter().any(|l| l.contains("is a string")), "{logs:?}");
+    }
+
+    /// DEF-DSN-EPNUM: a skipped item (no id) still counts, so the third item is episode 3.
+    #[test]
+    fn episode_number_position_counts_skipped() {
+        let t = t();
+        let p = t.cat.episodes("season-fake-0005", 0).unwrap();
+        let got: Vec<(String, u32, u32)> = p.items.iter().map(|e| (e.id.clone(), e.season, e.number)).collect();
+        assert_eq!(got, [(e(91), 1, 1), (e(93), 1, 3)]);
+        assert!(t.logs.lock().unwrap().iter().any(|l| l.contains("episode number by position (2/2)")));
+    }
+
+    #[test]
+    fn number_or_string() {
+        let n = |j: Value| num_or_str_u32(Some(&j));
+        assert_eq!(n(serde_json::json!(3)), Some((3, false)));
+        assert_eq!(n(serde_json::json!("3")), Some((3, true)));
+        for bad in [serde_json::json!(""), serde_json::json!("3a"), serde_json::json!("-1"), serde_json::json!(" 3"), serde_json::json!(-1), serde_json::json!(1.5), serde_json::json!(true), Value::Null, serde_json::json!("99999999999")] {
+            assert_eq!(n(bad.clone()), None, "{bad}");
+        }
+        assert_eq!(num_or_str_u32(None), None);
     }
 
     #[test]

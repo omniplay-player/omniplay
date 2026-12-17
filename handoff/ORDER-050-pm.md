@@ -69,3 +69,24 @@ DEF-NF-WEB-ORDER-SEARCH 已登錄（0.5.0 目標任務）。交接單是 `docs/t
 - 正在做：DEF-DSN-EPNUM（swe-156）、UX-CARD（swe-157，照常做完）。
 - 0.6.0：UX-SMOOTH-SCROLL（REQ 寫好後）、UX-STYLE-HOME、UX-STYLE-DETAIL、UX-STYLE-PROFILE、UX-STYLE-PLAYER，都派給 design-N。
 - 條件式的 UX-NAV-GENRE、UX-NAV-NEW、UX-NAV-LANG、UX-NOTIFY、UX-CARD-ART，前提滿足時也派給 design-N。
+
+## 更新 6（2026-12-17）
+
+- PLAY-VOLUME-REMEMBER（記住音量，swe，0.5.0）排在 DEF-NEXT-START-POS（Redo）之後、TD-UI-THEME 之前。sa 寫好 REQ 後才派。
+
+## 更新 7（2026-12-17，UX-STYLE-PLAYER 提前）
+
+- 使用者第 2 次要求播放器的控制列照網頁版的樣式與大小。REQ-STY-008 已涵蓋。
+- UX-STYLE-PLAYER 改成 0.5.0 目標任務。
+- 拿掉它對 UX-SKIP、UX-SPEED 的依賴。REQ-STY-008 已定好全部按鈕的位置。UX-SKIP、UX-SPEED 之後照 REQ-STY-008 加按鈕。
+
+| 順序 | 任務 | 派給 | 條件 |
+|---|---|---|---|
+| 1 | DEF-NEXT-START-POS（Redo） | swe | 不變 |
+| 2 | PLAY-VOLUME-REMEMBER | swe | 不變 |
+| 3 | TD-UI-THEME | design-N | UX-CARD 合併後 |
+| 4 | UX-STYLE-PLAYER | design-N | TD-UI-THEME 合併後第 1 個派 |
+| 5 | UX-NAV-MY | design-N | 前面的任務在等相依時先派 |
+| 6～8 | UX-SKIP、UX-MYLIST、UX-SPEED | design-N | 不變 |
+
+- 和其他任務的衝突要另排時，照 lead 的判斷。

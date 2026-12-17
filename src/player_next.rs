@@ -20,7 +20,11 @@
 //! - Keys (REQ-UX-051): `E` panel, `N` next episode; countdown: `Enter` next, `W` watch the
 //!   credits; prompt: arrows, `Enter`, `Esc` (back). Taken before `Player::keys`.
 
-use crate::player_bar::{bar_rect, ACCENT};
+use crate::player_bar::bar_rect;
+use crate::theme::player::{ACCENT, BUTTON_HEIGHT, FONT_BUTTON};
+use crate::theme::player_next::{
+    BUTTON_BG, BUTTON_HOVER, BUTTON_W_EPISODES, BUTTON_W_NEXT, COUNTDOWN_GAP, COUNTDOWN_H, COUNTDOWN_NEXT_W, COUNTDOWN_WATCH_W, DIM, FONT_EPISODE, FONT_FLAT_BUTTON, FONT_HINT, FONT_PANEL_HEAD, FONT_PANEL_NOTE, FONT_PROMPT_TEXT, FONT_PROMPT_TITLE, FONT_RUNTIME, HINT_GAP, LINE, PANEL_BG, PANEL_HEAD, PANEL_ITEM, PANEL_PAD, PROMPT_BG, PROMPT_BUTTON_H, PROMPT_BUTTON_W, PROMPT_SIZE, RADIUS_BUTTON, RADIUS_COUNTDOWN_FILL, RADIUS_ITEM, RADIUS_PANEL, RADIUS_PROMPT,
+};
 use crate::ui::Player;
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Id, Key, Modifiers, Order, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use std::time::{Duration, Instant};
@@ -31,10 +35,6 @@ pub const COUNTDOWN: Duration = Duration::from_secs(5);
 pub const ASK_AFTER: u32 = 3;
 /// Repaint interval while the countdown runs (the fill and the seconds).
 const TICK: Duration = Duration::from_millis(100);
-
-const PANEL_BG: Color32 = Color32::from_gray(32);
-const LINE: Color32 = Color32::from_gray(70);
-const DIM: Color32 = Color32::from_gray(160);
 
 /// One episode in the panel.
 #[derive(Clone, Debug, PartialEq)]
@@ -390,16 +390,16 @@ impl Player {
     pub(crate) fn next_buttons(&mut self, ui: &mut egui::Ui, rects: &mut Vec<(&'static str, Rect)>) {
         let Some(n) = &self.next else { return };
         let has_next = n.eps.next().is_some();
-        let btn = |ui: &mut egui::Ui, text: &str, w: f32| ui.add(egui::Button::new(egui::RichText::new(text).size(18.0)).min_size(Vec2::new(w, 30.0)));
+        let btn = |ui: &mut egui::Ui, text: &str, w: f32| ui.add(egui::Button::new(egui::RichText::new(text).size(FONT_BUTTON)).min_size(Vec2::new(w, BUTTON_HEIGHT)));
         let mut acts = Vec::new();
         if has_next {
-            let b = btn(ui, "下一集", 64.0);
+            let b = btn(ui, "下一集", BUTTON_W_NEXT);
             rects.push(("next", b.rect));
             if b.clicked() {
                 acts.push(Act::Next("button"));
             }
         }
-        let b = btn(ui, "選集", 52.0);
+        let b = btn(ui, "選集", BUTTON_W_EPISODES);
         rects.push(("episodes", b.rect));
         if b.clicked() {
             acts.push(Act::Toggle);
@@ -449,11 +449,11 @@ fn is_input(e: &egui::Event) -> bool {
 fn flat_button(ui: &mut egui::Ui, r: Rect, id: &str, text: &str, hi: bool) -> egui::Response {
     let resp = ui.interact(r, Id::unique(("next", id)), Sense::click());
     let p = ui.painter();
-    p.rect_filled(r, 4.0, if resp.hovered() { Color32::from_gray(80) } else { Color32::from_gray(55) });
+    p.rect_filled(r, RADIUS_BUTTON, if resp.hovered() { BUTTON_HOVER } else { BUTTON_BG });
     if hi {
-        p.rect_stroke(r, 4.0, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
+        p.rect_stroke(r, RADIUS_BUTTON, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
     }
-    p.text(r.center(), Align2::CENTER_CENTER, text, FontId::proportional(17.0), Color32::WHITE);
+    p.text(r.center(), Align2::CENTER_CENTER, text, FontId::proportional(FONT_FLAT_BUTTON), Color32::WHITE);
     resp
 }
 
@@ -465,35 +465,35 @@ fn fmt_minutes(s: Option<u32>) -> String {
 fn draw_panel(ctx: &egui::Context, eps: &Episodes, mut hi: usize, scroll: bool, corner: Pos2, max_h: f32) -> (usize, Option<Act>) {
     let mut act = None;
     egui::Area::new(Id::unique("next-panel")).order(Order::Foreground).fixed_pos(corner).pivot(Align2::RIGHT_BOTTOM).show(ctx, |ui| {
-        egui::Frame::new().fill(PANEL_BG).stroke(Stroke::new(1.0, LINE)).corner_radius(4.0).inner_margin(8.0).show(ui, |ui| {
-            let (r, _) = ui.allocate_exact_size(Vec2::new(380.0, 30.0), Sense::hover());
-            ui.painter().text(r.left_center(), Align2::LEFT_CENTER, format!("選集　{}", eps.season), FontId::proportional(18.0), Color32::WHITE);
+        egui::Frame::new().fill(PANEL_BG).stroke(Stroke::new(1.0, LINE)).corner_radius(RADIUS_PANEL).inner_margin(PANEL_PAD).show(ui, |ui| {
+            let (r, _) = ui.allocate_exact_size(PANEL_HEAD, Sense::hover());
+            ui.painter().text(r.left_center(), Align2::LEFT_CENTER, format!("選集　{}", eps.season), FontId::proportional(FONT_PANEL_HEAD), Color32::WHITE);
             if let Some(s) = &eps.next_season {
-                ui.painter().text(r.right_center(), Align2::RIGHT_CENTER, format!("之後：{s}"), FontId::proportional(14.0), DIM);
+                ui.painter().text(r.right_center(), Align2::RIGHT_CENTER, format!("之後：{s}"), FontId::proportional(FONT_PANEL_NOTE), DIM);
             }
             egui::ScrollArea::vertical().max_height(max_h).show(ui, |ui| {
                 for (i, e) in eps.list.iter().enumerate() {
-                    let (r, resp) = ui.allocate_exact_size(Vec2::new(380.0, 32.0), Sense::click());
+                    let (r, resp) = ui.allocate_exact_size(PANEL_ITEM, Sense::click());
                     if resp.hovered() {
                         hi = i;
                     }
                     if i == hi {
-                        ui.painter().rect_filled(r, 3.0, LINE);
+                        ui.painter().rect_filled(r, RADIUS_ITEM, LINE);
                         if scroll {
                             ui.scroll_to_rect(r, None);
                         }
                     }
                     let mark = if i == eps.current { "（播放中）" } else { "" };
                     let p = ui.painter();
-                    p.text(r.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, format!("{}　{}{mark}", e.number, e.title), FontId::proportional(16.0), Color32::WHITE);
-                    p.text(r.right_center() - Vec2::new(8.0, 0.0), Align2::RIGHT_CENTER, fmt_minutes(e.runtime_s), FontId::proportional(14.0), DIM);
+                    p.text(r.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, format!("{}　{}{mark}", e.number, e.title), FontId::proportional(FONT_EPISODE), Color32::WHITE);
+                    p.text(r.right_center() - Vec2::new(8.0, 0.0), Align2::RIGHT_CENTER, fmt_minutes(e.runtime_s), FontId::proportional(FONT_RUNTIME), DIM);
                     if resp.clicked() {
                         act = Some(Act::Pick(i, "panel-click"));
                     }
                 }
             });
-            ui.add_space(4.0);
-            ui.label(egui::RichText::new("↑↓ 選擇　Enter 播放　E、Esc 關閉").size(13.0).color(DIM));
+            ui.add_space(HINT_GAP);
+            ui.label(egui::RichText::new("↑↓ 選擇　Enter 播放　E、Esc 關閉").size(FONT_HINT).color(DIM));
         });
     });
     (hi, act)
@@ -503,7 +503,7 @@ fn draw_panel(ctx: &egui::Context, eps: &Episodes, mut hi: usize, scroll: bool, 
 /// bottom right corner at `corner`.
 fn draw_countdown(ctx: &egui::Context, left: Duration, corner: Pos2) -> Option<Act> {
     let mut act = None;
-    let (w1, w2, h, gap) = (150.0, 170.0, 40.0, 12.0);
+    let (w1, w2, h, gap) = (COUNTDOWN_WATCH_W, COUNTDOWN_NEXT_W, COUNTDOWN_H, COUNTDOWN_GAP);
     let r = Rect::from_min_max(Pos2::new(corner.x - w1 - gap - w2, corner.y - h), corner);
     egui::Area::new(Id::unique("next-countdown")).order(Order::Foreground).fixed_pos(r.min).show(ctx, |ui| {
         let (all, _) = ui.allocate_exact_size(r.size(), Sense::hover());
@@ -517,7 +517,7 @@ fn draw_countdown(ctx: &egui::Context, left: Duration, corner: Pos2) -> Option<A
         // Drains from full to empty as the countdown runs.
         let frac = (left.as_secs_f32() / COUNTDOWN.as_secs_f32()).clamp(0.0, 1.0);
         let fill = Rect::from_min_max(Pos2::new(next.left() + 2.0, next.bottom() - 5.0), Pos2::new(next.left() + 2.0 + (next.width() - 4.0) * frac, next.bottom() - 2.0));
-        ui.painter().rect_filled(fill, CornerRadius::same(1), ACCENT);
+        ui.painter().rect_filled(fill, CornerRadius::same(RADIUS_COUNTDOWN_FILL), ACCENT);
         if resp.clicked() {
             act = Some(Act::Next("countdown-click"));
         }
@@ -528,15 +528,15 @@ fn draw_countdown(ctx: &egui::Context, left: Duration, corner: Pos2) -> Option<A
 /// The still-watching prompt in the middle of the video.
 fn draw_prompt(ctx: &egui::Context, hi: usize, center: Pos2) -> Option<Act> {
     let mut act = None;
-    let size = Vec2::new(420.0, 170.0);
+    let size = PROMPT_SIZE;
     egui::Area::new(Id::unique("next-prompt")).order(Order::Foreground).fixed_pos(center - size / 2.0).show(ctx, |ui| {
         let (r, _) = ui.allocate_exact_size(size, Sense::click());
         let p = ui.painter();
-        p.rect_filled(r, 8.0, Color32::from_black_alpha(230));
-        p.rect_stroke(r, 8.0, Stroke::new(1.0, LINE), StrokeKind::Inside);
-        p.text(r.center_top() + Vec2::new(0.0, 36.0), Align2::CENTER_CENTER, "還在觀看嗎？", FontId::proportional(24.0), Color32::WHITE);
-        p.text(r.center_top() + Vec2::new(0.0, 70.0), Align2::CENTER_CENTER, format!("已連續播放 {ASK_AFTER} 集"), FontId::proportional(15.0), DIM);
-        let (w, h) = (150.0, 40.0);
+        p.rect_filled(r, RADIUS_PROMPT, PROMPT_BG);
+        p.rect_stroke(r, RADIUS_PROMPT, Stroke::new(1.0, LINE), StrokeKind::Inside);
+        p.text(r.center_top() + Vec2::new(0.0, 36.0), Align2::CENTER_CENTER, "還在觀看嗎？", FontId::proportional(FONT_PROMPT_TITLE), Color32::WHITE);
+        p.text(r.center_top() + Vec2::new(0.0, 70.0), Align2::CENTER_CENTER, format!("已連續播放 {ASK_AFTER} 集"), FontId::proportional(FONT_PROMPT_TEXT), DIM);
+        let (w, h) = (PROMPT_BUTTON_W, PROMPT_BUTTON_H);
         let y = r.bottom() - 24.0 - h;
         let go = Rect::from_min_size(Pos2::new(r.center().x - 8.0 - w, y), Vec2::new(w, h));
         let back = Rect::from_min_size(Pos2::new(r.center().x + 8.0, y), Vec2::new(w, h));

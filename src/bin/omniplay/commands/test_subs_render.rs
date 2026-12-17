@@ -8,6 +8,7 @@
 
 use anyhow::{anyhow, bail, Context, Result};
 use eframe::egui;
+use omniplay::theme::test_window::VIDEO_BG;
 use omniplay::{subs, subs_render, testcontent};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -54,7 +55,7 @@ pub fn run(args: &[String]) -> Result<()> {
     events.dedup();
 
     let opts = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title("omniplay test-subs-render").with_inner_size([1280.0, 720.0]),
+        viewport: egui::ViewportBuilder::default().with_title("omniplay test-subs-render").with_inner_size(omniplay::theme::window_size()),
         ..Default::default()
     };
     eframe::run_native(
@@ -117,6 +118,7 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        omniplay::theme::log_window_inner(&ctx);
         let now = Instant::now();
         let t0 = *self.t0.get_or_insert(now);
         let elapsed = (now - t0).as_secs_f64();
@@ -129,7 +131,7 @@ impl eframe::App for App {
         let scale = (area.width() / VIDEO_W).min(area.height() / VIDEO_H);
         let video = egui::Rect::from_center_size(area.center(), egui::vec2(VIDEO_W * scale, VIDEO_H * scale));
         let painter = ui.painter();
-        painter.rect_filled(video, 0.0, egui::Color32::from_gray(40));
+        painter.rect_filled(video, 0.0, VIDEO_BG);
         subs_render::paint(painter, video, &cues);
 
         let left = self.secs.map(|s| s - elapsed);

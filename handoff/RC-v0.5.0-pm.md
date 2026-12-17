@@ -67,3 +67,12 @@
 - lead 查程式：promote 用 next.md 版本表的 41 個任務檢查，不用 rc 報告的清單。
 - DEF-RELEASE-TASKMAP 不擋 promote，也不擋 rc.2。rc.2 照第 7 節，等 DEF-NAVBAR-HIGHLIGHT 合併並 pick 後就出。
 - 排序：DEF-AGENT-TAB-READY 先，DEF-RELEASE-TASKMAP 其後。
+
+## 9. rc.1 本機驗收的結果（2026-12-18）
+
+- qa：38 個任務都 PASS（不用帳號的範圍），`wt/lead-build/qa-rc050-local-done.md`。
+- pm 的判定等 2 件事都完成後一起做：
+  - 帳號實測（第 3 節的表）。
+  - rc.2 的版本行（第 7 節）。
+- UX-PLAYFLOW 的附註「REQ-BRW-022 (4) 是已知的 FAIL」已經過時。這一項由 DEF-PLAY-END-MOVIE 修正（Done），也是 0.5.0 的目標任務。qa 在 DEF-PLAY-END-MOVIE 的 rc 報告確認 (4)。UX-PLAYFLOW 的報告改寫成引用它。
+- TD-UI-THEME 的改前改後像素比較不用重做。rc 只確認畫面能正常顯示。

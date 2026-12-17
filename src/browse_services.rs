@@ -293,7 +293,7 @@ pub fn draw(ui: &mut egui::Ui, area: Rect, set: &ServiceSet) -> Option<Click> {
     click
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use serde_json::Value;

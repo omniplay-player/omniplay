@@ -384,10 +384,9 @@ pub fn load_tokens(path: &Path) -> Result<Tokens> {
 
 /// Write the login data file: directory 0700, file 0600, replaced in one rename.
 pub fn save_tokens(path: &Path, t: &Tokens) -> Result<()> {
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
     let dir = path.parent().ok_or_else(|| anyhow!("login data path has no directory"))?;
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).context("create the Disney+ login directory")?;
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    crate::fsperm::dir(std::fs::DirBuilder::new().recursive(true), 0o700).create(dir).context("create the Disney+ login directory")?;
+    crate::fsperm::set(dir, 0o700)?;
     let tmp = dir.join(format!(".{LOGIN_FILE}.tmp"));
     let _ = std::fs::remove_file(&tmp);
     let body = json!({
@@ -396,7 +395,7 @@ pub fn save_tokens(path: &Path, t: &Tokens) -> Result<()> {
         "expiresAt": t.expires_at,
     });
     {
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp).context("write the Disney+ login data")?;
+        let mut f = crate::fsperm::open(std::fs::OpenOptions::new().write(true).create_new(true), 0o600).open(&tmp).context("write the Disney+ login data")?;
         std::io::Write::write_all(&mut f, body.to_string().as_bytes())?;
         f.sync_all()?;
     }
@@ -1094,6 +1093,7 @@ fn tty_hidden() -> Result<Secret> {
 
 /// `read_hidden` on `tty` in raw mode. When `tcgetattr` fails, stop without reading
 /// (`NO_ECHO_OFF_MSG`): input with echo on would show the value (PR #165 review 1).
+#[cfg(unix)]
 fn hidden_on_terminal(tty: &mut std::fs::File) -> Result<Secret> {
     use std::os::fd::AsRawFd;
     let fd = tty.as_raw_fd();
@@ -1126,6 +1126,12 @@ fn hidden_on_terminal(tty: &mut std::fs::File) -> Result<Secret> {
     }
     drop(guard);
     r
+}
+
+/// Windows: build only (PUB-REPO).
+#[cfg(not(unix))]
+fn hidden_on_terminal(_tty: &mut std::fs::File) -> Result<Secret> {
+    bail!("此平台不支援")
 }
 
 /// The login flow (research 1.3) with a given transport, prompt, file and clock.
@@ -1218,7 +1224,7 @@ pub fn login_from_browser_with(http: &dyn Http, p: &mut dyn Prompt, path: &Path,
 
 // ---------------------------------------------------------------- tests
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::cell::RefCell;

@@ -3,6 +3,12 @@
 mod commands;
 
 fn main() -> anyhow::Result<()> {
+    // Windows: build only (PUB-REPO). Only the help runs; no login data or private files.
+    #[cfg(windows)]
+    if !matches!(std::env::args().nth(1).as_deref(), Some("--help" | "-h" | "help")) {
+        eprintln!("此平台不支援");
+        std::process::exit(1);
+    }
     // First, while main is the only thread: it sets a Vulkan loader variable (TD-PSS-VULKAN).
     omniplay::gpu_select::init();
     let mut args: Vec<String> = std::env::args().skip(1).collect();

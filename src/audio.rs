@@ -1,6 +1,7 @@
 //! AAC / HE-AAC decode (libavcodec) + resample to f32 stereo 48 kHz (libswresample),
 //! and cpal output with a sample-counting clock. Decrypted audio stays in memory.
 
+#[cfg(not(windows))]
 use crate::av_sys::*;
 use anyhow::{anyhow, bail, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -11,9 +12,12 @@ use std::time::{Duration, Instant};
 
 pub const OUT_RATE: u32 = 48_000;
 pub const OUT_CH: usize = 2;
+#[cfg(not(windows))]
 const EAGAIN: i32 = -11;
+#[cfg(not(windows))]
 const AVERROR_EOF: i32 = -0x2046_4F45;
 
+#[cfg(not(windows))]
 pub struct AacDecoder {
     ctx: *mut AVCodecContext,
     pkt: *mut AVPacket,
@@ -22,8 +26,10 @@ pub struct AacDecoder {
     buf: Vec<u8>,
 }
 
+#[cfg(not(windows))]
 unsafe impl Send for AacDecoder {}
 
+#[cfg(not(windows))]
 impl AacDecoder {
     pub fn new(asc: &[u8]) -> Result<Self> {
         unsafe {
@@ -106,6 +112,7 @@ impl AacDecoder {
     }
 }
 
+#[cfg(not(windows))]
 impl Drop for AacDecoder {
     fn drop(&mut self) {
         unsafe {
@@ -115,6 +122,23 @@ impl Drop for AacDecoder {
             avcodec_free_context(&mut self.ctx);
         }
     }
+}
+
+/// Windows: build only (PUB-REPO). No libav.
+#[cfg(windows)]
+pub struct AacDecoder;
+
+#[cfg(windows)]
+impl AacDecoder {
+    pub fn new(_asc: &[u8]) -> Result<Self> {
+        bail!("此平台不支援")
+    }
+
+    pub fn decode(&mut self, _data: Option<&[u8]>, _out: &mut Vec<f32>) -> Result<()> {
+        bail!("此平台不支援")
+    }
+
+    pub fn flush(&mut self) {}
 }
 
 /// The new track's PCM waits in `Queue::next` until it is ready; the old track's PCM plays

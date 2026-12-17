@@ -8,6 +8,11 @@ fn main() {
         .file("cdm/shim.cpp")
         .compile("nfcdm");
 
+    // Windows: build only (PUB-REPO). No libav (no pkg-config, no bindgen).
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        return;
+    }
+
     // libavcodec binding: only the decode API we use.
     let lib = pkg_config::Config::new().probe("libavcodec").expect("libavcodec");
     pkg_config::Config::new().probe("libavutil").expect("libavutil");

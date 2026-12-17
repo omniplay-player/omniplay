@@ -4,11 +4,15 @@
 
 use crate::cdm::VideoFrame;
 use anyhow::{bail, Result};
+#[cfg(not(windows))]
 use crate::av_sys::*;
 
+#[cfg(not(windows))]
 const EAGAIN: i32 = -11;
+#[cfg(not(windows))]
 const AVERROR_EOF: i32 = -0x2046_4F45; // FFERRTAG('E','O','F',' ')
 
+#[cfg(not(windows))]
 pub struct H264 {
     ctx: *mut AVCodecContext,
     pkt: *mut AVPacket,
@@ -16,6 +20,7 @@ pub struct H264 {
     buf: Vec<u8>,
 }
 
+#[cfg(not(windows))]
 impl H264 {
     /// `threads` = 0 lets libavcodec pick (one per core).
     pub fn new(avcc: &[u8], threads: i32) -> Result<Self> {
@@ -74,6 +79,7 @@ impl H264 {
     }
 }
 
+#[cfg(not(windows))]
 impl Drop for H264 {
     fn drop(&mut self) {
         unsafe {
@@ -81,5 +87,20 @@ impl Drop for H264 {
             av_packet_free(&mut self.pkt);
             avcodec_free_context(&mut self.ctx);
         }
+    }
+}
+
+/// Windows: build only (PUB-REPO). No libav.
+#[cfg(windows)]
+pub struct H264;
+
+#[cfg(windows)]
+impl H264 {
+    pub fn new(_avcc: &[u8], _threads: i32) -> Result<Self> {
+        bail!("此平台不支援")
+    }
+
+    pub fn decode(&mut self, _data: Option<&[u8]>, _pts: i64, _out: &mut Vec<VideoFrame>) -> Result<()> {
+        bail!("此平台不支援")
     }
 }

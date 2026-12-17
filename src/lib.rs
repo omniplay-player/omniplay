@@ -20,6 +20,7 @@ pub mod disney_play;
 pub mod engine;
 pub mod events;
 pub mod ffdec;
+pub mod fsperm;
 pub mod gpu_select;
 pub mod hls;
 pub mod interrupt;
@@ -51,6 +52,7 @@ pub mod youtube_bg;
 pub mod youtube_jsc;
 pub mod youtube_sabr;
 
+#[cfg(not(windows))]
 #[allow(non_camel_case_types, non_snake_case, non_upper_case_globals, dead_code, unnecessary_transmutes, clippy::all)]
 pub(crate) mod av_sys {
     include!(concat!(env!("OUT_DIR"), "/av.rs"));

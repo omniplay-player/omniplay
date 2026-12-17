@@ -14,6 +14,7 @@ use eframe::egui::{
     text::{LayoutJob, TextFormat},
     Align, Color32, FontData, FontDefinitions, FontFamily, FontId, Rect,
 };
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 use std::process::Command;
@@ -140,6 +141,7 @@ unsafe impl Send for Mmap {}
 unsafe impl Sync for Mmap {}
 
 impl Mmap {
+    #[cfg(unix)]
     fn open(path: &std::path::Path) -> std::io::Result<Self> {
         let file = std::fs::File::open(path)?;
         let len = usize::try_from(file.metadata()?.len()).map_err(std::io::Error::other)?;
@@ -155,6 +157,12 @@ impl Mmap {
         }
         Ok(Mmap { ptr, len })
     }
+
+    /// Windows: build only (PUB-REPO).
+    #[cfg(not(unix))]
+    fn open(_path: &std::path::Path) -> std::io::Result<Self> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "此平台不支援"))
+    }
 }
 
 impl AsRef<[u8]> for Mmap {
@@ -167,6 +175,7 @@ impl AsRef<[u8]> for Mmap {
 impl Drop for Mmap {
     fn drop(&mut self) {
         // SAFETY: `ptr`/`len` come from a successful mmap and are unmapped once.
+        #[cfg(unix)]
         unsafe { libc::munmap(self.ptr, self.len) };
     }
 }

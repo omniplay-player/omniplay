@@ -7,7 +7,6 @@
 
 use serde_json::{Map, Value};
 use std::io::{self, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -41,9 +40,9 @@ impl Settings {
     /// then rename it over `path`.
     pub fn save(&self, path: &Path) -> io::Result<()> {
         let dir = path.parent().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "settings.json: no directory"))?;
-        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+        crate::fsperm::dir(std::fs::DirBuilder::new().recursive(true), 0o700).create(dir)?;
         // An existing directory keeps its mode on create: set it.
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        crate::fsperm::set(dir, 0o700)?;
         // One temporary file per process and call: two writers never share or delete one.
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let tmp = dir.join(format!(".settings.json.{}.{}.tmp", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
@@ -122,17 +121,18 @@ pub fn saved_volume(loaded: io::Result<Settings>) -> (i32, bool, Option<String>)
 
 /// Create `tmp` (0600, must not exist), write `v`, flush to disk.
 fn write_new(tmp: &Path, v: &Value) -> io::Result<()> {
-    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(tmp)?;
-    f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    let mut f = crate::fsperm::open(std::fs::OpenOptions::new().write(true).create_new(true), 0o600).open(tmp)?;
+    crate::fsperm::set_file(&f, 0o600)?;
     let text = serde_json::to_string_pretty(v).map_err(io::Error::other)?;
     f.write_all(text.as_bytes())?;
     f.write_all(b"\n")?;
     f.sync_all()
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     fn tmpdir(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("settings-{tag}-{}", std::process::id()));

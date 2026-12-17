@@ -100,7 +100,11 @@ pub fn migrate(b: &Bases, log: &mut dyn FnMut(String)) -> Paths {
             .and_then(|()| std::fs::rename(&old, &new));
         match moved {
             Ok(()) => {
-                match std::os::unix::fs::symlink(&new, &old) {
+                #[cfg(unix)]
+                let linked = std::os::unix::fs::symlink(&new, &old);
+                #[cfg(not(unix))]
+                let linked: std::io::Result<()> = Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "此平台不支援"));
+                match linked {
                     Ok(()) => log(format!("migrate {name} ok")),
                     Err(e) => log(format!("warning: migrate {name} ok, old-path link failed reason={:?}", e.kind())),
                 }
@@ -137,7 +141,7 @@ pub fn lookup_only() {
     PATHS.get_or_init(|| lookup(&Bases::from_env()));
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;

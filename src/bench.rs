@@ -4,15 +4,24 @@
 //!   ffmpeg1  = same, libavcodec single thread
 //! Media is downloaded into memory first, so the timed loop has no network I/O.
 
+#[cfg(unix)]
 use crate::{cdm, ffdec, mp4};
-use anyhow::{anyhow, bail, Result};
+#[cfg(unix)]
+use anyhow::anyhow;
+use anyhow::{bail, Result};
+#[cfg(unix)]
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
+#[cfg(unix)]
 use std::time::Instant;
 
+#[cfg(unix)]
 const URL: &str = "https://storage.googleapis.com/shaka-demo-assets/sintel-widevine/v-1080p-4500k-libx264.mp4";
+#[cfg(unix)]
 const PSSH: &str = "AAAAp3Bzc2gAAAAA7e+LqXnWSs6jyCfc1R0h7QAAAIcSEFF0U4YtQlb9i61PWEIgBNcSEPCTfpp3yFXwptQ4ZMXZ82USEE1LDKJawVjwucGYPFF+4rUSEJAqBRprNlaurBkm/A9dkjISECZHD0KW1F0Eqbq7RC4WmAAaDXdpZGV2aW5lX3Rlc3QiFnNoYWthX2NlYzViZmY1ZGM0MGRkYzlI49yVmwY=";
+#[cfg(unix)]
 const LICENSE: &str = "https://cwip-shaka-proxy.appspot.com/no_auth";
 
+#[cfg(unix)]
 fn cpu_secs() -> f64 {
     let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
     unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut ru) };
@@ -20,12 +29,14 @@ fn cpu_secs() -> f64 {
     t(ru.ru_utime) + t(ru.ru_stime)
 }
 
+#[cfg(unix)]
 fn max_rss_mib() -> f64 {
     let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
     unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut ru) };
     ru.ru_maxrss as f64 / 1024.0
 }
 
+#[cfg(unix)]
 pub fn run(mode: &str, frames: usize, cdm_path: &str, storage: &std::path::Path) -> Result<()> {
     // Download moov + enough fragments.
     let mut r = std::io::BufReader::with_capacity(1 << 20, ureq::get(URL).call()?.into_reader());
@@ -110,4 +121,10 @@ pub fn run(mode: &str, frames: usize, cdm_path: &str, storage: &std::path::Path)
         decoded as f64 / wall, cpu * 1000.0 / decoded.max(1) as f64, cpu / wall, max_rss_mib()
     );
     Ok(())
+}
+
+/// Windows: build only (PUB-REPO).
+#[cfg(not(unix))]
+pub fn run(_mode: &str, _frames: usize, _cdm_path: &str, _storage: &std::path::Path) -> Result<()> {
+    bail!("此平台不支援")
 }

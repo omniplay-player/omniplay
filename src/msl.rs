@@ -116,6 +116,10 @@ pub struct Site {
     /// `authURL=missing memberapi=object[path,protocol]`. Names, JSON types, lengths and object
     /// keys (sorted) only, never values. Empty when both fields are usable.
     pub catalog_diag: String,
+    /// The Pinot home sections of the GraphQL cache in this page (TD-NF-HOME-PINOT), kept in
+    /// memory only, never written or logged. The catalog takes it for its first home, so that home
+    /// needs no second `/browse` read. None: not read or already taken.
+    pub pinot: Option<std::result::Result<crate::catalog_pinot::PinotPage, crate::catalog_pinot::PinotError>>,
 }
 
 /// `Site::fetch` failure. The catalog maps `Network` and `NotLoggedIn` to its own errors.
@@ -142,6 +146,12 @@ fn unescape_js(s: &str) -> String {
     re.replace_all(s, "\\u00$1").into_owned()
 }
 
+/// The `netflix.reactContext` object of a `/browse` page. None: the page has none (not logged in).
+pub(crate) fn react_context(html: &str) -> Option<std::result::Result<Value, serde_json::Error>> {
+    let re = Regex::new(r"(?s)netflix\.reactContext\s*=\s*(.*?);\s*</script>").unwrap();
+    re.captures(html).map(|m| serde_json::from_str(&unescape_js(&m[1])))
+}
+
 fn jget<'a>(v: &'a Value, path: &str) -> Option<&'a Value> {
     path.split('/').try_fold(v, |v, k| v.get(k))
 }
@@ -165,13 +175,12 @@ impl Site {
     /// Parse the reactContext of a `/browse` page. `final_url` only names the page in errors.
     pub fn parse(html: &str, final_url: &str) -> std::result::Result<Site, SiteError> {
         let other = SiteError::Other;
-        let re = Regex::new(r"(?s)netflix\.reactContext\s*=\s*(.*?);\s*</script>").unwrap();
-        let Some(m) = re.captures(html) else {
+        let Some(ctx) = react_context(html) else {
             return Err(SiteError::NotLoggedIn(format!(
                 "reactContext not found (final URL {final_url}); cookies likely invalid or expired"
             )));
         };
-        let ctx: Value = serde_json::from_str(&unescape_js(&m[1])).map_err(|e| other(format!("parse reactContext: {e}")))?;
+        let ctx: Value = ctx.map_err(|e| other(format!("parse reactContext: {e}")))?;
         let models = ctx.get("models").ok_or_else(|| other("no models".into()))?;
         let s = |p: &str| jget(models, p).and_then(Value::as_str).map(str::to_string);
         if let Some(st) = s("userInfo/data/membershipStatus")
@@ -209,6 +218,7 @@ impl Site {
             profile_guid: s("userInfo/data/userGuid").unwrap_or_default(),
             ads_plan: jget(models, "truths/data/isAdsPlan").and_then(Value::as_bool).unwrap_or(false),
             catalog_diag,
+            pinot: Some(crate::catalog_pinot::from_context(&ctx, std::time::Instant::now())),
         })
     }
 }

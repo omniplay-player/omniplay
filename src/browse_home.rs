@@ -2043,6 +2043,7 @@ mod tests {
             profile_guid: String::new(),
             ads_plan: false,
             catalog_diag: String::new(),
+            pinot: None,
         };
         let cookies = crate::msl::Cookies { netflix_id: String::new(), secure_netflix_id: String::new(), nfvdid: None };
         let nf = crate::catalog::Catalog::new(cookies, std::sync::Arc::new(std::sync::RwLock::new(site)));

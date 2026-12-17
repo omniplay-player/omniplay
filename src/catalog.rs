@@ -5,6 +5,7 @@
 //! `authURL`, response bodies or image URL query strings (REQ-BRW-070).
 
 use crate::catalog_gql::{self, GqlError};
+use crate::catalog_pinot::{self as pinot, PinotError, PinotPage, SectionKind, Sections};
 use crate::msl::{self, Cookies, Site, SiteError};
 use crate::netinject::{self, Scope};
 use crate::service::{self, Profile, ProfileError, Secret, ServiceId};
@@ -303,6 +304,8 @@ trait Http: Send + Sync {
     fn get(&self, url: &str, headers: &[(&str, String)]) -> Result<(u16, String), String>;
     /// Read `/browse` again.
     fn fetch_site(&self, cookies: &Cookies) -> Result<Site, SiteError>;
+    /// GET the `/browse` HTML (the Pinot home, TD-NF-HOME-PINOT); same result as `get`.
+    fn browse(&self, cookies: &Cookies) -> Result<(u16, String), String>;
 }
 
 struct UreqHttp {
@@ -348,6 +351,10 @@ impl Http for UreqHttp {
     fn fetch_site(&self, cookies: &Cookies) -> Result<Site, SiteError> {
         Site::fetch_from(&self.agent, &self.browse_url, cookies)
     }
+
+    fn browse(&self, cookies: &Cookies) -> Result<(u16, String), String> {
+        self.get(&self.browse_url, &[("User-Agent", msl::UA.to_string()), ("Cookie", cookies.header())])
+    }
 }
 
 /// Fault injection for the `catalog` scope (lead decision 31): inside the
@@ -375,6 +382,56 @@ struct HomeCache {
     billboard: Option<Box<Billboard>>,
 }
 
+/// A fetched home: rows, billboard, and the Pinot rows when it came from Pinot (None: `loco`).
+struct HomeFetch {
+    rows: Vec<HomeRow>,
+    billboard: Option<Box<Billboard>>,
+    pinot: Option<PinotHome>,
+}
+
+/// The Pinot sections of the home of `generation` (TD-NF-HOME-PINOT). Row pages and fills read
+/// the video ids here and ask `FetchMoreSections` again with the cursor of the section before.
+#[derive(Clone)]
+struct PinotHome {
+    generation: u64,
+    page_id: String,
+    rows: HashMap<String, PinotRow>,
+}
+
+#[derive(Clone)]
+struct PinotRow {
+    /// `sectionsAfterCursor` that gives this section first (None: the first section).
+    after: Option<String>,
+    /// False: the section before had no cursor, so this section cannot be asked again.
+    pageable: bool,
+    ids: Vec<u64>,
+    /// The entities have a next page.
+    more: bool,
+    /// Ids dropped after playback (continueWatching): ask the section again.
+    stale: bool,
+}
+
+/// Why the Pinot home was not used: a Pinot error (fall back to `loco`) or a catalog error
+/// (returned as is: not logged in, Falcor `videos` failed, ...).
+enum PinotFail {
+    Pinot(PinotError),
+    Catalog(CatalogError),
+}
+
+impl From<CatalogError> for PinotFail {
+    fn from(e: CatalogError) -> Self {
+        PinotFail::Catalog(e)
+    }
+}
+
+/// A Pinot error of a row request, as a `CatalogError`.
+fn pinot_err(what: &str, e: PinotError) -> CatalogError {
+    match e {
+        PinotError::Network => CatalogError::Network,
+        e => CatalogError::Api(format!("{what}: pinot {e}")),
+    }
+}
+
 #[derive(Default)]
 struct State {
     generation: u64,
@@ -393,6 +450,8 @@ struct State {
     site_stale: bool,
     /// Profile ids of the last `profiles` call, in list order (log lines use "profile #n").
     profile_ids: Vec<String>,
+    /// The Pinot rows of the home (None: the home came from `loco`).
+    pinot: Option<PinotHome>,
 }
 
 /// Held during a home fetch (lock not held). If the fetch panics, clears `home_busy` and wakes
@@ -483,12 +542,13 @@ impl Catalog {
                 if st.profile_epoch != epoch {
                     continue; // The profile changed during the fetch: fetch again for the new one.
                 }
-                let (mut fetched, billboard) = r?;
+                let HomeFetch { rows: mut fetched, billboard, pinot } = r?;
                 st.generation += 1;
                 let generation = st.generation;
                 for r in &mut fetched {
                     r.row.id.generation = generation;
                 }
+                st.pinot = pinot.map(|p| PinotHome { generation, ..p });
                 st.home = Some(HomeCache { at: self.now(), generation, rows: fetched, billboard });
                 continue;
             }
@@ -523,10 +583,173 @@ impl Catalog {
         }
     }
 
-    /// Home rows, and the billboard: the first item of the first `billboard` row. The rank of
+    /// The home from the Pinot page (docs/catalog/api.md 2.1); on a Pinot error, one log line
+    /// and the home from `loco` (lead decision, issue #350).
+    fn fetch_home(&self, rows: usize, per_row: usize) -> Res<HomeFetch> {
+        match self.fetch_home_pinot(rows, per_row) {
+            Ok(f) => Ok(f),
+            Err(PinotFail::Catalog(e)) => Err(e),
+            Err(PinotFail::Pinot(e)) => {
+                (self.log)(&format!("[catalog] pinot failed: {e}; using loco"));
+                let (rows, billboard) = self.fetch_home_loco(rows, per_row)?;
+                Ok(HomeFetch { rows, billboard, pinot: None })
+            }
+        }
+    }
+
+    /// The Pinot page: the one of the shared `Site` when it is fresh (read at the start, so no
+    /// second `/browse` read) and the `Site` is of the session's profile; else `/browse` again.
+    fn pinot_page(&self) -> Result<PinotPage, PinotFail> {
+        let taken = {
+            let st = self.lock();
+            if st.site_stale { None } else { self.site.write().unwrap_or_else(|e| e.into_inner()).pinot.take() }
+        };
+        match taken {
+            Some(Ok(p)) if self.fresh(p.at, TTL_HOME) => return Ok(p),
+            Some(Err(e)) => return Err(PinotFail::Pinot(e)),
+            _ => {}
+        }
+        let (code, html) = self.with_retry("home page", || self.http.browse(&self.cookies))?;
+        if code != 200 {
+            return Err(PinotFail::Pinot(PinotError::Http(code)));
+        }
+        match msl::react_context(&html) {
+            None => Err(PinotFail::Pinot(PinotError::NoCache)),
+            Some(Err(_)) => Err(PinotFail::Pinot(PinotError::Field("reactContext"))),
+            Some(Ok(ctx)) => pinot::from_context(&ctx, self.now()).map_err(PinotFail::Pinot),
+        }
+    }
+
+    /// POST `FetchMoreSections`: `count` sections after `after`, up to `carousel` entities each.
+    fn fetch_more(&self, page_id: &str, after: Option<&str>, count: usize, carousel: usize) -> Result<Sections, PinotError> {
+        let body = pinot::fetch_more_body(page_id, after, count, carousel);
+        let headers = pinot::headers(&msl::read_site(&self.site), &self.cookies);
+        let (code, text) = self.post_retry("home sections", catalog_gql::URL, &headers, &body).map_err(|_| PinotError::Network)?;
+        if code != 200 {
+            return Err(PinotError::Http(code));
+        }
+        pinot::parse_fetch_more(&text)
+    }
+
+    /// Section `list_id` again (one `FetchMoreSections`, `sectionCount` 1, the cursor of the
+    /// section before). Ok(None): another section came, or none (the row is gone).
+    fn fetch_section(&self, page_id: &str, list_id: &str, row: &PinotRow, carousel: usize) -> Result<Option<pinot::RowSection>, PinotError> {
+        let got = self.fetch_more(page_id, row.after.as_deref(), 1, carousel)?;
+        Ok(got.sections.into_iter().next().and_then(|s| match s.kind {
+            SectionKind::Row(r) if r.id == list_id => Some(r),
+            _ => None,
+        }))
+    }
+
+    /// Home from Pinot (docs/catalog/api.md 2.1): the sections of the page, then
+    /// `FetchMoreSections` until `rows` rows with videos (one request for all that are missing),
+    /// then the titles, posters and bookmarks of the first `per_row` videos of the first `rows`
+    /// rows and the billboard in one Falcor `videos` request. Rank is the section order.
+    fn fetch_home_pinot(&self, rows: usize, per_row: usize) -> Result<HomeFetch, PinotFail> {
+        let page = self.pinot_page()?;
+        let page_id = page.page_id;
+        let Sections { mut sections, mut end_cursor, mut has_next } = page.first;
+        let listed = |s: &[pinot::Section]| s.iter().filter(|s| matches!(&s.kind, SectionKind::Row(r) if !r.ids.is_empty())).count();
+        while listed(&sections) < rows && has_next {
+            let Some(after) = end_cursor.clone() else { return Err(PinotFail::Pinot(PinotError::Field("endCursor"))) };
+            let count = (rows - listed(&sections)).max(pinot::SECTION_COUNT);
+            let more = self.fetch_more(&page_id, Some(&after), count, per_row.max(pinot::CAROUSEL_PAGE_SIZE)).map_err(PinotFail::Pinot)?;
+            if more.sections.is_empty() {
+                break;
+            }
+            sections.extend(more.sections);
+            (end_cursor, has_next) = (more.end_cursor, more.has_next);
+        }
+        let mut out = Vec::new();
+        let mut prows = HashMap::new();
+        let mut billboard_id = None;
+        let mut billboard_seen = false;
+        let mut prev: Option<String> = None;
+        for (rank, s) in sections.into_iter().enumerate() {
+            let (after, pageable) = (prev.clone(), rank == 0 || prev.is_some());
+            prev = s.cursor;
+            match s.kind {
+                SectionKind::Billboard(id) => {
+                    if !billboard_seen {
+                        billboard_id = id;
+                    }
+                    billboard_seen = true;
+                }
+                SectionKind::Row(r) if !r.ids.is_empty() && !prows.contains_key(&r.id) => {
+                    let length = r.total.unwrap_or(if r.more { r.ids.len() + PAGE as usize } else { r.ids.len() });
+                    out.push(HomeRow {
+                        row: Row { rank, id: RowId { generation: 0, list_id: r.id.clone() }, context: r.context, name: r.name, length, items: Vec::new() },
+                        fetched: 0,
+                    });
+                    prows.insert(r.id, PinotRow { after, pageable, ids: r.ids, more: r.more, stale: false });
+                }
+                _ => {}
+            }
+        }
+        if out.is_empty() {
+            return Err(PinotFail::Pinot(PinotError::Field("sections")));
+        }
+        let mut ids: Vec<u64> = Vec::new();
+        for hr in out.iter().take(rows) {
+            for id in prows[&hr.row.id.list_id].ids.iter().take(per_row) {
+                if !ids.contains(id) {
+                    ids.push(*id);
+                }
+            }
+        }
+        let g = self.videos_graph("home", &ids, billboard_id)?;
+        for hr in out.iter_mut().take(rows) {
+            hr.row.items = self.titles_in("home", &g, &prows[&hr.row.id.list_id].ids[..prows[&hr.row.id.list_id].ids.len().min(per_row)]);
+            hr.fetched = per_row;
+        }
+        let billboard = billboard_id.and_then(|id| {
+            let entry = json!({"$type": "ref", "value": ["videos", id.to_string()]});
+            let item = parse_title(&g, &entry)?;
+            let v = resolve(&g, &entry)?;
+            Some(Box::new(Billboard { item, synopsis: str_field(&g, v, "synopsis"), backdrop: image(&g, v, "boxarts", BACKDROP) }))
+        });
+        Ok(HomeFetch { rows: out, billboard, pinot: Some(PinotHome { generation: 0, page_id, rows: prows }) })
+    }
+
+    /// Falcor `videos` of `ids` (title fields, poster) and of `billboard` (also synopsis and
+    /// backdrop), in one request. No ids and no billboard: no request.
+    fn videos_graph(&self, what: &str, ids: &[u64], billboard: Option<u64>) -> Res<Value> {
+        let mut keys: Vec<String> = ids.iter().map(u64::to_string).collect();
+        if let Some(b) = billboard.map(|b| b.to_string()).filter(|b| !keys.contains(b)) {
+            keys.push(b);
+        }
+        if keys.is_empty() {
+            return Ok(Value::Null);
+        }
+        let mut paths = vec![json!(["videos", keys, ITEM_FIELDS]), json!(["videos", keys, "boxarts", POSTER.0, "jpg"])];
+        if let Some(b) = billboard {
+            paths.push(json!(["videos", [b.to_string()], "synopsis"]));
+            paths.push(json!(["videos", [b.to_string()], "boxarts", BACKDROP.0, "jpg"]));
+        }
+        self.path_request(what, &paths)
+    }
+
+    /// Titles of `ids` in graph `g`, in the order of `ids`. Ids without a `videos` entry are
+    /// dropped and logged with the graph key names only.
+    fn titles_in(&self, what: &str, g: &Value, ids: &[u64]) -> Vec<TitleRef> {
+        let items: Vec<TitleRef> =
+            ids.iter().filter_map(|id| parse_title(g, &json!({"$type": "ref", "value": ["videos", id.to_string()]}))).collect();
+        if items.len() < ids.len() {
+            let top: Vec<&str> = g.as_object().map(|o| o.keys().map(String::as_str).collect()).unwrap_or_default();
+            (self.log)(&format!(
+                "[catalog] {what}: {} of {} ids without videos entry (graph keys: {})",
+                ids.len() - items.len(),
+                ids.len(),
+                top.join(",")
+            ));
+        }
+        items
+    }
+
+    /// Home rows from `loco`, and the billboard: the first item of the first `billboard` row. The rank of
     /// that row is not known before the answer, so item 0 of every rank of the request also
     /// asks for `synopsis` and the backdrop (UX-HOME, docs/ux-flow/research.md section 4).
-    fn fetch_home(&self, rows: usize, per_row: usize) -> Res<(Vec<HomeRow>, Option<Box<Billboard>>)> {
+    fn fetch_home_loco(&self, rows: usize, per_row: usize) -> Res<(Vec<HomeRow>, Option<Box<Billboard>>)> {
         let ranks = json!({"from": 0, "to": rows + HOME_SLACK - 1});
         let items = json!({"from": 0, "to": per_row - 1});
         let mut paths = vec![
@@ -579,6 +802,14 @@ impl Catalog {
 
     /// First `per_row` items of each list, in one request. Lists missing from the answer are left out.
     fn fetch_row_items(&self, list_ids: &[String], per_row: usize) -> Res<HashMap<String, Vec<TitleRef>>> {
+        let pinot = {
+            let st = self.lock();
+            let generation = st.home.as_ref().map(|h| h.generation);
+            st.pinot.clone().filter(|p| Some(p.generation) == generation)
+        };
+        if let Some(p) = pinot {
+            return self.pinot_row_items(p, list_ids, per_row);
+        }
         let items = json!({"from": 0, "to": per_row - 1});
         let paths: Vec<Value> = list_ids.iter().flat_map(|id| item_paths(json!(["lists", id, items]), POSTER.0)).collect();
         let g = self.path_request("home rows", &paths)?;
@@ -591,10 +822,84 @@ impl Catalog {
         Ok(out)
     }
 
+    /// `fetch_row_items` of a Pinot home: the stored video ids; a row cleared after playback is
+    /// asked again with its section cursor first. One Falcor `videos` request for all rows.
+    fn pinot_row_items(&self, p: PinotHome, list_ids: &[String], per_row: usize) -> Res<HashMap<String, Vec<TitleRef>>> {
+        let mut want: Vec<(String, Vec<u64>)> = Vec::new();
+        for id in list_ids {
+            let Some(mut r) = p.rows.get(id).cloned() else { continue };
+            if r.stale {
+                if !r.pageable {
+                    continue;
+                }
+                let Some(sec) = self.fetch_section(&p.page_id, id, &r, per_row.max(pinot::CAROUSEL_PAGE_SIZE)).map_err(|e| pinot_err("home rows", e))? else {
+                    continue;
+                };
+                (r.ids, r.more, r.stale) = (sec.ids, sec.more, false);
+                self.update_pinot_row(p.generation, id, &r);
+            }
+            want.push((id.clone(), r.ids.into_iter().take(per_row).collect()));
+        }
+        let mut ids: Vec<u64> = Vec::new();
+        for id in want.iter().flat_map(|(_, v)| v) {
+            if !ids.contains(id) {
+                ids.push(*id);
+            }
+        }
+        let g = self.videos_graph("home rows", &ids, None)?;
+        Ok(want.into_iter().map(|(l, v)| (l, self.titles_in("home rows", &g, &v))).collect())
+    }
+
+    /// Store the refreshed row `list_id` of the Pinot home of `generation`.
+    fn update_pinot_row(&self, generation: u64, list_id: &str, row: &PinotRow) {
+        let mut st = self.lock();
+        if let Some(p) = st.pinot.as_mut().filter(|p| p.generation == generation) {
+            p.rows.insert(list_id.to_string(), row.clone());
+        }
+    }
+
+    /// The home and row caches dropped because row `id` is gone (rule 2 of docs/catalog/api.md
+    /// 6.2). Only a row of the current home may drop it: a newer home has its own list ids.
+    fn drop_gone_row(st: &mut State, id: &RowId) {
+        if id.generation == st.generation {
+            st.home = None;
+            st.rows.retain(|(l, _), _| *l != id.list_id);
+        }
+    }
+
+    /// One page of a row of a Pinot home: the stored video ids; past them, the section again with
+    /// the cursor of the section before (`FetchMoreSections`, `carouselPageSize` up to the end of
+    /// the page). Another section in its place: `StaleRow` (docs/catalog/api.md 6.2).
+    fn pinot_row(&self, id: &RowId, from: u32, page_id: &str, row: Option<PinotRow>) -> Res<Page<TitleRef>> {
+        let Some(mut r) = row else { return Err(CatalogError::StaleRow) };
+        let end = from as usize + PAGE as usize;
+        if r.pageable && (r.stale || (r.more && r.ids.len() < end)) {
+            match self.fetch_section(page_id, &id.list_id, &r, end).map_err(|e| pinot_err("row", e))? {
+                Some(sec) => {
+                    (r.ids, r.more, r.stale) = (sec.ids, sec.more, false);
+                    self.update_pinot_row(id.generation, &id.list_id, &r);
+                }
+                None => {
+                    Self::drop_gone_row(&mut self.lock(), id);
+                    return Err(CatalogError::StaleRow);
+                }
+            }
+        }
+        let slice = &r.ids[(from as usize).min(r.ids.len())..end.min(r.ids.len())];
+        let items = if slice.is_empty() { Vec::new() } else { self.titles_in("row", &self.videos_graph("row", slice, None)?, slice) };
+        let next = (end < r.ids.len() || (r.more && r.pageable)).then(|| from.checked_add(PAGE)).flatten();
+        let page = Page { items, next };
+        let mut st = self.lock();
+        if id.generation == st.generation {
+            st.rows.insert((id.list_id.clone(), from), Cached { at: self.now(), value: page.clone() });
+        }
+        Ok(page)
+    }
+
     /// One page of a row. Rules 1 and 2 of docs/catalog/api.md 6.2: `StaleRow` without a request
     /// when `id` comes from an older home; `StaleRow` and the home cache dropped when the list is gone.
     pub fn row(&self, id: &RowId, from: u32) -> Res<Page<TitleRef>> {
-        {
+        let pinot = {
             let st = self.lock();
             if id.generation != st.generation {
                 return Err(CatalogError::StaleRow);
@@ -602,6 +907,10 @@ impl Catalog {
             if let Some(c) = st.rows.get(&(id.list_id.clone(), from)).filter(|c| self.fresh(c.at, TTL_HOME)) {
                 return Ok(c.value.clone());
             }
+            st.pinot.as_ref().filter(|p| p.generation == id.generation).map(|p| (p.page_id.clone(), p.rows.get(&id.list_id).cloned()))
+        };
+        if let Some((page_id, r)) = pinot {
+            return self.pinot_row(id, from, &page_id, r);
         }
         let Some(to) = from.checked_add(PAGE - 1) else { return Ok(Page { items: Vec::new(), next: None }) };
         let range = json!({"from": from, "to": to});
@@ -611,12 +920,7 @@ impl Catalog {
         let list = g.get("lists").and_then(|l| l.get(&id.list_id)).and_then(|v| resolve(&g, v));
         let mut st = self.lock();
         let Some(list) = list else {
-            // Only a row of the current home may drop it: a newer home (fetched while this
-            // request ran) has its own list ids.
-            if id.generation == st.generation {
-                st.home = None;
-                st.rows.retain(|(l, _), _| *l != id.list_id);
-            }
+            Self::drop_gone_row(&mut st, id);
             return Err(CatalogError::StaleRow);
         };
         let (items, count) = parse_titles(&g, list);
@@ -871,21 +1175,8 @@ impl Catalog {
     /// Titles and posters of `ids` (Falcor `videos`), in the order of `ids`. Ids without a
     /// `videos` entry are dropped and logged with the graph key names only.
     fn search_titles(&self, ids: &[u64]) -> Res<Vec<TitleRef>> {
-        let keys: Vec<String> = ids.iter().map(u64::to_string).collect();
-        let paths = vec![json!(["videos", keys, ITEM_FIELDS]), json!(["videos", keys, "boxarts", POSTER.0, "jpg"])];
-        let g = self.path_request("search", &paths)?;
-        let items: Vec<TitleRef> =
-            keys.iter().filter_map(|k| parse_title(&g, &json!({"$type": "ref", "value": ["videos", k]}))).collect();
-        if items.len() < ids.len() {
-            let top: Vec<&str> = g.as_object().map(|o| o.keys().map(String::as_str).collect()).unwrap_or_default();
-            (self.log)(&format!(
-                "[catalog] search: {} of {} ids without videos entry (graph keys: {})",
-                ids.len() - items.len(),
-                ids.len(),
-                top.join(",")
-            ));
-        }
-        Ok(items)
+        let g = self.videos_graph("search", ids, None)?;
+        Ok(self.titles_in("search", &g, ids))
     }
 
     /// The `continueWatching` row of the current home (fetched if needed), with its first page.
@@ -951,6 +1242,11 @@ impl Catalog {
                 hr.row.items.clear();
                 hr.fetched = 0;
                 cw.push(hr.row.id.list_id.clone());
+            }
+        }
+        if let Some(p) = st.pinot.as_mut() {
+            for r in p.rows.iter_mut().filter(|(l, _)| cw.contains(l)).map(|(_, r)| r) {
+                r.stale = true;
             }
         }
         st.rows.retain(|(l, _), _| !cw.contains(l));
@@ -1418,6 +1714,7 @@ impl Catalog {
         st.profile_epoch += 1;
         st.generation += 1;
         st.home = None;
+        st.pinot = None;
         st.rows.clear();
         st.details.clear();
         st.seasons.clear();
@@ -1717,6 +2014,7 @@ mod tests {
             profile_guid: "GUID1".into(),
             ads_plan: false,
             catalog_diag: String::new(),
+            pinot: None,
         }
     }
 
@@ -1731,6 +2029,9 @@ mod tests {
         posts: Arc<AtomicUsize>,
         sites: Arc<AtomicUsize>,
         bodies: Arc<Mutex<Vec<String>>>,
+        /// The `/browse` HTML of `Http::browse` (None: a page without a GraphQL cache), and the reads.
+        page: Arc<Mutex<Option<String>>>,
+        browses: Arc<AtomicUsize>,
     }
 
     fn form_decode(s: &str) -> String {
@@ -1775,6 +2076,10 @@ mod tests {
             self.sites.fetch_add(1, Ordering::SeqCst);
             Ok(site("https://example.invalid/api2", "v2"))
         }
+        fn browse(&self, _: &Cookies) -> Result<(u16, String), String> {
+            self.browses.fetch_add(1, Ordering::SeqCst);
+            Ok((200, self.page.lock().unwrap().clone().unwrap_or_default()))
+        }
     }
 
     struct T {
@@ -1785,6 +2090,8 @@ mod tests {
         now: Arc<Mutex<Instant>>,
         logs: Arc<Mutex<Vec<String>>>,
         shared: Arc<RwLock<Site>>,
+        page: Arc<Mutex<Option<String>>>,
+        browses: Arc<AtomicUsize>,
     }
 
     impl T {
@@ -1810,7 +2117,17 @@ mod tests {
         let now = Arc::new(Mutex::new(Instant::now()));
         let logs = Arc::new(Mutex::new(Vec::new()));
         let shared = msl::shared(site("https://example.invalid/api", "v1"));
-        let http = Fake { handler: Box::new(h), gql: Box::new(gql), posts: posts.clone(), sites: sites.clone(), bodies: bodies.clone() };
+        let page = Arc::new(Mutex::new(None));
+        let browses = Arc::new(AtomicUsize::new(0));
+        let http = Fake {
+            handler: Box::new(h),
+            gql: Box::new(gql),
+            posts: posts.clone(),
+            sites: sites.clone(),
+            bodies: bodies.clone(),
+            page: page.clone(),
+            browses: browses.clone(),
+        };
         let n = now.clone();
         let l = logs.clone();
         let cat = Catalog::with_parts(
@@ -1821,7 +2138,7 @@ mod tests {
             Arc::new(move |m| l.lock().unwrap().push(m.to_string())),
             vec![Duration::from_millis(1); 3],
         );
-        T { cat, posts, sites, bodies, now, logs, shared }
+        T { cat, posts, sites, bodies, now, logs, shared, page, browses }
     }
 
     fn ok(g: Value) -> Result<(u16, String), String> {
@@ -2119,6 +2436,219 @@ mod tests {
         assert_eq!(p1.items[0].id, "5045");
         t.cat.row(&pop.id, 0).unwrap();
         assert_eq!(t.posts(), 3, "second read of page 0 comes from the cache");
+    }
+
+    // ---- Pinot home (TD-NF-HOME-PINOT, issue #350). Fixtures: tests/fixtures/pinot (fake data;
+    // the structure is a guess, to be checked by qa observation O6).
+
+    /// Falcor answer for `videos` paths: every key of the first path, with synopsis and backdrop.
+    /// A `loco` request gets `home_graph(HOME1)` and is counted in `locos`.
+    fn pinot_falcor(locos: Arc<AtomicUsize>) -> impl Fn(&[Value]) -> Result<(u16, String), String> + Send + Sync + 'static {
+        move |p| {
+            if is_home(p) {
+                locos.fetch_add(1, Ordering::SeqCst);
+                return ok(home_graph(HOME1));
+            }
+            if let Some(list) = first_list(p) {
+                return ok(row_graph(&list, 0, 3));
+            }
+            assert_eq!(p[0][0], "videos", "{p:?}");
+            let mut videos = serde_json::Map::new();
+            for k in p[0][1].as_array().unwrap() {
+                let id: u64 = k.as_str().unwrap().parse().unwrap();
+                let mut v = video(id, "movie");
+                v["synopsis"] = atom(json!(format!("Synopsis {id}")));
+                v["boxarts"]["_1920x1080"] = json!({"jpg": atom(json!({"url": format!("https://example.invalid/w/{id}.jpg")}))});
+                videos.insert(k.as_str().unwrap().into(), v);
+            }
+            ok(json!({ "videos": videos }))
+        }
+    }
+
+    /// A `FetchMoreSections` answer with one carousel `id` of `n` videos from `base`.
+    fn one_section(id: &str, base: u64, n: u64, more: bool) -> Result<(u16, String), String> {
+        let es: Vec<Value> = (0..n).map(|i| json!({"node": {"__typename": "PinotStandardBoxshotEntityTreatment", "unifiedEntity": {"__typename": "Movie", "videoId": base + i}}})).collect();
+        let node = json!({"__typename": "PinotCarouselSection", "id": id, "displayString": id, "entities": {"edges": es, "pageInfo": {"hasNextPage": more}}});
+        Ok((200, json!({"data": {"page": {"sections": {"edges": [{"cursor": "C-X", "node": node}], "pageInfo": {"hasNextPage": false}}}}}).to_string()))
+    }
+
+    fn vars(b: &Value) -> (Option<String>, u64, u64) {
+        let v = &b["variables"];
+        (v["sectionsAfterCursor"].as_str().map(str::to_string), v["sectionCount"].as_u64().unwrap(), v["carouselPageSize"].as_u64().unwrap())
+    }
+
+    /// The Pinot fake: `/browse` is the fixture, `FetchMoreSections` from C-03 is the fixture
+    /// answer, other `FetchMoreSections` go to `more`.
+    fn pinot_fake(more: impl Fn(&Value) -> Result<(u16, String), String> + Send + Sync + 'static) -> (T, Arc<AtomicUsize>, Arc<Mutex<Vec<Value>>>) {
+        let locos = Arc::new(AtomicUsize::new(0));
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let s = sent.clone();
+        let t = fake_gql(
+            move |b, h| {
+                assert_eq!(b["operationName"], "FetchMoreSections");
+                assert!(h.iter().any(|(k, v)| *k == "x-netflix.context.operation-name" && v == "FetchMoreSections"));
+                s.lock().unwrap().push(b.clone());
+                if b["variables"]["sectionsAfterCursor"] == "C-03" {
+                    return Ok((200, crate::catalog_pinot::tests::fixture_more().to_string()));
+                }
+                more(b)
+            },
+            pinot_falcor(locos.clone()),
+        );
+        *t.page.lock().unwrap() = Some(crate::catalog_pinot::tests::fixture_html().to_string());
+        (t, locos, sent)
+    }
+
+    fn logged(t: &T, s: &str) -> usize {
+        t.logs.lock().unwrap().iter().filter(|l| l.contains(s)).count()
+    }
+
+    /// Acceptance 1 and 2: rows, order, ids and billboard from the embedded cache and one
+    /// `FetchMoreSections`; one Falcor request for titles; no `loco`.
+    #[test]
+    fn pinot_home_rows_order_billboard() {
+        let (t, locos, sent) = pinot_fake(|b| panic!("unexpected FetchMoreSections {b}"));
+        let h = t.cat.home(5, 2).unwrap();
+        let got: Vec<_> = h.rows.iter().map(|r| (r.rank, r.id.list_id.as_str(), r.context.as_str(), r.name.as_str(), r.length)).collect();
+        assert_eq!(
+            got,
+            vec![
+                (1, "SEC-CW", "continueWatching", "繼續觀看（假）", 2),
+                (2, "SEC-TOP", "topTen", "排名（假）", 3),
+                (3, "SEC-A", "", "一般排 A（假）", 30),
+                (4, "SEC-LIST", "queue", "我的清單（假）", 1),
+                (5, "SEC-B", "", "一般排 B（假）", 2),
+            ]
+        );
+        let ids = |i: usize| h.rows[i].items.iter().map(|t| t.id.as_str()).collect::<Vec<_>>();
+        assert_eq!(ids(0), ["90000011", "90000012"]);
+        assert_eq!(ids(1), ["90000021", "90000022"], "per_row 2");
+        assert_eq!(ids(2), ["90000031", "90000032"], "game skipped, id from the ref key");
+        assert_eq!(ids(4), ["90000051", "90000052"]);
+        assert_eq!(h.rows[0].items[1].bookmark_s, Some(1200), "bookmark from Falcor videos");
+        let b = h.billboard.clone().expect("billboard");
+        assert_eq!((b.item.id.as_str(), b.synopsis.as_str()), ("90000001", "Synopsis 90000001"));
+        assert_eq!(b.backdrop.unwrap().display_url(), "https://example.invalid/w/90000001.jpg");
+        assert_eq!(vars(&sent.lock().unwrap()[0]), (Some("C-03".into()), 8, 13), "one request for the missing rows");
+        assert_eq!((t.browses.load(Ordering::SeqCst), t.posts(), locos.load(Ordering::SeqCst)), (1, 2, 0), "/browse, FetchMoreSections, videos");
+        assert_eq!(logged(&t, "pinot failed"), 0);
+        // My list page: the queue row.
+        assert_eq!(t.cat.my_list(5, 2).unwrap().rows[0].id.list_id, "SEC-LIST");
+        assert_eq!(t.posts(), 2, "cached");
+    }
+
+    /// Request counts of a home (PR text): rows within the embedded sections need no
+    /// `FetchMoreSections`; the page of the shared `Site` needs no `/browse` read.
+    #[test]
+    fn pinot_home_request_counts() {
+        let (t, _, sent) = pinot_fake(|b| panic!("unexpected FetchMoreSections {b}"));
+        let ctx = msl::react_context(crate::catalog_pinot::tests::fixture_html()).unwrap().unwrap();
+        t.shared.write().unwrap().pinot = Some(crate::catalog_pinot::from_context(&ctx, *t.now.lock().unwrap()));
+        assert_eq!(t.cat.home(3, 2).unwrap().rows.len(), 3);
+        assert_eq!((t.browses.load(Ordering::SeqCst), t.posts()), (0, 1), "first home: videos only");
+        assert!(t.shared.read().unwrap().pinot.is_none(), "taken");
+        t.advance(TTL_HOME + Duration::from_secs(1));
+        t.cat.home(3, 2).unwrap();
+        assert_eq!((t.browses.load(Ordering::SeqCst), t.posts()), (1, 2), "after the TTL: /browse again, videos");
+        assert!(sent.lock().unwrap().is_empty());
+    }
+
+    /// An old page in the shared `Site` is not used.
+    #[test]
+    fn pinot_home_old_site_page() {
+        let (t, _, _) = pinot_fake(|b| panic!("unexpected FetchMoreSections {b}"));
+        let ctx = msl::react_context(crate::catalog_pinot::tests::fixture_html()).unwrap().unwrap();
+        t.shared.write().unwrap().pinot = Some(crate::catalog_pinot::from_context(&ctx, *t.now.lock().unwrap()));
+        t.advance(TTL_HOME + Duration::from_secs(1));
+        t.cat.home(3, 2).unwrap();
+        assert_eq!(t.browses.load(Ordering::SeqCst), 1);
+    }
+
+    /// Acceptance 2: no cache, a field mismatch, a `FetchMoreSections` error: `loco` once, one log line.
+    #[test]
+    fn pinot_failures_use_loco() {
+        let no_root = r#"<script>netflix.reactContext = {"models":{"graphql":{"data":{"ROOT_QUERY":{}}}}};</script>"#;
+        let mismatch = crate::catalog_pinot::tests::fixture_html().replace("\"entities(", "\"items(");
+        let cases: Vec<(Option<String>, (u16, &str), &str)> = vec![
+            (None, (200, ""), "[catalog] pinot failed: no cache; using loco"),
+            (Some("<html>login</html>".into()), (200, ""), "[catalog] pinot failed: no cache; using loco"),
+            (Some(no_root.into()), (200, ""), "[catalog] pinot failed: field pinotBrowsePage; using loco"),
+            (Some(mismatch), (200, ""), "[catalog] pinot failed: field entities; using loco"),
+            (Some(crate::catalog_pinot::tests::fixture_html().into()), (500, ""), "[catalog] pinot failed: http 500; using loco"),
+            (Some(crate::catalog_pinot::tests::fixture_html().into()), (200, r#"{"errors":[{"message":"BODY-SECRET"}]}"#), "[catalog] pinot failed: graphql error; using loco"),
+            (Some(crate::catalog_pinot::tests::fixture_html().into()), (200, r#"{"data":{}}"#), "[catalog] pinot failed: field data.page; using loco"),
+        ];
+        for (page, answer, line) in cases {
+            let locos = Arc::new(AtomicUsize::new(0));
+            let answer = (answer.0, answer.1.to_string());
+            let t = fake_gql(move |_, _| Ok(answer.clone()), pinot_falcor(locos.clone()));
+            *t.page.lock().unwrap() = page;
+            let h = t.cat.home(5, 2).unwrap();
+            assert_eq!(h.rows[0].id.list_id, "L-CW", "{line}");
+            assert_eq!(locos.load(Ordering::SeqCst), 1, "{line}");
+            assert_eq!(*t.logs.lock().unwrap(), vec![line.to_string()]);
+            // Rows of a loco home page with Falcor `lists`.
+            assert_eq!(t.cat.row(&h.rows[0].id, 0).unwrap().items.len(), 3, "{line}");
+        }
+    }
+
+    /// Acceptance 3: a row page past the known ids asks the section again with the cursor of the
+    /// section before; ids already known need no Pinot request; another section: `StaleRow`.
+    #[test]
+    fn pinot_row_paging_cursor() {
+        let (t, _, sent) = pinot_fake(|b| {
+            let (after, count, carousel) = vars(b);
+            assert_eq!((after.as_deref(), count), (Some("C-02"), 1), "cursor of SEC-TOP, one section");
+            assert_eq!(carousel, 45);
+            one_section("SEC-A", 70000, 50, false)
+        });
+        let h = t.cat.home(5, 2).unwrap();
+        let a = h.rows.iter().find(|r| r.id.list_id == "SEC-A").unwrap().clone();
+        let p0 = t.cat.row(&a.id, 0).unwrap();
+        assert_eq!((p0.items.len(), p0.next, p0.items[0].id.as_str()), (45, Some(45), "70000"));
+        let n = sent.lock().unwrap().len();
+        let p1 = t.cat.row(&a.id, 45).unwrap();
+        assert_eq!((p1.items.len(), p1.next, p1.items[0].id.as_str()), (5, None, "70045"));
+        assert_eq!(sent.lock().unwrap().len(), n, "ids known: no Pinot request");
+        // A row without more entities: no Pinot request.
+        let cw = h.rows[0].clone();
+        let p = t.cat.row(&cw.id, 0).unwrap();
+        assert_eq!((p.items.len(), p.next), (2, None));
+        assert_eq!(sent.lock().unwrap().len(), n);
+
+        // The section is gone: StaleRow, the home cache dropped, the next home is a new generation.
+        let (t, _, _) = pinot_fake(|_| one_section("SEC-OTHER", 1, 3, false));
+        let h = t.cat.home(5, 2).unwrap();
+        let a = h.rows.iter().find(|r| r.id.list_id == "SEC-A").unwrap().clone();
+        assert_eq!(t.cat.row(&a.id, 0), Err(CatalogError::StaleRow));
+        assert_eq!(t.cat.home(5, 2).unwrap().generation, h.generation + 1);
+        // A row of an older home: StaleRow without a request.
+        let posts = t.posts();
+        assert_eq!(t.cat.row(&a.id, 0), Err(CatalogError::StaleRow));
+        assert_eq!(t.posts(), posts);
+        // A FetchMoreSections error of a row page is an API error with the kind only.
+        let (t, _, _) = pinot_fake(|_| Ok((500, String::new())));
+        let h = t.cat.home(5, 2).unwrap();
+        let a = h.rows.iter().find(|r| r.id.list_id == "SEC-A").unwrap().clone();
+        assert_eq!(t.cat.row(&a.id, 0), Err(CatalogError::Api("row: pinot http 500".into())));
+    }
+
+    /// After playback the continueWatching row is asked again with its cursor (fresh order).
+    #[test]
+    fn pinot_continue_watching_after_play() {
+        let (t, _, sent) = pinot_fake(|b| {
+            assert_eq!(vars(b), (Some("C-00".into()), 1, 13));
+            let mut a: Value = serde_json::from_str(&one_section("SEC-CW", 60000, 3, false).unwrap().1).unwrap();
+            a["data"]["page"]["sections"]["edges"][0]["node"]["entities"]["edges"][0]["node"]["__typename"] = json!("PinotContinueWatchingEntityTreatment");
+            Ok((200, a.to_string()))
+        });
+        t.cat.home(5, 2).unwrap();
+        let n = sent.lock().unwrap().len();
+        t.cat.invalidate_after_play(90000011);
+        let h = t.cat.home(5, 2).unwrap();
+        assert_eq!(sent.lock().unwrap().len(), n + 1);
+        assert_eq!(h.rows[0].items.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["60000", "60001"]);
+        assert_eq!(t.cat.continue_watching().unwrap().unwrap().items.len(), 3);
     }
 
     #[test]
@@ -3052,7 +3582,9 @@ mod tests {
         let t = fake(|_| Err("catalog request failed".into()));
         assert_eq!(t.cat.home(1, 1), Err(CatalogError::Network));
         let logs = t.logs.lock().unwrap().clone();
-        assert_eq!(logs.len(), 4, "{logs:?}");
+        assert_eq!(logs.len(), 5, "{logs:?}");
+        assert_eq!(logs[0], "[catalog] pinot failed: no cache; using loco");
+        let logs = &logs[1..];
         assert!(logs[0].contains("retry 1/3") && logs[2].contains("retry 3/3") && logs[3].contains("giving up"));
         assert_eq!(t.posts(), 4, "1 attempt + 3 retries");
         let text = logs.join("\n");
@@ -3175,13 +3707,17 @@ mod tests {
             vec![Duration::from_millis(20), Duration::from_millis(40), Duration::from_millis(80)],
         );
         let t0 = Instant::now();
-        assert_eq!(cat.home(1, 1), Err(CatalogError::Network));
+        assert_eq!(cat.details(1), Err(CatalogError::Network));
         let dt = t0.elapsed();
         assert_eq!(accepts.load(Ordering::SeqCst), 4, "1 attempt + 3 retries");
+        // The home: `/browse` (the Pinot page) is not reachable either: Network, no `loco`.
+        assert_eq!(cat.home(1, 1), Err(CatalogError::Network));
+        assert_eq!(accepts.load(Ordering::SeqCst), 4, "no loco request after a /browse connection error");
         assert!(dt >= Duration::from_millis(140), "waits 20+40+80 ms: {dt:?}");
         let logs = logs.lock().unwrap().clone();
         eprintln!("{logs:#?}");
-        assert_eq!(logs.iter().filter(|l| l.contains("retry")).count(), 3);
+        assert_eq!(logs.iter().filter(|l| l.contains("details:") && l.contains("retry")).count(), 3);
+        assert_eq!(logs.iter().filter(|l| l.contains("home page:") && l.contains("retry")).count(), 3);
     }
 
     /// Child half of `inject_check_window`: runs only in a child process started with
@@ -3386,6 +3922,9 @@ mod tests {
             s.auth_url = auth_of(&cur);
             s.profile_guid = cur;
             Ok(s)
+        }
+        fn browse(&self, _: &Cookies) -> Result<(u16, String), String> {
+            Ok((200, String::new()))
         }
     }
 

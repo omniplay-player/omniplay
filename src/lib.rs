@@ -16,6 +16,7 @@ pub mod browse_services;
 pub mod catalog;
 pub mod catalog_cache;
 pub mod catalog_gql;
+pub mod catalog_pinot;
 pub mod cdm;
 pub mod disney_auth;
 pub mod disney_catalog;

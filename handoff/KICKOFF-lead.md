@@ -2284,3 +2284,13 @@ lead 的補充 5 的 commit 用了全域設定的身分（真實姓名與 gmail�
 2. 結果：舊 commit 仍可以從 PR 的 `refs/pull/*` 與快取的 commit 頁面打開。這些內容有本機使用者名稱與 gmail。使用者已知道這個結果。
 3. PUB-REPO 的派工條件改成：lead 再掃描 1 次 0 筆。lead 已掃描 `origin/main`（`1cdd2dc6`）：使用者名稱、真實姓名、姓（整個詞）、gmail 帳號、`gmail.com`，在作者、提交者、commit 訊息、檔案內容中都是 0 筆，`c895a66` 之後的新 patch 也是 0 筆。條件已滿足。
 4. PUB-REPO 的順序由 pm 排，有空出的名額時派。
+
+#### 決定 116 補充 8（GitHub 文字不寫本機路徑，2026-12-17）
+
+規則：
+
+1. 送到 GitHub 的文字（`tools/issue.py` 的 `--body-file`、`gh` 的內文與留言）不寫 `/home/<名稱>/` 開頭的路徑，改寫成 `~/`。
+2. 不寫 scratchpad 的完整路徑（`/tmp/claude-*`），只寫檔名，例如「截圖在 swe 的 scratchpad：wide.png」。
+3. 送出前執行 `rg -c '/home/|/tmp/claude-' <內文檔>`，結果要是 0。
+4. 2026-12-17 以前的 issue 與 PR 文字照使用者決定不處理（決定 116 補充 3）。
+5. 根本的防止：`tools/issue.py` 送出前檢查內文，有這 2 種路徑時拒絕送出。lead 請 pm 登錄成任務 TD-ISSUE-PATH-GUARD。

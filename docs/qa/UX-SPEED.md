@@ -34,3 +34,35 @@
 ## 原始資料
 
 - qa scratchpad 的 `spd/run.sh` 與 log（本機，沒有 commit）。
+
+## v0.5.0-rc.1 重測
+
+- **版本：** v0.5.0-rc.1（`0121c5a4`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `af6eb69ae0a11b30`）
+- **判定：** PASS
+- **日期：** 2026-12-17 23:49～23:51
+- **執行環境：** 暫時的 HOME 與 XDG_*，主 tree 的 tools/headless.sh，`NFVIEW_UI_LAYOUT=1`。`NFVIEW_AUDIO_STATS=1`，聲音送到 nfnull。`test-play 64`（Sintel）。沒有做低負載量測（沒有拿 `nfperf.lock`）。load（1 分鐘值）開始 5.10，結束 7.02。
+- **方法：** 照本報告的按鍵腳本，加截圖與最後的 `key=q`：`13:key=s;13.4:key=arrowup;13.8:key=arrowup;14.2:shot=speed-menu.png;14.6:key=enter;24.6:key=s;25.0:key=arrowdown;25.4:key=enter;35.4:key=s;35.8:key=arrowdown;36.2:key=arrowdown;36.6:key=enter;46.6:key=s;47.0:key=arrowdown;47.4:key=enter;70:key=q`
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| 速度和選擇相同 | PASS | `speed menu pick 0.5 via=menu-key` → `[player] speed=0.5 pos=13.162 play=13.191`。0.75 → `speed=0.75`，1.25 → `speed=1.25`，1.5 → `speed=1.5`。選單開啟時 `current` 是目前的速度（`(current 1)`、`(current 0.5)`、`(current 0.75)`、`(current 1.25)`） |
+| 同步誤差（只記錄，負載見上） | PASS | `sync (pts - clock, after 1 s): n=1595 mean=-9.4ms p95\|err\|=14.7ms max\|err\|=31.4ms`，小於 50 ms。`frames: shown=1619 dropped=0 (0.00%)`，沒有 `video late` |
+| 時間增加量 | PASS | 見下表，誤差都在 1.2% 以內，小於 5% |
+| 換速時的空白 | PASS | 全部 65 行 `[audio] stats` 中，`t=` 大於 1 秒的行，`rms_src` 在 -40.2 到 -13.8 dBFS，沒有低於 -60 dBFS 的秒 |
+| 截圖 | PASS | `speed-menu.png`：選單在速度按鈕上方，標題「播放速度」，5 項「0.5 倍」到「1.5 倍」。「1 倍」有勾號，「0.5 倍」反白。右邊的按鈕是音軌與字幕、播放速度、全螢幕 |
+| 音高不變、1 倍不經過濾鏡 | PASS | 引用 rc 的 `cargo test`（`docs/releases/v0.5.0-rc.1.log`）：`atempo::tests::pitch_kept_length_scaled`、`normal_speed_passes_through`、`speed_change_processes_again_from_the_cut`、`audio::tests::respeed_cuts_the_queue_and_the_clock_does_not_jump`、`respeed_waits_for_a_switch`、`clock_runs_at_the_speed_of_the_samples` 都是 ok |
+| log | PASS | 結束碼 0，`panic` 0 行 |
+
+時間增加量。`pos` 是內容時間，`play` 是實際時間，取自相鄰 2 行 `[player] speed=`。1.5 倍取換速後的 `[audio] stats`（每 1 秒實際時間印 1 次，`t=` 是內容時間）：
+
+| 速度 | 計算 | 結果 | 誤差 |
+|---|---|---|---|
+| 1 | 13.162 / 13.191 | 0.9978 | 0.2% |
+| 0.5 | (18.633 − 13.162) / (24.000 − 13.191) = 5.471 / 10.809 | 0.5062 | 1.2% |
+| 0.75 | (26.989 − 18.633) / (35.190 − 24.000) = 8.356 / 11.190 | 0.7467 | 0.4% |
+| 1.25 | (40.414 − 26.989) / (45.990 − 35.190) = 13.425 / 10.800 | 1.2431 | 0.6% |
+| 1.5 | `t=41.133` 到 `t=66.633`，17 個 1 秒間隔：1.501、1.499，其他 15 個都是 1.500 | 1.5000 | 0.0% |
+
+- 0.5 倍期間，`[audio] stats` 的 `t=` 每秒增加 0.500（10 個間隔都是 0.500）。
+- 截圖判讀後已刪除。

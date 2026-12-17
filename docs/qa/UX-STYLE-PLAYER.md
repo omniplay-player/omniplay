@@ -36,3 +36,32 @@
 ## 原始資料
 
 - qa scratchpad 的 `sty/run.sh` 與各次的 log（本機，沒有 commit）。截圖判讀後已刪除。
+
+## v0.5.0-rc.1 重測
+
+- **版本：** v0.5.0-rc.1（`0121c5a4`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `af6eb69ae0a11b30`）
+- **判定：** PASS
+- **日期：** 2026-12-17 23:37～23:42
+- **執行環境：** 暫時的 HOME 與 XDG_*，主 tree 的 tools/headless.sh，`OMNIPLAY_NO_AUDIO=1`。`NFVIEW_UI_LAYOUT=1`。`test-play 20`（Sintel）與 `browse --fake tests/fixtures/browse`（rc commit 的假資料，播「音軌測試影集」第 1 季第 1 集）。寬版 `1888x951`、窄版 `1248x591` 各 1 次，共 4 次。load（1 分鐘值）60.68～23.87。
+- **方法：** 照本報告的方法。`test-play`：第 4 秒按空白鍵暫停，移動滑鼠，第 6.5 秒截圖。`browse`：`2:key=enter;4:key=slash;5:text=音軌測試;8:key=down;9:key=enter;12:key=enter`，第 18 秒暫停，移動滑鼠，第 20.5 秒截圖。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| (1) 按鈕大小 | PASS | 寬版 `play=20,877..64,921`（44×44），窄版 `play=16,532..51,567`（35×35）。其他按鈕相同 |
+| (1) 左邊的順序 | PASS | `play`、`back10`、`fwd10`、`mute`，2 種版面相同 |
+| (1) 右邊的順序 | PASS | 寬版 `browse`：`next=1466`、`episodes=1548`、`panel=1660`、`speed=1742`、`fullscreen=1824`。窄版：913、978、1067、1132、1197。順序和 REQ-STY-008 相同（下一集、選集、音軌與字幕、播放速度、全螢幕）。`test-play` 沒有下一集與選集 |
+| (1) 片名 | PASS | 寬版 `browse` `title=738..1156`，中心 947＝(428＋1466)/2。窄版 `title=460..793`，中心 626.5＝(340＋913)/2。寬版 `test-play` `title=1019..1069`，中心 1044＝(428＋1660)/2 |
+| (2) 間距 | PASS | 寬版：左邊 38、38、38，右邊 38、68（音軌與字幕的左邊）、38、38。窄版：左邊 30、30、30，右邊 30、54、30、30 |
+| (3) 按鈕列離左、右、下 | PASS | 寬版 20、20、30（1888−1868、951−921）。窄版 16、16、24 |
+| (3) 返回鍵 | PASS | 寬版 `back=30,30..74,74`（44×44）。窄版 `back=24,24..59,59`（35×35） |
+| (4) 進度列 | PASS | 寬版 `track=20,851..1812,855`，高 4。窄版 `track=16,511..1187,514`，高 3。左邊和按鈕列對齊 |
+| (4) 進度列中線的顏色 | PASS | 寬版 `test-play`（y=853）：`FFFFFF` x 13–26（拖拉點），`808080` x 28–1810。窄版 `test-play`（y=512）：`FFFFFF` x 12–22，`D3D3D3` x 24–30，`808080` x 33–1185 |
+| (4) 紅色像素（R>150、G<100、B<100） | PASS | 4 張截圖整張都是 0（影片在第 0～1 秒，畫面全黑） |
+| (5) 字級 | PASS | 寬版 `font_time=16`，`font_title=20`。窄版 `font_time=12.8`，`font_title=16` |
+| layout 的 style 欄位 | PASS | `icon=ffffff,track_bg=808080,played=ffffff,knob_c=ffffff`，4 次相同 |
+| log | PASS | `test-play` 2 次結束碼 0。`browse` 2 次結束碼 124，是我設的 `timeout 120`（腳本的 `key=q` 在播放器中回到詳細頁，`play end id=89000301 via=Q license released`，之後沒有再送 `q`）。`panic` 0 行 |
+
+- 和 main 上的結果不同的地方：右邊多了播放速度按鈕（`speed=`）。原因是 UX-SPEED（#329）在本報告之後合併，REQ-STY-008 的按鈕順序已經包含播放速度。下一集、選集、音軌與字幕的 x 往左移 82（寬版）或 65（窄版），片名中心跟著移動。尺寸、間距、邊距、顏色、字級都和 main 上的值相同。
+- 已緩衝的 `D3D3D3`：窄版 `test-play` 的截圖有（`buffered=12.000`）。完整的驗證見 PLAY-BUFFER-BAR 的 rc 重測。
+- 截圖判讀後已刪除。

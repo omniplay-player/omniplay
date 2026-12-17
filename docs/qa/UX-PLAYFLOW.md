@@ -1,0 +1,27 @@
+# qa 報告：UX-PLAYFLOW
+
+- **Issue：** #262
+- **說明：** 合併時沒有 qa 報告。本檔從 v0.5.0-rc.1 的 rc 重測開始。
+
+## v0.5.0-rc.1 重測
+
+- **版本：** v0.5.0-rc.1（`0121c5a4`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `af6eb69ae0a11b30`）
+- **判定：** PASS（合併時驗收的範圍。REQ-BRW-022 (4) 是已知的 FAIL，見下方）
+- **日期：** 2026-12-17 23:45
+- **執行環境：** 暫時的 HOME 與 XDG_*，主 tree 的 tools/headless.sh，`OMNIPLAY_NO_AUDIO=1`。`NFVIEW_UI_LAYOUT=1`，`browse --fake tests/fixtures/browse`（rc commit 的假資料）。load（1 分鐘值）8.22～13.55。
+- **方法：** 照 `docs/test-reports/UX-PLAYFLOW.md` 的腳本，最後多送 1 次 `key=q`：`2:key=enter;4:key=right;4.3:key=right;4.6:key=right;4.9:key=right;5.5:key=enter;7:tap=1086,92;8:key=down;8.3:key=right;8.6:key=right;9:key=enter;11:tap=60,400;12:key=enter;14:key=escape;15:key=q;17:key=q`
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| 「繼續觀看」第 5 張按 `Enter` | PASS | `t=4.900 focus row=0 col=4`，`t=5.500 page=details open id=81030 kind=movie`。整段沒有 `play request` |
+| 關閉按鈕（`tap=1086,92`） | PASS | `t=7.035 page=home back top=0`，`t=7.035 focus row=0 col=4` |
+| 點詳細頁外面（`tap=60,400`） | PASS | `t=9.000 page=details open id=81021`，`t=11.036 page=home back top=0`，`focus row=1 col=2` |
+| `Esc` | PASS | `t=12.004 page=details open id=81021`，`t=14.000 page=home back top=0`，`focus row=1 col=2` |
+| `cargo test` | PASS | 引用 rc 的 `cargo test`（`docs/releases/v0.5.0-rc.1.log`）：`browse_details::tests::continue_watching_opens_details ... ok`，`browse_details::tests::click_outside_closes ... ok` |
+| 結束碼與 `panic` | PASS | `t=15.000 quit via=Q`，結束碼 0，`panic` 0 行 |
+
+- 第 0 列是「繼續觀看」：log 有 `progress row=0 col=0 id=81034 pct=5.0` 到 `col=3 ... pct=20.0`。
+- 結果和合併時的測試報告相同（id、列與欄、`top=0`）。
+- 沒有重測：REQ-BRW-022 (1)～(3)、REQ-BRW-024（播放、返回、`Esc`、`Q`）。合併時也沒有重測，以 PR #268 為準。
+- 已知的 FAIL：REQ-BRW-022 (4)，電影播完後沒有在 2 秒內回到詳細頁。合併時已記錄，改前也是 FAIL，由 lead 決定處理方式。本次沒有重測。

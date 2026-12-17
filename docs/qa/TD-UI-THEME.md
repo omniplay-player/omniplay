@@ -29,3 +29,25 @@
 ## 原始資料
 
 - qa scratchpad 的 `theme/run.sh` 與各次的 log（本機，沒有 commit）。截圖驗收後已刪除。
+
+## v0.5.0-rc.1 重測
+
+- **版本：** v0.5.0-rc.1（`0121c5a4`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `af6eb69ae0a11b30`）
+- **判定：** PASS（驗收 2、3。驗收 4 的改前改後像素比較沒有重做）
+- **日期：** 2026-12-17 23:50～23:52
+- **執行環境：** 暫時的 HOME 與 XDG_*，主 tree 的 tools/headless.sh，`OMNIPLAY_NO_AUDIO=1`。`browse --fake tests/fixtures/browse`（rc commit 的假資料）與 `test-play 10`（Sintel）。原始碼用 `git archive 0121c5a4 src` 取出。load（1 分鐘值）6.25～5.65。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| 2 顏色常數 | PASS | `rg -n 'Color32::from_' src --glob '!theme.rs'`（rc commit 的 `src`）：0 行，exit 1。`src/theme.rs` 有 95 行 |
+| 3 `1248x591` | PASS | `OMNIPLAY_WINDOW_SIZE=1248x591 browse --fake`：`[ui] window inner=1248x591 ppp=1`，截圖 1248x591 |
+| 3 `1888x951` | PASS | 同上，`1888x951`：`[ui] window inner=1888x951 ppp=1`，截圖 1888x951 |
+| 3 `abc` | PASS | 同上，`abc`：`[ui] window size: invalid abc`，`[ui] window inner=1280x720 ppp=1`，截圖 1280x720 |
+| 3 `test-play` | PASS | `OMNIPLAY_WINDOW_SIZE=1248x591 test-play 10`：`[ui] window inner=1248x591 ppp=1` |
+| 單元測試 | PASS | 引用 rc 的 `cargo test`（`docs/releases/v0.5.0-rc.1.log`）：`theme::tests::window_size_parse`、`width_band`、`player_bar_style` 都是 ok |
+| log | PASS | 4 次結束碼都是 0，`panic` 0 行 |
+
+- 範圍較寬的搜尋 `rg -n 'from_rgb\|from_gray\|from_rgba\|from_black_alpha\|from_white_alpha' src --glob '!theme.rs'` 有 1 行：`src/browse.rs:3567` 的 `egui::ColorImage::from_rgba_unmultiplied(...)`。這是把海報的像素資料轉成影像，不是顏色常數。
+- 驗收 4（改前改後逐像素比較）：照指示不重做，以 main 上的結果為準。
+- 截圖判讀後已刪除。

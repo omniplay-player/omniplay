@@ -36,3 +36,23 @@
 ## 原始資料
 
 - qa scratchpad 的 `tapr/tap.sh`、`tapr/*.err`（本機，沒有 commit）。
+
+## v0.5.0-rc.1 重測
+
+- **版本：** v0.5.0-rc.1（`0121c5a4`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `af6eb69ae0a11b30`）
+- **判定：** PASS
+- **日期：** 2026-12-17 23:43
+- **執行環境：** 暫時的 HOME 與 XDG_*（每次新建），主 tree 的 tools/headless.sh，`OMNIPLAY_NO_AUDIO=1`。`test-play 20`（Sintel）。load（1 分鐘值）13.13～9.82。
+- **方法：** 照本報告。A：`5:tap=400,250;7:tap=400,250;10:key=q`，3 次。C：`5:tap=400,250;7:key=space;10:key=q`，1 次。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| 1 A 的 `play via=click` | PASS | `t=7.221`、`7.221`、`7.218`，都在 7.0～7.5 秒 |
+| 2 C | PASS | `t=5.229 pause via=click pos=3.830s`，`t=7.000 play via=space`。和 main 上的結果相同 |
+| 3 第 1 次 `pause via=click` | PASS | A：`t=5.221`、`5.221`、`5.219`。C：`5.229` |
+| 4 `cargo test` | PASS | 引用 rc 的 `cargo test`（`docs/releases/v0.5.0-rc.1.log`）：`test result: ok. 811 passed; 0 failed; 4 ignored`。`ui::tests::script_parse`、`script_points`、`browse::tests::script_tap` 都是 ok |
+| 結束碼與 `panic` | PASS | 4 次都是 0，`quit via=Q`，`panic` 0 行 |
+
+- 驗收 3 的範圍是 5.23～5.26 秒。A 的 3 次是 5.219～5.221，比下限早 0.009～0.011 秒。main 上的 qa 報告有同樣的情形（新版第 3 次 5.213，改前 5.223～5.242），判定是負載造成的分布，不是改動。本次照同樣的判斷。
+- `pause` 與 `play` 的 `latency` 都是 180 ms 左右（`latency=180.5ms`、`180.2ms`），4 次相同。

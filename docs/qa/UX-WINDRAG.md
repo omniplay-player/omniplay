@@ -1,0 +1,26 @@
+# qa 報告：UX-WINDRAG
+
+- **Issue：** #244
+- **說明：** 合併時沒有 qa 報告。本檔從 v0.5.0-rc.1 的 rc 重測開始。
+
+## v0.5.0-rc.1 重測
+
+- **版本：** v0.5.0-rc.1（`0121c5a4`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `af6eb69ae0a11b30`）
+- **判定：** PASS（無頭顯示的範圍。真實桌面的視窗移動另記）
+- **日期：** 2026-12-17 23:44～23:45
+- **執行環境：** 暫時的 HOME 與 XDG_*，主 tree 的 tools/headless.sh，`OMNIPLAY_NO_AUDIO=1`。`test-play 30`（Sintel）。Wayland 與 X11（`NF_HEADLESS_X11=1`）各跑視窗模式與全螢幕，共 4 次。load（1 分鐘值）9.82～6.49。
+- **方法：** 照 `docs/test-reports/UX-WINDRAG.md`（PR #249 驗收 2 的腳本），最後加 `key=q`。
+  - 視窗模式：`4:drag=400,200,100,0;8:tap=400,200;10:key=space;14:key=q`
+  - 全螢幕：`2:key=f;6:drag=400,200,100,0;10:tap=400,200;12:key=space;16:key=q`
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| 視窗模式拖動，Wayland | PASS | `t=4.000 script drag=400,200,100,0`，`t=4.038 window drag start`。拖動後沒有暫停。`t=8.219 pause via=click`，`t=10.000 play via=space` |
+| 視窗模式拖動，X11 | PASS | `t=4.001 script drag=...`，`t=4.008 window drag start`。`t=8.184 pause via=click`，`t=10.001 play via=space` |
+| 全螢幕不拖動，Wayland | PASS | `t=2.005 ... fullscreen=true via=F`。`t=6.000 script drag=...` 之後沒有 `window drag start`。`t=10.219 pause via=click`，`t=12.000 play via=space` |
+| 全螢幕不拖動，X11 | PASS | `t=2.062 ... fullscreen=true via=F ... inner=1920x1080+0+0`。沒有 `window drag start`。`t=10.185 pause via=click`，`t=12.000 play via=space` |
+| `cargo test` | PASS | 引用 rc 的 `cargo test`（`docs/releases/v0.5.0-rc.1.log`）：`ui::tests::windrag_a_small_move_is_click`、`windrag_b_move_past_threshold_drags_once`、`windrag_c_double_click_fullscreen`、`windrag_d_drag_is_no_double_click_half`、`windrag_e_no_drag_in_fullscreen`、`windrag_f_no_drag_on_controls_and_menus`、`windrag_lost_release`、`windrag_script_action`、`windrag_threshold_is_egui_click_limit` 都是 ok |
+| 結束碼與 `panic` | PASS | 4 次結束碼都是 0（`quit via=Q`），`panic` 0 行 |
+
+- 沒有驗證：真實桌面的視窗移動。無頭 KWin 只能確認程式送出拖動要求（`window drag start`）。要使用者在 Wayland 桌面確認，和合併時相同。

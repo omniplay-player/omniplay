@@ -25,3 +25,22 @@
 | log | PASS | 本任務的 5 次執行（nav、keys、keys2、t0、nonew）結束碼都是 0。`panic`、`error`、`warn` 0 行 |
 
 - 異常（不影響判定）：在頂端列的頁面開詳細頁時，頂端列左邊多出「返回」，反白的項目往左錯 1 格。在節目頁開詳細頁，反白的是「首頁」。在語言頁開詳細頁，反白的是「我的清單」。在首頁開詳細頁，「首頁」沒有反白。本任務的驗收條件沒有這一項，交 qa 判斷是否登錄缺陷。
+
+## v0.5.0-rc.2
+
+- **版本：** v0.5.0-rc.2（`a5726faa`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `06c2093d36dfa860`）
+- **判定：** PASS（導覽列的項目重跑。其他項目引用 v0.5.0-rc.1 的結果）
+- **日期：** 2026-12-18 00:37
+- **執行環境：** 每次執行用新的暫時 `HOME` 與 4 個 `XDG_*`。主 tree 的 `tools/headless.sh`。`OMNIPLAY_NO_AUDIO=1`，`NFVIEW_UI_LAYOUT=1`。假資料和 rc.1 相同（`tests/fixtures/browse` 取自 `0121c5a4`，和 `a5726faa` 相同）。負載 load1 是 11.12
+- **方法：** 照 rc.1 的 log 還原每次執行的腳本（拿掉 `shot=`，最後加 `key=q`），用 rc.2 執行。比對 2 版 log 的事件：`nav=`、`page=`、`bar room=`、`menu=`、`focus bar=`。`ms=` 的值不比對。
+
+| 執行 | 判定 | 證據 |
+|---|---|---|
+| nav（點選各頁、開詳細頁再返回、回首頁） | PASS | 事件 21 行，和 rc.1 相同。`bar room=1248 shown=home,shows,movies,new,my,languages,search,profile menu=`，`nav=shows via=click` 到 `nav=languages via=click`，`page=details open id=81112`，`page=languages esc stay`，`nav=home via=click` |
+| keys（只用按鍵切換） | PASS | 事件 36 行，和 rc.1 相同 |
+| keys2 | PASS | 事件 38 行，和 rc.1 相同 |
+| t0 | PASS | 事件 3 行，和 rc.1 相同 |
+| nonew（拿掉 `page-new.json`） | PASS | `bar room=1248 shown=home,shows,movies,my,languages,search,profile menu=`，沒有 `new`。和 rc.1 相同 |
+| 詳細頁的反白 | PASS | 見 `docs/qa/DEF-NAVBAR-HIGHLIGHT.md` 的 rc.2 一節 |
+| log | PASS | 5 次執行結束碼都是 0。`panic`、`error`、`warning` 0 行 |

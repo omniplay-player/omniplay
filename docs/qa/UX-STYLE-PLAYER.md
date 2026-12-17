@@ -65,3 +65,12 @@
 - 和 main 上的結果不同的地方：右邊多了播放速度按鈕（`speed=`）。原因是 UX-SPEED（#329）在本報告之後合併，REQ-STY-008 的按鈕順序已經包含播放速度。下一集、選集、音軌與字幕的 x 往左移 82（寬版）或 65（窄版），片名中心跟著移動。尺寸、間距、邊距、顏色、字級都和 main 上的值相同。
 - 已緩衝的 `D3D3D3`：窄版 `test-play` 的截圖有（`buffered=12.000`）。完整的驗證見 PLAY-BUFFER-BAR 的 rc 重測。
 - 截圖判讀後已刪除。
+
+## v0.5.0-rc.2
+
+- **版本：** v0.5.0-rc.2（`a5726faa`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `06c2093d36dfa860`）
+- **判定：** 引用 v0.5.0-rc.1 的結果（上一節）。
+- **日期：** 2026-12-18
+- **理由：** rc.1 到 rc.2 只多 1 個 commit `a5726faa`（DEF-NAVBAR-HIGHLIGHT）。它只改 `src/browse.rs`（1 行）與 `src/browse_home.rs`（詳細頁的導覽列反白）。本任務的驗收不含導覽列反白，所以沒有重跑。
+- **rc.2 的 `cargo test`：** `docs/releases/v0.5.0-rc.2.log`，lib `812 passed; 0 failed; 4 ignored`，`omniplay` 執行檔 24 passed。

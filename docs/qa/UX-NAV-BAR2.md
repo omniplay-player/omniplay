@@ -27,3 +27,20 @@
 
 - 帳號實測，qa 另做：真實服務的「我的清單」頁。
 - 寬 496 的截圖中，Netflix 分區的「移除這個服務（Del）」按鈕右端超出視窗。這是分區標題列，不是頂端列，不在本任務的驗收範圍。
+
+## v0.5.0-rc.2
+
+- **版本：** v0.5.0-rc.2（`a5726faa`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `06c2093d36dfa860`）
+- **判定：** PASS（導覽列的項目重跑。其他項目引用 v0.5.0-rc.1 的結果）
+- **日期：** 2026-12-18 00:37
+- **執行環境：** 每次執行用新的暫時 `HOME` 與 4 個 `XDG_*`。主 tree 的 `tools/headless.sh`。`OMNIPLAY_NO_AUDIO=1`，`NFVIEW_UI_LAYOUT=1`。假資料和 rc.1 相同（`tests/fixtures/browse` 取自 `0121c5a4`，和 `a5726faa` 相同）。負載 load1 是 11.12
+- **方法：** 照 rc.1 的 log 還原每次執行的腳本（拿掉 `shot=`，最後加 `key=q`），用 rc.2 執行。比對 2 版 log 的事件：`nav=`、`page=`、`bar room=`、`menu=`、`focus bar=`。`ms=` 的值不比對。
+
+| 執行 | 判定 | 證據 |
+|---|---|---|
+| w700（寬 700，選單用滑鼠與按鍵） | PASS | 事件 20 行，和 rc.1 相同 |
+| w496（最小寬度） | PASS | `bar room=464 shown=home,shows,browse,search,profile menu=movies,new,my,languages`。和 rc.1 相同 |
+| w496b（從選單開每個收進去的項目） | PASS | 事件 32 行，和 rc.1 相同 |
+| keys | PASS | 事件 36 行，和 rc.1 相同 |
+| log | PASS | 4 次執行結束碼都是 0。`panic`、`error`、`warning` 0 行 |

@@ -53,3 +53,12 @@
 | log | PASS | 10 次執行結束碼都是 0。`panic` 0 行。`error` 只有 b8 注入失敗的那 1 行。b7 有 1 行 `[ui] warning: saved volume not used (no saved volume); default used`，原因是暫時的 HOME 沒有存過音量 |
 
 - 帳號實測，qa 另做：驗收 5，Netflix `current` 的真實值（季、集數、分鐘數）。main 的 qa 報告也記這些值「沒有驗證」。
+
+## v0.5.0-rc.2
+
+- **版本：** v0.5.0-rc.2（`a5726faa`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `06c2093d36dfa860`）
+- **判定：** 引用 v0.5.0-rc.1 的結果（上一節）。
+- **日期：** 2026-12-18
+- **理由：** rc.1 到 rc.2 只多 1 個 commit `a5726faa`（DEF-NAVBAR-HIGHLIGHT）。它只改 `src/browse.rs`（1 行）與 `src/browse_home.rs`（詳細頁的導覽列反白）。本任務的驗收不含導覽列反白，所以沒有重跑。
+- **rc.2 的 `cargo test`：** `docs/releases/v0.5.0-rc.2.log`，lib `812 passed; 0 failed; 4 ignored`，`omniplay` 執行檔 24 passed。

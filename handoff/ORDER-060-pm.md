@@ -34,3 +34,12 @@
 | 2 | TD-NF-HOME-PINOT | 前提是「名額空著、其他任務都在等相依」。派工時仍成立才派 |
 
 - 條件式任務的前提滿足時，排在本表之前。
+
+## 更新 2（2026-12-18，空出的 swe 名額）
+
+- R-UXTRAILER 已 Done。TD-NF-HOME-PINOT 的 PR #351 review PASS，改列進 0.6.0 的目標任務。
+- 現在沒有可以派的任務。名額空著。
+  - 0.6.0：UX-LOADING 等第 11 項觀察。UX-STYLE-DETAIL 等 DEF-EP-UNRELEASED。
+  - 條件式任務：都在等 NF-OBS-NEXT 的觀察、DSN-OBS-AUD，或使用者回報。
+  - TD-AV-TRACE、TD-DSN-PROGRESS-HB 的前提沒有滿足（lead 決定 108、DEF-DSN-PROGRESS-400）。
+- 觀察結果回來、前提滿足時，pm 再通知 lead 派工。

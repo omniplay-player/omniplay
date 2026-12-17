@@ -1372,7 +1372,8 @@ mod tests {
         assert_eq!(got, [(1, 2), (1, 7), (1, 8), (1, 9)]);
         let logs = t.logs.lock().unwrap();
         assert!(!logs.iter().any(|l| l.contains("by position")), "{logs:?}");
-        // Once per process: only this test has a string number.
+        // Once per process (a static flag): this holds only while no other test reads a
+        // string episode number. A new test with one must change this assertion.
         assert_eq!(logs.iter().filter(|l| *l == "[disney] getSeason: episode number is a string").count(), 1, "{logs:?}");
         drop(logs);
         t.cat.episodes("season-fake-0003", 0).unwrap();

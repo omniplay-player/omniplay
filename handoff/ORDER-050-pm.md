@@ -124,3 +124,16 @@ DEF-NF-WEB-ORDER-SEARCH 已登錄（0.5.0 目標任務）。交接單是 `docs/t
 | 2 | BRAND-ORBIT | swe | sa 寫好 REQ 後 |
 | 3 | UX-STYLE-PLAYER | design-N | TD-UI-THEME 合併後 |
 | 4～6 | UX-SKIP、UX-MYLIST、UX-SPEED | design-N | 不變 |
+
+## 更新 11（2026-12-17，TD-SCRUB-USERNAME）
+
+- 新登錄 TD-SCRUB-USERNAME（swe，0.5.0 目標任務）：清除 repo 檔案中的本機使用者名稱。
+- pm 的登錄檔（backlog、next.md、changelog）由 pm 自己改，已經是 0 筆。swe 不改這 3 個檔。
+- 正在做：TD-UI-THEME（在 platform）、DEF-FAKE-SERVICES-WRITE（swe-161）、PLAY-NEXT-AUDIO（swe-162）。
+
+| 順序 | 任務 | 派給 | 條件 |
+|---|---|---|---|
+| 1 | BRAND-ORBIT | swe | 下一個空出的名額 |
+| 2 | TD-SCRUB-USERNAME | swe | lead 判斷衝突太多時，延到其他任務合併後 |
+| 3 | UX-STYLE-PLAYER | design-N | TD-UI-THEME 合併後 |
+| 4～6 | UX-SKIP、UX-MYLIST、UX-SPEED | design-N | 不變 |

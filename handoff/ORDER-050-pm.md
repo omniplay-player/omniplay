@@ -209,3 +209,16 @@ DEF-NF-WEB-ORDER-SEARCH 已登錄（0.5.0 目標任務）。交接單是 `docs/t
 | 1 | PUB-REPO | swe | 下一個空出的名額 |
 | 2 | PLAY-BUFFER-BAR | swe | UX-STYLE-PLAYER 合併後 |
 | 3～5 | UX-SKIP、UX-MYLIST、UX-SPEED | design-N | 不變 |
+
+## 更新 19（2026-12-17，TD-ISSUE-PATH-GUARD）
+
+- 新登錄 TD-ISSUE-PATH-GUARD（swe，開發工具，不列版本）：`tools/issue.py` 送出前擋下本機的完整路徑。
+
+| 順序 | 任務 | 派給 | 條件 |
+|---|---|---|---|
+| 1 | TD-ISSUE-PATH-GUARD | swe | 下一個空出的名額 |
+| 2 | PUB-REPO | swe | 不變 |
+| 3 | PLAY-BUFFER-BAR | swe | UX-STYLE-PLAYER 合併後 |
+| 4～6 | UX-SKIP、UX-MYLIST、UX-SPEED | design-N | 不變 |
+
+- 排第 1 的理由：每次送 issue 都可能外洩路徑，改動小。

@@ -12,10 +12,15 @@
 //! Below the subtitle list: the "台灣用語" switch (TD-SUB-TWTERMS, REQ-PLAY-059), the last item
 //! of the subtitle column. Space and enter switch it and the panel stays open. It works only when
 //! the subtitle on screen is Traditional Chinese (`subs_twterms::eligible`); else it is grey.
+//! Speed menu (UX-SPEED, REQ-UX-025): the same `Menu` with `MenuKind::Speed`, one list of the
+//! speeds above the speed button, the current one marked. `S` and the button open and close
+//! it; up and down move, space and enter pick (the menu closes), `Esc` closes. Left and right
+//! do nothing there.
 
+use crate::atempo::{self, SPEEDS};
 use crate::subs_twterms;
 use crate::theme::player_menu::{
-    ANCHOR_GAP, COLUMN_GAP, DISABLED_TEXT, FONT_HEAD, FONT_ITEM, FONT_LOADING, FONT_SWITCH, FRAME_LINE, HEAD_TEXT, HIGHLIGHT, ITEM_H, ITEM_W, LOADING_TEXT, PAD, PANEL_BG, RADIUS_HIGHLIGHT, RADIUS_PANEL, STROKE, TOP_GAP,
+    ANCHOR_GAP, COLUMN_GAP, DISABLED_TEXT, FONT_HEAD, FONT_ITEM, FONT_LOADING, FONT_SWITCH, FRAME_LINE, HEAD_TEXT, HIGHLIGHT, ITEM_H, ITEM_W, LOADING_TEXT, PAD, PANEL_BG, RADIUS_HIGHLIGHT, RADIUS_PANEL, SPEED_ITEM_W, STROKE, TOP_GAP,
 };
 use crate::ui::Player;
 use eframe::egui::{self, Align2, Color32, FontId, Id, Key, Order, Rect, Sense, Stroke, Vec2};
@@ -26,6 +31,8 @@ use std::time::Instant;
 pub(crate) enum MenuKind {
     Subs,
     Audio,
+    /// The speed menu (its own list, not a panel column).
+    Speed,
 }
 
 pub(crate) struct Menu {
@@ -55,10 +62,10 @@ impl Menu {
     }
 }
 
-/// Index of column `kind` in the per-column arrays.
+/// Index of column `kind` in the per-column arrays (the speed menu does not scroll).
 fn col(kind: MenuKind) -> usize {
     match kind {
-        MenuKind::Audio => 0,
+        MenuKind::Audio | MenuKind::Speed => 0,
         MenuKind::Subs => 1,
     }
 }
@@ -75,6 +82,11 @@ fn list_max_h(top: f32, bottom: f32, fixed: usize, pitch: f32) -> f32 {
 /// A list of `rows` items (`pitch` apart) needs a scroll area when it is higher than `max_h`.
 fn needs_scroll(rows: usize, pitch: f32, max_h: f32) -> bool {
     rows > 0 && rows as f32 * pitch - (pitch - ITEM_H) > max_h
+}
+
+/// Speed menu item of `speed` (1x when it is not in the menu).
+fn speed_item(speed: f64) -> usize {
+    SPEEDS.iter().position(|s| *s == speed).unwrap_or(atempo::NORMAL)
 }
 
 /// Scroll offset that shows list item `i` (items `pitch` apart) in a view `view_h` high, now
@@ -102,6 +114,7 @@ impl Player {
         match kind {
             MenuKind::Subs => self.subs.len() + 2,
             MenuKind::Audio => self.title_audio.len(),
+            MenuKind::Speed => SPEEDS.len(),
         }
     }
 
@@ -146,6 +159,7 @@ impl Player {
         match kind {
             MenuKind::Subs => self.sel.and_then(|i| self.order.iter().position(|&j| j == i)).map_or(0, |k| k + 1),
             MenuKind::Audio => self.view.audio_track(),
+            MenuKind::Speed => speed_item(self.view.speed()),
         }
     }
 
@@ -155,22 +169,40 @@ impl Player {
         }
     }
 
-    /// Panel button and `A`: open the panel on the subtitle column, or close it.
+    /// Panel button and `A`: open the panel on the subtitle column, or close it. The speed
+    /// menu open: it closes and the panel opens.
     pub(crate) fn toggle_panel(&mut self, via: &str) {
-        if self.menu.is_some() {
-            self.close_menu(via);
-        } else {
-            self.open_menu(MenuKind::Subs);
+        match self.menu.as_ref().map(|m| m.kind) {
+            None | Some(MenuKind::Speed) => self.open_menu(MenuKind::Subs),
+            Some(_) => self.close_menu(via),
         }
     }
 
-    /// Open the panel with column `kind` focused (`menu=subs|audio` script actions). Panel
-    /// open on that column: close it; on the other column: focus `kind`.
+    /// Change the playback speed to menu item `item` (UX-SPEED, REQ-UX-025). The engine logs
+    /// `[player] speed=`.
+    fn select_speed(&mut self, item: usize, via: &str) {
+        let Some(&speed) = SPEEDS.get(item) else { return };
+        eprintln!("[ui] t={:.3} speed menu pick {} via={via}", self.secs(Instant::now()), atempo::speed_s(speed));
+        self.view.set_speed(speed);
+    }
+
+    /// Open the panel with column `kind` focused (`menu=subs|audio` script actions), or the
+    /// speed menu (`MenuKind::Speed`). Open on that column (or the speed menu open): close it;
+    /// the panel on the other column: focus `kind`. The other menu open: it closes first.
     pub(crate) fn open_menu(&mut self, kind: MenuKind) {
         match self.menu.as_ref().map(|m| m.kind) {
             Some(k) if k == kind => return self.close_menu("button"),
+            Some(MenuKind::Speed) => self.close_menu("other-menu"),
+            Some(_) if kind == MenuKind::Speed => self.close_menu("other-menu"),
             Some(_) => return self.focus_column(kind, "script"),
             None => {}
+        }
+        if kind == MenuKind::Speed {
+            let cur = speed_item(self.view.speed());
+            let list: Vec<String> = SPEEDS.iter().map(|s| atempo::speed_s(*s)).collect();
+            eprintln!("[ui] t={:.3} speed menu open: {} (current {})", self.secs(Instant::now()), list.join(" "), list[cur]);
+            self.menu = Some(Menu::new(kind, cur));
+            return;
         }
         let audio = self.title_audio.join(" ");
         let cur_audio = self.title_audio.get(self.view.audio_track()).map_or("-", String::as_str);
@@ -190,11 +222,13 @@ impl Player {
         self.menu = Some(m);
     }
 
-    /// Move the focus to column `kind`, on its current item.
+    /// Move the focus to column `kind`, on its current item. Panel columns only.
     fn focus_column(&mut self, kind: MenuKind, via: &str) {
         let hi = self.current_item(kind);
         if let Some(m) = &mut self.menu
             && m.kind != kind
+            && m.kind != MenuKind::Speed
+            && kind != MenuKind::Speed
         {
             let (offset, win_h) = (m.offset, m.win_h);
             *m = Menu { offset, win_h, ..Menu::new(kind, hi) };
@@ -214,6 +248,8 @@ impl Player {
                     m.step(k == Key::ArrowUp, n);
                 }
             }
+            // The speed menu has one list: left and right do nothing (REQ-PLAY-071: no seek).
+            Key::ArrowLeft | Key::ArrowRight if kind == MenuKind::Speed => {}
             Key::ArrowLeft => self.focus_column(MenuKind::Audio, "key"),
             Key::ArrowRight => self.focus_column(MenuKind::Subs, "key"),
             Key::Space | Key::Enter => self.menu_pick(kind, hi, "menu-key"),
@@ -240,8 +276,51 @@ impl Player {
                 self.select_sub(i, via);
             }
             MenuKind::Audio => self.select_audio(item, if via == "script" { "script" } else { "menu" }),
+            MenuKind::Speed => self.select_speed(item, via),
         }
         self.menu = None;
+    }
+
+    /// The speed menu above the speed button `anchor`, right edges aligned: one item per
+    /// speed, the current one marked (UX-SPEED).
+    pub(crate) fn draw_speed_menu(&mut self, anchor: Rect) {
+        let Some(m) = &self.menu else { return };
+        let hi = m.hi;
+        let cur = speed_item(self.view.speed());
+        let (mut picked, mut hover) = (None, None);
+        let resp = egui::Area::new(Id::unique("speed-menu"))
+            .order(Order::Foreground)
+            .fixed_pos(anchor.right_top() - Vec2::new(0.0, ANCHOR_GAP))
+            .pivot(Align2::RIGHT_BOTTOM)
+            .show(&self.ctx, |ui| {
+                egui::Frame::new().fill(PANEL_BG).stroke(Stroke::new(STROKE, FRAME_LINE)).corner_radius(RADIUS_PANEL).inner_margin(PAD).show(ui, |ui| {
+                    ui.vertical(|ui| {
+                        let (r, _) = ui.allocate_exact_size(Vec2::new(SPEED_ITEM_W, ITEM_H), Sense::hover());
+                        ui.painter().text(r.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, "播放速度", FontId::proportional(FONT_HEAD), HEAD_TEXT);
+                        for (i, speed) in SPEEDS.iter().enumerate() {
+                            let (r, resp) = ui.allocate_exact_size(Vec2::new(SPEED_ITEM_W, ITEM_H), Sense::click());
+                            if resp.hovered() {
+                                hover = Some(i);
+                            }
+                            if i == hi || hover == Some(i) {
+                                ui.painter().rect_filled(r, RADIUS_HIGHLIGHT, HIGHLIGHT);
+                            }
+                            let mark = if i == cur { "✓ " } else { "   " };
+                            ui.painter().text(r.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, format!("{mark}{}", atempo::label(*speed)), FontId::proportional(FONT_ITEM), Color32::WHITE);
+                            if resp.clicked() {
+                                picked = Some(i);
+                            }
+                        }
+                    });
+                });
+            });
+        self.menu_rect = Some(resp.response.rect);
+        if let (Some(m), Some(i)) = (&mut self.menu, hover) {
+            m.hi = i;
+        }
+        if let Some(i) = picked {
+            self.menu_pick(MenuKind::Speed, i, "menu-click");
+        }
     }
 
     /// The panel above the panel button `anchor`, right edges aligned.

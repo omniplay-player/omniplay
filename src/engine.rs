@@ -13,7 +13,8 @@
 //!   Frames -> `sync_channel(FRAME_CHAN)` -> `View`. Decrypted AAC -> audio decode thread.
 //!   It stays up at the end of the streams (a seek can start them again) and leaves only
 //!   on `stop` or a fatal error.
-//! - audio decode: AAC -> `Pcm::push_at` (blocks at 1 s of PCM: back-pressure).
+//! - audio decode: AAC -> playback speed (`atempo::Stretch`, UX-SPEED; nothing at 1x) ->
+//!   `Pcm::push_at` (blocks at 1 s of PCM: back-pressure).
 //!
 //! Generations: a seek raises the video and the audio generation, an audio track switch
 //! only the audio one (`Shared::req`). Every message (fragment, AU, frame, PCM) carries its
@@ -45,7 +46,8 @@
 //! `NFVIEW_SEEK_TRACE=1`: one `[seek-trace]` line on stderr per seek, the time of each step
 //! from the call (`SeekTrace`, TD-SEEK-LATENCY). Unset: no output, no time taken.
 
-use crate::audio::{AacDecoder, AudioOut, Pcm, OUT_RATE};
+use crate::atempo::{Stretch, RESPEED_KEEP_FRAMES};
+use crate::audio::{AacDecoder, AudioOut, Pcm, Respeed, OUT_RATE};
 use crate::netinject::{self, Scope};
 use crate::hls;
 use crate::seek_index::{self, Fragment, SegIndex};
@@ -1137,19 +1139,27 @@ impl Event {
     }
 }
 
-/// Monotonic clock: `c0` µs at `t0`, the paused time left out.
+/// Monotonic clock: `c0` µs at `t0`, the paused time left out, times the playback speed.
 struct Mono {
     t0: Instant,
     c0: i64,
     paused_at: Option<Instant>,
+    speed: f64,
 }
 
 impl Mono {
-    fn new(now: Instant, c0: i64, paused: bool) -> Self {
-        Mono { t0: now, c0, paused_at: paused.then_some(now) }
+    fn new(now: Instant, c0: i64, paused: bool, speed: f64) -> Self {
+        Mono { t0: now, c0, paused_at: paused.then_some(now), speed }
     }
     fn value(&self, now: Instant) -> i64 {
-        self.c0 + self.paused_at.unwrap_or(now).saturating_duration_since(self.t0).as_micros() as i64
+        let us = self.paused_at.unwrap_or(now).saturating_duration_since(self.t0).as_micros() as f64;
+        self.c0 + (us * self.speed).round() as i64
+    }
+    /// From `now` on at `speed`; the value does not jump.
+    fn set_speed(&mut self, speed: f64, now: Instant) {
+        let c = self.value(now);
+        let paused = self.paused_at.is_some();
+        *self = Mono::new(now, c, paused, speed);
     }
     fn pause(&mut self, on: bool, now: Instant) {
         if on {
@@ -1218,6 +1228,8 @@ pub struct View {
     last_shown: Option<i64>,
     /// A refine generation (`View::refine`) waits for its first frame.
     refining: bool,
+    /// Playback speed (UX-SPEED, REQ-UX-025): 1 at every start.
+    speed: f64,
 }
 
 impl View {
@@ -1230,6 +1242,7 @@ impl View {
             disconnected: false,
             pcm,
             limit_us: (limit_secs * 1e6) as i64,
+            speed: 1.0,
             g: [0, 0],
             phase: Phase::Buffering { since: None, first_ts: None, first_shown: false, initial: true, target: UNSET },
             paused: false,
@@ -1343,6 +1356,39 @@ impl View {
         if let Some(p) = &self.pcm {
             *p.volume.lock().unwrap() = v.clamp(0.0, 1.0);
         }
+    }
+
+    /// Playback speed (UX-SPEED, REQ-UX-025), from the next audio the decode thread pushes
+    /// (the queued audio is pushed again at the new speed, `Pcm::respeed`). The clock stays
+    /// in media time and does not jump; the video follows it. Without audio: the monotonic
+    /// clock runs at `speed`. Logs `[player] speed=<speed> pos=<s> play=<s>` (`play`: the
+    /// wall play time).
+    pub fn set_speed(&mut self, speed: f64) {
+        self.set_speed_at(speed, Instant::now());
+    }
+
+    fn set_speed_at(&mut self, speed: f64, now: Instant) {
+        if !speed.is_finite() || speed <= 0.0 || speed == self.speed {
+            return;
+        }
+        self.speed = speed;
+        self.play_add(now);
+        if let Some(p) = &self.pcm {
+            p.set_target_speed(speed);
+        }
+        if let Some(m) = &mut self.mono {
+            m.set_speed(speed, now);
+            // The mono check line compares the media time played with the wall time from here.
+            if let Phase::Playing { .. } = self.phase {
+                self.phase = Phase::Playing { resume_clock: m.value(now), resume_play: self.play_us };
+            }
+        }
+        let pos = self.position().map_or("-".into(), |p| format!("{p:.3}"));
+        eprintln!("[player] speed={} pos={pos} play={:.3}", crate::atempo::speed_s(speed), self.play_us as f64 / 1e6);
+    }
+
+    pub fn speed(&self) -> f64 {
+        self.speed
     }
 
     /// Whether audio is played (false: monotonic clock, no audio).
@@ -1573,7 +1619,7 @@ impl View {
             let c = ((p.clock() * 1e6) as i64).max(self.last_clock.unwrap_or(UNSET));
             let why = if done { "audio ended" } else { "no cpal callback for 500 ms" };
             eprintln!("[engine] {why} at {:.3}s; the monotonic clock goes on from there", c as f64 / 1e6);
-            self.mono = Some(Mono::new(now, c, self.paused));
+            self.mono = Some(Mono::new(now, c, self.paused, self.speed));
             return Some(c);
         }
         if p.played_frames() == 0 {
@@ -1690,7 +1736,7 @@ impl View {
                 p.paused.store(false, Ordering::SeqCst);
                 self.cb_seen = (p.callbacks(), now);
             }
-            None => self.mono = Some(Mono::new(now, c0, false)),
+            None => self.mono = Some(Mono::new(now, c0, false, self.speed)),
         }
         self.sh.trace(TR_VIEW, TR_START, self.g[VIDEO]);
         self.last_clock = Some(c0);
@@ -1895,7 +1941,7 @@ impl View {
             } else {
                 // Monotonic clock: media time played since the start (by the shown frame)
                 // = wall time without the pauses and seeks.
-                let (shown_play, wall) = ((resume_play + ts - resume_clock) as f64 / 1e6, t);
+                let (shown_play, wall) = ((resume_play as f64 + (ts - resume_clock) as f64 / self.speed) / 1e6, t);
                 let diff = shown_play - wall;
                 g.mono_diff_max = g.mono_diff_max.max(diff.abs());
                 println!("mono t={t:.1}s play={shown_play:.3}s wall={wall:.3}s diff={diff:+.3}s pts-clock={err:+.1}ms");
@@ -2520,6 +2566,41 @@ fn box_head(h: &[u8], seq: u32, o: usize) -> Result<(usize, [u8; 4])> {
     Ok((size, h[4..8].try_into().unwrap()))
 }
 
+/// How often the audio decode thread checks for a speed change while it waits for AUs.
+const SPEED_POLL: Duration = Duration::from_millis(20);
+
+/// Apply the speed the View asked for (`Pcm::target_speed`) to `st`: the queued PCM of the
+/// current generation after `RESPEED_KEEP_FRAMES` is dropped and pushed again at the new
+/// speed. Waits while a track switch is in progress (`Respeed::Later`).
+fn audio_speed(pcm: &Pcm, st: &mut Stretch, cur: Option<&(u64, Arc<str>, i64)>, out: &mut Vec<f32>) -> Result<()> {
+    let want = pcm.target_speed();
+    if want == st.speed() {
+        return Ok(());
+    }
+    let g = cur.map_or(u64::MAX, |c| c.0);
+    let from = match pcm.respeed(g, RESPEED_KEEP_FRAMES, want) {
+        Respeed::Later => return Ok(()),
+        Respeed::Set => None,
+        Respeed::Cut(us) => Some(us),
+    };
+    let (at, covered) = st.set_speed(want, from, out)?;
+    if !covered {
+        eprintln!("[audio] speed change: the kept PCM does not reach back to {:.3}s", from.unwrap_or(0) as f64 / 1e6);
+    }
+    if let (Some(at), Some((g, lang, _))) = (at, cur) {
+        // In parts, so the queue stays within its 1 s (REQ-PLAY-103): one push of more than
+        // the cap waits until the queue is empty.
+        let part = RESPEED_KEEP_FRAMES * crate::audio::OUT_CH;
+        for (k, s) in out.chunks(part).enumerate() {
+            let media = (k * RESPEED_KEEP_FRAMES) as f64 * want * 1e6 / OUT_RATE as f64;
+            if !pcm.push_at(*g, Some(at + media.round() as i64), s, Some(lang)) {
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn audio_decode(rx: Receiver<AuMsg>, pcm: &Pcm, sh: &Shared) -> Result<()> {
     let mut dec: Option<(AacDecoder, Vec<u8>)> = None;
     let mut cur: Option<(u64, Arc<str>, i64)> = None;
@@ -2527,10 +2608,20 @@ fn audio_decode(rx: Receiver<AuMsg>, pcm: &Pcm, sh: &Shared) -> Result<()> {
     // output at the end goes.
     let mut tail_at: Option<i64> = None;
     let mut out = Vec::new();
-    for m in rx {
+    // Playback speed (UX-SPEED): `out` through it into `sped`.
+    let mut st = Stretch::new();
+    let mut sped = Vec::new();
+    loop {
+        let m = match rx.recv_timeout(SPEED_POLL) {
+            Ok(m) => Some(m),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
         if sh.stopped() {
             return Ok(());
         }
+        audio_speed(pcm, &mut st, cur.as_ref(), &mut sped)?;
+        let Some(m) = m else { continue };
         match m {
             AuMsg::Start { g, asc, lang, target } => {
                 match &mut dec {
@@ -2539,6 +2630,7 @@ fn audio_decode(rx: Receiver<AuMsg>, pcm: &Pcm, sh: &Shared) -> Result<()> {
                 }
                 cur = Some((g, lang, target));
                 tail_at = None;
+                st.restart();
             }
             AuMsg::Au { g, au, pts } => {
                 let Some((cg, lang, target)) = &cur else { continue };
@@ -2553,7 +2645,8 @@ fn audio_decode(rx: Receiver<AuMsg>, pcm: &Pcm, sh: &Shared) -> Result<()> {
                 let skip = cut_frames(pts, *target, frames);
                 let at = pts + skip as i64 * 1_000_000 / OUT_RATE as i64;
                 tail_at = Some(pts + frames as i64 * 1_000_000 / OUT_RATE as i64);
-                pcm.push_at(g, Some(at), &out[skip * crate::audio::OUT_CH..], Some(lang));
+                let at = st.feed(at, &out[skip * crate::audio::OUT_CH..], &mut sped)?;
+                pcm.push_at(g, Some(at), &sped, Some(lang));
                 if skip < frames {
                     sh.trace(AUDIO, TR_OUT, g);
                 }
@@ -2572,10 +2665,15 @@ fn audio_decode(rx: Receiver<AuMsg>, pcm: &Pcm, sh: &Shared) -> Result<()> {
                         Some(t) => {
                             let skip = cut_frames(t, *target, out.len() / crate::audio::OUT_CH);
                             let at = t + skip as i64 * 1_000_000 / OUT_RATE as i64;
-                            pcm.push_at(g, Some(at), &out[skip * crate::audio::OUT_CH..], Some(lang))
+                            let at = st.feed(at, &out[skip * crate::audio::OUT_CH..], &mut sped)?;
+                            pcm.push_at(g, Some(at), &sped, Some(lang))
                         }
                         None => pcm.push_gen(g, &out, Some(lang)),
                     };
+                }
+                // The rest in the speed filter (none at 1x).
+                if let Some(at) = st.finish(&mut sped)? {
+                    pcm.push_at(g, Some(at), &sped, Some(lang));
                 }
                 pcm.end_gen(g);
                 sh.audio_end_gen.store(g, Ordering::SeqCst);

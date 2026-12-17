@@ -1024,6 +1024,7 @@ impl Player {
                     "subs" => self.open_menu(MenuKind::Subs),
                     "audio" => self.open_menu(MenuKind::Audio),
                     "panel" => self.toggle_panel("script"),
+                    "speed" => self.open_menu(MenuKind::Speed),
                     _ => eprintln!("[ui] script: unknown menu {arg}"),
                 },
                 "seek" => match arg.parse::<f64>() {
@@ -1081,7 +1082,7 @@ impl Player {
     fn keys(&mut self) {
         let pass_start = Instant::now();
         let pressed = |k: Key| self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k));
-        let keys = [Key::Space, Key::K, Key::ArrowUp, Key::ArrowDown, Key::ArrowLeft, Key::ArrowRight, Key::M, Key::F, Key::Escape, Key::C, Key::Q, Key::Enter, Key::A];
+        let keys = [Key::Space, Key::K, Key::ArrowUp, Key::ArrowDown, Key::ArrowLeft, Key::ArrowRight, Key::M, Key::F, Key::Escape, Key::C, Key::Q, Key::Enter, Key::A, Key::S];
         let hit: Vec<Key> = keys.into_iter().filter(|k| pressed(*k)).collect();
         if !hit.is_empty() {
             self.last_move = pass_start;
@@ -1107,6 +1108,8 @@ impl Player {
                 Key::Enter if e123 => self.press_retry("Enter"),
                 Key::C => self.toggle_subs("C"),
                 Key::A => self.toggle_panel("A"),
+                // Playback speed menu (UX-SPEED, REQ-UX-025, 051).
+                Key::S => self.open_menu(MenuKind::Speed),
                 Key::Q if self.embedded => self.close("Q"),
                 Key::Q => {
                     eprintln!("[ui] t={:.3} quit via=Q", self.secs(Instant::now()));
@@ -2227,6 +2230,7 @@ const SCRIPT_MAX_SECS: f64 = 86400.0;
 ///   `escape`, `arrowup`, `arrowdown`, `enter`, ...). Same handling as a real key.
 /// - `menu=subs` / `menu=audio`: open the audio and subtitle panel on that column (or close it,
 ///   when it is open on that column). `menu=panel`: open or close it, like its button.
+///   `menu=speed`: open or close the speed menu, like its button (UX-SPEED).
 /// - `sub=<lang>` / `sub=off`: pick that subtitle menu item (the last match), like a click.
 /// - `seek=<secs>`: seek there, like a click on the progress bar (logged `via=click`).
 /// - `track=<lang>`: pick that audio menu item, like a click (logged `via=script`).

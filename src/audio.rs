@@ -13,9 +13,9 @@ use std::time::{Duration, Instant};
 pub const OUT_RATE: u32 = 48_000;
 pub const OUT_CH: usize = 2;
 #[cfg(not(windows))]
-const EAGAIN: i32 = -11;
+pub(crate) const EAGAIN: i32 = -11;
 #[cfg(not(windows))]
-const AVERROR_EOF: i32 = -0x2046_4F45;
+pub(crate) const AVERROR_EOF: i32 = -0x2046_4F45;
 
 #[cfg(not(windows))]
 pub struct AacDecoder {
@@ -151,7 +151,10 @@ const SWITCH_READY_FRAMES: usize = OUT_RATE as usize / 10;
 struct Switch {
     active: bool,
     /// Media position in frames of the first sample in `Queue::next` (None: none pushed yet).
-    start: Option<i64>,
+    start: Option<f64>,
+    /// Playback speed of the samples in `Queue::next` (UX-SPEED): the speed when the switch
+    /// began. A speed change waits until the switch is complete (`Pcm::respeed`).
+    speed: f64,
     lang: Option<Arc<str>>,
     /// The decoder pushed the last PCM of the new generation (`Pcm::end_gen`).
     ended: bool,
@@ -179,8 +182,9 @@ struct Queue {
     generation: u64,
     /// Clock epoch: the generation of the last `reset`. A track switch keeps the clock.
     epoch: u64,
-    /// Media position in frames of the next sample `drain` takes from `s`.
-    head: i64,
+    /// Media position in frames of the next sample `drain` takes from `s`. Not a whole
+    /// number at a speed other than 1 (UX-SPEED).
+    head: f64,
     sw: Switch,
     /// PCM of the new track while `sw.active` (the capacity is kept between switches).
     next: VecDeque<f32>,
@@ -193,6 +197,46 @@ struct Queue {
     popped: u64,
     /// Language of the samples the callback plays now (`[audio] stats` `track=`).
     playing: Option<Arc<str>>,
+    /// Playback speed (UX-SPEED) of the samples pushed from now on (set by the producer,
+    /// `Pcm::respeed`), of the last sample in `s`, of the next sample `drain` takes, and the
+    /// speed the clock was last told (`Breaks`). One output frame of `s` is `speed` media
+    /// frames.
+    feed_speed: f64,
+    tail_speed: f64,
+    play_speed: f64,
+    clock_speed: f64,
+    /// (index in the pushed total of the first sample, speed) for each speed change in `s`
+    /// not yet reached by the callback.
+    speed_marks: VecDeque<(u64, f64)>,
+}
+
+/// What `Pcm::respeed` did.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Respeed {
+    /// A track switch is in progress: try again later.
+    Later,
+    /// The speed applies to the next push; nothing was dropped (an other generation).
+    Set,
+    /// The queued PCM after this media time in µs was dropped: push it again at the new speed.
+    Cut(i64),
+}
+
+/// Speed changes met by one callback: (frame in the callback, speed from there). More than
+/// `BREAKS` in one callback (some ms) do not happen; the last one then replaces the one before.
+#[derive(Clone, Copy, Default)]
+struct Breaks {
+    v: [(u64, f64); BREAKS],
+    n: usize,
+}
+
+const BREAKS: usize = 4;
+
+impl Breaks {
+    fn push(&mut self, at: u64, speed: f64) {
+        let i = self.n.min(BREAKS - 1);
+        self.v[i] = (at, speed);
+        self.n = i + 1;
+    }
 }
 
 /// Shared PCM queue between producer threads and the cpal callback.
@@ -218,6 +262,9 @@ pub struct Pcm {
     stopped: AtomicBool,
     pub paused: AtomicBool,
     pub volume: Mutex<f32>,
+    /// Playback speed asked for by the View (f64 bits); the audio decode thread applies it
+    /// (`respeed`).
+    target_speed: AtomicU64,
     /// Signal totals for `NFVIEW_AUDIO_STATS=1`; `None` when not enabled.
     stats: Option<Stats>,
 }
@@ -336,11 +383,39 @@ struct ClockAt {
     /// Clock epoch (`Queue::epoch`, the generation of the last `reset`). A callback that took
     /// samples of an other epoch does not move it.
     generation: u64,
+    /// Speed pieces since `set_clock` (UX-SPEED), the last `SEGS`: (output frame, media
+    /// frames since the origin there, speed from there). One piece at speed 1: media frames =
+    /// output frames.
+    segs: [(u64, f64, f64); SEGS],
+    nsegs: usize,
 }
 
+const SEGS: usize = 4;
+
 impl ClockAt {
-    fn new(origin: f64, generation: u64) -> Self {
-        ClockAt { base: 0, n: 0, at: None, origin, last: origin, generation }
+    fn new(origin: f64, generation: u64, speed: f64) -> Self {
+        ClockAt { base: 0, n: 0, at: None, origin, last: origin, generation, segs: [(0, 0.0, speed); SEGS], nsegs: 1 }
+    }
+
+    /// Media frames since the origin at output frame `x` (after `set_clock`).
+    fn media_at(&self, x: f64) -> f64 {
+        let segs = &self.segs[..self.nsegs];
+        let s = segs.iter().rev().find(|s| s.0 as f64 <= x).unwrap_or(&segs[0]);
+        s.1 + (x - s.0 as f64) * s.2
+    }
+
+    /// The output from frame `at` on plays at `speed`.
+    fn speed_from(&mut self, at: u64, speed: f64) {
+        if self.segs[self.nsegs - 1].2 == speed {
+            return;
+        }
+        let m = self.media_at(at as f64);
+        if self.nsegs == SEGS {
+            self.segs.copy_within(1.., 0);
+            self.nsegs -= 1;
+        }
+        self.segs[self.nsegs] = (at, m, speed);
+        self.nsegs += 1;
     }
 }
 
@@ -351,7 +426,7 @@ impl Pcm {
                 s: VecDeque::new(),
                 generation: 0,
                 epoch: 0,
-                head: 0,
+                head: 0.0,
                 sw: Switch::default(),
                 next: VecDeque::new(),
                 done: None,
@@ -359,11 +434,16 @@ impl Pcm {
                 pushed: 0,
                 popped: 0,
                 playing: None,
+                feed_speed: 1.0,
+                tail_speed: 1.0,
+                play_speed: 1.0,
+                clock_speed: 1.0,
+                speed_marks: VecDeque::new(),
             }),
             space: Condvar::new(),
             cap: cap_frames * OUT_CH,
             played: AtomicU64::new(0),
-            at: Mutex::new(ClockAt::new(0.0, 0)),
+            at: Mutex::new(ClockAt::new(0.0, 0, 1.0)),
             callbacks: AtomicU64::new(0),
             latency_us: AtomicU64::new(0),
             latency_src: AtomicU8::new(0),
@@ -372,6 +452,7 @@ impl Pcm {
             stopped: AtomicBool::new(false),
             paused: AtomicBool::new(false),
             volume: Mutex::new(1.0),
+            target_speed: AtomicU64::new(1f64.to_bits()),
             stats: stats.then(Stats::default),
         }
     }
@@ -417,10 +498,14 @@ impl Pcm {
         }
         if q.sw.active {
             if q.sw.start.is_none() {
-                q.sw.start = Some(at_us.map_or(q.head, us_to_frames));
+                q.sw.start = Some(at_us.map_or(q.head, |u| us_to_frames(u) as f64));
             }
             q.next.extend(s.iter().copied());
         } else {
+            if q.feed_speed != q.tail_speed {
+                q.speed_marks.push_back((q.pushed, q.feed_speed));
+                q.tail_speed = q.feed_speed;
+            }
             if let Some(l) = lang {
                 let last = q.marks.back().map(|m| &m.1).or(q.playing.as_ref());
                 if last != Some(l) {
@@ -444,10 +529,11 @@ impl Pcm {
             q.generation = generation;
             q.epoch = generation;
             Self::drop_queued(&mut q);
-            q.head = us_to_frames((secs.max(0.0) * 1e6).round() as i64);
+            q.head = us_to_frames((secs.max(0.0) * 1e6).round() as i64) as f64;
+            q.clock_speed = q.play_speed;
             let mut a = self.at.lock().unwrap();
             self.played.store(0, Ordering::Relaxed);
-            *a = ClockAt::new(secs.max(0.0), generation);
+            *a = ClockAt::new(secs.max(0.0), generation, q.play_speed);
         }
         self.space.notify_all();
     }
@@ -464,8 +550,8 @@ impl Pcm {
             let mut q = self.q.lock().unwrap();
             q.generation = generation;
             q.next.clear();
-            q.sw = Switch { active: true, ..Switch::default() };
-            frames_to_us(q.head + (q.s.len() / OUT_CH) as i64)
+            q.sw = Switch { active: true, speed: q.feed_speed, ..Switch::default() };
+            frames_to_us((q.head + Self::media_ahead(&q, q.s.len())).round() as i64)
         };
         self.space.notify_all();
         end
@@ -502,6 +588,71 @@ impl Pcm {
         q.marks.clear();
         q.next.clear();
         q.sw = Switch::default();
+        // Nothing queued: the next push plays at the feed speed.
+        q.speed_marks.clear();
+        (q.tail_speed, q.play_speed) = (q.feed_speed, q.feed_speed);
+    }
+
+    /// Media frames of the first `n` samples (f32 values) of `s`, at their speeds.
+    fn media_ahead(q: &Queue, n: usize) -> f64 {
+        let end = q.popped + n as u64;
+        let (mut from, mut speed, mut m) = (q.popped, q.play_speed, 0.0);
+        for &(i, sp) in &q.speed_marks {
+            if i >= end {
+                break;
+            }
+            let i = i.max(from);
+            m += ((i - from) / OUT_CH as u64) as f64 * speed;
+            (from, speed) = (i, sp);
+        }
+        m + ((end - from) / OUT_CH as u64) as f64 * speed
+    }
+
+    /// Playback speed asked for (UX-SPEED, REQ-UX-025): the audio decode thread applies it
+    /// with `respeed`. The clock follows the samples played.
+    pub fn set_target_speed(&self, speed: f64) {
+        self.target_speed.store(speed.to_bits(), Ordering::SeqCst);
+    }
+
+    pub fn target_speed(&self) -> f64 {
+        f64::from_bits(self.target_speed.load(Ordering::SeqCst))
+    }
+
+    /// The audio decode thread changes the speed of the PCM it pushes to `speed` (UX-SPEED).
+    /// Of generation `generation`, the queued PCM after the first `keep_frames` output frames
+    /// is dropped (`Respeed::Cut`, with the media time of the cut): the thread pushes it again
+    /// at the new speed, so the change is heard after `keep_frames`. The clock does not jump:
+    /// it counts the media time of the samples played. During a track switch nothing
+    /// changes (`Respeed::Later`). An other generation: nothing queued to drop.
+    pub fn respeed(&self, generation: u64, keep_frames: usize, speed: f64) -> Respeed {
+        let mut guard = self.q.lock().unwrap();
+        let q = &mut *guard;
+        if q.sw.active {
+            return Respeed::Later;
+        }
+        q.feed_speed = speed;
+        if q.generation != generation {
+            if q.s.is_empty() {
+                q.speed_marks.clear();
+                (q.tail_speed, q.play_speed) = (speed, speed);
+            }
+            return Respeed::Set;
+        }
+        let keep = (keep_frames * OUT_CH).min(q.s.len());
+        let cut = q.head + Self::media_ahead(q, keep);
+        q.s.truncate(keep);
+        q.pushed = q.popped + keep as u64;
+        let pushed = q.pushed;
+        q.speed_marks.retain(|m| m.0 < pushed);
+        q.marks.retain(|m| m.0 < pushed);
+        q.tail_speed = q.speed_marks.back().map_or(q.play_speed, |m| m.1);
+        if q.s.is_empty() {
+            q.speed_marks.clear();
+            (q.tail_speed, q.play_speed) = (speed, speed);
+        }
+        drop(guard);
+        self.space.notify_all();
+        Respeed::Cut(frames_to_us(cut.round() as i64))
     }
 
     /// Current generation (`reset`).
@@ -563,7 +714,9 @@ impl Pcm {
                 let rate = OUT_RATE as f64;
                 let since = now.saturating_duration_since(at).as_secs_f64().min(a.n as f64 / rate);
                 let lat = self.latency_us.load(Ordering::Relaxed) as f64 / 1e6;
-                a.origin + (a.base as f64 / rate + since - lat).max(0.0)
+                // The output frame heard now, then its media time (UX-SPEED: at its speed).
+                let x = (a.base as f64 / rate + since - lat).max(0.0);
+                a.origin + a.media_at(x * rate) / rate
             }
         };
         let c = c.max(a.last);
@@ -575,10 +728,11 @@ impl Pcm {
     /// latency has passed, so it never reads less than `secs`.
     pub fn set_clock(&self, secs: f64) {
         let mut q = self.q.lock().unwrap();
-        q.head = us_to_frames((secs.max(0.0) * 1e6).round() as i64);
+        q.head = us_to_frames((secs.max(0.0) * 1e6).round() as i64) as f64;
+        q.clock_speed = q.play_speed;
         let mut a = self.at.lock().unwrap();
         self.played.store(0, Ordering::Relaxed);
-        *a = ClockAt::new(secs.max(0.0), a.generation);
+        *a = ClockAt::new(secs.max(0.0), a.generation, q.play_speed);
     }
     /// Output latency in seconds, and whether it came from the cpal timestamp
     /// (`None` = no callback yet, `Some(false)` = not available, treated as 0).
@@ -618,21 +772,34 @@ impl Pcm {
             out.fill(0.0);
             return;
         }
-        let (epoch, frames) = self.drain(out, now);
-        self.advance(epoch, frames, now);
+        let (epoch, frames, br) = self.drain(out, now);
+        self.advance(epoch, frames, br, now);
         self.space.notify_all();
     }
 
     /// Move queued samples to `out` (zero fill after them), and do a pending track switch
-    /// (`begin_switch`). Returns the clock epoch and the number of real frames (silence
-    /// played to reach the new track's first sample counts). No allocation, no other lock.
-    fn drain(&self, out: &mut [f32], now: Instant) -> (u64, u64) {
+    /// (`begin_switch`). Returns the clock epoch, the number of real frames (silence
+    /// played to reach the new track's first sample counts) and the speed changes met
+    /// (UX-SPEED). No allocation, no other lock.
+    fn drain(&self, out: &mut [f32], now: Instant) -> (u64, u64, Breaks) {
         let vol = *self.volume.lock().unwrap();
         let mut guard = self.q.lock().unwrap();
         let q = &mut *guard;
         let total = out.len() / OUT_CH;
         let (mut done, mut peak, mut ss, mut so) = (0usize, 0f32, 0f64, 0f64);
+        let mut br = Breaks::default();
         while done < total {
+            // Speed marks reached: the samples from here on play at their speed (UX-SPEED).
+            while let Some(&(i, sp)) = q.speed_marks.front()
+                && i <= q.popped
+            {
+                q.speed_marks.pop_front();
+                q.play_speed = sp;
+            }
+            if q.play_speed != q.clock_speed {
+                q.clock_speed = q.play_speed;
+                br.push(done as u64, q.play_speed);
+            }
             let room = total - done;
             // Frames of `s` to play before the switch point (no limit while the new PCM is
             // not ready: the old track plays on).
@@ -640,32 +807,37 @@ impl Pcm {
             if q.sw.active
                 && let Some(start) = q.sw.start
             {
-                let late = (q.head - start).clamp(0, (q.next.len() / OUT_CH) as i64);
+                // Media frames to output frames: `next` at the switch's speed, `s` at the
+                // speed of its next sample (UX-SPEED).
+                let nsp = q.sw.speed;
+                let late = (((q.head - start) / nsp).floor() as i64).clamp(0, (q.next.len() / OUT_CH) as i64);
                 if late > 0 {
                     q.next.drain(..late as usize * OUT_CH);
-                    q.sw.start = Some(start + late);
+                    q.sw.start = Some(start + late as f64 * nsp);
                 }
-                let start = start + late;
+                let start = start + late as f64 * nsp;
                 let ready = q.next.len() / OUT_CH >= SWITCH_READY_FRAMES || (q.sw.ended && !q.next.is_empty());
                 if ready {
                     if start <= q.head {
                         Self::switch_now(q, now + Duration::from_micros(frames_to_us(done as i64) as u64));
                         continue;
                     }
-                    let to_start = (start - q.head) as usize;
+                    let to_start = ((start - q.head) / q.play_speed).ceil() as usize;
                     if q.s.is_empty() {
                         // The old PCM ends just before the new one starts: silence up to it,
                         // so the clock stays on the media time of the samples.
                         let k = to_start.min(room);
                         out[done * OUT_CH..(done + k) * OUT_CH].fill(0.0);
-                        q.head += k as i64;
+                        q.head += k as f64 * q.play_speed;
                         done += k;
                         continue;
                     }
                     limit = to_start;
                 }
             }
-            let k = room.min(q.s.len() / OUT_CH).min(limit);
+            // Up to the next speed change.
+            let to_mark = q.speed_marks.front().map_or(usize::MAX, |m| ((m.0 - q.popped) / OUT_CH as u64) as usize);
+            let k = room.min(q.s.len() / OUT_CH).min(limit).min(to_mark);
             if k == 0 {
                 break;
             }
@@ -679,7 +851,7 @@ impl Pcm {
                 None => peak = peak.max(scale::<false>(o, q.s.drain(..n), vol).0),
             }
             q.popped += n as u64;
-            q.head += k as i64;
+            q.head += k as f64 * q.play_speed;
             done += k;
             // The track label changes when its first sample is played.
             while q.marks.front().is_some_and(|m| m.0 < q.popped) {
@@ -697,7 +869,7 @@ impl Pcm {
         let epoch = q.epoch;
         drop(guard);
         self.peak.fetch_max(peak.to_bits(), Ordering::Relaxed); // non-negative f32 bits sort like the values
-        (epoch, done as u64)
+        (epoch, done as u64, br)
     }
 
     /// Play the new track from now on (`drain`, at `at`): drop the rest of the old PCM.
@@ -709,19 +881,27 @@ impl Pcm {
         q.popped = q.pushed;
         q.pushed += q.s.len() as u64;
         q.playing = q.sw.lang.take();
+        // The new PCM plays at the switch's speed (a speed change waits for the switch).
+        q.speed_marks.clear();
+        (q.tail_speed, q.play_speed) = (q.sw.speed, q.sw.speed);
         let gap = q.sw.gap_at.map_or(Duration::ZERO, |g| at.saturating_duration_since(g));
         q.done = Some(SwitchDone { generation: q.generation, at, gap, at_end });
         q.sw = Switch::default();
     }
 
-    /// Count `frames` of clock epoch `epoch` as played at `now`. Dropped when `reset`
-    /// started an other epoch since `drain` (the frames belong to the old origin).
-    fn advance(&self, epoch: u64, frames: u64, now: Instant) {
+    /// Count `frames` of clock epoch `epoch` as played at `now`, with the speed changes `br`
+    /// among them. Dropped when `reset` started an other epoch since `drain` (the frames
+    /// belong to the old origin).
+    fn advance(&self, epoch: u64, frames: u64, br: Breaks, now: Instant) {
         let mut a = self.at.lock().unwrap();
         if a.generation != epoch {
             return;
         }
-        a.base = self.played.fetch_add(frames, Ordering::Relaxed);
+        let base = self.played.fetch_add(frames, Ordering::Relaxed);
+        for &(at, speed) in &br.v[..br.n] {
+            a.speed_from(base + at, speed);
+        }
+        a.base = base;
         a.n = frames;
         a.at = Some(now);
     }
@@ -924,10 +1104,10 @@ mod tests {
         let t = play(&p, t, 0.1);
         // A callback takes 10 ms of generation 1; a seek (reset) comes before it counts them.
         let mut out = vec![0f32; OUT_RATE as usize / 100 * OUT_CH];
-        let (g, frames) = p.drain(&mut out, t);
+        let (g, frames, br) = p.drain(&mut out, t);
         assert_eq!((g, frames), (1, 480));
         p.reset(2, 300.0);
-        p.advance(g, frames, t);
+        p.advance(g, frames, br, t);
         assert_eq!(p.played_frames(), 0, "old frames not added to the new origin");
         assert_eq!(p.clock_at(t + Duration::from_millis(50)), 300.0);
         // Frames of the new generation count.
@@ -1181,5 +1361,71 @@ mod tests {
         st.add(1.0, 0.25, 5);
         assert_eq!(st.take(), (15, 2.5, 0.75));
         assert_eq!(st.take(), (0, 0.0, 0.0));
+    }
+
+    /// UX-SPEED: PCM pushed at 1.5x moves the clock 1.5 s of media per second of output,
+    /// at 0.5x 0.5 s. The clock follows the speed of the samples heard (after the latency).
+    #[test]
+    fn clock_runs_at_the_speed_of_the_samples() {
+        for speed in [0.5, 1.5] {
+            let p = Pcm::new(OUT_RATE as usize * 3, false);
+            p.reset(0, 10.0);
+            assert_eq!(p.respeed(1, RESPEED_KEEP, speed), Respeed::Set, "other generation: nothing queued");
+            assert!(p.push_gen(0, &vec![0.1; OUT_RATE as usize * 2 * OUT_CH], None));
+            let t = play(&p, Instant::now(), 0.5);
+            let c0 = p.clock_at(t);
+            let t = play(&p, t, 1.0);
+            let c1 = p.clock_at(t);
+            assert!((c1 - c0 - speed).abs() < 0.005, "speed {speed}: {c0} -> {c1}");
+        }
+    }
+
+    const RESPEED_KEEP: usize = OUT_RATE as usize / 10;
+
+    /// A speed change: the queued PCM after 0.1 s is dropped at the media time of the cut, the
+    /// decode thread pushes it again at the new speed, the clock goes on without a jump and
+    /// changes its rate when the new samples are heard.
+    #[test]
+    fn respeed_cuts_the_queue_and_the_clock_does_not_jump() {
+        let p = Pcm::new(OUT_RATE as usize * 3, false);
+        p.reset(0, 0.0);
+        let en: Arc<str> = Arc::from("en");
+        assert!(p.push_gen(0, &vec![0.1; OUT_RATE as usize * OUT_CH], Some(&en)));
+        let t = play(&p, Instant::now(), 0.3);
+        // Queued: 0.7 s at 1x, from media 0.3 s. Keep 0.1 s: cut at 0.4 s.
+        assert_eq!(p.respeed(0, RESPEED_KEEP, 1.5), Respeed::Cut(400_000));
+        assert_eq!(p.queued_frames(), RESPEED_KEEP);
+        // The rest (0.6 s of media) again at 1.5x: 0.4 s of output.
+        assert!(p.push_at(0, Some(400_000), &vec![0.2; OUT_RATE as usize * 4 / 10 * OUT_CH], Some(&en)));
+        // Steps of 10 ms: no jump (at most 1.5 x 10 ms, and a little for the interpolation).
+        let (mut t, mut last) = (t, p.clock_at(t));
+        let mut steps = Vec::new();
+        for _ in 0..40 {
+            t = play(&p, t, 0.01);
+            let c = p.clock_at(t);
+            steps.push(c - last);
+            assert!(c - last >= 0.0 && c - last <= 0.0151, "{last} -> {c}");
+            last = c;
+        }
+        // 1x before the new samples are heard, 1.5x after.
+        assert!((steps[2] - 0.01).abs() < 1e-6, "{steps:?}");
+        assert!((steps[30] - 0.015).abs() < 1e-6, "{steps:?}");
+        // All played: media time 1.0 s less the output latency at 1.5x.
+        let t = play(&p, t, 0.2);
+        let c = p.clock_at(t);
+        assert!((c - (1.0 - 1.5 * LAT.as_secs_f64())).abs() < 0.002, "{c}");
+        assert_eq!(p.track().as_deref(), Some("en"));
+    }
+
+    /// During a track switch the speed waits; the switch end media time counts the speed.
+    #[test]
+    fn respeed_waits_for_a_switch() {
+        let p = Pcm::new(OUT_RATE as usize * 3, false);
+        p.reset(0, 0.0);
+        assert_eq!(p.respeed(0, RESPEED_KEEP, 1.5), Respeed::Cut(0));
+        assert!(p.push_gen(0, &vec![0.1; OUT_RATE as usize * OUT_CH], None));
+        // 1 s of output at 1.5x ends at media 1.5 s.
+        assert_eq!(p.begin_switch(1), 1_500_000);
+        assert_eq!(p.respeed(1, RESPEED_KEEP, 1.0), Respeed::Later);
     }
 }

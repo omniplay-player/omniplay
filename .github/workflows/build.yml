@@ -19,12 +19,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: System packages (libav, ALSA, clang for bindgen)
+      - name: System packages (libav incl. libavfilter, ALSA, clang for bindgen)
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             pkg-config clang libclang-dev \
-            libavcodec-dev libavutil-dev libswresample-dev libasound2-dev
+            libavcodec-dev libavutil-dev libswresample-dev libavfilter-dev libasound2-dev
       - name: Rust toolchain
         run: |
           rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy

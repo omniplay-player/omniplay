@@ -174,3 +174,10 @@ DEF-NF-WEB-ORDER-SEARCH 已登錄（0.5.0 目標任務）。交接單是 `docs/t
 
 - 凍結期間 pm 不 commit。重新同步後再更新 backlog。
 - 0.5.0 的其他任務照更新 11 的順序，凍結結束後繼續派。
+
+## 更新 15（2026-12-17，決定 116 補充 2）
+
+- repo 維持公開，不改回 private。
+- TD-SCRUB-USERNAME 合併後，馬上凍結並做 HIST-REWRITE，不等其他任務。
+- PUB-REPO 只剩 Windows Actions。GitHub Support 處理完、lead 再掃描 1 次 0 筆後派。
+- 更新 14 的表照舊，第 4 列改成「swe 做 Windows Actions」。

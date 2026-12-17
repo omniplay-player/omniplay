@@ -151,3 +151,11 @@ DEF-NF-WEB-ORDER-SEARCH 已登錄（0.5.0 目標任務）。交接單是 `docs/t
 | 3 | UX-STYLE-PLAYER | design-N | 條件已滿足 |
 | 4 | PUB-SNAPSHOT | swe | TD-SCRUB-USERNAME 合併後 |
 | 5～7 | UX-SKIP、UX-MYLIST、UX-SPEED | design-N | 不變 |
+
+## 更新 13（2026-12-17，PUB-REPO）
+
+- 使用者決定直接公開 `wusung/omniplay`，不建新 repo。
+- PUB-SNAPSHOT 改名 PUB-REPO。這個任務還沒派工。
+- 範圍：TD-SCRUB-USERNAME 合併，lead 掃描 main 為 0 筆後，改成 public。再加 Windows 的 GitHub Actions。
+- git 歷史要不要另外處理，等使用者決定。決定前不改公開設定。
+- 順序不變：更新 12 表中的 PUB-SNAPSHOT 讀成 PUB-REPO。

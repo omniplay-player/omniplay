@@ -2232,3 +2232,11 @@ sa 的問題（`dccc0f0`）：觸控板能不能分出手指離開的時間點�
 2. **Claude 專案目錄名稱 `-home-<名稱>-`：** 換成 `-home-user-`。TD-SCRUB-USERNAME（#311）在 main 的寫法也用 `-home-user-`，lead 通知 swe-163。
 3. **`GitHub <noreply@github.com>` 的提交者：** 也改成 `wusung <wusung@users.noreply.github.com>`。
 4. **repo 已經是 public：** lead 已請 coordinator 向使用者確認後改回 private。改寫照原定順序，第 7 步才再改成 public。
+
+#### 決定 116 補充 2（repo 維持公開，2026-12-17）
+
+使用者說：「維持公開。」
+
+1. 不改回 private。去識別化在公開的狀態下做。補充第 4 點作廢。
+2. 順序不變，但盡快做完：TD-SCRUB-USERNAME 合併後馬上凍結與改寫，不等其他任務。
+3. 第 7 步只剩：GitHub Support 處理完後，lead 再掃描 1 次，以及 PUB-REPO 的 Windows Actions。不再有「改成 public」這一步。

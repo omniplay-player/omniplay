@@ -115,6 +115,7 @@ sa（REQ）→ pm（backlog Pending）→ lead（issue＋worktree）→ swe-N（
 - 數字（時間、CPU、記憶體、樣本數）從指令輸出複製，不估計。
 - commit 只提交自己改的檔案：`git commit -m "<TaskID>: <說明>" -- <檔案>`。不用 `git add -A`。
 - 禁止的 git 操作：`reset --hard`、`clean`、`stash`、改寫歷史、刪除分支或 tag。
+  - 例外（只有 1 次）：公開 repo 前的去識別化。platform 用 `git filter-repo` 改寫所有分支與 tag，再強制 push。順序與範圍見 lead 決定 116（`handoff/KICKOFF-lead.md`）。這次做完後，改寫歷史與強制 push 仍然禁止。
 - push：只有 platform 可以執行。main 在合併、build、test 都通過後執行 `git push origin main`。release 分支與 `v*` tag 只經 `tools/release.py` push。其他角色不 push。
 - 交接單不清楚時，在 Reply 區寫 `Needs Clarification` 並列出缺少的資訊，再通知派工方。不要猜。
 - 通知別的角色：`herdr agent prompt <pane> "<TaskID> <狀態>，見 <檔案絕對路徑>"`。內容寫在檔案裡，prompt 只放一句。不要 prompt 自己的 pane。

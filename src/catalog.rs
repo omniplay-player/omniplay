@@ -176,6 +176,21 @@ pub struct EpisodeRef {
     pub season: Option<u32>,
 }
 
+/// The current episode of a show, for its card (UX-CARD, lead decision 112, REQ-UX-004, 006):
+/// Falcor `["videos",<show id>,"current",ITEM_FIELDS]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CurrentEp {
+    pub id: String,
+    /// Season and episode number, when the summary gives them (`season`, `episode`, as in the
+    /// episode list).
+    pub season: Option<u32>,
+    pub number: Option<u32>,
+    pub title: String,
+    pub runtime_s: Option<u32>,
+    /// None: no bookmark (-1).
+    pub bookmark_s: Option<u32>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Season {
     pub id: String,
@@ -743,6 +758,18 @@ impl Catalog {
         Ok(page)
     }
 
+    /// The current episode of each show of `ids` (UX-CARD, lead decision 112): one request,
+    /// `["videos",[<ids>],"current",ITEM_FIELDS]`. The `current` node is read as
+    /// `details` reads it (`current_episode`). A show without one is not in the result. Not
+    /// cached here: the browse model keeps the result until the home loads again.
+    pub fn current(&self, ids: &[u64]) -> Res<Vec<(u64, CurrentEp)>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let g = self.path_request("current", &[json!(["videos", ids, "current", ITEM_FIELDS])])?;
+        Ok(ids.iter().filter_map(|&id| Some((id, parse_current(&g, id)?))).collect())
+    }
+
     /// The postplay data of `id` (the episode that plays): Falcor `["videos",<id>,"postplay"]`.
     /// None when there is none, its format is not known, or the request fails; one log line
     /// `postplay: none (<reason>)` then. The reason has no response body.
@@ -1187,6 +1214,26 @@ fn current_episode(g: &Value, v: &Value) -> Option<EpisodeRef> {
     Some(EpisodeRef { id: id.to_string(), season: secs(sum.and_then(|s| s.get("season"))).filter(|&n| n > 0) })
 }
 
+/// The current episode of show `id` in graph `g` (`Catalog::current`): the node `current` refers
+/// to, as `current_episode` finds it, with its title, runtime and bookmark. Missing fields are
+/// None; no node is None.
+fn parse_current(g: &Value, id: u64) -> Option<CurrentEp> {
+    let v = g.get("videos").and_then(|vs| vs.get(id.to_string())).and_then(|v| resolve(g, v))?;
+    let raw = v.get("current")?;
+    let node = resolve(g, raw)?;
+    let sum = field(g, node, "summary");
+    let ep = num(sum.and_then(|s| s.get("id"))).or_else(|| ref_id(raw))?;
+    let pos = |k: &str| secs(sum.and_then(|s| s.get(k))).filter(|&n| n > 0);
+    Some(CurrentEp {
+        id: ep.to_string(),
+        season: pos("season"),
+        number: pos("episode"),
+        title: str_field(g, node, "title"),
+        runtime_s: secs(field(g, node, "runtime")),
+        bookmark_s: secs(field(g, node, "bookmarkPosition")),
+    })
+}
+
 /// The billboard of a `billboard` list node: its first item, with synopsis and backdrop.
 fn parse_billboard(g: &Value, list: &Value) -> Option<Box<Billboard>> {
     let (_, entry) = list_entries(g, list).into_iter().next()?;
@@ -1563,6 +1610,10 @@ impl service::Source for Catalog {
     }
     fn postplay(&self, id: &str) -> Option<PostPlay> {
         Catalog::postplay(self, service::netflix_id(id)?)
+    }
+    fn current(&self, ids: &[String]) -> Res<Vec<(String, CurrentEp)>> {
+        let nums: Vec<u64> = ids.iter().filter_map(|id| service::netflix_id(id)).collect();
+        Ok(Catalog::current(self, &nums)?.into_iter().map(|(id, c)| (id.to_string(), c)).collect())
     }
 }
 
@@ -2139,6 +2190,63 @@ mod tests {
         assert_eq!(t.cat.details(33333310).unwrap().current_episode, Some(EpisodeRef { id: "33333411".into(), season: None }));
         assert_eq!(t.cat.details(33333320).unwrap().current_episode, None, "no current");
         assert_eq!(t.cat.details(1).unwrap().current_episode, None, "a movie");
+    }
+
+    /// UX-CARD (lead decision 112): one request for all the shows, `current` read as `details`
+    /// reads it, with the episode's title, season, number, runtime and bookmark.
+    #[test]
+    fn current_batch() {
+        let t = fake(|p| {
+            assert_eq!(p, [json!(["videos", [33333300, 33333310, 33333320], "current", ITEM_FIELDS])]);
+            ok(json!({"videos": {
+                "33333300": {"current": rf(json!(["videos", "33333402"]))},
+                "33333402": {
+                    "title": atom(json!("集名")),
+                    "summary": atom(json!({"id": 33333402, "type": "episode", "season": 2, "episode": 4})),
+                    "runtime": atom(json!(3540)),
+                    "bookmarkPosition": atom(json!(1140)),
+                },
+                // Ref only: the id of the ref, the rest empty.
+                "33333310": {"current": rf(json!(["videos", "33333411"]))},
+                "33333411": {"bookmarkPosition": atom(json!(-1))},
+                // No current.
+                "33333320": {"title": atom(json!("x"))},
+            }}))
+        });
+        let got = t.cat.current(&[33333300, 33333310, 33333320]).unwrap();
+        assert_eq!(
+            got,
+            [
+                (33333300, CurrentEp { id: "33333402".into(), season: Some(2), number: Some(4), title: "集名".into(), runtime_s: Some(3540), bookmark_s: Some(1140) }),
+                (33333310, CurrentEp { id: "33333411".into(), season: None, number: None, title: String::new(), runtime_s: None, bookmark_s: None }),
+            ]
+        );
+        assert_eq!(t.posts(), 1);
+        // The `Source` call: string ids; a non-Netflix id is left out.
+        let s = service::Source::current(&t.cat, &["33333300".into(), "x".into(), "33333310".into(), "33333320".into()]).unwrap();
+        assert_eq!(s.iter().map(|(id, c)| (id.as_str(), c.id.as_str())).collect::<Vec<_>>(), [("33333300", "33333402"), ("33333310", "33333411")]);
+    }
+
+    /// UX-CARD: no id, no request; missing or odd fields never panic; a failed request is an
+    /// error (the card shows no progress).
+    #[test]
+    fn current_missing_fields() {
+        let t = fake(|_| panic!("no request for no id"));
+        assert_eq!(t.cat.current(&[]), Ok(Vec::new()));
+        for g in [
+            json!({}),
+            json!({"videos": {}}),
+            json!({"videos": {"5": 7}}),
+            json!({"videos": {"5": {"current": "x"}}}),
+            json!({"videos": {"5": {"current": rf(json!(["videos", "6"]))}}}),
+            json!({"videos": {"5": {"current": {"$type": "atom"}}}}),
+        ] {
+            assert_eq!(parse_current(&g, 5).map(|c| c.id), None, "{g}");
+        }
+        let odd = json!({"videos": {"5": {"current": rf(json!(["videos", "6"]))}, "6": {"summary": atom(json!({"id": "6", "season": "x", "episode": -1})), "runtime": atom(json!("z")), "title": atom(json!(3))}}});
+        assert_eq!(parse_current(&odd, 5), Some(CurrentEp { id: "6".into(), season: None, number: None, title: String::new(), runtime_s: None, bookmark_s: None }));
+        let t2 = fake(|_| Ok((500, String::new())));
+        assert!(t2.cat.current(&[5]).is_err());
     }
 
     #[test]

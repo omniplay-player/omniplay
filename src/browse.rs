@@ -61,7 +61,7 @@
 
 use crate::browse_relogin::{self, Auth, Auths, Watch};
 use crate::catalog_cache::{self, Cached};
-use crate::catalog::{Billboard, CatalogError, Details, Episode, Home, Image, Kind, Page, Row, RowId, RowOutcome, Season, TitleRef, PAGE};
+use crate::catalog::{Billboard, CatalogError, CurrentEp, Details, Episode, Home, Image, Kind, Page, Row, RowId, RowOutcome, Season, TitleRef, PAGE};
 use crate::engine::{self, Engine};
 use crate::playreport::{self, PlayReport};
 use crate::poster::{self, Posters};
@@ -294,6 +294,9 @@ const FAKE_HOME: &str = "home.json";
 /// Additions to `FAKE_HOME` (UX-HOME), optional: `{"billboard": <title id>, "rows": [rows as in
 /// `FAKE_HOME`, put after its rows]}`. Without the file the fake home is as before.
 pub const FAKE_HOME_UX: &str = "home-ux.json";
+/// The card test titles (UX-CARD, `gen-ux-card.py`): the "continue watching" row of `home.json`
+/// ends with 2 of them.
+pub const FAKE_TITLES_CARD: &str = "titles-ux-card.json";
 
 impl FakeSource {
     /// The Netflix fake of `dir`.
@@ -683,6 +686,24 @@ impl Source for FakeSource {
             .collect();
         Ok(Home { generation, rows, billboard: None })
     }
+
+    /// The `current_episode` of each show of `ids` (UX-CARD), with the season, number, title,
+    /// runtime and bookmark of that episode in the title file. One line `[fake] current ids=<n>`
+    /// per call (one call is one request of the real catalog).
+    fn current(&self, ids: &[String]) -> Res<Vec<(String, CurrentEp)>> {
+        eprintln!("[fake] current ids={}", ids.len());
+        self.gate("current")?;
+        Ok(ids
+            .iter()
+            .filter_map(|id| {
+                let t = self.titles.get(id)?;
+                let cur = t.details.current_episode.as_ref()?;
+                let (s, e) = t.seasons.iter().find_map(|(s, eps)| Some((s, eps.iter().find(|e| e.id == cur.id)?)))?;
+                let ep = CurrentEp { id: e.id.clone(), season: Some(s.number).filter(|&n| n > 0), number: Some(e.number).filter(|&n| n > 0), title: e.title.clone(), runtime_s: e.runtime_s, bookmark_s: e.bookmark_s };
+                Some((id.clone(), ep))
+            })
+            .collect())
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -780,6 +801,10 @@ impl Source for Injected {
         self.gate("postplay").ok()?;
         self.inner.postplay(id)
     }
+    fn current(&self, ids: &[String]) -> Res<Vec<(String, CurrentEp)>> {
+        self.gate("current")?;
+        self.inner.current(ids)
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -801,6 +826,9 @@ pub enum Job {
     Page { service: ServiceId, kind: NavPage },
     /// More items for row `index` of page `kind` (as `Row` for the home).
     PageRow { service: ServiceId, kind: NavPage, index: usize, row: Row, from: u32 },
+    /// The current episode of shows `ids` for their cards (UX-CARD, `Source::current`). Not in a
+    /// lane: each one starts at once, so none is replaced by a later one.
+    Current { service: ServiceId, ids: Vec<String> },
 }
 
 /// Job kind, and the service for the kinds with one lane per service.
@@ -818,6 +846,7 @@ impl Job {
             Job::Relogin(_) => 6,
             Job::PageRow { .. } => 7,
             Job::Page { kind, .. } => 8 + NavPage::ALL.iter().position(|k| k == kind).unwrap_or(0),
+            Job::Current { .. } => 8 + NavPage::ALL.len(),
         }
     }
 
@@ -856,7 +885,13 @@ impl Job {
     /// The service whose `Source` runs the job.
     pub(crate) fn service(&self) -> ServiceId {
         match self {
-            Job::Home(s) | Job::Row { service: s, .. } | Job::Search { service: s, .. } | Job::Relogin(s) | Job::Page { service: s, .. } | Job::PageRow { service: s, .. } => *s,
+            Job::Home(s)
+            | Job::Row { service: s, .. }
+            | Job::Search { service: s, .. }
+            | Job::Relogin(s)
+            | Job::Page { service: s, .. }
+            | Job::PageRow { service: s, .. }
+            | Job::Current { service: s, .. } => *s,
             Job::Details(k) | Job::Seasons(k) | Job::Episodes { season: k, .. } => k.service,
         }
     }
@@ -868,7 +903,13 @@ impl Job {
             Job::Episodes { .. } => Slot::Episodes,
             Job::Search { .. } => Slot::Search,
             Job::Page { .. } | Job::PageRow { .. } => Slot::Nav,
+            Job::Current { .. } => Slot::Card,
         }
+    }
+
+    /// Runs at once, outside the lanes (`Loader::submit`).
+    fn unqueued(&self) -> bool {
+        matches!(self, Job::Current { .. })
     }
 }
 
@@ -885,6 +926,7 @@ pub enum Reply {
     /// The home of a service whose login expired (M5): its catalog cache, when there is one
     /// not older than 7 days.
     Expired(Option<Cached>),
+    Current(Res<Vec<(String, CurrentEp)>>),
 }
 
 /// A finished request: the job, the generation it was sent with, and the result.
@@ -905,6 +947,7 @@ pub(crate) fn run_job(src: &dyn Source, job: &Job) -> Reply {
         Job::Search { term, .. } => Reply::Search(src.search(term, 0)),
         Job::Page { kind, .. } => Reply::Page(src.page(*kind, HOME_ROWS, PER_ROW)),
         Job::PageRow { row, from, .. } => Reply::Row(src.row_op(row, *from, HOME_ROWS, PER_ROW)),
+        Job::Current { ids, .. } => Reply::Current(src.current(ids)),
     }
 }
 
@@ -918,6 +961,7 @@ fn error_reply(job: &Job, e: CatalogError) -> Reply {
         Job::Search { .. } => Reply::Search(Err(e)),
         Job::Page { .. } => Reply::Page(Err(PageError::Failed(e))),
         Job::PageRow { .. } => Reply::Row(Err(e)),
+        Job::Current { .. } => Reply::Current(Err(e)),
     }
 }
 
@@ -988,7 +1032,7 @@ impl Loader {
             self.rows.retain(|(j, _)| j.row_key().is_none_or(|(rs, tab, _)| rs != s || tab.is_some()));
         }
         let lane = job.lane();
-        if !self.busy.contains(&lane) {
+        if job.unqueued() || !self.busy.contains(&lane) {
             self.start(job, pgen);
         } else if let Some(key) = job.row_key() {
             match self.rows.iter_mut().find(|(j, _)| j.row_key() == Some(key)) {
@@ -1014,7 +1058,9 @@ impl Loader {
 
     fn start(&mut self, job: Job, pgen: u64) {
         let lane = job.lane();
-        self.busy.insert(lane);
+        if !job.unqueued() {
+            self.busy.insert(lane);
+        }
         let (src, tx, wake) = (self.sources.get(&job.service()).cloned(), self.tx.clone(), self.wake.clone());
         let auth = self.auth.get(&job.service()).cloned();
         let failed = job.clone();
@@ -1051,6 +1097,10 @@ impl Loader {
     pub fn poll(&mut self) -> Vec<Done> {
         let mut out = Vec::new();
         while let Ok(d) = self.rx.try_recv() {
+            if d.job.unqueued() {
+                out.push(d);
+                continue;
+            }
             let lane = d.job.lane();
             let service = d.job.service();
             self.busy.remove(&lane);
@@ -1123,6 +1173,9 @@ enum Slot {
     Search = 3,
     /// The top bar pages (UX-NAV-BAR): one generation for all of them.
     Nav = 4,
+    /// The current episodes of show cards (UX-CARD): one generation per service, new with each
+    /// home of the service (the cache goes with it).
+    Card = 5,
 }
 
 pub struct RowState {
@@ -1310,7 +1363,25 @@ pub struct Model {
     added: Vec<ServiceId>,
     /// The top bar pages (UX-NAV-BAR, `browse_nav`).
     pub nav: NavState,
+    /// The current episode of show cards (UX-CARD, lead decision 112), by title, until the home
+    /// of the service loads again. Shared by the open cards and the "continue watching" row.
+    pub cur: HashMap<TitleKey, Cur>,
 }
+
+/// The current episode of a show card (`Model::cur`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Cur {
+    /// Asked for (`Job::Current`).
+    Pending,
+    /// None: the show has none.
+    Ready(Option<CurrentEp>),
+    /// The request failed: the card shows no progress and no episode (not asked again until the
+    /// home loads again).
+    Failed,
+}
+
+/// The "continue watching" row (`Row::context`).
+pub const CONTINUE: &str = "continueWatching";
 
 /// A title to play from the details page.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1323,8 +1394,13 @@ pub struct PlayReq {
 
 /// Fraction watched of a "continue watching" item, when both times are known.
 pub fn progress(t: &TitleRef) -> Option<f32> {
-    match (t.bookmark_s, t.runtime_s) {
-        (Some(b), Some(r)) if r > 0 => Some((b as f32 / r as f32).clamp(0.0, 1.0)),
+    watched(t.bookmark_s, t.runtime_s).map(|w| w.0)
+}
+
+/// Fraction watched, watched seconds and total seconds, when both times are known.
+pub fn watched(bookmark_s: Option<u32>, runtime_s: Option<u32>) -> Option<(f32, u32, u32)> {
+    match (bookmark_s, runtime_s) {
+        (Some(b), Some(r)) if r > 0 => Some(((b as f32 / r as f32).clamp(0.0, 1.0), b.min(r), r)),
         _ => None,
     }
 }
@@ -1365,6 +1441,7 @@ impl Model {
             play_when_ready: None,
             added: Vec::new(),
             nav: NavState::default(),
+            cur: HashMap::new(),
         };
         // Held services have no profile yet: no page of theirs opens before `load_service`.
         m.nav.held = held.iter().copied().filter(|s| list.contains(s)).collect();
@@ -1503,7 +1580,7 @@ impl Model {
 
     fn gen_key(job: &Job) -> GenKey {
         match job.slot() {
-            s @ (Slot::Home | Slot::Search) => (s, Some(job.service())),
+            s @ (Slot::Home | Slot::Search | Slot::Card) => (s, Some(job.service())),
             s => (s, None),
         }
     }
@@ -1582,6 +1659,7 @@ impl Model {
             (Job::Search { service, term }, Reply::Search(r)) => self.search_done(service, term, r, now),
             (Job::Page { service, kind }, Reply::Page(r)) => self.page_done(service, kind, r, now),
             (Job::PageRow { service, index, from, .. }, Reply::Row(r)) => self.row_done(service, index, from, r, now),
+            (Job::Current { service, ids }, Reply::Current(r)) => self.current_done(service, ids, r, now),
             (j, r) => self.log(now, format!("reply does not match its job: {j:?} {r:?}")),
         }
     }
@@ -1630,6 +1708,7 @@ impl Model {
                 let focus = self.home.focus;
                 self.set_billboard(service, h.billboard.take(), now);
                 self.set_rows(service, h, None);
+                self.home_current(service, now);
                 if let Some(sec) = self.section_mut(service) {
                     sec.load = Load::Ready;
                     sec.expired = None;
@@ -1826,6 +1905,7 @@ impl Model {
                 rs.next = p.next.filter(|_| rs.row.items.len() < rs.row.length && count > 0);
                 let (total, next) = (rs.row.items.len(), rs.next);
                 self.log(now, format!("row={index} more from={from} count={count} total={total} next={}", next.map_or("-".into(), |n| n.to_string())));
+                self.row_current(gi, from as usize, now);
             }
             Ok(RowOutcome::Refreshed { mut home, index: ni, matched, page }) => {
                 // The home came again: its billboard too (UX-HOME review nit 3).
@@ -1846,6 +1926,7 @@ impl Model {
                 }
                 let new_row = range.start + local.unwrap_or(ni);
                 self.log(now, format!("row={gi} home refreshed matched={matched} new_row={new_row}"));
+                self.home_current(service, now);
                 self.log_focus(now);
             }
             Err(e) => {
@@ -1854,6 +1935,88 @@ impl Model {
                 }
                 self.log(now, format!("error page=home row={gi} ({e})"));
             }
+        }
+    }
+
+    // ---- current episodes of show cards (UX-CARD) ----
+
+    /// The home of `service` came (again): its current episodes go (lead decision 112), and the
+    /// shows of its "continue watching" rows without progress in the home data are asked for.
+    fn home_current(&mut self, service: ServiceId, now: Instant) {
+        self.cur.retain(|k, _| k.service != service);
+        self.bump_key((Slot::Card, Some(service)));
+        for ri in self.rows_of(service) {
+            self.row_current(ri, 0, now);
+        }
+    }
+
+    /// Items `from..` of home row `ri` came: when it is the "continue watching" row, one request
+    /// for the current episode of its shows that have no progress in the home data and no
+    /// entry yet (lead decision 112 supplement: one request per page, this row only).
+    fn row_current(&mut self, ri: usize, from: usize, now: Instant) {
+        let Some(rs) = self.home.rows.get(ri).filter(|rs| rs.row.context == CONTINUE) else { return };
+        let service = rs.service;
+        let ids: Vec<String> = rs.row.items.iter().skip(from).filter(|t| t.kind == Kind::Show && progress(t).is_none()).map(|t| t.id.clone()).collect();
+        self.want_current(service, ids, "row", now);
+    }
+
+    /// One request for the current episode of the shows `ids` of `service` that have no entry
+    /// yet. `why`: `row` (the "continue watching" row) or `card` (a card opens). The log line
+    /// has the number of ids only (no title).
+    pub(crate) fn want_current(&mut self, service: ServiceId, ids: Vec<String>, why: &str, now: Instant) {
+        let ids: Vec<String> = ids.into_iter().filter(|id| !self.cur.contains_key(&key(service, id))).collect();
+        if ids.is_empty() {
+            return;
+        }
+        for id in &ids {
+            self.cur.insert(key(service, id), Cur::Pending);
+        }
+        self.log(now, format!("card current request service={} why={why} ids={}", service.name(), ids.len()));
+        self.send(Job::Current { service, ids }, false);
+    }
+
+    fn current_done(&mut self, service: ServiceId, ids: Vec<String>, r: Res<Vec<(String, CurrentEp)>>, now: Instant) {
+        match r {
+            Ok(list) => {
+                let mut got: HashMap<String, CurrentEp> = list.into_iter().collect();
+                let found = ids.iter().filter(|id| got.contains_key(*id)).count();
+                for id in ids.iter() {
+                    self.cur.insert(key(service, id), Cur::Ready(got.remove(id)));
+                }
+                self.log(now, format!("card current ready service={} ids={} found={found}", service.name(), ids.len()));
+            }
+            Err(e) => {
+                for id in ids.iter() {
+                    self.cur.insert(key(service, id), Cur::Failed);
+                }
+                self.log(now, format!("card current failed service={} ids={} ({e})", service.name(), ids.len()));
+            }
+        }
+    }
+
+    /// The progress of title `t` of `service` on a card: fraction, watched and total seconds,
+    /// and for a show its current episode (REQ-UX-004, 006, lead decision 112).
+    /// - A movie: the home data (bookmark and runtime).
+    /// - A show: its current episode, when read (`cur`). In the "continue watching" row (`cw`)
+    ///   the home data comes first. A tile of another row (`open` false) shows no progress for
+    ///   a show.
+    pub fn card_progress(&self, service: ServiceId, t: &TitleRef, cw: bool, open: bool) -> (Option<(f32, u32, u32)>, Option<&CurrentEp>) {
+        if t.kind != Kind::Show {
+            return (watched(t.bookmark_s, t.runtime_s), None);
+        }
+        let ep = match self.cur.get(&key(service, &t.id)) {
+            Some(Cur::Ready(Some(e))) => Some(e),
+            _ => None,
+        };
+        let ep_prog = ep.and_then(|e| watched(e.bookmark_s, e.runtime_s));
+        let home = watched(t.bookmark_s, t.runtime_s).filter(|_| cw);
+        match (open, cw) {
+            (false, false) => (None, None),
+            (false, true) => (home.or(ep_prog), None),
+            (true, _) => match ep_prog {
+                Some(p) => (Some(p), ep),
+                None => (home, None),
+            },
         }
     }
 
@@ -3416,6 +3579,17 @@ struct App {
     set: ServiceSet,
     /// The transition to the next episode (REQ-UX-035).
     flow: Flow,
+    /// The home tile under the mouse and its card (UX-CARD, `hover_card`).
+    hover: Option<home::Hover>,
+    /// The card's rectangle in the last frame.
+    card_rect: Option<Rect>,
+    /// `hover_card` ran in this frame (else the card closes).
+    card_frame: bool,
+    /// The hand pointer is shown (REQ-UX-065, `cursor`).
+    hand: bool,
+    /// `NFVIEW_UI_LAYOUT=1`: layout and pointer lines for tests (REQ-UX-063, 065, 066).
+    layout_log: bool,
+    last_layout: HashMap<&'static str, String>,
 }
 
 pub struct Options {
@@ -3501,6 +3675,12 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
                 profile_worker,
                 set,
                 flow: Flow::default(),
+                hover: None,
+                card_rect: None,
+                card_frame: false,
+                hand: false,
+                layout_log: std::env::var("NFVIEW_UI_LAYOUT").is_ok_and(|v| v == "1"),
+                last_layout: HashMap::new(),
             }))
         }),
     )
@@ -4495,19 +4675,25 @@ impl App {
         }
     }
 
+    /// A tile: its picture, or without one the title on a grey box (REQ-UX-063: the picture has
+    /// the title on it, so no title text under it). `bar`: the progress bar under the picture.
     #[allow(clippy::too_many_arguments)]
-    fn tile(art: &mut Art, ui: &mut egui::Ui, clip: Rect, r: Rect, service: ServiceId, t: &TitleRef, focused: bool, id: egui::Id) -> egui::Response {
+    fn tile(art: &mut Art, ui: &mut egui::Ui, clip: Rect, r: Rect, service: ServiceId, t: &TitleRef, bar: Option<f32>, focused: bool, id: egui::Id) -> egui::Response {
         let p = ui.painter_at(clip);
         let tex = t.poster.as_ref().and_then(|img| art.texture(ui.ctx(), &key(service, &t.id), img));
         match tex {
-            Some(tex) => p.image(tex, r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE),
-            None => p.rect_filled(r, 4.0, TILE_BG),
-        };
-        let band = Rect::from_min_max(Pos2::new(r.left(), r.bottom() - 26.0), r.max);
-        p.rect_filled(band, 0.0, Color32::from_black_alpha(150));
-        let g = p.layout_no_wrap(t.title.clone(), FontId::proportional(15.0), Color32::WHITE);
-        p.with_clip_rect(band.intersect(clip)).galley(Pos2::new(band.left() + 8.0, band.center().y - g.size().y / 2.0), g, Color32::WHITE);
-        if let Some(f) = progress(t) {
+            Some(tex) => {
+                p.image(tex, r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+            }
+            None => {
+                p.rect_filled(r, 4.0, TILE_BG);
+                let band = Rect::from_min_max(Pos2::new(r.left(), r.bottom() - 26.0), r.max);
+                p.rect_filled(band, 0.0, Color32::from_black_alpha(150));
+                let g = p.layout_no_wrap(t.title.clone(), FontId::proportional(15.0), Color32::WHITE);
+                p.with_clip_rect(band.intersect(clip)).galley(Pos2::new(band.left() + 8.0, band.center().y - g.size().y / 2.0), g, Color32::WHITE);
+            }
+        }
+        if let Some(f) = bar {
             let track = Rect::from_min_size(Pos2::new(r.left(), r.bottom() + 6.0), Vec2::new(r.width(), 5.0));
             p.rect_filled(track, 2.0, TRACK);
             p.rect_filled(Rect::from_min_size(track.min, Vec2::new(track.width() * f, track.height())), 2.0, ACCENT);
@@ -4516,6 +4702,112 @@ impl App {
             p.rect_stroke(r, 4.0, Stroke::new(3.0, ACCENT), StrokeKind::Outside);
         }
         ui.interact(r.intersect(clip), id, Sense::click())
+    }
+
+    /// `NFVIEW_UI_LAYOUT=1`: print `line` when it differs from the last line of its `kind`.
+    fn layout(&mut self, kind: &'static str, line: String) {
+        if self.last_layout.get(kind) != Some(&line) {
+            eprintln!("{line}");
+            self.last_layout.insert(kind, line);
+        }
+    }
+
+    /// The card of the tile under the mouse (UX-CARD, REQ-UX-004). `under`: the home tile the
+    /// mouse is on in this frame (None: no tile); `ok`: a card may be open on this page. The
+    /// card opens `CARD_WAIT` after the mouse stops on a tile and grows for `CARD_GROW`; it
+    /// stays while the mouse is on it, and closes at once when the mouse leaves it. When it
+    /// starts to open, a show without an entry asks for its current episode (one request, not
+    /// for a mouse that only passes). Returns a click on the card.
+    fn hover_card(&mut self, ctx: &egui::Context, area: Rect, under: Option<home::Hover>, ok: bool, now: Instant) -> Option<(ServiceId, TitleRef, home::CardHit)> {
+        self.card_frame = true;
+        if !ok {
+            self.close_card("page", now);
+            return None;
+        }
+        let pointer = ctx.pointer_hover_pos();
+        let in_card = self.hover.as_ref().is_some_and(|h| h.open.is_some()) && self.card_rect.zip(pointer).is_some_and(|(r, p)| r.contains(p));
+        let same = |h: &home::Hover, u: &home::Hover| (h.row, h.col, h.service, &h.item.id) == (u.row, u.col, u.service, &u.item.id);
+        match under {
+            _ if in_card => {}
+            Some(u) => match &mut self.hover {
+                Some(h) if same(h, &u) => h.tile = u.tile,
+                _ => {
+                    self.close_card("leave", now);
+                    self.hover = Some(u);
+                }
+            },
+            None => self.close_card("leave", now),
+        }
+        let h = self.hover.as_mut()?;
+        if h.open.is_none() {
+            let at = h.since + home::CARD_WAIT;
+            if now < at {
+                ctx.request_repaint_after(at - now);
+                return None;
+            }
+            h.open = Some(now);
+            let h = h.clone();
+            self.model.log(now, format!("card open start row={} col={} id={} wait_ms={}", h.row, h.col, h.item.id, ms(now - h.since)));
+            if h.item.kind == Kind::Show {
+                self.model.want_current(h.service, vec![h.item.id.clone()], "card", now);
+            }
+        }
+        let h = self.hover.clone()?;
+        let (prog, ep) = self.model.card_progress(h.service, &h.item, h.cw, true);
+        let tex = h.item.poster.as_ref().and_then(|img| self.art.texture(ctx, &key(h.service, &h.item.id), img));
+        let v = home::CardView {
+            tex,
+            title: h.item.title.clone(),
+            facts: home::facts_text(h.item.kind, h.item.runtime_s),
+            episode: ep.filter(|_| prog.is_some()).map(home::episode_text),
+            progress: prog.map(|(f, w, t)| (f, home::minutes_text(w, t))),
+        };
+        let (rect, hit, rects) = home::draw_card(ctx, area, &h, &v, now);
+        self.card_rect = Some(rect);
+        if h.grow(now) < 1.0 {
+            ctx.request_repaint();
+        } else if !h.full {
+            if let Some(x) = self.hover.as_mut() {
+                x.full = true;
+            }
+            self.model.log(now, format!("card open full row={} col={} id={} ms={} progress={} episode={}", h.row, h.col, h.item.id, ms(now - h.since), v.progress.is_some(), v.episode.is_some()));
+        }
+        if self.layout_log && h.full {
+            let r = |r: Rect| format!("{:.0},{:.0},{:.0},{:.0}", r.left(), r.top(), r.width(), r.height());
+            let btns: Vec<String> = rects.iter().map(|(b, x)| format!("{}={}", b.name(), r(*x))).collect();
+            self.layout("card", format!("[ui] layout card row={} col={} card={} {}", h.row, h.col, r(rect), btns.join(" ")));
+        }
+        let b = hit?;
+        self.close_card("click", now);
+        Some((h.service, h.item, b))
+    }
+
+    /// Close the card (and forget the tile under the mouse). `via`: `leave`, `page`, `click`.
+    fn close_card(&mut self, via: &str, now: Instant) {
+        if let Some(h) = self.hover.take()
+            && h.open.is_some()
+        {
+            self.model.log(now, format!("card close row={} col={} id={} via={via}", h.row, h.col, h.item.id));
+        }
+        self.card_rect = None;
+    }
+
+    /// The mouse pointer on the browse pages (REQ-UX-065): a hand on what takes a click, the
+    /// normal pointer elsewhere. "What takes a click" is the widget a click would go to (egui's
+    /// hit test), except the layer and the panel of the details page (they only take the
+    /// clicks around and between its buttons). A widget that set its own pointer (the text
+    /// field) keeps it. `NFVIEW_UI_LAYOUT=1`: one line `[ui] cursor <pointer|default>` when it
+    /// changes.
+    fn cursor(&mut self) {
+        let hand = self.ctx.viewport(|v| v.hits.click.as_ref().is_some_and(|w| w.enabled && !details::no_hand(w.id)));
+        let hand = hand && self.ctx.output(|o| o.cursor_icon) == egui::CursorIcon::Default;
+        if hand {
+            self.ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if self.layout_log && self.hand != hand {
+            eprintln!("[ui] cursor {}", if hand { "pointer" } else { "default" });
+        }
+        self.hand = hand;
     }
 
     /// The re-login screen (M5) over `area`, and the login data file check while it is open.
@@ -4551,7 +4843,14 @@ impl App {
         }
         let h = &mut self.model.home;
         h.view_h = area.height();
-        h.vis_cols = (((area.width() - 2.0 * MARGIN + GAP) / (TILE_W + GAP)) as usize).max(1);
+        // 16:9 tiles, the next one partly in view at the right end (REQ-UX-063).
+        let room = area.width() - MARGIN;
+        let (tile, vis) = home::tile_size(room, GAP);
+        h.vis_cols = vis;
+        let mut row_tops = Vec::new();
+        // A card opens only for the mouse on the home rows of this page (REQ-UX-004).
+        let hover_ok = ui.is_enabled() && self.model.page() != PageKind::Search && self.model.nav.menu.is_none() && matches!(self.mode, Mode::Browse);
+        let mut under = None;
         // The window size or the page may have changed: keep the page position in range.
         self.model.scroll_to(self.model.home.scroll);
         let lines = home_lines(&self.model, area.top());
@@ -4643,31 +4942,42 @@ impl App {
                 Line::Row(ri) => {
                     let rs = &h.rows[ri];
                     p.text(Pos2::new(area.left() + MARGIN, y + ROW_LABEL / 2.0), Align2::LEFT_CENTER, &rs.row.name, FontId::proportional(18.0), Color32::WHITE);
-                    p.text(Pos2::new(area.right() - MARGIN, y + ROW_LABEL / 2.0), Align2::RIGHT_CENTER, format!("#{}  {}/{}", rs.row.rank, rs.row.items.len(), rs.row.length), FontId::proportional(13.0), DIM);
+                    // The row count is test information: only with `NFVIEW_UI_LAYOUT=1` (REQ-UX-066).
+                    if self.layout_log {
+                        p.text(Pos2::new(area.right() - MARGIN, y + ROW_LABEL / 2.0), Align2::RIGHT_CENTER, format!("#{}  {}/{}", rs.row.rank, rs.row.items.len(), rs.row.length), FontId::proportional(13.0), DIM);
+                    }
                     let ty = y + ROW_LABEL;
+                    row_tops.push(format!("{ri}@{ty:.0}"));
+                    let cw = rs.row.context == CONTINUE;
                     let mut x = area.left() + MARGIN;
                     for ci in rs.left..rs.row.items.len() {
                         if x > area.right() {
                             break;
                         }
-                        let r = Rect::from_min_size(Pos2::new(x, ty), Vec2::new(TILE_W, TILE_H));
+                        let r = Rect::from_min_size(Pos2::new(x, ty), tile);
                         let focused = h.head.focus.is_none() && ri == h.focus && ci == rs.col;
-                        if Self::tile(&mut self.art, ui, area, r, rs.service, &rs.row.items[ci], focused, egui::Id::unique(("tile", ri, ci))).clicked() {
+                        let t = &rs.row.items[ci];
+                        let bar = self.model.card_progress(rs.service, t, cw, false).0.map(|w| w.0);
+                        let resp = Self::tile(&mut self.art, ui, area, r, rs.service, t, bar, focused, egui::Id::unique(("tile", ri, ci)));
+                        if resp.clicked() {
                             clicked = Some((ri, ci));
+                        }
+                        if hover_ok && resp.hovered() {
+                            under = Some(home::Hover { row: ri, col: ci, service: rs.service, item: t.clone(), cw, tile: r, since: now, open: None, full: false });
                         }
                         if let Some(n) = home::rank_of(&rs.row.context, ci) {
                             home::draw_rank(&p, r, n);
                         }
-                        x += TILE_W + GAP;
+                        x += tile.x + GAP;
                     }
                     if x <= area.right() && (rs.loading || rs.failed) {
-                        let r = Rect::from_min_size(Pos2::new(x, ty), Vec2::new(TILE_W, TILE_H));
+                        let r = Rect::from_min_size(Pos2::new(x, ty), tile);
                         p.rect_filled(r, 4.0, Color32::from_gray(40));
                         p.text(r.center(), Align2::CENTER_CENTER, if rs.loading { "載入中…" } else { "載入失敗，按 → 重試" }, FontId::proportional(15.0), DIM);
                     }
                     // Row arrows (UX-HOME, REQ-UX-003), after the tiles so they take the click.
                     let row = Rect::from_min_max(Pos2::new(area.left(), y), Pos2::new(area.right(), y + ROW_H)).intersect(area);
-                    let band = Rect::from_min_size(Pos2::new(area.left(), ty), Vec2::new(area.width(), TILE_H));
+                    let band = Rect::from_min_size(Pos2::new(area.left(), ty), Vec2::new(area.width(), tile.y));
                     let vis = h.vis_cols.max(1);
                     let (can_l, can_r) = (rs.left > 0, rs.left + vis < rs.row.items.len());
                     if let Some(right) = home::row_arrows(ui, row, band, can_l, can_r, egui::Id::unique(("row-arrow", ri))) {
@@ -4677,8 +4987,18 @@ impl App {
             }
         }
         ui.set_clip_rect(clip);
+        if self.layout_log {
+            // Tile size, and the top of the tiles of each row in view (for `hover=` and `tap=`).
+            let peek = (room - vis as f32 * (tile.x + GAP)) / tile.x;
+            let x0 = area.left() + MARGIN;
+            self.layout("home", format!("[ui] layout home tile={:.1}x{:.1} ratio={:.3} cols={vis} peek={peek:.2} x0={x0:.0} step={:.1} rows={}", tile.x, tile.y, tile.x / tile.y, tile.x + GAP, row_tops.join(",")));
+        }
+        let card = self.hover_card(ui.ctx(), area, under, hover_ok, now);
         if let Some(b) = pressed {
             self.model.billboard_press(b, now);
+        }
+        if let Some((service, item, b)) = card {
+            self.model.card_press(service, item, b, now);
         }
         if let Some((ri, right)) = arrow {
             self.model.row_page(ri, right, now);
@@ -4770,7 +5090,7 @@ impl App {
                     let grp = &s.groups[g];
                     for i in r * s.cols..((r + 1) * s.cols).min(grp.results.len()) {
                         let t = Rect::from_min_size(Pos2::new(left + (i % s.cols) as f32 * (TILE_W + GAP), y), Vec2::new(TILE_W, TILE_H));
-                        if Self::tile(&mut self.art, ui, res, t, grp.service, &grp.results[i], s.focus == Some((g, i)), egui::Id::unique(("result", g, i))).clicked() {
+                        if Self::tile(&mut self.art, ui, res, t, grp.service, &grp.results[i], progress(&grp.results[i]), s.focus == Some((g, i)), egui::Id::unique(("result", g, i))).clicked() {
                             open = Some((g, i));
                         }
                     }
@@ -4863,6 +5183,7 @@ impl eframe::App for App {
         self.art.frame += 1;
         self.art.loading = 0;
         self.art.shown = 0;
+        self.card_frame = false;
         let full = ui.max_rect();
         ui.painter().rect_filled(full, 0.0, BG);
         let bar = Rect::from_min_max(full.min, Pos2::new(full.right(), full.top() + TOP_BAR));
@@ -4932,6 +5253,10 @@ impl eframe::App for App {
         if !transit {
             self.relogin_screen(ui, full, now);
         }
+        if !self.card_frame {
+            self.close_card("page", now);
+        }
+        self.cursor();
         // Enter or a click on this page asked to play (or the next episode, in the transition).
         if let Some(req) = self.model.play.take()
             && matches!(self.mode, Mode::Browse)
@@ -5153,6 +5478,12 @@ mod tests {
             watch: None,
             set: ServiceSet::load(&[ServiceId::Netflix], std::env::temp_dir().join("browse-start-app-none/services.json")),
             flow: Flow::default(),
+            hover: None,
+            card_rect: None,
+            card_frame: false,
+            hand: false,
+            layout_log: false,
+            last_layout: HashMap::new(),
         };
         (app, tx)
     }
@@ -5422,8 +5753,8 @@ mod tests {
         assert!(h.rows.len() >= 5, "rows {}", h.rows.len());
         for r in &h.rows {
             assert_eq!(r.items.len(), PER_ROW.min(r.length), "row {}", r.name);
-            // The ranked row of home-ux.json (UX-HOME) has 10 items.
-            assert!(r.length >= 20 || r.context == "topTen", "row {}", r.name);
+            // The ranked row of home-ux.json (UX-HOME) has 10 items, its card test row 5 (UX-CARD).
+            assert!(r.length >= 20 || r.context == "topTen" || r.name == "卡片測試", "row {}", r.name);
         }
         let next = f.row_op(&h.rows[1], PER_ROW as u32, HOME_ROWS, PER_ROW).unwrap();
         let RowOutcome::Page(p) = next else { panic!("not a page") };
@@ -6551,7 +6882,7 @@ mod tests {
     fn fake_config_bad_times() {
         let dir = std::env::temp_dir().join(format!("nfb3-config-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        for n in ["titles.json", "home.json"] {
+        for n in ["titles.json", "home.json", FAKE_TITLES_CARD] {
             std::fs::copy(fixtures().join(n), dir.join(n)).unwrap();
         }
         for bad in [r#"-1"#, r#"1e300"#, r#""x""#] {
@@ -7501,7 +7832,7 @@ mod tests {
         // config.json
         let dir = std::env::temp_dir().join(format!("nfm2-config-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        for n in ["titles.json", "home.json", "disney-titles.json", FAKE_DISNEY_HOME] {
+        for n in ["titles.json", "home.json", FAKE_TITLES_CARD, "disney-titles.json", FAKE_DISNEY_HOME] {
             std::fs::copy(fixtures().join(n), dir.join(n)).unwrap();
         }
         std::fs::write(dir.join("config.json"), r#"{"delay_ms": 7, "fail": [{"op": "disney.search", "from_s": 0, "to_s": 60}, {"op": "home", "from_s": 0, "to_s": 1}]}"#).unwrap();
@@ -8157,5 +8488,137 @@ mod tests {
         assert!(app.model.home.sections.is_empty());
         assert!(app.model.logs.iter().any(|l| l.contains("relogin watch stopped service=netflix")));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---- UX-CARD: current episodes of show cards ----
+
+    fn card_logs(m: &Model, s: &str) -> usize {
+        m.logs.iter().filter(|l| l.contains(s)).count()
+    }
+
+    /// Load the second page of the "continue watching" row (its 2 last items are shows without
+    /// home progress, `titles-ux-card.json`). Returns the row index.
+    fn cw_page2(m: &mut Model, src: &dyn Source, t: Instant) -> usize {
+        let cw = m.home.rows.iter().position(|r| r.row.context == CONTINUE).unwrap();
+        m.home.rows[cw].left = 15;
+        m.maybe_more(cw, t);
+        settle(m, src, t);
+        assert_eq!(m.home.rows[cw].row.items.len(), 26);
+        cw
+    }
+
+    /// REQ-UX-006, lead decision 112 supplement: the first page of "continue watching" has
+    /// progress in the home data (no request); its second page has 2 shows without: one request
+    /// for the page, with both ids. The show with a current episode gets its progress, the other
+    /// none. Opening the card of that show sends nothing more (shared cache).
+    #[test]
+    fn card_current_cw_one_request_per_page() {
+        let f = fake();
+        let (mut m, t) = ready_model(&f);
+        assert_eq!(card_logs(&m, "card current request"), 0, "first page: home data only");
+        let cw = cw_page2(&mut m, &f, t);
+        assert_eq!(card_logs(&m, "card current request service=netflix why=row ids=2"), 1, "{:?}", m.logs);
+        assert_eq!(card_logs(&m, "card current ready service=netflix ids=2 found=1"), 1);
+        let items = m.home.rows[cw].row.items.clone();
+        let (a, b) = (&items[24], &items[25]);
+        assert_eq!((a.id.as_str(), b.id.as_str()), ("89302", "89305"));
+        // 19 of 59 minutes (S2E4 of the fixture).
+        let (p, ep) = m.card_progress(ServiceId::Netflix, a, true, false);
+        assert_eq!(p.map(|p| (p.1, p.2)), Some((1140, 3540)));
+        assert!(ep.is_none(), "a tile shows no episode line");
+        let (p, ep) = m.card_progress(ServiceId::Netflix, a, true, true);
+        assert_eq!(p.map(|p| (p.1, p.2)), Some((1140, 3540)));
+        assert_eq!(ep.map(home::episode_text).as_deref(), Some("第 2 季第 4 集：卡片測試 2-4"));
+        assert_eq!(m.card_progress(ServiceId::Netflix, b, true, true), (None, None));
+        m.want_current(ServiceId::Netflix, vec!["89302".into()], "card", t);
+        assert!(m.out.is_empty(), "cached: no request");
+        assert_eq!(card_logs(&m, "card current request"), 1);
+        // No title in the log lines.
+        assert!(m.logs.iter().filter(|l| l.contains("card current")).all(|l| !l.contains("卡片測試")));
+    }
+
+    /// REQ-UX-004: a card of a show not in "continue watching" asks once; the second open uses
+    /// the cache. Its tile in the other row has no bar, its open card has the episode and
+    /// progress. A movie uses the home data. A new home drops the cache.
+    #[test]
+    fn card_current_open_once_and_home_clears() {
+        let f = fake();
+        let (mut m, t) = ready_model(&f);
+        let row = m.home.rows.iter().position(|r| r.row.name == "卡片測試").unwrap();
+        let items = m.home.rows[row].row.items.clone();
+        let (movie, show, none) = (&items[0], &items[1], &items[2]);
+        assert_eq!((movie.id.as_str(), show.id.as_str(), none.id.as_str()), ("89301", "89303", "89304"));
+        assert_eq!(m.card_progress(ServiceId::Netflix, movie, false, false).0.map(|p| (p.1, p.2)), Some((1800, 5400)));
+        assert_eq!(m.card_progress(ServiceId::Netflix, none, false, true), (None, None));
+        for _ in 0..2 {
+            m.want_current(ServiceId::Netflix, vec![show.id.clone()], "card", t);
+            settle(&mut m, &f, t);
+        }
+        assert_eq!(card_logs(&m, "card current request service=netflix why=card ids=1"), 1);
+        assert_eq!(m.card_progress(ServiceId::Netflix, show, false, false), (None, None), "no bar on a show tile of another row");
+        let (p, ep) = m.card_progress(ServiceId::Netflix, show, false, true);
+        assert_eq!(p.map(|p| (p.1, p.2)), Some((1620, 3840)));
+        assert_eq!(ep.map(home::episode_text).as_deref(), Some("第 1 季第 3 集：卡片測試 1-3"));
+        m.send(Job::Home(ServiceId::Netflix), true);
+        settle(&mut m, &f, t);
+        assert!(m.cur.is_empty(), "the home came again: no cache");
+        m.want_current(ServiceId::Netflix, vec![show.id.clone()], "card", t);
+        assert_eq!(m.out.len(), 1);
+    }
+
+    /// REQ-UX-004, 006: a failed request: no progress, no episode, one log line without the
+    /// title; not asked again. A reply of an older home is dropped.
+    #[test]
+    fn card_current_failure_and_stale() {
+        let mut f = fake();
+        let (mut m, t) = ready_model(&f);
+        f.fail = vec![FakeFail { op: "current".into(), from: Duration::ZERO, to: Duration::from_secs(3600) }];
+        m.want_current(ServiceId::Netflix, vec!["89303".into()], "card", t);
+        settle(&mut m, &f, t);
+        assert_eq!(m.cur.get(&TitleKey::netflix(89303)), Some(&Cur::Failed));
+        let fail: Vec<&String> = m.logs.iter().filter(|l| l.contains("card current failed")).collect();
+        assert_eq!(fail.len(), 1);
+        assert!(!fail[0].contains("卡片測試"), "{}", fail[0]);
+        let show = TitleRef { id: "89303".into(), kind: Kind::Show, title: String::new(), poster: None, runtime_s: None, bookmark_s: None };
+        assert_eq!(m.card_progress(ServiceId::Netflix, &show, false, true), (None, None));
+        m.want_current(ServiceId::Netflix, vec!["89303".into()], "card", t);
+        assert!(m.out.is_empty());
+        // Stale: asked, then the home comes again before the reply.
+        f.fail.clear();
+        m.want_current(ServiceId::Netflix, vec!["89302".into()], "card", t);
+        let (job, pgen) = m.out.pop().unwrap();
+        m.send(Job::Home(ServiceId::Netflix), true);
+        settle(&mut m, &f, t);
+        let reply = run_job(&f, &job);
+        m.apply(Done { job, pgen, reply }, t);
+        assert_eq!(m.cur.get(&TitleKey::netflix(89302)), None, "stale reply dropped");
+    }
+
+    /// `Job::Current` runs at once, outside the lanes: none waits for or replaces another.
+    #[test]
+    fn loader_current_not_queued() {
+        let src: Arc<dyn Source> = Arc::new(fake());
+        let mut l = Loader::new(netflix(src), Arc::new(|| {}));
+        for (i, id) in ["89302", "89303", "89305"].iter().enumerate() {
+            l.submit(Job::Current { service: ServiceId::Netflix, ids: vec![id.to_string()] }, i as u64);
+        }
+        assert_eq!(l.waiting(), 0);
+        let mut got = Vec::new();
+        let t0 = Instant::now();
+        while got.len() < 3 && t0.elapsed() < Duration::from_secs(5) {
+            got.extend(l.poll().into_iter().map(|d| (d.pgen, matches!(d.reply, Reply::Current(Ok(_))))));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        got.sort();
+        assert_eq!(got, [(0, true), (1, true), (2, true)]);
+        assert!(l.idle());
+    }
+
+    /// Lead decision 112 point 3: the `NFVIEW_INJECT_NET_ERR` wrapper passes `current` on.
+    #[test]
+    fn injected_passes_current_on() {
+        let w = inject(ServiceId::Netflix, Arc::new(fake()));
+        let got = w.current(&["89303".into(), "81000".into()]).unwrap();
+        assert_eq!(got.iter().map(|(id, c)| (id.as_str(), c.id.as_str(), c.number)).collect::<Vec<_>>(), [("89303", "89303103", Some(3))]);
     }
 }

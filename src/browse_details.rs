@@ -220,6 +220,20 @@ fn cover_uv(r: Rect) -> Rect {
     }
 }
 
+fn layer_id() -> egui::Id {
+    egui::Id::unique("details-layer")
+}
+
+fn panel_id() -> egui::Id {
+    egui::Id::unique("details-panel")
+}
+
+/// The dark layer and the panel of the details page take clicks only so the page under them
+/// gets none: no hand pointer on them (REQ-UX-065, `App::cursor`).
+pub fn no_hand(id: egui::Id) -> bool {
+    id == layer_id() || id == panel_id()
+}
+
 /// The details page as a panel over the page under it (drawn before, in `area`). `tex`: the
 /// texture of an image of a title or an episode (the poster loader of `browse.rs`).
 pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn FnMut(&egui::Context, &TitleKey, &Image) -> Option<egui::TextureId>, now: Instant) {
@@ -227,12 +241,12 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
     // The dark layer: a click on it closes the page. The panel takes the clicks on it.
     let mut hit = None;
     ui.painter().rect_filled(area, 0.0, Color32::from_black_alpha(190));
-    if ui.interact(area, egui::Id::unique("details-layer"), Sense::click()).clicked() {
+    if ui.interact(area, layer_id(), Sense::click()).clicked() {
         hit = Some(Hit::Close);
     }
     let w = (area.width() - 2.0 * MARGIN).clamp(320.0, PANEL_W);
     let panel = Rect::from_min_max(Pos2::new(area.center().x - w / 2.0, area.top() + 12.0), Pos2::new(area.center().x + w / 2.0, area.bottom()));
-    ui.interact(panel, egui::Id::unique("details-panel"), Sense::click());
+    ui.interact(panel, panel_id(), Sense::click());
     let p = ui.painter_at(panel);
     p.rect_filled(panel, 8.0, PANEL_BG);
 

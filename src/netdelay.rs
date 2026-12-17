@@ -144,6 +144,11 @@ impl Source for Delayed {
     fn postplay(&self, id: &str) -> Option<crate::catalog::PostPlay> {
         self.inner.postplay(id)
     }
+    /// A catalog request (UX-CARD): delayed as the others.
+    fn current(&self, ids: &[String]) -> Res<Vec<(String, crate::catalog::CurrentEp)>> {
+        self.gate("current");
+        self.inner.current(ids)
+    }
 }
 
 #[cfg(test)]
@@ -222,6 +227,23 @@ mod tests {
         fn postplay(&self, id: &str) -> Option<crate::catalog::PostPlay> {
             (id == "81697779").then(|| crate::catalog::PostPlay { next_id: "81697780".into(), next_start_ms: 5922, end_ms: Some(3_653_900) })
         }
+        fn current(&self, ids: &[String]) -> Res<Vec<(String, crate::catalog::CurrentEp)>> {
+            Ok(ids.iter().filter(|id| *id == "7").map(|id| (id.clone(), current_ep())).collect())
+        }
+    }
+
+    fn current_ep() -> crate::catalog::CurrentEp {
+        crate::catalog::CurrentEp { id: "71".into(), season: Some(2), number: Some(4), title: "E".into(), runtime_s: Some(3540), bookmark_s: Some(1140) }
+    }
+
+    /// UX-CARD (lead decision 112 point 3): `current` of a wrapped source is the inner value
+    /// (the default empty result of the trait would hide the card progress).
+    #[test]
+    fn current_passes_through() {
+        let src: Arc<dyn Source> = Arc::new(Fixed);
+        let d = Delay { start: 0.0, dur: 60.0, wait: Duration::from_millis(20), target: ServiceId::Netflix };
+        let w = wrap(ServiceId::Netflix, src, Some(&d), Instant::now());
+        assert_eq!(w.current(&["7".into(), "8".into()]), Ok(vec![("7".to_string(), current_ep())]));
     }
 
     /// DEF-NEXT-START-POS: `postplay` of a wrapped source is the inner value, with no wait

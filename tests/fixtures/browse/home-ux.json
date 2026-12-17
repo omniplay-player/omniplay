@@ -2,6 +2,23 @@
  "billboard": 81005,
  "rows": [
   {
+   "context": "genre",
+   "name": "卡片測試",
+   "items": [
+    89301,
+    89303,
+    89304,
+    89305,
+    89302
+   ],
+   "progress": {
+    "89301": [
+     1800,
+     5400
+    ]
+   }
+  },
+  {
    "context": "topTen",
    "name": "熱門排行",
    "items": [

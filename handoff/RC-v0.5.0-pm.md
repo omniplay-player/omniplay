@@ -85,3 +85,12 @@
   - DEF-NAVBAR-HIGHLIGHT：在 rc.2 實測 3 種頁面開詳細頁的反白，寫新的 qa 報告。
   - 其他 41 個：照第 7 節，每份報告加寫 `**版本：** v0.5.0-rc.2`。實測只重跑導覽列（UX-NAV-BAR、UX-NAV-BAR2），其他引用 rc.1 的結果。
   - 帳號實測（第 3 節）改用 rc.2 的執行檔。
+
+## 11. 第 2 節的更正：3 個例外也要有 rc.2 的版本行（2026-12-18）
+
+- `tools/release.py promote` 對 next.md 0.5.0 列的每個任務都檢查 `docs/qa/<ID>.md` 有 `**版本：** v0.5.0-rc.2`，沒有例外。第 2 節的 3 個例外會讓 promote 停在 WAIT。
+- 所以 DEF-DEBUG-SHOT-TEST、DOC-USAGE-STILL、TD-SCRUB-USERNAME 也要有 rc.2 的版本行。不用實測，寫短的確認就夠：
+  - DEF-DEBUG-SHOT-TEST：rc.2 的 commit 上，這個測試存在並通過（`release.py rc` 的 test log 中找得到）。
+  - DOC-USAGE-STILL：rc.2 的 `docs/usage.md` 有這個任務改的段落。
+  - TD-SCRUB-USERNAME：rc.2 的檔案 `git grep` 本機使用者名稱、真實姓名、gmail 都是 0。
+- 沒有 qa 報告的任務，新建檔案。

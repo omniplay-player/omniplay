@@ -14,6 +14,9 @@
 | `set_continue_watching.json`、`set_empty.json` | `getSet`（繼續觀看） |
 | `page_movie.json`、`page_series.json` | `getPage`（`entity-<id>`） |
 | `season_1_0.json`、`season_1_3.json`、`season_2_0.json` | `getSeason`（`offset` 0 與 3） |
+| `season_3_0.json` | `getSeason`。集數是字串、`episodeSequenceNumber`、布林值（DEF-DSN-EPNUM） |
+| `season_4_3.json` | `getSeason`（`offset` 3）。沒有集數與季數欄位，季名是 `Season 2`（DEF-DSN-EPNUM） |
+| `season_5_0.json` | `getSeason`。沒有集數欄位，第 2 個項目沒有 id（DEF-DSN-EPNUM） |
 | `search.json`、`search_empty.json` | `search` |
 | `error.json` | 有 `errors` 的回應 |
 

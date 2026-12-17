@@ -44,9 +44,26 @@ pub fn log_window_inner(ctx: &egui::Context) {
     eprintln!("[ui] window inner={}x{} ppp={}", s.x.round(), s.y.round(), ctx.pixels_per_point());
 }
 
+/// Lowest window inner width of band 2 (REQ-STY 區間表).
+pub const BAND_2_MIN: f32 = 1280.0;
+/// Lowest window inner width of band 3.
+pub const BAND_3_MIN: f32 = 1600.0;
+
+/// Width band of a window inner width `w` in logical points: 1 (below 1280), 2 (1280 to 1599),
+/// 3 (1600 and more). Each screen picks its values by band (lead decision 113, UX-STYLE-PLAYER).
+pub fn band(w: f32) -> u8 {
+    if w < BAND_2_MIN {
+        1
+    } else if w < BAND_3_MIN {
+        2
+    } else {
+        3
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::parse_window_size;
+    use super::{band, parse_window_size, player};
 
     #[test]
     fn window_size_parse() {
@@ -55,6 +72,28 @@ mod tests {
         for bad in ["abc", "", "1248", "1248x", "x591", "0x591", "1248x0", "-1x5", "12.5x9", "1248x591x2"] {
             assert_eq!(parse_window_size(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn width_band() {
+        for (w, b) in [(800.0, 1), (1248.0, 1), (1279.0, 1), (1279.9, 1), (1280.0, 2), (1366.0, 2), (1599.0, 2), (1600.0, 3), (1888.0, 3)] {
+            assert_eq!(band(w), b, "{w}");
+        }
+    }
+
+    /// REQ-STY-008: narrow values for band 1, wide for bands 2 and 3.
+    #[test]
+    fn player_bar_style() {
+        let n = player::bar_style(1248.0);
+        assert_eq!((n.button, n.edge_x, n.edge_bottom, n.gap, n.gap_panel), (35.0, 16.0, 24.0, 30.0, 54.0));
+        assert_eq!((n.track_h, n.knob, n.font_time, n.font_title, n.back_edge), (3.0, 12.0, 12.8, 16.0, 24.0));
+        for w in [1280.0, 1888.0] {
+            let b = player::bar_style(w);
+            assert_eq!((b.button, b.edge_x, b.edge_bottom, b.gap, b.gap_panel), (44.0, 20.0, 30.0, 38.0, 68.0));
+            assert_eq!((b.track_h, b.knob, b.font_time, b.font_title, b.back_edge), (4.0, 15.0, 16.0, 20.0, 30.0));
+        }
+        assert_eq!(player::BAR_WIDE.height(), 114.0);
+        assert_eq!(player::BAR_NARROW.height(), 91.0);
     }
 }
 
@@ -553,13 +592,31 @@ pub mod player {
     /// Neutral colours only (REQ-PLAY-115): dark grey bar, white text, light grey accent.
     /// Control bar background (`player_bar::draw_bar`) and the back button at rest (`draw_back`).
     pub const BAR_BG: Color32 = Color32::from_rgba_premultiplied(20, 20, 20, 225);
-    /// Progress fill and knob, selection colour (`set_style`), outline and fill of the next-episode widgets.
+    /// Selection colour (`set_style`, the volume slider fill), outline and fill of the
+    /// next-episode widgets.
     pub const ACCENT: Color32 = Color32::from_gray(225);
+    /// Control bar icons and the back button arrow (REQ-STY-008).
+    pub const ICON: Color32 = Color32::WHITE;
+    /// Round fill of a control bar button under the mouse: rgba(255, 255, 255, 0.15).
+    pub const BUTTON_HOVER_BG: Color32 = Color32::from_rgba_premultiplied(38, 38, 38, 38);
+    /// Round fill of a control bar button while pressed: rgba(255, 255, 255, 0.3).
+    pub const BUTTON_PRESS_BG: Color32 = Color32::from_rgba_premultiplied(77, 77, 77, 77);
+    /// Progress track: the part not played (REQ-STY-008), rgb(128, 128, 128).
+    pub const TRACK_BG: Color32 = Color32::from_gray(128);
+    /// Progress track: the buffered part, rgb(211, 211, 211). Not drawn yet: `View` gives no
+    /// buffered position (`docs/design/UX-STYLE-PLAYER.md` 5).
+    pub const TRACK_BUFFERED: Color32 = Color32::from_gray(211);
+    /// Progress track: the played part (a brand colour on the web, neutral here).
+    pub const TRACK_PLAYED: Color32 = Color32::WHITE;
+    /// Progress knob.
+    pub const KNOB: Color32 = Color32::WHITE;
+    /// Remaining time and title text.
+    pub const BAR_TEXT: Color32 = Color32::WHITE;
     /// Back button under the mouse.
     pub const BACK_HOVER: Color32 = Color32::from_rgba_premultiplied(60, 60, 60, 235);
-    /// Progress track background and inactive widget fill (`ui::set_style`).
-    pub const TRACK_BG: Color32 = Color32::from_gray(90);
-    /// `ui::set_style`: inactive widget fill (`bg_fill` overridden by `TRACK_BG` afterwards).
+    /// `ui::set_style`: rail of the volume slider (inactive widget fill).
+    pub const SLIDER_RAIL: Color32 = Color32::from_gray(90);
+    /// `ui::set_style`: inactive widget fill (`bg_fill` overridden by `SLIDER_RAIL` afterwards).
     pub const WIDGET_INACTIVE_BG: Color32 = Color32::from_gray(55);
     /// `ui::set_style`: widget fill under the mouse.
     pub const WIDGET_HOVERED_BG: Color32 = Color32::from_gray(80);
@@ -581,16 +638,6 @@ pub mod player {
     pub const POST_PLAY_HOVER: Color32 = Color32::from_gray(70);
 
     // --- 字級 ---
-    /// Control bar button labels (`player_bar` and `player_next::next_buttons`).
-    pub const FONT_BUTTON: f32 = 18.0;
-    /// Control bar time text (`0:00 / 1:00`).
-    pub const FONT_TIME: f32 = 16.0;
-    /// Control bar title and episode text (REQ-UX-020).
-    pub const FONT_TITLE: f32 = 16.0;
-    /// Back button text of the embedded player (`player_bar::back_galley`).
-    pub const FONT_BACK: f32 = 18.0;
-    /// "10" inside the back and forward 10 s icons.
-    pub const FONT_ICON_10: f32 = 10.0;
     /// `ui::draw_notice` message text.
     pub const FONT_NOTICE: f32 = 20.0;
     /// `ui::draw_e123` message text.
@@ -607,13 +654,6 @@ pub mod player {
     // --- 間距 ---
     /// Room between the lowest subtitle row and the top of the shown control bar (REQ-UX-026).
     pub const SUB_BAR_GAP: f32 = 8.0;
-    /// Control bar: space between button groups (after back/forward 10 s, before the volume slider).
-    pub const SPACE_BAR_GROUP: f32 = 8.0;
-    /// Back button: margin from the top left corner, height, padding, room for the arrow.
-    /// Margin from the top left corner (`player_bar::back_rect`).
-    pub const BACK_MARGIN: f32 = 16.0;
-    /// Back button padding left and right of the arrow and text.
-    pub const BACK_PAD: f32 = 12.0;
     /// Post-play back button: margin from the top left corner.
     pub const POST_PLAY_MARGIN: f32 = 16.0;
     /// Post-play back button: padding left and right of the arrow and text.
@@ -624,12 +664,12 @@ pub mod player {
     pub const E123_PAD: egui::Vec2 = egui::Vec2::new(16.0, 12.0);
 
     // --- 圓角 ---
-    /// Progress track and its played fill.
-    pub const RADIUS_TRACK: f32 = 2.0;
     /// Back button of the embedded player.
     pub const RADIUS_BACK: f32 = 6.0;
     /// The 2 bars of the pause icon.
     pub const RADIUS_PAUSE_ICON: f32 = 1.0;
+    /// Front card outline of the episodes icon.
+    pub const RADIUS_EPISODES_ICON: f32 = 1.0;
     /// `ui::draw_notice` box.
     pub const RADIUS_NOTICE: f32 = 6.0;
     /// `ui::draw_e123` box.
@@ -642,30 +682,123 @@ pub mod player {
     pub const RADIUS_WAIT: f32 = 8.0;
 
     // --- 尺寸 ---
-    /// Control bar height: the bottom `BAR_HEIGHT` of the playback area (`player_bar::bar_rect`).
-    pub const BAR_HEIGHT: f32 = 64.0;
-    /// Minimum height of a control bar button (`player_bar` and `player_next::next_buttons`).
-    pub const BUTTON_HEIGHT: f32 = 30.0;
-    /// Width of an icon button (play/pause, back/forward 10 s, mute).
-    pub const BUTTON_W_ICON: f32 = 40.0;
-    /// Width of the "重播" button.
-    pub const BUTTON_W_REPLAY: f32 = 52.0;
-    /// Width of the fullscreen button.
-    pub const BUTTON_W_FULLSCREEN: f32 = 64.0;
-    /// Width of the audio and subtitle panel button.
-    pub const BUTTON_W_PANEL: f32 = 110.0;
-    /// Width of the volume slider.
-    pub const VOLUME_SLIDER_W: f32 = 110.0;
-    /// Back button height.
-    pub const BACK_HEIGHT: f32 = 40.0;
-    /// Back button: room for the arrow.
-    pub const BACK_ARROW: f32 = 22.0;
     /// Post-play back button height.
     pub const POST_PLAY_HEIGHT: f32 = 40.0;
     /// Post-play back button: room for the arrow.
     pub const POST_PLAY_ARROW: f32 = 22.0;
     /// `ui::draw_e123`: size of the retry and close buttons.
     pub const E123_BUTTON: egui::Vec2 = egui::Vec2::new(170.0, 40.0);
+
+    /// Control bar, progress bar and back button sizes of one width band (REQ-STY-008, design:
+    /// `docs/design/UX-STYLE-PLAYER.md` 2). All in logical points.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct BarStyle {
+        /// Button width and height (square). The back button has the same size.
+        pub button: f32,
+        /// Button row: distance from the window left and right.
+        pub edge_x: f32,
+        /// Button row: distance from its bottom to the window bottom.
+        pub edge_bottom: f32,
+        /// Gap between 2 buttons on the same side.
+        pub gap: f32,
+        /// Gap left of the audio and subtitle button.
+        pub gap_panel: f32,
+        /// Volume slider width.
+        pub slider_w: f32,
+        /// Gap between the mute button and the volume slider.
+        pub slider_gap: f32,
+        /// Progress track height.
+        pub track_h: f32,
+        /// Progress track and played fill corner radius (round ends).
+        pub track_radius: f32,
+        /// From the progress track centre down to the button row top.
+        pub track_gap: f32,
+        /// From the control bar top down to the progress track centre.
+        pub bar_top_pad: f32,
+        /// Extra click room above and below the progress track.
+        pub track_hit: f32,
+        /// Progress knob diameter.
+        pub knob: f32,
+        /// Remaining time font size.
+        pub font_time: f32,
+        /// Gap between the track right end and the remaining time.
+        pub time_gap: f32,
+        /// Title font size.
+        pub font_title: f32,
+        /// Back button: distance from the window left and top.
+        pub back_edge: f32,
+        /// Icon half width: icon shapes are drawn in units of this.
+        pub icon: f32,
+        /// Icon line width.
+        pub icon_stroke: f32,
+        /// "10" inside the back and forward 10 s icons.
+        pub font_icon_10: f32,
+        /// Corner radius of the speech bubble of the audio and subtitle icon.
+        pub radius_bubble: f32,
+    }
+
+    impl BarStyle {
+        /// Control bar height: bottom margin, buttons, track gap, room above the track.
+        pub fn height(&self) -> f32 {
+            self.edge_bottom + self.button + self.track_gap + self.bar_top_pad
+        }
+    }
+
+    /// Narrow values (band 1, web 1248×591).
+    pub const BAR_NARROW: BarStyle = BarStyle {
+        button: 35.0,
+        edge_x: 16.0,
+        edge_bottom: 24.0,
+        gap: 30.0,
+        gap_panel: 54.0,
+        slider_w: 88.0,
+        slider_gap: 6.0,
+        track_h: 3.0,
+        track_radius: 1.5,
+        track_gap: 19.0,
+        bar_top_pad: 13.0,
+        track_hit: 6.0,
+        knob: 12.0,
+        font_time: 12.8,
+        time_gap: 13.0,
+        font_title: 16.0,
+        back_edge: 24.0,
+        icon: 11.0,
+        icon_stroke: 1.8,
+        font_icon_10: 8.0,
+        radius_bubble: 1.65,
+    };
+
+    /// Wide values (bands 2 and 3, web 1888×951).
+    pub const BAR_WIDE: BarStyle = BarStyle {
+        button: 44.0,
+        edge_x: 20.0,
+        edge_bottom: 30.0,
+        gap: 38.0,
+        gap_panel: 68.0,
+        slider_w: 110.0,
+        slider_gap: 8.0,
+        track_h: 4.0,
+        track_radius: 2.0,
+        track_gap: 24.0,
+        bar_top_pad: 16.0,
+        track_hit: 8.0,
+        knob: 15.0,
+        font_time: 16.0,
+        time_gap: 16.0,
+        font_title: 20.0,
+        back_edge: 30.0,
+        icon: 14.0,
+        icon_stroke: 2.2,
+        font_icon_10: 10.0,
+        radius_bubble: 2.1,
+    };
+
+    /// The control bar values for a window inner width `w`: narrow in band 1, wide in bands 2
+    /// and 3 (lead decision, UX-STYLE-PLAYER 2).
+    pub fn bar_style(w: f32) -> &'static BarStyle {
+        if super::band(w) == 1 { &BAR_NARROW } else { &BAR_WIDE }
+    }
 }
 
 pub mod player_menu {
@@ -777,10 +910,6 @@ pub mod player_next {
     pub const RADIUS_PROMPT: f32 = 8.0;
 
     // --- 尺寸 ---
-    /// Width of the "下一集" control bar button.
-    pub const BUTTON_W_NEXT: f32 = 64.0;
-    /// Width of the "選集" control bar button.
-    pub const BUTTON_W_EPISODES: f32 = 52.0;
     /// Episode panel head row size.
     pub const PANEL_HEAD: egui::Vec2 = egui::Vec2::new(380.0, 30.0);
     /// Episode panel row size.

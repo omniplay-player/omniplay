@@ -4,23 +4,23 @@
 //! auto-hide in a window and in fullscreen (REQ-UX-022), one audio and subtitle panel button
 //! (REQ-UX-024).
 
+use crate::theme::player::{bar_style, BarStyle, BACK_HOVER, BAR_BG, BAR_TEXT, BUTTON_HOVER_BG, BUTTON_PRESS_BG, ICON, KNOB, RADIUS_BACK, RADIUS_EPISODES_ICON, RADIUS_PAUSE_ICON, TRACK_PLAYED};
 use crate::ui::{epoch, Player, SEEK_STEP};
-use eframe::egui::{self, Align, Color32, CursorIcon, FontId, Id, Layout, Pos2, Rect, Sense, Stroke, Vec2};
-use crate::theme::player::{
-    BACK_ARROW, BACK_HEIGHT, BACK_HOVER, BACK_MARGIN, BACK_PAD, BAR_BG, BAR_HEIGHT, BUTTON_HEIGHT, BUTTON_W_FULLSCREEN, BUTTON_W_ICON, BUTTON_W_PANEL, BUTTON_W_REPLAY, FONT_BACK, FONT_BUTTON, FONT_ICON_10, FONT_TIME, FONT_TITLE, RADIUS_BACK, RADIUS_PAUSE_ICON, RADIUS_TRACK, SPACE_BAR_GROUP, VOLUME_SLIDER_W,
-};
+use eframe::egui::{self, Color32, CursorIcon, FontId, Id, Pos2, Rect, Sense, Stroke, Vec2};
 use std::time::{Duration, Instant};
 
 /// Re-exported for `ui.rs` (TD-UI-THEME).
-pub(crate) use crate::theme::player::{ACCENT, TRACK_BG};
+pub(crate) use crate::theme::player::{ACCENT, SLIDER_RAIL, TRACK_BG};
 
 /// The control bar and the cursor hide after the mouse is still (and no key is pressed) this
 /// long, in a window and in fullscreen (REQ-UX-022).
 const HIDE_AFTER: Duration = Duration::from_secs(3);
 
-/// Control bar rectangle: the bottom `BAR_HEIGHT` of the playback area `area`.
+/// Control bar rectangle: the bottom of the playback area `area`, as high as the bar style of
+/// its width (`BarStyle::height`, UX-STYLE-PLAYER).
 pub(crate) fn bar_rect(area: Rect) -> Rect {
-    Rect::from_min_max(Pos2::new(area.left(), area.bottom() - BAR_HEIGHT), area.max)
+    let h = bar_style(area.width()).height();
+    Rect::from_min_max(Pos2::new(area.left(), area.bottom() - h), area.max)
 }
 
 /// What the control bar names (REQ-UX-020): the title and, for an episode, its season, number
@@ -91,12 +91,13 @@ impl Player {
     }
 
     /// The control bar, and the back button at `back` (embedded player). Gives the widget
-    /// rectangles for the `[ui] layout` line (`log_layout`).
+    /// rectangles for the `[ui] layout` line (`log_layout`). Layout: `docs/design/UX-STYLE-PLAYER.md`.
     pub(crate) fn draw_bar(&mut self, ui: &mut egui::Ui, bar: Rect, back: Option<Rect>) -> Vec<Named> {
+        let st = bar_style(bar.width());
         let mut rects: Vec<Named> = Vec::new();
         if let Some(r) = back {
             rects.push(("back", r));
-            if draw_back(ui, r).clicked() {
+            if draw_back(ui, r, st).clicked() {
                 // Leaves fullscreen first; the browse page then releases the license.
                 self.close("button");
             }
@@ -106,12 +107,24 @@ impl Player {
         // Absorb clicks on the empty bar so they do not reach the video.
         ui.interact(bar, Id::unique("bar-bg"), Sense::click());
 
+        let row = row_rect(bar, st);
+        // Remaining time, right of the track (REQ-STY-008). Its box is as wide as the duration
+        // text, so the track does not change length while the time counts down.
+        let dur = self.view.duration().filter(|d| *d > 0.0);
+        let time_font = FontId::proportional(st.font_time);
+        let widest = painter.layout_no_wrap(dur.map_or("--:--".into(), fmt_time), time_font.clone(), BAR_TEXT);
+        let cy = row.top() - st.track_gap;
+        let time = Rect::from_min_max(Pos2::new(row.right() - widest.size().x, cy - widest.size().y / 2.0), Pos2::new(row.right(), cy + widest.size().y / 2.0));
+        // Top on a whole point, so an odd track height is not split over 2 pixel rows.
+        let top = (cy - st.track_h / 2.0).floor();
+        let track = Rect::from_min_max(Pos2::new(row.left(), top), Pos2::new(time.left() - st.time_gap, top + st.track_h));
+        let cy = track.center().y;
+        rects.push(("track", track));
+
         // Progress bar (REQ-PLAY-020): a click seeks there; a drag only moves the shown time
         // and seeks once on release.
-        let dur = self.view.duration();
-        let track = Rect::from_min_max(Pos2::new(bar.left() + 12.0, bar.top() + 8.0), Pos2::new(bar.right() - 12.0, bar.top() + 12.0));
-        let seek_resp = ui.interact(track.expand2(Vec2::new(0.0, 6.0)), Id::unique("seek-bar"), Sense::click_and_drag());
-        if let Some(d) = dur.filter(|d| *d > 0.0) {
+        let seek_resp = ui.interact(track.expand2(Vec2::new(0.0, st.track_hit)), Id::unique("seek-bar"), Sense::click_and_drag());
+        if let Some(d) = dur {
             let at = |p: Pos2| ((p.x - track.left()) / track.width()).clamp(0.0, 1.0) as f64 * d;
             let p = seek_resp.interact_pointer_pos();
             if seek_resp.drag_stopped() {
@@ -129,89 +142,121 @@ impl Player {
             }
         }
         let pos = self.drag.unwrap_or_else(|| self.view.position().unwrap_or(0.0));
-        painter.rect_filled(track, RADIUS_TRACK, TRACK_BG);
-        if let Some(d) = dur.filter(|d| *d > 0.0) {
+        painter.rect_filled(track, st.track_radius, TRACK_BG);
+        if let Some(d) = dur {
             let x = track.left() + track.width() * (pos / d).clamp(0.0, 1.0) as f32;
-            painter.rect_filled(Rect::from_min_max(track.min, Pos2::new(x, track.bottom())), RADIUS_TRACK, ACCENT);
-            if seek_resp.hovered() || self.drag.is_some() {
-                painter.circle_filled(Pos2::new(x, track.center().y), 6.0, ACCENT);
-            }
+            painter.rect_filled(Rect::from_min_max(track.min, Pos2::new(x, track.bottom())), st.track_radius, TRACK_PLAYED);
+            // Not in the `[ui] layout` line: it moves while playing (the line gives its size).
+            painter.circle_filled(Pos2::new(x, cy), st.knob / 2.0, KNOB);
         }
         if seek_resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
+        let left = dur.map_or("--:--".into(), |d| fmt_time(d - pos));
+        painter.text(time.right_center(), egui::Align2::RIGHT_CENTER, left, time_font, BAR_TEXT);
+        rects.push(("time", time));
 
-        let row = Rect::from_min_max(Pos2::new(bar.left() + 8.0, bar.top() + 20.0), Pos2::new(bar.right() - 8.0, bar.bottom() - 6.0));
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(Layout::left_to_right(Align::Center)));
-        let ui = &mut child;
-        let btn = |ui: &mut egui::Ui, text: &str, w: f32| ui.add(egui::Button::new(egui::RichText::new(text).size(FONT_BUTTON)).min_size(Vec2::new(w, BUTTON_HEIGHT)));
-
-        let paused = self.view.is_paused();
-        let play = if self.view.ended() {
-            btn(ui, "重播", BUTTON_W_REPLAY)
-        } else {
-            let b = btn(ui, "", BUTTON_W_ICON);
-            icon(ui, b.rect, if paused { Icon::Play } else { Icon::Pause });
-            b
+        // Left side, left to right (REQ-STY-008): play or pause, back and forward 10 s, volume.
+        let ended = self.view.ended();
+        let (play_icon, play_tip) = match (ended, self.view.is_paused()) {
+            (true, _) => (Icon::Replay, "重播"),
+            (false, true) => (Icon::Play, "播放（空白鍵）"),
+            (false, false) => (Icon::Pause, "暫停（空白鍵）"),
         };
-        rects.push(("play", play.rect));
-        if play.clicked() {
-            self.toggle_pause("button", Instant::now());
+        let muted = self.muted || self.volume == 0;
+        let left_slots = [
+            Slot { name: "play", icon: play_icon, tip: play_tip, gap: st.gap },
+            Slot { name: "back10", icon: Icon::Back10, tip: "倒退 10 秒（←）", gap: st.gap },
+            Slot { name: "fwd10", icon: Icon::Fwd10, tip: "快轉 10 秒（→）", gap: st.gap },
+            Slot { name: "mute", icon: if muted { Icon::Muted } else { Icon::Speaker }, tip: if muted { "取消靜音（M）" } else { "靜音（M）" }, gap: st.gap },
+        ];
+        let mut x = row.left();
+        let mut left_end = x;
+        for s in left_slots {
+            let r = Rect::from_min_size(Pos2::new(x, row.top()), Vec2::splat(st.button));
+            rects.push((s.name, r));
+            if icon_button(ui, r, s, st).clicked() {
+                match s.name {
+                    "play" => self.toggle_pause("button", Instant::now()),
+                    // Back and forward 10 s (REQ-UX-021): the same step as the left and right keys.
+                    "back10" => self.step_seek(-SEEK_STEP, "back10"),
+                    "fwd10" => self.step_seek(SEEK_STEP, "fwd10"),
+                    _ => self.toggle_mute("button"),
+                }
+            }
+            left_end = r.right();
+            x = r.right() + s.gap;
         }
-        // Back and forward 10 s (REQ-UX-021): the same step as the left and right keys.
-        for (name, which, d) in [("back10", Icon::Back10, -SEEK_STEP), ("fwd10", Icon::Fwd10, SEEK_STEP)] {
-            let b = btn(ui, "", BUTTON_W_ICON);
-            icon(ui, b.rect, which);
-            rects.push((name, b.rect));
-            if b.clicked() {
-                self.step_seek(d, name);
-            }
-        }
-        ui.add_space(SPACE_BAR_GROUP);
-        let text = format!("{} / {}", fmt_time(pos), dur.map_or("--:--".into(), fmt_time));
-        ui.label(egui::RichText::new(text).size(FONT_TIME).color(Color32::WHITE).monospace());
-
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let fs = btn(ui, if self.fullscreen { "視窗" } else { "全螢幕" }, BUTTON_W_FULLSCREEN);
-            rects.push(("fullscreen", fs.rect));
-            if fs.clicked() {
-                self.toggle_fullscreen("button");
-            }
-            // One audio and subtitle panel (REQ-UX-024); `A` opens it too.
-            let panel = btn(ui, "音軌與字幕", BUTTON_W_PANEL);
-            rects.push(("panel", panel.rect));
-            if panel.clicked() {
-                self.toggle_panel("button");
-            }
-            self.next_buttons(ui, &mut rects);
-            ui.add_space(SPACE_BAR_GROUP);
-            ui.spacing_mut().slider_width = VOLUME_SLIDER_W;
-            let mut v = if self.muted { 0.0 } else { self.volume as f32 };
-            let slider = ui.add(egui::Slider::new(&mut v, 0.0..=100.0).step_by(1.0).show_value(false).trailing_fill(true));
-            rects.push(("volume", slider.rect));
-            if slider.changed() {
-                self.muted = false;
-                self.volume = v.round() as i32;
-                self.apply_volume("slider");
-            }
-            let mute = btn(ui, "", BUTTON_W_ICON);
-            icon(ui, mute.rect, if self.muted || self.volume == 0 { Icon::Muted } else { Icon::Speaker });
-            rects.push(("mute", mute.rect));
-            if mute.clicked() {
-                self.toggle_mute("button");
-            }
-            if self.menu.is_some() {
-                self.draw_panel(panel.rect);
-            } else {
-                self.menu_rect = None;
-            }
-            // Title and episode (REQ-UX-020) in the space left between the two groups.
-            let mid = ui.available_rect_before_wrap().shrink2(Vec2::new(12.0, 0.0));
-            if !self.bar_text.is_empty() && mid.width() > 24.0 {
-                let label = egui::Label::new(egui::RichText::new(&self.bar_text).size(FONT_TITLE).color(Color32::WHITE)).truncate();
-                rects.push(("title", ui.put(mid, label).rect));
-            }
+        // The volume slider is part of the volume item, right of the mute button.
+        let slider_r = Rect::from_min_size(Pos2::new(left_end + st.slider_gap, row.top()), Vec2::new(st.slider_w, st.button));
+        let mut v = if self.muted { 0.0 } else { self.volume as f32 };
+        let slider = ui.scope_builder(egui::UiBuilder::new().max_rect(slider_r).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
+            ui.spacing_mut().slider_width = st.slider_w;
+            ui.add(egui::Slider::new(&mut v, 0.0..=100.0).step_by(1.0).show_value(false).trailing_fill(true))
         });
+        let slider = slider.inner;
+        rects.push(("volume", slider.rect));
+        if slider.changed() {
+            self.muted = false;
+            self.volume = v.round() as i32;
+            self.apply_volume("slider");
+        }
+        left_end = slider.rect.right();
+
+        // Right side, right to left (REQ-STY-008): fullscreen, (speed: UX-SPEED adds it here),
+        // audio and subtitles, episodes, next episode. Missing functions have no slot, so the
+        // other buttons move right.
+        let (has_next, has_episodes) = self.next_slots();
+        let mut right_slots = vec![if self.fullscreen {
+            Slot { name: "fullscreen", icon: Icon::ExitFullscreen, tip: "離開全螢幕（F、Esc）", gap: st.gap }
+        } else {
+            Slot { name: "fullscreen", icon: Icon::Fullscreen, tip: "全螢幕（F）", gap: st.gap }
+        }];
+        // One audio and subtitle panel (REQ-UX-024); `A` opens it too. A wider gap on its left.
+        right_slots.push(Slot { name: "panel", icon: Icon::Panel, tip: "音軌與字幕（A）", gap: st.gap_panel });
+        if has_episodes {
+            right_slots.push(Slot { name: "episodes", icon: Icon::Episodes, tip: "選集（E）", gap: st.gap });
+        }
+        if has_next {
+            right_slots.push(Slot { name: "next", icon: Icon::Next, tip: "下一集（N）", gap: st.gap });
+        }
+        let mut x = row.right();
+        let mut right_start = x;
+        let mut panel = None;
+        for s in right_slots {
+            let r = Rect::from_min_size(Pos2::new(x - st.button, row.top()), Vec2::splat(st.button));
+            rects.push((s.name, r));
+            let clicked = icon_button(ui, r, s, st).clicked();
+            match s.name {
+                "fullscreen" if clicked => self.toggle_fullscreen("button"),
+                "panel" => {
+                    panel = Some(r);
+                    if clicked {
+                        self.toggle_panel("button");
+                    }
+                }
+                "episodes" if clicked => self.next_click(false),
+                "next" if clicked => self.next_click(true),
+                _ => {}
+            }
+            right_start = r.left();
+            x = r.left() - s.gap;
+        }
+        if let Some(r) = panel.filter(|_| self.menu.is_some()) {
+            self.draw_panel(r);
+        } else {
+            self.menu_rect = None;
+        }
+
+        // Title and episode (REQ-UX-020) centred in the space left between the two sides.
+        let mid = Rect::from_min_max(Pos2::new(left_end + st.gap, row.top()), Pos2::new(right_start - st.gap, row.bottom()));
+        if !self.bar_text.is_empty() && mid.width() > 24.0 {
+            let font = FontId::proportional(st.font_title);
+            let size = painter.layout_no_wrap(self.bar_text.clone(), font, BAR_TEXT).size();
+            let r = Rect::from_center_size(mid.center(), Vec2::new(size.x.min(mid.width()), size.y));
+            let label = egui::Label::new(egui::RichText::new(&self.bar_text).size(st.font_title).color(BAR_TEXT)).truncate();
+            rects.push(("title", ui.put(r, label).rect));
+        }
         rects
     }
 
@@ -223,6 +268,7 @@ impl Player {
             return;
         }
         let ppp = self.ctx.pixels_per_point();
+        let style = rects.map_or(String::new(), |_| format!(" {}", style_s(bar.width())));
         let bar = match rects {
             Some(v) => {
                 let s: Vec<String> = v.iter().map(|(n, r)| format!("{n}={}", rect_s(*r))).collect();
@@ -231,7 +277,7 @@ impl Player {
             None => "bar=hidden".into(),
         };
         let subs = subs.map_or("none".into(), |r| format!("{:.1},{:.1}..{:.1},{:.1}", r.min.x, r.min.y, r.max.x, r.max.y));
-        let line = format!("ppp={ppp} {bar} subs={subs}");
+        let line = format!("ppp={ppp} {bar}{style} subs={subs}");
         if line != self.last_layout {
             eprintln!("[ui] layout {line}");
             self.last_layout = line;
@@ -239,89 +285,175 @@ impl Player {
     }
 }
 
-/// Text of the back button (REQ-BRW-024): the keys that do the same.
-const BACK_TEXT: &str = "返回（Esc、Q）";
+/// Back button tooltip (REQ-BRW-024): the keys that do the same.
+const BACK_TIP: &str = "返回（Esc、Q）";
 
-fn back_galley(ui: &egui::Ui) -> std::sync::Arc<egui::Galley> {
-    ui.painter().layout_no_wrap(BACK_TEXT.to_string(), FontId::proportional(FONT_BACK), Color32::WHITE)
+/// Back button rectangle in the playback area `area`: top left, the size of a bar button
+/// (REQ-STY-008).
+pub(crate) fn back_rect(area: Rect) -> Rect {
+    let st = bar_style(area.width());
+    Rect::from_min_size(area.min + Vec2::splat(st.back_edge), Vec2::splat(st.button))
 }
 
-/// Back button rectangle in the playback area `area`: top left, sized to its text.
-pub(crate) fn back_rect(ui: &egui::Ui, area: Rect) -> Rect {
-    let w = BACK_PAD + BACK_ARROW + back_galley(ui).size().x + BACK_PAD;
-    Rect::from_min_size(area.min + Vec2::splat(BACK_MARGIN), Vec2::new(w, BACK_HEIGHT))
+/// Button row of the control bar `bar`: `edge_x` from the left and right, `edge_bottom` above
+/// the bottom, one button high.
+fn row_rect(bar: Rect, st: &BarStyle) -> Rect {
+    let bottom = bar.bottom() - st.edge_bottom;
+    Rect::from_min_max(Pos2::new(bar.left() + st.edge_x, bottom - st.button), Pos2::new(bar.right() - st.edge_x, bottom))
 }
 
-/// The back button at `r`: left arrow and `BACK_TEXT`, white on the bar color (text and a
-/// neutral icon only).
-fn draw_back(ui: &mut egui::Ui, r: Rect) -> egui::Response {
+/// `[ui] layout` style token: band, track height, knob, font sizes and colours (REQ-STY-008
+/// acceptance), for the bar of width `w`.
+fn style_s(w: f32) -> String {
+    let st = bar_style(w);
+    let c = |c: Color32| format!("{:02x}{:02x}{:02x}", c.r(), c.g(), c.b());
+    format!(
+        "style=band={},track_h={},knob={},font_time={},font_title={},icon={},track_bg={},played={},knob_c={}",
+        crate::theme::band(w),
+        st.track_h,
+        st.knob,
+        st.font_time,
+        st.font_title,
+        c(ICON),
+        c(TRACK_BG),
+        c(TRACK_PLAYED),
+        c(KNOB)
+    )
+}
+
+/// The back button at `r`: a left arrow on the bar colour, its keys as the tooltip.
+fn draw_back(ui: &mut egui::Ui, r: Rect, st: &BarStyle) -> egui::Response {
     let resp = ui.interact(r, Id::unique("play-back"), Sense::click());
-    let p = ui.painter();
-    p.rect_filled(r, RADIUS_BACK, if resp.hovered() { BACK_HOVER } else { BAR_BG });
-    let c = Pos2::new(r.left() + BACK_PAD + BACK_ARROW / 2.0 - 2.0, r.center().y);
-    let s = Stroke::new(2.0, Color32::WHITE);
-    p.line_segment([Pos2::new(c.x - 7.0, c.y), Pos2::new(c.x + 7.0, c.y)], s);
-    p.line_segment([Pos2::new(c.x - 7.0, c.y), Pos2::new(c.x - 1.0, c.y - 6.0)], s);
-    p.line_segment([Pos2::new(c.x - 7.0, c.y), Pos2::new(c.x - 1.0, c.y + 6.0)], s);
-    let g = back_galley(ui);
-    let at = Pos2::new(r.left() + BACK_PAD + BACK_ARROW, r.center().y - g.size().y / 2.0);
-    p.galley(at, g, Color32::WHITE);
+    ui.painter().rect_filled(r, RADIUS_BACK, if resp.hovered() { BACK_HOVER } else { BAR_BG });
+    paint_icon(ui.painter(), r.center(), st, Icon::Back);
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-    resp
+    resp.on_hover_text(BACK_TIP)
 }
 
+/// One control bar button: its name in the `[ui] layout` line, icon, tooltip, and the gap to
+/// the next button on its side (left side: right of it; right side: left of it).
 #[derive(Clone, Copy)]
+struct Slot {
+    name: &'static str,
+    icon: Icon,
+    tip: &'static str,
+    gap: f32,
+}
+
+/// A control bar button at `r`: the icon, a round fill under the mouse and while pressed
+/// (`docs/design/UX-STYLE-PLAYER.md` 5), the tooltip.
+fn icon_button(ui: &mut egui::Ui, r: Rect, s: Slot, st: &BarStyle) -> egui::Response {
+    let resp = ui.interact(r, Id::unique(("bar-button", s.name)), Sense::click());
+    let p = ui.painter();
+    if resp.is_pointer_button_down_on() {
+        p.circle_filled(r.center(), r.width() / 2.0, BUTTON_PRESS_BG);
+    } else if resp.hovered() {
+        p.circle_filled(r.center(), r.width() / 2.0, BUTTON_HOVER_BG);
+    }
+    paint_icon(p, r.center(), st, s.icon);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    resp.on_hover_text(s.tip)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Icon {
     Play,
     Pause,
-    Speaker,
-    Muted,
+    Replay,
     Back10,
     Fwd10,
+    Speaker,
+    Muted,
+    Next,
+    Episodes,
+    Panel,
+    Fullscreen,
+    ExitFullscreen,
+    Back,
 }
 
-/// Draw a button icon with shapes (the default fonts have no media symbols).
-fn icon(ui: &egui::Ui, r: Rect, which: Icon) {
-    let p = ui.painter();
-    let c = r.center();
-    let col = Color32::WHITE;
-    let pt = |x: f32, y: f32| Pos2::new(c.x + x, c.y + y);
+/// Draw an icon centred at `c` with shapes (the default fonts have no media symbols; no image
+/// files, no service icons). Coordinates are in units of the icon half width `st.icon`, y down
+/// (`docs/design/UX-STYLE-PLAYER.md` 4).
+fn paint_icon(p: &egui::Painter, c: Pos2, st: &BarStyle, which: Icon) {
+    let h = st.icon;
+    let col = ICON;
+    let pt = |x: f32, y: f32| Pos2::new(c.x + x * h, c.y + y * h);
+    let s = Stroke::new(st.icon_stroke, col);
+    let fill = |v: Vec<Pos2>| p.add(egui::Shape::convex_polygon(v, col, Stroke::NONE));
+    let line = |v: Vec<Pos2>| p.add(egui::Shape::line(v, s));
+    // An open circle with an arrow head at the top, turning left (`dir` -1) or right (1).
+    let circle_arrow = |dir: f32| {
+        let r = 0.85;
+        let at = |deg: f32| {
+            let a = deg.to_radians();
+            pt(dir * r * a.sin(), -r * a.cos())
+        };
+        line((0..=24).map(|k| at(60.0 + 300.0 * k as f32 / 24.0)).collect());
+        let top = at(360.0);
+        let u = 0.4 * h;
+        fill(vec![top + Vec2::new(-0.1 * dir * h, -u), top + Vec2::new(0.4 * dir * h, 0.0), top + Vec2::new(-0.1 * dir * h, u)]);
+    };
     match which {
         Icon::Play => {
-            p.add(egui::Shape::convex_polygon(vec![pt(-5.0, -8.0), pt(8.0, 0.0), pt(-5.0, 8.0)], col, Stroke::NONE));
+            fill(vec![pt(-0.6, -0.85), pt(0.85, 0.0), pt(-0.6, 0.85)]);
         }
         Icon::Pause => {
-            p.rect_filled(Rect::from_min_max(pt(-7.0, -8.0), pt(-2.0, 8.0)), RADIUS_PAUSE_ICON, col);
-            p.rect_filled(Rect::from_min_max(pt(2.0, -8.0), pt(7.0, 8.0)), RADIUS_PAUSE_ICON, col);
+            p.rect_filled(Rect::from_min_max(pt(-0.7, -0.85), pt(-0.2, 0.85)), RADIUS_PAUSE_ICON, col);
+            p.rect_filled(Rect::from_min_max(pt(0.2, -0.85), pt(0.7, 0.85)), RADIUS_PAUSE_ICON, col);
+        }
+        Icon::Replay => circle_arrow(-1.0),
+        Icon::Back10 | Icon::Fwd10 => {
+            circle_arrow(if which == Icon::Back10 { -1.0 } else { 1.0 });
+            p.text(pt(0.0, 0.08), egui::Align2::CENTER_CENTER, "10", FontId::proportional(st.font_icon_10), col);
         }
         Icon::Speaker | Icon::Muted => {
-            p.add(egui::Shape::convex_polygon(vec![pt(-9.0, -3.0), pt(-5.0, -3.0), pt(0.0, -8.0), pt(0.0, 8.0), pt(-5.0, 3.0), pt(-9.0, 3.0)], col, Stroke::NONE));
-            let s = Stroke::new(1.8, col);
-            if matches!(which, Icon::Muted) {
-                p.line_segment([pt(3.0, -4.0), pt(10.0, 4.0)], s);
-                p.line_segment([pt(3.0, 4.0), pt(10.0, -4.0)], s);
+            fill(vec![pt(-0.95, -0.32), pt(-0.5, -0.32), pt(0.0, -0.8), pt(0.0, 0.8), pt(-0.5, 0.32), pt(-0.95, 0.32)]);
+            if which == Icon::Muted {
+                line(vec![pt(0.3, -0.35), pt(0.95, 0.35)]);
+                line(vec![pt(0.3, 0.35), pt(0.95, -0.35)]);
             } else {
-                p.line_segment([pt(3.0, -3.0), pt(3.0, 3.0)], s);
-                p.line_segment([pt(6.5, -6.0), pt(6.5, 6.0)], s);
-                p.line_segment([pt(10.0, -8.0), pt(10.0, 8.0)], s);
+                // 2 sound waves: arcs around the speaker mouth.
+                for r in [0.45, 0.85] {
+                    let arc = (0..=12).map(|k| {
+                        let a = (-50.0 + 100.0 * k as f32 / 12.0f32).to_radians();
+                        pt(0.05 + r * a.cos(), r * a.sin())
+                    });
+                    line(arc.collect());
+                }
             }
         }
-        Icon::Back10 | Icon::Fwd10 => {
-            // An open circle with an arrow head at the top, turning left (back) or right
-            // (forward), and "10" inside.
-            let dir = if matches!(which, Icon::Back10) { -1.0 } else { 1.0 };
-            let r = 11.0;
-            let at = |deg: f32| {
-                let a = deg.to_radians();
-                pt(dir * r * a.sin(), -r * a.cos())
-            };
-            let arc: Vec<Pos2> = (0..=20).map(|k| at(60.0 + 300.0 * k as f32 / 20.0)).collect();
-            p.add(egui::Shape::line(arc, Stroke::new(1.8, col)));
-            let top = at(360.0);
-            p.add(egui::Shape::convex_polygon(vec![top + Vec2::new(-dir, -5.0), top + Vec2::new(5.0 * dir, 0.0), top + Vec2::new(-dir, 5.0)], col, Stroke::NONE));
-            p.text(c + Vec2::new(0.0, 1.0), egui::Align2::CENTER_CENTER, "10", FontId::proportional(FONT_ICON_10), col);
+        Icon::Next => {
+            fill(vec![pt(-0.75, -0.75), pt(0.45, 0.0), pt(-0.75, 0.75)]);
+            p.rect_filled(Rect::from_min_max(pt(0.5, -0.75), pt(0.75, 0.75)), 0.0, col);
+        }
+        Icon::Episodes => {
+            // A front card, and 2 cards behind it (top and right edges only).
+            p.rect_stroke(Rect::from_min_max(pt(-0.9, -0.3), pt(0.5, 0.8)), RADIUS_EPISODES_ICON, s, egui::StrokeKind::Middle);
+            line(vec![pt(-0.65, -0.55), pt(0.75, -0.55), pt(0.75, 0.55)]);
+            line(vec![pt(-0.4, -0.8), pt(1.0, -0.8), pt(1.0, 0.3)]);
+        }
+        Icon::Panel => {
+            // A speech bubble with 2 text lines.
+            p.rect_stroke(Rect::from_min_max(pt(-0.95, -0.75), pt(0.95, 0.5)), st.radius_bubble, s, egui::StrokeKind::Middle);
+            line(vec![pt(-0.55, 0.5), pt(-0.7, 0.9), pt(-0.2, 0.5)]);
+            line(vec![pt(-0.6, -0.3), pt(0.6, -0.3)]);
+            line(vec![pt(-0.6, 0.08), pt(0.3, 0.08)]);
+        }
+        Icon::Fullscreen | Icon::ExitFullscreen => {
+            // 4 corner brackets, open to the outside (enter) or to the inside (exit).
+            let (o, i) = if which == Icon::Fullscreen { (0.85, 0.35) } else { (0.35, 0.85) };
+            for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                line(vec![pt(sx * i, sy * o), pt(sx * o, sy * o), pt(sx * o, sy * i)]);
+            }
+        }
+        Icon::Back => {
+            line(vec![pt(-0.8, 0.0), pt(0.8, 0.0)]);
+            line(vec![pt(-0.15, -0.65), pt(-0.8, 0.0), pt(-0.15, 0.65)]);
         }
     }
 }

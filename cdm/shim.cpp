@@ -2,12 +2,12 @@
 // The CDM API is a C++ vtable interface; this file implements Host_10,
 // Buffer, DecryptedBlock and FileIO, and forwards callbacks to Rust.
 // Decrypted output is copied into a caller-provided buffer only.
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
-#include <sys/time.h>
 
 #include "content_decryption_module.h"
 
@@ -114,9 +114,11 @@ class Host : public cdm::Host_10 {
   cdm::Buffer* Allocate(uint32_t cap) override { return new VecBuffer(cap); }
   void SetTimer(int64_t ms, void* c) override { cb_.set_timer(cb_.ctx, ms, c); }
   cdm::Time GetCurrentWallTime() override {
-    timeval tv;
-    gettimeofday(&tv, nullptr);
-    return tv.tv_sec + tv.tv_usec / 1e6;
+    // Microseconds, as gettimeofday gave (std::chrono also builds with MSVC).
+    int64_t us = std::chrono::duration_cast<std::chrono::microseconds>(
+                     std::chrono::system_clock::now().time_since_epoch())
+                     .count();
+    return us / 1000000 + (us % 1000000) / 1e6;
   }
   void OnInitialized(bool ok) override { cb_.on_initialized(cb_.ctx, ok); }
   void OnResolveKeyStatusPromise(uint32_t pid, cdm::KeyStatus) override {

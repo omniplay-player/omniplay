@@ -69,12 +69,11 @@ pub fn entries(home: &Home, fetched: u64) -> Value {
 
 /// Write the cache of `home` in `dir` (temporary file 0600, then rename; directories 0700).
 pub fn write_at(dir: &Path, home: &Home, fetched: u64) -> std::io::Result<()> {
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    crate::fsperm::dir(std::fs::DirBuilder::new().recursive(true), 0o700).create(dir)?;
     let data = serde_json::to_vec(&entries(home, fetched)).map_err(std::io::Error::other)?;
     let tmp = dir.join(format!(".{FILE}.{}.tmp", std::process::id()));
     let r = (|| {
-        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+        let mut f = crate::fsperm::open(std::fs::OpenOptions::new().write(true).create(true).truncate(true), 0o600).open(&tmp)?;
         f.write_all(&data)?;
         f.sync_all()?;
         std::fs::rename(&tmp, dir.join(FILE))
@@ -169,6 +168,7 @@ pub fn load(service: ServiceId, dir: Option<PathBuf>, now: u64) -> Option<Cached
 }
 
 /// Local time of Unix seconds `t` as `YYYY-MM-DD HH:MM` (for the expired section).
+#[cfg(unix)]
 pub fn local_text(t: u64) -> String {
     let secs = libc::time_t::try_from(t).unwrap_or(0);
     // SAFETY: `localtime_r` writes only into `tm`; both pointers are valid for the call.
@@ -179,7 +179,13 @@ pub fn local_text(t: u64) -> String {
     format!("{:04}-{:02}-{:02} {:02}:{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min)
 }
 
-#[cfg(test)]
+/// Windows: build only (PUB-REPO). Same text as when `localtime_r` fails.
+#[cfg(not(unix))]
+pub fn local_text(t: u64) -> String {
+    format!("{t}")
+}
+
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

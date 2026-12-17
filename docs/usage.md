@@ -23,6 +23,14 @@
    - `./target/release/omniplay`
    - `./target/release/nfpoc`
 
+#### Windows 版
+
+Windows 版只能建置，不能使用。`omniplay.exe` 只印說明（`--help`）。其他指令印 1 行「此平台不支援」，再以結束碼 1 結束。`nfpoc.exe` 的每個指令都一樣。Windows 版不播放、不登入、不建立登入資料與私密檔。
+
+- Windows 上建置：在 repo 根目錄執行 `cargo build --release --locked`。不需要 libav 與 pkg-config。
+- Linux 上檢查：執行 `cargo check --target x86_64-pc-windows-gnu --all-targets`。先執行 `rustup target add x86_64-pc-windows-gnu`，再安裝 mingw-w64。
+- GitHub Actions（`.github/workflows/build.yml`）：push 到 `main` 與每個 PR 都執行。Linux job 執行 build、test、clippy。Windows job 執行 build，把 `omniplay.exe` 上傳成 artifact，保留 7 天。
+
 ### 1.3 候選版與正式版
 
 `tools/release.py rc` 出候選版時，把 `omniplay` 裝到 `~/.local/opt/omniplay/vX.Y.Z-rc.N/`。它也更新連結 `~/.local/bin/omniplay-rc`，指向最新的候選版。

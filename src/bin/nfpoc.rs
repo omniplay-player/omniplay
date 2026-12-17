@@ -66,7 +66,14 @@ fn test_decrypt(path: &str) -> Result<()> {
 
 const USAGE: &str = "usage: nfpoc test-license | test-decrypt <file> | probe <title-id|watch-url> | bench [cdm|ffmpeg|ffmpeg1] [frames]";
 
+#[cfg_attr(windows, allow(unreachable_code))]
 fn main() -> Result<()> {
+    // Windows: build only (PUB-REPO).
+    #[cfg(windows)]
+    {
+        eprintln!("此平台不支援");
+        std::process::exit(1);
+    }
     // REQ-CLI-060: nfpoc uses new or old directories as found and never moves them.
     omniplay::migrate::lookup_only();
     let args: Vec<String> = std::env::args().skip(1).collect();

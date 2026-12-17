@@ -10,14 +10,22 @@
 //! The player never links WebKit: the engine lives only in the helper process.
 //! Logs carry cookie names and count, token length and `ttl_s`, never values.
 
+#[cfg(unix)]
 use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
+#[cfg(unix)]
 use std::process::{Child, Command, Stdio};
+#[cfg(unix)]
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(unix)]
+use std::time::Instant;
 
-use serde_json::{Map, Value, json};
+#[cfg(unix)]
+use serde_json::{Map, json};
+use serde_json::Value;
 
 /// Name of the helper executable (installed next to `omniplay`).
 pub const HELPER_NAME: &str = "omniplay-ytbg";
@@ -26,8 +34,10 @@ pub const TIMEOUT: Duration = Duration::from_secs(30);
 /// Time between SIGTERM and SIGKILL when the helper overruns.
 pub const KILL_GRACE: Duration = Duration::from_secs(5);
 /// Largest stdout line accepted from the helper.
+#[cfg(unix)]
 const MAX_OUTPUT: u64 = 1 << 20;
 /// Longest helper stderr line forwarded to the log; the rest of the line is dropped.
+#[cfg(unix)]
 const MAX_LOG_LINE: usize = 4096;
 
 /// One browser cookie handed to the engine's ephemeral cookie store.
@@ -44,6 +54,7 @@ pub struct Cookie {
 }
 
 impl Cookie {
+    #[cfg(unix)]
     fn to_json(&self) -> Value {
         let mut m = Map::new();
         m.insert("name".into(), json!(self.name));
@@ -124,6 +135,7 @@ pub fn fetch(cookies: &[Cookie], content_binding: &str) -> Result<PoToken, Error
     fetch_with(&Config::default(), cookies, content_binding)
 }
 
+#[cfg(unix)]
 pub fn fetch_with(cfg: &Config, cookies: &[Cookie], content_binding: &str) -> Result<PoToken, Error> {
     let log = cfg.log;
     let names: Vec<&str> = cookies.iter().map(|c| c.name.as_str()).collect();
@@ -192,8 +204,15 @@ pub fn fetch_with(cfg: &Config, cookies: &[Cookie], content_binding: &str) -> Re
     res
 }
 
+/// Windows: build only (PUB-REPO). The helper is not started.
+#[cfg(not(unix))]
+pub fn fetch_with(_cfg: &Config, _cookies: &[Cookie], _content_binding: &str) -> Result<PoToken, Error> {
+    Err(Error::Spawn("此平台不支援".into()))
+}
+
 /// Calls `f` for each line of `r`, keeping at most `max` bytes per line in memory.
 /// Longer lines are cut at `max` bytes; the rest up to the newline is skipped.
+#[cfg(unix)]
 fn forward_lines(mut r: impl BufRead, max: usize, mut f: impl FnMut(&str)) {
     let mut line: Vec<u8> = Vec::new();
     loop {
@@ -219,6 +238,7 @@ fn forward_lines(mut r: impl BufRead, max: usize, mut f: impl FnMut(&str)) {
 }
 
 /// Polls until the child exits or `deadline` passes. Returns true if it exited.
+#[cfg(unix)]
 fn wait_until(child: &mut Child, deadline: Instant) -> bool {
     loop {
         if let Ok(Some(_)) = child.try_wait() {
@@ -231,6 +251,7 @@ fn wait_until(child: &mut Child, deadline: Instant) -> bool {
     }
 }
 
+#[cfg(unix)]
 fn signal_group(child: &Child, sig: libc::c_int) {
     // process_group(0) makes the helper's pid its group id.
     let pgid = child.id() as libc::pid_t;
@@ -240,6 +261,7 @@ fn signal_group(child: &Child, sig: libc::c_int) {
     }
 }
 
+#[cfg(unix)]
 fn terminate(child: &mut Child, grace: Duration, log: fn(&str)) {
     signal_group(child, libc::SIGTERM);
     if !wait_until(child, Instant::now() + grace) {
@@ -269,7 +291,7 @@ pub fn parse_output(line: &str) -> Result<PoToken, Error> {
     Ok(PoToken { po_token: po_token.to_string(), ttl_s, innertube_context: ctx.clone() })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::path::Path;

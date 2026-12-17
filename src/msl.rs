@@ -57,9 +57,8 @@ pub fn config_dir() -> PathBuf {
 }
 
 pub fn write_private(path: &PathBuf, data: &[u8]) -> Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
     std::fs::create_dir_all(path.parent().unwrap())?;
-    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
+    let mut f = crate::fsperm::open(std::fs::OpenOptions::new().write(true).create(true).truncate(true), 0o600).open(path)?;
     std::io::Write::write_all(&mut f, data)?;
     Ok(())
 }

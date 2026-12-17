@@ -2,9 +2,11 @@
 //! `[ui] layout` line, the back button of the embedded player, and when the bar shows.
 //! UX-BAR: title and episode (REQ-UX-020), back and forward 10 s (REQ-UX-021), the same
 //! auto-hide in a window and in fullscreen (REQ-UX-022), one audio and subtitle panel button
-//! (REQ-UX-024).
+//! (REQ-UX-024). UX-SPEED: the playback speed button between the panel button and
+//! fullscreen (REQ-STY-008, REQ-UX-025).
 
 use crate::theme::player::{bar_style, BarStyle, BACK_HOVER, BAR_BG, BAR_TEXT, BUTTON_HOVER_BG, BUTTON_PRESS_BG, ICON, KNOB, RADIUS_BACK, RADIUS_EPISODES_ICON, RADIUS_PAUSE_ICON, TRACK_BUFFERED, TRACK_PLAYED};
+use crate::player_menu::MenuKind;
 use crate::ui::{epoch, Player, SEEK_STEP};
 use eframe::egui::{self, Color32, CursorIcon, FontId, Id, Pos2, Rect, Sense, Stroke, Vec2};
 use std::time::{Duration, Instant};
@@ -208,15 +210,17 @@ impl Player {
         }
         left_end = slider.rect.right();
 
-        // Right side, right to left (REQ-STY-008): fullscreen, (speed: UX-SPEED adds it here),
-        // audio and subtitles, episodes, next episode. Missing functions have no slot, so the
-        // other buttons move right.
+        // Right side, right to left (REQ-STY-008): fullscreen, speed, audio and subtitles,
+        // episodes, next episode. Missing functions have no slot, so the other buttons move
+        // right.
         let (has_next, has_episodes) = self.next_slots();
         let mut right_slots = vec![if self.fullscreen {
             Slot { name: "fullscreen", icon: Icon::ExitFullscreen, tip: "離開全螢幕（F、Esc）", gap: st.gap }
         } else {
             Slot { name: "fullscreen", icon: Icon::Fullscreen, tip: "全螢幕（F）", gap: st.gap }
         }];
+        // Playback speed (UX-SPEED, REQ-UX-025); `S` opens its menu too.
+        right_slots.push(Slot { name: "speed", icon: Icon::Speed, tip: "播放速度（S）", gap: st.gap });
         // One audio and subtitle panel (REQ-UX-024); `A` opens it too. A wider gap on its left.
         right_slots.push(Slot { name: "panel", icon: Icon::Panel, tip: "音軌與字幕（A）", gap: st.gap_panel });
         if has_episodes {
@@ -227,7 +231,7 @@ impl Player {
         }
         let mut x = row.right();
         let mut right_start = x;
-        let mut panel = None;
+        let (mut panel, mut speed) = (None, None);
         for s in right_slots {
             let r = Rect::from_min_size(Pos2::new(x - st.button, row.top()), Vec2::splat(st.button));
             rects.push((s.name, r));
@@ -240,6 +244,12 @@ impl Player {
                         self.toggle_panel("button");
                     }
                 }
+                "speed" => {
+                    speed = Some(r);
+                    if clicked {
+                        self.open_menu(MenuKind::Speed);
+                    }
+                }
                 "episodes" if clicked => self.next_click(false),
                 "next" if clicked => self.next_click(true),
                 _ => {}
@@ -247,10 +257,16 @@ impl Player {
             right_start = r.left();
             x = r.left() - s.gap;
         }
-        if let Some(r) = panel.filter(|_| self.menu.is_some()) {
-            self.draw_panel(r);
-        } else {
-            self.menu_rect = None;
+        // The open menu above its button: the speed menu, or the panel.
+        let anchor = match self.menu.as_ref().map(|m| m.kind) {
+            Some(MenuKind::Speed) => speed.map(|r| (r, true)),
+            Some(_) => panel.map(|r| (r, false)),
+            None => None,
+        };
+        match anchor {
+            Some((r, true)) => self.draw_speed_menu(r),
+            Some((r, false)) => self.draw_panel(r),
+            None => self.menu_rect = None,
         }
 
         // Title and episode (REQ-UX-020) centred in the space left between the two sides.
@@ -378,6 +394,7 @@ enum Icon {
     Next,
     Episodes,
     Panel,
+    Speed,
     Fullscreen,
     ExitFullscreen,
     Back,
@@ -450,6 +467,19 @@ fn paint_icon(p: &egui::Painter, c: Pos2, st: &BarStyle, which: Icon) {
             line(vec![pt(-0.55, 0.5), pt(-0.7, 0.9), pt(-0.2, 0.5)]);
             line(vec![pt(-0.6, -0.3), pt(0.6, -0.3)]);
             line(vec![pt(-0.6, 0.08), pt(0.3, 0.08)]);
+        }
+        Icon::Speed => {
+            // A half-circle gauge with one needle (`docs/design/UX-STYLE-PLAYER.md` 4).
+            let cy = 0.35;
+            let r = 0.85;
+            line((0..=24).map(|k| {
+                let a = std::f32::consts::PI * (1.0 + k as f32 / 24.0);
+                pt(r * a.cos(), cy + r * a.sin())
+            })
+            .collect());
+            let a = (-60f32).to_radians();
+            line(vec![pt(0.0, cy), pt(0.6 * a.cos(), cy + 0.6 * a.sin())]);
+            p.circle_filled(pt(0.0, cy), 0.14 * h, col);
         }
         Icon::Fullscreen | Icon::ExitFullscreen => {
             // 4 corner brackets, open to the outside (enter) or to the inside (exit).

@@ -114,3 +114,11 @@
 - 加入 DEF-BACK-SHRINK（main 341077fb，pick）。promote 檢查的任務是 43 個。
 - qa 照第 12 節驗收。promote 只認 rc.3 的版本行，rc.2 的版本行不算。
 
+## 14. rc.3 的 qa 結果（2026-12-18）
+
+- qa：`wt/lead-build/qa-rc3.md`，commit 17dd4dec。
+- 43 份報告都有 `**版本：** v0.5.0-rc.3`。pm 逐一檢查過。
+- DEF-BACK-SHRINK：pm 判定 Done。驗收 3 等使用者確認，沒有確認時記「未驗證」。
+- UX-WINDRAG：rc.3 重測 PASS，判定不變。
+- promote 還等 3 個任務：UX-NAV-DSN、UX-DETAILS、PLAY-NEXT-AUDIO。都要 Disney+ 租約。
+

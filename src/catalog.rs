@@ -603,7 +603,8 @@ impl Catalog {
     /// The Pinot page: the one of the shared `Site` when it is fresh (read at the start, so no
     /// second `/browse` read) and the `Site` is of the session's profile; else `/browse` again.
     /// A Pinot error of the start page does not stop that read (DEF-NF-PINOT-NOCACHE): it is
-    /// logged (kind only) and `/browse` is read once more.
+    /// logged (kind only) and `/browse` is read once more. When that page has no readable cache,
+    /// one more line gives its structure only (`pinot::CacheDiag`, DEF-NF-PINOT-GATE).
     fn pinot_page(&self) -> Result<PinotPage, PinotFail> {
         let taken = {
             let st = self.lock();
@@ -618,7 +619,12 @@ impl Catalog {
         if code != 200 {
             return Err(PinotFail::Pinot(PinotError::Http(code)));
         }
-        pinot::from_html(&html, self.now()).map_err(PinotFail::Pinot)
+        pinot::from_html(&html, self.now()).map_err(|e| {
+            if e.cache_miss() {
+                (self.log)(&format!("[catalog] pinot cache: {}", pinot::cache_diag(&html)));
+            }
+            PinotFail::Pinot(e)
+        })
     }
 
     /// POST `FetchMoreSections`: `count` sections after `after`, up to `carousel` entities each.
@@ -2599,13 +2605,17 @@ mod tests {
         *t.page.lock().unwrap() = Some(fixture_gate().to_string());
         assert_eq!(t.cat.home(3, 2).unwrap().rows[0].id.list_id, "L-CW");
         assert_eq!((t.browses.load(Ordering::SeqCst), locos.load(Ordering::SeqCst)), (1, 1), "one /browse, one loco");
-        assert_eq!(*t.logs.lock().unwrap(), vec![start.to_string(), "[catalog] pinot failed: profile gate; using loco".to_string()]);
+        let gate_diag = "[catalog] pinot cache: ROOT_QUERY none, pinotBrowsePage none, script -";
+        assert_eq!(
+            *t.logs.lock().unwrap(),
+            vec![start.to_string(), gate_diag.to_string(), "[catalog] pinot failed: profile gate; using loco".to_string()]
+        );
         // The next home (after the TTL) reads `/browse` once again, without the start error.
         *t.page.lock().unwrap() = Some(fixture_html().to_string());
         t.advance(TTL_HOME + Duration::from_secs(1));
         assert_eq!(t.cat.home(3, 2).unwrap().rows[0].id.list_id, "SEC-CW");
         assert_eq!((t.browses.load(Ordering::SeqCst), locos.load(Ordering::SeqCst)), (2, 1));
-        assert_eq!(t.logs.lock().unwrap().len(), 2, "no new log line");
+        assert_eq!(t.logs.lock().unwrap().len(), 3, "no new log line");
         // Other kinds: each read logs its own kind.
         let (t, _, _) = pinot_fake(|b| panic!("unexpected FetchMoreSections {b}"));
         t.shared.write().unwrap().pinot = Some(Err(crate::catalog_pinot::PinotError::NoGraphql));
@@ -2613,7 +2623,27 @@ mod tests {
         t.cat.home(3, 2).unwrap();
         assert_eq!(
             *t.logs.lock().unwrap(),
-            vec!["[catalog] pinot start page: no graphql; reading /browse again".to_string(), "[catalog] pinot failed: graphql data not object; using loco".to_string()]
+            vec![
+                "[catalog] pinot start page: no graphql; reading /browse again".to_string(),
+                "[catalog] pinot cache: ROOT_QUERY none, pinotBrowsePage none, script -".to_string(),
+                "[catalog] pinot failed: graphql data not object; using loco".to_string()
+            ]
+        );
+        // DEF-NF-PINOT-GATE (issue #362, acceptance (a)): the cache in another assignment gives the
+        // new kind and the structure line, in the order of the reads.
+        let (t, locos, _) = pinot_fake(|b| panic!("unexpected FetchMoreSections {b}"));
+        let split = crate::catalog_pinot::tests::fixture_split();
+        t.shared.write().unwrap().pinot = Some(crate::catalog_pinot::from_html(split, *t.now.lock().unwrap()));
+        *t.page.lock().unwrap() = Some(split.to_string());
+        assert_eq!(t.cat.home(3, 2).unwrap().rows[0].id.list_id, "L-CW");
+        assert_eq!((t.browses.load(Ordering::SeqCst), locos.load(Ordering::SeqCst)), (1, 1));
+        assert_eq!(
+            *t.logs.lock().unwrap(),
+            vec![
+                "[catalog] pinot start page: cache outside reactContext; reading /browse again".to_string(),
+                "[catalog] pinot cache: ROOT_QUERY outside, pinotBrowsePage outside, script netflix.reactContext.models.graphql".to_string(),
+                "[catalog] pinot failed: cache outside reactContext; using loco".to_string()
+            ]
         );
     }
 
@@ -2642,7 +2672,11 @@ mod tests {
             let h = t.cat.home(5, 2).unwrap();
             assert_eq!(h.rows[0].id.list_id, "L-CW", "{line}");
             assert_eq!(locos.load(Ordering::SeqCst), 1, "{line}");
-            assert_eq!(*t.logs.lock().unwrap(), vec![line.to_string()]);
+            // A page without a readable cache logs its structure first (DEF-NF-PINOT-GATE).
+            let logs = t.logs.lock().unwrap().clone();
+            assert_eq!(logs.last().map(String::as_str), Some(line));
+            assert!(logs[..logs.len() - 1].iter().all(|l| l.starts_with("[catalog] pinot cache: ")), "{logs:?}");
+            assert!(logs.len() <= 2, "{logs:?}");
             // Rows of a loco home page with Falcor `lists`.
             assert_eq!(t.cat.row(&h.rows[0].id, 0).unwrap().items.len(), 3, "{line}");
         }

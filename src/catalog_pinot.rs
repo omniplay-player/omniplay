@@ -56,9 +56,14 @@ pub enum PinotError {
     NoGraphql,
     /// `models.graphql.data` is missing or not an object.
     GraphqlData,
-    /// The page has no Pinot page and looks like the profile gate ("who is watching"), not the
-    /// home of a selected profile (`is_profile_gate`, **[不確定]**).
+    /// The page has no Pinot page, the HTML has no `ROOT_QUERY` and it looks like the profile
+    /// gate ("who is watching", `is_profile_gate`, **[不確定]**). DEF-NF-PINOT-GATE: the web gate
+    /// has the cache too (docs/qa/DEF-NF-PINOT-NOCACHE.md item 32), so a gate page with
+    /// `ROOT_QUERY` does not get this kind.
     ProfileGate,
+    /// The page has no Pinot page, but the HTML has `ROOT_QUERY` outside the reactContext text
+    /// that `msl::react_context` parses (DEF-NF-PINOT-GATE).
+    CacheOutside,
     /// A field is missing or has another type.
     Field(&'static str),
     /// A non-200 status.
@@ -80,6 +85,7 @@ impl std::fmt::Display for PinotError {
             PinotError::NoGraphql => f.write_str("no graphql"),
             PinotError::GraphqlData => f.write_str("graphql data not object"),
             PinotError::ProfileGate => f.write_str("profile gate"),
+            PinotError::CacheOutside => f.write_str("cache outside reactContext"),
             PinotError::Field(n) => write!(f, "field {n}"),
             PinotError::Http(c) => write!(f, "http {c}"),
             PinotError::Errors => f.write_str("graphql error"),
@@ -151,13 +157,108 @@ fn is_profile_gate(html: &str) -> bool {
     GATE_MARKERS.iter().any(|m| html.contains(m))
 }
 
-/// `ProfileGate` instead of a missing cache or page when `html` looks like the profile gate.
+impl PinotError {
+    /// The page has no readable cache or Pinot page (not a field of the page or a request
+    /// error), and a reactContext or a cache string: `pinot_page` then logs `CacheDiag`.
+    pub(crate) fn cache_miss(&self) -> bool {
+        matches!(
+            self,
+            PinotError::NoGraphql
+                | PinotError::GraphqlData
+                | PinotError::Field("ROOT_QUERY" | "pinotBrowsePage")
+                | PinotError::ProfileGate
+                | PinotError::CacheOutside
+        )
+    }
+}
+
+/// Where a string first is in the `/browse` HTML (DEF-NF-PINOT-GATE).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Spot {
+    /// Not in the HTML.
+    None,
+    /// In the reactContext text that `msl::react_context` parses.
+    Inside,
+    /// In the HTML, but not in that text (or the page has no reactContext).
+    Outside,
+}
+
+impl std::fmt::Display for Spot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Spot::None => "none",
+            Spot::Inside => "inside",
+            Spot::Outside => "outside",
+        })
+    }
+}
+
+fn spot(html: &str, what: &str) -> Spot {
+    match (html.find(what), crate::msl::react_context_span(html)) {
+        (None, _) => Spot::None,
+        (Some(i), Some(r)) if r.contains(&i) => Spot::Inside,
+        _ => Spot::Outside,
+    }
+}
+
+/// Longest assignment name printed by `CacheDiag`.
+const SCRIPT_NAME_MAX: usize = 60;
+
+/// The name at the start of the `<script>` that has `pos` (for example `netflix.reactContext`):
+/// only `[A-Za-z0-9_.]`, at most `SCRIPT_NAME_MAX` characters, starting with a letter or `_`.
+/// None when `pos` is not in a script or the script does not start with a name.
+fn script_name(html: &str, pos: usize) -> Option<String> {
+    let before = &html[..pos];
+    let open = before.rfind("<script")?;
+    if before[open..].contains("</script") {
+        return None;
+    }
+    let body = open + before[open..].find('>')? + 1;
+    let name: String = before[body..]
+        .trim_start()
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '.')
+        .take(SCRIPT_NAME_MAX)
+        .collect();
+    name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_').then_some(name)
+}
+
+/// Structure of a `/browse` HTML without a readable Pinot cache (lead decision 2, issue #362):
+/// only where `ROOT_QUERY` and `pinotBrowsePage` are, and the assignment name of the script with
+/// `ROOT_QUERY`. `Display`: `ROOT_QUERY <spot>, pinotBrowsePage <spot>, script <name or ->`.
+/// No value of the page, no HTML, no id.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct CacheDiag {
+    pub root: Spot,
+    pub page: Spot,
+    pub script: Option<String>,
+}
+
+impl std::fmt::Display for CacheDiag {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ROOT_QUERY {}, pinotBrowsePage {}, script {}", self.root, self.page, self.script.as_deref().unwrap_or("-"))
+    }
+}
+
+pub(crate) fn cache_diag(html: &str) -> CacheDiag {
+    CacheDiag {
+        root: spot(html, "ROOT_QUERY"),
+        page: spot(html, "pinotBrowsePage"),
+        script: html.find("ROOT_QUERY").and_then(|i| script_name(html, i)),
+    }
+}
+
+/// The kind of a missing cache or page from the HTML (DEF-NF-PINOT-GATE, lead decision 4):
+/// `ROOT_QUERY` outside the parsed reactContext: `CacheOutside`; no `ROOT_QUERY` and the gate
+/// strings: `ProfileGate`; else the kind stays.
 fn gate_kind(html: &str, r: Result<PinotPage, PinotError>) -> Result<PinotPage, PinotError> {
     r.map_err(|e| match e {
-        PinotError::NoContext | PinotError::NoGraphql | PinotError::GraphqlData | PinotError::Field("ROOT_QUERY" | "pinotBrowsePage")
-            if is_profile_gate(html) =>
-        {
-            PinotError::ProfileGate
+        PinotError::NoContext | PinotError::NoGraphql | PinotError::GraphqlData | PinotError::Field("ROOT_QUERY" | "pinotBrowsePage") => {
+            match spot(html, "ROOT_QUERY") {
+                Spot::Outside => PinotError::CacheOutside,
+                Spot::None if is_profile_gate(html) => PinotError::ProfileGate,
+                _ => e,
+            }
         }
         e => e,
     })
@@ -441,6 +542,7 @@ pub(crate) mod tests {
             (PinotError::NoGraphql, "no graphql"),
             (PinotError::GraphqlData, "graphql data not object"),
             (PinotError::ProfileGate, "profile gate"),
+            (PinotError::CacheOutside, "cache outside reactContext"),
             (PinotError::Field("entities"), "field entities"),
             (PinotError::Http(500), "http 500"),
             (PinotError::Errors, "graphql error"),
@@ -475,13 +577,17 @@ pub(crate) mod tests {
         for (page, kind) in cases {
             assert_eq!(from_html(&page, Instant::now()), Err(kind.clone()), "{kind}");
         }
-        // The gate strings with each missing cache or page; other kinds stay.
-        for ctx in [r#"{"models":{}}"#, r#"{"models":{"graphql":{}}}"#, r#"{"models":{"graphql":{"data":{}}}}"#, r#"{"models":{"graphql":{"data":{"ROOT_QUERY":{}}}}}"#] {
+        // The gate strings with each missing cache or page and no `ROOT_QUERY` in the HTML; other
+        // kinds stay. With `ROOT_QUERY` in the parsed reactContext the kind stays too
+        // (DEF-NF-PINOT-GATE: the web gate has the cache).
+        for ctx in [r#"{"models":{}}"#, r#"{"models":{"graphql":{}}}"#, r#"{"models":{"graphql":{"data":{}}}}"#] {
             for m in GATE_MARKERS {
                 let page = format!("{}<div class=\"{m}\"></div>", html(ctx));
                 assert_eq!(from_html(&page, Instant::now()), Err(PinotError::ProfileGate), "{ctx} {m}");
             }
         }
+        let page = format!("{}<div class=\"profile-gate\"></div>", html(r#"{"models":{"graphql":{"data":{"ROOT_QUERY":{}}}}}"#));
+        assert_eq!(from_html(&page, Instant::now()), Err(PinotError::Field("pinotBrowsePage")));
         assert_eq!(from_html("<div class=\"profile-gate-label\"></div>", Instant::now()), Err(PinotError::ProfileGate), "no reactContext");
         let mismatch = fixture_html().replace("\"entities(", "\"items(") + "<div class=\"profile-gate\"></div>";
         assert_eq!(from_html(&mismatch, Instant::now()), Err(PinotError::Field("entities")));
@@ -492,6 +598,63 @@ pub(crate) mod tests {
         assert_eq!(site.pinot, Some(Err(PinotError::ProfileGate)));
         assert_eq!(site.profile_guid, "GUID1");
         assert!(matches!(Site::parse(fixture_html(), "u").unwrap().pinot, Some(Ok(_))));
+    }
+
+    /// DEF-NF-PINOT-GATE: the cache in another assignment than the parsed reactContext, with the
+    /// gate strings (tests/fixtures/pinot/split-cache.html, a guess of case (A)).
+    pub(crate) fn fixture_split() -> &'static str {
+        include_str!("../tests/fixtures/pinot/split-cache.html")
+    }
+
+    /// DEF-NF-PINOT-GATE (issue #362) acceptance (a), (b): where `ROOT_QUERY` is gives the kind
+    /// and the structure line.
+    #[test]
+    fn cache_outside_kind_and_diag() {
+        // (a) The cache in another assignment: `cache outside reactContext`, both strings outside,
+        // the name of that assignment.
+        assert_eq!(from_html(fixture_split(), Instant::now()), Err(PinotError::CacheOutside));
+        let site = Site::parse(fixture_split(), "u").unwrap();
+        assert_eq!(site.pinot, Some(Err(PinotError::CacheOutside)));
+        assert_eq!(
+            cache_diag(fixture_split()).to_string(),
+            "ROOT_QUERY outside, pinotBrowsePage outside, script netflix.reactContext.models.graphql"
+        );
+        // (b) No `ROOT_QUERY` in the HTML: `profile gate` with the gate strings, else the kind stays.
+        assert_eq!(from_html(fixture_gate(), Instant::now()), Err(PinotError::ProfileGate));
+        assert_eq!(cache_diag(fixture_gate()).to_string(), "ROOT_QUERY none, pinotBrowsePage none, script -");
+        let no_gate = fixture_split().replace("ROOT_QUERY", "ROOT_X").replace("profile-gate", "x");
+        assert_eq!(from_html(&no_gate, Instant::now()), Err(PinotError::NoGraphql));
+        // The cache in the parsed reactContext.
+        let d = cache_diag(fixture_html());
+        assert_eq!((d.root, d.page, d.script.as_deref()), (Spot::Inside, Spot::Inside, Some("netflix.reactContext")));
+        // No reactContext: every string outside.
+        let no_ctx = fixture_split().replace("netflix.reactContext = ", "netflix.other = ");
+        assert_eq!(from_html(&no_ctx, Instant::now()), Err(PinotError::CacheOutside));
+        // Script names: only `[A-Za-z0-9_.]`, at most 60 characters, a name at the start; no
+        // name when `ROOT_QUERY` is not in a script.
+        let name = |h: &str| cache_diag(h).script;
+        assert_eq!(name(r#"<script type="x">  window.__S__["k"] = {"ROOT_QUERY":{}};</script>"#).as_deref(), Some("window.__S__"));
+        assert_eq!(name(r#"<script>{"ROOT_QUERY":1}</script>"#), None);
+        assert_eq!(name(r#"<script>9a.b = {"ROOT_QUERY":1}</script>"#), None);
+        assert_eq!(name(r#"<script>x = 1;</script><div>ROOT_QUERY</div>"#), None);
+        assert_eq!(name(&format!("<script>{} = {{\"ROOT_QUERY\":1}}</script>", "a".repeat(80))).map(|n| n.len()), Some(60));
+    }
+
+    /// Acceptance (c): the structure line has a fixed format; no value or id of the page.
+    #[test]
+    fn cache_diag_format() {
+        let re = regex::Regex::new(
+            r"^ROOT_QUERY (none|inside|outside), pinotBrowsePage (none|inside|outside), script ([A-Za-z_][A-Za-z0-9_.]{0,59}|-)$",
+        )
+        .unwrap();
+        let secret = r#"<script>app.cache = {"ROOT_QUERY":{"pinotBrowsePage":"PAGE-ID-9"}}</script>"#;
+        for h in [fixture_split(), fixture_gate(), fixture_html(), "", "<html>login</html>", secret] {
+            let line = cache_diag(h).to_string();
+            assert!(re.is_match(&line), "{line}");
+            for v in ["FAKE-AUTH", "GUID1", "FAKEESN", "PAGE-FAKE-1", "SEC-", "example.invalid", "PAGE-ID-9", "__ref"] {
+                assert!(!line.contains(v), "{v} in {line}");
+            }
+        }
     }
 
     #[test]

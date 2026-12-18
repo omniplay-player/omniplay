@@ -37,3 +37,19 @@
 - **日期：** 2026-12-18
 - **理由：** rc.1 到 rc.2 只多 1 個 commit `a5726faa`（DEF-NAVBAR-HIGHLIGHT）。它只改 `src/browse.rs`（1 行）與 `src/browse_home.rs`（詳細頁的導覽列反白）。本任務的驗收不含導覽列反白，所以沒有重跑。
 - **rc.2 的 `cargo test`：** `docs/releases/v0.5.0-rc.2.log`，lib `812 passed; 0 failed; 4 ignored`，`omniplay` 執行檔 24 passed。
+
+### 帳號實測（2026-12-18，租約 NF-ACCT-1218）
+
+- **執行檔：** `~/.local/bin/omniplay-rc`（v0.5.0-rc.2，sha256 開頭 `06c2093d36dfa860`）。
+- **播放：** 18:35～18:37，1 次。`tools/nflease.py run -- tools/headless.sh omniplay-rc play 81205851`，設 `OMNIPLAY_NO_AUDIO=1`、`NFVIEW_SEEK_TRACE=1`、`NFVIEW_UI_LAYOUT=1`。
+- **腳本：** `20:seek=600;35:seek=1200;50:seek=300;65:key=space;67:seek=900;72:key=space;80:key=a;82:wheel=990,400,-3000;84.5:wheel=990,400,3000;87:key=a;89:key=down;89.5:key=down;91:key=up;91.5:key=up;95:key=q`
+- **license：** `license ok` 1 次，`license released` 1 次（`release_ms=433`）。E123 0 行，`panic` 0 行。
+- **判定：** 服務的字幕清單 PASS。
+
+| 項目 | 判定 | 證據 |
+|---|---|---|
+| 服務的字幕清單 | PASS | `subtitle menu: 關閉 zh-Hant zh-Hans en ja`。「關閉」是第 1 項 |
+| 開面板 | PASS | `t=80.003 menu panel open focus=Subs ... (current zh-Hant)` |
+| 滾輪 | 不適用 | 這部片只有 5 列，清單不用捲動。`wheel=990,400,±3000` 之後沒有錯誤，`menu panel closed via=A` |
+
+- 帳號實測不截圖，所以清單的畫面位置只用 log 判讀。

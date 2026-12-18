@@ -283,3 +283,21 @@
 - **日期：** 2026-12-18
 - **理由：** rc.1 到 rc.2 只多 1 個 commit `a5726faa`（DEF-NAVBAR-HIGHLIGHT）。它只改 `src/browse.rs`（1 行）與 `src/browse_home.rs`（詳細頁的導覽列反白）。本任務的驗收不含導覽列反白，所以沒有重跑。
 - **rc.2 的 `cargo test`：** `docs/releases/v0.5.0-rc.2.log`，lib `812 passed; 0 failed; 4 ignored`，`omniplay` 執行檔 24 passed。
+
+### 帳號實測（2026-12-18，租約 NF-ACCT-1218）
+
+- **執行檔：** `~/.local/bin/omniplay-rc`（v0.5.0-rc.2，sha256 開頭 `06c2093d36dfa860`）。
+- **播放：** 18:28～18:30，1 次。`tools/nflease.py run -- tools/headless.sh omniplay-rc browse`，聲音送到 `headless.sh` 的無聲裝置 `nfnull`。設 `NFVIEW_AUDIO_STATS=1` 與 `NFVIEW_UI_LAYOUT=1`。
+- **腳本：** 搜尋「愛情怎麼翻譯」，開詳細頁（`page=details open id=81697769`），按 `Enter` 播放接著看的集：第 9 集 `81697783`，從 bookmark 95 秒開始。第 38 秒用面板把音軌換成英語。第 47.5 秒點進度列的 92% 位置，讓片尾倒數自動換到第 10 集 `81697784`。第 10 集播約 60 秒後按 `Q`。
+- **license：** `license ok` 2 次，2 集都有 `license released`（`release_ms` 338 與 479）。E123 0 行，`panic` 0 行。
+- **第 1 次（18:20）不算數：** 設了 `OMNIPLAY_NO_AUDIO=1`，程式略過換音軌（`audio track=英語 via=menu ignored (no audio)`）。點進度列的座標是舊版面的位置，沒有換集。license 有釋放。
+- **判定：** Redo 驗收 3（Netflix 的 `postplay` call 與 `source=seamless`）PASS。
+
+| 項目 | 判定 | 證據 |
+|---|---|---|
+| `postplay` call 有結果 | PASS | 第 9 集開始時 `[catalog] postplay id=81697783: next=81697784 seamless_ms=10010`。第 10 集開始時 `postplay id=81697784: next=81781107 seamless_ms=5922`。上一次（第 7 節）是 `postplay: none (no postplay)` |
+| log 有 `source=seamless` | PASS | `t=52.912 play next start=11 source=seamless seamless_ms=10010` |
+| `start` 是 `seamless_ms` 進位，大於 0 | PASS | 10010 ms 進位是 11 秒 |
+| 下一集從 `start` 開始 | PASS | `play start position id=81697784 start_s=11 (bookmark)`，`[events] start position=11 ok` |
+| 倒數換集 | PASS | `next: play episode=10 via=countdown unattended=0`，`play end id=81697783 via=next license released` |
+| 轉場 | PASS | `next transition end id=81697784 ... ms=1891 frames=5 details_draws=0 list_draws=0` |

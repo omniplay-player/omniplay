@@ -113,3 +113,18 @@ tools/headless.sh ~/.local/bin/omniplay-rc test-seek '3:seek=400;10:seek=96;16:p
 - **日期：** 2026-12-18
 - **理由：** rc.1 到 rc.2 只多 1 個 commit `a5726faa`（DEF-NAVBAR-HIGHLIGHT）。它只改 `src/browse.rs`（1 行）與 `src/browse_home.rs`（詳細頁的導覽列反白）。本任務的驗收不含導覽列反白，所以沒有重跑。
 - **rc.2 的 `cargo test`：** `docs/releases/v0.5.0-rc.2.log`，lib `812 passed; 0 failed; 4 ignored`，`omniplay` 執行檔 24 passed。
+
+### 帳號實測（2026-12-18，租約 NF-ACCT-1218）
+
+- **執行檔：** `~/.local/bin/omniplay-rc`（v0.5.0-rc.2，sha256 開頭 `06c2093d36dfa860`）。
+- **播放：** 18:35～18:37，1 次。`tools/nflease.py run -- tools/headless.sh omniplay-rc play 81205851`，設 `OMNIPLAY_NO_AUDIO=1`、`NFVIEW_SEEK_TRACE=1`、`NFVIEW_UI_LAYOUT=1`。
+- **腳本：** `20:seek=600;35:seek=1200;50:seek=300;65:key=space;67:seek=900;72:key=space;80:key=a;82:wheel=990,400,-3000;84.5:wheel=990,400,3000;87:key=a;89:key=down;89.5:key=down;91:key=up;91.5:key=up;95:key=q`
+- **license：** `license ok` 1 次，`license released` 1 次（`release_ms=433`）。E123 0 行，`panic` 0 行。
+- **判定：** Netflix 的低解析度軌與 refine PASS。
+
+| 項目 | 判定 | 證據 |
+|---|---|---|
+| `[nfsource] video streams:` | PASS | `h264 heights [270, 342, 432, 540, 720, 1080], chosen 1080` |
+| 播放中跳轉用低解析度軌 | PASS | 600、1200、300 秒 3 次都是 `seek lowres=on`（432p）。`frame_ms` 235、222、334。之後 `seek lowres end ... back to 1920x1080` |
+| 暫停中跳轉與 refine | PASS | t=65 暫停，t=67 跳到 900：`seek refine: paused on the low-resolution frame, main file at 900.000s (generation 5)`，`seek lowres=off reason=refine generation 5`，`seek refine generation 5: 1920x1080 at pts=900.024s after 1363.3 ms`。`frame_ms=187` |
+| 結束 | PASS | `[events] stop position=922 ok`，`license released`，`finish: waited 0 ms for the last events` |

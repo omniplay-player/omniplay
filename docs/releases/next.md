@@ -8,8 +8,8 @@
 
 - 派工順序：`handoff/ORDER-060-pm.md`。UX-STYLE-HOME（design-5）、UX-STYLE-PROFILE（design-6）在 0.5.0 切線前開始，切線後合併。
 - UX-LOADING 要等 `handoff/NF-OBS-NEXT-pm.md` 第 11 項的觀察，UX-STYLE-DETAIL 要等 DEF-EP-UNRELEASED 合併。
-- 條件式任務（pm，2026-12-17，從 0.5.0 線延續）：TD-AV-TRACE、UX-NAV-GENRE、UX-NAV-NEW、UX-NAV-LANG、UX-NOTIFY、UX-CARD-ART、TD-DSN-PROGRESS-HB、DSN-AUDIO-PREF、DEF-EP-UNRELEASED、UX-MYLIST-NF、UX-SKIP-NF、UX-TRAILER-BTN、DSN-PROGRESS-READ、NF-AUDIO-PREF、UX-CONTINUOUS-ROWS、TD-LOADER-STALE、DEF-NF-PINOT-FETCHMORE。有前提，不列進目標任務，不擋切線。完成時隨當時的版號線出版。
-- TD-NF-HOME-PINOT：條件式，前提在 0.6.0 切線前滿足（PR #351 review PASS，2026-12-18），改列進目標任務。qa 的帳號實測和 `handoff/NF-OBS-NEXT-pm.md` 第 18～27 項用同一次租約。 2026-12-18 qa 驗收 6 FAIL，pm 判定 Redo。修正 DEF-NF-PINOT-NOCACHE 等第 27 項的 (3)、(4)，前提在切線前滿足就進 0.6.0，不擋切線。 DEF-NF-PINOT-NOCACHE 列進目標任務（pm，2026-12-18）：PR #359 只做診斷；正式修正等 NF-OBS-NEXT 第 32 項，另登錄或再派時由 pm 定版本。 DEF-NF-PINOT-NOCACHE 實測 FAIL（`profile gate`），後續改由 DEF-NF-PINOT-GATE（0.6.0 目標任務）接續。 2026-12-18 DEF-NF-PINOT-GATE 合併後快取讀到了，但 `FetchMoreSections` 回 GraphQL 錯誤，TD-NF-HOME-PINOT 仍 Redo。後續 DEF-NF-PINOT-FETCHMORE 列為條件式，不擋切線；來不及時 changelog 把 TD-NF-HOME-PINOT 寫在「未通過驗收，待重做」。
+- 條件式任務（pm，2026-12-17，從 0.5.0 線延續）：TD-AV-TRACE、UX-NAV-GENRE、UX-NAV-NEW、UX-NAV-LANG、UX-NOTIFY、UX-CARD-ART、TD-DSN-PROGRESS-HB、DSN-AUDIO-PREF、DEF-EP-UNRELEASED、UX-MYLIST-NF、UX-SKIP-NF、UX-TRAILER-BTN、DSN-PROGRESS-READ、NF-AUDIO-PREF、UX-CONTINUOUS-ROWS、TD-LOADER-STALE。有前提，不列進目標任務，不擋切線。完成時隨當時的版號線出版。
+- TD-NF-HOME-PINOT：條件式，前提在 0.6.0 切線前滿足（PR #351 review PASS，2026-12-18），改列進目標任務。qa 的帳號實測和 `handoff/NF-OBS-NEXT-pm.md` 第 18～27 項用同一次租約。 2026-12-18 qa 驗收 6 FAIL，pm 判定 Redo。修正 DEF-NF-PINOT-NOCACHE 等第 27 項的 (3)、(4)，前提在切線前滿足就進 0.6.0，不擋切線。 DEF-NF-PINOT-NOCACHE 列進目標任務（pm，2026-12-18）：PR #359 只做診斷；正式修正等 NF-OBS-NEXT 第 32 項，另登錄或再派時由 pm 定版本。 DEF-NF-PINOT-NOCACHE 實測 FAIL（`profile gate`），後續改由 DEF-NF-PINOT-GATE（0.6.0 目標任務）接續。 2026-12-18 DEF-NF-PINOT-GATE 合併後快取讀到了，但 `FetchMoreSections` 回 GraphQL 錯誤，TD-NF-HOME-PINOT 仍 Redo。後續是 DEF-NF-PINOT-GATE 第 3 步（lead 決定 122）。TD-NF-HOME-PINOT 是 Redo，不擋切線；來不及時 changelog 把 TD-NF-HOME-PINOT 寫在「未通過驗收，待重做」。
 - 0.5.0 的修正：先進 main，再 pick 到 `release/v0.5.0`。照 lead 決定 48，登錄時同時列進 0.6.0 的目標任務。
 - 切線條件：上方「目標任務」全部合併到 main。
 

@@ -264,7 +264,7 @@ path=<路徑1 JSON>&path=<路徑2 JSON>&...&authURL=<authURL>
 
 #### 2.1.3 `FetchMoreSections`
 
-- 本文：`operationName` `FetchMoreSections`，`extensions.persistedQuery` `{"id":"9c523c6d-5a35-4420-aa9e-369570afc52d","version":102}`（O1 第 3 項）。
+- 本文：`operationName` `FetchMoreSections`，`extensions.persistedQuery` `{"id":"23353d4c-804d-4494-8461-d534c2761004","version":102}`。來源：`docs/qa/DEF-NF-PINOT-FETCHMORE.md` 的「NF-OBS-NEXT 第 34 項：網頁版 `FetchMoreSections` 的本文」（2026-12-18，lead 決定 123）。2026-12-17 的值 `9c523c6d-5a35-4420-aa9e-369570afc52d`（O1 第 3 項）不再使用。
 - `variables`：照網頁版送 41 個。不送網頁版沒有的變數（lead 決定 122）。
 
 | 變數 | 值 |

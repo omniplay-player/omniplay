@@ -306,6 +306,9 @@ pub const FAKE_HOME_UX: &str = "home-ux.json";
 /// The card test titles (UX-CARD, `gen-ux-card.py`): the "continue watching" row of `home.json`
 /// ends with 2 of them.
 pub const FAKE_TITLES_CARD: &str = "titles-ux-card.json";
+/// The titles of the long row of `home.json` (UX-ROW-PREFETCH, `gen-long-row.py`).
+#[cfg(test)]
+const FAKE_TITLES_LONG: &str = "titles-long-row.json";
 
 impl FakeSource {
     /// The `content` field of the title `id`, or of the show of the episode `id` (PLAY-NEXT-AUDIO:
@@ -932,6 +935,9 @@ pub enum Job {
 /// Job kind, and the service for the kinds with one lane per service.
 type Lane = (usize, Option<ServiceId>);
 
+/// A row of a row job: its service, page (None: the home) and index among the service's rows.
+type RowKey = (ServiceId, Tab, usize);
+
 impl Job {
     fn kind(&self) -> usize {
         match self {
@@ -961,7 +967,7 @@ impl Job {
 
     /// A row job: its service, page (None: the home) and row index. Home and page rows share
     /// the row lane and queue of their service.
-    fn row_key(&self) -> Option<(ServiceId, Tab, usize)> {
+    fn row_key(&self) -> Option<RowKey> {
         match self {
             Job::Row { service, index, .. } => Some((*service, None, *index)),
             Job::PageRow { service, kind, index, .. } => Some((*service, Some(*kind), *index)),
@@ -969,9 +975,9 @@ impl Job {
         }
     }
 
-    /// Jobs of one lane run one at a time. Home, row and search jobs have one lane per service,
-    /// so a slow service does not hold up another (REQ-MSV-002, REQ-MSV-010). The other kinds
-    /// have one lane each.
+    /// Jobs of one lane run one at a time. Home and search jobs have one lane per service, so a
+    /// slow service does not hold up another (REQ-MSV-002, REQ-MSV-010). The other kinds have
+    /// one lane each. Row jobs do not use their lane in the `Loader`: they run by `ROW_JOBS`.
     fn lane(&self) -> Lane {
         match self {
             Job::Home(s) | Job::Row { service: s, .. } | Job::Search { service: s, .. } | Job::Relogin(s) | Job::Page { service: s, .. } => (self.kind(), Some(*s)),
@@ -1088,11 +1094,51 @@ fn run_auth_job(src: &dyn Source, job: &Job, auth: Option<&Auth>) -> Reply {
     }
 }
 
+/// Row requests running at once, all rows together (REQ-BRW-013). More wait in the row queue
+/// of the `Loader`, in the order they were sent.
+pub const ROW_JOBS: usize = 2;
+
+/// A row asks for its next page when fewer than this many screens of loaded cards are right
+/// of the view (REQ-BRW-013).
+pub const PREFETCH_SCREENS: usize = 2;
+
+/// What `prefetch` says for one row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Prefetch {
+    /// No request.
+    No,
+    /// Send the request: it starts at once.
+    Send,
+    /// Send the request: it waits, `ROW_JOBS` row requests run.
+    Wait,
+}
+
+/// Loaded cards right of the view: the view starts at column `left` and shows `vis` cards.
+pub fn ahead(left: usize, vis: usize, loaded: usize) -> usize {
+    loaded.saturating_sub(left + vis)
+}
+
+/// Whether a row asks for its next page (REQ-BRW-013): `left` is the first column of the
+/// row's scroll target, `vis` the cards of one screen, `loaded` the loaded cards, `more` the
+/// service has a next page, `busy` a request of the row is on its way or failed, `running`
+/// the row requests on their way (all rows).
+pub fn prefetch(left: usize, vis: usize, loaded: usize, more: bool, busy: bool, running: usize) -> Prefetch {
+    let vis = vis.max(1);
+    if !more || busy || ahead(left, vis, loaded) >= PREFETCH_SCREENS * vis {
+        Prefetch::No
+    } else if running >= ROW_JOBS {
+        Prefetch::Wait
+    } else {
+        Prefetch::Send
+    }
+}
+
 /// Runs jobs on worker threads, at most one per lane (`Job::lane`) at a time.
-/// - Row pages: a FIFO queue with at most one waiting job per row of a service (a newer job for
-///   the same row replaces the waiting one), so every row that asked for a page gets an answer.
-///   A new home request of a service removes the waiting rows of that service: those rows are
-///   replaced when the home comes back.
+/// - Row pages (REQ-BRW-013): at most `ROW_JOBS` at once, all services together, and one per
+///   row. The others wait in a FIFO queue with at most one waiting job per row of a service (a
+///   newer job for the same row replaces the waiting one), so every row that asked for a page
+///   gets an answer. A new home request of a service removes the waiting rows of that service:
+///   those rows are replaced when the home comes back.
 /// - Other lanes: one waiting job; a newer one replaces it (only the latest matters).
 pub struct Loader {
     sources: Sources,
@@ -1103,6 +1149,8 @@ pub struct Loader {
     busy: HashSet<Lane>,
     queued: HashMap<Lane, (Job, u64)>,
     rows: VecDeque<(Job, u64)>,
+    /// The rows (`Job::row_key`) whose page job runs.
+    rows_run: Vec<RowKey>,
     wake: Arc<dyn Fn() + Send + Sync>,
     /// Test: the next thread start fails.
     #[cfg(test)]
@@ -1120,6 +1168,7 @@ impl Loader {
             busy: HashSet::new(),
             queued: HashMap::new(),
             rows: VecDeque::new(),
+            rows_run: Vec::new(),
             wake,
             #[cfg(test)]
             fail_spawn: false,
@@ -1137,13 +1186,18 @@ impl Loader {
             self.rows.retain(|(j, _)| j.row_key().is_none_or(|(rs, tab, _)| rs != s || tab.is_some()));
         }
         let lane = job.lane();
-        if job.unqueued() || !self.busy.contains(&lane) {
-            self.start(job, pgen);
-        } else if let Some(key) = job.row_key() {
+        if let Some(key) = job.row_key() {
+            // A waiting row job that could run has started already (`start_rows`).
+            if self.row_free(key) {
+                self.start(job, pgen);
+                return;
+            }
             match self.rows.iter_mut().find(|(j, _)| j.row_key() == Some(key)) {
                 Some(w) => *w = (job, pgen),
                 None => self.rows.push_back((job, pgen)),
             }
+        } else if job.unqueued() || !self.busy.contains(&lane) {
+            self.start(job, pgen);
         } else {
             self.queued.insert(lane, (job, pgen));
         }
@@ -1161,9 +1215,34 @@ impl Loader {
         self.rows.len() + self.queued.len()
     }
 
+    /// A page job of row `key` can start: fewer than `ROW_JOBS` run, none of this row.
+    fn row_free(&self, key: RowKey) -> bool {
+        self.rows_run.len() < ROW_JOBS && !self.rows_run.contains(&key)
+    }
+
+    /// Start the waiting row jobs that can run, oldest first.
+    fn start_rows(&mut self) {
+        while let Some(i) = self.rows.iter().position(|(j, _)| j.row_key().is_some_and(|k| self.row_free(k))) {
+            let Some((job, pgen)) = self.rows.remove(i) else { break };
+            self.start(job, pgen);
+        }
+    }
+
+    /// The job is not running any more: its lane or row is free.
+    fn finished(&mut self, job: &Job) {
+        match job.row_key() {
+            Some(key) => self.rows_run.retain(|k| *k != key),
+            None => {
+                self.busy.remove(&job.lane());
+            }
+        }
+    }
+
     fn start(&mut self, job: Job, pgen: u64) {
         let lane = job.lane();
-        if !job.unqueued() {
+        if let Some(key) = job.row_key() {
+            self.rows_run.push(key);
+        } else if !job.unqueued() {
             self.busy.insert(lane);
         }
         let (src, tx, wake) = (self.sources.get(&job.service()).cloned(), self.tx.clone(), self.wake.clone());
@@ -1191,7 +1270,7 @@ impl Loader {
             // The kind is free again; the page gets an error (retry button), and the next
             // waiting job starts at the next `poll` (B3 review N7).
             eprintln!("[browse] cannot start a request thread: {e}");
-            self.busy.remove(&lane);
+            self.finished(&failed);
             let reply = error_reply(&failed, CatalogError::Api(format!("cannot start a request thread: {e}")));
             let _ = self.tx.send(Done { job: failed, pgen, reply });
             (self.wake)();
@@ -1208,19 +1287,16 @@ impl Loader {
             }
             let lane = d.job.lane();
             let service = d.job.service();
-            self.busy.remove(&lane);
+            self.finished(&d.job);
             if matches!(d.reply, Reply::Row(Ok(RowOutcome::Refreshed { .. }))) {
                 // Every row of the service is replaced by its new home (or page): the waiting
                 // row jobs carry old rows and would each reset the rows again (B3 review N6).
                 let tab = d.job.row_key().map(|(_, t, _)| t);
                 self.rows.retain(|(j, _)| j.row_key().is_none_or(|(rs, t, _)| rs != service || Some(t) != tab));
             }
-            let next = if d.job.row_key().is_some() {
-                self.rows.iter().position(|(j, _)| j.service() == service).and_then(|i| self.rows.remove(i))
-            } else {
-                self.queued.remove(&lane)
-            };
-            if let Some((job, pgen)) = next {
+            if d.job.row_key().is_some() {
+                self.start_rows();
+            } else if let Some((job, pgen)) = self.queued.remove(&lane) {
                 self.start(job, pgen);
             }
             out.push(d);
@@ -1229,7 +1305,7 @@ impl Loader {
     }
 
     pub fn idle(&self) -> bool {
-        self.busy.is_empty()
+        self.busy.is_empty() && self.rows_run.is_empty()
     }
 }
 
@@ -1296,8 +1372,13 @@ pub struct RowState {
     pub failed: bool,
     /// Focused column of this row (each row keeps its own).
     pub col: usize,
-    /// First visible column.
+    /// First visible column: the target of the row's scroll animation (REQ-BRW-013).
     pub left: usize,
+    /// When the request of the next page went out (the `loaded ms=` log, REQ-BRW-013).
+    pub asked: Option<Instant>,
+    /// The view reached the last loaded card before the next page came: `end wait` is logged
+    /// once per request (REQ-BRW-013).
+    pub end_wait: bool,
 }
 
 /// One home section: the rows of one service (M1).
@@ -1805,7 +1886,7 @@ impl Model {
             .into_iter()
             .map(|(_, row)| {
                 let n = row.items.len();
-                RowState { service, next: (n < row.length).then_some(n as u32), row, loading: false, failed: false, col: 0, left: 0 }
+                RowState { service, next: (n < row.length).then_some(n as u32), row, loading: false, failed: false, col: 0, left: 0, asked: None, end_wait: false }
             })
             .collect();
         let n = new.len();
@@ -2014,8 +2095,11 @@ impl Model {
 
     /// A row page of row `index` of `service` (logs name the row by its index in `home.rows`).
     fn row_done(&mut self, service: ServiceId, index: usize, from: u32, r: Res<RowOutcome>, now: Instant) {
+        let mut ms = 0;
         if let Some((_, rs)) = self.service_row(service, index) {
             rs.loading = false;
+            rs.end_wait = false;
+            ms = rs.asked.take().map_or(0, |t| now.saturating_duration_since(t).as_millis());
         }
         let gi = self.rows_of(service).start + index;
         match r {
@@ -2027,8 +2111,9 @@ impl Model {
                 let count = p.items.len();
                 rs.row.items.extend(p.items);
                 rs.next = p.next.filter(|_| rs.row.items.len() < rs.row.length && count > 0);
-                let (total, next) = (rs.row.items.len(), rs.next);
-                self.log(now, format!("row={index} more from={from} count={count} total={total} next={}", next.map_or("-".into(), |n| n.to_string())));
+                let (total, next, left, col) = (rs.row.items.len(), rs.next, rs.left, rs.col);
+                let next = next.map_or("-".into(), |n| n.to_string());
+                self.log(now, format!("row={index} loaded from={from} count={count} ms={ms} total={total} next={next} left={left} col={col}"));
                 self.row_current(gi, from as usize, now);
             }
             Ok(RowOutcome::Refreshed { mut home, index: ni, matched, page }) => {
@@ -2314,7 +2399,10 @@ impl Model {
         }
         self.ensure_visible();
         self.log_focus(now);
-        self.maybe_more(self.home.focus, now);
+        let f = self.home.focus;
+        if matches!(dir, Dir::Left | Dir::Right) || self.moved_sideways(f) {
+            self.maybe_more(f, now);
+        }
     }
 
     /// The scroll targets for the smooth scrolling (UX-SMOOTH-SCROLL): the page, each home row,
@@ -2516,21 +2604,43 @@ impl Model {
         self.fit_col(ri);
         let c = self.home.rows[ri].col;
         self.log(now, format!("focus row={ri} col={c} via={via}"));
-        self.maybe_more(ri, now);
+        if self.moved_sideways(ri) {
+            self.maybe_more(ri, now);
+        }
     }
 
-    /// Ask for the next page of row `i` when its last loaded item is less than one screen
-    /// away from the view, so the page is usually there before the focus reaches it.
+    /// Row `ri` is not at its first card. Only such a row, or a sideways move, asks for more
+    /// cards: not a row the focus or the page only passes (REQ-BRW-013).
+    fn moved_sideways(&self, ri: usize) -> bool {
+        self.home.rows.get(ri).is_some_and(|r| r.left > 0)
+    }
+
+    /// After a sideways move of row `i` (keys, wheel, arrows, drag and fling): ask for its next
+    /// page when fewer than 2 screens of loaded cards are right of the view (REQ-BRW-013,
+    /// `prefetch`). `left` is the target of the scroll animation, so a smooth scroll or a fling
+    /// asks before it ends. The view at the last loaded card while the page is on its way: one
+    /// `end wait` line.
     pub fn maybe_more(&mut self, i: usize, now: Instant) {
         let vc = self.home.vis_cols.max(1);
+        let running = self.home.rows.iter().filter(|r| r.loading).count();
         let Some(service) = self.home.rows.get(i).map(|r| r.service) else { return };
         let start = self.rows_of(service).start;
         let Some(r) = self.home.rows.get_mut(i) else { return };
+        let len = r.row.items.len();
+        if r.loading && r.left + vc >= len && !r.end_wait {
+            r.end_wait = true;
+            self.log(now, format!("row={i} end wait"));
+            return;
+        }
         let Some(from) = r.next else { return };
-        if r.loading || r.failed || r.left + 2 * vc < r.row.items.len() {
+        let go = prefetch(r.left, vc, len, true, r.loading || r.failed, running);
+        if go == Prefetch::No {
             return;
         }
         r.loading = true;
+        r.asked = Some(now);
+        r.end_wait = false;
+        let ahead = ahead(r.left, vc, len);
         // The row job names the row by its index among the rows of its service: rows of
         // another service may come in before it while it runs.
         let (index, row) = (i - start, r.row.clone());
@@ -2539,7 +2649,8 @@ impl Model {
             Some(kind) => Job::PageRow { service, kind, index, row, from },
         };
         self.send(job, false);
-        self.log(now, format!("row={i} request from={from}"));
+        let queued = if go == Prefetch::Wait { " queued" } else { "" };
+        self.log(now, format!("row={i} request from={from} ahead={ahead}{queued}"));
     }
 
     /// Click on a home tile (or `click=<row>,<col>`): focus it and open its details.
@@ -5746,17 +5857,20 @@ impl App {
                         }
                         x += step;
                     }
-                    if x <= area.right() && (rs.loading || rs.failed) {
+                    // A next page on its way shows nothing at the row end (REQ-BRW-013).
+                    if x <= area.right() && rs.failed && !rs.loading {
                         let r = Rect::from_min_size(Pos2::new(x, ty), tile);
                         p.rect_filled(r, band.radius_card, ROW_PLACEHOLDER_BG);
-                        p.text(r.center(), Align2::CENTER_CENTER, if rs.loading { "載入中…" } else { "載入失敗，按 → 重試" }, FontId::proportional(FONT_ROW_PLACEHOLDER), DIM);
+                        p.text(r.center(), Align2::CENTER_CENTER, "載入失敗，按 → 重試", FontId::proportional(FONT_ROW_PLACEHOLDER), DIM);
                     }
                     // Row arrows (UX-HOME, REQ-UX-003), after the tiles so they take the click.
                     let row = Rect::from_min_max(Pos2::new(area.left(), y), Pos2::new(area.right(), y + row_h)).intersect(area);
                     let band = Rect::from_min_size(Pos2::new(area.left(), ty), Vec2::new(area.width(), tile.y));
                     self.flick.rows.push((ri, band.intersect(area)));
                     let vis = h.vis_cols.max(1);
-                    let (can_l, can_r) = (rs.left > 0, rs.left + vis < rs.row.items.len());
+                    // The right arrow also shows at the last loaded card while the service has
+                    // more (REQ-BRW-013).
+                    let (can_l, can_r) = (rs.left > 0, rs.left + vis < rs.row.items.len() || (rs.next.is_some() && !rs.failed));
                     if let Some(right) = home::row_arrows(ui, row, band, can_l, can_r, egui::Id::unique(("row-arrow", ri))) {
                         arrow = Some((ri, right));
                     }
@@ -7443,10 +7557,10 @@ mod tests {
             }
         }
         assert!(rows.iter().all(|&i| m.home.rows[i].loading));
-        assert_eq!(l.waiting(), 2, "B and C wait while A runs");
+        assert_eq!(l.waiting(), 1, "C waits while A and B run (REQ-BRW-013)");
         // Same row again while waiting: replaces its own entry, no second entry.
-        l.submit(Job::Row { service: ServiceId::Netflix, index: 2, row: m.home.rows[2].row.clone(), from: 20 }, m.generation((Slot::Home, Some(ServiceId::Netflix))));
-        assert_eq!(l.waiting(), 2);
+        l.submit(Job::Row { service: ServiceId::Netflix, index: 3, row: m.home.rows[3].row.clone(), from: 20 }, m.generation((Slot::Home, Some(ServiceId::Netflix))));
+        assert_eq!(l.waiting(), 1);
         let t0 = Instant::now();
         let mut done = 0;
         while (done < 3 || !l.idle()) && t0.elapsed() < Duration::from_secs(5) {
@@ -7462,12 +7576,190 @@ mod tests {
             assert!(!r.loading, "row {i} still loading");
             assert!(r.row.items.len() > before[k], "row {i} got its next page");
         }
-        // A new home request empties the row queue.
-        l.submit(Job::Row { service: ServiceId::Netflix, index: 4, row: m.home.rows[4].row.clone(), from: 20 }, 0);
-        l.submit(Job::Row { service: ServiceId::Netflix, index: 5, row: m.home.rows[5].row.clone(), from: 20 }, 0);
+        // A new home request empties the row queue: rows 4 and 5 run, 6 waits.
+        for (i, r) in m.home.rows.iter().enumerate().take(7).skip(4) {
+            l.submit(Job::Row { service: ServiceId::Netflix, index: i, row: r.row.clone(), from: 20 }, 0);
+        }
         assert_eq!(l.waiting(), 1);
         l.submit(Job::Home(ServiceId::Netflix), 0);
         assert_eq!(l.waiting(), 0);
+    }
+
+    /// REQ-BRW-013 (1)～(4): the prefetch decision, 6 cards a screen, 45 loaded.
+    #[test]
+    fn prefetch_decision() {
+        // (1) First card 33 (left 32): 7 cards right of the view, request. First card 27: 13, none.
+        assert_eq!((ahead(32, 6, 45), prefetch(32, 6, 45, true, false, 0)), (7, Prefetch::Send));
+        assert_eq!((ahead(26, 6, 45), prefetch(26, 6, 45, true, false, 0)), (13, Prefetch::No));
+        // The edge: 12 cards (2 screens) right, none; 11, request.
+        assert_eq!((ahead(27, 6, 45), prefetch(27, 6, 45, true, false, 0)), (12, Prefetch::No));
+        assert_eq!((ahead(28, 6, 45), prefetch(28, 6, 45, true, false, 0)), (11, Prefetch::Send));
+        // (2) A request of the row on its way, or (3) failed: none. (3) No next page: none.
+        assert_eq!(prefetch(32, 6, 45, true, true, 1), Prefetch::No);
+        assert_eq!(prefetch(32, 6, 45, false, false, 0), Prefetch::No);
+        // (4) Two requests on their way: the third waits.
+        assert_eq!(prefetch(32, 6, 45, true, false, 1), Prefetch::Send);
+        assert_eq!(prefetch(32, 6, 45, true, false, 2), Prefetch::Wait);
+        // At the last loaded card: 0 right, request.
+        assert_eq!((ahead(40, 6, 45), prefetch(40, 6, 45, true, false, 0)), (0, Prefetch::Send));
+    }
+
+    /// A model whose rows 1, 2, 3 have 45 loaded cards and a next page; 6 cards a screen.
+    fn rows_45() -> (Model, Instant) {
+        let f = fake();
+        let (mut m, t) = ready_model(&f);
+        m.home.vis_cols = 6;
+        for (i, r) in m.home.rows.iter_mut().enumerate().take(4).skip(1) {
+            let all = f.row_op(&r.row, 20, HOME_ROWS, PER_ROW).ok();
+            if let Some(RowOutcome::Page(p)) = all {
+                r.row.items.extend(p.items);
+            }
+            r.row.items.truncate(45);
+            r.row.length = r.row.length.max(90);
+            r.next = Some(45);
+            assert_eq!(r.row.items.len(), 45, "row {i}");
+        }
+        m.out.clear();
+        m.logs.clear();
+        (m, t)
+    }
+
+    fn row_jobs(m: &Model) -> Vec<usize> {
+        m.out.iter().filter_map(|(j, _)| j.row_key().map(|k| k.2)).collect()
+    }
+
+    /// REQ-BRW-013 (1)～(3) on the model: the drag of a row asks once, at the row's target.
+    #[test]
+    fn prefetch_model_once_per_row() {
+        let (mut m, t) = rows_45();
+        m.drag_row(1, 26.0, t);
+        assert!(row_jobs(&m).is_empty(), "13 right of the view: none");
+        m.drag_row(1, 32.0, t);
+        assert_eq!(row_jobs(&m), [1]);
+        assert!(m.logs.iter().any(|l| l.ends_with("row=1 request from=45 ahead=7")), "{:?}", m.logs);
+        // (2) On its way: no second one, also at the end.
+        m.drag_row(1, 39.0, t);
+        assert_eq!(row_jobs(&m), [1]);
+        // (3) Failed: none until the right key at the row end.
+        let r = &mut m.home.rows[2];
+        (r.failed, r.left) = (true, 0);
+        m.drag_row(2, 32.0, t);
+        assert_eq!(row_jobs(&m), [1]);
+        // No next page: none.
+        m.home.rows[3].next = None;
+        m.drag_row(3, 32.0, t);
+        assert_eq!(row_jobs(&m), [1]);
+    }
+
+    /// REQ-BRW-013 (4): three rows ask at once; two run, the third starts when one came.
+    #[test]
+    fn prefetch_two_requests_at_once() {
+        let (mut m, t) = rows_45();
+        for i in 1..=3 {
+            m.drag_row(i, 32.0, t);
+        }
+        assert_eq!(row_jobs(&m), [1, 2, 3]);
+        assert!(m.logs.iter().any(|l| l.ends_with("row=3 request from=45 ahead=7 queued")), "{:?}", m.logs);
+        let (started_tx, started) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel::<()>();
+        let src = Arc::new(HeldRows { inner: fake(), started: Mutex::new(started_tx), release: Mutex::new(release_rx) });
+        let mut l = Loader::new(netflix(src), Arc::new(|| {}));
+        for (job, g) in m.out.drain(..) {
+            l.submit(job, g);
+        }
+        let wait = Duration::from_secs(10);
+        let mut first = [started.recv_timeout(wait).unwrap(), started.recv_timeout(wait).unwrap()];
+        first.sort();
+        assert_eq!(first, [m.home.rows[1].row.rank, m.home.rows[2].row.rank]);
+        assert_eq!(l.waiting(), 1, "the third waits");
+        assert!(started.recv_timeout(Duration::from_millis(200)).is_err(), "no third one runs");
+        release.send(()).unwrap();
+        let t0 = Instant::now();
+        let mut done = Vec::new();
+        while done.is_empty() && t0.elapsed() < wait {
+            done = l.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(done.len(), 1);
+        assert_eq!(started.recv_timeout(wait), Ok(m.home.rows[3].row.rank), "the third starts after one came");
+        assert_eq!(l.waiting(), 0);
+        drop(release);
+        while !l.idle() && t0.elapsed() < wait {
+            l.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(l.idle());
+    }
+
+    /// REQ-BRW-013 (5): a fling asks at its target, while the row still shows the cards before
+    /// the edge.
+    #[test]
+    fn prefetch_fling_target() {
+        let (mut m, t) = rows_45();
+        let mut a = crate::browse_scroll::ScrollAnim::at(20.0);
+        let kept = m.drag_row(1, 34.4, t);
+        let target = m.home.rows[1].left as f32;
+        a.fling(kept, Duration::from_millis(900), target, crate::theme::scroll::STEP, t);
+        let pos = a.pos(t + Duration::from_millis(30));
+        assert!(ahead(pos as usize, 6, 45) >= 12, "the row is still before the edge: {pos}");
+        assert_eq!(a.target(), 34.0);
+        assert_eq!(row_jobs(&m), [1]);
+    }
+
+    /// REQ-BRW-013 (6): the next page comes: first card, focus and scroll target stay; `loaded`
+    /// with its time; at the last loaded card before it, one `end wait`.
+    #[test]
+    fn prefetch_arrival_keeps_view() {
+        let f = fake();
+        let (mut m, t) = rows_45();
+        m.home.focus = 1;
+        for _ in 0..33 {
+            m.move_focus(Dir::Right, t);
+        }
+        let r = &m.home.rows[1];
+        assert_eq!((r.col, r.left, r.loading), (33, 28, true));
+        // To the last loaded card: one `end wait`.
+        for _ in 0..15 {
+            m.move_focus(Dir::Right, t);
+        }
+        let r = &m.home.rows[1];
+        assert_eq!((r.col, r.left), (44, 39));
+        assert_eq!(m.logs.iter().filter(|l| l.ends_with("row=1 end wait")).count(), 1);
+        let mut a = crate::browse_scroll::ScrollAnim::at(30.0);
+        a.scroll_to(39.0, crate::theme::scroll::STEP, t);
+        let jobs = std::mem::take(&mut m.out);
+        assert_eq!(jobs.len(), 1, "{jobs:?}");
+        let later = t + Duration::from_millis(250);
+        for (job, pgen) in jobs {
+            let reply = run_job(&f, &job);
+            m.apply(Done { job, pgen, reply }, later);
+        }
+        let r = &m.home.rows[1];
+        assert_eq!((r.row.items.len(), r.col, r.left, r.loading, m.home.focus), (90, 44, 39, false, 1));
+        assert!(!a.follow(r.left as f32), "the animation target stays");
+        assert!(m.logs.iter().any(|l| l.ends_with("row=1 loaded from=45 count=45 ms=250 total=90 next=- left=39 col=44")), "{:?}", m.logs);
+        // The next move goes on to the right.
+        m.move_focus(Dir::Right, later);
+        assert_eq!(m.home.rows[1].col, 45);
+    }
+
+    /// REQ-BRW-013 (12): moving down the page only asks for nothing.
+    #[test]
+    fn prefetch_not_for_rows_passed() {
+        let f = fake();
+        let (mut m, t) = ready_model(&f);
+        m.home.vis_cols = 9;
+        m.out.clear();
+        for _ in 0..30 {
+            m.move_focus(Dir::Down, t);
+        }
+        for _ in 0..30 {
+            m.move_focus(Dir::Up, t);
+        }
+        m.wheel_scroll(5000.0, t);
+        m.wheel_scroll(-5000.0, t);
+        assert!(row_jobs(&m).is_empty(), "{:?}", m.out);
+        assert!(!m.logs.iter().any(|l| l.contains(" request ")));
     }
 
     /// `FakeSource` whose row requests report their row on `started`, then block until
@@ -7515,7 +7807,9 @@ mod tests {
         let src = Arc::new(HeldRows { inner: f, started: Mutex::new(started_tx), release: Mutex::new(release_rx) });
         let mut l = Loader::new(netflix(src), Arc::new(|| {}));
         let row = |i: usize| Job::Row { service: ServiceId::Netflix, index: i, row: home.rows[i].clone(), from: 20 };
-        l.busy.insert(row(1).lane());
+        let key = |i: usize| row(i).row_key().unwrap();
+        // Rows 1 and 0 "run" (no thread): `ROW_JOBS` run, so rows 2 and 3 wait.
+        l.rows_run = vec![key(1), key(0)];
         l.submit(row(2), 0);
         l.submit(row(3), 0);
         assert_eq!(l.waiting(), 2);
@@ -7524,14 +7818,15 @@ mod tests {
         let done = l.poll();
         assert_eq!(done.len(), 1);
         assert_eq!(l.waiting(), 0, "queued rows dropped");
-        assert!(l.idle(), "no old row job started");
+        assert_eq!(l.rows_run, [key(0)], "no old row job started");
         // A plain page keeps the queue: the next row job starts.
-        l.busy.insert(row(1).lane());
+        l.rows_run = vec![key(1), key(0)];
         l.submit(row(2), 0);
         let reply = Reply::Row(Ok(RowOutcome::Page(Page { items: Vec::new(), next: None })));
         l.tx.send(Done { job: row(1), pgen: 0, reply }).unwrap();
         l.poll();
         assert_eq!(l.waiting(), 0);
+        l.rows_run.retain(|k| *k != key(0));
         // Row 2's job is held in `row_op`: its reply cannot arrive before `release` drops.
         assert!(!l.idle(), "row 2 started");
         assert_eq!(started.recv_timeout(Duration::from_secs(10)), Ok(2), "row 2 job running");
@@ -8164,7 +8459,7 @@ mod tests {
     fn fake_config_bad_times() {
         let dir = std::env::temp_dir().join(format!("nfb3-config-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        for n in ["titles.json", "home.json", FAKE_TITLES_CARD] {
+        for n in ["titles.json", "home.json", FAKE_TITLES_CARD, FAKE_TITLES_LONG] {
             std::fs::copy(fixtures().join(n), dir.join(n)).unwrap();
         }
         for bad in [r#"-1"#, r#"1e300"#, r#""x""#] {
@@ -8581,8 +8876,7 @@ mod tests {
         // only that service's waiting rows.
         let h = fake().home(HOME_ROWS, PER_ROW).unwrap();
         let row = |s: ServiceId, i: usize| Job::Row { service: s, index: i, row: h.rows[i].clone(), from: 20 };
-        l.busy.insert(row(ServiceId::Netflix, 0).lane());
-        l.busy.insert(row(ServiceId::Disney, 0).lane());
+        l.rows_run = vec![row(ServiceId::Netflix, 0).row_key().unwrap(), row(ServiceId::Disney, 0).row_key().unwrap()];
         l.submit(row(ServiceId::Netflix, 1), 0);
         l.submit(row(ServiceId::Disney, 1), 0);
         l.submit(row(ServiceId::Disney, 1), 0);
@@ -9117,7 +9411,7 @@ mod tests {
         // config.json
         let dir = std::env::temp_dir().join(format!("nfm2-config-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        for n in ["titles.json", "home.json", FAKE_TITLES_CARD, "disney-titles.json", FAKE_DISNEY_HOME] {
+        for n in ["titles.json", "home.json", FAKE_TITLES_CARD, FAKE_TITLES_LONG, "disney-titles.json", FAKE_DISNEY_HOME] {
             std::fs::copy(fixtures().join(n), dir.join(n)).unwrap();
         }
         std::fs::write(dir.join("config.json"), r#"{"delay_ms": 7, "fail": [{"op": "disney.search", "from_s": 0, "to_s": 60}, {"op": "home", "from_s": 0, "to_s": 1}]}"#).unwrap();

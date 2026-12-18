@@ -265,18 +265,21 @@ path=<路徑1 JSON>&path=<路徑2 JSON>&...&authURL=<authURL>
 #### 2.1.3 `FetchMoreSections`
 
 - 本文：`operationName` `FetchMoreSections`，`extensions.persistedQuery` `{"id":"9c523c6d-5a35-4420-aa9e-369570afc52d","version":102}`（O1 第 3 項）。
-- `variables`：只送有記值的欄位。
+- `variables`：照網頁版送 41 個。不送網頁版沒有的變數（lead 決定 122）。
 
 | 變數 | 值 |
 |---|---|
 | `pageId` | 頁面的 `id` |
-| `sectionsAfterCursor` | 首頁：上一批的 `endCursor`。整排分頁：前一個區塊的 `cursor`（第 1 個區塊是 `null`） |
-| `sectionCount` | 首頁：缺少的排數，最少 8（O1）。整排分頁：1 |
-| `pageSize` | 40（O1） |
-| `carouselPageSize` | 首頁：`per_row`，最少 13（O1）。整排分頁：`from` 加 45 |
-| 7 個開關與 20 個 `imageParamsFor*` | 搜尋請求的值（O3 第 1 項） |
+| `sectionsAfterCursor` | 首頁：第 1 次是快取的 `pageInfo.endCursor`。沒有時，用快取最後 1 個區塊的 `cursor`。之後是上一批的 `endCursor`。整排分頁：前一個區塊的 `cursor` |
+| `sectionCount` | 首頁：8。整排分頁：1 |
+| `pageSize` | 40 |
+| `carouselPageSize` | 首頁（含播放後重新取「繼續觀看」）：13。整排分頁：`from` 加 45 |
+| 8 個開關 | `fetchHighResCards`、`loceEnabled` 是 `true`。`channelsCardV2Enabled`、`eddEnabled`、`enableTheming`、`includeEntryPointSectionBackground`、`includeSearchDestinationCards` 是 `false` |
+| 29 個 `imageParamsFor*` | 網頁版的值 |
 
-- O1 記了 41 個變數名稱。有 5 個 `imageParamsFor*` 沒有記值，不送。**[不確定]** 服務是否接受。
+- 值的來源：`docs/qa/TD-NF-HOME-PINOT.md` 的「DEF-NF-PINOT-FETCHMORE：網頁版 `FetchMoreSections` 的常數」節（42889484）。30 次請求的值都相同。程式中的常數是 `src/catalog_pinot.rs` 的 `FETCH_MORE_VARIABLES`。
+- cursor 原樣送出服務給的值。omniplay 不自己組 cursor。
+- `sectionsAfterCursor` 不送 `null`。網頁版的每 1 次請求都有 cursor。快取沒有 `endCursor`，也沒有區塊的 `cursor` 時，種類是 `field endCursor`。
 - header：和搜尋相同（2.5.1 節），只改 2 個：`x-netflix.context.operation-name` 是 `FetchMoreSections`，`x-netflix.request.originating.url` 是 `https://www.netflix.com/browse`。
 - 回應：`data.page.sections`，結構和內嵌快取相同，但物件直接內嵌，沒有 `__ref`。
 
@@ -284,7 +287,7 @@ path=<路徑1 JSON>&path=<路徑2 JSON>&...&authURL=<authURL>
 
 - 首頁的排保留片子 id、前一個區塊的 cursor 與「有下一頁」。整排分頁（`row`、`row_op`）先用保留的 id。不夠時，用前一個區塊的 cursor 再取這個區塊（`sectionCount` 1）。
 - 回應的區塊 `id` 不同，或沒有區塊：`row` 回傳 `StaleRow`，並丟掉首頁快取（6.2 節規則 2）。
-- 前一個區塊沒有 cursor：這一排只能用保留的 id，不再分頁。
+- 前一個區塊沒有 cursor：這一排只能用保留的 id，不再分頁。頁面的第 1 個區塊也一樣，因為 cursor 會是 `null`（lead 決定 122）。
 - 取到的頁面沒有片子時，`next` 是 `None`。服務仍然說有下一頁也一樣（服務可能限制 `carouselPageSize` 的上限）。
 - 播放後，「繼續觀看」排在下次取首頁時用 cursor 重新取 1 次，順序和書籤都是新的。
 - `FetchMoreSections` 在整排分頁失敗：`CatalogError::Api("row: pinot <種類>")`，連線錯誤是 `CatalogError::Network`。不改用 `loco`。
@@ -310,6 +313,21 @@ path=<路徑1 JSON>&path=<路徑2 JSON>&...&authURL=<authURL>
 | `FetchMoreSections` 的 `endCursor` 沒有前進，而且 1 排都沒有 | `cursor stuck` |
 
 - log 只印種類，不印回應內容、cookie、`authURL`。
+- `graphql error` 時，`pinot failed` 之前先印 1 行錯誤的結構（lead 決定 122）：
+
+```
+[catalog] pinot errors: n=<數目> kinds=<種類> paths=<路徑> [vars=<變數名稱>]
+```
+
+| 欄位 | 內容 |
+|---|---|
+| `n` | `errors` 的筆數 |
+| `kinds` | 每筆 1 個，用 `,` 分隔。內容是 `extensions` 的 `classification`、`errorType`、`code` 的值，依這個順序用 `/` 連接。3 個都沒有時是 `-` |
+| `paths` | 每筆 1 個，用 `,` 分隔。內容是 `path` 的第 1 段。沒有 `path` 時是 `-`，第 1 段是數字時是 `#` |
+| `vars` | `message` 開頭是 `Variable '<名稱>'` 或 `Variable '$<名稱>'` 時，印出變數名稱，用 `,` 分隔。沒有時不印這一欄 |
+
+- 不印 `message` 的其他文字、id、cursor 與其他值。`kinds` 與 `paths` 的值不是名稱（英數字、`_`、`.`、`-`，最多 64 個字元）時，印 `?`。
+- 整排分頁的 `graphql error` 也印這 1 行。
 - 設定檔選擇畫面的判斷：HTML 有 `profile-gate`、`list-profiles` 或 `ProfilesGate` 其中 1 個字串（`src/catalog_pinot.rs` 的 `GATE_MARKERS`）。**[不確定]** qa 沒有記錄選擇畫面的 HTML。這 3 個字串是選擇畫面的 class 名稱與舊的網址路徑。判斷只影響 log 的種類，不影響處理。
 - 網頁版的選擇畫面也有 Pinot 快取（`docs/qa/DEF-NF-PINOT-NOCACHE.md` 第 32 項）。所以 HTML 有 `ROOT_QUERY` 時，不用 `profile gate`（DEF-NF-PINOT-GATE）。
 - 範圍：`src/msl.rs` 的 `react_context` 只解析第 1 段 `netflix.reactContext = ...;</script>`。登入與 ESN 只用這一段。

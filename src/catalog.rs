@@ -403,9 +403,11 @@ struct PinotHome {
 
 #[derive(Clone)]
 struct PinotRow {
-    /// `sectionsAfterCursor` that gives this section first (None: the first section).
+    /// `sectionsAfterCursor` that gives this section first: the cursor of the section before
+    /// (None: the first section, or the section before had none).
     after: Option<String>,
-    /// False: the section before had no cursor, so this section cannot be asked again.
+    /// False: no cursor for this section (`after` is None), so it cannot be asked again. The
+    /// first section is not asked again: the web UI never sends a `null` cursor (lead decision 122).
     pageable: bool,
     ids: Vec<u64>,
     /// The entities have a next page.
@@ -636,21 +638,28 @@ impl Catalog {
         p
     }
 
-    /// POST `FetchMoreSections`: `count` sections after `after`, up to `carousel` entities each.
-    fn fetch_more(&self, page_id: &str, after: Option<&str>, count: usize, carousel: usize) -> Result<Sections, PinotError> {
+    /// POST `FetchMoreSections`: `count` sections after the cursor `after`, up to `carousel`
+    /// entities each. An answer with `errors` logs their structure (`pinot::errors_diag`, lead
+    /// decision 122) and gives `PinotError::Errors`.
+    fn fetch_more(&self, page_id: &str, after: &str, count: usize, carousel: usize) -> Result<Sections, PinotError> {
         let body = pinot::fetch_more_body(page_id, after, count, carousel);
         let headers = pinot::headers(&msl::read_site(&self.site), &self.cookies);
         let (code, text) = self.post_retry("home sections", catalog_gql::URL, &headers, &body).map_err(|_| PinotError::Network)?;
         if code != 200 {
             return Err(PinotError::Http(code));
         }
-        pinot::parse_fetch_more(&text)
+        pinot::parse_fetch_more(&text).inspect_err(|e| {
+            if *e == PinotError::Errors {
+                (self.log)(&format!("[catalog] pinot errors: {}", pinot::errors_diag(&text)));
+            }
+        })
     }
 
     /// Section `list_id` again (one `FetchMoreSections`, `sectionCount` 1, the cursor of the
     /// section before). Ok(None): another section came, or none (the row is gone).
     fn fetch_section(&self, page_id: &str, list_id: &str, row: &PinotRow, carousel: usize) -> Result<Option<pinot::RowSection>, PinotError> {
-        let got = self.fetch_more(page_id, row.after.as_deref(), 1, carousel)?;
+        let after = row.after.as_deref().ok_or(PinotError::Field("cursor"))?;
+        let got = self.fetch_more(page_id, after, 1, carousel)?;
         Ok(got.sections.into_iter().next().and_then(|s| match s.kind {
             SectionKind::Row(r) if r.id == list_id => Some(r),
             _ => None,
@@ -675,9 +684,10 @@ impl Catalog {
                 break;
             }
             let Some(after) = end_cursor.clone() else { return Err(PinotFail::Pinot(PinotError::Field("endCursor"))) };
-            let count = (rows - listed(&sections)).max(pinot::SECTION_COUNT);
             calls += 1;
-            let more = self.fetch_more(&page_id, Some(&after), count, per_row.max(pinot::CAROUSEL_PAGE_SIZE)).map_err(PinotFail::Pinot)?;
+            // The cursor of the cache (`pageInfo.endCursor`, else the cursor of its last section)
+            // or of the answer before; the counts of the web UI (lead decision 122).
+            let more = self.fetch_more(&page_id, &after, pinot::SECTION_COUNT, pinot::CAROUSEL_PAGE_SIZE).map_err(PinotFail::Pinot)?;
             if more.sections.is_empty() {
                 break;
             }
@@ -694,7 +704,7 @@ impl Catalog {
         let mut billboard_seen = false;
         let mut prev: Option<String> = None;
         for (rank, s) in sections.into_iter().enumerate() {
-            let (after, pageable) = (prev.clone(), rank == 0 || prev.is_some());
+            let (after, pageable) = (prev.clone(), prev.is_some());
             prev = s.cursor;
             match s.kind {
                 SectionKind::Billboard(id) => {
@@ -860,7 +870,7 @@ impl Catalog {
                 if !r.pageable {
                     continue;
                 }
-                let Some(sec) = self.fetch_section(&p.page_id, id, &r, per_row.max(pinot::CAROUSEL_PAGE_SIZE)).map_err(|e| pinot_err("home rows", e))? else {
+                let Some(sec) = self.fetch_section(&p.page_id, id, &r, pinot::CAROUSEL_PAGE_SIZE).map_err(|e| pinot_err("home rows", e))? else {
                     continue;
                 };
                 (r.ids, r.more, r.stale) = (sec.ids, sec.more, false);
@@ -2697,10 +2707,11 @@ mod tests {
             let h = t.cat.home(5, 2).unwrap();
             assert_eq!(h.rows[0].id.list_id, "L-CW", "{line}");
             assert_eq!(locos.load(Ordering::SeqCst), 1, "{line}");
-            // A page without a readable cache logs its structure first (DEF-NF-PINOT-GATE).
+            // A page without a readable cache logs its structure first (DEF-NF-PINOT-GATE); an
+            // answer with `errors` logs theirs first (lead decision 122), without the message.
             let logs = t.logs.lock().unwrap().clone();
             assert_eq!(logs.last().map(String::as_str), Some(line));
-            assert!(logs[..logs.len() - 1].iter().all(|l| l.starts_with("[catalog] pinot cache: ")), "{logs:?}");
+            assert!(logs[..logs.len() - 1].iter().all(|l| l.starts_with("[catalog] pinot cache: ") || l == "[catalog] pinot errors: n=1 kinds=- paths=-"), "{logs:?}");
             assert!(logs.len() <= 2, "{logs:?}");
             // Rows of a loco home page with Falcor `lists`.
             assert_eq!(t.cat.row(&h.rows[0].id, 0).unwrap().items.len(), 3, "{line}");
@@ -2844,6 +2855,70 @@ mod tests {
                 assert_eq!(h.rows.iter().map(|r| r.id.list_id.as_str()).collect::<Vec<_>>(), ["ROW-0"]);
             }
         }
+    }
+
+    /// The first `FetchMoreSections` of a home sends a cursor of the cache, never `null`
+    /// (acceptance 1, lead decision 122): `pageInfo.endCursor`, else the cursor of the last
+    /// section. The counts are the web UI ones (`sectionCount` 8, `carouselPageSize` 13).
+    #[test]
+    fn pinot_first_fetch_more_cursor() {
+        for (end_cursor, embedded, want) in [(true, 1, "E-0"), (false, 0, "B-0"), (false, 2, "R-1")] {
+            let sent = Arc::new(Mutex::new(Vec::new()));
+            let s = sent.clone();
+            let t = fake_gql(
+                move |b, _| {
+                    s.lock().unwrap().push(vars(b));
+                    one_section("MORE", 500, 1, false)
+                },
+                pinot_falcor(Arc::new(AtomicUsize::new(0))),
+            );
+            let mut page = small_page(embedded);
+            if !end_cursor {
+                page = page.replace(r#""endCursor":"E-0","#, "").replace(r#","endCursor":"E-0""#, "");
+                assert!(!page.contains("E-0"));
+            }
+            *t.page.lock().unwrap() = Some(page);
+            t.cat.home(20, 30).unwrap();
+            let sent = sent.lock().unwrap();
+            assert_eq!(sent[0], (Some(want.to_string()), 8, 13), "endCursor {end_cursor}, embedded {embedded}");
+        }
+    }
+
+    /// The first section is a row with more videos: its cursor would be `null`, so it is not
+    /// asked again; its page ends with the known ids (lead decision 122).
+    #[test]
+    fn pinot_first_section_not_asked_again() {
+        let t = fake_gql(|b, _| panic!("unexpected FetchMoreSections {b}"), pinot_falcor(Arc::new(AtomicUsize::new(0))));
+        let es = json!({"edges": [{"node": {"unifiedEntity": {"__typename": "Movie", "videoId": 100}}}], "pageInfo": {"hasNextPage": true}});
+        let edges = json!([{"cursor": "R-0", "node": {"__typename": "PinotCarouselSection", "id": "ROW-0", "displayString": "r", "entities": es}}]);
+        let page = json!({"__typename": "PinotDefaultBrowsePage", "id": "P", "sections": {"edges": edges, "pageInfo": {"hasNextPage": false}}});
+        let ctx = json!({"models": {"graphql": {"data": {"ROOT_QUERY": {"pinotBrowsePage({})": page}}}}});
+        *t.page.lock().unwrap() = Some(format!("<script>netflix.reactContext = {ctx};</script>"));
+        let h = t.cat.home(1, 2).unwrap();
+        let p = t.cat.row(&h.rows[0].id, 0).unwrap();
+        assert_eq!((p.items.len(), p.next), (1, None));
+    }
+
+    /// A `FetchMoreSections` answer with `errors`: one line with their structure, then the
+    /// `loco` fallback. No `message` text or value in the log (acceptance 2).
+    #[test]
+    fn pinot_errors_logged() {
+        let t = fake_gql(
+            |_, _| {
+                let e = json!({"message": "Variable '$imageParamsForAppIcon' has an invalid value: SECRET-VALUE-1", "path": ["page"], "extensions": {"classification": "ValidationError"}});
+                Ok((200, json!({"errors": [e], "data": null}).to_string()))
+            },
+            pinot_falcor(Arc::new(AtomicUsize::new(0))),
+        );
+        *t.page.lock().unwrap() = Some(small_page(0));
+        t.cat.home(20, 2).unwrap();
+        assert_eq!(
+            *t.logs.lock().unwrap(),
+            vec![
+                "[catalog] pinot errors: n=1 kinds=ValidationError paths=page vars=imageParamsForAppIcon".to_string(),
+                "[catalog] pinot failed: graphql error; using loco".to_string(),
+            ]
+        );
     }
 
     /// The section asked again has fewer videos than `from` but still says `more`: an empty page

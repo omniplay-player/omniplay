@@ -22,25 +22,49 @@ TAKEN = {"error": {"code": "agent_name_taken", "message": "agent name swe-9 is a
 OK = {"result": {"type": "agent_started"}}
 
 
-def proc(*pids, pgid=SH):
+def proc(*pids, pgid=SH, names=None):
+    names = names or {}
     return {"result": {"process_info": {"shell_pid": SH, "foreground_process_group_id": pgid,
-                                        "foreground_processes": [{"pid": p, "name": "fish"} for p in pids]}}}
+                                        "foreground_processes": [{"pid": p, "name": names.get(p, "fish")} for p in pids]}}}
+
+
+class Clock:
+    """Fake time: sleep() advances it, and every herdr call costs CALL s."""
+    CALL = 0.05
+
+    def __init__(self):
+        self.t = 0.0
+
+    def __call__(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += s
 
 
 class FakeHerdr:
+    """starts / procs: a list (popped in order) or a function of the fake time."""
+
     def __init__(self, starts, procs=None):
-        self.starts = list(starts)
-        self.procs = list(procs or [])
+        self.starts = starts if callable(starts) else list(starts)
+        self.procs = procs if callable(procs) else list(procs or [])
         self.calls = []
+        self.times = []
+        self.clock = Clock()
 
     def __call__(self, *a, check=True):
+        self.clock.t += Clock.CALL
         self.calls.append(a)
+        self.times.append(self.clock.t)
         if a[:2] == ("tab", "create"):
             out = CREATED
         elif a[:2] == ("pane", "process-info"):
-            out = self.procs.pop(0) if self.procs else proc(SH)
+            if callable(self.procs):
+                out = self.procs(self.clock.t)
+            else:
+                out = self.procs.pop(0) if self.procs else proc(SH)
         elif a[:2] == ("agent", "start"):
-            out = self.starts.pop(0)
+            out = self.starts(self.clock.t) if callable(self.starts) else self.starts.pop(0)
         else:
             out = {"result": {"type": "ok"}}
         if check and "error" in out:
@@ -50,10 +74,14 @@ class FakeHerdr:
     def count(self, *prefix):
         return sum(1 for c in self.calls if c[:len(prefix)] == prefix)
 
+    def first(self, *prefix):
+        return next(t for c, t in zip(self.calls, self.times) if c[:len(prefix)] == prefix)
+
 
 def run(fake, *args):
     at.herdr = fake
-    at.time.sleep = lambda s: None
+    clock = getattr(fake, "clock", None) or Clock()
+    at.clock, at.sleep = clock, clock.sleep
     sys.argv = ["agent_tab.py", *args]
     out, code = io.StringIO(), 0
     with contextlib.redirect_stdout(out):
@@ -89,6 +117,53 @@ class AgentTab(unittest.TestCase):
         self.assertEqual(f.count("pane", "process-info"), 6)
         self.assertTrue(all(c[:2] == ("pane", "process-info") for c in f.calls[1:first_start]))
 
+    def test_shell_late_15s(self):
+        # shell busy for 15 s (longer than any old single wait): success, tab kept
+        f = FakeHerdr([OK], lambda t: proc(SH, 200) if t < 15 else proc(SH))
+        out, code = run(f, "swe-9", "swe-9", "/tmp", "issue:7")
+        self.assertEqual(code, 0)
+        self.assertEqual(out, f"AGENT_TAB OK swe-9 swe-9 {PANE} <- issue #7\n")
+        self.assertGreaterEqual(f.first("agent", "start"), 15)
+        self.assertEqual(f.count("agent", "start"), 1)
+        self.assertEqual(f.count("tab", "close"), 0)
+
+    def test_busy_12s_then_ok(self):
+        # agent start busy for 12 s (more than the old 10 tries): success
+        f = FakeHerdr(lambda t: BUSY if t < 12 else OK)
+        out, code = run(f, "swe-9", "swe-9", "/tmp", "issue:7")
+        self.assertEqual(code, 0)
+        self.assertEqual(out, f"AGENT_TAB OK swe-9 swe-9 {PANE} <- issue #7\n")
+        self.assertGreater(f.count("agent", "start"), 1)
+        self.assertEqual(f.count("tab", "close"), 0)
+        self.assertEqual(f.count("agent", "prompt"), 1)
+
+    def test_shell_never_available_no_start(self):
+        # wait_shell false until the time limit: no agent start, own tab closed, diag has names only
+        git = "git --no-optional-locks status --porcelain"
+        f = FakeHerdr([], lambda t: proc(SH, 200, names={SH: "fish", 200: git}))
+        out, code = run(f, "swe-9", "swe-9", "/tmp", "issue:7")
+        self.assertEqual(out, "")
+        self.assertTrue(str(code).startswith(f"AGENT_TAB FAIL agent not ready in {PANE}: shell not available after 90 s"), code)
+        self.assertIn(f"shell_pid={SH} foreground_process_group_id={SH} foreground=fish,git;", code)
+        self.assertNotIn("status", code)
+        self.assertNotIn("porcelain", code)
+        self.assertEqual(f.count("agent", "start"), 0)
+        self.assertEqual([c for c in f.calls if c[:2] == ("tab", "close")], [("tab", "close", TAB)])
+        self.assertGreaterEqual(f.clock.t, at.READY_WAIT)
+        self.assertLess(f.clock.t, at.READY_WAIT + 2)
+
+    def test_no_start_before_stable(self):
+        # agent start only after STABLE available samples in a row, also on the retries after busy
+        f = FakeHerdr([BUSY, OK], [proc(SH), proc(SH), proc(SH), proc(SH, 200), proc(SH), proc(SH), proc(SH)])
+        out, code = run(f, "swe-9", "swe-9", "/tmp")
+        self.assertEqual(code, 0)
+        kinds = [c[:2] for c in f.calls]
+        starts = [i for i, k in enumerate(kinds) if k == ("agent", "start")]
+        self.assertEqual(len(starts), 2)
+        for i in starts:
+            self.assertEqual(kinds[i - at.STABLE:i], [("pane", "process-info")] * at.STABLE)
+        self.assertEqual(f.count("pane", "process-info"), 7)
+
     def test_shell_available_rules(self):
         at.herdr = FakeHerdr([], [proc(SH), proc(SH, 300), proc(SH, pgid=400), {"error": {"code": "x"}}])
         self.assertTrue(at.shell_available(PANE))
@@ -97,12 +172,15 @@ class AgentTab(unittest.TestCase):
         self.assertFalse(at.shell_available(PANE))
 
     def test_busy_until_limit_closes_own_tab(self):
-        f = FakeHerdr([BUSY] * at.START_TRIES)
+        f = FakeHerdr(lambda t: BUSY)
         out, code = run(f, "swe-9", "swe-9", "/tmp", "issue:7")
         self.assertEqual(out, "")
-        self.assertTrue(str(code).startswith("AGENT_TAB FAIL agent not ready in"), code)
-        self.assertIn(f"closed tab {TAB}", code)
-        self.assertEqual(f.count("agent", "start"), at.START_TRIES)
+        self.assertTrue(str(code).startswith(f"AGENT_TAB FAIL agent not ready in {PANE}: {BUSY['error']}"), code)
+        self.assertIn(" tries in 90 s); shell_pid=100 foreground_process_group_id=100 foreground=fish;", code)
+        self.assertTrue(code.endswith(f"; closed tab {TAB}"), code)
+        self.assertGreater(f.count("agent", "start"), 10)
+        self.assertGreaterEqual(f.clock.t, at.READY_WAIT)
+        self.assertLess(f.clock.t, at.READY_WAIT + 3)
         closes = [c for c in f.calls if c[:2] == ("tab", "close")]
         self.assertEqual(closes, [("tab", "close", TAB)])
         self.assertEqual(f.count("agent", "prompt"), 0)

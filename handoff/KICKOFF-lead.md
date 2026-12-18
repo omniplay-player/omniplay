@@ -2371,3 +2371,12 @@ lead 的補充 5 的 commit 用了全域設定的身分（真實姓名與 gmail�
    - `carouselPageSize` 的 45 保留（排的下一批），首頁第 1 次用 13（和網頁版相同）。
    - 不加請求種類，不加網頁版沒有的變數。
 3. qa 帳號實測照 TD-NF-HOME-PINOT 驗收 6。仍失敗時，用第 2 點的診斷行決定下一步。
+
+### lead 決定 123：`FetchMoreSections` 的 persisted query id（2026-12-18）
+
+依據：qa `docs/qa/DEF-NF-PINOT-FETCHMORE.md`（驗收 6 PASS，NF-OBS-NEXT 第 34 項）。網頁版現在送的 `persistedQuery.id` 是 `23353d4c-804d-4494-8461-d534c2761004`，`version` 102。omniplay 的 `FETCH_MORE_ID` 是 2026-12-17 觀察的 `9c523c6d-…`。舊的 id 這次仍然成功。
+
+1. **改成網頁版現在的值：** `FETCH_MORE_ID` 與 `docs/catalog/api.md` 2.1.3 改成 `23353d4c-…`，註解寫來源（qa 報告與日期）。理由：網頁版已經不送舊的 id，服務隨時可能停止接受。照網頁版的請求（決定 74）。
+2. **不自動取 id：** 不從網頁的 JS 讀 id，不在失敗時換 id 重試。id 失效時，DEF-NF-PINOT-FETCHMORE 的 `pinot errors` 診斷行會顯示，再由 qa 觀察更新。
+3. **順手修 PR #372 review N2：** `catalog_pinot` 的測試讀 qa 報告時，讀到下一個 `## ` 為止，不讀到檔尾。
+4. **任務：** pm 登錄（小任務，條件式，隨當時的版號線），派下一個空出的 swe 名額。合併後不需要帳號實測：qa 下次有 Netflix 租約時順便看 `pinot errors` 是 0 行即可。

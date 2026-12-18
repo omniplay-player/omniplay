@@ -32,3 +32,23 @@
 - **日期：** 2026-12-18
 - **理由：** rc.1 到 rc.2 只多 1 個 commit `a5726faa`（DEF-NAVBAR-HIGHLIGHT）。它只改 `src/browse.rs`（1 行）與 `src/browse_home.rs`（詳細頁的導覽列反白）。本任務的驗收不含導覽列反白，所以沒有重跑。
 - **rc.2 的 `cargo test`：** `docs/releases/v0.5.0-rc.2.log`，lib `812 passed; 0 failed; 4 ignored`，`omniplay` 執行檔 24 passed。
+
+### 帳號實測：驗收 4（2026-12-18，租約 NF-ACCT-1218）
+
+- **執行檔：** `~/.local/bin/omniplay-rc`（v0.5.0-rc.2，sha256 開頭 `06c2093d36dfa860`）。
+- **方式：**
+  - omniplay：17:47 的 `browse`（經 `tools/nflease.py run`，沒有播放）點頂端列「我的清單」，滑鼠停在 Netflix 排的第 1～5 張，讀 `card open full` 的 id。
+  - 首頁的「我的清單」排：`catalog home 22 40` 與 `catalog home 36 40` 都沒有 `queue` 排（`loco` 的前 36 排）。`catalog home 48 40` 回 `HTTP 412`。所以改和網頁版首頁的同一排比對。
+  - 網頁版：18:51 在 9336 開首頁，用 `scrollBy` 捲到「我的口袋名單」排（第 30 排），讀卡片的名稱。網頁版的卡片沒有片子 id，所以用片名比對。omniplay 的 id 用 `catalog details` 查片名。
+- **判定：** PASS。
+
+| 位置 | omniplay 我的清單頁 | 網頁版首頁「我的口袋名單」排 |
+|---|---|---|
+| 1 | `70299043` 進擊的巨人 | 進擊的巨人 |
+| 2 | `81024821` 3 體 | 3 體 |
+| 3 | `81278456` 咒術迴戰 | 咒術迴戰 |
+| 4 | `81091393` 鬼滅之刃 | 鬼滅之刃 |
+| 5 | `70178217` 紙牌屋 | 紙牌屋 |
+
+- 前 5 部相同，順序相同。網頁版這一排還有「殺人者的難堪」與「闇」。omniplay 的第 6 張以後沒有展開，沒有比對。
+- omniplay 首頁（`loco`）的前 36 排沒有「我的清單」排。我的清單頁另外讀這一排（`page=my ready ms=525 service=netflix rows=1`）。

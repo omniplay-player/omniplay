@@ -72,3 +72,10 @@
 - `release/v0.5.0` 也有這個缺陷。在 v0.5.0 帳號實測完成前合併時，pick 到 release 線，出 rc.3。qa 只重跑 UX-WINDRAG，其他報告加版本行。
 - 來不及時，不擋 promote。v0.5.0 的 changelog 寫成已知問題，0.6.0 修正。
 
+## 更新 7（2026-12-18，一頁到底）
+
+- 使用者要求選片畫面「一頁到底」（`handoff/USER-CONTINUOUS-ROWS.md`）。
+- pm 登錄 2 個任務：
+  - UX-ROW-PREFETCH：排預先載入下一批（lead 的 (b)）。列進 0.6.0 的目標任務，派 swe。sa 寫好 REQ 後，派下一個空出的名額。
+  - UX-CONTINUOUS-ROWS：(a) 連續捲動或 (c) 格狀。條件式，等使用者確認指哪一種。
+

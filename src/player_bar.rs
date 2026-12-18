@@ -80,10 +80,10 @@ impl Player {
         (show_bar, idle)
     }
 
-    /// The bar does not hide now, whatever the mouse does: paused, ended, a menu is open or the
-    /// progress bar is dragged.
+    /// The bar does not hide now, whatever the mouse does: paused, ended, a menu (the panel,
+    /// the speed menu or the right-click menu) is open or the progress bar is dragged.
     fn bar_stays(&self) -> bool {
-        bar_stays(self.view.is_paused(), self.view.ended(), self.menu.is_some(), self.drag.is_some())
+        bar_stays(self.view.is_paused(), self.view.ended(), self.menu.is_some() || self.ctxmenu.is_open(), self.drag.is_some())
     }
 
     /// When to wake to hide the bar (see `hide_in`). None while the bar stays (TD-BAR-REDRAW):

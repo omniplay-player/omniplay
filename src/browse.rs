@@ -4926,6 +4926,7 @@ impl App {
             && self.set.dialog.is_none()
             && self.model.relogin.is_none()
             && self.model.nav.menu.is_none()
+            && !self.ctxmenu.is_open()
             && page != PageKind::Search;
         if !ok {
             self.drop_gesture(now);
@@ -6200,6 +6201,10 @@ impl eframe::App for App {
         }
         // The right-click menu: presses outside it, the window focus, the wheel.
         self.ctxmenu.raw_input(&mut raw.events);
+        // The player's right-click menu (UX-CONTEXT-MENU-PLAYER); no menu open: no change.
+        if let Mode::Playing(p) = &mut self.mode {
+            p.player.raw_input(raw);
+        }
         // `Tab` on the details page and an open card moves the app's focus (UX-MYLIST): egui
         // does not see it, so it puts no focus of its own on a widget. Not under the
         // right-click menu (it takes all keys).
@@ -7096,6 +7101,29 @@ mod tests {
         assert!(!app.flick.no_click, "not yet: on the release");
         scroll_pass(&mut app, vec![button(600.0, 350.0, false)], at(ts, 50));
         assert!(app.flick.no_click, "stopped a fling: no click");
+    }
+
+    /// PR #370 review nit (UX-CONTEXT-MENU-PLAYER): a press on the right-click menu and a drag
+    /// from it go to the menu only: the page under it does not move, and its fling goes on.
+    #[test]
+    fn flick_ignored_under_context_menu() {
+        let mut app = flick_app();
+        let t0 = Instant::now();
+        let t = drag_by(&mut app, 600.0, 650.0, 0.0, -30.0, 10, t0);
+        scroll_pass(&mut app, vec![button(600.0, 350.0, false)], t);
+        assert!(app.scroll.page.flinging());
+        let target = app.scroll.page.target();
+        app.ctx.begin_pass(egui::RawInput::default());
+        let screen = Rect::from_min_max(Pos2::ZERO, Pos2::new(1280.0, 720.0));
+        app.ctxmenu.open(&app.ctx, "episode", vec![crate::context_menu::Item::new("play", "播放這一集")], Pos2::new(600.0, 300.0), screen, false, CtxTarget::Episode(0));
+        app.ctx.end_pass().textures_delta.clear();
+        assert!(app.ctxmenu.is_open());
+        let ts = at(t, 100);
+        let t2 = drag_by(&mut app, 650.0, 320.0, 0.0, -30.0, 10, ts);
+        scroll_pass(&mut app, vec![button(650.0, 20.0, false)], t2);
+        assert!(app.flick.g.is_none() && !app.flick.no_click, "no gesture under the menu");
+        assert!(app.scroll.page.flinging(), "the fling goes on");
+        assert_eq!((app.scroll.page.target(), app.model.home.scroll), (target, target));
     }
 
     /// REQ-UX-069 (4): a press that moves 4 px is a click; 10 px is a drag (no click).

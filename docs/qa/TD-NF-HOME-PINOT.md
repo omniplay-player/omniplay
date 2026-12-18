@@ -124,3 +124,55 @@ data.page                       __typename PinotDefaultBrowsePage; id
 ## 原始資料
 
 - qa scratchpad 的 `nfa/run2.sh`、`nfa/web_pinot.mjs`、`nfa/w1.json`、`nfa/w2.json`、`nfa/o1.txt`、`nfa/bpn.log`（本機，沒有 commit）。
+
+## 驗收 6 重做：DEF-NF-PINOT-GATE 第 2 步合併後（2026-12-18 20:52～20:55）
+
+- **合併 commit：** `191cc56e`。執行檔：用 `git archive` 取出後 build，31291440 bytes，和 platform 的報告相同。sha256 開頭 `8cef54611421fc7b`。
+- **租約：** `TD-NF-HOME-PINOT`（lead 發，到 21:10）。`omniplay` 的指令都在同 1 次 `tools/nflease.py run` 內執行。omniplay 沒有播放。20:55 歸還。
+- **網頁版：** 9336。W1 出現設定檔選擇畫面，點 #2 1 次。W2 沒有出現。捲動只用 `window.scrollBy`。結束時回到 `about:blank`。
+- **同時播放：** 使用者在 `w1A:pBV` 播 Disney+（HLS）。
+
+### 結果：FAIL
+
+- 快取讀到了，但 Pinot 之後失敗，種類是新的 `graphql error`。首頁仍是 `loco` 的排。
+- `catalog home` 與 `browse` 的 log 相同：
+
+```
+[catalog] pinot cache: read from models.graphql assignment
+[catalog] pinot failed: graphql error; using loco
+```
+
+| log | `catalog home` | `browse` |
+|---|---|---|
+| `read from models.graphql assignment` | 1 行 | 1 行 |
+| `pinot failed` | 1 行（`graphql error`） | 1 行（`graphql error`） |
+| `pinot start page:` | 0 行 | 0 行 |
+| `cache outside reactContext` | 0 行 | 0 行 |
+| `license`、`E123`、`Quota`、`LEASE`、`panic` | 0 行 | 0 行 |
+
+- `graphql error` 的位置（qa 讀程式碼）：`src/catalog_pinot.rs` 的 `parse_fetch_more`。`FetchMoreSections` 的回應有非空的 `errors` 時是這個種類。
+  - 所以快取讀取成功之後，omniplay 送了 `FetchMoreSections`，回應有 GraphQL 的錯誤。
+  - 錯誤的內容 log 沒有印，qa 也沒有讀 **[不確定]**。
+- 網頁版同一時間送的 `FetchMoreSections` 6 次都成功（W1、W2 各 6 次）。
+
+| 排 | W1 | W2 | O1 | O1 的 `context` |
+|---|---|---|---|---|
+| 1 | 想進入冬眠模式了嗎？ | 重新回味 | 接下來就看這部 | `popularTitles` |
+| 2 | `<設定檔>`，請繼續觀賞 | `<設定檔>`，請繼續觀賞 | `<設定檔>`，請繼續觀賞 | `continueWatching` |
+| 3 | （沒有名稱） | 因為您觀賞過《薛西弗斯的神話》 | 韓國另類幽默喜劇節目 | `genre` |
+| 4 | 因為您觀賞過《薛西弗斯的神話》 | 因為您觀賞過《兒子的戰爭》 | 亞洲友情相關電視戲劇 | `genre` |
+| 5 | 因為您觀賞過《兒子的戰爭》 | 接下來就看這部 | 因為您觀賞過《遭到流放的轉生重騎士憑藉遊戲知識大開無雙》 | `similars` |
+| 6 | 接下來就看這部 | （沒有名稱） | 因為您觀賞過《薛西弗斯的神話》 | `similars` |
+| 7 | 國際對抗強權電視戲劇 | 來自世界各地的超殺喜劇 | 重新回味 | `watchAgain` |
+| 8 | 來自世界各地的超殺喜劇 | 因為您觀賞過《愛情的溫度》 | 因為您觀賞過《重生：最後的英雄》 | `similars` |
+| 9 | 令人神魂顛倒的韓劇 | 令人神魂顛倒的節目 | 值得狂嗑的韓國節目 | `genre` |
+| 10 | Netflix 最新作品 | Netflix 最新作品 | Netflix 最新作品 | `newThisWeek` |
+
+| 項目 | 判定 | 證據 |
+|---|---|---|
+| W1 與 O1 相同的排名稱數 ≥ W1 與 W2 相同的數 | FAIL | W1 與 O1：4 個（`<設定檔>`，請繼續觀賞、薛西弗斯的神話、接下來就看這部、Netflix 最新作品）。W1 與 W2：6 個（沒有名稱的排不算，只有順序不同的排也算相同） |
+| `read from models.graphql assignment` | 有 | 2 個指令各 1 行 |
+| `pinot failed` | 有 | 2 個指令各 1 行，種類 `graphql error` |
+| `browse` | 結束碼 0 | `section=netflix ready rows=20`，「我的清單」頁 `service=netflix rows=1`，`quit via=Q` |
+
+- 原始資料：qa scratchpad 的 `ph/run.sh`、`ph/w1.json`、`ph/w2.json`、`ph/o1.txt`、`ph/o1.err`、`ph/b.log`（本機，沒有 commit）。

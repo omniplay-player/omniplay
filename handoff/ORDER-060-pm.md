@@ -100,3 +100,15 @@
 - UX-ROW-PREFETCH 的 review 提出 Loader 會送出過期的請求。pm 登錄 TD-LOADER-STALE（條件式，不擋 0.6.0 切線）。
 - 順序：UX-ROW-PREFETCH 合併後，下一個空出的 swe 名額。2 個任務改同一個檔，不同時做。
 
+## 更新 11（2026-12-18，0.6.0 的範圍與切線）
+
+- UX-LOADING 與 UX-STYLE-DETAIL 改成條件式，不擋 0.6.0 切線。
+  - UX-LOADING 等第 11 項，要使用者決定權限。
+  - UX-STYLE-DETAIL 等 DEF-EP-UNRELEASED，它又等第 12e 項。
+  - 2 個的時間都不確定。0.7.0 的 UX-CONTEXT-MENU-BROWSE 已 review PASS，要等 0.6.0 切線才能合併。
+- 0.6.0 的目標任務現在都已合併。TD-NF-HOME-PINOT 是 Redo，照規則不擋。
+- 切線時機：等 v0.5.0 promote 後再切。qa 不同時驗收 2 條版號線的 rc。
+- 0.6.0 現在沒有可以派的任務。空出的名額：
+  1. UX-CONTEXT-MENU-PLAYER：要用 BROWSE 的選單元件。lead 判斷可以從 BROWSE 的分支開始做時就派，否則等 BROWSE 合併。
+  2. 條件式任務的前提滿足時，排在 1 之前。
+

@@ -176,3 +176,64 @@ data.page                       __typename PinotDefaultBrowsePage; id
 | `browse` | 結束碼 0 | `section=netflix ready rows=20`，「我的清單」頁 `service=netflix rows=1`，`quit via=Q` |
 
 - 原始資料：qa scratchpad 的 `ph/run.sh`、`ph/w1.json`、`ph/w2.json`、`ph/o1.txt`、`ph/o1.err`、`ph/b.log`（本機，沒有 commit）。
+
+## DEF-NF-PINOT-FETCHMORE：網頁版 `FetchMoreSections` 的常數（2026-12-18，沒有用租約）
+
+- **交接：** lead `pinot-step3-qa.md`（決定 122）。
+- **來源：** 已有的 `Network.requestWillBeSent` 紀錄，共 5 份，每份 6 次 `FetchMoreSections`，合計 30 次：
+  - 17:44 的 W1、W2（NF-ACCT-1218）
+  - 19:34 的 W2（NF-PINOT-REDO）
+  - 20:52 的 W1、W2（TD-NF-HOME-PINOT 重做）
+- 當時的腳本只存 `postData` 的 `operationName` 與 `variables`。cursor（base64）只留長度與鍵名。沒有新送請求。
+- 沒有記 `pageId` 與 cursor 的值。
+
+| 項目 | 結果 |
+|---|---|
+| 1. `extensions.persistedQuery` 的 `id` 與 `version` | **沒有資料。** 當時的腳本沒有存 `extensions`。已請 pm 在 NF-OBS-NEXT 列 1 項，下次 Netflix 租約做 |
+| 2. `imageParamsFor*` | 29 個。30 次的值都相同。完整值見下方 |
+| 3. 第 1 次的 `sectionsAfterCursor` 是不是 null | **否。** 5 份紀錄的第 1 次都不是 null，都是 base64 的 JSON（長度 156 或 160，鍵是 `pageId`、`sectionId`、`idx`） |
+
+- `imageParamsFor*` 與下表以外的 `variables` 只有 `pageId` 與 `sectionsAfterCursor`。30 次的其他欄位也都相同：
+
+| 欄位 | 值 |
+|---|---|
+| `sectionCount` | 8 |
+| `pageSize` | 40 |
+| `carouselPageSize` | 13 |
+| `fetchHighResCards` | true |
+| `loceEnabled` | true |
+| `channelsCardV2Enabled`、`eddEnabled`、`enableTheming`、`includeEntryPointSectionBackground`、`includeSearchDestinationCards` | false |
+
+- 29 個 `imageParamsFor*` 的值（鍵依字母序，JSON 原樣）：
+
+```
+imageParamsForAppIcon: {"artworkType":"APP_ICON","dimension":{"height":200,"width":200},"formats":["WEBP","JPG","PNG"]}
+imageParamsForBillboardLogo: {"artworkType":"LOGO_UNBRANDED_STACKED","dimension":{"height":260,"width":650},"formats":["WEBP","JPG","PNG"]}
+imageParamsForBrandLogo: {"artworkType":"BRAND_LOGO_SMALL_FLEX","dimension":{"height":30},"features":{"graybox":false,"tone":"LIGHT"},"formats":["WEBP","JPG","PNG"]}
+imageParamsForChannel: {"artworkType":"CHANNEL_TILE_BACKGROUND","dimension":{"height":192,"width":342},"formats":["WEBP","JPG","PNG"]}
+imageParamsForChannelLogo: {"artworkType":"CHANNEL_LOGO_COLOR_CROPPED","dimension":{"height":44},"formats":["WEBP","PNG"]}
+imageParamsForCharacterCircle: {"artworkType":"SQUAREHEADSHOT_1000x1000","dimension":{"height":200,"width":200},"formats":["WEBP","JPG","PNG"]}
+imageParamsForCloudGameBoxart: {"artworkType":"SDP","dimension":{"height":192,"width":342},"features":{"fallbackStrategy":"STILL"}}
+imageParamsForCloudGameBoxartHighRes: {"artworkType":"SDP","dimension":{"height":375,"width":665},"features":{"fallbackStrategy":"STILL"}}
+imageParamsForContinueWatchingBoxart: {"artworkType":"SDP","dimension":{"height":192,"width":342},"features":{"fallbackStrategy":"STILL"}}
+imageParamsForContinueWatchingBoxartHighRes: {"artworkType":"SDP","dimension":{"height":375,"width":665},"features":{"fallbackStrategy":"STILL"}}
+imageParamsForCreatorHubHeaderAvatar: {"artworkType":"COLLECTION_AVATAR_CIRCLE","dimension":{"height":200,"width":200},"formats":["WEBP","JPG","PNG"]}
+imageParamsForEntryPointBackground: {"artworkType":"MLP_ENTRY_POINT_BACKGROUND","dimension":{"width":1024},"features":{"fallbackStrategy":"STILL"}}
+imageParamsForEntryPointLogo: {"artworkType":"LOGO_STACKED_CROPPED","dimension":{"height":260},"formats":["WEBP","JPG","PNG"]}
+imageParamsForEntryPointSectionBackground: {"artworkType":"MLP_BACKGROUND_SHARED","dimension":{"width":3840},"formats":["WEBP","JPG","PNG"]}
+imageParamsForHorizontalBillboardBackground: {"artworkType":"ECLIPSE_BILLBOARD_REDUX","dimension":{"height":544,"width":1190},"formats":["WEBP","JPG","PNG"]}
+imageParamsForHubHeaderBackground: {"artworkType":"COLLECTION_HUB_HEADER","dimension":{"height":800,"width":2560},"formats":["WEBP","JPG","PNG"]}
+imageParamsForHubHeaderMobileBackground: {"artworkType":"MLP_MOBILE_BILLBOARD","dimension":{"height":720,"width":1280},"formats":["WEBP","JPG","PNG"]}
+imageParamsForMobileGameBoxart: {"artworkType":"APP_ICON","dimension":{"height":200,"width":200},"formats":["WEBP","JPG","PNG"]}
+imageParamsForMobileGameBoxartHighRes: {"artworkType":"APP_ICON","dimension":{"height":400,"width":400},"formats":["WEBP","JPG","PNG"]}
+imageParamsForPodcastEpisodicLogo: {"artworkType":"LOGO_UNBRANDED_HORIZONTAL","dimension":{"height":160,"scaleStrategy":"CONTAIN","width":600},"features":{"tone":"LIGHT"}}
+imageParamsForPodcastEpisodicStill: {"artworkType":"SEGMENT_STILL","dimension":{"height":192,"scaleStrategy":"COVER","width":342},"features":{"graybox":false}}
+imageParamsForPodcastEpisodicStillHighRes: {"artworkType":"SEGMENT_STILL","dimension":{"height":375,"scaleStrategy":"COVER","width":665},"features":{"graybox":false}}
+imageParamsForRankedBoxart: {"artworkType":"BOXSHOT","dimension":{"height":607,"width":426},"features":{"fallbackStrategy":"STILL","suppressTop10Badge":true}}
+imageParamsForSportClipStill: {"artworkType":"SPORTS_CLIP_STILL","dimension":{"height":192,"scaleStrategy":"COVER","width":342},"features":{"graybox":false}}
+imageParamsForSportClipStillHighRes: {"artworkType":"SPORTS_CLIP_STILL","dimension":{"height":375,"scaleStrategy":"COVER","width":665},"features":{"graybox":false}}
+imageParamsForStandardBoxart: {"artworkType":"SDP","dimension":{"height":192,"width":342},"features":{"enableLockBadgeChecks":true,"fallbackStrategy":"STILL"}}
+imageParamsForStandardBoxartHighRes: {"artworkType":"SDP","dimension":{"height":375,"width":665},"features":{"enableLockBadgeChecks":true,"fallbackStrategy":"STILL"}}
+imageParamsForVerticalBackgroundFallback: {"artworkType":"ECLIPSE_BOXART_BACKGROUND","dimension":{"width":500},"formats":["WEBP","JPG","PNG"]}
+imageParamsForVerticalBillboardBackground: {"artworkType":"VERTICAL_BILLBOARD_PLUS","dimension":{"height":1000,"width":640},"formats":["WEBP","JPG","PNG"]}
+```

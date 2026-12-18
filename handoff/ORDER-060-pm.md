@@ -95,3 +95,8 @@
 - 修正等下一次 Netflix 租約：qa 跑診斷，並做 NF-OBS-NEXT 第 33 項。
 - DEF-NF-PINOT-NOCACHE 不再派。
 
+## 更新 10（2026-12-18，TD-LOADER-STALE）
+
+- UX-ROW-PREFETCH 的 review 提出 Loader 會送出過期的請求。pm 登錄 TD-LOADER-STALE（條件式，不擋 0.6.0 切線）。
+- 順序：UX-ROW-PREFETCH 合併後，下一個空出的 swe 名額。2 個任務改同一個檔，不同時做。
+

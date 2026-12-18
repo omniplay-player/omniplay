@@ -1,0 +1,107 @@
+# qa 報告：TD-NF-HOME-PINOT 驗收 6（Netflix 帳號實測）
+
+- **Issue：** #350（PR #351）
+- **合併 commit：** `4c267925`。執行檔：用 `git archive` 取出後 build，31228040 bytes，和 platform 的報告相同。sha256 開頭 `dc901b0e5bb3c6ce`。
+- **日期：** 2026-12-18 17:44～17:48
+- **租約：** `NF-ACCT-1218`（lead 發）。`omniplay` 的指令都在同 1 次 `tools/nflease.py run` 內執行。沒有播放。
+- **網頁版：** lead 開的測試瀏覽器（CDP `127.0.0.1:9336`，無頭）。設定檔選擇畫面點 #2 1 次（lead 同意，和 omniplay 用的設定檔相同）。之後只用 `window.scrollBy` 往下捲動。
+- **記錄：** 只記排名稱、片子 id、欄位名稱、數字。排名稱中的設定檔名稱寫成 `<設定檔>`。沒有截圖。
+
+## 結果：FAIL
+
+`catalog home` 與 `browse` 都沒有用到 Pinot。2 個指令的 log 都有 1 行：
+
+```
+[catalog] pinot failed: no cache; using loco
+```
+
+所以首頁的排仍然是 `loco` 的排。和網頁版比對的條件也不符合（見下表）。
+
+## 步驟與數值
+
+| 步驟 | 時間 | 結果 |
+|---|---|---|
+| 1. W1：網頁版讀前 10 排 | 17:44:43 | 見下表 |
+| 2. O1：`omniplay catalog home 10 1` | 17:44:44 | 結束碼 0。`pinot failed: no cache; using loco`。10 排，有 `context` |
+| 3. W2：網頁版重新開首頁，讀前 10 排 | 17:46:01（W1 後 78 秒） | 見下表 |
+| 5. `browse`：首頁與「我的清單」頁，不播放 | 17:48:00 | 結束碼 0。`pinot failed: no cache; using loco` 1 行。`page=my ready ms=520 service=netflix rows=1`，Netflix 這排有 6 張海報（`posters loading visible=6`） |
+
+| 排 | W1 | W2 | O1 | O1 的 `context` |
+|---|---|---|---|---|
+| 1 | 室友同樂夜首選 | 室友同樂夜首選 | 接下來就看這部 | `popularTitles` |
+| 2 | `<設定檔>`，請繼續觀賞 | `<設定檔>`，請繼續觀賞 | `<設定檔>`，請繼續觀賞 | `continueWatching` |
+| 3 | 因為您觀賞過《身為暗殺者的我明顯比勇者還強》 | 同 W1 | 韓國另類幽默喜劇節目 | `genre` |
+| 4 | 韓國驚悚與懸疑推理節目 | 同 W1 | 亞洲友情相關電視戲劇 | `genre` |
+| 5 | 重新回味 | 同 W1 | 因為您觀賞過《遭到流放的轉生重騎士憑藉遊戲知識大開無雙》 | `similars` |
+| 6 | 因為您觀賞過《兒子的戰爭》 | 同 W1 | 因為您觀賞過《薛西弗斯的神話》 | `similars` |
+| 7 | 由女性挑大梁的亞洲節目 | 同 W1 | 重新回味 | `watchAgain` |
+| 8 | 因為您觀賞過《德魯納酒店》 | 獲獎肯定的韓國節目 | 因為您觀賞過《重生：最後的英雄》 | `similars` |
+| 9 | Netflix 最新作品 | 同 W1 | 值得狂嗑的韓國節目 | `genre` |
+| 10 | 亞洲浪漫時代經典 | 因為您觀賞過《嫉妒的化身》 | Netflix 最新作品 | `newThisWeek` |
+
+## 判定
+
+| 項目 | 判定 | 證據 |
+|---|---|---|
+| 4. W1 與 O1 相同的排名稱數 ≥ W1 與 W2 相同的數 | FAIL | W1 與 O1：3 個（`<設定檔>`，請繼續觀賞、重新回味、Netflix 最新作品）。W1 與 W2：8 個。O1 觀察的參考值是 3，和這次相同 |
+| `pinot failed` | 出現 | 種類 `no cache`。`catalog home` 1 次，`browse` 1 次 |
+| 「我的清單」頁有沒有片子 | 有 | Netflix 排 `rows=1`，6 張海報。網頁版的對應排是「我的口袋名單」（捲動後第 31 排） |
+| `context` | 有 | O1 的 10 排都有 `context`。前 10 排沒有排名排與我的清單排。同時用 v0.5.0-rc.2 執行 `catalog home 22 40`：22 排中也沒有 `queue`（我的清單）排 |
+| license | 沒有新的 | 沒有播放。`browse` 的 log 沒有 `license` 行 |
+
+## `no cache` 的位置（qa 讀程式碼）
+
+- `src/catalog.rs` 的 `pinot_page`：`msl::react_context(&html)` 傳回 `None` 時是 `NoCache`。
+- `src/catalog_pinot.rs` 的 `from_context`：`/models/graphql/data` 不存在或不是物件時也是 `NoCache`。
+- 網頁版同一時間的 `netflix.reactContext.models` 有 `graphql` 鍵（見 O6）。omniplay 讀到的 `/browse` 是哪一種情況，log 看不出來。
+- 依 lead 的指示，`pinot failed` 的種類通知 pm，另登錄小任務。
+
+## O6（NF-OBS-NEXT 第 27 項），W1 與 W2 同時擷取
+
+- 方法：CDP `Network.enable` 加 `Network.requestWillBeSent`，只讀 `postData` 的 `operationName` 與 `variables`。`FetchMoreSections` 的回應只記欄位名稱與 `__typename`。沒有讀 header，沒有記 URL 的參數值。
+- 首頁開啟到捲動結束（8 次 `scrollBy`）送出的 GraphQL：`CLCSInterstitialLolomo` 1 次、`DetailModal` 1 次、`MiniModalQuery` 48 次、`FetchMoreSections` 6 次。6 次都是 HTTP 200。
+
+### (1) `FetchMoreSections` 的 `variables`
+
+| 欄位 | 值 |
+|---|---|
+| `pageId` | 格式 `PS_<uuid>_L2_N<數字>`（W1 是 `N1`，W2 是 `N5`） |
+| `sectionsAfterCursor` | base64 的 JSON，長度 156～160，鍵是 `pageId`、`sectionId`、`idx` |
+| `sectionCount` | 8 |
+| `pageSize` | 40 |
+| `carouselPageSize` | 13 |
+| `fetchHighResCards` | true |
+| `loceEnabled` | true |
+| `includeSearchDestinationCards`、`channelsCardV2Enabled`、`enableTheming`、`eddEnabled`、`includeEntryPointSectionBackground` | false |
+
+- `imageParamsFor*` 有 29 個：`AppIcon`、`BillboardLogo`、`BrandLogo`、`Channel`、`ChannelLogo`、`CharacterCircle`、`CloudGameBoxart`、`CloudGameBoxartHighRes`、`ContinueWatchingBoxart`、`ContinueWatchingBoxartHighRes`、`CreatorHubHeaderAvatar`、`EntryPointBackground`、`EntryPointLogo`、`EntryPointSectionBackground`、`HorizontalBillboardBackground`、`HubHeaderBackground`、`HubHeaderMobileBackground`、`MobileGameBoxart`、`MobileGameBoxartHighRes`、`PodcastEpisodicLogo`、`PodcastEpisodicStill`、`PodcastEpisodicStillHighRes`、`RankedBoxart`、`SportClipStill`、`SportClipStillHighRes`、`StandardBoxart`、`StandardBoxartHighRes`、`VerticalBackgroundFallback`、`VerticalBillboardBackground`。
+- 例：
+  - `imageParamsForStandardBoxart`：`{"artworkType":"SDP","dimension":{"width":342,"height":192},"features":{"enableLockBadgeChecks":true,"fallbackStrategy":"STILL"}}`
+  - `imageParamsForStandardBoxartHighRes`：同上，`width` 665、`height` 375。
+- 全文在 qa scratchpad 的 `nfa/w1.json`。
+
+### (2) 回應中 1 個區塊的結構
+
+```
+data.page                       __typename PinotDefaultBrowsePage; id
+  .sections                     __typename PinotSectionConnection; totalCount
+    .edges[]                    __typename PinotSectionEdge（1 次回應 8 個）
+      .node                     __typename PinotCarouselSection
+        _id, id, displayString, version, eventListeners[]
+        .entities               __typename PinotEntityConnection; edges, pageInfo, totalCount
+        .loggingData            __typename PinotSectionLoggingData; sectionLoggingId, trackId（數字）
+        .sectionTreatment       __typename PinotStandardSectionTreatment; showTrailingBetaBadge
+    .pageInfo                   __typename PageInfo; endCursor, hasNextPage
+```
+
+- W1 的 6 次回應共 41 個區塊，都是 `PinotCarouselSection`。
+
+### (3)、(4) 沒有做完
+
+- (3) 內嵌快取：qa 在 `netflix.reactContext` 中找名稱剛好是 `sections` 的鍵，沒有找到。`reactContext.models` 有 `graphql` 鍵。快取的鍵可能帶參數（例如 `sections(...)`），qa 的腳本沒有比對這種鍵名。
+- (4) 「我的清單」排用哪個欄位：沒有記到每個區塊的欄位值。
+- 使用者在 17:41 開始播放，lead 指示等待期間不送新的 Netflix 請求。(3)、(4) 待使用者播完或下次租約再做。
+
+## 原始資料
+
+- qa scratchpad 的 `nfa/run2.sh`、`nfa/web_pinot.mjs`、`nfa/w1.json`、`nfa/w2.json`、`nfa/o1.txt`、`nfa/bpn.log`（本機，沒有 commit）。

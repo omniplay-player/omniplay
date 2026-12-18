@@ -137,3 +137,17 @@ NFVIEW_UI_SCRIPT='2:key=enter;4:key=slash;8:key=escape;9:key=q' \
 - **日期：** 2026-12-18
 - **理由：** rc.1 到 rc.2 只多 1 個 commit `a5726faa`（DEF-NAVBAR-HIGHLIGHT）。它只改 `src/browse.rs`（1 行）與 `src/browse_home.rs`（詳細頁的導覽列反白）。本任務的驗收不含導覽列反白，所以沒有重跑。
 - **rc.2 的 `cargo test`：** `docs/releases/v0.5.0-rc.2.log`，lib `812 passed; 0 failed; 4 ignored`，`omniplay` 執行檔 24 passed。
+
+### 帳號實測：Redo 驗收 2（2026-12-18，租約 NF-ACCT-1218）
+
+- **執行檔：** `~/.local/bin/omniplay-rc`（v0.5.0-rc.2，sha256 開頭 `06c2093d36dfa860`）。
+- **方式：** 和 2026-12-17 的 Redo 相同，做 1 輪。網頁版：9336，逐字輸入搜尋詞，讀最後 1 個 HTTP 200 的 `SearchPageQueryResults` 回應，取 section 1 每個 entity 的第 1 個 `videoId`。omniplay：`omniplay-rc catalog search <詞>`，經 `tools/nflease.py run` 與主 tree 的 `tools/headless.sh`。只開搜尋，沒有播放。
+- **判定：** PASS。
+
+| 詞 | 網頁版（時間） | omniplay（時間） | 前 5 個 | 前 10 個 |
+|---|---|---|---|---|
+| 愛情 | 17:46:40 | 17:46:30 | `81697769`、`80999068`、`81989515`、`83132023`、`81999679`，2 邊相同，順序相同 | 10 個相同，順序相同 |
+| love | 17:46:59 | 17:46:44 | `80026506`、`81365135`、`80174608`、`81697769`、`81137509`，2 邊相同，順序相同 | 10 個相同，順序相同 |
+
+- omniplay 2 個詞都是 48 筆。網頁版 section 1 都是 48 個 entity。
+- 寫檔前的自我掃描是 0 個命中。

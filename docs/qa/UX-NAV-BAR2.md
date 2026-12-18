@@ -44,3 +44,18 @@
 | w496b（從選單開每個收進去的項目） | PASS | 事件 32 行，和 rc.1 相同 |
 | keys | PASS | 事件 36 行，和 rc.1 相同 |
 | log | PASS | 4 次執行結束碼都是 0。`panic`、`error`、`warning` 0 行 |
+
+### 帳號實測（2026-12-18，租約 NF-ACCT-1218）
+
+- **執行檔：** `~/.local/bin/omniplay-rc`（v0.5.0-rc.2，sha256 開頭 `06c2093d36dfa860`）。
+- **方式：** 17:38 與 17:47 各開 1 次 `browse`，都經 `tools/nflease.py run` 與主 tree 的 `tools/headless.sh`。設 `NFVIEW_UI_LAYOUT=1` 與 `OMNIPLAY_NO_AUDIO=1`。真實的設定，沒有 `--fake`。沒有按播放。
+- **記錄：** 只用 log 判讀，沒有截圖。log 寫檔前過濾，過濾掉 0 行。
+- **判定：** 真實服務的「我的清單」頁 PASS。
+
+| 項目 | 判定 | 證據 |
+|---|---|---|
+| 開頁 | PASS | `nav=my via=click`，`page=my ready ms=525 service=netflix rows=1`，`page=my ready ms=705 service=disney rows=1` |
+| 頁面的片 | PASS | 滑鼠停在 Netflix 排的第 1～5 張：`card open full row=0` 的 id 是 `70299043`、`81024821`、`81278456`、`81091393`、`70178217`。Disney+ 排展開 2 張（`row=1`） |
+| log | PASS | 結束碼 0。`panic` 0 行，`license` 0 行 |
+
+- 和首頁「我的清單」排的比對，見 `docs/qa/UX-NAV-MY.md`。

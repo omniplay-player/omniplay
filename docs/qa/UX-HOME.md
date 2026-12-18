@@ -35,3 +35,16 @@
 - **日期：** 2026-12-18
 - **理由：** rc.1 到 rc.2 只多 1 個 commit `a5726faa`（DEF-NAVBAR-HIGHLIGHT）。它只改 `src/browse.rs`（1 行）與 `src/browse_home.rs`（詳細頁的導覽列反白）。本任務的驗收不含導覽列反白，所以沒有重跑。
 - **rc.2 的 `cargo test`：** `docs/releases/v0.5.0-rc.2.log`，lib `812 passed; 0 failed; 4 ignored`，`omniplay` 執行檔 24 passed。
+
+### 帳號實測（2026-12-18，租約 NF-ACCT-1218）
+
+- **執行檔：** `~/.local/bin/omniplay-rc`（v0.5.0-rc.2，sha256 開頭 `06c2093d36dfa860`）。
+- **方式：** 17:38 與 17:47 各開 1 次 `browse`，都經 `tools/nflease.py run` 與主 tree 的 `tools/headless.sh`。設 `NFVIEW_UI_LAYOUT=1` 與 `OMNIPLAY_NO_AUDIO=1`。真實的設定，沒有 `--fake`。沒有按播放。
+- **記錄：** 只用 log 判讀，沒有截圖。log 寫檔前過濾，過濾掉 0 行。
+- **判定：** 真實帳號的主打區 PASS。
+
+| 項目 | 判定 | 證據 |
+|---|---|---|
+| 主打區 | PASS | 2 次 `browse` 都是 `billboard service=netflix id=83399892`，和 `page=home ready` 同一時間（t=1.521、1.537）。主打圖 `83399892_1920x1080` 讀取成功 |
+| 沒有主打資料的服務 | PASS | `billboard service=disney none`，Disney+ 分區照常就緒（`section=disney ready rows=15`）。log 沒有錯誤 |
+| 首頁 | PASS | `section=netflix ready rows=20`，`page=home ready ms=916 rows=20 min_items=10` |

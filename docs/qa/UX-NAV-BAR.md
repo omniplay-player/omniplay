@@ -44,3 +44,16 @@
 | nonew（拿掉 `page-new.json`） | PASS | `bar room=1248 shown=home,shows,movies,my,languages,search,profile menu=`，沒有 `new`。和 rc.1 相同 |
 | 詳細頁的反白 | PASS | 見 `docs/qa/DEF-NAVBAR-HIGHLIGHT.md` 的 rc.2 一節 |
 | log | PASS | 5 次執行結束碼都是 0。`panic`、`error`、`warning` 0 行 |
+
+### 帳號實測（2026-12-18，租約 NF-ACCT-1218）
+
+- **執行檔：** `~/.local/bin/omniplay-rc`（v0.5.0-rc.2，sha256 開頭 `06c2093d36dfa860`）。
+- **方式：** 17:38 與 17:47 各開 1 次 `browse`，都經 `tools/nflease.py run` 與主 tree 的 `tools/headless.sh`。設 `NFVIEW_UI_LAYOUT=1` 與 `OMNIPLAY_NO_AUDIO=1`。真實的設定，沒有 `--fake`。沒有按播放。
+- **記錄：** 只用 log 判讀，沒有截圖。log 寫檔前過濾，過濾掉 0 行。
+- **判定：** 驗收 4 PASS。
+
+| 項目 | 判定 | 證據 |
+|---|---|---|
+| 4. 不用假資料時的頂端列 | PASS | `bar room=1248 shown=home,mylist,search,profile`（t=0.007，服務還沒有回應）→ `shown=home,my,search,profile`（t=0.562，Netflix 就緒）→ `shown=home,shows,movies,my,search,profile`（t=0.639，Disney+ 就緒）。2 次相同。真實服務不支援「最新熱門」與「按照語言瀏覽」，這 2 項不顯示（派工條件 3） |
+| 點「我的清單」 | PASS | `tap=306,40`：`nav=my via=click`，`page=my open services=netflix,disney` |
+| log | PASS | 結束碼 0。`panic` 0 行，`license` 0 行 |

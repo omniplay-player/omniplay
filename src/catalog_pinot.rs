@@ -22,10 +22,11 @@ use serde_json::{json, Value};
 use std::time::Instant;
 
 pub(crate) const FETCH_MORE_OPERATION: &str = "FetchMoreSections";
-/// Persisted query of `FetchMoreSections`: a constant of the web UI seen 2026-12-17
-/// (docs/qa/DEF-NF-WEB-ORDER-obs.md O1 item 3). A new web UI build can drop it; the home then
-/// falls back to `loco`.
-pub(crate) const FETCH_MORE_ID: &str = "9c523c6d-5a35-4420-aa9e-369570afc52d";
+/// Persisted query of `FetchMoreSections`: a constant of the web UI seen 2026-12-18
+/// (docs/qa/DEF-NF-PINOT-FETCHMORE.md, section "NF-OBS-NEXT 第 34 項：網頁版 `FetchMoreSections`
+/// 的本文", lead decision 123). A new web UI build can drop it; the home then falls back to
+/// `loco`.
+pub(crate) const FETCH_MORE_ID: &str = "23353d4c-804d-4494-8461-d534c2761004";
 pub(crate) const FETCH_MORE_VERSION: u32 = 102;
 /// `sectionCount` and `carouselPageSize` of the web UI: the home requests send these
 /// (docs/qa/TD-NF-HOME-PINOT.md "DEF-NF-PINOT-FETCHMORE", lead decision 122).
@@ -912,10 +913,18 @@ pub(crate) mod tests {
     /// The `imageParamsFor*` of the qa report (docs/qa/TD-NF-HOME-PINOT.md, section
     /// "DEF-NF-PINOT-FETCHMORE"): one line `<name>: <JSON>` each.
     fn report_image_params() -> serde_json::Map<String, Value> {
-        let report = include_str!("../docs/qa/TD-NF-HOME-PINOT.md");
-        let section = &report[report.find("## DEF-NF-PINOT-FETCHMORE").unwrap()..];
+        image_params(include_str!("../docs/qa/TD-NF-HOME-PINOT.md"))
+    }
+
+    /// The `imageParamsFor*` lines of the report's "DEF-NF-PINOT-FETCHMORE" section: from its
+    /// heading to the next line that starts with `## `, or to the end (review N2 of PR #372).
+    fn image_params(report: &str) -> serde_json::Map<String, Value> {
+        let section = &report[report.find("\n## DEF-NF-PINOT-FETCHMORE").unwrap() + 1..];
         section
             .lines()
+            .enumerate()
+            .take_while(|(i, l)| *i == 0 || !l.starts_with("## "))
+            .map(|(_, l)| l)
             .filter(|l| l.starts_with("imageParamsFor"))
             .map(|l| {
                 let (k, v) = l.split_once(": ").unwrap();
@@ -924,12 +933,23 @@ pub(crate) mod tests {
             .collect()
     }
 
+    /// N2 of PR #372: a later `## ` section of the report does not change the 29 values.
+    #[test]
+    fn report_section_ends_at_next_heading() {
+        let report = include_str!("../docs/qa/TD-NF-HOME-PINOT.md");
+        let extended = format!("{report}\n## LATER\n\nimageParamsForLater: {{\"artworkType\":\"X\"}}\n");
+        let (want, got) = (image_params(report), image_params(&extended));
+        assert_eq!(want.len(), 29);
+        assert_eq!(got, want);
+    }
+
     /// Acceptance 1: the variables are the web UI ones of the qa report, no more, no less.
     #[test]
     fn fetch_more_request() {
         let b: Value = serde_json::from_str(&fetch_more_body("PAGE-FAKE-1", "C-03", SECTION_COUNT, CAROUSEL_PAGE_SIZE)).unwrap();
         assert_eq!(b["operationName"], "FetchMoreSections");
-        assert_eq!(b["extensions"]["persistedQuery"], json!({"id": FETCH_MORE_ID, "version": 102}));
+        assert_eq!(FETCH_MORE_ID, "23353d4c-804d-4494-8461-d534c2761004");
+        assert_eq!(b["extensions"]["persistedQuery"], json!({"id": "23353d4c-804d-4494-8461-d534c2761004", "version": 102}));
         let mut want = report_image_params();
         assert_eq!(want.len(), 29);
         // The 10 other fields of the report's table, and the 2 per request values.

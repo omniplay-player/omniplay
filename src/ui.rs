@@ -1061,6 +1061,10 @@ impl Player {
                     }
                     None => eprintln!("[ui] script: bad drag {arg}"),
                 },
+                "maximize" => match arg {
+                    "on" | "off" => self.ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(arg == "on")),
+                    _ => eprintln!("[ui] script: bad maximize {arg}"),
+                },
                 "wheel" => match wheel_arg(arg) {
                     Some((pos, dy)) => {
                         self.inject.extend(wheel_events(pos, dy));
@@ -1603,6 +1607,7 @@ impl Player {
                     eprintln!("[ui] t={:.3} window drag start", self.secs(now));
                     self.ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
                 }
+                VideoAction::DragSkipped => eprintln!("[ui] t={:.3} window drag skipped (maximized)", self.secs(now)),
             }
         }
 
@@ -1687,6 +1692,9 @@ struct PointerFrame {
     in_menu: bool,
     menu_open: bool,
     fullscreen: bool,
+    /// The window is maximized (unknown counts as not maximized). No window drag then: the
+    /// window manager would un-maximize it (REQ-PLAY-044, DEF-BACK-SHRINK).
+    maximized: bool,
     /// egui saw a click on the video area (released near the press, not held too long).
     clicked: bool,
     /// The primary button went up.
@@ -1709,7 +1717,8 @@ enum Gesture {
     Idle,
     /// Pressed, not moved past `DRAG_START` yet. `second`: second press of a double click.
     /// `can_drag`: windowed, no menu open, not on the controls (REQ-PLAY-044).
-    Pressed { origin: Pos2, second: bool, can_drag: bool },
+    /// `skip`: same, but maximized; past `DRAG_START` only logs once (DEF-BACK-SHRINK).
+    Pressed { origin: Pos2, second: bool, can_drag: bool, skip: bool },
     /// `StartDrag` sent; the window manager moves the window. `outer`: window frame then.
     Dragging { outer: Option<Rect> },
 }
@@ -1725,6 +1734,8 @@ enum VideoAction {
     CloseMenu,
     /// Move the window with the mouse (`ViewportCommand::StartDrag`).
     StartDrag,
+    /// A drag past `DRAG_START` on a maximized window: nothing moves, only a log line.
+    DragSkipped,
 }
 
 /// Clicks and window drag on the video area. Single click = pause after the double-click wait;
@@ -1764,8 +1775,8 @@ impl VideoPointer {
                     // Decided at the release: a drag is no second click.
                     self.pending_click = None;
                 }
-                let can_drag = !f.fullscreen && !f.menu_open && !f.in_menu;
-                self.gesture = Gesture::Pressed { origin, second, can_drag };
+                let drag = !f.fullscreen && !f.menu_open && !f.in_menu;
+                self.gesture = Gesture::Pressed { origin, second, can_drag: drag && !f.maximized, skip: drag && f.maximized };
             }
         }
         if let (Gesture::Pressed { origin, can_drag: true, .. }, Some(pos)) = (self.gesture, f.held_at)
@@ -1774,6 +1785,14 @@ impl VideoPointer {
             self.gesture = Gesture::Dragging { outer: f.outer };
             self.pending_click = None;
             out.push(VideoAction::StartDrag);
+        }
+        if let (Gesture::Pressed { origin, second, skip: true, .. }, Some(pos)) = (self.gesture, f.held_at)
+            && pos.distance(origin) > DRAG_START
+        {
+            // Like a drag: no click, no half of a double click; but the window stays.
+            self.gesture = Gesture::Pressed { origin, second, can_drag: false, skip: false };
+            self.pending_click = None;
+            out.push(VideoAction::DragSkipped);
         }
         if f.clicked {
             if self.swallow_click {
@@ -1814,6 +1833,7 @@ fn pointer_frame(ctx: &egui::Context, resp: &egui::Response, now: Instant, contr
             in_menu: menu_rect.as_ref().is_some_and(at),
             menu_open,
             fullscreen,
+            maximized: i.viewport().maximized.unwrap_or(false),
             clicked,
             released: p.primary_released(),
             held_at: p.primary_down().then(|| p.latest_pos()).flatten(),
@@ -2247,6 +2267,7 @@ const SCRIPT_MAX_SECS: f64 = 86400.0;
 ///   negative moves the content up, to show what is below). One step per frame, like `tap=`.
 /// - `drag=<x>,<y>,<dx>,<dy>`: move the mouse to `x,y`, press the left button, move by
 ///   `dx,dy` points in 10 steps, release. One step per frame, like `tap=` (REQ-PLAY-044).
+/// - `maximize=on` / `maximize=off`: maximize or restore the window (DEF-BACK-SHRINK).
 fn parse_script(s: &str) -> std::collections::VecDeque<(Duration, String)> {
     let mut v: Vec<(Duration, String)> = s
         .split(';')
@@ -2525,6 +2546,8 @@ mod tests {
         t: f64,
         pos: Pos2,
         fullscreen: bool,
+        /// `ViewportInfo::maximized` is `Some(this)`.
+        maximized: bool,
         menu: Option<Rect>,
         outer: Option<Rect>,
         bar_clicks: usize,
@@ -2537,7 +2560,7 @@ mod tests {
 
     impl Mouse {
         fn new() -> Self {
-            let mut m = Mouse { ctx: egui::Context::default(), vp: VideoPointer::default(), t0: Instant::now(), t: 0.0, pos: Pos2::new(400.0, 200.0), fullscreen: false, menu: None, outer: None, bar_clicks: 0, acts: Vec::new() };
+            let mut m = Mouse { ctx: egui::Context::default(), vp: VideoPointer::default(), t0: Instant::now(), t: 0.0, pos: Pos2::new(400.0, 200.0), fullscreen: false, maximized: false, menu: None, outer: None, bar_clicks: 0, acts: Vec::new() };
             m.frame(vec![Event::PointerMoved(m.pos)], 0);
             m
         }
@@ -2547,7 +2570,9 @@ mod tests {
             self.t += ms as f64 / 1000.0;
             let now = self.t0 + Duration::from_secs_f64(self.t);
             let mut raw = egui::RawInput { screen_rect: Some(AREA), time: Some(self.t), events, ..Default::default() };
-            raw.viewports.entry(egui::ViewportId::ROOT).or_default().outer_rect = self.outer;
+            let info = raw.viewports.entry(egui::ViewportId::ROOT).or_default();
+            info.outer_rect = self.outer;
+            info.maximized = Some(self.maximized);
             let (vp, acts, clicks) = (&mut self.vp, &mut self.acts, &mut self.bar_clicks);
             let (fullscreen, menu) = (self.fullscreen, self.menu);
             let mut out = self.ctx.run_ui(raw, |ui| {
@@ -2720,6 +2745,32 @@ mod tests {
         m.menu = None;
         m.gesture(0.0);
         assert_eq!(pauses(&m.settle()), 1);
+    }
+
+    /// REQ-PLAY-044 (1)(g), DEF-BACK-SHRINK: maximized, (b) = no drag, no click, one log
+    /// action per press. Then (a) within the double-click time = single click, no fullscreen.
+    /// (b) as the second press of a double click: no fullscreen, no pause. A double click
+    /// still toggles fullscreen; restored, (b) drags again.
+    #[test]
+    fn windrag_g_no_drag_when_maximized() {
+        let mut m = Mouse::new();
+        m.maximized = true;
+        m.press().drag_by(7.0);
+        assert_eq!(m.acts, vec![VideoAction::DragSkipped]);
+        m.drag_by(50.0).release();
+        assert_eq!(m.acts, vec![VideoAction::DragSkipped], "one log per press");
+        m.gesture(0.0);
+        let a = m.settle();
+        assert_eq!(a.iter().filter(|x| **x == VideoAction::Fullscreen).count(), 0, "{a:?}");
+        assert_eq!(pauses(&a), 1, "{a:?}");
+        assert_eq!(a.len(), 2, "{a:?}");
+        m.gesture(0.0).gesture(7.0);
+        assert_eq!(m.settle(), vec![VideoAction::DragSkipped]);
+        m.gesture(0.0).gesture(0.0);
+        assert_eq!(m.settle(), vec![VideoAction::Fullscreen]);
+        m.maximized = false;
+        m.gesture(7.0);
+        assert_eq!(m.settle(), vec![VideoAction::StartDrag]);
     }
 
     /// Lead decision 97 item 5: after a drag the release may never come (the window manager

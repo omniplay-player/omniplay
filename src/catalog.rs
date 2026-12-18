@@ -611,7 +611,7 @@ impl Catalog {
             if st.site_stale { None } else { self.site.write().unwrap_or_else(|e| e.into_inner()).pinot.take() }
         };
         match taken {
-            Some(Ok(p)) if self.fresh(p.at, TTL_HOME) => return Ok(p),
+            Some(Ok(p)) if self.fresh(p.at, TTL_HOME) => return Ok(self.pinot_source(p)),
             Some(Err(e)) => (self.log)(&format!("[catalog] pinot start page: {e}; reading /browse again")),
             _ => {}
         }
@@ -619,12 +619,21 @@ impl Catalog {
         if code != 200 {
             return Err(PinotFail::Pinot(PinotError::Http(code)));
         }
-        pinot::from_html(&html, self.now()).map_err(|e| {
+        pinot::from_html(&html, self.now()).map(|p| self.pinot_source(p)).map_err(|e| {
             if e.cache_miss() {
                 (self.log)(&format!("[catalog] pinot cache: {}", pinot::cache_diag(&html)));
             }
             PinotFail::Pinot(e)
         })
+    }
+
+    /// Log where the cache of `p` was read when it is not the parsed reactContext alone
+    /// (`pinot::CacheSource::note`, lead decision 120).
+    fn pinot_source(&self, p: PinotPage) -> PinotPage {
+        if let Some(note) = p.source.note() {
+            (self.log)(&format!("[catalog] pinot cache: {note}"));
+        }
+        p
     }
 
     /// POST `FetchMoreSections`: `count` sections after `after`, up to `carousel` entities each.
@@ -2629,12 +2638,28 @@ mod tests {
                 "[catalog] pinot failed: graphql data not object; using loco".to_string()
             ]
         );
-        // DEF-NF-PINOT-GATE (issue #362, acceptance (a)): the cache in another assignment gives the
-        // new kind and the structure line, in the order of the reads.
-        let (t, locos, _) = pinot_fake(|b| panic!("unexpected FetchMoreSections {b}"));
+        // DEF-NF-PINOT-GATE (issue #362, step 2, acceptance 1): the cache in the
+        // `models.graphql = JSON.parse(...)` assignment gives the Pinot home, with one line on
+        // where the cache was read, from the start page and from a second `/browse` read.
         let split = crate::catalog_pinot::tests::fixture_split();
+        let read = "[catalog] pinot cache: read from models.graphql assignment".to_string();
+        let (t, locos, _) = pinot_fake(|b| panic!("unexpected FetchMoreSections {b}"));
         t.shared.write().unwrap().pinot = Some(crate::catalog_pinot::from_html(split, *t.now.lock().unwrap()));
+        assert_eq!(t.cat.home(3, 2).unwrap().rows[0].id.list_id, "SEC-CW");
+        assert_eq!((t.browses.load(Ordering::SeqCst), locos.load(Ordering::SeqCst)), (0, 0));
+        assert_eq!(*t.logs.lock().unwrap(), vec![read.clone()]);
+        let (t, locos, _) = pinot_fake(|b| panic!("unexpected FetchMoreSections {b}"));
+        t.shared.write().unwrap().pinot = Some(crate::catalog_pinot::from_html(fixture_gate(), *t.now.lock().unwrap()));
         *t.page.lock().unwrap() = Some(split.to_string());
+        assert_eq!(t.cat.home(3, 2).unwrap().rows[0].id.list_id, "SEC-CW");
+        assert_eq!((t.browses.load(Ordering::SeqCst), locos.load(Ordering::SeqCst)), (1, 0));
+        assert_eq!(*t.logs.lock().unwrap(), vec![start.to_string(), read]);
+        // Another form of that assignment (acceptance 2): `cache outside reactContext` and the
+        // structure line, in the order of the reads, then `loco`.
+        let (t, locos, _) = pinot_fake(|b| panic!("unexpected FetchMoreSections {b}"));
+        let other = split.replace("JSON.parse(\"", "JSON.parse(x+\"");
+        t.shared.write().unwrap().pinot = Some(crate::catalog_pinot::from_html(&other, *t.now.lock().unwrap()));
+        *t.page.lock().unwrap() = Some(other);
         assert_eq!(t.cat.home(3, 2).unwrap().rows[0].id.list_id, "L-CW");
         assert_eq!((t.browses.load(Ordering::SeqCst), locos.load(Ordering::SeqCst)), (1, 1));
         assert_eq!(

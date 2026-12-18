@@ -143,6 +143,64 @@ pub struct PinotPage {
     /// `pageId` of `FetchMoreSections`.
     pub(crate) page_id: String,
     pub(crate) first: Sections,
+    /// Where the GraphQL cache was read (lead decision 120).
+    pub(crate) source: CacheSource,
+}
+
+/// Where `from_html` and `from_page` read the GraphQL cache (DEF-NF-PINOT-GATE, lead decision 120).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum CacheSource {
+    /// `models.graphql` of the parsed `netflix.reactContext`; the HTML has no `ASSIGNMENT` script.
+    Context,
+    /// The `ASSIGNMENT` script: the reactContext has no `models.graphql`.
+    Assignment,
+    /// The reactContext has `models.graphql` and the HTML has an `ASSIGNMENT` script too: the
+    /// reactContext one is read, the script is not.
+    ContextOverAssignment,
+}
+
+impl CacheSource {
+    /// The log line for the catalog (`[catalog] pinot cache: <note>`), None for `Context`.
+    /// No value or id of the page.
+    pub(crate) fn note(self) -> Option<&'static str> {
+        match self {
+            CacheSource::Context => None,
+            CacheSource::Assignment => Some("read from models.graphql assignment"),
+            CacheSource::ContextOverAssignment => Some("read from reactContext; models.graphql assignment not read"),
+        }
+    }
+}
+
+/// The start of the `<script>` with the Pinot cache outside `netflix.reactContext = ...;`
+/// (docs/qa/DEF-NF-PINOT-GATE.md): `netflix.reactContext.models.graphql = JSON.parse(<string>);`.
+const ASSIGNMENT: &str = r"^\s*netflix\.reactContext\.models\.graphql\s*=\s*JSON\.parse\(";
+
+/// The bodies of the `<script>` elements of `html`, in order.
+fn scripts(html: &str) -> impl Iterator<Item = &str> {
+    html.match_indices("<script").filter_map(move |(i, _)| {
+        let rest = &html[i..];
+        let body = &rest[rest.find('>')? + 1..];
+        Some(&body[..body.find("</script")?])
+    })
+}
+
+/// The body of the first `<script>` that starts with `ASSIGNMENT`, after that start.
+fn assignment_script(html: &str) -> Option<&str> {
+    let re = regex::Regex::new(ASSIGNMENT).unwrap();
+    scripts(html).find_map(|b| re.find(b).map(|m| &b[m.end()..]))
+}
+
+/// The cache of the `ASSIGNMENT` script: its argument is one JS string literal, then `)` and
+/// an optional `;` end the script. The string is the JSON of the cache. None: no such script,
+/// another form, or not JSON. Nothing else is read and no JS is run (lead decision 120 item 3).
+fn assigned_graphql(html: &str) -> Option<Value> {
+    let rest = assignment_script(html)?.trim_start();
+    let (text, n) = crate::msl::js_string_literal(rest)?;
+    let tail = rest[n..].trim_start().strip_prefix(')')?.trim();
+    if !(tail.is_empty() || tail == ";") {
+        return None;
+    }
+    serde_json::from_str(&text).ok()
 }
 
 /// Strings of the profile gate page. **[不確定]** The gate HTML was not recorded (qa clicked the
@@ -266,28 +324,42 @@ fn gate_kind(html: &str, r: Result<PinotPage, PinotError>) -> Result<PinotPage, 
 
 /// The Pinot page of a `/browse` HTML (its reactContext, then `from_context`, then the gate check).
 pub fn from_html(html: &str, at: Instant) -> Result<PinotPage, PinotError> {
-    let r = match crate::msl::react_context(html) {
-        None => Err(PinotError::NoContext),
-        Some(Err(_)) => Err(PinotError::Field("reactContext")),
-        Some(Ok(ctx)) => from_context(&ctx, at),
+    match crate::msl::react_context(html) {
+        None => gate_kind(html, Err(PinotError::NoContext)),
+        Some(Err(_)) => gate_kind(html, Err(PinotError::Field("reactContext"))),
+        Some(Ok(ctx)) => from_page(html, &ctx, at),
+    }
+}
+
+/// `from_html` with the reactContext `ctx` of `html` already parsed (`Site::parse`). Without
+/// `models.graphql` in `ctx`, the cache of the `ASSIGNMENT` script (lead decision 120).
+pub fn from_page(html: &str, ctx: &Value, at: Instant) -> Result<PinotPage, PinotError> {
+    let r = match ctx.pointer("/models/graphql") {
+        Some(g) => from_graphql(g, at).map(|p| PinotPage {
+            source: if assignment_script(html).is_some() { CacheSource::ContextOverAssignment } else { CacheSource::Context },
+            ..p
+        }),
+        None => match assigned_graphql(html) {
+            Some(g) => from_graphql(&g, at).map(|p| PinotPage { source: CacheSource::Assignment, ..p }),
+            None => Err(PinotError::NoGraphql),
+        },
     };
     gate_kind(html, r)
 }
 
-/// `from_html` with the reactContext `ctx` of `html` already parsed (`Site::parse`).
-pub fn from_page(html: &str, ctx: &Value, at: Instant) -> Result<PinotPage, PinotError> {
-    gate_kind(html, from_context(ctx, at))
-}
-
 /// The Pinot page in a parsed `netflix.reactContext`.
 pub fn from_context(ctx: &Value, at: Instant) -> Result<PinotPage, PinotError> {
-    let graphql = ctx.pointer("/models/graphql").ok_or(PinotError::NoGraphql)?;
+    from_graphql(ctx.pointer("/models/graphql").ok_or(PinotError::NoGraphql)?, at)
+}
+
+/// The Pinot page in a `models.graphql` value.
+fn from_graphql(graphql: &Value, at: Instant) -> Result<PinotPage, PinotError> {
     let cache = graphql.get("data").filter(|v| v.is_object()).ok_or(PinotError::GraphqlData)?;
     let root = cache.get("ROOT_QUERY").ok_or(PinotError::Field("ROOT_QUERY"))?;
     let page = deref(cache, arg_field(root, "pinotBrowsePage").ok_or(PinotError::Field("pinotBrowsePage"))?);
     let page_id = page.get("id").and_then(Value::as_str).ok_or(PinotError::Field("id"))?.to_string();
     let conn = deref(cache, arg_field(page, "sections").ok_or(PinotError::Field("sections"))?);
-    Ok(PinotPage { at, page_id, first: parse_sections(cache, conn)? })
+    Ok(PinotPage { at, page_id, first: parse_sections(cache, conn)?, source: CacheSource::Context })
 }
 
 /// Follow an Apollo `{"__ref": key}` link in `cache` (the object itself when it is not a link or
@@ -600,8 +672,9 @@ pub(crate) mod tests {
         assert!(matches!(Site::parse(fixture_html(), "u").unwrap().pinot, Some(Ok(_))));
     }
 
-    /// DEF-NF-PINOT-GATE: the cache in another assignment than the parsed reactContext, with the
-    /// gate strings (tests/fixtures/pinot/split-cache.html, a guess of case (A)).
+    /// DEF-NF-PINOT-GATE: the cache in another assignment than the parsed reactContext, in the
+    /// form that qa saw (`JSON.parse` of a JS string), with the gate strings
+    /// (tests/fixtures/pinot/split-cache.html, fake values).
     pub(crate) fn fixture_split() -> &'static str {
         include_str!("../tests/fixtures/pinot/split-cache.html")
     }
@@ -610,10 +683,11 @@ pub(crate) mod tests {
     /// and the structure line.
     #[test]
     fn cache_outside_kind_and_diag() {
-        // (a) The cache in another assignment: `cache outside reactContext`, both strings outside,
-        // the name of that assignment.
-        assert_eq!(from_html(fixture_split(), Instant::now()), Err(PinotError::CacheOutside));
-        let site = Site::parse(fixture_split(), "u").unwrap();
+        // (a) The cache in another assignment of another form: `cache outside reactContext`,
+        // both strings outside, the name of that assignment.
+        let other = fixture_split().replace("JSON.parse(", "JSON.parse(x+");
+        assert_eq!(from_html(&other, Instant::now()), Err(PinotError::CacheOutside));
+        let site = Site::parse(&other, "u").unwrap();
         assert_eq!(site.pinot, Some(Err(PinotError::CacheOutside)));
         assert_eq!(
             cache_diag(fixture_split()).to_string(),
@@ -622,12 +696,15 @@ pub(crate) mod tests {
         // (b) No `ROOT_QUERY` in the HTML: `profile gate` with the gate strings, else the kind stays.
         assert_eq!(from_html(fixture_gate(), Instant::now()), Err(PinotError::ProfileGate));
         assert_eq!(cache_diag(fixture_gate()).to_string(), "ROOT_QUERY none, pinotBrowsePage none, script -");
+        // (The assignment is read since issue #362 step 2: its missing field is the kind.)
         let no_gate = fixture_split().replace("ROOT_QUERY", "ROOT_X").replace("profile-gate", "x");
+        assert_eq!(from_html(&no_gate, Instant::now()), Err(PinotError::Field("ROOT_QUERY")));
+        let no_gate = other.replace("ROOT_QUERY", "ROOT_X").replace("profile-gate", "x");
         assert_eq!(from_html(&no_gate, Instant::now()), Err(PinotError::NoGraphql));
         // The cache in the parsed reactContext.
         let d = cache_diag(fixture_html());
         assert_eq!((d.root, d.page, d.script.as_deref()), (Spot::Inside, Spot::Inside, Some("netflix.reactContext")));
-        // No reactContext: every string outside.
+        // No reactContext: every string outside; the assignment is not read.
         let no_ctx = fixture_split().replace("netflix.reactContext = ", "netflix.other = ");
         assert_eq!(from_html(&no_ctx, Instant::now()), Err(PinotError::CacheOutside));
         // Script names: only `[A-Za-z0-9_.]`, at most 60 characters, a name at the start; no
@@ -638,6 +715,92 @@ pub(crate) mod tests {
         assert_eq!(name(r#"<script>9a.b = {"ROOT_QUERY":1}</script>"#), None);
         assert_eq!(name(r#"<script>x = 1;</script><div>ROOT_QUERY</div>"#), None);
         assert_eq!(name(&format!("<script>{} = {{\"ROOT_QUERY\":1}}</script>", "a".repeat(80))).map(|n| n.len()), Some(60));
+    }
+
+    /// The `<script>` of the fake page with the `models.graphql` assignment.
+    fn split_script() -> &'static str {
+        let h = fixture_split();
+        let i = h.find("<script>netflix.reactContext.models.graphql").unwrap();
+        &h[i..i + h[i..].find("</script>").unwrap() + "</script>".len()]
+    }
+
+    /// Issue #362 step 2, acceptance 1 (lead decision 120): the cache of the
+    /// `netflix.reactContext.models.graphql = JSON.parse("...");` script gives the same Pinot page
+    /// as the cache inside the reactContext, from `from_html` and `Site::parse`.
+    #[test]
+    fn split_cache_assignment() {
+        let p = from_html(fixture_split(), Instant::now()).unwrap();
+        assert_eq!((p.page_id.as_str(), p.source), ("PAGE-FAKE-1", CacheSource::Assignment));
+        assert_eq!(p.first, page().first);
+        assert_eq!(rows(&p.first)[0].1, "繼續觀看（假）", "\\u escapes");
+        let site = Site::parse(fixture_split(), "u").unwrap();
+        assert_eq!(site.pinot.map(|r| r.map(|p| p.source)), Some(Ok(CacheSource::Assignment)));
+        assert_eq!((site.esn.as_str(), site.profile_guid.as_str()), ("NFCDCH-02-FAKEESN", "GUID1"));
+        assert_eq!(CacheSource::Assignment.note(), Some("read from models.graphql assignment"));
+        assert_eq!(CacheSource::Context.note(), None);
+        // Spaces and a single-quoted string are the same form; no `;` at the end too.
+        let spaced = fixture_split()
+            .replace("graphql = JSON.parse(\"", "graphql=JSON.parse( '")
+            .replace("\");</script>\n<div", "' )</script>\n<div");
+        assert_eq!(from_html(&spaced, Instant::now()).map(|p| p.source), Ok(CacheSource::Assignment));
+    }
+
+    /// Issue #362 step 2, acceptance 2: another form of the assignment or a bad string or JSON
+    /// gives `cache outside reactContext` (the home then uses `loco`), without a panic.
+    #[test]
+    fn split_cache_other_forms() {
+        let s = fixture_split();
+        let end = "\");</script>\n<div";
+        let cases = [
+            ("not a literal", s.replace("JSON.parse(\"", "JSON.parse(x+\"")),
+            ("concatenation", s.replace(end, "\"+\"\");</script>\n<div")),
+            ("more code", s.replace(end, "\");f();</script>\n<div")),
+            ("no JSON.parse", s.replace("JSON.parse(\"", "(\"")),
+            ("other function", s.replace("JSON.parse(", "JSON.parse2(")),
+            ("object literal", s.replace("JSON.parse(\"{", "({").replace(end, ");</script>\n<div")),
+            ("broken JSON", s.replace("{\\x22data\\x22:", "{\\x22data\\x22")),
+            ("bad \\x", s.replace("\\x22data", "\\x2Gdata")),
+            ("JS-only escape", s.replace("\\x22data", "\\v\\x22data")),
+            ("no string end", s.replace(end, ");</script>\n<div")),
+            ("not at the start", s.replace("<script>netflix.reactContext.models.graphql", "<script>x=1;netflix.reactContext.models.graphql")),
+        ];
+        for (what, html) in cases {
+            assert_ne!(html, s, "{what}");
+            assert_eq!(from_html(&html, Instant::now()), Err(PinotError::CacheOutside), "{what}");
+            assert_eq!(Site::parse(&html, "u").unwrap().pinot, Some(Err(PinotError::CacheOutside)), "{what}");
+        }
+        // Valid JSON in the assignment: no page there gives the same kind; another field gives
+        // the kind of that field.
+        let no_page = s.replace("pinotBrowsePage(", "pinotOther(");
+        assert_eq!(from_html(&no_page, Instant::now()), Err(PinotError::CacheOutside));
+        let wrong = s.replace("entities(", "items(");
+        assert_eq!(from_html(&wrong, Instant::now()), Err(PinotError::Field("entities")));
+    }
+
+    /// Issue #362 step 2, acceptance 3: the cache in the reactContext and the assignment too:
+    /// the reactContext one, with a note for the log.
+    #[test]
+    fn split_cache_both() {
+        let other = split_script().replace("PAGE-FAKE-1", "PAGE-FAKE-2");
+        let html = fixture_html().replace("</body>", &format!("{other}</body>"));
+        assert!(html.contains("PAGE-FAKE-2"));
+        let p = from_html(&html, Instant::now()).unwrap();
+        assert_eq!((p.page_id.as_str(), p.source), ("PAGE-FAKE-1", CacheSource::ContextOverAssignment));
+        assert_eq!(p.source.note(), Some("read from reactContext; models.graphql assignment not read"));
+        assert_eq!(from_html(fixture_html(), Instant::now()).unwrap().source, CacheSource::Context);
+    }
+
+    /// `msl::js_string_literal`: JSON escapes, `\'`, `\xNN` only where the backslash starts an
+    /// escape; None for other literals.
+    #[test]
+    fn js_string_literals() {
+        let lit = crate::msl::js_string_literal;
+        assert_eq!(lit(r#""a\x41\\x41\'\"\u4e2d" rest"#), Some((r#"aA\x41'"中"#.to_string(), 22)));
+        assert_eq!(lit(r#"'a"b\'c'"#), Some((r#"a"b'c"#.to_string(), 8)));
+        assert_eq!(lit(r#""""#), Some((String::new(), 2)));
+        for bad in [r#"x"a""#, r#""abc"#, r#""\x4""#, r#""\v""#, "\"a\nb\"", r#""\"#, ""] {
+            assert_eq!(lit(bad), None, "{bad}");
+        }
     }
 
     /// Acceptance (c): the structure line has a fixed format; no value or id of the page.

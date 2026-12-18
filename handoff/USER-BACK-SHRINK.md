@@ -13,3 +13,8 @@
    - 比較返回前後的視窗內部大小（`NFVIEW_UI_LAYOUT=1` 的 `[ui] layout` 行，或 `OMNIPLAY_WINDOW_SIZE` 起始大小）。
    - 一律 `tools/headless.sh`，暫時的 `HOME` 與 3 個 XDG 變數。不播 Netflix。
 3. triage 找根因（例如播放器離開全螢幕或換頁時把視窗設回預設大小），寫在 `docs/triage/DEF-BACK-SHRINK.md`，交 lead 派工。
+
+## 使用者補充（2026-12-18）
+
+- 縮小的是**整個視窗**，不是版面或字。
+- 播放時是不是全螢幕：還沒回答。triage 視窗模式與全螢幕都要試。

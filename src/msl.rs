@@ -218,7 +218,7 @@ impl Site {
             profile_guid: s("userInfo/data/userGuid").unwrap_or_default(),
             ads_plan: jget(models, "truths/data/isAdsPlan").and_then(Value::as_bool).unwrap_or(false),
             catalog_diag,
-            pinot: Some(crate::catalog_pinot::from_context(&ctx, std::time::Instant::now())),
+            pinot: Some(crate::catalog_pinot::from_page(html, &ctx, std::time::Instant::now())),
         })
     }
 }

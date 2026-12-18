@@ -44,6 +44,7 @@ fn help() -> String {
     let mut h = String::from("usage: omniplay [command]\n");
     h.push_str("  (no command) [--fake <dir>]  browse window, same as browse\n");
     h.push_str("  --sub-twterms <on|off>  Traditional Chinese subtitles: Taiwan terms on or off, any command (env OMNIPLAY_SUB_TWTERMS=1|0; panel item 台灣用語; default on)\n");
+    h.push_str("  --sub-twterms-log  log each word Taiwan terms changed and its count, any command (env OMNIPLAY_SUB_TWTERMS_LOG=1|0; default off)\n");
     for (n, _, d) in USER {
         h.push_str(&format!("  {n} {d}\n"));
     }
@@ -105,5 +106,7 @@ mod tests {
         assert!(user.contains("--from-browser"));
         // REQ-PLAY-059: the Taiwan terms option and its variable.
         assert!(user.contains("--sub-twterms") && user.contains("OMNIPLAY_SUB_TWTERMS"));
+        // REQ-PLAY-064: the word pair log option and its variable.
+        assert!(user.contains("--sub-twterms-log") && user.contains("OMNIPLAY_SUB_TWTERMS_LOG"));
     }
 }

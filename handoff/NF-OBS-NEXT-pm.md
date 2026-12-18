@@ -66,6 +66,7 @@
 
 ## 規則
 
+- 下一次 Netflix 租約：`catalog home` 確認 `pinot errors` 是 0 行（TD-NF-FETCHMORE-ID，ec4df2e1 以後的執行檔）。
 - TD-NF-HOME-PINOT（PR #351）的 qa 帳號實測和第 18～27 項用同一次 Netflix 租約。
 - 只記版面、欄位名稱與數值。不截服務內容的畫面，不記帳號資料。
 - 第 1～5、7～9、11～35 項的結果出來前，這些項目對應的程式不改。

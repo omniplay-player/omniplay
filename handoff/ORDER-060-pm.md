@@ -51,3 +51,10 @@
 - triage 寫好 `docs/triage/DEF-BACK-SHRINK.md` 後，派給空出的 swe 名額第 1 個。
 - `release/v0.5.0` 也有這個缺陷時，修正先進 main，再 pick 到 release 線（決定 48）。這件事不擋 v0.5.0 promote。
 
+## 更新 4（2026-12-18，TD-SUB-TWTERMS-LOG）
+
+- 使用者要求列出台灣用語轉換換掉的詞對（lead 決定 118，`handoff/USER-SUB-TWTERMS-PAIRS.md`）。
+- pm 登錄 TD-SUB-TWTERMS-LOG，列進 0.6.0 的目標任務。派給 swe。
+- sa 的 REQ 寫好後，派給空出的 swe 名額。
+- DEF-BACK-SHRINK 的 triage 先寫好時，DEF-BACK-SHRINK 先派。
+

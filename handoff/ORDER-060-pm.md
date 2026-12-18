@@ -43,3 +43,11 @@
   - 條件式任務：都在等 NF-OBS-NEXT 的觀察、DSN-OBS-AUD，或使用者回報。
   - TD-AV-TRACE、TD-DSN-PROGRESS-HB 的前提沒有滿足（lead 決定 108、DEF-DSN-PROGRESS-400）。
 - 觀察結果回來、前提滿足時，pm 再通知 lead 派工。
+
+## 更新 3（2026-12-18，缺陷 DEF-BACK-SHRINK）
+
+- 使用者回報：播放中按 `Esc` 或 `Q` 返回後，視窗縮小（`handoff/USER-BACK-SHRINK.md`）。
+- pm 登錄 DEF-BACK-SHRINK，列進 0.6.0 的目標任務。
+- triage 寫好 `docs/triage/DEF-BACK-SHRINK.md` 後，派給空出的 swe 名額第 1 個。
+- `release/v0.5.0` 也有這個缺陷時，修正先進 main，再 pick 到 release 線（決定 48）。這件事不擋 v0.5.0 promote。
+

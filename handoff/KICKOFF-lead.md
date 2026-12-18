@@ -2329,3 +2329,15 @@ lead 的補充 5 的 commit 用了全域設定的身分（真實姓名與 gmail�
 3. **manifest 的請求：** 網頁版預告用的是沒有 `licensed` 的 `/playapi/cadmium/manifest/1`。它的本文格式（是不是 MSL、`viewableIds` 是不是預告 id）還沒有觀察 **[不確定]**。UX-TRAILER-BTN 派工前要補 1 項觀察：這個請求本文的鍵名（只記鍵名與 `viewableIds` 和 `promoVideo.id` 是否相同）。只用網頁版本身會送的請求種類（決定 74）。
 4. **租約：** 不取 license 的情況不占 Netflix 的播放名額。qa 的帳號實測仍照規則用租約。
 5. sa 依本決定改 REQ-UX-072（id 的欄位、沒有加密時的做法、log）。pm 把第 3 點的觀察加進 NF-OBS-NEXT，UX-TRAILER-BTN 的前提改成這項觀察完成。
+
+### lead 決定 120：Pinot 快取在另 1 段指派（2026-12-18）
+
+依據：qa 實測 `docs/qa/DEF-NF-PINOT-GATE.md`（f20cb8a3）與 NF-OBS-NEXT 第 33 項。原始 HTML 中，Pinot 快取在 `netflix.reactContext = …;` 之後的另 1 個 `<script>`，寫法是 `netflix.reactContext.models.graphql = JSON.parse(<字串>);`。設定檔選擇畫面的 HTML 也一樣。判斷 (A) 成立，(B) 不成立。修正任務由 pm 登錄（暫名 DEF-NF-PINOT-SPLIT，0.6.0）。
+
+1. **讀法：** 解析完 `netflix.reactContext` 後，`/models/graphql` 不存在時，在 HTML 中找開頭是 `netflix.reactContext.models.graphql = JSON.parse(` 的 `<script>`。參數必須是 1 個 JS 字串字面值。用 `msl` 現有的 JS 字串反跳脫，再解析成 JSON，放到 `/models/graphql`，之後照原本的 `from_context` 讀。
+2. **不改 `msl::react_context`：** 登入與 ESN 的路徑（`msl.rs` 的其他呼叫點）行為不變。新程式放在 `catalog_pinot`，必要時在 `msl` 加 1 個只讀的輔助函式。
+3. **不執行 JS，不做猜測：** 只認第 1 點的固定寫法。寫法不同、字串不是字面值、解析失敗時，照現在的錯誤路徑（`cache outside reactContext`，改用 `loco`），不另外找其他 `<script>`。
+4. **2 段都有時：** `netflix.reactContext` 內已有 `/models/graphql` 時用它，不讀第 2 段（瀏覽器的執行順序是後者覆蓋，但現在沒有觀察到 2 段都有，遇到時印 1 行 log 說明用了哪一段）。
+5. **log：** 成功時印 1 行 `[catalog] pinot cache: read from models.graphql assignment`（不印值、id）。DEF-NF-PINOT-GATE 的診斷行保留。
+6. **不需要選設定檔：** 修正後再讀 `/browse` 的流程不變。不新增請求種類，不點設定檔。
+7. **驗收：** fixture `tests/fixtures/pinot/split-cache.html` 改成 qa 觀察到的寫法（`JSON.parse` 加字串，內容全部是假的），`from_context` 讀到假的排。qa 帳號實測照 DEF-NF-WEB-ORDER 第 5.1 節驗收 3 與 TD-NF-HOME-PINOT 驗收 6：log 沒有 `pinot failed`，首頁的排和網頁版比對。

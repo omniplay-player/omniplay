@@ -2312,3 +2312,7 @@ lead 的補充 5 的 commit 用了全域設定的身分（真實姓名與 gmail�
 3. 分支不 push。swe 在 issue 留言 commit id、diff 統計與測試結果，通知 lead。
 4. lead 開 review，審 `origin/release/vX.Y.0..<分支>` 的 diff。
 5. review PASS 後，platform 在 release 線的 worktree 執行 `git merge --ff-only <分支>`，再用 `release.py rc` 出下一個 rc（由它 push 分支與 tag）。
+
+### lead 決定 118：台灣用語轉換的詞對 log（使用者同意，2026-12-18）
+
+使用者同意新增 1 個預設關閉的選項，開啟後列出這份字幕換掉的詞對與次數（不印整句字幕）。決定 101 的「log 不印字幕內容」改成：預設不印，使用者開啟時只印詞對。細節見 `handoff/USER-SUB-TWTERMS-PAIRS.md`。

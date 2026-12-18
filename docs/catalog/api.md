@@ -312,7 +312,15 @@ path=<路徑1 JSON>&path=<路徑2 JSON>&...&authURL=<authURL>
 - log 只印種類，不印回應內容、cookie、`authURL`。
 - 設定檔選擇畫面的判斷：HTML 有 `profile-gate`、`list-profiles` 或 `ProfilesGate` 其中 1 個字串（`src/catalog_pinot.rs` 的 `GATE_MARKERS`）。**[不確定]** qa 沒有記錄選擇畫面的 HTML。這 3 個字串是選擇畫面的 class 名稱與舊的網址路徑。判斷只影響 log 的種類，不影響處理。
 - 網頁版的選擇畫面也有 Pinot 快取（`docs/qa/DEF-NF-PINOT-NOCACHE.md` 第 32 項）。所以 HTML 有 `ROOT_QUERY` 時，不用 `profile gate`（DEF-NF-PINOT-GATE）。
-- 範圍：`src/msl.rs` 的 `react_context` 只解析第 1 段 `netflix.reactContext = ...;</script>`。其他 `<script>` 的指派不讀。網頁版 HTML 是否把快取放在另 1 段指派，沒有文件記錄 **[不確定]**。
+- 範圍：`src/msl.rs` 的 `react_context` 只解析第 1 段 `netflix.reactContext = ...;</script>`。登入與 ESN 只用這一段。
+- 快取在另 1 段指派（lead 決定 120，`docs/qa/DEF-NF-PINOT-GATE.md`）：網頁版的 HTML 把 Pinot 快取放在 `netflix.reactContext = ...;` 之後的另 1 個 `<script>`。寫法是 `netflix.reactContext.models.graphql = JSON.parse(<字串>);`。omniplay 照下面的規則讀：
+  - 解析後的 `reactContext` 沒有 `models.graphql` 時，找第 1 個開頭是 `netflix.reactContext.models.graphql = JSON.parse(` 的 `<script>`。`=` 與 `(` 前後可以有空白。
+  - 參數必須是 1 個 JS 字串字面值（`"..."` 或 `'...'`），後面只能有 `)` 與 1 個可省略的 `;`。跳脫字元接受 JSON 的寫法，加上 `\'` 與 `\xNN`。實作是 `src/msl.rs` 的 `js_string_literal`。
+  - 字串的內容解析成 JSON，當成 `models.graphql`，照 2.1.2 節讀。
+  - 寫法不同、跳脫字元不對、JSON 解析失敗時，不讀其他 `<script>`。種類照上表（通常是 `cache outside reactContext`），改用 `loco`。不執行 JS。
+  - 成功時 log 印 1 行 `[catalog] pinot cache: read from models.graphql assignment`。
+  - `reactContext` 已有 `models.graphql`，HTML 也有這段指派時，用 `reactContext` 內的。log 印 1 行 `[catalog] pinot cache: read from reactContext; models.graphql assignment not read`。網頁版執行時是後者覆蓋前者，但還沒有觀察到 2 段都有的頁面。
+  - 這 2 行只印來源，不印值與 id。實作是 `src/catalog_pinot.rs` 的 `from_page` 與 `CacheSource`。
 - 再讀的 `/browse` 讀不到快取時（種類是 `no graphql`、`graphql data not object`、`field ROOT_QUERY`、`field pinotBrowsePage`、`cache outside reactContext` 或 `profile gate`），先印 1 行結構診斷，再印上表的 1 行：
 
   ```

@@ -146,6 +146,41 @@ fn unescape_js(s: &str) -> String {
     re.replace_all(s, "\\u00$1").into_owned()
 }
 
+/// The JS string literal (`"..."` or `'...'`) at the start of `s`: its value and the byte length
+/// of the literal. Escapes are those of JSON, plus `\'` and `\xNN` (as `unescape_js`, but only
+/// where the backslash starts an escape). None: `s` does not start with a quote, the literal has
+/// no end, or an escape or character is not valid (DEF-NF-PINOT-GATE, lead decision 120).
+pub(crate) fn js_string_literal(s: &str) -> Option<(String, usize)> {
+    let quote = s.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+    // The literal as a JSON string, then decoded by serde_json.
+    let mut json = String::from('"');
+    let mut chars = s.char_indices().skip(1);
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '\\' => match chars.next()?.1 {
+                '\'' => json.push('\''),
+                'x' => {
+                    json.push_str("\\u00");
+                    for _ in 0..2 {
+                        json.push(chars.next().map(|(_, h)| h).filter(char::is_ascii_hexdigit)?);
+                    }
+                }
+                e => {
+                    json.push('\\');
+                    json.push(e);
+                }
+            },
+            c if c == quote => {
+                json.push('"');
+                return serde_json::from_str::<String>(&json).ok().map(|v| (v, i + 1));
+            }
+            '"' => json.push_str("\\\""),
+            c => json.push(c),
+        }
+    }
+    None
+}
+
 /// The `netflix.reactContext` object of a `/browse` page. None: the page has none (not logged in).
 pub(crate) fn react_context(html: &str) -> Option<std::result::Result<Value, serde_json::Error>> {
     react_context_span(html).map(|r| serde_json::from_str(&unescape_js(&html[r])))

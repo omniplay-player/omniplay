@@ -112,3 +112,13 @@
   1. UX-CONTEXT-MENU-PLAYER：要用 BROWSE 的選單元件。lead 判斷可以從 BROWSE 的分支開始做時就派，否則等 BROWSE 合併。
   2. 條件式任務的前提滿足時，排在 1 之前。
 
+## 更新 12（2026-12-18，空出的名額）
+
+- UX-CONTEXT-MENU-PLAYER 的 PR #374 review PASS。空出的名額現在沒有可以派的任務，先空著。
+- 剩下的 Pending 任務都有沒滿足的前提：
+  - 要 Netflix 租約的觀察：UX-TRAILER-BTN（第 31 項）、NF-AUDIO-PREF（第 29 項）、DEF-EP-UNRELEASED（第 12e 項）、UX-MYLIST-NF（第 16 項）、UX-SKIP-NF（第 15 項）、DEF-NF-PINOT-ORDER（第 35 項）。
+  - 要 Disney+ 租約的觀察：DSN-PROGRESS-READ（第 28 項 O1～O4）、DSN-AUDIO-PREF（第 30 項）。
+  - 要使用者：UX-LOADING（第 11 項的權限）、UX-CONTINUOUS-ROWS（指哪一種）。
+  - UX-STYLE-DETAIL 等 DEF-EP-UNRELEASED。其他條件式任務等觀察或使用者回報。
+- 下一次 Netflix 與 Disney+ 租約做完後，多數任務的前提會滿足。pm 再排序。
+

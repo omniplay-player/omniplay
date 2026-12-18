@@ -22,7 +22,7 @@ import time
 WS = os.environ.get("NF_WORKSPACE", "w1A")
 # READY_WAIT: total time from tab create for the shell to become available and for agent start
 # to stop returning agent_pane_busy. A normal fish pane is ready in 0.5-2.5 s (startup title jobs
-# plus the tide async prompt, 21 test tabs at load 6-31 on 16 cores). The 2 failures of 2026-12-18
+# plus the tide async prompt, 18 probe tabs at load 6-31 on 16 cores). The 2 failures of 2026-12-18
 # each ran about 50 s: the old 30 s shell wait ran out and all 10 tries (about 10 s) were busy.
 # 90 s is about 2 times that, and the agent readiness wait after it is 60 s.
 READY_WAIT = 90.0  # s

@@ -2365,7 +2365,7 @@ lead 的補充 5 的 commit 用了全域設定的身分（真實姓名與 gmail�
 **做法：**
 
 1. **qa 先補資料（不用租約）：** 從 TD-NF-HOME-PINOT 已有的 `requestWillBeSent` 原始資料（qa scratchpad，W1 與今天的重做），寫下 `FetchMoreSections` 的 `extensions.persistedQuery` 的 `id`、`version`，以及 29 個 `imageParamsFor*` 的完整值。這些是網頁程式的常數，不是帳號資料，可以 commit。沒有 `extensions` 的紀錄時，列進 NF-OBS-NEXT 下一次的租約。
-2. **修正任務（DEF-NF-PINOT-GATE 第 3 步，同一個任務 ID，pm 指示時派）：**
+2. **修正任務（pm 登錄為 DEF-NF-PINOT-FETCHMORE，條件式，0e9dd1c4；qa 補完第 1 點後派下一個空出的名額）：**
    - `graphql error` 時印 1 行結構診斷：`errors` 的數目，各錯誤的 `extensions` 中的分類鍵（例如 `classification`、`errorType`、`code`）與 `path`。不印 `message` 全文（可能含值），只在 `message` 符合「變數名稱」的固定樣式時印出變數名稱。
    - 照 qa 補的資料送 29 個 `imageParamsFor*`，`persistedQuery` 的 `id`、`version` 照最新的觀察。
    - `carouselPageSize` 的 45 保留（排的下一批），首頁第 1 次用 13（和網頁版相同）。

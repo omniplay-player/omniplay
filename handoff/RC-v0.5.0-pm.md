@@ -108,3 +108,9 @@
   - Disney+ 租約的 3 個任務（UX-NAV-DSN、UX-DETAILS、PLAY-NEXT-AUDIO）用 rc.3 的執行檔實測。
 - pm 已判定 Done 的任務不重判。rc.3 的報告有版本行就好。
 
+## 13. rc.3 出版（2026-12-18）
+
+- `v0.5.0-rc.3`，`release/v0.5.0` @ `d5867fa3`。報告：`docs/releases/v0.5.0-rc.3.md`。
+- 加入 DEF-BACK-SHRINK（main 341077fb，pick）。promote 檢查的任務是 43 個。
+- qa 照第 12 節驗收。promote 只認 rc.3 的版本行，rc.2 的版本行不算。
+

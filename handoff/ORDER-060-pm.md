@@ -79,3 +79,12 @@
   - UX-ROW-PREFETCH：排預先載入下一批（lead 的 (b)）。列進 0.6.0 的目標任務，派 swe。sa 寫好 REQ 後，派下一個空出的名額。
   - UX-CONTINUOUS-ROWS：(a) 連續捲動或 (c) 格狀。條件式，等使用者確認指哪一種。
 
+## 更新 8（2026-12-18，空出的 swe 名額）
+
+- DEF-BACK-SHRINK 的 PR #361 review PASS。空出的名額現在沒有可以派的任務，先空著。
+  - 0.6.0：UX-LOADING 等第 11 項（使用者決定權限）。UX-STYLE-DETAIL 等 DEF-EP-UNRELEASED。
+  - DSN-PROGRESS-READ 等第 28 項 O1～O4。UX-TRAILER-BTN 等第 31 項。NF-AUDIO-PREF 等第 29 項。
+  - UX-CONTINUOUS-ROWS 等使用者確認。
+  - 其他條件式任務的前提也沒有滿足。
+- 下一次 Netflix 與 Disney+ 租約做完後，多數任務的前提會滿足，pm 再排序。
+

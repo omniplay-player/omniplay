@@ -94,3 +94,17 @@
   - DOC-USAGE-STILL：rc.2 的 `docs/usage.md` 有這個任務改的段落。
   - TD-SCRUB-USERNAME：rc.2 的檔案 `git grep` 本機使用者名稱、真實姓名、gmail 都是 0。
 - 沒有 qa 報告的任務，新建檔案。
+
+## 12. rc.3 要包含的修正（2026-12-18）
+
+- DEF-BACK-SHRINK（PR #361，review PASS）：最大化的視窗中拖動影片，視窗會還原成 1280x720。UX-WINDRAG 在 `release/v0.5.0`，release 線也有。
+- v0.5.0 的帳號實測還沒完成，所以照 ORDER-060 更新 6 放進 v0.5.0：
+  - platform：合併到 main 後，pick 到 `release/v0.5.0`，出 rc.3。lead 確認沒有衝突。
+  - pm 把 DEF-BACK-SHRINK 加進 next.md 的 0.5.0 列。promote 檢查的任務變成 43 個。
+- qa：
+  - DEF-BACK-SHRINK：在 rc.3 實測，寫新的 qa 報告。桌面上的驗收（triage 第 4 節驗收 3）由使用者確認，沒有確認時記「未驗證」。
+  - UX-WINDRAG：在 rc.3 重跑，確認不是最大化時，拖動照舊移動視窗。
+  - 其他 41 個：每份報告加寫 `**版本：** v0.5.0-rc.3`，引用 rc.2 與 NF-ACCT-1218 的結果，不用重跑。
+  - Disney+ 租約的 3 個任務（UX-NAV-DSN、UX-DETAILS、PLAY-NEXT-AUDIO）用 rc.3 的執行檔實測。
+- pm 已判定 Done 的任務不重判。rc.3 的報告有版本行就好。
+

@@ -209,7 +209,7 @@ path=<路徑1 JSON>&path=<路徑2 JSON>&...&authURL=<authURL>
 
 | 步驟 | 請求 | 什麼時候送 |
 |---|---|---|
-| 1 | `GET /browse` | 啟動時讀的 `Site` 已有 Pinot 區塊，而且讀取後不到 10 分鐘：不送。其他情況送 1 次 |
+| 1 | `GET /browse` | 啟動時讀的 `Site` 已有 Pinot 區塊，而且讀取後不到 10 分鐘：不送。其他情況送 1 次。啟動時的頁面 Pinot 失敗時也送 1 次（DEF-NF-PINOT-NOCACHE） |
 | 2 | `POST https://web.prod.cloud.netflix.com/graphql` `FetchMoreSections` | 有影片的排少於 `rows`，而且頁面還有下一批時。1 次取足缺少的排。1 次首頁最多送 3 次。回應的 `endCursor` 和送出的相同時停止 |
 | 3 | shakti `pathEvaluator`（Falcor `videos`） | 1 次。取前 `rows` 排、每排前 `per_row` 個片子與主打區的片名、海報、書籤 |
 
@@ -223,6 +223,7 @@ path=<路徑1 JSON>&path=<路徑2 JSON>&...&authURL=<authURL>
 | 啟動後第 1 次首頁，`rows` ≤ 內嵌的排數 | 1 | 1（`videos`） |
 | 啟動後第 1 次首頁，`rows` 大於內嵌的排數 | 1 | 2（`FetchMoreSections`、`videos`） |
 | 10 分鐘後重新取首頁 | 1 | 2～3（再加 `GET /browse`） |
+| 啟動時的頁面 Pinot 失敗，第 1 次首頁 | 1 | 2～3（再加 `GET /browse`）。第 2 次讀取也失敗時是 2（`GET /browse`、`loco`） |
 
 #### 2.1.2 內嵌快取的讀法
 
@@ -296,7 +297,10 @@ path=<路徑1 JSON>&path=<路徑2 JSON>&...&authURL=<authURL>
 
 | 情況 | `<種類>` |
 |---|---|
-| `/browse` 沒有 GraphQL 快取（含沒有 `reactContext`） | `no cache` |
+| `/browse` 沒有 `reactContext` | `no reactContext` |
+| `reactContext` 沒有 `models.graphql` | `no graphql` |
+| `models.graphql.data` 不存在或不是物件 | `graphql data not object` |
+| 上面 3 種、`field ROOT_QUERY` 或 `field pinotBrowsePage`，而且頁面像設定檔選擇畫面 **[不確定]** | `profile gate` |
 | 欄位不符 | `field <名稱>`，例如 `field pinotBrowsePage`、`field entities` |
 | `/browse` 或 `FetchMoreSections` 不是 200 | `http <狀態碼>` |
 | `FetchMoreSections` 回應有 `errors` | `graphql error` |
@@ -305,6 +309,8 @@ path=<路徑1 JSON>&path=<路徑2 JSON>&...&authURL=<authURL>
 | `FetchMoreSections` 的 `endCursor` 沒有前進，而且 1 排都沒有 | `cursor stuck` |
 
 - log 只印種類，不印回應內容、cookie、`authURL`。
+- 設定檔選擇畫面的判斷：HTML 有 `profile-gate`、`list-profiles` 或 `ProfilesGate` 其中 1 個字串（`src/catalog_pinot.rs` 的 `GATE_MARKERS`）。**[不確定]** qa 沒有記錄選擇畫面的 HTML。這 3 個字串是選擇畫面的 class 名稱與舊的網址路徑。判斷只影響 log 的種類，不影響處理。
+- 啟動時的頁面 Pinot 失敗時，第 1 次首頁不直接改用 `loco`。log 印 1 行 `[catalog] pinot start page: <種類>; reading /browse again`，再送 1 次 `GET /browse`。這次成功就用 Pinot。仍然失敗才改用 `loco`，log 再印上表的 1 行。
 - `GET /browse` 連線錯誤時回傳 `CatalogError::Network`，不改用 `loco`。Falcor `videos` 失敗時照 1.7 節處理。
 - 用 `loco` 取得的首頁，整排分頁照 2.1.7 節的 Falcor 路徑。
 

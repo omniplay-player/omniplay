@@ -50,8 +50,15 @@ const VIDEO_KINDS: [&str; 5] = ["Movie", "Show", "Episode", "Season", "Supplemen
 /// `[catalog] pinot failed: <kind>; using loco`), never a value of the page or the answer.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PinotError {
-    /// The `/browse` HTML has no GraphQL cache.
-    NoCache,
+    /// The `/browse` HTML has no `netflix.reactContext`.
+    NoContext,
+    /// The reactContext has no `models.graphql`.
+    NoGraphql,
+    /// `models.graphql.data` is missing or not an object.
+    GraphqlData,
+    /// The page has no Pinot page and looks like the profile gate ("who is watching"), not the
+    /// home of a selected profile (`is_profile_gate`, **[不確定]**).
+    ProfileGate,
     /// A field is missing or has another type.
     Field(&'static str),
     /// A non-200 status.
@@ -69,7 +76,10 @@ pub enum PinotError {
 impl std::fmt::Display for PinotError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            PinotError::NoCache => f.write_str("no cache"),
+            PinotError::NoContext => f.write_str("no reactContext"),
+            PinotError::NoGraphql => f.write_str("no graphql"),
+            PinotError::GraphqlData => f.write_str("graphql data not object"),
+            PinotError::ProfileGate => f.write_str("profile gate"),
             PinotError::Field(n) => write!(f, "field {n}"),
             PinotError::Http(c) => write!(f, "http {c}"),
             PinotError::Errors => f.write_str("graphql error"),
@@ -129,9 +139,49 @@ pub struct PinotPage {
     pub(crate) first: Sections,
 }
 
+/// Strings of the profile gate page. **[不確定]** The gate HTML was not recorded (qa clicked the
+/// profile before reading it, docs/qa/TD-NF-HOME-PINOT.md): these are the class names of the
+/// gate (`profile-gate-label`, `profile-gate-container`, `list-profiles`) and the name of its
+/// former route `/ProfilesGate`. They only name the failure kind; the home falls back to `loco`
+/// in every case.
+const GATE_MARKERS: [&str; 3] = ["profile-gate", "list-profiles", "ProfilesGate"];
+
+/// The page looks like the profile gate (`GATE_MARKERS`). The HTML stays in memory.
+fn is_profile_gate(html: &str) -> bool {
+    GATE_MARKERS.iter().any(|m| html.contains(m))
+}
+
+/// `ProfileGate` instead of a missing cache or page when `html` looks like the profile gate.
+fn gate_kind(html: &str, r: Result<PinotPage, PinotError>) -> Result<PinotPage, PinotError> {
+    r.map_err(|e| match e {
+        PinotError::NoContext | PinotError::NoGraphql | PinotError::GraphqlData | PinotError::Field("ROOT_QUERY" | "pinotBrowsePage")
+            if is_profile_gate(html) =>
+        {
+            PinotError::ProfileGate
+        }
+        e => e,
+    })
+}
+
+/// The Pinot page of a `/browse` HTML (its reactContext, then `from_context`, then the gate check).
+pub fn from_html(html: &str, at: Instant) -> Result<PinotPage, PinotError> {
+    let r = match crate::msl::react_context(html) {
+        None => Err(PinotError::NoContext),
+        Some(Err(_)) => Err(PinotError::Field("reactContext")),
+        Some(Ok(ctx)) => from_context(&ctx, at),
+    };
+    gate_kind(html, r)
+}
+
+/// `from_html` with the reactContext `ctx` of `html` already parsed (`Site::parse`).
+pub fn from_page(html: &str, ctx: &Value, at: Instant) -> Result<PinotPage, PinotError> {
+    gate_kind(html, from_context(ctx, at))
+}
+
 /// The Pinot page in a parsed `netflix.reactContext`.
 pub fn from_context(ctx: &Value, at: Instant) -> Result<PinotPage, PinotError> {
-    let cache = ctx.pointer("/models/graphql/data").filter(|v| v.is_object()).ok_or(PinotError::NoCache)?;
+    let graphql = ctx.pointer("/models/graphql").ok_or(PinotError::NoGraphql)?;
+    let cache = graphql.get("data").filter(|v| v.is_object()).ok_or(PinotError::GraphqlData)?;
     let root = cache.get("ROOT_QUERY").ok_or(PinotError::Field("ROOT_QUERY"))?;
     let page = deref(cache, arg_field(root, "pinotBrowsePage").ok_or(PinotError::Field("pinotBrowsePage"))?);
     let page_id = page.get("id").and_then(Value::as_str).ok_or(PinotError::Field("id"))?.to_string();
@@ -386,10 +436,11 @@ pub(crate) mod tests {
         assert_eq!(parse_fetch_more(r#"{"data":{"page":{"sections":{}}}}"#), Err(PinotError::Field("sections.edges")));
         let no_entities = r#"{"data":{"page":{"sections":{"edges":[{"node":{"__typename":"PinotCarouselSection","id":"S"}}]}}}}"#;
         assert_eq!(parse_fetch_more(no_entities), Err(PinotError::Field("entities")));
-        assert_eq!(from_context(&json!({"models": {}}), Instant::now()), Err(PinotError::NoCache));
-        assert_eq!(from_context(&json!({"models": {"graphql": {"data": {"ROOT_QUERY": {}}}}}), Instant::now()), Err(PinotError::Field("pinotBrowsePage")));
         for (e, s) in [
-            (PinotError::NoCache, "no cache"),
+            (PinotError::NoContext, "no reactContext"),
+            (PinotError::NoGraphql, "no graphql"),
+            (PinotError::GraphqlData, "graphql data not object"),
+            (PinotError::ProfileGate, "profile gate"),
             (PinotError::Field("entities"), "field entities"),
             (PinotError::Http(500), "http 500"),
             (PinotError::Errors, "graphql error"),
@@ -399,6 +450,48 @@ pub(crate) mod tests {
         ] {
             assert_eq!(e.to_string(), s);
         }
+    }
+
+    /// The fake profile gate (tests/fixtures/pinot/profile-gate.html).
+    pub(crate) fn fixture_gate() -> &'static str {
+        include_str!("../tests/fixtures/pinot/profile-gate.html")
+    }
+
+    /// DEF-NF-PINOT-NOCACHE: each failure of the embedded cache has its own kind; a page with the
+    /// profile gate strings gives `profile gate` instead of a missing cache or page.
+    #[test]
+    fn cache_failure_kinds() {
+        let html = |ctx: &str| format!("<html><script>netflix.reactContext = {ctx};</script></html>");
+        let cases = [
+            ("<html>login</html>".to_string(), PinotError::NoContext),
+            (html("{not json"), PinotError::Field("reactContext")),
+            (html(r#"{"models":{}}"#), PinotError::NoGraphql),
+            (html(r#"{"models":{"graphql":{}}}"#), PinotError::GraphqlData),
+            (html(r#"{"models":{"graphql":{"data":"x"}}}"#), PinotError::GraphqlData),
+            (html(r#"{"models":{"graphql":{"data":{}}}}"#), PinotError::Field("ROOT_QUERY")),
+            (html(r#"{"models":{"graphql":{"data":{"ROOT_QUERY":{}}}}}"#), PinotError::Field("pinotBrowsePage")),
+            (fixture_gate().to_string(), PinotError::ProfileGate),
+        ];
+        for (page, kind) in cases {
+            assert_eq!(from_html(&page, Instant::now()), Err(kind.clone()), "{kind}");
+        }
+        // The gate strings with each missing cache or page; other kinds stay.
+        for ctx in [r#"{"models":{}}"#, r#"{"models":{"graphql":{}}}"#, r#"{"models":{"graphql":{"data":{}}}}"#, r#"{"models":{"graphql":{"data":{"ROOT_QUERY":{}}}}}"#] {
+            for m in GATE_MARKERS {
+                let page = format!("{}<div class=\"{m}\"></div>", html(ctx));
+                assert_eq!(from_html(&page, Instant::now()), Err(PinotError::ProfileGate), "{ctx} {m}");
+            }
+        }
+        assert_eq!(from_html("<div class=\"profile-gate-label\"></div>", Instant::now()), Err(PinotError::ProfileGate), "no reactContext");
+        let mismatch = fixture_html().replace("\"entities(", "\"items(") + "<div class=\"profile-gate\"></div>";
+        assert_eq!(from_html(&mismatch, Instant::now()), Err(PinotError::Field("entities")));
+        // The home of a selected profile: the Pinot page.
+        assert_eq!(from_html(fixture_html(), Instant::now()).unwrap().page_id, "PAGE-FAKE-1");
+        // `Site::parse` keeps the same kinds.
+        let site = Site::parse(fixture_gate(), "u").unwrap();
+        assert_eq!(site.pinot, Some(Err(PinotError::ProfileGate)));
+        assert_eq!(site.profile_guid, "GUID1");
+        assert!(matches!(Site::parse(fixture_html(), "u").unwrap().pinot, Some(Ok(_))));
     }
 
     #[test]

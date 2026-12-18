@@ -602,6 +602,8 @@ impl Catalog {
 
     /// The Pinot page: the one of the shared `Site` when it is fresh (read at the start, so no
     /// second `/browse` read) and the `Site` is of the session's profile; else `/browse` again.
+    /// A Pinot error of the start page does not stop that read (DEF-NF-PINOT-NOCACHE): it is
+    /// logged (kind only) and `/browse` is read once more.
     fn pinot_page(&self) -> Result<PinotPage, PinotFail> {
         let taken = {
             let st = self.lock();
@@ -609,18 +611,14 @@ impl Catalog {
         };
         match taken {
             Some(Ok(p)) if self.fresh(p.at, TTL_HOME) => return Ok(p),
-            Some(Err(e)) => return Err(PinotFail::Pinot(e)),
+            Some(Err(e)) => (self.log)(&format!("[catalog] pinot start page: {e}; reading /browse again")),
             _ => {}
         }
         let (code, html) = self.with_retry("home page", || self.http.browse(&self.cookies))?;
         if code != 200 {
             return Err(PinotFail::Pinot(PinotError::Http(code)));
         }
-        match msl::react_context(&html) {
-            None => Err(PinotFail::Pinot(PinotError::NoCache)),
-            Some(Err(_)) => Err(PinotFail::Pinot(PinotError::Field("reactContext"))),
-            Some(Ok(ctx)) => pinot::from_context(&ctx, self.now()).map_err(PinotFail::Pinot),
-        }
+        pinot::from_html(&html, self.now()).map_err(PinotFail::Pinot)
     }
 
     /// POST `FetchMoreSections`: `count` sections after `after`, up to `carousel` entities each.
@@ -2581,14 +2579,55 @@ mod tests {
         assert_eq!(t.browses.load(Ordering::SeqCst), 1);
     }
 
+    /// DEF-NF-PINOT-NOCACHE: a Pinot error of the start `Site` does not stop the first home. It
+    /// reads `/browse` once more (one log line with the kind): that page gives the Pinot home, or,
+    /// when it fails too, `loco`. One `/browse` read per home at most; the error is not kept.
+    #[test]
+    fn pinot_start_error_reads_browse_again() {
+        use crate::catalog_pinot::tests::{fixture_gate, fixture_html};
+        let start = "[catalog] pinot start page: profile gate; reading /browse again";
+        // Second read gives the home of a selected profile: Pinot.
+        let (t, locos, _) = pinot_fake(|b| panic!("unexpected FetchMoreSections {b}"));
+        t.shared.write().unwrap().pinot = Some(crate::catalog_pinot::from_html(fixture_gate(), *t.now.lock().unwrap()));
+        assert_eq!(t.cat.home(3, 2).unwrap().rows[0].id.list_id, "SEC-CW");
+        assert_eq!((t.browses.load(Ordering::SeqCst), t.posts(), locos.load(Ordering::SeqCst)), (1, 1, 0), "one /browse, videos, no loco");
+        assert_eq!(*t.logs.lock().unwrap(), vec![start.to_string()]);
+        assert!(t.shared.read().unwrap().pinot.is_none(), "taken");
+        // Second read is the gate again: loco, with both kinds in the log.
+        let (t, locos, _) = pinot_fake(|b| panic!("unexpected FetchMoreSections {b}"));
+        t.shared.write().unwrap().pinot = Some(crate::catalog_pinot::from_html(fixture_gate(), *t.now.lock().unwrap()));
+        *t.page.lock().unwrap() = Some(fixture_gate().to_string());
+        assert_eq!(t.cat.home(3, 2).unwrap().rows[0].id.list_id, "L-CW");
+        assert_eq!((t.browses.load(Ordering::SeqCst), locos.load(Ordering::SeqCst)), (1, 1), "one /browse, one loco");
+        assert_eq!(*t.logs.lock().unwrap(), vec![start.to_string(), "[catalog] pinot failed: profile gate; using loco".to_string()]);
+        // The next home (after the TTL) reads `/browse` once again, without the start error.
+        *t.page.lock().unwrap() = Some(fixture_html().to_string());
+        t.advance(TTL_HOME + Duration::from_secs(1));
+        assert_eq!(t.cat.home(3, 2).unwrap().rows[0].id.list_id, "SEC-CW");
+        assert_eq!((t.browses.load(Ordering::SeqCst), locos.load(Ordering::SeqCst)), (2, 1));
+        assert_eq!(t.logs.lock().unwrap().len(), 2, "no new log line");
+        // Other kinds: each read logs its own kind.
+        let (t, _, _) = pinot_fake(|b| panic!("unexpected FetchMoreSections {b}"));
+        t.shared.write().unwrap().pinot = Some(Err(crate::catalog_pinot::PinotError::NoGraphql));
+        *t.page.lock().unwrap() = Some(r#"<script>netflix.reactContext = {"models":{"graphql":{}}};</script>"#.into());
+        t.cat.home(3, 2).unwrap();
+        assert_eq!(
+            *t.logs.lock().unwrap(),
+            vec!["[catalog] pinot start page: no graphql; reading /browse again".to_string(), "[catalog] pinot failed: graphql data not object; using loco".to_string()]
+        );
+    }
+
     /// Acceptance 2: no cache, a field mismatch, a `FetchMoreSections` error: `loco` once, one log line.
     #[test]
     fn pinot_failures_use_loco() {
         let no_root = r#"<script>netflix.reactContext = {"models":{"graphql":{"data":{"ROOT_QUERY":{}}}}};</script>"#;
         let mismatch = crate::catalog_pinot::tests::fixture_html().replace("\"entities(", "\"items(");
         let cases: Vec<(Option<String>, (u16, &str), &str)> = vec![
-            (None, (200, ""), "[catalog] pinot failed: no cache; using loco"),
-            (Some("<html>login</html>".into()), (200, ""), "[catalog] pinot failed: no cache; using loco"),
+            (None, (200, ""), "[catalog] pinot failed: no reactContext; using loco"),
+            (Some("<html>login</html>".into()), (200, ""), "[catalog] pinot failed: no reactContext; using loco"),
+            (Some(r#"<script>netflix.reactContext = {"models":{}};</script>"#.into()), (200, ""), "[catalog] pinot failed: no graphql; using loco"),
+            (Some(r#"<script>netflix.reactContext = {"models":{"graphql":{}}};</script>"#.into()), (200, ""), "[catalog] pinot failed: graphql data not object; using loco"),
+            (Some(crate::catalog_pinot::tests::fixture_gate().into()), (200, ""), "[catalog] pinot failed: profile gate; using loco"),
             (Some(no_root.into()), (200, ""), "[catalog] pinot failed: field pinotBrowsePage; using loco"),
             (Some(mismatch), (200, ""), "[catalog] pinot failed: field entities; using loco"),
             (Some(crate::catalog_pinot::tests::fixture_html().into()), (500, ""), "[catalog] pinot failed: http 500; using loco"),
@@ -3696,7 +3735,7 @@ mod tests {
         assert_eq!(t.cat.home(1, 1), Err(CatalogError::Network));
         let logs = t.logs.lock().unwrap().clone();
         assert_eq!(logs.len(), 5, "{logs:?}");
-        assert_eq!(logs[0], "[catalog] pinot failed: no cache; using loco");
+        assert_eq!(logs[0], "[catalog] pinot failed: no reactContext; using loco");
         let logs = &logs[1..];
         assert!(logs[0].contains("retry 1/3") && logs[2].contains("retry 3/3") && logs[3].contains("giving up"));
         assert_eq!(t.posts(), 4, "1 attempt + 3 retries");

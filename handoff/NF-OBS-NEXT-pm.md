@@ -16,7 +16,7 @@
 | 12 | 還沒上線的集：網頁版詳細頁的選集清單怎麼顯示（顏色或透明度、上線日期的文字格式、能不能點選，點選時的反應）。集資料回應中 `availability` 的欄位名稱與型別。只記數值、欄位名稱與文字格式，不截圖，不點還沒上線的集。細項 12a～12f 照 `handoff/UX-UNRELEASED-sa.md`。12e 是 DEF-EP-UNRELEASED 的派工前提，先做 | `handoff/USER-UX-UNRELEASED.md`、REQ-UX-071（DEF-EP-UNRELEASED） | sa，lead |
 | 13 | 同第 12 項，改用 Disney+ 網頁版：有沒有還沒上線的集，用哪個欄位判斷。用 Disney+ 帳號，不用 Netflix 租約，可以另外做 | 同上 | sa，lead |
 | 17 | 展開卡片的 HD 標記：資料來自哪個請求（Falcor 的 `delivery`、GraphQL 的某個欄位，或展開時另外的請求），記錄請求的種類與欄位名稱、型別。不記值 | `wt/lead-build/hd-badge-sa.md`（REQ-STY-005） | lead，sa。找到來源後 pm 另開任務；要另加請求時由 lead 決定 |
-| 27 | 首頁 Pinot 請求的結構（O6）：(1) `FetchMoreSections` 請求的 `variables` 全文，含 `imageParamsFor*` 的名稱與值。(2) 回應中 1 個區塊的結構：欄位名稱與 `__typename`，加上 cursor、`pageInfo`、`loggingData` 的欄位名稱。(3) `/browse` 內嵌快取中 1 個 `sections` 的鍵名，與 1 個 edge 的欄位名稱。(4) 「我的清單」排用區塊的哪個欄位或 listener 辨認。只記欄位名稱、數值常數與 `__typename`。`variables` 中有帳號 id 或 token 時，只記鍵名 | `wt/lead-build/pinot-o6-pm.md`（TD-NF-HOME-PINOT，issue #350） | lead，swe。結果和 swe 的推測不符時，pm 另登錄小任務 |
+| 27 | 首頁 Pinot 請求的結構（O6）：(1) `FetchMoreSections` 請求的 `variables` 全文，含 `imageParamsFor*` 的名稱與值。(2) 回應中 1 個區塊的結構：欄位名稱與 `__typename`，加上 cursor、`pageInfo`、`loggingData` 的欄位名稱。(3) `/browse` 內嵌快取中 1 個 `sections` 的鍵名，與 1 個 edge 的欄位名稱。(4) 「我的清單」排用區塊的哪個欄位或 listener 辨認。只記欄位名稱、數值常數與 `__typename`。`variables` 中有帳號 id 或 token 時，只記鍵名 | `wt/lead-build/pinot-o6-pm.md`（TD-NF-HOME-PINOT，issue #350） | lead，swe。結果和 swe 的推測不符時，pm 另登錄小任務。2026-12-18 qa 做了 (1)、(2)（`docs/qa/TD-NF-HOME-PINOT.md`），(3)、(4) 還沒做，是 DEF-NF-PINOT-NOCACHE 的前提。(3) 也比對帶參數的鍵名（例如 `sections(...)`） |
 
 ## 選做（只開搜尋，不播放）
 

@@ -58,3 +58,10 @@
 - sa 的 REQ 寫好後，派給空出的 swe 名額。
 - DEF-BACK-SHRINK 的 triage 先寫好時，DEF-BACK-SHRINK 先派。
 
+## 更新 5（2026-12-18，R-DSN-PROGRESS）
+
+- 使用者補充：Disney+ 能跨平台同步進度，讀回進度可行。
+- pm 登錄研究任務 R-DSN-PROGRESS：只讀開源程式，找讀回進度的端點與欄位。不用帳號，不排版號。
+- 順序：下一個空出的 swe 名額。DEF-BACK-SHRINK 的 triage 先寫好時，DEF-BACK-SHRINK 先。
+- lead 讓 triage 做時，不占 swe 名額，可以馬上開始。
+

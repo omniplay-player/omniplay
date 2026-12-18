@@ -17,7 +17,7 @@
 | 13 | 同第 12 項，改用 Disney+ 網頁版：有沒有還沒上線的集，用哪個欄位判斷。用 Disney+ 帳號，不用 Netflix 租約，可以另外做 | 同上 | sa，lead |
 | 17 | 展開卡片的 HD 標記：資料來自哪個請求（Falcor 的 `delivery`、GraphQL 的某個欄位，或展開時另外的請求），記錄請求的種類與欄位名稱、型別。不記值 | `wt/lead-build/hd-badge-sa.md`（REQ-STY-005） | lead，sa。找到來源後 pm 另開任務；要另加請求時由 lead 決定 |
 | 27 | 首頁 Pinot 請求的結構（O6）：(1) `FetchMoreSections` 請求的 `variables` 全文，含 `imageParamsFor*` 的名稱與值。(2) 回應中 1 個區塊的結構：欄位名稱與 `__typename`，加上 cursor、`pageInfo`、`loggingData` 的欄位名稱。(3) `/browse` 內嵌快取中 1 個 `sections` 的鍵名，與 1 個 edge 的欄位名稱。(4) 「我的清單」排用區塊的哪個欄位或 listener 辨認。只記欄位名稱、數值常數與 `__typename`。`variables` 中有帳號 id 或 token 時，只記鍵名 | `wt/lead-build/pinot-o6-pm.md`（TD-NF-HOME-PINOT，issue #350） | lead，swe。結果和 swe 的推測不符時，pm 另登錄小任務。2026-12-18 qa 做了 (1)、(2)（`docs/qa/TD-NF-HOME-PINOT.md`），(3)、(4) 還沒做，是 DEF-NF-PINOT-NOCACHE 的前提。(3) 也比對帶參數的鍵名（例如 `sections(...)`） |
-| 28 | Disney+ 的觀看進度從哪裡來：開 1 部看過一部分的影集的詳細頁與集清單，再看首頁「繼續觀看」排。記錄 (1) 詳細頁播放鍵的「繼續播放 第 X 季第 Y 集」來自哪個回應、哪個欄位。(2) 集清單每集的進度與已看標示來自哪個回應、哪個欄位。(3) 「繼續觀看」卡片的進度條來自哪個回應、哪個欄位。(4) `getUpNext` 有沒有送出，回應有沒有位置欄位。只記端點名稱、欄位名稱與型別，不記值與片名。用 Disney+ 帳號（測試瀏覽器 9335），和第 21 項同一次做。帳號中沒有看過一部分的影集時，用 Disney+ 租約播 1 部 1 分鐘再做 | `handoff/USER-DSN-PROGRESS-READ.md`（DSN-PROGRESS-READ） | sa（寫 REQ），lead（判斷可行性、要不要加請求種類） |
+| 28 | Disney+ 的觀看進度從哪裡來：開 1 部看過一部分的影集的詳細頁與集清單，再看首頁「繼續觀看」排。記錄 (1) 詳細頁播放鍵的「繼續播放 第 X 季第 Y 集」來自哪個回應、哪個欄位。(2) 集清單每集的進度與已看標示來自哪個回應、哪個欄位。(3) 「繼續觀看」卡片的進度條來自哪個回應、哪個欄位。(4) `getUpNext` 有沒有送出，回應有沒有位置欄位。只記端點名稱、欄位名稱與型別，不記值與片名。用 Disney+ 帳號（測試瀏覽器 9335），和第 21 項同一次做。帳號中沒有看過一部分的影集時，用 Disney+ 租約播 1 部 1 分鐘再做。可行性已確定（使用者補充），這項只找請求與欄位。R-DSN-PROGRESS（只讀開源程式）先做完時，照它的結果縮小範圍 | `handoff/USER-DSN-PROGRESS-READ.md`（DSN-PROGRESS-READ） | sa（寫 REQ），lead（判斷可行性、要不要加請求種類） |
 
 ## 選做（只開搜尋，不播放）
 

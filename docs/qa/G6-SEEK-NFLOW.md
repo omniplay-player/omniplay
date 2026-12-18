@@ -128,3 +128,12 @@ tools/headless.sh ~/.local/bin/omniplay-rc test-seek '3:seek=400;10:seek=96;16:p
 | 播放中跳轉用低解析度軌 | PASS | 600、1200、300 秒 3 次都是 `seek lowres=on`（432p）。`frame_ms` 235、222、334。之後 `seek lowres end ... back to 1920x1080` |
 | 暫停中跳轉與 refine | PASS | t=65 暫停，t=67 跳到 900：`seek refine: paused on the low-resolution frame, main file at 900.000s (generation 5)`，`seek lowres=off reason=refine generation 5`，`seek refine generation 5: 1920x1080 at pts=900.024s after 1363.3 ms`。`frame_ms=187` |
 | 結束 | PASS | `[events] stop position=922 ok`，`license released`，`finish: waited 0 ms for the last events` |
+
+## v0.5.0-rc.3
+
+- **版本：** v0.5.0-rc.3（`d5867fa3`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `d65df4a29211b955`）
+- **判定：** 引用上一節 v0.5.0-rc.2 的結果。
+- **日期：** 2026-12-18
+- **理由：** rc.2 到 rc.3 只多 1 個 commit `d5867fa3`（DEF-BACK-SHRINK）。它只改 `src/ui.rs`（視窗最大化時不拖動）與 `docs/usage.md`（1 行）。照 `handoff/RC-v0.5.0-pm.md` 第 12 節，沒有重跑。
+- **rc.3 的 `cargo test`：** `docs/releases/v0.5.0-rc.3.log`，lib `813 passed; 0 failed; 4 ignored`，`omniplay` 執行檔 24 passed。

@@ -53,3 +53,12 @@
 | 滾輪 | 不適用 | 這部片只有 5 列，清單不用捲動。`wheel=990,400,±3000` 之後沒有錯誤，`menu panel closed via=A` |
 
 - 帳號實測不截圖，所以清單的畫面位置只用 log 判讀。
+
+## v0.5.0-rc.3
+
+- **版本：** v0.5.0-rc.3（`d5867fa3`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `d65df4a29211b955`）
+- **判定：** 引用上一節 v0.5.0-rc.2 的結果。
+- **日期：** 2026-12-18
+- **理由：** rc.2 到 rc.3 只多 1 個 commit `d5867fa3`（DEF-BACK-SHRINK）。它只改 `src/ui.rs`（視窗最大化時不拖動）與 `docs/usage.md`（1 行）。照 `handoff/RC-v0.5.0-pm.md` 第 12 節，沒有重跑。
+- **rc.3 的 `cargo test`：** `docs/releases/v0.5.0-rc.3.log`，lib `813 passed; 0 failed; 4 ignored`，`omniplay` 執行檔 24 passed。

@@ -48,3 +48,12 @@
 | 主打區 | PASS | 2 次 `browse` 都是 `billboard service=netflix id=83399892`，和 `page=home ready` 同一時間（t=1.521、1.537）。主打圖 `83399892_1920x1080` 讀取成功 |
 | 沒有主打資料的服務 | PASS | `billboard service=disney none`，Disney+ 分區照常就緒（`section=disney ready rows=15`）。log 沒有錯誤 |
 | 首頁 | PASS | `section=netflix ready rows=20`，`page=home ready ms=916 rows=20 min_items=10` |
+
+## v0.5.0-rc.3
+
+- **版本：** v0.5.0-rc.3（`d5867fa3`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `d65df4a29211b955`）
+- **判定：** 引用上一節 v0.5.0-rc.2 的結果。
+- **日期：** 2026-12-18
+- **理由：** rc.2 到 rc.3 只多 1 個 commit `d5867fa3`（DEF-BACK-SHRINK）。它只改 `src/ui.rs`（視窗最大化時不拖動）與 `docs/usage.md`（1 行）。照 `handoff/RC-v0.5.0-pm.md` 第 12 節，沒有重跑。
+- **rc.3 的 `cargo test`：** `docs/releases/v0.5.0-rc.3.log`，lib `813 passed; 0 failed; 4 ignored`，`omniplay` 執行檔 24 passed。

@@ -56,3 +56,12 @@ NFVIEW_UI_SCRIPT='2:key=enter;4:key=enter;12:key=q;13:key=enter;21:key=q;25:key=
 |---|---|---|
 | 換集時 | PASS | 第 9 集：`license released`，`[events] stop position=3670 ok`，`finish: waited 192 ms for the last events`。之後第 10 集才有 `[events] start position=11 ok` |
 | 程式結束時 | PASS | 第 10 集：`[events] stop position=67 ok`，`play end id=81697784 via=Q license released`，`finish: waited 0 ms for the last events`。結束碼 0 |
+
+## v0.5.0-rc.3
+
+- **版本：** v0.5.0-rc.3（`d5867fa3`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `d65df4a29211b955`）
+- **判定：** 引用上一節 v0.5.0-rc.2 的結果。
+- **日期：** 2026-12-18
+- **理由：** rc.2 到 rc.3 只多 1 個 commit `d5867fa3`（DEF-BACK-SHRINK）。它只改 `src/ui.rs`（視窗最大化時不拖動）與 `docs/usage.md`（1 行）。照 `handoff/RC-v0.5.0-pm.md` 第 12 節，沒有重跑。
+- **rc.3 的 `cargo test`：** `docs/releases/v0.5.0-rc.3.log`，lib `813 passed; 0 failed; 4 ignored`，`omniplay` 執行檔 24 passed。

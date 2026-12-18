@@ -52,3 +52,12 @@
 
 - 前 5 部相同，順序相同。網頁版這一排還有「殺人者的難堪」與「闇」。omniplay 的第 6 張以後沒有展開，沒有比對。
 - omniplay 首頁（`loco`）的前 36 排沒有「我的清單」排。我的清單頁另外讀這一排（`page=my ready ms=525 service=netflix rows=1`）。
+
+## v0.5.0-rc.3
+
+- **版本：** v0.5.0-rc.3（`d5867fa3`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `d65df4a29211b955`）
+- **判定：** 引用上一節 v0.5.0-rc.2 的結果。
+- **日期：** 2026-12-18
+- **理由：** rc.2 到 rc.3 只多 1 個 commit `d5867fa3`（DEF-BACK-SHRINK）。它只改 `src/ui.rs`（視窗最大化時不拖動）與 `docs/usage.md`（1 行）。照 `handoff/RC-v0.5.0-pm.md` 第 12 節，沒有重跑。
+- **rc.3 的 `cargo test`：** `docs/releases/v0.5.0-rc.3.log`，lib `813 passed; 0 failed; 4 ignored`，`omniplay` 執行檔 24 passed。

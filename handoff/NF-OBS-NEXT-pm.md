@@ -19,6 +19,7 @@
 | 27 | 首頁 Pinot 請求的結構（O6）：(1) `FetchMoreSections` 請求的 `variables` 全文，含 `imageParamsFor*` 的名稱與值。(2) 回應中 1 個區塊的結構：欄位名稱與 `__typename`，加上 cursor、`pageInfo`、`loggingData` 的欄位名稱。(3) `/browse` 內嵌快取中 1 個 `sections` 的鍵名，與 1 個 edge 的欄位名稱。(4) 「我的清單」排用區塊的哪個欄位或 listener 辨認。只記欄位名稱、數值常數與 `__typename`。`variables` 中有帳號 id 或 token 時，只記鍵名。2026-12-18 (4) 已做（`docs/qa/DEF-NF-PINOT-NOCACHE.md`）：型別欄位分不出「我的清單」排。第 27 項全部做完 | `wt/lead-build/pinot-o6-pm.md`（TD-NF-HOME-PINOT，issue #350） | lead，swe。結果和 swe 的推測不符時，pm 另登錄小任務。2026-12-18 qa 做了 (1)、(2)（`docs/qa/TD-NF-HOME-PINOT.md`），(3)、(4) 還沒做，是 DEF-NF-PINOT-NOCACHE 的前提。(3) 也比對帶參數的鍵名（例如 `sections(...)`） |
 | 28 | Disney+ 的觀看進度（依 R-DSN-PROGRESS 縮小成 O1～O6）：請求與欄位已從開源程式找到，這項只確認欄位存在與意思。細項、要確認的事與預期值照 `docs/disney/research-progress.md` 第 5 節（PR #357）。O1～O4 不播放：O1 詳細頁 `getPage` 的 `actions[]`，O2 `containers[]` 的 `episodes` 容器，O3 集清單的 `getSeason` 與 `getUserState`，O4 首頁「繼續觀看」排的 `getSet`。O5、O6 要播放：從「繼續觀看」卡片播 1 次，30 秒內停止，確認 `mediaPayload` 的 `playhead` 與 `getUpNext`。lead 決定做 O5、O6，和第 21、30 項同一次 Disney+ 租約，播放只做 1 次，和第 30 項共用。只記端點名稱、欄位名稱、型別與「相同或不同」，不記值、片名、id。帳號中沒有看過一部分的影集時，先用 Disney+ 租約播 1 部 1 分鐘，再做 O1～O4 | `handoff/USER-DSN-PROGRESS-READ.md`、`wt/lead-build/dsnprog-obs-pm.md`（DSN-PROGRESS-READ） | sa（寫 REQ），lead。O1～O4 是 DSN-PROGRESS-READ 的派工前提 |
 | 32 | Netflix 設定檔選擇畫面與點設定檔的請求：(1) 選擇畫面的 `reactContext.models` 鍵名，與畫面上選擇畫面元素的 class 名稱（確認 PR #359 的判斷字串）。(2) 點設定檔時送的請求：CDP `Network.requestWillBeSent` 只記方法、路徑與 `operationName`，不記 header 與參數值。(3) 這個請求的回應有沒有 `Set-Cookie`，只記有沒有與 cookie 名稱，不記值。不播放，用下一次 Netflix 租約。點設定檔時選 omniplay 用的同一個設定檔。2026-12-18 已做（`docs/qa/DEF-NF-PINOT-NOCACHE.md`，63890533） | `wt/lead-build/pinot-gate-obs-pm.md`（DEF-NF-PINOT-NOCACHE，issue #354） | lead（決定修正的做法） |
+| 33 | Netflix `/browse` 原始 HTML 中 Pinot 快取的位置：包含 `ROOT_QUERY` 的 `<script>` 開頭 80 個字元。只保留識別字與符號，字串值換成 `…`。用 CDP `Network.getResponseBody` 讀，HTML 不存檔。不播放，下一次 Netflix 租約。同一次租約，qa 也用 DEF-NF-PINOT-GATE 合併後的執行檔跑 `catalog home`，記錄它印的結構行 | `wt/lead-build/pinot-gate-next.md`（DEF-NF-PINOT-GATE） | lead（判斷 A 或 B，定修正做法） |
 
 ## 選做（只開搜尋，不播放）
 
@@ -65,4 +66,4 @@
 
 - TD-NF-HOME-PINOT（PR #351）的 qa 帳號實測和第 18～27 項用同一次 Netflix 租約。
 - 只記版面、欄位名稱與數值。不截服務內容的畫面，不記帳號資料。
-- 第 1～5、7～9、11～32 項的結果出來前，這些項目對應的程式不改。
+- 第 1～5、7～9、11～33 項的結果出來前，這些項目對應的程式不改。

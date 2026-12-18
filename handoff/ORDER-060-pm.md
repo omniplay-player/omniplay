@@ -88,3 +88,10 @@
   - 其他條件式任務的前提也沒有滿足。
 - 下一次 Netflix 與 Disney+ 租約做完後，多數任務的前提會滿足，pm 再排序。
 
+## 更新 9（2026-12-18，DEF-NF-PINOT-GATE）
+
+- DEF-NF-PINOT-NOCACHE 的實測 FAIL。lead 判斷問題在 omniplay 讀 HTML 的方式，或拿到的 HTML 不同。
+- pm 登錄 DEF-NF-PINOT-GATE，列進 0.6.0 的目標任務。第 1 步只做診斷，派空出的 swe 名額。
+- 修正等下一次 Netflix 租約：qa 跑診斷，並做 NF-OBS-NEXT 第 33 項。
+- DEF-NF-PINOT-NOCACHE 不再派。
+

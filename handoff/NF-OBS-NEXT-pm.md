@@ -21,6 +21,7 @@
 | 32 | Netflix 設定檔選擇畫面與點設定檔的請求：(1) 選擇畫面的 `reactContext.models` 鍵名，與畫面上選擇畫面元素的 class 名稱（確認 PR #359 的判斷字串）。(2) 點設定檔時送的請求：CDP `Network.requestWillBeSent` 只記方法、路徑與 `operationName`，不記 header 與參數值。(3) 這個請求的回應有沒有 `Set-Cookie`，只記有沒有與 cookie 名稱，不記值。不播放，用下一次 Netflix 租約。點設定檔時選 omniplay 用的同一個設定檔。2026-12-18 已做（`docs/qa/DEF-NF-PINOT-NOCACHE.md`，63890533） | `wt/lead-build/pinot-gate-obs-pm.md`（DEF-NF-PINOT-NOCACHE，issue #354） | lead（決定修正的做法） |
 | 33 | Netflix `/browse` 原始 HTML 中 Pinot 快取的位置：包含 `ROOT_QUERY` 的 `<script>` 開頭 80 個字元。只保留識別字與符號，字串值換成 `…`。用 CDP `Network.getResponseBody` 讀，HTML 不存檔。不播放，下一次 Netflix 租約。同一次租約，qa 也用 DEF-NF-PINOT-GATE 合併後的執行檔跑 `catalog home`，記錄它印的結構行。2026-12-18 已做（`docs/qa/DEF-NF-PINOT-GATE.md`）：(A) 成立 | `wt/lead-build/pinot-gate-next.md`（DEF-NF-PINOT-GATE） | lead（判斷 A 或 B，定修正做法） |
 | 34 | Netflix `FetchMoreSections` 的 `extensions`：鍵名，與 `persistedQuery` 的 `id`、`version`（網頁程式的常數，可以記值）。另記請求本文有沒有 `query` 欄位（只記有或沒有）。用 CDP `Network.requestWillBeSent` 讀 `postData`。不記 `pageId`、cursor 與 header。不播放，下一次 Netflix 租約。2026-12-18 已做（`docs/qa/DEF-NF-PINOT-FETCHMORE.md`）：網頁版的 `id` 已換新值，version 相同 | qa `docs/qa/TD-NF-HOME-PINOT.md`「DEF-NF-PINOT-FETCHMORE：網頁版 `FetchMoreSections` 的常數」（42889484），lead 決定 122 | lead，swe（DEF-NF-PINOT-FETCHMORE） |
+| 35 | Netflix 首頁排的順序（DEF-NF-PINOT-ORDER）：開首頁 1 次，捲動前讀。(1) 快取 `ROOT_QUERY` → `pinotBrowsePage(...)` → `sections(...)` 的 `edges` 前 5 個區塊：`__typename`、`displayString`、`node` 的 key 名稱（刪掉參數）。(2) 同一次載入，畫面上前 5 排的名稱。(3) 開頁到畫面出現的 GraphQL `operationName` 清單（依時間），每個記回應有沒有含 `sections` 的路徑。(4) 有讀區塊的查詢時，它的回應前 5 個區塊的 `__typename` 與 `displayString`。(5) 重開首頁 1 次，重做 (1)、(2)。細項與判讀表照 `docs/triage/DEF-NF-PINOT-ORDER.md` 第 4 節。不記 id、cursor、URL、cookie。不播放，不用 omniplay，下一次 Netflix 租約 | `docs/triage/DEF-NF-PINOT-ORDER.md` 第 4 節 | lead（決定修正），triage |
 
 ## 選做（只開搜尋，不播放）
 
@@ -67,4 +68,4 @@
 
 - TD-NF-HOME-PINOT（PR #351）的 qa 帳號實測和第 18～27 項用同一次 Netflix 租約。
 - 只記版面、欄位名稱與數值。不截服務內容的畫面，不記帳號資料。
-- 第 1～5、7～9、11～34 項的結果出來前，這些項目對應的程式不改。
+- 第 1～5、7～9、11～35 項的結果出來前，這些項目對應的程式不改。

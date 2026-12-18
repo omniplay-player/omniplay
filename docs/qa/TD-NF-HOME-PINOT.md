@@ -96,11 +96,30 @@ data.page                       __typename PinotDefaultBrowsePage; id
 
 - W1 的 6 次回應共 41 個區塊，都是 `PinotCarouselSection`。
 
-### (3)、(4) 沒有做完
+### (3)、(4)
 
-- (3) 內嵌快取：qa 在 `netflix.reactContext` 中找名稱剛好是 `sections` 的鍵，沒有找到。`reactContext.models` 有 `graphql` 鍵。快取的鍵可能帶參數（例如 `sections(...)`），qa 的腳本沒有比對這種鍵名。
+- (3) 內嵌快取：17:44 時 qa 在 `netflix.reactContext` 中找名稱剛好是 `sections` 的鍵，沒有找到。18:20 的結果見下方 DEF-NF-PINOT-NOCACHE 一節：快取在 `models.graphql.data`，`ROOT_QUERY` 有 `pinotBrowsePage`。
 - (4) 「我的清單」排用哪個欄位：沒有記到每個區塊的欄位值。
-- 使用者在 17:41 開始播放，lead 指示等待期間不送新的 Netflix 請求。(3)、(4) 待使用者播完或下次租約再做。
+- 使用者在 17:41 開始播放，lead 指示等待期間不送新的 Netflix 請求。(4) 待下次租約。
+
+## DEF-NF-PINOT-NOCACHE：網頁版 `models.graphql` 的形狀（2026-12-18 18:20）
+
+- **交接：** lead `pinot-nocache-qa.md` 與它的回覆（使用者播完後開 `/browse` 1 次）。
+- **方式：** 使用者的播放在 18:18:58 停止。18:20:19 在 9336 開 `/browse` 1 次，每 0.5 秒檢查 `netflix.reactContext`。只用 `Runtime.evaluate` 讀鍵名、型別與數量，讀完回到 `about:blank`（約 20 秒）。沒有播放。
+- **設定檔選擇畫面：** 又出現 1 次。8 秒內選擇畫面沒有消失，照 lead 的決定點 #2 1 次。點了以後 500 ms 內 `reactContext` 出現，選擇畫面消失。
+
+| 項目 | 結果 |
+|---|---|
+| 1. `Object.keys(netflix.reactContext.models.graphql)` | `data`（只有這 1 個鍵） |
+| 2. `typeof ...graphql.data` | `object` |
+| 3. `data` 的鍵 | 371 個。前 15 個的名稱（刪掉 `:` 之後的參數）：`Genre` 2 個、`ROOT_QUERY`、`ProfileIcon` 與 `Profile` 各 5 個、`Notification` 2 個。有 `ROOT_QUERY` |
+| 4. `ROOT_QUERY` 的鍵（刪掉參數） | `__typename`、`genres`、`account`、`currentProfile`、`notifications`、`pinotBrowsePage`。有 `pinotBrowsePage` |
+| 5. 其他位置 | 不需要：鍵在 `models.graphql.data` |
+| `window` 上名稱含 `apollo`、`graphql`、`cache` 的全域變數 | `caches`、`Cache`、`CacheStorage`（瀏覽器內建）。沒有 `apollo` 或 `graphql` 的全域變數 |
+
+- `data` 的鍵中，參數部分有設定檔與通知的識別碼。qa 沒有記這些值，scratchpad 的檔案也已刪掉參數。
+- 網頁版選好設定檔後的 `/browse` 有 `src/catalog_pinot.rs` 要的路徑（`/models/graphql/data` → `ROOT_QUERY` → `pinotBrowsePage`）。
+- 網頁版這次先顯示設定檔選擇畫面。選擇畫面的 `models.graphql` 形狀 qa 沒有讀（點 #2 之前沒有讀）。omniplay 讀到的 `/browse` 是不是選擇畫面，log 看不出來 **[不確定]**。
 
 ## 原始資料
 

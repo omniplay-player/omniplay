@@ -36,6 +36,9 @@ pub struct Track {
     alt: Option<Vec<Cue>>,
     /// Characters of the original text that `alt` changes.
     alt_changed: usize,
+    /// Log lines that list the words `alt` changes (`subs_twterms::pair_lines`, REQ-PLAY-064).
+    /// Empty unless the word pair log option is on.
+    alt_pairs: Vec<String>,
 }
 
 impl Track {
@@ -73,6 +76,16 @@ impl Track {
         self.alt_changed
     }
 
+    /// Log lines that list the words the alternative cues change (empty when not set).
+    pub fn alt_pairs(&self) -> &[String] {
+        &self.alt_pairs
+    }
+
+    /// Set the log lines of `alt_pairs`.
+    pub fn set_alt_pairs(&mut self, lines: Vec<String>) {
+        self.alt_pairs = lines;
+    }
+
     /// Set the alternative cues: one per cue, same times and settings, only the text changed.
     /// `changed`: characters of the original text that they change.
     pub fn set_alt(&mut self, alt: Vec<Cue>, changed: usize) -> Result<()> {
@@ -104,7 +117,7 @@ pub fn parse(text: &str) -> Result<Track> {
     let mut cues: Vec<Cue> = blocks.filter_map(|b| parse_block(&b)).collect();
     cues.sort_by(|a, b| a.start.total_cmp(&b.start));
     let max_dur = cues.iter().map(|c| c.end - c.start).fold(0.0, f64::max);
-    Ok(Track { cues, max_dur, alt: None, alt_changed: 0 })
+    Ok(Track { cues, max_dur, ..Track::default() })
 }
 
 /// Merge HLS WebVTT segments (in playlist order) into one WebVTT document for `parse`

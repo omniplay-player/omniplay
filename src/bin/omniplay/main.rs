@@ -12,7 +12,8 @@ fn main() -> anyhow::Result<()> {
     // First, while main is the only thread: it sets a Vulkan loader variable (TD-PSS-VULKAN).
     omniplay::gpu_select::init();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    // `--sub-twterms on|off` works with every command (REQ-PLAY-059).
+    // `--sub-twterms on|off` (REQ-PLAY-059) and `--sub-twterms-log` (REQ-PLAY-064) work with
+    // every command.
     omniplay::subs_twterms::init(&mut args);
     match args.split_first() {
         None => commands::run("browse", &[]),

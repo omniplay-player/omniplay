@@ -1208,6 +1208,27 @@ OMNIPLAY_SUB_TWTERMS=0 omniplay play 80000000
 - 參數與環境變數的優先順序仍比記住的選擇高。
 - log 印 `subs twterms on lang=<語言> changed=<改動的字數>` 或 `subs twterms off lang=<語言>`。log 不印字幕內容。
 
+列出換掉的詞（預設關閉）：
+
+- 參數 `--sub-twterms-log` 開啟。這個參數不帶值。所有指令都有這個參數。
+- 沒有參數時，看環境變數 `OMNIPLAY_SUB_TWTERMS_LOG`。`1` 是開啟，`0` 是關閉。
+- 2 種都沒有設定時是關閉。
+- 環境變數是其他的值時，程式在 stderr 印 1 行警告，當成關閉。
+- 這個選項不存進 `settings.json`。面板上沒有這個項目。
+
+```
+omniplay test-play --subs zh-TW.vtt --sub-lang zh-TW --sub-twterms-log
+OMNIPLAY_SUB_TWTERMS_LOG=1 omniplay play 80000000
+```
+
+- 開啟時，`subs twterms on` 那行之後，每個詞對印 1 行 `subs twterms pair <原詞> -> <新詞> x<次數>`。
+- 1 次比對換掉的整個詞組是 1 個詞對。例如 `打開文件夾 -> 開啟資料夾`。例外表的詞沒有換，不列出。
+- 次數多的在前。次數相同時，照原詞的 Unicode 順序。
+- 最多印 100 行。超過時，第 101 行印 `subs twterms pair ... <剩下的詞對數> more`。
+- 沒有換掉任何詞、轉換關閉或語言不轉換時，不印詞對。
+- 在面板把「台灣用語」切成開啟時，程式再印 1 次詞對。
+- log 只印詞對與次數，不印整句字幕、時間碼、片名或 id。log 只寫到 stderr，不寫檔。
+
 ### 5.3 環境變數的舊名稱
 
 給使用者的環境變數有 3 個：`OMNIPLAY_SUB_LANG`、`OMNIPLAY_SUB_BG_OPACITY`、`OMNIPLAY_NO_AUDIO`。舊名稱 `NFVIEW_SUB_LANG`、`NFVIEW_SUB_BG_OPACITY`、`NFVIEW_NO_AUDIO` 仍有效。
@@ -1216,6 +1237,7 @@ OMNIPLAY_SUB_TWTERMS=0 omniplay play 80000000
 - 值是空字串時，程式當作沒有設定。
 - 第 9 節的開發用環境變數不改名，仍用 `NFVIEW_` 開頭。
 - `OMNIPLAY_SUB_TWTERMS` 是 0.5.0 新增的變數（5.2 節），沒有舊名稱。
+- `OMNIPLAY_SUB_TWTERMS_LOG` 是 0.6.0 新增的變數（5.2 節），沒有舊名稱。
 
 ## 6. 快捷鍵
 

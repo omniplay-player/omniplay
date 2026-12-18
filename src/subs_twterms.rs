@@ -19,7 +19,10 @@
 //! converted once after the parse (`apply`); both texts are kept (`subs::Track::set_alt`) so the
 //! panel switch (`set_enabled`) needs no new download.
 //!
-//! The log has the language and the changed character count, never the subtitle text.
+//! The log has the language and the changed character count, never the subtitle text. With the
+//! word pair log option (`--sub-twterms-log` or `OMNIPLAY_SUB_TWTERMS_LOG=1`, REQ-PLAY-064, lead
+//! decision 118) it also lists each changed word and its count, never a whole sentence. The
+//! pairs are counted in the conversion loop, only when the option is on.
 
 use crate::subs::{Cue, Track};
 use std::collections::HashMap;
@@ -38,6 +41,35 @@ pub const ARG: &str = "--sub-twterms";
 pub const ENV: &str = "SUB_TWTERMS";
 /// `settings.json` field.
 const SETTING: &str = "sub_twterms";
+/// Command line option of the word pair log (REQ-PLAY-064), no value.
+pub const LOG_ARG: &str = "--sub-twterms-log";
+/// `userenv` name: `OMNIPLAY_SUB_TWTERMS_LOG`.
+pub const LOG_ENV: &str = "SUB_TWTERMS_LOG";
+/// Most word pair lines in the log for one track (REQ-PLAY-064).
+const MAX_PAIR_LINES: usize = 100;
+
+/// Changed words and their counts: (original, replacement) -> count.
+pub type Pairs = HashMap<(String, String), usize>;
+
+/// Add one changed word to `pairs`, if counting.
+fn count(pairs: &mut Option<&mut Pairs>, from: &str, to: &str) {
+    if let Some(p) = pairs {
+        *p.entry((from.to_string(), to.to_string())).or_default() += 1;
+    }
+}
+
+/// The log lines for `pairs` (REQ-PLAY-064): `subs twterms pair <original> -> <new> x<count>`,
+/// highest count first, then original in Unicode order. At most 100 lines; when there are more
+/// pairs, one more line `subs twterms pair ... <rest> more`. No pairs: no lines.
+pub fn pair_lines(pairs: &Pairs) -> Vec<String> {
+    let mut v: Vec<(&(String, String), &usize)> = pairs.iter().collect();
+    v.sort_by(|(a, an), (b, bn)| bn.cmp(an).then_with(|| a.cmp(b)));
+    let mut lines: Vec<String> = v.iter().take(MAX_PAIR_LINES).map(|((f, t), n)| format!("subs twterms pair {f} -> {t} x{n}")).collect();
+    if v.len() > MAX_PAIR_LINES {
+        lines.push(format!("subs twterms pair ... {} more", v.len() - MAX_PAIR_LINES));
+    }
+    lines
+}
 
 /// The subtitle language is Traditional Chinese (REQ-PLAY-057). Case does not matter.
 /// `zh-Hans`, `zh-CN`, plain `zh`, other languages and unknown names (for example a `--subs`
@@ -107,13 +139,15 @@ impl Stage {
         }
     }
 
-    /// Convert `s` into `out`. Returns the changed characters of `s`.
-    fn apply(&self, s: &str, out: &mut String) -> usize {
+    /// Convert `s` into `out`. Returns the changed characters of `s`. Counts each changed word
+    /// in `pairs`, if given.
+    fn apply(&self, s: &str, out: &mut String, mut pairs: Option<&mut Pairs>) -> usize {
         let mut changed = 0;
         self.scan(s, |src, e| match e {
             Some(e) => {
                 if e.to != src {
                     changed += src.chars().count();
+                    count(&mut pairs, src, &e.to);
                 }
                 out.push_str(&e.to);
             }
@@ -161,34 +195,43 @@ impl Converter {
 
     /// Convert `s`. Returns the text and the changed characters of `s`.
     pub fn convert(&self, s: &str) -> (String, usize) {
+        self.convert_counting(s, None)
+    }
+
+    /// As `convert`; also counts each changed word in `pairs`, if given. A changed word is the
+    /// unit of one match: a whole phrase of a longest match is one pair. Exception words do not
+    /// change, so they are not counted.
+    pub fn convert_counting(&self, s: &str, mut pairs: Option<&mut Pairs>) -> (String, usize) {
         let mut out = String::with_capacity(s.len() + 8);
         // Stage 1 output that stage 2 still converts.
         let mut open = String::new();
         let mut changed = 0;
         self.phrases.scan(s, |src, e| match e {
             Some(e) if e.user => {
-                changed += self.variants.apply(&open, &mut out);
+                changed += self.variants.apply(&open, &mut out, pairs.as_deref_mut());
                 open.clear();
                 if e.to != src {
                     changed += src.chars().count();
+                    count(&mut pairs, src, &e.to);
                 }
                 out.push_str(&e.to);
             }
             Some(e) => {
                 if e.to != src {
                     changed += src.chars().count();
+                    count(&mut pairs, src, &e.to);
                 }
                 open.push_str(&e.to);
             }
             None => open.push_str(src),
         });
-        changed += self.variants.apply(&open, &mut out);
+        changed += self.variants.apply(&open, &mut out, pairs);
         (out, changed)
     }
 
     /// The cues of `track` with the text of each span converted. Returns them and the changed
-    /// characters.
-    pub fn convert_cues(&self, track: &Track) -> (Vec<Cue>, usize) {
+    /// characters. Counts each changed word in `pairs`, if given.
+    pub fn convert_cues(&self, track: &Track, mut pairs: Option<&mut Pairs>) -> (Vec<Cue>, usize) {
         let mut changed = 0;
         let cues = track
             .cues()
@@ -196,7 +239,7 @@ impl Converter {
             .map(|c| {
                 let mut c = c.clone();
                 for span in c.lines.iter_mut().flatten() {
-                    let (t, n) = self.convert(&span.text);
+                    let (t, n) = self.convert_counting(&span.text, pairs.as_deref_mut());
                     span.text = t;
                     changed += n;
                 }
@@ -217,23 +260,32 @@ fn converter() -> &'static Converter {
 /// When `lang` is Traditional Chinese: convert `track` once and keep the result next to the
 /// original (`Track::alt`). Logs one line: `subs twterms on lang=<lang> changed=<n>` when the
 /// conversion is on, `subs twterms off lang=<lang>` when it is off. Other languages: no change,
-/// no log.
+/// no log. With the word pair log option on, the pairs are counted and kept
+/// (`Track::alt_pairs`), and `log_state` prints them.
 pub fn apply(track: &mut Track, lang: &str) {
     if !eligible(lang) {
         return;
     }
-    let (cues, changed) = converter().convert_cues(track);
+    let mut pairs = log_pairs().then(Pairs::new);
+    let (cues, changed) = converter().convert_cues(track, pairs.as_mut());
     if let Err(e) = track.set_alt(cues, changed) {
         eprintln!("[subs] warning: twterms not used: {e}");
         return;
     }
+    if let Some(p) = pairs {
+        track.set_alt_pairs(pair_lines(&p));
+    }
     log_state(lang, track);
 }
 
-/// The log line for the state of a converted track.
+/// The log lines for the state of a converted track: `subs twterms on ...` and, with the word
+/// pair log option, its pairs (REQ-PLAY-064); or `subs twterms off ...` (no pairs).
 pub fn log_state(lang: &str, track: &Track) {
     if enabled() {
         eprintln!("[subs] subs twterms on lang={lang} changed={}", track.alt_changed());
+        for l in track.alt_pairs() {
+            eprintln!("[subs] {l}");
+        }
     } else {
         eprintln!("[subs] subs twterms off lang={lang}");
     }
@@ -242,11 +294,48 @@ pub fn log_state(lang: &str, track: &Track) {
 /// `--sub-twterms <value>` from the command line, set once by `init`.
 static ARG_VALUE: OnceLock<Option<String>> = OnceLock::new();
 
-/// Take `--sub-twterms <value>` out of `args` (it works for every command) and keep its value
-/// for `enabled`. Call once at start, before any track is loaded. A missing value counts as
-/// not valid (warning, next source).
+/// The word pair log option, set once by `init`. Not set (unit tests): off.
+static LOG_PAIRS: OnceLock<bool> = OnceLock::new();
+
+/// Take `--sub-twterms <value>` and `--sub-twterms-log` out of `args` (they work for every
+/// command) and keep them for `enabled` and `log_pairs`. Call once at start, before any track
+/// is loaded. A missing value of `--sub-twterms` counts as not valid (warning, next source).
 pub fn init(args: &mut Vec<String>) {
+    // The flag first: `--sub-twterms --sub-twterms-log` must not take it as the value.
+    let flag = take_flag(args);
     let _ = ARG_VALUE.set(take_arg(args));
+    let env = crate::userenv::lookup(LOG_ENV);
+    let (on, warning) = resolve_log(flag, env.as_ref().map(|(k, v)| (k.as_str(), v.as_str())));
+    if let Some(w) = warning {
+        eprintln!("warning: {w}");
+    }
+    let _ = LOG_PAIRS.set(on);
+}
+
+/// The word pair log option is on (REQ-PLAY-064). Default off.
+pub fn log_pairs() -> bool {
+    LOG_PAIRS.get().copied().unwrap_or(false)
+}
+
+/// Remove each `--sub-twterms-log` from `args`. True when there was one.
+fn take_flag(args: &mut Vec<String>) -> bool {
+    let n = args.len();
+    args.retain(|a| a != LOG_ARG);
+    args.len() != n
+}
+
+/// The word pair log option from its sources (REQ-PLAY-064): `--sub-twterms-log` on; else the
+/// environment (`env`: variable name and value) `1` on, `0` off, other values a warning and
+/// off; else off. It is never saved.
+fn resolve_log(flag: bool, env: Option<(&str, &str)>) -> (bool, Option<String>) {
+    if flag {
+        return (true, None);
+    }
+    match env {
+        Some((_, "1")) => (true, None),
+        Some((_, "0")) | None => (false, None),
+        Some((k, v)) => (false, Some(format!("{k}={v:?}: use 1 or 0; the word pair log is off"))),
+    }
 }
 
 /// Remove each `--sub-twterms <value>` from `args`; the last value wins.
@@ -491,7 +580,7 @@ mod tests {
         assert_eq!(t.cues().len(), 1500);
         let c = converter();
         let start = Instant::now();
-        let (cues, changed) = c.convert_cues(&t);
+        let (cues, changed) = c.convert_cues(&t, None);
         let ms = start.elapsed().as_secs_f64() * 1000.0;
         eprintln!("twterms speed: {} cues, changed={changed}, {ms:.1} ms", cues.len());
         if !cfg!(debug_assertions) {
@@ -517,6 +606,93 @@ mod tests {
         assert!(!on);
         assert_eq!(w.len(), 2);
         assert!(w[1].contains("OMNIPLAY_SUB_TWTERMS") && w[1].contains("1 or 0"), "{w:?}");
+    }
+
+    /// Pairs of `lines`, as one cue each, through the program converter.
+    fn pairs_of(lines: &[&str]) -> Vec<String> {
+        let lines: Vec<String> = lines.iter().map(|s| s.to_string()).collect();
+        let t = subs::parse(&vtt(&lines)).unwrap();
+        let mut p = Pairs::new();
+        converter().convert_cues(&t, Some(&mut p));
+        pair_lines(&p)
+    }
+
+    /// REQ-PLAY-064 (1): counts, highest first.
+    #[test]
+    fn twterms_pairs_counted_and_sorted() {
+        assert_eq!(pairs_of(&["請安裝軟件", "這個視頻", "<i>軟件</i>更新"]), ["subs twterms pair 軟件 -> 軟體 x2", "subs twterms pair 視頻 -> 影片 x1"]);
+    }
+
+    /// REQ-PLAY-064 (2): one longest match is one pair, not single characters. The dictionary
+    /// has `打開` and `文件夾`, not `打開文件夾`: 2 pairs (issue #353, question to lead).
+    #[test]
+    fn twterms_pairs_whole_phrase() {
+        assert_eq!(pairs_of(&["服務器"]), ["subs twterms pair 服務器 -> 伺服器 x1"]);
+        assert_eq!(pairs_of(&["打開文件夾"]), ["subs twterms pair 打開 -> 開啟 x1", "subs twterms pair 文件夾 -> 資料夾 x1"]);
+    }
+
+    /// REQ-PLAY-064 (3): exception words do not change and are not listed.
+    #[test]
+    fn twterms_pairs_skip_exceptions() {
+        assert!(pairs_of(&["這個項目的質量很好"]).is_empty());
+        assert!(pairs_of(&["no change"]).is_empty());
+    }
+
+    /// REQ-PLAY-064 (4): at most 100 pair lines, then `... <rest> more`.
+    #[test]
+    fn twterms_pairs_limit() {
+        let p: Pairs = (0..101).map(|i| ((format!("w{i:03}"), format!("t{i:03}")), 1)).collect();
+        let lines = pair_lines(&p);
+        assert_eq!(lines.len(), 101);
+        assert_eq!(lines[0], "subs twterms pair w000 -> t000 x1");
+        assert_eq!(lines[99], "subs twterms pair w099 -> t099 x1");
+        assert_eq!(lines[100], "subs twterms pair ... 1 more");
+        let p: Pairs = (0..100).map(|i| ((format!("w{i:03}"), "t".to_string()), 1)).collect();
+        assert_eq!(pair_lines(&p).len(), 100);
+        assert!(pair_lines(&Pairs::new()).is_empty());
+    }
+
+    /// REQ-PLAY-064 (5): same count, original in Unicode order.
+    #[test]
+    fn twterms_pairs_tie_unicode_order() {
+        let p: Pairs = [(("視頻", "影片"), 1), (("軟件", "軟體"), 1), (("網絡", "網路"), 3)].into_iter().map(|((f, t), n)| ((f.to_string(), t.to_string()), n)).collect();
+        assert!('視' < '軟');
+        assert_eq!(pair_lines(&p), ["subs twterms pair 網絡 -> 網路 x3", "subs twterms pair 視頻 -> 影片 x1", "subs twterms pair 軟件 -> 軟體 x1"]);
+    }
+
+    /// Counting does not change the conversion result; option off (unit tests): no pairs kept.
+    #[test]
+    fn twterms_pairs_same_result_and_off_by_default() {
+        let (input, _): (Vec<String>, Vec<String>) = corpus().into_iter().unzip();
+        let t = subs::parse(&vtt(&input)).unwrap();
+        let mut p = Pairs::new();
+        let counted = converter().convert_cues(&t, Some(&mut p));
+        let plain = converter().convert_cues(&t, None);
+        assert_eq!(counted.1, plain.1);
+        assert_eq!(counted.0.iter().map(text).collect::<Vec<_>>(), plain.0.iter().map(text).collect::<Vec<_>>());
+        assert!(!p.is_empty());
+        assert!(!log_pairs());
+        let mut t = t;
+        apply(&mut t, "zh-TW");
+        assert!(t.alt_changed() > 0 && t.alt_pairs().is_empty());
+    }
+
+    /// REQ-PLAY-064: flag on; environment 1 on, 0 off, other values warn and off; default off.
+    #[test]
+    fn twterms_log_option_sources() {
+        let env = |v| Some(("OMNIPLAY_SUB_TWTERMS_LOG", v));
+        assert_eq!(resolve_log(false, None), (false, None));
+        assert_eq!(resolve_log(true, None), (true, None));
+        assert_eq!(resolve_log(true, env("0")), (true, None));
+        assert_eq!(resolve_log(false, env("1")), (true, None));
+        assert_eq!(resolve_log(false, env("0")), (false, None));
+        let (on, w) = resolve_log(false, env("abc"));
+        assert!(!on);
+        assert!(w.unwrap().contains("OMNIPLAY_SUB_TWTERMS_LOG"));
+        let mut a: Vec<String> = ["test-play", "--sub-twterms-log", "--subs", "x.vtt", "--sub-twterms-log"].map(String::from).to_vec();
+        assert!(take_flag(&mut a));
+        assert_eq!(a, ["test-play", "--subs", "x.vtt"]);
+        assert!(!take_flag(&mut a));
     }
 
     #[test]

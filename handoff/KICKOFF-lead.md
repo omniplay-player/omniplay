@@ -2351,3 +2351,23 @@ lead 的補充 5 的 commit 用了全域設定的身分（真實姓名與 gmail�
 3. **鍵盤開啟：** 選單鍵與 `Shift`+`F10` 用現有的 `key=` 動作，鍵名由 designer 照現有 `key=` 的寫法定，寫進設計文件與 `docs/usage.md`。
 4. **點選單外面、失去焦點：** 用現有的 `tap=` 與視窗焦點的腳本動作。沒有失去焦點的動作時，designer 在設計文件寫明怎麼測，不另開任務。
 5. `rtap=` 只在腳本中使用，不影響一般執行。
+
+### lead 決定 122：Pinot 的 `FetchMoreSections` 回 `errors`（2026-12-18）
+
+依據：qa 重做 TD-NF-HOME-PINOT 驗收 6（`docs/qa/TD-NF-HOME-PINOT.md`「驗收 6 重做」，bf9d1609）。快取讀到了（決定 120 生效），之後 omniplay 送的 `FetchMoreSections` 回應有 `errors`，種類 `graphql error`。網頁版同時的 12 次都成功。錯誤內容沒有記錄。
+
+**和網頁版的差異（讀程式與 qa 的 (1) 節）：**
+
+- (a) 網頁版送 29 個 `imageParamsFor*`。omniplay 只送搜尋請求有的 20 個，少 9 個（`fetch_more_body` 的註解寫明「沒有記錄值，不送」）。persisted query 的變數若是必填，少了會整個請求回錯誤。lead 判斷這是最可能的原因 **[不確定]**。
+- (b) persisted query 的 `id` 與 `version` 是 2026-12-17 觀察的常數，網頁版改版時會失效。
+- (c) `carouselPageSize`：omniplay 依用途送 13 或 45，網頁版是 13。
+
+**做法：**
+
+1. **qa 先補資料（不用租約）：** 從 TD-NF-HOME-PINOT 已有的 `requestWillBeSent` 原始資料（qa scratchpad，W1 與今天的重做），寫下 `FetchMoreSections` 的 `extensions.persistedQuery` 的 `id`、`version`，以及 29 個 `imageParamsFor*` 的完整值。這些是網頁程式的常數，不是帳號資料，可以 commit。沒有 `extensions` 的紀錄時，列進 NF-OBS-NEXT 下一次的租約。
+2. **修正任務（DEF-NF-PINOT-GATE 第 3 步，同一個任務 ID，pm 指示時派）：**
+   - `graphql error` 時印 1 行結構診斷：`errors` 的數目，各錯誤的 `extensions` 中的分類鍵（例如 `classification`、`errorType`、`code`）與 `path`。不印 `message` 全文（可能含值），只在 `message` 符合「變數名稱」的固定樣式時印出變數名稱。
+   - 照 qa 補的資料送 29 個 `imageParamsFor*`，`persistedQuery` 的 `id`、`version` 照最新的觀察。
+   - `carouselPageSize` 的 45 保留（排的下一批），首頁第 1 次用 13（和網頁版相同）。
+   - 不加請求種類，不加網頁版沒有的變數。
+3. qa 帳號實測照 TD-NF-HOME-PINOT 驗收 6。仍失敗時，用第 2 點的診斷行決定下一步。

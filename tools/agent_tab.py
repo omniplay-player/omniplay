@@ -10,6 +10,8 @@ herdr starts an agent only in an "available shell": the foreground process group
 the shell's own and has no other process in it. A new fish pane runs its startup and prompt jobs
 (title hooks, async prompt workers) in that group for about 2 s, so the script waits for the
 shell, retries `agent start` on agent_pane_busy, and closes the tab it created when it fails.
+The wait and the retries share one time limit (READY_WAIT); on failure the last line names the
+foreground processes (names only, no arguments).
 """
 import json
 import os
@@ -18,11 +20,17 @@ import sys
 import time
 
 WS = os.environ.get("NF_WORKSPACE", "w1A")
-SHELL_WAIT = 30.0  # s, upper limit to wait for the shell after tab create
+# READY_WAIT: total time from tab create for the shell to become available and for agent start
+# to stop returning agent_pane_busy. A normal fish pane is ready in 0.5-2.5 s (startup title jobs
+# plus the tide async prompt, 21 test tabs at load 6-31 on 16 cores). The 2 failures of 2026-12-18
+# each ran about 50 s: the old 30 s shell wait ran out and all 10 tries (about 10 s) were busy.
+# 90 s is about 2 times that, and the agent readiness wait after it is 60 s.
+READY_WAIT = 90.0  # s
 POLL = 0.2  # s, between process-info samples
 STABLE = 3  # consecutive available samples (>= 0.4 s) before agent start
-START_TRIES = 10  # agent start attempts on agent_pane_busy
-START_GAP = 1.0  # s, between those attempts
+START_GAP = 1.0  # s, after agent_pane_busy before checking the shell again
+clock = time.monotonic  # replaced in tests
+sleep = time.sleep
 
 
 class Fail(Exception):
@@ -56,48 +64,68 @@ def find_pane(o):
     return find_key(o, "pane_id")
 
 
+def process_info(pane):
+    info = herdr("pane", "process-info", "--pane", pane, check=False)
+    return (info.get("result") or {}).get("process_info") or {}, info.get("error")
+
+
 def shell_available(pane):
     """Same test as herdr's agent start: the foreground group is the shell's and holds only it."""
-    info = herdr("pane", "process-info", "--pane", pane, check=False)
-    p = (info.get("result") or {}).get("process_info") or {}
+    p, _ = process_info(pane)
     sh = p.get("shell_pid")
     procs = p.get("foreground_processes") or []
     return bool(sh) and p.get("foreground_process_group_id") == sh and procs and all(x.get("pid") == sh for x in procs)
 
 
-def wait_shell(pane):
-    end = time.monotonic() + SHELL_WAIT
+def foreground(pane):
+    """One line for a failure: shell pid, foreground group, process names (no arguments)."""
+    p, err = process_info(pane)
+    if err:
+        return f"process-info error {err.get('code') if isinstance(err, dict) else err}"
+    names = [(str(x.get("name") or "?").split() or ["?"])[0][:32] for x in p.get("foreground_processes") or []]
+    return (f"shell_pid={p.get('shell_pid')} foreground_process_group_id={p.get('foreground_process_group_id')}"
+            f" foreground={','.join(names) or '-'}")
+
+
+def wait_shell(pane, deadline):
     ok = 0
-    while time.monotonic() < end:
+    while clock() < deadline:
         ok = ok + 1 if shell_available(pane) else 0
         if ok >= STABLE:
             return True
-        time.sleep(POLL)
+        sleep(POLL)
     return False
 
 
-def start_agent(name, pane, extra):
-    for i in range(START_TRIES):
+def start_agent(name, pane, extra, deadline):
+    """Wait for the shell, then agent start; on agent_pane_busy wait again until the deadline.
+
+    Never sends agent start while the shell is not available. Raises Fail with the foreground
+    processes when the deadline passes."""
+    tries, busy = 0, None
+    while True:
+        if not wait_shell(pane, deadline):
+            why = f"{busy} ({tries} tries in {READY_WAIT:g} s)" if busy else f"shell not available after {READY_WAIT:g} s"
+            raise Fail(f"agent not ready in {pane}: {why}; {foreground(pane)}")
         st = herdr("agent", "start", name, "--kind", "claude", "--pane", pane, "--timeout", "60000", "--", *extra, check=False)
-        if st.get("error", {}).get("code") != "agent_pane_busy" or i == START_TRIES - 1:
+        tries += 1
+        if st.get("error", {}).get("code") != "agent_pane_busy":
             return st
-        time.sleep(START_GAP)
-    return st
+        busy = st["error"]
+        sleep(START_GAP)
 
 
 def run(label, name, cwd, handoff, issue, extra, created):
     tab = herdr("tab", "create", "--workspace", WS, "--label", label, "--cwd", cwd)
+    deadline = clock() + READY_WAIT
     created["tab"] = find_key(tab, "tab_id")
     pane = find_pane(tab)
     if not pane:
         raise Fail(f"no pane id in {tab}")
-    wait_shell(pane)
-    st = start_agent(name, pane, extra)
+    st = start_agent(name, pane, extra, deadline)
     code = st.get("error", {}).get("code")
     if code == "agent_name_taken":
         raise Fail(f"agent name {name} taken; pick another (e.g. nf-{name})")
-    if code == "agent_pane_busy":
-        raise Fail(f"agent not ready in {pane}: {st['error']} ({START_TRIES} tries)")
     if "error" in st:
         screen = herdr("pane", "read", pane, "--source", "visible", check=False)
         text = json.dumps(screen, ensure_ascii=False)

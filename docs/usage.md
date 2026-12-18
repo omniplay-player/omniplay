@@ -1546,6 +1546,7 @@ NFVIEW_UI_SCRIPT='2:key=space;3:seek=11;6:shot=/tmp/a.png;7:key=c;9:shot=/tmp/b.
 | `move=<x>,<y>` | 把滑鼠移到這個位置，單位是 point |
 | `tap=<x>,<y>` | 把滑鼠移到這個位置，再按 1 下左鍵 |
 | `drag=<x>,<y>,<dx>,<dy>` | 把滑鼠移到 `x,y`，按住左鍵，分 10 步移動 `dx,dy`，再放開。單位是 point。測試顯示沒有視窗管理員的指標，所以視窗不會真的移動。log 有 `window drag start`。 |
+| `maximize=on`、`maximize=off` | 把視窗最大化或還原。視窗最大化時，`drag=` 不移動視窗，log 有 `window drag skipped (maximized)`，沒有 `window drag start`。 |
 
 `NFVIEW_UI_LAYOUT=1` 時，控制列、字幕位置或 `buffered=` 改變時，log 印 1 行 `[ui] layout`。`bar=` 是控制列與各按鈕的矩形，控制列隱藏時是 `bar=hidden`。`subs=` 是字幕區的矩形，沒有字幕時是 `subs=none`。控制列的項目名稱與 `style=` 的欄位見 `docs/design/UX-STYLE-PLAYER.md` 第 6 節。
 

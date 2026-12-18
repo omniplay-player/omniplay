@@ -510,7 +510,13 @@ impl Model {
     pub fn row_page(&mut self, i: usize, right: bool, now: Instant) {
         let vis = self.home.vis_cols.max(1);
         let Some(r) = self.home.rows.get_mut(i) else { return };
-        let Some(left) = page_left(r.left, vis, r.row.items.len(), right) else { return };
+        let Some(left) = page_left(r.left, vis, r.row.items.len(), right) else {
+            // At the last loaded card: the arrow shows while the service has more (REQ-BRW-013).
+            if right {
+                self.maybe_more(i, now);
+            }
+            return;
+        };
         r.left = left;
         r.col = left;
         self.home.head.focus = None;
@@ -990,7 +996,7 @@ impl Model {
                 let row = Row { rank, id: RowId { generation, list_id: format!("mylist-{}", service.name()) }, context: LIST_CONTEXT.into(), name: NavPage::My.label().into(), length: 1, items: vec![item.clone()] };
                 let anchor = self.anchor();
                 let had = !self.home.rows.is_empty();
-                self.home.rows.insert(at, RowState { service, row, next: None, loading: false, failed: false, col: 0, left: 0 });
+                self.home.rows.insert(at, RowState { service, row, next: None, loading: false, failed: false, col: 0, left: 0, asked: None, end_wait: false });
                 if had && self.home.focus >= at {
                     self.home.focus += 1;
                 }

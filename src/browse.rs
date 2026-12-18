@@ -1102,17 +1102,6 @@ pub const ROW_JOBS: usize = 2;
 /// of the view (REQ-BRW-013).
 pub const PREFETCH_SCREENS: usize = 2;
 
-/// What `prefetch` says for one row.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Prefetch {
-    /// No request.
-    No,
-    /// Send the request: it starts at once.
-    Send,
-    /// Send the request: it waits, `ROW_JOBS` row requests run.
-    Wait,
-}
-
 /// Loaded cards right of the view: the view starts at column `left` and shows `vis` cards.
 pub fn ahead(left: usize, vis: usize, loaded: usize) -> usize {
     loaded.saturating_sub(left + vis)
@@ -1120,17 +1109,11 @@ pub fn ahead(left: usize, vis: usize, loaded: usize) -> usize {
 
 /// Whether a row asks for its next page (REQ-BRW-013): `left` is the first column of the
 /// row's scroll target, `vis` the cards of one screen, `loaded` the loaded cards, `more` the
-/// service has a next page, `busy` a request of the row is on its way or failed, `running`
-/// the row requests on their way (all rows).
-pub fn prefetch(left: usize, vis: usize, loaded: usize, more: bool, busy: bool, running: usize) -> Prefetch {
+/// service has a next page, `busy` a request of the row is on its way or failed. Whether the
+/// request waits (`ROW_JOBS` run) is the `Loader`'s decision (`Loader::submit`).
+pub fn prefetch(left: usize, vis: usize, loaded: usize, more: bool, busy: bool) -> bool {
     let vis = vis.max(1);
-    if !more || busy || ahead(left, vis, loaded) >= PREFETCH_SCREENS * vis {
-        Prefetch::No
-    } else if running >= ROW_JOBS {
-        Prefetch::Wait
-    } else {
-        Prefetch::Send
-    }
+    more && !busy && ahead(left, vis, loaded) < PREFETCH_SCREENS * vis
 }
 
 /// Runs jobs on worker threads, at most one per lane (`Job::lane`) at a time.
@@ -1180,7 +1163,8 @@ impl Loader {
         self.auth = auth;
     }
 
-    pub fn submit(&mut self, job: Job, pgen: u64) {
+    /// Send `job`. True: it waits (its lane runs a job, or `ROW_JOBS` row jobs run).
+    pub fn submit(&mut self, job: Job, pgen: u64) -> bool {
         if let Job::Home(s) | Job::Relogin(s) = job {
             // The rows of the home only: page rows stay (UX-NAV-BAR).
             self.rows.retain(|(j, _)| j.row_key().is_none_or(|(rs, tab, _)| rs != s || tab.is_some()));
@@ -1190,17 +1174,28 @@ impl Loader {
             // A waiting row job that could run has started already (`start_rows`).
             if self.row_free(key) {
                 self.start(job, pgen);
-                return;
+                return false;
             }
             match self.rows.iter_mut().find(|(j, _)| j.row_key() == Some(key)) {
                 Some(w) => *w = (job, pgen),
                 None => self.rows.push_back((job, pgen)),
             }
+            true
         } else if job.unqueued() || !self.busy.contains(&lane) {
             self.start(job, pgen);
+            false
         } else {
             self.queued.insert(lane, (job, pgen));
+            true
         }
+    }
+
+    /// Drop the waiting row jobs that `keep` refuses (TD-LOADER-STALE, `Model::drop_stale_rows`).
+    /// Running jobs go on. Returns the dropped jobs.
+    pub fn drop_stale(&mut self, keep: impl Fn(&Job, u64) -> bool) -> Vec<(Job, u64)> {
+        let (kept, dropped): (VecDeque<_>, VecDeque<_>) = std::mem::take(&mut self.rows).into_iter().partition(|(j, g)| keep(j, *g));
+        self.rows = kept;
+        dropped.into()
     }
 
     /// `service` was removed (M6): its waiting jobs go. A job of it that runs now ends on its
@@ -1531,6 +1526,12 @@ pub struct Model {
     next_gen: u64,
     /// Jobs to send (drained by the app into the `Loader`).
     pub out: Vec<(Job, u64)>,
+    /// The `request` lines in `logs` whose row job has not gone to the `Loader` yet: the
+    /// line, and the row (`row_submitted`).
+    req_lines: Vec<(usize, RowKey)>,
+    /// The browse view is not shown (play starts or runs): no waiting row job is needed
+    /// (`drop_stale_rows`). Set by the app.
+    pub away: bool,
     /// Log lines not yet printed.
     pub logs: Vec<String>,
     /// Playback asked for (B3-PLAY), taken by the app.
@@ -1626,6 +1627,8 @@ impl Model {
             gens: HashMap::new(),
             next_gen: 0,
             out: Vec::new(),
+            req_lines: Vec::new(),
+            away: false,
             logs: Vec::new(),
             play: None,
             notice: None,
@@ -2619,10 +2622,10 @@ impl Model {
     /// page when fewer than 2 screens of loaded cards are right of the view (REQ-BRW-013,
     /// `prefetch`). `left` is the target of the scroll animation, so a smooth scroll or a fling
     /// asks before it ends. The view at the last loaded card while the page is on its way: one
-    /// `end wait` line.
+    /// `end wait` line. The `request` line gets ` queued` when the `Loader` queues the job
+    /// (`row_submitted`).
     pub fn maybe_more(&mut self, i: usize, now: Instant) {
         let vc = self.home.vis_cols.max(1);
-        let running = self.home.rows.iter().filter(|r| r.loading).count();
         let Some(service) = self.home.rows.get(i).map(|r| r.service) else { return };
         let start = self.rows_of(service).start;
         let Some(r) = self.home.rows.get_mut(i) else { return };
@@ -2633,8 +2636,7 @@ impl Model {
             return;
         }
         let Some(from) = r.next else { return };
-        let go = prefetch(r.left, vc, len, true, r.loading || r.failed, running);
-        if go == Prefetch::No {
+        if !prefetch(r.left, vc, len, true, r.loading || r.failed) {
             return;
         }
         r.loading = true;
@@ -2648,9 +2650,76 @@ impl Model {
             None => Job::Row { service, index, row, from },
             Some(kind) => Job::PageRow { service, kind, index, row, from },
         };
+        let key = job.row_key();
         self.send(job, false);
-        let queued = if go == Prefetch::Wait { " queued" } else { "" };
-        self.log(now, format!("row={i} request from={from} ahead={ahead}{queued}"));
+        self.log(now, format!("row={i} request from={from} ahead={ahead}"));
+        if let Some(k) = key {
+            self.req_lines.push((self.logs.len() - 1, k));
+        }
+    }
+
+    /// Send the jobs of `out` to `loader`, after its waiting row jobs that are not needed any
+    /// more went (`drop_stale_rows`; before: a new home request removes them without a line).
+    pub fn submit_jobs(&mut self, loader: &mut Loader, now: Instant) {
+        self.drop_stale_rows(loader, now);
+        for (job, pgen) in std::mem::take(&mut self.out) {
+            let key = job.row_key();
+            let queued = loader.submit(job, pgen);
+            if let Some(k) = key {
+                self.row_submitted(k, queued);
+            }
+        }
+    }
+
+    /// The `Loader` took the row job of `key` (`Loader::submit`): its `request` line ends with
+    /// ` queued` when the job waits (all rows together, TD-LOADER-STALE).
+    fn row_submitted(&mut self, key: RowKey, queued: bool) {
+        let Some(i) = self.req_lines.iter().position(|(_, k)| *k == key) else { return };
+        let (line, _) = self.req_lines.remove(i);
+        if queued && let Some(l) = self.logs.get_mut(line) {
+            l.push_str(" queued");
+        }
+    }
+
+    /// The log lines not yet printed. The `request` lines are final: take them after the jobs
+    /// went to the `Loader`.
+    pub fn take_logs(&mut self) -> Vec<String> {
+        self.req_lines.clear();
+        std::mem::take(&mut self.logs)
+    }
+
+    /// A waiting row job is still needed (TD-LOADER-STALE): its generation is the current one,
+    /// its tab is shown, and the browse view is shown (`away` false).
+    fn row_wanted(&self, job: &Job, pgen: u64) -> bool {
+        !self.away && job.tab() == Some(self.nav.tab) && pgen == self.generation(Self::gen_key(job))
+    }
+
+    /// Drop the waiting row jobs that are not needed any more (`row_wanted`): after a page
+    /// switch, a profile switch, or when the browse view is left (play). Runs at each
+    /// `submit_jobs` (each frame), so every one of these times is covered. A running job is not
+    /// stopped: its reply is applied or dropped by its generation as before. A dropped row of
+    /// the current generation is not loading any more, so it asks again when it moves right
+    /// past the threshold (also back on its tab). One log line when a job goes.
+    fn drop_stale_rows(&mut self, loader: &mut Loader, now: Instant) {
+        let dropped = loader.drop_stale(|j, g| self.row_wanted(j, g));
+        if dropped.is_empty() {
+            return;
+        }
+        self.log(now, format!("loader drop stale rows={}", dropped.len()));
+        for (job, pgen) in dropped {
+            let (Some(tab), Some((service, _, index))) = (job.tab(), job.row_key()) else { continue };
+            if pgen != self.generation(Self::gen_key(&job)) {
+                // A new home or page replaces the rows (or they are gone).
+                continue;
+            }
+            self.with_tab(tab, |m| {
+                if let Some((_, rs)) = m.service_row(service, index) {
+                    rs.loading = false;
+                    rs.end_wait = false;
+                    rs.asked = None;
+                }
+            });
+        }
     }
 
     /// Click on a home tile (or `click=<row>,<col>`): focus it and open its details.
@@ -4708,10 +4777,10 @@ impl App {
     }
 
     fn flush(&mut self) {
-        for (job, pgen) in self.model.out.drain(..) {
-            self.loader.submit(job, pgen);
-        }
-        for l in self.model.logs.drain(..) {
+        // Play starts or runs: the waiting row jobs are not needed (TD-LOADER-STALE).
+        self.model.away = !matches!(self.mode, Mode::Browse);
+        self.model.submit_jobs(&mut self.loader, Instant::now());
+        for l in self.model.take_logs() {
             eprintln!("{l}");
         }
     }
@@ -7585,23 +7654,21 @@ mod tests {
         assert_eq!(l.waiting(), 0);
     }
 
-    /// REQ-BRW-013 (1)～(4): the prefetch decision, 6 cards a screen, 45 loaded.
+    /// REQ-BRW-013 (1)～(3): the prefetch decision, 6 cards a screen, 45 loaded. (4) is the
+    /// `Loader`'s (`prefetch_two_requests_at_once`).
     #[test]
     fn prefetch_decision() {
         // (1) First card 33 (left 32): 7 cards right of the view, request. First card 27: 13, none.
-        assert_eq!((ahead(32, 6, 45), prefetch(32, 6, 45, true, false, 0)), (7, Prefetch::Send));
-        assert_eq!((ahead(26, 6, 45), prefetch(26, 6, 45, true, false, 0)), (13, Prefetch::No));
+        assert_eq!((ahead(32, 6, 45), prefetch(32, 6, 45, true, false)), (7, true));
+        assert_eq!((ahead(26, 6, 45), prefetch(26, 6, 45, true, false)), (13, false));
         // The edge: 12 cards (2 screens) right, none; 11, request.
-        assert_eq!((ahead(27, 6, 45), prefetch(27, 6, 45, true, false, 0)), (12, Prefetch::No));
-        assert_eq!((ahead(28, 6, 45), prefetch(28, 6, 45, true, false, 0)), (11, Prefetch::Send));
+        assert_eq!((ahead(27, 6, 45), prefetch(27, 6, 45, true, false)), (12, false));
+        assert_eq!((ahead(28, 6, 45), prefetch(28, 6, 45, true, false)), (11, true));
         // (2) A request of the row on its way, or (3) failed: none. (3) No next page: none.
-        assert_eq!(prefetch(32, 6, 45, true, true, 1), Prefetch::No);
-        assert_eq!(prefetch(32, 6, 45, false, false, 0), Prefetch::No);
-        // (4) Two requests on their way: the third waits.
-        assert_eq!(prefetch(32, 6, 45, true, false, 1), Prefetch::Send);
-        assert_eq!(prefetch(32, 6, 45, true, false, 2), Prefetch::Wait);
+        assert!(!prefetch(32, 6, 45, true, true));
+        assert!(!prefetch(32, 6, 45, false, false));
         // At the last loaded card: 0 right, request.
-        assert_eq!((ahead(40, 6, 45), prefetch(40, 6, 45, true, false, 0)), (0, Prefetch::Send));
+        assert_eq!((ahead(40, 6, 45), prefetch(40, 6, 45, true, false)), (0, true));
     }
 
     /// A model whose rows 1, 2, 3 have 45 loaded cards and a next page; 6 cards a screen.
@@ -7659,14 +7726,16 @@ mod tests {
             m.drag_row(i, 32.0, t);
         }
         assert_eq!(row_jobs(&m), [1, 2, 3]);
-        assert!(m.logs.iter().any(|l| l.ends_with("row=3 request from=45 ahead=7 queued")), "{:?}", m.logs);
         let (started_tx, started) = mpsc::channel();
         let (release, release_rx) = mpsc::channel::<()>();
         let src = Arc::new(HeldRows { inner: fake(), started: Mutex::new(started_tx), release: Mutex::new(release_rx) });
         let mut l = Loader::new(netflix(src), Arc::new(|| {}));
-        for (job, g) in m.out.drain(..) {
-            l.submit(job, g);
-        }
+        m.submit_jobs(&mut l, t);
+        assert!(m.logs.iter().any(|l| l.ends_with("row=2 request from=45 ahead=7")), "{:?}", m.logs);
+        assert!(m.logs.iter().any(|l| l.ends_with("row=3 request from=45 ahead=7 queued")), "{:?}", m.logs);
+        // No page switch: the waiting job stays.
+        m.submit_jobs(&mut l, t);
+        assert!(!m.logs.iter().any(|l| l.contains("loader drop stale")), "{:?}", m.logs);
         let wait = Duration::from_secs(10);
         let mut first = [started.recv_timeout(wait).unwrap(), started.recv_timeout(wait).unwrap()];
         first.sort();
@@ -7689,6 +7758,104 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(l.idle());
+    }
+
+    /// TD-LOADER-STALE: rows 1 and 2 run, row 3 waits (`HeldRows`); then `leave` runs.
+    /// Returns the loader, the started rows, and the release of the running ones.
+    fn stale_setup(leave: impl FnOnce(&mut Model, Instant)) -> (Model, Instant, Loader, Receiver<usize>, Sender<()>) {
+        let (mut m, t) = rows_45();
+        m.set_pages(ServiceId::Netflix, vec![NavPage::Shows]);
+        for i in 1..=3 {
+            m.drag_row(i, 32.0, t);
+        }
+        let (started_tx, started) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel::<()>();
+        let src = Arc::new(HeldRows { inner: fake(), started: Mutex::new(started_tx), release: Mutex::new(release_rx) });
+        let mut l = Loader::new(netflix(src), Arc::new(|| {}));
+        m.submit_jobs(&mut l, t);
+        let wait = Duration::from_secs(10);
+        let mut first = [started.recv_timeout(wait).unwrap(), started.recv_timeout(wait).unwrap()];
+        first.sort();
+        assert_eq!(first, [m.home.rows[1].row.rank, m.home.rows[2].row.rank]);
+        assert_eq!(l.waiting(), 1, "the third waits");
+        leave(&mut m, t);
+        m.submit_jobs(&mut l, t);
+        (m, t, l, started, release)
+    }
+
+    /// TD-LOADER-STALE: after the switch, the waiting row job is gone (one log line) and does
+    /// not start when the running ones came; no row request reaches the source after them.
+    fn assert_dropped(m: &mut Model, l: &mut Loader, started: &Receiver<usize>, release: Sender<()>) {
+        assert_eq!(m.logs.iter().filter(|l| l.ends_with("loader drop stale rows=1")).count(), 1, "{:?}", m.logs);
+        assert!(l.rows.iter().all(|(j, _)| j.row_key().is_none()), "no waiting row job");
+        drop(release);
+        let t0 = Instant::now();
+        while !l.idle() && t0.elapsed() < Duration::from_secs(10) {
+            for d in l.poll() {
+                m.apply(d, Instant::now());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(l.idle());
+        assert!(started.recv_timeout(Duration::from_millis(200)).is_err(), "the third did not start");
+    }
+
+    #[test]
+    fn stale_rows_dropped_at_page_switch() {
+        let (mut m, t, mut l, started, release) = stale_setup(|m, t| m.open_page(NavPage::Shows, t));
+        assert_dropped(&mut m, &mut l, &started, release);
+        // The dropped row is back on the screen: not loading; right past the threshold it asks
+        // again. The rows that ran got their pages (their tab was not shown: `with_tab`).
+        m.show_home_tab(t);
+        let r = &m.home.rows[3];
+        assert!(!r.loading && r.asked.is_none(), "row 3 not stuck loading");
+        assert!([1, 2].iter().all(|&i| m.home.rows[i].row.items.len() > 45 && !m.home.rows[i].loading));
+        m.out.clear();
+        m.drag_row(3, 33.0, t);
+        assert_eq!(row_jobs(&m), [3]);
+        m.submit_jobs(&mut l, t);
+        assert_eq!(started.recv_timeout(Duration::from_secs(10)), Ok(m.home.rows[3].row.rank), "row 3 asks again");
+    }
+
+    #[test]
+    fn stale_rows_dropped_at_profile_switch() {
+        let (mut m, _, mut l, started, release) = stale_setup(|m, t| m.profile_changed(ServiceId::Netflix, t));
+        assert_dropped(&mut m, &mut l, &started, release);
+    }
+
+    #[test]
+    fn stale_rows_dropped_when_leaving() {
+        let (mut m, t, mut l, started, release) = stale_setup(|m, _| m.away = true);
+        assert_dropped(&mut m, &mut l, &started, release);
+        // Back on the browse view: row 3 asks again past the threshold.
+        m.away = false;
+        assert!(!m.home.rows[3].loading);
+        m.drag_row(3, 33.0, t);
+        assert_eq!(row_jobs(&m), [3]);
+    }
+
+    /// TD-LOADER-STALE: ` queued` comes from the `Loader`: two rows of another tab run, so a
+    /// request of the shown tab waits (no row of the shown tab is loading).
+    #[test]
+    fn queued_suffix_from_loader() {
+        let (mut m, t) = rows_45();
+        let src: Arc<FakeSource> = Arc::new(fake());
+        let mut l = Loader::new(netflix(src), Arc::new(|| {}));
+        let page_row = |i: usize| (ServiceId::Netflix, Some(NavPage::Shows), i);
+        l.rows_run = vec![page_row(0), page_row(1)];
+        m.drag_row(1, 32.0, t);
+        assert!(m.home.rows.iter().filter(|r| r.loading).count() == 1);
+        m.submit_jobs(&mut l, t);
+        assert!(m.logs.iter().any(|l| l.ends_with("row=1 request from=45 ahead=7 queued")), "{:?}", m.logs);
+        assert_eq!(l.waiting(), 1);
+        // One of them came: the next request of the shown tab starts at once (no suffix).
+        l.rows_run = vec![page_row(0)];
+        l.rows.clear();
+        m.home.rows[1].loading = false;
+        m.logs.clear();
+        m.drag_row(2, 32.0, t);
+        m.submit_jobs(&mut l, t);
+        assert!(m.logs.iter().any(|l| l.ends_with("row=2 request from=45 ahead=7")), "{:?}", m.logs);
     }
 
     /// REQ-BRW-013 (5): a fling asks at its target, while the row still shows the cards before

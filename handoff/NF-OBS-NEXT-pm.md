@@ -35,6 +35,8 @@
 | 14 | 換下一集時的音軌與字幕：在第 1 集把音軌換成不是預設的語言、開 1 種字幕，讓它自動換到下一集。記錄下一集開始時選到的音軌語言、字幕語言與開關。只記語言代碼。細項 14a～14e 照 `handoff/NEXT-AUDIO-sa.md` | `handoff/USER-NEXT-AUDIO.md`、REQ-PLAY-063（PLAY-NEXT-AUDIO 的字幕部分） |
 | 15 | 片頭的位置：播 1 部有片頭的影集，網頁版有沒有「跳過片頭」按鈕，出現與消失的時間。manifest 或其他回應中片頭區段的欄位名稱與型別（`docs/ux-flow/research.md` 第 7 節第 1、2 項：manifest 有沒有片頭位置、「略過介紹」對應什麼區段）。Disney+ 同樣的項目用 Disney+ 帳號另外做。只記欄位名稱、型別與時間 | `docs/ux-flow/research.md` 第 1、7 節（UX-SKIP-NF） |
 | 16 | 我的清單的寫入：網頁版加入與移出我的清單時，`AddToPlaylist`、`RemoveFromPlaylist` 的 persistedQuery `id` 與版本、`entityId` 的格式、`trackId` 和哪個回應的欄位相同。會改帳號資料：只用原本不在清單的片，做完移除。不用播放 | `docs/ux-flow/research.md` 第 7 節第 8 項（UX-MYLIST-NF） |
+| 29 | Netflix 開始播放時的預設音軌：(a) manifest 的音軌相關欄位（例如 `defaultTrackOrderList`、`isNative`），每條軌的語言代碼與順序，只記欄位名稱與語言代碼。(b) 網頁版第 1 次播 1 部片時選到的音軌，和設定檔語言設定的關係。(c) 把 1 部片換成不是預設的音軌，離開後從詳細頁重播：同一部片與另一部片的預設音軌各是什麼（服務端有沒有記住每部片或設定檔的選擇）。每部播 10 秒以內，每播完 1 部確認 license 已釋放 | `handoff/USER-AUDIO-DEFAULT.md`（NF-AUDIO-PREF），結果給 sa、lead |
+| 30 | Disney+ 同第 29 項的 (b)、(c)。併入 DSN-OBS-AUD，用第 21 項那次的 Disney+ 租約，不用 Netflix 租約。每部播 10 秒以內，每播完 1 部確認 license 已釋放 | `handoff/USER-AUDIO-DEFAULT.md`（DSN-OBS-AUD、DSN-AUDIO-PREF），結果給 sa、lead |
 
 ## 預告片（R-UXTRAILER，2026-12-18）
 
@@ -60,4 +62,4 @@
 
 - TD-NF-HOME-PINOT（PR #351）的 qa 帳號實測和第 18～27 項用同一次 Netflix 租約。
 - 只記版面、欄位名稱與數值。不截服務內容的畫面，不記帳號資料。
-- 第 1～5、7～9、11～28 項的結果出來前，這些項目對應的程式不改。
+- 第 1～5、7～9、11～30 項的結果出來前，這些項目對應的程式不改。

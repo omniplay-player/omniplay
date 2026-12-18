@@ -623,10 +623,11 @@ mod tests {
         assert_eq!(pairs_of(&["請安裝軟件", "這個視頻", "<i>軟件</i>更新"]), ["subs twterms pair 軟件 -> 軟體 x2", "subs twterms pair 視頻 -> 影片 x1"]);
     }
 
-    /// REQ-PLAY-064 (2): one longest match is one pair, not single characters. The dictionary
-    /// has `打開` and `文件夾`, not `打開文件夾`: 2 pairs (issue #353, question to lead).
+    /// REQ-PLAY-064 (2), lead decision on issue #353: one dictionary match is one pair, never
+    /// split into single characters. `服務器` is one entry: 1 pair. `打開文件夾` is two entries
+    /// (`打開`, `文件夾`): 2 pairs.
     #[test]
-    fn twterms_pairs_whole_phrase() {
+    fn twterms_pairs_one_per_dictionary_match() {
         assert_eq!(pairs_of(&["服務器"]), ["subs twterms pair 服務器 -> 伺服器 x1"]);
         assert_eq!(pairs_of(&["打開文件夾"]), ["subs twterms pair 打開 -> 開啟 x1", "subs twterms pair 文件夾 -> 資料夾 x1"]);
     }

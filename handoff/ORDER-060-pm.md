@@ -65,3 +65,10 @@
 - 順序：下一個空出的 swe 名額。DEF-BACK-SHRINK 的 triage 先寫好時，DEF-BACK-SHRINK 先。
 - lead 讓 triage 做時，不占 swe 名額，可以馬上開始。
 
+## 更新 6（2026-12-18，DEF-BACK-SHRINK 的根因）
+
+- triage 根因：最大化的視窗中拖動影片，視窗取消最大化（UX-WINDRAG）。lead 決定最大化時不拖動。
+- sa 改 REQ-PLAY-044 後，DEF-BACK-SHRINK 派下一個空出的 swe 名額。
+- `release/v0.5.0` 也有這個缺陷。在 v0.5.0 帳號實測完成前合併時，pick 到 release 線，出 rc.3。qa 只重跑 UX-WINDRAG，其他報告加版本行。
+- 來不及時，不擋 promote。v0.5.0 的 changelog 寫成已知問題，0.6.0 修正。
+

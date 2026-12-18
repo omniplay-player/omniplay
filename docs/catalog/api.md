@@ -300,7 +300,8 @@ path=<路徑1 JSON>&path=<路徑2 JSON>&...&authURL=<authURL>
 | `/browse` 沒有 `reactContext` | `no reactContext` |
 | `reactContext` 沒有 `models.graphql` | `no graphql` |
 | `models.graphql.data` 不存在或不是物件 | `graphql data not object` |
-| 上面 3 種、`field ROOT_QUERY` 或 `field pinotBrowsePage`，而且頁面像設定檔選擇畫面 **[不確定]** | `profile gate` |
+| 上面 3 種、`field ROOT_QUERY` 或 `field pinotBrowsePage`，而且 HTML 有 `ROOT_QUERY`，但在 omniplay 解析的 `reactContext` 範圍之外 | `cache outside reactContext` |
+| 上面 3 種、`field ROOT_QUERY` 或 `field pinotBrowsePage`，HTML 沒有 `ROOT_QUERY`，而且頁面像設定檔選擇畫面 **[不確定]** | `profile gate` |
 | 欄位不符 | `field <名稱>`，例如 `field pinotBrowsePage`、`field entities` |
 | `/browse` 或 `FetchMoreSections` 不是 200 | `http <狀態碼>` |
 | `FetchMoreSections` 回應有 `errors` | `graphql error` |
@@ -310,6 +311,17 @@ path=<路徑1 JSON>&path=<路徑2 JSON>&...&authURL=<authURL>
 
 - log 只印種類，不印回應內容、cookie、`authURL`。
 - 設定檔選擇畫面的判斷：HTML 有 `profile-gate`、`list-profiles` 或 `ProfilesGate` 其中 1 個字串（`src/catalog_pinot.rs` 的 `GATE_MARKERS`）。**[不確定]** qa 沒有記錄選擇畫面的 HTML。這 3 個字串是選擇畫面的 class 名稱與舊的網址路徑。判斷只影響 log 的種類，不影響處理。
+- 網頁版的選擇畫面也有 Pinot 快取（`docs/qa/DEF-NF-PINOT-NOCACHE.md` 第 32 項）。所以 HTML 有 `ROOT_QUERY` 時，不用 `profile gate`（DEF-NF-PINOT-GATE）。
+- 範圍：`src/msl.rs` 的 `react_context` 只解析第 1 段 `netflix.reactContext = ...;</script>`。其他 `<script>` 的指派不讀。網頁版 HTML 是否把快取放在另 1 段指派，沒有文件記錄 **[不確定]**。
+- 再讀的 `/browse` 讀不到快取時（種類是 `no graphql`、`graphql data not object`、`field ROOT_QUERY`、`field pinotBrowsePage`、`cache outside reactContext` 或 `profile gate`），先印 1 行結構診斷，再印上表的 1 行：
+
+  ```
+  [catalog] pinot cache: ROOT_QUERY <位置>, pinotBrowsePage <位置>, script <名稱>
+  ```
+
+  - `<位置>`：`none`（HTML 沒有）、`inside`（第 1 個位置在解析的 `reactContext` 範圍之內）、`outside`（在範圍之外，或沒有 `reactContext`）。
+  - `<名稱>`：包含第 1 個 `ROOT_QUERY` 的 `<script>` 開頭的指派名稱，例如 `netflix.reactContext`。只有 `[A-Za-z0-9_.]`，最多 60 字元，第 1 個字元是英文字母或 `_`。不在 `<script>` 中或開頭不是名稱時印 `-`。
+  - 不印值、HTML 與 id。實作是 `src/catalog_pinot.rs` 的 `cache_diag`。
 - 啟動時的頁面 Pinot 失敗時，第 1 次首頁不直接改用 `loco`。log 印 1 行 `[catalog] pinot start page: <種類>; reading /browse again`，再送 1 次 `GET /browse`。這次成功就用 Pinot。仍然失敗才改用 `loco`，log 再印上表的 1 行。
 - `GET /browse` 連線錯誤時回傳 `CatalogError::Network`，不改用 `loco`。Falcor `videos` 失敗時照 1.7 節處理。
 - 用 `loco` 取得的首頁，整排分頁照 2.1.7 節的 Falcor 路徑。

@@ -148,8 +148,14 @@ fn unescape_js(s: &str) -> String {
 
 /// The `netflix.reactContext` object of a `/browse` page. None: the page has none (not logged in).
 pub(crate) fn react_context(html: &str) -> Option<std::result::Result<Value, serde_json::Error>> {
+    react_context_span(html).map(|r| serde_json::from_str(&unescape_js(&html[r])))
+}
+
+/// Byte range in `html` of the text that `react_context` parses: the first
+/// `netflix.reactContext = ...;</script>` only (DEF-NF-PINOT-GATE diagnosis).
+pub(crate) fn react_context_span(html: &str) -> Option<std::ops::Range<usize>> {
     let re = Regex::new(r"(?s)netflix\.reactContext\s*=\s*(.*?);\s*</script>").unwrap();
-    re.captures(html).map(|m| serde_json::from_str(&unescape_js(&m[1])))
+    re.captures(html).and_then(|m| m.get(1)).map(|g| g.range())
 }
 
 fn jget<'a>(v: &'a Value, path: &str) -> Option<&'a Value> {

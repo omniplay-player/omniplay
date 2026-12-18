@@ -2341,3 +2341,13 @@ lead 的補充 5 的 commit 用了全域設定的身分（真實姓名與 gmail�
 5. **log：** 成功時印 1 行 `[catalog] pinot cache: read from models.graphql assignment`（不印值、id）。DEF-NF-PINOT-GATE 的診斷行保留。
 6. **不需要選設定檔：** 修正後再讀 `/browse` 的流程不變。不新增請求種類，不點設定檔。
 7. **驗收：** fixture `tests/fixtures/pinot/split-cache.html` 改成 qa 觀察到的寫法（`JSON.parse` 加字串，內容全部是假的），`from_context` 讀到假的排。qa 帳號實測照 DEF-NF-WEB-ORDER 第 5.1 節驗收 3 與 TD-NF-HOME-PINOT 驗收 6：log 沒有 `pinot failed`，首頁的排和網頁版比對。
+
+### lead 決定 121：右鍵選單的腳本動作（2026-12-18）
+
+依據：REQ-UX-073～076（UX-CONTEXT-MENU）留給 lead 的「右鍵的腳本動作名稱」。
+
+1. **動作名稱：** `rtap=<x>,<y>`。在 `x`,`y` 移動游標、按下右鍵、放開右鍵，和現有的 `tap=<x>,<y>`（左鍵）同一種寫法。選片畫面（`browse`）與播放畫面（`test-play`）的 `NFVIEW_UI_SCRIPT` 都支援。
+2. **2 次右鍵在雙擊時間內（REQ-UX-076 (7)）：** 用 2 個 `rtap=`，時間間隔小於雙擊時間。不另加動作。
+3. **鍵盤開啟：** 選單鍵與 `Shift`+`F10` 用現有的 `key=` 動作，鍵名由 designer 照現有 `key=` 的寫法定，寫進設計文件與 `docs/usage.md`。
+4. **點選單外面、失去焦點：** 用現有的 `tap=` 與視窗焦點的腳本動作。沒有失去焦點的動作時，designer 在設計文件寫明怎麼測，不另開任務。
+5. `rtap=` 只在腳本中使用，不影響一般執行。

@@ -2316,3 +2316,16 @@ lead 的補充 5 的 commit 用了全域設定的身分（真實姓名與 gmail�
 ### lead 決定 118：台灣用語轉換的詞對 log（使用者同意，2026-12-18）
 
 使用者同意新增 1 個預設關閉的選項，開啟後列出這份字幕換掉的詞對與次數（不印整句字幕）。決定 101 的「log 不印字幕內容」改成：預設不印，使用者開啟時只印詞對。細節見 `handoff/USER-SUB-TWTERMS-PAIRS.md`。
+
+### lead 決定 119：Netflix 預告按鈕的資料與路徑（2026-12-18）
+
+依據：qa 的觀察 `docs/qa/NF-OBS-TRAILER.md`（NF-OBS-NEXT 第 18～20、22～26 項，3ef79cd5），REQ-UX-072 留給 lead 的 2 點。
+
+1. **預告 id 的欄位：** 用網頁版詳細視窗資料的 `promoVideo.id`（GraphQL `DetailModal`／`MiniModalQuery` 的 `unifiedEntities[].promoVideo`）。omniplay 現有的詳細頁請求已經帶回這個欄位（Falcor 或 GraphQL 任一個）時用它，不加新的請求；沒有時，在現有的請求加這個欄位（不加新的請求種類）。swe 派工時先查，在 issue 寫明。
+2. **加密與路徑：** 網頁版 3 種預告的 `<video>` 都沒有加密（`mediaKeys` false，`encrypted` 0 次），也沒有獨立的 license 請求。所以：
+   - omniplay 取到的預告 manifest 與分段**都沒有**加密訊號時，照決定 59 補充 3、4，用 libav 在本程序解碼。不送 license 請求，不需要 release。
+   - 有任何 1 個加密訊號時，照 REQ-UX-072 原文：走 CDM `DecryptAndDecodeFrame`，取 license，結束時先 release。不改用 libav，不另找不加密的串流（決定 54）。
+   - 2 種情況的判斷都在 log 印 1 行（例如 `[trailer] clear` 或 `[trailer] encrypted`），不印 id。
+3. **manifest 的請求：** 網頁版預告用的是沒有 `licensed` 的 `/playapi/cadmium/manifest/1`。它的本文格式（是不是 MSL、`viewableIds` 是不是預告 id）還沒有觀察 **[不確定]**。UX-TRAILER-BTN 派工前要補 1 項觀察：這個請求本文的鍵名（只記鍵名與 `viewableIds` 和 `promoVideo.id` 是否相同）。只用網頁版本身會送的請求種類（決定 74）。
+4. **租約：** 不取 license 的情況不占 Netflix 的播放名額。qa 的帳號實測仍照規則用租約。
+5. sa 依本決定改 REQ-UX-072（id 的欄位、沒有加密時的做法、log）。pm 把第 3 點的觀察加進 NF-OBS-NEXT，UX-TRAILER-BTN 的前提改成這項觀察完成。

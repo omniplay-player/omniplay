@@ -44,6 +44,7 @@
 - 網頁版的自動預告會取得 license。第 18～20 項要用 Netflix 租約，和要播放的項目排在同一次租約內做。做完確認 license 已釋放。
 - 用 nf-web Chrome（CDP 9336，無頭）。只記欄位名稱、數量、種類與 id。不記 URL 的查詢參數、token 與 license 內容。
 - 第 22～26 項是 UX-TRAILER-BTN（REQ-UX-072）的觀察，可以和第 19、20 項一起做。第 24～26 項要播預告，用同一次 Netflix 租約。
+- 第 18～20、22～26 項已做（`docs/qa/NF-OBS-TRAILER.md`，3ef79cd5）。補做的項目照該報告的「下次要補的項目」。第 31 項是 lead 決定 119 加的，還沒做。
 - research-trailer 的 T-5（名額已滿時開詳細視窗）不做（lead 決定）。它要同時播 2 部，違反單一租約的規則。
 
 | # | 項目 | 研究文件 | 結果給誰 |
@@ -57,9 +58,10 @@
 | 24 | 預告結束：預告播完時與按返回時，各回到哪個畫面（詳細視窗、首頁或其他） | `handoff/UX-TRAILER-BTN-obs-sa.md` C | sa（REQ-UX-072） |
 | 25 | 觀看進度：播預告 30 秒再返回。記錄「繼續觀看」排有沒有出現這部片或改變位置，這部片的詳細視窗播放鍵文字有沒有變成「繼續播放」 | `handoff/UX-TRAILER-BTN-obs-sa.md` D | sa（REQ-UX-072） |
 | 26 | 預告的播放畫面：有沒有下一集按鈕、選集清單、跳過按鈕 | `handoff/UX-TRAILER-BTN-obs-sa.md` E | sa（REQ-UX-072） |
+| 31 | 預告的 manifest 請求（lead 決定 119 第 3 點）：網頁版播預告時送的、沒有 `licensed` 的 `/playapi/cadmium/manifest/1`，記錄請求本文的鍵名（是不是 MSL 包裝），與 `viewableIds` 和詳細視窗資料的 `promoVideo.id` 是否相同。只記鍵名與「相同或不同」，不記值與 id。只用網頁版本身會送的請求。和 `docs/qa/NF-OBS-TRAILER.md`「下次要補的項目」的第 19 項一起做 | lead 決定 119 | lead，sa（REQ-UX-072）。UX-TRAILER-BTN 的派工前提 |
 
 ## 規則
 
 - TD-NF-HOME-PINOT（PR #351）的 qa 帳號實測和第 18～27 項用同一次 Netflix 租約。
 - 只記版面、欄位名稱與數值。不截服務內容的畫面，不記帳號資料。
-- 第 1～5、7～9、11～30 項的結果出來前，這些項目對應的程式不改。
+- 第 1～5、7～9、11～31 項的結果出來前，這些項目對應的程式不改。

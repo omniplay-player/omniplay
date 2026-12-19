@@ -116,7 +116,7 @@ impl Smooth {
         while t < 5.0 && (t < from || (c.abs() + d.abs() * t) * (-w * t).exp() > lim) {
             t += 0.0005;
         }
-        Duration::from_secs_f64(guide + t)
+        Duration::try_from_secs_f64(guide + t).unwrap_or(Duration::ZERO)
     }
 }
 
@@ -210,12 +210,15 @@ impl ScrollAnim {
         if to == self.to {
             return;
         }
+        let m = self.motion(now);
+        self.retarget(to, dur, now, m);
+    }
+
+    /// `scroll_to` from the motion `(pos, speed, smooth state)` at `now`. At the target at rest
+    /// (also after a stop, `back`), or with no way to plan (a zero step, a zero time): at the
+    /// target at once. No NaN or infinite time reaches a `Duration`.
+    fn retarget(&mut self, to: f32, dur: Duration, now: Instant, (pos, speed, st): (f32, f32, Option<[f64; 4]>)) {
         let began = self.began.filter(|_| self.start.is_some());
-        let (pos, speed, st) = self.motion(now);
-        if dur.is_zero() || pos == to && speed == 0.0 {
-            self.go(pos, to, Duration::ZERO, None, now);
-            return;
-        }
         let secs = dur.as_secs_f64();
         let w = SPRING / secs;
         // The other way (REQ-UX-068 (5)): it stops where it is and goes back from rest, not on
@@ -224,6 +227,10 @@ impl ScrollAnim {
         let past = st.is_some_and(|[s, sv, ..]| sv != 0.0 && (to as f64 - s) * sv <= 0.0);
         let back = (to - pos) * speed < 0.0 || past;
         let (pos64, speed) = (pos as f64, if back { 0.0 } else { speed as f64 });
+        if dur.is_zero() || pos == to && speed == 0.0 {
+            self.go(pos, to, Duration::ZERO, None, now);
+            return;
+        }
         let st = st.filter(|_| !back);
         let (to64, prev) = (to as f64, self.smooth.filter(|_| st.is_some()));
         // The step: the change of the target while it moves on this curve, else the way to go.
@@ -235,7 +242,13 @@ impl ScrollAnim {
         let step = step.max(prev.map_or(0.0, |m| m.step));
         // Not on this curve yet: the guide leads so that the spring goes on at this speed.
         let [s, sv, p, pv] = st.unwrap_or([pos64 + 2.0 * speed / w, speed, pos64, speed]);
-        let mut m = Smooth { s, sv, p, pv, parts: guide(s, sv, to64, acc), acc, w, step, end: Duration::ZERO };
+        let parts = guide(s, sv, to64, acc);
+        let finite = acc > 0.0 && w.is_finite() && parts.iter().all(|(t, a)| t.is_finite() && a.is_finite());
+        if !finite {
+            self.go(pos, to, Duration::ZERO, None, now);
+            return;
+        }
+        let mut m = Smooth { s, sv, p, pv, parts, acc, w, step, end: Duration::ZERO };
         m.end = m.end_time(to64);
         *self = ScrollAnim { from: pos, to, start: Some(now), dur, began: began.or(Some(now)), fling: None, smooth: Some(m) };
     }
@@ -821,6 +834,29 @@ mod tests {
             }
             assert_eq!(a.pos(ms(t0, at + 600)), 80.0, "{at}");
             assert!(!a.settle(ms(t0, at + 600)), "{at}");
+        }
+    }
+
+    /// Review 2 of #394: the guide past the new target (`past`) while the position is right at
+    /// it. No plan from a zero step (NaN): at the target at once, no panic, nothing runs.
+    #[test]
+    fn past_at_target_no_nan() {
+        let t0 = Instant::now();
+        let mut a = ScrollAnim::at(0.0);
+        a.scroll_to(120.0, D, t0);
+        // The guide at 81 moving on, the position at 80 moving on; the new target is 80.
+        a.retarget(80.0, D, ms(t0, 100), (80.0, 50.0, Some([81.0, 100.0, 80.0, 50.0])));
+        assert_eq!(a.pos(ms(t0, 100)), 80.0);
+        assert_eq!(a.target(), 80.0);
+        assert!(!a.settle(ms(t0, 100)));
+        assert!(!a.running());
+        // A zero step on another curve (a snap passing the target): at the target at once too.
+        let mut b = ScrollAnim::at(0.0);
+        b.retarget(5.0, D, t0, (5.0, 30.0, None));
+        assert_eq!((b.pos(t0), b.running()), (5.0, false));
+        // The guide never gets a zero acceleration.
+        for (x, v, to) in [(0.0, 0.0, 0.0), (1.0, 2.0, 1.0), (1.0, -2.0, 1.0)] {
+            assert!(guide(x, v, to, 1.0).iter().all(|(t, a)| t.is_finite() && a.is_finite()), "{x} {v} {to}");
         }
     }
 

@@ -26,6 +26,8 @@
 | 37 | Netflix 詳細頁的「高畫質」標記：資料在哪個回應、哪個欄位（只記欄位名稱）。另記同一頁的年份與「迷你影集」文字的欄位名稱。沒有欄位時記「沒有」。不用播放 | `wt/lead-build/USER-DETAIL-FILL.md`（lead，2026-12-19） 第 5 項，`docs/requirements/ux-style.md` 的 HD 資料來源 | sa，lead（UX-DETAIL-FILL：有欄位才做） |
 | 38 | Netflix 詳細頁的鈴鐺按鈕：哪些片會顯示（還沒上線的片、已上線的片各看 1 部）、在按鈕列的位置。按 1 次再按 1 次還原，記錄送出的請求：網址路徑、`operationName`、本文的鍵名（不記值與 id）。和第 1 項一起做 | `wt/lead-build/USER-DETAIL-FILL.md`（lead，2026-12-19） 第 3 項 | sa，lead（鈴鐺另開任務，不在 UX-DETAIL-FILL） |
 | 39 | Netflix 展開卡片與詳細頁的目前這一集：集名和集數重複時（例如集名就是「第 1 集」），網頁版怎麼顯示（照原樣重複、省略集名，或其他）。各記 1 部片的顯示文字格式，不記片名。沒有這種片時記「沒有找到」。不用播放 | `wt/lead-build/triage-card-hover.md`（lead，2026-12-19）第 3 項 | sa（REQ-UX-006），lead（DEF-CARD-HOVER-JANK 次要項） |
+| 40 | Netflix 詳細頁的「《<系列名>》選集」與「更多類似內容」：電影與影集各開 1 部有選集的片。記錄 2 個區塊的位置與順序、每張卡片顯示的文字種類（集數、長度、年份等，不記片名）。資料在哪個回應：`operationName`、`__typename`、欄位名稱（不記值與 id）。開詳細頁時有沒有多送請求。沒有選集的片記「沒有這個區塊」。不用播放 | `wt/lead-build/USER-DETAIL-MOVIE.md`（lead，2026-12-19） 第 2 項 | sa（REQ-UX-012），lead（UX-DETAIL-COLLECTION） |
+| 41 | Netflix 詳細頁演員後面的「更多」連結：點了之後的行為（展開清單、捲到下方的區塊、開新頁或其他），會不會送請求（`operationName` 與本文鍵名）。不用播放 | `wt/lead-build/USER-DETAIL-MOVIE.md`（lead，2026-12-19） 第 1 項 | sa，lead（UX-DETAIL-COLLECTION） |
 
 ## 選做（只開搜尋，不播放）
 
@@ -73,4 +75,4 @@
 - 下一次 Netflix 租約：`catalog home` 確認 `pinot errors` 是 0 行（TD-NF-FETCHMORE-ID，ec4df2e1 以後的執行檔）。
 - TD-NF-HOME-PINOT（PR #351）的 qa 帳號實測和第 18～27 項用同一次 Netflix 租約。
 - 只記版面、欄位名稱與數值。不截服務內容的畫面，不記帳號資料。
-- 第 1～5、7～9、11～39 項的結果出來前，這些項目對應的程式不改。
+- 第 1～5、7～9、11～41 項的結果出來前，這些項目對應的程式不改。

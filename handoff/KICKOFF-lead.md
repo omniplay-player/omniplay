@@ -2426,3 +2426,17 @@ lead 的補充 5 的 commit 用了全域設定的身分（真實姓名與 gmail�
    - 預告的取得與播放放在新模組 `src/trailer.rs`。
    - 詳細頁只加區塊的繪製與呼叫，以減少和 PR #380 的衝突。
    - #380 合併後，本分支 merge main，解衝突後再送審。
+
+### lead 決定 126：預告的不加密播放路徑與 manifest 的未知鍵（2026-12-19）
+
+依據：issue #387 中 swe-197 的調查。
+
+1. **播放引擎加不加密的路徑（照決定 59 補充 3、4，決定 119）：**
+   - 只有在 manifest 與 init segment 都沒有加密訊號時，才用 libav 解碼影片，不載入 CDM，不送 license。
+   - 加密訊號包括：`tenc`、`pssh`、`encv`/`enca`、manifest 的 DRM header 或 `ContentProtection`。有任何 1 個時，走現有的 CDM 路徑，不改用 libav（決定 54）。
+   - 解碼後的畫面與音訊只留在本程序記憶體（硬界線）。
+   - 同意改 `src/engine.rs`、`src/nfsource.rs`（`Source` 加 1 個欄位）、`src/bin/omniplay/commands/browse.rs`（預告的 opener 接線）。
+2. **沒有加密的測試內容：** 同意用 Shaka 公開測試內容 Angel One 的不加密版。有加密的測試內容用 Sintel。
+3. **manifest 的未知鍵：** 預告 manifest 的 `url`、`common`、`uiContext`、`params` 的其他鍵名、查詢字串與回應格式，都要先觀察，不猜值。
+   - 觀察前，PR 只做本文函式與鍵名清單的單元測試，Netflix 預告的請求先不送出（`detail trailer=yes` 的區塊照樣顯示，按下時印 `[ui] trailer end reason=error` 並回到詳細頁）。
+   - 觀察後只改清單。

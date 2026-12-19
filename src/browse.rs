@@ -6867,7 +6867,7 @@ mod tests {
         }
         assert_eq!(app.scroll.page.target(), 160.0);
         // One up in the middle: from where it is, up.
-        let t2 = t1 + Duration::from_millis(120);
+        let t2 = t1 + Duration::from_millis(200);
         let mid = app.scroll.page.pos(t2);
         assert!(mid > 40.0 && mid < 160.0, "{mid}");
         scroll_pass(&mut app, vec![notch(1.0)], t2);

@@ -17,17 +17,119 @@ pub fn ease_out(t: f32) -> f32 {
     1.0 - u * u * u
 }
 
+/// The speed of `ease_out` at `t` (its slope).
+fn ease_speed(t: f32) -> f32 {
+    let u = 1.0 - t.clamp(0.0, 1.0);
+    3.0 * u * u
+}
+
+// The scroll curve of `scroll_to` (`docs/design/UX-SMOOTH-SCROLL.md` section 2, lead decision
+// 129). Two stages: a guide moves to the target with a limited acceleration (full on, then full
+// brake: it stops at the target); the shown position follows the guide on a critically damped
+// spring. The spring's response to a step is never negative and adds up to 1, so the shown
+// position never goes past the guide, its acceleration never goes past the guide's limit, and
+// it has no jumps. Wheel steps in a row add to the guide's target without a restart.
+
+/// The acceleration limit: `ACCEL` x the step / (time of the step)². 40 px in 200 ms: 6500 px/s².
+const ACCEL: f64 = 6.5;
+/// The spring rate: `SPRING` / (time of the step). 200 ms: 90 per second.
+const SPRING: f64 = 18.0;
+/// The animation ends (at the target) when the spring is this part of the largest step away.
+const STOP: f64 = 0.005;
+
+/// A `scroll_to` movement (`ScrollAnim::smooth`). Units of the user (points, columns, lines).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Smooth {
+    /// At `ScrollAnim::start`: the guide's position and speed, the shown position and speed.
+    s: f64,
+    sv: f64,
+    p: f64,
+    pv: f64,
+    /// The guide from then: two parts of constant acceleration (seconds, units/s²), then still.
+    parts: [(f64, f64); 2],
+    /// The acceleration limit (units/s²); it stays while it moves.
+    acc: f64,
+    /// The spring rate (per second).
+    w: f64,
+    /// The largest step of this movement: the end threshold is `STOP` of it.
+    step: f64,
+    /// At the target from `start` + `end`.
+    end: Duration,
+}
+
+/// The guide (`x`, `v`, acceleration `a`) and the spring (`p`, `pv`, rate `w`) after `dt`
+/// seconds. Exact: the spring's response to a guide of constant acceleration is the guide's
+/// curve `x - 2v/w + 3a/w²` plus `(c + d t) e^(-w t)`.
+fn advance(st: [f64; 4], a: f64, w: f64, dt: f64) -> [f64; 4] {
+    let [x, v, p, pv] = st;
+    let c = p - (x - 2.0 * v / w + 3.0 * a / (w * w));
+    let d = pv - (v - 2.0 * a / w) + w * c;
+    let x2 = x + v * dt + a * dt * dt / 2.0;
+    let v2 = v + a * dt;
+    let e = (-w * dt).exp();
+    let p2 = x2 - 2.0 * v2 / w + 3.0 * a / (w * w) + (c + d * dt) * e;
+    let pv2 = v2 - 2.0 * a / w + (d - w * (c + d * dt)) * e;
+    [x2, v2, p2, pv2]
+}
+
+/// The guide from `x` at `v` to a stop at `to` with acceleration `acc` at most: full on, then
+/// full brake (the shortest time). The second part ends at `to` at speed 0.
+fn guide(x: f64, v: f64, to: f64, acc: f64) -> [(f64, f64); 2] {
+    let d = to - x;
+    let brake = v * v.abs() / (2.0 * acc);
+    if d == brake {
+        return [(0.0, 0.0), (v.abs() / acc, -v.signum() * acc)];
+    }
+    let g = if d > brake { 1.0 } else { -1.0 };
+    let top = (acc * g * d + v * v / 2.0).max(0.0).sqrt();
+    [(((top - g * v) / acc).max(0.0), g * acc), (top / acc, -g * acc)]
+}
+
+impl Smooth {
+    /// The state `secs` after the start (guide, guide speed, shown, shown speed), to `to`.
+    fn at(&self, to: f64, secs: f64) -> [f64; 4] {
+        let mut st = [self.s, self.sv, self.p, self.pv];
+        let mut left = secs;
+        for (t, a) in self.parts {
+            let dt = t.min(left);
+            st = advance(st, a, self.w, dt);
+            left -= dt;
+            if left <= 0.0 {
+                return st;
+            }
+        }
+        advance([to, 0.0, st[2], st[3]], 0.0, self.w, left)
+    }
+
+    /// When the shown position is `STOP` x `step` from `to` (and only closer from then on).
+    fn end_time(&self, to: f64) -> Duration {
+        let guide: f64 = self.parts.iter().map(|p| p.0).sum();
+        let [_, _, p, pv] = self.at(to, guide);
+        // The rest: e(t) = (c + d t) e^(-w t), below (|c| + |d| t) e^(-w t), which only falls
+        // from max(0, 1/w - |c|/|d|) on.
+        let (c, d, w) = (p - to, pv + self.w * (p - to), self.w);
+        let lim = STOP * self.step;
+        let from = if d == 0.0 { 0.0 } else { (1.0 / w - c.abs() / d.abs()).max(0.0) };
+        let mut t = 0.0;
+        while t < 5.0 && (t < from || (c.abs() + d.abs() * t) * (-w * t).exp() > lim) {
+            t += 0.0005;
+        }
+        Duration::from_secs_f64(guide + t)
+    }
+}
+
 /// One frame of a running animation, for the `[ui] scroll` log line.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Frame {
     pub pos: f32,
     pub target: f32,
     /// Milliseconds since the movement started (a new target while it moves keeps counting).
-    pub ms: u128,
+    pub ms: f64,
 }
 
 /// A scroll position moving to its target (`docs/design/UX-SMOOTH-SCROLL.md` section 1).
-/// A fling (UX-FLICK-SCROLL) first moves to its own end, then to the target.
+/// `scroll_to` moves on the two-stage curve (`Smooth`); `snap` and a fling (UX-FLICK-SCROLL) on
+/// the ease-out curve: a fling first moves to its own end, then to the target.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScrollAnim {
     /// The position when it started; with no animation the position (a held drag: not the
@@ -42,6 +144,8 @@ pub struct ScrollAnim {
     /// A fling (`docs/design/UX-FLICK-SCROLL.md` section 3): first to this end in this time on
     /// the same curve, then to `to` in `dur`.
     fling: Option<(f32, Duration)>,
+    /// A `scroll_to` movement: on this curve, not on the ease-out curve.
+    smooth: Option<Smooth>,
 }
 
 impl Default for ScrollAnim {
@@ -53,7 +157,7 @@ impl Default for ScrollAnim {
 impl ScrollAnim {
     /// At `pos`, no animation.
     pub const fn at(pos: f32) -> Self {
-        ScrollAnim { from: pos, to: pos, start: None, dur: Duration::ZERO, began: None, fling: None }
+        ScrollAnim { from: pos, to: pos, start: None, dur: Duration::ZERO, began: None, fling: None, smooth: None }
     }
 
     pub fn target(&self) -> f32 {
@@ -62,36 +166,82 @@ impl ScrollAnim {
 
     /// The position at `now`.
     pub fn pos(&self, now: Instant) -> f32 {
-        let Some(s) = self.start else { return self.from };
+        self.motion(now).0
+    }
+
+    /// The position and speed (units per second) at `now`, and the smooth state if it moves on
+    /// the two-stage curve.
+    fn motion(&self, now: Instant) -> (f32, f32, Option<[f64; 4]>) {
+        let Some(s) = self.start else { return (self.from, 0.0, None) };
         let mut e = now.saturating_duration_since(s);
+        if let Some(m) = self.smooth {
+            if e >= m.end {
+                return (self.to, 0.0, None);
+            }
+            let st = m.at(self.to as f64, e.as_secs_f64());
+            return (st[2] as f32, st[3] as f32, Some(st));
+        }
         let mut from = self.from;
         if let Some((end, fd)) = self.fling {
             if e < fd {
-                return from + (end - from) * ease_out(e.as_secs_f32() / fd.as_secs_f32());
+                let t = e.as_secs_f32() / fd.as_secs_f32();
+                return (from + (end - from) * ease_out(t), (end - from) / fd.as_secs_f32() * ease_speed(t), None);
             }
             e -= fd;
             from = end;
         }
-        if self.dur.is_zero() || e >= self.dur { self.to } else { from + (self.to - from) * ease_out(e.as_secs_f32() / self.dur.as_secs_f32()) }
+        if self.dur.is_zero() || e >= self.dur {
+            (self.to, 0.0, None)
+        } else {
+            let t = e.as_secs_f32() / self.dur.as_secs_f32();
+            (from + (self.to - from) * ease_out(t), (self.to - from) / self.dur.as_secs_f32() * ease_speed(t), None)
+        }
     }
 
-    /// Move to `to` in `dur`, from the position at `now`. The same target: no change (a
-    /// running animation goes on).
+    /// Move to `to` from the position at `now`, on the two-stage curve: one step of `dur` (a
+    /// wheel step, a key, a page of a row) stops at the target in about `dur`. A new target
+    /// while it moves keeps the position, the speed and the acceleration. The same target: no
+    /// change (a running animation goes on). A target the other way stops the movement where
+    /// it is and starts from rest.
     pub fn scroll_to(&mut self, to: f32, dur: Duration, now: Instant) {
         if to == self.to {
             return;
         }
         let began = self.began.filter(|_| self.start.is_some());
-        self.go(self.pos(now), to, dur, began, now);
+        let (pos, speed, st) = self.motion(now);
+        if dur.is_zero() || pos == to && speed == 0.0 {
+            self.go(pos, to, Duration::ZERO, None, now);
+            return;
+        }
+        let secs = dur.as_secs_f64();
+        let w = SPRING / secs;
+        // The other way (REQ-UX-068 (5)): it stops where it is and goes back from rest, not on
+        // past the position first.
+        let back = (to - pos) * speed < 0.0;
+        let (pos64, speed) = (pos as f64, if back { 0.0 } else { speed as f64 });
+        let st = st.filter(|_| !back);
+        let (to64, prev) = (to as f64, self.smooth.filter(|_| st.is_some()));
+        // The step: the change of the target while it moves on this curve, else the way to go.
+        let step = match prev {
+            Some(_) => (to64 - self.to as f64).abs(),
+            None => (to64 - pos64).abs(),
+        };
+        let acc = (ACCEL * step / (secs * secs)).max(prev.map_or(0.0, |m| m.acc));
+        let step = step.max(prev.map_or(0.0, |m| m.step));
+        // Not on this curve yet: the guide leads so that the spring goes on at this speed.
+        let [s, sv, p, pv] = st.unwrap_or([pos64 + 2.0 * speed / w, speed, pos64, speed]);
+        let mut m = Smooth { s, sv, p, pv, parts: guide(s, sv, to64, acc), acc, w, step, end: Duration::ZERO };
+        m.end = m.end_time(to64);
+        *self = ScrollAnim { from: pos, to, start: Some(now), dur, began: began.or(Some(now)), fling: None, smooth: Some(m) };
     }
 
-    /// From `from` to `to` in `dur` (no fling). `began`: the movement went on from then.
+    /// From `from` to `to` in `dur` on the ease-out curve (no fling). `began`: the movement
+    /// went on from then.
     fn go(&mut self, from: f32, to: f32, dur: Duration, began: Option<Instant>, now: Instant) {
         let start = (from != to && !dur.is_zero()).then_some(now);
         let began = start.and(began.or(start));
-        *self = ScrollAnim { from: if start.is_some() { from } else { to }, to, start, dur, began, fling: None };
+        *self = ScrollAnim { from: if start.is_some() { from } else { to }, to, start, dur, began, fling: None, smooth: None };
     }
-
     /// At `to` at once (no animation).
     pub fn jump(&mut self, to: f32) {
         *self = Self::at(to);
@@ -119,7 +269,7 @@ impl ScrollAnim {
             self.jump(to);
             return;
         }
-        *self = ScrollAnim { from, to, start: Some(now), dur, began: Some(now), fling: Some((end, fd)) };
+        *self = ScrollAnim { from, to, start: Some(now), dur, began: Some(now), fling: Some((end, fd)), smooth: None };
     }
 
     /// A fling still runs (its move to the end or its alignment after it).
@@ -140,12 +290,15 @@ impl ScrollAnim {
     pub fn frame(&self, now: Instant) -> Option<Frame> {
         self.start?;
         let b = self.began?;
-        Some(Frame { pos: self.pos(now), target: self.to, ms: now.saturating_duration_since(b).as_millis() })
+        Some(Frame { pos: self.pos(now), target: self.to, ms: now.saturating_duration_since(b).as_secs_f64() * 1000.0 })
     }
 
     /// End a finished animation (after its last frame was drawn). Returns whether it still runs.
     pub fn settle(&mut self, now: Instant) -> bool {
-        let total = self.dur + self.fling.map_or(Duration::ZERO, |f| f.1);
+        let total = match self.smooth {
+            Some(m) => m.end,
+            None => self.dur + self.fling.map_or(Duration::ZERO, |f| f.1),
+        };
         if self.start.is_some_and(|s| now.saturating_duration_since(s) >= total) {
             *self = Self::at(self.to);
         }
@@ -423,7 +576,7 @@ impl Scrolls {
 
 /// `[ui] scroll <what> pos=<px> target=<px> ms=<ms>` of `f`, positions times `unit` points.
 pub fn log_line(what: &str, f: Frame, unit: f32) -> String {
-    format!("[ui] scroll {what} pos={:.1} target={:.1} ms={}", f.pos * unit, f.target * unit, f.ms)
+    format!("[ui] scroll {what} pos={:.2} target={:.2} ms={:.2}", f.pos * unit, f.target * unit, f.ms)
 }
 
 #[cfg(test)]
@@ -436,7 +589,8 @@ mod tests {
         t0 + Duration::from_millis(n)
     }
 
-    /// The curve rises only, starts at 0, ends at 1 and stays at 1 or below.
+    /// The ease-out curve (`snap`, fling) rises only, starts at 0, ends at 1 and stays at 1 or
+    /// below.
     #[test]
     fn curve_monotonic_no_overshoot() {
         let mut last = ease_out(0.0);
@@ -453,37 +607,137 @@ mod tests {
         assert!(ease_out(0.25) > 0.5);
     }
 
-    /// From 0 to 100 in 200 ms: every frame moves the same way, never past the target, at the
-    /// target from 200 ms on, then it ends.
+    /// The `[ui] scroll page` lines of wheel steps of 40 px (`steps` at `gap` ms) drawn at 60
+    /// frames per second: (ms, pos, target) of each frame while it runs, the last one at the
+    /// target, as the browse window logs them (0.01 px, 0.01 ms).
+    fn wheel_lines(steps: u64, gap: u64, frame_us: u64) -> (Vec<(f64, f64, f64)>, f64) {
+        let t0 = Instant::now();
+        let mut a = ScrollAnim::at(0.0);
+        let (mut lines, mut k, mut target) = (Vec::new(), 0, 0.0);
+        for n in 0..400u64 {
+            let now = t0 + Duration::from_micros(n * frame_us);
+            while k < steps && t0 + Duration::from_millis(k * gap) <= now {
+                target += 40.0;
+                a.scroll_to(target, D, now);
+                k += 1;
+            }
+            if let Some(f) = a.frame(now) {
+                let r = |x: f64| (x * 100.0).round() / 100.0;
+                lines.push((r(f.ms), r(f.pos as f64), f.target as f64));
+            }
+            if k == steps && !a.settle(now) {
+                break;
+            }
+        }
+        (lines, ((steps - 1) * gap) as f64)
+    }
+
+    /// The largest |acceleration| (px/s²) from the lines, as REQ-UX-068 (8) counts it: speeds of
+    /// neighbouring lines, accelerations of neighbouring speeds.
+    fn max_accel(lines: &[(f64, f64, f64)]) -> f64 {
+        let v: Vec<(f64, f64)> = lines.windows(2).map(|w| ((w[1].1 - w[0].1) / (w[1].0 - w[0].0) * 1000.0, (w[0].0 + w[1].0) / 2.0)).collect();
+        v.windows(2).map(|w| ((w[1].0 - w[0].0) / (w[1].1 - w[0].1) * 1000.0).abs()).fold(0.0, f64::max)
+    }
+
+    /// REQ-UX-068 (1) and (8): one wheel step, 5 steps 33 ms apart, 5 steps 100 ms apart. Each:
+    /// the acceleration at most 9000 px/s² (`docs/design/UX-SMOOTH-SCROLL.md` section 2), at the
+    /// target within 300 ms of the last step, `pos` one way only, never past the target. One
+    /// step: at the target in 150 to 250 ms, 8 lines or more. Also at 50 and 144 frames per
+    /// second, and 4 and 10 steps. The test limit is 7500, below 9000 for the timing of real
+    /// frames.
+    #[test]
+    fn wheel_accel_limit_and_stop() {
+        for frame_us in [16_667, 20_000, 6_944] {
+            for (steps, gap) in [(1, 0), (5, 33), (5, 100), (10, 33), (4, 33)] {
+                let (lines, last) = wheel_lines(steps, gap, frame_us);
+                let what = format!("{steps} x {gap} ms at {frame_us} us");
+                let acc = max_accel(&lines);
+                assert!(acc <= 7500.0, "{what}: {acc:.0} px/s²");
+                let &(ms, pos, target) = lines.last().unwrap();
+                assert_eq!((pos, target), (40.0 * steps as f64, 40.0 * steps as f64), "{what}");
+                assert!(ms - last <= 300.0, "{what}: stopped {:.1} ms after the last step", ms - last);
+                assert!(lines.windows(2).all(|w| w[1].1 >= w[0].1 && w[1].1 <= w[1].2), "{what}: {lines:?}");
+                if steps == 1 {
+                    assert!((150.0..=250.0).contains(&ms), "{what}: {ms}");
+                    assert!(lines.len() >= 8 || frame_us > 16_667, "{what}: {}", lines.len());
+                }
+            }
+        }
+    }
+
+    /// The speed has no jumps: a new step changes the acceleration only, and only by little
+    /// (no restart from the beginning of a curve). At the start and the end the speed is 0.
+    #[test]
+    fn speed_and_acceleration_continuous() {
+        let t0 = Instant::now();
+        let mut a = ScrollAnim::at(0.0);
+        a.scroll_to(40.0, D, t0);
+        let near = |a: &ScrollAnim, t: Instant| {
+            let (p0, v0, _) = a.motion(t);
+            let (p1, v1, _) = a.motion(t + Duration::from_micros(100));
+            (p0, v0, (v1 - v0) / 1e-4, p1)
+        };
+        let (_, v, acc, _) = near(&a, t0);
+        assert!(v == 0.0 && acc.abs() < 100.0, "starts at rest: {v} {acc}");
+        let (_, before, acc_before, _) = near(&a, ms(t0, 33));
+        a.scroll_to(80.0, D, ms(t0, 33));
+        let (_, after, acc_after, _) = near(&a, ms(t0, 33));
+        assert!((after - before).abs() < 1e-3, "no speed jump: {before} {after}");
+        assert!((acc_after - acc_before).abs() < 200.0, "{acc_before} {acc_after}");
+        let end = a.smooth.unwrap().end;
+        let (_, v, _, _) = near(&a, ms(t0, 33) + end - Duration::from_millis(1));
+        assert!(v.abs() < 30.0, "slow at the end: {v} px/s");
+    }
+
+    /// A row page (the row arrows, `PAGE`) and other units: the same shape, its time scales
+    /// with `dur`, not with the size of the step.
+    #[test]
+    fn duration_scales() {
+        let t0 = Instant::now();
+        for (to, dur, lo, hi) in [(5.0, Duration::from_millis(400), 300, 500), (0.17, D, 150, 250), (400.0, D, 150, 250)] {
+            let mut a = ScrollAnim::at(0.0);
+            a.scroll_to(to, dur, t0);
+            let end = a.smooth.unwrap().end.as_millis();
+            assert!((lo..=hi).contains(&end), "{to} in {dur:?}: {end} ms");
+            assert_eq!(a.pos(t0 + a.smooth.unwrap().end), to);
+            assert!(a.settle(t0 + a.smooth.unwrap().end - Duration::from_millis(1)));
+            assert!(!a.settle(t0 + a.smooth.unwrap().end));
+        }
+    }
+
+    /// From 0 to 100: every frame moves the same way, never past the target, at the target
+    /// at its end, then it ends. The other way too.
     #[test]
     fn duration_and_direction() {
         let t0 = Instant::now();
         let mut a = ScrollAnim::at(0.0);
         a.scroll_to(100.0, D, t0);
         assert!(a.running());
+        let end = a.smooth.unwrap().end;
         let mut last = 0.0;
-        for n in (0..=200).step_by(5) {
+        for n in (0..=300).step_by(5) {
             let p = a.pos(ms(t0, n));
             assert!(p >= last && p <= 100.0, "{n}: {p}");
             last = p;
         }
-        assert!(a.pos(ms(t0, 199)) < 100.0);
-        assert_eq!(a.pos(ms(t0, 200)), 100.0);
-        assert!(a.settle(ms(t0, 199)));
-        let f = a.frame(ms(t0, 200)).unwrap();
-        assert_eq!((f.pos, f.target, f.ms), (100.0, 100.0, 200));
-        assert!(!a.settle(ms(t0, 200)));
-        assert_eq!(a.frame(ms(t0, 210)), None);
-        assert_eq!(a.pos(ms(t0, 210)), 100.0);
-        // Down too (negative way), 400 ms.
-        a.scroll_to(-60.0, Duration::from_millis(400), ms(t0, 300));
+        assert!(a.pos(t0 + end - Duration::from_millis(1)) < 100.0);
+        assert_eq!(a.pos(t0 + end), 100.0);
+        assert!(a.settle(t0 + end - Duration::from_millis(1)));
+        let f = a.frame(t0 + end).unwrap();
+        assert_eq!((f.pos, f.target), (100.0, 100.0));
+        assert!(!a.settle(t0 + end));
+        assert_eq!(a.frame(t0 + end), None);
+        assert_eq!(a.pos(ms(t0, 1000)), 100.0);
+        // Up (the negative way), 400 ms.
+        let t1 = ms(t0, 1000);
+        a.scroll_to(-60.0, Duration::from_millis(400), t1);
         let mut last = 100.0;
-        for n in (300..=700).step_by(10) {
-            let p = a.pos(ms(t0, n));
+        for n in (0..=600).step_by(10) {
+            let p = a.pos(ms(t1, n));
             assert!(p <= last && p >= -60.0, "{n}: {p}");
             last = p;
         }
-        assert_eq!(a.pos(ms(t0, 700)), -60.0);
+        assert_eq!(a.pos(ms(t1, 600)), -60.0);
     }
 
     /// A new target while it runs: from the current position, the targets add up (3 wheel
@@ -504,15 +758,16 @@ mod tests {
             last = p;
         }
         assert_eq!(a.target(), 120.0);
-        for n in 60..=260 {
+        for n in 60..=400 {
             let p = a.pos(ms(t0, n));
             assert!(p >= last && p <= 120.0, "{n}: {p}");
             last = p;
         }
-        assert_eq!(a.pos(ms(t0, 260)), 120.0);
+        assert_eq!(a.pos(ms(t0, 400)), 120.0);
     }
 
-    /// The other way while it runs: up from where it is, not from the old target.
+    /// The other way while it runs: up from where it is (REQ-UX-068 (5)), not first on to the
+    /// old target; it starts from rest and stops at the new target.
     #[test]
     fn reverse_from_current_position() {
         let t0 = Instant::now();
@@ -521,13 +776,15 @@ mod tests {
         let p = a.pos(ms(t0, 50));
         assert!(p > 0.0 && p < 40.0);
         a.scroll_to(0.0, D, ms(t0, 50));
+        assert_eq!(a.pos(ms(t0, 50)), p);
         let mut last = p;
-        for n in 50..=250 {
+        for n in 51..=400 {
             let q = a.pos(ms(t0, n));
             assert!(q <= last && q >= 0.0, "{n}: {q}");
             last = q;
         }
-        assert_eq!(a.pos(ms(t0, 250)), 0.0);
+        assert!(a.pos(ms(t0, 60)) < p);
+        assert_eq!(a.pos(ms(t0, 400)), 0.0);
     }
 
     /// `follow` and `jump`: no animation; the same target leaves a running animation alone.
@@ -540,14 +797,14 @@ mod tests {
         assert!(!a.follow(10.0));
         assert!(a.running());
         a.scroll_to(10.0, D, ms(t0, 100));
-        assert_eq!(a.frame(ms(t0, 100)).unwrap().ms, 100, "same target: not restarted");
+        assert_eq!(a.frame(ms(t0, 100)).unwrap().ms, 100.0, "same target: not restarted");
         // A new target while it moves: the log time goes on from the first start.
         a.scroll_to(20.0, D, ms(t0, 150));
-        assert_eq!(a.frame(ms(t0, 150)).unwrap().ms, 150);
+        assert_eq!(a.frame(ms(t0, 150)).unwrap().ms, 150.0);
         assert!(a.pos(ms(t0, 300)) < 20.0);
-        assert!(!a.settle(ms(t0, 350)));
-        a.scroll_to(30.0, D, ms(t0, 400));
-        assert_eq!(a.frame(ms(t0, 400)).unwrap().ms, 0, "after a stop: from 0");
+        assert!(!a.settle(ms(t0, 500)));
+        a.scroll_to(30.0, D, ms(t0, 600));
+        assert_eq!(a.frame(ms(t0, 600)).unwrap().ms, 0.0, "after a stop: from 0");
         assert!(a.follow(3.0));
         assert!(!a.running());
         assert_eq!(a.pos(t0), 3.0);
@@ -555,6 +812,21 @@ mod tests {
         a.scroll_to(9.0, Duration::ZERO, t0);
         assert!(!a.running());
         assert_eq!(a.pos(t0), 9.0);
+    }
+
+    /// `scroll_to` during a `snap` (ease-out) goes on at the snap's speed, from where it is.
+    #[test]
+    fn scroll_to_after_snap() {
+        let t0 = Instant::now();
+        let mut a = ScrollAnim::at(2.0);
+        a.hold(2.4, 2.0);
+        a.snap(D, t0);
+        let (p, v, _) = a.motion(ms(t0, 50));
+        a.scroll_to(1.0, D, ms(t0, 50));
+        let (q, w, _) = a.motion(ms(t0, 50));
+        assert!((p - q).abs() < 1e-5 && (v - w).abs() < 1e-3, "{p} {q} {v} {w}");
+        assert!(a.running() && !a.flinging());
+        assert_eq!(a.pos(ms(t0, 600)), 1.0);
     }
 
     /// `Scrolls::sync`: smooth for the same page and rows; another page, row count or details
@@ -589,7 +861,7 @@ mod tests {
         // `settle` ends finished animations only.
         s.sync(&t("shows", 40.0, &[0.0, 0.0, 0.0], None), Some(D), t0);
         assert!(s.settle(t0 + Duration::from_millis(100)));
-        assert!(!s.settle(t0 + D));
+        assert!(!s.settle(t0 + Duration::from_millis(400)));
     }
 
     // ---- UX-FLICK-SCROLL ----
@@ -682,7 +954,7 @@ mod tests {
         assert_eq!(a.pos(ms(t0, 1200)), 3.0);
         // The log time counts from the release.
         a.fling(5.0, fd, 5.0, D, t0);
-        assert_eq!(a.frame(ms(t0, 50)).unwrap().ms, 50);
+        assert_eq!(a.frame(ms(t0, 50)).unwrap().ms, 50.0);
     }
 
     /// A drag holds the row between two cards (the target stays the model's card); the release
@@ -787,7 +1059,7 @@ mod tests {
 
     #[test]
     fn log_format() {
-        let f = Frame { pos: 1.5, target: 3.0, ms: 17 };
-        assert_eq!(log_line("row=2", f, 10.0), "[ui] scroll row=2 pos=15.0 target=30.0 ms=17");
+        let f = Frame { pos: 1.5, target: 3.0, ms: 16.67 };
+        assert_eq!(log_line("row=2", f, 10.0), "[ui] scroll row=2 pos=15.00 target=30.00 ms=16.67");
     }
 }

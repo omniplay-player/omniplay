@@ -2380,3 +2380,26 @@ lead 的補充 5 的 commit 用了全域設定的身分（真實姓名與 gmail�
 2. **不自動取 id：** 不從網頁的 JS 讀 id，不在失敗時換 id 重試。id 失效時，DEF-NF-PINOT-FETCHMORE 的 `pinot errors` 診斷行會顯示，再由 qa 觀察更新。
 3. **順手修 PR #372 review N2：** `catalog_pinot` 的測試讀 qa 報告時，讀到下一個 `## ` 為止，不讀到檔尾。
 4. **任務：** pm 登錄（小任務，條件式，隨當時的版號線），派下一個空出的 swe 名額。合併後不需要帳號實測：qa 下次有 Netflix 租約時順便看 `pinot errors` 是 0 行即可。
+
+### lead 決定 124：Windows 移植開始，走路徑 B（2026-12-19）
+
+使用者選擇排 Windows 移植（peer session 轉達，2026-12-19）。目標：Windows 版在 winni（Windows 11 10.0.26300，x86_64）上能選片並播放。winni 現在不裝只能印說明的 exe。
+
+1. **路線：** 只走路徑 B（Media Foundation 加 PlayReady）。路徑 A 照決定 63 不做。T3-W 不做。
+2. **順序：** 照 `docs/platforms/windows/research.md` 8.2 節。T3-P 通過前，不派需要大改程式碼的任務（決定 61）。
+   1. T0：記錄 winni 支援的 DRM。不需要帳號，見 9 節。
+   2. T1-E：記錄 Netflix 網頁版在 Edge 用的 DRM、解析度與 profiles。需要 Netflix 租約。
+   3. lead 依 T1 的結果決定 L3、L4。
+   4. `X1-windows-build`：建置。
+   5. `X1-windows-mfprobe`：用 Microsoft 的公開測試內容做 T2。
+   6. T3-P：送 1 次 license 請求。伺服器拒絕時，Windows 判定不可行，研究停止，不重試，不改身分。
+   7. 通過後才做 `X1-windows-play`、`X1-windows-ui`。
+3. **誰做 T0、T1-E：**
+   - 版本與 GPU 型號：qa 經 `ssh winni` 用唯讀指令取得。
+   - 在 Edge 開頁面的步驟：在 winni 使用者的桌面上執行，由使用者做。
+   - qa 不操作 winni 使用者的桌面。
+   - T1-E 由使用者在 Edge 自己登入 Netflix。登入狀態不從本機複製到 winni。T1-E 前，lead 照常發 Netflix 租約，以免和本機的播放重疊。
+4. **硬界線不變：** 不偽造身分（REQ-XPL-025）。User-Agent 寫 Edge 與 Windows（L1）。profiles 只宣告路徑 B 實際支援而且 T1-E 記錄到的項目。
+5. **分工：**
+   - sa：把 8.2 節第 4～9 項寫成 REQ 與驗收條件。
+   - pm：登錄任務並排版號，不擋 0.6.0。

@@ -798,4 +798,14 @@ mod tests {
         assert_eq!(end_reason(ui::QUIT), "quit");
         assert_eq!(end_reason("error"), "error");
     }
+
+    /// The `[browse]` play lines of a trailer have no trailer id (REQ-UX-072).
+    #[test]
+    fn play_lines_have_no_trailer_id() {
+        let k = |id: &str| TitleKey::new(ServiceId::Netflix, id.to_string());
+        let mut req = crate::browse::PlayReq { id: k("90089401"), title: k("89401"), trailer: true };
+        assert_eq!(req.log_id(), "trailer");
+        req.trailer = false;
+        assert_eq!(req.log_id(), "90089401");
+    }
 }

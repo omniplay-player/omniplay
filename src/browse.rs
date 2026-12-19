@@ -1607,6 +1607,14 @@ pub struct PlayReq {
     pub trailer: bool,
 }
 
+impl PlayReq {
+    /// The id in the `[browse]` play lines: `trailer` for a trailer (REQ-UX-072: the log has
+    /// no trailer id), else `id`.
+    pub fn log_id(&self) -> &str {
+        if self.trailer { "trailer" } else { &self.id.id }
+    }
+}
+
 /// Fraction watched of a "continue watching" item, when both times are known.
 pub fn progress(t: &TitleRef) -> Option<f32> {
     watched(t.bookmark_s, t.runtime_s).map(|w| w.0)
@@ -3536,9 +3544,10 @@ fn start_work(
     carry: Option<crate::player_next::Carry>,
     intro: Option<(u32, u32)>,
     t0: Instant,
+    log_id: String,
 ) -> impl FnOnce(&AtomicBool) -> StartResult<Started> + Send + 'static {
     move |cancelled| {
-        let id = &key.id;
+        let id = &log_id;
         let start_s = title.start_s;
         let mut opened = opener(&key).map_err(|e| e.to_string())?;
         opened.cfg.bar_title = bar;
@@ -4255,7 +4264,7 @@ impl App {
     /// ended, wait for it in `poll_start` (it may still hold a license).
     fn start_play(&mut self, req: PlayReq, now: Instant) {
         if !self.pending_done() {
-            self.say(now, format!("play waits for a cancelled start id={}", req.id.id));
+            self.say(now, format!("play waits for a cancelled start id={}", req.log_id()));
             self.mode = Mode::Waiting(req);
             return;
         }
@@ -4263,15 +4272,15 @@ impl App {
             return self.not_wired(req, now);
         }
         self.attempt = 1;
-        self.say(now, format!("play service={} id={}", req.id.service.name(), req.id.id));
-        self.say(now, format!("play prepare id={}", req.id.id));
+        self.say(now, format!("play service={} id={}", req.id.service.name(), req.log_id()));
+        self.say(now, format!("play prepare id={}", req.log_id()));
         self.next_start(&req, now);
         let Some(work) = self.start_work(&req) else { return self.no_service(req, now) };
         let fail = self.flow.fail_starts > 0;
         self.flow.fail_starts = self.flow.fail_starts.saturating_sub(1);
         let delay = self.flow.delay_start.take();
         if fail || delay.is_some() {
-            self.say(now, format!("play start test action id={} fail={fail} delay_ms={}", req.id.id, delay.map_or(0, |d| d.as_millis())));
+            self.say(now, format!("play start test action id={} fail={fail} delay_ms={}", req.log_id(), delay.map_or(0, |d| d.as_millis())));
         }
         self.spawn_start(req, now, injected(fail, delay, work));
     }
@@ -4285,7 +4294,7 @@ impl App {
             title.start_s = *s;
         }
         let carry = self.flow.carry.as_ref().filter(|(k, _)| *k == req.id).map(|(_, c)| c.clone());
-        let work = start_work(opener, req.id.clone(), title, self.model.bar_title(req), self.model.play_episodes(req, self.unattended), carry, self.model.play_intro(req), self.t0);
+        let work = start_work(opener, req.id.clone(), title, self.model.bar_title(req), self.model.play_episodes(req, self.unattended), carry, self.model.play_intro(req), self.t0, req.log_id().to_string());
         let trailer = req.trailer;
         Some(move |c: &AtomicBool| {
             let r = work(c);
@@ -4352,7 +4361,7 @@ impl App {
     /// details page stays.
     fn not_wired(&mut self, req: PlayReq, now: Instant) {
         self.unattended = 0;
-        self.say(now, format!("play not wired service={} id={}", req.id.service.name(), req.id.id));
+        self.say(now, format!("play not wired service={} id={}", req.id.service.name(), req.log_id()));
         if self.flow.transit.is_some() {
             return self.transit_fail(NOT_WIRED.to_string(), now);
         }
@@ -4378,11 +4387,11 @@ impl App {
         // No cancelled start is left here: this play began after `pending_done` (review N3).
         self.attempt += 1;
         eprintln!("[play] retry after E123 (attempt {})", self.attempt);
-        self.say(now, format!("play retry id={} attempt={}", req.id.id, self.attempt));
+        self.say(now, format!("play retry id={} attempt={}", req.log_id(), self.attempt));
         let t0 = self.t0;
         // The E123 attempt had no license, so its `PlayReport` has no `Reporter` (no events);
         // the new attempt gets a new one from `start_work` (B4-WIRE).
-        let id = req.id.id.clone();
+        let id = req.log_id().to_string();
         let old = (engine, report, license);
         let finish = move |(e, r, l): (Engine, PlayReport, LicenseLog)| {
             finish_engine(e, &r, &l, t0, &id, "retry");
@@ -4406,7 +4415,7 @@ impl App {
     fn spawn_start(&mut self, req: PlayReq, now: Instant, work: impl FnOnce(&AtomicBool) -> StartResult<Started> + Send + 'static) {
         let wake_ctx = self.ctx.clone();
         let t0 = self.t0;
-        let id = req.id.id.clone();
+        let id = req.log_id().to_string();
         let orphan = move |st: Started| {
             drop(st.view);
             finish_engine(st.engine, &st.report, &st.license, t0, &id, "cancel");
@@ -4425,7 +4434,7 @@ impl App {
         let s = match std::mem::replace(&mut self.mode, Mode::Browse) {
             Mode::Starting(s) => s,
             Mode::Waiting(req) => {
-                self.say(now, format!("play cancel id={} via={via} (not started)", req.id.id));
+                self.say(now, format!("play cancel id={} via={via} (not started)", req.log_id()));
                 self.sync_starting();
                 return;
             }
@@ -4436,14 +4445,14 @@ impl App {
         };
         let req = s.req.clone();
         self.unattended = 0;
-        self.say(now, format!("play cancel id={} via={via}", req.id.id));
+        self.say(now, format!("play cancel id={} via={via}", req.log_id()));
         if req.trailer {
             self.model.trailer_end("back");
         }
         let (arrived, thread) = s.cancel();
         if let Some(st) = arrived {
             drop(st.view);
-            finish_engine(st.engine, &st.report, &st.license, self.t0, &req.id.id, "cancel");
+            finish_engine(st.engine, &st.report, &st.license, self.t0, req.log_id(), "cancel");
         }
         self.pending.extend(thread);
         self.sync_starting();
@@ -4454,7 +4463,7 @@ impl App {
         if req.trailer {
             self.model.trailer_end("error");
         }
-        self.say(now, format!("play error id={} ({msg})", req.id.id));
+        self.say(now, format!("play error id={} ({msg})", req.log_id()));
         if self.flow.transit.is_some() {
             return self.transit_fail(msg.to_string(), now);
         }
@@ -4488,11 +4497,11 @@ impl App {
                     if !open_after_start(|| interrupt::set_stopper(Some(stopper)), interrupt::interrupted) {
                         // Ctrl-C came while the start ended: no screen; `check_interrupt` ends.
                         drop(st.view);
-                        finish_engine(st.engine, &st.report, &st.license, self.t0, &req.id.id, "Ctrl-C");
+                        finish_engine(st.engine, &st.report, &st.license, self.t0, req.log_id(), "Ctrl-C");
                         interrupt::set_stopper(None);
                         return;
                     }
-                    self.say(now, format!("playing id={} title={} start_ms={ms} attempt={}", req.id.id, req.title.id, self.attempt));
+                    self.say(now, format!("playing id={} title={} start_ms={ms} attempt={}", req.log_id(), req.title.id, self.attempt));
                     // Posters are not drawn while the title plays: free them (REQ-BRW-062).
                     self.art.free();
                     let mut player = ui::Player::new(st.view, st.cfg, rs, self.ctx.clone(), self.x11, true);
@@ -4512,7 +4521,7 @@ impl App {
                 }
                 None => {
                     drop(st.view);
-                    finish_engine(st.engine, &st.report, &st.license, self.t0, &req.id.id, "error");
+                    finish_engine(st.engine, &st.report, &st.license, self.t0, req.log_id(), "error");
                     self.play_failed(req, "wgpu not available", now);
                 }
             },
@@ -4533,7 +4542,7 @@ impl App {
         drop(player);
         // The stopper ends the play like the end of the title: name the cause (review N4).
         let via = if via == "ended" && interrupt::interrupted() { "Ctrl-C" } else { via };
-        let failed = finish_engine(engine, &report, &license, self.t0, &req.id.id, via);
+        let failed = finish_engine(engine, &report, &license, self.t0, req.log_id(), via);
         interrupt::set_stopper(None);
         if req.trailer {
             // After the release (`play end`): the end line, then the details page as it was (no

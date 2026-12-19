@@ -10,7 +10,7 @@
 - UX-LOADING、UX-STYLE-DETAIL 改成條件式（pm，2026-12-18）：前提（第 11 項的使用者決定、DEF-EP-UNRELEASED）時間不確定，不擋切線。切線前合併時隨 0.6.0 出版。
 - 切線時機：目標任務都合併後，等 v0.5.0 promote 再切。理由：qa 不同時驗收 2 條版號線的 rc。
 - 條件式任務（pm，2026-12-17，從 0.5.0 線延續）：TD-AV-TRACE、UX-NAV-GENRE、UX-NAV-NEW、UX-NAV-LANG、UX-NOTIFY、UX-CARD-ART、TD-DSN-PROGRESS-HB、DSN-AUDIO-PREF、UX-LOADING、UX-STYLE-DETAIL、DEF-EP-UNRELEASED、UX-MYLIST-NF、UX-SKIP-NF、DSN-PROGRESS-READ、UX-CONTINUOUS-ROWS、UX-REMIND、UX-TRAILER-DSN、UX-TRAILER-LIST。有前提，不列進目標任務，不擋切線。完成時隨當時的版號線出版。
-- 候補任務（pm，2026-12-19）：DEF-BROWSE-SIGTERM、DEF-WHEEL-SMOOTH。切線前合併並經 qa PASS 時移入目標任務；沒有時改 0.7.0。不擋切線。
+- 候補任務（pm，2026-12-19）：DEF-BROWSE-SIGTERM、DEF-WHEEL-SMOOTH、DEF-WHEEL-INERTIA。切線前合併並經 qa PASS 時移入目標任務；沒有時改 0.7.0。不擋切線。
 - DEF-CARD-HOVER-JANK：候補，切線前 PR #382 review PASS（2026-12-19），改列進目標任務（照 TD-LOADER-STALE 的做法）。
 - DEF-SEEK-SHRINK：候補，切線前 PR #384 review PASS（2026-12-19），改列進目標任務。qa 要用 Netflix 實測（lead 安排租約）。
 - DEF-CARD-CLICK-THROUGH：候補，切線前 PR #386 review PASS（2026-12-19），改列進目標任務。

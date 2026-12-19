@@ -31,8 +31,9 @@
 | 42 | Netflix 網頁版的 `GET /browse`：開首頁 1 次，從 `Network.requestWillBeSent` 與 `requestWillBeSentExtraInfo` 記 URL 的參數名稱、header 名稱（12 個 header 記值，清單見 6.3 節）、`cookie` 的名稱（只記名稱，依字母排序）、有沒有轉址（狀態碼與次數）。不記 cookie 的值、id、URL 中的 id。不播放 | `docs/triage/DEF-NF-PINOT-ORDER.md` 6.3 節第 1 項（triage，2026-12-19） | triage（DEF-NF-PINOT-ORDER，判讀照 6.3 節的表） |
 | 43 | UA 的試驗（和第 29 項同一次租約）：只在測試瀏覽器（CDP 9336），同一個測試瀏覽器用 CDP `Network.setUserAgentOverride` 把 UA 設成 omniplay 的值（6.2 節），重開首頁，記快取的前 5 個區塊與畫面的前 5 排（記法同第 35 項）。做完一定要把 UA 改回原值，再開 1 次首頁，記同樣的項目。不播放 | `docs/triage/DEF-NF-PINOT-ORDER.md` 6.3 節第 2 項（triage，2026-12-19） | triage（DEF-NF-PINOT-ORDER，判讀照 6.3 節的表） |
 | 44 | 同時比對：在第 43 項的前後 5 分鐘內，用 omniplay 讀 1 次首頁（指令同 2026-12-18 的 O1），記前 5 排的名稱與第 1 排的 `context`。和第 42、43 項用同一次租約 | `docs/triage/DEF-NF-PINOT-ORDER.md` 6.3 節第 3 項（triage，2026-12-19） | triage（DEF-NF-PINOT-ORDER，判讀照 6.3 節的表） |
-| 48 | Netflix 詳細頁的集清單列：版面、列之間的分隔線、選取或滑鼠停留的樣式、縮圖的大小與位置、長度的位置、簡介的行數。不用播放，只點資訊區。使用者提供網頁版同一部片的集清單截圖時，這項可以省略（lead 確認） | ``wt/lead-build/detail-align-1220-sa-pm.md`，2026-12-20` 第 2 點 | sa（REQ-UX-013），designer（UX-DETAIL-EPROWS） |
+| 48 | Netflix 詳細頁的集清單：選取的列與滑鼠停留的列的樣式（底色、外框、文字顏色的變化）。列的其他樣式已有紀錄（REQ-STY-007，`docs/qa/UX-OBS-3.md` 第 6 項），分隔線見第 8 項。不用播放，只點資訊區 | sa `wt/lead-build/detail-align-1220-sa.md`，2026-12-20（取代 lead 原本的範圍） | sa（REQ-STY-007），designer（UX-DETAIL-EPROWS；不擋派工） |
 | 49 | Netflix 詳細頁的 `VideoDetailsModalSimilars`：persisted query 的 `id` 與 `version`（網頁程式的常數，可以記值），`variables` 的鍵名（不記值與 id）。開 1 部片的詳細頁，從 CDP `Network.requestWillBeSent` 讀 `postData`。不用播放 | ``wt/lead-build/detail-align-1220-sa-pm.md`，2026-12-20` 第 3 點 | lead（UX-DETAIL-SIMILAR 的派工前提） |
+| 50 | Netflix 詳細頁「類似影片」卡片的圖片：網頁版點了是開詳細頁還是直接播放。不要點圖片（會開始播放），只記滑鼠停留時的提示、圖示與 `aria-label` | sa `wt/lead-build/detail-align-1220-sa.md`，2026-12-20 | sa（REQ-UX-012；觀察前照既有規則開詳細頁，不擋派工） |
 
 ## 選做（只開搜尋，不播放）
 
@@ -87,4 +88,4 @@
 - TD-NF-HOME-PINOT（PR #351）的 qa 帳號實測和第 18～27 項用同一次 Netflix 租約。
 - 只記版面、欄位名稱與數值。不截服務內容的畫面，不記帳號資料。
 - 觀察腳本在寫入檔案或印出前，就過濾 license 內容的值（例如 manifest 本文的 `common.challenge`、license 請求與回應的本文）。只記鍵名（lead 決定 127 第 3 點，2026-12-19）。
-- 第 1～5、7～9、11～49 項的結果出來前，這些項目對應的程式不改。
+- 第 1～5、7～9、11～50 項的結果出來前，這些項目對應的程式不改。

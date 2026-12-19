@@ -63,6 +63,7 @@
 - 第 18～20、22～26 項已做（`docs/qa/NF-OBS-TRAILER.md`，3ef79cd5）。要補做的項目列在報告最後一節。第 31 項是 lead 決定 119 加的，還沒做。
 - 第 31、35～41 項已做（`docs/qa/NF-OBS-1219.md`，DEF-SEEK-SHRINK 的同一次租約，2026-12-19）。結果交 sa、lead。第 29 項沒有做，留到下一次租約。
 - 第 29、42～44 項已做（`docs/qa/NF-OBS-1219.md` 第 2 次租約，2026-12-19）。DEF-NF-PINOT-ORDER 取消（2 邊相同）。第 29 項結果交 sa（NF-AUDIO-PREF）。
+- 第 45～47 項已做（`docs/qa/NF-OBS-1219.md` 第 3 次租約，NF-AUDIO-PREF 的同一次租約，2026-12-19）。結果交 lead。
 - research-trailer 的 T-5（名額已滿時開詳細視窗）不做（lead 決定）。它要同時播 2 部，違反單一租約的規則。
 
 | # | 項目 | 研究文件 | 結果給誰 |

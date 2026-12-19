@@ -2498,11 +2498,18 @@ impl Model {
     /// page scrolls by `dy` points (positive: down). The focus stays, unless its row (or the
     /// billboard) went fully out of view (`focus_into_view`).
     pub fn wheel_scroll(&mut self, dy: f32, now: Instant) {
+        self.wheel_scroll_from(self.home.scroll, dy, now);
+    }
+
+    /// `wheel_scroll` from `from` instead of the current target: a wheel notch the other way
+    /// while the page moves goes back from where it stops (DEF-WHEEL-INERTIA, lead decision
+    /// 130). Returns the new target.
+    pub fn wheel_scroll_from(&mut self, from: f32, dy: f32, now: Instant) -> f32 {
         if self.page() != PageKind::Home || self.home.sections.is_empty() {
-            return;
+            return self.home.scroll;
         }
         let before = self.home.scroll;
-        self.scroll_to(before + dy);
+        self.scroll_to(from + dy);
         if self.home.scroll != before {
             self.home.moved = true;
         }
@@ -2513,6 +2520,7 @@ impl Model {
         let (c, left) = h.rows.get(h.focus).map_or((0, 0), |r| (r.col, r.left));
         let line = format!("wheel dy={dy:.0} scroll={:.0} top={} focus row={} col={c} left={left}", h.scroll, h.top, h.focus);
         self.log(now, line);
+        self.home.scroll
     }
 
     /// A drag or fling of the page (UX-FLICK-SCROLL, REQ-UX-069): the page position to `y`
@@ -2558,6 +2566,19 @@ impl Model {
     /// line to `e` (lines, may be between two), kept in range. The target `ep_top` is the
     /// nearest whole line; the focused episode stays in view. Returns the kept position.
     pub fn drag_ep(&mut self, e: f32, now: Instant) -> f32 {
+        self.ep_to(e, "drag", now)
+    }
+
+    /// The vertical wheel of the details page (DEF-WHEEL-INERTIA, lead decision 130): the
+    /// episode list's first line to `e` (lines), as for a drag. The focused episode stays in
+    /// view; the wheel does not move it otherwise. Returns the new target `ep_top`.
+    pub fn wheel_ep(&mut self, e: f32, now: Instant) -> f32 {
+        self.ep_to(e, "wheel", now);
+        self.details.as_ref().map_or(0.0, |d| d.ep_top as f32)
+    }
+
+    /// `drag_ep` and `wheel_ep` (`via` for the log).
+    fn ep_to(&mut self, e: f32, via: &str, now: Instant) -> f32 {
         let Some(d) = self.details.as_mut() else { return 0.0 };
         let vis = d.ep_vis.max(1);
         let len = d.episodes.len();
@@ -2567,7 +2588,7 @@ impl Model {
             d.ep_top = top;
             d.ep_focus = d.ep_focus.clamp(top, (top + vis - 1).min(len.saturating_sub(1)).max(top));
             let f = d.ep_focus;
-            self.log(now, format!("details drag top={top} focus={f}"));
+            self.log(now, format!("details {via} top={top} focus={f}"));
         }
         e
     }
@@ -4982,7 +5003,7 @@ impl App {
         let page_px = self.model.home.view_h;
         // The events of this frame in order; the touchpad's are taken out.
         let (events, stop) = self.ctx.input_mut(|i| {
-            let (mut out, mut stop, mut pad) = (Vec::new(), false, pad_on);
+            let (mut out, mut stop, mut pad) = (Vec::new(), None, pad_on);
             i.events.retain(|e| match e {
                 Event::PointerButton { button: egui::PointerButton::Primary, .. } | Event::PointerMoved(_) => {
                     out.push(e.clone());
@@ -5000,21 +5021,27 @@ impl App {
                     out.push(e.clone());
                     false
                 }
+                // The vertical wheel goes on from a fling of the page or the episode list
+                // (lead decision 130 補充): it stops the row flings only.
+                Event::MouseWheel { delta, modifiers, .. } if !modifiers.shift && delta.y.abs() >= delta.x.abs() => {
+                    stop = stop.or(Some(true));
+                    true
+                }
                 Event::MouseWheel { .. } | Event::Key { pressed: true, .. } => {
-                    stop = true;
+                    stop = Some(false);
                     true
                 }
                 _ => true,
             });
             (out, stop)
         });
-        if stop {
-            self.stop_flings(now);
+        if let Some(rows) = stop {
+            self.stop_flings(rows, now);
         }
         for e in events {
             match e {
                 Event::PointerButton { pos, pressed: true, .. } => {
-                    self.flick.stopped = self.stop_flings(now);
+                    self.flick.stopped = self.stop_flings(false, now);
                     self.drop_gesture(now);
                     let u = self.flick.under(pos, home, details);
                     self.flick.g = u.any().then(|| Gesture::press(pos.to_vec2(), u, now));
@@ -5034,7 +5061,7 @@ impl App {
                     self.flick.stopped = false;
                 }
                 Event::MouseWheel { phase: TouchPhase::Start, .. } => {
-                    self.stop_flings(now);
+                    self.stop_flings(false, now);
                     self.drop_gesture(now);
                     let u = hover.map_or_else(Default::default, |p| self.flick.under(p, home, details));
                     self.flick.g = Some(Gesture::pan(u, now));
@@ -5188,11 +5215,12 @@ impl App {
     }
 
     /// Stop every fling where it is (REQ-UX-069): the page stays there, a row or the episode
-    /// list aligns from there. Returns whether one ran.
-    fn stop_flings(&mut self, now: Instant) -> bool {
+    /// list aligns from there. `rows`: the row flings only (a vertical wheel). The wheel
+    /// inertia is a fling too. Returns whether one ran.
+    fn stop_flings(&mut self, rows: bool, now: Instant) -> bool {
         use crate::browse_scroll::Scroller;
         let mut any = false;
-        let mut list = vec![Scroller::Page, Scroller::Ep];
+        let mut list = if rows { vec![] } else { vec![Scroller::Page, Scroller::Ep] };
         list.extend((0..self.scroll.rows.len()).map(Scroller::Row));
         for s in list {
             let Some(p) = self.flick_anim(s).filter(|a| a.flinging()).map(|a| a.pos(now)) else { continue };
@@ -5211,6 +5239,29 @@ impl App {
     /// A drag or a fling is on: no card opens (REQ-UX-004).
     fn flicking(&self) -> bool {
         self.flick.dragging() || self.scroll.page.flinging() || self.scroll.ep.flinging() || self.scroll.rows.iter().any(|a| a.flinging())
+    }
+
+    /// The vertical wheel (DEF-WHEEL-INERTIA, lead decision 130, `docs/design/UX-SMOOTH-SCROLL.md`
+    /// section 11): `s` (the page or the episode list) `d` of its units forward (points, lines).
+    /// Each notch adds to the target and the movement goes on a while (wheel inertia); a notch
+    /// the other way first stops it, then goes back from there. A fling goes on, not stopped.
+    fn wheel_inertia(&mut self, s: crate::browse_scroll::Scroller, d: f32, now: Instant) {
+        use crate::browse_scroll::Scroller;
+        let unit = self.flick_unit(s);
+        let Some(a) = self.flick_anim(s) else { return };
+        let base = a.wheel_stop(d, unit, now);
+        let from = base.unwrap_or(a.target());
+        let to = match s {
+            Scroller::Page => self.model.wheel_scroll_from(from, d, now),
+            Scroller::Ep => self.model.wheel_ep(from + d, now),
+            Scroller::Row(_) => return,
+        };
+        let Some(a) = self.flick_anim(s) else { return };
+        let top = a.wheel_to(to, base, unit, now);
+        if self.layout_log && top > 0.0 {
+            let t = self.secs(now);
+            eprintln!("[ui] fling v={top:.0} src=wheel t={t:.3} last={t:.3}");
+        }
     }
 
     /// One focus step per wheel notch: vertical between rows, horizontal (or Shift) in a row.
@@ -5353,9 +5404,9 @@ impl App {
             }
         }
         // Wheel: raw events. Steps of the focus: one per line (about 50 points for pixel
-        // wheels). Page scroll (`py`, REQ-BRW-011): points as sent, a line is egui's line scroll
-        // speed (40 points), a page the page height.
-        let line_px = self.ctx.options(|o| o.input_options.line_scroll_speed);
+        // wheels). Page scroll (`py`, REQ-BRW-011): points as sent, a line is one notch of the
+        // wheel inertia (`WHEEL_NOTCH`, 100 points), a page the page height.
+        let line_px = crate::browse_scroll::WHEEL_NOTCH;
         let page_px = self.model.home.view_h;
         let (dy, dx, py) = self.ctx.input(|i| {
             i.events.iter().fold((0.0, 0.0, 0.0), |(y, x, py), e| match e {
@@ -5389,13 +5440,17 @@ impl App {
                 self.hwheel -= n as f32;
                 self.wheel_steps(n, true, now);
             } else if page == PageKind::Home {
-                // The page scrolls; the focus stays (lead decision 105). Positive `py`: up.
-                self.model.wheel_scroll(-py, now);
+                // The page scrolls with inertia; the focus stays (lead decisions 105, 130).
+                // Positive `py`: up.
+                self.wheel_inertia(crate::browse_scroll::Scroller::Page, -py, now);
             } else {
+                // The episode list of the details page: one line per notch, with inertia.
                 self.wheel += dy;
                 let n = self.wheel.trunc() as i32;
                 self.wheel -= n as f32;
-                self.wheel_steps(n, false, now);
+                if n != 0 {
+                    self.wheel_inertia(crate::browse_scroll::Scroller::Ep, -n as f32, now);
+                }
             }
         }
     }
@@ -6823,7 +6878,7 @@ mod tests {
         assert_eq!(wheel(&mut app, egui::MouseWheelUnit::Line, Vec2::new(0.0, -1.0), true), (0, 3));
         assert_eq!(wheel(&mut app, egui::MouseWheelUnit::Line, Vec2::new(0.0, 1.0), true), (0, 2));
         assert_eq!(wheel(&mut app, egui::MouseWheelUnit::Line, Vec2::new(0.0, -1.0), false), (0, 2));
-        assert_eq!(app.model.home.scroll, 40.0, "1 line: 40 points down");
+        assert_eq!(app.model.home.scroll, 100.0, "1 line: 1 notch, 100 points down");
         assert_eq!(wheel(&mut app, egui::MouseWheelUnit::Line, Vec2::new(0.0, 1.0), false), (0, 2));
         assert_eq!(app.model.home.scroll, 0.0);
     }
@@ -6837,65 +6892,152 @@ mod tests {
         app.ctx.end_pass().textures_delta.clear();
     }
 
-    /// The vertical wheel: the target is 1 line down at once, the drawn position gets there
-    /// in `STEP`, only down. 3 notches add up; one up from the middle goes back from there.
-    /// A change outside the input (a data reload) jumps.
+    /// The vertical wheel with inertia (DEF-WHEEL-INERTIA, lead decision 130): the target is 1
+    /// notch down at once, the drawn position goes on after the notch and gets there within 2 s,
+    /// only down. 3 notches add up with no jump back; one up while it moves stops it first, then
+    /// goes back 1 notch from there. A change outside the input (a data reload) jumps.
     #[test]
     fn wheel_moves_smoothly() {
-        use crate::theme::scroll::STEP;
+        use crate::browse_scroll::WHEEL_NOTCH as N;
         let mut app = wheel_app();
         let t0 = Instant::now();
         let notch = |dy: f32| Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: Vec2::new(0.0, dy), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Modifiers::NONE };
         let down = notch(-1.0);
         scroll_pass(&mut app, vec![down.clone()], t0);
-        assert_eq!(app.model.home.scroll, 40.0);
-        assert_eq!((app.scroll.page.pos(t0), app.scroll.page.target()), (0.0, 40.0));
+        assert_eq!(app.model.home.scroll, N);
+        assert_eq!((app.scroll.page.pos(t0), app.scroll.page.target()), (0.0, N));
+        assert!(app.scroll.page.flinging(), "a press or a key stops it");
         let mut last = 0.0;
-        for ms in (0..=200).step_by(10) {
+        for ms in (0..=2000).step_by(10) {
             let p = app.scroll.page.pos(t0 + Duration::from_millis(ms));
-            assert!(p >= last && p <= 40.0);
+            assert!(p >= last && p <= N);
             last = p;
         }
-        assert_eq!(app.scroll.page.pos(t0 + STEP), 40.0);
-        // 3 notches within 100 ms: 3 lines in all, no jump back.
-        let t1 = t0 + Duration::from_secs(1);
+        assert!(app.scroll.page.pos(t0 + Duration::from_millis(300)) < N * 0.8, "it goes on after the notch");
+        assert_eq!(app.scroll.page.pos(t0 + Duration::from_secs(2)), N);
+        // 3 notches within 100 ms: 3 notches in all, no jump back.
+        let t1 = t0 + Duration::from_secs(3);
+        app.scroll.settle(t1);
         for k in 0..3 {
             let t = t1 + Duration::from_millis(30 * k);
             let before = app.scroll.page.pos(t);
             scroll_pass(&mut app, vec![down.clone()], t);
             assert_eq!(app.scroll.page.pos(t), before);
         }
-        assert_eq!(app.scroll.page.target(), 160.0);
-        // One up in the middle: from where it is, up.
-        let t2 = t1 + Duration::from_millis(200);
+        assert_eq!(app.scroll.page.target(), 4.0 * N);
+        // One up while it moves: on down to a stop, then up 1 notch from there.
+        let t2 = t1 + Duration::from_millis(300);
         let mid = app.scroll.page.pos(t2);
-        assert!(mid > 40.0 && mid < 160.0, "{mid}");
+        assert!(mid > N && mid < 4.0 * N, "{mid}");
         scroll_pass(&mut app, vec![notch(1.0)], t2);
-        assert_eq!((app.scroll.page.pos(t2), app.scroll.page.target()), (mid, 120.0));
-        assert!(app.scroll.page.pos(t2 + Duration::from_millis(50)) < mid);
-        // Not by the input (e.g. lines above came in): a jump.
-        app.scroll.settle(t2 + STEP);
-        app.model.scroll_to(200.0);
-        scroll_pass(&mut app, vec![], t2 + STEP);
-        assert!(!app.scroll.page.running());
-        assert_eq!(app.scroll.page.pos(t2 + STEP), app.model.home.scroll);
-        // One up at 120 ms, the new target still ahead: on to it, never past it (review of #394).
-        let t3 = t2 + Duration::from_secs(2);
-        let base = app.model.home.scroll;
-        for k in 0..3 {
-            scroll_pass(&mut app, vec![down.clone()], t3 + Duration::from_millis(30 * k));
-        }
-        let t4 = t3 + Duration::from_millis(120);
-        scroll_pass(&mut app, vec![notch(1.0)], t4);
         let to = app.scroll.page.target();
-        assert_eq!(to, base + 80.0);
-        let mut last = app.scroll.page.pos(t4);
-        for ms in 0..=600 {
-            let p = app.scroll.page.pos(t4 + Duration::from_millis(ms));
-            assert!(p >= last && p <= to, "{ms}: {p}");
+        assert_eq!(app.scroll.page.pos(t2), mid);
+        let (mut far, mut last) = (mid, mid);
+        for ms in 1..=3000 {
+            let p = app.scroll.page.pos(t2 + Duration::from_millis(ms));
+            assert!((p - last).abs() < 2.0, "{ms}: no jump {last} {p}");
+            far = far.max(p);
             last = p;
         }
+        assert!(far > mid && far < mid + 30.0, "{mid} {far}");
+        assert!((to - (far - N)).abs() < 2.0, "{to} {far}");
         assert_eq!(last, to);
+        // Not by the input (e.g. lines above came in): a jump.
+        let t3 = t2 + Duration::from_secs(3);
+        app.scroll.settle(t3);
+        app.model.scroll_to(200.0);
+        scroll_pass(&mut app, vec![], t3);
+        assert!(!app.scroll.page.running());
+        assert_eq!(app.scroll.page.pos(t3), app.model.home.scroll);
+    }
+
+    /// Wheel inertia: a key or a press stops it where it is (REQ-UX-069 (12) (d)); the press is
+    /// no click. A sideways wheel still moves the row one card, with no inertia.
+    #[test]
+    fn wheel_inertia_stops() {
+        let mut app = flick_app();
+        let t0 = Instant::now();
+        let down = Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: Vec2::new(0.0, -1.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Modifiers::NONE };
+        for k in 0..5 {
+            scroll_pass(&mut app, vec![down.clone()], at(t0, 33 * k));
+        }
+        let t = at(t0, 400);
+        let p = app.scroll.page.pos(t);
+        assert!(app.scroll.page.flinging() && p > 0.0 && p < 500.0);
+        let key = Event::Key { key: Key::ArrowRight, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        scroll_pass(&mut app, vec![key], t);
+        assert!(!app.scroll.page.running());
+        assert_eq!((app.scroll.page.pos(at(t, 500)), app.model.home.scroll), (p, p));
+        // Again, a press on a card stops it; its release opens nothing.
+        let t = at(t, 1000);
+        scroll_pass(&mut app, vec![down.clone()], t);
+        let p = app.scroll.page.pos(at(t, 200));
+        scroll_pass(&mut app, vec![moved(600.0, 450.0), button(600.0, 450.0, true)], at(t, 200));
+        assert!(!app.scroll.page.running());
+        assert_eq!(app.model.home.scroll, p);
+        scroll_pass(&mut app, vec![button(600.0, 450.0, false)], at(t, 250));
+        assert!(app.flick.no_click);
+        // Sideways: one card, no inertia (REQ-UX-053).
+        let right = Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: Vec2::new(-1.0, 0.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Modifiers::NONE };
+        let before = app.model.home.rows[app.model.home.focus].col;
+        scroll_pass(&mut app, vec![right], at(t, 400));
+        assert_eq!(app.model.home.rows[app.model.home.focus].col, before + 1);
+        assert!(app.scroll.rows.iter().all(|a| !a.flinging()));
+    }
+
+    /// Lead decision 130 補充: a wheel notch during a fling of the page goes on at the fling's
+    /// speed (not stopped), the target 1 notch past the fling's end. The other way: it slows
+    /// down, no jump.
+    #[test]
+    fn wheel_during_page_fling() {
+        use crate::browse_scroll::WHEEL_NOTCH as N;
+        for dy in [-1.0, 1.0] {
+            let mut app = flick_app();
+            let t0 = Instant::now();
+            let t = drag_by(&mut app, 600.0, 650.0, 0.0, -30.0, 10, t0);
+            scroll_pass(&mut app, vec![button(600.0, 350.0, false)], t);
+            let end = app.scroll.page.target();
+            let tw = at(t, 300);
+            let p1 = app.scroll.page.pos(tw);
+            let v0 = (app.scroll.page.pos(at(tw, 1)) - p1) / 0.001;
+            let notch = Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: Vec2::new(0.0, dy), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Modifiers::NONE };
+            scroll_pass(&mut app, vec![notch], tw);
+            assert!(app.scroll.page.flinging(), "{dy}: not stopped");
+            assert_eq!(app.scroll.page.pos(tw), p1, "{dy}: no jump");
+            let v1 = (app.scroll.page.pos(at(tw, 17)) - app.scroll.page.pos(at(tw, 1))) / 0.016;
+            if dy < 0.0 {
+                assert_eq!(app.scroll.page.target(), end + N);
+                assert!(v1 >= 0.8 * v0 && v1 <= v0 + 1.0, "{v0} {v1}");
+            } else {
+                assert!(v1 > 0.0 && v1 < v0, "{v0} {v1}");
+            }
+        }
+    }
+
+    /// The details page: the vertical wheel scrolls the episode list one line per notch, with
+    /// inertia (REQ-UX-069 (12) (f)); the focused episode stays in view.
+    #[test]
+    fn wheel_details_episode_list() {
+        let (mut app, _tx) = start_app();
+        let f = fake();
+        let (m, t) = ready_model(&f);
+        app.model = m;
+        let show = f.search("接力測試", 0).unwrap().items.remove(0);
+        app.model.open_details(ServiceId::Netflix, show, t);
+        settle(&mut app.model, &f, t);
+        assert_eq!(app.model.page(), PageKind::Details);
+        let d = app.model.details.as_mut().unwrap();
+        assert!(d.episodes.len() >= 3, "{}", d.episodes.len());
+        d.ep_vis = 2;
+        let t0 = Instant::now();
+        scroll_pass(&mut app, vec![], t0);
+        let down = Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: Vec2::new(0.0, -1.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Modifiers::NONE };
+        scroll_pass(&mut app, vec![down], t0);
+        let d = app.model.details.as_ref().unwrap();
+        assert_eq!((d.ep_top, d.ep_focus), (1, 1), "the focus stays in view");
+        assert!(app.scroll.ep.flinging());
+        assert!(app.scroll.ep.pos(at(t0, 300)) < 0.8);
+        assert_eq!(app.scroll.ep.pos(at(t0, 2000)), 1.0);
     }
 
     /// A key that moves the row: the row's first column moves smoothly to its new place.
@@ -7108,7 +7250,8 @@ mod tests {
         // `Move` without `Start` (a wheel): the wheel scroll (REQ-BRW-011), no gesture.
         let mut app = flick_app();
         scroll_pass(&mut app, vec![moved(600.0, 200.0), pan(Move, 0.0, -30.0)], t0);
-        assert!(app.flick.g.is_none() && !app.scroll.page.flinging());
+        assert!(app.flick.g.is_none(), "no touchpad sequence");
+        assert!(app.scroll.page.flinging(), "the wheel inertia (lead decision 130)");
         assert_eq!(app.model.home.scroll, 30.0);
         // Sideways on a row: the row moves with the fingers.
         let mut app = flick_app();

@@ -25,6 +25,7 @@
 | 36 | Netflix 詳細頁的分級原因：分級旁的原因文字（例如「成癮物質」）在詳細頁的哪個回應、哪個欄位（只記 `__typename` 與欄位名稱，不記值）。沒有欄位時記「沒有」。不用播放 | `wt/lead-build/USER-DETAIL-FILL.md`（lead，2026-12-19） 第 6 項 | sa，lead（UX-DETAIL-FILL：有欄位才做） |
 | 37 | Netflix 詳細頁的「高畫質」標記：資料在哪個回應、哪個欄位（只記欄位名稱）。另記同一頁的年份與「迷你影集」文字的欄位名稱。沒有欄位時記「沒有」。不用播放 | `wt/lead-build/USER-DETAIL-FILL.md`（lead，2026-12-19） 第 5 項，`docs/requirements/ux-style.md` 的 HD 資料來源 | sa，lead（UX-DETAIL-FILL：有欄位才做） |
 | 38 | Netflix 詳細頁的鈴鐺按鈕：哪些片會顯示（還沒上線的片、已上線的片各看 1 部）、在按鈕列的位置。按 1 次再按 1 次還原，記錄送出的請求：網址路徑、`operationName`、本文的鍵名（不記值與 id）。和第 1 項一起做 | `wt/lead-build/USER-DETAIL-FILL.md`（lead，2026-12-19） 第 3 項 | sa，lead（鈴鐺另開任務，不在 UX-DETAIL-FILL） |
+| 39 | Netflix 展開卡片與詳細頁的目前這一集：集名和集數重複時（例如集名就是「第 1 集」），網頁版怎麼顯示（照原樣重複、省略集名，或其他）。各記 1 部片的顯示文字格式，不記片名。沒有這種片時記「沒有找到」。不用播放 | `wt/lead-build/triage-card-hover.md`（lead，2026-12-19）第 3 項 | sa（REQ-UX-006），lead（DEF-CARD-HOVER-JANK 次要項） |
 
 ## 選做（只開搜尋，不播放）
 
@@ -72,4 +73,4 @@
 - 下一次 Netflix 租約：`catalog home` 確認 `pinot errors` 是 0 行（TD-NF-FETCHMORE-ID，ec4df2e1 以後的執行檔）。
 - TD-NF-HOME-PINOT（PR #351）的 qa 帳號實測和第 18～27 項用同一次 Netflix 租約。
 - 只記版面、欄位名稱與數值。不截服務內容的畫面，不記帳號資料。
-- 第 1～5、7～9、11～38 項的結果出來前，這些項目對應的程式不改。
+- 第 1～5、7～9、11～39 項的結果出來前，這些項目對應的程式不改。

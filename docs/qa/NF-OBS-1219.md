@@ -91,6 +91,119 @@
   - `params.viewableId`（單數）和 `DetailModal` 的 `promoVideo.id`：**相同**。本文沒有 `viewableIds`（複數）。
 - 同一次也送了 2 次 `/msl/playapi/cadmium/licensedmanifest/1`，本文是 MSL 包裝（不是 JSON）。
 
+# 第 2 次租約：第 42～44、29 項與預告 manifest 的值（2026-12-19 15:44～15:50）
+
+- **租約：** `NF-OBS-NEXT`（lead 發，到 16:29）。15:49 歸還。9336 結束時在 `about:blank`。
+- **使用者的程序：** `w1A:pBV` 在選片畫面，沒有播放。
+
+## 第 42 項：網頁版的 `GET /browse`（15:45:55）
+
+- URL 的參數：沒有。狀態碼 200，沒有轉址。沒有出現設定檔選擇畫面。
+- header 名稱（`requestWillBeSentExtraInfo`，依字母排序）：`:authority`、`:method`、`:path`、`:scheme`、`accept`、`accept-encoding`、`accept-language`、`cookie`、`priority`、`sec-ch-ua`、`sec-ch-ua-mobile`、`sec-ch-ua-model`、`sec-ch-ua-platform`、`sec-ch-ua-platform-version`、`sec-fetch-dest`、`sec-fetch-mode`、`sec-fetch-site`、`sec-fetch-user`、`upgrade-insecure-requests`、`user-agent`。
+
+| header | 值 |
+|---|---|
+| `user-agent` | `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36` |
+| `accept` | `text/html,application/xhtml+xml,application/xml;q=0.9,image/jxl,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7` |
+| `accept-language` | `en-US,en;q=0.9` |
+| `accept-encoding` | `gzip, deflate, br, zstd` |
+| `upgrade-insecure-requests` | `1` |
+| `sec-ch-ua` | `"Not:A-Brand";v="8", "Chromium";v="156", "Google Chrome";v="156"` |
+| `sec-ch-ua-mobile` | `?0` |
+| `sec-ch-ua-platform` | `"Linux"` |
+| `sec-fetch-dest` | `document` |
+| `sec-fetch-mode` | `navigate` |
+| `sec-fetch-site` | `none` |
+| `sec-fetch-user` | `?1` |
+
+- cookie 名稱（依字母排序，10 個）：`NetflixId`、`OptanonConsent`、`SecureNetflixId`、`_OT_sm`、`gsid`、`netflix-sans-bold-3-loaded`、`netflix-sans-normal-3-loaded`、`nfvdid`、`pas`、`profilesNewSession`。
+
+## 第 43 項：UA 的試驗
+
+- 原本的 UA：`navigator.userAgent` 是 `Chrome/156.0.0.0`，和 `Browser.getVersion` 的 UA 相同。
+- 用 `Network.setUserAgentOverride` 設成 omniplay 的 UA（`Chrome/108.0.0.0`），15:45:15 開首頁。之後設回原值，15:45:26 再開首頁。
+- 改回的確認：`navigator.userAgent` 和原值相同，首頁請求的 `user-agent` header 也是 `Chrome/156.0.0.0`。腳本結束時關閉 CDP 連線，覆寫也隨之失效。
+
+| 位置 | omniplay 的 UA：快取 | omniplay 的 UA：畫面 | 原本的 UA：快取 | 原本的 UA：畫面 |
+|---|---|---|---|---|
+| 1 | 室友同樂夜首選 | 室友同樂夜首選 | 室友同樂夜首選 | 室友同樂夜首選 |
+| 2 | 因為您觀賞過《葬送的芙莉蓮》 | 因為您觀賞過《葬送的芙莉蓮》 | 因為您觀賞過《葬送的芙莉蓮》 | 因為您觀賞過《葬送的芙莉蓮》 |
+| 3 | `<設定檔>`，請繼續觀賞 | `<設定檔>`，請繼續觀賞 | `<設定檔>`，請繼續觀賞 | `<設定檔>`，請繼續觀賞 |
+| 4 | 外國科幻節目 | 外國科幻節目 | 韓國驚悚與懸疑推理節目 | 韓國驚悚與懸疑推理節目 |
+| 5 | 亞洲運動節目 | 亞洲運動節目 | 韓國青春劇情節目 | 韓國青春劇情節目 |
+
+- 這次快取的前 5 個都是 `PinotCarouselSection`，沒有看板的 `PinotSingleItemSection`。
+- 2 種 UA 的前 3 個相同，「請繼續觀賞」都在第 3 個。快取和畫面的順序相同。
+
+## 第 44 項：omniplay 讀首頁（15:45:35，第 43 項之後 9 秒）
+
+- `catalog home 10 1`（執行檔 `6a3efdfe`），結束碼 0。log 有 `pinot cache: read from models.graphql assignment`，沒有 `pinot failed`。
+
+| 排 | 名稱 | `context` |
+|---|---|---|
+| 1 | 室友同樂夜首選 | （空） |
+| 2 | 因為您觀賞過《葬送的芙莉蓮》 | （空） |
+| 3 | `<設定檔>`，請繼續觀賞 | `continueWatching` |
+| 4 | 亞洲高校電視戲劇 | （空） |
+| 5 | 韓國驚悚與懸疑推理節目 | （空） |
+
+- **判讀（triage 6.3 節的表）：** 第 3 列。omniplay 的「請繼續觀賞」也在第 3 排，和網頁版（2 種 UA）相同。現在 2 邊相同，由 pm 判定是否結案。
+- UA 沒有影響這次的順序。第 4、5 排 2 邊不同，網頁版 2 次之間也不同。
+
+## 第 29 項：開始播放時的預設音軌（網頁版）
+
+- 方式：用 `/watch/<id>` 開始播放。音軌用頁面的播放器 API 讀（`getAudioTrackList`、`getAudioTrack`），換音軌用 `setAudioTrack` 設定。每次播放 10 秒以內。
+- 片：A 83162991、B 70129020（都是電影，各 14 條音軌）。
+- 網頁版共播 7 次（A 5 次、B 2 次），依序如下表。
+
+| 步驟 | 片 | 目前的音軌 | 音軌清單的第 1 條 |
+|---|---|---|---|
+| 1. 第 1 次播放 | A | `ja`（`isNative` true） | `ja` |
+| 1. 第 1 次播放 | B | `ja`（`isNative` true） | `ja` |
+| 2. 換成不是預設的音軌 | A | `zh-TW`（`isNative` false） | `ja` |
+| 3. 30 秒後重播 | A | `zh-TW` | **`zh-TW`** |
+| 4. 播另 1 部 | B | `zh-TW` | **`zh-TW`** |
+| 5. 換回原本的音軌 | A | `ja` | `zh-TW` |
+| 6. 確認 | A | `ja` | `ja` |
+
+- (a) 音軌物件的鍵：`bcp47`、`channels`、`displayName`、`isNative`、`rawTrackType`、`subType`、`surroundFormatLabel`、`trackId`、`trackType`、`variant`。A 的清單順序：`ja`、`zh-TW`、`en`、`hi`、`es-ES`、`es`、`fr`、`ta`、`th`、`te`、`it`、`pt-BR`、`de`、`ko`。14 條的 `rawTrackType` 都是 `PRIMARY`。
+- (b) 第 1 次播放選的是清單第 1 條，也就是 `isNative` true 的原文音軌（`ja`）。
+  - 設定檔的語言設定沒有讀到 **[未記錄]**：`userInfo` 中沒有名稱含 lang 或 locale 的欄位。
+- (c) 換音軌後，**服務端記住了選擇，而且不限於同一部片**：
+  - A 重播時，清單的第 1 條變成 `zh-TW`，目前的音軌也是 `zh-TW`。
+  - 另 1 部 B 也是 `zh-TW` 在第 1 條，並選它。
+  - 換回 `ja` 後，A 的清單第 1 條回到 `ja`。
+  - 所以服務端依設定檔記住語言，並用它重排 manifest 的音軌順序，播放器選第 1 條。**[推論]** 記的是語言還是每部片，這次只看了 2 部電影。
+- **還原：** 第 6 步 A 的目前音軌是 `ja`，清單第 1 條是 `ja`，和第 1 步相同。B 在還原後沒有再播。
+- **license：** 每次離開時都有 `POST /msl/playapi/cadmium/event/1`。之後也有 `pbo_licenses` 的請求，但離開時回到的首頁會自動播看板的預告，所以分不出哪一個是 release **[不確定]**。整個過程沒有 E123。
+- manifest 本文（`licensedmanifest`）是 MSL 包裝，這次沒有讀它的音軌欄位。下一節的預告 manifest（一般 JSON）的回應有 `audioTracks`、`recommendedMedia.audioTrackId`、`maxRecommendedAudioRank`。
+
+## 預告 manifest 的值（lead `qa-trailer-manifest-obs.md`）
+
+- 片：83162991（電影）。開詳細頁，預告自動播放約 10 秒。請求：`POST /playapi/cadmium/manifest/1`，1 次。
+
+| 項目 | 結果 |
+|---|---|
+| 1. 查詢字串的鍵名 | `reqAttempt`、`reqName`、`reqId`、`mainContentViewableId`、`clienttype`、`uiversion`、`browsername`、`browserversion`、`osname`、`osversion` |
+| 2. 本文上層 `url` 的值 | `manifest` |
+| 3. `common` | 鍵名 `drmType`（值 `widevine`）、`challenge`（值不記） |
+| 5. `type` | `standard` |
+| 5. `manifestVersion` | `v4` |
+| 5. `drmType` | `widevine` |
+| 5. `isUIAutoPlay` | `true` |
+| 5. `uiContext` | `{"uiFlavor":"akira","adCanvasUICapabilities":["SlotBasedUI","CAN_SKIP_AD","CAN_SKIP_AD_BREAK"]}` |
+| 5. `licenseType` | 沒有這個鍵 |
+| 5. `drmVersion` | `0` |
+| 5. `uiVersion` | `shakti-v6df86acd` |
+| 6. 回應的上層鍵名 | `id`、`version`、`serverTime`、`result`、`common`、`from` |
+
+- 4. `params` 有 38 個鍵。依字母排序：`clientVersion`、`contentPlaygraph`、`desiredSegmentVmaf`、`desiredVmaf`、`drmType`、`drmVersion`、`flavor`、`imageSubtitleHeight`、`isBranching`、`isNonMember`、`isUIAutoPlay`、`liveAdsCapability`、`liveMetadataFormat`、`manifestVersion`、`maxSupportedLanguages`、`osName`、`osVersion`、`platform`、`preferAssistiveAudio`、`profiles`、`requestSegmentVmaf`、`scheduleEntryDirectivesCapability`、`supportsAdBreakHydration`、`supportsNetflixMediaEvents`、`supportsPartialHydration`、`supportsPreReleasePin`、`supportsUnequalizedDownloadables`、`supportsWatermark`、`titleSpecificData`、`type`、`uiContext`、`uiPlatform`、`uiVersion`、`useBetterTextUrls`、`useHttpsStreams`、`usePsshBox`、`videoOutputInfo`、`viewableId`。
+- 7. 回應中 DRM 的欄位（都是「有」）：
+  - `result` 下：`drmContextId`、`drmType`、`drmVersion`、`hasDrmProfile`、`hasDrmStreams`、`links.license`。
+  - 軌：`audioTracks[].streams[].isDrm`、`videoTracks[].hasDrmProfile`、`videoTracks[].hasDrmStreams`、`videoTracks[].streams[].drmHeaderId`、`videoTracks[].streams[].isDrm`。
+  - 另有 `hasClearProfile`、`hasClearStreams`。
+- 本文有 `common.challenge`，所以這個 manifest 請求也帶了 license 的 challenge。
+
 ## 原始資料
 
 - qa scratchpad 的 `nfa/cdp.mjs`、`nfa/web_*.mjs`、`ob/*.json`（本機，沒有 commit）。

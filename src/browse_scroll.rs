@@ -73,12 +73,14 @@ fn advance(st: [f64; 4], a: f64, w: f64, dt: f64) -> [f64; 4] {
 }
 
 /// The guide from `x` at `v` to a stop at `to` with acceleration `acc` at most: full on, then
-/// full brake (the shortest time). The second part ends at `to` at speed 0.
+/// full brake (the shortest time). The second part ends at `to` at speed 0. A target ahead that
+/// `acc` cannot stop at (a step back while it moves fast): it brakes harder, just enough to
+/// stop at `to`, never past it.
 fn guide(x: f64, v: f64, to: f64, acc: f64) -> [(f64, f64); 2] {
     let d = to - x;
     let brake = v * v.abs() / (2.0 * acc);
-    if d == brake {
-        return [(0.0, 0.0), (v.abs() / acc, -v.signum() * acc)];
+    if v != 0.0 && d * v > 0.0 && brake.abs() >= d.abs() {
+        return [(0.0, 0.0), (2.0 * d / v, -v * v / (2.0 * d))];
     }
     let g = if d > brake { 1.0 } else { -1.0 };
     let top = (acc * g * d + v * v / 2.0).max(0.0).sqrt();
@@ -202,7 +204,8 @@ impl ScrollAnim {
     /// wheel step, a key, a page of a row) stops at the target in about `dur`. A new target
     /// while it moves keeps the position, the speed and the acceleration. The same target: no
     /// change (a running animation goes on). A target the other way stops the movement where
-    /// it is and starts from rest.
+    /// it is and starts from rest; a step back to a target still ahead brakes harder, never past
+    /// the target (`guide`).
     pub fn scroll_to(&mut self, to: f32, dur: Duration, now: Instant) {
         if to == self.to {
             return;
@@ -216,8 +219,10 @@ impl ScrollAnim {
         let secs = dur.as_secs_f64();
         let w = SPRING / secs;
         // The other way (REQ-UX-068 (5)): it stops where it is and goes back from rest, not on
-        // past the position first.
-        let back = (to - pos) * speed < 0.0;
+        // past the position first. Also when the target is still ahead of the position but the
+        // guide is already at it or past it: from rest, so the position never passes the target.
+        let past = st.is_some_and(|[s, sv, ..]| sv != 0.0 && (to as f64 - s) * sv <= 0.0);
+        let back = (to - pos) * speed < 0.0 || past;
         let (pos64, speed) = (pos as f64, if back { 0.0 } else { speed as f64 });
         let st = st.filter(|_| !back);
         let (to64, prev) = (to as f64, self.smooth.filter(|_| st.is_some()));
@@ -785,6 +790,38 @@ mod tests {
         }
         assert!(a.pos(ms(t0, 60)) < p);
         assert_eq!(a.pos(ms(t0, 400)), 0.0);
+    }
+
+    /// Review of #394: 3 steps down (0, 30, 60 ms), then 1 step up at 80 to 160 ms (target 80).
+    /// Where the new target is still ahead, the position goes on to it and never past it; where
+    /// it is behind, the position goes back to it. One way only from the new target on, at the
+    /// target at the end.
+    #[test]
+    fn step_back_while_target_ahead() {
+        // 80, 100, 120, 140, 160 ms (the review), and every 5 ms from 65 to 300.
+        for at in [80u64, 100, 120, 140, 160].into_iter().chain((65..=300).step_by(5)) {
+            let t0 = Instant::now();
+            let mut a = ScrollAnim::at(0.0);
+            for k in 0..3u64 {
+                a.scroll_to(40.0 * (k + 1) as f32, D, ms(t0, 30 * k));
+            }
+            let p = a.pos(ms(t0, at));
+            a.scroll_to(80.0, D, ms(t0, at));
+            assert_eq!(a.pos(ms(t0, at)), p, "{at}: no jump");
+            let ahead = p <= 80.0;
+            let mut last = p;
+            for n in at..=at + 600 {
+                let q = a.pos(ms(t0, n));
+                if ahead {
+                    assert!(q >= last && q <= 80.0, "{at}: {n} ms: {q} (from {p})");
+                } else {
+                    assert!(q <= last && q >= 80.0, "{at}: {n} ms: {q} (from {p})");
+                }
+                last = q;
+            }
+            assert_eq!(a.pos(ms(t0, at + 600)), 80.0, "{at}");
+            assert!(!a.settle(ms(t0, at + 600)), "{at}");
+        }
     }
 
     /// `follow` and `jump`: no animation; the same target leaves a running animation alone.

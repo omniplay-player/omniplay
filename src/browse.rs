@@ -5666,6 +5666,18 @@ impl App {
         Some((h.service, h.item, b))
     }
 
+    /// A click in this frame on the card while it grows (DEF-CARD-CLICK-THROUGH): the card takes
+    /// it and does nothing (`home::card_click`). Logs `card click eaten`.
+    fn card_eats(&mut self, ctx: &egui::Context, now: Instant) -> bool {
+        let Some(p) = ctx.input(|i| i.pointer.primary_clicked().then(|| i.pointer.interact_pos()).flatten()) else { return false };
+        let (Some(h), Some(frame)) = (self.hover.as_ref(), self.card_rect) else { return false };
+        if h.open.is_none() || home::card_click(p, frame, h.full) != home::CardClick::Eat {
+            return false;
+        }
+        self.model.log(now, format!("card click eaten row={} col={} id={} at={:.0},{:.0} grow={:.2}", h.row, h.col, h.item.id, p.x, p.y, h.grow(now)));
+        true
+    }
+
     /// The card is fully open (its buttons take `Tab` and `Enter`).
     fn card_full(&self) -> bool {
         self.hover.as_ref().is_some_and(|h| h.full) && self.model.page() == PageKind::Home
@@ -5975,6 +5987,10 @@ impl App {
             self.layout("focus-tile", format!("[ui] layout focus tile={f}"));
         }
         let mut card = self.hover_card(ui.ctx(), area, under, hover_ok, now);
+        if self.card_eats(ui.ctx(), now) {
+            // A click on the growing card: no tile, billboard or row arrow under it.
+            (clicked, pressed, arrow) = (None, None, None);
+        }
         if self.flick.no_click {
             // A drag ended, or the press stopped a fling: no click (REQ-UX-069).
             (clicked, pressed, arrow, card) = (None, None, None, None);

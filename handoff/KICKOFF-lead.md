@@ -2403,3 +2403,26 @@ lead 的補充 5 的 commit 用了全域設定的身分（真實姓名與 gmail�
 5. **分工：**
    - sa：把 8.2 節第 4～9 項寫成 REQ 與驗收條件。
    - pm：登錄任務並排版號，不擋 0.6.0。
+
+### lead 決定 125：UX-TRAILER-BTN 的範圍與 manifest（2026-12-19）
+
+依據：
+- `docs/qa/NF-OBS-1219.md` 第 31 項：預告的 `POST /playapi/cadmium/manifest/1` 沒有 `licensed`。本文是一般的 JSON，不是 MSL。`params.viewableId` 和 `promoVideo.id` 相同。
+- 決定 119。
+
+1. **manifest：** 照網頁版送一般 JSON 的 manifest 請求。
+   - 本文鍵名照觀察：`version`、`url`、`id`、`languages`、`params`、`common`。
+   - `params` 用現有 manifest 程式碼的值。鍵名只用觀察到的。
+   - `params.viewableId` 填 `promoVideo.id`。
+   - 不加網頁版沒有送的鍵，不改成 MSL。
+2. **項目：** 第 1 版只放 `promoVideo` 1 個項目。`supplementalVideosList` 的清單另外開任務。
+3. **服務：**
+   - 第 1 版只做 Netflix 與假資料。
+   - Disney+ 的詳細頁不顯示預告區塊，另外開任務（REQ-UX-072 的 Disney+ 部分）。
+4. **加密的驗收（REQ-UX-072 (3b)）：**
+   - 用 `src/testcontent.rs` 的 Sintel（Widevine）當作有加密的假預告。
+   - 沒有加密的假預告用 Sintel 以外的公開內容。沒有合適的內容時，在 issue 說明，由 lead 指定。
+5. **檔案：**
+   - 預告的取得與播放放在新模組 `src/trailer.rs`。
+   - 詳細頁只加區塊的繪製與呼叫，以減少和 PR #380 的衝突。
+   - #380 合併後，本分支 merge main，解衝突後再送審。

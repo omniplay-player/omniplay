@@ -4029,6 +4029,8 @@ struct App {
     hover: Option<home::Hover>,
     /// The card's rectangle in the last frame.
     card_rect: Option<Rect>,
+    /// The card that shrinks after the mouse left it (REQ-UX-004, `hover_card`).
+    card_closing: Option<home::Closing>,
     /// `hover_card` ran in this frame (else the card closes).
     card_frame: bool,
     /// The button of the open card with the keyboard focus (`Tab`, UX-MYLIST, REQ-UX-051).
@@ -4136,6 +4138,7 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
                 flow: Flow::default(),
                 hover: None,
                 card_rect: None,
+                card_closing: None,
                 card_frame: false,
                 card_focus: None,
                 tabs: Vec::new(),
@@ -5629,10 +5632,25 @@ impl App {
     /// The card of the tile under the mouse (UX-CARD, REQ-UX-004). `under`: the home tile the
     /// mouse is on in this frame (None: no tile); `ok`: a card may be open on this page. The
     /// card opens `CARD_WAIT` after the mouse stops on a tile and grows for `CARD_GROW`; it
-    /// stays while the mouse is on it, and closes at once when the mouse leaves it. When it
-    /// starts to open, a show without an entry asks for its current episode (one request, not
-    /// for a mouse that only passes). Returns a click on the card.
+    /// stays while the mouse is on it. When the mouse leaves it, it shrinks back in `CARD_GROW`
+    /// (`home::Closing`, only drawn); the mouse back on it while it shrinks: it grows again from
+    /// its size, without the wait. When it starts to open, a show without an entry asks for its
+    /// current episode (one request, not for a mouse that only passes). Returns a click on the card.
     fn hover_card(&mut self, ctx: &egui::Context, area: Rect, under: Option<home::Hover>, ok: bool, now: Instant) -> Option<(ServiceId, TitleRef, home::CardHit)> {
+        /// What the card of `h` shows (`focus`: the keyboard focus of the full card).
+        fn view(model: &Model, art: &mut Art, ctx: &egui::Context, h: &home::Hover, focus: Option<home::CardHit>) -> home::CardView {
+            let (prog, ep) = model.card_progress(h.service, &h.item, h.cw, true);
+            home::CardView {
+                tex: h.item.poster.as_ref().and_then(|img| art.texture(ctx, &key(h.service, &h.item.id), img)),
+                title: h.item.title.clone(),
+                facts: home::facts_text(h.item.kind, h.item.runtime_s),
+                episode: ep.filter(|_| prog.is_some()).map(home::episode_text),
+                episode_pending: h.item.kind == Kind::Show && matches!(model.cur.get(&key(h.service, &h.item.id)), Some(Cur::Pending)),
+                progress: prog.map(|(f, w, t)| (f, home::minutes_text(w, t))),
+                list: model.list_button(&key(h.service, &h.item.id)),
+                focus,
+            }
+        }
         self.card_frame = true;
         if !ok {
             self.close_card("page", now);
@@ -5647,16 +5665,43 @@ impl App {
                 Some(h) if same(h, &u) => h.tile = u.tile,
                 _ => {
                     self.close_card("leave", now);
-                    self.hover = Some(u);
+                    // Back on the card that shrinks: it grows again from its size. A card already
+                    // back at its tile is a new card (it waits `CARD_WAIT`).
+                    self.hover = Some(match self.card_closing.take_if(|c| !c.done(now) && same(&c.hover, &u)) {
+                        Some(c) => {
+                            let h = home::Hover { tile: u.tile, ..c.reopen(now) };
+                            self.model.log(now, format!("card open again row={} col={} id={} grow={:.2}", h.row, h.col, h.item.id, h.grow(now)));
+                            h
+                        }
+                        None => u,
+                    });
                 }
             },
             None => self.close_card("leave", now),
+        }
+        // The card that shrinks: drawn under the card of the tile under the mouse.
+        if let Some(c) = self.card_closing.clone() {
+            let t = c.grow(now);
+            let v = view(&self.model, &mut self.art, ctx, &c.hover, None);
+            let (frame, alpha, _, _) = home::draw_card(ctx, area, &c.hover, &v, t, false);
+            if self.layout_log {
+                eprintln!("{}", home::grow_line(t, frame, alpha, false, (now - c.since).as_secs_f64() * 1e3));
+            }
+            if c.done(now) {
+                self.card_closing = None;
+            } else {
+                ctx.request_repaint();
+            }
         }
         let h = self.hover.as_mut()?;
         if h.open.is_none() {
             let at = h.since + home::CARD_WAIT;
             if now < at {
-                ctx.request_repaint_after(at - now);
+                // The last part of the wait frame by frame: the card starts on a display frame.
+                match (at - now).checked_sub(home::CARD_WAIT_FRAMES) {
+                    Some(d) if !d.is_zero() => ctx.request_repaint_after(d),
+                    _ => ctx.request_repaint(),
+                }
                 return None;
             }
             h.open = Some(now);
@@ -5667,28 +5712,26 @@ impl App {
             }
         }
         let h = self.hover.clone()?;
-        let (prog, ep) = self.model.card_progress(h.service, &h.item, h.cw, true);
-        let tex = h.item.poster.as_ref().and_then(|img| self.art.texture(ctx, &key(h.service, &h.item.id), img));
-        let list = self.model.list_button(&key(h.service, &h.item.id));
-        let v = home::CardView {
-            tex,
-            title: h.item.title.clone(),
-            facts: home::facts_text(h.item.kind, h.item.runtime_s),
-            episode: ep.filter(|_| prog.is_some()).map(home::episode_text),
-            episode_pending: h.item.kind == Kind::Show && matches!(self.model.cur.get(&key(h.service, &h.item.id)), Some(Cur::Pending)),
-            progress: prog.map(|(f, w, t)| (f, home::minutes_text(w, t))),
-            list,
-            focus: self.card_focus.filter(|_| h.full),
-        };
-        let (rect, hit, rects) = home::draw_card(ctx, area, &h, &v, now);
+        let v = view(&self.model, &mut self.art, ctx, &h, self.card_focus.filter(|_| h.full));
+        let list = v.list;
+        let t = h.grow(now);
+        let (rect, alpha, hit, rects) = home::draw_card(ctx, area, &h, &v, t, true);
         self.card_rect = Some(rect);
-        if h.grow(now) < 1.0 {
+        // One line a frame until the card is at its full size (not again for the same `t`).
+        if self.layout_log && self.last_layout.get("card-grow").is_none_or(|l| *l != format!("{t:.3}")) {
+            let o = h.open.map_or(0.0, |o| (now - o).as_secs_f64() * 1e3);
+            eprintln!("{}", home::grow_line(t, rect, alpha, true, o));
+            self.last_layout.insert("card-grow", format!("{t:.3}"));
+        }
+        if t < 1.0 {
             ctx.request_repaint();
-        } else if !h.full {
+        }
+        // Full: its buttons take clicks from `CARD_LIVE` on (lead decision 131, supplement).
+        if home::card_live(t) && !h.full {
             if let Some(x) = self.hover.as_mut() {
                 x.full = true;
             }
-            self.model.log(now, format!("card open full row={} col={} id={} ms={} progress={} episode={}", h.row, h.col, h.item.id, ms(now - h.since), v.progress.is_some(), v.episode.is_some()));
+            self.model.log(now, format!("card open full row={} col={} id={} ms={} t={t:.3} progress={} episode={}", h.row, h.col, h.item.id, ms(now - h.since), v.progress.is_some(), v.episode.is_some()));
         }
         if self.layout_log && h.full {
             let r = |r: Rect| format!("{:.0},{:.0},{:.0},{:.0}", r.left(), r.top(), r.width(), r.height());
@@ -5758,13 +5801,20 @@ impl App {
     }
 
     /// Close the card (and forget the tile under the mouse). `via`: `leave`, `page`, `click`,
-    /// `enter`.
+    /// `enter`. `leave`: an open card shrinks back (`home::Closing`, drawn by `hover_card`); the
+    /// others close it at once, with a card that still shrinks.
     fn close_card(&mut self, via: &str, now: Instant) {
         self.card_focus = None;
+        if via != "leave" {
+            self.card_closing = None;
+        }
         if let Some(h) = self.hover.take()
             && h.open.is_some()
         {
             self.model.log(now, format!("card close row={} col={} id={} via={via}", h.row, h.col, h.item.id));
+            if via == "leave" {
+                self.card_closing = Some(h.close(now));
+            }
         }
         self.card_rect = None;
     }
@@ -6686,6 +6736,7 @@ mod tests {
             flow: Flow::default(),
             hover: None,
             card_rect: None,
+            card_closing: None,
             card_frame: false,
             card_focus: None,
             tabs: Vec::new(),

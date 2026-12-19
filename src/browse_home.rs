@@ -1013,8 +1013,12 @@ impl Model {
 
 /// The mouse stays this long on a tile, then its card opens (REQ-UX-004: about 0.4 s).
 pub const CARD_WAIT: std::time::Duration = std::time::Duration::from_millis(400);
-/// The card grows to its full size in this time (fully open within 0.8 s of the stop).
-pub const CARD_GROW: std::time::Duration = std::time::Duration::from_millis(300);
+/// The card grows to its full size in this time, and shrinks back in the same time (lead
+/// decision 131: fully open within 250 ms of the start; `docs/design/DEF-CARD-HOVER-JANK.md` 4).
+pub const CARD_GROW: std::time::Duration = std::time::Duration::from_millis(200);
+/// The last part of `CARD_WAIT` is drawn frame by frame, so the card starts to grow on a frame of
+/// the display's own rhythm, not on a timer frame between 2 of them (DEF-DIALOG-SPEED).
+pub const CARD_WAIT_FRAMES: std::time::Duration = std::time::Duration::from_millis(50);
 /// Width of the open card over the width of its tile (REQ-STY-005: about 1.5).
 pub const CARD_SCALE: f32 = 1.5;
 
@@ -1088,10 +1092,79 @@ pub struct Hover {
 }
 
 impl Hover {
-    /// 0 (the tile) to 1 (the full card).
+    /// 0 (the tile) to 1 (the full card): the curve value `ease_out` of the time since the card
+    /// started to open.
     pub fn grow(&self, now: Instant) -> f32 {
-        self.open.map_or(0.0, |o| (now.saturating_duration_since(o).as_secs_f32() / CARD_GROW.as_secs_f32()).clamp(0.0, 1.0))
+        self.open.map_or(0.0, |o| ease_out(time_part(o, now)))
     }
+
+    /// The card of this tile shrinks from now on (the mouse left it).
+    pub fn close(self, now: Instant) -> Closing {
+        let from = self.grow(now);
+        Closing { hover: self, since: now, from }
+    }
+}
+
+/// The part of `CARD_GROW` gone from `since` to `now`, 0 to 1.
+fn time_part(since: Instant, now: Instant) -> f32 {
+    (now.saturating_duration_since(since).as_secs_f32() / CARD_GROW.as_secs_f32()).clamp(0.0, 1.0)
+}
+
+/// The curve of the card size and of the opacity of the part under the picture (lead decision
+/// 131): ease-out cubic, fast at the start and slow at the end. `x` is the part of the time, 0 to 1.
+pub fn ease_out(x: f32) -> f32 {
+    let r = 1.0 - x.clamp(0.0, 1.0);
+    1.0 - r * r * r
+}
+
+/// A card that shrinks back to its tile after the mouse left it (REQ-UX-004): the same time
+/// and curve as it grows, the other way. Only drawn: no click, no hover.
+#[derive(Clone, Debug)]
+pub struct Closing {
+    pub hover: Hover,
+    /// The mouse left the card.
+    pub since: Instant,
+    /// The curve value when the mouse left (1: the full card).
+    pub from: f32,
+}
+
+impl Closing {
+    /// `from` (when the mouse left) down to 0 (the tile).
+    pub fn grow(&self, now: Instant) -> f32 {
+        self.from * (1.0 - ease_out(time_part(self.since, now)))
+    }
+
+    /// The card is back at its tile: stop drawing it.
+    pub fn done(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.since) >= CARD_GROW
+    }
+
+    /// The mouse is back on the card while it shrinks: it grows again from its size, without
+    /// `CARD_WAIT` (lead, DEF-DIALOG-SPEED). The start is set back so `Hover::grow` goes on from
+    /// the size of now.
+    pub fn reopen(self, now: Instant) -> Hover {
+        let x = 1.0 - (1.0 - self.grow(now)).cbrt();
+        let back = CARD_GROW.mul_f32(x.clamp(0.0, 1.0));
+        Hover { open: Some(now.checked_sub(back).unwrap_or(now)), full: false, ..self.hover }
+    }
+}
+
+/// From this curve value on, the card counts as full: its buttons and body take clicks, `Tab`
+/// goes to its buttons (lead decision 131, supplement). The last part of the curve changes the
+/// size by less than 2 %; the card looks open already. About 146 ms after the start.
+pub const CARD_LIVE: f32 = 0.98;
+
+/// The card with the curve value `t` takes clicks (`CARD_LIVE`).
+pub fn card_live(t: f32) -> bool {
+    t >= CARD_LIVE
+}
+
+/// The `NFVIEW_UI_LAYOUT` line of one frame of a card that grows or shrinks (REQ-UX-004):
+/// `t` the curve value, `frame` the card frame, `alpha` the opacity of the part under the
+/// picture, `open` the direction, `ms` the time since the card started to grow or shrink. No title.
+pub fn grow_line(t: f32, frame: Rect, alpha: f32, open: bool, ms: f64) -> String {
+    let dir = if open { "open" } else { "close" };
+    format!("[ui] card grow t={t:.3} w={:.1} h={:.1} alpha={alpha:.3} dir={dir} ms={ms:.1}", frame.width(), frame.height())
 }
 
 /// What the open card shows under its picture.
@@ -1220,9 +1293,9 @@ pub enum CardClick {
     Card,
 }
 
-/// Where a click at `p` goes: `frame` is the card frame (`card_frame`), `full` the card is fully
-/// open. While the card grows, its buttons take no click (DEF-CARD-HOVER-JANK) and the click does
-/// not reach the tile under the card either.
+/// Where a click at `p` goes: `frame` is the card frame (`card_frame`), `full` the card takes
+/// clicks (`card_live`). Before that, while the card grows, its buttons take no click
+/// (DEF-CARD-HOVER-JANK) and the click does not reach the tile under the card either.
 pub fn card_click(p: Pos2, frame: Rect, full: bool) -> CardClick {
     match (frame.contains(p), full) {
         (false, _) => CardClick::Below,
@@ -1316,26 +1389,28 @@ fn card_button(ui: &mut egui::Ui, r: Rect, hit: CardHit, id: egui::Id, list: Opt
 
 /// The card of `h` in `area` on its own layer above the page (REQ-UX-004, REQ-STY-005). While it
 /// grows, the frame, the shadow and the part under the picture grow with the picture, and the
-/// buttons and text fade in (`card_frame`, DEF-CARD-HOVER-JANK); only the full card takes
-/// clicks. Returns the card frame's rectangle, the button clicked, and the button rectangles
-/// once full (for the `NFVIEW_UI_LAYOUT` line).
-pub fn draw_card(ctx: &egui::Context, area: Rect, h: &Hover, v: &CardView, now: Instant) -> (Rect, Option<CardHit>, Vec<(CardHit, Rect)>) {
+/// buttons and text fade in (`card_frame`, DEF-CARD-HOVER-JANK); only the full card (`card_live`)
+/// takes clicks. `t` is the curve value (`Hover::grow`, `Closing::grow`). `live` false: a card that
+/// shrinks (`Closing`), only drawn, the page under it takes the pointer. Returns the card frame's
+/// rectangle, the opacity of the part under the picture, the button clicked, and the button
+/// rectangles once full (for the `NFVIEW_UI_LAYOUT` line).
+pub fn draw_card(ctx: &egui::Context, area: Rect, h: &Hover, v: &CardView, t: f32, live: bool) -> (Rect, f32, Option<CardHit>, Vec<(CardHit, Rect)>) {
     let info_h = card_info_h(area.width());
     let tile_radius = band_style(area.width()).radius_card;
     let (img, whole) = card_rects(h.tile, area, info_h);
-    let t = h.grow(now);
     let (pic, frame, alpha) = card_frame(h.tile, img, whole, t);
-    let full = t >= 1.0;
+    let full = live && card_live(t);
     let mut hit = None;
     let mut rects = Vec::new();
-    egui::Area::new(egui::Id::unique("home-card")).order(egui::Order::Foreground).fade_in(false).fixed_pos(frame.min).constrain(false).show(ctx, |ui| {
+    let id = egui::Id::unique(("home-card", live));
+    egui::Area::new(id).order(egui::Order::Foreground).fade_in(false).fixed_pos(frame.min).constrain(false).interactable(live).show(ctx, |ui| {
         ui.set_clip_rect(area);
         ui.allocate_rect(Rect::from_min_size(frame.min, Vec2::ZERO), Sense::hover());
         // While the card grows, its frame only takes the pointer: a click there goes to no
         // widget under the card (DEF-CARD-CLICK-THROUGH, `card_click`). A press while it grows
-        // is no click on the full card either (another id).
+        // is no click on the full card either (another id). A card that shrinks takes nothing.
         let sense = if full { Sense::click() } else { Sense::hover() };
-        if ui.interact(frame, egui::Id::unique(("home-card-body", full)), sense).clicked() {
+        if live && ui.interact(frame, egui::Id::unique(("home-card-body", full)), sense).clicked() {
             hit = Some(CardHit::Open);
         }
         let p = ui.painter().clone();
@@ -1359,7 +1434,7 @@ pub fn draw_card(ctx: &egui::Context, area: Rect, h: &Hover, v: &CardView, now: 
         body.set_clip_rect(frame.intersect(area));
         body.multiply_opacity(alpha);
         for (b, r) in card_button_rects(frame, pic.bottom(), v.list.is_some()) {
-            if card_button(&mut body, r, b, egui::Id::unique(("home-card-btn", b.name())), v.list, full && v.focus == Some(b), full) {
+            if card_button(&mut body, r, b, egui::Id::unique(("home-card-btn", b.name(), live)), v.list, full && v.focus == Some(b), full) {
                 hit = Some(b);
             }
             if full {
@@ -1393,7 +1468,7 @@ pub fn draw_card(ctx: &egui::Context, area: Rect, h: &Hover, v: &CardView, now: 
             p.galley(Pos2::new(track.right() + 10.0, y + (CARD_LINE_H - g.size().y) / 2.0), g, CARD_TEXT);
         }
     });
-    (frame, hit, rects)
+    (frame, alpha, hit, rects)
 }
 
 #[cfg(test)]
@@ -1452,6 +1527,161 @@ mod tests {
         let (pic, frame, alpha) = card_frame(tile, img, whole, 0.5);
         assert!(frame.bottom() - pic.bottom() > CARD_PAD + CARD_BTN / 2.0);
         assert_eq!(alpha, 0.5);
+    }
+
+    /// A hover on a tile at `tile`, the card opened at `open` (DEF-DIALOG-SPEED tests).
+    fn hover_at(tile: Rect, open: Option<Instant>) -> Hover {
+        let item = crate::catalog::TitleRef { id: "1".into(), kind: Kind::Movie, title: String::new(), poster: None, runtime_s: None, bookmark_s: None };
+        Hover { row: 0, col: 1, service: ServiceId::Netflix, item, cw: false, tile, since: Instant::now(), open, full: false }
+    }
+
+    /// Lead decision 131: the card grows in 200 ms, ease-out cubic (fast, then slow).
+    #[test]
+    fn card_grow_curve() {
+        assert_eq!(CARD_GROW, std::time::Duration::from_millis(200));
+        assert_eq!(CARD_WAIT, std::time::Duration::from_millis(400));
+        assert!(CARD_WAIT_FRAMES < CARD_WAIT);
+        assert_eq!(ease_out(0.0), 0.0);
+        assert_eq!(ease_out(1.0), 1.0);
+        assert_eq!(ease_out(-1.0), 0.0);
+        assert_eq!(ease_out(2.0), 1.0);
+        assert!((ease_out(0.5) - 0.875).abs() < 1e-6);
+        // Fast, then slow: each step adds less than the one before.
+        let mut last = (0.0, f32::MAX);
+        for i in 1..=100 {
+            let e = ease_out(i as f32 / 100.0);
+            assert!(e >= last.0 && e - last.0 <= last.1 + 1e-6, "x={}", i as f32 / 100.0);
+            last = (e, e - last.0);
+        }
+        let o = Instant::now();
+        let h = hover_at(Rect::from_min_size(Pos2::ZERO, Vec2::new(227.0, 128.0)), Some(o));
+        let ms = |m: u64| o + std::time::Duration::from_millis(m);
+        assert_eq!(h.grow(o), 0.0);
+        assert!((h.grow(ms(100)) - 0.875).abs() < 1e-3);
+        assert_eq!(h.grow(ms(200)), 1.0);
+        assert_eq!(h.grow(ms(500)), 1.0);
+        assert_eq!(hover_at(h.tile, None).grow(ms(100)), 0.0);
+    }
+
+    /// REQ-UX-004 (a), (c): with the curve, the card is 1.3 times the tile wide within 100 ms;
+    /// the opacity is the curve value; the width grows less in each ms.
+    #[test]
+    fn card_grow_width_and_opacity() {
+        let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+        let tile = Rect::from_min_size(Pos2::new(283.4, 486.0), Vec2::new(227.4, 127.9));
+        let (img, whole) = card_rects(tile, area, card_info_h(area.width()));
+        let o = Instant::now();
+        let h = hover_at(tile, Some(o));
+        let at = |m: u64| {
+            let t = h.grow(o + std::time::Duration::from_millis(m));
+            let (_, frame, alpha) = card_frame(tile, img, whole, t);
+            (t, frame.width(), alpha)
+        };
+        let (_, w, _) = at(100);
+        assert!(w >= 1.3 * tile.width(), "{w}");
+        let mut last: Option<(f32, f32)> = None;
+        for m in (0..=200).step_by(17) {
+            let (t, w, alpha) = at(m);
+            assert!((alpha - t).abs() < 1e-6, "{m} ms");
+            if let Some((lw, ld)) = last {
+                let d = w - lw;
+                assert!(d >= 0.0 && d <= ld * 1.1 + 1e-3, "{m} ms: {d} after {ld}");
+                last = Some((w, d));
+            } else {
+                last = Some((w, f32::MAX));
+            }
+        }
+        assert_eq!(at(200), (1.0, whole.width(), 1.0));
+    }
+
+    /// The card shrinks back in the same time with the same curve, the other way (REQ-UX-004 (e)).
+    #[test]
+    fn card_closes_with_the_curve() {
+        let tile = Rect::from_min_size(Pos2::ZERO, Vec2::new(227.0, 128.0));
+        let o = Instant::now();
+        let ms = |m: u64| o + std::time::Duration::from_millis(m);
+        let c = hover_at(tile, Some(o)).close(ms(300));
+        assert_eq!(c.from, 1.0);
+        assert_eq!(c.grow(ms(300)), 1.0);
+        assert!((c.grow(ms(400)) - 0.125).abs() < 1e-3);
+        assert_eq!(c.grow(ms(500)), 0.0);
+        assert!(!c.done(ms(499)) && c.done(ms(500)));
+        // Fast, then slow.
+        let mut last = (1.0, f32::MAX);
+        for m in (317..=500).step_by(17) {
+            let t = c.grow(ms(m));
+            assert!(t <= last.0 && last.0 - t <= last.1 + 1e-6, "{m}");
+            last = (t, last.0 - t);
+        }
+        // A card that was half open shrinks from its size.
+        let c = hover_at(tile, Some(o)).close(ms(50));
+        assert!((c.from - ease_out(0.25)).abs() < 1e-6);
+        assert_eq!(c.grow(ms(50)), c.from);
+        assert_eq!(c.grow(ms(250)), 0.0);
+    }
+
+    /// The mouse back on the card while it shrinks: it grows again from its size, not from the
+    /// tile, and without the wait (lead, DEF-DIALOG-SPEED).
+    #[test]
+    fn card_reopens_from_its_size() {
+        let tile = Rect::from_min_size(Pos2::ZERO, Vec2::new(227.0, 128.0));
+        let o = Instant::now() + std::time::Duration::from_secs(1);
+        let ms = |m: u64| o + std::time::Duration::from_millis(m);
+        for back in [0, 30, 100, 190] {
+            let c = hover_at(tile, Some(o)).close(ms(300));
+            let now = ms(300 + back);
+            let size = c.grow(now);
+            let h = c.reopen(now);
+            assert!(h.open.is_some() && !h.full);
+            assert!((h.grow(now) - size).abs() < 1e-3, "back {back} ms: {} vs {size}", h.grow(now));
+            assert!(h.grow(now + std::time::Duration::from_millis(16)) >= size);
+            assert_eq!(h.grow(now + CARD_GROW), 1.0);
+        }
+        // Back after it shrank to the tile: it grows from 0, as a new card.
+        let c = hover_at(tile, Some(o)).close(ms(300));
+        let h = c.reopen(ms(600));
+        assert!(h.grow(ms(600)) < 1e-3);
+    }
+
+    /// Lead decision 131, supplement: the card takes clicks from `t` 0.98 (about 146 ms after
+    /// the start): at 0.97 a click on it is eaten, at 0.98 it goes to the card (the details page).
+    #[test]
+    fn card_takes_clicks_from_098() {
+        let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+        let tile = Rect::from_min_size(Pos2::new(283.4, 486.0), Vec2::new(227.4, 127.9));
+        let (img, whole) = card_rects(tile, area, card_info_h(area.width()));
+        assert!(!card_live(0.97) && card_live(0.98) && card_live(1.0));
+        let (pic, frame, _) = card_frame(tile, img, whole, 0.97);
+        assert_eq!(card_click(pic.center(), frame, card_live(0.97)), CardClick::Eat);
+        let (pic, frame, _) = card_frame(tile, img, whole, 0.98);
+        assert_eq!(card_click(pic.center(), frame, card_live(0.98)), CardClick::Card);
+        // The time it takes: 0.98 between 140 and 150 ms after the start.
+        let o = Instant::now();
+        let h = hover_at(tile, Some(o));
+        let at = |m: u64| h.grow(o + std::time::Duration::from_millis(m));
+        assert!(!card_live(at(140)) && card_live(at(150)), "{} {}", at(140), at(150));
+    }
+
+    /// The mouse back on the tile after its card shrank back fully: no `reopen`, the card is a
+    /// new one and waits `CARD_WAIT` (`hover_card` takes only a card not `done`).
+    #[test]
+    fn card_done_is_not_reopened() {
+        let tile = Rect::from_min_size(Pos2::ZERO, Vec2::new(227.0, 128.0));
+        let o = Instant::now();
+        let ms = |m: u64| o + std::time::Duration::from_millis(m);
+        let mut closing = Some(hover_at(tile, Some(o)).close(ms(300)));
+        // As `hover_card`: take the shrinking card only while it is not done.
+        let back = |c: &mut Option<Closing>, now: Instant| c.take_if(|c| !c.done(now)).map(|c| c.reopen(now));
+        assert!(back(&mut closing.clone(), ms(499)).is_some());
+        assert!(back(&mut closing, ms(500)).is_none());
+    }
+
+    /// The `NFVIEW_UI_LAYOUT` line of one frame: no title.
+    #[test]
+    fn card_grow_log_line() {
+        let r = Rect::from_min_size(Pos2::ZERO, Vec2::new(341.1, 357.9));
+        assert_eq!(grow_line(0.5, r, 0.5, true, 16.64), "[ui] card grow t=0.500 w=341.1 h=357.9 alpha=0.500 dir=open ms=16.6");
+        assert!(grow_line(0.0, r, 0.0, false, 0.0).ends_with("dir=close ms=0.0"));
     }
 
     /// The progress bar stays at the same y while the current episode is read and once it

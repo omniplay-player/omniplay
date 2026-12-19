@@ -12,7 +12,13 @@
  docs/usage.md | 8 ++++++++
 ```
 
-`docs/usage.md` 第 3 節新增「Netflix 的音軌選法」1 段，共 5 點：預設音軌的選法、服務記住語言、在 omniplay 換音軌只對這次播放有效、改預設語言的方法、log 的 `audio default` 行。
+`docs/usage.md` 第 3 節新增「Netflix 的音軌選法」1 段，共 5 點：
+
+- 預設音軌的選法。
+- 服務記住語言。
+- 在 omniplay 換音軌只對這次播放有效。
+- 改預設語言的方法。
+- log 的 `audio default` 行。
 
 ## 檢查程序
 

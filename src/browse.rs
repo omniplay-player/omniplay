@@ -2283,10 +2283,10 @@ impl Model {
                 format!("error page=details retry ({e})")
             }
         };
-        self.log(now, line);
         if trailer_line {
             self.trailer_detail_log();
         }
+        self.log(now, line);
         if let Some((kind, card, id)) = changed {
             let card = format!("{card:?}").to_lowercase();
             self.log(now, format!("page=details kind={kind} (card={card}) id={}", id.id));
@@ -3624,7 +3624,8 @@ pub(crate) fn open_after_start(set_stopper: impl FnOnce(), interrupted: impl FnO
 /// opener) and before the program ends.
 /// `play end` gives both times: `report_ms` (`PlayReport::end`), `release_ms` (`Engine::finish`),
 /// and what happened to the license (`LicenseEnd`, DEF-RELEASE-LOG).
-fn finish_engine(engine: Engine, events: &PlayReport, license: &LicenseLog, t0: Instant, id: &str, via: &str) {
+/// Returns whether the engine stopped on an error.
+fn finish_engine(engine: Engine, events: &PlayReport, license: &LicenseLog, t0: Instant, id: &str, via: &str) -> bool {
     let t = Instant::now();
     events.end();
     let report_ms = t.elapsed().as_millis();
@@ -3637,6 +3638,7 @@ fn finish_engine(engine: Engine, events: &PlayReport, license: &LicenseLog, t0: 
     }
     // Read after `Engine::finish`: the CDM thread has ended, the state is final.
     log_at(t0, play_end_line(id, via, license.end(), report_ms, release_ms));
+    report.error.is_some()
 }
 
 /// What the window does after the player closed and its engine was finished (`end_play`).
@@ -3733,6 +3735,11 @@ impl nfsource::LicenseProvider for TrackedLicense {
         let ok = self.inner.release();
         self.log.0.store(if ok { LICENSE_RELEASED } else { LICENSE_RELEASE_FAILED }, Ordering::SeqCst);
         ok
+    }
+
+    // UX-TRAILER-BTN: the clear trailer path depends on it (`engine::clear_path`).
+    fn clear_manifest(&self) -> bool {
+        self.inner.clear_manifest()
     }
 }
 
@@ -4377,7 +4384,9 @@ impl App {
         // the new attempt gets a new one from `start_work` (B4-WIRE).
         let id = req.id.id.clone();
         let old = (engine, report, license);
-        let finish = move |(e, r, l): (Engine, PlayReport, LicenseLog)| finish_engine(e, &r, &l, t0, &id, "retry");
+        let finish = move |(e, r, l): (Engine, PlayReport, LicenseLog)| {
+            finish_engine(e, &r, &l, t0, &id, "retry");
+        };
         match self.start_work(&req) {
             Some(start) => {
                 let work = retry_work(old, finish, start);
@@ -4524,12 +4533,12 @@ impl App {
         drop(player);
         // The stopper ends the play like the end of the title: name the cause (review N4).
         let via = if via == "ended" && interrupt::interrupted() { "Ctrl-C" } else { via };
-        finish_engine(engine, &report, &license, self.t0, &req.id.id, via);
+        let failed = finish_engine(engine, &report, &license, self.t0, &req.id.id, via);
         interrupt::set_stopper(None);
         if req.trailer {
             // After the release (`play end`): the end line, then the details page as it was (no
-            // progress changed, no new request).
-            self.model.trailer_end(crate::trailer::end_reason(via));
+            // progress changed, no new request). Left from the error screen: `error`.
+            self.model.trailer_end(if failed { "error" } else { crate::trailer::end_reason(via) });
             for l in self.model.take_logs() {
                 eprintln!("{l}");
             }
@@ -8762,6 +8771,17 @@ mod tests {
             assert_eq!(end.text(), text);
             assert_eq!(end.text().contains("license released"), end == LicenseEnd::Released, "{end:?}");
         }
+    }
+
+    /// UX-TRAILER-BTN: the tracked license passes `clear_manifest` on (else a clear trailer
+    /// takes the CDM path).
+    #[test]
+    fn tracked_license_clear_manifest() {
+        let log = LicenseLog::default();
+        let p = log.track(Box::new(crate::trailer::TrailerLicense { clear_manifest: true, inner: None }), Instant::now(), "1");
+        assert!(p.clear_manifest());
+        let p = log.track(Box::new(crate::trailer::TrailerLicense { clear_manifest: false, inner: None }), Instant::now(), "1");
+        assert!(!p.clear_manifest());
     }
 
     /// Counts `release` calls; `release` returns `.1`.

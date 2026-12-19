@@ -34,6 +34,7 @@
 | 48 | Netflix 詳細頁的集清單：選取的列與滑鼠停留的列的樣式（底色、外框、文字顏色的變化）。列的其他樣式已有紀錄（REQ-STY-007，`docs/qa/UX-OBS-3.md` 第 6 項），分隔線見第 8 項。不用播放，只點資訊區 | sa `wt/lead-build/detail-align-1220-sa.md`，2026-12-20（取代 lead 原本的範圍） | sa（REQ-STY-007），designer（UX-DETAIL-EPROWS；不擋派工） |
 | 49 | Netflix 詳細頁的 `VideoDetailsModalSimilars`：persisted query 的 `id` 與 `version`（網頁程式的常數，可以記值），`variables` 的鍵名（不記值與 id）。開 1 部片的詳細頁，從 CDP `Network.requestWillBeSent` 讀 `postData`。不用播放 | ``wt/lead-build/detail-align-1220-sa-pm.md`，2026-12-20` 第 3 點 | lead（UX-DETAIL-SIMILAR 的派工前提） |
 | 50 | Netflix 詳細頁「類似影片」卡片的圖片：網頁版點了是開詳細頁還是直接播放。不要點圖片（會開始播放），只記滑鼠停留時的提示、圖示與 `aria-label` | sa `wt/lead-build/detail-align-1220-sa.md`，2026-12-20 | sa（REQ-UX-012；觀察前照既有規則開詳細頁，不擋派工） |
+| 51 | Netflix 首頁卡片展開的曲線：滑鼠停在 1 張海報上（不點），從開始展開到真正停下，每 10 ms 記卡片的寬度與不透明度，以及真正停下的時間。各記 2 張卡片 | lead 決定 131，`wt/lead-build/dialog-speed-131-sa-pm.md`，2026-12-20 | sa（REQ-UX-004），designer（DEF-DIALOG-SPEED；不擋派工） |
 
 ## 選做（只開搜尋，不播放）
 
@@ -88,4 +89,4 @@
 - TD-NF-HOME-PINOT（PR #351）的 qa 帳號實測和第 18～27 項用同一次 Netflix 租約。
 - 只記版面、欄位名稱與數值。不截服務內容的畫面，不記帳號資料。
 - 觀察腳本在寫入檔案或印出前，就過濾 license 內容的值（例如 manifest 本文的 `common.challenge`、license 請求與回應的本文）。只記鍵名（lead 決定 127 第 3 點，2026-12-19）。
-- 第 1～5、7～9、11～50 項的結果出來前，這些項目對應的程式不改。
+- 第 1～5、7～9、11～51 項的結果出來前，這些項目對應的程式不改。

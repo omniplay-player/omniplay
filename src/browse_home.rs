@@ -1149,6 +1149,16 @@ impl Closing {
     }
 }
 
+/// From this curve value on, the card counts as full: its buttons and body take clicks, `Tab`
+/// goes to its buttons (lead decision 131, supplement). The last part of the curve changes the
+/// size by less than 2 %; the card looks open already. About 146 ms after the start.
+pub const CARD_LIVE: f32 = 0.98;
+
+/// The card with the curve value `t` takes clicks (`CARD_LIVE`).
+pub fn card_live(t: f32) -> bool {
+    t >= CARD_LIVE
+}
+
 /// The `NFVIEW_UI_LAYOUT` line of one frame of a card that grows or shrinks (REQ-UX-004):
 /// `t` the curve value, `frame` the card frame, `alpha` the opacity of the part under the
 /// picture, `open` the direction, `ms` the time since the card started to grow or shrink. No title.
@@ -1283,9 +1293,9 @@ pub enum CardClick {
     Card,
 }
 
-/// Where a click at `p` goes: `frame` is the card frame (`card_frame`), `full` the card is fully
-/// open. While the card grows, its buttons take no click (DEF-CARD-HOVER-JANK) and the click does
-/// not reach the tile under the card either.
+/// Where a click at `p` goes: `frame` is the card frame (`card_frame`), `full` the card takes
+/// clicks (`card_live`). Before that, while the card grows, its buttons take no click
+/// (DEF-CARD-HOVER-JANK) and the click does not reach the tile under the card either.
 pub fn card_click(p: Pos2, frame: Rect, full: bool) -> CardClick {
     match (frame.contains(p), full) {
         (false, _) => CardClick::Below,
@@ -1379,8 +1389,8 @@ fn card_button(ui: &mut egui::Ui, r: Rect, hit: CardHit, id: egui::Id, list: Opt
 
 /// The card of `h` in `area` on its own layer above the page (REQ-UX-004, REQ-STY-005). While it
 /// grows, the frame, the shadow and the part under the picture grow with the picture, and the
-/// buttons and text fade in (`card_frame`, DEF-CARD-HOVER-JANK); only the full card takes
-/// clicks. `t` is the curve value (`Hover::grow`, `Closing::grow`). `live` false: a card that
+/// buttons and text fade in (`card_frame`, DEF-CARD-HOVER-JANK); only the full card (`card_live`)
+/// takes clicks. `t` is the curve value (`Hover::grow`, `Closing::grow`). `live` false: a card that
 /// shrinks (`Closing`), only drawn, the page under it takes the pointer. Returns the card frame's
 /// rectangle, the opacity of the part under the picture, the button clicked, and the button
 /// rectangles once full (for the `NFVIEW_UI_LAYOUT` line).
@@ -1389,7 +1399,7 @@ pub fn draw_card(ctx: &egui::Context, area: Rect, h: &Hover, v: &CardView, t: f3
     let tile_radius = band_style(area.width()).radius_card;
     let (img, whole) = card_rects(h.tile, area, info_h);
     let (pic, frame, alpha) = card_frame(h.tile, img, whole, t);
-    let full = live && t >= 1.0;
+    let full = live && card_live(t);
     let mut hit = None;
     let mut rects = Vec::new();
     let id = egui::Id::unique(("home-card", live));
@@ -1631,6 +1641,39 @@ mod tests {
         let c = hover_at(tile, Some(o)).close(ms(300));
         let h = c.reopen(ms(600));
         assert!(h.grow(ms(600)) < 1e-3);
+    }
+
+    /// Lead decision 131, supplement: the card takes clicks from `t` 0.98 (about 146 ms after
+    /// the start): at 0.97 a click on it is eaten, at 0.98 it goes to the card (the details page).
+    #[test]
+    fn card_takes_clicks_from_098() {
+        let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+        let tile = Rect::from_min_size(Pos2::new(283.4, 486.0), Vec2::new(227.4, 127.9));
+        let (img, whole) = card_rects(tile, area, card_info_h(area.width()));
+        assert!(!card_live(0.97) && card_live(0.98) && card_live(1.0));
+        let (pic, frame, _) = card_frame(tile, img, whole, 0.97);
+        assert_eq!(card_click(pic.center(), frame, card_live(0.97)), CardClick::Eat);
+        let (pic, frame, _) = card_frame(tile, img, whole, 0.98);
+        assert_eq!(card_click(pic.center(), frame, card_live(0.98)), CardClick::Card);
+        // The time it takes: 0.98 between 140 and 150 ms after the start.
+        let o = Instant::now();
+        let h = hover_at(tile, Some(o));
+        let at = |m: u64| h.grow(o + std::time::Duration::from_millis(m));
+        assert!(!card_live(at(140)) && card_live(at(150)), "{} {}", at(140), at(150));
+    }
+
+    /// The mouse back on the tile after its card shrank back fully: no `reopen`, the card is a
+    /// new one and waits `CARD_WAIT` (`hover_card` takes only a card not `done`).
+    #[test]
+    fn card_done_is_not_reopened() {
+        let tile = Rect::from_min_size(Pos2::ZERO, Vec2::new(227.0, 128.0));
+        let o = Instant::now();
+        let ms = |m: u64| o + std::time::Duration::from_millis(m);
+        let mut closing = Some(hover_at(tile, Some(o)).close(ms(300)));
+        // As `hover_card`: take the shrinking card only while it is not done.
+        let back = |c: &mut Option<Closing>, now: Instant| c.take_if(|c| !c.done(now)).map(|c| c.reopen(now));
+        assert!(back(&mut closing.clone(), ms(499)).is_some());
+        assert!(back(&mut closing, ms(500)).is_none());
     }
 
     /// The `NFVIEW_UI_LAYOUT` line of one frame: no title.

@@ -5610,8 +5610,9 @@ impl App {
                 Some(h) if same(h, &u) => h.tile = u.tile,
                 _ => {
                     self.close_card("leave", now);
-                    // Back on the card that shrinks: it grows again from its size.
-                    self.hover = Some(match self.card_closing.take_if(|c| same(&c.hover, &u)) {
+                    // Back on the card that shrinks: it grows again from its size. A card already
+                    // back at its tile is a new card (it waits `CARD_WAIT`).
+                    self.hover = Some(match self.card_closing.take_if(|c| !c.done(now) && same(&c.hover, &u)) {
                         Some(c) => {
                             let h = home::Hover { tile: u.tile, ..c.reopen(now) };
                             self.model.log(now, format!("card open again row={} col={} id={} grow={:.2}", h.row, h.col, h.item.id, h.grow(now)));
@@ -5661,17 +5662,21 @@ impl App {
         let t = h.grow(now);
         let (rect, alpha, hit, rects) = home::draw_card(ctx, area, &h, &v, t, true);
         self.card_rect = Some(rect);
-        if self.layout_log && !h.full {
+        // One line a frame until the card is at its full size (not again for the same `t`).
+        if self.layout_log && self.last_layout.get("card-grow").is_none_or(|l| *l != format!("{t:.3}")) {
             let o = h.open.map_or(0.0, |o| (now - o).as_secs_f64() * 1e3);
             eprintln!("{}", home::grow_line(t, rect, alpha, true, o));
+            self.last_layout.insert("card-grow", format!("{t:.3}"));
         }
         if t < 1.0 {
             ctx.request_repaint();
-        } else if !h.full {
+        }
+        // Full: its buttons take clicks from `CARD_LIVE` on (lead decision 131, supplement).
+        if home::card_live(t) && !h.full {
             if let Some(x) = self.hover.as_mut() {
                 x.full = true;
             }
-            self.model.log(now, format!("card open full row={} col={} id={} ms={} progress={} episode={}", h.row, h.col, h.item.id, ms(now - h.since), v.progress.is_some(), v.episode.is_some()));
+            self.model.log(now, format!("card open full row={} col={} id={} ms={} t={t:.3} progress={} episode={}", h.row, h.col, h.item.id, ms(now - h.since), v.progress.is_some(), v.episode.is_some()));
         }
         if self.layout_log && h.full {
             let r = |r: Rect| format!("{:.0},{:.0},{:.0},{:.0}", r.left(), r.top(), r.width(), r.height());

@@ -74,3 +74,66 @@
 
 - qa：REQ-UX-004 (a)～(e)、點選門檻（`t` 0.97 不開、≥ 0.98 開）、50 ms 截圖，用 `browse --fake` headless 實測，不需要帳號。
 - design-202 的 worktree 已刪除（分支保留）。它的 scratchpad 沒有 build 產物，不用清理。
+
+## Redo：點選以放開那格判定（PR #399）
+
+- **Issue／PR：** issue #397，PR #399（分支 `DEF-DIALOG-SPEED-redo`，head `c9e06304`）
+- **Review：** PASS（issue #397 lead 留言）
+- **合併 commit：** `763c8abc`（`tools/issue.py merge 399`）
+- **版號線：** v0.6.0。任務已在目標任務（`698ccfe6`）
+
+```
+ docs/design/DEF-CARD-HOVER-JANK.md | 15 ++++++--
+ src/browse_home.rs                 | 71 ++++++++++++++++++++++++++++++--------
+```
+
+qa 的 FAIL：按下在 `t` < 0.98、放開在 `t` ≥ 0.98 的點選沒有反應。原因是 egui 只把點選給按下那格記下的元件，而卡片框在 0.98 那格換了 `Sense` 與 id。
+
+修法：
+
+- 卡片框從開始展開就用 `Sense::click`，id 固定。
+- 點選在放開那格判定：`t` ≥ 0.98 時開詳細頁，或做按鈕的動作。`t` < 0.98 時印 `card click eaten`。
+- 另修 `bar_details_highlight` 測試（只改測試）。
+
+檢查程序：
+
+1. 合併前確認 PR head 是 `c9e06304`，分支的基底是新歷史。`git merge-tree` 對 main 沒有衝突。
+2. 等 PR 的 Actions（`linux`、`windows`）都通過。
+3. 合併前確認 `git log origin/main..main` 的作者都是 `wusung`。
+4. 合併經 `tools/lowload.sh --max 20 --hold 30` 執行 `tools/issue.py merge 399`。
+5. 從 `../wt/platform-merge` 複製執行檔，確認 `src`、`tests`、`Cargo.*` 和合併 commit 相同。
+6. 用新執行檔執行 `browse --fake` 10 次，條件同第 7 步。腳本是 `1.0:key=enter;3.0:hover=398,550;<時間>:tap=398,550;5.0:key=q`，每次換 `tap` 的時間。
+7. 用 `tools/regress.sh` 比較新執行檔與前次結果（PR #398 合併後）。
+
+第 6 步的點選（時間從 `card open start` 算起）：
+
+| `tap`（開始後） | 次數 | 結果 |
+|---|---|---|
+| 51 ms | 1 | `card click eaten ... grow=0.88` |
+| 67 ms | 2 | `card click eaten ... grow=0.93` |
+| 100 ms | 2 | `card close via=click`，`page=details open id=81145` |
+| 116 ms | 1 | 同上 |
+| 133 ms | 2 | 同上 |
+| 150 ms | 1 | 同上 |
+| 183 ms | 1 | 同上 |
+
+判讀：
+
+- 100 ms 是 qa 表中沒有反應的情況。這時按下那格的 `t` 是 0.963，放開那格是 0.984。2 次都開了詳細頁。
+- 10 次點選都有 1 行結果：eaten 3 次，開詳細頁 7 次，沒有反應 0 次。
+- 10 次都正常結束（`quit via`），`panic` 0 行。
+
+| 驗收條件 | 結果 |
+|---|---|
+| 點選門檻 | 見上表 |
+| (a)～(e) 抽 1 次重測 | 1.3 倍 66.8 ms，完全展開 200.0 ms，展開的最大間隔 16.8 ms，相鄰比的最大值 0.836，`|alpha − t|` 0.000。和第 1 步相同，沒有變差 |
+| 單元測試 | `card_click_by_release_frame`、`bar_details_highlight` 都是 ok |
+| build、test、clippy | 都通過。lib 910 passed，4 ignored，0 failed（前次 909）。clippy 用 `-D warnings` 通過。log `docs/test-reports/.merge-PR-399.log` |
+| PR 的 Actions | `linux` pass（3m10s），`windows` pass（1m38s） |
+| regress | `summary pass=16 diff=0`。`load_max` 是 15.04 |
+| 合併與 push | `MERGED PR #399 (DEF-DIALOG-SPEED-redo) as 763c8abc; pushed main`。作者都是 `wusung` |
+| 執行檔大小 | 前次 31374680 bytes，改後 31373888 bytes |
+
+qa：重做 `docs/qa/DEF-DIALOG-SPEED.md` 的點選門檻表（24 次），(a)～(e) 抽 1 次重測。
+
+design-203 的 worktree 已刪除（分支保留）。它的 scratchpad 沒有 build 產物，不用清理。

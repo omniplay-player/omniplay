@@ -5620,6 +5620,7 @@ impl App {
             title: h.item.title.clone(),
             facts: home::facts_text(h.item.kind, h.item.runtime_s),
             episode: ep.filter(|_| prog.is_some()).map(home::episode_text),
+            episode_pending: h.item.kind == Kind::Show && matches!(self.model.cur.get(&key(h.service, &h.item.id)), Some(Cur::Pending)),
             progress: prog.map(|(f, w, t)| (f, home::minutes_text(w, t))),
             list,
             focus: self.card_focus.filter(|_| h.full),

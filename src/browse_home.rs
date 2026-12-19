@@ -1103,12 +1103,22 @@ pub struct CardView {
     pub facts: String,
     /// Season, episode and episode title of a show with progress, e.g. "第 2 季第 4 集：集名".
     pub episode: Option<String>,
+    /// The current episode of the show is being read (`Cur::Pending`): the episode line stays
+    /// as a blank line, so the progress bar does not move when it comes (DEF-CARD-HOVER-JANK).
+    pub episode_pending: bool,
     /// Watched fraction and "已看/總長" text, e.g. "19 分鐘/59 分鐘".
     pub progress: Option<(f32, String)>,
     /// The 我的清單 button (UX-MYLIST). None: the service has no my list, no button.
     pub list: Option<ListButton>,
     /// The button with the keyboard focus (`Tab`, REQ-UX-051).
     pub focus: Option<CardHit>,
+}
+
+impl CardView {
+    /// The episode line takes its place: shown, or blank while the episode is being read.
+    pub fn episode_line(&self) -> bool {
+        self.episode.is_some() || self.episode_pending
+    }
 }
 
 /// The buttons of the open card, in `Tab` order: 我的清單 only with `list` (UX-MYLIST).
@@ -1187,6 +1197,27 @@ pub fn card_rects(tile: Rect, area: Rect, info_h: f32) -> (Rect, Rect) {
     (img, Rect::from_min_max(img.min, Pos2::new(img.right(), img.bottom() + info_h)))
 }
 
+/// The picture, the card frame and the opacity of the part under the picture while the card
+/// grows (DEF-CARD-HOVER-JANK): `t` 0 is the tile, 1 the full card (`img`, `whole`). The frame
+/// and the part under the picture grow with the picture; the opacity is `t`.
+pub fn card_frame(tile: Rect, img: Rect, whole: Rect, t: f32) -> (Rect, Rect, f32) {
+    let t = t.clamp(0.0, 1.0);
+    if t >= 1.0 {
+        return (img, whole, 1.0);
+    }
+    let lerp = |a: Rect, b: Rect| Rect::from_min_max(a.min + (b.min - a.min) * t, a.max + (b.max - a.max) * t);
+    (lerp(tile, img), lerp(tile, whole), t)
+}
+
+/// The tops of the text lines of a card whose picture ends at `pic_bottom`: kind and length,
+/// episode, progress bar. `episode_line`: the episode line is shown or kept blank (the episode
+/// is being read); without it the progress bar takes its place.
+pub fn card_line_tops(pic_bottom: f32, episode_line: bool) -> (f32, f32, f32) {
+    let facts = pic_bottom + CARD_PAD + CARD_BTN + CARD_TEXT_GAP;
+    let episode = facts + CARD_LINE_H;
+    (facts, episode, if episode_line { episode + CARD_LINE_H } else { episode })
+}
+
 /// The buttons of the full card `whole` whose picture ends at `pic_bottom` (REQ-STY-005): play
 /// (34) then 我的清單 (38) from the left, `CARD_BTN_GAP` apart, centred on one line; 更多資訊 (38)
 /// at the right end.
@@ -1215,23 +1246,25 @@ pub fn card_button_rects(whole: Rect, pic_bottom: f32, list: bool) -> Vec<(CardH
 /// have a dark see-through fill, a grey ring (white under the mouse) and a white icon. `list`:
 /// the state of the 我的清單 button (a check mark while the title is in the list, dimmed while
 /// busy, its text on hover). `focused`: the keyboard focus ring around it (REQ-STY-010).
-fn card_button(ui: &mut egui::Ui, r: Rect, hit: CardHit, id: egui::Id, list: Option<ListButton>, focused: bool) -> bool {
-    let resp = ui.interact(r, id, Sense::click());
-    let resp = match list.filter(|_| hit == CardHit::MyList) {
-        Some(b) => resp.on_hover_text(b.label()),
-        None => resp,
+/// `live` false (the card grows): only drawn, no click and no hover.
+fn card_button(ui: &mut egui::Ui, r: Rect, hit: CardHit, id: egui::Id, list: Option<ListButton>, focused: bool, live: bool) -> bool {
+    let resp = live.then(|| ui.interact(r, id, Sense::click()));
+    let resp = match (resp, list.filter(|_| hit == CardHit::MyList)) {
+        (Some(resp), Some(b)) => Some(resp.on_hover_text(b.label())),
+        (resp, _) => resp,
     };
+    let hovered = resp.as_ref().is_some_and(|r| r.hovered());
     let p = ui.painter();
     let (c, rad) = (r.center(), r.width() / 2.0);
     if focused {
         p.circle_stroke(c, rad + CARD_FOCUS_GAP + FOCUS_W / 2.0, Stroke::new(FOCUS_W, FOCUS));
     }
     let ink = if hit == CardHit::Play {
-        p.circle_filled(c, rad, if resp.hovered() { CARD_PLAY_HOVER } else { CARD_PLAY_BG });
+        p.circle_filled(c, rad, if hovered { CARD_PLAY_HOVER } else { CARD_PLAY_BG });
         CARD_PLAY_ICON
     } else {
         p.circle_filled(c, rad, CARD_BTN_BG);
-        p.circle_stroke(c, rad - 1.0, Stroke::new(2.0, if resp.hovered() { Color32::WHITE } else { CARD_BTN_RING }));
+        p.circle_stroke(c, rad - 1.0, Stroke::new(2.0, if hovered { Color32::WHITE } else { CARD_BTN_RING }));
         CARD_BTN_ICON
     };
     let ink = if list.is_some_and(|b| b.busy) { CARD_BTN_RING } else { ink };
@@ -1256,63 +1289,60 @@ fn card_button(ui: &mut egui::Ui, r: Rect, hit: CardHit, id: egui::Id, list: Opt
             p.line_segment([Pos2::new(c.x, c.y + d * 0.5), Pos2::new(c.x + d, c.y - d * 0.4)], s);
         }
     }
-    resp.clicked()
+    resp.is_some_and(|r| r.clicked())
 }
 
 /// The card of `h` in `area` on its own layer above the page (REQ-UX-004, REQ-STY-005). While it
-/// grows only the picture shows; the full card has the shadow, the buttons, the facts, the
-/// episode line and the progress bar. `tile_radius`: the corner radius of the row cards (the
-/// picture starts with it). Returns the whole card's rectangle, the button clicked, and the
-/// button rectangles once full (for the `NFVIEW_UI_LAYOUT` line).
+/// grows, the frame, the shadow and the part under the picture grow with the picture, and the
+/// buttons and text fade in (`card_frame`, DEF-CARD-HOVER-JANK); only the full card takes
+/// clicks. Returns the card frame's rectangle, the button clicked, and the button rectangles
+/// once full (for the `NFVIEW_UI_LAYOUT` line).
 pub fn draw_card(ctx: &egui::Context, area: Rect, h: &Hover, v: &CardView, now: Instant) -> (Rect, Option<CardHit>, Vec<(CardHit, Rect)>) {
     let info_h = card_info_h(area.width());
     let tile_radius = band_style(area.width()).radius_card;
     let (img, whole) = card_rects(h.tile, area, info_h);
     let t = h.grow(now);
-    let lerp = |a: f32, b: f32| a + (b - a) * t;
-    let pic = Rect::from_min_max(Pos2::new(lerp(h.tile.left(), img.left()), lerp(h.tile.top(), img.top())), Pos2::new(lerp(h.tile.right(), img.right()), lerp(h.tile.bottom(), img.bottom())));
+    let (pic, frame, alpha) = card_frame(h.tile, img, whole, t);
     let full = t >= 1.0;
-    let shown = if full { whole } else { pic };
     let mut hit = None;
     let mut rects = Vec::new();
-    egui::Area::new(egui::Id::unique("home-card")).order(egui::Order::Foreground).fixed_pos(shown.min).constrain(false).show(ctx, |ui| {
+    egui::Area::new(egui::Id::unique("home-card")).order(egui::Order::Foreground).fade_in(false).fixed_pos(frame.min).constrain(false).show(ctx, |ui| {
         ui.set_clip_rect(area);
-        ui.allocate_rect(Rect::from_min_size(shown.min, Vec2::ZERO), Sense::hover());
+        ui.allocate_rect(Rect::from_min_size(frame.min, Vec2::ZERO), Sense::hover());
         if full && ui.interact(whole, egui::Id::unique("home-card-body"), Sense::click()).clicked() {
             hit = Some(CardHit::Open);
         }
         let p = ui.painter().clone();
-        // Growing: the card corners; full: the top corners of the card.
-        let radius = if full {
-            let r = RADIUS_CARD as u8;
-            egui::CornerRadius { nw: r, ne: r, sw: 0, se: 0 }
-        } else {
-            egui::CornerRadius::same(lerp(tile_radius, RADIUS_CARD).round() as u8)
-        };
-        if full {
-            let shadow = egui::epaint::Shadow { offset: [0, CARD_SHADOW_Y], blur: CARD_SHADOW_BLUR, spread: 0, color: CARD_SHADOW };
-            p.add(shadow.as_shape(whole, RADIUS_CARD));
-            p.rect_filled(whole, RADIUS_CARD, CARD_BG);
-        }
+        // The card corners grow from the tile's; the picture keeps round top corners only.
+        let r = |a: f32, b: f32| (a + (b - a) * t).round() as u8;
+        let (top, bottom) = (r(tile_radius, RADIUS_CARD), r(tile_radius, 0.0));
+        let frame_radius = egui::CornerRadius::same(top);
+        let pic_radius = egui::CornerRadius { nw: top, ne: top, sw: bottom, se: bottom };
+        let shadow = egui::epaint::Shadow { offset: [0, CARD_SHADOW_Y], blur: CARD_SHADOW_BLUR, spread: 0, color: CARD_SHADOW.gamma_multiply(alpha) };
+        p.add(shadow.as_shape(frame, frame_radius));
+        p.rect_filled(frame, frame_radius, CARD_BG);
         match v.tex {
-            Some(tex) => rounded_image(&p, tex, pic, radius),
+            Some(tex) => rounded_image(&p, tex, pic, pic_radius),
             None => {
-                p.rect_filled(pic, radius, CARD_PIC_EMPTY);
+                p.rect_filled(pic, pic_radius, CARD_PIC_EMPTY);
                 p.text(pic.center(), egui::Align2::CENTER_CENTER, &v.title, FontId::proportional(FONT_CARD_PIC_TITLE), Color32::WHITE);
             }
         }
-        if !full {
-            return;
-        }
-        for (b, r) in card_button_rects(whole, img.bottom(), v.list.is_some()) {
-            if card_button(ui, r, b, egui::Id::unique(("home-card-btn", b.name())), v.list, v.focus == Some(b)) {
+        // The part under the picture: laid out on the frame, faded with `alpha`, cut at the frame.
+        let mut body = ui.new_child(egui::UiBuilder::new().max_rect(frame));
+        body.set_clip_rect(frame.intersect(area));
+        body.multiply_opacity(alpha);
+        for (b, r) in card_button_rects(frame, pic.bottom(), v.list.is_some()) {
+            if card_button(&mut body, r, b, egui::Id::unique(("home-card-btn", b.name())), v.list, full && v.focus == Some(b), full) {
                 hit = Some(b);
             }
-            rects.push((b, r));
+            if full {
+                rects.push((b, r));
+            }
         }
-        let left = whole.left() + CARD_PAD;
-        let width = whole.width() - 2.0 * CARD_PAD;
-        let mut y = img.bottom() + CARD_PAD + CARD_BTN + CARD_TEXT_GAP;
+        let p = body.painter().clone();
+        let left = frame.left() + CARD_PAD;
+        let width = frame.width() - 2.0 * CARD_PAD;
         // One text line, centred in `CARD_LINE_H`.
         let line = |y: f32, text: &str| {
             let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), FontId::proportional(FONT_CARD_LINE), CARD_TEXT);
@@ -1321,14 +1351,14 @@ pub fn draw_card(ctx: &egui::Context, area: Rect, h: &Hover, v: &CardView, now: 
             let g = ctx.fonts_mut(|f| f.layout_job(job));
             p.galley(Pos2::new(left, y + (CARD_LINE_H - g.size().y) / 2.0), g, CARD_TEXT);
         };
-        line(y, &v.facts);
-        y += CARD_LINE_H;
+        let (facts_y, episode_y, progress_y) = card_line_tops(pic.bottom(), v.episode_line());
+        line(facts_y, &v.facts);
         if let Some(e) = &v.episode {
-            line(y, e);
-            y += CARD_LINE_H;
+            line(episode_y, e);
         }
         if let Some((f, text)) = &v.progress {
             // The minutes at the right end, the bar in the rest of the line.
+            let y = progress_y;
             let g = p.layout_no_wrap(text.clone(), FontId::proportional(FONT_CARD_LINE), CARD_TEXT);
             let text_w = g.size().x;
             let track_w = (width - text_w - 10.0).max(20.0);
@@ -1337,12 +1367,60 @@ pub fn draw_card(ctx: &egui::Context, area: Rect, h: &Hover, v: &CardView, now: 
             p.galley(Pos2::new(track.right() + 10.0, y + (CARD_LINE_H - g.size().y) / 2.0), g, CARD_TEXT);
         }
     });
-    (shown, hit, rects)
+    (frame, hit, rects)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The card frame grows from the tile to the whole card with the picture; the part under
+    /// the picture fades in (DEF-CARD-HOVER-JANK).
+    #[test]
+    fn card_frame_grows_from_tile() {
+        let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+        let tile = Rect::from_min_size(Pos2::new(300.0, 200.0), Vec2::new(227.0, 128.0));
+        let (img, whole) = card_rects(tile, area, card_info_h(area.width()));
+        let (pic, frame, alpha) = card_frame(tile, img, whole, 0.0);
+        assert_eq!((pic, frame, alpha), (tile, tile, 0.0));
+        let (pic, frame, alpha) = card_frame(tile, img, whole, 1.0);
+        assert_eq!((pic, frame, alpha), (img, whole, 1.0));
+        let mut last = (0.0, 0.0, -1.0);
+        for i in 0..=20 {
+            let (pic, frame, alpha) = card_frame(tile, img, whole, i as f32 / 20.0);
+            let body = frame.bottom() - pic.bottom();
+            assert!(frame.height() >= last.0 && body >= last.1 && alpha >= last.2, "t={} {frame:?} {body} {alpha}", i as f32 / 20.0);
+            assert!(frame.contains_rect(pic));
+            last = (frame.height(), body, alpha);
+        }
+        // Halfway the part under the picture already shows, half see-through.
+        let (pic, frame, alpha) = card_frame(tile, img, whole, 0.5);
+        assert!(frame.bottom() - pic.bottom() > CARD_PAD + CARD_BTN / 2.0);
+        assert_eq!(alpha, 0.5);
+    }
+
+    /// The progress bar stays at the same y while the current episode is read and once it
+    /// comes; without an episode its line goes (DEF-CARD-HOVER-JANK, REQ-UX-004).
+    #[test]
+    fn card_progress_line_kept_while_episode_pending() {
+        let view = |episode: Option<&str>, episode_pending: bool| CardView {
+            tex: None,
+            title: "t".into(),
+            facts: "影集".into(),
+            episode: episode.map(str::to_string),
+            episode_pending,
+            progress: Some((0.3, minutes_text(600, 3540))),
+            list: None,
+            focus: None,
+        };
+        let y = |v: &CardView| card_line_tops(500.0, v.episode_line()).2;
+        let pending = view(None, true);
+        let ready = view(Some("第 2 季第 4 集：卡片測試 2-4"), false);
+        let none = view(None, false);
+        assert_eq!(y(&pending), y(&ready));
+        assert_eq!(y(&none), y(&ready) - CARD_LINE_H);
+        assert_eq!(card_line_tops(500.0, true).1, card_line_tops(500.0, false).2);
+    }
     use crate::browse::{run_job, Done, FakeSource, Source, FAKE_HOME_UX, PER_ROW};
     use std::path::{Path, PathBuf};
 

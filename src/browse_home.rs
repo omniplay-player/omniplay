@@ -1209,6 +1209,28 @@ pub fn card_frame(tile: Rect, img: Rect, whole: Rect, t: f32) -> (Rect, Rect, f3
     (lerp(tile, img), lerp(tile, whole), t)
 }
 
+/// Where a click at `p` goes with a card whose frame is `frame` (DEF-CARD-CLICK-THROUGH).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CardClick {
+    /// Outside the card: to the page under it (a tile, a row arrow).
+    Below,
+    /// On the card while it grows: the card takes it and does nothing.
+    Eat,
+    /// On the full card: to its buttons, or the details page elsewhere on it.
+    Card,
+}
+
+/// Where a click at `p` goes: `frame` is the card frame (`card_frame`), `full` the card is fully
+/// open. While the card grows, its buttons take no click (DEF-CARD-HOVER-JANK) and the click does
+/// not reach the tile under the card either.
+pub fn card_click(p: Pos2, frame: Rect, full: bool) -> CardClick {
+    match (frame.contains(p), full) {
+        (false, _) => CardClick::Below,
+        (true, false) => CardClick::Eat,
+        (true, true) => CardClick::Card,
+    }
+}
+
 /// The tops of the text lines of a card whose picture ends at `pic_bottom`: kind and length,
 /// episode, progress bar. `episode_line`: the episode line is shown or kept blank (the episode
 /// is being read); without it the progress bar takes its place.
@@ -1309,7 +1331,11 @@ pub fn draw_card(ctx: &egui::Context, area: Rect, h: &Hover, v: &CardView, now: 
     egui::Area::new(egui::Id::unique("home-card")).order(egui::Order::Foreground).fade_in(false).fixed_pos(frame.min).constrain(false).show(ctx, |ui| {
         ui.set_clip_rect(area);
         ui.allocate_rect(Rect::from_min_size(frame.min, Vec2::ZERO), Sense::hover());
-        if full && ui.interact(whole, egui::Id::unique("home-card-body"), Sense::click()).clicked() {
+        // While the card grows, its frame only takes the pointer: a click there goes to no
+        // widget under the card (DEF-CARD-CLICK-THROUGH, `card_click`). A press while it grows
+        // is no click on the full card either (another id).
+        let sense = if full { Sense::click() } else { Sense::hover() };
+        if ui.interact(frame, egui::Id::unique(("home-card-body", full)), sense).clicked() {
             hit = Some(CardHit::Open);
         }
         let p = ui.painter().clone();
@@ -1373,6 +1399,35 @@ pub fn draw_card(ctx: &egui::Context, area: Rect, h: &Hover, v: &CardView, now: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A click on the growing card stays on the card; outside it, and on the full card, clicks
+    /// go where they went before (DEF-CARD-CLICK-THROUGH).
+    #[test]
+    fn card_click_while_growing() {
+        let tile = Rect::from_min_size(Pos2::new(282.0, 520.0), Vec2::new(234.0, 132.0));
+        let (img, whole) = card_rects(tile, Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 900.0)), 132.0);
+        let (pic, frame, _) = card_frame(tile, img, whole, 0.6);
+        let play = card_button_rects(frame, pic.bottom(), true)[0].1;
+        // The play button, where it lies over the tile on the left, and the gap between 2 tiles.
+        for p in [play.center(), Pos2::new(frame.left() + 2.0, play.center().y), Pos2::new(tile.left() - 4.0, tile.center().y)] {
+            assert!(frame.contains(p), "{p:?} in {frame:?}");
+            assert_eq!(card_click(p, frame, false), CardClick::Eat, "{p:?}");
+        }
+        assert_eq!(card_click(frame.center(), frame, false), CardClick::Eat);
+        assert_eq!(card_click(frame.min, frame, false), CardClick::Eat, "the edge is on the card");
+        // Outside the growing card: the page under it.
+        for p in [Pos2::new(frame.left() - 1.0, frame.center().y), Pos2::new(frame.center().x, frame.bottom() + 1.0), Pos2::new(10.0, 10.0)] {
+            assert_eq!(card_click(p, frame, false), CardClick::Below, "{p:?}");
+        }
+        // The full card: its buttons and body; outside it, the page.
+        let (pic, full, _) = card_frame(tile, img, whole, 1.0);
+        assert_eq!(full, whole);
+        for (_, r) in card_button_rects(whole, pic.bottom(), true) {
+            assert_eq!(card_click(r.center(), whole, true), CardClick::Card);
+        }
+        assert_eq!(card_click(pic.center(), whole, true), CardClick::Card);
+        assert_eq!(card_click(Pos2::new(whole.right() + 1.0, whole.center().y), whole, true), CardClick::Below);
+    }
 
     /// The card frame grows from the tile to the whole card with the picture; the part under
     /// the picture fades in (DEF-CARD-HOVER-JANK).

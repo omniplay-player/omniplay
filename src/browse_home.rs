@@ -1294,8 +1294,9 @@ pub enum CardClick {
 }
 
 /// Where a click at `p` goes: `frame` is the card frame (`card_frame`), `full` the card takes
-/// clicks (`card_live`). Before that, while the card grows, its buttons take no click
-/// (DEF-CARD-HOVER-JANK) and the click does not reach the tile under the card either.
+/// clicks (`card_live`) in the frame the click is released in. Before that, while the card grows,
+/// the card eats it: its buttons do nothing (DEF-CARD-HOVER-JANK) and the click does not reach
+/// the tile under the card either. The frame of the press does not matter (DEF-DIALOG-SPEED).
 pub fn card_click(p: Pos2, frame: Rect, full: bool) -> CardClick {
     match (frame.contains(p), full) {
         (false, _) => CardClick::Below,
@@ -1341,14 +1342,17 @@ pub fn card_button_rects(whole: Rect, pic_bottom: f32, list: bool) -> Vec<(CardH
 /// have a dark see-through fill, a grey ring (white under the mouse) and a white icon. `list`:
 /// the state of the 我的清單 button (a check mark while the title is in the list, dimmed while
 /// busy, its text on hover). `focused`: the keyboard focus ring around it (REQ-STY-010).
-/// `live` false (the card grows): only drawn, no click and no hover.
-fn card_button(ui: &mut egui::Ui, r: Rect, hit: CardHit, id: egui::Id, list: Option<ListButton>, focused: bool, live: bool) -> bool {
-    let resp = live.then(|| ui.interact(r, id, Sense::click()));
-    let resp = match (resp, list.filter(|_| hit == CardHit::MyList)) {
+/// `full`: None, a card that shrinks: only drawn, no click and no hover. `Some(false)`, the card
+/// grows: it takes the press and the release (the same id all along), but no hover look; the
+/// caller judges the click by the `t` of the frame it is released in (`card_live`).
+fn card_button(ui: &mut egui::Ui, r: Rect, hit: CardHit, id: egui::Id, list: Option<ListButton>, focused: bool, full: Option<bool>) -> bool {
+    let resp = full.is_some().then(|| ui.interact(r, id, Sense::click()));
+    let full = full == Some(true);
+    let resp = match (resp, list.filter(|_| hit == CardHit::MyList && full)) {
         (Some(resp), Some(b)) => Some(resp.on_hover_text(b.label())),
         (resp, _) => resp,
     };
-    let hovered = resp.as_ref().is_some_and(|r| r.hovered());
+    let hovered = full && resp.as_ref().is_some_and(|r| r.hovered());
     let p = ui.painter();
     let (c, rad) = (r.center(), r.width() / 2.0);
     if focused {
@@ -1406,11 +1410,13 @@ pub fn draw_card(ctx: &egui::Context, area: Rect, h: &Hover, v: &CardView, t: f3
     egui::Area::new(id).order(egui::Order::Foreground).fade_in(false).fixed_pos(frame.min).constrain(false).interactable(live).show(ctx, |ui| {
         ui.set_clip_rect(area);
         ui.allocate_rect(Rect::from_min_size(frame.min, Vec2::ZERO), Sense::hover());
-        // While the card grows, its frame only takes the pointer: a click there goes to no
-        // widget under the card (DEF-CARD-CLICK-THROUGH, `card_click`). A press while it grows
-        // is no click on the full card either (another id). A card that shrinks takes nothing.
-        let sense = if full { Sense::click() } else { Sense::hover() };
-        if live && ui.interact(frame, egui::Id::unique(("home-card-body", full)), sense).clicked() {
+        // The frame and the buttons take the press and the release from the start of the grow,
+        // with the same ids all along: a click there goes to no widget under the card
+        // (DEF-CARD-CLICK-THROUGH). The click counts in the frame it is released in: from
+        // `CARD_LIVE` on it goes to the card, before that it is eaten (`card_click`, logged by
+        // the caller). Where the press was does not matter (DEF-DIALOG-SPEED, qa). A card that
+        // shrinks takes nothing.
+        if live && ui.interact(frame, egui::Id::unique("home-card-body"), Sense::click()).clicked() && full {
             hit = Some(CardHit::Open);
         }
         let p = ui.painter().clone();
@@ -1434,7 +1440,7 @@ pub fn draw_card(ctx: &egui::Context, area: Rect, h: &Hover, v: &CardView, t: f3
         body.set_clip_rect(frame.intersect(area));
         body.multiply_opacity(alpha);
         for (b, r) in card_button_rects(frame, pic.bottom(), v.list.is_some()) {
-            if card_button(&mut body, r, b, egui::Id::unique(("home-card-btn", b.name(), live)), v.list, full && v.focus == Some(b), full) {
+            if card_button(&mut body, r, b, egui::Id::unique(("home-card-btn", b.name(), live)), v.list, full && v.focus == Some(b), live.then_some(full)) && full {
                 hit = Some(b);
             }
             if full {
@@ -1660,6 +1666,42 @@ mod tests {
         let h = hover_at(tile, Some(o));
         let at = |m: u64| h.grow(o + std::time::Duration::from_millis(m));
         assert!(!card_live(at(140)) && card_live(at(150)), "{} {}", at(140), at(150));
+    }
+
+    /// DEF-DIALOG-SPEED redo (qa): the click counts by the `t` of the frame it is released in,
+    /// wherever it was pressed. `draw_card` over 3 frames: move, press at `t` `down`, release at
+    /// `t` `up`. Returns what the card took (None: eaten, `card_click` gives `Eat`).
+    fn card_click_frames(at: impl Fn(Rect, &[(CardHit, Rect)]) -> Pos2, down: f32, up: f32) -> Option<CardHit> {
+        use egui::{Event, Modifiers, PointerButton, RawInput};
+        let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+        let tile = Rect::from_min_size(Pos2::new(283.4, 486.0), Vec2::new(227.4, 127.9));
+        let h = hover_at(tile, Some(Instant::now()));
+        let v = CardView { tex: None, title: "t".into(), facts: "電影".into(), episode: None, episode_pending: false, progress: None, list: None, focus: None };
+        let (img, whole) = card_rects(tile, area, card_info_h(area.width()));
+        let (pic, _, _) = card_frame(tile, img, whole, 0.9);
+        let buttons = card_button_rects(whole, img.bottom(), false);
+        let p = at(pic, &buttons);
+        let button = |pressed| Event::PointerButton { pos: p, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        let ctx = egui::Context::default();
+        let mut hit = None;
+        for (t, events) in [(0.9, vec![]), (0.9, vec![Event::PointerMoved(p)]), (down, vec![button(true)]), (up, vec![button(false)])] {
+            let input = RawInput { screen_rect: Some(area), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| hit = draw_card(ui.ctx(), area, &h, &v, t, true).2);
+            out.textures_delta.clear();
+        }
+        hit
+    }
+
+    #[test]
+    fn card_click_by_release_frame() {
+        let pic = |pic: Rect, _: &[(CardHit, Rect)]| pic.center();
+        assert_eq!(card_click_frames(pic, 0.96, 0.985), Some(CardHit::Open), "press 0.96, release 0.985");
+        assert_eq!(card_click_frames(pic, 0.90, 0.96), None, "press 0.90, release 0.96: eaten");
+        assert_eq!(card_click_frames(pic, 0.99, 0.99), Some(CardHit::Open), "press and release 0.99");
+        // The play button: at the place it has at the full size, the same from `t` 0.9 on.
+        let play = |_: Rect, b: &[(CardHit, Rect)]| b.iter().find(|(h, _)| *h == CardHit::Play).map(|(_, r)| r.center()).unwrap();
+        assert_eq!(card_click_frames(play, 0.96, 0.985), Some(CardHit::Play));
+        assert_eq!(card_click_frames(play, 0.90, 0.96), None);
     }
 
     /// The mouse back on the tile after its card shrank back fully: no `reopen`, the card is a
@@ -1930,9 +1972,10 @@ mod tests {
             };
             let mut items = Vec::new();
             let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
-            let _ = egui::Context::default().run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            let mut out = egui::Context::default().run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
                 items = draw_bar(ui, Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 80.0)), &v).1;
             });
+            out.textures_delta.clear();
             assert_eq!(items.first().map(|i| i.name == "back"), Some(v.back));
             items.iter().filter(|i| i.selected).map(|i| i.name).collect()
         }

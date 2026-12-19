@@ -178,6 +178,8 @@ struct FakeTitle {
     seasons: Vec<(Season, Vec<Episode>)>,
     /// `content` of the title: the test content its episodes play (`FakeSource::content`).
     content: Option<String>,
+    /// `trailer.content` (UX-TRAILER-BTN): what the trailer plays (`FakeSource::trailer_content`).
+    trailer: Option<String>,
 }
 
 #[derive(Clone)]
@@ -320,6 +322,12 @@ impl FakeSource {
             .and_then(|t| t.content.as_deref())
     }
 
+    /// The `trailer.content` of the title whose trailer id is `id` (UX-TRAILER-BTN): `clear`
+    /// (public content without encryption) or `encrypted` (Sintel). None: no such trailer.
+    pub fn trailer_content(&self, id: &str) -> Option<&str> {
+        self.titles.values().find(|t| t.details.trailer_id.as_deref() == Some(id)).and_then(|t| t.trailer.as_deref())
+    }
+
     /// The Netflix fake of `dir`.
     pub fn load(dir: &Path) -> Result<FakeSource> {
         let dir = dir.canonicalize().with_context(|| format!("fake dir {}", dir.display()))?;
@@ -419,11 +427,14 @@ impl FakeSource {
                     season: seasons.iter().find(|(_, eps)| eps.iter().any(|e| e.id == id)).map(|(s, _)| s.number),
                     id,
                 }),
+                // `trailer.id` (UX-TRAILER-BTN): only the Netflix fake (lead decision 125).
+                trailer_id: t.get("trailer").filter(|_| service == ServiceId::Netflix).and_then(|tr| jid(tr, "id")),
             };
             let item = TitleRef { id: id.clone(), kind: card_kind, title, poster: img(t, "poster", 665, 375), runtime_s, bookmark_s: None };
             order.push(id.clone());
             let content = t.get("content").and_then(Value::as_str).map(str::to_string);
-            titles.insert(id, FakeTitle { item, details, seasons, content });
+            let trailer = details.trailer_id.as_ref().map(|_| jstr(&t["trailer"], "content"));
+            titles.insert(id, FakeTitle { item, details, seasons, content, trailer });
         }
         let rows = Arc::new(Self::home_rows(dir, home_file, &titles)?);
         let profiles = if service == ServiceId::Netflix && dir.join(FAKE_PROFILES).exists() { Some(Self::load_profiles(dir, &titles)?) } else { None };
@@ -810,6 +821,9 @@ pub type Sources = BTreeMap<ServiceId, Arc<dyn Source>>;
 pub struct Service {
     pub source: Arc<dyn Source>,
     pub opener: Option<Opener>,
+    /// Opens a trailer (UX-TRAILER-BTN, `crate::trailer`). None: the details page of the service
+    /// shows no trailer section.
+    pub trailer: Option<crate::trailer::TrailerOpener>,
 }
 
 /// The services of the browse window. A title plays with the opener of its `TitleKey::service`.
@@ -1455,6 +1469,8 @@ pub struct DetailsState {
     pub auto_season: bool,
     /// The keyboard focus is on the 我的清單 button (`Tab`, UX-MYLIST): `Enter` presses it.
     pub list_focus: bool,
+    /// The keyboard focus is on the trailer item (`Tab`, UX-TRAILER-BTN): `Enter` plays it.
+    pub trailer_focus: bool,
 }
 
 impl DetailsState {
@@ -1517,7 +1533,7 @@ impl SearchState {
 type GenKey = (Slot, Option<ServiceId>);
 
 pub struct Model {
-    t0: Instant,
+    pub(crate) t0: Instant,
     pub stack: Vec<PageKind>,
     pub home: HomeState,
     pub details: Option<DetailsState>,
@@ -1586,6 +1602,9 @@ pub struct PlayReq {
     pub id: TitleKey,
     /// The title of the details page (the show of an episode).
     pub title: TitleKey,
+    /// `id` is the trailer of `title` (UX-TRAILER-BTN): opened with `Service::trailer`, no
+    /// progress reports, the player closes at the end.
+    pub trailer: bool,
 }
 
 /// Fraction watched of a "continue watching" item, when both times are known.
@@ -2235,6 +2254,7 @@ impl Model {
     fn details_done(&mut self, r: Res<Details>, now: Instant) {
         let Some(d) = self.details.as_mut() else { return };
         let mut changed = None;
+        let mut trailer_line = false;
         let line = match r {
             Ok(x) => {
                 d.load = Load::Ready;
@@ -2255,6 +2275,7 @@ impl Model {
                     changed = Some(("movie", card, d.key.clone()));
                 }
                 d.data = Some(x);
+                trailer_line = true;
                 format!("page=details ready ms={} id={}", ms(now - d.since), d.key.id)
             }
             Err(e) => {
@@ -2263,6 +2284,9 @@ impl Model {
             }
         };
         self.log(now, line);
+        if trailer_line {
+            self.trailer_detail_log();
+        }
         if let Some((kind, card, id)) = changed {
             let card = format!("{card:?}").to_lowercase();
             self.log(now, format!("page=details kind={kind} (card={card}) id={}", id.id));
@@ -2780,6 +2804,7 @@ impl Model {
                 None => self.search_move(Dir::Down, now),
             },
             PageKind::Details if self.details.as_ref().is_some_and(|d| d.list_focus) => self.details_list_press(now),
+            PageKind::Details if self.details.as_ref().is_some_and(|d| d.trailer_focus) => self.trailer_press(now),
             PageKind::Details => self.request_play(None, now),
         }
     }
@@ -2805,7 +2830,7 @@ impl Model {
             title.clone()
         };
         self.log(now, format!("play request id={} title={}", id.id, title.id));
-        self.play = Some(PlayReq { id, title });
+        self.play = Some(PlayReq { id, title, trailer: false });
     }
 
     /// What the progress reports need about `req` (B4-WIRE), from the details page: catalog ids,
@@ -2980,6 +3005,7 @@ impl Model {
             pick: None,
             auto_season: true,
             list_focus: false,
+            trailer_focus: false,
         });
         self.stack.push(PageKind::Details);
         self.log(now, format!("page=details open id={} kind={}", id.id, if show { "show" } else { "movie" }));
@@ -4226,7 +4252,7 @@ impl App {
             self.mode = Mode::Waiting(req);
             return;
         }
-        if self.services.get(&req.id.service).is_some_and(|s| s.opener.is_none()) {
+        if self.services.get(&req.id.service).is_some_and(|s| if req.trailer { s.trailer.is_none() } else { s.opener.is_none() }) {
             return self.not_wired(req, now);
         }
         self.attempt = 1;
@@ -4245,13 +4271,22 @@ impl App {
 
     /// The start work of `req` with the opener of its service.
     fn start_work(&self, req: &PlayReq) -> Option<impl FnOnce(&AtomicBool) -> StartResult<Started> + Send + 'static> {
-        let opener = self.services.get(&req.id.service)?.opener.clone()?;
+        let svc = self.services.get(&req.id.service)?;
+        let opener = if req.trailer { crate::trailer::opener(svc.trailer.clone()?, req.title.clone()) } else { svc.opener.clone()? };
         let mut title = self.model.play_title(req);
         if let Some((_, s)) = self.flow.next_start.as_ref().filter(|(k, _)| *k == req.id) {
             title.start_s = *s;
         }
         let carry = self.flow.carry.as_ref().filter(|(k, _)| *k == req.id).map(|(_, c)| c.clone());
-        Some(start_work(opener, req.id.clone(), title, self.model.bar_title(req), self.model.play_episodes(req, self.unattended), carry, self.model.play_intro(req), self.t0))
+        let work = start_work(opener, req.id.clone(), title, self.model.bar_title(req), self.model.play_episodes(req, self.unattended), carry, self.model.play_intro(req), self.t0);
+        let trailer = req.trailer;
+        Some(move |c: &AtomicBool| {
+            let r = work(c);
+            if trailer && let Ok(st) = &r {
+                crate::trailer::log_path(st.view.clear());
+            }
+            r
+        })
     }
 
     /// The start of `req` when it is the next episode (the transition is on, REQ-UX-035):
@@ -4393,6 +4428,9 @@ impl App {
         let req = s.req.clone();
         self.unattended = 0;
         self.say(now, format!("play cancel id={} via={via}", req.id.id));
+        if req.trailer {
+            self.model.trailer_end("back");
+        }
         let (arrived, thread) = s.cancel();
         if let Some(st) = arrived {
             drop(st.view);
@@ -4404,6 +4442,9 @@ impl App {
 
     fn play_failed(&mut self, req: PlayReq, msg: &str, now: Instant) {
         self.unattended = 0;
+        if req.trailer {
+            self.model.trailer_end("error");
+        }
         self.say(now, format!("play error id={} ({msg})", req.id.id));
         if self.flow.transit.is_some() {
             return self.transit_fail(msg.to_string(), now);
@@ -4452,7 +4493,11 @@ impl App {
                         player.carry_tracks(t);
                     }
                     player.set_intro(st.intro);
-                    self.prefetch_postplay(&req);
+                    if req.trailer {
+                        player.close_at_end();
+                    } else {
+                        self.prefetch_postplay(&req);
+                    }
                     self.mode = Mode::Playing(Box::new(Playing { player, engine: st.engine, req, report: st.report, license: st.license, audio_langs: st.audio_langs }));
                     self.transit_done(now);
                 }
@@ -4481,6 +4526,24 @@ impl App {
         let via = if via == "ended" && interrupt::interrupted() { "Ctrl-C" } else { via };
         finish_engine(engine, &report, &license, self.t0, &req.id.id, via);
         interrupt::set_stopper(None);
+        if req.trailer {
+            // After the release (`play end`): the end line, then the details page as it was (no
+            // progress changed, no new request).
+            self.model.trailer_end(crate::trailer::end_reason(via));
+            for l in self.model.take_logs() {
+                eprintln!("{l}");
+            }
+            match after_close(via) {
+                AfterClose::Quit => self.ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                AfterClose::Ends => {}
+                AfterClose::Back => {
+                    set_style(&self.ctx);
+                    self.model.trailer_back(Instant::now());
+                    self.flush();
+                }
+            }
+            return;
+        }
         if let Some(svc) = self.services.get(&req.id.service) {
             svc.source.after_play(&req.id.id);
         }
@@ -5259,7 +5322,7 @@ impl App {
             }
             for back in tabs {
                 if self.model.page() == PageKind::Details {
-                    self.model.details_tab(now);
+                    self.model.details_tab_trailer(now);
                 } else {
                     self.card_tab(back, now);
                 }
@@ -6266,9 +6329,17 @@ impl eframe::App for App {
                     {
                         eprintln!("{}", crate::browse_scroll::log_line("details", f, crate::theme::detail::EP_H));
                     }
-                    let mut drag = details::EpDrag { clicks: !self.flick.no_click, list: None };
+                    let mut drag = details::EpDrag { clicks: !self.flick.no_click, list: None, trailer: None };
                     let list = details::draw_details(ui, area, &mut self.model, &mut tex, self.scroll.ep.pos(now), &mut drag, now);
                     self.flick.ep = drag.list;
+                    if self.layout_log
+                        && let Some(d) = self.model.details.as_ref().filter(|d| d.load == Load::Ready)
+                    {
+                        // UX-TRAILER-BTN: the section and its item (no trailer id, no name).
+                        let item = drag.trailer.map_or("-".to_string(), |r| format!("{:.0},{:.0},{:.0},{:.0}", r.left(), r.top(), r.width(), r.height()));
+                        let line = format!("[ui] layout trailer id={} section={} item={item} focus={}", d.key.id, if drag.trailer.is_some() { "yes" } else { "no" }, if d.trailer_focus { "trailer" } else { "other" });
+                        self.layout("trailer-details", line);
+                    }
                     if self.layout_log
                         && let (Some(l), Some(d)) = (list, self.model.details.as_ref())
                     {
@@ -6608,7 +6679,7 @@ mod tests {
             loader: Loader::new(netflix(src.clone()), Arc::new(|| {})),
             profiles: Profiles::new(&[], std::env::temp_dir().join("browse-start-app-services.json")),
             profile_worker: profile::Worker::new(netflix(src.clone()), Arc::new(|| {})),
-            services: Services::from([(ServiceId::Netflix, Service { source: src, opener: Some(opener) })]),
+            services: Services::from([(ServiceId::Netflix, Service { source: src, opener: Some(opener), trailer: None })]),
             mode: Mode::Browse,
             pending: Vec::new(),
             starting: Box::leak(Box::new(AtomicBool::new(false))),
@@ -6658,7 +6729,7 @@ mod tests {
     }
 
     fn play_req(id: &str, title: &str) -> PlayReq {
-        PlayReq { id: TitleKey::new(ServiceId::Netflix, id), title: TitleKey::new(ServiceId::Netflix, title) }
+        PlayReq { id: TitleKey::new(ServiceId::Netflix, id), title: TitleKey::new(ServiceId::Netflix, title), trailer: false }
     }
 
     /// A `Sources` with `src` as the only (Netflix) source.
@@ -9129,9 +9200,9 @@ mod tests {
     #[test]
     fn not_wired_service_shows_message() {
         let (mut app, _tx) = start_app();
-        app.services.insert(ServiceId::Disney, Service { source: Arc::new(disney_fake()), opener: None });
+        app.services.insert(ServiceId::Disney, Service { source: Arc::new(disney_fake()), opener: None, trailer: None });
         let id = TitleKey::new(ServiceId::Disney, "entity-00000000-0000-4000-8000-000000000002");
-        app.start_play(PlayReq { id: id.clone(), title: id }, Instant::now());
+        app.start_play(PlayReq { id: id.clone(), title: id, trailer: false }, Instant::now());
         assert!(matches!(app.mode, Mode::Browse), "no start");
         assert!(!starting(&app));
         let (msg, _) = app.model.notice.clone().unwrap();
@@ -9150,9 +9221,9 @@ mod tests {
             s.lock().unwrap().push(k.clone());
             Err(anyhow!("登入已失效，已停止播放。"))
         });
-        app.services.insert(ServiceId::Disney, Service { source: Arc::new(disney_fake()), opener: Some(opener) });
+        app.services.insert(ServiceId::Disney, Service { source: Arc::new(disney_fake()), opener: Some(opener), trailer: None });
         let id = TitleKey::new(ServiceId::Disney, "entity-00000000-0000-4000-8000-000000000002");
-        app.start_play(PlayReq { id: id.clone(), title: id.clone() }, Instant::now());
+        app.start_play(PlayReq { id: id.clone(), title: id.clone(), trailer: false }, Instant::now());
         assert!(matches!(app.mode, Mode::Starting(_)), "started");
         poll_until_ended(&mut app);
         assert_eq!(*seen.lock().unwrap(), vec![id]);

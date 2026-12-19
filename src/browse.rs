@@ -6867,7 +6867,7 @@ mod tests {
         }
         assert_eq!(app.scroll.page.target(), 160.0);
         // One up in the middle: from where it is, up.
-        let t2 = t1 + Duration::from_millis(120);
+        let t2 = t1 + Duration::from_millis(200);
         let mid = app.scroll.page.pos(t2);
         assert!(mid > 40.0 && mid < 160.0, "{mid}");
         scroll_pass(&mut app, vec![notch(1.0)], t2);
@@ -6879,6 +6879,23 @@ mod tests {
         scroll_pass(&mut app, vec![], t2 + STEP);
         assert!(!app.scroll.page.running());
         assert_eq!(app.scroll.page.pos(t2 + STEP), app.model.home.scroll);
+        // One up at 120 ms, the new target still ahead: on to it, never past it (review of #394).
+        let t3 = t2 + Duration::from_secs(2);
+        let base = app.model.home.scroll;
+        for k in 0..3 {
+            scroll_pass(&mut app, vec![down.clone()], t3 + Duration::from_millis(30 * k));
+        }
+        let t4 = t3 + Duration::from_millis(120);
+        scroll_pass(&mut app, vec![notch(1.0)], t4);
+        let to = app.scroll.page.target();
+        assert_eq!(to, base + 80.0);
+        let mut last = app.scroll.page.pos(t4);
+        for ms in 0..=600 {
+            let p = app.scroll.page.pos(t4 + Duration::from_millis(ms));
+            assert!(p >= last && p <= to, "{ms}: {p}");
+            last = p;
+        }
+        assert_eq!(last, to);
     }
 
     /// A key that moves the row: the row's first column moves smoothly to its new place.

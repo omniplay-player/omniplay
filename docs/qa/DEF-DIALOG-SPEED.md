@@ -1,13 +1,41 @@
 # qa 報告：DEF-DIALOG-SPEED
 
-- **Issue：** #397（PR #398）
-- **合併 commit：** `4cbe0f89`（0.6.0）。執行檔：用 `git archive` 取出後 build，31374680 bytes，和 platform 的報告相同。
+- **Issue：** #397（PR #398、Redo PR #399）
+- **合併 commit（第 1 次）：** `4cbe0f89`（0.6.0）。執行檔：用 `git archive` 取出後 build，31374680 bytes，和 platform 的報告相同。
 - **日期：** 2026-12-20
 - **方式：** REQ-UX-004「展開的速度」(a)～(e)、點選門檻（`t` 0.97 不開、≥ 0.98 開）、開始展開後約 50 ms 的截圖。
 - **執行環境：** 每次用新的暫時 `HOME` 與 5 個 `XDG_*`。開視窗的指令加主 tree 的 `tools/headless.sh`，視窗 1280x720。設 `OMNIPLAY_NO_AUDIO=1` 與 `NFVIEW_UI_LAYOUT=1`。假資料取自 `4cbe0f89`（`tests/fixtures/browse`）。只用假資料，沒有送服務的請求。
 - **卡片：** 第 1 排第 2 張（`row=0 col=1`），滑鼠在海報中央 `398,550`。海報寬 227.4，1.3 倍是 295.6。
 
-## 結果：FAIL（點選門檻的「≥ 0.98 時開」）
+## Redo（PR #399）：PASS
+
+- **合併 commit：** `763c8abc`。執行檔：用 `git archive` 取出後 build，31373888 bytes，和 platform 的報告相同。
+- **方式：** 第 1 次的 4 個點選腳本（共 24 次點選）與 (a)～(e) 的腳本，用新執行檔重跑。假資料取自 `763c8abc`。
+- **修改：** 點選改用放開那格的 `t` 判定（`docs/design/DEF-CARD-HOVER-JANK.md`）。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| 點選門檻：放開時 `t` < 0.98 不開 | PASS | 放開在 0.928、0.963：`card click eaten ... grow=0.93`、`grow=0.96`，沒有開詳細頁 |
+| 點選門檻：放開時 `t` ≥ 0.98 開 | PASS | 放開在 0.984～1.000 的 22 次，都是 `page=details open id=81145` |
+| 沒有反應的點選 | PASS | 0 次。24 次都有 1 行結果 |
+| (a)～(e) 抽 1 次 | PASS | 1.3 倍：`ms=99.8` 時 `w=326.8`。完全展開 200.1 ms。`t` 與 `alpha` 單調，`|alpha − t|` 最大 0.000。增加量的相鄰比最大 0.837。最大間隔 16.9 ms。收回 207.6 ms 完成，`t` 不增加，相鄰比最大 0.885 |
+| log | PASS | 5 次執行的結束碼都是 0，`panic` 0 行，`unknown action` 0 行 |
+
+| `tap`（開始後） | 按下的 `t` | 放開的 `t` | 結果 | 次數 |
+|---|---|---|---|---|
+| 67 ms | 0.875 | 0.928 | `card click eaten grow=0.93` | 1 |
+| 84 ms | 0.928 | 0.963 | `card click eaten grow=0.96` | 1 |
+| 99～100 ms | 0.963 | 0.984～0.985 | `page=details open`（149～150 ms） | 3 |
+| 116～117 ms | 0.984～0.985 | 0.995 | `page=details open`（166～167 ms） | 7 |
+| 133～134 ms | 0.995 | 0.999 | `page=details open`（183～184 ms） | 6 |
+| 150 ms | 0.999 | 1.000 | `page=details open`（200～201 ms） | 4 |
+| 167～200 ms | 1.000 | 1.000 | `page=details open` | 2 |
+
+- 第 1 次沒有反應的情況（按下 0.963～0.985，放開 0.984～0.995）：這次 10 次都開了詳細頁。
+- 這次的畫面時間和第 1 次不同，沒有放開在 0.975、0.991 的點選。
+- 50 ms 截圖這次沒有重做（lead 的指示只有點選門檻表與 (a)～(e)）。
+
+## 第 1 次（PR #398，`4cbe0f89`）：FAIL（點選門檻的「≥ 0.98 時開」）
 
 | 驗收項目 | 判定 | 證據 |
 |---|---|---|
@@ -51,4 +79,4 @@
 
 ## 原始資料
 
-- qa scratchpad 的 `ds/run.sh`、`ds/cg.py`、`ds/clk2.py` 與各次的 log（本機，沒有 commit）。
+- qa scratchpad 的 `ds/`、`ds2/`（Redo）的 `run.sh`、`cg.py`、`clk2.py` 與各次的 log（本機，沒有 commit）。

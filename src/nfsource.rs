@@ -76,8 +76,12 @@ pub struct NfTitle {
     pub video_heights: Vec<u32>,
     /// One entry per non-ASSISTIVE audio track that has a `heaac*` stream.
     pub audio: Vec<NfAudio>,
-    /// Index in `audio` of the `isNative` track, else 0.
+    /// Index in `audio` of the default track: always 0, the first usable track in manifest
+    /// order (REQ-PLAY-065). The service puts the language the profile last chose first.
     pub default_audio: usize,
+    /// Index of the default track in the manifest `audio_tracks`, and its `isNative`.
+    /// Only for the `audio default` log line.
+    pub default_audio_at: (usize, bool),
     /// Non-`isNoneTrack` text tracks that have a `webvtt-lssdh-ios8` downloadable.
     pub texts: Vec<NfText>,
 }
@@ -257,37 +261,35 @@ fn audio_track(t: &Value, at: &str) -> Result<Option<(NfAudio, bool)>> {
     Ok(Some((NfAudio { lang, name, stream: stream(s, &format!("{at} heaac stream"))? }, native)))
 }
 
-/// Every audio track except `trackType == "ASSISTIVE"` (`msl.md:629`, `converter.py:281`):
-/// its highest-bitrate `heaac*` stream (last one on ties). Tracks without one are skipped.
-/// A broken track is skipped, except the default one (the first `isNative` track that is
-/// not ASSISTIVE): that is an error.
-fn audio(m: &Value, skips: &mut Vec<String>) -> Result<(Vec<NfAudio>, usize)> {
+/// Every audio track except `trackType == "ASSISTIVE"` (`msl.md:629`, `converter.py:281`),
+/// in manifest order: its highest-bitrate `heaac*` stream (last one on ties). Tracks without
+/// one are skipped. The default is the first one, `isNative` or not (REQ-PLAY-065: the
+/// web player plays the first track; the service orders the list). Also returns the
+/// default's manifest index and `isNative`. A broken track is skipped, except one before
+/// the default (it would be the default): that is an error.
+fn audio(m: &Value, skips: &mut Vec<String>) -> Result<(Vec<NfAudio>, (usize, bool))> {
     let mut out = Vec::new();
-    let mut native = None;
+    let mut at = None;
     for (ti, t) in req_arr(m, "audio_tracks", "manifest")?.iter().enumerate() {
         match audio_track(t, &format!("audio track {ti}")) {
             Ok(None) => {}
             Ok(Some((a, is_native))) => {
-                if native.is_none() && is_native {
-                    native = Some(out.len());
-                }
+                at.get_or_insert((ti, is_native));
                 out.push(a);
             }
-            Err(e) => {
-                let default = native.is_none()
-                    && t["isNative"].as_bool() == Some(true)
-                    && t["trackType"].as_str() != Some("ASSISTIVE");
-                if default {
-                    return Err(e);
-                }
-                skip(skips, "audio", ti, &e);
-            }
+            Err(e) if at.is_none() => return Err(e),
+            Err(e) => skip(skips, "audio", ti, &e),
         }
     }
-    if out.is_empty() {
-        bail!("no usable audio track (heaac, not ASSISTIVE)");
-    }
-    Ok((out, native.unwrap_or(0)))
+    let Some(at) = at else { bail!("no usable audio track (heaac, not ASSISTIVE)") };
+    Ok((out, at))
+}
+
+/// `audio default lang=fr index=2 native=no` (REQ-PLAY-065; no title, no id).
+fn audio_default_line(t: &NfTitle) -> String {
+    let (index, native) = t.default_audio_at;
+    let native = if native { "yes" } else { "no" };
+    format!("[nfsource] audio default lang={} index={index} native={native}", t.audio[t.default_audio].lang)
 }
 
 /// `timedtexttracks` (optional): skip `isNoneTrack` (`msl.md:631`, `converter.py:104-106`)
@@ -330,6 +332,7 @@ pub fn from_manifest(m: &Value, max_height: Option<u32>) -> Result<NfTitle> {
         eprintln!("{l}");
     }
     eprintln!("{}", streams_line(&t));
+    eprintln!("{}", audio_default_line(&t));
     Ok(t)
 }
 
@@ -346,7 +349,7 @@ fn parse(m: &Value, max_height: Option<u32>) -> Result<(NfTitle, Vec<String>)> {
     }
     let mut skips = Vec::new();
     let (video, video_alternates, video_heights) = video(m, max_height, &mut skips).context("manifest video")?;
-    let (audio, default_audio) = audio(m, &mut skips).context("manifest audio")?;
+    let (audio, default_audio_at) = audio(m, &mut skips).context("manifest audio")?;
     let t = NfTitle {
         movie_id: req_u64(m, "movieId", "manifest")?,
         duration_ms: req_u64(m, "duration", "manifest")?,
@@ -354,7 +357,8 @@ fn parse(m: &Value, max_height: Option<u32>) -> Result<(NfTitle, Vec<String>)> {
         video_alternates,
         video_heights,
         audio,
-        default_audio,
+        default_audio: 0,
+        default_audio_at,
         texts: texts(m, &mut skips).context("manifest subtitles")?,
     };
     Ok((t, skips))
@@ -530,18 +534,56 @@ mod tests {
         // ASSISTIVE excluded, ja (no heaac) skipped: fr, en remain.
         let langs: Vec<_> = t.audio.iter().map(|a| (a.lang.as_str(), a.name.as_str())).collect();
         assert_eq!(langs, [("fr", "French"), ("en", "English [Original]")]);
-        assert_eq!(t.default_audio, 1);
+        // The first usable track (fr), not the isNative one (en).
+        assert_eq!((t.default_audio, t.default_audio_at), (0, (2, false)));
+        assert_eq!(audio_default_line(&t), "[nfsource] audio default lang=fr index=2 native=no");
         let en = &t.audio[1].stream;
         assert_eq!((en.url.as_str(), en.profile.as_str(), en.bitrate_kbps), ("https://example.invalid/a-en128", "heaac-2hq-dash", 128));
         assert_eq!(en.sidx, Some((800, 2000)));
         assert_eq!(t.audio[0].stream.sidx, None);
     }
 
-    #[test]
-    fn default_audio_without_native_is_first() {
+    /// Audio tracks of `(language, trackType, isNative, has a heaac stream)`.
+    fn with_audio(tracks: &[(&str, &str, bool, bool)]) -> Value {
         let mut m = manifest();
-        m["audio_tracks"][3]["isNative"] = json!(false);
-        assert_eq!(from_manifest(&m, None).unwrap().default_audio, 0);
+        m["audio_tracks"] = tracks
+            .iter()
+            .map(|&(lang, kind, native, heaac)| {
+                let profile = if heaac { "heaac-2-dash" } else { "ddplus-5.1-dash" };
+                json!({"language": lang, "trackType": kind, "isNative": native,
+                       "streams": [{"content_profile": profile, "bitrate": 96, "urls": [{"url": format!("https://example.invalid/a-{lang}")}]}]})
+            })
+            .collect();
+        m
+    }
+
+    /// Default language, its manifest index and isNative, and the engine audio order.
+    fn default_of(m: &Value) -> (String, (usize, bool), Vec<String>) {
+        let t = from_manifest(m, None).unwrap();
+        let s = Source::from_title(&t, vec![], Box::new(NoLicense));
+        (t.audio[t.default_audio].lang.clone(), t.default_audio_at, s.audio.iter().map(|a| a.lang.clone()).collect())
+    }
+
+    #[test]
+    fn default_audio_is_first_in_manifest_order() {
+        // REQ-PLAY-065 (a): ja (native), zh-TW, en: ja.
+        let m = with_audio(&[("ja", "PRIMARY", true, true), ("zh-TW", "PRIMARY", false, true), ("en", "PRIMARY", false, true)]);
+        assert_eq!(default_of(&m), ("ja".into(), (0, true), vec!["ja".into(), "zh-TW".into(), "en".into()]));
+        // (b) The first one is not the original: zh-TW (not native), ja (native): zh-TW.
+        let m = with_audio(&[("zh-TW", "PRIMARY", false, true), ("ja", "PRIMARY", true, true)]);
+        assert_eq!(default_of(&m), ("zh-TW".into(), (0, false), vec!["zh-TW".into(), "ja".into()]));
+        // (c) The first one is ASSISTIVE, then ko: ko.
+        let m = with_audio(&[("ko", "ASSISTIVE", true, true), ("ko", "PRIMARY", true, true), ("en", "PRIMARY", false, true)]);
+        assert_eq!(default_of(&m), ("ko".into(), (1, true), vec!["ko".into(), "en".into()]));
+        // (d) The first one has no usable (heaac) stream, then en: en.
+        let m = with_audio(&[("ja", "PRIMARY", true, false), ("en", "PRIMARY", false, true)]);
+        assert_eq!(default_of(&m), ("en".into(), (1, false), vec!["en".into()]));
+        // The original is late in the list: the first one still wins.
+        let m = with_audio(&[("zh-TW", "PRIMARY", false, true), ("fr", "PRIMARY", false, true), ("de", "PRIMARY", false, true), ("ja", "PRIMARY", true, true)]);
+        assert_eq!(default_of(&m).0, "zh-TW");
+        // All ASSISTIVE: an error, as before.
+        let m = with_audio(&[("en", "ASSISTIVE", true, true), ("ja", "ASSISTIVE", false, true)]);
+        assert!(err(&m).contains("no usable audio track (heaac, not ASSISTIVE)"));
     }
 
     #[test]
@@ -592,7 +634,7 @@ mod tests {
         let e = err(&m);
         assert!(e.contains("video stream 2: urls is empty"), "{e}");
         let mut m = manifest();
-        m["audio_tracks"][3]["streams"][1]["urls"] = json!([]);
+        m["audio_tracks"][2]["streams"][0]["urls"] = json!([]);
         assert!(err(&m).contains("urls is empty"));
     }
 
@@ -601,7 +643,7 @@ mod tests {
         for (path, k) in [
             (&["video_tracks", "0", "streams", "2"][..], "res_w"),
             (&["video_tracks", "0", "streams", "2"][..], "framerate_value"),
-            (&["audio_tracks", "3", "streams", "1"][..], "bitrate"),
+            (&["audio_tracks", "2", "streams", "0"][..], "bitrate"),
             (&[][..], "movieId"),
             (&[][..], "duration"),
         ] {
@@ -635,15 +677,15 @@ mod tests {
     #[test]
     fn skip_broken_unselected_audio() {
         let mut m = manifest();
-        // fr (not default): bitrate as string, then language missing.
-        m["audio_tracks"][2]["streams"][0]["bitrate"] = json!("96");
+        // en (after the default fr): bitrate as string, then language missing.
+        m["audio_tracks"][3]["streams"][0]["bitrate"] = json!("96");
         let (t, skips) = parse_ok(&m);
-        assert_eq!(skips, ["[nfsource] skip audio 2: audio track 2 stream 0: bitrate is not an unsigned integer"]);
+        assert_eq!(skips, ["[nfsource] skip audio 3: audio track 3 stream 0: bitrate is not an unsigned integer"]);
         assert_eq!(t.audio.len(), 1);
-        assert_eq!((t.audio[0].lang.as_str(), t.default_audio), ("en", 0));
+        assert_eq!((t.audio[0].lang.as_str(), t.default_audio), ("fr", 0));
         let mut m = manifest();
-        m["audio_tracks"][2].as_object_mut().unwrap().remove("language");
-        assert_eq!(parse_ok(&m).1, ["[nfsource] skip audio 2: audio track 2: language missing"]);
+        m["audio_tracks"][3].as_object_mut().unwrap().remove("language");
+        assert_eq!(parse_ok(&m).1, ["[nfsource] skip audio 3: audio track 3: language missing"]);
         // A broken ASSISTIVE track is skipped silently (never parsed).
         let mut m = manifest();
         m["audio_tracks"][0]["streams"] = json!("x");
@@ -653,12 +695,13 @@ mod tests {
     #[test]
     fn broken_default_audio_is_error() {
         let mut m = manifest();
-        m["audio_tracks"][3]["streams"][1]["urls"] = json!([]);
+        // fr is the first usable track: broken, it is an error (not a silent other language).
+        m["audio_tracks"][2]["streams"][0]["urls"] = json!([]);
         let e = err(&m);
-        assert!(e.contains("audio track 3 heaac stream: urls is empty"), "{e}");
+        assert!(e.contains("audio track 2 heaac stream: urls is empty"), "{e}");
         let mut m = manifest();
-        m["audio_tracks"][3].as_object_mut().unwrap().remove("language");
-        assert!(err(&m).contains("audio track 3: language missing"));
+        m["audio_tracks"][2].as_object_mut().unwrap().remove("language");
+        assert!(err(&m).contains("audio track 2: language missing"));
     }
 
     #[test]
@@ -728,13 +771,13 @@ mod tests {
         let s = Source::from_title(&t, vec![1, 2], Box::new(NoLicense));
         assert_eq!(s.name, "90000001");
         assert_eq!((s.video.url.as_str(), s.video.sidx), ("https://example.invalid/v1080", None));
-        // Default audio (en, manifest index 1 of the usable tracks) first, then fr.
+        // Manifest order: the default fr first, then en.
         let a: Vec<_> = s.audio.iter().map(|a| (a.lang.as_str(), a.name.as_str(), a.track.url.as_str(), a.track.sidx)).collect();
         assert_eq!(
             a,
             [
-                ("en", "English [Original]", "https://example.invalid/a-en128", Some((800, 2000))),
                 ("fr", "French", "https://example.invalid/a-fr", None),
+                ("en", "English [Original]", "https://example.invalid/a-en128", Some((800, 2000))),
             ]
         );
         assert_eq!(s.pssh, [1, 2]);
@@ -743,11 +786,6 @@ mod tests {
         let t = from_manifest(&manifest(), Some(720)).unwrap();
         let s = Source::from_title(&t, vec![], Box::new(NoLicense));
         assert_eq!((s.video.url.as_str(), s.video.sidx), ("https://example.invalid/v720", Some((1300, 5600))));
-        // No native track: manifest order.
-        let mut m = manifest();
-        m["audio_tracks"][3]["isNative"] = json!(false);
-        let s = Source::from_title(&from_manifest(&m, None).unwrap(), vec![], Box::new(NoLicense));
-        assert_eq!(s.audio.iter().map(|a| a.lang.as_str()).collect::<Vec<_>>(), ["fr", "en"]);
     }
 
     #[test]

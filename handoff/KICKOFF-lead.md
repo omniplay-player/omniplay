@@ -2494,3 +2494,17 @@ lead 的補充 5 的 commit 用了全域設定的身分（真實姓名與 gmail�
 3. **之後：**
    - 如果使用者回報「omniplay 換音軌後下次又變回來」，lead 再評估。到時先觀察網頁版離開時的 `event/1`，以及能不能讀到 log 請求的鍵名。
    - 現在不開任務。
+
+### lead 決定 129：滾輪捲動改成速度連續（DEF-WHEEL-SMOOTH，2026-12-20）
+
+依據：`docs/triage/DEF-WHEEL-SMOOTH.md`。使用者要求「滾輪 scroll 也要有 smooth scrolling」。
+
+1. **原因：** 實作照 REQ-UX-068 動作。每格滾輪都從頭開始 1 段 200 ms 的先快後慢曲線。連續轉滾輪時速度先掉再跳，每格重新加速。不是掉格。
+2. **決定：**
+   - `ScrollAnim`（`src/browse_scroll.rs`）改成臨界阻尼的彈簧，狀態是位置與速度。新目標只改變加速度，速度不跳。
+   - 不超過目標、不彈回。1 格（40 px）在 150～250 ms 內停下，REQ-UX-068 驗收 (1) 不變。
+   - 直向、橫向、詳細頁、選單共用同 1 個 `ScrollAnim`，一起改。`fling`、`hold`、`snap` 的介面不變。
+   - 滾輪仍然不做慣性（決定 115 不變）。轉完後停在目標。
+   - 每格的捲動量維持 40 px。網頁版 1 格的捲動量排進下次觀察（不用播放），觀察後再決定要不要改。
+3. **REQ：** sa 在 REQ-UX-068 加 1 條驗收：直向滾輪連續 5 格，間隔 33 ms 與 100 ms 各 1 次，從第 1 格到停下，相鄰 2 格的速度增加不超過 50%，最大速度不超過 1 格時最大速度的 3 倍。數值由 designer 在 `docs/design/UX-SMOOTH-SCROLL.md` 定，可以調。
+4. **派工：** UI 任務，派 design-N。Scope：`src/browse_scroll.rs`、`docs/design/UX-SMOOTH-SCROLL.md`，測試照需要加在同檔。0.7.0 或 pm 排的版本。

@@ -29,7 +29,7 @@
 | 40 | Netflix 詳細頁的「《<系列名>》選集」與「更多類似內容」：電影與影集各開 1 部有選集的片。記錄 2 個區塊的位置與順序、每張卡片顯示的文字種類（集數、長度、年份等，不記片名）。資料在哪個回應：`operationName`、`__typename`、欄位名稱（不記值與 id）。開詳細頁時有沒有多送請求。沒有選集的片記「沒有這個區塊」。sa 補充（`handoff/DETAIL-MOVIE-sa.md`）：影集要看 1 部屬於系列的影集；選集的卡片多時是橫排捲動還是格狀排列；點選集的卡片開哪個畫面、送出哪些請求。不用播放 | `wt/lead-build/USER-DETAIL-MOVIE.md`（lead，2026-12-19） 第 2 項 | sa（REQ-UX-012），lead（UX-DETAIL-COLLECTION） |
 | 41 | Netflix 詳細頁演員後面的「更多」連結：點了之後的行為（展開清單、捲到下方的區塊、開新頁或其他），會不會送請求（`operationName` 與本文鍵名）。另記右欄列幾位演員後才接「更多」（sa 補充）。不用播放 | `wt/lead-build/USER-DETAIL-MOVIE.md`（lead，2026-12-19） 第 1 項 | sa，lead（UX-DETAIL-COLLECTION） |
 | 42 | Netflix 網頁版的 `GET /browse`：開首頁 1 次，從 `Network.requestWillBeSent` 與 `requestWillBeSentExtraInfo` 記 URL 的參數名稱、header 名稱（12 個 header 記值，清單見 6.3 節）、`cookie` 的名稱（只記名稱，依字母排序）、有沒有轉址（狀態碼與次數）。不記 cookie 的值、id、URL 中的 id。不播放 | `docs/triage/DEF-NF-PINOT-ORDER.md` 6.3 節第 1 項（triage，2026-12-19） | triage（DEF-NF-PINOT-ORDER，判讀照 6.3 節的表） |
-| 43 | UA 的試驗：同一個測試瀏覽器用 CDP `Network.setUserAgentOverride` 把 UA 設成 omniplay 的值（6.2 節），重開首頁，記快取的前 5 個區塊與畫面的前 5 排（記法同第 35 項）。做完把 UA 改回原值，再開 1 次首頁，記同樣的項目。不播放 | `docs/triage/DEF-NF-PINOT-ORDER.md` 6.3 節第 2 項（triage，2026-12-19） | triage（DEF-NF-PINOT-ORDER，判讀照 6.3 節的表） |
+| 43 | UA 的試驗（和第 29 項同一次租約）：只在測試瀏覽器（CDP 9336），同一個測試瀏覽器用 CDP `Network.setUserAgentOverride` 把 UA 設成 omniplay 的值（6.2 節），重開首頁，記快取的前 5 個區塊與畫面的前 5 排（記法同第 35 項）。做完一定要把 UA 改回原值，再開 1 次首頁，記同樣的項目。不播放 | `docs/triage/DEF-NF-PINOT-ORDER.md` 6.3 節第 2 項（triage，2026-12-19） | triage（DEF-NF-PINOT-ORDER，判讀照 6.3 節的表） |
 | 44 | 同時比對：在第 43 項的前後 5 分鐘內，用 omniplay 讀 1 次首頁（指令同 2026-12-18 的 O1），記前 5 排的名稱與第 1 排的 `context`。和第 42、43 項用同一次租約 | `docs/triage/DEF-NF-PINOT-ORDER.md` 6.3 節第 3 項（triage，2026-12-19） | triage（DEF-NF-PINOT-ORDER，判讀照 6.3 節的表） |
 
 ## 選做（只開搜尋，不播放）

@@ -360,6 +360,8 @@ pub struct Player {
     clicks: VideoPointer,
     pub(crate) layout_log: bool,
     pub(crate) last_layout: String,
+    /// `NFVIEW_UI_LAYOUT=1`: the last `[ui] layout video` line (DEF-SEEK-SHRINK).
+    video_layout: String,
     /// Control bar text (`Config::bar_title`).
     pub(crate) bar_text: String,
     /// Test actions from `NFVIEW_UI_SCRIPT`, in time order (time since start).
@@ -415,7 +417,8 @@ impl Player {
         set_style(&ctx);
         let waker = ctx.clone();
         view.set_waker(move || waker.request_repaint());
-        let video = VideoOut::new(rs);
+        let mut video = VideoOut::new(rs);
+        video.set_display(view.display_size());
         let (sub_tx, sub_rx) = mpsc::channel();
         let now = Instant::now();
         let mut p = Player {
@@ -459,6 +462,7 @@ impl Player {
             clicks: VideoPointer::default(),
             layout_log: std::env::var("NFVIEW_UI_LAYOUT").is_ok_and(|v| v == "1"),
             last_layout: String::new(),
+            video_layout: String::new(),
             bar_text: cfg.bar_title.text(),
             inject: VecDeque::new(),
             script: if embedded { Default::default() } else { parse_script(&std::env::var("NFVIEW_UI_SCRIPT").unwrap_or_default()) },
@@ -1558,6 +1562,13 @@ impl Player {
         let bar = bar_rect(area);
         let mut sub_area = None;
         let vrect = self.video.video_rect(area);
+        if self.layout_log && let (Some(r), Some((tw, th))) = (vrect, self.video.tex_size()) {
+            let line = format!("[ui] layout video rect={:.0},{:.0},{:.0},{:.0} tex={tw}x{th}", r.min.x, r.min.y, r.width(), r.height());
+            if line != self.video_layout {
+                eprintln!("{line}");
+                self.video_layout = line;
+            }
+        }
         if let (Some(vr), Some(pos)) = (vrect, self.view.position()) {
             let mut cues: Vec<&subs::Cue> = Vec::new();
             let regular = self.shown.as_ref().map(|(_, t)| t.clone());

@@ -199,6 +199,8 @@ enum Hit {
     Close,
     Retry,
     Play,
+    /// The picture at the top: as the play button (UX-CLICK-PLAY, NF-OBS-1220 item 52).
+    Picture,
     List,
     Season(usize),
     Episode(usize),
@@ -281,6 +283,10 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
     p.galley(Pos2::new(left, by - 12.0 - g.size().y), g, Color32::WHITE);
     if d.load == Load::Ready {
         let (label, can) = button(d);
+        // The picture takes a click where the buttons on it do not (they come after it).
+        if can && ui.interact(header, egui::Id::unique("details-picture"), Sense::click()).clicked() {
+            hit = Some(Hit::Picture);
+        }
         let width = |label: &str| (label.chars().count() as f32 * 18.0 + 40.0).max(120.0);
         let b = Rect::from_min_size(Pos2::new(left, by), Vec2::new(width(&label), 40.0));
         if ui.put(b, egui::Button::new(egui::RichText::new(label).size(FONT_PLAY))).clicked() && can {
@@ -460,6 +466,11 @@ fn apply(m: &mut Model, hit: Option<Hit>, vis: Option<usize>, now: Instant, show
         Some(Hit::Close) => m.back(now),
         Some(Hit::Retry) => m.retry("click", now),
         Some(Hit::Play) => m.play_button(now),
+        Some(Hit::Picture) => {
+            let id = m.details.as_ref().map_or(String::new(), |d| d.key.id.clone());
+            m.log(now, format!("details picture id={id}"));
+            m.play_button(now);
+        }
         Some(Hit::List) => m.details_list_press(now),
         Some(Hit::Season(i)) => {
             if m.details.as_ref().is_some_and(|d| d.season != i) {
@@ -774,9 +785,9 @@ mod tests {
         assert_eq!(m.page(), PageKind::Details);
         let ctx = egui::Context::default();
         frame(&ctx, &mut m, Vec::new(), t);
-        // The panel is 1000 wide, in the middle: x 140 to 1140, from y 12. The empty top of its
-        // header: a click on the panel, not on a button or an episode.
-        click(&ctx, &mut m, Pos2::new(640.0, 60.0), t);
+        // The panel is 1000 wide, in the middle: x 140 to 1140, from y 12. Its right edge under
+        // the header (220 high): a click on the panel, not on a button or an episode.
+        click(&ctx, &mut m, Pos2::new(1130.0, 260.0), t);
         assert_eq!(m.page(), PageKind::Details, "a click on the panel keeps the page");
         assert_eq!(m.play, None);
         // Left of the panel: the dark layer.
@@ -785,6 +796,25 @@ mod tests {
         assert_eq!((m.home.focus, m.home.top, m.home.rows[5].col, m.home.rows[5].left), before);
         assert!(m.logs.iter().any(|l| l.ends_with(&format!("page=home back top={}", before.1))));
         assert_eq!(m.play, None);
+    }
+
+    /// UX-CLICK-PLAY (NF-OBS-1220 item 52): a click on the picture at the top plays as the
+    /// play button (the same episode).
+    #[test]
+    fn picture_plays() {
+        let f = fake();
+        let (mut m, t) = ready(&f, ServiceId::Netflix);
+        m.enter(t);
+        settle(&mut m, &f, t);
+        assert_eq!(m.page(), PageKind::Details);
+        let ctx = egui::Context::default();
+        frame(&ctx, &mut m, Vec::new(), t);
+        m.play_button(t);
+        let button = m.play.take().expect("the play button plays");
+        click(&ctx, &mut m, Pos2::new(640.0, 60.0), t);
+        assert_eq!(m.play.take(), Some(button), "the picture plays the same");
+        assert!(m.logs.iter().any(|l| l.contains("details picture id=")));
+        assert_eq!(m.page(), PageKind::Details);
     }
 
     /// REQ-UX-007, 051: `Tab` puts the focus on the 我的清單 button, `Enter` presses it (one

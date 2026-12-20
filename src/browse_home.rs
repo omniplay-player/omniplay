@@ -374,7 +374,9 @@ impl Model {
 
     /// The details of a billboard or card "播放" have loaded more: play once the details (and
     /// for a show the episodes of its first season) are there, as `Enter` on the details page
-    /// would. A failed load drops the play and shows the details page with its error.
+    /// would. A failed load drops the play and shows the details page with its error. So does a
+    /// show with nothing to play (no season, or a season with no episode): the page says so
+    /// (`browse_details::NO_EPISODES`, DEF-PLAY-DIRECT-EDGES N1).
     pub(crate) fn billboard_play_check(&mut self, now: Instant) {
         let Some(want) = self.home.head.play_pending.clone() else { return };
         let state = match self.details.as_ref().filter(|d| d.key == want) {
@@ -383,25 +385,29 @@ impl Model {
             Some(d) if d.item.kind == Kind::Show && matches!(d.seasons_load, Some(Load::Failed(_))) => Err("seasons failed"),
             Some(d) if d.item.kind == Kind::Show && matches!(d.ep_load, Some(Load::Failed(_))) => Err("episodes failed"),
             Some(d) if d.load != Load::Ready => Ok(false),
+            Some(d) if crate::browse_details::no_episodes(d) => Err("no episode to play"),
             Some(d) if d.item.kind == Kind::Show && d.ep_load != Some(Load::Ready) => Ok(false),
             Some(_) => Ok(true),
         };
-        match state {
-            Ok(false) => {}
+        let why = match state {
+            Ok(false) => return,
             Ok(true) => {
                 self.home.head.play_pending = None;
                 self.request_play(None, now);
-            }
-            Err(why) => {
-                self.home.head.play_pending = None;
-                self.log(now, format!("billboard play dropped id={}: {why}", want.id));
-                // The error and its retry on the details page.
-                if let Some(d) = self.details.as_mut().filter(|d| d.direct) {
-                    d.direct = false;
-                    self.stack.push(PageKind::Details);
-                    self.log(now, format!("page=details open id={} (direct play failed)", want.id));
+                if self.play.is_some() {
+                    return;
                 }
+                "no episode to play"
             }
+            Err(why) => why,
+        };
+        self.home.head.play_pending = None;
+        self.log(now, format!("billboard play dropped id={}: {why}", want.id));
+        // The error (and its retry) or the reason on the details page.
+        if let Some(d) = self.details.as_mut().filter(|d| d.direct) {
+            d.direct = false;
+            self.stack.push(PageKind::Details);
+            self.log(now, format!("page=details open id={} (direct play failed)", want.id));
         }
     }
 

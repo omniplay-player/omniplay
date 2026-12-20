@@ -1,0 +1,38 @@
+{
+ "titles": [
+  {
+   "id": 89601,
+   "kind": "show",
+   "title": "沒有集數的影集",
+   "synopsis": "虛構的測試影集：第 1 季沒有任何集（DEF-PLAY-DIRECT-EDGES N1）。",
+   "year": 2026,
+   "maturity": "普遍級",
+   "seasons": [
+    {
+     "id": 89651,
+     "number": 1,
+     "short_name": "第 1 季",
+     "episodes": []
+    }
+   ]
+  },
+  {
+   "id": 89602,
+   "kind": "show",
+   "title": "沒有季的影集",
+   "synopsis": "虛構的測試影集：沒有任何季（DEF-PLAY-DIRECT-EDGES N1）。",
+   "year": 2026,
+   "maturity": "普遍級",
+   "seasons": []
+  },
+  {
+   "id": 89603,
+   "kind": "movie",
+   "title": "可以播放的電影",
+   "synopsis": "虛構的測試電影，對照用（DEF-PLAY-DIRECT-EDGES N1）。",
+   "year": 2026,
+   "maturity": "普遍級",
+   "runtime_s": 5400
+  }
+ ]
+}

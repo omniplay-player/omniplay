@@ -30,28 +30,29 @@
 //!   open, so row pages for it are kept.
 //! - Repaint only on input, on a finished request, on the search debounce timer, on the next
 //!   `NFVIEW_UI_SCRIPT` action, and every 100 ms while a visible poster is still loading
-//!   (REQ-BRW-061). There is no animation.
+//!   (REQ-BRW-061). The only animation is the spinner of the loading screen (REQ-UX-070).
 //! - Neutral colours (REQ-BRW-072): greys and the `ACCENT` light grey of `ui.rs`. No title
 //!   logo images are requested.
 //! - Playback (B3-PLAY): Enter on the details page (or a click on an episode or the play
-//!   button) opens the title on a worker thread (`Opener`, then `Engine::start`) while the page
-//!   shows "準備播放…" (`Esc` cancels). Then the playback screen (`ui::Player`) runs in this
-//!   window. Back on the details page (`Esc`, `Q`, end of the last episode), `Engine::finish`
+//!   button) opens the title on a worker thread (`Opener`, then `Engine::start`) while the
+//!   window shows the loading screen instead of the page (REQ-UX-070, lead decision 132:
+//!   opaque black, one spinner, no text; `Esc` cancels). Then the playback screen
+//!   (`ui::Player`) runs in this window; it keeps the spinner until its first frame. Back on the details page (`Esc`, `Q`, end of the last episode), `Engine::finish`
 //!   has released the license, so the same title can play again at once (no E123).
 //! - End of a movie (REQ-UX-034, DEF-PLAY-END-MOVIE): the player shows its post-play screen
 //!   and keeps the engine (as while paused). "返回瀏覽", `Esc` or `Enter` there close it like
 //!   `Esc` above; `Q` (`ui::QUIT`) finishes the engine (license released), then ends the
 //!   program.
 //! - Next episode (REQ-UX-035, DEF-UX-NEXT-TRANSITION): when the player closes with a next
-//!   episode, the window keeps its fullscreen state and shows only an opaque transition screen
-//!   with the episode name (`Transit`) until the next player opens: no details page, no episode
-//!   list, no page input. `Esc` goes back to the details page; a failed start shows the error
+//!   episode, the window keeps its fullscreen state and shows only the loading screen
+//!   (`Transit`, REQ-UX-070) until the next player opens: no details page, no episode list, no
+//!   page input. `Esc` goes back to the details page; a failed start shows the error
 //!   with "重試" and "返回". The log has one `next transition frame=` line per frame with the
 //!   page draws since the start (0).
 //! - Retry after E123 (G7-RETRY): the E123 screen of the player has a retry button (`Enter`).
 //!   The player is dropped, then a start worker finishes the old engine (threads joined) and
-//!   only then opens the title and starts a new engine (`retry_work`), with "準備播放…" (`Esc`
-//!   cancels and goes back to the details page). A retry waits `ui::RETRY_GAP` after the start
+//!   only then opens the title and starts a new engine (`retry_work`), with the loading screen
+//!   (`Esc` cancels and goes back to the details page). A retry waits `ui::RETRY_GAP` after the start
 //!   of the failed attempt.
 //! - Ctrl-C (`interrupt`): on a browse page the program ends at once; while a title starts or
 //!   plays, the start is cancelled or the engine is stopped and finished (license released)
@@ -76,11 +77,11 @@ use crate::browse_services::{self as svcset, Change, ServiceSet, SetKey};
 use crate::{nfsource, ui};
 use crate::theme::browse::{
     ACCENT, BG, DIM, FONT_ERROR, FONT_NOTICE, FONT_RELOGIN_BUTTON, FONT_RETRY_BUTTON, FONT_ROW_COUNT, FONT_ROW_PLACEHOLDER, 
-    FONT_SEARCH_FIELD, FONT_SEARCH_GROUP_TITLE, FONT_SEARCH_STATUS, FONT_SECTION_NOTE, FONT_SECTION_STATUS, FONT_SECTION_TITLE, FONT_STARTING,
-    FONT_STATUS, FONT_TILE_TITLE, FONT_TRANSIT_BUTTON, FONT_TRANSIT_ERROR, FONT_TRANSIT_HINT, FONT_TRANSIT_NOTE, FONT_TRANSIT_TITLE, GAP, MARGIN,
-    NOTICE_BG, PAGE_PAD, PROFILE_BUTTON_W, RADIUS_NOTICE, RADIUS_PROGRESS, RADIUS_STARTING, RADIUS_TILE, RADIUS_TRANSIT_BUTTON, RELOGIN_BUTTON,
+    FONT_SEARCH_FIELD, FONT_SEARCH_GROUP_TITLE, FONT_SEARCH_STATUS, FONT_SECTION_NOTE, FONT_SECTION_STATUS, FONT_SECTION_TITLE,
+    FONT_STATUS, FONT_TILE_TITLE, FONT_TRANSIT_BUTTON, FONT_TRANSIT_ERROR, FONT_TRANSIT_HINT, FONT_TRANSIT_TITLE, GAP, MARGIN,
+    NOTICE_BG, PAGE_PAD, PROFILE_BUTTON_W, RADIUS_NOTICE, RADIUS_PROGRESS, RADIUS_TILE, RADIUS_TRANSIT_BUTTON, RELOGIN_BUTTON,
     RETRY_BUTTON, ROW_PLACEHOLDER_BG, SEARCH_FIELD_H, SEARCH_FIELD_MAX_W, SEARCH_STATUS_H, SECTION_BOX_H, SECTION_H, SELECTION_BG,
-    STARTING_BG, STARTING_BOX, TILE_BAND, TILE_BG, TILE_H, TILE_W, TOP_BAR, TRACK, TRANSIT_BUTTON, TRANSIT_BUTTON_H, TRANSIT_BUTTON_HOVER,
+    TILE_BAND, TILE_BG, TILE_H, TILE_W, TOP_BAR, TRACK, TRANSIT_BUTTON, TRANSIT_BUTTON_H, TRANSIT_BUTTON_HOVER,
     TRANSIT_BUTTON_W, WIDGET_ACTIVE, WIDGET_HOVERED, WIDGET_INACTIVE, WINDOW_FILL,
 };
 use anyhow::{anyhow, bail, Context as _, Result};
@@ -3735,7 +3736,7 @@ impl nfsource::LicenseProvider for TrackedLicense {
 /// - First press on a browse page: the window closes, the program exits with 130.
 /// - First press while a title plays: the engine stops and is finished (the license is
 ///   released), then the window closes and the program exits with 130.
-/// - First press while a title starts ("準備播放…", also while a cancelled start has not ended):
+/// - First press while a title starts (the loading screen, also while a cancelled start has not ended):
 ///   the start is cancelled and its thread joined (a started engine is finished, its license
 ///   released), then as above (DEF-BROWSE-CTRLC).
 /// - Second press: during that release only a message (the release goes on); otherwise exit
@@ -3889,19 +3890,19 @@ struct Playing {
 
 enum Mode {
     Browse,
-    /// "準備播放…": a cancelled start has not ended yet; this one starts after it (one license
-    /// at a time), without blocking the UI (review N3).
+    /// The loading screen: a cancelled start has not ended yet; this one starts after it (one
+    /// license at a time), without blocking the UI (review N3).
     Waiting(PlayReq),
-    /// "準備播放…" on the details page.
+    /// The loading screen while the title starts (REQ-UX-070).
     Starting(Starter<Started>),
     Playing(Box<Playing>),
 }
 
 /// The transition to the next episode (REQ-UX-035, lead decision 88): from the close of the
 /// player (countdown end, "下一集", `N`, panel pick, natural end, "繼續播放") to the next
-/// player. The window keeps its fullscreen state and shows only an opaque screen with the name
-/// of the next episode: no details page, no episode list, no page input (`Esc` cancels). A
-/// failed start or season load shows the error with "重試" and "返回".
+/// player. The window keeps its fullscreen state and shows only the loading screen
+/// (REQ-UX-070): no details page, no episode list, no page input (`Esc` cancels). A failed
+/// start or season load shows the error, the name of the next episode, "重試" and "返回".
 struct Transit {
     since: Instant,
     label: String,
@@ -4043,6 +4044,9 @@ struct App {
     /// `NFVIEW_UI_LAYOUT=1`: layout and pointer lines for tests (REQ-UX-063, 065, 066).
     layout_log: bool,
     last_layout: HashMap<&'static str, String>,
+    /// The loading screen shows (REQ-UX-070): the kind of its start (`play`, `next`) for the
+    /// `[ui] loading` lines; None once it ended or a player took it over.
+    loading: Option<&'static str>,
     /// Smooth scrolling of the page, the home rows and the episode list (UX-SMOOTH-SCROLL).
     scroll: crate::browse_scroll::Scrolls,
     /// Drag and fling (UX-FLICK-SCROLL).
@@ -4145,6 +4149,7 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
                 hand: false,
                 layout_log: std::env::var("NFVIEW_UI_LAYOUT").is_ok_and(|v| v == "1"),
                 last_layout: HashMap::new(),
+                loading: None,
                 scroll: Default::default(),
                 flick: Default::default(),
             }))
@@ -4223,7 +4228,29 @@ impl App {
         self.sync_starting();
     }
 
-    /// Set the start flag of Ctrl-C from the state: a start runs ("準備播放…") or a cancelled
+    /// The loading screen of a start shows instead of the page (REQ-UX-070). The transition has
+    /// its own (`transit_frame`).
+    fn starting_screen(&self) -> bool {
+        self.flow.transit.is_none() && matches!(self.mode, Mode::Starting(_) | Mode::Waiting(_))
+    }
+
+    /// The loading screen of a start of `kind` (`play`, `next`) shows (REQ-UX-070):
+    /// `NFVIEW_UI_LAYOUT=1` logs it once, not again while it shows.
+    fn loading_show(&mut self, kind: &'static str, now: Instant) {
+        if self.loading.replace(kind).is_none() && self.layout_log {
+            eprintln!("[ui] loading show kind={kind} t={:.3} epoch={:.3}", self.secs(now), ui::epoch());
+        }
+    }
+
+    /// The loading screen ends without a player: `reason` is `cancel` or `error`. Once a
+    /// player opens, it ends the screen at its first frame (`ui::Player::set_loading`).
+    fn loading_hide(&mut self, reason: &str, now: Instant) {
+        if self.loading.take().is_some() && self.layout_log {
+            eprintln!("[ui] loading hide reason={reason} t={:.3} epoch={:.3}", self.secs(now), ui::epoch());
+        }
+    }
+
+    /// Set the start flag of Ctrl-C from the state: a start runs (the loading screen) or a cancelled
     /// start has not been joined. Runs after each change of these (DEF-BROWSE-CTRLC); the
     /// flag is set before a start thread is made (`spawn_start`).
     fn sync_starting(&self) {
@@ -4242,9 +4269,10 @@ impl App {
         self.pending.is_empty()
     }
 
-    /// Start opening `req` on a worker thread ("準備播放…"). While a cancelled start has not
-    /// ended, wait for it in `poll_start` (it may still hold a license).
+    /// Start opening `req` on a worker thread (the loading screen). While a cancelled start has
+    /// not ended, wait for it in `poll_start` (it may still hold a license).
     fn start_play(&mut self, req: PlayReq, now: Instant) {
+        self.loading_show(if self.flow.transit.is_some() { "next" } else { "play" }, now);
         if !self.pending_done() {
             self.say(now, format!("play waits for a cancelled start id={}", req.id.id));
             self.mode = Mode::Waiting(req);
@@ -4333,6 +4361,7 @@ impl App {
     /// A title of a service without an opener (M1): one neutral line, no play request, the
     /// details page stays.
     fn not_wired(&mut self, req: PlayReq, now: Instant) {
+        self.loading_hide("error", now);
         self.unattended = 0;
         self.say(now, format!("play not wired service={} id={}", req.id.service.name(), req.id.id));
         if self.flow.transit.is_some() {
@@ -4347,9 +4376,11 @@ impl App {
     }
 
     /// Retry after E123 (G7-RETRY): drop the player, then on a worker thread finish the old
-    /// engine and start a new one (`retry_work`). "準備播放…" shows meanwhile; `Esc` cancels.
+    /// engine and start a new one (`retry_work`). The loading screen shows meanwhile; `Esc`
+    /// cancels.
     fn retry_play(&mut self, now: Instant) {
         let Mode::Playing(p) = std::mem::replace(&mut self.mode, Mode::Browse) else { return };
+        self.loading_show("play", now);
         let Playing { mut player, engine, req, report, license, .. } = *p;
         self.restore = player.take_fs_restore();
         drop(player);
@@ -4406,6 +4437,7 @@ impl App {
             Mode::Starting(s) => s,
             Mode::Waiting(req) => {
                 self.say(now, format!("play cancel id={} via={via} (not started)", req.id.id));
+                self.loading_hide("cancel", now);
                 self.sync_starting();
                 return;
             }
@@ -4417,6 +4449,7 @@ impl App {
         let req = s.req.clone();
         self.unattended = 0;
         self.say(now, format!("play cancel id={} via={via}", req.id.id));
+        self.loading_hide("cancel", now);
         let (arrived, thread) = s.cancel();
         if let Some(st) = arrived {
             drop(st.view);
@@ -4427,6 +4460,7 @@ impl App {
     }
 
     fn play_failed(&mut self, req: PlayReq, msg: &str, now: Instant) {
+        self.loading_hide("error", now);
         self.unattended = 0;
         self.say(now, format!("play error id={} ({msg})", req.id.id));
         if self.flow.transit.is_some() {
@@ -4464,12 +4498,17 @@ impl App {
                         drop(st.view);
                         finish_engine(st.engine, &st.report, &st.license, self.t0, &req.id.id, "Ctrl-C");
                         interrupt::set_stopper(None);
+                        self.loading_hide("cancel", now);
                         return;
                     }
                     self.say(now, format!("playing id={} title={} start_ms={ms} attempt={}", req.id.id, req.title.id, self.attempt));
                     // Posters are not drawn while the title plays: free them (REQ-BRW-062).
                     self.art.free();
                     let mut player = ui::Player::new(st.view, st.cfg, rs, self.ctx.clone(), self.x11, true);
+                    // The player keeps the loading screen until its first frame (REQ-UX-070).
+                    if self.loading.take().is_some() {
+                        player.set_loading();
+                    }
                     player.enable_retry(since);
                     player.set_report(st.report.clone());
                     if let Some(t) = st.tracks {
@@ -4551,6 +4590,7 @@ impl App {
         let (fs, focused) = self.window_state();
         let label = self.model.next_label(n.pick);
         self.say(now, format!("next transition start pick={:?} label={label} fullscreen={fs} focused={} epoch={:.3}", n.pick, focus_text(focused), ui::epoch()));
+        self.loading_show("next", now);
         self.flow.transit = Some(Transit { since: now, label, pick: n.pick, unattended: n.unattended, picked: n.picked, carry, req: None, failed: None, hi: 0, frames: 0, draws: self.flow.draws });
         self.model.play_next(n.pick, n.unattended, now);
         if self.model.play.is_none() && self.model.play_first.is_none() {
@@ -4564,6 +4604,7 @@ impl App {
         let ms = (now - t.since).as_millis();
         t.failed = Some(msg.clone());
         t.hi = 0;
+        self.loading_hide("error", now);
         self.say(now, format!("next transition failed ms={ms} ({msg}); retry or back"));
     }
 
@@ -4581,6 +4622,7 @@ impl App {
         let Some(t) = self.flow.transit.as_mut().filter(|t| t.failed.is_some()) else { return };
         t.failed = None;
         let (req, pick, unattended) = (t.req.clone(), t.pick, t.unattended);
+        self.loading_show("next", now);
         self.say(now, format!("next transition retry via={via} pick={pick:?} epoch={:.3}", ui::epoch()));
         match req {
             Some(req) if matches!(self.mode, Mode::Browse) => {
@@ -4606,6 +4648,7 @@ impl App {
             return;
         }
         self.cancel_start(via, now);
+        self.loading_hide("cancel", now);
         self.model.play = None;
         self.model.play_first = None;
         self.unattended = 0;
@@ -4647,8 +4690,9 @@ impl App {
         }
     }
 
-    /// One frame of the transition screen: opaque black, the next episode's name, and the
-    /// error with "重試" and "返回" after a failure. Logs the page draws since its start.
+    /// One frame of the transition screen: the loading screen (REQ-UX-070), and after a failure
+    /// opaque black with the next episode's name, the error, "重試" and "返回". Logs the page
+    /// draws since its start.
     fn transit_frame(&mut self, ui: &mut egui::Ui, full: Rect, now: Instant) {
         let Some(t) = self.flow.transit.as_mut() else { return };
         t.frames += 1;
@@ -4656,14 +4700,14 @@ impl App {
         let line = format!("next transition frame={} details_draws={d} list_draws={l}{}", t.frames, if t.failed.is_some() { " (error shown)" } else { "" });
         let (label, failed, hi) = (t.label.clone(), t.failed.clone(), t.hi);
         self.model.log(now, line);
+        let Some(msg) = failed else {
+            ui::paint_loading(ui, full, true);
+            return;
+        };
         let p = ui.painter();
         p.rect_filled(full, 0.0, Color32::BLACK);
         let c = full.center();
         p.text(c - Vec2::new(0.0, 40.0), Align2::CENTER_CENTER, &label, FontId::proportional(FONT_TRANSIT_TITLE), Color32::WHITE);
-        let Some(msg) = failed else {
-            p.text(c + Vec2::new(0.0, 8.0), Align2::CENTER_CENTER, "準備播放下一集…　Esc：取消", FontId::proportional(FONT_TRANSIT_NOTE), DIM);
-            return;
-        };
         let g = p.layout(format!("無法播放：{msg}"), FontId::proportional(FONT_TRANSIT_ERROR), Color32::WHITE, full.width() * 0.7);
         p.galley(Pos2::new(c.x - g.size().x / 2.0, c.y), g, Color32::WHITE);
         let (w, h) = (TRANSIT_BUTTON_W, TRANSIT_BUTTON_H);
@@ -4955,7 +4999,10 @@ impl App {
     /// (data, script clicks) jump; the ones the input changes move in `STEP`.
     fn scrolled_input(&mut self, now: Instant) {
         self.scroll.sync(&self.model.scroll_targets(), None, now);
-        self.flick_input(now);
+        // The loading screen takes no drag (REQ-UX-070).
+        if !self.starting_screen() {
+            self.flick_input(now);
+        }
         if self.flow.transit.is_some() {
             // The transition takes the keys; the page takes none (REQ-UX-035).
             self.transit_input(now);
@@ -5282,7 +5329,7 @@ impl App {
 
     fn input(&mut self, now: Instant, field_focused: bool) {
         if matches!(self.mode, Mode::Starting(_) | Mode::Waiting(_)) {
-            // "準備播放…": only Esc (cancel); other keys wait for the playback screen.
+            // The loading screen: only Esc (cancel); other keys wait for the playback screen.
             if self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
                 self.cancel_start("Esc", now);
                 self.model.after_play(now);
@@ -6307,9 +6354,12 @@ impl eframe::App for App {
         let bar = Rect::from_min_max(full.min, Pos2::new(full.right(), full.top() + TOP_BAR));
         let area = Rect::from_min_max(Pos2::new(full.left(), bar.bottom()), full.max);
         let transit = self.flow.transit.is_some();
+        // The loading screen of a start (REQ-UX-070): drawn below instead of the page.
+        let starting = self.starting_screen();
         if transit {
             // Instead of the page: no details page, no episode list (REQ-UX-035).
             self.transit_frame(ui, full, now);
+        } else if starting {
         } else if self.profiles.menu.is_some() {
             // The full-screen profile menu (REQ-UX-040) instead of the page.
             let art = &mut self.art;
@@ -6386,10 +6436,11 @@ impl eframe::App for App {
             });
             self.sync_profiles(now);
         }
-        if !transit {
+        if !transit && !starting {
             self.relogin_screen(ui, full, now);
         }
-        if !self.card_frame {
+        // The card stays open under the loading screen: a cancel goes back to it.
+        if !self.card_frame && !starting {
             self.close_card("page", now);
         }
         self.cursor();
@@ -6405,13 +6456,13 @@ impl eframe::App for App {
             }
             self.start_play(req, now);
         }
-        if matches!(self.mode, Mode::Starting(_) | Mode::Waiting(_)) && self.flow.transit.is_none() {
-            let r = Rect::from_center_size(area.center(), STARTING_BOX);
-            ui.painter().rect_filled(r, RADIUS_STARTING, STARTING_BG);
-            ui.painter().text(r.center(), Align2::CENTER_CENTER, "準備播放…\nEsc：取消", FontId::proportional(FONT_STARTING), Color32::WHITE);
+        // Also over the page drawn in the frame of the press.
+        let starting = self.starting_screen();
+        if starting {
+            ui::paint_loading(ui, full, true);
         }
         if let Some((msg, at)) = &self.model.notice {
-            if transit {
+            if transit || starting {
                 // Shown on the page after the transition.
             } else if now - *at < NOTICE_FOR {
                 let p = ui.painter();
@@ -6743,6 +6794,7 @@ mod tests {
             hand: false,
             layout_log: false,
             last_layout: HashMap::new(),
+            loading: None,
             scroll: Default::default(),
             flick: Default::default(),
         };
@@ -7343,10 +7395,13 @@ mod tests {
         app.start_play(play_req("7", "7"), Instant::now());
         assert!(matches!(app.mode, Mode::Starting(_)));
         assert!(starting(&app), "set while the start runs");
+        assert!(app.starting_screen(), "the loading screen instead of the page (REQ-UX-070)");
+        assert_eq!(app.loading, Some("play"));
         tx.send(()).unwrap();
         poll_until_ended(&mut app);
         assert!(app.model.notice.is_some(), "the error is shown");
         assert!(!starting(&app), "cleared after a failed start");
+        assert!(!app.starting_screen() && app.loading.is_none(), "the error ends the loading screen");
     }
 
     #[test]
@@ -7355,8 +7410,10 @@ mod tests {
         let (mut app, tx, entered) = gated_app();
         app.start_play(play_req("7", "7"), Instant::now());
         entered.recv_timeout(Duration::from_secs(10)).expect("the start thread is in the opener");
+        assert_eq!(app.loading, Some("play"));
         app.cancel_start("Ctrl-C", Instant::now());
         assert!(matches!(app.mode, Mode::Browse));
+        assert!(app.loading.is_none() && !app.starting_screen(), "the cancel ends the loading screen");
         assert!(starting(&app), "the cancelled start thread may still hold a license");
         drop(tx);
         app.join_pending();
@@ -7365,7 +7422,7 @@ mod tests {
 
     #[test]
     fn start_flag_waiting_then_start() {
-        // A new start while a cancelled one runs: "準備播放…" (Waiting), then the start.
+        // A new start while a cancelled one runs: the loading screen (Waiting), then the start.
         let (mut app, tx, entered) = gated_app();
         app.start_play(play_req("7", "7"), Instant::now());
         entered.recv_timeout(Duration::from_secs(10)).expect("the start thread is in the opener");
@@ -8537,9 +8594,12 @@ mod tests {
         // No details page: no next episode to play.
         app.transit_start(NextPlay { pick: NextPick::Episode(1), unattended: 0, picked: false }, None, t);
         assert_eq!(app.flow.transit.as_ref().and_then(|x| x.failed.clone()).as_deref(), Some("找不到下一集。"));
+        assert!(app.loading.is_none(), "the error screen instead of the loading screen");
         app.flow.transit.as_mut().unwrap().failed = None;
+        app.loading_show("next", t);
         app.play_failed(play_req("89000102", "89001"), "boom", t);
         assert_eq!(app.flow.transit.as_ref().and_then(|x| x.failed.clone()).as_deref(), Some("boom"));
+        assert!(app.loading.is_none());
         assert!(app.model.notice.is_none(), "no page notice in the transition");
         app.transit_back("Esc", t);
         assert!(app.flow.transit.is_none());

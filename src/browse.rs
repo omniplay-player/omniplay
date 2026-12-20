@@ -6557,11 +6557,17 @@ impl eframe::App for App {
             if transit || starting {
                 // Shown on the page after the transition.
             } else if now - *at < NOTICE_FOR {
-                let p = ui.painter();
+                // Over everything, also the open card (a foreground area): a failed direct play
+                // keeps the card open (DEF-PLAY-DIRECT-EDGES N3).
+                let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("browse-notice")));
                 let g = p.layout(msg.clone(), FontId::proportional(FONT_NOTICE), Color32::WHITE, area.width() * 0.8);
                 let r = Rect::from_center_size(Pos2::new(area.center().x, area.bottom() - 48.0), g.size() + Vec2::new(32.0, 20.0));
                 p.rect_filled(r, RADIUS_NOTICE, NOTICE_BG);
                 p.galley(r.min + Vec2::new(16.0, 10.0), g, Color32::WHITE);
+                if self.layout_log {
+                    let line = format!("[ui] layout notice rect={:.0},{:.0},{:.0},{:.0} text={msg}", r.left(), r.top(), r.width(), r.height());
+                    self.layout("notice", line);
+                }
             } else {
                 self.model.notice = None;
             }

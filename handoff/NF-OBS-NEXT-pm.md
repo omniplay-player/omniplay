@@ -35,6 +35,7 @@
 | 49 | Netflix 詳細頁的 `VideoDetailsModalSimilars`：persisted query 的 `id` 與 `version`（網頁程式的常數，可以記值），`variables` 的鍵名（不記值與 id）。開 1 部片的詳細頁，從 CDP `Network.requestWillBeSent` 讀 `postData`。不用播放 | ``wt/lead-build/detail-align-1220-sa-pm.md`，2026-12-20` 第 3 點 | lead（UX-DETAIL-SIMILAR 的派工前提） |
 | 50 | Netflix 詳細頁「類似影片」卡片的圖片：網頁版點了是開詳細頁還是直接播放。不要點圖片（會開始播放），只記滑鼠停留時的提示、圖示與 `aria-label` | sa `wt/lead-build/detail-align-1220-sa.md`，2026-12-20 | sa（REQ-UX-012；觀察前照既有規則開詳細頁，不擋派工） |
 | 51 | Netflix 首頁卡片展開的曲線：滑鼠停在 1 張海報上（不點），從開始展開到真正停下，每 10 ms 記卡片的寬度與不透明度，以及真正停下的時間。各記 2 張卡片 | lead 決定 131，`wt/lead-build/dialog-speed-131-sa-pm.md`，2026-12-20 | sa（REQ-UX-004），designer（DEF-DIALOG-SPEED；不擋派工） |
+| 52 | Netflix 首頁與詳細視窗：點卡片各位置的行為（直接播放或開詳細視窗）。用 CDP 讀游標下的元素（`document.elementFromPoint` 最近的 `a` 的 `href` 形式：`/watch/<id>` 或 `?jbv=<id>`；`role`、`aria-label`、游標形狀）。位置：(a) 一般排的卡片，還沒展開；(b) 同 1 張卡片展開後的圖片／預告區、播放鍵、資訊區（片名、標籤列）、展開鍵；(c) 「繼續觀看」排的卡片，還沒展開與展開後，位置同 (a)、(b)；(d) 詳細視窗的上方圖片區、播放鍵、集的列（只記 `href` 或按鈕屬性）。判讀：`/watch/` 記「直接播放」，`?jbv=` 或展開鍵記「開詳細視窗」，其他記「不確定」。只有「不確定」的位置可以實點 1 次：先向 lead 申請租約（`tools/nflease.py`），10 秒內離開，確認 license 已釋放。各位置記 1 行（位置、判讀、依據），不記片名與 id。可以和第 48～51 項同一次做 | lead `wt/lead-build/click-play-1220-pm-qa.md`，2026-12-20（使用者：點了直接播放，不要中間顯示集數） | sa（REQ-BRW-020、REQ-UX-004），pm（UX-CLICK-PLAY 的前提） |
 
 ## 選做（只開搜尋，不播放）
 
@@ -82,7 +83,6 @@
 | 25 | 觀看進度：播預告 30 秒再返回。記錄「繼續觀看」排有沒有出現這部片或改變位置，這部片的詳細視窗播放鍵文字有沒有變成「繼續播放」 | `handoff/UX-TRAILER-BTN-obs-sa.md` D | sa（REQ-UX-072） |
 | 26 | 預告的播放畫面：有沒有下一集按鈕、選集清單、跳過按鈕 | `handoff/UX-TRAILER-BTN-obs-sa.md` E | sa（REQ-UX-072） |
 | 31 | 預告的 manifest 請求（lead 決定 119 第 3 點）：網頁版播預告時送的、沒有 `licensed` 的 `/playapi/cadmium/manifest/1`，記錄請求本文的鍵名（是不是 MSL 包裝），與 `viewableIds` 和詳細視窗資料的 `promoVideo.id` 是否相同。只記鍵名與「相同或不同」，不記值與 id。只用網頁版本身會送的請求。和 `docs/qa/NF-OBS-TRAILER.md`「下次要補的項目」的第 19 項一起做 | lead 決定 119 | lead，sa（REQ-UX-072）。UX-TRAILER-BTN 的派工前提 |
-| 52 | Netflix 首頁與詳細視窗：點卡片各位置的行為（直接播放或開詳細視窗）。用 CDP 讀游標下的元素（`document.elementFromPoint` 最近的 `a` 的 `href` 形式：`/watch/<id>` 或 `?jbv=<id>`；`role`、`aria-label`、游標形狀）。位置：(a) 一般排的卡片，還沒展開；(b) 同 1 張卡片展開後的圖片／預告區、播放鍵、資訊區（片名、標籤列）、展開鍵；(c) 「繼續觀看」排的卡片，還沒展開與展開後，位置同 (a)、(b)；(d) 詳細視窗的上方圖片區、播放鍵、集的列（只記 `href` 或按鈕屬性）。判讀：`/watch/` 記「直接播放」，`?jbv=` 或展開鍵記「開詳細視窗」，其他記「不確定」。只有「不確定」的位置可以實點 1 次：先向 lead 申請租約（`tools/nflease.py`），10 秒內離開，確認 license 已釋放。各位置記 1 行（位置、判讀、依據），不記片名與 id。可以和第 48～51 項同一次做 | lead `wt/lead-build/click-play-1220-pm-qa.md`，2026-12-20（使用者：點了直接播放，不要中間顯示集數） | sa（REQ-BRW-020、REQ-UX-004），pm（UX-CLICK-PLAY 的前提） |
 
 ## 規則
 

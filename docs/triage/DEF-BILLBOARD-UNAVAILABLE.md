@@ -146,3 +146,40 @@
 - 請求數：`/browse` 4 次（每個指令讀 1 次）、Falcor `videos` 1 次、`details` 3 次。
 - 主打區每次讀首頁都可能不同（qa：11 次中 3 次有）。沒有主打區時，Pinot 的部分沒有輸出，`details 80031789` 仍可以回答第 2 點。
 - qa 的步驟寫在 `wt/lead-build/billboard-diag2-qa.md`。
+
+## 7. 2026-12-20：診斷 2 的結果與交接單的定案
+
+觀察：`docs/qa/DEF-BILLBOARD-UNAVAILABLE.md` 的「診斷 2」（665d2c01）。3 次執行都沒有主打區，`details` 3 次的結果相同。
+
+| id | `summary.type` | `summary` 的鍵 | `isPlayable` | `unplayableCause` |
+|---|---|---|---|---|
+| 80031789（12-20 的主打季） | `season` | `id`、`isOriginal`、`length`、`liveEvent`、`type`、`unifiedEntityId` | `true` | `null` |
+| 82087525（網頁版主打區是「提醒我」的電影） | `movie` | `id`、`isOriginal`、`liveEvent`、`type`、`unifiedEntityId` | `false` | `NOT_AVAILABLE_FOR_ED` |
+| 81167119（影集，對照組） | `show` | 同 82087525 | `true` | `null` |
+
+### 7.1 判讀
+
+- 6.1 第 2 點：Falcor 季的 `summary` **沒有**影集 id。6.2 的方法 (b) 不能用。
+- 6.1 第 1 點：主打區沒有出現，Pinot `Season` 物件的鍵**還不知道**。
+- 6.1 第 3 點：還沒上線的電影是 `isPlayable: false`。6.2 第 2 部分的條件成立，用 Falcor `availability.isPlayable`。
+
+### 7.2 交接單的定案（取代 6.2 第 1 部分第 2 步）
+
+1. Pinot 主打區的 `promotedEntity` 是 `Season`（或 `Episode`、`Supplemental`）時，找影集的連結：
+   - 在這個物件的欄位中，找 `__typename` 是 `Show` 的連結（`__ref` 或內嵌物件），取它的 `videoId`。
+   - 不寫死鍵名。鍵名不知道，用型別找比猜鍵名可靠。
+   - 找到 1 個：用它當主打片。log 印 `[catalog] billboard: season mapped to show`，不印 id 與片名。
+   - 找不到或找到 2 個以上：不顯示主打區（方法 (c)）。log 印 `[catalog] billboard: skipped kind=<種類> keys=<這個物件的鍵名，依字母排序>`。鍵名不是內容，下次遇到季的主打區時，可以從這行決定要不要改。
+2. 不加請求，不加請求種類。
+3. 第 2 部分照 6.2：`isPlayable == false` 時主打區只有「更多資訊」。`unplayableCause` 放進 `Availability.cause`，log 只印這個大寫列舉值。
+
+**單元測試的補充：**
+
+- `Season` 物件有 1 個欄位連到 `Show`（`__ref` 與內嵌各 1 個測試）：主打片是這部影集。
+- `Season` 物件沒有連到 `Show`：沒有主打區，log 有 `skipped kind=Season keys=`。
+- `availability` 是 `{"$type":"atom","value":{"isPlayable":false,"unplayableCause":"NOT_AVAILABLE_FOR_ED"}}`：`playable == Some(false)`，`cause == Some("NOT_AVAILABLE_FOR_ED")`。
+
+**qa 的實測：** 主打區是季時才能驗證（REQ-UX-001 已寫「主打片不是季時記為不能驗證」）。遇到時看 log：
+
+- 有 `season mapped to show`：點「播放」，log 沒有 `NON_PLAYABLE_ENTITY_TYPE`。
+- 有 `skipped kind=Season`：沒有主打區。記下 `keys=` 交 triage。

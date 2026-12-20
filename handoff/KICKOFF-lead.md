@@ -2594,3 +2594,12 @@ sa 寫成「先停止這個慣性，再從目前的位置照滾輪慣性開始�
    - triage 準備診斷 build（`episodes()` 印鍵名、`$type`、有沒有值、字數，不印值；`EPISODE_FIELDS` 暫時加 `regularSynopsis`）。triage 不送 Netflix 請求。
    - qa 用租約執行診斷 build，只送目錄請求，不播放。同 1 次做網頁版第 2 項（9336，不點海報）。
    - 結果照 triage 的判讀表，交 lead 決定修正。`regularSynopsis` 是英文時，不顯示（介面語言與服務的語言設定不同的文字不混用），改走 GraphQL 的方向另外決定。
+
+### lead 決定 134：主打片是季時先不顯示主打區；還沒上線用 isPlayable（DEF-BILLBOARD-UNAVAILABLE，2026-12-20）
+
+依據：`docs/triage/DEF-BILLBOARD-UNAVAILABLE.md` 6.2 節、`docs/qa/DEF-BILLBOARD-UNAVAILABLE.md`（3d93473d、665d2c01）。
+
+1. **診斷結果：** 季的 id 的 Falcor `summary` 沒有影集 id（6.2 第 1 部分的 (b) 不成立）。Pinot `Season` 物件有沒有影集參照（(a)）3 次讀首頁都沒有主打區，沒有資料。還沒上線的電影 `isPlayable=false`，`unplayableCause=NOT_AVAILABLE_FOR_ED`。
+2. **第 1 部分：** 照 (c) 做：主打片是 `Season`、`Episode`、`Supplemental` 時不顯示主打區，log `[catalog] billboard: skipped kind=<種類>`。(a) 的程式碼路徑一起寫好：Pinot `Season` 物件上找得到 `Show` 的 `videoId` 時用它；找不到就是 (c)。鍵名未確認，swe 用 `__typename == "Show"` 的子物件判斷，不寫死鍵名。NF-OBS-NEXT 加 1 項：下次有主打季時記 Pinot `Season` 的鍵與子物件的 `__typename`。
+3. **第 2 部分：** 照 6.2，用 Falcor `availability.isPlayable`。`false` 時主打區只有「更多資訊」。共用解析函式給 REQ-UX-071、REQ-UX-082 之後用。
+4. **派工：** 1 個 swe 任務，Scope 照 6.2。

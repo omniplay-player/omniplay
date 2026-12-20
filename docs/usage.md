@@ -439,7 +439,7 @@ omniplay browse [--fake <dir>]
 
 - 按下的那一格就顯示載入畫面。程式先讀片子的詳細資料，影集另讀集數，再開始播放。讀取期間也是載入畫面。
 - 讀取期間按 `Esc`：取消，回到首頁。log 有 `[ui] loading hide reason=cancel` 與 `play direct cancel id=<id>`。
-- 讀取失敗：開啟詳細頁，顯示錯誤與「重試」。log 有 `[ui] loading hide reason=error`、`billboard play dropped id=<id>` 與 `page=details open id=<id> (direct play failed)`。
+- 讀取失敗：開啟詳細頁，顯示錯誤與「重試」。log 有 `[ui] loading hide reason=error`、`<入口> play dropped id=<id>` 與 `page=details open id=<id> (direct play failed)`。入口是 `billboard`（主打區）或 `card`（展開的卡片）。
 - 結束播放、取消或開始失敗後，回到首頁。焦點、捲動位置與展開的卡片和按下前相同。開始失敗時，首頁顯示 `無法播放：` 訊息。
 - 影集播下一集時，照 4.5 節的規則。換集時按 `Esc` 或選「返回」，回到首頁。
 - log：按下時記錄 `play direct load id=<id> kind=<show|movie>`，開始播放時記錄 `play request id=<集或片的 id> title=<片的 id> direct=true`，回到首頁時記錄 `page=home back from play id=<id> top=<排>` 與 `focus row=<排> col=<位置>`。
@@ -928,10 +928,19 @@ echo '{"netflix":{"profile":"FAKEPRF-A1"},"disney":{"profile":"fake"}}' > $XDG_C
 - 往下捲動時，主打區捲出畫面。回到第 1 排時，主打區再出現。
 - 有 2 個以上服務有主打片時，只顯示分區順序第 1 個服務的主打片。
 - 服務沒有主打片時，首頁從第 1 個分區開始，和沒有主打區的版本相同。
+- 主打片還沒上線（不能播放）時，主打區只有「更多資訊」。焦點與 `Enter` 只在這個鍵。
 - 鍵盤：焦點在主打區時，左、右方向鍵選「播放」或「更多資訊」，`Enter` 執行。
-- log：首頁載入時記錄 `billboard service=<服務> id=<id>`，沒有主打片時記錄 `billboard service=<服務> none`。按鈕記錄 `billboard play id=<id>` 或 `billboard info id=<id>`。
+- log：首頁載入時記錄 `billboard service=<服務> id=<id>`，沒有主打片時記錄 `billboard service=<服務> none`。主打片不能播放時，這行的後面加 ` buttons=info`。按鈕記錄 `billboard play id=<id>` 或 `billboard info id=<id>`。
 
-Netflix 的主打片是首頁資料中第 1 個 billboard 排的第 1 部片。主打片的簡介與背景圖在同一個首頁請求中取得，不另外送請求。Disney+ 目前沒有主打區。
+Netflix 的主打片是首頁資料中第 1 個 billboard 排的第 1 部片。主打片的簡介、背景圖與能不能播放（`availability`）在同一個首頁請求中取得，不另外送請求。Disney+ 目前沒有主打區。
+
+Netflix 的主打片是季、集或預告時，規則如下：
+
+- 首頁資料的這個項目連到 1 部影集：主打區顯示這部影集。「播放」照影集的規則選集，「更多資訊」開影集的詳細頁。log 有 `[catalog] billboard: season mapped to show`。
+- 沒有連到影集，或連到 2 部以上：不顯示主打區。log 有 `[catalog] billboard: skipped kind=<種類> keys=<鍵名>`。鍵名照字母排序，用逗號分開。
+- 季、集、預告的 id 不會交給播放。
+- 主打片不能播放時，log 有 `[catalog] billboard: not playable cause=<原因>`。原因是服務給的大寫列舉值，例如 `NOT_AVAILABLE_FOR_ED`。
+- 這些 log 行沒有 id 與片名。
 
 #### 排的箭頭
 
@@ -1086,6 +1095,7 @@ Netflix 的主打片是首頁資料中第 1 個 billboard 排的第 1 部片。�
 - `[ui] mylist card id=<id> button=<add|remove|busy|none> focus=<play|mylist|info|->`：展開卡片的我的清單按鈕。`none`：沒有按鈕。
 - `[ui] mylist details id=<id> button=<add|remove|busy> focus=<play|mylist> rect=<x>,<y>,<寬>,<高>`：詳細頁的我的清單按鈕。
 - `[ui] layout profile <元素>`：設定檔畫面的背景、標題、各設定檔按鈕、焦點框與「關閉」。每種元素 1 行。欄位見 `docs/design/UX-STYLE-PROFILE.md` 第 5 節。
+- `[ui] layout notice rect=<矩形> text=<訊息>`：畫面下方的訊息框，例如 `無法播放：` 訊息。訊息顯示時印。
 
 #### 假目錄的主打區與排行排
 
@@ -1093,6 +1103,22 @@ Netflix 的主打片是首頁資料中第 1 個 billboard 排的第 1 部片。�
 
 - `billboard`：主打片的 id。
 - `rows`：加在 `home.json` 各排後面的排。repo 附的檔案有 1 個 10 部片的 `topTen` 排，與 1 個「卡片測試」排。「卡片測試」排的片子在 `titles-ux-card.json`（`gen-ux-card.py` 產生），有 1 部有進度的電影、1 部有目前這一集的影集與 1 部沒有進度的電影。`home.json` 的「繼續觀看」排最後 2 部是這個檔案的影集，首頁資料沒有它們的進度。
+
+`billboard` 也可以是 `{"entity": <主打片的項目>, "availability": <能不能播放>}`。格式和 Netflix 首頁資料相同，程式用同一個解析。`tests/fixtures/browse/billboard-variants.json` 有 4 種：
+
+- `season_show_ref`：假影集 81001 的第 2 季，用 `__ref` 連到影集。
+- `season_show_inline`：同上，影集內嵌在季的物件中。
+- `season_no_show`：第 2 季，沒有連到影集。首頁沒有主打區。
+- `not_playable`：電影 81005，還沒上線。主打區只有「更多資訊」。
+
+用其中 1 種時，複製假目錄，再換掉 `billboard`：
+
+```
+d=$(mktemp -d)
+cp -r tests/fixtures/browse/. "$d"
+jq --argjson b "$(jq .not_playable tests/fixtures/browse/billboard-variants.json)" '.billboard = $b' tests/fixtures/browse/home-ux.json > "$d/home-ux.json"
+tools/headless.sh ./target/release/omniplay browse --fake "$d"
+```
 
 不要主打區與排行排時，複製假目錄，刪除複製目錄中的 `home-ux.json`：
 

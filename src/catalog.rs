@@ -158,6 +158,18 @@ pub struct Billboard {
     pub synopsis: String,
     /// boxarts _1920x1080
     pub backdrop: Option<Image>,
+    /// Falcor `availability.isPlayable` (DEF-BILLBOARD-UNAVAILABLE). `Some(false)`: not out yet,
+    /// the billboard has 更多資訊 only. None: not given.
+    pub playable: Option<bool>,
+}
+
+/// Falcor `availability` of a video (`availability`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Availability {
+    /// `isPlayable`.
+    pub playable: bool,
+    /// `unplayableCause`, such as `NOT_AVAILABLE_FOR_ED`. None: null or not a string.
+    pub cause: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -707,9 +719,9 @@ impl Catalog {
             let (after, pageable) = (prev.clone(), prev.is_some());
             prev = s.cursor;
             match s.kind {
-                SectionKind::Billboard(id) => {
+                SectionKind::Billboard(p) => {
                     if !billboard_seen {
-                        billboard_id = id;
+                        billboard_id = p.and_then(|p| self.promoted_id(&p));
                     }
                     billboard_seen = true;
                 }
@@ -740,17 +752,46 @@ impl Catalog {
             hr.row.items = self.titles_in("home", &g, &prows[&hr.row.id.list_id].ids[..prows[&hr.row.id.list_id].ids.len().min(per_row)]);
             hr.fetched = per_row;
         }
-        let billboard = billboard_id.and_then(|id| {
-            let entry = json!({"$type": "ref", "value": ["videos", id.to_string()]});
-            let item = parse_title(&g, &entry)?;
-            let v = resolve(&g, &entry)?;
-            Some(Box::new(Billboard { item, synopsis: str_field(&g, v, "synopsis"), backdrop: image(&g, v, "boxarts", BACKDROP) }))
-        });
+        let billboard = billboard_id.and_then(|id| self.billboard_of(&g, &json!({"$type": "ref", "value": ["videos", id.to_string()]})));
         Ok(HomeFetch { rows: out, billboard, pinot: Some(PinotHome { generation: 0, page_id, rows: prows }) })
     }
 
-    /// Falcor `videos` of `ids` (title fields, poster) and of `billboard` (also synopsis and
-    /// backdrop), in one request. No ids and no billboard: no request.
+    /// The video id to show for a Pinot billboard entity: a movie or show as is, the show of a
+    /// season (or episode, supplemental) when Pinot links it, else none (triage 7.2). The log
+    /// lines have no id and no title.
+    fn promoted_id(&self, p: &pinot::Promoted) -> Option<u64> {
+        match p {
+            pinot::Promoted::Video(id) => Some(*id),
+            pinot::Promoted::ShowOf(id) => {
+                (self.log)("[catalog] billboard: season mapped to show");
+                Some(*id)
+            }
+            pinot::Promoted::Skipped { kind, keys } => {
+                (self.log)(&format!("[catalog] billboard: skipped kind={kind} keys={}", keys.join(",")));
+                None
+            }
+        }
+    }
+
+    /// The billboard of Falcor `entry` in `g`: the title, synopsis, backdrop and
+    /// `availability`. A season, episode or supplemental is never a billboard (its id is not
+    /// playable as a title). A title that is not playable is logged with its cause.
+    fn billboard_of(&self, g: &Value, entry: &Value) -> Option<Box<Billboard>> {
+        let item = parse_title(g, entry)?;
+        if matches!(item.kind, Kind::Season | Kind::Episode | Kind::Supplemental) {
+            (self.log)(&format!("[catalog] billboard: skipped kind={:?} (falcor)", item.kind));
+            return None;
+        }
+        let v = resolve(g, entry)?;
+        let a = availability(v);
+        if let Some(a) = a.as_ref().filter(|a| !a.playable) {
+            (self.log)(&format!("[catalog] billboard: not playable cause={}", cause_name(a.cause.as_deref())));
+        }
+        Some(Box::new(Billboard { item, synopsis: str_field(g, v, "synopsis"), backdrop: image(g, v, "boxarts", BACKDROP), playable: a.map(|a| a.playable) }))
+    }
+
+    /// Falcor `videos` of `ids` (title fields, poster) and of `billboard` (also synopsis,
+    /// backdrop and `availability`), in one request. No ids and no billboard: no request.
     fn videos_graph(&self, what: &str, ids: &[u64], billboard: Option<u64>) -> Res<Value> {
         let mut keys: Vec<String> = ids.iter().map(u64::to_string).collect();
         if let Some(b) = billboard.map(|b| b.to_string()).filter(|b| !keys.contains(b)) {
@@ -763,6 +804,7 @@ impl Catalog {
         if let Some(b) = billboard {
             paths.push(json!(["videos", [b.to_string()], "synopsis"]));
             paths.push(json!(["videos", [b.to_string()], "boxarts", BACKDROP.0, "jpg"]));
+            paths.push(json!(["videos", [b.to_string()], "availability"]));
         }
         self.path_request(what, &paths)
     }
@@ -797,6 +839,7 @@ impl Catalog {
         paths.extend(item_paths(json!(["loco", ranks, items]), POSTER.0));
         paths.push(json!(["loco", ranks, 0, "reference", "synopsis"]));
         paths.push(json!(["loco", ranks, 0, "reference", "boxarts", BACKDROP.0, "jpg"]));
+        paths.push(json!(["loco", ranks, 0, "reference", "availability"]));
         let g = self.path_request("home", &paths)?;
         let root = resolve(&g, g.get("loco").unwrap_or(&Value::Null)).ok_or_else(|| CatalogError::Parse("home: no loco".into()))?;
         let mut out = Vec::new();
@@ -814,7 +857,7 @@ impl Catalog {
             if context == "billboard" {
                 // Only the first billboard row counts; its row is not listed.
                 if !billboard_seen && has_items {
-                    billboard = parse_billboard(&g, list);
+                    billboard = list_entries(&g, list).into_iter().next().and_then(|(_, e)| self.billboard_of(&g, e));
                 }
                 billboard_seen = true;
                 continue;
@@ -1630,12 +1673,28 @@ fn parse_current(g: &Value, id: u64) -> Option<CurrentEp> {
     })
 }
 
-/// The billboard of a `billboard` list node: its first item, with synopsis and backdrop.
-fn parse_billboard(g: &Value, list: &Value) -> Option<Box<Billboard>> {
-    let (_, entry) = list_entries(g, list).into_iter().next()?;
-    let item = parse_title(g, entry)?;
-    let v = resolve(g, entry)?;
-    Some(Box::new(Billboard { item, synopsis: str_field(g, v, "synopsis"), backdrop: image(g, v, "boxarts", BACKDROP) }))
+/// Falcor `availability` of video node `v` (DEF-BILLBOARD-UNAVAILABLE): an `atom` whose
+/// `isPlayable` is a boolean. No key, a `sentinel`, an `error` or another type: None.
+pub(crate) fn availability(v: &Value) -> Option<Availability> {
+    let atom = v.get("availability")?;
+    if atom.get("$type").and_then(Value::as_str) != Some("atom") {
+        return None;
+    }
+    let value = atom.get("value")?;
+    Some(Availability {
+        playable: value.get("isPlayable")?.as_bool()?,
+        cause: value.get("unplayableCause").and_then(Value::as_str).map(str::to_string),
+    })
+}
+
+/// `unplayableCause` for the log: an upper case enum name (`A-Z`, `0-9`, `_`), else `?`; `none`
+/// when there is none. Never other text of the answer.
+fn cause_name(c: Option<&str>) -> &str {
+    match c {
+        None => "none",
+        Some(c) if !c.is_empty() && c.len() <= 64 && c.chars().all(|x| x.is_ascii_uppercase() || x.is_ascii_digit() || x == '_') => c,
+        Some(_) => "?",
+    }
 }
 
 /// Titles of a list node, and the number of list entries (for paging).
@@ -2411,9 +2470,10 @@ mod tests {
             let g = with_art(home_graph(lists), art);
             let t = fake(move |p| {
                 assert!(is_home(p));
-                assert_eq!(p.len(), 6, "one request: 4 paths as before, synopsis, backdrop");
+                assert_eq!(p.len(), 7, "one request: 4 paths as before, synopsis, backdrop, availability");
                 assert_eq!(p[4], json!(["loco", {"from": 0, "to": 11}, 0, "reference", "synopsis"]));
                 assert_eq!(p[5], json!(["loco", {"from": 0, "to": 11}, 0, "reference", "boxarts", "_1920x1080", "jpg"]));
+                assert_eq!(p[6], json!(["loco", {"from": 0, "to": 11}, 0, "reference", "availability"]));
                 ok(g.clone())
             });
             let h = t.cat.home(10, 2).unwrap();
@@ -2575,6 +2635,128 @@ mod tests {
         // My list page: the queue row.
         assert_eq!(t.cat.my_list(5, 2).unwrap().rows[0].id.list_id, "SEC-LIST");
         assert_eq!(t.posts(), 2, "cached");
+    }
+
+    // ---- DEF-BILLBOARD-UNAVAILABLE: a season billboard, a title that is not out yet.
+
+    /// A `/browse` page whose billboard promotes `promoted`, with `cache` entries for its links,
+    /// and 1 row of movie 100.
+    fn bb_page(promoted: Value, cache: Value) -> String {
+        let es = json!({"edges": [{"node": {"unifiedEntity": {"__typename": "Movie", "videoId": 100}}}], "pageInfo": {"hasNextPage": false}});
+        let edges = json!([
+            {"cursor": "B-0", "node": {"__typename": "PinotSingleItemSection", "id": "BB", "entity": {"promotedEntity": promoted}}},
+            {"cursor": "R-0", "node": {"__typename": "PinotCarouselSection", "id": "ROW-0", "displayString": "r", "entities": es}}
+        ]);
+        let page = json!({"__typename": "PinotDefaultBrowsePage", "id": "P", "sections": {"edges": edges, "pageInfo": {"hasNextPage": false}}});
+        let mut data = cache.as_object().cloned().unwrap_or_default();
+        data.insert("ROOT_QUERY".into(), json!({"pinotBrowsePage({})": page}));
+        format!("<script>netflix.reactContext = {};</script>", json!({"models": {"graphql": {"data": data}}}))
+    }
+
+    /// The home of `bb_page`, its Falcor paths and its logs. Falcor: 81 is a show, 83 a season,
+    /// 82 is not playable (`NOT_AVAILABLE_FOR_ED`), the others are playable movies.
+    fn bb_home(promoted: Value, cache: Value) -> (Home, Vec<Value>, Vec<String>) {
+        let paths = Arc::new(Mutex::new(Vec::new()));
+        let ps = paths.clone();
+        let t = fake_gql(
+            |b, _| panic!("unexpected FetchMoreSections {b}"),
+            move |p| {
+                ps.lock().unwrap().extend(p.iter().cloned());
+                let mut videos = serde_json::Map::new();
+                for k in p[0][1].as_array().unwrap() {
+                    let id: u64 = k.as_str().unwrap().parse().unwrap();
+                    let mut v = video(id, match id { 81 => "show", 83 => "season", _ => "movie" });
+                    v["synopsis"] = atom(json!(format!("Synopsis {id}")));
+                    v["availability"] = atom(json!({"isPlayable": id != 82, "unplayableCause": if id == 82 { json!("NOT_AVAILABLE_FOR_ED") } else { Value::Null }}));
+                    videos.insert(k.as_str().unwrap().into(), v);
+                }
+                ok(json!({ "videos": videos }))
+            },
+        );
+        *t.page.lock().unwrap() = Some(bb_page(promoted, cache));
+        let h = t.cat.home(1, 1).unwrap();
+        let logs = t.logs.lock().unwrap().clone();
+        let paths = paths.lock().unwrap().clone();
+        (h, paths, logs)
+    }
+
+    /// The ids of the Falcor `videos` paths.
+    fn bb_ids(paths: &[Value]) -> Vec<String> {
+        let mut ids: Vec<String> = paths.iter().flat_map(|p| p[1].as_array().unwrap().iter().map(|k| k.as_str().unwrap().to_string())).collect();
+        ids.sort();
+        ids.dedup();
+        ids
+    }
+
+    /// A season with a link to its show (`__ref`, or an inline object, any key name): the
+    /// billboard is the show, and the season id is never asked for or shown (triage 7.2).
+    #[test]
+    fn billboard_season_mapped_to_show() {
+        let season_ref = json!({"__ref": "Season:{\"videoId\":50}"});
+        let cache = json!({"Season:{\"videoId\":50}": {"__typename": "Season", "videoId": 50, "seasonSeq": 2, "parentShow({\"x\":1})": {"__ref": "Show:{\"videoId\":81}"}}, "Show:{\"videoId\":81}": {"__typename": "Show", "videoId": 81}});
+        let inline = json!({"__typename": "Season", "videoId": 50, "show": {"__typename": "Show", "videoId": 81, "title": "x"}});
+        for (how, promoted, cache) in [("__ref", season_ref, cache), ("inline", inline, json!({}))] {
+            let (h, paths, logs) = bb_home(promoted, cache);
+            let b = h.billboard.expect(how);
+            assert_eq!((b.item.id.as_str(), b.item.kind, b.playable), ("81", Kind::Show, Some(true)), "{how}");
+            assert_eq!(bb_ids(&paths), ["100", "81"], "{how}: the season id is not asked for");
+            assert!(paths.contains(&json!(["videos", ["81"], "availability"])), "{how} {paths:?}");
+            assert_eq!(logs, ["[catalog] billboard: season mapped to show"], "{how}: no id, no title");
+        }
+    }
+
+    /// A season, episode or supplemental without a link to exactly 1 show: no billboard; the log
+    /// has the kind and the sorted key names, no id and no title.
+    #[test]
+    fn billboard_season_skipped() {
+        let cases = [
+            (json!({"__typename": "Season", "videoId": 50, "seasonSeq": 2, "title": "Secret"}), "skipped kind=Season keys=__typename,seasonSeq,title,videoId"),
+            (json!({"__typename": "Episode", "videoId": 51, "a": {"__typename": "Show", "videoId": 81}, "b": {"__typename": "Show", "videoId": 84}}), "skipped kind=Episode keys=__typename,a,b,videoId"),
+            (json!({"__typename": "Supplemental", "videoId": 52, "of({\"id\":81})": {"__typename": "Movie", "videoId": 81}}), "skipped kind=Supplemental keys=__typename,of,videoId"),
+        ];
+        for (promoted, line) in cases {
+            let (h, paths, logs) = bb_home(promoted, json!({}));
+            assert_eq!(h.billboard, None, "{line}");
+            assert_eq!(h.rows.len(), 1, "the rows as before");
+            assert_eq!(bb_ids(&paths), ["100"], "{line}");
+            assert_eq!(logs, [format!("[catalog] billboard: {line}")]);
+        }
+        // Falcor says season for a Pinot movie: not shown either.
+        let (h, _, logs) = bb_home(json!({"__typename": "Movie", "videoId": 83}), json!({}));
+        assert_eq!(h.billboard, None);
+        assert_eq!(logs, ["[catalog] billboard: skipped kind=Season (falcor)"]);
+    }
+
+    /// A title that is not out yet: `playable == Some(false)`, the cause in the log only as its
+    /// enum name. No extra request.
+    #[test]
+    fn billboard_not_playable() {
+        let (h, paths, logs) = bb_home(json!({"__typename": "Movie", "videoId": 82}), json!({}));
+        let b = h.billboard.expect("billboard");
+        assert_eq!((b.item.id.as_str(), b.playable), ("82", Some(false)));
+        assert!(paths.contains(&json!(["videos", ["82"], "availability"])));
+        assert_eq!(logs, ["[catalog] billboard: not playable cause=NOT_AVAILABLE_FOR_ED"]);
+        let (h, _, logs) = bb_home(json!({"__typename": "Show", "videoId": 81}), json!({}));
+        assert_eq!(h.billboard.unwrap().playable, Some(true));
+        assert!(logs.is_empty(), "{logs:?}");
+    }
+
+    /// `availability`: an atom with a boolean `isPlayable` only.
+    #[test]
+    fn availability_parse() {
+        let a = |v: Value| availability(&json!({ "availability": v }));
+        assert_eq!(
+            a(json!({"$type": "atom", "value": {"isPlayable": false, "unplayableCause": "NOT_AVAILABLE_FOR_ED"}})),
+            Some(Availability { playable: false, cause: Some("NOT_AVAILABLE_FOR_ED".into()) })
+        );
+        assert_eq!(a(json!({"$type": "atom", "value": {"isPlayable": true, "unplayableCause": null}})), Some(Availability { playable: true, cause: None }));
+        assert_eq!(availability(&json!({})), None, "no key");
+        assert_eq!(a(json!({"$type": "sentinel"})), None);
+        assert_eq!(a(json!({"$type": "error", "value": {"message": "x"}})), None);
+        assert_eq!(a(json!({"$type": "atom", "value": {"isPlayable": "false"}})), None, "not a boolean");
+        assert_eq!(a(json!({"$type": "atom"})), None);
+        assert_eq!(a(json!({"isPlayable": false})), None, "not an atom");
+        assert_eq!((cause_name(None), cause_name(Some("NOT_AVAILABLE_FOR_ED")), cause_name(Some("Secret text"))), ("none", "NOT_AVAILABLE_FOR_ED", "?"));
     }
 
     /// Request counts of a home (PR text): rows within the embedded sections need no

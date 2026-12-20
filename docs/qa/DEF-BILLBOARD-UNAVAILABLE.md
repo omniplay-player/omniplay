@@ -54,3 +54,22 @@
 ## 原始資料
 
 - qa scratchpad 的 `bb/d1.txt`、`bb/d2.txt`（`diag-bb.sh` 的輸出）、`nfa/web_bb*.mjs` 與輸出的 JSON（本機，沒有 commit）。JSON 的 `selfScan` 0 筆。
+
+## 診斷 2（2026-12-20 23:09～23:20）
+
+- **依據：** triage 的執行步驟（基底 main `2339b60c` 的診斷 build，`diag-bb2.sh`），lead 核准。
+- **租約：** DEF-BILLBOARD-UNAVAILABLE（lead 發，到 23:39）。23:20 歸還。不用 9336。
+- **omniplay：** 用 `tools/nflease.py run` 執行 `diag-bb2.sh` 3 次（23:09:17、23:14:42、23:20:05，每次之間等 300 秒）。每次送 `catalog home 1 1` 1 次與 `catalog details` 3 次（80031789、82087525、81167119）。不播放，不開視窗。結束碼都是 0。
+- **主打區：** 3 次都沒有主打區（沒有 `pinot` 開頭的行）。triage 要看的 `pinot promotedEntity` 的鍵，這次沒有資料。
+
+3 次的 `[diag-bb2]` 行都相同：
+
+```
+[diag-bb2] falcor role=details id=80031789 summary.type=season summary_keys=id:number,isOriginal:bool,length:number,liveEvent:object,type:string,unifiedEntityId:string availability=$atom value_keys=isPlayable:bool,unplayableCause:null isPlayable=true unplayableCause=null
+[diag-bb2] falcor role=details id=82087525 summary.type=movie summary_keys=id:number,isOriginal:bool,liveEvent:object,type:string,unifiedEntityId:string availability=$atom value_keys=isPlayable:bool,unplayableCause:string isPlayable=false unplayableCause=string:NOT_AVAILABLE_FOR_ED
+[diag-bb2] falcor role=details id=81167119 summary.type=show summary_keys=id:number,isOriginal:bool,liveEvent:object,type:string,unifiedEntityId:string availability=$atom value_keys=isPlayable:bool,unplayableCause:null isPlayable=true unplayableCause=null
+```
+
+- `80031789`：`summary.type` 是 `season`。`summary` 的鍵沒有影集 id 的鍵（只有 `id`、`isOriginal`、`length`、`liveEvent`、`type`、`unifiedEntityId`）。`isPlayable` 是 `true`。
+- `82087525`（網頁版主打區顯示「提醒我」的電影）：`isPlayable` 是 `false`，`unplayableCause` 是 `NOT_AVAILABLE_FOR_ED`。
+- `81167119`（對照組的影集）：`summary.type` 是 `show`，`isPlayable` 是 `true`。

@@ -238,14 +238,25 @@ pub struct Head {
     /// None: the focus is on the rows.
     pub focus: Option<Focus>,
     /// "播放" of the billboard or the card: play this title once its details (loaded without
-    /// the page, `DetailsState::direct`) have what a play needs.
-    pub play_pending: Option<TitleKey>,
+    /// the page, `DetailsState::direct`) have what a play needs. The `&str` is the entry for the
+    /// log (`billboard` or `card`).
+    pub play_pending: Option<(TitleKey, &'static str)>,
 }
 
 impl Head {
     /// The billboard on the page: the one of the first service that has one.
     pub fn shown(&self) -> Option<(ServiceId, &Billboard)> {
         self.billboards.iter().next().map(|(s, b)| (*s, b))
+    }
+
+    /// The buttons of the billboard on the page: 更多資訊 only when the title is not playable
+    /// (`Billboard::playable`, DEF-BILLBOARD-UNAVAILABLE).
+    pub fn buttons(&self) -> &'static [BbButton] {
+        match self.shown() {
+            Some((_, b)) if b.playable == Some(false) => &[BbButton::Info],
+            Some(_) => &[BbButton::Play, BbButton::Info],
+            None => &[],
+        }
     }
 }
 
@@ -281,6 +292,7 @@ impl Model {
     /// The billboard of `service` from its home (None: it has none).
     pub(crate) fn set_billboard(&mut self, service: ServiceId, b: Option<Box<Billboard>>, now: Instant) {
         let line = match &b {
+            Some(b) if b.playable == Some(false) => format!("billboard service={} id={} buttons=info", service.name(), b.item.id),
             Some(b) => format!("billboard service={} id={}", service.name(), b.item.id),
             None => format!("billboard service={} none", service.name()),
         };
@@ -292,8 +304,9 @@ impl Model {
         };
         self.restore(anchor);
         self.log(now, line);
-        if self.home.head.shown().is_none() && matches!(self.home.head.focus, Some(Focus::Billboard(_))) {
-            self.home.head.focus = None;
+        if let Some(Focus::Billboard(f)) = self.home.head.focus {
+            let buttons = self.home.head.buttons();
+            self.home.head.focus = if buttons.contains(&f) { Some(Focus::Billboard(f)) } else { buttons.first().map(|b| Focus::Billboard(*b)) };
         }
     }
 
@@ -307,8 +320,9 @@ impl Model {
         if self.page() != PageKind::Home {
             return false;
         }
-        let bb = self.home.head.shown().is_some();
-        let first = |bb: bool| if bb { Some(Focus::Billboard(BbButton::Play)) } else { None };
+        let buttons = self.home.head.buttons();
+        let bb = !buttons.is_empty();
+        let first = |bb: bool| if bb { Some(Focus::Billboard(buttons[0])) } else { None };
         let bar = self.bar_layout().shown;
         let next = match (self.home.head.focus, dir) {
             (None, Dir::Up) if self.home.focus == 0 => first(bb).or(Some(Focus::Nav(bar[0]))),
@@ -321,8 +335,8 @@ impl Model {
             }
             (Some(Focus::Nav(n)), Dir::Up) => Some(Focus::Nav(n)),
             (Some(Focus::Nav(_)), Dir::Down) => first(bb),
-            (Some(Focus::Billboard(_)), Dir::Left) => Some(Focus::Billboard(BbButton::Play)),
-            (Some(Focus::Billboard(_)), Dir::Right) => Some(Focus::Billboard(BbButton::Info)),
+            (Some(Focus::Billboard(_)), Dir::Left) => first(bb),
+            (Some(Focus::Billboard(_)), Dir::Right) => buttons.last().map(|b| Focus::Billboard(*b)),
             (Some(Focus::Billboard(_)), Dir::Up) => Some(Focus::Nav(bar[0])),
             (Some(Focus::Billboard(_)), Dir::Down) => None,
         };
@@ -345,19 +359,23 @@ impl Model {
     /// (`open_then_play`), "更多資訊" opens the page.
     pub fn billboard_press(&mut self, b: BbButton, now: Instant) {
         let Some((service, item)) = self.home.head.shown().map(|(s, bb)| (s, bb.item.clone())) else { return };
+        if !self.home.head.buttons().contains(&b) {
+            return;
+        }
         self.log(now, format!("billboard {} id={}", b.name(), item.id));
-        self.open_then_play(service, item, b == BbButton::Play, now);
+        self.open_then_play(service, item, b == BbButton::Play, "billboard", now);
     }
 
     /// Open the details page of `item`; with `play`, read its details without the page and play
     /// it once they have what a play needs (`billboard_play_check`, DEF-PLAY-OPENS-DETAIL).
-    fn open_then_play(&mut self, service: ServiceId, item: crate::catalog::TitleRef, play: bool, now: Instant) {
+    /// `from`: the entry for the log (`billboard` or `card`).
+    fn open_then_play(&mut self, service: ServiceId, item: crate::catalog::TitleRef, play: bool, from: &'static str, now: Instant) {
         if !play {
             return self.open_details(service, item, now);
         }
         let (key, show) = self.load_details(service, item, true, now);
         self.log(now, format!("play direct load id={} kind={}", key.id, if show { "show" } else { "movie" }));
-        self.home.head.play_pending = Some(key);
+        self.home.head.play_pending = Some((key, from));
         self.billboard_play_check(now);
     }
 
@@ -367,8 +385,8 @@ impl Model {
         self.log(now, format!("card {} id={}", b.name(), item.id));
         match b {
             CardHit::MyList => self.list_press(service, &item, "card", now),
-            CardHit::Play | CardHit::Picture => self.open_then_play(service, item, true, now),
-            CardHit::Info | CardHit::Open => self.open_then_play(service, item, false, now),
+            CardHit::Play | CardHit::Picture => self.open_then_play(service, item, true, "card", now),
+            CardHit::Info | CardHit::Open => self.open_then_play(service, item, false, "card", now),
         }
     }
 
@@ -378,7 +396,7 @@ impl Model {
     /// show with nothing to play (no season, or a season with no episode): the page says so
     /// (`browse_details::NO_EPISODES`, DEF-PLAY-DIRECT-EDGES N1).
     pub(crate) fn billboard_play_check(&mut self, now: Instant) {
-        let Some(want) = self.home.head.play_pending.clone() else { return };
+        let Some((want, from)) = self.home.head.play_pending.clone() else { return };
         let state = match self.details.as_ref().filter(|d| d.key == want) {
             None => Err("the details page was left"),
             Some(d) if matches!(d.load, Load::Failed(_)) => Err("details failed"),
@@ -402,7 +420,7 @@ impl Model {
             Err(why) => why,
         };
         self.home.head.play_pending = None;
-        self.log(now, format!("billboard play dropped id={}: {why}", want.id));
+        self.log(now, format!("{from} play dropped id={}: {why}", want.id));
         // The error (and its retry) or the reason on the details page.
         if let Some(d) = self.details.as_mut().filter(|d| d.direct) {
             d.direct = false;
@@ -777,7 +795,8 @@ pub fn draw_billboard(ui: &mut egui::Ui, clip: Rect, r: Rect, b: &Billboard, tex
     let by = r.bottom() - 64.0;
     let mut hit = None;
     let mut x = left;
-    for (btn, label, w) in [(BbButton::Play, "播放", 120.0), (BbButton::Info, "更多資訊", 140.0)] {
+    let buttons: &[(BbButton, &str, f32)] = if b.playable == Some(false) { &[(BbButton::Info, "更多資訊", 140.0)] } else { &[(BbButton::Play, "播放", 120.0), (BbButton::Info, "更多資訊", 140.0)] };
+    for &(btn, label, w) in buttons {
         let br = Rect::from_min_size(Pos2::new(x, by), Vec2::new(w, 40.0));
         if ui.put(br, egui::Button::new(egui::RichText::new(label).size(FONT_BILLBOARD_BUTTON))).clicked() {
             hit = Some(btn);
@@ -2133,6 +2152,85 @@ mod tests {
         assert_eq!(m.home.head.focus, Some(Focus::Nav(Nav::Page(NavPage::Shows))));
     }
 
+    /// The fake with `billboard` of `FAKE_HOME_UX` set to variant `name` of
+    /// `FAKE_BILLBOARD_VARIANTS` (DEF-BILLBOARD-UNAVAILABLE).
+    fn variant(name: &str) -> FakeSource {
+        let dir = plain_dir(&format!("bb-{name}"));
+        let read = |f: &str| serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(fixtures().join(f)).unwrap()).unwrap();
+        let mut ux = read(FAKE_HOME_UX);
+        ux["billboard"] = read(crate::browse::FAKE_BILLBOARD_VARIANTS)[name].clone();
+        assert!(!ux["billboard"].is_null(), "{name}");
+        std::fs::write(dir.join(FAKE_HOME_UX), ux.to_string()).unwrap();
+        no_delay(FakeSource::load(&dir).unwrap())
+    }
+
+    /// A season billboard: the show it links to (`__ref` or inline), whose 播放 plays an episode
+    /// of the show; without a link, no billboard. The season id is never played.
+    #[test]
+    fn billboard_season_variants() {
+        for name in ["season_show_ref", "season_show_inline"] {
+            let f = variant(name);
+            let (mut m, t) = ready(&f);
+            let (_, b) = m.home.head.shown().expect(name);
+            assert_eq!((b.item.id.as_str(), b.item.kind, b.playable), ("81001", Kind::Show, None), "{name}");
+            assert_eq!(m.home.head.buttons(), [BbButton::Play, BbButton::Info]);
+            m.billboard_press(BbButton::Play, t);
+            settle(&mut m, &f, t);
+            let p = m.play.take().expect("play request");
+            assert_eq!(p.title.id, "81001", "{name}");
+            assert_ne!(p.id.id, "91011", "{name}: not the season id");
+            m.after_play(t);
+            m.billboard_press(BbButton::Info, t);
+            settle(&mut m, &f, t);
+            assert_eq!((m.page(), m.details.as_ref().unwrap().key.id.as_str()), (PageKind::Details, "81001"), "{name}");
+        }
+        let (mut m, t) = ready(&variant("season_no_show"));
+        assert!(m.home.head.shown().is_none());
+        assert!(logged(&m, "billboard service=netflix none"));
+        assert_eq!((m.home.focus, m.home.top), (0, 0), "the page starts with the first row");
+        assert!(m.head_key(Dir::Up, t));
+        assert_eq!(m.home.head.focus, Some(Focus::Nav(Nav::Home)), "no billboard to focus");
+    }
+
+    /// A title that is not out yet (`playable == Some(false)`): 更多資訊 only; the focus and
+    /// `Enter` stay on it; no play request.
+    #[test]
+    fn billboard_not_playable_info_only() {
+        let f = variant("not_playable");
+        let (mut m, t) = ready(&f);
+        let (_, b) = m.home.head.shown().unwrap();
+        assert_eq!((b.item.id.as_str(), b.playable), ("81005", Some(false)));
+        assert!(logged(&m, "billboard service=netflix id=81005 buttons=info"));
+        assert_eq!(m.home.head.buttons(), [BbButton::Info]);
+        assert!(m.head_key(Dir::Up, t));
+        assert_eq!(m.home.head.focus, Some(Focus::Billboard(BbButton::Info)));
+        for d in [Dir::Left, Dir::Right, Dir::Left] {
+            assert!(m.head_key(d, t));
+            assert_eq!(m.home.head.focus, Some(Focus::Billboard(BbButton::Info)), "{d:?}");
+        }
+        assert!(m.head_key(Dir::Up, t) && m.head_key(Dir::Down, t));
+        assert_eq!(m.home.head.focus, Some(Focus::Billboard(BbButton::Info)), "down from the bar");
+        // A 播放 press (no such button) does nothing.
+        m.billboard_press(BbButton::Play, t);
+        settle(&mut m, &f, t);
+        assert_eq!((m.page(), m.play.is_none(), m.details.is_none()), (PageKind::Home, true, true));
+        // `Enter` on the focus: the details page, no play.
+        let Some(Focus::Billboard(b)) = m.home.head.focus else { panic!() };
+        m.billboard_press(b, t);
+        settle(&mut m, &f, t);
+        assert_eq!((m.page(), m.details.as_ref().unwrap().key.id.as_str()), (PageKind::Details, "81005"));
+        assert!(m.play.is_none());
+        assert!(!m.logs.iter().any(|l| l.contains("play request") || l.contains("billboard play")), "{:?}", m.logs);
+        // The focus on 播放 of a playable billboard moves to 更多資訊 when it becomes not playable.
+        let (mut m, t) = ready(&fake());
+        assert!(m.head_key(Dir::Up, t));
+        assert_eq!(m.home.head.focus, Some(Focus::Billboard(BbButton::Play)));
+        let mut b = Box::new(m.home.head.shown().unwrap().1.clone());
+        b.playable = Some(false);
+        m.set_billboard(ServiceId::Netflix, Some(b), t);
+        assert_eq!(m.home.head.focus, Some(Focus::Billboard(BbButton::Info)));
+    }
+
     #[test]
     fn billboard_info_and_play() {
         let f = fake();
@@ -2167,7 +2265,7 @@ mod tests {
         let f = fake();
         let (mut m, t) = ready(&f);
         let show = f.home(5, 5).unwrap().rows.iter().flat_map(|r| r.items.clone()).find(|i| i.kind == Kind::Show).unwrap();
-        m.home.head.billboards.insert(ServiceId::Netflix, Billboard { item: show.clone(), synopsis: String::new(), backdrop: None });
+        m.home.head.billboards.insert(ServiceId::Netflix, Billboard { item: show.clone(), synopsis: String::new(), backdrop: None, playable: None });
         m.billboard_press(BbButton::Play, t);
         // Details first, then seasons and episodes: the play comes with the episodes.
         let mut seen_details_without_play = false;

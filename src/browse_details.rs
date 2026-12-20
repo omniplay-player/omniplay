@@ -927,7 +927,7 @@ mod tests {
             assert_eq!((m.page(), m.home.head.play_pending.as_ref(), m.play.as_ref(), m.direct_wait()), (PageKind::Details, None, None, false), "{how} {}", item.id);
             let d = m.details.as_ref().unwrap();
             assert!(!d.direct && no_episodes(d) && d.key.id == item.id);
-            assert!(m.logs.iter().any(|l| l.ends_with(&format!("billboard play dropped id={}: no episode to play", item.id))), "{:?}", m.logs);
+            assert!(m.logs.iter().any(|l| l.ends_with(&format!("{how} play dropped id={}: no episode to play", item.id))), "{:?}", m.logs);
             assert!(m.logs.iter().any(|l| l.ends_with(&format!("page=details open id={} (direct play failed)", item.id))));
             let texts = frame(&ctx, &mut m, Vec::new(), t);
             assert!(texts.iter().any(|(s, _)| s == NO_EPISODES), "the reason on the page: {texts:?}");

@@ -303,7 +303,14 @@ pub const FAKE_PROFILES: &str = "profiles.json";
 const FAKE_HOME: &str = "home.json";
 /// Additions to `FAKE_HOME` (UX-HOME), optional: `{"billboard": <title id>, "rows": [rows as in
 /// `FAKE_HOME`, put after its rows]}`. Without the file the fake home is as before.
+/// `billboard` may also be `{"entity": <Pinot promoted entity>, "availability": <Falcor
+/// availability>}` (DEF-BILLBOARD-UNAVAILABLE, `FAKE_BILLBOARD_VARIANTS`): the entity goes
+/// through the same mapping as Pinot (`catalog_pinot::promoted_entity`), `availability` through
+/// `catalog::availability`.
 pub const FAKE_HOME_UX: &str = "home-ux.json";
+/// `billboard` values for `FAKE_HOME_UX` to test the billboard of a season and of a title that is
+/// not out yet (DEF-BILLBOARD-UNAVAILABLE). Not read by the fake itself.
+pub const FAKE_BILLBOARD_VARIANTS: &str = "billboard-variants.json";
 /// The card test titles (UX-CARD, `gen-ux-card.py`): the "continue watching" row of `home.json`
 /// ends with 2 of them.
 pub const FAKE_TITLES_CARD: &str = "titles-ux-card.json";
@@ -462,9 +469,30 @@ impl FakeSource {
         if !dir.join(FAKE_HOME_UX).exists() {
             return Ok(None);
         }
-        let Some(id) = jid(&read_json(dir, FAKE_HOME_UX)?, "billboard") else { return Ok(None) };
+        match read_json(dir, FAKE_HOME_UX)?.get("billboard") {
+            Some(b) => Self::billboard_of(b, titles),
+            None => Ok(None),
+        }
+    }
+
+    /// The billboard of `billboard` value `b` of `FAKE_HOME_UX`: a title id, or an entity and
+    /// availability (see `FAKE_HOME_UX`). A season without a show link: no billboard.
+    fn billboard_of(b: &Value, titles: &HashMap<String, FakeTitle>) -> Result<Option<Box<Billboard>>> {
+        let (id, playable) = match b.get("entity") {
+            Some(e) => {
+                let id = match crate::catalog_pinot::promoted_entity(&Value::Null, e) {
+                    Some(crate::catalog_pinot::Promoted::Video(id) | crate::catalog_pinot::Promoted::ShowOf(id)) => id.to_string(),
+                    _ => return Ok(None),
+                };
+                (id, crate::catalog::availability(b).map(|a| a.playable))
+            }
+            None => match jid_value(b) {
+                Some(id) => (id, None),
+                None => return Ok(None),
+            },
+        };
         let t = titles.get(&id).ok_or_else(|| anyhow!("{FAKE_HOME_UX}: unknown billboard title {id}"))?;
-        Ok(Some(Box::new(Billboard { item: t.item.clone(), synopsis: t.details.synopsis.clone(), backdrop: t.details.backdrop.clone() })))
+        Ok(Some(Box::new(Billboard { item: t.item.clone(), synopsis: t.details.synopsis.clone(), backdrop: t.details.backdrop.clone(), playable })))
     }
 
     /// The rows of `home_file`, with titles of `titles`. `FAKE_HOME` gets the rows of
@@ -10838,7 +10866,7 @@ mod tests {
         let d = m.details.as_ref().unwrap();
         assert!(matches!(d.load, Load::Failed(_)) && !d.direct);
         assert!(m.failed() && m.play.is_none() && !m.direct_wait());
-        assert!(m.logs.iter().any(|l| l.contains(&format!("billboard play dropped id={}", movie.id))));
+        assert!(m.logs.iter().any(|l| l.contains(&format!("card play dropped id={}", movie.id))));
         // Its retry works there; the play from the page then ends back on it.
         f.fail.clear();
         m.retry("click", t);

@@ -76,3 +76,73 @@
 
 - 直接播放的流程（DEF-PLAY-OPENS-DETAIL）不改。E100 時照現在顯示錯誤並回首頁。
 - log 的字樣 `billboard play dropped`（卡片 ▶ 也印這行）由下一個改 `src/browse_home.rs` 的任務處理（交接單「另 1 點」）。
+
+## 6. 2026-12-20：診斷結果與修正交接單
+
+觀察：`docs/qa/DEF-BILLBOARD-UNAVAILABLE.md`（3d93473d）。方向：lead `wt/lead-build/billboard-fix-triage.md`。REQ：REQ-UX-001（a2ebea44）。
+
+### 6.1 結果的判讀
+
+- **第 1 節的根因要改。** 這天的主打片不是「還沒上線」，是「季」。
+  - Pinot 主打區的 `promotedEntity` 是 `object<Season>`。`buttons[0].onPress` 是 `PinotEntityPlaybackAction`（播放），`buttons[1].onPress` 是 `PinotNavigateToDisplayPageAction`（更多資訊）。
+  - `parse_billboard` 接受 `Season`（`src/catalog_pinot.rs` 80 行 `VIDEO_KINDS` 有 `Season`），取它的 `videoId` 當主打片。
+  - 選片畫面只把 `Kind::Show` 當影集，其他種類都當電影（`src/browse.rs` `open_details` 的 `show = t.kind == Kind::Show`）。所以季的 id 照電影播放，服務回 `NON_PLAYABLE_ENTITY_TYPE`。
+  - 搜尋已經有同樣的規則：`Season`、`Episode`、`Supplemental` 只在 Falcor 說是電影或影集時保留（`src/catalog_gql.rs` `keep_titles`）。主打區沒有這個規則。
+- **Falcor `availability` 的形狀已確認：** `$type` 是 `atom`，`value` 的鍵是 `isPlayable:bool`、`unplayableCause:null`。可以播放的片沒有 `availabilityDate`。季的 id 的 `isPlayable` 是 `true`。
+- **還沒確認的 3 點**（交 6.3 的診斷 2）：
+  1. Pinot 的 `Season` 物件上有沒有影集的參照，鍵名是什麼。
+  2. 季的 id 在 Falcor `summary` 中有哪些鍵（有沒有影集 id）。
+  3. 還沒上線的電影 82087525（網頁版主打區看過）：`isPlayable` 是不是 `false`，`unplayableCause` 是什麼。
+
+### 6.2 修正交接單（交 lead 派工，2 部分同 1 個 swe 任務）
+
+**Scope：**
+
+- `src/catalog_pinot.rs`：`parse_billboard`。
+- `src/catalog.rs`：`Billboard`、`videos_graph`、`availability` 解析、單元測試。
+- `src/browse_home.rs`：主打區的鍵。
+- `src/browse.rs`：假資料的主打片欄位。
+- `tests/fixtures/browse/`：2 組假資料。
+
+**第 1 部分：季 → 影集**
+
+1. `parse_billboard` 回傳主打片的 id 與它的 Pinot 種類（`Movie`、`Show`、`Season`、其他）。
+2. 種類是 `Season`（或 `Episode`、`Supplemental`）時，換成所屬影集的 id。方法依 6.3 的結果，照下面的順序選 1 個：
+   - (a) Pinot `Season` 物件有影集的參照：用它的 `videoId`。不加請求。
+   - (b) Falcor 季的 `summary` 有影集的 id：在既有的 `videos_graph` 請求中讀出。不加請求。
+   - (c) 都沒有：這次不顯示主打區（REQ-UX-001「服務沒有主打資料時，首頁從第 1 排開始」）。log 印 1 行 `[catalog] billboard: skipped kind=season`，不印 id 與片名。
+3. 換成影集後，`Billboard.item` 是這部影集（`Kind::Show`）。主打區「播放」走現在的直接播放流程（`open_then_play`），照 REQ-UX-011 選集。「更多資訊」開這部影集的詳細頁。
+4. 換不到影集時，不可以把季的 id 交給播放流程。
+
+**第 2 部分：還沒上線的主打片**
+
+1. 判斷用 Falcor `availability.isPlayable`，不用 Pinot `buttons`。理由：
+   - Pinot 的路徑與 `loco` 的備用路徑都有 Falcor，`buttons` 只在 Pinot 有。
+   - 詳細頁與集清單也是 Falcor。REQ-UX-071（集）、REQ-UX-082（提醒我）可以用同 1 個解析函式。
+   - 季的 id 的 `isPlayable` 是 `true`。判斷時只看第 1 部分換好的 id（影集或電影），所以不會因為季而誤判。季本身照第 1 部分處理。
+   - 條件：6.3 確認還沒上線的片是 `isPlayable: false`。不是時改用 Pinot：`buttons` 中沒有 `onPress` 是 `PinotEntityPlaybackAction` 的鍵，就當成不能播放。
+2. `src/catalog.rs` 加共用的解析：`fn availability(g: &Value, v: &Value) -> Option<Availability>`，`Availability { playable: bool, cause: Option<String> }`。沒有這個鍵、`sentinel`、`error`、`isPlayable` 不是布林：`None`。
+3. `videos_graph` 對主打片請求 `availability`（同 1 個請求，多 1 個欄位），結果放進 `Billboard.playable: Option<bool>`。
+4. `src/browse_home.rs`：`playable == Some(false)` 時，主打區只有「更多資訊」，焦點與 `Enter` 也只在這個鍵。`None` 或 `Some(true)`：照現在。「提醒我」等 UX-REMIND 合併後照 REQ-UX-082 加，本任務不做。
+
+**驗收：**
+
+- 單元測試（`cargo test --release --lib catalog::tests`、`browse::tests`）：
+  - Pinot 的主打區是 `Season` 且有影集參照：`Billboard.item` 是影集的 id，`Kind::Show`。
+  - `Season` 且換不到影集：沒有主打區，log 有 `billboard: skipped kind=season`。
+  - `availability` 是 `atom` 且 `isPlayable: false`：`playable == Some(false)`。沒有鍵、`sentinel`、`error`：`None`。
+  - 主打區 `playable == Some(false)`：鍵只有「更多資訊」，`Enter` 開詳細頁，沒有 `play request`。
+- `tools/headless.sh` 加 `browse --fake`，照 REQ-UX-001 的驗收：主打片是假影集第 2 季、主打片是還沒上線的假電影，各 1 次。
+- qa 的 Netflix 實測照 REQ-UX-001（主打片是季時點「播放」，log 沒有 `NON_PLAYABLE_ENTITY_TYPE`）。
+
+### 6.3 診斷 2（要 lead 核准，只送目錄請求，不播放）
+
+- 執行檔已 build：基底 main `2339b60c`，改動只在 triage 的 scratchpad，沒有 commit。`cargo test --release --lib catalog` 160 個通過。
+- 印的內容（`[diag-bb2]`，只有鍵名、型別、`summary.type`、`isPlayable` 與大寫列舉值的 `unplayableCause`，沒有片名與簡介）：
+  - Pinot：`promotedEntity` 的鍵與型別，與它連到的物件的鍵。用來找影集參照。
+  - Pinot：每個按鈕 `onPress` 的鍵，與它連到的物件的鍵。
+  - Falcor：主打片與第 1 排 1 部片的 `summary` 的鍵與 `availability`。
+  - `catalog details` 3 個 id：80031789（12-20 的主打季）、82087525（網頁版主打區看過的還沒上線電影）、81167119（影集，對照組）。詳細資料的請求多讀 `availability`。
+- 請求數：`/browse` 4 次（每個指令讀 1 次）、Falcor `videos` 1 次、`details` 3 次。
+- 主打區每次讀首頁都可能不同（qa：11 次中 3 次有）。沒有主打區時，Pinot 的部分沒有輸出，`details 80031789` 仍可以回答第 2 點。
+- qa 的步驟寫在 `wt/lead-build/billboard-diag2-qa.md`。

@@ -359,6 +359,9 @@ pub struct Player {
     /// Clicks and window drag on the video (REQ-PLAY-011, 040, 044).
     clicks: VideoPointer,
     pub(crate) layout_log: bool,
+    /// The loading screen of the start goes on until the first frame (`set_loading`,
+    /// REQ-UX-070).
+    start_loading: bool,
     pub(crate) last_layout: String,
     /// `NFVIEW_UI_LAYOUT=1`: the last `[ui] layout video` line (DEF-SEEK-SHRINK).
     video_layout: String,
@@ -461,6 +464,7 @@ impl Player {
             bar_shown: true,
             clicks: VideoPointer::default(),
             layout_log: std::env::var("NFVIEW_UI_LAYOUT").is_ok_and(|v| v == "1"),
+            start_loading: false,
             last_layout: String::new(),
             video_layout: String::new(),
             bar_text: cfg.bar_title.text(),
@@ -510,6 +514,20 @@ impl Player {
         self.retry = Some(RetryGate::new(since));
     }
 
+    /// The start showed the loading screen (REQ-UX-070): until the first frame, draw the
+    /// spinner on black and no control bar. The first frame, an error or a close before it
+    /// ends it (`[ui] loading hide reason=<frame|error|cancel>`).
+    pub fn set_loading(&mut self) {
+        self.start_loading = true;
+    }
+
+    /// End the loading screen, once (`set_loading`).
+    fn loading_hide(&mut self, reason: &str) {
+        if std::mem::take(&mut self.start_loading) && self.layout_log {
+            eprintln!("[ui] loading hide reason={reason} epoch={:.3}", epoch());
+        }
+    }
+
     /// Standalone player: the test script actions not run yet (see `ScriptState`).
     pub fn take_script(&mut self) -> ScriptState {
         ScriptState { t0: self.t0, items: std::mem::take(&mut self.script) }
@@ -540,7 +558,7 @@ impl Player {
     }
 
     /// Ask the caller for the retry. Embedded: leave fullscreen first, as `close` (the browse
-    /// page shows "準備播放…").
+    /// window shows the loading screen).
     fn start_retry(&mut self, via: &str, now: Instant) {
         eprintln!("[ui] t={:.3} retry via={via}", self.secs(now));
         if self.embedded && self.fullscreen {
@@ -1447,6 +1465,10 @@ impl Player {
         if self.closed.is_none() && !self.retrying {
             self.pass(ui, frame);
         }
+        if self.closed.is_some() || self.retrying {
+            // Closed before the first frame (`Esc`, the back button).
+            self.loading_hide("cancel");
+        }
         match self.closed {
             Some(via) => PlayerState::Closed(via),
             None if self.retrying => PlayerState::Retry,
@@ -1503,6 +1525,7 @@ impl Player {
         if let (Some(f), Some(rs)) = (&t.frame, frame.wgpu_render_state()) {
             if self.video.video_rect(Rect::ZERO).is_none() {
                 eprintln!("[ui] t={:.3} epoch={:.3} first frame (control bar shown since the first pass)", self.secs(now), epoch());
+                self.loading_hide("frame");
             }
             self.video.upload(rs, f.width, f.height, &f.data);
             if let Some(at) = self.seek_frame.take() {
@@ -1544,6 +1567,10 @@ impl Player {
         let area = ui.max_rect();
         self.video.paint(ui);
         let net = self.view.net_error();
+        if net.is_some() || self.view.error().is_some() {
+            // An error before the first frame: its message instead of the spinner.
+            self.loading_hide("error");
+        }
         if let Some(msg) = self.view.error().filter(|m| net.as_ref() != Some(m)) {
             if self.e123() {
                 // E123 with the retry button (G7-RETRY).
@@ -1559,6 +1586,12 @@ impl Player {
             return;
         }
         let (show_bar, idle) = self.watch_bar(now);
+        // Before the first frame of a start from the browse window: the spinner, no bar
+        // (REQ-UX-070).
+        if self.start_loading {
+            paint_loading(ui, area, false);
+        }
+        let show_bar = show_bar && !self.start_loading;
         let bar = bar_rect(area);
         let mut sub_area = None;
         let vrect = self.video.video_rect(area);
@@ -1895,7 +1928,7 @@ const START_POLL: Duration = Duration::from_millis(100);
 
 enum Stage {
     Playing(Box<Player>, Engine),
-    /// "準備播放…" after a retry; the script goes on to the next player.
+    /// The loading screen after a retry (REQ-UX-070); the script goes on to the next player.
     Starting(Starter<Session>, ScriptState),
     /// The retry start failed: its message, until the window closes (the script goes on).
     Failed(String, ScriptState),
@@ -1983,7 +2016,10 @@ impl Retrying {
         let key = crate::service::TitleKey::netflix(self.r.id);
         let req = crate::browse::PlayReq { id: key.clone(), title: key };
         match Starter::spawn(req, now, work, orphan, Arc::new(move || wake.request_repaint())) {
-            Ok(s) => self.stage = Stage::Starting(s, script),
+            Ok(s) => {
+                loading_log("show kind=play");
+                self.stage = Stage::Starting(s, script);
+            }
             Err(m) => self.fail(m, script),
         }
     }
@@ -2002,6 +2038,7 @@ impl Retrying {
         }
         let Stage::Starting(s, _) = std::mem::replace(&mut self.stage, Stage::Done) else { unreachable!() };
         eprintln!("[play] retry cancel via={via}");
+        loading_log("hide reason=cancel");
         let (arrived, thread) = s.cancel();
         if let Some(st) = arrived {
             drop(st.view);
@@ -2030,27 +2067,32 @@ impl Retrying {
                 }
                 eprintln!("[play] playing after retry (attempt {}) start_ms={ms}", self.attempt);
                 let mut p = Player::new(st.view, st.cfg, rs, self.ctx.clone(), self.x11, false);
+                p.set_loading();
                 p.resume_script(script);
                 p.enable_retry(since);
                 p.report = st.report;
                 self.stage = Stage::Playing(Box::new(p), st.engine);
             }
             (Ok(st), None) => {
+                loading_log("hide reason=error");
                 drop(st.view);
                 (self.r.finish)(st.engine, "error");
                 self.fail("wgpu not available".into(), script);
             }
-            (Err(m), _) => self.fail(m, script),
+            (Err(m), _) => {
+                loading_log("hide reason=error");
+                self.fail(m, script);
+            }
         }
     }
 
-    /// "準備播放…" or the start error. `Esc` or `Q` (also from the test script) or Ctrl-C
-    /// cancels the start and closes the window. Repaints at the next script action and every
-    /// `START_POLL` (Ctrl-C and SIGTERM cannot wake the window).
+    /// The loading screen (REQ-UX-070) or the start error. `Esc` or `Q` (also from the test
+    /// script) or Ctrl-C cancels the start and closes the window. Repaints at the next script
+    /// action and every `START_POLL` (Ctrl-C and SIGTERM cannot wake the window).
     fn wait_screen(&mut self, ui: &mut egui::Ui, now: Instant) {
         let (msg, script) = match &mut self.stage {
-            Stage::Starting(_, script) => ("準備播放…\nEsc：取消".to_string(), script),
-            Stage::Failed(m, script) => (format!("無法播放：{m}\nEsc：關閉"), script),
+            Stage::Starting(_, script) => (None, script),
+            Stage::Failed(m, script) => (Some(format!("無法播放：{m}\nEsc：關閉")), script),
             _ => return,
         };
         while script.items.front().is_some_and(|(at, _)| now - script.t0 >= *at) {
@@ -2064,10 +2106,15 @@ impl Retrying {
         let next = script.items.front().map(|(at, _)| (script.t0 + *at).saturating_duration_since(now));
         self.ctx.request_repaint_after(next.map_or(START_POLL, |d| d.min(START_POLL)));
         let area = ui.max_rect();
-        let galley = ui.painter().layout(msg, FontId::proportional(FONT_WAIT), Color32::WHITE, area.width() * 0.8);
-        let rect = Rect::from_center_size(area.center(), galley.size() + Vec2::new(32.0, 24.0));
-        ui.painter().rect_filled(rect, RADIUS_WAIT, WAIT_BG);
-        ui.painter().galley(rect.min + Vec2::new(16.0, 12.0), galley, Color32::WHITE);
+        match msg {
+            None => paint_loading(ui, area, true),
+            Some(msg) => {
+                let galley = ui.painter().layout(msg, FontId::proportional(FONT_WAIT), Color32::WHITE, area.width() * 0.8);
+                let rect = Rect::from_center_size(area.center(), galley.size() + Vec2::new(32.0, 24.0));
+                ui.painter().rect_filled(rect, RADIUS_WAIT, WAIT_BG);
+                ui.painter().galley(rect.min + Vec2::new(16.0, 12.0), galley, Color32::WHITE);
+            }
+        }
         let esc = self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape) || i.consume_key(Modifiers::NONE, Key::Q));
         if esc || (self.r.interrupted)() {
             let via = if esc { "Esc" } else { "Ctrl-C" };
@@ -2418,6 +2465,31 @@ impl Drop for RepaintOnDrop {
     fn drop(&mut self) {
         self.0.request_repaint();
     }
+}
+
+/// `NFVIEW_UI_LAYOUT=1`: one `[ui] loading <what>` line of the loading screen (REQ-UX-070).
+fn loading_log(what: &str) {
+    if std::env::var("NFVIEW_UI_LAYOUT").is_ok_and(|v| v == "1") {
+        eprintln!("[ui] loading {what} epoch={:.3}", epoch());
+    }
+}
+
+/// The loading screen while a title starts (REQ-UX-070, `docs/design/UX-LOADING.md`): `rect`
+/// filled black when `fill`, and the spinner in its centre, one clockwise turn per
+/// `SPINNER_TURN`. No text. Asks for the next animation frame.
+pub(crate) fn paint_loading(ui: &egui::Ui, rect: Rect, fill: bool) {
+    use crate::theme::loading::{BG, FRAME, SPINNER, SPINNER_D, SPINNER_STROKE, SPINNER_SWEEP, SPINNER_TURN};
+    const STEPS: usize = 48;
+    let p = ui.painter();
+    if fill {
+        p.rect_filled(rect, 0.0, BG);
+    }
+    let turn = (ui.input(|i| i.time) / SPINNER_TURN.as_secs_f64()).fract() as f32;
+    let (start, sweep) = (turn * std::f32::consts::TAU, SPINNER_SWEEP.to_radians());
+    let (c, r) = (rect.center(), (SPINNER_D - SPINNER_STROKE) / 2.0);
+    let points = (0..=STEPS).map(|k| c + r * Vec2::angled(start + sweep * k as f32 / STEPS as f32)).collect();
+    p.add(egui::Shape::line(points, Stroke::new(SPINNER_STROKE, SPINNER)));
+    ui.ctx().request_repaint_after(FRAME);
 }
 
 /// Wall clock in Unix seconds, to line up log lines with an outside test driver.

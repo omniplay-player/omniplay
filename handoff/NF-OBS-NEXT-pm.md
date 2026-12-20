@@ -82,6 +82,7 @@
 | 25 | 觀看進度：播預告 30 秒再返回。記錄「繼續觀看」排有沒有出現這部片或改變位置，這部片的詳細視窗播放鍵文字有沒有變成「繼續播放」 | `handoff/UX-TRAILER-BTN-obs-sa.md` D | sa（REQ-UX-072） |
 | 26 | 預告的播放畫面：有沒有下一集按鈕、選集清單、跳過按鈕 | `handoff/UX-TRAILER-BTN-obs-sa.md` E | sa（REQ-UX-072） |
 | 31 | 預告的 manifest 請求（lead 決定 119 第 3 點）：網頁版播預告時送的、沒有 `licensed` 的 `/playapi/cadmium/manifest/1`，記錄請求本文的鍵名（是不是 MSL 包裝），與 `viewableIds` 和詳細視窗資料的 `promoVideo.id` 是否相同。只記鍵名與「相同或不同」，不記值與 id。只用網頁版本身會送的請求。和 `docs/qa/NF-OBS-TRAILER.md`「下次要補的項目」的第 19 項一起做 | lead 決定 119 | lead，sa（REQ-UX-072）。UX-TRAILER-BTN 的派工前提 |
+| 52 | Netflix 首頁與詳細視窗：點卡片各位置的行為（直接播放或開詳細視窗）。用 CDP 讀游標下的元素（`document.elementFromPoint` 最近的 `a` 的 `href` 形式：`/watch/<id>` 或 `?jbv=<id>`；`role`、`aria-label`、游標形狀）。位置：(a) 一般排的卡片，還沒展開；(b) 同 1 張卡片展開後的圖片／預告區、播放鍵、資訊區（片名、標籤列）、展開鍵；(c) 「繼續觀看」排的卡片，還沒展開與展開後，位置同 (a)、(b)；(d) 詳細視窗的上方圖片區、播放鍵、集的列（只記 `href` 或按鈕屬性）。判讀：`/watch/` 記「直接播放」，`?jbv=` 或展開鍵記「開詳細視窗」，其他記「不確定」。只有「不確定」的位置可以實點 1 次：先向 lead 申請租約（`tools/nflease.py`），10 秒內離開，確認 license 已釋放。各位置記 1 行（位置、判讀、依據），不記片名與 id。可以和第 48～51 項同一次做 | lead `wt/lead-build/click-play-1220-pm-qa.md`，2026-12-20（使用者：點了直接播放，不要中間顯示集數） | sa（REQ-BRW-020、REQ-UX-004），pm（UX-CLICK-PLAY 的前提） |
 
 ## 規則
 
@@ -89,4 +90,4 @@
 - TD-NF-HOME-PINOT（PR #351）的 qa 帳號實測和第 18～27 項用同一次 Netflix 租約。
 - 只記版面、欄位名稱與數值。不截服務內容的畫面，不記帳號資料。
 - 觀察腳本在寫入檔案或印出前，就過濾 license 內容的值（例如 manifest 本文的 `common.challenge`、license 請求與回應的本文）。只記鍵名（lead 決定 127 第 3 點，2026-12-19）。
-- 第 1～5、7～9、11～51 項的結果出來前，這些項目對應的程式不改。
+- 第 1～5、7～9、11～52 項的結果出來前，這些項目對應的程式不改。

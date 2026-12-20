@@ -1456,6 +1456,9 @@ pub struct DetailsState {
     pub auto_season: bool,
     /// The keyboard focus is on the 我的清單 button (`Tab`, UX-MYLIST): `Enter` presses it.
     pub list_focus: bool,
+    /// Loaded for a direct play from the home page (DEF-PLAY-OPENS-DETAIL, lead decision 133):
+    /// only data, not on the page stack. The play ends back on the home page.
+    pub direct: bool,
 }
 
 impl DetailsState {
@@ -2811,6 +2814,7 @@ impl Model {
         self.play_unattended = 0;
         let Some(d) = self.details.as_mut() else { return };
         let title = d.key.clone();
+        let direct = if d.direct { " direct=true" } else { "" };
         let id = if d.item.kind == Kind::Show {
             let i = ep.unwrap_or(d.ep_focus);
             let Some(e) = d.episodes.get(i).filter(|_| d.ep_load == Some(Load::Ready)) else {
@@ -2826,7 +2830,7 @@ impl Model {
         } else {
             title.clone()
         };
-        self.log(now, format!("play request id={} title={}", id.id, title.id));
+        self.log(now, format!("play request id={} title={}{direct}", id.id, title.id));
         self.play = Some(PlayReq { id, title });
     }
 
@@ -2967,17 +2971,74 @@ impl Model {
 
     /// Back on the details page after a playback (or a cancelled or failed start): read the
     /// details again (the cache was cleared by `Source::after_play`). Page, season and focus
-    /// stay as they were.
+    /// stay as they were. A direct play (`DetailsState::direct`): back on the home page as it
+    /// was, its details dropped.
     pub fn after_play(&mut self, now: Instant) {
+        if self.details.as_ref().is_some_and(|d| d.direct) {
+            let id = self.drop_direct();
+            self.log(now, format!("page=home back from play id={id} top={}", self.home.top));
+            self.log_focus(now);
+            return;
+        }
+        self.after_play_next(now);
+    }
+
+    /// `after_play` when the next episode plays from here (UX-NEXT): the details stay, also those
+    /// of a direct play (the next episode reads them), and are read again.
+    pub fn after_play_next(&mut self, now: Instant) {
         let Some(d) = self.details.as_mut() else { return };
         let id = d.key.clone();
         d.since = now;
-        let line = format!("page=details back from play id={} season={} episode={}", id.id, d.season, d.ep_focus);
+        let line = if d.direct {
+            format!("details kept for the next episode id={} (direct)", id.id)
+        } else {
+            format!("page=details back from play id={} season={} episode={}", id.id, d.season, d.ep_focus)
+        };
         self.log(now, line);
         self.send(Job::Details(id), false);
     }
 
+    /// A start of a direct play failed: back on the home page (`after_play`). Else nothing.
+    pub fn after_direct(&mut self, now: Instant) {
+        if self.details.as_ref().is_some_and(|d| d.direct) {
+            self.after_play(now);
+        }
+    }
+
+    /// A direct play waits for its details (and episodes) or for the app to take its request:
+    /// the loading screen, not the page (REQ-UX-070).
+    pub fn direct_wait(&self) -> bool {
+        self.details.as_ref().is_some_and(|d| d.direct) && (self.home.head.play_pending.is_some() || self.play.is_some())
+    }
+
+    /// `Esc` while a direct play waits for its details: no play, the home page as it was.
+    pub fn direct_cancel(&mut self, now: Instant) {
+        if !self.direct_wait() {
+            return;
+        }
+        let id = self.drop_direct();
+        self.log(now, format!("play direct cancel id={id}"));
+    }
+
+    /// Drop the details of a direct play (and its requests in flight). Returns its id.
+    fn drop_direct(&mut self) -> String {
+        self.bump(Slot::Details);
+        self.bump(Slot::Episodes);
+        self.home.head.play_pending = None;
+        self.play = None;
+        self.play_first = None;
+        self.details.take().map(|d| d.key.id).unwrap_or_default()
+    }
+
     pub fn open_details(&mut self, service: ServiceId, t: TitleRef, now: Instant) {
+        let (id, show) = self.load_details(service, t, false, now);
+        self.stack.push(PageKind::Details);
+        self.log(now, format!("page=details open id={} kind={}", id.id, if show { "show" } else { "movie" }));
+    }
+
+    /// Read the details of `t` (and the seasons of a show) into `details`; `direct`: for a
+    /// direct play, not shown. Returns its key and whether it is a show.
+    pub(crate) fn load_details(&mut self, service: ServiceId, t: TitleRef, direct: bool, now: Instant) -> (TitleKey, bool) {
         self.play_first = None;
         self.home.head.play_pending = None;
         self.bump(Slot::Details);
@@ -3002,13 +3063,13 @@ impl Model {
             pick: None,
             auto_season: true,
             list_focus: false,
+            direct,
         });
-        self.stack.push(PageKind::Details);
-        self.log(now, format!("page=details open id={} kind={}", id.id, if show { "show" } else { "movie" }));
         self.send(Job::Details(id.clone()), false);
         if show {
-            self.send(Job::Seasons(id), false);
+            self.send(Job::Seasons(id.clone()), false);
         }
+        (id, show)
     }
 
     pub fn select_season(&mut self, i: usize, now: Instant) {
@@ -4228,10 +4289,16 @@ impl App {
         self.sync_starting();
     }
 
-    /// The loading screen of a start shows instead of the page (REQ-UX-070). The transition has
-    /// its own (`transit_frame`).
+    /// The loading screen of a start shows instead of the page (REQ-UX-070), from the press of
+    /// a direct play on (its details load first, `direct_wait`). The transition has its own
+    /// (`transit_frame`).
     fn starting_screen(&self) -> bool {
-        self.flow.transit.is_none() && matches!(self.mode, Mode::Starting(_) | Mode::Waiting(_))
+        self.flow.transit.is_none() && (matches!(self.mode, Mode::Starting(_) | Mode::Waiting(_)) || self.direct_wait())
+    }
+
+    /// A direct play from the home page waits for its details (DEF-PLAY-OPENS-DETAIL).
+    fn direct_wait(&self) -> bool {
+        self.flow.transit.is_none() && matches!(self.mode, Mode::Browse) && self.model.direct_wait()
     }
 
     /// The loading screen of a start of `kind` (`play`, `next`) shows (REQ-UX-070):
@@ -4367,6 +4434,8 @@ impl App {
         if self.flow.transit.is_some() {
             return self.transit_fail(NOT_WIRED.to_string(), now);
         }
+        // A direct play: back on the home page, the notice over it.
+        self.model.after_direct(now);
         self.model.notice = Some((NOT_WIRED.to_string(), now));
     }
 
@@ -4466,6 +4535,7 @@ impl App {
         if self.flow.transit.is_some() {
             return self.transit_fail(msg.to_string(), now);
         }
+        self.model.after_direct(now);
         self.model.notice = Some((format!("無法播放：{msg}"), now));
     }
 
@@ -4565,7 +4635,11 @@ impl App {
         set_style(&self.ctx);
         // After the finish (it can take a while): its own time.
         let now = Instant::now();
-        self.model.after_play(now);
+        if next.is_some() {
+            self.model.after_play_next(now);
+        } else {
+            self.model.after_play(now);
+        }
         self.unattended = 0;
         if let Some((n, carry)) = next {
             // `license released` is in the `play end` line above; the next start comes after it.
@@ -5336,6 +5410,14 @@ impl App {
             }
             return;
         }
+        if self.direct_wait() {
+            // The loading screen while the details of a direct play load: the same keys.
+            if self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                self.loading_hide("cancel", now);
+                self.model.direct_cancel(now);
+            }
+            return;
+        }
         // A full-screen menu (profiles, with its PIN box) or dialog takes the keys: the 瀏覽 menu
         // closes, whatever opened the screen (review F3 of #271).
         if self.profiles.menu.is_some() || self.set.dialog.is_some() {
@@ -5804,8 +5886,9 @@ impl App {
             self.layout("mylist-card", line);
         }
         let b = hit?;
-        // 我的清單 keeps the card open: its button shows the new state.
-        if b != home::CardHit::MyList {
+        // 我的清單 keeps the card open: its button shows the new state. A direct play keeps it
+        // under the loading screen: the home page comes back as it was (DEF-PLAY-OPENS-DETAIL).
+        if !keeps_card(b) {
             self.close_card("click", now);
         }
         Some((h.service, h.item, b))
@@ -5841,7 +5924,7 @@ impl App {
     /// `Enter` on the focused button of the open card: as a click on it.
     fn card_enter(&mut self, now: Instant) {
         let (Some(h), Some(b)) = (self.hover.clone(), self.card_focus) else { return };
-        if b != home::CardHit::MyList {
+        if !keeps_card(b) {
             self.close_card("enter", now);
         }
         self.model.card_press(h.service, h.item, b, now);
@@ -6291,7 +6374,7 @@ impl eframe::App for App {
         }
         // `Tab` on the details page and an open card moves the app's focus (UX-MYLIST): egui
         // does not see it, so it puts no focus of its own on a widget.
-        if matches!(self.mode, Mode::Browse) && self.flow.transit.is_none() && (self.model.page() == PageKind::Details || self.card_full()) {
+        if matches!(self.mode, Mode::Browse) && !self.direct_wait() && self.flow.transit.is_none() && (self.model.page() == PageKind::Details || self.card_full()) {
             raw.events.retain(|e| match e {
                 Event::Key { key: Key::Tab, pressed, modifiers, .. } if !modifiers.ctrl && !modifiers.alt && !modifiers.command => {
                     if *pressed {
@@ -6307,8 +6390,13 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         crate::theme::log_window_inner(ui.ctx());
         let mut now = Instant::now();
+        let waited = self.direct_wait();
         for d in self.loader.poll() {
             self.model.apply(d, now);
+        }
+        // The details of a direct play failed: their page shows the error (`billboard_play_check`).
+        if waited && !self.direct_wait() {
+            self.loading_hide("error", now);
         }
         self.run_script(now);
         self.poll_start(frame.wgpu_render_state(), now);
@@ -6444,6 +6532,10 @@ impl eframe::App for App {
             self.close_card("page", now);
         }
         self.cursor();
+        // A direct play (the billboard or card 播放): the loading screen from the press on.
+        if self.direct_wait() {
+            self.loading_show("play", now);
+        }
         // Enter or a click on this page asked to play (or the next episode, in the transition).
         if let Some(req) = self.model.play.take()
             && matches!(self.mode, Mode::Browse)
@@ -6515,6 +6607,11 @@ impl eframe::App for App {
             self.ctx.request_repaint_after(w);
         }
     }
+}
+
+/// A press on the open card that leaves it open: 我的清單, and the direct plays (播放, the picture).
+fn keeps_card(b: home::CardHit) -> bool {
+    matches!(b, home::CardHit::MyList | home::CardHit::Play | home::CardHit::Picture)
 }
 
 /// A key that closes the open 瀏覽 menu before it runs: all but the arrows, Enter and Esc.
@@ -10654,5 +10751,108 @@ mod tests {
         let w = inject(ServiceId::Netflix, Arc::new(fake()));
         let got = w.current(&["89303".into(), "81000".into()]).unwrap();
         assert_eq!(got.iter().map(|(id, c)| (id.as_str(), c.id.as_str(), c.number)).collect::<Vec<_>>(), [("89303", "89303103", Some(3))]);
+    }
+
+    /// DEF-PLAY-OPENS-DETAIL (lead decision 133): 播放 of a card plays a show without its
+    /// details page, the episode the card shows (REQ-UX-011). The play ends on the home page as
+    /// it was: focus, scroll, no details.
+    #[test]
+    fn direct_play_card_show() {
+        let f = fake();
+        let (mut m, t) = ready_model(&f);
+        let row = m.home.rows.iter().position(|r| r.row.name == "卡片測試").unwrap();
+        let show = m.home.rows[row].row.items[1].clone();
+        m.want_current(ServiceId::Netflix, vec![show.id.clone()], "card", t);
+        settle(&mut m, &f, t);
+        let cur = m.card_progress(ServiceId::Netflix, &show, false, true).1.map(|e| e.id.clone()).expect("the card's episode");
+        for _ in 0..6 {
+            m.move_focus(Dir::Down, t);
+        }
+        m.move_focus(Dir::Right, t);
+        let state = |m: &Model| (m.home.focus, m.home.top, m.home.rows[m.home.focus].col, m.home.rows[m.home.focus].left, m.home.head.focus);
+        let before = state(&m);
+        assert!(before.1 > 0, "scrolled");
+        m.card_press(ServiceId::Netflix, show.clone(), home::CardHit::Play, t);
+        assert!(m.direct_wait() && m.play.is_none(), "waits for the details");
+        assert_eq!(m.page(), PageKind::Home);
+        settle(&mut m, &f, t);
+        assert_eq!((m.page(), m.stack.len()), (PageKind::Home, 1), "no details page");
+        let p = m.play.take().expect("play request");
+        assert_eq!((p.title.id.as_str(), p.id.id.as_str()), (show.id.as_str(), cur.as_str()));
+        assert!(m.logs.iter().any(|l| l.contains(&format!("play request id={cur} title={} direct=true", show.id))), "{:?}", m.logs);
+        assert!(!m.logs.iter().any(|l| l.contains("page=details open")));
+        // The app started it (`play` taken): no wait now.
+        assert!(!m.direct_wait());
+        m.after_play(t);
+        assert_eq!((m.page(), m.details.is_none(), state(&m)), (PageKind::Home, true, before));
+        assert!(m.logs.iter().any(|l| l.contains(&format!("page=home back from play id={}", show.id))));
+        assert!(!m.logs.iter().any(|l| l.contains("page=details back from play")));
+        assert!(m.out.is_empty(), "no details read again");
+    }
+
+    /// DEF-PLAY-OPENS-DETAIL: the picture of the open card plays as 播放 (UX-CLICK-PLAY); a next
+    /// episode keeps the details of a direct play (`after_play_next`).
+    #[test]
+    fn direct_play_picture_and_next() {
+        let f = fake();
+        let (mut m, t) = ready_model(&f);
+        let row = m.home.rows.iter().position(|r| r.row.name == "卡片測試").unwrap();
+        let show = m.home.rows[row].row.items[1].clone();
+        m.card_press(ServiceId::Netflix, show.clone(), home::CardHit::Picture, t);
+        settle(&mut m, &f, t);
+        assert_eq!(m.page(), PageKind::Home);
+        assert!(m.play.take().is_some());
+        assert!(m.logs.iter().any(|l| l.contains(&format!("card picture id={}", show.id))));
+        m.after_play_next(t);
+        assert!(m.details.as_ref().is_some_and(|d| d.direct), "kept for the next episode");
+        assert_eq!(m.page(), PageKind::Home);
+        settle(&mut m, &f, t);
+        // The transition ends (`transit_back`, or the play of the next one ends).
+        m.after_play(t);
+        assert_eq!((m.page(), m.details.is_none()), (PageKind::Home, true));
+    }
+
+    /// DEF-PLAY-OPENS-DETAIL: `Esc` while the details load: no play, nothing left. A failed
+    /// load: the details page with its error (retry there).
+    #[test]
+    fn direct_play_cancel_and_failed() {
+        let mut f = fake();
+        let (mut m, t) = ready_model(&f);
+        let movie = m.home.rows.iter().flat_map(|r| &r.row.items).find(|i| i.kind == Kind::Movie).unwrap().clone();
+        m.card_press(ServiceId::Netflix, movie.clone(), home::CardHit::Play, t);
+        assert!(m.direct_wait());
+        m.direct_cancel(t);
+        settle(&mut m, &f, t);
+        assert_eq!((m.page(), m.details.is_none(), m.play.is_none(), m.direct_wait()), (PageKind::Home, true, true, false));
+        assert!(m.logs.iter().any(|l| l.ends_with(&format!("play direct cancel id={}", movie.id))));
+        f.fail.push(FakeFail::parse("details:0:3600").unwrap());
+        m.card_press(ServiceId::Netflix, movie.clone(), home::CardHit::Play, t);
+        settle(&mut m, &f, t);
+        assert_eq!(m.page(), PageKind::Details, "the error on the details page");
+        let d = m.details.as_ref().unwrap();
+        assert!(matches!(d.load, Load::Failed(_)) && !d.direct);
+        assert!(m.failed() && m.play.is_none() && !m.direct_wait());
+        assert!(m.logs.iter().any(|l| l.contains(&format!("billboard play dropped id={}", movie.id))));
+        // Its retry works there; the play from the page then ends back on it.
+        f.fail.clear();
+        m.retry("click", t);
+        settle(&mut m, &f, t);
+        assert_eq!(m.details.as_ref().unwrap().load, Load::Ready);
+        m.after_play(t);
+        assert_eq!(m.page(), PageKind::Details);
+    }
+
+    /// DEF-PLAY-OPENS-DETAIL: the loading screen shows from the press of a direct play (before
+    /// the start); `Esc` cancels it and the home page comes back.
+    #[test]
+    fn direct_play_loading_screen_and_esc() {
+        let mut app = wheel_app();
+        let item = app.model.home.rows[0].row.items[0].clone();
+        app.model.card_press(ServiceId::Netflix, item.clone(), home::CardHit::Play, Instant::now());
+        assert!(app.starting_screen(), "the loading screen while the details load");
+        let esc = Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        scroll_pass(&mut app, vec![esc], Instant::now());
+        assert!(!app.starting_screen() && app.model.details.is_none() && app.model.page() == PageKind::Home);
+        assert!(app.model.logs.iter().any(|l| l.contains(&format!("play direct cancel id={}", item.id))));
     }
 }

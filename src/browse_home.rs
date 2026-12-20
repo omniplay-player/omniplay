@@ -237,7 +237,8 @@ pub struct Head {
     pub billboards: BTreeMap<ServiceId, Billboard>,
     /// None: the focus is on the rows.
     pub focus: Option<Focus>,
-    /// "播放" of the billboard: play this title once its details page has what a play needs.
+    /// "播放" of the billboard or the card: play this title once its details (loaded without
+    /// the page, `DetailsState::direct`) have what a play needs.
     pub play_pending: Option<TitleKey>,
 }
 
@@ -340,23 +341,24 @@ impl Model {
         true
     }
 
-    /// A billboard button (click or `Enter`): open the details page of the title; "播放" also
-    /// plays it from there (`billboard_play_check`).
+    /// A billboard button (click or `Enter`): "播放" plays the title without its details page
+    /// (`open_then_play`), "更多資訊" opens the page.
     pub fn billboard_press(&mut self, b: BbButton, now: Instant) {
         let Some((service, item)) = self.home.head.shown().map(|(s, bb)| (s, bb.item.clone())) else { return };
         self.log(now, format!("billboard {} id={}", b.name(), item.id));
         self.open_then_play(service, item, b == BbButton::Play, now);
     }
 
-    /// Open the details page of `item`; with `play`, play it from there once the page has what
-    /// a play needs (`billboard_play_check`).
+    /// Open the details page of `item`; with `play`, read its details without the page and play
+    /// it once they have what a play needs (`billboard_play_check`, DEF-PLAY-OPENS-DETAIL).
     fn open_then_play(&mut self, service: ServiceId, item: crate::catalog::TitleRef, play: bool, now: Instant) {
-        let key = TitleKey::new(service, item.id.clone());
-        self.open_details(service, item, now);
-        if play {
-            self.home.head.play_pending = Some(key);
-            self.billboard_play_check(now);
+        if !play {
+            return self.open_details(service, item, now);
         }
+        let (key, show) = self.load_details(service, item, true, now);
+        self.log(now, format!("play direct load id={} kind={}", key.id, if show { "show" } else { "movie" }));
+        self.home.head.play_pending = Some(key);
+        self.billboard_play_check(now);
     }
 
     /// A button of the open card (UX-CARD, REQ-UX-004): 播放 and 更多資訊 as the billboard
@@ -365,14 +367,14 @@ impl Model {
         self.log(now, format!("card {} id={}", b.name(), item.id));
         match b {
             CardHit::MyList => self.list_press(service, &item, "card", now),
-            CardHit::Play => self.open_then_play(service, item, true, now),
+            CardHit::Play | CardHit::Picture => self.open_then_play(service, item, true, now),
             CardHit::Info | CardHit::Open => self.open_then_play(service, item, false, now),
         }
     }
 
-    /// The details page of a billboard "播放" has loaded more: play once the details (and for a
-    /// show the episodes of its first season) are there, as `Enter` on the details page would.
-    /// A failed load or another page drops the play; the details page stays.
+    /// The details of a billboard or card "播放" have loaded more: play once the details (and
+    /// for a show the episodes of its first season) are there, as `Enter` on the details page
+    /// would. A failed load drops the play and shows the details page with its error.
     pub(crate) fn billboard_play_check(&mut self, now: Instant) {
         let Some(want) = self.home.head.play_pending.clone() else { return };
         let state = match self.details.as_ref().filter(|d| d.key == want) {
@@ -393,6 +395,12 @@ impl Model {
             Err(why) => {
                 self.home.head.play_pending = None;
                 self.log(now, format!("billboard play dropped id={}: {why}", want.id));
+                // The error and its retry on the details page.
+                if let Some(d) = self.details.as_mut().filter(|d| d.direct) {
+                    d.direct = false;
+                    self.stack.push(PageKind::Details);
+                    self.log(now, format!("page=details open id={} (direct play failed)", want.id));
+                }
             }
         }
     }
@@ -1056,8 +1064,11 @@ pub enum CardHit {
     Play,
     MyList,
     Info,
-    /// A click on the card outside the buttons: as a click on the tile (the details page).
+    /// A click on the card outside the buttons and the picture: as a click on the tile (the
+    /// details page).
     Open,
+    /// A click on the picture of the card: as 播放 (UX-CLICK-PLAY, NF-OBS-1220 item 52).
+    Picture,
 }
 
 impl CardHit {
@@ -1067,6 +1078,7 @@ impl CardHit {
             CardHit::MyList => "mylist",
             CardHit::Info => "info",
             CardHit::Open => "open",
+            CardHit::Picture => "picture",
         }
     }
 }
@@ -1383,7 +1395,7 @@ fn card_button(ui: &mut egui::Ui, r: Rect, hit: CardHit, id: egui::Id, list: Opt
             p.line_segment([Pos2::new(c.x - d, c.y), Pos2::new(c.x + d, c.y)], s);
             p.line_segment([Pos2::new(c.x, c.y - d), Pos2::new(c.x, c.y + d)], s);
         }
-        CardHit::Info | CardHit::Open => {
+        CardHit::Info | CardHit::Open | CardHit::Picture => {
             p.line_segment([Pos2::new(c.x - d, c.y - d * 0.4), Pos2::new(c.x, c.y + d * 0.5)], s);
             p.line_segment([Pos2::new(c.x, c.y + d * 0.5), Pos2::new(c.x + d, c.y - d * 0.4)], s);
         }
@@ -1416,8 +1428,11 @@ pub fn draw_card(ctx: &egui::Context, area: Rect, h: &Hover, v: &CardView, t: f3
         // `CARD_LIVE` on it goes to the card, before that it is eaten (`card_click`, logged by
         // the caller). Where the press was does not matter (DEF-DIALOG-SPEED, qa). A card that
         // shrinks takes nothing.
-        if live && ui.interact(frame, egui::Id::unique("home-card-body"), Sense::click()).clicked() && full {
-            hit = Some(CardHit::Open);
+        if live {
+            let body = ui.interact(frame, egui::Id::unique("home-card-body"), Sense::click());
+            if body.clicked() && full {
+                hit = Some(if body.interact_pointer_pos().is_some_and(|p| pic.contains(p)) { CardHit::Picture } else { CardHit::Open });
+            }
         }
         let p = ui.painter().clone();
         // The card corners grow from the tile's; the picture keeps round top corners only.
@@ -1694,10 +1709,13 @@ mod tests {
 
     #[test]
     fn card_click_by_release_frame() {
+        // The picture plays (UX-CLICK-PLAY); the part under it opens the details.
         let pic = |pic: Rect, _: &[(CardHit, Rect)]| pic.center();
-        assert_eq!(card_click_frames(pic, 0.96, 0.985), Some(CardHit::Open), "press 0.96, release 0.985");
+        assert_eq!(card_click_frames(pic, 0.96, 0.985), Some(CardHit::Picture), "press 0.96, release 0.985");
         assert_eq!(card_click_frames(pic, 0.90, 0.96), None, "press 0.90, release 0.96: eaten");
-        assert_eq!(card_click_frames(pic, 0.99, 0.99), Some(CardHit::Open), "press and release 0.99");
+        assert_eq!(card_click_frames(pic, 0.99, 0.99), Some(CardHit::Picture), "press and release 0.99");
+        let info = |pic: Rect, b: &[(CardHit, Rect)]| Pos2::new(pic.center().x, b.iter().map(|(_, r)| r.bottom()).fold(pic.bottom(), f32::max) + 8.0);
+        assert_eq!(card_click_frames(info, 0.99, 0.99), Some(CardHit::Open), "the info part");
         // The play button: at the place it has at the full size, the same from `t` 0.9 on.
         let play = |_: Rect, b: &[(CardHit, Rect)]| b.iter().find(|(h, _)| *h == CardHit::Play).map(|(_, r)| r.center()).unwrap();
         assert_eq!(card_click_frames(play, 0.96, 0.985), Some(CardHit::Play));
@@ -2121,18 +2139,21 @@ mod tests {
         m.back(t);
         m.billboard_press(BbButton::Play, t);
         assert_eq!(m.play, None, "waits for the details");
+        assert_eq!(m.page(), PageKind::Home, "no details page (DEF-PLAY-OPENS-DETAIL)");
         settle(&mut m, &f, t);
         let p = m.play.take().expect("play request");
         assert_eq!((p.id.id.as_str(), p.title.id.as_str()), ("81005", "81005"));
-        assert_eq!(m.page(), PageKind::Details, "plays from the details page");
+        assert_eq!((m.page(), m.stack.len()), (PageKind::Home, 1), "plays from the home page");
         assert!(logged(&m, "billboard play id=81005"));
+        assert!(logged(&m, "play request id=81005 title=81005 direct=true"));
+        m.after_play(t);
+        assert!(m.details.is_none() && logged(&m, "page=home back from play id=81005"));
         // Esc before the details came: no play later.
-        m.back(t);
         m.billboard_press(BbButton::Play, t);
-        m.back(t);
+        m.direct_cancel(t);
         settle(&mut m, &f, t);
-        assert_eq!(m.play, None);
-        assert!(logged(&m, "billboard play dropped id=81005"));
+        assert_eq!((m.play.is_none(), m.details.is_none(), m.page()), (true, true, PageKind::Home));
+        assert!(logged(&m, "play direct cancel id=81005"));
     }
 
     #[test]

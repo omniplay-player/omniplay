@@ -2582,3 +2582,15 @@ sa 寫成「先停止這個慣性，再從目前的位置照滾輪慣性開始�
 3. **前提改變：** UX-LOADING 不再等 NF-OBS-NEXT 第 11 項（那一項要在網頁版播正片，還在等使用者決定）。TD-UI-THEME 已 Done。第 11 項的結果出來後，designer 再調轉圈圖示的大小、位置與到第 1 格的過場。
 4. **REQ：** sa 改 REQ-UX-070：暫定版面改成上面第 1 點，拿掉「下方 1 行『Esc：取消』」。驗收 (1)～(6) 保留，畫面判定改用第 1 點。
 5. **派工：** UI 任務，派 design-N。Scope 由設計文件定（`src/ui.rs` 的開始階段、`src/browse.rs` 的對應註解與測試字串、`docs/usage.md`）。不擋 0.6.0 切線，版本由 pm 排。
+
+### lead 決定 133：直接播放不經過詳細頁；集簡介空白先觀察（DEF-PLAY-OPENS-DETAIL、DEF-EP-NOTITLE，2026-12-20）
+
+依據：`docs/triage/DEF-PLAY-OPENS-DETAIL.md`、`docs/triage/DEF-EP-NOTITLE.md`。
+
+1. **DEF-PLAY-OPENS-DETAIL：** 照 triage 第 4 節做。主打區「播放」與展開卡片 ▶ 只讀詳細資料，不把詳細頁放進頁面堆疊。播放結束、取消或開始失敗後回到首頁，焦點與捲動位置不變。讀取失敗時才開詳細頁顯示錯誤。
+2. **順序：** 本缺陷在 UX-LOADING（issue #400）合併之後派，基底是合併後的 main。按下 ▶ 到開始播放之間，直接用 UX-LOADING 的載入畫面（`loading show kind=play` 從按下時開始）。理由：2 個任務改同 1 段開始播放的流程，同時改會衝突；本缺陷需要的等待畫面就是 UX-LOADING 的畫面。派 swe-N（改的是流程，不只是畫面）。
+3. **REQ：** sa 在 REQ-UX-001、REQ-UX-004 補：直接播放時不顯示詳細頁，播放結束回到首頁。REQ-BRW-024「回到詳細頁」只適用從詳細頁開始的播放。
+4. **DEF-EP-NOTITLE：** 集名「第 N 集」是服務的資料，照 REQ-UX-006，不改。簡介空白先觀察（triage 第 2 節）：
+   - triage 準備診斷 build（`episodes()` 印鍵名、`$type`、有沒有值、字數，不印值；`EPISODE_FIELDS` 暫時加 `regularSynopsis`）。triage 不送 Netflix 請求。
+   - qa 用租約執行診斷 build，只送目錄請求，不播放。同 1 次做網頁版第 2 項（9336，不點海報）。
+   - 結果照 triage 的判讀表，交 lead 決定修正。`regularSynopsis` 是英文時，不顯示（介面語言與服務的語言設定不同的文字不混用），改走 GraphQL 的方向另外決定。

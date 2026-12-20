@@ -19,6 +19,7 @@
 - DEF-WHEEL-SMOOTH：候補，切線前 PR #394 review PASS（2026-12-20），改列進目標任務。
 - DEF-WHEEL-INERTIA：候補，切線前 PR #396 review PASS（2026-12-20），改列進目標任務。
 - DEF-DIALOG-SPEED：候補，切線前 PR #398 review PASS（2026-12-20），改列進目標任務。
+- UX-LOADING：改成 0.6.0 候補（pm，2026-12-20，lead 決定 132）。前提拿掉 NF-OBS-NEXT 第 11 項，sa 已改 REQ-UX-070，可以派工。
 - UX-DETAIL-FILL（pm，2026-12-19）：0.7.0，不擋 0.6.0。從 UX-STYLE-DETAIL 拆出。
 - 0.7.0（pm，2026-12-19，NF-OBS-1219 之後）：UX-DETAIL-FILL-NF、UX-DETAIL-SIMILAR、UX-DETAIL-COLLECTION、UX-DETAIL-EPROWS 依賴 PR #380，0.6.0 切線後派（順序：0.6.0 切線 → #370 → #374 → #380 → #388 → UX-DETAIL-FILL-NF → UX-DETAIL-SIMILAR → UX-DETAIL-COLLECTION、UX-DETAIL-EPROWS；2026-12-20）；UX-TRAILER-BTN 從條件式改成 0.7.0，可以派工。
 - Windows 移植（pm，2026-12-19，lead 決定 124）：不擋 0.6.0。X1-WIN-T0、X1-WIN-T1E、X1-WIN-T3P 是實測，不列版本。X1-windows-build、X1-windows-mfprobe 是 0.7.0 候補（T1-E 與 lead 的 L3、L4 決定之後才派）。X1-windows-play、X1-windows-ui 是條件式，T3-P 可行時才派。

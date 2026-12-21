@@ -500,6 +500,8 @@ enum Hit {
     Season(usize),
     Episode(usize),
     Trailer,
+    /// A card of the "類似影片" section (UX-DETAIL-SIMILAR).
+    Similar(usize),
 }
 
 /// The 16:9 `uv` that covers `r` (cut at the top and bottom, or at the sides).
@@ -580,7 +582,7 @@ pub struct Shown {
 
 /// One info line (`info_lines`) from (`x`, `y`): its parts `FACT_GAP` apart, centred on the line.
 /// Returns its height.
-fn draw_facts(p: &egui::Painter, x: f32, y: f32, facts: &[Fact]) -> f32 {
+pub(crate) fn draw_facts(p: &egui::Painter, x: f32, y: f32, facts: &[Fact]) -> f32 {
     let galleys: Vec<_> = facts
         .iter()
         .map(|f| match f {
@@ -942,7 +944,7 @@ fn content(ui: &mut egui::Ui, panel: Rect, top: f32, pg: &Page, tex: &mut dyn Fn
     // sections (similar titles, ...) go here, in the same scroll range.
     if d.item.kind != Kind::Show {
         fit.head = info_bottom - top;
-        let end = below(ui, left, top, info_bottom, d, drag, &mut fit, &mut hit);
+        let end = below(ui, panel, left, top, info_bottom, d, tex, drag, &mut fit, &mut hit, &mut layout);
         fit.tail = end - info_bottom - n as f32 * EP_H;
         shown.layout = Some(layout.join(" "));
         return (hit, fit);
@@ -1059,7 +1061,7 @@ fn content(ui: &mut egui::Ui, panel: Rect, top: f32, pg: &Page, tex: &mut dyn Fn
             list_top + n as f32 * EP_H
         }
     };
-    let end = below(ui, left, top, end, d, drag, &mut fit, &mut hit);
+    let end = below(ui, panel, left, top, end, d, tex, drag, &mut fit, &mut hit, &mut layout);
     fit.tail = end - list_top - n as f32 * EP_H;
     shown.layout = Some(layout.join(" "));
     (hit, fit)
@@ -1069,7 +1071,19 @@ fn content(ui: &mut egui::Ui, panel: Rect, top: f32, pg: &Page, tex: &mut dyn Fn
 /// at `top` (design 4.3). Returns the content bottom. A new section (similar titles, ...) goes
 /// here: it adds its height, in the same scroll range.
 #[allow(clippy::too_many_arguments)]
-fn below(ui: &mut egui::Ui, left: f32, top: f32, mut y: f32, d: &DetailsState, drag: &mut EpDrag, fit: &mut PageFit, hit: &mut Option<Hit>) -> f32 {
+fn below(
+    ui: &mut egui::Ui,
+    panel: Rect,
+    left: f32,
+    top: f32,
+    mut y: f32,
+    d: &DetailsState,
+    tex: &mut dyn FnMut(&egui::Context, &TitleKey, &Image) -> Option<egui::TextureId>,
+    drag: &mut EpDrag,
+    fit: &mut PageFit,
+    hit: &mut Option<Hit>,
+    layout: &mut Vec<String>,
+) -> f32 {
     if d.data.as_ref().is_some_and(|x| x.extra.trailer_id.is_some()) {
         let (r, clicked) = draw_trailer(ui, left, y, d.trailer_focus);
         drag.trailer = Some(r);
@@ -1079,6 +1093,14 @@ fn below(ui: &mut egui::Ui, left: f32, top: f32, mut y: f32, d: &DetailsState, d
         }
         y += TRAILER_SECTION_H;
     }
+    // 類似影片 (UX-DETAIL-SIMILAR, REQ-UX-081 order: after the collection, before 關於): its
+    // height is `browse_similar::section_height`, 0 without cards.
+    let s = crate::browse_similar::draw_section(ui, panel, left, y, panel.right() - MARGIN - left, d.key.service, d.similar.cards(), tex);
+    if let Some(i) = s.clicked {
+        *hit = Some(Hit::Similar(i));
+    }
+    layout.push(s.layout);
+    y += s.height;
     y + PAGE_BOTTOM
 }
 
@@ -1101,6 +1123,7 @@ fn apply(m: &mut Model, hit: Option<Hit>, now: Instant, shown: Shown) -> Shown {
         }
         Some(Hit::Episode(i)) => m.request_play(Some(i), now),
         Some(Hit::Trailer) => m.trailer_press(now),
+        Some(Hit::Similar(i)) => m.similar_open(i, now),
         None => {}
     }
     shown

@@ -248,6 +248,17 @@ pub struct CurrentEp {
     pub bookmark_s: Option<u32>,
 }
 
+/// One card of the "類似影片" section of the details page (UX-DETAIL-SIMILAR, REQ-UX-012): the
+/// title (id, kind, name, 16:9 picture, length), its info texts and its synopsis.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Similar {
+    /// `poster`: the picture of the answer, None when it has none (the browse page then uses the
+    /// card picture of the same title it already has). `runtime_s`: the length of a movie.
+    pub item: TitleRef,
+    pub facts: TitleFacts,
+    pub synopsis: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Season {
     pub id: String,
@@ -494,6 +505,8 @@ struct State {
     site_stale: bool,
     /// Profile ids of the last `profiles` call, in list order (log lines use "profile #n").
     profile_ids: Vec<String>,
+    /// The kids profiles (`isKids`) of the last `profiles` call (`similars_body`).
+    kids_ids: Vec<String>,
     /// The Pinot rows of the home (None: the home came from `loco`).
     pinot: Option<PinotHome>,
 }
@@ -1295,6 +1308,36 @@ impl Catalog {
         Ok(self.titles_in("search", &g, ids))
     }
 
+    /// The "類似影片" of title `id` (UX-DETAIL-SIMILAR, REQ-UX-012, lead decision 74 way A): one
+    /// GraphQL `VideoDetailsModalSimilars`, the request the web UI sends when it opens a details
+    /// page. Not cached: one request per details page. HTTP 404 or 401 re-reads `/browse` and
+    /// tries once more, as `search_ids`. Logs one line of key names (`similars_diag`).
+    pub fn similars(&self, id: u64) -> Res<Vec<Similar>> {
+        let kids = {
+            let guid = msl::read_site(&self.site).profile_guid.clone();
+            self.lock().kids_ids.contains(&guid)
+        };
+        let body = similars_body(id, kids);
+        let mut refreshed = false;
+        loop {
+            let headers = similars_headers(&msl::read_site(&self.site), &self.cookies);
+            let (code, text) = self.post_retry("similars", catalog_gql::URL, &headers, &body)?;
+            match code {
+                200 => {
+                    let (items, diag) = parse_similars(&text)?;
+                    (self.log)(&diag);
+                    return Ok(items);
+                }
+                401 | 404 if !refreshed => {
+                    (self.log)(&format!("[catalog] similars: GraphQL HTTP {code}, reading /browse again"));
+                    self.refresh_site()?;
+                    refreshed = true;
+                }
+                c => return Err(CatalogError::Api(format!("similars: GraphQL HTTP {c}"))),
+            }
+        }
+    }
+
     /// The `continueWatching` row of the current home (fetched if needed), with its first page.
     /// None: this profile has no such row.
     pub fn continue_watching(&self) -> Res<Option<Row>> {
@@ -1740,6 +1783,111 @@ fn title_facts_in(g: &Value, v: &Value) -> TitleFacts {
     }
 }
 
+/// GraphQL operation of the "類似影片" of a details page (UX-DETAIL-SIMILAR,
+/// docs/qa/NF-OBS-1220.md item 49).
+pub(crate) const SIMILARS_OPERATION: &str = "VideoDetailsModalSimilars";
+/// Persisted query of `VideoDetailsModalSimilars`: a constant of the web UI seen 2026-12-20
+/// (NF-OBS-1220 item 49). A new web UI build can drop it; the section is then not shown.
+pub(crate) const SIMILARS_ID: &str = "a10fe1f8-67dd-433d-b9c5-71bcc06df2a1";
+pub(crate) const SIMILARS_VERSION: u32 = 102;
+
+/// JSON body of a `VideoDetailsModalSimilars` request for title `id`. The 6 `variables` keys
+/// are those of the web UI (NF-OBS-1220 item 49, names only). The values are **[不確定]**
+/// (docs/design/UX-DETAIL-SIMILAR.md section 7): `ids` the title id as a number (as Pinot
+/// `videoId`), `isKids` the current profile's `isKids`, the 2 switches true, `artworkContext`
+/// empty, `opaqueImageFormat` JPG (the format of the Falcor card pictures).
+pub(crate) fn similars_body(id: u64, kids: bool) -> String {
+    json!({
+        "operationName": SIMILARS_OPERATION,
+        "variables": {
+            "enableEntityCapabilityStates": true,
+            "provideCanonicalEntityView": true,
+            "artworkContext": {},
+            "ids": [id],
+            "isKids": kids,
+            "opaqueImageFormat": "JPG"
+        },
+        "extensions": {"persistedQuery": {"id": SIMILARS_ID, "version": SIMILARS_VERSION}}
+    })
+    .to_string()
+}
+
+/// Headers of a `VideoDetailsModalSimilars` request: the web UI GraphQL headers of the search
+/// request with this operation name and the home as the originating URL (as
+/// `catalog_pinot::headers`). No new identity value (lead decision 56).
+fn similars_headers(site: &Site, cookies: &Cookies) -> Vec<(&'static str, String)> {
+    let mut h = catalog_gql::headers(site, cookies, "");
+    for (k, v) in h.iter_mut() {
+        match *k {
+            "x-netflix.context.operation-name" => *v = SIMILARS_OPERATION.to_string(),
+            "x-netflix.request.originating.url" => *v = msl::BROWSE_URL.to_string(),
+            _ => {}
+        }
+    }
+    h
+}
+
+/// The cards of a `VideoDetailsModalSimilars` answer (`data.entities[]`, in answer order), and
+/// the diagnostic line `[catalog] similars n=<cards> keys=<sorted keys of the first entity>`
+/// (key names only, never a value or a title; `-`: no entity). An entity without a `videoId`, or
+/// of another kind than `Show` and `Movie`, is skipped. Missing fields are None.
+pub(crate) fn parse_similars(text: &str) -> Res<(Vec<Similar>, String)> {
+    let v: Value = serde_json::from_str(text).map_err(|_| CatalogError::Parse("similars: GraphQL answer is not JSON".into()))?;
+    if v.get("errors").and_then(Value::as_array).is_some_and(|e| !e.is_empty()) {
+        return Err(CatalogError::Api("similars: GraphQL error".into()));
+    }
+    let list = v.pointer("/data/entities").and_then(Value::as_array).ok_or_else(|| CatalogError::Parse("similars: no data.entities".into()))?;
+    let keys = list.first().and_then(Value::as_object).map(|o| {
+        let mut k: Vec<&str> = o.keys().map(String::as_str).collect();
+        k.sort_unstable();
+        k.join(",")
+    });
+    let items: Vec<Similar> = list.iter().filter_map(similar_entity).collect();
+    let diag = format!("[catalog] similars n={} keys={}", items.len(), keys.filter(|k| !k.is_empty()).unwrap_or_else(|| "-".into()));
+    Ok((items, diag))
+}
+
+/// One card of a GraphQL entity (`parse_similars`). Field names other than those of
+/// `title_facts` are **[不確定]** (docs/design/UX-DETAIL-SIMILAR.md section 7).
+fn similar_entity(e: &Value) -> Option<Similar> {
+    let kind = match e.get("__typename").and_then(Value::as_str) {
+        Some("Show") => Kind::Show,
+        Some("Movie") => Kind::Movie,
+        _ => return None,
+    };
+    let id = num(e.get("videoId"))?;
+    let text = |x: Option<&Value>| x.and_then(|x| x.as_str().or_else(|| x.get("text").and_then(Value::as_str))).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let synopsis = text(e.get("contextualSynopsis")).or_else(|| text(e.get("synopsis")));
+    Some(Similar {
+        item: TitleRef {
+            id: id.to_string(),
+            kind,
+            title: text(e.get("title")).unwrap_or_default(),
+            poster: entity_image(e),
+            runtime_s: secs(e.get("runtimeSec")).or_else(|| secs(e.get("runtime"))).filter(|&s| s > 0),
+            bookmark_s: None,
+        },
+        facts: title_facts(e),
+        synopsis,
+    })
+}
+
+/// The first picture of entity `e`: in key order, a top-level key with `art` or `image` in its
+/// name (case ignored) whose object has a `url` string (or whose `url` is one level below).
+/// Its `width` and `height` when given, else the 16:9 card size.
+fn entity_image(e: &Value) -> Option<Image> {
+    let o = e.as_object()?;
+    let mut keys: Vec<&String> = o.keys().filter(|k| ["art", "image"].iter().any(|w| k.to_ascii_lowercase().contains(w))).collect();
+    keys.sort();
+    keys.into_iter().find_map(|k| {
+        let v = &o[k];
+        let node = if v.get("url").is_some() { v } else { v.as_object()?.values().find(|x| x.get("url").and_then(Value::as_str).is_some())? };
+        let url = node.get("url").and_then(Value::as_str).filter(|u| u.starts_with("https://"))?;
+        let dim = |k: &str, d: u32| node.get(k).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).unwrap_or(d);
+        Some(Image { url: url.to_string(), width: dim("width", POSTER.1), height: dim("height", POSTER.2) })
+    })
+}
+
 /// The diagnostic line of the details request (lead decision 136 item 3): key names only, sorted,
 /// never a value. `maturity` also lists the keys under `rating` as `rating.<key>`; `-` is no key.
 fn extra_keys_diag(g: &Value, v: &Value) -> String {
@@ -1855,7 +2003,11 @@ impl Catalog {
         if out.is_empty() {
             return Err(CatalogError::Parse("profiles: no profile in the list".into()));
         }
-        self.lock().profile_ids = out.iter().map(|p| p.id.clone()).collect();
+        {
+            let mut st = self.lock();
+            st.profile_ids = out.iter().map(|p| p.id.clone()).collect();
+            st.kids_ids = out.iter().filter(|p| p.kids).map(|p| p.id.clone()).collect();
+        }
         Ok(out)
     }
 
@@ -2182,6 +2334,9 @@ impl service::Source for Catalog {
     fn current(&self, ids: &[String]) -> Res<Vec<(String, CurrentEp)>> {
         let nums: Vec<u64> = ids.iter().filter_map(|id| service::netflix_id(id)).collect();
         Ok(Catalog::current(self, &nums)?.into_iter().map(|(id, c)| (id.to_string(), c)).collect())
+    }
+    fn similars(&self, id: &str) -> Res<Vec<Similar>> {
+        Catalog::similars(self, source_id(id)?)
     }
     /// 我的清單 only (UX-NAV-MY). No request.
     fn pages(&self) -> Vec<service::NavPage> {
@@ -3653,6 +3808,108 @@ mod tests {
         );
         assert_eq!(e.items[1].synopsis, None, "no synopsis: None");
         assert_eq!((e.items[1].number, e.items[1].bookmark_s, e.items[1].credits_offset_s, e.items[1].still.clone()), (2, None, None, None));
+    }
+
+    /// UX-DETAIL-SIMILAR (issue #414 AC 1): the `VideoDetailsModalSimilars` request (operation,
+    /// persisted query, the 6 variables keys, `ids`, `isKids`), headers of the web UI GraphQL
+    /// requests, one request per call (no cache, no Falcor request), and the cards in answer order.
+    #[test]
+    fn similars_request_and_cards() {
+        let t = fake_gql(
+            |b, h| {
+                assert_eq!(b["operationName"], "VideoDetailsModalSimilars");
+                assert_eq!(b["extensions"]["persistedQuery"], json!({"id": "a10fe1f8-67dd-433d-b9c5-71bcc06df2a1", "version": 102}));
+                let mut keys: Vec<&str> = b["variables"].as_object().unwrap().keys().map(String::as_str).collect();
+                keys.sort_unstable();
+                assert_eq!(keys, ["artworkContext", "enableEntityCapabilityStates", "ids", "isKids", "opaqueImageFormat", "provideCanonicalEntityView"]);
+                assert_eq!(b["variables"]["ids"], json!([81_205_851u64]));
+                let mut bk: Vec<&str> = b.as_object().unwrap().keys().map(String::as_str).collect();
+                bk.sort_unstable();
+                assert_eq!(bk, ["extensions", "operationName", "variables"]);
+                assert!(h.iter().any(|(k, v)| *k == "x-netflix.context.operation-name" && v == "VideoDetailsModalSimilars"));
+                assert!(h.iter().any(|(k, v)| *k == "x-netflix.request.originating.url" && v == msl::BROWSE_URL));
+                assert!(h.iter().any(|(k, v)| *k == "Cookie" && v.contains(COOKIE_VAL)));
+                let kids = b["variables"]["isKids"].as_bool().unwrap();
+                Ok((200, similars_answer(kids).to_string()))
+            },
+            |p| panic!("no Falcor request: {p:?}"),
+        );
+        let got = t.cat.similars(81_205_851).unwrap();
+        assert_eq!(t.posts(), 1);
+        let ids: Vec<(&str, Kind)> = got.iter().map(|s| (s.item.id.as_str(), s.item.kind)).collect();
+        assert_eq!(ids, [("7001", Kind::Show), ("7002", Kind::Movie), ("7003", Kind::Movie)], "answer order, other kinds skipped");
+        let show = &got[0];
+        assert_eq!(show.item.title, "Show 7001");
+        assert_eq!(show.facts, TitleFacts { year: Some(2024), maturity: Some("16+".into()), maturity_reason: Some("暴力、語言".into()), quality: Some("高畫質".into()), kind_text: Some("迷你影集".into()) });
+        assert_eq!(show.synopsis.as_deref(), Some("Synopsis 7001"));
+        assert_eq!(show.item.poster.as_ref().map(|i| (i.url.as_str(), i.width, i.height)), Some(("https://example.invalid/a/7001.jpg", 665, 375)));
+        let movie = &got[1];
+        assert_eq!((movie.item.runtime_s, movie.facts.quality.clone(), movie.facts.kind_text.clone()), (Some(7620), None, None));
+        assert_eq!(movie.synopsis.as_deref(), Some("Plain 7002"));
+        // Missing keys: None, no error.
+        let bare = &got[2];
+        assert_eq!((bare.item.title.as_str(), bare.item.poster.clone(), bare.item.runtime_s, bare.synopsis.clone()), ("", None, None, None));
+        assert_eq!(bare.facts, TitleFacts::default());
+        // The diagnostic line: key names and count only.
+        let lines: Vec<String> = t.logs.lock().unwrap().iter().filter(|l| l.contains("similars")).cloned().collect();
+        assert_eq!(lines, ["[catalog] similars n=3 keys=__typename,boxartHighRes,contentAdvisory,contextualSynopsis,latestYear,numSeasonsLabel,playbackBadges,title,videoId"]);
+        // No cache: one request per details page.
+        t.cat.similars(81_205_851).unwrap();
+        assert_eq!(t.posts(), 2);
+        // A kids profile (from the last profile list): `isKids` true.
+        t.cat.lock().kids_ids = vec!["GUID1".into()];
+        assert_eq!(t.cat.similars(81_205_851).unwrap().len(), 1, "the kids answer");
+        // The Source call: a string id; not a video id is an error, no request.
+        assert_eq!(service::Source::similars(&t.cat, "81205851").unwrap().len(), 1);
+        assert!(service::Source::similars(&t.cat, "x").is_err());
+        assert_eq!(t.posts(), 4);
+    }
+
+    /// An answer of 3 cards and a game (kids: 1 card).
+    fn similars_answer(kids: bool) -> Value {
+        let show = json!({
+            "__typename": "Show", "videoId": 7001, "title": "Show 7001", "latestYear": 2024, "numSeasonsLabel": "迷你影集",
+            "contentAdvisory": {"certificationValue": "16+", "reasons": [{"text": "暴力"}, {"text": "語言"}]},
+            "playbackBadges": ["HD", "AUDIO_5_1"], "contextualSynopsis": {"text": "Synopsis 7001"},
+            "boxartHighRes": {"url": "https://example.invalid/a/7001.jpg"}
+        });
+        if kids {
+            return json!({"data": {"entities": [show]}});
+        }
+        json!({"data": {"entities": [
+            show,
+            {"__typename": "Game", "videoId": 9000, "title": "Game"},
+            {"__typename": "Movie", "videoId": "7002", "runtimeSec": 7620, "synopsis": "Plain 7002", "playbackBadges": []},
+            {"__typename": "Movie", "videoId": 7003},
+            {"__typename": "Movie", "title": "no id"}
+        ]}})
+    }
+
+    /// UX-DETAIL-SIMILAR: errors and empty answers. A GraphQL error, HTTP 500 and a body that is
+    /// not JSON are errors (the section is not shown); no entity is an empty list; the log has
+    /// no value of the answer.
+    #[test]
+    fn similars_errors_and_empty() {
+        assert_eq!(parse_similars(r#"{"data":{"entities":[]}}"#).unwrap(), (Vec::new(), "[catalog] similars n=0 keys=-".to_string()));
+        assert!(matches!(parse_similars(r#"{"errors":[{"message":"Secret Title"}]}"#), Err(CatalogError::Api(m)) if !m.contains("Secret")));
+        assert!(matches!(parse_similars("<html>"), Err(CatalogError::Parse(_))));
+        assert!(matches!(parse_similars(r#"{"data":{}}"#), Err(CatalogError::Parse(_))));
+        let (_, diag) = parse_similars(&similars_answer(false).to_string()).unwrap();
+        for v in ["Show 7001", "Synopsis 7001", "16+", "迷你影集", "7001", "example.invalid"] {
+            assert!(!diag.contains(v), "{diag}");
+        }
+        let t = fake_gql(|_, _| Ok((500, String::new())), |p| panic!("no Falcor request: {p:?}"));
+        assert_eq!(t.cat.similars(1), Err(CatalogError::Api("similars: GraphQL HTTP 500".into())));
+    }
+
+    /// UX-DETAIL-SIMILAR: HTTP 404 re-reads `/browse` and sends the request once more.
+    #[test]
+    fn similars_404_refreshes_site_once() {
+        let n = Arc::new(AtomicUsize::new(0));
+        let c = n.clone();
+        let t = fake_gql(move |_, _| if c.fetch_add(1, Ordering::SeqCst) == 0 { Ok((404, String::new())) } else { Ok((200, similars_answer(true).to_string())) }, |p| panic!("{p:?}"));
+        assert_eq!(t.cat.similars(1).unwrap().len(), 1);
+        assert_eq!((t.posts(), t.sites.load(Ordering::SeqCst)), (2, 1));
     }
 
     /// A GraphQL search answer: `sections` of (typename, [(entity typename, videoId)]).

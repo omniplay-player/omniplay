@@ -517,7 +517,7 @@ omniplay browse --fake tests/fixtures/browse
 |---|---|
 | `--cache-dir <dir>` | 海報快取改存到 `<dir>` |
 | `--fake-delay-ms <n>` | 假目錄每次讀取前等 `<n>` 毫秒。必須和 `--fake` 一起用。 |
-| `--fake-fail [<服務>.]<op>:<from_s>:<to_s>` | 在指定時段讓假目錄的讀取失敗。`<op>` 可用 `home`、`row`、`details`、`seasons`、`episodes`、`search`、`continue`、`all`。`<服務>` 可用 `netflix`、`disney`，省略時是 `netflix`。必須和 `--fake` 一起用，可以重複。 |
+| `--fake-fail [<服務>.]<op>:<from_s>:<to_s>` | 在指定時段讓假目錄的讀取失敗。`<op>` 可用 `home`、`row`、`details`、`seasons`、`episodes`、`search`、`continue`、`similars`、`all`。`<服務>` 可用 `netflix`、`disney`，省略時是 `netflix`。必須和 `--fake` 一起用，可以重複。 |
 
 - `--fake-delay-ms` 只作用在 Netflix 的假目錄。
 - `--fake-fail` 依 `<服務>` 作用在該服務的假目錄。例如 `disney.search:0:60` 讓 Disney+ 假目錄的搜尋在前 60 秒失敗。
@@ -1280,6 +1280,60 @@ log 不印預告 id。播預告時，`[browse]` 的播放紀錄（`play prepare`
 | 89404 | 1 季 3 集的影集 | 不加密 |
 
 視窗高度 720 時，影集的選集清單只顯示 1 集，預告項目約 55 px 超出視窗下緣（縮圖下半部與標題）。項目仍然可以點，也可以用 `Tab` 選。
+
+#### 類似影片
+
+服務有類似影片的資料時，詳細頁有「類似影片」區塊（REQ-UX-012）。版面見 `docs/design/UX-DETAIL-SIMILAR.md`。
+
+- 位置：影集在選集清單（與預告區塊）的下面。電影在簡介（與預告區塊）的下面。
+- 卡片排成 3 欄，照服務給的順序。7 部時排成 3、3、1。
+- 每張卡片由上到下：
+  1. 16:9 的縮圖。右上角寫影集的季數或集數文字（例如「迷你影集」），或電影的長度（例如「2 小時 7 分鐘」）。
+  2. 分級的框、高畫質的框、年份。沒有的項目不顯示。
+  3. 簡介，最多 4 行。
+- 加入清單的「+」還沒有做，卡片上沒有這個按鈕。
+- 點卡片的任何位置：開那部片的詳細頁。原本的詳細頁留在下層。
+- 在新的詳細頁按 `Esc`、點「關閉 Esc」或點深色區域：回到上一個詳細頁。季、集的焦點與類似影片不變。
+- 詳細頁的資料載入完成後，才送類似影片的請求，每次開詳細頁送 1 次。詳細頁不等這個請求。
+- 請求失敗或沒有資料：沒有這個區塊，也不留空位。詳細頁的其他部分照常顯示。
+- 服務：只有 Netflix。Disney+ 沒有這個區塊。
+- 區塊跟著詳細頁整頁捲動。用滑鼠滾輪或拖曳捲到下方。
+
+Netflix 的請求：
+
+- 送 GraphQL 的 `VideoDetailsModalSimilars`。網頁版開詳細頁時也送這個請求。
+- 每次送出，log 印 1 行 `[catalog] similars n=<數目> keys=<第 1 部的鍵名>`。只印鍵名，不印值與片名。
+  - 用途：用真實帳號實測時，用這行確認欄位名稱。
+- `variables` 的值、電影長度、簡介與縮圖的欄位名稱還沒有用真實帳號確認。見設計文件第 7 節。
+
+log：
+
+| log | 時機 |
+|---|---|
+| `page=details similars request id=<id>` | 送出請求 |
+| `page=details similars ready count=<數目> ms=<毫秒>` | 收到回應。0 部時沒有區塊 |
+| `error page=details similars (<錯誤>)` | 請求失敗 |
+| `page=details similar open index=<序號> id=<id>` | 點卡片 |
+| `page=details resume id=<id>` | 回到上一個詳細頁 |
+
+- 設 `NFVIEW_UI_LAYOUT=1` 時，`[ui] layout details` 行多 1 段：`similar=<數目>:<欄>x<列> card=<寬>x<高> top=<y> corners=<每張的右上角：kind、len 或 ->`。沒有區塊時是 `similar=-`。
+- log 不印片名。
+
+讓類似影片的請求失敗：
+
+```
+tools/headless.sh ./target/release/omniplay browse --fake tests/fixtures/browse --fake-fail similars:0:60
+```
+
+`tests/fixtures/browse/titles-ux-similar.json` 有下列測試片。在搜尋頁輸入 `類似測試` 可以找到：
+
+| id | 片子 | 類似影片 |
+|---|---|---|
+| 89701 | 電影 | 7 部，影集與電影混合，有高畫質與沒有的 |
+| 89702 | 1 季 3 集的影集 | 3 部 |
+| 89703 | 電影 | 沒有 |
+
+類似影片的第 1 部（89711）也有 2 部類似影片。用它測試連續開詳細頁與 `Esc`。
 
 #### 假目錄的詳細頁測試片
 

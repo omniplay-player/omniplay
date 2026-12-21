@@ -315,6 +315,13 @@ pub trait Source: Send + Sync {
     fn set_in_list(&self, _id: &str, _add: bool) -> Res<bool> {
         Err(CatalogError::Api(LIST_UNSUPPORTED.into()))
     }
+    /// The "類似影片" of title `id` for its details page (UX-DETAIL-SIMILAR, REQ-UX-012), in the
+    /// service's order: one request, sent once per details page after its details. Default:
+    /// empty, no request (the service has no such data; the page shows no section). A wrapper of
+    /// another `Source` must pass this on.
+    fn similars(&self, _id: &str) -> Res<Vec<crate::catalog::Similar>> {
+        Ok(Vec::new())
+    }
 }
 
 #[cfg(test)]
@@ -398,6 +405,11 @@ mod tests {
     #[test]
     fn default_current_empty() {
         assert_eq!(NoProfiles.current(&["1".to_string()]), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn default_similars_empty() {
+        assert_eq!(NoProfiles.similars("1"), Ok(Vec::new()));
     }
 
     #[test]

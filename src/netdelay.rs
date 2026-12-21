@@ -149,6 +149,11 @@ impl Source for Delayed {
         self.gate("current");
         self.inner.current(ids)
     }
+    /// A catalog request (UX-DETAIL-SIMILAR): delayed as the others.
+    fn similars(&self, id: &str) -> Res<Vec<crate::catalog::Similar>> {
+        self.gate("similars");
+        self.inner.similars(id)
+    }
 }
 
 #[cfg(test)]
@@ -230,6 +235,27 @@ mod tests {
         fn current(&self, ids: &[String]) -> Res<Vec<(String, crate::catalog::CurrentEp)>> {
             Ok(ids.iter().filter(|id| *id == "7").map(|id| (id.clone(), current_ep())).collect())
         }
+        fn similars(&self, id: &str) -> Res<Vec<crate::catalog::Similar>> {
+            Ok(if id == "7" { vec![similar()] } else { Vec::new() })
+        }
+    }
+
+    fn similar() -> crate::catalog::Similar {
+        let item = TitleRef { id: "8".into(), kind: crate::catalog::Kind::Movie, title: String::new(), poster: None, runtime_s: Some(7620), bookmark_s: None };
+        crate::catalog::Similar { item, facts: Default::default(), synopsis: None }
+    }
+
+    /// UX-DETAIL-SIMILAR: `similars` of a wrapped source is the inner value (the default empty
+    /// result of the trait would hide the section), after the wait.
+    #[test]
+    fn similars_passes_through() {
+        let src: Arc<dyn Source> = Arc::new(Fixed);
+        let d = Delay { start: 0.0, dur: 60.0, wait: Duration::from_millis(20), target: ServiceId::Netflix };
+        let w = wrap(ServiceId::Netflix, src, Some(&d), Instant::now());
+        let at = Instant::now();
+        assert_eq!(w.similars("7"), Ok(vec![similar()]));
+        assert!(at.elapsed() >= Duration::from_millis(20));
+        assert_eq!(w.similars("1"), Ok(Vec::new()));
     }
 
     fn current_ep() -> crate::catalog::CurrentEp {

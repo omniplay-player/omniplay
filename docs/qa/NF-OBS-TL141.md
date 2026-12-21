@@ -88,7 +88,7 @@ node:     { __typename: "Supplemental", videoId: number }
 ### 第 6 項：回應
 
 - `data` 的鍵：`videos`。`errors`：0。
-- `videos`：2 個。順序和 `videoIds` 相同。2 個的鍵與型別相同：
+- `videos`：2 個，順序和 `videoIds` 相同。第 1 個的鍵與型別如下（第 2 個只確認有 `videoId`）：
 
 ```
 __typename: "Supplemental"

@@ -78,6 +78,7 @@
 - 第 48～52 項已做（`docs/qa/NF-OBS-1220.md`，ca726aff，2026-12-20）。結果交 sa、lead。第 50 項（類似影片卡片，`role=button` 沒有 `href`）與第 52 項的主打區「播放」「更多資訊」（沒有 `href` 的按鈕）沒有實點，判讀 [不確定]。
 - 第 53 項已做（`docs/qa/DEF-BILLBOARD-UNAVAILABLE.md`，3d93473d，2026-12-20）。結果交 sa、lead。
 - 第 60 項已做（`docs/qa/NF-OBS-DM138.md`，af3640eb，2026-12-21）。結果交 lead（DEF-TRAILER-NOID）。
+- 第 62 項已做（`docs/qa/NF-OBS-TG139.md`，45d79a5b，2026-12-21）。結果交 lead、design-213（UX-DETAIL-COLLECTION 第 2 段）。
 - 第 55～58 項是 UX-TRAILER-DSN 的 Disney+ 觀察（lead 決定 137）：Disney+ 網頁版測試瀏覽器（headless），lead 發 Disney+ 租約。排在 0.7.0 的詳細頁任務之後，不急。
 - research-trailer 的 T-5（名額已滿時開詳細視窗）不做（lead 決定）。它要同時播 2 部，違反單一租約的規則。
 

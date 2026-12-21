@@ -61,3 +61,74 @@ node:     { __typename: "Supplemental", videoId: number }
 
 - 這次出現了 `pbo_licenses` 路徑的請求。NF-OBS-DM138 與 NF-OBS-TG139 沒有。只記路徑與次數，沒有記內容。
 - 每秒暫停 `video` 擋不住這些請求。每次開完後回到 `about:blank`。
+
+## 追加：`DetailModalTrailers`（lead 決定 141 補充）
+
+- **時間：** 17:02:12，同一個租約。開 81697769 的 `/title/<id>` 1 次，做法同上。腳本掃描命中 0 個。
+- **這次的 `DetailModal`：** `promoVideo.id` 是 `82177340`。`supplementalVideosList` 的 2 個 node 的 `videoId` 依序是 `82616388`、`82616387`。
+
+### 第 5 項：請求
+
+- `POST /graphql`。本文的鍵：`operationName`、`variables`、`extensions`。`extensions` 只有 `persistedQuery`。
+- `persistedQuery` 的鍵：`id`、`version`。`id`：`b7d883ac-ee4f-4b49-b8f1-d1b72bb01f6b`。`version`：`102`。
+- 請求標頭的鍵名和 `DetailModal` 完全相同。
+
+| `variables` 的鍵 | 值 |
+|---|---|
+| `enableEntityCapabilityStates` | `false` |
+| `provideCanonicalEntityView` | `true` |
+| `artworkContext` | `{}`（空物件） |
+| `videoIds` | 2 個數字：node[0] 的 `videoId`、node[1] 的 `videoId`（`82616388`、`82616387`） |
+| `opaqueImageFormat` | `"WEBP"` |
+
+- `videoIds` 就是 `supplementalVideosList` 的 node 的 `videoId`，順序相同。
+- `videoIds` 沒有 `promoVideo.id`（`82177340`）。
+- 沒有 `isKids`，也沒有這部片的 id。
+
+### 第 6 項：回應
+
+- `data` 的鍵：`videos`。`errors`：0。
+- `videos`：2 個。順序和 `videoIds` 相同。2 個的鍵與型別相同：
+
+```
+__typename: "Supplemental"
+videoId: number
+boxartMerchStill: { __typename: "Image", available: boolean,
+  focalPoint: { __typename: "Point", x: number, y: number },
+  height: number, key: string, status: string, url: string, width: number }
+title: string
+unifiedEntityId: string
+contextualSynopsis: { __typename: "ContextualSynopsis", evidenceKey: string, text: string }
+isAvailable: boolean
+isPlayable: boolean
+unplayableCauses: null
+bookmark: null
+latestYear: number
+contentAdvisory: null
+playbackBadges: array（1 個字串）
+hasRecurringReleases: boolean
+isInPlaylist: boolean
+isInRemindMeList: boolean
+isInRollingRemindersList: boolean
+playlistActions: array（0 個）
+displayRuntimeSec: number
+```
+
+- 標題是 `title`，圖片是 `boxartMerchStill`（有 `url`、`width`、`height`），長度是 `displayRuntimeSec`。
+
+### 第 7 項：順序
+
+時間是 `Page.navigate` 之後的 ms。
+
+| 查詢 | ms |
+|---|---|
+| `DetailModal` | 4123 |
+| `PreviewModalEpisodeSelector` | 4613 |
+| `VideoDetailsModalSimilars` | 4613 |
+| `DetailModalTrailers` | 4613 |
+| `PreviewModalEpisodeSelectorSeasonEpisodes` | 4831 |
+| `DetailModal`（第 2 次）與 `MiniModalQuery` 7 次 | 7270～7272 |
+
+- `DetailModalTrailers` 在 `DetailModal` 之後 490 ms 送出，和 `VideoDetailsModalSimilars` 同時。開 1 次送 1 次。
+- 這次的自動預告請求：`/playapi/cadmium/manifest/1` 1 次，沒有 `licensedmanifest` 與 `pbo_licenses`。
+- **[推論]** 「預告及更多資訊」的項目是 `promoVideo` 加 `DetailModalTrailers` 回應的 `videos`。`promoVideo` 本身的標題與圖片不在這個回應。

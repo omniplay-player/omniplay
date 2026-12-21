@@ -517,7 +517,7 @@ omniplay browse --fake tests/fixtures/browse
 |---|---|
 | `--cache-dir <dir>` | 海報快取改存到 `<dir>` |
 | `--fake-delay-ms <n>` | 假目錄每次讀取前等 `<n>` 毫秒。必須和 `--fake` 一起用。 |
-| `--fake-fail [<服務>.]<op>:<from_s>:<to_s>` | 在指定時段讓假目錄的讀取失敗。`<op>` 可用 `home`、`row`、`details`、`seasons`、`episodes`、`search`、`continue`、`similars`、`all`。`<服務>` 可用 `netflix`、`disney`，省略時是 `netflix`。必須和 `--fake` 一起用，可以重複。 |
+| `--fake-fail [<服務>.]<op>:<from_s>:<to_s>` | 在指定時段讓假目錄的讀取失敗。`<op>` 可用 `home`、`row`、`details`、`seasons`、`episodes`、`search`、`continue`、`similars`、`titlegroup`、`all`。`<服務>` 可用 `netflix`、`disney`，省略時是 `netflix`。必須和 `--fake` 一起用，可以重複。 |
 
 - `--fake-delay-ms` 只作用在 Netflix 的假目錄。
 - `--fake-fail` 依 `<服務>` 作用在該服務的假目錄。例如 `disney.search:0:60` 讓 Disney+ 假目錄的搜尋在前 60 秒失敗。
@@ -1365,10 +1365,30 @@ tools/headless.sh ./target/release/omniplay browse --fake tests/fixtures/browse 
 選集：
 
 - 只有電影有。影集不顯示，即使資料有系列。
-- 標題是「《<系列名>》選集」，左邊有 1 個中性圖示。卡片和「類似影片」相同，排成 3 欄。
+- 標題照服務給的字串顯示，例如「《<系列名>》選集」。左邊有 1 個中性圖示。卡片和「類似影片」相同，排成 3 欄，照服務給的順序與數目。
 - 點卡片：直接播放那 1 部，顯示載入畫面，不開詳細頁。播放結束、取消或開始失敗後，回到原本的詳細頁。
-- 目前只有假目錄有資料。Netflix 的資料在第 2 段加入（issue #419）。
+- 播放後回到詳細頁，選集區塊仍在，不重送請求。
+- 請求失敗：沒有這個區塊。詳細頁的其他部分照常顯示。
+- 服務：只有 Netflix。Disney+ 沒有這個區塊。
+
+Netflix 的請求（issue #422，lead 決定 139）：
+
+- `DetailModal` 的 `unifiedEntities[0].titleGroupMemberships[0]` 的 `kind` 是 `TITLE`，而且有 `siblings` 時，送 1 次 GraphQL 的 `PreviewModalVideoTitleGroup`。只有電影送。和類似影片在同一個背景工作中送，不另送 `DetailModal`。
+- `ids` 是 `siblings[].videoId`，字串，照原來的順序，含這部片本身。不送系列 id。
+- 區塊標題是 `titleGroupMemberships[0].title`。這個字串已經有「選集」，程式不另加。
+- 影集、不屬於系列的電影：不送。
+- 請求內容見 `docs/catalog/api.md` 2.13 節。
+- 每次收到回應，log 印 1 行 `[catalog] titlegroup n=<數目> keys=<第 1 部的鍵名>`。只印鍵名，不印值與片名。
 - log：`page=details collection play index=<序號> id=<id>`、`play direct load id=<id> kind=<show|movie>`。回來時：`page=details back from play id=<id>`、`page=details resume id=<id>`。
+- log：收到卡片時 `page=details collection ready count=<數目>`。請求失敗時 `error page=details collection (<錯誤>)`，只印 1 行，不印片名。
+
+假目錄每次開有系列的電影的詳細頁，stderr 多印 1 行 `[fake] titlegroup id=<id> n=<數目>`，代替 `PreviewModalVideoTitleGroup`。假資料的系列名照原樣當標題（「選集測試系列」）。
+
+讓選集的請求失敗（預告與類似影片照常）：
+
+```
+tools/headless.sh ./target/release/omniplay browse --fake tests/fixtures/browse --fake-fail titlegroup:0:600
+```
 
 設 `NFVIEW_UI_LAYOUT=1` 時，`[ui] layout details` 行多下列項目。不印片名、系列名與演員名：
 

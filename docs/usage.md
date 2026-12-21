@@ -1191,7 +1191,7 @@ tools/headless.sh ./target/release/omniplay browse --fake "$d"
 播放鍵的右邊有圓形的我的清單按鈕。服務不支援我的清單時，沒有這個按鈕。
 
 - 片子不在清單中時，按鈕的圖示是「+」。片子在清單中時，圖示是打勾。滑鼠停在按鈕上時，顯示「加入我的清單」或「移除」。
-- 按 `Tab`，焦點在播放鍵與我的清單按鈕之間切換。片子有預告時，順序是播放鍵、我的清單按鈕、預告項目，再回到播放鍵。焦點所在的按鈕外面有 1 圈淺灰色的框。焦點在預告項目時，左右方向鍵沒有作用。
+- 按 `Tab`，焦點在播放鍵與我的清單按鈕之間切換。片子有預告時，順序是播放鍵、我的清單按鈕、預告項目，再回到播放鍵。焦點所在的按鈕外面有 1 圈淺灰色的框。焦點在預告項目時，左右方向鍵沒有作用。2 季以上的影集除外：左右方向鍵照舊換季。
 - 電影與只有 1 季的影集：右方向鍵把焦點移到我的清單按鈕，左方向鍵移回播放鍵。2 季以上的影集：焦點在我的清單按鈕時，左方向鍵移回播放鍵。
 - 網頁版另有評分、鈴鐺與預告的靜音鍵。omniplay 沒有這 3 個按鈕。
 - 焦點在我的清單按鈕時，按 `Enter` 加入或移除。焦點在播放鍵時，按 `Enter` 照舊播放。
@@ -1276,6 +1276,36 @@ log 不印預告 id。播預告時，`[browse]` 的播放紀錄（`play prepare`
   - 假目錄每次請求印 `[fake] list id=<id> add=<true|false> items=<清單的數量>`。
   - log 不印片名。
 - 已知限制：設定 `NFVIEW_INJECT_NET_DELAY` 或 `NFVIEW_FAKE_AUTH_EXPIRED` 時，沒有我的清單按鈕。
+
+### 4.15 右鍵選單
+
+在卡片與詳細頁的集上按右鍵，開啟選單。選單的項目都是現有的功能，也有對應的按鈕或按鍵。版面見 `docs/design/UX-CONTEXT-MENU-BROWSE.md`。
+
+| 位置 | 項目 | 相同的入口 |
+|---|---|---|
+| 卡片（首頁、各頁的排、繼續觀看、展開的卡片、搜尋結果） | 播放 | 展開卡片的播放鍵 |
+| | 詳細資料 | 點卡片、`Enter` |
+| | 加入我的清單／從我的清單移除 | 展開卡片的我的清單按鈕。服務不支援我的清單時，沒有這一項 |
+| 詳細頁的集 | 播放這一集 | 點這一集 |
+
+- 其他位置按右鍵，不開選單，也不做其他事。
+- 鍵盤：焦點在卡片或集上時，按選單鍵或 `Shift`+`F10`。選單開在焦點元件的左上角，第 1 項有焦點。
+- 操作：上鍵、下鍵移動焦點，`Enter` 或左鍵執行。`Esc`、點選單外面、視窗失去焦點時關閉。
+- 點選單外面只關閉選單。點到的卡片或按鈕不動作。
+- 選單開著時，按鍵、文字輸入與滾輪都不交給頁面。關閉後，焦點在開選單前的元件。
+- 選單的右邊或下面放不下時，往左或往上開。
+
+測試：
+
+- `NFVIEW_UI_SCRIPT` 的 `rtap=<x>,<y>`：把滑鼠移到這個位置，按 1 下右鍵。
+- `key=menu`：選單鍵。`key=shift+f10`：`Shift`+`F10`。`key=` 的鍵名前面可以加 `shift+`、`ctrl+`、`alt+`。
+- `window-focus=off`：送出「視窗失去焦點」。`window-focus=on`：送出「視窗取得焦點」。
+- 設 `NFVIEW_UI_LAYOUT=1` 時，log 印：
+  - `[ui] context open at=<card 或 episode> items=<項目代號,…>`。代號是 `play`、`details`、`mylist`。
+  - `[ui] layout context menu=<x>,<y>,<寬>,<高> anchor=<x>,<y> window=<寬>,<高> via=<mouse 或 key>`。
+  - `[ui] context pick=<項目代號>`。
+  - `[ui] context close reason=<pick、esc、outside、focus 或 reopen>`。`reopen` 是在另 1 個位置按右鍵，開了新的選單。
+  - log 不印片名與 id。
 
 ## 5. 字幕
 
@@ -1697,6 +1727,24 @@ NFVIEW_FAKE_E123=1 tools/headless.sh ./target/release/omniplay play --fake
 
 ```
 NFVIEW_UI_SCRIPT='1:term=3;2:minimize' tools/headless.sh ./target/release/omniplay browse --fake tests/fixtures/browse; echo $?
+```
+
+播放中與正在開始播放時，縮小的視窗收到 SIGTERM，程式也結束：
+
+- 播放中：先結束播放，log 印 `play end ... via=Ctrl-C license released`。再關視窗，log 印 `interrupted; closing`。
+- 正在開始播放：先取消開始，log 印 `play cancel ... via=Ctrl-C`。再關視窗。
+- 2 種情形都在 2 秒內結束，exit code 是 130。
+
+下面的例子播放 Sintel，3 秒後縮小視窗，再送 SIGTERM。前 3 個 `Enter` 選設定檔、開詳細頁、開始播放：
+
+```
+NFVIEW_UI_SCRIPT='1:key=Enter;2:key=Enter;3:key=Enter;6:term=2;6.5:minimize' tools/headless.sh ./target/release/omniplay browse --fake tests/fixtures/browse --fake-delay-ms 0; echo $?
+```
+
+下面的例子在開始播放時縮小視窗，再送 SIGTERM。`start-delay=10` 讓開始播放延後 10 秒：
+
+```
+NFVIEW_UI_SCRIPT='1:key=Enter;2:key=Enter;2.5:start-delay=10;3:key=Enter;3.5:term=1;3.7:minimize' tools/headless.sh ./target/release/omniplay browse --fake tests/fixtures/browse --fake-delay-ms 0; echo $?
 ```
 
 下面的例子停在有字幕的畫面，取 2 張截圖。第 1 張有字幕，第 2 張關閉字幕：

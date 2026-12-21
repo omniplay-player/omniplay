@@ -12,7 +12,7 @@
 - DEF-BROWSE-SIGTERM：0.6.0 候補，切線前沒有 review PASS，改 0.7.0（PR #408）。
 - 候補：X1-windows-build、X1-windows-mfprobe（T1-E 與 lead 的 L3、L4 決定之後才派）。
 - 候補：UX-TRAILER-LIST（pm，2026-12-21，UX-TRAILER-BTN 合併後前提滿足），派工排在 UX-FLICK-SNAP 之後。切線前 review PASS 時列入目標任務，否則 0.8.0。不擋切線。 2026-12-21 PR #425 review PASS，已列入目標任務。
-- 候補：UX-DETAIL-WEBTEXT（pm，2026-12-21，lead `wt/lead-build/user-detail-0721-pm-sa.md` 第 2d、5 項：播放鍵只寫「接續播放」、季選單顯示服務給的季名）。sa 改 REQ-UX-011、013 後登錄。切線前 review PASS 時列入目標任務，否則 0.8.0。不擋切線。 2026-12-21 sa 已改 REQ（25723527），已登錄 backlog。
+- 候補：UX-DETAIL-WEBTEXT（pm，2026-12-21，lead `wt/lead-build/user-detail-0721-pm-sa.md` 第 2d、5 項：播放鍵只寫「接續播放」、季選單顯示服務給的季名）。sa 改 REQ-UX-011、013 後登錄。切線前 review PASS 時列入目標任務，否則 0.8.0。不擋切線。 2026-12-21 sa 已改 REQ（25723527），已登錄 backlog。 決定 143 補充：季名拆成 UX-DETAIL-WEBTEXT-NF（同樣是候補，等 NF-OBS 第 64 項）。
 - 條件式任務照 0.6.0 線延續（見下方 v0.6.0 範圍的清單），不擋切線。
 - 切線條件：上方「目標任務」全部合併到 main。
 

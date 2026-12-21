@@ -2654,4 +2654,4 @@ triage `docs/triage/DEF-TRAILER-NOID.md`；qa 診斷 `wt/lead-build/qa-trailer-n
 3. **送法：** 只在電影、且 `titleGroupMemberships[]` 有 `kind` `TITLE` 時送 1 次，在背景執行。失敗或沒有系列時不顯示區塊，log 印 1 行，不印片名。傳送用和 `VideoDetailsModalSimilars` 相同的共用程式。Disney+ 沒有對應資料，不顯示區塊。
 4. **同 1 個 PR：** 第 2 點的前提都滿足後，design 合併 main 再加 Netflix 的部分，才開 PR。前提久等不到時，lead 再決定是否拆成 2 個 PR。
 5. **演員數：** Falcor 的演員清單是否等於 `cast.edges` 的全部（網頁版 13 位），由 qa 在合併後用帳號確認。不足時另開任務改用 `DetailModal` 的 `cast`。
-6. **UX-DETAIL-EPROWS 的 qa 觀察（換到第 2 季後播放鍵仍寫「播放 第 1 季第 1 集」，`Enter` 播第 2 季第 1 集）：** 不登錄缺陷。`Enter` 播選取的集是 `docs/usage.md` 的按鍵；播放鍵照 REQ-UX-077 寫目前這一集，點播放鍵播目前這一集。
+6. **UX-DETAIL-EPROWS 的 qa 觀察（換到第 2 季後播放鍵仍寫「播放 第 1 季第 1 集」，`Enter` 播第 2 季第 1 集）：** 不登錄缺陷。`Enter` 播選取的集是 `docs/usage.md` 的按鍵（第 431 行一帶）；播放鍵的文字照 REQ-UX-011 寫目前這一集。2 者不同是設計，不是錯誤。網頁版換季後播放鍵文字是否改變，列入下次觀察（交 pm）。

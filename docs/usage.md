@@ -1656,6 +1656,24 @@ NFVIEW_FAKE_E123=1 tools/headless.sh ./target/release/omniplay play --fake
 NFVIEW_UI_SCRIPT='1:term=3;2:minimize' tools/headless.sh ./target/release/omniplay browse --fake tests/fixtures/browse; echo $?
 ```
 
+播放中與正在開始播放時，縮小的視窗收到 SIGTERM，程式也結束：
+
+- 播放中：先結束播放，log 印 `play end ... via=Ctrl-C license released`。再關視窗，log 印 `interrupted; closing`。
+- 正在開始播放：先取消開始，log 印 `play cancel ... via=Ctrl-C`。再關視窗。
+- 2 種情形都在 2 秒內結束，exit code 是 130。
+
+下面的例子播放 Sintel，3 秒後縮小視窗，再送 SIGTERM。前 3 個 `Enter` 選設定檔、開詳細頁、開始播放：
+
+```
+NFVIEW_UI_SCRIPT='1:key=Enter;2:key=Enter;3:key=Enter;6:term=2;6.5:minimize' tools/headless.sh ./target/release/omniplay browse --fake tests/fixtures/browse --fake-delay-ms 0; echo $?
+```
+
+下面的例子在開始播放時縮小視窗，再送 SIGTERM。`start-delay=10` 讓開始播放延後 10 秒：
+
+```
+NFVIEW_UI_SCRIPT='1:key=Enter;2:key=Enter;2.5:start-delay=10;3:key=Enter;3.5:term=1;3.7:minimize' tools/headless.sh ./target/release/omniplay browse --fake tests/fixtures/browse --fake-delay-ms 0; echo $?
+```
+
 下面的例子停在有字幕的畫面，取 2 張截圖。第 1 張有字幕，第 2 張關閉字幕：
 
 ```

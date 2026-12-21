@@ -337,6 +337,9 @@ pub const FAKE_BILLBOARD_VARIANTS: &str = "billboard-variants.json";
 /// The card test titles (UX-CARD, `gen-ux-card.py`): the "continue watching" row of `home.json`
 /// ends with 2 of them.
 pub const FAKE_TITLES_CARD: &str = "titles-ux-card.json";
+/// Width and height of a fake title logo (`logo`, UX-DETAIL-HERO, `gen-ux-hero.py`).
+pub const FAKE_LOGO_W: u32 = 600;
+pub const FAKE_LOGO_H: u32 = 160;
 /// The titles of the long row of `home.json` (UX-ROW-PREFETCH, `gen-long-row.py`).
 #[cfg(test)]
 const FAKE_TITLES_LONG: &str = "titles-long-row.json";
@@ -465,7 +468,16 @@ impl FakeSource {
                 extra: {
                     let text = |k: &str| t.get(k).and_then(Value::as_str).map(str::to_string);
                     let list = |k: &str| t.get(k).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
-                    Box::new(crate::catalog::DetailsExtra { kind_text: text("kind_text"), quality: text("quality"), maturity_reason: text("maturity_reason"), cast: list("cast"), genres: list("genres"), traits: list("traits") })
+                    Box::new(crate::catalog::DetailsExtra {
+                        kind_text: text("kind_text"),
+                        quality: text("quality"),
+                        maturity_reason: text("maturity_reason"),
+                        cast: list("cast"),
+                        genres: list("genres"),
+                        traits: list("traits"),
+                        // UX-DETAIL-HERO (REQ-UX-084): a PNG drawn for the test, 600x160.
+                        logo: img(t, "logo", FAKE_LOGO_W, FAKE_LOGO_H),
+                    })
                 },
             };
             let item = TitleRef { id: id.clone(), kind: card_kind, title, poster: img(t, "poster", 665, 375), runtime_s, bookmark_s: None };
@@ -7078,6 +7090,13 @@ impl eframe::App for App {
                             line.push_str(&format!(" items={} at={}", d.trailers.len(), d.trailer_at));
                         }
                         self.layout("trailer-details", line);
+                    }
+                    // UX-DETAIL-HERO (REQ-UX-084): the title on the picture, once per title.
+                    if self.layout_log
+                        && let (Some(kind), Some(d)) = (shown.title, self.model.details.as_ref())
+                    {
+                        let line = format!("[ui] detail title kind={kind} id={}", d.key.id);
+                        self.layout("detail-title", line);
                     }
                     if self.layout_log
                         && let Some(line) = shown.layout

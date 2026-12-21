@@ -2642,3 +2642,16 @@ triage `docs/triage/DEF-TRAILER-NOID.md`；qa 診斷 `wt/lead-build/qa-trailer-n
    - `DetailModal` 同時有演員、類型（`cast`、`genres` 等），之後 REQ-UX-012 的右欄可以用同一個回應，另開任務，不在本缺陷。
 2. **前提：觀察。** 缺 `DetailModal` 的請求內容：persisted query 的 `id` 與 `version`、`variables` 的鍵名與固定值（不記登入資料）、和 `VideoDetailsModalSimilars` 的先後。qa 用 9336 測試瀏覽器開 1 部影集與 1 部電影的詳細視窗記錄（只點資訊區或展開鍵）。
 3. **修正：** 觀察後派 swe，重開 #387（UX-TRAILER-BTN Redo）。Falcor 欄位清單拿掉 `promoVideo`。manifest 與播放路徑照決定 119 第 2、3 點與其補充，不改。
+
+## 139. UX-DETAIL-COLLECTION 分 2 段做（2026-12-21）
+
+依據：REQ-UX-080、081；`docs/qa/NF-OBS-1219.md` 第 40、41 項；`docs/qa/NF-OBS-DM138.md` 第 3 項；決定 138。
+
+1. **先做，不等前提：** 設計文件；「更多」連結與「關於《<片名>》」區塊（REQ-UX-080）；選集區塊的版面（REQ-UX-081），卡片共用 UX-DETAIL-SIMILAR 的卡片；`DetailsExtra` 加選集的欄位；假資料（`tests/fixtures/browse`）與測試。「關於」的演員用 `DetailsExtra` 現有的演員清單，不另送請求。
+2. **Netflix 的選集資料有 2 個前提：**
+   - `DetailModal` 的請求（#387，DEF-TRAILER-NOID）合併。`titleGroupMemberships[]` 從同 1 個回應解析，不另送 `DetailModal`。
+   - `PreviewModalVideoTitleGroup` 的請求內容沒有紀錄：persisted query 的 `id` 與 `version`、`variables` 的鍵名與固定值（不記登入資料）、怎麼帶入系列 id。由 qa 用 9336 測試瀏覽器開 1 部有系列的電影（例如 83162991）記錄，只點資訊區或展開鍵。
+3. **送法：** 只在電影、且 `titleGroupMemberships[]` 有 `kind` `TITLE` 時送 1 次，在背景執行。失敗或沒有系列時不顯示區塊，log 印 1 行，不印片名。傳送用和 `VideoDetailsModalSimilars` 相同的共用程式。Disney+ 沒有對應資料，不顯示區塊。
+4. **同 1 個 PR：** 第 2 點的前提都滿足後，design 合併 main 再加 Netflix 的部分，才開 PR。前提久等不到時，lead 再決定是否拆成 2 個 PR。
+5. **演員數：** Falcor 的演員清單是否等於 `cast.edges` 的全部（網頁版 13 位），由 qa 在合併後用帳號確認。不足時另開任務改用 `DetailModal` 的 `cast`。
+6. **UX-DETAIL-EPROWS 的 qa 觀察（換到第 2 季後播放鍵仍寫「播放 第 1 季第 1 集」，`Enter` 播第 2 季第 1 集）：** 不登錄缺陷。`Enter` 播選取的集是 `docs/usage.md` 的按鍵；播放鍵照 REQ-UX-077 寫目前這一集，點播放鍵播目前這一集。

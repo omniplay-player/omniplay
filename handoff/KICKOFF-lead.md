@@ -2701,3 +2701,11 @@ triage `docs/triage/DEF-TRAILER-NOID.md`；qa 診斷 `wt/lead-build/qa-trailer-n
 3. **派工：** design-N 先做播放鍵文字（REQ-UX-011）與季名的顯示邏輯（有季名欄位就用，沒有才寫「第 N 季」，假資料驗）。Netflix 的欄位等觀察後在同 1 個 PR 補上。
 4. **UX-DETAIL-HERO 的片名圖來源（REQ-UX-084）：** 0.8.0，派工前再決定。**UX-RATING-NF（REQ-UX-008）** 的研究排在 0.7.0 的缺陷之後。
 - **決定 143 補充（2026-12-21）：** UX-DETAIL-WEBTEXT 拆成 2 個 PR。第 1 段（e2d63839）先開 PR；Netflix 的季名欄位另開 UX-DETAIL-WEBTEXT-NF，等季名觀察（使用者播放中不做 9336 觀察）。
+
+## 144. UX-DETAIL-HERO 先做版面，片名圖的服務資料另外決定（2026-12-21）
+
+依據：REQ-STY-006（上方）、REQ-STY-011、REQ-UX-084；pm 把 REQ-UX-084 併進 UX-DETAIL-HERO（0.8.0）；名額空 1 個，0.7.0 剩下的任務都在等前提（AGENTS.md：用剩下的名額派下一版的任務）。
+
+1. **現在派 design-N 做第 1 段：** 上方大圖加高、片名／進度／按鈕疊在圖上、圓形關閉鍵（REQ-STY-011）；片名圖的顯示與退回文字（REQ-UX-084 (1)、(2) 用假資料，`[ui] detail title kind=logo|text`）。資料模型加 1 個可以沒有值的片名圖欄位。
+2. **片名圖的服務資料（第 2 段）另外決定：** 現有程式只有主打區的 GraphQL 參數要 `LOGO_UNBRANDED_STACKED`（`src/catalog_pinot.rs`），卡片的片名圖（REQ-UX-063）有沒有實作與來源要先查。`DetailModal` 的 `variables` 有 `includeCroppedLogo=false`，回應有沒有片名圖沒有紀錄。0.7.0 的缺陷做完後，lead 再派研究或觀察。
+3. **合併時機：** 本任務是 0.8.0。review PASS 後等 0.7.0 切線再合併（AGENTS.md）。

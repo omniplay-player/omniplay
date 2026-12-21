@@ -2158,6 +2158,35 @@ mod tests {
         assert!(d.ep_top <= d.fit.heading_line(), "{} {}", d.ep_top, d.fit.heading_line());
     }
 
+    /// Design 4.4 at 720 high (PR #432 review N1): the picture fills the top, no whole episode
+    /// line shows at the page top; `↓` twice scrolls the page so that the focused line is in
+    /// view. 608 is the app's page height at 720 (720 less the top bar of 80, less 32).
+    #[test]
+    fn focus_scrolls_page_720() {
+        for h in [720.0, 608.0] {
+            let f = fake();
+            let (mut m, t) = ready(&f, ServiceId::Netflix);
+            open(&mut m, &f, "89203", t);
+            let ctx = egui::Context::default();
+            let size = Vec2::new(1280.0, h);
+            frame_at(&ctx, &mut m, size, t);
+            let d = m.details.as_ref().unwrap();
+            assert_eq!(d.ep_top, 0, "{h}: the page opens at its top");
+            for _ in 0..2 {
+                m.move_focus(Dir::Down, t);
+            }
+            let d = m.details.as_ref().unwrap();
+            assert_eq!(d.ep_focus, 4, "{h}");
+            let view = d.fit.rows_in_view(d.ep_top, d.episodes.len());
+            assert!(view.is_some_and(|(a, b)| a <= 4 && 4 <= b), "{h}: {view:?} top={}", d.ep_top);
+            // The drawn page agrees: the focused line is on the screen.
+            frame_at(&ctx, &mut m, size, t);
+            let (_, drag, line) = frame_at(&ctx, &mut m, size, t);
+            let focus = drag.focus.unwrap_or_else(|| panic!("{h}: a focused line: {line}"));
+            assert!(focus.0 == 4 && focus.1.top() >= 0.0 && focus.1.bottom() <= h, "{h}: {focus:?} {line}");
+        }
+    }
+
     /// The center of the round 我的清單 button of one frame (it has an icon, no text; UX-DETAIL-FILL).
     fn list_at(ctx: &egui::Context, m: &mut Model, t: Instant) -> Pos2 {
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));

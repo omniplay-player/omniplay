@@ -109,8 +109,11 @@ pub fn run(args: &[String]) -> Result<()> {
                     eprintln!("[browse] fake play service=disney id={}: {}", key.id, omniplay::testcontent::HLS_CBCS.name);
                     disney_open::open_test(&key.id, opacity)
                 });
-                // No trailer section for Disney+ in the first version (lead decision 125).
-                services.insert(ServiceId::Disney, Service { source: Arc::new(d), opener: Some(opener), trailer: None });
+                // UX-TRAILER-DSN: the fake trailers play public test content, as the Netflix fake.
+                let d = Arc::new(d);
+                let dt = d.clone();
+                let trailer: TrailerOpener = Arc::new(move |key: &TitleKey, _title: &TitleKey| trailer::fake_open(dt.trailer_content(&key.id), opacity));
+                services.insert(ServiceId::Disney, Service { source: d, opener: Some(opener), trailer: Some(trailer) });
                 auth.insert(ServiceId::Disney, fake_auth(disney_auth::login_file(), &base, ServiceId::Disney));
             }
         }
@@ -129,9 +132,11 @@ pub fn run(args: &[String]) -> Result<()> {
             if login.exists() {
                 eprintln!("[browse] service=disney logged in: added");
                 let net: Arc<dyn disney_play::Net> = Arc::new(disney_play::UreqNet::new());
-                let opener = disney_opener(net, login.clone(), opacity, disney_open::playlists());
+                let account = DisneyAccount::new(net, login.clone());
+                let opener = disney_opener(account.clone(), opacity, disney_open::playlists());
+                let trailer = disney_trailer(account, opacity, disney_open::playlists());
                 let lazy = Arc::new(DisneyLazy::new(login.clone()));
-                services.insert(ServiceId::Disney, Service { source: lazy.clone(), opener: Some(opener), trailer: None });
+                services.insert(ServiceId::Disney, Service { source: lazy.clone(), opener: Some(opener), trailer: Some(trailer) });
                 // The playback `Account` reads the login data file for each request: only the
                 // catalog is made again.
                 auth.insert(ServiceId::Disney, Auth { file: login, reload: Arc::new(move || lazy.reload()), cache_dir: remembered_cache(&base, ServiceId::Disney) });
@@ -246,28 +251,48 @@ fn netflix_trailer(login: Arc<NetflixLogin>, opacity: u8) -> TrailerOpener {
     })
 }
 
-/// Real account: `disney_open::open` with one `Account` for the whole program, made at the
-/// first Disney+ playback (`disney_open::connect`: public login page and SDK configuration). A
-/// failed connect is tried again at the next playback. Errors as the play command: the message
-/// on the details page.
-fn disney_opener(net: Arc<dyn disney_play::Net>, login: PathBuf, opacity: u8, playlists: disney_open::Playlists) -> Opener {
-    let shared: Mutex<Option<Arc<Account>>> = Mutex::new(None);
+/// The Disney+ playback `Account` of the whole program, made at the first Disney+ playback
+/// (`disney_open::connect`: public login page and SDK configuration), shared by the title and the
+/// trailer opener (UX-TRAILER-DSN). A failed connect is tried again at the next playback.
+struct DisneyAccount {
+    net: Arc<dyn disney_play::Net>,
+    login: PathBuf,
+    shared: Mutex<Option<Arc<Account>>>,
+}
+
+impl DisneyAccount {
+    fn new(net: Arc<dyn disney_play::Net>, login: PathBuf) -> Arc<DisneyAccount> {
+        Arc::new(DisneyAccount { net, login, shared: Mutex::new(None) })
+    }
+
+    /// The account; the first call (or the first after a failed one) connects.
+    fn get(&self) -> Result<Arc<Account>> {
+        let mut g = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        match &*g {
+            Some(a) => Ok(a.clone()),
+            None => {
+                let a = disney_open::connect(self.net.clone(), &self.login)?;
+                eprintln!("[browse] service=disney account ready");
+                *g = Some(a.clone());
+                Ok(a)
+            }
+        }
+    }
+}
+
+/// Real account: `disney_open::open` with the shared `DisneyAccount`. Errors as the play command:
+/// the message on the details page.
+fn disney_opener(account: Arc<DisneyAccount>, opacity: u8, playlists: disney_open::Playlists) -> Opener {
     Arc::new(move |key: &TitleKey| {
         let t = disney_open::title_ref(&key.id).ok_or_else(|| anyhow!("無法播放這部影片。"))?;
-        let account = {
-            let mut g = shared.lock().unwrap_or_else(|e| e.into_inner());
-            match &*g {
-                Some(a) => a.clone(),
-                None => {
-                    let a = disney_open::connect(net.clone(), &login)?;
-                    eprintln!("[browse] service=disney account ready");
-                    *g = Some(a.clone());
-                    a
-                }
-            }
-        };
-        disney_open::open(&account, &t, opacity, &playlists)
+        disney_open::open(&account.get()?, &t, opacity, &playlists)
     })
+}
+
+/// Real account, UX-TRAILER-DSN: `trailer::disney_open` with the shared `DisneyAccount`; the key
+/// is the `resourceId` of the page's `trailer` action.
+fn disney_trailer(account: Arc<DisneyAccount>, opacity: u8, playlists: disney_open::Playlists) -> TrailerOpener {
+    Arc::new(move |key: &TitleKey, _title: &TitleKey| trailer::disney_open(&account.get()?, &key.id, opacity, |url| playlists(url)))
 }
 
 /// The Disney+ catalog, made at its first request (on a request thread): the public login page
@@ -762,7 +787,7 @@ mod tests {
     fn disney_opener_opens() {
         let net = FakeNet::new();
         let path = login_file("ok");
-        let opener = disney_opener(net.clone(), path, 0, playlists());
+        let opener = disney_opener(DisneyAccount::new(net.clone(), path), 0, playlists());
         for first in [true, false] {
             if first {
                 net.push(connect_script());
@@ -781,6 +806,36 @@ mod tests {
         assert_eq!(seen.len(), 2 + 4 * 2);
     }
 
+    /// UX-TRAILER-DSN: the trailer opener and the title opener share one account (one connect).
+    /// The trailer: ad plan, then `mediaPayload` (no `getPage`, no `getDeeplink`); the encrypted
+    /// source named `trailer`, the playback screen of a trailer. An ad plan: its message.
+    #[test]
+    fn disney_trailer_shares_the_account() {
+        let net = FakeNet::new();
+        let account = DisneyAccount::new(net.clone(), login_file("trailer"));
+        let t = disney_trailer(account.clone(), 0, playlists());
+        let opener = disney_opener(account, 0, playlists());
+        net.push(connect_script());
+        net.push(vec![me(false), ("/playback/ctr-regular", 200, fixture!("play_media_payload.json"))]);
+        let o = t(&TitleKey::new(ServiceId::Disney, "RID-TRAILER-1"), &key()).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(net.left(), 0);
+        assert_eq!(o.source.name, "trailer");
+        assert!(!o.source.pssh.is_empty());
+        assert_eq!(o.cfg.title, "omniplay 預告");
+        assert!(o.cfg.episodes.is_none() && !o.cfg.test_content);
+        net.push(vec![me(false), page(), ("/deeplink?refId=d1&", 200, fixture!("play_deeplink.json")), ("/playback/ctr-regular", 200, fixture!("play_media_payload.json"))]);
+        opener(&key()).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(net.left(), 0);
+        let seen = net.seen.lock().unwrap().clone();
+        assert_eq!(seen.iter().filter(|u| u.contains("/identity/login")).count(), 1, "{seen:?}");
+        net.push(vec![me(true)]);
+        match t(&TitleKey::new(ServiceId::Disney, "RID-TRAILER-1"), &key()) {
+            Ok(_) => panic!("opened"),
+            Err(e) => assert_eq!(e.to_string(), PlayError::AdPlan.to_string()),
+        }
+        assert_eq!(net.left(), 0);
+    }
+
     /// The 4 errors of lead decision 5: the `disney_play` message, no service name, no token.
     #[test]
     fn disney_opener_errors() {
@@ -795,7 +850,7 @@ mod tests {
         ];
         for (name, script, want) in cases {
             let net = FakeNet::new();
-            let opener = disney_opener(net.clone(), login_file(name), 0, playlists());
+            let opener = disney_opener(DisneyAccount::new(net.clone(), login_file(name)), 0, playlists());
             net.push(connect_script());
             net.push(script);
             let msg = open_err(&opener);
@@ -809,7 +864,7 @@ mod tests {
         assert!(PlayError::Auth.to_string().contains("omniplay login disney"));
         // No login data file: the same message, before any playback request.
         let net = FakeNet::new();
-        let opener = disney_opener(net.clone(), std::env::temp_dir().join("omniplay-m3-none/login.json"), 0, playlists());
+        let opener = disney_opener(DisneyAccount::new(net.clone(), std::env::temp_dir().join("omniplay-m3-none/login.json")), 0, playlists());
         net.push(connect_script());
         assert_eq!(open_err(&opener), PlayError::Auth.to_string());
         assert_eq!(net.left(), 0);
@@ -819,7 +874,7 @@ mod tests {
     #[test]
     fn disney_opener_connect_failure() {
         let net = FakeNet::new();
-        let opener = disney_opener(net.clone(), login_file("connect"), 0, playlists());
+        let opener = disney_opener(DisneyAccount::new(net.clone(), login_file("connect")), 0, playlists());
         net.push(vec![("/identity/login", 503, Vec::new())]);
         assert_eq!(open_err(&opener), "無法連線到服務。請檢查網路後重新播放。");
         net.push(connect_script());

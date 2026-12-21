@@ -790,8 +790,21 @@ impl Account {
             return Err(PlayError::AdPlan.into());
         }
         let target = self.playback_target(t)?;
+        eprintln!("{}", kind_line(false));
         let (master, qoe) = self.master_url(&target.resource_id, session_id)?;
         Ok(Playback { master, me, target, qoe })
+    }
+
+    /// The master playlist URL of a trailer (UX-TRAILER-DSN, REQ-UX-086 (3), lead decision 146):
+    /// ad plan check, then `mediaPayload` with the trailer action's `resourceId` as `playbackId`
+    /// and the scenario of a title (`SCENARIO`). No `getPage` and no `getDeeplink`: the details
+    /// page already has the `resourceId`. Log `[disney] playback kind=trailer` (no id).
+    pub fn trailer_url(&self, resource_id: &str, session_id: &str) -> Result<String> {
+        if !self.me()?.ad_free {
+            return Err(PlayError::AdPlan.into());
+        }
+        eprintln!("{}", kind_line(true));
+        Ok(self.master_url(resource_id, session_id)?.0)
     }
 
     /// The progress `subscriptionId` (triage 6.6 step 4): the id of the first subscription with
@@ -1455,6 +1468,12 @@ impl LicenseProvider for DisneyLicense {
     }
 }
 
+/// The log line of a playback request (REQ-UX-086 (5)): `[disney] playback kind=trailer` or
+/// `kind=main`. No id, no name.
+pub fn kind_line(trailer: bool) -> &'static str {
+    if trailer { "[disney] playback kind=trailer" } else { "[disney] playback kind=main" }
+}
+
 /// A `PlayError` as it is; any other license failure: the detail to stderr, a general message.
 fn license_error(e: anyhow::Error) -> anyhow::Error {
     if let Some(p) = e.downcast_ref::<PlayError>() {
@@ -1488,6 +1507,33 @@ pub fn open_with(account: &Arc<Account>, t: &TitleRef, playlists: impl FnOnce(&s
     let session_id = new_uuid();
     let pb = account.playback(t, &session_id)?;
     let title = playlists(&pb.master)?;
+    opened(account, t.id().to_string(), &title, || {
+        let ctx = account.progress_context(&session_id, &pb);
+        Progress::for_account(account, ctx, pb.target.pid.clone())
+    })
+}
+
+/// Open the trailer whose `resourceId` is `resource_id` (UX-TRAILER-DSN, REQ-UX-086 (3), lead
+/// decision 146): `Account::trailer_url`, the playlists, and the engine source as a title:
+/// encrypted only (no encryption signal: an error, no other stream), `DisneyLicense` (the CDM
+/// `DecryptAndDecodeFrame` path, one license, no release request). No progress reports: the
+/// `Progress` has a sender that sends nothing, and it never starts (the trailer's
+/// `playreport::Link` gives it no snapshot). The source name is `trailer` (no id in the log).
+pub fn open_trailer_with(account: &Arc<Account>, resource_id: &str, playlists: impl FnOnce(&str) -> Result<crate::hls::Title>) -> Result<Opened> {
+    let session_id = new_uuid();
+    let master = account.trailer_url(resource_id, &session_id)?;
+    let title = playlists(&master)?;
+    opened(account, "trailer".into(), &title, || Progress::new(no_progress(), session_id.clone(), String::new()))
+}
+
+/// The progress sender of a trailer: nothing is sent (REQ-UX-072, REQ-DSN-016 not for a trailer).
+pub fn no_progress() -> EventSender {
+    Arc::new(|_| Err(anyhow!("no progress reports for a trailer")))
+}
+
+/// The engine source of `title` named `name`: encrypted only (an error otherwise, before
+/// `progress` is made), the chosen audio and subtitle renditions, `DisneyLicense`.
+fn opened(account: &Arc<Account>, name: String, title: &crate::hls::Title, progress: impl FnOnce() -> Arc<Progress>) -> Result<Opened> {
     if title.protection == crate::hls::Protection::Clear || title.pssh.is_empty() {
         bail!("這部片沒有可用的加密資訊，目前不支援，已停止播放。");
     }
@@ -1502,11 +1548,10 @@ pub fn open_with(account: &Arc<Account>, t: &TitleRef, playlists: impl FnOnce(&s
         })
         .collect();
     let subs = sel.subtitles.iter().filter_map(|r| Some((lang(r), r.forced, r.uri.clone()?))).collect();
-    let ctx = account.progress_context(&session_id, &pb);
-    let progress = Progress::for_account(account, ctx, pb.target.pid.clone());
+    let progress = progress();
     let license = DisneyLicense { account: account.clone(), progress: progress.clone() };
     let source = crate::nfsource::Source {
-        name: t.id().to_string(),
+        name,
         video: crate::nfsource::Track { url: sel.video.uri.clone(), sidx: None },
         video_alternates: Vec::new(),
         audio,
@@ -1759,6 +1804,77 @@ mod tests {
         assert_ne!(REF_DEEPLINK, "playbackId");
         let body: Value = serde_json::from_slice(&seen[2].body).unwrap();
         assert_eq!(body["playbackId"], "fake-resource-id-1");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The fixture playlists of `play_master.m3u8` (no request), as the `browse` opener tests.
+    fn fixture_title(url: &str) -> Result<crate::hls::Title> {
+        let text = |b: Vec<u8>| String::from_utf8(b).unwrap();
+        let m = crate::hls::parse_master(&text(fixture!("play_master.m3u8")), url)?;
+        let selection = crate::hls::select(&m, MAX_RESOLUTION)?;
+        let v = crate::hls::parse_media(&text(fixture!("play_video.m3u8")), &selection.video.uri)?;
+        Ok(crate::hls::Title { protection: crate::hls::title_protection(&m, &[&v]), pssh: crate::hls::widevine_pssh(&m, &[&v]), selection })
+    }
+
+    /// UX-TRAILER-DSN (REQ-UX-086 acceptance 3): a trailer asks the ad plan, then `mediaPayload`
+    /// with the trailer's `resourceId` as `playbackId` (body and `X-Disney-PlaybackId`) and the
+    /// scenario of a title; no `getPage`, no `getDeeplink`. The source is encrypted, named
+    /// `trailer`, with `DisneyLicense`. Its progress sends nothing, even when it is given
+    /// snapshots; the release sends no request.
+    #[test]
+    fn trailer_playback_requests() {
+        let _g = WAIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tmp();
+        let net = Fake::new(vec![
+            ("operationName=EntitledGraphMeQuery", 200, fixture!("play_me_no_ads.json")),
+            ("/playback/ctr-regular", 200, fixture!("play_media_payload.json")),
+        ]);
+        let a = account(net.clone(), &dir);
+        let mut o = open_trailer_with(&a, "RID-TRAILER-1", |url| {
+            assert_eq!(url, "https://cdn.example.invalid/ps01/disney/fake/ctr-all.m3u8");
+            fixture_title(url)
+        })
+        .unwrap();
+        assert_eq!(net.names(), ["me", "media"]);
+        let seen = net.seen();
+        assert!(seen[1].url.contains(&format!("/playback/{SCENARIO}")), "{}", seen[1].url);
+        let body: Value = serde_json::from_slice(&seen[1].body).unwrap();
+        assert_eq!(body, Account::media_request("RID-TRAILER-1", body["playback"]["tracking"]["playbackSessionId"].as_str().unwrap()));
+        assert_eq!(seen[1].h("X-Disney-PlaybackId"), Some("RID-TRAILER-1"));
+        assert_eq!(o.source.name, "trailer");
+        assert!(!o.source.pssh.is_empty(), "the encrypted path");
+        o.progress.observe(snap(1.0, false));
+        o.progress.observe(snap(2.0, true));
+        assert!(o.source.license.release());
+        wait_sent();
+        assert_eq!(net.names(), ["me", "media"], "no progress, no release request");
+        assert_eq!(kind_line(true), "[disney] playback kind=trailer");
+        assert_eq!(kind_line(false), "[disney] playback kind=main");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// REQ-UX-086 (3), lead decision 54: an ad plan stops a trailer before `mediaPayload`; a
+    /// trailer playlist without an encryption signal is an error (no other stream is asked).
+    #[test]
+    fn trailer_ad_plan_and_clear_refused() {
+        let dir = tmp();
+        let net = Fake::new(vec![("operationName=EntitledGraphMeQuery", 200, fixture!("play_me_ads.json"))]);
+        let e = open_trailer_with(&account(net.clone(), &dir), "RID-TRAILER-1", |_| panic!("no playlists")).err().unwrap();
+        assert_eq!(e.downcast_ref::<PlayError>(), Some(&PlayError::AdPlan));
+        assert_eq!(net.names(), ["me"]);
+        let net = Fake::new(vec![
+            ("operationName=EntitledGraphMeQuery", 200, fixture!("play_me_no_ads.json")),
+            ("/playback/ctr-regular", 200, fixture!("play_media_payload.json")),
+        ]);
+        let e = open_trailer_with(&account(net.clone(), &dir), "RID-TRAILER-1", |url| {
+            let mut t = fixture_title(url)?;
+            t.protection = crate::hls::Protection::Clear;
+            Ok(t)
+        })
+        .err()
+        .unwrap();
+        assert!(e.to_string().starts_with("這部片沒有可用的加密資訊"), "{e}");
+        assert_eq!(net.names(), ["me", "media"]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

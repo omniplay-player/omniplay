@@ -18,6 +18,10 @@
 //! - Fake data (`browse --fake`): a title with `"trailer": {"id": .., "content": "clear" |
 //!   "encrypted"}`. `clear` plays the clear Angel One of the public Shaka test content (60 s),
 //!   `encrypted` plays Sintel (Widevine, `testcontent`).
+//! - Disney+ (UX-TRAILER-DSN, REQ-UX-086, lead decision 146): the `resourceId` of the page's
+//!   `trailer` action (`disney_catalog::page_trailer`), played as a title (`disney_open`):
+//!   always the encrypted path (CDM `DecryptAndDecodeFrame`, one license); the clear rule above
+//!   is not for Disney+. Fake data: a Disney+ title with `trailer` plays as the Netflix fake.
 //! - No progress reports (`playreport::Link::observer` with no sink), no next episode, no
 //!   episode list, no skip button; the player closes at the end (`ui::Player::close_at_end`).
 
@@ -209,6 +213,32 @@ pub fn netflix_open(msl: Arc<Msl>, trailer: &str, title: &str, opacity: u8) -> R
         anyhow!("無法開始播放預告。請檢查網路後重新播放。")
     })?;
     Ok(Opened { source, cfg: config(audio, opacity, false), link: no_reports() })
+}
+
+/// The Disney+ trailer opener (UX-TRAILER-DSN, REQ-UX-086, lead decision 146): `trailer` is the
+/// `resourceId` of the page's `trailer` action (`disney_catalog::page_trailer`).
+/// `disney_play::open_trailer_with`: the encrypted path of a title (CDM `DecryptAndDecodeFrame`,
+/// one license, `DisneyLicense`); a playlist without an encryption signal is an error, never
+/// libav and never another stream (decision 54). The playback screen of a trailer (`config`), no
+/// progress reports (`no_reports`). Errors: a `PlayError` and a "這部片…" message as they are;
+/// anything else logged without ids (`[trailer] open failed`), a short message.
+pub fn disney_open(account: &Arc<crate::disney_play::Account>, trailer: &str, opacity: u8, playlists: impl FnOnce(&str) -> Result<crate::hls::Title>) -> Result<Opened> {
+    let o = crate::disney_play::open_trailer_with(account, trailer, playlists).map_err(disney_error)?;
+    let audio = o.source.audio.iter().map(|a| a.name.clone()).collect();
+    Ok(Opened { source: o.source, cfg: config(audio, opacity, false), link: no_reports() })
+}
+
+/// The message of a Disney+ trailer start error (`disney_open`).
+fn disney_error(e: anyhow::Error) -> anyhow::Error {
+    if let Some(p) = e.downcast_ref::<crate::disney_play::PlayError>() {
+        return anyhow!("{p}");
+    }
+    let msg = format!("{e:#}");
+    if msg.starts_with("這部片") {
+        return anyhow!("{msg}");
+    }
+    eprintln!("[trailer] open failed: {}", crate::seek_index::redact_queries(&msg));
+    anyhow!("無法開始播放預告。請檢查網路後重新播放。")
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -633,6 +663,18 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// UX-TRAILER-DSN: Disney+ trailer start errors for the user: a `PlayError` and a "這部片…"
+    /// message as they are; anything else a short message without the detail.
+    #[test]
+    fn disney_errors_for_the_user() {
+        let p = crate::disney_play::PlayError::Quota;
+        assert_eq!(disney_error(p.clone().into()).to_string(), p.to_string());
+        let m = disney_error(anyhow!("這部片沒有可用的加密資訊，目前不支援，已停止播放。")).to_string();
+        assert!(m.starts_with("這部片"), "{m}");
+        let m = disney_error(anyhow!("Disney+ mediaPayload: no playlist URL https://h/x?sig=abc")).to_string();
+        assert_eq!(m, "無法開始播放預告。請檢查網路後重新播放。");
+    }
 
     /// A box of type `t` with `body`.
     fn bx(t: &[u8; 4], body: &[u8]) -> Vec<u8> {

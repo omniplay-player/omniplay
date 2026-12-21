@@ -26,6 +26,8 @@
 //!   電影 and 我的清單 (the watchlist only), each the home's `getDeeplink` and `getPage` with its
 //!   own `refId` (`page_ref`). Their rows page with `getSet` as the home rows. Each page has its
 //!   own catalog cache file (`page_cache_sub`), written as the home's.
+//! - Trailer (UX-TRAILER-DSN, REQ-UX-086): `detail_more` reads the `trailer` action of the
+//!   entity page `details` has just read (kept, no request).
 
 use crate::catalog::{self, CatalogError, Details, Episode, Home, Image, Kind, Page, Row, RowId, RowOutcome, Season, TitleRef};
 use crate::disney_auth::{self, DisneyError};
@@ -658,8 +660,8 @@ impl Source for DisneyCatalog {
             backdrop: image(v, &["background", "hero", "tile"], "1.78", BACKDROP),
             // No current-episode data (UX-DETAILS): the play button uses the episode list.
             current_episode: None,
-            // REQ-UX-078: no Disney+ field (UX-DETAIL-FILL). UX-TRAILER-BTN first version: no
-            // trailer section for Disney+ (lead decision 125).
+            // REQ-UX-078: no Disney+ field (UX-DETAIL-FILL). The trailer comes from the same
+            // page in `detail_more` (UX-TRAILER-DSN).
             extra: Default::default(),
         })
     }
@@ -817,6 +819,27 @@ impl Source for DisneyCatalog {
     /// The page of `page_ref(kind)` as the home (`browse_page`), cached apart from the home.
     /// No hero and no brand row (lead decision 3). An empty watchlist is a page with no rows,
     /// not an error (lead decision 6). Another `kind`: `Unsupported`, no request.
+    /// UX-TRAILER-DSN (REQ-UX-086, lead decision 146): the trailer of the page, from the
+    /// `getPage` that `details` has just read (`kept_page`): no request. One log line
+    /// `[disney] page actions types=<types>` (type names only). The item: `page_trailer`. No
+    /// similars, no `DetailModal` request (Disney+ has none). The page not kept: no trailer.
+    fn detail_more(&self, id: &str) -> Res<catalog::DetailMore> {
+        let page = kept_page(self, id);
+        let trailer = match &page {
+            Some(p) => {
+                (self.log)(&format!("[disney] page actions types={}", action_types(p)));
+                page_trailer(p)
+            }
+            None => {
+                (self.log)("[disney] page actions: page not kept, no trailer (no request sent)");
+                None
+            }
+        };
+        let trailer_id = trailer.as_ref().map(|t| t.id.clone());
+        let modal = trailer.map(|t| catalog::DetailModal { trailer_id: trailer_id.clone(), trailers: vec![t], ..Default::default() });
+        Ok(catalog::DetailMore { modal, trailer_id, similars: Ok(Vec::new()) })
+    }
+
     fn page(&self, kind: NavPage, rows: usize, per_row: usize) -> Result<Home, PageError> {
         let ref_id = page_ref(kind).ok_or(PageError::Unsupported)?;
         Ok(self.browse_page(ref_id, Some(kind), rows, per_row)?)
@@ -863,6 +886,40 @@ fn entity_page(c: &DisneyCatalog, id: &str) -> Res<Value> {
     let page = data.get("page").cloned().ok_or_else(|| CatalogError::Parse("getPage: no data.page".into()))?;
     pages.insert(id.to_string(), (Instant::now(), page.clone()));
     Ok(page)
+}
+
+/// The page of `id` that `entity_page` keeps, when younger than `PAGE_TTL`; never a request.
+fn kept_page(c: &DisneyCatalog, id: &str) -> Option<Value> {
+    let pages = c.pages.lock().unwrap_or_else(|e| e.into_inner());
+    pages.get(id).filter(|(at, _)| at.elapsed() < PAGE_TTL).map(|(_, p)| p.clone())
+}
+
+/// The `type` of each of `page.actions[]`, in order, joined with `,` (`-`: none). Only letters,
+/// digits and `_` of a type are kept, so no id can be in the log line.
+pub fn action_types(page: &Value) -> String {
+    let types: Vec<String> = page
+        .get("actions")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|a| str_at(a, "/type"))
+        .map(|t| t.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').collect::<String>())
+        .filter(|t| !t.is_empty())
+        .collect();
+    if types.is_empty() { "-".into() } else { types.join(",") }
+}
+
+/// The trailer item of a page (UX-TRAILER-DSN, `docs/design/UX-TRAILER-DSN.md` section 3): the
+/// first `actions[]` of `type` `trailer` with a `resourceId` (the `playbackId` of its
+/// `mediaPayload`). Title: its `visuals.displayText`. Thumbnail: the page's backdrop (the same
+/// image as `details`, so no other download). A `resourceId` with a space, a control character or
+/// over 4096 bytes is not taken (it goes into a request header). Never logged.
+pub fn page_trailer(page: &Value) -> Option<catalog::Trailer> {
+    let a = page.get("actions").and_then(Value::as_array)?.iter().find(|a| str_at(a, "/type") == Some("trailer"))?;
+    let id = str_at(a, "/resourceId").filter(|r| !r.is_empty() && r.len() <= 4096 && r.bytes().all(|b| b.is_ascii_graphic()))?;
+    let title = str_at(a, "/visuals/displayText").map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
+    let image = image(page.get("visuals").unwrap_or(&Value::Null), &["background", "hero", "tile"], "1.78", BACKDROP);
+    Some(catalog::Trailer { id: id.to_string(), title, runtime_s: None, image })
 }
 
 fn containers(page: &Value) -> impl Iterator<Item = &Value> {
@@ -1305,6 +1362,88 @@ mod tests {
         let f = make(|_| Err("request failed".into()), Session::default(), Ok(TOKEN.into()));
         assert!(f.cat.details(&e(11)).is_err());
         assert!(f.cat.pages.lock().unwrap().is_empty());
+    }
+
+    /// A copy of `page_movie.json` (entity 12) with `actions`.
+    fn movie_with(actions: Value) -> T {
+        let mut page: Value = serde_json::from_str(&fixture("page_movie.json")).unwrap();
+        page.pointer_mut("/data/page").unwrap().as_object_mut().unwrap().insert("actions".into(), actions);
+        let body = page.to_string();
+        let movie = format!("/getPage/entity-{U}12");
+        make(move |url| if url.split('?').next().unwrap().ends_with(&movie) { Ok((200, body.clone())) } else { fixtures(url) }, Session::default(), Ok(TOKEN.into()))
+    }
+
+    /// UX-TRAILER-DSN (REQ-UX-086 acceptance 1): the `trailer` action of the page `details` read
+    /// is the trailer: id = its `resourceId`, title = `visuals.displayText`, thumbnail = the
+    /// backdrop of the details. No request after `details`. One log line with type names only.
+    #[test]
+    fn detail_more_trailer_action() {
+        let t = movie_with(serde_json::json!([
+            {"type": "playback", "deeplinkId": "DL-MAIN-1", "resourceId": "RID-MAIN-1", "visuals": {"displayText": "播放"}},
+            {"type": "trailer", "deeplinkId": "DL-TRAILER-1", "resourceId": "RID-TRAILER-1", "availId": "AV-1", "internalTitle": "Fake Trailer Name", "visuals": {"displayText": "預告"}},
+            {"type": "modifySaves"}, {"type": "share"}
+        ]));
+        let d = t.cat.details(&e(12)).unwrap();
+        assert_eq!(t.count(), 1);
+        let m = Source::detail_more(&t.cat, &e(12)).unwrap();
+        assert_eq!(t.count(), 1, "detail_more sends no request");
+        assert_eq!(m.trailer_id.as_deref(), Some("RID-TRAILER-1"));
+        let list = m.modal.as_ref().unwrap().trailers.clone();
+        assert_eq!(list.len(), 1);
+        assert_eq!((list[0].id.as_str(), list[0].title.as_deref(), list[0].runtime_s), ("RID-TRAILER-1", Some("預告"), None));
+        assert_eq!(list[0].image, d.backdrop, "the thumbnail is the backdrop of the details");
+        assert_eq!(m.similars, Ok(Vec::new()));
+        let logs = t.logs.lock().unwrap().clone();
+        let lines: Vec<&String> = logs.iter().filter(|l| l.starts_with("[disney] page actions")).collect();
+        assert_eq!(lines, ["[disney] page actions types=playback,trailer,modifySaves,share"]);
+        for l in &logs {
+            for secret in ["RID-", "DL-", "AV-1", "Fake Trailer Name", "預告", "Fake Movie Two", TOKEN] {
+                assert!(!l.contains(secret), "{l}");
+            }
+        }
+    }
+
+    /// REQ-UX-086 acceptance 1: no `trailer` action (or one without a `resourceId`, or with a
+    /// space in it): no trailer, no `DetailModal`, no request.
+    #[test]
+    fn detail_more_without_trailer() {
+        let cases = [
+            serde_json::json!([{"type": "playback", "deeplinkId": "x"}, {"type": "modifySaves"}]),
+            serde_json::json!([{"type": "trailer", "deeplinkId": "x"}]),
+            serde_json::json!([{"type": "trailer", "resourceId": "a b"}]),
+            serde_json::json!([]),
+        ];
+        let want = ["playback,modifySaves", "trailer", "trailer", "-"];
+        for (actions, types) in cases.into_iter().zip(want) {
+            let t = movie_with(actions);
+            t.cat.details(&e(12)).unwrap();
+            let m = Source::detail_more(&t.cat, &e(12)).unwrap();
+            assert_eq!((m.trailer_id, m.modal, t.count()), (None, None, 1), "{types}");
+            assert!(t.logs.lock().unwrap().contains(&format!("[disney] page actions types={types}")));
+        }
+    }
+
+    /// REQ-UX-086 acceptance 2: `detail_more` never asks `getPage`; a page not kept (never read,
+    /// or older than `PAGE_TTL`) gives no trailer and one log line.
+    #[test]
+    fn detail_more_page_not_kept_sends_nothing() {
+        let t = movie_with(serde_json::json!([{"type": "trailer", "resourceId": "RID-TRAILER-1"}]));
+        let m = Source::detail_more(&t.cat, &e(12)).unwrap();
+        assert_eq!((m.trailer_id, t.count()), (None, 0));
+        t.cat.details(&e(12)).unwrap();
+        for (at, _) in t.cat.pages.lock().unwrap().values_mut() {
+            *at = Instant::now().checked_sub(PAGE_TTL).unwrap();
+        }
+        let m = Source::detail_more(&t.cat, &e(12)).unwrap();
+        assert_eq!((m.trailer_id, t.count()), (None, 1));
+        assert!(t.logs.lock().unwrap().iter().any(|l| l == "[disney] page actions: page not kept, no trailer (no request sent)"));
+    }
+
+    /// Type names only: anything but letters, digits and `_` is dropped from a type.
+    #[test]
+    fn action_types_names_only() {
+        let page = serde_json::json!({"actions": [{"type": "trailer"}, {"type": "a b/c=1"}, {"type": 5}, {"type": "--"}]});
+        assert_eq!(action_types(&page), "trailer,abc1");
     }
 
     /// M3: the region of the session comes from the access token's claims; none: US.

@@ -1263,7 +1263,7 @@ tools/headless.sh ./target/release/omniplay browse --fake "$d"
 - 預告播完、按「返回」或 `Esc`：回到同一個詳細頁，焦點在剛才播的項目。`Q` 照 3 節的規則結束播放。
 - 播放失敗時，顯示一般的錯誤畫面。離開錯誤畫面後，回到同一個詳細頁。
 - 預告不更新觀看進度，不送進度回報。
-- 服務：只有 Netflix。Disney+ 沒有預告區塊。
+- 服務：Netflix 與 Disney+。2 個服務的區塊位置與樣式相同。Disney+ 的規則見下面的「Disney+ 的預告」。
 
 播放路徑由加密訊號決定：
 
@@ -1296,6 +1296,37 @@ log 不印預告 id。播預告時，`[browse]` 的播放紀錄（`play prepare`
 | 89405 | 1 季 2 集的影集 | 4 個。第 1 個只有 id，第 2 個有加密，第 2～4 個有標題與長度 |
 
 視窗高度 720 時，影集的選集清單只顯示 1 集，預告項目約 55 px 超出視窗下緣（縮圖下半部與標題）。項目仍然可以點，也可以用 `Tab` 選。
+
+##### Disney+ 的預告
+
+Disney+ 的詳細頁有預告時，顯示同一個「預告及更多資訊」區塊，1 個項目（UX-TRAILER-DSN，REQ-UX-086，決定 146）。版面見 `docs/design/UX-TRAILER-DSN.md`。
+
+- 預告的來源：詳細頁的 `getPage` 回應中，`data.page.actions[]` 第 1 個 `type` 是 `trailer` 的動作。預告 id 是它的 `resourceId`。
+- 開詳細頁不多送請求。程式讀詳細頁剛取得的 `getPage`（保留 30 秒）。
+- 項目的標題是動作的 `visuals.displayText`。縮圖是詳細頁的大圖，不再下載。
+- 沒有 `trailer` 動作時，沒有區塊，也不留空位。上方按鈕列沒有預告鍵。
+- 播放：程式先確認帳號沒有廣告方案，再送 `mediaPayload`。`playbackId` 是預告的 `resourceId`，scenario 和正片相同（`ctr-regular`）。不送 `getPage` 與 `getDeeplink`。
+- Disney+ 的預告有加密。影片一律走 CDM 的 `DecryptAndDecodeFrame`，取 1 次 license。播放清單沒有加密訊號時，顯示錯誤，不改用 libav，不找其他串流。
+- 結束照 Disney+ 正片的結束處理。不送 release 請求。
+- 不送進度回報。
+- explore 的版本仍是 `v1.10`。這個版本的回應有沒有 `trailer` 動作，要由 qa 用帳號確認。
+
+Disney+ 的 log：
+
+| log | 時機 |
+|---|---|
+| `[disney] page actions types=<type 清單>` | 開詳細頁，讀 `getPage` 的動作時。只有 type 名稱，用 `,` 分開，沒有動作時是 `-` |
+| `[disney] page actions: page not kept, no trailer (no request sent)` | 詳細頁的 `getPage` 已超過 30 秒。沒有預告區塊，不重送請求 |
+| `[disney] playback kind=main` 或 `kind=trailer` | 送 `mediaPayload` 前。正片是 `main`，預告是 `trailer` |
+
+log 不印預告 id、片名與 token。
+
+假目錄：Disney+ 的片名也可以用 `trailer` 欄位：`"trailer": {"id": <預告 id>, "content": "encrypted", "title": <標題>}`。沒有 `image` 時，縮圖是片子的大圖。`tests/fixtures/browse/disney-titles-trailer.json` 有下列測試片。在搜尋頁輸入 `預告測試 D+` 可以找到：
+
+| id | 片子 | 預告 |
+|---|---|---|
+| `entity-00000000-0000-4000-8000-000000009101` | 電影 | 1 個，有加密（播 Sintel），標題「預告」 |
+| `entity-00000000-0000-4000-8000-000000009102` | 1 季 2 集的影集 | 沒有預告 |
 
 #### 類似影片
 

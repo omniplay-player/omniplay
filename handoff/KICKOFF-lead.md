@@ -2700,3 +2700,4 @@ triage `docs/triage/DEF-TRAILER-NOID.md`；qa 診斷 `wt/lead-build/qa-trailer-n
 2. **資料來源：** 優先用 omniplay 已經取得的資料（Falcor 季的 `summary` 其他欄位，或 `DetailModal` 回應）。只有觀察顯示網頁版的季名只在 `PreviewModalEpisodeSelector` 時，才考慮加這個請求（網頁版本身會送，決定 74），lead 再決定。
 3. **派工：** design-N 先做播放鍵文字（REQ-UX-011）與季名的顯示邏輯（有季名欄位就用，沒有才寫「第 N 季」，假資料驗）。Netflix 的欄位等觀察後在同 1 個 PR 補上。
 4. **UX-DETAIL-HERO 的片名圖來源（REQ-UX-084）：** 0.8.0，派工前再決定。**UX-RATING-NF（REQ-UX-008）** 的研究排在 0.7.0 的缺陷之後。
+- **決定 143 補充（2026-12-21）：** UX-DETAIL-WEBTEXT 拆成 2 個 PR。第 1 段（e2d63839）先開 PR；Netflix 的季名欄位另開 UX-DETAIL-WEBTEXT-NF，等季名觀察（使用者播放中不做 9336 觀察）。

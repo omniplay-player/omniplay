@@ -73,6 +73,7 @@
 - 第 45、46 項已做（`docs/qa/NF-OBS-1219.md` 第 3 次租約，NF-AUDIO-PREF 的同一次租約，2026-12-19）。結果交 lead。第 47 項（`recommendedMedia.audioTrackId`）未觀察（lead，2026-12-19），留在清單。lead 決定 128：omniplay 換音軌只對這次播放有效（已知的限制），不為了這件事送遙測請求。
 - 第 48～52 項已做（`docs/qa/NF-OBS-1220.md`，ca726aff，2026-12-20）。結果交 sa、lead。第 50 項（類似影片卡片，`role=button` 沒有 `href`）與第 52 項的主打區「播放」「更多資訊」（沒有 `href` 的按鈕）沒有實點，判讀 [不確定]。
 - 第 53 項已做（`docs/qa/DEF-BILLBOARD-UNAVAILABLE.md`，3d93473d，2026-12-20）。結果交 sa、lead。
+- 第 55～58 項是 UX-TRAILER-DSN 的 Disney+ 觀察（lead 決定 137）：Disney+ 網頁版測試瀏覽器（headless），lead 發 Disney+ 租約。排在 0.7.0 的詳細頁任務之後，不急。
 - research-trailer 的 T-5（名額已滿時開詳細視窗）不做（lead 決定）。它要同時播 2 部，違反單一租約的規則。
 
 | # | 項目 | 研究文件 | 結果給誰 |
@@ -87,6 +88,10 @@
 | 25 | 觀看進度：播預告 30 秒再返回。記錄「繼續觀看」排有沒有出現這部片或改變位置，這部片的詳細視窗播放鍵文字有沒有變成「繼續播放」 | `handoff/UX-TRAILER-BTN-obs-sa.md` D | sa（REQ-UX-072） |
 | 26 | 預告的播放畫面：有沒有下一集按鈕、選集清單、跳過按鈕 | `handoff/UX-TRAILER-BTN-obs-sa.md` E | sa（REQ-UX-072） |
 | 31 | 預告的 manifest 請求（lead 決定 119 第 3 點）：網頁版播預告時送的、沒有 `licensed` 的 `/playapi/cadmium/manifest/1`，記錄請求本文的鍵名（是不是 MSL 包裝），與 `viewableIds` 和詳細視窗資料的 `promoVideo.id` 是否相同。只記鍵名與「相同或不同」，不記值與 id。只用網頁版本身會送的請求。和 `docs/qa/NF-OBS-TRAILER.md`「下次要補的項目」的第 19 項一起做 | lead 決定 119 | lead，sa（REQ-UX-072）。UX-TRAILER-BTN 的派工前提 |
+| 55 | Disney+ 網頁版：開 1 部影集與 1 部電影的詳細頁。預告在頁面的哪裡（分頁名稱、位置），點了是在頁面中播放還是全螢幕 | lead 決定 137（e0cecbe0），`wt/lead-build/trailer-dsn-137-pm.md`，2026-12-21 | sa（REQ-UX-072 的 Disney+ 部分），pm（UX-TRAILER-DSN 的前提） |
+| 56 | Disney+：預告 id 從哪個請求的哪個欄位來（只記請求名稱、欄位路徑與型別，不記登入資料）。omniplay 現有的 Disney+ 詳細頁請求有沒有這個欄位 | lead 決定 137（e0cecbe0），`wt/lead-build/trailer-dsn-137-pm.md`，2026-12-21 | sa（REQ-UX-072 的 Disney+ 部分），pm（UX-TRAILER-DSN 的前提），lead |
+| 57 | Disney+：播預告時的請求。playback 的 scenario 是否和正片相同、有沒有加密、取了幾次 license、結束後有沒有釋放 | lead 決定 137（e0cecbe0），`wt/lead-build/trailer-dsn-137-pm.md`，2026-12-21 | sa（REQ-UX-072 的 Disney+ 部分），pm（UX-TRAILER-DSN 的前提），lead |
+| 58 | Disney+：沒有預告的片，詳細頁怎麼顯示 | lead 決定 137（e0cecbe0），`wt/lead-build/trailer-dsn-137-pm.md`，2026-12-21 | sa（REQ-UX-072 的 Disney+ 部分），pm（UX-TRAILER-DSN 的前提） |
 
 ## 規則
 
@@ -94,4 +99,4 @@
 - TD-NF-HOME-PINOT（PR #351）的 qa 帳號實測和第 18～27 項用同一次 Netflix 租約。
 - 只記版面、欄位名稱與數值。不截服務內容的畫面，不記帳號資料。
 - 觀察腳本在寫入檔案或印出前，就過濾 license 內容的值（例如 manifest 本文的 `common.challenge`、license 請求與回應的本文）。只記鍵名（lead 決定 127 第 3 點，2026-12-19）。
-- 第 1～5、7～9、11～54 項的結果出來前，這些項目對應的程式不改。
+- 第 1～5、7～9、11～58 項的結果出來前，這些項目對應的程式不改。

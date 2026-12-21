@@ -204,6 +204,53 @@
   - 另有 `hasClearProfile`、`hasClearStreams`。
 - 本文有 `common.challenge`，所以這個 manifest 請求也帶了 license 的 challenge。
 
+# 第 3 次租約：第 45～47 項（2026-12-19 17:10～17:34）
+
+- **租約：** `NF-AUDIO-PREF`（lead 發，到 17:49）。17:34 歸還。9336 結束時在 `about:blank`。
+- **步驟：** 和 NF-AUDIO-PREF 的實測同一次，見 `docs/qa/NF-AUDIO-PREF.md`。片 A 是 83162991。
+- **方法：** lead 的判斷（`qa-audiopref-lease-reply.md`）。CDP 只讀，不在頁面插入攔截程式。
+
+## 第 45 項：換音軌後，服務端會不會記住
+
+- 網頁版 `event/1` 的本文讀不到，改用行為觀察（lead 的判斷）。
+- **omniplay 換音軌：** 沒有記住。omniplay 把 A 換成國語，35 秒後結束。之後網頁版開 A，目前的音軌與清單第 1 條都是 `ja`。
+- **網頁版換音軌：** 有記住。網頁版把 A 換成 `zh-TW`，之後 omniplay 播 A，manifest 的第 1 條是 `zh-TW`（`audio default lang=zh-TW index=0`）。
+- 網頁版 `event/1` 的本文：外層只有 5 個鍵 `mastertoken`、`tokendata`、`signature`、`headerdata`、`payload`。`payload` 讀不到內部的鍵。`audioTrackId` 是不是新音軌的 id：**未觀察**。
+
+## 第 46 項：網頁版換音軌當下的請求
+
+- 範圍：呼叫 `setAudioTrack` 後 3 秒內的全部請求（所有方法）。記方法、主機、路徑、URL 參數名稱、本文的鍵名。不記值。
+- 本文的鍵名只取每個請求前 40 個。
+- 對照：換音軌前 3 秒內有 `pbo_tokens`、`/graphql`（`PlayerMetadataData`、`PlayerMetadataTrackIds`、`CLCSInterstitialPlaybackAndPostPlayback`）、`pathEvaluator`、`/probnik/pulse`。這些在換音軌後的 3 秒內都沒有出現。
+
+### 換成 `zh-TW`（17:28）
+
+| 方法 | 主機與路徑 | 次數 | 呼叫後的時間（ms） |
+|---|---|---|---|
+| GET | `<區域>.consumer.pulse.perfmetrics.netflix.com/probnik/pulse` | 1 | 82 |
+| POST | `logs.netflix.com/log/www/cl/2` | 5 | 846、1026、1255、1258、1589 |
+| POST | `www.netflix.com/log/www/1` | 1 | 898 |
+| GET | `*.oca.nflxvideo.net/range/...`（影音分段） | 185 | — |
+
+### 換回 `ja`（17:34）
+
+| 方法 | 主機與路徑 | 次數 | 呼叫後的時間（ms） |
+|---|---|---|---|
+| POST | `logs.netflix.com/log/www/cl/2` | 2 | 2652、2851 |
+| POST | `www.netflix.com/log/www/1` | 1 | 2676 |
+| GET | `*.oca.nflxvideo.net/range/...`（影音分段） | 167 | — |
+
+- 2 次都沒有 `event/1`，也沒有其他 MSL 請求、`/graphql`、`pathEvaluator`。
+- `/log/www/1` 的鍵名：`clientContext`、`appContext`、`application`、`userInfo`、`profileGuid`、`testAllocations`、`allocationCell`、`loggerContext`、`loggerId`、`deviceContext`、`devicePlatform`、`wwwInfo`、`abAllocations`、`esn`、`uiVersion`、`schemaVersion`、`events`、`eventName`、`eventId`、`eventNamespace`、`eventTime`、`eventSequence`、`eventMonoTime`、`shadowUuid`、`eventData`、`browsingExperience`、`uiLocale`、`webpageUrl`、`navigationLevel`、`view`、`sessionId`、`eventVersion`、`actualTime`、`appStartType`、`name`、`message`、`location`、`level`、`data`、`source`。
+- `/log/www/cl/2` 的鍵名（5 個請求的聯集，依字母排序）：`appVersion`、`args`、`cat`、`cells`、`cluster`、`contentEncoding`、`contentType`、`currentState`、`data`、`deliveryType`、`dur`、`duration`、`entryType`、`esn`、`eventType`、`experience`、`featureAllowed`、`id`、`initiatorType`、`level`、`lolomoId`、`measurementId`、`mediaOffset`、`muting`、`name`、`navigationId`、`networkCalls`、`nextHopProtocol`、`nfvdid`、`ntlLoggerId`、`ph`、`playerId`、`playerVersion`、`profileGuid`、`referrerUrl`、`renderBlockingStatus`、`requestId`、`reverseDeltas`、`schema`、`sequence`、`sessionId`、`shadowUuid`、`sharedUuid`、`source`、`startTime`、`status`、`statusMsg`、`targetName`、`time`、`traceEvents`、`trackId`、`trackingInfo`、`ts`、`type`、`uiLocale`、`uiVersion`、`unifiedEntityId`、`url`、`userAgent`、`utcOffset`、`version`、`videoId`、`video_id`、`view`、`workerStart`、`xid`。
+- 前 40 個鍵名中沒有含 `audio`、`lang`、`track` 的鍵名（`trackId`、`trackingInfo` 除外）。
+- 離開（`about:blank`）時的請求：4 次離開都沒有記到請求。服務端在哪個請求記住語言 **[不確定]**：可能是 log 請求，或之後送出的 `event/1`。
+
+## 第 47 項：正片 manifest 的 `recommendedMedia.audioTrackId`
+
+- **未觀察：** 網頁版的 manifest（`/msl/playapi/cadmium/licensedmanifest/1`）是 MSL。本文外層只有 `mastertoken`、`tokendata`、`signature`、`headerdata`、`payload` 5 個鍵。lead 的判斷：這次不做。
+- 播放器物件的方法名稱（只列，不呼叫）有 `getMaxRecommendedAudioIndex`、`getManifestAltCastId`，沒有直接讀 manifest 的方法。
+
 ## 原始資料
 
-- qa scratchpad 的 `nfa/cdp.mjs`、`nfa/web_*.mjs`、`ob/*.json`（本機，沒有 commit）。
+- qa scratchpad 的 `nfa/cdp.mjs`、`nfa/web_*.mjs`、`ob/*.json`、`ap/w*.json`（本機，沒有 commit）。

@@ -73,3 +73,40 @@
 ## 原始資料
 
 - qa scratchpad 的 `rp/` 下的腳本、`rp/logs/` 與 `rp/shots/`（本機，沒有 commit）。
+
+## v0.6.0-rc.1 重測
+
+- **版本：** v0.6.0-rc.1（`ac350aa67`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `cfbbd0cc7c7c384a`）
+- **判定：** PASS（不用帳號的範圍）
+- **日期：** 2026-12-21 10:36 CST
+- **執行環境：** 暫時的 `HOME` 與 4 個 `XDG_*`。指令加主 tree 的 `tools/headless.sh`。設 `OMNIPLAY_NO_AUDIO=1`、`NFVIEW_UI_LAYOUT=1`、`timeout 90`、`NFVIEW_INJECT_NET_DELAY=0:120:1:catalog.netflix`（和 main 報告相同）。假資料是 `ac350aa67` 的 `tests/fixtures/browse`。視窗 1280x720。負載 load1 約 20。log 沒有 http 請求。
+- **重跑：** main 報告的 (10) 右鍵 1 次。`1:key=enter`，t=3.0 起下鍵 8 次移到第 8 排（180 張），t=6.0 起每 200 ms 按 1 次右鍵，共 185 次。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| (10) 右鍵每 200 ms：請求 | PASS | 4 行 `request`：`t=7.816 row=8 request from=20 ahead=9`、`from=65 ahead=9`、`from=110 ahead=9`、`from=155 ahead=9` |
+| (10) 右鍵每 200 ms：到達 | PASS | 4 行 `loaded`，`ms=516`～`517`，`count` 是 45、45、45、25。最後 `total=180 next=-` |
+| (10) 沒有停在排尾 | PASS | `end wait` 0 行。最後 `t=42.800 focus row=8 col=179`（第 180 張） |
+| (8) `request` 與 `loaded` 交替 | PASS | 每個 `request` 之後先出現同排的 `loaded`，再出現下 1 個 `request`。`[netdelay]` 的行：`home` 1 次、`row` 4 次，和 main 相同 |
+| (9) `loaded` 時畫面不動 | PASS | `loaded` 的 `left`／`col`：8/12、53/57、98/102、143/147，和 main 相同。`loaded` 前後 `scroll row=8` 的 `target` 不變：1883.20、12476.20、23069.20、33662.20（÷ 235.4 = 8、53、98、143） |
+| (7)、(10) 的滾輪與拖曳、(11)、(12) | 引用 | main 報告：PASS |
+| (1)～(6) 單元測試 | PASS | 引用 rc 的 `cargo test`（`docs/releases/v0.6.0-rc.1.log`）：`browse::tests::prefetch_decision`、`prefetch_model_once_per_row`、`prefetch_two_requests_at_once`、`prefetch_fling_target`、`prefetch_arrival_keeps_view`、`prefetch_not_for_rows_passed`，都是 ok。lib `925 passed; 0 failed; 4 ignored` |
+| log | PASS | 結束碼 0，`panic` 0 行 |
+| 帳號實測 | － | 見本節的「Netflix 帳號確認」 |
+
+### Netflix 帳號確認（2026-12-21，租約 RC-v0.6.0-NF）
+
+- **依據：** `handoff/RC-v0.6.0-pm.md` 第 3 節。lead 發的租約，10:30 歸還。
+- **方式：** `tools/nflease.py run` 開 rc.1 的 `browse` 1 次（10:29:03～10:29:46）。加主 tree 的 `tools/headless.sh`，聲音送到它的無聲裝置。設 `NFVIEW_AUDIO_STATS=1` 與 `NFVIEW_UI_LAYOUT=1`。不截圖。
+- **腳本：** t=8 滑鼠移到第 0 排第 1 張，t=9.5 點卡片的 ▶，t=22 按 `→`（跳轉 1 次），t=34 按 `Esc`。
+- **使用者的程序：** 開始前看使用者 browse 的 log，在 Netflix 首頁，沒有播放。
+
+| 項目 | 結果 | log |
+|---|---|---|
+| 首頁的 Pinot | PASS | `[catalog] pinot cache: read from models.graphql assignment`，`section=netflix ready title=Netflix rows=20`。`pinot failed` 0 行，`pinot errors` 0 行 |
+| 卡片 ▶ 直接播放 | PASS | `card play id=81739044`、`play direct load ... kind=show`、`play pick season=1 episode=6 id=81739063 resume=true`、`play request ... direct=true`、`play start position ... start_s=2282 (bookmark)`、`loading hide reason=frame`。`page=details open` 0 行 |
+| 預設音軌 | PASS | `[nfsource] audio default lang=ko index=0 native=yes`。stats `track=韓語 [原始]` |
+| 跳轉 | PASS | `seek via=right target=2299.867 from=2289.867`，`seek lowres=on generation 2`，`seek first frame ... after 343 ms`，`seek lowres end generation 2: back to 1920x1080 ... 698.0 ms after the seek` |
+| 結束與 license | PASS | t=34.462 `play end id=81739063 via=Esc license released ... release_ms=447`，`page=home back from play id=81739044 top=0`。`license request` 1 次。`E123`、`Quota`、`LEASE WARN` 0 行，`panic` 0 行，結束碼 0 |
+| 主打區 | 未驗證 | `billboard service=netflix id=83143797`（可以播放的電影）。主打區是季或還沒上線的情況沒有遇到，`[catalog] billboard:` 0 行 |

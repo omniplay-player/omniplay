@@ -103,3 +103,59 @@
 ## 原始資料
 
 - qa scratchpad 的 `ls/` 下的腳本與 `ls/logs/`（本機，沒有 commit）。
+
+## v0.6.0-rc.1 重測
+
+- **版本：** v0.6.0-rc.1（`ac350aa67`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `cfbbd0cc7c7c384a`）
+- **判定：** PASS
+- **日期：** 2026-12-21 10:31:50～10:32:30
+- **執行環境：**
+  - 每次用新的暫時 `HOME` 與 4 個 `XDG_*`。
+  - 加主 tree 的 `tools/headless.sh`，設 `OMNIPLAY_NO_AUDIO=1` 與 `NFVIEW_UI_LAYOUT=1`，加 `timeout 90`。
+  - 指令是 `browse --fake tests/fixtures/browse`，假資料取自 `ac350aa67`。只用假資料，沒有送服務的請求。
+  - 延遲：`NFVIEW_INJECT_NET_DELAY=0:5000:3000:catalog.netflix`（和 main 的「換頁」相同）。
+  - 共用的操作和 main 相同：`1:key=enter`。t=6.00 起每 30 ms 按 1 個鍵，排 0、1、2 各按右鍵 11 次，排之間按下鍵。
+  - 負載（1 分鐘平均）11.99、8.80。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| 1. 單元測試 | PASS | 引用 rc 的 `cargo test`（`docs/releases/v0.6.0-rc.1.log`）：`browse::tests::stale_rows_dropped_at_page_switch`、`stale_rows_dropped_at_profile_switch`、`stale_rows_dropped_when_leaving`、`loader_current_not_queued`、`queued_suffix_from_loader`、`prefetch_two_requests_at_once` 都是 ok。lib `925 passed; 0 failed; 4 ignored` |
+| 2. 換頁 | PASS | 見下方「換頁」。結果和 main 相同 |
+| 沒有換頁（對照） | PASS | 見下方「沒有換頁」。結果和 main 相同 |
+| 切設定檔（補充） | 引用 main | main 上 PASS。rc 沒有重做 |
+| 離開選片畫面（補充） | 引用 main | main 上 PASS。rc 沒有重做 |
+| ` queued` 字尾 | PASS | 2 次執行的排 2 都是 `row=2 request from=20 ahead=9 queued`。排 0、1 沒有字尾 |
+| log | PASS | 2 次執行的結束碼都是 0，`panic` 0 行 |
+
+### 換頁
+
+- t=7.08 點「節目」（`tap=150,40`，座標取自 `[ui] layout bar` 的 `shows@118,18,64,44`）。t=11 點「首頁」（`tap=80,40`），t=12、12.5 下鍵，t=13 右鍵，t=17 按 `q`。
+
+```
+[browse] t=6.282 row=0 request from=20 ahead=9
+[netdelay] catalog.netflix row waits 3000 ms at 6.383s
+[browse] t=6.633 row=1 request from=20 ahead=9
+[netdelay] catalog.netflix row waits 3000 ms at 6.733s
+[browse] t=6.999 row=2 request from=20 ahead=9 queued
+[browse] t=7.133 nav=shows via=click
+[browse] t=7.133 page=shows open services=netflix,disney
+[browse] t=7.133 loader drop stale rows=1
+[browse] t=9.783 row=0 loaded from=20 count=6 ms=3500 total=26 next=- left=7 col=11
+[browse] t=10.134 row=1 loaded from=20 count=45 ms=3501 total=65 next=65 left=7 col=11
+[browse] t=11.050 nav=home via=click
+[browse] t=11.050 page=home shown
+[browse] t=12.500 row=2 request from=20 ahead=8
+[netdelay] catalog.netflix row waits 3000 ms at 12.600s
+[browse] t=16.001 row=2 loaded from=20 count=40 ms=3500 total=60 next=- left=8 col=12
+[browse] t=17.000 quit via=Q
+```
+
+- 換頁的同一時間印 `loader drop stale rows=1`。
+- 排 0、1 回來後，到回首頁前沒有第 3 行 `row waits`。排 2 的舊請求沒有執行。
+- 回首頁後焦點移到排 2，排 2 再送 1 次請求並到達。
+
+### 沒有換頁（對照）
+
+- 排完 3 排後不做其他操作，t=18 按 `q`。
+- 排 2 在名額空出後開始執行：`row waits 3000 ms at 9.889s`，`t=13.282 row=2 loaded from=20 count=40 ms=6285`。`loader drop stale` 0 行。

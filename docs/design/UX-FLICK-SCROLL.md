@@ -84,8 +84,10 @@
 慣性中發生下列事件時，慣性立刻停止：
 
 - 按下滑鼠左鍵（或手指）。
-- 滾輪事件、觸控板的開始。
+- 橫向滾輪、觸控板的開始。
 - 按鍵。
+
+直向滾輪不停止整頁與集數清單的慣性，接著目前的速度（DEF-WHEEL-INERTIA，`docs/design/UX-SMOOTH-SCROLL.md` 第 11.4 節）。直向滾輪只停止排的慣性。
 
 停止的位置：
 
@@ -102,7 +104,7 @@
 | `Move`（序列中） | 照捲動量連續移動，像拖曳一樣。沒有 6 px 門檻。第 1 個不為 0 的移動決定方向 |
 | `End` 或 `Cancel` | 手指離開：照放開處理（第 3 節）。log 寫 `src=ended` |
 | 最後 1 個 `Move` 後 100 ms 沒有 `End` | 當成手指已經離開。速度算到最後 1 個 `Move` 為止。log 寫 `src=timeout` |
-| `Move`（沒有 `Start`） | 不是觸控板序列。照 REQ-BRW-011、REQ-UX-053、REQ-UX-068 處理，沒有慣性 |
+| `Move`（沒有 `Start`） | 不是觸控板序列。照 REQ-BRW-011、REQ-UX-053、REQ-UX-068 處理。直向照滾輪慣性（`docs/design/UX-SMOOTH-SCROLL.md` 第 11 節），沒有 `src=ended` 與 `src=timeout` |
 
 - egui 的事件一定有階段。滑鼠滾輪送 `Move`，沒有 `Start`，所以不算觸控板序列。
 - 序列中的事件不交給滾輪的程式。排的橫向不用 REQ-UX-053 的「累加到 1 格才移動 1 張」。

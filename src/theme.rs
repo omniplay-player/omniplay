@@ -145,8 +145,6 @@ pub mod browse {
     pub const TILE_BAND: Color32 = Color32::from_black_alpha(150);
     /// Placeholder tile of a row that is loading or failed.
     pub const ROW_PLACEHOLDER_BG: Color32 = Color32::from_gray(40);
-    /// "準備播放…" box while a title starts.
-    pub const STARTING_BG: Color32 = Color32::from_black_alpha(220);
     /// Notice box at the bottom of the page.
     pub const NOTICE_BG: Color32 = Color32::from_gray(45);
 
@@ -159,8 +157,6 @@ pub mod browse {
     pub const FONT_RETRY_BUTTON: f32 = 18.0;
     /// Transition screen: next episode name.
     pub const FONT_TRANSIT_TITLE: f32 = 26.0;
-    /// Transition screen: "準備播放下一集…" line.
-    pub const FONT_TRANSIT_NOTE: f32 = 17.0;
     /// Transition screen: play error message.
     pub const FONT_TRANSIT_ERROR: f32 = 18.0;
     /// Transition screen: "重試"/"返回" button labels.
@@ -187,8 +183,6 @@ pub mod browse {
     pub const FONT_SEARCH_GROUP_TITLE: f32 = 22.0;
     /// Search group status line ("搜尋中…", "沒有結果", error).
     pub const FONT_SEARCH_STATUS: f32 = 18.0;
-    /// "準備播放…" box text.
-    pub const FONT_STARTING: f32 = 20.0;
     /// Notice box text.
     pub const FONT_NOTICE: f32 = 17.0;
 
@@ -207,8 +201,6 @@ pub mod browse {
     pub const RADIUS_PROGRESS: f32 = 2.0;
     /// Transition screen buttons and their focus ring.
     pub const RADIUS_TRANSIT_BUTTON: f32 = 4.0;
-    /// "準備播放…" box.
-    pub const RADIUS_STARTING: f32 = 8.0;
     /// Notice box.
     pub const RADIUS_NOTICE: f32 = 6.0;
 
@@ -239,8 +231,33 @@ pub mod browse {
     pub const SEARCH_FIELD_MAX_W: f32 = 640.0;
     /// Search text field height.
     pub const SEARCH_FIELD_H: f32 = 36.0;
-    /// "準備播放…" box size.
-    pub const STARTING_BOX: egui::Vec2 = egui::Vec2::new(360.0, 72.0);
+}
+
+/// The loading screen while a title starts (REQ-UX-070, lead decision 132, design:
+/// `docs/design/UX-LOADING.md`): opaque black, one neutral spinner in the centre, no text.
+pub mod loading {
+    use eframe::egui::Color32;
+    use std::time::Duration;
+
+    // --- 顏色 ---
+    /// Screen background: black, opaque.
+    pub const BG: Color32 = Color32::BLACK;
+    /// Spinner arc: white (the service's brand red replaced by a neutral colour, REQ-UX-050).
+    pub const SPINNER: Color32 = Color32::WHITE;
+
+    // --- 尺寸 ---
+    /// Spinner outer diameter, in points.
+    pub const SPINNER_D: f32 = 56.0;
+    /// Spinner line width, in points.
+    pub const SPINNER_STROKE: f32 = 5.0;
+    /// Length of the spinner arc, in degrees.
+    pub const SPINNER_SWEEP: f32 = 270.0;
+
+    // --- 動畫 ---
+    /// One clockwise turn of the spinner, at a constant speed.
+    pub const SPINNER_TURN: Duration = Duration::from_secs(1);
+    /// Repaint interval while the loading screen shows.
+    pub const FRAME: Duration = Duration::from_millis(16);
 }
 
 pub mod home {
@@ -475,20 +492,45 @@ pub mod detail {
     pub const EP_BG: Color32 = Color32::from_gray(32);
     /// Episode still placeholder when there is no image.
     pub const STILL_BG: Color32 = Color32::from_gray(70);
+    // Button row, progress and info lines (UX-DETAIL-FILL, `docs/design/UX-DETAIL-FILL.md`).
+    // Button values: `docs/qa/NF-OBS-TRAILER.md` item 23 (white play button, grey round buttons).
+    /// Play button: fill and its text and triangle.
+    pub const PLAY_BG: Color32 = Color32::WHITE;
+    pub const PLAY_FG: Color32 = Color32::BLACK;
+    /// Play button under the mouse.
+    pub const PLAY_BG_HOVER: Color32 = Color32::from_gray(205);
+    /// Round button (我的清單): fill rgba(42, 42, 42, 0.6), and under the mouse.
+    pub const ROUND_BG: Color32 = Color32::from_rgba_unmultiplied_const(42, 42, 42, 153);
+    pub const ROUND_BG_HOVER: Color32 = Color32::from_rgba_unmultiplied_const(80, 80, 80, 200);
+    /// Ring and icon of a round button.
+    pub const ROUND_RING: Color32 = Color32::from_gray(170);
+    pub const ROUND_ICON: Color32 = Color32::WHITE;
+    /// Minutes text right of the details progress bar (REQ-UX-077).
+    pub const PROGRESS_TEXT: Color32 = Color32::from_gray(210);
+    /// Info lines (REQ-UX-078): year and kind text, the rating reason.
+    pub const FACT: Color32 = Color32::from_gray(190);
+    /// Frame of the quality mark and of the rating box.
+    pub const BADGE_RING: Color32 = Color32::from_gray(150);
 
     // --- 字級 ---
     /// Title in the header.
     pub const FONT_TITLE: f32 = 32.0;
-    /// Label of the play button.
-    pub const FONT_PLAY: f32 = 18.0;
+    /// Label of the play button (16px, NF-OBS-TRAILER item 23).
+    pub const FONT_PLAY: f32 = 16.0;
+    /// Minutes text of the progress line (REQ-UX-077).
+    pub const FONT_PROGRESS: f32 = 16.0;
+    /// Info lines: year, kind text, rating reason (REQ-UX-078).
+    pub const FONT_FACT: f32 = 16.0;
+    /// Quality mark and rating in their frames.
+    pub const FONT_BADGE: f32 = 13.0;
+    /// "第 N 季第 M 集：集名" over the synopsis (REQ-UX-067).
+    pub const FONT_EP_HEAD: f32 = 18.0;
     /// Key hints next to the play button.
     pub const FONT_KEYS: f32 = 15.0;
-    /// Meta line (year, rating, runtime, seasons).
-    pub const FONT_META: f32 = 16.0;
     /// Synopsis of the title.
     pub const FONT_SYNOPSIS: f32 = 16.0;
-    /// "選集" heading.
-    pub const FONT_HEADING: f32 = 20.0;
+    /// "集數" heading (REQ-UX-013).
+    pub const FONT_HEADING: f32 = 22.0;
     /// Loading text of the season list and the episode list.
     pub const FONT_STATUS: f32 = 16.0;
     /// Season drop-down list: selected text and entries.
@@ -505,9 +547,22 @@ pub mod detail {
     // --- 間距 ---
     /// Side margin of the panel content (and around the panel).
     pub const MARGIN: f32 = 32.0;
-    /// Space between the play button and the 我的清單 button, and between that one and the key
-    /// hints (UX-MYLIST).
-    pub const LIST_GAP: f32 = 12.0;
+    /// Space between the buttons of the button row (REQ-UX-079).
+    pub const BUTTON_GAP: f32 = 8.0;
+    /// Space between the last button and the key hints.
+    pub const KEYS_GAP: f32 = 16.0;
+    /// Space between the header bottom and the button row bottom.
+    pub const ROW_BOTTOM: f32 = 16.0;
+    /// Space between the progress line and the button row, and between the title and the
+    /// progress line (or the button row without one).
+    pub const PROGRESS_GAP: f32 = 12.0;
+    /// Space between the progress bar and its minutes text.
+    pub const PROGRESS_TEXT_GAP: f32 = 12.0;
+    /// Space between the parts of an info line, and between the 2 lines.
+    pub const FACT_GAP: f32 = 8.0;
+    pub const FACT_LINE_GAP: f32 = 6.0;
+    /// Inner side space of the quality mark and of the rating box.
+    pub const BADGE_PAD: f32 = 6.0;
 
     // --- 圓角 ---
     /// Details panel background.
@@ -516,16 +571,39 @@ pub mod detail {
     pub const RADIUS_HEADER: f32 = 8.0;
     /// Episode line background and focus ring.
     pub const RADIUS_EP: f32 = 4.0;
-    /// Keyboard focus ring (`ACCENT`) of the play and 我的清單 buttons (UX-MYLIST).
+    /// Play button and its keyboard focus ring (`ACCENT`, 4px, NF-OBS-TRAILER item 23).
     pub const RADIUS_BUTTON_FOCUS: f32 = 4.0;
+    /// Quality mark and rating box.
+    pub const RADIUS_BADGE: f32 = 3.0;
     /// Episode still placeholder.
     pub const RADIUS_STILL: f32 = 2.0;
 
     // --- 尺寸 ---
     /// Widest panel.
     pub const PANEL_W: f32 = 1000.0;
-    /// Backdrop band at the top of the panel, with the title and the play button.
+    /// Backdrop band at the top of the panel, with the title, the progress line and the button
+    /// row.
     pub const HEADER_H: f32 = 220.0;
+    /// Dark band at the bottom of the header (`HEADER_SHADE`).
+    pub const HEADER_SHADE_H: f32 = 120.0;
+    /// Play button: height and least width (124x40, NF-OBS-TRAILER item 23); the triangle and
+    /// the side spaces.
+    pub const BUTTON_H: f32 = 40.0;
+    pub const PLAY_MIN_W: f32 = 124.0;
+    pub const PLAY_ICON: f32 = 14.0;
+    pub const PLAY_PAD: f32 = 18.0;
+    /// Round button diameter (38, NF-OBS-TRAILER item 23).
+    pub const ROUND: f32 = 38.0;
+    /// Details progress bar (REQ-UX-077): width and height.
+    pub const PROGRESS_W: f32 = 240.0;
+    pub const PROGRESS_H: f32 = 4.0;
+    /// Left column of the info area (REQ-UX-067): part of the content width. The right column
+    /// (REQ-UX-012) starts `COL_GAP` right of it.
+    pub const LEFT_COL: f32 = 0.62;
+    pub const COL_GAP: f32 = 32.0;
+    /// Right column lines: font, the space between them.
+    pub const FONT_RIGHT: f32 = 15.0;
+    pub const RIGHT_LINE_GAP: f32 = 10.0;
     /// One episode line, and its still (16:9).
     pub const EP_H: f32 = 92.0;
     /// Width of the episode still.

@@ -1,6 +1,6 @@
 //! Trailer of the details page (UX-TRAILER-BTN, REQ-UX-072, lead decisions 119, 125, 126).
 //!
-//! - Trailer id: Netflix Falcor `promoVideo.id` of the details request (`Details::trailer_id`).
+//! - Trailer id: Netflix Falcor `promoVideo.id` of the details request (`DetailsExtra::trailer_id`).
 //!   The id and the title name are never logged.
 //! - Netflix manifest (decisions 125, 127): the web client's plain JSON
 //!   `POST /playapi/cadmium/manifest/1` (no `licensed`, no MSL). Keys of the body, `common`,
@@ -421,7 +421,7 @@ pub fn end_reason(via: &str) -> &'static str {
 impl Model {
     /// The trailer id of the open details page (loaded data only).
     pub fn trailer_id(&self) -> Option<&str> {
-        self.details.as_ref()?.data.as_ref()?.trailer_id.as_deref()
+        self.details.as_ref()?.data.as_ref()?.extra.trailer_id.as_deref()
     }
 
     fn ui_line(&mut self, msg: impl AsRef<str>) {
@@ -458,7 +458,7 @@ impl Model {
     /// item. No request (the trailer changed no progress).
     pub(crate) fn trailer_back(&mut self, now: Instant) {
         let Some(d) = self.details.as_mut() else { return };
-        d.trailer_focus = d.data.as_ref().is_some_and(|x| x.trailer_id.is_some());
+        d.trailer_focus = d.data.as_ref().is_some_and(|x| x.extra.trailer_id.is_some());
         let line = format!("page=details back from trailer id={} focus={}", d.key.id, if d.trailer_focus { "trailer" } else { "play" });
         self.log(now, line);
     }
@@ -722,7 +722,7 @@ mod tests {
         let (_, home) = (0, d.home(20, 20).unwrap());
         for r in home.rows {
             for it in r.items {
-                assert_eq!(d.details(&it.id).unwrap().trailer_id, None);
+                assert_eq!(d.details(&it.id).unwrap().extra.trailer_id, None);
             }
         }
     }

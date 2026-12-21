@@ -2,6 +2,74 @@
 
 各版本的變更紀錄。每一版的段落在出版正式版前由 pm 寫入，格式見 `docs/workflow/release.md`。
 
+## v0.5.0
+
+選片畫面與播放流程照服務網頁版的版面與行為改版：頂端列與各頁面、主打區、卡片、詳細頁、我的清單、跳過片頭、播放速度。也加了字幕台灣用語、YouTube 播放的基礎元件。
+
+### 選片畫面
+
+- 頂端列：首頁、節目、電影等頁面，放不下的項目收進「瀏覽」選單。在頁面上按 `Esc` 留在這一頁（UX-NAV-BAR、UX-NAV-BAR2）。
+- Disney+ 的節目、電影、我的清單頁面（UX-NAV-DSN）。Netflix 的我的清單頁面（UX-NAV-MY）。
+- 首頁：主打區、排的左右箭頭、排名數字（UX-HOME）。
+- 卡片：16:9 版面，排末露出下一張，滑鼠停留時展開（UX-CARD）。
+- 詳細頁開在首頁上方，有播放鍵的文字與選集清單（UX-DETAILS）。
+- 我的清單：加入與移除（UX-MYLIST）。
+- 直向滾輪捲動整頁，不在排與排之間跳（DEF-BRW-VWHEEL）。
+- 從節目等頁面開詳細頁時，導覽列的反白不再落在別的項目（DEF-NAVBAR-HIGHLIGHT）。
+- 重新登入畫面開著時，按 `Q` 直接結束程式（DEF-RELOGIN-Q）。
+- 服務停用時，啟動不送該服務的請求（TD-MSV-LAZY）。
+
+### 播放
+
+- 點卡片、播放、離開播放、換集的整段流程照網頁版（UX-PLAYFLOW）。電影播完停在播完畫面，有「返回瀏覽」（DEF-PLAY-END-MOVIE）。
+- 控制列的樣式照網頁版（UX-STYLE-PLAYER）。進度列畫出已緩衝的部分（PLAY-BUFFER-BAR）。
+- 跳過片頭（UX-SKIP）。播放速度，聲音保持音高（UX-SPEED）。
+- 記住上次的音量（PLAY-VOLUME-REMEMBER）。換下一集時沿用目前的音軌語言（PLAY-NEXT-AUDIO）。換到下一集時的開始位置照網頁版（DEF-NEXT-START-POS）。
+- 在影片畫面上按住左鍵拖動，可以移動視窗。最大化時不拖動（UX-WINDRAG、DEF-BACK-SHRINK）。
+- Netflix 跳轉也用低解析度軌，暫停中跳轉後畫面回到原本的解析度（G6-SEEK-NFLOW）。
+- 字幕是正體中文時，可以把大陸用語轉成台灣用語，字幕面板有開關（TD-SUB-TWTERMS）。字幕面板的「關閉」改成清單第 1 項（DEF-SUB-MENU-CLOSE-POS）。
+- Netflix 結束播放時不擋住視窗關閉（TD-NF-FINISH-WAIT）。
+
+### Disney+
+
+- 觀看進度回報改成網頁用戶端的格式，v0.4.0 的 HTTP 400 已修正，「繼續觀看」會更新（DEF-DSN-PROGRESS-400）。
+- 影集的集數不再都顯示 0（DEF-DSN-EPNUM）。
+- `login disney --from-browser` 在本機檢查貼上的 token，格式不對時不送請求（TD-DSN-LOGIN-INPUT）。
+
+### Netflix
+
+- 搜尋改用網頁版現在的請求（DEF-NF-WEB-ORDER-SEARCH）。
+
+### YouTube（基礎元件）
+
+- SABR 請求與回應的解析（Y-SABR）、`base.js` 函式在沙箱中執行（Y-JSC）、用 WebKitGTK 取得 PO token 的輔助程序原型（Y-BGPROTO）。
+
+### 安裝與介面
+
+- 新的 icon，安裝桌面項目（BRAND-ORBIT）。
+- 移除 `nfplay`、`nfview` 相容外殼，只安裝 `omniplay`（TD-ONEBIN-RMSHELL）。
+- 顏色、字級、間距集中在 1 個檔案（TD-UI-THEME）。
+
+### 文件
+
+- `docs/usage.md` 4.5 節「還在觀看嗎」的條件改成「連續播放 3 集」（DOC-USAGE-STILL）。
+
+### 測試與工具
+
+- debug profile 的 UI 測試不再失敗（DEF-DEBUG-SHOT-TEST）。UI 腳本的事件不再晚 1 格處理（DEF-SCRIPT-TAP-REPAINT）。
+- `browse --fake` 不再寫入真實的設定檔（DEF-FAKE-SERVICES-WRITE）。
+- repo 公開：清除本機使用者名稱（TD-SCRUB-USERNAME），加 Windows 的 GitHub Actions（PUB-REPO）。
+
+### 未驗證的項目
+
+本版沒有實測，不擋正式版：
+
+- 要使用者帳號的項目：YouTube 3 個任務的真實帳號播放（Y-SABR、Y-JSC、Y-BGPROTO），Disney+ 真實帳號的 `--from-browser` 輸入檢查（TD-DSN-LOGIN-INPUT），服務停用時的請求（TD-MSV-LAZY）。
+- Disney+ 集的簡介（UX-DETAILS）：log 不印簡介，帳號畫面不能截圖。
+- Disney+ 的字幕台灣用語與音量記憶（TD-SUB-TWTERMS、PLAY-VOLUME-REMEMBER）。Netflix 部分已驗證。
+- 卡片上季數、集數、分鐘數的真實值（UX-CARD）。
+- 使用者桌面上的手感：直向滾輪、拖動視窗、最大化時不拖動（DEF-BRW-VWHEEL、UX-WINDRAG、DEF-BACK-SHRINK）。
+
 ## v0.4.0
 
 多服務：Disney+ 播放、2 個服務合併的選片畫面、設定檔選擇。程式改名為 omniplay，只有 1 個執行檔。

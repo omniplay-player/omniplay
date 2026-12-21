@@ -2721,3 +2721,12 @@ triage `docs/triage/DEF-TRAILER-NOID.md`；qa 診斷 `wt/lead-build/qa-trailer-n
 - **決定 145 補充（2026-12-21）：** design-220 回報基底的詳細頁中，類似影片與選集的卡片、圓形關閉鍵、季選單都不能用鍵盤取得焦點。UX-DETAIL-FOCUS 只改焦點框的樣式（可以取得焦點的 5 種元素：播放鍵、我的清單、集的列、「更多」、預告項目），不改焦點移動的行為。其他 3 種的焦點框規格寫進設計文件；它們的鍵盤操作由 pm 與 sa 決定是否另開任務。
 - **決定 145 補充 2（2026-12-21）：更正第 3 點。** REQ-UX-069 明文寫「滑動中按下不移動就放開，只停止滑動，不算點擊」（`docs/design/UX-FLICK-SCROLL.md` 第 2 節同），qa 看到的行為符合 REQ，不是程式的缺陷。qa 的情況是滾輪後 1.5 秒（滾輪慣性）。REQ-UX-069 的這句寫在拖曳慣性的段落，滾輪慣性段落只寫「照上面的慣性減速」，有沒有套用這句不明確。lead 建議：拖曳與觸控板的慣性維持現狀（像手機）；滾輪慣性中按下不移動就放開，算點擊（桌面瀏覽器的平滑捲動中點擊照常生效）。交 sa 決定並改 REQ-UX-069；sa 改完前 DEF-FLING-CLICK 不派。sa 維持現狀時，DEF-FLING-CLICK 取消。
 - **決定 145 補充 3（2026-12-21）：** design-220 確認圓形 X 捲到底不蓋住，但窄版捲到中間的停止位置會蓋住選集卡片右上角的角標（X 在右邊往內 16～52，內容右緣在 32）。3 個做法（捲動後頂端加帶狀區、X 跟著捲走、不修）都牴觸現有規格，網頁版的關閉鍵捲動行為沒有觀察紀錄。UX-DETAIL-FOCUS 不修，PR 內文記錄；qa 下一次網頁觀察記錄網頁版詳細視窗捲動時關閉鍵的位置，lead 再決定做法並請 pm 登錄。
+
+## 146. Disney+ 觀察（NF-OBS-DSN-1221）後的技術判斷（2026-12-21）
+
+依據：`docs/qa/NF-OBS-DSN-1221.md`（第 55～58 項、第 28 項 O1～O4）；決定 74、137；pm 順序 `wt/lead-build/order-0821b-pm-lead.md`。
+
+1. **Disney+ 預告是加密內容**（rendition 有 `CENC_CTR`，送 1 次 `obtain-license`，scenario 和正片同為 `ctr-regular`）。UX-TRAILER-DSN 的預告播放走正片相同的路徑（CDM `DecryptAndDecodeFrame`），用 `trailer` 動作的 `resourceId` 當 `playbackId`。不加新的請求種類（決定 74：網頁版本身送同一組請求）。播放結束照 omniplay 現有的 Disney+ 結束處理；網頁版離開時沒有 release 請求，omniplay 不另外加。Netflix 預告的「不加密才用 libav」規則（決定 126、142）不適用，Disney+ 預告一律走加密路徑。
+2. **預告 id 的來源：** `getPage` 的 `data.page.actions[]` 中 `type` 是 `trailer` 的動作（`resourceId`、`deeplinkId`）。沒有這個動作時不顯示預告鍵（第 58 項）。「額外收錄」分頁不做（不在 REQ-UX-072 的範圍）。
+3. **explore 版本：** omniplay 用 `v1.10`，網頁版用 `v1.21`。`v1.10` 的回應有沒有 `trailer` 動作沒有驗證。UX-TRAILER-DSN 不改版本，在讀 `getPage` 時印 1 行 `[disney] page actions types=<type 清單>`（只有 type 名稱）。合併後 qa 用 Disney+ 租約開 1 部有預告的電影（不播放）確認。沒有 `trailer` 時另開任務評估改 `v1.21`（影響所有 explore 請求，不併在本任務）。
+4. **DSN-PROGRESS-READ：** O1～O4 都有欄位。和研究預期不同的是 O3：第 1 次開詳細頁時，集清單在 `getPage` 的 `episodes` 容器內，只有 `focus.seasonId` 那一季有 `items`；集的進度用 `POST userState`（`pids`）另外取，回應 `data.entityStates.<pid>.progress`（`progressPercentage`、`secondsRemaining`）。omniplay 現在每季都送 `getSeason`。sa 寫 REQ 時，進度的來源用 `userState`（網頁版本身會送，決定 74 允許），`getSeason` 照舊。`v1.10` 是否支援 `userState` 同樣沒有驗證，派工時加 log，qa 合併後確認。

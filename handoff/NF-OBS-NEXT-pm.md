@@ -39,6 +39,7 @@
 | 53 | Netflix 首頁主打區：主打片是還沒上線或不能播放的片時，網頁版主打區顯示哪些鍵與文字（例如「提醒我」、上線日期）。點主打區的鍵的結果：只點「更多資訊」與提醒鍵，不點播放。主打片可以播放時記「這次的主打片可以播放」。不播放 | lead `wt/lead-build/billboard-e100-pm-sa.md`，2026-12-20（qa `docs/qa/DEF-PLAY-OPENS-DETAIL.md` 00667230：主打片回 E100 時主打區仍顯示「播放」） | sa（REQ-UX-001、REQ-UX-082），pm（DEF-BILLBOARD-UNAVAILABLE 的前提） |
 | 54 | Netflix 首頁主打區推的是「季」時（Pinot `promotedEntity` 是 `Season`）：記 `Season` 物件的鍵名與各子物件的 `__typename`（只記鍵名與型別，不記值與 id）。沒有主打季時記「這次的主打不是季」。同時確認 DEF-BILLBOARD-UNAVAILABLE（1d985d0f 以後）的 omniplay log：主打是季時有 `season mapped to show`，還沒上線時只有「更多資訊」（log `skipped kind=` 或 `not playable cause=`），E100 0 行（lead，2026-12-21）。不另發租約，不播放 | lead（DEF-BILLBOARD-UNAVAILABLE 派工，決定 134 b9fc158c，2026-12-20） | lead、swe（DEF-BILLBOARD-UNAVAILABLE 的季 → 影集參照；不擋派工） |
 | 59 | Netflix 詳細頁和網頁版對照（UX-DETAIL-FILL-NF 合併後，a0eef046 以後的 omniplay）：同 1 部有分級原因與高畫質的影集，比對分級、原因、高畫質、年份、種類文字（REQ-UX-078 (6)）；目前這集那行的顯示文字格式（例如「第 N 季第 M 集：集名」）。只記格式與「相同或不同」，不記片名與 id。不播放 | pm（UX-DETAIL-FILL-NF 的 qa af908124 沒有對照網頁版，2026-12-21） | sa（REQ-UX-078、006），pm |
+| 60 | Netflix 詳細視窗的 `DetailModal`（`POST /graphql`）：開 1 部影集與 1 部電影的詳細視窗（只點資訊區或展開鍵）。記 (1) `extensions.persistedQuery` 的 `id` 與 `version`；(2) `variables` 的鍵名與值（片的 id、固定的開關或字串照記，和登入或裝置有關的值只記型別）；(3) 和 `VideoDetailsModalSimilars`、`PreviewModalEpisodeSelector` 的先後順序，開 1 次送幾次；(4) 回應 `data.unifiedEntities[].promoVideo` 的鍵名與型別（確認 `id` 是數字）；(5) 請求標頭中和 `VideoDetailsModalSimilars` 不同的鍵名（不記值）。過濾 challenge、license 內容、cookie、token 的值。要 Netflix 租約與 9336 測試瀏覽器，lead 安排。不播放 | lead 決定 138，`wt/lead-build/trailer-noid-138-pm-qa.md`，2026-12-21 | lead（DEF-TRAILER-NOID 修正的前提） |
 
 ## 選做（只開搜尋，不播放）
 
@@ -100,4 +101,4 @@
 - TD-NF-HOME-PINOT（PR #351）的 qa 帳號實測和第 18～27 項用同一次 Netflix 租約。
 - 只記版面、欄位名稱與數值。不截服務內容的畫面，不記帳號資料。
 - 觀察腳本在寫入檔案或印出前，就過濾 license 內容的值（例如 manifest 本文的 `common.challenge`、license 請求與回應的本文）。只記鍵名（lead 決定 127 第 3 點，2026-12-19）。
-- 第 1～5、7～9、11～59 項的結果出來前，這些項目對應的程式不改。
+- 第 1～5、7～9、11～60 項的結果出來前，這些項目對應的程式不改。

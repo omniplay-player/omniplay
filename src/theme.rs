@@ -145,8 +145,6 @@ pub mod browse {
     pub const TILE_BAND: Color32 = Color32::from_black_alpha(150);
     /// Placeholder tile of a row that is loading or failed.
     pub const ROW_PLACEHOLDER_BG: Color32 = Color32::from_gray(40);
-    /// "準備播放…" box while a title starts.
-    pub const STARTING_BG: Color32 = Color32::from_black_alpha(220);
     /// Notice box at the bottom of the page.
     pub const NOTICE_BG: Color32 = Color32::from_gray(45);
 
@@ -159,8 +157,6 @@ pub mod browse {
     pub const FONT_RETRY_BUTTON: f32 = 18.0;
     /// Transition screen: next episode name.
     pub const FONT_TRANSIT_TITLE: f32 = 26.0;
-    /// Transition screen: "準備播放下一集…" line.
-    pub const FONT_TRANSIT_NOTE: f32 = 17.0;
     /// Transition screen: play error message.
     pub const FONT_TRANSIT_ERROR: f32 = 18.0;
     /// Transition screen: "重試"/"返回" button labels.
@@ -187,8 +183,6 @@ pub mod browse {
     pub const FONT_SEARCH_GROUP_TITLE: f32 = 22.0;
     /// Search group status line ("搜尋中…", "沒有結果", error).
     pub const FONT_SEARCH_STATUS: f32 = 18.0;
-    /// "準備播放…" box text.
-    pub const FONT_STARTING: f32 = 20.0;
     /// Notice box text.
     pub const FONT_NOTICE: f32 = 17.0;
 
@@ -207,8 +201,6 @@ pub mod browse {
     pub const RADIUS_PROGRESS: f32 = 2.0;
     /// Transition screen buttons and their focus ring.
     pub const RADIUS_TRANSIT_BUTTON: f32 = 4.0;
-    /// "準備播放…" box.
-    pub const RADIUS_STARTING: f32 = 8.0;
     /// Notice box.
     pub const RADIUS_NOTICE: f32 = 6.0;
 
@@ -239,8 +231,33 @@ pub mod browse {
     pub const SEARCH_FIELD_MAX_W: f32 = 640.0;
     /// Search text field height.
     pub const SEARCH_FIELD_H: f32 = 36.0;
-    /// "準備播放…" box size.
-    pub const STARTING_BOX: egui::Vec2 = egui::Vec2::new(360.0, 72.0);
+}
+
+/// The loading screen while a title starts (REQ-UX-070, lead decision 132, design:
+/// `docs/design/UX-LOADING.md`): opaque black, one neutral spinner in the centre, no text.
+pub mod loading {
+    use eframe::egui::Color32;
+    use std::time::Duration;
+
+    // --- 顏色 ---
+    /// Screen background: black, opaque.
+    pub const BG: Color32 = Color32::BLACK;
+    /// Spinner arc: white (the service's brand red replaced by a neutral colour, REQ-UX-050).
+    pub const SPINNER: Color32 = Color32::WHITE;
+
+    // --- 尺寸 ---
+    /// Spinner outer diameter, in points.
+    pub const SPINNER_D: f32 = 56.0;
+    /// Spinner line width, in points.
+    pub const SPINNER_STROKE: f32 = 5.0;
+    /// Length of the spinner arc, in degrees.
+    pub const SPINNER_SWEEP: f32 = 270.0;
+
+    // --- 動畫 ---
+    /// One clockwise turn of the spinner, at a constant speed.
+    pub const SPINNER_TURN: Duration = Duration::from_secs(1);
+    /// Repaint interval while the loading screen shows.
+    pub const FRAME: Duration = Duration::from_millis(16);
 }
 
 pub mod home {

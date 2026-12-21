@@ -30,28 +30,29 @@
 //!   open, so row pages for it are kept.
 //! - Repaint only on input, on a finished request, on the search debounce timer, on the next
 //!   `NFVIEW_UI_SCRIPT` action, and every 100 ms while a visible poster is still loading
-//!   (REQ-BRW-061). There is no animation.
+//!   (REQ-BRW-061). The only animation is the spinner of the loading screen (REQ-UX-070).
 //! - Neutral colours (REQ-BRW-072): greys and the `ACCENT` light grey of `ui.rs`. No title
 //!   logo images are requested.
 //! - Playback (B3-PLAY): Enter on the details page (or a click on an episode or the play
-//!   button) opens the title on a worker thread (`Opener`, then `Engine::start`) while the page
-//!   shows "準備播放…" (`Esc` cancels). Then the playback screen (`ui::Player`) runs in this
-//!   window. Back on the details page (`Esc`, `Q`, end of the last episode), `Engine::finish`
+//!   button) opens the title on a worker thread (`Opener`, then `Engine::start`) while the
+//!   window shows the loading screen instead of the page (REQ-UX-070, lead decision 132:
+//!   opaque black, one spinner, no text; `Esc` cancels). Then the playback screen
+//!   (`ui::Player`) runs in this window; it keeps the spinner until its first frame. Back on the details page (`Esc`, `Q`, end of the last episode), `Engine::finish`
 //!   has released the license, so the same title can play again at once (no E123).
 //! - End of a movie (REQ-UX-034, DEF-PLAY-END-MOVIE): the player shows its post-play screen
 //!   and keeps the engine (as while paused). "返回瀏覽", `Esc` or `Enter` there close it like
 //!   `Esc` above; `Q` (`ui::QUIT`) finishes the engine (license released), then ends the
 //!   program.
 //! - Next episode (REQ-UX-035, DEF-UX-NEXT-TRANSITION): when the player closes with a next
-//!   episode, the window keeps its fullscreen state and shows only an opaque transition screen
-//!   with the episode name (`Transit`) until the next player opens: no details page, no episode
-//!   list, no page input. `Esc` goes back to the details page; a failed start shows the error
+//!   episode, the window keeps its fullscreen state and shows only the loading screen
+//!   (`Transit`, REQ-UX-070) until the next player opens: no details page, no episode list, no
+//!   page input. `Esc` goes back to the details page; a failed start shows the error
 //!   with "重試" and "返回". The log has one `next transition frame=` line per frame with the
 //!   page draws since the start (0).
 //! - Retry after E123 (G7-RETRY): the E123 screen of the player has a retry button (`Enter`).
 //!   The player is dropped, then a start worker finishes the old engine (threads joined) and
-//!   only then opens the title and starts a new engine (`retry_work`), with "準備播放…" (`Esc`
-//!   cancels and goes back to the details page). A retry waits `ui::RETRY_GAP` after the start
+//!   only then opens the title and starts a new engine (`retry_work`), with the loading screen
+//!   (`Esc` cancels and goes back to the details page). A retry waits `ui::RETRY_GAP` after the start
 //!   of the failed attempt.
 //! - Ctrl-C (`interrupt`): on a browse page the program ends at once; while a title starts or
 //!   plays, the start is cancelled or the engine is stopped and finished (license released)
@@ -76,11 +77,11 @@ use crate::browse_services::{self as svcset, Change, ServiceSet, SetKey};
 use crate::{nfsource, ui};
 use crate::theme::browse::{
     ACCENT, BG, DIM, FONT_ERROR, FONT_NOTICE, FONT_RELOGIN_BUTTON, FONT_RETRY_BUTTON, FONT_ROW_COUNT, FONT_ROW_PLACEHOLDER, 
-    FONT_SEARCH_FIELD, FONT_SEARCH_GROUP_TITLE, FONT_SEARCH_STATUS, FONT_SECTION_NOTE, FONT_SECTION_STATUS, FONT_SECTION_TITLE, FONT_STARTING,
-    FONT_STATUS, FONT_TILE_TITLE, FONT_TRANSIT_BUTTON, FONT_TRANSIT_ERROR, FONT_TRANSIT_HINT, FONT_TRANSIT_NOTE, FONT_TRANSIT_TITLE, GAP, MARGIN,
-    NOTICE_BG, PAGE_PAD, PROFILE_BUTTON_W, RADIUS_NOTICE, RADIUS_PROGRESS, RADIUS_STARTING, RADIUS_TILE, RADIUS_TRANSIT_BUTTON, RELOGIN_BUTTON,
+    FONT_SEARCH_FIELD, FONT_SEARCH_GROUP_TITLE, FONT_SEARCH_STATUS, FONT_SECTION_NOTE, FONT_SECTION_STATUS, FONT_SECTION_TITLE,
+    FONT_STATUS, FONT_TILE_TITLE, FONT_TRANSIT_BUTTON, FONT_TRANSIT_ERROR, FONT_TRANSIT_HINT, FONT_TRANSIT_TITLE, GAP, MARGIN,
+    NOTICE_BG, PAGE_PAD, PROFILE_BUTTON_W, RADIUS_NOTICE, RADIUS_PROGRESS, RADIUS_TILE, RADIUS_TRANSIT_BUTTON, RELOGIN_BUTTON,
     RETRY_BUTTON, ROW_PLACEHOLDER_BG, SEARCH_FIELD_H, SEARCH_FIELD_MAX_W, SEARCH_STATUS_H, SECTION_BOX_H, SECTION_H, SELECTION_BG,
-    STARTING_BG, STARTING_BOX, TILE_BAND, TILE_BG, TILE_H, TILE_W, TOP_BAR, TRACK, TRANSIT_BUTTON, TRANSIT_BUTTON_H, TRANSIT_BUTTON_HOVER,
+    TILE_BAND, TILE_BG, TILE_H, TILE_W, TOP_BAR, TRACK, TRANSIT_BUTTON, TRANSIT_BUTTON_H, TRANSIT_BUTTON_HOVER,
     TRANSIT_BUTTON_W, WIDGET_ACTIVE, WIDGET_HOVERED, WIDGET_INACTIVE, WINDOW_FILL,
 };
 use anyhow::{anyhow, bail, Context as _, Result};
@@ -302,7 +303,14 @@ pub const FAKE_PROFILES: &str = "profiles.json";
 const FAKE_HOME: &str = "home.json";
 /// Additions to `FAKE_HOME` (UX-HOME), optional: `{"billboard": <title id>, "rows": [rows as in
 /// `FAKE_HOME`, put after its rows]}`. Without the file the fake home is as before.
+/// `billboard` may also be `{"entity": <Pinot promoted entity>, "availability": <Falcor
+/// availability>}` (DEF-BILLBOARD-UNAVAILABLE, `FAKE_BILLBOARD_VARIANTS`): the entity goes
+/// through the same mapping as Pinot (`catalog_pinot::promoted_entity`), `availability` through
+/// `catalog::availability`.
 pub const FAKE_HOME_UX: &str = "home-ux.json";
+/// `billboard` values for `FAKE_HOME_UX` to test the billboard of a season and of a title that is
+/// not out yet (DEF-BILLBOARD-UNAVAILABLE). Not read by the fake itself.
+pub const FAKE_BILLBOARD_VARIANTS: &str = "billboard-variants.json";
 /// The card test titles (UX-CARD, `gen-ux-card.py`): the "continue watching" row of `home.json`
 /// ends with 2 of them.
 pub const FAKE_TITLES_CARD: &str = "titles-ux-card.json";
@@ -461,9 +469,30 @@ impl FakeSource {
         if !dir.join(FAKE_HOME_UX).exists() {
             return Ok(None);
         }
-        let Some(id) = jid(&read_json(dir, FAKE_HOME_UX)?, "billboard") else { return Ok(None) };
+        match read_json(dir, FAKE_HOME_UX)?.get("billboard") {
+            Some(b) => Self::billboard_of(b, titles),
+            None => Ok(None),
+        }
+    }
+
+    /// The billboard of `billboard` value `b` of `FAKE_HOME_UX`: a title id, or an entity and
+    /// availability (see `FAKE_HOME_UX`). A season without a show link: no billboard.
+    fn billboard_of(b: &Value, titles: &HashMap<String, FakeTitle>) -> Result<Option<Box<Billboard>>> {
+        let (id, playable) = match b.get("entity") {
+            Some(e) => {
+                let id = match crate::catalog_pinot::promoted_entity(&Value::Null, e) {
+                    Some(crate::catalog_pinot::Promoted::Video(id) | crate::catalog_pinot::Promoted::ShowOf(id)) => id.to_string(),
+                    _ => return Ok(None),
+                };
+                (id, crate::catalog::availability(b).map(|a| a.playable))
+            }
+            None => match jid_value(b) {
+                Some(id) => (id, None),
+                None => return Ok(None),
+            },
+        };
         let t = titles.get(&id).ok_or_else(|| anyhow!("{FAKE_HOME_UX}: unknown billboard title {id}"))?;
-        Ok(Some(Box::new(Billboard { item: t.item.clone(), synopsis: t.details.synopsis.clone(), backdrop: t.details.backdrop.clone() })))
+        Ok(Some(Box::new(Billboard { item: t.item.clone(), synopsis: t.details.synopsis.clone(), backdrop: t.details.backdrop.clone(), playable })))
     }
 
     /// The rows of `home_file`, with titles of `titles`. `FAKE_HOME` gets the rows of
@@ -1102,17 +1131,6 @@ pub const ROW_JOBS: usize = 2;
 /// of the view (REQ-BRW-013).
 pub const PREFETCH_SCREENS: usize = 2;
 
-/// What `prefetch` says for one row.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Prefetch {
-    /// No request.
-    No,
-    /// Send the request: it starts at once.
-    Send,
-    /// Send the request: it waits, `ROW_JOBS` row requests run.
-    Wait,
-}
-
 /// Loaded cards right of the view: the view starts at column `left` and shows `vis` cards.
 pub fn ahead(left: usize, vis: usize, loaded: usize) -> usize {
     loaded.saturating_sub(left + vis)
@@ -1120,17 +1138,11 @@ pub fn ahead(left: usize, vis: usize, loaded: usize) -> usize {
 
 /// Whether a row asks for its next page (REQ-BRW-013): `left` is the first column of the
 /// row's scroll target, `vis` the cards of one screen, `loaded` the loaded cards, `more` the
-/// service has a next page, `busy` a request of the row is on its way or failed, `running`
-/// the row requests on their way (all rows).
-pub fn prefetch(left: usize, vis: usize, loaded: usize, more: bool, busy: bool, running: usize) -> Prefetch {
+/// service has a next page, `busy` a request of the row is on its way or failed. Whether the
+/// request waits (`ROW_JOBS` run) is the `Loader`'s decision (`Loader::submit`).
+pub fn prefetch(left: usize, vis: usize, loaded: usize, more: bool, busy: bool) -> bool {
     let vis = vis.max(1);
-    if !more || busy || ahead(left, vis, loaded) >= PREFETCH_SCREENS * vis {
-        Prefetch::No
-    } else if running >= ROW_JOBS {
-        Prefetch::Wait
-    } else {
-        Prefetch::Send
-    }
+    more && !busy && ahead(left, vis, loaded) < PREFETCH_SCREENS * vis
 }
 
 /// Runs jobs on worker threads, at most one per lane (`Job::lane`) at a time.
@@ -1180,7 +1192,8 @@ impl Loader {
         self.auth = auth;
     }
 
-    pub fn submit(&mut self, job: Job, pgen: u64) {
+    /// Send `job`. True: it waits (its lane runs a job, or `ROW_JOBS` row jobs run).
+    pub fn submit(&mut self, job: Job, pgen: u64) -> bool {
         if let Job::Home(s) | Job::Relogin(s) = job {
             // The rows of the home only: page rows stay (UX-NAV-BAR).
             self.rows.retain(|(j, _)| j.row_key().is_none_or(|(rs, tab, _)| rs != s || tab.is_some()));
@@ -1190,17 +1203,28 @@ impl Loader {
             // A waiting row job that could run has started already (`start_rows`).
             if self.row_free(key) {
                 self.start(job, pgen);
-                return;
+                return false;
             }
             match self.rows.iter_mut().find(|(j, _)| j.row_key() == Some(key)) {
                 Some(w) => *w = (job, pgen),
                 None => self.rows.push_back((job, pgen)),
             }
+            true
         } else if job.unqueued() || !self.busy.contains(&lane) {
             self.start(job, pgen);
+            false
         } else {
             self.queued.insert(lane, (job, pgen));
+            true
         }
+    }
+
+    /// Drop the waiting row jobs that `keep` refuses (TD-LOADER-STALE, `Model::drop_stale_rows`).
+    /// Running jobs go on. Returns the dropped jobs.
+    pub fn drop_stale(&mut self, keep: impl Fn(&Job, u64) -> bool) -> Vec<(Job, u64)> {
+        let (kept, dropped): (VecDeque<_>, VecDeque<_>) = std::mem::take(&mut self.rows).into_iter().partition(|(j, g)| keep(j, *g));
+        self.rows = kept;
+        dropped.into()
     }
 
     /// `service` was removed (M6): its waiting jobs go. A job of it that runs now ends on its
@@ -1460,6 +1484,9 @@ pub struct DetailsState {
     pub auto_season: bool,
     /// The keyboard focus is on the 我的清單 button (`Tab`, UX-MYLIST): `Enter` presses it.
     pub list_focus: bool,
+    /// Loaded for a direct play from the home page (DEF-PLAY-OPENS-DETAIL, lead decision 133):
+    /// only data, not on the page stack. The play ends back on the home page.
+    pub direct: bool,
 }
 
 impl DetailsState {
@@ -1531,6 +1558,12 @@ pub struct Model {
     next_gen: u64,
     /// Jobs to send (drained by the app into the `Loader`).
     pub out: Vec<(Job, u64)>,
+    /// The `request` lines in `logs` whose row job has not gone to the `Loader` yet: the
+    /// line, and the row (`row_submitted`).
+    req_lines: Vec<(usize, RowKey)>,
+    /// The browse view is not shown (play starts or runs): no waiting row job is needed
+    /// (`drop_stale_rows`). Set by the app.
+    pub away: bool,
     /// Log lines not yet printed.
     pub logs: Vec<String>,
     /// Playback asked for (B3-PLAY), taken by the app.
@@ -1626,6 +1659,8 @@ impl Model {
             gens: HashMap::new(),
             next_gen: 0,
             out: Vec::new(),
+            req_lines: Vec::new(),
+            away: false,
             logs: Vec::new(),
             play: None,
             notice: None,
@@ -2495,11 +2530,18 @@ impl Model {
     /// page scrolls by `dy` points (positive: down). The focus stays, unless its row (or the
     /// billboard) went fully out of view (`focus_into_view`).
     pub fn wheel_scroll(&mut self, dy: f32, now: Instant) {
+        self.wheel_scroll_from(self.home.scroll, dy, now);
+    }
+
+    /// `wheel_scroll` from `from` instead of the current target: a wheel notch the other way
+    /// while the page moves goes back from where it stops (DEF-WHEEL-INERTIA, lead decision
+    /// 130). Returns the new target.
+    pub fn wheel_scroll_from(&mut self, from: f32, dy: f32, now: Instant) -> f32 {
         if self.page() != PageKind::Home || self.home.sections.is_empty() {
-            return;
+            return self.home.scroll;
         }
         let before = self.home.scroll;
-        self.scroll_to(before + dy);
+        self.scroll_to(from + dy);
         if self.home.scroll != before {
             self.home.moved = true;
         }
@@ -2510,6 +2552,7 @@ impl Model {
         let (c, left) = h.rows.get(h.focus).map_or((0, 0), |r| (r.col, r.left));
         let line = format!("wheel dy={dy:.0} scroll={:.0} top={} focus row={} col={c} left={left}", h.scroll, h.top, h.focus);
         self.log(now, line);
+        self.home.scroll
     }
 
     /// A drag or fling of the page (UX-FLICK-SCROLL, REQ-UX-069): the page position to `y`
@@ -2555,6 +2598,19 @@ impl Model {
     /// line to `e` (lines, may be between two), kept in range. The target `ep_top` is the
     /// nearest whole line; the focused episode stays in view. Returns the kept position.
     pub fn drag_ep(&mut self, e: f32, now: Instant) -> f32 {
+        self.ep_to(e, "drag", now)
+    }
+
+    /// The vertical wheel of the details page (DEF-WHEEL-INERTIA, lead decision 130): the
+    /// episode list's first line to `e` (lines), as for a drag. The focused episode stays in
+    /// view; the wheel does not move it otherwise. Returns the new target `ep_top`.
+    pub fn wheel_ep(&mut self, e: f32, now: Instant) -> f32 {
+        self.ep_to(e, "wheel", now);
+        self.details.as_ref().map_or(0.0, |d| d.ep_top as f32)
+    }
+
+    /// `drag_ep` and `wheel_ep` (`via` for the log).
+    fn ep_to(&mut self, e: f32, via: &str, now: Instant) -> f32 {
         let Some(d) = self.details.as_mut() else { return 0.0 };
         let vis = d.ep_vis.max(1);
         let len = d.episodes.len();
@@ -2564,7 +2620,7 @@ impl Model {
             d.ep_top = top;
             d.ep_focus = d.ep_focus.clamp(top, (top + vis - 1).min(len.saturating_sub(1)).max(top));
             let f = d.ep_focus;
-            self.log(now, format!("details drag top={top} focus={f}"));
+            self.log(now, format!("details {via} top={top} focus={f}"));
         }
         e
     }
@@ -2619,10 +2675,10 @@ impl Model {
     /// page when fewer than 2 screens of loaded cards are right of the view (REQ-BRW-013,
     /// `prefetch`). `left` is the target of the scroll animation, so a smooth scroll or a fling
     /// asks before it ends. The view at the last loaded card while the page is on its way: one
-    /// `end wait` line.
+    /// `end wait` line. The `request` line gets ` queued` when the `Loader` queues the job
+    /// (`row_submitted`).
     pub fn maybe_more(&mut self, i: usize, now: Instant) {
         let vc = self.home.vis_cols.max(1);
-        let running = self.home.rows.iter().filter(|r| r.loading).count();
         let Some(service) = self.home.rows.get(i).map(|r| r.service) else { return };
         let start = self.rows_of(service).start;
         let Some(r) = self.home.rows.get_mut(i) else { return };
@@ -2633,8 +2689,7 @@ impl Model {
             return;
         }
         let Some(from) = r.next else { return };
-        let go = prefetch(r.left, vc, len, true, r.loading || r.failed, running);
-        if go == Prefetch::No {
+        if !prefetch(r.left, vc, len, true, r.loading || r.failed) {
             return;
         }
         r.loading = true;
@@ -2648,9 +2703,76 @@ impl Model {
             None => Job::Row { service, index, row, from },
             Some(kind) => Job::PageRow { service, kind, index, row, from },
         };
+        let key = job.row_key();
         self.send(job, false);
-        let queued = if go == Prefetch::Wait { " queued" } else { "" };
-        self.log(now, format!("row={i} request from={from} ahead={ahead}{queued}"));
+        self.log(now, format!("row={i} request from={from} ahead={ahead}"));
+        if let Some(k) = key {
+            self.req_lines.push((self.logs.len() - 1, k));
+        }
+    }
+
+    /// Send the jobs of `out` to `loader`, after its waiting row jobs that are not needed any
+    /// more went (`drop_stale_rows`; before: a new home request removes them without a line).
+    pub fn submit_jobs(&mut self, loader: &mut Loader, now: Instant) {
+        self.drop_stale_rows(loader, now);
+        for (job, pgen) in std::mem::take(&mut self.out) {
+            let key = job.row_key();
+            let queued = loader.submit(job, pgen);
+            if let Some(k) = key {
+                self.row_submitted(k, queued);
+            }
+        }
+    }
+
+    /// The `Loader` took the row job of `key` (`Loader::submit`): its `request` line ends with
+    /// ` queued` when the job waits (all rows together, TD-LOADER-STALE).
+    fn row_submitted(&mut self, key: RowKey, queued: bool) {
+        let Some(i) = self.req_lines.iter().position(|(_, k)| *k == key) else { return };
+        let (line, _) = self.req_lines.remove(i);
+        if queued && let Some(l) = self.logs.get_mut(line) {
+            l.push_str(" queued");
+        }
+    }
+
+    /// The log lines not yet printed. The `request` lines are final: take them after the jobs
+    /// went to the `Loader`.
+    pub fn take_logs(&mut self) -> Vec<String> {
+        self.req_lines.clear();
+        std::mem::take(&mut self.logs)
+    }
+
+    /// A waiting row job is still needed (TD-LOADER-STALE): its generation is the current one,
+    /// its tab is shown, and the browse view is shown (`away` false).
+    fn row_wanted(&self, job: &Job, pgen: u64) -> bool {
+        !self.away && job.tab() == Some(self.nav.tab) && pgen == self.generation(Self::gen_key(job))
+    }
+
+    /// Drop the waiting row jobs that are not needed any more (`row_wanted`): after a page
+    /// switch, a profile switch, or when the browse view is left (play). Runs at each
+    /// `submit_jobs` (each frame), so every one of these times is covered. A running job is not
+    /// stopped: its reply is applied or dropped by its generation as before. A dropped row of
+    /// the current generation is not loading any more, so it asks again when it moves right
+    /// past the threshold (also back on its tab). One log line when a job goes.
+    fn drop_stale_rows(&mut self, loader: &mut Loader, now: Instant) {
+        let dropped = loader.drop_stale(|j, g| self.row_wanted(j, g));
+        if dropped.is_empty() {
+            return;
+        }
+        self.log(now, format!("loader drop stale rows={}", dropped.len()));
+        for (job, pgen) in dropped {
+            let (Some(tab), Some((service, _, index))) = (job.tab(), job.row_key()) else { continue };
+            if pgen != self.generation(Self::gen_key(&job)) {
+                // A new home or page replaces the rows (or they are gone).
+                continue;
+            }
+            self.with_tab(tab, |m| {
+                if let Some((_, rs)) = m.service_row(service, index) {
+                    rs.loading = false;
+                    rs.end_wait = false;
+                    rs.asked = None;
+                }
+            });
+        }
     }
 
     /// Click on a home tile (or `click=<row>,<col>`): focus it and open its details.
@@ -2720,6 +2842,7 @@ impl Model {
         self.play_unattended = 0;
         let Some(d) = self.details.as_mut() else { return };
         let title = d.key.clone();
+        let direct = if d.direct { " direct=true" } else { "" };
         let id = if d.item.kind == Kind::Show {
             let i = ep.unwrap_or(d.ep_focus);
             let Some(e) = d.episodes.get(i).filter(|_| d.ep_load == Some(Load::Ready)) else {
@@ -2735,7 +2858,7 @@ impl Model {
         } else {
             title.clone()
         };
-        self.log(now, format!("play request id={} title={}", id.id, title.id));
+        self.log(now, format!("play request id={} title={}{direct}", id.id, title.id));
         self.play = Some(PlayReq { id, title });
     }
 
@@ -2876,17 +2999,74 @@ impl Model {
 
     /// Back on the details page after a playback (or a cancelled or failed start): read the
     /// details again (the cache was cleared by `Source::after_play`). Page, season and focus
-    /// stay as they were.
+    /// stay as they were. A direct play (`DetailsState::direct`): back on the home page as it
+    /// was, its details dropped.
     pub fn after_play(&mut self, now: Instant) {
+        if self.details.as_ref().is_some_and(|d| d.direct) {
+            let id = self.drop_direct();
+            self.log(now, format!("page=home back from play id={id} top={}", self.home.top));
+            self.log_focus(now);
+            return;
+        }
+        self.after_play_next(now);
+    }
+
+    /// `after_play` when the next episode plays from here (UX-NEXT): the details stay, also those
+    /// of a direct play (the next episode reads them), and are read again.
+    pub fn after_play_next(&mut self, now: Instant) {
         let Some(d) = self.details.as_mut() else { return };
         let id = d.key.clone();
         d.since = now;
-        let line = format!("page=details back from play id={} season={} episode={}", id.id, d.season, d.ep_focus);
+        let line = if d.direct {
+            format!("details kept for the next episode id={} (direct)", id.id)
+        } else {
+            format!("page=details back from play id={} season={} episode={}", id.id, d.season, d.ep_focus)
+        };
         self.log(now, line);
         self.send(Job::Details(id), false);
     }
 
+    /// A start of a direct play failed: back on the home page (`after_play`). Else nothing.
+    pub fn after_direct(&mut self, now: Instant) {
+        if self.details.as_ref().is_some_and(|d| d.direct) {
+            self.after_play(now);
+        }
+    }
+
+    /// A direct play waits for its details (and episodes) or for the app to take its request:
+    /// the loading screen, not the page (REQ-UX-070).
+    pub fn direct_wait(&self) -> bool {
+        self.details.as_ref().is_some_and(|d| d.direct) && (self.home.head.play_pending.is_some() || self.play.is_some())
+    }
+
+    /// `Esc` while a direct play waits for its details: no play, the home page as it was.
+    pub fn direct_cancel(&mut self, now: Instant) {
+        if !self.direct_wait() {
+            return;
+        }
+        let id = self.drop_direct();
+        self.log(now, format!("play direct cancel id={id}"));
+    }
+
+    /// Drop the details of a direct play (and its requests in flight). Returns its id.
+    fn drop_direct(&mut self) -> String {
+        self.bump(Slot::Details);
+        self.bump(Slot::Episodes);
+        self.home.head.play_pending = None;
+        self.play = None;
+        self.play_first = None;
+        self.details.take().map(|d| d.key.id).unwrap_or_default()
+    }
+
     pub fn open_details(&mut self, service: ServiceId, t: TitleRef, now: Instant) {
+        let (id, show) = self.load_details(service, t, false, now);
+        self.stack.push(PageKind::Details);
+        self.log(now, format!("page=details open id={} kind={}", id.id, if show { "show" } else { "movie" }));
+    }
+
+    /// Read the details of `t` (and the seasons of a show) into `details`; `direct`: for a
+    /// direct play, not shown. Returns its key and whether it is a show.
+    pub(crate) fn load_details(&mut self, service: ServiceId, t: TitleRef, direct: bool, now: Instant) -> (TitleKey, bool) {
         self.play_first = None;
         self.home.head.play_pending = None;
         self.bump(Slot::Details);
@@ -2911,13 +3091,13 @@ impl Model {
             pick: None,
             auto_season: true,
             list_focus: false,
+            direct,
         });
-        self.stack.push(PageKind::Details);
-        self.log(now, format!("page=details open id={} kind={}", id.id, if show { "show" } else { "movie" }));
         self.send(Job::Details(id.clone()), false);
         if show {
-            self.send(Job::Seasons(id), false);
+            self.send(Job::Seasons(id.clone()), false);
         }
+        (id, show)
     }
 
     pub fn select_season(&mut self, i: usize, now: Instant) {
@@ -3645,7 +3825,7 @@ impl nfsource::LicenseProvider for TrackedLicense {
 /// - First press on a browse page: the window closes, the program exits with 130.
 /// - First press while a title plays: the engine stops and is finished (the license is
 ///   released), then the window closes and the program exits with 130.
-/// - First press while a title starts ("準備播放…", also while a cancelled start has not ended):
+/// - First press while a title starts (the loading screen, also while a cancelled start has not ended):
 ///   the start is cancelled and its thread joined (a started engine is finished, its license
 ///   released), then as above (DEF-BROWSE-CTRLC).
 /// - Second press: during that release only a message (the release goes on); otherwise exit
@@ -3799,19 +3979,19 @@ struct Playing {
 
 enum Mode {
     Browse,
-    /// "準備播放…": a cancelled start has not ended yet; this one starts after it (one license
-    /// at a time), without blocking the UI (review N3).
+    /// The loading screen: a cancelled start has not ended yet; this one starts after it (one
+    /// license at a time), without blocking the UI (review N3).
     Waiting(PlayReq),
-    /// "準備播放…" on the details page.
+    /// The loading screen while the title starts (REQ-UX-070).
     Starting(Starter<Started>),
     Playing(Box<Playing>),
 }
 
 /// The transition to the next episode (REQ-UX-035, lead decision 88): from the close of the
 /// player (countdown end, "下一集", `N`, panel pick, natural end, "繼續播放") to the next
-/// player. The window keeps its fullscreen state and shows only an opaque screen with the name
-/// of the next episode: no details page, no episode list, no page input (`Esc` cancels). A
-/// failed start or season load shows the error with "重試" and "返回".
+/// player. The window keeps its fullscreen state and shows only the loading screen
+/// (REQ-UX-070): no details page, no episode list, no page input (`Esc` cancels). A failed
+/// start or season load shows the error, the name of the next episode, "重試" and "返回".
 struct Transit {
     since: Instant,
     label: String,
@@ -3939,6 +4119,8 @@ struct App {
     hover: Option<home::Hover>,
     /// The card's rectangle in the last frame.
     card_rect: Option<Rect>,
+    /// The card that shrinks after the mouse left it (REQ-UX-004, `hover_card`).
+    card_closing: Option<home::Closing>,
     /// `hover_card` ran in this frame (else the card closes).
     card_frame: bool,
     /// The button of the open card with the keyboard focus (`Tab`, UX-MYLIST, REQ-UX-051).
@@ -3951,6 +4133,9 @@ struct App {
     /// `NFVIEW_UI_LAYOUT=1`: layout and pointer lines for tests (REQ-UX-063, 065, 066).
     layout_log: bool,
     last_layout: HashMap<&'static str, String>,
+    /// The loading screen shows (REQ-UX-070): the kind of its start (`play`, `next`) for the
+    /// `[ui] loading` lines; None once it ended or a player took it over.
+    loading: Option<&'static str>,
     /// Smooth scrolling of the page, the home rows and the episode list (UX-SMOOTH-SCROLL).
     scroll: crate::browse_scroll::Scrolls,
     /// Drag and fling (UX-FLICK-SCROLL).
@@ -4071,12 +4256,14 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
                 flow: Flow::default(),
                 hover: None,
                 card_rect: None,
+                card_closing: None,
                 card_frame: false,
                 card_focus: None,
                 tabs: Vec::new(),
                 hand: false,
                 layout_log: std::env::var("NFVIEW_UI_LAYOUT").is_ok_and(|v| v == "1"),
                 last_layout: HashMap::new(),
+                loading: None,
                 scroll: Default::default(),
                 flick: Default::default(),
                 ctxmenu: crate::context_menu::Host::new(std::env::var("NFVIEW_UI_LAYOUT").is_ok_and(|v| v == "1")),
@@ -4158,7 +4345,35 @@ impl App {
         self.sync_starting();
     }
 
-    /// Set the start flag of Ctrl-C from the state: a start runs ("準備播放…") or a cancelled
+    /// The loading screen of a start shows instead of the page (REQ-UX-070), from the press of
+    /// a direct play on (its details load first, `direct_wait`). The transition has its own
+    /// (`transit_frame`).
+    fn starting_screen(&self) -> bool {
+        self.flow.transit.is_none() && (matches!(self.mode, Mode::Starting(_) | Mode::Waiting(_)) || self.direct_wait())
+    }
+
+    /// A direct play from the home page waits for its details (DEF-PLAY-OPENS-DETAIL).
+    fn direct_wait(&self) -> bool {
+        self.flow.transit.is_none() && matches!(self.mode, Mode::Browse) && self.model.direct_wait()
+    }
+
+    /// The loading screen of a start of `kind` (`play`, `next`) shows (REQ-UX-070):
+    /// `NFVIEW_UI_LAYOUT=1` logs it once, not again while it shows.
+    fn loading_show(&mut self, kind: &'static str, now: Instant) {
+        if self.loading.replace(kind).is_none() && self.layout_log {
+            eprintln!("[ui] loading show kind={kind} t={:.3} epoch={:.3}", self.secs(now), ui::epoch());
+        }
+    }
+
+    /// The loading screen ends without a player: `reason` is `cancel` or `error`. Once a
+    /// player opens, it ends the screen at its first frame (`ui::Player::set_loading`).
+    fn loading_hide(&mut self, reason: &str, now: Instant) {
+        if self.loading.take().is_some() && self.layout_log {
+            eprintln!("[ui] loading hide reason={reason} t={:.3} epoch={:.3}", self.secs(now), ui::epoch());
+        }
+    }
+
+    /// Set the start flag of Ctrl-C from the state: a start runs (the loading screen) or a cancelled
     /// start has not been joined. Runs after each change of these (DEF-BROWSE-CTRLC); the
     /// flag is set before a start thread is made (`spawn_start`).
     fn sync_starting(&self) {
@@ -4177,9 +4392,10 @@ impl App {
         self.pending.is_empty()
     }
 
-    /// Start opening `req` on a worker thread ("準備播放…"). While a cancelled start has not
-    /// ended, wait for it in `poll_start` (it may still hold a license).
+    /// Start opening `req` on a worker thread (the loading screen). While a cancelled start has
+    /// not ended, wait for it in `poll_start` (it may still hold a license).
     fn start_play(&mut self, req: PlayReq, now: Instant) {
+        self.loading_show(if self.flow.transit.is_some() { "next" } else { "play" }, now);
         if !self.pending_done() {
             self.say(now, format!("play waits for a cancelled start id={}", req.id.id));
             self.mode = Mode::Waiting(req);
@@ -4268,11 +4484,14 @@ impl App {
     /// A title of a service without an opener (M1): one neutral line, no play request, the
     /// details page stays.
     fn not_wired(&mut self, req: PlayReq, now: Instant) {
+        self.loading_hide("error", now);
         self.unattended = 0;
         self.say(now, format!("play not wired service={} id={}", req.id.service.name(), req.id.id));
         if self.flow.transit.is_some() {
             return self.transit_fail(NOT_WIRED.to_string(), now);
         }
+        // A direct play: back on the home page, the notice over it.
+        self.model.after_direct(now);
         self.model.notice = Some((NOT_WIRED.to_string(), now));
     }
 
@@ -4282,9 +4501,11 @@ impl App {
     }
 
     /// Retry after E123 (G7-RETRY): drop the player, then on a worker thread finish the old
-    /// engine and start a new one (`retry_work`). "準備播放…" shows meanwhile; `Esc` cancels.
+    /// engine and start a new one (`retry_work`). The loading screen shows meanwhile; `Esc`
+    /// cancels.
     fn retry_play(&mut self, now: Instant) {
         let Mode::Playing(p) = std::mem::replace(&mut self.mode, Mode::Browse) else { return };
+        self.loading_show("play", now);
         let Playing { mut player, engine, req, report, license, .. } = *p;
         self.restore = player.take_fs_restore();
         drop(player);
@@ -4341,6 +4562,7 @@ impl App {
             Mode::Starting(s) => s,
             Mode::Waiting(req) => {
                 self.say(now, format!("play cancel id={} via={via} (not started)", req.id.id));
+                self.loading_hide("cancel", now);
                 self.sync_starting();
                 return;
             }
@@ -4352,6 +4574,7 @@ impl App {
         let req = s.req.clone();
         self.unattended = 0;
         self.say(now, format!("play cancel id={} via={via}", req.id.id));
+        self.loading_hide("cancel", now);
         let (arrived, thread) = s.cancel();
         if let Some(st) = arrived {
             drop(st.view);
@@ -4362,11 +4585,13 @@ impl App {
     }
 
     fn play_failed(&mut self, req: PlayReq, msg: &str, now: Instant) {
+        self.loading_hide("error", now);
         self.unattended = 0;
         self.say(now, format!("play error id={} ({msg})", req.id.id));
         if self.flow.transit.is_some() {
             return self.transit_fail(msg.to_string(), now);
         }
+        self.model.after_direct(now);
         self.model.notice = Some((format!("無法播放：{msg}"), now));
     }
 
@@ -4399,12 +4624,17 @@ impl App {
                         drop(st.view);
                         finish_engine(st.engine, &st.report, &st.license, self.t0, &req.id.id, "Ctrl-C");
                         interrupt::set_stopper(None);
+                        self.loading_hide("cancel", now);
                         return;
                     }
                     self.say(now, format!("playing id={} title={} start_ms={ms} attempt={}", req.id.id, req.title.id, self.attempt));
                     // Posters are not drawn while the title plays: free them (REQ-BRW-062).
                     self.art.free();
                     let mut player = ui::Player::new(st.view, st.cfg, rs, self.ctx.clone(), self.x11, true);
+                    // The player keeps the loading screen until its first frame (REQ-UX-070).
+                    if self.loading.take().is_some() {
+                        player.set_loading();
+                    }
                     player.enable_retry(since);
                     player.set_report(st.report.clone());
                     if let Some(t) = st.tracks {
@@ -4461,7 +4691,11 @@ impl App {
         set_style(&self.ctx);
         // After the finish (it can take a while): its own time.
         let now = Instant::now();
-        self.model.after_play(now);
+        if next.is_some() {
+            self.model.after_play_next(now);
+        } else {
+            self.model.after_play(now);
+        }
         self.unattended = 0;
         if let Some((n, carry)) = next {
             // `license released` is in the `play end` line above; the next start comes after it.
@@ -4486,6 +4720,7 @@ impl App {
         let (fs, focused) = self.window_state();
         let label = self.model.next_label(n.pick);
         self.say(now, format!("next transition start pick={:?} label={label} fullscreen={fs} focused={} epoch={:.3}", n.pick, focus_text(focused), ui::epoch()));
+        self.loading_show("next", now);
         self.flow.transit = Some(Transit { since: now, label, pick: n.pick, unattended: n.unattended, picked: n.picked, carry, req: None, failed: None, hi: 0, frames: 0, draws: self.flow.draws });
         self.model.play_next(n.pick, n.unattended, now);
         if self.model.play.is_none() && self.model.play_first.is_none() {
@@ -4499,6 +4734,7 @@ impl App {
         let ms = (now - t.since).as_millis();
         t.failed = Some(msg.clone());
         t.hi = 0;
+        self.loading_hide("error", now);
         self.say(now, format!("next transition failed ms={ms} ({msg}); retry or back"));
     }
 
@@ -4516,6 +4752,7 @@ impl App {
         let Some(t) = self.flow.transit.as_mut().filter(|t| t.failed.is_some()) else { return };
         t.failed = None;
         let (req, pick, unattended) = (t.req.clone(), t.pick, t.unattended);
+        self.loading_show("next", now);
         self.say(now, format!("next transition retry via={via} pick={pick:?} epoch={:.3}", ui::epoch()));
         match req {
             Some(req) if matches!(self.mode, Mode::Browse) => {
@@ -4541,6 +4778,7 @@ impl App {
             return;
         }
         self.cancel_start(via, now);
+        self.loading_hide("cancel", now);
         self.model.play = None;
         self.model.play_first = None;
         self.unattended = 0;
@@ -4582,8 +4820,9 @@ impl App {
         }
     }
 
-    /// One frame of the transition screen: opaque black, the next episode's name, and the
-    /// error with "重試" and "返回" after a failure. Logs the page draws since its start.
+    /// One frame of the transition screen: the loading screen (REQ-UX-070), and after a failure
+    /// opaque black with the next episode's name, the error, "重試" and "返回". Logs the page
+    /// draws since its start.
     fn transit_frame(&mut self, ui: &mut egui::Ui, full: Rect, now: Instant) {
         let Some(t) = self.flow.transit.as_mut() else { return };
         t.frames += 1;
@@ -4591,14 +4830,14 @@ impl App {
         let line = format!("next transition frame={} details_draws={d} list_draws={l}{}", t.frames, if t.failed.is_some() { " (error shown)" } else { "" });
         let (label, failed, hi) = (t.label.clone(), t.failed.clone(), t.hi);
         self.model.log(now, line);
+        let Some(msg) = failed else {
+            ui::paint_loading(ui, full, true);
+            return;
+        };
         let p = ui.painter();
         p.rect_filled(full, 0.0, Color32::BLACK);
         let c = full.center();
         p.text(c - Vec2::new(0.0, 40.0), Align2::CENTER_CENTER, &label, FontId::proportional(FONT_TRANSIT_TITLE), Color32::WHITE);
-        let Some(msg) = failed else {
-            p.text(c + Vec2::new(0.0, 8.0), Align2::CENTER_CENTER, "準備播放下一集…　Esc：取消", FontId::proportional(FONT_TRANSIT_NOTE), DIM);
-            return;
-        };
         let g = p.layout(format!("無法播放：{msg}"), FontId::proportional(FONT_TRANSIT_ERROR), Color32::WHITE, full.width() * 0.7);
         p.galley(Pos2::new(c.x - g.size().x / 2.0, c.y), g, Color32::WHITE);
         let (w, h) = (TRANSIT_BUTTON_W, TRANSIT_BUTTON_H);
@@ -4626,6 +4865,8 @@ impl App {
     }
 
     /// After Ctrl-C, once nothing plays: close the window (the command exits with 130).
+    /// Runs from `logic` too: a hidden window (minimized, covered) gets no `ui` call
+    /// (DEF-BROWSE-SIGTERM).
     fn check_interrupt(&mut self, now: Instant) {
         if !interrupt::interrupted() || self.closing || matches!(self.mode, Mode::Playing(_)) {
             return;
@@ -4635,6 +4876,8 @@ impl App {
         self.say(now, "interrupted; closing");
         self.closing = true;
         self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        // The close takes effect in the next pass: a hidden window gets one only on request.
+        self.ctx.request_repaint();
     }
 
     /// Profile replies in, profile requests out; homes to load or reload (P2).
@@ -4736,10 +4979,10 @@ impl App {
     }
 
     fn flush(&mut self) {
-        for (job, pgen) in self.model.out.drain(..) {
-            self.loader.submit(job, pgen);
-        }
-        for l in self.model.logs.drain(..) {
+        // Play starts or runs: the waiting row jobs are not needed (TD-LOADER-STALE).
+        self.model.away = !matches!(self.mode, Mode::Browse);
+        self.model.submit_jobs(&mut self.loader, Instant::now());
+        for l in self.model.take_logs() {
             eprintln!("{l}");
         }
     }
@@ -4863,6 +5106,25 @@ impl App {
                     None => eprintln!("[browse] script: bad start-delay {arg}"),
                 },
                 "shot" => self.screenshot(arg),
+                // DEF-BROWSE-SIGTERM: a hidden window gets no `ui` call, so the script cannot
+                // act at the signal time itself: a thread sends SIGTERM to this process later.
+                "minimize" => self.ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
+                #[cfg(unix)]
+                "term" => match arg.trim().parse::<f64>().ok().and_then(|v| Duration::try_from_secs_f64(v).ok()) {
+                    Some(d) => {
+                        let t0 = self.t0;
+                        std::thread::spawn(move || {
+                            std::thread::sleep(d);
+                            log_at(t0, "script: SIGTERM sent");
+                            // SAFETY: kill(2) on this process; the handler (`interrupt::install`) takes it.
+                            unsafe { libc::kill(libc::getpid(), libc::SIGTERM) };
+                        });
+                    }
+                    None => eprintln!("[browse] script: bad term {arg}"),
+                },
+                // Windows: Ctrl-C comes as a console event, not as SIGTERM.
+                #[cfg(not(unix))]
+                "term" => eprintln!("[browse] script: term not supported"),
                 _ => eprintln!("[browse] script: unknown action {a}"),
             }
         }
@@ -4899,7 +5161,10 @@ impl App {
     /// (data, script clicks) jump; the ones the input changes move in `STEP`.
     fn scrolled_input(&mut self, now: Instant) {
         self.scroll.sync(&self.model.scroll_targets(), None, now);
-        self.flick_input(now);
+        // The loading screen takes no drag (REQ-UX-070).
+        if !self.starting_screen() {
+            self.flick_input(now);
+        }
         if self.flow.transit.is_some() {
             // The transition takes the keys; the page takes none (REQ-UX-035).
             self.transit_input(now);
@@ -4950,7 +5215,7 @@ impl App {
         let page_px = self.model.home.view_h;
         // The events of this frame in order; the touchpad's are taken out.
         let (events, stop) = self.ctx.input_mut(|i| {
-            let (mut out, mut stop, mut pad) = (Vec::new(), false, pad_on);
+            let (mut out, mut stop, mut pad) = (Vec::new(), None, pad_on);
             i.events.retain(|e| match e {
                 Event::PointerButton { button: egui::PointerButton::Primary, .. } | Event::PointerMoved(_) => {
                     out.push(e.clone());
@@ -4968,21 +5233,27 @@ impl App {
                     out.push(e.clone());
                     false
                 }
+                // The vertical wheel goes on from a fling of the page or the episode list
+                // (lead decision 130 補充): it stops the row flings only.
+                Event::MouseWheel { delta, modifiers, .. } if !modifiers.shift && delta.y.abs() >= delta.x.abs() => {
+                    stop = stop.or(Some(true));
+                    true
+                }
                 Event::MouseWheel { .. } | Event::Key { pressed: true, .. } => {
-                    stop = true;
+                    stop = Some(false);
                     true
                 }
                 _ => true,
             });
             (out, stop)
         });
-        if stop {
-            self.stop_flings(now);
+        if let Some(rows) = stop {
+            self.stop_flings(rows, now);
         }
         for e in events {
             match e {
                 Event::PointerButton { pos, pressed: true, .. } => {
-                    self.flick.stopped = self.stop_flings(now);
+                    self.flick.stopped = self.stop_flings(false, now);
                     self.drop_gesture(now);
                     let u = self.flick.under(pos, home, details);
                     self.flick.g = u.any().then(|| Gesture::press(pos.to_vec2(), u, now));
@@ -5002,7 +5273,7 @@ impl App {
                     self.flick.stopped = false;
                 }
                 Event::MouseWheel { phase: TouchPhase::Start, .. } => {
-                    self.stop_flings(now);
+                    self.stop_flings(false, now);
                     self.drop_gesture(now);
                     let u = hover.map_or_else(Default::default, |p| self.flick.under(p, home, details));
                     self.flick.g = Some(Gesture::pan(u, now));
@@ -5156,11 +5427,12 @@ impl App {
     }
 
     /// Stop every fling where it is (REQ-UX-069): the page stays there, a row or the episode
-    /// list aligns from there. Returns whether one ran.
-    fn stop_flings(&mut self, now: Instant) -> bool {
+    /// list aligns from there. `rows`: the row flings only (a vertical wheel). The wheel
+    /// inertia is a fling too. Returns whether one ran.
+    fn stop_flings(&mut self, rows: bool, now: Instant) -> bool {
         use crate::browse_scroll::Scroller;
         let mut any = false;
-        let mut list = vec![Scroller::Page, Scroller::Ep];
+        let mut list = if rows { vec![] } else { vec![Scroller::Page, Scroller::Ep] };
         list.extend((0..self.scroll.rows.len()).map(Scroller::Row));
         for s in list {
             let Some(p) = self.flick_anim(s).filter(|a| a.flinging()).map(|a| a.pos(now)) else { continue };
@@ -5181,6 +5453,29 @@ impl App {
         self.flick.dragging() || self.scroll.page.flinging() || self.scroll.ep.flinging() || self.scroll.rows.iter().any(|a| a.flinging())
     }
 
+    /// The vertical wheel (DEF-WHEEL-INERTIA, lead decision 130, `docs/design/UX-SMOOTH-SCROLL.md`
+    /// section 11): `s` (the page or the episode list) `d` of its units forward (points, lines).
+    /// Each notch adds to the target and the movement goes on a while (wheel inertia); a notch
+    /// the other way first stops it, then goes back from there. A fling goes on, not stopped.
+    fn wheel_inertia(&mut self, s: crate::browse_scroll::Scroller, d: f32, now: Instant) {
+        use crate::browse_scroll::Scroller;
+        let unit = self.flick_unit(s);
+        let Some(a) = self.flick_anim(s) else { return };
+        let base = a.wheel_stop(d, unit, now);
+        let from = base.unwrap_or(a.target());
+        let to = match s {
+            Scroller::Page => self.model.wheel_scroll_from(from, d, now),
+            Scroller::Ep => self.model.wheel_ep(from + d, now),
+            Scroller::Row(_) => return,
+        };
+        let Some(a) = self.flick_anim(s) else { return };
+        let top = a.wheel_to(to, base, unit, now);
+        if self.layout_log && top > 0.0 {
+            let t = self.secs(now);
+            eprintln!("[ui] fling v={top:.0} src=wheel t={t:.3} last={t:.3}");
+        }
+    }
+
     /// One focus step per wheel notch: vertical between rows, horizontal (or Shift) in a row.
     fn wheel_steps(&mut self, n: i32, horizontal: bool, now: Instant) {
         for _ in 0..n.unsigned_abs() {
@@ -5196,10 +5491,18 @@ impl App {
 
     fn input(&mut self, now: Instant, field_focused: bool) {
         if matches!(self.mode, Mode::Starting(_) | Mode::Waiting(_)) {
-            // "準備播放…": only Esc (cancel); other keys wait for the playback screen.
+            // The loading screen: only Esc (cancel); other keys wait for the playback screen.
             if self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
                 self.cancel_start("Esc", now);
                 self.model.after_play(now);
+            }
+            return;
+        }
+        if self.direct_wait() {
+            // The loading screen while the details of a direct play load: the same keys.
+            if self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                self.loading_hide("cancel", now);
+                self.model.direct_cancel(now);
             }
             return;
         }
@@ -5321,9 +5624,9 @@ impl App {
             }
         }
         // Wheel: raw events. Steps of the focus: one per line (about 50 points for pixel
-        // wheels). Page scroll (`py`, REQ-BRW-011): points as sent, a line is egui's line scroll
-        // speed (40 points), a page the page height.
-        let line_px = self.ctx.options(|o| o.input_options.line_scroll_speed);
+        // wheels). Page scroll (`py`, REQ-BRW-011): points as sent, a line is one notch of the
+        // wheel inertia (`WHEEL_NOTCH`, 100 points), a page the page height.
+        let line_px = crate::browse_scroll::WHEEL_NOTCH;
         let page_px = self.model.home.view_h;
         let (dy, dx, py) = self.ctx.input(|i| {
             i.events.iter().fold((0.0, 0.0, 0.0), |(y, x, py), e| match e {
@@ -5357,13 +5660,17 @@ impl App {
                 self.hwheel -= n as f32;
                 self.wheel_steps(n, true, now);
             } else if page == PageKind::Home {
-                // The page scrolls; the focus stays (lead decision 105). Positive `py`: up.
-                self.model.wheel_scroll(-py, now);
+                // The page scrolls with inertia; the focus stays (lead decisions 105, 130).
+                // Positive `py`: up.
+                self.wheel_inertia(crate::browse_scroll::Scroller::Page, -py, now);
             } else {
+                // The episode list of the details page: one line per notch, with inertia.
                 self.wheel += dy;
                 let n = self.wheel.trunc() as i32;
                 self.wheel -= n as f32;
-                self.wheel_steps(n, false, now);
+                if n != 0 {
+                    self.wheel_inertia(crate::browse_scroll::Scroller::Ep, -n as f32, now);
+                }
             }
         }
     }
@@ -5542,10 +5849,25 @@ impl App {
     /// The card of the tile under the mouse (UX-CARD, REQ-UX-004). `under`: the home tile the
     /// mouse is on in this frame (None: no tile); `ok`: a card may be open on this page. The
     /// card opens `CARD_WAIT` after the mouse stops on a tile and grows for `CARD_GROW`; it
-    /// stays while the mouse is on it, and closes at once when the mouse leaves it. When it
-    /// starts to open, a show without an entry asks for its current episode (one request, not
-    /// for a mouse that only passes). Returns a click on the card.
+    /// stays while the mouse is on it. When the mouse leaves it, it shrinks back in `CARD_GROW`
+    /// (`home::Closing`, only drawn); the mouse back on it while it shrinks: it grows again from
+    /// its size, without the wait. When it starts to open, a show without an entry asks for its
+    /// current episode (one request, not for a mouse that only passes). Returns a click on the card.
     fn hover_card(&mut self, ctx: &egui::Context, area: Rect, under: Option<home::Hover>, ok: bool, now: Instant) -> Option<(ServiceId, TitleRef, home::CardHit)> {
+        /// What the card of `h` shows (`focus`: the keyboard focus of the full card).
+        fn view(model: &Model, art: &mut Art, ctx: &egui::Context, h: &home::Hover, focus: Option<home::CardHit>) -> home::CardView {
+            let (prog, ep) = model.card_progress(h.service, &h.item, h.cw, true);
+            home::CardView {
+                tex: h.item.poster.as_ref().and_then(|img| art.texture(ctx, &key(h.service, &h.item.id), img)),
+                title: h.item.title.clone(),
+                facts: home::facts_text(h.item.kind, h.item.runtime_s),
+                episode: ep.filter(|_| prog.is_some()).map(home::episode_text),
+                episode_pending: h.item.kind == Kind::Show && matches!(model.cur.get(&key(h.service, &h.item.id)), Some(Cur::Pending)),
+                progress: prog.map(|(f, w, t)| (f, home::minutes_text(w, t))),
+                list: model.list_button(&key(h.service, &h.item.id)),
+                focus,
+            }
+        }
         self.card_frame = true;
         if !ok {
             self.close_card("page", now);
@@ -5560,16 +5882,43 @@ impl App {
                 Some(h) if same(h, &u) => h.tile = u.tile,
                 _ => {
                     self.close_card("leave", now);
-                    self.hover = Some(u);
+                    // Back on the card that shrinks: it grows again from its size. A card already
+                    // back at its tile is a new card (it waits `CARD_WAIT`).
+                    self.hover = Some(match self.card_closing.take_if(|c| !c.done(now) && same(&c.hover, &u)) {
+                        Some(c) => {
+                            let h = home::Hover { tile: u.tile, ..c.reopen(now) };
+                            self.model.log(now, format!("card open again row={} col={} id={} grow={:.2}", h.row, h.col, h.item.id, h.grow(now)));
+                            h
+                        }
+                        None => u,
+                    });
                 }
             },
             None => self.close_card("leave", now),
+        }
+        // The card that shrinks: drawn under the card of the tile under the mouse.
+        if let Some(c) = self.card_closing.clone() {
+            let t = c.grow(now);
+            let v = view(&self.model, &mut self.art, ctx, &c.hover, None);
+            let (frame, alpha, _, _) = home::draw_card(ctx, area, &c.hover, &v, t, false);
+            if self.layout_log {
+                eprintln!("{}", home::grow_line(t, frame, alpha, false, (now - c.since).as_secs_f64() * 1e3));
+            }
+            if c.done(now) {
+                self.card_closing = None;
+            } else {
+                ctx.request_repaint();
+            }
         }
         let h = self.hover.as_mut()?;
         if h.open.is_none() {
             let at = h.since + home::CARD_WAIT;
             if now < at {
-                ctx.request_repaint_after(at - now);
+                // The last part of the wait frame by frame: the card starts on a display frame.
+                match (at - now).checked_sub(home::CARD_WAIT_FRAMES) {
+                    Some(d) if !d.is_zero() => ctx.request_repaint_after(d),
+                    _ => ctx.request_repaint(),
+                }
                 return None;
             }
             h.open = Some(now);
@@ -5580,31 +5929,30 @@ impl App {
             }
         }
         let h = self.hover.clone()?;
-        let (prog, ep) = self.model.card_progress(h.service, &h.item, h.cw, true);
-        let tex = h.item.poster.as_ref().and_then(|img| self.art.texture(ctx, &key(h.service, &h.item.id), img));
-        let list = self.model.list_button(&key(h.service, &h.item.id));
-        let v = home::CardView {
-            tex,
-            title: h.item.title.clone(),
-            facts: home::facts_text(h.item.kind, h.item.runtime_s),
-            episode: ep.filter(|_| prog.is_some()).map(home::episode_text),
-            progress: prog.map(|(f, w, t)| (f, home::minutes_text(w, t))),
-            list,
-            focus: self.card_focus.filter(|_| h.full),
-        };
-        let (rect, hit, rects) = home::draw_card(ctx, area, &h, &v, now);
+        let v = view(&self.model, &mut self.art, ctx, &h, self.card_focus.filter(|_| h.full));
+        let list = v.list;
+        let t = h.grow(now);
+        let (rect, alpha, hit, rects) = home::draw_card(ctx, area, &h, &v, t, true);
         self.card_rect = Some(rect);
         // A right click on the card (it covers its tile): the card's menu (REQ-UX-074).
         if let Some(p) = ctx.input(|i| i.pointer.button_clicked(egui::PointerButton::Secondary).then(|| i.pointer.interact_pos()).flatten()).filter(|p| rect.contains(*p)) {
             self.ctx_right = Some((CtxTarget::Card { service: h.service, item: h.item.clone(), at: CardAt::Home(h.row, h.col) }, p));
         }
-        if h.grow(now) < 1.0 {
+        // One line a frame until the card is at its full size (not again for the same `t`).
+        if self.layout_log && self.last_layout.get("card-grow").is_none_or(|l| *l != format!("{t:.3}")) {
+            let o = h.open.map_or(0.0, |o| (now - o).as_secs_f64() * 1e3);
+            eprintln!("{}", home::grow_line(t, rect, alpha, true, o));
+            self.last_layout.insert("card-grow", format!("{t:.3}"));
+        }
+        if t < 1.0 {
             ctx.request_repaint();
-        } else if !h.full {
+        }
+        // Full: its buttons take clicks from `CARD_LIVE` on (lead decision 131, supplement).
+        if home::card_live(t) && !h.full {
             if let Some(x) = self.hover.as_mut() {
                 x.full = true;
             }
-            self.model.log(now, format!("card open full row={} col={} id={} ms={} progress={} episode={}", h.row, h.col, h.item.id, ms(now - h.since), v.progress.is_some(), v.episode.is_some()));
+            self.model.log(now, format!("card open full row={} col={} id={} ms={} t={t:.3} progress={} episode={}", h.row, h.col, h.item.id, ms(now - h.since), v.progress.is_some(), v.episode.is_some()));
         }
         if self.layout_log && h.full {
             let r = |r: Rect| format!("{:.0},{:.0},{:.0},{:.0}", r.left(), r.top(), r.width(), r.height());
@@ -5630,11 +5978,24 @@ impl App {
             self.layout("mylist-card", line);
         }
         let b = hit?;
-        // 我的清單 keeps the card open: its button shows the new state.
-        if b != home::CardHit::MyList {
+        // 我的清單 keeps the card open: its button shows the new state. A direct play keeps it
+        // under the loading screen: the home page comes back as it was (DEF-PLAY-OPENS-DETAIL).
+        if !keeps_card(b) {
             self.close_card("click", now);
         }
         Some((h.service, h.item, b))
+    }
+
+    /// A click in this frame on the card while it grows (DEF-CARD-CLICK-THROUGH): the card takes
+    /// it and does nothing (`home::card_click`). Logs `card click eaten`.
+    fn card_eats(&mut self, ctx: &egui::Context, now: Instant) -> bool {
+        let Some(p) = ctx.input(|i| i.pointer.primary_clicked().then(|| i.pointer.interact_pos()).flatten()) else { return false };
+        let (Some(h), Some(frame)) = (self.hover.as_ref(), self.card_rect) else { return false };
+        if h.open.is_none() || home::card_click(p, frame, h.full) != home::CardClick::Eat {
+            return false;
+        }
+        self.model.log(now, format!("card click eaten row={} col={} id={} at={:.0},{:.0} grow={:.2}", h.row, h.col, h.item.id, p.x, p.y, h.grow(now)));
+        true
     }
 
     /// The card is fully open (its buttons take `Tab` and `Enter`).
@@ -5655,20 +6016,27 @@ impl App {
     /// `Enter` on the focused button of the open card: as a click on it.
     fn card_enter(&mut self, now: Instant) {
         let (Some(h), Some(b)) = (self.hover.clone(), self.card_focus) else { return };
-        if b != home::CardHit::MyList {
+        if !keeps_card(b) {
             self.close_card("enter", now);
         }
         self.model.card_press(h.service, h.item, b, now);
     }
 
     /// Close the card (and forget the tile under the mouse). `via`: `leave`, `page`, `click`,
-    /// `enter`.
+    /// `enter`. `leave`: an open card shrinks back (`home::Closing`, drawn by `hover_card`); the
+    /// others close it at once, with a card that still shrinks.
     fn close_card(&mut self, via: &str, now: Instant) {
         self.card_focus = None;
+        if via != "leave" {
+            self.card_closing = None;
+        }
         if let Some(h) = self.hover.take()
             && h.open.is_some()
         {
             self.model.log(now, format!("card close row={} col={} id={} via={via}", h.row, h.col, h.item.id));
+            if via == "leave" {
+                self.card_closing = Some(h.close(now));
+            }
         }
         self.card_rect = None;
     }
@@ -5957,6 +6325,10 @@ impl App {
             self.layout("focus-tile", format!("[ui] layout focus tile={f}"));
         }
         let mut card = self.hover_card(ui.ctx(), area, under, hover_ok, now);
+        if self.card_eats(ui.ctx(), now) {
+            // A click on the growing card: no tile, billboard or row arrow under it.
+            (clicked, pressed, arrow) = (None, None, None);
+        }
         if self.flick.no_click {
             // A drag ended, or the press stopped a fling: no click (REQ-UX-069).
             (clicked, pressed, arrow, card) = (None, None, None, None);
@@ -6100,9 +6472,11 @@ impl App {
 
     /// A right-click menu may open: the page of the browse window, nothing over it
     /// (REQ-UX-073: not under the profile menu, the service screens, the re-login screen, the
-    /// 瀏覽 menu, the next-episode transition, a start or the player).
+    /// 瀏覽 menu, the next-episode transition, the loading screen of a direct play, a start or
+    /// the player).
     fn menu_ok(&self) -> bool {
         matches!(self.mode, Mode::Browse)
+            && !self.direct_wait()
             && self.flow.transit.is_none()
             && self.profiles.menu.is_none()
             && self.set.dialog.is_none()
@@ -6181,6 +6555,13 @@ impl eframe::App for App {
         if matches!(self.mode, Mode::Playing(_)) { ui::CLEAR } else { BG.to_normalized_gamma_f32() }
     }
 
+    /// Also while the window is hidden (minimized or covered): then eframe runs no `ui`, but
+    /// this still runs on a repaint request (the Ctrl-C / SIGTERM handler sends one), so the
+    /// window still closes (DEF-BROWSE-SIGTERM).
+    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.check_interrupt(Instant::now());
+    }
+
     /// The window closes (Ctrl-C, `Q`, or the window manager): no engine may be left running.
     fn on_exit(&mut self) {
         let now = Instant::now();
@@ -6203,7 +6584,7 @@ impl eframe::App for App {
         // `Tab` on the details page and an open card moves the app's focus (UX-MYLIST): egui
         // does not see it, so it puts no focus of its own on a widget. Not under the
         // right-click menu (it takes all keys).
-        if matches!(self.mode, Mode::Browse) && self.flow.transit.is_none() && !self.ctxmenu.is_open() && (self.model.page() == PageKind::Details || self.card_full()) {
+        if matches!(self.mode, Mode::Browse) && !self.direct_wait() && self.flow.transit.is_none() && !self.ctxmenu.is_open() && (self.model.page() == PageKind::Details || self.card_full()) {
             raw.events.retain(|e| match e {
                 Event::Key { key: Key::Tab, pressed, modifiers, .. } if !modifiers.ctrl && !modifiers.alt && !modifiers.command => {
                     if *pressed {
@@ -6219,8 +6600,13 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         crate::theme::log_window_inner(ui.ctx());
         let mut now = Instant::now();
+        let waited = self.direct_wait();
         for d in self.loader.poll() {
             self.model.apply(d, now);
+        }
+        // The details of a direct play failed: their page shows the error (`billboard_play_check`).
+        if waited && !self.direct_wait() {
+            self.loading_hide("error", now);
         }
         self.run_script(now);
         self.poll_start(frame.wgpu_render_state(), now);
@@ -6276,9 +6662,12 @@ impl eframe::App for App {
         let bar = Rect::from_min_max(full.min, Pos2::new(full.right(), full.top() + TOP_BAR));
         let area = Rect::from_min_max(Pos2::new(full.left(), bar.bottom()), full.max);
         let transit = self.flow.transit.is_some();
+        // The loading screen of a start (REQ-UX-070): drawn below instead of the page.
+        let starting = self.starting_screen();
         if transit {
             // Instead of the page: no details page, no episode list (REQ-UX-035).
             self.transit_frame(ui, full, now);
+        } else if starting {
         } else if self.profiles.menu.is_some() {
             // The full-screen profile menu (REQ-UX-040) instead of the page.
             let art = &mut self.art;
@@ -6361,14 +6750,19 @@ impl eframe::App for App {
             });
             self.sync_profiles(now);
         }
-        if !transit {
+        if !transit && !starting {
             self.relogin_screen(ui, full, now);
         }
         self.context_frame(full, now);
-        if !self.card_frame {
+        // The card stays open under the loading screen: a cancel goes back to it.
+        if !self.card_frame && !starting {
             self.close_card("page", now);
         }
         self.cursor();
+        // A direct play (the billboard or card 播放): the loading screen from the press on.
+        if self.direct_wait() {
+            self.loading_show("play", now);
+        }
         // Enter or a click on this page asked to play (or the next episode, in the transition).
         if let Some(req) = self.model.play.take()
             && matches!(self.mode, Mode::Browse)
@@ -6381,20 +6775,26 @@ impl eframe::App for App {
             }
             self.start_play(req, now);
         }
-        if matches!(self.mode, Mode::Starting(_) | Mode::Waiting(_)) && self.flow.transit.is_none() {
-            let r = Rect::from_center_size(area.center(), STARTING_BOX);
-            ui.painter().rect_filled(r, RADIUS_STARTING, STARTING_BG);
-            ui.painter().text(r.center(), Align2::CENTER_CENTER, "準備播放…\nEsc：取消", FontId::proportional(FONT_STARTING), Color32::WHITE);
+        // Also over the page drawn in the frame of the press.
+        let starting = self.starting_screen();
+        if starting {
+            ui::paint_loading(ui, full, true);
         }
         if let Some((msg, at)) = &self.model.notice {
-            if transit {
+            if transit || starting {
                 // Shown on the page after the transition.
             } else if now - *at < NOTICE_FOR {
-                let p = ui.painter();
+                // Over everything, also the open card (a foreground area): a failed direct play
+                // keeps the card open (DEF-PLAY-DIRECT-EDGES N3).
+                let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("browse-notice")));
                 let g = p.layout(msg.clone(), FontId::proportional(FONT_NOTICE), Color32::WHITE, area.width() * 0.8);
                 let r = Rect::from_center_size(Pos2::new(area.center().x, area.bottom() - 48.0), g.size() + Vec2::new(32.0, 20.0));
                 p.rect_filled(r, RADIUS_NOTICE, NOTICE_BG);
                 p.galley(r.min + Vec2::new(16.0, 10.0), g, Color32::WHITE);
+                if self.layout_log {
+                    let line = format!("[ui] layout notice rect={:.0},{:.0},{:.0},{:.0} text={msg}", r.left(), r.top(), r.width(), r.height());
+                    self.layout("notice", line);
+                }
             } else {
                 self.model.notice = None;
             }
@@ -6440,6 +6840,11 @@ impl eframe::App for App {
             self.ctx.request_repaint_after(w);
         }
     }
+}
+
+/// A press on the open card that leaves it open: 我的清單, and the direct plays (播放, the picture).
+fn keeps_card(b: home::CardHit) -> bool {
+    matches!(b, home::CardHit::MyList | home::CardHit::Play | home::CardHit::Picture)
 }
 
 /// A key that closes the open 瀏覽 menu before it runs: all but the arrows, Enter and Esc.
@@ -6739,12 +7144,14 @@ mod tests {
             flow: Flow::default(),
             hover: None,
             card_rect: None,
+            card_closing: None,
             card_frame: false,
             card_focus: None,
             tabs: Vec::new(),
             hand: false,
             layout_log: false,
             last_layout: HashMap::new(),
+            loading: None,
             scroll: Default::default(),
             flick: Default::default(),
             ctxmenu: Default::default(),
@@ -6934,7 +7341,7 @@ mod tests {
         assert_eq!(wheel(&mut app, egui::MouseWheelUnit::Line, Vec2::new(0.0, -1.0), true), (0, 3));
         assert_eq!(wheel(&mut app, egui::MouseWheelUnit::Line, Vec2::new(0.0, 1.0), true), (0, 2));
         assert_eq!(wheel(&mut app, egui::MouseWheelUnit::Line, Vec2::new(0.0, -1.0), false), (0, 2));
-        assert_eq!(app.model.home.scroll, 40.0, "1 line: 40 points down");
+        assert_eq!(app.model.home.scroll, 100.0, "1 line: 1 notch, 100 points down");
         assert_eq!(wheel(&mut app, egui::MouseWheelUnit::Line, Vec2::new(0.0, 1.0), false), (0, 2));
         assert_eq!(app.model.home.scroll, 0.0);
     }
@@ -6948,48 +7355,152 @@ mod tests {
         app.ctx.end_pass().textures_delta.clear();
     }
 
-    /// The vertical wheel: the target is 1 line down at once, the drawn position gets there
-    /// in `STEP`, only down. 3 notches add up; one up from the middle goes back from there.
-    /// A change outside the input (a data reload) jumps.
+    /// The vertical wheel with inertia (DEF-WHEEL-INERTIA, lead decision 130): the target is 1
+    /// notch down at once, the drawn position goes on after the notch and gets there within 2 s,
+    /// only down. 3 notches add up with no jump back; one up while it moves stops it first, then
+    /// goes back 1 notch from there. A change outside the input (a data reload) jumps.
     #[test]
     fn wheel_moves_smoothly() {
-        use crate::theme::scroll::STEP;
+        use crate::browse_scroll::WHEEL_NOTCH as N;
         let mut app = wheel_app();
         let t0 = Instant::now();
         let notch = |dy: f32| Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: Vec2::new(0.0, dy), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Modifiers::NONE };
         let down = notch(-1.0);
         scroll_pass(&mut app, vec![down.clone()], t0);
-        assert_eq!(app.model.home.scroll, 40.0);
-        assert_eq!((app.scroll.page.pos(t0), app.scroll.page.target()), (0.0, 40.0));
+        assert_eq!(app.model.home.scroll, N);
+        assert_eq!((app.scroll.page.pos(t0), app.scroll.page.target()), (0.0, N));
+        assert!(app.scroll.page.flinging(), "a press or a key stops it");
         let mut last = 0.0;
-        for ms in (0..=200).step_by(10) {
+        for ms in (0..=2000).step_by(10) {
             let p = app.scroll.page.pos(t0 + Duration::from_millis(ms));
-            assert!(p >= last && p <= 40.0);
+            assert!(p >= last && p <= N);
             last = p;
         }
-        assert_eq!(app.scroll.page.pos(t0 + STEP), 40.0);
-        // 3 notches within 100 ms: 3 lines in all, no jump back.
-        let t1 = t0 + Duration::from_secs(1);
+        assert!(app.scroll.page.pos(t0 + Duration::from_millis(300)) < N * 0.8, "it goes on after the notch");
+        assert_eq!(app.scroll.page.pos(t0 + Duration::from_secs(2)), N);
+        // 3 notches within 100 ms: 3 notches in all, no jump back.
+        let t1 = t0 + Duration::from_secs(3);
+        app.scroll.settle(t1);
         for k in 0..3 {
             let t = t1 + Duration::from_millis(30 * k);
             let before = app.scroll.page.pos(t);
             scroll_pass(&mut app, vec![down.clone()], t);
             assert_eq!(app.scroll.page.pos(t), before);
         }
-        assert_eq!(app.scroll.page.target(), 160.0);
-        // One up in the middle: from where it is, up.
-        let t2 = t1 + Duration::from_millis(120);
+        assert_eq!(app.scroll.page.target(), 4.0 * N);
+        // One up while it moves: on down to a stop, then up 1 notch from there.
+        let t2 = t1 + Duration::from_millis(300);
         let mid = app.scroll.page.pos(t2);
-        assert!(mid > 40.0 && mid < 160.0, "{mid}");
+        assert!(mid > N && mid < 4.0 * N, "{mid}");
         scroll_pass(&mut app, vec![notch(1.0)], t2);
-        assert_eq!((app.scroll.page.pos(t2), app.scroll.page.target()), (mid, 120.0));
-        assert!(app.scroll.page.pos(t2 + Duration::from_millis(50)) < mid);
+        let to = app.scroll.page.target();
+        assert_eq!(app.scroll.page.pos(t2), mid);
+        let (mut far, mut last) = (mid, mid);
+        for ms in 1..=3000 {
+            let p = app.scroll.page.pos(t2 + Duration::from_millis(ms));
+            assert!((p - last).abs() < 2.0, "{ms}: no jump {last} {p}");
+            far = far.max(p);
+            last = p;
+        }
+        assert!(far > mid && far < mid + 30.0, "{mid} {far}");
+        assert!((to - (far - N)).abs() < 2.0, "{to} {far}");
+        assert_eq!(last, to);
         // Not by the input (e.g. lines above came in): a jump.
-        app.scroll.settle(t2 + STEP);
+        let t3 = t2 + Duration::from_secs(3);
+        app.scroll.settle(t3);
         app.model.scroll_to(200.0);
-        scroll_pass(&mut app, vec![], t2 + STEP);
+        scroll_pass(&mut app, vec![], t3);
         assert!(!app.scroll.page.running());
-        assert_eq!(app.scroll.page.pos(t2 + STEP), app.model.home.scroll);
+        assert_eq!(app.scroll.page.pos(t3), app.model.home.scroll);
+    }
+
+    /// Wheel inertia: a key or a press stops it where it is (REQ-UX-069 (12) (d)); the press is
+    /// no click. A sideways wheel still moves the row one card, with no inertia.
+    #[test]
+    fn wheel_inertia_stops() {
+        let mut app = flick_app();
+        let t0 = Instant::now();
+        let down = Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: Vec2::new(0.0, -1.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Modifiers::NONE };
+        for k in 0..5 {
+            scroll_pass(&mut app, vec![down.clone()], at(t0, 33 * k));
+        }
+        let t = at(t0, 400);
+        let p = app.scroll.page.pos(t);
+        assert!(app.scroll.page.flinging() && p > 0.0 && p < 500.0);
+        let key = Event::Key { key: Key::ArrowRight, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        scroll_pass(&mut app, vec![key], t);
+        assert!(!app.scroll.page.running());
+        assert_eq!((app.scroll.page.pos(at(t, 500)), app.model.home.scroll), (p, p));
+        // Again, a press on a card stops it; its release opens nothing.
+        let t = at(t, 1000);
+        scroll_pass(&mut app, vec![down.clone()], t);
+        let p = app.scroll.page.pos(at(t, 200));
+        scroll_pass(&mut app, vec![moved(600.0, 450.0), button(600.0, 450.0, true)], at(t, 200));
+        assert!(!app.scroll.page.running());
+        assert_eq!(app.model.home.scroll, p);
+        scroll_pass(&mut app, vec![button(600.0, 450.0, false)], at(t, 250));
+        assert!(app.flick.no_click);
+        // Sideways: one card, no inertia (REQ-UX-053).
+        let right = Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: Vec2::new(-1.0, 0.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Modifiers::NONE };
+        let before = app.model.home.rows[app.model.home.focus].col;
+        scroll_pass(&mut app, vec![right], at(t, 400));
+        assert_eq!(app.model.home.rows[app.model.home.focus].col, before + 1);
+        assert!(app.scroll.rows.iter().all(|a| !a.flinging()));
+    }
+
+    /// Lead decision 130 補充: a wheel notch during a fling of the page goes on at the fling's
+    /// speed (not stopped), the target 1 notch past the fling's end. The other way: it slows
+    /// down, no jump.
+    #[test]
+    fn wheel_during_page_fling() {
+        use crate::browse_scroll::WHEEL_NOTCH as N;
+        for dy in [-1.0, 1.0] {
+            let mut app = flick_app();
+            let t0 = Instant::now();
+            let t = drag_by(&mut app, 600.0, 650.0, 0.0, -30.0, 10, t0);
+            scroll_pass(&mut app, vec![button(600.0, 350.0, false)], t);
+            let end = app.scroll.page.target();
+            let tw = at(t, 300);
+            let p1 = app.scroll.page.pos(tw);
+            let v0 = (app.scroll.page.pos(at(tw, 1)) - p1) / 0.001;
+            let notch = Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: Vec2::new(0.0, dy), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Modifiers::NONE };
+            scroll_pass(&mut app, vec![notch], tw);
+            assert!(app.scroll.page.flinging(), "{dy}: not stopped");
+            assert_eq!(app.scroll.page.pos(tw), p1, "{dy}: no jump");
+            let v1 = (app.scroll.page.pos(at(tw, 17)) - app.scroll.page.pos(at(tw, 1))) / 0.016;
+            if dy < 0.0 {
+                assert_eq!(app.scroll.page.target(), end + N);
+                assert!(v1 >= 0.8 * v0 && v1 <= v0 + 1.0, "{v0} {v1}");
+            } else {
+                assert!(v1 > 0.0 && v1 < v0, "{v0} {v1}");
+            }
+        }
+    }
+
+    /// The details page: the vertical wheel scrolls the episode list one line per notch, with
+    /// inertia (REQ-UX-069 (12) (f)); the focused episode stays in view.
+    #[test]
+    fn wheel_details_episode_list() {
+        let (mut app, _tx) = start_app();
+        let f = fake();
+        let (m, t) = ready_model(&f);
+        app.model = m;
+        let show = f.search("接力測試", 0).unwrap().items.remove(0);
+        app.model.open_details(ServiceId::Netflix, show, t);
+        settle(&mut app.model, &f, t);
+        assert_eq!(app.model.page(), PageKind::Details);
+        let d = app.model.details.as_mut().unwrap();
+        assert!(d.episodes.len() >= 3, "{}", d.episodes.len());
+        d.ep_vis = 2;
+        let t0 = Instant::now();
+        scroll_pass(&mut app, vec![], t0);
+        let down = Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: Vec2::new(0.0, -1.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Modifiers::NONE };
+        scroll_pass(&mut app, vec![down], t0);
+        let d = app.model.details.as_ref().unwrap();
+        assert_eq!((d.ep_top, d.ep_focus), (1, 1), "the focus stays in view");
+        assert!(app.scroll.ep.flinging());
+        assert!(app.scroll.ep.pos(at(t0, 300)) < 0.8);
+        assert_eq!(app.scroll.ep.pos(at(t0, 2000)), 1.0);
     }
 
     /// A key that moves the row: the row's first column moves smoothly to its new place.
@@ -7202,7 +7713,8 @@ mod tests {
         // `Move` without `Start` (a wheel): the wheel scroll (REQ-BRW-011), no gesture.
         let mut app = flick_app();
         scroll_pass(&mut app, vec![moved(600.0, 200.0), pan(Move, 0.0, -30.0)], t0);
-        assert!(app.flick.g.is_none() && !app.scroll.page.flinging());
+        assert!(app.flick.g.is_none(), "no touchpad sequence");
+        assert!(app.scroll.page.flinging(), "the wheel inertia (lead decision 130)");
         assert_eq!(app.model.home.scroll, 30.0);
         // Sideways on a row: the row moves with the fingers.
         let mut app = flick_app();
@@ -7243,10 +7755,13 @@ mod tests {
         app.start_play(play_req("7", "7"), Instant::now());
         assert!(matches!(app.mode, Mode::Starting(_)));
         assert!(starting(&app), "set while the start runs");
+        assert!(app.starting_screen(), "the loading screen instead of the page (REQ-UX-070)");
+        assert_eq!(app.loading, Some("play"));
         tx.send(()).unwrap();
         poll_until_ended(&mut app);
         assert!(app.model.notice.is_some(), "the error is shown");
         assert!(!starting(&app), "cleared after a failed start");
+        assert!(!app.starting_screen() && app.loading.is_none(), "the error ends the loading screen");
     }
 
     #[test]
@@ -7255,8 +7770,10 @@ mod tests {
         let (mut app, tx, entered) = gated_app();
         app.start_play(play_req("7", "7"), Instant::now());
         entered.recv_timeout(Duration::from_secs(10)).expect("the start thread is in the opener");
+        assert_eq!(app.loading, Some("play"));
         app.cancel_start("Ctrl-C", Instant::now());
         assert!(matches!(app.mode, Mode::Browse));
+        assert!(app.loading.is_none() && !app.starting_screen(), "the cancel ends the loading screen");
         assert!(starting(&app), "the cancelled start thread may still hold a license");
         drop(tx);
         app.join_pending();
@@ -7265,7 +7782,7 @@ mod tests {
 
     #[test]
     fn start_flag_waiting_then_start() {
-        // A new start while a cancelled one runs: "準備播放…" (Waiting), then the start.
+        // A new start while a cancelled one runs: the loading screen (Waiting), then the start.
         let (mut app, tx, entered) = gated_app();
         app.start_play(play_req("7", "7"), Instant::now());
         entered.recv_timeout(Duration::from_secs(10)).expect("the start thread is in the opener");
@@ -7782,23 +8299,21 @@ mod tests {
         assert_eq!(l.waiting(), 0);
     }
 
-    /// REQ-BRW-013 (1)～(4): the prefetch decision, 6 cards a screen, 45 loaded.
+    /// REQ-BRW-013 (1)～(3): the prefetch decision, 6 cards a screen, 45 loaded. (4) is the
+    /// `Loader`'s (`prefetch_two_requests_at_once`).
     #[test]
     fn prefetch_decision() {
         // (1) First card 33 (left 32): 7 cards right of the view, request. First card 27: 13, none.
-        assert_eq!((ahead(32, 6, 45), prefetch(32, 6, 45, true, false, 0)), (7, Prefetch::Send));
-        assert_eq!((ahead(26, 6, 45), prefetch(26, 6, 45, true, false, 0)), (13, Prefetch::No));
+        assert_eq!((ahead(32, 6, 45), prefetch(32, 6, 45, true, false)), (7, true));
+        assert_eq!((ahead(26, 6, 45), prefetch(26, 6, 45, true, false)), (13, false));
         // The edge: 12 cards (2 screens) right, none; 11, request.
-        assert_eq!((ahead(27, 6, 45), prefetch(27, 6, 45, true, false, 0)), (12, Prefetch::No));
-        assert_eq!((ahead(28, 6, 45), prefetch(28, 6, 45, true, false, 0)), (11, Prefetch::Send));
+        assert_eq!((ahead(27, 6, 45), prefetch(27, 6, 45, true, false)), (12, false));
+        assert_eq!((ahead(28, 6, 45), prefetch(28, 6, 45, true, false)), (11, true));
         // (2) A request of the row on its way, or (3) failed: none. (3) No next page: none.
-        assert_eq!(prefetch(32, 6, 45, true, true, 1), Prefetch::No);
-        assert_eq!(prefetch(32, 6, 45, false, false, 0), Prefetch::No);
-        // (4) Two requests on their way: the third waits.
-        assert_eq!(prefetch(32, 6, 45, true, false, 1), Prefetch::Send);
-        assert_eq!(prefetch(32, 6, 45, true, false, 2), Prefetch::Wait);
+        assert!(!prefetch(32, 6, 45, true, true));
+        assert!(!prefetch(32, 6, 45, false, false));
         // At the last loaded card: 0 right, request.
-        assert_eq!((ahead(40, 6, 45), prefetch(40, 6, 45, true, false, 0)), (0, Prefetch::Send));
+        assert_eq!((ahead(40, 6, 45), prefetch(40, 6, 45, true, false)), (0, true));
     }
 
     /// A model whose rows 1, 2, 3 have 45 loaded cards and a next page; 6 cards a screen.
@@ -7856,14 +8371,16 @@ mod tests {
             m.drag_row(i, 32.0, t);
         }
         assert_eq!(row_jobs(&m), [1, 2, 3]);
-        assert!(m.logs.iter().any(|l| l.ends_with("row=3 request from=45 ahead=7 queued")), "{:?}", m.logs);
         let (started_tx, started) = mpsc::channel();
         let (release, release_rx) = mpsc::channel::<()>();
         let src = Arc::new(HeldRows { inner: fake(), started: Mutex::new(started_tx), release: Mutex::new(release_rx) });
         let mut l = Loader::new(netflix(src), Arc::new(|| {}));
-        for (job, g) in m.out.drain(..) {
-            l.submit(job, g);
-        }
+        m.submit_jobs(&mut l, t);
+        assert!(m.logs.iter().any(|l| l.ends_with("row=2 request from=45 ahead=7")), "{:?}", m.logs);
+        assert!(m.logs.iter().any(|l| l.ends_with("row=3 request from=45 ahead=7 queued")), "{:?}", m.logs);
+        // No page switch: the waiting job stays.
+        m.submit_jobs(&mut l, t);
+        assert!(!m.logs.iter().any(|l| l.contains("loader drop stale")), "{:?}", m.logs);
         let wait = Duration::from_secs(10);
         let mut first = [started.recv_timeout(wait).unwrap(), started.recv_timeout(wait).unwrap()];
         first.sort();
@@ -7886,6 +8403,104 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(l.idle());
+    }
+
+    /// TD-LOADER-STALE: rows 1 and 2 run, row 3 waits (`HeldRows`); then `leave` runs.
+    /// Returns the loader, the started rows, and the release of the running ones.
+    fn stale_setup(leave: impl FnOnce(&mut Model, Instant)) -> (Model, Instant, Loader, Receiver<usize>, Sender<()>) {
+        let (mut m, t) = rows_45();
+        m.set_pages(ServiceId::Netflix, vec![NavPage::Shows]);
+        for i in 1..=3 {
+            m.drag_row(i, 32.0, t);
+        }
+        let (started_tx, started) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel::<()>();
+        let src = Arc::new(HeldRows { inner: fake(), started: Mutex::new(started_tx), release: Mutex::new(release_rx) });
+        let mut l = Loader::new(netflix(src), Arc::new(|| {}));
+        m.submit_jobs(&mut l, t);
+        let wait = Duration::from_secs(10);
+        let mut first = [started.recv_timeout(wait).unwrap(), started.recv_timeout(wait).unwrap()];
+        first.sort();
+        assert_eq!(first, [m.home.rows[1].row.rank, m.home.rows[2].row.rank]);
+        assert_eq!(l.waiting(), 1, "the third waits");
+        leave(&mut m, t);
+        m.submit_jobs(&mut l, t);
+        (m, t, l, started, release)
+    }
+
+    /// TD-LOADER-STALE: after the switch, the waiting row job is gone (one log line) and does
+    /// not start when the running ones came; no row request reaches the source after them.
+    fn assert_dropped(m: &mut Model, l: &mut Loader, started: &Receiver<usize>, release: Sender<()>) {
+        assert_eq!(m.logs.iter().filter(|l| l.ends_with("loader drop stale rows=1")).count(), 1, "{:?}", m.logs);
+        assert!(l.rows.iter().all(|(j, _)| j.row_key().is_none()), "no waiting row job");
+        drop(release);
+        let t0 = Instant::now();
+        while !l.idle() && t0.elapsed() < Duration::from_secs(10) {
+            for d in l.poll() {
+                m.apply(d, Instant::now());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(l.idle());
+        assert!(started.recv_timeout(Duration::from_millis(200)).is_err(), "the third did not start");
+    }
+
+    #[test]
+    fn stale_rows_dropped_at_page_switch() {
+        let (mut m, t, mut l, started, release) = stale_setup(|m, t| m.open_page(NavPage::Shows, t));
+        assert_dropped(&mut m, &mut l, &started, release);
+        // The dropped row is back on the screen: not loading; right past the threshold it asks
+        // again. The rows that ran got their pages (their tab was not shown: `with_tab`).
+        m.show_home_tab(t);
+        let r = &m.home.rows[3];
+        assert!(!r.loading && r.asked.is_none(), "row 3 not stuck loading");
+        assert!([1, 2].iter().all(|&i| m.home.rows[i].row.items.len() > 45 && !m.home.rows[i].loading));
+        m.out.clear();
+        m.drag_row(3, 33.0, t);
+        assert_eq!(row_jobs(&m), [3]);
+        m.submit_jobs(&mut l, t);
+        assert_eq!(started.recv_timeout(Duration::from_secs(10)), Ok(m.home.rows[3].row.rank), "row 3 asks again");
+    }
+
+    #[test]
+    fn stale_rows_dropped_at_profile_switch() {
+        let (mut m, _, mut l, started, release) = stale_setup(|m, t| m.profile_changed(ServiceId::Netflix, t));
+        assert_dropped(&mut m, &mut l, &started, release);
+    }
+
+    #[test]
+    fn stale_rows_dropped_when_leaving() {
+        let (mut m, t, mut l, started, release) = stale_setup(|m, _| m.away = true);
+        assert_dropped(&mut m, &mut l, &started, release);
+        // Back on the browse view: row 3 asks again past the threshold.
+        m.away = false;
+        assert!(!m.home.rows[3].loading);
+        m.drag_row(3, 33.0, t);
+        assert_eq!(row_jobs(&m), [3]);
+    }
+
+    /// TD-LOADER-STALE: ` queued` comes from the `Loader`: two rows of another tab run, so a
+    /// request of the shown tab waits (no row of the shown tab is loading).
+    #[test]
+    fn queued_suffix_from_loader() {
+        let (mut m, t) = rows_45();
+        let src: Arc<FakeSource> = Arc::new(fake());
+        let mut l = Loader::new(netflix(src), Arc::new(|| {}));
+        let page_row = |i: usize| (ServiceId::Netflix, Some(NavPage::Shows), i);
+        l.rows_run = vec![page_row(0), page_row(1)];
+        m.drag_row(1, 32.0, t);
+        assert!(m.home.rows.iter().filter(|r| r.loading).count() == 1);
+        m.submit_jobs(&mut l, t);
+        assert!(m.logs.iter().any(|l| l.ends_with("row=1 request from=45 ahead=7 queued")), "{:?}", m.logs);
+        assert_eq!(l.waiting(), 1);
+        // One of them came: the next request of the shown tab starts at once (no suffix).
+        l.rows_run = vec![page_row(0)];
+        l.rows.clear();
+        m.home.rows[1].loading = false;
+        m.logs.clear();
+        m.drag_row(2, 32.0, t);
+        m.submit_jobs(&mut l, t);
+        assert!(m.logs.iter().any(|l| l.ends_with("row=2 request from=45 ahead=7")), "{:?}", m.logs);
     }
 
     /// REQ-BRW-013 (5): a fling asks at its target, while the row still shows the cards before
@@ -8339,9 +8954,12 @@ mod tests {
         // No details page: no next episode to play.
         app.transit_start(NextPlay { pick: NextPick::Episode(1), unattended: 0, picked: false }, None, t);
         assert_eq!(app.flow.transit.as_ref().and_then(|x| x.failed.clone()).as_deref(), Some("找不到下一集。"));
+        assert!(app.loading.is_none(), "the error screen instead of the loading screen");
         app.flow.transit.as_mut().unwrap().failed = None;
+        app.loading_show("next", t);
         app.play_failed(play_req("89000102", "89001"), "boom", t);
         assert_eq!(app.flow.transit.as_ref().and_then(|x| x.failed.clone()).as_deref(), Some("boom"));
+        assert!(app.loading.is_none());
         assert!(app.model.notice.is_none(), "no page notice in the transition");
         app.transit_back("Esc", t);
         assert!(app.flow.transit.is_none());
@@ -10415,5 +11033,108 @@ mod tests {
         let w = inject(ServiceId::Netflix, Arc::new(fake()));
         let got = w.current(&["89303".into(), "81000".into()]).unwrap();
         assert_eq!(got.iter().map(|(id, c)| (id.as_str(), c.id.as_str(), c.number)).collect::<Vec<_>>(), [("89303", "89303103", Some(3))]);
+    }
+
+    /// DEF-PLAY-OPENS-DETAIL (lead decision 133): 播放 of a card plays a show without its
+    /// details page, the episode the card shows (REQ-UX-011). The play ends on the home page as
+    /// it was: focus, scroll, no details.
+    #[test]
+    fn direct_play_card_show() {
+        let f = fake();
+        let (mut m, t) = ready_model(&f);
+        let row = m.home.rows.iter().position(|r| r.row.name == "卡片測試").unwrap();
+        let show = m.home.rows[row].row.items[1].clone();
+        m.want_current(ServiceId::Netflix, vec![show.id.clone()], "card", t);
+        settle(&mut m, &f, t);
+        let cur = m.card_progress(ServiceId::Netflix, &show, false, true).1.map(|e| e.id.clone()).expect("the card's episode");
+        for _ in 0..6 {
+            m.move_focus(Dir::Down, t);
+        }
+        m.move_focus(Dir::Right, t);
+        let state = |m: &Model| (m.home.focus, m.home.top, m.home.rows[m.home.focus].col, m.home.rows[m.home.focus].left, m.home.head.focus);
+        let before = state(&m);
+        assert!(before.1 > 0, "scrolled");
+        m.card_press(ServiceId::Netflix, show.clone(), home::CardHit::Play, t);
+        assert!(m.direct_wait() && m.play.is_none(), "waits for the details");
+        assert_eq!(m.page(), PageKind::Home);
+        settle(&mut m, &f, t);
+        assert_eq!((m.page(), m.stack.len()), (PageKind::Home, 1), "no details page");
+        let p = m.play.take().expect("play request");
+        assert_eq!((p.title.id.as_str(), p.id.id.as_str()), (show.id.as_str(), cur.as_str()));
+        assert!(m.logs.iter().any(|l| l.contains(&format!("play request id={cur} title={} direct=true", show.id))), "{:?}", m.logs);
+        assert!(!m.logs.iter().any(|l| l.contains("page=details open")));
+        // The app started it (`play` taken): no wait now.
+        assert!(!m.direct_wait());
+        m.after_play(t);
+        assert_eq!((m.page(), m.details.is_none(), state(&m)), (PageKind::Home, true, before));
+        assert!(m.logs.iter().any(|l| l.contains(&format!("page=home back from play id={}", show.id))));
+        assert!(!m.logs.iter().any(|l| l.contains("page=details back from play")));
+        assert!(m.out.is_empty(), "no details read again");
+    }
+
+    /// DEF-PLAY-OPENS-DETAIL: the picture of the open card plays as 播放 (UX-CLICK-PLAY); a next
+    /// episode keeps the details of a direct play (`after_play_next`).
+    #[test]
+    fn direct_play_picture_and_next() {
+        let f = fake();
+        let (mut m, t) = ready_model(&f);
+        let row = m.home.rows.iter().position(|r| r.row.name == "卡片測試").unwrap();
+        let show = m.home.rows[row].row.items[1].clone();
+        m.card_press(ServiceId::Netflix, show.clone(), home::CardHit::Picture, t);
+        settle(&mut m, &f, t);
+        assert_eq!(m.page(), PageKind::Home);
+        assert!(m.play.take().is_some());
+        assert!(m.logs.iter().any(|l| l.contains(&format!("card picture id={}", show.id))));
+        m.after_play_next(t);
+        assert!(m.details.as_ref().is_some_and(|d| d.direct), "kept for the next episode");
+        assert_eq!(m.page(), PageKind::Home);
+        settle(&mut m, &f, t);
+        // The transition ends (`transit_back`, or the play of the next one ends).
+        m.after_play(t);
+        assert_eq!((m.page(), m.details.is_none()), (PageKind::Home, true));
+    }
+
+    /// DEF-PLAY-OPENS-DETAIL: `Esc` while the details load: no play, nothing left. A failed
+    /// load: the details page with its error (retry there).
+    #[test]
+    fn direct_play_cancel_and_failed() {
+        let mut f = fake();
+        let (mut m, t) = ready_model(&f);
+        let movie = m.home.rows.iter().flat_map(|r| &r.row.items).find(|i| i.kind == Kind::Movie).unwrap().clone();
+        m.card_press(ServiceId::Netflix, movie.clone(), home::CardHit::Play, t);
+        assert!(m.direct_wait());
+        m.direct_cancel(t);
+        settle(&mut m, &f, t);
+        assert_eq!((m.page(), m.details.is_none(), m.play.is_none(), m.direct_wait()), (PageKind::Home, true, true, false));
+        assert!(m.logs.iter().any(|l| l.ends_with(&format!("play direct cancel id={}", movie.id))));
+        f.fail.push(FakeFail::parse("details:0:3600").unwrap());
+        m.card_press(ServiceId::Netflix, movie.clone(), home::CardHit::Play, t);
+        settle(&mut m, &f, t);
+        assert_eq!(m.page(), PageKind::Details, "the error on the details page");
+        let d = m.details.as_ref().unwrap();
+        assert!(matches!(d.load, Load::Failed(_)) && !d.direct);
+        assert!(m.failed() && m.play.is_none() && !m.direct_wait());
+        assert!(m.logs.iter().any(|l| l.contains(&format!("card play dropped id={}", movie.id))));
+        // Its retry works there; the play from the page then ends back on it.
+        f.fail.clear();
+        m.retry("click", t);
+        settle(&mut m, &f, t);
+        assert_eq!(m.details.as_ref().unwrap().load, Load::Ready);
+        m.after_play(t);
+        assert_eq!(m.page(), PageKind::Details);
+    }
+
+    /// DEF-PLAY-OPENS-DETAIL: the loading screen shows from the press of a direct play (before
+    /// the start); `Esc` cancels it and the home page comes back.
+    #[test]
+    fn direct_play_loading_screen_and_esc() {
+        let mut app = wheel_app();
+        let item = app.model.home.rows[0].row.items[0].clone();
+        app.model.card_press(ServiceId::Netflix, item.clone(), home::CardHit::Play, Instant::now());
+        assert!(app.starting_screen(), "the loading screen while the details load");
+        let esc = Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        scroll_pass(&mut app, vec![esc], Instant::now());
+        assert!(!app.starting_screen() && app.model.details.is_none() && app.model.page() == PageKind::Home);
+        assert!(app.model.logs.iter().any(|l| l.contains(&format!("play direct cancel id={}", item.id))));
     }
 }

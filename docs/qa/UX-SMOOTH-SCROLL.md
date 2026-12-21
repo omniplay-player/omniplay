@@ -54,3 +54,31 @@ menu=subs by=[t=16.006 wheel=1080,400,-3000] n=14 first=0.0 end=1086.0 targets=1
 ## 原始資料
 
 - qa scratchpad 的 `scroll/run.sh`、`scroll/seg.py` 與各次的 log（本機，沒有 commit）。
+
+## v0.6.0-rc.1 重測
+
+- **版本：** v0.6.0-rc.1（`ac350aa67`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `cfbbd0cc7c7c384a`）
+- **判定：** PASS（不用帳號的範圍）
+- **日期：** 2026-12-21 10:33～10:34 CST
+- **執行環境：** 每次執行用新的暫時 `HOME` 與 4 個 `XDG_*`。指令加主 tree 的 `tools/headless.sh`。設 `OMNIPLAY_NO_AUDIO=1`、`NFVIEW_UI_LAYOUT=1`、`timeout 90`。假資料是 `ac350aa67` 的 `tests/fixtures/browse`。視窗 1280x720。負載 load1 約 20～32。log 沒有 http 請求。
+- **重跑：** 2 個腳本，各 1 次。
+  - ss1：`1:key=enter;3:hover=640,550;3.5:hwheel=-1;5:tap=1258,550;7:key=down;9:key=enter;...`
+  - ss2：`hover=640,550` 後 `hwheel=-1` 每 200 ms 5 次，左鍵 5 次，開詳細頁（id 81034）後下鍵 7 次。
+- **注意：** rc 有滾輪慣性（DEF-WHEEL-INERTIA）。直向滾輪的驗收 (1)、(4)、(5) 改照 REQ-UX-069 (12)，見 `DEF-WHEEL-INERTIA` 的 rc 重測。這裡量排、方向鍵、下鍵與詳細頁。
+- **計算：** 依觸發的腳本步驟，把 `[ui] scroll` 行分段。`ms_eq` 是 `pos` 第 1 次等於 `target` 時的 `ms`。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| (2) 排的右箭頭 1 次 | PASS | ss1：`t=5.041 row=0 arrow=right left=5`。`row=0` 24 行，0.21 → 1177.00（1 頁），`ms_eq=399.61`（300～500 ms），單調，誤差 0.00 |
+| (2) 橫向滾輪 | PASS | ss2：5 次 `hwheel=-1`，焦點 `col=1`～`col=5`，第 5 次 `row=0` 11 行，0.00 → 235.40（1 張），`ms_eq=217.2`，單調，誤差 0.00 |
+| (3) 下鍵讓焦點到畫面外的排 | PASS | ss1：`t=7.000 focus row=1 col=0`。`page` 14 行，0.00 → 123.82，`ms_eq=206.09`，單調，誤差 0.00 |
+| (6) 詳細頁 | PASS | ss2：下鍵 7 次，焦點 `episode=4`～`episode=10`。每次 13～14 行，+92（1 集），`ms_eq` 201.24～215.48，單調，誤差 0.00 |
+| (7) REQ-UX-053 | PASS | ss2：`hwheel=-1` 每次在 14～18 ms 內移焦點（例如 `t=3.506 script hwheel=-1`、`t=3.523 focus row=0 col=1`） |
+| (1)、(4)、(5) 直向滾輪 | 引用 | 改照 REQ-UX-069 (12)，見 DEF-WHEEL-INERTIA 的 rc 重測（PASS） |
+| (6) 字幕清單、(7) REQ-UX-003、REQ-BRW-011 | 引用 | main 報告：PASS |
+| 單元測試 | PASS | 引用 rc 的 `cargo test`（`docs/releases/v0.6.0-rc.1.log`）：`browse_scroll::tests::curve_monotonic_no_overshoot`、`duration_and_direction`、`new_target_from_current_position`、`reverse_from_current_position`、`follow_jumps`、`sync_smooth_or_jump`、`log_format`，`browse::tests::wheel_moves_smoothly`、`row_moves_smoothly`，都是 ok。lib `925 passed; 0 failed; 4 ignored` |
+| log | PASS | 2 次執行結束碼都是 0。`panic` 0 行，`unknown action` 0 行 |
+| 使用者桌面上的平滑捲動手感 | 未驗證 | pm 計畫第 4 節 |
+
+- 排的箭頭與下鍵的時間和 main 相同（main：400 ms、182 ms）。

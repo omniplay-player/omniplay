@@ -35,3 +35,12 @@
 ## 原始資料
 
 - qa scratchpad 的 `rc3/wd.sh`、`rc3/run.sh` 與 `rc3/logs/`（本機，沒有 commit）。
+
+## v0.6.0-rc.1
+
+- **版本：** v0.6.0-rc.1（`ac350aa67`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `cfbbd0cc7c7c384a`）
+- **判定：** 引用 v0.5.0-rc.3 的結果（上面，PASS，驗收 3 未驗證）。
+- **日期：** 2026-12-21
+- **理由：** 本任務已在 v0.5.0 出版。照 `handoff/RC-v0.6.0-pm.md` 第 2 節第 3 點，不重跑。驗收 3（使用者桌面上的確認）仍是未驗證。
+- **rc.1 的 `cargo test`：** `docs/releases/v0.6.0-rc.1.log`，lib `925 passed; 0 failed; 4 ignored`，`omniplay` 執行檔 24 passed。

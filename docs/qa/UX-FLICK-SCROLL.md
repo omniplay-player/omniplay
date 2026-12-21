@@ -56,3 +56,33 @@
 ## 原始資料
 
 - qa scratchpad 的 `flick/run.sh`、`scroll/seg.py` 與各次的 log（本機，沒有 commit）。
+
+## v0.6.0-rc.1 重測
+
+- **版本：** v0.6.0-rc.1（`ac350aa67`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `cfbbd0cc7c7c384a`）
+- **判定：** PASS（不用帳號的範圍）。(3) 有 1 點交 qa 判斷，見下方。
+- **日期：** 2026-12-21 10:34～10:36 CST
+- **執行環境：** 每次執行用新的暫時 `HOME` 與 4 個 `XDG_*`。指令加主 tree 的 `tools/headless.sh`。設 `OMNIPLAY_NO_AUDIO=1`、`NFVIEW_UI_LAYOUT=1`、`timeout 90`。假資料是 `ac350aa67` 的 `tests/fixtures/browse`。視窗 1280x720。每個腳本先用 `1:key=enter`。負載 load1 是 20～32（10:35:16 是 32.26）。log 沒有 http 請求。
+- **重跑：** main 報告的 (2)、(3)、(4) 的腳本。(3) 跑 3 次。
+
+| 驗收項目 | 腳本 | 判定 | 證據 |
+|---|---|---|---|
+| (2) 快速拖曳 | `3:drag=640,640,0,-300,100,0` | PASS | `fling v=2400 src=drag`，`drag end page pos=300.0`。`scroll page` 92 行，300.00 → 1500.00，單調，`ms_eq=1483.58`（2 秒內） |
+| (3) 排的慣性與對齊，第 1 次 | `3:drag=900,550,-200,0,200,0` | PASS（見下方） | `fling v=700`，`drag end row=0 pos=200.0`。`row=0` 104 行，最遠 550.00，停在 470.80（2 × 235.4，對齊卡片，誤差 0.00），1695.45 ms。`scroll page` 0 行 |
+| (3) 第 2 次 | 同上 | PASS（見下方） | `fling v=700`。最遠 550.00，停在 470.80，1695.04 ms |
+| (3) 第 3 次 | 同上 | PASS | `fling v=800`。200.00 → 706.20（3 × 235.4），單調，1700.11 ms。和 platform 的報告相同 |
+| (4) 4 px 是點擊 | `3:drag=160,550,4,0,40,0` | PASS | `t=3.083 page=details open id=81034 kind=show` |
+| (4) 10 px 是拖曳 | `3:drag=160,550,10,0,40,0` | PASS | `drag row=0`，`drag end row=0 pos=0.0`，沒有 `page=details` |
+| (1)、(5)～(11)、詳細頁的集數清單 | — | 引用 | main 報告：PASS，(11) 不能驗證 |
+| 單元測試 | — | PASS | 引用 rc 的 `cargo test`（`docs/releases/v0.6.0-rc.1.log`）：`browse::tests::flick_click_threshold`、`flick_fast_drag_flings_and_press_stops`、`flick_row_drag_aligns`、`flick_slow_drag_no_fling`、`flick_stops_at_page_end`、`flick_threshold_is_egui_click_limit`、`flick_touchpad`、`script_drag_items`，`browse_scroll::tests::fling_monotonic_stops_in_time`、`fling_stops_at_end`、`row_fling_then_align`，都是 ok。lib `925 passed; 0 failed; 4 ignored` |
+| log | — | PASS | 6 次執行結束碼都是 0。`panic` 0 行，`unknown action` 0 行 |
+| 使用者桌面上的撥動手感 | — | 未驗證 | pm 計畫第 4 節 |
+
+### (3) 和 main 不同的地方
+
+- 負載高（load1 約 32）時，2 次的放開速度是 `v=700`。main 是 `v=900`，platform 是 `v=800`。
+- `v=700` 時，慣性先滑到終點 550.00（200 + 700 × 1.5 ÷ 3），再往回 79.2 px，對齊最近的卡片 470.80。`pos` 不是單調。
+- 這個動作照設計文件 `docs/design/UX-FLICK-SCROLL.md` 第 78 行：「慣性的終點在 2 張卡片之間時，先滑到終點。再用 REQ-UX-068 的動畫移到最近的卡片」。程式是 `src/browse.rs` 的 `release()`（`fling_end` 後 `a.fling(kept, fd, target, step, now)`）。
+- REQ-UX-069 (3) 有 2 個條件：停下後，第 1 張看得到的卡片對齊排的左邊界（誤差 ≤ 2 px），而且頁面的直向位置不變。3 次都符合，所以判定 PASS。
+- 終點離前 1 張卡片較近時，畫面會往回 1 小段。這是設計的行為，不是 rc 的回歸。是否要改，交 lead 判斷。

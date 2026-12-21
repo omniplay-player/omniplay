@@ -62,6 +62,25 @@
 | REQ-XPL-023 | App 名稱、圖示、商店頁面與介面不使用任何服務的商標、logo 與品牌配色。服務名稱的純文字只用在來源標示與登入提示（REQ-MSV-062）。 | review 檢查每個平台的 App 名稱、圖示、商店頁面草稿與介面截圖。 | 各平台開發 |
 | REQ-XPL-024 | 共用核心不含平台專用的程式碼。平台專用的部分放在各平台的目錄。 | 共用核心用 `cargo build --target <平台的目標>` 對每個已開發的平台建置成功。review 檢查共用核心沒有平台專用的條件編譯以外的平台程式碼。 | 各平台開發 |
 
+## 3. Windows（路徑 B）
+
+來源：lead 決定 124（`handoff/KICKOFF-lead.md`）與 `docs/platforms/windows/research.md` 8.2 節第 4～9 項。目標：Windows 版在使用者的 Windows 電腦（winni，Windows 11 x86_64）上能選片並播放 Netflix。
+
+- 只走路徑 B：Media Foundation 加 PlayReady。路徑 A（Widevine CDM）與做法 C（內嵌瀏覽器）不做（決定 63）。T3-W 不做（決定 124）。
+- 順序照 8.2 節。T3-P 通過前，只派 X1-windows-build 與 X1-windows-mfprobe（決定 61、124）。
+- 在 Windows 電腦上的執行與實測由使用者做，qa 依使用者交回的 log 寫報告（決定 63 L4）。`tools/headless.sh` 不適用於 Windows。qa 只經 `ssh winni` 用唯讀指令。
+- 會取 license 的項目先向 lead 申請 Netflix 租約，結束後歸還，確認 license 已釋放。
+- 第 2 節的共通界線都適用。身分照 REQ-XPL-025：User-Agent 寫 Edge 與 Windows（L1）。
+
+| REQ-ID | 敘述 | 驗收條件 | 里程碑 |
+|---|---|---|---|
+| REQ-XPL-030 | Windows 版的建置。在 Linux 交叉編譯 Windows 的執行檔。目標照 lead 決定 63 L3：先用 `x86_64-pc-windows-gnu` 與 mingw。mingw 建置不了必要的元件時，lead 請使用者確認 `cargo-xwin` 的授權，再改用 `x86_64-pc-windows-msvc`。改掉 `docs/platforms/windows/research.md` 5.2 節列出的 Linux 專用程式碼：設定與資料的資料夾用 `%APPDATA%` 與 `%LOCALAPPDATA%`，不用 `XDG_*` 與 `HOME`。訊號處理改用 `ctrlc`。不用 `libc` 的 `_exit`、`mmap`、`getrusage`。Linux 專用的部分用 `#[cfg(unix)]` 或 `#[cfg(target_os = "linux")]` 保留，Linux 版的行為不變。Windows 版沒有 Widevine CDM 的路徑：`cdm/shim.cpp` 不進 Windows 的建置。Windows 版遇到要 CDM 的內容時，印 1 行錯誤後結束，不改用 libav（決定 54）。平台專用的程式碼放在平台的目錄（REQ-XPL-024）。這個任務不送請求到任何服務。 | (1) 在 Linux 執行 Windows 目標的 `cargo build --release`：結束碼 0，產生 `omniplay.exe`。lead 在 issue 寫明完整的指令。(2) Linux 版的 `cargo build --release`、`cargo test`、`cargo clippy` 都通過，測試數和建置前相同。(3) `tools/headless.sh ./target/release/omniplay test-play 20` 播放 Sintel，結果和建置前相同。(4) 使用者在 winni 執行 `omniplay.exe --version`：印出版本，結束碼 0。執行時 SmartScreen 的警告用「其他資訊 > 仍要執行」通過，不關閉 SmartScreen、Smart App Control 或 Defender（REQ-XPL-020）。(5) 使用者在 winni 執行 1 次會寫設定的指令：設定檔在 `%APPDATA%` 下面。資料夾沒有 `.config` 與 `.local`。(6) review 檢查：Windows 的建置沒有 `libc::`、`std::os::unix`、`XDG_` 的呼叫。 | X1-windows-build |
+| REQ-XPL-031 | 路徑 B 的播放模組 `mfplay` 與探測程式（T2）。模組用 Media Engine（`IMFMediaEngine`）加 MSE（`IMFMediaSourceExtension`）送入加密的 fMP4 分段。DRM 用系統的 PlayReady CDM（`IMFContentDecryptionModule`），key system 是 `com.microsoft.playready.recommendation`，電腦支援時用 `.3000`。畫面在 Media Engine 的交換鏈中，用 DirectComposition 顯示。探測程式播放 Microsoft 的公開 PlayReady 測試內容（https://test.playready.microsoft.com ），不送請求到串流服務。log 印 1 行 `[mfplay] license ok level=<SL2000 或 SL3000>` 或 `[mfplay] license error code=<錯誤碼>`。播放 10 秒後印 1 行 `[mfplay] size=<寬>x<高>`，數值來自 `IMFMediaEngine::GetNativeVideoSize`。log 不印 challenge、license 與金鑰的內容，只印長度。 | 使用者在 winni 執行探測程式，播放測試內容 60 秒，交回 log 與 1 張螢幕截圖。(1) 60 秒內出現畫面，截圖的影片區域不是全黑。受保護的畫面在截圖中是黑色時，改由使用者目視確認，記在 qa 報告。(2) log 有 `license ok level=` 與 `size=`。qa 報告記下安全等級與解析度。(3) log 用 `rg -i 'challenge|license' ` 搜尋，結果只有上面的 2 種行與長度，沒有 base64 或十六進位的內容。(4) review 檢查第 2 節與 REQ-XPL-032。 | X1-windows-mfprobe |
+| REQ-XPL-032 | 路徑 B 的硬界線（`docs/platforms/windows/research.md` 1.5 節）。不用 `IMFMediaEngine::TransferVideoFrame` 讀畫面。不用 `IMFSourceReader` 讀加密內容。不把 PlayReady 的解密 MFT 輸出到本程序。本程序只拿交換鏈的控制代碼，不讀它的內容。音訊在受保護程序中解密、解碼、播放，PCM 不經過本程序。CDM 的工作階段只用 `MF_MEDIAKEYSESSION_TYPE_TEMPORARY`，不做離線下載。challenge 與 license 只轉送，不解析，不寫檔。輸出保護的視窗用 `MF_MEDIA_ENGINE_OPM_HWND` 指定，不宣告 HDCP 等級。 | review 檢查 `mfplay` 與 X1-windows-play 的 diff。(1) `rg 'TransferVideoFrame|IMFSourceReader|PERSISTENT' ` 在 Windows 的程式碼是 0 筆結果。(2) challenge 與 license 的變數沒有寫檔或印出的呼叫。(3) 音訊沒有經過 `cpal` 或其他本程序的輸出。 | X1-windows-mfprobe、X1-windows-play |
+| REQ-XPL-033 | T3-P：Netflix 是否把 PlayReady 的 license 發給本專案。前提是 REQ-XPL-031 通過。由使用者在 winni 執行，用 Netflix 租約。身分：User-Agent 寫 Edge 與 Windows（L1）。manifest 的 `drmType` 與 `drmVersion` 照 T1-E 記錄的值。profiles 只宣告路徑 B 實際支援，而且 T1-E 記錄到的項目。HDR 與 4K 不宣告，除非 lead 另外確認。ESN 用 T1-E 記錄的字首（REQ-XPL-025）。最多送 1 次 license 請求。停止條件：license 請求的結果是錯誤時，路徑 B 判定不可行。不重試，不改 User-Agent、profiles、ESN 或其他身分資訊，不改用路徑 A 或做法 C。Windows 研究停止，X1-windows-play 與 X1-windows-ui 不派。pm 在 roadmap 記錄這個結論，sa 刪除或修改 REQ-XPL-034、035。取得 license 時，播放 60 秒，再送 release。 | 使用者交回探測程式的 log，qa 寫 `docs/qa/X1-WIN-T3P.md`。(1) log 的 license 請求只有 1 次。(2) 報告記下結果：license，或錯誤碼與錯誤訊息。錯誤時，報告寫「路徑 B 不可行」，之後的 log 沒有第 2 次 license 請求。(3) 取得 license 時：報告記下安全等級（SL2000 或 SL3000）與 `size=` 的解析度。log 有 release，之後歸還租約。lead 確認 license 已釋放：接著在 Linux 播 1 集沒有 E123。(4) log 與報告沒有 cookie、token、license、ESN 的完整值（REQ-XPL-022）。 | X1-WIN-T3P |
+| REQ-XPL-034 | Windows 版播放 Netflix。前提是 REQ-XPL-033 取得 license。核心沿用 Linux 版的 manifest、MSL、進度回報（`events.rs`）。加密內容用 `mfplay` 播放。沒有加密訊號的內容可以用 libav（決定 59 補充 3、4）。播放結束、按返回、關閉視窗、程式結束時，核心送 stop 與 license release，Windows 層關閉 CDM 的工作階段。硬體情境重設（睡眠、換螢幕）時，Windows 層重建工作階段，核心重新取 license，從同一個位置繼續播放。重新取 license 是否占用新的播放名額 **[不確定]**，qa 依實測記錄。log 照 Linux 版印 license 取得、release、進度回報的行，另外印 `[mfplay] size=`。 | 使用者在 winni 用租約執行，交回 log。qa 寫報告。(1) 選 1 集播放 5 分鐘：60 秒內出現畫面，log 有 license 取得、start、至少 1 次 keepAlive。(2) 按返回：log 有 stop 與 release。在 Netflix 網頁版的「繼續觀看」，這一集的進度在 5 分鐘 ±30 秒。(3) 播放中關閉視窗：log 有 stop 與 release，之後歸還租約。接著在 Linux 播 1 集沒有 E123。(4) 播放中讓電腦睡眠 30 秒再喚醒：30 秒內恢復播放，位置和睡眠前相差 10 秒以內。報告記下有沒有 E123。(5) log 搜尋 cookie 名稱、`eyJ`、`Bearer`：0 筆結果（REQ-XPL-022）。 | X1-windows-play |
+| REQ-XPL-035 | Windows 版的 UI 圖層、字幕與音軌。UI（eframe 與 wgpu）畫在影片圖層的上面，用 DirectComposition 疊合。UI 圖層用 premultiplied alpha。字幕沿用核心的 `subs` 與 `subs_render`，畫在 UI 圖層，不用 Media Engine 的文字軌。字幕的樣式與位置和 Linux 版相同。控制列、選片畫面、詳細頁的行為和 Linux 版相同。音軌切換：從目前的位置送入另一條音訊串流的分段。MSE 不允許換編碼時，重建 `SourceBuffer`。 | 使用者在 winni 用租約執行，交回 log 與螢幕截圖。(1) 開啟 1 集的中文字幕：截圖的字幕文字在影片上面，位置和 Linux 版相同（誤差在畫面高度的 5 % 以內）。影片區域在截圖中是黑色時，由使用者目視確認字幕疊在影片上。(2) 控制列顯示時，截圖的控制列在影片上面，影片沒有被蓋成黑色以外的底色。(3) 播放中切換音軌：3 秒內聽到新的語言，log 有切換的行，播放位置和切換前相差 2 秒以內。(4) 選片畫面選 1 部片，開詳細頁，播放，返回：每一步和 Linux 版的結果相同。 | X1-windows-ui |
+
 ## 決定紀錄
 
 | 項目 | 決定 | 來源 |
@@ -69,6 +88,7 @@
 | 平台 DRM 的硬界線 | 加密影片只走 CDM `DecryptAndDecodeFrame` 或平台的受保護播放管線。不用交回解密樣本的 API。不偽造身分，license 伺服器拒絕時判定不可行。AGENTS.md 已改 | lead 決定 55 |
 | 網頁用戶端身分 | 現有 Linux 路線（Linux 上的 Chrome User-Agent、網站給的 ESN 字首、未修改的 Chrome Widevine CDM，L3）不算偽造身分。服務依這個身分給的條件照單全收。Linux 版的 manifest profiles 已由 lead 核對，在範圍內。可以與不可以的範圍見 REQ-XPL-025 | lead 決定 56 |
 | 平台 id 與研究範本 | 依 `docs/platforms/plan.md` 第 5 節 | lead |
+| Windows 移植 | 只走路徑 B（Media Foundation 加 PlayReady）。順序照研究 8.2 節。T3-P 被拒時 Windows 判定不可行，不重試，不改身分。T3-W 不做。實測由使用者在 winni 做（REQ-XPL-030～035） | lead 決定 63、124 |
 
 ## 待決定
 

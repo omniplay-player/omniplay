@@ -214,3 +214,45 @@ Cn-1888x951/cardfocus.png red_outside_posters=0
 D1248x591/detailfocus.png red=0 (475,276)=(15,49,19) (476,276)=(225,225,225) (477,276)=(225,225,225) (478,276)=(55,55,55)
 D1248x591/detailfocus2.png red=0 (155,276)=(225,225,225) (156,276)=(55,55,55) (477,276)=(15,49,19)
 ```
+
+## v0.6.0-rc.1 重測
+
+- **版本：** v0.6.0-rc.1（`ac350aa67`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `cfbbd0cc7c7c384a`）
+- **判定：** PASS（不用帳號的範圍）
+- **日期：** 2026-12-21 10:31～10:33 CST
+- **執行環境：** 每次執行用新的暫時 `HOME` 與 4 個 `XDG_*`。指令加主 tree 的 `tools/headless.sh`。設 `OMNIPLAY_NO_AUDIO=1`、`NFVIEW_UI_LAYOUT=1`、`timeout 90`。假資料是 `ac350aa67` 的 `tests/fixtures/browse`。視窗 `1248x591`（log：`window inner=1248x591 ppp=1`）。負載 load1 是 20.39。log 沒有 http 請求。
+- **重跑：** main 報告的 A 腳本（`2:key=enter;5:shot=home.png;6:wheel=-15;7.5:shot=scrolled.png;8.5:key=q`）與 C2 腳本（`2:key=enter;4:hover=470,530;6:shot=card.png;6.3:key=tab;7:shot=cardfocus.png;8:key=q`），各 1 次。其他大小與 F 腳本引用 main 的結果（PASS）。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| REQ-STY-002 (1)(2)(3) 頂端列 | PASS | `layout bar rect=0,0,1248,80 pad=36 bg=shade:000000cc font=16 radius=24 gap=6 text=ffffffb3 sel_text=ffffffff sel_bg=ffffff33 ring=2:ffffffff items=home@36,18,64,44:32:sel shows@106,... profile@1121,18,91,44:61`。和 main 相同 |
+| REQ-STY-002 捲動前的漸層 | PASS | 截圖 (5,5)=(5,5,5)、(5,75)=(18,18,18)、(800,40)=(11,11,11)、(800,79)=(18,18,18)。和 main 相同 |
+| REQ-STY-002 (4) 捲動後底是黑色 | PASS | 捲動後 `layout bar rect=0,0,1248,80 pad=36 bg=000000ff`。截圖 4 點都是 (0,0,0)。注意：rc 有滾輪慣性（DEF-WHEEL-INERTIA），`wheel=-15` 的目標是 1500，截圖時 `pos=1157.89`（main 是捲 600 後停住） |
+| REQ-STY-003 排與卡片 | PASS | `layout home tile=284.2x159.9 ratio=1.778 cols=4 peek=0.15 x0=36 step=292.2 rows=0@479 band=1 radius=8 gap=8 row_gap=32 title_gap=10 title_font=18 titles=0@36,448,21`。和 main 相同 |
+| REQ-STY-004 進度條 | PASS | `layout progress track=808080ff watched=ffffffff bars=0:0@92.8,633.9,170.5,3.0:8.5:0.050,0:1@385.1,633.9,170.6,3.0:17.1:0.100,...`。和 main 相同 |
+| REQ-STY-005 展開卡片 | PASS | `layout card row=0 col=1 card=257,192,426,399 play=273,450,34,34 mylist=315,448,38,38 info=630,448,38,38 radius=6 shadow=000000bf:0,3:10 bg=181818ff btn_bg=2a2a2a99 play_bg=ffffffff text=bcbcbcff font=16`。截圖 (300,570)=(24,24,24)、(324,457)=(35,35,35)、(290,452)=(255,255,255)。和 main 相同 |
+| REQ-STY-010 焦點框 | PASS | 卡片：`layout focus tile=36,479,284,160 ring=2:ffffffff radius=8`。展開卡片按鈕：`focus=play:268,445,44,44`，截圖 (267,467)=(206,206,206)、(268,467)=(255,255,255)、(270,467)=(24,24,24)。和 main 相同 |
+| 其他 2 種大小、F 腳本、紅色像素 | 引用 | main 報告：PASS |
+| 單元測試 | PASS | 引用 rc 的 `cargo test`（`docs/releases/v0.6.0-rc.1.log`）：`browse_home::tests::bar_layout_browse_menu ... ok`、`theme::tests::home_band_table ... ok`、`theme::tests::width_band ... ok`。lib `925 passed; 0 failed; 4 ignored` |
+| log | PASS | 2 次執行結束碼都是 0，`panic` 0 行 |
+| 使用者桌面上的卡片展開速度 | 未驗證 | pm 計畫第 4 節 |
+| 帳號實測 | － | 見本節的「Netflix 帳號確認」 |
+
+- 截圖判讀後已刪除。
+
+### Netflix 帳號確認（2026-12-21，租約 RC-v0.6.0-NF）
+
+- **依據：** `handoff/RC-v0.6.0-pm.md` 第 3 節。lead 發的租約，10:30 歸還。
+- **方式：** `tools/nflease.py run` 開 rc.1 的 `browse` 1 次（10:29:03～10:29:46）。加主 tree 的 `tools/headless.sh`，聲音送到它的無聲裝置。設 `NFVIEW_AUDIO_STATS=1` 與 `NFVIEW_UI_LAYOUT=1`。不截圖。
+- **腳本：** t=8 滑鼠移到第 0 排第 1 張，t=9.5 點卡片的 ▶，t=22 按 `→`（跳轉 1 次），t=34 按 `Esc`。
+- **使用者的程序：** 開始前看使用者 browse 的 log，在 Netflix 首頁，沒有播放。
+
+| 項目 | 結果 | log |
+|---|---|---|
+| 首頁的 Pinot | PASS | `[catalog] pinot cache: read from models.graphql assignment`，`section=netflix ready title=Netflix rows=20`。`pinot failed` 0 行，`pinot errors` 0 行 |
+| 卡片 ▶ 直接播放 | PASS | `card play id=81739044`、`play direct load ... kind=show`、`play pick season=1 episode=6 id=81739063 resume=true`、`play request ... direct=true`、`play start position ... start_s=2282 (bookmark)`、`loading hide reason=frame`。`page=details open` 0 行 |
+| 預設音軌 | PASS | `[nfsource] audio default lang=ko index=0 native=yes`。stats `track=韓語 [原始]` |
+| 跳轉 | PASS | `seek via=right target=2299.867 from=2289.867`，`seek lowres=on generation 2`，`seek first frame ... after 343 ms`，`seek lowres end generation 2: back to 1920x1080 ... 698.0 ms after the seek` |
+| 結束與 license | PASS | t=34.462 `play end id=81739063 via=Esc license released ... release_ms=447`，`page=home back from play id=81739044 top=0`。`license request` 1 次。`E123`、`Quota`、`LEASE WARN` 0 行，`panic` 0 行，結束碼 0 |
+| 主打區 | 未驗證 | `billboard service=netflix id=83143797`（可以播放的電影）。主打區是季或還沒上線的情況沒有遇到，`[catalog] billboard:` 0 行 |

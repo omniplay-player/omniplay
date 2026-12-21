@@ -22,27 +22,60 @@ use serde_json::{json, Value};
 use std::time::Instant;
 
 pub(crate) const FETCH_MORE_OPERATION: &str = "FetchMoreSections";
-/// Persisted query of `FetchMoreSections`: a constant of the web UI seen 2026-12-17
-/// (docs/qa/DEF-NF-WEB-ORDER-obs.md O1 item 3). A new web UI build can drop it; the home then
-/// falls back to `loco`.
-pub(crate) const FETCH_MORE_ID: &str = "9c523c6d-5a35-4420-aa9e-369570afc52d";
+/// Persisted query of `FetchMoreSections`: a constant of the web UI seen 2026-12-18
+/// (docs/qa/DEF-NF-PINOT-FETCHMORE.md, section "NF-OBS-NEXT 第 34 項：網頁版 `FetchMoreSections`
+/// 的本文", lead decision 123). A new web UI build can drop it; the home then falls back to
+/// `loco`.
+pub(crate) const FETCH_MORE_ID: &str = "23353d4c-804d-4494-8461-d534c2761004";
 pub(crate) const FETCH_MORE_VERSION: u32 = 102;
-/// `sectionCount`, `pageSize`, `carouselPageSize` of the web UI (O1 item 3).
+/// `sectionCount` and `carouselPageSize` of the web UI: the home requests send these
+/// (docs/qa/TD-NF-HOME-PINOT.md "DEF-NF-PINOT-FETCHMORE", lead decision 122).
 pub(crate) const SECTION_COUNT: usize = 8;
-const PAGE_SIZE: usize = 40;
 pub(crate) const CAROUSEL_PAGE_SIZE: usize = 13;
-/// Variables of `FetchMoreSections` whose values qa recorded in the search request (O3 item 1);
-/// O1 item 3 has the same names. The 20 `imageParamsFor*` of O3 are sent too. The other names of
-/// O1 (5 more `imageParamsFor*`) have no recorded value and are not sent.
-const SHARED_VARIABLES: [&str; 7] = [
-    "enableTheming",
-    "includeSearchDestinationCards",
-    "fetchHighResCards",
-    "channelsCardV2Enabled",
-    "loceEnabled",
-    "eddEnabled",
-    "includeEntryPointSectionBackground",
-];
+/// The other variables of `FetchMoreSections` (all but `pageId`, `sectionsAfterCursor`,
+/// `sectionCount`, `carouselPageSize`): the values of the web UI, the same in all 30 recorded
+/// requests. Source: docs/qa/TD-NF-HOME-PINOT.md, section "DEF-NF-PINOT-FETCHMORE：網頁版
+/// `FetchMoreSections` 的常數" (commit 42889484), lead decision 122. No variable the web UI does
+/// not send.
+const FETCH_MORE_VARIABLES: &str = r#"{
+  "pageSize": 40,
+  "fetchHighResCards": true,
+  "loceEnabled": true,
+  "channelsCardV2Enabled": false,
+  "eddEnabled": false,
+  "enableTheming": false,
+  "includeEntryPointSectionBackground": false,
+  "includeSearchDestinationCards": false,
+  "imageParamsForAppIcon": {"artworkType":"APP_ICON","dimension":{"height":200,"width":200},"formats":["WEBP","JPG","PNG"]},
+  "imageParamsForBillboardLogo": {"artworkType":"LOGO_UNBRANDED_STACKED","dimension":{"height":260,"width":650},"formats":["WEBP","JPG","PNG"]},
+  "imageParamsForBrandLogo": {"artworkType":"BRAND_LOGO_SMALL_FLEX","dimension":{"height":30},"features":{"graybox":false,"tone":"LIGHT"},"formats":["WEBP","JPG","PNG"]},
+  "imageParamsForChannel": {"artworkType":"CHANNEL_TILE_BACKGROUND","dimension":{"height":192,"width":342},"formats":["WEBP","JPG","PNG"]},
+  "imageParamsForChannelLogo": {"artworkType":"CHANNEL_LOGO_COLOR_CROPPED","dimension":{"height":44},"formats":["WEBP","PNG"]},
+  "imageParamsForCharacterCircle": {"artworkType":"SQUAREHEADSHOT_1000x1000","dimension":{"height":200,"width":200},"formats":["WEBP","JPG","PNG"]},
+  "imageParamsForCloudGameBoxart": {"artworkType":"SDP","dimension":{"height":192,"width":342},"features":{"fallbackStrategy":"STILL"}},
+  "imageParamsForCloudGameBoxartHighRes": {"artworkType":"SDP","dimension":{"height":375,"width":665},"features":{"fallbackStrategy":"STILL"}},
+  "imageParamsForContinueWatchingBoxart": {"artworkType":"SDP","dimension":{"height":192,"width":342},"features":{"fallbackStrategy":"STILL"}},
+  "imageParamsForContinueWatchingBoxartHighRes": {"artworkType":"SDP","dimension":{"height":375,"width":665},"features":{"fallbackStrategy":"STILL"}},
+  "imageParamsForCreatorHubHeaderAvatar": {"artworkType":"COLLECTION_AVATAR_CIRCLE","dimension":{"height":200,"width":200},"formats":["WEBP","JPG","PNG"]},
+  "imageParamsForEntryPointBackground": {"artworkType":"MLP_ENTRY_POINT_BACKGROUND","dimension":{"width":1024},"features":{"fallbackStrategy":"STILL"}},
+  "imageParamsForEntryPointLogo": {"artworkType":"LOGO_STACKED_CROPPED","dimension":{"height":260},"formats":["WEBP","JPG","PNG"]},
+  "imageParamsForEntryPointSectionBackground": {"artworkType":"MLP_BACKGROUND_SHARED","dimension":{"width":3840},"formats":["WEBP","JPG","PNG"]},
+  "imageParamsForHorizontalBillboardBackground": {"artworkType":"ECLIPSE_BILLBOARD_REDUX","dimension":{"height":544,"width":1190},"formats":["WEBP","JPG","PNG"]},
+  "imageParamsForHubHeaderBackground": {"artworkType":"COLLECTION_HUB_HEADER","dimension":{"height":800,"width":2560},"formats":["WEBP","JPG","PNG"]},
+  "imageParamsForHubHeaderMobileBackground": {"artworkType":"MLP_MOBILE_BILLBOARD","dimension":{"height":720,"width":1280},"formats":["WEBP","JPG","PNG"]},
+  "imageParamsForMobileGameBoxart": {"artworkType":"APP_ICON","dimension":{"height":200,"width":200},"formats":["WEBP","JPG","PNG"]},
+  "imageParamsForMobileGameBoxartHighRes": {"artworkType":"APP_ICON","dimension":{"height":400,"width":400},"formats":["WEBP","JPG","PNG"]},
+  "imageParamsForPodcastEpisodicLogo": {"artworkType":"LOGO_UNBRANDED_HORIZONTAL","dimension":{"height":160,"scaleStrategy":"CONTAIN","width":600},"features":{"tone":"LIGHT"}},
+  "imageParamsForPodcastEpisodicStill": {"artworkType":"SEGMENT_STILL","dimension":{"height":192,"scaleStrategy":"COVER","width":342},"features":{"graybox":false}},
+  "imageParamsForPodcastEpisodicStillHighRes": {"artworkType":"SEGMENT_STILL","dimension":{"height":375,"scaleStrategy":"COVER","width":665},"features":{"graybox":false}},
+  "imageParamsForRankedBoxart": {"artworkType":"BOXSHOT","dimension":{"height":607,"width":426},"features":{"fallbackStrategy":"STILL","suppressTop10Badge":true}},
+  "imageParamsForSportClipStill": {"artworkType":"SPORTS_CLIP_STILL","dimension":{"height":192,"scaleStrategy":"COVER","width":342},"features":{"graybox":false}},
+  "imageParamsForSportClipStillHighRes": {"artworkType":"SPORTS_CLIP_STILL","dimension":{"height":375,"scaleStrategy":"COVER","width":665},"features":{"graybox":false}},
+  "imageParamsForStandardBoxart": {"artworkType":"SDP","dimension":{"height":192,"width":342},"features":{"enableLockBadgeChecks":true,"fallbackStrategy":"STILL"}},
+  "imageParamsForStandardBoxartHighRes": {"artworkType":"SDP","dimension":{"height":375,"width":665},"features":{"enableLockBadgeChecks":true,"fallbackStrategy":"STILL"}},
+  "imageParamsForVerticalBackgroundFallback": {"artworkType":"ECLIPSE_BOXART_BACKGROUND","dimension":{"width":500},"formats":["WEBP","JPG","PNG"]},
+  "imageParamsForVerticalBillboardBackground": {"artworkType":"VERTICAL_BILLBOARD_PLUS","dimension":{"height":1000,"width":640},"formats":["WEBP","JPG","PNG"]}
+}"#;
 /// Unified entity kinds that are videos (others, such as games, are skipped).
 const VIDEO_KINDS: [&str; 5] = ["Movie", "Show", "Episode", "Season", "Supplemental"];
 
@@ -115,9 +148,22 @@ pub(crate) struct RowSection {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum SectionKind {
     Row(RowSection),
-    /// `PinotSingleItemSection`: the video id of the promoted entity.
-    Billboard(Option<u64>),
+    /// `PinotSingleItemSection`: the promoted entity (None: not a video, or no entity).
+    Billboard(Option<Promoted>),
     Other,
+}
+
+/// The promoted entity of a billboard (DEF-BILLBOARD-UNAVAILABLE, lead decision 134).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Promoted {
+    /// A `Movie` or `Show`: its video id.
+    Video(u64),
+    /// A `Season`, `Episode` or `Supplemental` with a link to exactly 1 `Show`: the video id of
+    /// that show.
+    ShowOf(u64),
+    /// A `Season`, `Episode` or `Supplemental` without a link to exactly 1 `Show`: its kind and
+    /// the key names of its object (sorted, without arguments). Not shown, never played.
+    Skipped { kind: String, keys: Vec<String> },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -458,10 +504,38 @@ fn parse_row(cache: &Value, node: &Value) -> Result<RowSection, PinotError> {
     })
 }
 
-fn parse_billboard(cache: &Value, node: &Value) -> Option<u64> {
+fn parse_billboard(cache: &Value, node: &Value) -> Option<Promoted> {
     let entity = deref(cache, arg_field(node, "entity")?);
     let promoted = arg_field(entity, "promotedEntity").or_else(|| arg_field(entity, "unifiedEntity"))?;
-    video_id(cache, promoted)
+    promoted_entity(cache, promoted)
+}
+
+/// The billboard entity `v` (a link or an object). A `Season`, `Episode` or `Supplemental` is
+/// never played: its fields are searched for links to a `Show` (`__ref` or an inline object, any
+/// key name, triage 7.2). `cache` is `Value::Null` when there are no links to follow.
+pub(crate) fn promoted_entity(cache: &Value, v: &Value) -> Option<Promoted> {
+    let id = video_id(cache, v)?;
+    let kind = typename(cache, v);
+    if matches!(kind, "Movie" | "Show") {
+        return Some(Promoted::Video(id));
+    }
+    let obj = deref(cache, v);
+    let mut shows: Vec<u64> = Vec::new();
+    for f in obj.as_object().into_iter().flat_map(|o| o.values()) {
+        if !f.is_object() || typename(cache, f) != "Show" {
+            continue;
+        }
+        if let Some(s) = video_id(cache, f).filter(|s| !shows.contains(s)) {
+            shows.push(s);
+        }
+    }
+    if let [show] = shows[..] {
+        return Some(Promoted::ShowOf(show));
+    }
+    let mut keys: Vec<String> = obj.as_object().into_iter().flat_map(|o| o.keys()).map(|k| k.split('(').next().unwrap_or_default().to_string()).collect();
+    keys.sort();
+    keys.dedup();
+    Some(Promoted::Skipped { kind: name_or_mark(kind).to_string(), keys: keys.iter().map(|k| name_or_mark(k).to_string()).collect() })
 }
 
 /// A sections connection (`edges`, `pageInfo`). `cache` is `Value::Null` for an answer without
@@ -487,22 +561,15 @@ fn parse_sections(cache: &Value, conn: &Value) -> Result<Sections, PinotError> {
     Ok(Sections { sections, end_cursor, has_next: info.and_then(|p| p.get("hasNextPage")).and_then(Value::as_bool).unwrap_or(false) })
 }
 
-/// JSON body of a `FetchMoreSections` request: `count` sections after `after` (None: from the
-/// start), each with up to `carousel` entities.
-pub(crate) fn fetch_more_body(page_id: &str, after: Option<&str>, count: usize, carousel: usize) -> String {
-    let search: Value = serde_json::from_str(&catalog_gql::search_body("")).expect("search body is JSON");
-    let mut vars = serde_json::Map::new();
-    if let Some(sv) = search.get("variables").and_then(Value::as_object) {
-        for (k, v) in sv {
-            if SHARED_VARIABLES.contains(&k.as_str()) || k.starts_with("imageParamsFor") {
-                vars.insert(k.clone(), v.clone());
-            }
-        }
-    }
+/// JSON body of a `FetchMoreSections` request: `count` sections after the section cursor
+/// `after`, each with up to `carousel` entities. The cursor is a value the service gave
+/// (`pageInfo.endCursor` or `edges[].cursor`), sent as is; never `null` (the web UI sends a cursor
+/// in every request, lead decision 122).
+pub(crate) fn fetch_more_body(page_id: &str, after: &str, count: usize, carousel: usize) -> String {
+    let mut vars: serde_json::Map<String, Value> = serde_json::from_str(FETCH_MORE_VARIABLES).expect("FETCH_MORE_VARIABLES is JSON");
     vars.insert("pageId".into(), json!(page_id));
     vars.insert("sectionsAfterCursor".into(), json!(after));
     vars.insert("sectionCount".into(), json!(count));
-    vars.insert("pageSize".into(), json!(PAGE_SIZE));
     vars.insert("carouselPageSize".into(), json!(carousel));
     json!({
         "operationName": FETCH_MORE_OPERATION,
@@ -520,6 +587,70 @@ pub(crate) fn parse_fetch_more(text: &str) -> Result<Sections, PinotError> {
     }
     let page = v.pointer("/data/page").filter(|p| p.is_object()).ok_or(PinotError::Field("data.page"))?;
     parse_sections(&Value::Null, arg_field(page, "sections").ok_or(PinotError::Field("sections"))?)
+}
+
+/// Keys of `errors[].extensions` that give the kind of a GraphQL error (lead decision 122).
+const ERROR_KIND_KEYS: [&str; 3] = ["classification", "errorType", "code"];
+
+/// `s` when it is a name (letters, digits, `_`, `.`, `-`; 1 to 64 characters), else `?`. Kinds,
+/// path segments and variable names are names; a value of the request never gets into the log.
+fn name_or_mark(s: &str) -> &str {
+    let ok = !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'));
+    if ok {
+        s
+    } else {
+        "?"
+    }
+}
+
+/// The variable name of a `message` of the fixed form `Variable '<name>'` or `Variable '$<name>'`
+/// (the start of the GraphQL validation messages), else None. Nothing after the name is read.
+fn message_variable(msg: &str) -> Option<&str> {
+    let rest = msg.strip_prefix("Variable '")?;
+    let rest = rest.strip_prefix('$').unwrap_or(rest);
+    let name = &rest[..rest.find('\'')?];
+    let ok = name.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && name.len() <= 64
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    ok.then_some(name)
+}
+
+/// The structure of the `errors` of a GraphQL answer, for the log line
+/// `[catalog] pinot errors: <this>` (lead decision 122):
+/// `n=<count> kinds=<kinds> paths=<first path segments>`, plus ` vars=<names>` when a `message`
+/// names a variable (`message_variable`). One kind and one path per error, in order, joined by
+/// `,`: the kind is the `extensions` values of `ERROR_KIND_KEYS` joined by `/` (`-`: none); the
+/// path is the first segment of `path` (`-`: none). No `message` text, id, cursor or other value.
+pub(crate) fn errors_diag(text: &str) -> String {
+    let v: Value = serde_json::from_str(text).unwrap_or(Value::Null);
+    let errors = v.get("errors").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    let mut kinds = Vec::new();
+    let mut paths = Vec::new();
+    let mut vars: Vec<&str> = Vec::new();
+    for e in errors {
+        let ext = e.get("extensions");
+        let k: Vec<&str> = ERROR_KIND_KEYS
+            .iter()
+            .filter_map(|key| ext.and_then(|x| x.get(*key)).and_then(Value::as_str))
+            .map(name_or_mark)
+            .collect();
+        kinds.push(if k.is_empty() { "-".to_string() } else { k.join("/") });
+        paths.push(match e.get("path").and_then(Value::as_array).and_then(|p| p.first()) {
+            Some(Value::String(s)) => name_or_mark(s).to_string(),
+            Some(Value::Number(_)) => "#".to_string(),
+            _ => "-".to_string(),
+        });
+        if let Some(name) = e.get("message").and_then(Value::as_str).and_then(message_variable)
+            && !vars.contains(&name)
+        {
+            vars.push(name);
+        }
+    }
+    let mut line = format!("n={} kinds={} paths={}", errors.len(), kinds.join(","), paths.join(","));
+    if !vars.is_empty() {
+        line.push_str(&format!(" vars={}", vars.join(",")));
+    }
+    line
 }
 
 /// Headers of a `FetchMoreSections` request: the web UI GraphQL headers of the search request
@@ -571,7 +702,7 @@ pub(crate) mod tests {
         assert_eq!(p.page_id, "PAGE-FAKE-1");
         assert_eq!((p.first.end_cursor.as_deref(), p.first.has_next), (Some("C-03"), true));
         assert_eq!(p.first.sections.len(), 4);
-        assert_eq!(p.first.sections[0].kind, SectionKind::Billboard(Some(90000001)));
+        assert_eq!(p.first.sections[0].kind, SectionKind::Billboard(Some(Promoted::Video(90000001))));
         assert_eq!(p.first.sections[0].cursor.as_deref(), Some("C-00"));
         assert_eq!(
             rows(&p.first),
@@ -585,6 +716,27 @@ pub(crate) mod tests {
         if let SectionKind::Row(r) = &p.first.sections[3].kind {
             assert_eq!(r.total, Some(30));
         }
+    }
+
+    /// DEF-BILLBOARD-UNAVAILABLE: a season is mapped to the show it links to (`__ref` or inline,
+    /// any key), else skipped with its kind and key names.
+    #[test]
+    fn promoted_season_to_show() {
+        let cache = json!({"Show:{\"videoId\":7}": {"__typename": "Show", "videoId": 7}, "Season:{\"videoId\":5}": {"__typename": "Season", "videoId": 5, "x": {"__ref": "Show:{\"videoId\":7}"}}});
+        let p = |v: Value| promoted_entity(&cache, &v);
+        assert_eq!(p(json!({"__typename": "Movie", "videoId": 1})), Some(Promoted::Video(1)));
+        assert_eq!(p(json!({"__ref": "Show:{\"videoId\":7}"})), Some(Promoted::Video(7)));
+        assert_eq!(p(json!({"__ref": "Season:{\"videoId\":5}"})), Some(Promoted::ShowOf(7)), "__ref");
+        assert_eq!(p(json!({"__typename": "Season", "videoId": 5, "y": {"__typename": "Show", "videoId": 7}})), Some(Promoted::ShowOf(7)), "inline");
+        assert_eq!(p(json!({"__typename": "Season", "videoId": 5, "a": {"__typename": "Show", "videoId": 7}, "b": {"__ref": "Show:{\"videoId\":7}"}})), Some(Promoted::ShowOf(7)), "the same show twice");
+        let skipped = |kind: &str, keys: &[&str]| Some(Promoted::Skipped { kind: kind.into(), keys: keys.iter().map(|k| k.to_string()).collect() });
+        assert_eq!(p(json!({"__typename": "Season", "videoId": 5, "number": 2})), skipped("Season", &["__typename", "number", "videoId"]));
+        assert_eq!(
+            p(json!({"__typename": "Episode", "videoId": 5, "a": {"__typename": "Show", "videoId": 7}, "b({\"k\":\"v\"})": {"__typename": "Show", "videoId": 8}})),
+            skipped("Episode", &["__typename", "a", "b", "videoId"]),
+            "2 shows; no argument values"
+        );
+        assert_eq!(p(json!({"__typename": "Game", "gameId": 5})), None);
     }
 
     #[test]
@@ -820,23 +972,116 @@ pub(crate) mod tests {
         }
     }
 
+    /// The `imageParamsFor*` of the qa report (docs/qa/TD-NF-HOME-PINOT.md, section
+    /// "DEF-NF-PINOT-FETCHMORE"): one line `<name>: <JSON>` each.
+    fn report_image_params() -> serde_json::Map<String, Value> {
+        image_params(include_str!("../docs/qa/TD-NF-HOME-PINOT.md"))
+    }
+
+    /// The `imageParamsFor*` lines of the report's "DEF-NF-PINOT-FETCHMORE" section: from its
+    /// heading to the next line that starts with `## `, or to the end (review N2 of PR #372).
+    fn image_params(report: &str) -> serde_json::Map<String, Value> {
+        let section = &report[report.find("\n## DEF-NF-PINOT-FETCHMORE").unwrap() + 1..];
+        section
+            .lines()
+            .enumerate()
+            .take_while(|(i, l)| *i == 0 || !l.starts_with("## "))
+            .map(|(_, l)| l)
+            .filter(|l| l.starts_with("imageParamsFor"))
+            .map(|l| {
+                let (k, v) = l.split_once(": ").unwrap();
+                (k.to_string(), serde_json::from_str(v).unwrap())
+            })
+            .collect()
+    }
+
+    /// N2 of PR #372: a later `## ` section of the report does not change the 29 values.
+    #[test]
+    fn report_section_ends_at_next_heading() {
+        let report = include_str!("../docs/qa/TD-NF-HOME-PINOT.md");
+        let extended = format!("{report}\n## LATER\n\nimageParamsForLater: {{\"artworkType\":\"X\"}}\n");
+        let (want, got) = (image_params(report), image_params(&extended));
+        assert_eq!(want.len(), 29);
+        assert_eq!(got, want);
+    }
+
+    /// Acceptance 1: the variables are the web UI ones of the qa report, no more, no less.
     #[test]
     fn fetch_more_request() {
-        let b: Value = serde_json::from_str(&fetch_more_body("PAGE-FAKE-1", Some("C-03"), 13, 20)).unwrap();
+        let b: Value = serde_json::from_str(&fetch_more_body("PAGE-FAKE-1", "C-03", SECTION_COUNT, CAROUSEL_PAGE_SIZE)).unwrap();
         assert_eq!(b["operationName"], "FetchMoreSections");
-        assert_eq!(b["extensions"]["persistedQuery"], json!({"id": FETCH_MORE_ID, "version": 102}));
-        let v = &b["variables"];
-        assert_eq!((v["pageId"].as_str(), v["sectionsAfterCursor"].as_str()), (Some("PAGE-FAKE-1"), Some("C-03")));
-        assert_eq!((v["sectionCount"].as_u64(), v["pageSize"].as_u64(), v["carouselPageSize"].as_u64()), (Some(13), Some(40), Some(20)));
-        // Only names that O1 recorded for FetchMoreSections, with values recorded in O3.
-        let names: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
-        assert_eq!(names.iter().filter(|n| n.starts_with("imageParamsFor")).count(), 20);
-        assert_eq!(names.len(), 20 + 7 + 5);
-        for n in ["searchTerm", "options", "endCursor", "carouselAfterCursor", "carouselVersion"] {
-            assert!(!names.contains(&n), "{n}");
+        assert_eq!(FETCH_MORE_ID, "23353d4c-804d-4494-8461-d534c2761004");
+        assert_eq!(b["extensions"]["persistedQuery"], json!({"id": "23353d4c-804d-4494-8461-d534c2761004", "version": 102}));
+        let mut want = report_image_params();
+        assert_eq!(want.len(), 29);
+        // The 10 other fields of the report's table, and the 2 per request values.
+        for (k, v) in [
+            ("sectionCount", json!(8)),
+            ("pageSize", json!(40)),
+            ("carouselPageSize", json!(13)),
+            ("fetchHighResCards", json!(true)),
+            ("loceEnabled", json!(true)),
+            ("channelsCardV2Enabled", json!(false)),
+            ("eddEnabled", json!(false)),
+            ("enableTheming", json!(false)),
+            ("includeEntryPointSectionBackground", json!(false)),
+            ("includeSearchDestinationCards", json!(false)),
+            ("pageId", json!("PAGE-FAKE-1")),
+            ("sectionsAfterCursor", json!("C-03")),
+        ] {
+            want.insert(k.into(), v);
         }
-        let b: Value = serde_json::from_str(&fetch_more_body("P", None, 1, 45)).unwrap();
-        assert!(b["variables"]["sectionsAfterCursor"].is_null());
+        assert_eq!(want.len(), 29 + 10 + 2);
+        assert_eq!(b["variables"], Value::Object(want));
+        // Row requests change only the counts.
+        let b: Value = serde_json::from_str(&fetch_more_body("P", "C-00", 1, 45)).unwrap();
+        let v = &b["variables"];
+        assert_eq!((v["sectionsAfterCursor"].as_str(), v["sectionCount"].as_u64(), v["carouselPageSize"].as_u64()), (Some("C-00"), Some(1), Some(45)));
+        assert_eq!(v.as_object().unwrap().len(), 41);
+    }
+
+    /// Acceptance 2: the `errors` diagnostic line: kinds, first path segments and variable names
+    /// only; no `message` text, id or cursor.
+    #[test]
+    fn errors_diag_format() {
+        let secret = ["SECRET-ID-81234567", "CURSOR-eyJwYWdlSWQiOiJ4In0", "has an invalid value"];
+        let cases = [
+            // `classification` (and the other kind keys).
+            (
+                json!({"errors": [
+                    {"message": "Validation error SECRET-ID-81234567", "path": ["page", "sections"], "extensions": {"classification": "ValidationError"}},
+                    {"message": "x", "path": ["page"], "extensions": {"errorType": "BAD_REQUEST", "code": "E1", "id": "SECRET-ID-81234567"}}
+                ], "data": null}),
+                "n=2 kinds=ValidationError,BAD_REQUEST/E1 paths=page,page",
+            ),
+            // No `extensions`, no `path`.
+            (json!({"errors": [{"message": "Internal SECRET-ID-81234567"}]}), "n=1 kinds=- paths=-"),
+            // A `message` naming a variable: the name only.
+            (
+                json!({"errors": [
+                    {"message": "Variable 'imageParamsForAppIcon' has an invalid value: CURSOR-eyJwYWdlSWQiOiJ4In0", "extensions": {"classification": "ValidationError"}},
+                    {"message": "Variable '$sectionsAfterCursor' has an invalid value: CURSOR-eyJwYWdlSWQiOiJ4In0", "extensions": {"classification": "ValidationError"}}
+                ]}),
+                "n=2 kinds=ValidationError,ValidationError paths=-,- vars=imageParamsForAppIcon,sectionsAfterCursor",
+            ),
+            // Other `message` text; a kind or path that is not a name.
+            (
+                json!({"errors": [{"message": "PersistedQueryNotFound SECRET-ID-81234567", "path": ["SECRET-ID-81234567 x", 0], "extensions": {"classification": "has an invalid value"}}]}),
+                "n=1 kinds=? paths=?",
+            ),
+        ];
+        for (answer, line) in cases {
+            let text = answer.to_string();
+            assert_eq!(parse_fetch_more(&text), Err(PinotError::Errors));
+            let got = errors_diag(&text);
+            assert_eq!(got, line);
+            for s in secret {
+                assert!(!got.contains(s), "{got}");
+            }
+        }
+        assert_eq!(errors_diag(r#"{"errors":[{"path":[3]}]}"#), "n=1 kinds=- paths=#");
+        assert_eq!(message_variable("Variable 'a b' x"), None);
+        assert_eq!(message_variable("The Variable 'a'"), None);
     }
 
     #[test]

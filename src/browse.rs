@@ -1650,6 +1650,15 @@ pub struct DetailsState {
     pub trailer_at: usize,
     /// The keyboard focus is on 更多 of the right column (`Tab`, REQ-UX-080): `Enter` presses it.
     pub more_focus: bool,
+    /// The keyboard focus is on the season drop-down list (`Tab`, REQ-UX-085 (4)): `Enter` opens
+    /// it, `←` `→` switch the season.
+    pub season_focus: bool,
+    /// The season list is open (REQ-UX-085 (4)), with its highlighted season: `↑` `↓` move it,
+    /// `Enter` takes it, `Esc` closes the list only.
+    pub season_menu: Option<usize>,
+    /// The keyboard focus is on card `.1` of a card section (`Tab`, REQ-UX-085 (1)-(3)): the
+    /// arrows move in its grid, `Enter` opens or plays it.
+    pub card_focus: Option<(details::Cards, usize)>,
 }
 
 impl DetailsState {
@@ -1660,6 +1669,12 @@ impl DetailsState {
         let bookmark = data.and_then(|x| x.bookmark_s).or(self.item.bookmark_s);
         let runtime = data.and_then(|x| x.runtime_s).or(self.item.runtime_s);
         playreport::start_position_s(bookmark, data.and_then(|x| x.credits_offset_s), runtime)
+    }
+
+    /// The keyboard focus is on the button row (play or 我的清單) and its episode line: on none
+    /// of the other parts of the page.
+    pub fn row_focus(&self) -> bool {
+        !self.trailer_focus && !self.more_focus && !self.season_focus && self.card_focus.is_none()
     }
 
     /// Scroll the page the least so the focused episode is wholly visible.
@@ -3018,6 +3033,10 @@ impl Model {
                 // From the text field: the first result.
                 None => self.search_move(Dir::Down, now),
             },
+            // The season list and the cards (REQ-UX-085 (3), (4)).
+            PageKind::Details if self.details.as_ref().is_some_and(|d| d.season_menu.is_some()) => self.season_menu_enter(now),
+            PageKind::Details if self.details.as_ref().is_some_and(|d| d.season_focus) => self.season_menu_open(now),
+            PageKind::Details if self.details.as_ref().is_some_and(|d| d.card_focus.is_some()) => self.card_enter(now),
             PageKind::Details if self.details.as_ref().is_some_and(|d| d.list_focus) => self.details_list_press(now),
             PageKind::Details if self.details.as_ref().is_some_and(|d| d.trailer_focus) => self.trailer_press(now),
             PageKind::Details if self.details.as_ref().is_some_and(|d| d.more_focus) => self.more_press(now),
@@ -3276,8 +3295,13 @@ impl Model {
             d.episodes.clear();
         }
         let similars = d.similar.resume();
+        let card = d.card_focus;
         self.details = Some(d);
         self.log(now, format!("page=details resume id={}", k.id));
+        // The keyboard focus on the card it left from (REQ-UX-085 (3)).
+        if let Some((c, i)) = card {
+            self.log(now, format!("details focus={} index={i}", c.name()));
+        }
         if details {
             self.send(Job::Details(k.clone()), false);
         }
@@ -3332,6 +3356,9 @@ impl Model {
             trailers: Vec::new(),
             trailer_at: 0,
             more_focus: false,
+            season_focus: false,
+            season_menu: None,
+            card_focus: None,
         });
         self.send(Job::Details(id.clone()), false);
         if show {
@@ -3364,6 +3391,15 @@ impl Model {
 
     fn details_move(&mut self, dir: Dir, now: Instant) {
         let Some(d) = self.details.as_mut() else { return };
+        // The open season list, then the card grid (REQ-UX-085 (2), (4)): the arrows stay in it.
+        if d.season_menu.is_some() {
+            self.season_menu_step(dir);
+            return;
+        }
+        if d.card_focus.is_some() {
+            self.card_step(dir, now);
+            return;
+        }
         match dir {
             Dir::Left | Dir::Right => {
                 // On a trailer item (UX-TRAILER-LIST): the item before or after it.
@@ -3382,7 +3418,8 @@ impl Model {
                 }
             }
             Dir::Up | Dir::Down => {
-                if d.episodes.is_empty() {
+                // On the season list (closed): no episode pick (design 4).
+                if d.episodes.is_empty() || d.season_focus {
                     return;
                 }
                 d.ep_focus = if dir == Dir::Up { d.ep_focus.saturating_sub(1) } else { (d.ep_focus + 1).min(d.episodes.len() - 1) };
@@ -5885,7 +5922,8 @@ impl App {
         }
         let page = self.model.page();
                 let mut keys = vec![Key::ArrowUp, Key::ArrowDown, Key::Enter, Key::F5];
-        // An open drop-down list (the seasons of the details page) closes on Esc first.
+        // An open egui pop-up closes on Esc first (the season list of the details page is the
+        // app's own: `Model::season_menu_close`, UX-DETAIL-KEYNAV).
         if !egui::Popup::is_any_open(&self.ctx) {
             keys.push(Key::Escape);
         }
@@ -5933,6 +5971,8 @@ impl App {
                 // Every service removed: Enter opens the add screen (REQ-MSV-053).
                 Key::Enter if page == PageKind::Home && self.model.home.sections.is_empty() => self.open_set(None, now),
                 Key::Enter => self.model.enter(now),
+                // An open season list closes first; the page stays (REQ-UX-085 (4)).
+                Key::Escape if self.model.season_menu_close(now) => {}
                 // Closes the 瀏覽 menu; on the home view (the home or a page) stays (REQ-UX-060 (6)).
                 Key::Escape => self.model.escape(now),
                 Key::F5 if self.model.any_failed() => self.model.retry("F5", now),
@@ -7597,6 +7637,42 @@ mod tests {
         app
     }
 
+    /// UX-DETAIL-KEYNAV (REQ-UX-085 (4)): window keys on the season list of the details page.
+    /// `Tab` to it, `Enter` opens it, `Esc` closes it only (the page stays), `Enter` `↓` `Enter`
+    /// shows the second season with the focus still on the list.
+    #[test]
+    fn details_season_menu_keys() {
+        let (mut app, _tx) = start_app();
+        let f = fake();
+        let now = Instant::now();
+        settle(&mut app.model, &f, now);
+        let item = f.search("鍵盤測試", 0).unwrap().items.into_iter().find(|t| t.id == "89851").unwrap();
+        app.model.open_details(ServiceId::Netflix, item, now);
+        settle(&mut app.model, &f, now);
+        // No 我的清單 here: play, 更多, the season list.
+        key_pass(&mut app, Key::Tab);
+        key_pass(&mut app, Key::Tab);
+        assert!(app.model.details.as_ref().unwrap().season_focus);
+        key_pass(&mut app, Key::Enter);
+        assert_eq!(app.model.details.as_ref().unwrap().season_menu, Some(0));
+        key_pass(&mut app, Key::Escape);
+        assert_eq!((app.model.page(), app.model.details.as_ref().unwrap().season_menu), (PageKind::Details, None), "Esc closes the list only");
+        for k in [Key::Enter, Key::ArrowDown, Key::Enter] {
+            key_pass(&mut app, k);
+        }
+        settle(&mut app.model, &f, now);
+        let d = app.model.details.as_ref().unwrap();
+        assert_eq!((d.season, d.season_focus, d.season_menu), (1, true, None));
+        // Focus on play again (2 trailer items, 類似影片, play): Esc closes the page as before
+        // (REQ-UX-083 (3)).
+        for _ in 0..4 {
+            key_pass(&mut app, Key::Tab);
+        }
+        assert!(app.model.details.as_ref().unwrap().row_focus() && !app.model.details.as_ref().unwrap().list_focus);
+        key_pass(&mut app, Key::Escape);
+        assert_eq!(app.model.page(), PageKind::Home);
+    }
+
     /// `Q` on the re-login screen asks the window to close (Netflix and Disney+).
     #[test]
     fn relogin_q_quits() {
@@ -7857,7 +7933,7 @@ mod tests {
         let d = app.model.details.as_mut().unwrap();
         assert!(d.episodes.len() >= 3, "{}", d.episodes.len());
         // 2 lines in view, nothing above them.
-        d.fit = details::PageFit { head: 0.0, view: 2.0 * crate::theme::detail::EP_H, tail: 0.0, trailer: None, more: None, about: None };
+        d.fit = details::PageFit { head: 0.0, view: 2.0 * crate::theme::detail::EP_H, ..details::PageFit::default() };
         let t0 = Instant::now();
         scroll_pass(&mut app, vec![], t0);
         let down = Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: Vec2::new(0.0, -1.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Modifiers::NONE };

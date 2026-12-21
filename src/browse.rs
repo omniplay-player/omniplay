@@ -188,6 +188,16 @@ struct FakeTitle {
     similars: Vec<String>,
 }
 
+impl FakeTitle {
+    /// The title as a card of the "類似影片" or "選集" section (UX-DETAIL-SIMILAR,
+    /// UX-DETAIL-COLLECTION).
+    fn card(&self) -> Similar {
+        let (d, e) = (&self.details, &self.details.extra);
+        let facts = crate::catalog::TitleFacts { year: d.year, maturity: d.maturity.clone(), maturity_reason: e.maturity_reason.clone(), quality: e.quality.clone(), kind_text: e.kind_text.clone(), runtime_s: d.runtime_s };
+        Similar { item: self.item.clone(), facts, synopsis: Some(d.synopsis.clone()).filter(|s| !s.is_empty()) }
+    }
+}
+
 #[derive(Clone)]
 struct FakeRow {
     /// `rank` of the row in the file, else its position.
@@ -378,6 +388,7 @@ impl FakeSource {
         };
         let mut titles = HashMap::new();
         let mut order = Vec::new();
+        let mut collections: Vec<(String, String, Vec<String>)> = Vec::new();
         let files = title_files.iter().map(|n| Ok((n.clone(), read_json(dir, n)?))).collect::<Result<Vec<_>>>()?;
         let all = files.iter().map(|(name, tj)| Ok(tj.get("titles").and_then(Value::as_array).ok_or_else(|| anyhow!("{name}: no titles"))?.iter().map(move |t| (name, t))));
         for (name, t) in all.collect::<Result<Vec<_>>>()?.into_iter().flatten() {
@@ -444,7 +455,7 @@ impl FakeSource {
                 extra: {
                     let text = |k: &str| t.get(k).and_then(Value::as_str).map(str::to_string);
                     let list = |k: &str| t.get(k).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
-                    Box::new(crate::catalog::DetailsExtra { kind_text: text("kind_text"), quality: text("quality"), maturity_reason: text("maturity_reason"), cast: list("cast"), genres: list("genres"), traits: list("traits") })
+                    Box::new(crate::catalog::DetailsExtra { kind_text: text("kind_text"), quality: text("quality"), maturity_reason: text("maturity_reason"), cast: list("cast"), genres: list("genres"), traits: list("traits"), collection: None })
                 },
             };
             let item = TitleRef { id: id.clone(), kind: card_kind, title, poster: img(t, "poster", 665, 375), runtime_s, bookmark_s: None };
@@ -453,11 +464,23 @@ impl FakeSource {
             let trailer_id = t.get("trailer").filter(|_| service == ServiceId::Netflix).and_then(|tr| jid(tr, "id"));
             let trailer = trailer_id.as_ref().map(|_| jstr(&t["trailer"], "content"));
             let similars = t.get("similars").and_then(Value::as_array).into_iter().flatten().filter_map(jid_value).collect();
+            // `collection` (UX-DETAIL-COLLECTION): the series name and its member ids; the cards
+            // are made once every title is read.
+            if let Some(c) = t.get("collection") {
+                let members: Vec<String> = c.get("members").and_then(Value::as_array).into_iter().flatten().filter_map(jid_value).collect();
+                collections.push((id.clone(), jstr(c, "name"), members));
+            }
             titles.insert(id, FakeTitle { item, details, seasons, content, trailer, trailer_id, similars });
         }
         for (id, t) in &titles {
             if let Some(s) = t.similars.iter().find(|s| !titles.contains_key(*s)) {
                 bail!("title {id}: unknown similar title {s}");
+            }
+        }
+        for (id, name, members) in collections {
+            let cards = members.iter().map(|m| titles.get(m).map(FakeTitle::card).ok_or_else(|| anyhow!("title {id}: unknown collection title {m}"))).collect::<Result<Vec<_>>>()?;
+            if let Some(t) = titles.get_mut(&id) {
+                t.details.extra.collection = Some(crate::catalog::Collection { name, cards });
             }
         }
         let rows = Arc::new(Self::home_rows(dir, home_file, &titles)?);
@@ -866,11 +889,7 @@ impl Source for FakeSource {
         let list: Vec<Similar> = ids
             .iter()
             .filter_map(|s| self.titles.get(*s))
-            .map(|t| {
-                let (d, e) = (&t.details, &t.details.extra);
-                let facts = crate::catalog::TitleFacts { year: d.year, maturity: d.maturity.clone(), maturity_reason: e.maturity_reason.clone(), quality: e.quality.clone(), kind_text: e.kind_text.clone(), runtime_s: d.runtime_s };
-                Similar { item: t.item.clone(), facts, synopsis: Some(d.synopsis.clone()).filter(|s| !s.is_empty()) }
-            })
+            .map(FakeTitle::card)
             .collect();
         if ids.is_empty() {
             eprintln!("[fake] similars not sent: no similars");
@@ -1573,6 +1592,8 @@ pub struct DetailsState {
     /// and the `DetailModal` is not sent again (review B1). None: not there yet, failed, or no
     /// trailer (no "預告及更多資訊" section). Never logged.
     pub trailer_id: Option<String>,
+    /// The keyboard focus is on 更多 of the right column (`Tab`, REQ-UX-080): `Enter` presses it.
+    pub more_focus: bool,
 }
 
 impl DetailsState {
@@ -2940,6 +2961,7 @@ impl Model {
             },
             PageKind::Details if self.details.as_ref().is_some_and(|d| d.list_focus) => self.details_list_press(now),
             PageKind::Details if self.details.as_ref().is_some_and(|d| d.trailer_focus) => self.trailer_press(now),
+            PageKind::Details if self.details.as_ref().is_some_and(|d| d.more_focus) => self.more_press(now),
             PageKind::Details => self.request_play(None, now),
         }
     }
@@ -3107,10 +3129,14 @@ impl Model {
     /// Back on the details page after a playback (or a cancelled or failed start): read the
     /// details again (the cache was cleared by `Source::after_play`). Page, season and focus
     /// stay as they were. A direct play (`DetailsState::direct`): back on the home page as it
-    /// was, its details dropped.
+    /// was, its details dropped; from a 選集 card (UX-DETAIL-COLLECTION): back on the details page
+    /// it was played from.
     pub fn after_play(&mut self, now: Instant) {
         if self.details.as_ref().is_some_and(|d| d.direct) {
             let id = self.drop_direct();
+            if self.direct_resume(&id, now) {
+                return;
+            }
             self.log(now, format!("page=home back from play id={id} top={}", self.home.top));
             self.log_focus(now);
             return;
@@ -3153,6 +3179,18 @@ impl Model {
         }
         let id = self.drop_direct();
         self.log(now, format!("play direct cancel id={id}"));
+        self.direct_resume(&id, now);
+    }
+
+    /// After `drop_direct`: a direct play of a 選集 card (UX-DETAIL-COLLECTION) came from a details
+    /// page, which waits under it (`details_prev`): it comes back as it was. Returns whether it did.
+    fn direct_resume(&mut self, id: &str, now: Instant) -> bool {
+        if self.details.is_some() || self.page() != PageKind::Details || self.details_prev.is_empty() {
+            return false;
+        }
+        self.log(now, format!("page=details back from play id={id}"));
+        self.details_resume(now);
+        true
     }
 
     /// Drop the details of a direct play (and its requests in flight). Returns its id.
@@ -3233,6 +3271,7 @@ impl Model {
             similar: crate::browse_similar::Similars::NotAsked,
             modal: None,
             trailer_id: None,
+            more_focus: false,
         });
         self.send(Job::Details(id.clone()), false);
         if show {
@@ -5754,7 +5793,7 @@ impl App {
             }
             for back in tabs {
                 if self.model.page() == PageKind::Details {
-                    self.model.details_tab_trailer(now);
+                    self.model.details_tab_next(now);
                     self.model.details_reveal(now);
                 } else {
                     self.card_tab(back, now);
@@ -6961,6 +7000,12 @@ impl eframe::App for App {
                     }
                     let mut drag = details::EpDrag { clicks: !self.flick.no_click, ..Default::default() };
                     let shown = details::draw_details(ui, area, &mut self.model, &mut tex, self.scroll.ep.pos(now), &mut drag, now);
+                    // A click that scrolls the page (更多, REQ-UX-080) animates as a key does.
+                    if shown.smooth {
+                        let ep = self.model.details.as_ref().map_or(0.0, |d| d.ep_top as f32);
+                        self.scroll.ep.scroll_to(ep, crate::theme::scroll::STEP, now);
+                        self.ctx.request_repaint();
+                    }
                     self.flick.ep = drag.list;
                     if let Some((i, p)) = drag.right {
                         self.ctx_right = Some((CtxTarget::Episode(i), p));
@@ -7735,7 +7780,7 @@ mod tests {
         let d = app.model.details.as_mut().unwrap();
         assert!(d.episodes.len() >= 3, "{}", d.episodes.len());
         // 2 lines in view, nothing above them.
-        d.fit = details::PageFit { head: 0.0, view: 2.0 * crate::theme::detail::EP_H, tail: 0.0, trailer: None };
+        d.fit = details::PageFit { head: 0.0, view: 2.0 * crate::theme::detail::EP_H, tail: 0.0, trailer: None, more: None, about: None };
         let t0 = Instant::now();
         scroll_pass(&mut app, vec![], t0);
         let down = Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: Vec2::new(0.0, -1.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Modifiers::NONE };

@@ -22,7 +22,10 @@
 | d | 89701 | 1280x720 | 捲到底，點第 3 列的卡片（320,500），截圖。點暗色區（60,600），截圖。點「關閉 Esc」（1085,120），截圖 |
 | g | 89701 | 1280x720 | 點第 1 張卡片，捲到底，再點第 1 張卡片（3 層），`Esc` 3 次，每次截圖 |
 
-## 結果：PASS
+## 結果：假資料 PASS，Netflix FAIL
+
+- 假資料的 (a)～(d) 都 PASS。
+- Netflix 實測：每部只有 1 張卡片，網頁版是 25 張。原因是請求的 `ids` 只放這部片的 id。見「Netflix 實測」。
 
 ## (a) 7 部類似影片
 
@@ -87,8 +90,59 @@
 ## 其他
 
 - 「Netflix 只多送 `VideoDetailsModalSimilars`」由 review 與單元測試確認，見 `docs/test-reports/UX-DETAIL-SIMILAR.md`（passed 1005，failed 0）。
-- Netflix 實測（`[catalog] similars n=<數目> keys=<鍵名>` 與卡片數）要租約，另外申請。結果加在本報告。
 - 觀察，不在本任務的驗收：
   - 捲到底時，右上角的「關閉 Esc」按鈕固定不動，蓋住第 2 列第 3 張卡片右上角的文字（a 的截圖，1280x720）。platform 的報告在 1920x1080 也記了同一件事。
   - 第 1 次 d 在捲動的慣性還沒停時（滾輪後 1.5 秒）點卡片。那次點選只停止捲動（`fling stop`），沒有開詳細頁。慣性停了以後再點，可以開。
   - 在類似影片開的第 2 層詳細頁，暗色區下面畫的是首頁，不是搜尋頁或上一個詳細頁（k、d 的截圖）。關閉後回到搜尋頁，狀態正確。
+
+## Netflix 實測
+
+- **租約：** `UX-DETAIL-SIMILAR`（lead 發，15:08～15:48）。15:24 歸還。同一個租約做了 `docs/qa/NF-OBS-TG139.md`。
+- **執行檔：** `e245a683`。指令：`tools/nflease.py run -- tools/headless.sh <執行檔> browse`。設定目錄由 omniplay 自己讀，qa 沒有讀。
+- **方式：** 搜尋片名，在第 1 筆結果按 `Enter` 開詳細頁。滾輪捲到底後按 `Esc` 關閉。每個 `Enter` 前，腳本先確認 log 的頁面狀態，不符就停止。log 有播放或 license 的行時也停止。不截圖。
+- **使用者的程序：** 2 次開始前都看了使用者 browse 的 log，在首頁，沒有播放。
+
+| 次 | 片 | `[catalog] similars n=` | `similars ready count=` | `similar=` | 網頁版的個數 | license 請求 |
+|---|---|---|---|---|---|---|
+| m（15:16） | 83162991（電影） | 1 | 1 | `1:1x1 card=301x308 corners=-` | 25 | 0 |
+| s（15:22） | 81697769（影集） | 1 | 1 | `1:1x1 card=301x308 corners=kind` | 25 | 0 |
+
+- 2 次的結束碼都是 0，`error page=details similars` 0 行。
+- 回應的鍵（`[catalog] similars ... keys=`）：
+  - 電影：`__typename`、`bookmark`、`boxart`、`contentAdvisory`、`contextualSynopsis`、`displayRuntimeSec`、`hasRecurringReleases`、`isAvailable`、`isInPlaylist`、`isInRemindMeList`、`isInRollingRemindersList`、`isPlayable`、`latestYear`、`liveEvent`、`myListState`、`playbackBadges`、`playlistActions`、`title`、`unifiedEntityId`、`unplayableCauses`、`videoId`。
+  - 影集：`__typename`、`boxart`、`contentAdvisory`、`contextualSynopsis`、`currentEpisode`、`hasRecurringReleases`、`isAvailable`、`isInPlaylist`、`isInRemindMeList`、`isInRollingRemindersList`、`isPlayable`、`latestYear`、`myListState`、`nextLiveEvent`、`numSeasonsLabel`、`playbackBadges`、`playlistActions`、`seasons`、`title`、`unifiedEntityId`、`unplayableCauses`、`videoId`。
+
+### 網頁版的 `ids` 從哪裡來（9336，同一個租約）
+
+- 網頁版開同 2 部的 `/title/<id>`，比對 `VideoDetailsModalSimilars` 的 `variables.ids` 與同一次較早的 GraphQL 回應。
+- 2 部的 `ids` 都是 25 個字串，和 `DetailModal` 回應的 `data.unifiedEntities[0].similars[].videoId` 完全相同（25 個，順序也相同）。
+- 這部片本身不在 `ids` 內。
+- `variables` 的其他值（`NF-OBS-DM138.md` 的同次紀錄）見下表的網頁版欄，另有 `provideCanonicalEntityView` `true`、`artworkContext` `{}`、`isKids` `false`。
+
+### 和 omniplay 的差異
+
+| 項目 | 網頁版 | omniplay（`src/catalog.rs` 的 `similars_body`、`similar_entity`） |
+|---|---|---|
+| `ids` | `DetailModal` 的 `similars[].videoId`，25 個字串 | `[<這部片的 id>]`，1 個數字 |
+| `enableEntityCapabilityStates` | `false` | `true` |
+| `opaqueImageFormat` | `"WEBP"` | `"JPG"` |
+| 電影長度的鍵 | `displayRuntimeSec` | 讀 `runtimeSec` 或 `runtime`。電影的卡片右上角是 `-`（m） |
+
+- **[推論]** omniplay 唯一的那張卡片就是這部片本身：`ids` 只有這部片，回應 1 個，m 的 log 有這部片 id 的卡片圖片下載（`[poster] fetch key=83162991_342x192`）。
+- 修正要先有 `DetailModal` 的回應（決定 138，#387 用同一個請求）。
+
+### 判定
+
+| 項目 | 結果 |
+|---|---|
+| 每次開詳細頁送 1 次 `VideoDetailsModalSimilars` | PASS（m、s 各 1 次） |
+| 卡片數和網頁版相同 | FAIL（1 對 25） |
+| 電影卡片的長度 | FAIL（`corners=-`，鍵是 `displayRuntimeSec`） |
+| 沒有 license 請求 | PASS（m、s 都是 0） |
+
+### 租約中誤播 1 次（qa 的腳本錯誤）
+
+- 15:11，第 1 版腳本第 5 秒按 `Enter`（以為有設定檔選擇畫面），開了首頁焦點卡片 81205849 的詳細頁。第 16 秒的 `Enter` 按到播放鍵。
+- 81205849 第 1 季第 1 集 81205851 從 bookmark 2788 秒播了約 12 秒。`Esc` 結束，`license released`。license 請求 1 次，沒有 E123。
+- 帳號的 bookmark 可能變成約 2800 秒。lead 決定不還原（還原要再播放）。
+- 之後的腳本照 lead 的規則：每個 `Enter` 前確認頁面狀態，開詳細頁後不按 `Enter`，結束前確認沒有 license 請求。

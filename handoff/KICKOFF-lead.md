@@ -2655,3 +2655,15 @@ triage `docs/triage/DEF-TRAILER-NOID.md`；qa 診斷 `wt/lead-build/qa-trailer-n
 4. **同 1 個 PR：** 第 2 點的前提都滿足後，design 合併 main 再加 Netflix 的部分，才開 PR。前提久等不到時，lead 再決定是否拆成 2 個 PR。
 5. **演員數：** Falcor 的演員清單是否等於 `cast.edges` 的全部（網頁版 13 位），由 qa 在合併後用帳號確認。不足時另開任務改用 `DetailModal` 的 `cast`。
 6. **UX-DETAIL-EPROWS 的 qa 觀察（換到第 2 季後播放鍵仍寫「播放 第 1 季第 1 集」，`Enter` 播第 2 季第 1 集）：** 不登錄缺陷。`Enter` 播選取的集是 `docs/usage.md` 的按鍵（第 431 行一帶）；播放鍵的文字照 REQ-UX-011 寫目前這一集。2 者不同是設計，不是錯誤。網頁版換季後播放鍵文字是否改變，列入下次觀察（交 pm）。
+
+## 140. 類似影片的 `ids` 改從 `DetailModal` 取，併進 #387（2026-12-21）
+
+依據：qa 的 Netflix 實測 FAIL（`docs/qa/UX-DETAIL-SIMILAR.md`「Netflix 實測」，c13ccee1；issue #414）：omniplay 的 `VideoDetailsModalSimilars` 用 `ids=[<這部片>]`，回 1 張；網頁版 `ids` 是 `DetailModal` 回應 `unifiedEntities[0].similars[].videoId`（25 個，順序相同，不含這部片），回 25 張。
+
+1. **缺陷 DEF-SIMILAR-IDS，併進 #387（swe-197）的同 1 個 PR。** 理由：修正要用 #387 新加的 `DetailModal` 回應；分 2 個分支會改同一段程式。#387 還沒開 PR。
+2. **順序：** 開詳細頁送 1 次 `DetailModal`。回應到了，再用 `similars[].videoId` 送 `VideoDetailsModalSimilars`（網頁版也是 `DetailModal` 之後約 500 ms）。`DetailModal` 失敗或 `similars` 是空的：不送，沒有類似影片區塊，log 1 行。
+3. **`VideoDetailsModalSimilars` 的 variables 照網頁版：** `enableEntityCapabilityStates` 改 `false`，`opaqueImageFormat` 改 `"WEBP"`。改完確認卡片圖片照常解碼（WEBP）；不能解碼時在 issue 說明，交 lead。
+4. **電影長度的鍵：** `displayRuntimeSec`（不是 `runtimeSec`）。`catalog::title_facts` 共用的解析一起改。
+5. **選集（決定 139）** 也從同 1 個 `DetailModal` 回應取 `titleGroupMemberships`。#387 只要把 `DetailModal` 回應的解析結果留給後續使用，不做選集。
+- **補充（2026-12-21，#387 swe-197 的問題）：** 第 3 點的 `opaqueImageFormat` 維持 `"JPG"`，只改 `enableEntityCapabilityStates`。理由：海報解碼只有 JPEG、PNG，改 WEBP 要加 `webp` feature 與改 `poster.rs`；圖片格式只影響回應的圖片網址，不影響卡片數。WEBP 支援另開任務，有需要再排。`Source::similars` 改成 `Source::detail_more`（`DetailModal` 與 `VideoDetailsModalSimilars` 在同 1 個背景工作依序送），trait 包裝 `src/service.rs`、`src/netdelay.rs`、`src/bin/omniplay/commands/browse.rs` 只改簽名，加進 Scope。
+- **決定 139 補充（2026-12-21）：拆成 2 個 PR。** 第 1 段完成（41c49387），第 2 段等 #387（範圍已加 DEF-SIMILAR-IDS，時間變長）。第 1 段先開 PR、審查、合併；Netflix 沒有選集資料時不顯示區塊，所以第 1 段單獨合併不會有半成品畫面。第 2 段另開任務 UX-DETAIL-COLLECTION-NF（REQ-UX-081 (5)、(6)），#387 合併後派。名額先空出來。

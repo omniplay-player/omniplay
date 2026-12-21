@@ -36,13 +36,22 @@
 //!   with one item (a 242x137 thumbnail and its title) under the synopsis of a movie, or under the
 //!   episode list of a show. A click, or `Tab` to it and `Enter`, plays the trailer
 //!   (`Model::trailer_press`, `crate::trailer`). No trailer id: no section, no space.
+//! - 更多 and 關於 (UX-DETAIL-COLLECTION, REQ-UX-080): the right column lists the first 3 of
+//!   the cast, then a 更多 link when there are more. A click, or `Tab` to it and `Enter`,
+//!   scrolls the page smoothly to the "關於《片名》" section, the last one, which lists the whole
+//!   cast. No request, no new page.
+//! - 選集 (UX-DETAIL-COLLECTION, REQ-UX-081): a movie in a series has a "《系列名》選集" section
+//!   above "類似影片", with the same cards. A card click plays that title at once (the direct
+//!   play path, the loading screen, REQ-UX-070); the play ends back on this page.
 //! - Neutral colours and text only (REQ-UX-050).
 
 use crate::browse::{error_box, status, Cur, DetailsState, Dir, Load, Model};
 use crate::browse_home::{episode_text, minutes_text, ListButton};
 use crate::catalog::{CurrentEp, Details, Episode, Image, Kind};
 use crate::playreport::start_position_s;
+use crate::browse_similar::Section;
 use crate::service::TitleKey;
+use crate::theme::about::{FONT_HEADING as ABOUT_FONT_HEADING, FONT_LINE as ABOUT_FONT_LINE, GAP_TOP as ABOUT_GAP_TOP, HEADING_GAP as ABOUT_HEADING_GAP, HEADING_H as ABOUT_HEADING_H, LABEL as ABOUT_LABEL, MORE_RING_PAD, MORE_RING_RADIUS};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use std::time::Instant;
 
@@ -68,12 +77,16 @@ pub struct PageFit {
     pub tail: f32,
     /// Top and bottom of the trailer item, when there is one.
     pub trailer: Option<(f32, f32)>,
+    /// Top and bottom of the 更多 link of the right column, when there is one (REQ-UX-080).
+    pub more: Option<(f32, f32)>,
+    /// Top of the "關於" section (its heading line), when there is one (REQ-UX-080).
+    pub about: Option<f32>,
 }
 
 impl Default for PageFit {
     /// Before the first frame: 6 lines in view, nothing above or under them.
     fn default() -> Self {
-        PageFit { head: 0.0, view: 6.0 * EP_H, tail: 0.0, trailer: None }
+        PageFit { head: 0.0, view: 6.0 * EP_H, tail: 0.0, trailer: None, more: None, about: None }
     }
 }
 
@@ -127,6 +140,14 @@ impl PageFit {
         }
         let last = (end as usize - 1).min(n - 1);
         (first <= last).then_some((first, last))
+    }
+
+    /// The scroll position of 更多 (REQ-UX-080, lead in #419): the "關於" section's top at the top
+    /// of the view (0 to `EP_H` under it), at most the last position. The section is the last
+    /// one, so at the last position it is wholly in view (the web client does the same,
+    /// NF-OBS-1219 item 41). No room is added under it.
+    pub fn about_line(&self, n: usize) -> Option<usize> {
+        self.about.map(|y| ((y / EP_H + 1e-3).floor().max(0.0) as usize).min(self.max_line(n)))
     }
 
     /// The highest scroll position that still shows the "集數" heading line (a season switch).
@@ -334,9 +355,25 @@ pub fn info_lines(x: &Details) -> [Vec<Fact>; 2] {
 /// The lines of the right column (REQ-UX-012): label and the values joined with ", ". The traits
 /// label is "電影性質" for a movie and "節目性質" for a show (lead, issue #379). A line without
 /// values is left out.
+/// The cast line lists only the first `CAST_SHOWN` (REQ-UX-080), then 更多 (`cast_more`).
 pub fn right_lines(x: &Details) -> Vec<(&'static str, String)> {
     let traits = if x.kind == Kind::Show { "節目性質" } else { "電影性質" };
-    [("演員", &x.extra.cast), ("類型", &x.extra.genres), (traits, &x.extra.traits)].into_iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| (k, v.join(", "))).collect()
+    let cast = &x.extra.cast[..x.extra.cast.len().min(CAST_SHOWN)];
+    [("演員", cast), ("類型", &x.extra.genres[..]), (traits, &x.extra.traits[..])].into_iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| (k, v.join(", "))).collect()
+}
+
+/// The right column lists this many of the cast (REQ-UX-080).
+pub const CAST_SHOWN: usize = 3;
+
+/// The cast line ends with 更多: there are more than `CAST_SHOWN` (REQ-UX-080).
+pub fn cast_more(x: &Details) -> bool {
+    x.extra.cast.len() > CAST_SHOWN
+}
+
+/// The 選集 of the details page (REQ-UX-081): a movie's series with at least one card. A show's
+/// is not drawn, even with data.
+pub fn collection(x: &Details) -> Option<&crate::catalog::Collection> {
+    x.extra.collection.as_ref().filter(|c| x.kind != Kind::Show && !c.cards.is_empty())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -374,14 +411,69 @@ impl Model {
         Some((episode_text(e), synopsis))
     }
 
+    /// 更多 (REQ-UX-080), a click or `Enter` on it: the keyboard focus on it, the page to the
+    /// "關於" section (`PageFit::about_line`). No request. Log `details more id=<id> top=<line>`.
+    pub fn more_press(&mut self, now: Instant) {
+        let Some(d) = self.details.as_mut().filter(|d| d.data.as_ref().is_some_and(cast_more)) else { return };
+        d.more_focus = true;
+        d.list_focus = false;
+        d.trailer_focus = false;
+        if let Some(top) = d.fit.about_line(d.episodes.len()) {
+            d.ep_top = top;
+        }
+        let line = format!("details more id={} top={}", d.key.id, d.ep_top);
+        self.log(now, line);
+    }
+
+    /// `Tab` on the details page (design 2.2): play, 我的清單, 更多, the trailer item, then play
+    /// again; a part the page does not have is left out (`details_tab_trailer` for the others).
+    pub fn details_tab_next(&mut self, now: Instant) {
+        let Some(key) = self.details.as_ref().map(|d| d.key.clone()) else { return };
+        let has_list = self.list_button(&key).is_some();
+        let has_trailer = self.trailer_id().is_some();
+        let Some(d) = self.details.as_mut() else { return };
+        let has_more = d.data.as_ref().is_some_and(cast_more);
+        if d.more_focus {
+            d.more_focus = false;
+            d.trailer_focus = has_trailer;
+            self.log(now, format!("details focus={}", if has_trailer { "trailer" } else { "play" }));
+        } else if has_more && !d.trailer_focus && (d.list_focus || !has_list) {
+            d.list_focus = false;
+            d.more_focus = true;
+            self.log(now, "details focus=more");
+        } else {
+            self.details_tab_trailer(now);
+            return;
+        }
+        self.details_reveal(now);
+    }
+
+    /// A card of the 選集 section (REQ-UX-081): play that title at once, without its details page
+    /// (the direct play of DEF-PLAY-OPENS-DETAIL, the loading screen of REQ-UX-070). This page
+    /// waits under it (`details_prev`); the play ends back on it (`Model::after_play`).
+    pub fn collection_play(&mut self, i: usize, now: Instant) {
+        let Some(d) = self.details.as_ref() else { return };
+        let Some(item) = d.data.as_ref().and_then(collection).and_then(|c| c.cards.get(i)).map(|s| s.item.clone()) else { return };
+        let service = d.key.service;
+        self.log(now, format!("page=details collection play index={i} id={}", item.id));
+        if let Some(d) = self.details.take() {
+            self.details_prev.push(d);
+        }
+        let (key, show) = self.load_details(service, item, true, now);
+        self.log(now, format!("play direct load id={} kind={}", key.id, if show { "show" } else { "movie" }));
+        self.home.head.play_pending = Some((key, "collection"));
+        self.billboard_play_check(now);
+    }
+
     /// `←` `→` on the button row (REQ-UX-079): the keyboard focus moves to the next button. The
     /// ends stay. Log `details focus=<button>` as `Tab` does.
     pub(crate) fn details_side(&mut self, dir: Dir, now: Instant) {
         let Some(key) = self.details.as_ref().map(|d| d.key.clone()) else { return };
         let buttons = row_buttons(self.list_button(&key).is_some(), RATE);
         let Some(d) = self.details.as_mut() else { return };
-        // The trailer item is not on the row (UX-TRAILER-BTN): `Tab` leaves it.
-        if d.trailer_focus {
+        // The trailer item and 更多 are not on the row (UX-TRAILER-BTN, REQ-UX-080): `Tab` leaves
+        // them.
+        if d.trailer_focus || d.more_focus {
             return;
         }
         let from = if d.list_focus { RowButton::MyList } else { RowButton::Play };
@@ -400,9 +492,9 @@ impl Model {
     pub(crate) fn details_reveal(&mut self, now: Instant) {
         let Some(d) = self.details.as_mut() else { return };
         let n = d.episodes.len();
-        let (y0, y1) = match d.fit.trailer.filter(|_| d.trailer_focus) {
-            Some(t) => t,
-            None => (0.0, HEADER_H),
+        let (y0, y1) = match (d.fit.trailer.filter(|_| d.trailer_focus), d.fit.more.filter(|_| d.more_focus)) {
+            (Some(t), _) | (None, Some(t)) => t,
+            _ => (0.0, HEADER_H),
         };
         let top = d.fit.line_showing(y0, y1, d.ep_top, n);
         if top != d.ep_top {
@@ -502,6 +594,10 @@ enum Hit {
     Trailer,
     /// A card of the "類似影片" section (UX-DETAIL-SIMILAR).
     Similar(usize),
+    /// A card of the "選集" section (UX-DETAIL-COLLECTION): play it.
+    Collection(usize),
+    /// The 更多 link of the right column (REQ-UX-080).
+    More,
 }
 
 /// The 16:9 `uv` that covers `r` (cut at the top and bottom, or at the sides).
@@ -578,6 +674,9 @@ fn draw_trailer(ui: &mut egui::Ui, left: f32, top: f32, focused: bool) -> (Rect,
 pub struct Shown {
     pub list: Option<ListShown>,
     pub layout: Option<String>,
+    /// A click in this frame moved the page's target (更多): the caller animates to it
+    /// (UX-SMOOTH-SCROLL) instead of the jump of a change made outside the input.
+    pub smooth: bool,
 }
 
 /// One info line (`info_lines`) from (`x`, `y`): its parts `FACT_GAP` apart, centred on the line.
@@ -624,6 +723,24 @@ fn draw_round(p: &egui::Painter, r: Rect, hovered: bool, check: bool) {
 
 fn rect_text(r: Rect) -> String {
     format!("{:.0},{:.0},{:.0},{:.0}", r.left(), r.top(), r.width(), r.height())
+}
+
+/// The rectangle of the last `n` characters of a laid-out text (the 更多 link), from the galley's
+/// origin. None: they are not shown (cut by the row limit).
+fn tail_rect(g: &egui::Galley, n: usize, font: f32) -> Option<Rect> {
+    let total = g.text().chars().count();
+    if g.elided || total < n {
+        return None;
+    }
+    let at = |i: usize| g.pos_from_cursor(egui::text::CCursor::new(i));
+    let mut r: Option<Rect> = None;
+    for i in total - n..total {
+        let (a, b) = (at(i), at(i + 1));
+        let right = if (b.top() - a.top()).abs() < 0.5 && b.left() > a.left() { b.left() } else { a.left() + font };
+        let c = Rect::from_min_max(Pos2::new(a.left(), a.top()), Pos2::new(right, a.bottom()));
+        r = Some(r.map_or(c, |x| x.union(c)));
+    }
+    r
 }
 
 fn rgb(c: Color32) -> String {
@@ -743,7 +860,7 @@ struct Page<'a> {
 /// UX-DETAIL-EPROWS; `DetailsState::ep_top` is the target). The panel content scrolls; 關閉
 /// Esc stays at the top right (design 4.2).
 pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn FnMut(&egui::Context, &TitleKey, &Image) -> Option<egui::TextureId>, ep_pos: f32, drag: &mut EpDrag, now: Instant) -> Shown {
-    let mut shown = Shown { list: None, layout: None };
+    let mut shown = Shown { list: None, layout: None, smooth: false };
     let Some(d) = m.details.as_ref() else { return shown };
     let page = Page {
         d,
@@ -793,7 +910,7 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
 fn content(ui: &mut egui::Ui, panel: Rect, top: f32, pg: &Page, tex: &mut dyn FnMut(&egui::Context, &TitleKey, &Image) -> Option<egui::TextureId>, drag: &mut EpDrag, shown: &mut Shown) -> (Option<Hit>, PageFit) {
     let d = pg.d;
     let mut hit = None;
-    let mut fit = PageFit { head: HEADER_H, view: panel.height(), tail: 0.0, trailer: None };
+    let mut fit = PageFit { head: HEADER_H, view: panel.height(), tail: 0.0, trailer: None, more: None, about: None };
     let p = ui.painter().clone();
     // Header: backdrop, title, progress line, button row.
     let header = Rect::from_min_size(Pos2::new(panel.left(), top), Vec2::new(panel.width(), HEADER_H));
@@ -869,7 +986,7 @@ fn content(ui: &mut egui::Ui, panel: Rect, top: f32, pg: &Page, tex: &mut dyn Fn
         }
         // The keyboard focus (`Tab`, `←` `→`): a ring on the focused button (none while the
         // trailer item has it, UX-TRAILER-BTN).
-        if let Some(r) = kinds.iter().position(|k| *k == focus).filter(|_| !d.trailer_focus).map(|i| rects[i]) {
+        if let Some(r) = kinds.iter().position(|k| *k == focus).filter(|_| !d.trailer_focus && !d.more_focus).map(|i| rects[i]) {
             match focus {
                 RowButton::Play => p.rect_stroke(r, RADIUS_BUTTON_FOCUS, Stroke::new(2.0, ACCENT), StrokeKind::Outside),
                 _ => p.circle_stroke(r.center(), ROUND / 2.0 + 3.0, Stroke::new(2.0, ACCENT)),
@@ -925,19 +1042,42 @@ fn content(ui: &mut egui::Ui, panel: Rect, top: f32, pg: &Page, tex: &mut dyn Fn
     let rw = (panel.right() - MARGIN - rx).max(80.0);
     let mut ry = body.top() + 16.0;
     let right = right_lines(x);
+    let mut more = "-".to_string();
     for (label, values) in &right {
         let mut job = egui::text::LayoutJob::default();
         job.append(&format!("{label}："), 0.0, egui::TextFormat::simple(FontId::proportional(FONT_RIGHT), DIM));
         job.append(values, 0.0, egui::TextFormat::simple(FontId::proportional(FONT_RIGHT), Color32::WHITE));
+        // 更多 after the first 3 of the cast (REQ-UX-080): white, italic, a link.
+        let link = *label == "演員" && cast_more(x);
+        if link {
+            job.append(", ", 0.0, egui::TextFormat::simple(FontId::proportional(FONT_RIGHT), Color32::WHITE));
+            job.append("更多", 0.0, egui::TextFormat { font_id: FontId::proportional(FONT_RIGHT), color: Color32::WHITE, italics: true, ..Default::default() });
+        }
         job.wrap.max_width = rw;
         job.wrap.max_rows = 2;
         let g = ui.fonts_mut(|f| f.layout_job(job));
-        p.galley(Pos2::new(rx, ry), g.clone(), Color32::WHITE);
+        let origin = Pos2::new(rx, ry);
+        p.galley(origin, g.clone(), Color32::WHITE);
+        if let Some(r) = link.then(|| tail_rect(&g, 2, FONT_RIGHT)).flatten().map(|r| r.translate(origin.to_vec2())) {
+            let resp = ui.interact(r, egui::Id::unique("details-more"), Sense::click());
+            if resp.clicked() {
+                hit = Some(Hit::More);
+            }
+            if resp.hovered() {
+                p.hline(r.x_range(), r.bottom() - 1.0, Stroke::new(1.0, Color32::WHITE));
+            }
+            if d.more_focus {
+                p.rect_stroke(r.expand(MORE_RING_PAD), MORE_RING_RADIUS, Stroke::new(2.0, ACCENT), StrokeKind::Outside);
+            }
+            fit.more = Some((r.top() - top, r.bottom() - top));
+            more = format!("{}:{}", rect_text(r), if d.more_focus { "focus" } else if resp.hovered() { "hover" } else { "-" });
+        }
         ry += g.size().y + RIGHT_LINE_GAP;
     }
     let info_bottom = left_bottom.max(ry - RIGHT_LINE_GAP);
     names.push(format!("episode={} right={}", if pg.episode.is_some() { "yes" } else { "no" }, if right.is_empty() { "-".to_string() } else { right.iter().map(|(l, _)| *l).collect::<Vec<_>>().join(",") }));
     layout.extend(names);
+    layout.push(format!("more={more}"));
     let n = d.episodes.len();
     let content_right = panel.right() - MARGIN;
     // The sections under the episodes (design 4.3): each from `y`, its height added. New
@@ -1045,7 +1185,7 @@ fn content(ui: &mut egui::Ui, panel: Rect, top: f32, pg: &Page, tex: &mut dyn Fn
                     drag.right = Some((i, p));
                 }
                 // The keyboard focus is in the list: not on 我的清單 or the trailer item.
-                let focused = i == d.ep_focus && !d.list_focus && !d.trailer_focus;
+                let focused = i == d.ep_focus && !d.list_focus && !d.trailer_focus && !d.more_focus;
                 if focused {
                     drag.focus = Some((i, r.intersect(panel)));
                 }
@@ -1093,19 +1233,63 @@ fn below(
         }
         y += TRAILER_SECTION_H;
     }
+    let width = panel.right() - MARGIN - left;
+    // 選集 (UX-DETAIL-COLLECTION, REQ-UX-081): a movie's series, the cards of 類似影片.
+    let (series, cards) = d.data.as_ref().and_then(collection).map_or(("", &[][..]), |c| (c.name.as_str(), &c.cards[..]));
+    let c = crate::browse_similar::draw_section(ui, panel, left, y, width, d.key.service, Section::Collection(series), cards, tex);
+    if let Some(i) = c.clicked {
+        *hit = Some(Hit::Collection(i));
+    }
+    layout.push(c.layout);
+    y += c.height;
     // 類似影片 (UX-DETAIL-SIMILAR, REQ-UX-081 order: after the collection, before 關於): its
     // height is `browse_similar::section_height`, 0 without cards.
-    let s = crate::browse_similar::draw_section(ui, panel, left, y, panel.right() - MARGIN - left, d.key.service, d.similar.cards(), tex);
+    let s = crate::browse_similar::draw_section(ui, panel, left, y, width, d.key.service, Section::Similar, d.similar.cards(), tex);
     if let Some(i) = s.clicked {
         *hit = Some(Hit::Similar(i));
     }
     layout.push(s.layout);
     y += s.height;
+    // 關於《片名》 (REQ-UX-080): the last section, the whole cast.
+    y += draw_about(ui, panel, left, top, y, width, d, fit, layout);
     y + PAGE_BOTTOM
+}
+
+/// The "關於《片名》" section from `y` (REQ-UX-080, design 4): heading, then "演員：" and the whole
+/// cast, wrapped. `top`: the content top. Returns its height; 0 without cast (no section).
+/// Sets `fit.about`.
+#[allow(clippy::too_many_arguments)]
+fn draw_about(ui: &mut egui::Ui, panel: Rect, left: f32, top: f32, y: f32, width: f32, d: &DetailsState, fit: &mut PageFit, layout: &mut Vec<String>) -> f32 {
+    let Some(x) = d.data.as_ref().filter(|x| !x.extra.cast.is_empty()) else {
+        layout.push("about=-".into());
+        return 0.0;
+    };
+    let p = ui.painter_at(panel);
+    let head = y + ABOUT_GAP_TOP;
+    let mut job = egui::text::LayoutJob::simple_singleline(format!("關於《{}》", x.title), FontId::proportional(ABOUT_FONT_HEADING), Color32::WHITE);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(40.0));
+    let g = ui.fonts_mut(|f| f.layout_job(job));
+    p.galley(Pos2::new(left, head + (ABOUT_HEADING_H - g.size().y) / 2.0), g, Color32::WHITE);
+    let mut job = egui::text::LayoutJob::default();
+    job.append("演員：", 0.0, egui::TextFormat::simple(FontId::proportional(ABOUT_FONT_LINE), ABOUT_LABEL));
+    job.append(&x.extra.cast.join(", "), 0.0, egui::TextFormat::simple(FontId::proportional(ABOUT_FONT_LINE), Color32::WHITE));
+    job.wrap.max_width = width.max(80.0);
+    let g = ui.fonts_mut(|f| f.layout_job(job));
+    let ly = head + ABOUT_HEADING_H + ABOUT_HEADING_GAP;
+    let h = g.size().y;
+    p.galley(Pos2::new(left, ly), g, Color32::WHITE);
+    let section = Rect::from_min_max(Pos2::new(left, head), Pos2::new(left + width, ly + h));
+    fit.about = Some(head - top);
+    layout.push(format!("about={}:cast={}", rect_text(section), x.extra.cast.len()));
+    ABOUT_GAP_TOP + ABOUT_HEADING_H + ABOUT_HEADING_GAP + h
 }
 
 /// Act on `hit` after the drawing. Returns `shown`.
 fn apply(m: &mut Model, hit: Option<Hit>, now: Instant, shown: Shown) -> Shown {
+    // A click on another part of the page takes the keyboard focus off 更多.
+    if !matches!(hit, None | Some(Hit::More) | Some(Hit::Close)) && let Some(d) = m.details.as_mut() {
+        d.more_focus = false;
+    }
     match hit {
         Some(Hit::Close) => m.back(now),
         Some(Hit::Retry) => m.retry("click", now),
@@ -1122,8 +1306,18 @@ fn apply(m: &mut Model, hit: Option<Hit>, now: Instant, shown: Shown) -> Shown {
             }
         }
         Some(Hit::Episode(i)) => m.request_play(Some(i), now),
-        Some(Hit::Trailer) => m.trailer_press(now),
+        Some(Hit::Trailer) => {
+            if let Some(d) = m.details.as_mut() {
+                d.more_focus = false;
+            }
+            m.trailer_press(now);
+        }
         Some(Hit::Similar(i)) => m.similar_open(i, now),
+        Some(Hit::Collection(i)) => m.collection_play(i, now),
+        Some(Hit::More) => {
+            m.more_press(now);
+            return Shown { smooth: true, ..shown };
+        }
         None => {}
     }
     shown
@@ -1501,7 +1695,7 @@ mod tests {
     /// The page geometry (design 4.3, 4.4): range, focus line, lines in view.
     #[test]
     fn page_fit() {
-        let fit = PageFit { head: 450.0, view: 708.0, tail: 246.0, trailer: Some((480.0 + 3.0 * EP_H, 645.0 + 3.0 * EP_H)) };
+        let fit = PageFit { head: 450.0, view: 708.0, tail: 246.0, trailer: Some((480.0 + 3.0 * EP_H, 645.0 + 3.0 * EP_H)), more: None, about: None };
         let n = 3;
         assert_eq!(fit.content(n), 450.0 + 408.0 + 246.0);
         assert_eq!(fit.max_off(n), 1104.0 - 708.0);
@@ -1924,5 +2118,150 @@ mod tests {
         assert!(!no_episodes(m.details.as_ref().unwrap()), "loading");
         settle(&mut m, &f, t);
         assert!(!no_episodes(m.details.as_ref().unwrap()));
+    }
+
+    // UX-DETAIL-COLLECTION (REQ-UX-080, 081): `titles-ux-collection.json`.
+
+    fn coll_title(f: &FakeSource, id: &str) -> TitleRef {
+        f.search("選集", 0).unwrap().items.into_iter().find(|t| t.id == id).unwrap()
+    }
+
+    fn coll_open(f: &FakeSource, id: &str) -> (Model, Instant) {
+        let (mut m, t) = ready(f, ServiceId::Netflix);
+        m.open_details(ServiceId::Netflix, coll_title(f, id), t);
+        settle(&mut m, f, t);
+        (m, t)
+    }
+
+    /// REQ-UX-081 (1), (3): 7 cards of a movie's series in the fake's order, shows with their kind
+    /// text and movies with their length; a show with series data and a movie in no series: none.
+    #[test]
+    fn collection_cards() {
+        let f = fake();
+        let (m, _) = coll_open(&f, "89801");
+        let x = m.details.as_ref().unwrap().data.as_ref().unwrap();
+        let c = collection(x).unwrap();
+        assert_eq!(c.name, "選集測試系列");
+        let ids: Vec<&str> = c.cards.iter().map(|s| s.item.id.as_str()).collect();
+        assert_eq!(ids, ["89811", "89812", "89813", "89814", "89815", "89816", "89817"]);
+        let corners: Vec<String> = c.cards.iter().map(|s| crate::browse_similar::corner_text(s).unwrap()).collect();
+        assert_eq!(corners, ["共 26 集", "1 小時 27 分鐘", "1 小時 9 分鐘", "2 季", "1 小時 48 分鐘", "共 12 集", "2 小時 35 分鐘"]);
+        let (m, _) = coll_open(&f, "89803");
+        let x = m.details.as_ref().unwrap().data.as_ref().unwrap();
+        assert!(x.extra.collection.is_some() && collection(x).is_none(), "a show: no section");
+        let (m, _) = coll_open(&f, "89802");
+        assert!(collection(m.details.as_ref().unwrap().data.as_ref().unwrap()).is_none());
+    }
+
+    /// REQ-UX-080 (1), (3): the right column lists the first 3 of the cast, then 更多 when there
+    /// are more.
+    #[test]
+    fn cast_three_and_more() {
+        let f = fake();
+        let (m, _) = coll_open(&f, "89801");
+        let x = m.details.as_ref().unwrap().data.as_ref().unwrap();
+        assert_eq!(x.extra.cast.len(), 13);
+        assert_eq!(right_lines(x)[0], ("演員", "林測試, 陳範例, 王假名".to_string()));
+        assert!(cast_more(x));
+        let (m, _) = coll_open(&f, "89802");
+        let x = m.details.as_ref().unwrap().data.as_ref().unwrap();
+        assert_eq!(right_lines(x)[0], ("演員", "林測試, 陳範例, 王假名".to_string()));
+        assert!(!cast_more(x));
+    }
+
+    /// REQ-UX-080 (2), (4): 更多 scrolls to the 關於 section, at most to the end; no request.
+    #[test]
+    fn more_scrolls_to_about() {
+        let f = fake();
+        let (mut m, t) = coll_open(&f, "89801");
+        let d = m.details.as_mut().unwrap();
+        d.fit = PageFit { head: 450.0, view: 708.0, tail: 3000.0, trailer: None, more: Some((300.0, 320.0)), about: Some(2400.0) };
+        m.more_press(t);
+        assert!(m.out.is_empty(), "no request: {:?}", m.out);
+        let d = m.details.as_ref().unwrap();
+        assert_eq!((d.ep_top, d.more_focus), (17, true), "2400 / 136 = 17.6: the top in view");
+        let off = d.fit.off(d.ep_top as f32, 0);
+        assert!(off <= 2400.0 && 2400.0 - off < EP_H);
+        assert!(m.logs.iter().any(|l| l.contains("details more id=89801 top=17")));
+        // The section near the end: at most the last position, the section wholly in view.
+        let d = m.details.as_mut().unwrap();
+        d.fit.about = Some(3200.0);
+        let about_h = 64.0;
+        d.fit.tail = 3200.0 + about_h + PAGE_BOTTOM - d.fit.head;
+        m.more_press(t);
+        let d = m.details.as_ref().unwrap();
+        assert!(d.ep_top <= d.fit.max_line(0), "{} > {}", d.ep_top, d.fit.max_line(0));
+        assert_eq!(d.ep_top, d.fit.max_line(0));
+        let off = d.fit.off(d.ep_top as f32, 0);
+        assert!(3200.0 >= off && 3200.0 + about_h <= off + d.fit.view, "關於 wholly in view: off {off}");
+        assert_eq!(d.fit.content(0), 3200.0 + about_h + PAGE_BOTTOM, "no room added");
+        // 3 cast: no 更多, nothing happens.
+        let (mut m, t) = coll_open(&f, "89802");
+        m.details.as_mut().unwrap().fit.about = Some(2400.0);
+        m.more_press(t);
+        assert_eq!((m.details.as_ref().unwrap().ep_top, m.details.as_ref().unwrap().more_focus), (0, false));
+    }
+
+    /// Design 2.2: `Tab` goes play, 我的清單, 更多, play; `Enter` on 更多 presses it.
+    #[test]
+    fn tab_to_more_and_enter() {
+        let f = fake();
+        let (mut m, t) = coll_open(&f, "89801");
+        let has_list = m.list_button(&m.details.as_ref().unwrap().key.clone()).is_some();
+        let mut seen = Vec::new();
+        for _ in 0..if has_list { 3 } else { 2 } {
+            m.details_tab_next(t);
+            let d = m.details.as_ref().unwrap();
+            seen.push(if d.more_focus { "more" } else if d.list_focus { "mylist" } else { "play" });
+        }
+        let want: &[&str] = if has_list { &["mylist", "more", "play"] } else { &["more", "play"] };
+        assert_eq!(seen, want);
+        m.details_tab_next(t);
+        if has_list {
+            m.details_tab_next(t);
+        }
+        assert!(m.details.as_ref().unwrap().more_focus);
+        m.details.as_mut().unwrap().fit.about = Some(2400.0);
+        m.details.as_mut().unwrap().fit.tail = 3000.0;
+        m.enter(t);
+        assert!(m.play.is_none(), "Enter on 更多 does not play");
+        assert!(m.logs.iter().any(|l| l.contains("details more id=89801")));
+        // A movie with 3 cast: no 更多 on the way.
+        let (mut m, t) = coll_open(&f, "89802");
+        for _ in 0..3 {
+            m.details_tab_next(t);
+            assert!(!m.details.as_ref().unwrap().more_focus);
+        }
+    }
+
+    /// REQ-UX-081 (4): a card plays its title at once (no details page); the play ends back on
+    /// the movie's page.
+    #[test]
+    fn collection_card_plays_and_back() {
+        let f = fake();
+        let (mut m, t) = coll_open(&f, "89801");
+        m.details.as_mut().unwrap().ep_top = 2;
+        let stack = m.stack.len();
+        m.collection_play(1, t);
+        assert!(m.direct_wait(), "the loading screen");
+        settle(&mut m, &f, t);
+        let p = m.play.as_ref().expect("a play request");
+        assert_eq!(p.id.id, "89812");
+        assert_eq!(m.stack.len(), stack, "no details page opened");
+        assert!(m.logs.iter().any(|l| l.contains("page=details collection play index=1 id=89812")));
+        assert!(!m.logs.iter().any(|l| l.contains("page=details open id=89812")));
+        m.after_play(t);
+        settle(&mut m, &f, t);
+        let d = m.details.as_ref().unwrap();
+        assert_eq!((m.page(), d.key.id.as_str(), d.ep_top, d.direct, m.details_prev.len()), (PageKind::Details, "89801", 2, false, 0));
+        assert!(m.logs.iter().any(|l| l.contains("page=details back from play id=89812")));
+        // A show card: its first episode; `Esc` while it loads: back on the movie's page.
+        m.collection_play(0, t);
+        settle(&mut m, &f, t);
+        assert_eq!(m.play.as_ref().unwrap().id.id, "89811101");
+        m.after_play(t);
+        m.collection_play(3, t);
+        m.direct_cancel(t);
+        assert_eq!((m.page(), m.details.as_ref().unwrap().key.id.as_str(), m.play.is_none()), (PageKind::Details, "89801", true));
     }
 }

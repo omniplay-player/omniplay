@@ -6,5 +6,9 @@
  {"id": 89404101, "number": 1, "title": "第 1 集：預告 1-1", "runtime_s": 2700, "credits_offset_s": 2580, "still": "posters/p06.png", "synopsis": "虛構的第 1 集簡介（UX-TRAILER-BTN）。"},
  {"id": 89404102, "number": 2, "title": "第 2 集：預告 1-2", "runtime_s": 2700, "credits_offset_s": 2580, "still": "posters/p07.png", "synopsis": "虛構的第 2 集簡介（UX-TRAILER-BTN）。"},
  {"id": 89404103, "number": 3, "title": "第 3 集：預告 1-3", "runtime_s": 2700, "credits_offset_s": 2580, "still": "posters/p08.png", "synopsis": "虛構的第 3 集簡介（UX-TRAILER-BTN）。"}
+]}]},
+{"id": 89405, "kind": "show", "title": "預告測試影集 4 個預告", "synopsis": "虛構的測試影集，用來檢查「預告及更多資訊」區塊的多個項目（UX-TRAILER-LIST）。第 1 個項目只有 id（同 promoVideo），第 2～4 個有標題與長度。", "year": 2026, "maturity": "普遍級", "runtime_s": null, "poster": "posters/p07.png", "backdrop": "backdrops/b2.png", "trailers": [{"id": 90089451, "content": "clear"}, {"id": 90089452, "content": "encrypted", "title": "第 1 季預告", "runtime_s": 108, "image": "posters/p03.png"}, {"id": 90089453, "content": "clear", "title": "幕後花絮：拍攝現場的一天，這個標題很長要截斷", "runtime_s": 25, "image": "posters/p04.png"}, {"id": 90089454, "content": "clear", "title": "角色介紹", "runtime_s": 3725}], "seasons": [{"id": 89451, "number": 1, "short_name": "第 1 季", "episodes": [
+ {"id": 89405101, "number": 1, "title": "第 1 集：清單 1-1", "runtime_s": 2700, "credits_offset_s": 2580, "still": "posters/p05.png", "synopsis": "虛構的第 1 集簡介（UX-TRAILER-LIST）。"},
+ {"id": 89405102, "number": 2, "title": "第 2 集：清單 1-2", "runtime_s": 2700, "credits_offset_s": 2580, "still": "posters/p06.png", "synopsis": "虛構的第 2 集簡介（UX-TRAILER-LIST）。"}
 ]}]}
 ]}

@@ -690,8 +690,16 @@ pub mod detail {
     /// Space between the thumbnail and its title, and the title line.
     pub const TRAILER_TITLE_GAP: f32 = 6.0;
     pub const TRAILER_TITLE_H: f32 = 22.0;
-    /// The whole section: gap, heading, gap, thumbnail, title.
-    pub const TRAILER_SECTION_H: f32 = TRAILER_GAP + TRAILER_HEADING_H + TRAILER_GAP + TRAILER_H + TRAILER_TITLE_GAP + TRAILER_TITLE_H;
+    /// One item: thumbnail, gap, title.
+    pub const TRAILER_ITEM_H: f32 = TRAILER_H + TRAILER_TITLE_GAP + TRAILER_TITLE_H;
+    /// The whole section with one row of items: gap, heading, gap, item.
+    pub const TRAILER_SECTION_H: f32 = TRAILER_GAP + TRAILER_HEADING_H + TRAILER_GAP + TRAILER_ITEM_H;
+    /// Items per row at most (UX-TRAILER-LIST, `docs/design/UX-TRAILER-LIST.md` 1.1: 3 × 242 + 2 ×
+    /// 20 = 766, the web client's section is 769 wide), the space between columns, and between
+    /// rows ([待觀察]: not recorded).
+    pub const TRAILER_COLS: usize = 3;
+    pub const TRAILER_COL_GAP: f32 = 20.0;
+    pub const TRAILER_ROW_GAP: f32 = 16.0;
 }
 
 /// The "類似影片" section of the details page (UX-DETAIL-SIMILAR, `browse_similar`). Values:

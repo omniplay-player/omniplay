@@ -1248,12 +1248,18 @@ tools/headless.sh ./target/release/omniplay browse --fake "$d"
 - `DetailModal` 失敗、沒有 `promoVideo`，或 `id` 不是正整數：沒有區塊。失敗時 log 印 1 行 `error page=details detailmodal (<錯誤>)`，不印片名。
 - 回應 HTTP 401 或 404 時，重讀 `/browse` 後再送 1 次。
 - 每次收到回應，log 印 1 行 `[catalog] detailmodal keys=<unifiedEntities[0] 的鍵名，排序> promo=<yes|no>`。只印鍵名。
+- 預告清單（UX-TRAILER-LIST，決定 141 補充）：`DetailModal` 的 `supplementalVideosList` 有項目時，同 1 個背景工作再送 1 次 GraphQL `DetailModalTrailers`，取各項目的標題、圖片、長度。沒有項目時不送。格式見 `docs/catalog/api.md` 2.13 節。
+- `DetailModalTrailers` 失敗時，區塊只有 `promoVideo` 的 1 個項目。log 印 1 行 `[catalog] trailers failed (<錯誤>): the promoVideo item only`。
 
 - 位置：電影在簡介的下面。影集在選集清單的下面。
-- 區塊有 1 個項目：縮圖 242×137 與標題「預告片」。
+- 項目：第 1 個是 `promoVideo`，後面接 `DetailModalTrailers` 的項目，照資料的順序。版面見 `docs/design/UX-TRAILER-LIST.md`。
+- 項目排成最多 3 欄，由左到右，再由上到下。4 個項目排成 3、1。
+- 每個項目：縮圖 242×137，右上角是長度（例如「2 分鐘」），下面是標題。沒有圖片時縮圖是灰色。沒有標題時寫「預告片」。沒有長度時不顯示。
+- 只有 1 個項目時，畫面和 UX-TRAILER-BTN 相同。
 - 播放預告：點項目，或用 `Tab` 把焦點移到項目再按 `Enter`。詳細頁不自動播預告。
+- `Tab` 的順序：播放、我的清單、更多、第 1 個項目、第 2 個項目……最後 1 個項目，再回到播放。焦點在項目上時，`←` `→` 移到前 1 個、後 1 個項目。
 - 預告用一般的播放畫面。沒有下一集的按鈕，沒有選集清單，沒有跳過片頭的按鈕。
-- 預告播完、按「返回」或 `Esc`：回到同一個詳細頁，焦點在預告項目。`Q` 照 3 節的規則結束播放。
+- 預告播完、按「返回」或 `Esc`：回到同一個詳細頁，焦點在剛才播的項目。`Q` 照 3 節的規則結束播放。
 - 播放失敗時，顯示一般的錯誤畫面。離開錯誤畫面後，回到同一個詳細頁。
 - 預告不更新觀看進度，不送進度回報。
 - 服務：只有 Netflix。Disney+ 沒有預告區塊。
@@ -1273,11 +1279,12 @@ log（設 `NFVIEW_UI_LAYOUT=1` 時才有 `[ui] layout trailer`）：
 | `[ui] t=<秒> trailer start` | 按下預告項目 |
 | `[trailer] clear` 或 `[trailer] encrypted` | 判斷加密後，1 行 |
 | `[ui] t=<秒> trailer end reason=<eof\|back\|quit\|error>` | 結束播放。有 license 時，在 `license released` 之後 |
-| `[ui] layout trailer id=<片子 id> section=<yes\|no> item=<x,y,w,h> focus=<trailer\|other>` | 畫詳細頁時 |
+| `[ui] layout trailer id=<片子 id> section=<yes\|no> item=<x,y,w,h> focus=<trailer\|other>` | 畫詳細頁時。`item` 是目前的項目。項目有 2 個以上時，行尾加 ` items=<數目> at=<目前的項目，從 0 起算>` |
+| `[browse] t=<秒> play request trailer title=<片子 id> index=<從 0 起算>` | 按下預告項目 |
 
 log 不印預告 id。播預告時，`[browse]` 的播放紀錄（`play prepare`、`playing`、`license request`、`play end`）印 `id=trailer`，不印預告 id。
 
-假目錄每次開詳細頁，stderr 印 1 行 `[fake] detailmodal id=<id>`，代替 `DetailModal`。`--fake-fail similars:<from_s>:<to_s>` 讓這個請求失敗（沒有預告區塊，也沒有類似影片）。假目錄的片名用 `trailer` 欄位設預告：`"trailer": {"id": <預告 id>, "content": "clear" 或 "encrypted"}`。`clear` 播公開測試內容 Angel One 的不加密版（60 秒）。`encrypted` 播 Sintel（有加密，取 license）。`tests/fixtures/browse/titles-ux-trailer.json` 有下列測試片。在搜尋頁輸入 `預告測試` 可以找到：
+假目錄每次開詳細頁，stderr 印 1 行 `[fake] detailmodal id=<id>`，代替 `DetailModal`。`--fake-fail similars:<from_s>:<to_s>` 讓這個請求失敗（沒有預告區塊，也沒有類似影片）。假目錄的片名用 `trailer` 欄位設 1 個預告：`"trailer": {"id": <預告 id>, "content": "clear" 或 "encrypted"}`。用 `trailers` 欄位設多個預告：`"trailers": [{"id": <預告 id>, "content": <同上>, "title": <標題>, "runtime_s": <秒>, "image": <圖檔>}]`，`title`、`runtime_s`、`image` 可以省略。假目錄開預告時，stderr 印 1 行 `[fake] trailer id=<預告 id> content=<clear|encrypted>`（假資料的 id）。`clear` 播公開測試內容 Angel One 的不加密版（60 秒）。`encrypted` 播 Sintel（有加密，取 license）。`tests/fixtures/browse/titles-ux-trailer.json` 有下列測試片。在搜尋頁輸入 `預告測試` 可以找到：
 
 | id | 片子 | 預告 |
 |---|---|---|
@@ -1285,6 +1292,7 @@ log 不印預告 id。播預告時，`[browse]` 的播放紀錄（`play prepare`
 | 89402 | 電影 | 有加密 |
 | 89403 | 電影 | 沒有預告 |
 | 89404 | 1 季 3 集的影集 | 不加密 |
+| 89405 | 1 季 2 集的影集 | 4 個。第 1 個只有 id，第 2 個有加密，第 2～4 個有標題與長度 |
 
 視窗高度 720 時，影集的選集清單只顯示 1 集，預告項目約 55 px 超出視窗下緣（縮圖下半部與標題）。項目仍然可以點，也可以用 `Tab` 選。
 

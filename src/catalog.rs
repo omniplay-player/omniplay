@@ -273,9 +273,37 @@ pub struct DetailModal {
     pub trailer_id: Option<String>,
     /// `similars[].videoId` as strings, in answer order: the `ids` of `VideoDetailsModalSimilars`.
     pub similar_ids: Vec<String>,
+    /// `supplementalVideosList.edges[].node.videoId` (first page only) in answer order, without
+    /// the trailer id and repeats (UX-TRAILER-LIST, lead decision 141 addendum): the `videoIds`
+    /// of `DetailModalTrailers`.
+    pub supplemental_ids: Vec<String>,
+    /// The items of the "預告及更多資訊" section (UX-TRAILER-LIST, lead decision 141 addendum):
+    /// the `promoVideo` item (id only), then the playable `videos` of `DetailModalTrailers`
+    /// (`Catalog::detail_more`). Empty: no `DetailModalTrailers` or it failed; the section has
+    /// the `promoVideo` item only (or none). Never logged.
+    pub trailers: Vec<Trailer>,
     /// `unifiedEntities[0]` as given, kept for later readers (UX-DETAIL-COLLECTION part 2,
     /// `titleGroupMemberships`, lead decision 139). Never logged.
     pub entity: Value,
+}
+
+/// One item of the "預告及更多資訊" section (UX-TRAILER-LIST, `docs/design/UX-TRAILER-LIST.md`
+/// section 4). Only `id` is sure: an item made from `promoVideo` has nothing else. The id and
+/// the title are never logged.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Trailer {
+    /// The video id of the trailer, a positive whole number.
+    pub id: String,
+    pub title: Option<String>,
+    pub runtime_s: Option<u32>,
+    pub image: Option<Image>,
+}
+
+impl Trailer {
+    /// An item with an id only (the `promoVideo` of `DetailModal`, UX-TRAILER-BTN).
+    pub fn id_only(id: String) -> Trailer {
+        Trailer { id, ..Trailer::default() }
+    }
 }
 
 /// What a details page gets after its details (`Source::detail_more`): the trailer id and the
@@ -1366,7 +1394,18 @@ impl Catalog {
         let text = self.persisted("detailmodal", DETAIL_MODAL_OPERATION, &detail_modal_body(id))?;
         let (m, diag) = parse_detail_modal(&text)?;
         (self.log)(&diag);
+        (self.log)(&supplementals_diag(&m.entity));
         Ok(m)
+    }
+
+    /// The trailer items of `ids` (UX-TRAILER-LIST, lead decision 141 addendum): one GraphQL
+    /// `DetailModalTrailers` with `videoIds` (the `supplemental_ids` of the `DetailModal`). Not
+    /// cached. Logs one line of key names and counts (`parse_trailers`).
+    pub fn detail_modal_trailers(&self, ids: &[String]) -> Res<Vec<Trailer>> {
+        let text = self.persisted("trailers", TRAILERS_OPERATION, &trailers_body(ids))?;
+        let (items, diag) = parse_trailers(&text)?;
+        (self.log)(&diag);
+        Ok(items)
     }
 
     /// The "類似影片" of a details page (UX-DETAIL-SIMILAR, REQ-UX-012, lead decision 74 way A,
@@ -1389,13 +1428,25 @@ impl Catalog {
     /// failed `DetailModal` is the error (no trailer, no similars request). No similar ids: no
     /// similars request, one log line, no cards.
     pub fn detail_more(&self, id: u64) -> Res<DetailMore> {
-        let modal = self.detail_modal(id)?;
+        let mut modal = self.detail_modal(id)?;
         let similars = if modal.similar_ids.is_empty() {
             (self.log)("[catalog] similars not sent: the DetailModal has no similars");
             Ok(Vec::new())
         } else {
             self.similars(&modal.similar_ids)
         };
+        // UX-TRAILER-LIST (lead decision 141 addendum): with supplemental ids, one
+        // `DetailModalTrailers`; the list is the `promoVideo` item, then its videos. A failure:
+        // the `promoVideo` item only, one log line.
+        if !modal.supplemental_ids.is_empty() {
+            match self.detail_modal_trailers(&modal.supplemental_ids) {
+                Ok(videos) => {
+                    let promo = modal.trailer_id.clone().map(Trailer::id_only);
+                    modal.trailers = promo.into_iter().chain(videos.into_iter().filter(|v| Some(&v.id) != modal.trailer_id.as_ref())).collect();
+                }
+                Err(e) => (self.log)(&format!("[catalog] trailers failed ({e}): the promoVideo item only")),
+            }
+        }
         Ok(DetailMore { trailer_id: modal.trailer_id.clone(), modal: Some(modal), similars })
     }
 
@@ -1935,7 +1986,89 @@ pub(crate) fn parse_detail_modal(text: &str) -> Res<(DetailModal, String)> {
         .filter_map(|x| x.get("videoId").and_then(|v| v.as_str().map(str::to_string).or_else(|| v.as_u64().map(|n| n.to_string()))))
         .collect();
     let diag = format!("[catalog] detailmodal keys={} promo={}", if keys.is_empty() { "-".to_string() } else { keys.join(",") }, if trailer_id.is_some() { "yes" } else { "no" });
-    Ok((DetailModal { trailer_id, similar_ids, entity: e.clone() }, diag))
+    let mut supplemental_ids: Vec<String> = Vec::new();
+    for v in supplemental_nodes(e).filter_map(|n| n.get("videoId")?.as_u64().filter(|&n| n > 0)).map(|n| n.to_string()) {
+        if Some(&v) != trailer_id.as_ref() && !supplemental_ids.contains(&v) {
+            supplemental_ids.push(v);
+        }
+    }
+    Ok((DetailModal { trailer_id, similar_ids, supplemental_ids, trailers: Vec::new(), entity: e.clone() }, diag))
+}
+
+/// The `node`s of `supplementalVideosList.edges` of a `DetailModal` entity (NF-OBS-TL141 items 1,
+/// 2), in answer order.
+fn supplemental_nodes(e: &Value) -> impl Iterator<Item = &Value> {
+    e.pointer("/supplementalVideosList/edges").and_then(Value::as_array).into_iter().flatten().filter_map(|x| x.get("node"))
+}
+
+/// `[catalog] trailers n=<edges with a node> keys=<sorted key names of the nodes> next=<yes|no>`
+/// (UX-TRAILER-LIST): key names and counts only (`-`: no key).
+fn supplementals_diag(e: &Value) -> String {
+    let mut keys: Vec<&str> = supplemental_nodes(e).filter_map(Value::as_object).flat_map(|o| o.keys().map(String::as_str)).collect();
+    keys.sort_unstable();
+    keys.dedup();
+    let next = e.pointer("/supplementalVideosList/pageInfo/hasNextPage").and_then(Value::as_bool) == Some(true);
+    format!("[catalog] trailers n={} keys={} next={}", supplemental_nodes(e).count(), if keys.is_empty() { "-".to_string() } else { keys.join(",") }, if next { "yes" } else { "no" })
+}
+
+/// GraphQL operation of the trailer items of a details page (UX-TRAILER-LIST, lead decision 141
+/// addendum, `docs/qa/NF-OBS-TL141.md` items 5 to 7).
+pub(crate) const TRAILERS_OPERATION: &str = "DetailModalTrailers";
+/// Persisted query of `DetailModalTrailers`: a constant of the web UI seen 2026-12-21
+/// (NF-OBS-TL141 item 5). A new web UI build can drop it; the section then has the `promoVideo`
+/// item only.
+pub(crate) const TRAILERS_ID: &str = "b7d883ac-ee4f-4b49-b8f1-d1b72bb01f6b";
+pub(crate) const TRAILERS_VERSION: u32 = 102;
+
+/// JSON body of a `DetailModalTrailers` request: the 5 `variables` of the web UI (NF-OBS-TL141
+/// item 5), `videoIds` as JSON numbers in order. `opaqueImageFormat` is `"JPG"`, not the web UI's
+/// `"WEBP"`: the poster decoder has JPEG and PNG only (lead decision 140 addendum).
+pub(crate) fn trailers_body(ids: &[String]) -> String {
+    let video_ids: Vec<u64> = ids.iter().filter_map(|i| i.parse().ok()).collect();
+    json!({
+        "operationName": TRAILERS_OPERATION,
+        "variables": {
+            "enableEntityCapabilityStates": false,
+            "provideCanonicalEntityView": true,
+            "artworkContext": {},
+            "videoIds": video_ids,
+            "opaqueImageFormat": "JPG"
+        },
+        "extensions": {"persistedQuery": {"id": TRAILERS_ID, "version": TRAILERS_VERSION}}
+    })
+    .to_string()
+}
+
+/// The trailer items of a `DetailModalTrailers` answer (NF-OBS-TL141 item 6): `data.videos[]` in
+/// order, without the ones whose `isPlayable` is false or whose `videoId` is not a positive whole
+/// number. Title `title`, picture `boxartMerchStill` (`url`, `width`, `height`), length
+/// `displayRuntimeSec`. The log line `[catalog] trailers videos n=<videos> playable=<items>
+/// keys=<sorted keys of the first video>` (no value, no title). A GraphQL error or no
+/// `data.videos` is an error.
+pub(crate) fn parse_trailers(text: &str) -> Res<(Vec<Trailer>, String)> {
+    let v: Value = serde_json::from_str(text).map_err(|_| CatalogError::Parse("trailers: GraphQL answer is not JSON".into()))?;
+    if v.get("errors").and_then(Value::as_array).is_some_and(|e| !e.is_empty()) {
+        return Err(CatalogError::Api("trailers: GraphQL error".into()));
+    }
+    let videos = v.pointer("/data/videos").and_then(Value::as_array).ok_or_else(|| CatalogError::Parse("trailers: no data.videos".into()))?;
+    let items: Vec<Trailer> = videos
+        .iter()
+        .filter(|x| x.get("isPlayable").and_then(Value::as_bool) != Some(false))
+        .filter_map(|x| {
+            let id = x.get("videoId")?.as_u64().filter(|&n| n > 0)?.to_string();
+            let image = x.get("boxartMerchStill").and_then(|b| {
+                let url = b.get("url")?.as_str().filter(|u| !u.is_empty())?;
+                let dim = |k: &str| b.get(k).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
+                Some(Image { url: url.to_string(), width: dim("width"), height: dim("height") })
+            });
+            let title = x.get("title").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
+            Some(Trailer { id, title, runtime_s: secs(x.get("displayRuntimeSec")).filter(|&s| s > 0), image })
+        })
+        .collect();
+    let mut keys: Vec<&str> = videos.first().and_then(Value::as_object).map(|o| o.keys().map(String::as_str).collect()).unwrap_or_default();
+    keys.sort_unstable();
+    let diag = format!("[catalog] trailers videos n={} playable={} keys={}", videos.len(), items.len(), if keys.is_empty() { "-".to_string() } else { keys.join(",") });
+    Ok((items, diag))
 }
 
 /// Headers of a web UI GraphQL request with operation `op` (`VideoDetailsModalSimilars`,
@@ -4152,6 +4285,124 @@ mod tests {
         let f = fake_gql(|_, _| Ok((500, String::new())), |p| panic!("{p:?}"));
         assert_eq!(f.cat.detail_more(1), Err(CatalogError::Api("detailmodal: GraphQL HTTP 500".into())));
         assert_eq!(f.posts(), 1);
+    }
+
+    /// A `DetailModal` answer with `promoVideo` 82177340 and the `supplementalVideosList` nodes
+    /// `nodes` (NF-OBS-TL141 items 1 to 3).
+    fn detail_modal_with_nodes(nodes: &[Value], next: bool) -> Value {
+        let mut a = detail_modal_answer(Some(json!({"id": 82177340})), 0);
+        let edges: Vec<Value> = nodes.iter().map(|n| json!({"__typename": "SupplementalEdge", "node": n})).collect();
+        a["data"]["unifiedEntities"][0]["supplementalVideosList"] = json!({"__typename": "SupplementalsConnection", "edges": edges, "pageInfo": {"__typename": "PageInfo", "hasNextPage": next}});
+        a
+    }
+
+    /// A `DetailModalTrailers` answer (NF-OBS-TL141 item 6): (videoId, isPlayable) each.
+    fn trailers_answer(videos: &[(u64, bool)]) -> Value {
+        let v: Vec<Value> = videos
+            .iter()
+            .map(|&(id, playable)| {
+                json!({
+                    "__typename": "Supplemental", "videoId": id, "title": format!("Secret Trailer {id}"), "unifiedEntityId": format!("Video:{id}"),
+                    "boxartMerchStill": {"__typename": "Image", "available": true, "height": 405, "width": 720, "key": "k", "status": "READY", "url": format!("https://img.invalid/{id}.jpg")},
+                    "isPlayable": playable, "displayRuntimeSec": 108
+                })
+            })
+            .collect();
+        json!({"data": {"videos": v}})
+    }
+
+    /// UX-TRAILER-LIST (lead decision 141 addendum): the node ids in order without the
+    /// `promoVideo` id and repeats; the diagnostic line has key names and counts only.
+    #[test]
+    fn detail_modal_supplementals() {
+        let nodes = [json!({"__typename": "Supplemental", "videoId": 82616388}), json!({"__typename": "Supplemental", "videoId": 82177340}), json!({"videoId": 82616387}), json!({"videoId": 82616388}), json!({"videoId": "5"})];
+        let a = detail_modal_with_nodes(&nodes, true);
+        let (m, _) = parse_detail_modal(&a.to_string()).unwrap();
+        assert_eq!(m.supplemental_ids, ["82616388", "82616387"]);
+        assert!(m.trailers.is_empty());
+        assert_eq!(supplementals_diag(&m.entity), "[catalog] trailers n=5 keys=__typename,videoId next=yes");
+        let (m, _) = parse_detail_modal(&detail_modal_answer(Some(json!({"id": 1})), 0).to_string()).unwrap();
+        assert!(m.supplemental_ids.is_empty());
+        assert_eq!(supplementals_diag(&m.entity), "[catalog] trailers n=0 keys=- next=no");
+    }
+
+    /// UX-TRAILER-LIST: `detail_more` with nodes sends `DetailModalTrailers` once after the
+    /// `DetailModal` (the 5 variables, `videoIds` as numbers, JPG); the list is the `promoVideo`
+    /// item, then the playable videos with title, picture and length. No node: no request. A
+    /// failure: no list (the page uses the `promoVideo` item), one line without a title.
+    #[test]
+    fn detail_more_trailers() {
+        let sent = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let s2 = sent.clone();
+        let fail = Arc::new(AtomicUsize::new(0));
+        let f2 = fail.clone();
+        let nodes = Arc::new(Mutex::new(vec![json!({"videoId": 82616388}), json!({"videoId": 82616387}), json!({"videoId": 82616389})]));
+        let n2 = nodes.clone();
+        let t = fake_gql(
+            move |b, h| {
+                s2.lock().unwrap().push(b.clone());
+                match b["operationName"].as_str().unwrap() {
+                    "DetailModal" => Ok((200, detail_modal_with_nodes(&n2.lock().unwrap(), false).to_string())),
+                    "DetailModalTrailers" => {
+                        assert!(h.iter().any(|(k, v)| *k == "x-netflix.context.operation-name" && v == "DetailModalTrailers"));
+                        if f2.load(Ordering::SeqCst) == 1 {
+                            return Ok((500, String::new()));
+                        }
+                        Ok((200, trailers_answer(&[(82616388, true), (82616387, false), (82616389, true)]).to_string()))
+                    }
+                    op => panic!("no {op}"),
+                }
+            },
+            |p| panic!("no Falcor request: {p:?}"),
+        );
+        let m = t.cat.detail_more(81_697_769).unwrap();
+        {
+            let sent = sent.lock().unwrap();
+            let ops: Vec<&str> = sent.iter().map(|b| b["operationName"].as_str().unwrap()).collect();
+            assert_eq!(ops, ["DetailModal", "DetailModalTrailers"]);
+            assert_eq!(sent[1]["extensions"]["persistedQuery"], json!({"id": "b7d883ac-ee4f-4b49-b8f1-d1b72bb01f6b", "version": 102}));
+            assert_eq!(
+                sent[1]["variables"],
+                json!({"enableEntityCapabilityStates": false, "provideCanonicalEntityView": true, "artworkContext": {}, "videoIds": [82616388u64, 82616387u64, 82616389u64], "opaqueImageFormat": "JPG"})
+            );
+        }
+        let list = m.modal.unwrap().trailers;
+        let ids: Vec<&str> = list.iter().map(|x| x.id.as_str()).collect();
+        assert_eq!(ids, ["82177340", "82616388", "82616389"], "promoVideo first, the unplayable one left out");
+        assert_eq!(list[0], Trailer::id_only("82177340".into()));
+        assert_eq!((list[1].title.as_deref(), list[1].runtime_s), (Some("Secret Trailer 82616388"), Some(108)));
+        assert_eq!(list[1].image, Some(Image { url: "https://img.invalid/82616388.jpg".into(), width: 720, height: 405 }));
+        {
+            let logs = t.logs.lock().unwrap();
+            assert!(logs.iter().any(|l| l == "[catalog] trailers n=3 keys=videoId next=no"), "{logs:?}");
+            assert!(logs.iter().any(|l| l.starts_with("[catalog] trailers videos n=3 playable=2 keys=__typename,boxartMerchStill,")), "{logs:?}");
+            assert!(!logs.iter().any(|l| l.contains("Secret") || l.contains("82616388")), "{logs:?}");
+        }
+        // A failure: no list, one line.
+        fail.store(1, Ordering::SeqCst);
+        let m = t.cat.detail_more(81_697_769).unwrap();
+        assert!(m.modal.unwrap().trailers.is_empty());
+        assert_eq!(m.trailer_id.as_deref(), Some("82177340"));
+        assert!(t.logs.lock().unwrap().iter().any(|l| l.starts_with("[catalog] trailers failed (") && l.ends_with("the promoVideo item only")));
+        // No node: no DetailModalTrailers.
+        nodes.lock().unwrap().clear();
+        let before = sent.lock().unwrap().len();
+        t.cat.detail_more(83_162_991).unwrap();
+        let sent = sent.lock().unwrap();
+        assert_eq!(sent[before..].iter().map(|b| b["operationName"].as_str().unwrap()).collect::<Vec<_>>(), ["DetailModal"]);
+    }
+
+    /// `DetailModalTrailers` answers: a bad id is left out, no picture or title is None; a
+    /// GraphQL error, no `data.videos` or not JSON is an error without values.
+    #[test]
+    fn trailers_answers() {
+        let a = json!({"data": {"videos": [{"videoId": 0}, {"videoId": "7"}, {"videoId": 9, "title": " ", "boxartMerchStill": {"url": ""}}, {"videoId": 10, "isPlayable": true}]}});
+        let (items, diag) = parse_trailers(&a.to_string()).unwrap();
+        assert_eq!(items, [Trailer::id_only("9".into()), Trailer::id_only("10".into())]);
+        assert_eq!(diag, "[catalog] trailers videos n=4 playable=2 keys=videoId");
+        assert!(matches!(parse_trailers(r#"{"errors":[{"message":"Secret"}]}"#), Err(CatalogError::Api(m)) if !m.contains("Secret")));
+        assert!(matches!(parse_trailers(r#"{"data":{}}"#), Err(CatalogError::Parse(_))));
+        assert!(matches!(parse_trailers("<html>"), Err(CatalogError::Parse(_))));
     }
 
     /// A GraphQL search answer: `sections` of (typename, [(entity typename, videoId)]).

@@ -1037,7 +1037,9 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
     }
     // The panel (REQ-STY-006): the band's width, centred, `PANEL_TOP` under the content top.
     let w = (area.width() - 2.0 * MARGIN).clamp(320.0, page.hero.panel_w);
-    let panel = Rect::from_min_max(Pos2::new(area.center().x - w / 2.0, area.top() + PANEL_TOP), Pos2::new(area.center().x + w / 2.0, area.bottom()));
+    // Whole pixels: the picture shade (a mesh) and the picture then cover the same columns.
+    let left = (area.center().x - w / 2.0).round();
+    let panel = Rect::from_min_max(Pos2::new(left, area.top() + PANEL_TOP), Pos2::new(left + w, area.bottom()));
     ui.interact(panel, panel_id(), Sense::click());
     ui.painter_at(panel).rect_filled(panel, RADIUS_PANEL, PANEL_BG);
     if d.load == Load::Ready {
@@ -2168,11 +2170,6 @@ mod tests {
         at.expect("a 我的清單 button")
     }
 
-    /// The center of the drawn text `text` (a button's label is in its middle).
-    fn text_at(texts: &[(String, Rect)], text: &str) -> Pos2 {
-        texts.iter().find(|(s, _)| s == text).unwrap_or_else(|| panic!("no {text} in {texts:?}")).1.center()
-    }
-
     /// A mouse click at `pos`: move, press, release (one frame each).
     fn click(ctx: &egui::Context, m: &mut Model, pos: Pos2, t: Instant) {
         frame(ctx, m, vec![egui::Event::PointerMoved(pos)], t);
@@ -2199,9 +2196,10 @@ mod tests {
         assert_eq!(m.page(), PageKind::Details);
         let ctx = egui::Context::default();
         frame(&ctx, &mut m, Vec::new(), t);
-        // The panel is 917 wide, in the middle: x 181.5 to 1098.5, from y 32. Its right edge on
-        // the picture: a click on the panel, not on a button or an episode.
-        click(&ctx, &mut m, Pos2::new(1090.0, 300.0), t);
+        // The panel is 917 wide, in the middle: x 182 to 1099, from y 32; the picture (it
+        // plays) ends at y 549. Its right padding under the picture: a click on the panel, not on
+        // the picture, a button or an episode.
+        click(&ctx, &mut m, Pos2::new(1090.0, 600.0), t);
         assert_eq!(m.page(), PageKind::Details, "a click on the panel keeps the page");
         assert_eq!(m.play, None);
         // Left of the panel: the dark layer.

@@ -72,3 +72,43 @@ license released
 ## 原始資料
 
 - qa scratchpad 的 `ld/run.sh`、`ld/px.py`、`ld/bl.sh` 與各次的 log（本機，沒有 commit）。截圖判讀後刪除。
+
+## v0.6.0-rc.1 重測
+
+- **版本：** v0.6.0-rc.1（`ac350aa67`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `cfbbd0cc7c7c384a`）
+- **判定：** PASS（不用帳號的範圍，帳號實測另記）
+- **日期：** 2026-12-21 10:34～10:35
+- **執行環境：** 每次用新的暫時 `HOME` 與 5 個 `XDG_*`。主 tree 的 `tools/headless.sh`，視窗 1280x720。設 `OMNIPLAY_NO_AUDIO=1`、`NFVIEW_UI_LAYOUT=1`。假資料是 `ac350aa67` 的 `tests/fixtures/browse` 與公開測試內容。負載：load average 27～41（其他 qa 助手同時在跑）。
+- **腳本：** 先開「接力測試影集」的詳細頁（`2:key=enter;4:key=slash;5:text=接力;7:key=enter;8:key=enter`）。ld1 照 main 的 r1：`10:start-delay=3;10.5:key=enter`，10.6、12.5、17 截圖。ld3 照 main 的 r3：`10:start-delay=3;10.5:key=enter;11.5:key=escape;12.5:shot;13:key=enter`。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| (1) 100 ms 內顯示 | PASS | ld1：`t=10.502 script key=enter` 與 `loading show kind=play t=10.502` 同 1 格（0 ms）。ld3：10.501 與 10.501 |
+| (1) 載入畫面的內容 | PASS | ld1 的 10.665 與 12.544 截圖：1280x720，非底色 724 像素，範圍 612,332..667,387 與 619,332..667,387，色差 0，最亮 255。只有轉圈圖示 |
+| (2) 第 1 格出現時隱藏 | PASS | ld1：`first frame` 與 `loading hide reason=frame` 的 epoch 都是 1797820477.201，在 show（1797820471.290）之後。ld3 的第 2 次播放也相同（1797820497.056） |
+| (3) 載入中按 `Esc` | PASS | ld3：`t=11.512 play cancel id=89000101 via=Esc`、`loading hide reason=cancel t=11.512`、`page=details back from play` 同 1 格。12.543 的截圖是詳細頁（非底色 713999 像素，和 main 相同） |
+| (3) 馬上再播放 | PASS | ld3：13.001 `loading show kind=play`，`license request` 1 次（13.560），結束時 `play end ... via=Esc license released` |
+| (3) 不同時間取消、(4) 開始失敗、(5) 全螢幕、(6) 換下一集 | 引用 main | main 報告都是 PASS，這次沒有重做。(4) 的開始失敗流程另見 DEF-PLAY-DIRECT-EDGES 重測的 n3a |
+| (5) 視窗 | PASS | ld1：載入截圖與播放截圖（17.064）都是 1280x720 |
+| (8) Netflix | 帳號實測 | 帳號實測：見本節的「Netflix 帳號確認」 |
+| 單元測試 | PASS | 引用 rc 的 `cargo test`（`docs/releases/v0.6.0-rc.1.log`）：`browse::tests::start_flag_failed_start ... ok`、`start_flag_cancel_then_join ... ok`、`transit_fail_and_back ... ok` |
+| log | PASS | 2 次的結束碼都是 0，`panic` 0 行，`unknown action` 0 行 |
+
+- 截圖判讀後已刪除。
+
+### Netflix 帳號確認（2026-12-21，租約 RC-v0.6.0-NF）
+
+- **依據：** `handoff/RC-v0.6.0-pm.md` 第 3 節。lead 發的租約，10:30 歸還。
+- **方式：** `tools/nflease.py run` 開 rc.1 的 `browse` 1 次（10:29:03～10:29:46）。加主 tree 的 `tools/headless.sh`，聲音送到它的無聲裝置。設 `NFVIEW_AUDIO_STATS=1` 與 `NFVIEW_UI_LAYOUT=1`。不截圖。
+- **腳本：** t=8 滑鼠移到第 0 排第 1 張，t=9.5 點卡片的 ▶，t=22 按 `→`（跳轉 1 次），t=34 按 `Esc`。
+- **使用者的程序：** 開始前看使用者 browse 的 log，在 Netflix 首頁，沒有播放。
+
+| 項目 | 結果 | log |
+|---|---|---|
+| 首頁的 Pinot | PASS | `[catalog] pinot cache: read from models.graphql assignment`，`section=netflix ready title=Netflix rows=20`。`pinot failed` 0 行，`pinot errors` 0 行 |
+| 卡片 ▶ 直接播放 | PASS | `card play id=81739044`、`play direct load ... kind=show`、`play pick season=1 episode=6 id=81739063 resume=true`、`play request ... direct=true`、`play start position ... start_s=2282 (bookmark)`、`loading hide reason=frame`。`page=details open` 0 行 |
+| 預設音軌 | PASS | `[nfsource] audio default lang=ko index=0 native=yes`。stats `track=韓語 [原始]` |
+| 跳轉 | PASS | `seek via=right target=2299.867 from=2289.867`，`seek lowres=on generation 2`，`seek first frame ... after 343 ms`，`seek lowres end generation 2: back to 1920x1080 ... 698.0 ms after the seek` |
+| 結束與 license | PASS | t=34.462 `play end id=81739063 via=Esc license released ... release_ms=447`，`page=home back from play id=81739044 top=0`。`license request` 1 次。`E123`、`Quota`、`LEASE WARN` 0 行，`panic` 0 行，結束碼 0 |
+| 主打區 | 未驗證 | `billboard service=netflix id=83143797`（可以播放的電影）。主打區是季或還沒上線的情況沒有遇到，`[catalog] billboard:` 0 行 |

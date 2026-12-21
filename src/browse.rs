@@ -5080,6 +5080,7 @@ impl App {
                 // DEF-BROWSE-SIGTERM: a hidden window gets no `ui` call, so the script cannot
                 // act at the signal time itself: a thread sends SIGTERM to this process later.
                 "minimize" => self.ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
+                #[cfg(unix)]
                 "term" => match arg.trim().parse::<f64>().ok().and_then(|v| Duration::try_from_secs_f64(v).ok()) {
                     Some(d) => {
                         let t0 = self.t0;
@@ -5092,6 +5093,9 @@ impl App {
                     }
                     None => eprintln!("[browse] script: bad term {arg}"),
                 },
+                // Windows: Ctrl-C comes as a console event, not as SIGTERM.
+                #[cfg(not(unix))]
+                "term" => eprintln!("[browse] script: term not supported"),
                 _ => eprintln!("[browse] script: unknown action {a}"),
             }
         }

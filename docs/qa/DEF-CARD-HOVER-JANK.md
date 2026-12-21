@@ -74,3 +74,25 @@
 ## 原始資料
 
 - qa scratchpad 的 `hj/` 下的假資料、腳本、`hj/logs/` 與 `hj/shots/`（本機，沒有 commit）。截圖沒有 commit。
+
+## v0.6.0-rc.1 重測
+
+- **版本：** v0.6.0-rc.1（`ac350aa67`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `cfbbd0cc7c7c384a`）
+- **判定：** PASS（不用帳號的範圍）
+- **日期：** 2026-12-21 10:31～10:32
+- **執行環境：** 每次用新的暫時 `HOME` 與 5 個 `XDG_*`。主 tree 的 `tools/headless.sh`，視窗 1280x720。設 `OMNIPLAY_NO_AUDIO=1`、`NFVIEW_UI_LAYOUT=1`。假資料取自 `ac350aa67` 的 `tests/fixtures/browse`，照 main 的 qa 報告改 2 處：「繼續觀看」排第 2 張是 89302（進度 `[600, 3540]`），`delay_ms` 800。負載：load average 27～41（其他 qa 助手同時在跑）。
+- **腳本：** `1.5:key=enter;4:hover=397,550`，展開中與完全展開後截圖，6.2 秒按 `Q`。執行 2 次（hj1、hj2）。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| 單元測試 | PASS | 引用 rc 的 `cargo test`（`docs/releases/v0.6.0-rc.1.log`）：`browse_home::tests::card_frame_grows_from_tile ... ok`、`browse_home::tests::card_progress_line_kept_while_episode_pending ... ok`。lib `925 passed; 0 failed; 4 ignored` |
+| 展開中看得到下半部的底色與半透明的按鈕 | PASS | 卡片範圍內底色 `(24,24,24)` 的像素數與外框（hj2，`card open start` t=4.407）：開始後 67 ms 15656（259,585～534,658），116 ms 37075（238,566～555,698），完全展開 51330（227,554～567,719）。外框往 4 邊擴大。116 ms 的播放鈕中心 `260,589` 是 `(209,209,209)`（半透明）。完全展開後鈕內的 `248,589` 是 `(255,255,255)` |
+| 目前集晚到時，進度條的 y 相同 | PASS | 軌道色 `#808080`（x 300～419）：完全展開、目前集還沒回來（hj2 t=5.039，`card current ready` 在 5.208）是 y 671、672、673，各 120 點。回來後（hj1 t=5.836）是 y 671、672、673，各 118 點 |
+| `card open full` 的 `ms=` 在 1000 以內 | PASS | hj1 `ms=550`，hj2 `ms=550`（DEF-DIALOG-SPEED 後的曲線，main 報告是 700） |
+| 完全展開前，按鈕不接受點選 | PASS | 見 DEF-CARD-CLICK-THROUGH 的 v0.6.0-rc.1 重測（ct1：`card click eaten ... grow=0.88`） |
+| 使用者在桌面確認 | 未驗證 | 桌面手感，pm 計畫第 4 節 |
+| log | PASS | 2 次的結束碼都是 0，`panic` 0 行，`unknown action` 0 行 |
+
+- main 報告的「開始後 200 ms」等時間點，用的是改前的 300 ms 曲線。rc 的展開是 200 ms（DEF-DIALOG-SPEED），所以這次的時間點不同，只比對「逐步變大」與「完全展開的外框」。完全展開的外框和 main 報告相同（227,554～567,719）。
+- 截圖判讀後已刪除。

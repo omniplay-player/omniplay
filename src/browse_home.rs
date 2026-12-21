@@ -1252,9 +1252,10 @@ pub fn card_tab(buttons: &[CardHit], focus: Option<CardHit>, back: bool) -> Opti
     Some(buttons[i])
 }
 
-/// "<watched> 分鐘/<total> 分鐘" (REQ-UX-006), whole minutes, rounded.
+/// "<watched> 分鐘/<total> 分鐘" (REQ-UX-006, 077), whole minutes, rounded down as the web UI
+/// (DEF-DETAIL-RIGHTCOL-NF: 1422 s is 23 分鐘).
 pub fn minutes_text(watched_s: u32, total_s: u32) -> String {
-    let m = |s: u32| (s + 30) / 60;
+    let m = |s: u32| s / 60;
     format!("{} 分鐘/{} 分鐘", m(watched_s), m(total_s))
 }
 
@@ -2358,6 +2359,15 @@ mod tests {
         assert!(((r.left() - tile.left()) - (tile.right() - r.right())).abs() < 1e-3);
         assert_eq!(r.height(), 3.0);
         assert!((0.0..=3.0).contains(&(tile.bottom() - r.bottom())));
+    }
+
+    /// REQ-UX-006, 077 (DEF-DETAIL-RIGHTCOL-NF fix AC 5): whole minutes rounded down, as the web UI.
+    #[test]
+    fn minutes_text_rounds_down() {
+        assert_eq!(minutes_text(1422, 1422), "23 分鐘/23 分鐘");
+        assert_eq!(minutes_text(1170, 3540), "19 分鐘/59 分鐘");
+        assert_eq!(minutes_text(29, 89), "0 分鐘/1 分鐘");
+        assert_eq!(minutes_text(509, 1422), "8 分鐘/23 分鐘");
     }
 
     /// REQ-UX-004, 006: the text of the open card.

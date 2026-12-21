@@ -353,18 +353,33 @@ pub fn info_lines(x: &Details) -> [Vec<Fact>; 2] {
 /// label is "電影性質" for a movie and "節目性質" for a show (lead, issue #379). A line without
 /// values is left out.
 /// The cast line lists only the first `CAST_SHOWN` (REQ-UX-080), then 更多 (`cast_more`).
-pub fn right_lines(x: &Details) -> Vec<(&'static str, String)> {
+pub fn right_lines(d: &DetailsState) -> Vec<(&'static str, String)> {
+    let Some(x) = d.data.as_ref() else { return Vec::new() };
     let traits = if x.kind == Kind::Show { "節目性質" } else { "電影性質" };
-    let cast = &x.extra.cast[..x.extra.cast.len().min(CAST_SHOWN)];
-    [("演員", cast), ("類型", &x.extra.genres[..]), (traits, &x.extra.traits[..])].into_iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| (k, v.join(", "))).collect()
+    let [cast, genres, tr] = right_lists(d);
+    let cast = &cast[..cast.len().min(CAST_SHOWN)];
+    [("演員", cast), ("類型", genres), (traits, tr)].into_iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| (k, v.join(", "))).collect()
+}
+
+/// Cast, genres and traits of the page (REQ-UX-012, DEF-DETAIL-RIGHTCOL-NF): each list of the
+/// details (the fake), else the one of the `DetailModal` kept on the page (Netflix). The modal is
+/// kept apart from the details, so a new read of the details after a play keeps them and sends
+/// nothing (review B1 of PR #421).
+pub fn right_lists(d: &DetailsState) -> [&[String]; 3] {
+    let e = d.data.as_ref().map(|x| &*x.extra);
+    let m = d.modal.as_ref();
+    fn pick<'a>(a: Option<&'a Vec<String>>, b: Option<&'a Vec<String>>) -> &'a [String] {
+        a.filter(|v| !v.is_empty()).or(b).map_or(&[], |v| &v[..])
+    }
+    [pick(e.map(|e| &e.cast), m.map(|m| &m.cast)), pick(e.map(|e| &e.genres), m.map(|m| &m.genres)), pick(e.map(|e| &e.traits), m.map(|m| &m.traits))]
 }
 
 /// The right column lists this many of the cast (REQ-UX-080).
 pub const CAST_SHOWN: usize = 3;
 
 /// The cast line ends with 更多: there are more than `CAST_SHOWN` (REQ-UX-080).
-pub fn cast_more(x: &Details) -> bool {
-    x.extra.cast.len() > CAST_SHOWN
+pub fn cast_more(d: &DetailsState) -> bool {
+    right_lists(d)[0].len() > CAST_SHOWN
 }
 
 /// The 選集 of the details page (REQ-UX-081): a movie's series with at least one card, from the
@@ -414,7 +429,7 @@ impl Model {
     /// 更多 (REQ-UX-080), a click or `Enter` on it: the keyboard focus on it, the page to the
     /// "關於" section (`PageFit::about_line`). No request. Log `details more id=<id> top=<line>`.
     pub fn more_press(&mut self, now: Instant) {
-        let Some(d) = self.details.as_mut().filter(|d| d.data.as_ref().is_some_and(cast_more)) else { return };
+        let Some(d) = self.details.as_mut().filter(|d| cast_more(d)) else { return };
         d.more_focus = true;
         d.list_focus = false;
         d.trailer_focus = false;
@@ -432,7 +447,7 @@ impl Model {
         let has_list = self.list_button(&key).is_some();
         let has_trailer = self.trailer_id().is_some();
         let Some(d) = self.details.as_mut() else { return };
-        let has_more = d.data.as_ref().is_some_and(cast_more);
+        let has_more = cast_more(d);
         if d.more_focus {
             d.more_focus = false;
             if has_trailer {
@@ -1120,14 +1135,14 @@ fn content(ui: &mut egui::Ui, panel: Rect, top: f32, pg: &Page, tex: &mut dyn Fn
     let rx = left + left_w + COL_GAP;
     let rw = (panel.right() - MARGIN - rx).max(80.0);
     let mut ry = body.top() + 16.0;
-    let right = right_lines(x);
+    let right = right_lines(d);
     let mut more = "-".to_string();
     for (label, values) in &right {
         let mut job = egui::text::LayoutJob::default();
         job.append(&format!("{label}："), 0.0, egui::TextFormat::simple(FontId::proportional(FONT_RIGHT), DIM));
         job.append(values, 0.0, egui::TextFormat::simple(FontId::proportional(FONT_RIGHT), Color32::WHITE));
         // 更多 after the first 3 of the cast (REQ-UX-080): white, italic, a link.
-        let link = *label == "演員" && cast_more(x);
+        let link = *label == "演員" && cast_more(d);
         if link {
             job.append(", ", 0.0, egui::TextFormat::simple(FontId::proportional(FONT_RIGHT), Color32::WHITE));
             job.append("更多", 0.0, egui::TextFormat { font_id: FontId::proportional(FONT_RIGHT), color: Color32::WHITE, italics: true, ..Default::default() });
@@ -1341,7 +1356,8 @@ fn below(
 /// Sets `fit.about`.
 #[allow(clippy::too_many_arguments)]
 fn draw_about(ui: &mut egui::Ui, panel: Rect, left: f32, top: f32, y: f32, width: f32, d: &DetailsState, fit: &mut PageFit, layout: &mut Vec<String>) -> f32 {
-    let Some(x) = d.data.as_ref().filter(|x| !x.extra.cast.is_empty()) else {
+    let cast = right_lists(d)[0];
+    let Some(x) = d.data.as_ref().filter(|_| !cast.is_empty()) else {
         layout.push("about=-".into());
         return 0.0;
     };
@@ -1353,7 +1369,7 @@ fn draw_about(ui: &mut egui::Ui, panel: Rect, left: f32, top: f32, y: f32, width
     p.galley(Pos2::new(left, head + (ABOUT_HEADING_H - g.size().y) / 2.0), g, Color32::WHITE);
     let mut job = egui::text::LayoutJob::default();
     job.append("演員：", 0.0, egui::TextFormat::simple(FontId::proportional(ABOUT_FONT_LINE), ABOUT_LABEL));
-    job.append(&x.extra.cast.join(", "), 0.0, egui::TextFormat::simple(FontId::proportional(ABOUT_FONT_LINE), Color32::WHITE));
+    job.append(&cast.join(", "), 0.0, egui::TextFormat::simple(FontId::proportional(ABOUT_FONT_LINE), Color32::WHITE));
     job.wrap.max_width = width.max(80.0);
     let g = ui.fonts_mut(|f| f.layout_job(job));
     let ly = head + ABOUT_HEADING_H + ABOUT_HEADING_GAP;
@@ -1361,7 +1377,7 @@ fn draw_about(ui: &mut egui::Ui, panel: Rect, left: f32, top: f32, y: f32, width
     p.galley(Pos2::new(left, ly), g, Color32::WHITE);
     let section = Rect::from_min_max(Pos2::new(left, head), Pos2::new(left + width, ly + h));
     fit.about = Some(head - top);
-    layout.push(format!("about={}:cast={}", rect_text(section), x.extra.cast.len()));
+    layout.push(format!("about={}:cast={}", rect_text(section), cast.len()));
     ABOUT_GAP_TOP + ABOUT_HEADING_H + ABOUT_HEADING_GAP + h
 }
 
@@ -2063,8 +2079,8 @@ mod tests {
         let f = fake();
         let (mut m, t) = ready(&f, ServiceId::Netflix);
         let lines = |m: &Model| {
-            let x = m.details.as_ref().unwrap().data.as_ref().unwrap();
-            (info_lines(x), right_lines(x))
+            let d = m.details.as_ref().unwrap();
+            (info_lines(d.data.as_ref().unwrap()), right_lines(d))
         };
         let text = |s: &str| Fact::Text(s.into());
         let badge = |s: &str| Fact::Badge(s.into());
@@ -2345,20 +2361,60 @@ mod tests {
         assert_eq!(collection(m.details.as_ref().unwrap()).unwrap().cards.len(), 7);
     }
 
+    /// DEF-DETAIL-RIGHTCOL-NF (fix AC 3, 4): a page whose details have no right column data
+    /// (Netflix) shows the cast (first 3, then 更多), genres and traits of its `DetailModal`; after
+    /// a play the details are read again, the right column stays and no `DetailModal` is sent.
+    #[test]
+    fn right_lines_from_detail_modal() {
+        use crate::browse::{Job, Reply};
+        let f = fake();
+        let (mut m, t) = ready(&f, ServiceId::Netflix);
+        m.open_details(ServiceId::Netflix, test_title(&f, "89203"), t);
+        let names = |p: &str, n: usize| (1..=n).map(|i| format!("{p}{i}")).collect::<Vec<_>>();
+        let mut sent = 0;
+        while !m.out.is_empty() {
+            for (job, pgen) in std::mem::take(&mut m.out) {
+                let mut reply = run_job(&f, &job);
+                if let Reply::Similars(Ok(x)) = &mut reply {
+                    sent += 1;
+                    let md = x.modal.get_or_insert_with(Default::default);
+                    (md.cast, md.genres, md.traits) = (names("演員", 13), names("類型", 3), names("性質", 1));
+                }
+                m.apply(Done { job, pgen, reply }, t);
+            }
+        }
+        assert_eq!(sent, 1);
+        let d = m.details.as_ref().unwrap();
+        let x = d.data.as_ref().unwrap();
+        assert!(x.extra.cast.is_empty() && x.extra.genres.is_empty() && x.extra.traits.is_empty(), "nothing in the details");
+        let traits = if x.kind == Kind::Show { "節目性質" } else { "電影性質" };
+        let want = vec![("演員", "演員1, 演員2, 演員3".to_string()), ("類型", "類型1, 類型2, 類型3".to_string()), (traits, "性質1".to_string())];
+        assert_eq!(right_lines(d), want);
+        assert!(cast_more(d));
+        assert_eq!(right_lists(d)[0].len(), 13, "the 關於 section has the whole cast");
+        m.after_play(t);
+        let ran = settle_ran(&mut m, &f, t);
+        assert!(ran.iter().any(|j| matches!(j, Job::Details(_))), "the details are read again");
+        assert_eq!(more_jobs(&ran), 0, "no DetailModal again");
+        let d = m.details.as_ref().unwrap();
+        assert_eq!(right_lines(d), want);
+        assert!(cast_more(d));
+    }
+
     /// REQ-UX-080 (1), (3): the right column lists the first 3 of the cast, then 更多 when there
     /// are more.
     #[test]
     fn cast_three_and_more() {
         let f = fake();
         let (m, _) = coll_open(&f, "89801");
-        let x = m.details.as_ref().unwrap().data.as_ref().unwrap();
-        assert_eq!(x.extra.cast.len(), 13);
-        assert_eq!(right_lines(x)[0], ("演員", "林測試, 陳範例, 王假名".to_string()));
-        assert!(cast_more(x));
+        let d = m.details.as_ref().unwrap();
+        assert_eq!(d.data.as_ref().unwrap().extra.cast.len(), 13);
+        assert_eq!(right_lines(d)[0], ("演員", "林測試, 陳範例, 王假名".to_string()));
+        assert!(cast_more(d));
         let (m, _) = coll_open(&f, "89802");
-        let x = m.details.as_ref().unwrap().data.as_ref().unwrap();
-        assert_eq!(right_lines(x)[0], ("演員", "林測試, 陳範例, 王假名".to_string()));
-        assert!(!cast_more(x));
+        let d = m.details.as_ref().unwrap();
+        assert_eq!(right_lines(d)[0], ("演員", "林測試, 陳範例, 王假名".to_string()));
+        assert!(!cast_more(d));
     }
 
     /// REQ-UX-080 (2), (4): 更多 scrolls to the 關於 section, at most to the end; no request.

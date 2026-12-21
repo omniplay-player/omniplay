@@ -430,7 +430,7 @@ impl DisneyCatalog {
 
     /// GET `url`; returns the `data` object. Connection errors are retried 3 times.
     fn get(&self, what: &str, url: &str) -> Res<Value> {
-        let (code, body) = self.send(what, url, None)?;
+        let (code, body) = self.send(what, url, None, &self.retry)?;
         match code {
             200 => parse_data(what, &body),
             401 => Err(CatalogError::NotLoggedIn(LOGIN)),
@@ -438,12 +438,13 @@ impl DisneyCatalog {
         }
     }
 
-    /// GET `url`, or POST `body` (JSON) to it; returns the status code and the body. Connection
-    /// errors are retried 3 times; after the last one: `Network`.
-    fn send(&self, what: &str, url: &str, body: Option<&str>) -> Res<(u16, String)> {
+    /// GET `url`, or POST `body` (JSON) to it; returns the status code and the body. A connection
+    /// error is retried after each wait of `retry` (GET: `self.retry`, 3 retries); after the
+    /// last one: `Network`.
+    fn send(&self, what: &str, url: &str, body: Option<&str>, retry: &[Duration]) -> Res<(u16, String)> {
         let token = self.token.access_token()?;
         let headers = headers(&token, body.is_some());
-        let attempts = self.retry.len() + 1;
+        let attempts = retry.len() + 1;
         let mut got = None;
         for i in 0..attempts {
             match catalog::inject_check().and_then(|()| self.http.send(url, &headers, body)) {
@@ -452,11 +453,11 @@ impl DisneyCatalog {
                     break;
                 }
                 Err(e) if i + 1 < attempts => {
-                    let d = self.retry[i];
-                    (self.log)(&format!("[disney] {what}: {e}, retry {}/{} in {} ms", i + 1, self.retry.len(), d.as_millis()));
+                    let d = retry[i];
+                    (self.log)(&format!("[disney] {what}: {e}, retry {}/{} in {} ms", i + 1, retry.len(), d.as_millis()));
                     std::thread::sleep(d);
                 }
-                Err(e) => (self.log)(&format!("[disney] {what}: {e}, giving up after {} retries", self.retry.len())),
+                Err(e) => (self.log)(&format!("[disney] {what}: {e}, giving up after {} retries", retry.len())),
             }
         }
         got.ok_or(CatalogError::Network)
@@ -465,7 +466,7 @@ impl DisneyCatalog {
     /// The progress of `pids` (REQ-DSN-041 (2)): one `POST userState` with `{"pids": [...]}`,
     /// then `data.entityStates`, pid to its `progress`. No pid: no request. A failure (no
     /// endpoint, network, an HTTP error, a bad answer) gives no state: the episodes show with no
-    /// progress (REQ-DSN-041 (6)). One log line with the status and the counts only, never a pid,
+    /// progress (REQ-DSN-041 (6)). A connection error is not retried (review N2). One log line with the status and the counts only, never a pid,
     /// an id, the body or the token (REQ-MSV-061). The answer is not kept.
     fn user_states(&self, pids: &[&str]) -> HashMap<String, Value> {
         if pids.is_empty() {
@@ -479,7 +480,8 @@ impl DisneyCatalog {
             }
         };
         let body = json!({ "pids": pids }).to_string();
-        let (status, states) = match self.send("userState", &url, Some(&body)) {
+        // No retry (review N2): the episodes wait for this answer; a failure is no bookmark.
+        let (status, states) = match self.send("userState", &url, Some(&body), &[]) {
             Ok((200, text)) => ("200".to_string(), parse_data("userState", &text).map(|d| entity_states(&d)).unwrap_or_default()),
             Ok((code, _)) => (code.to_string(), HashMap::new()),
             Err(_) => ("none".to_string(), HashMap::new()),
@@ -1024,14 +1026,16 @@ fn episode_id(v: &Value) -> Option<String> {
 /// The bookmark (seconds) of a `progress` object (`personalization.userState.progress`, or the
 /// one of a `userState` entity state) and the runtime (REQ-DSN-041 (4), research 4.3): runtime
 /// − `secondsRemaining`, at least 0; without `secondsRemaining`, runtime × `progressPercentage`
-/// ÷ 100. No progress, no runtime, a percentage of 0, or neither number: None.
+/// ÷ 100. No progress, no runtime, a percentage of 0, a negative number (review N1), or neither
+/// number: None.
 fn bookmark(progress: Option<&Value>, runtime_s: Option<u32>) -> Option<u32> {
     let (p, runtime) = (progress?, f64::from(runtime_s?));
     let percent = p.get("progressPercentage").and_then(Value::as_f64);
-    if percent == Some(0.0) {
+    let left = p.get("secondsRemaining").and_then(Value::as_f64);
+    if percent == Some(0.0) || [percent, left].into_iter().flatten().any(|n| n < 0.0) {
         return None;
     }
-    let at = match p.get("secondsRemaining").and_then(Value::as_f64) {
+    let at = match left {
         Some(left) => runtime - left,
         None => runtime * percent? / 100.0,
     };
@@ -1590,6 +1594,11 @@ mod tests {
         assert_eq!(b(json!({"progressPercentage": 50}), None), None, "no runtime");
         assert_eq!(b(json!({}), Some(2700)), None);
         assert_eq!(b(json!({"progressPercentage": "50"}), Some(2700)), None);
+        // Review N1: a negative number gives no bookmark.
+        assert_eq!(b(json!({"progressPercentage": 50, "secondsRemaining": -10}), Some(2700)), None);
+        assert_eq!(b(json!({"secondsRemaining": -1}), Some(2700)), None);
+        assert_eq!(b(json!({"progressPercentage": -5}), Some(2700)), None);
+        assert_eq!(b(json!({"progressPercentage": -5, "secondsRemaining": 700}), Some(2700)), None);
         assert_eq!(bookmark(None, Some(2700)), None);
     }
 
@@ -1738,6 +1747,9 @@ mod tests {
             let t = make(fail(reply), Session::default(), Ok(TOKEN.into()));
             let p = t.cat.episodes("season-fake-0001", 0).unwrap();
             assert_eq!(p.items.len(), 3);
+            // Review N2: one POST, no retry, also after a connection error.
+            assert_eq!(posted_pids(&t).len(), 1, "{status}");
+            assert_eq!(t.count(), 2, "getSeason and one userState: {status}");
             assert!(p.items.iter().all(|ep| ep.bookmark_s.is_none()));
             let logs = t.logs.lock().unwrap().join("\n");
             assert!(logs.contains(&format!("[disney] userState status={status} pids=3 states=0")), "{logs}");

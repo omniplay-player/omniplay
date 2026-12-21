@@ -427,6 +427,12 @@ impl FakeSource {
                     season: seasons.iter().find(|(_, eps)| eps.iter().any(|e| e.id == id)).map(|(s, _)| s.number),
                     id,
                 }),
+                // REQ-UX-078 (UX-DETAIL-FILL): the info line texts of the fake.
+                extra: {
+                    let text = |k: &str| t.get(k).and_then(Value::as_str).map(str::to_string);
+                    let list = |k: &str| t.get(k).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+                    Box::new(crate::catalog::DetailsExtra { kind_text: text("kind_text"), quality: text("quality"), maturity_reason: text("maturity_reason"), cast: list("cast"), genres: list("genres"), traits: list("traits") })
+                },
             };
             let item = TitleRef { id: id.clone(), kind: card_kind, title, poster: img(t, "poster", 665, 375), runtime_s, bookmark_s: None };
             order.push(id.clone());
@@ -3095,6 +3101,12 @@ impl Model {
         });
         self.send(Job::Details(id.clone()), false);
         if show {
+            // The current episode (REQ-UX-067, 077): the cache of the cards (lead decision 112),
+            // asked for only when the cards have not asked yet, and not for a direct play (the
+            // page is not shown).
+            if !direct {
+                self.want_current(service, vec![id.id.clone()], "details", now);
+            }
             self.send(Job::Seasons(id.clone()), false);
         }
         (id, show)
@@ -3119,7 +3131,9 @@ impl Model {
         let Some(d) = self.details.as_mut() else { return };
         match dir {
             Dir::Left | Dir::Right => {
-                if d.seasons.len() < 2 {
+                // The button row first (REQ-UX-079): on 我的清單, or no season to switch.
+                if d.list_focus || d.seasons.len() < 2 {
+                    self.details_side(dir, now);
                     return;
                 }
                 let i = if dir == Dir::Left { d.season.saturating_sub(1) } else { (d.season + 1).min(d.seasons.len() - 1) };
@@ -6568,10 +6582,15 @@ impl eframe::App for App {
                         eprintln!("{}", crate::browse_scroll::log_line("details", f, crate::theme::detail::EP_H));
                     }
                     let mut drag = details::EpDrag { clicks: !self.flick.no_click, list: None };
-                    let list = details::draw_details(ui, area, &mut self.model, &mut tex, self.scroll.ep.pos(now), &mut drag, now);
+                    let shown = details::draw_details(ui, area, &mut self.model, &mut tex, self.scroll.ep.pos(now), &mut drag, now);
                     self.flick.ep = drag.list;
                     if self.layout_log
-                        && let (Some(l), Some(d)) = (list, self.model.details.as_ref())
+                        && let Some(line) = shown.layout
+                    {
+                        self.layout("details", line);
+                    }
+                    if self.layout_log
+                        && let (Some(l), Some(d)) = (shown.list, self.model.details.as_ref())
                     {
                         // The 我的清單 button (UX-MYLIST): its state, the keyboard focus, its place.
                         let r = l.rect;
@@ -9851,8 +9870,10 @@ mod tests {
         items.iter().map(|t| t.id.as_str()).collect()
     }
 
+    /// The jobs in flight, without the current episode read of a show's details page (REQ-UX-067,
+    /// tested in `browse_details`).
     fn jobs(m: &Model) -> Vec<Job> {
-        m.out.iter().map(|(j, _)| j.clone()).collect()
+        m.out.iter().map(|(j, _)| j.clone()).filter(|j| !matches!(j, Job::Current { .. })).collect()
     }
 
     /// The details reply of the fake for `id`, with its kind set to `kind`.
@@ -9915,7 +9936,7 @@ mod tests {
         assert_eq!(dd.item.kind, Kind::Movie);
         assert!(dd.seasons.is_empty() && dd.episodes.is_empty());
         assert_eq!((dd.seasons_load.clone(), dd.ep_load.clone()), (None, None));
-        assert!(m.out.is_empty(), "{:?}", m.out);
+        assert!(jobs(&m).is_empty(), "{:?}", m.out);
         m.request_play(None, now);
         let play = m.play.take().expect("plays");
         assert_eq!((play.id.id.as_str(), play.title.id.as_str()), (id.as_str(), id.as_str()));
@@ -9935,7 +9956,7 @@ mod tests {
         reply_to(&mut m, |j| matches!(j, Job::Seasons(_)), run_job(&d, &Job::Seasons(key)), now);
         let dd = m.details.as_ref().unwrap();
         assert!(dd.seasons.is_empty() && dd.seasons_load.is_none() && dd.ep_load.is_none());
-        assert!(m.out.is_empty(), "no episodes asked: {:?}", m.out);
+        assert!(jobs(&m).is_empty(), "no episodes asked: {:?}", m.out);
     }
 
     /// T3: card movie, details unknown: the kind stays, no seasons asked.

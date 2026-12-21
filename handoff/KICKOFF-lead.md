@@ -2667,3 +2667,13 @@ triage `docs/triage/DEF-TRAILER-NOID.md`；qa 診斷 `wt/lead-build/qa-trailer-n
 5. **選集（決定 139）** 也從同 1 個 `DetailModal` 回應取 `titleGroupMemberships`。#387 只要把 `DetailModal` 回應的解析結果留給後續使用，不做選集。
 - **補充（2026-12-21，#387 swe-197 的問題）：** 第 3 點的 `opaqueImageFormat` 維持 `"JPG"`，只改 `enableEntityCapabilityStates`。理由：海報解碼只有 JPEG、PNG，改 WEBP 要加 `webp` feature 與改 `poster.rs`；圖片格式只影響回應的圖片網址，不影響卡片數。WEBP 支援另開任務，有需要再排。`Source::similars` 改成 `Source::detail_more`（`DetailModal` 與 `VideoDetailsModalSimilars` 在同 1 個背景工作依序送），trait 包裝 `src/service.rs`、`src/netdelay.rs`、`src/bin/omniplay/commands/browse.rs` 只改簽名，加進 Scope。
 - **決定 139 補充（2026-12-21）：拆成 2 個 PR。** 第 1 段完成（41c49387），第 2 段等 #387（範圍已加 DEF-SIMILAR-IDS，時間變長）。第 1 段先開 PR、審查、合併；Netflix 沒有選集資料時不顯示區塊，所以第 1 段單獨合併不會有半成品畫面。第 2 段另開任務 UX-DETAIL-COLLECTION-NF（REQ-UX-081 (5)、(6)），#387 合併後派。名額先空出來。
+
+## 141. UX-TRAILER-LIST 的資料用 `DetailModal` 的 `supplementalVideosList`（2026-12-21）
+
+依據：`docs/qa/NF-OBS-TRAILER.md`（「預告及更多資訊」區塊的資料是 `unifiedEntities[].supplementalVideosList`，有 `edges`、`pageInfo`）；決定 125 第 2 點、138、140；DEF-TRAILER-NOID 合併（ae538486）後每次開詳細頁已有 1 個 `DetailModal` 回應。
+
+1. **不加請求：** 從同 1 個 `DetailModal` 回應（`DetailsState.modal`）解析 `supplementalVideosList.edges`。不送 `DetailModalTrailers`。`pageInfo.hasNextPage` 是 true 時只列第 1 頁，不另外取下一頁。
+2. **前提：觀察。** `edges[].node` 的鍵名（影片 id、標題、長度、圖片）沒有紀錄。qa 在 #387 的實測租約中加記：影集 81697769 與電影 83162991 的 `supplementalVideosList` 的 `edges` 個數、`node` 的鍵名與型別、`pageInfo` 的值；和 `promoVideo.id` 的關係（是否是第 1 個）。只記鍵名與型別，不記帳號資料。
+3. **派 design-N：** 觀察前先做設計文件、版面與假資料。觀察後在同 1 個 PR 加 Netflix 的解析。
+4. **播放：** 每個項目照決定 119 第 2、3 點與 DEF-TRAILER-NOID 的預告播放路徑，不改 manifest、license 路徑。
+5. **和 UX-DETAIL-COLLECTION-NF 同時開發：** 2 個任務都改 `src/catalog.rs` 的 `DetailModal` 解析與 `src/browse_details.rs`。先合併的不受影響，後合併的由作者合併 main 解衝突。

@@ -223,6 +223,17 @@ pub struct DetailsExtra {
     /// "預告及更多資訊" section). Never logged. Here, not in `Details`: the box keeps
     /// `browse::Reply` small.
     pub trailer_id: Option<String>,
+    /// The "《系列名》選集" section of a movie (UX-DETAIL-COLLECTION, REQ-UX-081): the series name
+    /// and its titles. None: the title is in no series (no section). A show's is not drawn.
+    pub collection: Option<Collection>,
+}
+
+/// The titles of a series (REQ-UX-081): its name and its cards, in the service's order. The cards
+/// are those of the "類似影片" section (`Similar`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Collection {
+    pub name: String,
+    pub cards: Vec<Similar>,
 }
 
 /// An episode named by a show (`Details::current_episode`).

@@ -62,7 +62,7 @@
 
 use crate::browse_relogin::{self, Auth, Auths, Watch};
 use crate::catalog_cache::{self, Cached};
-use crate::catalog::{Billboard, CatalogError, CurrentEp, Details, Episode, Home, Image, Kind, Page, Row, RowId, RowOutcome, Season, TitleRef, PAGE};
+use crate::catalog::{Billboard, CatalogError, CurrentEp, Details, Episode, Home, Image, Kind, Page, Row, RowId, RowOutcome, Season, Similar, TitleRef, PAGE};
 use crate::engine::{self, Engine};
 use crate::playreport::{self, PlayReport};
 use crate::poster::{self, Posters};
@@ -181,6 +181,8 @@ struct FakeTitle {
     content: Option<String>,
     /// `trailer.content` (UX-TRAILER-BTN): what the trailer plays (`FakeSource::trailer_content`).
     trailer: Option<String>,
+    /// `similars` (UX-DETAIL-SIMILAR): ids of other titles of the fake, in order.
+    similars: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -447,7 +449,13 @@ impl FakeSource {
             order.push(id.clone());
             let content = t.get("content").and_then(Value::as_str).map(str::to_string);
             let trailer = details.extra.trailer_id.as_ref().map(|_| jstr(&t["trailer"], "content"));
-            titles.insert(id, FakeTitle { item, details, seasons, content, trailer });
+            let similars = t.get("similars").and_then(Value::as_array).into_iter().flatten().filter_map(jid_value).collect();
+            titles.insert(id, FakeTitle { item, details, seasons, content, trailer, similars });
+        }
+        for (id, t) in &titles {
+            if let Some(s) = t.similars.iter().find(|s| !titles.contains_key(*s)) {
+                bail!("title {id}: unknown similar title {s}");
+            }
         }
         let rows = Arc::new(Self::home_rows(dir, home_file, &titles)?);
         let profiles = if service == ServiceId::Netflix && dir.join(FAKE_PROFILES).exists() { Some(Self::load_profiles(dir, &titles)?) } else { None };
@@ -840,6 +848,28 @@ impl Source for FakeSource {
         eprintln!("[fake] list id={id} add={add} items={}", list.len());
         Ok(add)
     }
+
+    /// The `similars` of title `id` (UX-DETAIL-SIMILAR): each one's card item, the info texts of
+    /// its details (as `catalog::title_facts` gives them) and its synopsis. One line
+    /// `[fake] similars id=<id> n=<n>` per call (one call is one request of the real catalog).
+    /// Failure window op: `similars`.
+    fn similars(&self, id: &str) -> Res<Vec<Similar>> {
+        self.gate("similars")?;
+        let list: Vec<Similar> = self
+            .titles
+            .get(id)
+            .into_iter()
+            .flat_map(|t| &t.similars)
+            .filter_map(|s| self.titles.get(s))
+            .map(|t| {
+                let (d, e) = (&t.details, &t.details.extra);
+                let facts = crate::catalog::TitleFacts { year: d.year, maturity: d.maturity.clone(), maturity_reason: e.maturity_reason.clone(), quality: e.quality.clone(), kind_text: e.kind_text.clone() };
+                Similar { item: t.item.clone(), facts, synopsis: Some(d.synopsis.clone()).filter(|s| !s.is_empty()) }
+            })
+            .collect();
+        eprintln!("[fake] similars id={id} n={}", list.len());
+        Ok(list)
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -951,6 +981,10 @@ impl Source for Injected {
         self.gate("list")?;
         self.inner.set_in_list(id, add)
     }
+    fn similars(&self, id: &str) -> Res<Vec<Similar>> {
+        self.gate("similars")?;
+        self.inner.similars(id)
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -978,6 +1012,9 @@ pub enum Job {
     /// Add `item` to my list (`add`) or remove it (UX-MYLIST, `Source::set_in_list`). Not in a
     /// lane, as `Current`: one per press of the button (the button waits for the reply).
     List { service: ServiceId, item: TitleRef, add: bool },
+    /// The "類似影片" of the details page's title (UX-DETAIL-SIMILAR, `Source::similars`): sent
+    /// once the details are there. Its own lane; the generation of the details page.
+    Similars(TitleKey),
 }
 
 /// Job kind, and the service for the kinds with one lane per service.
@@ -1000,6 +1037,7 @@ impl Job {
             Job::Page { kind, .. } => 8 + NavPage::ALL.iter().position(|k| k == kind).unwrap_or(0),
             Job::Current { .. } => 8 + NavPage::ALL.len(),
             Job::List { .. } => 9 + NavPage::ALL.len(),
+            Job::Similars(_) => 10 + NavPage::ALL.len(),
         }
     }
 
@@ -1046,14 +1084,14 @@ impl Job {
             | Job::PageRow { service: s, .. }
             | Job::Current { service: s, .. }
             | Job::List { service: s, .. } => *s,
-            Job::Details(k) | Job::Seasons(k) | Job::Episodes { season: k, .. } => k.service,
+            Job::Details(k) | Job::Seasons(k) | Job::Episodes { season: k, .. } | Job::Similars(k) => k.service,
         }
     }
 
     fn slot(&self) -> Slot {
         match self {
             Job::Home(_) | Job::Row { .. } | Job::Relogin(_) => Slot::Home,
-            Job::Details(_) | Job::Seasons(_) => Slot::Details,
+            Job::Details(_) | Job::Seasons(_) | Job::Similars(_) => Slot::Details,
             Job::Episodes { .. } => Slot::Episodes,
             Job::Search { .. } => Slot::Search,
             Job::Page { .. } | Job::PageRow { .. } => Slot::Nav,
@@ -1084,6 +1122,7 @@ pub enum Reply {
     Current(Res<Vec<(String, CurrentEp)>>),
     /// Whether the title is in my list after the change (UX-MYLIST).
     List(Res<bool>),
+    Similars(Res<Vec<Similar>>),
 }
 
 /// A finished request: the job, the generation it was sent with, and the result.
@@ -1106,6 +1145,7 @@ pub(crate) fn run_job(src: &dyn Source, job: &Job) -> Reply {
         Job::PageRow { row, from, .. } => Reply::Row(src.row_op(row, *from, HOME_ROWS, PER_ROW)),
         Job::Current { ids, .. } => Reply::Current(src.current(ids)),
         Job::List { item, add, .. } => Reply::List(src.set_in_list(&item.id, *add)),
+        Job::Similars(k) => Reply::Similars(src.similars(&k.id)),
     }
 }
 
@@ -1121,6 +1161,7 @@ fn error_reply(job: &Job, e: CatalogError) -> Reply {
         Job::PageRow { .. } => Reply::Row(Err(e)),
         Job::Current { .. } => Reply::Current(Err(e)),
         Job::List { .. } => Reply::List(Err(e)),
+        Job::Similars(_) => Reply::Similars(Err(e)),
     }
 }
 
@@ -1508,6 +1549,8 @@ pub struct DetailsState {
     /// Loaded for a direct play from the home page (DEF-PLAY-OPENS-DETAIL, lead decision 133):
     /// only data, not on the page stack. The play ends back on the home page.
     pub direct: bool,
+    /// The "類似影片" section (UX-DETAIL-SIMILAR, `browse_similar`).
+    pub similar: crate::browse_similar::Similars,
 }
 
 impl DetailsState {
@@ -1615,6 +1658,10 @@ pub struct Model {
     pub cur: HashMap<TitleKey, Cur>,
     /// My list (UX-MYLIST, `browse_home`): the services that have one, the changes in flight.
     pub lists: Lists,
+    /// The details pages under the shown one, oldest first (UX-DETAIL-SIMILAR: a "類似影片" card
+    /// opens its details page over the one it is on). One per `PageKind::Details` of `stack`
+    /// below the top; `back` brings the last one back.
+    pub details_prev: Vec<DetailsState>,
 }
 
 /// The current episode of a show card (`Model::cur`).
@@ -1705,6 +1752,7 @@ impl Model {
             nav: NavState::default(),
             cur: HashMap::new(),
             lists: Lists::default(),
+            details_prev: Vec::new(),
         };
         // Held services have no profile yet: no page of theirs opens before `load_service`.
         m.nav.held = held.iter().copied().filter(|s| list.contains(s)).collect();
@@ -1797,6 +1845,7 @@ impl Model {
             self.bump(Slot::Details);
             self.bump(Slot::Episodes);
             self.details = None;
+            self.details_prev.clear();
             self.stack.retain(|p| *p != PageKind::Details);
         }
         self.added.retain(|s| *s != service);
@@ -1932,6 +1981,7 @@ impl Model {
             (Job::PageRow { service, index, from, .. }, Reply::Row(r)) => self.row_done(service, index, from, r, now),
             (Job::Current { service, ids }, Reply::Current(r)) => self.current_done(service, ids, r, now),
             (Job::List { service, item, add }, Reply::List(r)) => self.list_done(service, item, add, r, now),
+            (Job::Similars(k), Reply::Similars(r)) => self.similars_done(k, r, now),
             (j, r) => self.log(now, format!("reply does not match its job: {j:?} {r:?}")),
         }
     }
@@ -2330,6 +2380,7 @@ impl Model {
         };
         if trailer_line {
             self.trailer_detail_log();
+            self.similars_request(now);
         }
         self.log(now, line);
         if let Some((kind, card, id)) = changed {
@@ -3096,6 +3147,36 @@ impl Model {
         self.details.take().map(|d| d.key.id).unwrap_or_default()
     }
 
+    /// Back on the details page under the one closed (UX-DETAIL-SIMILAR): it comes back with its
+    /// season, focus and sections. Requests of the closed page not sent yet are dropped; a part
+    /// of the page under it that was still loading is asked for again (its reply was dropped by
+    /// the generation of the page over it).
+    fn details_resume(&mut self, now: Instant) {
+        self.out.retain(|(j, _)| !matches!(j.slot(), Slot::Details | Slot::Episodes));
+        let Some(mut d) = self.details_prev.pop() else { return };
+        let k = d.key.clone();
+        let (details, seasons, episodes) = (d.load == Load::Loading, d.seasons_load == Some(Load::Loading), d.ep_load == Some(Load::Loading));
+        let season = d.seasons.get(d.season).map(|s| key(d.key.service, &s.id));
+        if episodes {
+            d.episodes.clear();
+        }
+        let similars = d.similar.resume();
+        self.details = Some(d);
+        self.log(now, format!("page=details resume id={}", k.id));
+        if details {
+            self.send(Job::Details(k.clone()), false);
+        }
+        if seasons {
+            self.send(Job::Seasons(k.clone()), false);
+        }
+        if let Some(season) = season.filter(|_| episodes && !seasons) {
+            self.send(Job::Episodes { season, from: 0 }, false);
+        }
+        if similars {
+            self.send(Job::Similars(k), false);
+        }
+    }
+
     pub fn open_details(&mut self, service: ServiceId, t: TitleRef, now: Instant) {
         let (id, show) = self.load_details(service, t, false, now);
         self.stack.push(PageKind::Details);
@@ -3131,6 +3212,7 @@ impl Model {
             list_focus: false,
             trailer_focus: false,
             direct,
+            similar: crate::browse_similar::Similars::NotAsked,
         });
         self.send(Job::Details(id.clone()), false);
         if show {
@@ -3261,6 +3343,10 @@ impl Model {
                 self.bump(Slot::Episodes);
                 self.details = None;
                 self.play_when_ready = None;
+                // The details page under it (UX-DETAIL-SIMILAR) comes back as it was.
+                if self.stack.last() == Some(&PageKind::Details) {
+                    self.details_resume(now);
+                }
             }
             PageKind::Search => {
                 self.bump_search();
@@ -10233,7 +10319,8 @@ mod tests {
     /// The jobs in flight, without the current episode read of a show's details page (REQ-UX-067,
     /// tested in `browse_details`).
     fn jobs(m: &Model) -> Vec<Job> {
-        m.out.iter().map(|(j, _)| j.clone()).filter(|j| !matches!(j, Job::Current { .. })).collect()
+        // Not the card cache, nor the 類似影片 of the page (UX-DETAIL-SIMILAR, after the details).
+        m.out.iter().map(|(j, _)| j.clone()).filter(|j| !matches!(j, Job::Current { .. } | Job::Similars(_))).collect()
     }
 
     /// The details reply of the fake for `id`, with its kind set to `kind`.
@@ -10328,7 +10415,7 @@ mod tests {
         reply_to(&mut m, |j| matches!(j, Job::Details(_)), details_as(&d, SHOWKIND, Kind::Unknown), now);
         assert_eq!(m.details.as_ref().unwrap().item.kind, Kind::Movie);
         assert_eq!(m.details.as_ref().unwrap().seasons_load, None);
-        assert!(m.out.is_empty(), "{:?}", m.out);
+        assert!(jobs(&m).is_empty(), "{:?}", m.out);
         assert!(!m.logs.iter().any(|l| l.contains("(card=")), "{:?}", m.logs);
     }
 

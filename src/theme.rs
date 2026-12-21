@@ -630,6 +630,48 @@ pub mod detail {
     pub const TRAILER_SECTION_H: f32 = TRAILER_GAP + TRAILER_HEADING_H + TRAILER_GAP + TRAILER_H + TRAILER_TITLE_GAP + TRAILER_TITLE_H;
 }
 
+/// The "類似影片" section of the details page (UX-DETAIL-SIMILAR, `browse_similar`). Values:
+/// `docs/design/UX-DETAIL-SIMILAR.md` section 1. Logical pixels.
+pub mod similar {
+    use eframe::egui::Color32;
+
+    /// Space above the section (under the episode list, or the synopsis and trailer of a movie).
+    pub const GAP_TOP: f32 = 32.0;
+    /// Heading line ("類似影片", 22px) and the space under it: 32 + 12.
+    pub const HEADING_LINE: f32 = 32.0;
+    pub const HEADING_H: f32 = 44.0;
+    pub const FONT_HEADING: f32 = 22.0;
+    /// Cards per row, and the space between cards (across and down).
+    pub const COLS: usize = 3;
+    pub const CARD_GAP: f32 = 16.0;
+    /// Card fill, and under the mouse.
+    pub const CARD_BG: Color32 = Color32::from_gray(47);
+    pub const CARD_BG_HOVER: Color32 = Color32::from_gray(64);
+    pub const RADIUS_CARD: f32 = 4.0;
+    /// Picture placeholder (as an episode still), and the title on it (16px).
+    pub const THUMB_BG: Color32 = Color32::from_gray(70);
+    pub const FONT_THUMB_TITLE: f32 = 16.0;
+    /// Text at the top right of the picture: kind text or length (13px, white on a dark box).
+    pub const FONT_CORNER: f32 = 13.0;
+    pub const CORNER_BG: Color32 = Color32::from_black_alpha(170);
+    pub const CORNER_MARGIN: f32 = 6.0;
+    pub const CORNER_PAD: f32 = 6.0;
+    pub const RADIUS_CORNER: f32 = 3.0;
+    /// Inner side padding of the info line and synopsis.
+    pub const SIDE_PAD: f32 = 12.0;
+    /// Info line (rating box, quality box, year): space above it, its height.
+    pub const INFO_PAD: f32 = 12.0;
+    pub const FACT_ROW_H: f32 = 26.0;
+    /// Synopsis: space above it, font, colour, rows kept (each `SYN_LINE_H` high).
+    pub const SYN_GAP: f32 = 8.0;
+    pub const FONT_SYNOPSIS: f32 = 14.0;
+    pub const SYNOPSIS: Color32 = Color32::from_gray(210);
+    pub const SYN_ROWS: usize = 4;
+    pub const SYN_LINE_H: f32 = 20.0;
+    /// Space under the synopsis rows.
+    pub const CARD_PAD_BOTTOM: f32 = 12.0;
+}
+
 pub mod profile {
     use eframe::egui::Color32;
 

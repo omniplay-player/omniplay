@@ -396,6 +396,8 @@ enum Hit {
     Season(usize),
     Episode(usize),
     Trailer,
+    /// A card of the "類似影片" section (UX-DETAIL-SIMILAR).
+    Similar(usize),
 }
 
 /// The 16:9 `uv` that covers `r` (cut at the top and bottom, or at the sides).
@@ -476,7 +478,7 @@ pub struct Shown {
 
 /// One info line (`info_lines`) from (`x`, `y`): its parts `FACT_GAP` apart, centred on the line.
 /// Returns its height.
-fn draw_facts(p: &egui::Painter, x: f32, y: f32, facts: &[Fact]) -> f32 {
+pub(crate) fn draw_facts(p: &egui::Painter, x: f32, y: f32, facts: &[Fact]) -> f32 {
     let galleys: Vec<_> = facts
         .iter()
         .map(|f| match f {
@@ -702,6 +704,9 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
     names.push(format!("episode={} right={}", if episode.is_some() { "yes" } else { "no" }, if right.is_empty() { "-".to_string() } else { right.iter().map(|(l, _)| *l).collect::<Vec<_>>().join(",") }));
     layout.extend(names);
     let trailer = x.extra.trailer_id.is_some();
+    // The "類似影片" section (UX-DETAIL-SIMILAR) under the episode list, or under the synopsis
+    // and trailer of a movie (docs/design/UX-DETAIL-SIMILAR.md section 2).
+    let similar = d.similar.cards();
     if d.item.kind != Kind::Show {
         if trailer {
             let (r, clicked) = draw_trailer(ui, left, y - 16.0, d.trailer_focus);
@@ -710,6 +715,12 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
                 hit = Some(Hit::Trailer);
             }
         }
+        let top = drag.trailer.map_or(y - 16.0, |r| r.bottom());
+        let s = crate::browse_similar::draw_section(ui, panel, left, top, wrap, d.key.service, similar, tex);
+        if let Some(i) = s.clicked {
+            hit = Some(Hit::Similar(i));
+        }
+        layout.push(s.layout);
         shown.layout = Some(layout.join(" "));
         return apply(m, hit, None, now, shown);
     }
@@ -751,11 +762,16 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
         },
     };
     layout.push(format!("season={season}"));
-    shown.layout = Some(layout.join(" "));
     y += 44.0;
     // The trailer section under the list (REQ-UX-072): the list ends above it.
     let below = if trailer { TRAILER_SECTION_H } else { 0.0 };
-    let list = Rect::from_min_max(Pos2::new(left, y), Pos2::new(panel.right() - MARGIN, (panel.bottom() - 8.0 - below).max(y + EP_H)));
+    let mut bottom = (panel.bottom() - 8.0 - below).max(y + EP_H);
+    if !similar.is_empty() {
+        // Until the whole page scrolls (UX-DETAIL-EPROWS): the list as high as its episodes, the
+        // section under it.
+        bottom = bottom.min(y + d.episodes.len().max(1) as f32 * EP_H);
+    }
+    let list = Rect::from_min_max(Pos2::new(left, y), Pos2::new(panel.right() - MARGIN, bottom));
     if trailer {
         let (r, clicked) = draw_trailer(ui, left, list.bottom(), d.trailer_focus);
         drag.trailer = Some(r);
@@ -763,6 +779,13 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
             hit = Some(Hit::Trailer);
         }
     }
+    let top = drag.trailer.map_or(list.bottom(), |r| r.bottom());
+    let s = crate::browse_similar::draw_section(ui, panel, left, top, wrap, d.key.service, similar, tex);
+    if let Some(i) = s.clicked {
+        hit = Some(Hit::Similar(i));
+    }
+    layout.push(s.layout);
+    shown.layout = Some(layout.join(" "));
     let vis = ((list.height() / EP_H) as usize).max(1);
     match &d.ep_load {
         Some(Load::Loading) => {
@@ -863,6 +886,7 @@ fn apply(m: &mut Model, hit: Option<Hit>, vis: Option<usize>, now: Instant, show
         }
         Some(Hit::Episode(i)) => m.request_play(Some(i), now),
         Some(Hit::Trailer) => m.trailer_press(now),
+        Some(Hit::Similar(i)) => m.similar_open(i, now),
         None => {}
     }
     shown

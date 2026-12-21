@@ -1,0 +1,282 @@
+{
+ "titles": [
+  {
+   "id": 89701,
+   "kind": "movie",
+   "title": "類似測試電影",
+   "synopsis": "虛構的電影「類似測試電影」的簡介，用來檢查類似影片卡片的簡介最多 4 行，超過的部分截斷。這一段文字故意寫得比較長，讓卡片的簡介可以排滿 4 行以上（UX-DETAIL-SIMILAR）。",
+   "year": 2025,
+   "maturity": "13+",
+   "runtime_s": 6060,
+   "poster": "posters/p01.png",
+   "backdrop": "backdrops/b1.png",
+   "quality": "高畫質",
+   "similars": [
+    89711,
+    89712,
+    89713,
+    89714,
+    89715,
+    89716,
+    89717
+   ]
+  },
+  {
+   "id": 89702,
+   "kind": "show",
+   "title": "類似測試影集",
+   "synopsis": "虛構的影集「類似測試影集」的簡介，用來檢查類似影片卡片的簡介最多 4 行，超過的部分截斷。這一段文字故意寫得比較長，讓卡片的簡介可以排滿 4 行以上（UX-DETAIL-SIMILAR）。",
+   "year": 2024,
+   "maturity": "16+",
+   "runtime_s": null,
+   "poster": "posters/p02.png",
+   "backdrop": "backdrops/b0.png",
+   "kind_text": "迷你影集",
+   "seasons": [
+    {
+     "id": 897021,
+     "number": 1,
+     "short_name": "第 1 季",
+     "episodes": [
+      {
+       "id": 89702101,
+       "number": 1,
+       "title": "類似測試 1-1",
+       "runtime_s": 2700,
+       "still": "posters/p02.png",
+       "synopsis": "虛構的第 1 季第 1 集簡介（UX-DETAIL-SIMILAR）。"
+      },
+      {
+       "id": 89702102,
+       "number": 2,
+       "title": "類似測試 1-2",
+       "runtime_s": 2700,
+       "still": "posters/p03.png",
+       "synopsis": "虛構的第 1 季第 2 集簡介（UX-DETAIL-SIMILAR）。"
+      },
+      {
+       "id": 89702103,
+       "number": 3,
+       "title": "類似測試 1-3",
+       "runtime_s": 2700,
+       "still": "posters/p04.png",
+       "synopsis": "虛構的第 1 季第 3 集簡介（UX-DETAIL-SIMILAR）。"
+      }
+     ]
+    }
+   ],
+   "similars": [
+    89711,
+    89714,
+    89712
+   ]
+  },
+  {
+   "id": 89703,
+   "kind": "movie",
+   "title": "類似測試無資料",
+   "synopsis": "虛構的電影「類似測試無資料」的簡介，用來檢查類似影片卡片的簡介最多 4 行，超過的部分截斷。這一段文字故意寫得比較長，讓卡片的簡介可以排滿 4 行以上（UX-DETAIL-SIMILAR）。",
+   "year": 2023,
+   "maturity": "普遍級",
+   "runtime_s": 2700,
+   "poster": "posters/p03.png",
+   "backdrop": "backdrops/b1.png"
+  },
+  {
+   "id": 89711,
+   "kind": "show",
+   "title": "類似目標一",
+   "synopsis": "虛構的影集「類似目標一」的簡介，用來檢查類似影片卡片的簡介最多 4 行，超過的部分截斷。這一段文字故意寫得比較長，讓卡片的簡介可以排滿 4 行以上（UX-DETAIL-SIMILAR）。",
+   "year": 2024,
+   "maturity": "16+",
+   "runtime_s": null,
+   "poster": "posters/p04.png",
+   "backdrop": "backdrops/b0.png",
+   "kind_text": "迷你影集",
+   "quality": "高畫質",
+   "maturity_reason": "暴力",
+   "seasons": [
+    {
+     "id": 897111,
+     "number": 1,
+     "short_name": "第 1 季",
+     "episodes": [
+      {
+       "id": 89711101,
+       "number": 1,
+       "title": "類似測試 1-1",
+       "runtime_s": 2700,
+       "still": "posters/p02.png",
+       "synopsis": "虛構的第 1 季第 1 集簡介（UX-DETAIL-SIMILAR）。"
+      },
+      {
+       "id": 89711102,
+       "number": 2,
+       "title": "類似測試 1-2",
+       "runtime_s": 2700,
+       "still": "posters/p03.png",
+       "synopsis": "虛構的第 1 季第 2 集簡介（UX-DETAIL-SIMILAR）。"
+      }
+     ]
+    }
+   ],
+   "similars": [
+    89701,
+    89702
+   ]
+  },
+  {
+   "id": 89712,
+   "kind": "movie",
+   "title": "類似目標二",
+   "synopsis": "虛構的電影「類似目標二」的簡介，用來檢查類似影片卡片的簡介最多 4 行，超過的部分截斷。這一段文字故意寫得比較長，讓卡片的簡介可以排滿 4 行以上（UX-DETAIL-SIMILAR）。",
+   "year": 2023,
+   "maturity": "13+",
+   "runtime_s": 7620,
+   "poster": "posters/p05.png",
+   "backdrop": "backdrops/b1.png",
+   "quality": "高畫質"
+  },
+  {
+   "id": 89713,
+   "kind": "show",
+   "title": "類似目標三",
+   "synopsis": "虛構的影集「類似目標三」的簡介，用來檢查類似影片卡片的簡介最多 4 行，超過的部分截斷。這一段文字故意寫得比較長，讓卡片的簡介可以排滿 4 行以上（UX-DETAIL-SIMILAR）。",
+   "year": 2022,
+   "maturity": "18+",
+   "runtime_s": null,
+   "poster": "posters/p06.png",
+   "backdrop": "backdrops/b0.png",
+   "kind_text": "共 16 集",
+   "seasons": [
+    {
+     "id": 897131,
+     "number": 1,
+     "short_name": "第 1 季",
+     "episodes": [
+      {
+       "id": 89713101,
+       "number": 1,
+       "title": "類似測試 1-1",
+       "runtime_s": 2700,
+       "still": "posters/p02.png",
+       "synopsis": "虛構的第 1 季第 1 集簡介（UX-DETAIL-SIMILAR）。"
+      },
+      {
+       "id": 89713102,
+       "number": 2,
+       "title": "類似測試 1-2",
+       "runtime_s": 2700,
+       "still": "posters/p03.png",
+       "synopsis": "虛構的第 1 季第 2 集簡介（UX-DETAIL-SIMILAR）。"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": 89714,
+   "kind": "movie",
+   "title": "類似目標四",
+   "synopsis": "虛構的電影「類似目標四」的簡介，用來檢查類似影片卡片的簡介最多 4 行，超過的部分截斷。這一段文字故意寫得比較長，讓卡片的簡介可以排滿 4 行以上（UX-DETAIL-SIMILAR）。",
+   "year": 2021,
+   "maturity": "普遍級",
+   "runtime_s": 2700,
+   "poster": "posters/p07.png",
+   "backdrop": "backdrops/b1.png"
+  },
+  {
+   "id": 89715,
+   "kind": "show",
+   "title": "類似目標五",
+   "synopsis": "虛構的影集「類似目標五」的簡介，用來檢查類似影片卡片的簡介最多 4 行，超過的部分截斷。這一段文字故意寫得比較長，讓卡片的簡介可以排滿 4 行以上（UX-DETAIL-SIMILAR）。",
+   "year": 2020,
+   "maturity": "7+",
+   "runtime_s": null,
+   "poster": "posters/p08.png",
+   "backdrop": "backdrops/b0.png",
+   "kind_text": "2 季",
+   "quality": "高畫質",
+   "seasons": [
+    {
+     "id": 897151,
+     "number": 1,
+     "short_name": "第 1 季",
+     "episodes": [
+      {
+       "id": 89715101,
+       "number": 1,
+       "title": "類似測試 1-1",
+       "runtime_s": 2700,
+       "still": "posters/p02.png",
+       "synopsis": "虛構的第 1 季第 1 集簡介（UX-DETAIL-SIMILAR）。"
+      }
+     ]
+    },
+    {
+     "id": 897152,
+     "number": 2,
+     "short_name": "第 2 季",
+     "episodes": [
+      {
+       "id": 89715201,
+       "number": 1,
+       "title": "類似測試 2-1",
+       "runtime_s": 2700,
+       "still": "posters/p03.png",
+       "synopsis": "虛構的第 2 季第 1 集簡介（UX-DETAIL-SIMILAR）。"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": 89716,
+   "kind": "movie",
+   "title": "類似目標六",
+   "synopsis": "虛構的電影「類似目標六」的簡介，用來檢查類似影片卡片的簡介最多 4 行，超過的部分截斷。這一段文字故意寫得比較長，讓卡片的簡介可以排滿 4 行以上（UX-DETAIL-SIMILAR）。",
+   "year": 2019,
+   "maturity": "16+",
+   "runtime_s": 5400,
+   "poster": "posters/p09.png",
+   "backdrop": "backdrops/b1.png"
+  },
+  {
+   "id": 89717,
+   "kind": "show",
+   "title": "類似目標七",
+   "synopsis": "虛構的影集「類似目標七」的簡介，用來檢查類似影片卡片的簡介最多 4 行，超過的部分截斷。這一段文字故意寫得比較長，讓卡片的簡介可以排滿 4 行以上（UX-DETAIL-SIMILAR）。",
+   "year": 2026,
+   "maturity": "13+",
+   "runtime_s": null,
+   "poster": "posters/p10.png",
+   "backdrop": "backdrops/b0.png",
+   "kind_text": "限定影集",
+   "seasons": [
+    {
+     "id": 897171,
+     "number": 1,
+     "short_name": "第 1 季",
+     "episodes": [
+      {
+       "id": 89717101,
+       "number": 1,
+       "title": "類似測試 1-1",
+       "runtime_s": 2700,
+       "still": "posters/p02.png",
+       "synopsis": "虛構的第 1 季第 1 集簡介（UX-DETAIL-SIMILAR）。"
+      },
+      {
+       "id": 89717102,
+       "number": 2,
+       "title": "類似測試 1-2",
+       "runtime_s": 2700,
+       "still": "posters/p03.png",
+       "synopsis": "虛構的第 1 季第 2 集簡介（UX-DETAIL-SIMILAR）。"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

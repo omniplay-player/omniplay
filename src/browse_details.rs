@@ -59,13 +59,13 @@ use crate::catalog::{CurrentEp, Details, Episode, Image, Kind};
 use crate::playreport::start_position_s;
 use crate::browse_similar::Section;
 use crate::service::TitleKey;
-use crate::theme::about::{FONT_HEADING as ABOUT_FONT_HEADING, FONT_LINE as ABOUT_FONT_LINE, GAP_TOP as ABOUT_GAP_TOP, HEADING_GAP as ABOUT_HEADING_GAP, HEADING_H as ABOUT_HEADING_H, LABEL as ABOUT_LABEL, MORE_RING_PAD, MORE_RING_RADIUS};
+use crate::theme::about::{FONT_HEADING as ABOUT_FONT_HEADING, FONT_LINE as ABOUT_FONT_LINE, GAP_TOP as ABOUT_GAP_TOP, HEADING_GAP as ABOUT_HEADING_GAP, HEADING_H as ABOUT_HEADING_H, LABEL as ABOUT_LABEL, MORE_RING_RADIUS};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use std::time::Instant;
 
 // Style constants (colours, font sizes, margins, radii, sizes) live in `theme::detail`.
 use crate::theme::detail::{
-    ep_band, hero_band, EpBand, Hero, ACCENT, BADGE_PAD, BADGE_RING, BUTTON_GAP, BUTTON_H, CLOSE_BG, CLOSE_BG_HOVER, CLOSE_D, CLOSE_H, CLOSE_ICON, CLOSE_MARGIN, CLOSE_STROKE, CLOSE_W, CLOSE_X, COL_GAP, DIM, EP_BAR_H, EP_BG_CURRENT, EP_ERROR_H, EP_FOCUS_RING, EP_H, EP_HEAD_BOTTOM, EP_HEAD_H, EP_HEAD_TOP, EP_LINE, EP_PAD, EP_PLAY, EP_PLAY_BG, EP_PLAY_FG, EP_PLAY_ICON,
+    ep_band, hero_band, EpBand, Hero, ACCENT, BADGE_PAD, BADGE_RING, BUTTON_GAP, BUTTON_H, CLOSE_BG, CLOSE_BG_HOVER, CLOSE_D, CLOSE_H, CLOSE_ICON, CLOSE_MARGIN, CLOSE_STROKE, CLOSE_W, CLOSE_X, COL_GAP, DIM, FOCUS, FOCUS_GAP, FOCUS_W, EP_BAR_H, EP_BG_CURRENT, EP_ERROR_H, EP_H, EP_HEAD_BOTTOM, EP_HEAD_H, EP_HEAD_TOP, EP_LINE, EP_PAD, EP_PLAY, EP_PLAY_BG, EP_PLAY_FG, EP_PLAY_ICON,
     EP_STATUS_H, EP_SUB, EP_SYNOPSIS_LINE, EP_SYNOPSIS_TOP, EP_TEXT_GAP, EP_TEXT_RIGHT, EP_TITLE_TOP, EP_TRACK, EP_WATCHED, FACT, FACT_GAP, FACT_LINE_GAP, FONT_BADGE, FONT_EP_HEAD, FONT_EP_LEN, FONT_EP_NUM, FONT_EP_SYNOPSIS, FONT_EP_TITLE, FONT_FACT, FONT_HEADING, FONT_PLAY,
     FONT_PROGRESS, FONT_RIGHT, FONT_SEASON, FONT_STATUS, FONT_SYNOPSIS, FONT_TITLE, HERO_BG, HERO_LEFT, HERO_SHADE, LEFT_COL, LOGO_MAX_H, LOGO_W, MARGIN, PAGE_BOTTOM, PANEL_BG, PANEL_TOP, PLAY_BG, PLAY_BG_HOVER, PLAY_FG, PLAY_ICON, PLAY_MIN_W, PLAY_PAD, PROGRESS_GAP, PROGRESS_H,
     PROGRESS_TEXT, PROGRESS_TEXT_GAP, PROGRESS_W, RADIUS_BADGE, RADIUS_BUTTON_FOCUS, RADIUS_EP, RADIUS_PANEL, RADIUS_STILL, RIGHT_LINE_GAP, ROUND, ROUND_BG, ROUND_BG_HOVER, ROUND_ICON, ROUND_RING, SCRIM, STILL_BG, STILL_SHADE, TITLE_GAP, TRACK,
@@ -765,7 +765,7 @@ fn draw_trailers(
         let g = ui.fonts_mut(|f| f.layout_job(job));
         p.galley(Pos2::new(item.left(), thumb.bottom() + TRAILER_TITLE_GAP), g, Color32::WHITE);
         if focus == Some(i) {
-            p.rect_stroke(item.expand(4.0), RADIUS_BUTTON_FOCUS, Stroke::new(2.0, ACCENT), StrokeKind::Outside);
+            p.rect_stroke(item.expand(FOCUS_GAP), RADIUS_STILL + FOCUS_GAP, Stroke::new(FOCUS_W, FOCUS), StrokeKind::Outside);
         }
     }
     (rects, clicked)
@@ -899,6 +899,27 @@ fn tail_rect(g: &egui::Galley, n: usize, font: f32) -> Option<Rect> {
     r
 }
 
+/// A keyboard focus ring drawn in a frame (`docs/design/UX-DETAIL-FOCUS.md` 4): the element,
+/// the ring's outer edge, its corner radius (None: a circle).
+struct FocusRing {
+    element: &'static str,
+    outer: Rect,
+    radius: Option<f32>,
+}
+
+/// The `ring_at=` and `ring=` fields of the `[ui] layout details` line: each ring drawn
+/// (`<element>:<outer edge>:<radius or round>`, `;` between them; play and the focused episode
+/// line have one together, UX-DETAIL-EPROWS 2), then as the home page's `ring=<width>:<rrggbbaa>`.
+/// `-` without a ring.
+fn ring_text(rings: &[FocusRing]) -> String {
+    if rings.is_empty() {
+        return "ring_at=- ring=-".to_string();
+    }
+    let at: Vec<String> = rings.iter().map(|f| format!("{}:{}:{}", f.element, rect_text(f.outer), f.radius.map_or("round".to_string(), |x| format!("{x:.0}")))).collect();
+    let [r, g, b, a] = FOCUS.to_srgba_unmultiplied();
+    format!("ring_at={} ring={FOCUS_W:.0}:{r:02x}{g:02x}{b:02x}{a:02x}", at.join(";"))
+}
+
 fn rgb(c: Color32) -> String {
     format!("{},{},{}", c.r(), c.g(), c.b())
 }
@@ -994,7 +1015,8 @@ fn draw_episode(ui: &egui::Ui, r: Rect, e: &Episode, img: Option<egui::TextureId
         p.galley(Pos2::new(tx, r.top() + EP_SYNOPSIS_TOP), sg, EP_SUB);
     }
     if s.focused {
-        p.rect_stroke(r, RADIUS_EP, Stroke::new(2.0, EP_FOCUS_RING), StrokeKind::Inside);
+        // Inside: the lines touch, a ring outside would cover the next line.
+        p.rect_stroke(r, RADIUS_EP, Stroke::new(FOCUS_W, FOCUS), StrokeKind::Inside);
     }
     bar
 }
@@ -1098,6 +1120,7 @@ fn content(ui: &mut egui::Ui, panel: Rect, top: f32, pg: &Page, tex: &mut dyn Fn
     // Progress line (REQ-UX-077): bar and minutes, centred on one line above the buttons.
     let mut title_bottom = row_top - TITLE_GAP;
     let mut layout = vec![format!("[ui] layout details id={}", d.key.id)];
+    let mut rings = Vec::new();
     match &pg.progress {
         Some((f, text)) => {
             let g = p.layout_no_wrap(text.clone(), FontId::proportional(FONT_PROGRESS), PROGRESS_TEXT);
@@ -1179,11 +1202,21 @@ fn content(ui: &mut egui::Ui, panel: Rect, top: f32, pg: &Page, tex: &mut dyn Fn
         }
         // The keyboard focus (`Tab`, `←` `→`): a ring on the focused button (none while the
         // trailer item has it, UX-TRAILER-BTN).
+        // `FOCUS_GAP` between the button and the ring: the play button is white (design 2).
         if let Some(r) = kinds.iter().position(|k| *k == focus).filter(|_| !d.trailer_focus && !d.more_focus).map(|i| rects[i]) {
-            match focus {
-                RowButton::Play => p.rect_stroke(r, RADIUS_BUTTON_FOCUS, Stroke::new(2.0, ACCENT), StrokeKind::Outside),
-                _ => p.circle_stroke(r.center(), ROUND / 2.0 + 3.0, Stroke::new(2.0, ACCENT)),
-            };
+            let stroke = Stroke::new(FOCUS_W, FOCUS);
+            rings.push(match focus {
+                RowButton::Play => {
+                    let radius = RADIUS_BUTTON_FOCUS + FOCUS_GAP;
+                    p.rect_stroke(r.expand(FOCUS_GAP), radius, stroke, StrokeKind::Outside);
+                    FocusRing { element: focus.name(), outer: r.expand(FOCUS_GAP + FOCUS_W), radius: Some(radius) }
+                }
+                _ => {
+                    let rad = ROUND / 2.0 + FOCUS_GAP + FOCUS_W / 2.0;
+                    p.circle_stroke(r.center(), rad, stroke);
+                    FocusRing { element: focus.name(), outer: Rect::from_center_size(r.center(), Vec2::splat(2.0 * (rad + FOCUS_W / 2.0))), radius: None }
+                }
+            });
         }
         layout.push(format!("buttons={} focus={}", parts.join(";"), focus.name()));
     }
@@ -1260,7 +1293,8 @@ fn content(ui: &mut egui::Ui, panel: Rect, top: f32, pg: &Page, tex: &mut dyn Fn
                 p.hline(r.x_range(), r.bottom() - 1.0, Stroke::new(1.0, Color32::WHITE));
             }
             if d.more_focus {
-                p.rect_stroke(r.expand(MORE_RING_PAD), MORE_RING_RADIUS, Stroke::new(2.0, ACCENT), StrokeKind::Outside);
+                p.rect_stroke(r.expand(FOCUS_GAP), MORE_RING_RADIUS, Stroke::new(FOCUS_W, FOCUS), StrokeKind::Outside);
+                rings.push(FocusRing { element: "more", outer: r.expand(FOCUS_GAP + FOCUS_W), radius: Some(MORE_RING_RADIUS) });
             }
             fit.more = Some((r.top() - top, r.bottom() - top));
             more = format!("{}:{}", rect_text(r), if d.more_focus { "focus" } else if resp.hovered() { "hover" } else { "-" });
@@ -1277,8 +1311,9 @@ fn content(ui: &mut egui::Ui, panel: Rect, top: f32, pg: &Page, tex: &mut dyn Fn
     // sections (similar titles, ...) go here, in the same scroll range.
     if d.item.kind != Kind::Show {
         fit.head = info_bottom - top;
-        let end = below(ui, panel, left, top, info_bottom, d, tex, drag, &mut fit, &mut hit, &mut layout);
+        let end = below(ui, panel, left, top, info_bottom, d, tex, drag, &mut fit, &mut hit, &mut rings, &mut layout);
         fit.tail = end - info_bottom - n as f32 * EP_H;
+        layout.push(ring_text(&rings));
         shown.layout = Some(layout.join(" "));
         return (hit, fit);
     }
@@ -1381,6 +1416,7 @@ fn content(ui: &mut egui::Ui, panel: Rect, top: f32, pg: &Page, tex: &mut dyn Fn
                 let focused = i == d.ep_focus && !d.list_focus && !d.trailer_focus && !d.more_focus;
                 if focused {
                     drag.focus = Some((i, r.intersect(panel)));
+                    rings.push(FocusRing { element: "episode", outer: r, radius: Some(RADIUS_EP) });
                 }
                 let key = TitleKey::new(d.key.service, e.id.clone());
                 let img = e.still.as_ref().and_then(|img| tex(ui.ctx(), &key, img));
@@ -1394,8 +1430,9 @@ fn content(ui: &mut egui::Ui, panel: Rect, top: f32, pg: &Page, tex: &mut dyn Fn
             list_top + n as f32 * EP_H
         }
     };
-    let end = below(ui, panel, left, top, end, d, tex, drag, &mut fit, &mut hit, &mut layout);
+    let end = below(ui, panel, left, top, end, d, tex, drag, &mut fit, &mut hit, &mut rings, &mut layout);
     fit.tail = end - list_top - n as f32 * EP_H;
+    layout.push(ring_text(&rings));
     shown.layout = Some(layout.join(" "));
     (hit, fit)
 }
@@ -1415,6 +1452,7 @@ fn below(
     drag: &mut EpDrag,
     fit: &mut PageFit,
     hit: &mut Option<Hit>,
+    rings: &mut Vec<FocusRing>,
     layout: &mut Vec<String>,
 ) -> f32 {
     let width = panel.right() - MARGIN - left;
@@ -1422,6 +1460,9 @@ fn below(
         let at = d.trailer_at.min(d.trailers.len() - 1);
         let (rects, clicked) = draw_trailers(ui, panel, left, y, width, d, d.trailer_focus.then_some(at), tex);
         let r = rects[at];
+        if d.trailer_focus {
+            rings.push(FocusRing { element: "trailer", outer: r.expand(FOCUS_GAP + FOCUS_W), radius: Some(RADIUS_STILL + FOCUS_GAP) });
+        }
         drag.trailer = Some(r);
         fit.trailer = Some((r.top() - top, r.bottom() - top));
         if let Some(i) = clicked {
@@ -2765,5 +2806,55 @@ mod tests {
         m.collection_play(3, t);
         m.direct_cancel(t);
         assert_eq!((m.page(), m.details.as_ref().unwrap().key.id.as_str(), m.play.is_none()), (PageKind::Details, "89801", true));
+    }
+
+    /// UX-DETAIL-FOCUS (REQ-STY-010 (3)): each focusable element gets a white ring, 2 wide, in its
+    /// shape; the layout line names it (`ring_at=`) and its colour as the home page does.
+    #[test]
+    fn focus_rings_white_in_shape() {
+        let f = fake();
+        let ring = |line: &str, el: &str| -> (Rect, String) {
+            let at = field(line, "ring_at=");
+            let one = at.split(';').find_map(|x| x.strip_prefix(&format!("{el}:"))).unwrap_or_else(|| panic!("no {el} ring: {line}"));
+            (layout_rect(one), one.rsplit(':').next().unwrap().to_string())
+        };
+        let button = |line: &str, k: &str| layout_rect(field(line, "buttons=").split(';').find_map(|x| x.strip_prefix(&format!("{k}:"))).unwrap());
+        for size in [Vec2::new(1248.0, 591.0), Vec2::new(1888.0, 951.0)] {
+            // A movie with 我的清單 and 更多: Tab goes play, 我的清單, 更多.
+            let (mut m, t) = coll_open(&f, "89801");
+            m.lists.supported.insert(ServiceId::Netflix);
+            let ctx = egui::Context::default();
+            frame_at(&ctx, &mut m, size, t);
+            let (_, _, line) = frame_at(&ctx, &mut m, size, t);
+            assert_eq!(field(&line, "ring="), "2:ffffffff", "{line}");
+            assert_eq!(ring(&line, "play"), (button(&line, "play").expand(FOCUS_GAP + FOCUS_W), "7".to_string()), "3 off the white button, its corners");
+            m.details_tab_next(t);
+            let (_, _, line) = frame_at(&ctx, &mut m, size, t);
+            let b = button(&line, "mylist");
+            assert_eq!(ring(&line, "mylist"), (Rect::from_center_size(b.center(), Vec2::splat(ROUND + 2.0 * (FOCUS_GAP + FOCUS_W))), "round".to_string()));
+            assert_eq!((field(&line, "ring_at=").split(';').count(), field(&line, "ring=")), (1, "2:ffffffff"), "{line}");
+            m.details_tab_next(t);
+            let (_, _, line) = frame_at(&ctx, &mut m, size, t);
+            let more = layout_rect(field(&line, "more="));
+            assert_eq!(ring(&line, "more"), (more.expand(FOCUS_GAP + FOCUS_W), "2".to_string()), "a link: radius 2");
+            assert_eq!(field(&line, "ring="), "2:ffffffff");
+            // A show: play and the focused episode line together, then the trailer item alone.
+            let (mut m, t) = ready(&f, ServiceId::Netflix);
+            m.open_details(ServiceId::Netflix, eprows_title(&f, "89601"), t);
+            settle(&mut m, &f, t);
+            let ctx = egui::Context::default();
+            let tall = Vec2::new(size.x, 1080.0);
+            frame_at(&ctx, &mut m, tall, t);
+            let (_, _, line) = frame_at(&ctx, &mut m, tall, t);
+            let row = field(&line, "rows=").split(';').find(|x| x.ends_with(":focus")).map(|x| layout_rect(x.split_once(':').unwrap().1)).unwrap();
+            assert_eq!(ring(&line, "episode"), (row, "4".to_string()), "inside the line");
+            assert!(field(&line, "ring_at=").starts_with("play:"), "{line}");
+            m.details_tab_trailer(t);
+            let (_, _, line) = frame_at(&ctx, &mut m, tall, t);
+            assert_eq!(ring(&line, "trailer").1, "7", "{line}");
+            assert_eq!((field(&line, "ring_at=").split(';').count(), field(&line, "ring=")), (1, "2:ffffffff"), "{line}");
+        }
+        // No ring: the field says so.
+        assert_eq!(ring_text(&[]), "ring_at=- ring=-");
     }
 }

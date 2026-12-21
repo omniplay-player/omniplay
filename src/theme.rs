@@ -480,8 +480,12 @@ pub mod detail {
 
     // --- 顏色 ---
     // Neutral colours, the same values as in `browse.rs` (REQ-BRW-072).
-    /// Focus ring of an episode line and the watched part of its progress bar.
+    /// The watched part of the details progress bar.
     pub const ACCENT: Color32 = Color32::from_gray(225);
+    /// Keyboard focus ring of every focusable element of the page (REQ-STY-010,
+    /// `docs/design/UX-DETAIL-FOCUS.md`): the home page's white and line width, one rule for both
+    /// pages.
+    pub const FOCUS: Color32 = super::home::FOCUS;
     /// Secondary text: key hints, meta line, episode number, length, synopsis.
     pub const DIM: Color32 = Color32::from_gray(160);
     /// Unwatched part of the episode progress bar.
@@ -512,8 +516,6 @@ pub mod detail {
     pub const EP_LINE: Color32 = Color32::from_gray(64);
     /// Episode number and synopsis text.
     pub const EP_SUB: Color32 = Color32::from_gray(210);
-    /// Keyboard focus ring of an episode line (white 2px, as the web client's focus outline).
-    pub const EP_FOCUS_RING: Color32 = Color32::WHITE;
     /// Progress bar of a still: track and watched part (REQ-STY-007 (4)).
     pub const EP_TRACK: Color32 = Color32::from_gray(128);
     pub const EP_WATCHED: Color32 = Color32::WHITE;
@@ -600,7 +602,7 @@ pub mod detail {
     pub const RADIUS_PANEL: f32 = 6.0;
     /// Episode line background (current episode) and focus ring.
     pub const RADIUS_EP: f32 = 4.0;
-    /// Play button and its keyboard focus ring (`ACCENT`, 4px, NF-OBS-TRAILER item 23).
+    /// Play button (4px, NF-OBS-TRAILER item 23). Its focus ring: this plus `FOCUS_GAP`.
     pub const RADIUS_BUTTON_FOCUS: f32 = 4.0;
     /// Quality mark and rating box.
     pub const RADIUS_BADGE: f32 = 3.0;
@@ -608,6 +610,11 @@ pub mod detail {
     pub const RADIUS_STILL: f32 = 4.0;
 
     // --- 尺寸 ---
+    /// Focus ring line width (REQ-STY-010): the home page's.
+    pub const FOCUS_W: f32 = super::home::FOCUS_W;
+    /// Space between the play button, a round button, a trailer item or 更多 and its focus ring:
+    /// the home page's card buttons' (the white play button needs it to show the ring).
+    pub const FOCUS_GAP: f32 = super::home::CARD_FOCUS_GAP;
     /// Space between the content area top and the panel (REQ-STY-006).
     pub const PANEL_TOP: f32 = 32.0;
     /// Left of the title, the progress line and the button row on the picture, from the panel's
@@ -820,8 +827,8 @@ pub mod about {
     /// The cast line: label grey 160 (`detail::DIM`), names white, wrapped, no row limit.
     pub const FONT_LINE: f32 = 15.0;
     pub const LABEL: Color32 = Color32::from_gray(160);
-    /// The keyboard focus ring of 更多: its space around the text and its corner radius.
-    pub const MORE_RING_PAD: f32 = 3.0;
+    /// The keyboard focus ring of 更多: its corner radius (a link, REQ-STY-010). Its space around
+    /// the text is `detail::FOCUS_GAP`.
     pub const MORE_RING_RADIUS: f32 = 2.0;
 }
 

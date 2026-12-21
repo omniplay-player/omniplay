@@ -11,6 +11,7 @@
 - 派工順序更新（pm，2026-12-21，照 lead `wt/lead-build/queue-0.7.0-conflicts.md`）：#380 已合併（9c9e0fb7）。名額空出時：#374 解衝突（#370 合併後）→ UX-DETAIL-FILL-NF → UX-DETAIL-SIMILAR（FILL-NF 合併後）→ UX-DETAIL-EPROWS → UX-DETAIL-COLLECTION（SIMILAR 之後）→ UX-FLICK-SNAP。#370 還沒合併時，先派 UX-DETAIL-FILL-NF。
 - DEF-BROWSE-SIGTERM：0.6.0 候補，切線前沒有 review PASS，改 0.7.0（PR #408）。
 - 候補：X1-windows-build、X1-windows-mfprobe（T1-E 與 lead 的 L3、L4 決定之後才派）。
+- 候補：UX-TRAILER-LIST（pm，2026-12-21，UX-TRAILER-BTN 合併後前提滿足），派工排在 UX-FLICK-SNAP 之後。切線前 review PASS 時列入目標任務，否則 0.8.0。不擋切線。
 - 條件式任務照 0.6.0 線延續（見下方 v0.6.0 範圍的清單），不擋切線。
 - 切線條件：上方「目標任務」全部合併到 main。
 
@@ -21,7 +22,7 @@
 - 派工順序：`handoff/ORDER-060-pm.md`。UX-STYLE-HOME（design-5）、UX-STYLE-PROFILE（design-6）在 0.5.0 切線前開始，切線後合併。
 - UX-LOADING、UX-STYLE-DETAIL 改成條件式（pm，2026-12-18）：前提（第 11 項的使用者決定、DEF-EP-UNRELEASED）時間不確定，不擋切線。切線前合併時隨 0.6.0 出版。
 - 切線時機：目標任務都合併後，等 v0.5.0 promote 再切。理由：qa 不同時驗收 2 條版號線的 rc。
-- 條件式任務（pm，2026-12-17，從 0.5.0 線延續）：TD-AV-TRACE、UX-NAV-GENRE、UX-NAV-NEW、UX-NAV-LANG、UX-NOTIFY、UX-CARD-ART、TD-DSN-PROGRESS-HB、DSN-AUDIO-PREF、UX-STYLE-DETAIL、DEF-EP-UNRELEASED、UX-MYLIST-NF、UX-SKIP-NF、DSN-PROGRESS-READ、UX-CONTINUOUS-ROWS、UX-REMIND、UX-TRAILER-DSN、UX-TRAILER-LIST。有前提，不列進目標任務，不擋切線。完成時隨當時的版號線出版。
+- 條件式任務（pm，2026-12-17，從 0.5.0 線延續）：TD-AV-TRACE、UX-NAV-GENRE、UX-NAV-NEW、UX-NAV-LANG、UX-NOTIFY、UX-CARD-ART、TD-DSN-PROGRESS-HB、DSN-AUDIO-PREF、UX-STYLE-DETAIL、DEF-EP-UNRELEASED、UX-MYLIST-NF、UX-SKIP-NF、DSN-PROGRESS-READ、UX-CONTINUOUS-ROWS、UX-REMIND、UX-TRAILER-DSN。有前提，不列進目標任務，不擋切線。完成時隨當時的版號線出版。
 - 候補任務（pm，2026-12-19）：DEF-BROWSE-SIGTERM（2026-12-20；DEF-EP-NOTITLE 不是缺陷，已結案）。切線前合併並經 qa PASS 時移入目標任務；沒有時改 0.7.0。不擋切線。 DEF-BROWSE-SIGTERM 在切線前沒有 review PASS，改 0.7.0（pm，2026-12-21）。
 - DEF-CARD-HOVER-JANK：候補，切線前 PR #382 review PASS（2026-12-19），改列進目標任務（照 TD-LOADER-STALE 的做法）。
 - DEF-SEEK-SHRINK：候補，切線前 PR #384 review PASS（2026-12-19），改列進目標任務。qa 要用 Netflix 實測（lead 安排租約）。

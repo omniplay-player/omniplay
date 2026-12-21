@@ -3310,4 +3310,53 @@ mod tests {
         assert!(panel.contains_rect(layout_rect(&one)) && one.ends_with(":4"), "{line}");
     }
 
+
+    /// UX-DETAIL-KEYNAV design 4 (review N1): the season list with the mouse, through `apply`.
+    #[test]
+    fn season_menu_mouse() {
+        let f = fake();
+        let (mut m, t) = keynav_open(&f, "89851");
+        let click = |m: &mut Model, h: Hit| {
+            apply(m, Some(h), t, Shown { list: None, layout: None, title: None, smooth: false });
+        };
+        let menu = |m: &Model| m.details.as_ref().unwrap().season_menu;
+        // The button opens the list (the shown season highlighted), and closes it again.
+        click(&mut m, Hit::SeasonMenu);
+        assert_eq!(menu(&m), Some(0));
+        assert!(m.logs.last().unwrap().ends_with("details season menu open"));
+        click(&mut m, Hit::SeasonMenu);
+        assert_eq!(menu(&m), None);
+        assert!(m.logs.last().unwrap().ends_with("details season menu close"));
+        // A season of the list: the list closes, the season switches, its episodes come.
+        click(&mut m, Hit::SeasonMenu);
+        let from = m.logs.len();
+        click(&mut m, Hit::Season(1));
+        settle(&mut m, &f, t);
+        let tail = &m.logs[from..];
+        assert!(tail.iter().any(|l| l.ends_with("details season menu close")) && tail.iter().any(|l| l.ends_with("season index=1 number=2")), "{tail:?}");
+        let d = m.details.as_ref().unwrap();
+        assert_eq!((d.season, d.season_menu, d.episodes[0].id.as_str()), (1, None, "89851201"));
+        // A click outside the list (the dark layer too): only the list closes; no season switch,
+        // the page stays.
+        click(&mut m, Hit::SeasonMenu);
+        let from = m.logs.len();
+        click(&mut m, Hit::SeasonMenuClose);
+        assert_eq!(menu(&m), None);
+        assert!(!m.logs[from..].iter().any(|l| l.contains("season index=")));
+        assert_eq!((m.page(), m.details.as_ref().unwrap().season), (PageKind::Details, 1));
+        // A click on an episode while the list is open: the list closes and the episode plays.
+        click(&mut m, Hit::SeasonMenu);
+        click(&mut m, Hit::Episode(1));
+        assert_eq!(menu(&m), None);
+        assert_eq!(m.play.as_ref().map(|p| p.id.id.as_str()), Some("89851202"));
+        // A click on a 類似影片 card while the list is open: the list closes and the card opens.
+        m.play = None;
+        click(&mut m, Hit::SeasonMenu);
+        let from = m.logs.len();
+        click(&mut m, Hit::Similar(0));
+        assert!(m.logs[from..].iter().any(|l| l.ends_with("details season menu close")));
+        assert!(m.logs[from..].iter().any(|l| l.contains("page=details open id=89711")), "{:?}", &m.logs[from..]);
+        assert!(m.details_prev.last().is_some_and(|d| d.season_menu.is_none()), "the page under it has no open list");
+    }
+
 }

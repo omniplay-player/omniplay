@@ -80,3 +80,30 @@
 ## 原始資料
 
 - qa scratchpad 的 `ds/`、`ds2/`（Redo）的 `run.sh`、`cg.py`、`clk2.py` 與各次的 log（本機，沒有 commit）。
+
+## v0.6.0-rc.1 重測
+
+- **版本：** v0.6.0-rc.1（`ac350aa67`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `cfbbd0cc7c7c384a`）
+- **判定：** PASS（不用帳號的範圍）
+- **日期：** 2026-12-21 10:32～10:34
+- **執行環境：** 每次用新的暫時 `HOME` 與 5 個 `XDG_*`。主 tree 的 `tools/headless.sh`，視窗 1280x720。設 `OMNIPLAY_NO_AUDIO=1`、`NFVIEW_UI_LAYOUT=1`。假資料是 `ac350aa67` 的 `tests/fixtures/browse`（沒有改）。負載：load average 27～41（其他 qa 助手同時在跑）。
+- **卡片：** 第 1 排第 2 張（`row=0 col=1`，81145），滑鼠在 `398,550`。
+- **腳本：** ds1：`1:key=enter;3:hover=398,550;6:hover=640,150;8:key=q`（展開與收回）。ds2、ds3、ds3b：3 秒 hover 後在 3.467 或 3.517 送 `tap=398,550`。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| (a) 100 ms 內到 1.3 倍（295.6） | PASS | ds1：`ms=100.0` 時 `w=326.9`（`t=0.875`） |
+| (b) 250 ms 內完全展開 | PASS | ds1：`ms=200.0` 時 `t=1.000`、`w=341.1`、`alpha=1.000` |
+| (c) 單調、`alpha` 等於 `t`、先快後慢 | PASS | ds1 展開 13 行：`t` 與 `alpha` 不減少，`|alpha − t|` 最大 0.000，增加量的相鄰比最大 0.833 |
+| (d) 相鄰間隔 ≤ 25 ms | PASS | ds1 展開的最大間隔 17.2 ms |
+| (e) 收回 | PASS | ds1：`t=6.011 card close ... via=leave`。收回 13 行，`ms` 0.0 到 200.1，`t` 1.0 到 0.0，不增加，`|alpha − t|` 最大 0.000，最大間隔 16.8 ms，相鄰比最大 0.831 |
+| 點選門檻：放開時 `t` < 0.98 不開 | PASS | ds2：`card click eaten row=0 col=1 id=81145 at=398,550 grow=0.88`。ds3b：`card click eaten ... grow=0.96`。2 次都沒有開詳細頁、沒有播放 |
+| 點選門檻：放開時 `t` ≥ 0.98 開 | PASS | ds3：放開那格是 `card open full ... t=0.984`，同 1 格 `card picture id=81145`、`play direct load id=81145 kind=show`。rc 的圖片點選是直接播放（DEF-PLAY-OPENS-DETAIL），main 報告的 `page=details open` 改成這個動作 |
+| 沒有反應的點選 | PASS | 3 次點選都有 1 行結果（`card click eaten` 或 `card picture`） |
+| 50 ms 截圖 | 引用 main | main 報告 PASS，這次沒有重做 |
+| 單元測試 | PASS | 引用 rc 的 `cargo test`（`docs/releases/v0.6.0-rc.1.log`）：`browse_home::tests::card_grow_curve ... ok`、`card_closes_with_the_curve ... ok`、`card_reopens_from_its_size ... ok`。lib `925 passed; 0 failed; 4 ignored` |
+| log | PASS | ds1、ds2、ds3b 的結束碼是 0。ds3 是 124（見下面）。4 次的 `panic` 0 行，`unknown action` 0 行 |
+
+- ds3 的結束碼 124 是腳本的問題：點選開始播放後，6 秒的 `key=q` 只結束播放（`play end id=95145000 via=Q license released`），選片畫面留著，90 秒的 `timeout` 結束它。ds3b 改成先 `Esc` 再 `Q`，結束碼 0。
+- `card open full` 的 `ms=` 是 566～588，`wait_ms` 416～420。

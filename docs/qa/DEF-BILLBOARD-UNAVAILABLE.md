@@ -125,3 +125,39 @@
 ### 原始資料
 
 - qa scratchpad 的 `bu/run.sh`、`bu/bl.sh` 與各次的 log（本機，沒有 commit）。截圖判讀後刪除。
+
+## v0.6.0-rc.1 重測
+
+- **版本：** v0.6.0-rc.1（`ac350aa67`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `cfbbd0cc7c7c384a`）
+- **判定：** PASS（不用帳號的範圍，帳號實測另記）
+- **日期：** 2026-12-21 10:36～10:37
+- **執行環境：** 每次用新的暫時 `HOME` 與 5 個 `XDG_*`。主 tree 的 `tools/headless.sh`，視窗 1280x720。設 `OMNIPLAY_NO_AUDIO=1`、`NFVIEW_UI_LAYOUT=1`。假資料：`ac350aa67` 的 `tests/fixtures/browse` 複製到工作目錄，照 `docs/usage.md` 用 `jq` 把 `home-ux.json` 的 `billboard` 換成 `billboard-variants.json` 的 1 種變體。負載：load average 27～41（其他 qa 助手同時在跑）。
+- **腳本：** np（`not_playable`）：`1:key=enter;3:shot;4:key=arrowup;6:key=arrowright;8:key=enter;11:key=escape;12:key=q`。srp（`season_show_ref`）：`1:key=enter;4:key=arrowup;6:key=enter;11:key=escape;12:key=q`。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| 還沒上線的主打片只有「更多資訊」 | PASS | np：`billboard service=netflix id=81005 buttons=info`。`↑`：`focus billboard=info`。`→`：`focus billboard=info`。`Enter`：`billboard info id=81005`、`page=details open id=81005 kind=movie`。3 秒的截圖：主打區只有「更多資訊」鍵。`billboard play` 與 `play request` 0 行 |
+| 主打區是季時改成影集 | PASS | srp：`billboard service=netflix id=81001`。`↑`：`focus billboard=play`。`Enter`：`billboard play id=81001`、`play direct load id=81001 kind=show`、`play request id=95001000 title=81001 direct=true`。`license request` 1 次。`Esc`：`play end id=95001000 via=Esc license released`、`page=home back from play id=81001 top=0`。季的 id `91011` 0 行 |
+| sr、si、sn、npk、base、cf | 引用 main | main 報告都是 PASS，這次沒有重做 |
+| Netflix | 帳號實測 | 帳號實測：見本節的「Netflix 帳號確認」 |
+| 單元測試 | PASS | 引用 rc 的 `cargo test`（`docs/releases/v0.6.0-rc.1.log`）：`catalog_pinot::tests::promoted_season_to_show ... ok`、`catalog::tests::billboard_season_mapped_to_show ... ok`、`billboard_season_skipped ... ok`、`availability_parse ... ok`、`home_billboard_rows ... ok`、`billboard_not_playable ... ok`、`browse_home::tests::billboard_season_variants ... ok`、`billboard_not_playable_info_only ... ok` |
+| log | PASS | 2 次的結束碼都是 0，`panic` 0 行，`unknown action` 0 行 |
+
+- 截圖判讀後已刪除。
+
+### Netflix 帳號確認（2026-12-21，租約 RC-v0.6.0-NF）
+
+- **依據：** `handoff/RC-v0.6.0-pm.md` 第 3 節。lead 發的租約，10:30 歸還。
+- **方式：** `tools/nflease.py run` 開 rc.1 的 `browse` 1 次（10:29:03～10:29:46）。加主 tree 的 `tools/headless.sh`，聲音送到它的無聲裝置。設 `NFVIEW_AUDIO_STATS=1` 與 `NFVIEW_UI_LAYOUT=1`。不截圖。
+- **腳本：** t=8 滑鼠移到第 0 排第 1 張，t=9.5 點卡片的 ▶，t=22 按 `→`（跳轉 1 次），t=34 按 `Esc`。
+- **使用者的程序：** 開始前看使用者 browse 的 log，在 Netflix 首頁，沒有播放。
+
+| 項目 | 結果 | log |
+|---|---|---|
+| 首頁的 Pinot | PASS | `[catalog] pinot cache: read from models.graphql assignment`，`section=netflix ready title=Netflix rows=20`。`pinot failed` 0 行，`pinot errors` 0 行 |
+| 卡片 ▶ 直接播放 | PASS | `card play id=81739044`、`play direct load ... kind=show`、`play pick season=1 episode=6 id=81739063 resume=true`、`play request ... direct=true`、`play start position ... start_s=2282 (bookmark)`、`loading hide reason=frame`。`page=details open` 0 行 |
+| 預設音軌 | PASS | `[nfsource] audio default lang=ko index=0 native=yes`。stats `track=韓語 [原始]` |
+| 跳轉 | PASS | `seek via=right target=2299.867 from=2289.867`，`seek lowres=on generation 2`，`seek first frame ... after 343 ms`，`seek lowres end generation 2: back to 1920x1080 ... 698.0 ms after the seek` |
+| 結束與 license | PASS | t=34.462 `play end id=81739063 via=Esc license released ... release_ms=447`，`page=home back from play id=81739044 top=0`。`license request` 1 次。`E123`、`Quota`、`LEASE WARN` 0 行，`panic` 0 行，結束碼 0 |
+| 主打區 | 未驗證 | `billboard service=netflix id=83143797`（可以播放的電影）。主打區是季或還沒上線的情況沒有遇到，`[catalog] billboard:` 0 行 |

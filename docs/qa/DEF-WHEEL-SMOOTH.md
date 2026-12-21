@@ -81,3 +81,28 @@ pos=243.82 target=243.82 ms=305.09
 ## 原始資料
 
 - qa scratchpad 的 `ws2/run.sh`、`ws2/seg.py`、`ws2/acc.py` 與各次的 log（本機，沒有 commit）。
+
+## v0.6.0-rc.1 重測
+
+- **版本：** v0.6.0-rc.1（`ac350aa67`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `cfbbd0cc7c7c384a`）
+- **判定：** PASS（不用帳號的範圍）
+- **日期：** 2026-12-21 10:34 CST
+- **執行環境：** 每次執行用新的暫時 `HOME` 與 4 個 `XDG_*`。指令加主 tree 的 `tools/headless.sh`。設 `OMNIPLAY_NO_AUDIO=1`、`NFVIEW_UI_LAYOUT=1`、`timeout 90`。假資料是 `ac350aa67` 的 `tests/fixtures/browse`。視窗 1280x720。負載 load1 約 20～32。log 沒有 http 請求。
+- **重跑：** main 報告的 s8 腳本 1 次。`1:key=enter;3:hover=640,300`（滑鼠在排外），t=4 往下 1 格，t=6.000 起每 33 ms 1 格共 5 格，t=9.0 起每 100 ms 1 格共 5 格。排、方向鍵、下鍵、詳細頁的項目見 UX-SMOOTH-SCROLL 的 rc 重測。
+- **注意：** rc 有滾輪慣性（DEF-WHEEL-INERTIA）。main 報告寫明：慣性合併後，(1)、(4)、(5)、(8) 改照 REQ-UX-069 (12)。1 格是 100 px，停下的時間上限是 2 秒。加速度上限仍是 9000 px/s²。
+- **計算：** 速度是相鄰 2 行 `[ui] scroll page` 的 `pos` 差除以 `ms` 差。加速度是相鄰 2 個速度的差除以時間差。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| (8) 1 格 | PASS | `fling v=275 src=wheel`。45 行，0.00 → 100.00，734.43 ms 停下，單調，誤差 0.00。最大速度 258 px/s，最大加速度 5111 px/s² |
+| (8) 5 格、間隔 33 ms | PASS | `fling v` 依序 275、387、469、537、589。95 行，100.00 → 600.00，1649.89 ms 停下，單調，誤差 0.00。最大速度 575 px/s，最大加速度 5342 px/s² |
+| (8) 5 格、間隔 100 ms | PASS | `fling v` 依序 275、366、434、484、517。103 行，600.00 → 1100.00，1765.42 ms 停下，單調，誤差 0.00。最大速度 502 px/s，最大加速度 5282 px/s² |
+| (8) 加速度 ≤ 9000 px/s² | PASS | 3 種情況最大 5342 px/s² |
+| (2)、(3)、(6) 詳細頁、(7) REQ-UX-053 | PASS | 見 UX-SMOOTH-SCROLL 的 rc 重測：排的箭頭 399.61 ms，橫向滾輪 217.2 ms，下鍵 206.09 ms，詳細頁 201.24～215.48 ms，都單調，誤差 0.00 |
+| (6) 字幕清單、(7) REQ-UX-003、REQ-BRW-011 | 引用 | main 報告：PASS |
+| 單元測試 | PASS | 引用 rc 的 `cargo test`（`docs/releases/v0.6.0-rc.1.log`）：`browse_scroll::tests::wheel_accel_limit_and_stop`、`speed_and_acceleration_continuous`、`duration_scales`、`step_back_while_target_ahead`、`past_at_target_no_nan`、`scroll_to_after_snap`，都是 ok。lib `925 passed; 0 failed; 4 ignored` |
+| log | PASS | 結束碼 0。`panic` 0 行，`unknown action` 0 行 |
+| 使用者桌面上的滾輪手感 | 未驗證 | pm 計畫第 4 節 |
+
+- 停下的時間（734～1765 ms）比 main 報告（203～601 ms）長。原因是 rc 有慣性，照 REQ-UX-069 (12) 的 2 秒上限判定。數值和 main 的 DEF-WHEEL-INERTIA 報告（(a) 715.6 ms，(b) 1634.26 ms）差 3% 以內。

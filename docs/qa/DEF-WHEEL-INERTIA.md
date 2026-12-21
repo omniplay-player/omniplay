@@ -51,3 +51,26 @@
 ## 原始資料
 
 - qa scratchpad 的 `wi/run.sh`、`wi/an.py` 與各次的 log（本機，沒有 commit）。
+
+## v0.6.0-rc.1 重測
+
+- **版本：** v0.6.0-rc.1（`ac350aa67`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `cfbbd0cc7c7c384a`）
+- **判定：** PASS（不用帳號的範圍）
+- **日期：** 2026-12-21 10:34 CST
+- **執行環境：** 每次執行用新的暫時 `HOME` 與 4 個 `XDG_*`。指令加主 tree 的 `tools/headless.sh`。設 `OMNIPLAY_NO_AUDIO=1`、`NFVIEW_UI_LAYOUT=1`、`timeout 90`。假資料是 `ac350aa67` 的 `tests/fixtures/browse`。視窗 1280x720。負載 load1 約 20～32。log 沒有 http 請求。
+- **重跑：** main 報告的 abc 腳本 1 次。`1:key=enter;3:hover=640,300`（滑鼠在排外）。滾輪：t=4 往下 1 格。t=6.000 起往下 5 格（間隔 33 ms）。t=10.000 起往下 5 格，t=10.4 往上 1 格。
+- **計算：** 速度是相鄰 2 行 `[ui] scroll page` 的 `pos` 差除以 `ms` 差。加速度是相鄰 2 個速度的差除以時間差。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| (a) 往下 1 格 | PASS | `fling v=275 src=wheel`。46 行，0.00 → 100.00，737.56 ms 停下（≤ 2 秒），單調，誤差 0.00。最大加速度 5208 px/s²。main：715.6 ms，5139 px/s² |
+| (b) 往下 5 格 | PASS | `fling v` 依序 275、386、468、536、593。101 行，100.00 → 600.00（總移動量 500.00），1653.39 ms 停下，單調。最大速度 579 px/s（上限 2500），最大加速度 5168 px/s²。main：1634.26 ms，580 px/s，5097 px/s² |
+| (c) 5 格後往上 1 格 | PASS | t=10.424 `fling v=492 src=wheel`。最遠 815.43，停在 716.25（往回 99.18 px），誤差 0.00。最大速度 580 px/s，最大加速度 6527 px/s²。main：最遠 815.23，停在 716.04，6508 px/s² |
+| (d)～(h) | 引用 | main 報告：PASS |
+| 單元測試 | PASS | 引用 rc 的 `cargo test`（`docs/releases/v0.6.0-rc.1.log`）：`browse_scroll::tests::wheel_inertia_end_of_page`、`wheel_inertia_is_a_fling_and_scales`、`wheel_inertia_notches`、`wheel_inertia_other_way`、`wheel_during_fling`，`browse::tests::wheel_inertia_stops`、`wheel_during_page_fling`、`wheel_details_episode_list`，都是 ok。lib `925 passed; 0 failed; 4 ignored` |
+| log | PASS | 結束碼 0。`panic` 0 行，`unknown action` 0 行 |
+| 使用者桌面上的滾輪慣性手感 | 未驗證 | pm 計畫第 4 節 |
+
+- (a)～(c) 的數值和 main 報告差 3% 以內。
+- DEF-WHEEL-SMOOTH 的 rc 重測（s8 腳本）也量到同樣的慣性。停下時間：1 格 734.43 ms，5 格（33 ms）1649.89 ms，5 格（100 ms）1765.42 ms。3 種都單調，誤差 0.00。

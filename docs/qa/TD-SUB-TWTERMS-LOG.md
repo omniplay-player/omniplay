@@ -70,3 +70,38 @@
 ## 原始資料
 
 - qa scratchpad 的 `twlog/run.sh`、`twlog/all.sh` 與 `twlog/logs/`（本機，沒有 commit）。
+
+## v0.6.0-rc.1 重測
+
+- **版本：** v0.6.0-rc.1（`ac350aa67`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `cfbbd0cc7c7c384a`）
+- **判定：** PASS
+- **日期：** 2026-12-21 10:32:36～10:32:44
+- **執行環境：**
+  - 每次用新的暫時 `HOME` 與 4 個 `XDG_*`。
+  - 加主 tree 的 `tools/headless.sh`，設 `OMNIPLAY_NO_AUDIO=1`，加 `timeout 90`。
+  - 指令是 `test-play 20 --subs tests/fixtures/subs/twterms/zh-TW.vtt --sub-lang zh-TW`，字幕檔取自 `ac350aa67`。`NFVIEW_UI_SCRIPT=3:key=q`。
+  - 只用 Sintel 與測試字幕，沒有送服務的請求。
+  - 負載（1 分鐘平均）7.14、6.89。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| (1)～(5) 單元測試 | PASS | 引用 rc 的 `cargo test`（`docs/releases/v0.6.0-rc.1.log`）：`subs_twterms::tests::twterms_pairs_counted_and_sorted`、`twterms_pairs_limit`、`twterms_pairs_one_per_dictionary_match`、`twterms_pairs_same_result_and_off_by_default`、`twterms_pairs_skip_exceptions`、`twterms_pairs_tie_unicode_order` 都是 ok。lib `925 passed; 0 failed; 4 ignored` |
+| (6) 不設選項 | PASS | 結束碼 0。`[subs] subs twterms on lang=zh-TW changed=9` 1 行。`subs twterms pair` 0 行 |
+| (7) `--sub-twterms-log` | PASS | 結束碼 0。`on` 那行之後 4 行詞對，和 main 相同（見下方）。格式 `^\[subs\] subs twterms pair \S+ -> \S+ x[0-9]+$` 不符合 0 行。`-->` 0 行。`panic` 0 行 |
+| (8) 環境變數 `1`、`abc`、`0` | 引用 main | main 上 PASS。rc 沒有重做 |
+| (9) `--sub-twterms off` | 引用 main | main 上 PASS。rc 沒有重做 |
+| (10) `en.vtt` | 引用 main | main 上 PASS。rc 沒有重做 |
+| (11) 設定與 log 檔 | PASS | (7) 結束後，`$XDG_CONFIG_HOME` 下只有 `pulse/cookie`，沒有 `omniplay/` 目錄。暫時目錄的 `*.log` 檔 0 個 |
+| (12) 說明 | PASS | `omniplay-rc --help` 有 `--sub-twterms-log  log each word Taiwan terms changed and its count, any command (env OMNIPLAY_SUB_TWTERMS_LOG=1\|0; default off)`，結束碼 0 |
+| 面板切換（lead 決定 4） | 引用 main | main 上 PASS。rc 沒有重做 |
+
+(7) 的詞對：
+
+```
+[subs] subs twterms on lang=zh-TW changed=9
+[subs] subs twterms pair 內存 -> 記憶體 x1
+[subs] subs twterms pair 服務器 -> 伺服器 x1
+[subs] subs twterms pair 網絡 -> 網路 x1
+[subs] subs twterms pair 軟件 -> 軟體 x1
+```

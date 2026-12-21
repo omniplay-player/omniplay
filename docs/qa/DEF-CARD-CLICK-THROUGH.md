@@ -50,3 +50,22 @@
 ## 原始資料
 
 - qa scratchpad 的 `hj/` 下的假資料、腳本與 `hj/logs/ct-*.log`（本機，沒有 commit）。
+
+## v0.6.0-rc.1 重測
+
+- **版本：** v0.6.0-rc.1（`ac350aa67`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `cfbbd0cc7c7c384a`）
+- **判定：** PASS（不用帳號的範圍）
+- **日期：** 2026-12-21 10:32
+- **執行環境：** 每次用新的暫時 `HOME` 與 5 個 `XDG_*`。主 tree 的 `tools/headless.sh`，視窗 1280x720。設 `OMNIPLAY_NO_AUDIO=1`、`NFVIEW_UI_LAYOUT=1`。假資料和 DEF-CARD-HOVER-JANK 的重測相同（`ac350aa67` 的 `tests/fixtures/browse`，89302 在第 2 張，`delay_ms` 800）。負載：load average 27～41（其他 qa 助手同時在跑）。
+- **腳本：** ct1：`1.5:key=enter;4:hover=397,550;4.46:tap=277,616;5.2:tap=260,589;14:key=q`。ct2：同樣展開，4.46 點 `800,550`（外框外）。
+- rc 的展開是 200 ms（DEF-DIALOG-SPEED），main 報告的 t=4.55 已在完全展開之後。所以展開中的點選改在 t=4.46。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| 單元測試 | PASS | 引用 rc 的 `cargo test`（`docs/releases/v0.6.0-rc.1.log`）：`browse_home::tests::card_click_while_growing ... ok`。lib `925 passed; 0 failed; 4 ignored` |
+| 展開中點選不開詳細頁、不播放（A：`277,616`） | PASS | ct1：`t=4.511 card click eaten row=0 col=1 id=89302 at=277,616 grow=0.88`，`t=4.561 card open full ... ms=550`。這段沒有 `page=details open` 與 `card play` |
+| 外框外的點選照原本處理（E：`800,550`） | PASS | ct2：`t=4.480 card close row=0 col=1 id=89302 via=leave`，`t=4.514 page=details open id=81016 kind=show`（點到的海報） |
+| 完全展開後點播放鈕照常播放（F：`260,589`） | PASS | ct1：`t=5.245 card play id=89302` → `play pick season=2 episode=4 id=89302204 resume=true` → `playing id=89302204` → `t=9.927 play end id=89302204 via=ended license released` → `page=home back from play id=89302 top=0`。整次 `page=details open` 0 行（rc 的 ▶ 是直接播放，DEF-PLAY-OPENS-DETAIL） |
+| B、C、D 的位置 | 引用 main | main 報告 PASS，這次沒有重做 |
+| log | PASS | 2 次的結束碼都是 0，`panic` 0 行，`unknown action` 0 行 |

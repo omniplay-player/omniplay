@@ -55,3 +55,25 @@
 ## 原始資料
 
 - qa scratchpad 的 `pe/run.sh` 與各次的 log（本機，沒有 commit）。
+
+## v0.6.0-rc.1 重測
+
+- **版本：** v0.6.0-rc.1（`ac350aa67`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `cfbbd0cc7c7c384a`）
+- **判定：** PASS（不用帳號的範圍）
+- **日期：** 2026-12-21 10:35～10:36
+- **執行環境：** 每次用新的暫時 `HOME` 與 5 個 `XDG_*`。主 tree 的 `tools/headless.sh`，視窗 1280x720。設 `OMNIPLAY_NO_AUDIO=1`、`NFVIEW_UI_LAYOUT=1`。假資料取自 `ac350aa67`：N1 用 `tests/fixtures/browse-noep`，N3 用 `tests/fixtures/browse`。負載：load average 27～41（其他 qa 助手同時在跑）。
+- **腳本：** a1：`2:key=up;3:key=enter;5:shot;6:key=escape;7:key=q`。n3a：`1:key=enter;2:start-fail;3:hover=398,550;4.5:tap=260,589;7:hover=398,550;8:shot;9:key=q`。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| N1：主打區「播放」，89601（季有 0 集） | PASS | a1：`loading show kind=play t=3.006` → `seasons count=1` → `loading hide reason=error t=3.039` → `page=episodes ready ... count=0` → `billboard play dropped id=89601: no episode to play` → `page=details open id=89601 (direct play failed)`。`play request` 0 行。5.037 的截圖：詳細頁，「1 季」，選集區是「沒有可以播放的集數」。`Esc`：`page=home back top=0` |
+| N1：其他入口（a2、b1、b2、c1） | 引用 main | main 報告都是 PASS，這次沒有重做 |
+| N3：開始失敗的通知在展開的卡片上方 | PASS | n3a：`card play id=81145` → `play request ... direct=true` → `loading hide reason=error t=5.588`、`play error id=95145000 (測試注入的啟動失敗。)`、`layout notice rect=496,652,287,40 text=無法播放：測試注入的啟動失敗。`、`page=home back from play id=81145 top=0` |
+| N3：像素檢查 | PASS | 8.039 的截圖。通知矩形內縮 3 px（281x34，9554 像素）：色差 0，亮度最小 45，比 45 暗的像素 0 個（卡片底色 24 沒有畫在通知上）。卡片仍展開（底色 `(24,24,24)` 48709 像素，外框 227,554～567,719） |
+| N3：n3b、n3c、n3d | 引用 main | main 報告都是 PASS，這次沒有重做 |
+| N2：詳細頁上方圖片區的按鈕 | 引用 main | main 報告 PASS |
+| 單元測試 | PASS | 引用 rc 的 `cargo test`（`docs/releases/v0.6.0-rc.1.log`）：`browse_details::tests::direct_play_no_episode ... ok`、`no_episodes_on_page ... ok`、`buttons_on_picture_do_not_play ... ok` |
+| log | PASS | 2 次的結束碼都是 0，`panic` 0 行，`unknown action` 0 行。n3a 的 `license request` 0 行 |
+
+- 截圖判讀後已刪除。

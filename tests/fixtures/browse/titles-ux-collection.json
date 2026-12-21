@@ -1,0 +1,327 @@
+{
+ "titles": [
+  {
+   "id": 89801,
+   "kind": "movie",
+   "title": "選集測試電影",
+   "synopsis": "虛構的電影「選集測試電影」的簡介，用來檢查選集卡片的簡介最多 4 行，超過的部分截斷。這一段文字故意寫得比較長，讓卡片的簡介可以排滿 4 行以上（UX-DETAIL-COLLECTION）。",
+   "year": 2007,
+   "maturity": "13+",
+   "runtime_s": 6060,
+   "poster": "posters/p01.png",
+   "backdrop": "backdrops/b1.png",
+   "quality": "高畫質",
+   "cast": [
+    "林測試",
+    "陳範例",
+    "王假名",
+    "張虛構",
+    "李模擬",
+    "黃樣本",
+    "吳替代",
+    "劉暫定",
+    "蔡示範",
+    "楊佔位",
+    "許假設",
+    "鄭草稿",
+    "謝末位"
+   ],
+   "similars": [
+    89812,
+    89814,
+    89816
+   ],
+   "collection": {
+    "name": "選集測試系列",
+    "members": [
+     89811,
+     89812,
+     89813,
+     89814,
+     89815,
+     89816,
+     89817
+    ]
+   },
+   "genres": [
+    "測試動畫",
+    "範例電影"
+   ],
+   "traits": [
+    "想像力測試"
+   ]
+  },
+  {
+   "id": 89802,
+   "kind": "movie",
+   "title": "選集測試三人",
+   "synopsis": "虛構的電影「選集測試三人」的簡介，用來檢查選集卡片的簡介最多 4 行，超過的部分截斷。這一段文字故意寫得比較長，讓卡片的簡介可以排滿 4 行以上（UX-DETAIL-COLLECTION）。",
+   "year": 2012,
+   "maturity": "普遍級",
+   "runtime_s": 5400,
+   "poster": "posters/p02.png",
+   "backdrop": "backdrops/b0.png",
+   "cast": [
+    "林測試",
+    "陳範例",
+    "王假名"
+   ],
+   "genres": [
+    "測試動畫",
+    "範例電影"
+   ],
+   "traits": [
+    "想像力測試"
+   ]
+  },
+  {
+   "id": 89803,
+   "kind": "show",
+   "title": "選集測試影集",
+   "synopsis": "虛構的影集「選集測試影集」的簡介，用來檢查選集卡片的簡介最多 4 行，超過的部分截斷。這一段文字故意寫得比較長，讓卡片的簡介可以排滿 4 行以上（UX-DETAIL-COLLECTION）。",
+   "year": 2021,
+   "maturity": "16+",
+   "runtime_s": null,
+   "poster": "posters/p03.png",
+   "backdrop": "backdrops/b1.png",
+   "kind_text": "共 2 集",
+   "cast": [
+    "林測試",
+    "陳範例",
+    "王假名",
+    "張虛構",
+    "李模擬"
+   ],
+   "seasons": [
+    {
+     "id": 898031,
+     "number": 1,
+     "short_name": "第 1 季",
+     "episodes": [
+      {
+       "id": 89803101,
+       "number": 1,
+       "title": "選集測試 1-1",
+       "runtime_s": 1500,
+       "still": "posters/p02.png",
+       "synopsis": "虛構的第 1 季第 1 集簡介（UX-DETAIL-COLLECTION）。"
+      },
+      {
+       "id": 89803102,
+       "number": 2,
+       "title": "選集測試 1-2",
+       "runtime_s": 1500,
+       "still": "posters/p03.png",
+       "synopsis": "虛構的第 1 季第 2 集簡介（UX-DETAIL-COLLECTION）。"
+      }
+     ]
+    }
+   ],
+   "collection": {
+    "name": "選集測試系列",
+    "members": [
+     89811,
+     89812,
+     89813,
+     89814,
+     89815,
+     89816,
+     89817
+    ]
+   }
+  },
+  {
+   "id": 89811,
+   "kind": "show",
+   "title": "選集作品一",
+   "synopsis": "虛構的影集「選集作品一」的簡介，用來檢查選集卡片的簡介最多 4 行，超過的部分截斷。這一段文字故意寫得比較長，讓卡片的簡介可以排滿 4 行以上（UX-DETAIL-COLLECTION）。",
+   "year": 1995,
+   "maturity": "13+",
+   "runtime_s": null,
+   "poster": "posters/p04.png",
+   "backdrop": "backdrops/b0.png",
+   "kind_text": "共 26 集",
+   "quality": "高畫質",
+   "seasons": [
+    {
+     "id": 898111,
+     "number": 1,
+     "short_name": "第 1 季",
+     "episodes": [
+      {
+       "id": 89811101,
+       "number": 1,
+       "title": "選集測試 1-1",
+       "runtime_s": 1500,
+       "still": "posters/p02.png",
+       "synopsis": "虛構的第 1 季第 1 集簡介（UX-DETAIL-COLLECTION）。"
+      },
+      {
+       "id": 89811102,
+       "number": 2,
+       "title": "選集測試 1-2",
+       "runtime_s": 1500,
+       "still": "posters/p03.png",
+       "synopsis": "虛構的第 1 季第 2 集簡介（UX-DETAIL-COLLECTION）。"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": 89812,
+   "kind": "movie",
+   "title": "選集作品二",
+   "synopsis": "虛構的電影「選集作品二」的簡介，用來檢查選集卡片的簡介最多 4 行，超過的部分截斷。這一段文字故意寫得比較長，讓卡片的簡介可以排滿 4 行以上（UX-DETAIL-COLLECTION）。",
+   "year": 1997,
+   "maturity": "16+",
+   "runtime_s": 5220,
+   "poster": "posters/p05.png",
+   "backdrop": "backdrops/b1.png",
+   "quality": "高畫質",
+   "genres": [
+    "測試動畫",
+    "範例電影"
+   ],
+   "traits": [
+    "想像力測試"
+   ]
+  },
+  {
+   "id": 89813,
+   "kind": "movie",
+   "title": "選集作品三",
+   "synopsis": "虛構的電影「選集作品三」的簡介，用來檢查選集卡片的簡介最多 4 行，超過的部分截斷。這一段文字故意寫得比較長，讓卡片的簡介可以排滿 4 行以上（UX-DETAIL-COLLECTION）。",
+   "year": 1998,
+   "maturity": "16+",
+   "runtime_s": 4140,
+   "poster": "posters/p06.png",
+   "backdrop": "backdrops/b0.png",
+   "genres": [
+    "測試動畫",
+    "範例電影"
+   ],
+   "traits": [
+    "想像力測試"
+   ]
+  },
+  {
+   "id": 89814,
+   "kind": "show",
+   "title": "選集作品四",
+   "synopsis": "虛構的影集「選集作品四」的簡介，用來檢查選集卡片的簡介最多 4 行，超過的部分截斷。這一段文字故意寫得比較長，讓卡片的簡介可以排滿 4 行以上（UX-DETAIL-COLLECTION）。",
+   "year": 2009,
+   "maturity": "13+",
+   "runtime_s": null,
+   "poster": "posters/p07.png",
+   "backdrop": "backdrops/b1.png",
+   "kind_text": "2 季",
+   "seasons": [
+    {
+     "id": 898141,
+     "number": 1,
+     "short_name": "第 1 季",
+     "episodes": [
+      {
+       "id": 89814101,
+       "number": 1,
+       "title": "選集測試 1-1",
+       "runtime_s": 1500,
+       "still": "posters/p02.png",
+       "synopsis": "虛構的第 1 季第 1 集簡介（UX-DETAIL-COLLECTION）。"
+      }
+     ]
+    },
+    {
+     "id": 898142,
+     "number": 2,
+     "short_name": "第 2 季",
+     "episodes": [
+      {
+       "id": 89814201,
+       "number": 1,
+       "title": "選集測試 2-1",
+       "runtime_s": 1500,
+       "still": "posters/p03.png",
+       "synopsis": "虛構的第 2 季第 1 集簡介（UX-DETAIL-COLLECTION）。"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": 89815,
+   "kind": "movie",
+   "title": "選集作品五",
+   "synopsis": "虛構的電影「選集作品五」的簡介，用來檢查選集卡片的簡介最多 4 行，超過的部分截斷。這一段文字故意寫得比較長，讓卡片的簡介可以排滿 4 行以上（UX-DETAIL-COLLECTION）。",
+   "year": 2009,
+   "maturity": "13+",
+   "runtime_s": 6480,
+   "poster": "posters/p08.png",
+   "backdrop": "backdrops/b0.png",
+   "quality": "高畫質",
+   "genres": [
+    "測試動畫",
+    "範例電影"
+   ],
+   "traits": [
+    "想像力測試"
+   ]
+  },
+  {
+   "id": 89816,
+   "kind": "show",
+   "title": "選集作品六",
+   "synopsis": "虛構的影集「選集作品六」的簡介，用來檢查選集卡片的簡介最多 4 行，超過的部分截斷。這一段文字故意寫得比較長，讓卡片的簡介可以排滿 4 行以上（UX-DETAIL-COLLECTION）。",
+   "year": 2012,
+   "maturity": "7+",
+   "runtime_s": null,
+   "poster": "posters/p09.png",
+   "backdrop": "backdrops/b1.png",
+   "kind_text": "共 12 集",
+   "seasons": [
+    {
+     "id": 898161,
+     "number": 1,
+     "short_name": "第 1 季",
+     "episodes": [
+      {
+       "id": 89816101,
+       "number": 1,
+       "title": "選集測試 1-1",
+       "runtime_s": 1500,
+       "still": "posters/p02.png",
+       "synopsis": "虛構的第 1 季第 1 集簡介（UX-DETAIL-COLLECTION）。"
+      },
+      {
+       "id": 89816102,
+       "number": 2,
+       "title": "選集測試 1-2",
+       "runtime_s": 1500,
+       "still": "posters/p03.png",
+       "synopsis": "虛構的第 1 季第 2 集簡介（UX-DETAIL-COLLECTION）。"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": 89817,
+   "kind": "movie",
+   "title": "選集作品七",
+   "synopsis": "虛構的電影「選集作品七」的簡介，用來檢查選集卡片的簡介最多 4 行，超過的部分截斷。這一段文字故意寫得比較長，讓卡片的簡介可以排滿 4 行以上（UX-DETAIL-COLLECTION）。",
+   "year": 2021,
+   "maturity": "13+",
+   "runtime_s": 9300,
+   "poster": "posters/p10.png",
+   "backdrop": "backdrops/b0.png",
+   "genres": [
+    "測試動畫",
+    "範例電影"
+   ],
+   "traits": [
+    "想像力測試"
+   ]
+  }
+ ]
+}

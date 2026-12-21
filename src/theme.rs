@@ -736,6 +736,41 @@ pub mod similar {
     pub const CARD_PAD_BOTTOM: f32 = 12.0;
 }
 
+/// The "《系列名》選集" section of a movie's details page (UX-DETAIL-COLLECTION, REQ-UX-081,
+/// `docs/design/UX-DETAIL-COLLECTION.md` section 3). The cards and the heading line are those of
+/// `similar`; only the icon left of the heading is added.
+pub mod collection {
+    /// The neutral icon (2 stacked card outlines, not a service icon, REQ-UX-050): its box, the
+    /// front card, the offset of the back card, the line and corner radius.
+    pub const ICON_W: f32 = 24.0;
+    pub const ICON_H: f32 = 20.0;
+    pub const ICON_CARD_W: f32 = 20.0;
+    pub const ICON_CARD_H: f32 = 14.0;
+    pub const ICON_SHIFT: f32 = 4.0;
+    pub const ICON_LINE: f32 = 1.5;
+    pub const ICON_RADIUS: f32 = 2.0;
+    /// Space between the icon and the heading text.
+    pub const ICON_GAP: f32 = 10.0;
+}
+
+/// The "關於《片名》" section, the last of the details page, and the 更多 link of the right column
+/// (UX-DETAIL-COLLECTION, REQ-UX-080, `docs/design/UX-DETAIL-COLLECTION.md` sections 2 and 4).
+pub mod about {
+    use eframe::egui::Color32;
+
+    /// Space above the section, the heading line (24px, 35 high) and the space under it.
+    pub const GAP_TOP: f32 = 32.0;
+    pub const FONT_HEADING: f32 = 24.0;
+    pub const HEADING_H: f32 = 35.0;
+    pub const HEADING_GAP: f32 = 12.0;
+    /// The cast line: label grey 160 (`detail::DIM`), names white, wrapped, no row limit.
+    pub const FONT_LINE: f32 = 15.0;
+    pub const LABEL: Color32 = Color32::from_gray(160);
+    /// The keyboard focus ring of 更多: its space around the text and its corner radius.
+    pub const MORE_RING_PAD: f32 = 3.0;
+    pub const MORE_RING_RADIUS: f32 = 2.0;
+}
+
 pub mod profile {
     use eframe::egui::Color32;
 

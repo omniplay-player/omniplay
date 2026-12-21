@@ -14,6 +14,8 @@
 //!   (`section_height`): the whole-page scroll of the details page (UX-DETAIL-EPROWS) adds it to
 //!   its content.
 //! - Neutral colours and text only (REQ-UX-050). No title in a log line.
+//! - The "《系列名》選集" section of a movie (UX-DETAIL-COLLECTION, REQ-UX-081) draws the same
+//!   cards with its own heading and icon (`Section::Collection`); its card click plays the title.
 
 use crate::browse::Model;
 use crate::browse_details::{draw_facts, length_text, Fact};
@@ -23,7 +25,8 @@ use crate::theme::similar::{
     CARD_BG, CARD_BG_HOVER, CARD_GAP, CARD_PAD_BOTTOM, COLS, CORNER_BG, CORNER_MARGIN, CORNER_PAD, FACT_ROW_H, FONT_CORNER, FONT_HEADING, FONT_SYNOPSIS, FONT_THUMB_TITLE, GAP_TOP, HEADING_H, HEADING_LINE, INFO_PAD, RADIUS_CARD, RADIUS_CORNER, SIDE_PAD, SYNOPSIS,
     SYN_GAP, SYN_LINE_H, SYN_ROWS, THUMB_BG,
 };
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Vec2};
+use crate::theme::collection::{ICON_CARD_H, ICON_CARD_W, ICON_GAP, ICON_H, ICON_LINE, ICON_RADIUS, ICON_SHIFT, ICON_W};
+use eframe::egui::{self, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use std::time::Instant;
 
 /// The "類似影片" of a details page (`DetailsState::similar`).
@@ -99,6 +102,37 @@ pub fn card_rect(i: usize, left: f32, top: f32, width: f32) -> Rect {
     Rect::from_min_size(min, Vec2::new(cw, ch))
 }
 
+/// The section `draw_section` draws: its heading, its click id and its layout name.
+#[derive(Clone, Copy)]
+pub enum Section<'a> {
+    /// "類似影片" (UX-DETAIL-SIMILAR).
+    Similar,
+    /// "《<series name>》選集", with the neutral icon left of it (UX-DETAIL-COLLECTION).
+    Collection(&'a str),
+}
+
+impl Section<'_> {
+    /// The name of the section in the layout line and in the click ids.
+    pub fn name(self) -> &'static str {
+        match self {
+            Section::Similar => "similar",
+            Section::Collection(_) => "collection",
+        }
+    }
+}
+
+/// The neutral icon of the 選集 heading (design 3.1): 2 card outlines, the back one up and right
+/// of the front one, in the box from `min`. The front one is filled with `bg` so it hides the
+/// back one's lines.
+fn draw_collection_icon(p: &egui::Painter, min: Pos2, bg: Color32) {
+    let stroke = Stroke::new(ICON_LINE, Color32::WHITE);
+    let front = Rect::from_min_size(Pos2::new(min.x, min.y + ICON_H - ICON_CARD_H), Vec2::new(ICON_CARD_W, ICON_CARD_H));
+    let back = front.translate(Vec2::new(ICON_SHIFT, -ICON_SHIFT));
+    p.rect_stroke(back, ICON_RADIUS, stroke, StrokeKind::Inside);
+    p.rect_filled(front, ICON_RADIUS, bg);
+    p.rect_stroke(front, ICON_RADIUS, stroke, StrokeKind::Inside);
+}
+
 /// What `draw_section` drew.
 pub struct Drawn {
     /// The section's height (`section_height`).
@@ -110,8 +144,9 @@ pub struct Drawn {
     pub layout: String,
 }
 
-/// The section from (`left`, `top`), `width` wide: heading, then the cards of `cards`. Only the
-/// part in `clip` is drawn and takes clicks. `tex`: the texture of a picture (the poster loader).
+/// The section `section` from (`left`, `top`), `width` wide: heading, then the cards of `cards`.
+/// Only the part in `clip` is drawn and takes clicks. `tex`: the texture of a picture (the poster
+/// loader).
 #[allow(clippy::too_many_arguments)]
 pub fn draw_section(
     ui: &mut egui::Ui,
@@ -120,15 +155,27 @@ pub fn draw_section(
     top: f32,
     width: f32,
     service: ServiceId,
+    section: Section,
     cards: &[Similar],
     tex: &mut dyn FnMut(&egui::Context, &TitleKey, &Image) -> Option<egui::TextureId>,
 ) -> Drawn {
+    let name = section.name();
     if cards.is_empty() {
-        return Drawn { height: 0.0, clicked: None, layout: "similar=-".into() };
+        return Drawn { height: 0.0, clicked: None, layout: format!("{name}=-") };
     }
     let p = ui.painter_at(clip);
     let hy = top + GAP_TOP + HEADING_LINE / 2.0;
-    p.text(Pos2::new(left, hy), Align2::LEFT_CENTER, "類似影片", FontId::proportional(FONT_HEADING), Color32::WHITE);
+    let (heading, tx) = match section {
+        Section::Similar => ("類似影片".to_string(), left),
+        Section::Collection(series) => {
+            draw_collection_icon(&p, Pos2::new(left, hy - ICON_H / 2.0), crate::theme::detail::PANEL_BG);
+            (format!("《{series}》選集"), left + ICON_W + ICON_GAP)
+        }
+    };
+    let mut job = egui::text::LayoutJob::simple_singleline(heading, FontId::proportional(FONT_HEADING), Color32::WHITE);
+    job.wrap = egui::text::TextWrapping::truncate_at_width((left + width - tx).max(40.0));
+    let g = ui.fonts_mut(|f| f.layout_job(job));
+    p.galley(Pos2::new(tx, hy - g.size().y / 2.0), g, Color32::WHITE);
     let cw = card_w(width);
     let th = cw * 9.0 / 16.0;
     let mut clicked = None;
@@ -144,7 +191,7 @@ pub fn draw_section(
         if !clip.intersects(r) {
             continue;
         }
-        let resp = ui.interact(r.intersect(clip), egui::Id::unique(("details-similar", i)), Sense::click());
+        let resp = ui.interact(r.intersect(clip), egui::Id::unique(("details-section", name, i)), Sense::click());
         if resp.clicked() {
             clicked = Some(i);
         }
@@ -185,7 +232,7 @@ pub fn draw_section(
         }
     }
     let rows = cards.len().div_ceil(COLS);
-    let layout = format!("similar={}:{}x{} card={:.0}x{:.0} top={:.0} corners={}", cards.len(), COLS.min(cards.len()), rows, cw, card_h(cw), top, corners.join(","));
+    let layout = format!("{name}={}:{}x{} card={:.0}x{:.0} top={:.0} corners={}", cards.len(), COLS.min(cards.len()), rows, cw, card_h(cw), top, corners.join(","));
     Drawn { height: section_height(cards.len(), width), clicked, layout }
 }
 

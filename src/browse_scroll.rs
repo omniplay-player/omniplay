@@ -185,7 +185,7 @@ pub struct Frame {
 
 /// A scroll position moving to its target (`docs/design/UX-SMOOTH-SCROLL.md` section 1).
 /// `scroll_to` moves on the two-stage curve (`Smooth`); `snap` and a fling (UX-FLICK-SCROLL) on
-/// the ease-out curve: a fling first moves to its own end, then to the target.
+/// the ease-out curve: a fling goes straight to its target, a row's card (lead decision 135).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScrollAnim {
     /// The position when it started; with no animation the position (a held drag: not the
@@ -197,9 +197,8 @@ pub struct ScrollAnim {
     dur: Duration,
     /// Start of the movement: the first `start` while it moved without a stop (for the log).
     began: Option<Instant>,
-    /// A fling (`docs/design/UX-FLICK-SCROLL.md` section 3): first to this end in this time on
-    /// the same curve, then to `to` in `dur`.
-    fling: Option<(f32, Duration)>,
+    /// A fling (`docs/design/UX-FLICK-SCROLL.md` section 3): a press or a key stops it.
+    fling: bool,
     /// A `scroll_to` movement: on this curve, not on the ease-out curve.
     smooth: Option<Smooth>,
 }
@@ -213,7 +212,7 @@ impl Default for ScrollAnim {
 impl ScrollAnim {
     /// At `pos`, no animation.
     pub const fn at(pos: f32) -> Self {
-        ScrollAnim { from: pos, to: pos, start: None, dur: Duration::ZERO, began: None, fling: None, smooth: None }
+        ScrollAnim { from: pos, to: pos, start: None, dur: Duration::ZERO, began: None, fling: false, smooth: None }
     }
 
     pub fn target(&self) -> f32 {
@@ -229,7 +228,7 @@ impl ScrollAnim {
     /// the two-stage curve.
     fn motion(&self, now: Instant) -> (f32, f32, Option<[f64; 4]>) {
         let Some(s) = self.start else { return (self.from, 0.0, None) };
-        let mut e = now.saturating_duration_since(s);
+        let e = now.saturating_duration_since(s);
         if let Some(m) = self.smooth {
             if e >= m.end {
                 return (self.to, 0.0, None);
@@ -237,15 +236,7 @@ impl ScrollAnim {
             let st = m.at(self.to as f64, e.as_secs_f64());
             return (st[2] as f32, st[3] as f32, Some(st));
         }
-        let mut from = self.from;
-        if let Some((end, fd)) = self.fling {
-            if e < fd {
-                let t = e.as_secs_f32() / fd.as_secs_f32();
-                return (from + (end - from) * ease_out(t), (end - from) / fd.as_secs_f32() * ease_speed(t), None);
-            }
-            e -= fd;
-            from = end;
-        }
+        let from = self.from;
         if self.dur.is_zero() || e >= self.dur {
             (self.to, 0.0, None)
         } else {
@@ -304,7 +295,7 @@ impl ScrollAnim {
         }
         let mut m = Smooth { s, sv, p, pv, parts, acc, w, step, end: Duration::ZERO, wheel: false };
         m.end = m.end_time(to64);
-        *self = ScrollAnim { from: pos, to, start: Some(now), dur, began: began.or(Some(now)), fling: None, smooth: Some(m) };
+        *self = ScrollAnim { from: pos, to, start: Some(now), dur, began: began.or(Some(now)), fling: false, smooth: Some(m) };
     }
 
     /// The guide's position and speed at `now` (units, units/s), for the wheel. Not on the
@@ -353,7 +344,7 @@ impl ScrollAnim {
         let step = WHEEL_NOTCH as f64 / u;
         let mut m = Smooth { s, sv, p, pv, parts, acc, w, step, end: Duration::ZERO, wheel: true };
         m.end = m.end_time(to as f64);
-        *self = ScrollAnim { from: pos, to, start: Some(now), dur, began: began.or(Some(now)), fling: None, smooth: Some(m) };
+        *self = ScrollAnim { from: pos, to, start: Some(now), dur, began: began.or(Some(now)), fling: false, smooth: Some(m) };
         let mut top = sv.abs();
         let mut v = sv;
         for (t, a) in parts {
@@ -368,7 +359,7 @@ impl ScrollAnim {
     fn go(&mut self, from: f32, to: f32, dur: Duration, began: Option<Instant>, now: Instant) {
         let start = (from != to && !dur.is_zero()).then_some(now);
         let began = start.and(began.or(start));
-        *self = ScrollAnim { from: if start.is_some() { from } else { to }, to, start, dur, began, fling: None, smooth: None };
+        *self = ScrollAnim { from: if start.is_some() { from } else { to }, to, start, dur, began, fling: false, smooth: None };
     }
     /// At `to` at once (no animation).
     pub fn jump(&mut self, to: f32) {
@@ -388,22 +379,22 @@ impl ScrollAnim {
         self.go(self.pos(now), to, dur, None, now);
     }
 
-    /// A fling from the position at `now`: to `end` in `fd` on the ease-out curve (it starts at
-    /// the release speed, `fling_time`), then to the target `to` in `dur` (a row's card).
-    pub fn fling(&mut self, end: f32, fd: Duration, to: f32, dur: Duration, now: Instant) {
+    /// A fling from the position at `now` to the target `to` in `fd` on the ease-out curve, one
+    /// move (lead decision 135: a row stops on its card, never past it and back). It starts at
+    /// the release speed when `fd` is `fling_time`'s. A zero time or no way to go: at `to`.
+    pub fn fling(&mut self, to: f32, fd: Duration, now: Instant) {
         let from = self.pos(now);
-        let dur = if end == to { Duration::ZERO } else { dur };
-        if fd.is_zero() && dur.is_zero() || from == end && end == to {
+        if fd.is_zero() || from == to {
             self.jump(to);
             return;
         }
-        *self = ScrollAnim { from, to, start: Some(now), dur, began: Some(now), fling: Some((end, fd)), smooth: None };
+        *self = ScrollAnim { from, to, start: Some(now), dur: fd, began: Some(now), fling: true, smooth: None };
     }
 
-    /// A fling still runs (its move to the end or its alignment after it), or the wheel
-    /// inertia (`wheel_to`): a press or a key stops it (REQ-UX-069).
+    /// A fling still runs, or the wheel inertia (`wheel_to`): a press or a key stops it
+    /// (REQ-UX-069).
     pub fn flinging(&self) -> bool {
-        self.start.is_some() && (self.fling.is_some() || self.smooth.is_some_and(|m| m.wheel))
+        self.start.is_some() && (self.fling || self.smooth.is_some_and(|m| m.wheel))
     }
 
     /// A target changed without a user scroll: jump to it. Returns whether it jumped.
@@ -426,7 +417,7 @@ impl ScrollAnim {
     pub fn settle(&mut self, now: Instant) -> bool {
         let total = match self.smooth {
             Some(m) => m.end,
-            None => self.dur + self.fling.map_or(Duration::ZERO, |f| f.1),
+            None => self.dur,
         };
         if self.start.is_some_and(|s| now.saturating_duration_since(s) >= total) {
             *self = Self::at(self.to);
@@ -445,8 +436,10 @@ pub fn fling_end(p: f32, v: f32, t: Duration) -> f32 {
     p + v * t.as_secs_f32() / 3.0
 }
 
-/// The time of a fling from `p` to `end` that starts at `v`: `t` when nothing is in the way,
-/// shorter when the model cut the end (an end of the page or row). Zero: no fling.
+/// The time of a fling from `p` to `end` that starts at `v`: `t` when `end` is `fling_end`,
+/// shorter when the model cut the end (an end of the page or row) or a row's card is before
+/// it, at most `t` (a card after it: a little faster start). Zero: `end` is not ahead (no
+/// fling).
 pub fn fling_time(p: f32, end: f32, v: f32, t: Duration) -> Duration {
     let s = if v == 0.0 { 0.0 } else { 3.0 * (end - p) / v };
     if s.is_finite() && s > 0.0 { Duration::from_micros((s.min(t.as_secs_f32()) * 1e6).round() as u64) } else { Duration::ZERO }
@@ -1064,7 +1057,7 @@ mod tests {
         let fd = fling_time(0.0, end, v, FLING);
         assert_eq!(fd, FLING);
         let mut a = ScrollAnim::at(0.0);
-        a.fling(end, fd, end, D, t0);
+        a.fling(end, fd, t0);
         assert!(a.flinging() && a.running());
         // The start speed is the release speed (within 2 %).
         let v0 = a.pos(ms(t0, 2)) / 0.002;
@@ -1083,7 +1076,7 @@ mod tests {
         // The other way (up), same rules.
         let end = fling_end(500.0, -900.0, FLING);
         let mut a = ScrollAnim::at(500.0);
-        a.fling(end, fling_time(500.0, end, -900.0, FLING), end, D, t0);
+        a.fling(end, fling_time(500.0, end, -900.0, FLING), t0);
         let mut last = 500.0;
         for n in (0..=2000).step_by(5) {
             let p = a.pos(ms(t0, n));
@@ -1102,7 +1095,7 @@ mod tests {
         let fd = fling_time(p, kept, v, FLING);
         assert_eq!(fd, Duration::from_millis(300));
         let mut a = ScrollAnim::at(p);
-        a.fling(kept, fd, kept, D, t0);
+        a.fling(kept, fd, t0);
         let v0 = (a.pos(ms(t0, 2)) - p) / 0.002;
         assert!((v0 - v).abs() < v * 0.02, "{v0}");
         for n in 0..=2000 {
@@ -1113,31 +1106,43 @@ mod tests {
         // Already at the end: no fling, no time.
         assert_eq!(fling_time(kept, kept, v, FLING), Duration::ZERO);
         let mut b = ScrollAnim::at(kept);
-        b.fling(kept, Duration::ZERO, kept, D, t0);
+        b.fling(kept, Duration::ZERO, t0);
         assert!(!b.running());
         assert_eq!(fling_time(0.0, 10.0, 0.0, FLING), Duration::ZERO);
     }
 
-    /// A row's fling ends between two cards, then aligns to the nearest card in `STEP` (the
-    /// target is that card all the time).
+    /// Lead decision 135: a row's fling goes straight to its card (the nearest to its natural
+    /// end 3.3) in one move: one way only, never past the card, at the card when it stops; the
+    /// target is that card all the time. It starts at the release speed.
     #[test]
-    fn row_fling_then_align() {
+    fn row_fling_one_move() {
         let t0 = Instant::now();
-        let mut a = ScrollAnim::at(1.0);
-        let fd = Duration::from_millis(900);
-        a.fling(3.3, fd, 3.0, D, t0);
+        let (p, v) = (1.0, 4.6); // columns, columns/s: natural end 1 + 4.6 x 1.5 / 3 = 3.3
+        assert!((fling_end(p, v, FLING) - 3.3).abs() < 1e-6);
+        let fd = fling_time(p, 3.0, v, FLING + D);
+        assert_eq!(fd, Duration::from_micros(1_304_348), "3 x 2 / 4.6 s: shorter than FLING");
+        let mut a = ScrollAnim::at(p);
+        a.fling(3.0, fd, t0);
         assert_eq!(a.target(), 3.0);
         assert!(!a.follow(3.0), "the model's target: no jump");
-        assert_eq!(a.pos(ms(t0, 900)), 3.3);
-        let mid = a.pos(ms(t0, 1000));
-        assert!(mid < 3.3 && mid > 3.0, "{mid}");
-        assert_eq!(a.pos(ms(t0, 1100)), 3.0);
+        let v0 = (a.pos(ms(t0, 2)) - p) / 0.002;
+        assert!((v0 - v).abs() < v * 0.02, "{v0}");
+        let mut last = p;
+        for n in 0..=2000 {
+            let x = a.pos(ms(t0, n));
+            assert!(x >= last && x <= 3.0, "{n}: {x}");
+            last = x;
+        }
         assert!(a.flinging());
-        assert!(a.settle(ms(t0, 1099)));
-        assert!(!a.settle(ms(t0, 1100)));
-        assert_eq!(a.pos(ms(t0, 1200)), 3.0);
+        assert!(a.settle(ms(t0, 1304)));
+        assert!(!a.settle(ms(t0, 1305)));
+        assert_eq!(a.pos(ms(t0, 1305)), 3.0);
+        // A card after the natural end: the time is at most FLING + STEP (in 2 s).
+        assert_eq!(fling_time(p, 4.0, 1.0, FLING + D), FLING + D);
+        // A card behind: no fling (the caller aligns in `STEP`).
+        assert_eq!(fling_time(p, 0.9, v, FLING + D), Duration::ZERO);
         // The log time counts from the release.
-        a.fling(5.0, fd, 5.0, D, t0);
+        a.fling(5.0, fd, t0);
         assert_eq!(a.frame(ms(t0, 50)).unwrap().ms, 50.0);
     }
 
@@ -1159,7 +1164,7 @@ mod tests {
         assert_eq!(a.pos(ms(t0, 200)), 2.0);
         assert!(!a.settle(ms(t0, 200)));
         // Stopped where it is: a jump there.
-        a.fling(9.0, FLING, 9.0, D, t0);
+        a.fling(9.0, FLING, t0);
         let p = a.pos(ms(t0, 100));
         a.jump(p);
         assert_eq!((a.pos(ms(t0, 500)), a.running()), (p, false));
@@ -1359,7 +1364,7 @@ mod tests {
         let fling = || {
             let mut a = ScrollAnim::at(0.0);
             let end = fling_end(0.0, v, FLING);
-            a.fling(end, FLING, end, D, t0);
+            a.fling(end, FLING, t0);
             a
         };
         for at in [100, 400, 1000] {

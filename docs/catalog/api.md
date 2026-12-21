@@ -980,6 +980,42 @@ challenge：
 - 沒有訊號時，引擎再檢查 init segment 的 `tenc`、`pssh`、`encv`、`enca`。都沒有時，影片用 libav 解碼，不取 license。
 - 有任何 1 個訊號時，走 CDM 路徑，用一般的 license 請求，結束時送 release。
 
+### 2.13 選集（`PreviewModalVideoTitleGroup`）
+
+來源：lead 決定 139，觀察紀錄 `docs/qa/NF-OBS-TG139.md`。需求是 REQ-UX-081 (5)、(6)。程式在 `Catalog::title_group`、`Catalog::detail_more`（`src/catalog.rs`）。設計見 `docs/design/UX-DETAIL-COLLECTION.md` 7.3 節。
+
+- 先決條件：GraphQL `DetailModal`（2.2 節）的 `data.unifiedEntities[0]` 是 `Movie`，`titleGroupMemberships[0]` 的 `kind` 是 `"TITLE"`，`title` 不是空的，`siblings` 不是空的。影集與不屬於系列的電影的 `titleGroupMemberships` 是空陣列，不送。
+- `titleGroupMemberships[]` 的鍵：`__typename`、`id`（系列 id，字串）、`kind`、`title`（例如「《<系列名>》選集」）、`siblings`（每個的鍵是 `__typename`、`videoId`）。
+- 時機：`DetailModal` 回應之後，在同 1 個背景工作中送，每次開詳細頁 1 次。網頁版在 `DetailModal` 之後約 400～540 ms 送，和 `VideoDetailsModalSimilars` 同時。omniplay 依序送，在 `VideoDetailsModalSimilars` 之後。
+- 端點與標頭：和 `VideoDetailsModalSimilars` 相同（`POST /graphql`，`gql_headers`，`x-netflix.context.operation-name` 是 `PreviewModalVideoTitleGroup`）。HTTP 404 或 401 時重讀 `/browse` 再送 1 次（`Catalog::persisted`）。
+
+請求本文：
+
+```json
+{
+  "operationName": "PreviewModalVideoTitleGroup",
+  "variables": {
+    "enableEntityCapabilityStates": false,
+    "provideCanonicalEntityView": true,
+    "artworkContext": {},
+    "loceEnabled": true,
+    "ids": ["81033445", "60024788", "81033473", "83162991", "70129020", "70297628", "83163001"]
+  },
+  "extensions": {"persistedQuery": {"id": "0c143185-1a50-4ce6-a3b7-f4e24c3c8cd4", "version": 102}}
+}
+```
+
+- `ids`：`titleGroupMemberships[0].siblings[].videoId`，字串，照原順序，含這部片本身。不帶系列 id。
+- `variables` 只有這 5 個鍵，值和網頁版相同。沒有 `isKids` 與 `opaqueImageFormat`。
+
+回應：
+
+- `data.entities[]`，個數等於 `ids`，順序相同。`__typename` 是 `Show` 或 `Movie`。鍵和 `VideoDetailsModalSimilars` 的 `Show`、`Movie` 相同。
+- 卡片的解析和類似影片共用（`parse_entities`、`title_facts`）：電影長度 `displayRuntimeSec`，簡介 `contextualSynopsis`，年份 `latestYear`，季數文字 `numSeasonsLabel`。
+- 有 `errors`、不是 JSON、沒有 `data.entities`：錯誤，不顯示區塊。
+- log：`[catalog] titlegroup n=<卡片數> keys=<entities[0] 的鍵名，排序>`。不印值與片名。
+- **[不確定]** 圖片格式：`variables` 沒有 `opaqueImageFormat`，`boxart` 的格式沒有確認。縮圖解碼只支援 JPEG 與 PNG。解碼失敗時卡片沒有圖片。用真實帳號實測時確認。
+
 ## 3. 觀看進度回報（B4）
 
 ### 3.1 端點與請求

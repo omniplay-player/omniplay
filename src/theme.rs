@@ -96,6 +96,16 @@ mod tests {
         assert_eq!(player::BAR_NARROW.height(), 91.0);
     }
 
+    /// REQ-STY-007: narrow episode line values for band 1, wide for bands 2 and 3.
+    #[test]
+    fn detail_episode_band() {
+        use super::detail::{ep_band, EP_NARROW, EP_WIDE};
+        for (w, want) in [(1248.0, EP_NARROW), (1279.0, EP_NARROW), (1280.0, EP_WIDE), (1888.0, EP_WIDE)] {
+            assert_eq!(ep_band(w), want, "{w}");
+        }
+        assert_eq!((EP_NARROW.still_w, EP_NARROW.still_h, EP_WIDE.still_w, EP_WIDE.still_h), (130.0, 73.0, 142.0, 80.0));
+    }
+
     /// REQ-STY 區間表: cards n, left edge L, row title font and card radius per band; the card
     /// width formula; 16:9 cards; the row height.
     #[test]
@@ -486,10 +496,27 @@ pub mod detail {
     pub const HEADER_BG: Color32 = Color32::from_gray(40);
     /// Dark band at the bottom of the header, behind the title and play button.
     pub const HEADER_SHADE: Color32 = Color32::from_black_alpha(110);
-    /// Background of the focused episode line.
-    pub const EP_BG_FOCUSED: Color32 = Color32::from_gray(60);
-    /// Background of an episode line that is not focused.
-    pub const EP_BG: Color32 = Color32::from_gray(32);
+    // Episode lines (UX-DETAIL-EPROWS, REQ-STY-007, `docs/design/UX-DETAIL-EPROWS.md` 2).
+    /// Background of the line of the current episode (REQ-UX-067); the other lines have none.
+    pub const EP_BG_CURRENT: Color32 = Color32::from_gray(51);
+    /// The 1-point line under every episode line, and over the first one.
+    pub const EP_LINE: Color32 = Color32::from_gray(64);
+    /// Episode number and synopsis text.
+    pub const EP_SUB: Color32 = Color32::from_gray(210);
+    /// Keyboard focus ring of an episode line (white 2px, as the web client's focus outline).
+    pub const EP_FOCUS_RING: Color32 = Color32::WHITE;
+    /// Progress bar of a still: track and watched part (REQ-STY-007 (4)).
+    pub const EP_TRACK: Color32 = Color32::from_gray(128);
+    pub const EP_WATCHED: Color32 = Color32::WHITE;
+    /// Dark corner of a still: rgba(23, 23, 23, 0.7), 0.5 at 10 %, clear at 25 %.
+    pub const STILL_SHADE: [(f32, Color32); 3] = [
+        (0.0, Color32::from_rgba_unmultiplied_const(23, 23, 23, 179)),
+        (0.10, Color32::from_rgba_unmultiplied_const(23, 23, 23, 128)),
+        (0.25, Color32::TRANSPARENT),
+    ];
+    /// Round play mark on a still under the mouse or the keyboard focus: rgba(30, 30, 20, 0.5).
+    pub const EP_PLAY_BG: Color32 = Color32::from_rgba_unmultiplied_const(30, 30, 20, 128);
+    pub const EP_PLAY_FG: Color32 = Color32::WHITE;
     /// Episode still placeholder when there is no image.
     pub const STILL_BG: Color32 = Color32::from_gray(70);
     // Button row, progress and info lines (UX-DETAIL-FILL, `docs/design/UX-DETAIL-FILL.md`).
@@ -525,32 +552,29 @@ pub mod detail {
     pub const FONT_BADGE: f32 = 13.0;
     /// "第 N 季第 M 集：集名" over the synopsis (REQ-UX-067).
     pub const FONT_EP_HEAD: f32 = 18.0;
-    /// Key hints next to the play button.
-    pub const FONT_KEYS: f32 = 15.0;
     /// Synopsis of the title.
     pub const FONT_SYNOPSIS: f32 = 16.0;
-    /// "集數" heading (REQ-UX-013).
-    pub const FONT_HEADING: f32 = 22.0;
+    /// "集數" heading (REQ-UX-013, REQ-STY-007).
+    pub const FONT_HEADING: f32 = 24.0;
     /// Loading text of the season list and the episode list.
     pub const FONT_STATUS: f32 = 16.0;
-    /// Season drop-down list: selected text and entries.
-    pub const FONT_SEASON: f32 = 16.0;
+    /// Season name (one season) and the season drop-down list (REQ-STY-007).
+    pub const FONT_SEASON: f32 = 18.0;
     /// Episode number in an episode line.
-    pub const FONT_EP_NUM: f32 = 22.0;
+    pub const FONT_EP_NUM: f32 = 24.0;
     /// Episode length in an episode line.
-    pub const FONT_EP_LEN: f32 = 15.0;
+    pub const FONT_EP_LEN: f32 = 16.0;
     /// Episode title in an episode line.
-    pub const FONT_EP_TITLE: f32 = 17.0;
-    /// Episode synopsis in an episode line.
+    pub const FONT_EP_TITLE: f32 = 16.0;
+    /// Episode synopsis in an episode line, and its line height.
     pub const FONT_EP_SYNOPSIS: f32 = 14.0;
+    pub const EP_SYNOPSIS_LINE: f32 = 20.0;
 
     // --- 間距 ---
     /// Side margin of the panel content (and around the panel).
     pub const MARGIN: f32 = 32.0;
     /// Space between the buttons of the button row (REQ-UX-079).
     pub const BUTTON_GAP: f32 = 8.0;
-    /// Space between the last button and the key hints.
-    pub const KEYS_GAP: f32 = 16.0;
     /// Space between the header bottom and the button row bottom.
     pub const ROW_BOTTOM: f32 = 16.0;
     /// Space between the progress line and the button row, and between the title and the
@@ -569,14 +593,14 @@ pub mod detail {
     pub const RADIUS_PANEL: f32 = 8.0;
     /// Header fill when there is no backdrop image.
     pub const RADIUS_HEADER: f32 = 8.0;
-    /// Episode line background and focus ring.
+    /// Episode line background (current episode) and focus ring.
     pub const RADIUS_EP: f32 = 4.0;
     /// Play button and its keyboard focus ring (`ACCENT`, 4px, NF-OBS-TRAILER item 23).
     pub const RADIUS_BUTTON_FOCUS: f32 = 4.0;
     /// Quality mark and rating box.
     pub const RADIUS_BADGE: f32 = 3.0;
-    /// Episode still placeholder.
-    pub const RADIUS_STILL: f32 = 2.0;
+    /// Episode still and its placeholder; the trailer thumbnail.
+    pub const RADIUS_STILL: f32 = 4.0;
 
     // --- 尺寸 ---
     /// Widest panel.
@@ -604,12 +628,52 @@ pub mod detail {
     /// Right column lines: font, the space between them.
     pub const FONT_RIGHT: f32 = 15.0;
     pub const RIGHT_LINE_GAP: f32 = 10.0;
-    /// One episode line, and its still (16:9).
-    pub const EP_H: f32 = 92.0;
-    /// Width of the episode still.
-    pub const STILL_W: f32 = 144.0;
-    /// Height of the episode still.
-    pub const STILL_H: f32 = 81.0;
+    /// One episode line (no space between 2 lines); it is also the scroll unit of the page.
+    pub const EP_H: f32 = 136.0;
+    /// Side padding of an episode line.
+    pub const EP_PAD: f32 = 16.0;
+    /// Space between the still and the title and synopsis.
+    pub const EP_TEXT_GAP: f32 = 16.0;
+    /// Title line top and synopsis top, from the line top.
+    pub const EP_TITLE_TOP: f32 = 33.0;
+    pub const EP_SYNOPSIS_TOP: f32 = 65.0;
+    /// Right end of the length and of the synopsis, left of the line's right edge.
+    pub const EP_TEXT_RIGHT: f32 = 69.0;
+    /// Progress bar height at the bottom of a still.
+    pub const EP_BAR_H: f32 = 4.0;
+    /// Round play mark on a still: diameter, triangle height.
+    pub const EP_PLAY: f32 = 40.0;
+    pub const EP_PLAY_ICON: f32 = 16.0;
+    /// "集數" heading line: space above it (from the info area), its height, space under it.
+    pub const EP_HEAD_TOP: f32 = 32.0;
+    pub const EP_HEAD_H: f32 = 35.0;
+    pub const EP_HEAD_BOTTOM: f32 = 16.0;
+    /// Space at the bottom of the scrolled page (the web client's 32 padding).
+    pub const PAGE_BOTTOM: f32 = 32.0;
+    /// Height of a status line in place of the episodes (loading, none).
+    pub const EP_STATUS_H: f32 = 40.0;
+    /// Height of the area of a load error and its retry button in place of the episodes.
+    pub const EP_ERROR_H: f32 = 160.0;
+
+    /// Episode line values that change with the width band (REQ-STY-007): band 1 narrow,
+    /// bands 2 and 3 wide.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct EpBand {
+        pub wide: bool,
+        /// Number column width (the number centred in it).
+        pub num_w: f32,
+        /// Still width and height.
+        pub still_w: f32,
+        pub still_h: f32,
+    }
+
+    pub const EP_NARROW: EpBand = EpBand { wide: false, num_w: 50.0, still_w: 130.0, still_h: 73.0 };
+    pub const EP_WIDE: EpBand = EpBand { wide: true, num_w: 55.0, still_w: 142.0, still_h: 80.0 };
+
+    /// The episode line values for a window inner width `w`.
+    pub const fn ep_band(w: f32) -> EpBand {
+        if super::band(w) == 1 { EP_NARROW } else { EP_WIDE }
+    }
 
     // --- 預告及更多資訊（UX-TRAILER-BTN, REQ-UX-072; web client values, `docs/qa/NF-OBS-TRAILER.md` item 23） ---
     /// Heading of the section.

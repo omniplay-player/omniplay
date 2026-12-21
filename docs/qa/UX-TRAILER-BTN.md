@@ -8,7 +8,7 @@
 - **腳本：** 選設定檔，搜尋測試片的完整片名，開詳細頁（t=8）。
 - **截圖：** 只在 qa scratchpad，判讀後刪除。
 
-## 結果：PASS（(8) Netflix 與 Disney+ 待帳號實測）
+## 結果：(1)～(7) PASS（假資料），(8) Netflix FAIL，Disney+ 未驗證
 
 | 次 | 測試片與操作 | log（摘要） | 結果 |
 |---|---|---|---|
@@ -28,7 +28,8 @@
 | (5) `Enter` 和點選相同 | PASS | t1 與 t4 的 log 順序相同 |
 | (6) 不送進度回報 | PASS | t1、t2、t4 的 `[events]` 都是 0 行 |
 | (7) 沒有下一集與選集 | PASS | t1 播放中的截圖只有影片。log 沒有 `next:` 行 |
-| (8) Netflix 與 Disney+ | 待驗證 | 要帳號。qa 另向 lead 申請租約 |
+| (8) Netflix | FAIL | 網頁版有預告的 83162991，omniplay 是 `detail trailer=no`。見下面「Netflix 帳號實測」 |
+| (8) Disney+ | 未驗證 | lead 決定不另發 Disney+ 租約。Disney+ 沒有預告 id，假資料已驗 `trailer=no` |
 | 單元測試、test、clippy、regress、Actions | PASS | 引用 platform 的報告（passed 978，`summary pass=16 diff=0`） |
 | log | PASS | 5 次結束碼都是 0，`panic` 0 行，`unknown action` 0 行。預告 id 沒有出現在 log |
 
@@ -36,6 +37,43 @@
 
 - 已知問題（PR 已寫明，lead 決定交下一個詳細頁任務）：視窗 1280x720 時，影集的預告項目超出視窗下緣 55 px（t5：`item=172,610,242,165`）。
 - t2 的測試內容是 `no-auth proxy`，log 有 `license end (no-auth proxy: no release request)`。服務的 release 要在 Netflix 實測時確認。
+
+## Netflix 帳號實測（2026-12-21 11:55～12:12，租約 UX-TRAILER-BTN）
+
+- **執行檔：** `a2958f67`（同上）。用 `tools/nflease.py run` 開 `browse` 3 次，`catalog details` 1 次，每次之間等 300 秒。不截圖，不用 9336。
+- **安全措施：** 腳本在詳細頁出現 `detail trailer=no`、或開到別的片時，對 qa 自己的 omniplay 程序送 SIGTERM，不送後面的 `Enter`。所以 3 次都沒有播放。
+- **使用者的程序：** 每次開始前看使用者 browse 的 log，在 Netflix 首頁，沒有播放。
+
+| 次 | 時間 | 開詳細頁的方法 | log | 結果 |
+|---|---|---|---|---|
+| n1 | 11:55:28 | 首頁第 0 排第 1 張的資訊區 | `page=details open id=81167119 kind=show`，`layout trailer ... section=no item=-`，`detail trailer=no` | 沒有預告區塊 |
+| n2 | 12:00:55 | 主打區「更多資訊」 | `page=details open id=83143797 kind=movie`，`detail trailer=no` | 沒有預告區塊 |
+| — | 12:06 | `catalog details 83162991`（查片名，用來搜尋） | 結束碼 0。片名只留在 qa scratchpad | — |
+| n3 | 12:11:40 | 搜尋 83162991 的片名，開詳細頁 | `page=details open id=83162991 kind=movie`，`layout trailer id=83162991 section=no item=-`，`detail trailer=no` | 沒有預告區塊 |
+
+- 3 次的 `license`、`play request` 都是 0 行。`E123`、`Quota`、`LEASE WARN`、`panic` 0 行。租約 12:12 歸還。
+- 83162991 在 2026-12-19 的網頁版有預告（`docs/qa/NF-OBS-1219.md` 第 31 項：詳細頁自動播預告，`params.viewableId` 和 `DetailModal` 的 `promoVideo.id` 相同）。
+- **判定 FAIL 的理由：** 網頁版有預告的片，omniplay 不顯示區塊。所以沒有播到預告，platform 列的 3 件事（`promoVideo` 的形狀、v4 回應的欄位名稱、`drmVersion`）也沒有資料。
+- **[不確定]** 這部片在 2026-12-21 的網頁版是否仍有預告。這次的租約沒有用 9336。
+
+### `promoVideo` 的鍵（2026-12-21 12:17～12:23，租約 UX-DETAIL-FILL-NF）
+
+lead 要判斷「沒有預告」還是「解析問題」，所以 qa 在 UX-DETAIL-FILL-NF 的租約中加了 1 行診斷。
+
+- **執行檔：** `a0eef046` 加 1 行 qa 的本機診斷，沒有 commit。`trailer_id` 解析前，印 `[qa-diag] details promoVideo raw=<形狀> resolved=<形狀>`。
+  - `raw` 是 Falcor video 節點上的 `promoVideo` 值。`resolved` 是經 `field()` 解開 `$atom` 與參照後的值。
+  - 形狀只印型別與鍵名（absent、null、number、string、`array[n]`、`object{鍵:型別}`、`$type`），不印值。
+- **不播放：** 2 次都只開詳細頁再離開。`license`、`play request` 0 行。
+
+| 次 | 片 | 診斷行 | `detail trailer` |
+|---|---|---|---|
+| r1 12:17:20 | 81167119（show） | `raw=absent resolved=absent` | no |
+| r2 12:23:03 | 83162991（movie，網頁版 12-19 有預告） | `raw=absent resolved=absent` | no |
+
+- **結果：** Falcor 詳細頁回應的 video 節點沒有 `promoVideo` 這個鍵。`null`、`$atom`、參照都不是，是整個鍵不存在。
+- 同一個請求的其他欄位有回來。例如 `maturity`、`delivery`、`numSeasonsLabel`（見 `docs/qa/UX-DETAIL-FILL-NF.md`）。所以請求本身有效，只是服務沒有回 `promoVideo`。
+- **判定：** 不是 `promo_video_id` 的解析問題。在現在的請求方式下，Falcor 不給 `promoVideo`。網頁版的 `promoVideo.id` 來自 GraphQL `DetailModal`（`docs/qa/NF-OBS-1219.md` 第 31 項）。
+- **[推論]** 只請求 `promoVideo` 這一層時，Falcor 不回這個欄位。用更深的路徑（例如 `promoVideo` 下的 `id`）是否會回，qa 沒有試，未確認。
 
 ## 原始資料
 

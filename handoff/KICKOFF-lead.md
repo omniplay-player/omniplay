@@ -2632,3 +2632,13 @@ UX-TRAILER-BTN（a2958f67）合併後，UX-TRAILER-DSN 剩 1 個前提：Disney+
    - 播預告時的請求：playback 的 scenario 是否和正片相同、有沒有加密、取了幾次 license、結束後有沒有釋放。
    - 沒有預告的片，頁面怎麼顯示。
 3. 觀察完，sa 補 REQ-UX-072 的 Disney+ 部分，pm 把 UX-TRAILER-DSN 改成可派。在那之前維持條件式。
+
+### lead 決定 138：Netflix 預告 id 改用 GraphQL `DetailModal`（DEF-TRAILER-NOID，2026-12-21）
+
+triage `docs/triage/DEF-TRAILER-NOID.md`；qa 診斷 `wt/lead-build/qa-trailer-noid-result.md`：Falcor 詳細頁回應沒有 `promoVideo`，用欄位與分支 path 請求都是 `missing`（83162991、81697769 網頁版都有預告）。決定 119 第 1 點的前提（「在現有的請求加這個欄位」）不成立。
+
+1. **改用 `DetailModal`。** 網頁版開詳細視窗時本來就送（`docs/qa/NF-OBS-1219.md` 第 25 行），照決定 74 做法 A 與 UX-DETAIL-SIMILAR 的先例，可以加這 1 個 GraphQL 請求。每次開詳細頁送 1 次，在背景執行，失敗時沒有預告區塊，詳細頁照常。本條取代決定 119 第 1 點「不加新的請求種類」。
+   - 不選 `MiniModalQuery`（展開卡片時送 23 次，請求數多）。不選 `DetailModalTrailers`（只有預告，回應鍵名沒有紀錄）。
+   - `DetailModal` 同時有演員、類型（`cast`、`genres` 等），之後 REQ-UX-012 的右欄可以用同一個回應，另開任務，不在本缺陷。
+2. **前提：觀察。** 缺 `DetailModal` 的請求內容：persisted query 的 `id` 與 `version`、`variables` 的鍵名與固定值（不記登入資料）、和 `VideoDetailsModalSimilars` 的先後。qa 用 9336 測試瀏覽器開 1 部影集與 1 部電影的詳細視窗記錄（只點資訊區或展開鍵）。
+3. **修正：** 觀察後派 swe，重開 #387（UX-TRAILER-BTN Redo）。Falcor 欄位清單拿掉 `promoVideo`。manifest 與播放路徑照決定 119 第 2、3 點與其補充，不改。

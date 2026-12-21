@@ -38,6 +38,8 @@
 | 52 | Netflix 首頁與詳細視窗：點卡片各位置的行為（直接播放或開詳細視窗）。用 CDP 讀游標下的元素（`document.elementFromPoint` 最近的 `a` 的 `href` 形式：`/watch/<id>` 或 `?jbv=<id>`；`role`、`aria-label`、游標形狀）。位置：(a) 一般排的卡片，還沒展開；(b) 同 1 張卡片展開後的圖片／預告區、播放鍵、資訊區（片名、標籤列）、展開鍵；(c) 「繼續觀看」排的卡片，還沒展開與展開後，位置同 (a)、(b)；(d) 詳細視窗的上方圖片區、播放鍵、集的列（只記 `href` 或按鈕屬性）。判讀：`/watch/` 記「直接播放」，`?jbv=` 或展開鍵記「開詳細視窗」，其他記「不確定」。只有「不確定」的位置可以實點 1 次：先向 lead 申請租約（`tools/nflease.py`），10 秒內離開，確認 license 已釋放。各位置記 1 行（位置、判讀、依據），不記片名與 id。可以和第 48～51 項同一次做 | lead `wt/lead-build/click-play-1220-pm-qa.md`，2026-12-20（使用者：點了直接播放，不要中間顯示集數） | sa（REQ-BRW-020、REQ-UX-004），pm（UX-CLICK-PLAY 的前提） |
 | 53 | Netflix 首頁主打區：主打片是還沒上線或不能播放的片時，網頁版主打區顯示哪些鍵與文字（例如「提醒我」、上線日期）。點主打區的鍵的結果：只點「更多資訊」與提醒鍵，不點播放。主打片可以播放時記「這次的主打片可以播放」。不播放 | lead `wt/lead-build/billboard-e100-pm-sa.md`，2026-12-20（qa `docs/qa/DEF-PLAY-OPENS-DETAIL.md` 00667230：主打片回 E100 時主打區仍顯示「播放」） | sa（REQ-UX-001、REQ-UX-082），pm（DEF-BILLBOARD-UNAVAILABLE 的前提） |
 | 54 | Netflix 首頁主打區推的是「季」時（Pinot `promotedEntity` 是 `Season`）：記 `Season` 物件的鍵名與各子物件的 `__typename`（只記鍵名與型別，不記值與 id）。沒有主打季時記「這次的主打不是季」。同時確認 DEF-BILLBOARD-UNAVAILABLE（1d985d0f 以後）的 omniplay log：主打是季時有 `season mapped to show`，還沒上線時只有「更多資訊」（log `skipped kind=` 或 `not playable cause=`），E100 0 行（lead，2026-12-21）。不另發租約，不播放 | lead（DEF-BILLBOARD-UNAVAILABLE 派工，決定 134 b9fc158c，2026-12-20） | lead、swe（DEF-BILLBOARD-UNAVAILABLE 的季 → 影集參照；不擋派工） |
+| 59 | Netflix 詳細頁和網頁版對照（UX-DETAIL-FILL-NF 合併後，a0eef046 以後的 omniplay）：同 1 部有分級原因與高畫質的影集，比對分級、原因、高畫質、年份、種類文字（REQ-UX-078 (6)）；目前這集那行的顯示文字格式（例如「第 N 季第 M 集：集名」）。只記格式與「相同或不同」，不記片名與 id。不播放 | pm（UX-DETAIL-FILL-NF 的 qa af908124 沒有對照網頁版，2026-12-21） | sa（REQ-UX-078、006），pm |
+| 60 | Netflix 詳細視窗的 `DetailModal`（`POST /graphql`）：開 1 部影集與 1 部電影的詳細視窗（只點資訊區或展開鍵）。記 (1) `extensions.persistedQuery` 的 `id` 與 `version`；(2) `variables` 的鍵名與值（片的 id、固定的開關或字串照記，和登入或裝置有關的值只記型別）；(3) 和 `VideoDetailsModalSimilars`、`PreviewModalEpisodeSelector` 的先後順序，開 1 次送幾次；(4) 回應 `data.unifiedEntities[].promoVideo` 的鍵名與型別（確認 `id` 是數字）；(5) 請求標頭中和 `VideoDetailsModalSimilars` 不同的鍵名（不記值）。過濾 challenge、license 內容、cookie、token 的值。要 Netflix 租約與 9336 測試瀏覽器，lead 安排。不播放 | lead 決定 138，`wt/lead-build/trailer-noid-138-pm-qa.md`，2026-12-21 | lead（DEF-TRAILER-NOID 修正的前提） |
 
 ## 選做（只開搜尋，不播放）
 
@@ -73,6 +75,7 @@
 - 第 45、46 項已做（`docs/qa/NF-OBS-1219.md` 第 3 次租約，NF-AUDIO-PREF 的同一次租約，2026-12-19）。結果交 lead。第 47 項（`recommendedMedia.audioTrackId`）未觀察（lead，2026-12-19），留在清單。lead 決定 128：omniplay 換音軌只對這次播放有效（已知的限制），不為了這件事送遙測請求。
 - 第 48～52 項已做（`docs/qa/NF-OBS-1220.md`，ca726aff，2026-12-20）。結果交 sa、lead。第 50 項（類似影片卡片，`role=button` 沒有 `href`）與第 52 項的主打區「播放」「更多資訊」（沒有 `href` 的按鈕）沒有實點，判讀 [不確定]。
 - 第 53 項已做（`docs/qa/DEF-BILLBOARD-UNAVAILABLE.md`，3d93473d，2026-12-20）。結果交 sa、lead。
+- 第 60 項已做（`docs/qa/NF-OBS-DM138.md`，af3640eb，2026-12-21）。結果交 lead（DEF-TRAILER-NOID）。
 - 第 55～58 項是 UX-TRAILER-DSN 的 Disney+ 觀察（lead 決定 137）：Disney+ 網頁版測試瀏覽器（headless），lead 發 Disney+ 租約。排在 0.7.0 的詳細頁任務之後，不急。
 - research-trailer 的 T-5（名額已滿時開詳細視窗）不做（lead 決定）。它要同時播 2 部，違反單一租約的規則。
 
@@ -99,4 +102,4 @@
 - TD-NF-HOME-PINOT（PR #351）的 qa 帳號實測和第 18～27 項用同一次 Netflix 租約。
 - 只記版面、欄位名稱與數值。不截服務內容的畫面，不記帳號資料。
 - 觀察腳本在寫入檔案或印出前，就過濾 license 內容的值（例如 manifest 本文的 `common.challenge`、license 請求與回應的本文）。只記鍵名（lead 決定 127 第 3 點，2026-12-19）。
-- 第 1～5、7～9、11～58 項的結果出來前，這些項目對應的程式不改。
+- 第 1～5、7～9、11～60 項的結果出來前，這些項目對應的程式不改。

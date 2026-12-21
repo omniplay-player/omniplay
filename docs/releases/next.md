@@ -8,6 +8,7 @@
 
 - 合併順序（切線後）：#370（UX-CONTEXT-MENU-BROWSE）→ #374（UX-CONTEXT-MENU-PLAYER）→ #380（UX-DETAIL-FILL）→ #388（UX-TRAILER-BTN）。lead 依序交 platform。
 - 派工順序：DEF-PLAY-SIGTERM-HIDDEN（swe-208，#409，從 PR #408 的分支開始）第 1 個。#380 合併後：UX-DETAIL-FILL-NF → UX-DETAIL-SIMILAR → UX-DETAIL-COLLECTION、UX-DETAIL-EPROWS。
+- 派工順序更新（pm，2026-12-21，照 lead `wt/lead-build/queue-0.7.0-conflicts.md`）：#380 已合併（9c9e0fb7）。名額空出時：#374 解衝突（#370 合併後）→ UX-DETAIL-FILL-NF → UX-DETAIL-SIMILAR（FILL-NF 合併後）→ UX-DETAIL-EPROWS → UX-DETAIL-COLLECTION（SIMILAR 之後）→ UX-FLICK-SNAP。#370 還沒合併時，先派 UX-DETAIL-FILL-NF。
 - DEF-BROWSE-SIGTERM：0.6.0 候補，切線前沒有 review PASS，改 0.7.0（PR #408）。
 - 候補：X1-windows-build、X1-windows-mfprobe（T1-E 與 lead 的 L3、L4 決定之後才派）。
 - 條件式任務照 0.6.0 線延續（見下方 v0.6.0 範圍的清單），不擋切線。

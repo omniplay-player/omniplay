@@ -1500,13 +1500,14 @@ impl Player {
         self.ctxmenu.raw_input(&mut raw.events);
     }
 
-    /// The right-click menu can be open: the video shows, with no panel, speed menu, episode
-    /// panel, countdown, prompt, error screen or post-play screen (`docs/design/UX-CONTEXT-MENU-PLAYER.md`).
+    /// The right-click menu can be open: the video shows (not the loading screen of the start,
+    /// REQ-UX-070), with no panel, speed menu, episode panel, countdown, prompt, error screen or
+    /// post-play screen (`docs/design/UX-CONTEXT-MENU-PLAYER.md`).
     fn ctx_ok(&self) -> bool {
         // The error screen (not the network error: playback goes on there with the play key).
         let net = self.view.net_error();
         let error = self.view.error().is_some_and(|m| net.as_ref() != Some(&m));
-        self.closed.is_none() && !self.retrying && self.post_play.is_none() && !error && self.menu.is_none() && !self.next.as_ref().is_some_and(|n| n.overlay_open())
+        self.closed.is_none() && !self.retrying && !self.start_loading && self.post_play.is_none() && !error && self.menu.is_none() && !self.next.as_ref().is_some_and(|n| n.overlay_open())
     }
 
     /// The menu items, their text from the state now (REQ-UX-076).

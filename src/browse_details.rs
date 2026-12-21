@@ -114,6 +114,15 @@ pub fn button(d: &DetailsState) -> (String, bool) {
     }
 }
 
+/// The line of a show with nothing to play (DEF-PLAY-DIRECT-EDGES N1), where its episodes go.
+pub const NO_EPISODES: &str = "沒有可以播放的集數";
+
+/// A show with nothing to play: no season, or the shown season has no episode (both loaded).
+pub fn no_episodes(d: &DetailsState) -> bool {
+    let seasons = d.seasons_load == Some(Load::Ready) && d.seasons.is_empty();
+    d.item.kind == Kind::Show && d.episodes.is_empty() && (d.ep_load == Some(Load::Ready) || seasons)
+}
+
 /// The season drop-down list is shown (REQ-UX-013): more than one season.
 pub fn season_menu(d: &DetailsState) -> bool {
     d.seasons.len() > 1
@@ -372,6 +381,8 @@ enum Hit {
     Close,
     Retry,
     Play,
+    /// The picture at the top: as the play button (UX-CLICK-PLAY, NF-OBS-1220 item 52).
+    Picture,
     List,
     Season(usize),
     Episode(usize),
@@ -524,6 +535,10 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
     if d.load == Load::Ready {
         // Button row (REQ-UX-079): play, then the round buttons the service has.
         let (label, can) = button(d);
+        // The picture takes a click where the buttons on it do not (they come after it).
+        if can && ui.interact(header, egui::Id::unique("details-picture"), Sense::click()).clicked() {
+            hit = Some(Hit::Picture);
+        }
         let lg = p.layout_no_wrap(label, FontId::proportional(FONT_PLAY), PLAY_FG);
         let play_w = (PLAY_PAD + PLAY_ICON + BUTTON_GAP + lg.size().x + PLAY_PAD).max(PLAY_MIN_W);
         let kinds = row_buttons(list.is_some(), RATE);
@@ -702,6 +717,9 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
             }
             return apply(m, hit, Some(vis), now, shown);
         }
+        _ if no_episodes(d) => {
+            p.text(list.left_top(), Align2::LEFT_TOP, NO_EPISODES, FontId::proportional(FONT_STATUS), DIM);
+        }
         _ => {
             drag.list = Some(list);
             let lp = ui.painter_at(list);
@@ -765,6 +783,11 @@ fn apply(m: &mut Model, hit: Option<Hit>, vis: Option<usize>, now: Instant, show
         Some(Hit::Close) => m.back(now),
         Some(Hit::Retry) => m.retry("click", now),
         Some(Hit::Play) => m.play_button(now),
+        Some(Hit::Picture) => {
+            let id = m.details.as_ref().map_or(String::new(), |d| d.key.id.clone());
+            m.log(now, format!("details picture id={id}"));
+            m.play_button(now);
+        }
         Some(Hit::List) => m.details_list_press(now),
         Some(Hit::Season(i)) => {
             if m.details.as_ref().is_some_and(|d| d.season != i) {
@@ -1041,8 +1064,9 @@ mod tests {
         assert_eq!((req.id.id.as_str(), m.play_title(&req).start_s), (item.id.as_str(), 1140));
     }
 
-    /// One frame of the details page on a 1280x720 screen, with `events`.
-    fn frame(ctx: &egui::Context, m: &mut Model, events: Vec<egui::Event>, t: Instant) {
+    /// One frame of the details page on a 1280x720 screen, with `events`. Returns the drawn
+    /// texts and their rectangles.
+    fn frame(ctx: &egui::Context, m: &mut Model, events: Vec<egui::Event>, t: Instant) -> Vec<(String, Rect)> {
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
         let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
             let ep = m.details.as_ref().map_or(0.0, |d| d.ep_top as f32);
@@ -1051,6 +1075,33 @@ mod tests {
         // The first pass uploads the font atlas. No renderer applies it here; epaint's debug
         // assert fails when an unapplied TexturesDelta is dropped.
         out.textures_delta.clear();
+        fn walk(s: &egui::Shape, out: &mut Vec<(String, Rect)>) {
+            match s {
+                egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.galley.rect.translate(t.pos.to_vec2()))),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let mut texts = Vec::new();
+        out.shapes.iter().for_each(|c| walk(&c.shape, &mut texts));
+        texts
+    }
+
+    /// The center of the round 我的清單 button of one frame (it has an icon, no text; UX-DETAIL-FILL).
+    fn list_at(ctx: &egui::Context, m: &mut Model, t: Instant) -> Pos2 {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+        let mut at = None;
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            let ep = m.details.as_ref().map_or(0.0, |d| d.ep_top as f32);
+            at = draw_details(ui, screen, m, &mut |_, _, _| None, ep, &mut EpDrag { clicks: true, list: None }, t).list.map(|l| l.rect.center());
+        });
+        out.textures_delta.clear();
+        at.expect("a 我的清單 button")
+    }
+
+    /// The center of the drawn text `text` (a button's label is in its middle).
+    fn text_at(texts: &[(String, Rect)], text: &str) -> Pos2 {
+        texts.iter().find(|(s, _)| s == text).unwrap_or_else(|| panic!("no {text} in {texts:?}")).1.center()
     }
 
     /// A mouse click at `pos`: move, press, release (one frame each).
@@ -1079,9 +1130,9 @@ mod tests {
         assert_eq!(m.page(), PageKind::Details);
         let ctx = egui::Context::default();
         frame(&ctx, &mut m, Vec::new(), t);
-        // The panel is 1000 wide, in the middle: x 140 to 1140, from y 12. The empty top of its
-        // header: a click on the panel, not on a button or an episode.
-        click(&ctx, &mut m, Pos2::new(640.0, 60.0), t);
+        // The panel is 1000 wide, in the middle: x 140 to 1140, from y 12. Its right edge under
+        // the header (220 high): a click on the panel, not on a button or an episode.
+        click(&ctx, &mut m, Pos2::new(1130.0, 260.0), t);
         assert_eq!(m.page(), PageKind::Details, "a click on the panel keeps the page");
         assert_eq!(m.play, None);
         // Left of the panel: the dark layer.
@@ -1090,6 +1141,25 @@ mod tests {
         assert_eq!((m.home.focus, m.home.top, m.home.rows[5].col, m.home.rows[5].left), before);
         assert!(m.logs.iter().any(|l| l.ends_with(&format!("page=home back top={}", before.1))));
         assert_eq!(m.play, None);
+    }
+
+    /// UX-CLICK-PLAY (NF-OBS-1220 item 52): a click on the picture at the top plays as the
+    /// play button (the same episode).
+    #[test]
+    fn picture_plays() {
+        let f = fake();
+        let (mut m, t) = ready(&f, ServiceId::Netflix);
+        m.enter(t);
+        settle(&mut m, &f, t);
+        assert_eq!(m.page(), PageKind::Details);
+        let ctx = egui::Context::default();
+        frame(&ctx, &mut m, Vec::new(), t);
+        m.play_button(t);
+        let button = m.play.take().expect("the play button plays");
+        click(&ctx, &mut m, Pos2::new(640.0, 60.0), t);
+        assert_eq!(m.play.take(), Some(button), "the picture plays the same");
+        assert!(m.logs.iter().any(|l| l.contains("details picture id=")));
+        assert_eq!(m.page(), PageKind::Details);
     }
 
     /// REQ-UX-007, 051: `Tab` puts the focus on the 我的清單 button, `Enter` presses it (one
@@ -1247,5 +1317,99 @@ mod tests {
         open(&mut m, &f, "89202", t);
         m.move_focus(Dir::Right, t);
         assert!(!m.details.as_ref().unwrap().list_focus);
+    }
+
+    /// DEF-PLAY-DIRECT-EDGES N2: 關閉 Esc and 我的清單 are on the picture at the top (it plays,
+    /// UX-CLICK-PLAY). A click on them does what the button does, and nothing plays.
+    #[test]
+    fn buttons_on_picture_do_not_play() {
+        let f = fake();
+        let (mut m, t) = ready(&f, ServiceId::Netflix);
+        m.lists.supported.insert(ServiceId::Netflix);
+        let queue: Vec<String> = m.home.rows.iter().filter(|r| r.row.context == crate::browse::LIST_CONTEXT).flat_map(|r| r.row.items.iter().map(|t| t.id.clone())).collect();
+        let item = m.home.rows.iter().flat_map(|r| &r.row.items).find(|t| t.kind == Kind::Movie && !queue.contains(&t.id)).unwrap().clone();
+        m.open_details(ServiceId::Netflix, item.clone(), t);
+        settle(&mut m, &f, t);
+        assert!(button(m.details.as_ref().unwrap()).1, "the picture takes clicks");
+        let ctx = egui::Context::default();
+        let texts = frame(&ctx, &mut m, Vec::new(), t);
+        let header = Rect::from_min_size(Pos2::new(140.0, 12.0), Vec2::new(1000.0, crate::theme::detail::HEADER_H));
+        let (list, close) = (list_at(&ctx, &mut m, t), text_at(&texts, "關閉 Esc"));
+        assert!(header.contains(list) && header.contains(close), "both on the picture: {list:?} {close:?}");
+        // 我的清單: one list request, the page stays.
+        click(&ctx, &mut m, list, t);
+        assert!(matches!(m.out.as_slice(), [(crate::browse::Job::List { add: true, .. }, _)]), "{:?}", m.out);
+        assert_eq!((m.page(), m.play.as_ref()), (PageKind::Details, None));
+        settle(&mut m, &f, t);
+        // 關閉 Esc: back on the home page.
+        let texts = frame(&ctx, &mut m, Vec::new(), t);
+        click(&ctx, &mut m, text_at(&texts, "關閉 Esc"), t);
+        assert_eq!((m.page(), m.play.as_ref()), (PageKind::Home, None));
+        assert!(!m.logs.iter().any(|l| l.contains("play request") || l.contains("details picture")), "{:?}", m.logs);
+    }
+
+    fn noep() -> FakeSource {
+        no_delay(FakeSource::load(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/browse-noep")).unwrap())
+    }
+
+    /// DEF-PLAY-DIRECT-EDGES N1: a direct play (card 播放 or the picture, billboard 播放) of a
+    /// show with nothing to play (a season with no episode, or no season): as a failed load,
+    /// the details page with the reason, no play request.
+    #[test]
+    fn direct_play_no_episode() {
+        let f = noep();
+        let (mut m, t) = ready(&f, ServiceId::Netflix);
+        let items = m.home.rows[0].row.items.clone();
+        let ctx = egui::Context::default();
+        for (i, how) in [(0, "card"), (1, "card"), (0, "billboard")] {
+            let item = &items[i];
+            match how {
+                "card" => m.card_press(ServiceId::Netflix, item.clone(), crate::browse_home::CardHit::Play, t),
+                _ => m.billboard_press(crate::browse_home::BbButton::Play, t),
+            }
+            assert!(m.direct_wait(), "{how} {}", item.id);
+            settle(&mut m, &f, t);
+            assert_eq!((m.page(), m.home.head.play_pending.as_ref(), m.play.as_ref(), m.direct_wait()), (PageKind::Details, None, None, false), "{how} {}", item.id);
+            let d = m.details.as_ref().unwrap();
+            assert!(!d.direct && no_episodes(d) && d.key.id == item.id);
+            assert!(m.logs.iter().any(|l| l.ends_with(&format!("{how} play dropped id={}: no episode to play", item.id))), "{:?}", m.logs);
+            assert!(m.logs.iter().any(|l| l.ends_with(&format!("page=details open id={} (direct play failed)", item.id))));
+            let texts = frame(&ctx, &mut m, Vec::new(), t);
+            assert!(texts.iter().any(|(s, _)| s == NO_EPISODES), "the reason on the page: {texts:?}");
+            m.back(t);
+            assert_eq!(m.page(), PageKind::Home);
+        }
+        assert!(!m.logs.iter().any(|l| l.contains("play request")), "{:?}", m.logs);
+        // The movie of the same fake plays.
+        m.card_press(ServiceId::Netflix, items[2].clone(), crate::browse_home::CardHit::Play, t);
+        settle(&mut m, &f, t);
+        assert_eq!((m.page(), m.play.take().map(|p| p.id.id)), (PageKind::Home, Some(items[2].id.clone())));
+    }
+
+    /// N1: the details page of a show with nothing to play, opened as usual: the same reason;
+    /// the play button does not play.
+    #[test]
+    fn no_episodes_on_page() {
+        let f = noep();
+        let (mut m, t) = ready(&f, ServiceId::Netflix);
+        let ctx = egui::Context::default();
+        for i in 0..2 {
+            let item = m.home.rows[0].row.items[i].clone();
+            m.open_details(ServiceId::Netflix, item, t);
+            settle(&mut m, &f, t);
+            assert!(no_episodes(m.details.as_ref().unwrap()));
+            assert_eq!(button(m.details.as_ref().unwrap()), ("播放".to_string(), false));
+            assert!(frame(&ctx, &mut m, Vec::new(), t).iter().any(|(s, _)| s == NO_EPISODES));
+            m.play_button(t);
+            assert_eq!(m.play, None);
+            m.back(t);
+        }
+        // A show with episodes is not "no episodes", nor a loading one.
+        let f = fake();
+        let (mut m, t) = ready(&f, ServiceId::Netflix);
+        m.open_details(ServiceId::Netflix, test_title(&f, "89203"), t);
+        assert!(!no_episodes(m.details.as_ref().unwrap()), "loading");
+        settle(&mut m, &f, t);
+        assert!(!no_episodes(m.details.as_ref().unwrap()));
     }
 }

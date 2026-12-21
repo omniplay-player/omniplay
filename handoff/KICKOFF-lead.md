@@ -2380,3 +2380,226 @@ lead 的補充 5 的 commit 用了全域設定的身分（真實姓名與 gmail�
 2. **不自動取 id：** 不從網頁的 JS 讀 id，不在失敗時換 id 重試。id 失效時，DEF-NF-PINOT-FETCHMORE 的 `pinot errors` 診斷行會顯示，再由 qa 觀察更新。
 3. **順手修 PR #372 review N2：** `catalog_pinot` 的測試讀 qa 報告時，讀到下一個 `## ` 為止，不讀到檔尾。
 4. **任務：** pm 登錄（小任務，條件式，隨當時的版號線），派下一個空出的 swe 名額。合併後不需要帳號實測：qa 下次有 Netflix 租約時順便看 `pinot errors` 是 0 行即可。
+
+### lead 決定 124：Windows 移植開始，走路徑 B（2026-12-19）
+
+使用者選擇排 Windows 移植（peer session 轉達，2026-12-19）。目標：Windows 版在 winni（Windows 11 10.0.26300，x86_64）上能選片並播放。winni 現在不裝只能印說明的 exe。
+
+1. **路線：** 只走路徑 B（Media Foundation 加 PlayReady）。路徑 A 照決定 63 不做。T3-W 不做。
+2. **順序：** 照 `docs/platforms/windows/research.md` 8.2 節。T3-P 通過前，不派需要大改程式碼的任務（決定 61）。
+   1. T0：記錄 winni 支援的 DRM。不需要帳號，見 9 節。
+   2. T1-E：記錄 Netflix 網頁版在 Edge 用的 DRM、解析度與 profiles。需要 Netflix 租約。
+   3. lead 依 T1 的結果決定 L3、L4。
+   4. `X1-windows-build`：建置。
+   5. `X1-windows-mfprobe`：用 Microsoft 的公開測試內容做 T2。
+   6. T3-P：送 1 次 license 請求。伺服器拒絕時，Windows 判定不可行，研究停止，不重試，不改身分。
+   7. 通過後才做 `X1-windows-play`、`X1-windows-ui`。
+3. **誰做 T0、T1-E：**
+   - 版本與 GPU 型號：qa 經 `ssh winni` 用唯讀指令取得。
+   - 在 Edge 開頁面的步驟：在 winni 使用者的桌面上執行，由使用者做。
+   - qa 不操作 winni 使用者的桌面。
+   - T1-E 由使用者在 Edge 自己登入 Netflix。登入狀態不從本機複製到 winni。T1-E 前，lead 照常發 Netflix 租約，以免和本機的播放重疊。
+4. **硬界線不變：** 不偽造身分（REQ-XPL-025）。User-Agent 寫 Edge 與 Windows（L1）。profiles 只宣告路徑 B 實際支援而且 T1-E 記錄到的項目。
+5. **分工：**
+   - sa：把 8.2 節第 4～9 項寫成 REQ 與驗收條件。
+   - pm：登錄任務並排版號，不擋 0.6.0。
+
+### lead 決定 125：UX-TRAILER-BTN 的範圍與 manifest（2026-12-19）
+
+依據：
+- `docs/qa/NF-OBS-1219.md` 第 31 項：預告的 `POST /playapi/cadmium/manifest/1` 沒有 `licensed`。本文是一般的 JSON，不是 MSL。`params.viewableId` 和 `promoVideo.id` 相同。
+- 決定 119。
+
+1. **manifest：** 照網頁版送一般 JSON 的 manifest 請求。
+   - 本文鍵名照觀察：`version`、`url`、`id`、`languages`、`params`、`common`。
+   - `params` 用現有 manifest 程式碼的值。鍵名只用觀察到的。
+   - `params.viewableId` 填 `promoVideo.id`。
+   - 不加網頁版沒有送的鍵，不改成 MSL。
+2. **項目：** 第 1 版只放 `promoVideo` 1 個項目。`supplementalVideosList` 的清單另外開任務。
+3. **服務：**
+   - 第 1 版只做 Netflix 與假資料。
+   - Disney+ 的詳細頁不顯示預告區塊，另外開任務（REQ-UX-072 的 Disney+ 部分）。
+4. **加密的驗收（REQ-UX-072 (3b)）：**
+   - 用 `src/testcontent.rs` 的 Sintel（Widevine）當作有加密的假預告。
+   - 沒有加密的假預告用 Sintel 以外的公開內容。沒有合適的內容時，在 issue 說明，由 lead 指定。
+5. **檔案：**
+   - 預告的取得與播放放在新模組 `src/trailer.rs`。
+   - 詳細頁只加區塊的繪製與呼叫，以減少和 PR #380 的衝突。
+   - #380 合併後，本分支 merge main，解衝突後再送審。
+
+### lead 決定 126：預告的不加密播放路徑與 manifest 的未知鍵（2026-12-19）
+
+依據：issue #387 中 swe-197 的調查。
+
+1. **播放引擎加不加密的路徑（照決定 59 補充 3、4，決定 119）：**
+   - 只有在 manifest 與 init segment 都沒有加密訊號時，才用 libav 解碼影片，不載入 CDM，不送 license。
+   - 加密訊號包括：`tenc`、`pssh`、`encv`/`enca`、manifest 的 DRM header 或 `ContentProtection`。有任何 1 個時，走現有的 CDM 路徑，不改用 libav（決定 54）。
+   - 解碼後的畫面與音訊只留在本程序記憶體（硬界線）。
+   - 同意改 `src/engine.rs`、`src/nfsource.rs`（`Source` 加 1 個欄位）、`src/bin/omniplay/commands/browse.rs`（預告的 opener 接線）。
+2. **沒有加密的測試內容：** 同意用 Shaka 公開測試內容 Angel One 的不加密版。有加密的測試內容用 Sintel。
+3. **manifest 的未知鍵：** 預告 manifest 的 `url`、`common`、`uiContext`、`params` 的其他鍵名、查詢字串與回應格式，都要先觀察，不猜值。
+   - 觀察前，PR 只做本文函式與鍵名清單的單元測試，Netflix 預告的請求先不送出（`detail trailer=yes` 的區塊照樣顯示，按下時印 `[ui] trailer end reason=error` 並回到詳細頁）。
+   - 觀察後只改清單。
+
+### lead 決定 127：預告 manifest 的值、Netflix 預設音軌、qa 的 challenge 紀錄（2026-12-19）
+
+依據：`docs/qa/NF-OBS-1219.md` 第 2 次租約（abdc7754）。
+
+1. **預告 manifest（UX-TRAILER-BTN）：** 照觀察到的網頁版格式送。
+   - 上層 `url` 是 `manifest`。
+   - `common`：
+     - 有 `drmType`（`widevine`）與 `challenge`。
+     - `challenge` 用未修改的 CDM 產生，和現有 licensed manifest 的做法相同。網頁版也這樣送。
+     - manifest 與 init segment 都沒有加密訊號時，不送 license 請求。CDM session 關閉，影片用 libav 解碼（決定 126）。
+     - 這是決定 126「不載入 CDM」的修正：只在產生 challenge 時用 CDM，不用 CDM 解碼。
+   - `params`：
+     - `manifestVersion` 用觀察到的 `v4`。
+     - `isUIAutoPlay` 是 `false`。
+     - `uiContext` 用觀察到的值。
+     - 其他鍵用觀察到的鍵名。值用現有程式碼的值，現有程式碼沒有的用觀察到的值。
+     - 觀察紀錄沒有值，現有程式碼也沒有的鍵，不送，並在 issue 列出。
+   - 查詢字串的鍵名照觀察。`mainContentViewableId` 是正片的 id。
+2. **Netflix 的預設音軌（NF-AUDIO-PREF）：**
+   - 服務端依設定檔記住語言，並重排 manifest 的音軌順序，網頁版選第 1 條（第 29 項）。所以 omniplay 改成：照 manifest 的順序，選第 1 條不是 `ASSISTIVE` 的音軌，不再限定 `isNative`。
+   - omniplay 不在本機記住語言。
+   - omniplay 換音軌後服務端會不會記住，要看 omniplay 送的請求有沒有帶選擇：
+     - swe 先查網頁版用哪個請求回報音軌的選擇。不清楚時列成觀察項目。
+     - 只送網頁版本身會送的欄位（決定 74）。
+3. **qa 的 challenge 紀錄：**
+   - 經過：第 1 次讀取時，`common.challenge` 的值印到 qa 自己的工具輸出，也存進 scratchpad 的 1 個檔。
+   - 判斷：
+     - challenge 是 license 請求的內容，不是內容金鑰，也不是登入資料，所以不違反硬界線。
+     - qa 已刪除那個檔。repo、GitHub、其他 pane 都沒有這個值。
+     - 不再另外處理。
+   - 規則：之後的觀察腳本，在寫入或印出前就過濾：
+     - `challenge`、`licenseResponseBase64` 這類 license 內容的值。
+     - cookie 的值。
+     - token 的值。
+     - 只留鍵名。
+
+### lead 決定 128：omniplay 換音軌後服務端不記住（2026-12-19）
+
+依據：`docs/qa/NF-AUDIO-PREF.md`、`docs/qa/NF-OBS-1219.md` 第 3 次租約，第 45、46 項。
+
+1. **結果：**
+   - 網頁版換音軌後，服務端會記住。omniplay 換音軌後，服務端不記住。
+   - 網頁版換音軌的 3 秒內，送出的請求只有 2 種：遙測 log（`logs.netflix.com/log/www/cl/2`、`/log/www/1`）、`/probnik/pulse`。沒有 `event/1`。
+   - 服務端從哪個請求得知語言，還不確定。
+2. **決定：**
+   - 不送遙測 log 或 `probnik`，只為了讓服務端記住語言。理由：這些是網頁用戶端的遙測，不是播放必要的請求。內容的格式也沒有觀察，要猜欄位才能送（決定 74 只照觀察到的格式）。
+   - REQ-PLAY-065 中「omniplay 換音軌後，服務端記住選擇」改成已知的限制：
+     - omniplay 換音軌，只對這次播放有效。
+     - 預設音軌照服務端記住的語言，也就是網頁版或其他官方用戶端的選擇。
+   - NF-AUDIO-PREF 照 qa PASS 判定，不 Redo。
+3. **之後：**
+   - 如果使用者回報「omniplay 換音軌後下次又變回來」，lead 再評估。到時先觀察網頁版離開時的 `event/1`，以及能不能讀到 log 請求的鍵名。
+   - 現在不開任務。
+
+### lead 決定 129：滾輪捲動改成速度連續（DEF-WHEEL-SMOOTH，2026-12-20）
+
+依據：`docs/triage/DEF-WHEEL-SMOOTH.md`。使用者要求「滾輪 scroll 也要有 smooth scrolling」。
+
+1. **原因：** 實作照 REQ-UX-068 動作。每格滾輪都從頭開始 1 段 200 ms 的先快後慢曲線。連續轉滾輪時速度先掉再跳，每格重新加速。不是掉格。
+2. **決定：**
+   - `ScrollAnim`（`src/browse_scroll.rs`）改成臨界阻尼的彈簧，狀態是位置與速度。新目標只改變加速度，速度不跳。
+   - 不超過目標、不彈回。1 格（40 px）在 150～250 ms 內停下，REQ-UX-068 驗收 (1) 不變。
+   - 直向、橫向、詳細頁、選單共用同 1 個 `ScrollAnim`，一起改。`fling`、`hold`、`snap` 的介面不變。
+   - 滾輪仍然不做慣性（決定 115 不變）。轉完後停在目標。
+   - 每格的捲動量維持 40 px。網頁版 1 格的捲動量排進下次觀察（不用播放），觀察後再決定要不要改。
+3. **REQ：** sa 在 REQ-UX-068 加 1 條驗收：直向滾輪連續 5 格，間隔 33 ms 與 100 ms 各 1 次，從第 1 格到停下，相鄰 2 格的速度增加不超過 50%，最大速度不超過 1 格時最大速度的 3 倍。數值由 designer 在 `docs/design/UX-SMOOTH-SCROLL.md` 定，可以調。
+4. **派工：** UI 任務，派 design-N。Scope：`src/browse_scroll.rs`、`docs/design/UX-SMOOTH-SCROLL.md`，測試照需要加在同檔。0.7.0 或 pm 排的版本。
+
+#### 決定 129 補充（sa 的疑慮，`wt/lead-build/wheel-smooth-129-sa-lead.md`，2026-12-20）
+
+1. **sa 說得對，單純的彈簧不夠。**
+   - 在 60 fps 下，新目標出現後的第 1 個畫面，彈簧的速度增加 ω²·40 px·dt。ω = 30 時約 0.6 px/ms，和現在 ease-out 曲線起步的 0.6 px/ms 差不多。
+   - 所以要限制的是加速度，不只是速度連續。
+2. **做法改成：** 目標先經過 1 段臨界阻尼的平滑（目標也用彈簧追），再由第 2 段彈簧追這個平滑後的目標。加速度連續，起步與停下都是慢慢變化。designer 也可以用其他做法，條件是過下面的驗收。
+3. **REQ-UX-068 的修改：**
+   - 「動畫的曲線先快後慢」改成「速度從 0 逐漸增加，再逐漸減小，最後停在目標」。不超過目標、不彈回不變。驗收 (1) 的時間 150～250 ms 不變。
+   - 驗收 (8) 改成看加速度的上限：
+     - 用相鄰 2 行算速度，再用相鄰 2 個速度算加速度。
+     - 直向連續 5 格，間隔 33 ms 與 100 ms 各 1 次，加上 1 格：整段的加速度都不超過 9000 px/s²（60 fps 時，相鄰畫面的速度增加不超過 0.15 px/ms）。
+     - 最後 1 格之後 300 ms 內停下，停在目標（差 ≤ 1 px）。
+   - 刪除「相鄰 2 格的速度增加不超過 50%」與「最大速度不超過 1 格時的 3 倍」。理由：連續 33 ms 1 格時，捲動速度本來就要跟上輸入（40 px／33 ms，約 1.2 px/ms），比 1 格時的最高速度大 3 倍以上是正確的。
+   - 9000 px/s² 與 300 ms 是暫定值。designer 可以在 `docs/design/UX-SMOOTH-SCROLL.md` 改，改了通知 sa 同步 REQ。
+4. 現在的 ease-out 起步就是 0.6 px/ms 的跳動，過不了新的 (8)。所以新的 (8) 量得到這個缺陷。
+
+### lead 決定 130：滑鼠滾輪的直向捲動加慣性（使用者指定，2026-12-20）
+
+依據：使用者回答 DEF-WHEEL-SMOOTH 的 3 個問題（peer session 轉達）：不平滑的位置是整頁上下捲；要「像觸控板一樣，轉完還會再滑一段」；滾輪是一般段落式（G304 類）。
+
+1. **修改決定 115 第 2 點：** 滑鼠滾輪的直向捲動做慣性。這是使用者指定的需求變更。觸控板的規則（`Started`／`Ended`／100 ms 備援）不變。
+2. **範圍：** 選片畫面整頁的直向、詳細頁的直向（和 REQ-UX-069 的範圍一致）。排的橫向滾輪（REQ-UX-053 每次 1 張）、長選單、方向鍵不變，照 REQ-UX-068。
+3. **做法：**
+   - 段落式滾輪沒有手指離開的訊號，所以每 1 格當成 1 次撥動：加 1 份速度，之後照 REQ-UX-069 的慣性減速停下。
+   - 連續轉時速度累加，有上限。轉的方向相反時，先抵消目前的速度。
+   - 起步與速度變化照 DEF-WHEEL-SMOOTH 的加速度上限，不跳。
+   - 停在任意位置（REQ-BRW-011），到頂端與底端停下，不超出、不回彈。
+   - 滑動中按下、拖曳、按鍵，慣性立刻停止（REQ-UX-069）。
+   - 1 格的總移動量、每格加的速度、速度上限、減速度由 designer 在設計文件定。起點：1 格總移動量約 100 px，停下時間不超過 REQ-UX-069 的 2 秒。
+   - 沒有 phase 的 `Point` 單位捲動（高解析度滾輪）也照這條處理。
+4. **PR #394 照常完成。** 它改的 `ScrollAnim` 也用在方向鍵、排、詳細頁、選單，這些不變。慣性另開任務 `DEF-WHEEL-INERTIA`（暫名），在 #394 合併後派 design-N，接在同一個檔上改。
+5. **REQ：** sa 改 REQ-UX-068、REQ-UX-069 中「滾輪不做慣性」的句子與驗收（069 的 (8) 最後 1 項），加滾輪慣性的驗收。
+
+#### 決定 130 補充：拖曳或觸控板的慣性中轉滾輪（sa 的解讀，`a89ed86b`，2026-12-20）
+
+sa 寫成「先停止這個慣性，再從目前的位置照滾輪慣性開始」。改成下面的規則：
+
+1. **不停止，接著目前的速度。** 先停止會讓速度從很快直接變 0，正是 DEF-WHEEL-SMOOTH 要消除的頓。
+2. 同方向：這 1 格照滾輪慣性加 1 份速度。加完的速度不超過「滾輪速度上限」與「轉滾輪前的速度」中較大的那個。也就是快速撥動中轉滾輪，速度不會被壓低，也不會再變快。
+3. 反方向：照滾輪慣性的反方向規則，先抵消目前的速度。
+4. 之後的減速照 REQ-UX-069 的慣性。速度與加速度照 REQ-UX-068 (8) 的上限連續變化，`pos` 不跳。
+5. 按下、拖曳、按鍵仍然立刻停止慣性（不變）。
+6. 驗收 (g) 改成：執行 (2)，滑動中往下 1 格：log 有 `src=wheel`，`pos` 不跳，速度不掉到 0（下 1 行的速度 ≥ 前 1 行的 80%），最後停下。反方向 1 格：速度變小，`pos` 不跳。
+
+### lead 決定 131：卡片展開的動畫改成 200 ms 先快後慢（DEF-DIALOG-SPEED，2026-12-20）
+
+依據：`docs/triage/DEF-DIALOG-SPEED.md`。使用者：「跳出 dialog，比 netflix 慢了一點 不是很順眼」，對象是滑鼠停在卡片上時的展開動畫，不是等待。
+
+1. **原因：** omniplay 開始到完全展開是 300～316 ms，等速。網頁版約 160 ms（中位數相減，範圍 142～357 ms）。開始延遲相同（約 400 ms）。
+2. **決定：**
+   - 展開時間（`CARD_GROW`）改成 200 ms，曲線改成先快後慢（ease-out cubic）。大小與不透明度都用同 1 個曲線值。
+   - 開始延遲（`CARD_WAIT` 400 ms）不改。收回的動畫照同樣的時間與曲線，designer 可以調。
+   - 查展開第 2 格常晚 1 格（30 ms 間隔，8 次中 5 次）的原因。先快後慢時前幾格移動量最大，少 1 格更明顯。原因在 UI 以外（例如請求、圖片解碼在 UI 執行緒）時，在 issue 說明，交 lead。
+   - 網頁版的曲線與真正停下的時間 **[待觀察]**，列進 NF-OBS-NEXT（不用播放，滑鼠停在海報上，不點）。觀察後 designer 再調。
+3. **REQ：** sa 在 REQ-UX-004 補驗收：開始展開後 100 ms 內寬度至少是海報的 1.3 倍；開始到完全展開 ≤ 250 ms；不透明度隨曲線值增加；展開中畫面間隔 ≤ 25 ms（60 fps 少 1 格以內）。數值由 designer 在設計文件定，可以調。
+4. **派工：** UI 任務，派 design-N。Scope：`src/browse_home.rs`、`docs/design/DEF-CARD-HOVER-JANK.md`（或新設計文件）。不擋 0.6.0 切線，版本由 pm 排。
+
+#### 決定 131 補充：展開中的點選門檻（PR #398 review，2026-12-20）
+
+1. **卡片在曲線值 `t ≥ 0.98` 時接受點選**（約開始後 146 ms），不等 `t = 1`（200 ms）。理由：先快後慢的曲線最後 50 ms 大小只變 1.6%，看起來已經展開，點選卻被吃掉，使用者會覺得沒反應。DEF-CARD-CLICK-THROUGH 要防的是展開初期誤點到下面的頁面，0.98 仍擋得住。
+2. 收回中的卡片已經收完（`done`）時，滑鼠回到同 1 張海報算新卡片，照常等 400 ms。
+3. 收回中的卡片位置固定在離開時的位置（排在捲動時最多 200 ms 不跟著動）：記在設計文件，現在不改。網頁版的行為列進 NF-OBS-NEXT 的卡片展開觀察。
+4. sa 把 REQ-UX-004 的「完全展開前按鈕不接受點選」改成「展開到 98% 前」。
+
+### lead 決定 132：開始播放不顯示「準備播放…」小方框（UX-LOADING，2026-12-20）
+
+依據：使用者（7fb2226d，peer 轉述）在詳細頁點集播放時，看到選集清單上方的「準備播放… Esc：取消」小方框。使用者：「netflix 沒有這個 transition。這邊也不需要」。
+
+1. **決定：** 拿掉 `src/ui.rs` `Stage::Starting` 的「準備播放…」小方框。點播放後馬上換成播放畫面：黑底，中央 1 個中性色的轉圈圖示，沒有文字，直到第 1 格出現。詳細頁與選集清單不再顯示，也不接受操作。
+2. **不變：** `Esc` 仍取消開始播放（REQ-UX-070 的取消規則、任何時候最多 1 個 license、DEF-BROWSE-CTRLC 的處理）。錯誤畫面照舊（重試、返回）。換下一集的「準備播放下一集…」也換成同一個畫面。
+3. **前提改變：** UX-LOADING 不再等 NF-OBS-NEXT 第 11 項（那一項要在網頁版播正片，還在等使用者決定）。TD-UI-THEME 已 Done。第 11 項的結果出來後，designer 再調轉圈圖示的大小、位置與到第 1 格的過場。
+4. **REQ：** sa 改 REQ-UX-070：暫定版面改成上面第 1 點，拿掉「下方 1 行『Esc：取消』」。驗收 (1)～(6) 保留，畫面判定改用第 1 點。
+5. **派工：** UI 任務，派 design-N。Scope 由設計文件定（`src/ui.rs` 的開始階段、`src/browse.rs` 的對應註解與測試字串、`docs/usage.md`）。不擋 0.6.0 切線，版本由 pm 排。
+
+### lead 決定 133：直接播放不經過詳細頁；集簡介空白先觀察（DEF-PLAY-OPENS-DETAIL、DEF-EP-NOTITLE，2026-12-20）
+
+依據：`docs/triage/DEF-PLAY-OPENS-DETAIL.md`、`docs/triage/DEF-EP-NOTITLE.md`。
+
+1. **DEF-PLAY-OPENS-DETAIL：** 照 triage 第 4 節做。主打區「播放」與展開卡片 ▶ 只讀詳細資料，不把詳細頁放進頁面堆疊。播放結束、取消或開始失敗後回到首頁，焦點與捲動位置不變。讀取失敗時才開詳細頁顯示錯誤。
+2. **順序：** 本缺陷在 UX-LOADING（issue #400）合併之後派，基底是合併後的 main。按下 ▶ 到開始播放之間，直接用 UX-LOADING 的載入畫面（`loading show kind=play` 從按下時開始）。理由：2 個任務改同 1 段開始播放的流程，同時改會衝突；本缺陷需要的等待畫面就是 UX-LOADING 的畫面。派 swe-N（改的是流程，不只是畫面）。
+3. **REQ：** sa 在 REQ-UX-001、REQ-UX-004 補：直接播放時不顯示詳細頁，播放結束回到首頁。REQ-BRW-024「回到詳細頁」只適用從詳細頁開始的播放。
+4. **DEF-EP-NOTITLE：** 集名「第 N 集」是服務的資料，照 REQ-UX-006，不改。簡介空白先觀察（triage 第 2 節）：
+   - triage 準備診斷 build（`episodes()` 印鍵名、`$type`、有沒有值、字數，不印值；`EPISODE_FIELDS` 暫時加 `regularSynopsis`）。triage 不送 Netflix 請求。
+   - qa 用租約執行診斷 build，只送目錄請求，不播放。同 1 次做網頁版第 2 項（9336，不點海報）。
+   - 結果照 triage 的判讀表，交 lead 決定修正。`regularSynopsis` 是英文時，不顯示（介面語言與服務的語言設定不同的文字不混用），改走 GraphQL 的方向另外決定。
+
+### lead 決定 134：主打片是季時先不顯示主打區；還沒上線用 isPlayable（DEF-BILLBOARD-UNAVAILABLE，2026-12-20）
+
+依據：`docs/triage/DEF-BILLBOARD-UNAVAILABLE.md` 6.2 節、`docs/qa/DEF-BILLBOARD-UNAVAILABLE.md`（3d93473d、665d2c01）。
+
+1. **診斷結果：** 季的 id 的 Falcor `summary` 沒有影集 id（6.2 第 1 部分的 (b) 不成立）。Pinot `Season` 物件有沒有影集參照（(a)）3 次讀首頁都沒有主打區，沒有資料。還沒上線的電影 `isPlayable=false`，`unplayableCause=NOT_AVAILABLE_FOR_ED`。
+2. **第 1 部分：** 照 (c) 做：主打片是 `Season`、`Episode`、`Supplemental` 時不顯示主打區，log `[catalog] billboard: skipped kind=<種類>`。(a) 的程式碼路徑一起寫好：Pinot `Season` 物件上找得到 `Show` 的 `videoId` 時用它；找不到就是 (c)。鍵名未確認，swe 用 `__typename == "Show"` 的子物件判斷，不寫死鍵名。NF-OBS-NEXT 加 1 項：下次有主打季時記 Pinot `Season` 的鍵與子物件的 `__typename`。
+3. **第 2 部分：** 照 6.2，用 Falcor `availability.isPlayable`。`false` 時主打區只有「更多資訊」。共用解析函式給 REQ-UX-071、REQ-UX-082 之後用。
+4. **派工：** 1 個 swe 任務，Scope 照 6.2。

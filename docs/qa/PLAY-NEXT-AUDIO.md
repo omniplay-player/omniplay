@@ -60,4 +60,23 @@
 - **日期：** 2026-12-18
 - **理由：** rc.2 到 rc.3 只多 1 個 commit `d5867fa3`（DEF-BACK-SHRINK）。它只改 `src/ui.rs`（視窗最大化時不拖動）與 `docs/usage.md`（1 行）。照 `handoff/RC-v0.5.0-pm.md` 第 12 節，沒有重跑。
 - **rc.3 的 `cargo test`：** `docs/releases/v0.5.0-rc.3.log`，lib `813 passed; 0 failed; 4 ignored`，`omniplay` 執行檔 24 passed。
-- **Disney+ 帳號實測：** 照第 12 節用 rc.3 的執行檔做。等 lead 發 Disney+ 租約，結果加在本節下方。
+- **Disney+ 帳號實測：** 見下面。
+
+### Disney+ 帳號實測（2026-12-21）
+
+- **判定：** 驗收 4 的 Disney+ 部分 PASS。Netflix 部分引用上面 NF-ACCT-1218 的結果（PASS），沒有重跑。驗收 4 全部 PASS。
+- **租約：** RC-v0.5.0-DSN（第 2 次，lead 發，10:05～12:35）。10:21 歸還。
+- **執行檔：** `~/.local/bin/omniplay-rc`（v0.5.0-rc.3，sha256 開頭 `d65df4a29211b955`）。
+- **方式：** 用 `tools/nflease.py run --service disney` 開 `browse` 3 次（10:07、10:13、10:19，每次之間等 300 秒）。指令加主 tree 的 `tools/headless.sh`，聲音送到它的無聲裝置。設 `NFVIEW_UI_LAYOUT=1`。帳號畫面不截圖。
+- **使用者的程序：** 每次開始前看使用者 browse 的 log 最後幾行。3 次都在 Netflix 首頁，沒有播 Disney+。沒有結束使用者的程序。
+- **腳本（第 3 次）：** 搜尋後開影集 `entity-5b4ab988-e3a7-4750-a11a-9aa3d65f8cfe`，`Enter` 播第 1 集。第 48 秒用面板把音軌換成第 3 個，第 62 秒按 `N` 換到第 2 集，第 80 秒按 `Q`。設 `NFVIEW_AUDIO_STATS=1`，不設 `OMNIPLAY_NO_AUDIO`。
+
+| 項目 | 判定 | 證據 |
+|---|---|---|
+| 第 1 集換音軌 | PASS | `play pick season=1 episode=1 id=69fc4afc-de6a-4328-8676-c77dba377906`。`audio menu: Czech English French German ...`。`t=10.643 audio track=French via=menu pos=9.162`，`audio switch done track=French ... resume_ms=1000`。stats：換前 `track=Czech`，`t=10.516 ... rms_src=-21.9 ... track=French` |
+| 換集 | PASS | `next: play episode=2 via=N`，`play end ... via=next license released`，`play request id=b737dadc-7438-4b1f-a0a0-2081a8ede30d` |
+| 下一集沿用音軌與字幕 | PASS | `next carry audio=fr-FR subs=zh-Hant`，`audio menu: French Czech English ...`，`next tracks audio=fr-FR audio_match=yes subs=zh-Hant subs_match=yes`，`subtitles=zh-Hant via=next`。第 2 集第 1 行有聲音的 stats：`t=0.698 ... rms_src=-24.4 ... track=French` |
+| license | PASS | 2 集都有 `play end ... license released`（`release_ms` 8 與 25）。`E123`、`Quota`、`LEASE WARN` 0 行，`panic` 0 行，結束碼 0 |
+
+- 第 1 集的預設音軌是 Czech（選單的第 1 個）。
+- `[disney] progress playbackStarted sent` 與 `playbackEnded sent` 有印，沒有 HTTP 400 的行。

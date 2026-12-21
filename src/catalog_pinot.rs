@@ -148,9 +148,22 @@ pub(crate) struct RowSection {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum SectionKind {
     Row(RowSection),
-    /// `PinotSingleItemSection`: the video id of the promoted entity.
-    Billboard(Option<u64>),
+    /// `PinotSingleItemSection`: the promoted entity (None: not a video, or no entity).
+    Billboard(Option<Promoted>),
     Other,
+}
+
+/// The promoted entity of a billboard (DEF-BILLBOARD-UNAVAILABLE, lead decision 134).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Promoted {
+    /// A `Movie` or `Show`: its video id.
+    Video(u64),
+    /// A `Season`, `Episode` or `Supplemental` with a link to exactly 1 `Show`: the video id of
+    /// that show.
+    ShowOf(u64),
+    /// A `Season`, `Episode` or `Supplemental` without a link to exactly 1 `Show`: its kind and
+    /// the key names of its object (sorted, without arguments). Not shown, never played.
+    Skipped { kind: String, keys: Vec<String> },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -491,10 +504,38 @@ fn parse_row(cache: &Value, node: &Value) -> Result<RowSection, PinotError> {
     })
 }
 
-fn parse_billboard(cache: &Value, node: &Value) -> Option<u64> {
+fn parse_billboard(cache: &Value, node: &Value) -> Option<Promoted> {
     let entity = deref(cache, arg_field(node, "entity")?);
     let promoted = arg_field(entity, "promotedEntity").or_else(|| arg_field(entity, "unifiedEntity"))?;
-    video_id(cache, promoted)
+    promoted_entity(cache, promoted)
+}
+
+/// The billboard entity `v` (a link or an object). A `Season`, `Episode` or `Supplemental` is
+/// never played: its fields are searched for links to a `Show` (`__ref` or an inline object, any
+/// key name, triage 7.2). `cache` is `Value::Null` when there are no links to follow.
+pub(crate) fn promoted_entity(cache: &Value, v: &Value) -> Option<Promoted> {
+    let id = video_id(cache, v)?;
+    let kind = typename(cache, v);
+    if matches!(kind, "Movie" | "Show") {
+        return Some(Promoted::Video(id));
+    }
+    let obj = deref(cache, v);
+    let mut shows: Vec<u64> = Vec::new();
+    for f in obj.as_object().into_iter().flat_map(|o| o.values()) {
+        if !f.is_object() || typename(cache, f) != "Show" {
+            continue;
+        }
+        if let Some(s) = video_id(cache, f).filter(|s| !shows.contains(s)) {
+            shows.push(s);
+        }
+    }
+    if let [show] = shows[..] {
+        return Some(Promoted::ShowOf(show));
+    }
+    let mut keys: Vec<String> = obj.as_object().into_iter().flat_map(|o| o.keys()).map(|k| k.split('(').next().unwrap_or_default().to_string()).collect();
+    keys.sort();
+    keys.dedup();
+    Some(Promoted::Skipped { kind: name_or_mark(kind).to_string(), keys: keys.iter().map(|k| name_or_mark(k).to_string()).collect() })
 }
 
 /// A sections connection (`edges`, `pageInfo`). `cache` is `Value::Null` for an answer without
@@ -661,7 +702,7 @@ pub(crate) mod tests {
         assert_eq!(p.page_id, "PAGE-FAKE-1");
         assert_eq!((p.first.end_cursor.as_deref(), p.first.has_next), (Some("C-03"), true));
         assert_eq!(p.first.sections.len(), 4);
-        assert_eq!(p.first.sections[0].kind, SectionKind::Billboard(Some(90000001)));
+        assert_eq!(p.first.sections[0].kind, SectionKind::Billboard(Some(Promoted::Video(90000001))));
         assert_eq!(p.first.sections[0].cursor.as_deref(), Some("C-00"));
         assert_eq!(
             rows(&p.first),
@@ -675,6 +716,27 @@ pub(crate) mod tests {
         if let SectionKind::Row(r) = &p.first.sections[3].kind {
             assert_eq!(r.total, Some(30));
         }
+    }
+
+    /// DEF-BILLBOARD-UNAVAILABLE: a season is mapped to the show it links to (`__ref` or inline,
+    /// any key), else skipped with its kind and key names.
+    #[test]
+    fn promoted_season_to_show() {
+        let cache = json!({"Show:{\"videoId\":7}": {"__typename": "Show", "videoId": 7}, "Season:{\"videoId\":5}": {"__typename": "Season", "videoId": 5, "x": {"__ref": "Show:{\"videoId\":7}"}}});
+        let p = |v: Value| promoted_entity(&cache, &v);
+        assert_eq!(p(json!({"__typename": "Movie", "videoId": 1})), Some(Promoted::Video(1)));
+        assert_eq!(p(json!({"__ref": "Show:{\"videoId\":7}"})), Some(Promoted::Video(7)));
+        assert_eq!(p(json!({"__ref": "Season:{\"videoId\":5}"})), Some(Promoted::ShowOf(7)), "__ref");
+        assert_eq!(p(json!({"__typename": "Season", "videoId": 5, "y": {"__typename": "Show", "videoId": 7}})), Some(Promoted::ShowOf(7)), "inline");
+        assert_eq!(p(json!({"__typename": "Season", "videoId": 5, "a": {"__typename": "Show", "videoId": 7}, "b": {"__ref": "Show:{\"videoId\":7}"}})), Some(Promoted::ShowOf(7)), "the same show twice");
+        let skipped = |kind: &str, keys: &[&str]| Some(Promoted::Skipped { kind: kind.into(), keys: keys.iter().map(|k| k.to_string()).collect() });
+        assert_eq!(p(json!({"__typename": "Season", "videoId": 5, "number": 2})), skipped("Season", &["__typename", "number", "videoId"]));
+        assert_eq!(
+            p(json!({"__typename": "Episode", "videoId": 5, "a": {"__typename": "Show", "videoId": 7}, "b({\"k\":\"v\"})": {"__typename": "Show", "videoId": 8}})),
+            skipped("Episode", &["__typename", "a", "b", "videoId"]),
+            "2 shows; no argument values"
+        );
+        assert_eq!(p(json!({"__typename": "Game", "gameId": 5})), None);
     }
 
     #[test]

@@ -40,4 +40,22 @@
 - **日期：** 2026-12-18
 - **理由：** rc.2 到 rc.3 只多 1 個 commit `d5867fa3`（DEF-BACK-SHRINK）。它只改 `src/ui.rs`（視窗最大化時不拖動）與 `docs/usage.md`（1 行）。照 `handoff/RC-v0.5.0-pm.md` 第 12 節，沒有重跑。
 - **rc.3 的 `cargo test`：** `docs/releases/v0.5.0-rc.3.log`，lib `813 passed; 0 failed; 4 ignored`，`omniplay` 執行檔 24 passed。
-- **Disney+ 帳號實測：** 照第 12 節用 rc.3 的執行檔做。等 lead 發 Disney+ 租約，結果加在本節下方。
+- **Disney+ 帳號實測：** 見下面。
+
+### Disney+ 帳號實測（2026-12-21）
+
+- **判定：** PASS。真實帳號的節目、電影、我的清單 3 頁都有 Disney+ 分區的排。
+- **租約：** RC-v0.5.0-DSN（第 2 次，lead 發，10:05～12:35）。10:21 歸還。
+- **執行檔：** `~/.local/bin/omniplay-rc`（v0.5.0-rc.3，sha256 開頭 `d65df4a29211b955`）。
+- **方式：** 用 `tools/nflease.py run --service disney` 開 `browse` 3 次（10:07、10:13、10:19，每次之間等 300 秒）。指令加主 tree 的 `tools/headless.sh`，聲音送到它的無聲裝置。設 `NFVIEW_UI_LAYOUT=1`。帳號畫面不截圖。
+- **使用者的程序：** 每次開始前看使用者 browse 的 log 最後幾行。3 次都在 Netflix 首頁，沒有播 Disney+。沒有結束使用者的程序。
+
+| 次 | 操作 | log | 結果 |
+|---|---|---|---|
+| 1 | 點頂端列「節目」 | `page=shows open services=disney`，`[catalog_cache] service=disney page=shows wrote titles=220`，`page=shows ready ms=763 service=disney rows=11` | PASS |
+| 1 | 點「電影」 | `page=movies open services=disney`，`wrote titles=340`，`page=movies ready ms=784 service=disney rows=17` | PASS |
+| 2 | 點「我的清單」 | `page=my open services=netflix,disney`，`page=my ready ms=300 service=netflix rows=1`，`[catalog_cache] service=disney page=my wrote titles=2`，`page=my ready ms=554 service=disney rows=1` | PASS |
+
+- 2 次都沒有播放，`license` 0 行，`panic` 0 行，結束碼都是 0。
+- 首頁：`[catalog_cache] service=disney page=home wrote titles=265`（第 1 次），`page=home ready ... rows=15`。
+- 第 1 次點「我的清單」的座標（407,40）落在「搜尋」（`page=search open`）。真實帳號的頂端列是 `shown=home,shows,movies,my,search,profile`，沒有「最新熱門」與「按照語言瀏覽」，「我的清單」在左邊 1 格。第 2 次改點 300,40。頂端列的項目數照服務而不同，是規格內的動作。

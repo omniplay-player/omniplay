@@ -44,4 +44,21 @@
 - **日期：** 2026-12-18
 - **理由：** rc.2 到 rc.3 只多 1 個 commit `d5867fa3`（DEF-BACK-SHRINK）。它只改 `src/ui.rs`（視窗最大化時不拖動）與 `docs/usage.md`（1 行）。照 `handoff/RC-v0.5.0-pm.md` 第 12 節，沒有重跑。
 - **rc.3 的 `cargo test`：** `docs/releases/v0.5.0-rc.3.log`，lib `813 passed; 0 failed; 4 ignored`，`omniplay` 執行檔 24 passed。
-- **Disney+ 帳號實測：** 照第 12 節用 rc.3 的執行檔做。等 lead 發 Disney+ 租約，結果加在本節下方。
+- **Disney+ 帳號實測：** 見下面。
+
+### Disney+ 帳號實測（2026-12-21）
+
+- **判定：** 集的簡介（`visuals.description`）**未驗證**。詳細頁與選集清單照常開啟。
+- **原因：** rc.3 的 log 不印集的簡介（`NFVIEW_UI_LAYOUT=1` 也沒有這一項）。帳號畫面不能截圖，所以看不到畫面上有沒有簡介。
+- **租約：** RC-v0.5.0-DSN（第 2 次，lead 發，10:05～12:35）。10:21 歸還。
+- **執行檔：** `~/.local/bin/omniplay-rc`（v0.5.0-rc.3，sha256 開頭 `d65df4a29211b955`）。
+- **方式：** 用 `tools/nflease.py run --service disney` 開 `browse` 3 次（10:07、10:13、10:19，每次之間等 300 秒）。指令加主 tree 的 `tools/headless.sh`，聲音送到它的無聲裝置。設 `NFVIEW_UI_LAYOUT=1`。帳號畫面不截圖。
+- **使用者的程序：** 每次開始前看使用者 browse 的 log 最後幾行。3 次都在 Netflix 首頁，沒有播 Disney+。沒有結束使用者的程序。
+
+| 次 | 操作 | log | 結果 |
+|---|---|---|---|
+| 1 | 搜尋後開影集 `entity-5b4ab988-e3a7-4750-a11a-9aa3d65f8cfe` | `page=details open ... kind=show`，`page=details ready ms=469`，`page=episodes ready ms=367 season=1 count=13` | 詳細頁與 13 集的清單開啟。`Esc`：`page=search back` |
+| 3 | 同一部影集，按 `Enter` | `play pick season=1 episode=1 ... resume=false` | 播放鍵照 REQ-UX-011 選第 1 季第 1 集 |
+
+- 2 次都有 1 行 `[disney] getSeason: episode number is a string`。之後集數照常（`count=13`、`episode=1`）。
+- 要驗證時，需要 log 印出集有沒有簡介（例如簡介的字數），或由使用者看畫面。

@@ -58,6 +58,15 @@
 - 關閉鍵的底色是深灰，但它疊在圖片上。框留 3 的間距，和圓形鍵相同。
 - 顏色與粗細都用第 1 節的常數。
 
+實作狀態（UX-DETAIL-KEYNAV，issue #436，`docs/design/UX-DETAIL-KEYNAV.md` 第 6 節）：
+
+| 元素 | 狀態 | 常數 | `ring_at=` 的元素名稱 |
+|---|---|---|---|
+| 類似影片的卡片 | 已實作 | `theme::similar::RADIUS_CARD_FOCUS`（等於 `RADIUS_CARD`） | `similar` |
+| 選集的卡片 | 已實作 | 同上 | `collection` |
+| 季選單 | 已實作 | `theme::detail::RADIUS_SEASON_FOCUS` | `season` |
+| 圓形關閉鍵 | 沒有實作（不在 UX-DETAIL-KEYNAV 的範圍，`Esc` 可關閉） | 無 | 無 |
+
 ## 4. 驗收用的 log
 
 `NFVIEW_UI_LAYOUT=1` 時，`[ui] layout details` 行加 2 個欄位（和其他欄位在同 1 行）：

@@ -4837,6 +4837,8 @@ impl App {
     }
 
     /// After Ctrl-C, once nothing plays: close the window (the command exits with 130).
+    /// Runs from `logic` too: a hidden window (minimized, covered) gets no `ui` call
+    /// (DEF-BROWSE-SIGTERM).
     fn check_interrupt(&mut self, now: Instant) {
         if !interrupt::interrupted() || self.closing || matches!(self.mode, Mode::Playing(_)) {
             return;
@@ -4846,6 +4848,8 @@ impl App {
         self.say(now, "interrupted; closing");
         self.closing = true;
         self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        // The close takes effect in the next pass: a hidden window gets one only on request.
+        self.ctx.request_repaint();
     }
 
     /// Profile replies in, profile requests out; homes to load or reload (P2).
@@ -5065,6 +5069,25 @@ impl App {
                     None => eprintln!("[browse] script: bad start-delay {arg}"),
                 },
                 "shot" => self.screenshot(arg),
+                // DEF-BROWSE-SIGTERM: a hidden window gets no `ui` call, so the script cannot
+                // act at the signal time itself: a thread sends SIGTERM to this process later.
+                "minimize" => self.ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
+                #[cfg(unix)]
+                "term" => match arg.trim().parse::<f64>().ok().and_then(|v| Duration::try_from_secs_f64(v).ok()) {
+                    Some(d) => {
+                        let t0 = self.t0;
+                        std::thread::spawn(move || {
+                            std::thread::sleep(d);
+                            log_at(t0, "script: SIGTERM sent");
+                            // SAFETY: kill(2) on this process; the handler (`interrupt::install`) takes it.
+                            unsafe { libc::kill(libc::getpid(), libc::SIGTERM) };
+                        });
+                    }
+                    None => eprintln!("[browse] script: bad term {arg}"),
+                },
+                // Windows: Ctrl-C comes as a console event, not as SIGTERM.
+                #[cfg(not(unix))]
+                "term" => eprintln!("[browse] script: term not supported"),
                 _ => eprintln!("[browse] script: unknown action {a}"),
             }
         }
@@ -6381,6 +6404,13 @@ impl App {
 impl eframe::App for App {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         if matches!(self.mode, Mode::Playing(_)) { ui::CLEAR } else { BG.to_normalized_gamma_f32() }
+    }
+
+    /// Also while the window is hidden (minimized or covered): then eframe runs no `ui`, but
+    /// this still runs on a repaint request (the Ctrl-C / SIGTERM handler sends one), so the
+    /// window still closes (DEF-BROWSE-SIGTERM).
+    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.check_interrupt(Instant::now());
     }
 
     /// The window closes (Ctrl-C, `Q`, or the window manager): no engine may be left running.

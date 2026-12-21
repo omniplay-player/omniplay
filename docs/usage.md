@@ -356,6 +356,7 @@ Netflix 的音軌選法（REQ-PLAY-065）：
 - `omniplay play`：從取得播放授權開始，到視窗關閉為止，第 2 次按 Ctrl-C 只顯示提示，第 3 次才立刻結束。重試中、重試失敗後的 `無法播放：` 畫面、播放畫面上的錯誤訊息（例如取得授權逾時）都照這個規則。
 - `omniplay play`：取得播放授權之前（讀取登入資料、連到服務、建立播放連線），第 2 次按 Ctrl-C 就立刻結束。
 - `omniplay browse`：在瀏覽頁與詳細頁，第 2 次按 Ctrl-C 就立刻結束。詳細頁顯示 `無法播放：` 訊息時也一樣。載入畫面與播放中，第 2 次只顯示提示。
+- `omniplay browse`：沒有播放、也沒有正在開始播放時，第 1 次 Ctrl-C 或 SIGTERM 在 1 秒內結束程式，exit code 是 130。視窗縮小或有其他視窗蓋住時也一樣。
 
 ### 3.2 Disney+
 
@@ -1627,6 +1628,18 @@ NFVIEW_FAKE_E123=1 tools/headless.sh ./target/release/omniplay play --fake
 - 播放畫面的截圖只限公開測試內容，例如 `test-play`、`play --fake`、`browse --fake`。
 - 播放服務的影片時，程式拒絕截圖。log 印 `shot refused: not test content`，程式不寫檔。
 - 截圖成功時，log 印 `shot saved <路徑> <寬>x<高>`。
+
+`NFVIEW_UI_SCRIPT` 的結束測試動作（`browse`）：
+
+- `term=<秒>`：等指定的秒數，再對自己的程序送 SIGTERM。log 印 `script: SIGTERM sent`。
+- `minimize`：把視窗縮小。
+- 視窗縮小後，程式不跑腳本的下一個動作。所以 `term=` 要寫在 `minimize` 之前。
+
+下面的例子在縮小的視窗送 SIGTERM。程式在 1 秒內結束，exit code 是 130：
+
+```
+NFVIEW_UI_SCRIPT='1:term=3;2:minimize' tools/headless.sh ./target/release/omniplay browse --fake tests/fixtures/browse; echo $?
+```
 
 下面的例子停在有字幕的畫面，取 2 張截圖。第 1 張有字幕，第 2 張關閉字幕：
 

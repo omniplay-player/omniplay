@@ -1495,8 +1495,11 @@ pub struct DetailsState {
     pub ep_load: Option<Load>,
     ep_since: Instant,
     pub ep_focus: usize,
+    /// The page's scroll position, in episode lines (UX-DETAIL-EPROWS: the whole page scrolls,
+    /// `details::PageFit`); the animation goes to it.
     pub ep_top: usize,
-    pub ep_vis: usize,
+    /// The page geometry of the last frame (`draw_details`).
+    pub fit: details::PageFit,
     /// The episode of the play button of a show (REQ-UX-011, `Model::settle_pick`).
     pub pick: Option<details::Pick>,
     /// The page may still switch once to the season of the pick (`settle_pick`).
@@ -1520,14 +1523,9 @@ impl DetailsState {
         playreport::start_position_s(bookmark, data.and_then(|x| x.credits_offset_s), runtime)
     }
 
-    /// Scroll the episode list so the focused episode is visible.
+    /// Scroll the page the least so the focused episode is wholly visible.
     pub fn show_focus(&mut self) {
-        let vis = self.ep_vis.max(1);
-        if self.ep_focus < self.ep_top {
-            self.ep_top = self.ep_focus;
-        } else if self.ep_focus >= self.ep_top + vis {
-            self.ep_top = self.ep_focus + 1 - vis;
-        }
+        self.ep_top = self.fit.line_for_row(self.ep_focus, self.ep_top, self.episodes.len());
     }
 }
 
@@ -2649,13 +2647,15 @@ impl Model {
     /// `drag_ep` and `wheel_ep` (`via` for the log).
     fn ep_to(&mut self, e: f32, via: &str, now: Instant) -> f32 {
         let Some(d) = self.details.as_mut() else { return 0.0 };
-        let vis = d.ep_vis.max(1);
         let len = d.episodes.len();
-        let e = e.clamp(0.0, len.saturating_sub(vis) as f32);
+        let e = e.clamp(0.0, d.fit.max_line(len) as f32);
         let top = e.round() as usize;
         if top != d.ep_top {
             d.ep_top = top;
-            d.ep_focus = d.ep_focus.clamp(top, (top + vis - 1).min(len.saturating_sub(1)).max(top));
+            // The focus into the lines wholly in view; none in view: it stays.
+            if let Some((a, b)) = d.fit.rows_in_view(top, len) {
+                d.ep_focus = d.ep_focus.clamp(a, b);
+            }
             let f = d.ep_focus;
             self.log(now, format!("details {via} top={top} focus={f}"));
         }
@@ -3125,7 +3125,7 @@ impl Model {
             ep_since: now,
             ep_focus: 0,
             ep_top: 0,
-            ep_vis: 6,
+            fit: details::PageFit::default(),
             pick: None,
             auto_season: true,
             list_focus: false,
@@ -3155,7 +3155,8 @@ impl Model {
         d.ep_load = Some(Load::Loading);
         d.ep_since = now;
         d.ep_focus = 0;
-        d.ep_top = 0;
+        // The page stays, at most where the "集數" heading shows (UX-DETAIL-EPROWS).
+        d.ep_top = d.ep_top.min(d.fit.heading_line());
         self.log(now, format!("season index={i} number={number}"));
         self.send(Job::Episodes { season: id, from: 0 }, true);
     }
@@ -5648,6 +5649,7 @@ impl App {
             for back in tabs {
                 if self.model.page() == PageKind::Details {
                     self.model.details_tab_trailer(now);
+                    self.model.details_reveal(now);
                 } else {
                     self.card_tab(back, now);
                 }
@@ -6843,7 +6845,7 @@ impl eframe::App for App {
                     }
                     let art = &mut self.art;
                     let mut tex = |ctx: &egui::Context, k: &TitleKey, img: &Image| art.texture(ctx, k, img);
-                    // The episode list at its animated line (UX-SMOOTH-SCROLL), in `EP_H` points.
+                    // The page at its animated line (UX-SMOOTH-SCROLL, UX-DETAIL-EPROWS), in `EP_H` points.
                     let ep = self.model.details.as_ref().map_or(0.0, |d| d.ep_top as f32);
                     self.scroll.ep.follow(ep);
                     if self.layout_log
@@ -7626,7 +7628,8 @@ mod tests {
         assert_eq!(app.model.page(), PageKind::Details);
         let d = app.model.details.as_mut().unwrap();
         assert!(d.episodes.len() >= 3, "{}", d.episodes.len());
-        d.ep_vis = 2;
+        // 2 lines in view, nothing above them.
+        d.fit = details::PageFit { head: 0.0, view: 2.0 * crate::theme::detail::EP_H, tail: 0.0, trailer: None };
         let t0 = Instant::now();
         scroll_pass(&mut app, vec![], t0);
         let down = Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: Vec2::new(0.0, -1.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Modifiers::NONE };

@@ -1173,7 +1173,15 @@ tools/headless.sh ./target/release/omniplay browse --fake "$d"
 - 左欄第 2 行：分級，右邊是分級原因。
 - 影集有「目前這一集」時，左欄寫「第 N 季第 M 集：集名」，下方是這一集的簡介。沒有時，寫影集的簡介。
 - 右欄：演員、類型，與性質（電影寫「電影性質」，影集寫「節目性質」）。
-- 服務沒有給的項目不顯示，也不留空位。Netflix 現在沒有種類文字、畫質標記、分級原因與右欄的資料。Disney+ 也沒有。
+- 服務沒有給的項目不顯示，也不留空位。Netflix 現在沒有右欄的資料。Disney+ 沒有種類文字、畫質標記、分級原因與右欄的資料。
+- Netflix 的種類文字、畫質標記與分級原因，和年份、分級在同一個詳細頁請求取得，不另送請求。欄位名稱還沒有用真實帳號確認。
+  - 種類文字：`numSeasonsLabel`，照原文顯示。
+  - 畫質標記：`delivery` 的 `hasHD` 或 `hasUltraHD` 是 true，或 `quality` 是 `HD`、`UHD` 時，顯示「高畫質」。
+  - 分級原因：`maturity` 的 `rating.reasons[].text`，有多個時照順序用「、」連接。沒有時用 `rating.specificRatingReason`。
+- Netflix 每次送詳細頁請求，log 印 1 行 `[catalog] details extra keys maturity=<鍵> delivery=<鍵> label=<yes|no>`。只印鍵名，不印值。
+  - 鍵名照字母排序，用逗號分開。`maturity` 另列 `rating` 下一層的鍵，寫成 `rating.<鍵>`。沒有鍵時是 `-`。
+  - `label`：回應有 `numSeasonsLabel` 時是 `yes`。
+  - 用途：用真實帳號實測時，用這行確認欄位名稱。
 - 影集的「目前這一集」和展開卡片共用同一份資料。展開過卡片，開詳細頁時不再送請求。
 
 #### 選集

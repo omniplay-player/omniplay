@@ -201,9 +201,9 @@ pub struct Details {
 }
 
 /// The texts of the info lines of the details page (UX-DETAIL-FILL, REQ-UX-078). Each is None
-/// when the service gives none: the page then shows nothing in its place. **[待觀察]** Netflix
-/// (`handoff/NF-OBS-NEXT-pm.md` items 36, 37): no field is parsed before the observation, so
-/// only the fake catalog sets them.
+/// when the service gives none: the page then shows nothing in its place. Netflix fills
+/// `kind_text`, `quality` and `maturity_reason` with `title_facts` (UX-DETAIL-FILL-NF, lead
+/// decision 136); the key names are **[不確定]** until qa checks the `details extra keys` log.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DetailsExtra {
     /// Kind or episode-count text after the year, e.g. "迷你影集".
@@ -1064,7 +1064,7 @@ impl Catalog {
         };
         let fields = [
             "title", "summary", "synopsis", "releaseYear", "maturity", "runtime", "seasonCount", "episodeCount",
-            "bookmarkPosition", "creditsOffset", "requestId", "trackIds",
+            "bookmarkPosition", "creditsOffset", "requestId", "trackIds", "numSeasonsLabel", "delivery",
         ];
         // `current`: the show's current episode (UX-DETAILS). **[不確定]** The web client asks for
         // `["videos",<id>,"current",...]` (docs/qa/R-UXDATA-obs.md line 109); its `summary` is
@@ -1084,17 +1084,15 @@ impl Catalog {
         let kind = Kind::parse(summary.and_then(|s| s.get("type")).and_then(Value::as_str));
         let tracks = field(&g, v, "trackIds");
         let track_key = if kind == Kind::Episode { "trackId_jawEpisode" } else { "trackId_jaw" };
+        let facts = title_facts_in(&g, v);
+        (self.log)(&extra_keys_diag(&g, v));
         let d = Details {
             id: id.to_string(),
             kind,
             title: str_field(&g, v, "title"),
             synopsis: str_field(&g, v, "synopsis"),
-            year: num(field(&g, v, "releaseYear")).and_then(|n| u16::try_from(n).ok()),
-            maturity: field(&g, v, "maturity")
-                .and_then(|m| m.get("rating"))
-                .and_then(|r| resolve(&g, r))
-                .and_then(|r| r.get("value").and_then(Value::as_str).or(r.as_str()))
-                .map(str::to_string),
+            year: facts.year,
+            maturity: facts.maturity,
             runtime_s: secs(field(&g, v, "runtime")),
             season_count: secs(field(&g, v, "seasonCount")),
             episode_count: secs(field(&g, v, "episodeCount")),
@@ -1106,8 +1104,13 @@ impl Catalog {
             track_id: num(tracks.and_then(|t| t.get(track_key))),
             backdrop: image(&g, v, "boxarts", BACKDROP),
             current_episode: (kind == Kind::Show).then(|| current_episode(&g, v)).flatten(),
-            // REQ-UX-078: the fields are not observed yet (NF-OBS-NEXT items 36, 37).
-            extra: Default::default(),
+            // REQ-UX-078 (UX-DETAIL-FILL-NF): right column stays empty (`DetailModal` is not sent).
+            extra: Box::new(DetailsExtra {
+                kind_text: facts.kind_text,
+                quality: facts.quality,
+                maturity_reason: facts.maturity_reason,
+                ..Default::default()
+            }),
         };
         self.store(epoch, |st, at| {
             st.details.insert(id, Cached { at, value: d.clone() });
@@ -1665,6 +1668,77 @@ fn parse_title(g: &Value, entry: &Value) -> Option<TitleRef> {
         runtime_s: secs(field(g, v, "runtime")),
         bookmark_s: secs(field(g, v, "bookmarkPosition")),
     })
+}
+
+/// The info texts of one title (REQ-UX-078, lead decision 136): from a Falcor video node
+/// (details) or a GraphQL entity (`VideoDetailsModalSimilars`, `PreviewModalVideoTitleGroup`).
+/// Each is None when the node has no such field.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TitleFacts {
+    /// Falcor `releaseYear`, GraphQL `latestYear`.
+    pub year: Option<u16>,
+    /// Falcor `maturity.rating.value`, GraphQL `contentAdvisory.certificationValue`.
+    pub maturity: Option<String>,
+    /// `reasons[].text` joined with "、" in order, else Falcor `rating.specificRatingReason`.
+    pub maturity_reason: Option<String>,
+    /// "高畫質" when Falcor `delivery` has `hasHD`/`hasUltraHD` or `quality` HD/UHD, or GraphQL
+    /// `playbackBadges[]` has an HD value.
+    pub quality: Option<String>,
+    /// `numSeasonsLabel` as given, e.g. "迷你影集".
+    pub kind_text: Option<String>,
+}
+
+/// `TitleFacts` of one node whose fields hold plain values or Falcor atoms.
+pub fn title_facts(v: &Value) -> TitleFacts {
+    title_facts_in(v, v)
+}
+
+/// `TitleFacts` of node `v` in Falcor graph `g` (refs are followed from `g`). Missing or
+/// unexpected keys give None; nothing is logged.
+fn title_facts_in(g: &Value, v: &Value) -> TitleFacts {
+    let nonempty = |x: Option<&Value>| x.and_then(Value::as_str).filter(|s| !s.trim().is_empty()).map(str::to_string);
+    let rating = field(g, v, "maturity").and_then(|m| m.get("rating")).and_then(|r| resolve(g, r));
+    let advisory = field(g, v, "contentAdvisory");
+    let maturity = nonempty(rating.and_then(|r| r.get("value").or(Some(r))))
+        .or_else(|| nonempty(advisory.and_then(|a| a.get("certificationValue"))));
+    let reasons = [rating, advisory].into_iter().flatten().find_map(|r| {
+        let texts: Vec<&str> = r
+            .get("reasons")?
+            .as_array()?
+            .iter()
+            .filter_map(|x| x.as_str().or_else(|| x.get("text").and_then(Value::as_str)))
+            .filter(|s| !s.trim().is_empty())
+            .collect();
+        (!texts.is_empty()).then(|| texts.join("、"))
+    });
+    let maturity_reason = reasons.or_else(|| nonempty(rating.and_then(|r| r.get("specificRatingReason"))));
+    let is_true = |d: &Value, k: &str| d.get(k).and_then(Value::as_bool) == Some(true);
+    let hd_word = |s: &str| ["HD", "UHD", "ULTRAHD", "ULTRA_HD", "4K"].iter().any(|w| s.eq_ignore_ascii_case(w));
+    let hd = field(g, v, "delivery").is_some_and(|d| {
+        is_true(d, "hasHD") || is_true(d, "hasUltraHD") || d.get("quality").and_then(Value::as_str).is_some_and(hd_word)
+    }) || field(g, v, "playbackBadges").and_then(Value::as_array).is_some_and(|b| b.iter().filter_map(Value::as_str).any(hd_word));
+    TitleFacts {
+        year: num(field(g, v, "releaseYear").or_else(|| field(g, v, "latestYear"))).and_then(|n| u16::try_from(n).ok()),
+        maturity,
+        maturity_reason,
+        quality: hd.then(|| "高畫質".to_string()),
+        kind_text: nonempty(field(g, v, "numSeasonsLabel")),
+    }
+}
+
+/// The diagnostic line of the details request (lead decision 136 item 3): key names only, sorted,
+/// never a value. `maturity` also lists the keys under `rating` as `rating.<key>`; `-` is no key.
+fn extra_keys_diag(g: &Value, v: &Value) -> String {
+    let keys = |x: Option<&Value>| -> Vec<String> { x.and_then(Value::as_object).map(|o| o.keys().cloned().collect()).unwrap_or_default() };
+    let maturity = field(g, v, "maturity");
+    let mut m = keys(maturity);
+    m.extend(keys(maturity.and_then(|x| x.get("rating")).and_then(|r| resolve(g, r))).into_iter().map(|k| format!("rating.{k}")));
+    m.sort();
+    let mut d = keys(field(g, v, "delivery"));
+    d.sort();
+    let list = |l: Vec<String>| if l.is_empty() { "-".to_string() } else { l.join(",") };
+    let label = if field(g, v, "numSeasonsLabel").is_some() { "yes" } else { "no" };
+    format!("[catalog] details extra keys maturity={} delivery={} label={label}", list(m), list(d))
 }
 
 /// The `current` episode of show node `v`: the id of its summary (else of the ref), and the
@@ -3192,6 +3266,104 @@ mod tests {
         assert_eq!(t2.cat.details(1), Err(CatalogError::Api("no data for video 1".into())));
     }
 
+    /// UX-DETAIL-FILL-NF (lead decision 136, AC 1, 2): the details request asks for
+    /// `numSeasonsLabel` and `delivery` in the same paths (1 request, 3 paths); the reasons,
+    /// quality, kind text and year land in `Details`; the log line has key names only.
+    #[test]
+    fn details_extra_netflix() {
+        let t = fake(|p| {
+            assert_eq!(p.len(), 3, "same 3 paths");
+            let fields: Vec<&str> = p[0][2].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+            assert!(fields.contains(&"numSeasonsLabel") && fields.contains(&"delivery"), "{fields:?}");
+            assert_eq!(p[2], json!(["videos", [81205851], "current", "summary"]));
+            ok(json!({"videos": {"81205851": {
+                "title": atom(json!("範例影集")),
+                "summary": atom(json!({"id": 81205851, "type": "show"})),
+                "releaseYear": atom(json!(2023)),
+                "maturity": atom(json!({"rating": {"value": "16+", "specificRatingReason": "VALUE-SPECIFIC",
+                    "reasons": [{"id": 1, "text": "成癮物質"}, {"id": 2, "text": "暴力"}]}})),
+                "delivery": atom(json!({"hasHD": true, "hasUltraHD": false, "quality": "HD"})),
+                "numSeasonsLabel": atom(json!("迷你影集")),
+            }}}))
+        });
+        let d = t.cat.details(81205851).unwrap();
+        assert_eq!((d.year, d.maturity.as_deref()), (Some(2023), Some("16+")));
+        assert_eq!(
+            *d.extra,
+            DetailsExtra {
+                kind_text: Some("迷你影集".into()),
+                quality: Some("高畫質".into()),
+                maturity_reason: Some("成癮物質、暴力".into()),
+                ..Default::default()
+            }
+        );
+        assert_eq!(t.posts(), 1, "one request, no new kind");
+        let logs = t.logs.lock().unwrap().clone();
+        let line = "[catalog] details extra keys maturity=rating,rating.reasons,rating.specificRatingReason,rating.value delivery=hasHD,hasUltraHD,quality label=yes";
+        assert!(logs.iter().any(|l| l == line), "{logs:?}");
+        let text = logs.join("\n");
+        for v in ["16+", "成癮物質", "暴力", "VALUE-SPECIFIC", "迷你影集", "true", "2023"] {
+            assert!(!text.contains(v), "value {v} in log: {text}");
+        }
+    }
+
+    /// Lead decision 136 item 2: `specificRatingReason` when there are no reasons; a missing
+    /// `maturity`, `delivery` or `numSeasonsLabel` gives None (no panic, no error line).
+    #[test]
+    fn details_extra_fallback_and_missing() {
+        let node = json!({
+            "maturity": atom(json!({"rating": {"value": "13+", "specificRatingReason": "輕微暴力", "reasons": []}})),
+            "delivery": atom(json!({"hasHD": false, "quality": "SD"})),
+        });
+        let f = title_facts(&node);
+        assert_eq!((f.maturity_reason.as_deref(), f.quality, f.kind_text), (Some("輕微暴力"), None, None));
+        assert_eq!(title_facts(&json!({"delivery": atom(json!({"hasUltraHD": true}))})).quality.as_deref(), Some("高畫質"));
+        assert_eq!(title_facts(&json!({"delivery": atom(json!({"quality": "UHD"}))})).quality.as_deref(), Some("高畫質"));
+        // Unexpected shapes: no panic, None.
+        for odd in [json!({}), json!({"maturity": atom(json!("x")), "delivery": atom(json!(3)), "numSeasonsLabel": atom(json!(2))}),
+            json!({"maturity": atom(json!({"rating": {"reasons": [1, null, {"text": ""}]}}))}), json!(null), json!([1])]
+        {
+            let f = title_facts(&odd);
+            assert_eq!((f.maturity_reason, f.quality, f.kind_text, f.year), (None, None, None, None), "{odd}");
+        }
+        let t = fake(|_| ok(json!({"videos": {"5": {"title": atom(json!("t")), "summary": atom(json!({"id": 5, "type": "movie"}))}}})));
+        let d = t.cat.details(5).unwrap();
+        assert_eq!((*d.extra, d.maturity, d.year), (DetailsExtra::default(), None, None));
+        assert_eq!(t.logs.lock().unwrap().clone(), ["[catalog] details extra keys maturity=- delivery=- label=no"]);
+    }
+
+    /// Lead decision 136 item 4: a GraphQL entity (`contentAdvisory`, `playbackBadges`,
+    /// `latestYear`, `numSeasonsLabel`, `docs/qa/NF-OBS-1219.md` items 36, 37) gives the same facts.
+    #[test]
+    fn title_facts_graphql_entity() {
+        let entity = json!({
+            "__typename": "Show",
+            "latestYear": 2023,
+            "contentAdvisory": {"__typename": "ContentAdvisory", "certificationValue": "16+",
+                "reasons": [{"__typename": "R", "iconId": 1, "level": 2, "text": "成癮物質"}, {"text": "暴力"}],
+                "i18nReasonsText": "x", "maturityDescription": "y"},
+            "playbackBadges": ["AUDIO_DESCRIPTION", "HD", "FIVE_POINT_ONE"],
+            "numSeasonsLabel": "迷你影集",
+        });
+        let want = TitleFacts {
+            year: Some(2023),
+            maturity: Some("16+".into()),
+            maturity_reason: Some("成癮物質、暴力".into()),
+            quality: Some("高畫質".into()),
+            kind_text: Some("迷你影集".into()),
+        };
+        assert_eq!(title_facts(&entity), want);
+        let falcor = json!({
+            "releaseYear": atom(json!(2023)),
+            "maturity": atom(json!({"rating": {"value": "16+", "reasons": [{"text": "成癮物質"}, {"text": "暴力"}]}})),
+            "delivery": atom(json!({"hasHD": true})),
+            "numSeasonsLabel": atom(json!("迷你影集")),
+        });
+        assert_eq!(title_facts(&falcor), want, "Falcor node, same values");
+        let sd = json!({"playbackBadges": ["AUDIO_DESCRIPTION"], "contentAdvisory": {"certificationValue": "7+", "reasons": []}});
+        assert_eq!(title_facts(&sd), TitleFacts { maturity: Some("7+".into()), ..Default::default() });
+    }
+
     /// DEF-NEXT-START-POS (REQ-UX-036): one request `["videos",<id>,"postplay"]`; only the next
     /// id, its seamless start and the seamless end of this episode are kept.
     #[test]
@@ -4173,7 +4345,13 @@ mod tests {
             vec![(format!("POST {q}"), true), ("GET /browse".to_string(), false), (format!("POST {q}"), true)]
         );
         assert_eq!(msl::read_site(&shared).build_identifier, "v2");
-        assert_eq!(logs.lock().unwrap().clone(), vec!["[catalog] details: HTTP 404, reading /browse again".to_string()]);
+        assert_eq!(
+            logs.lock().unwrap().clone(),
+            vec![
+                "[catalog] details: HTTP 404, reading /browse again".to_string(),
+                "[catalog] details extra keys maturity=- delivery=- label=no".to_string(),
+            ]
+        );
     }
 
     #[test]

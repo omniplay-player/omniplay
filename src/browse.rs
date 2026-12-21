@@ -3091,7 +3091,7 @@ impl Model {
             return None;
         }
         let current = d.episodes.iter().position(|e| key(d.key.service, &e.id) == req.id)?;
-        let name = |s: &Season| if s.short_name.is_empty() { format!("第 {} 季", s.number) } else { s.short_name.clone() };
+        let name = details::season_name;
         Some(Episodes {
             season: d.seasons.get(d.season).map(name).unwrap_or_default(),
             list: d.episodes.iter().map(|e| EpisodeItem { number: e.number, title: e.title.clone(), runtime_s: e.runtime_s }).collect(),

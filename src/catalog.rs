@@ -213,8 +213,8 @@ pub struct DetailsExtra {
     /// Reason of the rating, e.g. "成癮物質".
     pub maturity_reason: Option<String>,
     /// Right column of the details page (REQ-UX-012): cast, genres, and the traits ("節目性質" of
-    /// a show, "電影性質" of a movie). Empty: the line is not drawn. **[待觀察]** Netflix
-    /// (`DetailModal`, a request omniplay does not send): empty.
+    /// a show, "電影性質" of a movie). Empty: the line is not drawn. Netflix: empty here; the page
+    /// reads those of its `DetailModal` (DEF-DETAIL-RIGHTCOL-NF).
     pub cast: Vec<String>,
     pub genres: Vec<String>,
     pub traits: Vec<String>,
@@ -296,6 +296,13 @@ pub struct DetailModal {
     /// None: not sent. Kept with the modal, so a new read of the details (after a play) neither
     /// clears it nor sends it again (review B1 of PR #421).
     pub collection: Option<Result<Collection, CatalogError>>,
+    /// The right column of the details page (REQ-UX-012, DEF-DETAIL-RIGHTCOL-NF), in answer
+    /// order: `cast.edges[].node.name` (first page only), `genreTags.edges[].node.name`, and the
+    /// `displayName` of the `moodTags[]` with `isDisplayable` true. Non-empty strings only; a
+    /// missing key or another type: empty. Never logged.
+    pub cast: Vec<String>,
+    pub genres: Vec<String>,
+    pub traits: Vec<String>,
 }
 
 /// A series membership of a `DetailModal` (`titleGroupMemberships[0]`): its `title` (the heading
@@ -1202,7 +1209,7 @@ impl Catalog {
             track_id: num(tracks.and_then(|t| t.get(track_key))),
             backdrop: image(&g, v, "boxarts", BACKDROP),
             current_episode: (kind == Kind::Show).then(|| current_episode(&g, v)).flatten(),
-            // REQ-UX-078 (UX-DETAIL-FILL-NF): right column stays empty (`DetailModal` is not sent).
+            // REQ-UX-078 (UX-DETAIL-FILL-NF). The right column comes from `DetailModal`.
             extra: Box::new(DetailsExtra {
                 kind_text: facts.kind_text,
                 quality: facts.quality,
@@ -1415,6 +1422,7 @@ impl Catalog {
         let (m, diag) = parse_detail_modal(&text)?;
         (self.log)(&diag);
         (self.log)(&supplementals_diag(&m.entity));
+        (self.log)(&right_diag(&m));
         Ok(m)
     }
 
@@ -2052,7 +2060,21 @@ pub(crate) fn parse_detail_modal(text: &str) -> Res<(DetailModal, String)> {
         }
     }
     let title_group = title_group_of(e);
-    Ok((DetailModal { trailer_id, similar_ids, supplemental_ids, trailers: Vec::new(), entity: e.clone(), title_group, collection: None }, diag))
+    let names = |p: &str| -> Vec<String> { e.pointer(p).and_then(Value::as_array).into_iter().flatten().filter_map(|x| x.pointer("/node/name")?.as_str().filter(|s| !s.is_empty()).map(str::to_string)).collect() };
+    let (cast, genres) = (names("/cast/edges"), names("/genreTags/edges"));
+    let traits = moods(e).filter(|x| x.get("isDisplayable").and_then(Value::as_bool) == Some(true)).filter_map(|x| x.get("displayName")?.as_str().filter(|s| !s.is_empty()).map(str::to_string)).collect();
+    Ok((DetailModal { trailer_id, similar_ids, supplemental_ids, trailers: Vec::new(), entity: e.clone(), title_group, collection: None, cast, genres, traits }, diag))
+}
+
+/// The `moodTags[]` of a `DetailModal` entity, in answer order.
+fn moods(e: &Value) -> impl Iterator<Item = &Value> {
+    e.get("moodTags").and_then(Value::as_array).into_iter().flatten()
+}
+
+/// `[catalog] detailmodal right cast=<n> genres=<n> moods=<moodTags items> displayable=<traits>`
+/// (DEF-DETAIL-RIGHTCOL-NF): counts only, never a name.
+fn right_diag(m: &DetailModal) -> String {
+    format!("[catalog] detailmodal right cast={} genres={} moods={} displayable={}", m.cast.len(), m.genres.len(), moods(&m.entity).count(), m.traits.len())
 }
 
 /// The `node`s of `supplementalVideosList.edges` of a `DetailModal` entity (NF-OBS-TL141 items 1,
@@ -4318,7 +4340,49 @@ mod tests {
         assert_eq!((m.trailer_id.as_deref(), m.similar_ids.len(), t.posts()), (Some("81000001"), 0, 1));
         assert!(m.entity.get("titleGroupMemberships").is_some(), "the entity is kept (lead decision 139)");
         let lines: Vec<String> = t.logs.lock().unwrap().iter().filter(|l| l.contains("detailmodal")).cloned().collect();
-        assert_eq!(lines, ["[catalog] detailmodal keys=__typename,promoVideo,similars,title,titleGroupMemberships,videoId promo=yes"]);
+        assert_eq!(lines, ["[catalog] detailmodal keys=__typename,promoVideo,similars,title,titleGroupMemberships,videoId promo=yes", "[catalog] detailmodal right cast=0 genres=0 moods=0 displayable=0"]);
+    }
+
+    /// DEF-DETAIL-RIGHTCOL-NF (fix AC 1, 2): cast, genres and the displayable mood tags of a
+    /// `DetailModal` in answer order; empty names, a false or missing `isDisplayable` and items of
+    /// another type are left out; a missing key or another type is an empty list, not an error.
+    /// The log line has counts only.
+    #[test]
+    fn detail_modal_right_column() {
+        let mut v = detail_modal_answer(None, 0);
+        let e = &mut v["data"]["unifiedEntities"][0];
+        e["cast"] = json!({"edges": [
+            {"node": {"personId": 1, "name": "Secret Actor A"}}, {"node": {"personId": 2, "name": ""}},
+            {"node": {"personId": 3}}, {"node": {"personId": 4, "name": "Secret Actor B"}}, "x",
+            {"node": {"personId": 5, "name": "Secret Actor C"}}, {"node": {"personId": 6, "name": "Secret Actor D"}}
+        ], "pageInfo": {"hasNextPage": false}});
+        e["genreTags"] = json!({"edges": [{"node": {"genreId": 1, "name": "Secret Genre A"}}, {"node": {"genreId": 2, "name": 7}}, {"node": {"genreId": 3, "name": "Secret Genre B"}}]});
+        e["moodTags"] = json!([
+            {"id": 1, "displayName": "Secret Mood A", "isMood": true, "isDisplayable": true},
+            {"id": 2, "displayName": "Secret Mood B", "isMood": true, "isDisplayable": false},
+            {"id": 3, "displayName": "Secret Mood C", "isMood": false},
+            {"id": 4, "displayName": "", "isDisplayable": true},
+            {"id": 5, "displayName": "Secret Mood D", "isMood": false, "isDisplayable": true}
+        ]);
+        let (m, _) = parse_detail_modal(&v.to_string()).unwrap();
+        assert_eq!(m.cast, ["Secret Actor A", "Secret Actor B", "Secret Actor C", "Secret Actor D"]);
+        assert_eq!(m.genres, ["Secret Genre A", "Secret Genre B"]);
+        assert_eq!(m.traits, ["Secret Mood A", "Secret Mood D"]);
+        let line = right_diag(&m);
+        assert_eq!(line, "[catalog] detailmodal right cast=4 genres=2 moods=5 displayable=2");
+        assert!(!line.contains("Secret"));
+        // Missing keys, then keys of another type: empty lists, no error.
+        let (m, _) = parse_detail_modal(&detail_modal_answer(None, 0).to_string()).unwrap();
+        assert!(m.cast.is_empty() && m.genres.is_empty() && m.traits.is_empty());
+        assert_eq!(right_diag(&m), "[catalog] detailmodal right cast=0 genres=0 moods=0 displayable=0");
+        let mut v = detail_modal_answer(None, 0);
+        let e = &mut v["data"]["unifiedEntities"][0];
+        e["cast"] = json!([{"node": {"name": "Secret Actor"}}]);
+        e["genreTags"] = json!({"edges": {"node": {"name": "Secret Genre"}}});
+        e["moodTags"] = json!({"displayName": "Secret Mood", "isDisplayable": true});
+        let (m, _) = parse_detail_modal(&v.to_string()).unwrap();
+        assert!(m.cast.is_empty() && m.genres.is_empty() && m.traits.is_empty());
+        assert_eq!(right_diag(&m), "[catalog] detailmodal right cast=0 genres=0 moods=0 displayable=0");
     }
 
     /// DEF-TRAILER-NOID: `promoVideo` missing, of the wrong type or with a bad id is no trailer;

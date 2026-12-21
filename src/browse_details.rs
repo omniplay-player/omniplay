@@ -6,11 +6,11 @@
 //!   as it is, under a dark layer, and takes no input. The details page is a panel on top. The
 //!   page under it keeps its state (focus, scroll, search text and results). `Esc`, 關閉, a click
 //!   on the dark layer or 返回 go back to it. After a play the details page is still open.
-//! - Play button (REQ-UX-011). Movie: "接續播放" when the play starts at the bookmark
-//!   (`playreport::start_position_s` > 0), else "播放". Show: the episode of `pick_episode` with
-//!   its season and number, for example "接續播放 第 1 季第 3 集". It is picked once, when the
-//!   details and the episodes are loaded (`Model::settle_pick`); the episode focus goes to it,
-//!   so `Enter` plays it too. No bookmark data (Disney+): "播放 第 1 季第 1 集".
+//! - Play button (REQ-UX-011, UX-DETAIL-WEBTEXT). Movie: "接續播放" when the play starts at the
+//!   bookmark (`playreport::start_position_s` > 0), else "播放". Show: the same two words as the
+//!   web client, without season and number; it plays the episode of `pick_episode`. It is picked
+//!   once, when the details and the episodes are loaded (`Model::settle_pick`); the episode focus
+//!   goes to it, so `Enter` plays it too. No bookmark data (Disney+): "播放", episode 1.
 //! - Button row (REQ-UX-079): play, 我的清單, 評分, left to right. A button the service does not
 //!   have is not drawn and the next one moves left (`row_buttons`, `row_rects`). No service has
 //!   a rating yet (REQ-UX-008): no 評分 button.
@@ -20,7 +20,8 @@
 //!   rating reason; for a show with a current episode "第 N 季第 M 集：集名" and its synopsis,
 //!   else the title's synopsis. A part without data is not drawn.
 //! - Episodes (REQ-UX-013, REQ-STY-007, UX-DETAIL-EPROWS): heading "集數", the season name at
-//!   the right (a drop-down list with 2 seasons or more). Lines of 136 with no space between
+//!   the right (a drop-down list with 2 seasons or more; `season_name`: the service's name, else
+//!   "第 N 季"). Lines of 136 with no space between
 //!   them, a line under each (and over the first); only the current episode's line has a
 //!   background. Each line: number, still (dark corner, progress bar), title, length and
 //!   synopsis. Under the mouse or the keyboard focus a round play mark on the still. The stills
@@ -178,7 +179,7 @@ pub struct Pick {
     /// Season index (`DetailsState::seasons`) and episode index in that season.
     pub season: usize,
     pub index: usize,
-    /// Season and episode numbers for the label.
+    /// Season and episode numbers for the log line (`play pick`).
     pub season_no: u32,
     pub number: u32,
     pub resume: bool,
@@ -212,24 +213,20 @@ pub fn pick_episode(eps: &[Episode], current: Option<&str>) -> Option<EpPick> {
     })
 }
 
-/// Text of the play button: "播放" or "接續播放" (the web client's word, REQ-UX-011), and for an
-/// episode its season and number.
-pub fn play_label(resume: bool, episode: Option<(u32, u32)>) -> String {
-    let verb = if resume { "接續播放" } else { "播放" };
-    match episode {
-        Some((s, n)) => format!("{verb} 第 {s} 季第 {n} 集"),
-        None => verb.to_string(),
-    }
+/// Text of the play button: "播放" or "接續播放" (the web client's words, REQ-UX-011). A show's
+/// button has no season and number either (UX-DETAIL-WEBTEXT).
+pub fn play_label(resume: bool) -> String {
+    if resume { "接續播放" } else { "播放" }.to_string()
 }
 
 /// The play button of `d`: its text, and whether it can play now (a show waits for its pick).
 pub fn button(d: &DetailsState) -> (String, bool) {
     if d.item.kind != Kind::Show {
-        return (play_label(d.movie_start_s() > 0, None), true);
+        return (play_label(d.movie_start_s() > 0), true);
     }
     match d.pick {
-        Some(p) => (play_label(p.resume, Some((p.season_no, p.number))), true),
-        None => (play_label(false, None), false),
+        Some(p) => (play_label(p.resume), true),
+        None => (play_label(false), false),
     }
 }
 
@@ -247,7 +244,7 @@ pub fn season_menu(d: &DetailsState) -> bool {
     d.seasons.len() > 1
 }
 
-/// Name of a season.
+/// Name of a season (REQ-UX-013): the service's name (`short_name`), else "第 N 季".
 pub fn season_name(s: &crate::catalog::Season) -> String {
     if s.short_name.is_empty() { format!("第 {} 季", s.number) } else { s.short_name.clone() }
 }
@@ -363,18 +360,33 @@ pub fn info_lines(x: &Details) -> [Vec<Fact>; 2] {
 /// label is "電影性質" for a movie and "節目性質" for a show (lead, issue #379). A line without
 /// values is left out.
 /// The cast line lists only the first `CAST_SHOWN` (REQ-UX-080), then 更多 (`cast_more`).
-pub fn right_lines(x: &Details) -> Vec<(&'static str, String)> {
+pub fn right_lines(d: &DetailsState) -> Vec<(&'static str, String)> {
+    let Some(x) = d.data.as_ref() else { return Vec::new() };
     let traits = if x.kind == Kind::Show { "節目性質" } else { "電影性質" };
-    let cast = &x.extra.cast[..x.extra.cast.len().min(CAST_SHOWN)];
-    [("演員", cast), ("類型", &x.extra.genres[..]), (traits, &x.extra.traits[..])].into_iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| (k, v.join(", "))).collect()
+    let [cast, genres, tr] = right_lists(d);
+    let cast = &cast[..cast.len().min(CAST_SHOWN)];
+    [("演員", cast), ("類型", genres), (traits, tr)].into_iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| (k, v.join(", "))).collect()
+}
+
+/// Cast, genres and traits of the page (REQ-UX-012, DEF-DETAIL-RIGHTCOL-NF): each list of the
+/// details (the fake), else the one of the `DetailModal` kept on the page (Netflix). The modal is
+/// kept apart from the details, so a new read of the details after a play keeps them and sends
+/// nothing (review B1 of PR #421).
+pub fn right_lists(d: &DetailsState) -> [&[String]; 3] {
+    let e = d.data.as_ref().map(|x| &*x.extra);
+    let m = d.modal.as_ref();
+    fn pick<'a>(a: Option<&'a Vec<String>>, b: Option<&'a Vec<String>>) -> &'a [String] {
+        a.filter(|v| !v.is_empty()).or(b).map_or(&[], |v| &v[..])
+    }
+    [pick(e.map(|e| &e.cast), m.map(|m| &m.cast)), pick(e.map(|e| &e.genres), m.map(|m| &m.genres)), pick(e.map(|e| &e.traits), m.map(|m| &m.traits))]
 }
 
 /// The right column lists this many of the cast (REQ-UX-080).
 pub const CAST_SHOWN: usize = 3;
 
 /// The cast line ends with 更多: there are more than `CAST_SHOWN` (REQ-UX-080).
-pub fn cast_more(x: &Details) -> bool {
-    x.extra.cast.len() > CAST_SHOWN
+pub fn cast_more(d: &DetailsState) -> bool {
+    right_lists(d)[0].len() > CAST_SHOWN
 }
 
 /// The 選集 of the details page (REQ-UX-081): a movie's series with at least one card, from the
@@ -424,7 +436,7 @@ impl Model {
     /// 更多 (REQ-UX-080), a click or `Enter` on it: the keyboard focus on it, the page to the
     /// "關於" section (`PageFit::about_line`). No request. Log `details more id=<id> top=<line>`.
     pub fn more_press(&mut self, now: Instant) {
-        let Some(d) = self.details.as_mut().filter(|d| d.data.as_ref().is_some_and(cast_more)) else { return };
+        let Some(d) = self.details.as_mut().filter(|d| cast_more(d)) else { return };
         d.more_focus = true;
         d.list_focus = false;
         d.trailer_focus = false;
@@ -442,7 +454,7 @@ impl Model {
         let has_list = self.list_button(&key).is_some();
         let has_trailer = self.trailer_id().is_some();
         let Some(d) = self.details.as_mut() else { return };
-        let has_more = d.data.as_ref().is_some_and(cast_more);
+        let has_more = cast_more(d);
         if d.more_focus {
             d.more_focus = false;
             if has_trailer {
@@ -1220,14 +1232,14 @@ fn content(ui: &mut egui::Ui, panel: Rect, top: f32, pg: &Page, tex: &mut dyn Fn
     let rx = left + left_w + COL_GAP;
     let rw = (panel.right() - MARGIN - rx).max(80.0);
     let mut ry = body.top() + 16.0;
-    let right = right_lines(x);
+    let right = right_lines(d);
     let mut more = "-".to_string();
     for (label, values) in &right {
         let mut job = egui::text::LayoutJob::default();
         job.append(&format!("{label}："), 0.0, egui::TextFormat::simple(FontId::proportional(FONT_RIGHT), DIM));
         job.append(values, 0.0, egui::TextFormat::simple(FontId::proportional(FONT_RIGHT), Color32::WHITE));
         // 更多 after the first 3 of the cast (REQ-UX-080): white, italic, a link.
-        let link = *label == "演員" && cast_more(x);
+        let link = *label == "演員" && cast_more(d);
         if link {
             job.append(", ", 0.0, egui::TextFormat::simple(FontId::proportional(FONT_RIGHT), Color32::WHITE));
             job.append("更多", 0.0, egui::TextFormat { font_id: FontId::proportional(FONT_RIGHT), color: Color32::WHITE, italics: true, ..Default::default() });
@@ -1441,7 +1453,8 @@ fn below(
 /// Sets `fit.about`.
 #[allow(clippy::too_many_arguments)]
 fn draw_about(ui: &mut egui::Ui, panel: Rect, left: f32, top: f32, y: f32, width: f32, d: &DetailsState, fit: &mut PageFit, layout: &mut Vec<String>) -> f32 {
-    let Some(x) = d.data.as_ref().filter(|x| !x.extra.cast.is_empty()) else {
+    let cast = right_lists(d)[0];
+    let Some(x) = d.data.as_ref().filter(|_| !cast.is_empty()) else {
         layout.push("about=-".into());
         return 0.0;
     };
@@ -1453,7 +1466,7 @@ fn draw_about(ui: &mut egui::Ui, panel: Rect, left: f32, top: f32, y: f32, width
     p.galley(Pos2::new(left, head + (ABOUT_HEADING_H - g.size().y) / 2.0), g, Color32::WHITE);
     let mut job = egui::text::LayoutJob::default();
     job.append("演員：", 0.0, egui::TextFormat::simple(FontId::proportional(ABOUT_FONT_LINE), ABOUT_LABEL));
-    job.append(&x.extra.cast.join(", "), 0.0, egui::TextFormat::simple(FontId::proportional(ABOUT_FONT_LINE), Color32::WHITE));
+    job.append(&cast.join(", "), 0.0, egui::TextFormat::simple(FontId::proportional(ABOUT_FONT_LINE), Color32::WHITE));
     job.wrap.max_width = width.max(80.0);
     let g = ui.fonts_mut(|f| f.layout_job(job));
     let ly = head + ABOUT_HEADING_H + ABOUT_HEADING_GAP;
@@ -1461,7 +1474,7 @@ fn draw_about(ui: &mut egui::Ui, panel: Rect, left: f32, top: f32, y: f32, width
     p.galley(Pos2::new(left, ly), g, Color32::WHITE);
     let section = Rect::from_min_max(Pos2::new(left, head), Pos2::new(left + width, ly + h));
     fit.about = Some(head - top);
-    layout.push(format!("about={}:cast={}", rect_text(section), x.extra.cast.len()));
+    layout.push(format!("about={}:cast={}", rect_text(section), cast.len()));
     ABOUT_GAP_TOP + ABOUT_HEADING_H + ABOUT_HEADING_GAP + h
 }
 
@@ -1589,10 +1602,8 @@ mod tests {
 
     #[test]
     fn labels() {
-        assert_eq!(play_label(false, None), "播放");
-        assert_eq!(play_label(true, None), "接續播放");
-        assert_eq!(play_label(true, Some((1, 3))), "接續播放 第 1 季第 3 集");
-        assert_eq!(play_label(false, Some((2, 1))), "播放 第 2 季第 1 集");
+        assert_eq!(play_label(false), "播放");
+        assert_eq!(play_label(true), "接續播放");
     }
 
     /// REQ-UX-011 with the 3 fixtures of the requirement, and the play of the show's button.
@@ -1609,7 +1620,7 @@ mod tests {
         m.details.as_mut().unwrap().data.as_mut().unwrap().bookmark_s = Some(5200);
         assert_eq!(button(m.details.as_ref().unwrap()).0, "播放");
         m.back(t);
-        assert_eq!(open(&mut m, &f, "89203", t), ("接續播放 第 1 季第 3 集".to_string(), true));
+        assert_eq!(open(&mut m, &f, "89203", t), ("接續播放".to_string(), true));
         let d = m.details.as_ref().unwrap();
         assert_eq!((d.season, d.ep_focus), (0, 2), "the focus on the pick");
         assert!(m.logs.iter().any(|l| l.contains("play pick season=1 episode=3 id=89203103 resume=true")));
@@ -1623,7 +1634,7 @@ mod tests {
         m.move_focus(Dir::Right, t);
         settle(&mut m, &f, t);
         assert_eq!(m.details.as_ref().unwrap().season, 1);
-        assert_eq!(button(m.details.as_ref().unwrap()).0, "接續播放 第 1 季第 3 集", "the pick stays");
+        assert_eq!(button(m.details.as_ref().unwrap()).0, "接續播放", "the pick stays");
         m.play_button(t);
         assert_eq!(m.play, None);
         settle(&mut m, &f, t);
@@ -1635,7 +1646,7 @@ mod tests {
     fn current_episode_season() {
         let f = fake();
         let (mut m, t) = ready(&f, ServiceId::Netflix);
-        assert_eq!(open(&mut m, &f, "89205", t).0, "接續播放 第 2 季第 2 集");
+        assert_eq!(open(&mut m, &f, "89205", t).0, "接續播放");
         let d = m.details.as_ref().unwrap();
         assert_eq!((d.season, d.ep_focus, d.episodes[d.ep_focus].id.as_str()), (1, 1, "89205202"));
         // Details after the seasons: the page switches once, then picks.
@@ -1649,7 +1660,7 @@ mod tests {
             m.apply(Done { job, pgen, reply }, t);
         }
         settle(&mut m, &f, t);
-        assert_eq!(button(m.details.as_ref().unwrap()).0, "接續播放 第 2 季第 2 集");
+        assert_eq!(button(m.details.as_ref().unwrap()).0, "接續播放");
         // All of season 1 watched, no current: the next season's first episode.
         let mut d = m.details.take().unwrap();
         d.data.as_mut().unwrap().current_episode = None;
@@ -1662,7 +1673,7 @@ mod tests {
         m.settle_pick(t);
         settle(&mut m, &f, t);
         let d = m.details.as_ref().unwrap();
-        assert_eq!((d.season, button(d).0.as_str()), (1, "接續播放 第 2 季第 2 集"), "season 2: its own bookmark");
+        assert_eq!((d.season, button(d).0.as_str()), (1, "接續播放"), "season 2: its own bookmark");
     }
 
     /// REQ-UX-013: the season list only with 2 seasons or more; still and synopsis per episode.
@@ -1675,8 +1686,26 @@ mod tests {
         assert!(season_menu(d));
         assert!(d.episodes.iter().all(|e| e.still.is_some() && e.synopsis.as_deref().is_some_and(|s| !s.is_empty())));
         m.back(t);
-        assert_eq!(open(&mut m, &f, "89204", t).0, "播放 第 1 季第 1 集");
+        assert_eq!(open(&mut m, &f, "89204", t).0, "播放");
         assert!(!season_menu(m.details.as_ref().unwrap()));
+    }
+
+    /// REQ-UX-013 (UX-DETAIL-WEBTEXT): the season name at the right of "集數" is the service's
+    /// name when the season has one, else "第 N 季". One season: plain text, no menu.
+    #[test]
+    fn season_name_from_data() {
+        let f = fake();
+        let (mut m, t) = ready(&f, ServiceId::Netflix);
+        let ctx = egui::Context::default();
+        open(&mut m, &f, "89204", t);
+        let has = |texts: &[(String, Rect)], s: &str| texts.iter().any(|(x, _)| x == s);
+        let texts = frame(&ctx, &mut m, Vec::new(), t);
+        assert!(has(&texts, "集數") && has(&texts, "範例影集") && !has(&texts, "第 1 季"), "{texts:?}");
+        // No name in the data: "第 1 季".
+        m.details.as_mut().unwrap().seasons[0].short_name.clear();
+        let texts = frame(&ctx, &mut m, Vec::new(), t);
+        assert!(has(&texts, "第 1 季") && !has(&texts, "範例影集"), "{texts:?}");
+        assert_eq!(season_name(&m.details.as_ref().unwrap().seasons[0]), "第 1 季");
     }
 
     /// Disney+ has no progress data: "播放", the first episode, no error.
@@ -1690,8 +1719,11 @@ mod tests {
             m.open_details(ServiceId::Disney, item, t);
             settle(&mut m, &d, t);
             let (label, can) = button(m.details.as_ref().unwrap());
-            let want = if kind == Kind::Show { "播放 第 1 季第 1 集" } else { "播放" };
-            assert_eq!((label.as_str(), can), (want, true));
+            assert_eq!((label.as_str(), can), ("播放", true));
+            if kind == Kind::Show {
+                let p = m.details.as_ref().unwrap().pick.unwrap();
+                assert_eq!((p.season_no, p.number), (1, 1), "the first episode");
+            }
             m.back(t);
         }
         assert!(!m.logs.iter().any(|l| l.contains("error")), "{:?}", m.logs);
@@ -2274,8 +2306,8 @@ mod tests {
         let f = fake();
         let (mut m, t) = ready(&f, ServiceId::Netflix);
         let lines = |m: &Model| {
-            let x = m.details.as_ref().unwrap().data.as_ref().unwrap();
-            (info_lines(x), right_lines(x))
+            let d = m.details.as_ref().unwrap();
+            (info_lines(d.data.as_ref().unwrap()), right_lines(d))
         };
         let text = |s: &str| Fact::Text(s.into());
         let badge = |s: &str| Fact::Badge(s.into());
@@ -2556,20 +2588,60 @@ mod tests {
         assert_eq!(collection(m.details.as_ref().unwrap()).unwrap().cards.len(), 7);
     }
 
+    /// DEF-DETAIL-RIGHTCOL-NF (fix AC 3, 4): a page whose details have no right column data
+    /// (Netflix) shows the cast (first 3, then 更多), genres and traits of its `DetailModal`; after
+    /// a play the details are read again, the right column stays and no `DetailModal` is sent.
+    #[test]
+    fn right_lines_from_detail_modal() {
+        use crate::browse::{Job, Reply};
+        let f = fake();
+        let (mut m, t) = ready(&f, ServiceId::Netflix);
+        m.open_details(ServiceId::Netflix, test_title(&f, "89203"), t);
+        let names = |p: &str, n: usize| (1..=n).map(|i| format!("{p}{i}")).collect::<Vec<_>>();
+        let mut sent = 0;
+        while !m.out.is_empty() {
+            for (job, pgen) in std::mem::take(&mut m.out) {
+                let mut reply = run_job(&f, &job);
+                if let Reply::Similars(Ok(x)) = &mut reply {
+                    sent += 1;
+                    let md = x.modal.get_or_insert_with(Default::default);
+                    (md.cast, md.genres, md.traits) = (names("演員", 13), names("類型", 3), names("性質", 1));
+                }
+                m.apply(Done { job, pgen, reply }, t);
+            }
+        }
+        assert_eq!(sent, 1);
+        let d = m.details.as_ref().unwrap();
+        let x = d.data.as_ref().unwrap();
+        assert!(x.extra.cast.is_empty() && x.extra.genres.is_empty() && x.extra.traits.is_empty(), "nothing in the details");
+        let traits = if x.kind == Kind::Show { "節目性質" } else { "電影性質" };
+        let want = vec![("演員", "演員1, 演員2, 演員3".to_string()), ("類型", "類型1, 類型2, 類型3".to_string()), (traits, "性質1".to_string())];
+        assert_eq!(right_lines(d), want);
+        assert!(cast_more(d));
+        assert_eq!(right_lists(d)[0].len(), 13, "the 關於 section has the whole cast");
+        m.after_play(t);
+        let ran = settle_ran(&mut m, &f, t);
+        assert!(ran.iter().any(|j| matches!(j, Job::Details(_))), "the details are read again");
+        assert_eq!(more_jobs(&ran), 0, "no DetailModal again");
+        let d = m.details.as_ref().unwrap();
+        assert_eq!(right_lines(d), want);
+        assert!(cast_more(d));
+    }
+
     /// REQ-UX-080 (1), (3): the right column lists the first 3 of the cast, then 更多 when there
     /// are more.
     #[test]
     fn cast_three_and_more() {
         let f = fake();
         let (m, _) = coll_open(&f, "89801");
-        let x = m.details.as_ref().unwrap().data.as_ref().unwrap();
-        assert_eq!(x.extra.cast.len(), 13);
-        assert_eq!(right_lines(x)[0], ("演員", "林測試, 陳範例, 王假名".to_string()));
-        assert!(cast_more(x));
+        let d = m.details.as_ref().unwrap();
+        assert_eq!(d.data.as_ref().unwrap().extra.cast.len(), 13);
+        assert_eq!(right_lines(d)[0], ("演員", "林測試, 陳範例, 王假名".to_string()));
+        assert!(cast_more(d));
         let (m, _) = coll_open(&f, "89802");
-        let x = m.details.as_ref().unwrap().data.as_ref().unwrap();
-        assert_eq!(right_lines(x)[0], ("演員", "林測試, 陳範例, 王假名".to_string()));
-        assert!(!cast_more(x));
+        let d = m.details.as_ref().unwrap();
+        assert_eq!(right_lines(d)[0], ("演員", "林測試, 陳範例, 王假名".to_string()));
+        assert!(!cast_more(d));
     }
 
     /// REQ-UX-080 (2), (4): 更多 scrolls to the 關於 section, at most to the end; no request.

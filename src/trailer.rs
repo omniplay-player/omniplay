@@ -63,8 +63,9 @@ pub const REPLY_KEYS: [&str; 6] = ["id", "version", "serverTime", "result", "com
 
 /// The body of the trailer manifest request for trailer `id` (decision 127). `base`: the `params`
 /// of the existing manifest code (`Msl::base_params`), kept only for the recorded keys; then
-/// `manifestVersion` `v4`, `isUIAutoPlay` false (lead), `uiContext` as recorded, `viewableId`
-/// the trailer id. `locale`: the site locale, `id_value`: the request id (as the existing code),
+/// `manifestVersion` `v4`, `drmVersion` `0` (recorded; DEF-TRAILER-MANIFEST), `isUIAutoPlay`
+/// false (lead), `uiContext` as recorded, `viewableId` the trailer id. `locale`: the site
+/// locale, `id_value`: the request id (as the existing code),
 /// `challenge`: base64 of the CDM challenge (never logged).
 pub fn manifest_body(base: &Value, id: u64, locale: &str, id_value: u64, challenge: &str) -> Value {
     let mut params = Map::new();
@@ -74,6 +75,7 @@ pub fn manifest_body(base: &Value, id: u64, locale: &str, id_value: u64, challen
         }
     }
     params.insert("manifestVersion".into(), json!("v4"));
+    params.insert("drmVersion".into(), json!(0));
     params.insert("isUIAutoPlay".into(), json!(false));
     params.insert("uiContext".into(), serde_json::from_str(UI_CONTEXT).expect("UI_CONTEXT is JSON"));
     params.insert("viewableId".into(), json!(id));
@@ -120,13 +122,77 @@ pub fn read_reply(body: &str) -> Result<Value> {
     }
 }
 
+/// Keys of a v4 manifest stream copied to v2: (v4, v2) (DEF-TRAILER-MANIFEST, triage fix 2.1).
+const V4_VIDEO_STREAM: [(&str, &str); 9] = [
+    ("contentProfile", "content_profile"), ("resH", "res_h"), ("resW", "res_w"), ("framerateValue", "framerate_value"),
+    ("framerateScale", "framerate_scale"), ("bitrate", "bitrate"), ("isDrm", "isDrm"), ("sidx", "sidx"), ("urls", "urls"),
+];
+const V4_AUDIO_STREAM: [(&str, &str); 5] = [("contentProfile", "content_profile"), ("bitrate", "bitrate"), ("isDrm", "isDrm"), ("sidx", "sidx"), ("urls", "urls")];
+const V4_AUDIO_TRACK: [&str; 4] = ["trackType", "language", "languageDescription", "isNative"];
+
+/// A v4 manifest `result` (camelCase, the trailer manifest) as the v2 one `nfsource` reads
+/// (DEF-TRAILER-MANIFEST, triage fix 2.1). A reply with `video_tracks` (v2) is returned as it
+/// is. Only the listed keys are copied: `movieId`, `duration`, `videoTracks` (`hasDrmStreams`,
+/// `streams`), `audioTracks` (`trackType`, `language`, `languageDescription`, `isNative`,
+/// `streams`); in a stream the keys of `V4_VIDEO_STREAM` / `V4_AUDIO_STREAM`, of `sidx` only
+/// `offset`, `size`, of `urls[]` only `cdnId`, `url`. No text tracks (the trailer's have no
+/// URL), no `drmHeaderId`. Nothing is logged.
+pub fn v4_to_v2(m: &Value) -> Value {
+    if m.get("video_tracks").is_some() {
+        return m.clone();
+    }
+    fn pick(v: &Value, keys: &[(&str, &str)]) -> Value {
+        let mut o = Map::new();
+        for (from, to) in keys {
+            let Some(x) = v.get(*from) else { continue };
+            let x = match *from {
+                "sidx" => pick(x, &[("offset", "offset"), ("size", "size")]),
+                "urls" => match x.as_array() {
+                    Some(a) => Value::Array(a.iter().map(|u| pick(u, &[("cdnId", "cdnId"), ("url", "url")])).collect()),
+                    None => x.clone(),
+                },
+                _ => x.clone(),
+            };
+            o.insert(to.to_string(), x);
+        }
+        Value::Object(o)
+    }
+    fn tracks(m: &Value, key: &str, track_keys: &[(&str, &str)], stream_keys: &[(&str, &str)]) -> Option<Value> {
+        let a = m.get(key)?.as_array()?;
+        Some(Value::Array(a.iter().map(|t| {
+            let mut o = match pick(t, track_keys) { Value::Object(o) => o, _ => Map::new() };
+            if let Some(s) = t.get("streams") {
+                let s = s.as_array().map_or_else(|| s.clone(), |a| Value::Array(a.iter().map(|x| pick(x, stream_keys)).collect()));
+                o.insert("streams".into(), s);
+            }
+            Value::Object(o)
+        }).collect()))
+    }
+    let audio_track: Vec<(&str, &str)> = V4_AUDIO_TRACK.iter().map(|k| (*k, *k)).collect();
+    let mut o = Map::new();
+    for k in ["movieId", "duration"] {
+        if let Some(x) = m.get(k) {
+            o.insert(k.into(), x.clone());
+        }
+    }
+    if let Some(v) = tracks(m, "videoTracks", &[("hasDrmStreams", "hasDrmStreams")], &V4_VIDEO_STREAM) {
+        o.insert("video_tracks".into(), v);
+    }
+    if let Some(a) = tracks(m, "audioTracks", &audio_track, &V4_AUDIO_STREAM) {
+        o.insert("audio_tracks".into(), a);
+    }
+    Value::Object(o)
+}
+
 /// The Netflix trailer source (decision 127): a CDM made only for the challenge (closed after
-/// the request, no license request), the trailer manifest, then `nfsource` (H.264 up to
+/// the request, no license request), the trailer manifest (v4, read as v2: `v4_to_v2`), then
+/// `nfsource` (H.264 up to
 /// `netflix::MAX_HEIGHT`). The engine decides the path (`decide`); the encrypted path asks for
 /// the license with `NetflixLicense` and releases it at the end.
 pub fn netflix_source(msl: Arc<Msl>, trailer_id: u64, main_id: u64) -> Result<(Source, Vec<String>)> {
     let m = crate::netflix::fetch_trailer_manifest(msl.clone(), trailer_id, main_id)?;
     let clear_manifest = !manifest_drm(&m);
+    let m = v4_to_v2(&m);
     let title = crate::nfsource::from_manifest(&m, Some(crate::netflix::MAX_HEIGHT))?;
     let audio = title.audio.iter().map(|a| a.name.clone()).collect();
     let license = Box::new(TrailerLicense { clear_manifest, inner: Some(Box::new(crate::netflix::NetflixLicense::new(msl, trailer_id))) });
@@ -271,29 +337,44 @@ pub fn mpd_drm(mpd: &str) -> bool {
     mpd.contains("<ContentProtection") || mpd.contains(":pssh>") || mpd.contains("<pssh>")
 }
 
-/// A Netflix manifest with an encryption signal: `hasDrmStreams` true at the top; a track's
-/// `hasDrmStreams` not false (a missing one counts as true, as in `nfsource`), or its
-/// `drmHeader`; a stream's `isDrm` true or its `drmHeaderId`. Both key styles of the replies
-/// (`video_tracks`, `videoTracks`). `links.license` is no signal: the web client's clear trailer
-/// has one too (`docs/qa/NF-OBS-1219.md`, 預告 manifest 的值 7).
+/// A Netflix manifest with an encryption signal (any one), or no track (nothing to say it is
+/// clear; v4: no video track). `links.license` is no signal: the web client's clear trailer has
+/// one too (`docs/qa/NF-OBS-1219.md`, 預告 manifest 的值 7).
+/// - Top `hasDrmStreams` true (both versions).
+/// - v2 (`video_tracks` or `audio_tracks`): a track's `hasDrmStreams` not false (a missing one
+///   counts as true, as in `nfsource`) or its `drmHeader`; a stream's `isDrm` true or its
+///   `drmHeaderId`.
+/// - v4 (`videoTracks`, `audioTracks`; lead decision 142): a video track's `hasDrmStreams` not
+///   false (missing counts); a stream's `isDrm` not false (missing counts, so a stream with no
+///   `isDrm` and a `drmHeaderId` is one too). No signal: the `drmHeaderId` of a stream whose
+///   `isDrm` is false, an audio track with no `hasDrmStreams`, `hasDrmProfile`. Kept as signals
+///   (conservative, not in decision 142): a track's `drmHeader`, an audio track's
+///   `hasDrmStreams` true.
 pub fn manifest_drm(m: &Value) -> bool {
     if m.get("hasDrmStreams").and_then(Value::as_bool) == Some(true) {
         return true;
     }
-    let tracks = ["video_tracks", "audio_tracks", "videoTracks", "audioTracks"].into_iter().flat_map(|k| m.get(k).and_then(Value::as_array).into_iter().flatten());
-    let mut any = false;
-    for t in tracks {
-        any = true;
-        if t.get("hasDrmStreams").and_then(Value::as_bool) != Some(false) || t.get("drmHeader").is_some_and(|h| !h.is_null()) {
-            return true;
-        }
-        let streams = t.get("streams").and_then(Value::as_array).into_iter().flatten();
-        if streams.into_iter().any(|s| s.get("isDrm").and_then(Value::as_bool) == Some(true) || s.get("drmHeaderId").is_some_and(|h| !h.is_null())) {
-            return true;
-        }
+    let arr = |k: &str| m.get(k).and_then(Value::as_array);
+    let header = |t: &Value| t.get("drmHeader").is_some_and(|h| !h.is_null());
+    fn streams(t: &Value) -> impl Iterator<Item = &Value> {
+        t.get("streams").and_then(Value::as_array).into_iter().flatten()
     }
-    // No track: nothing to say it is clear.
-    !any
+    let track_drm = |t: &Value| t.get("hasDrmStreams").and_then(Value::as_bool);
+    if m.get("video_tracks").is_some() || m.get("audio_tracks").is_some() {
+        let tracks: Vec<&Value> = ["video_tracks", "audio_tracks"].into_iter().flat_map(|k| arr(k).into_iter().flatten()).collect();
+        return tracks.is_empty()
+            || tracks.into_iter().any(|t| {
+                track_drm(t) != Some(false)
+                    || header(t)
+                    || streams(t).any(|s| s.get("isDrm").and_then(Value::as_bool) == Some(true) || s.get("drmHeaderId").is_some_and(|h| !h.is_null()))
+            });
+    }
+    let video: Vec<&Value> = arr("videoTracks").into_iter().flatten().collect();
+    let audio: Vec<&Value> = arr("audioTracks").into_iter().flatten().collect();
+    let stream_drm = |t: &Value| header(t) || streams(t).any(|s| s.get("isDrm").and_then(Value::as_bool) != Some(false));
+    video.is_empty()
+        || video.iter().any(|t| track_drm(t) != Some(false) || stream_drm(t))
+        || audio.iter().any(|t| track_drm(t) == Some(true) || stream_drm(t))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -614,7 +695,7 @@ mod tests {
             assert!(!p.contains_key(k), "{k}");
         }
         assert_eq!(p["viewableId"], json!(81000001u64));
-        assert_eq!((&p["manifestVersion"], &p["isUIAutoPlay"], &p["drmVersion"], &p["uiVersion"]), (&json!("v4"), &json!(false), &json!(25), &json!("u")));
+        assert_eq!((&p["manifestVersion"], &p["isUIAutoPlay"], &p["drmVersion"], &p["uiVersion"]), (&json!("v4"), &json!(false), &json!(0), &json!("u")));
         assert_eq!(p["uiContext"]["uiFlavor"], json!("akira"));
         assert_eq!((&b["url"], &b["version"], &b["languages"], &b["common"]["drmType"], &b["common"]["challenge"]), (&json!("manifest"), &json!(2), &json!(["zh-TW"]), &json!("widevine"), &json!("Q0hBTEw=")));
         assert_eq!(PARAMS_RECORDED.len() - PARAMS_NOT_SENT.len(), 34);
@@ -723,6 +804,120 @@ mod tests {
         m["video_tracks"][0]["drmHeader"] = json!({"bytes": "AAAA"});
         assert!(manifest_drm(&m), "drmHeader");
         assert!(manifest_drm(&json!({})), "no track");
+    }
+
+    /// A v4 reply shaped as the qa diagnosis of 83162991 (key names as recorded, values made
+    /// up): 1 video track with 3 streams, 2 audio tracks with 3 streams each, text tracks with
+    /// no URL, all `isDrm` false, `drmHeaderId` on the video streams, no `hasDrmStreams` on the
+    /// audio tracks.
+    fn v4_reply() -> Value {
+        let url = |n: u32| json!([{"cdnId": n, "url": format!("https://cdn.example/{n}")}, {"cdnId": n + 1, "url": "https://cdn2.example/x"}]);
+        let v = |h: u32, w: u32, b: u32| json!({
+            "bitrate": b, "contentProfile": "playready-h264mpl40-dash", "cropH": h, "cropW": w, "downloadableId": "d", "drmHeaderId": "hdr1",
+            "framerateScale": 1000, "framerateValue": 25000, "isDrm": false, "moov": {"offset": 0, "size": 9}, "newStreamId": "n",
+            "peakBitrate": b * 2, "pixH": h, "pixW": w, "resH": h, "resW": w, "sidx": {"offset": 1200, "size": 300}, "size": 1,
+            "trackType": "PRIMARY", "type": 1, "urls": url(h), "vmaf": 90
+        });
+        let a = |lang: &str, native: bool| json!({
+            "bitrates": [64, 96], "codecName": "AAC", "id": "a", "isNative": native, "language": lang, "languageDescription": format!("{lang} desc"),
+            "profile": "heaac-2-dash", "trackType": "PRIMARY", "type": 0,
+            "streams": ([64u32, 96, 128].iter().map(|b| json!({
+                "bitrate": b, "contentProfile": if *b == 128 { "ddplus-2.0-dash" } else { "heaac-2-dash" }, "isDrm": false, "language": lang,
+                "moov": {"offset": 0, "size": 9}, "sidx": {"offset": 800, "size": 200}, "size": 1, "trackType": "PRIMARY", "type": 0, "urls": url(*b)
+            })).collect::<Vec<_>>())
+        });
+        json!({
+            "movieId": 81000002u64, "duration": 151_000u64, "manifestVersion": "v4", "drmType": "widevine", "drmVersion": 0,
+            "hasDrmStreams": false, "hasClearStreams": true, "hasDrmProfile": true, "hasClearProfile": false,
+            "links": {"license": {"href": "/license", "rel": "license"}},
+            "videoTracks": [{"hasDrmStreams": false, "hasClearStreams": true, "hasDrmProfile": true, "maxHeight": 1080, "streams": [v(480, 854, 900), v(720, 1280, 2100), v(1080, 1920, 4300)]}],
+            "audioTracks": [a("en", true), a("fr", false)],
+            "textTracks": [{"downloadables": {}, "downloadableIds": {}, "isNoneTrack": false, "language": null, "languageDescription": "x"}],
+        })
+    }
+
+    /// DEF-TRAILER-MANIFEST acceptance 1 (fix 4.1): a v4 reply after `v4_to_v2` parses; the
+    /// height, audio tracks, `movieId` and `duration` are right; only the listed keys are copied.
+    #[test]
+    fn v4_reply_parses() {
+        let m = v4_to_v2(&v4_reply());
+        let t = crate::nfsource::from_manifest(&m, Some(1080)).unwrap();
+        assert_eq!((t.movie_id, t.duration_ms), (81000002, 151_000));
+        assert_eq!((t.video.height, t.video.width, t.video.fps), (1080, 1920, (25000, 1000)));
+        assert_eq!(t.video_heights, vec![480, 720, 1080]);
+        assert_eq!(t.video.stream.bitrate_kbps, 4300);
+        assert_eq!(t.video.stream.sidx, Some((1200, 300)));
+        assert_eq!(t.video.stream.url, "https://cdn.example/1080");
+        let langs: Vec<&str> = t.audio.iter().map(|a| a.lang.as_str()).collect();
+        assert_eq!(langs, ["en", "fr"]);
+        assert_eq!((t.audio[0].name.as_str(), t.audio[0].stream.bitrate_kbps, t.default_audio_at), ("en desc", 96, (0, true)));
+        assert!(t.texts.is_empty());
+        let mut top: Vec<&str> = m.as_object().unwrap().keys().map(String::as_str).collect();
+        top.sort_unstable();
+        assert_eq!(top, ["audio_tracks", "duration", "movieId", "video_tracks"]);
+        let vt = m["video_tracks"][0].as_object().unwrap();
+        assert_eq!(sorted(vt.keys().map(String::as_str)), ["hasDrmStreams", "streams"]);
+        let vs = m["video_tracks"][0]["streams"][0].as_object().unwrap();
+        assert_eq!(sorted(vs.keys().map(String::as_str)), sorted(V4_VIDEO_STREAM.iter().map(|k| k.1)));
+        assert_eq!(sorted(m["audio_tracks"][1].as_object().unwrap().keys().map(String::as_str)), sorted(V4_AUDIO_TRACK.into_iter().chain(["streams"])));
+        assert_eq!(m["video_tracks"][0]["streams"][0]["urls"][0], json!({"cdnId": 480, "url": "https://cdn.example/480"}));
+        assert_eq!(crate::netflix::title_pssh(&m), Vec::<u8>::new(), "no DRM header in v4");
+    }
+
+    /// DEF-TRAILER-MANIFEST acceptance 1 (fix 4.2): a v2 reply is not changed.
+    #[test]
+    fn v2_reply_unchanged() {
+        let v2 = json!({"movieId": 1, "duration": 2, "video_tracks": [{"streams": [], "drmHeader": {"bytes": "AAAA"}}], "audio_tracks": [], "timedtexttracks": [], "other": {"x": 1}});
+        assert_eq!(v4_to_v2(&v2), v2);
+    }
+
+    /// DEF-TRAILER-MANIFEST acceptance 1 (fix 4.3, lead decision 142): the v4 signal rules.
+    #[test]
+    fn v4_signals() {
+        let clear = v4_reply();
+        assert!(!manifest_drm(&clear), "all isDrm false, no audio hasDrmStreams, drmHeaderId on streams, hasDrmProfile");
+        let mut m = clear.clone();
+        m["videoTracks"][0]["streams"][1]["isDrm"] = json!(true);
+        assert!(manifest_drm(&m), "a video stream isDrm true");
+        let mut m = clear.clone();
+        m["audioTracks"][1]["streams"][0]["isDrm"] = json!(true);
+        assert!(manifest_drm(&m), "an audio stream isDrm true");
+        let mut m = clear.clone();
+        m["videoTracks"][0].as_object_mut().unwrap().remove("hasDrmStreams");
+        assert!(manifest_drm(&m), "no hasDrmStreams on the video track");
+        let mut m = clear.clone();
+        m["hasDrmStreams"] = json!(true);
+        assert!(manifest_drm(&m), "top hasDrmStreams");
+        let mut m = clear.clone();
+        m["audioTracks"][0]["streams"][2].as_object_mut().unwrap().remove("isDrm");
+        assert!(manifest_drm(&m), "a stream with no isDrm");
+        // Decision 142 item 1: no isDrm, a non-empty drmHeaderId: a signal.
+        let mut m = clear.clone();
+        m["videoTracks"][0]["streams"][0].as_object_mut().unwrap().remove("isDrm");
+        assert_eq!(m["videoTracks"][0]["streams"][0]["drmHeaderId"], json!("hdr1"));
+        assert!(manifest_drm(&m), "no isDrm, drmHeaderId");
+        // Decision 142 item 2: isDrm false, a non-empty drmHeaderId: no signal.
+        assert_eq!((&clear["videoTracks"][0]["streams"][0]["isDrm"], &clear["videoTracks"][0]["streams"][0]["drmHeaderId"]), (&json!(false), &json!("hdr1")));
+        let mut m = clear.clone();
+        m["audioTracks"][0]["streams"][0]["drmHeaderId"] = json!("hdr2");
+        assert!(!manifest_drm(&m), "isDrm false, drmHeaderId");
+        let mut m = clear.clone();
+        m["videoTracks"] = json!([]);
+        assert!(manifest_drm(&m), "no video track");
+        // The v2 rules are not changed: a v2 audio track with no hasDrmStreams is a signal.
+        let v2 = v4_to_v2(&clear);
+        assert!(manifest_drm(&v2), "v2: the converted audio tracks have no hasDrmStreams");
+    }
+
+    /// DEF-TRAILER-MANIFEST acceptance 1 (fix 4.4): the trailer sends `drmVersion` 0; the main
+    /// manifest (`Msl::base_params`, private in `msl.rs`) keeps 25.
+    #[test]
+    fn drm_version() {
+        assert_eq!(manifest_body(&base(), 1, "en", 1, "")["params"]["drmVersion"], json!(0));
+        let msl = include_str!("msl.rs");
+        let at = msl.find("fn base_params").expect("Msl::base_params");
+        let body = &msl[at..at + msl[at..].find("\n    }\n").unwrap()];
+        assert!(body.contains("\"drmVersion\": 25,"), "Msl::base_params drmVersion");
     }
 
     /// The license of a clear trailer: `clear_manifest`, no license source; release needs nothing.

@@ -2681,3 +2681,31 @@ triage `docs/triage/DEF-TRAILER-NOID.md`；qa 診斷 `wt/lead-build/qa-trailer-n
   1. 清單 = `promoVideo` 加 node 的 `videoId`（照順序，去掉重複）。只有 `promoVideo` 時和現在相同。
   2. 項目的標題、圖片、長度改用 `DetailModalTrailers`（網頁版開影集詳細視窗時本來就送，變數 `videoIds`，`docs/qa/NF-OBS-DM138.md` 第 3 項、`docs/qa/R-UXDATA-obs.md`）。只在 node 不是空的時候送 1 次，在 `detail_more` 的同 1 個背景工作中、`DetailModal` 之後送。本點取代第 1 點的「不送 `DetailModalTrailers`」。失敗時項目只顯示中性的文字（例如「預告 2」），不加其他請求。
   3. 前提：`DetailModalTrailers` 的請求內容（persisted query 的 `id` 與 `version`、`variables`）與回應的鍵名沒有紀錄。qa 在同一個租約中用 9336 記錄 81697769，寫進 `docs/qa/NF-OBS-TL141.md`。
+
+## 142. 預告 v4 manifest 的加密訊號規則（DEF-TRAILER-MANIFEST，2026-12-21）
+
+依據：triage `docs/triage/DEF-TRAILER-MANIFEST.md`、`wt/lead-build/trailer-manifest-fix.md` 第 3 節；qa 診斷 `wt/lead-build/qa-trailer-manifest-result.md`（83162991：上層與影片軌 `hasDrmStreams` false，9 個影片分段與 6 個音軌分段 `isDrm` 都是 false，分段有 `drmHeaderId`，回應沒有 DRM header 本身）；硬界線「manifest 與分段都沒有加密訊號才可以用 libav」（決定 59 補充 3、4）；決定 126（init segment 的檢查）。
+
+1. **v4 回應的訊號（任 1 個就算加密）：** 上層 `hasDrmStreams` 是 true；影片軌 `hasDrmStreams` 不是 false（沒有這個鍵也算）；任何影片或音軌分段的 `isDrm` 不是 false（沒有這個鍵也算）；任何分段沒有 `isDrm` 鍵但有非空的 `drmHeaderId`。
+2. **不當訊號：** `isDrm` 是明確的 false 的分段上的 `drmHeaderId`（分段的 `isDrm` 是服務對這個分段的直接說明，優先於參照 id）；音軌沒有 `hasDrmStreams` 鍵（v4 的音軌把資訊放在分段的 `isDrm`）；`hasDrmProfile`（請求的 profile 清單，不是分段狀態）。
+3. **第 2 道檢查不變：** init segment 的 `tenc`、`pssh`、`encv`、`enca`（`trailer::decide`）。manifest 判定不加密、init segment 有加密訊號時，照決定 126 走 CDM 路徑。v4 沒有 PSSH 而 license 失敗時，預告就是失敗（決定 54），不改用 libav。
+4. v2 回應的規則不變。不採 triage 的替代規則（`drmHeaderId` 非空就算訊號），因為第 3 點已經擋住真的加密的分段，而這個替代規則會讓明確標示不加密的預告永遠走 CDM、多占 1 個 license。
+5. 修正由 swe 做，重開 #387（UX-TRAILER-BTN Redo），分支 `UX-TRAILER-BTN-MANIFEST`，commit 用 `DEF-TRAILER-MANIFEST:`。
+
+## 143. UX-DETAIL-WEBTEXT 的季名欄位（2026-12-21）
+
+依據：REQ-UX-011、013（sa 依使用者截圖改）；現在的季名用 Falcor 季的 `summary.shortName`，「我獨自升級」是「第 1 季」，網頁版顯示「我獨自升級」。哪個欄位給網頁版的季名沒有紀錄。
+
+1. **先觀察，不猜欄位。** qa 用 9336 開「我獨自升級」與 1 部多季影集（例如 81697769 以外有 2 季以上的片）的詳細視窗，記錄網頁版季選單顯示的文字，以及 `PreviewModalEpisodeSelector` 回應中季的鍵名與這些文字對應的鍵。不記帳號資料。
+2. **資料來源：** 優先用 omniplay 已經取得的資料（Falcor 季的 `summary` 其他欄位，或 `DetailModal` 回應）。只有觀察顯示網頁版的季名只在 `PreviewModalEpisodeSelector` 時，才考慮加這個請求（網頁版本身會送，決定 74），lead 再決定。
+3. **派工：** design-N 先做播放鍵文字（REQ-UX-011）與季名的顯示邏輯（有季名欄位就用，沒有才寫「第 N 季」，假資料驗）。Netflix 的欄位等觀察後在同 1 個 PR 補上。
+4. **UX-DETAIL-HERO 的片名圖來源（REQ-UX-084）：** 0.8.0，派工前再決定。**UX-RATING-NF（REQ-UX-008）** 的研究排在 0.7.0 的缺陷之後。
+- **決定 143 補充（2026-12-21）：** UX-DETAIL-WEBTEXT 拆成 2 個 PR。第 1 段（e2d63839）先開 PR；Netflix 的季名欄位另開 UX-DETAIL-WEBTEXT-NF，等季名觀察（使用者播放中不做 9336 觀察）。
+
+## 144. UX-DETAIL-HERO 先做版面，片名圖的服務資料另外決定（2026-12-21）
+
+依據：REQ-STY-006（上方）、REQ-STY-011、REQ-UX-084；pm 把 REQ-UX-084 併進 UX-DETAIL-HERO（0.8.0）；名額空 1 個，0.7.0 剩下的任務都在等前提（AGENTS.md：用剩下的名額派下一版的任務）。
+
+1. **現在派 design-N 做第 1 段：** 上方大圖加高、片名／進度／按鈕疊在圖上、圓形關閉鍵（REQ-STY-011）；片名圖的顯示與退回文字（REQ-UX-084 (1)、(2) 用假資料，`[ui] detail title kind=logo|text`）。資料模型加 1 個可以沒有值的片名圖欄位。
+2. **片名圖的服務資料（第 2 段）另外決定：** 現有程式只有主打區的 GraphQL 參數要 `LOGO_UNBRANDED_STACKED`（`src/catalog_pinot.rs`），卡片的片名圖（REQ-UX-063）有沒有實作與來源要先查。`DetailModal` 的 `variables` 有 `includeCroppedLogo=false`，回應有沒有片名圖沒有紀錄。0.7.0 的缺陷做完後，lead 再派研究或觀察。
+3. **合併時機：** 本任務是 0.8.0。review PASS 後等 0.7.0 切線再合併（AGENTS.md）。

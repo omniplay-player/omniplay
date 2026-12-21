@@ -237,14 +237,26 @@ pub struct Head {
     pub billboards: BTreeMap<ServiceId, Billboard>,
     /// None: the focus is on the rows.
     pub focus: Option<Focus>,
-    /// "播放" of the billboard: play this title once its details page has what a play needs.
-    pub play_pending: Option<TitleKey>,
+    /// "播放" of the billboard or the card: play this title once its details (loaded without
+    /// the page, `DetailsState::direct`) have what a play needs. The `&str` is the entry for the
+    /// log (`billboard` or `card`).
+    pub play_pending: Option<(TitleKey, &'static str)>,
 }
 
 impl Head {
     /// The billboard on the page: the one of the first service that has one.
     pub fn shown(&self) -> Option<(ServiceId, &Billboard)> {
         self.billboards.iter().next().map(|(s, b)| (*s, b))
+    }
+
+    /// The buttons of the billboard on the page: 更多資訊 only when the title is not playable
+    /// (`Billboard::playable`, DEF-BILLBOARD-UNAVAILABLE).
+    pub fn buttons(&self) -> &'static [BbButton] {
+        match self.shown() {
+            Some((_, b)) if b.playable == Some(false) => &[BbButton::Info],
+            Some(_) => &[BbButton::Play, BbButton::Info],
+            None => &[],
+        }
     }
 }
 
@@ -280,6 +292,7 @@ impl Model {
     /// The billboard of `service` from its home (None: it has none).
     pub(crate) fn set_billboard(&mut self, service: ServiceId, b: Option<Box<Billboard>>, now: Instant) {
         let line = match &b {
+            Some(b) if b.playable == Some(false) => format!("billboard service={} id={} buttons=info", service.name(), b.item.id),
             Some(b) => format!("billboard service={} id={}", service.name(), b.item.id),
             None => format!("billboard service={} none", service.name()),
         };
@@ -291,8 +304,9 @@ impl Model {
         };
         self.restore(anchor);
         self.log(now, line);
-        if self.home.head.shown().is_none() && matches!(self.home.head.focus, Some(Focus::Billboard(_))) {
-            self.home.head.focus = None;
+        if let Some(Focus::Billboard(f)) = self.home.head.focus {
+            let buttons = self.home.head.buttons();
+            self.home.head.focus = if buttons.contains(&f) { Some(Focus::Billboard(f)) } else { buttons.first().map(|b| Focus::Billboard(*b)) };
         }
     }
 
@@ -306,8 +320,9 @@ impl Model {
         if self.page() != PageKind::Home {
             return false;
         }
-        let bb = self.home.head.shown().is_some();
-        let first = |bb: bool| if bb { Some(Focus::Billboard(BbButton::Play)) } else { None };
+        let buttons = self.home.head.buttons();
+        let bb = !buttons.is_empty();
+        let first = |bb: bool| if bb { Some(Focus::Billboard(buttons[0])) } else { None };
         let bar = self.bar_layout().shown;
         let next = match (self.home.head.focus, dir) {
             (None, Dir::Up) if self.home.focus == 0 => first(bb).or(Some(Focus::Nav(bar[0]))),
@@ -320,8 +335,8 @@ impl Model {
             }
             (Some(Focus::Nav(n)), Dir::Up) => Some(Focus::Nav(n)),
             (Some(Focus::Nav(_)), Dir::Down) => first(bb),
-            (Some(Focus::Billboard(_)), Dir::Left) => Some(Focus::Billboard(BbButton::Play)),
-            (Some(Focus::Billboard(_)), Dir::Right) => Some(Focus::Billboard(BbButton::Info)),
+            (Some(Focus::Billboard(_)), Dir::Left) => first(bb),
+            (Some(Focus::Billboard(_)), Dir::Right) => buttons.last().map(|b| Focus::Billboard(*b)),
             (Some(Focus::Billboard(_)), Dir::Up) => Some(Focus::Nav(bar[0])),
             (Some(Focus::Billboard(_)), Dir::Down) => None,
         };
@@ -340,23 +355,28 @@ impl Model {
         true
     }
 
-    /// A billboard button (click or `Enter`): open the details page of the title; "播放" also
-    /// plays it from there (`billboard_play_check`).
+    /// A billboard button (click or `Enter`): "播放" plays the title without its details page
+    /// (`open_then_play`), "更多資訊" opens the page.
     pub fn billboard_press(&mut self, b: BbButton, now: Instant) {
         let Some((service, item)) = self.home.head.shown().map(|(s, bb)| (s, bb.item.clone())) else { return };
+        if !self.home.head.buttons().contains(&b) {
+            return;
+        }
         self.log(now, format!("billboard {} id={}", b.name(), item.id));
-        self.open_then_play(service, item, b == BbButton::Play, now);
+        self.open_then_play(service, item, b == BbButton::Play, "billboard", now);
     }
 
-    /// Open the details page of `item`; with `play`, play it from there once the page has what
-    /// a play needs (`billboard_play_check`).
-    fn open_then_play(&mut self, service: ServiceId, item: crate::catalog::TitleRef, play: bool, now: Instant) {
-        let key = TitleKey::new(service, item.id.clone());
-        self.open_details(service, item, now);
-        if play {
-            self.home.head.play_pending = Some(key);
-            self.billboard_play_check(now);
+    /// Open the details page of `item`; with `play`, read its details without the page and play
+    /// it once they have what a play needs (`billboard_play_check`, DEF-PLAY-OPENS-DETAIL).
+    /// `from`: the entry for the log (`billboard` or `card`).
+    fn open_then_play(&mut self, service: ServiceId, item: crate::catalog::TitleRef, play: bool, from: &'static str, now: Instant) {
+        if !play {
+            return self.open_details(service, item, now);
         }
+        let (key, show) = self.load_details(service, item, true, now);
+        self.log(now, format!("play direct load id={} kind={}", key.id, if show { "show" } else { "movie" }));
+        self.home.head.play_pending = Some((key, from));
+        self.billboard_play_check(now);
     }
 
     /// A button of the open card (UX-CARD, REQ-UX-004): 播放 and 更多資訊 as the billboard
@@ -365,35 +385,47 @@ impl Model {
         self.log(now, format!("card {} id={}", b.name(), item.id));
         match b {
             CardHit::MyList => self.list_press(service, &item, "card", now),
-            CardHit::Play => self.open_then_play(service, item, true, now),
-            CardHit::Info | CardHit::Open => self.open_then_play(service, item, false, now),
+            CardHit::Play | CardHit::Picture => self.open_then_play(service, item, true, "card", now),
+            CardHit::Info | CardHit::Open => self.open_then_play(service, item, false, "card", now),
         }
     }
 
-    /// The details page of a billboard "播放" has loaded more: play once the details (and for a
-    /// show the episodes of its first season) are there, as `Enter` on the details page would.
-    /// A failed load or another page drops the play; the details page stays.
+    /// The details of a billboard or card "播放" have loaded more: play once the details (and
+    /// for a show the episodes of its first season) are there, as `Enter` on the details page
+    /// would. A failed load drops the play and shows the details page with its error. So does a
+    /// show with nothing to play (no season, or a season with no episode): the page says so
+    /// (`browse_details::NO_EPISODES`, DEF-PLAY-DIRECT-EDGES N1).
     pub(crate) fn billboard_play_check(&mut self, now: Instant) {
-        let Some(want) = self.home.head.play_pending.clone() else { return };
+        let Some((want, from)) = self.home.head.play_pending.clone() else { return };
         let state = match self.details.as_ref().filter(|d| d.key == want) {
             None => Err("the details page was left"),
             Some(d) if matches!(d.load, Load::Failed(_)) => Err("details failed"),
             Some(d) if d.item.kind == Kind::Show && matches!(d.seasons_load, Some(Load::Failed(_))) => Err("seasons failed"),
             Some(d) if d.item.kind == Kind::Show && matches!(d.ep_load, Some(Load::Failed(_))) => Err("episodes failed"),
             Some(d) if d.load != Load::Ready => Ok(false),
+            Some(d) if crate::browse_details::no_episodes(d) => Err("no episode to play"),
             Some(d) if d.item.kind == Kind::Show && d.ep_load != Some(Load::Ready) => Ok(false),
             Some(_) => Ok(true),
         };
-        match state {
-            Ok(false) => {}
+        let why = match state {
+            Ok(false) => return,
             Ok(true) => {
                 self.home.head.play_pending = None;
                 self.request_play(None, now);
+                if self.play.is_some() {
+                    return;
+                }
+                "no episode to play"
             }
-            Err(why) => {
-                self.home.head.play_pending = None;
-                self.log(now, format!("billboard play dropped id={}: {why}", want.id));
-            }
+            Err(why) => why,
+        };
+        self.home.head.play_pending = None;
+        self.log(now, format!("{from} play dropped id={}: {why}", want.id));
+        // The error (and its retry) or the reason on the details page.
+        if let Some(d) = self.details.as_mut().filter(|d| d.direct) {
+            d.direct = false;
+            self.stack.push(PageKind::Details);
+            self.log(now, format!("page=details open id={} (direct play failed)", want.id));
         }
     }
 
@@ -763,7 +795,8 @@ pub fn draw_billboard(ui: &mut egui::Ui, clip: Rect, r: Rect, b: &Billboard, tex
     let by = r.bottom() - 64.0;
     let mut hit = None;
     let mut x = left;
-    for (btn, label, w) in [(BbButton::Play, "播放", 120.0), (BbButton::Info, "更多資訊", 140.0)] {
+    let buttons: &[(BbButton, &str, f32)] = if b.playable == Some(false) { &[(BbButton::Info, "更多資訊", 140.0)] } else { &[(BbButton::Play, "播放", 120.0), (BbButton::Info, "更多資訊", 140.0)] };
+    for &(btn, label, w) in buttons {
         let br = Rect::from_min_size(Pos2::new(x, by), Vec2::new(w, 40.0));
         if ui.put(br, egui::Button::new(egui::RichText::new(label).size(FONT_BILLBOARD_BUTTON))).clicked() {
             hit = Some(btn);
@@ -1013,8 +1046,12 @@ impl Model {
 
 /// The mouse stays this long on a tile, then its card opens (REQ-UX-004: about 0.4 s).
 pub const CARD_WAIT: std::time::Duration = std::time::Duration::from_millis(400);
-/// The card grows to its full size in this time (fully open within 0.8 s of the stop).
-pub const CARD_GROW: std::time::Duration = std::time::Duration::from_millis(300);
+/// The card grows to its full size in this time, and shrinks back in the same time (lead
+/// decision 131: fully open within 250 ms of the start; `docs/design/DEF-CARD-HOVER-JANK.md` 4).
+pub const CARD_GROW: std::time::Duration = std::time::Duration::from_millis(200);
+/// The last part of `CARD_WAIT` is drawn frame by frame, so the card starts to grow on a frame of
+/// the display's own rhythm, not on a timer frame between 2 of them (DEF-DIALOG-SPEED).
+pub const CARD_WAIT_FRAMES: std::time::Duration = std::time::Duration::from_millis(50);
 /// Width of the open card over the width of its tile (REQ-STY-005: about 1.5).
 pub const CARD_SCALE: f32 = 1.5;
 
@@ -1052,8 +1089,11 @@ pub enum CardHit {
     Play,
     MyList,
     Info,
-    /// A click on the card outside the buttons: as a click on the tile (the details page).
+    /// A click on the card outside the buttons and the picture: as a click on the tile (the
+    /// details page).
     Open,
+    /// A click on the picture of the card: as 播放 (UX-CLICK-PLAY, NF-OBS-1220 item 52).
+    Picture,
 }
 
 impl CardHit {
@@ -1063,6 +1103,7 @@ impl CardHit {
             CardHit::MyList => "mylist",
             CardHit::Info => "info",
             CardHit::Open => "open",
+            CardHit::Picture => "picture",
         }
     }
 }
@@ -1088,10 +1129,79 @@ pub struct Hover {
 }
 
 impl Hover {
-    /// 0 (the tile) to 1 (the full card).
+    /// 0 (the tile) to 1 (the full card): the curve value `ease_out` of the time since the card
+    /// started to open.
     pub fn grow(&self, now: Instant) -> f32 {
-        self.open.map_or(0.0, |o| (now.saturating_duration_since(o).as_secs_f32() / CARD_GROW.as_secs_f32()).clamp(0.0, 1.0))
+        self.open.map_or(0.0, |o| ease_out(time_part(o, now)))
     }
+
+    /// The card of this tile shrinks from now on (the mouse left it).
+    pub fn close(self, now: Instant) -> Closing {
+        let from = self.grow(now);
+        Closing { hover: self, since: now, from }
+    }
+}
+
+/// The part of `CARD_GROW` gone from `since` to `now`, 0 to 1.
+fn time_part(since: Instant, now: Instant) -> f32 {
+    (now.saturating_duration_since(since).as_secs_f32() / CARD_GROW.as_secs_f32()).clamp(0.0, 1.0)
+}
+
+/// The curve of the card size and of the opacity of the part under the picture (lead decision
+/// 131): ease-out cubic, fast at the start and slow at the end. `x` is the part of the time, 0 to 1.
+pub fn ease_out(x: f32) -> f32 {
+    let r = 1.0 - x.clamp(0.0, 1.0);
+    1.0 - r * r * r
+}
+
+/// A card that shrinks back to its tile after the mouse left it (REQ-UX-004): the same time
+/// and curve as it grows, the other way. Only drawn: no click, no hover.
+#[derive(Clone, Debug)]
+pub struct Closing {
+    pub hover: Hover,
+    /// The mouse left the card.
+    pub since: Instant,
+    /// The curve value when the mouse left (1: the full card).
+    pub from: f32,
+}
+
+impl Closing {
+    /// `from` (when the mouse left) down to 0 (the tile).
+    pub fn grow(&self, now: Instant) -> f32 {
+        self.from * (1.0 - ease_out(time_part(self.since, now)))
+    }
+
+    /// The card is back at its tile: stop drawing it.
+    pub fn done(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.since) >= CARD_GROW
+    }
+
+    /// The mouse is back on the card while it shrinks: it grows again from its size, without
+    /// `CARD_WAIT` (lead, DEF-DIALOG-SPEED). The start is set back so `Hover::grow` goes on from
+    /// the size of now.
+    pub fn reopen(self, now: Instant) -> Hover {
+        let x = 1.0 - (1.0 - self.grow(now)).cbrt();
+        let back = CARD_GROW.mul_f32(x.clamp(0.0, 1.0));
+        Hover { open: Some(now.checked_sub(back).unwrap_or(now)), full: false, ..self.hover }
+    }
+}
+
+/// From this curve value on, the card counts as full: its buttons and body take clicks, `Tab`
+/// goes to its buttons (lead decision 131, supplement). The last part of the curve changes the
+/// size by less than 2 %; the card looks open already. About 146 ms after the start.
+pub const CARD_LIVE: f32 = 0.98;
+
+/// The card with the curve value `t` takes clicks (`CARD_LIVE`).
+pub fn card_live(t: f32) -> bool {
+    t >= CARD_LIVE
+}
+
+/// The `NFVIEW_UI_LAYOUT` line of one frame of a card that grows or shrinks (REQ-UX-004):
+/// `t` the curve value, `frame` the card frame, `alpha` the opacity of the part under the
+/// picture, `open` the direction, `ms` the time since the card started to grow or shrink. No title.
+pub fn grow_line(t: f32, frame: Rect, alpha: f32, open: bool, ms: f64) -> String {
+    let dir = if open { "open" } else { "close" };
+    format!("[ui] card grow t={t:.3} w={:.1} h={:.1} alpha={alpha:.3} dir={dir} ms={ms:.1}", frame.width(), frame.height())
 }
 
 /// What the open card shows under its picture.
@@ -1103,12 +1213,22 @@ pub struct CardView {
     pub facts: String,
     /// Season, episode and episode title of a show with progress, e.g. "第 2 季第 4 集：集名".
     pub episode: Option<String>,
+    /// The current episode of the show is being read (`Cur::Pending`): the episode line stays
+    /// as a blank line, so the progress bar does not move when it comes (DEF-CARD-HOVER-JANK).
+    pub episode_pending: bool,
     /// Watched fraction and "已看/總長" text, e.g. "19 分鐘/59 分鐘".
     pub progress: Option<(f32, String)>,
     /// The 我的清單 button (UX-MYLIST). None: the service has no my list, no button.
     pub list: Option<ListButton>,
     /// The button with the keyboard focus (`Tab`, REQ-UX-051).
     pub focus: Option<CardHit>,
+}
+
+impl CardView {
+    /// The episode line takes its place: shown, or blank while the episode is being read.
+    pub fn episode_line(&self) -> bool {
+        self.episode.is_some() || self.episode_pending
+    }
 }
 
 /// The buttons of the open card, in `Tab` order: 我的清單 only with `list` (UX-MYLIST).
@@ -1187,6 +1307,50 @@ pub fn card_rects(tile: Rect, area: Rect, info_h: f32) -> (Rect, Rect) {
     (img, Rect::from_min_max(img.min, Pos2::new(img.right(), img.bottom() + info_h)))
 }
 
+/// The picture, the card frame and the opacity of the part under the picture while the card
+/// grows (DEF-CARD-HOVER-JANK): `t` 0 is the tile, 1 the full card (`img`, `whole`). The frame
+/// and the part under the picture grow with the picture; the opacity is `t`.
+pub fn card_frame(tile: Rect, img: Rect, whole: Rect, t: f32) -> (Rect, Rect, f32) {
+    let t = t.clamp(0.0, 1.0);
+    if t >= 1.0 {
+        return (img, whole, 1.0);
+    }
+    let lerp = |a: Rect, b: Rect| Rect::from_min_max(a.min + (b.min - a.min) * t, a.max + (b.max - a.max) * t);
+    (lerp(tile, img), lerp(tile, whole), t)
+}
+
+/// Where a click at `p` goes with a card whose frame is `frame` (DEF-CARD-CLICK-THROUGH).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CardClick {
+    /// Outside the card: to the page under it (a tile, a row arrow).
+    Below,
+    /// On the card while it grows: the card takes it and does nothing.
+    Eat,
+    /// On the full card: to its buttons, or the details page elsewhere on it.
+    Card,
+}
+
+/// Where a click at `p` goes: `frame` is the card frame (`card_frame`), `full` the card takes
+/// clicks (`card_live`) in the frame the click is released in. Before that, while the card grows,
+/// the card eats it: its buttons do nothing (DEF-CARD-HOVER-JANK) and the click does not reach
+/// the tile under the card either. The frame of the press does not matter (DEF-DIALOG-SPEED).
+pub fn card_click(p: Pos2, frame: Rect, full: bool) -> CardClick {
+    match (frame.contains(p), full) {
+        (false, _) => CardClick::Below,
+        (true, false) => CardClick::Eat,
+        (true, true) => CardClick::Card,
+    }
+}
+
+/// The tops of the text lines of a card whose picture ends at `pic_bottom`: kind and length,
+/// episode, progress bar. `episode_line`: the episode line is shown or kept blank (the episode
+/// is being read); without it the progress bar takes its place.
+pub fn card_line_tops(pic_bottom: f32, episode_line: bool) -> (f32, f32, f32) {
+    let facts = pic_bottom + CARD_PAD + CARD_BTN + CARD_TEXT_GAP;
+    let episode = facts + CARD_LINE_H;
+    (facts, episode, if episode_line { episode + CARD_LINE_H } else { episode })
+}
+
 /// The buttons of the full card `whole` whose picture ends at `pic_bottom` (REQ-STY-005): play
 /// (34) then 我的清單 (38) from the left, `CARD_BTN_GAP` apart, centred on one line; 更多資訊 (38)
 /// at the right end.
@@ -1215,23 +1379,28 @@ pub fn card_button_rects(whole: Rect, pic_bottom: f32, list: bool) -> Vec<(CardH
 /// have a dark see-through fill, a grey ring (white under the mouse) and a white icon. `list`:
 /// the state of the 我的清單 button (a check mark while the title is in the list, dimmed while
 /// busy, its text on hover). `focused`: the keyboard focus ring around it (REQ-STY-010).
-fn card_button(ui: &mut egui::Ui, r: Rect, hit: CardHit, id: egui::Id, list: Option<ListButton>, focused: bool) -> bool {
-    let resp = ui.interact(r, id, Sense::click());
-    let resp = match list.filter(|_| hit == CardHit::MyList) {
-        Some(b) => resp.on_hover_text(b.label()),
-        None => resp,
+/// `full`: None, a card that shrinks: only drawn, no click and no hover. `Some(false)`, the card
+/// grows: it takes the press and the release (the same id all along), but no hover look; the
+/// caller judges the click by the `t` of the frame it is released in (`card_live`).
+fn card_button(ui: &mut egui::Ui, r: Rect, hit: CardHit, id: egui::Id, list: Option<ListButton>, focused: bool, full: Option<bool>) -> bool {
+    let resp = full.is_some().then(|| ui.interact(r, id, Sense::click()));
+    let full = full == Some(true);
+    let resp = match (resp, list.filter(|_| hit == CardHit::MyList && full)) {
+        (Some(resp), Some(b)) => Some(resp.on_hover_text(b.label())),
+        (resp, _) => resp,
     };
+    let hovered = full && resp.as_ref().is_some_and(|r| r.hovered());
     let p = ui.painter();
     let (c, rad) = (r.center(), r.width() / 2.0);
     if focused {
         p.circle_stroke(c, rad + CARD_FOCUS_GAP + FOCUS_W / 2.0, Stroke::new(FOCUS_W, FOCUS));
     }
     let ink = if hit == CardHit::Play {
-        p.circle_filled(c, rad, if resp.hovered() { CARD_PLAY_HOVER } else { CARD_PLAY_BG });
+        p.circle_filled(c, rad, if hovered { CARD_PLAY_HOVER } else { CARD_PLAY_BG });
         CARD_PLAY_ICON
     } else {
         p.circle_filled(c, rad, CARD_BTN_BG);
-        p.circle_stroke(c, rad - 1.0, Stroke::new(2.0, if resp.hovered() { Color32::WHITE } else { CARD_BTN_RING }));
+        p.circle_stroke(c, rad - 1.0, Stroke::new(2.0, if hovered { Color32::WHITE } else { CARD_BTN_RING }));
         CARD_BTN_ICON
     };
     let ink = if list.is_some_and(|b| b.busy) { CARD_BTN_RING } else { ink };
@@ -1251,68 +1420,76 @@ fn card_button(ui: &mut egui::Ui, r: Rect, hit: CardHit, id: egui::Id, list: Opt
             p.line_segment([Pos2::new(c.x - d, c.y), Pos2::new(c.x + d, c.y)], s);
             p.line_segment([Pos2::new(c.x, c.y - d), Pos2::new(c.x, c.y + d)], s);
         }
-        CardHit::Info | CardHit::Open => {
+        CardHit::Info | CardHit::Open | CardHit::Picture => {
             p.line_segment([Pos2::new(c.x - d, c.y - d * 0.4), Pos2::new(c.x, c.y + d * 0.5)], s);
             p.line_segment([Pos2::new(c.x, c.y + d * 0.5), Pos2::new(c.x + d, c.y - d * 0.4)], s);
         }
     }
-    resp.clicked()
+    resp.is_some_and(|r| r.clicked())
 }
 
 /// The card of `h` in `area` on its own layer above the page (REQ-UX-004, REQ-STY-005). While it
-/// grows only the picture shows; the full card has the shadow, the buttons, the facts, the
-/// episode line and the progress bar. `tile_radius`: the corner radius of the row cards (the
-/// picture starts with it). Returns the whole card's rectangle, the button clicked, and the
-/// button rectangles once full (for the `NFVIEW_UI_LAYOUT` line).
-pub fn draw_card(ctx: &egui::Context, area: Rect, h: &Hover, v: &CardView, now: Instant) -> (Rect, Option<CardHit>, Vec<(CardHit, Rect)>) {
+/// grows, the frame, the shadow and the part under the picture grow with the picture, and the
+/// buttons and text fade in (`card_frame`, DEF-CARD-HOVER-JANK); only the full card (`card_live`)
+/// takes clicks. `t` is the curve value (`Hover::grow`, `Closing::grow`). `live` false: a card that
+/// shrinks (`Closing`), only drawn, the page under it takes the pointer. Returns the card frame's
+/// rectangle, the opacity of the part under the picture, the button clicked, and the button
+/// rectangles once full (for the `NFVIEW_UI_LAYOUT` line).
+pub fn draw_card(ctx: &egui::Context, area: Rect, h: &Hover, v: &CardView, t: f32, live: bool) -> (Rect, f32, Option<CardHit>, Vec<(CardHit, Rect)>) {
     let info_h = card_info_h(area.width());
     let tile_radius = band_style(area.width()).radius_card;
     let (img, whole) = card_rects(h.tile, area, info_h);
-    let t = h.grow(now);
-    let lerp = |a: f32, b: f32| a + (b - a) * t;
-    let pic = Rect::from_min_max(Pos2::new(lerp(h.tile.left(), img.left()), lerp(h.tile.top(), img.top())), Pos2::new(lerp(h.tile.right(), img.right()), lerp(h.tile.bottom(), img.bottom())));
-    let full = t >= 1.0;
-    let shown = if full { whole } else { pic };
+    let (pic, frame, alpha) = card_frame(h.tile, img, whole, t);
+    let full = live && card_live(t);
     let mut hit = None;
     let mut rects = Vec::new();
-    egui::Area::new(egui::Id::unique("home-card")).order(egui::Order::Foreground).fixed_pos(shown.min).constrain(false).show(ctx, |ui| {
+    let id = egui::Id::unique(("home-card", live));
+    egui::Area::new(id).order(egui::Order::Foreground).fade_in(false).fixed_pos(frame.min).constrain(false).interactable(live).show(ctx, |ui| {
         ui.set_clip_rect(area);
-        ui.allocate_rect(Rect::from_min_size(shown.min, Vec2::ZERO), Sense::hover());
-        if full && ui.interact(whole, egui::Id::unique("home-card-body"), Sense::click()).clicked() {
-            hit = Some(CardHit::Open);
+        ui.allocate_rect(Rect::from_min_size(frame.min, Vec2::ZERO), Sense::hover());
+        // The frame and the buttons take the press and the release from the start of the grow,
+        // with the same ids all along: a click there goes to no widget under the card
+        // (DEF-CARD-CLICK-THROUGH). The click counts in the frame it is released in: from
+        // `CARD_LIVE` on it goes to the card, before that it is eaten (`card_click`, logged by
+        // the caller). Where the press was does not matter (DEF-DIALOG-SPEED, qa). A card that
+        // shrinks takes nothing.
+        if live {
+            let body = ui.interact(frame, egui::Id::unique("home-card-body"), Sense::click());
+            if body.clicked() && full {
+                hit = Some(if body.interact_pointer_pos().is_some_and(|p| pic.contains(p)) { CardHit::Picture } else { CardHit::Open });
+            }
         }
         let p = ui.painter().clone();
-        // Growing: the card corners; full: the top corners of the card.
-        let radius = if full {
-            let r = RADIUS_CARD as u8;
-            egui::CornerRadius { nw: r, ne: r, sw: 0, se: 0 }
-        } else {
-            egui::CornerRadius::same(lerp(tile_radius, RADIUS_CARD).round() as u8)
-        };
-        if full {
-            let shadow = egui::epaint::Shadow { offset: [0, CARD_SHADOW_Y], blur: CARD_SHADOW_BLUR, spread: 0, color: CARD_SHADOW };
-            p.add(shadow.as_shape(whole, RADIUS_CARD));
-            p.rect_filled(whole, RADIUS_CARD, CARD_BG);
-        }
+        // The card corners grow from the tile's; the picture keeps round top corners only.
+        let r = |a: f32, b: f32| (a + (b - a) * t).round() as u8;
+        let (top, bottom) = (r(tile_radius, RADIUS_CARD), r(tile_radius, 0.0));
+        let frame_radius = egui::CornerRadius::same(top);
+        let pic_radius = egui::CornerRadius { nw: top, ne: top, sw: bottom, se: bottom };
+        let shadow = egui::epaint::Shadow { offset: [0, CARD_SHADOW_Y], blur: CARD_SHADOW_BLUR, spread: 0, color: CARD_SHADOW.gamma_multiply(alpha) };
+        p.add(shadow.as_shape(frame, frame_radius));
+        p.rect_filled(frame, frame_radius, CARD_BG);
         match v.tex {
-            Some(tex) => rounded_image(&p, tex, pic, radius),
+            Some(tex) => rounded_image(&p, tex, pic, pic_radius),
             None => {
-                p.rect_filled(pic, radius, CARD_PIC_EMPTY);
+                p.rect_filled(pic, pic_radius, CARD_PIC_EMPTY);
                 p.text(pic.center(), egui::Align2::CENTER_CENTER, &v.title, FontId::proportional(FONT_CARD_PIC_TITLE), Color32::WHITE);
             }
         }
-        if !full {
-            return;
-        }
-        for (b, r) in card_button_rects(whole, img.bottom(), v.list.is_some()) {
-            if card_button(ui, r, b, egui::Id::unique(("home-card-btn", b.name())), v.list, v.focus == Some(b)) {
+        // The part under the picture: laid out on the frame, faded with `alpha`, cut at the frame.
+        let mut body = ui.new_child(egui::UiBuilder::new().max_rect(frame));
+        body.set_clip_rect(frame.intersect(area));
+        body.multiply_opacity(alpha);
+        for (b, r) in card_button_rects(frame, pic.bottom(), v.list.is_some()) {
+            if card_button(&mut body, r, b, egui::Id::unique(("home-card-btn", b.name(), live)), v.list, full && v.focus == Some(b), live.then_some(full)) && full {
                 hit = Some(b);
             }
-            rects.push((b, r));
+            if full {
+                rects.push((b, r));
+            }
         }
-        let left = whole.left() + CARD_PAD;
-        let width = whole.width() - 2.0 * CARD_PAD;
-        let mut y = img.bottom() + CARD_PAD + CARD_BTN + CARD_TEXT_GAP;
+        let p = body.painter().clone();
+        let left = frame.left() + CARD_PAD;
+        let width = frame.width() - 2.0 * CARD_PAD;
         // One text line, centred in `CARD_LINE_H`.
         let line = |y: f32, text: &str| {
             let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), FontId::proportional(FONT_CARD_LINE), CARD_TEXT);
@@ -1321,14 +1498,14 @@ pub fn draw_card(ctx: &egui::Context, area: Rect, h: &Hover, v: &CardView, now: 
             let g = ctx.fonts_mut(|f| f.layout_job(job));
             p.galley(Pos2::new(left, y + (CARD_LINE_H - g.size().y) / 2.0), g, CARD_TEXT);
         };
-        line(y, &v.facts);
-        y += CARD_LINE_H;
+        let (facts_y, episode_y, progress_y) = card_line_tops(pic.bottom(), v.episode_line());
+        line(facts_y, &v.facts);
         if let Some(e) = &v.episode {
-            line(y, e);
-            y += CARD_LINE_H;
+            line(episode_y, e);
         }
         if let Some((f, text)) = &v.progress {
             // The minutes at the right end, the bar in the rest of the line.
+            let y = progress_y;
             let g = p.layout_no_wrap(text.clone(), FontId::proportional(FONT_CARD_LINE), CARD_TEXT);
             let text_w = g.size().x;
             let track_w = (width - text_w - 10.0).max(20.0);
@@ -1337,12 +1514,283 @@ pub fn draw_card(ctx: &egui::Context, area: Rect, h: &Hover, v: &CardView, now: 
             p.galley(Pos2::new(track.right() + 10.0, y + (CARD_LINE_H - g.size().y) / 2.0), g, CARD_TEXT);
         }
     });
-    (shown, hit, rects)
+    (frame, alpha, hit, rects)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A click on the growing card stays on the card; outside it, and on the full card, clicks
+    /// go where they went before (DEF-CARD-CLICK-THROUGH).
+    #[test]
+    fn card_click_while_growing() {
+        let tile = Rect::from_min_size(Pos2::new(282.0, 520.0), Vec2::new(234.0, 132.0));
+        let (img, whole) = card_rects(tile, Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 900.0)), 132.0);
+        let (pic, frame, _) = card_frame(tile, img, whole, 0.6);
+        let play = card_button_rects(frame, pic.bottom(), true)[0].1;
+        // The play button, where it lies over the tile on the left, and the gap between 2 tiles.
+        for p in [play.center(), Pos2::new(frame.left() + 2.0, play.center().y), Pos2::new(tile.left() - 4.0, tile.center().y)] {
+            assert!(frame.contains(p), "{p:?} in {frame:?}");
+            assert_eq!(card_click(p, frame, false), CardClick::Eat, "{p:?}");
+        }
+        assert_eq!(card_click(frame.center(), frame, false), CardClick::Eat);
+        assert_eq!(card_click(frame.min, frame, false), CardClick::Eat, "the edge is on the card");
+        // Outside the growing card: the page under it.
+        for p in [Pos2::new(frame.left() - 1.0, frame.center().y), Pos2::new(frame.center().x, frame.bottom() + 1.0), Pos2::new(10.0, 10.0)] {
+            assert_eq!(card_click(p, frame, false), CardClick::Below, "{p:?}");
+        }
+        // The full card: its buttons and body; outside it, the page.
+        let (pic, full, _) = card_frame(tile, img, whole, 1.0);
+        assert_eq!(full, whole);
+        for (_, r) in card_button_rects(whole, pic.bottom(), true) {
+            assert_eq!(card_click(r.center(), whole, true), CardClick::Card);
+        }
+        assert_eq!(card_click(pic.center(), whole, true), CardClick::Card);
+        assert_eq!(card_click(Pos2::new(whole.right() + 1.0, whole.center().y), whole, true), CardClick::Below);
+    }
+
+    /// The card frame grows from the tile to the whole card with the picture; the part under
+    /// the picture fades in (DEF-CARD-HOVER-JANK).
+    #[test]
+    fn card_frame_grows_from_tile() {
+        let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+        let tile = Rect::from_min_size(Pos2::new(300.0, 200.0), Vec2::new(227.0, 128.0));
+        let (img, whole) = card_rects(tile, area, card_info_h(area.width()));
+        let (pic, frame, alpha) = card_frame(tile, img, whole, 0.0);
+        assert_eq!((pic, frame, alpha), (tile, tile, 0.0));
+        let (pic, frame, alpha) = card_frame(tile, img, whole, 1.0);
+        assert_eq!((pic, frame, alpha), (img, whole, 1.0));
+        let mut last = (0.0, 0.0, -1.0);
+        for i in 0..=20 {
+            let (pic, frame, alpha) = card_frame(tile, img, whole, i as f32 / 20.0);
+            let body = frame.bottom() - pic.bottom();
+            assert!(frame.height() >= last.0 && body >= last.1 && alpha >= last.2, "t={} {frame:?} {body} {alpha}", i as f32 / 20.0);
+            assert!(frame.contains_rect(pic));
+            last = (frame.height(), body, alpha);
+        }
+        // Halfway the part under the picture already shows, half see-through.
+        let (pic, frame, alpha) = card_frame(tile, img, whole, 0.5);
+        assert!(frame.bottom() - pic.bottom() > CARD_PAD + CARD_BTN / 2.0);
+        assert_eq!(alpha, 0.5);
+    }
+
+    /// A hover on a tile at `tile`, the card opened at `open` (DEF-DIALOG-SPEED tests).
+    fn hover_at(tile: Rect, open: Option<Instant>) -> Hover {
+        let item = crate::catalog::TitleRef { id: "1".into(), kind: Kind::Movie, title: String::new(), poster: None, runtime_s: None, bookmark_s: None };
+        Hover { row: 0, col: 1, service: ServiceId::Netflix, item, cw: false, tile, since: Instant::now(), open, full: false }
+    }
+
+    /// Lead decision 131: the card grows in 200 ms, ease-out cubic (fast, then slow).
+    #[test]
+    fn card_grow_curve() {
+        assert_eq!(CARD_GROW, std::time::Duration::from_millis(200));
+        assert_eq!(CARD_WAIT, std::time::Duration::from_millis(400));
+        assert!(CARD_WAIT_FRAMES < CARD_WAIT);
+        assert_eq!(ease_out(0.0), 0.0);
+        assert_eq!(ease_out(1.0), 1.0);
+        assert_eq!(ease_out(-1.0), 0.0);
+        assert_eq!(ease_out(2.0), 1.0);
+        assert!((ease_out(0.5) - 0.875).abs() < 1e-6);
+        // Fast, then slow: each step adds less than the one before.
+        let mut last = (0.0, f32::MAX);
+        for i in 1..=100 {
+            let e = ease_out(i as f32 / 100.0);
+            assert!(e >= last.0 && e - last.0 <= last.1 + 1e-6, "x={}", i as f32 / 100.0);
+            last = (e, e - last.0);
+        }
+        let o = Instant::now();
+        let h = hover_at(Rect::from_min_size(Pos2::ZERO, Vec2::new(227.0, 128.0)), Some(o));
+        let ms = |m: u64| o + std::time::Duration::from_millis(m);
+        assert_eq!(h.grow(o), 0.0);
+        assert!((h.grow(ms(100)) - 0.875).abs() < 1e-3);
+        assert_eq!(h.grow(ms(200)), 1.0);
+        assert_eq!(h.grow(ms(500)), 1.0);
+        assert_eq!(hover_at(h.tile, None).grow(ms(100)), 0.0);
+    }
+
+    /// REQ-UX-004 (a), (c): with the curve, the card is 1.3 times the tile wide within 100 ms;
+    /// the opacity is the curve value; the width grows less in each ms.
+    #[test]
+    fn card_grow_width_and_opacity() {
+        let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+        let tile = Rect::from_min_size(Pos2::new(283.4, 486.0), Vec2::new(227.4, 127.9));
+        let (img, whole) = card_rects(tile, area, card_info_h(area.width()));
+        let o = Instant::now();
+        let h = hover_at(tile, Some(o));
+        let at = |m: u64| {
+            let t = h.grow(o + std::time::Duration::from_millis(m));
+            let (_, frame, alpha) = card_frame(tile, img, whole, t);
+            (t, frame.width(), alpha)
+        };
+        let (_, w, _) = at(100);
+        assert!(w >= 1.3 * tile.width(), "{w}");
+        let mut last: Option<(f32, f32)> = None;
+        for m in (0..=200).step_by(17) {
+            let (t, w, alpha) = at(m);
+            assert!((alpha - t).abs() < 1e-6, "{m} ms");
+            if let Some((lw, ld)) = last {
+                let d = w - lw;
+                assert!(d >= 0.0 && d <= ld * 1.1 + 1e-3, "{m} ms: {d} after {ld}");
+                last = Some((w, d));
+            } else {
+                last = Some((w, f32::MAX));
+            }
+        }
+        assert_eq!(at(200), (1.0, whole.width(), 1.0));
+    }
+
+    /// The card shrinks back in the same time with the same curve, the other way (REQ-UX-004 (e)).
+    #[test]
+    fn card_closes_with_the_curve() {
+        let tile = Rect::from_min_size(Pos2::ZERO, Vec2::new(227.0, 128.0));
+        let o = Instant::now();
+        let ms = |m: u64| o + std::time::Duration::from_millis(m);
+        let c = hover_at(tile, Some(o)).close(ms(300));
+        assert_eq!(c.from, 1.0);
+        assert_eq!(c.grow(ms(300)), 1.0);
+        assert!((c.grow(ms(400)) - 0.125).abs() < 1e-3);
+        assert_eq!(c.grow(ms(500)), 0.0);
+        assert!(!c.done(ms(499)) && c.done(ms(500)));
+        // Fast, then slow.
+        let mut last = (1.0, f32::MAX);
+        for m in (317..=500).step_by(17) {
+            let t = c.grow(ms(m));
+            assert!(t <= last.0 && last.0 - t <= last.1 + 1e-6, "{m}");
+            last = (t, last.0 - t);
+        }
+        // A card that was half open shrinks from its size.
+        let c = hover_at(tile, Some(o)).close(ms(50));
+        assert!((c.from - ease_out(0.25)).abs() < 1e-6);
+        assert_eq!(c.grow(ms(50)), c.from);
+        assert_eq!(c.grow(ms(250)), 0.0);
+    }
+
+    /// The mouse back on the card while it shrinks: it grows again from its size, not from the
+    /// tile, and without the wait (lead, DEF-DIALOG-SPEED).
+    #[test]
+    fn card_reopens_from_its_size() {
+        let tile = Rect::from_min_size(Pos2::ZERO, Vec2::new(227.0, 128.0));
+        let o = Instant::now() + std::time::Duration::from_secs(1);
+        let ms = |m: u64| o + std::time::Duration::from_millis(m);
+        for back in [0, 30, 100, 190] {
+            let c = hover_at(tile, Some(o)).close(ms(300));
+            let now = ms(300 + back);
+            let size = c.grow(now);
+            let h = c.reopen(now);
+            assert!(h.open.is_some() && !h.full);
+            assert!((h.grow(now) - size).abs() < 1e-3, "back {back} ms: {} vs {size}", h.grow(now));
+            assert!(h.grow(now + std::time::Duration::from_millis(16)) >= size);
+            assert_eq!(h.grow(now + CARD_GROW), 1.0);
+        }
+        // Back after it shrank to the tile: it grows from 0, as a new card.
+        let c = hover_at(tile, Some(o)).close(ms(300));
+        let h = c.reopen(ms(600));
+        assert!(h.grow(ms(600)) < 1e-3);
+    }
+
+    /// Lead decision 131, supplement: the card takes clicks from `t` 0.98 (about 146 ms after
+    /// the start): at 0.97 a click on it is eaten, at 0.98 it goes to the card (the details page).
+    #[test]
+    fn card_takes_clicks_from_098() {
+        let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+        let tile = Rect::from_min_size(Pos2::new(283.4, 486.0), Vec2::new(227.4, 127.9));
+        let (img, whole) = card_rects(tile, area, card_info_h(area.width()));
+        assert!(!card_live(0.97) && card_live(0.98) && card_live(1.0));
+        let (pic, frame, _) = card_frame(tile, img, whole, 0.97);
+        assert_eq!(card_click(pic.center(), frame, card_live(0.97)), CardClick::Eat);
+        let (pic, frame, _) = card_frame(tile, img, whole, 0.98);
+        assert_eq!(card_click(pic.center(), frame, card_live(0.98)), CardClick::Card);
+        // The time it takes: 0.98 between 140 and 150 ms after the start.
+        let o = Instant::now();
+        let h = hover_at(tile, Some(o));
+        let at = |m: u64| h.grow(o + std::time::Duration::from_millis(m));
+        assert!(!card_live(at(140)) && card_live(at(150)), "{} {}", at(140), at(150));
+    }
+
+    /// DEF-DIALOG-SPEED redo (qa): the click counts by the `t` of the frame it is released in,
+    /// wherever it was pressed. `draw_card` over 3 frames: move, press at `t` `down`, release at
+    /// `t` `up`. Returns what the card took (None: eaten, `card_click` gives `Eat`).
+    fn card_click_frames(at: impl Fn(Rect, &[(CardHit, Rect)]) -> Pos2, down: f32, up: f32) -> Option<CardHit> {
+        use egui::{Event, Modifiers, PointerButton, RawInput};
+        let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+        let tile = Rect::from_min_size(Pos2::new(283.4, 486.0), Vec2::new(227.4, 127.9));
+        let h = hover_at(tile, Some(Instant::now()));
+        let v = CardView { tex: None, title: "t".into(), facts: "電影".into(), episode: None, episode_pending: false, progress: None, list: None, focus: None };
+        let (img, whole) = card_rects(tile, area, card_info_h(area.width()));
+        let (pic, _, _) = card_frame(tile, img, whole, 0.9);
+        let buttons = card_button_rects(whole, img.bottom(), false);
+        let p = at(pic, &buttons);
+        let button = |pressed| Event::PointerButton { pos: p, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        let ctx = egui::Context::default();
+        let mut hit = None;
+        for (t, events) in [(0.9, vec![]), (0.9, vec![Event::PointerMoved(p)]), (down, vec![button(true)]), (up, vec![button(false)])] {
+            let input = RawInput { screen_rect: Some(area), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| hit = draw_card(ui.ctx(), area, &h, &v, t, true).2);
+            out.textures_delta.clear();
+        }
+        hit
+    }
+
+    #[test]
+    fn card_click_by_release_frame() {
+        // The picture plays (UX-CLICK-PLAY); the part under it opens the details.
+        let pic = |pic: Rect, _: &[(CardHit, Rect)]| pic.center();
+        assert_eq!(card_click_frames(pic, 0.96, 0.985), Some(CardHit::Picture), "press 0.96, release 0.985");
+        assert_eq!(card_click_frames(pic, 0.90, 0.96), None, "press 0.90, release 0.96: eaten");
+        assert_eq!(card_click_frames(pic, 0.99, 0.99), Some(CardHit::Picture), "press and release 0.99");
+        let info = |pic: Rect, b: &[(CardHit, Rect)]| Pos2::new(pic.center().x, b.iter().map(|(_, r)| r.bottom()).fold(pic.bottom(), f32::max) + 8.0);
+        assert_eq!(card_click_frames(info, 0.99, 0.99), Some(CardHit::Open), "the info part");
+        // The play button: at the place it has at the full size, the same from `t` 0.9 on.
+        let play = |_: Rect, b: &[(CardHit, Rect)]| b.iter().find(|(h, _)| *h == CardHit::Play).map(|(_, r)| r.center()).unwrap();
+        assert_eq!(card_click_frames(play, 0.96, 0.985), Some(CardHit::Play));
+        assert_eq!(card_click_frames(play, 0.90, 0.96), None);
+    }
+
+    /// The mouse back on the tile after its card shrank back fully: no `reopen`, the card is a
+    /// new one and waits `CARD_WAIT` (`hover_card` takes only a card not `done`).
+    #[test]
+    fn card_done_is_not_reopened() {
+        let tile = Rect::from_min_size(Pos2::ZERO, Vec2::new(227.0, 128.0));
+        let o = Instant::now();
+        let ms = |m: u64| o + std::time::Duration::from_millis(m);
+        let mut closing = Some(hover_at(tile, Some(o)).close(ms(300)));
+        // As `hover_card`: take the shrinking card only while it is not done.
+        let back = |c: &mut Option<Closing>, now: Instant| c.take_if(|c| !c.done(now)).map(|c| c.reopen(now));
+        assert!(back(&mut closing.clone(), ms(499)).is_some());
+        assert!(back(&mut closing, ms(500)).is_none());
+    }
+
+    /// The `NFVIEW_UI_LAYOUT` line of one frame: no title.
+    #[test]
+    fn card_grow_log_line() {
+        let r = Rect::from_min_size(Pos2::ZERO, Vec2::new(341.1, 357.9));
+        assert_eq!(grow_line(0.5, r, 0.5, true, 16.64), "[ui] card grow t=0.500 w=341.1 h=357.9 alpha=0.500 dir=open ms=16.6");
+        assert!(grow_line(0.0, r, 0.0, false, 0.0).ends_with("dir=close ms=0.0"));
+    }
+
+    /// The progress bar stays at the same y while the current episode is read and once it
+    /// comes; without an episode its line goes (DEF-CARD-HOVER-JANK, REQ-UX-004).
+    #[test]
+    fn card_progress_line_kept_while_episode_pending() {
+        let view = |episode: Option<&str>, episode_pending: bool| CardView {
+            tex: None,
+            title: "t".into(),
+            facts: "影集".into(),
+            episode: episode.map(str::to_string),
+            episode_pending,
+            progress: Some((0.3, minutes_text(600, 3540))),
+            list: None,
+            focus: None,
+        };
+        let y = |v: &CardView| card_line_tops(500.0, v.episode_line()).2;
+        let pending = view(None, true);
+        let ready = view(Some("第 2 季第 4 集：卡片測試 2-4"), false);
+        let none = view(None, false);
+        assert_eq!(y(&pending), y(&ready));
+        assert_eq!(y(&none), y(&ready) - CARD_LINE_H);
+        assert_eq!(card_line_tops(500.0, true).1, card_line_tops(500.0, false).2);
+    }
     use crate::browse::{run_job, Done, FakeSource, Source, FAKE_HOME_UX, PER_ROW};
     use std::path::{Path, PathBuf};
 
@@ -1567,9 +2015,10 @@ mod tests {
             };
             let mut items = Vec::new();
             let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
-            let _ = egui::Context::default().run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            let mut out = egui::Context::default().run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
                 items = draw_bar(ui, Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 80.0)), &v).1;
             });
+            out.textures_delta.clear();
             assert_eq!(items.first().map(|i| i.name == "back"), Some(v.back));
             items.iter().filter(|i| i.selected).map(|i| i.name).collect()
         }
@@ -1703,6 +2152,85 @@ mod tests {
         assert_eq!(m.home.head.focus, Some(Focus::Nav(Nav::Page(NavPage::Shows))));
     }
 
+    /// The fake with `billboard` of `FAKE_HOME_UX` set to variant `name` of
+    /// `FAKE_BILLBOARD_VARIANTS` (DEF-BILLBOARD-UNAVAILABLE).
+    fn variant(name: &str) -> FakeSource {
+        let dir = plain_dir(&format!("bb-{name}"));
+        let read = |f: &str| serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(fixtures().join(f)).unwrap()).unwrap();
+        let mut ux = read(FAKE_HOME_UX);
+        ux["billboard"] = read(crate::browse::FAKE_BILLBOARD_VARIANTS)[name].clone();
+        assert!(!ux["billboard"].is_null(), "{name}");
+        std::fs::write(dir.join(FAKE_HOME_UX), ux.to_string()).unwrap();
+        no_delay(FakeSource::load(&dir).unwrap())
+    }
+
+    /// A season billboard: the show it links to (`__ref` or inline), whose 播放 plays an episode
+    /// of the show; without a link, no billboard. The season id is never played.
+    #[test]
+    fn billboard_season_variants() {
+        for name in ["season_show_ref", "season_show_inline"] {
+            let f = variant(name);
+            let (mut m, t) = ready(&f);
+            let (_, b) = m.home.head.shown().expect(name);
+            assert_eq!((b.item.id.as_str(), b.item.kind, b.playable), ("81001", Kind::Show, None), "{name}");
+            assert_eq!(m.home.head.buttons(), [BbButton::Play, BbButton::Info]);
+            m.billboard_press(BbButton::Play, t);
+            settle(&mut m, &f, t);
+            let p = m.play.take().expect("play request");
+            assert_eq!(p.title.id, "81001", "{name}");
+            assert_ne!(p.id.id, "91011", "{name}: not the season id");
+            m.after_play(t);
+            m.billboard_press(BbButton::Info, t);
+            settle(&mut m, &f, t);
+            assert_eq!((m.page(), m.details.as_ref().unwrap().key.id.as_str()), (PageKind::Details, "81001"), "{name}");
+        }
+        let (mut m, t) = ready(&variant("season_no_show"));
+        assert!(m.home.head.shown().is_none());
+        assert!(logged(&m, "billboard service=netflix none"));
+        assert_eq!((m.home.focus, m.home.top), (0, 0), "the page starts with the first row");
+        assert!(m.head_key(Dir::Up, t));
+        assert_eq!(m.home.head.focus, Some(Focus::Nav(Nav::Home)), "no billboard to focus");
+    }
+
+    /// A title that is not out yet (`playable == Some(false)`): 更多資訊 only; the focus and
+    /// `Enter` stay on it; no play request.
+    #[test]
+    fn billboard_not_playable_info_only() {
+        let f = variant("not_playable");
+        let (mut m, t) = ready(&f);
+        let (_, b) = m.home.head.shown().unwrap();
+        assert_eq!((b.item.id.as_str(), b.playable), ("81005", Some(false)));
+        assert!(logged(&m, "billboard service=netflix id=81005 buttons=info"));
+        assert_eq!(m.home.head.buttons(), [BbButton::Info]);
+        assert!(m.head_key(Dir::Up, t));
+        assert_eq!(m.home.head.focus, Some(Focus::Billboard(BbButton::Info)));
+        for d in [Dir::Left, Dir::Right, Dir::Left] {
+            assert!(m.head_key(d, t));
+            assert_eq!(m.home.head.focus, Some(Focus::Billboard(BbButton::Info)), "{d:?}");
+        }
+        assert!(m.head_key(Dir::Up, t) && m.head_key(Dir::Down, t));
+        assert_eq!(m.home.head.focus, Some(Focus::Billboard(BbButton::Info)), "down from the bar");
+        // A 播放 press (no such button) does nothing.
+        m.billboard_press(BbButton::Play, t);
+        settle(&mut m, &f, t);
+        assert_eq!((m.page(), m.play.is_none(), m.details.is_none()), (PageKind::Home, true, true));
+        // `Enter` on the focus: the details page, no play.
+        let Some(Focus::Billboard(b)) = m.home.head.focus else { panic!() };
+        m.billboard_press(b, t);
+        settle(&mut m, &f, t);
+        assert_eq!((m.page(), m.details.as_ref().unwrap().key.id.as_str()), (PageKind::Details, "81005"));
+        assert!(m.play.is_none());
+        assert!(!m.logs.iter().any(|l| l.contains("play request") || l.contains("billboard play")), "{:?}", m.logs);
+        // The focus on 播放 of a playable billboard moves to 更多資訊 when it becomes not playable.
+        let (mut m, t) = ready(&fake());
+        assert!(m.head_key(Dir::Up, t));
+        assert_eq!(m.home.head.focus, Some(Focus::Billboard(BbButton::Play)));
+        let mut b = Box::new(m.home.head.shown().unwrap().1.clone());
+        b.playable = Some(false);
+        m.set_billboard(ServiceId::Netflix, Some(b), t);
+        assert_eq!(m.home.head.focus, Some(Focus::Billboard(BbButton::Info)));
+    }
+
     #[test]
     fn billboard_info_and_play() {
         let f = fake();
@@ -1715,18 +2243,21 @@ mod tests {
         m.back(t);
         m.billboard_press(BbButton::Play, t);
         assert_eq!(m.play, None, "waits for the details");
+        assert_eq!(m.page(), PageKind::Home, "no details page (DEF-PLAY-OPENS-DETAIL)");
         settle(&mut m, &f, t);
         let p = m.play.take().expect("play request");
         assert_eq!((p.id.id.as_str(), p.title.id.as_str()), ("81005", "81005"));
-        assert_eq!(m.page(), PageKind::Details, "plays from the details page");
+        assert_eq!((m.page(), m.stack.len()), (PageKind::Home, 1), "plays from the home page");
         assert!(logged(&m, "billboard play id=81005"));
+        assert!(logged(&m, "play request id=81005 title=81005 direct=true"));
+        m.after_play(t);
+        assert!(m.details.is_none() && logged(&m, "page=home back from play id=81005"));
         // Esc before the details came: no play later.
-        m.back(t);
         m.billboard_press(BbButton::Play, t);
-        m.back(t);
+        m.direct_cancel(t);
         settle(&mut m, &f, t);
-        assert_eq!(m.play, None);
-        assert!(logged(&m, "billboard play dropped id=81005"));
+        assert_eq!((m.play.is_none(), m.details.is_none(), m.page()), (true, true, PageKind::Home));
+        assert!(logged(&m, "play direct cancel id=81005"));
     }
 
     #[test]
@@ -1734,7 +2265,7 @@ mod tests {
         let f = fake();
         let (mut m, t) = ready(&f);
         let show = f.home(5, 5).unwrap().rows.iter().flat_map(|r| r.items.clone()).find(|i| i.kind == Kind::Show).unwrap();
-        m.home.head.billboards.insert(ServiceId::Netflix, Billboard { item: show.clone(), synopsis: String::new(), backdrop: None });
+        m.home.head.billboards.insert(ServiceId::Netflix, Billboard { item: show.clone(), synopsis: String::new(), backdrop: None, playable: None });
         m.billboard_press(BbButton::Play, t);
         // Details first, then seasons and episodes: the play comes with the episodes.
         let mut seen_details_without_play = false;

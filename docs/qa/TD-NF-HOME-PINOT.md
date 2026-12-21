@@ -124,3 +124,150 @@ data.page                       __typename PinotDefaultBrowsePage; id
 ## 原始資料
 
 - qa scratchpad 的 `nfa/run2.sh`、`nfa/web_pinot.mjs`、`nfa/w1.json`、`nfa/w2.json`、`nfa/o1.txt`、`nfa/bpn.log`（本機，沒有 commit）。
+
+## 驗收 6 重做：DEF-NF-PINOT-GATE 第 2 步合併後（2026-12-18 20:52～20:55）
+
+- **合併 commit：** `191cc56e`。執行檔：用 `git archive` 取出後 build，31291440 bytes，和 platform 的報告相同。sha256 開頭 `8cef54611421fc7b`。
+- **租約：** `TD-NF-HOME-PINOT`（lead 發，到 21:10）。`omniplay` 的指令都在同 1 次 `tools/nflease.py run` 內執行。omniplay 沒有播放。20:55 歸還。
+- **網頁版：** 9336。W1 出現設定檔選擇畫面，點 #2 1 次。W2 沒有出現。捲動只用 `window.scrollBy`。結束時回到 `about:blank`。
+- **同時播放：** 使用者在 `w1A:pBV` 播 Disney+（HLS）。
+
+### 結果：FAIL
+
+- 快取讀到了，但 Pinot 之後失敗，種類是新的 `graphql error`。首頁仍是 `loco` 的排。
+- `catalog home` 與 `browse` 的 log 相同：
+
+```
+[catalog] pinot cache: read from models.graphql assignment
+[catalog] pinot failed: graphql error; using loco
+```
+
+| log | `catalog home` | `browse` |
+|---|---|---|
+| `read from models.graphql assignment` | 1 行 | 1 行 |
+| `pinot failed` | 1 行（`graphql error`） | 1 行（`graphql error`） |
+| `pinot start page:` | 0 行 | 0 行 |
+| `cache outside reactContext` | 0 行 | 0 行 |
+| `license`、`E123`、`Quota`、`LEASE`、`panic` | 0 行 | 0 行 |
+
+- `graphql error` 的位置（qa 讀程式碼）：`src/catalog_pinot.rs` 的 `parse_fetch_more`。`FetchMoreSections` 的回應有非空的 `errors` 時是這個種類。
+  - 所以快取讀取成功之後，omniplay 送了 `FetchMoreSections`，回應有 GraphQL 的錯誤。
+  - 錯誤的內容 log 沒有印，qa 也沒有讀 **[不確定]**。
+- 網頁版同一時間送的 `FetchMoreSections` 6 次都成功（W1、W2 各 6 次）。
+
+| 排 | W1 | W2 | O1 | O1 的 `context` |
+|---|---|---|---|---|
+| 1 | 想進入冬眠模式了嗎？ | 重新回味 | 接下來就看這部 | `popularTitles` |
+| 2 | `<設定檔>`，請繼續觀賞 | `<設定檔>`，請繼續觀賞 | `<設定檔>`，請繼續觀賞 | `continueWatching` |
+| 3 | （沒有名稱） | 因為您觀賞過《薛西弗斯的神話》 | 韓國另類幽默喜劇節目 | `genre` |
+| 4 | 因為您觀賞過《薛西弗斯的神話》 | 因為您觀賞過《兒子的戰爭》 | 亞洲友情相關電視戲劇 | `genre` |
+| 5 | 因為您觀賞過《兒子的戰爭》 | 接下來就看這部 | 因為您觀賞過《遭到流放的轉生重騎士憑藉遊戲知識大開無雙》 | `similars` |
+| 6 | 接下來就看這部 | （沒有名稱） | 因為您觀賞過《薛西弗斯的神話》 | `similars` |
+| 7 | 國際對抗強權電視戲劇 | 來自世界各地的超殺喜劇 | 重新回味 | `watchAgain` |
+| 8 | 來自世界各地的超殺喜劇 | 因為您觀賞過《愛情的溫度》 | 因為您觀賞過《重生：最後的英雄》 | `similars` |
+| 9 | 令人神魂顛倒的韓劇 | 令人神魂顛倒的節目 | 值得狂嗑的韓國節目 | `genre` |
+| 10 | Netflix 最新作品 | Netflix 最新作品 | Netflix 最新作品 | `newThisWeek` |
+
+| 項目 | 判定 | 證據 |
+|---|---|---|
+| W1 與 O1 相同的排名稱數 ≥ W1 與 W2 相同的數 | FAIL | W1 與 O1：4 個（`<設定檔>`，請繼續觀賞、薛西弗斯的神話、接下來就看這部、Netflix 最新作品）。W1 與 W2：6 個（沒有名稱的排不算，只有順序不同的排也算相同） |
+| `read from models.graphql assignment` | 有 | 2 個指令各 1 行 |
+| `pinot failed` | 有 | 2 個指令各 1 行，種類 `graphql error` |
+| `browse` | 結束碼 0 | `section=netflix ready rows=20`，「我的清單」頁 `service=netflix rows=1`，`quit via=Q` |
+
+- 原始資料：qa scratchpad 的 `ph/run.sh`、`ph/w1.json`、`ph/w2.json`、`ph/o1.txt`、`ph/o1.err`、`ph/b.log`（本機，沒有 commit）。
+
+## DEF-NF-PINOT-FETCHMORE：網頁版 `FetchMoreSections` 的常數（2026-12-18，沒有用租約）
+
+- **交接：** lead `pinot-step3-qa.md`（決定 122）。
+- **來源：** 已有的 `Network.requestWillBeSent` 紀錄，共 5 份，每份 6 次 `FetchMoreSections`，合計 30 次：
+  - 17:44 的 W1、W2（NF-ACCT-1218）
+  - 19:34 的 W2（NF-PINOT-REDO）
+  - 20:52 的 W1、W2（TD-NF-HOME-PINOT 重做）
+- 當時的腳本只存 `postData` 的 `operationName` 與 `variables`。cursor（base64）只留長度與鍵名。沒有新送請求。
+- 沒有記 `pageId` 與 cursor 的值。
+
+| 項目 | 結果 |
+|---|---|
+| 1. `extensions.persistedQuery` 的 `id` 與 `version` | **沒有資料。** 當時的腳本沒有存 `extensions`。已請 pm 在 NF-OBS-NEXT 列 1 項，下次 Netflix 租約做 |
+| 2. `imageParamsFor*` | 29 個。30 次的值都相同。完整值見下方 |
+| 3. 第 1 次的 `sectionsAfterCursor` 是不是 null | **否。** 5 份紀錄的第 1 次都不是 null，都是 base64 的 JSON（長度 156 或 160，鍵是 `pageId`、`sectionId`、`idx`） |
+
+- `imageParamsFor*` 與下表以外的 `variables` 只有 `pageId` 與 `sectionsAfterCursor`。30 次的其他欄位也都相同：
+
+| 欄位 | 值 |
+|---|---|
+| `sectionCount` | 8 |
+| `pageSize` | 40 |
+| `carouselPageSize` | 13 |
+| `fetchHighResCards` | true |
+| `loceEnabled` | true |
+| `channelsCardV2Enabled`、`eddEnabled`、`enableTheming`、`includeEntryPointSectionBackground`、`includeSearchDestinationCards` | false |
+
+- 29 個 `imageParamsFor*` 的值（鍵依字母序，JSON 原樣）：
+
+```
+imageParamsForAppIcon: {"artworkType":"APP_ICON","dimension":{"height":200,"width":200},"formats":["WEBP","JPG","PNG"]}
+imageParamsForBillboardLogo: {"artworkType":"LOGO_UNBRANDED_STACKED","dimension":{"height":260,"width":650},"formats":["WEBP","JPG","PNG"]}
+imageParamsForBrandLogo: {"artworkType":"BRAND_LOGO_SMALL_FLEX","dimension":{"height":30},"features":{"graybox":false,"tone":"LIGHT"},"formats":["WEBP","JPG","PNG"]}
+imageParamsForChannel: {"artworkType":"CHANNEL_TILE_BACKGROUND","dimension":{"height":192,"width":342},"formats":["WEBP","JPG","PNG"]}
+imageParamsForChannelLogo: {"artworkType":"CHANNEL_LOGO_COLOR_CROPPED","dimension":{"height":44},"formats":["WEBP","PNG"]}
+imageParamsForCharacterCircle: {"artworkType":"SQUAREHEADSHOT_1000x1000","dimension":{"height":200,"width":200},"formats":["WEBP","JPG","PNG"]}
+imageParamsForCloudGameBoxart: {"artworkType":"SDP","dimension":{"height":192,"width":342},"features":{"fallbackStrategy":"STILL"}}
+imageParamsForCloudGameBoxartHighRes: {"artworkType":"SDP","dimension":{"height":375,"width":665},"features":{"fallbackStrategy":"STILL"}}
+imageParamsForContinueWatchingBoxart: {"artworkType":"SDP","dimension":{"height":192,"width":342},"features":{"fallbackStrategy":"STILL"}}
+imageParamsForContinueWatchingBoxartHighRes: {"artworkType":"SDP","dimension":{"height":375,"width":665},"features":{"fallbackStrategy":"STILL"}}
+imageParamsForCreatorHubHeaderAvatar: {"artworkType":"COLLECTION_AVATAR_CIRCLE","dimension":{"height":200,"width":200},"formats":["WEBP","JPG","PNG"]}
+imageParamsForEntryPointBackground: {"artworkType":"MLP_ENTRY_POINT_BACKGROUND","dimension":{"width":1024},"features":{"fallbackStrategy":"STILL"}}
+imageParamsForEntryPointLogo: {"artworkType":"LOGO_STACKED_CROPPED","dimension":{"height":260},"formats":["WEBP","JPG","PNG"]}
+imageParamsForEntryPointSectionBackground: {"artworkType":"MLP_BACKGROUND_SHARED","dimension":{"width":3840},"formats":["WEBP","JPG","PNG"]}
+imageParamsForHorizontalBillboardBackground: {"artworkType":"ECLIPSE_BILLBOARD_REDUX","dimension":{"height":544,"width":1190},"formats":["WEBP","JPG","PNG"]}
+imageParamsForHubHeaderBackground: {"artworkType":"COLLECTION_HUB_HEADER","dimension":{"height":800,"width":2560},"formats":["WEBP","JPG","PNG"]}
+imageParamsForHubHeaderMobileBackground: {"artworkType":"MLP_MOBILE_BILLBOARD","dimension":{"height":720,"width":1280},"formats":["WEBP","JPG","PNG"]}
+imageParamsForMobileGameBoxart: {"artworkType":"APP_ICON","dimension":{"height":200,"width":200},"formats":["WEBP","JPG","PNG"]}
+imageParamsForMobileGameBoxartHighRes: {"artworkType":"APP_ICON","dimension":{"height":400,"width":400},"formats":["WEBP","JPG","PNG"]}
+imageParamsForPodcastEpisodicLogo: {"artworkType":"LOGO_UNBRANDED_HORIZONTAL","dimension":{"height":160,"scaleStrategy":"CONTAIN","width":600},"features":{"tone":"LIGHT"}}
+imageParamsForPodcastEpisodicStill: {"artworkType":"SEGMENT_STILL","dimension":{"height":192,"scaleStrategy":"COVER","width":342},"features":{"graybox":false}}
+imageParamsForPodcastEpisodicStillHighRes: {"artworkType":"SEGMENT_STILL","dimension":{"height":375,"scaleStrategy":"COVER","width":665},"features":{"graybox":false}}
+imageParamsForRankedBoxart: {"artworkType":"BOXSHOT","dimension":{"height":607,"width":426},"features":{"fallbackStrategy":"STILL","suppressTop10Badge":true}}
+imageParamsForSportClipStill: {"artworkType":"SPORTS_CLIP_STILL","dimension":{"height":192,"scaleStrategy":"COVER","width":342},"features":{"graybox":false}}
+imageParamsForSportClipStillHighRes: {"artworkType":"SPORTS_CLIP_STILL","dimension":{"height":375,"scaleStrategy":"COVER","width":665},"features":{"graybox":false}}
+imageParamsForStandardBoxart: {"artworkType":"SDP","dimension":{"height":192,"width":342},"features":{"enableLockBadgeChecks":true,"fallbackStrategy":"STILL"}}
+imageParamsForStandardBoxartHighRes: {"artworkType":"SDP","dimension":{"height":375,"width":665},"features":{"enableLockBadgeChecks":true,"fallbackStrategy":"STILL"}}
+imageParamsForVerticalBackgroundFallback: {"artworkType":"ECLIPSE_BOXART_BACKGROUND","dimension":{"width":500},"formats":["WEBP","JPG","PNG"]}
+imageParamsForVerticalBillboardBackground: {"artworkType":"VERTICAL_BILLBOARD_PLUS","dimension":{"height":1000,"width":640},"formats":["WEBP","JPG","PNG"]}
+```
+
+## v0.6.0-rc.1 重測
+
+- **版本：** v0.6.0-rc.1（`ac350aa67`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `cfbbd0cc7c7c384a`）
+- **判定：** PASS（不用帳號的範圍，帳號實測另記）
+- **日期：** 2026-12-21 10:31:31～10:31:39
+- **執行環境：** 每次用新的暫時 `HOME` 與 4 個 `XDG_*`。加主 tree 的 `tools/headless.sh`，設 `OMNIPLAY_NO_AUDIO=1` 與 `NFVIEW_UI_LAYOUT=1`，每次加 `timeout 90`。指令是 `browse --fake tests/fixtures/browse`，假資料取自 `ac350aa67`。沒有送服務的請求。負載（1 分鐘平均）15.68。4 個 Pinot 任務共用同 1 次 `browse --fake`
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| 1. 排、順序、片名 id、主打區 | PASS | 引用 rc 的 `cargo test`（`docs/releases/v0.6.0-rc.1.log`）：`catalog::tests::pinot_home_rows_order_billboard`、`catalog_pinot::tests::embedded_cache_sections`、`catalog_pinot::tests::fetch_more_answer_sections` 都是 ok |
+| 2. `FetchMoreSections` 與改用 `loco` | PASS | 同上：`pinot_failures_use_loco`、`pinot_fetch_more_limit`、`pinot_fetch_more_cursor_stuck` 都是 ok |
+| 3. 整排分頁與 `StaleRow` | PASS | 同上：`pinot_row_paging_cursor`、`pinot_continue_watching_after_play` 都是 ok |
+| 4. `browse --fake`（platform 的腳本 `2:key=enter;4:key=down;5:key=right;6:key=down;8:key=q`） | PASS | 結束碼 0。`profile service=netflix switched #1`，`page=home ready ms=502 rows=11 min_items=5`，`billboard service=netflix id=81005`，焦點 `row=1 col=0` → `row=1 col=1` → `row=2 col=0`，`quit via=Q`。log 的 `pinot` 0 行（`--fake` 不經過 `Catalog`），`panic` 0 行。`rows=11` 和 main 上 DEF-NF-PINOT-FETCHMORE 合併時相同 |
+| 5. build、test | PASS | 引用 rc 的 `cargo test`（`docs/releases/v0.6.0-rc.1.log`）：lib `925 passed; 0 failed; 4 ignored`，`omniplay` 執行檔 `24 passed` |
+| 6. Netflix 帳號實測（W1、O1、W2 排名稱比對） | — | 帳號實測：見本節的「Netflix 帳號確認」。main 上的結果：DEF-NF-PINOT-FETCHMORE 合併後重做 PASS（`docs/qa/DEF-NF-PINOT-FETCHMORE.md`） |
+| 本檔被測試讀取 | PASS | rc 的 `catalog_pinot::tests::report_section_ends_at_next_heading` 是 ok：測試只讀「DEF-NF-PINOT-FETCHMORE」一節到下一個 `## `。本節加在檔尾不影響 `cargo test` |
+
+### Netflix 帳號確認（2026-12-21，租約 RC-v0.6.0-NF）
+
+- **依據：** `handoff/RC-v0.6.0-pm.md` 第 3 節。lead 發的租約，10:30 歸還。
+- **方式：** `tools/nflease.py run` 開 rc.1 的 `browse` 1 次（10:29:03～10:29:46）。加主 tree 的 `tools/headless.sh`，聲音送到它的無聲裝置。設 `NFVIEW_AUDIO_STATS=1` 與 `NFVIEW_UI_LAYOUT=1`。不截圖。
+- **腳本：** t=8 滑鼠移到第 0 排第 1 張，t=9.5 點卡片的 ▶，t=22 按 `→`（跳轉 1 次），t=34 按 `Esc`。
+- **使用者的程序：** 開始前看使用者 browse 的 log，在 Netflix 首頁，沒有播放。
+
+| 項目 | 結果 | log |
+|---|---|---|
+| 首頁的 Pinot | PASS | `[catalog] pinot cache: read from models.graphql assignment`，`section=netflix ready title=Netflix rows=20`。`pinot failed` 0 行，`pinot errors` 0 行 |
+| 卡片 ▶ 直接播放 | PASS | `card play id=81739044`、`play direct load ... kind=show`、`play pick season=1 episode=6 id=81739063 resume=true`、`play request ... direct=true`、`play start position ... start_s=2282 (bookmark)`、`loading hide reason=frame`。`page=details open` 0 行 |
+| 預設音軌 | PASS | `[nfsource] audio default lang=ko index=0 native=yes`。stats `track=韓語 [原始]` |
+| 跳轉 | PASS | `seek via=right target=2299.867 from=2289.867`，`seek lowres=on generation 2`，`seek first frame ... after 343 ms`，`seek lowres end generation 2: back to 1920x1080 ... 698.0 ms after the seek` |
+| 結束與 license | PASS | t=34.462 `play end id=81739063 via=Esc license released ... release_ms=447`，`page=home back from play id=81739044 top=0`。`license request` 1 次。`E123`、`Quota`、`LEASE WARN` 0 行，`panic` 0 行，結束碼 0 |
+| 主打區 | 未驗證 | `billboard service=netflix id=83143797`（可以播放的電影）。主打區是季或還沒上線的情況沒有遇到，`[catalog] billboard:` 0 行 |

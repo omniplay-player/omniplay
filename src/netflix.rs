@@ -559,12 +559,12 @@ mod tests {
         let t = nfsource::from_manifest(&m, Some(MAX_HEIGHT)).unwrap();
         let s = event_streams(&m, &t);
         assert_eq!(s.len(), t.audio.len());
-        // 1080p stream (index 2). Audio: "fr" (track 2) and "en [Original]" (track 3, heaac-2hq
-        // stream 1, the default) are usable; the default comes first.
+        // 1080p stream (index 2). Audio: "fr" (track 2, the default: first usable, REQ-PLAY-065)
+        // and "en [Original]" (track 3, heaac-2hq stream 1) are usable; the default comes first.
         assert_eq!(s[0].video_track_id.as_deref(), Some("V1"));
         assert_eq!(s[0].video_downloadable_id.as_deref(), Some("102"));
-        assert_eq!((s[0].audio_track_id.as_deref(), s[0].audio_downloadable_id.as_deref()), (Some("A3"), Some("d31")));
-        assert_eq!((s[1].audio_track_id.as_deref(), s[1].audio_downloadable_id.as_deref()), (Some("A2"), Some("d20")));
+        assert_eq!((s[0].audio_track_id.as_deref(), s[0].audio_downloadable_id.as_deref()), (Some("A2"), Some("d20")));
+        assert_eq!((s[1].audio_track_id.as_deref(), s[1].audio_downloadable_id.as_deref()), (Some("A3"), Some("d31")));
         assert!(s.iter().all(|x| x.text_track_id.as_deref() == Some("T0")));
         // Without ids in the manifest: every field is None, no panic.
         let m = nfsource::fake::manifest();
@@ -747,7 +747,10 @@ mod tests {
 
     #[test]
     fn pick_streams_regression() {
-        let m = nfsource::fake::manifest();
+        let mut m = nfsource::fake::manifest();
+        // fr (the first usable track) native too: the old rule (first isNative) and the new
+        // one (first usable, REQ-PLAY-065) pick the same track.
+        m["audio_tracks"][2]["isNative"] = json!(true);
         for (max_h, want) in [(None, "zh-Hant"), (Some(720), "zh-Hant"), (Some(540), "de"), (None, "fr")] {
             let old = old_pick_streams(&m, max_h.map_or(u64::MAX, u64::from), want).unwrap();
             let new = prepare(&m, max_h, want).unwrap();

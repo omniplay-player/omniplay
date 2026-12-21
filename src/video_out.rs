@@ -60,6 +60,8 @@ struct Planes {
 /// Video layer. Call `upload` for each new picture and `paint` each UI pass.
 pub struct VideoOut {
     planes: Option<Planes>,
+    /// Display size of the title (`set_display`). None: the picture's own size.
+    display: Option<(u32, u32)>,
 }
 
 impl VideoOut {
@@ -131,7 +133,7 @@ impl VideoOut {
             ..Default::default()
         });
         rs.renderer.write().callback_resources.insert(Gpu { pipeline, layout, sampler, bind_group: None });
-        Self { planes: None }
+        Self { planes: None, display: None }
     }
 
     /// Upload one packed I420 picture (Y, then U, then V; no padding).
@@ -188,10 +190,26 @@ impl VideoOut {
         Planes { width, height, tex }
     }
 
+    /// Display size of the title: the size of its main video file (`engine::View::display_size`).
+    /// Every picture is drawn in the rectangle of this size, also a picture of another size
+    /// (the low-resolution file of the first fragment after a seek, DEF-SEEK-SHRINK): it is
+    /// stretched to the same rectangle. None: each picture is drawn at its own size.
+    ///
+    /// This assumes square pixels in the main file. A main file with non-square pixels
+    /// would need the pixel aspect ratio (`pasp` or the SPS VUI), which is not read.
+    pub fn set_display(&mut self, size: Option<(u32, u32)>) {
+        self.display = size.filter(|(w, h)| *w > 0 && *h > 0);
+    }
+
+    /// Pixel size of the current picture. None before the first picture.
+    pub fn tex_size(&self) -> Option<(u32, u32)> {
+        self.planes.as_ref().map(|p| (p.width, p.height))
+    }
+
     /// Where the current picture is drawn inside `area` (aspect-fit, centred).
     /// None before the first picture. Subtitles use the same rectangle.
     pub fn video_rect(&self, area: egui::Rect) -> Option<egui::Rect> {
-        self.planes.as_ref().map(|p| fit_rect(area, p.width, p.height))
+        self.tex_size().map(|tex| picture_rect(area, self.display, tex))
     }
 
     /// Draw the current picture aspect-fit inside `ui.max_rect()`. The rest stays the clear
@@ -209,6 +227,13 @@ pub fn fit_rect(area: egui::Rect, width: u32, height: u32) -> egui::Rect {
     }
     let scale = (area.width() / width as f32).min(area.height() / height as f32);
     egui::Rect::from_center_size(area.center(), egui::vec2(width as f32 * scale, height as f32 * scale))
+}
+
+/// The rectangle of a `tex` picture in `area`: aspect-fit at the `display` size when it is
+/// set (a picture of another size is stretched into it), else at the picture's size.
+fn picture_rect(area: egui::Rect, display: Option<(u32, u32)>, tex: (u32, u32)) -> egui::Rect {
+    let (w, h) = display.unwrap_or(tex);
+    fit_rect(area, w, h)
 }
 
 struct Draw;
@@ -238,5 +263,25 @@ mod tests {
         let r = fit_rect(tall, 1920, 1080);
         assert_eq!(r.width(), 400.0);
         assert_eq!(fit_rect(wide, 0, 0).width(), 0.0);
+    }
+
+    /// DEF-SEEK-SHRINK: the 720x480 picture after a seek is drawn in the 16:9 rectangle of
+    /// the 1920x1080 main file, not at 3:2.
+    #[test]
+    fn picture_rect_uses_the_display_size() {
+        for area in [
+            egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1920.0, 1022.0)),
+            egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1920.0, 1080.0)),
+            egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1280.0, 720.0)),
+        ] {
+            let main = picture_rect(area, Some((1920, 1080)), (1920, 1080));
+            let low = picture_rect(area, Some((1920, 1080)), (720, 480));
+            assert_eq!(low, main);
+            let ratio = low.width() / low.height();
+            assert!((ratio / (16.0 / 9.0) - 1.0).abs() <= 0.005, "ratio {ratio}");
+            // Without a display size: as before, the picture's own size.
+            assert_eq!(picture_rect(area, None, (720, 480)), fit_rect(area, 720, 480));
+            assert_eq!(picture_rect(area, None, (1920, 1080)), fit_rect(area, 1920, 1080));
+        }
     }
 }

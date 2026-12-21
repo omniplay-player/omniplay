@@ -848,6 +848,11 @@ impl Engine {
         });
         let (vidx, aidx) = (vidx?, aidx?);
         let low = lowres_start(&vidx.0, alt.zip(lidx));
+        // Display size (DEF-SEEK-SHRINK): the main file's size, so a low-resolution picture
+        // after a seek is drawn in the same rectangle. Only with plan A: without an alternate
+        // file every picture has the main size already (HLS titles keep the size of each
+        // picture, their first part may differ, DEF-DSN-MULTIMAP).
+        let display = low.as_ref().ok().and_then(|_| mp4::video_info(&vidx.0).ok()).map(|v| (v.width, v.height));
         // HLS: the playlist's length (the first part's mvhd may be an intro, DEF-DSN-MULTIMAP).
         let index_us = (vidx.1.duration_secs() * 1e6) as i64;
         let duration = if vidx.2.is_some() { index_us } else { movie_duration_us(&vidx.0).unwrap_or(index_us) };
@@ -927,7 +932,8 @@ impl Engine {
         threads.push(("cdm", cdm));
         threads.extend(downloads);
 
-        let view = View::new(sh.clone(), frx, pcm, opts.limit_secs, langs_view);
+        let mut view = View::new(sh.clone(), frx, pcm, opts.limit_secs, langs_view);
+        view.display = display;
         Ok((Engine { sh, threads, audio }, view))
     }
 
@@ -1230,6 +1236,8 @@ pub struct View {
     refining: bool,
     /// Playback speed (UX-SPEED, REQ-UX-025): 1 at every start.
     speed: f64,
+    /// `display_size`.
+    display: Option<(u32, u32)>,
 }
 
 impl View {
@@ -1261,7 +1269,16 @@ impl View {
             stall: None,
             last_shown: None,
             refining: false,
+            display: None,
         }
+    }
+
+    /// Display size of the title: width and height of the main video file, set when the
+    /// first fragment after a seek can come from a low-resolution file (plan A). The GUI
+    /// draws every picture in the rectangle of this size (`VideoOut::set_display`,
+    /// DEF-SEEK-SHRINK). None: draw each picture at its own size.
+    pub fn display_size(&self) -> Option<(u32, u32)> {
+        self.display
     }
 
     /// Called (from any thread) when a frame arrives after the View found none.

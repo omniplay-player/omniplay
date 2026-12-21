@@ -158,6 +158,18 @@ pub struct Billboard {
     pub synopsis: String,
     /// boxarts _1920x1080
     pub backdrop: Option<Image>,
+    /// Falcor `availability.isPlayable` (DEF-BILLBOARD-UNAVAILABLE). `Some(false)`: not out yet,
+    /// the billboard has 更多資訊 only. None: not given.
+    pub playable: Option<bool>,
+}
+
+/// Falcor `availability` of a video (`availability`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Availability {
+    /// `isPlayable`.
+    pub playable: bool,
+    /// `unplayableCause`, such as `NOT_AVAILABLE_FOR_ED`. None: null or not a string.
+    pub cause: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -184,6 +196,28 @@ pub struct Details {
     pub backdrop: Option<Image>,
     /// A show: the episode the service plays next (UX-DETAILS, REQ-UX-011). None: not known.
     pub current_episode: Option<EpisodeRef>,
+    /// Kind text, quality mark and rating reason of the details page (UX-DETAIL-FILL).
+    pub extra: Box<DetailsExtra>,
+}
+
+/// The texts of the info lines of the details page (UX-DETAIL-FILL, REQ-UX-078). Each is None
+/// when the service gives none: the page then shows nothing in its place. **[待觀察]** Netflix
+/// (`handoff/NF-OBS-NEXT-pm.md` items 36, 37): no field is parsed before the observation, so
+/// only the fake catalog sets them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DetailsExtra {
+    /// Kind or episode-count text after the year, e.g. "迷你影集".
+    pub kind_text: Option<String>,
+    /// Quality mark, e.g. "高畫質" (REQ-STY-005).
+    pub quality: Option<String>,
+    /// Reason of the rating, e.g. "成癮物質".
+    pub maturity_reason: Option<String>,
+    /// Right column of the details page (REQ-UX-012): cast, genres, and the traits ("節目性質" of
+    /// a show, "電影性質" of a movie). Empty: the line is not drawn. **[待觀察]** Netflix
+    /// (`DetailModal`, a request omniplay does not send): empty.
+    pub cast: Vec<String>,
+    pub genres: Vec<String>,
+    pub traits: Vec<String>,
 }
 
 /// An episode named by a show (`Details::current_episode`).
@@ -403,9 +437,11 @@ struct PinotHome {
 
 #[derive(Clone)]
 struct PinotRow {
-    /// `sectionsAfterCursor` that gives this section first (None: the first section).
+    /// `sectionsAfterCursor` that gives this section first: the cursor of the section before
+    /// (None: the first section, or the section before had none).
     after: Option<String>,
-    /// False: the section before had no cursor, so this section cannot be asked again.
+    /// False: no cursor for this section (`after` is None), so it cannot be asked again. The
+    /// first section is not asked again: the web UI never sends a `null` cursor (lead decision 122).
     pageable: bool,
     ids: Vec<u64>,
     /// The entities have a next page.
@@ -636,21 +672,28 @@ impl Catalog {
         p
     }
 
-    /// POST `FetchMoreSections`: `count` sections after `after`, up to `carousel` entities each.
-    fn fetch_more(&self, page_id: &str, after: Option<&str>, count: usize, carousel: usize) -> Result<Sections, PinotError> {
+    /// POST `FetchMoreSections`: `count` sections after the cursor `after`, up to `carousel`
+    /// entities each. An answer with `errors` logs their structure (`pinot::errors_diag`, lead
+    /// decision 122) and gives `PinotError::Errors`.
+    fn fetch_more(&self, page_id: &str, after: &str, count: usize, carousel: usize) -> Result<Sections, PinotError> {
         let body = pinot::fetch_more_body(page_id, after, count, carousel);
         let headers = pinot::headers(&msl::read_site(&self.site), &self.cookies);
         let (code, text) = self.post_retry("home sections", catalog_gql::URL, &headers, &body).map_err(|_| PinotError::Network)?;
         if code != 200 {
             return Err(PinotError::Http(code));
         }
-        pinot::parse_fetch_more(&text)
+        pinot::parse_fetch_more(&text).inspect_err(|e| {
+            if *e == PinotError::Errors {
+                (self.log)(&format!("[catalog] pinot errors: {}", pinot::errors_diag(&text)));
+            }
+        })
     }
 
     /// Section `list_id` again (one `FetchMoreSections`, `sectionCount` 1, the cursor of the
     /// section before). Ok(None): another section came, or none (the row is gone).
     fn fetch_section(&self, page_id: &str, list_id: &str, row: &PinotRow, carousel: usize) -> Result<Option<pinot::RowSection>, PinotError> {
-        let got = self.fetch_more(page_id, row.after.as_deref(), 1, carousel)?;
+        let after = row.after.as_deref().ok_or(PinotError::Field("cursor"))?;
+        let got = self.fetch_more(page_id, after, 1, carousel)?;
         Ok(got.sections.into_iter().next().and_then(|s| match s.kind {
             SectionKind::Row(r) if r.id == list_id => Some(r),
             _ => None,
@@ -675,9 +718,10 @@ impl Catalog {
                 break;
             }
             let Some(after) = end_cursor.clone() else { return Err(PinotFail::Pinot(PinotError::Field("endCursor"))) };
-            let count = (rows - listed(&sections)).max(pinot::SECTION_COUNT);
             calls += 1;
-            let more = self.fetch_more(&page_id, Some(&after), count, per_row.max(pinot::CAROUSEL_PAGE_SIZE)).map_err(PinotFail::Pinot)?;
+            // The cursor of the cache (`pageInfo.endCursor`, else the cursor of its last section)
+            // or of the answer before; the counts of the web UI (lead decision 122).
+            let more = self.fetch_more(&page_id, &after, pinot::SECTION_COUNT, pinot::CAROUSEL_PAGE_SIZE).map_err(PinotFail::Pinot)?;
             if more.sections.is_empty() {
                 break;
             }
@@ -694,12 +738,12 @@ impl Catalog {
         let mut billboard_seen = false;
         let mut prev: Option<String> = None;
         for (rank, s) in sections.into_iter().enumerate() {
-            let (after, pageable) = (prev.clone(), rank == 0 || prev.is_some());
+            let (after, pageable) = (prev.clone(), prev.is_some());
             prev = s.cursor;
             match s.kind {
-                SectionKind::Billboard(id) => {
+                SectionKind::Billboard(p) => {
                     if !billboard_seen {
-                        billboard_id = id;
+                        billboard_id = p.and_then(|p| self.promoted_id(&p));
                     }
                     billboard_seen = true;
                 }
@@ -730,17 +774,46 @@ impl Catalog {
             hr.row.items = self.titles_in("home", &g, &prows[&hr.row.id.list_id].ids[..prows[&hr.row.id.list_id].ids.len().min(per_row)]);
             hr.fetched = per_row;
         }
-        let billboard = billboard_id.and_then(|id| {
-            let entry = json!({"$type": "ref", "value": ["videos", id.to_string()]});
-            let item = parse_title(&g, &entry)?;
-            let v = resolve(&g, &entry)?;
-            Some(Box::new(Billboard { item, synopsis: str_field(&g, v, "synopsis"), backdrop: image(&g, v, "boxarts", BACKDROP) }))
-        });
+        let billboard = billboard_id.and_then(|id| self.billboard_of(&g, &json!({"$type": "ref", "value": ["videos", id.to_string()]})));
         Ok(HomeFetch { rows: out, billboard, pinot: Some(PinotHome { generation: 0, page_id, rows: prows }) })
     }
 
-    /// Falcor `videos` of `ids` (title fields, poster) and of `billboard` (also synopsis and
-    /// backdrop), in one request. No ids and no billboard: no request.
+    /// The video id to show for a Pinot billboard entity: a movie or show as is, the show of a
+    /// season (or episode, supplemental) when Pinot links it, else none (triage 7.2). The log
+    /// lines have no id and no title.
+    fn promoted_id(&self, p: &pinot::Promoted) -> Option<u64> {
+        match p {
+            pinot::Promoted::Video(id) => Some(*id),
+            pinot::Promoted::ShowOf(id) => {
+                (self.log)("[catalog] billboard: season mapped to show");
+                Some(*id)
+            }
+            pinot::Promoted::Skipped { kind, keys } => {
+                (self.log)(&format!("[catalog] billboard: skipped kind={kind} keys={}", keys.join(",")));
+                None
+            }
+        }
+    }
+
+    /// The billboard of Falcor `entry` in `g`: the title, synopsis, backdrop and
+    /// `availability`. A season, episode or supplemental is never a billboard (its id is not
+    /// playable as a title). A title that is not playable is logged with its cause.
+    fn billboard_of(&self, g: &Value, entry: &Value) -> Option<Box<Billboard>> {
+        let item = parse_title(g, entry)?;
+        if matches!(item.kind, Kind::Season | Kind::Episode | Kind::Supplemental) {
+            (self.log)(&format!("[catalog] billboard: skipped kind={:?} (falcor)", item.kind));
+            return None;
+        }
+        let v = resolve(g, entry)?;
+        let a = availability(v);
+        if let Some(a) = a.as_ref().filter(|a| !a.playable) {
+            (self.log)(&format!("[catalog] billboard: not playable cause={}", cause_name(a.cause.as_deref())));
+        }
+        Some(Box::new(Billboard { item, synopsis: str_field(g, v, "synopsis"), backdrop: image(g, v, "boxarts", BACKDROP), playable: a.map(|a| a.playable) }))
+    }
+
+    /// Falcor `videos` of `ids` (title fields, poster) and of `billboard` (also synopsis,
+    /// backdrop and `availability`), in one request. No ids and no billboard: no request.
     fn videos_graph(&self, what: &str, ids: &[u64], billboard: Option<u64>) -> Res<Value> {
         let mut keys: Vec<String> = ids.iter().map(u64::to_string).collect();
         if let Some(b) = billboard.map(|b| b.to_string()).filter(|b| !keys.contains(b)) {
@@ -753,6 +826,7 @@ impl Catalog {
         if let Some(b) = billboard {
             paths.push(json!(["videos", [b.to_string()], "synopsis"]));
             paths.push(json!(["videos", [b.to_string()], "boxarts", BACKDROP.0, "jpg"]));
+            paths.push(json!(["videos", [b.to_string()], "availability"]));
         }
         self.path_request(what, &paths)
     }
@@ -787,6 +861,7 @@ impl Catalog {
         paths.extend(item_paths(json!(["loco", ranks, items]), POSTER.0));
         paths.push(json!(["loco", ranks, 0, "reference", "synopsis"]));
         paths.push(json!(["loco", ranks, 0, "reference", "boxarts", BACKDROP.0, "jpg"]));
+        paths.push(json!(["loco", ranks, 0, "reference", "availability"]));
         let g = self.path_request("home", &paths)?;
         let root = resolve(&g, g.get("loco").unwrap_or(&Value::Null)).ok_or_else(|| CatalogError::Parse("home: no loco".into()))?;
         let mut out = Vec::new();
@@ -804,7 +879,7 @@ impl Catalog {
             if context == "billboard" {
                 // Only the first billboard row counts; its row is not listed.
                 if !billboard_seen && has_items {
-                    billboard = parse_billboard(&g, list);
+                    billboard = list_entries(&g, list).into_iter().next().and_then(|(_, e)| self.billboard_of(&g, e));
                 }
                 billboard_seen = true;
                 continue;
@@ -860,7 +935,7 @@ impl Catalog {
                 if !r.pageable {
                     continue;
                 }
-                let Some(sec) = self.fetch_section(&p.page_id, id, &r, per_row.max(pinot::CAROUSEL_PAGE_SIZE)).map_err(|e| pinot_err("home rows", e))? else {
+                let Some(sec) = self.fetch_section(&p.page_id, id, &r, pinot::CAROUSEL_PAGE_SIZE).map_err(|e| pinot_err("home rows", e))? else {
                     continue;
                 };
                 (r.ids, r.more, r.stale) = (sec.ids, sec.more, false);
@@ -1031,6 +1106,8 @@ impl Catalog {
             track_id: num(tracks.and_then(|t| t.get(track_key))),
             backdrop: image(&g, v, "boxarts", BACKDROP),
             current_episode: (kind == Kind::Show).then(|| current_episode(&g, v)).flatten(),
+            // REQ-UX-078: the fields are not observed yet (NF-OBS-NEXT items 36, 37).
+            extra: Default::default(),
         };
         self.store(epoch, |st, at| {
             st.details.insert(id, Cached { at, value: d.clone() });
@@ -1620,12 +1697,28 @@ fn parse_current(g: &Value, id: u64) -> Option<CurrentEp> {
     })
 }
 
-/// The billboard of a `billboard` list node: its first item, with synopsis and backdrop.
-fn parse_billboard(g: &Value, list: &Value) -> Option<Box<Billboard>> {
-    let (_, entry) = list_entries(g, list).into_iter().next()?;
-    let item = parse_title(g, entry)?;
-    let v = resolve(g, entry)?;
-    Some(Box::new(Billboard { item, synopsis: str_field(g, v, "synopsis"), backdrop: image(g, v, "boxarts", BACKDROP) }))
+/// Falcor `availability` of video node `v` (DEF-BILLBOARD-UNAVAILABLE): an `atom` whose
+/// `isPlayable` is a boolean. No key, a `sentinel`, an `error` or another type: None.
+pub(crate) fn availability(v: &Value) -> Option<Availability> {
+    let atom = v.get("availability")?;
+    if atom.get("$type").and_then(Value::as_str) != Some("atom") {
+        return None;
+    }
+    let value = atom.get("value")?;
+    Some(Availability {
+        playable: value.get("isPlayable")?.as_bool()?,
+        cause: value.get("unplayableCause").and_then(Value::as_str).map(str::to_string),
+    })
+}
+
+/// `unplayableCause` for the log: an upper case enum name (`A-Z`, `0-9`, `_`), else `?`; `none`
+/// when there is none. Never other text of the answer.
+fn cause_name(c: Option<&str>) -> &str {
+    match c {
+        None => "none",
+        Some(c) if !c.is_empty() && c.len() <= 64 && c.chars().all(|x| x.is_ascii_uppercase() || x.is_ascii_digit() || x == '_') => c,
+        Some(_) => "?",
+    }
 }
 
 /// Titles of a list node, and the number of list entries (for paging).
@@ -2401,9 +2494,10 @@ mod tests {
             let g = with_art(home_graph(lists), art);
             let t = fake(move |p| {
                 assert!(is_home(p));
-                assert_eq!(p.len(), 6, "one request: 4 paths as before, synopsis, backdrop");
+                assert_eq!(p.len(), 7, "one request: 4 paths as before, synopsis, backdrop, availability");
                 assert_eq!(p[4], json!(["loco", {"from": 0, "to": 11}, 0, "reference", "synopsis"]));
                 assert_eq!(p[5], json!(["loco", {"from": 0, "to": 11}, 0, "reference", "boxarts", "_1920x1080", "jpg"]));
+                assert_eq!(p[6], json!(["loco", {"from": 0, "to": 11}, 0, "reference", "availability"]));
                 ok(g.clone())
             });
             let h = t.cat.home(10, 2).unwrap();
@@ -2567,6 +2661,128 @@ mod tests {
         assert_eq!(t.posts(), 2, "cached");
     }
 
+    // ---- DEF-BILLBOARD-UNAVAILABLE: a season billboard, a title that is not out yet.
+
+    /// A `/browse` page whose billboard promotes `promoted`, with `cache` entries for its links,
+    /// and 1 row of movie 100.
+    fn bb_page(promoted: Value, cache: Value) -> String {
+        let es = json!({"edges": [{"node": {"unifiedEntity": {"__typename": "Movie", "videoId": 100}}}], "pageInfo": {"hasNextPage": false}});
+        let edges = json!([
+            {"cursor": "B-0", "node": {"__typename": "PinotSingleItemSection", "id": "BB", "entity": {"promotedEntity": promoted}}},
+            {"cursor": "R-0", "node": {"__typename": "PinotCarouselSection", "id": "ROW-0", "displayString": "r", "entities": es}}
+        ]);
+        let page = json!({"__typename": "PinotDefaultBrowsePage", "id": "P", "sections": {"edges": edges, "pageInfo": {"hasNextPage": false}}});
+        let mut data = cache.as_object().cloned().unwrap_or_default();
+        data.insert("ROOT_QUERY".into(), json!({"pinotBrowsePage({})": page}));
+        format!("<script>netflix.reactContext = {};</script>", json!({"models": {"graphql": {"data": data}}}))
+    }
+
+    /// The home of `bb_page`, its Falcor paths and its logs. Falcor: 81 is a show, 83 a season,
+    /// 82 is not playable (`NOT_AVAILABLE_FOR_ED`), the others are playable movies.
+    fn bb_home(promoted: Value, cache: Value) -> (Home, Vec<Value>, Vec<String>) {
+        let paths = Arc::new(Mutex::new(Vec::new()));
+        let ps = paths.clone();
+        let t = fake_gql(
+            |b, _| panic!("unexpected FetchMoreSections {b}"),
+            move |p| {
+                ps.lock().unwrap().extend(p.iter().cloned());
+                let mut videos = serde_json::Map::new();
+                for k in p[0][1].as_array().unwrap() {
+                    let id: u64 = k.as_str().unwrap().parse().unwrap();
+                    let mut v = video(id, match id { 81 => "show", 83 => "season", _ => "movie" });
+                    v["synopsis"] = atom(json!(format!("Synopsis {id}")));
+                    v["availability"] = atom(json!({"isPlayable": id != 82, "unplayableCause": if id == 82 { json!("NOT_AVAILABLE_FOR_ED") } else { Value::Null }}));
+                    videos.insert(k.as_str().unwrap().into(), v);
+                }
+                ok(json!({ "videos": videos }))
+            },
+        );
+        *t.page.lock().unwrap() = Some(bb_page(promoted, cache));
+        let h = t.cat.home(1, 1).unwrap();
+        let logs = t.logs.lock().unwrap().clone();
+        let paths = paths.lock().unwrap().clone();
+        (h, paths, logs)
+    }
+
+    /// The ids of the Falcor `videos` paths.
+    fn bb_ids(paths: &[Value]) -> Vec<String> {
+        let mut ids: Vec<String> = paths.iter().flat_map(|p| p[1].as_array().unwrap().iter().map(|k| k.as_str().unwrap().to_string())).collect();
+        ids.sort();
+        ids.dedup();
+        ids
+    }
+
+    /// A season with a link to its show (`__ref`, or an inline object, any key name): the
+    /// billboard is the show, and the season id is never asked for or shown (triage 7.2).
+    #[test]
+    fn billboard_season_mapped_to_show() {
+        let season_ref = json!({"__ref": "Season:{\"videoId\":50}"});
+        let cache = json!({"Season:{\"videoId\":50}": {"__typename": "Season", "videoId": 50, "seasonSeq": 2, "parentShow({\"x\":1})": {"__ref": "Show:{\"videoId\":81}"}}, "Show:{\"videoId\":81}": {"__typename": "Show", "videoId": 81}});
+        let inline = json!({"__typename": "Season", "videoId": 50, "show": {"__typename": "Show", "videoId": 81, "title": "x"}});
+        for (how, promoted, cache) in [("__ref", season_ref, cache), ("inline", inline, json!({}))] {
+            let (h, paths, logs) = bb_home(promoted, cache);
+            let b = h.billboard.expect(how);
+            assert_eq!((b.item.id.as_str(), b.item.kind, b.playable), ("81", Kind::Show, Some(true)), "{how}");
+            assert_eq!(bb_ids(&paths), ["100", "81"], "{how}: the season id is not asked for");
+            assert!(paths.contains(&json!(["videos", ["81"], "availability"])), "{how} {paths:?}");
+            assert_eq!(logs, ["[catalog] billboard: season mapped to show"], "{how}: no id, no title");
+        }
+    }
+
+    /// A season, episode or supplemental without a link to exactly 1 show: no billboard; the log
+    /// has the kind and the sorted key names, no id and no title.
+    #[test]
+    fn billboard_season_skipped() {
+        let cases = [
+            (json!({"__typename": "Season", "videoId": 50, "seasonSeq": 2, "title": "Secret"}), "skipped kind=Season keys=__typename,seasonSeq,title,videoId"),
+            (json!({"__typename": "Episode", "videoId": 51, "a": {"__typename": "Show", "videoId": 81}, "b": {"__typename": "Show", "videoId": 84}}), "skipped kind=Episode keys=__typename,a,b,videoId"),
+            (json!({"__typename": "Supplemental", "videoId": 52, "of({\"id\":81})": {"__typename": "Movie", "videoId": 81}}), "skipped kind=Supplemental keys=__typename,of,videoId"),
+        ];
+        for (promoted, line) in cases {
+            let (h, paths, logs) = bb_home(promoted, json!({}));
+            assert_eq!(h.billboard, None, "{line}");
+            assert_eq!(h.rows.len(), 1, "the rows as before");
+            assert_eq!(bb_ids(&paths), ["100"], "{line}");
+            assert_eq!(logs, [format!("[catalog] billboard: {line}")]);
+        }
+        // Falcor says season for a Pinot movie: not shown either.
+        let (h, _, logs) = bb_home(json!({"__typename": "Movie", "videoId": 83}), json!({}));
+        assert_eq!(h.billboard, None);
+        assert_eq!(logs, ["[catalog] billboard: skipped kind=Season (falcor)"]);
+    }
+
+    /// A title that is not out yet: `playable == Some(false)`, the cause in the log only as its
+    /// enum name. No extra request.
+    #[test]
+    fn billboard_not_playable() {
+        let (h, paths, logs) = bb_home(json!({"__typename": "Movie", "videoId": 82}), json!({}));
+        let b = h.billboard.expect("billboard");
+        assert_eq!((b.item.id.as_str(), b.playable), ("82", Some(false)));
+        assert!(paths.contains(&json!(["videos", ["82"], "availability"])));
+        assert_eq!(logs, ["[catalog] billboard: not playable cause=NOT_AVAILABLE_FOR_ED"]);
+        let (h, _, logs) = bb_home(json!({"__typename": "Show", "videoId": 81}), json!({}));
+        assert_eq!(h.billboard.unwrap().playable, Some(true));
+        assert!(logs.is_empty(), "{logs:?}");
+    }
+
+    /// `availability`: an atom with a boolean `isPlayable` only.
+    #[test]
+    fn availability_parse() {
+        let a = |v: Value| availability(&json!({ "availability": v }));
+        assert_eq!(
+            a(json!({"$type": "atom", "value": {"isPlayable": false, "unplayableCause": "NOT_AVAILABLE_FOR_ED"}})),
+            Some(Availability { playable: false, cause: Some("NOT_AVAILABLE_FOR_ED".into()) })
+        );
+        assert_eq!(a(json!({"$type": "atom", "value": {"isPlayable": true, "unplayableCause": null}})), Some(Availability { playable: true, cause: None }));
+        assert_eq!(availability(&json!({})), None, "no key");
+        assert_eq!(a(json!({"$type": "sentinel"})), None);
+        assert_eq!(a(json!({"$type": "error", "value": {"message": "x"}})), None);
+        assert_eq!(a(json!({"$type": "atom", "value": {"isPlayable": "false"}})), None, "not a boolean");
+        assert_eq!(a(json!({"$type": "atom"})), None);
+        assert_eq!(a(json!({"isPlayable": false})), None, "not an atom");
+        assert_eq!((cause_name(None), cause_name(Some("NOT_AVAILABLE_FOR_ED")), cause_name(Some("Secret text"))), ("none", "NOT_AVAILABLE_FOR_ED", "?"));
+    }
+
     /// Request counts of a home (PR text): rows within the embedded sections need no
     /// `FetchMoreSections`; the page of the shared `Site` needs no `/browse` read.
     #[test]
@@ -2697,10 +2913,11 @@ mod tests {
             let h = t.cat.home(5, 2).unwrap();
             assert_eq!(h.rows[0].id.list_id, "L-CW", "{line}");
             assert_eq!(locos.load(Ordering::SeqCst), 1, "{line}");
-            // A page without a readable cache logs its structure first (DEF-NF-PINOT-GATE).
+            // A page without a readable cache logs its structure first (DEF-NF-PINOT-GATE); an
+            // answer with `errors` logs theirs first (lead decision 122), without the message.
             let logs = t.logs.lock().unwrap().clone();
             assert_eq!(logs.last().map(String::as_str), Some(line));
-            assert!(logs[..logs.len() - 1].iter().all(|l| l.starts_with("[catalog] pinot cache: ")), "{logs:?}");
+            assert!(logs[..logs.len() - 1].iter().all(|l| l.starts_with("[catalog] pinot cache: ") || l == "[catalog] pinot errors: n=1 kinds=- paths=-"), "{logs:?}");
             assert!(logs.len() <= 2, "{logs:?}");
             // Rows of a loco home page with Falcor `lists`.
             assert_eq!(t.cat.row(&h.rows[0].id, 0).unwrap().items.len(), 3, "{line}");
@@ -2846,6 +3063,70 @@ mod tests {
         }
     }
 
+    /// The first `FetchMoreSections` of a home sends a cursor of the cache, never `null`
+    /// (acceptance 1, lead decision 122): `pageInfo.endCursor`, else the cursor of the last
+    /// section. The counts are the web UI ones (`sectionCount` 8, `carouselPageSize` 13).
+    #[test]
+    fn pinot_first_fetch_more_cursor() {
+        for (end_cursor, embedded, want) in [(true, 1, "E-0"), (false, 0, "B-0"), (false, 2, "R-1")] {
+            let sent = Arc::new(Mutex::new(Vec::new()));
+            let s = sent.clone();
+            let t = fake_gql(
+                move |b, _| {
+                    s.lock().unwrap().push(vars(b));
+                    one_section("MORE", 500, 1, false)
+                },
+                pinot_falcor(Arc::new(AtomicUsize::new(0))),
+            );
+            let mut page = small_page(embedded);
+            if !end_cursor {
+                page = page.replace(r#""endCursor":"E-0","#, "").replace(r#","endCursor":"E-0""#, "");
+                assert!(!page.contains("E-0"));
+            }
+            *t.page.lock().unwrap() = Some(page);
+            t.cat.home(20, 30).unwrap();
+            let sent = sent.lock().unwrap();
+            assert_eq!(sent[0], (Some(want.to_string()), 8, 13), "endCursor {end_cursor}, embedded {embedded}");
+        }
+    }
+
+    /// The first section is a row with more videos: its cursor would be `null`, so it is not
+    /// asked again; its page ends with the known ids (lead decision 122).
+    #[test]
+    fn pinot_first_section_not_asked_again() {
+        let t = fake_gql(|b, _| panic!("unexpected FetchMoreSections {b}"), pinot_falcor(Arc::new(AtomicUsize::new(0))));
+        let es = json!({"edges": [{"node": {"unifiedEntity": {"__typename": "Movie", "videoId": 100}}}], "pageInfo": {"hasNextPage": true}});
+        let edges = json!([{"cursor": "R-0", "node": {"__typename": "PinotCarouselSection", "id": "ROW-0", "displayString": "r", "entities": es}}]);
+        let page = json!({"__typename": "PinotDefaultBrowsePage", "id": "P", "sections": {"edges": edges, "pageInfo": {"hasNextPage": false}}});
+        let ctx = json!({"models": {"graphql": {"data": {"ROOT_QUERY": {"pinotBrowsePage({})": page}}}}});
+        *t.page.lock().unwrap() = Some(format!("<script>netflix.reactContext = {ctx};</script>"));
+        let h = t.cat.home(1, 2).unwrap();
+        let p = t.cat.row(&h.rows[0].id, 0).unwrap();
+        assert_eq!((p.items.len(), p.next), (1, None));
+    }
+
+    /// A `FetchMoreSections` answer with `errors`: one line with their structure, then the
+    /// `loco` fallback. No `message` text or value in the log (acceptance 2).
+    #[test]
+    fn pinot_errors_logged() {
+        let t = fake_gql(
+            |_, _| {
+                let e = json!({"message": "Variable '$imageParamsForAppIcon' has an invalid value: SECRET-VALUE-1", "path": ["page"], "extensions": {"classification": "ValidationError"}});
+                Ok((200, json!({"errors": [e], "data": null}).to_string()))
+            },
+            pinot_falcor(Arc::new(AtomicUsize::new(0))),
+        );
+        *t.page.lock().unwrap() = Some(small_page(0));
+        t.cat.home(20, 2).unwrap();
+        assert_eq!(
+            *t.logs.lock().unwrap(),
+            vec![
+                "[catalog] pinot errors: n=1 kinds=ValidationError paths=page vars=imageParamsForAppIcon".to_string(),
+                "[catalog] pinot failed: graphql error; using loco".to_string(),
+            ]
+        );
+    }
+
     /// The section asked again has fewer videos than `from` but still says `more`: an empty page
     /// with `next` None, and no Falcor request for it.
     #[test]
@@ -2902,6 +3183,7 @@ mod tests {
                 track_id: Some(14170286),
                 backdrop: Some(Image { url: "https://example.invalid/big.jpg?x=1".into(), width: 1920, height: 1080 }),
                 current_episode: None,
+                extra: Default::default(),
             }
         );
         assert_eq!(t.cat.details(22222301).unwrap().track_id, Some(14170289), "episode track id");
@@ -4426,6 +4708,7 @@ mod tests {
             track_id: None,
             backdrop: None,
             current_episode: None,
+            extra: Default::default(),
         };
         t.cat.store(epoch, |st, at| {
             st.details.insert(1, Cached { at, value: d.clone() });

@@ -1575,9 +1575,6 @@ pub struct DetailsState {
     pub similar: crate::browse_similar::Similars,
     /// The keyboard focus is on 更多 of the right column (`Tab`, REQ-UX-080): `Enter` presses it.
     pub more_focus: bool,
-    /// 更多 was pressed: the page's end makes room so the "關於" section's top stays at the top
-    /// of the view (REQ-UX-080, `browse_details::below`).
-    pub about_pad: bool,
 }
 
 impl DetailsState {
@@ -3255,7 +3252,6 @@ impl Model {
             direct,
             similar: crate::browse_similar::Similars::NotAsked,
             more_focus: false,
-            about_pad: false,
         });
         self.send(Job::Details(id.clone()), false);
         if show {

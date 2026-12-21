@@ -142,10 +142,12 @@ impl PageFit {
         (first <= last).then_some((first, last))
     }
 
-    /// The scroll position of 更多 (REQ-UX-080): the "關於" section's top at the top of the view
-    /// (0 to `EP_H` under it). The page's end then makes room for it (`DetailsState::about_pad`).
-    pub fn about_line(&self) -> Option<usize> {
-        self.about.map(|y| (y / EP_H + 1e-3).floor().max(0.0) as usize)
+    /// The scroll position of 更多 (REQ-UX-080, lead in #419): the "關於" section's top at the top
+    /// of the view (0 to `EP_H` under it), at most the last position. The section is the last
+    /// one, so at the last position it is wholly in view (the web client does the same,
+    /// NF-OBS-1219 item 41). No room is added under it.
+    pub fn about_line(&self, n: usize) -> Option<usize> {
+        self.about.map(|y| ((y / EP_H + 1e-3).floor().max(0.0) as usize).min(self.max_line(n)))
     }
 
     /// The highest scroll position that still shows the "集數" heading line (a season switch).
@@ -416,9 +418,8 @@ impl Model {
         d.more_focus = true;
         d.list_focus = false;
         d.trailer_focus = false;
-        if let Some(top) = d.fit.about_line() {
+        if let Some(top) = d.fit.about_line(d.episodes.len()) {
             d.ep_top = top;
-            d.about_pad = true;
         }
         let line = format!("details more id={} top={}", d.key.id, d.ep_top);
         self.log(now, line);
@@ -1251,12 +1252,7 @@ fn below(
     y += s.height;
     // 關於《片名》 (REQ-UX-080): the last section, the whole cast.
     y += draw_about(ui, panel, left, top, y, width, d, fit, layout);
-    // After 更多: room under the last section so its top can stay at the top of the view
-    // (design 2.1).
-    match fit.about.filter(|_| d.about_pad) {
-        Some(about) => (y + PAGE_BOTTOM).max(top + about + fit.view),
-        None => y + PAGE_BOTTOM,
-    }
+    y + PAGE_BOTTOM
 }
 
 /// The "關於《片名》" section from `y` (REQ-UX-080, design 4): heading, then "演員：" and the whole
@@ -2187,7 +2183,18 @@ mod tests {
         let off = d.fit.off(d.ep_top as f32, 0);
         assert!(off <= 2400.0 && 2400.0 - off < EP_H);
         assert!(m.logs.iter().any(|l| l.contains("details more id=89801 top=17")));
-        assert!(m.details.as_ref().unwrap().about_pad, "room made at the end");
+        // The section near the end: at most the last position, the section wholly in view.
+        let d = m.details.as_mut().unwrap();
+        d.fit.about = Some(3200.0);
+        let about_h = 64.0;
+        d.fit.tail = 3200.0 + about_h + PAGE_BOTTOM - d.fit.head;
+        m.more_press(t);
+        let d = m.details.as_ref().unwrap();
+        assert!(d.ep_top <= d.fit.max_line(0), "{} > {}", d.ep_top, d.fit.max_line(0));
+        assert_eq!(d.ep_top, d.fit.max_line(0));
+        let off = d.fit.off(d.ep_top as f32, 0);
+        assert!(3200.0 >= off && 3200.0 + about_h <= off + d.fit.view, "關於 wholly in view: off {off}");
+        assert_eq!(d.fit.content(0), 3200.0 + about_h + PAGE_BOTTOM, "no room added");
         // 3 cast: no 更多, nothing happens.
         let (mut m, t) = coll_open(&f, "89802");
         m.details.as_mut().unwrap().fit.about = Some(2400.0);

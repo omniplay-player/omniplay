@@ -44,12 +44,13 @@ GraphQL 的替代做法：
 
 ## 4. 診斷（要 lead 核准，只送目錄請求，不播放）
 
-- 執行檔已 build：基底 main `a5af60a7`，改動只在 triage 的 scratchpad，沒有 commit。`cargo test --release --lib catalog` 通過。
+- 執行檔已 build：基底 `ca836689`（`src/` 與 `a5af60a7` 相同），改動只在 triage 的 scratchpad，沒有 commit。改動的 diff 交 lead 審閱（`wt/lead-build/trailer-noid-diag.diff`）。`cargo test --release --lib catalog` 通過。
 - `catalog details` 每次印 3 行 `[diag-tr]`，只有鍵名與型別：
   - 回應的上層鍵（`graph_keys`）與這部片節點的鍵（`node_keys`）。
   - `promoVideo` 的形狀，最多 3 層：`$atom(...)`、`$ref[<路徑的第 1 段>,len=<長度>]->(指到的節點)`、`$sentinel`、`$error`、`missing`，物件只印鍵名與型別。
   - 現在的解析有沒有讀到 id（`parsed_trailer=yes|no`）。
 - 設 `NF_DIAG_TR_BRANCH=1` 時，同 1 個詳細頁請求多 1 個 path：`["videos", [id], "promoVideo", ["id", "computeId", "offset", "video"]]`。只在第 2 段用，避免它影響第 1 段的結果。
-- 3 部片：83162991（12-19 網頁版有預告）、81697769（NF-OBS-TRAILER 網頁版有預告）、81167119（影集，對照組）。
-- 請求數：`/browse` 4 次、`details` 4 次。
+- lead 補充（2026-12-21）：qa 在 UX-DETAIL-FILL-NF 的租約中看到，Falcor 的詳細頁回應 2 部片都沒有 `promoVideo`。所以第 1 段（只請求欄位）不用再跑，原因 2 的形狀不同也不成立。
+- 只跑第 2 段，2 部片：83162991（12-19 網頁版有預告）、81697769（NF-OBS-TRAILER 網頁版有預告）。
+- 請求數：`/browse` 2 次、`details` 2 次。
 - qa 的步驟：`wt/lead-build/trailer-noid-diag-qa.md`。

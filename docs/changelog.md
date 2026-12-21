@@ -2,6 +2,56 @@
 
 各版本的變更紀錄。每一版的段落在出版正式版前由 pm 寫入，格式見 `docs/workflow/release.md`。
 
+## v0.6.0
+
+選片畫面、設定檔畫面的樣式照網頁版。捲動改成平滑、可以撥動，滾輪有慣性。播放鍵直接開始播放，有新的載入畫面。Netflix 首頁改用網頁版的請求。
+
+### 選片畫面
+
+- 首頁的樣式照網頁版：頂端列、排與卡片、「繼續觀看」的進度條、展開卡片、鍵盤焦點框（UX-STYLE-HOME）。設定檔畫面的樣式照網頁版（UX-STYLE-PROFILE）。
+- 平滑捲動：整頁、排、按鍵移動焦點時，用動畫移到目標（UX-SMOOTH-SCROLL）。滑鼠滾輪也平滑捲動，整頁上下捲時轉完滾輪再滑一段（DEF-WHEEL-SMOOTH、DEF-WHEEL-INERTIA）。
+- 按住拖曳可以撥動捲動，放開後依速度繼續滑一段（UX-FLICK-SCROLL）。
+- 排預先載入下一批，捲到排尾不停頓（UX-ROW-PREFETCH）。換頁、切設定檔時，不再送還沒開始的排請求（TD-LOADER-STALE）。
+- 卡片展開改成 200 ms、先快後慢（DEF-DIALOG-SPEED）。展開時下半部不再一頓一頓（DEF-CARD-HOVER-JANK）。展開中的點選不再穿到下面的海報（DEF-CARD-CLICK-THROUGH）。
+
+### 播放
+
+- 主打區的「播放」、展開卡片的 ▶ 與圖片直接開始播放，不先開詳細頁。播完回到首頁，焦點與捲動位置不變（DEF-PLAY-OPENS-DETAIL）。
+- 沒有可以播放的集時，開詳細頁並顯示原因。卡片不再蓋住開始播放失敗的通知（DEF-PLAY-DIRECT-EDGES）。
+- 開始播放時馬上換成播放畫面，只有轉圈圖示，拿掉「準備播放…」小方框。`Esc` 取消照舊（UX-LOADING）。
+- 快轉時影片畫面不再先縮小（DEF-SEEK-SHRINK）。
+
+### Netflix
+
+- 首頁改用網頁版的 GraphQL 請求（Pinot），排和網頁版相同（TD-NF-HOME-PINOT、DEF-NF-PINOT-NOCACHE、DEF-NF-PINOT-GATE、DEF-NF-PINOT-FETCHMORE、TD-NF-FETCHMORE-ID）。
+- 主打區推的是「季」時，播放與「更多資訊」對應所屬的影集。還沒上線的主打片只顯示「更多資訊」（DEF-BILLBOARD-UNAVAILABLE）。
+- 開始播放時的預設音軌照網頁版的規則選（NF-AUDIO-PREF）。
+
+### v0.5.0 的修正也在本版
+
+- 從節目等頁面開詳細頁時，導覽列的反白正確（DEF-NAVBAR-HIGHLIGHT）。最大化時拖動影片不再還原視窗大小（DEF-BACK-SHRINK）。
+
+### 文件
+
+- `docs/usage.md`：預設音軌的已知限制（DOC-AUDIO-PREF-LIMIT）。
+
+### 測試與工具
+
+- 台灣用語轉換加預設關閉的詞對 log，只印詞對與次數（TD-SUB-TWTERMS-LOG）。
+
+### 未驗證的項目
+
+本版沒有實測，不擋正式版：
+
+- 使用者桌面上的手感：平滑捲動、撥動捲動、滾輪的平滑與慣性、卡片展開的速度與流暢度（UX-SMOOTH-SCROLL、UX-FLICK-SCROLL、DEF-WHEEL-SMOOTH、DEF-WHEEL-INERTIA、DEF-DIALOG-SPEED、DEF-CARD-HOVER-JANK）。
+- Netflix 主打區是季或還沒上線的片（DEF-BILLBOARD-UNAVAILABLE）：實測時沒有遇到。
+- 載入畫面和網頁版的比較（UX-LOADING）。
+
+### 已知問題
+
+- Netflix 的預設音軌照服務端記住的語言。在 omniplay 換音軌只對這次播放有效，下次播放仍是原本的語言。要改預設語言，請在網頁版換（決定 128，DOC-AUDIO-PREF-LIMIT）。
+- 播放中把視窗縮小後送 SIGTERM，程序不結束，license 會占住。0.7.0 修正（DEF-PLAY-SIGTERM-HIDDEN）。
+
 ## v0.5.0
 
 選片畫面與播放流程照服務網頁版的版面與行為改版：頂端列與各頁面、主打區、卡片、詳細頁、我的清單、跳過片頭、播放速度。也加了字幕台灣用語、YouTube 播放的基礎元件。

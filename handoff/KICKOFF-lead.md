@@ -2681,3 +2681,13 @@ triage `docs/triage/DEF-TRAILER-NOID.md`；qa 診斷 `wt/lead-build/qa-trailer-n
   1. 清單 = `promoVideo` 加 node 的 `videoId`（照順序，去掉重複）。只有 `promoVideo` 時和現在相同。
   2. 項目的標題、圖片、長度改用 `DetailModalTrailers`（網頁版開影集詳細視窗時本來就送，變數 `videoIds`，`docs/qa/NF-OBS-DM138.md` 第 3 項、`docs/qa/R-UXDATA-obs.md`）。只在 node 不是空的時候送 1 次，在 `detail_more` 的同 1 個背景工作中、`DetailModal` 之後送。本點取代第 1 點的「不送 `DetailModalTrailers`」。失敗時項目只顯示中性的文字（例如「預告 2」），不加其他請求。
   3. 前提：`DetailModalTrailers` 的請求內容（persisted query 的 `id` 與 `version`、`variables`）與回應的鍵名沒有紀錄。qa 在同一個租約中用 9336 記錄 81697769，寫進 `docs/qa/NF-OBS-TL141.md`。
+
+## 142. 預告 v4 manifest 的加密訊號規則（DEF-TRAILER-MANIFEST，2026-12-21）
+
+依據：triage `docs/triage/DEF-TRAILER-MANIFEST.md`、`wt/lead-build/trailer-manifest-fix.md` 第 3 節；qa 診斷 `wt/lead-build/qa-trailer-manifest-result.md`（83162991：上層與影片軌 `hasDrmStreams` false，9 個影片分段與 6 個音軌分段 `isDrm` 都是 false，分段有 `drmHeaderId`，回應沒有 DRM header 本身）；硬界線「manifest 與分段都沒有加密訊號才可以用 libav」（決定 59 補充 3、4）；決定 126（init segment 的檢查）。
+
+1. **v4 回應的訊號（任 1 個就算加密）：** 上層 `hasDrmStreams` 是 true；影片軌 `hasDrmStreams` 不是 false（沒有這個鍵也算）；任何影片或音軌分段的 `isDrm` 不是 false（沒有這個鍵也算）；任何分段沒有 `isDrm` 鍵但有非空的 `drmHeaderId`。
+2. **不當訊號：** `isDrm` 是明確的 false 的分段上的 `drmHeaderId`（分段的 `isDrm` 是服務對這個分段的直接說明，優先於參照 id）；音軌沒有 `hasDrmStreams` 鍵（v4 的音軌把資訊放在分段的 `isDrm`）；`hasDrmProfile`（請求的 profile 清單，不是分段狀態）。
+3. **第 2 道檢查不變：** init segment 的 `tenc`、`pssh`、`encv`、`enca`（`trailer::decide`）。manifest 判定不加密、init segment 有加密訊號時，照決定 126 走 CDM 路徑。v4 沒有 PSSH 而 license 失敗時，預告就是失敗（決定 54），不改用 libav。
+4. v2 回應的規則不變。不採 triage 的替代規則（`drmHeaderId` 非空就算訊號），因為第 3 點已經擋住真的加密的分段，而這個替代規則會讓明確標示不加密的預告永遠走 CDM、多占 1 個 license。
+5. 修正由 swe 做，重開 #387（UX-TRAILER-BTN Redo），分支 `UX-TRAILER-BTN-MANIFEST`，commit 用 `DEF-TRAILER-MANIFEST:`。

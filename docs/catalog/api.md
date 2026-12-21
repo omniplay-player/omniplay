@@ -1016,6 +1016,49 @@ challenge：
 - log：`[catalog] titlegroup n=<卡片數> keys=<entities[0] 的鍵名，排序>`。不印值與片名。
 - **[不確定]** 圖片格式：`variables` 沒有 `opaqueImageFormat`，`boxart` 的格式沒有確認。縮圖解碼只支援 JPEG 與 PNG。解碼失敗時卡片沒有圖片。用真實帳號實測時確認。
 
+### 2.14 預告清單（`DetailModalTrailers`）
+
+來源：lead 決定 141 與補充，觀察紀錄 `docs/qa/NF-OBS-TL141.md` 第 1～7 項。需求是 REQ-UX-072。程式在 `Catalog::detail_more`、`parse_trailers`（`src/catalog.rs`）。
+
+清單的 id：
+
+- `DetailModal` 回應 `data.unifiedEntities[0].supplementalVideosList`：鍵是 `__typename`、`edges`、`pageInfo`。
+- `edges[].node` 只有 `__typename` 與 `videoId`（數字）。node 不包含 `promoVideo`。
+- `pageInfo` 只有 `__typename` 與 `hasNextPage`，沒有 cursor。omniplay 只讀第 1 頁。
+- omniplay 讀 node 的 `videoId`，照順序，去掉和 `promoVideo.id` 相同的與重複的。
+
+請求：
+
+- 端點：`POST` GraphQL（和 `DetailModal` 相同）。header 和 `DetailModal` 相同，operation 名稱是 `DetailModalTrailers`。
+- persisted query：`id` `b7d883ac-ee4f-4b49-b8f1-d1b72bb01f6b`，`version` `102`。
+- 時機：node 的 id 不是空的時候送 1 次。在 `detail_more` 的背景工作中，`DetailModal` 之後送。node 是空的時候不送。播放後重讀詳細頁時不再送。
+
+| `variables` 的鍵 | 值 |
+|---|---|
+| `enableEntityCapabilityStates` | `false` |
+| `provideCanonicalEntityView` | `true` |
+| `artworkContext` | `{}` |
+| `videoIds` | node 的 `videoId`，JSON 數字，照順序 |
+| `opaqueImageFormat` | `"JPG"`。網頁版是 `"WEBP"`。海報解碼只有 JPEG、PNG（決定 140 補充） |
+
+回應：
+
+- `data.videos[]`，順序和 `videoIds` 相同。
+- 讀的欄位：`videoId`、`title`、`boxartMerchStill.url`、`boxartMerchStill.width`、`boxartMerchStill.height`、`displayRuntimeSec`、`isPlayable`。
+- `isPlayable` 是 `false` 的項目不列。`videoId` 不是正整數的項目不列。
+- 有 `errors` 或沒有 `data.videos` 時，判定失敗。
+
+清單與失敗：
+
+- 「預告及更多資訊」的項目：第 1 個是 `promoVideo`（只有 id），後面接 `videos`。
+- 請求失敗：只列 `promoVideo`。log 印 1 行，不印片名。
+
+log（只印鍵名與數目，不印 id 與片名）：
+
+- `[catalog] trailers n=<node 數> keys=<node 的鍵名> next=<yes|no>`：每次收到 `DetailModal`。
+- `[catalog] trailers videos n=<videos 數> playable=<列出的數目> keys=<第 1 個 video 的鍵名>`。
+- `[catalog] trailers failed (<錯誤>): the promoVideo item only`。
+
 ## 3. 觀看進度回報（B4）
 
 ### 3.1 端點與請求

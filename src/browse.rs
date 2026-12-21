@@ -179,11 +179,14 @@ struct FakeTitle {
     seasons: Vec<(Season, Vec<Episode>)>,
     /// `content` of the title: the test content its episodes play (`FakeSource::content`).
     content: Option<String>,
-    /// `trailer.content` (UX-TRAILER-BTN): what the trailer plays (`FakeSource::trailer_content`).
-    trailer: Option<String>,
-    /// `trailer.id` (UX-TRAILER-BTN): only the Netflix fake (lead decision 125). Given by
+    /// The trailers and the `content` each plays (`FakeSource::trailer_content`): `trailer`
+    /// (UX-TRAILER-BTN, one item with an id only) or `trailers` (UX-TRAILER-LIST, items with a
+    /// title, length and picture). Only the Netflix fake (lead decision 125). Given by
     /// `detail_more`, as the `DetailModal` of Netflix (DEF-TRAILER-NOID).
-    trailer_id: Option<String>,
+    trailers: Vec<(crate::catalog::Trailer, String)>,
+    /// The trailers come from `trailers`: `detail_more` gives them as `DetailModal::trailers`
+    /// (else only the first id, as `promoVideo`).
+    trailer_list: bool,
     /// `similars` (UX-DETAIL-SIMILAR): ids of other titles of the fake, in order.
     similars: Vec<String>,
     /// `collection` (UX-DETAIL-COLLECTION): the series name and the cards of its members, given
@@ -348,10 +351,14 @@ impl FakeSource {
             .and_then(|t| t.content.as_deref())
     }
 
-    /// The `trailer.content` of the title whose trailer id is `id` (UX-TRAILER-BTN): `clear`
-    /// (public content without encryption) or `encrypted` (Sintel). None: no such trailer.
+    /// The `content` of the trailer whose id is `id` (UX-TRAILER-BTN, UX-TRAILER-LIST): `clear`
+    /// (public content without encryption) or `encrypted` (Sintel). None: no such trailer. The
+    /// fake trailer opener calls it once per play: `[fake] trailer id=<id> content=<content>`
+    /// (a fake id; the real catalog logs no trailer id).
     pub fn trailer_content(&self, id: &str) -> Option<&str> {
-        self.titles.values().find(|t| t.trailer_id.as_deref() == Some(id)).and_then(|t| t.trailer.as_deref())
+        let c = self.titles.values().flat_map(|t| &t.trailers).find(|(t, _)| t.id == id).map(|(_, c)| c.as_str());
+        eprintln!("[fake] trailer id={id} content={}", c.unwrap_or("-"));
+        c
     }
 
     /// The Netflix fake of `dir`.
@@ -464,8 +471,20 @@ impl FakeSource {
             let item = TitleRef { id: id.clone(), kind: card_kind, title, poster: img(t, "poster", 665, 375), runtime_s, bookmark_s: None };
             order.push(id.clone());
             let content = t.get("content").and_then(Value::as_str).map(str::to_string);
-            let trailer_id = t.get("trailer").filter(|_| service == ServiceId::Netflix).and_then(|tr| jid(tr, "id"));
-            let trailer = trailer_id.as_ref().map(|_| jstr(&t["trailer"], "content"));
+            // `trailer` (one item, id only) or `trailers` (UX-TRAILER-LIST: a list with titles).
+            let trailer_list = t.get("trailers").is_some();
+            let trailers = t
+                .get("trailers")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_else(|| t.get("trailer").into_iter().cloned().collect())
+                .iter()
+                .filter(|_| service == ServiceId::Netflix)
+                .filter_map(|tr| {
+                    let item = crate::catalog::Trailer { id: jid(tr, "id")?, title: tr.get("title").and_then(Value::as_str).map(str::to_string), runtime_s: ju32(tr, "runtime_s"), image: img(tr, "image", 242, 137) };
+                    Some((item, jstr(tr, "content")))
+                })
+                .collect();
             let similars = t.get("similars").and_then(Value::as_array).into_iter().flatten().filter_map(jid_value).collect();
             // `collection` (UX-DETAIL-COLLECTION): the series name and its member ids; the cards
             // are made once every title is read.
@@ -473,7 +492,7 @@ impl FakeSource {
                 let members: Vec<String> = c.get("members").and_then(Value::as_array).into_iter().flatten().filter_map(jid_value).collect();
                 collections.push((id.clone(), jstr(c, "name"), members));
             }
-            titles.insert(id, FakeTitle { item, details, seasons, content, trailer, trailer_id, similars, collection: None });
+            titles.insert(id, FakeTitle { item, details, seasons, content, trailers, trailer_list, similars, collection: None });
         }
         for (id, t) in &titles {
             if let Some(s) = t.similars.iter().find(|s| !titles.contains_key(*s)) {
@@ -901,7 +920,7 @@ impl Source for FakeSource {
         } else {
             eprintln!("[fake] similars id={id} n={}", list.len());
         }
-        let modal = t.filter(|t| t.details.kind == Kind::Movie).and_then(|t| t.collection.as_ref()).map(|c| {
+        let mut modal = t.filter(|t| t.details.kind == Kind::Movie).and_then(|t| t.collection.as_ref()).map(|c| {
             let collection = self.gate("titlegroup").map(|()| {
                 eprintln!("[fake] titlegroup id={id} n={}", c.cards.len());
                 c.clone()
@@ -909,7 +928,15 @@ impl Source for FakeSource {
             let ids = c.cards.iter().map(|s| s.item.id.clone()).collect();
             crate::catalog::DetailModal { title_group: Some(crate::catalog::TitleGroup { name: c.name.clone(), ids }), collection: Some(collection), ..Default::default() }
         });
-        Ok(crate::catalog::DetailMore { modal, trailer_id: t.and_then(|t| t.trailer_id.clone()), similars: Ok(list) })
+        let trailer_id = t.and_then(|t| t.trailers.first()).map(|(x, _)| x.id.clone());
+        // UX-TRAILER-LIST: a `trailers` list comes as the `DetailModal` list (its first id as
+        // `promoVideo`); a `trailer` as `promoVideo` alone.
+        if let Some(t) = t.filter(|t| t.trailer_list) {
+            let m = modal.get_or_insert_with(Default::default);
+            m.trailer_id = trailer_id.clone();
+            m.trailers = t.trailers.iter().map(|(x, _)| x.clone()).collect();
+        }
+        Ok(crate::catalog::DetailMore { modal, trailer_id, similars: Ok(list) })
     }
 }
 
@@ -1599,12 +1626,16 @@ pub struct DetailsState {
     /// The `DetailModal` of the title (Netflix, DEF-TRAILER-NOID), kept for the later readers
     /// (UX-DETAIL-COLLECTION part 2, lead decision 139). None: not there yet, failed, or none.
     pub modal: Option<crate::catalog::DetailModal>,
-    /// The trailer id of the title (UX-TRAILER-BTN, REQ-UX-072; DEF-TRAILER-NOID lead decision
-    /// 138): `promoVideo.id` of the `DetailModal` reply (`detail_more_done`). Here, next to
-    /// `modal`, not in the details: a new read of the details (after a play) does not clear it,
-    /// and the `DetailModal` is not sent again (review B1). None: not there yet, failed, or no
-    /// trailer (no "預告及更多資訊" section). Never logged.
-    pub trailer_id: Option<String>,
+    /// The items of the "預告及更多資訊" section (UX-TRAILER-BTN, UX-TRAILER-LIST, REQ-UX-072;
+    /// DEF-TRAILER-NOID lead decision 138, 141): `DetailModal::trailers`, else the one
+    /// `promoVideo.id` item (`detail_more_done`). Here, next to `modal`, not in the details: a
+    /// new read of the details (after a play) does not clear it, and the `DetailModal` is not
+    /// sent again (review B1). Empty: not there yet, failed, or no trailer (no section). Never
+    /// logged.
+    pub trailers: Vec<crate::catalog::Trailer>,
+    /// The current item of `trailers` (UX-TRAILER-LIST): the one with the keyboard focus or
+    /// played last; the focus comes back to it after the play.
+    pub trailer_at: usize,
     /// The keyboard focus is on 更多 of the right column (`Tab`, REQ-UX-080): `Enter` presses it.
     pub more_focus: bool,
 }
@@ -3286,7 +3317,8 @@ impl Model {
             direct,
             similar: crate::browse_similar::Similars::NotAsked,
             modal: None,
-            trailer_id: None,
+            trailers: Vec::new(),
+            trailer_at: 0,
             more_focus: false,
         });
         self.send(Job::Details(id.clone()), false);
@@ -3322,6 +3354,11 @@ impl Model {
         let Some(d) = self.details.as_mut() else { return };
         match dir {
             Dir::Left | Dir::Right => {
+                // On a trailer item (UX-TRAILER-LIST): the item before or after it.
+                if d.trailer_focus {
+                    self.trailer_step(dir == Dir::Right, now);
+                    return;
+                }
                 // The button row first (REQ-UX-079): on 我的清單, or no season to switch.
                 if d.list_focus || d.seasons.len() < 2 {
                     self.details_side(dir, now);
@@ -7034,7 +7071,12 @@ impl eframe::App for App {
                     {
                         // UX-TRAILER-BTN: the section and its item (no trailer id, no name).
                         let item = drag.trailer.map_or("-".to_string(), |r| format!("{:.0},{:.0},{:.0},{:.0}", r.left(), r.top(), r.width(), r.height()));
-                        let line = format!("[ui] layout trailer id={} section={} item={item} focus={}", d.key.id, if drag.trailer.is_some() { "yes" } else { "no" }, if d.trailer_focus { "trailer" } else { "other" });
+                        let mut line = format!("[ui] layout trailer id={} section={} item={item} focus={}", d.key.id, if drag.trailer.is_some() { "yes" } else { "no" }, if d.trailer_focus { "trailer" } else { "other" });
+                        // UX-TRAILER-LIST: 2 items or more add the count and the current item
+                        // (one item: the line of UX-TRAILER-BTN).
+                        if d.trailers.len() > 1 {
+                            line.push_str(&format!(" items={} at={}", d.trailers.len(), d.trailer_at));
+                        }
                         self.layout("trailer-details", line);
                     }
                     if self.layout_log

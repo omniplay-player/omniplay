@@ -422,9 +422,11 @@ pub fn end_reason(via: &str) -> &'static str {
 }
 
 impl Model {
-    /// The trailer id of the open details page (from its `DetailModal`).
+    /// The trailer id of the current item of the open details page (from its `DetailModal`).
+    /// None: the page has no trailer.
     pub fn trailer_id(&self) -> Option<&str> {
-        self.details.as_ref()?.trailer_id.as_deref()
+        let d = self.details.as_ref()?;
+        d.trailers.get(d.trailer_at).map(|t| t.id.as_str())
     }
 
     fn ui_line(&mut self, msg: impl AsRef<str>) {
@@ -439,7 +441,8 @@ impl Model {
     }
 
     /// The reply of `Source::detail_more` for the page of `key` (DEF-TRAILER-NOID,
-    /// DEF-SIMILAR-IDS): the trailer id goes into the page's details (the section appears), the
+    /// DEF-SIMILAR-IDS): the trailers go into the page's state (the section appears; UX-TRAILER-LIST:
+    /// `DetailModal::trailers`, else the `promoVideo` item), the
     /// `DetailModal` is kept, `[ui] detail trailer=<yes|no>`, then the cards
     /// (`similars_done`). An error (the `DetailModal` failed): no trailer, no cards, one log line
     /// (no title). A reply for another page is dropped.
@@ -450,7 +453,9 @@ impl Model {
         }
         match r {
             Ok(m) => {
-                d.trailer_id = m.trailer_id;
+                let list = m.modal.as_ref().map(|x| x.trailers.clone()).unwrap_or_default();
+                d.trailers = if list.is_empty() { m.trailer_id.map(crate::catalog::Trailer::id_only).into_iter().collect() } else { list };
+                d.trailer_at = 0;
                 d.modal = m.modal;
                 self.trailer_detail_log();
                 self.similars_done(key, m.similars, now);
@@ -463,17 +468,25 @@ impl Model {
         }
     }
 
-    /// Play the trailer of the details page (a click or `Enter` on the item): `[ui] trailer
-    /// start`, a play request with `PlayReq::trailer`. The focus stays on the item.
+    /// Play the current trailer item of the details page (`Enter` on it): `trailer_press_at`.
     pub fn trailer_press(&mut self, now: Instant) {
-        let Some(id) = self.trailer_id().map(str::to_string) else { return };
+        let Some(i) = self.details.as_ref().map(|d| d.trailer_at) else { return };
+        self.trailer_press_at(i, now);
+    }
+
+    /// Play trailer item `i` of the details page (a click, or `Enter` on it): it becomes the
+    /// current item, `[ui] trailer start`, a play request with `PlayReq::trailer`. The focus
+    /// goes to the item. Log `play request trailer title=<title id> index=<i>` (no trailer id).
+    pub fn trailer_press_at(&mut self, i: usize, now: Instant) {
         let Some(d) = self.details.as_mut() else { return };
+        let Some(id) = d.trailers.get(i).map(|t| t.id.clone()) else { return };
+        d.trailer_at = i;
         d.trailer_focus = true;
         d.list_focus = false;
         let title = d.key.clone();
         self.play_unattended = 0;
         self.ui_line("trailer start");
-        self.log(now, format!("play request trailer title={}", title.id));
+        self.log(now, format!("play request trailer title={} index={i}", title.id));
         self.play = Some(PlayReq { id: TitleKey::new(title.service, id), title, trailer: true });
     }
 
@@ -483,31 +496,56 @@ impl Model {
     }
 
     /// Back on the details page after a trailer: the page as it was, the focus on the trailer
-    /// item. No request (the trailer changed no progress).
+    /// item just played (UX-TRAILER-LIST). No request (the trailer changed no progress).
     pub(crate) fn trailer_back(&mut self, now: Instant) {
         let Some(d) = self.details.as_mut() else { return };
-        d.trailer_focus = d.trailer_id.is_some();
+        d.trailer_focus = d.trailer_at < d.trailers.len();
         let line = format!("page=details back from trailer id={} focus={}", d.key.id, if d.trailer_focus { "trailer" } else { "play" });
         self.log(now, line);
     }
 
-    /// `Tab` on the details page: play, 我的清單 (when the service has it), the trailer item
-    /// (when the title has one), then play again (`details_tab` for the first two).
+    /// `Tab` on the details page: play, 我的清單 (when the service has it), each trailer item
+    /// in order (UX-TRAILER-LIST), then play again (`details_tab` for the first two).
     pub fn details_tab_trailer(&mut self, now: Instant) {
-        let has_trailer = self.trailer_id().is_some();
         let Some(key) = self.details.as_ref().map(|d| d.key.clone()) else { return };
         let has_list = self.list_button(&key).is_some();
         let Some(d) = self.details.as_mut() else { return };
-        if d.trailer_focus {
+        let n = d.trailers.len();
+        if d.trailer_focus && d.trailer_at + 1 < n {
+            d.trailer_at += 1;
+            let i = d.trailer_at;
+            self.log(now, format!("details focus=trailer index={i}"));
+        } else if d.trailer_focus {
             d.trailer_focus = false;
             self.log(now, "details focus=play");
-        } else if has_trailer && (d.list_focus || !has_list) {
+        } else if n > 0 && (d.list_focus || !has_list) {
             d.list_focus = false;
-            d.trailer_focus = true;
-            self.log(now, "details focus=trailer");
+            self.trailer_focus_first(now);
         } else {
             self.details_tab(now);
         }
+    }
+
+    /// The keyboard focus to the first trailer item (`Tab` into the section). Log
+    /// `details focus=trailer` (as UX-TRAILER-BTN).
+    pub(crate) fn trailer_focus_first(&mut self, now: Instant) {
+        let Some(d) = self.details.as_mut().filter(|d| !d.trailers.is_empty()) else { return };
+        d.trailer_focus = true;
+        d.trailer_at = 0;
+        self.log(now, "details focus=trailer");
+    }
+
+    /// `←` `→` on a trailer item (UX-TRAILER-LIST): the item before or after it; the ends stay.
+    /// Log `details focus=trailer index=<i>`, then the page shows the item (`details_reveal`).
+    pub(crate) fn trailer_step(&mut self, next: bool, now: Instant) {
+        let Some(d) = self.details.as_mut().filter(|d| d.trailer_focus) else { return };
+        let i = if next { (d.trailer_at + 1).min(d.trailers.len().saturating_sub(1)) } else { d.trailer_at.saturating_sub(1) };
+        if i == d.trailer_at {
+            return;
+        }
+        d.trailer_at = i;
+        self.log(now, format!("details focus=trailer index={i}"));
+        self.details_reveal(now);
     }
 }
 
@@ -852,6 +890,88 @@ mod tests {
         assert!(!m.details.as_ref().unwrap().trailer_focus);
         m.trailer_press(t);
         assert!(m.play.is_none());
+    }
+
+    /// UX-TRAILER-LIST acceptance 1 on the model: the show with 4 trailers has 4 items in the
+    /// data order; a press on the 3rd plays the 3rd (`index=2`, its id), back puts the focus on
+    /// the 3rd. `Tab` visits every item, `←` `→` move between them (the ends stay). The list
+    /// stays after a play, with no second `DetailModal`.
+    #[test]
+    fn list_of_four() {
+        let f = fake();
+        let t = Instant::now();
+        let mut m = Model::new(&[ServiceId::Netflix], t);
+        settle(&mut m, &f, t);
+        open(&mut m, &f, "89405", t);
+        let ids = |m: &Model| m.details.as_ref().unwrap().trailers.iter().map(|x| x.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&m), ["90089451", "90089452", "90089453", "90089454"]);
+        {
+            let d = m.details.as_ref().unwrap();
+            assert_eq!((d.trailers[0].title.as_deref(), d.trailers[0].image.is_none()), (None, true), "the promoVideo item: id only");
+            assert_eq!((d.trailers[1].title.as_deref(), d.trailers[1].runtime_s), (Some("第 1 季預告"), Some(108)));
+            assert!(d.trailers[3].image.is_none() && d.trailers[2].image.is_some());
+        }
+        // A click on the 3rd.
+        m.trailer_press_at(2, t);
+        let req = m.play.take().unwrap();
+        assert_eq!((req.id.id.as_str(), req.title.id.as_str(), req.trailer), ("90089453", "89405", true));
+        assert_eq!(f.trailer_content(&req.id.id), Some("clear"));
+        assert!(m.logs.iter().any(|l| l.ends_with("play request trailer title=89405 index=2")), "{:?}", m.logs);
+        assert!(!m.logs.iter().any(|l| l.contains("90089453")), "no trailer id in the model log");
+        m.trailer_end("eof");
+        m.trailer_back(t);
+        let d = m.details.as_ref().unwrap();
+        assert_eq!((d.trailer_focus, d.trailer_at), (true, 2), "the focus on the 3rd item");
+        assert_eq!(m.trailer_id(), Some("90089453"));
+        // The end of the play reads the details again: the list stays, no DetailModal.
+        m.after_play(t);
+        let mut ran = Vec::new();
+        while !m.out.is_empty() {
+            for (job, pgen) in std::mem::take(&mut m.out) {
+                let reply = run_job(&f, &job);
+                ran.push(format!("{job:?}"));
+                m.apply(Done { job, pgen, reply }, t);
+            }
+        }
+        assert!(!ran.iter().any(|j| j.starts_with("Similars")), "no second DetailModal: {ran:?}");
+        assert_eq!(ids(&m).len(), 4);
+        // `←` `→` on the items; the ends stay.
+        m.details.as_mut().unwrap().trailer_focus = true;
+        for (next, want) in [(true, 3), (true, 3), (false, 2), (false, 1), (false, 0), (false, 0)] {
+            m.trailer_step(next, t);
+            assert_eq!(m.details.as_ref().unwrap().trailer_at, want);
+        }
+        // `Tab` from play: each item, then play (no my list).
+        m.details.as_mut().unwrap().trailer_focus = false;
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            m.details_tab_trailer(t);
+            let d = m.details.as_ref().unwrap();
+            seen.push(if d.trailer_focus { d.trailer_at as i32 } else { -1 });
+        }
+        assert_eq!(seen, [0, 1, 2, 3, -1]);
+        // Enter on the 2nd plays the 2nd (encrypted).
+        m.details_tab_trailer(t);
+        m.details_tab_trailer(t);
+        m.enter(t);
+        let req = m.play.take().unwrap();
+        assert_eq!(req.id.id, "90089452");
+        assert_eq!(f.trailer_content(&req.id.id), Some("encrypted"));
+    }
+
+    /// UX-TRAILER-LIST acceptance 2: one trailer (`trailer`, no list) is the one id item of
+    /// UX-TRAILER-BTN; none: no item.
+    #[test]
+    fn one_and_none() {
+        let f = fake();
+        let t = Instant::now();
+        let mut m = Model::new(&[ServiceId::Netflix], t);
+        settle(&mut m, &f, t);
+        open(&mut m, &f, "89401", t);
+        assert_eq!(m.details.as_ref().unwrap().trailers, [crate::catalog::Trailer::id_only("90089401".into())]);
+        m.back(t);
+        open(&mut m, &f, "89403", t);
+        assert!(m.details.as_ref().unwrap().trailers.is_empty());
     }
 
     /// (6), (7) on the request: the trailer plays with no progress data (start 0, no episode

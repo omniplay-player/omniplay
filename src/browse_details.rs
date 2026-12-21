@@ -61,7 +61,7 @@ use crate::theme::detail::{
     EP_STATUS_H, EP_SUB, EP_SYNOPSIS_LINE, EP_SYNOPSIS_TOP, EP_TEXT_GAP, EP_TEXT_RIGHT, EP_TITLE_TOP, EP_TRACK, EP_WATCHED, FACT, FACT_GAP, FACT_LINE_GAP, FONT_BADGE, FONT_EP_HEAD, FONT_EP_LEN, FONT_EP_NUM, FONT_EP_SYNOPSIS, FONT_EP_TITLE, FONT_FACT, FONT_HEADING, FONT_PLAY,
     FONT_PROGRESS, FONT_RIGHT, FONT_SEASON, FONT_STATUS, FONT_SYNOPSIS, FONT_TITLE, HEADER_BG, HEADER_H, HEADER_SHADE, HEADER_SHADE_H, LEFT_COL, MARGIN, PAGE_BOTTOM, PANEL_BG, PANEL_W, PLAY_BG, PLAY_BG_HOVER, PLAY_FG, PLAY_ICON, PLAY_MIN_W, PLAY_PAD, PROGRESS_GAP, PROGRESS_H,
     PROGRESS_TEXT, PROGRESS_TEXT_GAP, PROGRESS_W, RADIUS_BADGE, RADIUS_BUTTON_FOCUS, RADIUS_EP, RADIUS_HEADER, RADIUS_PANEL, RADIUS_STILL, RIGHT_LINE_GAP, ROUND, ROUND_BG, ROUND_BG_HOVER, ROUND_ICON, ROUND_RING, ROW_BOTTOM, SCRIM, STILL_BG, STILL_SHADE, TRACK,
-    FONT_TRAILER_HEADING, FONT_TRAILER_TITLE, TRAILER_GAP, TRAILER_H, TRAILER_HEADING_H, TRAILER_SECTION_H, TRAILER_TITLE_GAP, TRAILER_TITLE_H, TRAILER_W,
+    FONT_TRAILER_HEADING, FONT_TRAILER_TITLE, TRAILER_COLS, TRAILER_COL_GAP, TRAILER_GAP, TRAILER_H, TRAILER_HEADING_H, TRAILER_ITEM_H, TRAILER_ROW_GAP, TRAILER_SECTION_H, TRAILER_TITLE_GAP, TRAILER_W,
 };
 
 /// The geometry of the scrolled details page (UX-DETAIL-EPROWS, design 4.3), kept from the last
@@ -438,8 +438,12 @@ impl Model {
         let has_more = d.data.as_ref().is_some_and(cast_more);
         if d.more_focus {
             d.more_focus = false;
-            d.trailer_focus = has_trailer;
-            self.log(now, format!("details focus={}", if has_trailer { "trailer" } else { "play" }));
+            if has_trailer {
+                self.trailer_focus_first(now);
+            } else {
+                d.trailer_focus = false;
+                self.log(now, "details focus=play");
+            }
         } else if has_more && !d.trailer_focus && (d.list_focus || !has_list) {
             d.list_focus = false;
             d.more_focus = true;
@@ -594,7 +598,8 @@ enum Hit {
     List,
     Season(usize),
     Episode(usize),
-    Trailer,
+    /// Trailer item `i` (UX-TRAILER-LIST).
+    Trailer(usize),
     /// A card of the "類似影片" section (UX-DETAIL-SIMILAR).
     Similar(usize),
     /// A card of the "選集" section (UX-DETAIL-COLLECTION): play it.
@@ -647,29 +652,103 @@ pub struct EpDrag {
     pub list: Option<Rect>,
     pub focus: Option<(usize, Rect)>,
     pub right: Option<(usize, Pos2)>,
-    /// Set to the trailer item's rectangle when it is drawn (UX-TRAILER-BTN, the layout line).
+    /// Set to the current trailer item's rectangle when it is drawn (UX-TRAILER-BTN,
+    /// UX-TRAILER-LIST, the layout line).
     pub trailer: Option<Rect>,
 }
 
-/// The "預告及更多資訊" section from `top` (UX-TRAILER-BTN): heading, then one item, a
-/// thumbnail (no image: the placeholder with a play mark) and its title. `focused`: the
-/// keyboard focus ring. Returns the item's rectangle and whether it was clicked.
-fn draw_trailer(ui: &mut egui::Ui, left: f32, top: f32, focused: bool) -> (Rect, bool) {
+/// Columns of the trailer items in a section `width` wide (`docs/design/UX-TRAILER-LIST.md`
+/// 1.1): as many 242 wide items as fit, at most `TRAILER_COLS`, at least 1.
+pub fn trailer_cols(width: f32) -> usize {
+    (((width + TRAILER_COL_GAP) / (TRAILER_W + TRAILER_COL_GAP)).floor() as usize).clamp(1, TRAILER_COLS)
+}
+
+/// Height of the trailer section with `n` items, `width` wide (design 1.3). One row:
+/// `TRAILER_SECTION_H`, as UX-TRAILER-BTN. 0 with no item.
+pub fn trailer_section_h(n: usize, width: f32) -> f32 {
+    if n == 0 {
+        return 0.0;
+    }
+    let rows = n.div_ceil(trailer_cols(width)) as f32;
+    TRAILER_SECTION_H + (rows - 1.0) * (TRAILER_ITEM_H + TRAILER_ROW_GAP)
+}
+
+/// The rectangle of trailer item `i` (thumbnail and title) of a section drawn from (`left`,
+/// `top`), `width` wide (design 1.1).
+pub fn trailer_rect(i: usize, left: f32, top: f32, width: f32) -> Rect {
+    let cols = trailer_cols(width);
+    let (row, col) = ((i / cols) as f32, (i % cols) as f32);
+    let min = Pos2::new(left + col * (TRAILER_W + TRAILER_COL_GAP), top + TRAILER_GAP + TRAILER_HEADING_H + TRAILER_GAP + row * (TRAILER_ITEM_H + TRAILER_ROW_GAP));
+    Rect::from_min_size(min, Vec2::new(TRAILER_W, TRAILER_ITEM_H))
+}
+
+/// The length at the top right of a trailer thumbnail (design 1.2): `length_text`, at least
+/// "1 分鐘". None without a length.
+pub fn trailer_length_text(t: &crate::catalog::Trailer) -> Option<String> {
+    t.runtime_s.filter(|&s| s > 0).map(|s| length_text(s.max(30)))
+}
+
+/// The "預告及更多資訊" section from `top` (UX-TRAILER-BTN, UX-TRAILER-LIST): heading, then the
+/// items in rows (`trailer_rect`). Each item: a thumbnail (the picture, else the placeholder) with
+/// a play mark and the length, then its title ("預告片" without one). `focus`: the item with the
+/// keyboard focus ring. Returns each item's rectangle and the item clicked.
+#[allow(clippy::too_many_arguments)]
+fn draw_trailers(
+    ui: &mut egui::Ui,
+    clip: Rect,
+    left: f32,
+    top: f32,
+    width: f32,
+    d: &DetailsState,
+    focus: Option<usize>,
+    tex: &mut dyn FnMut(&egui::Context, &TitleKey, &Image) -> Option<egui::TextureId>,
+) -> (Vec<Rect>, Option<usize>) {
+    use crate::theme::similar::{CORNER_BG, CORNER_MARGIN, CORNER_PAD, FONT_CORNER, RADIUS_CORNER};
     let p = ui.painter().clone();
     let y = top + TRAILER_GAP;
     p.text(Pos2::new(left, y + TRAILER_HEADING_H / 2.0), Align2::LEFT_CENTER, "預告及更多資訊", FontId::proportional(FONT_TRAILER_HEADING), Color32::WHITE);
-    let thumb = Rect::from_min_size(Pos2::new(left, y + TRAILER_HEADING_H + TRAILER_GAP), Vec2::new(TRAILER_W, TRAILER_H));
-    let item = Rect::from_min_max(thumb.min, Pos2::new(thumb.right(), thumb.bottom() + TRAILER_TITLE_GAP + TRAILER_TITLE_H));
-    let clicked = ui.interact(item, egui::Id::unique("details-trailer"), Sense::click()).clicked();
-    p.rect_filled(thumb, RADIUS_STILL, STILL_BG);
-    // A play mark in the middle (neutral colours, no logo).
-    let c = thumb.center();
-    p.add(egui::Shape::convex_polygon(vec![Pos2::new(c.x - 12.0, c.y - 16.0), Pos2::new(c.x + 16.0, c.y), Pos2::new(c.x - 12.0, c.y + 16.0)], Color32::WHITE, Stroke::NONE));
-    p.text(Pos2::new(left, thumb.bottom() + TRAILER_TITLE_GAP), Align2::LEFT_TOP, "預告片", FontId::proportional(FONT_TRAILER_TITLE), Color32::WHITE);
-    if focused {
-        p.rect_stroke(item.expand(4.0), RADIUS_BUTTON_FOCUS, Stroke::new(2.0, ACCENT), StrokeKind::Outside);
+    let mut rects = Vec::with_capacity(d.trailers.len());
+    let mut clicked = None;
+    for (i, t) in d.trailers.iter().enumerate() {
+        let item = trailer_rect(i, left, top, width);
+        rects.push(item);
+        if !clip.intersects(item.expand(6.0)) {
+            continue;
+        }
+        let thumb = Rect::from_min_size(item.min, Vec2::new(TRAILER_W, TRAILER_H));
+        // The first item keeps the id of UX-TRAILER-BTN.
+        let id = if i == 0 { egui::Id::unique("details-trailer") } else { egui::Id::unique(("details-trailer", i)) };
+        if ui.interact(item, id, Sense::click()).clicked() {
+            clicked = Some(i);
+        }
+        match t.image.as_ref().and_then(|img| tex(ui.ctx(), &TitleKey::new(d.key.service, t.id.clone()), img)) {
+            Some(tx) => {
+                p.image(tx, thumb, cover_uv(thumb), Color32::WHITE);
+            }
+            None => {
+                p.rect_filled(thumb, RADIUS_STILL, STILL_BG);
+            }
+        }
+        // A play mark in the middle (neutral colours, no logo).
+        let c = thumb.center();
+        p.add(egui::Shape::convex_polygon(vec![Pos2::new(c.x - 12.0, c.y - 16.0), Pos2::new(c.x + 16.0, c.y), Pos2::new(c.x - 12.0, c.y + 16.0)], Color32::WHITE, Stroke::NONE));
+        if let Some(text) = trailer_length_text(t) {
+            let g = p.layout_no_wrap(text, FontId::proportional(FONT_CORNER), Color32::WHITE);
+            let size = g.size() + Vec2::new(2.0 * CORNER_PAD, 4.0);
+            let b = Rect::from_min_size(Pos2::new(thumb.right() - CORNER_MARGIN - size.x, thumb.top() + CORNER_MARGIN), size);
+            p.rect_filled(b, RADIUS_CORNER, CORNER_BG);
+            p.galley(b.center() - g.size() / 2.0, g, Color32::WHITE);
+        }
+        let title = t.title.as_deref().map(str::trim).filter(|x| !x.is_empty()).unwrap_or("預告片");
+        let mut job = egui::text::LayoutJob::simple_singleline(title.to_string(), FontId::proportional(FONT_TRAILER_TITLE), Color32::WHITE);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(TRAILER_W);
+        let g = ui.fonts_mut(|f| f.layout_job(job));
+        p.galley(Pos2::new(item.left(), thumb.bottom() + TRAILER_TITLE_GAP), g, Color32::WHITE);
+        if focus == Some(i) {
+            p.rect_stroke(item.expand(4.0), RADIUS_BUTTON_FOCUS, Stroke::new(2.0, ACCENT), StrokeKind::Outside);
+        }
     }
-    (item, clicked)
+    (rects, clicked)
 }
 
 /// What `draw_details` drew: the 我的清單 button, and the `[ui] layout details` line (no title
@@ -1227,16 +1306,18 @@ fn below(
     hit: &mut Option<Hit>,
     layout: &mut Vec<String>,
 ) -> f32 {
-    if d.trailer_id.is_some() {
-        let (r, clicked) = draw_trailer(ui, left, y, d.trailer_focus);
+    let width = panel.right() - MARGIN - left;
+    if !d.trailers.is_empty() {
+        let at = d.trailer_at.min(d.trailers.len() - 1);
+        let (rects, clicked) = draw_trailers(ui, panel, left, y, width, d, d.trailer_focus.then_some(at), tex);
+        let r = rects[at];
         drag.trailer = Some(r);
         fit.trailer = Some((r.top() - top, r.bottom() - top));
-        if clicked {
-            *hit = Some(Hit::Trailer);
+        if let Some(i) = clicked {
+            *hit = Some(Hit::Trailer(i));
         }
-        y += TRAILER_SECTION_H;
+        y += trailer_section_h(d.trailers.len(), width);
     }
-    let width = panel.right() - MARGIN - left;
     // 選集 (UX-DETAIL-COLLECTION, REQ-UX-081): a movie's series, the cards of 類似影片.
     let (series, cards) = collection(d).map_or(("", &[][..]), |c| (c.name.as_str(), &c.cards[..]));
     let c = crate::browse_similar::draw_section(ui, panel, left, y, width, d.key.service, Section::Collection(series), cards, tex);
@@ -1309,11 +1390,11 @@ fn apply(m: &mut Model, hit: Option<Hit>, now: Instant, shown: Shown) -> Shown {
             }
         }
         Some(Hit::Episode(i)) => m.request_play(Some(i), now),
-        Some(Hit::Trailer) => {
+        Some(Hit::Trailer(i)) => {
             if let Some(d) = m.details.as_mut() {
                 d.more_focus = false;
             }
-            m.trailer_press(now);
+            m.trailer_press_at(i, now);
         }
         Some(Hit::Similar(i)) => m.similar_open(i, now),
         Some(Hit::Collection(i)) => m.collection_play(i, now),
@@ -1716,6 +1797,25 @@ mod tests {
         assert_eq!(small.rows_in_view(0, n), None);
         assert_eq!(fit.heading_line(), 2);
         assert_eq!(PageFit::default().rows_in_view(0, 0), None);
+    }
+
+    /// UX-TRAILER-LIST design 1: 3 columns of 242 with 20 between them in 936; one row is
+    /// the section of UX-TRAILER-BTN; 4 items are 3 and 1, the last row left; a narrow
+    /// section has fewer columns; the length text.
+    #[test]
+    fn trailer_grid() {
+        assert_eq!((trailer_cols(936.0), trailer_cols(766.0), trailer_cols(765.0), trailer_cols(100.0)), (3, 3, 2, 1));
+        assert_eq!(trailer_section_h(0, 936.0), 0.0);
+        assert_eq!(trailer_section_h(1, 936.0), TRAILER_SECTION_H);
+        assert_eq!(trailer_section_h(3, 936.0), TRAILER_SECTION_H);
+        assert_eq!(trailer_section_h(4, 936.0), TRAILER_SECTION_H + TRAILER_ITEM_H + TRAILER_ROW_GAP);
+        assert_eq!(TRAILER_SECTION_H, 224.0);
+        let r: Vec<Rect> = (0..4).map(|i| trailer_rect(i, 32.0, 100.0, 936.0)).collect();
+        assert_eq!((r[0].left(), r[0].top(), r[0].width(), r[0].height()), (32.0, 100.0 + 12.0 + 35.0 + 12.0, 242.0, 165.0));
+        assert_eq!((r[1].left(), r[2].left()), (32.0 + 262.0, 32.0 + 524.0));
+        assert_eq!((r[3].left(), r[3].top()), (32.0, r[0].top() + 165.0 + 16.0));
+        let t = |s: Option<u32>| trailer_length_text(&crate::catalog::Trailer { runtime_s: s, ..Default::default() });
+        assert_eq!((t(Some(108)), t(Some(25)), t(Some(3725)), t(None), t(Some(0))), (Some("2 分鐘".into()), Some("1 分鐘".into()), Some("1 小時 2 分鐘".into()), None, None));
     }
 
     /// 720 high (PR #388 review N4): the trailer item of a show and of a movie can be seen or

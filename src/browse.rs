@@ -7896,7 +7896,7 @@ mod tests {
         for how in ["drag", "pad", "drag+wheel"] {
             let mut app = wheel_app();
             let t0 = Instant::now();
-            let (p, _) = home_card(&mut app, t0);
+            ui_pass(&mut app, vec![], t0);
             let mut t = t0;
             if how == "pad" {
                 ui_pass(&mut app, vec![moved(640.0, 650.0), pan(egui::TouchPhase::Start, 0.0, 0.0)], t);
@@ -7921,7 +7921,9 @@ mod tests {
                 assert!(app.scroll.page.flinging(), "{how}: the notch goes on");
             }
             let t = at(t, 200);
-            let (p, _) = (p, home_card(&mut app, t));
+            // A card under the pointer at the press (review N2 of PR #437): no details page all
+            // the same.
+            let (p, _) = home_card(&mut app, t);
             ui_pass(&mut app, vec![moved(p.x, p.y), button(p.x, p.y, true)], t);
             assert!(!app.scroll.page.flinging(), "{how}");
             assert!(logged(&app, "fling stop src=drag"), "{how}: {:?}", app.model.logs);
@@ -8000,6 +8002,63 @@ mod tests {
         assert!(app.model.play.is_none());
         ui_pass(&mut app, vec![button(p.x, p.y, false)], at(t, 60));
         assert!(app.model.play.is_some(), "the play button plays: {:?}", app.model.logs);
+    }
+
+    /// Review N3 of PR #437: on the details page of a show, a press on an episode line while the
+    /// wheel inertia moves the page, no move, release. The press aligns the page to a whole line
+    /// in `STEP`, so another line is under the pointer at the release; the episode pressed plays.
+    #[test]
+    fn fling_click_wheel_episode_after_align() {
+        use crate::theme::detail::EP_H;
+        let f = fake();
+        let (mut app, _tx) = start_app();
+        let (m, t) = ready_model(&f);
+        app.model = m;
+        let show = f.search("接力測試", 0).unwrap().items.remove(0);
+        app.model.open_details(ServiceId::Netflix, show, t);
+        settle(&mut app.model, &f, t);
+        assert_eq!(app.model.page(), PageKind::Details);
+        let t0 = Instant::now();
+        ui_pass(&mut app, vec![], t0);
+        ui_pass(&mut app, vec![notch_down()], t0);
+        assert!(app.scroll.ep.flinging(), "the page scrolls");
+        // A line's rectangle as drawn by the pass before the last (`read_response`): each check
+        // draws 2 passes at the same time.
+        let ep_rect = |app: &App, i: usize| app.ctx.read_response(egui::Id::unique(("episode", i))).map(|r| r.rect);
+        // A time with the page past half a line: the press aligns it on to the next line, up by
+        // `shift` points.
+        let (mut t, mut shift) = (t0, 0.0);
+        for ms in (100..700).step_by(20) {
+            t = at(t0, ms);
+            let e = app.scroll.ep.pos(t);
+            shift = (e.round() - e) * EP_H;
+            if shift > 20.0 {
+                break;
+            }
+        }
+        assert!(shift > 20.0, "{shift}");
+        ui_pass(&mut app, vec![], t);
+        ui_pass(&mut app, vec![], t);
+        let n = app.model.details.as_ref().unwrap().episodes.len();
+        // A line fully in view with a line after it.
+        let k = (0..n).find(|&i| i + 1 < n && ep_rect(&app, i).is_some_and(|r| r.top() > 100.0 && r.bottom() < 700.0)).expect("a line in view");
+        let r = ep_rect(&app, k).unwrap();
+        // Near its bottom: the line after it comes under the pointer when the page moves up.
+        let p = Pos2::new(r.center().x, r.bottom() - shift / 2.0);
+        ui_pass(&mut app, vec![moved(p.x, p.y), button(p.x, p.y, true)], t);
+        assert!(!app.scroll.ep.flinging() && app.scroll.ep.running(), "it aligns in STEP");
+        assert!(logged(&app, "fling stop src=wheel"), "{:?}", app.model.logs);
+        let tr = t + crate::theme::scroll::STEP + Duration::from_millis(50);
+        ui_pass(&mut app, vec![], tr);
+        ui_pass(&mut app, vec![], tr);
+        assert_eq!(app.scroll.ep.pos(tr), app.scroll.ep.target(), "aligned");
+        assert!(!ep_rect(&app, k).unwrap().contains(p), "another line under the pointer now");
+        assert!((0..n).any(|i| i != k && ep_rect(&app, i).is_some_and(|r| r.contains(p))));
+        assert!(app.model.play.is_none());
+        ui_pass(&mut app, vec![button(p.x, p.y, false)], tr);
+        let want = app.model.details.as_ref().unwrap().episodes[k].id.clone();
+        let req = app.model.play.as_ref().unwrap_or_else(|| panic!("no play: {:?}", app.model.logs));
+        assert_eq!(req.id.id, want, "the episode pressed, not the one under the release");
     }
 
     /// Lead decision 130 補充: a wheel notch during a fling of the page goes on at the fling's

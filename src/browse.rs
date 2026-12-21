@@ -181,6 +181,9 @@ struct FakeTitle {
     content: Option<String>,
     /// `trailer.content` (UX-TRAILER-BTN): what the trailer plays (`FakeSource::trailer_content`).
     trailer: Option<String>,
+    /// `trailer.id` (UX-TRAILER-BTN): only the Netflix fake (lead decision 125). Given by
+    /// `detail_more`, as the `DetailModal` of Netflix (DEF-TRAILER-NOID).
+    trailer_id: Option<String>,
     /// `similars` (UX-DETAIL-SIMILAR): ids of other titles of the fake, in order.
     similars: Vec<String>,
 }
@@ -335,7 +338,7 @@ impl FakeSource {
     /// The `trailer.content` of the title whose trailer id is `id` (UX-TRAILER-BTN): `clear`
     /// (public content without encryption) or `encrypted` (Sintel). None: no such trailer.
     pub fn trailer_content(&self, id: &str) -> Option<&str> {
-        self.titles.values().find(|t| t.details.extra.trailer_id.as_deref() == Some(id)).and_then(|t| t.trailer.as_deref())
+        self.titles.values().find(|t| t.trailer_id.as_deref() == Some(id)).and_then(|t| t.trailer.as_deref())
     }
 
     /// The Netflix fake of `dir`.
@@ -437,20 +440,20 @@ impl FakeSource {
                     season: seasons.iter().find(|(_, eps)| eps.iter().any(|e| e.id == id)).map(|(s, _)| s.number),
                     id,
                 }),
-                // REQ-UX-078 (UX-DETAIL-FILL): the info line texts of the fake. `trailer.id`
-                // (UX-TRAILER-BTN): only the Netflix fake (lead decision 125).
+                // REQ-UX-078 (UX-DETAIL-FILL): the info line texts of the fake.
                 extra: {
                     let text = |k: &str| t.get(k).and_then(Value::as_str).map(str::to_string);
                     let list = |k: &str| t.get(k).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
-                    Box::new(crate::catalog::DetailsExtra { kind_text: text("kind_text"), quality: text("quality"), maturity_reason: text("maturity_reason"), cast: list("cast"), genres: list("genres"), traits: list("traits"), trailer_id: t.get("trailer").filter(|_| service == ServiceId::Netflix).and_then(|tr| jid(tr, "id")) })
+                    Box::new(crate::catalog::DetailsExtra { kind_text: text("kind_text"), quality: text("quality"), maturity_reason: text("maturity_reason"), cast: list("cast"), genres: list("genres"), traits: list("traits"), ..Default::default() })
                 },
             };
             let item = TitleRef { id: id.clone(), kind: card_kind, title, poster: img(t, "poster", 665, 375), runtime_s, bookmark_s: None };
             order.push(id.clone());
             let content = t.get("content").and_then(Value::as_str).map(str::to_string);
-            let trailer = details.extra.trailer_id.as_ref().map(|_| jstr(&t["trailer"], "content"));
+            let trailer_id = t.get("trailer").filter(|_| service == ServiceId::Netflix).and_then(|tr| jid(tr, "id"));
+            let trailer = trailer_id.as_ref().map(|_| jstr(&t["trailer"], "content"));
             let similars = t.get("similars").and_then(Value::as_array).into_iter().flatten().filter_map(jid_value).collect();
-            titles.insert(id, FakeTitle { item, details, seasons, content, trailer, similars });
+            titles.insert(id, FakeTitle { item, details, seasons, content, trailer, trailer_id, similars });
         }
         for (id, t) in &titles {
             if let Some(s) = t.similars.iter().find(|s| !titles.contains_key(*s)) {
@@ -849,26 +852,32 @@ impl Source for FakeSource {
         Ok(add)
     }
 
-    /// The `similars` of title `id` (UX-DETAIL-SIMILAR): each one's card item, the info texts of
-    /// its details (as `catalog::title_facts` gives them) and its synopsis. One line
-    /// `[fake] similars id=<id> n=<n>` per call (one call is one request of the real catalog).
-    /// Failure window op: `similars`.
-    fn similars(&self, id: &str) -> Res<Vec<Similar>> {
+    /// After the details of title `id` (DEF-TRAILER-NOID, DEF-SIMILAR-IDS), as Netflix: one
+    /// `DetailModal` (`[fake] detailmodal id=<id>`; the trailer id and the similar ids), then,
+    /// when there are similar ids, one similars request (`[fake] similars id=<id> n=<n>`): each
+    /// card's item, the info texts of its details (as `catalog::title_facts` gives them) and its
+    /// synopsis. One log line is one request of the real catalog. Failure window op: `similars`
+    /// (the `DetailModal`).
+    fn detail_more(&self, id: &str) -> Res<crate::catalog::DetailMore> {
         self.gate("similars")?;
-        let list: Vec<Similar> = self
-            .titles
-            .get(id)
-            .into_iter()
-            .flat_map(|t| &t.similars)
-            .filter_map(|s| self.titles.get(s))
+        eprintln!("[fake] detailmodal id={id}");
+        let t = self.titles.get(id);
+        let ids: Vec<&String> = t.into_iter().flat_map(|t| &t.similars).collect();
+        let list: Vec<Similar> = ids
+            .iter()
+            .filter_map(|s| self.titles.get(*s))
             .map(|t| {
                 let (d, e) = (&t.details, &t.details.extra);
-                let facts = crate::catalog::TitleFacts { year: d.year, maturity: d.maturity.clone(), maturity_reason: e.maturity_reason.clone(), quality: e.quality.clone(), kind_text: e.kind_text.clone() };
+                let facts = crate::catalog::TitleFacts { year: d.year, maturity: d.maturity.clone(), maturity_reason: e.maturity_reason.clone(), quality: e.quality.clone(), kind_text: e.kind_text.clone(), runtime_s: d.runtime_s };
                 Similar { item: t.item.clone(), facts, synopsis: Some(d.synopsis.clone()).filter(|s| !s.is_empty()) }
             })
             .collect();
-        eprintln!("[fake] similars id={id} n={}", list.len());
-        Ok(list)
+        if ids.is_empty() {
+            eprintln!("[fake] similars not sent: no similars");
+        } else {
+            eprintln!("[fake] similars id={id} n={}", list.len());
+        }
+        Ok(crate::catalog::DetailMore { modal: None, trailer_id: t.and_then(|t| t.trailer_id.clone()), similars: Ok(list) })
     }
 }
 
@@ -981,9 +990,9 @@ impl Source for Injected {
         self.gate("list")?;
         self.inner.set_in_list(id, add)
     }
-    fn similars(&self, id: &str) -> Res<Vec<Similar>> {
+    fn detail_more(&self, id: &str) -> Res<crate::catalog::DetailMore> {
         self.gate("similars")?;
-        self.inner.similars(id)
+        self.inner.detail_more(id)
     }
 }
 
@@ -1012,8 +1021,9 @@ pub enum Job {
     /// Add `item` to my list (`add`) or remove it (UX-MYLIST, `Source::set_in_list`). Not in a
     /// lane, as `Current`: one per press of the button (the button waits for the reply).
     List { service: ServiceId, item: TitleRef, add: bool },
-    /// The "類似影片" of the details page's title (UX-DETAIL-SIMILAR, `Source::similars`): sent
-    /// once the details are there. Its own lane; the generation of the details page.
+    /// What the details page gets after its details (`Source::detail_more`): the trailer id
+    /// (DEF-TRAILER-NOID) and the "類似影片" (UX-DETAIL-SIMILAR). Sent once the details are there.
+    /// Its own lane; the generation of the details page.
     Similars(TitleKey),
 }
 
@@ -1122,7 +1132,7 @@ pub enum Reply {
     Current(Res<Vec<(String, CurrentEp)>>),
     /// Whether the title is in my list after the change (UX-MYLIST).
     List(Res<bool>),
-    Similars(Res<Vec<Similar>>),
+    Similars(Res<crate::catalog::DetailMore>),
 }
 
 /// A finished request: the job, the generation it was sent with, and the result.
@@ -1145,7 +1155,7 @@ pub(crate) fn run_job(src: &dyn Source, job: &Job) -> Reply {
         Job::PageRow { row, from, .. } => Reply::Row(src.row_op(row, *from, HOME_ROWS, PER_ROW)),
         Job::Current { ids, .. } => Reply::Current(src.current(ids)),
         Job::List { item, add, .. } => Reply::List(src.set_in_list(&item.id, *add)),
-        Job::Similars(k) => Reply::Similars(src.similars(&k.id)),
+        Job::Similars(k) => Reply::Similars(src.detail_more(&k.id)),
     }
 }
 
@@ -1554,6 +1564,9 @@ pub struct DetailsState {
     pub direct: bool,
     /// The "類似影片" section (UX-DETAIL-SIMILAR, `browse_similar`).
     pub similar: crate::browse_similar::Similars,
+    /// The `DetailModal` of the title (Netflix, DEF-TRAILER-NOID), kept for the later readers
+    /// (UX-DETAIL-COLLECTION part 2, lead decision 139). None: not there yet, failed, or none.
+    pub modal: Option<crate::catalog::DetailModal>,
 }
 
 impl DetailsState {
@@ -1979,7 +1992,7 @@ impl Model {
             (Job::PageRow { service, index, from, .. }, Reply::Row(r)) => self.row_done(service, index, from, r, now),
             (Job::Current { service, ids }, Reply::Current(r)) => self.current_done(service, ids, r, now),
             (Job::List { service, item, add }, Reply::List(r)) => self.list_done(service, item, add, r, now),
-            (Job::Similars(k), Reply::Similars(r)) => self.similars_done(k, r, now),
+            (Job::Similars(k), Reply::Similars(r)) => self.detail_more_done(k, r, now),
             (j, r) => self.log(now, format!("reply does not match its job: {j:?} {r:?}")),
         }
     }
@@ -2377,7 +2390,6 @@ impl Model {
             }
         };
         if trailer_line {
-            self.trailer_detail_log();
             self.similars_request(now);
         }
         self.log(now, line);
@@ -3213,6 +3225,7 @@ impl Model {
             trailer_focus: false,
             direct,
             similar: crate::browse_similar::Similars::NotAsked,
+            modal: None,
         });
         self.send(Job::Details(id.clone()), false);
         if show {

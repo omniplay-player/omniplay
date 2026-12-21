@@ -218,8 +218,9 @@ pub struct DetailsExtra {
     pub cast: Vec<String>,
     pub genres: Vec<String>,
     pub traits: Vec<String>,
-    /// The trailer id (UX-TRAILER-BTN, REQ-UX-072, lead decision 119): Netflix Falcor
-    /// `promoVideo.id` of the details request. None: no trailer (the details page shows no
+    /// The trailer id (UX-TRAILER-BTN, REQ-UX-072; DEF-TRAILER-NOID lead decision 138): the
+    /// `promoVideo.id` of the GraphQL `DetailModal` reply, set when that reply arrives (the
+    /// Falcor details request does not carry it). None: no trailer (the details page shows no
     /// "預告及更多資訊" section). Never logged. Here, not in `Details`: the box keeps
     /// `browse::Reply` small.
     pub trailer_id: Option<String>,
@@ -257,6 +258,32 @@ pub struct Similar {
     pub item: TitleRef,
     pub facts: TitleFacts,
     pub synopsis: Option<String>,
+}
+
+/// The GraphQL `DetailModal` of a title (DEF-TRAILER-NOID lead decision 138, DEF-SIMILAR-IDS
+/// lead decision 140): `data.unifiedEntities[0]`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DetailModal {
+    /// `promoVideo.id`, a positive whole number. None: no trailer.
+    pub trailer_id: Option<String>,
+    /// `similars[].videoId` as strings, in answer order: the `ids` of `VideoDetailsModalSimilars`.
+    pub similar_ids: Vec<String>,
+    /// `unifiedEntities[0]` as given, kept for later readers (UX-DETAIL-COLLECTION part 2,
+    /// `titleGroupMemberships`, lead decision 139). Never logged.
+    pub entity: Value,
+}
+
+/// What a details page gets after its details (`Source::detail_more`): the trailer id and the
+/// "類似影片" (UX-DETAIL-SIMILAR). Netflix: `DetailModal`, then `VideoDetailsModalSimilars` with
+/// its similar ids.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DetailMore {
+    /// The `DetailModal` as read (Netflix). None: the service has none.
+    pub modal: Option<DetailModal>,
+    /// `DetailModal::trailer_id`, or the fake's trailer.
+    pub trailer_id: Option<String>,
+    /// The cards. `Err`: the similars request failed (the trailer stays).
+    pub similars: Result<Vec<Similar>, CatalogError>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1082,7 +1109,7 @@ impl Catalog {
         };
         let fields = [
             "title", "summary", "synopsis", "releaseYear", "maturity", "runtime", "seasonCount", "episodeCount",
-            "bookmarkPosition", "creditsOffset", "requestId", "trackIds", "promoVideo", "numSeasonsLabel", "delivery",
+            "bookmarkPosition", "creditsOffset", "requestId", "trackIds", "numSeasonsLabel", "delivery",
         ];
         // `current`: the show's current episode (UX-DETAILS). **[不確定]** The web client asks for
         // `["videos",<id>,"current",...]` (docs/qa/R-UXDATA-obs.md line 109); its `summary` is
@@ -1127,7 +1154,6 @@ impl Catalog {
                 kind_text: facts.kind_text,
                 quality: facts.quality,
                 maturity_reason: facts.maturity_reason,
-                trailer_id: promo_video_id(field(&g, v, "promoVideo")),
                 ..Default::default()
             }),
         };
@@ -1308,34 +1334,64 @@ impl Catalog {
         Ok(self.titles_in("search", &g, ids))
     }
 
-    /// The "類似影片" of title `id` (UX-DETAIL-SIMILAR, REQ-UX-012, lead decision 74 way A): one
-    /// GraphQL `VideoDetailsModalSimilars`, the request the web UI sends when it opens a details
-    /// page. Not cached: one request per details page. HTTP 404 or 401 re-reads `/browse` and
-    /// tries once more, as `search_ids`. Logs one line of key names (`similars_diag`).
-    pub fn similars(&self, id: u64) -> Res<Vec<Similar>> {
+    /// One web UI GraphQL persisted query (`op`, JSON `body`) with the headers of `gql_headers`.
+    /// HTTP 404 or 401 re-reads `/browse` and tries once more, as `search_ids`. Returns the
+    /// answer text of HTTP 200. `what`: the request name in logs and errors.
+    fn persisted(&self, what: &str, op: &str, body: &str) -> Res<String> {
+        let mut refreshed = false;
+        loop {
+            let headers = gql_headers(&msl::read_site(&self.site), &self.cookies, op);
+            let (code, text) = self.post_retry(what, catalog_gql::URL, &headers, body)?;
+            match code {
+                200 => return Ok(text),
+                401 | 404 if !refreshed => {
+                    (self.log)(&format!("[catalog] {what}: GraphQL HTTP {code}, reading /browse again"));
+                    self.refresh_site()?;
+                    refreshed = true;
+                }
+                c => return Err(CatalogError::Api(format!("{what}: GraphQL HTTP {c}"))),
+            }
+        }
+    }
+
+    /// The GraphQL `DetailModal` of title `id` (DEF-TRAILER-NOID lead decision 138): the request
+    /// the web UI sends first when it opens a details page. Not cached. Logs one line of key names
+    /// (`parse_detail_modal`).
+    pub fn detail_modal(&self, id: u64) -> Res<DetailModal> {
+        let text = self.persisted("detailmodal", DETAIL_MODAL_OPERATION, &detail_modal_body(id))?;
+        let (m, diag) = parse_detail_modal(&text)?;
+        (self.log)(&diag);
+        Ok(m)
+    }
+
+    /// The "類似影片" of a details page (UX-DETAIL-SIMILAR, REQ-UX-012, lead decision 74 way A,
+    /// DEF-SIMILAR-IDS lead decision 140): one GraphQL `VideoDetailsModalSimilars` with `ids`, the
+    /// `similars[].videoId` of the title's `DetailModal` in its order. Not cached. Logs one line of
+    /// key names (`parse_similars`).
+    pub fn similars(&self, ids: &[String]) -> Res<Vec<Similar>> {
         let kids = {
             let guid = msl::read_site(&self.site).profile_guid.clone();
             self.lock().kids_ids.contains(&guid)
         };
-        let body = similars_body(id, kids);
-        let mut refreshed = false;
-        loop {
-            let headers = similars_headers(&msl::read_site(&self.site), &self.cookies);
-            let (code, text) = self.post_retry("similars", catalog_gql::URL, &headers, &body)?;
-            match code {
-                200 => {
-                    let (items, diag) = parse_similars(&text)?;
-                    (self.log)(&diag);
-                    return Ok(items);
-                }
-                401 | 404 if !refreshed => {
-                    (self.log)(&format!("[catalog] similars: GraphQL HTTP {code}, reading /browse again"));
-                    self.refresh_site()?;
-                    refreshed = true;
-                }
-                c => return Err(CatalogError::Api(format!("similars: GraphQL HTTP {c}"))),
-            }
-        }
+        let text = self.persisted("similars", SIMILARS_OPERATION, &similars_body(ids, kids))?;
+        let (items, diag) = parse_similars(&text)?;
+        (self.log)(&diag);
+        Ok(items)
+    }
+
+    /// What a details page of title `id` gets after its details (`Source::detail_more`):
+    /// `DetailModal`, then, when it has similar ids, `VideoDetailsModalSimilars` with them. A
+    /// failed `DetailModal` is the error (no trailer, no similars request). No similar ids: no
+    /// similars request, one log line, no cards.
+    pub fn detail_more(&self, id: u64) -> Res<DetailMore> {
+        let modal = self.detail_modal(id)?;
+        let similars = if modal.similar_ids.is_empty() {
+            (self.log)("[catalog] similars not sent: the DetailModal has no similars");
+            Ok(Vec::new())
+        } else {
+            self.similars(&modal.similar_ids)
+        };
+        Ok(DetailMore { trailer_id: modal.trailer_id.clone(), modal: Some(modal), similars })
     }
 
     /// The `continueWatching` row of the current home (fetched if needed), with its first page.
@@ -1691,12 +1747,11 @@ fn num(v: Option<&Value>) -> Option<u64> {
     v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok()))
 }
 
-/// The trailer id of a Falcor `promoVideo` value (UX-TRAILER-BTN, lead decision 119): its `id`,
-/// a positive whole number. **[不確定]** The value's shape in the Falcor reply is not observed
-/// yet (the field name comes from the reference add-on, `docs/catalog/api.md` 2.5); anything
-/// else is no trailer.
+/// The trailer id of a `DetailModal` `promoVideo` value (UX-TRAILER-BTN, DEF-TRAILER-NOID lead
+/// decision 138): its `id`, a positive whole JSON number (NF-OBS-DM138 item 4). Anything else
+/// (a string id included) is no trailer.
 fn promo_video_id(v: Option<&Value>) -> Option<String> {
-    num(v?.get("id")).filter(|&n| n > 0).map(|n| n.to_string())
+    v?.get("id")?.as_u64().filter(|&n| n > 0).map(|n| n.to_string())
 }
 
 /// A non-negative count or time in seconds (-1 and missing: None).
@@ -1743,6 +1798,9 @@ pub struct TitleFacts {
     pub quality: Option<String>,
     /// `numSeasonsLabel` as given, e.g. "迷你影集".
     pub kind_text: Option<String>,
+    /// Length in seconds, above 0: GraphQL `displayRuntimeSec` (DEF-SIMILAR-IDS, the key of the
+    /// web UI), else Falcor `runtime`.
+    pub runtime_s: Option<u32>,
 }
 
 /// `TitleFacts` of one node whose fields hold plain values or Falcor atoms.
@@ -1780,6 +1838,7 @@ fn title_facts_in(g: &Value, v: &Value) -> TitleFacts {
         maturity_reason,
         quality: hd.then(|| "高畫質".to_string()),
         kind_text: nonempty(field(g, v, "numSeasonsLabel")),
+        runtime_s: secs(field(g, v, "displayRuntimeSec")).or_else(|| secs(field(g, v, "runtime"))).filter(|&s| s > 0),
     }
 }
 
@@ -1791,19 +1850,20 @@ pub(crate) const SIMILARS_OPERATION: &str = "VideoDetailsModalSimilars";
 pub(crate) const SIMILARS_ID: &str = "a10fe1f8-67dd-433d-b9c5-71bcc06df2a1";
 pub(crate) const SIMILARS_VERSION: u32 = 102;
 
-/// JSON body of a `VideoDetailsModalSimilars` request for title `id`. The 6 `variables` keys
-/// are those of the web UI (NF-OBS-1220 item 49, names only). The values are **[不確定]**
-/// (docs/design/UX-DETAIL-SIMILAR.md section 7): `ids` the title id as a number (as Pinot
-/// `videoId`), `isKids` the current profile's `isKids`, the 2 switches true, `artworkContext`
-/// empty, `opaqueImageFormat` JPG (the format of the Falcor card pictures).
-pub(crate) fn similars_body(id: u64, kids: bool) -> String {
+/// JSON body of a `VideoDetailsModalSimilars` request for `ids` (strings, as the web UI sends the
+/// `DetailModal` similar ids, DEF-SIMILAR-IDS). The 6 `variables` keys are those of the web UI
+/// (NF-OBS-1220 item 49). Values: `enableEntityCapabilityStates` false as the web UI (lead
+/// decision 140); `isKids` the current profile's `isKids`; `artworkContext` empty;
+/// `opaqueImageFormat` JPG, not the web UI's WEBP: the poster decoder has no WEBP (lead, option
+/// B).
+pub(crate) fn similars_body(ids: &[String], kids: bool) -> String {
     json!({
         "operationName": SIMILARS_OPERATION,
         "variables": {
-            "enableEntityCapabilityStates": true,
+            "enableEntityCapabilityStates": false,
             "provideCanonicalEntityView": true,
             "artworkContext": {},
-            "ids": [id],
+            "ids": ids,
             "isKids": kids,
             "opaqueImageFormat": "JPG"
         },
@@ -1812,14 +1872,76 @@ pub(crate) fn similars_body(id: u64, kids: bool) -> String {
     .to_string()
 }
 
-/// Headers of a `VideoDetailsModalSimilars` request: the web UI GraphQL headers of the search
-/// request with this operation name and the home as the originating URL (as
-/// `catalog_pinot::headers`). No new identity value (lead decision 56).
-fn similars_headers(site: &Site, cookies: &Cookies) -> Vec<(&'static str, String)> {
+/// GraphQL operation of the details data with the trailer id and the similar ids (lead decision
+/// 138, docs/qa/NF-OBS-DM138.md item 1).
+pub(crate) const DETAIL_MODAL_OPERATION: &str = "DetailModal";
+/// Persisted query of `DetailModal`: a constant of the web UI seen 2026-12-21 (NF-OBS-DM138 item
+/// 1). A new web UI build can drop it; the page then has no trailer and no similars.
+pub(crate) const DETAIL_MODAL_ID: &str = "42535bbd-83bd-4498-8534-02516dce0ca2";
+pub(crate) const DETAIL_MODAL_VERSION: u32 = 102;
+
+/// JSON body of a `DetailModal` request for title `id`: the 17 `variables` of the web UI with its
+/// values (NF-OBS-DM138 item 2), `unifiedEntityId` `"Video:<id>"`.
+pub(crate) fn detail_modal_body(id: u64) -> String {
+    json!({
+        "operationName": DETAIL_MODAL_OPERATION,
+        "variables": {
+            "enableEntityCapabilityStates": false,
+            "provideCanonicalEntityView": true,
+            "loceEnabled": true,
+            "includeUnlockButton": false,
+            "minimizeUnlockButtonEvidence": false,
+            "opaqueImageFormat": "WEBP",
+            "transparentImageFormat": "WEBP",
+            "videoMerchEnabled": true,
+            "fetchPromoVideoOverride": false,
+            "hasPromoVideoOverride": false,
+            "promoVideoId": 0,
+            "videoMerchContext": "BROWSE",
+            "isLiveEpisodic": false,
+            "includeCroppedLogo": false,
+            "artworkContext": {},
+            "textEvidenceUiContext": "ODP",
+            "unifiedEntityId": format!("Video:{id}")
+        },
+        "extensions": {"persistedQuery": {"id": DETAIL_MODAL_ID, "version": DETAIL_MODAL_VERSION}}
+    })
+    .to_string()
+}
+
+/// The `DetailModal` of an answer (`data.unifiedEntities[0]`), and the diagnostic line
+/// `[catalog] detailmodal keys=<sorted keys of the entity> promo=<yes|no>` (key names only, never
+/// a value or a title; `-`: no key). `promo=yes`: a trailer id was read. A GraphQL error or no
+/// entity is an error.
+pub(crate) fn parse_detail_modal(text: &str) -> Res<(DetailModal, String)> {
+    let v: Value = serde_json::from_str(text).map_err(|_| CatalogError::Parse("detailmodal: GraphQL answer is not JSON".into()))?;
+    if v.get("errors").and_then(Value::as_array).is_some_and(|e| !e.is_empty()) {
+        return Err(CatalogError::Api("detailmodal: GraphQL error".into()));
+    }
+    let e = v.pointer("/data/unifiedEntities/0").filter(|e| e.is_object()).ok_or_else(|| CatalogError::Parse("detailmodal: no data.unifiedEntities".into()))?;
+    let mut keys: Vec<&str> = e.as_object().map(|o| o.keys().map(String::as_str).collect()).unwrap_or_default();
+    keys.sort_unstable();
+    let trailer_id = promo_video_id(e.get("promoVideo"));
+    let similar_ids = e
+        .get("similars")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|x| x.get("videoId").and_then(|v| v.as_str().map(str::to_string).or_else(|| v.as_u64().map(|n| n.to_string()))))
+        .collect();
+    let diag = format!("[catalog] detailmodal keys={} promo={}", if keys.is_empty() { "-".to_string() } else { keys.join(",") }, if trailer_id.is_some() { "yes" } else { "no" });
+    Ok((DetailModal { trailer_id, similar_ids, entity: e.clone() }, diag))
+}
+
+/// Headers of a web UI GraphQL request with operation `op` (`VideoDetailsModalSimilars`,
+/// `DetailModal`): the headers of the search request with this operation name and the home as the
+/// originating URL (as `catalog_pinot::headers`). The 2 operations send the same header names
+/// (NF-OBS-DM138 item 5). No new identity value (lead decision 56).
+fn gql_headers(site: &Site, cookies: &Cookies, op: &str) -> Vec<(&'static str, String)> {
     let mut h = catalog_gql::headers(site, cookies, "");
     for (k, v) in h.iter_mut() {
         match *k {
-            "x-netflix.context.operation-name" => *v = SIMILARS_OPERATION.to_string(),
+            "x-netflix.context.operation-name" => *v = op.to_string(),
             "x-netflix.request.originating.url" => *v = msl::BROWSE_URL.to_string(),
             _ => {}
         }
@@ -1858,16 +1980,17 @@ fn similar_entity(e: &Value) -> Option<Similar> {
     let id = num(e.get("videoId"))?;
     let text = |x: Option<&Value>| x.and_then(|x| x.as_str().or_else(|| x.get("text").and_then(Value::as_str))).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
     let synopsis = text(e.get("contextualSynopsis")).or_else(|| text(e.get("synopsis")));
+    let facts = title_facts(e);
     Some(Similar {
         item: TitleRef {
             id: id.to_string(),
             kind,
             title: text(e.get("title")).unwrap_or_default(),
             poster: entity_image(e),
-            runtime_s: secs(e.get("runtimeSec")).or_else(|| secs(e.get("runtime"))).filter(|&s| s > 0),
+            runtime_s: facts.runtime_s,
             bookmark_s: None,
         },
-        facts: title_facts(e),
+        facts,
         synopsis,
     })
 }
@@ -2335,8 +2458,8 @@ impl service::Source for Catalog {
         let nums: Vec<u64> = ids.iter().filter_map(|id| service::netflix_id(id)).collect();
         Ok(Catalog::current(self, &nums)?.into_iter().map(|(id, c)| (id.to_string(), c)).collect())
     }
-    fn similars(&self, id: &str) -> Res<Vec<Similar>> {
-        Catalog::similars(self, source_id(id)?)
+    fn detail_more(&self, id: &str) -> Res<DetailMore> {
+        Catalog::detail_more(self, source_id(id)?)
     }
     /// 我的清單 only (UX-NAV-MY). No request.
     fn pages(&self) -> Vec<service::NavPage> {
@@ -3390,7 +3513,7 @@ mod tests {
     fn details_movie_and_episode() {
         let t = fake(|p| {
             let id = p[0][1][0].as_u64().unwrap();
-            assert!(p[0][2].as_array().unwrap().contains(&json!("promoVideo")), "the trailer id in the same request (lead decision 119)");
+            assert!(!p[0][2].as_array().unwrap().contains(&json!("promoVideo")), "no promoVideo in Falcor: DetailModal gives the trailer id (lead decision 138)");
             assert_eq!(p[1], json!(["videos", [id], "boxarts", "_1920x1080", "jpg"]));
             let kind = if id == 11111111 { "movie" } else { "episode" };
             ok(json!({"videos": {id.to_string(): {
@@ -3404,8 +3527,8 @@ mod tests {
                 "creditsOffset": atom(json!(5200)),
                 "requestId": atom(json!("req-1")),
                 "trackIds": atom(json!({"trackId_jaw": 14170286, "trackId_jawEpisode": 14170289})),
-                // UX-TRAILER-BTN: the movie has a trailer id; the episode's is not a number (no trailer).
-                "promoVideo": atom(if id == 11111111 { json!({"id": 81000001, "computeId": "c-1"}) } else { json!({"id": "not-a-number"}) }),
+                // DEF-TRAILER-NOID: a stray Falcor promoVideo is ignored (the trailer id comes from DetailModal).
+                "promoVideo": atom(json!({"id": 81000001, "computeId": "c-1"})),
                 "boxarts": {"_1920x1080": {"jpg": atom(json!({"url": "https://example.invalid/big.jpg?x=1"}))}}
             }}}))
         });
@@ -3429,11 +3552,11 @@ mod tests {
                 track_id: Some(14170286),
                 backdrop: Some(Image { url: "https://example.invalid/big.jpg?x=1".into(), width: 1920, height: 1080 }),
                 current_episode: None,
-                extra: Box::new(DetailsExtra { trailer_id: Some("81000001".into()), ..Default::default() }),
+                extra: Box::default(),
             }
         );
         let e = t.cat.details(22222301).unwrap();
-        assert_eq!((e.track_id, e.extra.trailer_id.clone()), (Some(14170289), None), "episode track id; a promoVideo id that is no number: no trailer");
+        assert_eq!((e.track_id, e.extra.trailer_id.clone()), (Some(14170289), None), "episode track id; no trailer id from Falcor");
         // Unknown id: no data.
         let t2 = fake(|_| ok(json!({"videos": {}})));
         assert_eq!(t2.cat.details(1), Err(CatalogError::Api("no data for video 1".into())));
@@ -3524,6 +3647,7 @@ mod tests {
             maturity_reason: Some("成癮物質、暴力".into()),
             quality: Some("高畫質".into()),
             kind_text: Some("迷你影集".into()),
+            runtime_s: None,
         };
         assert_eq!(title_facts(&entity), want);
         let falcor = json!({
@@ -3535,6 +3659,11 @@ mod tests {
         assert_eq!(title_facts(&falcor), want, "Falcor node, same values");
         let sd = json!({"playbackBadges": ["AUDIO_DESCRIPTION"], "contentAdvisory": {"certificationValue": "7+", "reasons": []}});
         assert_eq!(title_facts(&sd), TitleFacts { maturity: Some("7+".into()), ..Default::default() });
+        // DEF-SIMILAR-IDS: the length of a GraphQL movie is `displayRuntimeSec`, not `runtimeSec`.
+        assert_eq!(title_facts(&json!({"displayRuntimeSec": 7620, "runtimeSec": 1})).runtime_s, Some(7620));
+        assert_eq!(title_facts(&json!({"runtimeSec": 7620})).runtime_s, None);
+        assert_eq!(title_facts(&json!({"displayRuntimeSec": 0})).runtime_s, None);
+        assert_eq!(title_facts(&json!({"runtime": atom(json!(5400))})).runtime_s, Some(5400), "Falcor runtime");
     }
 
     /// DEF-NEXT-START-POS (REQ-UX-036): one request `["videos",<id>,"postplay"]`; only the next
@@ -3822,7 +3951,9 @@ mod tests {
                 let mut keys: Vec<&str> = b["variables"].as_object().unwrap().keys().map(String::as_str).collect();
                 keys.sort_unstable();
                 assert_eq!(keys, ["artworkContext", "enableEntityCapabilityStates", "ids", "isKids", "opaqueImageFormat", "provideCanonicalEntityView"]);
-                assert_eq!(b["variables"]["ids"], json!([81_205_851u64]));
+                assert_eq!(b["variables"]["ids"], json!(["7001", "7002"]), "the DetailModal similar ids, strings, in order");
+                // DEF-SIMILAR-IDS: the web UI value; the format stays JPG (lead, option B).
+                assert_eq!((&b["variables"]["enableEntityCapabilityStates"], &b["variables"]["opaqueImageFormat"]), (&json!(false), &json!("JPG")));
                 let mut bk: Vec<&str> = b.as_object().unwrap().keys().map(String::as_str).collect();
                 bk.sort_unstable();
                 assert_eq!(bk, ["extensions", "operationName", "variables"]);
@@ -3834,13 +3965,14 @@ mod tests {
             },
             |p| panic!("no Falcor request: {p:?}"),
         );
-        let got = t.cat.similars(81_205_851).unwrap();
+        let ids = ["7001".to_string(), "7002".to_string()];
+        let got = t.cat.similars(&ids).unwrap();
         assert_eq!(t.posts(), 1);
-        let ids: Vec<(&str, Kind)> = got.iter().map(|s| (s.item.id.as_str(), s.item.kind)).collect();
-        assert_eq!(ids, [("7001", Kind::Show), ("7002", Kind::Movie), ("7003", Kind::Movie)], "answer order, other kinds skipped");
+        let got_ids: Vec<(&str, Kind)> = got.iter().map(|s| (s.item.id.as_str(), s.item.kind)).collect();
+        assert_eq!(got_ids, [("7001", Kind::Show), ("7002", Kind::Movie), ("7003", Kind::Movie)], "answer order, other kinds skipped");
         let show = &got[0];
         assert_eq!(show.item.title, "Show 7001");
-        assert_eq!(show.facts, TitleFacts { year: Some(2024), maturity: Some("16+".into()), maturity_reason: Some("暴力、語言".into()), quality: Some("高畫質".into()), kind_text: Some("迷你影集".into()) });
+        assert_eq!(show.facts, TitleFacts { year: Some(2024), maturity: Some("16+".into()), maturity_reason: Some("暴力、語言".into()), quality: Some("高畫質".into()), kind_text: Some("迷你影集".into()), runtime_s: None });
         assert_eq!(show.synopsis.as_deref(), Some("Synopsis 7001"));
         assert_eq!(show.item.poster.as_ref().map(|i| (i.url.as_str(), i.width, i.height)), Some(("https://example.invalid/a/7001.jpg", 665, 375)));
         let movie = &got[1];
@@ -3854,15 +3986,12 @@ mod tests {
         let lines: Vec<String> = t.logs.lock().unwrap().iter().filter(|l| l.contains("similars")).cloned().collect();
         assert_eq!(lines, ["[catalog] similars n=3 keys=__typename,boxartHighRes,contentAdvisory,contextualSynopsis,latestYear,numSeasonsLabel,playbackBadges,title,videoId"]);
         // No cache: one request per details page.
-        t.cat.similars(81_205_851).unwrap();
+        t.cat.similars(&ids).unwrap();
         assert_eq!(t.posts(), 2);
         // A kids profile (from the last profile list): `isKids` true.
         t.cat.lock().kids_ids = vec!["GUID1".into()];
-        assert_eq!(t.cat.similars(81_205_851).unwrap().len(), 1, "the kids answer");
-        // The Source call: a string id; not a video id is an error, no request.
-        assert_eq!(service::Source::similars(&t.cat, "81205851").unwrap().len(), 1);
-        assert!(service::Source::similars(&t.cat, "x").is_err());
-        assert_eq!(t.posts(), 4);
+        assert_eq!(t.cat.similars(&ids).unwrap().len(), 1, "the kids answer");
+        assert_eq!(t.posts(), 3);
     }
 
     /// An answer of 3 cards and a game (kids: 1 card).
@@ -3879,7 +4008,7 @@ mod tests {
         json!({"data": {"entities": [
             show,
             {"__typename": "Game", "videoId": 9000, "title": "Game"},
-            {"__typename": "Movie", "videoId": "7002", "runtimeSec": 7620, "synopsis": "Plain 7002", "playbackBadges": []},
+            {"__typename": "Movie", "videoId": "7002", "displayRuntimeSec": 7620, "runtimeSec": 1, "synopsis": "Plain 7002", "playbackBadges": []},
             {"__typename": "Movie", "videoId": 7003},
             {"__typename": "Movie", "title": "no id"}
         ]}})
@@ -3899,7 +4028,7 @@ mod tests {
             assert!(!diag.contains(v), "{diag}");
         }
         let t = fake_gql(|_, _| Ok((500, String::new())), |p| panic!("no Falcor request: {p:?}"));
-        assert_eq!(t.cat.similars(1), Err(CatalogError::Api("similars: GraphQL HTTP 500".into())));
+        assert_eq!(t.cat.similars(&["1".to_string()]), Err(CatalogError::Api("similars: GraphQL HTTP 500".into())));
     }
 
     /// UX-DETAIL-SIMILAR: HTTP 404 re-reads `/browse` and sends the request once more.
@@ -3908,8 +4037,116 @@ mod tests {
         let n = Arc::new(AtomicUsize::new(0));
         let c = n.clone();
         let t = fake_gql(move |_, _| if c.fetch_add(1, Ordering::SeqCst) == 0 { Ok((404, String::new())) } else { Ok((200, similars_answer(true).to_string())) }, |p| panic!("{p:?}"));
-        assert_eq!(t.cat.similars(1).unwrap().len(), 1);
+        assert_eq!(t.cat.similars(&["1".to_string()]).unwrap().len(), 1);
         assert_eq!((t.posts(), t.sites.load(Ordering::SeqCst)), (2, 1));
+    }
+
+    /// A `DetailModal` answer: `promoVideo` (as given; None: no key) and `n` similars
+    /// (`videoId` strings "1001".."1000+n").
+    fn detail_modal_answer(promo: Option<Value>, n: usize) -> Value {
+        let mut e = json!({
+            "__typename": "Movie", "videoId": 83162991, "title": "Secret Title",
+            "similars": (1..=n).map(|i| json!({"__typename": "Movie", "videoId": (1000 + i).to_string()})).collect::<Vec<_>>(),
+            "titleGroupMemberships": []
+        });
+        if let Some(p) = promo {
+            e["promoVideo"] = p;
+        }
+        json!({"data": {"unifiedEntities": [e]}})
+    }
+
+    /// DEF-TRAILER-NOID (lead decision 138): the `DetailModal` request (operation, persisted query,
+    /// the 17 variables of NF-OBS-DM138 item 2 with their values, the headers of the web UI
+    /// GraphQL requests with its operation name) and the trailer id read from the answer.
+    #[test]
+    fn detail_modal_request() {
+        let t = fake_gql(
+            |b, h| {
+                assert_eq!(b["operationName"], "DetailModal");
+                assert_eq!(b["extensions"]["persistedQuery"], json!({"id": "42535bbd-83bd-4498-8534-02516dce0ca2", "version": 102}));
+                assert_eq!(
+                    b["variables"],
+                    json!({
+                        "enableEntityCapabilityStates": false, "provideCanonicalEntityView": true, "loceEnabled": true,
+                        "includeUnlockButton": false, "minimizeUnlockButtonEvidence": false, "opaqueImageFormat": "WEBP",
+                        "transparentImageFormat": "WEBP", "videoMerchEnabled": true, "fetchPromoVideoOverride": false,
+                        "hasPromoVideoOverride": false, "promoVideoId": 0, "videoMerchContext": "BROWSE", "isLiveEpisodic": false,
+                        "includeCroppedLogo": false, "artworkContext": {}, "textEvidenceUiContext": "ODP", "unifiedEntityId": "Video:83162991"
+                    })
+                );
+                assert_eq!(b["variables"].as_object().unwrap().len(), 17);
+                assert!(h.iter().any(|(k, v)| *k == "x-netflix.context.operation-name" && v == "DetailModal"));
+                assert!(h.iter().any(|(k, v)| *k == "x-netflix.request.originating.url" && v == msl::BROWSE_URL));
+                Ok((200, detail_modal_answer(Some(json!({"__typename": "PromoVideo", "computeId": "c", "id": 81000001, "offset": 0, "video": {"videoId": 81000001}})), 0).to_string()))
+            },
+            |p| panic!("no Falcor request: {p:?}"),
+        );
+        let m = t.cat.detail_modal(83_162_991).unwrap();
+        assert_eq!((m.trailer_id.as_deref(), m.similar_ids.len(), t.posts()), (Some("81000001"), 0, 1));
+        assert!(m.entity.get("titleGroupMemberships").is_some(), "the entity is kept (lead decision 139)");
+        let lines: Vec<String> = t.logs.lock().unwrap().iter().filter(|l| l.contains("detailmodal")).cloned().collect();
+        assert_eq!(lines, ["[catalog] detailmodal keys=__typename,promoVideo,similars,title,titleGroupMemberships,videoId promo=yes"]);
+    }
+
+    /// DEF-TRAILER-NOID: `promoVideo` missing, of the wrong type or with a bad id is no trailer;
+    /// a GraphQL error, no entity or not JSON is an error; the log has key names only.
+    #[test]
+    fn detail_modal_answers() {
+        let trailer = |v: Value| parse_detail_modal(&v.to_string()).map(|(m, d)| (m.trailer_id, d));
+        let (id, diag) = trailer(detail_modal_answer(None, 0)).unwrap();
+        assert_eq!(id, None);
+        assert!(diag.ends_with(" promo=no") && !diag.contains("Secret"), "{diag}");
+        for p in [json!("81000001"), json!({"id": "81000001"}), json!({"id": 0}), json!({"id": -5}), json!(null), json!({"video": {"videoId": 81000001}})] {
+            assert_eq!(trailer(detail_modal_answer(Some(p.clone()), 0)).unwrap().0, None, "{p}");
+        }
+        assert!(matches!(parse_detail_modal(r#"{"errors":[{"message":"Secret Title"}]}"#), Err(CatalogError::Api(m)) if !m.contains("Secret")));
+        assert!(matches!(parse_detail_modal(r#"{"data":{"unifiedEntities":[]}}"#), Err(CatalogError::Parse(_))));
+        assert!(matches!(parse_detail_modal("<html>"), Err(CatalogError::Parse(_))));
+    }
+
+    /// DEF-SIMILAR-IDS (lead decision 140): `detail_more` sends `DetailModal`, then
+    /// `VideoDetailsModalSimilars` with its 25 similar ids in the same order (2 requests, no
+    /// other). No similars: only the `DetailModal`, no cards. A failed `DetailModal`: an error,
+    /// no similars request.
+    #[test]
+    fn detail_more_requests() {
+        let sent = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let s2 = sent.clone();
+        let n = Arc::new(AtomicUsize::new(25));
+        let n2 = n.clone();
+        let t = fake_gql(
+            move |b, _| {
+                s2.lock().unwrap().push(b.clone());
+                match b["operationName"].as_str().unwrap() {
+                    "DetailModal" => Ok((200, detail_modal_answer(Some(json!({"id": 81000001})), n2.load(Ordering::SeqCst)).to_string())),
+                    _ => Ok((200, similars_answer(false).to_string())),
+                }
+            },
+            |p| panic!("no Falcor request: {p:?}"),
+        );
+        let m = service::Source::detail_more(&t.cat, "83162991").unwrap();
+        let want: Vec<String> = (1..=25).map(|i| (1000 + i).to_string()).collect();
+        {
+            let sent = sent.lock().unwrap();
+            let ops: Vec<&str> = sent.iter().map(|b| b["operationName"].as_str().unwrap()).collect();
+            assert_eq!(ops, ["DetailModal", "VideoDetailsModalSimilars"]);
+            assert_eq!(sent[1]["variables"]["ids"], json!(want));
+        }
+        assert_eq!((m.trailer_id.as_deref(), m.similars.map(|v| v.len())), (Some("81000001"), Ok(3)));
+        assert_eq!(m.modal.map(|x| x.similar_ids), Some(want));
+        // No similars: no similars request.
+        n.store(0, Ordering::SeqCst);
+        let m = t.cat.detail_more(83_162_991).unwrap();
+        assert_eq!((m.trailer_id.as_deref(), m.similars), (Some("81000001"), Ok(Vec::new())));
+        assert_eq!(t.posts(), 3);
+        assert!(t.logs.lock().unwrap().iter().any(|l| l == "[catalog] similars not sent: the DetailModal has no similars"));
+        // Not a video id: an error, no request.
+        assert!(service::Source::detail_more(&t.cat, "x").is_err());
+        assert_eq!(t.posts(), 3);
+        // A failed DetailModal: the error, no similars request.
+        let f = fake_gql(|_, _| Ok((500, String::new())), |p| panic!("{p:?}"));
+        assert_eq!(f.cat.detail_more(1), Err(CatalogError::Api("detailmodal: GraphQL HTTP 500".into())));
+        assert_eq!(f.posts(), 1);
     }
 
     /// A GraphQL search answer: `sections` of (typename, [(entity typename, videoId)]).

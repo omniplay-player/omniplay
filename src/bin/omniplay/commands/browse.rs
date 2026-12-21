@@ -328,8 +328,8 @@ impl Source for DisneyLazy {
     fn profiles(&self) -> Result<Vec<Profile>, ProfileError> {
         self.catalog()?.profiles()
     }
-    fn similars(&self, id: &str) -> Res<Vec<cat::Similar>> {
-        self.catalog()?.similars(id)
+    fn detail_more(&self, id: &str) -> Res<cat::DetailMore> {
+        self.catalog()?.detail_more(id)
     }
     /// `pin` is moved on; when the catalog cannot start, it is dropped (zeroed) here.
     fn switch_profile(&self, id: &str, pin: Option<Secret>) -> Result<(), ProfileError> {
@@ -462,9 +462,9 @@ impl Source for AuthExpired {
         self.gate()?;
         self.inner.page(kind, rows, per_row)
     }
-    fn similars(&self, id: &str) -> Res<Vec<cat::Similar>> {
+    fn detail_more(&self, id: &str) -> Res<cat::DetailMore> {
         self.gate()?;
-        self.inner.similars(id)
+        self.inner.detail_more(id)
     }
 }
 
@@ -605,8 +605,8 @@ impl Source for NetflixLogin {
     fn current(&self, ids: &[String]) -> Res<Vec<(String, cat::CurrentEp)>> {
         Source::current(self.catalog()?.as_ref(), ids)
     }
-    fn similars(&self, id: &str) -> Res<Vec<cat::Similar>> {
-        Source::similars(self.catalog()?.as_ref(), id)
+    fn detail_more(&self, id: &str) -> Res<cat::DetailMore> {
+        Source::detail_more(self.catalog()?.as_ref(), id)
     }
     /// UX-NAV-MY: no connect, no request (as `AuthExpired::pages`): the top bar shows 我的清單
     /// also before the first use and while the login is expired.
@@ -859,7 +859,7 @@ mod tests {
         assert_eq!(g.home(5, 5), Err(CatalogError::NotLoggedIn("disney")));
         assert_eq!(g.search("x", 0), Err(CatalogError::NotLoggedIn("disney")));
         // UX-DETAIL-SIMILAR: passed on behind the gate (the default would be an empty list).
-        assert_eq!(g.similars("x"), Err(CatalogError::NotLoggedIn("disney")));
+        assert_eq!(g.detail_more("x"), Err(CatalogError::NotLoggedIn("disney")));
         assert!(g.profiles().is_err());
         g.lift_if_changed();
         assert_eq!(g.home(5, 5), Err(CatalogError::NotLoggedIn("disney")));
@@ -930,7 +930,7 @@ mod tests {
         assert_eq!(nf.search("x", 0).err(), Some(CatalogError::Network));
         assert_eq!(n(), 2);
         // UX-DETAIL-SIMILAR: passed on to the catalog (the default would be an empty list).
-        assert_eq!(nf.similars("1").err(), Some(CatalogError::Network));
+        assert_eq!(nf.detail_more("1").err(), Some(CatalogError::Network));
         assert_eq!(n(), 3);
     }
 

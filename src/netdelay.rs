@@ -149,10 +149,11 @@ impl Source for Delayed {
         self.gate("current");
         self.inner.current(ids)
     }
-    /// A catalog request (UX-DETAIL-SIMILAR): delayed as the others.
-    fn similars(&self, id: &str) -> Res<Vec<crate::catalog::Similar>> {
+    /// The catalog requests after the details (UX-DETAIL-SIMILAR, DEF-TRAILER-NOID): delayed as
+    /// the others (op `similars`).
+    fn detail_more(&self, id: &str) -> Res<crate::catalog::DetailMore> {
         self.gate("similars");
-        self.inner.similars(id)
+        self.inner.detail_more(id)
     }
 }
 
@@ -235,9 +236,13 @@ mod tests {
         fn current(&self, ids: &[String]) -> Res<Vec<(String, crate::catalog::CurrentEp)>> {
             Ok(ids.iter().filter(|id| *id == "7").map(|id| (id.clone(), current_ep())).collect())
         }
-        fn similars(&self, id: &str) -> Res<Vec<crate::catalog::Similar>> {
-            Ok(if id == "7" { vec![similar()] } else { Vec::new() })
+        fn detail_more(&self, id: &str) -> Res<crate::catalog::DetailMore> {
+            Ok(more(id))
         }
+    }
+
+    fn more(id: &str) -> crate::catalog::DetailMore {
+        crate::catalog::DetailMore { modal: None, trailer_id: (id == "7").then(|| "9".into()), similars: Ok(if id == "7" { vec![similar()] } else { Vec::new() }) }
     }
 
     fn similar() -> crate::catalog::Similar {
@@ -245,17 +250,18 @@ mod tests {
         crate::catalog::Similar { item, facts: Default::default(), synopsis: None }
     }
 
-    /// UX-DETAIL-SIMILAR: `similars` of a wrapped source is the inner value (the default empty
-    /// result of the trait would hide the section), after the wait.
+    /// UX-DETAIL-SIMILAR, DEF-TRAILER-NOID: `detail_more` of a wrapped source is the inner value
+    /// (the default empty result of the trait would hide the section and the trailer), after the
+    /// wait.
     #[test]
     fn similars_passes_through() {
         let src: Arc<dyn Source> = Arc::new(Fixed);
         let d = Delay { start: 0.0, dur: 60.0, wait: Duration::from_millis(20), target: ServiceId::Netflix };
         let w = wrap(ServiceId::Netflix, src, Some(&d), Instant::now());
         let at = Instant::now();
-        assert_eq!(w.similars("7"), Ok(vec![similar()]));
+        assert_eq!(w.detail_more("7"), Ok(more("7")));
         assert!(at.elapsed() >= Duration::from_millis(20));
-        assert_eq!(w.similars("1"), Ok(Vec::new()));
+        assert_eq!(w.detail_more("1"), Ok(more("1")));
     }
 
     fn current_ep() -> crate::catalog::CurrentEp {

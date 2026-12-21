@@ -2730,3 +2730,15 @@ triage `docs/triage/DEF-TRAILER-NOID.md`；qa 診斷 `wt/lead-build/qa-trailer-n
 2. **預告 id 的來源：** `getPage` 的 `data.page.actions[]` 中 `type` 是 `trailer` 的動作（`resourceId`、`deeplinkId`）。沒有這個動作時不顯示預告鍵（第 58 項）。「額外收錄」分頁不做（不在 REQ-UX-072 的範圍）。
 3. **explore 版本：** omniplay 用 `v1.10`，網頁版用 `v1.21`。`v1.10` 的回應有沒有 `trailer` 動作沒有驗證。UX-TRAILER-DSN 不改版本，在讀 `getPage` 時印 1 行 `[disney] page actions types=<type 清單>`（只有 type 名稱）。合併後 qa 用 Disney+ 租約開 1 部有預告的電影（不播放）確認。沒有 `trailer` 時另開任務評估改 `v1.21`（影響所有 explore 請求，不併在本任務）。
 4. **DSN-PROGRESS-READ：** O1～O4 都有欄位。和研究預期不同的是 O3：第 1 次開詳細頁時，集清單在 `getPage` 的 `episodes` 容器內，只有 `focus.seasonId` 那一季有 `items`；集的進度用 `POST userState`（`pids`）另外取，回應 `data.entityStates.<pid>.progress`（`progressPercentage`、`secondsRemaining`）。omniplay 現在每季都送 `getSeason`。sa 寫 REQ 時，進度的來源用 `userState`（網頁版本身會送，決定 74 允許），`getSeason` 照舊。`v1.10` 是否支援 `userState` 同樣沒有驗證，派工時加 log，qa 合併後確認。
+
+## 147. Windows 版提前（2026-12-21）
+
+依據：使用者要求「提前 windows 版本」（經另一個 session 轉達），目標是在 winni 播放 Netflix；決定 61、124；`docs/platforms/windows/research.md` 8.2、9、10.1 節；X1-WIN-T0 Done（winni 暫時 profile 有 SL3000）。
+
+1. **排序：** X1 線排在其他 0.8.0 任務之前。現在的 2 個名額（UX-TRAILER-DSN、DSN-PROGRESS-READ）做完，下一個空出的名額先派 X1。順序：T1-E ‖ `X1-windows-build` → `X1-windows-mfprobe`（T2）→ T3-P → `X1-windows-play` → `X1-windows-ui`。
+2. **放寬決定 61：** `X1-windows-build` 不等 T1-E。使用者要求提前；build 的成果（Windows 版可以建置、假資料與 Sintel 可以跑）在 T3-P 被拒時仍可用在路徑 B 以外的研究，浪費有限。T3-P 之前的其他規則不變（mfprobe 不送服務請求，T3-P 停止條件不變）。
+3. **L3（MSVC 授權）：** 不在本機用 `cargo-xwin`。Windows 版用 GitHub Actions 既有的 `windows` job 建置（`.github/workflows/build.yml`，`windows-latest`，產出 `omniplay.exe` artifact）。不需要使用者另外接受本機的授權。
+4. **L4（winni 上誰執行）：** 要開視窗或播放的步驟（假資料、T2、T3-P）由使用者在 winni 桌面執行（ssh 是 session 0，沒有桌面）。檔案傳送與取回 log 可以經 `ssh winni`（使用者已授權另一個 session）。qa 依 log 寫報告。Netflix 的 T1-E、T3-P 照常由 lead 發租約。
+5. **第 1 個放上 winni 的里程碑（M0，現在可以做）：** main 最新 CI 的 `omniplay.exe` artifact 加 `tests/fixtures/browse`，在 winni 執行 `omniplay.exe browse --fake tests\fixtures\browse`，記錄視窗能不能開、選片與詳細頁能不能操作、log 的錯誤。不需要帳號。結果決定 `X1-windows-build` 的範圍。
+6. **M1：** `X1-windows-build` 合併後的 zip：假資料與 Sintel `test-play`（路徑 A，Sintel 的 license 代理是否檢查 VMP **[不確定]**）。**M2：** mfprobe 的 T2（Microsoft 公開 PlayReady 測試內容）。**M3：** T3-P，第 1 次對 Netflix 送 license（最多 1 次）。能在 winni 播 Netflix 最早是 T3-P 可行之後的 `X1-windows-play`。
+7. **T1-E 之前：** 使用者 Edge profile 的 SL3000 是 null。請使用者在 winni 的 Edge 確認 `edge://settings/system` 的「可用時使用圖形加速」開啟，重新啟動 Edge 後在自己的 profile 開 Shaka 支援頁，看 `recommendation.3000`。不經 ssh 讀使用者的 Edge profile 檔案。

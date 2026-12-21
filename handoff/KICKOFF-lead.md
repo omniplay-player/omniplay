@@ -2677,3 +2677,7 @@ triage `docs/triage/DEF-TRAILER-NOID.md`；qa 診斷 `wt/lead-build/qa-trailer-n
 3. **派 design-N：** 觀察前先做設計文件、版面與假資料。觀察後在同 1 個 PR 加 Netflix 的解析。
 4. **播放：** 每個項目照決定 119 第 2、3 點與 DEF-TRAILER-NOID 的預告播放路徑，不改 manifest、license 路徑。
 5. **和 UX-DETAIL-COLLECTION-NF 同時開發：** 2 個任務都改 `src/catalog.rs` 的 `DetailModal` 解析與 `src/browse_details.rs`。先合併的不受影響，後合併的由作者合併 main 解衝突。
+- **決定 141 補充（2026-12-21，`docs/qa/NF-OBS-TL141.md`，d1d45eaa）：** `supplementalVideosList.edges[].node` 只有 `videoId`，沒有標題、圖片、長度；不包含 `promoVideo`（影集 81697769 有 2 個 node，電影 83162991 是 0 個）。
+  1. 清單 = `promoVideo` 加 node 的 `videoId`（照順序，去掉重複）。只有 `promoVideo` 時和現在相同。
+  2. 項目的標題、圖片、長度改用 `DetailModalTrailers`（網頁版開影集詳細視窗時本來就送，變數 `videoIds`，`docs/qa/NF-OBS-DM138.md` 第 3 項、`docs/qa/R-UXDATA-obs.md`）。只在 node 不是空的時候送 1 次，在 `detail_more` 的同 1 個背景工作中、`DetailModal` 之後送。本點取代第 1 點的「不送 `DetailModalTrailers`」。失敗時項目只顯示中性的文字（例如「預告 2」），不加其他請求。
+  3. 前提：`DetailModalTrailers` 的請求內容（persisted query 的 `id` 與 `version`、`variables`）與回應的鍵名沒有紀錄。qa 在同一個租約中用 9336 記錄 81697769，寫進 `docs/qa/NF-OBS-TL141.md`。

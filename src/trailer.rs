@@ -1,6 +1,8 @@
 //! Trailer of the details page (UX-TRAILER-BTN, REQ-UX-072, lead decisions 119, 125, 126).
 //!
-//! - Trailer id: Netflix Falcor `promoVideo.id` of the details request (`DetailsExtra::trailer_id`).
+//! - Trailer id: Netflix GraphQL `DetailModal` `unifiedEntities[0].promoVideo.id` (lead decision
+//!   138), sent after the details (`Source::detail_more`), into `DetailsState::trailer_id` (kept
+//!   when the details are read again after a play; review B1).
 //!   The id and the title name are never logged.
 //! - Netflix manifest (decisions 125, 127): the web client's plain JSON
 //!   `POST /playapi/cadmium/manifest/1` (no `licensed`, no MSL). Keys of the body, `common`,
@@ -20,6 +22,7 @@
 //!   episode list, no skip button; the player closes at the end (`ui::Player::close_at_end`).
 
 use crate::browse::{Model, Opened, PlayReq};
+use crate::catalog::{CatalogError, DetailMore};
 use crate::service::TitleKey;
 use std::time::Instant;
 use crate::cdm::Cdm;
@@ -419,9 +422,9 @@ pub fn end_reason(via: &str) -> &'static str {
 }
 
 impl Model {
-    /// The trailer id of the open details page (loaded data only).
+    /// The trailer id of the open details page (from its `DetailModal`).
     pub fn trailer_id(&self) -> Option<&str> {
-        self.details.as_ref()?.data.as_ref()?.extra.trailer_id.as_deref()
+        self.details.as_ref()?.trailer_id.as_deref()
     }
 
     fn ui_line(&mut self, msg: impl AsRef<str>) {
@@ -429,10 +432,35 @@ impl Model {
         self.logs.push(format!("[ui] t={t:.3} {}", msg.as_ref()));
     }
 
-    /// `[ui] detail trailer=<yes|no>` when the details are loaded.
+    /// `[ui] detail trailer=<yes|no>` once the trailer id is known (`detail_more_done`).
     pub(crate) fn trailer_detail_log(&mut self) {
         let yes = self.trailer_id().is_some();
         self.ui_line(format!("detail trailer={}", if yes { "yes" } else { "no" }));
+    }
+
+    /// The reply of `Source::detail_more` for the page of `key` (DEF-TRAILER-NOID,
+    /// DEF-SIMILAR-IDS): the trailer id goes into the page's details (the section appears), the
+    /// `DetailModal` is kept, `[ui] detail trailer=<yes|no>`, then the cards
+    /// (`similars_done`). An error (the `DetailModal` failed): no trailer, no cards, one log line
+    /// (no title). A reply for another page is dropped.
+    pub(crate) fn detail_more_done(&mut self, key: TitleKey, r: Result<DetailMore, CatalogError>, now: Instant) {
+        let Some(d) = self.details.as_mut().filter(|d| d.key == key) else { return };
+        if !matches!(d.similar, crate::browse_similar::Similars::Loading(_)) {
+            return;
+        }
+        match r {
+            Ok(m) => {
+                d.trailer_id = m.trailer_id;
+                d.modal = m.modal;
+                self.trailer_detail_log();
+                self.similars_done(key, m.similars, now);
+            }
+            Err(e) => {
+                d.similar = crate::browse_similar::Similars::Failed;
+                self.log(now, format!("error page=details detailmodal ({e})"));
+                self.trailer_detail_log();
+            }
+        }
     }
 
     /// Play the trailer of the details page (a click or `Enter` on the item): `[ui] trailer
@@ -458,7 +486,7 @@ impl Model {
     /// item. No request (the trailer changed no progress).
     pub(crate) fn trailer_back(&mut self, now: Instant) {
         let Some(d) = self.details.as_mut() else { return };
-        d.trailer_focus = d.data.as_ref().is_some_and(|x| x.extra.trailer_id.is_some());
+        d.trailer_focus = d.trailer_id.is_some();
         let line = format!("page=details back from trailer id={} focus={}", d.key.id, if d.trailer_focus { "trailer" } else { "play" });
         self.log(now, line);
     }
@@ -722,9 +750,62 @@ mod tests {
         let (_, home) = (0, d.home(20, 20).unwrap());
         for r in home.rows {
             for it in r.items {
-                assert_eq!(d.details(&it.id).unwrap().extra.trailer_id, None);
+                assert_eq!(d.detail_more(&it.id).unwrap().trailer_id, None);
             }
         }
+    }
+
+    /// Review B1 (PR #421): the details are read again after a play; the trailer id of the
+    /// `DetailModal` stays and no second `DetailModal` (`Job::Similars`) goes out. The 3 ends
+    /// of a play: the end and a cancel on the loading screen (`after_play`), the next episode
+    /// or the transition (`after_play_next`), a failed start (`after_direct`: no new read).
+    #[test]
+    fn trailer_kept_after_play() {
+        type End = fn(&mut Model, Instant);
+        let ends: [(&str, End); 3] = [("end or cancel", Model::after_play), ("next", Model::after_play_next), ("start failed", Model::after_direct)];
+        for (name, end) in ends {
+            let f = fake();
+            let t = Instant::now();
+            let mut m = Model::new(&[ServiceId::Netflix], t);
+            settle(&mut m, &f, t);
+            open(&mut m, &f, "89401", t);
+            assert_eq!(m.trailer_id(), Some("90089401"), "{name}");
+            end(&mut m, t);
+            let mut ran = Vec::new();
+            while !m.out.is_empty() {
+                for (job, pgen) in std::mem::take(&mut m.out) {
+                    let reply = run_job(&f, &job);
+                    ran.push(format!("{job:?}"));
+                    m.apply(Done { job, pgen, reply }, t);
+                }
+            }
+            if name != "start failed" {
+                assert!(ran.iter().any(|j| j.starts_with("Details")), "{name}: the details read again: {ran:?}");
+            }
+            assert!(!ran.iter().any(|j| j.starts_with("Similars")), "{name}: no second DetailModal: {ran:?}");
+            assert_eq!(m.trailer_id(), Some("90089401"), "{name}");
+            assert!(m.details.as_ref().unwrap().modal.is_none(), "{name}: the fake has no DetailModal entity");
+        }
+    }
+
+    /// DEF-TRAILER-NOID: a failed `DetailModal` (the fake's "similars" gate): the page is
+    /// ready, no trailer section, no cards, one error line without the title or the trailer id.
+    #[test]
+    fn detail_modal_failure_no_section() {
+        let mut f = fake();
+        f.fail = vec![crate::browse::FakeFail { op: "similars".into(), from: std::time::Duration::ZERO, to: std::time::Duration::from_secs(600) }];
+        let t = Instant::now();
+        let mut m = Model::new(&[ServiceId::Netflix], t);
+        settle(&mut m, &f, t);
+        open(&mut m, &f, "89401", t);
+        let d = m.details.as_ref().unwrap();
+        assert_eq!((d.load.clone(), d.similar.clone()), (crate::browse::Load::Ready, crate::browse_similar::Similars::Failed));
+        assert_eq!(m.trailer_id(), None);
+        assert!(m.logs.iter().any(|l| l.ends_with("detail trailer=no")), "{:?}", m.logs);
+        let errs: Vec<&String> = m.logs.iter().filter(|l| l.contains("error")).collect();
+        assert_eq!(errs.len(), 1, "{:?}", m.logs);
+        assert!(errs[0].contains("page=details detailmodal"), "{errs:?}");
+        assert!(!m.logs.iter().any(|l| l.contains("90089401") || l.contains("預告測試")), "{:?}", m.logs);
     }
 
     /// (5): `Tab` to the trailer item and `Enter` is the same as a click: `trailer start`, a

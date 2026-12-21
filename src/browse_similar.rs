@@ -1,9 +1,10 @@
 //! The "類似影片" section of the details page (UX-DETAIL-SIMILAR, REQ-UX-012). Layout and values:
 //! `docs/design/UX-DETAIL-SIMILAR.md`.
 //!
-//! - Data: `Source::similars`, asked for once per details page when its details are there
-//!   (Netflix: `VideoDetailsModalSimilars`, after the details request). In the background; the
-//!   page does not wait for it. A failure or no title: no section, no space, one log line.
+//! - Data: `Source::detail_more`, asked for once per details page when its details are there
+//!   (Netflix: `DetailModal`, then `VideoDetailsModalSimilars` with the DetailModal
+//!   `similars[].videoId` list; DEF-SIMILAR-IDS lead decision 140). In the background; the page
+//!   does not wait for it. A failure or no title: no section, no space, one log line.
 //! - Cards in a grid of 3 columns, in the service's order. Each card: a 16:9 picture with the
 //!   kind text of a show or the length of a movie at its top right, a line with the rating box,
 //!   the quality box and the year, then the synopsis (up to 4 rows). No 我的清單 "+" before
@@ -315,7 +316,7 @@ mod tests {
 
     #[test]
     fn corner_and_facts() {
-        let f = TitleFacts { year: Some(2024), maturity: Some("16+".into()), maturity_reason: Some("暴力".into()), quality: Some("高畫質".into()), kind_text: Some("迷你影集".into()) };
+        let f = TitleFacts { year: Some(2024), maturity: Some("16+".into()), maturity_reason: Some("暴力".into()), quality: Some("高畫質".into()), kind_text: Some("迷你影集".into()), runtime_s: None };
         assert_eq!(corner_text(&card(Kind::Show, Some(3000), f.clone())).as_deref(), Some("迷你影集"));
         assert_eq!(corner_text(&card(Kind::Movie, Some(7620), f.clone())).as_deref(), Some("2 小時 7 分鐘"));
         assert_eq!(corner_text(&card(Kind::Movie, Some(2700), TitleFacts::default())).as_deref(), Some("45 分鐘"));
@@ -400,8 +401,9 @@ mod tests {
         assert_eq!(m.details.as_ref().unwrap().similar.cards().len(), 3);
     }
 
-    /// REQ-UX-012 (c): a failed request: the page is ready, no section, one log line without a
-    /// title.
+    /// REQ-UX-012 (c), DEF-SIMILAR-IDS: a failed request (the `DetailModal` here: the fake's
+    /// gate fails the whole `detail_more`; then the similars request after a good
+    /// `DetailModal`): the page is ready, no section, one log line without a title.
     #[test]
     fn failure_no_section() {
         let mut f = fake();
@@ -410,9 +412,38 @@ mod tests {
         let d = m.details.as_ref().unwrap();
         assert_eq!((d.load.clone(), d.similar.clone()), (crate::browse::Load::Ready, Similars::Failed));
         assert!(d.similar.cards().is_empty());
-        let errs: Vec<&String> = m.logs.iter().filter(|l| l.contains("similars") && l.contains("error")).collect();
+        let errs: Vec<&String> = m.logs.iter().filter(|l| l.contains("error")).collect();
         assert_eq!(errs.len(), 1, "{:?}", m.logs);
         assert!(!m.logs.iter().any(|l| l.contains("類似")), "no title in the log");
+
+        let f = fake();
+        let t = Instant::now();
+        let mut m = Model::new(&[ServiceId::Netflix], t);
+        settle(&mut m, &f, t);
+        m.open_details(ServiceId::Netflix, title(&f, "89701"), t);
+        let (job, pgen) = m.out.remove(0);
+        let reply = run_job(&f, &job);
+        m.apply(Done { job, pgen, reply }, t);
+        let key = m.details.as_ref().unwrap().key.clone();
+        let more = crate::catalog::DetailMore { modal: None, trailer_id: None, similars: Err(crate::catalog::CatalogError::Network) };
+        m.detail_more_done(key, Ok(more), t);
+        assert_eq!(m.details.as_ref().unwrap().similar, Similars::Failed);
+        let errs: Vec<&String> = m.logs.iter().filter(|l| l.contains("error")).collect();
+        assert_eq!(errs.len(), 1, "{:?}", m.logs);
+        assert!(errs[0].contains("page=details similars"), "{errs:?}");
+    }
+
+    /// Review B1 item 4 (PR #421): the details are read again after a play; the cards stay and
+    /// no second request goes out.
+    #[test]
+    fn cards_kept_after_play() {
+        let f = fake();
+        let (mut m, t, _) = opened(&f, "89701");
+        m.after_play(t);
+        let ran = settle(&mut m, &f, t);
+        assert!(ran.iter().any(|j| matches!(j, Job::Details(_))), "{ran:?}");
+        assert_eq!(similar_jobs(&ran), 0);
+        assert_eq!(m.details.as_ref().unwrap().similar.cards().len(), 7);
     }
 
     /// A card opens its details page over this one; `Esc` brings this one back as it was, with
@@ -484,8 +515,8 @@ mod tests {
     #[test]
     fn injected_passes_similars_on() {
         let w = crate::browse::inject(ServiceId::Netflix, std::sync::Arc::new(fake()));
-        assert_eq!(w.similars("89701").unwrap().len(), 7);
-        assert_eq!(w.similars("89703").unwrap().len(), 0);
+        assert_eq!(w.detail_more("89701").unwrap().similars.unwrap().len(), 7);
+        assert_eq!(w.detail_more("89703").unwrap().similars.unwrap().len(), 0);
     }
 
     /// The height of `docs/design/UX-DETAIL-SIMILAR.md` section 2.

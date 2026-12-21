@@ -315,12 +315,14 @@ pub trait Source: Send + Sync {
     fn set_in_list(&self, _id: &str, _add: bool) -> Res<bool> {
         Err(CatalogError::Api(LIST_UNSUPPORTED.into()))
     }
-    /// The "類似影片" of title `id` for its details page (UX-DETAIL-SIMILAR, REQ-UX-012), in the
-    /// service's order: one request, sent once per details page after its details. Default:
-    /// empty, no request (the service has no such data; the page shows no section). A wrapper of
-    /// another `Source` must pass this on.
-    fn similars(&self, _id: &str) -> Res<Vec<crate::catalog::Similar>> {
-        Ok(Vec::new())
+    /// What the details page of title `id` gets after its details, sent once per page (not for a
+    /// direct play): the trailer id (UX-TRAILER-BTN) and the "類似影片" (UX-DETAIL-SIMILAR,
+    /// REQ-UX-012) in the service's order. Netflix: `DetailModal`, then
+    /// `VideoDetailsModalSimilars` with its similar ids (lead decisions 138, 140). Default: no
+    /// trailer, no card, no request (the service has no such data). A wrapper of another
+    /// `Source` must pass this on.
+    fn detail_more(&self, _id: &str) -> Res<crate::catalog::DetailMore> {
+        Ok(crate::catalog::DetailMore { modal: None, trailer_id: None, similars: Ok(Vec::new()) })
     }
 }
 
@@ -408,8 +410,8 @@ mod tests {
     }
 
     #[test]
-    fn default_similars_empty() {
-        assert_eq!(NoProfiles.similars("1"), Ok(Vec::new()));
+    fn default_detail_more_empty() {
+        assert_eq!(NoProfiles.detail_more("1"), Ok(crate::catalog::DetailMore { modal: None, trailer_id: None, similars: Ok(Vec::new()) }));
     }
 
     #[test]

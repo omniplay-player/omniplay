@@ -1240,7 +1240,14 @@ tools/headless.sh ./target/release/omniplay browse --fake "$d"
 
 #### 預告及更多資訊
 
-服務的詳細頁資料有預告 id 時，詳細頁有「預告及更多資訊」區塊（REQ-UX-072）。沒有預告 id 時，沒有這個區塊，也不留空位。
+服務有預告 id 時，詳細頁有「預告及更多資訊」區塊（REQ-UX-072）。沒有預告 id 時，沒有這個區塊，也不留空位。
+
+- 預告 id 的來源（DEF-TRAILER-NOID，決定 138）：Netflix 的詳細頁資料（Falcor）沒有預告 id。詳細頁的資料載入完成後，背景送 1 次 GraphQL `DetailModal`，取 `data.unifiedEntities[0].promoVideo.id`（數字）。
+- 收到 `DetailModal` 的回應後，區塊才出現。詳細頁不等這個請求。直接播放不送這個請求。
+- 播放後回到詳細頁時，程式重讀詳細頁的資料，但不重送 `DetailModal`。預告區塊與類似影片留著。
+- `DetailModal` 失敗、沒有 `promoVideo`，或 `id` 不是正整數：沒有區塊。失敗時 log 印 1 行 `error page=details detailmodal (<錯誤>)`，不印片名。
+- 回應 HTTP 401 或 404 時，重讀 `/browse` 後再送 1 次。
+- 每次收到回應，log 印 1 行 `[catalog] detailmodal keys=<unifiedEntities[0] 的鍵名，排序> promo=<yes|no>`。只印鍵名。
 
 - 位置：電影在簡介的下面。影集在選集清單的下面。
 - 區塊有 1 個項目：縮圖 242×137 與標題「預告片」。
@@ -1262,7 +1269,7 @@ log（設 `NFVIEW_UI_LAYOUT=1` 時才有 `[ui] layout trailer`）：
 
 | log | 時機 |
 |---|---|
-| `[ui] t=<秒> detail trailer=<yes\|no>` | 詳細頁的資料載入完成 |
+| `[ui] t=<秒> detail trailer=<yes\|no>` | 收到 `DetailModal` 的回應（失敗時是 `no`） |
 | `[ui] t=<秒> trailer start` | 按下預告項目 |
 | `[trailer] clear` 或 `[trailer] encrypted` | 判斷加密後，1 行 |
 | `[ui] t=<秒> trailer end reason=<eof\|back\|quit\|error>` | 結束播放。有 license 時，在 `license released` 之後 |
@@ -1270,7 +1277,7 @@ log（設 `NFVIEW_UI_LAYOUT=1` 時才有 `[ui] layout trailer`）：
 
 log 不印預告 id。播預告時，`[browse]` 的播放紀錄（`play prepare`、`playing`、`license request`、`play end`）印 `id=trailer`，不印預告 id。
 
-假目錄的片名用 `trailer` 欄位設預告：`"trailer": {"id": <預告 id>, "content": "clear" 或 "encrypted"}`。`clear` 播公開測試內容 Angel One 的不加密版（60 秒）。`encrypted` 播 Sintel（有加密，取 license）。`tests/fixtures/browse/titles-ux-trailer.json` 有下列測試片。在搜尋頁輸入 `預告測試` 可以找到：
+假目錄每次開詳細頁，stderr 印 1 行 `[fake] detailmodal id=<id>`，代替 `DetailModal`。`--fake-fail similars:<from_s>:<to_s>` 讓這個請求失敗（沒有預告區塊，也沒有類似影片）。假目錄的片名用 `trailer` 欄位設預告：`"trailer": {"id": <預告 id>, "content": "clear" 或 "encrypted"}`。`clear` 播公開測試內容 Angel One 的不加密版（60 秒）。`encrypted` 播 Sintel（有加密，取 license）。`tests/fixtures/browse/titles-ux-trailer.json` 有下列測試片。在搜尋頁輸入 `預告測試` 可以找到：
 
 | id | 片子 | 預告 |
 |---|---|---|
@@ -1301,10 +1308,14 @@ log 不印預告 id。播預告時，`[browse]` 的播放紀錄（`play prepare`
 
 Netflix 的請求：
 
-- 送 GraphQL 的 `VideoDetailsModalSimilars`。網頁版開詳細頁時也送這個請求。
+- 先送 `DetailModal`（見「預告及更多資訊」）。收到回應後，送 GraphQL 的 `VideoDetailsModalSimilars`（DEF-SIMILAR-IDS，決定 140）。每個詳細頁共 2 個請求。
+- `VideoDetailsModalSimilars` 的 `ids` 是 `DetailModal` 的 `unifiedEntities[0].similars[].videoId`，字串，照原來的順序。
+- `variables`：`enableEntityCapabilityStates` 是 `false`。`opaqueImageFormat` 是 `"JPG"`，不用網頁版的 `"WEBP"`：omniplay 的縮圖解碼只支援 JPEG 與 PNG（lead 選 B）。
+- `DetailModal` 失敗或 `similars` 是空的：不送 `VideoDetailsModalSimilars`，沒有區塊。`similars` 是空的時，log 印 1 行 `[catalog] similars not sent: the DetailModal has no similars`。
+- 電影長度的欄位是 `displayRuntimeSec`。
 - 每次送出，log 印 1 行 `[catalog] similars n=<數目> keys=<第 1 部的鍵名>`。只印鍵名，不印值與片名。
   - 用途：用真實帳號實測時，用這行確認欄位名稱。
-- `variables` 的值、電影長度、簡介與縮圖的欄位名稱還沒有用真實帳號確認。見設計文件第 7 節。
+- 簡介與縮圖的欄位名稱還沒有用真實帳號確認。見設計文件第 7 節。
 
 log：
 
@@ -1312,14 +1323,17 @@ log：
 |---|---|
 | `page=details similars request id=<id>` | 送出請求 |
 | `page=details similars ready count=<數目> ms=<毫秒>` | 收到回應。0 部時沒有區塊 |
-| `error page=details similars (<錯誤>)` | 請求失敗 |
+| `error page=details similars (<錯誤>)` | `VideoDetailsModalSimilars` 失敗 |
+| `error page=details detailmodal (<錯誤>)` | `DetailModal` 失敗。這時不另印 `similars` 的錯誤 |
 | `page=details similar open index=<序號> id=<id>` | 點卡片 |
 | `page=details resume id=<id>` | 回到上一個詳細頁 |
 
 - 設 `NFVIEW_UI_LAYOUT=1` 時，`[ui] layout details` 行多 1 段：`similar=<數目>:<欄>x<列> card=<寬>x<高> top=<y> corners=<每張的右上角：kind、len 或 ->`。沒有區塊時是 `similar=-`。
 - log 不印片名。
 
-讓類似影片的請求失敗：
+假目錄每次開詳細頁印 `[fake] detailmodal id=<id>`，再印 `[fake] similars id=<id> n=<數目>`。沒有類似影片時，第 2 行是 `[fake] similars not sent: no similars`。
+
+讓類似影片的請求失敗（假目錄的 `DetailModal` 也失敗）：
 
 ```
 tools/headless.sh ./target/release/omniplay browse --fake tests/fixtures/browse --fake-fail similars:0:60

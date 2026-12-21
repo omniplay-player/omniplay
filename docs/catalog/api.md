@@ -451,7 +451,9 @@ path=<路徑1 JSON>&path=<路徑2 JSON>&...&authURL=<authURL>
 | `trackIds.value.trackId_jaw` | 進度回報用（電影） | `playback/am_video_events.py:202` |
 | `trackIds.value.trackId_jawEpisode` | 進度回報用（單集） | `playback/am_video_events.py:200` |
 | `delivery.value` | 畫質資訊（`hasHDR` 等） | `kodi/infolabels.py:220-241` |
-| `promoVideo` 的 `id`（atom 時是 `value.id`） | 預告 id（UX-TRAILER-BTN，REQ-UX-072）。不是正整數時，當作沒有預告。**[不確定]** 回應的形狀沒有觀察紀錄 | `utils/api_paths.py:54` |
+
+- omniplay 不請求 `promoVideo`：Netflix 的 Falcor 不回這個欄位（DEF-TRAILER-NOID，lead 決定 138）。
+- 預告 id 改從 GraphQL `DetailModal` 取：`data.unifiedEntities[0].promoVideo.id`，只接受正整數的 JSON 數字。請求與 `variables` 見 `docs/qa/NF-OBS-DM138.md` 第 2 項。程式在 `Catalog::detail_modal`（`src/catalog.rs`）。
 
 ### 2.3 季與集
 
@@ -922,7 +924,7 @@ qa 的數值（影集 81697769 第 1 季，第 5 集 81697779）：
 來源：lead 決定 125、127，觀察紀錄 `docs/qa/NF-OBS-1219.md` 第 31 項與「預告 manifest 的值」。需求是 REQ-UX-072。程式在 `src/trailer.rs`、`Msl::trailer_manifest`（`src/msl.rs`）。
 
 - 端點：`POST https://www.netflix.com/playapi/cadmium/manifest/1`。網址沒有 `licensed`。本文是一般的 JSON，不是 MSL 信封。cookie 和網站請求相同。
-- 預告 id 來自詳細頁的 `promoVideo`（2.2 節）。開詳細頁不多送請求。
+- 預告 id 來自 GraphQL `DetailModal` 的 `promoVideo.id`（2.2 節）。詳細頁的資料載入完成後，背景送 1 次 `DetailModal`。播放後重讀詳細頁時不再送。
 
 查詢字串（10 個鍵中送 9 個，照網頁版的順序）：
 

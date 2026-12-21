@@ -1224,7 +1224,7 @@ fn below(
     hit: &mut Option<Hit>,
     layout: &mut Vec<String>,
 ) -> f32 {
-    if d.data.as_ref().is_some_and(|x| x.extra.trailer_id.is_some()) {
+    if d.trailer_id.is_some() {
         let (r, clicked) = draw_trailer(ui, left, y, d.trailer_focus);
         drag.trailer = Some(r);
         fit.trailer = Some((r.top() - top, r.bottom() - top));

@@ -2620,3 +2620,15 @@ REQ-UX-078 的 4 個欄位，網頁版的資料在 GraphQL `DetailModal`。omnip
 2. 鍵名未確認。解析容忍缺少的鍵，加 1 行只印鍵名的診斷 log。qa 用租約實測時確認鍵名，不同時再派小修正。
 3. 解析函式也支援 GraphQL entity 的鍵（`contentAdvisory`、`playbackBadges`、`latestYear`、`numSeasonsLabel`），給 UX-DETAIL-SIMILAR 共用。
 4. 派工：issue #411，swe-209。
+
+### lead 決定 137：Disney+ 預告先觀察再派工（UX-TRAILER-DSN，2026-12-21）
+
+UX-TRAILER-BTN（a2958f67）合併後，UX-TRAILER-DSN 剩 1 個前提：Disney+ 的預告資料要不要先觀察。
+
+1. **先觀察。** omniplay 沒有 Disney+ 網頁版詳細頁預告的紀錄（NF-OBS-NEXT 第 21 項只看自動預告）。REQ 照觀察寫（UX 流程只照 qa 的觀察紀錄）。
+2. **觀察項目（qa，Disney+ 網頁版測試瀏覽器，headless，lead 發 Disney+ 租約）：** 開 1 部影集與 1 部電影的詳細頁：
+   - 預告在頁面的哪裡（分頁名稱、位置），點了是在頁面中播放還是全螢幕。
+   - 預告 id 從哪個請求的哪個欄位來（只記請求名稱、欄位路徑與型別，不記值以外的登入資料）。omniplay 現有的 Disney+ 詳細頁請求有沒有這個欄位。
+   - 播預告時的請求：playback 的 scenario 是否和正片相同、有沒有加密、取了幾次 license、結束後有沒有釋放。
+   - 沒有預告的片，頁面怎麼顯示。
+3. 觀察完，sa 補 REQ-UX-072 的 Disney+ 部分，pm 把 UX-TRAILER-DSN 改成可派。在那之前維持條件式。

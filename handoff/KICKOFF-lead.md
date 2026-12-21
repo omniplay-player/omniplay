@@ -2666,3 +2666,4 @@ triage `docs/triage/DEF-TRAILER-NOID.md`；qa 診斷 `wt/lead-build/qa-trailer-n
 4. **電影長度的鍵：** `displayRuntimeSec`（不是 `runtimeSec`）。`catalog::title_facts` 共用的解析一起改。
 5. **選集（決定 139）** 也從同 1 個 `DetailModal` 回應取 `titleGroupMemberships`。#387 只要把 `DetailModal` 回應的解析結果留給後續使用，不做選集。
 - **補充（2026-12-21，#387 swe-197 的問題）：** 第 3 點的 `opaqueImageFormat` 維持 `"JPG"`，只改 `enableEntityCapabilityStates`。理由：海報解碼只有 JPEG、PNG，改 WEBP 要加 `webp` feature 與改 `poster.rs`；圖片格式只影響回應的圖片網址，不影響卡片數。WEBP 支援另開任務，有需要再排。`Source::similars` 改成 `Source::detail_more`（`DetailModal` 與 `VideoDetailsModalSimilars` 在同 1 個背景工作依序送），trait 包裝 `src/service.rs`、`src/netdelay.rs`、`src/bin/omniplay/commands/browse.rs` 只改簽名，加進 Scope。
+- **決定 139 補充（2026-12-21）：拆成 2 個 PR。** 第 1 段完成（41c49387），第 2 段等 #387（範圍已加 DEF-SIMILAR-IDS，時間變長）。第 1 段先開 PR、審查、合併；Netflix 沒有選集資料時不顯示區塊，所以第 1 段單獨合併不會有半成品畫面。第 2 段另開任務 UX-DETAIL-COLLECTION-NF（REQ-UX-081 (5)、(6)），#387 合併後派。名額先空出來。

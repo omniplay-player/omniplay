@@ -444,7 +444,7 @@ impl FakeSource {
                 extra: {
                     let text = |k: &str| t.get(k).and_then(Value::as_str).map(str::to_string);
                     let list = |k: &str| t.get(k).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
-                    Box::new(crate::catalog::DetailsExtra { kind_text: text("kind_text"), quality: text("quality"), maturity_reason: text("maturity_reason"), cast: list("cast"), genres: list("genres"), traits: list("traits"), ..Default::default() })
+                    Box::new(crate::catalog::DetailsExtra { kind_text: text("kind_text"), quality: text("quality"), maturity_reason: text("maturity_reason"), cast: list("cast"), genres: list("genres"), traits: list("traits") })
                 },
             };
             let item = TitleRef { id: id.clone(), kind: card_kind, title, poster: img(t, "poster", 665, 375), runtime_s, bookmark_s: None };
@@ -1567,6 +1567,12 @@ pub struct DetailsState {
     /// The `DetailModal` of the title (Netflix, DEF-TRAILER-NOID), kept for the later readers
     /// (UX-DETAIL-COLLECTION part 2, lead decision 139). None: not there yet, failed, or none.
     pub modal: Option<crate::catalog::DetailModal>,
+    /// The trailer id of the title (UX-TRAILER-BTN, REQ-UX-072; DEF-TRAILER-NOID lead decision
+    /// 138): `promoVideo.id` of the `DetailModal` reply (`detail_more_done`). Here, next to
+    /// `modal`, not in the details: a new read of the details (after a play) does not clear it,
+    /// and the `DetailModal` is not sent again (review B1). None: not there yet, failed, or no
+    /// trailer (no "預告及更多資訊" section). Never logged.
+    pub trailer_id: Option<String>,
 }
 
 impl DetailsState {
@@ -3226,6 +3232,7 @@ impl Model {
             direct,
             similar: crate::browse_similar::Similars::NotAsked,
             modal: None,
+            trailer_id: None,
         });
         self.send(Job::Details(id.clone()), false);
         if show {

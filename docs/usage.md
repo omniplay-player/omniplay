@@ -1244,6 +1244,7 @@ tools/headless.sh ./target/release/omniplay browse --fake "$d"
 
 - 預告 id 的來源（DEF-TRAILER-NOID，決定 138）：Netflix 的詳細頁資料（Falcor）沒有預告 id。詳細頁的資料載入完成後，背景送 1 次 GraphQL `DetailModal`，取 `data.unifiedEntities[0].promoVideo.id`（數字）。
 - 收到 `DetailModal` 的回應後，區塊才出現。詳細頁不等這個請求。直接播放不送這個請求。
+- 播放後回到詳細頁時，程式重讀詳細頁的資料，但不重送 `DetailModal`。預告區塊與類似影片留著。
 - `DetailModal` 失敗、沒有 `promoVideo`，或 `id` 不是正整數：沒有區塊。失敗時 log 印 1 行 `error page=details detailmodal (<錯誤>)`，不印片名。
 - 回應 HTTP 401 或 404 時，重讀 `/browse` 後再送 1 次。
 - 每次收到回應，log 印 1 行 `[catalog] detailmodal keys=<unifiedEntities[0] 的鍵名，排序> promo=<yes|no>`。只印鍵名。

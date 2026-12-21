@@ -1,7 +1,8 @@
 //! Trailer of the details page (UX-TRAILER-BTN, REQ-UX-072, lead decisions 119, 125, 126).
 //!
 //! - Trailer id: Netflix GraphQL `DetailModal` `unifiedEntities[0].promoVideo.id` (lead decision
-//!   138), sent after the details (`Source::detail_more`), into `DetailsExtra::trailer_id`.
+//!   138), sent after the details (`Source::detail_more`), into `DetailsState::trailer_id` (kept
+//!   when the details are read again after a play; review B1).
 //!   The id and the title name are never logged.
 //! - Netflix manifest (decisions 125, 127): the web client's plain JSON
 //!   `POST /playapi/cadmium/manifest/1` (no `licensed`, no MSL). Keys of the body, `common`,
@@ -421,9 +422,9 @@ pub fn end_reason(via: &str) -> &'static str {
 }
 
 impl Model {
-    /// The trailer id of the open details page (loaded data only).
+    /// The trailer id of the open details page (from its `DetailModal`).
     pub fn trailer_id(&self) -> Option<&str> {
-        self.details.as_ref()?.data.as_ref()?.extra.trailer_id.as_deref()
+        self.details.as_ref()?.trailer_id.as_deref()
     }
 
     fn ui_line(&mut self, msg: impl AsRef<str>) {
@@ -449,9 +450,7 @@ impl Model {
         }
         match r {
             Ok(m) => {
-                if let Some(x) = d.data.as_mut() {
-                    x.extra.trailer_id = m.trailer_id;
-                }
+                d.trailer_id = m.trailer_id;
                 d.modal = m.modal;
                 self.trailer_detail_log();
                 self.similars_done(key, m.similars, now);
@@ -487,7 +486,7 @@ impl Model {
     /// item. No request (the trailer changed no progress).
     pub(crate) fn trailer_back(&mut self, now: Instant) {
         let Some(d) = self.details.as_mut() else { return };
-        d.trailer_focus = d.data.as_ref().is_some_and(|x| x.extra.trailer_id.is_some());
+        d.trailer_focus = d.trailer_id.is_some();
         let line = format!("page=details back from trailer id={} focus={}", d.key.id, if d.trailer_focus { "trailer" } else { "play" });
         self.log(now, line);
     }
@@ -753,6 +752,39 @@ mod tests {
             for it in r.items {
                 assert_eq!(d.detail_more(&it.id).unwrap().trailer_id, None);
             }
+        }
+    }
+
+    /// Review B1 (PR #421): the details are read again after a play; the trailer id of the
+    /// `DetailModal` stays and no second `DetailModal` (`Job::Similars`) goes out. The 3 ends
+    /// of a play: the end and a cancel on the loading screen (`after_play`), the next episode
+    /// or the transition (`after_play_next`), a failed start (`after_direct`: no new read).
+    #[test]
+    fn trailer_kept_after_play() {
+        type End = fn(&mut Model, Instant);
+        let ends: [(&str, End); 3] = [("end or cancel", Model::after_play), ("next", Model::after_play_next), ("start failed", Model::after_direct)];
+        for (name, end) in ends {
+            let f = fake();
+            let t = Instant::now();
+            let mut m = Model::new(&[ServiceId::Netflix], t);
+            settle(&mut m, &f, t);
+            open(&mut m, &f, "89401", t);
+            assert_eq!(m.trailer_id(), Some("90089401"), "{name}");
+            end(&mut m, t);
+            let mut ran = Vec::new();
+            while !m.out.is_empty() {
+                for (job, pgen) in std::mem::take(&mut m.out) {
+                    let reply = run_job(&f, &job);
+                    ran.push(format!("{job:?}"));
+                    m.apply(Done { job, pgen, reply }, t);
+                }
+            }
+            if name != "start failed" {
+                assert!(ran.iter().any(|j| j.starts_with("Details")), "{name}: the details read again: {ran:?}");
+            }
+            assert!(!ran.iter().any(|j| j.starts_with("Similars")), "{name}: no second DetailModal: {ran:?}");
+            assert_eq!(m.trailer_id(), Some("90089401"), "{name}");
+            assert!(m.details.as_ref().unwrap().modal.is_none(), "{name}: the fake has no DetailModal entity");
         }
     }
 

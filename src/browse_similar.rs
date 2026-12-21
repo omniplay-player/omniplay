@@ -386,6 +386,19 @@ mod tests {
         assert!(errs[0].contains("page=details similars"), "{errs:?}");
     }
 
+    /// Review B1 item 4 (PR #421): the details are read again after a play; the cards stay and
+    /// no second request goes out.
+    #[test]
+    fn cards_kept_after_play() {
+        let f = fake();
+        let (mut m, t, _) = opened(&f, "89701");
+        m.after_play(t);
+        let ran = settle(&mut m, &f, t);
+        assert!(ran.iter().any(|j| matches!(j, Job::Details(_))), "{ran:?}");
+        assert_eq!(similar_jobs(&ran), 0);
+        assert_eq!(m.details.as_ref().unwrap().similar.cards().len(), 7);
+    }
+
     /// A card opens its details page over this one; `Esc` brings this one back as it was, with
     /// no new request.
     #[test]

@@ -218,12 +218,6 @@ pub struct DetailsExtra {
     pub cast: Vec<String>,
     pub genres: Vec<String>,
     pub traits: Vec<String>,
-    /// The trailer id (UX-TRAILER-BTN, REQ-UX-072; DEF-TRAILER-NOID lead decision 138): the
-    /// `promoVideo.id` of the GraphQL `DetailModal` reply, set when that reply arrives (the
-    /// Falcor details request does not carry it). None: no trailer (the details page shows no
-    /// "預告及更多資訊" section). Never logged. Here, not in `Details`: the box keeps
-    /// `browse::Reply` small.
-    pub trailer_id: Option<String>,
 }
 
 /// An episode named by a show (`Details::current_episode`).
@@ -3556,7 +3550,7 @@ mod tests {
             }
         );
         let e = t.cat.details(22222301).unwrap();
-        assert_eq!((e.track_id, e.extra.trailer_id.clone()), (Some(14170289), None), "episode track id; no trailer id from Falcor");
+        assert_eq!(e.track_id, Some(14170289), "episode track id");
         // Unknown id: no data.
         let t2 = fake(|_| ok(json!({"videos": {}})));
         assert_eq!(t2.cat.details(1), Err(CatalogError::Api("no data for video 1".into())));

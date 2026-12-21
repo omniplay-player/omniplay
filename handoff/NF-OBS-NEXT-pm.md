@@ -42,6 +42,7 @@
 | 60 | Netflix 詳細視窗的 `DetailModal`（`POST /graphql`）：開 1 部影集與 1 部電影的詳細視窗（只點資訊區或展開鍵）。記 (1) `extensions.persistedQuery` 的 `id` 與 `version`；(2) `variables` 的鍵名與值（片的 id、固定的開關或字串照記，和登入或裝置有關的值只記型別）；(3) 和 `VideoDetailsModalSimilars`、`PreviewModalEpisodeSelector` 的先後順序，開 1 次送幾次；(4) 回應 `data.unifiedEntities[].promoVideo` 的鍵名與型別（確認 `id` 是數字）；(5) 請求標頭中和 `VideoDetailsModalSimilars` 不同的鍵名（不記值）。過濾 challenge、license 內容、cookie、token 的值。要 Netflix 租約與 9336 測試瀏覽器，lead 安排。不播放 | lead 決定 138，`wt/lead-build/trailer-noid-138-pm-qa.md`，2026-12-21 | lead（DEF-TRAILER-NOID 修正的前提） |
 | 61 | Netflix 影集詳細視窗：換到第 2 季（或其他季）後，播放鍵的文字是否改變（例如仍寫目前看到的那一集，或改成所選季的第 1 集）。只記「改變或不變」與文字格式，不記片名與 id。不點播放鍵，不播放 | lead 決定 139 第 6 點，`wt/lead-build/collection-139-pm-qa.md`，2026-12-21（qa：UX-DETAIL-EPROWS 換季後播放鍵仍寫第 1 季第 1 集） | sa（REQ-UX-011），pm |
 | 62 | Netflix `PreviewModalVideoTitleGroup`：照 `wt/lead-build/collection-139-pm-qa.md` 的 qa 段第 1～5 點，結果寫 `docs/qa/NF-OBS-TG139.md`。要 Netflix 租約與 9336 測試瀏覽器，lead 安排。不播放 | lead 決定 139，2026-12-21 | lead、design-213（UX-DETAIL-COLLECTION 第 2 段的前提） |
+| 63 | Netflix `DetailModal` 的 `supplementalVideosList`：照 `wt/lead-build/noid-merged-pm-qa.md` 的 qa 段第 4 點（81697769、83162991 的 `edges` 個數、`edges[].node` 鍵名與型別、`pageInfo`、第 1 個 node 是否等於 `promoVideo.id`），結果寫 `docs/qa/NF-OBS-TL141.md`。要 Netflix 租約與 9336，lead 安排。不播放 | lead 決定 141，2026-12-21 | lead、design-215（UX-TRAILER-LIST 的 Netflix 資料） |
 
 ## 選做（只開搜尋，不播放）
 
@@ -105,4 +106,4 @@
 - TD-NF-HOME-PINOT（PR #351）的 qa 帳號實測和第 18～27 項用同一次 Netflix 租約。
 - 只記版面、欄位名稱與數值。不截服務內容的畫面，不記帳號資料。
 - 觀察腳本在寫入檔案或印出前，就過濾 license 內容的值（例如 manifest 本文的 `common.challenge`、license 請求與回應的本文）。只記鍵名（lead 決定 127 第 3 點，2026-12-19）。
-- 第 1～5、7～9、11～62 項的結果出來前，這些項目對應的程式不改。
+- 第 1～5、7～9、11～63 項的結果出來前，這些項目對應的程式不改。

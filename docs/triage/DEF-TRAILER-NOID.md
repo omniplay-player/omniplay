@@ -54,3 +54,48 @@ GraphQL 的替代做法：
 - 只跑第 2 段，2 部片：83162991（12-19 網頁版有預告）、81697769（NF-OBS-TRAILER 網頁版有預告）。
 - 請求數：`/browse` 2 次、`details` 2 次。
 - qa 的步驟：`wt/lead-build/trailer-noid-diag-qa.md`。
+
+## 5. 診斷結果與根因（2026-12-21）
+
+- qa 在租約中跑第 2 段，時間是 12:28:50～12:28:58。結果寫在 `wt/lead-build/qa-trailer-noid-result.md`。
+- 2 部片的結果相同：
+  - `promoVideo=missing`，`parsed_trailer=no`。
+  - 沒有 `Error` 行。
+  - `graph_keys` 只有 `videos`，沒有 `$error` 或 `$sentinel`。
+- 分支 path（`promoVideo` 下的 `id`、`computeId`、`offset`、`video`）也沒有回。
+- 同一個請求的 `delivery`、`maturity`、`numSeasonsLabel` 有回。所以請求本身有效，只是服務不回 `promoVideo`。
+- 只請求欄位的結果在 UX-DETAIL-FILL-NF 的租約中已看過，也沒有這個鍵（`docs/qa/UX-DETAIL-FILL-NF.md` 58 行）。
+- 同一個欄位清單中的 `requestId`、`trackIds` 也沒有回。這 2 個不影響預告。
+- **根因：Netflix 的 Falcor 詳細頁請求不提供 `promoVideo`，請求欄位或分支都一樣。** 決定 119 第 1 點的前提「`promoVideo.id` 可以從現有的 Falcor 詳細頁請求取得」不成立。程式的請求、解析與傳遞都照決定 119 做，沒有錯。
+
+## 6. 修正方向
+
+- lead 決定 138（`50cfbe8f`）：採用 `DetailModal`。下面是 triage 當時的分析與建議的觀察項目。
+
+Falcor 沒有替代欄位。預告 id 只能從網頁版的 GraphQL 取得。這要加 1 個新的請求種類，和決定 119 第 1 點不同，所以要 lead 決定。
+
+建議用 `DetailModal`：
+
+- 網頁版開詳細視窗時送這個請求。omniplay 開詳細頁的時機相同，請求次數也相同。
+- 預告 id 在回應的 `data.unifiedEntities[].promoVideo.id`。NF-OBS-TRAILER 第 19 項確認它就是預告 manifest 的 `viewableId`。
+- 同一個回應還有演員、類型、`titleGroupMemberships`。以後可以用來補 REQ-UX-078 的空白，不用再加請求。
+- 傳送的方式和搜尋相同：persisted query，送到 `catalog_gql::URL`。標頭可以共用 `catalog_gql::headers`，但要先確認網頁版的標頭相同。
+
+不建議用另外 2 個：
+
+- `MiniModalQuery`：在展開卡片時送，時機和 omniplay 的詳細頁不同。
+- `DetailModalTrailers`：只有預告清單，觀察資料最少。
+
+修正前要先補的觀察資料。由 qa 用網頁版開 1 部片的詳細視窗，只記鍵名、型別與固定值，不記片名與帳號資料：
+
+1. `DetailModal` 請求的本文：`operationName`、`extensions.persistedQuery` 的 `id` 與 `version`（網頁版的常數，可以記值）。
+2. `variables` 的鍵名。也要記下哪些是固定值（記值），哪些隨片或隨工作階段改變（只記型別）。
+3. 標頭的名稱。和搜尋的 `SearchPageQueryResults` 比較有沒有不同。
+4. `promoVideo.id` 在回應中的位置。NF-OBS-TRAILER 記錄回應中有 2 個 `promoVideo.id`。每 1 個都記下所在項目的 `__typename`。也記下該項的 `videoId` 是否等於所開的片。
+5. 影集與電影各開 1 部，比較第 4 點的結果。
+
+觀察完成後，修正交接單的範圍：
+
+- `src/catalog_gql.rs`：加 `DetailModal` 的本文與回應解析。
+- `src/catalog.rs`：`details()` 改從 GraphQL 取預告 id，並刪除 Falcor 欄位清單中的 `promoVideo`。
+- GraphQL 失敗時，`trailer_id` 為 `None`，詳細頁照常顯示，只是沒有預告按鈕。詳細頁不能因為這個請求失敗而失敗。

@@ -5575,8 +5575,10 @@ impl App {
     }
 
     /// The gesture ended (`src`), its speed taken up to `end`. Fast enough: a fling, slowing
-    /// down to a stop in `FLING` at most, at an end of the page or row sooner; a row then
-    /// aligns to its nearest card in `STEP`. Else it stays (a row aligns).
+    /// down to a stop in `FLING` at most, at an end of the page or row sooner. A row or the
+    /// episode list goes straight to the card nearest to the fling's natural end, in one move
+    /// (lead decision 135, `docs/design/UX-FLICK-SCROLL.md` section 3.3); a card behind the
+    /// release aligns in `STEP`. Else it stays (a row aligns).
     fn release(&mut self, src: crate::browse_scroll::Src, end: Instant, now: Instant) {
         use crate::browse_scroll::{fling_end, fling_time, Scroller};
         use crate::theme::flick::{FLING, MAX_SPEED, MIN_SPEED, SPEED_WINDOW};
@@ -5616,9 +5618,15 @@ impl App {
             Scroller::Row(ri) => self.model.home.rows.get(ri).map_or(kept, |r| r.left as f32),
             Scroller::Ep => self.model.details.as_ref().map_or(kept, |d| d.ep_top as f32),
         };
-        let fd = fling_time(p, kept, vu, FLING);
+        // The page: `target` is `kept`, at most `FLING`. A card after the natural end: a little
+        // longer, at most `FLING` + `STEP`.
+        let fd = fling_time(p, target, vu, FLING + step);
         if let Some(a) = self.flick_anim(s) {
-            a.fling(kept, fd, target, step, now);
+            if fd.is_zero() {
+                a.snap(step, now);
+            } else {
+                a.fling(target, fd, now);
+            }
         }
     }
 
@@ -7894,6 +7902,78 @@ mod tests {
         assert!(r.col >= r.left && r.col < r.left + 2, "the focus card in view: {} {}", r.col, r.left);
     }
 
+    /// Lead decision 135 (UX-FLICK-SNAP): row 1 from column `c0`, dragged `dx` every 10 ms
+    /// `n` times, released. Returns the release position, the release time and the row.
+    fn row_fling(c0: usize, dx: f32, n: u64) -> (f32, Instant, crate::browse_scroll::ScrollAnim, usize) {
+        let mut app = flick_app();
+        app.model.home.vis_cols = 2;
+        app.model.home.rows[1].left = c0;
+        let t0 = Instant::now();
+        scroll_pass(&mut app, vec![], t0);
+        assert_eq!(app.scroll.rows[1].pos(t0), c0 as f32);
+        let t = drag_by(&mut app, 900.0, 450.0, dx, 0.0, n, t0);
+        let p = app.scroll.rows[1].pos(t);
+        scroll_pass(&mut app, vec![button(900.0 + dx * n as f32, 450.0, false)], t);
+        let len = app.model.home.rows[1].row.items.len();
+        assert_eq!(app.scroll.rows[1].target(), app.model.home.rows[1].left as f32);
+        (p, t, app.scroll.rows[1], len)
+    }
+
+    /// Lead decision 135 (UX-FLICK-SNAP): a row's fling at a small speed (250 px/s), just over
+    /// the threshold (210), a middle one (700, 800) and over the limit (8000) goes straight to
+    /// a whole card in one move: from the release position, one way only, never past the card,
+    /// at the card within 2 s. A fast one stops at the row's end.
+    #[test]
+    fn flick_row_fling_stops_on_card() {
+        for (dx, n) in [(-2.5, 12), (-2.1, 12), (-7.0, 12), (-8.0, 12), (-100.0, 12)] {
+            let (p, t, a, len) = row_fling(0, dx, n);
+            let to = a.target();
+            assert!(a.flinging() && to.fract() == 0.0 && to > p, "{dx}: {p} -> {to}");
+            assert_eq!(a.pos(t), p, "{dx}: no jump");
+            let mut last = p;
+            for ms in (0..=2000).step_by(5) {
+                let x = a.pos(at(t, ms));
+                assert!(x >= last && x <= to, "{dx} {ms}: {x} {last} {to}");
+                last = x;
+            }
+            assert_eq!(a.pos(at(t, 1700)), to, "{dx}: stopped on the card");
+            if dx == -100.0 {
+                assert_eq!(to, (len - 2) as f32, "the row's end");
+            }
+        }
+        // Leftwards from column 3: the same, the other way.
+        let (p, t, a, _) = row_fling(3, 7.0, 12);
+        let to = a.target();
+        assert!(a.flinging() && to.fract() == 0.0 && to < p, "{p} -> {to}");
+        let mut last = p;
+        for ms in (0..=2000).step_by(5) {
+            let x = a.pos(at(t, ms));
+            assert!(x <= last && x >= to, "{ms}: {x}");
+            last = x;
+        }
+        assert_eq!(a.pos(at(t, 1700)), to);
+    }
+
+    /// Lead decision 135, rule 4: a slow fling whose nearest card is behind the release (the
+    /// card it was on) aligns back to it in `STEP`, one way, from the release position at once.
+    #[test]
+    fn flick_row_fling_back_to_card() {
+        // 210 px/s for 50 ms: 10.5 px (0.042 columns) past column 3, natural end 3.462.
+        let (p, t, a, _) = row_fling(3, -2.1, 5);
+        assert!((p - 3.042).abs() < 1e-4, "{p}");
+        assert_eq!(a.target(), 3.0);
+        assert!(a.running() && !a.flinging());
+        assert_eq!(a.pos(t), p);
+        let mut last = p;
+        for ms in 1..=300 {
+            let x = a.pos(at(t, ms));
+            assert!(x <= last && x >= 3.0, "{ms}: {x}");
+            last = x;
+        }
+        assert!(a.pos(at(t, 10)) < p, "it moves at once");
+        assert_eq!(a.pos(at(t, 200)), 3.0);
+    }
+
     /// REQ-UX-069 (6): a fast fling near the bottom stops at the page end, never past it.
     #[test]
     fn flick_stops_at_page_end() {
@@ -8750,7 +8830,8 @@ mod tests {
         let mut a = crate::browse_scroll::ScrollAnim::at(20.0);
         let kept = m.drag_row(1, 34.4, t);
         let target = m.home.rows[1].left as f32;
-        a.fling(kept, Duration::from_millis(900), target, crate::theme::scroll::STEP, t);
+        assert!(kept > target);
+        a.fling(target, Duration::from_millis(900), t);
         let pos = a.pos(t + Duration::from_millis(30));
         assert!(ahead(pos as usize, 6, 45) >= 12, "the row is still before the edge: {pos}");
         assert_eq!(a.target(), 34.0);

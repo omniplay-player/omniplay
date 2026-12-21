@@ -953,7 +953,12 @@ qa 的數值（影集 81697769 第 1 季，第 5 集 81697779）：
 `params`：
 
 - 鍵只用觀察到的 38 個。值用現有 manifest 程式碼（`Msl::base_params`）的值。現有程式碼沒有的鍵，用觀察紀錄的值。
-- 改用固定值的鍵：`manifestVersion` 是 `"v4"`，`isUIAutoPlay` 是 `false`（使用者按下才播），`uiContext` 是觀察紀錄的值，`viewableId` 是預告 id。
+- 改用固定值的鍵：
+  - `manifestVersion` 是 `"v4"`。
+  - `drmVersion` 是觀察值 `0`（DEF-TRAILER-MANIFEST）。正片的 manifest 維持 `25`。
+  - `isUIAutoPlay` 是 `false`（使用者按下才播）。
+  - `uiContext` 是觀察紀錄的值。
+  - `viewableId` 是預告 id。
 - 不送的鍵（現有程式碼與觀察紀錄都沒有值）：`liveAdsCapability`、`maxSupportedLanguages`、`scheduleEntryDirectivesCapability`、`supportsNetflixMediaEvents`。
 - 沒有複數的 `viewableIds`。
 
@@ -966,17 +971,37 @@ challenge：
 
 - 上層鍵是 `id`、`version`、`serverTime`、`result`、`common`、`from`。程式只讀 `result`。
 - 有 `error` 或沒有 `result` 時，判定失敗。錯誤訊息只寫上層鍵名，不寫值。
-- **[不確定]** `result` 的 v4 欄位名稱沒有觀察紀錄。`nfsource::from_manifest` 讀的是 `video_tracks` 等 snake_case 欄位。v4 用 camelCase（例如 `videoTracks`）時，解析會失敗。qa 實測時請確認。
+- `result` 是 v4 格式，欄位名稱是 camelCase。來源：qa 診斷（83162991，DEF-TRAILER-MANIFEST，`docs/triage/DEF-TRAILER-MANIFEST.md` 第 7 節）。
+- `trailer::v4_to_v2` 先把 v4 轉成 v2，再交給 `nfsource::from_manifest`。回應已經有 `video_tracks`（v2）時，原樣使用。只複製下表的鍵，轉換時不印值。
+
+| v4 | v2 |
+|---|---|
+| `movieId`、`duration` | 同名 |
+| `videoTracks[]`（`hasDrmStreams`、`streams[]`） | `video_tracks[]` |
+| 影片分段的 `contentProfile`、`resH`、`resW`、`framerateValue`、`framerateScale` | `content_profile`、`res_h`、`res_w`、`framerate_value`、`framerate_scale` |
+| 分段的 `bitrate`、`isDrm`、`sidx`（`offset`、`size`）、`urls[]`（`cdnId`、`url`） | 同名 |
+| `audioTracks[]`（`trackType`、`language`、`languageDescription`、`isNative`、`streams[]`） | `audio_tracks[]` |
+| 音軌分段的 `contentProfile` | `content_profile` |
+| `textTracks[]` | 不轉。預告的 `downloadables` 是空物件，沒有字幕網址 |
+| 分段的 `drmHeaderId` | 不轉。回應沒有 DRM header 本身 |
+
+- **[不確定]** v4 的 `bitrate` 單位（v2 是 kbps）與編碼名稱（`content_profile` 要含 `h264`，音軌要以 `heaac` 開頭），診斷只記了型別。qa 實測時看 `[nfsource]` 行。
 
 加密判斷：
 
-- manifest 的加密訊號（任 1 個）：
-  - 上層的 `hasDrmStreams` 是 `true`。
+- 2 種版本都算訊號：上層的 `hasDrmStreams` 是 `true`。
+- v2 回應（有 `video_tracks` 或 `audio_tracks`）的訊號（任 1 個）：
   - 影片或音訊軌的 `hasDrmStreams` 不是 `false`（沒有這個欄位也算訊號）。
   - 軌道有 `drmHeader`。
   - 串流的 `isDrm` 是 `true`，或有 `drmHeaderId`。
-  - manifest 沒有影片軌與音訊軌（沒有資料能證明不加密）。
-- 軌道的欄位名稱 snake_case 與 camelCase 都讀。`links.license` 不算訊號。
+  - 沒有影片軌與音訊軌（沒有資料能證明不加密）。
+- v4 回應（`videoTracks`、`audioTracks`）的訊號（任 1 個，lead 決定 142）：
+  - 影片軌的 `hasDrmStreams` 不是 `false`（沒有這個欄位也算訊號）。
+  - 任何影片或音軌分段的 `isDrm` 不是 `false`（沒有這個欄位也算訊號）。所以沒有 `isDrm`、有 `drmHeaderId` 的分段也是訊號。
+  - 沒有影片軌。
+  - 保守保留（決定 142 沒有列出）：軌道有 `drmHeader`，音軌的 `hasDrmStreams` 是 `true`。
+- v4 回應不算訊號：`isDrm` 是 `false` 的分段上的 `drmHeaderId`，音軌沒有 `hasDrmStreams`，`hasDrmProfile`。
+- `links.license` 不算訊號。
 - 沒有訊號時，引擎再檢查 init segment 的 `tenc`、`pssh`、`encv`、`enca`。都沒有時，影片用 libav 解碼，不取 license。
 - 有任何 1 個訊號時，走 CDM 路徑，用一般的 license 請求，結束時送 release。
 

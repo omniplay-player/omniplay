@@ -56,4 +56,18 @@
 
 ## 6. 修正交接單
 
-- 診斷的結果出來後，寫在 `wt/lead-build/trailer-manifest-fix.md`。
+- lead 決定：採用 A，`drmVersion` 改成觀察值 `0`。
+- 交接單：`wt/lead-build/trailer-manifest-fix.md`。
+
+## 7. 診斷結果（2026-12-21）
+
+- qa 在租約中實測 83162991。結果寫在 `wt/lead-build/qa-trailer-manifest-result.md`。license 請求 0 次，E123 0 行。
+- `result` 有 47 個上層鍵，包括 `videoTracks`（1 條，9 個分段）、`audioTracks`（2 條，共 6 個分段）、`textTracks`（6 條）、`movieId`、`duration`、`links`。沒有 `video_tracks`，所以第 1 節的根因成立。
+- 分段的鍵名是 camelCase：`contentProfile`、`resH`、`resW`、`framerateValue`、`framerateScale`。`bitrate`、`isDrm`、`sidx`（`offset`、`size`）、`urls[]`（`cdnId`、`url`）和 v2 同名。
+- 音軌的 `trackType`、`language`、`languageDescription`、`isNative` 和 v2 同名。
+- `textTracks[].downloadables` 是空物件，沒有字幕的網址。
+- 這段預告沒有加密：
+  - 上層與影片軌的 `hasDrmStreams` 都是 false。
+  - 影片 9 個分段、音軌 6 個分段的 `isDrm` 都是 false。
+  - 回應中沒有 DRM header 本身，只有分段的 `drmHeaderId`。
+- 新發現：現有的 `manifest_drm` 會把這份回應判定成「有加密」。原因是 v4 的音軌沒有 `hasDrmStreams` 鍵，以及分段有 `drmHeaderId` 鍵。修正交接單第 3 節列出建議的規則，要 lead 決定。

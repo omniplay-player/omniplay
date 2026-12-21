@@ -658,7 +658,8 @@ impl Source for DisneyCatalog {
             backdrop: image(v, &["background", "hero", "tile"], "1.78", BACKDROP),
             // No current-episode data (UX-DETAILS): the play button uses the episode list.
             current_episode: None,
-            // REQ-UX-078: no Disney+ field (UX-DETAIL-FILL).
+            // REQ-UX-078: no Disney+ field (UX-DETAIL-FILL). UX-TRAILER-BTN first version: no
+            // trailer section for Disney+ (lead decision 125).
             extra: Default::default(),
         })
     }

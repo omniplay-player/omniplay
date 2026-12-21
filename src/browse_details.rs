@@ -27,6 +27,10 @@
 //!   check (`browse_home::ListButton`), only for a service with a my list. `Tab` moves the
 //!   keyboard focus between the buttons (a ring on the focused one); so do `←` `→` on a movie, a
 //!   show of one season, or from 我的清單. `Enter` presses the focused one.
+//! - 預告及更多資訊 (UX-TRAILER-BTN, REQ-UX-072): when the details have a trailer id, a section
+//!   with one item (a 242x137 thumbnail and its title) under the synopsis of a movie, or under the
+//!   episode list of a show. A click, or `Tab` to it and `Enter`, plays the trailer
+//!   (`Model::trailer_press`, `crate::trailer`). No trailer id: no section, no space.
 //! - Neutral colours and text only (REQ-UX-050).
 
 use crate::browse::{error_box, status, Cur, DetailsState, Dir, Load, Model};
@@ -42,6 +46,7 @@ use crate::theme::detail::{
     ACCENT, BACKDROP_TINT, BADGE_PAD, BADGE_RING, BUTTON_GAP, BUTTON_H, COL_GAP, DIM, EP_BG, EP_BG_FOCUSED, EP_H, FACT, FACT_GAP, FACT_LINE_GAP, FONT_BADGE, FONT_EP_HEAD, FONT_EP_LEN, FONT_EP_NUM, FONT_EP_SYNOPSIS, FONT_EP_TITLE, FONT_FACT, FONT_HEADING,
     FONT_KEYS, FONT_PLAY, FONT_PROGRESS, FONT_RIGHT, FONT_SEASON, FONT_STATUS, FONT_SYNOPSIS, FONT_TITLE, HEADER_BG, HEADER_H, HEADER_SHADE, HEADER_SHADE_H, KEYS_GAP, LEFT_COL, MARGIN, PANEL_BG, PANEL_W, PLAY_BG, PLAY_BG_HOVER, PLAY_FG, PLAY_ICON, PLAY_MIN_W, PLAY_PAD,
     PROGRESS_GAP, PROGRESS_H, PROGRESS_TEXT, PROGRESS_TEXT_GAP, PROGRESS_W, RADIUS_BADGE, RADIUS_BUTTON_FOCUS, RADIUS_EP, RADIUS_HEADER, RADIUS_PANEL, RADIUS_STILL, RIGHT_LINE_GAP, ROUND, ROUND_BG, ROUND_BG_HOVER, ROUND_ICON, ROUND_RING, ROW_BOTTOM, SCRIM, STILL_BG, STILL_H, STILL_W, TRACK,
+    FONT_TRAILER_HEADING, FONT_TRAILER_TITLE, TRAILER_GAP, TRAILER_H, TRAILER_HEADING_H, TRAILER_SECTION_H, TRAILER_TITLE_GAP, TRAILER_TITLE_H, TRAILER_W,
 };
 
 /// The episode of the play button (REQ-UX-011), from the episodes of one season.
@@ -289,6 +294,10 @@ impl Model {
         let Some(key) = self.details.as_ref().map(|d| d.key.clone()) else { return };
         let buttons = row_buttons(self.list_button(&key).is_some(), RATE);
         let Some(d) = self.details.as_mut() else { return };
+        // The trailer item is not on the row (UX-TRAILER-BTN): `Tab` leaves it.
+        if d.trailer_focus {
+            return;
+        }
         let from = if d.list_focus { RowButton::MyList } else { RowButton::Play };
         let to = row_step(&buttons, from, dir == Dir::Right);
         if to == from {
@@ -386,6 +395,7 @@ enum Hit {
     List,
     Season(usize),
     Episode(usize),
+    Trailer,
 }
 
 /// The 16:9 `uv` that covers `r` (cut at the top and bottom, or at the sides).
@@ -432,6 +442,29 @@ pub struct EpDrag {
     pub list: Option<Rect>,
     pub focus: Option<(usize, Rect)>,
     pub right: Option<(usize, Pos2)>,
+    /// Set to the trailer item's rectangle when it is drawn (UX-TRAILER-BTN, the layout line).
+    pub trailer: Option<Rect>,
+}
+
+/// The "預告及更多資訊" section from `top` (UX-TRAILER-BTN): heading, then one item, a
+/// thumbnail (no image: the placeholder with a play mark) and its title. `focused`: the
+/// keyboard focus ring. Returns the item's rectangle and whether it was clicked.
+fn draw_trailer(ui: &mut egui::Ui, left: f32, top: f32, focused: bool) -> (Rect, bool) {
+    let p = ui.painter().clone();
+    let y = top + TRAILER_GAP;
+    p.text(Pos2::new(left, y + TRAILER_HEADING_H / 2.0), Align2::LEFT_CENTER, "預告及更多資訊", FontId::proportional(FONT_TRAILER_HEADING), Color32::WHITE);
+    let thumb = Rect::from_min_size(Pos2::new(left, y + TRAILER_HEADING_H + TRAILER_GAP), Vec2::new(TRAILER_W, TRAILER_H));
+    let item = Rect::from_min_max(thumb.min, Pos2::new(thumb.right(), thumb.bottom() + TRAILER_TITLE_GAP + TRAILER_TITLE_H));
+    let clicked = ui.interact(item, egui::Id::unique("details-trailer"), Sense::click()).clicked();
+    p.rect_filled(thumb, RADIUS_STILL, STILL_BG);
+    // A play mark in the middle (neutral colours, no logo).
+    let c = thumb.center();
+    p.add(egui::Shape::convex_polygon(vec![Pos2::new(c.x - 12.0, c.y - 16.0), Pos2::new(c.x + 16.0, c.y), Pos2::new(c.x - 12.0, c.y + 16.0)], Color32::WHITE, Stroke::NONE));
+    p.text(Pos2::new(left, thumb.bottom() + TRAILER_TITLE_GAP), Align2::LEFT_TOP, "預告片", FontId::proportional(FONT_TRAILER_TITLE), Color32::WHITE);
+    if focused {
+        p.rect_stroke(item.expand(4.0), RADIUS_BUTTON_FOCUS, Stroke::new(2.0, ACCENT), StrokeKind::Outside);
+    }
+    (item, clicked)
 }
 
 /// What `draw_details` drew: the 我的清單 button, and the `[ui] layout details` line (no title
@@ -579,8 +612,9 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
             }
             parts.push(format!("{}:{}", k.name(), rect_text(*r)));
         }
-        // The keyboard focus (`Tab`, `←` `→`): a ring on the focused button.
-        if let Some(r) = kinds.iter().position(|k| *k == focus).map(|i| rects[i]) {
+        // The keyboard focus (`Tab`, `←` `→`): a ring on the focused button (none while the
+        // trailer item has it, UX-TRAILER-BTN).
+        if let Some(r) = kinds.iter().position(|k| *k == focus).filter(|_| !d.trailer_focus).map(|i| rects[i]) {
             match focus {
                 RowButton::Play => ui.painter().rect_stroke(r, RADIUS_BUTTON_FOCUS, Stroke::new(2.0, ACCENT), StrokeKind::Outside),
                 _ => ui.painter().circle_stroke(r.center(), ROUND / 2.0 + 3.0, Stroke::new(2.0, ACCENT)),
@@ -667,7 +701,15 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
     y = left_bottom.max(ry - RIGHT_LINE_GAP) + 16.0;
     names.push(format!("episode={} right={}", if episode.is_some() { "yes" } else { "no" }, if right.is_empty() { "-".to_string() } else { right.iter().map(|(l, _)| *l).collect::<Vec<_>>().join(",") }));
     layout.extend(names);
+    let trailer = x.extra.trailer_id.is_some();
     if d.item.kind != Kind::Show {
+        if trailer {
+            let (r, clicked) = draw_trailer(ui, left, y - 16.0, d.trailer_focus);
+            drag.trailer = Some(r);
+            if clicked {
+                hit = Some(Hit::Trailer);
+            }
+        }
         shown.layout = Some(layout.join(" "));
         return apply(m, hit, None, now, shown);
     }
@@ -711,7 +753,16 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
     layout.push(format!("season={season}"));
     shown.layout = Some(layout.join(" "));
     y += 44.0;
-    let list = Rect::from_min_max(Pos2::new(left, y), Pos2::new(panel.right() - MARGIN, panel.bottom() - 8.0));
+    // The trailer section under the list (REQ-UX-072): the list ends above it.
+    let below = if trailer { TRAILER_SECTION_H } else { 0.0 };
+    let list = Rect::from_min_max(Pos2::new(left, y), Pos2::new(panel.right() - MARGIN, (panel.bottom() - 8.0 - below).max(y + EP_H)));
+    if trailer {
+        let (r, clicked) = draw_trailer(ui, left, list.bottom(), d.trailer_focus);
+        drag.trailer = Some(r);
+        if clicked {
+            hit = Some(Hit::Trailer);
+        }
+    }
     let vis = ((list.height() / EP_H) as usize).max(1);
     match &d.ep_load {
         Some(Load::Loading) => {
@@ -747,7 +798,7 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
                     drag.right = Some((i, p));
                 }
                 let focused = i == d.ep_focus;
-                if focused && !d.list_focus && list.intersects(r) {
+                if focused && !d.list_focus && !d.trailer_focus && list.intersects(r) {
                     drag.focus = Some((i, r.intersect(list)));
                 }
                 lp.rect_filled(r, RADIUS_EP, if focused { EP_BG_FOCUSED } else { EP_BG });
@@ -811,6 +862,7 @@ fn apply(m: &mut Model, hit: Option<Hit>, vis: Option<usize>, now: Instant, show
             }
         }
         Some(Hit::Episode(i)) => m.request_play(Some(i), now),
+        Some(Hit::Trailer) => m.trailer_press(now),
         None => {}
     }
     shown

@@ -2611,3 +2611,12 @@ qa 在 v0.6.0-rc.1 看到（`wt/lead-build/qa-rc060-done.md`）：排的慣性�
 1. **改法：** 放開時先算出慣性的終點，取離終點最近的卡片當目標，慣性直接減速停在這張卡片。只有 1 段動畫，不會先超過再往回。集數清單的慣性對齊照同一條規則。
 2. **不改：** 放開的速度門檻、減速的手感、`STEP` 的動畫時間、按鍵與滾輪的捲動。
 3. **派工：** 0.7.0 的 UI 任務，派 design-N。先改 `docs/design/UX-FLICK-SCROLL.md` 第 78 行一帶，再改程式。驗收：`v=700` 與 `v=800` 各 3 次，位置只往同一個方向變化，最後停在卡片的對齊位置。
+
+### lead 決定 136：Netflix 詳細頁左欄的欄位用現有的 Falcor 請求（UX-DETAIL-FILL-NF，2026-12-21）
+
+REQ-UX-078 的 4 個欄位，網頁版的資料在 GraphQL `DetailModal`。omniplay 不送 `DetailModal`，它的 persisted query id 也沒有紀錄。
+
+1. 在現有的 Falcor 詳細頁請求加 `numSeasonsLabel` 與 `delivery`，不加新的請求種類。分級原因從現有的 `maturity` atom 讀（`rating.reasons[].text`，沒有時 `rating.specificRatingReason`）。畫質從 `delivery`（`hasHD`、`hasUltraHD`、`quality`）判斷。年份用現有的 `releaseYear`。
+2. 鍵名未確認。解析容忍缺少的鍵，加 1 行只印鍵名的診斷 log。qa 用租約實測時確認鍵名，不同時再派小修正。
+3. 解析函式也支援 GraphQL entity 的鍵（`contentAdvisory`、`playbackBadges`、`latestYear`、`numSeasonsLabel`），給 UX-DETAIL-SIMILAR 共用。
+4. 派工：issue #411，swe-209。

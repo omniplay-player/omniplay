@@ -146,3 +146,10 @@
 - 81205849 第 1 季第 1 集 81205851 從 bookmark 2788 秒播了約 12 秒。`Esc` 結束，`license released`。license 請求 1 次，沒有 E123。
 - 帳號的 bookmark 可能變成約 2800 秒。lead 決定不還原（還原要再播放）。
 - 之後的腳本照 lead 的規則：每個 `Enter` 前確認頁面狀態，開詳細頁後不按 `Enter`，結束前確認沒有 license 請求。
+
+## 修正後的 Netflix 重測（`ae538486`，DEF-SIMILAR-IDS）
+
+- 2026-12-21 16:58 與 17:04，租約 `DEF-TRAILER-NOID`。見 `docs/qa/DEF-TRAILER-NOID.md` 第 2 項。
+- 81697769 與 83162991 都是 `similars n=25`，`similar=25:3x9`，和網頁版的 25 張相同。電影卡片的右上角有長度（`len`）。
+- 每個詳細頁送 1 次類似影片的請求，沒有 license 請求。
+- 判定：Netflix 的卡片數與電影長度 PASS。

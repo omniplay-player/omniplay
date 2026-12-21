@@ -108,7 +108,8 @@ pub fn card_rect(i: usize, left: f32, top: f32, width: f32) -> Rect {
 pub enum Section<'a> {
     /// "類似影片" (UX-DETAIL-SIMILAR).
     Similar,
-    /// "《<series name>》選集", with the neutral icon left of it (UX-DETAIL-COLLECTION).
+    /// The series heading as the service gives it (Netflix: "《<series name>》選集",
+    /// UX-DETAIL-COLLECTION-NF), with the neutral icon left of it (UX-DETAIL-COLLECTION).
     Collection(&'a str),
 }
 
@@ -170,7 +171,7 @@ pub fn draw_section(
         Section::Similar => ("類似影片".to_string(), left),
         Section::Collection(series) => {
             draw_collection_icon(&p, Pos2::new(left, hy - ICON_H / 2.0), crate::theme::detail::PANEL_BG);
-            (format!("《{series}》選集"), left + ICON_W + ICON_GAP)
+            (series.to_string(), left + ICON_W + ICON_GAP)
         }
     };
     let mut job = egui::text::LayoutJob::simple_singleline(heading, FontId::proportional(FONT_HEADING), Color32::WHITE);
@@ -277,6 +278,27 @@ impl Model {
                 d.similar = Similars::Failed;
                 format!("error page=details similars ({e})")
             }
+        };
+        self.log(now, line);
+    }
+
+    /// The 選集 part of a `detail_more` reply for the page of `key` (UX-DETAIL-COLLECTION-NF), before
+    /// `detail_more_done` keeps its `DetailModal` on the page: a card without a picture gets the
+    /// card picture of the same title, as the similar titles. Logs the count, or the error (no
+    /// title). Nothing when the reply has no title group answer, or is not for the page asking.
+    pub(crate) fn collection_done(&mut self, key: &TitleKey, r: &mut Result<crate::catalog::DetailMore, CatalogError>, now: Instant) {
+        if !self.details.as_ref().is_some_and(|d| d.key == *key && matches!(d.similar, Similars::Loading(_))) {
+            return;
+        }
+        let Some(c) = r.as_mut().ok().and_then(|m| m.modal.as_mut()).and_then(|m| m.collection.as_mut()) else { return };
+        let line = match c {
+            Ok(c) => {
+                for s in c.cards.iter_mut().filter(|s| s.item.poster.is_none()) {
+                    s.item.poster = self.card_picture(key.service, &s.item.id);
+                }
+                format!("page=details collection ready count={}", c.cards.len())
+            }
+            Err(e) => format!("error page=details collection ({e})"),
         };
         self.log(now, line);
     }

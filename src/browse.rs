@@ -189,6 +189,9 @@ struct FakeTitle {
     trailer_list: bool,
     /// `similars` (UX-DETAIL-SIMILAR): ids of other titles of the fake, in order.
     similars: Vec<String>,
+    /// `collection` (UX-DETAIL-COLLECTION): the series name and the cards of its members, given
+    /// by `detail_more` for a movie, as `PreviewModalVideoTitleGroup` of Netflix.
+    collection: Option<crate::catalog::Collection>,
 }
 
 impl FakeTitle {
@@ -462,7 +465,7 @@ impl FakeSource {
                 extra: {
                     let text = |k: &str| t.get(k).and_then(Value::as_str).map(str::to_string);
                     let list = |k: &str| t.get(k).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
-                    Box::new(crate::catalog::DetailsExtra { kind_text: text("kind_text"), quality: text("quality"), maturity_reason: text("maturity_reason"), cast: list("cast"), genres: list("genres"), traits: list("traits"), collection: None })
+                    Box::new(crate::catalog::DetailsExtra { kind_text: text("kind_text"), quality: text("quality"), maturity_reason: text("maturity_reason"), cast: list("cast"), genres: list("genres"), traits: list("traits") })
                 },
             };
             let item = TitleRef { id: id.clone(), kind: card_kind, title, poster: img(t, "poster", 665, 375), runtime_s, bookmark_s: None };
@@ -489,7 +492,7 @@ impl FakeSource {
                 let members: Vec<String> = c.get("members").and_then(Value::as_array).into_iter().flatten().filter_map(jid_value).collect();
                 collections.push((id.clone(), jstr(c, "name"), members));
             }
-            titles.insert(id, FakeTitle { item, details, seasons, content, trailers, trailer_list, similars });
+            titles.insert(id, FakeTitle { item, details, seasons, content, trailers, trailer_list, similars, collection: None });
         }
         for (id, t) in &titles {
             if let Some(s) = t.similars.iter().find(|s| !titles.contains_key(*s)) {
@@ -499,7 +502,7 @@ impl FakeSource {
         for (id, name, members) in collections {
             let cards = members.iter().map(|m| titles.get(m).map(FakeTitle::card).ok_or_else(|| anyhow!("title {id}: unknown collection title {m}"))).collect::<Result<Vec<_>>>()?;
             if let Some(t) = titles.get_mut(&id) {
-                t.details.extra.collection = Some(crate::catalog::Collection { name, cards });
+                t.collection = Some(crate::catalog::Collection { name, cards });
             }
         }
         let rows = Arc::new(Self::home_rows(dir, home_file, &titles)?);
@@ -898,8 +901,10 @@ impl Source for FakeSource {
     /// `DetailModal` (`[fake] detailmodal id=<id>`; the trailer id and the similar ids), then,
     /// when there are similar ids, one similars request (`[fake] similars id=<id> n=<n>`): each
     /// card's item, the info texts of its details (as `catalog::title_facts` gives them) and its
-    /// synopsis. One log line is one request of the real catalog. Failure window op: `similars`
-    /// (the `DetailModal`).
+    /// synopsis. Then, for a movie with a `collection`, one title group request (`[fake]
+    /// titlegroup id=<id> n=<n>`; `DetailModal::collection`). One log line is one request of the
+    /// real catalog. Failure window ops: `similars` (the `DetailModal`: nothing), `titlegroup`
+    /// (the title group request: no 選集 section, the rest stays).
     fn detail_more(&self, id: &str) -> Res<crate::catalog::DetailMore> {
         self.gate("similars")?;
         eprintln!("[fake] detailmodal id={id}");
@@ -915,10 +920,22 @@ impl Source for FakeSource {
         } else {
             eprintln!("[fake] similars id={id} n={}", list.len());
         }
+        let mut modal = t.filter(|t| t.details.kind == Kind::Movie).and_then(|t| t.collection.as_ref()).map(|c| {
+            let collection = self.gate("titlegroup").map(|()| {
+                eprintln!("[fake] titlegroup id={id} n={}", c.cards.len());
+                c.clone()
+            });
+            let ids = c.cards.iter().map(|s| s.item.id.clone()).collect();
+            crate::catalog::DetailModal { title_group: Some(crate::catalog::TitleGroup { name: c.name.clone(), ids }), collection: Some(collection), ..Default::default() }
+        });
         let trailer_id = t.and_then(|t| t.trailers.first()).map(|(x, _)| x.id.clone());
         // UX-TRAILER-LIST: a `trailers` list comes as the `DetailModal` list (its first id as
         // `promoVideo`); a `trailer` as `promoVideo` alone.
-        let modal = t.filter(|t| t.trailer_list).map(|t| crate::catalog::DetailModal { trailer_id: trailer_id.clone(), trailers: t.trailers.iter().map(|(x, _)| x.clone()).collect(), ..Default::default() });
+        if let Some(t) = t.filter(|t| t.trailer_list) {
+            let m = modal.get_or_insert_with(Default::default);
+            m.trailer_id = trailer_id.clone();
+            m.trailers = t.trailers.iter().map(|(x, _)| x.clone()).collect();
+        }
         Ok(crate::catalog::DetailMore { modal, trailer_id, similars: Ok(list) })
     }
 }
@@ -2046,7 +2063,10 @@ impl Model {
             (Job::PageRow { service, index, from, .. }, Reply::Row(r)) => self.row_done(service, index, from, r, now),
             (Job::Current { service, ids }, Reply::Current(r)) => self.current_done(service, ids, r, now),
             (Job::List { service, item, add }, Reply::List(r)) => self.list_done(service, item, add, r, now),
-            (Job::Similars(k), Reply::Similars(r)) => self.detail_more_done(k, r, now),
+            (Job::Similars(k), Reply::Similars(mut r)) => {
+                self.collection_done(&k, &mut r, now);
+                self.detail_more_done(k, r, now)
+            }
             (j, r) => self.log(now, format!("reply does not match its job: {j:?} {r:?}")),
         }
     }

@@ -370,10 +370,13 @@ pub fn cast_more(x: &Details) -> bool {
     x.extra.cast.len() > CAST_SHOWN
 }
 
-/// The 選集 of the details page (REQ-UX-081): a movie's series with at least one card. A show's
-/// is not drawn, even with data.
-pub fn collection(x: &Details) -> Option<&crate::catalog::Collection> {
-    x.extra.collection.as_ref().filter(|c| x.kind != Kind::Show && !c.cards.is_empty())
+/// The 選集 of the details page (REQ-UX-081): a movie's series with at least one card, from the
+/// `DetailModal` kept on the page (UX-DETAIL-COLLECTION-NF: not in the details, so a new read of
+/// the details after a play keeps it). A show's is not drawn, even with data; a failed request
+/// is not drawn.
+pub fn collection(d: &DetailsState) -> Option<&crate::catalog::Collection> {
+    let kind = d.data.as_ref()?.kind;
+    d.modal.as_ref()?.collection.as_ref()?.as_ref().ok().filter(|c| kind != Kind::Show && !c.cards.is_empty())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -457,7 +460,7 @@ impl Model {
     /// waits under it (`details_prev`); the play ends back on it (`Model::after_play`).
     pub fn collection_play(&mut self, i: usize, now: Instant) {
         let Some(d) = self.details.as_ref() else { return };
-        let Some(item) = d.data.as_ref().and_then(collection).and_then(|c| c.cards.get(i)).map(|s| s.item.clone()) else { return };
+        let Some(item) = collection(d).and_then(|c| c.cards.get(i)).map(|s| s.item.clone()) else { return };
         let service = d.key.service;
         self.log(now, format!("page=details collection play index={i} id={}", item.id));
         if let Some(d) = self.details.take() {
@@ -1316,7 +1319,7 @@ fn below(
         y += trailer_section_h(d.trailers.len(), width);
     }
     // 選集 (UX-DETAIL-COLLECTION, REQ-UX-081): a movie's series, the cards of 類似影片.
-    let (series, cards) = d.data.as_ref().and_then(collection).map_or(("", &[][..]), |c| (c.name.as_str(), &c.cards[..]));
+    let (series, cards) = collection(d).map_or(("", &[][..]), |c| (c.name.as_str(), &c.cards[..]));
     let c = crate::browse_similar::draw_section(ui, panel, left, y, width, d.key.service, Section::Collection(series), cards, tex);
     if let Some(i) = c.clicked {
         *hit = Some(Hit::Collection(i));
@@ -2239,18 +2242,91 @@ mod tests {
     fn collection_cards() {
         let f = fake();
         let (m, _) = coll_open(&f, "89801");
-        let x = m.details.as_ref().unwrap().data.as_ref().unwrap();
-        let c = collection(x).unwrap();
+        let c = collection(m.details.as_ref().unwrap()).unwrap();
         assert_eq!(c.name, "選集測試系列");
         let ids: Vec<&str> = c.cards.iter().map(|s| s.item.id.as_str()).collect();
         assert_eq!(ids, ["89811", "89812", "89813", "89814", "89815", "89816", "89817"]);
         let corners: Vec<String> = c.cards.iter().map(|s| crate::browse_similar::corner_text(s).unwrap()).collect();
         assert_eq!(corners, ["共 26 集", "1 小時 27 分鐘", "1 小時 9 分鐘", "2 季", "1 小時 48 分鐘", "共 12 集", "2 小時 35 分鐘"]);
+        assert!(m.logs.iter().any(|l| l.contains("page=details collection ready count=7")));
         let (m, _) = coll_open(&f, "89803");
-        let x = m.details.as_ref().unwrap().data.as_ref().unwrap();
-        assert!(x.extra.collection.is_some() && collection(x).is_none(), "a show: no section");
+        assert!(collection(m.details.as_ref().unwrap()).is_none(), "a show: no section");
         let (m, _) = coll_open(&f, "89802");
-        assert!(collection(m.details.as_ref().unwrap().data.as_ref().unwrap()).is_none());
+        assert!(collection(m.details.as_ref().unwrap()).is_none());
+        assert!(!m.logs.iter().any(|l| l.contains("collection ready")));
+    }
+
+    /// `settle`, returning the jobs run.
+    fn settle_ran(m: &mut Model, src: &dyn Source, now: Instant) -> Vec<crate::browse::Job> {
+        let mut ran = Vec::new();
+        while !m.out.is_empty() {
+            for (job, pgen) in std::mem::take(&mut m.out) {
+                let reply = run_job(src, &job);
+                ran.push(job.clone());
+                m.apply(Done { job, pgen, reply }, now);
+            }
+        }
+        ran
+    }
+
+    /// The `detail_more` jobs of `ran` (one is the `DetailModal` and its follow-up requests).
+    fn more_jobs(ran: &[crate::browse::Job]) -> usize {
+        ran.iter().filter(|j| matches!(j, crate::browse::Job::Similars(_))).count()
+    }
+
+    /// REQ-UX-081 (6), issue #422 AC 2, 3: the series cards come with the one `detail_more` of the
+    /// page; a show with series data and a movie in no series get no title group answer.
+    #[test]
+    fn collection_one_request() {
+        let f = fake();
+        let (mut m, t) = ready(&f, ServiceId::Netflix);
+        m.open_details(ServiceId::Netflix, coll_title(&f, "89801"), t);
+        let ran = settle_ran(&mut m, &f, t);
+        assert_eq!(more_jobs(&ran), 1);
+        let d = m.details.as_ref().unwrap();
+        let g = d.modal.as_ref().and_then(|x| x.title_group.as_ref()).unwrap();
+        assert_eq!(g.ids, ["89811", "89812", "89813", "89814", "89815", "89816", "89817"]);
+        for id in ["89803", "89802"] {
+            let (m, _) = coll_open(&f, id);
+            assert!(m.details.as_ref().unwrap().modal.as_ref().and_then(|x| x.collection.as_ref()).is_none(), "{id}: not sent");
+        }
+    }
+
+    /// REQ-UX-081 (5), issue #422 AC 1: the title group request fails: the page opens, no 選集
+    /// section, the other sections stay, one log line without a title.
+    #[test]
+    fn collection_failure_no_section() {
+        let mut f = fake();
+        f.fail = vec![crate::browse::FakeFail { op: "titlegroup".into(), from: std::time::Duration::ZERO, to: std::time::Duration::from_secs(600) }];
+        let (m, _) = coll_open(&f, "89801");
+        let d = m.details.as_ref().unwrap();
+        assert_eq!(d.load, Load::Ready);
+        assert!(collection(d).is_none());
+        assert_eq!(d.similar.cards().len(), 3, "類似影片 stays");
+        let errs: Vec<&String> = m.logs.iter().filter(|l| l.contains("error")).collect();
+        assert_eq!(errs.len(), 1, "{:?}", m.logs);
+        assert!(errs[0].contains("page=details collection"), "{errs:?}");
+        assert!(!m.logs.iter().any(|l| l.contains("選集測試")), "no title in the log");
+    }
+
+    /// Issue #422 AC 3 (review B1 of PR #421): the details are read again after a play; the
+    /// series stays and no second request goes out.
+    #[test]
+    fn collection_kept_after_play() {
+        let f = fake();
+        let (mut m, t) = coll_open(&f, "89801");
+        m.after_play(t);
+        let ran = settle_ran(&mut m, &f, t);
+        assert!(ran.iter().any(|j| matches!(j, crate::browse::Job::Details(_))), "{ran:?}");
+        assert_eq!(more_jobs(&ran), 0);
+        assert_eq!(collection(m.details.as_ref().unwrap()).unwrap().cards.len(), 7);
+        // A card play and back: the same.
+        m.collection_play(1, t);
+        settle(&mut m, &f, t);
+        m.after_play(t);
+        let ran = settle_ran(&mut m, &f, t);
+        assert_eq!(more_jobs(&ran), 0);
+        assert_eq!(collection(m.details.as_ref().unwrap()).unwrap().cards.len(), 7);
     }
 
     /// REQ-UX-080 (1), (3): the right column lists the first 3 of the cast, then 更多 when there

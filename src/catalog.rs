@@ -218,13 +218,12 @@ pub struct DetailsExtra {
     pub cast: Vec<String>,
     pub genres: Vec<String>,
     pub traits: Vec<String>,
-    /// The "《系列名》選集" section of a movie (UX-DETAIL-COLLECTION, REQ-UX-081): the series name
-    /// and its titles. None: the title is in no series (no section). A show's is not drawn.
-    pub collection: Option<Collection>,
 }
 
-/// The titles of a series (REQ-UX-081): its name and its cards, in the service's order. The cards
-/// are those of the "類似影片" section (`Similar`).
+/// The "《系列名》選集" section of a movie (UX-DETAIL-COLLECTION, REQ-UX-081): the heading as the
+/// service gives it (Netflix: `titleGroupMemberships[].title`, which already ends with "選集")
+/// and its cards, in the service's order. The cards are those of the "類似影片" section
+/// (`Similar`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Collection {
     pub name: String,
@@ -282,9 +281,25 @@ pub struct DetailModal {
     /// (`Catalog::detail_more`). Empty: no `DetailModalTrailers` or it failed; the section has
     /// the `promoVideo` item only (or none). Never logged.
     pub trailers: Vec<Trailer>,
-    /// `unifiedEntities[0]` as given, kept for later readers (UX-DETAIL-COLLECTION part 2,
-    /// `titleGroupMemberships`, lead decision 139). Never logged.
+    /// `unifiedEntities[0]` as given, kept for later readers. Never logged.
     pub entity: Value,
+    /// The series of a movie (UX-DETAIL-COLLECTION-NF, lead decision 139): the first
+    /// `titleGroupMemberships[]` when its `kind` is `TITLE` and it has siblings, and the entity is
+    /// a `Movie`. None: no `PreviewModalVideoTitleGroup` request.
+    pub title_group: Option<TitleGroup>,
+    /// The answer of `PreviewModalVideoTitleGroup` for `title_group` (`Catalog::detail_more`).
+    /// None: not sent. Kept with the modal, so a new read of the details (after a play) neither
+    /// clears it nor sends it again (review B1 of PR #421).
+    pub collection: Option<Result<Collection, CatalogError>>,
+}
+
+/// A series membership of a `DetailModal` (`titleGroupMemberships[0]`): its `title` (the heading
+/// of the 選集 section) and `siblings[].videoId` as strings, in answer order (the title itself
+/// is one of them): the `ids` of `PreviewModalVideoTitleGroup`. The series id is not kept.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TitleGroup {
+    pub name: String,
+    pub ids: Vec<String>,
 }
 
 /// One item of the "預告及更多資訊" section (UX-TRAILER-LIST, `docs/design/UX-TRAILER-LIST.md`
@@ -1423,10 +1438,22 @@ impl Catalog {
         Ok(items)
     }
 
+    /// The "《系列名》選集" cards of a movie (UX-DETAIL-COLLECTION-NF, REQ-UX-081, lead decision
+    /// 139): one GraphQL `PreviewModalVideoTitleGroup` with `ids`, the siblings of the title's
+    /// `DetailModal` series in its order. Not cached. Logs one line of key names
+    /// (`parse_title_group`).
+    pub fn title_group(&self, ids: &[String]) -> Res<Vec<Similar>> {
+        let text = self.persisted("titlegroup", TITLE_GROUP_OPERATION, &title_group_body(ids))?;
+        let (items, diag) = parse_title_group(&text)?;
+        (self.log)(&diag);
+        Ok(items)
+    }
+
     /// What a details page of title `id` gets after its details (`Source::detail_more`):
-    /// `DetailModal`, then, when it has similar ids, `VideoDetailsModalSimilars` with them. A
-    /// failed `DetailModal` is the error (no trailer, no similars request). No similar ids: no
-    /// similars request, one log line, no cards.
+    /// `DetailModal`, then, when it has similar ids, `VideoDetailsModalSimilars` with them, then,
+    /// when it is a movie of a series, `PreviewModalVideoTitleGroup` (`DetailModal::collection`).
+    /// A failed `DetailModal` is the error (no trailer, no other request). No similar ids: no
+    /// similars request, one log line, no cards. No series: no title group request.
     pub fn detail_more(&self, id: u64) -> Res<DetailMore> {
         let mut modal = self.detail_modal(id)?;
         let similars = if modal.similar_ids.is_empty() {
@@ -1447,6 +1474,7 @@ impl Catalog {
                 Err(e) => (self.log)(&format!("[catalog] trailers failed ({e}): the promoVideo item only")),
             }
         }
+        modal.collection = modal.title_group.as_ref().map(|g| self.title_group(&g.ids).map(|cards| Collection { name: g.name.clone(), cards }));
         Ok(DetailMore { trailer_id: modal.trailer_id.clone(), modal: Some(modal), similars })
     }
 
@@ -1928,6 +1956,32 @@ pub(crate) fn similars_body(ids: &[String], kids: bool) -> String {
     .to_string()
 }
 
+/// GraphQL operation of the "《系列名》選集" cards of a movie (UX-DETAIL-COLLECTION-NF, lead
+/// decision 139, docs/qa/NF-OBS-TG139.md).
+pub(crate) const TITLE_GROUP_OPERATION: &str = "PreviewModalVideoTitleGroup";
+/// Persisted query of `PreviewModalVideoTitleGroup`: a constant of the web UI seen 2026-12-21
+/// (NF-OBS-TG139 item 2). A new web UI build can drop it; the section is then not shown.
+pub(crate) const TITLE_GROUP_ID: &str = "0c143185-1a50-4ce6-a3b7-f4e24c3c8cd4";
+pub(crate) const TITLE_GROUP_VERSION: u32 = 102;
+
+/// JSON body of a `PreviewModalVideoTitleGroup` request for `ids` (the `DetailModal` siblings as
+/// strings, in order): the 5 `variables` of the web UI with its values (NF-OBS-TG139 item 3).
+/// The series id is not sent.
+pub(crate) fn title_group_body(ids: &[String]) -> String {
+    json!({
+        "operationName": TITLE_GROUP_OPERATION,
+        "variables": {
+            "enableEntityCapabilityStates": false,
+            "provideCanonicalEntityView": true,
+            "artworkContext": {},
+            "loceEnabled": true,
+            "ids": ids
+        },
+        "extensions": {"persistedQuery": {"id": TITLE_GROUP_ID, "version": TITLE_GROUP_VERSION}}
+    })
+    .to_string()
+}
+
 /// GraphQL operation of the details data with the trailer id and the similar ids (lead decision
 /// 138, docs/qa/NF-OBS-DM138.md item 1).
 pub(crate) const DETAIL_MODAL_OPERATION: &str = "DetailModal";
@@ -1992,7 +2046,8 @@ pub(crate) fn parse_detail_modal(text: &str) -> Res<(DetailModal, String)> {
             supplemental_ids.push(v);
         }
     }
-    Ok((DetailModal { trailer_id, similar_ids, supplemental_ids, trailers: Vec::new(), entity: e.clone() }, diag))
+    let title_group = title_group_of(e);
+    Ok((DetailModal { trailer_id, similar_ids, supplemental_ids, trailers: Vec::new(), entity: e.clone(), title_group, collection: None }, diag))
 }
 
 /// The `node`s of `supplementalVideosList.edges` of a `DetailModal` entity (NF-OBS-TL141 items 1,
@@ -2071,10 +2126,32 @@ pub(crate) fn parse_trailers(text: &str) -> Res<(Vec<Trailer>, String)> {
     Ok((items, diag))
 }
 
+/// The series of a `DetailModal` entity (lead decision 139, NF-OBS-TG139 item 1): only a `Movie`
+/// whose first `titleGroupMemberships[]` has `kind` `TITLE`, a title and at least one sibling
+/// `videoId`. A show, or a movie in no series (an empty list), has none.
+fn title_group_of(e: &Value) -> Option<TitleGroup> {
+    if e.get("__typename").and_then(Value::as_str) != Some("Movie") {
+        return None;
+    }
+    let m = e.get("titleGroupMemberships")?.as_array()?.first()?;
+    if m.get("kind").and_then(Value::as_str) != Some("TITLE") {
+        return None;
+    }
+    let name = m.get("title").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())?.to_string();
+    let ids: Vec<String> = m
+        .get("siblings")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|x| x.get("videoId").and_then(|v| v.as_str().map(str::to_string).or_else(|| v.as_u64().map(|n| n.to_string()))))
+        .collect();
+    (!ids.is_empty()).then_some(TitleGroup { name, ids })
+}
+
 /// Headers of a web UI GraphQL request with operation `op` (`VideoDetailsModalSimilars`,
-/// `DetailModal`): the headers of the search request with this operation name and the home as the
-/// originating URL (as `catalog_pinot::headers`). The 2 operations send the same header names
-/// (NF-OBS-DM138 item 5). No new identity value (lead decision 56).
+/// `DetailModal`, `PreviewModalVideoTitleGroup`): the headers of the search request with this operation name and the home as the
+/// originating URL (as `catalog_pinot::headers`). The operations send the same header names
+/// (NF-OBS-DM138 item 5, NF-OBS-TG139). No new identity value (lead decision 56).
 fn gql_headers(site: &Site, cookies: &Cookies, op: &str) -> Vec<(&'static str, String)> {
     let mut h = catalog_gql::headers(site, cookies, "");
     for (k, v) in h.iter_mut() {
@@ -2092,18 +2169,31 @@ fn gql_headers(site: &Site, cookies: &Cookies, op: &str) -> Vec<(&'static str, S
 /// (key names only, never a value or a title; `-`: no entity). An entity without a `videoId`, or
 /// of another kind than `Show` and `Movie`, is skipped. Missing fields are None.
 pub(crate) fn parse_similars(text: &str) -> Res<(Vec<Similar>, String)> {
-    let v: Value = serde_json::from_str(text).map_err(|_| CatalogError::Parse("similars: GraphQL answer is not JSON".into()))?;
+    parse_entities("similars", text)
+}
+
+/// The cards of a `PreviewModalVideoTitleGroup` answer (`data.entities[]`, in answer order), and
+/// the diagnostic line `[catalog] titlegroup n=<cards> keys=<sorted keys of the first entity>`:
+/// as `parse_similars` (the same entity keys, NF-OBS-TG139 item 5).
+pub(crate) fn parse_title_group(text: &str) -> Res<(Vec<Similar>, String)> {
+    parse_entities("titlegroup", text)
+}
+
+/// The cards of a GraphQL answer with `data.entities[]` (`parse_similars`, `parse_title_group`);
+/// `what`: the request name in the diagnostic line and in errors.
+fn parse_entities(what: &str, text: &str) -> Res<(Vec<Similar>, String)> {
+    let v: Value = serde_json::from_str(text).map_err(|_| CatalogError::Parse(format!("{what}: GraphQL answer is not JSON")))?;
     if v.get("errors").and_then(Value::as_array).is_some_and(|e| !e.is_empty()) {
-        return Err(CatalogError::Api("similars: GraphQL error".into()));
+        return Err(CatalogError::Api(format!("{what}: GraphQL error")));
     }
-    let list = v.pointer("/data/entities").and_then(Value::as_array).ok_or_else(|| CatalogError::Parse("similars: no data.entities".into()))?;
+    let list = v.pointer("/data/entities").and_then(Value::as_array).ok_or_else(|| CatalogError::Parse(format!("{what}: no data.entities")))?;
     let keys = list.first().and_then(Value::as_object).map(|o| {
         let mut k: Vec<&str> = o.keys().map(String::as_str).collect();
         k.sort_unstable();
         k.join(",")
     });
     let items: Vec<Similar> = list.iter().filter_map(similar_entity).collect();
-    let diag = format!("[catalog] similars n={} keys={}", items.len(), keys.filter(|k| !k.is_empty()).unwrap_or_else(|| "-".into()));
+    let diag = format!("[catalog] {what} n={} keys={}", items.len(), keys.filter(|k| !k.is_empty()).unwrap_or_else(|| "-".into()));
     Ok((items, diag))
 }
 
@@ -4403,6 +4493,143 @@ mod tests {
         assert!(matches!(parse_trailers(r#"{"errors":[{"message":"Secret"}]}"#), Err(CatalogError::Api(m)) if !m.contains("Secret")));
         assert!(matches!(parse_trailers(r#"{"data":{}}"#), Err(CatalogError::Parse(_))));
         assert!(matches!(parse_trailers("<html>"), Err(CatalogError::Parse(_))));
+    }
+
+    /// The 7 siblings of NF-OBS-TG139 item 3, in its order (the title itself is the 4th).
+    const TG_IDS: [&str; 7] = ["81033445", "60024788", "81033473", "83162991", "70129020", "70297628", "83163001"];
+
+    /// A `DetailModal` answer of a `typename` entity with `memberships` as
+    /// `titleGroupMemberships`, no similars.
+    fn detail_modal_group(typename: &str, memberships: Value) -> Value {
+        json!({"data": {"unifiedEntities": [{
+            "__typename": typename, "videoId": 83162991, "title": "Secret Title", "similars": [],
+            "titleGroupMemberships": memberships
+        }]}})
+    }
+
+    /// One membership of kind `kind` with the siblings `TG_IDS`.
+    fn membership(kind: &str) -> Value {
+        json!([{
+            "__typename": "TitleGroupMembership", "id": "81144076", "kind": kind, "title": "《秘密系列》選集",
+            "siblings": TG_IDS.iter().map(|id| json!({"__typename": "Video", "videoId": id})).collect::<Vec<_>>()
+        }])
+    }
+
+    /// A `PreviewModalVideoTitleGroup` answer: one entity per id of `TG_IDS`, the first a show.
+    fn title_group_answer() -> Value {
+        let entities: Vec<Value> = TG_IDS
+            .iter()
+            .enumerate()
+            .map(|(i, id)| {
+                if i == 0 {
+                    json!({"__typename": "Show", "videoId": id.parse::<u64>().unwrap(), "title": "Secret Show", "numSeasonsLabel": "共 26 集", "latestYear": 1995})
+                } else {
+                    json!({"__typename": "Movie", "videoId": id.parse::<u64>().unwrap(), "title": "Secret Movie", "displayRuntimeSec": 5220 + i, "latestYear": 2007})
+                }
+            })
+            .collect();
+        json!({"data": {"entities": entities}})
+    }
+
+    /// UX-DETAIL-COLLECTION-NF (issue #422 AC 3): the series of a `DetailModal`: a movie whose
+    /// first membership is `TITLE` with siblings; not an empty list, another kind, a show, no
+    /// title or no sibling.
+    #[test]
+    fn detail_modal_title_group() {
+        let group = |v: Value| parse_detail_modal(&v.to_string()).unwrap().0.title_group;
+        let g = group(detail_modal_group("Movie", membership("TITLE"))).unwrap();
+        assert_eq!((g.name.as_str(), g.ids.clone()), ("《秘密系列》選集", TG_IDS.map(str::to_string).to_vec()));
+        assert_eq!(group(detail_modal_group("Movie", json!([]))), None, "in no series");
+        assert_eq!(group(detail_modal_group("Movie", membership("COLLECTION"))), None, "not TITLE");
+        assert_eq!(group(detail_modal_group("Show", membership("TITLE"))), None, "a show");
+        let mut no_title = membership("TITLE");
+        no_title[0]["title"] = json!(" ");
+        assert_eq!(group(detail_modal_group("Movie", no_title)), None);
+        let mut no_sibling = membership("TITLE");
+        no_sibling[0]["siblings"] = json!([]);
+        assert_eq!(group(detail_modal_group("Movie", no_sibling)), None);
+        let mut numbers = membership("TITLE");
+        numbers[0]["siblings"] = json!([{"videoId": 81033445_u64}, {"videoId": "60024788"}]);
+        assert_eq!(group(detail_modal_group("Movie", numbers)).unwrap().ids, ["81033445", "60024788"]);
+        assert_eq!(group(detail_modal_answer(None, 0)), None, "the DetailModal fixture: no series");
+    }
+
+    /// UX-DETAIL-COLLECTION-NF (issue #422 AC 2, 3): `detail_more` of a movie in a series sends
+    /// `DetailModal`, then `PreviewModalVideoTitleGroup` once (persisted query id and version, the
+    /// 5 variables of NF-OBS-TG139 item 3, `ids` in sibling order, the GraphQL headers with its
+    /// operation name); 7 entities give 7 cards in answer order. A show, a movie in no series:
+    /// no title group request.
+    #[test]
+    fn detail_more_title_group() {
+        let sent = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let s2 = sent.clone();
+        let answer = Arc::new(Mutex::new(detail_modal_group("Movie", membership("TITLE"))));
+        let a2 = answer.clone();
+        let t = fake_gql(
+            move |b, h| {
+                s2.lock().unwrap().push(b.clone());
+                match b["operationName"].as_str().unwrap() {
+                    "DetailModal" => Ok((200, a2.lock().unwrap().to_string())),
+                    "PreviewModalVideoTitleGroup" => {
+                        assert!(h.iter().any(|(k, v)| *k == "x-netflix.context.operation-name" && v == "PreviewModalVideoTitleGroup"));
+                        assert!(h.iter().any(|(k, v)| *k == "x-netflix.request.originating.url" && v == msl::BROWSE_URL));
+                        Ok((200, title_group_answer().to_string()))
+                    }
+                    op => panic!("{op}"),
+                }
+            },
+            |p| panic!("no Falcor request: {p:?}"),
+        );
+        let m = service::Source::detail_more(&t.cat, "83162991").unwrap();
+        {
+            let sent = sent.lock().unwrap();
+            let ops: Vec<&str> = sent.iter().map(|b| b["operationName"].as_str().unwrap()).collect();
+            assert_eq!(ops, ["DetailModal", "PreviewModalVideoTitleGroup"]);
+            let b = &sent[1];
+            assert_eq!(b["extensions"], json!({"persistedQuery": {"id": "0c143185-1a50-4ce6-a3b7-f4e24c3c8cd4", "version": 102}}));
+            assert_eq!(
+                b["variables"],
+                json!({"enableEntityCapabilityStates": false, "provideCanonicalEntityView": true, "artworkContext": {}, "loceEnabled": true, "ids": TG_IDS})
+            );
+            assert_eq!(b["variables"].as_object().unwrap().len(), 5);
+            assert!(!b.to_string().contains("81144076"), "no series id");
+        }
+        let c = m.modal.unwrap().collection.unwrap().unwrap();
+        assert_eq!(c.name, "《秘密系列》選集");
+        let ids: Vec<&str> = c.cards.iter().map(|s| s.item.id.as_str()).collect();
+        assert_eq!(ids, TG_IDS);
+        assert_eq!((c.cards[0].item.kind, c.cards[0].facts.kind_text.as_deref()), (Kind::Show, Some("共 26 集")));
+        assert_eq!((c.cards[1].item.kind, c.cards[1].item.runtime_s), (Kind::Movie, Some(5221)));
+        let lines: Vec<String> = t.logs.lock().unwrap().iter().filter(|l| l.contains("titlegroup")).cloned().collect();
+        assert_eq!(lines, ["[catalog] titlegroup n=7 keys=__typename,latestYear,numSeasonsLabel,title,videoId"]);
+        // A show and a movie in no series: no title group request.
+        for a in [detail_modal_group("Show", membership("TITLE")), detail_modal_group("Movie", json!([])), detail_modal_group("Movie", membership("OTHER"))] {
+            *answer.lock().unwrap() = a;
+            sent.lock().unwrap().clear();
+            let m = t.cat.detail_more(83_162_991).unwrap();
+            let ops: Vec<String> = sent.lock().unwrap().iter().map(|b| b["operationName"].as_str().unwrap().to_string()).collect();
+            assert_eq!(ops, ["DetailModal"]);
+            assert_eq!(m.modal.unwrap().collection, None);
+        }
+    }
+
+    /// UX-DETAIL-COLLECTION-NF (issue #422 AC 1): a failed title group request is kept as the
+    /// error of the collection; the trailer and the similars stay; the error has no title.
+    #[test]
+    fn title_group_failure() {
+        let t = fake_gql(
+            |b, _| match b["operationName"].as_str().unwrap() {
+                "DetailModal" => Ok((200, detail_modal_group("Movie", membership("TITLE")).to_string())),
+                _ => Ok((500, String::new())),
+            },
+            |p| panic!("{p:?}"),
+        );
+        let m = t.cat.detail_more(83_162_991).unwrap();
+        assert_eq!(m.similars, Ok(Vec::new()));
+        assert_eq!(m.modal.unwrap().collection, Some(Err(CatalogError::Api("titlegroup: GraphQL HTTP 500".into()))));
+        assert!(matches!(parse_title_group(r#"{"errors":[{"message":"Secret Title"}]}"#), Err(CatalogError::Api(m)) if m == "titlegroup: GraphQL error"));
+        assert!(matches!(parse_title_group("<html>"), Err(CatalogError::Parse(m)) if m.starts_with("titlegroup:")));
+        assert_eq!(parse_title_group(r#"{"data":{"entities":[]}}"#).unwrap(), (Vec::new(), "[catalog] titlegroup n=0 keys=-".to_string()));
     }
 
     /// A GraphQL search answer: `sections` of (typename, [(entity typename, videoId)]).

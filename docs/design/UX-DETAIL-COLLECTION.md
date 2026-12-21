@@ -1,6 +1,6 @@
 # UX-DETAIL-COLLECTION：詳細頁的選集區塊、演員的「更多」與「關於」區塊
 
-需求：REQ-UX-080（「更多」與「關於《片名》」）、REQ-UX-081（「《系列名》選集」）、REQ-UX-070（載入畫面）。issue #419。
+需求：REQ-UX-080（「更多」與「關於《片名》」）、REQ-UX-081（「《系列名》選集」）、REQ-UX-070（載入畫面）。issue #419（第 1 段）、#422（第 2 段）。
 
 來源：
 
@@ -72,7 +72,7 @@
 
 ```
 ── 32 ──（GAP_TOP）
-[圖示] 10 《系列名》選集（22px，白）                   ← 標題列高 32
+[圖示] 10 <標題>（22px，白）                         ← 標題列高 32。例如「《系列名》選集」
 ── 12 ──
 ┌ 卡片 ┐ 16 ┌ 卡片 ┐ 16 ┌ 卡片 ┐
 └──────┘    └──────┘    └──────┘
@@ -86,7 +86,7 @@
 
 - 格子、卡片的內容、卡片的高、區塊的高：和「類似影片」相同（UX-DETAIL-SIMILAR 第 1、2 節，`browse_similar::section_height`）。同 1 個畫卡片的程式（`browse_similar::draw_section`）。7 張卡片排成 3、3、1。
 - 卡片右上角：影集寫季數或集數文字（例如「共 26 集」），電影寫長度（例如「1 小時 27 分鐘」，REQ-UX-078）。
-- 標題：「《<系列名>》選集」。系列名照資料，太長時截斷在區塊寬內。
+- 標題：照資料的字串顯示，不另加「《》」或「選集」。Netflix 的資料已經是「《<系列名>》選集」的格式（`titleGroupMemberships[].title`，NF-OBS-TG139 第 1 項）。太長時截斷在區塊寬內。
 
 ### 3.1 標題的圖示
 
@@ -106,7 +106,8 @@
 | 電影，有系列，卡片 n ≥ 1 | 標題與 n 張卡片，照資料的順序與數目 |
 | 電影，沒有系列或 0 張 | 不畫，不留空位，沒有空的標題 |
 | 影集（即使資料有系列） | 不畫 |
-| 第 2 段：查詢失敗 | 不畫。log 1 行，不印片名 |
+| 第 2 段：`PreviewModalVideoTitleGroup` 失敗 | 不畫。詳細頁的其他部分照常。log 1 行 `error page=details collection (<錯誤>)`，不印片名 |
+| Disney+ | 不畫（沒有選集資料） |
 
 ### 3.3 點卡片
 
@@ -172,10 +173,8 @@ about=<x,y,w,h>:cast=<人數>      沒有區塊時 about=-
 | 欄位 | 意思 |
 |---|---|
 | `cast` | 現有。全部演員，照服務的順序 |
-| `collection` | 新增。`Option<Collection>`：`name`（系列名）、`cards`（`Vec<Similar>`，和「類似影片」同一個卡片型別）。None：沒有系列 |
 
-- 第 2 段（Netflix）：`name` 來自 `DetailModal` 的 `titleGroupMemberships[]`（`kind` `TITLE` 的 `title`）。卡片來自 `PreviewModalVideoTitleGroup` 的 `data.entities[]`，和「類似影片」共用解析。
-- Disney+：沒有選集資料，不畫區塊。
+- 第 2 段把選集從 `DetailsExtra` 移到 `DetailModal`（見 7.3）。`DetailsExtra` 沒有 `collection` 欄位。原因：播完主片回到詳細頁時，程式重讀詳細資料，`DetailsExtra` 會被換掉。選集要留著，也不重送請求（PR #421 review B1）。
 
 ### 7.2 假資料
 
@@ -189,3 +188,25 @@ about=<x,y,w,h>:cast=<人數>      沒有區塊時 about=-
 | 89811～89817 | 系列的作品 | 影集寫「共 26 集」「2 季」等，電影有長度。都可以播放（假目錄播公開測試內容） |
 
 假資料的鍵：`"collection": {"name": "<系列名>", "members": [<id>, …]}`。成員的 id 必須在假目錄中，否則載入失敗。
+
+- 第 2 段起，假目錄和 Netflix 相同：卡片由 `detail_more` 給（`DetailModal::collection`），只給電影。每次給卡片，stderr 印 1 行 `[fake] titlegroup id=<id> n=<數目>`，代替 `PreviewModalVideoTitleGroup`。
+- 讓這個請求失敗：`--fake-fail titlegroup:<from_s>:<to_s>`。預告與類似影片照常。
+- 假資料的 `name` 照原樣當標題，所以 89801 的標題是「選集測試系列」，沒有「《》選集」。
+
+### 7.3 第 2 段：Netflix 的選集（issue #422，lead 決定 139）
+
+| 欄位（`catalog::DetailModal`） | 意思 |
+|---|---|
+| `title_group` | `Option<TitleGroup>`：`name`（`titleGroupMemberships[0].title`）、`ids`（`siblings[].videoId`，字串，照原順序）。只有電影、第 1 個 membership 的 `kind` 是 `TITLE`、`title` 不是空的、`siblings` 不是空的時才有 |
+| `collection` | `Option<Result<Collection, CatalogError>>`。None：沒有送 `PreviewModalVideoTitleGroup`。`Ok`：`name` 是 `title_group.name`，`cards` 來自回應的 `data.entities[]`。`Err`：請求失敗 |
+
+- 送的時機：`Catalog::detail_more` 的同 1 個背景工作。順序是 `DetailModal`、`VideoDetailsModalSimilars`（有類似影片時）、`PreviewModalVideoTitleGroup`（有 `title_group` 時）。每次開詳細頁最多各 1 次。
+- 請求：`Catalog::persisted` 與 `gql_headers`，和 `VideoDetailsModalSimilars` 相同。內容見 `docs/catalog/api.md` 2.13 節。
+- 卡片：和「類似影片」同 1 個解析（`parse_entities`、`title_facts`）。照回應的順序與數目。`__typename` 不是 `Show` 或 `Movie`、沒有 `videoId` 的項目不列。
+- 存放：`DetailModal` 放在 `DetailsState.modal`，和 `DetailsState.trailer_id` 相同，重讀詳細資料不覆寫。畫面用 `browse_details::collection(&DetailsState)` 讀。
+- 沒有圖片的卡片：用首頁或搜尋結果中同一部片的圖片（`Model::collection_done`，和類似影片相同）。
+- 影集、不屬於系列的電影、Disney+：`collection` 是 None，不畫區塊。
+- log：
+  - `[catalog] titlegroup n=<數目> keys=<entities[0] 的鍵名，排序>`：每次收到回應印 1 行。只印鍵名與數目。
+  - `page=details collection ready count=<數目>`：收到卡片。
+  - `error page=details collection (<錯誤>)`：請求失敗。錯誤只有請求名稱與 HTTP 狀態碼。

@@ -4878,16 +4878,24 @@ impl App {
         }
     }
 
-    /// After Ctrl-C, once nothing plays: close the window (the command exits with 130).
-    /// Runs from `logic` too: a hidden window (minimized, covered) gets no `ui` call
-    /// (DEF-BROWSE-SIGTERM).
+    /// After Ctrl-C: finish a playing engine (the license is released), or cancel a start and
+    /// join it, then close the window (the command exits with 130). Runs from `logic`, so also
+    /// while the window is hidden (minimized, covered): then eframe calls no `ui`, and the
+    /// player never reports its end (DEF-BROWSE-SIGTERM, DEF-PLAY-SIGTERM-HIDDEN). `logic`
+    /// comes first in each pass: the play ends here, not through `PlayerState::Closed`.
     fn check_interrupt(&mut self, now: Instant) {
-        if !interrupt::interrupted() || self.closing || matches!(self.mode, Mode::Playing(_)) {
+        if !interrupt::interrupted() || self.closing {
             return;
+        }
+        // The handler has stopped the engine (its stopper); `end_play` finishes it. Only when
+        // playing: `end_play` puts any other mode (a start) away unseen.
+        if matches!(self.mode, Mode::Playing(_)) {
+            self.end_play("Ctrl-C");
         }
         self.cancel_start("Ctrl-C", now);
         self.join_pending();
-        self.say(now, "interrupted; closing");
+        // After the release: its own time.
+        self.say(Instant::now(), "interrupted; closing");
         self.closing = true;
         self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         // The close takes effect in the next pass: a hidden window gets one only on request.
@@ -6571,7 +6579,8 @@ impl eframe::App for App {
 
     /// Also while the window is hidden (minimized or covered): then eframe runs no `ui`, but
     /// this still runs on a repaint request (the Ctrl-C / SIGTERM handler sends one), so the
-    /// window still closes (DEF-BROWSE-SIGTERM).
+    /// window still closes, after a play is finished (DEF-BROWSE-SIGTERM,
+    /// DEF-PLAY-SIGTERM-HIDDEN).
     fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.check_interrupt(Instant::now());
     }

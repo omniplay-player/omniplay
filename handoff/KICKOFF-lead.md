@@ -2665,3 +2665,4 @@ triage `docs/triage/DEF-TRAILER-NOID.md`；qa 診斷 `wt/lead-build/qa-trailer-n
 3. **`VideoDetailsModalSimilars` 的 variables 照網頁版：** `enableEntityCapabilityStates` 改 `false`，`opaqueImageFormat` 改 `"WEBP"`。改完確認卡片圖片照常解碼（WEBP）；不能解碼時在 issue 說明，交 lead。
 4. **電影長度的鍵：** `displayRuntimeSec`（不是 `runtimeSec`）。`catalog::title_facts` 共用的解析一起改。
 5. **選集（決定 139）** 也從同 1 個 `DetailModal` 回應取 `titleGroupMemberships`。#387 只要把 `DetailModal` 回應的解析結果留給後續使用，不做選集。
+- **補充（2026-12-21，#387 swe-197 的問題）：** 第 3 點的 `opaqueImageFormat` 維持 `"JPG"`，只改 `enableEntityCapabilityStates`。理由：海報解碼只有 JPEG、PNG，改 WEBP 要加 `webp` feature 與改 `poster.rs`；圖片格式只影響回應的圖片網址，不影響卡片數。WEBP 支援另開任務，有需要再排。`Source::similars` 改成 `Source::detail_more`（`DetailModal` 與 `VideoDetailsModalSimilars` 在同 1 個背景工作依序送），trait 包裝 `src/service.rs`、`src/netdelay.rs`、`src/bin/omniplay/commands/browse.rs` 只改簽名，加進 Scope。

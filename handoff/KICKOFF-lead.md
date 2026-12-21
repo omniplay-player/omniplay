@@ -2603,3 +2603,11 @@ sa 寫成「先停止這個慣性，再從目前的位置照滾輪慣性開始�
 2. **第 1 部分：** 照 (c) 做：主打片是 `Season`、`Episode`、`Supplemental` 時不顯示主打區，log `[catalog] billboard: skipped kind=<種類>`。(a) 的程式碼路徑一起寫好：Pinot `Season` 物件上找得到 `Show` 的 `videoId` 時用它；找不到就是 (c)。鍵名未確認，swe 用 `__typename == "Show"` 的子物件判斷，不寫死鍵名。NF-OBS-NEXT 加 1 項：下次有主打季時記 Pinot `Season` 的鍵與子物件的 `__typename`。
 3. **第 2 部分：** 照 6.2，用 Falcor `availability.isPlayable`。`false` 時主打區只有「更多資訊」。共用解析函式給 REQ-UX-071、REQ-UX-082 之後用。
 4. **派工：** 1 個 swe 任務，Scope 照 6.2。
+
+### lead 決定 135：撥動後的對齊不往回移動（UX-FLICK-SCROLL，2026-12-21）
+
+qa 在 v0.6.0-rc.1 看到（`wt/lead-build/qa-rc060-done.md`）：排的慣性先滑到 550.00，再往回 79.2 px 對齊到 470.80。符合 `docs/design/UX-FLICK-SCROLL.md` 第 78 行「先滑到終點，再移到最近的卡片」，所以 0.6.0 判定不變，不擋 promote。
+
+1. **改法：** 放開時先算出慣性的終點，取離終點最近的卡片當目標，慣性直接減速停在這張卡片。只有 1 段動畫，不會先超過再往回。集數清單的慣性對齊照同一條規則。
+2. **不改：** 放開的速度門檻、減速的手感、`STEP` 的動畫時間、按鍵與滾輪的捲動。
+3. **派工：** 0.7.0 的 UI 任務，派 design-N。先改 `docs/design/UX-FLICK-SCROLL.md` 第 78 行一帶，再改程式。驗收：`v=700` 與 `v=800` 各 3 次，位置只往同一個方向變化，最後停在卡片的對齊位置。

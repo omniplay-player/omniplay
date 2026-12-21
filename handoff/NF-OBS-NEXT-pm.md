@@ -82,6 +82,7 @@
 - 第 53 項已做（`docs/qa/DEF-BILLBOARD-UNAVAILABLE.md`，3d93473d，2026-12-20）。結果交 sa、lead。
 - 第 60 項已做（`docs/qa/NF-OBS-DM138.md`，af3640eb，2026-12-21）。結果交 lead（DEF-TRAILER-NOID）。
 - 第 62 項已做（`docs/qa/NF-OBS-TG139.md`，45d79a5b，2026-12-21）。結果交 lead、design-213（UX-DETAIL-COLLECTION 第 2 段）。
+- 第 55～58 項、第 28 項 O1～O4 已做（`docs/qa/NF-OBS-DSN-1221.md`，5eff2fe5，2026-12-21）。結果交 sa（REQ-UX-072 的 Disney+ 部分、DSN-PROGRESS-READ 的 REQ）、lead。
 - 第 55～58 項是 UX-TRAILER-DSN 的 Disney+ 觀察（lead 決定 137）：Disney+ 網頁版測試瀏覽器（headless），lead 發 Disney+ 租約。排在 0.7.0 的詳細頁任務之後，不急。
 - research-trailer 的 T-5（名額已滿時開詳細視窗）不做（lead 決定）。它要同時播 2 部，違反單一租約的規則。
 

@@ -2691,3 +2691,12 @@ triage `docs/triage/DEF-TRAILER-NOID.md`；qa 診斷 `wt/lead-build/qa-trailer-n
 3. **第 2 道檢查不變：** init segment 的 `tenc`、`pssh`、`encv`、`enca`（`trailer::decide`）。manifest 判定不加密、init segment 有加密訊號時，照決定 126 走 CDM 路徑。v4 沒有 PSSH 而 license 失敗時，預告就是失敗（決定 54），不改用 libav。
 4. v2 回應的規則不變。不採 triage 的替代規則（`drmHeaderId` 非空就算訊號），因為第 3 點已經擋住真的加密的分段，而這個替代規則會讓明確標示不加密的預告永遠走 CDM、多占 1 個 license。
 5. 修正由 swe 做，重開 #387（UX-TRAILER-BTN Redo），分支 `UX-TRAILER-BTN-MANIFEST`，commit 用 `DEF-TRAILER-MANIFEST:`。
+
+## 143. UX-DETAIL-WEBTEXT 的季名欄位（2026-12-21）
+
+依據：REQ-UX-011、013（sa 依使用者截圖改）；現在的季名用 Falcor 季的 `summary.shortName`，「我獨自升級」是「第 1 季」，網頁版顯示「我獨自升級」。哪個欄位給網頁版的季名沒有紀錄。
+
+1. **先觀察，不猜欄位。** qa 用 9336 開「我獨自升級」與 1 部多季影集（例如 81697769 以外有 2 季以上的片）的詳細視窗，記錄網頁版季選單顯示的文字，以及 `PreviewModalEpisodeSelector` 回應中季的鍵名與這些文字對應的鍵。不記帳號資料。
+2. **資料來源：** 優先用 omniplay 已經取得的資料（Falcor 季的 `summary` 其他欄位，或 `DetailModal` 回應）。只有觀察顯示網頁版的季名只在 `PreviewModalEpisodeSelector` 時，才考慮加這個請求（網頁版本身會送，決定 74），lead 再決定。
+3. **派工：** design-N 先做播放鍵文字（REQ-UX-011）與季名的顯示邏輯（有季名欄位就用，沒有才寫「第 N 季」，假資料驗）。Netflix 的欄位等觀察後在同 1 個 PR 補上。
+4. **UX-DETAIL-HERO 的片名圖來源（REQ-UX-084）：** 0.8.0，派工前再決定。**UX-RATING-NF（REQ-UX-008）** 的研究排在 0.7.0 的缺陷之後。

@@ -2709,3 +2709,12 @@ triage `docs/triage/DEF-TRAILER-NOID.md`；qa 診斷 `wt/lead-build/qa-trailer-n
 1. **現在派 design-N 做第 1 段：** 上方大圖加高、片名／進度／按鈕疊在圖上、圓形關閉鍵（REQ-STY-011）；片名圖的顯示與退回文字（REQ-UX-084 (1)、(2) 用假資料，`[ui] detail title kind=logo|text`）。資料模型加 1 個可以沒有值的片名圖欄位。
 2. **片名圖的服務資料（第 2 段）另外決定：** 現有程式只有主打區的 GraphQL 參數要 `LOGO_UNBRANDED_STACKED`（`src/catalog_pinot.rs`），卡片的片名圖（REQ-UX-063）有沒有實作與來源要先查。`DetailModal` 的 `variables` 有 `includeCroppedLogo=false`，回應有沒有片名圖沒有紀錄。0.7.0 的缺陷做完後，lead 再派研究或觀察。
 3. **合併時機：** 本任務是 0.8.0。review PASS 後等 0.7.0 切線再合併（AGENTS.md）。
+
+## 145. UX-DETAIL-FOCUS 從 UX-DETAIL-HERO 的分支開；qa 觀察 3 項的判定（2026-12-21）
+
+依據：pm 派工順序（2026-12-21，UX-DETAIL-FOCUS 第 1）；REQ-STY-010 (3)；qa `docs/qa/UX-STYLE-HOME.md` 第 1 點；UX-DETAIL-HERO（#432）review PASS，0.8.0，等 0.7.0 切線再合併。
+
+1. **基底：** UX-DETAIL-FOCUS 從 `origin/UX-DETAIL-HERO`（7e31d876）開分支。2 個任務都是 0.8.0，都等切線，改同一頁；從 main 開會和 #432 衝突，等 #432 合併再開會讓名額空著。#432 合併前，FOCUS 的 PR diff 含 HERO 的 commit，審查只看 7e31d876 之後的部分。#432 合併後，FOCUS 執行 `git merge origin/main` 再送審或合併。#432 若被要求修改，FOCUS 合併新的 HERO 分支。
+2. **「關閉 Esc」捲到底蓋住卡片文字：** UX-DETAIL-HERO 改成圓形 X，可能已解決。UX-DETAIL-FOCUS 的 designer 在 HERO 的版面截圖確認（捲到「更多」的卡片時，圓形 X 是否蓋住文字）。仍然蓋住時，在 FOCUS 一併修正（同一頁的版面），寫在 PR 內文。
+3. **慣性捲動還沒停時點卡片，只停止捲動：** 判定缺陷，0.8.0，派 design-N（互動）。點擊的位置在卡片上、而且移動距離在點擊的範圍內時，停止捲動並開詳細頁。範圍：首頁的排與詳細頁的卡片。
+4. **第 2 層詳細頁的暗色區底下是首頁：** 先不判定缺陷。網頁版從詳細視窗開類似影片時，底下顯示什麼沒有紀錄（記憶規則：UX 照觀察紀錄）。加進 qa 下一次網頁觀察（只開網頁，不播放）。觀察顯示網頁版底下是上一層時，再登錄缺陷。

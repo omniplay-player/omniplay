@@ -18,6 +18,7 @@
 | `season_4_3.json` | `getSeason`（`offset` 3）。沒有集數與季數欄位，季名是 `Season 2`（DEF-DSN-EPNUM） |
 | `season_5_0.json` | `getSeason`。沒有集數欄位，第 2 個項目沒有 id（DEF-DSN-EPNUM） |
 | `search.json`、`search_empty.json` | `search` |
+| `user_state.json` | `POST userState`（集的進度，REQ-DSN-041）。`entityStates` 以 pid 為 key，結構照 `docs/qa/NF-OBS-DSN-1221.md` 第 28 項 O3。pid 是假值 |
 | `error.json` | 有 `errors` 的回應 |
 
 ## 推測的欄位（DEF-DSN-EPNUM）

@@ -2612,6 +2612,8 @@ dependencies = [
  "ureq",
  "url",
  "webkit2gtk",
+ "windows",
+ "windows-core",
 ]
 
 [[package]]

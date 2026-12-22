@@ -7,8 +7,14 @@
 //! - Neither variable nor `%USERPROFILE%`: panic with the names (no relative path), as Linux
 //!   without `HOME`.
 //! - CJK font: from `%WINDIR%\Fonts` (`cjk_font`); no fontconfig on Windows.
+//! - Path B (X1-windows-mfprobe, REQ-XPL-031): `mfdash` (portable: test content, MPD, log lines)
+//!   and `mfplay` (Windows only: Media Engine, MSE, EME, DirectComposition).
 
 use super::Env;
+
+pub mod mfdash;
+#[cfg(windows)]
+pub mod mfplay;
 use std::path::{Path, PathBuf};
 
 fn var(get: Env, k: &str) -> Option<PathBuf> {
@@ -51,11 +57,12 @@ pub const NOT_SUPPORTED: &str = "此平台不支援";
 /// operating system. `args`: the arguments main dispatches, after `subs_twterms::init` took
 /// its options. Only the command name counts here:
 /// - run: `--version`, the help, `browse`, options only (`browse` with them), no command
-///   (`browse`), `test-*` except `test-poster` (it downloads any URL, not needed on Windows).
+///   (`browse`), `test-*` except `test-poster` (it downloads any URL, not needed on Windows),
+///   `mfprobe` (only the Microsoft PlayReady test server, REQ-XPL-031).
 /// - `browse` runs only in fake data mode: [`browse_supported`] after its options are parsed.
 pub fn supported(args: &[String]) -> bool {
     match args.first().map(String::as_str) {
-        None | Some("--version" | "--help" | "-h" | "help" | "browse") => true,
+        None | Some("--version" | "--help" | "-h" | "help" | "browse" | "mfprobe") => true,
         Some("test-poster") => false,
         Some(c) => c.starts_with("test-") || c.starts_with('-'),
     }
@@ -195,6 +202,8 @@ mod tests {
             &[],
             &["test-play", "20"],
             &["test-hls", "cenc"],
+            &["mfprobe"],
+            &["mfprobe", "60", "--sl", "3000"],
         ] {
             assert!(supported(&args(a)), "{a:?}");
         }

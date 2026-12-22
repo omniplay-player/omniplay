@@ -181,8 +181,9 @@ struct FakeTitle {
     content: Option<String>,
     /// The trailers and the `content` each plays (`FakeSource::trailer_content`): `trailer`
     /// (UX-TRAILER-BTN, one item with an id only) or `trailers` (UX-TRAILER-LIST, items with a
-    /// title, length and picture). Only the Netflix fake (lead decision 125). Given by
-    /// `detail_more`, as the `DetailModal` of Netflix (DEF-TRAILER-NOID).
+    /// title, length and picture). Given by `detail_more`, as the `DetailModal` of Netflix
+    /// (DEF-TRAILER-NOID). The Disney+ fake too (UX-TRAILER-DSN): its `trailer` keeps its
+    /// `title`, and its picture is the backdrop.
     trailers: Vec<(crate::catalog::Trailer, String)>,
     /// The trailers come from `trailers`: `detail_more` gives them as `DetailModal::trailers`
     /// (else only the first id, as `promoVideo`).
@@ -491,9 +492,11 @@ impl FakeSource {
                 .cloned()
                 .unwrap_or_else(|| t.get("trailer").into_iter().cloned().collect())
                 .iter()
-                .filter(|_| service == ServiceId::Netflix)
                 .filter_map(|tr| {
-                    let item = crate::catalog::Trailer { id: jid(tr, "id")?, title: tr.get("title").and_then(Value::as_str).map(str::to_string), runtime_s: ju32(tr, "runtime_s"), image: img(tr, "image", 242, 137) };
+                    // UX-TRAILER-DSN: a Disney+ item without `image` shows the title's backdrop,
+                    // as `disney_catalog::page_trailer`.
+                    let image = img(tr, "image", 242, 137).or_else(|| details.backdrop.clone().filter(|_| service == ServiceId::Disney));
+                    let item = crate::catalog::Trailer { id: jid(tr, "id")?, title: tr.get("title").and_then(Value::as_str).map(str::to_string), runtime_s: ju32(tr, "runtime_s"), image };
                     Some((item, jstr(tr, "content")))
                 })
                 .collect();
@@ -943,7 +946,8 @@ impl Source for FakeSource {
         let trailer_id = t.and_then(|t| t.trailers.first()).map(|(x, _)| x.id.clone());
         // UX-TRAILER-LIST: a `trailers` list comes as the `DetailModal` list (its first id as
         // `promoVideo`); a `trailer` as `promoVideo` alone.
-        if let Some(t) = t.filter(|t| t.trailer_list) {
+        // UX-TRAILER-DSN: a Disney+ `trailer` keeps its title (`visuals.displayText`).
+        if let Some(t) = t.filter(|t| t.trailer_list || (self.service == ServiceId::Disney && !t.trailers.is_empty())) {
             let m = modal.get_or_insert_with(Default::default);
             m.trailer_id = trailer_id.clone();
             m.trailers = t.trailers.iter().map(|(x, _)| x.clone()).collect();

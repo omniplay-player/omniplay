@@ -1,0 +1,38 @@
+{
+ "_comment": "UX-TRAILER-DSN: Disney+ fake titles for the trailer section (REQ-UX-086). Found by search (預告測試). 9101 has a trailer action (encrypted, plays Sintel), 9102 has none. Made-up names and ids.",
+ "titles": [
+  {
+   "id": "entity-00000000-0000-4000-8000-000000009101",
+   "kind": "movie",
+   "title": "預告測試 D+ 電影",
+   "synopsis": "虛構的測試電影，第 2 個來源，有預告動作。",
+   "year": 2025,
+   "maturity": "普遍級",
+   "poster": "posters/p05.png",
+   "backdrop": "backdrops/b0.png",
+   "runtime_s": 5400,
+   "trailer": {"id": "fake-trailer-resource-9101", "content": "encrypted", "title": "預告"}
+  },
+  {
+   "id": "entity-00000000-0000-4000-8000-000000009102",
+   "kind": "show",
+   "title": "預告測試 D+ 影集 沒有預告",
+   "synopsis": "虛構的測試影集，第 2 個來源，沒有預告動作。",
+   "year": 2025,
+   "maturity": "普遍級",
+   "poster": "posters/p06.png",
+   "backdrop": "backdrops/b1.png",
+   "seasons": [
+    {
+     "id": "season-trailer-9102-1",
+     "number": 1,
+     "short_name": "第 1 季",
+     "episodes": [
+      {"id": "entity-00000000-0000-4000-8000-000000910201", "number": 1, "title": "第 1 集", "runtime_s": 1500},
+      {"id": "entity-00000000-0000-4000-8000-000000910202", "number": 2, "title": "第 2 集", "runtime_s": 1500}
+     ]
+    }
+   ]
+  }
+ ]
+}

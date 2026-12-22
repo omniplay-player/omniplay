@@ -899,6 +899,13 @@ pub fn trailer_length_text(t: &crate::catalog::Trailer) -> Option<String> {
     t.runtime_s.filter(|&s| s > 0).map(|s| length_text(s.max(30)))
 }
 
+/// The picture cache key of a trailer item: the page's when its picture is the page's backdrop
+/// (UX-TRAILER-DSN: the Disney+ thumbnail, no second download), else the trailer's own.
+fn trailer_image_key(d: &DetailsState, t: &crate::catalog::Trailer) -> TitleKey {
+    let backdrop = d.data.as_ref().and_then(|x| x.backdrop.as_ref());
+    if t.image.is_some() && t.image.as_ref() == backdrop { d.key.clone() } else { TitleKey::new(d.key.service, t.id.clone()) }
+}
+
 /// The "預告及更多資訊" section from `top` (UX-TRAILER-BTN, UX-TRAILER-LIST): heading, then the
 /// items in rows (`trailer_rect`). Each item: a thumbnail (the picture, else the placeholder) with
 /// a play mark and the length, then its title ("預告片" without one). `focus`: the item with the
@@ -932,7 +939,7 @@ fn draw_trailers(
         if ui.interact(item, id, Sense::click()).clicked() {
             clicked = Some(i);
         }
-        match t.image.as_ref().and_then(|img| tex(ui.ctx(), &TitleKey::new(d.key.service, t.id.clone()), img)) {
+        match t.image.as_ref().and_then(|img| tex(ui.ctx(), &trailer_image_key(d, t), img)) {
             Some(tx) => {
                 p.image(tx, thumb, cover_uv(thumb), Color32::WHITE);
             }
@@ -1875,6 +1882,38 @@ mod tests {
         m.open_details(ServiceId::Netflix, test_title(f, id), t);
         settle(m, f, t);
         button(m.details.as_ref().unwrap())
+    }
+
+    /// Open the title `id` of `f` (found by searching `預告測試`) on `service` and load it all.
+    fn open_trailer_title(f: &FakeSource, service: ServiceId, id: &str) -> Model {
+        let (mut m, t) = ready(f, service);
+        let item = f.search("預告測試", 0).unwrap().items.into_iter().find(|x| x.id == id).unwrap();
+        m.open_details(service, item, t);
+        settle(&mut m, f, t);
+        m
+    }
+
+    /// UX-TRAILER-DSN: the Disney+ trailer thumbnail is the page's backdrop, under the page's
+    /// picture key (no second download). A Netflix item keeps its own key (its picture is not the
+    /// backdrop), so its thumbnails do not change.
+    #[test]
+    fn trailer_image_keys() {
+        let d = no_delay(FakeSource::load_disney(&fixtures()).unwrap().unwrap());
+        let m = open_trailer_title(&d, ServiceId::Disney, "entity-00000000-0000-4000-8000-000000009101");
+        let s = m.details.as_ref().unwrap();
+        assert_eq!(s.trailers.len(), 1);
+        assert_eq!((s.trailers[0].id.as_str(), s.trailers[0].title.as_deref()), ("fake-trailer-resource-9101", Some("預告")));
+        assert_eq!(s.trailers[0].image.as_ref(), s.data.as_ref().unwrap().backdrop.as_ref());
+        assert_eq!(trailer_image_key(s, &s.trailers[0]), s.key);
+        let m = open_trailer_title(&d, ServiceId::Disney, "entity-00000000-0000-4000-8000-000000009102");
+        assert!(m.details.as_ref().unwrap().trailers.is_empty());
+        let f = fake();
+        let m = open_trailer_title(&f, ServiceId::Netflix, "89405");
+        let s = m.details.as_ref().unwrap();
+        assert_eq!(s.trailers.len(), 4);
+        for t in &s.trailers {
+            assert_eq!(trailer_image_key(s, t), TitleKey::new(ServiceId::Netflix, t.id.clone()));
+        }
     }
 
     #[test]

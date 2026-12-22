@@ -413,6 +413,48 @@ Netflix 的音軌選法（REQ-PLAY-065）：
 - 換速度時，程式不重新下載，也不重新取得 license。
 - 每次換速度，log 印 1 行 `[player] speed=<速度> pos=<片子的時間> play=<實際播放時間>`。2 行之間，`pos` 的增加量除以 `play` 的增加量，就是前 1 行的速度。
 
+### 3.4 授權過期後自動重新取得
+
+播放授權（license）與串流網址從取得時算起有固定的有效時間。長時間暫停或長時間播放後，授權會過期。`omniplay play` 與 `omniplay browse` 遇到過期時，自動重新取得 1 次。
+
+程式在下列情況判定授權已過期：
+
+- 暫停後按播放鍵時，已經到了影片資訊或授權的到期時間，或到期前 60 秒內。只有 Netflix 有影片資訊的到期時間。
+- 這次播放已經播出畫面，之後解密回報沒有金鑰（no key）。
+- 這次播放已經下載過片段，之後下載回報 HTTP 403。
+
+判定為已過期時，程式依下列順序重新開始播放：
+
+1. 程式停止播放，畫面停在暫停的狀態。畫面不顯示「解碼失敗」或「網路中斷」。
+2. 程式結束舊的播放，歸還舊的 license，送出觀看進度的結束回報。
+3. 程式顯示載入畫面，取得新的影片資訊與 license。按 `Esc` 取消。
+4. 程式從過期時的位置繼續播放。位置捨去小數，單位是秒。音軌與字幕和之前相同。
+
+- 1 次播放最多重新開始 1 次。重新開始後又過期時，畫面顯示 `播放授權已過期，重新取得失敗。請關閉視窗後重新播放。`
+- 重新取得影片資訊或 license 失敗時，畫面也顯示這則訊息。原因是 E123 時，畫面照 E123 的方式顯示「重試」按鈕。
+- 程式不送 license 續期的請求。重新開始只用影片資訊、license、歸還 license 與觀看進度回報，這些請求和一般播放相同。
+
+log 的紀錄（不寫網址、license、影片資訊的內容，也不寫到期的時間）：
+
+- 取得 Netflix 的 license 後：`[netflix] expiry manifest_s=<剩下的秒數或 none> license_s=<剩下的秒數或 none>`。
+- 判定為已過期時：`[engine] expired reason=<manifest|license|no-key|http-403> pos=<秒>`。
+- 重新開始時：`[play] reopen after expiry id=<id> start_s=<秒>`。
+- 結果：`[play] reopen ok`，或 `[play] reopen failed (<原因>)`。
+
+開發測試用的環境變數 `NFVIEW_INJECT_EXPIRED=<種類>` 讓程式的第 1 次播放判定為已過期 1 次。重新開始後的播放不再注入。值無法解析時，程式印 1 行警告，不注入。
+
+| 種類 | 效果 |
+|---|---|
+| `resume` | 下一次暫停後按播放鍵時，判定為已過期。 |
+| `no-key` | 播出第 1 個畫面後，下 1 個影片片段當成沒有金鑰。 |
+| `http-403` | 下載完第 1 個片段後，下 1 個下載請求當成 HTTP 403。 |
+
+測試的例子（先設暫時的 `HOME`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_CACHE_HOME`）：
+
+```
+NFVIEW_INJECT_EXPIRED=resume tools/headless.sh ./target/release/omniplay browse --fake tests/fixtures/browse
+```
+
 ## 4. 瀏覽
 
 指令：

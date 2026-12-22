@@ -28,6 +28,7 @@ struct HostCb {
     on_message: extern "C" fn(*mut c_void, *const u8, u32, u32, *const u8, u32),
     on_key: extern "C" fn(*mut c_void, *const u8, u32, u32),
     set_timer: extern "C" fn(*mut c_void, i64, *mut c_void),
+    on_expiry: extern "C" fn(*mut c_void, f64),
 }
 
 #[repr(C)]
@@ -108,6 +109,8 @@ struct State {
     messages: Vec<(u32, Vec<u8>)>,
     keys: Vec<(Vec<u8>, u32)>,
     timers: Vec<(Instant, usize)>,
+    /// `OnExpirationChange`: the license expiry in Unix seconds (`expiry_of`).
+    expiry: Option<f64>,
 }
 
 /// Written by the callbacks, which can run on the thread of a promise call.
@@ -146,6 +149,14 @@ extern "C" fn cb_key(c: *mut c_void, k: *const u8, n: u32, status: u32) {
     }
     s.keys.retain(|(id, _)| *id != kid);
     s.keys.push((kid, status));
+}
+/// `OnExpirationChange` time (Unix seconds) as a license expiry: 0, a negative or a non-finite
+/// value means no expiry (the CDM gives 0 for a license without a limit).
+fn expiry_of(t: f64) -> Option<f64> {
+    (t.is_finite() && t > 0.0).then_some(t)
+}
+extern "C" fn cb_expiry(c: *mut c_void, t: f64) {
+    st(c).expiry = expiry_of(t);
 }
 extern "C" fn cb_timer(c: *mut c_void, ms: i64, ctx: *mut c_void) {
     if std::env::var_os("NFPLAY_DEBUG").is_some() { eprintln!("[cdm] set_timer {ms} ms"); }
@@ -252,6 +263,7 @@ impl Cdm {
                 on_message: cb_msg,
                 on_key: cb_key,
                 set_timer: cb_timer,
+                on_expiry: cb_expiry,
             };
             let dir = std::ffi::CString::new(storage_dir.to_string_lossy().as_bytes())?;
             let h = nf_cdm_create(*create, cb, dir.as_ptr());
@@ -446,6 +458,12 @@ impl Cdm {
         self.session.as_deref()
     }
 
+    /// Expiry of the license in Unix seconds, as the CDM reported it (`OnExpirationChange`).
+    /// None: no report yet, or no expiry (0 or not finite). Only the time: no key data.
+    pub fn expiry(&self) -> Option<f64> {
+        lock(&self.state).expiry
+    }
+
     /// (key id, status) for every key the CDM reported.
     pub fn keys(&self) -> Vec<(Vec<u8>, u32)> {
         lock(&self.state).keys.clone()
@@ -518,7 +536,7 @@ impl Cdm {
         let mut n = 0u32;
         let rc = unsafe { nf_cdm_decrypt(self.h, &input, buf.as_mut_ptr(), buf.len() as u32, &mut n) };
         if rc != 0 {
-            bail!("CDM Decrypt status {rc} (2 = no key)");
+            return Err(Status { call: "CDM Decrypt", code: rc, hint: "2 = no key" }.into());
         }
         if n as usize != data.len() { bail!("CDM returned {n} bytes for {}", data.len()); }
         Ok(buf)
@@ -567,6 +585,37 @@ pub fn usable(keys: &[(Vec<u8>, u32)], n: usize) -> Result<()> {
         return Ok(());
     }
     bail!("license has no usable key ({n} bytes, {} keys)", keys.len())
+}
+
+/// `cdm::Status` 2: the license has no usable key for the sample (expired, or not in it).
+pub const STATUS_NO_KEY: u32 = 2;
+
+/// A `Decrypt` or `DecryptAndDecodeFrame` call returned a status other than success.
+#[derive(Debug)]
+pub struct Status {
+    pub call: &'static str,
+    pub code: u32,
+    hint: &'static str,
+}
+
+impl Status {
+    /// Status 2 (no key), made up: the `no-key` test injection (`NFVIEW_INJECT_EXPIRED`).
+    pub fn injected_no_key() -> Self {
+        Status { call: "DecryptAndDecodeFrame (injected)", code: STATUS_NO_KEY, hint: "2 = no key" }
+    }
+}
+
+impl std::fmt::Display for Status {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} status {} ({})", self.call, self.code, self.hint)
+    }
+}
+
+impl std::error::Error for Status {}
+
+/// `e` (or an error under it) is a CDM status 2 (no key).
+pub fn is_no_key(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.downcast_ref::<Status>().is_some_and(|s| s.code == STATUS_NO_KEY))
 }
 
 /// CDM decoder stream (`cdm::StreamType`).
@@ -680,7 +729,7 @@ impl Cdm {
         match rc {
             0 => Ok(slot),
             1 => Ok(None), // kNeedMoreData
-            _ => bail!("DecryptAndDecodeFrame status {rc} (2 = no key, 5 = decode error)"),
+            _ => Err(Status { call: "DecryptAndDecodeFrame", code: rc, hint: "2 = no key, 5 = decode error" }.into()),
         }
     }
 }
@@ -905,6 +954,34 @@ mod tests {
         // Keys, none usable (for example output restricted).
         assert!(usable(&[(vec![1; 16], 1), (vec![2; 16], 2)], 900).is_err());
         assert!(usable(&[(vec![1; 16], 1), (vec![2; 16], KEY_USABLE)], 900).is_ok());
+    }
+
+    #[test]
+    fn expiry_zero_is_none() {
+        let c = fake(&FAST);
+        let h = c.h;
+        assert_eq!(c.expiry(), None);
+        cb_expiry(h, 1_900_000_000.5);
+        assert_eq!(c.expiry(), Some(1_900_000_000.5));
+        // 0: the license has no expiry (DEF-PAUSE-EXPIRE 6.1 f).
+        cb_expiry(h, 0.0);
+        assert_eq!(c.expiry(), None);
+        for t in [f64::NAN, f64::INFINITY, -1.0] {
+            cb_expiry(h, t);
+            assert_eq!(c.expiry(), None, "{t}");
+        }
+    }
+
+    #[test]
+    fn no_key_status_is_typed() {
+        let e: anyhow::Error = Status { call: "DecryptAndDecodeFrame", code: 2, hint: "2 = no key, 5 = decode error" }.into();
+        assert_eq!(e.to_string(), "DecryptAndDecodeFrame status 2 (2 = no key, 5 = decode error)");
+        assert!(is_no_key(&e));
+        assert!(is_no_key(&e.context("video fragment 3")));
+        let e: anyhow::Error = Status { call: "CDM Decrypt", code: 5, hint: "2 = no key" }.into();
+        assert!(!is_no_key(&e));
+        assert!(!is_no_key(&anyhow!("DecryptAndDecodeFrame status 2")));
+        assert!(is_no_key(&Status::injected_no_key().into()));
     }
 
     #[test]

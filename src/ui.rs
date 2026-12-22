@@ -237,6 +237,35 @@ pub enum PlayerState {
     /// Retry after E123 (only after `enable_retry`): the caller drops the player, finishes the
     /// engine, and only then starts the title again (G7-RETRY).
     Retry,
+    /// The license or the stream URLs expired (only after `enable_reopen`, DEF-PAUSE-EXPIRE):
+    /// as `Retry`, and the new start is at `Player::reopen_at` with the same audio and
+    /// subtitles (`Player::carry`).
+    Reopen,
+}
+
+/// The error screen text (DEF-PAUSE-EXPIRE 3.3). `after`: the playback follows a reopen;
+/// `shown`: it showed a frame. After a reopen an error before the first frame (the manifest or
+/// the license) is `EXPIRED_MESSAGE`, except E123, which keeps its screen and retry button.
+fn reopen_error_text(after: bool, shown: bool, msg: String) -> String {
+    if after && !shown && !crate::netflix::is_e123_message(&msg) {
+        crate::engine::EXPIRED_MESSAGE.to_string()
+    } else {
+        msg
+    }
+}
+
+/// The reopen after an expired license (DEF-PAUSE-EXPIRE 3.2), set by the caller.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Reopen {
+    /// No reopen: an expiry ends playback with `engine::EXPIRED_MESSAGE` (`run`, test commands).
+    #[default]
+    Off,
+    /// The first playback of the play: an expiry asks the caller (`PlayerState::Reopen`).
+    Allowed,
+    /// The playback after the reopen (one per play): a second expiry, or an error before the
+    /// first frame other than E123, shows `engine::EXPIRED_MESSAGE`. `pending`: the
+    /// `[play] reopen ok|failed` line is still to come.
+    After { pending: bool },
 }
 
 /// Least time between two playback starts of the same title, so the retry button cannot send
@@ -392,6 +421,10 @@ pub struct Player {
     retry: Option<RetryGate>,
     /// The retry was asked for (`PlayerState::Retry`).
     retrying: bool,
+    /// `enable_reopen`, `after_reopen`.
+    reopen: Reopen,
+    /// With `retrying`: the reopen after an expiry was asked for (`PlayerState::Reopen`).
+    reopening: bool,
     /// Embedded player: `close` asked to leave fullscreen (see `take_fs_restore`).
     closed_fs: bool,
     /// Progress reports (B4-WIRE), ticked on each pass. The caller finishes them.
@@ -485,6 +518,8 @@ impl Player {
             closed: None,
             retry: None,
             retrying: false,
+            reopen: Reopen::Off,
+            reopening: false,
             closed_fs: false,
             report: None,
             seeks: 0,
@@ -524,6 +559,74 @@ impl Player {
     /// attempt began (the 10 s gap counts from it). The caller handles `PlayerState::Retry`.
     pub fn enable_retry(&mut self, since: Instant) {
         self.retry = Some(RetryGate::new(since));
+    }
+
+    /// An expired license opens the title again (`PlayerState::Reopen`, DEF-PAUSE-EXPIRE): the
+    /// first playback of a play.
+    pub fn enable_reopen(&mut self) {
+        self.reopen = Reopen::Allowed;
+    }
+
+    /// This playback follows the reopen (or a retry after it): no second reopen. `log`: the
+    /// start of the reopen itself, which logs `[play] reopen ok` at the first frame or
+    /// `[play] reopen failed (...)` on an error before it.
+    pub fn after_reopen(&mut self, log: bool) {
+        self.reopen = Reopen::After { pending: log };
+    }
+
+    /// The position in seconds where the license expired (`PlayerState::Reopen`).
+    pub fn reopen_at(&self) -> Option<f64> {
+        self.view.expired().map(|(_, pos)| pos)
+    }
+
+    /// The audio track index of the engine (`View::audio_track`).
+    pub fn audio_track(&self) -> usize {
+        self.view.audio_track()
+    }
+
+    /// The name of the audio track that plays (`View::audio_tracks`), for the reopen.
+    fn audio_name(&self) -> Option<String> {
+        self.view.audio_tracks().get(self.view.audio_track()).cloned()
+    }
+
+    /// Once per pass after the frame: the reopen after an expiry (DEF-PAUSE-EXPIRE 3.2), and
+    /// the result line of a reopen.
+    fn watch_expired(&mut self, now: Instant) {
+        if let Reopen::After { pending: true } = self.reopen {
+            if self.video.video_rect(Rect::ZERO).is_some() {
+                eprintln!("[play] reopen ok");
+                self.reopen = Reopen::After { pending: false };
+            } else if let Some(m) = self.view.error() {
+                let why = if crate::netflix::is_e123_message(&m) { "E123" } else if self.view.expired().is_some() { "expired again" } else { "license" };
+                eprintln!("[play] reopen failed ({why})");
+                self.reopen = Reopen::After { pending: false };
+            }
+        }
+        if self.reopening || self.closed.is_some() || self.view.error().is_some() {
+            return;
+        }
+        let Some((reason, pos)) = self.view.expired() else { return };
+        if self.reopen == Reopen::Allowed {
+            eprintln!("[ui] t={:.3} license expired reason={reason} pos={pos:.3}: reopen", self.secs(now));
+            if self.embedded && self.fullscreen {
+                self.toggle_fullscreen("reopen");
+                self.closed_fs = true;
+            }
+            self.retrying = true;
+            self.reopening = true;
+        } else {
+            if self.reopen == (Reopen::After { pending: true }) {
+                eprintln!("[play] reopen failed (expired again)");
+                self.reopen = Reopen::After { pending: false };
+            }
+            self.view.fail_expired();
+        }
+    }
+
+    /// The message of the error screen: after a reopen, an error before the first frame other
+    /// than E123 (the manifest or the license) is `EXPIRED_MESSAGE` (DEF-PAUSE-EXPIRE 3.3).
+    fn error_text(&self, msg: String) -> String {
+        reopen_error_text(matches!(self.reopen, Reopen::After { .. }), self.video.video_rect(Rect::ZERO).is_some(), msg)
     }
 
     /// The start showed the loading screen (REQ-UX-070): until the first frame, draw the
@@ -1494,6 +1597,7 @@ impl Player {
         }
         match self.closed {
             Some(via) => PlayerState::Closed(via),
+            None if self.retrying && self.reopening => PlayerState::Reopen,
             None if self.retrying => PlayerState::Retry,
             None => PlayerState::Running,
         }
@@ -1617,6 +1721,7 @@ impl Player {
                 eprintln!("[ui] t={:.3} seek frame shown pts={:.3} bar={} pos={pos:.3} latency={:.0}ms", self.secs(now), f.ts as f64 / 1e6, fmt_time(pos), (now - at).as_secs_f64() * 1000.0);
             }
         }
+        self.watch_expired(now);
         if !self.clock_seen && self.view.position().is_some() {
             self.clock_seen = true;
             eprintln!("[ui] t={:.3} epoch={:.3} clock started (audio playing)", self.secs(now), epoch());
@@ -1665,6 +1770,7 @@ impl Player {
             self.loading_hide("error");
         }
         if let Some(msg) = self.view.error().filter(|m| net.as_ref() != Some(m)) {
+            let msg = self.error_text(msg);
             if self.e123() {
                 // E123 with the retry button (G7-RETRY).
                 self.draw_e123(ui, &msg, now);
@@ -2039,6 +2145,11 @@ struct Retrying {
     pending: Vec<std::thread::JoinHandle<()>>,
     x11: bool,
     ctx: egui::Context,
+    /// The play reopened after an expired license (once per play, DEF-PAUSE-EXPIRE).
+    reopened: bool,
+    /// The start that runs is the reopen: the subtitle choice to carry (audio: the same track
+    /// index, set in the start work).
+    reopen_start: Option<crate::player_next::NextTracks>,
 }
 
 /// Open the playback window of `first` (its start began at `since`) and run until it closes.
@@ -2072,8 +2183,18 @@ pub fn run_retry(first: Session, since: Instant, r: Retry) -> Result<()> {
             subs_render::install_fonts(&cc.egui_ctx);
             let mut p = Player::new(first.view, first.cfg, rs, cc.egui_ctx.clone(), is_x11(cc), false);
             p.enable_retry(since);
+            p.enable_reopen();
             p.report = first.report;
-            Ok(Box::new(Retrying { stage: Stage::Playing(Box::new(p), first.engine), r, attempt: 1, pending: Vec::new(), x11: is_x11(cc), ctx: cc.egui_ctx.clone() }))
+            Ok(Box::new(Retrying {
+                stage: Stage::Playing(Box::new(p), first.engine),
+                r,
+                attempt: 1,
+                pending: Vec::new(),
+                x11: is_x11(cc),
+                ctx: cc.egui_ctx.clone(),
+                reopened: false,
+                reopen_start: None,
+            }))
         }),
     );
     // The app was never made (the window did not open): the first engine is still here.
@@ -2101,6 +2222,38 @@ impl Retrying {
         eprintln!("[play] retry after E123 (attempt {})", self.attempt);
         let (finish, restart) = (self.r.finish.clone(), self.r.restart.clone());
         let work = crate::browse::retry_work(engine, move |e| finish(e, "retry"), move |c| restart(c));
+        self.spawn(work, script, now);
+    }
+
+    /// The license expired (DEF-PAUSE-EXPIRE 3.2): as `retry`, the old engine finished first
+    /// (its license released once), then the title starts again at the position of the expiry
+    /// (whole seconds) with the same audio track and subtitles. Once per play.
+    fn reopen(&mut self, now: Instant) {
+        let Stage::Playing(mut p, engine) = std::mem::replace(&mut self.stage, Stage::Done) else { return };
+        let start_s = f64::from(crate::browse::reopen_start_s(p.reopen_at()));
+        let track = p.audio_track();
+        let name = p.audio_name().unwrap_or_else(|| "-".into());
+        let subs = p.carry(&[]).subs;
+        let script = p.take_script();
+        drop(p);
+        (self.r.set_stopper)(None);
+        self.join_pending();
+        self.reopened = true;
+        self.reopen_start = Some(crate::player_next::NextTracks { audio: name, audio_match: true, subs });
+        eprintln!("[play] reopen after expiry id={} start_s={start_s}", self.r.id);
+        let (finish, restart) = (self.r.finish.clone(), self.r.restart.clone());
+        let work = crate::browse::retry_work(engine, move |e| finish(e, "expired"), move |c| {
+            let mut s = restart(c)?;
+            s.view.seek(start_s);
+            if track > 0 {
+                s.view.set_audio_track(track);
+            }
+            Ok(s)
+        });
+        self.spawn(work, script, now);
+    }
+
+    fn spawn(&mut self, work: impl FnOnce(&AtomicBool) -> std::result::Result<Session, String> + Send + 'static, script: ScriptState, now: Instant) {
         let finish = self.r.finish.clone();
         let orphan = move |s: Session| {
             drop(s.view);
@@ -2119,6 +2272,13 @@ impl Retrying {
     }
 
     fn fail(&mut self, m: String, script: ScriptState) {
+        let m = match self.reopen_start.take() {
+            Some(_) => {
+                eprintln!("[play] reopen failed (start: {m})");
+                crate::engine::EXPIRED_MESSAGE.to_string()
+            }
+            None => m,
+        };
         eprintln!("[play] retry start failed: {m}");
         (self.r.failed)(&m);
         self.stage = Stage::Failed(m, script);
@@ -2164,6 +2324,14 @@ impl Retrying {
                 p.set_loading();
                 p.resume_script(script);
                 p.enable_retry(since);
+                match self.reopen_start.take() {
+                    Some(t) => {
+                        p.after_reopen(true);
+                        p.carry_tracks(t);
+                    }
+                    None if self.reopened => p.after_reopen(false),
+                    None => p.enable_reopen(),
+                }
                 p.report = st.report;
                 self.stage = Stage::Playing(Box::new(p), st.engine);
             }
@@ -2229,10 +2397,12 @@ impl eframe::App for Retrying {
         crate::theme::log_window_inner(ui.ctx());
         let now = Instant::now();
         self.poll_start(frame);
-        if let Stage::Playing(p, _) = &mut self.stage
-            && p.update(ui, frame) == PlayerState::Retry
-        {
-            self.retry(now);
+        if let Stage::Playing(p, _) = &mut self.stage {
+            match p.update(ui, frame) {
+                PlayerState::Retry => self.retry(now),
+                PlayerState::Reopen => self.reopen(now),
+                _ => {}
+            }
         }
         self.wait_screen(ui, now);
     }
@@ -2689,6 +2859,18 @@ impl<T: Clone> SubCache<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// DEF-PAUSE-EXPIRE 6.1 (e): after a reopen, a manifest or license failure shows the expiry
+    /// message; E123 keeps its screen; before a reopen and after a frame the message stays.
+    #[test]
+    fn reopen_failure_message() {
+        let e123 = crate::netflix::E123_MESSAGE.to_string();
+        let other = "無法取得播放授權。請檢查網路後重新播放。".to_string();
+        assert_eq!(reopen_error_text(true, false, other.clone()), crate::engine::EXPIRED_MESSAGE);
+        assert_eq!(reopen_error_text(true, false, e123.clone()), e123);
+        assert_eq!(reopen_error_text(false, false, other.clone()), other);
+        assert_eq!(reopen_error_text(true, true, other.clone()), other);
+    }
 
     /// DEF-PLAY-END-MOVIE: a movie in the browse window gets the post-play screen at the end;
     /// an episode with a next one stays for `player_next` (it plays the next episode); the last

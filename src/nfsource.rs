@@ -386,6 +386,17 @@ pub trait LicenseProvider: Send {
     fn clear_manifest(&self) -> bool {
         false
     }
+    /// Expiry of the manifest (its stream URLs) in Unix seconds, once `license` returned `Ok`
+    /// (DEF-PAUSE-EXPIRE). Default: none (the services without such a field).
+    fn manifest_expiry(&self) -> Option<f64> {
+        None
+    }
+}
+
+/// The manifest's top-level `expiration` (Unix milliseconds, `docs/player/msl.md` 8.4) in
+/// Unix seconds. None when missing, not a positive number.
+pub fn expiration_s(m: &Value) -> Option<f64> {
+    m.get("expiration").and_then(Value::as_f64).filter(|v| v.is_finite() && *v > 0.0).map(|ms| ms / 1000.0)
 }
 
 /// One fMP4 stream file: its URL and, when known, the sidx byte range
@@ -826,6 +837,14 @@ mod tests {
         let t = from_manifest(&m, None).unwrap();
         assert!(t.video_alternates.is_empty());
         assert_eq!(t.video_heights, [1080]);
+    }
+
+    #[test]
+    fn manifest_expiration() {
+        assert_eq!(expiration_s(&json!({"expiration": 1_900_000_000_500u64})), Some(1_900_000_000.5));
+        for m in [json!({}), json!({"expiration": 0}), json!({"expiration": "1900000000000"}), json!({"expiration": null}), json!({"expiration": -5})] {
+            assert_eq!(expiration_s(&m), None, "{m}");
+        }
     }
 
     #[test]

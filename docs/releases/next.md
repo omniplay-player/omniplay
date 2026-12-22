@@ -1,5 +1,5 @@
 **版本：** 0.7.0
-**目標任務：** UX-CONTEXT-MENU-BROWSE UX-CONTEXT-MENU-PLAYER UX-DETAIL-FILL UX-TRAILER-BTN DEF-BROWSE-SIGTERM DEF-PLAY-SIGTERM-HIDDEN UX-DETAIL-FILL-NF UX-DETAIL-SIMILAR UX-DETAIL-COLLECTION UX-DETAIL-EPROWS UX-FLICK-SNAP DEF-TRAILER-NOID DEF-SIMILAR-IDS UX-DETAIL-COLLECTION-NF DEF-TRAILER-MANIFEST UX-TRAILER-LIST DEF-DETAIL-RIGHTCOL-NF UX-DETAIL-WEBTEXT
+**目標任務：** UX-CONTEXT-MENU-BROWSE UX-CONTEXT-MENU-PLAYER UX-DETAIL-FILL UX-TRAILER-BTN DEF-BROWSE-SIGTERM DEF-PLAY-SIGTERM-HIDDEN UX-DETAIL-FILL-NF UX-DETAIL-SIMILAR UX-DETAIL-COLLECTION UX-DETAIL-EPROWS UX-FLICK-SNAP DEF-TRAILER-NOID DEF-SIMILAR-IDS UX-DETAIL-COLLECTION-NF DEF-TRAILER-MANIFEST UX-TRAILER-LIST DEF-DETAIL-RIGHTCOL-NF UX-DETAIL-WEBTEXT DEF-PAUSE-EXPIRE
 **排除：** —
 
 ## v0.7.0 範圍
@@ -10,7 +10,7 @@
 - 派工順序：DEF-PLAY-SIGTERM-HIDDEN（swe-208，#409，從 PR #408 的分支開始）第 1 個。#380 合併後：UX-DETAIL-FILL-NF → UX-DETAIL-SIMILAR → UX-DETAIL-COLLECTION、UX-DETAIL-EPROWS。
 - 派工順序更新（pm，2026-12-21，照 lead `wt/lead-build/queue-0.7.0-conflicts.md`）：#380 已合併（9c9e0fb7）。名額空出時：#374 解衝突（#370 合併後）→ UX-DETAIL-FILL-NF → UX-DETAIL-SIMILAR（FILL-NF 合併後）→ UX-DETAIL-EPROWS → UX-DETAIL-COLLECTION（SIMILAR 之後）→ UX-FLICK-SNAP。#370 還沒合併時，先派 UX-DETAIL-FILL-NF。
 - DEF-BROWSE-SIGTERM：0.6.0 候補，切線前沒有 review PASS，改 0.7.0（PR #408）。
-- 候補：X1-windows-build、X1-windows-mfprobe（T1-E 與 lead 的 L3、L4 決定之後才派）。
+- X1-windows-build、X1-windows-mfprobe 改排 0.8.0（lead 決定 147，2026-12-21），不再是 0.7.0 候補。
 - 候補：UX-TRAILER-LIST（pm，2026-12-21，UX-TRAILER-BTN 合併後前提滿足），派工排在 UX-FLICK-SNAP 之後。切線前 review PASS 時列入目標任務，否則 0.8.0。不擋切線。 2026-12-21 PR #425 review PASS，已列入目標任務。
 - 候補：UX-DETAIL-WEBTEXT（pm，2026-12-21，lead `wt/lead-build/user-detail-0721-pm-sa.md` 第 2d、5 項：播放鍵只寫「接續播放」、季選單顯示服務給的季名）。sa 改 REQ-UX-011、013 後登錄。切線前 review PASS 時列入目標任務，否則 0.8.0。不擋切線。 2026-12-21 sa 已改 REQ（25723527），已登錄 backlog。 決定 143 補充：季名拆成 UX-DETAIL-WEBTEXT-NF（同樣是候補，等 NF-OBS 第 64 項）。 2026-12-21 UX-DETAIL-WEBTEXT PR #427 review PASS，已列入目標任務；UX-DETAIL-WEBTEXT-NF 仍是候補。
 - 條件式任務照 0.6.0 線延續（見下方 v0.6.0 範圍的清單），不擋切線。
@@ -41,7 +41,7 @@
 - DEF-BILLBOARD-UNAVAILABLE：候補，切線前 PR #407 review PASS（2026-12-20），改列進目標任務。
 - UX-DETAIL-FILL（pm，2026-12-19）：0.7.0，不擋 0.6.0。從 UX-STYLE-DETAIL 拆出。
 - 0.7.0（pm，2026-12-19，NF-OBS-1219 之後）：UX-DETAIL-FILL-NF、UX-DETAIL-SIMILAR、UX-DETAIL-COLLECTION、UX-DETAIL-EPROWS 依賴 PR #380，0.6.0 切線後派（順序：0.6.0 切線 → #370 → #374 → #380 → #388 → UX-DETAIL-FILL-NF → UX-DETAIL-SIMILAR → UX-DETAIL-COLLECTION、UX-DETAIL-EPROWS；2026-12-20）；UX-TRAILER-BTN 從條件式改成 0.7.0，可以派工。
-- Windows 移植（pm，2026-12-19，lead 決定 124）：不擋 0.6.0。X1-WIN-T0、X1-WIN-T1E、X1-WIN-T3P 是實測，不列版本。X1-windows-build、X1-windows-mfprobe 是 0.7.0 候補（T1-E 與 lead 的 L3、L4 決定之後才派）。X1-windows-play、X1-windows-ui 是條件式，T3-P 可行時才派。
+- Windows 移植（pm，2026-12-19，lead 決定 124）：不擋 0.6.0。X1-WIN-T0、X1-WIN-T1E、X1-WIN-T3P 是實測，不列版本。X1-windows-build、X1-windows-mfprobe 改排 0.8.0，排在其他 0.8.0 任務之前，build 不等 T1-E（lead 決定 147，2026-12-21）。X1-WIN-M0 是實測，不列版本。X1-windows-play、X1-windows-ui 是條件式，T3-P 可行時才派。
 - TD-NF-HOME-PINOT：條件式，前提在 0.6.0 切線前滿足（PR #351 review PASS，2026-12-18），改列進目標任務。qa 的帳號實測和 `handoff/NF-OBS-NEXT-pm.md` 第 18～27 項用同一次租約。 2026-12-18 qa 驗收 6 FAIL，pm 判定 Redo。修正 DEF-NF-PINOT-NOCACHE 等第 27 項的 (3)、(4)，前提在切線前滿足就進 0.6.0，不擋切線。 DEF-NF-PINOT-NOCACHE 列進目標任務（pm，2026-12-18）：PR #359 只做診斷；正式修正等 NF-OBS-NEXT 第 32 項，另登錄或再派時由 pm 定版本。 DEF-NF-PINOT-NOCACHE 實測 FAIL（`profile gate`），後續改由 DEF-NF-PINOT-GATE（0.6.0 目標任務）接續。 2026-12-18 DEF-NF-PINOT-GATE 合併後快取讀到了，但 `FetchMoreSections` 回 GraphQL 錯誤，TD-NF-HOME-PINOT 仍 Redo。後續是 DEF-NF-PINOT-FETCHMORE（條件式，lead 決定 122）。TD-NF-HOME-PINOT 是 Redo，不擋切線；來不及時 changelog 把 TD-NF-HOME-PINOT 寫在「未通過驗收，待重做」。
 - TD-LOADER-STALE：條件式，切線前 PR #368 review PASS（2026-12-18），改列進目標任務（照 TD-NF-HOME-PINOT 的做法）。
 - DEF-NF-PINOT-FETCHMORE：條件式，切線前 PR #372 review PASS（2026-12-18），改列進目標任務。

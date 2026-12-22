@@ -94,6 +94,12 @@ const STARTUP_US: i64 = 1_000_000;
 const CHECKPOINT_US: i64 = 5_000_000;
 /// Stop after this many video fragments in a row fail to decode (REQ-PLAY-083).
 const FAIL_LIMIT: u32 = 3;
+/// Condition A of DEF-PAUSE-EXPIRE: a resume this close to the expiry (or after it) counts as
+/// expired.
+const EXPIRY_MARGIN_S: f64 = 60.0;
+/// The reopen after an expired license failed, or found the license expired again
+/// (DEF-PAUSE-EXPIRE 3.3).
+pub const EXPIRED_MESSAGE: &str = "播放授權已過期，重新取得失敗。請關閉視窗後重新播放。";
 const UNSET: i64 = i64::MIN;
 /// Repaint wait returned by `View::tick` while paused or ended: nothing changes until input.
 const PAUSED_WAIT: Duration = Duration::from_secs(3600);
@@ -340,6 +346,16 @@ struct Shared {
     /// thread has received in full and sent on, packed with its generation like a
     /// `SeekTrace` slot (`buffer_pack`). u64::MAX: none. PLAY-BUFFER-BAR.
     buffered: [AtomicU64; 2],
+    /// Expiry of the manifest and of the license in Unix seconds, set after the license
+    /// (DEF-PAUSE-EXPIRE condition A). None: no such limit.
+    deadline: Mutex<(Option<f64>, Option<f64>)>,
+    /// The license or the stream URLs expired (`expire`): the reason word of the log. Playback
+    /// stops without an error; the player opens the title again (`View::expired`).
+    expired: Mutex<Option<&'static str>>,
+    /// A video frame came out of the decoder in this playback (condition B).
+    decoded_any: AtomicBool,
+    /// Per stream: a fragment was downloaded in full in this playback (condition B).
+    fetched: [AtomicBool; 2],
 }
 
 /// `Shared::buffered` value: generation `g` in the high 24 bits, `end_us` (0 or more, at
@@ -488,7 +504,23 @@ impl Shared {
             lowres: Mutex::new(Lowres::Off("notrack")),
             lowres_g: AtomicU64::new(u64::MAX),
             buffered: [AtomicU64::new(u64::MAX), AtomicU64::new(u64::MAX)],
+            deadline: Mutex::new((None, None)),
+            expired: Mutex::new(None),
+            decoded_any: AtomicBool::new(false),
+            fetched: [AtomicBool::new(false), AtomicBool::new(false)],
         }
+    }
+    /// The license or the stream URLs expired (DEF-PAUSE-EXPIRE 3.1): record the first
+    /// reason and wake the GUI. Not after `stop` or a fatal error.
+    fn expire(&self, reason: &'static str) {
+        if self.stopped() || self.failed() {
+            return;
+        }
+        self.expired.lock().unwrap().get_or_insert(reason);
+        self.wake();
+    }
+    fn is_expired(&self) -> bool {
+        self.expired.lock().unwrap().is_some()
     }
     fn wake(&self) {
         if let Some(w) = &*self.waker.lock().unwrap() {
@@ -1270,6 +1302,8 @@ pub struct View {
     display: Option<(u32, u32)>,
     /// `clear`.
     clear: bool,
+    /// The license or the stream URLs expired (`expired`): the reason and the position then.
+    expired: Option<(&'static str, f64)>,
 }
 
 impl View {
@@ -1303,6 +1337,7 @@ impl View {
             refining: false,
             display: None,
             clear: false,
+            expired: None,
         }
     }
 
@@ -1354,7 +1389,13 @@ impl View {
     }
 
     fn pause_at(&mut self, on: bool, now: Instant) {
-        if on == self.paused {
+        if on == self.paused || self.expired.is_some() {
+            return;
+        }
+        if !on && let Some(reason) = self.resume_expired(crate::netflix::unix_now()) {
+            // Condition A (DEF-PAUSE-EXPIRE 3.1): stays paused; the player opens the title again.
+            self.sh.expire(reason);
+            self.note_expired(now);
             return;
         }
         self.paused = on;
@@ -1404,6 +1445,47 @@ impl View {
 
     pub fn is_paused(&self) -> bool {
         self.paused
+    }
+
+    /// The license or the stream URLs expired (DEF-PAUSE-EXPIRE 3.1): the reason (`manifest`,
+    /// `license`, `no-key`, `http-403`) and the position in seconds when it was found. Playback
+    /// is stopped and paused, with no error message: the caller finishes this engine and
+    /// starts the title again at that position, or shows the error (`fail_expired`).
+    pub fn expired(&self) -> Option<(&'static str, f64)> {
+        self.expired
+    }
+
+    /// The expiry ends playback with `EXPIRED_MESSAGE` as the error (no reopen, or the second
+    /// expiry of a play: DEF-PAUSE-EXPIRE 3.3).
+    pub fn fail_expired(&self) {
+        self.sh.fail(EXPIRED_MESSAGE.into());
+    }
+
+    /// A resume now (`now_unix`, Unix seconds) finds the license expired: the reason. The
+    /// `resume` test injection counts once per process.
+    fn resume_expired(&self, now_unix: f64) -> Option<&'static str> {
+        let (manifest, license) = *self.sh.deadline.lock().unwrap();
+        if let Some(r) = expired_at(now_unix, manifest, license) {
+            return Some(r);
+        }
+        netinject::take_expired(netinject::Expired::Resume).then(|| if license.is_some_and(|l| manifest.is_none_or(|m| l < m)) { "license" } else { "manifest" })
+    }
+
+    /// The engine found the expiry (`Shared::expired`): note the position, pause the clock and
+    /// log it once.
+    fn note_expired(&mut self, now: Instant) {
+        if self.expired.is_some() {
+            return;
+        }
+        let Some(reason) = *self.sh.expired.lock().unwrap() else { return };
+        let pos = self.position().unwrap_or(0.0);
+        eprintln!("[engine] expired reason={reason} pos={pos:.3}");
+        self.expired = Some((reason, pos));
+        if !self.paused {
+            self.paused = true;
+            self.out_pause(true, now);
+            self.play_stop(now);
+        }
     }
 
     /// Output volume, 0.0 to 1.0. Only scales the samples; the clock does not change.
@@ -1701,6 +1783,10 @@ impl View {
                 p.paused.store(true, Ordering::SeqCst);
             }
             return Tick { frame: None, wait: None };
+        }
+        self.note_expired(now);
+        if self.expired.is_some() {
+            return Tick { frame: None, wait: Some(PAUSED_WAIT) };
         }
         if !self.paused && let Some(msg) = self.net_error() {
             eprintln!("[engine] paused: {msg}");
@@ -2096,6 +2182,10 @@ fn download_main(urls: &[Track], mut cache: HashMap<String, Indexed>, tx: &SyncS
                 if sh.current_gen(idx) != g || sh.stopped() {
                     continue;
                 }
+                if sh.is_expired() {
+                    sh.wait_change(idx, g, None);
+                    continue;
+                }
                 eprintln!("[engine] download {} failed after {} retries: {e:#}; paused (network error)", STREAM[idx], RETRY_WAITS.len());
                 sh.net_error.lock().unwrap().get_or_insert_with(|| "網路中斷，已暫停播放。請檢查網路後按播放繼續。".into());
                 sh.wake();
@@ -2117,6 +2207,13 @@ fn retrying<T>(sh: &Shared, idx: usize, g: u64, r: &mut Retries, mut f: impl FnM
                 if sh.current_gen(idx) != g || sh.stopped() {
                     return Ok(None);
                 }
+                if is_http_403(&e) && sh.fetched[idx].load(Ordering::SeqCst) && sh.decoded_any.load(Ordering::SeqCst) {
+                    // A frame and a fragment of this stream came before: the stream URL expired
+                    // (3.1 B). No retry. The error is not logged: it holds the URL.
+                    eprintln!("{}", expired_403_line(idx));
+                    sh.expire("http-403");
+                    return Err(e);
+                }
                 if r.fails == 0 && !r.quick_used && e.downcast_ref::<Dropped>().is_some() {
                     r.quick_used = true;
                     eprintln!("[engine] download {} reconnect at once: {e:#}", STREAM[idx]);
@@ -2132,6 +2229,26 @@ fn retrying<T>(sh: &Shared, idx: usize, g: u64, r: &mut Retries, mut f: impl FnM
             }
         }
     }
+}
+
+/// `e` (or an error under it) is an HTTP 403 answer (`seek_index::http_error`).
+fn is_http_403(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.to_string() == "HTTP 403")
+}
+
+/// The log line of a 403 taken as the expiry: fixed text, no URL (DEF-PAUSE-EXPIRE 4).
+fn expired_403_line(idx: usize) -> String {
+    format!("[engine] download {}: HTTP 403; stream URL expired", STREAM[idx])
+}
+
+/// The `http-403` test injection (`NFVIEW_INJECT_EXPIRED`): after the first decoded frame and
+/// the first fragment of stream `idx` downloaded in full, the next request fails with HTTP 403
+/// (once per process).
+fn inject_403(sh: &Shared, idx: usize) -> Result<()> {
+    if sh.fetched[idx].load(Ordering::SeqCst) && sh.decoded_any.load(Ordering::SeqCst) && netinject::take_expired(netinject::Expired::Http403) {
+        return Err(anyhow!("HTTP 403").context("injected (NFVIEW_INJECT_EXPIRED=http-403)"));
+    }
+    Ok(())
 }
 
 /// Send `msg`, blocking while the channel is full. The CDM thread drops old-generation
@@ -2250,6 +2367,7 @@ fn download_job(
             let (a, u, x) = (agent.clone(), furl.to_string(), fix.clone());
             let r = retrying(sh, idx, g, &mut retries, || {
                 netinject::check(Scope::Media)?;
+                inject_403(sh, idx)?;
                 sh.trace(idx, TR_REQ, g);
                 let (a, u, x) = (a.clone(), u.clone(), x.clone());
                 open_interruptible(sh, idx, g, move || open_frag(&a, &u, &x, i, 0, 0, idx))
@@ -2267,6 +2385,7 @@ fn download_job(
         let mut rx = FragRx::new(seq, total, fix.2.is_some());
         let open = |pos: u64| -> Result<Option<Body>> {
             netinject::check(Scope::Media)?;
+            inject_403(sh, idx)?;
             sh.trace(idx, TR_REQ, g);
             let r = match early.take() {
                 // The early request reads from the start; a reconnect makes a new one.
@@ -2503,6 +2622,7 @@ fn fetch_fragment<R: Read>(
     })?;
     if matches!(r, Some(None)) {
         retries.reset();
+        sh.fetched[idx].store(true, Ordering::SeqCst);
     }
     Ok(r)
 }
@@ -2779,7 +2899,11 @@ fn cdm_main(
         sh,
         &mut c,
         &mut *license,
-        |l, c| l.license(c, pssh),
+        |l, c| {
+            l.license(c, pssh)?;
+            *sh.deadline.lock().unwrap() = (l.manifest_expiry(), c.expiry());
+            Ok(())
+        },
         |c| {
             if let Some(kid) = low_kid {
                 let l = lowres_after_license(&c.keys(), kid);
@@ -2875,14 +2999,20 @@ fn licensed<C, L: ?Sized>(
         return sh.fail(format!("{e:#}"));
     }
     if let Err(e) = run(c) {
-        sh.fail(format!("解密或解碼失敗，已停止播放（{e:#}）。請關閉視窗後重新播放。"));
+        if cdm::is_no_key(&e) && sh.decoded_any.load(Ordering::SeqCst) {
+            // An audio sample without a key after the start: the license expired (3.1 B).
+            eprintln!("[engine] audio decrypt: {e:#}; license expired");
+            sh.expire("no-key");
+        } else {
+            sh.fail(format!("解密或解碼失敗，已停止播放（{e:#}）。請關閉視窗後重新播放。"));
+        }
     }
     release(lic);
 }
 
 fn cdm_loop<D: Dec>(c: &mut D, sh: &Shared, v: &mut VideoTrack, a: &mut Option<AudioTrack>, pcm: Option<&Pcm>) -> Result<()> {
     loop {
-        if sh.stopped() || sh.failed() {
+        if sh.stopped() || sh.failed() || sh.is_expired() {
             return Ok(());
         }
         let (vg, vt, ag, at) = {
@@ -3129,6 +3259,8 @@ impl VideoTrack {
         let seq = cur.frag.seq;
         let r = if first && cur.frag.moof_start == 0 && self.inject.contains(&seq) {
             Err(anyhow!("injected decode error (NFVIEW_INJECT_DECODE_ERR)"))
+        } else if first && cur.frag.moof_start == 0 && sh.decoded_any.load(Ordering::SeqCst) && netinject::take_expired(netinject::Expired::NoKey) {
+            Err(cdm::Status::injected_no_key().into())
         } else {
             decode_sample(c, vi, ps, *origin - cur.frag.shift, data, s)
         };
@@ -3136,13 +3268,21 @@ impl VideoTrack {
             Ok(Some(f)) => self.emit(f, sh),
             Ok(None) => {}
             Err(e) => {
-                let n = sh.decode_errors.fetch_add(1, Ordering::SeqCst) + 1;
-                self.fails_in_row += 1;
                 self.cur = None;
-                c.reset_video();
-                eprintln!("[engine] video fragment {seq}: {e:#}; fragment skipped, decoder reset (decode errors={n}, in a row={})", self.fails_in_row);
-                if self.fails_in_row >= FAIL_LIMIT {
-                    sh.fail(format!("影片連續 {FAIL_LIMIT} 個片段解碼失敗，已停止播放。請關閉視窗後重新播放；如果一直發生，請回報問題。"));
+                match decode_fail(cdm::is_no_key(&e), sh.decoded_any.load(Ordering::SeqCst), self.fails_in_row + 1) {
+                    DecodeFail::Expired => {
+                        eprintln!("[engine] video fragment {seq}: {e:#}; license expired");
+                        sh.expire("no-key");
+                    }
+                    end => {
+                        let n = sh.decode_errors.fetch_add(1, Ordering::SeqCst) + 1;
+                        self.fails_in_row += 1;
+                        c.reset_video();
+                        eprintln!("[engine] video fragment {seq}: {e:#}; fragment skipped, decoder reset (decode errors={n}, in a row={})", self.fails_in_row);
+                        if end == DecodeFail::Stop {
+                            sh.fail(format!("影片連續 {FAIL_LIMIT} 個片段解碼失敗，已停止播放。請關閉視窗後重新播放；如果一直發生，請回報問題。"));
+                        }
+                    }
                 }
             }
         }
@@ -3172,7 +3312,46 @@ impl VideoTrack {
             }
         }
         sh.frame_decoded();
+        sh.decoded_any.store(true, Ordering::SeqCst);
         self.pending = Some(VOut::Frame(self.g, f));
+    }
+}
+
+/// Condition A of DEF-PAUSE-EXPIRE 3.1: at `now` (Unix seconds) the earlier of the manifest
+/// and the license expiry, less `EXPIRY_MARGIN_S`, has passed: the reason (`manifest` or
+/// `license`). None: not yet, or no expiry at all.
+fn expired_at(now: f64, manifest: Option<f64>, license: Option<f64>) -> Option<&'static str> {
+    let (reason, at) = match (manifest, license) {
+        (Some(m), Some(l)) if l < m => ("license", l),
+        (Some(m), _) => ("manifest", m),
+        (None, Some(l)) => ("license", l),
+        (None, None) => return None,
+    };
+    (now >= at - EXPIRY_MARGIN_S).then_some(reason)
+}
+
+/// What a video decode error does (REQ-PLAY-083, DEF-PAUSE-EXPIRE 3.1 B).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DecodeFail {
+    /// No key after a frame came out: the license expired (no error shown, the player
+    /// opens the title again).
+    Expired,
+    /// Skip the fragment, reset the decoder.
+    Skip,
+    /// As `Skip`, then stop: `FAIL_LIMIT` fragments in a row failed.
+    Stop,
+}
+
+/// `no_key`: the error is CDM status 2. `decoded_any`: a frame came out before in this
+/// playback. `in_row`: fragments in a row that failed, this one included. A no key at the
+/// start (no frame yet) is a decode error as before.
+fn decode_fail(no_key: bool, decoded_any: bool, in_row: u32) -> DecodeFail {
+    if no_key && decoded_any {
+        DecodeFail::Expired
+    } else if in_row >= FAIL_LIMIT {
+        DecodeFail::Stop
+    } else {
+        DecodeFail::Skip
     }
 }
 
@@ -3820,6 +3999,144 @@ mod tests {
         assert_eq!(v.buffered_end(), None);
         sh.set_buffered(VIDEO, 1, 6_000_000);
         assert_eq!(v.buffered_end(), Some(6.0));
+    }
+
+    /// DEF-PAUSE-EXPIRE 6.1 (a): condition A, expiry passed, not yet, none.
+    #[test]
+    fn expiry_condition_a() {
+        let now = 1_900_000_000.0;
+        // Passed, and within the 60 s margin.
+        assert_eq!(expired_at(now, Some(now - 1.0), None), Some("manifest"));
+        assert_eq!(expired_at(now, Some(now + 59.0), None), Some("manifest"));
+        assert_eq!(expired_at(now, None, Some(now + 60.0)), Some("license"));
+        // The earlier of the 2 counts.
+        assert_eq!(expired_at(now, Some(now + 3600.0), Some(now + 30.0)), Some("license"));
+        assert_eq!(expired_at(now, Some(now + 30.0), Some(now + 3600.0)), Some("manifest"));
+        // Not yet.
+        assert_eq!(expired_at(now, Some(now + 61.0), None), None);
+        assert_eq!(expired_at(now, Some(now + 7200.0), Some(now + 3600.0)), None);
+        // No expiry: condition A is not used.
+        assert_eq!(expired_at(now, None, None), None);
+
+        // The View: a resume after the expiry stays paused, with no error, and reports it.
+        let sh = Arc::new(Shared::new(10_000_000));
+        let (_tx, rx) = mpsc::sync_channel(FRAME_CHAN);
+        let mut v = View::new(sh.clone(), rx, None, f64::INFINITY, vec!["en".into()]);
+        let t0 = Instant::now();
+        v.last_clock = Some(1_328_400_000);
+        v.pause_at(true, t0);
+        *sh.deadline.lock().unwrap() = (Some(crate::netflix::unix_now() + 7200.0), None);
+        v.pause_at(false, t0);
+        assert!(!v.is_paused() && v.expired().is_none(), "not yet");
+        v.pause_at(true, t0);
+        *sh.deadline.lock().unwrap() = (Some(crate::netflix::unix_now() + 7200.0), Some(crate::netflix::unix_now() - 1.0));
+        v.pause_at(false, t0);
+        assert!(v.is_paused());
+        assert_eq!(v.expired(), Some(("license", 1328.4)));
+        assert_eq!(v.error(), None);
+        let t = v.tick_at(t0);
+        assert!(t.frame.is_none() && t.wait.is_some(), "paused, the window stays");
+        // No error message until the player asks for it (second expiry, no reopen).
+        v.fail_expired();
+        assert_eq!(v.error().as_deref(), Some(EXPIRED_MESSAGE));
+    }
+
+    /// DEF-PAUSE-EXPIRE 6.1 (b): a no key after a decoded frame is the expiry; at the start it is
+    /// a decode error as before (stop after 3 in a row).
+    #[test]
+    fn expiry_condition_b_no_key() {
+        assert_eq!(decode_fail(true, true, 1), DecodeFail::Expired);
+        assert_eq!(decode_fail(true, false, 1), DecodeFail::Skip);
+        assert_eq!(decode_fail(true, false, 2), DecodeFail::Skip);
+        assert_eq!(decode_fail(true, false, 3), DecodeFail::Stop);
+        assert_eq!(decode_fail(false, true, 2), DecodeFail::Skip);
+        assert_eq!(decode_fail(false, true, 3), DecodeFail::Stop);
+        // An audio sample without a key ends the decode loop with the error: after a frame,
+        // the expiry (no error, the license released once); at the start, the error.
+        let no_key = || -> Result<()> { Err(anyhow::Error::from(cdm::Status::injected_no_key()).context("audio fragment 7")) };
+        let sh = Shared::new(0);
+        sh.decoded_any.store(true, Ordering::SeqCst);
+        let (l, runs, err) = run_licensed(&sh, false, |_| no_key());
+        assert_eq!((l.licensed, runs, l.released, err), (1, 1, 1, None));
+        assert_eq!(*sh.expired.lock().unwrap(), Some("no-key"));
+        let sh = Shared::new(0);
+        let (l, _, err) = run_licensed(&sh, false, |_| no_key());
+        assert_eq!(l.released, 1);
+        assert!(err.is_some_and(|e| e.starts_with("解密或解碼失敗")));
+        assert!(!sh.is_expired());
+        // The View sees it on its next tick: paused at its position, no error.
+        let sh = Arc::new(Shared::new(10_000_000));
+        let (_tx, rx) = mpsc::sync_channel(FRAME_CHAN);
+        let mut v = View::new(sh.clone(), rx, None, f64::INFINITY, vec!["en".into()]);
+        v.last_clock = Some(661_000_000);
+        sh.expire("no-key");
+        let t = v.tick_at(Instant::now());
+        assert!(t.wait.is_some());
+        assert_eq!(v.expired(), Some(("no-key", 661.0)));
+        assert!(v.is_paused() && v.error().is_none());
+        // Resume does nothing now.
+        v.pause(false);
+        assert!(v.is_paused());
+    }
+
+    /// DEF-PAUSE-EXPIRE 6.1 (c): a 403 after a decoded frame and a downloaded fragment is the
+    /// expiry (no retry); at the start it is retried 3 times as before.
+    #[test]
+    fn expiry_condition_b_http_403() {
+        let forbidden = || -> Result<Option<Part>> { Err(anyhow!("HTTP 403").context("GET https://example.invalid/v (bytes=0-99)")) };
+        // A fragment, no frame yet (the license not in): retried as before.
+        let sh = Shared::new(10_000_000);
+        sh.fetched[VIDEO].store(true, Ordering::SeqCst);
+        let mut opens = 0;
+        let res = fetch_fragment(&sh, VIDEO, 0, &mut Retries::new(&SHORT_WAITS), &mut FragRx::new(9, 100, false), |_| { opens += 1; forbidden() }, |_| true);
+        assert!(res.is_err());
+        assert_eq!(opens, 4, "first try and 3 retries");
+        assert!(!sh.is_expired());
+        // A frame and a fragment: the expiry.
+        let sh = Shared::new(10_000_000);
+        sh.fetched[VIDEO].store(true, Ordering::SeqCst);
+        sh.decoded_any.store(true, Ordering::SeqCst);
+        let mut rx = FragRx::new(9, 100, false);
+        let mut r = Retries::new(&SHORT_WAITS);
+        let mut opens = 0;
+        let res = fetch_fragment(&sh, VIDEO, 0, &mut r, &mut rx, |_| { opens += 1; forbidden() }, |_| true);
+        assert!(res.is_err());
+        assert_eq!(opens, 1, "no retry");
+        assert_eq!(*sh.expired.lock().unwrap(), Some("http-403"));
+        // Another stream (audio) with no fragment yet, or a start: retried, no expiry.
+        let sh = Shared::new(10_000_000);
+        sh.fetched[AUDIO].store(true, Ordering::SeqCst);
+        sh.decoded_any.store(true, Ordering::SeqCst);
+        let mut rx = FragRx::new(1, 100, false);
+        let mut opens = 0;
+        let res = fetch_fragment(&sh, VIDEO, 0, &mut Retries::new(&SHORT_WAITS), &mut rx, |_| { opens += 1; forbidden() }, |_| true);
+        assert!(res.is_err());
+        assert_eq!(opens, 4, "first try and 3 retries");
+        assert!(!sh.is_expired());
+        // Other errors after a fragment: retried as before.
+        let sh = Shared::new(10_000_000);
+        sh.fetched[VIDEO].store(true, Ordering::SeqCst);
+        sh.decoded_any.store(true, Ordering::SeqCst);
+        let mut opens = 0;
+        let res = fetch_fragment(&sh, VIDEO, 0, &mut Retries::new(&SHORT_WAITS), &mut FragRx::new(1, 100, false), |_| -> Result<Option<Part>> { opens += 1; bail!("HTTP 503") }, |_| true);
+        assert!(res.is_err());
+        assert_eq!(opens, 4);
+        assert!(!sh.is_expired());
+        // A complete fragment marks the stream.
+        let sh = Shared::new(10_000_000);
+        let body = moof_mdat(20, 100);
+        let mut rx = FragRx::new(1, body.len(), false);
+        let res = fetch_fragment(&sh, VIDEO, 0, &mut Retries::new(&SHORT_WAITS), &mut rx, |pos| Ok(Some(part(&body, pos, usize::MAX, None))), |_| true);
+        assert!(matches!(res, Ok(Some(None))));
+        assert!(sh.fetched[VIDEO].load(Ordering::SeqCst) && !sh.fetched[AUDIO].load(Ordering::SeqCst));
+        assert!(is_http_403(&anyhow!("HTTP 403").context("GET x")));
+        // The log line has no URL, also when the error has the GET context with one.
+        for idx in [VIDEO, AUDIO] {
+            let l = expired_403_line(idx);
+            assert!(!l.contains("http://") && !l.contains("https://") && !l.contains("example.invalid"), "{l}");
+            assert!(l.contains("HTTP 403; stream URL expired"), "{l}");
+        }
+        assert!(!is_http_403(&anyhow!("HTTP 404")));
     }
 
     #[test]

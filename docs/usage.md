@@ -1220,6 +1220,13 @@ tools/headless.sh ./target/release/omniplay browse --fake "$d"
 - 設 `NFVIEW_UI_LAYOUT=1` 時，詳細資料載入後，log 印 1 行 `[ui] detail title kind=<logo|text> id=<id>`。`[ui] layout details` 行有 `hero=`（圖片區）、`hero_title=<logo|text>:<範圍>`、`panel=`（詳細頁）與 `close=`（關閉鍵）。
 - 版面的數值見 `docs/design/UX-DETAIL-HERO.md`。
 
+#### 焦點框
+
+- 鍵盤焦點所在的元素外面有白色的框，粗 2，形狀照元素：播放鍵與預告項目是圓角方框，圓形鍵是圓，「更多」是圓角 2 的方框。框和這些元素之間留 3。集的列的框畫在列的內側。
+- 焦點在播放鍵時，焦點所在的集也有框（`↑` `↓` 移動、`Enter` 播放這一集）。
+- 設 `NFVIEW_UI_LAYOUT=1` 時，`[ui] layout details` 行有 `ring_at=<元素>:<框的外緣>:<圓角|round>`（2 個框時用 `;` 分開，沒有框時是 `-`）與 `ring=<粗>:<顏色>`，例如 `ring=2:ffffffff`。元素是 `play`、`mylist`、`episode`、`more`、`trailer`。
+- 數值見 `docs/design/UX-DETAIL-FOCUS.md`。
+
 #### 播放鍵
 
 播放鍵的文字依觀看進度決定：

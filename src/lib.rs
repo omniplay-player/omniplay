@@ -42,6 +42,7 @@ pub mod player_bar;
 pub mod player_menu;
 pub mod player_next;
 pub mod player_skip;
+pub mod playguard;
 pub mod playreport;
 pub mod poster;
 pub mod seek_index;

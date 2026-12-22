@@ -1743,6 +1743,8 @@ pub struct Model {
     pub play: Option<PlayReq>,
     /// Message at the bottom of the page (a failed playback start), and when it was set.
     pub notice: Option<(String, Instant)>,
+    /// The only service this run may play (`playguard::from_env`, DEF-LEASE-SVC-GUARD); `None`: all.
+    pub play_only: Option<String>,
     /// An episode of another season (UX-NEXT: episode 0 of the next season; UX-DETAILS: the pick
     /// of the play button): play episode `.1` of season index `.0` of the details page once its
     /// episodes are loaded, with the `Episodes::unattended` count `.2`.
@@ -1852,6 +1854,7 @@ impl Model {
             logs: Vec::new(),
             play: None,
             notice: None,
+            play_only: crate::playguard::from_env(),
             play_first: None,
             next_failed: None,
             play_unattended: 0,
@@ -3047,6 +3050,10 @@ impl Model {
     /// Play the movie of the details page, or episode `ep` (default: the focused one) of the show.
     pub fn request_play(&mut self, ep: Option<usize>, now: Instant) {
         self.play_unattended = 0;
+        let Some(service) = self.details.as_ref().map(|d| d.key.service) else { return };
+        if self.play_refused(service, now) {
+            return;
+        }
         let Some(d) = self.details.as_mut() else { return };
         let title = d.key.clone();
         let direct = if d.direct { " direct=true" } else { "" };
@@ -3067,6 +3074,17 @@ impl Model {
         };
         self.log(now, format!("play request id={} title={}{direct}", id.id, title.id));
         self.play = Some(PlayReq { id, title, trailer: false });
+    }
+
+    /// A play of `service` is not allowed in this run (`play_only`, DEF-LEASE-SVC-GUARD): the line
+    /// `[play] refused service=<service> only=<value>`, the notice, and a direct play goes back
+    /// to the home page (`after_direct`). No play request.
+    pub(crate) fn play_refused(&mut self, service: ServiceId, now: Instant) -> bool {
+        let Err(e) = crate::playguard::check(self.play_only.as_deref(), service.name()) else { return false };
+        self.logs.push(e.log_line());
+        self.notice = Some((e.message(), now));
+        self.after_direct(now);
+        true
     }
 
     /// What the progress reports need about `req` (B4-WIRE), from the details page: catalog ids,
@@ -9691,6 +9709,43 @@ mod tests {
         let b = m.bar_title(&play_req(&e.id, &show.item.id));
         assert_eq!(b, ui::BarTitle { title: Some(name), season: Some(e.season), episode: Some(e.number), episode_title: Some(e.title) });
         assert!(b.text().contains(&format!("第 {} 季第 {} 集", e.season, e.number)));
+    }
+
+    /// DEF-LEASE-SVC-GUARD on the details page: OMNIPLAY_PLAY_ONLY of another service (or of no
+    /// known service) refuses the play: the `[play] refused` line, the notice, no play request.
+    /// The leased service and no value play as before.
+    #[test]
+    fn play_only_guard() {
+        let f = fake();
+        for (only, plays) in [(None, true), (Some("netflix"), true), (Some("disney"), false), (Some("x"), false)] {
+            let (mut m, t) = ready_model(&f);
+            m.play_only = only.map(String::from);
+            m.click_home(1, 0, t);
+            settle(&mut m, &f, t);
+            let movie = m.details.as_ref().unwrap().item.id.clone();
+            m.logs.clear();
+            m.enter(t);
+            if plays {
+                assert_eq!(m.play.take(), Some(play_req(&movie, &movie)), "{only:?}");
+                assert!(m.logs.iter().any(|l| l.contains("play request")), "{:?}", m.logs);
+                assert!(!m.logs.iter().any(|l| l.contains("refused")), "{:?}", m.logs);
+                assert_eq!(m.notice, None);
+                continue;
+            }
+            let o = only.unwrap();
+            assert_eq!(m.play, None, "{only:?}");
+            assert_eq!(m.logs, [format!("[play] refused service=netflix only={o}")]);
+            assert_eq!(m.notice.as_ref().map(|n| n.0.as_str()), Some(format!("無法播放：這次執行只允許播放 {o}。").as_str()));
+            assert_eq!(m.page(), PageKind::Details, "the page stays");
+            // An episode of a show: refused too.
+            m.back(t);
+            m.click_home(0, 0, t);
+            settle(&mut m, &f, t);
+            m.logs.clear();
+            m.request_play(Some(0), t);
+            assert_eq!(m.play, None);
+            assert_eq!(m.logs, [format!("[play] refused service=netflix only={o}")]);
+        }
     }
 
     /// Enter on the details page asks to play: the movie, or the focused episode.

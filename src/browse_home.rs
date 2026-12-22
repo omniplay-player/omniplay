@@ -411,6 +411,10 @@ impl Model {
             Ok(false) => return,
             Ok(true) => {
                 self.home.head.play_pending = None;
+                // Another service than the leased one (DEF-LEASE-SVC-GUARD): back home, the notice.
+                if self.play_refused(want.service, now) {
+                    return;
+                }
                 self.request_play(None, now);
                 if self.play.is_some() {
                     return;
@@ -2230,6 +2234,23 @@ mod tests {
         b.playable = Some(false);
         m.set_billboard(ServiceId::Netflix, Some(b), t);
         assert_eq!(m.home.head.focus, Some(Focus::Billboard(BbButton::Info)));
+    }
+
+    /// DEF-LEASE-SVC-GUARD: the billboard play of another service than OMNIPLAY_PLAY_ONLY: the
+    /// `[play] refused` line, back on the home page with the notice, no play request.
+    #[test]
+    fn billboard_play_only_guard() {
+        let f = fake();
+        let (mut m, t) = ready(&f);
+        m.play_only = Some("disney".into());
+        m.billboard_press(BbButton::Play, t);
+        settle(&mut m, &f, t);
+        assert_eq!(m.play, None);
+        assert!(logged(&m, "[play] refused service=netflix only=disney"));
+        assert!(!m.logs.iter().any(|l| l.contains("play request") || l.contains("play dropped")), "{:?}", m.logs);
+        assert!(m.notice.is_some());
+        assert!(m.details.is_none() && !m.direct_wait());
+        assert_eq!((m.page(), m.stack.len()), (PageKind::Home, 1));
     }
 
     #[test]

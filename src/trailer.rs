@@ -591,6 +591,11 @@ impl Model {
     pub fn trailer_press_at(&mut self, i: usize, now: Instant) {
         let Some(d) = self.details.as_mut() else { return };
         let Some(id) = d.trailers.get(i).map(|t| t.id.clone()) else { return };
+        let service = d.key.service;
+        if self.play_refused(service, now) {
+            return;
+        }
+        let Some(d) = self.details.as_mut() else { return };
         d.trailer_at = i;
         d.trailer_focus = true;
         d.list_focus = false;
@@ -1127,6 +1132,32 @@ mod tests {
         assert!(!m.details.as_ref().unwrap().trailer_focus);
         m.trailer_press(t);
         assert!(m.play.is_none());
+    }
+
+    /// DEF-LEASE-SVC-GUARD: a trailer of another service than OMNIPLAY_PLAY_ONLY is refused (no
+    /// `trailer start`, no play request); the leased service plays it.
+    #[test]
+    fn play_only_guard() {
+        let f = fake();
+        let t = Instant::now();
+        for (only, plays) in [(None, true), (Some("netflix"), true), (Some("disney"), false), (Some("x"), false)] {
+            let mut m = Model::new(&[ServiceId::Netflix], t);
+            m.play_only = only.map(String::from);
+            settle(&mut m, &f, t);
+            open(&mut m, &f, "89405", t);
+            m.logs.clear();
+            m.trailer_press_at(2, t);
+            if plays {
+                assert_eq!(m.play.take().map(|p| p.trailer), Some(true), "{only:?}");
+                assert!(m.logs.iter().any(|l| l.ends_with("play request trailer title=89405 index=2")), "{:?}", m.logs);
+                continue;
+            }
+            let o = only.unwrap();
+            assert_eq!(m.play, None, "{only:?}");
+            assert_eq!(m.logs, [format!("[play] refused service=netflix only={o}")]);
+            assert!(m.notice.is_some());
+            assert_eq!(m.details.as_ref().unwrap().trailer_at, 0, "the current item stays");
+        }
     }
 
     /// UX-TRAILER-LIST acceptance 1 on the model: the show with 4 trailers has 4 items in the

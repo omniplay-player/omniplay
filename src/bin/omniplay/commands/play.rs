@@ -26,6 +26,8 @@
 //! NFVIEW_UI_SCRIPT (see `ui::parse_script`; `shot=` only with `--fake`),
 //! NFVIEW_INJECT_NET_ERR=<start s>:<duration s>[:<scope>] (see `netinject`; `msl` makes the
 //! manifest, license and release requests fail).
+//! OMNIPLAY_PLAY_ONLY=<service> (set by `nflease.py run`, DEF-LEASE-SVC-GUARD): a title of
+//! another service is refused before any request (`guard`); `--fake` is no service.
 //! Exit code: 0 after playback, 1 on an error, 2 for a URL or id of no known service,
 //! 130 after Ctrl-C or SIGTERM.
 
@@ -153,6 +155,12 @@ pub fn run(args: &[String]) -> Result<()> {
         },
         _ => bail!("{USAGE}"),
     };
+    if let Some(t) = &target
+        && let Err(e) = guard(omniplay::playguard::from_env().as_deref(), t)
+    {
+        eprintln!("{}", e.log_line());
+        bail!("{}", e.message());
+    }
     let opacity = omniplay::subs_render::bg_opacity(opacity);
     signal::install();
     match target {
@@ -160,6 +168,15 @@ pub fn run(args: &[String]) -> Result<()> {
         Some(Target::Netflix(id)) => run_netflix(id, opacity),
         Some(Target::Disney(t)) => run_disney(t, opacity),
     }
+}
+
+/// The play guard of `t` under `only` (`playguard::check`, DEF-LEASE-SVC-GUARD).
+fn guard(only: Option<&str>, t: &Target) -> Result<(), omniplay::playguard::Refused> {
+    let service = match t {
+        Target::Netflix(_) => omniplay::service::ServiceId::Netflix,
+        Target::Disney(_) => omniplay::service::ServiceId::Disney,
+    };
+    omniplay::playguard::check(only, service.name())
 }
 
 fn run_disney(t: disney_play::TitleRef, opacity: u8) -> Result<()> {
@@ -449,6 +466,25 @@ mod signal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// DEF-LEASE-SVC-GUARD: `play` of a title of another service than OMNIPLAY_PLAY_ONLY is refused.
+    #[test]
+    fn play_only_guard() {
+        let nf = parse_target("https://www.netflix.com/watch/123").unwrap();
+        let dis = parse_target("entity-00000000-0000-4000-8000-000000000001").unwrap();
+        assert!(matches!(dis, Target::Disney(_)));
+        // Not set: both play.
+        assert_eq!(guard(None, &nf), Ok(()));
+        assert_eq!(guard(None, &dis), Ok(()));
+        // The leased service plays; the other one is refused.
+        assert_eq!(guard(Some("disney"), &dis), Ok(()));
+        assert_eq!(guard(Some("netflix"), &nf), Ok(()));
+        assert_eq!(guard(Some("disney"), &nf).unwrap_err().log_line(), "[play] refused service=netflix only=disney");
+        assert_eq!(guard(Some("netflix"), &dis).unwrap_err().log_line(), "[play] refused service=disney only=netflix");
+        // A value of no known service: every play refused.
+        assert_eq!(guard(Some("x"), &nf).unwrap_err().log_line(), "[play] refused service=netflix only=x");
+        assert_eq!(guard(Some("x"), &dis).unwrap_err().log_line(), "[play] refused service=disney only=x");
+    }
 
     #[test]
     fn netflix_targets() {

@@ -480,6 +480,8 @@ def c_run(a):
         a = a[1:]
     if not a:
         die("usage: run -- <command...>")
+    # The playback may play only the leased service (DEF-LEASE-SVC-GUARD); both slots inherit it.
+    os.environ["OMNIPLAY_PLAY_ONLY"] = SVC
     STATE.mkdir(parents=True, exist_ok=True)
     lock = open(path("lease.lock"), "w")
     try:

@@ -218,6 +218,28 @@ class Run(unittest.TestCase):
         self.assertEqual(p.returncode, 0)
 
 
+class PlayOnly(unittest.TestCase):
+    """DEF-LEASE-SVC-GUARD: `run --service S` gives the playback OMNIPLAY_PLAY_ONLY=S (main and trial slot)."""
+
+    ENV = [sys.executable, "-c", "import os; print('only=' + repr(os.environ.get('OMNIPLAY_PLAY_ONLY')))"]
+
+    def test_main_slots(self):
+        e = Env("only")
+        e.env["OMNIPLAY_PLAY_ONLY"] = "stale"  # the caller's value does not reach the playback
+        self.assertEqual(e.run("grant", "M4-A", A, admin=True)[0], 0)
+        self.assertEqual(e.run("grant", "M4-B", A, "--service", "disney", admin=True)[0], 0)
+        self.assertEqual(e.run("run", "--", *self.ENV)[:2], (0, "only='netflix'\n"))
+        self.assertEqual(e.run("run", "--service", "netflix", "--", *self.ENV)[:2], (0, "only='netflix'\n"))
+        self.assertEqual(e.run("run", "--service", "disney", "--", *self.ENV)[:2], (0, "only='disney'\n"))
+
+    def test_trial_slot(self):
+        e = Env("only-trial")
+        self.assertEqual(e.run("grant", "USER-BROWSE", UB, admin=True)[0], 0)
+        self.assertEqual(e.run("trial", "on", admin=True)[0], 0)
+        self.assertEqual(e.run("grant", "QA-T", "qa", "--slot", "trial", admin=True)[0], 0)
+        self.assertEqual(e.run("run", "--slot", "trial", "--", *self.ENV)[:2], (0, "only='netflix'\n"))
+
+
 # NF-LEASE-TRIAL (REQ-MSV-032). The trial "playback" is a fake program: words print the license lines,
 # E123, write its pid, or wait (a SIGINT ends the wait; "intrel" then prints "license released").
 FAKE_TRIAL = """import os, signal, sys, time

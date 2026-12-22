@@ -41,3 +41,24 @@
 
 - 驗收 3（單元測試、build、test、clippy、regress、PR check）由 platform 驗證，見 `docs/test-reports/UX-DETAIL-WEBTEXT.md`（合計 1035 passed，failed 0）。
 - Netflix 的季名在第 2 段（UX-DETAIL-WEBTEXT-NF）。季名的網頁觀察（`docs/qa/NF-OBS-SN143.md`）等使用者播完後申請租約。
+
+## v0.7.0-rc.1 重測
+
+- **版本：** v0.7.0-rc.1（`db917099`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `31af36fd17610953`）
+- **判定：** PASS（第 1 段，假資料）
+- **日期：** 2026-12-22 19:10
+- **執行環境：** 和上方相同。假資料取自 `db917099` 的 `tests/fixtures/browse`。w5 的假資料同樣拿掉 89204 的 `short_name`。7 次的結束碼都是 0，`panic`、`unknown action`、`script: bad` 都是 0 行。
+- **腳本：** 和上方的 w1～w5、w7、h1 相同。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| 1. 播放鍵文字 | PASS | 截圖：w1「播放」，w2「接續播放」（`progress=0.333:30 分鐘/90 分鐘`），w3「接續播放」，w4、w5「播放」 |
+| 1. 影集的播放鍵播第 3 集 | PASS | w3：`play pick season=1 episode=3 id=89203103 resume=true`，`play request id=89203103` |
+| 2. 2 季切換 | PASS | w7：`t=12.000` 點「第 2 季」，`t=12.039 season index=1 number=2`，`t=12.056 page=episodes ready ms=17 season=2 count=4`（56 ms）。截圖的選單是「第 2 季」 |
+| 2. 1 季的季名 | PASS | w4：`season=name`，右邊是「範例影集」。點季名前後的截圖逐位元相同 |
+| 2. 沒有季名欄位 | PASS | w5：`season=name`，右邊是「第 1 季」 |
+| 單元測試 | PASS | 引用 `docs/releases/v0.7.0-rc.1.log`：`button_text_and_play`、`season_menu_and_episodes`、`season_name_from_data` 都是 ok。lib `1024 passed; 0 failed; 4 ignored`，其他 24 passed |
+
+- 7 次的 log 事件和 main（`c747b9ab`）相同。差別只有 w7 的 `ms=17`（main 是 16）。
+- 其他驗收引用 main 的結果（本報告上方）。

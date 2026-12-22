@@ -56,3 +56,24 @@ delivery=has3D,has51Audio,hasAudioAssistive,hasAudioSpatial,hasDolbyAtmos,hasDol
 
 - UX-DETAIL-FILL 的 REQ-UX-078 第 6 點（Netflix 的片也顯示第 1、2 行）有了 Netflix 的資料。上表 2 部片的 `line1`、`line2` 都有元素。
 - 同一次的診斷：2 部片的 Falcor 回應都沒有 `promoVideo` 鍵。內容寫在 `docs/qa/UX-TRAILER-BTN.md`。
+
+## v0.7.0-rc.1 確認
+
+- **判定：** PASS
+- **日期：** 2026-12-22 20:44～20:57（r1、r2、r3）
+- **版本：** v0.7.0-rc.1（`db917099`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `31af36fd17610953`）
+- **租約：** `RC-v0.7.0`（lead 發，到 21:39）。qa 在 21:05 歸還。
+- **執行方式：** `tools/nflease.py run -- tools/headless.sh omniplay-rc browse`（主 tree 的工具）。設 `OMNIPLAY_NO_AUDIO=1` 與 `NFVIEW_UI_LAYOUT=1`。視窗 1280x720。
+- **開詳細頁：** 搜尋片名，按 `Enter` 2 次。背景的檢查程式在每次 `Enter` 前讀 log 的頁面與焦點，不符就結束 omniplay。這次沒有結束。
+- **log：** 寫檔前過濾 `eyJ`、`Bearer` 與 URL 參數。只在 qa scratchpad，不進 repo。
+
+| 次 | 片 | `maturity` 與 `delivery` 的鍵 | `label` | `line1` | `line2` | 進度 |
+|---|---|---|---|---|---|---|
+| r1 | 83162991（movie） | 和上方相同 | `no` | `text,text,badge` | `badge,text` | `0 分鐘/101 分鐘` |
+| r2 | 81642096（show） | 和上方相同 | `yes` | `text,text,badge` | `badge,text` | `22 分鐘/23 分鐘` |
+| r3 | 81697769（show） | 和上方相同 | `yes` | `text,text,badge` | `badge,text` | `0 分鐘/66 分鐘` |
+
+- 3 次的 `[catalog] details extra keys` 各 1 行，`maturity` 與 `delivery` 的鍵和 main 的實測（上方）完全相同。
+- 3 次的右欄都有資料：r1 `right=演員,類型,電影性質`，r2、r3 `right=演員,類型,節目性質`。
+- license 0 次，E123 0 行。

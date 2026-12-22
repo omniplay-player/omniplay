@@ -85,3 +85,28 @@ t=23.054 play error id=trailer (無法開始播放預告。請檢查網路後重
 ## 其他
 
 - 9336 的觀察（決定 141 與補充）在同一個租約做，見 `docs/qa/NF-OBS-TL141.md`。
+
+## v0.7.0-rc.1 確認
+
+- **判定：** PASS
+- **日期：** 2026-12-22 20:57（r3）
+- **版本：** v0.7.0-rc.1（`db917099`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `31af36fd17610953`）
+- **租約：** `RC-v0.7.0`（lead 發，到 21:39）。qa 在 21:05 歸還。
+- **執行方式：** `tools/nflease.py run -- tools/headless.sh omniplay-rc browse`（主 tree 的工具）。設 `OMNIPLAY_NO_AUDIO=1` 與 `NFVIEW_UI_LAYOUT=1`。視窗 1280x720。
+- **開詳細頁：** 搜尋片名，按 `Enter` 2 次。背景的檢查程式在每次 `Enter` 前讀 log 的頁面與焦點，不符就結束 omniplay。這次沒有結束。
+- **log：** 寫檔前過濾 `eyJ`、`Bearer` 與 URL 參數。只在 qa scratchpad，不進 repo。
+- **片：** 81697769（影集，預告 2 個）。開詳細頁，按 `Tab` 2 次到預告，按 `Enter` 播第 1 個預告，約 20 秒後按 `Esc`。
+
+| 項目 | 結果 |
+|---|---|
+| 預告區塊 | `detail trailer=yes`，`items=3 at=0` |
+| 預告 id | `[catalog] trailers n=2 keys=__typename,videoId`，`trailers videos n=2 playable=2` |
+| 不加密 | `trailer: no encryption signal in the manifest and the init segments: video through libav, no license`、`[trailer] clear`、`[video] path=libav scheme=clear segment=1 1920x1080` |
+| 影片 | `video streams: h264 heights [270, 342, 432, 540, 720, 1080], chosen 1080` |
+| 播放 | `playing id=trailer title=81697769 start_ms=1289 attempt=1`。`frames: shown=445 dropped=0 (0.00%) span=19.02s` |
+| 結束 | `play end id=trailer via=Esc no license report_ms=0 release_ms=4`、`back from trailer id=81697769 focus=trailer` |
+| license | 0 次。E123 0 行 |
+
+- pm 的計畫寫「同一個詳細頁播預告」。r1 的 83162991 有預告區塊（`detail trailer=yes`），但 `[catalog] trailers n=0`。qa 改在有 2 個預告的 81697769（r3）播。
+- 位元率的單位沒有確認（`handoff/RC-v0.7.0-pm.md` 第 4 節，不擋 promote）。

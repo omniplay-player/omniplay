@@ -153,3 +153,25 @@
 - 81697769 與 83162991 都是 `similars n=25`，`similar=25:3x9`，和網頁版的 25 張相同。電影卡片的右上角有長度（`len`）。
 - 每個詳細頁送 1 次類似影片的請求，沒有 license 請求。
 - 判定：Netflix 的卡片數與電影長度 PASS。
+
+## v0.7.0-rc.1 確認
+
+- **判定：** PASS
+- **日期：** 2026-12-22 20:44～20:57（r1、r2、r3）
+- **版本：** v0.7.0-rc.1（`db917099`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `31af36fd17610953`）
+- **租約：** `RC-v0.7.0`（lead 發，到 21:39）。qa 在 21:05 歸還。
+- **執行方式：** `tools/nflease.py run -- tools/headless.sh omniplay-rc browse`（主 tree 的工具）。設 `OMNIPLAY_NO_AUDIO=1` 與 `NFVIEW_UI_LAYOUT=1`。視窗 1280x720。
+- **開詳細頁：** 搜尋片名，按 `Enter` 2 次。背景的檢查程式在每次 `Enter` 前讀 log 的頁面與焦點，不符就結束 omniplay。這次沒有結束。
+- **log：** 寫檔前過濾 `eyJ`、`Bearer` 與 URL 參數。只在 qa scratchpad，不進 repo。
+
+| 次 | 片 | `[catalog] similars` | layout |
+|---|---|---|---|
+| r1 | 83162991（電影） | `n=25` | `similar=25:3x9 card=301x308 top=1688`（選集 `top=657` 的下面） |
+| r2 | 81642096（影集） | `n=25` | `similar=25:3x9` |
+| r3 | 81697769（影集） | `n=25` | `similar=25:3x9` |
+
+- 3 部片都有 25 張卡片，排成 3 欄 9 列。`VideoDetailsModalSimilars` 每次開詳細頁 1 次。
+- 圖片：r2、r3 沒有 `failed`。r1 有 3 行 `failed`，都是選集的 id（見 `docs/qa/UX-DETAIL-COLLECTION-NF.md`）。
+- 這次沒有點類似影片的卡片。點卡片的結果引用上方 main 的實測。
+- license 0 次，E123 0 行。

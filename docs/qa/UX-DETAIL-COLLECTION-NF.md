@@ -43,10 +43,43 @@
 - g：`--fake-fail similars` 在假目錄讓 `DetailModal` 失敗，所以沒有選集與類似影片。和 platform 的 DEF-TRAILER-NOID 報告記的行為相同。
 - d 原本要測「重新開啟」。第 2 次搜尋後焦點已在結果上，第 1 個 `Enter` 就開了詳細頁，第 2 個 `Enter` 播了主片（假目錄的公開測試內容）。結果仍可用：播主片回來後沒有重送請求。
 
-## Netflix 實測（待租約）
+## v0.7.0-rc.1 Netflix 實測
 
-- 要確認：83162991 的選集卡片數（網頁版 7 張，`docs/qa/NF-OBS-TG139.md`）、請求數、卡片有沒有圖片（PR 寫的不確定事項：`variables` 沒有 `opaqueImageFormat`）。
-- 和 DEF-TRAILER-MANIFEST 的診斷一起向 lead 申請。結果加在本報告。
+- **判定：** PASS（驗收 2，Netflix）。另有 1 項發現：7 張卡片中 3 張沒有圖片。
+- **日期：** 2026-12-22 20:44（r1）
+- **版本：** v0.7.0-rc.1（`db917099`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `31af36fd17610953`）
+- **租約：** `RC-v0.7.0`（lead 發，到 21:39）。qa 在 21:05 歸還。
+- **執行方式：** `tools/nflease.py run -- tools/headless.sh omniplay-rc browse`（主 tree 的工具）。設 `OMNIPLAY_NO_AUDIO=1` 與 `NFVIEW_UI_LAYOUT=1`。視窗 1280x720。
+- **開詳細頁：** 搜尋片名，按 `Enter` 2 次。背景的檢查程式在每次 `Enter` 前讀 log 的頁面與焦點，不符就結束 omniplay。這次沒有結束。
+- **log：** 寫檔前過濾 `eyJ`、`Bearer` 與 URL 參數。只在 qa scratchpad，不進 repo。
+- **片：** 83162991（電影，有系列）。開詳細頁後滑鼠移到畫面中間，往下捲 3 次，`Esc` 離開。沒有播放。
+
+| 項目 | 結果 |
+|---|---|
+| 卡片數 | `collection ready count=7`。layout 行 `collection=7:3x3 card=301x308 top=657 corners=kind,len,len,len,len,len,len`。網頁版也是 7 張（`docs/qa/NF-OBS-TG139.md`） |
+| `DetailModal` | 1 次（`[catalog] detailmodal keys=` 1 行） |
+| `VideoDetailsModalSimilars` | 1 次（`similars request` 1 行，`[catalog] similars n=25`） |
+| `PreviewModalVideoTitleGroup` | 1 次（`[catalog] titlegroup n=7` 1 行） |
+| 區塊順序 | 選集 `top=657`，類似影片 `similar=25:3x9 card=301x308 top=1688` |
+| license | 0 行。E123 0 行。`panic` 0 行 |
+
+- 驗收 2（REQ-UX-081 (6)）在 Netflix 上成立：有系列的電影開 1 次詳細頁，3 種請求各 1 次。
+
+## 發現：選集 3 張卡片沒有圖片
+
+- 選集的 7 個 id（`docs/qa/NF-OBS-TG139.md`）中，3 個的 342x192 圖片失敗：
+
+| id | log |
+|---|---|
+| 81033445 | `[poster] failed key=81033445_342x192`，原因 `response is not a JPEG or PNG` |
+| 81033473 | `[poster] failed key=81033473_342x192`，原因相同 |
+| 60024788 | `[poster] failed key=60024788_342x192`，原因相同 |
+
+- 另外 4 個（83162991、70129020、70297628、83163001）是 `disk hit`，有圖片。
+- 整次的圖片：`disk hit` 51 行，`fetch` 21 行，`failed` 3 行。失敗的 3 個都是選集的 id。
+- [推論] PR #424 的不確定事項是 `variables` 沒有 `opaqueImageFormat`。服務可能給了 JPEG、PNG 以外的格式。qa 沒有記錄圖片的內容，不確定格式。
+- 交 lead 判斷是否開缺陷。
 
 ## 其他
 

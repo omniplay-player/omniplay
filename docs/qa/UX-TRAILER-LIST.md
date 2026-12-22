@@ -55,11 +55,33 @@ qa 判定：沒有延遲。platform 比較了 2 個不同的時鐘。
 - 從預告結束到回詳細頁是 5 ms。REQ-UX-072 (3) 的 2 秒內成立。
 - 預告長 60 秒（`duration 60.000s`），從 browse t=11.78 開始播。platform 第 63、70 秒的截圖還在播預告，和這個時間相符。
 
-## Netflix 實測（待租約）
+## v0.7.0-rc.1 Netflix 實測
 
-- 要確認：`[catalog] trailers` 行的鍵名與項目數（網頁版：81697769 有 2 個 node，`docs/qa/NF-OBS-TL141.md`）、`DetailModal` 與 `DetailModalTrailers` 每頁各 1 次、項目標題與長度。
-- 預告的播放要等 DEF-TRAILER-MANIFEST 修好。
-- 和 DEF-TRAILER-MANIFEST 的診斷一起向 lead 申請。結果加在本報告。
+- **判定：** PASS（Netflix）
+- **日期：** 2026-12-22 20:57（r3）
+- **版本：** v0.7.0-rc.1（`db917099`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `31af36fd17610953`）
+- **租約：** `RC-v0.7.0`（lead 發，到 21:39）。qa 在 21:05 歸還。
+- **執行方式：** `tools/nflease.py run -- tools/headless.sh omniplay-rc browse`（主 tree 的工具）。設 `OMNIPLAY_NO_AUDIO=1` 與 `NFVIEW_UI_LAYOUT=1`。視窗 1280x720。
+- **開詳細頁：** 搜尋片名，按 `Enter` 2 次。背景的檢查程式在每次 `Enter` 前讀 log 的頁面與焦點，不符就結束 omniplay。這次沒有結束。
+- **log：** 寫檔前過濾 `eyJ`、`Bearer` 與 URL 參數。只在 qa scratchpad，不進 repo。
+- **片：** 81697769（影集）。開詳細頁後按 `Tab` 2 次到預告，按 `Enter` 播第 1 個預告。約 20 秒後按 `Esc` 回詳細頁。檢查程式在播預告的 `Enter` 前確認最後的焦點是 `details focus=trailer`。
+
+| 項目 | 結果 |
+|---|---|
+| trailers 的鍵 | `[catalog] trailers n=2 keys=__typename,videoId next=no` |
+| 預告的資料 | `[catalog] trailers videos n=2 playable=2` |
+| 項目數 | `layout trailer id=81697769 section=yes item=172,2221,242,165 focus=other items=3 at=0` |
+| `DetailModal` | 1 次 |
+| `DetailModalTrailers` | 1 次（`trailers videos` 1 行）。lead 決定 141 補充：有 `supplementalVideosList` 時送 1 次 |
+| 鍵盤順序 | `details focus=more`，再 `details focus=trailer` |
+| 播第 1 個 | `trailer start`、`play request trailer title=81697769 index=0`、`[trailer] clear`、`[video] path=libav scheme=clear`。`frames: shown=445 dropped=0 (0.00%) span=19.02s` |
+| 回詳細頁 | `play end id=trailer via=Esc no license report_ms=0 release_ms=4`、`back from trailer id=81697769 focus=trailer` |
+| license | 0 次（`license ok` 與 `license request` 都是 0 行）。E123 0 行 |
+
+- 網頁版這部片有 2 個預告 node（`docs/qa/NF-OBS-TL141.md`）。omniplay 讀到 2 個，都可以播。
+- 項目數是 3（`items=3`），和 pm 的計畫相同（`handoff/RC-v0.7.0-pm.md` 第 3.1 節）。
+- 預告的影片是 h264，`chosen 1080`。
 
 ## 其他
 

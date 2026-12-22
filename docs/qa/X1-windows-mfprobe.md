@@ -46,3 +46,19 @@ T2 的執行檔和合併 commit 的關係：
 已知問題（不擋本任務）：
 
 - SL3000：系統收下 license，Media Engine 回 MEDIA_ERR 4，錯誤碼 `0x8004B821`。原因還沒查。lead 把這一項移到 X1-windows-play。
+
+## v0.8.0-rc.1 確認
+
+- **版本：** v0.8.0-rc.1（`9c0ecc6a`）
+- **判定：** PASS（引用 T2）
+- **日期：** 2026-12-22 21:25
+- **方式：** `handoff/RC-v0.8.0-pm.md` 第 3 節。qa 沒有在 winni 執行。
+
+| 項目 | 結果 |
+|---|---|
+| Windows 的程式碼 | `git diff 53397454 9c0ecc6a -- src/platform/windows src/platform/windows.rs src/bin/omniplay/commands/mfprobe.rs` 沒有差別。`.github` 也沒有差別 |
+| rc.1 的 Windows 建置 | main `9c0ecc6a` 的 Actions run 51066909603（`push`）：`linux` 與 `windows` 都是 success |
+| artifact | `omniplay-windows` 的 `omniplay.exe` 23554048 bytes，sha256 開頭 `32664fc2496d5639`。`file` 判定是 `PE32+ executable for MS Windows 6.00 (console), x86-64`。檔內的版本字串是 `omniplay 0.1.0 (9c0ecc6a)` |
+| REQ-XPL-031（T2） | 程式碼沒有差別，引用上方 T2 的結果（SL2000） |
+
+- SL3000 的播放失敗（`0x8004B821`）不在本任務，已移到 X1-windows-play。

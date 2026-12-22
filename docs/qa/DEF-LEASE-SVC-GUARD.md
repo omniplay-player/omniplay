@@ -40,3 +40,21 @@
 - CLI 的 `omniplay play` 拒絕只引用單元測試。qa 沒有對服務的 id 執行 `play`，以免檢查失效時真的播放。
 - t1 第 1 次只按 3 次 `Tab`，焦點停在季選單，沒有按到預告項目。改成 4 次後結果如上表。
 - 實際帳號：UX-TRAILER-DSN 的 Disney+ 實測用本版的執行檔與 `nflease.py run --service disney`。結果寫在 `docs/qa/UX-TRAILER-DSN.md`。
+
+## v0.8.0-rc.1 重測
+
+- **版本：** v0.8.0-rc.1（`9c0ecc6a`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（32008832 bytes，sha256 開頭 `e2048f3e18e79532`，`--version` 印 `omniplay 0.1.0 (9c0ecc6a)`）
+- **判定：** PASS（假資料）。Disney+ 帳號的確認等第 4 節的租約
+- **日期：** 2026-12-22 21:30
+- **執行環境：** 和上方相同。假資料取自 `9c0ecc6a`，和 main 實測用的相同。`tools/` 在 `a25d367d` 到 `9c0ecc6a` 之間沒有改動。
+- **腳本：** 和上方的 g1、g2、g3、g7 相同。4 次的結束碼都是 0，`panic`、`unknown action`、`script: bad` 都是 0 行。
+
+| 次 | `OMNIPLAY_PLAY_ONLY` | rc.1 的 log | 結果 |
+|---|---|---|---|
+| g1 | `disney` | `[play] refused service=netflix only=disney`。畫面下方 1 行「無法播放：這次執行只允許播放 disney。」。`play request` 0 行 | 拒絕 |
+| g2 | `netflix` | `[play] refused service=disney only=netflix`。`play request` 0 行 | 拒絕 |
+| g3 | `disney` | `play request`、`play service=disney`、`license request` 1 次，`Esc` 後 `license released` | 照常播放 |
+| g7 | 沒有設 | `play request id=95034003`、`play service=netflix`、`license request`，`Esc` 後 `license released` | 照常播放 |
+
+- g3 的 `license request` 用 `rg -c` 算是 2 行。另 1 行是 `waiting for the license request to finish`，不是另一次請求。

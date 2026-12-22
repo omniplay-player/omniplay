@@ -37,3 +37,23 @@
 - 最早的 8 次沒有選設定檔，畫面停在設定檔選單，不列入。
 - 第 1 輪用 platform 的座標 `tap=400,650`。這個位置在第 1 排與第 2 排之間（第 2 排的標題），新舊版都沒有開詳細頁。這不是缺陷。改點 `400,540`（第 1 排的卡片）後，結果如上表。
 - 沒有用實體滑鼠或觸控板測。詳細頁與觸控板只引用單元測試。
+
+## v0.8.0-rc.1 重測
+
+- **版本：** v0.8.0-rc.1（`9c0ecc6a`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（32008832 bytes，sha256 開頭 `e2048f3e18e79532`，`--version` 印 `omniplay 0.1.0 (9c0ecc6a)`）
+- **判定：** PASS
+- **日期：** 2026-12-22 21:29
+- **執行環境：** 和上方相同。假資料取自 `9c0ecc6a`，和 main 實測用的相同。
+- **腳本：** 和上方的 ge、gn、gm、fd、fw 相同（時間取自 main 的 log 的 `script` 行）。5 次的結束碼都是 0，`panic`、`unknown action`、`script: bad` 都是 0 行。
+
+| 次 | rc.1 | main `506c0495` | 結果 |
+|---|---|---|---|
+| ge | `fling stop src=wheel`，`page=details open id=81145` | 相同 | 開詳細頁 |
+| gn | `fling stop src=wheel`，`page=details open id=81145` | 相同 | 開詳細頁 |
+| gm | `fling stop src=wheel`，`drag end page pos=59.5 v=400 src=drag` | `pos=59.6`，其他相同 | 照拖曳，沒有開詳細頁 |
+| fd | `drag end page pos=250.0 v=1667 src=drag`，`fling stop src=drag` | `v=1875`，其他相同 | 只停止，沒有開詳細頁 |
+| fw | `drag end … v=2083 src=drag`，`fling v=1771 src=wheel`，`fling stop src=drag` | `v=1250`、`v=1092`，其他相同 | 只停止，沒有開詳細頁 |
+
+- fd、fw 的速度不同。拖曳是腳本送的移動事件，速度依事件的實際間隔計算，每次執行都不同。結果相同。
+- gm、fd、fw 的 `page=details open` 都是 0 行。

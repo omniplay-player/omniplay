@@ -42,3 +42,19 @@
 ## 其他
 
 - 觀察，不在本任務的驗收：`omniplay.exe` 的字串中有 Linux 的 CDM 路徑 `/opt/google/chrome/WidevineCdm/…/libwidevinecdm.so`，也有錯誤注入的訊息文字 `DecryptAndDecodeFrame (injected)`。這些是常數字串。本報告沒有確認 `cdm/shim.cpp` 是否連結進 Windows 版。[推論] 這不違反 REQ-XPL-030，因為 Windows 版不載入 CDM。
+
+## v0.8.0-rc.1 確認
+
+- **版本：** v0.8.0-rc.1（`9c0ecc6a`）
+- **判定：** PASS（Linux 上能驗證的範圍）。(4)、(5) 未驗證，等 lead 安排 winni
+- **日期：** 2026-12-22 21:25
+- **方式：** `handoff/RC-v0.8.0-pm.md` 第 3 節。
+
+| 條件 | 結果 |
+|---|---|
+| (1) Windows 建置 | main `9c0ecc6a` 的 Actions run 51066909603（`push`）：`linux` 與 `windows` 都是 success。artifact `omniplay-windows` 的 `omniplay.exe` 23554048 bytes，sha256 開頭 `32664fc2496d5639`，`file` 判定是 `PE32+ executable for MS Windows 6.00 (console), x86-64`。檔內的版本字串是 `omniplay 0.1.0 (9c0ecc6a)` |
+| (2) Linux 的 build、test | 引用 `docs/releases/v0.8.0-rc.1.md`：build／test PASS，合計 1118 passed |
+| Linux 的 rc 執行檔 | `~/.local/bin/omniplay-rc --version` 印 `omniplay 0.1.0 (9c0ecc6a)` |
+| (6) 與驗收 4 | Windows 的程式碼（`src/platform/windows`、`windows.rs`）在 `53397454` 和 `9c0ecc6a` 之間沒有差別。引用上方的結果 |
+| (4) winni 執行 `--version` | 未驗證。lead 安排 |
+| (5) winni 的設定檔位置 | 未驗證。lead 安排 |

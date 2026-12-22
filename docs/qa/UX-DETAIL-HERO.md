@@ -107,3 +107,25 @@ regress 是 `summary pass=16 diff=0`，見 `docs/test-reports/UX-DETAIL-HERO.md`
 - 本報告另外測了關閉鍵的滑鼠停留、點選與 `Esc`（REQ-STY-011 (5)），platform 沒有測。
 - 本報告另外算了片名下方間距 24 與播放鍵下緣的距離，platform 的表沒有列。
 
+## v0.8.0-rc.1 重測
+
+- **版本：** v0.8.0-rc.1（`9c0ecc6a`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（32008832 bytes，sha256 開頭 `e2048f3e18e79532`，`--version` 印 `omniplay 0.1.0 (9c0ecc6a)`）
+- **判定：** PASS
+- **日期：** 2026-12-22 21:24
+- **執行環境：** 和上方相同。每次用新的暫時 `HOME` 與 4 個 `XDG_*`，開視窗的指令加主 tree 的 `tools/headless.sh`。假資料取自 `9c0ecc6a` 的 `tests/fixtures/browse`，和 main 實測用的相同（`diff -r` 沒有差別）。
+- **腳本：** 和上方的 h1n、h1w、h2n、h2w、h3n、h3w 相同（同一份 `run.sh`，只換執行檔與假資料的路徑）。6 次的結束碼都是 0，`panic`、`unknown action`、`script: bad` 都是 0 行。
+- **程式碼：** `a25d367d` 到 `9c0ecc6a` 之間，`src`、`tools`、`tests`、`Cargo.*` 沒有改動。
+
+比對方法：把 main 與 rc.1 的 log 去掉時間與毫秒數後比較。
+
+| 次 | `[browse]` 與 `[fake]` 的事件行（main/rc） | 每個按鍵前的穩定 layout 行 | 最後的 layout 行 |
+|---|---|---|---|
+| h1n | 53/53，相同 | 7/7 相同 | 相同 |
+| h1w | 53/53，相同 | 7/7 相同 | 相同 |
+| h2n | 57/57，相同 | 5/5 相同 | 相同 |
+| h2w | 57/57，相同 | 5/5 相同 | 相同 |
+| h3n | 48/48，相同 | 4/4 相同 | 相同 |
+| h3w | 48/48，相同 | 4/4 相同 | 相同 |
+- 捲動動畫中途的 layout 行有幾 px 的差異，這是取樣時間不同。每個按鍵前與最後的 layout 行都相同。
+- 截圖 h1w-b：圖片區 16:9，片名圖在左下，播放鍵與加入清單鍵在片名圖下方。滑鼠停在圓形關閉鍵上時，下方顯示「關閉」。

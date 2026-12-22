@@ -338,6 +338,9 @@ pub const FAKE_BILLBOARD_VARIANTS: &str = "billboard-variants.json";
 /// The card test titles (UX-CARD, `gen-ux-card.py`): the "continue watching" row of `home.json`
 /// ends with 2 of them.
 pub const FAKE_TITLES_CARD: &str = "titles-ux-card.json";
+/// Width and height of a fake title logo (`logo`, UX-DETAIL-HERO, `gen-ux-hero.py`).
+pub const FAKE_LOGO_W: u32 = 600;
+pub const FAKE_LOGO_H: u32 = 160;
 /// The titles of the long row of `home.json` (UX-ROW-PREFETCH, `gen-long-row.py`).
 #[cfg(test)]
 const FAKE_TITLES_LONG: &str = "titles-long-row.json";
@@ -466,7 +469,16 @@ impl FakeSource {
                 extra: {
                     let text = |k: &str| t.get(k).and_then(Value::as_str).map(str::to_string);
                     let list = |k: &str| t.get(k).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
-                    Box::new(crate::catalog::DetailsExtra { kind_text: text("kind_text"), quality: text("quality"), maturity_reason: text("maturity_reason"), cast: list("cast"), genres: list("genres"), traits: list("traits") })
+                    Box::new(crate::catalog::DetailsExtra {
+                        kind_text: text("kind_text"),
+                        quality: text("quality"),
+                        maturity_reason: text("maturity_reason"),
+                        cast: list("cast"),
+                        genres: list("genres"),
+                        traits: list("traits"),
+                        // UX-DETAIL-HERO (REQ-UX-084): a PNG drawn for the test, 600x160.
+                        logo: img(t, "logo", FAKE_LOGO_W, FAKE_LOGO_H),
+                    })
                 },
             };
             let item = TitleRef { id: id.clone(), kind: card_kind, title, poster: img(t, "poster", 665, 375), runtime_s, bookmark_s: None };
@@ -1642,6 +1654,15 @@ pub struct DetailsState {
     pub trailer_at: usize,
     /// The keyboard focus is on 更多 of the right column (`Tab`, REQ-UX-080): `Enter` presses it.
     pub more_focus: bool,
+    /// The keyboard focus is on the season drop-down list (`Tab`, REQ-UX-085 (4)): `Enter` opens
+    /// it, `←` `→` switch the season.
+    pub season_focus: bool,
+    /// The season list is open (REQ-UX-085 (4)), with its highlighted season: `↑` `↓` move it,
+    /// `Enter` takes it, `Esc` closes the list only.
+    pub season_menu: Option<usize>,
+    /// The keyboard focus is on card `.1` of a card section (`Tab`, REQ-UX-085 (1)-(3)): the
+    /// arrows move in its grid, `Enter` opens or plays it.
+    pub card_focus: Option<(details::Cards, usize)>,
 }
 
 impl DetailsState {
@@ -1652,6 +1673,12 @@ impl DetailsState {
         let bookmark = data.and_then(|x| x.bookmark_s).or(self.item.bookmark_s);
         let runtime = data.and_then(|x| x.runtime_s).or(self.item.runtime_s);
         playreport::start_position_s(bookmark, data.and_then(|x| x.credits_offset_s), runtime)
+    }
+
+    /// The keyboard focus is on the button row (play or 我的清單) and its episode line: on none
+    /// of the other parts of the page.
+    pub fn row_focus(&self) -> bool {
+        !self.trailer_focus && !self.more_focus && !self.season_focus && self.card_focus.is_none()
     }
 
     /// Scroll the page the least so the focused episode is wholly visible.
@@ -3010,6 +3037,10 @@ impl Model {
                 // From the text field: the first result.
                 None => self.search_move(Dir::Down, now),
             },
+            // The season list and the cards (REQ-UX-085 (3), (4)).
+            PageKind::Details if self.details.as_ref().is_some_and(|d| d.season_menu.is_some()) => self.season_menu_enter(now),
+            PageKind::Details if self.details.as_ref().is_some_and(|d| d.season_focus) => self.season_menu_open(now),
+            PageKind::Details if self.details.as_ref().is_some_and(|d| d.card_focus.is_some()) => self.card_enter(now),
             PageKind::Details if self.details.as_ref().is_some_and(|d| d.list_focus) => self.details_list_press(now),
             PageKind::Details if self.details.as_ref().is_some_and(|d| d.trailer_focus) => self.trailer_press(now),
             PageKind::Details if self.details.as_ref().is_some_and(|d| d.more_focus) => self.more_press(now),
@@ -3268,8 +3299,13 @@ impl Model {
             d.episodes.clear();
         }
         let similars = d.similar.resume();
+        let card = d.card_focus;
         self.details = Some(d);
         self.log(now, format!("page=details resume id={}", k.id));
+        // The keyboard focus on the card it left from (REQ-UX-085 (3)).
+        if let Some((c, i)) = card {
+            self.log(now, format!("details focus={} index={i}", c.name()));
+        }
         if details {
             self.send(Job::Details(k.clone()), false);
         }
@@ -3324,6 +3360,9 @@ impl Model {
             trailers: Vec::new(),
             trailer_at: 0,
             more_focus: false,
+            season_focus: false,
+            season_menu: None,
+            card_focus: None,
         });
         self.send(Job::Details(id.clone()), false);
         if show {
@@ -3356,6 +3395,15 @@ impl Model {
 
     fn details_move(&mut self, dir: Dir, now: Instant) {
         let Some(d) = self.details.as_mut() else { return };
+        // The open season list, then the card grid (REQ-UX-085 (2), (4)): the arrows stay in it.
+        if d.season_menu.is_some() {
+            self.season_menu_step(dir);
+            return;
+        }
+        if d.card_focus.is_some() {
+            self.card_step(dir, now);
+            return;
+        }
         match dir {
             Dir::Left | Dir::Right => {
                 // On a trailer item (UX-TRAILER-LIST): the item before or after it.
@@ -3374,7 +3422,8 @@ impl Model {
                 }
             }
             Dir::Up | Dir::Down => {
-                if d.episodes.is_empty() {
+                // On the season list (closed): no episode pick (design 4).
+                if d.episodes.is_empty() || d.season_focus {
                     return;
                 }
                 d.ep_focus = if dir == Dir::Up { d.ep_focus.saturating_sub(1) } else { (d.ep_focus + 1).min(d.episodes.len() - 1) };
@@ -4077,6 +4126,11 @@ impl nfsource::LicenseProvider for TrackedLicense {
     fn clear_manifest(&self) -> bool {
         self.inner.clear_manifest()
     }
+
+    // DEF-PAUSE-EXPIRE condition A.
+    fn manifest_expiry(&self) -> Option<f64> {
+        self.inner.manifest_expiry()
+    }
 }
 
 /// Ctrl-C and SIGTERM in the browse window.
@@ -4270,6 +4324,31 @@ struct Transit {
     draws: (u64, u64),
 }
 
+/// The reopen after an expired license (DEF-PAUSE-EXPIRE 3.2): at most one per play request.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Reopened {
+    /// The play request reopened once: no second reopen.
+    used: bool,
+    /// The start that runs is the reopen itself.
+    starting: bool,
+}
+
+impl Reopened {
+    /// The player of a start that finished: None, the first playback of the request
+    /// (`Player::enable_reopen`); Some(log), after the reopen (`Player::after_reopen`), `log`
+    /// for the reopen start itself. The reopen start is over.
+    fn player_round(&mut self) -> Option<bool> {
+        let r = self.used.then_some(self.starting);
+        self.starting = false;
+        r
+    }
+}
+
+/// The start position of the reopen: the position of the expiry in whole seconds.
+pub(crate) fn reopen_start_s(pos: Option<f64>) -> u32 {
+    pos.unwrap_or(0.0).max(0.0).floor() as u32
+}
+
 /// Next-episode transition state of the window.
 #[derive(Default)]
 struct Flow {
@@ -4343,6 +4422,8 @@ struct App {
     starting: &'static AtomicBool,
     /// Attempt number of the current play request (1, then +1 per retry after E123).
     attempt: u32,
+    /// The reopen after an expired license of the current play request (DEF-PAUSE-EXPIRE).
+    reopen: Reopened,
     /// `Episodes::unattended` of the current play request (REQ-UX-033): `Model::play_unattended`,
     /// taken with the request. 0 after a cancelled or failed start.
     unattended: u32,
@@ -4494,6 +4575,7 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
                 pending: Vec::new(),
                 starting: &interrupt::STARTING,
                 attempt: 1,
+                reopen: Reopened::default(),
                 unattended: 0,
                 x11: ui::is_x11(cc),
                 closing: false,
@@ -4669,6 +4751,7 @@ impl App {
             return self.not_wired(req, now);
         }
         self.attempt = 1;
+        self.reopen = Reopened::default();
         self.say(now, format!("play service={} id={}", req.id.service.name(), req.log_id()));
         self.say(now, format!("play prepare id={}", req.log_id()));
         self.next_start(&req, now);
@@ -4814,6 +4897,45 @@ impl App {
         }
     }
 
+    /// The license or the stream URLs expired (DEF-PAUSE-EXPIRE 3.2): as `retry_play`, the old
+    /// engine is finished first (its license released once, its progress reports ended), then
+    /// the title starts again at the position of the expiry (whole seconds) with the same audio
+    /// and subtitles (`Player::carry`). The loading screen shows meanwhile; `Esc` cancels. Once
+    /// per play request.
+    fn reopen_play(&mut self, now: Instant) {
+        let Mode::Playing(p) = std::mem::replace(&mut self.mode, Mode::Browse) else { return };
+        self.loading_show("play", now);
+        let Playing { mut player, engine, req, report, license, audio_langs } = *p;
+        let start_s = reopen_start_s(player.reopen_at());
+        let carry = player.carry(&audio_langs);
+        self.restore = player.take_fs_restore();
+        drop(player);
+        self.starting.store(true, Ordering::SeqCst);
+        interrupt::set_stopper(None);
+        set_style(&self.ctx);
+        self.reopen = Reopened { used: true, starting: true };
+        eprintln!("[play] reopen after expiry id={} start_s={start_s}", req.log_id());
+        // `start_work` takes the position and the choice of this request.
+        self.flow.next_start = Some((req.id.clone(), start_s));
+        self.flow.carry = Some((req.id.clone(), carry));
+        let (t0, id) = (self.t0, req.log_id().to_string());
+        let finish = move |(e, r, l): (Engine, PlayReport, LicenseLog)| {
+            finish_engine(e, &r, &l, t0, &id, "expired");
+        };
+        let old = (engine, report, license);
+        match self.start_work(&req) {
+            Some(start) => {
+                let work = retry_work(old, finish, start);
+                self.spawn_start(req, now, work);
+            }
+            None => {
+                let msg = no_service_msg(&req);
+                let work = retry_work(old, finish, move |_: &AtomicBool| -> StartResult<Started> { Err(msg) });
+                self.spawn_start(req, now, work);
+            }
+        }
+    }
+
     fn spawn_start(&mut self, req: PlayReq, now: Instant, work: impl FnOnce(&AtomicBool) -> StartResult<Started> + Send + 'static) {
         let wake_ctx = self.ctx.clone();
         let t0 = self.t0;
@@ -4917,6 +5039,10 @@ impl App {
                         player.set_loading();
                     }
                     player.enable_retry(since);
+                    match self.reopen.player_round() {
+                        None => player.enable_reopen(),
+                        Some(log) => player.after_reopen(log),
+                    }
                     player.set_report(st.report.clone());
                     if let Some(t) = st.tracks {
                         player.carry_tracks(t);
@@ -4936,6 +5062,10 @@ impl App {
                     self.play_failed(req, "wgpu not available", now);
                 }
             },
+            Err(_) if std::mem::take(&mut self.reopen.starting) => {
+                eprintln!("[play] reopen failed (start)");
+                self.play_failed(req, engine::EXPIRED_MESSAGE, now)
+            }
             Err(m) => self.play_failed(req, &m, now),
         }
     }
@@ -5877,7 +6007,8 @@ impl App {
         }
         let page = self.model.page();
                 let mut keys = vec![Key::ArrowUp, Key::ArrowDown, Key::Enter, Key::F5];
-        // An open drop-down list (the seasons of the details page) closes on Esc first.
+        // An open egui pop-up closes on Esc first (the season list of the details page is the
+        // app's own: `Model::season_menu_close`, UX-DETAIL-KEYNAV).
         if !egui::Popup::is_any_open(&self.ctx) {
             keys.push(Key::Escape);
         }
@@ -5925,6 +6056,8 @@ impl App {
                 // Every service removed: Enter opens the add screen (REQ-MSV-053).
                 Key::Enter if page == PageKind::Home && self.model.home.sections.is_empty() => self.open_set(None, now),
                 Key::Enter => self.model.enter(now),
+                // An open season list closes first; the page stays (REQ-UX-085 (4)).
+                Key::Escape if self.model.season_menu_close(now) => {}
                 // Closes the 瀏覽 menu; on the home view (the home or a page) stays (REQ-UX-060 (6)).
                 Key::Escape => self.model.escape(now),
                 Key::F5 if self.model.any_failed() => self.model.retry("F5", now),
@@ -6958,6 +7091,7 @@ impl eframe::App for App {
                     now = Instant::now();
                 }
                 ui::PlayerState::Retry => self.retry_play(now),
+                ui::PlayerState::Reopen => self.reopen_play(now),
             }
         }
         self.check_interrupt(now);
@@ -7082,6 +7216,13 @@ impl eframe::App for App {
                             line.push_str(&format!(" items={} at={}", d.trailers.len(), d.trailer_at));
                         }
                         self.layout("trailer-details", line);
+                    }
+                    // UX-DETAIL-HERO (REQ-UX-084): the title on the picture, once per title.
+                    if self.layout_log
+                        && let (Some(kind), Some(d)) = (shown.title, self.model.details.as_ref())
+                    {
+                        let line = format!("[ui] detail title kind={kind} id={}", d.key.id);
+                        self.layout("detail-title", line);
                     }
                     if self.layout_log
                         && let Some(line) = shown.layout
@@ -7365,6 +7506,33 @@ fn parse_script(s: &str) -> VecDeque<(Duration, String)> {
 mod tests {
     use super::*;
 
+    /// DEF-PAUSE-EXPIRE 6.1 (d): the reopen finishes the old engine first (its license released
+    /// once), then starts the new one at the position of the expiry; one reopen per request.
+    #[test]
+    fn reopen_after_expiry() {
+        let req = play_req("1", "1");
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+        let log = Arc::new(Mutex::new(Vec::new()));
+        // The first engine had a license (it played until the expiry).
+        let first = fake_start(2, &log).unwrap();
+        let l = log.clone();
+        let mut s = Starter::spawn(req.clone(), Instant::now(), retry_work(first, fake_finish, move |_| fake_start(3, &l)), fake_finish, wake).unwrap();
+        let second = wait_start(&mut s).unwrap();
+        drop(s);
+        assert_eq!(*log.lock().unwrap(), ["start 2", "finish 2", "release 2", "start 3"]);
+        fake_finish(second);
+        // The start position: whole seconds of the expiry position.
+        assert_eq!(reopen_start_s(Some(1328.97)), 1328);
+        assert_eq!(reopen_start_s(Some(-0.2)), 0);
+        assert_eq!(reopen_start_s(None), 0);
+        // One round: the first player may reopen; the reopened one and a retry after it may not.
+        let mut r = Reopened::default();
+        assert_eq!(r.player_round(), None);
+        r = Reopened { used: true, starting: true };
+        assert_eq!(r.player_round(), Some(true), "the reopen start logs its result");
+        assert_eq!(r.player_round(), Some(false), "a retry after the reopen: no second reopen");
+    }
+
     /// REQ-PLAY-063: the carried audio language goes first (the engine starts with `audio[0]`);
     /// the other tracks keep their order. No match: the source order stays (default first).
     #[test]
@@ -7476,6 +7644,7 @@ mod tests {
             pending: Vec::new(),
             starting: Box::leak(Box::new(AtomicBool::new(false))),
             attempt: 1,
+            reopen: Reopened::default(),
             unattended: 0,
             x11: false,
             closing: false,
@@ -7580,6 +7749,42 @@ mod tests {
         app.model.open_relogin(service, None, Instant::now());
         assert!(app.model.relogin.is_some());
         app
+    }
+
+    /// UX-DETAIL-KEYNAV (REQ-UX-085 (4)): window keys on the season list of the details page.
+    /// `Tab` to it, `Enter` opens it, `Esc` closes it only (the page stays), `Enter` `↓` `Enter`
+    /// shows the second season with the focus still on the list.
+    #[test]
+    fn details_season_menu_keys() {
+        let (mut app, _tx) = start_app();
+        let f = fake();
+        let now = Instant::now();
+        settle(&mut app.model, &f, now);
+        let item = f.search("鍵盤測試", 0).unwrap().items.into_iter().find(|t| t.id == "89851").unwrap();
+        app.model.open_details(ServiceId::Netflix, item, now);
+        settle(&mut app.model, &f, now);
+        // No 我的清單 here: play, 更多, the season list.
+        key_pass(&mut app, Key::Tab);
+        key_pass(&mut app, Key::Tab);
+        assert!(app.model.details.as_ref().unwrap().season_focus);
+        key_pass(&mut app, Key::Enter);
+        assert_eq!(app.model.details.as_ref().unwrap().season_menu, Some(0));
+        key_pass(&mut app, Key::Escape);
+        assert_eq!((app.model.page(), app.model.details.as_ref().unwrap().season_menu), (PageKind::Details, None), "Esc closes the list only");
+        for k in [Key::Enter, Key::ArrowDown, Key::Enter] {
+            key_pass(&mut app, k);
+        }
+        settle(&mut app.model, &f, now);
+        let d = app.model.details.as_ref().unwrap();
+        assert_eq!((d.season, d.season_focus, d.season_menu), (1, true, None));
+        // Focus on play again (2 trailer items, 類似影片, play): Esc closes the page as before
+        // (REQ-UX-083 (3)).
+        for _ in 0..4 {
+            key_pass(&mut app, Key::Tab);
+        }
+        assert!(app.model.details.as_ref().unwrap().row_focus() && !app.model.details.as_ref().unwrap().list_focus);
+        key_pass(&mut app, Key::Escape);
+        assert_eq!(app.model.page(), PageKind::Home);
     }
 
     /// `Q` on the re-login screen asks the window to close (Netflix and Disney+).
@@ -7842,7 +8047,7 @@ mod tests {
         let d = app.model.details.as_mut().unwrap();
         assert!(d.episodes.len() >= 3, "{}", d.episodes.len());
         // 2 lines in view, nothing above them.
-        d.fit = details::PageFit { head: 0.0, view: 2.0 * crate::theme::detail::EP_H, tail: 0.0, trailer: None, more: None, about: None };
+        d.fit = details::PageFit { head: 0.0, view: 2.0 * crate::theme::detail::EP_H, ..details::PageFit::default() };
         let t0 = Instant::now();
         scroll_pass(&mut app, vec![], t0);
         let down = Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: Vec2::new(0.0, -1.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Modifiers::NONE };

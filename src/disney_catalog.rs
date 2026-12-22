@@ -6,7 +6,8 @@
 //!   and an `AccessToken` that gives the current access token.
 //! - Identity (lead decision 56, REQ-MSV-064): the web client, Chrome on Linux. No other device
 //!   type, no app identity of research section 0.2.
-//! - All calls are blocking GETs (`ureq`). Responses stay in memory. Errors and log lines carry
+//! - All calls are blocking GETs (`ureq`), but the one `POST userState` of the episode progress
+//!   (REQ-DSN-041 (2), `user_states`). Responses stay in memory. Errors and log lines carry
 //!   only request names, HTTP status codes and error codes: never the token, URLs or bodies
 //!   (REQ-MSV-061).
 //! - Ids: titles are page ids `entity-<id>` (`getPage` takes them as `pageId`), seasons are
@@ -26,10 +27,13 @@
 //!   電影 and 我的清單 (the watchlist only), each the home's `getDeeplink` and `getPage` with its
 //!   own `refId` (`page_ref`). Their rows page with `getSet` as the home rows. Each page has its
 //!   own catalog cache file (`page_cache_sub`), written as the home's.
+//! - Progress (REQ-DSN-041, docs/disney/research-progress.md): a movie's bookmark and a show's
+//!   current episode from its `getPage`, the cards' bookmarks from their `getSet` items, the
+//!   episodes' from one `POST userState` per `getSeason` page (`bookmark`, `current_episode`).
 //! - Trailer (UX-TRAILER-DSN, REQ-UX-086): `detail_more` reads the `trailer` action of the
 //!   entity page `details` has just read (kept, no request).
 
-use crate::catalog::{self, CatalogError, Details, Episode, Home, Image, Kind, Page, Row, RowId, RowOutcome, Season, TitleRef};
+use crate::catalog::{self, CatalogError, Details, Episode, EpisodeRef, Home, Image, Kind, Page, Row, RowId, RowOutcome, Season, TitleRef};
 use crate::disney_auth::{self, DisneyError};
 use crate::service::{NavPage, PageError, Profile, ProfileError, Res, Secret, Source};
 use serde_json::{json, Value};
@@ -290,24 +294,29 @@ fn token_region(access: &str) -> Option<String> {
         .map(str::to_ascii_uppercase)
 }
 
-/// One HTTP GET. `Err` is a connection error (retried); the string is safe to log.
+/// One HTTP request: a GET, or a POST of `body` (JSON). `Err` is a connection error (retried);
+/// the string is safe to log.
 trait Http: Send + Sync {
     /// Returns the status code and, for 200, the body.
-    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<(u16, String), String>;
+    fn send(&self, url: &str, headers: &[(String, String)], body: Option<&str>) -> Result<(u16, String), String>;
 }
 
 struct UreqHttp(ureq::Agent);
 
 impl Http for UreqHttp {
-    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<(u16, String), String> {
-        let mut req = self.0.get(url);
+    fn send(&self, url: &str, headers: &[(String, String)], body: Option<&str>) -> Result<(u16, String), String> {
+        let mut req = if body.is_some() { self.0.post(url) } else { self.0.get(url) };
         for (k, v) in headers {
             req = req.set(k, v);
         }
         let msg = |e: &(dyn std::error::Error + 'static)| {
             if crate::msl::is_timeout(e) { "request timed out".to_string() } else { "request failed".to_string() }
         };
-        match req.call() {
+        let res = match body {
+            Some(b) => req.send_string(b),
+            None => req.call(),
+        };
+        match res {
             Ok(r) => {
                 let code = r.status();
                 r.into_string().map(|b| (code, b)).map_err(|e| msg(&e))
@@ -423,30 +432,64 @@ impl DisneyCatalog {
 
     /// GET `url`; returns the `data` object. Connection errors are retried 3 times.
     fn get(&self, what: &str, url: &str) -> Res<Value> {
-        let token = self.token.access_token()?;
-        let headers = headers(&token);
-        let attempts = self.retry.len() + 1;
-        let mut got = None;
-        for i in 0..attempts {
-            match catalog::inject_check().and_then(|()| self.http.get(url, &headers)) {
-                Ok(r) => {
-                    got = Some(r);
-                    break;
-                }
-                Err(e) if i + 1 < attempts => {
-                    let d = self.retry[i];
-                    (self.log)(&format!("[disney] {what}: {e}, retry {}/{} in {} ms", i + 1, self.retry.len(), d.as_millis()));
-                    std::thread::sleep(d);
-                }
-                Err(e) => (self.log)(&format!("[disney] {what}: {e}, giving up after {} retries", self.retry.len())),
-            }
-        }
-        let (code, body) = got.ok_or(CatalogError::Network)?;
+        let (code, body) = self.send(what, url, None, &self.retry)?;
         match code {
             200 => parse_data(what, &body),
             401 => Err(CatalogError::NotLoggedIn(LOGIN)),
             c => Err(CatalogError::Api(format!("{what}: HTTP {c}"))),
         }
+    }
+
+    /// GET `url`, or POST `body` (JSON) to it; returns the status code and the body. A connection
+    /// error is retried after each wait of `retry` (GET: `self.retry`, 3 retries); after the
+    /// last one: `Network`.
+    fn send(&self, what: &str, url: &str, body: Option<&str>, retry: &[Duration]) -> Res<(u16, String)> {
+        let token = self.token.access_token()?;
+        let headers = headers(&token, body.is_some());
+        let attempts = retry.len() + 1;
+        let mut got = None;
+        for i in 0..attempts {
+            match catalog::inject_check().and_then(|()| self.http.send(url, &headers, body)) {
+                Ok(r) => {
+                    got = Some(r);
+                    break;
+                }
+                Err(e) if i + 1 < attempts => {
+                    let d = retry[i];
+                    (self.log)(&format!("[disney] {what}: {e}, retry {}/{} in {} ms", i + 1, retry.len(), d.as_millis()));
+                    std::thread::sleep(d);
+                }
+                Err(e) => (self.log)(&format!("[disney] {what}: {e}, giving up after {} retries", retry.len())),
+            }
+        }
+        got.ok_or(CatalogError::Network)
+    }
+
+    /// The progress of `pids` (REQ-DSN-041 (2)): one `POST userState` with `{"pids": [...]}`,
+    /// then `data.entityStates`, pid to its `progress`. No pid: no request. A failure (no
+    /// endpoint, network, an HTTP error, a bad answer) gives no state: the episodes show with no
+    /// progress (REQ-DSN-041 (6)). A connection error is not retried (review N2). One log line with the status and the counts only, never a pid,
+    /// an id, the body or the token (REQ-MSV-061). The answer is not kept.
+    fn user_states(&self, pids: &[&str]) -> HashMap<String, Value> {
+        if pids.is_empty() {
+            return HashMap::new();
+        }
+        let url = match self.url("getUserState", &[], &[]) {
+            Ok(u) => u,
+            Err(e) => {
+                (self.log)(&format!("[disney] userState not read: {e}"));
+                return HashMap::new();
+            }
+        };
+        let body = json!({ "pids": pids }).to_string();
+        // No retry (review N2): the episodes wait for this answer; a failure is no bookmark.
+        let (status, states) = match self.send("userState", &url, Some(&body), &[]) {
+            Ok((200, text)) => ("200".to_string(), parse_data("userState", &text).map(|d| entity_states(&d)).unwrap_or_default()),
+            Ok((code, _)) => (code.to_string(), HashMap::new()),
+            Err(_) => ("none".to_string(), HashMap::new()),
+        };
+        (self.log)(&format!("[disney] userState status={status} pids={} states={}", pids.len(), states.len()));
+        states
     }
 
     /// Drop all cached catalog data of the profile after a switch (lead decision 3): the entity
@@ -641,6 +684,7 @@ impl Source for DisneyCatalog {
         let show = page_kind(&page) == Kind::Show;
         let details_box = containers(&page).find(|c| str_at(c, "/type") == Some("details"));
         let synopsis = details_box.and_then(|c| description(c.get("visuals"))).or_else(|| description(Some(v))).unwrap_or_default();
+        let runtime_s = ms_to_s(meta.pointer("/runtime/runtimeMs"));
         Ok(Details {
             id: id.to_string(),
             kind: page_kind(&page),
@@ -649,17 +693,18 @@ impl Source for DisneyCatalog {
             year: meta.pointer("/releaseYearRange/startYear").and_then(Value::as_u64).and_then(|y| u16::try_from(y).ok()),
             // [不確定] the rating path (research T9 compares the page with the web client).
             maturity: str_at(meta, "/ratingInfo/rating/text").map(str::to_string),
-            runtime_s: ms_to_s(meta.pointer("/runtime/runtimeMs")),
+            runtime_s,
             season_count: show.then_some(seasons.len() as u32),
             episode_count: show.then(|| seasons.iter().map(|s| s.episode_count).sum()),
-            bookmark_s: None,
+            // REQ-DSN-041 (1): a movie's progress is in the page. A show's is that of its episodes.
+            bookmark_s: if show { None } else { bookmark(page.pointer("/personalization/userState/progress"), runtime_s) },
             credits_offset_s: None,
             intro_s: None,
             request_id: None,
             track_id: None,
             backdrop: image(v, &["background", "hero", "tile"], "1.78", BACKDROP),
-            // No current-episode data (UX-DETAILS): the play button uses the episode list.
-            current_episode: None,
+            // REQ-DSN-041 (1): the `resume` play action and the `focus` of the episodes.
+            current_episode: if show { current_episode(&page, &seasons) } else { None },
             // REQ-UX-078: no Disney+ field (UX-DETAIL-FILL). The trailer comes from the same
             // page in `detail_more` (UX-TRAILER-DSN).
             extra: Default::default(),
@@ -681,7 +726,8 @@ impl Source for DisneyCatalog {
         let season_no = str_at(season, "/visuals/name").and_then(first_number).unwrap_or(0);
         let mut by_position: Vec<&Value> = Vec::new();
         let mut string_number = false;
-        let items: Vec<Episode> = raw
+        let mut pids: Vec<Option<&str>> = Vec::new();
+        let mut items: Vec<Episode> = raw
             .iter()
             .enumerate()
             .filter_map(|(i, e)| {
@@ -699,6 +745,7 @@ impl Source for DisneyCatalog {
                         u32::try_from(i).ok().and_then(|i| from.checked_add(i)).and_then(|n| n.checked_add(1)).unwrap_or(0)
                     }
                 };
+                pids.push(str_at(e, "/personalization/pid").filter(|p| !p.is_empty()));
                 Some(Episode {
                     id,
                     season: first_field(e, SEASON_FIELDS).map_or(season_no, |(n, _)| n),
@@ -722,6 +769,13 @@ impl Source for DisneyCatalog {
         }
         if string_number && !STRING_NUMBER_LOGGED.swap(true, Ordering::Relaxed) {
             (self.log)("[disney] getSeason: episode number is a string");
+        }
+        // REQ-DSN-041 (2): the progress of the episodes of this page, one `userState`.
+        let asked: Vec<&str> = pids.iter().flatten().copied().collect();
+        let states = self.user_states(&asked);
+        for (ep, pid) in items.iter_mut().zip(&pids) {
+            let progress = pid.and_then(|p| states.get(p)).and_then(|s| s.get("progress"));
+            ep.bookmark_s = bookmark(progress, ep.runtime_s);
         }
         Ok(Page { items, next: next_from(season, from, raw.len()) })
     }
@@ -848,9 +902,10 @@ impl Source for DisneyCatalog {
 
 /// Request headers: the web client headers of `disney_auth::request_headers` (Chrome on Linux,
 /// lead decision 56), with the `X-Request-Yp-Id` of the home page (issue #188, lead decision 3).
-/// The token goes only into `Authorization`.
-fn headers(token: &str) -> Vec<(String, String)> {
-    crate::disney_auth::request_headers(None, token, "application/json", None, crate::disney_auth::YP_SERVICE_ID_HOME, &[])
+/// The token goes only into `Authorization`. `json_body`: a POST with a JSON body.
+fn headers(token: &str, json_body: bool) -> Vec<(String, String)> {
+    let content_type = json_body.then_some("application/json");
+    crate::disney_auth::request_headers(None, token, "application/json", content_type, crate::disney_auth::YP_SERVICE_ID_HOME, &[])
 }
 
 /// The `data` object of a response. A response with `errors` is an API error with the code only
@@ -990,13 +1045,15 @@ fn title_ref(v: &Value) -> Option<TitleRef> {
         Kind::Unknown
     };
     let title = str_at(vis, "/title").or_else(|| str_at(vis, "/episodeTitle"))?.to_string();
+    let runtime_s = ms_to_s(vis.get("durationMs")).or_else(|| ms_to_s(meta.and_then(|m| m.pointer("/runtime/runtimeMs"))));
     Some(TitleRef {
         id: entity_id(v)?,
         kind,
         title,
         poster: image(vis, &["tile", "thumbnail"], "1.78", POSTER),
-        runtime_s: ms_to_s(vis.get("durationMs")).or_else(|| ms_to_s(meta.and_then(|m| m.pointer("/runtime/runtimeMs")))),
-        bookmark_s: None,
+        runtime_s,
+        // REQ-DSN-041 (3): the item's own progress ("continue watching"), no other request.
+        bookmark_s: bookmark(v.pointer("/personalization/userState/progress"), runtime_s),
     })
 }
 
@@ -1021,6 +1078,62 @@ fn episode_id(v: &Value) -> Option<String> {
         Some(d) if !has("browse") => Some(d.to_string()),
         _ => entity_id(v),
     }
+}
+
+/// The bookmark (seconds) of a `progress` object (`personalization.userState.progress`, or the
+/// one of a `userState` entity state) and the runtime (REQ-DSN-041 (4), research 4.3): runtime
+/// − `secondsRemaining`, at least 0; without `secondsRemaining`, runtime × `progressPercentage`
+/// ÷ 100. No progress, no runtime, a percentage of 0, a negative number (review N1), or neither
+/// number: None.
+fn bookmark(progress: Option<&Value>, runtime_s: Option<u32>) -> Option<u32> {
+    let (p, runtime) = (progress?, f64::from(runtime_s?));
+    let percent = p.get("progressPercentage").and_then(Value::as_f64);
+    let left = p.get("secondsRemaining").and_then(Value::as_f64);
+    if percent == Some(0.0) || [percent, left].into_iter().flatten().any(|n| n < 0.0) {
+        return None;
+    }
+    let at = match left {
+        Some(left) => runtime - left,
+        None => runtime * percent? / 100.0,
+    };
+    Some(at.clamp(0.0, runtime) as u32)
+}
+
+/// `data.entityStates` of a `userState` answer: pid to state. An object keyed by pid (research
+/// 4.3, qa O3), or a list of states with a `pid` (as `disney_play::Account::user_state_line`).
+fn entity_states(data: &Value) -> HashMap<String, Value> {
+    match data.get("entityStates") {
+        Some(Value::Object(m)) => m.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+        Some(Value::Array(a)) => a.iter().filter_map(|s| Some((str_at(s, "/pid")?.to_string(), s.clone()))).collect(),
+        _ => HashMap::new(),
+    }
+}
+
+/// The current episode of a show page (REQ-DSN-041 (1), qa O1, O2): the `deeplinkId` of the
+/// `playback` action with a `resume` option, and the season of `focus.seasonId` of the
+/// `episodes` container. The id is that of `episodes` (`episode_id`): the item of the page's
+/// episode list with this `deeplinkId` (else with the id `focus.itemId`), else the `deeplinkId`
+/// itself. No `resume` action (nothing watched): None, the play button uses the episode list.
+fn current_episode(page: &Value, seasons: &[Season]) -> Option<EpisodeRef> {
+    let actions = page.get("actions").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    let resume = actions.iter().find(|a| {
+        str_at(a, "/type") == Some("playback") && a.get("options").and_then(Value::as_array).is_some_and(|o| o.iter().any(|o| str_at(o, "/type") == Some("resume")))
+    })?;
+    let deeplink = str_at(resume, "/deeplinkId").filter(|s| !s.is_empty())?;
+    let box_ = containers(page).find(|c| str_at(c, "/type") == Some("episodes"));
+    let focus = |k: &str| box_.and_then(|c| str_at(c, &format!("/focus/{k}"))).filter(|s| !s.is_empty());
+    let items: Vec<&Value> = box_
+        .and_then(|c| c.get("seasons"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .flat_map(|s| s.get("items").and_then(Value::as_array).into_iter().flatten())
+        .collect();
+    let played = |e: &&&Value| e.get("actions").and_then(Value::as_array).is_some_and(|a| a.iter().any(|a| str_at(a, "/type") == Some("playback") && str_at(a, "/deeplinkId") == Some(deeplink)));
+    let item = items.iter().find(played).or_else(|| focus("itemId").and_then(|id| items.iter().find(|e| str_at(e, "/id") == Some(id))));
+    let id = item.and_then(|e| episode_id(e)).unwrap_or_else(|| deeplink.to_string());
+    let season = focus("seasonId").and_then(|sid| seasons.iter().find(|s| s.id == sid)).map(|s| s.number);
+    Some(EpisodeRef { id, season })
 }
 
 /// Image of the first `kinds` entry in `visuals.artwork.standard` with `ratio` (research 6.2).
@@ -1124,6 +1237,7 @@ mod tests {
             ("getSet", format!("{base}/getSet/{{setId}}?{common}")),
             ("getSeason", format!("{base}/getSeason/{{seasonId}}?{common}")),
             ("search", format!("{base}/search?{common}")),
+            ("getUserState", format!("{base}/userState")),
         ]
         .into_iter()
         .map(|(k, v)| (k.to_string(), v))
@@ -1139,7 +1253,8 @@ mod tests {
 
     type Reply = Result<(u16, String), String>;
     type Route = Box<dyn Fn(&str) -> Reply + Send + Sync>;
-    type Seen = Arc<Mutex<Vec<(String, Vec<(String, String)>)>>>;
+    /// Each request: URL, headers, and the body of a POST.
+    type Seen = Arc<Mutex<Vec<(String, Vec<(String, String)>, Option<String>)>>>;
 
     /// Fake HTTP: `route` gives the reply for a URL; every request is recorded.
     struct Fake {
@@ -1148,8 +1263,8 @@ mod tests {
     }
 
     impl Http for Fake {
-        fn get(&self, url: &str, headers: &[(String, String)]) -> Reply {
-            self.seen.lock().unwrap().push((url.to_string(), headers.to_vec()));
+        fn send(&self, url: &str, headers: &[(String, String)], body: Option<&str>) -> Reply {
+            self.seen.lock().unwrap().push((url.to_string(), headers.to_vec(), body.map(str::to_string)));
             (self.route)(url)
         }
     }
@@ -1181,6 +1296,8 @@ mod tests {
             "set_continue_watching.json".into()
         } else if let Some(n) = path.split("/getSeason/season-fake-000").nth(1) {
             format!("season_{n}_{offset}.json")
+        } else if path.ends_with("/userState") {
+            "user_state.json".into()
         } else if path.ends_with("/search") {
             if url.contains("query=nothing") { "search_empty.json".into() } else { "search.json".into() }
         } else {
@@ -1197,7 +1314,7 @@ mod tests {
 
     impl T {
         fn urls(&self) -> Vec<String> {
-            self.seen.lock().unwrap().iter().map(|(u, _)| u.clone()).collect()
+            self.seen.lock().unwrap().iter().map(|(u, ..)| u.clone()).collect()
         }
         fn last_url(&self) -> String {
             self.urls().pop().unwrap()
@@ -1587,6 +1704,242 @@ mod tests {
         assert_eq!(empty.cat.continue_watching().unwrap(), None);
     }
 
+    // ---- progress read-back (DSN-PROGRESS-READ, REQ-DSN-041)
+
+    /// A route that answers `path_end` with `body` and the rest with `fixtures`.
+    fn with(path_end: String, body: String) -> impl Fn(&str) -> Reply + Send + Sync + 'static {
+        move |url| if url.split('?').next().unwrap().ends_with(&path_end) { Ok((200, body.clone())) } else { fixtures(url) }
+    }
+
+    /// The fixture `name` with `f` applied to its JSON.
+    fn patched(name: &str, f: impl FnOnce(&mut Value)) -> String {
+        let mut v: Value = serde_json::from_str(&fixture(name)).unwrap();
+        f(&mut v);
+        v.to_string()
+    }
+
+    /// REQ-DSN-041 (4): runtime − `secondsRemaining` (at least 0), else the percentage; none
+    /// for a percentage of 0, no runtime, no progress or no number.
+    #[test]
+    fn bookmark_rules() {
+        let b = |p: Value, r: Option<u32>| bookmark(Some(&p), r);
+        assert_eq!(b(json!({"progressPercentage": 74, "secondsRemaining": 700}), Some(2700)), Some(2000));
+        assert_eq!(b(json!({"secondsRemaining": 700.5}), Some(2700)), Some(1999));
+        assert_eq!(b(json!({"progressPercentage": 20}), Some(2700)), Some(540));
+        assert_eq!(b(json!({"progressPercentage": 100, "secondsRemaining": 0}), Some(2700)), Some(2700));
+        assert_eq!(b(json!({"progressPercentage": 3, "secondsRemaining": 9000}), Some(2700)), Some(0), "at least 0");
+        assert_eq!(b(json!({"progressPercentage": 0, "secondsRemaining": 2700}), Some(2700)), None);
+        assert_eq!(b(json!({"progressPercentage": 0}), Some(2700)), None);
+        assert_eq!(b(json!({"progressPercentage": 50}), None), None, "no runtime");
+        assert_eq!(b(json!({}), Some(2700)), None);
+        assert_eq!(b(json!({"progressPercentage": "50"}), Some(2700)), None);
+        // Review N1: a negative number gives no bookmark.
+        assert_eq!(b(json!({"progressPercentage": 50, "secondsRemaining": -10}), Some(2700)), None);
+        assert_eq!(b(json!({"secondsRemaining": -1}), Some(2700)), None);
+        assert_eq!(b(json!({"progressPercentage": -5}), Some(2700)), None);
+        assert_eq!(b(json!({"progressPercentage": -5, "secondsRemaining": 700}), Some(2700)), None);
+        assert_eq!(bookmark(None, Some(2700)), None);
+    }
+
+    /// Acceptance (1): a movie page with `personalization.userState.progress`.
+    #[test]
+    fn details_movie_bookmark() {
+        let movie = format!("/getPage/entity-{U}12");
+        for (progress, want) in [
+            (json!({"progressPercentage": 50, "secondsRemaining": 1000}), Some(5000)),
+            (json!({"progressPercentage": 25}), Some(1500)),
+            (json!({"progressPercentage": 0}), None),
+        ] {
+            let body = patched("page_movie.json", |v| v["data"]["page"]["personalization"] = json!({"pid": "FAKEPID-12", "userState": {"inWatchlist": false, "progress": progress}}));
+            let t = make(with(movie.clone(), body), Session::default(), Ok(TOKEN.into()));
+            let d = t.cat.details(&e(12)).unwrap();
+            assert_eq!((d.runtime_s, d.bookmark_s, d.current_episode), (Some(6000), want, None));
+            assert_eq!(t.count(), 1, "no other request");
+        }
+        // No progress in the page: no bookmark.
+        assert_eq!(t().cat.details(&e(12)).unwrap().bookmark_s, None);
+    }
+
+    /// The show page of qa O1, O2: 2 play actions (`resume` first, then `from_beginning`),
+    /// `focus` on season 2, the items of that season in the page.
+    fn series_page_resume(focus_season: &str, with_items: bool) -> String {
+        patched("page_series.json", |v| {
+            let page = &mut v["data"]["page"];
+            page["personalization"] = json!({"pid": "FAKEPID-11", "userState": {"inWatchlist": false, "progress": {"progressPercentage": 40, "secondsRemaining": 1600}}});
+            page["actions"] = json!([
+                {"type": "playback", "deeplinkId": format!("entity-{U}62"), "options": [{"type": "resume"}], "visuals": {"displayText": "Continue S2 E2"}},
+                {"type": "playback", "deeplinkId": format!("entity-{U}61"), "options": [{"type": "from_beginning"}], "visuals": {"displayText": "Start Over"}},
+            ]);
+            let episodes = &mut page["containers"][0];
+            episodes["focus"] = json!({"seasonId": focus_season, "itemId": format!("{U}62")});
+            if with_items {
+                let season2: Value = serde_json::from_str(&fixture("season_2_0.json")).unwrap();
+                episodes["seasons"][1]["items"] = season2["data"]["season"]["items"].clone();
+            }
+        })
+    }
+
+    /// Acceptance (2): the `resume` action and `focus` give the current episode: the id of the
+    /// episode list and the season number.
+    #[test]
+    fn details_show_current_episode() {
+        let series = format!("/getPage/entity-{U}11");
+        for with_items in [true, false] {
+            let t = make(with(series.clone(), series_page_resume("season-fake-0002", with_items)), Session::default(), Ok(TOKEN.into()));
+            let d = t.cat.details(&e(11)).unwrap();
+            assert_eq!(d.current_episode, Some(EpisodeRef { id: e(62), season: Some(2) }), "items in the page: {with_items}");
+            assert_eq!(d.bookmark_s, None, "a show's progress is that of its episodes");
+            // The same id as the episode of the list.
+            let list = t.cat.episodes("season-fake-0002", 0).unwrap();
+            assert!(list.items.iter().any(|ep| Some(&ep.id) == d.current_episode.as_ref().map(|c| &c.id)));
+        }
+        // An unknown focus season: no season number.
+        let unknown = make(with(series.clone(), series_page_resume("season-fake-0009", false)), Session::default(), Ok(TOKEN.into()));
+        assert_eq!(unknown.cat.details(&e(11)).unwrap().current_episode, Some(EpisodeRef { id: e(62), season: None }));
+        // No `resume` action (the fixture's play action has no options): no current episode.
+        assert_eq!(t().cat.details(&e(11)).unwrap().current_episode, None);
+        let only_start = patched("page_series.json", |v| v["data"]["page"]["actions"][0]["options"] = json!([{"type": "from_beginning"}]));
+        let t = make(with(series, only_start), Session::default(), Ok(TOKEN.into()));
+        assert_eq!(t.cat.details(&e(11)).unwrap().current_episode, None);
+    }
+
+    /// Season 1 with pids: page 0 has `FAKEPID-51` (in the answer, seconds left),
+    /// `FAKEPID-52` (in the answer, percentage only) and `FAKEPID-53` (not in the answer);
+    /// page 3 has `FAKEPID-54` (not in the answer) and an episode without a pid.
+    fn season_with_pids(url: &str) -> Reply {
+        let path = url.split('?').next().unwrap();
+        if !path.ends_with("/getSeason/season-fake-0001") {
+            return fixtures(url);
+        }
+        let (name, pids): (&str, &[Option<&str>]) = if url.contains("offset=3") {
+            ("season_1_3.json", &[Some("FAKEPID-54"), None])
+        } else {
+            ("season_1_0.json", &[Some("FAKEPID-51"), Some("FAKEPID-52"), Some("FAKEPID-53")])
+        };
+        Ok((
+            200,
+            patched(name, |v| {
+                for (item, pid) in v["data"]["season"]["items"].as_array_mut().unwrap().iter_mut().zip(pids) {
+                    if let Some(p) = pid {
+                        item["personalization"] = json!({ "pid": p });
+                    }
+                }
+            }),
+        ))
+    }
+
+    /// The pids of the POST bodies so far.
+    fn posted_pids(t: &T) -> Vec<Vec<String>> {
+        let seen = t.seen.lock().unwrap();
+        seen.iter()
+            .filter_map(|(u, h, b)| {
+                assert!(u.ends_with("/explore/v1.10/userState") == b.is_some(), "only userState is a POST: {u}");
+                let ct = h.iter().find(|(k, _)| k == "Content-Type").map(|(_, v)| v.as_str());
+                assert_eq!(ct, b.as_ref().map(|_| "application/json"), "{u}");
+                let v: Value = serde_json::from_str(b.as_ref()?).unwrap();
+                Some(v["pids"].as_array().unwrap().iter().map(|p| p.as_str().unwrap().to_string()).collect())
+            })
+            .collect()
+    }
+
+    /// Acceptance (3) and acceptance 2 of the issue: one `POST userState` per season page with
+    /// the pids of its episodes; the bookmarks by rule (4); an episode not in the answer has
+    /// none. The details page asks the same requests as before, and one `userState` more.
+    #[test]
+    fn episodes_user_state() {
+        let t = make(season_with_pids, Session::default(), Ok(TOKEN.into()));
+        t.cat.details(&e(11)).unwrap();
+        let seasons = t.cat.seasons(&e(11)).unwrap();
+        let p0 = t.cat.episodes(&seasons[0].id, 0).unwrap();
+        let kinds: Vec<&str> = t.urls().iter().map(|u| if u.ends_with("/userState") { "userState" } else if u.contains("/getPage/") { "getPage" } else if u.contains("/getSeason/") { "getSeason" } else { "other" }).collect();
+        assert_eq!(kinds, ["getPage", "getSeason", "userState"]);
+        assert_eq!(posted_pids(&t), [["FAKEPID-51", "FAKEPID-52", "FAKEPID-53"]]);
+        let got: Vec<(String, Option<u32>)> = p0.items.iter().map(|ep| (ep.id.clone(), ep.bookmark_s)).collect();
+        assert_eq!(got, [(e(51), Some(2700 - 700)), (e(52), Some(2700 * 20 / 100)), (e(53), None)]);
+        // The next page: its own pids only (the one without a pid is not sent).
+        let p1 = t.cat.episodes(&seasons[0].id, 3).unwrap();
+        assert_eq!(posted_pids(&t)[1], ["FAKEPID-54"]);
+        assert!(p1.items.iter().all(|ep| ep.bookmark_s.is_none()));
+        assert_eq!(t.count(), 5);
+        let logs = t.logs.lock().unwrap().join("\n");
+        assert!(logs.contains("[disney] userState status=200 pids=3 states=3"), "{logs}");
+        assert!(logs.contains("[disney] userState status=200 pids=1 states=3"), "{logs}");
+        assert!(!logs.contains("FAKEPID") && !logs.contains(U) && !logs.contains(TOKEN), "{logs}");
+        // No pid in the page: no `userState` (the fixtures have none).
+        let t = make(fixtures, Session::default(), Ok(TOKEN.into()));
+        t.cat.details(&e(11)).unwrap();
+        let p = t.cat.episodes("season-fake-0001", 0).unwrap();
+        assert_eq!(t.count(), 2, "getPage and getSeason only");
+        assert!(p.items.iter().all(|ep| ep.bookmark_s.is_none()));
+        assert!(!t.logs.lock().unwrap().iter().any(|l| l.contains("userState")));
+    }
+
+    /// Acceptance (4): `userState` fails (HTTP 500, a connection error, no endpoint): the
+    /// episodes come as usual with no bookmark; the log line has the status, no token, pid,
+    /// id or body.
+    #[test]
+    fn episodes_user_state_fails() {
+        let fail = |reply: Reply| {
+            move |url: &str| if url.split('?').next().unwrap().ends_with("/userState") { reply.clone() } else { season_with_pids(url) }
+        };
+        for (reply, status) in [(Ok((500, format!("{{\"errors\":[{{\"code\":\"x\",\"message\":\"{TOKEN}\"}}]}}"))), "500"), (Err("request failed".to_string()), "none")] {
+            let t = make(fail(reply), Session::default(), Ok(TOKEN.into()));
+            let p = t.cat.episodes("season-fake-0001", 0).unwrap();
+            assert_eq!(p.items.len(), 3);
+            // Review N2: one POST, no retry, also after a connection error.
+            assert_eq!(posted_pids(&t).len(), 1, "{status}");
+            assert_eq!(t.count(), 2, "getSeason and one userState: {status}");
+            assert!(p.items.iter().all(|ep| ep.bookmark_s.is_none()));
+            let logs = t.logs.lock().unwrap().join("\n");
+            assert!(logs.contains(&format!("[disney] userState status={status} pids=3 states=0")), "{logs}");
+            assert!(!logs.contains("FAKEPID") && !logs.contains(U) && !logs.contains(TOKEN) && !logs.contains("pids\""), "{logs}");
+        }
+        // An answer without states, or not JSON: none.
+        for body in ["{\"data\":{}}", "not json"] {
+            let t = make(move |u: &str| if u.contains("/userState") { Ok((200, body.to_string())) } else { season_with_pids(u) }, Session::default(), Ok(TOKEN.into()));
+            assert!(t.cat.episodes("season-fake-0001", 0).unwrap().items.iter().all(|ep| ep.bookmark_s.is_none()));
+            assert!(t.logs.lock().unwrap().iter().any(|l| l == "[disney] userState status=200 pids=3 states=0"), "{body}");
+        }
+        // No `getUserState` endpoint in the SDK config: no request, the episodes as usual.
+        let mut eps = endpoints();
+        eps.remove("getUserState");
+        let seen: Seen = Arc::default();
+        let logs: Arc<Mutex<Vec<String>>> = Arc::default();
+        let l = logs.clone();
+        let c = DisneyCatalog::with_parts(eps, Session::default(), Box::new(Token(Ok(TOKEN.into()))), Box::new(Fake { route: Box::new(season_with_pids), seen: seen.clone() }), Arc::new(move |m| l.lock().unwrap().push(m.to_string())), vec![]);
+        assert_eq!(c.episodes("season-fake-0001", 0).unwrap().items.len(), 3);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        let logs = logs.lock().unwrap();
+        let ours: Vec<&String> = logs.iter().filter(|l| l.contains("userState")).collect();
+        assert_eq!(ours, ["[disney] userState not read: catalog: API error: getUserState: endpoint not configured"]);
+    }
+
+    /// Acceptance (5): the "continue watching" items' own progress and `durationMs`; no other
+    /// request. An item without a runtime has no bookmark.
+    #[test]
+    fn continue_watching_bookmarks() {
+        let body = patched("set_continue_watching.json", |v| {
+            let items = v["data"]["set"]["items"].as_array_mut().unwrap();
+            items[0]["personalization"] = json!({"pid": "FAKEPID-11", "userState": {"progress": {"progressPercentage": 40, "secondsRemaining": 1600}}});
+            items[1]["personalization"] = json!({"pid": "FAKEPID-12", "userState": {"progress": {"progressPercentage": 90, "secondsRemaining": 600}}});
+        });
+        let t = make(with(format!("/getSet/{CONTINUE_WATCHING_SET}"), body.clone()), Session::default(), Ok(TOKEN.into()));
+        let r = t.cat.continue_watching().unwrap().unwrap();
+        let got: Vec<(Option<u32>, Option<u32>)> = r.items.iter().map(|i| (i.runtime_s, i.bookmark_s)).collect();
+        assert_eq!(got, [(None, None), (Some(6000), Some(5400))]);
+        assert_eq!(t.count(), 1, "one getSet, as without progress");
+        // A show item with the episode's `durationMs` (qa O4).
+        let show = patched("set_continue_watching.json", |v| {
+            let item = &mut v["data"]["set"]["items"][0];
+            item["visuals"]["durationMs"] = json!(2_700_000);
+            item["personalization"] = json!({"pid": "FAKEPID-11", "userState": {"progress": {"progressPercentage": 20}}});
+        });
+        let t = make(with(format!("/getSet/{CONTINUE_WATCHING_SET}"), show), Session::default(), Ok(TOKEN.into()));
+        let r = t.cat.continue_watching().unwrap().unwrap();
+        assert_eq!((r.items[0].kind, r.items[0].bookmark_s), (Kind::Show, Some(540)));
+        assert_eq!(t.count(), 1);
+    }
+
     #[test]
     fn session_values_and_defaults_in_urls() {
         let t = t();
@@ -1652,7 +2005,7 @@ mod tests {
         let seen = t.seen.lock().unwrap();
         assert_eq!(seen.len(), 2);
         let other_os = ["andr", "oid"].concat();
-        for (_, h) in seen.iter() {
+        for (_, h, _) in seen.iter() {
             let get = |k: &str| h.iter().find(|(n, _)| n.eq_ignore_ascii_case(k)).map(|(_, v)| v.as_str()).unwrap();
             let ua = get("User-Agent");
             assert_eq!(ua, crate::disney_auth::USER_AGENT, "same UA as the login requests");
@@ -1941,7 +2294,7 @@ mod tests {
         }
         fn catalog_auth(&self) -> Vec<String> {
             let seen = self.seen.lock().unwrap();
-            seen.iter().map(|(_, h)| h.iter().find(|(k, _)| k == "Authorization").unwrap().1.clone()).collect()
+            seen.iter().map(|(_, h, _)| h.iter().find(|(k, _)| k == "Authorization").unwrap().1.clone()).collect()
         }
         fn gets(&self) -> usize {
             self.seen.lock().unwrap().len()
@@ -2381,7 +2734,7 @@ mod tests {
     fn values(t: &P) -> Vec<(String, String)> {
         let seen = t.seen.lock().unwrap();
         let param = |u: &str, k: &str| u.split(['?', '&']).find_map(|p| p.strip_prefix(&format!("{k}="))).unwrap().to_string();
-        seen.iter().map(|(u, _)| (param(u, "impliedMaturityRating"), param(u, "kidsModeEnabled"))).collect()
+        seen.iter().map(|(u, ..)| (param(u, "impliedMaturityRating"), param(u, "kidsModeEnabled"))).collect()
     }
 
     fn pair(maturity: &str, kids: &str) -> (String, String) {

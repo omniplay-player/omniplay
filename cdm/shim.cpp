@@ -23,6 +23,8 @@ struct nf_host_cb {
                      const char* msg, uint32_t mn);
   void (*on_key)(void* ctx, const uint8_t* kid, uint32_t kn, uint32_t status);
   void (*set_timer)(void* ctx, int64_t delay_ms, void* timer_ctx);
+  // License expiry (cdm::Time, Unix seconds; 0 = none). No key data.
+  void (*on_expiry)(void* ctx, double expiry);
 };
 
 struct nf_input {
@@ -141,7 +143,9 @@ class Host : public cdm::Host_10 {
     for (uint32_t i = 0; i < n; i++)
       cb_.on_key(cb_.ctx, k[i].key_id, k[i].key_id_size, (uint32_t)k[i].status);
   }
-  void OnExpirationChange(const char*, uint32_t, cdm::Time) override {}
+  void OnExpirationChange(const char*, uint32_t, cdm::Time t) override {
+    cb_.on_expiry(cb_.ctx, t);
+  }
   void OnSessionClosed(const char*, uint32_t) override {}
   void SendPlatformChallenge(const char*, uint32_t, const char*, uint32_t) override {
     cdm::PlatformChallengeResponse r{};

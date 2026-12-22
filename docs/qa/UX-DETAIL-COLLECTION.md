@@ -68,3 +68,28 @@
 - 觀察，不在本任務的驗收：
   - x（1888x951）往下捲 3 格後，「關閉 Esc」按鈕蓋住選集第 3 張卡片右上角的文字（「1 小時 9 分鐘」只看到「1 小」）。和 UX-DETAIL-SIMILAR 報告記的是同一件事。
   - p 播放中第 4 秒的截圖全黑。log 在截圖前 0.9 秒有 `first frame`，`frames: shown=54 dropped=4`。**[推論]** 公開測試內容開頭的畫面是黑的，沒有確認。
+
+## v0.7.0-rc.1 重測
+
+- **版本：** v0.7.0-rc.1（`db917099`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `31af36fd17610953`）
+- **判定：** PASS（第 1 段，假資料）
+- **日期：** 2026-12-22 19:05
+- **執行環境：** 和上方相同。假資料取自 `db917099` 的 `tests/fixtures/browse`。4 次（a、t、s、k）的結束碼都是 0，`panic`、`unknown action`、`script: bad` 都是 0 行。
+- **腳本：** 和上方的 a、t、s、k 相同。沒有重跑 x、p、i。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| REQ-UX-080 (1) 13 位演員 | PASS | a：`more=985,328,30,17`。截圖：右欄是「演員：林測試, 陳範例, 王假名, 更多」，「更多」是斜體 |
+| REQ-UX-080 (2) 點「更多」 | PASS | a：`t=10.540 details more id=89801 top=10`。`[ui] scroll details` 在 200.00 ms 到目標，只有 1 段。版面 `page off=1258 max=1258`，`about=172,624,936,64:cast=13`。點了之後沒有新的 `[fake]` 請求。截圖：「類似影片」下面是「關於《選集測試電影》」，13 位演員和假資料的順序相同 |
+| REQ-UX-080 (3) 3 位演員 | PASS | t：`more=-`，`about=172,467,936,64:cast=3`。截圖：右欄沒有「更多」，「關於《選集測試三人》」有 3 位 |
+| REQ-UX-080 (4) 鍵盤 | PASS | k：`details focus=mylist`、`details focus=more`。截圖：「更多」有焦點框。`t=13.000 details more id=89801 top=10`，之後 `page off=1258 max=1258`，`about=172,624,936,64:cast=13` |
+| REQ-UX-081 (1) 7 部同系列 | PASS | a：`collection=7:3x3 card=301x308 top=436 corners=kind,len,len,kind,len,kind,len`。截圖：7 張排成 3、3、1，第 1 列右上角是「共 26 集」「1 小時 27 分鐘」「1 小時 9 分鐘」 |
+| REQ-UX-081 (2) 區塊順序 | PASS | a 開啟時的 y：選集 436，類似影片 1466（`similar=3:3x1 card=301x308 top=1466`），關於 1882 |
+| REQ-UX-081 (3) 影集有系列資料 | PASS | s：`collection=-`。截圖：集清單下面直接是「關於《選集測試影集》」，有 5 位演員 |
+| REQ-UX-081 (3) 沒有系列的電影 | PASS | t：`collection=- similar=-`，`page off=0 max=0`。截圖：簡介下面直接是「關於」 |
+| 單元測試 | PASS | 引用 `docs/releases/v0.7.0-rc.1.log`：`collection_cards`、`collection_one_request`、`collection_failure_no_section`、`collection_kept_after_play`、`collection_card_plays_and_back`、`more_scrolls_to_about`、`tab_to_more_and_enter`、`cast_three_and_more`、`info_and_right_lines` 都是 ok。lib `1024 passed; 0 failed; 4 ignored`，其他 24 passed |
+
+- 4 次的版面數字和 main（`74de655f`）相同。差別只有點「更多」後的捲動時間：main 是 200.27 ms，rc 是 200.00 ms。
+- 和上方不同：選集標題是「選集測試系列」，沒有「《》選集」。這是 UX-DETAIL-COLLECTION-NF（#422）改的，不判定問題。
+- REQ-UX-081 (4)（點卡片播放、`Esc` 返回）沒有重跑，引用 main 的結果（本報告上方）與單元測試 `collection_card_plays_and_back`、`collection_kept_after_play`。

@@ -218,6 +218,11 @@ pub struct DetailsExtra {
     pub cast: Vec<String>,
     pub genres: Vec<String>,
     pub traits: Vec<String>,
+    /// The title's own title logo for the picture area of the details page (UX-DETAIL-HERO,
+    /// REQ-UX-084): its URL, width and height. None: the page shows the title as text. No
+    /// service gives one yet (the source is lead decision 144's second part); the fake reads
+    /// `logo`.
+    pub logo: Option<Image>,
 }
 
 /// The "《系列名》選集" section of a movie (UX-DETAIL-COLLECTION, REQ-UX-081): the heading as the

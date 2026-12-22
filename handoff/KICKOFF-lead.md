@@ -2709,3 +2709,47 @@ triage `docs/triage/DEF-TRAILER-NOID.md`；qa 診斷 `wt/lead-build/qa-trailer-n
 1. **現在派 design-N 做第 1 段：** 上方大圖加高、片名／進度／按鈕疊在圖上、圓形關閉鍵（REQ-STY-011）；片名圖的顯示與退回文字（REQ-UX-084 (1)、(2) 用假資料，`[ui] detail title kind=logo|text`）。資料模型加 1 個可以沒有值的片名圖欄位。
 2. **片名圖的服務資料（第 2 段）另外決定：** 現有程式只有主打區的 GraphQL 參數要 `LOGO_UNBRANDED_STACKED`（`src/catalog_pinot.rs`），卡片的片名圖（REQ-UX-063）有沒有實作與來源要先查。`DetailModal` 的 `variables` 有 `includeCroppedLogo=false`，回應有沒有片名圖沒有紀錄。0.7.0 的缺陷做完後，lead 再派研究或觀察。
 3. **合併時機：** 本任務是 0.8.0。review PASS 後等 0.7.0 切線再合併（AGENTS.md）。
+
+## 145. UX-DETAIL-FOCUS 從 UX-DETAIL-HERO 的分支開；qa 觀察 3 項的判定（2026-12-21）
+
+依據：pm 派工順序（2026-12-21，UX-DETAIL-FOCUS 第 1）；REQ-STY-010 (3)；qa `docs/qa/UX-STYLE-HOME.md` 第 1 點；UX-DETAIL-HERO（#432）review PASS，0.8.0，等 0.7.0 切線再合併。
+
+1. **基底：** UX-DETAIL-FOCUS 從 `origin/UX-DETAIL-HERO`（7e31d876）開分支。2 個任務都是 0.8.0，都等切線，改同一頁；從 main 開會和 #432 衝突，等 #432 合併再開會讓名額空著。#432 合併前，FOCUS 的 PR diff 含 HERO 的 commit，審查只看 7e31d876 之後的部分。#432 合併後，FOCUS 執行 `git merge origin/main` 再送審或合併。#432 若被要求修改，FOCUS 合併新的 HERO 分支。
+2. **「關閉 Esc」捲到底蓋住卡片文字：** UX-DETAIL-HERO 改成圓形 X，可能已解決。UX-DETAIL-FOCUS 的 designer 在 HERO 的版面截圖確認（捲到「更多」的卡片時，圓形 X 是否蓋住文字）。仍然蓋住時，在 FOCUS 一併修正（同一頁的版面），寫在 PR 內文。
+3. **慣性捲動還沒停時點卡片，只停止捲動：** 判定缺陷，0.8.0，派 design-N（互動）。點擊的位置在卡片上、而且移動距離在點擊的範圍內時，停止捲動並開詳細頁。範圍：首頁的排與詳細頁的卡片。
+4. **第 2 層詳細頁的暗色區底下是首頁：** 先不判定缺陷。網頁版從詳細視窗開類似影片時，底下顯示什麼沒有紀錄（記憶規則：UX 照觀察紀錄）。加進 qa 下一次網頁觀察（只開網頁，不播放）。觀察顯示網頁版底下是上一層時，再登錄缺陷。
+- **決定 145 補充（2026-12-21）：** design-220 回報基底的詳細頁中，類似影片與選集的卡片、圓形關閉鍵、季選單都不能用鍵盤取得焦點。UX-DETAIL-FOCUS 只改焦點框的樣式（可以取得焦點的 5 種元素：播放鍵、我的清單、集的列、「更多」、預告項目），不改焦點移動的行為。其他 3 種的焦點框規格寫進設計文件；它們的鍵盤操作由 pm 與 sa 決定是否另開任務。
+- **決定 145 補充 2（2026-12-21）：更正第 3 點。** REQ-UX-069 明文寫「滑動中按下不移動就放開，只停止滑動，不算點擊」（`docs/design/UX-FLICK-SCROLL.md` 第 2 節同），qa 看到的行為符合 REQ，不是程式的缺陷。qa 的情況是滾輪後 1.5 秒（滾輪慣性）。REQ-UX-069 的這句寫在拖曳慣性的段落，滾輪慣性段落只寫「照上面的慣性減速」，有沒有套用這句不明確。lead 建議：拖曳與觸控板的慣性維持現狀（像手機）；滾輪慣性中按下不移動就放開，算點擊（桌面瀏覽器的平滑捲動中點擊照常生效）。交 sa 決定並改 REQ-UX-069；sa 改完前 DEF-FLING-CLICK 不派。sa 維持現狀時，DEF-FLING-CLICK 取消。
+- **決定 145 補充 3（2026-12-21）：** design-220 確認圓形 X 捲到底不蓋住，但窄版捲到中間的停止位置會蓋住選集卡片右上角的角標（X 在右邊往內 16～52，內容右緣在 32）。3 個做法（捲動後頂端加帶狀區、X 跟著捲走、不修）都牴觸現有規格，網頁版的關閉鍵捲動行為沒有觀察紀錄。UX-DETAIL-FOCUS 不修，PR 內文記錄；qa 下一次網頁觀察記錄網頁版詳細視窗捲動時關閉鍵的位置，lead 再決定做法並請 pm 登錄。
+
+## 146. Disney+ 觀察（NF-OBS-DSN-1221）後的技術判斷（2026-12-21）
+
+依據：`docs/qa/NF-OBS-DSN-1221.md`（第 55～58 項、第 28 項 O1～O4）；決定 74、137；pm 順序 `wt/lead-build/order-0821b-pm-lead.md`。
+
+1. **Disney+ 預告是加密內容**（rendition 有 `CENC_CTR`，送 1 次 `obtain-license`，scenario 和正片同為 `ctr-regular`）。UX-TRAILER-DSN 的預告播放走正片相同的路徑（CDM `DecryptAndDecodeFrame`），用 `trailer` 動作的 `resourceId` 當 `playbackId`。不加新的請求種類（決定 74：網頁版本身送同一組請求）。播放結束照 omniplay 現有的 Disney+ 結束處理；網頁版離開時沒有 release 請求，omniplay 不另外加。Netflix 預告的「不加密才用 libav」規則（決定 126、142）不適用，Disney+ 預告一律走加密路徑。
+2. **預告 id 的來源：** `getPage` 的 `data.page.actions[]` 中 `type` 是 `trailer` 的動作（`resourceId`、`deeplinkId`）。沒有這個動作時不顯示預告鍵（第 58 項）。「額外收錄」分頁不做（不在 REQ-UX-072 的範圍）。
+3. **explore 版本：** omniplay 用 `v1.10`，網頁版用 `v1.21`。`v1.10` 的回應有沒有 `trailer` 動作沒有驗證。UX-TRAILER-DSN 不改版本，在讀 `getPage` 時印 1 行 `[disney] page actions types=<type 清單>`（只有 type 名稱）。合併後 qa 用 Disney+ 租約開 1 部有預告的電影（不播放）確認。沒有 `trailer` 時另開任務評估改 `v1.21`（影響所有 explore 請求，不併在本任務）。
+4. **DSN-PROGRESS-READ：** O1～O4 都有欄位。和研究預期不同的是 O3：第 1 次開詳細頁時，集清單在 `getPage` 的 `episodes` 容器內，只有 `focus.seasonId` 那一季有 `items`；集的進度用 `POST userState`（`pids`）另外取，回應 `data.entityStates.<pid>.progress`（`progressPercentage`、`secondsRemaining`）。omniplay 現在每季都送 `getSeason`。sa 寫 REQ 時，進度的來源用 `userState`（網頁版本身會送，決定 74 允許），`getSeason` 照舊。`v1.10` 是否支援 `userState` 同樣沒有驗證，派工時加 log，qa 合併後確認。
+
+## 147. Windows 版提前（2026-12-21）
+
+依據：使用者要求「提前 windows 版本」（經另一個 session 轉達），目標是在 winni 播放 Netflix；決定 61、124；`docs/platforms/windows/research.md` 8.2、9、10.1 節；X1-WIN-T0 Done（winni 暫時 profile 有 SL3000）。
+
+1. **排序：** X1 線排在其他 0.8.0 任務之前。現在的 2 個名額（UX-TRAILER-DSN、DSN-PROGRESS-READ）做完，下一個空出的名額先派 X1。順序：T1-E ‖ `X1-windows-build` → `X1-windows-mfprobe`（T2）→ T3-P → `X1-windows-play` → `X1-windows-ui`。
+2. **放寬決定 61：** `X1-windows-build` 不等 T1-E。使用者要求提前；build 的成果（Windows 版可以建置、假資料與 Sintel 可以跑）在 T3-P 被拒時仍可用在路徑 B 以外的研究，浪費有限。T3-P 之前的其他規則不變（mfprobe 不送服務請求，T3-P 停止條件不變）。
+3. **L3（MSVC 授權）：** 不在本機用 `cargo-xwin`。Windows 版用 GitHub Actions 既有的 `windows` job 建置（`.github/workflows/build.yml`，`windows-latest`，產出 `omniplay.exe` artifact）。不需要使用者另外接受本機的授權。
+4. **L4（winni 上誰執行）：** 要開視窗或播放的步驟（假資料、T2、T3-P）由使用者在 winni 桌面執行（ssh 是 session 0，沒有桌面）。檔案傳送與取回 log 可以經 `ssh winni`（使用者已授權另一個 session）。qa 依 log 寫報告。Netflix 的 T1-E、T3-P 照常由 lead 發租約。
+5. **第 1 個放上 winni 的里程碑（M0，現在可以做）：** main 最新 CI 的 `omniplay.exe` artifact 加 `tests/fixtures/browse`，在 winni 執行 `omniplay.exe browse --fake tests\fixtures\browse`，記錄視窗能不能開、選片與詳細頁能不能操作、log 的錯誤。不需要帳號。結果決定 `X1-windows-build` 的範圍。
+6. **M1：** `X1-windows-build` 合併後的 zip：假資料與 Sintel `test-play`（路徑 A，Sintel 的 license 代理是否檢查 VMP **[不確定]**）。**M2：** mfprobe 的 T2（Microsoft 公開 PlayReady 測試內容）。**M3：** T3-P，第 1 次對 Netflix 送 license（最多 1 次）。能在 winni 播 Netflix 最早是 T3-P 可行之後的 `X1-windows-play`。
+7. **T1-E 之前：** 使用者 Edge profile 的 SL3000 是 null。請使用者在 winni 的 Edge 確認 `edge://settings/system` 的「可用時使用圖形加速」開啟，重新啟動 Edge 後在自己的 profile 開 Shaka 支援頁，看 `recommendation.3000`。不經 ssh 讀使用者的 Edge profile 檔案。
+- **決定 147 補充（2026-12-21）：更正第 6 點。** REQ-XPL-030 規定 Windows 版沒有 Widevine CDM 的路徑（`cdm/shim.cpp` 不進 Windows 建置），Sintel 是 CDM 內容，Windows 上會印錯誤後結束。M1 改成：`--version`、寫設定在 `%APPDATA%`、`browse --fake`。Windows 第 1 次播放加密內容是 M2（mfprobe 的 T2，PlayReady 測試內容）。REQ-XPL-030 驗收 (1) 的「在 Linux 交叉編譯」由 GitHub Actions 的 `windows` job 取代（第 3 點）；mingw 不用。
+
+## 148. mfplay 的 DRM 用 Media Engine 的 EME（IMFMediaKeys），不用 IMFContentDecryptionModule（2026-12-22）
+
+依據：swe-227 在 issue #447 的查證（系統 MSE 只從 `IMFMediaEngineEME::SetMediaKeys` 的 `IMFMediaKeys` 取得解密物件；`IMFContentDecryptionModule` 的公開實作都自己寫 media source 與保護管理員，用到沒有文件的 CLSID）；REQ-XPL-031、032；決定 55（路徑 B：Media Foundation 加 PlayReady 的平台受保護管線）。
+
+1. **採做法 A：** 系統 MSE（`IMFMediaSourceExtension`）加 Media Engine 的 EME：`IMFMediaEngineClassFactory3::CreateMediaKeySystemAccess` → `IMFMediaKeys2` → `CreateSession2(MF_MEDIAKEYSESSION_TYPE_TEMPORARY)` → `IMFMediaEngineEME::SetMediaKeys`。key system 是 `com.microsoft.playready.recommendation`，電腦支援時 `.3000`。
+2. **仍在決定 55 的路徑 B 內：** 解密與解碼都在系統的 PlayReady 受保護管線中，本程序不接觸解密後的樣本。REQ-XPL-032 的硬界線全部不變（不用 `TransferVideoFrame`、`IMFSourceReader`，PCM 不經本程序，只用暫時工作階段，challenge 與 license 只轉送不解析，OPM HWND，不宣告 HDCP 等級）。
+3. **不採 B、C：** B（自己寫 media source 加保護管理員）規模大、依賴沒有文件的 CLSID 與屬性；C（系統 MSE 加 `IMFContentDecryptionModule`）依查證資料接不起來。T2 若顯示做法 A 拿不到 SL3000 或不能播，lead 再評估 B。
+4. **REQ：** 請 sa 把 REQ-XPL-031 的「DRM 用系統的 PlayReady CDM（`IMFContentDecryptionModule`）」改成「Media Engine 的 EME（`IMFMediaKeys`）」，log 行與驗收條件不變。
+5. **測試內容：** Microsoft 公開的 Tears of Steel DASH（`test.playready.microsoft.com` 的 `tearsofsteel_4k.ism`），license 伺服器 `rightsmanager.asmx?cfg=(persist:false,sl:<2000 或 3000>)`。`persist:false` 與暫時工作階段一致。

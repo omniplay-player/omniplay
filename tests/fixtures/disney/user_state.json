@@ -1,0 +1,23 @@
+{
+  "data": {
+    "entityStates": {
+      "FAKEPID-51": {
+        "progress": {
+          "progressPercentage": 74,
+          "secondsRemaining": 700
+        }
+      },
+      "FAKEPID-52": {
+        "progress": {
+          "progressPercentage": 20
+        }
+      },
+      "FAKEPID-99": {
+        "progress": {
+          "progressPercentage": 5,
+          "secondsRemaining": 100
+        }
+      }
+    }
+  }
+}

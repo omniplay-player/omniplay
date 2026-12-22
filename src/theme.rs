@@ -480,8 +480,12 @@ pub mod detail {
 
     // --- 顏色 ---
     // Neutral colours, the same values as in `browse.rs` (REQ-BRW-072).
-    /// Focus ring of an episode line and the watched part of its progress bar.
+    /// The watched part of the details progress bar.
     pub const ACCENT: Color32 = Color32::from_gray(225);
+    /// Keyboard focus ring of every focusable element of the page (REQ-STY-010,
+    /// `docs/design/UX-DETAIL-FOCUS.md`): the home page's white and line width, one rule for both
+    /// pages.
+    pub const FOCUS: Color32 = super::home::FOCUS;
     /// Secondary text: key hints, meta line, episode number, length, synopsis.
     pub const DIM: Color32 = Color32::from_gray(160);
     /// Unwatched part of the episode progress bar.
@@ -490,12 +494,21 @@ pub mod detail {
     pub const PANEL_BG: Color32 = Color32::from_gray(24);
     /// Dark layer over the page under the details panel.
     pub const SCRIM: Color32 = Color32::from_black_alpha(190);
-    /// Tint of the header backdrop image.
-    pub const BACKDROP_TINT: Color32 = Color32::from_gray(110);
-    /// Header fill when there is no backdrop image.
-    pub const HEADER_BG: Color32 = Color32::from_gray(40);
-    /// Dark band at the bottom of the header, behind the title and play button.
-    pub const HEADER_SHADE: Color32 = Color32::from_black_alpha(110);
+    // Picture area at the top (UX-DETAIL-HERO, REQ-STY-006, 011, `docs/design/UX-DETAIL-HERO.md`).
+    /// Fill of the picture area, seen when there is no backdrop image: rgb(0, 0, 0).
+    pub const HERO_BG: Color32 = Color32::BLACK;
+    /// The shade over the lower part of the picture (design 1.2): from its bottom up, a part of
+    /// its height and the colour there. Opaque `PANEL_BG` at the bottom, so the picture and the
+    /// info area meet without a line.
+    pub const HERO_SHADE: [(f32, Color32); 3] = [
+        (0.0, PANEL_BG),
+        (0.25, Color32::from_rgba_unmultiplied_const(24, 24, 24, 153)),
+        (0.60, Color32::TRANSPARENT),
+    ];
+    /// Round close button (REQ-STY-011 (5), design 1.5): fill, and under the mouse; the X.
+    pub const CLOSE_BG: Color32 = PANEL_BG;
+    pub const CLOSE_BG_HOVER: Color32 = Color32::from_gray(64);
+    pub const CLOSE_ICON: Color32 = Color32::WHITE;
     // Episode lines (UX-DETAIL-EPROWS, REQ-STY-007, `docs/design/UX-DETAIL-EPROWS.md` 2).
     /// Background of the line of the current episode (REQ-UX-067); the other lines have none.
     pub const EP_BG_CURRENT: Color32 = Color32::from_gray(51);
@@ -503,8 +516,6 @@ pub mod detail {
     pub const EP_LINE: Color32 = Color32::from_gray(64);
     /// Episode number and synopsis text.
     pub const EP_SUB: Color32 = Color32::from_gray(210);
-    /// Keyboard focus ring of an episode line (white 2px, as the web client's focus outline).
-    pub const EP_FOCUS_RING: Color32 = Color32::WHITE;
     /// Progress bar of a still: track and watched part (REQ-STY-007 (4)).
     pub const EP_TRACK: Color32 = Color32::from_gray(128);
     pub const EP_WATCHED: Color32 = Color32::WHITE;
@@ -575,8 +586,6 @@ pub mod detail {
     pub const MARGIN: f32 = 32.0;
     /// Space between the buttons of the button row (REQ-UX-079).
     pub const BUTTON_GAP: f32 = 8.0;
-    /// Space between the header bottom and the button row bottom.
-    pub const ROW_BOTTOM: f32 = 16.0;
     /// Space between the progress line and the button row, and between the title and the
     /// progress line (or the button row without one).
     pub const PROGRESS_GAP: f32 = 12.0;
@@ -589,27 +598,45 @@ pub mod detail {
     pub const BADGE_PAD: f32 = 6.0;
 
     // --- 圓角 ---
-    /// Details panel background.
-    pub const RADIUS_PANEL: f32 = 8.0;
-    /// Header fill when there is no backdrop image.
-    pub const RADIUS_HEADER: f32 = 8.0;
+    /// Details panel background, and the top corners of its picture area (REQ-STY-006).
+    pub const RADIUS_PANEL: f32 = 6.0;
     /// Episode line background (current episode) and focus ring.
     pub const RADIUS_EP: f32 = 4.0;
-    /// Play button and its keyboard focus ring (`ACCENT`, 4px, NF-OBS-TRAILER item 23).
+    /// Play button (4px, NF-OBS-TRAILER item 23). Its focus ring: this plus `FOCUS_GAP`.
     pub const RADIUS_BUTTON_FOCUS: f32 = 4.0;
     /// Quality mark and rating box.
     pub const RADIUS_BADGE: f32 = 3.0;
     /// Episode still and its placeholder; the trailer thumbnail.
     pub const RADIUS_STILL: f32 = 4.0;
+    /// Focus ring of the season drop-down list (UX-DETAIL-KEYNAV, `docs/design/UX-DETAIL-FOCUS.md`
+    /// section 3): the egui button radius, as the billboard buttons; on its edge (no gap).
+    pub const RADIUS_SEASON_FOCUS: f32 = 2.0;
 
     // --- 尺寸 ---
-    /// Widest panel.
-    pub const PANEL_W: f32 = 1000.0;
-    /// Backdrop band at the top of the panel, with the title, the progress line and the button
-    /// row.
-    pub const HEADER_H: f32 = 220.0;
-    /// Dark band at the bottom of the header (`HEADER_SHADE`).
-    pub const HEADER_SHADE_H: f32 = 120.0;
+    /// Focus ring line width (REQ-STY-010): the home page's.
+    pub const FOCUS_W: f32 = super::home::FOCUS_W;
+    /// Space between the play button, a round button, a trailer item or 更多 and its focus ring:
+    /// the home page's card buttons' (the white play button needs it to show the ring).
+    pub const FOCUS_GAP: f32 = super::home::CARD_FOCUS_GAP;
+    /// Space between the content area top and the panel (REQ-STY-006).
+    pub const PANEL_TOP: f32 = 32.0;
+    /// Left of the title, the progress line and the button row on the picture, from the panel's
+    /// left (REQ-STY-011 (2)).
+    pub const HERO_LEFT: f32 = 48.0;
+    /// Title logo width, a part of the panel width (REQ-STY-006: 40 %); its height at most, a
+    /// part of the picture height (design 1.4).
+    pub const LOGO_W: f32 = 0.40;
+    pub const LOGO_MAX_H: f32 = 0.40;
+    /// Space under the title (logo or text) on the picture (REQ-STY-006).
+    pub const TITLE_GAP: f32 = 24.0;
+    /// Close button (REQ-STY-011 (5)): the outer box, its space from the panel's top and right,
+    /// the circle diameter, the X (half its arm length, line width).
+    pub const CLOSE_W: f32 = 36.0;
+    pub const CLOSE_H: f32 = 40.0;
+    pub const CLOSE_MARGIN: f32 = 16.0;
+    pub const CLOSE_D: f32 = 36.0;
+    pub const CLOSE_X: f32 = 7.0;
+    pub const CLOSE_STROKE: f32 = 2.0;
     /// Play button: height and least width (124x40, NF-OBS-TRAILER item 23); the triangle and
     /// the side spaces.
     pub const BUTTON_H: f32 = 40.0;
@@ -675,6 +702,35 @@ pub mod detail {
         if super::band(w) == 1 { EP_NARROW } else { EP_WIDE }
     }
 
+    /// Panel and picture area values that change with the width band (REQ-STY-006, 011): band 1
+    /// narrow, bands 2 and 3 wide.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Hero {
+        pub wide: bool,
+        /// Panel width (the web client's 850 and 917).
+        pub panel_w: f32,
+        /// Picture area height at that width (479 and 517).
+        pub h: f32,
+        /// Space between the button row bottom and the picture bottom.
+        pub row_bottom: f32,
+    }
+
+    pub const HERO_NARROW: Hero = Hero { wide: false, panel_w: 850.0, h: 479.0, row_bottom: 64.0 };
+    pub const HERO_WIDE: Hero = Hero { wide: true, panel_w: 917.0, h: 517.0, row_bottom: 66.0 };
+
+    /// The panel and picture values for a window inner width `w`.
+    pub const fn hero_band(w: f32) -> Hero {
+        if super::band(w) == 1 { HERO_NARROW } else { HERO_WIDE }
+    }
+
+    impl Hero {
+        /// The picture area height for a panel `w` wide: the web client's ratio (479 / 850, which
+        /// gives 517 at 917), rounded.
+        pub fn height(&self, w: f32) -> f32 {
+            (w * HERO_NARROW.h / HERO_NARROW.panel_w).round()
+        }
+    }
+
     // --- 預告及更多資訊（UX-TRAILER-BTN, REQ-UX-072; web client values, `docs/qa/NF-OBS-TRAILER.md` item 23） ---
     /// Heading of the section.
     pub const FONT_TRAILER_HEADING: f32 = 24.0;
@@ -700,6 +756,11 @@ pub mod detail {
     pub const TRAILER_COLS: usize = 3;
     pub const TRAILER_COL_GAP: f32 = 20.0;
     pub const TRAILER_ROW_GAP: f32 = 16.0;
+    /// The open season list (UX-DETAIL-KEYNAV): space between the drop-down button and the list,
+    /// the list's inner space, the height of one season in it.
+    pub const SEASON_MENU_GAP: f32 = 4.0;
+    pub const SEASON_LIST_PAD: f32 = 6.0;
+    pub const SEASON_ITEM_H: f32 = 32.0;
 }
 
 /// The "類似影片" section of the details page (UX-DETAIL-SIMILAR, `browse_similar`). Values:
@@ -720,6 +781,10 @@ pub mod similar {
     pub const CARD_BG: Color32 = Color32::from_gray(47);
     pub const CARD_BG_HOVER: Color32 = Color32::from_gray(64);
     pub const RADIUS_CARD: f32 = 4.0;
+    /// Keyboard focus ring of a card (UX-DETAIL-KEYNAV, `docs/design/UX-DETAIL-FOCUS.md` section
+    /// 3): the card's radius, on its edge (no gap; the cards are `CARD_GAP` apart). Colour and
+    /// width: `detail::FOCUS`, `detail::FOCUS_W`.
+    pub const RADIUS_CARD_FOCUS: f32 = RADIUS_CARD;
     /// Picture placeholder (as an episode still), and the title on it (16px).
     pub const THUMB_BG: Color32 = Color32::from_gray(70);
     pub const FONT_THUMB_TITLE: f32 = 16.0;
@@ -774,8 +839,8 @@ pub mod about {
     /// The cast line: label grey 160 (`detail::DIM`), names white, wrapped, no row limit.
     pub const FONT_LINE: f32 = 15.0;
     pub const LABEL: Color32 = Color32::from_gray(160);
-    /// The keyboard focus ring of 更多: its space around the text and its corner radius.
-    pub const MORE_RING_PAD: f32 = 3.0;
+    /// The keyboard focus ring of 更多: its corner radius (a link, REQ-STY-010). Its space around
+    /// the text is `detail::FOCUS_GAP`.
     pub const MORE_RING_RADIUS: f32 = 2.0;
 }
 

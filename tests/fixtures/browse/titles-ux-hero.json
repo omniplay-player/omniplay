@@ -1,0 +1,107 @@
+{
+ "titles": [
+  {
+   "id": 89901,
+   "kind": "movie",
+   "title": "上方大圖測試電影 片名圖",
+   "synopsis": "虛構的電影「上方大圖測試電影 片名圖」，用來檢查詳細頁上方的圖片區、片名圖與關閉鍵（UX-DETAIL-HERO）。",
+   "year": 2026,
+   "maturity": "保護級",
+   "poster": "posters/p03.png",
+   "backdrop": "backdrops/b0.png",
+   "logo": "logos/l0.png",
+   "runtime_s": 5400
+  },
+  {
+   "id": 89902,
+   "kind": "show",
+   "title": "上方大圖測試影集 片名圖",
+   "synopsis": "虛構的影集「上方大圖測試影集 片名圖」，用來檢查詳細頁上方的圖片區、片名圖與關閉鍵（UX-DETAIL-HERO）。",
+   "year": 2026,
+   "maturity": "保護級",
+   "poster": "posters/p05.png",
+   "backdrop": "backdrops/b1.png",
+   "logo": "logos/l1.png",
+   "runtime_s": null,
+   "seasons": [
+    {
+     "id": 899021,
+     "number": 1,
+     "short_name": "第 1 季",
+     "episodes": [
+      {
+       "id": 89902101,
+       "number": 1,
+       "title": "大圖測試 1-1",
+       "runtime_s": 2700,
+       "still": "posters/p02.png",
+       "synopsis": "虛構的第 1 季第 1 集簡介（UX-DETAIL-HERO）。"
+      },
+      {
+       "id": 89902102,
+       "number": 2,
+       "title": "大圖測試 1-2",
+       "runtime_s": 2700,
+       "still": "posters/p03.png",
+       "synopsis": "虛構的第 1 季第 2 集簡介（UX-DETAIL-HERO）。"
+      },
+      {
+       "id": 89902103,
+       "number": 3,
+       "title": "大圖測試 1-3",
+       "runtime_s": 2700,
+       "still": "posters/p04.png",
+       "synopsis": "虛構的第 1 季第 3 集簡介（UX-DETAIL-HERO）。"
+      }
+     ]
+    },
+    {
+     "id": 899022,
+     "number": 2,
+     "short_name": "第 2 季",
+     "episodes": [
+      {
+       "id": 89902201,
+       "number": 1,
+       "title": "大圖測試 2-1",
+       "runtime_s": 2700,
+       "still": "posters/p03.png",
+       "synopsis": "虛構的第 2 季第 1 集簡介（UX-DETAIL-HERO）。",
+       "bookmark_s": 900
+      },
+      {
+       "id": 89902202,
+       "number": 2,
+       "title": "大圖測試 2-2",
+       "runtime_s": 2700,
+       "still": "posters/p04.png",
+       "synopsis": "虛構的第 2 季第 2 集簡介（UX-DETAIL-HERO）。"
+      },
+      {
+       "id": 89902203,
+       "number": 3,
+       "title": "大圖測試 2-3",
+       "runtime_s": 2700,
+       "still": "posters/p05.png",
+       "synopsis": "虛構的第 2 季第 3 集簡介（UX-DETAIL-HERO）。"
+      }
+     ]
+    }
+   ],
+   "current_episode": 89902201,
+   "kind_text": "2 季"
+  },
+  {
+   "id": 89903,
+   "kind": "movie",
+   "title": "上方大圖測試電影 文字片名",
+   "synopsis": "虛構的電影「上方大圖測試電影 文字片名」，用來檢查詳細頁上方的圖片區、片名圖與關閉鍵（UX-DETAIL-HERO）。",
+   "year": 2026,
+   "maturity": "保護級",
+   "poster": "posters/p07.png",
+   "backdrop": "backdrops/b2.png",
+   "runtime_s": 5400,
+   "bookmark_s": 1800
+  }
+ ]
+}

@@ -28,7 +28,14 @@
 //!   load as the posters do (`Art`). `←` `→` still switch the season (REQ-BRW-021) while the
 //!   focus is on play. No key hints on the page (REQ-UX-083).
 //! - The page scrolls as a whole (UX-DETAIL-EPROWS, design 4): header, info area, episodes and
-//!   the sections under them, in episode lines (`PageFit`). 關閉 Esc stays at the top right.
+//!   the sections under them, in episode lines (`PageFit`). The close button stays at the top
+//!   right.
+//! - Picture area (UX-DETAIL-HERO, REQ-STY-006, 011, `docs/design/UX-DETAIL-HERO.md`): the panel
+//!   is 850 or 917 wide (by width band), 32 under the content top; the picture area is 16:9 at
+//!   its top, with a shade over its lower part. The title, the progress line and the button row
+//!   are on the picture, 48 from the panel's left; the info area starts at its bottom. The title
+//!   is the title logo when the details have one (REQ-UX-084, `DetailsExtra::logo`), else text.
+//!   The close button is a round X at the top right (no text).
 //! - 我的清單 button (UX-MYLIST, REQ-UX-007): a round button right of the play button, "+" or a
 //!   check (`browse_home::ListButton`), only for a service with a my list. `Tab` moves the
 //!   keyboard focus between the buttons (a ring on the focused one); so do `←` `→` on a movie, a
@@ -58,10 +65,10 @@ use std::time::Instant;
 
 // Style constants (colours, font sizes, margins, radii, sizes) live in `theme::detail`.
 use crate::theme::detail::{
-    ep_band, EpBand, ACCENT, BACKDROP_TINT, BADGE_PAD, BADGE_RING, BUTTON_GAP, BUTTON_H, COL_GAP, DIM, EP_BAR_H, EP_BG_CURRENT, EP_ERROR_H, EP_FOCUS_RING, EP_H, EP_HEAD_BOTTOM, EP_HEAD_H, EP_HEAD_TOP, EP_LINE, EP_PAD, EP_PLAY, EP_PLAY_BG, EP_PLAY_FG, EP_PLAY_ICON,
+    ep_band, hero_band, EpBand, Hero, ACCENT, BADGE_PAD, BADGE_RING, BUTTON_GAP, BUTTON_H, CLOSE_BG, CLOSE_BG_HOVER, CLOSE_D, CLOSE_H, CLOSE_ICON, CLOSE_MARGIN, CLOSE_STROKE, CLOSE_W, CLOSE_X, COL_GAP, DIM, EP_BAR_H, EP_BG_CURRENT, EP_ERROR_H, EP_FOCUS_RING, EP_H, EP_HEAD_BOTTOM, EP_HEAD_H, EP_HEAD_TOP, EP_LINE, EP_PAD, EP_PLAY, EP_PLAY_BG, EP_PLAY_FG, EP_PLAY_ICON,
     EP_STATUS_H, EP_SUB, EP_SYNOPSIS_LINE, EP_SYNOPSIS_TOP, EP_TEXT_GAP, EP_TEXT_RIGHT, EP_TITLE_TOP, EP_TRACK, EP_WATCHED, FACT, FACT_GAP, FACT_LINE_GAP, FONT_BADGE, FONT_EP_HEAD, FONT_EP_LEN, FONT_EP_NUM, FONT_EP_SYNOPSIS, FONT_EP_TITLE, FONT_FACT, FONT_HEADING, FONT_PLAY,
-    FONT_PROGRESS, FONT_RIGHT, FONT_SEASON, FONT_STATUS, FONT_SYNOPSIS, FONT_TITLE, HEADER_BG, HEADER_H, HEADER_SHADE, HEADER_SHADE_H, LEFT_COL, MARGIN, PAGE_BOTTOM, PANEL_BG, PANEL_W, PLAY_BG, PLAY_BG_HOVER, PLAY_FG, PLAY_ICON, PLAY_MIN_W, PLAY_PAD, PROGRESS_GAP, PROGRESS_H,
-    PROGRESS_TEXT, PROGRESS_TEXT_GAP, PROGRESS_W, RADIUS_BADGE, RADIUS_BUTTON_FOCUS, RADIUS_EP, RADIUS_HEADER, RADIUS_PANEL, RADIUS_STILL, RIGHT_LINE_GAP, ROUND, ROUND_BG, ROUND_BG_HOVER, ROUND_ICON, ROUND_RING, ROW_BOTTOM, SCRIM, STILL_BG, STILL_SHADE, TRACK,
+    FONT_PROGRESS, FONT_RIGHT, FONT_SEASON, FONT_STATUS, FONT_SYNOPSIS, FONT_TITLE, HERO_BG, HERO_LEFT, HERO_SHADE, LEFT_COL, LOGO_MAX_H, LOGO_W, MARGIN, PAGE_BOTTOM, PANEL_BG, PANEL_TOP, PLAY_BG, PLAY_BG_HOVER, PLAY_FG, PLAY_ICON, PLAY_MIN_W, PLAY_PAD, PROGRESS_GAP, PROGRESS_H,
+    PROGRESS_TEXT, PROGRESS_TEXT_GAP, PROGRESS_W, RADIUS_BADGE, RADIUS_BUTTON_FOCUS, RADIUS_EP, RADIUS_PANEL, RADIUS_STILL, RIGHT_LINE_GAP, ROUND, ROUND_BG, ROUND_BG_HOVER, ROUND_ICON, ROUND_RING, SCRIM, STILL_BG, STILL_SHADE, TITLE_GAP, TRACK,
     FONT_TRAILER_HEADING, FONT_TRAILER_TITLE, TRAILER_COLS, TRAILER_COL_GAP, TRAILER_GAP, TRAILER_H, TRAILER_HEADING_H, TRAILER_ITEM_H, TRAILER_ROW_GAP, TRAILER_SECTION_H, TRAILER_TITLE_GAP, TRAILER_W,
 };
 
@@ -513,7 +520,8 @@ impl Model {
         let n = d.episodes.len();
         let (y0, y1) = match (d.fit.trailer.filter(|_| d.trailer_focus), d.fit.more.filter(|_| d.more_focus)) {
             (Some(t), _) | (None, Some(t)) => t,
-            _ => (0.0, HEADER_H),
+            // The buttons are on the picture: the top.
+            _ => (0.0, 0.0),
         };
         let top = d.fit.line_showing(y0, y1, d.ep_top, n);
         if top != d.ep_top {
@@ -768,6 +776,9 @@ fn draw_trailers(
 pub struct Shown {
     pub list: Option<ListShown>,
     pub layout: Option<String>,
+    /// The kind of title on the picture once the details are loaded (REQ-UX-084): `logo` or
+    /// `text`, for the `[ui] detail title` line.
+    pub title: Option<&'static str>,
     /// A click in this frame moved the page's target (更多): the caller animates to it
     /// (UX-SMOOTH-SCROLL) instead of the jump of a change made outside the input.
     pub smooth: bool,
@@ -813,6 +824,57 @@ fn draw_round(p: &egui::Painter, r: Rect, hovered: bool, check: bool) {
         p.line_segment([c + Vec2::new(-7.0, 0.0), c + Vec2::new(7.0, 0.0)], s);
         p.line_segment([c + Vec2::new(0.0, -7.0), c + Vec2::new(0.0, 7.0)], s);
     }
+}
+
+/// The round close button in `r` (REQ-STY-011 (5), design 1.5): a circle and an X.
+fn draw_close(p: &egui::Painter, r: Rect, hovered: bool) {
+    let c = r.center();
+    p.circle_filled(c, CLOSE_D / 2.0, if hovered { CLOSE_BG_HOVER } else { CLOSE_BG });
+    let s = Stroke::new(CLOSE_STROKE, CLOSE_ICON);
+    p.line_segment([c + Vec2::new(-CLOSE_X, -CLOSE_X), c + Vec2::new(CLOSE_X, CLOSE_X)], s);
+    p.line_segment([c + Vec2::new(-CLOSE_X, CLOSE_X), c + Vec2::new(CLOSE_X, -CLOSE_X)], s);
+}
+
+/// The shade over the lower part of the picture area (design 1.2): the `HERO_SHADE` stops from
+/// its bottom up.
+fn draw_hero_shade(p: &egui::Painter, hero: Rect) {
+    let mut mesh = egui::Mesh::default();
+    for (i, (f, c)) in HERO_SHADE.iter().enumerate() {
+        let y = hero.bottom() - f * hero.height();
+        mesh.colored_vertex(Pos2::new(hero.left(), y), *c);
+        mesh.colored_vertex(Pos2::new(hero.right(), y), *c);
+        if i > 0 {
+            let b = 2 * i as u32;
+            mesh.add_triangle(b - 2, b - 1, b);
+            mesh.add_triangle(b - 1, b + 1, b);
+        }
+    }
+    p.add(mesh);
+}
+
+/// The box of the title logo `img` (REQ-STY-006, design 1.4): from `left`, its bottom at
+/// `bottom`; `LOGO_W` of the panel width wide, as high as the logo's ratio gives, at most
+/// `LOGO_MAX_H` of the picture height (then narrower, same ratio).
+pub fn logo_rect(img: &Image, left: f32, bottom: f32, panel_w: f32, hero_h: f32) -> Rect {
+    let mut w = panel_w * LOGO_W;
+    let mut h = w * img.height.max(1) as f32 / img.width.max(1) as f32;
+    let max_h = hero_h * LOGO_MAX_H;
+    if h > max_h {
+        w *= max_h / h;
+        h = max_h;
+    }
+    Rect::from_min_size(Pos2::new(left, bottom - h), Vec2::new(w, h))
+}
+
+/// The part of `r` an image of `size` takes at its ratio, at the bottom left (a logo whose
+/// picture has another ratio than its data says: not cut, not stretched).
+fn contain(r: Rect, size: [usize; 2]) -> Rect {
+    let (w, h) = (size[0] as f32, size[1] as f32);
+    if w <= 0.0 || h <= 0.0 {
+        return r;
+    }
+    let k = (r.width() / w).min(r.height() / h);
+    Rect::from_min_size(Pos2::new(r.left(), r.bottom() - h * k), Vec2::new(w * k, h * k))
 }
 
 fn rect_text(r: Rect) -> String {
@@ -946,15 +1008,17 @@ struct Page<'a> {
     /// The id of the current episode (REQ-UX-067): its line has a background (REQ-STY-007).
     current: Option<String>,
     band: EpBand,
+    /// Panel and picture area values of the width band (UX-DETAIL-HERO).
+    hero: Hero,
 }
 
 /// The details page as a panel over the page under it (drawn before, in `area`). `tex`: the
 /// texture of an image of a title or an episode (the poster loader of `browse.rs`).
 /// `ep_pos`: the animated scroll position of the page in episode lines (UX-SMOOTH-SCROLL,
-/// UX-DETAIL-EPROWS; `DetailsState::ep_top` is the target). The panel content scrolls; 關閉
-/// Esc stays at the top right (design 4.2).
+/// UX-DETAIL-EPROWS; `DetailsState::ep_top` is the target). The panel content scrolls; the
+/// close button stays at the top right (design 4.2, UX-DETAIL-HERO).
 pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn FnMut(&egui::Context, &TitleKey, &Image) -> Option<egui::TextureId>, ep_pos: f32, drag: &mut EpDrag, now: Instant) -> Shown {
-    let mut shown = Shown { list: None, layout: None, smooth: false };
+    let mut shown = Shown { list: None, layout: None, title: None, smooth: false };
     let Some(d) = m.details.as_ref() else { return shown };
     let page = Page {
         d,
@@ -963,6 +1027,7 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
         episode: m.details_episode(),
         current: m.details_current().map(|e| e.id.clone()),
         band: ep_band(ui.ctx().content_rect().width()),
+        hero: hero_band(ui.ctx().content_rect().width()),
     };
     // The dark layer: a click on it closes the page. The panel takes the clicks on it.
     let mut hit = None;
@@ -970,8 +1035,11 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
     if ui.interact(area, layer_id(), Sense::click()).clicked() {
         hit = Some(Hit::Close);
     }
-    let w = (area.width() - 2.0 * MARGIN).clamp(320.0, PANEL_W);
-    let panel = Rect::from_min_max(Pos2::new(area.center().x - w / 2.0, area.top() + 12.0), Pos2::new(area.center().x + w / 2.0, area.bottom()));
+    // The panel (REQ-STY-006): the band's width, centred, `PANEL_TOP` under the content top.
+    let w = (area.width() - 2.0 * MARGIN).clamp(320.0, page.hero.panel_w);
+    // Whole pixels: the picture shade (a mesh) and the picture then cover the same columns.
+    let left = (area.center().x - w / 2.0).round();
+    let panel = Rect::from_min_max(Pos2::new(left, area.top() + PANEL_TOP), Pos2::new(left + w, area.bottom()));
     ui.interact(panel, panel_id(), Sense::click());
     ui.painter_at(panel).rect_filled(panel, RADIUS_PANEL, PANEL_BG);
     if d.load == Load::Ready {
@@ -982,15 +1050,21 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
     let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(panel));
     cui.set_clip_rect(panel.intersect(ui.clip_rect()));
     let (body_hit, fit) = content(&mut cui, panel, panel.top() - off, &page, tex, drag, &mut shown);
-    if let Some(l) = shown.layout.as_mut() {
-        l.push_str(&format!(" page off={off:.0} max={:.0} content={:.0} view={:.0}", fit.max_off(d.episodes.len()), fit.content(d.episodes.len()), fit.view));
-    }
     // A drag of the page (UX-FLICK-SCROLL) drops the clicks of its content.
     hit = body_hit.filter(|_| drag.clicks).or(hit);
-    // 關閉 Esc last: on top of the content, and it takes the click first.
-    let close = Rect::from_min_size(Pos2::new(panel.right() - 96.0, panel.top() + 12.0), Vec2::new(84.0, 32.0));
-    if ui.put(close, egui::Button::new("關閉 Esc")).clicked() {
+    // The close button last: on top of the content, and it takes the click first. It stays at
+    // the top right (REQ-STY-011 (5), design 1.5).
+    let close = Rect::from_min_size(Pos2::new(panel.right() - CLOSE_MARGIN - CLOSE_W, panel.top() + CLOSE_MARGIN), Vec2::new(CLOSE_W, CLOSE_H));
+    let resp = ui.interact(close, egui::Id::unique("details-close"), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "關閉"));
+    draw_close(ui.painter(), close, resp.hovered());
+    if resp.clicked() {
         hit = Some(Hit::Close);
+    }
+    resp.on_hover_text("關閉");
+    if let Some(l) = shown.layout.as_mut() {
+        l.push_str(&format!(" page off={off:.0} max={:.0} content={:.0} view={:.0}", fit.max_off(d.episodes.len()), fit.content(d.episodes.len()), fit.view));
+        l.push_str(&format!(" panel={} close={}:{CLOSE_D:.0}", rect_text(panel), rect_text(close)));
     }
     if let Some(d) = m.details.as_mut() {
         d.fit = fit;
@@ -1004,38 +1078,63 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
 fn content(ui: &mut egui::Ui, panel: Rect, top: f32, pg: &Page, tex: &mut dyn FnMut(&egui::Context, &TitleKey, &Image) -> Option<egui::TextureId>, drag: &mut EpDrag, shown: &mut Shown) -> (Option<Hit>, PageFit) {
     let d = pg.d;
     let mut hit = None;
-    let mut fit = PageFit { head: HEADER_H, view: panel.height(), tail: 0.0, trailer: None, more: None, about: None };
+    let hero_h = pg.hero.height(panel.width());
+    let mut fit = PageFit { head: hero_h, view: panel.height(), tail: 0.0, trailer: None, more: None, about: None };
     let p = ui.painter().clone();
-    // Header: backdrop, title, progress line, button row.
-    let header = Rect::from_min_size(Pos2::new(panel.left(), top), Vec2::new(panel.width(), HEADER_H));
-    match d.data.as_ref().and_then(|x| x.backdrop.as_ref()).and_then(|bd| tex(ui.ctx(), &d.key, bd)) {
-        Some(t) => p.image(t, header, cover_uv(header), BACKDROP_TINT),
-        None => p.rect_filled(header, RADIUS_HEADER, HEADER_BG),
-    };
-    let bottom = Rect::from_min_max(Pos2::new(header.left(), header.bottom() - HEADER_SHADE_H), header.max);
-    p.rect_filled(bottom, 0.0, HEADER_SHADE);
+    // Picture area (REQ-STY-011, design 1.2): black, the backdrop over it (cover, no tint), the
+    // shade; then the title, the progress line and the button row on it.
+    let header = Rect::from_min_size(Pos2::new(panel.left(), top), Vec2::new(panel.width(), hero_h));
+    let corners = egui::CornerRadius { nw: RADIUS_PANEL as u8, ne: RADIUS_PANEL as u8, sw: 0, se: 0 };
+    p.rect_filled(header, corners, HERO_BG);
+    if let Some(t) = d.data.as_ref().and_then(|x| x.backdrop.as_ref()).and_then(|bd| tex(ui.ctx(), &d.key, bd)) {
+        p.add(egui::epaint::RectShape::filled(header, corners, Color32::WHITE).with_texture(t, cover_uv(header)));
+    }
+    draw_hero_shade(&p, header);
     let left = panel.left() + MARGIN;
     let wrap = (panel.width() - 2.0 * MARGIN).max(200.0);
-    let row_top = header.bottom() - ROW_BOTTOM - BUTTON_H;
+    // On the picture: 48 from the panel's left, the button row `row_bottom` above its bottom.
+    let hl = panel.left() + HERO_LEFT;
+    let row_top = header.bottom() - pg.hero.row_bottom - BUTTON_H;
     // Progress line (REQ-UX-077): bar and minutes, centred on one line above the buttons.
-    let mut title_bottom = row_top - PROGRESS_GAP;
+    let mut title_bottom = row_top - TITLE_GAP;
     let mut layout = vec![format!("[ui] layout details id={}", d.key.id)];
     match &pg.progress {
         Some((f, text)) => {
             let g = p.layout_no_wrap(text.clone(), FontId::proportional(FONT_PROGRESS), PROGRESS_TEXT);
             let cy = row_top - PROGRESS_GAP - g.size().y / 2.0;
-            let track = Rect::from_min_size(Pos2::new(left, cy - PROGRESS_H / 2.0), Vec2::new(PROGRESS_W, PROGRESS_H));
+            let track = Rect::from_min_size(Pos2::new(hl, cy - PROGRESS_H / 2.0), Vec2::new(PROGRESS_W, PROGRESS_H));
             p.rect_filled(track, PROGRESS_H / 2.0, TRACK);
             p.rect_filled(Rect::from_min_size(track.min, Vec2::new(PROGRESS_W * f, PROGRESS_H)), PROGRESS_H / 2.0, ACCENT);
             layout.push(format!("progress={f:.3}:{text} bar={} text_x={:.0}", rect_text(track), track.right() + PROGRESS_TEXT_GAP));
             p.galley(Pos2::new(track.right() + PROGRESS_TEXT_GAP, cy - g.size().y / 2.0), g.clone(), PROGRESS_TEXT);
-            title_bottom = cy - g.size().y / 2.0 - PROGRESS_GAP;
+            title_bottom = cy - g.size().y / 2.0 - TITLE_GAP;
         }
         None => layout.push("progress=-".to_string()),
     }
-    let title = d.data.as_ref().map_or(d.item.title.clone(), |x| x.title.clone());
-    let g = p.layout(title, FontId::proportional(FONT_TITLE), Color32::WHITE, wrap);
-    p.galley(Pos2::new(left, title_bottom - g.size().y), g, Color32::WHITE);
+    // The title (REQ-UX-084, design 1.4): the logo when the details have one, else text.
+    let logo = d.data.as_ref().and_then(|x| x.extra.logo.as_ref());
+    let title_rect = match logo {
+        Some(img) => {
+            let r = logo_rect(img, hl, title_bottom, panel.width(), hero_h);
+            if let Some(t) = tex(ui.ctx(), &d.key, img) {
+                let size = ui.ctx().tex_manager().read().meta(t).map(|m| m.resolution);
+                p.image(t, size.map_or(r, |s| contain(r, s)), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+            }
+            r
+        }
+        None => {
+            let title = d.data.as_ref().map_or(d.item.title.clone(), |x| x.title.clone());
+            let g = p.layout(title, FontId::proportional(FONT_TITLE), Color32::WHITE, (panel.width() - 2.0 * HERO_LEFT).max(200.0));
+            let r = Rect::from_min_size(Pos2::new(hl, title_bottom - g.size().y), g.size());
+            p.galley(r.min, g, Color32::WHITE);
+            r
+        }
+    };
+    let kind = if logo.is_some() { "logo" } else { "text" };
+    if d.load == Load::Ready && d.data.is_some() {
+        shown.title = Some(kind);
+    }
+    layout.push(format!("hero={} hero_band={} hero_title={kind}:{}", rect_text(header), if pg.hero.wide { "wide" } else { "narrow" }, rect_text(title_rect)));
     if d.load == Load::Ready {
         // Button row (REQ-UX-079): play, then the round buttons the service has. No key hints
         // (REQ-UX-083): the keys are in `docs/usage.md` 4.13.
@@ -1047,7 +1146,7 @@ fn content(ui: &mut egui::Ui, panel: Rect, top: f32, pg: &Page, tex: &mut dyn Fn
         let lg = p.layout_no_wrap(label, FontId::proportional(FONT_PLAY), PLAY_FG);
         let play_w = (PLAY_PAD + PLAY_ICON + BUTTON_GAP + lg.size().x + PLAY_PAD).max(PLAY_MIN_W);
         let kinds = row_buttons(pg.list.is_some(), RATE);
-        let rects = row_rects(left, row_top, play_w, &kinds);
+        let rects = row_rects(hl, row_top, play_w, &kinds);
         let focus = if d.list_focus { RowButton::MyList } else { RowButton::Play };
         let mut parts = Vec::new();
         for (k, r) in kinds.iter().zip(&rects) {
@@ -1760,6 +1859,135 @@ mod tests {
         line.split(' ').find_map(|w| w.strip_prefix(key)).unwrap_or_else(|| panic!("no {key} in {line}"))
     }
 
+    /// The rectangle of a layout value `x,y,w,h` (anything after a `:` is dropped).
+    fn layout_rect(v: &str) -> Rect {
+        let n: Vec<f32> = v.split(':').next().unwrap().split(',').map(|x| x.parse().unwrap()).collect();
+        Rect::from_min_size(Pos2::new(n[0], n[1]), Vec2::new(n[2], n[3]))
+    }
+
+    /// The centre of the close button (UX-DETAIL-HERO) on a 1280x720 screen.
+    fn close_at(ctx: &egui::Context, m: &mut Model, t: Instant) -> Pos2 {
+        let (_, _, line) = frame_at(ctx, m, Vec2::new(1280.0, 720.0), t);
+        layout_rect(field(&line, "close=")).center()
+    }
+
+    /// The fixture of UX-DETAIL-HERO (`titles-ux-hero.json`): 89901 a movie with a title logo,
+    /// no progress; 89902 a show with a title logo and a current episode at 15 of 45 minutes;
+    /// 89903 a movie without a logo, 30 of 90 minutes.
+    fn hero_title(f: &FakeSource, id: &str) -> TitleRef {
+        f.search("上方大圖", 0).unwrap().items.into_iter().find(|t| t.id == id).unwrap()
+    }
+
+    /// One frame of the details page on a `size` screen: the layout line and the title kind.
+    fn hero_frame(ctx: &egui::Context, m: &mut Model, size: Vec2, t: Instant) -> (String, Option<&'static str>) {
+        let screen = Rect::from_min_size(Pos2::ZERO, size);
+        let (mut layout, mut kind) = (String::new(), None);
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                let shown = draw_details(ui, screen, m, &mut |_, _, _| None, 0.0, &mut EpDrag { clicks: true, ..Default::default() }, t);
+                (layout, kind) = (shown.layout.unwrap_or_default(), shown.title);
+            });
+            out.textures_delta.clear();
+        }
+        (layout, kind)
+    }
+
+    /// REQ-STY-006 (1) to (3), REQ-STY-011 (1) to (5), REQ-UX-084 (1), (2) (UX-DETAIL-HERO): the
+    /// panel, the picture area, the title logo or text, the buttons and the close button, narrow
+    /// and wide. Within ±2 px of the web client's values.
+    #[test]
+    fn hero_layout() {
+        let f = fake();
+        let (mut m, t) = ready(&f, ServiceId::Netflix);
+        let ctx = egui::Context::default();
+        let near = |a: f32, b: f32| (a - b).abs() <= 2.0;
+        // (window, panel width, picture height, logo width, row bottom)
+        for (size, band, pw, ph, lw, rb) in [(Vec2::new(1248.0, 720.0), "narrow", 850.0, 479.0, 340.0, 64.0), (Vec2::new(1280.0, 720.0), "wide", 917.0, 517.0, 366.8, 66.0), (Vec2::new(1888.0, 951.0), "wide", 917.0, 517.0, 366.8, 66.0)] {
+            let mut play_bottom = Vec::new();
+            for (id, kind, progress) in [("89901", "logo", false), ("89902", "logo", true), ("89903", "text", true)] {
+                m.open_details(ServiceId::Netflix, hero_title(&f, id), t);
+                settle(&mut m, &f, t);
+                let (line, shown) = hero_frame(&ctx, &mut m, size, t);
+                let ctx_line = format!("{id} {size:?}: {line}");
+                assert_eq!(shown, Some(kind), "{ctx_line}");
+                assert_eq!(field(&line, "hero_band="), band, "{ctx_line}");
+                // REQ-STY-006 (1): the panel width, centred, 32 under the top.
+                let panel = layout_rect(field(&line, "panel="));
+                assert!(near(panel.width(), pw) && near(panel.left(), size.x - panel.right()) && near(panel.top(), 32.0), "panel {ctx_line}");
+                // REQ-STY-011 (1), (3): the picture area at the panel top, its size.
+                let hero = layout_rect(field(&line, "hero="));
+                assert!(near(hero.width(), pw) && near(hero.height(), ph) && near(hero.top(), panel.top()), "hero {ctx_line}");
+                // REQ-STY-006 (3), REQ-STY-011 (2): the title on the picture, 48 from the left; a
+                // logo 40 % of the panel width.
+                let title = field(&line, "hero_title=");
+                assert!(title.starts_with(&format!("{kind}:")), "{ctx_line}");
+                let tr = layout_rect(title.split_once(':').unwrap().1);
+                assert!(near(tr.left(), panel.left() + 48.0) && hero.contains_rect(tr), "title {ctx_line}");
+                if kind == "logo" {
+                    assert!(near(tr.width(), lw) && near(tr.height(), lw * 160.0 / 600.0), "logo {ctx_line}");
+                }
+                // REQ-STY-011 (2): play 48 from the left, its bottom 64 or 66 above the picture's.
+                let play = layout_rect(field(&line, "buttons=").split(';').next().unwrap().strip_prefix("play:").unwrap());
+                assert!(near(play.left(), panel.left() + 48.0) && near(hero.bottom() - play.bottom(), rb) && hero.contains_rect(play), "play {ctx_line}");
+                // REQ-UX-077: the progress bar on the picture, between the title and the buttons.
+                if progress {
+                    let bar = layout_rect(field(&line, "bar="));
+                    assert!(hero.contains_rect(bar) && bar.top() > tr.bottom() && bar.bottom() < play.top(), "bar {ctx_line}");
+                } else {
+                    assert_eq!(field(&line, "progress="), "-", "{ctx_line}");
+                    assert!(near(play.top() - tr.bottom(), 24.0), "title 24 above the buttons: {ctx_line}");
+                }
+                play_bottom.push(play.bottom());
+                // REQ-STY-011 (5): the close button 36x40, 16 from the panel's top and right.
+                let close = layout_rect(field(&line, "close="));
+                assert!(near(close.width(), 36.0) && near(close.height(), 40.0) && near(close.top() - panel.top(), 16.0) && near(panel.right() - close.right(), 16.0), "close {ctx_line}");
+                m.back(t);
+            }
+            // REQ-STY-011 (4): the same button place with and without progress.
+            assert!(play_bottom.windows(2).all(|w| near(w[0], w[1])), "{play_bottom:?}");
+        }
+    }
+
+    /// REQ-STY-011 (5), REQ-UX-083: no 關閉 or Esc text on the page; a click on the round close
+    /// button and `Esc` both close it.
+    #[test]
+    fn hero_close_button() {
+        let f = fake();
+        let (mut m, t) = ready(&f, ServiceId::Netflix);
+        let ctx = egui::Context::default();
+        m.open_details(ServiceId::Netflix, hero_title(&f, "89902"), t);
+        settle(&mut m, &f, t);
+        let (texts, _, _) = frame_at(&ctx, &mut m, Vec2::new(1280.0, 720.0), t);
+        assert!(!texts.iter().any(|(s, _)| s.contains("關閉") || s.contains("Esc")), "{texts:?}");
+        let close = close_at(&ctx, &mut m, t);
+        click(&ctx, &mut m, close, t);
+        assert_eq!((m.page(), m.play.as_ref()), (PageKind::Home, None));
+        m.open_details(ServiceId::Netflix, hero_title(&f, "89902"), t);
+        settle(&mut m, &f, t);
+        m.back(t);
+        assert_eq!(m.page(), PageKind::Home, "Esc");
+    }
+
+    /// REQ-UX-084 (design 1.4): the logo box is 40 % of the panel wide at the logo's ratio; a tall
+    /// logo is at most 40 % of the picture high, narrower at the same ratio. The fake reads the
+    /// logo field; a title without one has none.
+    #[test]
+    fn hero_logo_box() {
+        use crate::theme::detail::{hero_band, HERO_NARROW, HERO_WIDE};
+        assert_eq!((HERO_NARROW.height(HERO_NARROW.panel_w), HERO_WIDE.height(HERO_WIDE.panel_w)), (HERO_NARROW.h, HERO_WIDE.h));
+        assert_eq!((hero_band(1279.0), hero_band(1280.0), hero_band(1600.0)), (HERO_NARROW, HERO_WIDE, HERO_WIDE));
+        let img = |w, h| Image { url: String::new(), width: w, height: h };
+        let r = logo_rect(&img(600, 160), 48.0, 300.0, 850.0, 479.0);
+        assert_eq!((r.left(), r.bottom(), r.width()), (48.0, 300.0, 340.0));
+        assert!((r.height() - 340.0 * 160.0 / 600.0).abs() < 0.01, "{r:?}");
+        let r = logo_rect(&img(400, 400), 48.0, 300.0, 850.0, 479.0);
+        assert!((r.height() - 479.0 * 0.4).abs() < 0.01 && (r.width() - r.height()).abs() < 0.01, "{r:?}");
+        let f = fake();
+        let logo = |id: &str| f.details(&hero_title(&f, id).id).unwrap().extra.logo;
+        assert!(logo("89901").is_some_and(|l| l.url.ends_with("logos/l0.png") && (l.width, l.height) == (600, 160)));
+        assert!(logo("89902").is_some() && logo("89903").is_none());
+    }
+
     /// REQ-STY-007 (2), (4): lines of 136 with no space, only the current episode's line has a
     /// background, the bar on the episode with a bookmark; the narrow and wide values.
     /// REQ-UX-083 (1): no key hint text on the page.
@@ -1770,7 +1998,8 @@ mod tests {
         m.open_details(ServiceId::Netflix, eprows_title(&f, "89601"), t);
         settle(&mut m, &f, t);
         let ctx = egui::Context::default();
-        for (size, band, still) in [(Vec2::new(1888.0, 951.0), "wide", "142x80"), (Vec2::new(1248.0, 591.0), "narrow", "130x73")] {
+        // The picture is 16:9 (UX-DETAIL-HERO): a taller window shows the lines at the page top.
+        for (size, band, still) in [(Vec2::new(1888.0, 1200.0), "wide", "142x80"), (Vec2::new(1248.0, 1000.0), "narrow", "130x73")] {
             frame_at(&ctx, &mut m, size, t);
             let (texts, _, line) = frame_at(&ctx, &mut m, size, t);
             assert_eq!(field(&line, "band="), band);
@@ -1890,7 +2119,7 @@ mod tests {
         m.open_details(ServiceId::Netflix, eprows_title(&f, "89601"), t);
         settle(&mut m, &f, t);
         let ctx = egui::Context::default();
-        let size = Vec2::new(1280.0, 720.0);
+        let size = Vec2::new(1280.0, 1080.0);
         frame_at(&ctx, &mut m, size, t);
         let (_, drag, _) = frame_at(&ctx, &mut m, size, t);
         assert_eq!(drag.focus.map(|f| f.0), Some(1), "the pick (current episode 2) has the focus");
@@ -1909,7 +2138,7 @@ mod tests {
         let (mut m, t) = ready(&f, ServiceId::Netflix);
         open(&mut m, &f, "89203", t);
         let ctx = egui::Context::default();
-        let size = Vec2::new(1280.0, 720.0);
+        let size = Vec2::new(1280.0, 1080.0);
         frame_at(&ctx, &mut m, size, t);
         assert_eq!(m.details.as_ref().unwrap().ep_top, 0, "the page opens at its top");
         for _ in 0..2 {
@@ -1929,6 +2158,35 @@ mod tests {
         assert!(d.ep_top <= d.fit.heading_line(), "{} {}", d.ep_top, d.fit.heading_line());
     }
 
+    /// Design 4.4 at 720 high (PR #432 review N1): the picture fills the top, no whole episode
+    /// line shows at the page top; `↓` twice scrolls the page so that the focused line is in
+    /// view. 608 is the app's page height at 720 (720 less the top bar of 80, less 32).
+    #[test]
+    fn focus_scrolls_page_720() {
+        for h in [720.0, 608.0] {
+            let f = fake();
+            let (mut m, t) = ready(&f, ServiceId::Netflix);
+            open(&mut m, &f, "89203", t);
+            let ctx = egui::Context::default();
+            let size = Vec2::new(1280.0, h);
+            frame_at(&ctx, &mut m, size, t);
+            let d = m.details.as_ref().unwrap();
+            assert_eq!(d.ep_top, 0, "{h}: the page opens at its top");
+            for _ in 0..2 {
+                m.move_focus(Dir::Down, t);
+            }
+            let d = m.details.as_ref().unwrap();
+            assert_eq!(d.ep_focus, 4, "{h}");
+            let view = d.fit.rows_in_view(d.ep_top, d.episodes.len());
+            assert!(view.is_some_and(|(a, b)| a <= 4 && 4 <= b), "{h}: {view:?} top={}", d.ep_top);
+            // The drawn page agrees: the focused line is on the screen.
+            frame_at(&ctx, &mut m, size, t);
+            let (_, drag, line) = frame_at(&ctx, &mut m, size, t);
+            let focus = drag.focus.unwrap_or_else(|| panic!("{h}: a focused line: {line}"));
+            assert!(focus.0 == 4 && focus.1.top() >= 0.0 && focus.1.bottom() <= h, "{h}: {focus:?} {line}");
+        }
+    }
+
     /// The center of the round 我的清單 button of one frame (it has an icon, no text; UX-DETAIL-FILL).
     fn list_at(ctx: &egui::Context, m: &mut Model, t: Instant) -> Pos2 {
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
@@ -1939,11 +2197,6 @@ mod tests {
         });
         out.textures_delta.clear();
         at.expect("a 我的清單 button")
-    }
-
-    /// The center of the drawn text `text` (a button's label is in its middle).
-    fn text_at(texts: &[(String, Rect)], text: &str) -> Pos2 {
-        texts.iter().find(|(s, _)| s == text).unwrap_or_else(|| panic!("no {text} in {texts:?}")).1.center()
     }
 
     /// A mouse click at `pos`: move, press, release (one frame each).
@@ -1972,9 +2225,10 @@ mod tests {
         assert_eq!(m.page(), PageKind::Details);
         let ctx = egui::Context::default();
         frame(&ctx, &mut m, Vec::new(), t);
-        // The panel is 1000 wide, in the middle: x 140 to 1140, from y 12. Its right edge under
-        // the header (220 high): a click on the panel, not on a button or an episode.
-        click(&ctx, &mut m, Pos2::new(1130.0, 260.0), t);
+        // The panel is 917 wide, in the middle: x 182 to 1099, from y 32; the picture (it
+        // plays) ends at y 549. Its right padding under the picture: a click on the panel, not on
+        // the picture, a button or an episode.
+        click(&ctx, &mut m, Pos2::new(1090.0, 600.0), t);
         assert_eq!(m.page(), PageKind::Details, "a click on the panel keeps the page");
         assert_eq!(m.play, None);
         // Left of the panel: the dark layer.
@@ -2161,7 +2415,7 @@ mod tests {
         assert!(!m.details.as_ref().unwrap().list_focus);
     }
 
-    /// DEF-PLAY-DIRECT-EDGES N2: 關閉 Esc and 我的清單 are on the picture at the top (it plays,
+    /// DEF-PLAY-DIRECT-EDGES N2: the close button and 我的清單 are on the picture at the top (it plays,
     /// UX-CLICK-PLAY). A click on them does what the button does, and nothing plays.
     #[test]
     fn buttons_on_picture_do_not_play() {
@@ -2174,18 +2428,18 @@ mod tests {
         settle(&mut m, &f, t);
         assert!(button(m.details.as_ref().unwrap()).1, "the picture takes clicks");
         let ctx = egui::Context::default();
-        let texts = frame(&ctx, &mut m, Vec::new(), t);
-        let header = Rect::from_min_size(Pos2::new(140.0, 12.0), Vec2::new(1000.0, crate::theme::detail::HEADER_H));
-        let (list, close) = (list_at(&ctx, &mut m, t), text_at(&texts, "關閉 Esc"));
+        let (_, _, line) = frame_at(&ctx, &mut m, Vec2::new(1280.0, 720.0), t);
+        let header = layout_rect(field(&line, "hero="));
+        let (list, close) = (list_at(&ctx, &mut m, t), close_at(&ctx, &mut m, t));
         assert!(header.contains(list) && header.contains(close), "both on the picture: {list:?} {close:?}");
         // 我的清單: one list request, the page stays.
         click(&ctx, &mut m, list, t);
         assert!(matches!(m.out.as_slice(), [(crate::browse::Job::List { add: true, .. }, _)]), "{:?}", m.out);
         assert_eq!((m.page(), m.play.as_ref()), (PageKind::Details, None));
         settle(&mut m, &f, t);
-        // 關閉 Esc: back on the home page.
-        let texts = frame(&ctx, &mut m, Vec::new(), t);
-        click(&ctx, &mut m, text_at(&texts, "關閉 Esc"), t);
+        // The close button: back on the home page.
+        let close = close_at(&ctx, &mut m, t);
+        click(&ctx, &mut m, close, t);
         assert_eq!((m.page(), m.play.as_ref()), (PageKind::Home, None));
         assert!(!m.logs.iter().any(|l| l.contains("play request") || l.contains("details picture")), "{:?}", m.logs);
     }

@@ -3,18 +3,24 @@
 mod commands;
 
 fn main() -> anyhow::Result<()> {
-    // Windows: build only (PUB-REPO). Only the help runs; no login data or private files.
-    #[cfg(windows)]
-    if !matches!(std::env::args().nth(1).as_deref(), Some("--help" | "-h" | "help")) {
-        eprintln!("此平台不支援");
-        std::process::exit(1);
-    }
-    // First, while main is the only thread: it sets a Vulkan loader variable (TD-PSS-VULKAN).
-    omniplay::gpu_select::init();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     // `--sub-twterms on|off` (REQ-PLAY-059) and `--sub-twterms-log` (REQ-PLAY-064) work with
-    // every command.
+    // every command. It only parses: no thread, no file.
     omniplay::subs_twterms::init(&mut args);
+    // Windows (REQ-XPL-030, REQ-XPL-025): the command gate on the same `args` as the dispatch
+    // below; `browse` checks its parsed `--fake` itself.
+    #[cfg(windows)]
+    if !omniplay::platform::windows::supported(&args) {
+        eprintln!("{}", omniplay::platform::windows::NOT_SUPPORTED);
+        std::process::exit(1);
+    }
+    if args.first().map(String::as_str) == Some("--version") {
+        // The commit tells the artifacts apart (X1-WIN-M1).
+        println!("omniplay {} ({})", env!("CARGO_PKG_VERSION"), env!("OMNIPLAY_COMMIT"));
+        return Ok(());
+    }
+    // Before any thread starts: it sets a Vulkan loader variable (TD-PSS-VULKAN).
+    omniplay::gpu_select::init();
     match args.split_first() {
         None => commands::run("browse", &[]),
         Some((cmd, _)) if matches!(cmd.as_str(), "--help" | "-h" | "help") => commands::run("help", &[]),

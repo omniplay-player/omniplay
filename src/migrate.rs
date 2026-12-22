@@ -25,7 +25,8 @@ pub struct Paths {
     pub data: PathBuf,
 }
 
-/// Base directories: `$XDG_CONFIG_HOME` and `$XDG_DATA_HOME` with their `$HOME` defaults.
+/// Base directories (`crate::platform`): Linux `$XDG_CONFIG_HOME` and `$XDG_DATA_HOME` with
+/// their `$HOME` defaults; Windows `%APPDATA%` and `%LOCALAPPDATA%` (REQ-XPL-030).
 #[derive(Clone, Debug)]
 pub struct Bases {
     pub config_home: PathBuf,
@@ -34,11 +35,7 @@ pub struct Bases {
 
 impl Bases {
     pub fn from_env() -> Self {
-        let home = || PathBuf::from(std::env::var_os("HOME").expect("HOME is not set"));
-        let xdg = |var: &str, dflt: &str| {
-            std::env::var_os(var).filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| home().join(dflt))
-        };
-        Bases { config_home: xdg("XDG_CONFIG_HOME", ".config"), data_home: xdg("XDG_DATA_HOME", ".local/share") }
+        Bases { config_home: crate::platform::config_home(), data_home: crate::platform::data_home() }
     }
 }
 

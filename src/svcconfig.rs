@@ -65,7 +65,7 @@ impl ServicesConfig {
             let _ = std::fs::remove_file(&tmp);
         }
         r?;
-        std::fs::File::open(dir)?.sync_all()
+        crate::platform::sync_dir(dir)
     }
 
     /// Create `tmp` (0600, must not exist), write `v`, flush to disk.

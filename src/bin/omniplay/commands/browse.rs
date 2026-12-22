@@ -45,26 +45,43 @@ use std::time::{Duration, Instant, SystemTime};
 const USAGE: &str = "usage: omniplay browse [--fake <dir> [--fake-delay-ms <n>] [--fake-fail [<service>.]<op>:<from_s>:<to_s>]...] [--cache-dir <dir>] [--sub-bg-opacity <0-100>]\n\
   --fake-fail ops: home row details seasons episodes search continue all; services: netflix (default) disney";
 
-pub fn run(args: &[String]) -> Result<()> {
-    omniplay::netinject::init();
-    let t0 = Instant::now();
-    let delay = netdelay::from_env();
-    let mut fake: Option<PathBuf> = None;
-    let mut fake_delay: Option<u64> = None;
-    let mut fails = Vec::new();
-    let mut cache_dir: Option<PathBuf> = None;
-    let mut opacity: Option<String> = None;
+/// The options of `browse`, as parsed.
+struct Args {
+    fake: Option<PathBuf>,
+    fake_delay: Option<u64>,
+    fails: Vec<FakeFail>,
+    cache_dir: Option<PathBuf>,
+    opacity: Option<String>,
+}
+
+fn parse(args: &[String]) -> Result<Args> {
+    let mut p = Args { fake: None, fake_delay: None, fails: Vec::new(), cache_dir: None, opacity: None };
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut val = || it.next().ok_or_else(|| anyhow!("{a} needs a value\n{USAGE}"));
         match a.as_str() {
-            "--fake" => fake = Some(PathBuf::from(val()?)),
-            "--fake-delay-ms" => fake_delay = Some(val()?.parse().context("--fake-delay-ms")?),
-            "--fake-fail" => fails.push(FakeFail::parse(val()?)?),
-            "--cache-dir" => cache_dir = Some(PathBuf::from(val()?)),
-            "--sub-bg-opacity" => opacity = Some(val()?.clone()),
+            "--fake" => p.fake = Some(PathBuf::from(val()?)),
+            "--fake-delay-ms" => p.fake_delay = Some(val()?.parse().context("--fake-delay-ms")?),
+            "--fake-fail" => p.fails.push(FakeFail::parse(val()?)?),
+            "--cache-dir" => p.cache_dir = Some(PathBuf::from(val()?)),
+            "--sub-bg-opacity" => p.opacity = Some(val()?.clone()),
             _ => bail!("unknown option {a}\n{USAGE}"),
         }
+    }
+    Ok(p)
+}
+
+pub fn run(args: &[String]) -> Result<()> {
+    omniplay::netinject::init();
+    let t0 = Instant::now();
+    let delay = netdelay::from_env();
+    let Args { fake, fake_delay, fails, cache_dir, opacity } = parse(args)?;
+    // Windows (REQ-XPL-025): only fake data mode, decided on the parsed `--fake`, before any
+    // network or CDM use.
+    #[cfg(windows)]
+    if !omniplay::platform::windows::browse_supported(fake.as_deref()) {
+        eprintln!("{}", omniplay::platform::windows::NOT_SUPPORTED);
+        std::process::exit(1);
     }
     let opacity = omniplay::subs_render::bg_opacity(opacity.as_deref());
     // Fake data mode (REQ-CLI-063): catalog and poster caches under `omniplay/fake/`.
@@ -688,6 +705,68 @@ fn disney_connect(login: &Path) -> Result<DisneyCatalog> {
 mod tests {
     use super::*;
     use omniplay::disney_auth::{Secret, Tokens};
+    use omniplay::platform::windows;
+
+    /// The Windows gates in the order of the program, without running anything: main takes the
+    /// `--sub-twterms` options (`subs_twterms::init`), checks the command name
+    /// (`windows::supported`) and dispatches as `main`; `browse` then checks its parsed `--fake`
+    /// (`windows::browse_supported`). True: the command would run. A parse error stops `browse`
+    /// before any request, so it counts as not run.
+    fn windows_runs(argv: &[&str]) -> bool {
+        let mut a: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+        omniplay::subs_twterms::init(&mut a);
+        if !windows::supported(&a) {
+            return false;
+        }
+        let browse_args = match a.split_first() {
+            None => &[][..],
+            Some((c, _)) if matches!(c.as_str(), "--version" | "--help" | "-h" | "help") => return true,
+            Some((c, rest)) if c == "browse" => rest,
+            Some((c, _)) if c.starts_with('-') => &a[..],
+            Some(_) => return true,
+        };
+        parse(browse_args).is_ok_and(|p| windows::browse_supported(p.fake.as_deref()))
+    }
+
+    #[test]
+    fn windows_gate_review_cases() {
+        // PR #445 review F1: each one reached the services before.
+        for argv in [
+            &["browse", "--cache-dir", "--fake"][..],
+            &["browse", "--sub-bg-opacity", "--fake"],
+            &["--sub-twterms", "--fake"],
+            &["--sub-twterms", "on", "catalog", "home", "--fake"],
+        ] {
+            assert!(!windows_runs(argv), "{argv:?}");
+        }
+        // The parse result, not the text: `--fake` there is an option value.
+        assert!(parse(&["--cache-dir".into(), "--fake".into()]).unwrap().fake.is_none());
+    }
+
+    #[test]
+    fn windows_gate_runs() {
+        for argv in [
+            &["--version"][..],
+            &["--help"],
+            &["browse", "--fake", "tests/fixtures/browse"],
+            &["--fake", "tests/fixtures/browse"],
+            &["--sub-twterms", "on", "browse", "--fake", "tests/fixtures/browse"],
+            &["browse", "--cache-dir", "c", "--fake", "tests/fixtures/browse"],
+            &["test-play", "20"],
+        ] {
+            assert!(windows_runs(argv), "{argv:?}");
+        }
+        for argv in [
+            &[][..],
+            &["browse"],
+            &["browse", "--cache-dir", "c"],
+            &["login", "netflix"],
+            &["play", "--fake", "80000000"],
+            &["test-poster", "https://example.com/a.jpg"],
+        ] {
+            assert!(!windows_runs(argv), "{argv:?}");
+        }
+    }
     use omniplay::disney_play::{PlayError, Request};
     use omniplay::hls;
     use std::collections::VecDeque;

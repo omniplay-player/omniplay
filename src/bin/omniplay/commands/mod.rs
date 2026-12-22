@@ -5,6 +5,7 @@ mod browse;
 mod catalog;
 mod disney_open;
 mod login;
+mod mfprobe;
 mod play;
 mod test_audio;
 mod test_hls;
@@ -28,6 +29,7 @@ const USER: &[(&str, Run, &str)] = &[
 /// Development commands: second part of the help.
 const DEV: &[(&str, Run, &str)] = &[
     ("catalog", catalog::run, "<home|details|seasons|episodes|search|continue> [args]  Netflix catalog (B1)"),
+    ("mfprobe", mfprobe::run, "[secs] [--sl 2000|3000]  Windows: PlayReady test content via Media Engine, MSE, EME (REQ-XPL-031)"),
     ("test-audio", test_audio::run, "[secs]  Sintel audio: CDM decrypt -> libav AAC -> cpal"),
     ("test-hls", test_hls::run, "<cenc|cbcs> [secs]  public HLS test content (Angel One cenc, Axinom cbcs): playlists, segments, CDM"),
     ("test-index", test_index::run, "<video|audio> [n]  Sintel seek index: sidx, Range download, tfdt check"),
@@ -100,7 +102,7 @@ mod tests {
             assert!(user.contains(&format!("  {n} ")), "{n}");
         }
         assert!(!user.contains("test-") && !user.contains("catalog"));
-        assert!(DEV.iter().all(|(n, _, _)| n.starts_with("test-") || *n == "catalog"));
+        assert!(DEV.iter().all(|(n, _, _)| n.starts_with("test-") || matches!(*n, "catalog" | "mfprobe")));
         assert!(DEV.iter().all(|(n, _, _)| dev.contains(&format!("  {n} "))));
         // REQ-DSN-033: `omniplay login --help` lists `--from-browser`.
         assert!(user.contains("--from-browser"));

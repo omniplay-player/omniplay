@@ -68,12 +68,9 @@ fn fake_dirs(b: &crate::migrate::Bases, cache_home: &std::path::Path) -> StateDi
     }
 }
 
-/// `$XDG_CACHE_HOME`, else `$HOME/.cache`.
+/// Linux `$XDG_CACHE_HOME`, else `$HOME/.cache`; Windows `%LOCALAPPDATA%` (`crate::platform`).
 fn cache_home() -> PathBuf {
-    std::env::var_os("XDG_CACHE_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache"))
+    crate::platform::cache_home()
 }
 
 /// Disney+ login data directory: `$XDG_CONFIG_HOME/omniplay/disney` (D1-LOGIN, REQ-DSN-030).

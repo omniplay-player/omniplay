@@ -62,7 +62,24 @@ pub struct Sample<'a> {
     pub scheme: Scheme,
 }
 
-unsafe extern "C" {
+/// The functions of `cdm/shim.cpp`. Windows does not build it (REQ-XPL-030): there each one is
+/// a stub that only exits with the no-CDM error, because `Cdm::load` exits before any call.
+macro_rules! shim {
+    ($(fn $name:ident($($arg:ident: $ty:ty),* $(,)?) $(-> $ret:ty)?;)*) => {
+        #[cfg(not(windows))]
+        unsafe extern "C" {
+            $(fn $name($($arg: $ty),*) $(-> $ret)?;)*
+        }
+        $(
+            #[cfg(windows)]
+            unsafe extern "C" fn $name($(_: $ty),*) $(-> $ret)? {
+                crate::platform::windows::no_cdm()
+            }
+        )*
+    };
+}
+
+shim! {
     fn nf_cdm_create(create: *mut c_void, cb: HostCb, dir: *const i8) -> *mut c_void;
     fn nf_cdm_initialize(h: *mut c_void, distinctive: bool, persistent: bool);
     fn nf_cdm_set_server_cert(h: *mut c_void, pid: u32, d: *const u8, n: u32);
@@ -248,7 +265,11 @@ pub const MSG_LICENSE_REQUEST: u32 = 0;
 pub const MSG_INDIVIDUALIZATION: u32 = 3;
 
 impl Cdm {
+    #[cfg_attr(windows, allow(unreachable_code, unused_variables))]
     pub fn load(path: &str, storage_dir: &Path) -> Result<Self> {
+        // Windows: no Widevine CDM path (REQ-XPL-030): 1 error line, exit 1, no libav (decision 54).
+        #[cfg(windows)]
+        crate::platform::windows::no_cdm();
         std::fs::create_dir_all(storage_dir)?;
         let state: Arc<Shared> = Arc::new(Mutex::new(State::default()));
         unsafe {

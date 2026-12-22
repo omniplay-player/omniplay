@@ -30,7 +30,6 @@ eframe = { version = "0.38.0", default-features = false, features = ["default_fo
 flate2 = "1.1.11"
 hmac = "0.12"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
-libc = "0.2.191"
 libloading = "0.9.1"
 pkcs8 = { version = "0.10", features = ["alloc", "pem"] }
 prost = "0.14.6"
@@ -45,6 +44,31 @@ sha2 = "0.10"
 spki = { version = "0.7", features = ["alloc"] }
 ureq = "2"
 url = "2.5.9"
+
+# Unix only: the Windows build has no `libc::` call (REQ-XPL-030).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+
+# Windows only: path B player `platform::windows::mfplay` (X1-windows-mfprobe, REQ-XPL-031).
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Direct3D",
+  "Win32_Graphics_Direct3D11",
+  "Win32_Graphics_DirectComposition",
+  "Win32_Graphics_Dxgi",
+  "Win32_Graphics_Dxgi_Common",
+  "Win32_Graphics_Gdi",
+  "Win32_Media_MediaFoundation",
+  "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Variant",
+  "Win32_UI_Shell_PropertiesSystem",
+  "Win32_UI_WindowsAndMessaging",
+] }
+# The `#[implement]` macro of `windows` names this crate.
+windows-core = "0.62.2"
 
 # Used only by `omniplay-ytbg` (feature `ytbg`).
 [target.'cfg(target_os = "linux")'.dependencies]

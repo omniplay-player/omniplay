@@ -199,6 +199,9 @@ pub struct ScrollAnim {
     began: Option<Instant>,
     /// A fling (`docs/design/UX-FLICK-SCROLL.md` section 3): a press or a key stops it.
     fling: bool,
+    /// The wheel inertia goes on from a fling of a drag or the touchpad (`wheel_to`): it is still
+    /// that fling for a press (`origin`, DEF-FLING-CLICK).
+    drag: bool,
     /// A `scroll_to` movement: on this curve, not on the ease-out curve.
     smooth: Option<Smooth>,
 }
@@ -212,7 +215,7 @@ impl Default for ScrollAnim {
 impl ScrollAnim {
     /// At `pos`, no animation.
     pub const fn at(pos: f32) -> Self {
-        ScrollAnim { from: pos, to: pos, start: None, dur: Duration::ZERO, began: None, fling: false, smooth: None }
+        ScrollAnim { from: pos, to: pos, start: None, dur: Duration::ZERO, began: None, fling: false, drag: false, smooth: None }
     }
 
     pub fn target(&self) -> f32 {
@@ -295,7 +298,7 @@ impl ScrollAnim {
         }
         let mut m = Smooth { s, sv, p, pv, parts, acc, w, step, end: Duration::ZERO, wheel: false };
         m.end = m.end_time(to64);
-        *self = ScrollAnim { from: pos, to, start: Some(now), dur, began: began.or(Some(now)), fling: false, smooth: Some(m) };
+        *self = ScrollAnim { from: pos, to, start: Some(now), dur, began: began.or(Some(now)), fling: false, drag: false, smooth: Some(m) };
     }
 
     /// The guide's position and speed at `now` (units, units/s), for the wheel. Not on the
@@ -344,7 +347,9 @@ impl ScrollAnim {
         let step = WHEEL_NOTCH as f64 / u;
         let mut m = Smooth { s, sv, p, pv, parts, acc, w, step, end: Duration::ZERO, wheel: true };
         m.end = m.end_time(to as f64);
-        *self = ScrollAnim { from: pos, to, start: Some(now), dur, began: began.or(Some(now)), fling: false, smooth: Some(m) };
+        // A notch on a fling of a drag or the touchpad: still that fling (DEF-FLING-CLICK).
+        let drag = self.origin() == Some(Origin::Drag);
+        *self = ScrollAnim { from: pos, to, start: Some(now), dur, began: began.or(Some(now)), fling: false, drag, smooth: Some(m) };
         let mut top = sv.abs();
         let mut v = sv;
         for (t, a) in parts {
@@ -359,7 +364,7 @@ impl ScrollAnim {
     fn go(&mut self, from: f32, to: f32, dur: Duration, began: Option<Instant>, now: Instant) {
         let start = (from != to && !dur.is_zero()).then_some(now);
         let began = start.and(began.or(start));
-        *self = ScrollAnim { from: if start.is_some() { from } else { to }, to, start, dur, began, fling: false, smooth: None };
+        *self = ScrollAnim { from: if start.is_some() { from } else { to }, to, start, dur, began, fling: false, drag: false, smooth: None };
     }
     /// At `to` at once (no animation).
     pub fn jump(&mut self, to: f32) {
@@ -388,13 +393,19 @@ impl ScrollAnim {
             self.jump(to);
             return;
         }
-        *self = ScrollAnim { from, to, start: Some(now), dur: fd, began: Some(now), fling: true, smooth: None };
+        *self = ScrollAnim { from, to, start: Some(now), dur: fd, began: Some(now), fling: true, drag: false, smooth: None };
     }
 
     /// A fling still runs, or the wheel inertia (`wheel_to`): a press or a key stops it
     /// (REQ-UX-069).
     pub fn flinging(&self) -> bool {
         self.start.is_some() && (self.fling || self.smooth.is_some_and(|m| m.wheel))
+    }
+
+    /// What started the running fling (DEF-FLING-CLICK): the wheel, or a drag or the touchpad
+    /// (also when a wheel notch went on from it). None: no fling.
+    pub fn origin(&self) -> Option<Origin> {
+        self.flinging().then_some(if self.fling || self.drag { Origin::Drag } else { Origin::Wheel })
     }
 
     /// A target changed without a user scroll: jump to it. Returns whether it jumped.
@@ -493,6 +504,27 @@ impl Src {
             Src::Drag => "drag",
             Src::Ended => "ended",
             Src::Timeout => "timeout",
+        }
+    }
+}
+
+/// What started a fling (DEF-FLING-CLICK, `docs/design/UX-FLICK-SCROLL.md` section 3.4): a press
+/// that stops a wheel fling still clicks; one that stops a drag or touchpad fling does not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    /// The wheel inertia (`ScrollAnim::wheel_to`) from rest or from another wheel fling.
+    Wheel,
+    /// The release of a drag or of a touchpad sequence (`ScrollAnim::fling`), and a wheel notch
+    /// that went on from it.
+    Drag,
+}
+
+impl Origin {
+    /// For the `fling stop src=` log.
+    pub fn name(self) -> &'static str {
+        match self {
+            Origin::Wheel => "wheel",
+            Origin::Drag => "drag",
         }
     }
 }
@@ -1381,6 +1413,40 @@ mod tests {
             let top = s.iter().map(|x| x.abs()).fold(0.0, f64::max);
             assert!(other.windows(2).all(|w| (w[1].1 - w[0].1).abs() <= top * (w[1].0 - w[0].0) / 1000.0 + 0.02));
         }
+    }
+
+    /// DEF-FLING-CLICK: a fling remembers what started it. The wheel from rest or on the wheel:
+    /// `Wheel`. A drag or touchpad fling (`fling`), also with wheel notches on it: `Drag`. No
+    /// fling (a `scroll_to`, a stop, the end): none.
+    #[test]
+    fn fling_origin() {
+        let t0 = Instant::now();
+        let mut a = ScrollAnim::at(0.0);
+        assert_eq!(a.origin(), None);
+        a.wheel_to(100.0, None, 1.0, t0);
+        assert_eq!(a.origin(), Some(Origin::Wheel));
+        a.wheel_to(200.0, None, 1.0, ms(t0, 100));
+        assert_eq!(a.origin(), Some(Origin::Wheel), "a notch on the wheel inertia");
+        a.settle(ms(t0, 5000));
+        assert_eq!(a.origin(), None, "ended");
+        let mut b = ScrollAnim::at(0.0);
+        b.fling(fling_end(0.0, 3000.0, FLING), FLING, t0);
+        assert_eq!(b.origin(), Some(Origin::Drag));
+        let to = b.target() + 100.0;
+        b.wheel_to(to, None, 1.0, ms(t0, 300));
+        assert!(b.flinging());
+        assert_eq!(b.origin(), Some(Origin::Drag), "a notch on a drag fling");
+        b.wheel_to(to + 100.0, None, 1.0, ms(t0, 400));
+        assert_eq!(b.origin(), Some(Origin::Drag), "and another");
+        let p = b.pos(ms(t0, 500));
+        b.jump(p);
+        assert_eq!(b.origin(), None, "stopped");
+        b.wheel_to(p + 100.0, None, 1.0, ms(t0, 600));
+        assert_eq!(b.origin(), Some(Origin::Wheel), "a new wheel fling after the stop");
+        let mut c = ScrollAnim::at(0.0);
+        c.scroll_to(40.0, D, t0);
+        assert_eq!(c.origin(), None);
+        assert_eq!((Origin::Wheel.name(), Origin::Drag.name()), ("wheel", "drag"));
     }
 
     /// A press or a key stops the wheel inertia as a fling (`flinging`); a plain `scroll_to` is

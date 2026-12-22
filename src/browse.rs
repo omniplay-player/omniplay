@@ -5691,7 +5691,9 @@ impl App {
         for e in events {
             match e {
                 Event::PointerButton { pos, pressed: true, .. } => {
-                    self.flick.stopped = self.stop_flings(false, now);
+                    // A press on a wheel fling stops it and still clicks (DEF-FLING-CLICK); on a
+                    // fling of a drag or the touchpad it only stops (REQ-UX-069).
+                    self.flick.stopped = self.stop_flings(false, now) == Some(crate::browse_scroll::Origin::Drag);
                     self.drop_gesture(now);
                     let u = self.flick.under(pos, home, details);
                     self.flick.g = u.any().then(|| Gesture::press(pos.to_vec2(), u, now));
@@ -5874,22 +5876,23 @@ impl App {
 
     /// Stop every fling where it is (REQ-UX-069): the page stays there, a row or the episode
     /// list aligns from there. `rows`: the row flings only (a vertical wheel). The wheel
-    /// inertia is a fling too. Returns whether one ran.
-    fn stop_flings(&mut self, rows: bool, now: Instant) -> bool {
-        use crate::browse_scroll::Scroller;
-        let mut any = false;
+    /// inertia is a fling too. Returns what started the stopped flings (`ScrollAnim::origin`;
+    /// `Drag` when one of them came from a drag or the touchpad), None when none ran.
+    fn stop_flings(&mut self, rows: bool, now: Instant) -> Option<crate::browse_scroll::Origin> {
+        use crate::browse_scroll::{Origin, Scroller};
+        let mut any: Option<Origin> = None;
         let mut list = if rows { vec![] } else { vec![Scroller::Page, Scroller::Ep] };
         list.extend((0..self.scroll.rows.len()).map(Scroller::Row));
         for s in list {
-            let Some(p) = self.flick_anim(s).filter(|a| a.flinging()).map(|a| a.pos(now)) else { continue };
-            any = true;
+            let Some((p, o)) = self.flick_anim(s).and_then(|a| Some((a.pos(now), a.origin()?))) else { continue };
+            any = Some(if any == Some(Origin::Drag) { Origin::Drag } else { o });
             self.scroll_at(s, p, now);
             if let Some(a) = self.flick_anim(s) {
                 a.snap(crate::theme::scroll::STEP, now);
             }
         }
-        if any {
-            self.model.log(now, "fling stop");
+        if let Some(o) = any {
+            self.model.log(now, format!("fling stop src={}", o.name()));
         }
         any
     }
@@ -7965,8 +7968,9 @@ mod tests {
         assert_eq!(app.scroll.page.pos(t3), app.model.home.scroll);
     }
 
-    /// Wheel inertia: a key or a press stops it where it is (REQ-UX-069 (12) (d)); the press is
-    /// no click. A sideways wheel still moves the row one card, with no inertia.
+    /// Wheel inertia: a key or a press stops it where it is (REQ-UX-069 (12) (d)); the press
+    /// clicks on its release (DEF-FLING-CLICK, REQ-UX-069 of a010c216 replaces (12) (d)'s "no
+    /// details page"). A sideways wheel still moves the row one card, with no inertia.
     #[test]
     fn wheel_inertia_stops() {
         let mut app = flick_app();
@@ -7990,13 +7994,286 @@ mod tests {
         assert!(!app.scroll.page.running());
         assert_eq!(app.model.home.scroll, p);
         scroll_pass(&mut app, vec![button(600.0, 450.0, false)], at(t, 250));
-        assert!(app.flick.no_click);
+        assert!(!app.flick.no_click, "a wheel fling: the release clicks (DEF-FLING-CLICK)");
         // Sideways: one card, no inertia (REQ-UX-053).
         let right = Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: Vec2::new(-1.0, 0.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Modifiers::NONE };
         let before = app.model.home.rows[app.model.home.focus].col;
         scroll_pass(&mut app, vec![right], at(t, 400));
         assert_eq!(app.model.home.rows[app.model.home.focus].col, before + 1);
         assert!(app.scroll.rows.iter().all(|a| !a.flinging()));
+    }
+
+    // ---- DEF-FLING-CLICK: a press on the wheel inertia clicks (REQ-UX-069, a010c216) ----
+
+    /// One frame as `App::ui` draws the browse window on a 1280x720 screen: the input
+    /// (`scrolled_input`), then the home page, or the details page as `App::ui` draws it, under
+    /// an 80 px top bar. The clicks go through egui. Returns the drawn texts and their
+    /// rectangles.
+    fn ui_pass(app: &mut App, events: Vec<Event>, now: Instant) -> Vec<(String, Rect)> {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+        let area = Rect::from_min_max(Pos2::new(0.0, 80.0), screen.max);
+        let ctx = app.ctx.clone();
+        ctx.begin_pass(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() });
+        app.scrolled_input(now);
+        ctx.root_ui(|ui| {
+            if app.model.page() == PageKind::Details {
+                let ep = app.model.details.as_ref().map_or(0.0, |d| d.ep_top as f32);
+                app.scroll.ep.follow(ep);
+                let mut drag = details::EpDrag { clicks: !app.flick.no_click, ..Default::default() };
+                details::draw_details(ui, area, &mut app.model, &mut |_, _, _| None, app.scroll.ep.pos(now), &mut drag, now);
+                app.flick.ep = drag.list;
+            } else {
+                app.draw_home(ui, area, now);
+            }
+        });
+        let mut out = ctx.end_pass();
+        out.textures_delta.clear();
+        fn walk(s: &egui::Shape, out: &mut Vec<(String, Rect)>) {
+            match s {
+                egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.galley.rect.translate(t.pos.to_vec2()))),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let mut texts = Vec::new();
+        out.shapes.iter().for_each(|c| walk(&c.shape, &mut texts));
+        texts
+    }
+
+    fn notch_down() -> Event {
+        Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: Vec2::new(0.0, -1.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Modifiers::NONE }
+    }
+
+    /// The home page drawn once; returns a point on the first card in view of the first row
+    /// fully under the top bar, and that card's title id.
+    fn home_card(app: &mut App, now: Instant) -> (Pos2, String) {
+        ui_pass(app, vec![], now);
+        let (ri, r) = *app.flick.rows.iter().find(|(_, r)| r.top() > 100.0 && r.bottom() < 700.0).expect("a row in view");
+        let c = app.scroll.rows[ri].pos(now).floor() as usize;
+        let edge = crate::theme::home::band_style(1280.0).left;
+        (Pos2::new(edge + 40.0, r.center().y), app.model.home.rows[ri].row.items[c].id.clone())
+    }
+
+    fn logged(app: &App, what: &str) -> bool {
+        app.model.logs.iter().any(|l| l.contains(what))
+    }
+
+    /// Issue #434 AC 1: on the home page, a press on a card within 500 ms of 1 notch down, no
+    /// move, release: the inertia stops at the press (`fling stop src=wheel`) and that card's
+    /// details page opens. A press that moves 10 px is a drag: no details page.
+    #[test]
+    fn fling_click_wheel_opens_card() {
+        let mut app = wheel_app();
+        let t0 = Instant::now();
+        ui_pass(&mut app, vec![], t0);
+        ui_pass(&mut app, vec![notch_down()], t0);
+        let t = at(t0, 200);
+        assert!(app.scroll.page.flinging());
+        let (p, id) = home_card(&mut app, t);
+        let at_press = app.scroll.page.pos(t);
+        assert!(at_press > 0.0 && at_press < 100.0, "{at_press}");
+        ui_pass(&mut app, vec![moved(p.x, p.y), button(p.x, p.y, true)], t);
+        assert!(!app.scroll.page.flinging() && !app.scroll.page.running(), "it stops at the press");
+        assert_eq!((app.scroll.page.pos(at(t, 300)), app.model.home.scroll), (at_press, at_press));
+        assert!(logged(&app, "fling stop src=wheel"), "{:?}", app.model.logs);
+        assert_eq!(app.model.page(), PageKind::Home, "not yet: on the release");
+        ui_pass(&mut app, vec![button(p.x, p.y, false)], at(t, 60));
+        assert_eq!(app.model.page(), PageKind::Details);
+        assert_eq!(app.model.details.as_ref().unwrap().item.id, id);
+        // A press on the wheel inertia that moves 10 px: a drag, no card.
+        let mut app = wheel_app();
+        ui_pass(&mut app, vec![], t0);
+        ui_pass(&mut app, vec![notch_down()], t0);
+        let (p, _) = home_card(&mut app, t);
+        ui_pass(&mut app, vec![moved(p.x, p.y), button(p.x, p.y, true)], t);
+        ui_pass(&mut app, vec![moved(p.x, p.y - 10.0)], at(t, 20));
+        assert!(app.flick.dragging());
+        ui_pass(&mut app, vec![button(p.x, p.y - 10.0, false)], at(t, 40));
+        assert!(app.flick.no_click);
+        assert_eq!(app.model.page(), PageKind::Home);
+    }
+
+    /// Issue #434 AC 1: the fling of a drag, of the touchpad, and of a drag with a wheel notch
+    /// on it (lead decision 130 補充): a press with no move only stops it (`fling stop
+    /// src=drag`), no details page (REQ-UX-069 (5), as before).
+    #[test]
+    fn fling_click_drag_only_stops() {
+        for how in ["drag", "pad", "drag+wheel"] {
+            let mut app = wheel_app();
+            let t0 = Instant::now();
+            ui_pass(&mut app, vec![], t0);
+            let mut t = t0;
+            if how == "pad" {
+                ui_pass(&mut app, vec![moved(640.0, 650.0), pan(egui::TouchPhase::Start, 0.0, 0.0)], t);
+                for k in 1..=10 {
+                    t = at(t0, 10 * k);
+                    ui_pass(&mut app, vec![pan(egui::TouchPhase::Move, 0.0, -30.0)], t);
+                }
+                t = at(t, 10);
+                ui_pass(&mut app, vec![pan(egui::TouchPhase::End, 0.0, 0.0)], t);
+            } else {
+                ui_pass(&mut app, vec![moved(640.0, 650.0), button(640.0, 650.0, true)], t);
+                for k in 1..=10 {
+                    t = at(t0, 10 * k);
+                    ui_pass(&mut app, vec![moved(640.0, 650.0 - 30.0 * k as f32)], t);
+                }
+                ui_pass(&mut app, vec![button(640.0, 350.0, false)], t);
+            }
+            assert!(app.scroll.page.flinging(), "{how}");
+            if how == "drag+wheel" {
+                t = at(t, 100);
+                ui_pass(&mut app, vec![notch_down()], t);
+                assert!(app.scroll.page.flinging(), "{how}: the notch goes on");
+            }
+            let t = at(t, 200);
+            // A card under the pointer at the press (review N2 of PR #437): no details page all
+            // the same.
+            let (p, _) = home_card(&mut app, t);
+            ui_pass(&mut app, vec![moved(p.x, p.y), button(p.x, p.y, true)], t);
+            assert!(!app.scroll.page.flinging(), "{how}");
+            assert!(logged(&app, "fling stop src=drag"), "{how}: {:?}", app.model.logs);
+            ui_pass(&mut app, vec![button(p.x, p.y, false)], at(t, 60));
+            assert!(app.flick.no_click, "{how}");
+            assert_eq!(app.model.page(), PageKind::Home, "{how}: no details page");
+        }
+    }
+
+    /// Issue #434 AC 1: on the details page, a press on a 類似影片 card while the wheel inertia
+    /// moves the page opens that card; a press on the play button plays, as a click does.
+    #[test]
+    fn fling_click_wheel_details() {
+        let f = fake();
+        let open = || {
+            let (mut app, _tx) = start_app();
+            let (m, t) = ready_model(&f);
+            app.model = m;
+            let movie = f.search("選集", 0).unwrap().items.into_iter().find(|t| t.id == "89801").unwrap();
+            app.model.open_details(ServiceId::Netflix, movie, t);
+            settle(&mut app.model, &f, t);
+            assert_eq!(app.model.page(), PageKind::Details);
+            assert!(!app.model.details.as_ref().unwrap().similar.cards().is_empty());
+            app
+        };
+        // The text in view, below `under` (a section heading: the fake's 類似影片 has titles of
+        // the 選集 section too).
+        let find = |texts: &[(String, Rect)], text: &str, under: Option<&str>| {
+            let below = under.map_or(Some(f32::MIN), |h| texts.iter().find(|(s, _)| s == h).map(|(_, r)| r.bottom()))?;
+            texts.iter().find(|(s, r)| s == text && r.top() > below.max(90.0) && r.bottom() < 710.0).map(|(_, r)| r.center())
+        };
+        // 類似影片: the page down notch by notch to show the section, then a notch more and a press.
+        let mut app = open();
+        let t0 = Instant::now();
+        ui_pass(&mut app, vec![], t0);
+        let (card, title) = {
+            let d = app.model.details.as_ref().unwrap();
+            let s = &d.similar.cards()[0].item;
+            (s.id.clone(), s.title.clone())
+        };
+        let mut t = t0;
+        let mut p = None;
+        for k in 0..30 {
+            t = at(t0, 2500 * k);
+            let texts = ui_pass(&mut app, vec![], t);
+            p = find(&texts, &title, Some("類似影片"));
+            if p.is_some_and(|p| p.y < 600.0) {
+                break;
+            }
+            ui_pass(&mut app, vec![notch_down()], t);
+        }
+        let p0 = p.expect("the 類似影片 card in view");
+        ui_pass(&mut app, vec![notch_down()], t);
+        let t = at(t, 100);
+        assert!(app.scroll.ep.flinging(), "the wheel inertia moves the page");
+        let texts = ui_pass(&mut app, vec![], t);
+        let p = find(&texts, &title, Some("類似影片")).unwrap_or(p0);
+        ui_pass(&mut app, vec![moved(p.x, p.y), button(p.x, p.y, true)], t);
+        assert!(!app.scroll.ep.flinging());
+        assert!(logged(&app, "fling stop src=wheel"), "{:?}", app.model.logs);
+        ui_pass(&mut app, vec![button(p.x, p.y, false)], at(t, 60));
+        assert!(logged(&app, &format!("similar open index=0 id={card}")), "{:?}", app.model.logs);
+        assert_eq!(app.model.details.as_ref().unwrap().item.id, card);
+        // The play button: the page down a notch, a press on it while it moves.
+        let mut app = open();
+        let t0 = Instant::now();
+        let texts = ui_pass(&mut app, vec![], t0);
+        let play = texts.iter().find(|(s, r)| s.contains("播放") && r.top() > 90.0).map(|(s, _)| s.clone()).expect("the play button");
+        ui_pass(&mut app, vec![notch_down()], t0);
+        let t = at(t0, 100);
+        assert!(app.scroll.ep.flinging());
+        let texts = ui_pass(&mut app, vec![], t);
+        let p = find(&texts, &play, None).expect("the play button in view");
+        ui_pass(&mut app, vec![moved(p.x, p.y), button(p.x, p.y, true)], t);
+        assert!(!app.scroll.ep.flinging());
+        assert!(app.model.play.is_none());
+        ui_pass(&mut app, vec![button(p.x, p.y, false)], at(t, 60));
+        assert!(app.model.play.is_some(), "the play button plays: {:?}", app.model.logs);
+    }
+
+    /// Review N3 of PR #437: on the details page of a show, a press on an episode line while the
+    /// wheel inertia moves the page, no move, release. The press aligns the page to a whole line
+    /// in `STEP`, so another line is under the pointer at the release; the episode pressed plays.
+    #[test]
+    fn fling_click_wheel_episode_after_align() {
+        use crate::theme::detail::EP_H;
+        let f = fake();
+        let (mut app, _tx) = start_app();
+        let (m, t) = ready_model(&f);
+        app.model = m;
+        let show = f.search("接力測試", 0).unwrap().items.remove(0);
+        app.model.open_details(ServiceId::Netflix, show, t);
+        settle(&mut app.model, &f, t);
+        assert_eq!(app.model.page(), PageKind::Details);
+        // A line's rectangle as drawn by the pass before the last (`read_response`): each check
+        // draws 2 passes at the same time.
+        let ep_rect = |app: &App, i: usize| app.ctx.read_response(egui::Id::unique(("episode", i))).map(|r| r.rect);
+        let n = app.model.details.as_ref().unwrap().episodes.len();
+        // One notch down, then a time with the page past half a line: the press aligns it on to
+        // the next line, up by `shift` points. The lines may start below the window (the hero
+        // picture of UX-DETAIL-HERO): notch by notch until a line with a line after it is fully
+        // in view at that time.
+        let mut t0 = Instant::now();
+        let (mut t, mut shift, mut found) = (t0, 0.0, None);
+        for _ in 0..20 {
+            ui_pass(&mut app, vec![], t0);
+            ui_pass(&mut app, vec![notch_down()], t0);
+            assert!(app.scroll.ep.flinging(), "the page scrolls");
+            shift = 0.0;
+            for ms in (100..700).step_by(20) {
+                t = at(t0, ms);
+                let e = app.scroll.ep.pos(t);
+                shift = (e.round() - e) * EP_H;
+                if shift > 20.0 {
+                    break;
+                }
+            }
+            assert!(shift > 20.0, "{shift}");
+            ui_pass(&mut app, vec![], t);
+            ui_pass(&mut app, vec![], t);
+            found = (0..n).find(|&i| i + 1 < n && ep_rect(&app, i).is_some_and(|r| r.top() > 100.0 && r.bottom() < 700.0));
+            if found.is_some() {
+                break;
+            }
+            // Not yet: let the notch end, then the next one.
+            t0 = at(t0, 3000);
+        }
+        let k = found.expect("a line in view");
+        let r = ep_rect(&app, k).unwrap();
+        // Near its bottom: the line after it comes under the pointer when the page moves up.
+        let p = Pos2::new(r.center().x, r.bottom() - shift / 2.0);
+        ui_pass(&mut app, vec![moved(p.x, p.y), button(p.x, p.y, true)], t);
+        assert!(!app.scroll.ep.flinging() && app.scroll.ep.running(), "it aligns in STEP");
+        assert!(logged(&app, "fling stop src=wheel"), "{:?}", app.model.logs);
+        let tr = t + crate::theme::scroll::STEP + Duration::from_millis(50);
+        ui_pass(&mut app, vec![], tr);
+        ui_pass(&mut app, vec![], tr);
+        assert_eq!(app.scroll.ep.pos(tr), app.scroll.ep.target(), "aligned");
+        assert!(!ep_rect(&app, k).unwrap().contains(p), "another line under the pointer now");
+        assert!((0..n).any(|i| i != k && ep_rect(&app, i).is_some_and(|r| r.contains(p))));
+        assert!(app.model.play.is_none());
+        ui_pass(&mut app, vec![button(p.x, p.y, false)], tr);
+        let want = app.model.details.as_ref().unwrap().episodes[k].id.clone();
+        let req = app.model.play.as_ref().unwrap_or_else(|| panic!("no play: {:?}", app.model.logs));
+        assert_eq!(req.id.id, want, "the episode pressed, not the one under the release");
     }
 
     /// Lead decision 130 補充: a wheel notch during a fling of the page goes on at the fling's

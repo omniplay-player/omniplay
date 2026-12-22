@@ -28,8 +28,8 @@
 //!   load as the posters do (`Art`). `←` `→` still switch the season (REQ-BRW-021) while the
 //!   focus is on play. No key hints on the page (REQ-UX-083).
 //! - The page scrolls as a whole (UX-DETAIL-EPROWS, design 4): header, info area, episodes and
-//!   the sections under them, in episode lines (`PageFit`). The close button stays at the top
-//!   right.
+//!   the sections under them, in episode lines (`PageFit`). The close button is a part of the
+//!   picture area and scrolls out of view with it (UX-DETAIL-CLOSE-SCROLL); `Esc` still closes.
 //! - Picture area (UX-DETAIL-HERO, REQ-STY-006, 011, `docs/design/UX-DETAIL-HERO.md`): the panel
 //!   is 850 or 917 wide (by width band), 32 under the content top; the picture area is 16:9 at
 //!   its top, with a shade over its lower part. The title, the progress line and the button row
@@ -1235,8 +1235,8 @@ struct Page<'a> {
 /// The details page as a panel over the page under it (drawn before, in `area`). `tex`: the
 /// texture of an image of a title or an episode (the poster loader of `browse.rs`).
 /// `ep_pos`: the animated scroll position of the page in episode lines (UX-SMOOTH-SCROLL,
-/// UX-DETAIL-EPROWS; `DetailsState::ep_top` is the target). The panel content scrolls; the
-/// close button stays at the top right (design 4.2, UX-DETAIL-HERO).
+/// UX-DETAIL-EPROWS; `DetailsState::ep_top` is the target). The panel content scrolls, the
+/// close button with it (UX-DETAIL-CLOSE-SCROLL).
 pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn FnMut(&egui::Context, &TitleKey, &Image) -> Option<egui::TextureId>, ep_pos: f32, drag: &mut EpDrag, now: Instant) -> Shown {
     let mut shown = Shown { list: None, layout: None, title: None, smooth: false };
     let Some(d) = m.details.as_ref() else { return shown };
@@ -1272,12 +1272,13 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
     let (body_hit, fit) = content(&mut cui, panel, panel.top() - off, &page, tex, drag, &mut shown);
     // A drag of the page (UX-FLICK-SCROLL) drops the clicks of its content.
     hit = body_hit.filter(|_| drag.clicks).or(hit);
-    // The close button last: on top of the content, and it takes the click first. It stays at
-    // the top right (REQ-STY-011 (5), design 1.5).
-    let close = Rect::from_min_size(Pos2::new(panel.right() - CLOSE_MARGIN - CLOSE_W, panel.top() + CLOSE_MARGIN), Vec2::new(CLOSE_W, CLOSE_H));
-    let resp = ui.interact(close, egui::Id::unique("details-close"), Sense::click());
+    // The close button (REQ-STY-011 (5), UX-DETAIL-CLOSE-SCROLL): a part of the content, at the
+    // picture area's top right; it scrolls with it and out of view. Last, so it takes the click
+    // before the picture under it; drawn and clicked only inside the panel (`cui`'s clip).
+    let close = Rect::from_min_size(Pos2::new(panel.right() - CLOSE_MARGIN - CLOSE_W, panel.top() - off + CLOSE_MARGIN), Vec2::new(CLOSE_W, CLOSE_H));
+    let resp = cui.interact(close, egui::Id::unique("details-close"), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "關閉"));
-    draw_close(ui.painter(), close, resp.hovered());
+    draw_close(cui.painter(), close, resp.hovered());
     if resp.clicked() {
         hit = Some(Hit::Close);
     }
@@ -3396,6 +3397,106 @@ mod tests {
         assert!(m.logs[from..].iter().any(|l| l.ends_with("details season menu close")));
         assert!(m.logs[from..].iter().any(|l| l.contains("page=details open id=89711")), "{:?}", &m.logs[from..]);
         assert!(m.details_prev.last().is_some_and(|d| d.season_menu.is_none()), "the page under it has no open list");
+    }
+
+    // ---- UX-DETAIL-CLOSE-SCROLL (REQ-STY-011 (5), (5b)): the close button scrolls ----
+
+    /// The close button circles drawn in one frame at scroll position `top` (lines) on a `size`
+    /// screen: each circle's centre and the part of it the clip lets show (None: wholly
+    /// clipped). Also the layout line.
+    fn close_shapes(ctx: &egui::Context, m: &mut Model, size: Vec2, top: usize, t: Instant) -> (Vec<(Pos2, Option<Rect>)>, String) {
+        m.details.as_mut().unwrap().ep_top = top;
+        let screen = Rect::from_min_size(Pos2::ZERO, size);
+        let mut layout = String::new();
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            layout = draw_details(ui, screen, m, &mut |_, _, _| None, top as f32, &mut EpDrag { clicks: true, ..Default::default() }, t).layout.unwrap_or_default();
+        });
+        out.textures_delta.clear();
+        let circles = out.shapes.iter().filter_map(|c| match &c.shape {
+            egui::Shape::Circle(s) if s.fill == CLOSE_BG || s.fill == CLOSE_BG_HOVER => {
+                let r = s.visual_bounding_rect().intersect(c.clip_rect);
+                Some((s.center, (r.is_positive()).then_some(r)))
+            }
+            _ => None,
+        });
+        (circles.collect(), layout)
+    }
+
+    /// REQ-STY-011 (5), (5b): scrolled down N, the close button is N higher, with the picture
+    /// area, until it is out of view; nothing of it is drawn over the content then (the cards
+    /// and their marks show); back at the top it is in its place. `Esc` still closes the page.
+    #[test]
+    fn close_scrolls_with_content() {
+        let f = fake();
+        let near = |a: f32, b: f32| (a - b).abs() <= 2.0;
+        for size in [Vec2::new(1248.0, 720.0), Vec2::new(1280.0, 720.0)] {
+            // 89801: a movie with 7 選集 and 3 類似影片 cards, a long page.
+            let (mut m, t) = coll_open(&f, "89801");
+            let ctx = egui::Context::default();
+            for _ in 0..2 {
+                close_shapes(&ctx, &mut m, size, 0, t);
+                settle(&mut m, &f, t);
+            }
+            let (c0, line0) = close_shapes(&ctx, &mut m, size, 0, t);
+            let panel = layout_rect(field(&line0, "panel="));
+            let close0 = layout_rect(field(&line0, "close="));
+            // Scroll 0: the place of REQ-STY-011 (5), one circle, wholly drawn.
+            assert!(near(close0.top() - panel.top(), 16.0) && near(panel.right() - close0.right(), 16.0) && near(close0.width(), 36.0) && near(close0.height(), 40.0), "{size:?} {line0}");
+            assert_eq!(c0.len(), 1, "{c0:?}");
+            assert!(c0[0].1.is_some_and(|r| near(r.height(), CLOSE_D)), "{c0:?}");
+            let d = m.details.as_ref().unwrap();
+            let (n, last) = (d.episodes.len(), d.fit.max_line(d.episodes.len()));
+            assert!(d.fit.off(last as f32, n) > close0.bottom() - panel.top(), "{size:?}: the page scrolls past the button: {line0}");
+            let mut gone = false;
+            for top in 1..=last {
+                let (c, line) = close_shapes(&ctx, &mut m, size, top, t);
+                let off = m.details.as_ref().unwrap().fit.off(top as f32, n);
+                let close = layout_rect(field(&line, "close="));
+                let hero = layout_rect(field(&line, "hero="));
+                // The y less by the scroll, the x the same; on the picture area, which moves too.
+                assert!(near(close.top(), close0.top() - off) && near(close.left(), close0.left()), "{size:?} top={top} off={off}: {line}");
+                assert!(hero.contains_rect(close) && near(hero.top(), panel.top() - off), "{size:?} top={top}: {line}");
+                // Drawn only inside the panel: the shown part is the part of it in the panel.
+                for (_, shown) in &c {
+                    assert!(shown.is_none_or(|r| panel.contains_rect(r) && hero.contains_rect(r)), "{size:?} top={top}: {c:?}");
+                }
+                if close.bottom() <= panel.top() {
+                    // Out of view: nothing of it shows (no fixed button over the cards).
+                    assert!(c.iter().all(|(_, s)| s.is_none()), "{size:?} top={top}: {c:?}");
+                    gone = true;
+                }
+            }
+            assert!(gone, "{size:?}: scrolled out of view");
+            // Out of view, `Esc` closes the page (REQ-UX-083).
+            m.back(t);
+            assert_eq!(m.page(), PageKind::Home, "{size:?}: Esc");
+            // Back at the top: in its place again.
+            let (mut m, t) = coll_open(&f, "89801");
+            close_shapes(&ctx, &mut m, size, last, t);
+            let (_, line) = close_shapes(&ctx, &mut m, size, 0, t);
+            assert_eq!(field(&line, "close="), field(&line0, "close="), "{size:?}");
+        }
+    }
+
+    /// REQ-STY-011 (5): scrolled out of view, a click where the button was at scroll 0 does not
+    /// close the page (the button scrolled away with the picture area).
+    #[test]
+    fn close_click_scrolled() {
+        let f = fake();
+        let (mut m, t) = coll_open(&f, "89801");
+        let ctx = egui::Context::default();
+        let at = close_at(&ctx, &mut m, t);
+        let d = m.details.as_ref().unwrap();
+        let last = d.fit.max_line(d.episodes.len());
+        // Scrolled far: at the old place is the page content, not the button.
+        m.details.as_mut().unwrap().ep_top = last;
+        frame(&ctx, &mut m, vec![], t);
+        let from = m.logs.len();
+        frame(&ctx, &mut m, vec![egui::Event::PointerMoved(at)], t);
+        for pressed in [true, false] {
+            frame(&ctx, &mut m, vec![egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }], t);
+        }
+        assert_eq!(m.page(), PageKind::Details, "not closed by the old place: {:?}", &m.logs[from..]);
     }
 
 }

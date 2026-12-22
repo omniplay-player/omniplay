@@ -10,7 +10,8 @@
 - 候補：UX-DETAIL-WEBTEXT-NF（0.7.0 候補，切線前沒有派工，改 0.8.0 候補）。等 NF-OBS-NEXT 第 64 項。切線前 review PASS 時列入目標任務。不擋切線。
 - X1 線：X1-WIN-T1E（使用者在 winni）→ X1-WIN-T3P → X1-windows-play、X1-windows-ui（條件式，T3-P 可行時）。實測任務不列版本。
 - 條件式任務照 0.6.0 線延續，不擋切線。
-- 切線條件：上方「目標任務」全部合併到 main。
+- 切線條件：上方「目標任務」全部合併到 main。 2026-12-22 9 個目標任務都已合併（最後是 DEF-LEASE-SVC-GUARD a25d367d）。
+- 切線時機（pm，2026-12-22，照 0.6.0 的做法）：等 v0.7.0 promote 再切。理由：qa 不同時驗收 2 條版號線的 rc。等待期間合併到 main 的 review PASS 任務，pm 依當時情況決定列入 0.8.0 或 0.9.0。
 
 ## v0.7.0 範圍
 

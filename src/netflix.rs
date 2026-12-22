@@ -339,7 +339,8 @@ pub fn open_title(msl: std::sync::Arc<Msl>, id: u64) -> std::result::Result<(nfs
         title.audio.len(),
         title.texts.len()
     );
-    let license = NetflixLicense::new(msl, id);
+    let mut license = NetflixLicense::new(msl, id);
+    license.expiry = nfsource::expiration_s(&m);
     let ids = EventIds { live: license.live.clone(), streams: event_streams(&m, &title) };
     let source = nfsource::Source::from_title(&title, title_pssh(&m), Box::new(license));
     Ok((source, title, ids))
@@ -462,17 +463,22 @@ pub struct NetflixLicense {
     held: Option<Held>,
     /// xid and events link of the licensed manifest, for the progress reports (B4-WIRE).
     live: LiveSlot,
+    /// The earlier `expiration` of the manifests (`open_title`'s, whose stream URLs the engine
+    /// plays, and the licensed one), Unix seconds (DEF-PAUSE-EXPIRE).
+    expiry: Option<f64>,
 }
 
 impl NetflixLicense {
     pub fn new(msl: std::sync::Arc<Msl>, id: u64) -> Self {
-        NetflixLicense { msl, id, held: None, live: LiveSlot::default() }
+        NetflixLicense { msl, id, held: None, live: LiveSlot::default(), expiry: None }
     }
 }
 
 impl nfsource::LicenseProvider for NetflixLicense {
     fn license(&mut self, c: &mut Cdm, _pssh: &[u8]) -> Result<()> {
         let n = negotiate(c, &self.msl, self.id).map_err(license_error)?;
+        self.expiry = earlier(self.expiry, nfsource::expiration_s(&n.manifest));
+        eprintln!("{}", expiry_line(self.expiry, c.expiry(), unix_now()));
         let href = n.manifest["links"]["events"]["href"].as_str().filter(|h| !h.is_empty());
         if href.is_none() {
             eprintln!("manifest has no events link: no progress reports");
@@ -490,6 +496,30 @@ impl nfsource::LicenseProvider for NetflixLicense {
     fn release(&mut self) -> bool {
         self.held.as_mut().is_none_or(Held::release)
     }
+
+    fn manifest_expiry(&self) -> Option<f64> {
+        self.expiry
+    }
+}
+
+/// The earlier of 2 optional times.
+fn earlier(a: Option<f64>, b: Option<f64>) -> Option<f64> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// Now in Unix seconds.
+pub fn unix_now() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
+}
+
+/// `[netflix] expiry manifest_s=<s|none> license_s=<s|none>`: the seconds left at `now` (Unix
+/// seconds), never the times themselves (DEF-PAUSE-EXPIRE 4).
+fn expiry_line(manifest: Option<f64>, license: Option<f64>, now: f64) -> String {
+    let left = |t: Option<f64>| t.map_or("none".to_string(), |t| format!("{}", (t - now).round() as i64));
+    format!("[netflix] expiry manifest_s={} license_s={}", left(manifest), left(license))
 }
 
 /// E123: the account's concurrent stream limit (`CONCURRENT_STREAM_QUOTA_EXCEEDED_FAULT`).
@@ -527,6 +557,18 @@ fn license_message(full: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expiry_line_has_seconds_left_only() {
+        let now = 1_900_000_000.0;
+        assert_eq!(expiry_line(Some(now + 36_000.4), Some(now + 28_800.0), now), "[netflix] expiry manifest_s=36000 license_s=28800");
+        assert_eq!(expiry_line(None, None, now), "[netflix] expiry manifest_s=none license_s=none");
+        assert_eq!(expiry_line(Some(now - 5.0), None, now), "[netflix] expiry manifest_s=-5 license_s=none");
+        assert_eq!(earlier(Some(5.0), Some(3.0)), Some(3.0));
+        assert_eq!(earlier(None, Some(3.0)), Some(3.0));
+        assert_eq!(earlier(Some(5.0), None), Some(5.0));
+        assert_eq!(earlier(None, None), None);
+    }
 
     #[test]
     fn held_license_is_released_once() {

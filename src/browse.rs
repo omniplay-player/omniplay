@@ -4073,6 +4073,11 @@ impl nfsource::LicenseProvider for TrackedLicense {
     fn clear_manifest(&self) -> bool {
         self.inner.clear_manifest()
     }
+
+    // DEF-PAUSE-EXPIRE condition A.
+    fn manifest_expiry(&self) -> Option<f64> {
+        self.inner.manifest_expiry()
+    }
 }
 
 /// Ctrl-C and SIGTERM in the browse window.
@@ -4266,6 +4271,31 @@ struct Transit {
     draws: (u64, u64),
 }
 
+/// The reopen after an expired license (DEF-PAUSE-EXPIRE 3.2): at most one per play request.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Reopened {
+    /// The play request reopened once: no second reopen.
+    used: bool,
+    /// The start that runs is the reopen itself.
+    starting: bool,
+}
+
+impl Reopened {
+    /// The player of a start that finished: None, the first playback of the request
+    /// (`Player::enable_reopen`); Some(log), after the reopen (`Player::after_reopen`), `log`
+    /// for the reopen start itself. The reopen start is over.
+    fn player_round(&mut self) -> Option<bool> {
+        let r = self.used.then_some(self.starting);
+        self.starting = false;
+        r
+    }
+}
+
+/// The start position of the reopen: the position of the expiry in whole seconds.
+pub(crate) fn reopen_start_s(pos: Option<f64>) -> u32 {
+    pos.unwrap_or(0.0).max(0.0).floor() as u32
+}
+
 /// Next-episode transition state of the window.
 #[derive(Default)]
 struct Flow {
@@ -4339,6 +4369,8 @@ struct App {
     starting: &'static AtomicBool,
     /// Attempt number of the current play request (1, then +1 per retry after E123).
     attempt: u32,
+    /// The reopen after an expired license of the current play request (DEF-PAUSE-EXPIRE).
+    reopen: Reopened,
     /// `Episodes::unattended` of the current play request (REQ-UX-033): `Model::play_unattended`,
     /// taken with the request. 0 after a cancelled or failed start.
     unattended: u32,
@@ -4490,6 +4522,7 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
                 pending: Vec::new(),
                 starting: &interrupt::STARTING,
                 attempt: 1,
+                reopen: Reopened::default(),
                 unattended: 0,
                 x11: ui::is_x11(cc),
                 closing: false,
@@ -4665,6 +4698,7 @@ impl App {
             return self.not_wired(req, now);
         }
         self.attempt = 1;
+        self.reopen = Reopened::default();
         self.say(now, format!("play service={} id={}", req.id.service.name(), req.log_id()));
         self.say(now, format!("play prepare id={}", req.log_id()));
         self.next_start(&req, now);
@@ -4810,6 +4844,45 @@ impl App {
         }
     }
 
+    /// The license or the stream URLs expired (DEF-PAUSE-EXPIRE 3.2): as `retry_play`, the old
+    /// engine is finished first (its license released once, its progress reports ended), then
+    /// the title starts again at the position of the expiry (whole seconds) with the same audio
+    /// and subtitles (`Player::carry`). The loading screen shows meanwhile; `Esc` cancels. Once
+    /// per play request.
+    fn reopen_play(&mut self, now: Instant) {
+        let Mode::Playing(p) = std::mem::replace(&mut self.mode, Mode::Browse) else { return };
+        self.loading_show("play", now);
+        let Playing { mut player, engine, req, report, license, audio_langs } = *p;
+        let start_s = reopen_start_s(player.reopen_at());
+        let carry = player.carry(&audio_langs);
+        self.restore = player.take_fs_restore();
+        drop(player);
+        self.starting.store(true, Ordering::SeqCst);
+        interrupt::set_stopper(None);
+        set_style(&self.ctx);
+        self.reopen = Reopened { used: true, starting: true };
+        eprintln!("[play] reopen after expiry id={} start_s={start_s}", req.log_id());
+        // `start_work` takes the position and the choice of this request.
+        self.flow.next_start = Some((req.id.clone(), start_s));
+        self.flow.carry = Some((req.id.clone(), carry));
+        let (t0, id) = (self.t0, req.log_id().to_string());
+        let finish = move |(e, r, l): (Engine, PlayReport, LicenseLog)| {
+            finish_engine(e, &r, &l, t0, &id, "expired");
+        };
+        let old = (engine, report, license);
+        match self.start_work(&req) {
+            Some(start) => {
+                let work = retry_work(old, finish, start);
+                self.spawn_start(req, now, work);
+            }
+            None => {
+                let msg = no_service_msg(&req);
+                let work = retry_work(old, finish, move |_: &AtomicBool| -> StartResult<Started> { Err(msg) });
+                self.spawn_start(req, now, work);
+            }
+        }
+    }
+
     fn spawn_start(&mut self, req: PlayReq, now: Instant, work: impl FnOnce(&AtomicBool) -> StartResult<Started> + Send + 'static) {
         let wake_ctx = self.ctx.clone();
         let t0 = self.t0;
@@ -4913,6 +4986,10 @@ impl App {
                         player.set_loading();
                     }
                     player.enable_retry(since);
+                    match self.reopen.player_round() {
+                        None => player.enable_reopen(),
+                        Some(log) => player.after_reopen(log),
+                    }
                     player.set_report(st.report.clone());
                     if let Some(t) = st.tracks {
                         player.carry_tracks(t);
@@ -4932,6 +5009,10 @@ impl App {
                     self.play_failed(req, "wgpu not available", now);
                 }
             },
+            Err(_) if std::mem::take(&mut self.reopen.starting) => {
+                eprintln!("[play] reopen failed (start)");
+                self.play_failed(req, engine::EXPIRED_MESSAGE, now)
+            }
             Err(m) => self.play_failed(req, &m, now),
         }
     }
@@ -6954,6 +7035,7 @@ impl eframe::App for App {
                     now = Instant::now();
                 }
                 ui::PlayerState::Retry => self.retry_play(now),
+                ui::PlayerState::Reopen => self.reopen_play(now),
             }
         }
         self.check_interrupt(now);
@@ -7361,6 +7443,33 @@ fn parse_script(s: &str) -> VecDeque<(Duration, String)> {
 mod tests {
     use super::*;
 
+    /// DEF-PAUSE-EXPIRE 6.1 (d): the reopen finishes the old engine first (its license released
+    /// once), then starts the new one at the position of the expiry; one reopen per request.
+    #[test]
+    fn reopen_after_expiry() {
+        let req = play_req("1", "1");
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+        let log = Arc::new(Mutex::new(Vec::new()));
+        // The first engine had a license (it played until the expiry).
+        let first = fake_start(2, &log).unwrap();
+        let l = log.clone();
+        let mut s = Starter::spawn(req.clone(), Instant::now(), retry_work(first, fake_finish, move |_| fake_start(3, &l)), fake_finish, wake).unwrap();
+        let second = wait_start(&mut s).unwrap();
+        drop(s);
+        assert_eq!(*log.lock().unwrap(), ["start 2", "finish 2", "release 2", "start 3"]);
+        fake_finish(second);
+        // The start position: whole seconds of the expiry position.
+        assert_eq!(reopen_start_s(Some(1328.97)), 1328);
+        assert_eq!(reopen_start_s(Some(-0.2)), 0);
+        assert_eq!(reopen_start_s(None), 0);
+        // One round: the first player may reopen; the reopened one and a retry after it may not.
+        let mut r = Reopened::default();
+        assert_eq!(r.player_round(), None);
+        r = Reopened { used: true, starting: true };
+        assert_eq!(r.player_round(), Some(true), "the reopen start logs its result");
+        assert_eq!(r.player_round(), Some(false), "a retry after the reopen: no second reopen");
+    }
+
     /// REQ-PLAY-063: the carried audio language goes first (the engine starts with `audio[0]`);
     /// the other tracks keep their order. No match: the source order stays (default first).
     #[test]
@@ -7472,6 +7581,7 @@ mod tests {
             pending: Vec::new(),
             starting: Box::leak(Box::new(AtomicBool::new(false))),
             attempt: 1,
+            reopen: Reopened::default(),
             unattended: 0,
             x11: false,
             closing: false,

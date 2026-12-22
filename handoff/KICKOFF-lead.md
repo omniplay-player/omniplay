@@ -2743,3 +2743,13 @@ triage `docs/triage/DEF-TRAILER-NOID.md`；qa 診斷 `wt/lead-build/qa-trailer-n
 6. **M1：** `X1-windows-build` 合併後的 zip：假資料與 Sintel `test-play`（路徑 A，Sintel 的 license 代理是否檢查 VMP **[不確定]**）。**M2：** mfprobe 的 T2（Microsoft 公開 PlayReady 測試內容）。**M3：** T3-P，第 1 次對 Netflix 送 license（最多 1 次）。能在 winni 播 Netflix 最早是 T3-P 可行之後的 `X1-windows-play`。
 7. **T1-E 之前：** 使用者 Edge profile 的 SL3000 是 null。請使用者在 winni 的 Edge 確認 `edge://settings/system` 的「可用時使用圖形加速」開啟，重新啟動 Edge 後在自己的 profile 開 Shaka 支援頁，看 `recommendation.3000`。不經 ssh 讀使用者的 Edge profile 檔案。
 - **決定 147 補充（2026-12-21）：更正第 6 點。** REQ-XPL-030 規定 Windows 版沒有 Widevine CDM 的路徑（`cdm/shim.cpp` 不進 Windows 建置），Sintel 是 CDM 內容，Windows 上會印錯誤後結束。M1 改成：`--version`、寫設定在 `%APPDATA%`、`browse --fake`。Windows 第 1 次播放加密內容是 M2（mfprobe 的 T2，PlayReady 測試內容）。REQ-XPL-030 驗收 (1) 的「在 Linux 交叉編譯」由 GitHub Actions 的 `windows` job 取代（第 3 點）；mingw 不用。
+
+## 148. mfplay 的 DRM 用 Media Engine 的 EME（IMFMediaKeys），不用 IMFContentDecryptionModule（2026-12-22）
+
+依據：swe-227 在 issue #447 的查證（系統 MSE 只從 `IMFMediaEngineEME::SetMediaKeys` 的 `IMFMediaKeys` 取得解密物件；`IMFContentDecryptionModule` 的公開實作都自己寫 media source 與保護管理員，用到沒有文件的 CLSID）；REQ-XPL-031、032；決定 55（路徑 B：Media Foundation 加 PlayReady 的平台受保護管線）。
+
+1. **採做法 A：** 系統 MSE（`IMFMediaSourceExtension`）加 Media Engine 的 EME：`IMFMediaEngineClassFactory3::CreateMediaKeySystemAccess` → `IMFMediaKeys2` → `CreateSession2(MF_MEDIAKEYSESSION_TYPE_TEMPORARY)` → `IMFMediaEngineEME::SetMediaKeys`。key system 是 `com.microsoft.playready.recommendation`，電腦支援時 `.3000`。
+2. **仍在決定 55 的路徑 B 內：** 解密與解碼都在系統的 PlayReady 受保護管線中，本程序不接觸解密後的樣本。REQ-XPL-032 的硬界線全部不變（不用 `TransferVideoFrame`、`IMFSourceReader`，PCM 不經本程序，只用暫時工作階段，challenge 與 license 只轉送不解析，OPM HWND，不宣告 HDCP 等級）。
+3. **不採 B、C：** B（自己寫 media source 加保護管理員）規模大、依賴沒有文件的 CLSID 與屬性；C（系統 MSE 加 `IMFContentDecryptionModule`）依查證資料接不起來。T2 若顯示做法 A 拿不到 SL3000 或不能播，lead 再評估 B。
+4. **REQ：** 請 sa 把 REQ-XPL-031 的「DRM 用系統的 PlayReady CDM（`IMFContentDecryptionModule`）」改成「Media Engine 的 EME（`IMFMediaKeys`）」，log 行與驗收條件不變。
+5. **測試內容：** Microsoft 公開的 Tears of Steel DASH（`test.playready.microsoft.com` 的 `tearsofsteel_4k.ism`），license 伺服器 `rightsmanager.asmx?cfg=(persist:false,sl:<2000 或 3000>)`。`persist:false` 與暫時工作階段一致。

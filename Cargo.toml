@@ -30,7 +30,6 @@ eframe = { version = "0.38.0", default-features = false, features = ["default_fo
 flate2 = "1.1.11"
 hmac = "0.12"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
-libc = "0.2.191"
 libloading = "0.9.1"
 pkcs8 = { version = "0.10", features = ["alloc", "pem"] }
 prost = "0.14.6"
@@ -45,6 +44,10 @@ sha2 = "0.10"
 spki = { version = "0.7", features = ["alloc"] }
 ureq = "2"
 url = "2.5.9"
+
+# Unix only: the Windows build has no `libc::` call (REQ-XPL-030).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
 
 # Used only by `omniplay-ytbg` (feature `ytbg`).
 [target.'cfg(target_os = "linux")'.dependencies]

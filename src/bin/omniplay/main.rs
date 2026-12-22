@@ -3,11 +3,16 @@
 mod commands;
 
 fn main() -> anyhow::Result<()> {
-    // Windows: build only (PUB-REPO). Only the help runs; no login data or private files.
+    // Windows (REQ-XPL-030): only `--version`, the help, `browse --fake` and `test-*` run until
+    // X1-windows-play; the other commands send requests to the services (REQ-XPL-025).
     #[cfg(windows)]
-    if !matches!(std::env::args().nth(1).as_deref(), Some("--help" | "-h" | "help")) {
+    if !omniplay::platform::windows::supported(&std::env::args().skip(1).collect::<Vec<_>>()) {
         eprintln!("此平台不支援");
         std::process::exit(1);
+    }
+    if std::env::args().nth(1).as_deref() == Some("--version") {
+        println!("omniplay {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
     }
     // First, while main is the only thread: it sets a Vulkan loader variable (TD-PSS-VULKAN).
     omniplay::gpu_select::init();

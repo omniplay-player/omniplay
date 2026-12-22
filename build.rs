@@ -1,17 +1,17 @@
 fn main() {
     println!("cargo:rerun-if-changed=cdm/shim.cpp");
     println!("cargo:rerun-if-changed=ffi/av.h");
+    // Windows (REQ-XPL-030): no Widevine CDM path, so no `cdm/shim.cpp`; no libav (no
+    // pkg-config, no bindgen).
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        return;
+    }
     cc::Build::new()
         .cpp(true)
         .std("c++17")
         .include("cdm/include")
         .file("cdm/shim.cpp")
         .compile("nfcdm");
-
-    // Windows: build only (PUB-REPO). No libav (no pkg-config, no bindgen).
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        return;
-    }
 
     // libavcodec binding: only the decode API we use.
     let lib = pkg_config::Config::new().probe("libavcodec").expect("libavcodec");

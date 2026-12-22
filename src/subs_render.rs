@@ -116,8 +116,10 @@ fn face_index(s: &str) -> u32 {
 }
 
 /// Map the font file into `defs` under `name`. Falls back to reading it into memory when mmap
-/// fails. Returns its path, or `None` when it cannot be read.
+/// fails, and on Windows (no mmap there, REQ-XPL-030). Returns its path, or `None` when it
+/// cannot be read.
 fn load(defs: &mut FontDefinitions, name: &str, face: Face) -> Option<PathBuf> {
+    #[cfg(unix)]
     let blob: Arc<dyn AsRef<[u8]> + Send + Sync> = match Mmap::open(&face.path) {
         Ok(m) => Arc::new(m),
         Err(e) => {
@@ -125,23 +127,28 @@ fn load(defs: &mut FontDefinitions, name: &str, face: Face) -> Option<PathBuf> {
             Arc::new(std::fs::read(&face.path).ok()?)
         }
     };
+    #[cfg(not(unix))]
+    let blob: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new(std::fs::read(&face.path).ok()?);
     defs.font_data.insert(name.to_string(), Arc::new(FontData::from_blob(blob, face.index)));
     Some(face.path)
 }
 
 /// Read-only private mapping of a whole file. Pages are clean and file-backed, so only the pages
 /// the font parser touches count in RSS, and they are shared with other processes using the font.
+#[cfg(unix)]
 struct Mmap {
     ptr: *mut libc::c_void,
     len: usize,
 }
 
 // SAFETY: the mapping is read-only and never changes while it lives.
+#[cfg(unix)]
 unsafe impl Send for Mmap {}
+#[cfg(unix)]
 unsafe impl Sync for Mmap {}
 
+#[cfg(unix)]
 impl Mmap {
-    #[cfg(unix)]
     fn open(path: &std::path::Path) -> std::io::Result<Self> {
         let file = std::fs::File::open(path)?;
         let len = usize::try_from(file.metadata()?.len()).map_err(std::io::Error::other)?;
@@ -157,14 +164,9 @@ impl Mmap {
         }
         Ok(Mmap { ptr, len })
     }
-
-    /// Windows: build only (PUB-REPO).
-    #[cfg(not(unix))]
-    fn open(_path: &std::path::Path) -> std::io::Result<Self> {
-        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "此平台不支援"))
-    }
 }
 
+#[cfg(unix)]
 impl AsRef<[u8]> for Mmap {
     fn as_ref(&self) -> &[u8] {
         // SAFETY: `ptr` maps `len` readable bytes until drop.
@@ -172,10 +174,10 @@ impl AsRef<[u8]> for Mmap {
     }
 }
 
+#[cfg(unix)]
 impl Drop for Mmap {
     fn drop(&mut self) {
         // SAFETY: `ptr`/`len` come from a successful mmap and are unmapped once.
-        #[cfg(unix)]
         unsafe { libc::munmap(self.ptr, self.len) };
     }
 }
@@ -434,6 +436,7 @@ mod tests {
         assert_eq!(face_index("x"), 0);
     }
 
+    #[cfg(unix)]
     #[test]
     fn mmap_reads_file() {
         let path = std::env::current_exe().unwrap();

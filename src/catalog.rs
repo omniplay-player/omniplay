@@ -2545,14 +2545,10 @@ impl Catalog {
     }
 }
 
-/// Base directory of the catalog cache: `$XDG_CACHE_HOME/omniplay/catalog`, else
-/// `~/.cache/omniplay/catalog`.
+/// Base directory of the catalog cache: `<cache home>/omniplay/catalog` (`crate::platform`:
+/// Linux `$XDG_CACHE_HOME`, else `~/.cache`; Windows `%LOCALAPPDATA%`).
 pub fn cache_base() -> PathBuf {
-    let base = std::env::var_os("XDG_CACHE_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache"));
-    base.join("omniplay").join("catalog")
+    crate::platform::cache_home().join("omniplay").join("catalog")
 }
 
 /// Catalog cache directory of one profile (REQ-PRF-032): `<base>/<service>/<hash>`. The hash is

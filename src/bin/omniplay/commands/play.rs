@@ -424,7 +424,7 @@ mod signal {
             let busy = BUSY.load(Ordering::SeqCst);
             match PRESSES.press(stopper.is_some() || busy) {
                 // _exit skips static destructors, which would crash a CDM still in use (DEF-EXIT-SEGV).
-                Action::Exit => unsafe { libc::_exit(INTERRUPTED_EXIT) },
+                Action::Exit => omniplay::platform::exit_now(INTERRUPTED_EXIT),
                 Action::Notify => eprintln!("[nfview] finishing license release; press Ctrl-C again to quit now"),
                 Action::Stop => match &*stopper {
                     Some(s) => {

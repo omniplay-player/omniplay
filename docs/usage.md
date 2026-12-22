@@ -25,11 +25,37 @@
 
 #### Windows 版
 
-Windows 版只能建置，不能使用。`omniplay.exe` 只印說明（`--help`）。其他指令印 1 行「此平台不支援」，再以結束碼 1 結束。`nfpoc.exe` 的每個指令都一樣。Windows 版不播放、不登入、不建立登入資料與私密檔。
+Windows 版還不能播放加密內容，也不能登入（REQ-XPL-030）。`omniplay.exe` 只執行下列指令：
 
+| 指令 | 結果 |
+|---|---|
+| `omniplay.exe --version` | 印 1 行 `omniplay <版本>`，結束碼 0 |
+| `omniplay.exe --help` | 印說明 |
+| `omniplay.exe browse --fake <資料夾>` | 用假資料開選片視窗。不對服務送請求 |
+| `omniplay.exe test-<名稱>` | 開發用指令。內容要 Widevine CDM 時，印 1 行錯誤，結束碼 1 |
+
+- 其他指令（`login`、`play`、沒有 `--fake` 的 `browse` 等）印 1 行「此平台不支援」，結束碼 1。這些指令會對服務送請求，要等 X1-windows-play。
+- Windows 版沒有 Widevine CDM 的路徑，不建置 `cdm/shim.cpp`。要 CDM 的內容印這 1 行後結束，不改用 libav：`error: 此平台沒有 Widevine CDM 的播放路徑，不能播放這個內容（REQ-XPL-030）`。
+- `nfpoc.exe` 的每個指令都印「此平台不支援」，結束碼 1。
+
+Windows 版的資料夾（不用 `XDG_*` 與 `HOME`，沒有 `.config`、`.local`、`.cache`）：
+
+| 用途 | 資料夾 |
+|---|---|
+| 設定、登入資料（`settings.json`、`services.json`） | `%APPDATA%\omniplay` |
+| 播放器資料 | `%LOCALAPPDATA%\omniplay` |
+| 片單與海報快取（`catalog`、`posters`） | `%LOCALAPPDATA%\omniplay` |
+| 假資料模式（`--fake`、`test-*`） | `%APPDATA%\omniplay\fake`、`%LOCALAPPDATA%\omniplay\fake` |
+
+- 變數沒有設定或是空的時，改用 `%USERPROFILE%\AppData\Roaming` 與 `%USERPROFILE%\AppData\Local`。
+- 檔案權限用使用者資料夾預設的 ACL，不設定 Unix 的 `0600`。
+- 第 3 次 Ctrl-C 用 `std::process::exit` 立刻結束。
+
+建置：
+
+- GitHub Actions（`.github/workflows/build.yml`）：push 到 `main` 與每個 PR 都執行。Linux job 執行 build、test、clippy。Windows job 用 MSVC 執行 build，把 `omniplay.exe` 上傳成 artifact，保留 7 天。Windows 版用這個 artifact（lead 決定 147）。
 - Windows 上建置：在 repo 根目錄執行 `cargo build --release --locked`。不需要 libav 與 pkg-config。
 - Linux 上檢查：執行 `cargo check --target x86_64-pc-windows-gnu --all-targets`。先執行 `rustup target add x86_64-pc-windows-gnu`，再安裝 mingw-w64。
-- GitHub Actions（`.github/workflows/build.yml`）：push 到 `main` 與每個 PR 都執行。Linux job 執行 build、test、clippy。Windows job 執行 build，把 `omniplay.exe` 上傳成 artifact，保留 7 天。
 
 ### 1.3 候選版與正式版
 

@@ -37,6 +37,7 @@ pub mod netdelay;
 pub mod netflix;
 pub mod netinject;
 pub mod nfsource;
+pub mod platform;
 pub mod player_bar;
 pub mod player_menu;
 pub mod player_next;

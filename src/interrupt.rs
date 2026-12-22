@@ -20,7 +20,7 @@ pub enum Action {
     Stop,
     /// The license release goes on: tell the user that one more press exits at once.
     Notify,
-    /// Exit at once (`libc::_exit`, DEF-EXIT-SEGV).
+    /// Exit at once (`platform::exit_now`: `_exit` on Linux, DEF-EXIT-SEGV).
     Exit,
 }
 

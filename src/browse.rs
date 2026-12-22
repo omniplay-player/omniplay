@@ -4107,7 +4107,7 @@ pub mod interrupt {
             let starting = STARTING.load(Ordering::SeqCst);
             match PRESSES.press(h.0.is_some() || starting) {
                 // _exit skips static destructors, which would crash a CDM still in use (DEF-EXIT-SEGV).
-                Action::Exit => unsafe { libc::_exit(EXIT) },
+                Action::Exit => crate::platform::exit_now(EXIT),
                 Action::Notify => eprintln!("[browse] finishing license release; press Ctrl-C again to quit now"),
                 Action::Stop => match &h.0 {
                     Some(s) => {

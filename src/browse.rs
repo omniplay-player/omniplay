@@ -8223,30 +8223,40 @@ mod tests {
         app.model.open_details(ServiceId::Netflix, show, t);
         settle(&mut app.model, &f, t);
         assert_eq!(app.model.page(), PageKind::Details);
-        let t0 = Instant::now();
-        ui_pass(&mut app, vec![], t0);
-        ui_pass(&mut app, vec![notch_down()], t0);
-        assert!(app.scroll.ep.flinging(), "the page scrolls");
         // A line's rectangle as drawn by the pass before the last (`read_response`): each check
         // draws 2 passes at the same time.
         let ep_rect = |app: &App, i: usize| app.ctx.read_response(egui::Id::unique(("episode", i))).map(|r| r.rect);
-        // A time with the page past half a line: the press aligns it on to the next line, up by
-        // `shift` points.
-        let (mut t, mut shift) = (t0, 0.0);
-        for ms in (100..700).step_by(20) {
-            t = at(t0, ms);
-            let e = app.scroll.ep.pos(t);
-            shift = (e.round() - e) * EP_H;
-            if shift > 20.0 {
+        let n = app.model.details.as_ref().unwrap().episodes.len();
+        // One notch down, then a time with the page past half a line: the press aligns it on to
+        // the next line, up by `shift` points. The lines may start below the window (the hero
+        // picture of UX-DETAIL-HERO): notch by notch until a line with a line after it is fully
+        // in view at that time.
+        let mut t0 = Instant::now();
+        let (mut t, mut shift, mut found) = (t0, 0.0, None);
+        for _ in 0..20 {
+            ui_pass(&mut app, vec![], t0);
+            ui_pass(&mut app, vec![notch_down()], t0);
+            assert!(app.scroll.ep.flinging(), "the page scrolls");
+            shift = 0.0;
+            for ms in (100..700).step_by(20) {
+                t = at(t0, ms);
+                let e = app.scroll.ep.pos(t);
+                shift = (e.round() - e) * EP_H;
+                if shift > 20.0 {
+                    break;
+                }
+            }
+            assert!(shift > 20.0, "{shift}");
+            ui_pass(&mut app, vec![], t);
+            ui_pass(&mut app, vec![], t);
+            found = (0..n).find(|&i| i + 1 < n && ep_rect(&app, i).is_some_and(|r| r.top() > 100.0 && r.bottom() < 700.0));
+            if found.is_some() {
                 break;
             }
+            // Not yet: let the notch end, then the next one.
+            t0 = at(t0, 3000);
         }
-        assert!(shift > 20.0, "{shift}");
-        ui_pass(&mut app, vec![], t);
-        ui_pass(&mut app, vec![], t);
-        let n = app.model.details.as_ref().unwrap().episodes.len();
-        // A line fully in view with a line after it.
-        let k = (0..n).find(|&i| i + 1 < n && ep_rect(&app, i).is_some_and(|r| r.top() > 100.0 && r.bottom() < 700.0)).expect("a line in view");
+        let k = found.expect("a line in view");
         let r = ep_rect(&app, k).unwrap();
         // Near its bottom: the line after it comes under the pointer when the page moves up.
         let p = Pos2::new(r.center().x, r.bottom() - shift / 2.0);

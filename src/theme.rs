@@ -608,6 +608,9 @@ pub mod detail {
     pub const RADIUS_BADGE: f32 = 3.0;
     /// Episode still and its placeholder; the trailer thumbnail.
     pub const RADIUS_STILL: f32 = 4.0;
+    /// Focus ring of the season drop-down list (UX-DETAIL-KEYNAV, `docs/design/UX-DETAIL-FOCUS.md`
+    /// section 3): the egui button radius, as the billboard buttons; on its edge (no gap).
+    pub const RADIUS_SEASON_FOCUS: f32 = 2.0;
 
     // --- 尺寸 ---
     /// Focus ring line width (REQ-STY-010): the home page's.
@@ -753,6 +756,11 @@ pub mod detail {
     pub const TRAILER_COLS: usize = 3;
     pub const TRAILER_COL_GAP: f32 = 20.0;
     pub const TRAILER_ROW_GAP: f32 = 16.0;
+    /// The open season list (UX-DETAIL-KEYNAV): space between the drop-down button and the list,
+    /// the list's inner space, the height of one season in it.
+    pub const SEASON_MENU_GAP: f32 = 4.0;
+    pub const SEASON_LIST_PAD: f32 = 6.0;
+    pub const SEASON_ITEM_H: f32 = 32.0;
 }
 
 /// The "類似影片" section of the details page (UX-DETAIL-SIMILAR, `browse_similar`). Values:
@@ -773,6 +781,10 @@ pub mod similar {
     pub const CARD_BG: Color32 = Color32::from_gray(47);
     pub const CARD_BG_HOVER: Color32 = Color32::from_gray(64);
     pub const RADIUS_CARD: f32 = 4.0;
+    /// Keyboard focus ring of a card (UX-DETAIL-KEYNAV, `docs/design/UX-DETAIL-FOCUS.md` section
+    /// 3): the card's radius, on its edge (no gap; the cards are `CARD_GAP` apart). Colour and
+    /// width: `detail::FOCUS`, `detail::FOCUS_W`.
+    pub const RADIUS_CARD_FOCUS: f32 = RADIUS_CARD;
     /// Picture placeholder (as an episode still), and the title on it (16px).
     pub const THUMB_BG: Color32 = Color32::from_gray(70);
     pub const FONT_THUMB_TITLE: f32 = 16.0;

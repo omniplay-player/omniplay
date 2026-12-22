@@ -68,9 +68,10 @@ use crate::theme::detail::{
     ep_band, hero_band, EpBand, Hero, ACCENT, BADGE_PAD, BADGE_RING, BUTTON_GAP, BUTTON_H, CLOSE_BG, CLOSE_BG_HOVER, CLOSE_D, CLOSE_H, CLOSE_ICON, CLOSE_MARGIN, CLOSE_STROKE, CLOSE_W, CLOSE_X, COL_GAP, DIM, FOCUS, FOCUS_GAP, FOCUS_W, EP_BAR_H, EP_BG_CURRENT, EP_ERROR_H, EP_H, EP_HEAD_BOTTOM, EP_HEAD_H, EP_HEAD_TOP, EP_LINE, EP_PAD, EP_PLAY, EP_PLAY_BG, EP_PLAY_FG, EP_PLAY_ICON,
     EP_STATUS_H, EP_SUB, EP_SYNOPSIS_LINE, EP_SYNOPSIS_TOP, EP_TEXT_GAP, EP_TEXT_RIGHT, EP_TITLE_TOP, EP_TRACK, EP_WATCHED, FACT, FACT_GAP, FACT_LINE_GAP, FONT_BADGE, FONT_EP_HEAD, FONT_EP_LEN, FONT_EP_NUM, FONT_EP_SYNOPSIS, FONT_EP_TITLE, FONT_FACT, FONT_HEADING, FONT_PLAY,
     FONT_PROGRESS, FONT_RIGHT, FONT_SEASON, FONT_STATUS, FONT_SYNOPSIS, FONT_TITLE, HERO_BG, HERO_LEFT, HERO_SHADE, LEFT_COL, LOGO_MAX_H, LOGO_W, MARGIN, PAGE_BOTTOM, PANEL_BG, PANEL_TOP, PLAY_BG, PLAY_BG_HOVER, PLAY_FG, PLAY_ICON, PLAY_MIN_W, PLAY_PAD, PROGRESS_GAP, PROGRESS_H,
-    PROGRESS_TEXT, PROGRESS_TEXT_GAP, PROGRESS_W, RADIUS_BADGE, RADIUS_BUTTON_FOCUS, RADIUS_EP, RADIUS_PANEL, RADIUS_STILL, RIGHT_LINE_GAP, ROUND, ROUND_BG, ROUND_BG_HOVER, ROUND_ICON, ROUND_RING, SCRIM, STILL_BG, STILL_SHADE, TITLE_GAP, TRACK,
-    FONT_TRAILER_HEADING, FONT_TRAILER_TITLE, TRAILER_COLS, TRAILER_COL_GAP, TRAILER_GAP, TRAILER_H, TRAILER_HEADING_H, TRAILER_ITEM_H, TRAILER_ROW_GAP, TRAILER_SECTION_H, TRAILER_TITLE_GAP, TRAILER_W,
+    PROGRESS_TEXT, PROGRESS_TEXT_GAP, PROGRESS_W, RADIUS_BADGE, RADIUS_BUTTON_FOCUS, RADIUS_EP, RADIUS_PANEL, RADIUS_SEASON_FOCUS, RADIUS_STILL, RIGHT_LINE_GAP, ROUND, ROUND_BG, ROUND_BG_HOVER, ROUND_ICON, ROUND_RING, SCRIM, STILL_BG, STILL_SHADE, TITLE_GAP, TRACK,
+    FONT_TRAILER_HEADING, FONT_TRAILER_TITLE, TRAILER_COLS, TRAILER_COL_GAP, TRAILER_GAP, TRAILER_H, TRAILER_HEADING_H, TRAILER_ITEM_H, TRAILER_ROW_GAP, TRAILER_SECTION_H, TRAILER_TITLE_GAP, TRAILER_W, SEASON_ITEM_H, SEASON_LIST_PAD, SEASON_MENU_GAP,
 };
+use crate::theme::similar::RADIUS_CARD_FOCUS;
 
 /// The geometry of the scrolled details page (UX-DETAIL-EPROWS, design 4.3), kept from the last
 /// drawn frame (`DetailsState::fit`). Places from the content top, in points. The scroll unit is
@@ -89,12 +90,18 @@ pub struct PageFit {
     pub more: Option<(f32, f32)>,
     /// Top of the "關於" section (its heading line), when there is one (REQ-UX-080).
     pub about: Option<f32>,
+    /// Top and bottom of the season drop-down list, when there is one (REQ-UX-085 (5)).
+    pub season: Option<(f32, f32)>,
+    /// The top and width of the 選集 and the 類似影片 section, when drawn (REQ-UX-085 (5)): the
+    /// place of a card is `browse_similar::card_rect` from them.
+    pub collection: Option<(f32, f32)>,
+    pub similar: Option<(f32, f32)>,
 }
 
 impl Default for PageFit {
     /// Before the first frame: 6 lines in view, nothing above or under them.
     fn default() -> Self {
-        PageFit { head: 0.0, view: 6.0 * EP_H, tail: 0.0, trailer: None, more: None, about: None }
+        PageFit { head: 0.0, view: 6.0 * EP_H, tail: 0.0, trailer: None, more: None, about: None, season: None, collection: None, similar: None }
     }
 }
 
@@ -398,6 +405,65 @@ pub fn collection(d: &DetailsState) -> Option<&crate::catalog::Collection> {
     d.modal.as_ref()?.collection.as_ref()?.as_ref().ok().filter(|c| kind != Kind::Show && !c.cards.is_empty())
 }
 
+/// A card section of the details page that takes the keyboard focus (REQ-UX-085).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cards {
+    /// "《系列名》選集" (REQ-UX-081): `Enter` plays the card.
+    Collection,
+    /// "類似影片" (REQ-UX-012): `Enter` opens the card's details page.
+    Similar,
+}
+
+impl Cards {
+    /// The name in the log (`details focus=<name> index=<i>`) and in `ring_at=`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Cards::Collection => "collection",
+            Cards::Similar => "similar",
+        }
+    }
+}
+
+/// The number of cards of section `c` on the page.
+pub fn card_count(d: &DetailsState, c: Cards) -> usize {
+    match c {
+        Cards::Collection => collection(d).map_or(0, |x| x.cards.len()),
+        Cards::Similar => d.similar.cards().len(),
+    }
+}
+
+/// The card next to card `i` of `n` in a grid of `COLS` per row (REQ-UX-085 (2)). `←` `→`: the
+/// one before or after it in its row; the row ends stay. `↑` `↓`: the same column of the row
+/// above or below, else the last card of that row; the first and the last row stay.
+pub fn grid_step(i: usize, n: usize, dir: Dir) -> usize {
+    let cols = crate::theme::similar::COLS;
+    let last_row = n.saturating_sub(1) / cols;
+    match dir {
+        Dir::Left if !i.is_multiple_of(cols) => i - 1,
+        Dir::Right if i % cols + 1 < cols && i + 1 < n => i + 1,
+        Dir::Up if i >= cols => i - cols,
+        Dir::Down if i / cols < last_row => (i + cols).min(n - 1),
+        _ => i,
+    }
+}
+
+/// The height of the open season list of `n` seasons under the drop-down button, with the space
+/// above it and its frame line (UX-DETAIL-KEYNAV design 4).
+pub fn season_list_h(n: usize) -> f32 {
+    SEASON_MENU_GAP + 2.0 * SEASON_LIST_PAD + n as f32 * SEASON_ITEM_H + 2.0
+}
+
+/// A stop of `Tab` on the details page (REQ-UX-085 (1)), in page order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stop {
+    Play,
+    List,
+    More,
+    Season,
+    Trailer(usize),
+    Card(Cards),
+}
+
 // ---------------------------------------------------------------------------------------------
 // Page state (no egui: unit tested)
 
@@ -447,31 +513,139 @@ impl Model {
         self.log(now, line);
     }
 
-    /// `Tab` on the details page (design 2.2): play, 我的清單, 更多, the trailer item, then play
-    /// again; a part the page does not have is left out (`details_tab_trailer` for the others).
+    /// `Tab` on the details page (REQ-UX-085 (1), UX-DETAIL-KEYNAV design 1): play, 我的清單,
+    /// 更多, the season list, each trailer item, the first 選集 card, the first 類似影片 card, then
+    /// play again. A part the page does not have is left out. An open season list closes first.
+    /// Log `details focus=<part>`; the page shows the part (`details_reveal`).
     pub fn details_tab_next(&mut self, now: Instant) {
         let Some(key) = self.details.as_ref().map(|d| d.key.clone()) else { return };
         let has_list = self.list_button(&key).is_some();
-        let has_trailer = self.trailer_id().is_some();
+        self.season_menu_close(now);
         let Some(d) = self.details.as_mut() else { return };
-        let has_more = cast_more(d);
-        if d.more_focus {
-            d.more_focus = false;
-            if has_trailer {
+        let mut stops = vec![Stop::Play];
+        stops.extend(has_list.then_some(Stop::List));
+        stops.extend(cast_more(d).then_some(Stop::More));
+        stops.extend(season_menu(d).then_some(Stop::Season));
+        stops.extend((0..d.trailers.len()).map(Stop::Trailer));
+        stops.extend([Cards::Collection, Cards::Similar].into_iter().filter(|&c| card_count(d, c) > 0).map(Stop::Card));
+        let from = match d.card_focus {
+            Some((c, _)) => Stop::Card(c),
+            None if d.season_focus => Stop::Season,
+            None if d.more_focus => Stop::More,
+            None if d.trailer_focus => Stop::Trailer(d.trailer_at),
+            None if d.list_focus => Stop::List,
+            None => Stop::Play,
+        };
+        let to = stops.iter().position(|s| *s == from).map_or(Stop::Play, |i| stops[(i + 1) % stops.len()]);
+        d.list_focus = to == Stop::List;
+        d.more_focus = to == Stop::More;
+        d.season_focus = to == Stop::Season;
+        d.trailer_focus = false;
+        d.card_focus = None;
+        let line = match to {
+            Stop::Play => "details focus=play".to_string(),
+            Stop::List => "details focus=mylist".to_string(),
+            Stop::More => "details focus=more".to_string(),
+            Stop::Season => "details focus=season".to_string(),
+            // The first item as UX-TRAILER-BTN (`details focus=trailer`), the others with their index.
+            Stop::Trailer(0) => {
                 self.trailer_focus_first(now);
-            } else {
-                d.trailer_focus = false;
-                self.log(now, "details focus=play");
+                self.details_reveal(now);
+                return;
             }
-        } else if has_more && !d.trailer_focus && (d.list_focus || !has_list) {
-            d.list_focus = false;
-            d.more_focus = true;
-            self.log(now, "details focus=more");
-        } else {
-            self.details_tab_trailer(now);
+            Stop::Trailer(i) => {
+                d.trailer_focus = true;
+                d.trailer_at = i;
+                format!("details focus=trailer index={i}")
+            }
+            Stop::Card(c) => {
+                d.card_focus = Some((c, 0));
+                format!("details focus={} index=0", c.name())
+            }
+        };
+        self.log(now, line);
+        self.details_reveal(now);
+    }
+
+    /// `Enter` on the season list (REQ-UX-085 (4)): it opens, the shown season highlighted. Log
+    /// `details season menu open`.
+    pub fn season_menu_open(&mut self, now: Instant) {
+        let Some(d) = self.details.as_mut().filter(|d| season_menu(d) && d.season_menu.is_none()) else { return };
+        d.season_menu = Some(d.season);
+        let keys = d.season_focus;
+        self.log(now, "details season menu open");
+        // From the keyboard: the list shows whole. A click leaves the page where it is.
+        if keys {
+            self.details_reveal(now);
+        }
+    }
+
+    /// Close the open season list (`Esc`, `Tab`, a click outside it), no season switch. Log
+    /// `details season menu close`. Returns whether it was open.
+    pub fn season_menu_close(&mut self, now: Instant) -> bool {
+        let Some(d) = self.details.as_mut().filter(|d| d.season_menu.is_some()) else { return false };
+        d.season_menu = None;
+        self.log(now, "details season menu close");
+        true
+    }
+
+    /// `↑` `↓` in the open season list: the highlight moves; the ends stay. `←` `→`: nothing.
+    pub(crate) fn season_menu_step(&mut self, dir: Dir) {
+        let Some(d) = self.details.as_mut() else { return };
+        let Some(i) = d.season_menu else { return };
+        d.season_menu = Some(match dir {
+            Dir::Up => i.saturating_sub(1),
+            Dir::Down => (i + 1).min(d.seasons.len().saturating_sub(1)),
+            _ => i,
+        });
+    }
+
+    /// `Enter` in the open season list: it closes and the highlighted season is shown
+    /// (`select_season`, REQ-BRW-021). The keyboard focus stays on the list.
+    pub fn season_menu_enter(&mut self, now: Instant) {
+        let Some(i) = self.details.as_ref().and_then(|d| d.season_menu) else { return };
+        self.season_pick(i, now);
+    }
+
+    /// Season `i` from the season list (`Enter` or a click on it): the list closes, the season
+    /// switches when it is another one.
+    fn season_pick(&mut self, i: usize, now: Instant) {
+        self.season_menu_close(now);
+        if self.details.as_ref().is_some_and(|d| d.season != i) {
+            self.select_season(i, now);
+        }
+        if self.details.as_ref().is_some_and(|d| d.season_focus) {
+            self.details_reveal(now);
+        }
+    }
+
+    /// An arrow key on a card (REQ-UX-085 (2)): the card next to it in its grid (`grid_step`).
+    /// Log `details focus=<section> index=<i>` when it moves; the page shows the card.
+    pub(crate) fn card_step(&mut self, dir: Dir, now: Instant) {
+        let Some(d) = self.details.as_mut() else { return };
+        let Some((c, i)) = d.card_focus else { return };
+        let n = card_count(d, c);
+        if n == 0 {
             return;
         }
+        let to = grid_step(i.min(n - 1), n, dir);
+        if to == i {
+            return;
+        }
+        d.card_focus = Some((c, to));
+        self.log(now, format!("details focus={} index={to}", c.name()));
         self.details_reveal(now);
+    }
+
+    /// `Enter` on a card (REQ-UX-085 (3)): a 類似影片 card opens its details page
+    /// (`similar_open`), a 選集 card plays its title (`collection_play`). The focus stays on the
+    /// card of this page for when it comes back.
+    pub fn card_enter(&mut self, now: Instant) {
+        match self.details.as_ref().and_then(|d| d.card_focus) {
+            Some((Cards::Similar, i)) => self.similar_open(i, now),
+            Some((Cards::Collection, i)) => self.collection_play(i, now),
+            None => {}
+        }
     }
 
     /// A card of the 選集 section (REQ-UX-081): play that title at once, without its details page
@@ -499,7 +673,7 @@ impl Model {
         let Some(d) = self.details.as_mut() else { return };
         // The trailer item and 更多 are not on the row (UX-TRAILER-BTN, REQ-UX-080): `Tab` leaves
         // them.
-        if d.trailer_focus || d.more_focus {
+        if !d.row_focus() {
             return;
         }
         let from = if d.list_focus { RowButton::MyList } else { RowButton::Play };
@@ -512,14 +686,26 @@ impl Model {
         self.details_reveal(now);
     }
 
-    /// After `Tab` or `←` `→` on the buttons (design 4.4): scroll the page so the focused item
-    /// shows, the trailer item, else the top (the buttons are on the picture). Log
+    /// After `Tab` or `←` `→` on the buttons (design 4.4), or a move on the cards (REQ-UX-085
+    /// (5)): scroll the page so the focused part shows (the trailer item, 更多, the season list
+    /// or the card), else the top (the buttons are on the picture). Log
     /// `details reveal top=<line>` when it moves.
     pub(crate) fn details_reveal(&mut self, now: Instant) {
         let Some(d) = self.details.as_mut() else { return };
         let n = d.episodes.len();
-        let (y0, y1) = match (d.fit.trailer.filter(|_| d.trailer_focus), d.fit.more.filter(|_| d.more_focus)) {
-            (Some(t), _) | (None, Some(t)) => t,
+        let card = d.card_focus.and_then(|(c, i)| {
+            let (top, width) = match c {
+                Cards::Collection => d.fit.collection,
+                Cards::Similar => d.fit.similar,
+            }?;
+            let r = crate::browse_similar::card_rect(i, 0.0, top, width);
+            Some((r.top(), r.bottom()))
+        });
+        // The open season list under the button shows too.
+        let list = d.season_menu.map_or(0.0, |_| season_list_h(d.seasons.len()));
+        let season = d.fit.season.filter(|_| d.season_focus).map(|(y0, y1)| (y0, y1 + list));
+        let (y0, y1) = match (d.fit.trailer.filter(|_| d.trailer_focus), d.fit.more.filter(|_| d.more_focus), season, card) {
+            (Some(t), ..) | (None, Some(t), ..) | (None, None, Some(t), _) | (None, None, None, Some(t)) => t,
             // The buttons are on the picture: the top.
             _ => (0.0, 0.0),
         };
@@ -616,7 +802,12 @@ enum Hit {
     /// The picture at the top: as the play button (UX-CLICK-PLAY, NF-OBS-1220 item 52).
     Picture,
     List,
+    /// A season of the open season list (REQ-UX-085 (4)).
     Season(usize),
+    /// The season drop-down button: the list opens or closes.
+    SeasonMenu,
+    /// A click outside the open season list: it closes.
+    SeasonMenuClose,
     Episode(usize),
     /// Trailer item `i` (UX-TRAILER-LIST).
     Trailer(usize),
@@ -1101,7 +1292,7 @@ fn content(ui: &mut egui::Ui, panel: Rect, top: f32, pg: &Page, tex: &mut dyn Fn
     let d = pg.d;
     let mut hit = None;
     let hero_h = pg.hero.height(panel.width());
-    let mut fit = PageFit { head: hero_h, view: panel.height(), tail: 0.0, trailer: None, more: None, about: None };
+    let mut fit = PageFit { head: hero_h, view: panel.height(), ..PageFit::default() };
     let p = ui.painter().clone();
     // Picture area (REQ-STY-011, design 1.2): black, the backdrop over it (cover, no tint), the
     // shade; then the title, the progress line and the button row on it.
@@ -1203,7 +1394,7 @@ fn content(ui: &mut egui::Ui, panel: Rect, top: f32, pg: &Page, tex: &mut dyn Fn
         // The keyboard focus (`Tab`, `←` `→`): a ring on the focused button (none while the
         // trailer item has it, UX-TRAILER-BTN).
         // `FOCUS_GAP` between the button and the ring: the play button is white (design 2).
-        if let Some(r) = kinds.iter().position(|k| *k == focus).filter(|_| !d.trailer_focus && !d.more_focus).map(|i| rects[i]) {
+        if let Some(r) = kinds.iter().position(|k| *k == focus).filter(|_| d.row_focus()).map(|i| rects[i]) {
             let stroke = Stroke::new(FOCUS_W, FOCUS);
             rings.push(match focus {
                 RowButton::Play => {
@@ -1339,16 +1530,10 @@ fn content(ui: &mut egui::Ui, panel: Rect, top: f32, pg: &Page, tex: &mut dyn Fn
         }
         _ if season_menu(d) => {
             let r = Rect::from_min_size(Pos2::new(content_right - 200.0, hc - 16.0), Vec2::new(200.0, 32.0));
-            let cur = d.seasons.get(d.season).map(season_name).unwrap_or_default();
-            ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| {
-                egui::ComboBox::from_id_salt("details-season").width(200.0).selected_text(egui::RichText::new(cur).size(FONT_SEASON)).show_ui(ui, |ui| {
-                    for (i, s) in d.seasons.iter().enumerate() {
-                        if ui.selectable_label(i == d.season, egui::RichText::new(season_name(s)).size(FONT_SEASON)).clicked() {
-                            hit = Some(Hit::Season(i));
-                        }
-                    }
-                });
-            });
+            let (h, ring) = draw_season_menu(ui, r, d);
+            hit = h.or(hit);
+            rings.extend(ring);
+            fit.season = Some((r.top() - top, r.bottom() - top));
             "menu"
         }
         // One season: its name, not a menu (REQ-UX-013).
@@ -1412,8 +1597,8 @@ fn content(ui: &mut egui::Ui, panel: Rect, top: f32, pg: &Page, tex: &mut dyn Fn
                 {
                     drag.right = Some((i, p));
                 }
-                // The keyboard focus is in the list: not on 我的清單 or the trailer item.
-                let focused = i == d.ep_focus && !d.list_focus && !d.trailer_focus && !d.more_focus;
+                // The keyboard focus is in the list: not on 我的清單 or another part of the page.
+                let focused = i == d.ep_focus && !d.list_focus && d.row_focus();
                 if focused {
                     drag.focus = Some((i, r.intersect(panel)));
                     rings.push(FocusRing { element: "episode", outer: r, radius: Some(RADIUS_EP) });
@@ -1435,6 +1620,62 @@ fn content(ui: &mut egui::Ui, panel: Rect, top: f32, pg: &Page, tex: &mut dyn Fn
     layout.push(ring_text(&rings));
     shown.layout = Some(layout.join(" "));
     (hit, fit)
+}
+
+/// The season drop-down list in `r` (REQ-UX-013, REQ-UX-085 (4), UX-DETAIL-KEYNAV design 4): a
+/// button with the shown season and a down arrow (the look of the egui drop-down list it
+/// replaces), the list under it while `DetailsState::season_menu` is open, the highlighted season
+/// selected. The app opens and closes the list (not egui: `Tab` does not reach egui on this
+/// page). Returns the click and the focus ring.
+fn draw_season_menu(ui: &mut egui::Ui, r: Rect, d: &DetailsState) -> (Option<Hit>, Option<FocusRing>) {
+    let mut hit = None;
+    let resp = ui.interact(r, egui::Id::unique("details-season"), Sense::click());
+    let cur = d.seasons.get(d.season).map(season_name).unwrap_or_default();
+    resp.widget_info(|| {
+        let mut info = egui::WidgetInfo::new(egui::Role::ComboBox);
+        info.current_text_value = Some(cur.clone());
+        info
+    });
+    let v = if d.season_menu.is_some() { ui.visuals().widgets.open } else { *ui.style().interact(&resp) };
+    let p = ui.painter();
+    p.rect(r, v.corner_radius, v.weak_bg_fill, v.bg_stroke, StrokeKind::Inside);
+    let pad = ui.spacing().button_padding.x;
+    let icon = ui.spacing().icon_width;
+    let mut job = egui::text::LayoutJob::simple_singleline(cur, FontId::proportional(FONT_SEASON), v.text_color());
+    job.wrap = egui::text::TextWrapping::truncate_at_width((r.width() - 3.0 * pad - icon).max(20.0));
+    let g = ui.fonts_mut(|f| f.layout_job(job));
+    p.galley(Pos2::new(r.left() + pad, r.center().y - g.size().y / 2.0), g, v.text_color());
+    let ir = Rect::from_center_size(Pos2::new(r.right() - pad - icon / 2.0, r.center().y), Vec2::new(icon * 0.7, icon * 0.45));
+    p.add(egui::Shape::rotated_triangle(ir, 0.0, v.fg_stroke.color));
+    if resp.clicked() {
+        hit = Some(Hit::SeasonMenu);
+    }
+    // The focus ring: on the edge, the egui button radius (UX-DETAIL-FOCUS section 3).
+    let ring = d.season_focus.then(|| {
+        p.rect_stroke(r, RADIUS_SEASON_FOCUS, Stroke::new(FOCUS_W, FOCUS), StrokeKind::Outside);
+        FocusRing { element: "season", outer: r.expand(FOCUS_W), radius: Some(RADIUS_SEASON_FOCUS) }
+    });
+    if let Some(sel) = d.season_menu {
+        let at = r.left_bottom() + Vec2::new(0.0, SEASON_MENU_GAP);
+        let area = egui::Area::new(egui::Id::unique("details-season-list")).order(egui::Order::Foreground).fixed_pos(at).constrain(false).show(ui.ctx(), |ui| {
+            egui::Frame::menu(ui.style()).inner_margin(egui::Margin::same(SEASON_LIST_PAD as i8)).show(ui, |ui| {
+                ui.set_width(r.width() - 2.0 * SEASON_LIST_PAD);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for (i, s) in d.seasons.iter().enumerate() {
+                    let item = ui.add_sized([ui.available_width(), SEASON_ITEM_H], egui::Button::selectable(i == sel, egui::RichText::new(season_name(s)).size(FONT_SEASON)));
+                    if item.clicked() {
+                        hit = Some(Hit::Season(i));
+                    }
+                }
+            });
+        });
+        let list = area.response.rect;
+        let outside = ui.ctx().input(|i| i.pointer.primary_released() && i.pointer.interact_pos().is_some_and(|p| !list.contains(p) && !r.contains(p)));
+        if hit.is_none() && outside {
+            hit = Some(Hit::SeasonMenuClose);
+        }
+    }
+    (hit, ring)
 }
 
 /// The sections under the episodes (under the info area of a movie) from `y`, the content top
@@ -1472,18 +1713,27 @@ fn below(
     }
     // 選集 (UX-DETAIL-COLLECTION, REQ-UX-081): a movie's series, the cards of 類似影片.
     let (series, cards) = collection(d).map_or(("", &[][..]), |c| (c.name.as_str(), &c.cards[..]));
-    let c = crate::browse_similar::draw_section(ui, panel, left, y, width, d.key.service, Section::Collection(series), cards, tex);
+    let focus = |c: Cards| d.card_focus.filter(|f| f.0 == c).map(|f| f.1);
+    let c = crate::browse_similar::draw_section(ui, panel, left, y, width, d.key.service, Section::Collection(series), cards, focus(Cards::Collection), tex);
     if let Some(i) = c.clicked {
         *hit = Some(Hit::Collection(i));
     }
+    if c.height > 0.0 {
+        fit.collection = Some((y - top, width));
+    }
+    rings.extend(c.ring.map(|outer| FocusRing { element: Cards::Collection.name(), outer, radius: Some(RADIUS_CARD_FOCUS) }));
     layout.push(c.layout);
     y += c.height;
     // 類似影片 (UX-DETAIL-SIMILAR, REQ-UX-081 order: after the collection, before 關於): its
     // height is `browse_similar::section_height`, 0 without cards.
-    let s = crate::browse_similar::draw_section(ui, panel, left, y, width, d.key.service, Section::Similar, d.similar.cards(), tex);
+    let s = crate::browse_similar::draw_section(ui, panel, left, y, width, d.key.service, Section::Similar, d.similar.cards(), focus(Cards::Similar), tex);
     if let Some(i) = s.clicked {
         *hit = Some(Hit::Similar(i));
     }
+    if s.height > 0.0 {
+        fit.similar = Some((y - top, width));
+    }
+    rings.extend(s.ring.map(|outer| FocusRing { element: Cards::Similar.name(), outer, radius: Some(RADIUS_CARD_FOCUS) }));
     layout.push(s.layout);
     y += s.height;
     // 關於《片名》 (REQ-UX-080): the last section, the whole cast.
@@ -1523,9 +1773,17 @@ fn draw_about(ui: &mut egui::Ui, panel: Rect, left: f32, top: f32, y: f32, width
 
 /// Act on `hit` after the drawing. Returns `shown`.
 fn apply(m: &mut Model, hit: Option<Hit>, now: Instant, shown: Shown) -> Shown {
-    // A click on another part of the page takes the keyboard focus off 更多.
-    if !matches!(hit, None | Some(Hit::More) | Some(Hit::Close)) && let Some(d) = m.details.as_mut() {
+    // A click on another part of the page takes the keyboard focus off 更多, the season list and
+    // the cards (REQ-UX-085 (6): the mouse as before), and closes the season list.
+    if !matches!(hit, None | Some(Hit::More) | Some(Hit::Close) | Some(Hit::SeasonMenuClose)) && let Some(d) = m.details.as_mut() {
         d.more_focus = false;
+        if !matches!(hit, Some(Hit::Season(_)) | Some(Hit::SeasonMenu)) {
+            d.season_focus = false;
+        }
+        d.card_focus = None;
+    }
+    if !matches!(hit, None | Some(Hit::Season(_)) | Some(Hit::SeasonMenu)) {
+        m.season_menu_close(now);
     }
     match hit {
         Some(Hit::Close) => m.back(now),
@@ -1537,11 +1795,13 @@ fn apply(m: &mut Model, hit: Option<Hit>, now: Instant, shown: Shown) -> Shown {
             m.play_button(now);
         }
         Some(Hit::List) => m.details_list_press(now),
-        Some(Hit::Season(i)) => {
-            if m.details.as_ref().is_some_and(|d| d.season != i) {
-                m.select_season(i, now);
+        Some(Hit::Season(i)) => m.season_pick(i, now),
+        Some(Hit::SeasonMenu) => {
+            if !m.season_menu_close(now) {
+                m.season_menu_open(now);
             }
         }
+        Some(Hit::SeasonMenuClose) => {}
         Some(Hit::Episode(i)) => m.request_play(Some(i), now),
         Some(Hit::Trailer(i)) => {
             if let Some(d) = m.details.as_mut() {
@@ -2081,7 +2341,7 @@ mod tests {
     /// The page geometry (design 4.3, 4.4): range, focus line, lines in view.
     #[test]
     fn page_fit() {
-        let fit = PageFit { head: 450.0, view: 708.0, tail: 246.0, trailer: Some((480.0 + 3.0 * EP_H, 645.0 + 3.0 * EP_H)), more: None, about: None };
+        let fit = PageFit { head: 450.0, view: 708.0, tail: 246.0, trailer: Some((480.0 + 3.0 * EP_H, 645.0 + 3.0 * EP_H)), ..PageFit::default() };
         let n = 3;
         assert_eq!(fit.content(n), 450.0 + 408.0 + 246.0);
         assert_eq!(fit.max_off(n), 1104.0 - 708.0);
@@ -2718,7 +2978,7 @@ mod tests {
         let f = fake();
         let (mut m, t) = coll_open(&f, "89801");
         let d = m.details.as_mut().unwrap();
-        d.fit = PageFit { head: 450.0, view: 708.0, tail: 3000.0, trailer: None, more: Some((300.0, 320.0)), about: Some(2400.0) };
+        d.fit = PageFit { head: 450.0, view: 708.0, tail: 3000.0, trailer: None, more: Some((300.0, 320.0)), about: Some(2400.0), ..PageFit::default() };
         m.more_press(t);
         assert!(m.out.is_empty(), "no request: {:?}", m.out);
         let d = m.details.as_ref().unwrap();
@@ -2745,19 +3005,20 @@ mod tests {
         assert_eq!((m.details.as_ref().unwrap().ep_top, m.details.as_ref().unwrap().more_focus), (0, false));
     }
 
-    /// Design 2.2: `Tab` goes play, 我的清單, 更多, play; `Enter` on 更多 presses it.
+    /// Design 2.2: `Tab` goes play, 我的清單, 更多, play; `Enter` on 更多 presses it. REQ-UX-085 (1)
+    /// (UX-DETAIL-KEYNAV): the 選集 and 類似影片 cards of the page come before play.
     #[test]
     fn tab_to_more_and_enter() {
         let f = fake();
         let (mut m, t) = coll_open(&f, "89801");
         let has_list = m.list_button(&m.details.as_ref().unwrap().key.clone()).is_some();
         let mut seen = Vec::new();
-        for _ in 0..if has_list { 3 } else { 2 } {
+        for _ in 0..if has_list { 5 } else { 4 } {
             m.details_tab_next(t);
             let d = m.details.as_ref().unwrap();
-            seen.push(if d.more_focus { "more" } else if d.list_focus { "mylist" } else { "play" });
+            seen.push(if d.more_focus { "more" } else if d.list_focus { "mylist" } else if let Some((c, _)) = d.card_focus { c.name() } else { "play" });
         }
-        let want: &[&str] = if has_list { &["mylist", "more", "play"] } else { &["more", "play"] };
+        let want: &[&str] = if has_list { &["mylist", "more", "collection", "similar", "play"] } else { &["more", "collection", "similar", "play"] };
         assert_eq!(seen, want);
         m.details_tab_next(t);
         if has_list {
@@ -2857,4 +3118,245 @@ mod tests {
         // No ring: the field says so.
         assert_eq!(ring_text(&[]), "ring_at=- ring=-");
     }
+
+    // ---- UX-DETAIL-KEYNAV (REQ-UX-085): the cards and the season list with the keyboard ----
+
+    /// The test title `id` of `titles-ux-keynav.json`, found by search, opened with 我的清單.
+    fn keynav_open(f: &FakeSource, id: &str) -> (Model, Instant) {
+        let (mut m, t) = ready(f, ServiceId::Netflix);
+        m.lists.supported.insert(ServiceId::Netflix);
+        let item = f.search("鍵盤測試", 0).unwrap().items.into_iter().find(|t| t.id == id).unwrap();
+        m.open_details(ServiceId::Netflix, item, t);
+        settle(&mut m, f, t);
+        (m, t)
+    }
+
+    /// The `details focus=` values logged from log line `from` on.
+    fn focus_logs(m: &Model, from: usize) -> Vec<String> {
+        m.logs[from..].iter().filter_map(|l| l.split_once("details focus=").map(|(_, v)| v.to_string())).collect()
+    }
+
+    /// REQ-UX-085 (2): the grid of 3 per row.
+    #[test]
+    fn grid_step_rules() {
+        let walk = |n: usize, from: usize, dirs: &[Dir]| dirs.iter().scan(from, |i, d| {
+            *i = grid_step(*i, n, *d);
+            Some(*i)
+        }).collect::<Vec<_>>();
+        use Dir::*;
+        assert_eq!(walk(7, 0, &[Right, Right, Right, Down, Down, Down, Up]), [1, 2, 2, 5, 6, 6, 3]);
+        assert_eq!(walk(7, 3, &[Left, Up, Up, Left, Left]), [3, 0, 0, 0, 0]);
+        assert_eq!(walk(7, 6, &[Right, Left]), [6, 6], "the last row has one card");
+        assert_eq!(walk(3, 1, &[Down, Up, Right, Right]), [1, 1, 2, 2], "one row");
+        assert_eq!(walk(5, 2, &[Down]), [4], "no card in the column: the row's last");
+    }
+
+    /// REQ-UX-085 (1): the `Tab` order, the parts the page has only.
+    #[test]
+    fn keynav_tab_order() {
+        let f = fake();
+        for (id, want) in [
+            ("89851", &["mylist", "more", "season", "trailer", "trailer index=1", "similar index=0", "play"][..]),
+            ("89852", &["mylist", "trailer", "similar index=0", "play"][..]),
+            ("89853", &["mylist", "trailer", "collection index=0", "similar index=0", "play"][..]),
+        ] {
+            let (mut m, t) = keynav_open(&f, id);
+            let from = m.logs.len();
+            for _ in 0..want.len() {
+                m.details_tab_next(t);
+            }
+            assert_eq!(focus_logs(&m, from), want, "{id}");
+        }
+        // 89801 (選集 7, 類似影片 3, 更多, no trailer): 更多, then the cards.
+        let (mut m, t) = coll_open(&f, "89801");
+        let from = m.logs.len();
+        for _ in 0..4 {
+            m.details_tab_next(t);
+        }
+        assert_eq!(focus_logs(&m, from), ["more", "collection index=0", "similar index=0", "play"]);
+    }
+
+    /// Tab to the focus `name` (a `details focus=` value).
+    fn tab_to(m: &mut Model, name: &str, t: Instant) {
+        for _ in 0..12 {
+            let from = m.logs.len();
+            m.details_tab_next(t);
+            if focus_logs(m, from).last().is_some_and(|v| v == name) {
+                return;
+            }
+        }
+        panic!("no Tab stop {name}");
+    }
+
+    /// REQ-UX-085 (2): the arrows in the card grid; no episode or season change.
+    #[test]
+    fn keynav_card_grid() {
+        let f = fake();
+        let (mut m, t) = keynav_open(&f, "89851");
+        tab_to(&mut m, "similar index=0", t);
+        let from = m.logs.len();
+        for d in [Dir::Right, Dir::Right, Dir::Right, Dir::Down, Dir::Down, Dir::Down, Dir::Up] {
+            m.move_focus(d, t);
+        }
+        assert_eq!(focus_logs(&m, from), ["similar index=1", "similar index=2", "similar index=5", "similar index=6", "similar index=3"]);
+        assert!(!m.logs[from..].iter().any(|l| l.contains("focus page=details episode=") || l.contains("season index=")), "{:?}", &m.logs[from..]);
+        let d = m.details.as_ref().unwrap();
+        assert_eq!((d.season, d.ep_focus, d.card_focus), (0, 0, Some((Cards::Similar, 3))));
+    }
+
+    /// REQ-UX-085 (3): `Enter` on a 類似影片 card opens it, on a 選集 card plays it; back on the
+    /// page the focus is on the same card.
+    #[test]
+    fn keynav_enter_cards() {
+        let f = fake();
+        let (mut m, t) = keynav_open(&f, "89851");
+        tab_to(&mut m, "similar index=0", t);
+        m.move_focus(Dir::Right, t);
+        m.enter(t);
+        assert!(m.logs.iter().any(|l| l.contains("page=details open id=89712")), "{:?}", m.logs);
+        settle(&mut m, &f, t);
+        let from = m.logs.len();
+        m.escape(t);
+        settle(&mut m, &f, t);
+        assert_eq!(m.details.as_ref().unwrap().key.id, "89851");
+        assert_eq!(focus_logs(&m, from), ["similar index=1"]);
+        // A 選集 card: the play, no details page, then back on the same card.
+        let (mut m, t) = keynav_open(&f, "89853");
+        tab_to(&mut m, "collection index=0", t);
+        m.move_focus(Dir::Right, t);
+        m.enter(t);
+        settle(&mut m, &f, t);
+        assert_eq!(m.play.as_ref().map(|p| p.id.id.as_str()), Some("89812"));
+        assert!(!m.logs.iter().any(|l| l.contains("page=details open id=89812")));
+        let from = m.logs.len();
+        m.after_play(t);
+        settle(&mut m, &f, t);
+        let d = m.details.as_ref().unwrap();
+        assert_eq!((d.key.id.as_str(), d.card_focus), ("89853", Some((Cards::Collection, 1))));
+        assert_eq!(focus_logs(&m, from), ["collection index=1"]);
+    }
+
+    /// REQ-UX-085 (4): the season list with `Enter`, `↑` `↓`, `Esc`; `←` `→` on it switch the season.
+    #[test]
+    fn keynav_season_menu() {
+        let f = fake();
+        let (mut m, t) = keynav_open(&f, "89851");
+        tab_to(&mut m, "season", t);
+        m.enter(t);
+        assert!(m.logs.last().unwrap().ends_with("details season menu open"));
+        assert_eq!(m.details.as_ref().unwrap().season_menu, Some(0));
+        m.move_focus(Dir::Up, t);
+        m.move_focus(Dir::Down, t);
+        m.move_focus(Dir::Down, t);
+        m.move_focus(Dir::Right, t);
+        assert_eq!(m.details.as_ref().unwrap().season_menu, Some(1), "the ends stay, ← → do nothing");
+        let from = m.logs.len();
+        m.enter(t);
+        settle(&mut m, &f, t);
+        let tail: Vec<&str> = m.logs[from..].iter().map(String::as_str).collect();
+        assert!(tail.iter().any(|l| l.ends_with("details season menu close")) && tail.iter().any(|l| l.ends_with("season index=1 number=2")), "{tail:?}");
+        let d = m.details.as_ref().unwrap();
+        assert_eq!((d.season, d.season_focus, d.season_menu, d.episodes[0].id.as_str()), (1, true, None, "89851201"));
+        // Open, then Esc: closed, no switch, the page stays.
+        m.enter(t);
+        let from = m.logs.len();
+        m.move_focus(Dir::Up, t);
+        assert!(m.season_menu_close(t));
+        assert!(m.logs[from..].iter().any(|l| l.ends_with("details season menu close")));
+        assert!(!m.logs[from..].iter().any(|l| l.contains("season index=")));
+        assert_eq!((m.page(), m.details.as_ref().unwrap().season), (PageKind::Details, 1));
+        // ← on the closed list: the season before (REQ-BRW-021).
+        m.move_focus(Dir::Left, t);
+        assert!(m.logs.last().unwrap().ends_with("season index=0 number=1"));
+        // ↑ ↓ on the closed list: no episode pick.
+        let from = m.logs.len();
+        m.move_focus(Dir::Down, t);
+        assert_eq!(m.logs.len(), from);
+    }
+
+    /// REQ-UX-085 (5), (6): the page shows the focused card whole, with its ring (on the edge,
+    /// the card's radius); the season list's ring has radius 2.
+    #[test]
+    fn keynav_reveal_and_rings() {
+        let f = fake();
+        let (mut m, t) = keynav_open(&f, "89851");
+        let ctx = egui::Context::default();
+        let size = Vec2::new(1280.0, 720.0);
+        frame_at(&ctx, &mut m, size, t);
+        tab_to(&mut m, "season", t);
+        let (_, _, line) = frame_at(&ctx, &mut m, size, t);
+        let at = field(&line, "ring_at=");
+        assert!(at.starts_with("season:") && at.ends_with(":2"), "{line}");
+        tab_to(&mut m, "similar index=0", t);
+        for d in [Dir::Down, Dir::Down] {
+            m.move_focus(d, t);
+        }
+        assert!(m.logs.iter().any(|l| l.contains("details reveal top=")));
+        let (_, _, line) = frame_at(&ctx, &mut m, size, t);
+        let panel = layout_rect(field(&line, "panel="));
+        let at = field(&line, "ring_at=");
+        let one = at.strip_prefix("similar:").unwrap_or_else(|| panic!("{line}"));
+        assert!(one.ends_with(":4"), "{line}");
+        let ring = layout_rect(one);
+        assert!(panel.contains_rect(ring), "the whole card and its ring in view: {ring:?} in {panel:?}");
+        assert_eq!(field(&line, "ring="), "2:ffffffff");
+        // A 選集 card: the same ring.
+        let (mut m, t) = keynav_open(&f, "89853");
+        let ctx = egui::Context::default();
+        frame_at(&ctx, &mut m, size, t);
+        tab_to(&mut m, "collection index=0", t);
+        let (_, _, line) = frame_at(&ctx, &mut m, size, t);
+        let one = field(&line, "ring_at=").strip_prefix("collection:").unwrap_or_else(|| panic!("{line}")).to_string();
+        assert!(panel.contains_rect(layout_rect(&one)) && one.ends_with(":4"), "{line}");
+    }
+
+
+    /// UX-DETAIL-KEYNAV design 4 (review N1): the season list with the mouse, through `apply`.
+    #[test]
+    fn season_menu_mouse() {
+        let f = fake();
+        let (mut m, t) = keynav_open(&f, "89851");
+        let click = |m: &mut Model, h: Hit| {
+            apply(m, Some(h), t, Shown { list: None, layout: None, title: None, smooth: false });
+        };
+        let menu = |m: &Model| m.details.as_ref().unwrap().season_menu;
+        // The button opens the list (the shown season highlighted), and closes it again.
+        click(&mut m, Hit::SeasonMenu);
+        assert_eq!(menu(&m), Some(0));
+        assert!(m.logs.last().unwrap().ends_with("details season menu open"));
+        click(&mut m, Hit::SeasonMenu);
+        assert_eq!(menu(&m), None);
+        assert!(m.logs.last().unwrap().ends_with("details season menu close"));
+        // A season of the list: the list closes, the season switches, its episodes come.
+        click(&mut m, Hit::SeasonMenu);
+        let from = m.logs.len();
+        click(&mut m, Hit::Season(1));
+        settle(&mut m, &f, t);
+        let tail = &m.logs[from..];
+        assert!(tail.iter().any(|l| l.ends_with("details season menu close")) && tail.iter().any(|l| l.ends_with("season index=1 number=2")), "{tail:?}");
+        let d = m.details.as_ref().unwrap();
+        assert_eq!((d.season, d.season_menu, d.episodes[0].id.as_str()), (1, None, "89851201"));
+        // A click outside the list (the dark layer too): only the list closes; no season switch,
+        // the page stays.
+        click(&mut m, Hit::SeasonMenu);
+        let from = m.logs.len();
+        click(&mut m, Hit::SeasonMenuClose);
+        assert_eq!(menu(&m), None);
+        assert!(!m.logs[from..].iter().any(|l| l.contains("season index=")));
+        assert_eq!((m.page(), m.details.as_ref().unwrap().season), (PageKind::Details, 1));
+        // A click on an episode while the list is open: the list closes and the episode plays.
+        click(&mut m, Hit::SeasonMenu);
+        click(&mut m, Hit::Episode(1));
+        assert_eq!(menu(&m), None);
+        assert_eq!(m.play.as_ref().map(|p| p.id.id.as_str()), Some("89851202"));
+        // A click on a 類似影片 card while the list is open: the list closes and the card opens.
+        m.play = None;
+        click(&mut m, Hit::SeasonMenu);
+        let from = m.logs.len();
+        click(&mut m, Hit::Similar(0));
+        assert!(m.logs[from..].iter().any(|l| l.ends_with("details season menu close")));
+        assert!(m.logs[from..].iter().any(|l| l.contains("page=details open id=89711")), "{:?}", &m.logs[from..]);
+        assert!(m.details_prev.last().is_some_and(|d| d.season_menu.is_none()), "the page under it has no open list");
+    }
+
 }

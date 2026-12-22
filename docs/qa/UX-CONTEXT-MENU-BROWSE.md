@@ -45,3 +45,32 @@
 ## 原始資料
 
 - qa scratchpad 的 `cm/run.sh` 與各次的 log（本機，沒有 commit）。
+
+## v0.7.0-rc.1 重測
+
+- **版本：** v0.7.0-rc.1（`db917099`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `31af36fd17610953`）
+- **判定：** PASS（不用帳號的範圍）
+- **日期：** 2026-12-22 19:03～19:09
+- **執行環境：** 每次用新的暫時 `HOME` 與 4 個 `XDG_*`。主 tree 的 `tools/headless.sh`，視窗 1280x720（m3 是 960x600）。設 `OMNIPLAY_NO_AUDIO=1`、`NFVIEW_UI_LAYOUT=1`。假資料取自 `db917099` 的 `tests/fixtures/browse`。只用假資料，沒有送服務的請求。負載：load average 27～43（其他 qa 助手同時在跑）。
+- **腳本：** 和 main 的 m1、m2、m3、k1、n1、p1、l1、d1、e1、e2 相同，各 1 次。e1、e2 的集座標另跑 1 次（e1b、e2b），原因見表下。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| REQ-UX-073 開、關選單（m1） | PASS | `context open at=card items=play,details,mylist`，`layout context menu=150,550,188,116 anchor=150,550 window=1280,720 via=mouse`。關閉原因依序是 `esc`、`reopen`、`outside`、`focus` |
+| 選單在視窗內（m2、m3） | PASS | m2：`menu=1042,596,188,116 anchor=1230,712 window=1280,720`。m3：`menu=737,479,188,116 anchor=925,595 window=960,600`。截圖：選單完整在視窗內 |
+| 鍵盤開選單（k1） | PASS | `menu=48,486,188,116 ... via=key`，`context pick=details`，`close reason=pick`，`page=details open id=81034 kind=show`。選單鍵：`via=key`，`close reason=esc` |
+| 排名稱與頂端列不開（n1） | PASS | `context` 行 0 行 |
+| REQ-UX-074 播放（p1） | PASS | `context pick=play`，`card play id=81034`，`play request id=95034003 title=81034 direct=true`，`play end id=95034003 via=Esc license released` |
+| REQ-UX-074 清單（l1） | PASS | 第 1 輪 `list send id=81034 add=true via=card`，`in_list=true`。第 2 輪 `add=false`，`in_list=false` |
+| REQ-UX-074 Disney+（d1） | PASS | `context open at=card items=play,details`，`menu=150,450,188,80` |
+| REQ-UX-075 集的選單（e1b、e2b） | PASS | e1b：`context open at=episode items=play`，`menu=600,636,188,44 anchor=600,680`，`pick=play`，`focus page=details episode=1`，`play request id=95034001 title=81034`，`license released`。e2b 直接點同一處：`focus page=details episode=1`，`play request id=95034001`。2 次播同一集。截圖：選單項目是「播放這一集」，滑鼠下的列是第 2 集 |
+| 單元測試 | PASS | 引用 rc 的 `cargo test`（`docs/releases/v0.7.0-rc.1.log`）：`context_menu::tests::` 的 `place_down_right`、`place_flips`、`place_inside_small_screen`、`focus_steps_and_follows`、`primary_outside_dropped`、`secondary_and_focus`、`open_keys` 都是 `ok`，`browse::tests::script_key_modifiers ... ok`。lib `1024 passed; 0 failed; 4 ignored`，執行檔的測試 `24 passed` |
+| log | PASS | 12 次的結束碼都是 0，`panic` 0 行，`unknown action` 0 行 |
+
+其他驗收引用 main 的結果（本報告上方）。
+
+- **和 main 不同：** e1、e2 用 main 的座標 `600,480`，rc 的結果和 main 不同。e1 沒有 `context open at=episode` 行。之後的 `↓` 與 `Enter` 播了別的集：`focus page=details episode=4`，`play request id=95034004`。e2 點了沒有反應，沒有 `play request` 行。原因：rc 的詳細頁版面和 main 不同，y=480 是「集數」標題列，不是集的列（截圖）。版面在 main 的 qa 之後改過。這不是選單的缺陷。改用第 2 集的座標 `600,680` 重跑，結果見表中 e1b、e2b。
+- log 的 `episode=` 從 0 起算。`id=95034001` 是假資料的第 2 集。main 的 `id=95034002` 是第 3 集，原因是當時的版面不同。
+- p1 這次 1 次就正常。main 第 1 次的 `close reason=focus` 沒有再出現。
+- 截圖判讀後已刪除。

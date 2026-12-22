@@ -1,0 +1,841 @@
+//! Path B player (X1-windows-mfprobe, REQ-XPL-031, lead decisions 55, 148): Windows only.
+//!
+//! - Media Engine (`IMFMediaEngine`) with the system's MSE (`IMFMediaSourceExtension`): this
+//!   process appends the encrypted fMP4 segments as they come from the server, unchanged.
+//! - DRM: the Media Engine's EME (`IMFMediaEngineClassFactory3::CreateMediaKeySystemAccess`,
+//!   `IMFMediaKeys2`, `IMFMediaEngineEME::SetMediaKeys`) with the system's PlayReady, key system
+//!   `com.microsoft.playready.recommendation.3000` first, else
+//!   `com.microsoft.playready.recommendation` (decision 148).
+//! - Picture: the Media Engine's own swap chain (`EnableWindowlessSwapchainMode`). This process
+//!   only takes its handle and gives it to DirectComposition; it never reads the picture.
+//!
+//! Hard limits (REQ-XPL-032): no frame copy out of the engine, no source reader, no decryptor output to
+//! this process. Audio is decrypted, decoded and played by the protected pipeline: no PCM here,
+//! no `cpal`. One temporary key session (`MF_MEDIAKEYSESSION_TYPE_TEMPORARY`), no offline
+//! license. Challenge and license only go through ([`mfdash::license_request`],
+//! [`mfdash::post_license`], `Update`): never written to a file, the log has their lengths.
+//! Output protection: the window is given as `MF_MEDIA_ENGINE_OPM_HWND`; no HDCP level is set.
+
+use super::mfdash::{self, Level, Manifest, Track};
+use anyhow::{anyhow, bail, Context, Result};
+use std::collections::VecDeque;
+use std::mem::ManuallyDrop;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Sender};
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, PROPERTYKEY, RECT, S_OK, WPARAM};
+use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1};
+use windows::Win32::Graphics::Direct3D11::{D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device, ID3D11Multithread};
+use windows::Win32::Graphics::DirectComposition::{DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+use windows::Win32::Media::MediaFoundation::*;
+use windows::Win32::System::Com::StructuredStorage::{InitPropVariantFromUInt32Vector, PROPVARIANT};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemAlloc};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Variant::{VT_BSTR, VT_UNKNOWN, VT_VARIANT, VT_VECTOR};
+use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, PSCreateMemoryPropertyStore};
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{BOOL, BSTR, GUID, IUnknown, Interface, OutRef, Ref, implement, w};
+
+/// Probe options (`omniplay mfprobe`).
+#[derive(Clone, Debug)]
+pub struct Options {
+    /// Run time in seconds; then the probe ends with exit code 0.
+    pub secs: u64,
+    /// Only this level (`--sl`); `None`: SL3000, else SL2000.
+    pub level: Option<Level>,
+}
+
+/// When the size line is printed: 10 s of playback (REQ-XPL-031).
+const SIZE_AFTER: Duration = Duration::from_secs(10);
+/// Seconds of media buffered ahead of the play position before the next append.
+const AHEAD: f64 = 20.0;
+/// Internal URL the engine extension answers with the MSE source.
+const MSE_URL: &str = "omniplay-mse:probe";
+
+// mfmediaengine.h: the EME configuration keys (`PID_FIRST_USABLE` is 2). The `windows` crate
+// does not have them.
+const fn pkey(fmtid: u128, pid: u32) -> PROPERTYKEY {
+    PROPERTYKEY { fmtid: GUID::from_u128(fmtid), pid: 2 + pid }
+}
+const MF_EME_INITDATATYPES: PROPERTYKEY = pkey(0x497d231b_4eb9_4df0_b474_b9afeb0adf38, 1);
+const MF_EME_DISTINCTIVEID: PROPERTYKEY = pkey(0x7dc9c4a5_12be_497e_8bff_9b60b2dc5845, 2);
+const MF_EME_PERSISTEDSTATE: PROPERTYKEY = pkey(0x5d4df6ae_9af1_4e3d_955b_0e4bd22fedf0, 3);
+const MF_EME_AUDIOCAPABILITIES: PROPERTYKEY = pkey(0x980fbb84_297d_4ea7_895f_bcf28a462881, 4);
+const MF_EME_VIDEOCAPABILITIES: PROPERTYKEY = pkey(0xb172f83d_30dd_4c10_8006_ed53da4d3bdb, 5);
+const MF_EME_SESSIONTYPES: PROPERTYKEY = pkey(0x7623384f_00f5_4376_8698_3458db030ed5, 7);
+const MF_EME_ROBUSTNESS: PROPERTYKEY = pkey(0x9d3d2b9e_7023_4944_a8f5_ecca52a46990, 1);
+const MF_EME_CONTENTTYPE: PROPERTYKEY = pkey(0x289fb1fc_d9c4_4cc7_b2be_972b0e9b283a, 2);
+const MF_EME_CDM_STOREPATH: PROPERTYKEY = pkey(0xf795841e_99f9_44d7_afc0_d309c04c94ab, 2);
+
+fn hr(what: &str, e: windows::core::Error) -> anyhow::Error {
+    anyhow!("{what}: code={}", mfdash::hresult_code(e.code().0))
+}
+
+/// What the Media Foundation threads report to the probe loop.
+enum Ev {
+    Engine(u32, usize, u32),
+    SourceOpen,
+    SourceClose,
+    BufferError(usize, i32),
+    KeyMessage(Vec<u8>),
+    KeyStatus,
+    KeyError(u16, u32),
+    Encrypted(usize),
+    /// The license request thread: the license, or the error code.
+    License(std::result::Result<Vec<u8>, String>),
+    /// A downloaded segment of track 0 (video) or 1 (audio); `None`: the track has no more.
+    Segment(usize, Option<Vec<u8>>),
+    Fatal(String),
+}
+
+// ---------------------------------------------------------------- COM callbacks
+
+#[implement(IMFMediaEngineNotify)]
+struct EngineNotify(Sender<Ev>);
+
+impl IMFMediaEngineNotify_Impl for EngineNotify_Impl {
+    fn EventNotify(&self, event: u32, param1: usize, param2: u32) -> windows::core::Result<()> {
+        let _ = self.0.send(Ev::Engine(event, param1, param2));
+        Ok(())
+    }
+}
+
+#[implement(IMFMediaEngineEMENotify)]
+struct EmeNotify(Sender<Ev>);
+
+impl IMFMediaEngineEMENotify_Impl for EmeNotify_Impl {
+    fn Encrypted(&self, _data: *const u8, cb: u32, _kind: &BSTR) {
+        // Only the length: the session already has the init data of the init segment.
+        let _ = self.0.send(Ev::Encrypted(cb as usize));
+    }
+    fn WaitingForKey(&self) {}
+}
+
+#[implement(IMFMediaSourceExtensionNotify)]
+struct MseNotify(Sender<Ev>);
+
+impl IMFMediaSourceExtensionNotify_Impl for MseNotify_Impl {
+    fn OnSourceOpen(&self) {
+        let _ = self.0.send(Ev::SourceOpen);
+    }
+    fn OnSourceEnded(&self) {}
+    fn OnSourceClose(&self) {
+        let _ = self.0.send(Ev::SourceClose);
+    }
+}
+
+#[implement(IMFSourceBufferNotify)]
+struct BufferNotify(usize, Sender<Ev>);
+
+impl IMFSourceBufferNotify_Impl for BufferNotify_Impl {
+    fn OnUpdateStart(&self) {}
+    fn OnAbort(&self) {}
+    fn OnError(&self, hr: windows::core::HRESULT) {
+        let _ = self.1.send(Ev::BufferError(self.0, hr.0));
+    }
+    fn OnUpdate(&self) {}
+    fn OnUpdateEnd(&self) {}
+}
+
+#[implement(IMFMediaKeySessionNotify2)]
+struct SessionNotify(Sender<Ev>);
+
+impl IMFMediaKeySessionNotify_Impl for SessionNotify_Impl {
+    fn KeyMessage(&self, _url: &BSTR, message: *const u8, cb: u32) {
+        self.message(message, cb);
+    }
+    fn KeyAdded(&self) {
+        let _ = self.0.send(Ev::KeyStatus);
+    }
+    fn KeyError(&self, code: u16, systemcode: u32) {
+        let _ = self.0.send(Ev::KeyError(code, systemcode));
+    }
+}
+
+impl IMFMediaKeySessionNotify2_Impl for SessionNotify_Impl {
+    fn KeyMessage2(&self, _kind: MF_MEDIAKEYSESSION_MESSAGETYPE, _url: &BSTR, message: *const u8, cb: u32) {
+        self.message(message, cb);
+    }
+    fn KeyStatusChange(&self) {
+        let _ = self.0.send(Ev::KeyStatus);
+    }
+}
+
+impl SessionNotify_Impl {
+    fn message(&self, message: *const u8, cb: u32) {
+        let bytes = if message.is_null() {
+            Vec::new()
+        } else {
+            // SAFETY: the session passes `cb` readable bytes at `message` for this call.
+            unsafe { std::slice::from_raw_parts(message, cb as usize) }.to_vec()
+        };
+        let _ = self.0.send(Ev::KeyMessage(bytes));
+    }
+}
+
+/// Gives the engine the MSE source for [`MSE_URL`].
+#[implement(IMFMediaEngineExtension)]
+struct MseExtension(IUnknown);
+
+impl IMFMediaEngineExtension_Impl for MseExtension_Impl {
+    fn CanPlayType(&self, _audio: BOOL, _mime: &BSTR) -> windows::core::Result<MF_MEDIA_ENGINE_CANPLAY> {
+        Ok(MF_MEDIA_ENGINE_CANPLAY_NOT_SUPPORTED)
+    }
+
+    fn BeginCreateObject(
+        &self,
+        url: &BSTR,
+        _stream: Ref<IMFByteStream>,
+        kind: MF_OBJECT_TYPE,
+        cookie: OutRef<IUnknown>,
+        callback: Ref<IMFAsyncCallback>,
+        state: Ref<IUnknown>,
+    ) -> windows::core::Result<()> {
+        let _ = cookie.write(None);
+        if kind != MF_OBJECT_MEDIASOURCE || *url != MSE_URL {
+            return Err(MF_E_UNSUPPORTED_SCHEME.into());
+        }
+        // SAFETY: a new async result with the MSE source and the engine's callback.
+        unsafe {
+            let r = MFCreateAsyncResult(&self.0, callback.as_ref(), state.as_ref())?;
+            r.SetStatus(S_OK)?;
+            MFInvokeCallback(&r)
+        }
+    }
+
+    fn CancelObjectCreation(&self, _cookie: Ref<IUnknown>) -> windows::core::Result<()> {
+        Ok(())
+    }
+
+    fn EndCreateObject(&self, result: Ref<IMFAsyncResult>) -> windows::core::Result<IUnknown> {
+        let r = result.ok()?;
+        // SAFETY: queries on the live result created above.
+        unsafe {
+            r.GetStatus()?;
+            r.GetObject()
+        }
+    }
+}
+
+// ---------------------------------------------------------------- EME configuration
+
+struct Props(IPropertyStore);
+
+impl Props {
+    fn new() -> Result<Props> {
+        let mut p = std::ptr::null_mut();
+        // SAFETY: an out pointer for the requested interface, owned by the wrapper on success.
+        unsafe {
+            PSCreateMemoryPropertyStore(&IPropertyStore::IID, &mut p).map_err(|e| hr("PSCreateMemoryPropertyStore", e))?;
+            Ok(Props(IPropertyStore::from_raw(p)))
+        }
+    }
+
+    fn set(&self, k: &PROPERTYKEY, v: &PROPVARIANT) -> Result<()> {
+        // SAFETY: the store copies the value; `v` is freed by its Drop.
+        unsafe { self.0.SetValue(k, v) }.map_err(|e| hr("IPropertyStore::SetValue", e))
+    }
+
+    fn set_str(&self, k: &PROPERTYKEY, s: &str) -> Result<()> {
+        self.set(k, &PROPVARIANT::from(BSTR::from(s)))
+    }
+
+    fn set_u32(&self, k: &PROPERTYKEY, n: u32) -> Result<()> {
+        self.set(k, &PROPVARIANT::from(n))
+    }
+
+    fn set_u32s(&self, k: &PROPERTYKEY, n: &[u32]) -> Result<()> {
+        // SAFETY: a new vector copied from `n`.
+        let v = unsafe { InitPropVariantFromUInt32Vector(Some(n)) }.map_err(|e| hr("InitPropVariantFromUInt32Vector", e))?;
+        self.set(k, &v)
+    }
+
+    /// `VT_VECTOR | VT_BSTR`: the type the system's PlayReady takes for the init data types.
+    fn set_bstrs(&self, k: &PROPERTYKEY, items: &[&str]) -> Result<()> {
+        let mut v = PROPVARIANT::default();
+        // SAFETY: CoTaskMem space for the BSTRs, each written once; the PROPVARIANT owns the
+        // vector after, and PropVariantClear (Drop) frees each BSTR and the vector.
+        unsafe {
+            let p = CoTaskMemAlloc(std::mem::size_of::<BSTR>() * items.len()) as *mut BSTR;
+            if p.is_null() {
+                bail!("CoTaskMemAlloc");
+            }
+            for (i, s) in items.iter().enumerate() {
+                std::ptr::write(p.add(i), BSTR::from(*s));
+            }
+            let inner = &mut *v.Anonymous.Anonymous;
+            inner.vt = VT_VECTOR | VT_BSTR;
+            inner.Anonymous.cabstr.cElems = items.len() as u32;
+            inner.Anonymous.cabstr.pElems = p;
+        }
+        self.set(k, &v)
+    }
+
+    /// `VT_VECTOR | VT_VARIANT` of `VT_UNKNOWN` property stores (the EME capabilities).
+    fn set_stores(&self, k: &PROPERTYKEY, items: &[Props]) -> Result<()> {
+        let mut v = PROPVARIANT::default();
+        // SAFETY: CoTaskMem space for the elements, each written once with its own reference;
+        // the PROPVARIANT owns them after (PropVariantClear releases each one).
+        unsafe {
+            let p = CoTaskMemAlloc(std::mem::size_of::<PROPVARIANT>() * items.len().max(1)) as *mut PROPVARIANT;
+            if p.is_null() {
+                bail!("CoTaskMemAlloc");
+            }
+            for (i, s) in items.iter().enumerate() {
+                let mut e = PROPVARIANT::default();
+                let inner = &mut *e.Anonymous.Anonymous;
+                inner.vt = VT_UNKNOWN;
+                inner.Anonymous.punkVal = ManuallyDrop::new(Some(s.0.cast::<IUnknown>().map_err(|e| hr("IPropertyStore as IUnknown", e))?));
+                std::ptr::write(p.add(i), e);
+            }
+            let inner = &mut *v.Anonymous.Anonymous;
+            inner.vt = VT_VECTOR | VT_VARIANT;
+            inner.Anonymous.capropvar.cElems = items.len() as u32;
+            inner.Anonymous.capropvar.pElems = p;
+        }
+        self.set(k, &v)
+    }
+}
+
+/// One EME configuration: `cenc` init data, temporary sessions only, the video (and audio)
+/// type with the robustness of `level`.
+fn configuration(level: Level, m: &Manifest, audio: bool) -> Result<Props> {
+    let c = Props::new()?;
+    c.set_bstrs(&MF_EME_INITDATATYPES, &["cenc"])?;
+    c.set_u32(&MF_EME_DISTINCTIVEID, MF_MEDIAKEYS_REQUIREMENT_OPTIONAL.0 as u32)?;
+    c.set_u32(&MF_EME_PERSISTEDSTATE, MF_MEDIAKEYS_REQUIREMENT_OPTIONAL.0 as u32)?;
+    c.set_u32s(&MF_EME_SESSIONTYPES, &[MF_MEDIAKEYSESSION_TYPE_TEMPORARY.0 as u32])?;
+    let cap = |mime: &str| -> Result<Props> {
+        let p = Props::new()?;
+        p.set_str(&MF_EME_CONTENTTYPE, mime)?;
+        p.set_str(&MF_EME_ROBUSTNESS, level.robustness())?;
+        Ok(p)
+    };
+    c.set_stores(&MF_EME_VIDEOCAPABILITIES, &[cap(&m.video.mime)?])?;
+    if let (true, Some(a)) = (audio, &m.audio) {
+        c.set_stores(&MF_EME_AUDIOCAPABILITIES, &[cap(&a.mime)?])?;
+    }
+    Ok(c)
+}
+
+/// The media keys of the first level the system gives (decision 148), and that level.
+fn media_keys(levels: &[Level], m: &Manifest) -> Result<(IMFMediaKeys2, Level)> {
+    // SAFETY: COM activation of the class factory.
+    let f3: IMFMediaEngineClassFactory3 = unsafe { CoCreateInstance(&CLSID_MFMediaEngineClassFactory, None, CLSCTX_INPROC_SERVER) }
+        .map_err(|e| hr("IMFMediaEngineClassFactory3", e))?;
+    let store = crate::platform::data_home().join("omniplay").join("playready");
+    std::fs::create_dir_all(&store).with_context(|| format!("PlayReady store directory {}", store.display()))?;
+    let mut last = anyhow!("no level");
+    for &level in levels {
+        let configs = [Some(configuration(level, m, true)?.0), Some(configuration(level, m, false)?.0)];
+        // SAFETY: the configuration array lives across the call.
+        let access = match unsafe { f3.CreateMediaKeySystemAccess(&BSTR::from(level.key_system()), &configs) } {
+            Ok(a) => a,
+            Err(e) => {
+                eprintln!("[mfplay] key system {} not available code={}", level.key_system(), mfdash::hresult_code(e.code().0));
+                last = hr("CreateMediaKeySystemAccess", e);
+                continue;
+            }
+        };
+        let props = Props::new()?;
+        props.set_str(&MF_EME_CDM_STOREPATH, &store.to_string_lossy())?;
+        // SAFETY: a plain call with a live property store.
+        match unsafe { access.CreateMediaKeys(&props.0) } {
+            Ok(k) => {
+                eprintln!("[mfplay] key system {} robustness={}", level.key_system(), level.robustness());
+                return Ok((k, level));
+            }
+            Err(e) => {
+                eprintln!("[mfplay] key system {} keys failed code={}", level.key_system(), mfdash::hresult_code(e.code().0));
+                last = hr("CreateMediaKeys", e);
+            }
+        }
+    }
+    Err(last)
+}
+
+// ---------------------------------------------------------------- window, device, composition
+
+static CLOSED: AtomicBool = AtomicBool::new(false);
+
+extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == WM_DESTROY {
+        CLOSED.store(true, Ordering::SeqCst);
+        // SAFETY: posts WM_QUIT to this thread's queue.
+        unsafe { PostQuitMessage(0) };
+        return LRESULT(0);
+    }
+    // SAFETY: default handling of a message of our window.
+    unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+}
+
+/// A window for the video, sized to `w`x`h` (client area), with no redirection bitmap: only
+/// DirectComposition draws into it.
+fn create_window(w: i32, h: i32) -> Result<HWND> {
+    // SAFETY: Win32 window class and window creation with static strings.
+    unsafe {
+        let inst = GetModuleHandleW(None).map_err(|e| hr("GetModuleHandleW", e))?;
+        let class = w!("omniplay-mfprobe");
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(wndproc),
+            hInstance: inst.into(),
+            lpszClassName: class,
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            ..Default::default()
+        };
+        if RegisterClassW(&wc) == 0 {
+            bail!("RegisterClassW failed");
+        }
+        let mut r = RECT { left: 0, top: 0, right: w, bottom: h };
+        let _ = AdjustWindowRectEx(&mut r, WS_OVERLAPPEDWINDOW, false, WS_EX_NOREDIRECTIONBITMAP);
+        let hwnd = CreateWindowExW(
+            WS_EX_NOREDIRECTIONBITMAP,
+            class,
+            w!("omniplay mfprobe (PlayReady test content)"),
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            r.right - r.left,
+            r.bottom - r.top,
+            None,
+            None,
+            Some(inst.into()),
+            None,
+        )
+        .map_err(|e| hr("CreateWindowExW", e))?;
+        Ok(hwnd)
+    }
+}
+
+fn client_rect(hwnd: HWND) -> RECT {
+    let mut r = RECT::default();
+    // SAFETY: our live window and an out RECT.
+    let _ = unsafe { GetClientRect(hwnd, &mut r) };
+    r
+}
+
+fn d3d_device() -> Result<ID3D11Device> {
+    let levels: [D3D_FEATURE_LEVEL; 4] = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0];
+    let mut dev = None;
+    // SAFETY: device creation with out pointers we own.
+    unsafe {
+        D3D11CreateDevice(
+            None,
+            D3D_DRIVER_TYPE_HARDWARE,
+            Default::default(),
+            D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            Some(&levels),
+            D3D11_SDK_VERSION,
+            Some(&mut dev),
+            None,
+            None,
+        )
+        .map_err(|e| hr("D3D11CreateDevice", e))?;
+    }
+    let dev = dev.context("D3D11CreateDevice: no device")?;
+    // Media Foundation uses the device from its own threads.
+    if let Ok(mt) = dev.cast::<ID3D11Multithread>() {
+        // SAFETY: a plain call on the live device.
+        unsafe {
+            let _ = mt.SetMultithreadProtected(true);
+        }
+    }
+    Ok(dev)
+}
+
+/// The DirectComposition tree: window target, one visual that shows the engine's swap chain.
+struct Composition {
+    device: IDCompositionDevice,
+    _target: IDCompositionTarget,
+    visual: IDCompositionVisual,
+    /// The swap chain handle the visual shows (owned by the engine).
+    shown: Option<isize>,
+}
+
+impl Composition {
+    fn new(d3d: &ID3D11Device, hwnd: HWND) -> Result<Composition> {
+        let dxgi: IDXGIDevice = d3d.cast().map_err(|e| hr("IDXGIDevice", e))?;
+        // SAFETY: DirectComposition calls on live objects of this thread.
+        unsafe {
+            let device: IDCompositionDevice = DCompositionCreateDevice(&dxgi).map_err(|e| hr("DCompositionCreateDevice", e))?;
+            let target = device.CreateTargetForHwnd(hwnd, true).map_err(|e| hr("CreateTargetForHwnd", e))?;
+            let visual = device.CreateVisual().map_err(|e| hr("CreateVisual", e))?;
+            target.SetRoot(&visual).map_err(|e| hr("SetRoot", e))?;
+            device.Commit().map_err(|e| hr("Commit", e))?;
+            Ok(Composition { device, _target: target, visual, shown: None })
+        }
+    }
+
+    /// Show the swap chain `h` (its handle only; the content stays in the engine).
+    fn show(&mut self, h: HANDLE) -> Result<()> {
+        if h.is_invalid() || self.shown == Some(h.0 as isize) {
+            return Ok(());
+        }
+        // SAFETY: DirectComposition opens the engine's surface handle; no pixel is read here.
+        unsafe {
+            let surface = self.device.CreateSurfaceFromHandle(h).map_err(|e| hr("CreateSurfaceFromHandle", e))?;
+            self.visual.SetContent(&surface).map_err(|e| hr("SetContent", e))?;
+            self.device.Commit().map_err(|e| hr("Commit", e))?;
+        }
+        self.shown = Some(h.0 as isize);
+        eprintln!("[mfplay] swapchain shown");
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------- the probe
+
+/// One MSE source buffer and the segments waiting for it.
+struct Feed {
+    sb: IMFSourceBuffer,
+    queue: VecDeque<Vec<u8>>,
+    done: bool,
+    appended: usize,
+}
+
+/// Download the init segment and the first `secs` (+1 segment) of `t` in order, on a thread.
+fn download(idx: usize, t: Track, init: Vec<u8>, secs: f64, tx: Sender<Ev>) {
+    std::thread::spawn(move || {
+        let agent = mfdash::agent();
+        if tx.send(Ev::Segment(idx, Some(init))).is_err() {
+            return;
+        }
+        for s in mfdash::segments_for(&t, secs) {
+            match mfdash::fetch(&agent, &s.url) {
+                Ok(b) => {
+                    if tx.send(Ev::Segment(idx, Some(b))).is_err() {
+                        return;
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(Ev::Fatal(format!("segment {:.0} s of track {idx}: {e:#}", s.start)));
+                    return;
+                }
+            }
+        }
+        let _ = tx.send(Ev::Segment(idx, None));
+    });
+}
+
+/// End of the buffered range that holds `t`, in seconds (0 when none).
+fn buffered_end(sb: &IMFSourceBuffer, t: f64) -> f64 {
+    // SAFETY: queries on a live source buffer and its range object.
+    unsafe {
+        let Ok(r) = sb.GetBuffered() else { return 0.0 };
+        let mut end = 0.0;
+        for i in 0..r.GetLength() {
+            if let (Ok(a), Ok(b)) = (r.GetStart(i), r.GetEnd(i))
+                && a <= t + 0.5
+                && b > end
+            {
+                end = b;
+            }
+        }
+        end
+    }
+}
+
+/// Run the probe: the test content for `opts.secs` seconds in a window. Exit code 0 (Ok) needs
+/// the license and the size line; anything else is an error.
+pub fn probe(opts: &Options) -> Result<()> {
+    // SAFETY: COM and Media Foundation start-up for this thread and process.
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok().map_err(|e| hr("CoInitializeEx", e))?;
+        MFStartup(MF_VERSION, MFSTARTUP_FULL).map_err(|e| hr("MFStartup", e))?;
+    }
+    let agent = mfdash::agent();
+    eprintln!("[mfplay] content={}", mfdash::MPD_URL);
+    let mpd = String::from_utf8(mfdash::fetch(&agent, mfdash::MPD_URL).context("MPD")?).context("MPD text")?;
+    let m = mfdash::parse_mpd(&mpd, mfdash::MPD_URL, mfdash::MAX_HEIGHT)?;
+    eprintln!("[mfplay] video {} {}x{} {} bit/s", m.video.mime, m.video.width, m.video.height, m.video.bandwidth);
+    if let Some(a) = &m.audio {
+        eprintln!("[mfplay] audio {} {} bit/s", a.mime, a.bandwidth);
+    }
+    let vinit = mfdash::fetch(&agent, &m.video.init).context("video init segment")?;
+    let ainit = match &m.audio {
+        Some(a) => Some(mfdash::fetch(&agent, &a.init).context("audio init segment")?),
+        None => None,
+    };
+    let pssh = match mfdash::playready_pssh(&vinit) {
+        Some(p) => p,
+        None if !m.video.pro.is_empty() => mfdash::pssh_from_pro(&m.video.pro),
+        None => bail!("no PlayReady pssh in the init segment or the MPD"),
+    };
+
+    let levels: Vec<Level> = match opts.level {
+        Some(l) => vec![l],
+        None => Level::TRY_ORDER.to_vec(),
+    };
+    let (keys, level) = media_keys(&levels, &m)?;
+    eprintln!("[mfplay] la_url {}", mfdash::license_cfg(level));
+
+    let (tx, rx) = channel::<Ev>();
+    let session_notify: IMFMediaKeySessionNotify2 = SessionNotify(tx.clone()).into();
+    // SAFETY: a temporary session (REQ-XPL-032); the keys keep their reference to the notify.
+    let session = unsafe { keys.CreateSession2(MF_MEDIAKEYSESSION_TYPE_TEMPORARY, &session_notify) }.map_err(|e| hr("CreateSession2", e))?;
+
+    let (w, h) = if m.video.width > 0 { (m.video.width.min(1280) as i32, (m.video.height * m.video.width.min(1280) / m.video.width) as i32) } else { (1280, 720) };
+    let hwnd = create_window(w, h.max(1))?;
+    let d3d = d3d_device()?;
+    let mut comp = Composition::new(&d3d, hwnd)?;
+    let mut token = 0u32;
+    let mut manager = None;
+    // SAFETY: DXGI device manager for the engine, reset to our device.
+    let manager = unsafe {
+        MFCreateDXGIDeviceManager(&mut token, &mut manager).map_err(|e| hr("MFCreateDXGIDeviceManager", e))?;
+        let manager = manager.context("MFCreateDXGIDeviceManager: none")?;
+        manager.ResetDevice(&d3d, token).map_err(|e| hr("ResetDevice", e))?;
+        manager
+    };
+
+    // SAFETY: COM activation of the class factory.
+    let factory: IMFMediaEngineClassFactory = unsafe { CoCreateInstance(&CLSID_MFMediaEngineClassFactory, None, CLSCTX_INPROC_SERVER) }.map_err(|e| hr("IMFMediaEngineClassFactory", e))?;
+    let fx: IMFMediaEngineClassFactoryEx = factory.cast().map_err(|e| hr("IMFMediaEngineClassFactoryEx", e))?;
+    let mse_notify: IMFMediaSourceExtensionNotify = MseNotify(tx.clone()).into();
+    let mse: IMFMediaSourceExtension = {
+        let mut a = None;
+        // SAFETY: attribute store with the MSE callback; the MSE keeps its reference.
+        unsafe {
+            MFCreateAttributes(&mut a, 1).map_err(|e| hr("MFCreateAttributes", e))?;
+            let a = a.context("MFCreateAttributes: none")?;
+            a.SetUnknown(&MF_MSE_CALLBACK, &mse_notify).map_err(|e| hr("MF_MSE_CALLBACK", e))?;
+            fx.CreateMediaSourceExtension(0, &a).map_err(|e| hr("CreateMediaSourceExtension", e))?
+        }
+    };
+    let extension: IMFMediaEngineExtension = MseExtension(mse.cast().map_err(|e| hr("MSE as IUnknown", e))?).into();
+    let engine_notify: IMFMediaEngineNotify = EngineNotify(tx.clone()).into();
+    let eme_notify: IMFMediaEngineEMENotify = EmeNotify(tx.clone()).into();
+    let engine: IMFMediaEngine = {
+        let mut a = None;
+        // SAFETY: the engine's creation attributes; each keeps its reference.
+        unsafe {
+            MFCreateAttributes(&mut a, 9).map_err(|e| hr("MFCreateAttributes", e))?;
+            let a = a.context("MFCreateAttributes: none")?;
+            a.SetUnknown(&MF_MEDIA_ENGINE_CALLBACK, &engine_notify).map_err(|e| hr("MF_MEDIA_ENGINE_CALLBACK", e))?;
+            a.SetUnknown(&MF_MEDIA_ENGINE_DXGI_MANAGER, &manager).map_err(|e| hr("MF_MEDIA_ENGINE_DXGI_MANAGER", e))?;
+            a.SetUINT32(&MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM.0 as u32).map_err(|e| hr("MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT", e))?;
+            a.SetUnknown(&MF_MEDIA_ENGINE_EME_CALLBACK, &eme_notify).map_err(|e| hr("MF_MEDIA_ENGINE_EME_CALLBACK", e))?;
+            a.SetUnknown(&MF_MEDIA_ENGINE_EXTENSION, &extension).map_err(|e| hr("MF_MEDIA_ENGINE_EXTENSION", e))?;
+            a.SetUINT32(&MF_MEDIA_ENGINE_CONTENT_PROTECTION_FLAGS, MF_MEDIA_ENGINE_ENABLE_PROTECTED_CONTENT.0 as u32)
+                .map_err(|e| hr("MF_MEDIA_ENGINE_CONTENT_PROTECTION_FLAGS", e))?;
+            a.SetGUID(&MF_MEDIA_ENGINE_BROWSER_COMPATIBILITY_MODE, &MF_MEDIA_ENGINE_BROWSER_COMPATIBILITY_MODE_IE_EDGE)
+                .map_err(|e| hr("MF_MEDIA_ENGINE_BROWSER_COMPATIBILITY_MODE", e))?;
+            // Output protection (HDCP) is bound to this window; no level is asked for here.
+            a.SetUINT64(&MF_MEDIA_ENGINE_OPM_HWND, hwnd.0 as usize as u64).map_err(|e| hr("MF_MEDIA_ENGINE_OPM_HWND", e))?;
+            factory.CreateInstance(0, &a).map_err(|e| hr("IMFMediaEngineClassFactory::CreateInstance", e))?
+        }
+    };
+    let ex: IMFMediaEngineEx = engine.cast().map_err(|e| hr("IMFMediaEngineEx", e))?;
+    let eme: IMFMediaEngineEME = engine.cast().map_err(|e| hr("IMFMediaEngineEME", e))?;
+    let keys1: IMFMediaKeys = keys.cast().map_err(|e| hr("IMFMediaKeys", e))?;
+    // SAFETY: calls on the live engine before its source.
+    unsafe {
+        eme.SetMediaKeys(&keys1).map_err(|e| hr("SetMediaKeys", e))?;
+        engine.SetSource(&BSTR::from(MSE_URL)).map_err(|e| hr("SetSource", e))?;
+        // The challenge: the session's KeyMessage.
+        session.GenerateRequest(&BSTR::from("cenc"), &pssh).map_err(|e| hr("GenerateRequest", e))?;
+    }
+
+    let secs = opts.secs as f64;
+    let mut feeds: Vec<Option<Feed>> = vec![None, None];
+    let mut pending: [VecDeque<Option<Vec<u8>>>; 2] = [VecDeque::new(), VecDeque::new()];
+    let mut license_ok = false;
+    let mut size_done = false;
+    let mut playing_since: Option<Instant> = None;
+    let mut eos = false;
+    let start = Instant::now();
+    download(0, m.video.clone(), vinit, secs, tx.clone());
+    if let (Some(a), Some(init)) = (m.audio.clone(), ainit) {
+        download(1, a, init, secs, tx.clone());
+    }
+    let n_tracks = if m.audio.is_some() { 2 } else { 1 };
+    let la = mfdash::license_url(level);
+
+    let result: Result<()> = 'run: loop {
+        // Window messages.
+        // SAFETY: the message pump of this thread's window.
+        unsafe {
+            let mut msg = MSG::default();
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        if CLOSED.load(Ordering::SeqCst) {
+            eprintln!("[mfplay] window closed");
+            break Ok(());
+        }
+        let ev = rx.recv_timeout(Duration::from_millis(15));
+        match ev {
+            Ok(Ev::KeyMessage(msg)) => {
+                eprintln!("{}", mfdash::line_len("challenge", msg.len()));
+                let (body, headers) = match mfdash::license_request(&msg) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        eprintln!("{}", mfdash::line_license_error("key-message"));
+                        break 'run Err(e);
+                    }
+                };
+                let (tx2, la2) = (tx.clone(), la.clone());
+                std::thread::spawn(move || {
+                    let r = mfdash::post_license(&mfdash::agent(), &la2, &body, &headers);
+                    let _ = tx2.send(Ev::License(r));
+                });
+            }
+            Ok(Ev::License(Ok(lic))) => {
+                eprintln!("{}", mfdash::line_len("license", lic.len()));
+                // SAFETY: the session copies the license.
+                match unsafe { session.Update(&lic) } {
+                    Ok(()) => {
+                        eprintln!("{}", mfdash::line_license_ok(level));
+                        license_ok = true;
+                    }
+                    Err(e) => {
+                        eprintln!("{}", mfdash::line_license_error(&mfdash::hresult_code(e.code().0)));
+                        break Err(anyhow!("key update failed"));
+                    }
+                }
+            }
+            Ok(Ev::License(Err(code))) => {
+                eprintln!("{}", mfdash::line_license_error(&code));
+                break Err(anyhow!("key exchange failed"));
+            }
+            Ok(Ev::KeyStatus) => eprintln!("[mfplay] key status changed"),
+            Ok(Ev::KeyError(code, sys)) => {
+                eprintln!("{}", mfdash::line_license_error(&format!("{}/{}", code, mfdash::hresult_code(sys as i32))));
+                break Err(anyhow!("key error"));
+            }
+            Ok(Ev::Encrypted(n)) => eprintln!("[mfplay] encrypted init data len={n}"),
+            Ok(Ev::SourceOpen) => {
+                eprintln!("[mfplay] source open");
+                let mimes = [Some(m.video.mime.clone()), m.audio.as_ref().map(|a| a.mime.clone())];
+                for (i, mime) in mimes.into_iter().enumerate() {
+                    let Some(mime) = mime else { continue };
+                    let notify: IMFSourceBufferNotify = BufferNotify(i, tx.clone()).into();
+                    // SAFETY: calls on the live MSE; the buffer keeps its reference to the notify.
+                    let sb = unsafe {
+                        if !mse.IsTypeSupported(&BSTR::from(mime.as_str())).as_bool() {
+                            break 'run Err(anyhow!("MSE does not take {mime}"));
+                        }
+                        match mse.AddSourceBuffer(&BSTR::from(mime.as_str()), &notify) {
+                            Ok(sb) => sb,
+                            Err(e) => break 'run Err(hr("AddSourceBuffer", e)),
+                        }
+                    };
+                    let done = pending[i].iter().any(Option::is_none);
+                    feeds[i] = Some(Feed { sb, queue: pending[i].drain(..).flatten().collect(), done, appended: 0 });
+                }
+                // SAFETY: plain calls on the live MSE and engine.
+                unsafe {
+                    let _ = mse.SetDuration(m.duration);
+                    let _ = engine.Play();
+                }
+            }
+            Ok(Ev::SourceClose) => eprintln!("[mfplay] source closed"),
+            Ok(Ev::Segment(i, data)) => match (feeds[i].as_mut(), data) {
+                (Some(f), Some(d)) => f.queue.push_back(d),
+                (Some(f), None) => f.done = true,
+                (None, d) => pending[i].push_back(d),
+            },
+            Ok(Ev::BufferError(i, code)) => break Err(anyhow!("source buffer {i} error code={}", mfdash::hresult_code(code))),
+            Ok(Ev::Engine(event, p1, p2)) => {
+                let e = MF_MEDIA_ENGINE_EVENT(event as i32);
+                if e == MF_MEDIA_ENGINE_EVENT_ERROR {
+                    break Err(anyhow!("engine error {} code={}", p1, mfdash::hresult_code(p2 as i32)));
+                }
+                if e == MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA || e == MF_MEDIA_ENGINE_EVENT_FORMATCHANGE || e == MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY {
+                    let r = client_rect(hwnd);
+                    // SAFETY: the engine's own swap chain: enable, size, take its handle.
+                    let h = unsafe {
+                        if let Err(e) = ex.EnableWindowlessSwapchainMode(true) {
+                            break 'run Err(hr("EnableWindowlessSwapchainMode", e));
+                        }
+                        let _ = ex.UpdateVideoStream(None, Some(&r), None);
+                        ex.GetVideoSwapchainHandle()
+                    };
+                    match h {
+                        Ok(h) => {
+                            if let Err(e) = comp.show(h) {
+                                break Err(e);
+                            }
+                        }
+                        Err(e) => eprintln!("[mfplay] no swapchain yet code={}", mfdash::hresult_code(e.code().0)),
+                    }
+                }
+                if e == MF_MEDIA_ENGINE_EVENT_PLAYING && playing_since.is_none() {
+                    eprintln!("[mfplay] playing");
+                    playing_since = Some(Instant::now());
+                }
+                if e == MF_MEDIA_ENGINE_EVENT_ENDED {
+                    eprintln!("[mfplay] ended");
+                }
+            }
+            Ok(Ev::Fatal(s)) => break Err(anyhow!(s)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break Err(anyhow!("event channel closed")),
+        }
+
+        // Append: one segment per free buffer while less than AHEAD s are buffered.
+        // SAFETY: queries and appends on live source buffers; Append copies the bytes.
+        let now = unsafe { engine.GetCurrentTime() };
+        for (i, f) in feeds.iter_mut().enumerate() {
+            let Some(f) = f else { continue };
+            if unsafe { f.sb.GetUpdating() }.as_bool() {
+                continue;
+            }
+            if f.appended > 0 && buffered_end(&f.sb, now) > now + AHEAD {
+                continue;
+            }
+            if let Some(d) = f.queue.pop_front() {
+                if let Err(e) = unsafe { f.sb.Append(&d) } {
+                    break 'run Err(anyhow!("Append track {i} code={}", mfdash::hresult_code(e.code().0)));
+                }
+                f.appended += 1;
+            }
+        }
+        let all_done = feeds.iter().take(n_tracks).all(|f| f.as_ref().is_some_and(|f| f.done && f.queue.is_empty()));
+        if all_done && !eos && feeds.iter().flatten().all(|f| !unsafe { f.sb.GetUpdating() }.as_bool()) {
+            // SAFETY: plain call on the live MSE.
+            let _ = unsafe { mse.SetEndOfStream(MF_MSE_ERROR_NOERROR) };
+            eos = true;
+        }
+
+        if let Some(p) = playing_since
+            && !size_done
+            && p.elapsed() >= SIZE_AFTER
+        {
+            let (mut cx, mut cy) = (0u32, 0u32);
+            // SAFETY: out values of the live engine.
+            let _ = unsafe { engine.GetNativeVideoSize(Some(&mut cx), Some(&mut cy)) };
+            eprintln!("{}", mfdash::line_size(cx, cy));
+            size_done = true;
+        }
+        let end = start + Duration::from_secs(opts.secs);
+        if Instant::now() >= end && playing_since.is_none_or(|p| p.elapsed() > SIZE_AFTER) {
+            eprintln!("[mfplay] {} s done", opts.secs);
+            break Ok(());
+        }
+        // A hard stop when nothing plays: 30 s after the run time.
+        if Instant::now() >= end + Duration::from_secs(30) {
+            break Err(anyhow!("no playback"));
+        }
+    };
+
+    // SAFETY: close the key session, shut the engine down, close the window. No MFShutdown: the
+    // COM objects of this function are released after it, and the process ends then.
+    unsafe {
+        let _ = session.Close();
+        let _ = engine.Shutdown();
+        let _ = DestroyWindow(hwnd);
+    }
+    result?;
+    if !license_ok {
+        bail!("key exchange did not finish");
+    }
+    if !size_done {
+        bail!("no size line: playback did not run {} s", SIZE_AFTER.as_secs());
+    }
+    Ok(())
+}

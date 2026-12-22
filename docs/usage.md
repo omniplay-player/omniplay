@@ -33,6 +33,7 @@ Windows 版還不能播放加密內容，也不能登入（REQ-XPL-030）。`omn
 | `omniplay.exe --help` | 印說明 |
 | `omniplay.exe browse --fake <資料夾>` | 用假資料開選片視窗。不對服務送請求。`browse` 解析參數後沒有 `--fake` 時，印「此平台不支援」，結束碼 1 |
 | `omniplay.exe test-<名稱>` | 開發用指令。內容要 Widevine CDM 時，印 1 行錯誤，結束碼 1。`test-poster` 不放行 |
+| `omniplay.exe mfprobe [秒數] [--sl 2000\|3000]` | 路徑 B 的探測（T2，REQ-XPL-031）。用 Media Engine、MSE 與 PlayReady 播放 Microsoft 的公開測試內容，預設 60 秒，結束碼 0。只連 Microsoft 的 PlayReady 測試伺服器。步驟見 `docs/platforms/windows/t2-mfprobe.md`。Linux 上印「此平台不支援」，結束碼 1 |
 
 - 其他指令（`login`、`play`、沒有 `--fake` 的 `browse` 等）印 1 行「此平台不支援」，結束碼 1。這些指令會對服務送請求，要等 X1-windows-play。
 - Windows 版沒有 Widevine CDM 的路徑，不建置 `cdm/shim.cpp`。要 CDM 的內容印這 1 行後結束，不改用 libav：`error: 此平台沒有 Widevine CDM 的播放路徑，不能播放這個內容（REQ-XPL-030）`。

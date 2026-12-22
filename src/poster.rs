@@ -2,11 +2,11 @@
 //!
 //! `Posters::get` never blocks: the first call queues the image and returns `Loading`.
 //! Four worker threads take the newest request first (LIFO), read the disk cache or
-//! download the image, check that it is a JPEG or PNG, decode it to RGBA8 and keep it
+//! download the image, check that it is a JPEG, PNG or WebP, decode it to RGBA8 and keep it
 //! in the memory cache. The UI can call `get` on every frame.
 //!
 //! - Cache key: video id + width + height, not the URL (image URLs can change, B0 2.4).
-//! - Disk cache: `$XDG_CACHE_HOME/omniplay/posters/<id>_<w>x<h>.<jpg|png>`. Only image
+//! - Disk cache: `$XDG_CACHE_HOME/omniplay/posters/<id>_<w>x<h>.<jpg|png|webp>`. Only image
 //!   bytes are stored (REQ-BRW-071). Files expire 7 days after the last use (each hit
 //!   sets the mtime). Over the limit (200 MiB), the least recently used files are deleted.
 //! - Memory cache: decoded size (w * h * 4), limit 64 MiB. Over the limit, the entries
@@ -141,7 +141,7 @@ struct Inner {
     queue: VecDeque<Key>,
     tick: u64,
     mem_bytes: u64,
-    /// File name -> size and last use. Only `<key>.<jpg|png>` files.
+    /// File name -> size and last use. Only `<key>.<jpg|png|webp>` files.
     disk: HashMap<String, DiskFile>,
     disk_bytes: u64,
     disk_ok: bool,
@@ -262,12 +262,12 @@ fn stats(g: &Inner) -> Stats {
     }
 }
 
-/// The key of a cache file name `<id>_<w>x<h>.<jpg|png>`.
+/// The key of a cache file name `<id>_<w>x<h>.<jpg|png|webp>`.
 fn key_of(name: &str) -> Option<Key> {
     let (stem, ext) = name.rsplit_once('.')?;
     let (id, wh) = stem.split_once('_')?;
     let (w, h) = wh.split_once('x')?;
-    if !matches!(ext, "jpg" | "png") {
+    if !EXTS.contains(&ext) {
         return None;
     }
     Some(Key { video_id: id.parse().ok()?, width: w.parse().ok()?, height: h.parse().ok()? })
@@ -296,12 +296,18 @@ fn scan(dir: &Path) -> std::io::Result<HashMap<String, DiskFile>> {
     Ok(files)
 }
 
-/// File extension from the signature: JPEG `FF D8 FF`, PNG `89 50 4E 47 0D 0A 1A 0A`.
+/// Cache file extensions, one per image format.
+const EXTS: [&str; 3] = ["jpg", "png", "webp"];
+
+/// File extension from the signature: JPEG `FF D8 FF`, PNG `89 50 4E 47 0D 0A 1A 0A`,
+/// WebP `RIFF` <size> `WEBP`.
 fn sniff(b: &[u8]) -> Option<&'static str> {
     if b.starts_with(&[0xFF, 0xD8, 0xFF]) {
         Some("jpg")
     } else if b.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some("png")
+    } else if b.len() >= 12 && b.starts_with(b"RIFF") && &b[8..12] == b"WEBP" {
+        Some("webp")
     } else {
         None
     }
@@ -310,8 +316,9 @@ fn sniff(b: &[u8]) -> Option<&'static str> {
 fn decode(b: &[u8], max_dim: u32) -> Result<Decoded, String> {
     let fmt = match sniff(b) {
         Some("jpg") => image::ImageFormat::Jpeg,
-        Some(_) => image::ImageFormat::Png,
-        None => return Err("not a JPEG or PNG".into()),
+        Some("png") => image::ImageFormat::Png,
+        Some(_) => image::ImageFormat::WebP,
+        None => return Err("not a JPEG, PNG or WebP".into()),
     };
     let mut r = image::ImageReader::with_format(Cursor::new(b), fmt);
     let mut limits = image::Limits::default();
@@ -465,7 +472,7 @@ impl Shared {
         }
         let t0 = Instant::now();
         let bytes = self.fetch(url)?;
-        let ext = sniff(&bytes).ok_or("response is not a JPEG or PNG")?;
+        let ext = sniff(&bytes).ok_or("response is not a JPEG, PNG or WebP")?;
         let d = decode(&bytes, self.cfg.max_dim)?;
         self.log(&format!("[poster] fetch key={key} bytes={} ms={}", bytes.len(), t0.elapsed().as_millis()));
         self.disk_write(key, ext, &bytes);
@@ -476,7 +483,7 @@ impl Shared {
     fn disk_read(&self, key: Key) -> Option<(String, Vec<u8>)> {
         let name = {
             let g = self.lock();
-            let name = ["jpg", "png"].iter().map(|e| format!("{key}.{e}")).find(|n| g.disk.contains_key(n))?;
+            let name = EXTS.iter().map(|e| format!("{key}.{e}")).find(|n| g.disk.contains_key(n))?;
             let used = g.disk[&name].used;
             if SystemTime::now().duration_since(used).unwrap_or_default() >= self.cfg.ttl {
                 return None;
@@ -509,7 +516,7 @@ impl Shared {
         }
     }
 
-    /// Write to a temporary file, then rename. Only called with JPEG or PNG bytes.
+    /// Write to a temporary file, then rename. Only called with JPEG, PNG or WebP bytes.
     fn disk_write(&self, key: Key, ext: &str, bytes: &[u8]) {
         if !self.lock().disk_ok {
             return;
@@ -527,10 +534,11 @@ impl Shared {
             g.disk_bytes -= old.size;
         }
         g.disk_bytes += bytes.len() as u64;
-        // The same key with the other extension is now stale.
-        let other = format!("{key}.{}", if ext == "jpg" { "png" } else { "jpg" });
+        // The same key with another extension is now stale.
         let mut unlink = Vec::new();
-        forget(&mut g, &other, &mut unlink);
+        for e in EXTS.iter().filter(|e| **e != ext) {
+            forget(&mut g, &format!("{key}.{e}"), &mut unlink);
+        }
         self.trim_disk(&mut g, Some(&name), &mut unlink);
         self.release(g, unlink, None);
     }
@@ -668,6 +676,17 @@ mod tests {
         let mut out = Cursor::new(Vec::new());
         img.write_to(&mut out, image::ImageFormat::Png).unwrap();
         out.into_inner()
+    }
+
+    fn encode(w: u32, h: u32, fmt: image::ImageFormat) -> Vec<u8> {
+        let img = image::RgbImage::from_fn(w, h, |x, y| image::Rgb([x as u8, y as u8, 128]));
+        let mut out = Cursor::new(Vec::new());
+        img.write_to(&mut out, fmt).unwrap();
+        out.into_inner()
+    }
+
+    fn webp(w: u32, h: u32) -> Vec<u8> {
+        encode(w, h, image::ImageFormat::WebP)
     }
 
     fn tmp_dir(name: &str) -> PathBuf {
@@ -971,9 +990,79 @@ mod tests {
     }
 
     #[test]
+    fn sniff_formats() {
+        assert_eq!(sniff(&encode(4, 4, image::ImageFormat::Jpeg)), Some("jpg"));
+        assert_eq!(sniff(&png(4, 4, 1)), Some("png"));
+        assert_eq!(sniff(&webp(4, 4)), Some("webp"));
+        assert_eq!(sniff(b"RIFF\0\0\0\0WEBPVP8L"), Some("webp"));
+        assert_eq!(sniff(b"RIFF\0\0\0\0WAVEfmt "), None);
+        assert_eq!(sniff(b"RIFF\0\0\0\0WEB"), None);
+        assert_eq!(sniff(b"<!DOCTYPE html>"), None);
+    }
+
+    #[test]
+    fn webp_decodes() {
+        let b = webp(34, 19);
+        assert!(b.len() < 1024, "small fixture: {} bytes", b.len());
+        let d = decode(&b, 4096).unwrap();
+        assert_eq!((d.width, d.height, d.rgba.len()), (34, 19, 34 * 19 * 4));
+        assert_eq!(&d.rgba[..4], &[0, 0, 128, 255]);
+        assert!(decode(&webp(20, 1), 16).is_err(), "max_dim applies to WebP");
+        assert_eq!(decode(b"<html>", 4096).err().as_deref(), Some("not a JPEG, PNG or WebP"));
+    }
+
+    #[test]
+    fn webp_replaces_other_formats_on_disk() {
+        let srv = Server::start(Arc::new(|_: &str| (200, webp(40, 30), Duration::ZERO)));
+        let dir = tmp_dir("webp");
+        fs::create_dir_all(&dir).unwrap();
+        let old = SystemTime::now() - Duration::from_secs(8 * 24 * 3600);
+        for (name, b) in [("3_0x0.jpg", encode(40, 30, image::ImageFormat::Jpeg)), ("3_0x0.png", png(40, 30, 3))] {
+            fs::write(dir.join(name), b).unwrap();
+            fs::File::options().write(true).open(dir.join(name)).unwrap().set_modified(old).unwrap();
+        }
+        let logs = Arc::new(Mutex::new(Vec::new()));
+        {
+            let p = Posters::new(cfg(&dir, &logs));
+            let State::Ready(img) = wait(&p, key(3), &srv.url("/3")) else { panic!("not ready") };
+            assert_eq!((img.width, img.height), (40, 30));
+        }
+        let mut names: Vec<_> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+        assert_eq!(names, ["3_0x0.webp"]);
+        let p = Posters::new(cfg(&dir, &logs));
+        assert_eq!(p.stats().disk_files, 1);
+        assert!(matches!(wait(&p, key(3), &srv.url("/3")), State::Ready(_)));
+        assert_eq!(srv.count(), 1, "second instance must read the WebP file");
+        assert_eq!(count(&logs, "[poster] disk hit key=3_0x0"), 1);
+
+        // A JPEG for the same key replaces the WebP file.
+        p.shared.disk_write(key(3), "jpg", &encode(40, 30, image::ImageFormat::Jpeg));
+        let names: Vec<_> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        assert_eq!(names, ["3_0x0.jpg"]);
+        assert_eq!(p.stats().disk_files, 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn non_image_response_fails() {
+        let srv = Server::start(Arc::new(|_: &str| (200, b"<!DOCTYPE html><html></html>".to_vec(), Duration::ZERO)));
+        let dir = tmp_dir("html");
+        let logs = Arc::new(Mutex::new(Vec::new()));
+        let p = Posters::new(cfg(&dir, &logs));
+        assert!(matches!(wait(&p, key(4), &srv.url("/4")), State::Failed));
+        assert_eq!(count(&logs, "failed key=4_0x0"), 1);
+        assert_eq!(count(&logs, "/4 response is not a JPEG, PNG or WebP"), 1);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn cache_names() {
         assert!(is_cache_name("123_665x375.jpg"));
         assert!(is_cache_name("1_0x0.png"));
+        assert!(is_cache_name("1_342x192.webp"));
+        assert!(!is_cache_name("1_342x192.gif"));
         assert!(!is_cache_name("cookies.json"));
         assert!(!is_cache_name(".tmp-1_2x3.jpg-ThreadId(4)"));
         assert!(!is_cache_name("a_1x2.jpg"));

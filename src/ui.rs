@@ -2274,7 +2274,7 @@ impl Retrying {
     fn fail(&mut self, m: String, script: ScriptState) {
         let m = match self.reopen_start.take() {
             Some(_) => {
-                eprintln!("[play] reopen failed (start: {m})");
+                eprintln!("[play] reopen failed (start)");
                 crate::engine::EXPIRED_MESSAGE.to_string()
             }
             None => m,

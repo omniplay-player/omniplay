@@ -2207,9 +2207,10 @@ fn retrying<T>(sh: &Shared, idx: usize, g: u64, r: &mut Retries, mut f: impl FnM
                 if sh.current_gen(idx) != g || sh.stopped() {
                     return Ok(None);
                 }
-                if is_http_403(&e) && sh.fetched[idx].load(Ordering::SeqCst) {
-                    // A fragment came before: the stream URL expired (3.1 B). No retry.
-                    eprintln!("[engine] download {}: {e:#}; stream URL expired", STREAM[idx]);
+                if is_http_403(&e) && sh.fetched[idx].load(Ordering::SeqCst) && sh.decoded_any.load(Ordering::SeqCst) {
+                    // A frame and a fragment of this stream came before: the stream URL expired
+                    // (3.1 B). No retry. The error is not logged: it holds the URL.
+                    eprintln!("{}", expired_403_line(idx));
                     sh.expire("http-403");
                     return Err(e);
                 }
@@ -2235,10 +2236,16 @@ fn is_http_403(e: &anyhow::Error) -> bool {
     e.chain().any(|c| c.to_string() == "HTTP 403")
 }
 
-/// The `http-403` test injection (`NFVIEW_INJECT_EXPIRED`): after the first fragment of stream
-/// `idx` downloaded in full, the next request fails with HTTP 403 (once per process).
+/// The log line of a 403 taken as the expiry: fixed text, no URL (DEF-PAUSE-EXPIRE 4).
+fn expired_403_line(idx: usize) -> String {
+    format!("[engine] download {}: HTTP 403; stream URL expired", STREAM[idx])
+}
+
+/// The `http-403` test injection (`NFVIEW_INJECT_EXPIRED`): after the first decoded frame and
+/// the first fragment of stream `idx` downloaded in full, the next request fails with HTTP 403
+/// (once per process).
 fn inject_403(sh: &Shared, idx: usize) -> Result<()> {
-    if sh.fetched[idx].load(Ordering::SeqCst) && netinject::take_expired(netinject::Expired::Http403) {
+    if sh.fetched[idx].load(Ordering::SeqCst) && sh.decoded_any.load(Ordering::SeqCst) && netinject::take_expired(netinject::Expired::Http403) {
         return Err(anyhow!("HTTP 403").context("injected (NFVIEW_INJECT_EXPIRED=http-403)"));
     }
     Ok(())
@@ -4072,13 +4079,23 @@ mod tests {
         assert!(v.is_paused());
     }
 
-    /// DEF-PAUSE-EXPIRE 6.1 (c): a 403 after a downloaded fragment is the expiry (no retry);
-    /// at the start it is retried 3 times as before.
+    /// DEF-PAUSE-EXPIRE 6.1 (c): a 403 after a decoded frame and a downloaded fragment is the
+    /// expiry (no retry); at the start it is retried 3 times as before.
     #[test]
     fn expiry_condition_b_http_403() {
         let forbidden = || -> Result<Option<Part>> { Err(anyhow!("HTTP 403").context("GET https://example.invalid/v (bytes=0-99)")) };
+        // A fragment, no frame yet (the license not in): retried as before.
         let sh = Shared::new(10_000_000);
         sh.fetched[VIDEO].store(true, Ordering::SeqCst);
+        let mut opens = 0;
+        let res = fetch_fragment(&sh, VIDEO, 0, &mut Retries::new(&SHORT_WAITS), &mut FragRx::new(9, 100, false), |_| { opens += 1; forbidden() }, |_| true);
+        assert!(res.is_err());
+        assert_eq!(opens, 4, "first try and 3 retries");
+        assert!(!sh.is_expired());
+        // A frame and a fragment: the expiry.
+        let sh = Shared::new(10_000_000);
+        sh.fetched[VIDEO].store(true, Ordering::SeqCst);
+        sh.decoded_any.store(true, Ordering::SeqCst);
         let mut rx = FragRx::new(9, 100, false);
         let mut r = Retries::new(&SHORT_WAITS);
         let mut opens = 0;
@@ -4089,6 +4106,7 @@ mod tests {
         // Another stream (audio) with no fragment yet, or a start: retried, no expiry.
         let sh = Shared::new(10_000_000);
         sh.fetched[AUDIO].store(true, Ordering::SeqCst);
+        sh.decoded_any.store(true, Ordering::SeqCst);
         let mut rx = FragRx::new(1, 100, false);
         let mut opens = 0;
         let res = fetch_fragment(&sh, VIDEO, 0, &mut Retries::new(&SHORT_WAITS), &mut rx, |_| { opens += 1; forbidden() }, |_| true);
@@ -4098,6 +4116,7 @@ mod tests {
         // Other errors after a fragment: retried as before.
         let sh = Shared::new(10_000_000);
         sh.fetched[VIDEO].store(true, Ordering::SeqCst);
+        sh.decoded_any.store(true, Ordering::SeqCst);
         let mut opens = 0;
         let res = fetch_fragment(&sh, VIDEO, 0, &mut Retries::new(&SHORT_WAITS), &mut FragRx::new(1, 100, false), |_| -> Result<Option<Part>> { opens += 1; bail!("HTTP 503") }, |_| true);
         assert!(res.is_err());
@@ -4111,6 +4130,12 @@ mod tests {
         assert!(matches!(res, Ok(Some(None))));
         assert!(sh.fetched[VIDEO].load(Ordering::SeqCst) && !sh.fetched[AUDIO].load(Ordering::SeqCst));
         assert!(is_http_403(&anyhow!("HTTP 403").context("GET x")));
+        // The log line has no URL, also when the error has the GET context with one.
+        for idx in [VIDEO, AUDIO] {
+            let l = expired_403_line(idx);
+            assert!(!l.contains("http://") && !l.contains("https://") && !l.contains("example.invalid"), "{l}");
+            assert!(l.contains("HTTP 403; stream URL expired"), "{l}");
+        }
         assert!(!is_http_403(&anyhow!("HTTP 404")));
     }
 

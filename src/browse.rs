@@ -5009,8 +5009,8 @@ impl App {
                     self.play_failed(req, "wgpu not available", now);
                 }
             },
-            Err(m) if std::mem::take(&mut self.reopen.starting) => {
-                eprintln!("[play] reopen failed (start: {m})");
+            Err(_) if std::mem::take(&mut self.reopen.starting) => {
+                eprintln!("[play] reopen failed (start)");
                 self.play_failed(req, engine::EXPIRED_MESSAGE, now)
             }
             Err(m) => self.play_failed(req, &m, now),

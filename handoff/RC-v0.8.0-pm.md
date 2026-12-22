@@ -54,3 +54,8 @@ rc.1 的 commit `9c0ecc6a` 就是 main 的 commit。用 main 在這個 commit �
 - PIN 或 winni 一直無法安排時，pm 依當時的結果判定。依自主出版規則，要帳號的驗收不擋出版。做不到的項目，changelog 記「未驗證」或「未通過驗收，待重做」。
 - rc.1 的實測 FAIL 時，pm 判定 Redo，lead 派修正。修正先進 main，再 pick 到 `release/v0.8.0`，出 rc.2。
 - 所有報告有版本行後，pm 寫 changelog 的 v0.8.0 段落，交 platform promote。
+
+## 7. 進度
+
+- 2026-12-22 第 2、3 節：7 個任務有 rc.1 版本行（qa 75e03d44，`wt/lead-build/qa-rc080-sec23.md`）。HERO、FOCUS、KEYNAV、FLING-CLICK、LEASE-SVC-GUARD（假資料）、X1-windows-mfprobe PASS。X1-windows-build Linux 範圍 PASS（run 51066909603，`omniplay.exe` 版本字串 9c0ecc6a），(4)(5) 等 winni，仍判定保留。
+- 第 4 節：DSN-PROGRESS-READ、UX-TRAILER-DSN 還沒有版本行，等 lead 通知 Disney+ 重新登入後用 1 次租約做。

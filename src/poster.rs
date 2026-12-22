@@ -88,18 +88,15 @@ pub struct Config {
     pub log: Log,
 }
 
-/// `$XDG_CACHE_HOME/omniplay/posters`, else `~/.cache/omniplay/posters`.
+/// `<cache home>/omniplay/posters` (`crate::platform`: Linux `$XDG_CACHE_HOME`, else
+/// `~/.cache`; Windows `%LOCALAPPDATA%`).
 /// The old `nfview/posters` directory is not moved, read or deleted.
 pub fn default_cache_dir() -> PathBuf {
-    cache_dir_from(std::env::var_os("XDG_CACHE_HOME"), std::env::var_os("HOME"))
+    cache_dir_from(crate::platform::cache_home())
 }
 
-fn cache_dir_from(xdg_cache: Option<std::ffi::OsString>, home: Option<std::ffi::OsString>) -> PathBuf {
-    let base = xdg_cache
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(home.unwrap_or_default()).join(".cache"));
-    base.join("omniplay/posters")
+fn cache_dir_from(cache_home: PathBuf) -> PathBuf {
+    cache_home.join("omniplay/posters")
 }
 
 impl Default for Config {
@@ -957,14 +954,20 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn cache_dir_paths() {
-        let d = cache_dir_from(Some("/x/cache".into()), Some("/home/u".into()));
-        assert_eq!(d, PathBuf::from("/x/cache/omniplay/posters"));
-        let d = cache_dir_from(None, Some("/home/u".into()));
-        assert_eq!(d, PathBuf::from("/home/u/.cache/omniplay/posters"));
-        let d = cache_dir_from(Some("".into()), Some("/home/u".into()));
-        assert_eq!(d, PathBuf::from("/home/u/.cache/omniplay/posters"));
+        let at = |xdg: Option<&'static str>, home: Option<&'static str>| {
+            let get = move |k: &str| match k {
+                "XDG_CACHE_HOME" => xdg.map(Into::into),
+                "HOME" => home.map(Into::into),
+                _ => None,
+            };
+            cache_dir_from(crate::platform::xdg::cache_home(&get))
+        };
+        assert_eq!(at(Some("/x/cache"), Some("/home/u")), PathBuf::from("/x/cache/omniplay/posters"));
+        assert_eq!(at(None, Some("/home/u")), PathBuf::from("/home/u/.cache/omniplay/posters"));
+        assert_eq!(at(Some(""), Some("/home/u")), PathBuf::from("/home/u/.cache/omniplay/posters"));
     }
 
     #[test]

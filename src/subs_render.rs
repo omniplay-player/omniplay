@@ -17,6 +17,7 @@ use eframe::egui::{
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
 use std::path::PathBuf;
+#[cfg(unix)]
 use std::process::Command;
 use std::sync::Arc;
 
@@ -28,7 +29,17 @@ pub const FAMILY_BOLD: &str = "subs-bold";
 /// Set to `1` to act as if no CJK font is installed (test of the fallback path).
 const NO_CJK_ENV: &str = "NFVIEW_NO_CJK_FONT";
 /// fontconfig patterns, tried in order.
+#[cfg(unix)]
 const PATTERNS: [&str; 2] = ["Noto Sans CJK TC", "Noto Sans CJK"];
+/// Where the font was looked for, for the warning line.
+#[cfg(unix)]
+fn searched() -> String {
+    format!("fc-match '{}'", PATTERNS[0])
+}
+#[cfg(windows)]
+fn searched() -> String {
+    format!("{} msjh.ttc mingliu.ttc msyh.ttc", crate::platform::windows::fonts_dir(&|k| std::env::var_os(k)).display())
+}
 
 /// Text height as a fraction of the video height.
 const TEXT_SCALE: f32 = 0.05;
@@ -84,14 +95,22 @@ pub fn install_fonts(ctx: &egui::Context) -> FontStatus {
     match regular {
         Some(regular) => FontStatus::Cjk { regular, bold },
         None => {
-            eprintln!("warning: no CJK font found (fc-match '{}'); subtitles use the default font, CJK text shows as boxes", PATTERNS[0]);
+            eprintln!("warning: no CJK font found ({}); subtitles use the default font, CJK text shows as boxes", searched());
             FontStatus::Fallback
         }
     }
 }
 
+/// Windows: the system CJK font from `%WINDIR%\Fonts` (`platform::windows::cjk_font`).
+#[cfg(windows)]
+fn find_face(bold: bool) -> Option<Face> {
+    let dir = crate::platform::windows::fonts_dir(&|k| std::env::var_os(k));
+    crate::platform::windows::cjk_font(&dir, bold).map(|(path, index)| Face { path, index })
+}
+
 /// Ask fontconfig for a Noto Sans CJK face. fc-match always returns some font, so the result is
 /// accepted only when its family is a CJK one (and, for bold, its style is Bold).
+#[cfg(unix)]
 fn find_face(bold: bool) -> Option<Face> {
     PATTERNS.iter().find_map(|p| {
         let pat = if bold { format!("{p}:style=Bold") } else { p.to_string() };
@@ -111,13 +130,16 @@ fn find_face(bold: bool) -> Option<Face> {
 
 /// Face number from fontconfig's `%{index}`. For variable fonts fontconfig adds
 /// `(named instance + 1) << 16`; the font parser wants only the face number in the low 16 bits.
+#[cfg(unix)]
 fn face_index(s: &str) -> u32 {
     s.trim().parse::<u32>().unwrap_or(0) & 0xFFFF
 }
 
 /// Map the font file into `defs` under `name`. Falls back to reading it into memory when mmap
-/// fails. Returns its path, or `None` when it cannot be read.
+/// fails, and on Windows (no mmap there, REQ-XPL-030). Returns its path, or `None` when it
+/// cannot be read.
 fn load(defs: &mut FontDefinitions, name: &str, face: Face) -> Option<PathBuf> {
+    #[cfg(unix)]
     let blob: Arc<dyn AsRef<[u8]> + Send + Sync> = match Mmap::open(&face.path) {
         Ok(m) => Arc::new(m),
         Err(e) => {
@@ -125,23 +147,28 @@ fn load(defs: &mut FontDefinitions, name: &str, face: Face) -> Option<PathBuf> {
             Arc::new(std::fs::read(&face.path).ok()?)
         }
     };
+    #[cfg(not(unix))]
+    let blob: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new(std::fs::read(&face.path).ok()?);
     defs.font_data.insert(name.to_string(), Arc::new(FontData::from_blob(blob, face.index)));
     Some(face.path)
 }
 
 /// Read-only private mapping of a whole file. Pages are clean and file-backed, so only the pages
 /// the font parser touches count in RSS, and they are shared with other processes using the font.
+#[cfg(unix)]
 struct Mmap {
     ptr: *mut libc::c_void,
     len: usize,
 }
 
 // SAFETY: the mapping is read-only and never changes while it lives.
+#[cfg(unix)]
 unsafe impl Send for Mmap {}
+#[cfg(unix)]
 unsafe impl Sync for Mmap {}
 
+#[cfg(unix)]
 impl Mmap {
-    #[cfg(unix)]
     fn open(path: &std::path::Path) -> std::io::Result<Self> {
         let file = std::fs::File::open(path)?;
         let len = usize::try_from(file.metadata()?.len()).map_err(std::io::Error::other)?;
@@ -157,14 +184,9 @@ impl Mmap {
         }
         Ok(Mmap { ptr, len })
     }
-
-    /// Windows: build only (PUB-REPO).
-    #[cfg(not(unix))]
-    fn open(_path: &std::path::Path) -> std::io::Result<Self> {
-        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "此平台不支援"))
-    }
 }
 
+#[cfg(unix)]
 impl AsRef<[u8]> for Mmap {
     fn as_ref(&self) -> &[u8] {
         // SAFETY: `ptr` maps `len` readable bytes until drop.
@@ -172,10 +194,10 @@ impl AsRef<[u8]> for Mmap {
     }
 }
 
+#[cfg(unix)]
 impl Drop for Mmap {
     fn drop(&mut self) {
         // SAFETY: `ptr`/`len` come from a successful mmap and are unmapped once.
-        #[cfg(unix)]
         unsafe { libc::munmap(self.ptr, self.len) };
     }
 }
@@ -425,6 +447,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn face_index_drops_instance_bits() {
         assert_eq!(face_index("0"), 0);
@@ -434,6 +457,7 @@ mod tests {
         assert_eq!(face_index("x"), 0);
     }
 
+    #[cfg(unix)]
     #[test]
     fn mmap_reads_file() {
         let path = std::env::current_exe().unwrap();

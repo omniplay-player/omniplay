@@ -28,7 +28,14 @@
 //!   load as the posters do (`Art`). `←` `→` still switch the season (REQ-BRW-021) while the
 //!   focus is on play. No key hints on the page (REQ-UX-083).
 //! - The page scrolls as a whole (UX-DETAIL-EPROWS, design 4): header, info area, episodes and
-//!   the sections under them, in episode lines (`PageFit`). 關閉 Esc stays at the top right.
+//!   the sections under them, in episode lines (`PageFit`). The close button stays at the top
+//!   right.
+//! - Picture area (UX-DETAIL-HERO, REQ-STY-006, 011, `docs/design/UX-DETAIL-HERO.md`): the panel
+//!   is 850 or 917 wide (by width band), 32 under the content top; the picture area is 16:9 at
+//!   its top, with a shade over its lower part. The title, the progress line and the button row
+//!   are on the picture, 48 from the panel's left; the info area starts at its bottom. The title
+//!   is the title logo when the details have one (REQ-UX-084, `DetailsExtra::logo`), else text.
+//!   The close button is a round X at the top right (no text).
 //! - 我的清單 button (UX-MYLIST, REQ-UX-007): a round button right of the play button, "+" or a
 //!   check (`browse_home::ListButton`), only for a service with a my list. `Tab` moves the
 //!   keyboard focus between the buttons (a ring on the focused one); so do `←` `→` on a movie, a
@@ -52,18 +59,19 @@ use crate::catalog::{CurrentEp, Details, Episode, Image, Kind};
 use crate::playreport::start_position_s;
 use crate::browse_similar::Section;
 use crate::service::TitleKey;
-use crate::theme::about::{FONT_HEADING as ABOUT_FONT_HEADING, FONT_LINE as ABOUT_FONT_LINE, GAP_TOP as ABOUT_GAP_TOP, HEADING_GAP as ABOUT_HEADING_GAP, HEADING_H as ABOUT_HEADING_H, LABEL as ABOUT_LABEL, MORE_RING_PAD, MORE_RING_RADIUS};
+use crate::theme::about::{FONT_HEADING as ABOUT_FONT_HEADING, FONT_LINE as ABOUT_FONT_LINE, GAP_TOP as ABOUT_GAP_TOP, HEADING_GAP as ABOUT_HEADING_GAP, HEADING_H as ABOUT_HEADING_H, LABEL as ABOUT_LABEL, MORE_RING_RADIUS};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use std::time::Instant;
 
 // Style constants (colours, font sizes, margins, radii, sizes) live in `theme::detail`.
 use crate::theme::detail::{
-    ep_band, EpBand, ACCENT, BACKDROP_TINT, BADGE_PAD, BADGE_RING, BUTTON_GAP, BUTTON_H, COL_GAP, DIM, EP_BAR_H, EP_BG_CURRENT, EP_ERROR_H, EP_FOCUS_RING, EP_H, EP_HEAD_BOTTOM, EP_HEAD_H, EP_HEAD_TOP, EP_LINE, EP_PAD, EP_PLAY, EP_PLAY_BG, EP_PLAY_FG, EP_PLAY_ICON,
+    ep_band, hero_band, EpBand, Hero, ACCENT, BADGE_PAD, BADGE_RING, BUTTON_GAP, BUTTON_H, CLOSE_BG, CLOSE_BG_HOVER, CLOSE_D, CLOSE_H, CLOSE_ICON, CLOSE_MARGIN, CLOSE_STROKE, CLOSE_W, CLOSE_X, COL_GAP, DIM, FOCUS, FOCUS_GAP, FOCUS_W, EP_BAR_H, EP_BG_CURRENT, EP_ERROR_H, EP_H, EP_HEAD_BOTTOM, EP_HEAD_H, EP_HEAD_TOP, EP_LINE, EP_PAD, EP_PLAY, EP_PLAY_BG, EP_PLAY_FG, EP_PLAY_ICON,
     EP_STATUS_H, EP_SUB, EP_SYNOPSIS_LINE, EP_SYNOPSIS_TOP, EP_TEXT_GAP, EP_TEXT_RIGHT, EP_TITLE_TOP, EP_TRACK, EP_WATCHED, FACT, FACT_GAP, FACT_LINE_GAP, FONT_BADGE, FONT_EP_HEAD, FONT_EP_LEN, FONT_EP_NUM, FONT_EP_SYNOPSIS, FONT_EP_TITLE, FONT_FACT, FONT_HEADING, FONT_PLAY,
-    FONT_PROGRESS, FONT_RIGHT, FONT_SEASON, FONT_STATUS, FONT_SYNOPSIS, FONT_TITLE, HEADER_BG, HEADER_H, HEADER_SHADE, HEADER_SHADE_H, LEFT_COL, MARGIN, PAGE_BOTTOM, PANEL_BG, PANEL_W, PLAY_BG, PLAY_BG_HOVER, PLAY_FG, PLAY_ICON, PLAY_MIN_W, PLAY_PAD, PROGRESS_GAP, PROGRESS_H,
-    PROGRESS_TEXT, PROGRESS_TEXT_GAP, PROGRESS_W, RADIUS_BADGE, RADIUS_BUTTON_FOCUS, RADIUS_EP, RADIUS_HEADER, RADIUS_PANEL, RADIUS_STILL, RIGHT_LINE_GAP, ROUND, ROUND_BG, ROUND_BG_HOVER, ROUND_ICON, ROUND_RING, ROW_BOTTOM, SCRIM, STILL_BG, STILL_SHADE, TRACK,
-    FONT_TRAILER_HEADING, FONT_TRAILER_TITLE, TRAILER_COLS, TRAILER_COL_GAP, TRAILER_GAP, TRAILER_H, TRAILER_HEADING_H, TRAILER_ITEM_H, TRAILER_ROW_GAP, TRAILER_SECTION_H, TRAILER_TITLE_GAP, TRAILER_W,
+    FONT_PROGRESS, FONT_RIGHT, FONT_SEASON, FONT_STATUS, FONT_SYNOPSIS, FONT_TITLE, HERO_BG, HERO_LEFT, HERO_SHADE, LEFT_COL, LOGO_MAX_H, LOGO_W, MARGIN, PAGE_BOTTOM, PANEL_BG, PANEL_TOP, PLAY_BG, PLAY_BG_HOVER, PLAY_FG, PLAY_ICON, PLAY_MIN_W, PLAY_PAD, PROGRESS_GAP, PROGRESS_H,
+    PROGRESS_TEXT, PROGRESS_TEXT_GAP, PROGRESS_W, RADIUS_BADGE, RADIUS_BUTTON_FOCUS, RADIUS_EP, RADIUS_PANEL, RADIUS_SEASON_FOCUS, RADIUS_STILL, RIGHT_LINE_GAP, ROUND, ROUND_BG, ROUND_BG_HOVER, ROUND_ICON, ROUND_RING, SCRIM, STILL_BG, STILL_SHADE, TITLE_GAP, TRACK,
+    FONT_TRAILER_HEADING, FONT_TRAILER_TITLE, TRAILER_COLS, TRAILER_COL_GAP, TRAILER_GAP, TRAILER_H, TRAILER_HEADING_H, TRAILER_ITEM_H, TRAILER_ROW_GAP, TRAILER_SECTION_H, TRAILER_TITLE_GAP, TRAILER_W, SEASON_ITEM_H, SEASON_LIST_PAD, SEASON_MENU_GAP,
 };
+use crate::theme::similar::RADIUS_CARD_FOCUS;
 
 /// The geometry of the scrolled details page (UX-DETAIL-EPROWS, design 4.3), kept from the last
 /// drawn frame (`DetailsState::fit`). Places from the content top, in points. The scroll unit is
@@ -82,12 +90,18 @@ pub struct PageFit {
     pub more: Option<(f32, f32)>,
     /// Top of the "關於" section (its heading line), when there is one (REQ-UX-080).
     pub about: Option<f32>,
+    /// Top and bottom of the season drop-down list, when there is one (REQ-UX-085 (5)).
+    pub season: Option<(f32, f32)>,
+    /// The top and width of the 選集 and the 類似影片 section, when drawn (REQ-UX-085 (5)): the
+    /// place of a card is `browse_similar::card_rect` from them.
+    pub collection: Option<(f32, f32)>,
+    pub similar: Option<(f32, f32)>,
 }
 
 impl Default for PageFit {
     /// Before the first frame: 6 lines in view, nothing above or under them.
     fn default() -> Self {
-        PageFit { head: 0.0, view: 6.0 * EP_H, tail: 0.0, trailer: None, more: None, about: None }
+        PageFit { head: 0.0, view: 6.0 * EP_H, tail: 0.0, trailer: None, more: None, about: None, season: None, collection: None, similar: None }
     }
 }
 
@@ -391,6 +405,65 @@ pub fn collection(d: &DetailsState) -> Option<&crate::catalog::Collection> {
     d.modal.as_ref()?.collection.as_ref()?.as_ref().ok().filter(|c| kind != Kind::Show && !c.cards.is_empty())
 }
 
+/// A card section of the details page that takes the keyboard focus (REQ-UX-085).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cards {
+    /// "《系列名》選集" (REQ-UX-081): `Enter` plays the card.
+    Collection,
+    /// "類似影片" (REQ-UX-012): `Enter` opens the card's details page.
+    Similar,
+}
+
+impl Cards {
+    /// The name in the log (`details focus=<name> index=<i>`) and in `ring_at=`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Cards::Collection => "collection",
+            Cards::Similar => "similar",
+        }
+    }
+}
+
+/// The number of cards of section `c` on the page.
+pub fn card_count(d: &DetailsState, c: Cards) -> usize {
+    match c {
+        Cards::Collection => collection(d).map_or(0, |x| x.cards.len()),
+        Cards::Similar => d.similar.cards().len(),
+    }
+}
+
+/// The card next to card `i` of `n` in a grid of `COLS` per row (REQ-UX-085 (2)). `←` `→`: the
+/// one before or after it in its row; the row ends stay. `↑` `↓`: the same column of the row
+/// above or below, else the last card of that row; the first and the last row stay.
+pub fn grid_step(i: usize, n: usize, dir: Dir) -> usize {
+    let cols = crate::theme::similar::COLS;
+    let last_row = n.saturating_sub(1) / cols;
+    match dir {
+        Dir::Left if !i.is_multiple_of(cols) => i - 1,
+        Dir::Right if i % cols + 1 < cols && i + 1 < n => i + 1,
+        Dir::Up if i >= cols => i - cols,
+        Dir::Down if i / cols < last_row => (i + cols).min(n - 1),
+        _ => i,
+    }
+}
+
+/// The height of the open season list of `n` seasons under the drop-down button, with the space
+/// above it and its frame line (UX-DETAIL-KEYNAV design 4).
+pub fn season_list_h(n: usize) -> f32 {
+    SEASON_MENU_GAP + 2.0 * SEASON_LIST_PAD + n as f32 * SEASON_ITEM_H + 2.0
+}
+
+/// A stop of `Tab` on the details page (REQ-UX-085 (1)), in page order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stop {
+    Play,
+    List,
+    More,
+    Season,
+    Trailer(usize),
+    Card(Cards),
+}
+
 // ---------------------------------------------------------------------------------------------
 // Page state (no egui: unit tested)
 
@@ -440,31 +513,139 @@ impl Model {
         self.log(now, line);
     }
 
-    /// `Tab` on the details page (design 2.2): play, 我的清單, 更多, the trailer item, then play
-    /// again; a part the page does not have is left out (`details_tab_trailer` for the others).
+    /// `Tab` on the details page (REQ-UX-085 (1), UX-DETAIL-KEYNAV design 1): play, 我的清單,
+    /// 更多, the season list, each trailer item, the first 選集 card, the first 類似影片 card, then
+    /// play again. A part the page does not have is left out. An open season list closes first.
+    /// Log `details focus=<part>`; the page shows the part (`details_reveal`).
     pub fn details_tab_next(&mut self, now: Instant) {
         let Some(key) = self.details.as_ref().map(|d| d.key.clone()) else { return };
         let has_list = self.list_button(&key).is_some();
-        let has_trailer = self.trailer_id().is_some();
+        self.season_menu_close(now);
         let Some(d) = self.details.as_mut() else { return };
-        let has_more = cast_more(d);
-        if d.more_focus {
-            d.more_focus = false;
-            if has_trailer {
+        let mut stops = vec![Stop::Play];
+        stops.extend(has_list.then_some(Stop::List));
+        stops.extend(cast_more(d).then_some(Stop::More));
+        stops.extend(season_menu(d).then_some(Stop::Season));
+        stops.extend((0..d.trailers.len()).map(Stop::Trailer));
+        stops.extend([Cards::Collection, Cards::Similar].into_iter().filter(|&c| card_count(d, c) > 0).map(Stop::Card));
+        let from = match d.card_focus {
+            Some((c, _)) => Stop::Card(c),
+            None if d.season_focus => Stop::Season,
+            None if d.more_focus => Stop::More,
+            None if d.trailer_focus => Stop::Trailer(d.trailer_at),
+            None if d.list_focus => Stop::List,
+            None => Stop::Play,
+        };
+        let to = stops.iter().position(|s| *s == from).map_or(Stop::Play, |i| stops[(i + 1) % stops.len()]);
+        d.list_focus = to == Stop::List;
+        d.more_focus = to == Stop::More;
+        d.season_focus = to == Stop::Season;
+        d.trailer_focus = false;
+        d.card_focus = None;
+        let line = match to {
+            Stop::Play => "details focus=play".to_string(),
+            Stop::List => "details focus=mylist".to_string(),
+            Stop::More => "details focus=more".to_string(),
+            Stop::Season => "details focus=season".to_string(),
+            // The first item as UX-TRAILER-BTN (`details focus=trailer`), the others with their index.
+            Stop::Trailer(0) => {
                 self.trailer_focus_first(now);
-            } else {
-                d.trailer_focus = false;
-                self.log(now, "details focus=play");
+                self.details_reveal(now);
+                return;
             }
-        } else if has_more && !d.trailer_focus && (d.list_focus || !has_list) {
-            d.list_focus = false;
-            d.more_focus = true;
-            self.log(now, "details focus=more");
-        } else {
-            self.details_tab_trailer(now);
+            Stop::Trailer(i) => {
+                d.trailer_focus = true;
+                d.trailer_at = i;
+                format!("details focus=trailer index={i}")
+            }
+            Stop::Card(c) => {
+                d.card_focus = Some((c, 0));
+                format!("details focus={} index=0", c.name())
+            }
+        };
+        self.log(now, line);
+        self.details_reveal(now);
+    }
+
+    /// `Enter` on the season list (REQ-UX-085 (4)): it opens, the shown season highlighted. Log
+    /// `details season menu open`.
+    pub fn season_menu_open(&mut self, now: Instant) {
+        let Some(d) = self.details.as_mut().filter(|d| season_menu(d) && d.season_menu.is_none()) else { return };
+        d.season_menu = Some(d.season);
+        let keys = d.season_focus;
+        self.log(now, "details season menu open");
+        // From the keyboard: the list shows whole. A click leaves the page where it is.
+        if keys {
+            self.details_reveal(now);
+        }
+    }
+
+    /// Close the open season list (`Esc`, `Tab`, a click outside it), no season switch. Log
+    /// `details season menu close`. Returns whether it was open.
+    pub fn season_menu_close(&mut self, now: Instant) -> bool {
+        let Some(d) = self.details.as_mut().filter(|d| d.season_menu.is_some()) else { return false };
+        d.season_menu = None;
+        self.log(now, "details season menu close");
+        true
+    }
+
+    /// `↑` `↓` in the open season list: the highlight moves; the ends stay. `←` `→`: nothing.
+    pub(crate) fn season_menu_step(&mut self, dir: Dir) {
+        let Some(d) = self.details.as_mut() else { return };
+        let Some(i) = d.season_menu else { return };
+        d.season_menu = Some(match dir {
+            Dir::Up => i.saturating_sub(1),
+            Dir::Down => (i + 1).min(d.seasons.len().saturating_sub(1)),
+            _ => i,
+        });
+    }
+
+    /// `Enter` in the open season list: it closes and the highlighted season is shown
+    /// (`select_season`, REQ-BRW-021). The keyboard focus stays on the list.
+    pub fn season_menu_enter(&mut self, now: Instant) {
+        let Some(i) = self.details.as_ref().and_then(|d| d.season_menu) else { return };
+        self.season_pick(i, now);
+    }
+
+    /// Season `i` from the season list (`Enter` or a click on it): the list closes, the season
+    /// switches when it is another one.
+    fn season_pick(&mut self, i: usize, now: Instant) {
+        self.season_menu_close(now);
+        if self.details.as_ref().is_some_and(|d| d.season != i) {
+            self.select_season(i, now);
+        }
+        if self.details.as_ref().is_some_and(|d| d.season_focus) {
+            self.details_reveal(now);
+        }
+    }
+
+    /// An arrow key on a card (REQ-UX-085 (2)): the card next to it in its grid (`grid_step`).
+    /// Log `details focus=<section> index=<i>` when it moves; the page shows the card.
+    pub(crate) fn card_step(&mut self, dir: Dir, now: Instant) {
+        let Some(d) = self.details.as_mut() else { return };
+        let Some((c, i)) = d.card_focus else { return };
+        let n = card_count(d, c);
+        if n == 0 {
             return;
         }
+        let to = grid_step(i.min(n - 1), n, dir);
+        if to == i {
+            return;
+        }
+        d.card_focus = Some((c, to));
+        self.log(now, format!("details focus={} index={to}", c.name()));
         self.details_reveal(now);
+    }
+
+    /// `Enter` on a card (REQ-UX-085 (3)): a 類似影片 card opens its details page
+    /// (`similar_open`), a 選集 card plays its title (`collection_play`). The focus stays on the
+    /// card of this page for when it comes back.
+    pub fn card_enter(&mut self, now: Instant) {
+        match self.details.as_ref().and_then(|d| d.card_focus) {
+            Some((Cards::Similar, i)) => self.similar_open(i, now),
+            Some((Cards::Collection, i)) => self.collection_play(i, now),
+            None => {}
+        }
     }
 
     /// A card of the 選集 section (REQ-UX-081): play that title at once, without its details page
@@ -492,7 +673,7 @@ impl Model {
         let Some(d) = self.details.as_mut() else { return };
         // The trailer item and 更多 are not on the row (UX-TRAILER-BTN, REQ-UX-080): `Tab` leaves
         // them.
-        if d.trailer_focus || d.more_focus {
+        if !d.row_focus() {
             return;
         }
         let from = if d.list_focus { RowButton::MyList } else { RowButton::Play };
@@ -505,15 +686,28 @@ impl Model {
         self.details_reveal(now);
     }
 
-    /// After `Tab` or `←` `→` on the buttons (design 4.4): scroll the page so the focused item
-    /// shows, the trailer item, else the top (the buttons are on the picture). Log
+    /// After `Tab` or `←` `→` on the buttons (design 4.4), or a move on the cards (REQ-UX-085
+    /// (5)): scroll the page so the focused part shows (the trailer item, 更多, the season list
+    /// or the card), else the top (the buttons are on the picture). Log
     /// `details reveal top=<line>` when it moves.
     pub(crate) fn details_reveal(&mut self, now: Instant) {
         let Some(d) = self.details.as_mut() else { return };
         let n = d.episodes.len();
-        let (y0, y1) = match (d.fit.trailer.filter(|_| d.trailer_focus), d.fit.more.filter(|_| d.more_focus)) {
-            (Some(t), _) | (None, Some(t)) => t,
-            _ => (0.0, HEADER_H),
+        let card = d.card_focus.and_then(|(c, i)| {
+            let (top, width) = match c {
+                Cards::Collection => d.fit.collection,
+                Cards::Similar => d.fit.similar,
+            }?;
+            let r = crate::browse_similar::card_rect(i, 0.0, top, width);
+            Some((r.top(), r.bottom()))
+        });
+        // The open season list under the button shows too.
+        let list = d.season_menu.map_or(0.0, |_| season_list_h(d.seasons.len()));
+        let season = d.fit.season.filter(|_| d.season_focus).map(|(y0, y1)| (y0, y1 + list));
+        let (y0, y1) = match (d.fit.trailer.filter(|_| d.trailer_focus), d.fit.more.filter(|_| d.more_focus), season, card) {
+            (Some(t), ..) | (None, Some(t), ..) | (None, None, Some(t), _) | (None, None, None, Some(t)) => t,
+            // The buttons are on the picture: the top.
+            _ => (0.0, 0.0),
         };
         let top = d.fit.line_showing(y0, y1, d.ep_top, n);
         if top != d.ep_top {
@@ -608,7 +802,12 @@ enum Hit {
     /// The picture at the top: as the play button (UX-CLICK-PLAY, NF-OBS-1220 item 52).
     Picture,
     List,
+    /// A season of the open season list (REQ-UX-085 (4)).
     Season(usize),
+    /// The season drop-down button: the list opens or closes.
+    SeasonMenu,
+    /// A click outside the open season list: it closes.
+    SeasonMenuClose,
     Episode(usize),
     /// Trailer item `i` (UX-TRAILER-LIST).
     Trailer(usize),
@@ -757,7 +956,7 @@ fn draw_trailers(
         let g = ui.fonts_mut(|f| f.layout_job(job));
         p.galley(Pos2::new(item.left(), thumb.bottom() + TRAILER_TITLE_GAP), g, Color32::WHITE);
         if focus == Some(i) {
-            p.rect_stroke(item.expand(4.0), RADIUS_BUTTON_FOCUS, Stroke::new(2.0, ACCENT), StrokeKind::Outside);
+            p.rect_stroke(item.expand(FOCUS_GAP), RADIUS_STILL + FOCUS_GAP, Stroke::new(FOCUS_W, FOCUS), StrokeKind::Outside);
         }
     }
     (rects, clicked)
@@ -768,6 +967,9 @@ fn draw_trailers(
 pub struct Shown {
     pub list: Option<ListShown>,
     pub layout: Option<String>,
+    /// The kind of title on the picture once the details are loaded (REQ-UX-084): `logo` or
+    /// `text`, for the `[ui] detail title` line.
+    pub title: Option<&'static str>,
     /// A click in this frame moved the page's target (更多): the caller animates to it
     /// (UX-SMOOTH-SCROLL) instead of the jump of a change made outside the input.
     pub smooth: bool,
@@ -815,6 +1017,57 @@ fn draw_round(p: &egui::Painter, r: Rect, hovered: bool, check: bool) {
     }
 }
 
+/// The round close button in `r` (REQ-STY-011 (5), design 1.5): a circle and an X.
+fn draw_close(p: &egui::Painter, r: Rect, hovered: bool) {
+    let c = r.center();
+    p.circle_filled(c, CLOSE_D / 2.0, if hovered { CLOSE_BG_HOVER } else { CLOSE_BG });
+    let s = Stroke::new(CLOSE_STROKE, CLOSE_ICON);
+    p.line_segment([c + Vec2::new(-CLOSE_X, -CLOSE_X), c + Vec2::new(CLOSE_X, CLOSE_X)], s);
+    p.line_segment([c + Vec2::new(-CLOSE_X, CLOSE_X), c + Vec2::new(CLOSE_X, -CLOSE_X)], s);
+}
+
+/// The shade over the lower part of the picture area (design 1.2): the `HERO_SHADE` stops from
+/// its bottom up.
+fn draw_hero_shade(p: &egui::Painter, hero: Rect) {
+    let mut mesh = egui::Mesh::default();
+    for (i, (f, c)) in HERO_SHADE.iter().enumerate() {
+        let y = hero.bottom() - f * hero.height();
+        mesh.colored_vertex(Pos2::new(hero.left(), y), *c);
+        mesh.colored_vertex(Pos2::new(hero.right(), y), *c);
+        if i > 0 {
+            let b = 2 * i as u32;
+            mesh.add_triangle(b - 2, b - 1, b);
+            mesh.add_triangle(b - 1, b + 1, b);
+        }
+    }
+    p.add(mesh);
+}
+
+/// The box of the title logo `img` (REQ-STY-006, design 1.4): from `left`, its bottom at
+/// `bottom`; `LOGO_W` of the panel width wide, as high as the logo's ratio gives, at most
+/// `LOGO_MAX_H` of the picture height (then narrower, same ratio).
+pub fn logo_rect(img: &Image, left: f32, bottom: f32, panel_w: f32, hero_h: f32) -> Rect {
+    let mut w = panel_w * LOGO_W;
+    let mut h = w * img.height.max(1) as f32 / img.width.max(1) as f32;
+    let max_h = hero_h * LOGO_MAX_H;
+    if h > max_h {
+        w *= max_h / h;
+        h = max_h;
+    }
+    Rect::from_min_size(Pos2::new(left, bottom - h), Vec2::new(w, h))
+}
+
+/// The part of `r` an image of `size` takes at its ratio, at the bottom left (a logo whose
+/// picture has another ratio than its data says: not cut, not stretched).
+fn contain(r: Rect, size: [usize; 2]) -> Rect {
+    let (w, h) = (size[0] as f32, size[1] as f32);
+    if w <= 0.0 || h <= 0.0 {
+        return r;
+    }
+    let k = (r.width() / w).min(r.height() / h);
+    Rect::from_min_size(Pos2::new(r.left(), r.bottom() - h * k), Vec2::new(w * k, h * k))
+}
+
 fn rect_text(r: Rect) -> String {
     format!("{:.0},{:.0},{:.0},{:.0}", r.left(), r.top(), r.width(), r.height())
 }
@@ -835,6 +1088,27 @@ fn tail_rect(g: &egui::Galley, n: usize, font: f32) -> Option<Rect> {
         r = Some(r.map_or(c, |x| x.union(c)));
     }
     r
+}
+
+/// A keyboard focus ring drawn in a frame (`docs/design/UX-DETAIL-FOCUS.md` 4): the element,
+/// the ring's outer edge, its corner radius (None: a circle).
+struct FocusRing {
+    element: &'static str,
+    outer: Rect,
+    radius: Option<f32>,
+}
+
+/// The `ring_at=` and `ring=` fields of the `[ui] layout details` line: each ring drawn
+/// (`<element>:<outer edge>:<radius or round>`, `;` between them; play and the focused episode
+/// line have one together, UX-DETAIL-EPROWS 2), then as the home page's `ring=<width>:<rrggbbaa>`.
+/// `-` without a ring.
+fn ring_text(rings: &[FocusRing]) -> String {
+    if rings.is_empty() {
+        return "ring_at=- ring=-".to_string();
+    }
+    let at: Vec<String> = rings.iter().map(|f| format!("{}:{}:{}", f.element, rect_text(f.outer), f.radius.map_or("round".to_string(), |x| format!("{x:.0}")))).collect();
+    let [r, g, b, a] = FOCUS.to_srgba_unmultiplied();
+    format!("ring_at={} ring={FOCUS_W:.0}:{r:02x}{g:02x}{b:02x}{a:02x}", at.join(";"))
 }
 
 fn rgb(c: Color32) -> String {
@@ -932,7 +1206,8 @@ fn draw_episode(ui: &egui::Ui, r: Rect, e: &Episode, img: Option<egui::TextureId
         p.galley(Pos2::new(tx, r.top() + EP_SYNOPSIS_TOP), sg, EP_SUB);
     }
     if s.focused {
-        p.rect_stroke(r, RADIUS_EP, Stroke::new(2.0, EP_FOCUS_RING), StrokeKind::Inside);
+        // Inside: the lines touch, a ring outside would cover the next line.
+        p.rect_stroke(r, RADIUS_EP, Stroke::new(FOCUS_W, FOCUS), StrokeKind::Inside);
     }
     bar
 }
@@ -946,15 +1221,17 @@ struct Page<'a> {
     /// The id of the current episode (REQ-UX-067): its line has a background (REQ-STY-007).
     current: Option<String>,
     band: EpBand,
+    /// Panel and picture area values of the width band (UX-DETAIL-HERO).
+    hero: Hero,
 }
 
 /// The details page as a panel over the page under it (drawn before, in `area`). `tex`: the
 /// texture of an image of a title or an episode (the poster loader of `browse.rs`).
 /// `ep_pos`: the animated scroll position of the page in episode lines (UX-SMOOTH-SCROLL,
-/// UX-DETAIL-EPROWS; `DetailsState::ep_top` is the target). The panel content scrolls; 關閉
-/// Esc stays at the top right (design 4.2).
+/// UX-DETAIL-EPROWS; `DetailsState::ep_top` is the target). The panel content scrolls; the
+/// close button stays at the top right (design 4.2, UX-DETAIL-HERO).
 pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn FnMut(&egui::Context, &TitleKey, &Image) -> Option<egui::TextureId>, ep_pos: f32, drag: &mut EpDrag, now: Instant) -> Shown {
-    let mut shown = Shown { list: None, layout: None, smooth: false };
+    let mut shown = Shown { list: None, layout: None, title: None, smooth: false };
     let Some(d) = m.details.as_ref() else { return shown };
     let page = Page {
         d,
@@ -963,6 +1240,7 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
         episode: m.details_episode(),
         current: m.details_current().map(|e| e.id.clone()),
         band: ep_band(ui.ctx().content_rect().width()),
+        hero: hero_band(ui.ctx().content_rect().width()),
     };
     // The dark layer: a click on it closes the page. The panel takes the clicks on it.
     let mut hit = None;
@@ -970,8 +1248,11 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
     if ui.interact(area, layer_id(), Sense::click()).clicked() {
         hit = Some(Hit::Close);
     }
-    let w = (area.width() - 2.0 * MARGIN).clamp(320.0, PANEL_W);
-    let panel = Rect::from_min_max(Pos2::new(area.center().x - w / 2.0, area.top() + 12.0), Pos2::new(area.center().x + w / 2.0, area.bottom()));
+    // The panel (REQ-STY-006): the band's width, centred, `PANEL_TOP` under the content top.
+    let w = (area.width() - 2.0 * MARGIN).clamp(320.0, page.hero.panel_w);
+    // Whole pixels: the picture shade (a mesh) and the picture then cover the same columns.
+    let left = (area.center().x - w / 2.0).round();
+    let panel = Rect::from_min_max(Pos2::new(left, area.top() + PANEL_TOP), Pos2::new(left + w, area.bottom()));
     ui.interact(panel, panel_id(), Sense::click());
     ui.painter_at(panel).rect_filled(panel, RADIUS_PANEL, PANEL_BG);
     if d.load == Load::Ready {
@@ -982,15 +1263,21 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
     let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(panel));
     cui.set_clip_rect(panel.intersect(ui.clip_rect()));
     let (body_hit, fit) = content(&mut cui, panel, panel.top() - off, &page, tex, drag, &mut shown);
-    if let Some(l) = shown.layout.as_mut() {
-        l.push_str(&format!(" page off={off:.0} max={:.0} content={:.0} view={:.0}", fit.max_off(d.episodes.len()), fit.content(d.episodes.len()), fit.view));
-    }
     // A drag of the page (UX-FLICK-SCROLL) drops the clicks of its content.
     hit = body_hit.filter(|_| drag.clicks).or(hit);
-    // 關閉 Esc last: on top of the content, and it takes the click first.
-    let close = Rect::from_min_size(Pos2::new(panel.right() - 96.0, panel.top() + 12.0), Vec2::new(84.0, 32.0));
-    if ui.put(close, egui::Button::new("關閉 Esc")).clicked() {
+    // The close button last: on top of the content, and it takes the click first. It stays at
+    // the top right (REQ-STY-011 (5), design 1.5).
+    let close = Rect::from_min_size(Pos2::new(panel.right() - CLOSE_MARGIN - CLOSE_W, panel.top() + CLOSE_MARGIN), Vec2::new(CLOSE_W, CLOSE_H));
+    let resp = ui.interact(close, egui::Id::unique("details-close"), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "關閉"));
+    draw_close(ui.painter(), close, resp.hovered());
+    if resp.clicked() {
         hit = Some(Hit::Close);
+    }
+    resp.on_hover_text("關閉");
+    if let Some(l) = shown.layout.as_mut() {
+        l.push_str(&format!(" page off={off:.0} max={:.0} content={:.0} view={:.0}", fit.max_off(d.episodes.len()), fit.content(d.episodes.len()), fit.view));
+        l.push_str(&format!(" panel={} close={}:{CLOSE_D:.0}", rect_text(panel), rect_text(close)));
     }
     if let Some(d) = m.details.as_mut() {
         d.fit = fit;
@@ -1004,38 +1291,64 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
 fn content(ui: &mut egui::Ui, panel: Rect, top: f32, pg: &Page, tex: &mut dyn FnMut(&egui::Context, &TitleKey, &Image) -> Option<egui::TextureId>, drag: &mut EpDrag, shown: &mut Shown) -> (Option<Hit>, PageFit) {
     let d = pg.d;
     let mut hit = None;
-    let mut fit = PageFit { head: HEADER_H, view: panel.height(), tail: 0.0, trailer: None, more: None, about: None };
+    let hero_h = pg.hero.height(panel.width());
+    let mut fit = PageFit { head: hero_h, view: panel.height(), ..PageFit::default() };
     let p = ui.painter().clone();
-    // Header: backdrop, title, progress line, button row.
-    let header = Rect::from_min_size(Pos2::new(panel.left(), top), Vec2::new(panel.width(), HEADER_H));
-    match d.data.as_ref().and_then(|x| x.backdrop.as_ref()).and_then(|bd| tex(ui.ctx(), &d.key, bd)) {
-        Some(t) => p.image(t, header, cover_uv(header), BACKDROP_TINT),
-        None => p.rect_filled(header, RADIUS_HEADER, HEADER_BG),
-    };
-    let bottom = Rect::from_min_max(Pos2::new(header.left(), header.bottom() - HEADER_SHADE_H), header.max);
-    p.rect_filled(bottom, 0.0, HEADER_SHADE);
+    // Picture area (REQ-STY-011, design 1.2): black, the backdrop over it (cover, no tint), the
+    // shade; then the title, the progress line and the button row on it.
+    let header = Rect::from_min_size(Pos2::new(panel.left(), top), Vec2::new(panel.width(), hero_h));
+    let corners = egui::CornerRadius { nw: RADIUS_PANEL as u8, ne: RADIUS_PANEL as u8, sw: 0, se: 0 };
+    p.rect_filled(header, corners, HERO_BG);
+    if let Some(t) = d.data.as_ref().and_then(|x| x.backdrop.as_ref()).and_then(|bd| tex(ui.ctx(), &d.key, bd)) {
+        p.add(egui::epaint::RectShape::filled(header, corners, Color32::WHITE).with_texture(t, cover_uv(header)));
+    }
+    draw_hero_shade(&p, header);
     let left = panel.left() + MARGIN;
     let wrap = (panel.width() - 2.0 * MARGIN).max(200.0);
-    let row_top = header.bottom() - ROW_BOTTOM - BUTTON_H;
+    // On the picture: 48 from the panel's left, the button row `row_bottom` above its bottom.
+    let hl = panel.left() + HERO_LEFT;
+    let row_top = header.bottom() - pg.hero.row_bottom - BUTTON_H;
     // Progress line (REQ-UX-077): bar and minutes, centred on one line above the buttons.
-    let mut title_bottom = row_top - PROGRESS_GAP;
+    let mut title_bottom = row_top - TITLE_GAP;
     let mut layout = vec![format!("[ui] layout details id={}", d.key.id)];
+    let mut rings = Vec::new();
     match &pg.progress {
         Some((f, text)) => {
             let g = p.layout_no_wrap(text.clone(), FontId::proportional(FONT_PROGRESS), PROGRESS_TEXT);
             let cy = row_top - PROGRESS_GAP - g.size().y / 2.0;
-            let track = Rect::from_min_size(Pos2::new(left, cy - PROGRESS_H / 2.0), Vec2::new(PROGRESS_W, PROGRESS_H));
+            let track = Rect::from_min_size(Pos2::new(hl, cy - PROGRESS_H / 2.0), Vec2::new(PROGRESS_W, PROGRESS_H));
             p.rect_filled(track, PROGRESS_H / 2.0, TRACK);
             p.rect_filled(Rect::from_min_size(track.min, Vec2::new(PROGRESS_W * f, PROGRESS_H)), PROGRESS_H / 2.0, ACCENT);
             layout.push(format!("progress={f:.3}:{text} bar={} text_x={:.0}", rect_text(track), track.right() + PROGRESS_TEXT_GAP));
             p.galley(Pos2::new(track.right() + PROGRESS_TEXT_GAP, cy - g.size().y / 2.0), g.clone(), PROGRESS_TEXT);
-            title_bottom = cy - g.size().y / 2.0 - PROGRESS_GAP;
+            title_bottom = cy - g.size().y / 2.0 - TITLE_GAP;
         }
         None => layout.push("progress=-".to_string()),
     }
-    let title = d.data.as_ref().map_or(d.item.title.clone(), |x| x.title.clone());
-    let g = p.layout(title, FontId::proportional(FONT_TITLE), Color32::WHITE, wrap);
-    p.galley(Pos2::new(left, title_bottom - g.size().y), g, Color32::WHITE);
+    // The title (REQ-UX-084, design 1.4): the logo when the details have one, else text.
+    let logo = d.data.as_ref().and_then(|x| x.extra.logo.as_ref());
+    let title_rect = match logo {
+        Some(img) => {
+            let r = logo_rect(img, hl, title_bottom, panel.width(), hero_h);
+            if let Some(t) = tex(ui.ctx(), &d.key, img) {
+                let size = ui.ctx().tex_manager().read().meta(t).map(|m| m.resolution);
+                p.image(t, size.map_or(r, |s| contain(r, s)), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+            }
+            r
+        }
+        None => {
+            let title = d.data.as_ref().map_or(d.item.title.clone(), |x| x.title.clone());
+            let g = p.layout(title, FontId::proportional(FONT_TITLE), Color32::WHITE, (panel.width() - 2.0 * HERO_LEFT).max(200.0));
+            let r = Rect::from_min_size(Pos2::new(hl, title_bottom - g.size().y), g.size());
+            p.galley(r.min, g, Color32::WHITE);
+            r
+        }
+    };
+    let kind = if logo.is_some() { "logo" } else { "text" };
+    if d.load == Load::Ready && d.data.is_some() {
+        shown.title = Some(kind);
+    }
+    layout.push(format!("hero={} hero_band={} hero_title={kind}:{}", rect_text(header), if pg.hero.wide { "wide" } else { "narrow" }, rect_text(title_rect)));
     if d.load == Load::Ready {
         // Button row (REQ-UX-079): play, then the round buttons the service has. No key hints
         // (REQ-UX-083): the keys are in `docs/usage.md` 4.13.
@@ -1047,7 +1360,7 @@ fn content(ui: &mut egui::Ui, panel: Rect, top: f32, pg: &Page, tex: &mut dyn Fn
         let lg = p.layout_no_wrap(label, FontId::proportional(FONT_PLAY), PLAY_FG);
         let play_w = (PLAY_PAD + PLAY_ICON + BUTTON_GAP + lg.size().x + PLAY_PAD).max(PLAY_MIN_W);
         let kinds = row_buttons(pg.list.is_some(), RATE);
-        let rects = row_rects(left, row_top, play_w, &kinds);
+        let rects = row_rects(hl, row_top, play_w, &kinds);
         let focus = if d.list_focus { RowButton::MyList } else { RowButton::Play };
         let mut parts = Vec::new();
         for (k, r) in kinds.iter().zip(&rects) {
@@ -1080,11 +1393,21 @@ fn content(ui: &mut egui::Ui, panel: Rect, top: f32, pg: &Page, tex: &mut dyn Fn
         }
         // The keyboard focus (`Tab`, `←` `→`): a ring on the focused button (none while the
         // trailer item has it, UX-TRAILER-BTN).
-        if let Some(r) = kinds.iter().position(|k| *k == focus).filter(|_| !d.trailer_focus && !d.more_focus).map(|i| rects[i]) {
-            match focus {
-                RowButton::Play => p.rect_stroke(r, RADIUS_BUTTON_FOCUS, Stroke::new(2.0, ACCENT), StrokeKind::Outside),
-                _ => p.circle_stroke(r.center(), ROUND / 2.0 + 3.0, Stroke::new(2.0, ACCENT)),
-            };
+        // `FOCUS_GAP` between the button and the ring: the play button is white (design 2).
+        if let Some(r) = kinds.iter().position(|k| *k == focus).filter(|_| d.row_focus()).map(|i| rects[i]) {
+            let stroke = Stroke::new(FOCUS_W, FOCUS);
+            rings.push(match focus {
+                RowButton::Play => {
+                    let radius = RADIUS_BUTTON_FOCUS + FOCUS_GAP;
+                    p.rect_stroke(r.expand(FOCUS_GAP), radius, stroke, StrokeKind::Outside);
+                    FocusRing { element: focus.name(), outer: r.expand(FOCUS_GAP + FOCUS_W), radius: Some(radius) }
+                }
+                _ => {
+                    let rad = ROUND / 2.0 + FOCUS_GAP + FOCUS_W / 2.0;
+                    p.circle_stroke(r.center(), rad, stroke);
+                    FocusRing { element: focus.name(), outer: Rect::from_center_size(r.center(), Vec2::splat(2.0 * (rad + FOCUS_W / 2.0))), radius: None }
+                }
+            });
         }
         layout.push(format!("buttons={} focus={}", parts.join(";"), focus.name()));
     }
@@ -1161,7 +1484,8 @@ fn content(ui: &mut egui::Ui, panel: Rect, top: f32, pg: &Page, tex: &mut dyn Fn
                 p.hline(r.x_range(), r.bottom() - 1.0, Stroke::new(1.0, Color32::WHITE));
             }
             if d.more_focus {
-                p.rect_stroke(r.expand(MORE_RING_PAD), MORE_RING_RADIUS, Stroke::new(2.0, ACCENT), StrokeKind::Outside);
+                p.rect_stroke(r.expand(FOCUS_GAP), MORE_RING_RADIUS, Stroke::new(FOCUS_W, FOCUS), StrokeKind::Outside);
+                rings.push(FocusRing { element: "more", outer: r.expand(FOCUS_GAP + FOCUS_W), radius: Some(MORE_RING_RADIUS) });
             }
             fit.more = Some((r.top() - top, r.bottom() - top));
             more = format!("{}:{}", rect_text(r), if d.more_focus { "focus" } else if resp.hovered() { "hover" } else { "-" });
@@ -1178,8 +1502,9 @@ fn content(ui: &mut egui::Ui, panel: Rect, top: f32, pg: &Page, tex: &mut dyn Fn
     // sections (similar titles, ...) go here, in the same scroll range.
     if d.item.kind != Kind::Show {
         fit.head = info_bottom - top;
-        let end = below(ui, panel, left, top, info_bottom, d, tex, drag, &mut fit, &mut hit, &mut layout);
+        let end = below(ui, panel, left, top, info_bottom, d, tex, drag, &mut fit, &mut hit, &mut rings, &mut layout);
         fit.tail = end - info_bottom - n as f32 * EP_H;
+        layout.push(ring_text(&rings));
         shown.layout = Some(layout.join(" "));
         return (hit, fit);
     }
@@ -1205,16 +1530,10 @@ fn content(ui: &mut egui::Ui, panel: Rect, top: f32, pg: &Page, tex: &mut dyn Fn
         }
         _ if season_menu(d) => {
             let r = Rect::from_min_size(Pos2::new(content_right - 200.0, hc - 16.0), Vec2::new(200.0, 32.0));
-            let cur = d.seasons.get(d.season).map(season_name).unwrap_or_default();
-            ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| {
-                egui::ComboBox::from_id_salt("details-season").width(200.0).selected_text(egui::RichText::new(cur).size(FONT_SEASON)).show_ui(ui, |ui| {
-                    for (i, s) in d.seasons.iter().enumerate() {
-                        if ui.selectable_label(i == d.season, egui::RichText::new(season_name(s)).size(FONT_SEASON)).clicked() {
-                            hit = Some(Hit::Season(i));
-                        }
-                    }
-                });
-            });
+            let (h, ring) = draw_season_menu(ui, r, d);
+            hit = h.or(hit);
+            rings.extend(ring);
+            fit.season = Some((r.top() - top, r.bottom() - top));
             "menu"
         }
         // One season: its name, not a menu (REQ-UX-013).
@@ -1278,10 +1597,11 @@ fn content(ui: &mut egui::Ui, panel: Rect, top: f32, pg: &Page, tex: &mut dyn Fn
                 {
                     drag.right = Some((i, p));
                 }
-                // The keyboard focus is in the list: not on 我的清單 or the trailer item.
-                let focused = i == d.ep_focus && !d.list_focus && !d.trailer_focus && !d.more_focus;
+                // The keyboard focus is in the list: not on 我的清單 or another part of the page.
+                let focused = i == d.ep_focus && !d.list_focus && d.row_focus();
                 if focused {
                     drag.focus = Some((i, r.intersect(panel)));
+                    rings.push(FocusRing { element: "episode", outer: r, radius: Some(RADIUS_EP) });
                 }
                 let key = TitleKey::new(d.key.service, e.id.clone());
                 let img = e.still.as_ref().and_then(|img| tex(ui.ctx(), &key, img));
@@ -1295,10 +1615,67 @@ fn content(ui: &mut egui::Ui, panel: Rect, top: f32, pg: &Page, tex: &mut dyn Fn
             list_top + n as f32 * EP_H
         }
     };
-    let end = below(ui, panel, left, top, end, d, tex, drag, &mut fit, &mut hit, &mut layout);
+    let end = below(ui, panel, left, top, end, d, tex, drag, &mut fit, &mut hit, &mut rings, &mut layout);
     fit.tail = end - list_top - n as f32 * EP_H;
+    layout.push(ring_text(&rings));
     shown.layout = Some(layout.join(" "));
     (hit, fit)
+}
+
+/// The season drop-down list in `r` (REQ-UX-013, REQ-UX-085 (4), UX-DETAIL-KEYNAV design 4): a
+/// button with the shown season and a down arrow (the look of the egui drop-down list it
+/// replaces), the list under it while `DetailsState::season_menu` is open, the highlighted season
+/// selected. The app opens and closes the list (not egui: `Tab` does not reach egui on this
+/// page). Returns the click and the focus ring.
+fn draw_season_menu(ui: &mut egui::Ui, r: Rect, d: &DetailsState) -> (Option<Hit>, Option<FocusRing>) {
+    let mut hit = None;
+    let resp = ui.interact(r, egui::Id::unique("details-season"), Sense::click());
+    let cur = d.seasons.get(d.season).map(season_name).unwrap_or_default();
+    resp.widget_info(|| {
+        let mut info = egui::WidgetInfo::new(egui::Role::ComboBox);
+        info.current_text_value = Some(cur.clone());
+        info
+    });
+    let v = if d.season_menu.is_some() { ui.visuals().widgets.open } else { *ui.style().interact(&resp) };
+    let p = ui.painter();
+    p.rect(r, v.corner_radius, v.weak_bg_fill, v.bg_stroke, StrokeKind::Inside);
+    let pad = ui.spacing().button_padding.x;
+    let icon = ui.spacing().icon_width;
+    let mut job = egui::text::LayoutJob::simple_singleline(cur, FontId::proportional(FONT_SEASON), v.text_color());
+    job.wrap = egui::text::TextWrapping::truncate_at_width((r.width() - 3.0 * pad - icon).max(20.0));
+    let g = ui.fonts_mut(|f| f.layout_job(job));
+    p.galley(Pos2::new(r.left() + pad, r.center().y - g.size().y / 2.0), g, v.text_color());
+    let ir = Rect::from_center_size(Pos2::new(r.right() - pad - icon / 2.0, r.center().y), Vec2::new(icon * 0.7, icon * 0.45));
+    p.add(egui::Shape::rotated_triangle(ir, 0.0, v.fg_stroke.color));
+    if resp.clicked() {
+        hit = Some(Hit::SeasonMenu);
+    }
+    // The focus ring: on the edge, the egui button radius (UX-DETAIL-FOCUS section 3).
+    let ring = d.season_focus.then(|| {
+        p.rect_stroke(r, RADIUS_SEASON_FOCUS, Stroke::new(FOCUS_W, FOCUS), StrokeKind::Outside);
+        FocusRing { element: "season", outer: r.expand(FOCUS_W), radius: Some(RADIUS_SEASON_FOCUS) }
+    });
+    if let Some(sel) = d.season_menu {
+        let at = r.left_bottom() + Vec2::new(0.0, SEASON_MENU_GAP);
+        let area = egui::Area::new(egui::Id::unique("details-season-list")).order(egui::Order::Foreground).fixed_pos(at).constrain(false).show(ui.ctx(), |ui| {
+            egui::Frame::menu(ui.style()).inner_margin(egui::Margin::same(SEASON_LIST_PAD as i8)).show(ui, |ui| {
+                ui.set_width(r.width() - 2.0 * SEASON_LIST_PAD);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for (i, s) in d.seasons.iter().enumerate() {
+                    let item = ui.add_sized([ui.available_width(), SEASON_ITEM_H], egui::Button::selectable(i == sel, egui::RichText::new(season_name(s)).size(FONT_SEASON)));
+                    if item.clicked() {
+                        hit = Some(Hit::Season(i));
+                    }
+                }
+            });
+        });
+        let list = area.response.rect;
+        let outside = ui.ctx().input(|i| i.pointer.primary_released() && i.pointer.interact_pos().is_some_and(|p| !list.contains(p) && !r.contains(p)));
+        if hit.is_none() && outside {
+            hit = Some(Hit::SeasonMenuClose);
+        }
+    }
+    (hit, ring)
 }
 
 /// The sections under the episodes (under the info area of a movie) from `y`, the content top
@@ -1316,6 +1693,7 @@ fn below(
     drag: &mut EpDrag,
     fit: &mut PageFit,
     hit: &mut Option<Hit>,
+    rings: &mut Vec<FocusRing>,
     layout: &mut Vec<String>,
 ) -> f32 {
     let width = panel.right() - MARGIN - left;
@@ -1323,6 +1701,9 @@ fn below(
         let at = d.trailer_at.min(d.trailers.len() - 1);
         let (rects, clicked) = draw_trailers(ui, panel, left, y, width, d, d.trailer_focus.then_some(at), tex);
         let r = rects[at];
+        if d.trailer_focus {
+            rings.push(FocusRing { element: "trailer", outer: r.expand(FOCUS_GAP + FOCUS_W), radius: Some(RADIUS_STILL + FOCUS_GAP) });
+        }
         drag.trailer = Some(r);
         fit.trailer = Some((r.top() - top, r.bottom() - top));
         if let Some(i) = clicked {
@@ -1332,18 +1713,27 @@ fn below(
     }
     // 選集 (UX-DETAIL-COLLECTION, REQ-UX-081): a movie's series, the cards of 類似影片.
     let (series, cards) = collection(d).map_or(("", &[][..]), |c| (c.name.as_str(), &c.cards[..]));
-    let c = crate::browse_similar::draw_section(ui, panel, left, y, width, d.key.service, Section::Collection(series), cards, tex);
+    let focus = |c: Cards| d.card_focus.filter(|f| f.0 == c).map(|f| f.1);
+    let c = crate::browse_similar::draw_section(ui, panel, left, y, width, d.key.service, Section::Collection(series), cards, focus(Cards::Collection), tex);
     if let Some(i) = c.clicked {
         *hit = Some(Hit::Collection(i));
     }
+    if c.height > 0.0 {
+        fit.collection = Some((y - top, width));
+    }
+    rings.extend(c.ring.map(|outer| FocusRing { element: Cards::Collection.name(), outer, radius: Some(RADIUS_CARD_FOCUS) }));
     layout.push(c.layout);
     y += c.height;
     // 類似影片 (UX-DETAIL-SIMILAR, REQ-UX-081 order: after the collection, before 關於): its
     // height is `browse_similar::section_height`, 0 without cards.
-    let s = crate::browse_similar::draw_section(ui, panel, left, y, width, d.key.service, Section::Similar, d.similar.cards(), tex);
+    let s = crate::browse_similar::draw_section(ui, panel, left, y, width, d.key.service, Section::Similar, d.similar.cards(), focus(Cards::Similar), tex);
     if let Some(i) = s.clicked {
         *hit = Some(Hit::Similar(i));
     }
+    if s.height > 0.0 {
+        fit.similar = Some((y - top, width));
+    }
+    rings.extend(s.ring.map(|outer| FocusRing { element: Cards::Similar.name(), outer, radius: Some(RADIUS_CARD_FOCUS) }));
     layout.push(s.layout);
     y += s.height;
     // 關於《片名》 (REQ-UX-080): the last section, the whole cast.
@@ -1383,9 +1773,17 @@ fn draw_about(ui: &mut egui::Ui, panel: Rect, left: f32, top: f32, y: f32, width
 
 /// Act on `hit` after the drawing. Returns `shown`.
 fn apply(m: &mut Model, hit: Option<Hit>, now: Instant, shown: Shown) -> Shown {
-    // A click on another part of the page takes the keyboard focus off 更多.
-    if !matches!(hit, None | Some(Hit::More) | Some(Hit::Close)) && let Some(d) = m.details.as_mut() {
+    // A click on another part of the page takes the keyboard focus off 更多, the season list and
+    // the cards (REQ-UX-085 (6): the mouse as before), and closes the season list.
+    if !matches!(hit, None | Some(Hit::More) | Some(Hit::Close) | Some(Hit::SeasonMenuClose)) && let Some(d) = m.details.as_mut() {
         d.more_focus = false;
+        if !matches!(hit, Some(Hit::Season(_)) | Some(Hit::SeasonMenu)) {
+            d.season_focus = false;
+        }
+        d.card_focus = None;
+    }
+    if !matches!(hit, None | Some(Hit::Season(_)) | Some(Hit::SeasonMenu)) {
+        m.season_menu_close(now);
     }
     match hit {
         Some(Hit::Close) => m.back(now),
@@ -1397,11 +1795,13 @@ fn apply(m: &mut Model, hit: Option<Hit>, now: Instant, shown: Shown) -> Shown {
             m.play_button(now);
         }
         Some(Hit::List) => m.details_list_press(now),
-        Some(Hit::Season(i)) => {
-            if m.details.as_ref().is_some_and(|d| d.season != i) {
-                m.select_season(i, now);
+        Some(Hit::Season(i)) => m.season_pick(i, now),
+        Some(Hit::SeasonMenu) => {
+            if !m.season_menu_close(now) {
+                m.season_menu_open(now);
             }
         }
+        Some(Hit::SeasonMenuClose) => {}
         Some(Hit::Episode(i)) => m.request_play(Some(i), now),
         Some(Hit::Trailer(i)) => {
             if let Some(d) = m.details.as_mut() {
@@ -1760,6 +2160,135 @@ mod tests {
         line.split(' ').find_map(|w| w.strip_prefix(key)).unwrap_or_else(|| panic!("no {key} in {line}"))
     }
 
+    /// The rectangle of a layout value `x,y,w,h` (anything after a `:` is dropped).
+    fn layout_rect(v: &str) -> Rect {
+        let n: Vec<f32> = v.split(':').next().unwrap().split(',').map(|x| x.parse().unwrap()).collect();
+        Rect::from_min_size(Pos2::new(n[0], n[1]), Vec2::new(n[2], n[3]))
+    }
+
+    /// The centre of the close button (UX-DETAIL-HERO) on a 1280x720 screen.
+    fn close_at(ctx: &egui::Context, m: &mut Model, t: Instant) -> Pos2 {
+        let (_, _, line) = frame_at(ctx, m, Vec2::new(1280.0, 720.0), t);
+        layout_rect(field(&line, "close=")).center()
+    }
+
+    /// The fixture of UX-DETAIL-HERO (`titles-ux-hero.json`): 89901 a movie with a title logo,
+    /// no progress; 89902 a show with a title logo and a current episode at 15 of 45 minutes;
+    /// 89903 a movie without a logo, 30 of 90 minutes.
+    fn hero_title(f: &FakeSource, id: &str) -> TitleRef {
+        f.search("上方大圖", 0).unwrap().items.into_iter().find(|t| t.id == id).unwrap()
+    }
+
+    /// One frame of the details page on a `size` screen: the layout line and the title kind.
+    fn hero_frame(ctx: &egui::Context, m: &mut Model, size: Vec2, t: Instant) -> (String, Option<&'static str>) {
+        let screen = Rect::from_min_size(Pos2::ZERO, size);
+        let (mut layout, mut kind) = (String::new(), None);
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                let shown = draw_details(ui, screen, m, &mut |_, _, _| None, 0.0, &mut EpDrag { clicks: true, ..Default::default() }, t);
+                (layout, kind) = (shown.layout.unwrap_or_default(), shown.title);
+            });
+            out.textures_delta.clear();
+        }
+        (layout, kind)
+    }
+
+    /// REQ-STY-006 (1) to (3), REQ-STY-011 (1) to (5), REQ-UX-084 (1), (2) (UX-DETAIL-HERO): the
+    /// panel, the picture area, the title logo or text, the buttons and the close button, narrow
+    /// and wide. Within ±2 px of the web client's values.
+    #[test]
+    fn hero_layout() {
+        let f = fake();
+        let (mut m, t) = ready(&f, ServiceId::Netflix);
+        let ctx = egui::Context::default();
+        let near = |a: f32, b: f32| (a - b).abs() <= 2.0;
+        // (window, panel width, picture height, logo width, row bottom)
+        for (size, band, pw, ph, lw, rb) in [(Vec2::new(1248.0, 720.0), "narrow", 850.0, 479.0, 340.0, 64.0), (Vec2::new(1280.0, 720.0), "wide", 917.0, 517.0, 366.8, 66.0), (Vec2::new(1888.0, 951.0), "wide", 917.0, 517.0, 366.8, 66.0)] {
+            let mut play_bottom = Vec::new();
+            for (id, kind, progress) in [("89901", "logo", false), ("89902", "logo", true), ("89903", "text", true)] {
+                m.open_details(ServiceId::Netflix, hero_title(&f, id), t);
+                settle(&mut m, &f, t);
+                let (line, shown) = hero_frame(&ctx, &mut m, size, t);
+                let ctx_line = format!("{id} {size:?}: {line}");
+                assert_eq!(shown, Some(kind), "{ctx_line}");
+                assert_eq!(field(&line, "hero_band="), band, "{ctx_line}");
+                // REQ-STY-006 (1): the panel width, centred, 32 under the top.
+                let panel = layout_rect(field(&line, "panel="));
+                assert!(near(panel.width(), pw) && near(panel.left(), size.x - panel.right()) && near(panel.top(), 32.0), "panel {ctx_line}");
+                // REQ-STY-011 (1), (3): the picture area at the panel top, its size.
+                let hero = layout_rect(field(&line, "hero="));
+                assert!(near(hero.width(), pw) && near(hero.height(), ph) && near(hero.top(), panel.top()), "hero {ctx_line}");
+                // REQ-STY-006 (3), REQ-STY-011 (2): the title on the picture, 48 from the left; a
+                // logo 40 % of the panel width.
+                let title = field(&line, "hero_title=");
+                assert!(title.starts_with(&format!("{kind}:")), "{ctx_line}");
+                let tr = layout_rect(title.split_once(':').unwrap().1);
+                assert!(near(tr.left(), panel.left() + 48.0) && hero.contains_rect(tr), "title {ctx_line}");
+                if kind == "logo" {
+                    assert!(near(tr.width(), lw) && near(tr.height(), lw * 160.0 / 600.0), "logo {ctx_line}");
+                }
+                // REQ-STY-011 (2): play 48 from the left, its bottom 64 or 66 above the picture's.
+                let play = layout_rect(field(&line, "buttons=").split(';').next().unwrap().strip_prefix("play:").unwrap());
+                assert!(near(play.left(), panel.left() + 48.0) && near(hero.bottom() - play.bottom(), rb) && hero.contains_rect(play), "play {ctx_line}");
+                // REQ-UX-077: the progress bar on the picture, between the title and the buttons.
+                if progress {
+                    let bar = layout_rect(field(&line, "bar="));
+                    assert!(hero.contains_rect(bar) && bar.top() > tr.bottom() && bar.bottom() < play.top(), "bar {ctx_line}");
+                } else {
+                    assert_eq!(field(&line, "progress="), "-", "{ctx_line}");
+                    assert!(near(play.top() - tr.bottom(), 24.0), "title 24 above the buttons: {ctx_line}");
+                }
+                play_bottom.push(play.bottom());
+                // REQ-STY-011 (5): the close button 36x40, 16 from the panel's top and right.
+                let close = layout_rect(field(&line, "close="));
+                assert!(near(close.width(), 36.0) && near(close.height(), 40.0) && near(close.top() - panel.top(), 16.0) && near(panel.right() - close.right(), 16.0), "close {ctx_line}");
+                m.back(t);
+            }
+            // REQ-STY-011 (4): the same button place with and without progress.
+            assert!(play_bottom.windows(2).all(|w| near(w[0], w[1])), "{play_bottom:?}");
+        }
+    }
+
+    /// REQ-STY-011 (5), REQ-UX-083: no 關閉 or Esc text on the page; a click on the round close
+    /// button and `Esc` both close it.
+    #[test]
+    fn hero_close_button() {
+        let f = fake();
+        let (mut m, t) = ready(&f, ServiceId::Netflix);
+        let ctx = egui::Context::default();
+        m.open_details(ServiceId::Netflix, hero_title(&f, "89902"), t);
+        settle(&mut m, &f, t);
+        let (texts, _, _) = frame_at(&ctx, &mut m, Vec2::new(1280.0, 720.0), t);
+        assert!(!texts.iter().any(|(s, _)| s.contains("關閉") || s.contains("Esc")), "{texts:?}");
+        let close = close_at(&ctx, &mut m, t);
+        click(&ctx, &mut m, close, t);
+        assert_eq!((m.page(), m.play.as_ref()), (PageKind::Home, None));
+        m.open_details(ServiceId::Netflix, hero_title(&f, "89902"), t);
+        settle(&mut m, &f, t);
+        m.back(t);
+        assert_eq!(m.page(), PageKind::Home, "Esc");
+    }
+
+    /// REQ-UX-084 (design 1.4): the logo box is 40 % of the panel wide at the logo's ratio; a tall
+    /// logo is at most 40 % of the picture high, narrower at the same ratio. The fake reads the
+    /// logo field; a title without one has none.
+    #[test]
+    fn hero_logo_box() {
+        use crate::theme::detail::{hero_band, HERO_NARROW, HERO_WIDE};
+        assert_eq!((HERO_NARROW.height(HERO_NARROW.panel_w), HERO_WIDE.height(HERO_WIDE.panel_w)), (HERO_NARROW.h, HERO_WIDE.h));
+        assert_eq!((hero_band(1279.0), hero_band(1280.0), hero_band(1600.0)), (HERO_NARROW, HERO_WIDE, HERO_WIDE));
+        let img = |w, h| Image { url: String::new(), width: w, height: h };
+        let r = logo_rect(&img(600, 160), 48.0, 300.0, 850.0, 479.0);
+        assert_eq!((r.left(), r.bottom(), r.width()), (48.0, 300.0, 340.0));
+        assert!((r.height() - 340.0 * 160.0 / 600.0).abs() < 0.01, "{r:?}");
+        let r = logo_rect(&img(400, 400), 48.0, 300.0, 850.0, 479.0);
+        assert!((r.height() - 479.0 * 0.4).abs() < 0.01 && (r.width() - r.height()).abs() < 0.01, "{r:?}");
+        let f = fake();
+        let logo = |id: &str| f.details(&hero_title(&f, id).id).unwrap().extra.logo;
+        assert!(logo("89901").is_some_and(|l| l.url.ends_with("logos/l0.png") && (l.width, l.height) == (600, 160)));
+        assert!(logo("89902").is_some() && logo("89903").is_none());
+    }
+
     /// REQ-STY-007 (2), (4): lines of 136 with no space, only the current episode's line has a
     /// background, the bar on the episode with a bookmark; the narrow and wide values.
     /// REQ-UX-083 (1): no key hint text on the page.
@@ -1770,7 +2299,8 @@ mod tests {
         m.open_details(ServiceId::Netflix, eprows_title(&f, "89601"), t);
         settle(&mut m, &f, t);
         let ctx = egui::Context::default();
-        for (size, band, still) in [(Vec2::new(1888.0, 951.0), "wide", "142x80"), (Vec2::new(1248.0, 591.0), "narrow", "130x73")] {
+        // The picture is 16:9 (UX-DETAIL-HERO): a taller window shows the lines at the page top.
+        for (size, band, still) in [(Vec2::new(1888.0, 1200.0), "wide", "142x80"), (Vec2::new(1248.0, 1000.0), "narrow", "130x73")] {
             frame_at(&ctx, &mut m, size, t);
             let (texts, _, line) = frame_at(&ctx, &mut m, size, t);
             assert_eq!(field(&line, "band="), band);
@@ -1811,7 +2341,7 @@ mod tests {
     /// The page geometry (design 4.3, 4.4): range, focus line, lines in view.
     #[test]
     fn page_fit() {
-        let fit = PageFit { head: 450.0, view: 708.0, tail: 246.0, trailer: Some((480.0 + 3.0 * EP_H, 645.0 + 3.0 * EP_H)), more: None, about: None };
+        let fit = PageFit { head: 450.0, view: 708.0, tail: 246.0, trailer: Some((480.0 + 3.0 * EP_H, 645.0 + 3.0 * EP_H)), ..PageFit::default() };
         let n = 3;
         assert_eq!(fit.content(n), 450.0 + 408.0 + 246.0);
         assert_eq!(fit.max_off(n), 1104.0 - 708.0);
@@ -1890,7 +2420,7 @@ mod tests {
         m.open_details(ServiceId::Netflix, eprows_title(&f, "89601"), t);
         settle(&mut m, &f, t);
         let ctx = egui::Context::default();
-        let size = Vec2::new(1280.0, 720.0);
+        let size = Vec2::new(1280.0, 1080.0);
         frame_at(&ctx, &mut m, size, t);
         let (_, drag, _) = frame_at(&ctx, &mut m, size, t);
         assert_eq!(drag.focus.map(|f| f.0), Some(1), "the pick (current episode 2) has the focus");
@@ -1909,7 +2439,7 @@ mod tests {
         let (mut m, t) = ready(&f, ServiceId::Netflix);
         open(&mut m, &f, "89203", t);
         let ctx = egui::Context::default();
-        let size = Vec2::new(1280.0, 720.0);
+        let size = Vec2::new(1280.0, 1080.0);
         frame_at(&ctx, &mut m, size, t);
         assert_eq!(m.details.as_ref().unwrap().ep_top, 0, "the page opens at its top");
         for _ in 0..2 {
@@ -1929,6 +2459,35 @@ mod tests {
         assert!(d.ep_top <= d.fit.heading_line(), "{} {}", d.ep_top, d.fit.heading_line());
     }
 
+    /// Design 4.4 at 720 high (PR #432 review N1): the picture fills the top, no whole episode
+    /// line shows at the page top; `↓` twice scrolls the page so that the focused line is in
+    /// view. 608 is the app's page height at 720 (720 less the top bar of 80, less 32).
+    #[test]
+    fn focus_scrolls_page_720() {
+        for h in [720.0, 608.0] {
+            let f = fake();
+            let (mut m, t) = ready(&f, ServiceId::Netflix);
+            open(&mut m, &f, "89203", t);
+            let ctx = egui::Context::default();
+            let size = Vec2::new(1280.0, h);
+            frame_at(&ctx, &mut m, size, t);
+            let d = m.details.as_ref().unwrap();
+            assert_eq!(d.ep_top, 0, "{h}: the page opens at its top");
+            for _ in 0..2 {
+                m.move_focus(Dir::Down, t);
+            }
+            let d = m.details.as_ref().unwrap();
+            assert_eq!(d.ep_focus, 4, "{h}");
+            let view = d.fit.rows_in_view(d.ep_top, d.episodes.len());
+            assert!(view.is_some_and(|(a, b)| a <= 4 && 4 <= b), "{h}: {view:?} top={}", d.ep_top);
+            // The drawn page agrees: the focused line is on the screen.
+            frame_at(&ctx, &mut m, size, t);
+            let (_, drag, line) = frame_at(&ctx, &mut m, size, t);
+            let focus = drag.focus.unwrap_or_else(|| panic!("{h}: a focused line: {line}"));
+            assert!(focus.0 == 4 && focus.1.top() >= 0.0 && focus.1.bottom() <= h, "{h}: {focus:?} {line}");
+        }
+    }
+
     /// The center of the round 我的清單 button of one frame (it has an icon, no text; UX-DETAIL-FILL).
     fn list_at(ctx: &egui::Context, m: &mut Model, t: Instant) -> Pos2 {
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
@@ -1939,11 +2498,6 @@ mod tests {
         });
         out.textures_delta.clear();
         at.expect("a 我的清單 button")
-    }
-
-    /// The center of the drawn text `text` (a button's label is in its middle).
-    fn text_at(texts: &[(String, Rect)], text: &str) -> Pos2 {
-        texts.iter().find(|(s, _)| s == text).unwrap_or_else(|| panic!("no {text} in {texts:?}")).1.center()
     }
 
     /// A mouse click at `pos`: move, press, release (one frame each).
@@ -1972,9 +2526,10 @@ mod tests {
         assert_eq!(m.page(), PageKind::Details);
         let ctx = egui::Context::default();
         frame(&ctx, &mut m, Vec::new(), t);
-        // The panel is 1000 wide, in the middle: x 140 to 1140, from y 12. Its right edge under
-        // the header (220 high): a click on the panel, not on a button or an episode.
-        click(&ctx, &mut m, Pos2::new(1130.0, 260.0), t);
+        // The panel is 917 wide, in the middle: x 182 to 1099, from y 32; the picture (it
+        // plays) ends at y 549. Its right padding under the picture: a click on the panel, not on
+        // the picture, a button or an episode.
+        click(&ctx, &mut m, Pos2::new(1090.0, 600.0), t);
         assert_eq!(m.page(), PageKind::Details, "a click on the panel keeps the page");
         assert_eq!(m.play, None);
         // Left of the panel: the dark layer.
@@ -2161,7 +2716,7 @@ mod tests {
         assert!(!m.details.as_ref().unwrap().list_focus);
     }
 
-    /// DEF-PLAY-DIRECT-EDGES N2: 關閉 Esc and 我的清單 are on the picture at the top (it plays,
+    /// DEF-PLAY-DIRECT-EDGES N2: the close button and 我的清單 are on the picture at the top (it plays,
     /// UX-CLICK-PLAY). A click on them does what the button does, and nothing plays.
     #[test]
     fn buttons_on_picture_do_not_play() {
@@ -2174,18 +2729,18 @@ mod tests {
         settle(&mut m, &f, t);
         assert!(button(m.details.as_ref().unwrap()).1, "the picture takes clicks");
         let ctx = egui::Context::default();
-        let texts = frame(&ctx, &mut m, Vec::new(), t);
-        let header = Rect::from_min_size(Pos2::new(140.0, 12.0), Vec2::new(1000.0, crate::theme::detail::HEADER_H));
-        let (list, close) = (list_at(&ctx, &mut m, t), text_at(&texts, "關閉 Esc"));
+        let (_, _, line) = frame_at(&ctx, &mut m, Vec2::new(1280.0, 720.0), t);
+        let header = layout_rect(field(&line, "hero="));
+        let (list, close) = (list_at(&ctx, &mut m, t), close_at(&ctx, &mut m, t));
         assert!(header.contains(list) && header.contains(close), "both on the picture: {list:?} {close:?}");
         // 我的清單: one list request, the page stays.
         click(&ctx, &mut m, list, t);
         assert!(matches!(m.out.as_slice(), [(crate::browse::Job::List { add: true, .. }, _)]), "{:?}", m.out);
         assert_eq!((m.page(), m.play.as_ref()), (PageKind::Details, None));
         settle(&mut m, &f, t);
-        // 關閉 Esc: back on the home page.
-        let texts = frame(&ctx, &mut m, Vec::new(), t);
-        click(&ctx, &mut m, text_at(&texts, "關閉 Esc"), t);
+        // The close button: back on the home page.
+        let close = close_at(&ctx, &mut m, t);
+        click(&ctx, &mut m, close, t);
         assert_eq!((m.page(), m.play.as_ref()), (PageKind::Home, None));
         assert!(!m.logs.iter().any(|l| l.contains("play request") || l.contains("details picture")), "{:?}", m.logs);
     }
@@ -2423,7 +2978,7 @@ mod tests {
         let f = fake();
         let (mut m, t) = coll_open(&f, "89801");
         let d = m.details.as_mut().unwrap();
-        d.fit = PageFit { head: 450.0, view: 708.0, tail: 3000.0, trailer: None, more: Some((300.0, 320.0)), about: Some(2400.0) };
+        d.fit = PageFit { head: 450.0, view: 708.0, tail: 3000.0, trailer: None, more: Some((300.0, 320.0)), about: Some(2400.0), ..PageFit::default() };
         m.more_press(t);
         assert!(m.out.is_empty(), "no request: {:?}", m.out);
         let d = m.details.as_ref().unwrap();
@@ -2450,19 +3005,20 @@ mod tests {
         assert_eq!((m.details.as_ref().unwrap().ep_top, m.details.as_ref().unwrap().more_focus), (0, false));
     }
 
-    /// Design 2.2: `Tab` goes play, 我的清單, 更多, play; `Enter` on 更多 presses it.
+    /// Design 2.2: `Tab` goes play, 我的清單, 更多, play; `Enter` on 更多 presses it. REQ-UX-085 (1)
+    /// (UX-DETAIL-KEYNAV): the 選集 and 類似影片 cards of the page come before play.
     #[test]
     fn tab_to_more_and_enter() {
         let f = fake();
         let (mut m, t) = coll_open(&f, "89801");
         let has_list = m.list_button(&m.details.as_ref().unwrap().key.clone()).is_some();
         let mut seen = Vec::new();
-        for _ in 0..if has_list { 3 } else { 2 } {
+        for _ in 0..if has_list { 5 } else { 4 } {
             m.details_tab_next(t);
             let d = m.details.as_ref().unwrap();
-            seen.push(if d.more_focus { "more" } else if d.list_focus { "mylist" } else { "play" });
+            seen.push(if d.more_focus { "more" } else if d.list_focus { "mylist" } else if let Some((c, _)) = d.card_focus { c.name() } else { "play" });
         }
-        let want: &[&str] = if has_list { &["mylist", "more", "play"] } else { &["more", "play"] };
+        let want: &[&str] = if has_list { &["mylist", "more", "collection", "similar", "play"] } else { &["more", "collection", "similar", "play"] };
         assert_eq!(seen, want);
         m.details_tab_next(t);
         if has_list {
@@ -2512,4 +3068,295 @@ mod tests {
         m.direct_cancel(t);
         assert_eq!((m.page(), m.details.as_ref().unwrap().key.id.as_str(), m.play.is_none()), (PageKind::Details, "89801", true));
     }
+
+    /// UX-DETAIL-FOCUS (REQ-STY-010 (3)): each focusable element gets a white ring, 2 wide, in its
+    /// shape; the layout line names it (`ring_at=`) and its colour as the home page does.
+    #[test]
+    fn focus_rings_white_in_shape() {
+        let f = fake();
+        let ring = |line: &str, el: &str| -> (Rect, String) {
+            let at = field(line, "ring_at=");
+            let one = at.split(';').find_map(|x| x.strip_prefix(&format!("{el}:"))).unwrap_or_else(|| panic!("no {el} ring: {line}"));
+            (layout_rect(one), one.rsplit(':').next().unwrap().to_string())
+        };
+        let button = |line: &str, k: &str| layout_rect(field(line, "buttons=").split(';').find_map(|x| x.strip_prefix(&format!("{k}:"))).unwrap());
+        for size in [Vec2::new(1248.0, 591.0), Vec2::new(1888.0, 951.0)] {
+            // A movie with 我的清單 and 更多: Tab goes play, 我的清單, 更多.
+            let (mut m, t) = coll_open(&f, "89801");
+            m.lists.supported.insert(ServiceId::Netflix);
+            let ctx = egui::Context::default();
+            frame_at(&ctx, &mut m, size, t);
+            let (_, _, line) = frame_at(&ctx, &mut m, size, t);
+            assert_eq!(field(&line, "ring="), "2:ffffffff", "{line}");
+            assert_eq!(ring(&line, "play"), (button(&line, "play").expand(FOCUS_GAP + FOCUS_W), "7".to_string()), "3 off the white button, its corners");
+            m.details_tab_next(t);
+            let (_, _, line) = frame_at(&ctx, &mut m, size, t);
+            let b = button(&line, "mylist");
+            assert_eq!(ring(&line, "mylist"), (Rect::from_center_size(b.center(), Vec2::splat(ROUND + 2.0 * (FOCUS_GAP + FOCUS_W))), "round".to_string()));
+            assert_eq!((field(&line, "ring_at=").split(';').count(), field(&line, "ring=")), (1, "2:ffffffff"), "{line}");
+            m.details_tab_next(t);
+            let (_, _, line) = frame_at(&ctx, &mut m, size, t);
+            let more = layout_rect(field(&line, "more="));
+            assert_eq!(ring(&line, "more"), (more.expand(FOCUS_GAP + FOCUS_W), "2".to_string()), "a link: radius 2");
+            assert_eq!(field(&line, "ring="), "2:ffffffff");
+            // A show: play and the focused episode line together, then the trailer item alone.
+            let (mut m, t) = ready(&f, ServiceId::Netflix);
+            m.open_details(ServiceId::Netflix, eprows_title(&f, "89601"), t);
+            settle(&mut m, &f, t);
+            let ctx = egui::Context::default();
+            let tall = Vec2::new(size.x, 1080.0);
+            frame_at(&ctx, &mut m, tall, t);
+            let (_, _, line) = frame_at(&ctx, &mut m, tall, t);
+            let row = field(&line, "rows=").split(';').find(|x| x.ends_with(":focus")).map(|x| layout_rect(x.split_once(':').unwrap().1)).unwrap();
+            assert_eq!(ring(&line, "episode"), (row, "4".to_string()), "inside the line");
+            assert!(field(&line, "ring_at=").starts_with("play:"), "{line}");
+            m.details_tab_trailer(t);
+            let (_, _, line) = frame_at(&ctx, &mut m, tall, t);
+            assert_eq!(ring(&line, "trailer").1, "7", "{line}");
+            assert_eq!((field(&line, "ring_at=").split(';').count(), field(&line, "ring=")), (1, "2:ffffffff"), "{line}");
+        }
+        // No ring: the field says so.
+        assert_eq!(ring_text(&[]), "ring_at=- ring=-");
+    }
+
+    // ---- UX-DETAIL-KEYNAV (REQ-UX-085): the cards and the season list with the keyboard ----
+
+    /// The test title `id` of `titles-ux-keynav.json`, found by search, opened with 我的清單.
+    fn keynav_open(f: &FakeSource, id: &str) -> (Model, Instant) {
+        let (mut m, t) = ready(f, ServiceId::Netflix);
+        m.lists.supported.insert(ServiceId::Netflix);
+        let item = f.search("鍵盤測試", 0).unwrap().items.into_iter().find(|t| t.id == id).unwrap();
+        m.open_details(ServiceId::Netflix, item, t);
+        settle(&mut m, f, t);
+        (m, t)
+    }
+
+    /// The `details focus=` values logged from log line `from` on.
+    fn focus_logs(m: &Model, from: usize) -> Vec<String> {
+        m.logs[from..].iter().filter_map(|l| l.split_once("details focus=").map(|(_, v)| v.to_string())).collect()
+    }
+
+    /// REQ-UX-085 (2): the grid of 3 per row.
+    #[test]
+    fn grid_step_rules() {
+        let walk = |n: usize, from: usize, dirs: &[Dir]| dirs.iter().scan(from, |i, d| {
+            *i = grid_step(*i, n, *d);
+            Some(*i)
+        }).collect::<Vec<_>>();
+        use Dir::*;
+        assert_eq!(walk(7, 0, &[Right, Right, Right, Down, Down, Down, Up]), [1, 2, 2, 5, 6, 6, 3]);
+        assert_eq!(walk(7, 3, &[Left, Up, Up, Left, Left]), [3, 0, 0, 0, 0]);
+        assert_eq!(walk(7, 6, &[Right, Left]), [6, 6], "the last row has one card");
+        assert_eq!(walk(3, 1, &[Down, Up, Right, Right]), [1, 1, 2, 2], "one row");
+        assert_eq!(walk(5, 2, &[Down]), [4], "no card in the column: the row's last");
+    }
+
+    /// REQ-UX-085 (1): the `Tab` order, the parts the page has only.
+    #[test]
+    fn keynav_tab_order() {
+        let f = fake();
+        for (id, want) in [
+            ("89851", &["mylist", "more", "season", "trailer", "trailer index=1", "similar index=0", "play"][..]),
+            ("89852", &["mylist", "trailer", "similar index=0", "play"][..]),
+            ("89853", &["mylist", "trailer", "collection index=0", "similar index=0", "play"][..]),
+        ] {
+            let (mut m, t) = keynav_open(&f, id);
+            let from = m.logs.len();
+            for _ in 0..want.len() {
+                m.details_tab_next(t);
+            }
+            assert_eq!(focus_logs(&m, from), want, "{id}");
+        }
+        // 89801 (選集 7, 類似影片 3, 更多, no trailer): 更多, then the cards.
+        let (mut m, t) = coll_open(&f, "89801");
+        let from = m.logs.len();
+        for _ in 0..4 {
+            m.details_tab_next(t);
+        }
+        assert_eq!(focus_logs(&m, from), ["more", "collection index=0", "similar index=0", "play"]);
+    }
+
+    /// Tab to the focus `name` (a `details focus=` value).
+    fn tab_to(m: &mut Model, name: &str, t: Instant) {
+        for _ in 0..12 {
+            let from = m.logs.len();
+            m.details_tab_next(t);
+            if focus_logs(m, from).last().is_some_and(|v| v == name) {
+                return;
+            }
+        }
+        panic!("no Tab stop {name}");
+    }
+
+    /// REQ-UX-085 (2): the arrows in the card grid; no episode or season change.
+    #[test]
+    fn keynav_card_grid() {
+        let f = fake();
+        let (mut m, t) = keynav_open(&f, "89851");
+        tab_to(&mut m, "similar index=0", t);
+        let from = m.logs.len();
+        for d in [Dir::Right, Dir::Right, Dir::Right, Dir::Down, Dir::Down, Dir::Down, Dir::Up] {
+            m.move_focus(d, t);
+        }
+        assert_eq!(focus_logs(&m, from), ["similar index=1", "similar index=2", "similar index=5", "similar index=6", "similar index=3"]);
+        assert!(!m.logs[from..].iter().any(|l| l.contains("focus page=details episode=") || l.contains("season index=")), "{:?}", &m.logs[from..]);
+        let d = m.details.as_ref().unwrap();
+        assert_eq!((d.season, d.ep_focus, d.card_focus), (0, 0, Some((Cards::Similar, 3))));
+    }
+
+    /// REQ-UX-085 (3): `Enter` on a 類似影片 card opens it, on a 選集 card plays it; back on the
+    /// page the focus is on the same card.
+    #[test]
+    fn keynav_enter_cards() {
+        let f = fake();
+        let (mut m, t) = keynav_open(&f, "89851");
+        tab_to(&mut m, "similar index=0", t);
+        m.move_focus(Dir::Right, t);
+        m.enter(t);
+        assert!(m.logs.iter().any(|l| l.contains("page=details open id=89712")), "{:?}", m.logs);
+        settle(&mut m, &f, t);
+        let from = m.logs.len();
+        m.escape(t);
+        settle(&mut m, &f, t);
+        assert_eq!(m.details.as_ref().unwrap().key.id, "89851");
+        assert_eq!(focus_logs(&m, from), ["similar index=1"]);
+        // A 選集 card: the play, no details page, then back on the same card.
+        let (mut m, t) = keynav_open(&f, "89853");
+        tab_to(&mut m, "collection index=0", t);
+        m.move_focus(Dir::Right, t);
+        m.enter(t);
+        settle(&mut m, &f, t);
+        assert_eq!(m.play.as_ref().map(|p| p.id.id.as_str()), Some("89812"));
+        assert!(!m.logs.iter().any(|l| l.contains("page=details open id=89812")));
+        let from = m.logs.len();
+        m.after_play(t);
+        settle(&mut m, &f, t);
+        let d = m.details.as_ref().unwrap();
+        assert_eq!((d.key.id.as_str(), d.card_focus), ("89853", Some((Cards::Collection, 1))));
+        assert_eq!(focus_logs(&m, from), ["collection index=1"]);
+    }
+
+    /// REQ-UX-085 (4): the season list with `Enter`, `↑` `↓`, `Esc`; `←` `→` on it switch the season.
+    #[test]
+    fn keynav_season_menu() {
+        let f = fake();
+        let (mut m, t) = keynav_open(&f, "89851");
+        tab_to(&mut m, "season", t);
+        m.enter(t);
+        assert!(m.logs.last().unwrap().ends_with("details season menu open"));
+        assert_eq!(m.details.as_ref().unwrap().season_menu, Some(0));
+        m.move_focus(Dir::Up, t);
+        m.move_focus(Dir::Down, t);
+        m.move_focus(Dir::Down, t);
+        m.move_focus(Dir::Right, t);
+        assert_eq!(m.details.as_ref().unwrap().season_menu, Some(1), "the ends stay, ← → do nothing");
+        let from = m.logs.len();
+        m.enter(t);
+        settle(&mut m, &f, t);
+        let tail: Vec<&str> = m.logs[from..].iter().map(String::as_str).collect();
+        assert!(tail.iter().any(|l| l.ends_with("details season menu close")) && tail.iter().any(|l| l.ends_with("season index=1 number=2")), "{tail:?}");
+        let d = m.details.as_ref().unwrap();
+        assert_eq!((d.season, d.season_focus, d.season_menu, d.episodes[0].id.as_str()), (1, true, None, "89851201"));
+        // Open, then Esc: closed, no switch, the page stays.
+        m.enter(t);
+        let from = m.logs.len();
+        m.move_focus(Dir::Up, t);
+        assert!(m.season_menu_close(t));
+        assert!(m.logs[from..].iter().any(|l| l.ends_with("details season menu close")));
+        assert!(!m.logs[from..].iter().any(|l| l.contains("season index=")));
+        assert_eq!((m.page(), m.details.as_ref().unwrap().season), (PageKind::Details, 1));
+        // ← on the closed list: the season before (REQ-BRW-021).
+        m.move_focus(Dir::Left, t);
+        assert!(m.logs.last().unwrap().ends_with("season index=0 number=1"));
+        // ↑ ↓ on the closed list: no episode pick.
+        let from = m.logs.len();
+        m.move_focus(Dir::Down, t);
+        assert_eq!(m.logs.len(), from);
+    }
+
+    /// REQ-UX-085 (5), (6): the page shows the focused card whole, with its ring (on the edge,
+    /// the card's radius); the season list's ring has radius 2.
+    #[test]
+    fn keynav_reveal_and_rings() {
+        let f = fake();
+        let (mut m, t) = keynav_open(&f, "89851");
+        let ctx = egui::Context::default();
+        let size = Vec2::new(1280.0, 720.0);
+        frame_at(&ctx, &mut m, size, t);
+        tab_to(&mut m, "season", t);
+        let (_, _, line) = frame_at(&ctx, &mut m, size, t);
+        let at = field(&line, "ring_at=");
+        assert!(at.starts_with("season:") && at.ends_with(":2"), "{line}");
+        tab_to(&mut m, "similar index=0", t);
+        for d in [Dir::Down, Dir::Down] {
+            m.move_focus(d, t);
+        }
+        assert!(m.logs.iter().any(|l| l.contains("details reveal top=")));
+        let (_, _, line) = frame_at(&ctx, &mut m, size, t);
+        let panel = layout_rect(field(&line, "panel="));
+        let at = field(&line, "ring_at=");
+        let one = at.strip_prefix("similar:").unwrap_or_else(|| panic!("{line}"));
+        assert!(one.ends_with(":4"), "{line}");
+        let ring = layout_rect(one);
+        assert!(panel.contains_rect(ring), "the whole card and its ring in view: {ring:?} in {panel:?}");
+        assert_eq!(field(&line, "ring="), "2:ffffffff");
+        // A 選集 card: the same ring.
+        let (mut m, t) = keynav_open(&f, "89853");
+        let ctx = egui::Context::default();
+        frame_at(&ctx, &mut m, size, t);
+        tab_to(&mut m, "collection index=0", t);
+        let (_, _, line) = frame_at(&ctx, &mut m, size, t);
+        let one = field(&line, "ring_at=").strip_prefix("collection:").unwrap_or_else(|| panic!("{line}")).to_string();
+        assert!(panel.contains_rect(layout_rect(&one)) && one.ends_with(":4"), "{line}");
+    }
+
+
+    /// UX-DETAIL-KEYNAV design 4 (review N1): the season list with the mouse, through `apply`.
+    #[test]
+    fn season_menu_mouse() {
+        let f = fake();
+        let (mut m, t) = keynav_open(&f, "89851");
+        let click = |m: &mut Model, h: Hit| {
+            apply(m, Some(h), t, Shown { list: None, layout: None, title: None, smooth: false });
+        };
+        let menu = |m: &Model| m.details.as_ref().unwrap().season_menu;
+        // The button opens the list (the shown season highlighted), and closes it again.
+        click(&mut m, Hit::SeasonMenu);
+        assert_eq!(menu(&m), Some(0));
+        assert!(m.logs.last().unwrap().ends_with("details season menu open"));
+        click(&mut m, Hit::SeasonMenu);
+        assert_eq!(menu(&m), None);
+        assert!(m.logs.last().unwrap().ends_with("details season menu close"));
+        // A season of the list: the list closes, the season switches, its episodes come.
+        click(&mut m, Hit::SeasonMenu);
+        let from = m.logs.len();
+        click(&mut m, Hit::Season(1));
+        settle(&mut m, &f, t);
+        let tail = &m.logs[from..];
+        assert!(tail.iter().any(|l| l.ends_with("details season menu close")) && tail.iter().any(|l| l.ends_with("season index=1 number=2")), "{tail:?}");
+        let d = m.details.as_ref().unwrap();
+        assert_eq!((d.season, d.season_menu, d.episodes[0].id.as_str()), (1, None, "89851201"));
+        // A click outside the list (the dark layer too): only the list closes; no season switch,
+        // the page stays.
+        click(&mut m, Hit::SeasonMenu);
+        let from = m.logs.len();
+        click(&mut m, Hit::SeasonMenuClose);
+        assert_eq!(menu(&m), None);
+        assert!(!m.logs[from..].iter().any(|l| l.contains("season index=")));
+        assert_eq!((m.page(), m.details.as_ref().unwrap().season), (PageKind::Details, 1));
+        // A click on an episode while the list is open: the list closes and the episode plays.
+        click(&mut m, Hit::SeasonMenu);
+        click(&mut m, Hit::Episode(1));
+        assert_eq!(menu(&m), None);
+        assert_eq!(m.play.as_ref().map(|p| p.id.id.as_str()), Some("89851202"));
+        // A click on a 類似影片 card while the list is open: the list closes and the card opens.
+        m.play = None;
+        click(&mut m, Hit::SeasonMenu);
+        let from = m.logs.len();
+        click(&mut m, Hit::Similar(0));
+        assert!(m.logs[from..].iter().any(|l| l.ends_with("details season menu close")));
+        assert!(m.logs[from..].iter().any(|l| l.contains("page=details open id=89711")), "{:?}", &m.logs[from..]);
+        assert!(m.details_prev.last().is_some_and(|d| d.season_menu.is_none()), "the page under it has no open list");
+    }
+
 }

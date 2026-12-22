@@ -1,0 +1,204 @@
+{
+ "titles": [
+  {
+   "id": 89851,
+   "kind": "show",
+   "title": "鍵盤測試影集",
+   "synopsis": "虛構的影集「鍵盤測試影集」的簡介，用來檢查詳細頁的卡片與季選單可以只用鍵盤操作（UX-DETAIL-KEYNAV）。",
+   "year": 2026,
+   "maturity": "13+",
+   "runtime_s": null,
+   "poster": "posters/p03.png",
+   "backdrop": "backdrops/b1.png",
+   "kind_text": "2 季",
+   "cast": [
+    "林鍵盤",
+    "陳方向",
+    "王跳格",
+    "張焦點",
+    "李換季"
+   ],
+   "seasons": [
+    {
+     "id": 898511,
+     "number": 1,
+     "short_name": "第 1 季",
+     "episodes": [
+      {
+       "id": 89851101,
+       "number": 1,
+       "title": "鍵盤測試 1-1",
+       "runtime_s": 1500,
+       "still": "posters/p02.png",
+       "synopsis": "虛構的第 1 季第 1 集簡介（UX-DETAIL-KEYNAV）。"
+      },
+      {
+       "id": 89851102,
+       "number": 2,
+       "title": "鍵盤測試 1-2",
+       "runtime_s": 1500,
+       "still": "posters/p03.png",
+       "synopsis": "虛構的第 1 季第 2 集簡介（UX-DETAIL-KEYNAV）。"
+      },
+      {
+       "id": 89851103,
+       "number": 3,
+       "title": "鍵盤測試 1-3",
+       "runtime_s": 1500,
+       "still": "posters/p04.png",
+       "synopsis": "虛構的第 1 季第 3 集簡介（UX-DETAIL-KEYNAV）。"
+      }
+     ]
+    },
+    {
+     "id": 898512,
+     "number": 2,
+     "short_name": "第 2 季",
+     "episodes": [
+      {
+       "id": 89851201,
+       "number": 1,
+       "title": "鍵盤測試 2-1",
+       "runtime_s": 1500,
+       "still": "posters/p03.png",
+       "synopsis": "虛構的第 2 季第 1 集簡介（UX-DETAIL-KEYNAV）。"
+      },
+      {
+       "id": 89851202,
+       "number": 2,
+       "title": "鍵盤測試 2-2",
+       "runtime_s": 1500,
+       "still": "posters/p04.png",
+       "synopsis": "虛構的第 2 季第 2 集簡介（UX-DETAIL-KEYNAV）。"
+      },
+      {
+       "id": 89851203,
+       "number": 3,
+       "title": "鍵盤測試 2-3",
+       "runtime_s": 1500,
+       "still": "posters/p05.png",
+       "synopsis": "虛構的第 2 季第 3 集簡介（UX-DETAIL-KEYNAV）。"
+      }
+     ]
+    }
+   ],
+   "trailers": [
+    {
+     "id": 90089851,
+     "content": "clear",
+     "title": "鍵盤測試預告 1",
+     "runtime_s": 61,
+     "image": "posters/p03.png"
+    },
+    {
+     "id": 90089852,
+     "content": "clear",
+     "title": "鍵盤測試預告 2",
+     "runtime_s": 62,
+     "image": "posters/p04.png"
+    }
+   ],
+   "similars": [
+    89711,
+    89712,
+    89713,
+    89714,
+    89715,
+    89716,
+    89717
+   ]
+  },
+  {
+   "id": 89852,
+   "kind": "show",
+   "title": "鍵盤測試一季",
+   "synopsis": "虛構的影集「鍵盤測試一季」的簡介，用來檢查詳細頁的卡片與季選單可以只用鍵盤操作（UX-DETAIL-KEYNAV）。",
+   "year": 2026,
+   "maturity": "13+",
+   "runtime_s": null,
+   "poster": "posters/p04.png",
+   "backdrop": "backdrops/b0.png",
+   "kind_text": "共 2 集",
+   "seasons": [
+    {
+     "id": 898521,
+     "number": 1,
+     "short_name": "第 1 季",
+     "episodes": [
+      {
+       "id": 89852101,
+       "number": 1,
+       "title": "鍵盤測試 1-1",
+       "runtime_s": 1500,
+       "still": "posters/p02.png",
+       "synopsis": "虛構的第 1 季第 1 集簡介（UX-DETAIL-KEYNAV）。"
+      },
+      {
+       "id": 89852102,
+       "number": 2,
+       "title": "鍵盤測試 1-2",
+       "runtime_s": 1500,
+       "still": "posters/p03.png",
+       "synopsis": "虛構的第 1 季第 2 集簡介（UX-DETAIL-KEYNAV）。"
+      }
+     ]
+    }
+   ],
+   "trailers": [
+    {
+     "id": 90089853,
+     "content": "clear",
+     "title": "鍵盤測試預告 3",
+     "runtime_s": 63,
+     "image": "posters/p05.png"
+    }
+   ],
+   "similars": [
+    89711,
+    89712,
+    89713
+   ]
+  },
+  {
+   "id": 89853,
+   "kind": "movie",
+   "title": "鍵盤測試電影",
+   "synopsis": "虛構的電影「鍵盤測試電影」的簡介，用來檢查詳細頁的卡片與季選單可以只用鍵盤操作（UX-DETAIL-KEYNAV）。",
+   "year": 2026,
+   "maturity": "13+",
+   "runtime_s": 5400,
+   "poster": "posters/p05.png",
+   "backdrop": "backdrops/b1.png",
+   "trailers": [
+    {
+     "id": 90089854,
+     "content": "clear",
+     "title": "鍵盤測試預告 4",
+     "runtime_s": 64,
+     "image": "posters/p06.png"
+    }
+   ],
+   "collection": {
+    "name": "選集測試系列",
+    "members": [
+     89811,
+     89812,
+     89813,
+     89814,
+     89815,
+     89816,
+     89817
+    ]
+   },
+   "similars": [
+    89711,
+    89712,
+    89713,
+    89714,
+    89715,
+    89716,
+    89717
+   ]
+  }
+ ]
+}

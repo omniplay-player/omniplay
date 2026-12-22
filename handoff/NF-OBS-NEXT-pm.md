@@ -44,6 +44,7 @@
 | 62 | Netflix `PreviewModalVideoTitleGroup`：照 `wt/lead-build/collection-139-pm-qa.md` 的 qa 段第 1～5 點，結果寫 `docs/qa/NF-OBS-TG139.md`。要 Netflix 租約與 9336 測試瀏覽器，lead 安排。不播放 | lead 決定 139，2026-12-21 | lead、design-213（UX-DETAIL-COLLECTION 第 2 段的前提） |
 | 63 | Netflix `DetailModal` 的 `supplementalVideosList`：照 `wt/lead-build/noid-merged-pm-qa.md` 的 qa 段第 4 點（81697769、83162991 的 `edges` 個數、`edges[].node` 鍵名與型別、`pageInfo`、第 1 個 node 是否等於 `promoVideo.id`），結果寫 `docs/qa/NF-OBS-TL141.md`。要 Netflix 租約與 9336，lead 安排。不播放 | lead 決定 141，2026-12-21 | lead、design-215（UX-TRAILER-LIST 的 Netflix 資料） |
 | 64 | Netflix 季名：照 `wt/lead-build/season-name-obs-qa.md` 第 1～4 點（1 季與多季影集的季選單文字、`PreviewModalEpisodeSelector` 季物件的鍵名與型別、`DetailModal` 有沒有季名的鍵），結果寫 `docs/qa/NF-OBS-SN143.md`。要 9336，不播放 | lead 決定 143，2026-12-21 | lead（UX-DETAIL-WEBTEXT-NF 的前提） |
+| 65 | Netflix 詳細視窗的第 2 層：在詳細視窗點類似影片或選集卡片的資訊區（不點海報）開第 2 層時，暗色區底下是首頁還是上一層詳細視窗。文字記錄即可，不播放 | lead 決定 145 第 4 點，`wt/lead-build/qa-batch-1221.md` 第 6 項，2026-12-21（qa：omniplay 第 2 層底下是首頁） | lead、pm（網頁版底下是上一層時登錄缺陷） |
 
 ## 選做（只開搜尋，不播放）
 
@@ -81,6 +82,7 @@
 - 第 53 項已做（`docs/qa/DEF-BILLBOARD-UNAVAILABLE.md`，3d93473d，2026-12-20）。結果交 sa、lead。
 - 第 60 項已做（`docs/qa/NF-OBS-DM138.md`，af3640eb，2026-12-21）。結果交 lead（DEF-TRAILER-NOID）。
 - 第 62 項已做（`docs/qa/NF-OBS-TG139.md`，45d79a5b，2026-12-21）。結果交 lead、design-213（UX-DETAIL-COLLECTION 第 2 段）。
+- 第 55～58 項、第 28 項 O1～O4 已做（`docs/qa/NF-OBS-DSN-1221.md`，5eff2fe5，2026-12-21）。結果交 sa（REQ-UX-072 的 Disney+ 部分、DSN-PROGRESS-READ 的 REQ）、lead。
 - 第 55～58 項是 UX-TRAILER-DSN 的 Disney+ 觀察（lead 決定 137）：Disney+ 網頁版測試瀏覽器（headless），lead 發 Disney+ 租約。排在 0.7.0 的詳細頁任務之後，不急。
 - research-trailer 的 T-5（名額已滿時開詳細視窗）不做（lead 決定）。它要同時播 2 部，違反單一租約的規則。
 
@@ -107,4 +109,4 @@
 - TD-NF-HOME-PINOT（PR #351）的 qa 帳號實測和第 18～27 項用同一次 Netflix 租約。
 - 只記版面、欄位名稱與數值。不截服務內容的畫面，不記帳號資料。
 - 觀察腳本在寫入檔案或印出前，就過濾 license 內容的值（例如 manifest 本文的 `common.challenge`、license 請求與回應的本文）。只記鍵名（lead 決定 127 第 3 點，2026-12-19）。
-- 第 1～5、7～9、11～64 項的結果出來前，這些項目對應的程式不改。
+- 第 1～5、7～9、11～65 項的結果出來前，這些項目對應的程式不改。

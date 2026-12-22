@@ -46,3 +46,33 @@
 | 1 | PASS，見上面 2 個表 |
 | 2 | PASS，視窗與全螢幕各有截圖判讀 |
 | 3、4、5（單元測試、build、test、clippy、regress、PR check、PR 說明） | platform 已驗證，見 `docs/test-reports/UX-CONTEXT-MENU-PLAYER.md`（passed 981，failed 0） |
+
+## v0.7.0-rc.1 重測
+
+- **版本：** v0.7.0-rc.1（`db917099`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `31af36fd17610953`）
+- **判定：** PASS（不用帳號的範圍）
+- **日期：** 2026-12-22 19:05～19:06
+- **執行環境：** 每次用新的暫時 `HOME` 與 4 個 `XDG_*`。主 tree 的 `tools/headless.sh`，視窗 1280x720。設 `NFVIEW_UI_LAYOUT=1`。這次另設 `OMNIPLAY_NO_AUDIO=1`，不出聲。main 的實測沒有設。本任務的驗收不看音訊。假資料取自 `db917099` 的 `tests/fixtures/browse`。只用 Sintel 與假資料，沒有送服務的請求。負載：load average 27～43（其他 qa 助手同時在跑）。
+- **腳本：** 和 main 的 tp（`test-play 40`）、bw、bl 相同，各 1 次。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| REQ-UX-076 (1) 影片畫面開選單 | PASS | `context open at=player items=pause,tracks,fullscreen,back`，`layout context menu=400,200,188,152 anchor=400,200 window=1280,720 via=mouse` |
+| (2) 控制列不開 | PASS | `t=6.002 script rtap=600,660` 之後到 t=7.001 沒有 `context open` |
+| (3) 暫停與播放 | PASS | `t=7.801 pause via=context pos=5.910s`，`t=9.900 play via=context pos=5.910s`。截圖 b 的第 1 項是「播放」 |
+| (4) 音軌與字幕 | PASS | `pick=tracks`，`menu panel open focus=Subs audio: en (current en) subs: 關閉 nl en fr de it pl pt ru es vi`，`t=13.001 menu panel closed via=Esc` |
+| (5) 全螢幕 | PASS | `fullscreen=true via=context latency=5.3ms`，`geometry fs=true size=1920x1080`。截圖 d 第 3 項是「離開全螢幕」。`fullscreen=false via=context latency=4.9ms`，`geometry fs=false size=1280x720` |
+| (6) 返回 | PASS | tp：`pick=back`，`t=32.001 quit via=context`。bw：`back via=context`，`play end id=95034003 via=context license released` |
+| (7) 連按 2 次右鍵 | PASS | `t=15.114 script rtap=1000,100`，`close reason=reopen`，`menu=1000,100,188,152`。之後沒有 `fullscreen=` 行 |
+| (7) 全螢幕開選單時控制列不隱藏 | PASS | t=23.001 開選單到 t=29.6 之間沒有 `bar hidden`。選單關閉後才印 `t=29.601 ... bar hidden (idle 6566ms)`，接著 `bar shown` |
+| 選單在視窗內 | PASS | `menu=1087,448,188,152 anchor=1275,600 window=1280,720`。全螢幕：`menu=400,200,188,152 anchor=400,200 window=1920,1080`。截圖 c、d：選單在畫面內 |
+| 點選單外面與失去焦點 | PASS | t=16、t=18 都是 `reason=outside`。t=18 點播放鍵後沒有 `pause via=` 或 `play via=` 行。bw t=10 同樣。`t=19.501 script window-focus=off`，`reason=focus` |
+| 載入畫面不開選單（bl） | PASS | `loading show kind=play t=4.800` 到 `loading hide reason=cancel t=7.007` 之間有 2 次 `rtap`。整個 log 的 `context` 行 0 行 |
+| 單元測試 | PASS | 引用 rc 的 `cargo test`（`docs/releases/v0.7.0-rc.1.log`）：`player_bar::tests::progress_bar_left_button_only ... ok`、`ui::tests::right_clicks_no_video_action ... ok`、`browse::tests::flick_ignored_under_context_menu ... ok`。lib `1024 passed; 0 failed; 4 ignored`，執行檔的測試 `24 passed` |
+| log | PASS | 3 次的結束碼都是 0，`panic` 0 行，`unknown action` 0 行 |
+
+其他驗收引用 main 的結果（本報告上方）。
+
+- **和 main 不同：** 這次沒有音訊，時鐘是 `clock: monotonic (no audio)`。main 的 (1) 寫「選單開著時 `sync` 行照常出現」。這次只有結束時的 1 行 `sync (pts - clock, after 1 s): n=636`。播放在選單開著時照常前進：第 1 格在 t=1.376，t=7.801 暫停時是 `pos=5.910s`。main 暫停時是 `pos=6.420s`。差別來自開始的時間，不影響判定。
+- 截圖判讀後已刪除。

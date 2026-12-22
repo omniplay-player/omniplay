@@ -23,9 +23,10 @@ use crate::browse_details::{draw_facts, length_text, Fact};
 use crate::catalog::{CatalogError, Image, Kind, Similar};
 use crate::service::{ServiceId, TitleKey};
 use crate::theme::similar::{
-    CARD_BG, CARD_BG_HOVER, CARD_GAP, CARD_PAD_BOTTOM, COLS, CORNER_BG, CORNER_MARGIN, CORNER_PAD, FACT_ROW_H, FONT_CORNER, FONT_HEADING, FONT_SYNOPSIS, FONT_THUMB_TITLE, GAP_TOP, HEADING_H, HEADING_LINE, INFO_PAD, RADIUS_CARD, RADIUS_CORNER, SIDE_PAD, SYNOPSIS,
+    CARD_BG, CARD_BG_HOVER, CARD_GAP, CARD_PAD_BOTTOM, COLS, CORNER_BG, CORNER_MARGIN, CORNER_PAD, FACT_ROW_H, FONT_CORNER, FONT_HEADING, FONT_SYNOPSIS, FONT_THUMB_TITLE, GAP_TOP, HEADING_H, HEADING_LINE, INFO_PAD, RADIUS_CARD, RADIUS_CARD_FOCUS, RADIUS_CORNER, SIDE_PAD, SYNOPSIS,
     SYN_GAP, SYN_LINE_H, SYN_ROWS, THUMB_BG,
 };
+use crate::theme::detail::{FOCUS, FOCUS_W};
 use crate::theme::collection::{ICON_CARD_H, ICON_CARD_W, ICON_GAP, ICON_H, ICON_LINE, ICON_RADIUS, ICON_SHIFT, ICON_W};
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use std::time::Instant;
@@ -141,14 +142,17 @@ pub struct Drawn {
     pub height: f32,
     /// The card clicked in this frame.
     pub clicked: Option<usize>,
+    /// The outer edge of the keyboard focus ring drawn (REQ-UX-085 (6)).
+    pub ring: Option<Rect>,
     /// The part of the `[ui] layout details` line: `similar=-`, or the number of cards, the grid,
     /// the card size, the top and the corner text kind of each card. No title.
     pub layout: String,
 }
 
 /// The section `section` from (`left`, `top`), `width` wide: heading, then the cards of `cards`.
-/// Only the part in `clip` is drawn and takes clicks. `tex`: the texture of a picture (the poster
-/// loader).
+/// Only the part in `clip` is drawn and takes clicks. `focus`: the card with the keyboard focus
+/// (REQ-UX-085): a white ring on its edge, the card's radius (`docs/design/UX-DETAIL-FOCUS.md`
+/// section 3). `tex`: the texture of a picture (the poster loader).
 #[allow(clippy::too_many_arguments)]
 pub fn draw_section(
     ui: &mut egui::Ui,
@@ -159,11 +163,12 @@ pub fn draw_section(
     service: ServiceId,
     section: Section,
     cards: &[Similar],
+    focus: Option<usize>,
     tex: &mut dyn FnMut(&egui::Context, &TitleKey, &Image) -> Option<egui::TextureId>,
 ) -> Drawn {
     let name = section.name();
     if cards.is_empty() {
-        return Drawn { height: 0.0, clicked: None, layout: format!("{name}=-") };
+        return Drawn { height: 0.0, clicked: None, ring: None, layout: format!("{name}=-") };
     }
     let p = ui.painter_at(clip);
     let hy = top + GAP_TOP + HEADING_LINE / 2.0;
@@ -181,6 +186,7 @@ pub fn draw_section(
     let cw = card_w(width);
     let th = cw * 9.0 / 16.0;
     let mut clicked = None;
+    let mut ring = None;
     let mut corners = Vec::new();
     for (i, s) in cards.iter().enumerate() {
         let r = card_rect(i, left, top, width);
@@ -232,10 +238,14 @@ pub fn draw_section(
             let g = ui.fonts_mut(|f| f.layout_job(job));
             p.galley(Pos2::new(x, fy + FACT_ROW_H + SYN_GAP), g, SYNOPSIS);
         }
+        if focus == Some(i) {
+            p.rect_stroke(r, RADIUS_CARD_FOCUS, Stroke::new(FOCUS_W, FOCUS), StrokeKind::Outside);
+            ring = Some(r.expand(FOCUS_W));
+        }
     }
     let rows = cards.len().div_ceil(COLS);
     let layout = format!("{name}={}:{}x{} card={:.0}x{:.0} top={:.0} corners={}", cards.len(), COLS.min(cards.len()), rows, cw, card_h(cw), top, corners.join(","));
-    Drawn { height: section_height(cards.len(), width), clicked, layout }
+    Drawn { height: section_height(cards.len(), width), clicked, ring, layout }
 }
 
 // ---------------------------------------------------------------------------------------------

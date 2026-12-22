@@ -10,9 +10,13 @@
 //!   service in the browse window (`check_catalog`, applied by `browse::inject`), fake catalogs too.
 //!
 //! Without `init()`, or without the variable, `check` never fails.
+//!
+//! `NFVIEW_INJECT_EXPIRED=<resume|no-key|http-403>` (DEF-PAUSE-EXPIRE): an expired license once
+//! per process (`take_expired`).
 
 use crate::service::ServiceId;
 use anyhow::{bail, Result};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::time::Instant;
 
@@ -117,9 +121,83 @@ pub fn check_catalog(service: ServiceId) -> Result<()> {
     check(Scope::CatalogOf(service))
 }
 
+// ---- license expiry (DEF-PAUSE-EXPIRE) ----------------------------------------
+
+/// Test-only: `NFVIEW_INJECT_EXPIRED=<kind>` makes the first playback of the process see an
+/// expired license once (`take_expired`), so the reopen after expiry can be tested without
+/// waiting hours. The playback after the reopen gets no injection.
+pub const EXPIRED_ENV: &str = "NFVIEW_INJECT_EXPIRED";
+
+/// The kinds of `NFVIEW_INJECT_EXPIRED`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Expired {
+    /// `resume`: the next resume after a pause finds the license expired (condition A).
+    Resume,
+    /// `no-key`: after the first decoded frame, the next video fragment fails with status 2.
+    NoKey,
+    /// `http-403`: after the first fragment downloaded in full, the next request gets 403.
+    Http403,
+}
+
+fn parse_expired(s: &str) -> Result<Expired> {
+    match s.trim() {
+        "resume" => Ok(Expired::Resume),
+        "no-key" => Ok(Expired::NoKey),
+        "http-403" => Ok(Expired::Http403),
+        x => bail!("unknown kind {x:?} (resume, no-key, http-403)"),
+    }
+}
+
+/// The kind set in the environment (read once; a value that does not parse: one warning).
+static EXPIRED: OnceLock<Option<Expired>> = OnceLock::new();
+/// The injection was used (once per process).
+static EXPIRED_USED: AtomicBool = AtomicBool::new(false);
+
+fn expired_kind() -> Option<Expired> {
+    *EXPIRED.get_or_init(|| {
+        let v = std::env::var(EXPIRED_ENV).ok().filter(|v| !v.trim().is_empty())?;
+        match parse_expired(&v) {
+            Ok(k) => {
+                eprintln!("[netinject] license expiry injection: {}", v.trim());
+                Some(k)
+            }
+            Err(e) => {
+                eprintln!("[netinject] warning: {EXPIRED_ENV}={v:?} ignored: {e:#}");
+                None
+            }
+        }
+    })
+}
+
+/// True when `NFVIEW_INJECT_EXPIRED` is `kind` and the injection was not used yet: it is used
+/// now (true once per process).
+pub fn take_expired(kind: Expired) -> bool {
+    take_once(expired_kind(), kind, &EXPIRED_USED)
+}
+
+fn take_once(set: Option<Expired>, kind: Expired, used: &AtomicBool) -> bool {
+    set == Some(kind) && !used.swap(true, Ordering::SeqCst)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expired_kinds() {
+        assert_eq!(parse_expired("resume").unwrap(), Expired::Resume);
+        assert_eq!(parse_expired(" no-key ").unwrap(), Expired::NoKey);
+        assert_eq!(parse_expired("http-403").unwrap(), Expired::Http403);
+        for bad in ["", "403", "nokey", "resume,no-key"] {
+            assert!(parse_expired(bad).is_err(), "{bad:?} should not parse");
+        }
+        // Once per process, and only the kind that is set.
+        let used = AtomicBool::new(false);
+        assert!(!take_once(Some(Expired::Resume), Expired::NoKey, &used));
+        assert!(take_once(Some(Expired::Resume), Expired::Resume, &used));
+        assert!(!take_once(Some(Expired::Resume), Expired::Resume, &used));
+        assert!(!take_once(None, Expired::Resume, &AtomicBool::new(false)));
+    }
 
     #[test]
     fn parse_formats() {

@@ -71,4 +71,5 @@
 ## 6. 進度
 
 - 2026-12-22 第 2 節：9 個任務有 rc.1 版本行，都 PASS（qa `wt/lead-build/qa-rc1-sec2-result.md`，執行檔 sha256 開頭 `31af36fd`）。和 main 的差別都是後續任務的改動，條件仍成立。
-- 第 3 節：10 個任務等 lead 發 Netflix 租約。
+- 2026-12-22 第 3 節：3.1 的 4 個任務 PASS，pm 判定 Done；3.2 的 6 個任務 PASS（qa 6922e2de，`wt/lead-build/qa-rc070-sec3-result.md`）。REQ-UX-078 (6) 沒有做，記「未驗證」。
+- 19 個任務都有 rc.1 版本行，都是 Done。changelog 已寫 v0.7.0 段落，交 platform promote。

@@ -2,6 +2,66 @@
 
 各版本的變更紀錄。每一版的段落在出版正式版前由 pm 寫入，格式見 `docs/workflow/release.md`。
 
+## v0.7.0
+
+詳細頁照網頁版補齊：資料、類似影片、選集、預告清單、集的列與文字。加了右鍵選單。程式收到 SIGTERM 時會結束。Netflix 暫停很久後可以接續播放。
+
+### 詳細頁
+
+- 依網頁版補上以下內容（UX-DETAIL-FILL）：
+  - 目前這一集與簡介。
+  - 右欄的演員與類型。
+  - 片名圖下方的進度條與「N 分鐘/M 分鐘」。
+  - 按鈕的順序與樣式。
+  - 分級原因。
+- 集的列照網頁版的版面。拿掉播放鍵旁的操作提示，按鍵照舊有效（UX-DETAIL-EPROWS）。
+- 影集的播放鍵只寫「播放」或「接續播放」，季與集寫在集名列。季選單用服務給的季名，沒有季名時寫「第 N 季」（UX-DETAIL-WEBTEXT）。
+- 「類似影片」區塊：格狀 3 欄，卡片有縮圖、分級、年份與簡介。點卡片會開那部片的詳細頁（UX-DETAIL-SIMILAR）。
+- 「《<系列名>》選集」區塊，以及演員後面的「更多」連結（UX-DETAIL-COLLECTION）。
+- 「預告及更多資訊」區塊：點選才播預告，不自動播放（UX-TRAILER-BTN）。服務有多個預告時，全部列出（UX-TRAILER-LIST）。
+
+### 選片畫面與播放畫面
+
+- 右鍵選單：
+  - 選片畫面與詳細頁：播放、詳細資料、我的清單、播放這一集（UX-CONTEXT-MENU-BROWSE）。
+  - 播放畫面：播放／暫停、音軌與字幕、全螢幕、返回（UX-CONTEXT-MENU-PLAYER）。
+  - 服務不支援的項目不顯示。
+- 撥動捲動放開後，直接減速停在最近的卡片，不先超過再往回（UX-FLICK-SNAP）。
+
+### Netflix
+
+- 詳細頁讀分級原因、畫質標記、年份與季數（UX-DETAIL-FILL-NF）。
+- 右欄的演員、類型、節目性質，以及「關於」的演員。電影的標籤寫「電影性質」。進度的總長和網頁版相同（DEF-DETAIL-RIGHTCOL-NF）。
+- 類似影片和網頁版一樣是 25 張，電影的卡片顯示長度（DEF-SIMILAR-IDS）。
+- 選集用網頁版的請求取同系列的作品（UX-DETAIL-COLLECTION-NF）。
+- 預告：
+  - 讀得到預告的 id（DEF-TRAILER-NOID）。
+  - manifest 有影片軌，預告可以播放（DEF-TRAILER-MANIFEST）。
+  - 不加密的預告不送 license。
+- 暫停很久，license 與 CDN 網址過期後按播放：程式先釋放舊的 license，再重新取 manifest 與 license，從暫停的位置接續（DEF-PAUSE-EXPIRE）。
+
+### 結束程序
+
+- `browse` 收到 SIGTERM 後，在時限內結束（DEF-BROWSE-SIGTERM）。
+- 播放中視窗縮小後收到 SIGTERM：先釋放 license，再結束（DEF-PLAY-SIGTERM-HIDDEN）。
+
+### 未驗證的項目
+
+本版沒有實測這些項目，不擋正式版：
+
+- REQ-UX-075 的 3 項。
+- NF-OBS-NEXT 第 59 項。
+- REQ-UX-078 (6)：用帳號比對分級、原因、高畫質、年份、種類文字。
+- 加密預告的 license 流程：實測的預告都沒有加密（UX-TRAILER-BTN review N1）。
+- 預告 manifest 的位元率單位（DEF-TRAILER-MANIFEST）。
+- 使用者桌面上的手感：撥動捲動停下的位置、右鍵選單（UX-FLICK-SNAP、UX-CONTEXT-MENU-BROWSE、UX-CONTEXT-MENU-PLAYER）。
+
+### 已知問題
+
+- Netflix 選集：部分卡片沒有圖片。qa 在 1 部電影的 7 張卡片中看到 3 張圖片失敗（`response is not a JPEG or PNG`）。triage 查根因中（DEF-COLLECTION-IMG）。
+- Netflix 右欄：「節目性質」的個數比網頁版多。例如 omniplay 10 個，網頁版 2 個。交 triage 判斷。
+- Netflix 的季選單仍寫「第 N 季」。網頁版的季名來源在觀察中（UX-DETAIL-WEBTEXT-NF）。
+
 ## v0.6.0
 
 選片畫面、設定檔畫面的樣式照網頁版。捲動改成平滑、可以撥動，滾輪有慣性。播放鍵直接開始播放，有新的載入畫面。Netflix 首頁改用網頁版的請求。

@@ -45,7 +45,7 @@
 
 - **版本：** v0.8.0-rc.1（`9c0ecc6a`）
 - **執行檔：** `~/.local/bin/omniplay-rc`（32008832 bytes，sha256 開頭 `e2048f3e18e79532`，`--version` 印 `omniplay 0.1.0 (9c0ecc6a)`）
-- **判定：** PASS（假資料）。Disney+ 帳號的確認等第 4 節的租約
+- **判定：** PASS（假資料與 Disney+ 帳號）。帳號的確認見下方「Disney+ 帳號」
 - **日期：** 2026-12-22 21:30
 - **執行環境：** 和上方相同。假資料取自 `9c0ecc6a`，和 main 實測用的相同。`tools/` 在 `a25d367d` 到 `9c0ecc6a` 之間沒有改動。
 - **腳本：** 和上方的 g1、g2、g3、g7 相同。4 次的結束碼都是 0，`panic`、`unknown action`、`script: bad` 都是 0 行。
@@ -58,3 +58,15 @@
 | g7 | 沒有設 | `play request id=95034003`、`play service=netflix`、`license request`，`Esc` 後 `license released` | 照常播放 |
 
 - g3 的 `license request` 用 `rg -c` 算是 2 行。另 1 行是 `waiting for the license request to finish`，不是另一次請求。
+
+### v0.8.0-rc.1：Disney+ 帳號
+
+- **日期：** 2026-12-23 07:32～07:34。Disney+ 租約 DSN-PROGRESS-READ（lead 發），和 DSN-PROGRESS-READ 的實測同一次租約。
+- **指令：** `tools/nflease.py run --service disney -- tools/headless.sh ~/.local/bin/omniplay-rc browse`。`nflease.py` 設定 `OMNIPLAY_PLAY_ONLY=disney`。
+- **結果：** PASS。Disney+ 照常播放。
+  - `play request id=1a8df11b…`，`play service=disney`。沒有 `refused` 的行。
+  - `[disney] playback kind=main`，`license request` 1 次，`license 674 bytes`，`path=cdm scheme=cenc`。
+  - `frames: shown=764 dropped=0 (0.00%) span=31.85s`。
+  - `Esc`：`play end … via=Esc license released release_ms=11`。
+- 預告（`id=trailer`）也照常播放，見 `docs/qa/UX-TRAILER-DSN.md` 的 v0.8.0-rc.1 一節。
+- 這次執行沒有 Netflix 的播放。

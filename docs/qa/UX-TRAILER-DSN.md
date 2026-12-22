@@ -64,3 +64,28 @@
   - 1280x720 時，預告區塊在 y 775～811，開詳細頁時要捲動才看得到（HERO 的版面）。platform 的報告也有記。
 - 假資料的 dp 第 1 次多按 1 次 `Tab`，焦點到播放鍵，播了假資料的正片。改成 1 次後結果如上表。
 - 租約已歸還。
+
+## v0.8.0-rc.1 重測
+
+- **版本：** v0.8.0-rc.1（`9c0ecc6a`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（32008832 bytes，sha256 開頭 `e2048f3e18e79532`，`--version` 印 `omniplay 0.1.0 (9c0ecc6a)`）
+- **日期：** 2026-12-23 07:39～07:41。Disney+ 租約 DSN-PROGRESS-READ（lead 發），和 DSN-PROGRESS-READ 的實測同一次租約。
+- **判定：** PASS（Disney+ 帳號）。假資料的部分在 2026-12-22 的 rc.1 第 3 節已做。
+
+片：「動物方城市」（`ee6e9e33`），和上方的帳號實測相同。用搜尋開詳細頁，Netflix 的搜尋沒有結果。
+
+| 時間（t） | log |
+|---|---|
+| 11.001 | `focus page=search service=disney row=0 col=0` |
+| 17.000 | `page=details open id=entity-ee6e9e33… kind=movie`。`[disney] page actions types=playback,trailer,modifySaves,download,share` |
+| 17.284 | `detail trailer=yes` |
+| 22.006 | `Tab`：`details focus=trailer` |
+| 24.000 | `Enter`：`trailer start`，`play service=disney id=trailer`，`[disney] playback kind=trailer` |
+| — | `[engine] trailer: video 6 fragments, audio 2 tracks …, duration 42.751s`。`[trailer] encrypted` |
+| 25.465 | `license request id=trailer`（1 次）。`[video] path=cdm scheme=cenc segment=1 1280x720` |
+| 50.011 | `Esc`：`play end id=trailer via=Esc license released release_ms=10`。`trailer end reason=back`。`page=details back from trailer … focus=trailer` |
+
+- `frames: shown=528 dropped=0 (0.00%) span=22.50s`。`cdm: nonmono=0 decode_errors=0`。
+- 預告播放期間沒有 `[events]` 的行，沒有 `[disney] progress … sent` 的行。
+- 按 `Enter` 前，腳本確認焦點是 `details focus=trailer`。
+- 租約已在 07:40 歸還。

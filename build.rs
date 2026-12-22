@@ -9,8 +9,9 @@ fn git(args: &[&str]) -> Option<String> {
 
 /// `OMNIPLAY_COMMIT` for `omniplay --version`: the first 8 characters of the built commit, else
 /// `unknown` (the build never fails on it). Rebuilds when HEAD or its branch moves: the HEAD
-/// file, the branch ref and `packed-refs`, only the ones that exist (a missing path would run
-/// this script on every build).
+/// file, `packed-refs` and the directory of the branch ref (a commit can create the loose ref
+/// file after `git pack-refs`), only the ones that exist (a missing path would run this script
+/// on every build).
 fn commit() {
     let id = git(&["rev-parse", "--short=8", "HEAD"]).unwrap_or_else(|| "unknown".into());
     println!("cargo:rustc-env=OMNIPLAY_COMMIT={id}");
@@ -19,7 +20,7 @@ fn commit() {
     };
     let mut watch = vec![Path::new(&dir).join("HEAD"), Path::new(&common).join("packed-refs")];
     if let Some(r) = git(&["symbolic-ref", "-q", "HEAD"]) {
-        watch.push(Path::new(&common).join(r));
+        watch.extend(Path::new(&common).join(r).parent().map(Path::to_path_buf));
     }
     for p in watch.iter().filter(|p: &&PathBuf| p.exists()) {
         println!("cargo:rerun-if-changed={}", p.display());

@@ -58,6 +58,7 @@
 - NF-OBS-NEXT 第 59 項。
 - UX-TRAILER-BTN 的 review N1：加密預告的 license 檢查。沒有樣本。
 - DEF-TRAILER-MANIFEST 的位元率單位。
+- REQ-UX-078 (6)：要帳號，用第 3.2 節同一個詳細頁比對。沒有做到時記「未驗證」。
 - 使用者桌面上的手感（UX-FLICK-SNAP、右鍵選單）。使用者沒有確認時記「未驗證」。
 
 ## 5. pm 的判定
@@ -66,3 +67,8 @@
 - 第 3.1 節的 4 個任務，pm 依 rc.1 的結果判定 Done 或 Redo。
 - rc.1 的實測 FAIL 時，pm 判定 Redo，lead 派修正。修正先進 main，再 pick 到 `release/v0.7.0`，出 rc.2。
 - 所有報告有版本行後，pm 寫 changelog 的 v0.7.0 段落，交 platform promote。
+
+## 6. 進度
+
+- 2026-12-22 第 2 節：9 個任務有 rc.1 版本行，都 PASS（qa `wt/lead-build/qa-rc1-sec2-result.md`，執行檔 sha256 開頭 `31af36fd`）。和 main 的差別都是後續任務的改動，條件仍成立。
+- 第 3 節：10 個任務等 lead 發 Netflix 租約。

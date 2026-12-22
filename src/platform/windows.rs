@@ -4,24 +4,30 @@
 //! - data and cache: `%LOCALAPPDATA%`, else `%USERPROFILE%\AppData\Local`. Data (`cdm/`) and
 //!   the caches (`catalog/`, `posters/`) have different names under `omniplay/`.
 //! - An empty variable counts as not set. No `.config`, `.local` or `.cache` directory.
+//! - Neither variable nor `%USERPROFILE%`: panic with the names (no relative path), as Linux
+//!   without `HOME`.
+//! - CJK font: from `%WINDIR%\Fonts` (`cjk_font`); no fontconfig on Windows.
 
 use super::Env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn var(get: Env, k: &str) -> Option<PathBuf> {
     get(k).filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
-fn profile(get: Env, sub: &str) -> PathBuf {
-    var(get, "USERPROFILE").unwrap_or_default().join("AppData").join(sub)
+fn profile(get: Env, k: &str, sub: &str) -> PathBuf {
+    var(get, "USERPROFILE")
+        .unwrap_or_else(|| panic!("{k} and USERPROFILE are not set"))
+        .join("AppData")
+        .join(sub)
 }
 
 pub fn config_home(get: Env) -> PathBuf {
-    var(get, "APPDATA").unwrap_or_else(|| profile(get, "Roaming"))
+    var(get, "APPDATA").unwrap_or_else(|| profile(get, "APPDATA", "Roaming"))
 }
 
 pub fn data_home(get: Env) -> PathBuf {
-    var(get, "LOCALAPPDATA").unwrap_or_else(|| profile(get, "Local"))
+    var(get, "LOCALAPPDATA").unwrap_or_else(|| profile(get, "LOCALAPPDATA", "Local"))
 }
 
 pub fn cache_home(get: Env) -> PathBuf {
@@ -37,20 +43,61 @@ pub fn no_cdm() -> ! {
     std::process::exit(1)
 }
 
-/// Commands of the Windows build until X1-windows-play: `--version`, the help, `browse --fake
-/// <dir>` and the `test-*` commands (public test content). The other commands send requests to
-/// the services with the Linux client identity, which would claim another operating system
-/// (REQ-XPL-025): the build prints "此平台不支援" for them. `args`: the arguments after the
-/// program name.
+/// The line for a command the Windows build does not run.
+pub const NOT_SUPPORTED: &str = "此平台不支援";
+
+/// Command gate of the Windows build until X1-windows-play (REQ-XPL-025): the other commands
+/// send requests to the services with the Linux client identity, which would claim another
+/// operating system. `args`: the arguments main dispatches, after `subs_twterms::init` took
+/// its options. Only the command name counts here:
+/// - run: `--version`, the help, `browse`, options only (`browse` with them), no command
+///   (`browse`), `test-*` except `test-poster` (it downloads any URL, not needed on Windows).
+/// - `browse` runs only in fake data mode: [`browse_supported`] after its options are parsed.
 pub fn supported(args: &[String]) -> bool {
     match args.first().map(String::as_str) {
-        Some("--version" | "--help" | "-h" | "help") => true,
-        Some("browse") => args.iter().any(|a| a == "--fake"),
-        Some(c) if c.starts_with("test-") => true,
-        // No command: `browse`. Options only: `browse` with them.
-        Some(c) if c.starts_with('-') => args.iter().any(|a| a == "--fake"),
-        _ => false,
+        None | Some("--version" | "--help" | "-h" | "help" | "browse") => true,
+        Some("test-poster") => false,
+        Some(c) => c.starts_with("test-") || c.starts_with('-'),
     }
+}
+
+/// Browse gate of the Windows build: only fake data mode (REQ-XPL-025). `fake`: the `--fake`
+/// directory as `browse` parsed it, so an option value that reads `--fake` does not count.
+pub fn browse_supported(fake: Option<&Path>) -> bool {
+    fake.is_some()
+}
+
+/// CJK font files in `%WINDIR%\Fonts`, in order: regular file, its face index, bold file.
+/// Face index 0 of `msjh.ttc` is 微軟正黑體 (1: its UI variant); index 1 of `mingliu.ttc` is
+/// 新細明體 (PMingLiU, proportional; 0 is the fixed-width 細明體); index 0 of `msyh.ttc` is
+/// 微軟雅黑. `msjhbd.ttc` and `msyhbd.ttc` are only the bold faces. `mingliu.ttc` has no bold.
+const CJK_FONTS: [(&str, u32, Option<&str>); 3] =
+    [("msjh.ttc", 0, Some("msjhbd.ttc")), ("mingliu.ttc", 1, None), ("msyh.ttc", 0, Some("msyhbd.ttc"))];
+
+/// The system font directory: `%WINDIR%\Fonts`, else `%SystemRoot%\Fonts`, else
+/// `C:\Windows\Fonts`.
+pub fn fonts_dir(get: Env) -> PathBuf {
+    var(get, "WINDIR").or_else(|| var(get, "SystemRoot")).unwrap_or_else(|| PathBuf::from(r"C:\Windows")).join("Fonts")
+}
+
+/// The CJK face in `dir` (file and face index): the first regular file of [`CJK_FONTS`] that
+/// has that face. `bold`: the bold file of that same font (index 0), `None` when it has none or
+/// the file is missing.
+pub fn cjk_font(dir: &Path, bold: bool) -> Option<(PathBuf, u32)> {
+    let (file, index, bold_file) = CJK_FONTS.iter().find(|(f, i, _)| has_face(&dir.join(f), *i))?;
+    if !bold {
+        return Some((dir.join(file), *index));
+    }
+    let b = dir.join((*bold_file)?);
+    has_face(&b, 0).then_some((b, 0))
+}
+
+/// The file is a font collection (`ttcf` header) with more than `index` faces, so the font
+/// parser does not fail on the face index. Only the 12-byte header is read.
+fn has_face(path: &Path, index: u32) -> bool {
+    let mut h = [0u8; 12];
+    let read = std::fs::File::open(path).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut h));
+    read.is_ok() && &h[..4] == b"ttcf" && u32::from_be_bytes([h[8], h[9], h[10], h[11]]) > index
 }
 
 #[cfg(test)]
@@ -104,6 +151,18 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "APPDATA and USERPROFILE are not set")]
+    fn dirs_no_profile_panics() {
+        config_home(&env(&[("APPDATA", ""), ("HOME", "/home/u")]));
+    }
+
+    #[test]
+    #[should_panic(expected = "LOCALAPPDATA and USERPROFILE are not set")]
+    fn dirs_no_profile_panics_data() {
+        data_home(&env(&[("HOME", "/home/u")]));
+    }
+
+    #[test]
     fn dirs_state_paths_under_appdata() {
         // The same joins as `migrate` and `userenv`: settings and services under %APPDATA%,
         // CDM data and caches under %LOCALAPPDATA%.
@@ -131,6 +190,9 @@ mod tests {
             &["help"],
             &["browse", "--fake", r"tests\fixtures\browse"],
             &["--fake", r"tests\fixtures\browse"],
+            // `browse` and no command pass here; `browse_supported` decides after the parse.
+            &["browse"],
+            &[],
             &["test-play", "20"],
             &["test-hls", "cenc"],
         ] {
@@ -139,16 +201,76 @@ mod tests {
     }
 
     #[test]
+    fn browse_only_fake() {
+        assert!(browse_supported(Some(Path::new(r"tests\fixtures\browse"))));
+        assert!(!browse_supported(None));
+    }
+
+    /// A temporary font directory with `files`: each one only a collection header with
+    /// `faces` faces (only the header is read).
+    fn fonts(name: &str, files: &[&str], faces: u32) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("omniplay-winfonts-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        for f in files {
+            let mut h = b"ttcf\0\x01\0\0".to_vec();
+            h.extend(faces.to_be_bytes());
+            std::fs::write(d.join(f), h).unwrap();
+        }
+        d
+    }
+
+    #[test]
+    fn cjk_font_order_and_index() {
+        let all = ["msjh.ttc", "msjhbd.ttc", "mingliu.ttc", "msyh.ttc", "msyhbd.ttc"];
+        // Name, files, expected regular face (file, index), expected bold file.
+        type Case<'a> = (&'a str, &'a [&'a str], Option<(&'a str, u32)>, Option<&'a str>);
+        let cases: [Case; 6] = [
+            ("all", &all, Some(("msjh.ttc", 0)), Some("msjhbd.ttc")),
+            ("jh-no-bold", &["msjh.ttc", "mingliu.ttc"], Some(("msjh.ttc", 0)), None),
+            // The bold file alone is not a regular face.
+            ("bold-only", &["msjhbd.ttc", "mingliu.ttc", "msyh.ttc"], Some(("mingliu.ttc", 1)), None),
+            ("yahei", &["msyh.ttc", "msyhbd.ttc"], Some(("msyh.ttc", 0)), Some("msyhbd.ttc")),
+            ("none", &["msjhbd.ttc", "arial.ttf"], None, None),
+            ("empty", &[], None, None),
+        ];
+        for (name, files, regular, bold) in cases {
+            let d = fonts(name, files, 3);
+            assert_eq!(cjk_font(&d, false), regular.map(|(f, i)| (d.join(f), i)), "{name}");
+            assert_eq!(cjk_font(&d, true), bold.map(|f| (d.join(f), 0)), "{name}");
+            std::fs::remove_dir_all(&d).unwrap();
+        }
+    }
+
+    #[test]
+    fn cjk_font_needs_the_face() {
+        // 1 face only: index 1 of mingliu.ttc is missing, so msyh.ttc (index 0) is used.
+        let d = fonts("one-face", &["mingliu.ttc", "msyh.ttc"], 1);
+        assert_eq!(cjk_font(&d, false), Some((d.join("msyh.ttc"), 0)));
+        // Not a collection (empty or short file): not used.
+        std::fs::write(d.join("msyh.ttc"), b"").unwrap();
+        std::fs::write(d.join("msjh.ttc"), b"OTTO").unwrap();
+        assert_eq!(cjk_font(&d, false), None);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn fonts_dir_from_windir() {
+        assert_eq!(fonts_dir(&env(&[("WINDIR", r"D:\Win")])), PathBuf::from(r"D:\Win").join("Fonts"));
+        assert_eq!(fonts_dir(&env(&[("WINDIR", ""), ("SystemRoot", r"E:\Win")])), PathBuf::from(r"E:\Win").join("Fonts"));
+        assert_eq!(fonts_dir(&env(&[])), PathBuf::from(r"C:\Windows").join("Fonts"));
+    }
+
+    #[test]
     fn service_commands_not_supported() {
+        // `browse` without `--fake`: `browse_supported` (commands/browse.rs `windows_gate_*`).
         for a in [
-            &[][..],
-            &["browse"],
-            &["login", "netflix"],
+            &["login", "netflix"][..],
             &["play", "80000000"],
             &["play", "--fake", "80000000"],
             &["catalog", "home"],
             &["disney-open"],
-            &["--sub-twterms", "on"],
+            &["test-poster", "https://example.com/a.jpg"],
         ] {
             assert!(!supported(&args(a)), "{a:?}");
         }

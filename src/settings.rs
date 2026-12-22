@@ -51,7 +51,7 @@ impl Settings {
             let _ = std::fs::remove_file(&tmp);
         }
         r?;
-        std::fs::File::open(dir)?.sync_all()
+        crate::platform::sync_dir(dir)
     }
 
     /// The boolean field `key`. Missing or not a boolean: None.

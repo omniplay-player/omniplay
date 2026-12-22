@@ -29,10 +29,10 @@ Windows 版還不能播放加密內容，也不能登入（REQ-XPL-030）。`omn
 
 | 指令 | 結果 |
 |---|---|
-| `omniplay.exe --version` | 印 1 行 `omniplay <版本>`，結束碼 0 |
+| `omniplay.exe --version` | 印 1 行 `omniplay <Cargo 版號> (<commit 前 8 碼>)`，結束碼 0。沒有 git 時印 `unknown` |
 | `omniplay.exe --help` | 印說明 |
-| `omniplay.exe browse --fake <資料夾>` | 用假資料開選片視窗。不對服務送請求 |
-| `omniplay.exe test-<名稱>` | 開發用指令。內容要 Widevine CDM 時，印 1 行錯誤，結束碼 1 |
+| `omniplay.exe browse --fake <資料夾>` | 用假資料開選片視窗。不對服務送請求。`browse` 解析參數後沒有 `--fake` 時，印「此平台不支援」，結束碼 1 |
+| `omniplay.exe test-<名稱>` | 開發用指令。內容要 Widevine CDM 時，印 1 行錯誤，結束碼 1。`test-poster` 不放行 |
 
 - 其他指令（`login`、`play`、沒有 `--fake` 的 `browse` 等）印 1 行「此平台不支援」，結束碼 1。這些指令會對服務送請求，要等 X1-windows-play。
 - Windows 版沒有 Widevine CDM 的路徑，不建置 `cdm/shim.cpp`。要 CDM 的內容印這 1 行後結束，不改用 libav：`error: 此平台沒有 Widevine CDM 的播放路徑，不能播放這個內容（REQ-XPL-030）`。
@@ -50,6 +50,21 @@ Windows 版的資料夾（不用 `XDG_*` 與 `HOME`，沒有 `.config`、`.local
 - 變數沒有設定或是空的時，改用 `%USERPROFILE%\AppData\Roaming` 與 `%USERPROFILE%\AppData\Local`。
 - 檔案權限用使用者資料夾預設的 ACL，不設定 Unix 的 `0600`。
 - 第 3 次 Ctrl-C 用 `std::process::exit` 立刻結束。
+- 寫入 `settings.json` 與 `services.json` 時，先寫暫存檔，再用 rename 換掉原檔。Windows 不對資料夾做 fsync。
+
+Windows 版的中文字型（字幕與介面共用）：
+
+1. 程式在 `%WINDIR%\Fonts` 找字型，取下表第 1 個有的檔案。
+
+   | 順序 | 檔案 | 字型 | face |
+   |---|---|---|---|
+   | 1 | `msjh.ttc` | 微軟正黑體 | 0 |
+   | 2 | `mingliu.ttc` | 新細明體 | 1 |
+   | 3 | `msyh.ttc` | 微軟雅黑 | 0 |
+
+2. 粗體用同一套字型的 `msjhbd.ttc` 或 `msyhbd.ttc`。`mingliu.ttc` 沒有粗體。
+3. 都沒有時，印 1 行 `warning: no CJK font found`，中文字顯示成方框。
+- 程式不附字型檔，也不下載字型。
 
 建置：
 

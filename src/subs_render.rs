@@ -17,6 +17,7 @@ use eframe::egui::{
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
 use std::path::PathBuf;
+#[cfg(unix)]
 use std::process::Command;
 use std::sync::Arc;
 
@@ -28,7 +29,17 @@ pub const FAMILY_BOLD: &str = "subs-bold";
 /// Set to `1` to act as if no CJK font is installed (test of the fallback path).
 const NO_CJK_ENV: &str = "NFVIEW_NO_CJK_FONT";
 /// fontconfig patterns, tried in order.
+#[cfg(unix)]
 const PATTERNS: [&str; 2] = ["Noto Sans CJK TC", "Noto Sans CJK"];
+/// Where the font was looked for, for the warning line.
+#[cfg(unix)]
+fn searched() -> String {
+    format!("fc-match '{}'", PATTERNS[0])
+}
+#[cfg(windows)]
+fn searched() -> String {
+    format!("{} msjh.ttc mingliu.ttc msyh.ttc", crate::platform::windows::fonts_dir(&|k| std::env::var_os(k)).display())
+}
 
 /// Text height as a fraction of the video height.
 const TEXT_SCALE: f32 = 0.05;
@@ -84,14 +95,22 @@ pub fn install_fonts(ctx: &egui::Context) -> FontStatus {
     match regular {
         Some(regular) => FontStatus::Cjk { regular, bold },
         None => {
-            eprintln!("warning: no CJK font found (fc-match '{}'); subtitles use the default font, CJK text shows as boxes", PATTERNS[0]);
+            eprintln!("warning: no CJK font found ({}); subtitles use the default font, CJK text shows as boxes", searched());
             FontStatus::Fallback
         }
     }
 }
 
+/// Windows: the system CJK font from `%WINDIR%\Fonts` (`platform::windows::cjk_font`).
+#[cfg(windows)]
+fn find_face(bold: bool) -> Option<Face> {
+    let dir = crate::platform::windows::fonts_dir(&|k| std::env::var_os(k));
+    crate::platform::windows::cjk_font(&dir, bold).map(|(path, index)| Face { path, index })
+}
+
 /// Ask fontconfig for a Noto Sans CJK face. fc-match always returns some font, so the result is
 /// accepted only when its family is a CJK one (and, for bold, its style is Bold).
+#[cfg(unix)]
 fn find_face(bold: bool) -> Option<Face> {
     PATTERNS.iter().find_map(|p| {
         let pat = if bold { format!("{p}:style=Bold") } else { p.to_string() };
@@ -111,6 +130,7 @@ fn find_face(bold: bool) -> Option<Face> {
 
 /// Face number from fontconfig's `%{index}`. For variable fonts fontconfig adds
 /// `(named instance + 1) << 16`; the font parser wants only the face number in the low 16 bits.
+#[cfg(unix)]
 fn face_index(s: &str) -> u32 {
     s.trim().parse::<u32>().unwrap_or(0) & 0xFFFF
 }
@@ -427,6 +447,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn face_index_drops_instance_bits() {
         assert_eq!(face_index("0"), 0);

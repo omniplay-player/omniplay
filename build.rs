@@ -1,6 +1,35 @@
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// `git` in the source directory: its trimmed output, or `None` (no git, not a repository).
+fn git(args: &[&str]) -> Option<String> {
+    let out = Command::new("git").args(args).current_dir(env!("CARGO_MANIFEST_DIR")).output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// `OMNIPLAY_COMMIT` for `omniplay --version`: the first 8 characters of the built commit, else
+/// `unknown` (the build never fails on it). Rebuilds when HEAD or its branch moves: the HEAD
+/// file, the branch ref and `packed-refs`, only the ones that exist (a missing path would run
+/// this script on every build).
+fn commit() {
+    let id = git(&["rev-parse", "--short=8", "HEAD"]).unwrap_or_else(|| "unknown".into());
+    println!("cargo:rustc-env=OMNIPLAY_COMMIT={id}");
+    let (Some(dir), Some(common)) = (git(&["rev-parse", "--absolute-git-dir"]), git(&["rev-parse", "--path-format=absolute", "--git-common-dir"])) else {
+        return;
+    };
+    let mut watch = vec![Path::new(&dir).join("HEAD"), Path::new(&common).join("packed-refs")];
+    if let Some(r) = git(&["symbolic-ref", "-q", "HEAD"]) {
+        watch.push(Path::new(&common).join(r));
+    }
+    for p in watch.iter().filter(|p: &&PathBuf| p.exists()) {
+        println!("cargo:rerun-if-changed={}", p.display());
+    }
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=cdm/shim.cpp");
     println!("cargo:rerun-if-changed=ffi/av.h");
+    commit();
     // Windows (REQ-XPL-030): no Widevine CDM path, so no `cdm/shim.cpp`; no libav (no
     // pkg-config, no bindgen).
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {

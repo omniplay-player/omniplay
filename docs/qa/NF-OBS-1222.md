@@ -3,7 +3,7 @@
 - **目的：** `wt/lead-build/qa-batch-1221.md` 第 6、7 項（lead 決定 145 第 4 點、補充 3）。給 REQ-STY-011 與 UX-DETAIL-CLOSE-SCROLL 用。
 - **租約：** `RC-v0.7.0`（lead 發，到 21:39）。qa 在 21:05 歸還。
 - **網頁版：** lead 開的測試瀏覽器（CDP `127.0.0.1:9336`，無頭）。先選第 2 個設定檔。用 `Page.navigate` 開 `/title/83162991`，詳細視窗直接開啟，不點海報。視窗 913x901。
-- **記錄規則：** 只記類別名稱、座標、`position`、背景色、路徑名稱與數目。不記 cookie、token、URL 參數值。不截圖。`Runtime.evaluate` 只讀，第 6 項的點擊除外。
+- **記錄規則：** 只記類別名稱、座標、`position`、背景色、路徑名稱與數目。不記 cookie、token、URL 參數值。不截圖。`Runtime.evaluate` 只讀，第 6 項的點選除外。
 - **結束：** 9336 轉到 `about:blank`。
 
 ## 第 7 項：捲動時的關閉鍵
@@ -21,7 +21,7 @@
 
 ## 第 6 項：點選集卡片的資訊區
 
-- 腳本捲到選集區（`titleGroup--container`，卡片元素共 32 個），點第 1 張有簡介的卡片的資訊區（`.titleCard--metadataWrapper`）。點擊位置在圖片下方（`belowImage: true`），不是海報。
+- 腳本捲到選集區（`titleGroup--container`，卡片元素共 32 個），點第 1 張有簡介的卡片的資訊區（`.titleCard--metadataWrapper`）。點選位置在圖片下方（`belowImage: true`），不是海報。
 - 結果：網頁版沒有開第 2 層詳細視窗，直接轉到 `/watch/<id>`（s2：詳細視窗 0 個，關閉鍵 0 個，沒有首頁）。選集卡片的資訊區也會直接播放。
 - 腳本偵測到 `/watch` 後停止，轉到 `about:blank`。停在播放頁 5 秒以內。
 - 這段時間的播放請求：`/playapi/cadmium/manifest/1` 1 次、`pbo_tokens` 1 次、`/msl/playapi/cadmium/licensedmanifest/1` 3 次。沒有 `pbo_licenses` 的 release 請求。播放頁的片 id 沒有記錄。

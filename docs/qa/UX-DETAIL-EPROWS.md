@@ -62,3 +62,29 @@ heading=24:...,482,48,28 season_font=18 eps band=<wide|narrow> h=136 gap=0 pad=1
   - 3 季影集換到第 2 季後，播放鍵的文字仍是「播放 第 1 季第 1 集」。`Enter` 播的是第 2 季第 1 集（焦點所在的集，和按鍵表相同）。
   - 從這次播放返回時，log 是 `page=details back from play id=81001 season=1 episode=0`，回到第 1 季。
   - 整頁捲到底時，右上角的「關閉 Esc」按鈕固定不動，集的列從它下面捲過。文字沒有重疊。
+
+## v0.7.0-rc.1 重測
+
+- **版本：** v0.7.0-rc.1（`db917099`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（sha256 開頭 `31af36fd17610953`）
+- **判定：** PASS（不用帳號的範圍）
+- **日期：** 2026-12-22 19:03～19:05
+- **執行環境：** 每次用新的暫時 `HOME` 與 4 個 `XDG_*`。主 tree 的 `tools/headless.sh`，視窗 1280x720。設 `OMNIPLAY_NO_AUDIO=1`、`NFVIEW_UI_LAYOUT=1`。`browse --fake` 加 `--fake-delay-ms 0`。假資料取自 `db917099` 的 `tests/fixtures/browse`。只用假資料，沒有送服務的請求。
+- **腳本：** 開詳細頁的前段和 main 相同（`2:key=enter;4:key=slash;5:text=<片名>;7:key=enter;8:key=enter`）。3 次各執行 1 次：
+  - w（89601）：截圖。`hover=700,560` 後截圖。`hover=1270,100` 後截圖。`Tab` 2 次後截圖。按 `Q`。
+  - s（81001）：`↓`、`→` 後截圖。按 `Enter` 播放。按 `Q` 2 次。
+  - e（81001）：按 `Esc`。按 `Q`。
+
+| 驗收項目 | 判定 | 證據 |
+|---|---|---|
+| 驗收 1：REQ-STY-007 (1)～(5) | PASS | w 的 `[ui] layout details` 行：`heading=24:172,482,48,28 season_font=18 eps band=wide h=136 gap=0 pad=16 r=4 line=64,64,64 current_bg=51,51,51 num=24:210,210,210 title=16 len=16 syn=14/20:210,210,210 bar=4:128,128,128:255,255,255 still=142x80:r4`。列是 `rows=0:172,530,936,136:-:-:-;1:172,666,936,136:cur:bar:focus`。和 main 的值相同 |
+| 驗收 1 (2b)：滑鼠停在列上 | PASS | `hover=700,560` 後 `rows=0:172,530,936,136:-:-:hover`，`[ui] cursor pointer`。移到 (1270,100) 後 `cursor default`。截圖：第 1 列的縮圖中央有圓形播放圖示，移開後沒有 |
+| 驗收 2 (1)：圖片區沒有按鍵提示 | PASS | w、s 的截圖都沒有按鍵提示的文字。右上角的「關閉 Esc」按鈕照舊 |
+| 驗收 2 (3)：只用按鍵 | PASS | s：`t=11.000 focus page=details episode=1`，`t=12.000 season index=1 number=2`，`t=14.000 play request id=95001100 title=81001`。e：`t=10.001 page=search back` |
+| 驗收 3：720 高度（89601） | PASS | 開啟時 `page off=0 max=570 content=1198 view=628`。`Tab` 2 次後 `t=15.500 details focus=trailer`，`t=15.500 details reveal top=4`，最後 `page off=544`，預告 `item=172,453,242,165`（下緣 618，視窗 720）。截圖：「預告及更多資訊」與預告項目完整顯示，項目有焦點框 |
+| 單元測試 | PASS | 引用 rc 的 `cargo test`（`docs/releases/v0.7.0-rc.1.log`）：lib `1024 passed; 0 failed; 4 ignored`，另一組 `24 passed`。本任務的測試都是 `ok`：`browse_details::tests::episode_rows`、`page_fit`、`focus_scrolls_page`、`no_key_hints`、`trailer_focus_no_menu`、`trailer_in_view_720`，`theme::tests::detail_episode_band` |
+| log | PASS | 3 次的結束碼都是 0。`panic` 0 行，`unknown action` 0 行 |
+
+- 和 main 不同的數字：89601 的整頁捲動。main 是 `max=474`，`Tab` 2 次後 `off=474`，預告 `item=172,523,242,165`。rc 是 `max=570 content=1198`，`off=544`，預告 `item=172,453,242,165`。原因：UX-DETAIL-COLLECTION（`41c49387`）在預告下面加了「關於《集清單測試影集》」區（`about=172,1194,936,64:cast=2`），整頁變長。預告項目仍完整顯示，驗收 3 的條件成立。
+- 其他驗收引用 main 的結果（本報告上方）。
+- 截圖判讀後已刪除。

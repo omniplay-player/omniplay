@@ -1042,50 +1042,31 @@ impl Player {
         (cx > 0 && cy > 0).then_some((cx, cy))
     }
 
-    /// The audio from the play position on is in its source buffer again (at least 1 s).
-    pub(super) fn audio_ready(&self) -> bool {
-        let now = self.time();
-        self.feeds[1].as_ref().is_some_and(|f| {
-            // SAFETY: a query on the live source buffer.
-            !unsafe { f.sb.GetUpdating() }.as_bool() && f.appended > 1 && buffered_end(&f.sb, now) > now + 1.0
-        })
-    }
-
     /// The end of what both tracks have from the play position on.
     pub(super) fn buffered(&self) -> Option<f64> {
         let now = self.time();
         self.feeds.iter().flatten().map(|f| buffered_end(&f.sb, now)).reduce(f64::min).filter(|e| *e > 0.0)
     }
 
-    /// Take another audio stream from the play position on: drop what is queued and buffered
-    /// of the old one; the caller then pushes the init segment and the segments of the new
-    /// one. The source buffer stays when the type is the same, else (or `rebuild`) it is
-    /// removed and made again.
-    pub(super) fn switch_audio(&mut self, mime: &str, rebuild: bool) -> Result<()> {
-        let rebuild = rebuild || self.media.audio.as_deref() != Some(mime);
-        let notify: IMFSourceBufferNotify = BufferNotify(1, self.tx.clone()).into();
+    /// Take another audio stream of the same codec from the play position on: drop what is
+    /// queued and buffered of the old one; the caller then pushes the init segment and the
+    /// segments of the new one. Another codec is not supported: during playback the Media
+    /// Engine refuses a new source buffer (`AddSourceBuffer` 0x80700016, quota exceeded), so
+    /// that needs a new media source.
+    pub(super) fn switch_audio(&mut self) -> Result<()> {
         let Some(f) = self.feeds[1].as_mut() else { bail!("no audio source buffer") };
-        // SAFETY: calls on the live source buffer and MSE. Abort drops an append under way.
+        // SAFETY: calls on the live source buffer. Abort drops an append under way.
         unsafe {
             if f.sb.GetUpdating().as_bool() {
                 let _ = f.sb.Abort();
             }
-            f.queue.clear();
-            f.done = false;
-            f.appended = 0;
-            if rebuild {
-                self.mse.RemoveSourceBuffer(&f.sb).map_err(|e| hr("RemoveSourceBuffer", e))?;
-                if !self.mse.IsTypeSupported(&BSTR::from(mime)).as_bool() {
-                    bail!("MSE does not take {mime}");
-                }
-                f.sb = self.mse.AddSourceBuffer(&BSTR::from(mime), &notify).map_err(|e| hr("AddSourceBuffer", e))?;
-            } else {
-                f.sb.Remove(0.0, self.media.duration).map_err(|e| hr("SourceBuffer::Remove", e))?;
-            }
+            f.sb.Remove(0.0, self.media.duration).map_err(|e| hr("SourceBuffer::Remove", e))?;
         }
-        self.media.audio = Some(mime.to_string());
+        f.queue.clear();
+        f.done = false;
+        f.appended = 0;
         self.eos = false;
-        eprintln!("[mfplay] audio source buffer {}", if rebuild { "rebuilt" } else { "cleared" });
+        eprintln!("[mfplay] audio source buffer cleared");
         Ok(())
     }
 

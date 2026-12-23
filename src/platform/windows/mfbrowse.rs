@@ -12,7 +12,6 @@
 //!
 //! Test only: `NFVIEW_WIN_PLAY_FAIL=mpd|license|segment` makes that step fail without sending
 //! its request. `NFVIEW_WIN_PLAYER_SCRIPT` runs `NFVIEW_UI_SCRIPT` actions in the player.
-//! `NFVIEW_WIN_AUDIO_REBUILD=1`: an audio switch removes and makes the source buffer again.
 
 use super::mfdash::{self, Level, Track};
 use super::mfmedia::{self, Op, Remote, Shared, State, AUDIO_NAMES, SUB_LANGS};
@@ -290,9 +289,8 @@ fn run(req: &ext::Start, style: &Style, cmds: &Receiver<Command>, stop: &AtomicB
     let (tx, got) = channel();
     let ask = [worker(0, tracks[0].clone(), tx.clone()), worker(1, tracks[1].clone(), tx.clone())];
     let (mut next, mut busy, mut round) = ([0usize; 2], [false; 2], [0u32; 2]);
-    let rebuild = std::env::var("NFVIEW_WIN_AUDIO_REBUILD").is_ok_and(|v| v == "1");
-    // An audio switch under way: since when, and the position then.
-    let mut switched: Option<(Instant, f64)> = None;
+    // A seek or an audio switch until the position moves again: what, since when, from where.
+    let mut waiting: Option<(&'static str, Instant, f64)> = None;
     let start = Instant::now();
     let (mut playing, mut last, mut title_at) = (false, Instant::now(), Instant::now());
 
@@ -353,8 +351,12 @@ fn run(req: &ext::Start, style: &Style, cmds: &Receiver<Command>, stop: &AtomicB
                 Op::Seek(to) => {
                     eprintln!("[mfplay] seek from={:.1} to={to:.1}", player.time());
                     player.seek(to)?;
-                    // The queue was dropped, with it an init segment of a new audio stream.
-                    player.push(1, Some(ainit.clone()));
+                    // The queue was dropped, with it the init segment of a new audio stream
+                    // that may not be in yet.
+                    if matches!(waiting, Some(("audio switch", ..))) {
+                        player.push(1, Some(ainit.clone()));
+                    }
+                    waiting = Some(("seek", Instant::now(), to));
                     for i in 0..2 {
                         round[i] += 1;
                         next[i] = mfdash::segment_at(&tracks[i], to);
@@ -373,12 +375,12 @@ fn run(req: &ext::Start, style: &Style, cmds: &Receiver<Command>, stop: &AtomicB
                     let t = player.time();
                     eprintln!("[mfplay] audio switch track={} t={t:.1}", AUDIO_NAMES[k]);
                     // Both entries are the 1 audio stream of the test film.
-                    player.switch_audio(&tracks[1].mime, rebuild)?;
+                    player.switch_audio()?;
                     player.push(1, Some(ainit.clone()));
                     round[1] += 1;
                     next[1] = mfdash::segment_at(&tracks[1], t);
                     busy[1] = false;
-                    switched = Some((Instant::now(), t));
+                    waiting = Some(("audio switch", Instant::now(), t));
                 }
             }
         }
@@ -411,11 +413,12 @@ fn run(req: &ext::Start, style: &Style, cmds: &Receiver<Command>, stop: &AtomicB
             busy[i] = true;
         }
 
-        if let Some((at, from)) = switched
-            && player.audio_ready()
+        if let Some((what, at, from)) = waiting
+            && !player.is_paused()
+            && player.time() > from + 0.2
         {
-            switched = None;
-            eprintln!("[mfplay] audio switch ready ms={} moved={:.1}", at.elapsed().as_millis(), player.time() - from);
+            waiting = None;
+            eprintln!("[mfplay] {what} resumed ms={} moved={:.1}", at.elapsed().as_millis(), player.time() - from);
         }
         if !playing && player.played().is_some() {
             playing = true;
@@ -432,7 +435,7 @@ fn run(req: &ext::Start, style: &Style, cmds: &Receiver<Command>, stop: &AtomicB
         if playing && last.elapsed() >= EVERY {
             last = Instant::now();
             let (shown, dropped) = player.frames();
-            eprintln!("[mfplay] position t={:.1} paused={} frames={shown} dropped={dropped}", player.time(), player.is_paused());
+            eprintln!("[mfplay] position t={:.1} paused={} frames={shown} dropped={dropped} ui_frames={}", player.time(), player.is_paused(), overlay.presented());
             player.trim(KEEP);
         }
     };

@@ -26,6 +26,9 @@ pub struct Overlay {
     start: Instant,
     /// The next pass, when egui asked for one.
     due: Instant,
+    /// UI frames presented. A screenshot does not show a protected picture, so this count in
+    /// the log is the sign that the layer draws.
+    presented: u64,
 }
 
 /// wgpu's futures on native are ready or block inside the poll: no executor is needed.
@@ -66,7 +69,11 @@ impl Overlay {
         let ctx = egui::Context::default();
         crate::subs_render::install_fonts(&ctx);
         eprintln!("[mfplay] UI layer {w}x{h} format={format:?} alpha=premultiplied");
-        Ok(Overlay { ctx, surface, device, queue, renderer, config, events: Vec::new(), start: Instant::now(), due: Instant::now() })
+        Ok(Overlay { ctx, surface, device, queue, renderer, config, events: Vec::new(), start: Instant::now(), due: Instant::now(), presented: 0 })
+    }
+
+    pub(super) fn presented(&self) -> u64 {
+        self.presented
     }
 
     pub fn ctx(&self) -> egui::Context {
@@ -176,6 +183,7 @@ impl Overlay {
             }
             self.queue.submit(extra.into_iter().chain([encoder.finish()]));
             self.queue.present(frame);
+            self.presented += 1;
         }
         for id in &out.textures_delta.free {
             self.renderer.free_texture(id);

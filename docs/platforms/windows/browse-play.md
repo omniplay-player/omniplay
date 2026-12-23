@@ -29,7 +29,7 @@ UI 圖層用的是 Linux 版的播放畫面（`ui::Player`），所以控制列�
 
 測試片只有 1 條音訊、沒有字幕，所以：
 
-- 音軌有 2 個項目「測試音軌 1」「測試音軌 2」，是同一條串流。切換時照真的流程做：清掉音訊 `SourceBuffer`，從目前位置送 init 與分段。聲音的語言不會改變。
+- 音軌有 2 個項目「測試音軌 1」「測試音軌 2」，是同一條串流。切換時照真的流程做：清掉音訊 `SourceBuffer`，從目前位置送 init 與分段。聲音的語言不會改變。只支援同一編碼的音軌：播放中 Media Engine 不接受新增 `SourceBuffer`（`0x80700016`），換編碼要重建整個 `MediaSource`，沒有做。
 - 字幕有 `zh-Hant`、`en`，是本機產生的 WebVTT，寫在暫存資料夾，播放結束時刪掉。每 4 秒 1 句，文字寫出開始時間。
 
 ## 測試用的環境變數
@@ -39,9 +39,8 @@ UI 圖層用的是 Linux 版的播放畫面（`ui::Player`），所以控制列�
 | `OMNIPLAY_NO_AUDIO=1` | 播放器一直靜音 |
 | `NFVIEW_WIN_PLAY_FAIL=mpd\|license\|segment` | 讓該步驟失敗，不送那個請求，用來看錯誤畫面 |
 | `NFVIEW_WIN_PLAYER_SCRIPT` | 在播放器執行 `NFVIEW_UI_SCRIPT` 的動作（`key=`、`menu=`、`sub=`、`track=`、`seek=`、`move=`、`tap=`），時間從播放器開啟起算。不存截圖 |
-| `NFVIEW_WIN_AUDIO_REBUILD=1` | 切換音軌時移除並重建音訊 `SourceBuffer`（同一編碼時平常只清內容） |
 | `NFVIEW_UI_LAYOUT=1` | 印控制列、字幕、影片矩形的 `[ui] layout` 行 |
 
 ## log
 
-播放器的行以 `[mfplay]` 開頭，畫面的行以 `[ui]` 開頭。播放中每 5 秒一行 `position t=<秒> paused=<true|false> frames=<已顯示> dropped=<丟棄>`，影格數由 Media Engine 統計，跳轉後歸零。切換音軌印 `audio switch track=<名稱> t=<秒>`，新的音訊進緩衝區後印 `audio switch ready ms=<毫秒> moved=<位置變化秒>`。受保護的畫面在截圖中是黑色。
+播放器的行以 `[mfplay]` 開頭，畫面的行以 `[ui]` 開頭。播放中每 5 秒一行 `position t=<秒> paused=<true|false> frames=<已顯示> dropped=<丟棄> ui_frames=<UI 圖層已呈現>`，影格數由 Media Engine 統計，跳轉後歸零。切換音軌印 `audio switch track=<名稱> t=<秒>`，位置重新前進時印 `audio switch resumed ms=<毫秒> moved=<位置變化秒>`，跳轉後印 `seek resumed`。受保護的畫面在截圖中是黑色。

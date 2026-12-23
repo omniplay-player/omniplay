@@ -8,7 +8,7 @@ use crate::catalog_gql::{self, GqlError};
 use crate::catalog_pinot::{self as pinot, PinotError, PinotPage, SectionKind, Sections};
 use crate::msl::{self, Cookies, Site, SiteError};
 use crate::netinject::{self, Scope};
-use crate::service::{self, Profile, ProfileError, Secret, ServiceId};
+use crate::service::{self, PageEvent, PageEvents, PageUpdate, Profile, ProfileError, Secret, ServiceId};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -218,6 +218,9 @@ pub struct DetailsExtra {
     pub cast: Vec<String>,
     pub genres: Vec<String>,
     pub traits: Vec<String>,
+    /// The ids of the names above and the directors and writers (UX-DETAIL-LINKS, REQ-UX-087).
+    /// Netflix: empty here; the page reads those of its `DetailModal`. The fake fills it.
+    pub links: DetailLinks,
     /// The title's own title logo for the picture area of the details page (UX-DETAIL-HERO,
     /// REQ-UX-084): its URL, width and height. None: the page shows the title as text. No
     /// service gives one yet (the source is lead decision 144's second part); the fake reads
@@ -303,6 +306,60 @@ pub struct DetailModal {
     pub cast: Vec<String>,
     pub genres: Vec<String>,
     pub traits: Vec<String>,
+    /// The same names with their ids, and the directors and writers (UX-DETAIL-LINKS, REQ-UX-087).
+    /// `links.cast` is `cast` and `links.genres` is `genres`, entry for entry; `links.traits` has
+    /// the displayable `moodTags[]`, as `traits`. Never logged.
+    pub links: DetailLinks,
+}
+
+/// A name of the details page that may link to a page of its service (UX-DETAIL-LINKS,
+/// REQ-UX-087): a person (`personId`), a genre (`genreId`) or a trait (`moodTags[].id`). `id`
+/// None: no id, the name is text. Never logged.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Linked {
+    pub name: String,
+    pub id: Option<u64>,
+}
+
+/// The names of the details page with their ids (REQ-UX-087), each list in answer order.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DetailLinks {
+    pub cast: Vec<Linked>,
+    pub directors: Vec<Linked>,
+    pub writers: Vec<Linked>,
+    pub genres: Vec<Linked>,
+    pub traits: Vec<Linked>,
+}
+
+impl DetailLinks {
+    /// No name in any list.
+    pub fn is_empty(&self) -> bool {
+        self.cast.is_empty() && self.directors.is_empty() && self.writers.is_empty() && self.genres.is_empty() && self.traits.is_empty()
+    }
+}
+
+/// A person page (UX-DETAIL-LINKS, REQ-UX-087 (1), `Source::person`): the name for the heading
+/// (never logged) and the titles in the service's order. A grid of cards; nothing loads more.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PersonPage {
+    pub name: String,
+    pub items: Vec<TitleRef>,
+}
+
+/// Where the next sections of a genre page come from (`FetchMoreSections`, REQ-UX-060 (1)):
+/// `pageId` and `sectionsAfterCursor`. Opaque to the browse model. Never logged.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GenreMore {
+    pub page_id: String,
+    pub after: String,
+}
+
+/// The rows of a genre page (UX-DETAIL-LINKS, REQ-UX-087 (2), `Source::genre` and
+/// `Source::genre_more`) and where the next ones are. `more` None: the last sections.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GenrePage {
+    pub home: Home,
+    pub more: Option<GenreMore>,
 }
 
 /// A series membership of a `DetailModal` (`titleGroupMemberships[0]`): its `title` (the heading
@@ -572,6 +629,8 @@ struct HomeFetch {
 struct PinotHome {
     generation: u64,
     page_id: String,
+    /// The page version and its events (REQ-UX-089).
+    meta: pinot::PageMeta,
     rows: HashMap<String, PinotRow>,
 }
 
@@ -636,6 +695,9 @@ struct State {
     kids_ids: Vec<String>,
     /// The Pinot rows of the home (None: the home came from `loco`).
     pinot: Option<PinotHome>,
+    /// `categoryId` of a genre by `genreId` (`GetGenreUnifiedEntityId`, UX-DETAIL-LINKS, lead
+    /// decision 163 addendum): one request per genre until a profile switch.
+    genre_categories: HashMap<u64, String>,
 }
 
 /// Held during a home fetch (lock not held). If the fetch panics, clears `home_busy` and wakes
@@ -856,6 +918,7 @@ impl Catalog {
     fn fetch_home_pinot(&self, rows: usize, per_row: usize) -> Result<HomeFetch, PinotFail> {
         let page = self.pinot_page()?;
         let page_id = page.page_id;
+        let meta = page.meta;
         let Sections { mut sections, mut end_cursor, mut has_next } = page.first;
         let listed = |s: &[pinot::Section]| s.iter().filter(|s| matches!(&s.kind, SectionKind::Row(r) if !r.ids.is_empty())).count();
         // Why the loop stopped before `rows` rows (an error only when no row came at all).
@@ -924,7 +987,7 @@ impl Catalog {
             hr.fetched = per_row;
         }
         let billboard = billboard_id.and_then(|id| self.billboard_of(&g, &json!({"$type": "ref", "value": ["videos", id.to_string()]})));
-        Ok(HomeFetch { rows: out, billboard, pinot: Some(PinotHome { generation: 0, page_id, rows: prows }) })
+        Ok(HomeFetch { rows: out, billboard, pinot: Some(PinotHome { generation: 0, page_id, meta, rows: prows }) })
     }
 
     /// The video id to show for a Pinot billboard entity: a movie or show as is, the show of a
@@ -1488,6 +1551,7 @@ impl Catalog {
         (self.log)(&diag);
         (self.log)(&supplementals_diag(&m.entity));
         (self.log)(&right_diag(&m));
+        (self.log)(&links_diag(&m));
         self.store(epoch, |st, at| {
             st.modals.insert(id, Cached { at, value: m.clone() });
         });
@@ -1571,6 +1635,140 @@ impl Catalog {
         Ok(DetailMore { trailer_id: modal.trailer_id.clone(), modal: Some(modal), similars })
     }
 
+    /// The person page of person `id` (UX-DETAIL-LINKS, REQ-UX-087 (1)): the 2 Falcor `person`
+    /// paths of the web UI (docs/qa/NF-OBS-LINKS.md L2), then the titles and posters of the
+    /// videos it lists in one Falcor `videos` request, as every other page. The name and the
+    /// ids are never logged. Not cached.
+    pub fn person(&self, id: u64) -> Res<PersonPage> {
+        let paths = [
+            json!(["person", id, ["id", "listId", "name", "requestId", "trackIds"]]),
+            json!(["person", id, {"from": 0, "to": 48}, ["availability", "episodeCount", "inRemindMeList", "itemSummary", "queue", "summary"]]),
+        ];
+        let g = self.path_request("person", &paths)?;
+        let node = get_path(&g, &["person", &id.to_string()]).and_then(|n| resolve(&g, n)).ok_or_else(|| CatalogError::Parse("person: no person in the answer".into()))?;
+        let name = str_field(&g, node, "name");
+        let mut ids: Vec<u64> = Vec::new();
+        for id in list_entries(&g, node).into_iter().filter_map(|(_, e)| ref_id(e)) {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        (self.log)(&format!("[catalog] person titles={} name={}", ids.len(), if name.is_empty() { "no" } else { "yes" }));
+        // Titles and posters come from the `itemSummary` of the answer itself (lead decision 74:
+        // only the requests of the web UI). Only the ids the answer has no title or poster for
+        // go in one Falcor `videos` request.
+        let mut found: Vec<Option<TitleRef>> = ids.iter().map(|id| item_summary_title(&g, *id)).collect();
+        let missing: Vec<u64> = ids.iter().zip(&found).filter(|(_, f)| f.is_none()).map(|(id, _)| *id).collect();
+        (self.log)(&format!("[catalog] person itemSummary titles={} missing={}", ids.len() - missing.len(), missing.len()));
+        if !missing.is_empty() {
+            let more = self.videos_graph("person", &missing, None)?;
+            for (id, slot) in ids.iter().zip(found.iter_mut()) {
+                if slot.is_none() {
+                    *slot = parse_title(&more, &json!({"$type": "ref", "value": ["videos", id.to_string()]}));
+                }
+            }
+        }
+        Ok(PersonPage { name, items: found.into_iter().flatten().collect() })
+    }
+
+    /// The `categoryId` of genre `genre_id`: one `GetGenreUnifiedEntityId` per genre until a
+    /// profile switch (lead decision 163 addendum). Never built from the id by this program.
+    fn category_id(&self, genre_id: u64) -> Res<String> {
+        let epoch = {
+            let st = self.lock();
+            if let Some(c) = st.genre_categories.get(&genre_id) {
+                return Ok(c.clone());
+            }
+            st.profile_epoch
+        };
+        let text = self.persisted("genre category", pinot::GENRE_ENTITY_OPERATION, &pinot::genre_entity_body(genre_id))?;
+        let category = pinot::parse_category_id(&text).map_err(|e| {
+            if e == PinotError::Errors {
+                (self.log)(&format!("[catalog] pinot errors: {}", pinot::errors_diag(&text)));
+            }
+            CatalogError::Parse(format!("genre category: {e}"))
+        })?;
+        self.store(epoch, |st, _| {
+            st.genre_categories.insert(genre_id, category.clone());
+        });
+        Ok(category)
+    }
+
+    /// The genre page of genre `genre_id` (UX-DETAIL-LINKS, REQ-UX-087 (2)): the `categoryId`
+    /// (`category_id`), one `GetBrowsePage` (8 sections, as the web UI), then the titles and
+    /// posters of the first `per_row` videos of its rows in one Falcor `videos` request. `more`
+    /// is where `FetchMoreSections` goes on. Not cached. Logs counts only.
+    pub fn genre(&self, genre_id: u64, _rows: usize, per_row: usize) -> Res<GenrePage> {
+        let category = self.category_id(genre_id)?;
+        let body = pinot::browse_page_body(&category, pinot::SECTION_COUNT, pinot::CAROUSEL_PAGE_SIZE);
+        let text = self.persisted("genre page", pinot::BROWSE_PAGE_OPERATION, &body)?;
+        let (page_id, sections) = pinot::parse_browse_page(&text).map_err(|e| {
+            if e == PinotError::Errors {
+                (self.log)(&format!("[catalog] pinot errors: {}", pinot::errors_diag(&text)));
+            }
+            CatalogError::Parse(format!("genre page: {e}"))
+        })?;
+        self.genre_rows("genre page", page_id, sections, per_row)
+    }
+
+    /// The next rows of a genre page: one `FetchMoreSections` (`sectionCount` 8) after `more`.
+    pub fn genre_more(&self, more: &GenreMore, _rows: usize, per_row: usize) -> Res<GenrePage> {
+        let sections = self.fetch_more(&more.page_id, &more.after, pinot::SECTION_COUNT, pinot::CAROUSEL_PAGE_SIZE).map_err(|e| CatalogError::Parse(format!("genre sections: {e}")))?;
+        self.genre_rows("genre sections", more.page_id.clone(), sections, per_row)
+    }
+
+    /// The rows of `sections` that have videos, with the titles of their first `per_row` videos
+    /// (one Falcor `videos` request), and the cursor of the next sections. The rows never page
+    /// (`length` is the titles given): a genre row shows what the answer had.
+    fn genre_rows(&self, what: &str, page_id: String, sections: Sections, per_row: usize) -> Res<GenrePage> {
+        let per_row = per_row.clamp(1, PAGE as usize);
+        let mut listed = Vec::new();
+        for (rank, s) in sections.sections.into_iter().enumerate() {
+            if let SectionKind::Row(r) = s.kind
+                && !r.ids.is_empty()
+                && !listed.iter().any(|(_, x): &(usize, pinot::RowSection)| x.id == r.id)
+            {
+                listed.push((rank, r));
+            }
+        }
+        // Cards the entities carry are used as they are; the other ids go in one `videos` request.
+        let card = |r: &pinot::RowSection, id: u64| {
+            r.cards.iter().find(|(i, _)| *i == id).map(|(_, c)| TitleRef {
+                id: id.to_string(),
+                kind: Kind::parse(Some(&c.kind.to_ascii_lowercase())),
+                title: c.title.clone(),
+                poster: Some(Image { url: c.poster.0.clone(), width: c.poster.1, height: c.poster.2 }),
+                runtime_s: None,
+                bookmark_s: None,
+            })
+        };
+        let mut missing: Vec<u64> = Vec::new();
+        for (_, r) in &listed {
+            for id in r.ids.iter().take(per_row) {
+                if card(r, *id).is_none() && !missing.contains(id) {
+                    missing.push(*id);
+                }
+            }
+        }
+        (self.log)(&format!("[catalog] {what} cards from answer, missing={}", missing.len()));
+        let g = if missing.is_empty() { Value::Null } else { self.videos_graph(what, &missing, None)? };
+        let mut rows = Vec::new();
+        for (rank, r) in listed {
+            let mut items = Vec::new();
+            for id in r.ids.iter().take(per_row) {
+                if let Some(t) = card(&r, *id).or_else(|| parse_title(&g, &json!({"$type": "ref", "value": ["videos", id.to_string()]}))) {
+                    items.push(t);
+                }
+            }
+            if !items.is_empty() {
+                rows.push(Row { rank, id: RowId { generation: 0, list_id: r.id }, context: r.context, name: r.name, length: items.len(), items });
+            }
+        }
+        let more = sections.end_cursor.filter(|_| sections.has_next).map(|after| GenreMore { page_id, after });
+        (self.log)(&format!("[catalog] {what} rows={} more={}", rows.len(), if more.is_some() { "yes" } else { "no" }));
+        Ok(GenrePage { home: Home { generation: 0, rows, billboard: None }, more })
+    }
+
     /// The `continueWatching` row of the current home (fetched if needed), with its first page.
     /// None: this profile has no such row.
     pub fn continue_watching(&self) -> Res<Option<Row>> {
@@ -1642,6 +1840,138 @@ impl Catalog {
             }
         }
         st.rows.retain(|(l, _), _| !cw.contains(l));
+    }
+
+    /// The events of the Pinot home now (REQ-UX-089). Sends no request. None of them when the home
+    /// came from `loco`.
+    pub fn page_events(&self) -> PageEvents {
+        let st = self.lock();
+        let Some(p) = st.pinot.as_ref().filter(|p| st.home.as_ref().is_some_and(|h| h.generation == p.generation)) else { return PageEvents::default() };
+        let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+        PageEvents { exit_player: p.meta.can_update(), timeout_in: p.meta.timeout_in(now_ms) }
+    }
+
+    /// Run page event `event` (REQ-UX-089). The log lines are the caller's.
+    pub fn update_page(&self, event: PageEvent, rows: usize, per_row: usize) -> Res<PageUpdate> {
+        match event {
+            PageEvent::Timeout => self.reload_page(rows, per_row),
+            PageEvent::ExitPlayer => self.update_page_exit(rows, per_row),
+        }
+    }
+
+    /// Read the home again, from `/browse` (not from a cache): the timeout event, and an
+    /// `UpdatePage` answer that says the page is not found. The old home stays until the new one
+    /// is read: a failed read puts it back (no `StaleRow`). On success the cached details of the
+    /// cards go too.
+    fn reload_page(&self, rows: usize, per_row: usize) -> Res<PageUpdate> {
+        let (old_home, old_pinot, epoch) = {
+            let mut st = self.lock();
+            (st.home.take(), st.pinot.take(), st.profile_epoch)
+        };
+        self.site.write().unwrap_or_else(|e| e.into_inner()).pinot = None;
+        match service::Source::home(self, rows, per_row) {
+            Ok(h) => {
+                let mut st = self.lock();
+                st.rows.clear();
+                st.details.clear();
+                st.modals.clear();
+                Ok(PageUpdate::Reloaded(h))
+            }
+            Err(e) => {
+                let mut st = self.lock();
+                if st.profile_epoch == epoch && st.home.is_none() {
+                    st.home = old_home;
+                    st.pinot = old_pinot;
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// `UpdatePage` after a playback. One request, no retry and no log line of its own: the caller
+    /// logs the result. A `modifiedPage` replaces the rows with the same section id.
+    fn update_page_exit(&self, rows: usize, per_row: usize) -> Res<PageUpdate> {
+        let (epoch, generation, page_id, version, action) = {
+            let st = self.lock();
+            let Some(p) = st.pinot.as_ref().filter(|p| st.home.as_ref().is_some_and(|h| h.generation == p.generation)) else { return Ok(PageUpdate::Unchanged) };
+            let (Some(v), Some(a)) = (p.meta.version.clone(), p.meta.exit_action.clone()) else { return Ok(PageUpdate::Unchanged) };
+            (st.profile_epoch, p.generation, p.page_id.clone(), v, a)
+        };
+        let body = pinot::update_page_body(&page_id, &version, &action);
+        let headers = pinot::headers(&msl::read_site(&self.site), &self.cookies);
+        let (code, text) = inject_check().and_then(|()| self.http.post(catalog_gql::URL, &headers, &body)).map_err(|_| CatalogError::Network)?;
+        if code != 200 {
+            return Err(CatalogError::Api(format!("page update: HTTP {code}")));
+        }
+        match pinot::parse_update_page(&text).map_err(|e| pinot_err("page update", e))? {
+            pinot::UpdateAnswer::Unchanged => Ok(PageUpdate::Unchanged),
+            pinot::UpdateAnswer::NotFound => self.reload_page(rows, per_row),
+            pinot::UpdateAnswer::Modified { version, sections } => self.apply_modified(epoch, generation, version, sections, per_row),
+        }
+    }
+
+    /// Replace the rows of the home that `sections` (of a `modifiedPage`) give again, by section id.
+    /// Returns the replaced rows. Nothing replaced, or the home changed meanwhile: `Unchanged`.
+    fn apply_modified(&self, epoch: u64, generation: u64, version: Option<String>, sections: Sections, per_row: usize) -> Res<PageUpdate> {
+        let same = |st: &State| st.profile_epoch == epoch && st.pinot.as_ref().is_some_and(|p| p.generation == generation) && st.home.as_ref().is_some_and(|h| h.generation == generation);
+        let new: Vec<pinot::RowSection> = {
+            let st = self.lock();
+            if !same(&st) {
+                return Ok(PageUpdate::Unchanged);
+            }
+            let known = &st.pinot.as_ref().expect("same").rows;
+            sections.sections.into_iter().filter_map(|s| match s.kind {
+                SectionKind::Row(r) if !r.ids.is_empty() && known.contains_key(&r.id) => Some(r),
+                _ => None,
+            }).collect()
+        };
+        let mut ids: Vec<u64> = Vec::new();
+        for r in &new {
+            for id in r.ids.iter().take(per_row) {
+                if !ids.contains(id) {
+                    ids.push(*id);
+                }
+            }
+        }
+        let g = if new.is_empty() { Value::Null } else { self.videos_graph("home", &ids, None)? };
+        let mut st = self.lock();
+        if !same(&st) {
+            return Ok(PageUpdate::Unchanged);
+        }
+        if let Some(p) = st.pinot.as_mut()
+            && version.is_some()
+        {
+            p.meta.version = version;
+        }
+        if new.is_empty() {
+            return Ok(PageUpdate::Unchanged);
+        }
+        let mut changed = Vec::new();
+        for r in new {
+            let items = self.titles_in("home", &g, &r.ids[..r.ids.len().min(per_row)]);
+            let length = r.total.unwrap_or(if r.more { r.ids.len() + PAGE as usize } else { r.ids.len() });
+            if let Some(hr) = st.home.as_mut().and_then(|h| h.rows.iter_mut().find(|x| x.row.id.list_id == r.id)) {
+                hr.row.name = r.name.clone();
+                hr.row.context = r.context.clone();
+                hr.row.length = length;
+                hr.row.items = items;
+                hr.fetched = per_row;
+                changed.push(hr.row.clone());
+            }
+            if let Some(pr) = st.pinot.as_mut().and_then(|p| p.rows.get_mut(&r.id)) {
+                pr.ids = r.ids;
+                pr.more = r.more;
+                pr.stale = false;
+            }
+        }
+        let ids: Vec<String> = changed.iter().map(|r| r.id.list_id.clone()).collect();
+        st.rows.retain(|(l, _), _| !ids.contains(l));
+        st.details.clear();
+        st.modals.clear();
+        if changed.is_empty() {
+            return Ok(PageUpdate::Unchanged);
+        }
+        Ok(PageUpdate::Modified(Home { generation, rows: changed, billboard: None }))
     }
 
     /// POST the paths to shakti (Falcor get); returns the `jsonGraph`.
@@ -1944,6 +2274,26 @@ fn image(g: &Value, v: &Value, kind: &str, (size, width, height): (&str, u32, u3
     let img = node.get(size).and_then(|s| resolve(g, s))?.get("jpg").and_then(|j| resolve(g, j))?;
     let url = img.get("url").and_then(Value::as_str)?;
     Some(Image { url: url.to_string(), width, height })
+}
+
+/// The card of video `id` from the `itemSummary` of a Falcor answer (the person page): title
+/// `title`, kind `type`, poster `boxArt.url` **[不確定]** (kodi `itemSummary.value`, not observed
+/// on the web UI answer). None when the title or the poster is missing: the caller asks `videos`.
+fn item_summary_title(g: &Value, id: u64) -> Option<TitleRef> {
+    let v = get_path(g, &["videos", &id.to_string()]).and_then(|n| resolve(g, n))?;
+    let sum = field(g, v, "itemSummary")?;
+    let title = sum.get("title").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty())?;
+    let art = sum.get("boxArt").or_else(|| sum.get("boxart")).and_then(|b| resolve(g, b))?;
+    let url = art.get("url").and_then(Value::as_str).filter(|u| !u.is_empty())?;
+    let dim = |k: &str, d: u32| art.get(k).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).unwrap_or(d);
+    Some(TitleRef {
+        id: id.to_string(),
+        kind: Kind::parse(sum.get("type").and_then(Value::as_str)),
+        title: title.to_string(),
+        poster: Some(Image { url: url.to_string(), width: dim("width", POSTER.1), height: dim("height", POSTER.2) }),
+        runtime_s: secs(field(g, v, "runtime")),
+        bookmark_s: None,
+    })
 }
 
 fn parse_title(g: &Value, entry: &Value) -> Option<TitleRef> {
@@ -2317,10 +2667,32 @@ pub(crate) fn parse_detail_modal(text: &str) -> Res<(DetailModal, String)> {
         }
     }
     let title_group = title_group_of(e);
-    let names = |p: &str| -> Vec<String> { e.pointer(p).and_then(Value::as_array).into_iter().flatten().filter_map(|x| x.pointer("/node/name")?.as_str().filter(|s| !s.is_empty()).map(str::to_string)).collect() };
-    let (cast, genres) = (names("/cast/edges"), names("/genreTags/edges"));
-    let traits = moods(e).filter(|x| x.get("isDisplayable").and_then(Value::as_bool) == Some(true)).filter_map(|x| x.get("displayName")?.as_str().filter(|s| !s.is_empty()).map(str::to_string)).collect();
-    Ok((DetailModal { trailer_id, similar_ids, supplemental_ids, trailers: Vec::new(), entity: e.clone(), title_group, collection: None, cast, genres, traits }, diag))
+    // `edges[].node` with a name: `(name, id)`; `id` is the number of `id_key` (None: missing).
+    let linked = |p: &str, id_key: &str| -> Vec<Linked> {
+        e.pointer(p)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|x| {
+                let n = x.get("node")?;
+                let name = n.get("name")?.as_str().filter(|s| !s.is_empty())?.to_string();
+                Some(Linked { name, id: link_id(n.get(id_key)) })
+            })
+            .collect()
+    };
+    let links = DetailLinks {
+        cast: linked("/cast/edges", "personId"),
+        directors: linked("/directors/edges", "personId"),
+        writers: linked("/writers/edges", "personId"),
+        genres: linked("/genreTags/edges", "genreId"),
+        traits: moods(e)
+            .filter(|x| x.get("isDisplayable").and_then(Value::as_bool) == Some(true))
+            .filter_map(|x| Some(Linked { name: x.get("displayName")?.as_str().filter(|s| !s.is_empty())?.to_string(), id: link_id(x.get("id")) }))
+            .collect(),
+    };
+    let names = |l: &[Linked]| l.iter().map(|x| x.name.clone()).collect::<Vec<String>>();
+    let (cast, genres, traits) = (names(&links.cast), names(&links.genres), names(&links.traits));
+    Ok((DetailModal { trailer_id, similar_ids, supplemental_ids, trailers: Vec::new(), entity: e.clone(), title_group, collection: None, cast, genres, traits, links }, diag))
 }
 
 /// The `moodTags[]` of a `DetailModal` entity, in answer order.
@@ -2328,10 +2700,27 @@ fn moods(e: &Value) -> impl Iterator<Item = &Value> {
     e.get("moodTags").and_then(Value::as_array).into_iter().flatten()
 }
 
+/// The id of a person, genre or trait: a positive whole JSON number (NF-OBS-LINKS L1: `personId`,
+/// `genreId`, `id` are numbers). A string of digits is read too. Anything else: None.
+fn link_id(v: Option<&Value>) -> Option<u64> {
+    let v = v?;
+    v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())).filter(|&n| n > 0)
+}
+
 /// `[catalog] detailmodal right cast=<n> genres=<n> moods=<moodTags items> displayable=<traits>`
 /// (DEF-DETAIL-RIGHTCOL-NF): counts only, never a name.
 fn right_diag(m: &DetailModal) -> String {
     format!("[catalog] detailmodal right cast={} genres={} moods={} displayable={}", m.cast.len(), m.genres.len(), moods(&m.entity).count(), m.traits.len())
+}
+
+/// `[catalog] detailmodal links directors=<n> writers=<n> ids=<names with an id>/<names>`
+/// (UX-DETAIL-LINKS): counts only, never a name or an id.
+fn links_diag(m: &DetailModal) -> String {
+    let l = &m.links;
+    let all = [&l.cast, &l.directors, &l.writers, &l.genres, &l.traits];
+    let ids = all.iter().flat_map(|v| v.iter()).filter(|x| x.id.is_some()).count();
+    let names: usize = all.iter().map(|v| v.len()).sum();
+    format!("[catalog] detailmodal links directors={} writers={} ids={ids}/{names}", l.directors.len(), l.writers.len())
 }
 
 /// The `node`s of `supplementalVideosList.edges` of a `DetailModal` entity (NF-OBS-TL141 items 1,
@@ -2719,6 +3108,7 @@ impl Catalog {
         st.seasons.clear();
         st.episodes.clear();
         st.search.clear();
+        st.genre_categories.clear();
     }
 
     /// The directory of this service's catalog cache for the current profile (see `cache_dir`).
@@ -2973,6 +3363,12 @@ impl service::Source for Catalog {
             self.invalidate_after_play(id);
         }
     }
+    fn page_events(&self) -> PageEvents {
+        Catalog::page_events(self)
+    }
+    fn update_page(&self, event: PageEvent, rows: usize, per_row: usize) -> Res<PageUpdate> {
+        Catalog::update_page(self, event, rows, per_row)
+    }
     fn profiles(&self) -> Result<Vec<Profile>, ProfileError> {
         Ok(Catalog::profiles(self)?)
     }
@@ -2998,6 +3394,15 @@ impl service::Source for Catalog {
     }
     fn set_in_list(&self, id: &str, add: bool) -> Res<bool> {
         Catalog::set_in_list(self, source_id(id)?, add)
+    }
+    fn person(&self, id: u64) -> Result<PersonPage, service::PageError> {
+        Ok(Catalog::person(self, id)?)
+    }
+    fn genre(&self, id: u64, rows: usize, per_row: usize) -> Result<GenrePage, service::PageError> {
+        Ok(Catalog::genre(self, id, rows, per_row)?)
+    }
+    fn genre_more(&self, more: &GenreMore, rows: usize, per_row: usize) -> Result<GenrePage, service::PageError> {
+        Ok(Catalog::genre_more(self, more, rows, per_row)?)
     }
     /// 我的清單 only (UX-NAV-MY). No request.
     fn pages(&self) -> Vec<service::NavPage> {
@@ -3887,6 +4292,150 @@ mod tests {
         assert_eq!(t.cat.continue_watching().unwrap().unwrap().items.len(), 3);
     }
 
+    // ---- REQ-UX-089: page events
+
+    /// The fixture page with an exit-player event on SEC-CW, a timeout event 1 hour from now and
+    /// the page version `v7`.
+    fn events_page() -> String {
+        let at = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64 + 3_600_000;
+        let ls = json!([
+            {"__typename": "PinotExitPlayerEventListener", "actions": [{"__typename": "PinotPageUpdateAction", "actionId": "ACT-1"}]},
+            {"__typename": "PinotTimeoutEventListener", "timestamp": at, "actions": [{"__typename": "PinotPageRefreshAction"}]}
+        ]);
+        let html = crate::catalog_pinot::tests::fixture_html();
+        let html = html.replacen("\"version\": 1, \"eventListeners\": []", &format!("\"version\": 1, \"eventListeners\": {ls}"), 1);
+        html.replacen("\"id\": \"PAGE-FAKE-1\", \"sections(", "\"id\": \"PAGE-FAKE-1\", \"version\": \"v7\", \"sections(", 1)
+    }
+
+    /// `UpdatePage` answers by call: `answers[i]` for the i-th one; the bodies sent.
+    fn update_fake(answers: Vec<Result<(u16, String), String>>) -> (T, Arc<Mutex<Vec<Value>>>) {
+        let bodies = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let (b2, answers) = (bodies.clone(), Mutex::new(answers.into_iter()));
+        let t = fake_gql(
+            move |b, _| match b["operationName"].as_str() {
+                Some("UpdatePage") => {
+                    b2.lock().unwrap().push(b.clone());
+                    answers.lock().unwrap().next().expect("an answer")
+                }
+                _ => Ok((200, crate::catalog_pinot::tests::fixture_more().to_string())),
+            },
+            pinot_falcor(Arc::new(AtomicUsize::new(0))),
+        );
+        *t.page.lock().unwrap() = Some(events_page());
+        (t, bodies)
+    }
+
+    fn update_answer(typename: &str, sections: Option<(&str, &[u64])>) -> Result<(u16, String), String> {
+        let mut node = json!({"__typename": typename});
+        if let Some((id, ids)) = sections {
+            let es: Vec<Value> = ids.iter().map(|i| json!({"node": {"__typename": "PinotContinueWatchingEntityTreatment", "unifiedEntity": {"__typename": "Movie", "videoId": i}}})).collect();
+            let sec = json!({"__typename": "PinotCarouselSection", "id": id, "displayString": id, "entities": {"edges": es, "pageInfo": {"hasNextPage": false}}});
+            node["modifiedPage"] = json!({"version": "v8", "sections": {"edges": [{"cursor": "C-01", "node": sec}], "pageInfo": {"hasNextPage": false}}});
+        }
+        Ok((200, json!({"data": {"updatePinotPage": node}}).to_string()))
+    }
+
+    #[test]
+    fn page_events_of_the_home() {
+        let (t, _) = update_fake(vec![]);
+        assert_eq!(t.cat.page_events(), PageEvents::default(), "no home yet");
+        t.cat.home(5, 2).unwrap();
+        let e = t.cat.page_events();
+        assert!(e.exit_player);
+        let d = e.timeout_in.expect("a timeout").as_secs();
+        assert!((3590..=3600).contains(&d), "{d}");
+        // The page without events: none.
+        let t = pinot_fake(|b| panic!("unexpected {b}")).0;
+        t.cat.home(5, 2).unwrap();
+        assert_eq!(t.cat.page_events(), PageEvents::default());
+    }
+
+    /// The request of `UpdatePage` has the page id, the version and the action id of the home
+    /// data; no `modifiedPage` leaves the home as it was; no log line comes from the catalog.
+    #[test]
+    fn update_page_unchanged() {
+        let (t, bodies) = update_fake(vec![update_answer("PinotUnchangedPageResponse", None)]);
+        let before = t.cat.home(5, 2).unwrap();
+        let r = t.cat.update_page(PageEvent::ExitPlayer, 5, 2).unwrap();
+        assert!(matches!(r, PageUpdate::Unchanged), "{r:?}");
+        let b = bodies.lock().unwrap()[0].clone();
+        assert_eq!(b["operationName"], "UpdatePage");
+        assert_eq!(b["variables"]["input"], json!({"pageId": "PAGE-FAKE-1", "pageVersion": "v7", "actionData": [{"actionId": "ACT-1"}]}));
+        assert_eq!(t.cat.home(5, 2).unwrap(), before);
+        assert_eq!(logged(&t, "page"), 0);
+    }
+
+    /// A `modifiedPage` replaces the row with the same section id, in the cache too; the other
+    /// rows stay; the version of the next request is the new one; the cached details go.
+    #[test]
+    fn update_page_modified_replaces_rows() {
+        let (t, bodies) = update_fake(vec![update_answer("PinotModifiedPageResponse", Some(("SEC-CW", &[90000012, 90000011]))), update_answer("PinotUnchangedPageResponse", None)]);
+        let before = t.cat.home(5, 2).unwrap();
+        let PageUpdate::Modified(h) = t.cat.update_page(PageEvent::ExitPlayer, 5, 2).unwrap() else { panic!("modified") };
+        assert_eq!((h.generation, h.rows.len()), (before.generation, 1));
+        assert_eq!((h.rows[0].id.list_id.as_str(), h.rows[0].rank), ("SEC-CW", before.rows[0].rank));
+        assert_eq!(h.rows[0].items.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["90000012", "90000011"]);
+        let now = t.cat.home(5, 2).unwrap();
+        assert_eq!(now.rows[0].items.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["90000012", "90000011"]);
+        assert_eq!(now.rows[1..], before.rows[1..], "the other rows stay");
+        assert_eq!(now.generation, before.generation);
+        t.cat.update_page(PageEvent::ExitPlayer, 5, 2).unwrap();
+        assert_eq!(bodies.lock().unwrap()[1]["variables"]["input"]["pageVersion"], "v8");
+        // A section the home does not have changes nothing.
+        let (t, _) = update_fake(vec![update_answer("PinotModifiedPageResponse", Some(("SEC-NEW", &[1])))]);
+        t.cat.home(5, 2).unwrap();
+        assert!(matches!(t.cat.update_page(PageEvent::ExitPlayer, 5, 2).unwrap(), PageUpdate::Unchanged));
+    }
+
+    /// A failed request is an error, sent once, with no log line; the home stays.
+    #[test]
+    fn update_page_error() {
+        for answer in [Err("down".to_string()), Ok((500, String::new())), Ok((200, r#"{"errors":[{"message":"BODY-SECRET"}]}"#.to_string()))] {
+            let (t, bodies) = update_fake(vec![answer]);
+            let before = t.cat.home(5, 2).unwrap();
+            assert!(t.cat.update_page(PageEvent::ExitPlayer, 5, 2).is_err());
+            assert_eq!(bodies.lock().unwrap().len(), 1, "no retry");
+            assert_eq!(t.cat.home(5, 2).unwrap(), before);
+            assert_eq!(logged(&t, "page"), 0);
+            assert_eq!(logged(&t, "BODY-SECRET"), 0);
+        }
+    }
+
+    /// A failed read of the page keeps the old home: its rows and its row requests still work.
+    #[test]
+    fn update_page_reload_failure_keeps_home() {
+        let down = Arc::new(AtomicBool::new(false));
+        let (d1, d2) = (down.clone(), down.clone());
+        let falcor = pinot_falcor(Arc::new(AtomicUsize::new(0)));
+        let t = fake_gql(
+            move |b, _| if d1.load(Ordering::SeqCst) { Err("down".into()) } else { let _ = b; Ok((200, crate::catalog_pinot::tests::fixture_more().to_string())) },
+            move |p| if d2.load(Ordering::SeqCst) { Err("down".into()) } else { falcor(p) },
+        );
+        *t.page.lock().unwrap() = Some(events_page());
+        let before = t.cat.home(5, 2).unwrap();
+        down.store(true, Ordering::SeqCst);
+        *t.page.lock().unwrap() = Some("<html>no data</html>".to_string());
+        assert!(t.cat.update_page(PageEvent::Timeout, 5, 2).is_err());
+        down.store(false, Ordering::SeqCst);
+        assert_eq!(t.cat.home(5, 2).unwrap(), before, "the home is the old one, same generation");
+        assert!(t.cat.page_events().exit_player);
+        assert!(t.cat.row_op(&before.rows[2], 2, 5, 2).is_ok(), "the old rows are not stale");
+    }
+
+    /// The timeout, and an answer that says the page is not found: `/browse` is read again, a
+    /// new generation.
+    #[test]
+    fn update_page_reload() {
+        let (t, _) = update_fake(vec![update_answer("PinotPageNotFoundResponse", None)]);
+        let before = t.cat.home(5, 2).unwrap();
+        assert_eq!(t.browses.load(Ordering::SeqCst), 1);
+        let PageUpdate::Reloaded(h) = t.cat.update_page(PageEvent::Timeout, 5, 2).unwrap() else { panic!("reloaded") };
+        assert_eq!((t.browses.load(Ordering::SeqCst), h.generation), (2, before.generation + 1));
+        assert_eq!(h.rows.len(), before.rows.len());
+        let PageUpdate::Reloaded(h2) = t.cat.update_page(PageEvent::ExitPlayer, 5, 2).unwrap() else { panic!("reloaded") };
+        assert_eq!((t.browses.load(Ordering::SeqCst), h2.generation), (3, h.generation + 1));
+    }
+
     /// A `/browse` page whose embedded sections are a billboard and `rows` carousels of 1 video,
     /// with `hasNextPage` and `endCursor` E-0.
     fn small_page(rows: u64) -> String {
@@ -4772,7 +5321,40 @@ mod tests {
         assert_eq!((m.trailer_id.as_deref(), m.similar_ids.len(), t.posts()), (Some("81000001"), 0, 1));
         assert!(m.entity.get("titleGroupMemberships").is_some(), "the entity is kept (lead decision 139)");
         let lines: Vec<String> = t.logs.lock().unwrap().iter().filter(|l| l.contains("detailmodal")).cloned().collect();
-        assert_eq!(lines, ["[catalog] detailmodal keys=__typename,promoVideo,similars,title,titleGroupMemberships,videoId promo=yes", "[catalog] detailmodal right cast=0 genres=0 moods=0 displayable=0"]);
+        assert_eq!(lines, ["[catalog] detailmodal keys=__typename,promoVideo,similars,title,titleGroupMemberships,videoId promo=yes", "[catalog] detailmodal right cast=0 genres=0 moods=0 displayable=0", "[catalog] detailmodal links directors=0 writers=0 ids=0/0"]);
+    }
+
+    /// UX-DETAIL-LINKS (REQ-UX-087): the ids of the names of a `DetailModal`: `personId` of the
+    /// cast, directors and writers, `genreId` of the genres, `id` of the displayable traits. A
+    /// name without a usable id stays in its list with no id (text, not a link). The log line has
+    /// counts only.
+    #[test]
+    fn detail_modal_links() {
+        let mut v = detail_modal_answer(None, 0);
+        let e = &mut v["data"]["unifiedEntities"][0];
+        e["cast"] = json!({"edges": [
+            {"node": {"personId": 11, "name": "Secret Actor A"}}, {"node": {"personId": "12", "name": "Secret Actor B"}},
+            {"node": {"personId": 0, "name": "Secret Actor C"}}, {"node": {"name": "Secret Actor D"}}, {"node": {"personId": 15, "name": ""}}
+        ]});
+        e["directors"] = json!({"edges": [{"node": {"personId": 21, "name": "Secret Director"}}]});
+        e["writers"] = json!({"edges": [{"node": {"personId": 31, "name": "Secret Writer A"}}, {"node": {"personId": 32, "name": "Secret Writer B"}}]});
+        e["genreTags"] = json!({"edges": [{"node": {"genreId": 41, "name": "Secret Genre"}}]});
+        e["moodTags"] = json!([{"id": 51, "displayName": "Secret Mood A", "isDisplayable": true}, {"id": 52, "displayName": "Secret Mood B", "isDisplayable": false}, {"id": 53, "displayName": "Secret Mood C", "isDisplayable": true}]);
+        let (m, _) = parse_detail_modal(&v.to_string()).unwrap();
+        let ids = |l: &[Linked]| l.iter().map(|x| (x.name.clone(), x.id)).collect::<Vec<_>>();
+        assert_eq!(ids(&m.links.cast), [("Secret Actor A".into(), Some(11)), ("Secret Actor B".into(), Some(12)), ("Secret Actor C".into(), None), ("Secret Actor D".into(), None)]);
+        assert_eq!(m.cast, ["Secret Actor A", "Secret Actor B", "Secret Actor C", "Secret Actor D"], "the names of `cast` are those of the links");
+        assert_eq!(ids(&m.links.directors), [("Secret Director".into(), Some(21))]);
+        assert_eq!(ids(&m.links.writers), [("Secret Writer A".into(), Some(31)), ("Secret Writer B".into(), Some(32))]);
+        assert_eq!(ids(&m.links.genres), [("Secret Genre".into(), Some(41))]);
+        assert_eq!(ids(&m.links.traits), [("Secret Mood A".into(), Some(51)), ("Secret Mood C".into(), Some(53))]);
+        assert_eq!(m.traits, ["Secret Mood A", "Secret Mood C"]);
+        let line = links_diag(&m);
+        assert_eq!(line, "[catalog] detailmodal links directors=1 writers=2 ids=8/10");
+        assert!(!line.contains("Secret"));
+        // No keys: empty lists.
+        let (m, _) = parse_detail_modal(&detail_modal_answer(None, 0).to_string()).unwrap();
+        assert!(m.links.is_empty());
     }
 
     /// DEF-DETAIL-RIGHTCOL-NF (fix AC 1, 2): cast, genres and the displayable mood tags of a
@@ -5263,6 +5845,187 @@ mod tests {
             videos.insert(k.as_str().unwrap().into(), video(id, if id % 2 == 1 { "show" } else { "movie" }));
         }
         ok(json!({ "videos": videos }))
+    }
+
+    /// A `GetBrowsePage` or `FetchMoreSections` answer for the genre tests: the page with `id`
+    /// `page_id` and sections `(id, name, [video ids])`, then the cursor of the next sections
+    /// (None: the last).
+    fn browse_page_answer(page_id: &str, sections: &[(&str, &str, &[u64])], next: Option<&str>) -> (u16, String) {
+        let edges: Vec<Value> = sections
+            .iter()
+            .enumerate()
+            .map(|(i, (id, name, ids))| {
+                let es: Vec<Value> = ids.iter().map(|v| json!({"node": {"displayString": "x", "unifiedEntity": {"__typename": "Movie", "videoId": v}}})).collect();
+                json!({"cursor": format!("{page_id}-C{i}"), "node": {"__typename": "PinotCarouselSection", "id": id, "displayString": name, "entities": {"edges": es, "pageInfo": {"hasNextPage": false}}}})
+            })
+            .collect();
+        let info = match next {
+            Some(c) => json!({"hasNextPage": true, "endCursor": c}),
+            None => json!({"hasNextPage": false}),
+        };
+        (200, json!({"data": {"page": {"id": page_id, "sections": {"edges": edges, "pageInfo": info}}}}).to_string())
+    }
+
+    /// UX-DETAIL-LINKS (lead decision 74): the cards of a genre page come from the entities of
+    /// the `GetBrowsePage` answer; `videos` is asked only for the ids without title or poster.
+    #[test]
+    fn genre_page_cards_from_the_answer() {
+        let videos = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let vs = videos.clone();
+        let t = fake_gql(
+            |b, _| match b["operationName"].as_str().unwrap() {
+                "GetGenreUnifiedEntityId" => Ok((200, json!({"data": {"genres": [{"genreId": 5, "categoryId": "CAT-5"}]}}).to_string())),
+                _ => {
+                    let es = json!([
+                        {"node": {"unifiedEntity": {"__typename": "Movie", "videoId": 7001, "title": "From Answer", "boxart": {"url": "https://example.invalid/a/7001.jpg", "width": 342, "height": 192}}}},
+                        {"node": {"unifiedEntity": {"__typename": "Show", "videoId": 7002, "title": "No Poster"}}}
+                    ]);
+                    let edge = json!({"cursor": "C0", "node": {"__typename": "PinotCarouselSection", "id": "S1", "displayString": "Row", "entities": {"edges": es, "pageInfo": {"hasNextPage": false}}}});
+                    Ok((200, json!({"data": {"page": {"id": "P", "sections": {"edges": [edge], "pageInfo": {"hasNextPage": false}}}}}).to_string()))
+                }
+            },
+            move |p| {
+                vs.lock().unwrap().push(p[0].clone());
+                videos_answer(p)
+            },
+        );
+        let page = t.cat.genre(5, 20, 20).unwrap();
+        let items = &page.home.rows[0].items;
+        assert_eq!((items[0].title.as_str(), items[0].kind), ("From Answer", Kind::Movie));
+        assert_eq!(items[0].poster.as_ref().unwrap().url, "https://example.invalid/a/7001.jpg");
+        assert_eq!(items[1].title, "Title 7002", "no poster in the answer: from videos");
+        assert_eq!(*videos.lock().unwrap(), [json!(["videos", ["7002"], ITEM_FIELDS])]);
+        let log = t.logs.lock().unwrap().join("\n");
+        assert!(log.contains("cards from answer, missing=1") && !log.contains("From Answer"), "{log}");
+    }
+
+    /// UX-DETAIL-LINKS (REQ-UX-087 (2), lead decision 163 addendum): a genre page. The
+    /// `categoryId` comes from `GetGenreUnifiedEntityId` (`genreIds`), once for the genre; then
+    /// `GetBrowsePage` with the keys of the web UI (`categoryId` a string, `pageSize` 40,
+    /// `sectionCount` 8, a null `sectionsAfterCursor`); the titles in one Falcor `videos`
+    /// request; `FetchMoreSections` goes on after the cursor of the page. No name, id or cursor
+    /// in the log.
+    #[test]
+    fn genre_page_requests_and_more() {
+        let ops = Arc::new(Mutex::new(Vec::<String>::new()));
+        let o = ops.clone();
+        let t = fake_gql(
+            move |b, h| {
+                let op = b["operationName"].as_str().unwrap().to_string();
+                o.lock().unwrap().push(op.clone());
+                assert!(h.iter().any(|(k, v)| *k == "x-netflix.context.operation-name" && *v == op));
+                match op.as_str() {
+                    "GetGenreUnifiedEntityId" => {
+                        assert_eq!(b["extensions"]["persistedQuery"], json!({"id": "9a0eeda9-0276-4bf5-8325-104e2294fa33", "version": 102}));
+                        assert_eq!(b["variables"], json!({"genreIds": [7_424_201]}));
+                        Ok((200, json!({"data": {"genres": [{"genreId": 7_424_201, "categoryId": "SECRETCAT-7424201"}]}}).to_string()))
+                    }
+                    "GetBrowsePage" => {
+                        assert_eq!(b["extensions"]["persistedQuery"], json!({"id": "45fea3f2-7662-4ecc-ad63-df2167acba79", "version": 102}));
+                        let v = &b["variables"];
+                        assert_eq!((&v["categoryId"], &v["pageSize"], &v["sectionCount"], &v["sectionsAfterCursor"]), (&json!("SECRETCAT-7424201"), &json!(40), &json!(8), &Value::Null));
+                        assert!(v.get("pageId").is_none());
+                        Ok((200, browse_page_answer("SECRETPAGE", &[("S1", "Row One", &[5001, 5002, 5002]), ("S2", "Row Two", &[5003]), ("S3", "Empty", &[])], Some("SECRETCURSOR")).1))
+                    }
+                    "FetchMoreSections" => {
+                        let v = &b["variables"];
+                        assert_eq!((&v["pageId"], &v["sectionsAfterCursor"], &v["sectionCount"]), (&json!("SECRETPAGE"), &json!("SECRETCURSOR"), &json!(8)));
+                        Ok((200, browse_page_answer("SECRETPAGE", &[("S4", "Row Four", &[5004])], None).1))
+                    }
+                    other => panic!("unexpected {other}"),
+                }
+            },
+            videos_answer,
+        );
+        let page = t.cat.genre(7_424_201, 20, 20).unwrap();
+        let rows: Vec<(String, Vec<&str>, usize)> = page.home.rows.iter().map(|r| (r.name.clone(), r.items.iter().map(|i| i.id.as_str()).collect(), r.length)).collect();
+        assert_eq!(rows, [("Row One".to_string(), vec!["5001", "5002"], 2), ("Row Two".to_string(), vec!["5003"], 1)], "rows with videos only, no repeats, length = the titles given");
+        assert!(page.home.rows[0].items[0].poster.is_some());
+        assert!(page.more.is_some());
+        assert_eq!(*ops.lock().unwrap(), ["GetGenreUnifiedEntityId", "GetBrowsePage"]);
+        assert_eq!(t.posts(), 3, "2 GraphQL and 1 Falcor videos request");
+        // More: one FetchMoreSections, no more after it.
+        let more = t.cat.genre_more(&page.more.unwrap(), 20, 20).unwrap();
+        assert_eq!(more.home.rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["Row Four"]);
+        assert!(more.more.is_none());
+        // The same genre again: the `categoryId` is kept, only `GetBrowsePage` is sent.
+        t.cat.genre(7_424_201, 20, 20).unwrap();
+        assert_eq!(*ops.lock().unwrap(), ["GetGenreUnifiedEntityId", "GetBrowsePage", "FetchMoreSections", "GetBrowsePage"]);
+        let log = t.logs.lock().unwrap().join("\n");
+        assert!(log.contains("[catalog] genre page rows=2 more=yes") && log.contains("[catalog] genre sections rows=1 more=no"), "{log}");
+        for secret in ["SECRET", "Row One", "7424201"] {
+            assert!(!log.contains(secret), "{secret}: {log}");
+        }
+    }
+
+    /// UX-DETAIL-LINKS: an answer without a `categoryId`, with an error, or a page without
+    /// sections is an error that names no value; the second request is not sent.
+    #[test]
+    fn genre_page_errors() {
+        let t = fake_gql(|_, _| Ok((200, json!({"data": {"genres": [{"genreId": 1}]}}).to_string())), |p| panic!("{p:?}"));
+        assert_eq!(t.cat.genre(1, 20, 20).map(|_| ()), Err(CatalogError::Parse("genre category: field categoryId".into())));
+        assert_eq!(t.posts(), 1);
+        let t = fake_gql(|_, _| Ok((200, json!({"errors": [{"message": "Secret"}]}).to_string())), |p| panic!("{p:?}"));
+        assert_eq!(t.cat.genre(1, 20, 20).map(|_| ()), Err(CatalogError::Parse("genre category: graphql error".into())));
+        let t = fake_gql(
+            |b, _| match b["operationName"].as_str().unwrap() {
+                "GetGenreUnifiedEntityId" => Ok((200, json!({"data": {"x": {"categoryId": "C-1"}}}).to_string())),
+                _ => Ok((200, json!({"data": {"other": {}}}).to_string())),
+            },
+            |p| panic!("{p:?}"),
+        );
+        assert_eq!(t.cat.genre(1, 20, 20).map(|_| ()), Err(CatalogError::Parse("genre page: field data.page".into())));
+        // Pinot answers `data.pinotBrowsePage` too; a page with no row is an empty page.
+        let t = fake_gql(
+            |b, _| match b["operationName"].as_str().unwrap() {
+                "GetGenreUnifiedEntityId" => Ok((200, json!({"data": {"x": [{"categoryId": "C-1"}]}}).to_string())),
+                _ => Ok((200, json!({"data": {"pinotBrowsePage": {"id": 7, "sections": {"edges": [], "pageInfo": {"hasNextPage": false}}}}}).to_string())),
+            },
+            |p| panic!("{p:?}"),
+        );
+        let p = t.cat.genre(1, 20, 20).unwrap();
+        assert!(p.home.rows.is_empty() && p.more.is_none());
+    }
+
+    /// UX-DETAIL-LINKS (REQ-UX-087 (1)): the person page. The 2 `person` paths of the web UI
+    /// (docs/qa/NF-OBS-LINKS.md L2), then the titles of the videos it lists in one `videos`
+    /// request. The name and the ids never reach the log.
+    #[test]
+    fn person_page_paths_and_titles() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let c = calls.clone();
+        let t = fake(move |p| {
+            if c.fetch_add(1, Ordering::SeqCst) == 0 {
+                assert_eq!(p.len(), 2);
+                assert_eq!(p[0], json!(["person", 9_000_123, ["id", "listId", "name", "requestId", "trackIds"]]));
+                assert_eq!(p[1], json!(["person", 9_000_123, {"from": 0, "to": 48}, ["availability", "episodeCount", "inRemindMeList", "itemSummary", "queue", "summary"]]));
+                ok(json!({
+                    "person": {"9000123": {
+                        "name": atom(json!("Secret Person")),
+                        "0": {"$type": "ref", "value": ["videos", "6002"]}, "1": {"$type": "ref", "value": ["videos", "6001"]},
+                        "2": {"$type": "ref", "value": ["videos", "6002"]}
+                    }},
+                    "videos": {"6001": {}, "6002": {"itemSummary": atom(json!({"id": 6002, "type": "movie", "title": "Summary Title", "boxArt": {"url": "https://example.invalid/s/6002.jpg", "width": 342, "height": 192}}))}}
+                }))
+            } else {
+                // Only the id the answer has no itemSummary for.
+                assert_eq!(p[0], json!(["videos", ["6001"], ITEM_FIELDS]));
+                videos_answer(p)
+            }
+        });
+        let page = t.cat.person(9_000_123).unwrap();
+        assert_eq!(page.name, "Secret Person");
+        assert_eq!(page.items.iter().map(|i| (i.id.as_str(), i.kind)).collect::<Vec<_>>(), [("6002", Kind::Movie), ("6001", Kind::Show)], "the order of the answer, no repeat");
+        assert!(page.items.iter().all(|i| i.poster.is_some()));
+        assert_eq!(page.items[0].title, "Summary Title", "from the itemSummary");
+        assert_eq!(page.items[1].title, "Title 6001", "from the videos request");
+        assert_eq!(t.posts(), 2);
+        let log = t.logs.lock().unwrap().join("\n");
+        assert!(log.contains("[catalog] person itemSummary titles=1 missing=1"), "{log}");
+        assert!(log.contains("[catalog] person titles=2 name=yes") && !log.contains("Secret") && !log.contains("9000123"), "{log}");
+        // No such person: an error, not an empty page.
+        let t = fake(|_| ok(json!({"person": {}})));
+        assert!(matches!(t.cat.person(5), Err(CatalogError::Parse(m)) if m.starts_with("person:")));
     }
 
     #[test]

@@ -28,3 +28,5 @@
 ## 4. 進度
 
 - 2026-12-24 切線與 rc.1 完成（platform，main `055ec553`，報告 919d3873）。
+- 2026-12-24 qa：v0.16.0-rc.1 PASS（25af2dd8，決定 166 的片尾位置沒有實測）。pm 判定 DEF-EP-UNRELEASED Done，寫 changelog 的 v0.16.0 段落，交 platform 在 `055ec553` promote。
+- 2026-12-24 platform promote 完成：tag v0.16.0 打在 `055ec553`（同 rc.1），main 381227e2，https://github.com/wusung/omniplay/releases/tag/v0.16.0。本計畫結束。

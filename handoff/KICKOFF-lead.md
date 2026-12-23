@@ -3097,3 +3097,44 @@ qa（`wt/lead-build/qa-rc0130-rc2.md`）：詳細頁 1 格 136 px、217 ms 停�
 1. 記錄實測時使用者是否在播放。被拒或 E123 時，先判斷是不是同時播放的名額造成，再下結論。
 2. 不結束使用者的播放程序。
 3. 其他租約規則不變。
+
+**決定 170：名額依資源調整（使用者，2026-12-24，peer 轉達）**
+
+1. home：開發名額 4 個。除了 Windows 線，不依賴 Linux 專用模組的工作優先放 home：Python 工具與 hook、文件、跨平台的單元測試、不碰播放管線的介面邏輯。
+2. 本機：開發名額維持 2 個（本機 load 約 13.5，不再加 cargo 編譯）。不吃 CPU 的角色可以平行加開：review、sa、triage、design 的研究與文件（不 build）。
+3. 不用 Netflix 租約的工作和觀察平行進行。需要租約的觀察排緊，租約之間不留空檔。
+4. 帳號 a 用量高時，lead 可以自行把卡住的 tab 切到帳號 c，不問使用者。
+5. 取代決定 168 第 1 點的 home 名額。
+
+**決定 171：X1-WIN-T3P 成功，Windows 的 Netflix 播放可行（2026-12-24）**
+
+win-lead #463（05:36～05:37，home，main 055ec553）：1 次 license 請求，Netflix 發了 PlayReady license，SL2000，960×540，`license released`。沒有重試、沒有改身分、沒有登出。本機使用者同時在播，兩邊都沒有 E123（本機 log 只有 1 次 keepAlive 網路錯誤，播放繼續）。
+
+1. X1-WIN-T3P：Done。(5c) 由 qa 下一次的 Netflix 實測確認（播 60 秒，沒有 E123）。
+2. X1-windows-play 的前提滿足，派給 home。參數照 #463 的表，不改：`drmType` playready、`drmVersion` 30、profiles 只用 T1-E 記到的 4 項、ESN 前綴 `NFCDIE-03-`、`browserName` edgeoss、Edge 的 UA（Windows NT 10.0）、`challenge` soap、SL2000。
+3. 身分（REQ-XPL-025）：宣稱的是 Windows 上的 Edge、SL2000，作業系統、裝置類型、安全等級都和實際相同。和 Linux 路線宣稱 Chrome 同一類，在決定 56 的範圍內。
+4. 解析度：這組 profiles 只有 432、540 兩種高度。更高解析度要再宣告 profiles，每改 1 次就是 1 次新的 license 嘗試。先不做，X1-windows-play 合併後另外決定。
+5. TD-PLAYER-LEASE：決定 151 Q3 的前提（T3-P 有結論）已滿足。先寫設計文件（不占開發名額），之後 lead 決定。
+
+**決定 171 補充（使用者，2026-12-24，peer 轉達）**
+
+540p 以上的 profiles 嘗試不用再問使用者，由 lead 決定時機。條件：每次只送 1 次 license 請求；身分和實際相同（Windows、Edge、SL2000 不往上宣稱）。lead 排在 X1-windows-play 合併之後，結論通知 peer。
+
+**決定 172：TD-PLAYER-LEASE 不實作（2026-12-24，設計文件 PR #536）**
+
+設計文件推薦方案 B：`CLAUDECODE` 有設時，播放器要求這次執行是 `nflease.py run` 的子孫程序。lead 查證：使用者現在的播放程序（omniplay-dev browse）是 agent 依使用者要求啟動的，環境有 `CLAUDECODE=1`。所以方案 B 會讓使用者自己的播放也要租約。租約同一時間只有 1 張，使用者一直播就會擋住 qa 與 home 的實測。文件第 3 節把這個情況寫成「行為正確」，和決定 169 的本意不符（決定 169 是讓 agent 在使用者播放中也能測，不是讓使用者的播放占用租約）。
+
+任何讓使用者路徑免檢查的標記，agent 也能設，等於沒有防繞過的效果。成本（每條播放路徑加檢查、Windows 與 Linux 2 套證明）大於效益（只防刻意繞過；agent 刻意繞過本來就違反硬界線）。
+
+1. 不實作。hook 照舊防誤用。
+2. 設計文件補 1 節「lead 決定 172：不實作」，寫上面的理由，合併到 main 當研究紀錄。
+3. backlog 的 TD-PLAYER-LEASE 改成 Closed（不做），由 pm 處理。
+
+**決定 173：NF-OBS-DISNEY 結果的做法（2026-12-24）**
+
+來源：`docs/qa/NF-OBS-DISNEY.md`（6304f14f）。Disney+ 照 Disney+ 網頁版，不照 Netflix。
+
+1. 還沒上線的集（第 13 項）：Disney+ 網頁版沒有列出還沒上線的集，62 部片中沒有 `visuals.isUnavailable` 是 true 的集。omniplay 不另做 Disney+ 的標示。防備：`visuals.isUnavailable` 是 true 時，照 REQ-UX-071 當成不能播放（不畫上線文字，寫「即將上線」）。小改動，併入之後有碰 Disney+ 集清單的任務，不單獨開。
+2. 連結（UX-DETAIL-LINKS 的 Disney+ 部分）：網頁版的演員、類型是純文字，沒有 id。omniplay 的 Disney+ 名稱維持文字，不能點。REQ-UX-087 的 Disney+ [待觀察] 改成確定。
+3. 動畫（UX-DETAIL-ANIM 的 Disney+ 部分）：網頁版的詳細頁是整頁，只有約 200 ms 的淡入，沒有放大與縮回。omniplay 的 Disney+ 詳細頁照這個做。
+4. 頂端列（UX-NAV-GENRE 的 Disney+ 部分）：首頁、我的片單、電影（格狀，分頁）、影集（格狀，分頁）、原創系列、搜尋。電影與影集的格狀頁另登錄任務，請求名稱與欄位等補觀察（電影詳細頁也沒做完）。

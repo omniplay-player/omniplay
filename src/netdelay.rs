@@ -97,6 +97,13 @@ impl Source for Delayed {
         self.gate("home");
         self.inner.home(rows, per_row)
     }
+    fn page_events(&self) -> crate::service::PageEvents {
+        self.inner.page_events()
+    }
+    fn update_page(&self, event: crate::service::PageEvent, rows: usize, per_row: usize) -> Res<crate::service::PageUpdate> {
+        self.gate("update");
+        self.inner.update_page(event, rows, per_row)
+    }
     fn row_op(&self, old: &Row, from: u32, rows: usize, per_row: usize) -> Res<RowOutcome> {
         self.gate("row");
         self.inner.row_op(old, from, rows, per_row)
@@ -159,6 +166,19 @@ impl Source for Delayed {
     fn card_modal(&self, id: &str) -> Res<Option<crate::catalog::DetailModal>> {
         self.gate("similars");
         self.inner.card_modal(id)
+    }
+    /// The person and genre pages (UX-DETAIL-LINKS): delayed as `page`.
+    fn person(&self, id: u64) -> Result<crate::catalog::PersonPage, PageError> {
+        self.gate("page");
+        self.inner.person(id)
+    }
+    fn genre(&self, id: u64, rows: usize, per_row: usize) -> Result<crate::catalog::GenrePage, PageError> {
+        self.gate("page");
+        self.inner.genre(id, rows, per_row)
+    }
+    fn genre_more(&self, more: &crate::catalog::GenreMore, rows: usize, per_row: usize) -> Result<crate::catalog::GenrePage, PageError> {
+        self.gate("page");
+        self.inner.genre_more(more, rows, per_row)
     }
     /// No request: no delay.
     fn list_supported(&self) -> bool {

@@ -1,4 +1,5 @@
 {
  "delay_ms": 500,
- "fail": []
+ "fail": [],
+ "page_events": {"exit_player": true, "timeout_s": 3600}
 }

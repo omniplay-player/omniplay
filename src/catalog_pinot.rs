@@ -76,6 +76,14 @@ const FETCH_MORE_VARIABLES: &str = r#"{
   "imageParamsForVerticalBackgroundFallback": {"artworkType":"ECLIPSE_BOXART_BACKGROUND","dimension":{"width":500},"formats":["WEBP","JPG","PNG"]},
   "imageParamsForVerticalBillboardBackground": {"artworkType":"VERTICAL_BILLBOARD_PLUS","dimension":{"height":1000,"width":640},"formats":["WEBP","JPG","PNG"]}
 }"#;
+pub(crate) const UPDATE_PAGE_OPERATION: &str = "UpdatePage";
+/// Persisted query of the `UpdatePage` mutation of the web UI (seen 2026-12-24,
+/// docs/qa/NF-OBS-REFRESH.md "UpdatePage", lead decision 164). A new web UI build can drop it;
+/// the answer is then a GraphQL error and the home stays as it is.
+pub(crate) const UPDATE_PAGE_ID: &str = "d7ba2a51-1706-49cc-bd21-5e851068fa7d";
+pub(crate) const UPDATE_PAGE_VERSION: u32 = 102;
+/// `carouselPageSize` of the web UI's `GetBrowsePage` (docs/qa/NF-OBS-REFRESH.md).
+pub(crate) const UPDATE_CAROUSEL_PAGE_SIZE: usize = 18;
 /// Unified entity kinds that are videos (others, such as games, are skipped).
 const VIDEO_KINDS: [&str; 5] = ["Movie", "Show", "Episode", "Season", "Supplemental"];
 
@@ -143,6 +151,21 @@ pub(crate) struct RowSection {
     pub more: bool,
     /// `totalCount` of the entities connection, when given.
     pub total: Option<usize>,
+    /// The cards the entities carry themselves (title and poster), by video id. Only entities
+    /// that have both. UX-DETAIL-LINKS: the genre page takes its cards from here and asks
+    /// `videos` only for the ids not in this list.
+    pub cards: Vec<(u64, EntityCard)>,
+}
+
+/// Title and poster of a unified entity of a `GetBrowsePage` / `FetchMoreSections` answer.
+/// Field names `title` and `boxart.url` **[不確定]**: seen as keys of the `Movie`/`Show`
+/// entities of other operations (docs/qa/UX-DETAIL-SIMILAR.md), not in these answers.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct EntityCard {
+    /// `__typename`.
+    pub kind: String,
+    pub title: String,
+    pub poster: (String, u32, u32),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -189,8 +212,75 @@ pub struct PinotPage {
     /// `pageId` of `FetchMoreSections`.
     pub(crate) page_id: String,
     pub(crate) first: Sections,
+    /// The version and the events of the page (REQ-UX-089).
+    pub(crate) meta: PageMeta,
     /// Where the GraphQL cache was read (lead decision 120).
     pub(crate) source: CacheSource,
+}
+
+/// What the page says about its own update (REQ-UX-089, docs/design/UX-HOME-REFRESH.md).
+/// **[不確定]** qa recorded the type names (`PinotExitPlayerEventListener`,
+/// `PinotTimeoutEventListener` with `timestamp`, `PinotPageUpdateAction`) but not the field
+/// names of the action id and the page version. They are read as `version` of the page and
+/// `actionId` (else `id`) of an action in `actions`. A different shape gives no event, so no
+/// request is sent.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct PageMeta {
+    /// `version` of the page: `pageVersion` of `UpdatePage`.
+    pub version: Option<String>,
+    /// The action id of the exit-player event.
+    pub exit_action: Option<String>,
+    /// `timestamp` of each timeout event, in Unix milliseconds.
+    pub timeouts_ms: Vec<u64>,
+}
+
+impl PageMeta {
+    /// The home can be updated after a playback: it has the page version and an action.
+    pub(crate) fn can_update(&self) -> bool {
+        self.version.is_some() && self.exit_action.is_some()
+    }
+
+    /// Time from `now_ms` (Unix ms) to the earliest timeout in the future.
+    pub(crate) fn timeout_in(&self, now_ms: u64) -> Option<std::time::Duration> {
+        self.timeouts_ms.iter().filter(|t| **t > now_ms).min().map(|t| std::time::Duration::from_millis(t - now_ms))
+    }
+}
+
+/// A string or a number as a string.
+fn text_of(v: &Value) -> Option<String> {
+    v.as_str().map(str::to_string).or_else(|| v.as_u64().map(|n| n.to_string()))
+}
+
+/// Unix milliseconds of a `timestamp`: a number or a digit string; below 10^11 it is seconds.
+fn timestamp_ms(v: &Value) -> Option<u64> {
+    let n = id_num(v)?;
+    Some(if n < 100_000_000_000 { n.saturating_mul(1000) } else { n })
+}
+
+/// The listeners of `node` (`eventListeners`).
+fn listeners<'a>(cache: &'a Value, node: &'a Value) -> impl Iterator<Item = &'a Value> {
+    node.get("eventListeners").map(|l| deref(cache, l)).and_then(Value::as_array).into_iter().flatten().map(move |l| deref(cache, l))
+}
+
+/// The id of the action a listener runs: `PinotPageUpdateAction` first, else any action with an id.
+fn action_id(cache: &Value, listener: &Value) -> Option<String> {
+    let acts: Vec<&Value> = listener.get("actions").map(|a| deref(cache, a)).and_then(Value::as_array).into_iter().flatten().map(|a| deref(cache, a)).collect();
+    let id = |a: &&Value| a.get("actionId").or_else(|| a.get("id")).and_then(text_of);
+    acts.iter().filter(|a| typename(cache, a) == "PinotPageUpdateAction").find_map(id).or_else(|| acts.iter().find_map(id)).or_else(|| listener.get("actionId").and_then(text_of))
+}
+
+/// The events of `page` and of its sections in `conn`.
+fn page_meta(cache: &Value, page: &Value, conn: &Value) -> PageMeta {
+    let mut meta = PageMeta { version: page.get("version").and_then(text_of), ..PageMeta::default() };
+    let sections = conn.get("edges").and_then(Value::as_array).into_iter().flatten().filter_map(|e| e.get("node")).map(|n| deref(cache, n));
+    for l in std::iter::once(page).chain(sections).flat_map(|n| listeners(cache, n)) {
+        match typename(cache, l) {
+            "PinotExitPlayerEventListener" if meta.exit_action.is_none() => meta.exit_action = action_id(cache, l),
+            "PinotTimeoutEventListener" => meta.timeouts_ms.extend(l.get("timestamp").and_then(timestamp_ms)),
+            _ => {}
+        }
+    }
+    meta
 }
 
 /// Where `from_html` and `from_page` read the GraphQL cache (DEF-NF-PINOT-GATE, lead decision 120).
@@ -405,7 +495,8 @@ fn from_graphql(graphql: &Value, at: Instant) -> Result<PinotPage, PinotError> {
     let page = deref(cache, arg_field(root, "pinotBrowsePage").ok_or(PinotError::Field("pinotBrowsePage"))?);
     let page_id = page.get("id").and_then(Value::as_str).ok_or(PinotError::Field("id"))?.to_string();
     let conn = deref(cache, arg_field(page, "sections").ok_or(PinotError::Field("sections"))?);
-    Ok(PinotPage { at, page_id, first: parse_sections(cache, conn)?, source: CacheSource::Context })
+    let meta = page_meta(cache, page, conn);
+    Ok(PinotPage { at, page_id, first: parse_sections(cache, conn)?, meta, source: CacheSource::Context })
 }
 
 /// Follow an Apollo `{"__ref": key}` link in `cache` (the object itself when it is not a link or
@@ -493,8 +584,25 @@ fn parse_row(cache: &Value, node: &Value) -> Result<RowSection, PinotError> {
             ids.push(id);
         }
     }
+    let mut cards = Vec::new();
+    for e in &entities {
+        let Some(u) = e.get("unifiedEntity") else { continue };
+        let Some(id) = video_id(cache, u) else { continue };
+        if cards.iter().any(|(i, _)| *i == id) {
+            continue;
+        }
+        let u = deref(cache, u);
+        let title = u.get("title").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty());
+        let art = u.get("boxart").map(|b| deref(cache, b));
+        let url = art.and_then(|b| b.get("url")).and_then(Value::as_str).filter(|x| !x.is_empty());
+        if let (Some(title), Some(url)) = (title, url) {
+            let dim = |k: &str, d: u32| art.and_then(|b| b.get(k)).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).unwrap_or(d);
+            cards.push((id, EntityCard { kind: typename(cache, u).to_string(), title: title.to_string(), poster: (url.to_string(), dim("width", 342), dim("height", 192)) }));
+        }
+    }
     let info = conn.get("pageInfo").map(|p| deref(cache, p));
     Ok(RowSection {
+        cards,
         name: node.get("displayString").and_then(Value::as_str).unwrap_or_default().to_string(),
         context: context(cache, node, &entities),
         more: info.and_then(|p| p.get("hasNextPage")).and_then(Value::as_bool).unwrap_or(false),
@@ -579,6 +687,50 @@ pub(crate) fn fetch_more_body(page_id: &str, after: &str, count: usize, carousel
     .to_string()
 }
 
+/// JSON body of an `UpdatePage` mutation (REQ-UX-089): the page id and version of the home data
+/// and the action id of the event. The other variables are those of the web UI's page requests
+/// (`FETCH_MORE_VARIABLES`, `carouselPageSize` 18, `sectionCount` 8).
+pub(crate) fn update_page_body(page_id: &str, version: &str, action_id: &str) -> String {
+    let mut vars: serde_json::Map<String, Value> = serde_json::from_str(FETCH_MORE_VARIABLES).expect("FETCH_MORE_VARIABLES is JSON");
+    vars.insert("carouselPageSize".into(), json!(UPDATE_CAROUSEL_PAGE_SIZE));
+    vars.insert("sectionCount".into(), json!(SECTION_COUNT));
+    vars.insert("input".into(), json!({"pageId": page_id, "pageVersion": version, "actionData": [{"actionId": action_id}]}));
+    json!({
+        "operationName": UPDATE_PAGE_OPERATION,
+        "variables": vars,
+        "extensions": {"persistedQuery": {"id": UPDATE_PAGE_ID, "version": UPDATE_PAGE_VERSION}}
+    })
+    .to_string()
+}
+
+/// The answer of `UpdatePage`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum UpdateAnswer {
+    /// No `modifiedPage`: the page stays.
+    Unchanged,
+    /// `PinotModifiedPageResponse`: the new page (its version and sections).
+    Modified { version: Option<String>, sections: Sections },
+    /// The service does not know the page (a `__typename` with `NotFound`): the web UI builds it
+    /// again, so the home is read again.
+    NotFound,
+}
+
+/// Read an `UpdatePage` answer (`data.updatePinotPage`). **[不確定]** The shape of `modifiedPage`
+/// is that of a page: `version` and `sections` with `edges`/`pageInfo` (no links).
+pub(crate) fn parse_update_page(text: &str) -> Result<UpdateAnswer, PinotError> {
+    let v: Value = serde_json::from_str(text).map_err(|_| PinotError::Field("json"))?;
+    if v.get("errors").and_then(Value::as_array).is_some_and(|e| !e.is_empty()) {
+        return Err(PinotError::Errors);
+    }
+    let node = v.pointer("/data/updatePinotPage").filter(|p| p.is_object()).ok_or(PinotError::Field("data.updatePinotPage"))?;
+    if let Some(page) = node.get("modifiedPage").filter(|p| p.is_object()) {
+        let sections = parse_sections(&Value::Null, arg_field(page, "sections").ok_or(PinotError::Field("modifiedPage.sections"))?)?;
+        return Ok(UpdateAnswer::Modified { version: page.get("version").and_then(text_of), sections });
+    }
+    let kind = node.get("__typename").and_then(Value::as_str).unwrap_or_default();
+    Ok(if kind.contains("NotFound") { UpdateAnswer::NotFound } else { UpdateAnswer::Unchanged })
+}
+
 /// The sections of a `FetchMoreSections` answer (`data.page.sections`).
 pub(crate) fn parse_fetch_more(text: &str) -> Result<Sections, PinotError> {
     let v: Value = serde_json::from_str(text).map_err(|_| PinotError::Field("json"))?;
@@ -587,6 +739,87 @@ pub(crate) fn parse_fetch_more(text: &str) -> Result<Sections, PinotError> {
     }
     let page = v.pointer("/data/page").filter(|p| p.is_object()).ok_or(PinotError::Field("data.page"))?;
     parse_sections(&Value::Null, arg_field(page, "sections").ok_or(PinotError::Field("sections"))?)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Genre pages (UX-DETAIL-LINKS, REQ-UX-087 (2), REQ-UX-060 (1)): `GetGenreUnifiedEntityId`, then
+// `GetBrowsePage`, then `FetchMoreSections` as the home. Source of the request keys and ids:
+// docs/qa/NF-OBS-LINKS.md L2 and N, lead decision 163.
+//
+// **[不確定]** qa recorded the keys of the requests, not the shape of the answers. Assumed here,
+// and to be checked by qa with the log lines of `Catalog::genre`:
+// - `GetGenreUnifiedEntityId`: the answer has a string `categoryId` somewhere under `data`
+//   (`parse_category_id` takes the first one in document order).
+// - `GetBrowsePage`: the answer has the page object, `data.page` (or `data.pinotBrowsePage`),
+//   with `id` and `sections`, as the answer of `FetchMoreSections` (`parse_browse_page`).
+// - The `variables` of `GetBrowsePage` are those of `FetchMoreSections` without `pageId` and
+//   `sectionsAfterCursor`, with `categoryId`, `sectionCount` and a null `sectionsAfterCursor`.
+// - `genreIds` of `GetGenreUnifiedEntityId` is a list of numbers.
+
+pub(crate) const GENRE_ENTITY_OPERATION: &str = "GetGenreUnifiedEntityId";
+pub(crate) const GENRE_ENTITY_ID: &str = "9a0eeda9-0276-4bf5-8325-104e2294fa33";
+pub(crate) const GENRE_ENTITY_VERSION: u32 = 102;
+pub(crate) const BROWSE_PAGE_OPERATION: &str = "GetBrowsePage";
+pub(crate) const BROWSE_PAGE_ID: &str = "45fea3f2-7662-4ecc-ad63-df2167acba79";
+pub(crate) const BROWSE_PAGE_VERSION: u32 = 102;
+
+/// JSON body of a `GetGenreUnifiedEntityId` request: `genreIds` with the one `genre_id`.
+pub(crate) fn genre_entity_body(genre_id: u64) -> String {
+    json!({
+        "operationName": GENRE_ENTITY_OPERATION,
+        "variables": {"genreIds": [genre_id]},
+        "extensions": {"persistedQuery": {"id": GENRE_ENTITY_ID, "version": GENRE_ENTITY_VERSION}}
+    })
+    .to_string()
+}
+
+/// The `categoryId` of a `GetGenreUnifiedEntityId` answer: the first string value of a key
+/// `categoryId` under `data`, in document order. A GraphQL error, or no such key, is an error.
+pub(crate) fn parse_category_id(text: &str) -> Result<String, PinotError> {
+    let v: Value = serde_json::from_str(text).map_err(|_| PinotError::Field("json"))?;
+    if v.get("errors").and_then(Value::as_array).is_some_and(|e| !e.is_empty()) {
+        return Err(PinotError::Errors);
+    }
+    fn find(v: &Value) -> Option<&str> {
+        match v {
+            Value::Object(o) => o.get("categoryId").and_then(Value::as_str).filter(|s| !s.is_empty()).or_else(|| o.values().find_map(find)),
+            Value::Array(a) => a.iter().find_map(find),
+            _ => None,
+        }
+    }
+    v.get("data").and_then(find).map(str::to_string).ok_or(PinotError::Field("categoryId"))
+}
+
+/// JSON body of a `GetBrowsePage` request for `category_id` (a string the service gave): the
+/// first `count` sections, each with up to `carousel` entities.
+pub(crate) fn browse_page_body(category_id: &str, count: usize, carousel: usize) -> String {
+    let mut vars: serde_json::Map<String, Value> = serde_json::from_str(FETCH_MORE_VARIABLES).expect("FETCH_MORE_VARIABLES is JSON");
+    vars.insert("categoryId".into(), json!(category_id));
+    vars.insert("sectionsAfterCursor".into(), Value::Null);
+    vars.insert("sectionCount".into(), json!(count));
+    vars.insert("carouselPageSize".into(), json!(carousel));
+    json!({
+        "operationName": BROWSE_PAGE_OPERATION,
+        "variables": vars,
+        "extensions": {"persistedQuery": {"id": BROWSE_PAGE_ID, "version": BROWSE_PAGE_VERSION}}
+    })
+    .to_string()
+}
+
+/// The page id and the sections of a `GetBrowsePage` answer (`data.page`, else
+/// `data.pinotBrowsePage`).
+pub(crate) fn parse_browse_page(text: &str) -> Result<(String, Sections), PinotError> {
+    let v: Value = serde_json::from_str(text).map_err(|_| PinotError::Field("json"))?;
+    if v.get("errors").and_then(Value::as_array).is_some_and(|e| !e.is_empty()) {
+        return Err(PinotError::Errors);
+    }
+    let page = ["/data/page", "/data/pinotBrowsePage"]
+        .iter()
+        .find_map(|p| v.pointer(p).filter(|p| p.is_object()))
+        .ok_or(PinotError::Field("data.page"))?;
+    let page_id = page.get("id").and_then(|v| v.as_str().map(str::to_string).or_else(|| v.as_u64().map(|n| n.to_string()))).ok_or(PinotError::Field("id"))?;
+    let sections = parse_sections(&Value::Null, arg_field(page, "sections").ok_or(PinotError::Field("sections"))?)?;
+    Ok((page_id, sections))
 }
 
 /// Keys of `errors[].extensions` that give the kind of a GraphQL error (lead decision 122).
@@ -694,6 +927,77 @@ pub(crate) mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// A page with `listeners` on the page and on its one section (REQ-UX-089).
+    fn page_with(listeners: Value, section_listeners: Value) -> PinotPage {
+        let ctx = json!({"models": {"graphql": {"data": {
+            "ROOT_QUERY": {"pinotBrowsePage({})": {"__ref": "Page:P1"}},
+            "Page:P1": {"__typename": "PinotDefaultBrowsePage", "id": "P1", "version": "v7", "eventListeners": listeners,
+                "sections({})": {"edges": [{"cursor": "C0", "node": {"__ref": "Sec:S1"}}], "pageInfo": {"hasNextPage": false}}},
+            "Sec:S1": {"__typename": "PinotCarouselSection", "id": "S1", "displayString": "x", "eventListeners": section_listeners,
+                "entities({})": {"edges": [], "pageInfo": {}}}
+        }}}});
+        from_context(&ctx, Instant::now()).unwrap()
+    }
+
+    #[test]
+    fn page_events_read() {
+        let exit = json!({"__typename": "PinotExitPlayerEventListener", "actions": [{"__typename": "PinotPageUpdateAction", "actionId": "ACT-1"}]});
+        let timeout = |t: Value| json!({"__typename": "PinotTimeoutEventListener", "timestamp": t, "actions": [{"__typename": "PinotPageRefreshAction"}]});
+        // The exit-player event on the section, the timeouts on the page (ms number, ms string, seconds).
+        let p = page_with(json!([timeout(json!(2_000_000_000_000u64)), timeout(json!("1900000000000")), timeout(json!(1_700_000_000u64))]), json!([exit.clone()]));
+        assert_eq!(p.meta.version.as_deref(), Some("v7"));
+        assert_eq!(p.meta.exit_action.as_deref(), Some("ACT-1"));
+        assert_eq!(p.meta.timeouts_ms, vec![2_000_000_000_000, 1_900_000_000_000, 1_700_000_000_000]);
+        assert!(p.meta.can_update());
+        // The earliest time in the future; times that passed do not count.
+        let now = 1_800_000_000_000;
+        assert_eq!(p.meta.timeout_in(now), Some(std::time::Duration::from_millis(100_000_000_000)));
+        assert_eq!(p.meta.timeout_in(2_100_000_000_000), None);
+        // Other listeners give no event; an exit-player event without an action id gives none.
+        let other = page_with(json!([{"__typename": "PinotServerNotificationEventListener", "notificationMessage": "x"}]), json!([{"__typename": "PinotExitPlayerEventListener", "actions": []}]));
+        assert_eq!((other.meta.exit_action.as_deref(), other.meta.timeouts_ms.len(), other.meta.can_update()), (None, 0, false));
+        // The fixture has no listener: no event.
+        assert_eq!(page().meta.exit_action, None);
+    }
+
+    #[test]
+    fn update_page_request_keys() {
+        let v: Value = serde_json::from_str(&update_page_body("PG", "v7", "ACT-1")).unwrap();
+        assert_eq!(v["operationName"], "UpdatePage");
+        assert_eq!(v["extensions"]["persistedQuery"], json!({"id": "d7ba2a51-1706-49cc-bd21-5e851068fa7d", "version": 102}));
+        assert_eq!(v["variables"]["input"], json!({"pageId": "PG", "pageVersion": "v7", "actionData": [{"actionId": "ACT-1"}]}));
+        assert_eq!((&v["variables"]["pageSize"], &v["variables"]["carouselPageSize"]), (&json!(40), &json!(18)));
+        // The other variables are those of `FetchMoreSections`, but its own cursor and page id.
+        let more: Value = serde_json::from_str(&fetch_more_body("PG", "C", 8, 13)).unwrap();
+        let (mut a, mut b) = (v["variables"].as_object().unwrap().clone(), more["variables"].as_object().unwrap().clone());
+        for k in ["input", "carouselPageSize", "sectionCount"].iter().chain(["pageId", "sectionsAfterCursor"].iter()) {
+            a.remove(*k);
+            b.remove(*k);
+        }
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn update_page_answers() {
+        let none = r#"{"data": {"updatePinotPage": {"__typename": "PinotUnchangedPageResponse"}}}"#;
+        assert_eq!(parse_update_page(none), Ok(UpdateAnswer::Unchanged));
+        let missing = r#"{"data": {"updatePinotPage": {"__typename": "PinotPageNotFoundResponse"}}}"#;
+        assert_eq!(parse_update_page(missing), Ok(UpdateAnswer::NotFound));
+        assert_eq!(parse_update_page(r#"{"errors": [{"message": "x"}]}"#), Err(PinotError::Errors));
+        assert_eq!(parse_update_page(r#"{"data": {}}"#), Err(PinotError::Field("data.updatePinotPage")));
+        let modified = json!({"data": {"updatePinotPage": {"__typename": "PinotModifiedPageResponse", "modifiedPage": {"id": "P1", "version": 8,
+            "sections": {"edges": [{"cursor": "C1", "node": {"__typename": "PinotCarouselSection", "id": "S1", "displayString": "x",
+                "entities": {"edges": [{"node": {"unifiedEntity": {"__typename": "Movie", "videoId": 5}}}, {"node": {"unifiedEntity": {"__typename": "Movie", "videoId": 4}}}], "pageInfo": {"hasNextPage": false}}}}],
+                "pageInfo": {"hasNextPage": false}}}}}});
+        match parse_update_page(&modified.to_string()) {
+            Ok(UpdateAnswer::Modified { version, sections }) => {
+                assert_eq!(version.as_deref(), Some("8"));
+                assert_eq!(rows(&sections).iter().map(|r| (r.0.as_str(), r.3.clone())).collect::<Vec<_>>(), vec![("S1", vec![5, 4])]);
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

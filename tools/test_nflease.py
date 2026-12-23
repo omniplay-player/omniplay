@@ -1535,8 +1535,28 @@ class RolesFile(unittest.TestCase):
             with self.subTest(name):
                 if data is not None:
                     (self.dir / name).write_bytes(data)
-                self.assertEqual(self.run_tool(*self.fake_player("ok"), pane=A, roles=name), unset)
+                rc, out, err = self.run_tool(*self.fake_player("ok"), pane=A, roles=name)
+                warned = [x for x in err.splitlines(True) if x.startswith("WARN NF_ROLES_FILE: ")]
+                self.assertEqual(len(warned), 1, err)  # only the pane the hint names: lead
+                self.assertIn("WARN NF_ROLES_FILE: lead: ", warned[0])
+                self.assertEqual((rc, out, err.replace(warned[0], "")), unset)
                 self.assertEqual(self.run_tool("grant", "T", "qa", pane="w9:pL", roles=name)[0], 1)
+
+    def test_long_pane_keeps_warning_and_notifications(self):
+        """TD-ROLES-FILE-HARDEN: 40000 characters do not fit on a Windows command line."""
+        long = "w9:p" + "L" * 40000
+        (self.dir / "long.json").write_text(json.dumps({**FAKE_ROLES, "lead": long}), encoding="utf-8")
+        self.assertEqual(self.run_tool("grant", "T", "qa", pane=LEAD)[0], 0)
+        rc, out, err = self.run_tool(*self.fake_player("ok"), pane=A, roles="long.json")  # never released
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("LEASE WARN ", err)
+        self.assertIn("WARN NF_ROLES_FILE: lead: ", err)
+        self.assertNotIn("LLLL", out + err)
+        rc, out, err = self.run_tool("return", pane=A, roles="long.json")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIsNone(self.holder())
+        told = [m.split()[2] for m in self.messages()]
+        self.assertEqual(told, [A, LEAD, "w9:pC", LEAD])
 
 
 if __name__ == "__main__":

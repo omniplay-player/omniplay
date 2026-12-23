@@ -2374,6 +2374,8 @@ impl Model {
                     return;
                 }
                 let closed = self.relogin.take();
+                // The cards ask again for the details that failed while the login was expired.
+                self.card_meta.retain(|k, m| !(k.service == service && matches!(m, Meta::Failed)));
                 match closed.as_ref().map(|x| x.from) {
                     Some(ReloginFrom::Details) => return self.reload_details(service, now),
                     Some(ReloginFrom::Search) => return self.resend_search(service, now),
@@ -2745,6 +2747,13 @@ impl Model {
                 g.load = Load::Ready;
                 let n = g.results.len();
                 format!("page=search ready service={} ms={took} count={n}{}", service.name(), if n == 0 { " (沒有結果)" } else { "" })
+            }
+            // The screen is open already (for another service): this group fails as with any
+            // error, and F5 sends it again.
+            Err(e @ CatalogError::NotLoggedIn(_)) if self.relogin.is_some() => {
+                g.results.clear();
+                g.load = Load::Failed(e.to_string());
+                format!("error page=search service={} ms={took} retry ({e})", service.name())
             }
             Err(CatalogError::NotLoggedIn(_)) => {
                 g.results.clear();
@@ -11694,6 +11703,62 @@ mod tests {
             assert_eq!(m.page(), PageKind::Search);
             assert!(m.search.groups.iter().any(|g| g.service == service && matches!(g.load, Load::Failed(_))));
         }
+    }
+
+    /// Both services say "not logged in" to the search: the screen is for the first; the other
+    /// group fails (not loading for ever). Cancel: no group loads. A good check: the first is
+    /// ready, the other is sent again by F5.
+    #[test]
+    fn relogin_on_search_both_services() {
+        let mk = || {
+            let (s0, a0) = relogin_once(ServiceId::Netflix, &[("search", 1)]);
+            let (s1, _) = relogin_once(ServiceId::Disney, &[("search", 1)]);
+            let srcs = Sources::from([(ServiceId::Netflix, s0[&ServiceId::Netflix].clone()), (ServiceId::Disney, s1[&ServiceId::Disney].clone())]);
+            let (mut m, now) = ready_both(&srcs, &a0);
+            m.open_search(now);
+            m.search.cols = 5;
+            m.search_edit("Harbor".into(), now);
+            m.tick(now + DEBOUNCE);
+            settle_auth(&mut m, &srcs, &a0, now);
+            (m, srcs, a0, now)
+        };
+        let (mut m, _, _, now) = mk();
+        assert_eq!(m.relogin.as_ref().map(|r| r.service), Some(ServiceId::Netflix));
+        // The group of the screen waits under it; the other one failed.
+        assert_eq!(m.search.groups[0].load, Load::Loading);
+        assert!(matches!(m.search.groups[1].load, Load::Failed(_)));
+        m.relogin_cancel(now);
+        assert!(m.search.groups.iter().all(|g| matches!(g.load, Load::Failed(_))));
+        let (mut m, srcs, auth, now) = mk();
+        m.relogin_check("button", now);
+        settle_auth(&mut m, &srcs, &auth, now);
+        assert_eq!(m.relogin, None);
+        assert_eq!(m.search.groups[0].load, Load::Ready);
+        assert!(matches!(m.search.groups[1].load, Load::Failed(_)));
+        m.retry("f5", now);
+        settle_auth(&mut m, &srcs, &auth, now);
+        assert!(m.search.groups.iter().all(|g| g.load == Load::Ready));
+    }
+
+    /// A good re-login clears the failed card details of the service: the card reads again.
+    #[test]
+    fn relogin_ok_clears_failed_card_meta() {
+        let (srcs, auth) = relogin_once(ServiceId::Netflix, &[("details", 1)]);
+        let (mut m, now) = ready_both(&srcs, &auth);
+        let (row, col, t) = show_of(&m, ServiceId::Netflix);
+        let k = key(ServiceId::Netflix, &t.id);
+        m.want_card_details(ServiceId::Netflix, &t.id, now);
+        settle_auth(&mut m, &srcs, &auth, now);
+        assert!(matches!(m.card_meta.get(&k), Some(Meta::Failed)));
+        m.open_relogin(ServiceId::Netflix, None, now);
+        m.relogin_check("button", now);
+        settle_auth(&mut m, &srcs, &auth, now);
+        assert_eq!(m.relogin, None);
+        assert!(m.card_meta.get(&k).is_none());
+        m.want_card_details(ServiceId::Netflix, &t.id, now);
+        settle_auth(&mut m, &srcs, &auth, now);
+        assert!(matches!(m.card_meta.get(&k), Some(Meta::Ready(_))));
+        let _ = (row, col);
     }
 
     /// AC 2: the card's background details read says "not logged in": no screen, the card has

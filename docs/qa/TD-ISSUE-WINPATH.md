@@ -50,3 +50,9 @@
 
 - 黑箱檢查只在 Linux 上執行。Windows 上的實際使用（home 的 win-lead 與 swe）沒有實測。
 - 對合併前的版本執行時，要另外取出 `tools/hooks/roles.json`，`issue.py` 載入時會讀它。
+
+## v0.11.0-rc.1 重測
+
+- **版本：** v0.11.0-rc.1（`cb34ccc1`）
+- 在 `release/v0.11.0` 的暫時 worktree 執行 `python3 -I -B tools/test_issue.py`：`Ran 13 tests`，`OK`。
+- 判定：PASS。

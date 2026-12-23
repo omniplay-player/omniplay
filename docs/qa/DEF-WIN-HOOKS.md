@@ -73,3 +73,13 @@
 - 沒有驗證的項目：
   - Windows 分支是在 Linux 上把 `WINDOWS` 設成 true 執行的。沒有在 Windows 上實跑，閒置時間的 `GetLastInputInfo` 也沒有實測。
   - `ask_guard`、`notify`、`stop_guard` 在 cp950 的編碼修正，qa 只跑了上方的測試檔，沒有在 Windows 上實測。
+
+## v0.11.0-rc.1 重測（Linux）
+
+- **版本：** v0.11.0-rc.1（`cb34ccc1`）
+- 在 `release/v0.11.0` 的暫時 worktree 執行：
+  - `tools/hooks/test_display_guard.py`：`Ran 65 tests`，`OK`。
+  - `tools/hooks/test_hooks_io.py`：`Ran 7 tests`，`OK`。
+- 單獨的 CR 加播放指令：TD-HOOKS-PS-EDGE 已修正，qa 在 `docs/qa/TD-HOOKS-PS-EDGE.md` 確認判定是 `lease`。
+- home 的項目由 win-lead 在 home 用 `cb34ccc1` 確認：4 個 hook 會執行、沒有租約時擋下、cp950 的中文、單獨的 CR。結果回來後補在下一節。
+- Linux 範圍的判定：PASS。

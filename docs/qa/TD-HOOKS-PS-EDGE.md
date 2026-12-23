@@ -80,3 +80,12 @@
 - Linux 的 hook 也開始檢查 git 的 `-c`、alias、pager 參數。這是 Linux 的行為改變，A 的 24 個指令不受影響。
 - 靜態解析防不了刻意繞過，`tools/nflease.py` 在 Windows 沒有 `fcntl`。這 2 點照 DEF-WIN-HOOKS 的紀錄，不在本任務範圍。
 - 沒有驗證：Windows 實機上 hook 的實際判定。
+
+## v0.11.0-rc.1 重測
+
+- **版本：** v0.11.0-rc.1（`cb34ccc1`）
+- 在 `release/v0.11.0` 的暫時 worktree 執行：
+  - `tools/hooks/test_display_guard.py`：`Ran 65 tests`，`OK`。
+  - `tools/hooks/test_hooks_io.py`：`Ran 7 tests`，`OK`。
+- `275f2d0f` 到 `cb34ccc1` 之間，`tools/hooks/` 另有 TD-NFLEASE-WIN 與 X1-WIN-T3P-PROBE 的改動。測試數因此從 62 個變成 65 個。
+- 判定：PASS。

@@ -1574,10 +1574,24 @@ pub struct Expired {
     pub fetched: Option<u64>,
 }
 
+/// Where the re-login screen came from: what happens when it closes (DEF-RELOGIN-DETAIL).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReloginFrom {
+    /// The home: a title of an expired section, the "重新登入" button, or the `L` key.
+    Home,
+    /// A reply of the details page said "not logged in". Cancel closes the details page; a
+    /// good check reads the details page again.
+    Details,
+    /// A search reply said "not logged in". Cancel leaves the group failed; a good check
+    /// searches that service again.
+    Search,
+}
+
 /// The re-login screen (M5, REQ-MSV-041～043).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Relogin {
     pub service: ServiceId,
+    pub from: ReloginFrom,
     /// The title the user picked (None: the "重新登入" button). It plays after the login.
     pub title: Option<TitleRef>,
     /// A check (reload, then home) is running.
@@ -2261,12 +2275,43 @@ impl Model {
 
     /// Open the re-login screen of `service` (REQ-MSV-041). `title`: the title to play after it.
     pub fn open_relogin(&mut self, service: ServiceId, title: Option<TitleRef>, now: Instant) {
+        self.open_relogin_from(service, title, ReloginFrom::Home, now);
+    }
+
+    fn open_relogin_from(&mut self, service: ServiceId, title: Option<TitleRef>, from: ReloginFrom, now: Instant) {
         if self.relogin.is_some() {
             return;
         }
         let id = title.as_ref().map_or("-".to_string(), |t| t.id.clone());
-        self.log(now, format!("relogin open service={} id={id}", service.name()));
-        self.relogin = Some(Relogin { service, title, checking: false, status: RELOGIN_WAIT.into() });
+        self.log(now, format!("relogin open service={} id={id} from={from:?}", service.name()));
+        self.relogin = Some(Relogin { service, from, title, checking: false, status: RELOGIN_WAIT.into() });
+    }
+
+    /// A reply of the details page or of a search said "not logged in" (DEF-RELOGIN-DETAIL,
+    /// REQ-MSV-041): the re-login screen of `service`, at once, in place of the raw error. The
+    /// part stays "loading" under the screen.
+    fn page_login_expired(&mut self, service: ServiceId, part: &str, from: ReloginFrom, now: Instant) {
+        self.log(now, format!("login expired service={} part={part}", service.name()));
+        self.open_relogin_from(service, None, from, now);
+    }
+
+    /// The details page of `service` reads its details, seasons and episodes again, as when it
+    /// was opened (after a good re-login check).
+    fn reload_details(&mut self, service: ServiceId, now: Instant) {
+        let Some(d) = self.details.as_ref().filter(|d| d.key.service == service && self.page() == PageKind::Details) else { return };
+        let (item, direct) = (d.item.clone(), d.direct);
+        self.log(now, format!("relogin reload details service={} id={}", service.name(), item.id));
+        self.load_details(service, item, direct, now);
+    }
+
+    /// The search of `service` again, for the term sent last (after a good re-login check).
+    fn resend_search(&mut self, service: ServiceId, now: Instant) {
+        let Some(term) = self.search.sent.clone().filter(|_| self.page() == PageKind::Search) else { return };
+        let Some(g) = self.search.groups.iter_mut().find(|g| g.service == service) else { return };
+        g.load = Load::Loading;
+        g.since = now;
+        self.log(now, format!("relogin reload search service={} term_len={}", service.name(), term.chars().count()));
+        self.send(Job::Search { service, term }, true);
     }
 
     /// The `L` key on the home page: the re-login screen of the focused row's service when it
@@ -2300,6 +2345,20 @@ impl Model {
     pub fn relogin_cancel(&mut self, now: Instant) {
         if let Some(r) = self.relogin.take() {
             self.log(now, format!("relogin cancel service={}", r.service.name()));
+            match r.from {
+                ReloginFrom::Home => {}
+                // Back to the page the details were opened from, the focus on its card.
+                ReloginFrom::Details => {
+                    if self.page() == PageKind::Details {
+                        self.back(now);
+                    }
+                }
+                ReloginFrom::Search => {
+                    if let Some(g) = self.search.groups.iter_mut().find(|g| g.service == r.service && g.load == Load::Loading) {
+                        g.load = Load::Failed(CatalogError::NotLoggedIn(r.service.name()).to_string());
+                    }
+                }
+            }
         }
     }
 
@@ -2314,7 +2373,15 @@ impl Model {
                 if !open {
                     return;
                 }
-                let picked = self.relogin.take().and_then(|x| x.title);
+                let closed = self.relogin.take();
+                // The cards ask again for the details that failed while the login was expired.
+                self.card_meta.retain(|k, m| !(k.service == service && matches!(m, Meta::Failed)));
+                match closed.as_ref().map(|x| x.from) {
+                    Some(ReloginFrom::Details) => return self.reload_details(service, now),
+                    Some(ReloginFrom::Search) => return self.resend_search(service, now),
+                    _ => {}
+                }
+                let picked = closed.and_then(|x| x.title);
                 if let Some(t) = picked {
                     // The title as the new home gives it (the cache has no kind), else as picked.
                     let range = self.rows_of(service);
@@ -2474,6 +2541,12 @@ impl Model {
                 self.log(now, format!("card details ready service={service} id={} maturity={} seasons={seasons} genres={}", k.id, if m.maturity.is_some() { "yes" } else { "no" }, m.genres.len()));
                 self.card_meta.insert(k, Meta::Ready(m));
             }
+            Err(CatalogError::NotLoggedIn(_)) => {
+                // No screen from a background read: it opens when the user opens the details
+                // page of the card (DEF-RELOGIN-DETAIL).
+                self.log(now, format!("card details login expired service={service} id={} (no screen)", k.id));
+                self.card_meta.insert(k, Meta::Failed);
+            }
             Err(e) => {
                 self.log(now, format!("card details failed service={service} id={} ({e})", k.id));
                 self.card_meta.insert(k, Meta::Failed);
@@ -2563,6 +2636,11 @@ impl Model {
                 trailer_line = true;
                 format!("page=details ready ms={} id={}", ms(now - d.since), d.key.id)
             }
+            Err(CatalogError::NotLoggedIn(_)) if !d.direct => {
+                let service = d.key.service;
+                self.page_login_expired(service, "details", ReloginFrom::Details, now);
+                return;
+            }
             Err(e) => {
                 d.load = Load::Failed(e.to_string());
                 format!("error page=details retry ({e})")
@@ -2600,6 +2678,10 @@ impl Model {
                     self.select_season(first, now);
                 }
             }
+            Err(CatalogError::NotLoggedIn(_)) if !d.direct => {
+                let service = d.key.service;
+                self.page_login_expired(service, "seasons", ReloginFrom::Details, now);
+            }
             Err(e) => {
                 d.seasons_load = Some(Load::Failed(e.to_string()));
                 self.log(now, format!("error page=details seasons retry ({e})"));
@@ -2634,6 +2716,10 @@ impl Model {
                 self.settle_pick(now);
                 self.play_if_waiting(now);
             }
+            Err(CatalogError::NotLoggedIn(_)) if !d.direct => {
+                let service = d.key.service;
+                self.page_login_expired(service, "episodes", ReloginFrom::Details, now);
+            }
             Err(e) => {
                 d.ep_load = Some(Load::Failed(e.to_string()));
                 self.log(now, format!("error page=details episodes retry ({e})"));
@@ -2661,6 +2747,18 @@ impl Model {
                 g.load = Load::Ready;
                 let n = g.results.len();
                 format!("page=search ready service={} ms={took} count={n}{}", service.name(), if n == 0 { " (沒有結果)" } else { "" })
+            }
+            // The screen is open already (for another service): this group fails as with any
+            // error, and F5 sends it again.
+            Err(e @ CatalogError::NotLoggedIn(_)) if self.relogin.is_some() => {
+                g.results.clear();
+                g.load = Load::Failed(e.to_string());
+                format!("error page=search service={} ms={took} retry ({e})", service.name())
+            }
+            Err(CatalogError::NotLoggedIn(_)) => {
+                g.results.clear();
+                self.page_login_expired(service, "search", ReloginFrom::Search, now);
+                return;
             }
             Err(e) => {
                 g.results.clear();
@@ -11420,6 +11518,265 @@ mod tests {
                 m.apply(Done { job, pgen, reply }, now);
             }
         }
+    }
+
+    // ---- DEF-RELOGIN-DETAIL: "not logged in" on the details page, seasons and search ----
+
+    /// A fake whose home works and whose `details`, `seasons`, `search` say "not logged in" the
+    /// first `n` times (the injection point of REQ-MSV-040 for one reply).
+    struct OnceExpiring {
+        inner: FakeSource,
+        service: &'static str,
+        left: Mutex<HashMap<&'static str, u32>>,
+    }
+
+    impl OnceExpiring {
+        fn new(inner: FakeSource, service: &'static str, ops: &[(&'static str, u32)]) -> OnceExpiring {
+            OnceExpiring { inner, service, left: Mutex::new(ops.iter().copied().collect()) }
+        }
+        fn gate(&self, op: &'static str) -> Res<()> {
+            let mut l = self.left.lock().unwrap();
+            match l.get_mut(op) {
+                Some(n) if *n > 0 => {
+                    *n -= 1;
+                    Err(CatalogError::NotLoggedIn(self.service))
+                }
+                _ => Ok(()),
+            }
+        }
+    }
+
+    impl Source for OnceExpiring {
+        fn home(&self, rows: usize, per_row: usize) -> Res<Home> {
+            self.inner.home(rows, per_row)
+        }
+        fn row_op(&self, old: &Row, from: u32, rows: usize, per_row: usize) -> Res<RowOutcome> {
+            self.inner.row_op(old, from, rows, per_row)
+        }
+        fn details(&self, id: &str) -> Res<Details> {
+            self.gate("details")?;
+            self.inner.details(id)
+        }
+        fn seasons(&self, show_id: &str) -> Res<Vec<Season>> {
+            self.gate("seasons")?;
+            self.inner.seasons(show_id)
+        }
+        fn episodes(&self, season_id: &str, from: u32) -> Res<Page<Episode>> {
+            self.gate("episodes")?;
+            self.inner.episodes(season_id, from)
+        }
+        fn search(&self, term: &str, from: u32) -> Res<Page<TitleRef>> {
+            self.gate("search")?;
+            self.inner.search(term, from)
+        }
+        fn continue_watching(&self) -> Res<Option<Row>> {
+            self.inner.continue_watching()
+        }
+    }
+
+    /// Both services; `ops` expire once for `service`. Login hooks that do nothing: the
+    /// injection is spent by the first reply.
+    fn relogin_once(service: ServiceId, ops: &[(&'static str, u32)]) -> (Sources, Auths) {
+        let mk = |s: ServiceId| -> Arc<dyn Source> {
+            let (inner, name) = if s == ServiceId::Netflix { (fake(), "netflix") } else { (disney_fake(), "disney") };
+            Arc::new(OnceExpiring::new(inner, name, if s == service { ops } else { &[] }))
+        };
+        let srcs = Sources::from([(ServiceId::Netflix, mk(ServiceId::Netflix)), (ServiceId::Disney, mk(ServiceId::Disney))]);
+        let dir = m5_dir("once");
+        let auth = |_: ServiceId| Auth { file: dir.join("login.json"), reload: Arc::new(|| {}), cache_dir: Arc::new(|| None) };
+        (srcs, Auths::from([(ServiceId::Netflix, auth(ServiceId::Netflix)), (ServiceId::Disney, auth(ServiceId::Disney))]))
+    }
+
+    fn ready_both(srcs: &Sources, auth: &Auths) -> (Model, Instant) {
+        let now = Instant::now();
+        let mut m = Model::new(&[ServiceId::Netflix, ServiceId::Disney], now);
+        settle_auth(&mut m, srcs, auth, now);
+        (m, now)
+    }
+
+    /// The first show of `service` in the home, and its card place.
+    fn show_of(m: &Model, service: ServiceId) -> (usize, usize, TitleRef) {
+        for gi in m.rows_of(service) {
+            for (ci, t) in m.home.rows[gi].row.items.iter().enumerate() {
+                if t.kind == Kind::Show {
+                    return (gi, ci, t.clone());
+                }
+            }
+        }
+        panic!("no show in the home of {service:?}");
+    }
+
+    /// AC 1, 3: the details page, and the seasons alone, say "not logged in": the re-login
+    /// screen opens at once (no raw error), and a good check reads the page again.
+    #[test]
+    fn relogin_on_details_and_seasons() {
+        for service in [ServiceId::Netflix, ServiceId::Disney] {
+            for ops in [vec![("details", 1), ("seasons", 1)], vec![("seasons", 1)], vec![("details", 1)]] {
+                let (srcs, auth) = relogin_once(service, &ops);
+                let (mut m, now) = ready_both(&srcs, &auth);
+                let (row, col, t) = show_of(&m, service);
+                m.click_home(row, col, now);
+                settle_auth(&mut m, &srcs, &auth, now);
+                let tag = format!("{service:?} {ops:?}");
+                let r = m.relogin.clone().unwrap_or_else(|| panic!("{tag}: no screen: {:?}", m.logs));
+                assert_eq!((r.service, r.from, r.checking), (service, ReloginFrom::Details, false), "{tag}");
+                assert_eq!(m.page(), PageKind::Details, "{tag}");
+                let d = m.details.as_ref().unwrap();
+                assert!(!matches!(d.load, Load::Failed(_)) && !matches!(d.seasons_load, Some(Load::Failed(_))), "{tag}: no raw error");
+                assert!(m.logs.iter().any(|l| l.contains(&format!("login expired service={}", service.name()))), "{tag}");
+                // A good check: back on the same details page, read again.
+                m.relogin_check("button", now);
+                settle_auth(&mut m, &srcs, &auth, now);
+                assert_eq!(m.relogin, None, "{tag}");
+                assert_eq!(m.page(), PageKind::Details, "{tag}");
+                let d = m.details.as_ref().unwrap();
+                assert_eq!(d.key, key(service, &t.id), "{tag}");
+                assert_eq!(d.load, Load::Ready, "{tag}");
+                assert_eq!(d.seasons_load, Some(Load::Ready), "{tag}");
+                assert_eq!(d.ep_load, Some(Load::Ready), "{tag}");
+                assert!(m.logs.iter().any(|l| l.contains("relogin reload details")), "{tag}");
+                assert!(m.logs.iter().any(|l| l.contains("relogin ok")), "{tag}");
+            }
+        }
+    }
+
+    /// AC 4: cancel closes the screen and the details page; the home is back, the focus on the
+    /// card that was opened.
+    #[test]
+    fn relogin_on_details_cancel_goes_back() {
+        for service in [ServiceId::Netflix, ServiceId::Disney] {
+            let (srcs, auth) = relogin_once(service, &[("details", 1), ("seasons", 1)]);
+            let (mut m, now) = ready_both(&srcs, &auth);
+            let (row, col, _) = show_of(&m, service);
+            m.click_home(row, col, now);
+            settle_auth(&mut m, &srcs, &auth, now);
+            assert!(m.relogin.is_some());
+            m.relogin_cancel(now);
+            assert_eq!(m.relogin, None);
+            assert_eq!(m.page(), PageKind::Home);
+            assert!(m.details.is_none());
+            assert_eq!((m.home.focus, m.home.rows[row].col), (row, col));
+            assert!(m.logs.iter().any(|l| l.contains("relogin cancel")));
+        }
+    }
+
+    /// AC 5: another error keeps the old "載入失敗" and retry; no screen.
+    #[test]
+    fn details_other_error_keeps_retry() {
+        let (srcs, auth) = relogin_once(ServiceId::Netflix, &[]);
+        let (mut m, now) = ready_both(&srcs, &auth);
+        let (row, col, _) = show_of(&m, ServiceId::Netflix);
+        m.click_home(row, col, now);
+        let (job, pgen) = m.out.iter().find(|(j, _)| matches!(j, Job::Details(_))).cloned().unwrap();
+        m.apply(Done { job, pgen, reply: Reply::Details(Err(CatalogError::Network)) }, now);
+        assert_eq!(m.relogin, None);
+        assert!(matches!(m.details.as_ref().unwrap().load, Load::Failed(_)));
+    }
+
+    /// AC 1, 3: a search that says "not logged in" opens the screen; a good check searches that
+    /// service again and the other group is not touched.
+    #[test]
+    fn relogin_on_search() {
+        for service in [ServiceId::Netflix, ServiceId::Disney] {
+            let (srcs, auth) = relogin_once(service, &[("search", 1)]);
+            let (mut m, now) = ready_both(&srcs, &auth);
+            m.open_search(now);
+            m.search.cols = 5;
+            m.search_edit("Harbor".into(), now);
+            m.tick(now + DEBOUNCE);
+            settle_auth(&mut m, &srcs, &auth, now);
+            let r = m.relogin.clone().expect("screen");
+            assert_eq!((r.service, r.from), (service, ReloginFrom::Search));
+            m.relogin_check("mtime", now);
+            settle_auth(&mut m, &srcs, &auth, now);
+            assert_eq!(m.relogin, None);
+            assert!(m.search.groups.iter().all(|g| g.load == Load::Ready), "{:?}", m.logs);
+            // Cancel leaves the group failed.
+            let (srcs, auth) = relogin_once(service, &[("search", 1)]);
+            let (mut m, now) = ready_both(&srcs, &auth);
+            m.open_search(now);
+            m.search.cols = 5;
+            m.search_edit("Harbor".into(), now);
+            m.tick(now + DEBOUNCE);
+            settle_auth(&mut m, &srcs, &auth, now);
+            m.relogin_cancel(now);
+            assert_eq!(m.page(), PageKind::Search);
+            assert!(m.search.groups.iter().any(|g| g.service == service && matches!(g.load, Load::Failed(_))));
+        }
+    }
+
+    /// Both services say "not logged in" to the search: the screen is for the first; the other
+    /// group fails (not loading for ever). Cancel: no group loads. A good check: the first is
+    /// ready, the other is sent again by F5.
+    #[test]
+    fn relogin_on_search_both_services() {
+        let mk = || {
+            let (s0, a0) = relogin_once(ServiceId::Netflix, &[("search", 1)]);
+            let (s1, _) = relogin_once(ServiceId::Disney, &[("search", 1)]);
+            let srcs = Sources::from([(ServiceId::Netflix, s0[&ServiceId::Netflix].clone()), (ServiceId::Disney, s1[&ServiceId::Disney].clone())]);
+            let (mut m, now) = ready_both(&srcs, &a0);
+            m.open_search(now);
+            m.search.cols = 5;
+            m.search_edit("Harbor".into(), now);
+            m.tick(now + DEBOUNCE);
+            settle_auth(&mut m, &srcs, &a0, now);
+            (m, srcs, a0, now)
+        };
+        let (mut m, _, _, now) = mk();
+        assert_eq!(m.relogin.as_ref().map(|r| r.service), Some(ServiceId::Netflix));
+        // The group of the screen waits under it; the other one failed.
+        assert_eq!(m.search.groups[0].load, Load::Loading);
+        assert!(matches!(m.search.groups[1].load, Load::Failed(_)));
+        m.relogin_cancel(now);
+        assert!(m.search.groups.iter().all(|g| matches!(g.load, Load::Failed(_))));
+        let (mut m, srcs, auth, now) = mk();
+        m.relogin_check("button", now);
+        settle_auth(&mut m, &srcs, &auth, now);
+        assert_eq!(m.relogin, None);
+        assert_eq!(m.search.groups[0].load, Load::Ready);
+        assert!(matches!(m.search.groups[1].load, Load::Failed(_)));
+        m.retry("f5", now);
+        settle_auth(&mut m, &srcs, &auth, now);
+        assert!(m.search.groups.iter().all(|g| g.load == Load::Ready));
+    }
+
+    /// A good re-login clears the failed card details of the service: the card reads again.
+    #[test]
+    fn relogin_ok_clears_failed_card_meta() {
+        let (srcs, auth) = relogin_once(ServiceId::Netflix, &[("details", 1)]);
+        let (mut m, now) = ready_both(&srcs, &auth);
+        let (row, col, t) = show_of(&m, ServiceId::Netflix);
+        let k = key(ServiceId::Netflix, &t.id);
+        m.want_card_details(ServiceId::Netflix, &t.id, now);
+        settle_auth(&mut m, &srcs, &auth, now);
+        assert!(matches!(m.card_meta.get(&k), Some(Meta::Failed)));
+        m.open_relogin(ServiceId::Netflix, None, now);
+        m.relogin_check("button", now);
+        settle_auth(&mut m, &srcs, &auth, now);
+        assert_eq!(m.relogin, None);
+        assert!(!m.card_meta.contains_key(&k));
+        m.want_card_details(ServiceId::Netflix, &t.id, now);
+        settle_auth(&mut m, &srcs, &auth, now);
+        assert!(matches!(m.card_meta.get(&k), Some(Meta::Ready(_))));
+        let _ = (row, col);
+    }
+
+    /// AC 2: the card's background details read says "not logged in": no screen, the card has
+    /// no meta. The screen opens when the details page opens.
+    #[test]
+    fn card_details_not_logged_in_no_screen() {
+        let (srcs, auth) = relogin_once(ServiceId::Netflix, &[("details", 2)]);
+        let (mut m, now) = ready_both(&srcs, &auth);
+        let (row, col, t) = show_of(&m, ServiceId::Netflix);
+        let k = key(ServiceId::Netflix, &t.id);
+        m.want_card_details(ServiceId::Netflix, &t.id, now);
+        settle_auth(&mut m, &srcs, &auth, now);
+        assert_eq!(m.relogin, None);
+        assert!(matches!(m.card_meta.get(&k), Some(Meta::Failed)));
+        assert!(m.logs.iter().any(|l| l.contains("card details login expired")));
+        m.click_home(row, col, now);
+        settle_auth(&mut m, &srcs, &auth, now);
+        assert_eq!(m.relogin.as_ref().map(|r| r.from), Some(ReloginFrom::Details));
     }
 
     /// REQ-MSV-040: a cache not older than 7 days: the section lists the cached titles and is

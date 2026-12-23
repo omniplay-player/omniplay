@@ -4,7 +4,7 @@
 
 ## v0.16.0 範圍
 
-- DEF-EP-UNRELEASED（swe-248，#525，PR #526，決定 157、159、163，REQ-UX-071）：集清單改用網頁版的 GraphQL，還沒上線的集照網頁版顯示。0.15.0 切線後 review PASS，2026-12-24 列入目標任務。改執行檔。
+- DEF-EP-UNRELEASED（swe-248，#525，PR #526，決定 157、159、163，REQ-UX-071）：集清單改用網頁版的 GraphQL，還沒上線的集照網頁版顯示。0.15.0 切線後 review PASS，2026-12-24 列入目標任務。改執行檔。 review PASS 後 lead 加修片尾位置（決定 166），修改後再 review 才合併。
 - 候補（0.15.0 切線前沒有 review PASS，改 0.16.0 候補）：
   - Netflix（決定 163、164）：UX-HOME-REFRESH（REQ-UX-089）、UX-DETAIL-LINKS（Netflix 部分，REQ-UX-087）、UX-DETAIL-ANIM（REQ-UX-088，排在 UX-DETAIL-LINKS 之後）。
   - 工具：TD-HOOK-GUARD-FOLLOWUP（含決定 165 的第 4、5 項）、TD-ROLES-FILE-HARDEN（home）。

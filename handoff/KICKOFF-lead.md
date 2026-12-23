@@ -2983,3 +2983,14 @@ design-239 查到：卡片展開時讀的是 `current` 節點（決定 112），
 5. X1-windows-play（Netflix 的 manifest、license）仍等 T1-E、T3-P。
 6. 名額：上限 2 個不變。本機 swe-244（UX-MYLIST-NF，剛開始）先暫停，名額給 home。順序：X1-WIN-UI-FAKE → X1-WIN-PLAY-TEST → X1-windows-ui → X1-WIN-PKG。TD-ROLES-FILE-HARDEN、TD-HOOK-REPO-NAME 排在 X1-WIN-UI-FAKE 之後，由 win-lead 依名額穿插。
 7. 硬界線不變：加密內容只走平台受保護管線；解碼後畫面與解密後音訊不離開程序；測試內容以外不播。
+
+## 161. T1-E 的事件與登出規則（2026-12-24）
+
+1. 事件：win-lead 23:14:30 在 home 按了 Netflix 播放，當時 home 沒有租約票（#463 自述）。
+   - 原因：lead 22:45 用本機格式發租約（`grant` 沒有 `--machine home`），之後又在 23:07 重發同樣格式，並寫「租約重發到 23:48」。win-lead 按播放前沒有重查 home 的 `nflease.py status`。
+   - 改正：發給 home 的租約一律用 `nflease.py grant <TaskID> <home pane> --machine home`。win-lead 按播放前必查 home 的 `nflease.py status` 有票。lead 不再用文字說「租約已發」代替票。
+   - 影響：播放失敗（D7701-1003），沒有 license 請求。下次 Linux 播放確認沒有 E123。
+2. 登出：網頁觀察與 T1-E 收尾時不登出 Netflix。只關視窗、刪除暫時 profile。
+   - 依據（[推論]，2 次時間相符）：win-lead 23:15 導向 `/SignOut`，本機 omniplay 約 23:16 起 not logged in；使用者 23:48 說「退出了」，本機 23:49 起 HTTP 401。
+   - 規則寫進 `handoff/NETFLIX-SESSION.md`（lead 之後補）。qa 與 win-lead 立即照做。
+3. win-lead 23:18 的提議（不用租約、不連 Netflix，在暫時 profile 查 PlayReady 的能力條件）：同意，前景閒置時做。

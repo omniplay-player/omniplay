@@ -44,3 +44,11 @@
 - 環境變數的值不檢查格式。例如含換行的值也會直接當成 pane id。設定檔的值有檢查（`isprintable`）。環境變數由使用者自己設，影響小，不擋。
 - win-lead 自己觸發 `ask_guard` 時，問題會送回自己的 pane（review 備註）。
 - `stop_guard` 通知 lead 的對象沒有改，不在本任務的範圍。
+
+## v0.13.0-rc.1
+
+- **版本：** v0.13.0-rc.1（`e17f1cf9`）
+- 在 `release/v0.13.0` 的暫時 worktree 執行 `tools/hooks/test_hooks_io.py`（15 個）與 `test_display_guard.py`（65 個），都 OK。
+- main CI（run 51375040181）：linux 與 windows 的 2 個 hook 測試都 OK。
+- Windows（home）的實測由 win-lead 確認。
+- 判定：PASS（Linux）。

@@ -15,3 +15,9 @@
 | 另 1 個 issue（#474） | — | 3 個留言，和 `gh` 的數量相同 | PASS |
 | 測試 | — | `test_issue.py` 21 個 OK。新的 3 個 `view` 測試在合併前的程式失敗 | PASS |
 | 家目錄路徑檢查 | — | `view` 只讀，不送出內容。`comment`、`pr` 的檢查沒有改 | PASS |
+
+## v0.13.0-rc.1
+
+- **版本：** v0.13.0-rc.1（`e17f1cf9`）
+- 在 `release/v0.13.0` 的暫時 worktree 執行 `tools/issue.py view 486`，導向檔案：有標頭與內文，留言 7 個（之後新增了留言）。
+- 判定：PASS。

@@ -22,3 +22,10 @@
 
 - Windows（home）清掉 `PYTHONUTF8` 後的結果。
 - PR #501 的 CI 沒有跑 Python 測試，因為分支早於 TD-WIN-CI-IMPL。合併後的 main CI 在寫報告時還在跑。
+
+## v0.13.0-rc.1
+
+- **版本：** v0.13.0-rc.1（`e17f1cf9`）
+- 在 `release/v0.13.0` 的暫時 worktree 執行 8 個測試檔，都 OK：`test_agent_close` 3、`test_agent_tab` 15、`test_issue` 21、`test_nflease` 48、`test_patrol` 26、`test_release` 29、`test_display_guard` 65、`test_hooks_io` 15。
+- main CI（run 51375040181）：windows job 的 Python 7 個檔都 OK（含 `test_agent_close`、`test_patrol`、`test_nflease`）。
+- 判定：PASS（Linux 與 CI 的 windows job）。home 的實測由 win-lead 確認。

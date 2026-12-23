@@ -25,3 +25,10 @@
 ## 沒有驗證的項目
 
 - 用真的 herdr 開 tab。Linux 與 home 都沒有在合併後執行。下次 lead 開 swe 或 review tab 時，就會用到這個程式。
+
+## v0.13.0-rc.1
+
+- **版本：** v0.13.0-rc.1（`e17f1cf9`）
+- 在 `release/v0.13.0` 的暫時 worktree 執行 `tools/test_agent_tab.py`：`Ran 15 tests`，`OK`。
+- main CI（run 51375040181，`e17f1cf9`）：linux 與 windows 的 `test_agent_tab.py` 都是 15 個，OK。
+- 判定：PASS。

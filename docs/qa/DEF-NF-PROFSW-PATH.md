@@ -26,3 +26,9 @@
 - [推論] 新端點的回應格式和舊的不同，沒有 `status: success`。NF-OBS-PROFSW 沒有讀回應本文。
 - 下一步：在網頁版讀新端點回應的鍵名，與 `status` 的值。00:09 我在 9336 開始讀，但 9336 的 Chrome 在那時停止了，沒有讀到。需要 lead 重開 9336 與 1 次租約。
 - 使用者的設定：這 2 次執行把 Netflix 記住的設定檔寫成 #2（`remembered in services.json`）。
+
+## v0.13.0-rc.1
+
+- **版本：** v0.13.0-rc.1（`e17f1cf9`）
+- rc.1 的程式和上面 2 次測試的 `ccebc4ae` 相同（切線在它之後）。結果相同：FAIL。
+- 原因見 `docs/qa/NF-OBS-PROFSW.md` 的 NF-OBS-PROFSW2 節：新端點的回應沒有 `status`，切換靠 Set-Cookie。等 rc.2 的修正。

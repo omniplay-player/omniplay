@@ -22,3 +22,12 @@
 - 使用 `bash` 迴圈，不是 PowerShell，所以每個檔的結束碼都有檢查。
 - windows job 的 `cargo test` 在上傳 exe 之後執行，測試失敗時仍然留下 exe。
 - PR #501（TD-WIN-TOOLFIX）的分支早於本任務，它的 CI 沒有這 2 個新步驟。2 個 PR 合併後的 main CI 在寫報告時還在跑。
+
+## v0.13.0-rc.1
+
+- **版本：** v0.13.0-rc.1（`e17f1cf9`）
+- `release/v0.13.0` 的 `build.yml`：linux job 有 2 次 `cargo test` 與「Python tool tests」，windows job 有 `cargo test --release --locked` 與「Python tool tests」。
+- main CI（run 51375040181，`e17f1cf9`，success）：
+  - linux：`cargo test` 1132 passed（release 與 debug 各 1 次），Python 8 個檔都 OK。
+  - windows：`cargo test` 1048 passed，Python 7 個檔都 OK，沒有 `test_release.py`。
+- 判定：PASS。

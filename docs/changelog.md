@@ -2,6 +2,33 @@
 
 各版本的變更紀錄。每一版的段落在出版正式版前由 pm 寫入，格式見 `docs/workflow/release.md`。
 
+## v0.14.0
+
+Netflix 的片子可以加入與移出「我的清單」。Netflix 卡片展開的內容照網頁版。Windows 的工具與 hook 修正。
+
+### 選片畫面
+
+- Netflix 的詳細頁有「＋」，可以把片子加入或移出「我的清單」。首頁的清單排即時更新（UX-MYLIST-NF）。
+- Netflix 卡片展開照網頁版：第 1 行是種類、分級、季數或片長，第 2 行是 3 個類型，沒有介紹。有進度的影集顯示目前的集與進度。資料來自展開時讀的詳細資料（UX-HOVERCARD-NF）。
+
+### 開發工具
+
+- CI 的 linux job 取完整的 git 歷史，2 個相容性測試不再略過。`patrol.py` 在 Windows 停用卡住測試的檢查並印出原因。hook 與 `nflease.py` 認 `NF_ROLES_FILE`（TD-WIN-TOOLFIX2）。
+- hook 不再把 `gh` 的 repo 參數當成播放指令擋下。沒有 `headless.sh` 字首而真的執行播放器時仍然擋下（TD-HOOK-REPO-NAME）。
+
+### 未驗證的項目
+
+本版沒有實測這些項目，不擋正式版：
+
+- Netflix 卡片展開用實際資料的結果。本版只用假資料。
+- 預覽卡上的「我的清單」按鈕，與有 `trackId` 的片子。
+- Windows 實機上執行 `patrol.py`、hook 與 `nflease.py`，與 PowerShell 的 here-string。
+
+### 已知問題
+
+- Netflix 卡片展開的種類文字寫「影集」，網頁版寫「節目」（UX-KIND-LABEL-NF，0.15.0）。
+- hook 用 heredoc 寫檔時，內文同時有播放器名稱與 play 仍會擋下（TD-HOOK-GUARD-FOLLOWUP）。
+
 ## v0.13.0
 
 Netflix 的設定檔切換改用網頁版的新路徑，重新登入後可以切換。詳細頁遇到登入失效時開重新登入畫面。直向滾輪 1 格捲得比較遠、比較快停下。Windows 上的工具、測試與 CI 修正。

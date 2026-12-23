@@ -436,6 +436,10 @@ def scan(cmd, depth=0):
             window, lease = window or w, lease | uncovered(l, under_lease(toks[:i]))
         if not strict and not no_exec(toks) and OTHER_GUI.search(" ".join(toks)):
             window = True
+        if not strict and first_word(toks) == "git":  # git is NO_EXEC, but a pager, alias or -c runs a command
+            rest = toks[[t.rsplit("/", 1)[-1] for t in toks].index("git") + 1:]
+            if git_runs(rest) and NAME.search(" ".join(git_args(rest))):
+                window, lease = True, lease | {ANY}
         inv = invocation(toks, strict)
         if inv:
             before = toks[:inv[2]]
@@ -488,6 +492,27 @@ GIT_TEXT = {"-m", "--message", "--grep", "--author", "-S", "-G", "-e"}
 # git words that run a command they are given (also -c / --config-env: alias.x=!cmd, core.pager).
 GIT_RUN = {"bisect", "foreach", "difftool", "mergetool", "filter-branch", "rebase", "-x", "--exec", "--ext-diff",
            "-c", "--config-env"}
+PAGER_LONG = "--open-files-in-pager"
+
+
+def git_args(args):
+    """git's arguments without the text value of a GIT_TEXT option. A word that starts with - is no value:
+    -G, -e, -m, -S are also flags (`git grep -G -O<pager>`)."""
+    return [a for prev, a in zip(["", *args], args) if not (prev in GIT_TEXT and not a.startswith("-"))]
+
+
+def git_runs(args):
+    """True when git's arguments may run a command they are given (Linux `scan` and Windows `ps_harmless`):
+    GIT_RUN, an alias `!cmd`, --config-env, the pager option -O also in a group of short options (-iO<cmd>),
+    --open-files-in-pager and its abbreviations (--open, --op=<cmd>)."""
+    for a in git_args(args):
+        name = a.split("=", 1)[0]
+        if (a in GIT_RUN or a.startswith(("!", "--config-env")) or re.match(r"-[A-Za-z]*O", a)
+                or (len(name) >= 4 and PAGER_LONG.startswith(name))):
+            return True
+    return False
+
+
 CARGO_PLAIN = {"build", "b", "check", "c", "test", "t", "clippy", "fmt", "doc", "tree", "metadata"}
 SCRIPT_FILE = re.compile(r"\.(ps1|psm1|bat|cmd|vbs|js|sh|py)[. ]*$", re.I)
 QUOTES = str.maketrans("\u2018\u2019\u201a\u201b\u201c\u201d\u201e", chr(39) * 4 + chr(34) * 3)
@@ -669,7 +694,8 @@ def ps_mentions(cmd):
     joined by quotes or a backtick (omni''play), or as the value of a short option (git grep -O<P>)."""
     text = cmd.translate(QUOTES)
     texts = (text, re.sub(r"[`'\"]", "", text))
-    return any(WIN_PLAYER.search(u) for t in texts for u in (t, re.sub(r"(?<![\w-])-\w", " ", t)))
+    glued = r"(?<![\w-])-[A-Za-z]*(?=omniplay|nfview|nfplay)"  # -O<P>, -lO<P>: the short options go
+    return any(WIN_PLAYER.search(u) for t in texts for u in (t, re.sub(glued, " ", t, flags=re.I)))
 
 
 def ps_plain(cmd):
@@ -748,14 +774,8 @@ def ps_harmless(words):
     if first.quoted or re.search(r"[\\/$*?]", first):
         return False
     base = first.lower().removesuffix(".exe")
-    if base == "git":  # quoted words too (TD-HOOKS-PS-EDGE); only the value of a GIT_TEXT option is text
-        for prev, a in zip(["", *args], args):
-            if prev in GIT_TEXT and not a.startswith("-"):  # -G, -e, -m, -S are also flags: `-G -O<pager>`
-                continue
-            if (a in GIT_RUN or a.startswith(("!", "-O", "--open-files-in-pager", "--config-env"))
-                    or (a.quoted and ps_mentions(a))):
-                return False
-        return True
+    if base == "git":  # quoted words too (TD-HOOKS-PS-EDGE)
+        return not git_runs(args) and not any(a.quoted and ps_mentions(a) for a in git_args(args))
     if base == "gh":
         return args[:1] not in (["alias"], ["extension"])
     if base == "cargo":
@@ -933,11 +953,12 @@ def main():
     if is_coordinator(inp):
         return
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
-    cmd = inp.get("tool_input", {}).get("command", "")
+    cmd = None
     try:
+        cmd = inp.get("tool_input", {}).get("command", "")
         d = decide(cmd, inp.get("cwd", ""), root, inp.get("tool_name", "Bash"))
     except Exception as e:  # an exit code other than 0 and 2 would allow the command
-        if not RISKY.search(re.sub(r"[`'\"\\]", "", str(cmd))):
+        if not RISKY.search(re.sub(r"[`'\"\\]", "", str(inp if cmd is None else cmd))):
             return  # a hook error must not stop all work
         print(f"display_guard：hook 內部錯誤，從嚴擋下（{type(e).__name__}）。", file=sys.stderr)
         sys.exit(2)

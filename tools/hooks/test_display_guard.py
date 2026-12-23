@@ -149,6 +149,17 @@ class EdgeLinux(unittest.TestCase):
         self.assertEqual(kind("git status\romniplay test-play 20"), "display")
         self.assertEqual(kind("git status\r\nls"), "allow")
 
+    def test_git_pager(self):
+        """PR #472 review 2: the git checks of Windows (`git_runs`) on Linux too."""
+        for c in ["git grep -O'omniplay play 1' x", "git grep -iOomniplay x", "git grep --open='nfview browse' x",
+                  "git -c 'alias.x=!omniplay play 1' x"]:
+            with self.subTest(cmd=c):
+                self.assertNotEqual(kind(c), "allow")
+        for c in ["git grep -n omniplay -- src", "git -c core.quotepath=off log -1", "git rebase origin/main",
+                  "git commit -m 'omniplay play 1 -O x' -- f"]:
+            with self.subTest(cmd=c):
+                self.assertEqual(kind(c), "allow")
+
 
 class Substitution(unittest.TestCase):
     """$(...) in double quotes with headless.sh inside it: only the window rule, which the prefix meets."""
@@ -708,7 +719,8 @@ class Windows(unittest.TestCase):
         self.check(["git status\rcargo build -p omniplay"], "allow", ("PowerShell",))
 
     def test_git_quoted_args(self):
-        self.check(["git grep -G -O'omniplay play 1' x", 'git grep -G "-Oomniplay play 1" x',  # PR #472 review
+        self.check(["git grep -iO'omniplay play 1' x", "git grep -lOomniplay x", "git grep -nO'omniplay' x",  # review 2
+                    "git grep -G -O'omniplay play 1' x", 'git grep -G "-Oomniplay play 1" x',  # PR #472 review
                     "git -c 'alias.x=!omniplay play 1' x", 'git "-c" "core.pager=omniplay play 1" log',
                     "git 'bisect' run .\\omniplay.exe", "git rebase '-x' 'omniplay play 1'",
                     "git log 'omniplay play 1'", "git --config-env 'alias.x=E' x omniplay",

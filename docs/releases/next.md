@@ -11,6 +11,7 @@
 - 候補（0.18.0 切線前沒有 review PASS，改 0.19.0 候補）：
   - 字幕：TD-VTT-TSMAP-LOG（home，#540，REQ-PLAY-053）。合併後 qa 量 Q-VTT-TSMAP。改執行檔。
   - 播放：TD-NF-MANIFEST-LOG（swe，lead 派工）：manifest log 印片頭欄位與 `audioTrackId` 的鍵名和型別。UX-SKIP-NF 的前提。改執行檔。
+  - 工具：TD-HOOK-RM-VAR（swe-257，#551，決定 177）：`rm` 變數路徑的 hook。只有工具。
   - 工具：TD-HOOK-GUARD-FOLLOWUP（home，#532，含決定 165）。
   - Windows app（決定 160，home）：X1-windows-play（In Progress）、X1-windows-ui（前提滿足）→ X1-WIN-PKG。
   - Netflix：UX-REMIND（design-256，#549，REQ-UX-082，決定 175）：還沒上線的片的鈴鐺。persisted query id 等 OBS-BATCH-1。改執行檔。

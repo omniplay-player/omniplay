@@ -1,6 +1,15 @@
-**版本：** 0.10.0
-**目標任務：** DEF-EPISODE-ROW-STALE TD-USAGE-DSN-PROGRESS UX-WIN-CDM-ERROR X1-WIN-SL3000
+**版本：** 0.11.0
+**目標任務：** TD-ISSUE-WINPATH
 **排除：** —
+
+## v0.11.0 範圍
+
+home 寫 GitHub 的安全檢查與 hook。
+
+- TD-ISSUE-WINPATH（swe-234，#466，PR #467）：`issue.py` 擋 Windows 的家目錄路徑。0.10.0 切線後列入目標任務。
+- 候補：DEF-WIN-HOOKS（#465，高優先）、DEF-WIN-TEST-LOGO（#462）、UX-DETAIL-WEBTEXT-NF（沒有派工）。切線前 review PASS 時列入目標任務。不擋切線。
+- X1 線：DEF-WIN-HOOKS → 重做 X1-WIN-T1E（記到 PlayReady，#463）→ X1-WIN-T3P → X1-windows-play。實測任務不列版本。
+- 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.10.0 promote 再切。
 
 ## v0.10.0 範圍
 
@@ -11,7 +20,7 @@ Disney+ 集名列看完後換成下一集，使用說明的 Disney+ 進度，Win
 - X1-WIN-SL3000（home 的 swe-300，#461，PR #464）：切線前 review PASS，列入目標任務。mfprobe 的 SL3000 只驗影像（`--no-audio`，win-lead 決定 D）。
 - 候補：UX-DETAIL-WEBTEXT-NF（0.9.0 候補，沒有派工）。切線前 review PASS 時列入目標任務。不擋切線。
 - X1 線：home 的 T0 → X1-WIN-SL3000 → 重做 X1-WIN-T1E（記到 PlayReady）→ X1-WIN-T3P → X1-windows-play。實測與調查任務不列版本。
-- 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.9.0 promote 再切。
+- 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.9.0 promote 再切。2026-12-23 切線（main `0549f868`）。
 
 ## v0.9.0 範圍
 
@@ -99,6 +108,7 @@ Disney+ 集名列看完後換成下一集，使用說明的 Disney+ 進度，Win
 | 0.7.0 | `release/v0.7.0` @ main `db917099` | UX-CONTEXT-MENU-BROWSE UX-CONTEXT-MENU-PLAYER UX-DETAIL-FILL UX-TRAILER-BTN DEF-BROWSE-SIGTERM DEF-PLAY-SIGTERM-HIDDEN UX-DETAIL-FILL-NF UX-DETAIL-SIMILAR UX-DETAIL-COLLECTION UX-DETAIL-EPROWS UX-FLICK-SNAP DEF-TRAILER-NOID DEF-SIMILAR-IDS UX-DETAIL-COLLECTION-NF DEF-TRAILER-MANIFEST UX-TRAILER-LIST DEF-DETAIL-RIGHTCOL-NF UX-DETAIL-WEBTEXT DEF-PAUSE-EXPIRE | 正式版 `v0.7.0`（`db917099`，同 v0.7.0-rc.1，2026-12-22），https://github.com/wusung/omniplay/releases/tag/v0.7.0。promote 檢查 19 個任務，都已判定 Done。驗收計畫 `handoff/RC-v0.7.0-pm.md` |
 | 0.8.0 | `release/v0.8.0` @ main `9c0ecc6a` | UX-DETAIL-HERO UX-DETAIL-FOCUS UX-DETAIL-KEYNAV DEF-FLING-CLICK DSN-PROGRESS-READ UX-TRAILER-DSN X1-windows-build X1-windows-mfprobe DEF-LEASE-SVC-GUARD | 正式版 `v0.8.0`（`9c0ecc6a`，同 v0.8.0-rc.1，2026-12-23），https://github.com/wusung/omniplay/releases/tag/v0.8.0。promote 檢查 9 個任務，都已判定 Done。驗收計畫 `handoff/RC-v0.8.0-pm.md` |
 | 0.9.0 | `release/v0.9.0` @ main `bda335d7` | UX-DETAIL-CLOSE-SCROLL DEF-COLLECTION-IMG DEF-DSN-EPISODE-ROW | 正式版 `v0.9.0`（`bda335d7`，同 v0.9.0-rc.1，2026-12-23），https://github.com/wusung/omniplay/releases/tag/v0.9.0。promote 檢查 3 個任務，都已判定 Done。驗收計畫 `handoff/RC-v0.9.0-pm.md` |
+| 0.10.0 | `release/v0.10.0` @ main `0549f868` | DEF-EPISODE-ROW-STALE TD-USAGE-DSN-PROGRESS UX-WIN-CDM-ERROR X1-WIN-SL3000 | `v0.10.0-rc.1`（2026-12-23，`docs/releases/v0.10.0-rc.1.md`，report 4832b549，1133 passed），https://github.com/wusung/omniplay/releases/tag/v0.10.0-rc.1。promote 檢查本列 4 個任務。3 個已 Done，X1-WIN-SL3000 等 qa。驗收計畫 `handoff/RC-v0.10.0-pm.md` |
 
 - promote 條件：rc 的每個任務都有寫明 `**版本：** <rc>` 的 qa 報告，backlog 狀態是 Done 或 Redo，changelog 有該版段落。main 上的 qa 報告不算。
 - promote 順序：`release.py` 要求舊版號線先出正式版。

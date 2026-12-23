@@ -5,8 +5,9 @@
 ## v0.13.0 範圍
 
 - TD-AGENTTAB-CP950（#492，PR #493）、TD-HOOKS-HOME-NOTIFY（#494，PR #495）：home，切線前 review PASS，CI 通過，列入目標任務（lead 決定 155（c7cb2aa4，`wt/lead-build/home-155-pm-sa.md`，2026-12-23））。
-- 候補（0.12.0 切線前沒有 review PASS，改 0.13.0 候補）：DEF-WHEEL-SLOW（等 NF-OBS-12E16 第 9 項）。UX-HOME-REFRESH（2026-12-23 登錄，等 NF-OBS-REFRESH 與 REQ）、UX-DETAIL-LINKS（2026-12-23 登錄，等 NF-OBS-LINKS 與 REQ）、UX-DETAIL-ANIM（2026-12-23 登錄，等 NF-OBS-LINKS 的 A 節與 REQ）。切線前 review PASS 時列入目標任務。不擋切線。
+- 候補（0.12.0 切線前沒有 review PASS，改 0.13.0 候補）：DEF-WHEEL-SLOW（前提已滿足，決定 157，等 sa 改 REQ-UX-068、069 後派工）。UX-HOME-REFRESH（2026-12-23 登錄，等 NF-OBS-REFRESH 與 REQ）、UX-DETAIL-LINKS（2026-12-23 登錄，等 NF-OBS-LINKS 與 REQ）、UX-DETAIL-ANIM（2026-12-23 登錄，等 NF-OBS-LINKS 的 A 節與 REQ）。切線前 review PASS 時列入目標任務。不擋切線。
 - TD-WIN-CI-IMPL（#498，PR #499）、TD-WIN-TOOLFIX（#500，PR #501）：home，切線前 review PASS，CI 通過，列入目標任務（lead `wt/lead-build/home-toolfix-pm.md`，2026-12-23）。合併順序：#499，再 #501。TD-ISSUE-VIEW-BODY（#486）由 PR #501 一起修好，列入目標任務，和 TD-WIN-TOOLFIX 一起判定。
+- 候補（決定 157，本機）：DEF-EP-UNRELEASED（併入 UX-STYLE-DETAIL 剩下的部分，UX-STYLE-DETAIL 取消）、UX-MYLIST-NF、UX-HOVERCARD-NF（等 sa 改 REQ-UX-004）。派工順序：DEF-WHEEL-SLOW、DEF-EP-UNRELEASED、UX-MYLIST-NF、UX-HOVERCARD-NF。切線前 review PASS 時列入目標任務。不擋切線。
 - 候補（home）：TD-WIN-TOOLFIX2（#500 win-lead 建議的 3 項，排在 TD-WIN-TOOLFIX 之後）。切線前 review PASS 時列入目標任務。不擋切線。
 - DEF-NF-PROFSW-PATH（緊急，使用者被擋）：Netflix 設定檔切換改用網頁版的新路徑。改執行檔。2026-12-23 列入目標任務（lead `wt/lead-build/profsw-pm.md`，2026-12-23），review PASS 後立刻合併。
 - DEF-RELOGIN-DETAIL（#502，PR #505，改執行檔）：切線前 review PASS，2026-12-23 列入目標任務。原為候補（2026-12-23 登錄，使用者回報，詳細頁遇到登入失效時沒有重新登入畫面，REQ-MSV-041、042）。review PASS 時列入目標任務，0.13.0 等它列入後切線。

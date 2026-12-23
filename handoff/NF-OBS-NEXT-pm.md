@@ -8,12 +8,12 @@
 |---|---|---|---|
 | 1 | 展開卡片的鈴鐺按鈕：用途與出現條件 | `handoff/USER-UX-HOVERCARD.md` lead 意見第 3 點 | sa（REQ-UX-004） |
 | 2 | 展開卡片放大後的寬、高與位置，排的兩端怎麼處理 | 同上 | sa（REQ-UX-004、REQ-STY-005） |
-| 3 | 沒有進度的片子，展開卡片顯示什麼 | 同上 | sa（REQ-UX-004） |
+| 3 | 沒有進度的片子，展開卡片顯示什麼 | 同上 | sa（REQ-UX-004） 2026-12-23 NF-OBS-12E16 做完（`docs/qa/NF-OBS-12E16.md`，決定 157）。 |
 | 4 | 「本日台灣 Top 10」排：排的 `context` 與畫面上有沒有大的排名數字 | `handoff/USER-UX-HOMEDIFF.md` 第 7 項 | sa（REQ-UX-005），lead |
 | 5 | 季選單的樣式與內容（用有 2 季以上的影集） | lead 決定 110 第 4 點、REQ-STY-007 | sa（REQ-UX-013、023） |
 | 8 | 詳細頁集清單的列：相鄰 2 列之間有沒有分隔線。記錄每列的 `border-top`、`border-bottom`（粗細、顏色）或分隔元素的高度與顏色。1 季與多季的影集各記 1 部 | lead（USER-UX-DETAILDIFF 新項目 1，UX-OBS-3 沒有紀錄） | sa，寫進 REQ-STY-007 |
-| 9 | 捲動的動畫時間：排的箭頭滑動 1 頁的時間、直向滾輪 1 格的捲動時間、直向滾輪 1 格的捲動量（px，lead 決定 129 加，2026-12-20）。不用播放 | REQ-UX-068（UX-SMOOTH-SCROLL、DEF-WHEEL-SMOOTH） | sa、designer（REQ-UX-068 的暫定值） |
-| 12 | 還沒上線的集：網頁版詳細頁的選集清單怎麼顯示（顏色或透明度、上線日期的文字格式、能不能點選，點選時的反應）。集資料回應中 `availability` 的欄位名稱與型別。只記數值、欄位名稱與文字格式，不截圖，不點還沒上線的集。細項 12a～12f 照 `handoff/UX-UNRELEASED-sa.md`。12e 是 DEF-EP-UNRELEASED 的派工前提，先做 | `handoff/USER-UX-UNRELEASED.md`、REQ-UX-071（DEF-EP-UNRELEASED） | sa，lead |
+| 9 | 捲動的動畫時間：排的箭頭滑動 1 頁的時間、直向滾輪 1 格的捲動時間、直向滾輪 1 格的捲動量（px，lead 決定 129 加，2026-12-20）。不用播放 | REQ-UX-068（UX-SMOOTH-SCROLL、DEF-WHEEL-SMOOTH） | sa、designer（REQ-UX-068 的暫定值） 2026-12-23 NF-OBS-12E16 做完（`docs/qa/NF-OBS-12E16.md`，決定 157）。 |
+| 12 | 還沒上線的集：網頁版詳細頁的選集清單怎麼顯示（顏色或透明度、上線日期的文字格式、能不能點選，點選時的反應）。集資料回應中 `availability` 的欄位名稱與型別。只記數值、欄位名稱與文字格式，不截圖，不點還沒上線的集。細項 12a～12f 照 `handoff/UX-UNRELEASED-sa.md`。12e 是 DEF-EP-UNRELEASED 的派工前提，先做 | `handoff/USER-UX-UNRELEASED.md`、REQ-UX-071（DEF-EP-UNRELEASED） | sa，lead 2026-12-23 NF-OBS-12E16 做完（`docs/qa/NF-OBS-12E16.md`，決定 157）。 |
 | 13 | 同第 12 項，改用 Disney+ 網頁版：有沒有還沒上線的集，用哪個欄位判斷。用 Disney+ 帳號，不用 Netflix 租約，可以另外做 | 同上 | sa，lead |
 | 17 | 展開卡片的 HD 標記：資料來自哪個請求（Falcor 的 `delivery`、GraphQL 的某個欄位，或展開時另外的請求），記錄請求的種類與欄位名稱、型別。不記值 | `wt/lead-build/hd-badge-sa.md`（REQ-STY-005） | lead，sa。找到來源後 pm 另開任務；要另加請求時由 lead 決定 |
 | 27 | 首頁 Pinot 請求的結構（O6）：(1) `FetchMoreSections` 請求的 `variables` 全文，含 `imageParamsFor*` 的名稱與值。(2) 回應中 1 個區塊的結構：欄位名稱與 `__typename`，加上 cursor、`pageInfo`、`loggingData` 的欄位名稱。(3) `/browse` 內嵌快取中 1 個 `sections` 的鍵名，與 1 個 edge 的欄位名稱。(4) 「我的清單」排用區塊的哪個欄位或 listener 辨認。只記欄位名稱、數值常數與 `__typename`。`variables` 中有帳號 id 或 token 時，只記鍵名。2026-12-18 (4) 已做（`docs/qa/DEF-NF-PINOT-NOCACHE.md`）：型別欄位分不出「我的清單」排。第 27 項全部做完 | `wt/lead-build/pinot-o6-pm.md`（TD-NF-HOME-PINOT，issue #350） | lead，swe。結果和 swe 的推測不符時，pm 另登錄小任務。2026-12-18 qa 做了 (1)、(2)（`docs/qa/TD-NF-HOME-PINOT.md`），(3)、(4) 還沒做，是 DEF-NF-PINOT-NOCACHE 的前提。(3) 也比對帶參數的鍵名（例如 `sections(...)`） |
@@ -62,7 +62,7 @@
 | 11 | 開始播放時的載入畫面：是不是全畫面、底色、轉圈圖示的大小、位置與顏色、有沒有片名、返回鍵與文字、到播放畫面出現的時間。換下一集時有沒有同樣的畫面。只記數值，不截圖。細項 11a～11i 照 `handoff/UX-LOADING-sa.md`。2026-12-18 沒做：權限檢查擋下 qa 在網頁版播正片，等使用者決定（允許 qa、使用者自己看、先不做） | `handoff/USER-UX-LOADING.md`、REQ-UX-070（UX-LOADING） |
 | 14 | 換下一集時的音軌與字幕：在第 1 集把音軌換成不是預設的語言、開 1 種字幕，讓它自動換到下一集。記錄下一集開始時選到的音軌語言、字幕語言與開關。只記語言代碼。細項 14a～14e 照 `handoff/NEXT-AUDIO-sa.md` | `handoff/USER-NEXT-AUDIO.md`、REQ-PLAY-063（PLAY-NEXT-AUDIO 的字幕部分） |
 | 15 | 片頭的位置：播 1 部有片頭的影集，網頁版有沒有「跳過片頭」按鈕，出現與消失的時間。manifest 或其他回應中片頭區段的欄位名稱與型別（`docs/ux-flow/research.md` 第 7 節第 1、2 項：manifest 有沒有片頭位置、「略過介紹」對應什麼區段）。Disney+ 同樣的項目用 Disney+ 帳號另外做。只記欄位名稱、型別與時間 | `docs/ux-flow/research.md` 第 1、7 節（UX-SKIP-NF） |
-| 16 | 我的清單的寫入：網頁版加入與移出我的清單時，`AddToPlaylist`、`RemoveFromPlaylist` 的 persistedQuery `id` 與版本、`entityId` 的格式、`trackId` 和哪個回應的欄位相同。會改帳號資料：只用原本不在清單的片，做完移除。不用播放 | `docs/ux-flow/research.md` 第 7 節第 8 項（UX-MYLIST-NF） |
+| 16 | 我的清單的寫入：網頁版加入與移出我的清單時，`AddToPlaylist`、`RemoveFromPlaylist` 的 persistedQuery `id` 與版本、`entityId` 的格式、`trackId` 和哪個回應的欄位相同。會改帳號資料：只用原本不在清單的片，做完移除。不用播放 | `docs/ux-flow/research.md` 第 7 節第 8 項（UX-MYLIST-NF） 2026-12-23 NF-OBS-12E16 做完（`docs/qa/NF-OBS-12E16.md`，決定 157）。 |
 | 29 | Netflix 開始播放時的預設音軌：(a) manifest 的音軌相關欄位（例如 `defaultTrackOrderList`、`isNative`），每條軌的語言代碼與順序，只記欄位名稱與語言代碼。(b) 網頁版第 1 次播 1 部片時選到的音軌，和設定檔語言設定的關係。(c) 把 1 部片換成不是預設的音軌，離開後從詳細頁重播：同一部片與另一部片的預設音軌各是什麼（服務端有沒有記住每部片或設定檔的選擇）。每部播 10 秒以內，每播完 1 部確認 license 已釋放 | `handoff/USER-AUDIO-DEFAULT.md`（NF-AUDIO-PREF），結果給 sa、lead |
 | 45 | 網頁版換音軌後的下一個 `event/1`：`audioTrackId` 是不是新音軌的 `new_track_id`。只記鍵名與「是或否」，不記值。網頁版播放，每部 10 秒以內，播完確認 license 已釋放，結束前把音軌換回原本的預設 | `wt/lead-build/audio-pref-obs-pm.md`（lead，issue #389，2026-12-19） (a) | lead，sa（NF-AUDIO-PREF 的後續；NF-AUDIO-PREF 不等這項） |
 | 46 | 網頁版換音軌的當下：有沒有送 `event/1` 以外的請求（例如設定檔偏好的請求）。有的話，記端點與鍵名。和第 45 項同一次播放 | `wt/lead-build/audio-pref-obs-pm.md`（lead，issue #389，2026-12-19） (b) | lead，sa（NF-AUDIO-PREF 的後續；NF-AUDIO-PREF 不等這項） |

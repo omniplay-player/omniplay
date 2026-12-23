@@ -3147,3 +3147,13 @@ win-lead #463（05:36～05:37，home，main 055ec553）：1 次 license 請求�
 2. `GetBrowsePage` 的 `variables` 補網頁版有、omniplay 少的 2 個鍵：`channelsCardV2Enabled`、`options`，值照觀察報告。
 3. 右欄與「關於」區塊的節目性質只顯示 `isMood` 是 true 的項目（觀察：個數相符，沒有逐項對照 id）。
 4. 修正任務 DEF-GENRE-CATEGORYID，合併到 main 後 pick 到 `release/v0.18.0`。UX-NAV-GENRE（#545）用同一個函式。
+
+**決定 175：UX-REMIND 的請求值與「還沒上線」的判斷（2026-12-24，REQ-UX-082）**
+
+來源：`docs/qa/NF-OBS-1219.md` 第 38 項（只記鍵名），`docs/qa/DEF-BILLBOARD-UNAVAILABLE.md`（`isPlayable` false 的片在網頁版有「提醒我」）。
+
+1. `variables` 的值和加入清單（`list_body`）相同：`enableEntityCapabilityStates` false，`entityId` 是 `"Video:<id>"`，`trackId` 是詳細資料的 track id 字串，沒有時送 null。觀察沒有記錄值，標 [不確定]，qa 實測時核對。
+2. `AddReminder`、`RemoveReminder` 的 persisted query id 沒有記錄。qa 下一次網頁觀察時記錄，同時記錄 `variables` 的值和回應中 `isInRemindMeList` 的位置。實作先用常數，id 記錄後由 lead 補進 issue，再填入。
+3. 「還沒上線」：詳細頁與主打區都用 Falcor `availability.isPlayable` 是 false（`Availability.playable`、`Billboard.playable`）。`isPlayable` 沒有值時當作已上線，不顯示鈴鐺。季的 id 不適用（REQ-UX-001）。
+4. 目前的狀態用回應的 `isInRemindMeList`。詳細資料沒有這個欄位時，當作沒有設定。
+5. UX-REMIND 是 UI 加請求的任務，派給 design-N（AGENTS.md）。

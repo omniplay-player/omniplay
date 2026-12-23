@@ -962,5 +962,62 @@ class FollowupWindows(Followup, unittest.TestCase):
         self.check([self.here(self.RUN_LINE, s) for s in self.PS_SINKS], "allow", ("PowerShell",))
         self.check([self.here(self.RUN_LINE, s) for s in self.PS_NOT_INERT], "lease", ("PowerShell",))
 
+class FollowupBypass(unittest.TestCase):
+    """PR #535 review 1 (head a8000682): commands that run beside a here-string or a heredoc."""
+
+    setUp = Windows.setUp
+    kind = Windows.kind
+    check = Windows.check
+
+    SINK = "gh issue comment 5 -R wusung/omniplay --body-file -"
+
+    def test_powershell_between_here_strings(self):
+        tail = f"@'\ny\n'@ | {self.SINK}"
+        cmds = []
+        for first in ["@'\nx\n'@", "@'\n'@", '@"\nx\n"@', '@"\n"@']:
+            for run in [".\\omniplay.exe play 1", "& .\\omniplay.exe browse"]:
+                cmds += [f"{first}; {run}; {tail}", f"{first}\n{run}\n{tail}", f"{first} > t.txt\n{run}\n{tail}",
+                         f"$a = {first}; {run}; $b = @'\ny\n'@", f"{first} | {self.SINK}; {run}; {tail}"]
+        cmds += [f"@'\nx\n'@ || .\\omniplay.exe play 1", f"@'\nx\n'@\n| {self.SINK}; .\\omniplay.exe play 1"]
+        self.check(cmds, "lease", ("PowerShell",))
+        self.check([f"@'\n'@ | {self.SINK}", f"\n@'\nsee omniplay play 1\n'@ | {self.SINK}"], "allow", ("PowerShell",))
+
+    def heredoc_cases(self):
+        script = "cat > t.sh <<'EOF'\nrun() { \"$@\"; }\nrun omniplay play 1\nEOF"
+        runs = "\nif true; then omniplay play 1; fi\nEOF"
+        sink = "python3 tools/issue.py comment 5 --body-file -"
+        return [f"echo hi # don't\n{script}", 'ls # "\ncat > t.sh <<"EOF"\nrun omniplay play 1\nEOF',
+                f"echo \"'\"\n{script}\n# '", f"echo \\'\n{script}\necho \\'",
+                f"{sink} # <<EOF{runs}", f"{sink} '<<EOF'{runs}", f'{sink} "a <<EOF"{runs}', f"{sink} <<<EOF{runs}",
+                f"{sink} <<EOF '\n'; if true; then omniplay play 1; fi\nEOF\necho '"]
+
+    def test_reader_lines_not_inert(self):
+        """cat / echo lines: the older reader rule (`reader_text`) still drops their bodies, as before this PR."""
+        for c in ["cat <<<EOF\nx\nEOF", "echo 'x\ncat <<EOF'\nx\nEOF"]:
+            with self.subTest(cmd=c):
+                self.assertFalse(g.inert_bodies(c))
+
+    def test_bash_linux(self):
+        with mock.patch.object(g, "WINDOWS", False):
+            for c in self.heredoc_cases():
+                with self.subTest(cmd=c):
+                    self.assertFalse(g.inert_bodies(c))
+                    self.assertNotEqual(kind(c), "allow")
+
+    def test_bash_and_powershell_windows(self):
+        for c in self.heredoc_cases():
+            # `echo \'` read as PowerShell: the older rules allow it, as before this PR
+            for tool in ("Bash",) if c.startswith("echo \\'") else ("Bash", "PowerShell"):
+                with self.subTest(tool=tool, cmd=c):
+                    self.assertNotEqual(self.kind(c, tool), "allow")
+
+    def test_quoted_text_still_inert(self):
+        for line in ["gh pr create --title \"it's #5 > 4\" --body-file -", "gh pr create --title 'say \"x\" (y)' --body-file -",
+                     "cat", "cat | tail -3"]:
+            c = f"{line} <<'EOF'\nrun omniplay play 1\nEOF"
+            with self.subTest(cmd=c):
+                self.assertTrue(g.inert_bodies(c))
+                self.check([c], "allow", ("Bash",))
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

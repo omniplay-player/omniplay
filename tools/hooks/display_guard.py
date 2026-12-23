@@ -106,16 +106,53 @@ def body_sink(toks):
     return bool(words) and ISSUE_PY.search(words[0].replace("\\", "/")) is not None
 
 
+HEREDOC_OP = re.compile(r"""<<-?[ \t]*(?:'\w+'|"\w+"|\w+)(?=[ \t\n;&|]|$)""")
+
+
+def plain_shell(text, heredoc_count):
+    """True when `text` (a command without its heredoc bodies) is surely free of redirects to a file, groups,
+    substitutions, variables, escapes and comments, and its `<<` operators are exactly the `heredoc_count`
+    bodies taken out (none quoted, no `<<<`), each on a line that ends outside quotes. Read one character at
+    a time: a quote in a comment or in the other kind of quotes pairs with nothing. Unsure: False."""
+    text = re.sub(r"[12]?>&[12]|2>[ \t]*/dev/null", "", text)
+    i, quote, pending, found = 0, "", False, 0
+    while i < len(text):
+        c = text[i]
+        if text.startswith("<<", i):
+            m = None if quote else HEREDOC_OP.match(text, i)
+            if not m:
+                return False
+            pending, found, i = True, found + 1, m.end()
+            continue
+        if c == "\n" and pending:
+            if quote:
+                return False
+            pending = False
+        if quote == "'":
+            quote = "" if c == "'" else quote
+        elif quote == '"':
+            if c == "`" or text.startswith("$(", i):
+                return False
+            if c == "\\":
+                i += 1
+                if text[i:i + 1] in ('"', "$", "`", "\n"):
+                    return False
+            elif c == '"':
+                quote = ""
+        elif c in "'\"":
+            quote = c
+        elif c in ">(){}`$\\#":
+            return False
+        i += 1
+    return not quote and found == heredoc_count
+
+
 def inert_bodies(cmd):
-    """True when no program can run a heredoc body of cmd (TD-HOOK-GUARD-FOLLOWUP, lead decision 165): every
-    command outside the bodies is a BODY_READERS command or a `body_sink`, and nothing redirects to a file,
-    groups or captures the output."""
+    """True when no program can run a heredoc body of cmd (TD-HOOK-GUARD-FOLLOWUP, lead decision 165): the
+    text outside the bodies is `plain_shell`, and every command in it is a BODY_READERS command or a
+    `body_sink`."""
     text, bodies = heredocs(cmd)
-    if not bodies:
-        return False
-    bare = re.sub(r''''[^']*'|"(?:[^"`$\\]|\\[^"`$]|\$(?!\())*"''', "", text)
-    bare = re.sub(r"[12]?>&[12]|2>\s*/dev/null", "", bare)
-    if re.search(r"[>(){}`$\\]", bare):
+    if not bodies or not plain_shell(text, len(bodies)):
         return False
     return all(first_word(t) in BODY_READERS or body_sink(t) for t in segments(text))
 
@@ -605,7 +642,7 @@ CARGO_PLAIN = {"build", "b", "check", "c", "test", "t", "clippy", "fmt", "doc", 
 SCRIPT_FILE = re.compile(r"\.(ps1|psm1|bat|cmd|vbs|js|sh|py)[. ]*$", re.I)
 QUOTES = str.maketrans("\u2018\u2019\u201a\u201b\u201c\u201d\u201e", chr(39) * 4 + chr(34) * 3)
 PS_TOKEN = re.compile(r"""(?P<space>[ \t\r,]+)|(?P<sep>&&|\|\||[;\n|])|(?P<comment>(?<![^\s;|])\#[^\n]*)
-    |(?P<here>@'\r?\n.*?\n'@|@"\r?\n.*?\n"@)|(?P<single>'(?:[^']|'')*')|(?P<double>"(?:`.|""|[^"`])*")
+    |(?P<here>@'\r?\n(?:[^\n]*\n)*?'@|@"\r?\n(?:[^\n]*\n)*?"@)|(?P<single>'(?:[^']|'')*')|(?P<double>"(?:`.|""|[^"`])*")
     |(?P<redirect>[\d*]?>>?(?:&\d)?)|(?P<call>&)|(?P<assign>=)|(?P<other>[(){}<`'"])
     |(?P<bare>(?:[^\s;|,'"`(){}<>&=\#]|(?<=[^\s;|])\#)+)""", re.S | re.X)
 
@@ -894,9 +931,13 @@ def ps_strict(cmd):
     assignments. Everything else: unknown service (ANY), refused."""
     refused = True, {ANY}
     # `@'...'@ | gh ... --body-file -` (or tools/issue.py): the here-string is sent as text, like a heredoc.
-    piped = re.match(r"\s*@'\r?\n.*?\n'@[ \t]*\|", cmd.translate(QUOTES), re.S)
+    # The first token must be the here-string, and the next one the pipe: nothing runs between them.
+    text = cmd.translate(QUOTES)
+    here = PS_TOKEN.match(text, re.match(r"\s*", text).end())
+    piped = here and here.lastgroup == "here" and here.group().startswith("@'") and re.compile(
+        r"[ \t\r]*\|(?!\|)").match(text, here.end())
     if piped:
-        rest = ps_plain(cmd.translate(QUOTES)[piped.end():].lstrip())
+        rest = ps_plain(text[piped.end():].lstrip())
         if rest and rest[0]:
             stmts = rest[0]
             if body_sink([w.replace("\\", "/") for w in stmts[0][1]]) and all(

@@ -2788,3 +2788,18 @@ triage `docs/triage/DEF-TRAILER-NOID.md`；qa 診斷 `wt/lead-build/qa-trailer-n
      - swe 用 `tools/issue.py pr` 開 PR。`--notify` 到不了本機的 pane，所以由那個 session 轉告 lead。
      - review、合併、qa 照舊在本機做。Windows 的建置證據以 GitHub Actions 的 `windows` job 為準。
   6. **硬界線全部不變。** home 的 swe 不讀各服務的登入狀態，不播 Netflix 與 Disney+，不寫本機路徑到 GitHub。開視窗前先確認 home 的前景沒有人在用。
+- **決定 149 補充 2（2026-12-23）：home 擴大到一般的 swe 與 design 任務。** 依據：使用者要求分流（本機 load average 約 44），由另一個 session 轉達。該 session 量到大部分負載來自其他專案，本專案約 2 核，所以效果有限。
+  1. **預設派到 home 的任務：** 不碰 Linux 專用模組的 swe 任務。Linux 專用模組包括 Widevine CDM（`cdm/`、`src/cdm.rs`）、libav、字幕排版（`subs_render`）、PipeWire 音訊，以及 `tools/headless.sh` 才能驗證的播放。
+     - 在 home 執行 `cargo build`、`cargo test`、`cargo clippy`。
+     - Linux 的證據用 GitHub Actions 的 linux job（`cargo test`、`clippy`），PR 要附 `gh pr checks`。合併時，platform 照舊在本機跑 build、test、regress。
+  2. **design 任務也可以派到 home。** 程式與單元測試在 home 做，版面以 `browse --fake` 的版面 log 驗證。
+     - Windows 的字型與畫面和 Linux 不同，home 的截圖不能代替 Linux 的畫面。要看 Linux 畫面的驗收，合併後由 qa 用 `tools/headless.sh` 確認。
+     - 在 home 開視窗前，先確認前景沒有人在用。有人使用時，只跑測試，不開視窗。
+  3. **留在本機的工作：**
+     - 碰到第 1 點 Linux 專用模組的任務。
+     - review、合併、qa、Netflix 與 Disney+ 的播放與租約、omniplay-dev。
+  4. **名額不變：** swe 與 design 合計最多 2 個（決定 85），不論放在哪 1 台電腦。
+  5. **派工方式：** lead 用 `herdr --machine home` 在 home 的 workspace 開 tab，再用 `agent start`、`agent prompt` 送工作。
+     - worktree 放在 home 的 repo 旁邊的 `wt\<TaskID>-<角色>-N\`。
+     - `issue.py --notify` 到不了本機，所以 lead 用 `herdr --machine home agent wait` 等它完成。
+     - 硬界線全部照 AGENTS.md。home 的 agent 也不讀各服務的登入狀態，不寫本機路徑到 GitHub。

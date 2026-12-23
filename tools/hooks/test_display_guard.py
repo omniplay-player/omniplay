@@ -568,6 +568,26 @@ class Windows(unittest.TestCase):
     def test_headless_prefix_does_not_count(self):
         self.check([f"{H} omniplay test-play"], "display", ("Bash",))
 
+    def test_lead_only_subcommands(self):
+        """TD-NFLEASE-WIN: receive and withdraw are refused on home; run, report, status are not."""
+        n = "tools/nflease.py"
+        both = [f"python {n} receive", f"python -I -X utf8 {n} withdraw --service disney",
+                f"echo x | python {n} receive", f'python "{ROOT}/{n}" withdraw',
+                f'powershell -c "python {n} receive"']
+        self.check(both, "lease")
+        self.check([r"python tools\nflease.py receive"], "lease", ("PowerShell",))
+        self.check([f'bash -c "python {n} withdraw"'], "lease", ("Bash",))
+        self.check([f"git status\rpython {n} receive"], "lease")  # a CR alone does not hide it
+        self.check([f"python {n} status", f"python {n} return done", f"rg receive {n}",
+                    f'git commit -m "{n} receive"', f"git log --grep withdraw {n}"], "allow")
+
+    def test_lease_message_on_issue(self):
+        for c, word in (("./omniplay.exe play 81205851", "NETFLIX"),
+                        ("./omniplay.exe play entity-12345678-1234-1234-1234-123456789012", "DISNEY+")):
+            d = g.decide(c, ROOT, ROOT)
+            self.assertIn(f"在任務的 issue 留言「{word} 申請 <TaskID>」申請", d[1])
+            self.assertNotIn("herdr agent prompt", d[1])
+
     def test_message(self):
         d = g.decide("omniplay.exe mfprobe", ROOT, ROOT)
         self.assertIn("等前景沒有人使用", d[1])

@@ -5,12 +5,18 @@ and a fake herdr (HERDR_BIN_PATH) that writes its arguments to a file.
 
   NF_LEASE_DIR=$(mktemp -d) python3 -I tools/test_nflease.py
 
+`Home` (TD-NFLEASE-WIN) runs both ends on one machine: a fake ssh runs the home side of the tool with
+its own temporary directory. It runs on Linux and Windows; the other classes are for lead's Linux
+machine and are skipped on Windows.
+
 Compatibility (REQ-MSV-031): `Compat` runs the same Netflix steps with the tool before M4
 (`git show ca562c4:tools/nflease.py`) and with this one, and compares the output (times, pids
 and paths replaced). It is skipped when git cannot show that file."""
+import contextlib
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -20,6 +26,8 @@ import time
 import unittest
 from pathlib import Path
 
+WIN = sys.platform == "win32"
+LINUX_ONLY = unittest.skipIf(WIN, "the side of lead's Linux machine (flock, /proc, sh)")
 ROOT = Path(__file__).resolve().parent.parent
 TOOL = ROOT / "tools/nflease.py"
 BASE = "ca562c4"  # main before M4
@@ -27,7 +35,7 @@ REAL = (Path.home() / ".local/state/nfplay").resolve()
 TOP = Path(os.environ.get("NF_LEASE_DIR") or tempfile.mkdtemp(prefix="nflease-test-")).resolve()
 if TOP == REAL or REAL in TOP.parents:
     sys.exit(f"refusing to use the real lease state {REAL}; set NF_LEASE_DIR to a temporary directory")
-ROLES = json.loads((ROOT / "tools/hooks/roles.json").read_text())  # panes: only in roles.json
+ROLES = json.loads((ROOT / "tools/hooks/roles.json").read_text(encoding="utf-8"))  # panes: only in roles.json
 A, B, LEAD = ROLES["qa"], ROLES["platform"], ROLES["lead"]
 
 FAKE_PLAY = """import sys
@@ -75,6 +83,7 @@ class Env:
         return self.log.read_text().splitlines() if self.log.exists() else []
 
 
+@LINUX_ONLY
 class Services(unittest.TestCase):
     """REQ-MSV-030: one lease per service; the leases of 2 services at the same time."""
 
@@ -145,6 +154,7 @@ class Services(unittest.TestCase):
         self.assertTrue(e.messages()[-1].startswith(f"agent prompt {A} DISNEY+ 租約 T 已收回（done）"), e.messages())
 
 
+@LINUX_ONLY
 class Run(unittest.TestCase):
     """`run` per service: holder, lock, NF_LEASE_GAP, unreleased license."""
 
@@ -218,6 +228,7 @@ class Run(unittest.TestCase):
         self.assertEqual(p.returncode, 0)
 
 
+@LINUX_ONLY
 class PlayOnly(unittest.TestCase):
     """DEF-LEASE-SVC-GUARD: `run --service S` gives the playback OMNIPLAY_PLAY_ONLY=S (main and trial slot)."""
 
@@ -269,6 +280,7 @@ UB, COORD = "w1A:pZZ", ROLES["coordinator"]  # USER-BROWSE's pane (fake), coordi
 OLD = "f318ced"  # main before NF-LEASE-TRIAL (the tool an old process still runs)
 
 
+@LINUX_ONLY
 class Trial(unittest.TestCase):
     """REQ-MSV-032 cases (1)-(10), plus the 30 s limit. Fake herdr, fake player, temporary state."""
 
@@ -1011,6 +1023,7 @@ def steps(e):
     return out
 
 
+@LINUX_ONLY
 class Compat(unittest.TestCase):
     """REQ-MSV-031: Netflix without --service: the same output as before M4."""
 
@@ -1034,6 +1047,414 @@ class Compat(unittest.TestCase):
         for b, a in zip(before, after):
             self.assertEqual(a, b)
         self.assertEqual(len(before), len(after))
+
+
+# TD-NFLEASE-WIN (issue #469). Fake ssh: runs the home side of the tool on this machine. Files in its
+# directory make it fail: `offline` (ssh cannot connect), `drop` (cut before the command runs),
+# `mute` (the command runs, the reply is lost).
+FAKE_SSH = """import os, shlex, subprocess, sys
+from pathlib import Path
+here = Path(__file__).parent
+remote = sys.argv[-1]
+with open(here / "ssh.log", "a", encoding="utf-8") as f:
+    f.write(remote + "\\n")
+if (here / "offline").exists() or (here / "drop").exists():
+    sys.exit(255)
+words = shlex.split(remote)
+rest = words[next(i for i, w in enumerate(words) if w.endswith("nflease.py")) + 1:]
+env = {**os.environ, "NF_LEASE_DIR": str(here / "home"), "NF_LEASE_ROLE": "home"}
+env.pop("HERDR_PANE_ID", None)
+r = subprocess.run([sys.executable, "-I", os.environ["FAKE_TOOL"], *rest], env=env, input=sys.stdin.buffer.read(),
+                   capture_output=True, timeout=60)
+if (here / "mute").exists():
+    sys.exit(255)
+sys.stdout.buffer.write(r.stdout)
+sys.stderr.buffer.write(r.stderr)
+sys.exit(r.returncode)
+"""
+FAKE_HERDR_PY = """import os, sys
+with open(os.environ["HERDR_LOG"], "a", encoding="utf-8") as f:
+    f.write(" ".join(sys.argv[1:]).replace("\\n", " ") + "\\n")
+"""
+# The fake player of home: CTRL_BREAK (SIGINT elsewhere) ends a wait; "intrel" then releases the
+# license; "deaf" ignores the signal; "pid=F" writes its pid.
+FAKE_HOME_PLAY = """import os, signal, sys, time
+stop = []
+sig = signal.SIGBREAK if sys.platform == "win32" else signal.SIGINT
+signal.signal(sig, lambda *a: stop.append(1))
+for w in sys.argv[1:]:
+    if w == "deaf":
+        signal.signal(sig, signal.SIG_IGN)
+    elif w.startswith("pid="):
+        open(w[4:], "w").write(str(os.getpid()))
+    elif w.startswith("wait="):
+        end = time.time() + float(w[5:])
+        while not stop and time.time() < end:
+            time.sleep(0.02)
+    elif w == "intrel":
+        if stop:
+            print("license released", flush=True)
+    else:
+        print({"ok": "license ok: 3 usable key(s)", "rel": "license released", "e123": "license failed: E123"}[w],
+              file=sys.stderr, flush=True)
+"""
+HP = "w9:p1"  # the holder's pane on home
+# The home tool with a player start that takes long and then fails: <starting> <go> <keep|lost> <tool> args.
+# `lost` removes the revoke mark just before the failure.
+FAKE_SLOW_START = """import json, os, runpy, subprocess, sys, time
+from pathlib import Path
+starting, go, mode, tool = sys.argv[1:5]
+
+def popen(*a, **k):
+    Path(starting).write_text("")
+    while not os.path.exists(go):
+        time.sleep(0.05)
+    if mode == "lost":
+        f = Path(os.environ["NF_LEASE_DIR"]) / "ticket-netflix.json"
+        t = json.loads(f.read_text(encoding="utf-8"))
+        del t["revoke"]
+        f.write_text(json.dumps(t), encoding="utf-8")
+    raise OSError("fake start failure")
+
+subprocess.Popen = popen
+sys.argv = [tool, *sys.argv[5:]]
+runpy.run_path(tool, run_name="__main__")
+"""
+
+
+def alive(pid):
+    if not WIN:
+        return start_time(pid) is not None
+    import ctypes
+    k = ctypes.windll.kernel32
+    k.OpenProcess.restype = ctypes.c_void_p
+    k.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+    k.CloseHandle.argtypes = [ctypes.c_void_p]
+    h = k.OpenProcess(0x100000, False, pid)  # SYNCHRONIZE
+    if not h:
+        return False
+    try:
+        return k.WaitForSingleObject(h, 0) == 0x102  # WAIT_TIMEOUT
+    finally:
+        k.CloseHandle(h)
+
+
+class Home(unittest.TestCase):
+    """TD-NFLEASE-WIN: the holder is recorded on the local side, home plays with a one-time ticket."""
+
+    def setUp(self):
+        self.dir = TOP / f"home-{self._testMethodName}"
+        shutil.rmtree(self.dir, ignore_errors=True)
+        (self.dir / "local").mkdir(parents=True)
+        (self.dir / "home").mkdir()
+        for name, text in (("ssh.py", FAKE_SSH), ("herdr.py", FAKE_HERDR_PY), ("play.py", FAKE_HOME_PLAY)):
+            (self.dir / name).write_text(text, encoding="utf-8")
+        self.env = {**os.environ, "NF_LEASE_GAP": "0", "NF_STOP_WAIT": "2", "NF_REVOKE_WAIT": "15",
+                    "NF_HOME_SSH": shlex.join([Path(sys.executable).as_posix(), "-I", (self.dir / "ssh.py").as_posix()]),
+                    "NF_HOME_ROOT": "some dir/omniplay", "NF_HOME_PYTHON": "py-on-home", "FAKE_TOOL": str(TOOL),
+                    "HERDR_BIN_PATH": str(self.dir / "herdr.py"), "HERDR_LOG": str(self.dir / "herdr.log")}
+        self.env.pop("NF_LEASE_ADMIN", None)
+
+    def tool(self, side, args, pane):
+        env = {**self.env, "NF_LEASE_DIR": str(self.dir / side), "NF_LEASE_ROLE": side}
+        env.pop("HERDR_PANE_ID", None)
+        if pane:
+            env["HERDR_PANE_ID"] = pane
+        return [sys.executable, "-I", str(TOOL), *args], env
+
+    def call(self, side, args, pane, data=None):
+        cmd, env = self.tool(side, args, pane)
+        r = subprocess.run(cmd, env=env, input=data, capture_output=True, encoding="utf-8", errors="replace", timeout=90)
+        return r.returncode, r.stdout, r.stderr
+
+    def lead(self, *args):
+        return self.call("local", args, LEAD)
+
+    def home(self, *args, pane=HP):
+        return self.call("home", args, pane)
+
+    def grant(self, *more, task="QA-H"):
+        rc, out, err = self.lead("grant", task, HP, "--machine", "home", *more)
+        self.assertEqual(rc, 0, out + err)
+        return out
+
+    def play(self, *words):
+        return ["run", "--", sys.executable, "-I", str(self.dir / "play.py"), *words]
+
+    def bg(self, *words):
+        """A running playback on home: (wrapper process, the player's pid)."""
+        f = self.dir / "play.pid"
+        cmd, env = self.tool("home", self.play(f"pid={f}", *words), HP)
+        p = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", errors="replace")
+        self.addCleanup(lambda: (p.poll() is None and p.kill(), p.communicate()))
+        for _ in range(200):
+            if f.exists() and f.read_text():
+                return p, int(f.read_text())
+            time.sleep(0.05)
+        self.fail("the playback did not start: " + str(p.communicate(timeout=10)))
+
+    def json(self, rel):
+        f = self.dir / rel
+        return json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+
+    def local(self):
+        return self.json("local/lease.json")
+
+    def ticket(self):
+        return self.json("home/ticket-netflix.json")
+
+    def edit(self, rel, fn):
+        d = self.json(rel)
+        fn(d)
+        (self.dir / rel).write_text(json.dumps(d), encoding="utf-8")
+
+    def test_01_flow(self):
+        out = self.grant()
+        self.assertRegex(out, rf"^granted QA-H to home {HP} until \d\d:\d\d, 120 s\n$")
+        h = self.local()["holder"]
+        self.assertEqual((h["machine"], h["max_seconds"], h["delivered"]), ("home", 120, True))
+        self.assertAlmostEqual(h["expires_ts"], time.time() + 1800, delta=60)
+        self.assertEqual(self.ticket()["state"], "ready")
+        self.assertIn('py-on-home -I -X utf8 "some dir/omniplay/tools/nflease.py" receive --service netflix',
+                      (self.dir / "ssh.log").read_text(encoding="utf-8"))
+        self.assertIn(f"--machine home agent prompt {HP} NETFLIX 核准 QA-H", (self.dir / "herdr.log").read_text(encoding="utf-8"))
+        self.assertRegex(self.lead("status")[1], rf"(?m)^holder: QA-H {HP} .* machine=home state=ready$")
+        self.assertRegex(self.home("status")[1], rf"(?m)^ticket: QA-H {HP} state=ready expires \d\d:\d\d:\d\d max 120 s$")
+        rc, out, err = self.home(*self.play("ok", "rel"))
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("playback ended (license released)", out)
+        rc, out, _ = self.home(*self.play("ok", "rel"))  # one ticket plays once
+        self.assertEqual(rc, 1)
+        self.assertIn("the ticket of QA-H is ended", out)
+        rc, out, _ = self.home("return", "done")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("comment on the task's issue", out)
+        self.assertEqual(self.local()["holder"]["task"], "QA-H")  # only lead releases
+        rc, out, err = self.lead("collect")
+        self.assertEqual((rc, out), (0, f"collected QA-H from home {HP}: ticket returned, license released\n"), err)
+        d = self.local()
+        self.assertNotIn("holder", d)
+        self.assertNotIn("home_unreleased", d)
+        self.assertAlmostEqual(d["last_end"], time.time(), delta=60)
+
+    def test_02_refusals(self):
+        rc, out, _ = self.home(*self.play("ok", "rel"))
+        self.assertEqual(rc, 1)
+        self.assertIn("no ticket", out)
+        self.grant()
+        self.assertIn(f"not you (w9:p2)", self.home(*self.play("ok"), pane="w9:p2")[1])
+        self.assertIn("no ticket", self.home("run", "--service", "disney", "--", "x")[1])
+        self.assertIn("home has no trial slot", self.home("run", "--slot", "trial", "--", "x")[1])
+        rc, out, _ = self.home("run", "--", str(self.dir / "no-such-player"))
+        self.assertEqual(rc, 1)
+        self.assertIn("cannot start", out)
+        self.assertEqual(self.ticket()["state"], "ready")  # nothing ran
+        self.edit("home/ticket-netflix.json", lambda t: t.update(expires_ts=time.time() - 1))
+        self.assertIn("the ticket expired", self.home(*self.play("ok"))[1])
+        for cmd in (["grant", "T", HP], ["revoke"], ["collect"], ["confirm"], ["trial", "on"], ["unblock"]):
+            rc, out, _ = self.home(*cmd, pane=LEAD)
+            self.assertEqual((rc, out), (1, f"LEASE FAIL {cmd[0]} runs only on lead's machine, not on home\n"))
+        self.assertEqual(self.lead("receive")[1], "LEASE FAIL receive runs only on home\n")
+        for cmd in ("receive", "report", "withdraw"):  # not for a pane on home
+            self.assertIn("only for lead's machine", self.home(cmd)[1])
+
+    def test_03_one_playback_across_machines(self):
+        self.grant()
+        rc, out, _ = self.lead("grant", "QA-L", A)
+        self.assertEqual(rc, 1)
+        self.assertIn(f"lease already held by QA-H {HP}", out)
+        self.assertIn("lease is held by QA-H on home", self.call("local", ["run", "--", "x"], HP)[1])
+        self.assertIn("lead runs: nflease.py collect", self.call("local", ["return"], HP)[1])
+        self.assertEqual(self.lead("trial", "on")[0], 0)
+        self.assertEqual(self.lead("collect")[0], 0)  # unused: withdrawn, then released
+        self.assertEqual(self.ticket()["state"], "revoked")
+        self.assertIn("the ticket of QA-H is revoked", self.home(*self.play("ok"))[1])
+        self.assertNotIn("last_end", self.local())
+        self.assertEqual(self.lead("grant", "QA-L", A)[0], 0)
+        rc, out, _ = self.lead("grant", "QA-H2", HP, "--machine", "home")
+        self.assertEqual(rc, 1)
+        self.assertIn("1 playback across the 2 machines", out)
+        self.assertIn("role of this machine", self.lead("grant", "QA-H2", "qa", "--machine", "home")[1])
+        rc, out, _ = self.call("local", ["grant", "QA-H2", HP, "--machine", "home"], A)
+        self.assertEqual(rc, 1)
+        self.assertIn("only lead", out)
+
+    def test_04_time_limit(self):
+        self.grant("--seconds", "2")
+        t0 = time.time()
+        rc, out, err = self.home(*self.play("ok", "wait=60", "intrel"))
+        self.assertLess(time.time() - t0, 20)
+        self.assertIn("stopping the playback (time limit)", err)
+        self.assertIn("playback ended (license released)", out, err)
+        self.assertEqual(self.ticket()["result"]["stopped"], "time limit")
+
+    def test_05_expiry_while_playing(self):
+        self.grant()
+        self.edit("home/ticket-netflix.json", lambda t: t.update(expires_ts=time.time() + 3))
+        rc, out, err = self.home(*self.play("ok", "wait=60", "intrel"))
+        self.assertIn("playback ended (license released)", out, err)
+
+    def test_06_revoke_while_playing(self):
+        self.grant()
+        p, pid = self.bg("ok", "wait=60", "intrel")
+        rc, out, _ = self.lead("collect")
+        self.assertEqual(rc, 1)
+        self.assertIn("still runs on home; holder kept", out)
+        self.assertIn("holder", self.local())
+        rc, out, err = self.lead("revoke", "test")
+        self.assertEqual((rc, out), (0, f"revoked QA-H from home {HP}: ticket ended, license released, stopped: revoked: test\n"), err)
+        out, err = p.communicate(timeout=30)
+        self.assertIn("stopping the playback (revoked: test)", err)
+        self.assertFalse(alive(pid))
+        self.assertNotIn("holder", self.local())
+        self.assertNotIn("home_unreleased", self.local())
+
+    def test_07_deaf_player_is_terminated(self):
+        self.grant("--seconds", "1")
+        rc, out, err = self.home(*self.play("deaf", "ok", "wait=60", "rel"))
+        self.assertIn("playback ended (license unreleased)", out, err)
+        self.assertEqual(self.ticket()["result"]["stopped"], "time limit (terminated)")
+        rc, out, err = self.lead("collect")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("LEASE WARN NETFLIX 警告：QA-H home", err)
+        self.assertIn("license unreleased", self.local()["home_unreleased"])
+        self.assertIn("UNRELEASED (home", self.lead("status")[1])
+        for args in (["grant", "QA-L", A], ["grant", "QA-H2", HP, "--machine", "home"]):
+            rc, out, _ = self.lead(*args)
+            self.assertEqual(rc, 1, out)
+            self.assertIn("unreleased", out)
+        self.assertEqual(self.call("local", ["confirm"], A)[0], 1)
+        self.assertEqual(self.lead("confirm", "checked")[0], 0)
+        self.grant(task="QA-H2")
+
+    def test_08_wrapper_killed(self):
+        self.grant()
+        p, pid = self.bg("ok", "wait=60", "intrel")
+        p.kill()
+        p.wait(timeout=10)
+        for _ in range(100):
+            if not alive(pid):
+                break
+            time.sleep(0.1)
+        self.assertFalse(alive(pid), "the playback outlived its wrapper")
+        rc, out, err = self.lead("collect")
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.ticket()["result"]["stopped"], "wrapper gone")
+        self.assertIn("license unreleased", self.local()["home_unreleased"])
+
+    def test_09_license_lines_and_quota(self):
+        self.grant()
+        self.assertIn("license unverified", self.home(*self.play())[1])  # neither line: not "released"
+        self.assertEqual(self.lead("collect")[0], 0)
+        self.assertIn("license unverified", self.local()["home_unreleased"])
+        self.assertEqual(self.lead("confirm")[0], 0)
+        self.grant()
+        t0 = time.time()
+        rc, out, err = self.home(*self.play("e123", "wait=60", "intrel"))
+        self.assertLess(time.time() - t0, 20)
+        self.assertIn("stopping the playback (E123)", err)
+
+    def test_10_grant_cut(self):
+        """The connection breaks during `grant`: the holder is kept until `collect` asked home."""
+        for flag, state in (("mute", "ready"), ("drop", None)):
+            with self.subTest(flag=flag):
+                (self.dir / "home/ticket-netflix.json").unlink(missing_ok=True)
+                (self.dir / flag).write_text("")
+                rc, out, _ = self.lead("grant", "QA-H", HP, "--machine", "home")
+                self.assertEqual(rc, 1)
+                self.assertIn("the holder is kept", out)
+                self.assertIn("holder", self.local())
+                self.assertEqual(self.ticket().get("state"), state)
+                grant_id = self.local()["holder"]["grant_id"]
+                (self.dir / flag).unlink()
+                rc, out, err = self.lead("collect")
+                self.assertEqual(rc, 0, out + err)
+                self.assertNotIn("holder", self.local())
+                self.assertEqual(self.ticket()["state"], "revoked")
+        # a `receive` of that grant arriving late is refused
+        late = {"grant_id": grant_id, "task": "QA-H", "pane": HP, "expires_ts": time.time() + 60,
+                "max_seconds": 1, "now": time.time()}
+        self.assertIn('"ok": false', self.call("home", ["receive"], None, json.dumps(late))[1])
+        late.update(grant_id="other", now=time.time() - 100)
+        self.assertIn("the clocks differ", self.call("home", ["receive"], None, json.dumps(late))[1])
+        self.assertEqual(self.ticket()["state"], "revoked")
+
+    def test_11_home_unreachable(self):
+        self.grant()
+        (self.dir / "offline").write_text("")
+        for args in (["collect"], ["revoke"], ["revoke", "--force"]):
+            with self.subTest(args=args):
+                rc, out, _ = self.lead(*args)
+                self.assertEqual(rc, 1)
+                self.assertIn("the holder is kept", out)
+                self.assertIn("holder", self.local())
+        self.edit("local/lease.json", lambda d: d["holder"].update(expires_ts=time.time() - 120 - 60 - 5))
+        self.assertEqual(self.lead("revoke")[0], 1)  # still needs --force
+        rc, out, err = self.lead("revoke", "--force")
+        self.assertEqual(rc, 0, out + err)
+        self.assertNotIn("holder", self.local())
+        self.assertIn("home unreachable", self.local()["home_unreleased"])
+
+    def test_12_lost_ticket_and_gap(self):
+        self.grant()
+        (self.dir / "home/ticket-netflix.json").unlink()  # home lost a delivered ticket
+        self.assertEqual(self.lead("revoke")[0], 0)
+        self.assertIn("home lost the ticket", self.local()["home_unreleased"])
+        self.assertEqual(self.lead("confirm")[0], 0)
+        self.env["NF_LEASE_GAP"] = "300"
+        rc, out, _ = self.lead("grant", "QA-H2", HP, "--machine", "home")
+        self.assertEqual(rc, 1)
+        self.assertRegex(out, r"previous playback ended \d+ s ago")
+
+    def test_13_start_fails_while_revoked(self):
+        """Review #473: the player cannot start while `revoke` runs. `keep`: the mark survives the
+        failed start. `lost`: home says `ready` again, so `revoke` withdraws once more."""
+        for mode in ("keep", "lost"):
+            with self.subTest(mode=mode):
+                starting, go = self.dir / f"starting-{mode}", self.dir / f"go-{mode}"
+                (self.dir / "slow.py").write_text(FAKE_SLOW_START, encoding="utf-8")
+                self.grant(task=f"QA-{mode}")
+                cmd, env = self.tool("home", self.play(), HP)
+                cmd[2:3] = [str(self.dir / "slow.py"), str(starting), str(go), mode, str(TOOL)]
+                run = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                self.addCleanup(lambda p=run: (p.poll() is None and p.kill(), p.communicate()))
+                self.wait_until(starting.exists)
+                cmd, env = self.tool("local", ["revoke", "test"], LEAD)
+                revoke = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8",
+                                          errors="replace")
+                self.addCleanup(lambda p=revoke: (p.poll() is None and p.kill(), p.communicate()))
+                self.wait_until(lambda: self.ticket().get("revoke"))
+                go.write_text("")
+                out, err = revoke.communicate(timeout=60)
+                self.assertEqual((revoke.returncode, out), (0, f"revoked QA-{mode} from home {HP}: ticket revoked, not used\n"), err)
+                self.assertIn(b"cannot start", run.communicate(timeout=30)[0])
+                self.assertEqual(self.ticket()["state"], "revoked")
+                self.assertNotIn("holder", self.local())
+                self.assertIn("is revoked", self.home(*self.play())[1])
+
+    def wait_until(self, ok):
+        for _ in range(200):
+            with contextlib.suppress(OSError, ValueError):
+                if ok():
+                    return
+            time.sleep(0.05)
+        self.fail("timed out")
+
+    def test_14_report_marks_delivered(self):
+        """Review #473: the reply of `receive` was lost, `report` saw the ticket, then it vanished."""
+        (self.dir / "mute").write_text("")
+        self.assertEqual(self.lead("grant", "QA-H", HP, "--machine", "home")[0], 1)
+        (self.dir / "mute").unlink()
+        self.assertNotIn("delivered", self.local()["holder"])
+        p, _ = self.bg("ok", "wait=8", "rel")
+        self.assertEqual(self.lead("collect")[0], 1)  # still runs
+        self.assertTrue(self.local()["holder"]["delivered"])
+        p.communicate(timeout=30)
+        (self.dir / "home/ticket-netflix.json").unlink()
+        rc, out, err = self.lead("collect")
+        self.assertEqual(rc, 0, out + err)
+        self.assertNotIn("holder", self.local())
+        self.assertIn("license unverified", self.local()["home_unreleased"])
 
 
 if __name__ == "__main__":

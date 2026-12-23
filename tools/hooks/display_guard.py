@@ -23,6 +23,8 @@ Windows (DEF-WIN-HOOKS, `WINDOWS`): the lease rules are the same, also for `omni
 case and with `\\` or `/`. There is no headless display: a command that opens a window (also
 `mfprobe`) runs only when the user has been idle for IDLE_SECS. PowerShell commands go
 to `ps_scan`, which refuses what it cannot read for sure.
+`nflease.py receive` / `withdraw` are refused on Windows (TD-NFLEASE-WIN): only lead's machine sends
+them, over ssh. The lease message there asks for a lease on the issue (home cannot prompt lead's pane).
 A CR (`\r\n` or alone) is a line break before any parsing (TD-HOOKS-PS-EDGE): PowerShell ends a statement there.
 Tests: python3 -I -B tools/hooks/test_display_guard.py"""
 import json
@@ -903,11 +905,31 @@ def win_scan(cmd, tool):
     return window, lease
 
 
+def lead_only_call(cmd, tool, depth=0):
+    """True when the command runs `nflease.py receive` or `withdraw` (they write home's ticket). Also
+    inside a quoted command of a shell; not in commands that only read or commit text."""
+    if tool == "PowerShell":
+        stmts = [w for _, w in ps_parse(cmd) if ps_name(w[0]) not in NO_EXEC | PS_PLAIN]
+    else:
+        stmts = [w for w in segments(heredocs(cmd)[0]) if not no_exec(w)]
+    for words in stmts:
+        for i, w in enumerate(words):
+            if (w.lower().rstrip(". ").endswith("nflease.py")
+                    and [x.lower() for x in words[i + 1:i + 2]] in (["receive"], ["withdraw"])):
+                return True
+            if depth < 3 and " " in w and "nflease" in w.lower():
+                if lead_only_call(w, "PowerShell", depth + 1) or lead_only_call(w, "Bash", depth + 1):
+                    return True
+    return False
+
+
 def decide(cmd, cwd, root, tool="Bash"):
     """None (allow) or (kind, reason) with kind "lease" or "display". The stricter of the parser
     (`scan`) and main's old regex rules (`old_rules`, Netflix only). Windows: `win_scan`, and the
     idle rule in place of headless.sh."""
     cmd = cmd.replace("\r\n", "\n").replace("\r", "\n")  # a CR alone ends a PowerShell statement too
+    if WINDOWS and "nflease" in cmd.lower() and lead_only_call(cmd, tool):
+        return "lease", "nflease.py receive／withdraw 只由 lead 的本機經 ssh 呼叫，home 上的 agent 不可執行。查狀態用 nflease.py status。"
     if WINDOWS:
         window, lease = win_scan(cmd, tool)
     else:
@@ -918,6 +940,8 @@ def decide(cmd, cwd, root, tool="Bash"):
         msg = "".join(LEASE_MSG[s](root) for s in (ANY, *SERVICES) if s in lease)
         if WINDOWS:
             msg = msg.replace(f"{root}/tools/headless.sh ", "").replace(root, root.replace("\\", "/"))
+            # home cannot prompt lead's pane (TD-NFLEASE-WIN): ask on the issue
+            msg = re.sub(r'（herdr agent prompt \S+ "([^"]+)"）', r"（home 到不了 lead 的 pane，在任務的 issue 留言「\1」申請）", msg)
             if tool == "PowerShell":
                 msg += (r"PowerShell 指令提到播放器名稱而無法確定無害時一律擋下。請改成單純的指令：播放器單獨一行直接寫"
                         r" `& .\omniplay.exe <指令> <參數>`；其他只用 git、gh、cargo、herdr、tools\issue.py 與唯讀指令，"

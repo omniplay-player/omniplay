@@ -3030,3 +3030,7 @@ qa（`wt/lead-build/qa-rc0130-rc2.md`）：詳細頁 1 格 136 px、217 ms 停�
 3. UX-DETAIL-ANIM：sa 依 A 節寫 REQ。時間是無頭 Chrome 的量測值，當參考。展開 300 ms 曲線 `cubic-bezier(0.25,0.1,0.35,1)`，關閉 510 ms 曲線 `cubic-bezier(0.55,0,1,0.45)`。背景變暗沒有量到，由 designer 決定。
 4. UX-NAV-GENRE：「節目」「電影」可行，和類型頁共用 `GetBrowsePage`。UX-NAV-NEW（最新熱門）與 UX-NAV-NOTIFY（通知鈴）的資料來源不確定，先不做，等補觀察。
 5. Disney+ 的部分等使用者在 9336 的瀏覽器登入 Disney+ 後再做。列入給使用者的批次項目。
+
+**決定 163 補充（2026-12-24，sa 20f9dbf2 的問題）**
+
+類型頁的 `categoryId` 怎麼從 `genreId` 取得：照網頁版，先送 `GetGenreUnifiedEntityId`（`9a0eeda9-0276-4bf5-8325-104e2294fa33`，變數 `genreIds`），從回應取 `categoryId`，再送 `GetBrowsePage`。依 `genreId` 快取。回應的欄位沒有觀察到，實作的 swe 或 designer 先用假資料，qa 實測時補記欄位名稱。不自己組 `categoryId` 字串。

@@ -1,10 +1,16 @@
-# Windows 版 `browse --fake` 的播放（X1-WIN-PLAY-TEST）
+# Windows 版 `browse --fake` 的播放（X1-WIN-PLAY-TEST、X1-windows-ui）
 
 `omniplay.exe browse --fake <資料夾>` 按播放時，開另一個視窗，用路徑 B（`mfplay`）播放 Microsoft 的公開 PlayReady 測試內容。安全等級固定 SL2000。每部片都播同一段內容。沒有 `--fake` 的行為不變。
 
+## 畫面
+
+播放器視窗的 DirectComposition 樹有 2 層。下層是 Media Engine 的影片交換鏈，本程序只拿它的控制代碼。上層是 UI 圖層（wgpu，premultiplied alpha）。
+
+UI 圖層用的是 Linux 版的播放畫面（`ui::Player`），所以控制列、返回按鈕、音軌與字幕面板、速度選單、右鍵選單、字幕的樣式與位置、播畢畫面和 Linux 版相同。下一集、選集、跳過片頭沒有做：這個播放器沒有集數資料。
+
 ## 按鍵
 
-播放器視窗與瀏覽視窗都收下面的按鍵。
+播放器視窗收 Linux 版播放畫面的全部按鍵。瀏覽視窗收下表的前 6 列，轉給播放器。
 
 | 按鍵 | 動作 |
 |---|---|
@@ -12,18 +18,30 @@
 | `←`、`→` | 退、進 10 秒 |
 | `M` | 靜音（只關播放器的聲音，不改系統音量） |
 | `F` | 全螢幕 |
-| `Esc` | 退出全螢幕；不在全螢幕時返回。載入中與錯誤畫面按下時返回 |
-| `Q` | 返回 |
+| `Esc` | 關閉選單；退出全螢幕；否則返回 |
+| `Q` | 返回；在播畢畫面按下時結束程式 |
+| `↑`、`↓` | 音量 |
+| `A`、`C`、`S` | 音軌與字幕面板、字幕開關、速度選單 |
 
-播完或按視窗的關閉鈕也返回原本的畫面。位置與暫停狀態寫在視窗標題。控制列、字幕、音軌由 X1-windows-ui 做。下一集不會自動接續。
+關閉視窗也返回原本的畫面。位置與暫停狀態也寫在視窗標題。
+
+## 測試假資料
+
+測試片只有 1 條音訊、沒有字幕，所以：
+
+- 音軌有 2 個項目「測試音軌 1」「測試音軌 2」，是同一條串流。切換時照真的流程做：清掉音訊 `SourceBuffer`，從目前位置送 init 與分段。聲音的語言不會改變。
+- 字幕有 `zh-Hant`、`en`，是本機產生的 WebVTT，寫在暫存資料夾，播放結束時刪掉。每 4 秒 1 句，文字寫出開始時間。
 
 ## 測試用的環境變數
 
 | 變數 | 作用 |
 |---|---|
-| `OMNIPLAY_NO_AUDIO=1` | 開始時靜音 |
+| `OMNIPLAY_NO_AUDIO=1` | 播放器一直靜音 |
 | `NFVIEW_WIN_PLAY_FAIL=mpd\|license\|segment` | 讓該步驟失敗，不送那個請求，用來看錯誤畫面 |
+| `NFVIEW_WIN_PLAYER_SCRIPT` | 在播放器執行 `NFVIEW_UI_SCRIPT` 的動作（`key=`、`menu=`、`sub=`、`track=`、`seek=`、`move=`、`tap=`），時間從播放器開啟起算。不存截圖 |
+| `NFVIEW_WIN_AUDIO_REBUILD=1` | 切換音軌時移除並重建音訊 `SourceBuffer`（同一編碼時平常只清內容） |
+| `NFVIEW_UI_LAYOUT=1` | 印控制列、字幕、影片矩形的 `[ui] layout` 行 |
 
 ## log
 
-`[mfplay]` 開頭的行。播放中每 5 秒一行 `position t=<秒> paused=<true|false> frames=<已顯示> dropped=<丟棄>`，影格數由 Media Engine 統計，跳轉後歸零。受保護的畫面在截圖中是黑色，畫面要用眼睛確認。
+播放器的行以 `[mfplay]` 開頭，畫面的行以 `[ui]` 開頭。播放中每 5 秒一行 `position t=<秒> paused=<true|false> frames=<已顯示> dropped=<丟棄>`，影格數由 Media Engine 統計，跳轉後歸零。切換音軌印 `audio switch track=<名稱> t=<秒>`，新的音訊進緩衝區後印 `audio switch ready ms=<毫秒> moved=<位置變化秒>`。受保護的畫面在截圖中是黑色。

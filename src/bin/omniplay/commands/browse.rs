@@ -99,7 +99,11 @@ pub fn run(args: &[String]) -> Result<()> {
     // Windows (X1-WIN-PLAY-TEST): `--fake` plays the PlayReady test content through path B in a
     // window of its own. Elsewhere the engine plays in the browse window.
     #[cfg(windows)]
-    let external: Option<omniplay::browse_external::Player> = Some(Arc::new(omniplay::platform::windows::mfbrowse::start));
+    let external: Option<omniplay::browse_external::Player> = {
+        use omniplay::platform::windows::mfbrowse;
+        let style = mfbrowse::Style { sub_lang: super::play::env_sub_lang(), sub_bg_opacity: opacity };
+        Some(Arc::new(move |req, wake| mfbrowse::start(req, wake, style.clone())))
+    };
     #[cfg(not(windows))]
     let external: Option<omniplay::browse_external::Player> = None;
     let base = fake_cache.map_or_else(cat::cache_base, |c| c.join("catalog"));

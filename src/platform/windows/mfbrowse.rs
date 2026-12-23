@@ -4,15 +4,27 @@
 //! PlayReady test server. The hard limits are those of `mfplay` (REQ-XPL-032): no picture and no
 //! sound comes into this process. A failure ends the playback; there is no other path.
 //!
-//! Keys (player window or browse window): Space/K pause, Left/Right 10 s, M mute, F full screen,
-//! Esc leave full screen or back, Q back. `OMNIPLAY_NO_AUDIO=1`: the engine starts muted (the
-//! system volume is not changed). Test only: `NFVIEW_WIN_PLAY_FAIL=mpd|license|segment` makes
-//! that step fail without sending its request.
+//! The screen over the video is the Linux playback screen (X1-windows-ui, REQ-XPL-035):
+//! [`ui::Player`] in the UI layer ([`Overlay`]), with its keys, control bar, menus and
+//! subtitles. Keys of the browse window go to it too. The test film has no subtitles and 1 audio
+//! stream, so both get fake entries ([`mfmedia`]). `OMNIPLAY_NO_AUDIO=1`: the engine stays muted
+//! (the system volume is not changed).
+//!
+//! Test only: `NFVIEW_WIN_PLAY_FAIL=mpd|license|segment` makes that step fail without sending
+//! its request. `NFVIEW_WIN_PLAYER_SCRIPT` runs `NFVIEW_UI_SCRIPT` actions in the player.
+//! `NFVIEW_WIN_AUDIO_REBUILD=1`: an audio switch removes and makes the source buffer again.
 
 use super::mfdash::{self, Level, Track};
+use super::mfmedia::{self, Op, Remote, Shared, State, AUDIO_NAMES, SUB_LANGS};
+use super::mfoverlay::Overlay;
 use super::mfplay::{self, Media, Out, Player};
 use crate::browse_external::{self as ext, Command, Event};
+use crate::ui::{self, PlayerState, SubSource, SubSrc};
 use anyhow::{anyhow, bail, Context, Result};
+use eframe::egui::{self, Key, Modifiers};
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
@@ -76,8 +88,15 @@ impl Drop for Handle {
     }
 }
 
+/// The subtitle settings of the `browse` command.
+#[derive(Clone, Debug)]
+pub struct Style {
+    pub sub_lang: String,
+    pub sub_bg_opacity: u8,
+}
+
 /// The player of `browse` ([`ext::Player`]).
-pub fn start(req: ext::Start, wake: Wake) -> Box<dyn ext::Session> {
+pub fn start(req: ext::Start, wake: Wake, style: Style) -> Box<dyn ext::Session> {
     let (cmds, rx) = channel();
     let (tx, events) = channel();
     let stop = Arc::new(AtomicBool::new(false));
@@ -88,7 +107,7 @@ pub fn start(req: ext::Start, wake: Wake) -> Box<dyn ext::Session> {
             let _ = tx.send(e);
             wake();
         };
-        match run(&req, &rx, &flag, &send, &mut step) {
+        match run(&req, &style, &rx, &flag, &send, &mut step) {
             Ok(via) => {
                 eprintln!("[mfplay] end via={via}");
                 send(Event::Ended(via));
@@ -136,17 +155,47 @@ fn worker(idx: usize, t: Track, tx: Sender<(usize, u32, Result<Vec<u8>>)>) -> Se
     ask
 }
 
-fn command_of(vk: u16) -> Option<Command> {
-    Some(match vk {
-        0x20 | 0x4B => Command::PlayPause,
-        0x25 => Command::SeekBy(-ext::SEEK_STEP),
-        0x27 => Command::SeekBy(ext::SEEK_STEP),
-        0x4D => Command::Mute,
-        0x46 => Command::Fullscreen,
-        0x1B => Command::Escape,
-        0x51 => Command::Quit,
-        _ => return None,
-    })
+/// The key of a command of the browse window, as the player screen takes it.
+fn key_of(c: Command) -> Key {
+    match c {
+        Command::PlayPause => Key::Space,
+        Command::SeekBy(d) if d < 0.0 => Key::ArrowLeft,
+        Command::SeekBy(_) => Key::ArrowRight,
+        Command::Mute => Key::M,
+        Command::Fullscreen => Key::F,
+        Command::Escape => Key::Escape,
+        Command::Quit => Key::Q,
+    }
+}
+
+/// The fake subtitle files of the test film, in a directory of this process.
+struct FakeSubs(Vec<PathBuf>);
+
+impl FakeSubs {
+    fn write(duration: f64) -> Result<(FakeSubs, Vec<SubSource>)> {
+        let dir = std::env::temp_dir().join(format!("omniplay-test-subs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).context("test subtitle directory")?;
+        let mut files = FakeSubs(Vec::new());
+        let mut subs = Vec::new();
+        for (lang, text) in SUB_LANGS {
+            let path = dir.join(format!("{lang}.vtt"));
+            std::fs::write(&path, mfmedia::fake_vtt(text, duration)).context("test subtitle file")?;
+            files.0.push(path.clone());
+            subs.push(SubSource { lang: lang.to_string(), forced: false, src: SubSrc::File(path) });
+        }
+        Ok((files, subs))
+    }
+}
+
+impl Drop for FakeSubs {
+    fn drop(&mut self) {
+        for f in &self.0 {
+            let _ = std::fs::remove_file(f);
+        }
+        if let Some(dir) = self.0.first().and_then(|f| f.parent()) {
+            let _ = std::fs::remove_dir(dir);
+        }
+    }
 }
 
 fn clock(s: f64) -> String {
@@ -161,7 +210,7 @@ fn set_title(hwnd: HWND, s: &str) {
 
 /// Play until the user goes back, the film ends or a step fails. `Ok`: how it ended.
 /// `step`: the step under way, for the error text.
-fn run(req: &ext::Start, cmds: &Receiver<Command>, stop: &AtomicBool, send: &impl Fn(Event), step: &mut &'static str) -> Result<&'static str> {
+fn run(req: &ext::Start, style: &Style, cmds: &Receiver<Command>, stop: &AtomicBool, send: &impl Fn(Event), step: &mut &'static str) -> Result<&'static str> {
     let fail = std::env::var("NFVIEW_WIN_PLAY_FAIL").unwrap_or_default();
     let injected = |what: &str| -> Result<()> {
         if fail == what {
@@ -207,18 +256,43 @@ fn run(req: &ext::Start, cmds: &Receiver<Command>, stop: &AtomicBool, send: &imp
     if req.fullscreen {
         player.set_fullscreen(true);
     }
-    let mut muted = crate::userenv::flag(crate::userenv::NO_AUDIO);
-    player.set_muted(muted);
-    if muted {
+    if crate::userenv::flag(crate::userenv::NO_AUDIO) {
+        player.set_muted(true);
         eprintln!("[mfplay] muted");
     }
     player.push(0, Some(vinit));
-    player.push(1, Some(ainit));
+    player.push(1, Some(ainit.clone()));
+
+    // The screen over the video: declared after the player, so dropped before it.
+    *step = "建立畫面";
+    let shared: Shared = Rc::new(RefCell::new(State { duration: m.duration, speed: 1.0, tracks: AUDIO_NAMES.map(String::from).to_vec(), ..State::default() }));
+    let mut overlay = Overlay::new(&player)?;
+    let (subs_files, subs) = FakeSubs::write(m.duration)?;
+    let cfg = ui::Config {
+        title: req.title.clone(),
+        bar_title: ui::BarTitle::movie(req.title.clone()),
+        subs,
+        subs_later: None,
+        sub_lang: style.sub_lang.clone(),
+        audio: Vec::new(),
+        sub_bg_opacity: style.sub_bg_opacity,
+        // No screenshot: the picture is protected.
+        test_content: false,
+        exit_on_error: false,
+        episodes: None,
+    };
+    let mut screen = ui::Player::over(Box::new(Remote(shared.clone())), cfg, overlay.ctx());
+    screen.set_loading();
+    screen.set_test_script(&std::env::var("NFVIEW_WIN_PLAYER_SCRIPT").unwrap_or_default());
+    *step = "取得授權";
 
     let tracks = [m.video.clone(), audio];
     let (tx, got) = channel();
-    let ask = [worker(0, tracks[0].clone(), tx.clone()), worker(1, tracks[1].clone(), tx)];
-    let (mut next, mut busy, mut round) = ([0usize; 2], [false; 2], 0u32);
+    let ask = [worker(0, tracks[0].clone(), tx.clone()), worker(1, tracks[1].clone(), tx.clone())];
+    let (mut next, mut busy, mut round) = ([0usize; 2], [false; 2], [0u32; 2]);
+    let rebuild = std::env::var("NFVIEW_WIN_AUDIO_REBUILD").is_ok_and(|v| v == "1");
+    // An audio switch under way: since when, and the position then.
+    let mut switched: Option<(Instant, f64)> = None;
     let start = Instant::now();
     let (mut playing, mut last, mut title_at) = (false, Instant::now(), Instant::now());
 
@@ -248,45 +322,72 @@ fn run(req: &ext::Start, cmds: &Receiver<Command>, stop: &AtomicBool, send: &imp
             break "stop";
         }
 
-        let keys: Vec<Command> = player.pressed().into_iter().filter_map(command_of).collect();
-        let mut back = None;
-        for c in keys.into_iter().chain(std::iter::from_fn(|| cmds.try_recv().ok())) {
-            match c {
-                Command::Escape if player.is_fullscreen() => player.set_fullscreen(false),
-                Command::Escape => back = Some("Esc"),
-                Command::Quit => back = Some("Q"),
-                Command::Fullscreen => player.set_fullscreen(!player.is_fullscreen()),
-                Command::Mute => {
-                    muted = !muted;
-                    player.set_muted(muted);
-                    eprintln!("[mfplay] mute {}", if muted { "on" } else { "off" });
-                }
-                // Before the first frame there is nothing to pause or seek.
-                Command::PlayPause if playing => {
-                    let pause = !player.is_paused();
+        for c in std::iter::from_fn(|| cmds.try_recv().ok()) {
+            for pressed in [true, false] {
+                overlay.push(egui::Event::Key { key: key_of(c), physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE });
+            }
+        }
+
+        let no_picture = {
+            let mut s = shared.borrow_mut();
+            if s.picture.is_none() {
+                s.picture = player.picture();
+            }
+            if s.picture.is_some() {
+                s.position = player.time();
+                s.paused = player.is_paused();
+                s.ended = player.ended();
+                s.buffered_end = player.buffered();
+            }
+            s.picture.is_none()
+        };
+        let screen_state = overlay.frame(&mut player, &mut screen, no_picture)?;
+
+        let ops = std::mem::take(&mut shared.borrow_mut().ops);
+        for op in ops {
+            match op {
+                Op::Pause(pause) => {
                     player.set_paused(pause);
                     eprintln!("[mfplay] {} t={:.1}", if pause { "pause" } else { "resume" }, player.time());
                 }
-                Command::SeekBy(d) if playing => {
-                    let from = player.time();
-                    let to = mfdash::seek_target(from, d, m.duration);
-                    eprintln!("[mfplay] seek from={from:.1} to={to:.1}");
+                Op::Seek(to) => {
+                    eprintln!("[mfplay] seek from={:.1} to={to:.1}", player.time());
                     player.seek(to)?;
-                    round += 1;
+                    // The queue was dropped, with it an init segment of a new audio stream.
+                    player.push(1, Some(ainit.clone()));
                     for i in 0..2 {
+                        round[i] += 1;
                         next[i] = mfdash::segment_at(&tracks[i], to);
                         busy[i] = false;
                     }
                 }
-                Command::PlayPause | Command::SeekBy(_) => {}
+                Op::Volume(v) => {
+                    player.set_volume(f64::from(v));
+                    eprintln!("[mfplay] volume={v:.2}");
+                }
+                Op::Speed(rate) => {
+                    player.set_rate(rate);
+                    eprintln!("[mfplay] rate={rate}");
+                }
+                Op::Audio(k) => {
+                    let t = player.time();
+                    eprintln!("[mfplay] audio switch track={} t={t:.1}", AUDIO_NAMES[k]);
+                    // Both entries are the 1 audio stream of the test film.
+                    player.switch_audio(&tracks[1].mime, rebuild)?;
+                    player.push(1, Some(ainit.clone()));
+                    round[1] += 1;
+                    next[1] = mfdash::segment_at(&tracks[1], t);
+                    busy[1] = false;
+                    switched = Some((Instant::now(), t));
+                }
             }
         }
-        if let Some(via) = back {
+        if let PlayerState::Closed(via) = screen_state {
             break via;
         }
 
         while let Ok((i, r, data)) = got.try_recv() {
-            if r == round {
+            if r == round[i] {
                 busy[i] = false;
                 *step = "下載影片";
                 player.push(i, Some(data?));
@@ -305,20 +406,23 @@ fn run(req: &ext::Start, cmds: &Receiver<Command>, stop: &AtomicBool, send: &imp
                 *step = "下載影片";
                 injected("segment")?;
             }
-            let _ = ask[i].send((round, next[i]));
+            let _ = ask[i].send((round[i], next[i]));
             next[i] += 1;
             busy[i] = true;
         }
 
+        if let Some((at, from)) = switched
+            && player.audio_ready()
+        {
+            switched = None;
+            eprintln!("[mfplay] audio switch ready ms={} moved={:.1}", at.elapsed().as_millis(), player.time() - from);
+        }
         if !playing && player.played().is_some() {
             playing = true;
             send(Event::Playing);
         }
         if !playing && start.elapsed() > START_LIMIT {
             bail!("no playback after {} s", START_LIMIT.as_secs());
-        }
-        if player.ended() {
-            break "ended";
         }
         if playing && title_at.elapsed() >= Duration::from_millis(500) {
             title_at = Instant::now();
@@ -332,6 +436,10 @@ fn run(req: &ext::Start, cmds: &Receiver<Command>, stop: &AtomicBool, send: &imp
             player.trim(KEEP);
         }
     };
+    // Saves the volume; the UI layer goes before the window.
+    drop(screen);
+    drop(overlay);
+    drop(subs_files);
     if let Some((h, _)) = over {
         // SAFETY: a focus request; the window may be gone.
         let _ = unsafe { SetForegroundWindow(h) };

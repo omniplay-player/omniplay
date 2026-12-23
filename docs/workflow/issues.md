@@ -21,7 +21,7 @@
 | `role:<角色>` | 目前負責的角色（lead、pm、sa、triage、platform、qa、swe、review） |
 | `status:<狀態>` | `pending`、`in-progress`、`review`、`merged`、`done`、`redo` |
 | `agent:hold` | 先不派工。`tools/patrol.py` 不把這個任務算成 Pending |
-| `agent:urgent` | 急單，lead 先派。有開著的急單時，swe 上限從 4 個加到 5 個 |
+| `agent:urgent` | 急單，lead 先派。不加名額（#212、決定 168） |
 | `agent:await-user` | 要使用者回答或驗收。coordinator 巡查時列出，轉給使用者。使用者回覆後，coordinator 移除這個 label |
 
 `agent:*` 參考 issue-herdr（Moirai）的同名 label。這裡沒有服務在看 label，只有 `tools/patrol.py` 與 lead 讀它。

@@ -221,7 +221,7 @@ Disney+ 集名列看完後換成下一集，使用說明的 Disney+ 進度，Win
 | 0.15.0 | `release/v0.15.0` @ main `fc0977db` | UX-KIND-LABEL-NF | 正式版 `v0.15.0`（`fc0977db`，同 v0.15.0-rc.1，2026-12-24），https://github.com/wusung/omniplay/releases/tag/v0.15.0。rc.1 報告 9796953e（1148+31 passed）。promote 檢查 1 個任務，已判定 Done。驗收計畫 `handoff/RC-v0.15.0-pm.md` |
 | 0.16.0 | `release/v0.16.0` @ main `055ec553` | DEF-EP-UNRELEASED | 正式版 `v0.16.0`（`055ec553`，同 v0.16.0-rc.1，2026-12-24），https://github.com/wusung/omniplay/releases/tag/v0.16.0。rc.1 報告 919d3873（1158+31 passed）。promote 檢查 1 個任務，已判定 Done。驗收計畫 `handoff/RC-v0.16.0-pm.md` |
 | 0.17.0 | `release/v0.17.0` @ main `381227e2` | X1-WIN-UI-FAKE X1-WIN-PLAY-TEST TD-ROLES-FILE-HARDEN UX-HOME-REFRESH | 正式版 `v0.17.0`（`381227e2`，同 v0.17.0-rc.1，2026-12-24），https://github.com/wusung/omniplay/releases/tag/v0.17.0。rc.1 報告 79171f66（1182+31 passed）。promote 檢查 4 個任務，都已判定 Done。TD-PLAYER-LEASE 只有設計文件，不列入。驗收計畫 `handoff/RC-v0.17.0-pm.md` |
-| 0.18.0 | `release/v0.18.0` @ main `d69d90fb` | UX-DETAIL-LINKS | rc.1 出版中（2026-12-24），等 platform 回報。promote 檢查本列 1 個任務。驗收計畫 `handoff/RC-v0.18.0-pm.md` |
+| 0.18.0 | `release/v0.18.0` @ main `d69d90fb` | UX-DETAIL-LINKS | `v0.18.0-rc.1`（2026-12-24，報告 ef30dd95），https://github.com/wusung/omniplay/releases/tag/v0.18.0-rc.1。promote 檢查本列 1 個任務。驗收計畫 `handoff/RC-v0.18.0-pm.md` |
 
 - promote 條件：rc 的每個任務都有寫明 `**版本：** <rc>` 的 qa 報告，backlog 狀態是 Done 或 Redo，changelog 有該版段落。main 上的 qa 報告不算。
 - promote 順序：`release.py` 要求舊版號線先出正式版。

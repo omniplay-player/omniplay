@@ -3970,8 +3970,6 @@ mod tests {
         }
     }
 
-    /// The timeout, and an answer that says the page is not found: `/browse` is read again, a
-    /// new generation.
     /// A failed read of the page keeps the old home: its rows and its row requests still work.
     #[test]
     fn update_page_reload_failure_keeps_home() {

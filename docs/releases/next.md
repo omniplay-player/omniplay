@@ -1,13 +1,13 @@
 **版本：** 0.19.0
-**目標任務：** UX-DETAIL-ANIM
+**目標任務：** UX-DETAIL-ANIM DEF-HOME-UPDATEPAGE
 **排除：** —
 
 ## v0.19.0 範圍
 
 - UX-DETAIL-ANIM（design-252，#537，PR #542，REQ-UX-088，決定 163、173）：詳細頁的動畫（含 Disney+ 約 200 ms 淡入）。0.18.0 切線後 review PASS，2026-12-24 列入目標任務。改執行檔。
+- DEF-HOME-UPDATEPAGE（swe-253，#543，PR #544，REQ-UX-089 (10)）：第 1 步，`page update ... result=error` 加錯誤種類的 log。2026-12-24 review PASS，列入目標任務（lead 建議，診斷 log，不 pick 到 `release/v0.18.0`）。改執行檔。合併後 qa 用 Netflix 播 1 次取得錯誤種類，再決定第 2 步。
 - 候補（0.18.0 切線前沒有 review PASS，改 0.19.0 候補）：
   - 字幕：TD-VTT-TSMAP-LOG（home，#540，REQ-PLAY-053）。合併後 qa 量 Q-VTT-TSMAP。改執行檔。
-  - 首頁：DEF-HOME-UPDATEPAGE（swe-253，#543，REQ-UX-089 (10)）：先加錯誤種類的 log，qa 再播 1 次後修。改執行檔。
   - 工具：TD-HOOK-GUARD-FOLLOWUP（home，#532，含決定 165）。
   - Windows app（決定 160，home）：X1-windows-play（In Progress）、X1-windows-ui（前提滿足）→ X1-WIN-PKG。
   - 條件式：UX-NAV-GENRE（前提已滿足：REQ-UX-060，UX-DETAIL-LINKS 已合併，名額空出時派）。UX-NAV-NEW、UX-NOTIFY 等 NF-OBS-NEXT 第 67 項。UX-NAV-DSN-GRID（等 NF-OBS-NEXT 第 70 項）。

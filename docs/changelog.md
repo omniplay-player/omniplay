@@ -2,6 +2,35 @@
 
 各版本的變更紀錄。每一版的段落在出版正式版前由 pm 寫入，格式見 `docs/workflow/release.md`。
 
+## v0.17.0
+
+Netflix 播完回首頁時，進度馬上更新。首頁照服務的事件更新。Windows 版的選片畫面與測試內容的播放。
+
+### 選片畫面
+
+- Netflix 播完回到首頁或詳細頁時，用本機的停止位置馬上更新這部片在首頁各排的進度條，並移到「請繼續觀賞」的第 1 位。看完的片進度條畫滿（UX-HOME-REFRESH）。
+- Netflix 首頁照服務的事件更新：播完回來送 1 次更新請求，服務回新的排時換掉；服務指定的時間到了時整頁重讀。視窗取得焦點、閒置時不重讀（UX-HOME-REFRESH）。
+
+### Windows
+
+- `browse --fake` 的字型、DPI、視窗與輸入照 Linux 版（X1-WIN-UI-FAKE）。
+- `browse --fake` 可以在另一個視窗播放 PlayReady 測試內容（X1-WIN-PLAY-TEST）。
+
+### 開發工具
+
+- roles 檔的 pane 值檢查長度與格式。壞的值改用預設值並警告，`issue.py` 與 `nflease.py` 不停在錯誤（TD-ROLES-FILE-HARDEN）。
+
+### 已知問題
+
+- Netflix 播完回首頁送的更新請求回錯誤，原因還在查（DEF-HOME-UPDATEPAGE）。這時畫面不動，本機更新的進度保留。
+
+### 未驗證的項目
+
+本版沒有實測這些項目，不擋正式版：
+
+- Netflix 首頁的計時重讀。服務指定的時間約是載入後 12 小時，本版只用假資料。
+- Windows 的部分只由 home 的 review 與 CI 確認，本版的 rc 沒有在 Windows 實機驗收。
+
 ## v0.16.0
 
 詳細頁的集清單標示還沒上線的集，這些集不能播放。

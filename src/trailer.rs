@@ -964,7 +964,8 @@ mod tests {
         let msl = include_str!("msl.rs");
         let at = msl.find("fn base_params").expect("Msl::base_params");
         let body = &msl[at..at + msl[at..].find("\n    }\n").unwrap()];
-        assert!(body.contains("\"drmVersion\": 25,"), "Msl::base_params drmVersion");
+        assert!(body.contains("\"drmVersion\": self.client.drm_version,"), "Msl::base_params drmVersion");
+        assert_eq!(crate::msl::Client::linux().drm_version, 25);
     }
 
     /// The license of a clear trailer: `clear_manifest`, no license source; release needs nothing.

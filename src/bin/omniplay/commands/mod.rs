@@ -29,7 +29,7 @@ const USER: &[(&str, Run, &str)] = &[
 /// Development commands: second part of the help.
 const DEV: &[(&str, Run, &str)] = &[
     ("catalog", catalog::run, "<home|details|seasons|episodes|search|continue> [args]  Netflix catalog (B1)"),
-    ("mfprobe", mfprobe::run, "[secs] [--sl 2000|3000]  Windows: PlayReady test content via Media Engine, MSE, EME (REQ-XPL-031)"),
+    ("mfprobe", mfprobe::run, "[secs] [--sl 2000|3000]  Windows: PlayReady test content via Media Engine, MSE, EME (REQ-XPL-031); --netflix [--fake]: Netflix license probe (REQ-XPL-033)"),
     ("test-audio", test_audio::run, "[secs]  Sintel audio: CDM decrypt -> libav AAC -> cpal"),
     ("test-hls", test_hls::run, "<cenc|cbcs> [secs]  public HLS test content (Angel One cenc, Axinom cbcs): playlists, segments, CDM"),
     ("test-index", test_index::run, "<video|audio> [n]  Sintel seek index: sidx, Range download, tfdt check"),

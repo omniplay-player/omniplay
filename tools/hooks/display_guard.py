@@ -21,7 +21,8 @@ stricter result wins, so the parser is never wider than main was. mpv and deskto
 captures (spectacle, grim, import -window root) also need tools/headless.sh.
 Windows (DEF-WIN-HOOKS, `WINDOWS`): the lease rules are the same, also for `omniplay.exe` in any
 case and with `\\` or `/`. There is no headless display: a command that opens a window (also
-`mfprobe`) runs only when the user has been idle for IDLE_SECS. PowerShell commands go
+`mfprobe`) runs only when the user has been idle for IDLE_SECS. `mfprobe --netflix` without
+`--fake` asks for a license: it also needs the Netflix lease (REQ-XPL-033). PowerShell commands go
 to `ps_scan`, which refuses what it cannot read for sure.
 `nflease.py receive` / `withdraw` are refused on Windows (TD-NFLEASE-WIN): only lead's machine sends
 them, over ssh. The lease message there asks for a lease on the issue (home cannot prompt lead's pane).
@@ -318,6 +319,9 @@ def classify(args, xargs=False):
         if not ok or not targets or targets[0].startswith("<"):  # usage error or a <placeholder>
             return False, NONE
         return True, frozenset(target_services(targets[0]))
+    if WINDOWS and c == "mfprobe" and "--fake" not in rest and (
+            xargs or "--netflix" in rest or any(MARK in a or "$" in a for a in rest)):  # a word may be --netflix
+        return True, NETFLIX
     return c in GUI_TESTS or (WINDOWS and c in WIN_GUI), NONE
 
 

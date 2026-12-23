@@ -725,6 +725,26 @@ class Windows(unittest.TestCase):
         d = g.decide("iex 'omniplay play 1'", ROOT, ROOT, "PowerShell")
         self.assertIn("請改成單純的指令", d[1])
 
+    def test_netflix_probe(self):
+        """X1-WIN-T3P-PROBE: `mfprobe --netflix` without `--fake` needs the Netflix lease."""
+        p = "--netflix --title 1 --config c.json --sl 2000"
+        for tool in ("Bash", "PowerShell"):
+            exe = "& .\\omniplay.exe" if tool == "PowerShell" else "./omniplay.exe"
+            run = "python -I tools/nflease.py run "
+            with self.subTest(tool=tool):
+                self.assertEqual(self.kind(f"{exe} mfprobe {p}", tool, 4000), "lease")
+                self.assertEqual(self.kind(f"cargo run -- mfprobe {p}", "PowerShell", 4000), "lease")
+                self.assertEqual(self.kind(f"{run}-- ./omniplay.exe mfprobe {p}", tool, 4000), "allow")
+                self.assertEqual(self.kind(f"{run}-- ./omniplay.exe mfprobe {p}", tool, 10), "display")
+                self.assertEqual(self.kind(f"{run}--service disney -- ./omniplay.exe mfprobe {p}", tool, 4000), "lease")
+                self.assertEqual(self.kind(f"{exe} mfprobe --netflix --fake", tool, 4000), "allow")
+                self.assertEqual(self.kind(f"{exe} mfprobe --netflix --fake", tool, 10), "display")
+                self.assertEqual(self.kind(f"{exe} mfprobe $mode", tool, 4000), "lease")
+                self.assertEqual(self.kind(f"{exe} mfprobe 30 --sl 2000", tool, 4000), "allow")
+        self.assertEqual(self.kind("echo --netflix | xargs ./omniplay.exe mfprobe", "Bash", 4000), "lease")
+        with mock.patch.object(g, "WINDOWS", False):
+            self.assertIsNone(g.decide(f"omniplay mfprobe {p}", OTHER, ROOT))
+
     def test_linux_unchanged(self):
         with mock.patch.object(g, "WINDOWS", False):
             self.assertIsNone(g.decide(f"{H} omniplay mfprobe", OTHER, ROOT))

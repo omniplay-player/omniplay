@@ -26,6 +26,31 @@ pub const MANIFEST_PROFILES: [&str; 19] = [
     "vp9-profile0-L21-dash-cenc", "vp9-profile0-L30-dash-cenc", "vp9-profile0-L31-dash-cenc", "vp9-profile0-L40-dash-cenc",
 ];
 
+/// What the requests say about the client (REQ-XPL-025). [`Client::linux`] is the Linux player,
+/// and what `Msl::handshake` uses. The Windows PlayReady probe (REQ-XPL-033) fills it from its
+/// config file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Client {
+    pub user_agent: String,
+    /// `browsername` of the MSL query string.
+    pub browser_name: String,
+    pub drm_type: String,
+    pub drm_version: u32,
+    pub profiles: Vec<String>,
+}
+
+impl Client {
+    pub fn linux() -> Client {
+        Client {
+            user_agent: UA.into(),
+            browser_name: "chrome".into(),
+            drm_type: "widevine".into(),
+            drm_version: 25,
+            profiles: MANIFEST_PROFILES.iter().map(|p| p.to_string()).collect(),
+        }
+    }
+}
+
 /// The trailer manifest (lead decision 127): plain JSON, no MSL.
 const EP_TRAILER_MANIFEST: &str = "https://www.netflix.com/playapi/cadmium/manifest/1";
 const EP_MANIFEST: &str = "https://www.netflix.com/msl/playapi/cadmium/licensedmanifest/1";
@@ -216,7 +241,12 @@ impl Site {
 
     /// GET `url` (the `/browse` page) and parse its reactContext.
     pub fn fetch_from(agent: &ureq::Agent, url: &str, c: &Cookies) -> std::result::Result<Site, SiteError> {
-        let resp = agent.get(url).set("User-Agent", UA).set("Cookie", &c.header()).call().map_err(|e| match e {
+        Self::fetch_as(agent, url, c, UA)
+    }
+
+    /// `fetch_from` with another client's User-Agent.
+    pub fn fetch_as(agent: &ureq::Agent, url: &str, c: &Cookies, user_agent: &str) -> std::result::Result<Site, SiteError> {
+        let resp = agent.get(url).set("User-Agent", user_agent).set("Cookie", &c.header()).call().map_err(|e| match e {
             ureq::Error::Status(..) => SiteError::Other(format!("site request: {e}")),
             e => SiteError::Network(net_err("site", e).to_string()),
         })?;
@@ -323,6 +353,7 @@ pub struct Msl {
     /// Shared with `catalog::Catalog`, which replaces it after re-reading `/browse`.
     site: Arc<RwLock<Site>>,
     agent: ureq::Agent,
+    client: Client,
 }
 
 fn concat_json(body: &str) -> Result<Vec<Value>> {
@@ -337,13 +368,13 @@ fn msg_id() -> u64 {
 }
 
 /// POST one MSL message. `what` (handshake, manifest, license, release) names the request in errors.
-fn http_post(agent: &ureq::Agent, what: &str, url: &str, body: &str, c: &Cookies) -> Result<String> {
+fn http_post(agent: &ureq::Agent, what: &str, url: &str, body: &str, c: &Cookies, user_agent: &str) -> Result<String> {
     // Test-only fault injection (`NFVIEW_INJECT_NET_ERR=..:msl`, REQ-PLAY-092): every MSL
     // request (handshake, manifest, license, release) fails like a network error, before sending.
     crate::netinject::check(crate::netinject::Scope::Msl).map_err(|e| anyhow!("{what} request failed: {e}"))?;
     let resp = agent
         .post(url)
-        .set("User-Agent", UA)
+        .set("User-Agent", user_agent)
         .set("Content-Type", "text/plain")
         .set("Accept", "*/*")
         .set("Cookie", &c.header())
@@ -358,6 +389,11 @@ fn http_post(agent: &ureq::Agent, what: &str, url: &str, body: &str, c: &Cookies
 impl Msl {
     /// Fresh handshake: new RSA keypair, NONE entity auth with a new ESN.
     pub fn handshake(cookies: Cookies, site: Arc<RwLock<Site>>) -> Result<Msl> {
+        Self::handshake_as(cookies, site, Client::linux())
+    }
+
+    /// `handshake` as `client`; every later request of this `Msl` says the same.
+    pub fn handshake_as(cookies: Cookies, site: Arc<RwLock<Site>>, client: Client) -> Result<Msl> {
         let (site_esn, locale) = {
             let s = read_site(&site);
             (s.esn.clone(), s.locale.clone())
@@ -393,7 +429,7 @@ impl Msl {
         });
         let body = format!("{header}{payload}");
         let agent = http_agent(HTTP_READ_TIMEOUT);
-        let resp = http_post(&agent, "handshake", EP_MANIFEST, &body, &cookies)?;
+        let resp = http_post(&agent, "handshake", EP_MANIFEST, &body, &cookies, &client.user_agent)?;
         let objs = concat_json(&resp)?;
         let first = objs.first().ok_or_else(|| anyhow!("empty handshake response"))?;
         if let Some(e) = first.get("errordata").and_then(Value::as_str) {
@@ -413,7 +449,7 @@ impl Msl {
         let mastertoken = kr["mastertoken"].clone();
         let td: Value = serde_json::from_slice(&B64.decode(mastertoken["tokendata"].as_str().unwrap_or_default())?)?;
         let mt_seq = td["sequencenumber"].as_u64().unwrap_or(0);
-        Ok(Msl { esn, enc_key, sign_key, mastertoken, mt_seq, cookies, site, agent })
+        Ok(Msl { esn, enc_key, sign_key, mastertoken, mt_seq, cookies, site, agent, client })
     }
 
     /// Read lock on the shared site values. Do not hold it across a network request.
@@ -455,9 +491,10 @@ impl Msl {
         let enc = |s: &str| s.replace('/', "%2F");
         let site = self.site();
         format!(
-            "?reqAttempt=1&reqName={}&clienttype=akira&uiversion={}&browsername=chrome&browserversion={}&osname={}&osversion={}",
+            "?reqAttempt=1&reqName={}&clienttype=akira&uiversion={}&browsername={}&browserversion={}&osname={}&osversion={}",
             enc(req_name),
             site.build_identifier,
+            self.client.browser_name,
             site.browser_version.to_lowercase(),
             site.os_name.to_lowercase(),
             site.os_version
@@ -496,7 +533,7 @@ impl Msl {
         );
         let payload = json!({"payload": B64.encode(&penv), "signature": self.sign(&penv)});
         let body = format!("{header}{payload}");
-        let resp = http_post(&self.agent, what, &format!("{endpoint}{}", self.query(req_name)), &body, &self.cookies)?;
+        let resp = http_post(&self.agent, what, &format!("{endpoint}{}", self.query(req_name)), &body, &self.cookies, &self.client.user_agent)?;
         let objs = concat_json(&resp)?;
         let first = objs.first().ok_or_else(|| anyhow!("empty MSL response"))?;
         if let Some(e) = first.get("errordata").and_then(Value::as_str) {
@@ -528,7 +565,7 @@ impl Msl {
     /// The `params` of the manifest request without its license parts (`challenge`,
     /// `challenges`, `licenseType`): shared with the trailer manifest (`trailer::manifest_body`).
     fn base_params(&self, viewable_id: u64) -> Value {
-        let profiles = MANIFEST_PROFILES;
+        let profiles = &self.client.profiles;
         let s = self.site();
         json!({
             "type": "standard",
@@ -536,8 +573,8 @@ impl Msl {
             "viewableId": viewable_id,
             "profiles": profiles,
             "flavor": "PRE_FETCH",
-            "drmType": "widevine",
-            "drmVersion": 25,
+            "drmType": self.client.drm_type,
+            "drmVersion": self.client.drm_version,
             "usePsshBox": true,
             "isBranching": false,
             "useHttpsStreams": true,
@@ -578,6 +615,14 @@ impl Msl {
         self.request("manifest", EP_MANIFEST, "prefetch/licensedManifest", "licensedManifest", params, "")
     }
 
+    /// The manifest request without a challenge (REQ-XPL-033): the PlayReady init data is only
+    /// known from the streams of the manifest, and the probe asks for 1 license afterwards.
+    pub fn manifest_unchallenged(&self, viewable_id: u64) -> Result<Value> {
+        let mut params = self.base_params(viewable_id);
+        params["licenseType"] = json!("standard");
+        self.request("manifest", EP_MANIFEST, "prefetch/licensedManifest", "licensedManifest", params, "")
+    }
+
     /// The trailer manifest (UX-TRAILER-BTN, lead decision 127): the web client's plain JSON
     /// `POST /playapi/cadmium/manifest/1` (no MSL, no `licensed`). Body and query string:
     /// `trailer::manifest_body`, `trailer::query`. Returns the `result` of the reply. The
@@ -590,7 +635,7 @@ impl Msl {
         let id = (SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos() / 10) as u64;
         let body = crate::trailer::manifest_body(&self.base_params(trailer_id), trailer_id, &locale, id, &B64.encode(challenge));
         let agent = http_agent(HTTP_READ_TIMEOUT);
-        let resp = match http_post(&agent, "trailer manifest", &format!("{EP_TRAILER_MANIFEST}{q}"), &body.to_string(), &self.cookies) {
+        let resp = match http_post(&agent, "trailer manifest", &format!("{EP_TRAILER_MANIFEST}{q}"), &body.to_string(), &self.cookies, &self.client.user_agent) {
             Ok(r) => r,
             // The status only: the reply body is not logged.
             Err(e) => bail!("{}", e.to_string().split(':').take(2).collect::<Vec<_>>().join(":")),
@@ -627,6 +672,11 @@ impl Msl {
 
     fn event_to(&self, endpoint: &str, kind: &str, href: &str, params: Value) -> Result<()> {
         self.request("event", endpoint, &format!("events/{kind}"), href, params, "").map(|_| ())
+    }
+
+    /// Every later request of this `Msl` ends within `total` (connect to the last byte).
+    pub fn limit_requests(&mut self, total: Duration) {
+        self.agent = ureq::AgentBuilder::new().timeout(total).build();
     }
 
     /// Release the license so the account's concurrent-stream slot is freed.
@@ -667,7 +717,7 @@ mod tests {
         });
         let c = Cookies { netflix_id: "x".into(), secure_netflix_id: "y".into(), nfvdid: None };
         let t0 = std::time::Instant::now();
-        let r = http_post(&http_agent(Duration::from_secs(1)), "manifest", &format!("http://{addr}/msl"), "{}", &c);
+        let r = http_post(&http_agent(Duration::from_secs(1)), "manifest", &format!("http://{addr}/msl"), "{}", &c, UA);
         let dt = t0.elapsed();
         let e = format!("{:#}", r.unwrap_err());
         eprintln!("elapsed {dt:?}: {e}");
@@ -770,6 +820,7 @@ mod tests {
             cookies: Cookies { netflix_id: "x".into(), secure_netflix_id: "y".into(), nfvdid: None },
             site: shared.clone(),
             agent: http_agent(HTTP_READ_TIMEOUT),
+            client: Client::linux(),
         };
         assert!(m.query("manifest").contains("&uiversion=v1&"), "{}", m.query("manifest"));
         // What catalog::Catalog does after a 404: replace the shared Site under the write lock.
@@ -788,6 +839,7 @@ mod tests {
             cookies: Cookies { netflix_id: "x".into(), secure_netflix_id: "y".into(), nfvdid: None },
             site,
             agent: http_agent(Duration::from_secs(5)),
+            client: Client::linux(),
         }
     }
 

@@ -9,12 +9,16 @@
 //! - CJK font: from `%WINDIR%\Fonts` (`cjk_font`); no fontconfig on Windows.
 //! - Path B (X1-windows-mfprobe, REQ-XPL-031): `mfdash` (portable: test content, MPD, log lines)
 //!   and `mfplay` (Windows only: Media Engine, MSE, EME, DirectComposition).
+//! - Netflix probe (X1-WIN-T3P-PROBE, REQ-XPL-033): `nfprobe` (portable) and `mfnetflix`.
 
 use super::Env;
 
 pub mod mfdash;
 #[cfg(windows)]
+pub mod mfnetflix;
+#[cfg(windows)]
 pub mod mfplay;
+pub mod nfprobe;
 use std::path::{Path, PathBuf};
 
 fn var(get: Env, k: &str) -> Option<PathBuf> {
@@ -81,7 +85,8 @@ pub const NOT_SUPPORTED: &str = "此平台不支援";
 /// its options. Only the command name counts here:
 /// - run: `--version`, the help, `browse`, options only (`browse` with them), no command
 ///   (`browse`), `test-*` except `test-poster` (it downloads any URL, not needed on Windows),
-///   `mfprobe` (only the Microsoft PlayReady test server, REQ-XPL-031).
+///   `mfprobe` (the Microsoft PlayReady test server, REQ-XPL-031; `--netflix` asks Netflix as
+///   Edge on Windows, REQ-XPL-033).
 /// - `browse` runs only in fake data mode: [`browse_supported`] after its options are parsed.
 pub fn supported(args: &[String]) -> bool {
     match args.first().map(String::as_str) {

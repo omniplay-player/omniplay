@@ -9,9 +9,15 @@ agent 之間靠 `herdr agent prompt` 互相通知。這份文件說明哪些機�
 | hook | 腳本 | 觸發時機 | 動作 |
 |---|---|---|---|
 | `PreToolUse`（`AskUserQuestion`） | `ask_guard.py` | agent 想跳出選單問使用者 | 把問題轉給 coordinator，擋下選單。agent 改成在交接單寫 Needs Clarification，並通知 pm 或 lead |
-| `PreToolUse`（`Bash`） | `display_guard.py` | agent 要執行會開視窗的指令（`omniplay test-video`、`test-play`、`play`、`browse`，相容外殼 `nfview`、`nfplay`）或截桌面 | 指令沒有經過 `tools/headless.sh` 時擋下，要 agent 改用無頭顯示 |
+| `PreToolUse`（`Bash`、`PowerShell`） | `display_guard.py` | agent 要執行會開視窗的指令（`omniplay test-video`、`test-play`、`play`、`browse`，相容外殼 `nfview`、`nfplay`）或截桌面 | 指令沒有經過 `tools/headless.sh` 時擋下，要 agent 改用無頭顯示 |
 | `Notification` | `notify.py` | agent 停在權限提示或對話方塊 | 通知 coordinator（同一個 pane 5 分鐘內只通知一次）。一般的閒置通知不轉 |
 | `Stop` | `stop_guard.py` | agent 結束一輪 | 這一輪由「請執行 <交接單>」開始時，檢查兩件事：Reply 區有內容、已經用 `herdr agent prompt` 通知下一棒。缺一項就擋下一次，要 agent 補上 |
+
+Windows 上 `display_guard.py` 的差別：
+
+- 沒有 `tools/headless.sh`。開視窗的指令（含 `mfprobe`、`test-hls`）只在使用者閒置 300 秒以上時放行，取不到閒置時間也擋。
+- 租約規則和 Linux 相同。`omniplay.exe` 不分大小寫、路徑與斜線方向。
+- PowerShell 指令直接寫 `& .\omniplay.exe <指令> <參數>`。經過變數、alias、`Start-Process` 等方式執行播放器時，一律擋下。
 
 `Stop` hook 的特例：
 

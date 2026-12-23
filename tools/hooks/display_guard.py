@@ -19,6 +19,10 @@ of that service (no --service: netflix).
 Fallback (`old_rules`): main's regex rules before this change, with the new names, also apply; the
 stricter result wins, so the parser is never wider than main was. mpv and desktop
 captures (spectacle, grim, import -window root) also need tools/headless.sh.
+Windows (DEF-WIN-HOOKS, `WINDOWS`): the lease rules are the same, also for `omniplay.exe` in any
+case and with `\\` or `/`. There is no headless display: a command that opens a window (also
+`mfprobe`, `test-hls`) runs only when the user has been idle for IDLE_SECS. PowerShell commands go
+to `ps_scan`, which refuses what it cannot read for sure.
 Tests: python3 -I -B tools/hooks/test_display_guard.py"""
 import json
 import os
@@ -28,8 +32,11 @@ import sys
 import urllib.parse
 from pathlib import Path
 
+WINDOWS = sys.platform == "win32"
+IDLE_SECS = 300
 NAME = re.compile(r"(omniplay|nfview|nfplay)(-rc)?")
 GUI_TESTS = {"test-video", "test-play", "test-audio", "test-subs-render"}
+WIN_GUI = {"mfprobe", "test-hls"}  # also open a window; checked on Windows only
 OTHER_GUI = re.compile(r"^(\S*/)?mpv\b|\bspectacle\b|^grim\b|import\s+-window\s+root")
 # First words of commands that only read, copy or inspect a player file (never run it).
 NO_EXEC = {"rg", "grep", "git", "cat", "sed", "less", "head", "tail", "echo", "printf", "ls", "wc", "awk", "jq",
@@ -48,7 +55,7 @@ WRAPPER = re.compile(r"^(-.+|\d+[smh]|\$.+|[A-Z_][A-Z0-9_]*|env|timeout|nice|set
                      r"|nflease\.py|run|python3?)$")
 SHELL_IN = re.compile(r"(^|[\s/;&|(])(ba|z|da)?sh\b[^<\n]*<<")
 
-ROLES = json.loads((Path(__file__).resolve().parent / "roles.json").read_text())  # panes: only in roles.json
+ROLES = json.loads((Path(__file__).resolve().parent / "roles.json").read_text(encoding="utf-8"))  # panes: only in roles.json
 
 
 def heredocs(cmd):
@@ -308,7 +315,7 @@ def classify(args, xargs=False):
         if not ok or not targets or targets[0].startswith("<"):  # usage error or a <placeholder>
             return False, NONE
         return True, frozenset(target_services(targets[0]))
-    return c in GUI_TESTS, NONE
+    return c in GUI_TESTS or (WINDOWS and c in WIN_GUI), NONE
 
 
 def lease_service(words):
@@ -457,14 +464,333 @@ LEASE_MSG = {
 }
 
 
-def decide(cmd, cwd, root):
+# --- Windows (DEF-WIN-HOOKS) ---
+
+# A player file name as the last part of a path: not a directory (`omniplay\tools`), not `omniplay.toml`.
+WIN_PLAYER = re.compile(r"(?<![\w-])(omniplay|nfview|nfplay)(-rc)?(\.exe)?(?![\w\\/-]|\.\w)", re.I)
+PS_SUBCOMMANDS = {"play", "browse"} | GUI_TESTS | WIN_GUI
+PS_CD = {"cd", "chdir", "sl", "set-location", "pushd", "push-location"}
+# Cmdlets, aliases and tools that only read, copy or write text: a player word is data to them.
+PS_READONLY = {"get-childitem", "gci", "ls", "dir", "get-content", "gc", "cat", "type", "select-string", "sls",
+               "test-path", "resolve-path", "get-item", "gi", "get-itemproperty", "get-filehash", "get-command", "gcm",
+               "where.exe", "get-process", "gps", "ps", "stop-process", "spps", "kill", "copy-item", "cp", "copy",
+               "move-item", "mv", "move", "remove-item", "rm", "del", "new-item", "ni", "mkdir", "set-content",
+               "add-content", "out-file", "write-output", "write", "echo", "write-host", "select-object", "select",
+               "measure-object", "format-table", "format-list", "out-string", "out-null", "git", "gh", "rg", "grep",
+               "findstr"}
+PS_LAUNCHERS = {"start-process", "saps", "start", "invoke-item", "ii", "set-alias", "sal", "new-alias", "nal",
+                "invoke-command", "icm", "start-job", "sajb"}
+PS_EVAL = {"iex", "invoke-expression"}
+PS_SHELLS = {"powershell", "pwsh", "cmd"}
+PS_CODE = {"python", "python3", "py", "node", "wsl"}
+
+
+def idle_seconds():
+    """Seconds since the last keyboard or mouse input of this Windows session, or None."""
+    try:
+        import ctypes
+
+        class LastInput(ctypes.Structure):
+            _fields_ = [("cbSize", ctypes.c_uint), ("dwTime", ctypes.c_uint)]
+        info = LastInput(ctypes.sizeof(LastInput), 0)
+        if not ctypes.windll.user32.GetLastInputInfo(ctypes.byref(info)) or not info.dwTime:
+            return None
+        return ((ctypes.windll.kernel32.GetTickCount() - info.dwTime) & 0xFFFFFFFF) / 1000
+    except Exception:
+        return None
+
+
+def win_names(cmd):
+    """Player file names in lower case without .exe (Windows runs them in any case)."""
+    return WIN_PLAYER.sub(lambda m: (m.group(1) + (m.group(2) or "")).lower(), cmd)
+
+
+def ps_name(word):
+    """Command name of a PowerShell word: the last path part, lower case, without .exe."""
+    return re.split(r"[\\/]", word)[-1].lower().removesuffix(".exe")
+
+
+class Word(str):
+    quoted = False  # starts with a quote: as the first word without `&`, it is text, not a command
+
+
+def ps_parse(text):
+    """([(called with & or ., [Word])], broken) of a PowerShell command line. (...), $(...) and {...}
+    give MARK in the outer words; their statements are listed too. broken: a quote or bracket
+    without its end."""
+    text = text.translate(str.maketrans("\u2018\u2019\u201a\u201b\u201c\u201d\u201e", chr(39) * 4 + chr(34) * 3))
+    out, n, broken = [], len(text), False
+
+    def block(i, end, depth):
+        nonlocal broken
+        words, cur, quoted, called, skip = [], None, False, False, False
+
+        def add(s, q=False):
+            nonlocal cur, quoted
+            if cur is None:
+                cur, quoted = "", q
+            cur += s
+
+        def flush():
+            nonlocal cur, skip
+            if cur is not None:
+                if not skip:
+                    w = Word(cur)
+                    w.quoted = quoted
+                    words.append(w)
+                cur, skip = None, False
+
+        def finish():
+            nonlocal words, called, skip
+            flush()
+            if words:
+                out.append((called, words))
+            words, called, skip = [], False, False
+
+        while i < n:
+            c = text[i]
+            if c == end:
+                finish()
+                return i + 1
+            if c in " \t\r,":
+                flush()
+            elif c in "\n;|":
+                finish()
+            elif c == "&":
+                if not words and cur is None:
+                    called = True
+                else:
+                    finish()
+            elif c == "." and not words and cur is None and text[i + 1:i + 2] in (" ", "\t"):
+                called = True
+            elif text.startswith("<#", i):
+                j = text.find("#>", i + 2)
+                i = n if j < 0 else j + 2
+                continue
+            elif c == "#" and cur is None:
+                j = text.find("\n", i)
+                i = n if j < 0 else j
+                continue
+            elif c == "`":
+                if text[i + 1:i + 2] in ("\n", "\r"):
+                    flush()
+                else:
+                    add(text[i + 1:i + 2])
+                i += 2
+                continue
+            elif c == "@" and text[i + 1:i + 2] in ("'", '"'):
+                j = text.find("\n" + text[i + 1] + "@", i + 2)
+                broken = broken or j < 0
+                body = text[i + 2:n if j < 0 else j]
+                add(body, True)
+                if text[i + 1] == '"' and "$(" in body:
+                    broken = True  # runs inside the here-string: not read here
+                i = n if j < 0 else j + 3
+                continue
+            elif c in "'\"":
+                add("", True)
+                i += 1
+                while i < n:
+                    if text[i] == c and text[i + 1:i + 2] == c:
+                        add(c)
+                        i += 2
+                    elif text[i] == c:
+                        break
+                    elif c == '"' and text[i] == "`":
+                        add(text[i + 1:i + 2])
+                        i += 2
+                    elif c == '"' and text.startswith("$(", i) and depth < 20:
+                        i = block(i + 2, ")", depth + 1)
+                        add(MARK)
+                    else:
+                        add(text[i])
+                        i += 1
+                broken = broken or i >= n
+            elif c in "({" and depth < 20:
+                if cur is not None and cur in ("$", "@"):
+                    cur = ""
+                i = block(i + 1, ")" if c == "(" else "}", depth + 1)
+                add(MARK)
+                continue
+            elif c in ")}":
+                broken = True
+            elif c == ">":
+                if cur is not None and (cur.isdigit() or cur == "*"):
+                    cur = None
+                flush()
+                while text[i + 1:i + 2] == ">":
+                    i += 1
+                if text[i + 1:i + 2] == "&":
+                    i += 2  # 2>&1
+                else:
+                    skip = True
+            else:
+                add(c)
+            i += 1
+        finish()
+        broken = broken or end is not None
+        return n
+
+    block(0, None, 0)
+    return out, broken
+
+
+def shell_text(words):
+    """The command given to powershell / cmd: the words after its options. None: encoded, not readable."""
+    rest = list(words)
+    while rest and re.match(r"^(-|//?[a-zA-Z]$)", rest[0]):
+        flag = rest.pop(0).lower().lstrip("-/")
+        if flag.startswith("e") and "encodedcommand".startswith(flag) or flag == "ec":
+            return None
+        if flag in ("c", "k") or "command".startswith(flag):
+            break
+        if flag in ("executionpolicy", "ep", "ex", "windowstyle", "w", "version", "v") and rest:
+            rest.pop(0)
+    return " ".join(rest)
+
+
+def ps_scan(cmd, depth=0):
+    """(window, services whose lease is needed) of a PowerShell command line. A player run as
+    `[&] <path>omniplay[.exe] <words>` goes to `classify`; any other way to reach a player (launcher,
+    alias, variable, eval, .NET call) is of unknown service (ANY): refused (stricter)."""
+    stmts, broken = ps_parse(cmd)
+    window, lease, mention, dynamic = False, set(), False, False
+
+    def add(w, l):
+        nonlocal window, lease
+        window, lease = window or w, lease | l
+
+    def refuse():
+        add(True, {ANY})
+
+    for called, words in stmts:
+        m = re.match(r"^\$[\w:]+\s*[-+]?=(.*)$", words[0], re.S) if not words[0].quoted else None
+        if m:  # $x=value
+            first = Word(m.group(1))
+            first.quoted = False
+            words = ([first] if m.group(1) else []) + words[1:]
+        elif len(words) > 1 and words[0].startswith("$") and words[1] in ("=", "+="):
+            words = words[2:]
+        elif len(words) > 1 and words[0].startswith("$") and words[1].startswith("="):
+            first = Word(words[1][1:])
+            words = [first] + words[2:]
+        if not words:
+            continue
+        base = ps_name(words[0])
+        if base in PS_CD:
+            continue
+        mention = mention or any(WIN_PLAYER.search(w) for w in words)
+        if any("::" in w or ".start" + MARK in w.lower() for w in words):
+            dynamic = True  # [Diagnostics.Process]::Start(...), $p.Start()
+        if not called and (words[0].quoted or words[0][:1] in ("$", "[", MARK)):
+            continue  # an expression, not a command
+        if called and re.search(rf"[$*?{MARK}]", words[0]):
+            dynamic = True
+            if any(w in PS_SUBCOMMANDS or w[:1] in ("$", "@") for w in words[1:]):
+                refuse()
+            continue
+        held = set()
+        if base in PS_CODE:
+            names = [w.replace("\\", "/") for w in words]
+            held = under_lease(names[:names.index("--")]) if "--" in names else set()
+            if held:
+                words = words[words.index("--") + 1:]
+                if not words:
+                    continue
+                base = ps_name(words[0])
+        args = words[1:]
+        if NAME.fullmatch(base):
+            if "--%" in args:
+                refuse()
+                continue
+            w, l = classify([("$" + a[1:]) if a.startswith("@") else str(a) for a in args])
+            add(w, uncovered(l, held))
+        elif base == "cargo":
+            opts = args[:args.index("--")] if "--" in args else args
+            name = opts[opts.index("--bin") + 1] if "--bin" in opts[:-1] else None
+            if ("run" in opts or "r" in opts) and (name is None or NAME.fullmatch(ps_name(name))):
+                w, l = classify([str(a) for a in args[args.index("--") + 1:]] if "--" in args else [])
+                add(w, uncovered(l, held))
+        elif base == "mpv":
+            add(True, set())
+        elif base not in PS_READONLY:
+            texts = [a for a in args if " " in a or "\n" in a]
+            if base in PS_EVAL:
+                dynamic = True
+                texts = args
+            if base in PS_SHELLS:
+                inner = shell_text(args)
+                if inner is None:
+                    refuse()
+                    continue
+                texts = [inner] + texts
+            if base in ("bash", "sh"):
+                for t in texts:
+                    add(*scan(win_names(t.replace("\\", "/"))))
+            elif base in PS_CODE:
+                if any(WIN_PLAYER.search(t) for t in texts):
+                    refuse()
+            elif depth < 3 and base in PS_SHELLS | PS_EVAL | PS_LAUNCHERS:
+                for t in texts:
+                    w, l = ps_scan(t, depth + 1)
+                    add(w, uncovered(l, held))
+            for i, a in enumerate(args):
+                if NAME.fullmatch(ps_name(a)) and (base in PS_LAUNCHERS or a.lower().endswith(".exe")
+                                                   or args[i + 1:i + 2] and args[i + 1] in PS_SUBCOMMANDS):
+                    refuse()
+    if (dynamic and mention) or (broken and WIN_PLAYER.search(cmd)):
+        refuse()
+    return window, lease
+
+
+def win_scan(cmd, tool):
+    """(window, services whose lease is needed) on Windows."""
+    if tool == "PowerShell":
+        return ps_scan(cmd)
+    window, lease = False, set()
+    named = win_names(cmd)
+    # As bash reads it, and with \ as a path separator (a Windows path): both count.
+    for text in dict.fromkeys((named, re.sub(r"\\(?=[\w.~-])", "/", named))):
+        w, l = scan(text)
+        ow, ol = old_rules(text)
+        window, lease = window or w or ow, lease | l | ({"netflix"} if ol else set())
+        for toks in segments(text):
+            for i, t in enumerate(toks):
+                if ps_name(t) in PS_SHELLS and not no_exec(toks):
+                    inner = shell_text(toks[i + 1:])
+                    w, l = (True, {ANY}) if inner is None else ps_scan(inner)
+                    window, lease = window or w, lease | uncovered(l, under_lease(toks[:i]))
+                    break
+    return window, lease
+
+
+def decide(cmd, cwd, root, tool="Bash"):
     """None (allow) or (kind, reason) with kind "lease" or "display". The stricter of the parser
-    (`scan`) and main's old regex rules (`old_rules`, Netflix only)."""
-    window, lease = scan(cmd)
-    ow, ol = old_rules(cmd)
-    window, lease = window or ow, lease | ({"netflix"} if ol else set())
+    (`scan`) and main's old regex rules (`old_rules`, Netflix only). Windows: `win_scan`, and the
+    idle rule in place of headless.sh."""
+    if WINDOWS:
+        window, lease = win_scan(cmd, tool)
+    else:
+        window, lease = scan(cmd)
+        ow, ol = old_rules(cmd)
+        window, lease = window or ow, lease | ({"netflix"} if ol else set())
     if lease:
-        return "lease", "".join(LEASE_MSG[s](root) for s in (ANY, *SERVICES) if s in lease)
+        msg = "".join(LEASE_MSG[s](root) for s in (ANY, *SERVICES) if s in lease)
+        if WINDOWS:
+            msg = msg.replace(f"{root}/tools/headless.sh ", "").replace(root, root.replace("\\", "/"))
+            if tool == "PowerShell":
+                msg += r"PowerShell 指令無法確定時一律擋下；直接寫成 `& .\omniplay.exe <指令> <參數>`，不要經過變數、alias 或 Start-Process。"
+        return "lease", msg
+    if WINDOWS:
+        if not window:
+            return None
+        idle = idle_seconds()
+        if idle is not None and idle >= IDLE_SECS:
+            return None
+        now = "取不到使用者的閒置時間" if idle is None else f"使用者目前只閒置 {int(idle)} 秒"
+        return "display", (
+            f"Windows 沒有無頭顯示，開視窗的指令只在使用者閒置 {IDLE_SECS} 秒以上時執行。{now}。"
+            "等前景沒有人使用時再執行，不要改寫指令來繞過這個檢查。")
     ok = root + "/tools/headless.sh" in cmd or (os.path.realpath(cwd or "") == root and "tools/headless.sh" in cmd)
     if not window or ok:
         return None
@@ -481,7 +807,12 @@ def main():
     if is_coordinator(inp):
         return
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
-    d = decide(inp.get("tool_input", {}).get("command", ""), inp.get("cwd", ""), root)
+    try:
+        d = decide(inp.get("tool_input", {}).get("command", ""), inp.get("cwd", ""), root, inp.get("tool_name", "Bash"))
+    except Exception as e:
+        if not WINDOWS:
+            raise
+        d = "display", f"display_guard 檢查這個指令時出錯（{type(e).__name__}），先擋下。"  # a crash would allow it
     if d:
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                                  "permissionDecisionReason": d[1]}}, ensure_ascii=False))

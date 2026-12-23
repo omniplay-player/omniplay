@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 import os as _os
 sys.path.insert(0, _os.path.dirname(_os.path.realpath(__file__)))
-from common import read_input, is_coordinator, notify_coordinator, CONFIG, herdr
+from common import read_input, is_coordinator, prompt, CONFIG
 
 inp = read_input()
 if is_coordinator(inp) or inp.get("stop_hook_active"):
@@ -19,7 +19,7 @@ if not tp or not Path(tp).exists():
     sys.exit(0)
 
 entries = []
-for line in Path(tp).read_text(errors="replace").splitlines():
+for line in Path(tp).read_text(encoding="utf-8", errors="replace").split("\n"):
     try:
         entries.append(json.loads(line))
     except Exception:
@@ -61,13 +61,14 @@ if mi:
         print(json.dumps({"decision": "block", "reason": f"還沒有用 tools/issue.py 回報 issue #{mi.group(1)}（comment、pr、review 或 merge）。"
                           "工作還在進行中就用 comment 寫目前狀態；需要別的角色動作時加 --notify <角色>"}, ensure_ascii=False))
     sys.exit(0)
-m = re.match(r"\s*請執行\s+(/\S+\.md)", text)
+# Windows: also a drive path (C:\... or C:/...)
+m = re.match(r"\s*請執行\s+(" + (r"(?:[A-Za-z]:[\\/]|/)" if sys.platform == "win32" else "/") + r"\S+\.md)", text)
 if not m:
     sys.exit(0)
 handoff = Path(m.group(1))
 problems = []
 if handoff.exists():
-    body = handoff.read_text()
+    body = handoff.read_text(encoding="utf-8", errors="replace")
     reply = body.split("## Reply", 1)[1] if "## Reply" in body else ""
     if not reply.strip():
         problems.append(f"交接單 {handoff} 的 Reply 區是空的：寫上結果、證據或 Needs Clarification")
@@ -81,7 +82,7 @@ for e in entries[i + 1:]:
 review = handoff.name.endswith("-review.md")
 if review and handoff.exists() and "**Review：**" in body:
     # review tabs have no Bash: the hook tells lead that the verdict is written (once per verdict)
-    import subprocess, hashlib, os
+    import hashlib
     from common import STATE
     STATE.mkdir(parents=True, exist_ok=True)
     mark = STATE / ("review-" + hashlib.sha1(reply.encode()).hexdigest()[:12])
@@ -89,10 +90,7 @@ if review and handoff.exists() and "**Review：**" in body:
         mark.touch()
         verdict = "PASS" if "**Review：** PASS" in body else "FAIL"
         text = f"{handoff.stem} 判定 {verdict}，見 {handoff}"
-        if os.environ.get("NF_HOOK_DRYRUN"):
-            print(f"[dryrun] -> {CONFIG['lead']}: {text}", file=sys.stderr)
-        else:
-            subprocess.run([herdr(), "agent", "prompt", CONFIG["lead"], text], capture_output=True, timeout=10)
+        prompt(CONFIG["lead"], text)
 exempt = handoff.name.startswith("KICKOFF-") or review
 if not notified and not exempt:
     problems.append("還沒有用 herdr agent prompt 通知下一個角色（AGENTS.md 流程）。工作還在進行中（例如等背景 build）就說明目前狀態後結束本輪")

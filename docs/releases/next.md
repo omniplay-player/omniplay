@@ -7,7 +7,7 @@
 - 目標任務：還沒有。
 - 候補（0.12.0 切線前沒有 review PASS，改 0.13.0 候補）：DEF-WHEEL-SLOW（等 NF-OBS-12E16 第 9 項）、TD-AGENTTAB-CP950（home）、TD-HOOKS-HOME-NOTIFY（home，排在 TD-AGENTTAB-CP950 之後）。切線前 review PASS 時列入目標任務。不擋切線。
 - X1 線：重做 X1-WIN-T1E（記到 PlayReady，#463）→ X1-WIN-T3P → X1-windows-play。實測任務不列版本。
-- 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.12.0 promote 再切。只有工具的版本不切，等至少 1 個改執行檔的任務列入目標任務。
+- 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.12.0 promote 再切。只有工具的版本不切，等至少 1 個改執行檔的任務列入目標任務。 v0.12.0 已 promote（2026-12-23）。
 
 ## v0.12.0 範圍
 
@@ -132,7 +132,7 @@ Disney+ 集名列看完後換成下一集，使用說明的 Disney+ 進度，Win
 | 0.9.0 | `release/v0.9.0` @ main `bda335d7` | UX-DETAIL-CLOSE-SCROLL DEF-COLLECTION-IMG DEF-DSN-EPISODE-ROW | 正式版 `v0.9.0`（`bda335d7`，同 v0.9.0-rc.1，2026-12-23），https://github.com/wusung/omniplay/releases/tag/v0.9.0。promote 檢查 3 個任務，都已判定 Done。驗收計畫 `handoff/RC-v0.9.0-pm.md` |
 | 0.10.0 | `release/v0.10.0` @ main `0549f868` | DEF-EPISODE-ROW-STALE TD-USAGE-DSN-PROGRESS UX-WIN-CDM-ERROR X1-WIN-SL3000 | 正式版 `v0.10.0`（`0549f868`，同 v0.10.0-rc.1，2026-12-23），https://github.com/wusung/omniplay/releases/tag/v0.10.0。promote 檢查 4 個任務，都已判定 Done。驗收計畫 `handoff/RC-v0.10.0-pm.md` |
 | 0.11.0 | `release/v0.11.0` @ main `cb34ccc1` | TD-ISSUE-WINPATH DEF-WIN-HOOKS TD-HOOKS-PS-EDGE TD-NFLEASE-WIN X1-WIN-T3P-PROBE DEF-WIN-TEST-LOGO TD-ISSUE-UTF8 X1-WIN-T3P-ERRBODY TD-GITATTRIBUTES UX-DETAIL-WEBTEXT-NF DEF-TEST-PROGRESSBAR | 正式版 `v0.11.0`（`cb34ccc1`，同 v0.11.0-rc.1，2026-12-23），https://github.com/wusung/omniplay/releases/tag/v0.11.0。promote 檢查 11 個任務，都已判定 Done。驗收計畫 `handoff/RC-v0.11.0-pm.md` |
-| 0.12.0 | `release/v0.12.0` @ main `f0e67469` | TD-MERGE-DEBUG-TEST DEF-HOVERCARD-META | `v0.12.0-rc.1`（2026-12-23，`docs/releases/v0.12.0-rc.1.md`，report 2d2b500d，1155 passed），https://github.com/wusung/omniplay/releases/tag/v0.12.0-rc.1。promote 檢查本列 2 個任務。TD-MERGE-DEBUG-TEST 已 Done，DEF-HOVERCARD-META 等 qa。驗收計畫 `handoff/RC-v0.12.0-pm.md` |
+| 0.12.0 | `release/v0.12.0` @ main `f0e67469` | TD-MERGE-DEBUG-TEST DEF-HOVERCARD-META | 正式版 `v0.12.0`（`f0e67469`，同 v0.12.0-rc.1，2026-12-23），https://github.com/wusung/omniplay/releases/tag/v0.12.0。promote 檢查 2 個任務，都已判定 Done。驗收計畫 `handoff/RC-v0.12.0-pm.md` |
 
 - promote 條件：rc 的每個任務都有寫明 `**版本：** <rc>` 的 qa 報告，backlog 狀態是 Done 或 Redo，changelog 有該版段落。main 上的 qa 報告不算。
 - promote 順序：`release.py` 要求舊版號線先出正式版。

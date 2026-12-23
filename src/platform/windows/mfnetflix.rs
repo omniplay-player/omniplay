@@ -139,7 +139,8 @@ impl Steps for Netflix {
         if stopped() {
             return Ok(Vec::new());
         }
-        let msl = Msl::handshake_as(cookies, msl::shared(site), client)?;
+        let mut msl = Msl::handshake_as(cookies, msl::shared(site), client)?;
+        msl.keep_license_error_body();
         if stopped() {
             return Ok(Vec::new());
         }

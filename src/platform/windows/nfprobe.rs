@@ -473,7 +473,13 @@ mod tests {
         assert!(code.contains("NetflixId=<redacted>") && !code.contains("SECRET"), "{code}");
         let cut: &'static str = format!("{}NetflixId=SECRETVALUE", "x ".repeat(994)).leak();
         let mut s = Counted { license_error: Some(cut), ..Counted::default() };
-        assert!(!go(&mut s).1.contains("SECR"));
+        assert!(!go(&mut s).1.contains("NetflixId=SE"));
+        // A token across the 2000th character. A cut before the redaction would leave 20 of its
+        // characters, too short for the token rule: this fails if the order is reversed.
+        let token: &'static str = format!("{}A1B2C3D4E5F6G7H8I9J0K1L2M3N4", "x ".repeat(990)).leak();
+        let mut s = Counted { license_error: Some(token), ..Counted::default() };
+        let log = go(&mut s).1;
+        assert!(log.contains("<redacted>") && !log.contains("A1B2"), "{log}");
     }
 
     #[test]

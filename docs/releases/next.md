@@ -1,6 +1,15 @@
-**版本：** 0.11.0
-**目標任務：** TD-ISSUE-WINPATH DEF-WIN-HOOKS TD-HOOKS-PS-EDGE TD-NFLEASE-WIN X1-WIN-T3P-PROBE DEF-WIN-TEST-LOGO TD-ISSUE-UTF8 X1-WIN-T3P-ERRBODY TD-GITATTRIBUTES UX-DETAIL-WEBTEXT-NF DEF-TEST-PROGRESSBAR
+**版本：** 0.12.0
+**目標任務：** TD-MERGE-DEBUG-TEST
 **排除：** —
+
+## v0.12.0 範圍
+
+合併關卡加跑 debug 編譯的測試。
+
+- TD-MERGE-DEBUG-TEST（swe-238，#490，PR #491，lead 決定 153）：`tools/issue.py merge` 加跑 debug 的測試。0.11.0 切線後列入目標任務。
+- 候補：—。切線前 review PASS 時列入目標任務。不擋切線。
+- X1 線：重做 X1-WIN-T1E（記到 PlayReady，#463）→ X1-WIN-T3P → X1-windows-play。實測任務不列版本。
+- 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.11.0 promote 再切。
 
 ## v0.11.0 範圍
 
@@ -14,7 +23,7 @@ home 寫 GitHub 的安全檢查與 hook。
 - DEF-TEST-PROGRESSBAR（swe-237，#488，PR #489）：只改測試。切線前 review PASS，列入目標任務。
 - 候補：—。切線前 review PASS 時列入目標任務。不擋切線。
 - X1 線：DEF-WIN-HOOKS → 重做 X1-WIN-T1E（記到 PlayReady，#463）→ X1-WIN-T3P → X1-windows-play。實測任務不列版本。
-- 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.10.0 promote 再切。v0.10.0 已 promote，TD-ISSUE-WINPATH 已 Done（2026-12-23）。目前的目標任務只有工具，不在執行檔內，所以 pm 決定先不切：等至少 1 個候補 review PASS 並列入目標任務後再切。 2026-12-23 X1-WIN-T3P-PROBE 與 X1-WIN-T3P-ERRBODY 改執行檔，已列入目標任務：上方 9 個目標任務都合併後切線（後來加入 UX-DETAIL-WEBTEXT-NF、DEF-TEST-PROGRESSBAR，共 11 個）。 2026-12-23 11 個目標任務都已合併到 main（最後 05545e63，測試報告 c8c01d5d），pm 請 platform 切線（`wt/lead-build/cut-0110-pm-platform.md`）。
+- 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.10.0 promote 再切。v0.10.0 已 promote，TD-ISSUE-WINPATH 已 Done（2026-12-23）。目前的目標任務只有工具，不在執行檔內，所以 pm 決定先不切：等至少 1 個候補 review PASS 並列入目標任務後再切。 2026-12-23 X1-WIN-T3P-PROBE 與 X1-WIN-T3P-ERRBODY 改執行檔，已列入目標任務：上方 9 個目標任務都合併後切線（後來加入 UX-DETAIL-WEBTEXT-NF、DEF-TEST-PROGRESSBAR，共 11 個）。 2026-12-23 11 個目標任務都已合併到 main（最後 05545e63，測試報告 c8c01d5d），pm 請 platform 切線（`wt/lead-build/cut-0110-pm-platform.md`）。2026-12-23 切線（main `cb34ccc1`）。
 
 ## v0.10.0 範圍
 
@@ -114,6 +123,7 @@ Disney+ 集名列看完後換成下一集，使用說明的 Disney+ 進度，Win
 | 0.8.0 | `release/v0.8.0` @ main `9c0ecc6a` | UX-DETAIL-HERO UX-DETAIL-FOCUS UX-DETAIL-KEYNAV DEF-FLING-CLICK DSN-PROGRESS-READ UX-TRAILER-DSN X1-windows-build X1-windows-mfprobe DEF-LEASE-SVC-GUARD | 正式版 `v0.8.0`（`9c0ecc6a`，同 v0.8.0-rc.1，2026-12-23），https://github.com/wusung/omniplay/releases/tag/v0.8.0。promote 檢查 9 個任務，都已判定 Done。驗收計畫 `handoff/RC-v0.8.0-pm.md` |
 | 0.9.0 | `release/v0.9.0` @ main `bda335d7` | UX-DETAIL-CLOSE-SCROLL DEF-COLLECTION-IMG DEF-DSN-EPISODE-ROW | 正式版 `v0.9.0`（`bda335d7`，同 v0.9.0-rc.1，2026-12-23），https://github.com/wusung/omniplay/releases/tag/v0.9.0。promote 檢查 3 個任務，都已判定 Done。驗收計畫 `handoff/RC-v0.9.0-pm.md` |
 | 0.10.0 | `release/v0.10.0` @ main `0549f868` | DEF-EPISODE-ROW-STALE TD-USAGE-DSN-PROGRESS UX-WIN-CDM-ERROR X1-WIN-SL3000 | 正式版 `v0.10.0`（`0549f868`，同 v0.10.0-rc.1，2026-12-23），https://github.com/wusung/omniplay/releases/tag/v0.10.0。promote 檢查 4 個任務，都已判定 Done。驗收計畫 `handoff/RC-v0.10.0-pm.md` |
+| 0.11.0 | `release/v0.11.0` @ main `cb34ccc1` | TD-ISSUE-WINPATH DEF-WIN-HOOKS TD-HOOKS-PS-EDGE TD-NFLEASE-WIN X1-WIN-T3P-PROBE DEF-WIN-TEST-LOGO TD-ISSUE-UTF8 X1-WIN-T3P-ERRBODY TD-GITATTRIBUTES UX-DETAIL-WEBTEXT-NF DEF-TEST-PROGRESSBAR | `v0.11.0-rc.1`（2026-12-23，`docs/releases/v0.11.0-rc.1.md`，report e6a2ffad，1150 passed），https://github.com/wusung/omniplay/releases/tag/v0.11.0-rc.1。promote 檢查本列 11 個任務。2 個已 Done（TD-ISSUE-WINPATH、TD-HOOKS-PS-EDGE），DEF-WIN-HOOKS 等 home 確認，其他 8 個等 qa。驗收計畫 `handoff/RC-v0.11.0-pm.md` |
 
 - promote 條件：rc 的每個任務都有寫明 `**版本：** <rc>` 的 qa 報告，backlog 狀態是 Done 或 Redo，changelog 有該版段落。main 上的 qa 報告不算。
 - promote 順序：`release.py` 要求舊版號線先出正式版。

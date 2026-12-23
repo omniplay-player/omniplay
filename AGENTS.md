@@ -21,8 +21,8 @@ herdr workspace 是 `w1A`。pane 以 `herdr pane list --workspace w1A` 為準。
 | design-N | 臨時 tab | `design-N` | UI/UX 的規畫與實作：選片畫面、詳細頁、播放器控制列、設定檔畫面的版面與樣式。先寫 `docs/design/<TaskID>.md`（版面、尺寸、狀態、互動），再在自己的 worktree 改 code、build、測試、commit | 不碰主 tree、不合併、不播 Netflix、不改 UI 以外的程式碼 |
 | review | 臨時 tab `review` | `nf-review` | 只讀審查一個分支的 diff（沒有 Bash），判定寫回 review 單 | 不改程式碼、不合併 |
 
-- swe 同時最多 2 個（使用者決定，lead 決定 85，bceb8f1）。N 全域遞增，不重用。一個 swe 同一時間只做一個 Task ID。
-- design-N 和 swe 共用同一組名額（同時最多 2 個，合計）。lead 派 UI/UX 任務（UX-*、TD-UI-*）一律派給 design-N，不派給 swe。worktree 是 `../wt/<TaskID>-design-<N>/`，流程和 swe 相同：PR、review、platform 合併、qa。designer 依 qa 的網頁版觀察紀錄設計。需求分工：sa 寫行為與驗收條件，designer 寫版面與樣式。硬界線不變。不用服務的品牌配色、標誌、專用字型。測試視窗一律用 `tools/headless.sh`（coordinator 決定，2026-12-17，使用者要求「UI/UX 由獨立的 designer 規畫實作」）。
+- swe 同時最多 4 個：本機 2 個、home 2 個。home 用自己的 token（使用者決定，lead 決定 168，90ec0aec，取代決定 85）。N 全域遞增，不重用。一個 swe 同一時間只做一個 Task ID。
+- design-N 和 swe 共用同一組名額（本機 2 個、home 2 個，合計 4 個）。lead 派 UI/UX 任務（UX-*、TD-UI-*）一律派給 design-N，不派給 swe。worktree 是 `../wt/<TaskID>-design-<N>/`，流程和 swe 相同：PR、review、platform 合併、qa。designer 依 qa 的網頁版觀察紀錄設計。需求分工：sa 寫行為與驗收條件，designer 寫版面與樣式。硬界線不變。不用服務的品牌配色、標誌、專用字型。測試視窗一律用 `tools/headless.sh`（coordinator 決定，2026-12-17，使用者要求「UI/UX 由獨立的 designer 規畫實作」）。
 - 常駐角色收到交接單才動作。沒有工作時保持閒置，不要輪詢。
 - lead 讓 swe 名額保持用滿：本版的任務都派出、或在等相依時，用剩下的名額派下一版的任務。依 backlog 順序選沒有相依、不需要使用者的任務（例如研究文件、跳轉）。
 - 下一版的任務可以先開發、審查。切線前，platform 只合併本版的目標任務。其他任務 review PASS 後，等本版切線再合併，以免混進本版。

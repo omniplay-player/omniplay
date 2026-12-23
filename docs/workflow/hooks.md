@@ -66,7 +66,7 @@ coordinator 每 30 分鐘執行一次，當作 hooks 的備援。腳本只讀，
 | 輸出 | 意思 | coordinator 的處理 |
 |---|---|---|
 | `BLOCKED <pane> <名稱>` | agent 停在對話方塊或權限提示 | 看畫面。需要使用者的事轉給使用者，其他的直接處理 |
-| `UNDERUSED ...` | swe 少於上限（2 個，見 AGENTS.md；`tools/patrol.py` 的 CAP 改好前仍以 4 個判斷），還有 Pending 任務 | 通知 lead 派下一個任務 |
+| `UNDERUSED ...` | 本機的 swe 少於本機名額（2 個，見 AGENTS.md），還有 Pending 任務。home 的 2 個名額不在本機巡查範圍內 | 通知 lead 派下一個任務 |
 | `AWAIT-USER #N <TaskID>` | issue 有 `agent:await-user` | 把問題轉給使用者。使用者回覆後，寫進 issue 並移除 label |
 | `STALL ...` | lead 閒置、backlog 還有 Pending 或 Redo，而且沒有 agent 在工作 | 查是哪一棒漏了通知，補送通知 |
 | `HUNG <pid> ...` | 無頭顯示上的 `test-` 指令執行超過 20 分鐘，可能卡住 | 通知該程序的負責 agent 結束並重跑 |

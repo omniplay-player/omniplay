@@ -1,6 +1,18 @@
-**版本：** 0.15.0
-**目標任務：** UX-KIND-LABEL-NF
+**版本：** 0.16.0
+**目標任務：** DEF-EP-UNRELEASED
 **排除：** —
+
+## v0.16.0 範圍
+
+- DEF-EP-UNRELEASED（swe-248，#525，PR #526，決定 157、159、163，REQ-UX-071）：集清單改用網頁版的 GraphQL，還沒上線的集照網頁版顯示。0.15.0 切線後 review PASS，2026-12-24 列入目標任務。改執行檔。
+- 候補（0.15.0 切線前沒有 review PASS，改 0.16.0 候補）：
+  - Netflix（決定 163、164）：UX-HOME-REFRESH（REQ-UX-089）、UX-DETAIL-LINKS（Netflix 部分，REQ-UX-087）、UX-DETAIL-ANIM（REQ-UX-088，排在 UX-DETAIL-LINKS 之後）。
+  - 工具：TD-HOOK-GUARD-FOLLOWUP（含決定 165 的第 4、5 項）、TD-ROLES-FILE-HARDEN（home）。
+  - Windows app（決定 160，home）：X1-WIN-UI-FAKE → X1-WIN-PLAY-TEST → X1-windows-ui → X1-WIN-PKG。
+  - 條件式：UX-NAV-GENRE（前提已滿足，REQ-UX-060）。UX-NAV-NEW、UX-NOTIFY 等 NF-OBS-NEXT 第 67 項。Disney+ 的部分等使用者在 9336 登入 Disney+。
+  - 切線前 review PASS 時列入目標任務。不擋切線。
+- X1 線：重做 X1-WIN-T1E（記到 PlayReady，#463）→ X1-WIN-T3P → X1-windows-play（決定 162：先做 PlayReady 條件檢查）。實測任務不列版本。
+- 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.15.0 promote 再切。只有工具的版本不切，等至少 1 個改執行檔的任務列入目標任務。
 
 ## v0.15.0 範圍
 
@@ -12,7 +24,7 @@
   - 條件式：UX-NAV-GENRE（前提已滿足，REQ-UX-060）。UX-NAV-NEW、UX-NOTIFY 等 NF-OBS-NEXT 第 67 項。Disney+ 的部分等使用者在 9336 登入 Disney+。
   - 切線前 review PASS 時列入目標任務。不擋切線。
 - X1 線：重做 X1-WIN-T1E（記到 PlayReady，#463）→ X1-WIN-T3P → X1-windows-play（決定 162：先做 PlayReady 條件檢查）。實測任務不列版本。
-- 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.14.0 promote 再切。只有工具的版本不切，等至少 1 個改執行檔的任務列入目標任務。 2026-12-24 v0.14.0 已 promote。目標任務 UX-KIND-LABEL-NF 改執行檔，已合併（12bccfcb，測試報告 64458d3d），pm 請 platform 切線（`wt/lead-build/cut-0150-pm-platform.md`）。
+- 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.14.0 promote 再切。只有工具的版本不切，等至少 1 個改執行檔的任務列入目標任務。 2026-12-24 v0.14.0 已 promote。目標任務 UX-KIND-LABEL-NF 改執行檔，已合併（12bccfcb，測試報告 64458d3d），pm 請 platform 切線（`wt/lead-build/cut-0150-pm-platform.md`）。 2026-12-24 切線（main `fc0977db`）。
 
 ## v0.14.0 範圍
 
@@ -165,6 +177,7 @@ Disney+ 集名列看完後換成下一集，使用說明的 Disney+ 進度，Win
 | 0.12.0 | `release/v0.12.0` @ main `f0e67469` | TD-MERGE-DEBUG-TEST DEF-HOVERCARD-META | 正式版 `v0.12.0`（`f0e67469`，同 v0.12.0-rc.1，2026-12-23），https://github.com/wusung/omniplay/releases/tag/v0.12.0。promote 檢查 2 個任務，都已判定 Done。驗收計畫 `handoff/RC-v0.12.0-pm.md` |
 | 0.13.0 | `release/v0.13.0` @ main `e17f1cf9` | TD-AGENTTAB-CP950 TD-HOOKS-HOME-NOTIFY TD-WIN-CI-IMPL TD-WIN-TOOLFIX TD-ISSUE-VIEW-BODY DEF-NF-PROFSW-PATH DEF-RELOGIN-DETAIL DEF-WHEEL-SLOW | 正式版 `v0.13.0`（`0c4e0dbc`，同 v0.13.0-rc.2，2026-12-24），https://github.com/wusung/omniplay/releases/tag/v0.13.0。rc.1 `e17f1cf9`（78269424）；rc.2 pick DEF-WHEEL-SLOW 1b4f098f、DEF-NF-PROFSW-PATH ec48c62a（af8feada）。promote 檢查 8 個任務，都已判定 Done。驗收計畫 `handoff/RC-v0.13.0-pm.md` |
 | 0.14.0 | `release/v0.14.0` @ main `8c028fb5` | TD-WIN-TOOLFIX2 UX-MYLIST-NF UX-HOVERCARD-NF TD-HOOK-REPO-NAME | 正式版 `v0.14.0`（`8c028fb5`，同 v0.14.0-rc.1，2026-12-24），https://github.com/wusung/omniplay/releases/tag/v0.14.0。rc.1 報告 065a7ff5（1147+31 passed）。promote 檢查 4 個任務，都已判定 Done。驗收計畫 `handoff/RC-v0.14.0-pm.md` |
+| 0.15.0 | `release/v0.15.0` @ main `fc0977db` | UX-KIND-LABEL-NF | rc.1 出版中（2026-12-24），等 platform 回報。promote 檢查本列 1 個任務。驗收計畫 `handoff/RC-v0.15.0-pm.md` |
 
 - promote 條件：rc 的每個任務都有寫明 `**版本：** <rc>` 的 qa 報告，backlog 狀態是 Done 或 Redo，changelog 有該版段落。main 上的 qa 報告不算。
 - promote 順序：`release.py` 要求舊版號線先出正式版。

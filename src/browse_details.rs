@@ -2119,6 +2119,24 @@ mod tests {
         let d = m.details.as_ref().unwrap();
         assert_eq!(season_name(d, 0).as_deref(), Some(title));
         assert_eq!(season_name(d, 1), None);
+        // No name and an empty title (the details' title): "第 1 季", not an empty text.
+        m.details.as_mut().unwrap().data.as_mut().unwrap().title.clear();
+        assert_eq!(season_name(m.details.as_ref().unwrap(), 0).as_deref(), Some("第 1 季"));
+    }
+
+    /// REQ-UX-013 (lead decision 152): the episodes panel of the playing screen uses the same
+    /// season name: one season without a name, the title; no next season.
+    #[test]
+    fn play_episodes_single_season_title() {
+        let f = fake();
+        let (mut m, t) = ready(&f, ServiceId::Netflix);
+        open(&mut m, &f, "89204", t);
+        m.details.as_mut().unwrap().seasons[0].short_name.clear();
+        let d = m.details.as_ref().unwrap();
+        let req = crate::browse::PlayReq { id: crate::service::TitleKey::new(d.key.service, &d.episodes[0].id), title: d.key.clone(), trailer: false };
+        let e = m.play_episodes(&req, 0).expect("episodes");
+        assert_eq!(e.season, "詳細頁測試影集 只有 1 季");
+        assert_eq!(e.next_season, None);
     }
 
     /// REQ-UX-013 (lead decision 152): a show of 2 seasons or more uses the service's names; a

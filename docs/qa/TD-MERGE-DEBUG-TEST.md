@@ -37,3 +37,11 @@
 
 - `linux_ci(491, <head>)` 與 `linux_ci(489, <head>)` 都回傳 None（通過）。
 - `gh pr checks 491`：`linux pass`、`windows pass`。
+
+## v0.12.0-rc.1 重測
+
+- **版本：** v0.12.0-rc.1（`f0e67469`）
+- 在 `release/v0.12.0` 的暫時 worktree 執行 `python3 -I tools/test_issue.py`：`Ran 19 tests`，`OK`。
+- 同一個 worktree 的 `.github/workflows/build.yml`：linux job 在 `cargo test --release --locked`（第 40 行）之後有 `cargo test --locked`（第 42 行）。windows job 只有 `cargo build --release --locked`，和合併時相同。
+- `9cf075ac` 到 `f0e67469` 之間，`tools/` 與 `.github/` 沒有改動。
+- 判定：PASS。

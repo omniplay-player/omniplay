@@ -777,5 +777,83 @@ class Windows(unittest.TestCase):
         self.assertTrue(s is None or s >= 0)
 
 
+class ExecutedProgramOnly(unittest.TestCase):
+    """TD-HOOK-REPO-NAME (issue #518): the program that runs counts, not a player name in text, a repo name or a path."""
+
+    TEXT_ONLY = [
+        # gh with the repo name wusung/omniplay, alone and in chains
+        "gh issue view 1 -R wusung/omniplay",
+        "gh issue view 1 -R wusung/omniplay && gh pr list -R wusung/omniplay",
+        "gh issue view 1 -R wusung/omniplay; echo done",
+        "gh issue view 1 --repo wusung/omniplay | head -5",
+        "gh pr view 3 -R wusung/omniplay --json title | jq .title",
+        "sleep 1 && gh issue view 1 -R wusung/omniplay",
+        # player name and play in a string or a heredoc body that is no command line
+        'echo "run omniplay play 123 now"',
+        "rg 'omniplay play' docs",
+        "cat <<'EOF'\nsee omniplay play 123 and omniplay browse\nEOF",
+        "gh issue comment 5 -R wusung/omniplay --body 'omniplay browse play'",
+        "python3 -I tools/issue.py comment 5 --body 'omniplay play fails'",
+        "python3 tools/issue.py comment 1 --body-file /tmp/omniplay-play.md",
+        # a path with the name, another program runs
+        "git -C /home/x/omniplay log --oneline",
+        "git -C /home/x/omniplay-rc/wt log -1",
+        "ls /home/x/omniplay/play",
+        "cat /home/x/omniplay/play.txt",
+    ]
+    RUNS = ["omniplay play 123", "omniplay browse", "omniplay test-play 20",
+            "env A=1 omniplay play 123", "timeout 60 omniplay browse", "nice omniplay play 5",
+            "setsid omniplay test-play 3", "env A=1 timeout 5 nice omniplay browse",
+            "echo hi && omniplay play 123", "gh issue view 1 -R wusung/omniplay && omniplay browse",
+            "gh issue view 1 -R wusung/omniplay; ./target/release/omniplay test-play 20",
+            "cat x | omniplay play 123"]
+
+    def test_text_is_not_a_run_linux(self):
+        for c in self.TEXT_ONLY:
+            with self.subTest(cmd=c):
+                self.assertEqual(kind(c), "allow")
+
+    def test_runs_are_blocked_linux(self):
+        for c in self.RUNS:
+            with self.subTest(cmd=c):
+                self.assertIn(kind(c), ("lease", "display"))
+        self.assertEqual(kind("omniplay test-play 20"), "display")
+        self.assertEqual(kind("env A=1 timeout 5 nice omniplay browse"), "lease")
+
+    def test_unparsable_stays_strict(self):
+        self.assertIn(kind("omniplay play 123 'unbalanced"), ("lease", "display"))
+
+
+class ExecutedProgramOnlyWindows(Windows):
+    """The same, on Windows (Bash and PowerShell tools)."""
+
+    PS_TEXT_ONLY = [
+        "gh issue view 1 -R wusung/omniplay",
+        "gh issue view 1 -R wusung/omniplay && gh pr list -R wusung/omniplay",
+        "gh issue view 1 -R wusung/omniplay; gh pr list -R wusung/omniplay",
+        "gh issue view 1 --repo wusung/omniplay | head -5",
+        "gh pr view 3 -R wusung/omniplay --json title | jq .title",
+        'echo "run omniplay play 123 now"',
+        "rg 'omniplay play' docs",
+        "git -C C:\\x\\omniplay log --oneline",
+        "git -C C:/x/omniplay-rc/wt log -1",
+        "Get-ChildItem C:\\x\\omniplay\\play",
+    ]
+
+    def test_text_is_not_a_run(self):
+        self.check(self.PS_TEXT_ONLY, "allow", ("PowerShell",))
+        self.check([c for c in ExecutedProgramOnly.TEXT_ONLY if "<<" not in c], "allow", ("Bash",))
+
+    def test_runs_are_blocked(self):
+        runs = ["omniplay play 123", "omniplay browse", "& .\\omniplay.exe play 123",
+                "gh issue view 1 -R wusung/omniplay && omniplay browse"]
+        self.check(runs, "lease", ("PowerShell",))
+        self.check(["env A=1 omniplay play 123", "timeout 60 omniplay browse", "nice omniplay play 5",
+                    "setsid omniplay browse", "echo hi && omniplay play 123"], "lease", ("Bash",))
+        self.check(["omniplay test-play 20"], "display", ("PowerShell",))
+        self.assertIn(self.kind("gh issue view 1 -R wusung/omniplay; .\\omniplay.exe test-play 20", "PowerShell"),
+                      ("lease", "display"))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

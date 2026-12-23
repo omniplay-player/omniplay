@@ -138,7 +138,7 @@ impl Model {
             return;
         }
         while self.stack.len() > 1 {
-            self.back(now);
+            self.back_now(now);
         }
         let first = self.nav.tab != Some(kind) && self.nav.parked.get(&Some(kind)).is_none_or(|s| s.sections.is_empty());
         if first {

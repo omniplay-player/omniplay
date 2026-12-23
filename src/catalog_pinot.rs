@@ -742,55 +742,26 @@ pub(crate) fn parse_fetch_more(text: &str) -> Result<Sections, PinotError> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Genre pages (UX-DETAIL-LINKS, REQ-UX-087 (2), REQ-UX-060 (1)): `GetGenreUnifiedEntityId`, then
-// `GetBrowsePage`, then `FetchMoreSections` as the home. Source of the request keys and ids:
-// docs/qa/NF-OBS-LINKS.md L2 and N, lead decision 163.
+// Genre pages (UX-DETAIL-LINKS, REQ-UX-087 (2), REQ-UX-060 (1)): `GetBrowsePage`, then
+// `FetchMoreSections` as the home. Source: docs/qa/NF-OBS-GENREID.md, lead decision 174.
 //
-// **[不確定]** qa recorded the keys of the requests, not the shape of the answers. Assumed here,
-// and to be checked by qa with the log lines of `Catalog::genre`:
-// - `GetGenreUnifiedEntityId`: the answer has a string `categoryId` somewhere under `data`
-//   (`parse_category_id` takes the first one in document order).
-// - `GetBrowsePage`: the answer has the page object, `data.page` (or `data.pinotBrowsePage`),
-//   with `id` and `sections`, as the answer of `FetchMoreSections` (`parse_browse_page`).
+// - The `categoryId` is `genre-<genreId>`, built by the web client (`genre_category_id`); the
+//   service gives no such field. `GetGenreUnifiedEntityId` is not sent.
 // - The `variables` of `GetBrowsePage` are those of `FetchMoreSections` without `pageId` and
 //   `sectionsAfterCursor`, with `categoryId`, `sectionCount` and a null `sectionsAfterCursor`.
-// - `genreIds` of `GetGenreUnifiedEntityId` is a list of numbers.
+//   The web UI also sends `channelsCardV2Enabled` and `options`; the report gives no values, so
+//   they are not sent (qa checks the answer on a real run).
 
-pub(crate) const GENRE_ENTITY_OPERATION: &str = "GetGenreUnifiedEntityId";
-pub(crate) const GENRE_ENTITY_ID: &str = "9a0eeda9-0276-4bf5-8325-104e2294fa33";
-pub(crate) const GENRE_ENTITY_VERSION: u32 = 102;
 pub(crate) const BROWSE_PAGE_OPERATION: &str = "GetBrowsePage";
 pub(crate) const BROWSE_PAGE_ID: &str = "45fea3f2-7662-4ecc-ad63-df2167acba79";
 pub(crate) const BROWSE_PAGE_VERSION: u32 = 102;
 
-/// JSON body of a `GetGenreUnifiedEntityId` request: `genreIds` with the one `genre_id`.
-pub(crate) fn genre_entity_body(genre_id: u64) -> String {
-    json!({
-        "operationName": GENRE_ENTITY_OPERATION,
-        "variables": {"genreIds": [genre_id]},
-        "extensions": {"persistedQuery": {"id": GENRE_ENTITY_ID, "version": GENRE_ENTITY_VERSION}}
-    })
-    .to_string()
+/// The `categoryId` of a genre or mood page: `genre-<genreId>`, as the web UI builds it.
+pub(crate) fn genre_category_id(genre_id: u64) -> String {
+    format!("genre-{genre_id}")
 }
 
-/// The `categoryId` of a `GetGenreUnifiedEntityId` answer: the first string value of a key
-/// `categoryId` under `data`, in document order. A GraphQL error, or no such key, is an error.
-pub(crate) fn parse_category_id(text: &str) -> Result<String, PinotError> {
-    let v: Value = serde_json::from_str(text).map_err(|_| PinotError::Field("json"))?;
-    if v.get("errors").and_then(Value::as_array).is_some_and(|e| !e.is_empty()) {
-        return Err(PinotError::Errors);
-    }
-    fn find(v: &Value) -> Option<&str> {
-        match v {
-            Value::Object(o) => o.get("categoryId").and_then(Value::as_str).filter(|s| !s.is_empty()).or_else(|| o.values().find_map(find)),
-            Value::Array(a) => a.iter().find_map(find),
-            _ => None,
-        }
-    }
-    v.get("data").and_then(find).map(str::to_string).ok_or(PinotError::Field("categoryId"))
-}
-
-/// JSON body of a `GetBrowsePage` request for `category_id` (a string the service gave): the
+/// JSON body of a `GetBrowsePage` request for `category_id` (`genre_category_id`): the
 /// first `count` sections, each with up to `carousel` entities.
 pub(crate) fn browse_page_body(category_id: &str, count: usize, carousel: usize) -> String {
     let mut vars: serde_json::Map<String, Value> = serde_json::from_str(FETCH_MORE_VARIABLES).expect("FETCH_MORE_VARIABLES is JSON");
@@ -894,6 +865,17 @@ fn message_variable(msg: &str) -> Option<&str> {
         && name.len() <= 64
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     ok.then_some(name)
+}
+
+/// The kind of the first error of a GraphQL answer with a non-empty `errors`: the first of
+/// `errorType`, `classification` in its `extensions` (a name, else `-`). None when the answer has
+/// no errors. No `message` text and no other value.
+pub(crate) fn first_error_kind(text: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(text).ok()?;
+    let e = v.get("errors").and_then(Value::as_array)?.first()?;
+    let ext = e.get("extensions");
+    let k = ["errorType", "classification"].iter().find_map(|key| ext.and_then(|x| x.get(*key)).and_then(Value::as_str));
+    Some(k.map_or("-", name_or_mark).to_string())
 }
 
 /// The structure of the `errors` of a GraphQL answer, for the log line

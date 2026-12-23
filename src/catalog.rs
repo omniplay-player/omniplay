@@ -316,14 +316,14 @@ pub struct DetailModal {
     pub collection: Option<Result<Collection, CatalogError>>,
     /// The right column of the details page (REQ-UX-012, DEF-DETAIL-RIGHTCOL-NF), in answer
     /// order: `cast.edges[].node.name` (first page only), `genreTags.edges[].node.name`, and the
-    /// `displayName` of the `moodTags[]` with `isDisplayable` true. Non-empty strings only; a
+    /// `displayName` of the `moodTags[]` with `isMood` true (lead decision 174). Non-empty strings only; a
     /// missing key or another type: empty. Never logged.
     pub cast: Vec<String>,
     pub genres: Vec<String>,
     pub traits: Vec<String>,
     /// The same names with their ids, and the directors and writers (UX-DETAIL-LINKS, REQ-UX-087).
     /// `links.cast` is `cast` and `links.genres` is `genres`, entry for entry; `links.traits` has
-    /// the displayable `moodTags[]`, as `traits`. Never logged.
+    /// the `moodTags[]` with `isMood` true, as `traits`. Never logged.
     pub links: DetailLinks,
 }
 
@@ -510,6 +510,9 @@ pub enum CatalogError {
     StaleRow,
     Api(String),
     Parse(String),
+    /// `UpdatePage` failed. The value is the kind for the log: `network`, `http:<code>`,
+    /// `parse:<field>`, `graphql:<code>` or `videos`. No value of the answer.
+    PageUpdate(String),
 }
 
 impl std::fmt::Display for CatalogError {
@@ -520,6 +523,7 @@ impl std::fmt::Display for CatalogError {
             CatalogError::StaleRow => f.write_str("catalog: row expired, reload the home page"),
             CatalogError::Api(m) => write!(f, "catalog: API error: {m}"),
             CatalogError::Parse(m) => write!(f, "catalog: unexpected response: {m}"),
+            CatalogError::PageUpdate(k) => write!(f, "catalog: page update failed: {k}"),
         }
     }
 }
@@ -726,9 +730,6 @@ struct State {
     kids_ids: Vec<String>,
     /// The Pinot rows of the home (None: the home came from `loco`).
     pinot: Option<PinotHome>,
-    /// `categoryId` of a genre by `genreId` (`GetGenreUnifiedEntityId`, UX-DETAIL-LINKS, lead
-    /// decision 163 addendum): one request per genre until a profile switch.
-    genre_categories: HashMap<u64, String>,
 }
 
 /// Held during a home fetch (lock not held). If the fetch panics, clears `home_busy` and wakes
@@ -1702,35 +1703,12 @@ impl Catalog {
         Ok(PersonPage { name, items: found.into_iter().flatten().collect() })
     }
 
-    /// The `categoryId` of genre `genre_id`: one `GetGenreUnifiedEntityId` per genre until a
-    /// profile switch (lead decision 163 addendum). Never built from the id by this program.
-    fn category_id(&self, genre_id: u64) -> Res<String> {
-        let epoch = {
-            let st = self.lock();
-            if let Some(c) = st.genre_categories.get(&genre_id) {
-                return Ok(c.clone());
-            }
-            st.profile_epoch
-        };
-        let text = self.persisted("genre category", pinot::GENRE_ENTITY_OPERATION, &pinot::genre_entity_body(genre_id))?;
-        let category = pinot::parse_category_id(&text).map_err(|e| {
-            if e == PinotError::Errors {
-                (self.log)(&format!("[catalog] pinot errors: {}", pinot::errors_diag(&text)));
-            }
-            CatalogError::Parse(format!("genre category: {e}"))
-        })?;
-        self.store(epoch, |st, _| {
-            st.genre_categories.insert(genre_id, category.clone());
-        });
-        Ok(category)
-    }
-
     /// The genre page of genre `genre_id` (UX-DETAIL-LINKS, REQ-UX-087 (2)): the `categoryId`
-    /// (`category_id`), one `GetBrowsePage` (8 sections, as the web UI), then the titles and
+    /// (`genre-<id>`), one `GetBrowsePage` (8 sections, as the web UI), then the titles and
     /// posters of the first `per_row` videos of its rows in one Falcor `videos` request. `more`
     /// is where `FetchMoreSections` goes on. Not cached. Logs counts only.
     pub fn genre(&self, genre_id: u64, _rows: usize, per_row: usize) -> Res<GenrePage> {
-        let category = self.category_id(genre_id)?;
+        let category = pinot::genre_category_id(genre_id);
         self.genre_of(&category, per_row, false)
     }
 
@@ -1752,7 +1730,7 @@ impl Catalog {
     /// request), and the genres of the 類型 menu (`GetGenreSubgenres`). A menu that fails is
     /// empty, one log line; the page is shown without it.
     pub fn feed(&self, genre_id: u64, per_row: usize) -> Res<FeedPage> {
-        let category = self.category_id(genre_id)?;
+        let category = pinot::genre_category_id(genre_id);
         let page = self.genre_of(&category, per_row, true)?;
         let genres = match self.persisted("genre subgenres", pinot::SUBGENRES_OPERATION, &pinot::subgenres_body(&category)).and_then(|text| {
             pinot::parse_subgenres(&text).map_err(|e| {
@@ -1965,11 +1943,18 @@ impl Catalog {
         };
         let body = pinot::update_page_body(&page_id, &version, &action);
         let headers = pinot::headers(&msl::read_site(&self.site), &self.cookies);
-        let (code, text) = inject_check().and_then(|()| self.http.post(catalog_gql::URL, &headers, &body)).map_err(|_| CatalogError::Network)?;
+        let (code, text) = inject_check().and_then(|()| self.http.post(catalog_gql::URL, &headers, &body)).map_err(|_| CatalogError::PageUpdate("network".into()))?;
         if code != 200 {
-            return Err(CatalogError::Api(format!("page update: HTTP {code}")));
+            return Err(CatalogError::PageUpdate(format!("http:{code}")));
         }
-        match pinot::parse_update_page(&text).map_err(|e| pinot_err("page update", e))? {
+        if let Some(k) = pinot::first_error_kind(&text) {
+            return Err(CatalogError::PageUpdate(format!("graphql:{k}")));
+        }
+        let kind = |e: PinotError| CatalogError::PageUpdate(match e {
+            PinotError::Field(n) => format!("parse:{n}"),
+            _ => "parse:other".into(),
+        });
+        match pinot::parse_update_page(&text).map_err(kind)? {
             pinot::UpdateAnswer::Unchanged => Ok(PageUpdate::Unchanged),
             pinot::UpdateAnswer::NotFound => self.reload_page(rows, per_row),
             pinot::UpdateAnswer::Modified { version, sections } => self.apply_modified(epoch, generation, version, sections, per_row),
@@ -1999,7 +1984,7 @@ impl Catalog {
                 }
             }
         }
-        let g = if new.is_empty() { Value::Null } else { self.videos_graph("home", &ids, None)? };
+        let g = if new.is_empty() { Value::Null } else { self.videos_graph("home", &ids, None).map_err(|_| CatalogError::PageUpdate("videos".into()))? };
         let mut st = self.lock();
         if !same(&st) {
             return Ok(PageUpdate::Unchanged);
@@ -2752,7 +2737,7 @@ pub(crate) fn parse_detail_modal(text: &str) -> Res<(DetailModal, String)> {
         writers: linked("/writers/edges", "personId"),
         genres: linked("/genreTags/edges", "genreId"),
         traits: moods(e)
-            .filter(|x| x.get("isDisplayable").and_then(Value::as_bool) == Some(true))
+            .filter(|x| x.get("isMood").and_then(Value::as_bool) == Some(true))
             .filter_map(|x| Some(Linked { name: x.get("displayName")?.as_str().filter(|s| !s.is_empty())?.to_string(), id: link_id(x.get("id")) }))
             .collect(),
     };
@@ -3174,7 +3159,6 @@ impl Catalog {
         st.seasons.clear();
         st.episodes.clear();
         st.search.clear();
-        st.genre_categories.clear();
     }
 
     /// The directory of this service's catalog cache for the current profile (see `cache_dir`).
@@ -4460,18 +4444,57 @@ mod tests {
         assert!(matches!(t.cat.update_page(PageEvent::ExitPlayer, 5, 2).unwrap(), PageUpdate::Unchanged));
     }
 
-    /// A failed request is an error, sent once, with no log line; the home stays.
+    /// Each failure is one error with its kind, sent once, with no log line; the home stays.
+    /// The kind has no value of the answer (`BODY-SECRET` is in the message and the path).
     #[test]
-    fn update_page_error() {
-        for answer in [Err("down".to_string()), Ok((500, String::new())), Ok((200, r#"{"errors":[{"message":"BODY-SECRET"}]}"#.to_string()))] {
+    fn update_page_error_kinds() {
+        let gql = |e: &str| json!({"errors": [{"message": "BODY-SECRET", "path": ["BODY-SECRET"], "extensions": e_ext(e)}]}).to_string();
+        fn e_ext(e: &str) -> Value {
+            if e.is_empty() { json!({}) } else { json!({"errorType": e, "classification": "Other"}) }
+        }
+        type Case = (Result<(u16, String), String>, &'static str);
+        let cases: Vec<Case> = vec![
+            (Err("down".to_string()), "network"),
+            (Ok((500, "BODY-SECRET".to_string())), "http:500"),
+            (Ok((200, "BODY-SECRET".to_string())), "parse:json"),
+            (Ok((200, json!({"data": {"other": 1}}).to_string())), "parse:data.updatePinotPage"),
+            (Ok((200, gql("BAD_REQUEST"))), "graphql:BAD_REQUEST"),
+            (Ok((200, gql(""))), "graphql:-"),
+        ];
+        for (answer, kind) in cases {
             let (t, bodies) = update_fake(vec![answer]);
             let before = t.cat.home(5, 2).unwrap();
-            assert!(t.cat.update_page(PageEvent::ExitPlayer, 5, 2).is_err());
+            let e = t.cat.update_page(PageEvent::ExitPlayer, 5, 2).unwrap_err();
+            assert_eq!(e, CatalogError::PageUpdate(kind.into()));
+            assert!(!e.to_string().contains("BODY-SECRET"));
             assert_eq!(bodies.lock().unwrap().len(), 1, "no retry");
             assert_eq!(t.cat.home(5, 2).unwrap(), before);
             assert_eq!(logged(&t, "page"), 0);
             assert_eq!(logged(&t, "BODY-SECRET"), 0);
         }
+    }
+
+    /// A `modifiedPage` whose videos cannot be read: kind `videos`.
+    #[test]
+    fn update_page_error_videos() {
+        let down = Arc::new(AtomicBool::new(false));
+        let d2 = down.clone();
+        let falcor = pinot_falcor(Arc::new(AtomicUsize::new(0)));
+        let answers = Mutex::new(vec![update_answer("PinotModifiedPageResponse", Some(("SEC-CW", &[90000012])))].into_iter());
+        let t = fake_gql(
+            move |b, _| match b["operationName"].as_str() {
+                Some("UpdatePage") => answers.lock().unwrap().next().expect("an answer"),
+                _ => Ok((200, crate::catalog_pinot::tests::fixture_more().to_string())),
+            },
+            move |p| if d2.load(Ordering::SeqCst) { Err("down".into()) } else { falcor(p) },
+        );
+        *t.page.lock().unwrap() = Some(events_page());
+        let before = t.cat.home(5, 2).unwrap();
+        down.store(true, Ordering::SeqCst);
+        let e = t.cat.update_page(PageEvent::ExitPlayer, 5, 2).unwrap_err();
+        assert_eq!(e, CatalogError::PageUpdate("videos".into()));
+        down.store(false, Ordering::SeqCst);
+        assert_eq!(t.cat.home(5, 2).unwrap(), before);
     }
 
     /// A failed read of the page keeps the old home: its rows and its row requests still work.
@@ -5412,7 +5435,7 @@ mod tests {
         e["directors"] = json!({"edges": [{"node": {"personId": 21, "name": "Secret Director"}}]});
         e["writers"] = json!({"edges": [{"node": {"personId": 31, "name": "Secret Writer A"}}, {"node": {"personId": 32, "name": "Secret Writer B"}}]});
         e["genreTags"] = json!({"edges": [{"node": {"genreId": 41, "name": "Secret Genre"}}]});
-        e["moodTags"] = json!([{"id": 51, "displayName": "Secret Mood A", "isDisplayable": true}, {"id": 52, "displayName": "Secret Mood B", "isDisplayable": false}, {"id": 53, "displayName": "Secret Mood C", "isDisplayable": true}]);
+        e["moodTags"] = json!([{"id": 51, "displayName": "Secret Mood A", "isMood": true}, {"id": 52, "displayName": "Secret Mood B", "isMood": false, "isDisplayable": true}, {"id": 53, "displayName": "Secret Mood C", "isMood": true}]);
         let (m, _) = parse_detail_modal(&v.to_string()).unwrap();
         let ids = |l: &[Linked]| l.iter().map(|x| (x.name.clone(), x.id)).collect::<Vec<_>>();
         assert_eq!(ids(&m.links.cast), [("Secret Actor A".into(), Some(11)), ("Secret Actor B".into(), Some(12)), ("Secret Actor C".into(), None), ("Secret Actor D".into(), None)]);
@@ -5454,7 +5477,7 @@ mod tests {
         let (m, _) = parse_detail_modal(&v.to_string()).unwrap();
         assert_eq!(m.cast, ["Secret Actor A", "Secret Actor B", "Secret Actor C", "Secret Actor D"]);
         assert_eq!(m.genres, ["Secret Genre A", "Secret Genre B"]);
-        assert_eq!(m.traits, ["Secret Mood A", "Secret Mood D"]);
+        assert_eq!(m.traits, ["Secret Mood A", "Secret Mood B"], "only `isMood` true, whatever `isDisplayable` says");
         let line = right_diag(&m);
         assert_eq!(line, "[catalog] detailmodal right cast=4 genres=2 moods=5 displayable=2");
         assert!(!line.contains("Secret"));
@@ -5946,9 +5969,8 @@ mod tests {
         let videos = Arc::new(Mutex::new(Vec::<Value>::new()));
         let vs = videos.clone();
         let t = fake_gql(
-            |b, _| match b["operationName"].as_str().unwrap() {
-                "GetGenreUnifiedEntityId" => Ok((200, json!({"data": {"genres": [{"genreId": 5, "categoryId": "CAT-5"}]}}).to_string())),
-                _ => {
+            |_, _| {
+                {
                     let es = json!([
                         {"node": {"unifiedEntity": {"__typename": "Movie", "videoId": 7001, "title": "From Answer", "boxart": {"url": "https://example.invalid/a/7001.jpg", "width": 342, "height": 192}}}},
                         {"node": {"unifiedEntity": {"__typename": "Show", "videoId": 7002, "title": "No Poster"}}}
@@ -5973,7 +5995,7 @@ mod tests {
     }
 
     /// UX-DETAIL-LINKS (REQ-UX-087 (2), lead decision 163 addendum): a genre page. The
-    /// `categoryId` comes from `GetGenreUnifiedEntityId` (`genreIds`), once for the genre; then
+    /// `categoryId` is `genre-<genreId>` (lead decision 174), no request for it; the first request is
     /// `GetBrowsePage` with the keys of the web UI (`categoryId` a string, `pageSize` 40,
     /// `sectionCount` 8, a null `sectionsAfterCursor`); the titles in one Falcor `videos`
     /// request; `FetchMoreSections` goes on after the cursor of the page. No name, id or cursor
@@ -5988,15 +6010,10 @@ mod tests {
                 o.lock().unwrap().push(op.clone());
                 assert!(h.iter().any(|(k, v)| *k == "x-netflix.context.operation-name" && *v == op));
                 match op.as_str() {
-                    "GetGenreUnifiedEntityId" => {
-                        assert_eq!(b["extensions"]["persistedQuery"], json!({"id": "9a0eeda9-0276-4bf5-8325-104e2294fa33", "version": 102}));
-                        assert_eq!(b["variables"], json!({"genreIds": [7_424_201]}));
-                        Ok((200, json!({"data": {"genres": [{"genreId": 7_424_201, "categoryId": "SECRETCAT-7424201"}]}}).to_string()))
-                    }
                     "GetBrowsePage" => {
                         assert_eq!(b["extensions"]["persistedQuery"], json!({"id": "45fea3f2-7662-4ecc-ad63-df2167acba79", "version": 102}));
                         let v = &b["variables"];
-                        assert_eq!((&v["categoryId"], &v["pageSize"], &v["sectionCount"], &v["sectionsAfterCursor"]), (&json!("SECRETCAT-7424201"), &json!(40), &json!(8), &Value::Null));
+                        assert_eq!((&v["categoryId"], &v["pageSize"], &v["sectionCount"], &v["sectionsAfterCursor"]), (&json!("genre-7424201"), &json!(40), &json!(8), &Value::Null));
                         assert!(v.get("pageId").is_none());
                         Ok((200, browse_page_answer("SECRETPAGE", &[("S1", "Row One", &[5001, 5002, 5002]), ("S2", "Row Two", &[5003]), ("S3", "Empty", &[])], Some("SECRETCURSOR")).1))
                     }
@@ -6015,15 +6032,15 @@ mod tests {
         assert_eq!(rows, [("Row One".to_string(), vec!["5001", "5002"], 2), ("Row Two".to_string(), vec!["5003"], 1)], "rows with videos only, no repeats, length = the titles given");
         assert!(page.home.rows[0].items[0].poster.is_some());
         assert!(page.more.is_some());
-        assert_eq!(*ops.lock().unwrap(), ["GetGenreUnifiedEntityId", "GetBrowsePage"]);
-        assert_eq!(t.posts(), 3, "2 GraphQL and 1 Falcor videos request");
+        assert_eq!(*ops.lock().unwrap(), ["GetBrowsePage"], "no GetGenreUnifiedEntityId");
+        assert_eq!(t.posts(), 2, "1 GraphQL and 1 Falcor videos request");
         // More: one FetchMoreSections, no more after it.
         let more = t.cat.genre_more(&page.more.unwrap(), 20, 20).unwrap();
         assert_eq!(more.home.rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["Row Four"]);
         assert!(more.more.is_none());
-        // The same genre again: the `categoryId` is kept, only `GetBrowsePage` is sent.
+        // The same genre again: `GetBrowsePage` only.
         t.cat.genre(7_424_201, 20, 20).unwrap();
-        assert_eq!(*ops.lock().unwrap(), ["GetGenreUnifiedEntityId", "GetBrowsePage", "FetchMoreSections", "GetBrowsePage"]);
+        assert_eq!(*ops.lock().unwrap(), ["GetBrowsePage", "FetchMoreSections", "GetBrowsePage"]);
         let log = t.logs.lock().unwrap().join("\n");
         assert!(log.contains("[catalog] genre page rows=2 more=yes") && log.contains("[catalog] genre sections rows=1 more=no"), "{log}");
         for secret in ["SECRET", "Row One", "7424201"] {
@@ -6031,29 +6048,19 @@ mod tests {
         }
     }
 
-    /// UX-DETAIL-LINKS: an answer without a `categoryId`, with an error, or a page without
-    /// sections is an error that names no value; the second request is not sent.
+    /// UX-DETAIL-LINKS: an error answer, or a page without sections, is an error that names no
+    /// value. The `categoryId` is `genre-<genreId>` for a genre and a mood alike.
     #[test]
     fn genre_page_errors() {
-        let t = fake_gql(|_, _| Ok((200, json!({"data": {"genres": [{"genreId": 1}]}}).to_string())), |p| panic!("{p:?}"));
-        assert_eq!(t.cat.genre(1, 20, 20).map(|_| ()), Err(CatalogError::Parse("genre category: field categoryId".into())));
-        assert_eq!(t.posts(), 1);
+        assert_eq!(pinot::genre_category_id(7_424_201), "genre-7424201");
         let t = fake_gql(|_, _| Ok((200, json!({"errors": [{"message": "Secret"}]}).to_string())), |p| panic!("{p:?}"));
-        assert_eq!(t.cat.genre(1, 20, 20).map(|_| ()), Err(CatalogError::Parse("genre category: graphql error".into())));
-        let t = fake_gql(
-            |b, _| match b["operationName"].as_str().unwrap() {
-                "GetGenreUnifiedEntityId" => Ok((200, json!({"data": {"x": {"categoryId": "C-1"}}}).to_string())),
-                _ => Ok((200, json!({"data": {"other": {}}}).to_string())),
-            },
-            |p| panic!("{p:?}"),
-        );
+        assert_eq!(t.cat.genre(1, 20, 20).map(|_| ()), Err(CatalogError::Parse("genre page: graphql error".into())));
+        assert_eq!(t.posts(), 1);
+        let t = fake_gql(|_, _| Ok((200, json!({"data": {"other": {}}}).to_string())), |p| panic!("{p:?}"));
         assert_eq!(t.cat.genre(1, 20, 20).map(|_| ()), Err(CatalogError::Parse("genre page: field data.page".into())));
         // Pinot answers `data.pinotBrowsePage` too; a page with no row is an empty page.
         let t = fake_gql(
-            |b, _| match b["operationName"].as_str().unwrap() {
-                "GetGenreUnifiedEntityId" => Ok((200, json!({"data": {"x": [{"categoryId": "C-1"}]}}).to_string())),
-                _ => Ok((200, json!({"data": {"pinotBrowsePage": {"id": 7, "sections": {"edges": [], "pageInfo": {"hasNextPage": false}}}}}).to_string())),
-            },
+            |_, _| Ok((200, json!({"data": {"pinotBrowsePage": {"id": 7, "sections": {"edges": [], "pageInfo": {"hasNextPage": false}}}}}).to_string())),
             |p| panic!("{p:?}"),
         );
         let p = t.cat.genre(1, 20, 20).unwrap();
@@ -6061,8 +6068,8 @@ mod tests {
     }
 
     /// UX-NAV-GENRE (REQ-UX-060 (1), AC (8)): 節目 and 電影 are genre pages. The requests are
-    /// `GetGenreUnifiedEntityId`, `GetBrowsePage`, `GetGenreSubgenres` and `FetchMoreSections`
-    /// only (GraphQL); the keys of `variables` are the web UI's. The billboard of the page comes
+    /// `GetBrowsePage`, `GetGenreSubgenres` and `FetchMoreSections` only (GraphQL; the
+    /// `categoryId` is `genre-<genreId>`, no `GetGenreUnifiedEntityId`, decision 174); the keys of `variables` are the web UI's. The billboard of the page comes
     /// in the Falcor `videos` request of its titles (no extra request). The genre ids are 83
     /// and 34399. No name, id or cursor in the log.
     #[test]
@@ -6075,10 +6082,6 @@ mod tests {
             move |b, _| {
                 s.lock().unwrap().push(b.clone());
                 match b["operationName"].as_str().unwrap() {
-                    "GetGenreUnifiedEntityId" => {
-                        let id = b["variables"]["genreIds"][0].as_u64().unwrap();
-                        Ok((200, json!({"data": {"genres": [{"genreId": id, "categoryId": format!("SECRETCAT-{id}")}]}}).to_string()))
-                    }
                     "GetBrowsePage" => {
                         let (_, text) = browse_page_answer("SECRETPAGE", &[("S1", "Row One", &[5001, 5002]), ("S2", "Row Two", &[5003])], Some("SECRETCURSOR"));
                         let mut v: Value = serde_json::from_str(&text).unwrap();
@@ -6105,21 +6108,21 @@ mod tests {
         );
         let f = service::Source::feed(&t.cat, service::NavPage::Shows, 8, 20).unwrap();
         let ops: Vec<String> = sent.lock().unwrap().iter().map(|b| b["operationName"].as_str().unwrap().to_string()).collect();
-        assert_eq!(ops, ["GetGenreUnifiedEntityId", "GetBrowsePage", "GetGenreSubgenres"]);
+        assert_eq!(ops, ["GetBrowsePage", "GetGenreSubgenres"]);
         let sent = sent.lock().unwrap();
-        assert_eq!(sent[0]["variables"], json!({"genreIds": [83]}));
         let keys = |v: &Value| -> Vec<String> {
             let mut k: Vec<String> = v["variables"].as_object().unwrap().keys().cloned().collect();
             k.sort();
             k
         };
         // The keys of the web UI's `GetBrowsePage` (the persisted query of NF-OBS-LINKS N).
-        assert_eq!(sent[1]["variables"]["categoryId"], json!("SECRETCAT-83"));
-        assert_eq!((&sent[1]["variables"]["pageSize"], &sent[1]["variables"]["sectionCount"], &sent[1]["variables"]["sectionsAfterCursor"]), (&json!(40), &json!(8), &Value::Null));
-        assert!(sent[1]["variables"].get("pageId").is_none());
-        assert_eq!(sent[1]["extensions"]["persistedQuery"]["id"], json!("45fea3f2-7662-4ecc-ad63-df2167acba79"));
-        assert_eq!(keys(&sent[2]), ["categoryFilter"]);
-        assert_eq!(sent[2]["extensions"]["persistedQuery"]["id"], json!("563f7889-6145-41c4-a335-d3928c9edabd"));
+        assert_eq!(sent[0]["variables"]["categoryId"], json!("genre-83"));
+        assert_eq!((&sent[0]["variables"]["pageSize"], &sent[0]["variables"]["sectionCount"], &sent[0]["variables"]["sectionsAfterCursor"]), (&json!(40), &json!(8), &Value::Null));
+        assert!(sent[0]["variables"].get("pageId").is_none());
+        assert_eq!(sent[0]["extensions"]["persistedQuery"]["id"], json!("45fea3f2-7662-4ecc-ad63-df2167acba79"));
+        assert_eq!(keys(&sent[1]), ["categoryFilter"]);
+        assert_eq!(sent[1]["variables"]["categoryFilter"], json!("genre-83"));
+        assert_eq!(sent[1]["extensions"]["persistedQuery"]["id"], json!("563f7889-6145-41c4-a335-d3928c9edabd"));
         // Rows, the billboard (its title from the same `videos` request), the menu.
         assert_eq!(f.page.home.rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["Row One", "Row Two"]);
         assert_eq!(f.page.home.billboard.as_ref().map(|b| b.item.id.as_str()), Some("5009"));
@@ -6136,11 +6139,10 @@ mod tests {
         // fails is empty and the page stays (one log line).
         let t = fake_gql(
             |b, _| match b["operationName"].as_str().unwrap() {
-                "GetGenreUnifiedEntityId" => {
-                    assert_eq!(b["variables"], json!({"genreIds": [34399]}));
-                    Ok((200, json!({"data": {"genres": [{"categoryId": "C-1"}]}}).to_string()))
+                "GetBrowsePage" => {
+                    assert_eq!(b["variables"]["categoryId"], json!("genre-34399"));
+                    Ok(browse_page_answer("P", &[("S1", "Row", &[5001])], None))
                 }
-                "GetBrowsePage" => Ok(browse_page_answer("P", &[("S1", "Row", &[5001])], None)),
                 _ => Ok((200, json!({"errors": [{"message": "Secret", "extensions": {"code": "BAD"}}]}).to_string())),
             },
             videos_answer,

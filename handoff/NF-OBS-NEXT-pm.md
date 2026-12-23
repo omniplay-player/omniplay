@@ -49,6 +49,53 @@
 | 67 | Netflix 網頁版「最新熱門」頁與通知鈴的資料來源：開這 2 個時送哪些請求（請求名稱、persistedQuery id、變數的鍵名），回應的區塊結構（欄位名稱與 `__typename`）。只記名稱、鍵名與型別，不記帳號資料。不點卡片，不播放 | lead 決定 163 與補充（1b91c2a4、1d8d34cb，`wt/lead-build/links-163-pm-sa.md`，2026-12-24；觀察 `docs/qa/NF-OBS-LINKS.md` b1a78329）（NF-OBS-LINKS N 節沒有確定這 2 個的來源） | lead，sa。UX-NAV-NEW、UX-NOTIFY 的前提 |
 | 68 | Disney+ 網頁版（9336 的 profile，使用者已登入，2026-12-24）：NF-OBS-LINKS 的 Disney+ 部分。(L) 詳細頁的演員、導演、類型等名稱能不能點，點了開什麼頁、送哪個請求（名稱與鍵名）。(A) 詳細頁開啟與關閉的動畫（起點、終點、參考時間）。(N) 頂端列有哪些分類，對應的請求。只記名稱、鍵名與型別，不記帳號資料。不播放 | lead 決定 163 第 5 點（1b91c2a4） | lead，sa。UX-DETAIL-LINKS 的 Disney+ 部分、UX-DETAIL-ANIM 與 UX-NAV-GENRE 的 Disney+ 對齊 2026-12-24 做完（`docs/qa/NF-OBS-DISNEY.md`，決定 173）。電影詳細頁沒做完，併入第 70 項。 |
 | 70 | Disney+ 網頁版（9336，已登入）的「電影」「影集」格狀頁：(1) 開頁、切換分頁、捲到底時送的請求名稱與鍵名（NF-OBS-DISNEY 沒有看到新的請求，`grid-pagination-spy` [不確定]）；(2) 格狀卡片的欄位名稱與型別；(3) 分頁的名稱與數量從哪個欄位來；(4) 第 68 項沒做完的電影詳細頁。只記名稱、鍵名與型別，不記帳號資料。不播放 | lead 決定 173（c7022a66，`wt/lead-build/disney-173-pm-sa.md`，2026-12-24；觀察 `docs/qa/NF-OBS-DISNEY.md` 6304f14f） 第 4 點 | lead，sa。UX-NAV-DSN-GRID 的前提 |
+| 71 | Netflix 評分（讚）的寫入：在展開卡片或詳細頁按 1 次「讚」，再按 1 次取消。記錄 (1) 按讚與取消各送的請求：路徑、`operationName`、persistedQuery 的 `id` 與 `version`、`variables` 的鍵名與值的型別（不記 id）；(2) 評分的選項（例如不喜歡、讚、超讚）各送什麼值；(3) 目前的評分在哪個回應的哪個欄位（只記欄位名稱與型別）。會改帳號資料：只用原本沒有評分的片，做完取消，確認評分還原。不播放 | pm（UX-RATING-NF 的前提：請求格式，2026-12-24） | lead（UX-RATING-NF 的做法），sa（REQ-UX-008） |
+| 72 | Netflix「依語言瀏覽」頁（`/browse/original-audio`，R-UXNAV O-5）：開頁時與改 3 個選擇（原音、配音或字幕；語言；排序）時送的請求名稱、persistedQuery `id`、`variables` 的鍵名；回應中格狀清單的欄位名稱與 `__typename`；選單的選項從哪個欄位來。只記名稱、鍵名與型別。不點卡片，不播放 | pm（UX-NAV-LANG 的前提，`docs/ux-flow/research-nav.md` O-5，2026-12-24） | lead（可不可行），sa（REQ-UX-060） |
+| 73 | Netflix 首頁卡片的圖（R-UXNAV O-7）：首頁卡片圖請求的 `artworkType`、尺寸與 `features` 的值（網頁程式的常數），`topContentTypeBadge` 是否控制服務自製內容的角標（比對 1 張自製片與 1 張非自製片的卡片：有沒有角標，圖的參數差在哪裡）。只記參數名稱與常數，不截圖。不播放 | pm（UX-CARD-ART 的前提，`docs/ux-flow/research-nav.md` 第 2.3 節，2026-12-24） | lead，sa（REQ-UX-063、064） |
+| 74 | Netflix 類型頁的 `GetGenreUnifiedEntityId`（persistedQuery `9a0eeda9-0276-4bf5-8325-104e2294fa33`）：從詳細頁點 1 個類型與 1 個節目性質（mood）。記錄 (1) `variables` 的鍵名與值的型別；(2) 回應 `data` 下到 `categoryId`（或對應欄位）的完整鍵路徑與型別、`__typename`；(3) 下一個 `GetBrowsePage` 的 `variables` 中用哪個值（只記鍵名，與「和 (2) 的值相同或不同」）。不記 id 的值以外的帳號資料。不播放 | pm（UX-DETAIL-LINKS v0.18.0-rc.1 FAIL：`genre category: field categoryId`，`wt/lead-build/qa-detail-links.md`，2026-12-24） | lead（DEF-GENRE-CATEGORYID 的前提，急）。2026-12-24 lead 已另發租約，qa 做 NF-OBS-GENREID（30 分鐘），不排進下面的批次 |
+
+## 下一批（pm，2026-12-24）
+
+lead 連續發租約。每批先做不播放的項目，再做要播放的項目。結果寫 `docs/qa/NF-OBS-<代號>.md`，交「結果給誰」欄的角色。
+
+### 第 1 批：Netflix（1 次租約，9336 測試瀏覽器）
+
+不播放（照順序）：
+
+（第 74 項已由 NF-OBS-GENREID 先做，不在這一批。）
+
+1. 第 67 項：「最新熱門」頁與通知鈴的資料來源。UX-NAV-NEW、UX-NOTIFY 的前提。
+2. 第 72 項：「依語言瀏覽」頁的請求。UX-NAV-LANG 的前提。
+3. 第 73 項：首頁卡片圖的參數與角標。UX-CARD-ART 的前提。
+4. 第 71 項：評分的寫入。UX-RATING-NF 的前提。會改帳號資料，做完確認還原。
+
+要播放（同一次租約，不播放的項目做完後）：
+
+5. 第 15 項：片頭的位置與「跳過片頭」按鈕。UX-SKIP-NF 的前提。網頁版播 1 部有片頭的影集，到片頭結束，播完確認 license 已釋放。
+6. 第 47 項（選做）：正片 manifest 的 `recommendedMedia.audioTrackId`。和第 5 項同一次播放。
+7. DEF-HOME-UPDATEPAGE 第 2 步的前提：用 main（`5ffbeac2` 以後）的 omniplay 從首頁播 1 部 30 秒，按 `Esc` 回首頁，記 `page update ... kind=` 的值。選看完或沒開始的集，記錄播放前後的書籤。 2026-12-24 已先做（9159c43e，`result=unchanged`），這一批不用再做。
+
+不在這一批：第 69 項（Q-VTT-TSMAP）等 TD-VTT-TSMAP-LOG 合併後，用 main 的 omniplay 播，排下一次租約。
+
+### 第 2 批：Disney+（1 次 Disney+ 租約，9336 已登入）
+
+不播放：
+
+1. 第 70 項：「電影」「影集」格狀頁的請求與欄位，加上沒做完的電影詳細頁。UX-NAV-DSN-GRID 的前提。
+
+要播放（每部 10 秒以內，每播完 1 部確認 license 已釋放）：
+
+2. 第 30 項：預設音軌的 (b)、(c)。DSN-AUDIO-PREF 的前提（第 29 項 Netflix 部分已做）。
+3. 第 28 項 O5、O6：從「繼續觀看」播 1 次，30 秒內停止。和第 30 項同一次租約（lead 決定）。
+4. 第 21 項：卡片停留與詳細頁的自動預告。和第 30 項同一次租約。
+
+### 每次 Netflix 播放都看的項目
+
+- omniplay 播完回首頁時，log 有 `page update ... result=error` 就記 `kind=` 的值，通知 lead（DEF-HOME-UPDATEPAGE，lead `wt/lead-build/updatepage-kind-lead.md`）。
+
+### 不用等觀察的任務
+
+- UX-REMIND：前提已滿足。REQ-UX-082（53ae7829）已寫，DEF-EP-UNRELEASED 已合併（58b397c1，v0.16.0）。可以用空出的本機名額派。 2026-12-24 已派（#549，design-256，決定 175）。`AddReminder`、`RemoveReminder` 的 persisted query id 由 qa 在第 1 批記錄（lead 已交 qa）。
 
 ## 選做（只開搜尋，不播放）
 
@@ -117,4 +164,4 @@
 - TD-NF-HOME-PINOT（PR #351）的 qa 帳號實測和第 18～27 項用同一次 Netflix 租約。
 - 只記版面、欄位名稱與數值。不截服務內容的畫面，不記帳號資料。
 - 觀察腳本在寫入檔案或印出前，就過濾 license 內容的值（例如 manifest 本文的 `common.challenge`、license 請求與回應的本文）。只記鍵名（lead 決定 127 第 3 點，2026-12-19）。
-- 第 1～5、7～9、11～70 項的結果出來前，這些項目對應的程式不改。
+- 第 1～5、7～9、11～74 項的結果出來前，這些項目對應的程式不改。

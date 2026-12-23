@@ -6,7 +6,7 @@
 
 - 網頁版紀錄：`docs/qa/NF-OBS-LINKS.md` N 節（請求、排數）。
 - lead 決定 163 第 4 點（`handoff/KICKOFF-lead.md`）：節目是類型 83，請求和 UX-DETAIL-LINKS 的類型頁共用。
-- 共用的類型頁：`docs/design/UX-DETAIL-LINKS.md` 第 4 節（`GetGenreUnifiedEntityId` → `GetBrowsePage` → `FetchMoreSections`）。
+- 共用的類型頁：`docs/design/UX-DETAIL-LINKS.md` 第 4 節（現在是 `GetBrowsePage` → `FetchMoreSections`，決定 174）。
 
 本任務不做：
 
@@ -73,11 +73,10 @@ UX-DETAIL-LINKS 的類型頁（從詳細頁的連結開啟）**不變**：沒有
 
 ## 4. 請求與資料
 
-Netflix 的這 2 頁只送網頁版的 4 種 GraphQL 請求（決定 74）：
+Netflix 的這 2 頁只送網頁版的 3 種 GraphQL 請求（決定 74）：
 
 | 時機 | 請求 | `variables` 的鍵 |
 |---|---|---|
-| 開頁，1 次（依 `genreId` 快取到換設定檔） | `GetGenreUnifiedEntityId`（`9a0eeda9-0276-4bf5-8325-104e2294fa33`） | `genreIds`（`[83]` 或 `[34399]`） |
 | 開頁 | `GetBrowsePage`（`45fea3f2-7662-4ecc-ad63-df2167acba79`） | `categoryId`（字串）、`pageSize` 40、`sectionCount` 8、`carouselPageSize`、`sectionsAfterCursor`（null）與圖片參數（和 `FetchMoreSections` 的常數相同） |
 | 開頁 | `GetGenreSubgenres`（`563f7889-6145-41c4-a335-d3928c9edabd`） | `categoryFilter` |
 | 往下捲 | `FetchMoreSections`（`23353d4c-804d-4494-8461-d534c2761004`） | `pageId`、`sectionsAfterCursor`、`sectionCount`、`pageSize`、`carouselPageSize` |
@@ -86,7 +85,7 @@ Netflix 的這 2 頁只送網頁版的 4 種 GraphQL 請求（決定 74）：
 
 - 載入更多：每個 Netflix 區段在畫面上的排接近最後 1 排時送 1 次 `FetchMoreSections`（`feed_check`），一次 1 個請求，新的排接在下面。回應的 `hasNextPage` 是 false 之後不再送。失敗：保留現有的排，不再送，log 1 行。
 - `GetGenreSubgenres` 失敗：沒有「類型」按鈕，頁面照常，log 1 行（`[catalog] genre subgenres failed`）。
-- `categoryId` 的取得：v0.18.0-rc.1 的實測發現 `GetGenreUnifiedEntityId` 的回應沒有字串 `categoryId`。DEF-GENRE-CATEGORYID（issue #546）改成 `genre-<genreId>`（決定 174）。本任務和類型頁共用 `Catalog::category_id`，沒有另寫一份。#546 合併後，合併 main 沿用它的函式。在那之前，真實 Netflix 的節目、電影頁開不起來。
+- `categoryId` 是 `genre-<genreId>`（決定 174，DEF-GENRE-CATEGORYID #548），用 `catalog_pinot::genre_category_id`，不送 `GetGenreUnifiedEntityId`。`GetGenreSubgenres` 的 `categoryFilter` 也用這個字串 **[不確定]**。
 - 電影的類型 id 是 34399 **[不確定]**：qa 沒有記錄電影頁的網址。qa 實測時對照網址，`catalog.rs` 的 `GENRE_MOVIES` 一處可改。
 - `GetGenreSubgenres` 的 `categoryFilter` 值是 `categoryId` 字串 **[不確定]**（qa 只記錄了鍵）。回應的形狀 **[不確定]**：程式取 `data` 底下每個有數字 `genreId` 與名稱（`name`、`displayName`、`title`、`displayString`）的物件，依文件順序，每個 id 一次（`parse_subgenres`）。qa 實測時對照 log 的 `genre subgenres n=<數目>`。
 - log 只有數目，沒有類型名稱、id、游標：`page=shows ready ms=… rows=<n> more=<yes|no> genres=<n>`、`page=shows more`、`page=shows more ready rows=<n> total=<n>`、`menu=genre open items=<n>`、`menu=genre pick index=<i>`。
@@ -95,7 +94,7 @@ Netflix 的這 2 頁只送網頁版的 4 種 GraphQL 請求（決定 74）：
 
 選單的項目和詳細頁的類型連結開同一種頁面（UX-DETAIL-LINKS 第 4、5 節）：
 
-- 點項目：送 `Job::Genre`（`GetGenreUnifiedEntityId` 快取後只有 `GetBrowsePage`），**節目頁留在畫面上**。回應成功才開新頁，新頁是頁面堆疊的 1 個 `Home` 項目，標題是類型名稱。失敗：留在節目頁，log 1 行。
+- 點項目：送 `Job::Genre`（只有 `GetBrowsePage`），**節目頁留在畫面上**。回應成功才開新頁，新頁是頁面堆疊的 1 個 `Home` 項目，標題是類型名稱。失敗：留在節目頁，log 1 行。
 - 開頁前使用者離開了這一頁（點別的頂端列項目、換設定檔）：回應丟掉，log 1 行。
 - 返回：類型頁按 `Esc` 或返回鍵，回到節目頁（或電影頁），排、捲動位置和已載入的排都和離開時相同，選單是關閉的。
 - 頂端列沒有項目被選取（類型頁）。點頂端列項目，先關掉這一頁再開那一頁。

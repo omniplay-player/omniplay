@@ -442,7 +442,7 @@ impl Model {
     /// keyboard focus).
     pub fn go_home(&mut self, now: Instant) {
         while self.stack.len() > 1 {
-            self.back(now);
+            self.back_now(now);
         }
         self.home.focus = 0;
         self.home.head.focus = None;
@@ -469,7 +469,7 @@ impl Model {
     pub fn nav_search(&mut self, now: Instant) {
         if self.stack.contains(&PageKind::Search) {
             while self.page() != PageKind::Search {
-                self.back(now);
+                self.back_now(now);
             }
             return;
         }

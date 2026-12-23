@@ -7,6 +7,7 @@
   AWAIT-USER #N [TaskID]   open issues labelled agent:await-user (relay to the user)
   agent:hold issues are not counted as Pending.
   HUNG <pid> <min> <cmd>   a player test on the headless display ran > 20 min (likely stuck; tell its owner)
+                            not checked on Windows (needs ps and /proc); says so on stderr
   OK      nothing to do
 The lead is the agent in the pane that tools/hooks/roles.json names, in this workspace; its name
 does not matter (herdr names can be null). A swe tab is an agent whose name has swe-<N> or whose
@@ -109,6 +110,9 @@ def issue_flags():
 def hung_tests():
     # Player tests on the headless display end in seconds; > 20 min means stuck (2026-12-15: two hung
     # tests held the lowload queue for 2.5 h while every agent looked "working").
+    if sys.platform == "win32":  # no ps, no /proc, and no headless display to look for
+        print("patrol: HUNG check is off on Windows (it needs ps and /proc)", file=sys.stderr)
+        return []
     found = []
     ps = subprocess.run(["ps", "-u", str(__import__("os").getuid()), "-o", "pid=,etimes=,args="], capture_output=True, **UTF8).stdout
     for line in ps.splitlines():
@@ -142,8 +146,8 @@ def main():
             a["agent_status"] = "working"
     found, busy = evaluate(mine, lead, swe, pending, roles)
     found += [f"AWAIT-USER #{n} {t}" for n, t in flags.get("agent:await-user", [])]
-    found += lease_alerts(subprocess.run(["python3", "-I", str(ROOT / "tools/nflease.py"), "status"], capture_output=True, **UTF8).stdout)
-    cl = subprocess.run(["python3", "-I", str(ROOT / "tools/agent_close.py"), "--candidates"], capture_output=True, **UTF8).stdout
+    found += lease_alerts(subprocess.run([sys.executable, "-I", str(ROOT / "tools/nflease.py"), "status"], capture_output=True, **UTF8).stdout)
+    cl = subprocess.run([sys.executable, "-I", str(ROOT / "tools/agent_close.py"), "--candidates"], capture_output=True, **UTF8).stdout
     found += [l.replace("CLOSEABLE", "CLOSEABLE-TAB", 1) for l in cl.splitlines() if l.startswith("CLOSEABLE")]
     found += hung_tests()
     print("\n".join(found) or f"OK agents={len(mine)} working={len(busy)} swe={len(swe)}/{CAP} pending={len(pending)}")

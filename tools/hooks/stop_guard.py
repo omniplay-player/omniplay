@@ -10,6 +10,7 @@ from pathlib import Path
 import os as _os
 sys.path.insert(0, _os.path.dirname(_os.path.realpath(__file__)))
 from common import read_input, is_coordinator, prompt, CONFIG
+from notify_roles import override
 
 inp = read_input()
 if is_coordinator(inp) or inp.get("stop_hook_active"):
@@ -90,7 +91,7 @@ if review and handoff.exists() and "**Review：**" in body:
         mark.touch()
         verdict = "PASS" if "**Review：** PASS" in body else "FAIL"
         text = f"{handoff.stem} 判定 {verdict}，見 {handoff}"
-        prompt(CONFIG["lead"], text)
+        prompt(override({"lead": CONFIG["lead"]})["lead"], text)
 exempt = handoff.name.startswith("KICKOFF-") or review
 if not notified and not exempt:
     problems.append("還沒有用 herdr agent prompt 通知下一個角色（AGENTS.md 流程）。工作還在進行中（例如等背景 build）就說明目前狀態後結束本輪")

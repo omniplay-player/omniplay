@@ -37,6 +37,7 @@ if TOP == REAL or REAL in TOP.parents:
     sys.exit(f"refusing to use the real lease state {REAL}; set NF_LEASE_DIR to a temporary directory")
 ROLES = json.loads((ROOT / "tools/hooks/roles.json").read_text(encoding="utf-8"))  # panes: only in roles.json
 A, B, LEAD = ROLES["qa"], ROLES["platform"], ROLES["lead"]
+os.environ.pop("NF_ROLES_FILE", None)  # the expected panes are the repo's; RolesFile sets its own
 
 FAKE_PLAY = """import sys
 for w in sys.argv[1:]:
@@ -1455,6 +1456,87 @@ class Home(unittest.TestCase):
         self.assertEqual(rc, 0, out + err)
         self.assertNotIn("holder", self.local())
         self.assertIn("license unverified", self.local()["home_unreleased"])
+
+
+FAKE_ROLES = {"coordinator": "w9:pC", "lead": "w9:pL", "platform": "w9:pP", "qa": "w9:pQ"}
+
+
+class RolesFile(unittest.TestCase):
+    """TD-WIN-TOOLFIX2: $NF_ROLES_FILE changes who is told, never who may do what."""
+
+    def setUp(self):
+        self.dir = TOP / f"roles-{self._testMethodName}"
+        shutil.rmtree(self.dir, ignore_errors=True)
+        self.dir.mkdir(parents=True)
+        (self.dir / "herdr.py").write_text(FAKE_HERDR_PY, encoding="utf-8")
+        (self.dir / "play.py").write_text(FAKE_PLAY, encoding="utf-8")
+        (self.dir / "roles.json").write_text(json.dumps(FAKE_ROLES), encoding="utf-8")
+
+    def run_tool(self, *args, pane, roles="roles.json"):
+        """roles: file name in the test directory; None: the variable is not set."""
+        env = {**os.environ, "NF_LEASE_DIR": str(self.dir / "state"), "NF_LEASE_ROLE": "local", "NF_LEASE_GAP": "0",
+               "HERDR_BIN_PATH": str(self.dir / "herdr.py"), "HERDR_LOG": str(self.dir / "herdr.log"), "HERDR_PANE_ID": pane}
+        env.pop("NF_LEASE_ADMIN", None)
+        if roles is not None:
+            env["NF_ROLES_FILE"] = str(self.dir / roles)
+        r = subprocess.run([sys.executable, "-I", str(TOOL), *args], env=env, capture_output=True,
+                           encoding="utf-8", errors="replace", timeout=60)
+        return r.returncode, r.stdout, r.stderr
+
+    def messages(self):
+        log = self.dir / "herdr.log"
+        return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+
+    def fake_player(self, *words):
+        return ["run", "--", sys.executable, "-I", str(self.dir / "play.py"), *words]
+
+    def holder(self):
+        return json.loads((self.dir / "state/lease.json").read_text(encoding="utf-8")).get("holder")
+
+    def test_fake_lead_has_no_permission(self):
+        for args in (["grant", "T", "qa"], ["revoke"], ["trial", "on"], ["unblock", "--slot", "trial"],
+                     ["collect"], ["confirm"]):
+            with self.subTest(args=args):
+                got = self.run_tool(*args, pane=FAKE_ROLES["lead"])
+                self.assertEqual(got, self.run_tool(*args, pane=FAKE_ROLES["lead"], roles=None))
+                self.assertEqual(got[:2], (1, f"LEASE FAIL only lead ({LEAD}) grants or revokes the lease; you are w9:pL\n"))
+        self.assertEqual(self.messages(), [])
+
+    def test_role_names_and_trial_qa_stay_from_the_repo(self):
+        self.assertEqual(self.run_tool("grant", "USER-T", "qa", pane=LEAD)[0], 0)
+        self.assertEqual(self.holder()["pane"], A)
+        rc, out, err = self.run_tool(*self.fake_player("ok", "rel"), pane=FAKE_ROLES["qa"])
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn(f"lease is held by USER-T {A}, not you", out)
+        self.assertEqual(self.run_tool("trial", "on", pane=LEAD)[0], 0)
+        rc, out, _ = self.run_tool("grant", "QA-T", FAKE_ROLES["qa"], "--slot", "trial", pane=LEAD)
+        self.assertEqual((rc, out), (1, f"LEASE FAIL the trial slot is only for the qa pane ({A}); not w9:pQ\n"))
+        rc, out, err = self.run_tool("grant", "QA-T", "qa", "--slot", "trial", pane=LEAD)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn(f"granted QA-T to {A} ", out)
+
+    def test_notifications_and_hints_use_the_file(self):
+        self.assertIn("herdr agent prompt w9:pL ", self.run_tool(*self.fake_player("ok"), pane=A)[1])  # no lease
+        self.assertEqual(self.run_tool("grant", "T", "qa", pane=LEAD)[0], 0)
+        rc, out, err = self.run_tool(*self.fake_player("ok"), pane=A)  # a license that is never released
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.run_tool("return", pane=A)[0], 0)
+        told = [m.split()[2] for m in self.messages()]  # agent prompt <pane> ...
+        self.assertEqual(told, [A, "w9:pL", "w9:pC", "w9:pL"])
+
+    def test_unusable_file_counts_as_unset(self):
+        (self.dir / "dir").mkdir()
+        files = {"missing": None, "dir": None, "empty": b"", "cut": b"{", "bytes": b"\xff\xfe\x00",
+                 "list": b"[]", "number": b'{"lead": 5}', "text": b'{"lead": "a b; rm"}',
+                 "deep": b"[" * 60000, "long": b'{"lead": "w9:pL", "x": "' + b"x" * 70000 + b'"}'}
+        unset = self.run_tool(*self.fake_player("ok"), pane=A, roles=None)
+        self.assertEqual(unset[0], 1)
+        for name, data in files.items():
+            with self.subTest(name):
+                if data is not None:
+                    (self.dir / name).write_bytes(data)
+                self.assertEqual(self.run_tool(*self.fake_player("ok"), pane=A, roles=name), unset)
+                self.assertEqual(self.run_tool("grant", "T", "qa", pane="w9:pL", roles=name)[0], 1)
 
 
 if __name__ == "__main__":

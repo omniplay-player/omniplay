@@ -8,6 +8,8 @@ import tempfile
 import time
 from pathlib import Path
 
+from notify_roles import override
+
 HERE = Path(__file__).resolve().parent
 CONFIG = json.loads((HERE / "coordinator.json").read_text(encoding="utf-8"))
 TMP = tempfile.gettempdir() if sys.platform == "win32" else "/tmp"
@@ -51,7 +53,8 @@ def notify_pane():
     """The pane that ask_guard and notify prompt. The first one that is set wins:
     1. env var NF_HOOK_NOTIFY_PANE
     2. "notify_pane" in ~/.config/omniplay/hooks.json (%USERPROFILE% on Windows), e.g. {"notify_pane": "w3:pA"}
-    3. "pane" in coordinator.json (the coordinator of roles.json)
+    3. "coordinator" in $NF_ROLES_FILE
+    4. "pane" in coordinator.json (the coordinator of roles.json)
     A missing, unreadable or malformed file, or a value that cannot be a pane id, counts as not set."""
     pane = os.environ.get("NF_HOOK_NOTIFY_PANE")
     if pane:
@@ -64,7 +67,7 @@ def notify_pane():
                 return pane
     except Exception:
         pass  # the hook's deny must not depend on this file
-    return CONFIG["pane"]
+    return override({"coordinator": CONFIG["pane"]})["coordinator"]
 
 
 def notify_coordinator(text, key=None, every=300):

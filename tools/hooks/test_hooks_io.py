@@ -18,7 +18,7 @@ def run(hook, inp, **env):
     nohome = os.path.join(HERE, "no-such-home")
     e = {**os.environ, "HERDR_BIN_PATH": os.path.join(HERE, "no-such-herdr"), "HERDR_PANE_ID": "?",
          "HOME": nohome, "USERPROFILE": nohome}
-    for name in ("NF_HOOK_NOTIFY_PANE", "PYTHONUTF8", "PYTHONIOENCODING"):
+    for name in ("NF_HOOK_NOTIFY_PANE", "NF_ROLES_FILE", "PYTHONUTF8", "PYTHONIOENCODING"):
         e.pop(name, None)
     e.update(env)
     r = subprocess.run([sys.executable, "-I", "-B", os.path.join(HERE, hook)], env=e, capture_output=True,
@@ -149,6 +149,86 @@ class Hooks(unittest.TestCase):
             out = self.stop(f"請執行 {handoff}")
             self.assertEqual(out["decision"], "block")
             self.assertIn("Reply 區是空的", out["reason"])
+
+
+class RolesFile(unittest.TestCase):
+    """TD-WIN-TOOLFIX2: $NF_ROLES_FILE changes who the hooks tell and the panes they name, no decision."""
+
+    FAKE = {"coordinator": "w9:pC", "lead": "w9:pL", "pm": "w9:pM"}
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.dir = d.name
+        with open(os.path.join(HERE, "roles.json"), encoding="utf-8") as f:
+            self.repo = json.load(f)
+
+    def env(self, data=None, **more):
+        """Environment with NF_ROLES_FILE: the FAKE roles, `data` (bytes) instead, or no file (b"-")."""
+        path = os.path.join(self.dir, "roles.json")
+        if data != b"-":
+            with open(path, "wb") as f:
+                f.write(json.dumps(self.FAKE).encode() if data is None else data)
+        else:
+            path = os.path.join(self.dir, "missing.json")
+        return {"NF_ROLES_FILE": path, "HOME": self.dir, "USERPROFILE": self.dir, "XDG_RUNTIME_DIR": self.dir,
+                "NF_HOOK_DRYRUN": "1", **more}
+
+    def guard(self, command, **env):
+        out, _ = run("display_guard.py", {"tool_name": "Bash", "cwd": HERE, "tool_input": {"command": command}}, **env)
+        return out and out["hookSpecificOutput"]
+
+    def ask(self, **env):
+        out, err = run("ask_guard.py", QUESTION, **env)
+        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
+        return out["hookSpecificOutput"]["permissionDecisionReason"], err
+
+    def test_ask_guard(self):
+        reason, err = self.ask(**self.env())
+        self.assertIn("[dryrun] -> w9:pC: ", err)
+        for text in ("coordinator（w9:pC）", "pm（w9:pM）", "lead（w9:pL）"):
+            self.assertIn(text, reason)
+
+    def test_explicit_notify_pane_wins(self):
+        self.assertIn("[dryrun] -> w9:pE: ", self.ask(**self.env(NF_HOOK_NOTIFY_PANE="w9:pE"))[1])
+
+    def test_notify(self):
+        _, err = run("notify.py", {"notification_type": "permission_prompt", "message": "m"}, **self.env())
+        self.assertIn("[dryrun] -> w9:pC: ", err)
+
+    def test_stop_guard_tells_the_file_lead(self):
+        handoff = os.path.join(self.dir, "x-review.md")
+        with open(handoff, "w", encoding="utf-8") as f:
+            f.write("## Reply\n**Review：** PASS\n")
+        tp = os.path.join(self.dir, "t.jsonl")
+        with open(tp, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"type": "user", "message": {"content": f"請執行 {handoff}"}}) + "\n")
+        _, err = run("stop_guard.py", {"transcript_path": tp}, **self.env())
+        self.assertIn("[dryrun] -> w9:pL: ", err)
+
+    def test_display_guard_decides_the_same(self):
+        play = "./omniplay play 81205851"
+        for command in (play, "git status", "tools/headless.sh omniplay test-play 1"):
+            with self.subTest(command):
+                unset, fake = self.guard(command), self.guard(command, **self.env())
+                self.assertEqual(unset and unset["permissionDecision"], fake and fake["permissionDecision"])
+        command = "tools/headless.sh " + play[2:]  # no lease
+        self.assertEqual(self.guard(command)["permissionDecision"], "deny")
+        out = self.guard(command, **self.env())
+        self.assertEqual(out["permissionDecision"], "deny")
+        if sys.platform == "win32":  # home cannot reach lead's pane: the message names none
+            self.assertEqual(out["permissionDecisionReason"], self.guard(command)["permissionDecisionReason"])
+        else:
+            self.assertIn("herdr agent prompt w9:pL ", out["permissionDecisionReason"])
+
+    def test_unusable_file_counts_as_unset(self):
+        for data in (b"-", b"", b"{", b"[]", b'{"lead": "\\ud800", "coordinator": 5}', b"[" * 60000):
+            with self.subTest(data=data[:40]):
+                env = self.env(data)
+                reason, err = self.ask(**env)
+                self.assertIn(f"lead（{self.repo['lead']}）", reason)
+                self.assertIn(f"[dryrun] -> {pane_in('coordinator.json')}: ", err)
+                self.assertEqual(self.guard("./omniplay play 81205851", **env)["permissionDecision"], "deny")
 
 
 if __name__ == "__main__":

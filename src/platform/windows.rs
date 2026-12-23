@@ -7,12 +7,17 @@
 //! - Neither variable nor `%USERPROFILE%`: panic with the names (no relative path), as Linux
 //!   without `HOME`.
 //! - CJK font: from `%WINDIR%\Fonts` (`cjk_font`); no fontconfig on Windows.
+//!   Characters it does not have: `fallback_fonts` (X1-WIN-UI-FAKE).
 //! - Path B (X1-windows-mfprobe, REQ-XPL-031): `mfdash` (portable: test content, MPD, log lines)
 //!   and `mfplay` (Windows only: Media Engine, MSE, EME, DirectComposition).
+//! - `browse --fake` playback (X1-WIN-PLAY-TEST): `mfbrowse` plays the test content with
+//!   `mfplay` in a window of its own.
 //! - Netflix probe (X1-WIN-T3P-PROBE, REQ-XPL-033): `nfprobe` (portable) and `mfnetflix`.
 
 use super::Env;
 
+#[cfg(windows)]
+pub mod mfbrowse;
 pub mod mfdash;
 #[cfg(windows)]
 pub mod mfnetflix;
@@ -109,6 +114,21 @@ pub fn browse_supported(fake: Option<&Path>) -> bool {
 const CJK_FONTS: [(&str, u32, Option<&str>); 3] =
     [("msjh.ttc", 0, Some("msjhbd.ttc")), ("mingliu.ttc", 1, None), ("msyh.ttc", 0, Some("msyhbd.ttc"))];
 
+/// Fonts for what [`CJK_FONTS`] lack and the Linux font (Noto Sans CJK) has: Hangul
+/// (`malgun.ttf`) and symbols such as `♪ ✓` (`seguisym.ttf`). Regular faces only.
+const FALLBACK_FONTS: [&str; 2] = ["malgun.ttf", "seguisym.ttf"];
+
+/// The files of [`FALLBACK_FONTS`] in `dir` that are TrueType files, in order. A missing or
+/// other file is left out, so the font parser does not fail on it.
+pub fn fallback_fonts(dir: &Path) -> Vec<PathBuf> {
+    let truetype = |p: &PathBuf| {
+        let mut h = [0u8; 4];
+        let read = std::fs::File::open(p).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut h));
+        read.is_ok() && h == [0, 1, 0, 0]
+    };
+    FALLBACK_FONTS.iter().map(|f| dir.join(f)).filter(truetype).collect()
+}
+
 /// The system font directory: `%WINDIR%\Fonts`, else `%SystemRoot%\Fonts`, else
 /// `C:\Windows\Fonts`.
 pub fn fonts_dir(get: Env) -> PathBuf {
@@ -140,6 +160,19 @@ mod tests {
     use super::*;
     use std::ffi::OsString;
     use std::path::Component;
+
+    #[test]
+    fn fallback_fonts_truetype_only() {
+        let d = std::env::temp_dir().join(format!("omniplay-fallbackfonts-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        assert!(fallback_fonts(&d).is_empty(), "no files");
+        std::fs::write(d.join("seguisym.ttf"), [0, 1, 0, 0, 0]).unwrap();
+        std::fs::write(d.join("malgun.ttf"), b"not a font").unwrap();
+        assert_eq!(fallback_fonts(&d), [d.join("seguisym.ttf")]);
+        std::fs::write(d.join("malgun.ttf"), [0, 1, 0, 0]).unwrap();
+        assert_eq!(fallback_fonts(&d), [d.join("malgun.ttf"), d.join("seguisym.ttf")]);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 
     /// UX-WIN-CDM-ERROR: the error type, its text and the screen text.
     #[test]

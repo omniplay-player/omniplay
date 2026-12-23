@@ -229,6 +229,23 @@ class RolesFile(unittest.TestCase):
                 self.assertIn(f"lead（{self.repo['lead']}）", reason)
                 self.assertIn(f"[dryrun] -> {pane_in('coordinator.json')}: ", err)
                 self.assertEqual(self.guard("./omniplay play 81205851", **env)["permissionDecision"], "deny")
+                self.assertIn("WARN NF_ROLES_FILE: lead: ", err)
+
+    def test_bad_values_warn_and_still_deny(self):
+        for value in ("w9:p" + "L" * 40000, "a b; rm", 5, None):
+            with self.subTest(value=str(value)[:20]):
+                data = {**self.FAKE, "lead": value}
+                if value is None:
+                    del data["lead"]
+                env = self.env(json.dumps(data).encode())
+                reason, err = self.ask(**env)  # asserts the deny
+                self.assertIn(f"lead（{self.repo['lead']}）", reason)
+                self.assertEqual(err.count("WARN NF_ROLES_FILE: lead: "), 1, err)
+                self.assertNotIn("LLLL", reason + err)
+                self.assertEqual(self.guard("./omniplay play 81205851", **env)["permissionDecision"], "deny")
+
+    def test_empty_variable_does_not_warn(self):
+        self.assertNotIn("NF_ROLES_FILE", self.ask(**{**self.env(), "NF_ROLES_FILE": ""})[1])
 
 
 if __name__ == "__main__":

@@ -14,7 +14,7 @@
 | 8 | 詳細頁集清單的列：相鄰 2 列之間有沒有分隔線。記錄每列的 `border-top`、`border-bottom`（粗細、顏色）或分隔元素的高度與顏色。1 季與多季的影集各記 1 部 | lead（USER-UX-DETAILDIFF 新項目 1，UX-OBS-3 沒有紀錄） | sa，寫進 REQ-STY-007 |
 | 9 | 捲動的動畫時間：排的箭頭滑動 1 頁的時間、直向滾輪 1 格的捲動時間、直向滾輪 1 格的捲動量（px，lead 決定 129 加，2026-12-20）。不用播放 | REQ-UX-068（UX-SMOOTH-SCROLL、DEF-WHEEL-SMOOTH） | sa、designer（REQ-UX-068 的暫定值） 2026-12-23 NF-OBS-12E16 做完（`docs/qa/NF-OBS-12E16.md`，決定 157）。 |
 | 12 | 還沒上線的集：網頁版詳細頁的選集清單怎麼顯示（顏色或透明度、上線日期的文字格式、能不能點選，點選時的反應）。集資料回應中 `availability` 的欄位名稱與型別。只記數值、欄位名稱與文字格式，不截圖，不點還沒上線的集。細項 12a～12f 照 `handoff/UX-UNRELEASED-sa.md`。12e 是 DEF-EP-UNRELEASED 的派工前提，先做 | `handoff/USER-UX-UNRELEASED.md`、REQ-UX-071（DEF-EP-UNRELEASED） | sa，lead 2026-12-23 NF-OBS-12E16 做完（`docs/qa/NF-OBS-12E16.md`，決定 157）。 |
-| 13 | 同第 12 項，改用 Disney+ 網頁版：有沒有還沒上線的集，用哪個欄位判斷。用 Disney+ 帳號，不用 Netflix 租約，可以另外做 | 同上 | sa，lead |
+| 13 | 同第 12 項，改用 Disney+ 網頁版：有沒有還沒上線的集，用哪個欄位判斷。用 Disney+ 帳號，不用 Netflix 租約，可以另外做 | 同上 | sa，lead 2026-12-24 使用者已在 9336 登入 Disney+，可以和第 68 項一起做。 2026-12-24 做完（`docs/qa/NF-OBS-DISNEY.md`，決定 173）：Disney+ 網頁版不列出還沒上線的集，結案。 |
 | 17 | 展開卡片的 HD 標記：資料來自哪個請求（Falcor 的 `delivery`、GraphQL 的某個欄位，或展開時另外的請求），記錄請求的種類與欄位名稱、型別。不記值 | `wt/lead-build/hd-badge-sa.md`（REQ-STY-005） | lead，sa。找到來源後 pm 另開任務；要另加請求時由 lead 決定 |
 | 27 | 首頁 Pinot 請求的結構（O6）：(1) `FetchMoreSections` 請求的 `variables` 全文，含 `imageParamsFor*` 的名稱與值。(2) 回應中 1 個區塊的結構：欄位名稱與 `__typename`，加上 cursor、`pageInfo`、`loggingData` 的欄位名稱。(3) `/browse` 內嵌快取中 1 個 `sections` 的鍵名，與 1 個 edge 的欄位名稱。(4) 「我的清單」排用區塊的哪個欄位或 listener 辨認。只記欄位名稱、數值常數與 `__typename`。`variables` 中有帳號 id 或 token 時，只記鍵名。2026-12-18 (4) 已做（`docs/qa/DEF-NF-PINOT-NOCACHE.md`）：型別欄位分不出「我的清單」排。第 27 項全部做完 | `wt/lead-build/pinot-o6-pm.md`（TD-NF-HOME-PINOT，issue #350） | lead，swe。結果和 swe 的推測不符時，pm 另登錄小任務。2026-12-18 qa 做了 (1)、(2)（`docs/qa/TD-NF-HOME-PINOT.md`），(3)、(4) 還沒做，是 DEF-NF-PINOT-NOCACHE 的前提。(3) 也比對帶參數的鍵名（例如 `sections(...)`） |
 | 28 | Disney+ 的觀看進度（依 R-DSN-PROGRESS 縮小成 O1～O6）：請求與欄位已從開源程式找到，這項只確認欄位存在與意思。細項、要確認的事與預期值照 `docs/disney/research-progress.md` 第 5 節（PR #357）。O1～O4 不播放：O1 詳細頁 `getPage` 的 `actions[]`，O2 `containers[]` 的 `episodes` 容器，O3 集清單的 `getSeason` 與 `getUserState`，O4 首頁「繼續觀看」排的 `getSet`。O5、O6 要播放：從「繼續觀看」卡片播 1 次，30 秒內停止，確認 `mediaPayload` 的 `playhead` 與 `getUpNext`。lead 決定做 O5、O6，和第 21、30 項同一次 Disney+ 租約，播放只做 1 次，和第 30 項共用。只記端點名稱、欄位名稱、型別與「相同或不同」，不記值、片名、id。帳號中沒有看過一部分的影集時，先用 Disney+ 租約播 1 部 1 分鐘，再做 O1～O4 | `handoff/USER-DSN-PROGRESS-READ.md`、`wt/lead-build/dsnprog-obs-pm.md`（DSN-PROGRESS-READ） | sa（寫 REQ），lead。O1～O4 是 DSN-PROGRESS-READ 的派工前提 |
@@ -47,6 +47,8 @@
 | 65 | Netflix 詳細視窗的第 2 層：在詳細視窗點類似影片或選集卡片的資訊區（不點海報）開第 2 層時，暗色區底下是首頁還是上一層詳細視窗。文字記錄即可，不播放 | lead 決定 145 第 4 點，`wt/lead-build/qa-batch-1221.md` 第 6 項，2026-12-21（qa：omniplay 第 2 層底下是首頁） | lead、pm（網頁版底下是上一層時登錄缺陷） |
 | 66 | Netflix 設定檔 PIN（`profileLock`）：網頁版切到有 PIN 的設定檔時，送哪個請求（路徑與參數鍵名）。和 `docs/qa/NF-OBS-PROFSW.md` 一樣，只記路徑與鍵名，不記 PIN、帳號 id 與登入資料。沒有設有 PIN 的設定檔時，記「無法觀察」，不改帳號設定 | lead `wt/lead-build/profsw-pm.md`，2026-12-23（DEF-NF-PROFSW-PATH 沒有改 `profileLock` 路徑） | lead，pm（路徑不同時另登錄缺陷）。不急 |
 | 67 | Netflix 網頁版「最新熱門」頁與通知鈴的資料來源：開這 2 個時送哪些請求（請求名稱、persistedQuery id、變數的鍵名），回應的區塊結構（欄位名稱與 `__typename`）。只記名稱、鍵名與型別，不記帳號資料。不點卡片，不播放 | lead 決定 163 與補充（1b91c2a4、1d8d34cb，`wt/lead-build/links-163-pm-sa.md`，2026-12-24；觀察 `docs/qa/NF-OBS-LINKS.md` b1a78329）（NF-OBS-LINKS N 節沒有確定這 2 個的來源） | lead，sa。UX-NAV-NEW、UX-NOTIFY 的前提 |
+| 68 | Disney+ 網頁版（9336 的 profile，使用者已登入，2026-12-24）：NF-OBS-LINKS 的 Disney+ 部分。(L) 詳細頁的演員、導演、類型等名稱能不能點，點了開什麼頁、送哪個請求（名稱與鍵名）。(A) 詳細頁開啟與關閉的動畫（起點、終點、參考時間）。(N) 頂端列有哪些分類，對應的請求。只記名稱、鍵名與型別，不記帳號資料。不播放 | lead 決定 163 第 5 點（1b91c2a4） | lead，sa。UX-DETAIL-LINKS 的 Disney+ 部分、UX-DETAIL-ANIM 與 UX-NAV-GENRE 的 Disney+ 對齊 2026-12-24 做完（`docs/qa/NF-OBS-DISNEY.md`，決定 173）。電影詳細頁沒做完，併入第 70 項。 |
+| 70 | Disney+ 網頁版（9336，已登入）的「電影」「影集」格狀頁：(1) 開頁、切換分頁、捲到底時送的請求名稱與鍵名（NF-OBS-DISNEY 沒有看到新的請求，`grid-pagination-spy` [不確定]）；(2) 格狀卡片的欄位名稱與型別；(3) 分頁的名稱與數量從哪個欄位來；(4) 第 68 項沒做完的電影詳細頁。只記名稱、鍵名與型別，不記帳號資料。不播放 | lead 決定 173（c7022a66，`wt/lead-build/disney-173-pm-sa.md`，2026-12-24；觀察 `docs/qa/NF-OBS-DISNEY.md` 6304f14f） 第 4 點 | lead，sa。UX-NAV-DSN-GRID 的前提 |
 
 ## 選做（只開搜尋，不播放）
 
@@ -69,6 +71,7 @@
 | 46 | 網頁版換音軌的當下：有沒有送 `event/1` 以外的請求（例如設定檔偏好的請求）。有的話，記端點與鍵名。和第 45 項同一次播放 | `wt/lead-build/audio-pref-obs-pm.md`（lead，issue #389，2026-12-19） (b) | lead，sa（NF-AUDIO-PREF 的後續；NF-AUDIO-PREF 不等這項） |
 | 47 | 正片的 manifest：有沒有 `recommendedMedia.audioTrackId`。有的話，是不是等於音軌清單的第 1 條（只記「是或否」）。和第 45 項同一次播放 | `wt/lead-build/audio-pref-obs-pm.md`（lead，issue #389，2026-12-19） (c) | lead，sa（NF-AUDIO-PREF 的後續；NF-AUDIO-PREF 不等這項） |
 | 30 | Disney+ 同第 29 項的 (b)、(c)。併入 DSN-OBS-AUD，用第 21 項那次的 Disney+ 租約，不用 Netflix 租約。每部播 10 秒以內，每播完 1 部確認 license 已釋放 | `handoff/USER-AUDIO-DEFAULT.md`（DSN-OBS-AUD、DSN-AUDIO-PREF），結果給 sa、lead |
+| 69 | Q-VTT-TSMAP：Netflix `webvtt-lssdh-ios8` 字幕的 `X-TIMESTAMP-MAP`。用 omniplay（不是網頁版）播 1 部有這種字幕的片 30 秒以內，開字幕，記錄字幕檔的 `X-TIMESTAMP-MAP` 值與字幕出現時間和畫面對話的差（秒）。選已看完或沒看過的集（主要播放會改書籤），記錄播放前後的書籤。播完確認 license 已釋放 | lead 決定 170（2c92ae7a，`wt/lead-build/slots-170-pm.md`，2026-12-24），Q-VTT-TSMAP（REQ-PLAY-053） | pm 判定 Q-VTT-TSMAP；需要偏移時 lead 開修正任務。排在 DEF-EP-UNRELEASED 的 rc 驗收之後的下一次 Netflix 租約 |
 
 ## 預告片（R-UXTRAILER，2026-12-18）
 
@@ -114,4 +117,4 @@
 - TD-NF-HOME-PINOT（PR #351）的 qa 帳號實測和第 18～27 項用同一次 Netflix 租約。
 - 只記版面、欄位名稱與數值。不截服務內容的畫面，不記帳號資料。
 - 觀察腳本在寫入檔案或印出前，就過濾 license 內容的值（例如 manifest 本文的 `common.challenge`、license 請求與回應的本文）。只記鍵名（lead 決定 127 第 3 點，2026-12-19）。
-- 第 1～5、7～9、11～67 項的結果出來前，這些項目對應的程式不改。
+- 第 1～5、7～9、11～70 項的結果出來前，這些項目對應的程式不改。

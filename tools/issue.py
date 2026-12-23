@@ -20,7 +20,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent           # main tree
 REPO = os.environ.get("NF_REPO", "wusung/omniplay")
-ROLES = json.loads(Path(os.environ.get("NF_ROLES_FILE", ROOT / "tools/hooks/roles.json")).read_text(encoding="utf-8"))
+sys.path.insert(0, str(ROOT / "tools/hooks"))  # python -I leaves it out
+from notify_roles import override
+
+# $NF_ROLES_FILE only changes panes of the repo's roles; a bad file or value leaves the repo's pane.
+ROLES = override(json.loads((ROOT / "tools/hooks/roles.json").read_text(encoding="utf-8")))
 STATUSES = ("pending", "in-progress", "review", "merged", "done", "redo")
 FLAGS = ("hold", "urgent", "await-user")
 LABEL_COLORS = {"role": "1d76db", "status": "0e8a16", "agent": "d93f0b"}

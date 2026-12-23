@@ -7,6 +7,7 @@ pub mod audio;
 pub mod bench;
 pub mod browse;
 pub mod browse_details;
+pub mod browse_external;
 pub mod browse_home;
 pub mod browse_links;
 pub mod browse_nav;

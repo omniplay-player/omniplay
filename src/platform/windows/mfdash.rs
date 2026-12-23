@@ -516,9 +516,31 @@ pub fn segments_for(t: &Track, secs: f64) -> &[Segment] {
     &t.segments[..(n + 1).min(t.segments.len())]
 }
 
+/// The segment of `t` that holds `secs` (the first one before the start).
+pub fn segment_at(t: &Track, secs: f64) -> usize {
+    t.segments.iter().take_while(|s| s.start <= secs).count().saturating_sub(1)
+}
+
+/// The position of a seek by `delta` s from `now`: in the film, not in its last second.
+pub fn seek_target(now: f64, delta: f64, duration: f64) -> f64 {
+    (now + delta).clamp(0.0, (duration - 1.0).max(0.0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seek_segment_and_target() {
+        let v = parse_mpd(MPD, MPD_URL, MAX_HEIGHT).unwrap().video;
+        assert_eq!(segment_at(&v, -1.0), 0);
+        assert_eq!(segment_at(&v, 3.9), 1);
+        assert_eq!(segment_at(&v, 4.0), 2);
+        assert_eq!(segment_at(&v, 1e9), v.segments.len() - 1);
+        assert_eq!(seek_target(5.0, -10.0, 734.0), 0.0);
+        assert_eq!(seek_target(100.0, 10.0, 734.0), 110.0);
+        assert_eq!(seek_target(730.0, 10.0, 734.0), 733.0);
+    }
 
     /// The shape of the Tears of Steel MPD (shortened: 3 video, 1 audio representation).
     const MPD: &str = r#"<?xml version="1.0" encoding="utf-8"?>

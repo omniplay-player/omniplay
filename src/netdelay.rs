@@ -97,6 +97,13 @@ impl Source for Delayed {
         self.gate("home");
         self.inner.home(rows, per_row)
     }
+    fn page_events(&self) -> crate::service::PageEvents {
+        self.inner.page_events()
+    }
+    fn update_page(&self, event: crate::service::PageEvent, rows: usize, per_row: usize) -> Res<crate::service::PageUpdate> {
+        self.gate("update");
+        self.inner.update_page(event, rows, per_row)
+    }
     fn row_op(&self, old: &Row, from: u32, rows: usize, per_row: usize) -> Res<RowOutcome> {
         self.gate("row");
         self.inner.row_op(old, from, rows, per_row)

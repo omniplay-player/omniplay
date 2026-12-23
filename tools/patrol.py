@@ -3,7 +3,7 @@
   BLOCKED <pane> <name>     agent waits on a dialog/permission
   NO-LEAD <pane>            no agent in the lead pane of tools/hooks/roles.json (lead tab closed or moved)
   STALL   lead idle, Pending=<n>, swe working=<n>
-  UNDERUSED  fewer swe than CAP (2, lead decision 85; agent:urgent adds no slot) with Pending tasks
+  UNDERUSED  fewer local swe than CAP (local 2 of 4, lead decision 168; agent:urgent adds no slot) with Pending tasks
   AWAIT-USER #N [TaskID]   open issues labelled agent:await-user (relay to the user)
   agent:hold issues are not counted as Pending.
   HUNG <pid> <min> <cmd>   a player test on the headless display ran > 20 min (likely stuck; tell its owner)
@@ -25,7 +25,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 WS = os.environ.get("NF_WORKSPACE", "w1A")
-CAP = 2  # lead decision 85 (bceb8f1); an agent:urgent issue adds no slot (issue #212)
+CAP = 2  # local slots, lead decision 168 (90ec0aec): local 2 + home 2; patrol sees only local agents; an agent:urgent issue adds no slot (issue #212)
 SWE_NAME = re.compile(r"(^|[^a-z])(swe|design)-\d+$")  # design-N shares the swe slots (coordinator, 2026-12-17)
 SWE_CWD = re.compile(r"[\\/]wt[\\/][^\\/]+-(swe|design)-\d+([\\/]|$)")
 UTF8 = {"encoding": "utf-8", "errors": "replace"}

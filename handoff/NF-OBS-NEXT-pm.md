@@ -54,6 +54,7 @@
 | 73 | Netflix 首頁卡片的圖（R-UXNAV O-7）：首頁卡片圖請求的 `artworkType`、尺寸與 `features` 的值（網頁程式的常數），`topContentTypeBadge` 是否控制服務自製內容的角標（比對 1 張自製片與 1 張非自製片的卡片：有沒有角標，圖的參數差在哪裡）。只記參數名稱與常數，不截圖。不播放 | pm（UX-CARD-ART 的前提，`docs/ux-flow/research-nav.md` 第 2.3 節，2026-12-24） | lead，sa（REQ-UX-063、064） 2026-12-24 OBS-BATCH-1 做完（`docs/qa/NF-OBS-BATCH1.md`，963498d4）。 |
 | 74 | Netflix 類型頁的 `GetGenreUnifiedEntityId`（persistedQuery `9a0eeda9-0276-4bf5-8325-104e2294fa33`）：從詳細頁點 1 個類型與 1 個節目性質（mood）。記錄 (1) `variables` 的鍵名與值的型別；(2) 回應 `data` 下到 `categoryId`（或對應欄位）的完整鍵路徑與型別、`__typename`；(3) 下一個 `GetBrowsePage` 的 `variables` 中用哪個值（只記鍵名，與「和 (2) 的值相同或不同」）。不記 id 的值以外的帳號資料。不播放 | pm（UX-DETAIL-LINKS v0.18.0-rc.1 FAIL：`genre category: field categoryId`，`wt/lead-build/qa-detail-links.md`，2026-12-24） | lead（DEF-GENRE-CATEGORYID 的前提，急）。2026-12-24 lead 已另發租約，qa 做 NF-OBS-GENREID（30 分鐘），不排進下面的批次 |
 | 75 | Netflix 提醒與「我的片單」：找 1 部還沒上線、`queue.inQueue` 是 false 的片。按鈴鐺加入提醒，記錄回應的 `isInPlaylist` 與之後的 `inQueue`；再按 1 次取消，記錄同樣的項目。結束時 `inQueue` 是 true 時，用網頁版的「從我的片單移除」還原；提醒也要取消。只記布林值與鍵名，不記 id。不播放 | lead `wt/lead-build/obs-batch1-lead.md`，2026-12-24 第 1 點（OBS-BATCH-1 無法確定提醒會不會加入片單） | lead（UX-REMIND 的片單處理） |
+| 76 | Netflix「依語言瀏覽」頁的選項：2 個選單的選項（原音、配音或字幕；語言）是不是在 `/browse/original-audio` 的原始 HTML 裡（用 CDP `Network.getResponseBody` 讀，HTML 不存檔）。不在時，記錄它在哪裡（哪個請求、`operationName` 或 Falcor 路徑、欄位名稱與型別）。只記名稱、鍵名與型別。不點卡片，不播放 | lead 決定 176（99493a06，`wt/lead-build/obs-batch1-176-pm-sa.md`，2026-12-24） 第 3 點 | lead，sa（REQ-UX-060 (3)），UX-NAV-LANG |
 
 ## 下一批（pm，2026-12-24）
 
@@ -95,6 +96,7 @@ lead 連續發租約。每批先做不播放的項目，再做要播放的項目
 ### 下一次 Netflix 網頁觀察
 
 - 第 75 項：提醒會不會把片加入「我的片單」。不播放。
+- 第 76 項：「依語言瀏覽」頁的選項在哪裡。不播放。UX-NAV-LANG 可以先用假資料開發，不等這項。
 - 下一次播放（omniplay 或網頁）確認沒有 E123（OBS-BATCH-1 的網頁播放沒看到 license 釋放）。
 
 ### 每次 Netflix 播放都看的項目
@@ -173,4 +175,4 @@ lead 連續發租約。每批先做不播放的項目，再做要播放的項目
 - 網頁播放前先記錄書籤。只選沒有進度的集，不選已看完的集（網頁版會從頭播，書籤會被改掉）。網頁播放停止後，下一次播放（omniplay 或網頁）確認沒有 E123，出現時通知 lead（lead `wt/lead-build/obs-batch1-lead.md`，2026-12-24 第 2 點）。
 - 只記版面、欄位名稱與數值。不截服務內容的畫面，不記帳號資料。
 - 觀察腳本在寫入檔案或印出前，就過濾 license 內容的值（例如 manifest 本文的 `common.challenge`、license 請求與回應的本文）。只記鍵名（lead 決定 127 第 3 點，2026-12-19）。
-- 第 1～5、7～9、11～75 項的結果出來前，這些項目對應的程式不改。
+- 第 1～5、7～9、11～76 項的結果出來前，這些項目對應的程式不改。

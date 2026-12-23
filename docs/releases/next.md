@@ -13,7 +13,7 @@
   - Windows app（決定 160，home）：X1-windows-play（In Progress）、X1-windows-ui（前提滿足）→ X1-WIN-PKG。
   - 條件式：UX-NAV-GENRE（前提已滿足，REQ-UX-060）。UX-NAV-NEW、UX-NOTIFY 等 NF-OBS-NEXT 第 67 項。UX-NAV-DSN-GRID（等 NF-OBS-NEXT 第 70 項）。
   - review PASS 時列入目標任務。
-- 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.17.0 promote 再切。只有工具的版本不切，等至少 1 個改執行檔的任務列入目標任務。 2026-12-24 v0.17.0 已 promote。等 UX-DETAIL-LINKS 合併後切線。
+- 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.17.0 promote 再切。只有工具的版本不切，等至少 1 個改執行檔的任務列入目標任務。 2026-12-24 v0.17.0 已 promote。等 UX-DETAIL-LINKS 合併後切線。 2026-12-24 UX-DETAIL-LINKS 合併（df4bcee1，測試報告 d69d90fb），pm 請 platform 切線。
 
 ## v0.17.0 範圍
 

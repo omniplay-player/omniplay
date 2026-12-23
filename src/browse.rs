@@ -6104,10 +6104,7 @@ impl App {
         use crate::browse_scroll::Scroller;
         let unit = self.flick_unit(s);
         let Some(a) = self.flick_anim(s) else { return };
-        let base = a.wheel_stop(d, unit, now);
-        // A drag or touchpad fling ends: one notch from where it is (decision 157). Else from
-        // the target: the notches add up.
-        let from = base.unwrap_or(if a.origin() == Some(crate::browse_scroll::Origin::Drag) { a.pos(now) } else { a.target() });
+        let (base, from) = a.wheel_from(d, unit, now);
         let to = match s {
             Scroller::Page => self.model.wheel_scroll_from(from, d, now),
             Scroller::Ep => self.model.wheel_ep(from + d, now),
@@ -6270,7 +6267,7 @@ impl App {
         }
         // Wheel: raw events. Steps of the focus: one per line (about 50 points for pixel
         // wheels). Page scroll (`py`, REQ-BRW-011): points as sent, a line is one notch of the
-        // wheel inertia (`WHEEL_NOTCH`, 100 points), a page the page height.
+        // wheel inertia (`WHEEL_NOTCH`, 120 points), a page the page height.
         let line_px = crate::browse_scroll::WHEEL_NOTCH;
         let page_px = self.model.home.view_h;
         let (dy, dx, py) = self.ctx.input(|i| {
@@ -8107,8 +8104,9 @@ mod tests {
     }
 
     /// The vertical wheel (DEF-WHEEL-SLOW, lead decision 157): the target is 1 notch (120
-    /// points) down at once, the drawn position gets there within 200 ms, only down. 3 notches add up with no jump back; one up while it moves stops it first, then
-    /// goes back 1 notch from there. A change outside the input (a data reload) jumps.
+    /// points) down at once, the drawn position gets there within 200 ms, only down. 3 notches
+    /// add up with no jump back; one up while it moves stops it first, then goes back 1 notch
+    /// from there. A change outside the input (a data reload) jumps.
     #[test]
     fn wheel_moves_smoothly() {
         use crate::browse_scroll::WHEEL_NOTCH as N;
@@ -8180,10 +8178,19 @@ mod tests {
         let p = app.scroll.page.pos(t);
         assert!(app.scroll.page.flinging() && p > 0.0 && p < 600.0, "{p}");
         let key = Event::Key { key: Key::ArrowRight, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        assert_eq!((app.model.home.scroll, app.model.home.focus), (600.0, 2), "5 notches: the target, the focus row 2");
         scroll_pass(&mut app, vec![key], t);
-        // The key stops the wheel animation where it is (it may then scroll its focus into view).
+        // The key stops the wheel animation at `p` (the model's target goes from 600 to `p`). The
+        // wheel left the focus row 2 half out of view at `p`, so the key (focus to column 1)
+        // scrolls it into view: to 321.74, the bottom of the page. That is a plain smooth scroll
+        // from `p` (no jump, no fling), not the wheel animation going on.
         assert!(!app.scroll.page.flinging());
         assert!(logged(&app, "fling stop src=wheel"), "{:?}", app.model.logs);
+        assert_eq!(app.model.home.focus, 2);
+        let to = app.model.home.scroll;
+        assert!((to - 321.737).abs() < 0.01 && to > p, "scrolled to the focus row: {to} from {p}");
+        assert_eq!((app.scroll.page.pos(t), app.scroll.page.target()), (p, to), "from p, no jump");
+        assert_eq!(app.scroll.page.pos(at(t, 500)), to);
         // Again, a press on a card stops it; its release opens nothing.
         let t = at(t, 1000);
         scroll_pass(&mut app, vec![down.clone()], t);
@@ -8475,8 +8482,8 @@ mod tests {
     }
 
     /// Lead decision 157: a wheel notch during a drag fling of the page ends the fling: the
-    /// target is 1 notch from where it is (not from the fling's end), no jump, the speed goes
-    /// on, it stops within 220 ms. The other way: no jump, the speed goes down.
+    /// target is the farther of 1 notch from where it is and the brake point (not from the
+    /// fling's end), no jump, the speed goes on, it stops within 300 ms. The other way: no jump, the speed goes down.
     #[test]
     fn wheel_during_page_fling() {
         use crate::browse_scroll::WHEEL_NOTCH as N;
@@ -8494,9 +8501,11 @@ mod tests {
             let v1 = (app.scroll.page.pos(at(tw, 17)) - app.scroll.page.pos(at(tw, 1))) / 0.016;
             eprintln!("notch {dy} at {p1:.1}: target {:.1}, speed {v0:.0} -> {v1:.0} px/s", app.scroll.page.target());
             if dy < 0.0 {
-                assert!((app.scroll.page.target() - (p1 + N)).abs() <= 1.0, "1 notch from where it is");
+                // The farther of 1 notch and the brake point (the guide leads the position by 2v/w).
+                let brake = p1 + 2.0 * v0 / 90.0 + v0 * v0 / (2.0 * crate::browse_scroll::WHEEL_ACC as f32);
+                assert!((app.scroll.page.target() - brake.max(p1 + N)).abs() <= 2.0, "{} {brake}", app.scroll.page.target());
                 assert!(v1 >= 0.8 * v0 && v1 <= v0 + 1.0, "{v0} {v1}");
-                assert_eq!(app.scroll.page.pos(at(tw, 220)), app.scroll.page.target(), "stops within 220 ms");
+                assert_eq!(app.scroll.page.pos(at(tw, 300)), app.scroll.page.target(), "stops within 300 ms");
             } else {
                 assert!(v1 > 0.0 && v1 < v0, "{v0} {v1}");
             }

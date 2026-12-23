@@ -1,6 +1,13 @@
-**版本：** 0.13.0
-**目標任務：** TD-AGENTTAB-CP950 TD-HOOKS-HOME-NOTIFY TD-WIN-CI-IMPL TD-WIN-TOOLFIX TD-ISSUE-VIEW-BODY DEF-NF-PROFSW-PATH DEF-RELOGIN-DETAIL
+**版本：** 0.14.0
+**目標任務：** —
 **排除：** —
+
+## v0.14.0 範圍
+
+- 目標任務：還沒有。候補在切線前 review PASS 時列入目標任務。
+- 候補（0.13.0 切線前沒有 review PASS，改 0.14.0 候補）：DEF-WHEEL-SLOW（design-242，#508，決定 157 與補充）、DEF-EP-UNRELEASED（含 UX-STYLE-DETAIL 剩下的部分）、UX-MYLIST-NF、UX-HOVERCARD-NF（決定 157，派工順序照這個）。UX-HOME-REFRESH（等 NF-OBS-REFRESH 與 REQ）、UX-DETAIL-LINKS（等 NF-OBS-LINKS 與 REQ）、UX-DETAIL-ANIM（等 NF-OBS-LINKS 的 A 節與 REQ）。TD-WIN-TOOLFIX2（home）。不擋切線。
+- X1 線：重做 X1-WIN-T1E（記到 PlayReady，#463）→ X1-WIN-T3P → X1-windows-play。實測任務不列版本。
+- 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.13.0 promote 再切。只有工具的版本不切，等至少 1 個改執行檔的任務列入目標任務。
 
 ## v0.13.0 範圍
 
@@ -12,7 +19,7 @@
 - DEF-NF-PROFSW-PATH（緊急，使用者被擋）：Netflix 設定檔切換改用網頁版的新路徑。改執行檔。2026-12-23 列入目標任務（lead `wt/lead-build/profsw-pm.md`，2026-12-23），review PASS 後立刻合併。
 - DEF-RELOGIN-DETAIL（#502，PR #505，改執行檔）：切線前 review PASS，2026-12-23 列入目標任務。原為候補（2026-12-23 登錄，使用者回報，詳細頁遇到登入失效時沒有重新登入畫面，REQ-MSV-041、042）。2026-12-23 PR #505 合併（e4da5553）。
 - X1 線：重做 X1-WIN-T1E（記到 PlayReady，#463）→ X1-WIN-T3P → X1-windows-play。實測任務不列版本。
-- 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.12.0 promote 再切。只有工具的版本不切，等至少 1 個改執行檔的任務列入目標任務。 v0.12.0 已 promote（2026-12-23）。 目前的 5 個目標任務只有工具與 CI，先不切：等至少 1 個改執行檔的任務列入目標任務。 2026-12-23 改執行檔的 DEF-NF-PROFSW-PATH 列入目標任務：全部目標任務合併後立刻切線，不等 DEF-RELOGIN-DETAIL（緊急修正先出版）。DEF-RELOGIN-DETAIL 在切線前 review PASS 時一起列入，否則改下一版。 2026-12-23 7 個目標任務都已合併（最後 e4da5553，測試報告 ceac36a2），pm 請 platform 切線（`wt/lead-build/cut-0130-pm-platform.md`）。
+- 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.12.0 promote 再切。只有工具的版本不切，等至少 1 個改執行檔的任務列入目標任務。 v0.12.0 已 promote（2026-12-23）。 目前的 5 個目標任務只有工具與 CI，先不切：等至少 1 個改執行檔的任務列入目標任務。 2026-12-23 改執行檔的 DEF-NF-PROFSW-PATH 列入目標任務：全部目標任務合併後立刻切線，不等 DEF-RELOGIN-DETAIL（緊急修正先出版）。DEF-RELOGIN-DETAIL 在切線前 review PASS 時一起列入，否則改下一版。 2026-12-23 7 個目標任務都已合併（最後 e4da5553，測試報告 ceac36a2），pm 請 platform 切線（`wt/lead-build/cut-0130-pm-platform.md`）。 2026-12-24 切線（main `e17f1cf9`），rc.1 出版。
 
 ## v0.12.0 範圍
 
@@ -138,6 +145,7 @@ Disney+ 集名列看完後換成下一集，使用說明的 Disney+ 進度，Win
 | 0.10.0 | `release/v0.10.0` @ main `0549f868` | DEF-EPISODE-ROW-STALE TD-USAGE-DSN-PROGRESS UX-WIN-CDM-ERROR X1-WIN-SL3000 | 正式版 `v0.10.0`（`0549f868`，同 v0.10.0-rc.1，2026-12-23），https://github.com/wusung/omniplay/releases/tag/v0.10.0。promote 檢查 4 個任務，都已判定 Done。驗收計畫 `handoff/RC-v0.10.0-pm.md` |
 | 0.11.0 | `release/v0.11.0` @ main `cb34ccc1` | TD-ISSUE-WINPATH DEF-WIN-HOOKS TD-HOOKS-PS-EDGE TD-NFLEASE-WIN X1-WIN-T3P-PROBE DEF-WIN-TEST-LOGO TD-ISSUE-UTF8 X1-WIN-T3P-ERRBODY TD-GITATTRIBUTES UX-DETAIL-WEBTEXT-NF DEF-TEST-PROGRESSBAR | 正式版 `v0.11.0`（`cb34ccc1`，同 v0.11.0-rc.1，2026-12-23），https://github.com/wusung/omniplay/releases/tag/v0.11.0。promote 檢查 11 個任務，都已判定 Done。驗收計畫 `handoff/RC-v0.11.0-pm.md` |
 | 0.12.0 | `release/v0.12.0` @ main `f0e67469` | TD-MERGE-DEBUG-TEST DEF-HOVERCARD-META | 正式版 `v0.12.0`（`f0e67469`，同 v0.12.0-rc.1，2026-12-23），https://github.com/wusung/omniplay/releases/tag/v0.12.0。promote 檢查 2 個任務，都已判定 Done。驗收計畫 `handoff/RC-v0.12.0-pm.md` |
+| 0.13.0 | `release/v0.13.0` @ main `e17f1cf9` | TD-AGENTTAB-CP950 TD-HOOKS-HOME-NOTIFY TD-WIN-CI-IMPL TD-WIN-TOOLFIX TD-ISSUE-VIEW-BODY DEF-NF-PROFSW-PATH DEF-RELOGIN-DETAIL | `v0.13.0-rc.1`（2026-12-24，報告 78269424，1132+30 passed），https://github.com/wusung/omniplay/releases/tag/v0.13.0-rc.1。promote 檢查本列 7 個任務。DEF-NF-PROFSW-PATH 在 rc.1 判定 Redo，修正 pick 到 release 分支後出 rc.2。驗收計畫 `handoff/RC-v0.13.0-pm.md` |
 
 - promote 條件：rc 的每個任務都有寫明 `**版本：** <rc>` 的 qa 報告，backlog 狀態是 Done 或 Redo，changelog 有該版段落。main 上的 qa 報告不算。
 - promote 順序：`release.py` 要求舊版號線先出正式版。

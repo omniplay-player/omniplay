@@ -2893,7 +2893,7 @@ fn cdm_main(
     }
     let mut c = match cdm::Cdm::load(crate::DEFAULT_CDM, &crate::storage_dir()) {
         Ok(c) => c,
-        Err(e) => return sh.fail(format!("無法載入 CDM，已停止播放（{e:#}）。請確認已安裝 Chrome。")),
+        Err(e) => return sh.fail(cdm::load_failed(&e)),
     };
     licensed(
         sh,

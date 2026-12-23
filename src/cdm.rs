@@ -63,7 +63,7 @@ pub struct Sample<'a> {
 }
 
 /// The functions of `cdm/shim.cpp`. Windows does not build it (REQ-XPL-030): there each one is
-/// a stub that only exits with the no-CDM error, because `Cdm::load` exits before any call.
+/// a stub that is never called, because `Cdm::load` returns `NoCdm` before any call.
 macro_rules! shim {
     ($(fn $name:ident($($arg:ident: $ty:ty),* $(,)?) $(-> $ret:ty)?;)*) => {
         #[cfg(not(windows))]
@@ -73,7 +73,7 @@ macro_rules! shim {
         $(
             #[cfg(windows)]
             unsafe extern "C" fn $name($(_: $ty),*) $(-> $ret)? {
-                crate::platform::windows::no_cdm()
+                unreachable!("no CDM instance without the CDM path (REQ-XPL-030)")
             }
         )*
     };
@@ -260,6 +260,52 @@ fn module(path: &str) -> Result<&'static Library> {
     Ok(lib)
 }
 
+/// `Cdm::load` for the commands other than `browse`: in a build without the CDM path
+/// (`NoCdm`), the 1 error line and exit 1, as before (REQ-XPL-030).
+pub fn load_or_exit(path: &str, storage_dir: &Path) -> Result<Cdm> {
+    Cdm::load(path, storage_dir).inspect_err(exit_if_no_cdm)
+}
+
+/// The commands other than `browse`: end with the 1 error line and exit 1 on `NoCdm`.
+pub fn exit_if_no_cdm(e: &anyhow::Error) {
+    if crate::platform::windows::is_no_cdm(e) {
+        crate::platform::windows::no_cdm();
+    }
+}
+
+/// The CDM check before an engine start of a command other than `browse` (REQ-XPL-030): a
+/// source whose license provider does not say clear always takes the CDM path
+/// (`engine::clear_path`), so without the CDM path (`available` false: Windows) the command
+/// ends with the 1 error line and exit 1 before any download, as before.
+pub fn check_or_exit(content: &crate::nfsource::Source) {
+    if let Err(e) = check(content, AVAILABLE) {
+        exit_if_no_cdm(&e.into());
+    }
+}
+
+/// Whether this build has the Widevine CDM path: not on Windows (REQ-XPL-030).
+pub const AVAILABLE: bool = cfg!(not(windows));
+
+/// `NoCdm` when `content` needs the CDM (its provider does not say clear) and `available` is false.
+pub fn check(content: &crate::nfsource::Source, available: bool) -> std::result::Result<(), crate::platform::windows::NoCdm> {
+    if available || content.license.clear_manifest() {
+        Ok(())
+    } else {
+        Err(crate::platform::windows::NoCdm)
+    }
+}
+
+/// The playback error of a failed `Cdm::load` (the engine's CDM thread): in `browse` it shows
+/// on the error screen of the player. `NoCdm` (Windows): the platform text (UX-WIN-CDM-ERROR,
+/// REQ-XPL-030 (7a)); else the text as before.
+pub fn load_failed(e: &anyhow::Error) -> String {
+    if crate::platform::windows::is_no_cdm(e) {
+        crate::platform::windows::NO_CDM_SCREEN.to_string()
+    } else {
+        format!("無法載入 CDM，已停止播放（{e:#}）。請確認已安裝 Chrome。")
+    }
+}
+
 pub const KEY_USABLE: u32 = 0;
 pub const MSG_LICENSE_REQUEST: u32 = 0;
 pub const MSG_INDIVIDUALIZATION: u32 = 3;
@@ -267,9 +313,11 @@ pub const MSG_INDIVIDUALIZATION: u32 = 3;
 impl Cdm {
     #[cfg_attr(windows, allow(unreachable_code, unused_variables))]
     pub fn load(path: &str, storage_dir: &Path) -> Result<Self> {
-        // Windows: no Widevine CDM path (REQ-XPL-030): 1 error line, exit 1, no libav (decision 54).
+        // Windows: no Widevine CDM path (REQ-XPL-030), no libav (decision 54). The error, not an
+        // exit: `browse` shows it and goes on (UX-WIN-CDM-ERROR), the other commands end
+        // (`load_or_exit`).
         #[cfg(windows)]
-        crate::platform::windows::no_cdm();
+        return Err(crate::platform::windows::NoCdm.into());
         std::fs::create_dir_all(storage_dir)?;
         let state: Arc<Shared> = Arc::new(Mutex::new(State::default()));
         unsafe {
@@ -770,6 +818,35 @@ impl Drop for Cdm {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// UX-WIN-CDM-ERROR: the playback error text of a failed load, and the check before an
+    /// engine start of the commands other than browse.
+    #[test]
+    fn no_cdm_text_and_check() {
+        use crate::platform::windows::{NoCdm, NO_CDM_SCREEN};
+        assert_eq!(load_failed(&anyhow::Error::new(NoCdm)), NO_CDM_SCREEN);
+        assert_eq!(load_failed(&anyhow!("no such file")), "無法載入 CDM，已停止播放（no such file）。請確認已安裝 Chrome。", "Linux text unchanged");
+        #[cfg(not(windows))]
+        const { assert!(AVAILABLE, "Linux has the CDM path") };
+        let enc = crate::testcontent::sintel().source();
+        assert_eq!(check(&enc, true), Ok(()));
+        assert_eq!(check(&enc, false), Err(NoCdm), "encrypted content without the CDM path");
+        let clear = crate::nfsource::Source { license: Box::new(Clear), ..crate::testcontent::sintel().source() };
+        assert_eq!(check(&clear, false), Ok(()), "a clear manifest: the engine decides on its init segments");
+    }
+
+    struct Clear;
+    impl crate::nfsource::LicenseProvider for Clear {
+        fn license(&mut self, _: &mut Cdm, _: &[u8]) -> Result<()> {
+            Ok(())
+        }
+        fn release(&mut self) -> bool {
+            true
+        }
+        fn clear_manifest(&self) -> bool {
+            true
+        }
+    }
 
     /// Fake CDM calls that come back after 60 s (REQ-PLAY-086 acceptance 1).
     unsafe extern "C" fn slow4(_: *mut c_void, _: u32, _: *const u8, _: u32) {

@@ -469,26 +469,26 @@ LEASE_MSG = {
 # A player file name as the last part of a path: not a directory (`omniplay\tools`), not `omniplay.toml`.
 WIN_PLAYER = re.compile(r"(?<![\w-])(omniplay|nfview|nfplay)(-rc)?(\.exe)?(?![\w\\/-]|\.\w)", re.I)
 PS_SUBCOMMANDS = {"play", "browse"} | GUI_TESTS | WIN_GUI
-PS_CD = {"cd", "chdir", "sl", "set-location", "pushd", "push-location"}
-# Cmdlets, aliases and tools that only read, copy or write text: a player word is data to them.
-PS_READONLY = {"get-childitem", "gci", "ls", "dir", "get-content", "gc", "cat", "type", "select-string", "sls",
-               "test-path", "resolve-path", "get-item", "gi", "get-itemproperty", "get-filehash", "get-command", "gcm",
-               "where.exe", "get-process", "gps", "ps", "stop-process", "spps", "kill", "copy-item", "cp", "copy",
-               "move-item", "mv", "move", "remove-item", "rm", "del", "new-item", "ni", "mkdir", "set-content",
-               "add-content", "out-file", "write-output", "write", "echo", "write-host", "select-object", "select",
-               "measure-object", "format-table", "format-list", "out-string", "out-null", "git", "gh", "rg", "grep",
-               "findstr"}
+PS_EVAL = {"iex", "invoke-expression"}
 PS_LAUNCHERS = {"start-process", "saps", "start", "invoke-item", "ii", "set-alias", "sal", "new-alias", "nal",
                 "invoke-command", "icm", "start-job", "sajb"}
-PS_EVAL = {"iex", "invoke-expression"}
 PS_SHELLS = {"powershell", "pwsh", "cmd"}
 PS_PYTHON = {"python", "python3", "py"}
-PS_KEYWORDS = {"if", "elseif", "else", "while", "until", "do", "for", "foreach", "switch", "try", "catch", "finally"}
-# Harmless also with a player word and also after a `|`: they run nothing they are given. A script
-# block of theirs is parsed as statements of its own.
-PS_HARMLESS = PS_READONLY | {"where-object", "where", "?", "foreach-object", "%", "sort-object", "sort", "tee-object",
-                             "tee", "group-object", "join-path", "split-path", "taskkill", "throw", "out-host",
-                             "convertto-json", "convertfrom-json"}
+# A line that names a player may only use these (`ps_strict`): they run nothing they are given.
+PS_PLAIN = {"get-childitem", "gci", "ls", "dir", "get-item", "gi", "get-itemproperty", "get-process", "gps", "ps",
+            "get-content", "gc", "cat", "type", "select-string", "sls", "test-path", "resolve-path", "get-filehash",
+            "get-command", "gcm", "where.exe", "cd", "chdir", "sl", "set-location", "pushd", "push-location",
+            "popd", "pop-location", "select-object", "select", "where-object", "sort-object", "sort",
+            "measure-object", "format-table", "format-list", "out-string", "out-null", "tee-object", "join-path",
+            "split-path", "stop-process", "spps", "kill", "taskkill", "write-output", "write-host", "echo", "rg",
+            "grep", "findstr"}
+CARGO_PLAIN = {"build", "b", "check", "c", "test", "t", "clippy", "fmt", "doc", "tree", "metadata"}
+SCRIPT_FILE = re.compile(r"\.(ps1|psm1|bat|cmd|vbs|js|sh|py)[. ]*$", re.I)
+QUOTES = str.maketrans("\u2018\u2019\u201a\u201b\u201c\u201d\u201e", chr(39) * 4 + chr(34) * 3)
+PS_TOKEN = re.compile(r"""(?P<space>[ \t\r,]+)|(?P<sep>[;\n|])|(?P<comment>(?<![^\s;|])\#[^\n]*)
+    |(?P<here>@'\r?\n.*?\n'@|@"\r?\n.*?\n"@)|(?P<single>'(?:[^']|'')*')|(?P<double>"(?:`.|""|[^"`])*")
+    |(?P<redirect>[\d*]?>>?(?:&\d)?)|(?P<call>&)|(?P<assign>=)|(?P<other>[(){}<`'"])
+    |(?P<bare>(?:[^\s;|,'"`(){}<>&=\#]|(?<=[^\s;|])\#)+)""", re.S | re.X)
 
 
 def idle_seconds():
@@ -523,15 +523,14 @@ class Word(str):
 
 
 def ps_parse(text):
-    """([(called with & or ., [Word], after a |)], broken) of a PowerShell command line. (...), $(...)
+    """[(called with & or ., [Word])] of a PowerShell command line that names no player. (...), $(...)
     and {...} give MARK in the outer words; their statements are listed too. An assignment keeps only
-    its right side. broken: a quote or bracket without its end."""
-    text = text.translate(str.maketrans("\u2018\u2019\u201a\u201b\u201c\u201d\u201e", chr(39) * 4 + chr(34) * 3))
-    out, n, broken = [], len(text), False
+    its right side."""
+    text = text.translate(QUOTES)
+    out, n = [], len(text)
 
     def block(i, end, depth, table=False):
-        nonlocal broken
-        words, cur, quoted, called, skip, piped = [], None, False, False, False, False
+        words, cur, quoted, called, skip = [], None, False, False, False
 
         def add(s, q=False):
             nonlocal cur, quoted
@@ -548,14 +547,11 @@ def ps_parse(text):
                     words.append(w)
                 cur, skip = None, False
 
-        def finish(pipe=False):
-            nonlocal words, called, skip, piped
+        def finish():
+            nonlocal words, called, skip
             flush()
             if words:
-                out.append((called, words, piped))
-                piped = pipe
-            else:
-                piped = piped or pipe  # a line break after `|` continues the pipeline
+                out.append((called, words))
             words, called, skip = [], False, False
 
         while i < n:
@@ -566,9 +562,7 @@ def ps_parse(text):
             if c in " \t\r,":
                 flush()
             elif c in "\n;|":
-                finish(c == "|")
-                if c == ";":
-                    piped = False
+                finish()
             elif c == "=" and not called and (words or cur is not None) and (
                     table or (not words[0].quoted and words[0][:1] in ("$", "[") if words
                               else not quoted and cur[:1] in ("$", "["))):
@@ -597,11 +591,7 @@ def ps_parse(text):
                 continue
             elif c == "@" and text[i + 1:i + 2] in ("'", '"'):
                 j = text.find("\n" + text[i + 1] + "@", i + 2)
-                broken = broken or j < 0
-                body = text[i + 2:n if j < 0 else j]
-                add(body, True)
-                if text[i + 1] == '"' and "$(" in body:
-                    broken = True  # runs inside the here-string: not read here
+                add(text[i + 2:n if j < 0 else j], True)
                 i = n if j < 0 else j + 3
                 continue
             elif c in "'\"":
@@ -622,7 +612,6 @@ def ps_parse(text):
                     else:
                         add(text[i])
                         i += 1
-                broken = broken or i >= n
             elif c == "{" and cur == "$" and text.find("}", i) > 0:  # ${name}
                 j = text.find("}", i)
                 add(text[i + 1:j])
@@ -635,8 +624,6 @@ def ps_parse(text):
                 i = block(i + 1, ")" if c == "(" else "}", depth + 1, hashtable)
                 add(MARK)
                 continue
-            elif c in ")}":
-                broken = True
             elif c == ">":
                 if cur is not None and (cur.isdigit() or cur == "*"):
                     cur = None
@@ -651,11 +638,10 @@ def ps_parse(text):
                 add(c)
             i += 1
         finish()
-        broken = broken or end is not None
         return n
 
     block(0, None, 0)
-    return out, broken
+    return out
 
 
 def shell_text(words):
@@ -672,60 +658,169 @@ def shell_text(words):
     return " ".join(rest)
 
 
+def ps_mentions(cmd):
+    """True when the line names a player anywhere (strings, brackets, comments), also in pieces
+    joined by quotes or a backtick (omni''play)."""
+    text = cmd.translate(QUOTES)
+    return any(WIN_PLAYER.search(t) for t in (text, re.sub(r"[`'\"]", "", text)))
+
+
+def ps_plain(cmd):
+    """([(called with a leading &, [Word])], number of statements) of a line of plain commands and
+    string assignments, or None when it has anything else: ( ) { } & =, $( in a string, a backtick,
+    a redirect into a script file."""
+    text = cmd.translate(QUOTES)
+    stmts, total, pos = [], 0, 0
+    words, cur, quoted, called, assign, redirect = [], None, False, False, None, False
+    for m in [*PS_TOKEN.finditer(text), None]:
+        if m and m.start() != pos:
+            return None
+        kind, tok = (m.lastgroup, m.group()) if m else ("sep", "")
+        pos = m.end() if m else pos
+        if kind in ("single", "double", "here", "bare"):
+            if kind == "bare":
+                value = tok
+            elif kind == "single":
+                value = tok[1:-1].replace("''", "'")
+            else:
+                value = tok[2:-2] if kind == "here" else tok[1:-1]
+                if tok.lstrip("@").startswith('"'):
+                    if "$(" in value:
+                        return None
+                    if kind == "double":
+                        value = re.sub(r'`(.)|"(")', lambda x: x.group(1) or x.group(2), value, flags=re.S)
+            if cur is None:
+                cur, quoted = "", kind != "bare"
+            cur += value
+            continue
+        if kind == "other":
+            return None
+        if kind == "assign":
+            left = "".join(words) + (cur or "")
+            if (assign or called or quoted or any(w.quoted for w in words)
+                    or not re.fullmatch(r"(\[[\w.\[\]]+\])?\$(env:)?\w+", left)):
+                return None
+            assign, words, cur = left, [], None
+            continue
+        if cur is not None:
+            if redirect:
+                if SCRIPT_FILE.search(cur) or "$" in cur:
+                    return None
+                redirect = False
+            else:
+                word = Word(cur)
+                word.quoted = quoted
+                words.append(word)
+            cur, quoted = None, False
+        if kind == "redirect":
+            redirect = "&" not in tok
+        elif kind == "call":
+            if words or called or assign or total:
+                return None
+            called = True
+        elif kind == "sep":
+            if redirect:
+                return None
+            if assign:  # $x = "text": data, one string and nothing else
+                if len(words) != 1 or not words[0].quoted or ("env:" in assign and WIN_PLAYER.search(words[0])):
+                    return None
+                total += 1
+            elif words:
+                stmts.append((called, words))
+                total += 1
+            elif called:
+                return None
+            words, called, assign = [], False, None
+    return stmts, total
+
+
+def ps_harmless(words):
+    """True for a plain command that runs nothing it is given: read-only cmdlets, git, gh, cargo (no
+    run), herdr agent messages, python tools/issue.py."""
+    first, args = words[0], words[1:]
+    if first.quoted or re.search(r"[\\/$*?]", first):
+        return False
+    base = first.lower().removesuffix(".exe")
+    bare = [a for a in args if not a.quoted]
+    if base == "git":
+        return not any(a in ("bisect", "foreach", "difftool", "mergetool", "filter-branch", "rebase", "-x", "--exec",
+                             "--ext-diff") or a.startswith(("!", "-O", "--open-files-in-pager")) for a in bare)
+    if base == "gh":
+        return args[:1] not in (["alias"], ["extension"])
+    if base == "cargo":
+        return next((a for a in args if not a.startswith(("-", "+"))), "") in CARGO_PLAIN
+    if base == "herdr":
+        return args[:1] in (["agent"], ["pane"]) and args[1:2] in (["prompt"], ["get"], ["list"], ["read"])
+    if base in PS_PYTHON:
+        rest = list(args)
+        while rest and rest[0] in ("-I", "-B", "-u", "-X", "-Xutf8"):
+            if rest.pop(0) == "-X" and (not rest or rest.pop(0) != "utf8"):
+                return False
+        return bool(rest) and re.search(r"(^|/)tools/issue\.py$", rest[0].replace("\\", "/")) is not None
+    if base == "tee-object" and any(SCRIPT_FILE.search(a) for a in args):
+        return False
+    if base == "rg" and any(a.startswith("--pre") for a in args):
+        return False
+    return base in PS_PLAIN
+
+
+def ps_strict(cmd):
+    """(window, services whose lease is needed) of a PowerShell line that names a player. Allowed
+    (review of PR #468, win-lead): (1) one direct player call, judged by `classify`, also behind
+    `python tools/nflease.py run ... --`; (2) a line of harmless plain commands and string
+    assignments. Everything else: unknown service (ANY), refused."""
+    refused = True, {ANY}
+    plain = ps_plain(cmd)
+    if plain is None:
+        return refused
+    stmts, total = plain
+    if total == 1 and stmts:
+        called, words = stmts[0]
+        held = set()
+        if "--" in words and words[0].lower().removesuffix(".exe") in PS_PYTHON:
+            head = [w.replace("\\", "/") for w in words[1:words.index("--")] if w != "-I"]
+            if head[1:2] == ["run"] and head[0].rsplit("/", 1)[-1] == "nflease.py":
+                held, words = under_lease(head), words[words.index("--") + 1:]
+        if (words and NAME.fullmatch(ps_name(words[0])) and (called or held or not words[0].quoted)
+                and not re.search(r"[$*?]", words[0]) and "--%" not in words):
+            window, lease = classify([("$" + a[1:]) if a.startswith("@") else str(a) for a in words[1:]])
+            return window, uncovered(lease, held)
+    if any(called or not ps_harmless(words) for called, words in stmts):
+        return refused
+    return False, set()
+
+
 def ps_scan(cmd, depth=0):
-    """(window, services whose lease is needed) of a PowerShell command line. A player run as
-    `[&] <path>omniplay[.exe] <words>` goes to `classify`. Default deny: a statement that names a
-    player and is not surely harmless (a read-only command, git, gh, cargo, text as data) is of
-    unknown service (ANY): refused. So is a command that names a player and also has a way to run
-    what this parser cannot see (pipe into another program, eval, launcher with a variable, ...)."""
-    stmts, broken = ps_parse(cmd)
-    window, lease, mention, dynamic = False, set(), False, False
+    """(window, services whose lease is needed) of a PowerShell command line. A line that names a
+    player: `ps_strict`. Else only what can run a player without naming it is looked for: a call of
+    a variable, `cargo run`, an encoded or inner command."""
+    if ps_mentions(cmd):
+        return ps_strict(cmd)
+    window, lease = False, set()
 
     def add(w, l):
         nonlocal window, lease
         window, lease = window or w, lease | l
 
-    def refuse():
-        add(True, {ANY})
-
-    for called, words, piped in stmts:
+    for called, words in ps_parse(cmd):
         base = ps_name(words[0])
-        if base in PS_CD and not piped:
-            continue
-        named = any(WIN_PLAYER.search(w) for w in words)
-        mention = mention or named
-        dotnet = any("::" in w or ".start" + MARK in w.lower() for w in words)
-        dynamic = dynamic or dotnet  # [Diagnostics.Process]::Start(...), $p.Start()
         if not called and (words[0].quoted or words[0][:1] in ("$", "[", MARK)):
-            if dotnet and named:
-                refuse()
             continue  # an expression (data), not a command
         if called and re.search(rf"[$*?{MARK}]", words[0]):
-            dynamic = True
-            if named or any(w in PS_SUBCOMMANDS or w[:1] in ("$", "@") for w in words[1:]):
-                refuse()
+            if any(w in PS_SUBCOMMANDS or w[:1] in ("$", "@") for w in words[1:]):
+                add(True, {ANY})
             continue
-        if any(w[:1] == "$" and words[i + 1:i + 2] and words[i + 1] in PS_SUBCOMMANDS for i, w in enumerate(words)):
-            dynamic = True  # `<something> $player play`
-        if re.search(r"\.(ps1|cmd|bat)$", words[0], re.I):
-            dynamic = True  # a script file: its content is not read
         held = set()
-        if base in PS_PYTHON:
+        if base in PS_PYTHON and "--" in words:  # nflease.py run ... -- <command>
             names = [w.replace("\\", "/") for w in words]
-            held = under_lease(names[:names.index("--")]) if "--" in names else set()
+            held = under_lease(names[:names.index("--")])
             if held:
                 words = words[words.index("--") + 1:]
                 if not words:
                     continue
                 base = ps_name(words[0])
         args = words[1:]
-        if NAME.fullmatch(base):
-            if "--%" in args:
-                refuse()
-                continue
-            w, l = classify([("$" + a[1:]) if a.startswith("@") else str(a) for a in args])
-            add(w, uncovered(l, held))
-        elif base == "cargo":
+        if base == "cargo":
             opts = args[:args.index("--")] if "--" in args else args
             name = opts[opts.index("--bin") + 1] if "--bin" in opts[:-1] else None
             if ("run" in opts or "r" in opts) and (name is None or NAME.fullmatch(ps_name(name))):
@@ -733,46 +828,23 @@ def ps_scan(cmd, depth=0):
                 add(w, uncovered(l, held))
         elif base == "mpv":
             add(True, set())
-        elif base in PS_HARMLESS:
-            pass
-        elif base in PS_KEYWORDS:  # their (...) and {...} are statements of their own
-            if named:
-                refuse()
-        elif base in PS_PYTHON:
-            script = next((a for a in args if not a.startswith("-")), "")
-            inline = piped or not script or {"-c", "-m", "-"} & set(args)
-            if inline:
-                dynamic = True
-            if named and (inline or ps_name(script) != "issue.py"):
-                refuse()
-        elif base in ("bash", "sh"):
+        else:
             texts = [a for a in args if " " in a or "\n" in a]
-            if piped or not texts or any("$" in t or MARK in t for t in args):
-                dynamic = True
-                if named:
-                    refuse()
-            for t in texts:
-                add(*win_scan(t, "Bash"))
-        elif base in ("powershell", "pwsh"):
-            inner = shell_text(args)
-            if inner is None:
-                refuse()  # encoded: not readable
-            elif piped or inner in ("", "-") or "$" in inner or MARK in inner or depth >= 3:
-                dynamic = True
-                if named:
-                    refuse()
-            else:
-                w, l = ps_scan(inner, depth + 1)
-                add(w, uncovered(l, held))
-        else:  # launcher, cmd, eval, a program this hook does not know
-            if base in PS_SHELLS | PS_EVAL or (base in PS_LAUNCHERS and any("$" in a or MARK in a for a in args)):
-                dynamic = True
-            if piped:
-                dynamic = True
-            if named:
-                refuse()
-    if (dynamic and mention) or (broken and WIN_PLAYER.search(cmd)):
-        refuse()
+            if base in PS_EVAL:
+                texts = args
+            if base in PS_SHELLS:
+                inner = shell_text(args)
+                if inner is None:
+                    add(True, {ANY})  # encoded: not readable
+                    continue
+                texts = [inner] + texts
+            if base in ("bash", "sh"):
+                for t in texts:
+                    add(*win_scan(t, "Bash"))
+            elif depth < 3 and base in PS_SHELLS | PS_EVAL | PS_LAUNCHERS:
+                for t in texts:
+                    w, l = ps_scan(t, depth + 1)
+                    add(w, uncovered(l, held))
     return window, lease
 
 
@@ -815,7 +887,9 @@ def decide(cmd, cwd, root, tool="Bash"):
         if WINDOWS:
             msg = msg.replace(f"{root}/tools/headless.sh ", "").replace(root, root.replace("\\", "/"))
             if tool == "PowerShell":
-                msg += r"PowerShell 指令無法確定時一律擋下；直接寫成 `& .\omniplay.exe <指令> <參數>`，不要經過變數、alias 或 Start-Process。"
+                msg += (r"PowerShell 指令提到播放器名稱而無法確定無害時一律擋下。請改成單純的指令：播放器單獨一行直接寫"
+                        r" `& .\omniplay.exe <指令> <參數>`；其他只用 git、gh、cargo、herdr、tools\issue.py 與唯讀指令，"
+                        "不要用括號、大括號、`&` 或 `=`。")
         return "lease", msg
     if WINDOWS:
         if not window:

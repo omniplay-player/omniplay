@@ -17,8 +17,9 @@ Windows 上 `display_guard.py` 的差別：
 
 - 沒有 `tools/headless.sh`。開視窗的指令（含 `mfprobe`、`test-hls`）只在使用者閒置 300 秒以上時放行，取不到閒置時間也擋。
 - 租約規則和 Linux 相同。`omniplay.exe` 不分大小寫、路徑與斜線方向。
-- PowerShell 指令直接寫 `& .\omniplay.exe <指令> <參數>`。經過變數、alias、`Start-Process` 等方式執行播放器時，一律擋下。
-- PowerShell 敘述提到播放器名稱、又不能確定無害時，預設擋下。放行的是讀檔、查目錄、`git`、`gh`、`cargo`、`tools/issue.py` 與字串資料。
+- PowerShell 指令（整行）提到播放器名稱時，只放行 2 種寫法，其他一律擋下：
+  - 單一直接呼叫 `.\omniplay.exe <參數>` 或 `& .\omniplay.exe <參數>`，照租約與閒置規則判斷。
+  - 單純指令：`git`、`gh`、`cargo`（不含 `run`）、`herdr agent`、`python tools\issue.py`、唯讀指令與字串指派。不可以有 `( ) { } & =`。
 
 `Stop` hook 的特例：
 

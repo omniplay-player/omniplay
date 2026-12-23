@@ -1,5 +1,5 @@
 **版本：** 0.14.0
-**目標任務：** TD-WIN-TOOLFIX2 UX-MYLIST-NF UX-HOVERCARD-NF
+**目標任務：** TD-WIN-TOOLFIX2 UX-MYLIST-NF UX-HOVERCARD-NF TD-HOOK-REPO-NAME
 **排除：** —
 
 ## v0.14.0 範圍
@@ -7,11 +7,12 @@
 - DEF-WHEEL-SLOW、DEF-NF-PROFSW-PATH（修正分支 `DEF-NF-PROFSW-PATH-redo`）：只為了讓 `tools/issue.py merge` 放行，列在上方「目標任務」行（platform `wt/lead-build/rc2-0130-platform-pm.md`，2026-12-24）。這 2 個是 0.13.0 的任務：合併到 main 後 pick 到 `release/v0.13.0`，出 v0.13.0-rc.2，不算 0.14.0 的內容。0.14.0 切線時不列入已切線表的任務欄，promote 也不檢查。 2026-12-24 2 個都已合併並隨 v0.13.0 出版，從目標任務行拿掉。
 - UX-MYLIST-NF（swe-244，#510，PR #513，決定 157）：Netflix 的我的清單加入與移出。2026-12-24 review PASS，列入目標任務。改執行檔。
 - UX-HOVERCARD-NF（design-245，#514，PR #517，決定 157）：Netflix 卡片展開照網頁版（`DetailModal`、類型、有進度的影集顯示目前集與進度）。2026-12-24 review PASS，列入目標任務。改執行檔。
+- TD-HOOK-REPO-NAME（swe-246，#518，PR #520，#503 第 4 項）：hook 不再把 `gh` 的 repo 參數當成播放指令。2026-12-24 review PASS，列入目標任務。只有工具。
 - TD-WIN-TOOLFIX2（home，#503，PR #507）：0.13.0 切線後 review PASS，2026-12-24 列入目標任務。只有工具與 CI。其他候補在切線前 review PASS 時列入目標任務。
-- 候補（0.13.0 切線前沒有 review PASS，改 0.14.0 候補）：DEF-EP-UNRELEASED（含 UX-STYLE-DETAIL 剩下的部分；決定 159 改等 NF-OBS-LINKS 的 E 節，集清單改用 GraphQL）。UX-HOME-REFRESH（等 NF-OBS-REFRESH 與 REQ）、UX-DETAIL-LINKS（等 NF-OBS-LINKS 與 REQ）、UX-DETAIL-ANIM（等 NF-OBS-LINKS 的 A 節與 REQ）。TD-ROLES-FILE-HARDEN（home，#503 win-lead 建議的第 1、2 項，2026-12-24 登錄；第 3 項 lead 決定不做）、TD-HOOK-REPO-NAME（#503 第 4 項，2026-12-24 改由本機 swe-246 做，#518，曾暫停，2026-12-24 恢復）、UX-KIND-LABEL-NF（2026-12-24 登錄，REQ-UX-004 sa 8dc2f7e4，排在 UX-HOVERCARD-NF 合併之後）。不擋切線。
+- 候補（0.13.0 切線前沒有 review PASS，改 0.14.0 候補）：DEF-EP-UNRELEASED（含 UX-STYLE-DETAIL 剩下的部分；決定 159 改等 NF-OBS-LINKS 的 E 節，集清單改用 GraphQL）。UX-HOME-REFRESH（等 NF-OBS-REFRESH 與 REQ）、UX-DETAIL-LINKS（等 NF-OBS-LINKS 與 REQ）、UX-DETAIL-ANIM（等 NF-OBS-LINKS 的 A 節與 REQ）。TD-ROLES-FILE-HARDEN（home，#503 win-lead 建議的第 1、2 項，2026-12-24 登錄；第 3 項 lead 決定不做）、UX-KIND-LABEL-NF（2026-12-24 登錄，REQ-UX-004 sa 8dc2f7e4，排在 UX-HOVERCARD-NF 合併之後）。不擋切線。
 - Windows app（決定 160，home）：X1-WIN-UI-FAKE → X1-WIN-PLAY-TEST（0.14.0 候補）→ X1-windows-ui（X1-WIN-PLAY-TEST 合併後）→ X1-WIN-PKG（排最後）。TD-ROLES-FILE-HARDEN、TD-HOOK-REPO-NAME 排在 X1-WIN-UI-FAKE 之後。UX-MYLIST-NF 曾暫停，名額給 home；2026-12-24 恢復（swe-244 `--resume`）。切線前 review PASS 時列入目標任務。不擋切線。
 - X1 線：重做 X1-WIN-T1E（記到 PlayReady，#463）→ X1-WIN-T3P → X1-windows-play。實測任務不列版本。
-- 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.13.0 promote 再切。只有工具的版本不切，等至少 1 個改執行檔的任務列入目標任務。 2026-12-24 v0.13.0 已 promote。目標任務 3 個，UX-MYLIST-NF 改執行檔：TD-WIN-TOOLFIX2、UX-MYLIST-NF 已合併，等 UX-HOVERCARD-NF（PR #517）合併後切線。
+- 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.13.0 promote 再切。只有工具的版本不切，等至少 1 個改執行檔的任務列入目標任務。 2026-12-24 v0.13.0 已 promote。目標任務 3 個，UX-MYLIST-NF 改執行檔：TD-WIN-TOOLFIX2、UX-MYLIST-NF 已合併，等 UX-HOVERCARD-NF（PR #517）合併後切線。 2026-12-24 TD-HOOK-REPO-NAME 列入目標任務（共 4 個）：切線等 PR #517、PR #520 都合併。
 
 ## v0.13.0 範圍
 

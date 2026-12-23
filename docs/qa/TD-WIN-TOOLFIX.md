@@ -29,3 +29,11 @@
 - 在 `release/v0.13.0` 的暫時 worktree 執行 8 個測試檔，都 OK：`test_agent_close` 3、`test_agent_tab` 15、`test_issue` 21、`test_nflease` 48、`test_patrol` 26、`test_release` 29、`test_display_guard` 65、`test_hooks_io` 15。
 - main CI（run 51375040181）：windows job 的 Python 7 個檔都 OK（含 `test_agent_close`、`test_patrol`、`test_nflease`）。
 - 判定：PASS（Linux 與 CI 的 windows job）。home 的實測由 win-lead 確認。
+
+## v0.13.0-rc.2
+
+- **版本：** v0.13.0-rc.2（`0c4e0dbc`）
+- rc.1 到 rc.2 之間，`tools/` 與 `.github/` 沒有變更（`git diff --stat e17f1cf9 0c4e0dbc` 沒有輸出）。
+- 在 `release/v0.13.0` 的暫時 worktree 執行 8 個測試檔，都 OK：`test_agent_close` 3、`test_agent_tab` 15、`test_issue` 21、`test_nflease` 48、`test_patrol` 26、`test_release` 29、`test_display_guard` 65、`test_hooks_io` 15。
+- main CI（run 51385257710）：windows job 的 Python 7 個檔都 OK。
+- 判定：PASS（Linux 與 CI 的 windows job）。home 的實測由 win-lead 確認。

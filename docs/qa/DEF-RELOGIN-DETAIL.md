@@ -29,3 +29,14 @@
 2. 搜尋取消後，群組的訊息含原始錯誤字串 `catalog: not logged in (run omniplay login netflix)`。設計文件寫：取消後群組顯示失敗與「重試 (F5)」。驗收 1 只要求開畫面時不顯示原始錯誤。
 3. 失效分區的卡片：用鍵盤 `Enter` 時直接開重新登入畫面（`from=Home`，原有的行為）。用滑鼠點展開卡片時先開詳細頁，再開畫面（`from=Details`）。2 種都會開同一個畫面，結果相同。
 4. 搜尋頁的 `relogin ok` 之後，焦點在搜尋欄。腳本送的 `q` 變成文字，程式到 120 秒的時限才結束。這是腳本的問題，不是缺陷。
+
+## v0.13.0-rc.2
+
+- **版本：** v0.13.0-rc.2（`0c4e0dbc`）
+- 重跑詳細頁的路徑（rc.1 的驗收 1、2、3）。方式和 rc.1 相同：`omniplay-rc`（指向 v0.13.0-rc.2）、假資料、`NFVIEW_FAKE_AUTH_EXPIRED=netflix`，12 秒時 `touch` 假的登入資料檔。
+- log：
+  - 卡片展開：`card details login expired service=netflix id=81026 (no screen)`。
+  - 點資訊區：`page=details open id=81026`，`login expired service=netflix part=details`，`relogin open service=netflix id=- from=Details`。
+  - `touch` 後：`relogin check via=mtime`，`relogin ok`，`relogin reload details service=netflix id=81026`，`page=details ready`。
+- rc=0，沒有 panic。
+- 判定：PASS（假資料）。

@@ -52,3 +52,10 @@
 - main CI（run 51375040181）：linux 與 windows 的 2 個 hook 測試都 OK。
 - Windows（home）的實測由 win-lead 確認。
 - 判定：PASS（Linux）。
+
+## v0.13.0-rc.2
+
+- **版本：** v0.13.0-rc.2（`0c4e0dbc`）
+- rc.1 到 rc.2 之間，`tools/` 與 `.github/` 沒有變更（`git diff --stat e17f1cf9 0c4e0dbc` 沒有輸出）。
+- 在 `release/v0.13.0` 的暫時 worktree 執行 `tools/hooks/test_hooks_io.py`（15 個）與 `test_display_guard.py`（65 個），都 OK。
+- 判定：PASS（Linux）。Windows 由 win-lead 確認。

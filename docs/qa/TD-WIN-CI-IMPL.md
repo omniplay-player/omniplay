@@ -31,3 +31,12 @@
   - linux：`cargo test` 1132 passed（release 與 debug 各 1 次），Python 8 個檔都 OK。
   - windows：`cargo test` 1048 passed，Python 7 個檔都 OK，沒有 `test_release.py`。
 - 判定：PASS。
+
+## v0.13.0-rc.2
+
+- **版本：** v0.13.0-rc.2（`0c4e0dbc`）
+- rc.1 到 rc.2 之間，`tools/` 與 `.github/` 沒有變更（`git diff --stat e17f1cf9 0c4e0dbc` 沒有輸出）。
+- main CI（run 51385257710，`ec48c62a`，rc.2 的 2 個修正都在內，success）：
+  - linux：`cargo test` 1140＋30 passed，Python 8 個檔都 OK。
+  - windows：`cargo test --release --locked` 與 Python 7 個檔都 OK。
+- 判定：PASS。

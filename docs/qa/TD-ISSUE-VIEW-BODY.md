@@ -21,3 +21,9 @@
 - **版本：** v0.13.0-rc.1（`e17f1cf9`）
 - 在 `release/v0.13.0` 的暫時 worktree 執行 `tools/issue.py view 486`，導向檔案：有標頭與內文，留言 7 個（之後新增了留言）。
 - 判定：PASS。
+
+## v0.13.0-rc.2
+
+- **版本：** v0.13.0-rc.2（`0c4e0dbc`）
+- 在 `release/v0.13.0` 的暫時 worktree 執行 `tools/issue.py view 486`，導向檔案：70 行，有標頭（`title`、`state`、`number`）、內文與 7 個留言。
+- 判定：PASS。

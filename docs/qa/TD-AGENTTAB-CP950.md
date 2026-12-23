@@ -32,3 +32,10 @@
 - 在 `release/v0.13.0` 的暫時 worktree 執行 `tools/test_agent_tab.py`：`Ran 15 tests`，`OK`。
 - main CI（run 51375040181，`e17f1cf9`）：linux 與 windows 的 `test_agent_tab.py` 都是 15 個，OK。
 - 判定：PASS。
+
+## v0.13.0-rc.2
+
+- **版本：** v0.13.0-rc.2（`0c4e0dbc`）
+- rc.1 到 rc.2 之間，`tools/` 與 `.github/` 沒有變更（`git diff --stat e17f1cf9 0c4e0dbc` 沒有輸出）。
+- 在 `release/v0.13.0`（`0c4e0dbc`）的暫時 worktree 執行 `tools/test_agent_tab.py`：`Ran 15 tests`，`OK`。
+- 判定：PASS。

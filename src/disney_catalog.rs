@@ -468,17 +468,19 @@ impl DisneyCatalog {
     /// The progress of `pids` (REQ-DSN-041 (2)): one `POST userState` with `{"pids": [...]}`,
     /// then `data.entityStates`, pid to its `progress`. No pid: no request. A failure (no
     /// endpoint, network, an HTTP error, a bad answer) gives no state: the episodes show with no
-    /// progress (REQ-DSN-041 (6)). A connection error is not retried (review N2). One log line with the status and the counts only, never a pid,
-    /// an id, the body or the token (REQ-MSV-061). The answer is not kept.
-    fn user_states(&self, pids: &[&str]) -> HashMap<String, Value> {
+    /// progress (REQ-DSN-041 (6)). A connection error is not retried (review N2). Returns the
+    /// status and the states; None: no request. The caller logs one line with the status and
+    /// the counts only, never a pid, an id, the body or the token (REQ-MSV-061). The answer is
+    /// not kept.
+    fn user_states(&self, pids: &[&str]) -> Option<(String, HashMap<String, Value>)> {
         if pids.is_empty() {
-            return HashMap::new();
+            return None;
         }
         let url = match self.url("getUserState", &[], &[]) {
             Ok(u) => u,
             Err(e) => {
                 (self.log)(&format!("[disney] userState not read: {e}"));
-                return HashMap::new();
+                return None;
             }
         };
         let body = json!({ "pids": pids }).to_string();
@@ -488,8 +490,7 @@ impl DisneyCatalog {
             Ok((code, _)) => (code.to_string(), HashMap::new()),
             Err(_) => ("none".to_string(), HashMap::new()),
         };
-        (self.log)(&format!("[disney] userState status={status} pids={} states={}", pids.len(), states.len()));
-        states
+        Some((status, states))
     }
 
     /// Drop all cached catalog data of the profile after a switch (lead decision 3): the entity
@@ -772,10 +773,16 @@ impl Source for DisneyCatalog {
         }
         // REQ-DSN-041 (2): the progress of the episodes of this page, one `userState`.
         let asked: Vec<&str> = pids.iter().flatten().copied().collect();
-        let states = self.user_states(&asked);
+        let read = self.user_states(&asked);
+        let states = read.as_ref().map(|r| &r.1);
         for (ep, pid) in items.iter_mut().zip(&pids) {
-            let progress = pid.and_then(|p| states.get(p)).and_then(|s| s.get("progress"));
+            let progress = pid.and_then(|p| states?.get(p)).and_then(|s| s.get("progress"));
             ep.bookmark_s = bookmark(progress, ep.runtime_s);
+        }
+        // `progress`: the episodes of this page with a bookmark (DEF-DSN-EPISODE-ROW), a count only.
+        if let Some((status, states)) = &read {
+            let progress = items.iter().filter(|ep| ep.bookmark_s.is_some()).count();
+            (self.log)(&format!("[disney] userState status={status} pids={} states={} progress={progress}", asked.len(), states.len()));
         }
         Ok(Page { items, next: next_from(season, from, raw.len()) })
     }
@@ -1862,8 +1869,10 @@ mod tests {
         assert!(p1.items.iter().all(|ep| ep.bookmark_s.is_none()));
         assert_eq!(t.count(), 5);
         let logs = t.logs.lock().unwrap().join("\n");
-        assert!(logs.contains("[disney] userState status=200 pids=3 states=3"), "{logs}");
-        assert!(logs.contains("[disney] userState status=200 pids=1 states=3"), "{logs}");
+        // DEF-DSN-EPISODE-ROW (e): `progress` is the count of the episodes with a bookmark.
+        assert_eq!(p0.items.iter().filter(|ep| ep.bookmark_s.is_some()).count(), 2);
+        assert!(logs.contains("[disney] userState status=200 pids=3 states=3 progress=2"), "{logs}");
+        assert!(logs.contains("[disney] userState status=200 pids=1 states=3 progress=0"), "{logs}");
         assert!(!logs.contains("FAKEPID") && !logs.contains(U) && !logs.contains(TOKEN), "{logs}");
         // No pid in the page: no `userState` (the fixtures have none).
         let t = make(fixtures, Session::default(), Ok(TOKEN.into()));
@@ -1891,14 +1900,14 @@ mod tests {
             assert_eq!(t.count(), 2, "getSeason and one userState: {status}");
             assert!(p.items.iter().all(|ep| ep.bookmark_s.is_none()));
             let logs = t.logs.lock().unwrap().join("\n");
-            assert!(logs.contains(&format!("[disney] userState status={status} pids=3 states=0")), "{logs}");
+            assert!(logs.contains(&format!("[disney] userState status={status} pids=3 states=0 progress=0")), "{logs}");
             assert!(!logs.contains("FAKEPID") && !logs.contains(U) && !logs.contains(TOKEN) && !logs.contains("pids\""), "{logs}");
         }
         // An answer without states, or not JSON: none.
         for body in ["{\"data\":{}}", "not json"] {
             let t = make(move |u: &str| if u.contains("/userState") { Ok((200, body.to_string())) } else { season_with_pids(u) }, Session::default(), Ok(TOKEN.into()));
             assert!(t.cat.episodes("season-fake-0001", 0).unwrap().items.iter().all(|ep| ep.bookmark_s.is_none()));
-            assert!(t.logs.lock().unwrap().iter().any(|l| l == "[disney] userState status=200 pids=3 states=0"), "{body}");
+            assert!(t.logs.lock().unwrap().iter().any(|l| l == "[disney] userState status=200 pids=3 states=0 progress=0"), "{body}");
         }
         // No `getUserState` endpoint in the SDK config: no request, the episodes as usual.
         let mut eps = endpoints();

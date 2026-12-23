@@ -144,6 +144,9 @@ pub enum NavPage {
     New,
     My,
     Languages,
+    /// The page of a genre or a trait, opened from the details page (UX-DETAIL-LINKS): the key
+    /// of its view state (`Model::nav`). Not in `ALL`: no top bar item, no `Source::page`.
+    Genre,
 }
 
 impl NavPage {
@@ -157,6 +160,7 @@ impl NavPage {
             NavPage::New => "new",
             NavPage::My => "my",
             NavPage::Languages => "languages",
+            NavPage::Genre => "genre",
         }
     }
 
@@ -169,6 +173,7 @@ impl NavPage {
             // The page of 我的清單 (lead decision 106 point 3, REQ-UX-060): no 我的頁面 item.
             NavPage::My => "我的清單",
             NavPage::Languages => "按照語言瀏覽",
+            NavPage::Genre => "類型",
         }
     }
 }
@@ -330,6 +335,23 @@ pub trait Source: Send + Sync {
     /// another `Source` must pass this on.
     fn card_modal(&self, _id: &str) -> Res<Option<crate::catalog::DetailModal>> {
         Ok(None)
+    }
+    /// The person page of person `id` (UX-DETAIL-LINKS, REQ-UX-087 (1)): the name and the titles.
+    /// Asked for only when the user opens the link. Default: `Unsupported` (the service has no
+    /// person pages and its names are no links). A wrapper of another `Source` must pass this on.
+    fn person(&self, _id: u64) -> Result<crate::catalog::PersonPage, PageError> {
+        Err(PageError::Unsupported)
+    }
+    /// The genre page of genre `id` (a genre or a trait of the details page, REQ-UX-087 (2)): its
+    /// first `rows` rows with `per_row` titles each, and where the next rows are. Default:
+    /// `Unsupported`. A wrapper of another `Source` must pass this on.
+    fn genre(&self, _id: u64, _rows: usize, _per_row: usize) -> Result<crate::catalog::GenrePage, PageError> {
+        Err(PageError::Unsupported)
+    }
+    /// The next rows of a genre page (`FetchMoreSections`, REQ-UX-060 (1)), from `more` of the
+    /// page before. Default: `Unsupported`. A wrapper of another `Source` must pass this on.
+    fn genre_more(&self, _more: &crate::catalog::GenreMore, _rows: usize, _per_row: usize) -> Result<crate::catalog::GenrePage, PageError> {
+        Err(PageError::Unsupported)
     }
 }
 

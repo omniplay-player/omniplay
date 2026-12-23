@@ -249,6 +249,11 @@ pub struct FakeSource {
     /// Ids whose `DetailModal` the Netflix fake gave (UX-HOVERCARD-NF): the cache of the real
     /// catalog; the second read logs no request.
     modals: Mutex<HashSet<String>>,
+    /// The person pages and genre pages of the Netflix fake (UX-DETAIL-LINKS, `link_pages`), by
+    /// the id of the link: a person's name and titles; a genre's first sections and the sections
+    /// of each later `genre_more`.
+    persons: HashMap<u64, (String, Vec<TitleRef>)>,
+    genres: HashMap<u64, Vec<Vec<FakeRow>>>,
 }
 
 /// `Row::context` of the my list row (the `queue` row of the home, UX-MYLIST).
@@ -474,14 +479,28 @@ impl FakeSource {
                 // REQ-UX-078 (UX-DETAIL-FILL): the info line texts of the fake.
                 extra: {
                     let text = |k: &str| t.get(k).and_then(Value::as_str).map(str::to_string);
-                    let list = |k: &str| t.get(k).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+                    // UX-DETAIL-LINKS: a name is a string (no id, text) or `{"name", "id"}` (a link).
+                    let linked = |k: &str| -> Vec<crate::catalog::Linked> {
+                        t.get(k)
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|v| match v {
+                                Value::String(n) => Some(crate::catalog::Linked { name: n.clone(), id: None }),
+                                o => Some(crate::catalog::Linked { name: o.get("name")?.as_str()?.to_string(), id: ju64(o, "id") }),
+                            })
+                            .collect()
+                    };
+                    let names = |l: &[crate::catalog::Linked]| l.iter().map(|x| x.name.clone()).collect::<Vec<String>>();
+                    let links = crate::catalog::DetailLinks { cast: linked("cast"), directors: linked("directors"), writers: linked("writers"), genres: linked("genres"), traits: linked("traits") };
                     Box::new(crate::catalog::DetailsExtra {
                         kind_text: text("kind_text"),
                         quality: text("quality"),
                         maturity_reason: text("maturity_reason"),
-                        cast: list("cast"),
-                        genres: list("genres"),
-                        traits: list("traits"),
+                        cast: names(&links.cast),
+                        genres: names(&links.genres),
+                        traits: names(&links.traits),
+                        links,
                         // UX-DETAIL-HERO (REQ-UX-084): a PNG drawn for the test, 600x160.
                         logo: img(t, "logo", FAKE_LOGO_W, FAKE_LOGO_H),
                     })
@@ -536,7 +555,25 @@ impl FakeSource {
             }
         }
         let billboard = if service == ServiceId::Netflix { Self::billboard(dir, &titles)? } else { None };
-        let mut src = FakeSource { titles, order, rows, profiles, pages, billboard, delay: Duration::ZERO, fail: Vec::new(), t0: Instant::now(), generation: AtomicU64::new(0), service, cache_base: None, lists: Mutex::new(HashMap::new()), modals: Mutex::new(HashSet::new()) };
+        let (persons, genres) = if service == ServiceId::Netflix { Self::link_pages(dir, &titles)? } else { Default::default() };
+        let mut src = FakeSource {
+            titles,
+            order,
+            rows,
+            profiles,
+            pages,
+            billboard,
+            delay: Duration::ZERO,
+            fail: Vec::new(),
+            t0: Instant::now(),
+            generation: AtomicU64::new(0),
+            service,
+            cache_base: None,
+            lists: Mutex::new(HashMap::new()),
+            modals: Mutex::new(HashSet::new()),
+            persons,
+            genres,
+        };
         if dir.join("config.json").exists() {
             let c = read_json(dir, "config.json")?;
             if service == ServiceId::Netflix {
@@ -597,8 +634,14 @@ impl FakeSource {
             let ux = read_json(dir, FAKE_HOME_UX)?;
             all.extend(ux.get("rows").and_then(Value::as_array).into_iter().flatten().map(|r| (FAKE_HOME_UX, r.clone())));
         }
+        Self::rows_from(&all, titles)
+    }
+
+    /// The rows of `all` (`(file name, row value)`, the file for the error text), with titles of
+    /// `titles`: `{context, name, items: [ids], rank, progress}`.
+    fn rows_from(all: &[(&str, Value)], titles: &HashMap<String, FakeTitle>) -> Result<Vec<FakeRow>> {
         let mut rows = Vec::new();
-        for (file, r) in &all {
+        for (file, r) in all {
             let progress = r.get("progress");
             let mut items = Vec::new();
             for id in r.get("items").and_then(Value::as_array).into_iter().flatten().filter_map(jid_value) {
@@ -614,6 +657,38 @@ impl FakeSource {
             rows.push(FakeRow { rank, context: jstr(r, "context"), name: jstr(r, "name"), items });
         }
         Ok(rows)
+    }
+
+    /// The person pages and genre pages of the Netflix fake (UX-DETAIL-LINKS): `person-<id>.json`
+    /// is `{"name", "items": [title ids]}`; `genre-<id>.json` is `{"rows": [...]}` (the first
+    /// sections, as a page file) and `"more": [{"rows": [...]}, ...]` (one entry for each
+    /// `FetchMoreSections`). A page of a title the fake does not have is an error.
+    #[allow(clippy::type_complexity)]
+    fn link_pages(dir: &Path, titles: &HashMap<String, FakeTitle>) -> Result<(HashMap<u64, (String, Vec<TitleRef>)>, HashMap<u64, Vec<Vec<FakeRow>>>)> {
+        let mut persons = HashMap::new();
+        let mut genres = HashMap::new();
+        let mut files: Vec<String> = std::fs::read_dir(dir)?.filter_map(|e| e.ok()?.file_name().into_string().ok()).collect();
+        files.sort();
+        for name in files {
+            let Some((kind, id)) = name.strip_suffix(".json").and_then(|n| n.split_once('-')).filter(|(k, _)| matches!(*k, "person" | "genre")) else { continue };
+            let Ok(id) = id.parse::<u64>() else { continue };
+            let j = read_json(dir, &name)?;
+            if kind == "person" {
+                let items = j.get("items").and_then(Value::as_array).into_iter().flatten().filter_map(jid_value).map(|t| titles.get(&t).map(|x| x.item.clone()).ok_or_else(|| anyhow!("{name}: unknown title {t}"))).collect::<Result<Vec<_>>>()?;
+                persons.insert(id, (jstr(&j, "name"), items));
+            } else {
+                let batch = |v: &Value| -> Result<Vec<FakeRow>> {
+                    let rows: Vec<(&str, Value)> = v.get("rows").and_then(Value::as_array).ok_or_else(|| anyhow!("{name}: no rows"))?.iter().map(|r| (name.as_str(), r.clone())).collect();
+                    Self::rows_from(&rows, titles)
+                };
+                let mut batches = vec![batch(&j)?];
+                for m in j.get("more").and_then(Value::as_array).into_iter().flatten() {
+                    batches.push(batch(m)?);
+                }
+                genres.insert(id, batches);
+            }
+        }
+        Ok((persons, genres))
     }
 
     /// `FAKE_PROFILES`: `{"profiles":[{id, name, kids, pin (null or digits), home, search}]}`.
@@ -709,6 +784,25 @@ impl FakeSource {
             return Err(CatalogError::Network);
         }
         Ok(())
+    }
+
+    /// Sections `batch` of genre `id` (0: the first page); `more` points to the next batch.
+    fn genre_batch(&self, id: u64, batch: usize) -> Result<crate::catalog::GenrePage, PageError> {
+        if self.service != ServiceId::Netflix {
+            return Err(PageError::Unsupported);
+        }
+        self.gate("genre")?;
+        let all = self.genres.get(&id).ok_or_else(|| CatalogError::Api("genre: no such genre".into()))?;
+        let rows: Vec<Row> = all
+            .get(batch)
+            .ok_or_else(|| CatalogError::Api("genre: no such sections".into()))?
+            .iter()
+            .enumerate()
+            .map(|(i, r)| Row { rank: r.rank, id: RowId { generation: 0, list_id: format!("fake-genre-{id}-{batch}-{i}") }, context: r.context.clone(), name: r.name.clone(), length: r.items.len(), items: r.items.clone() })
+            .collect();
+        eprintln!("[fake] genre sections batch={batch} rows={}", rows.len());
+        let more = (batch + 1 < all.len()).then(|| crate::catalog::GenreMore { page_id: format!("fake-genre-{id}"), after: (batch + 1).to_string() });
+        Ok(crate::catalog::GenrePage { home: Home { generation: 0, rows, billboard: None }, more })
     }
 
     fn row_id(&self, i: usize) -> RowId {
@@ -948,6 +1042,28 @@ impl Source for FakeSource {
         }
         Ok(Some(crate::catalog::DetailModal { entity: e, traits: d.extra.genres.clone(), ..Default::default() }))
     }
+    /// The person page (UX-DETAIL-LINKS): the name and titles of `person-<id>.json`. Failure window
+    /// op: `person`. No file: an error, as the real catalog for an id it does not know.
+    fn person(&self, id: u64) -> Result<crate::catalog::PersonPage, PageError> {
+        if self.service != ServiceId::Netflix {
+            return Err(PageError::Unsupported);
+        }
+        self.gate("person")?;
+        let (name, items) = self.persons.get(&id).ok_or_else(|| CatalogError::Api("person: no such person".into()))?;
+        eprintln!("[fake] person titles={}", items.len());
+        Ok(crate::catalog::PersonPage { name: name.clone(), items: items.clone() })
+    }
+
+    /// The genre page (UX-DETAIL-LINKS): the first sections of `genre-<id>.json`, and the cursor
+    /// of the next ones when the file has `more`. Failure window op: `genre`.
+    fn genre(&self, id: u64, _rows: usize, _per_row: usize) -> Result<crate::catalog::GenrePage, PageError> {
+        self.genre_batch(id, 0)
+    }
+
+    fn genre_more(&self, more: &crate::catalog::GenreMore, _rows: usize, _per_row: usize) -> Result<crate::catalog::GenrePage, PageError> {
+        let id = more.page_id.strip_prefix("fake-genre-").and_then(|n| n.parse().ok()).ok_or_else(|| CatalogError::Api("genre: bad cursor".into()))?;
+        self.genre_batch(id, more.after.parse().map_err(|_| CatalogError::Api("genre: bad cursor".into()))?)
+    }
 
     /// After the details of title `id` (DEF-TRAILER-NOID, DEF-SIMILAR-IDS), as Netflix: one
     /// `DetailModal` (`[fake] detailmodal id=<id>`; the trailer id and the similar ids), then,
@@ -1112,6 +1228,18 @@ impl Source for Injected {
         self.gate("similars")?;
         self.inner.card_modal(id)
     }
+    fn person(&self, id: u64) -> Result<crate::catalog::PersonPage, PageError> {
+        self.gate("person")?;
+        self.inner.person(id)
+    }
+    fn genre(&self, id: u64, rows: usize, per_row: usize) -> Result<crate::catalog::GenrePage, PageError> {
+        self.gate("genre")?;
+        self.inner.genre(id, rows, per_row)
+    }
+    fn genre_more(&self, more: &crate::catalog::GenreMore, rows: usize, per_row: usize) -> Result<crate::catalog::GenrePage, PageError> {
+        self.gate("genre")?;
+        self.inner.genre_more(more, rows, per_row)
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1147,6 +1275,13 @@ pub enum Job {
     /// seasons or length, genres. Not in a lane, as `Current`, and apart from `Details`: its
     /// reply does not change the details page.
     CardDetails(TitleKey),
+    /// The person page of the link `id` of a details page (UX-DETAIL-LINKS, `Source::person`).
+    /// `serial`: the click (`browse_links`); a reply of an older click is dropped.
+    Person { service: ServiceId, id: u64, serial: u64 },
+    /// The genre page of the link `id` (`Source::genre`), and the sections after it
+    /// (`Source::genre_more`, the page scrolled to its end).
+    Genre { service: ServiceId, id: u64, serial: u64 },
+    GenreMore { service: ServiceId, more: crate::catalog::GenreMore, serial: u64 },
 }
 
 /// Job kind, and the service for the kinds with one lane per service.
@@ -1171,6 +1306,9 @@ impl Job {
             Job::List { .. } => 9 + NavPage::ALL.len(),
             Job::Similars(_) => 10 + NavPage::ALL.len(),
             Job::CardDetails(_) => 11 + NavPage::ALL.len(),
+            Job::Person { .. } => 12 + NavPage::ALL.len(),
+            Job::Genre { .. } => 13 + NavPage::ALL.len(),
+            Job::GenreMore { .. } => 14 + NavPage::ALL.len(),
         }
     }
 
@@ -1216,6 +1354,9 @@ impl Job {
             | Job::Page { service: s, .. }
             | Job::PageRow { service: s, .. }
             | Job::Current { service: s, .. }
+            | Job::Person { service: s, .. }
+            | Job::Genre { service: s, .. }
+            | Job::GenreMore { service: s, .. }
             | Job::List { service: s, .. } => *s,
             Job::Details(k) | Job::Seasons(k) | Job::Episodes { season: k, .. } | Job::Similars(k) | Job::CardDetails(k) => k.service,
         }
@@ -1230,6 +1371,7 @@ impl Job {
             Job::Page { .. } | Job::PageRow { .. } => Slot::Nav,
             Job::Current { .. } | Job::CardDetails(_) => Slot::Card,
             Job::List { .. } => Slot::List,
+            Job::Person { .. } | Job::Genre { .. } | Job::GenreMore { .. } => Slot::Link,
         }
     }
 
@@ -1259,6 +1401,10 @@ pub enum Reply {
     /// What the open card shows of its title (UX-HOVERCARD-NF): the `DetailModal` of Netflix,
     /// else the details.
     Card(Res<home::CardMeta>),
+    /// A person page (UX-DETAIL-LINKS).
+    Person(Result<crate::catalog::PersonPage, PageError>),
+    /// A genre page, or the sections after it (UX-DETAIL-LINKS).
+    Genre(Result<crate::catalog::GenrePage, PageError>),
 }
 
 /// A finished request: the job, the generation it was sent with, and the result.
@@ -1282,6 +1428,9 @@ pub(crate) fn run_job(src: &dyn Source, job: &Job) -> Reply {
         Job::Current { ids, .. } => Reply::Current(src.current(ids)),
         Job::List { item, add, .. } => Reply::List(src.set_in_list(&item.id, *add)),
         Job::Similars(k) => Reply::Similars(src.detail_more(&k.id)),
+        Job::Person { id, .. } => Reply::Person(src.person(*id)),
+        Job::Genre { id, .. } => Reply::Genre(src.genre(*id, HOME_ROWS, PER_ROW)),
+        Job::GenreMore { more, .. } => Reply::Genre(src.genre_more(more, HOME_ROWS, PER_ROW)),
         Job::CardDetails(k) => Reply::Card(match src.card_modal(&k.id) {
             Ok(Some(m)) => Ok(home::CardMeta::from_modal(&m)),
             Ok(None) => src.details(&k.id).map(|d| home::CardMeta::from_details(&d)),
@@ -1304,6 +1453,8 @@ fn error_reply(job: &Job, e: CatalogError) -> Reply {
         Job::List { .. } => Reply::List(Err(e)),
         Job::Similars(_) => Reply::Similars(Err(e)),
         Job::CardDetails(_) => Reply::Card(Err(e)),
+        Job::Person { .. } => Reply::Person(Err(PageError::Failed(e))),
+        Job::Genre { .. } | Job::GenreMore { .. } => Reply::Genre(Err(PageError::Failed(e))),
     }
 }
 
@@ -1543,6 +1694,9 @@ pub enum PageKind {
     Home,
     Details,
     Search,
+    /// A person page over a details page (UX-DETAIL-LINKS, `browse_links`). A genre page is a
+    /// `Home` entry of the stack with the view state of `NavPage::Genre`.
+    Person,
 }
 
 impl PageKind {
@@ -1551,6 +1705,7 @@ impl PageKind {
             PageKind::Home => "home",
             PageKind::Details => "details",
             PageKind::Search => "search",
+            PageKind::Person => "person",
         }
     }
 }
@@ -1573,7 +1728,7 @@ pub enum Load {
 /// Generation groups: a result is kept only when its slot's generation is unchanged. The home
 /// slot has one generation per service (`GenKey`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Slot {
+pub(crate) enum Slot {
     Home = 0,
     Details = 1,
     Episodes = 2,
@@ -1586,6 +1741,9 @@ enum Slot {
     /// My list changes (UX-MYLIST): one generation per service, new at a profile switch or a
     /// removed service (a reply for the profile before is dropped).
     List = 6,
+    /// The person and genre pages of the links of a details page (UX-DETAIL-LINKS): one
+    /// generation for all of them.
+    Link = 7,
 }
 
 pub struct RowState {
@@ -1743,6 +1901,13 @@ pub struct DetailsState {
     /// The keyboard focus is on card `.1` of a card section (`Tab`, REQ-UX-085 (1)-(3)): the
     /// arrows move in its grid, `Enter` opens or plays it.
     pub card_focus: Option<(details::Cards, usize)>,
+    /// The keyboard focus is on link `.0` of the names of the page (`Tab`, UX-DETAIL-LINKS,
+    /// REQ-UX-087 (5)): `Enter` opens its page. The index is that of `details::page_links`.
+    pub link_focus: Option<usize>,
+    /// Top and bottom of each link of the last drawn frame, from the content top, in the order
+    /// of `details::page_links` (`PageFit::more` for a link). A link that is not shown (cut by
+    /// the row limit of the right column) has `(0, 0)`.
+    pub link_rects: Vec<(f32, f32)>,
 }
 
 impl DetailsState {
@@ -1758,7 +1923,7 @@ impl DetailsState {
     /// The keyboard focus is on the button row (play or 我的清單) and its episode line: on none
     /// of the other parts of the page.
     pub fn row_focus(&self) -> bool {
-        !self.trailer_focus && !self.more_focus && !self.season_focus && self.card_focus.is_none()
+        !self.trailer_focus && !self.more_focus && !self.season_focus && self.card_focus.is_none() && self.link_focus.is_none()
     }
 
     /// Scroll the page the least so the focused episode is wholly visible.
@@ -1860,6 +2025,8 @@ pub struct Model {
     /// opens its details page over the one it is on). One per `PageKind::Details` of `stack`
     /// below the top; `back` brings the last one back.
     pub details_prev: Vec<DetailsState>,
+    /// The person and genre pages opened from details pages (UX-DETAIL-LINKS, `browse_links`).
+    pub links: crate::browse_links::Links,
 }
 
 /// The current episode of a show card (`Model::cur`).
@@ -1964,6 +2131,7 @@ impl Model {
             card_meta: HashMap::new(),
             lists: Lists::default(),
             details_prev: Vec::new(),
+            links: Default::default(),
         };
         // Held services have no profile yet: no page of theirs opens before `load_service`.
         m.nav.held = held.iter().copied().filter(|s| list.contains(s)).collect();
@@ -2143,7 +2311,7 @@ impl Model {
     }
 
     /// A new generation of a slot that has one for all services.
-    fn bump(&mut self, slot: Slot) {
+    pub(crate) fn bump(&mut self, slot: Slot) {
         self.bump_key((slot, None));
     }
 
@@ -2192,6 +2360,9 @@ impl Model {
             (Job::PageRow { service, index, from, .. }, Reply::Row(r)) => self.row_done(service, index, from, r, now),
             (Job::Current { service, ids }, Reply::Current(r)) => self.current_done(service, ids, r, now),
             (Job::CardDetails(k), Reply::Card(r)) => self.card_details_done(k, r, now),
+            (Job::Person { service, id, serial }, Reply::Person(r)) => self.person_done(service, id, serial, r, now),
+            (Job::Genre { service, id, serial }, Reply::Genre(r)) => self.genre_done(service, id, serial, r, now),
+            (Job::GenreMore { service, serial, .. }, Reply::Genre(r)) => self.genre_more_done(service, serial, r, now),
             (Job::List { service, item, add }, Reply::List(r)) => self.list_done(service, item, add, r, now),
             (Job::Similars(k), Reply::Similars(mut r)) => {
                 self.collection_done(&k, &mut r, now);
@@ -2847,6 +3018,7 @@ impl Model {
             PageKind::Home => self.home_move(dir, now),
             PageKind::Details => self.details_move(dir, now),
             PageKind::Search => self.search_move(dir, now),
+            PageKind::Person => self.person_move(dir, now),
         }
     }
 
@@ -3281,7 +3453,9 @@ impl Model {
             PageKind::Details if self.details.as_ref().is_some_and(|d| d.list_focus) => self.details_list_press(now),
             PageKind::Details if self.details.as_ref().is_some_and(|d| d.trailer_focus) => self.trailer_press(now),
             PageKind::Details if self.details.as_ref().is_some_and(|d| d.more_focus) => self.more_press(now),
+            PageKind::Details if self.details.as_ref().is_some_and(|d| d.link_focus.is_some()) => self.link_enter(now),
             PageKind::Details => self.request_play(None, now),
+            PageKind::Person => self.person_enter(now),
         }
     }
 
@@ -3548,7 +3722,7 @@ impl Model {
     /// season, focus and sections. Requests of the closed page not sent yet are dropped; a part
     /// of the page under it that was still loading is asked for again (its reply was dropped by
     /// the generation of the page over it).
-    fn details_resume(&mut self, now: Instant) {
+    pub(crate) fn details_resume(&mut self, now: Instant) {
         self.out.retain(|(j, _)| !matches!(j.slot(), Slot::Details | Slot::Episodes));
         let Some(mut d) = self.details_prev.pop() else { return };
         let k = d.key.clone();
@@ -3624,6 +3798,8 @@ impl Model {
             season_focus: false,
             season_menu: None,
             card_focus: None,
+            link_focus: None,
+            link_rects: Vec::new(),
         });
         self.send(Job::Details(id.clone()), false);
         if show {
@@ -3663,6 +3839,11 @@ impl Model {
         }
         if d.card_focus.is_some() {
             self.card_step(dir, now);
+            return;
+        }
+        // On a link: `←` `→` move to the next one (REQ-UX-087 (5)); `↑` `↓` as on 更多.
+        if d.link_focus.is_some() && matches!(dir, Dir::Left | Dir::Right) {
+            self.link_step(dir == Dir::Right, now);
             return;
         }
         match dir {
@@ -3763,6 +3944,8 @@ impl Model {
         if self.stack.len() < 2 {
             return;
         }
+        // A genre page is a `Home` entry of the stack (UX-DETAIL-LINKS).
+        let genre = self.links.is_genre_at(self.stack.len());
         let left = self.stack.pop().unwrap_or(PageKind::Home);
         match left {
             PageKind::Details => {
@@ -3779,7 +3962,9 @@ impl Model {
                 self.bump_search();
                 self.search = SearchState::new();
             }
+            PageKind::Home if genre => self.genre_closed(now),
             PageKind::Home => {}
+            PageKind::Person => self.person_closed(now),
         }
         let page = self.page();
         let top = if page == PageKind::Home { format!(" top={}", self.home.top) } else { String::new() };
@@ -3797,6 +3982,7 @@ impl Model {
             PageKind::Details => self.any_failed(),
             // A failed group and no result to open.
             PageKind::Search => self.any_failed() && self.search.groups.iter().all(|g| g.results.is_empty()),
+            PageKind::Person => false,
         }
     }
 
@@ -3809,6 +3995,7 @@ impl Model {
                 matches!(d.load, Load::Failed(_)) || matches!(d.seasons_load, Some(Load::Failed(_))) || matches!(d.ep_load, Some(Load::Failed(_)))
             }),
             PageKind::Search => self.search.groups.iter().any(|g| matches!(g.load, Load::Failed(_))),
+            PageKind::Person => false,
         }
     }
 
@@ -3866,6 +4053,8 @@ impl Model {
                     self.send(Job::Search { service, term: term.clone() }, true);
                 }
             }
+            // A person page has nothing that fails after it is open.
+            PageKind::Person => {}
         }
     }
 
@@ -6413,6 +6602,12 @@ impl App {
                 // The page scrolls with inertia; the focus stays (lead decisions 105, 130).
                 // Positive `py`: up.
                 self.wheel_inertia(crate::browse_scroll::Scroller::Page, -py, now);
+            } else if page == PageKind::Person {
+                // The person page: one line of cards per notch (as the search results).
+                self.wheel += dy;
+                let n = self.wheel.trunc() as i32;
+                self.wheel -= n as f32;
+                self.wheel_steps(n, false, now);
             } else {
                 // The episode list of the details page: one line per notch, with inertia.
                 self.wheel += dy;
@@ -6488,6 +6683,7 @@ impl App {
         let scrolled = match under {
             PageKind::Home => self.model.home.scroll > 0.0,
             PageKind::Search => self.model.search.top > 0,
+            PageKind::Person => self.model.links.person().is_some_and(|p| p.top > 0),
             PageKind::Details => false,
         };
         let v = BarView { back, page: home::bar_page(&self.model.stack), profiles: self.profile_target().is_some(), focus, tab: self.model.nav.tab, layout: self.model.bar_layout(), menu: self.model.nav.menu, scrolled, reserve };
@@ -7116,6 +7312,8 @@ impl App {
         if remove.is_some() {
             self.open_set(remove, now);
         }
+        // A genre page (UX-DETAIL-LINKS): more rows when the view reaches its last row.
+        self.model.genre_check(now);
     }
 
     /// Returns whether the text field has the keyboard focus.
@@ -7215,6 +7413,51 @@ impl App {
             self.open_result(f, now);
         }
         resp.has_focus()
+    }
+
+    /// The person page (UX-DETAIL-LINKS, REQ-UX-087 (1), `docs/design/UX-DETAIL-LINKS.md` 3): the
+    /// person's name, then the titles in a grid of tiles like the search results, in the order
+    /// the service gives them. A click or `Enter` opens the title's details page over this page.
+    fn draw_person(&mut self, ui: &mut egui::Ui, area: Rect, now: Instant) {
+        use crate::theme::person::{FONT_HEAD, HEAD_GAP, HEAD_H, HEAD_TOP};
+        let Some(p) = self.model.links.persons.last_mut() else { return };
+        let left = area.left() + MARGIN;
+        let head = Rect::from_min_size(Pos2::new(left, area.top() + HEAD_TOP), Vec2::new(area.width() - 2.0 * MARGIN, HEAD_H));
+        let mut job = egui::text::LayoutJob::simple_singleline(p.name.clone(), FontId::proportional(FONT_HEAD), Color32::WHITE);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(head.width().max(40.0));
+        let g = ui.fonts_mut(|f| f.layout_job(job));
+        ui.painter_at(area).galley(Pos2::new(head.left(), head.center().y - g.size().y / 2.0), g, Color32::WHITE);
+        let res = Rect::from_min_max(Pos2::new(area.left(), head.bottom() + HEAD_GAP), area.max);
+        p.cols = (((res.width() - 2.0 * MARGIN + GAP) / (TILE_W + GAP)) as usize).max(1);
+        p.view_lines = ((res.height() / SEARCH_ROW_H).floor() as usize).max(1);
+        p.show_focus();
+        if p.items.is_empty() {
+            status(ui, res, "沒有內容");
+            return;
+        }
+        let service = p.service;
+        let mut open = None;
+        for line in p.top..p.lines() {
+            let y = res.top() + (line - p.top) as f32 * SEARCH_ROW_H;
+            if y > res.bottom() {
+                break;
+            }
+            for i in line * p.cols..((line + 1) * p.cols).min(p.items.len()) {
+                let t = Rect::from_min_size(Pos2::new(left + (i % p.cols) as f32 * (TILE_W + GAP), y), Vec2::new(TILE_W, TILE_H));
+                let focused = p.focus == i;
+                let resp = Self::tile(&mut self.art, ui, res, t, service, &p.items[i], progress(&p.items[i]), focused, None, egui::Id::unique(("person-tile", i)));
+                if resp.clicked() {
+                    open = Some(i);
+                }
+            }
+        }
+        if self.layout_log {
+            let line = format!("[ui] layout person items={} cols={} lines={} top={} tile={:.0}x{:.0} gap={:.0} head={:.0},{:.0},{:.0},{:.0}", p.items.len(), p.cols, p.lines(), p.top, TILE_W, TILE_H, GAP, head.left(), head.top(), head.width(), head.height());
+            self.layout("person", line);
+        }
+        if let Some(i) = open {
+            self.model.person_click(i, now);
+        }
     }
 
     /// A click on search result `f`: focus it and open its details.
@@ -7471,6 +7714,7 @@ impl eframe::App for App {
                         PageKind::Search => {
                             self.draw_search(ui, area, now);
                         }
+                        PageKind::Person => self.draw_person(ui, area, now),
                         _ => self.draw_home(ui, area, now),
                     }
                 });
@@ -7551,6 +7795,10 @@ impl eframe::App for App {
             self.close_card("page", now);
         }
         self.cursor();
+        // A link of the details page was pressed (UX-DETAIL-LINKS, REQ-UX-087).
+        if let Some(l) = self.model.links.take_pressed().filter(|_| self.layout_log) {
+            eprintln!("[ui] detail link kind={} id={}", l.kind.name(), l.id);
+        }
         // A direct play (the billboard or card 播放): the loading screen from the press on.
         if self.direct_wait() {
             self.loading_show("play", now);

@@ -55,3 +55,4 @@
 - 2026-12-24 `next.md` 目標任務行加 DEF-WHEEL-SLOW、DEF-NF-PROFSW-PATH，讓 `issue.py merge` 放行（platform 要求）。合併後 platform 用 `tools/release.py pick 0.13.0 <sha>` pick 2 個，再出 rc.2。
 - 2026-12-24 rc.2 出版（platform，0c4e0dbc，報告 af8feada）。qa：8 份報告加 `**版本：** v0.13.0-rc.2`；DEF-WHEEL-SLOW 照第 3 節實測；DEF-NF-PROFSW-PATH 用 1 次租約實測切到設定檔 #2；其他 6 個沿用 rc.1 結果，在 rc.2 重跑一行試播。
 - 2026-12-24 qa v0.13.0-rc.2（bab0e7ad，`wt/lead-build/qa-rc0130-rc2.md`）：8 份報告都有 rc.2 版本行，7 個 PASS。pm 判定 DEF-NF-PROFSW-PATH Done（共 7 個 Done）。DEF-WHEEL-SLOW 詳細頁 FAIL：決定 157 補充 2 改 REQ 不改程式（136 px、250 ms、±3 px），不出 rc.3；pm 判定保留，sa 改 REQ 後 qa 用 rc.2 的結果重新判定，PASS 時 pm 判 Done 並請 platform 用 rc.2 promote。changelog v0.13.0 段落已寫好。
+- 2026-12-24 sa 改 REQ-UX-068、069（a5b0220b）。qa 用 rc.2 的量測重新判定 DEF-WHEEL-SLOW PASS（4b3db9e6），pm 判定 Done。8 個任務都 Done，報告都有 rc.2 版本行，changelog 有 v0.13.0 段落（d7eb7fab）。請 platform 用 rc.2 promote（`wt/lead-build/promote-0130-pm-platform.md`）。

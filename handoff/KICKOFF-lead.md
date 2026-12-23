@@ -3115,3 +3115,7 @@ win-lead #463（05:36～05:37，home，main 055ec553）：1 次 license 請求�
 3. 身分（REQ-XPL-025）：宣稱的是 Windows 上的 Edge、SL2000，作業系統、裝置類型、安全等級都和實際相同。和 Linux 路線宣稱 Chrome 同一類，在決定 56 的範圍內。
 4. 解析度：這組 profiles 只有 432、540 兩種高度。更高解析度要再宣告 profiles，每改 1 次就是 1 次新的 license 嘗試。先不做，X1-windows-play 合併後另外決定。
 5. TD-PLAYER-LEASE：決定 151 Q3 的前提（T3-P 有結論）已滿足。先寫設計文件（不占開發名額），之後 lead 決定。
+
+**決定 171 補充（使用者，2026-12-24，peer 轉達）**
+
+540p 以上的 profiles 嘗試不用再問使用者，由 lead 決定時機。條件：每次只送 1 次 license 請求；身分和實際相同（Windows、Edge、SL2000 不往上宣稱）。lead 排在 X1-windows-play 合併之後，結論通知 peer。

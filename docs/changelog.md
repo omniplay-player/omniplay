@@ -2,6 +2,41 @@
 
 各版本的變更紀錄。每一版的段落在出版正式版前由 pm 寫入，格式見 `docs/workflow/release.md`。
 
+## v0.13.0
+
+Netflix 的設定檔切換改用網頁版的新路徑，重新登入後可以切換。詳細頁遇到登入失效時開重新登入畫面。直向滾輪 1 格捲得比較遠、比較快停下。Windows 上的工具、測試與 CI 修正。
+
+### 選片畫面
+
+- 直向滾輪 1 格：整頁 120 px，詳細頁 1 集的高度。從靜止轉 1 格很快停下，連續轉多格時最後 1 格之後也很快停下。滾輪不再慢慢滑停；觸控板與拖曳的撥動照舊（DEF-WHEEL-SLOW）。
+- 詳細頁、搜尋遇到登入失效時，開重新登入畫面，不顯示原始錯誤。重新登入後回到原本的詳細頁，或重新搜尋（DEF-RELOGIN-DETAIL）。
+
+### Netflix
+
+- 設定檔切換改用網頁版的新路徑。v0.12.0 重新登入後切換一律 `HTTP 404`。切換後寫回服務給的 cookie（DEF-NF-PROFSW-PATH）。
+
+### 開發工具
+
+- CI 的 linux job 跑全部 Python 測試；windows job 加跑 Python 測試與 `cargo test`（TD-WIN-CI-IMPL）。
+- Windows 上的 Python 工具與測試修正：編碼、`issue.py view` 改用 `--json`、workspace 與路徑、`release.py` 在 Windows 直接失敗、測試的略過與相容性（TD-WIN-TOOLFIX）。
+- `tools/issue.py view` 在輸出不是終端機時也印出 issue 內文（TD-ISSUE-VIEW-BODY）。
+- `tools/agent_tab.py` 在 Windows 的 cp950 環境用 UTF-8 呼叫 `herdr`（TD-AGENTTAB-CP950）。
+- hook 的通知對象可以用設定指定。沒有設定時照舊通知 coordinator（TD-HOOKS-HOME-NOTIFY）。
+
+### 未驗證的項目
+
+本版沒有實測這些項目，不擋正式版：
+
+- 重新登入畫面：選集與集清單的 `seasons`、`episodes`，與其他錯誤照舊。只有單元測試。
+- 用真的 herdr 開 tab（TD-AGENTTAB-CP950）。
+- hook 的 `ask_guard` 在 home 實送通知（和 `notify` 用同一個函式）。
+
+### 已知問題
+
+- 卡片展開遇到登入失效時不開重新登入畫面，只記 log。
+- 搜尋的重新登入畫面按取消後，群組的訊息含原始錯誤字串。
+- Netflix 設定檔 PIN（`profileLock`）的路徑沒有觀察，沒有改。
+
 ## v0.12.0
 
 選片畫面的卡片展開後，顯示分級、長度或季數與類型。合併關卡加跑 debug 編譯的測試。

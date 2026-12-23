@@ -4,10 +4,10 @@
 - **合併 commit：** `33c61dff`（0.10.0 候補）
 - **執行檔：** main `33c61dff` 用 `git archive` 取出後 build，32476040 bytes。platform 的執行檔是 32476016 bytes，差 24 bytes，原因沒有查。比較用的舊版是 v0.9.0（`bda335d7`，`~/.local/bin/omniplay-rc`）。
 - **日期：** 2026-12-23
-- **方式：** REQ-XPL-030 (7a)～(7e) 與 issue #457 的驗收條件。Linux 上能做的部分由 qa 實測與讀原始碼。(7a)～(7d) 是 Windows 的畫面與結束碼，由 home 的 win-lead 實機驗收（決定 150）。
+- **方式：** REQ-XPL-030 (7a)～(7e) 與 issue #457 的驗收條件。Linux 上能做的部分由 qa 實測與讀原始碼。(7a)～(7d) 是 Windows 的畫面與結束碼，由 home 的 win-lead 實機驗收（決定 150），qa 引用結果。
 - **執行環境：** 每次用新的暫時 `HOME` 與 4 個 `XDG_*`。開視窗的指令加主 tree 的 `tools/headless.sh`。設 `OMNIPLAY_NO_AUDIO=1`。只用假資料與公開測試內容，沒有送服務的請求，沒有用租約。
 
-## 結果：PASS（Linux 上能驗證的範圍）。(7a)～(7d) 待 home 實機驗收
+## 結果：PASS（Linux 範圍與 home 實機）
 
 | 條件 | log 或步驟 | 結果 |
 |---|---|---|
@@ -18,7 +18,7 @@
 | Linux 版不變：`browse --fake` 播放 | 見下方 | PASS |
 | Windows 建置 | main `33c61dff` 的 Actions run 51217585479（`push`）：`linux` 與 `windows` 都是 success | PASS |
 | Windows 執行檔的內容 | 見下方 | PASS |
-| (7a)～(7d) Windows 實機 | home 的 win-lead 執行 | 待驗收 |
+| (7a)～(7d) Windows 實機 | 見下方「home 實機驗收」 | PASS |
 
 `test-play 20`（Sintel）：
 
@@ -57,7 +57,28 @@
 - 檔內有版本字串 `omniplay 0.1.0 (33c61dff)`，也有 `NO_CDM_SCREEN` 的文字（`strings -e S` 找到 1 處）。
 - win-lead 在 home 驗收 (7a)～(7d) 時，建議用這個檔案。
 
+## home 實機驗收（(7a)～(7d)）
+
+- **來源：** win-lead 在 issue #457 的留言（2026-12-23），lead 轉達（`wt/lead-build/win-lead-2.md` 第 2 點）。qa 沒有操作 home，本節引用 win-lead 的紀錄。
+- **電腦：** home，Windows 11 Pro 22H2，組建 22621.4387，RTX 3060 Ti（驅動 32.0.16.1088）。開始前閒置超過 30 分鐘。
+- **執行檔：** Actions run 51217585479 的 `omniplay.exe`，sha256 開頭 `3283a48e588f2d61`，`--version` 印 `omniplay 0.1.0 (33c61dff)`。和上方「Windows 執行檔」的檔案相同。
+- **假資料：** `33c61dff` 的 `tests/fixtures`（`git archive`，`core.autocrlf=false`）。`APPDATA` 與 `LOCALAPPDATA` 用暫時資料夾。
+- **指令：** `omniplay.exe browse --fake tests\fixtures\browse 2> browse-err.txt`，設 `NFVIEW_UI_LAYOUT=1` 與 `NFVIEW_UI_SCRIPT`。
+- **操作方式：** 按鍵與點按用 `NFVIEW_UI_SCRIPT` 在程式內部注入，沒有用實體鍵盤與滑鼠。截圖用 `shot=`，由 win-lead 逐張看過。
+  - lead 認為 REQ 要驗的是程式的行為，不是輸入裝置，可以接受。
+  - pm 接受注入輸入的結果，不要求真人再操作。
+
+| 條件 | home 的紀錄 | 結果 |
+|---|---|---|
+| (7a) 從詳細頁播放（電影 81033） | 按下播放後 0.6 秒 `loading hide reason=error`。4 秒與 15 秒的截圖都是黑底、中央有錯誤文字。程序仍在 | PASS |
+| (7b) `Esc` 2 次 | 第 1 次 `page=details back from play id=81033`。第 2 次 `page=home back`、`focus row=2 col=2`。播放前後的首頁截圖，焦點框與捲動位置相同 | PASS |
+| (7c) 從主打區播放（81005） | 出現錯誤畫面。`Esc` 後 `page=home back from play`，焦點回到主打區的「播放」 | PASS |
+| (7c) 從展開卡片的播放鍵播放（影集 81034，第 1 季第 4 集） | `card play id=81034`，出現錯誤畫面。`Esc` 回到選片畫面 | PASS |
+| (7d) 連續失敗後仍可操作，`Q` 結束 | 共失敗 5 次。之後方向鍵移動焦點（`focus row=0 col=1`），按 `q` 結束，`exit=0` | PASS |
+
+- stderr：`play prepare` 5 次。錯誤行 `[engine] 此平台不能播放這個內容：Windows 版沒有 Widevine CDM 的播放路徑。按 Esc 返回。` 5 行，每次播放 1 行。`panic` 0 行。
+- 部分首頁截圖的右側或左下有展開的卡片。原因是腳本的 `hover=` 停在卡片上，不是本任務的缺陷。
+
 ## 其他
 
 - 測試報告的 3 個 review 註記（Windows 的工具錯誤文字變成 `Error:`、`test-play` 的 `playback stopped`、結束碼都是 1）沒有在 Linux 上實測。
-- (7a)～(7d) 的結果由 lead 交來後補在本報告。

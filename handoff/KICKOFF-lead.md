@@ -2852,3 +2852,15 @@ triage `docs/triage/DEF-TRAILER-NOID.md`；qa 診斷 `wt/lead-build/qa-trailer-n
 4. UX-DETAIL-WEBTEXT-NF 派給 design。範圍：季名的選擇規則、假資料測試（多季、單季、多季缺季名 3 種）、`docs/usage.md`。不改 `src/catalog.rs` 的請求。
 5. 第 64 項「回應中沒有值是『第 1 季』的鍵」不正確，以第 64b 項為準。
 6. 名額：本機名額借給 home。home 的 2 個任務有 1 個結束後，再派本任務。
+
+## 153. 合併前要有 debug 編譯的測試結果（2026-12-23）
+
+起因：DEF-TEST-PROGRESSBAR（PR #489）。`debug_assert!` 的失敗只在 debug 編譯出現。`tools/issue.py merge` 和 CI 都只跑 `cargo test --release`，所以這種失敗進了 main。
+
+1. CI 的 linux job 在 release 測試之後加跑 `cargo test --locked`（debug）。本機的合併關卡不加，避免 platform-merge 每次多編 1 次。
+2. `tools/issue.py merge` 合併前讀 PR head 的 CI 結果（`gh pr checks`）：
+   - `linux` 失敗：拒絕合併。
+   - 還在跑：拒絕，訊息寫「等 CI」。
+   - 沒有 CI 結果：拒絕。`--force` 也不略過這項檢查。
+3. `windows` job 的結果不擋合併，維持現狀。TD-WIN-CI（#475）的調查結論出來後再決定。
+4. 派 TD-MERGE-DEBUG-TEST 給本機 swe-238。

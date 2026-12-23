@@ -9,6 +9,7 @@
 - UX-DETAIL-CLOSE-SCROLL（design-229，#451）、DEF-COLLECTION-IMG（swe-230，#452）：0.8.0 候補，切線前沒有 review PASS，改 0.9.0 目標任務。
 - 候補：UX-DETAIL-WEBTEXT-NF（0.8.0 候補，切線前沒有派工，改 0.9.0 候補）。NF-OBS 第 64 項已做（`docs/qa/NF-OBS-SN143.md`），做法由 lead 決定。切線前 review PASS 時列入目標任務。不擋切線。
 - 候補：DEF-DSN-EPISODE-ROW（v0.8.0-rc.1 第 4 節找到，先交 triage）。切線前 review PASS 時列入目標任務。不擋切線。
+- 候補：DEF-EPISODE-ROW-STALE、TD-USAGE-DSN-PROGRESS（PR #456 review 的 N1、N3）。切線前 review PASS 時列入目標任務。不擋切線。
 - X1 線：X1-WIN-T1E（使用者在 winni）→ X1-WIN-T3P → X1-windows-play、X1-windows-ui（條件式，T3-P 可行時）。實測任務不列版本。
 - 條件式任務照 0.6.0 線延續，不擋切線。
 - 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.8.0 promote 再切。

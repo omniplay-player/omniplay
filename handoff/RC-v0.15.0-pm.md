@@ -29,3 +29,4 @@
 
 - 2026-12-24 切線與 rc.1 完成（platform，main `fc0977db`，報告 9796953e）。
 - 2026-12-24 qa v0.15.0-rc.1（54bb86a7）：UX-KIND-LABEL-NF PASS，有 rc.1 版本行。changelog 寫好 v0.15.0 段落，請 platform promote（`wt/lead-build/promote-0150-pm-platform.md`）。
+- 2026-12-24 platform promote 完成：tag v0.15.0 打在 `fc0977db`（同 rc.1），main ea974301，https://github.com/wusung/omniplay/releases/tag/v0.15.0。本計畫結束。

@@ -46,7 +46,7 @@
 ## v0.8.0-rc.1 確認
 
 - **版本：** v0.8.0-rc.1（`9c0ecc6a`）
-- **判定：** PASS（Linux 上能驗證的範圍）。(4)、(5) 未驗證，等 lead 安排 winni
+- **判定：** PASS。(4) 在 winni，(5) 在 home，結果見下方「Windows 實機」
 - **日期：** 2026-12-22 21:25
 - **方式：** `handoff/RC-v0.8.0-pm.md` 第 3 節。
 
@@ -56,5 +56,41 @@
 | (2) Linux 的 build、test | 引用 `docs/releases/v0.8.0-rc.1.md`：build／test PASS，合計 1118 passed |
 | Linux 的 rc 執行檔 | `~/.local/bin/omniplay-rc --version` 印 `omniplay 0.1.0 (9c0ecc6a)` |
 | (6) 與驗收 4 | Windows 的程式碼（`src/platform/windows`、`windows.rs`）在 `53397454` 和 `9c0ecc6a` 之間沒有差別。引用上方的結果 |
-| (4) winni 執行 `--version` | 未驗證。lead 安排 |
-| (5) winni 的設定檔位置 | 未驗證。lead 安排 |
+| (4) winni 執行 `--version` | PASS，見下方 |
+| (5) 設定檔位置 | PASS（home），見下方 |
+
+### Windows 實機（lead 執行，qa 引用 issue #443 的 lead 留言）
+
+- **執行檔：** v0.8.0-rc.1 的 `omniplay.exe`，Actions run 51066909603 的 artifact，sha256 開頭 `32664fc2`。和上表 (1) 的檔案相同。
+- **電腦：**
+  - (4)：winni（2026-12-22，第 1 部分）。
+  - (5) 與 M1：home。Windows 11 Pro 組建 22621，RTX 3060 Ti（2026-12-23，第 2 部分）。在使用者桌面的工作階段執行。
+  - lead 決定 149：(5) 在 home 做，winni 的 (5) 不另外補做。
+
+| 條件 | lead 的紀錄 | 結果 |
+|---|---|---|
+| (4) `--version` | winni 經 ssh 執行：`omniplay 0.1.0 (9c0ecc6a)`，exit 0。home 也是相同輸出，exit 0 | PASS |
+| (5) 設定檔位置 | 見下方 | PASS（home） |
+
+(5) 的經過（home，`browse --fake tests\fixtures\browse`）：
+
+- 第 1 次啟動：設定檔選單是 not chosen，`%APPDATA%\omniplay` 還不存在。
+- 按 `Enter` 選 #1：log 有 `remembered in services.json`。檔案是 `%APPDATA%\omniplay\fake\services.json`，51 bytes。
+- 關閉後重開：log 有 `remembered #1` 與 `#1 in use`，直接進首頁。`services.json` 還在，51 bytes。
+- `%LOCALAPPDATA%\omniplay` 底下只有 `fake`。2 個資料夾都沒有 `.config` 與 `.local`。
+- winni 的第 1 部分到設定檔選單為止：
+  - state dir 是 `%APPDATA%\omniplay/fake`。
+  - cdm 與 cache 在 `%LOCALAPPDATA%\omniplay/fake`。
+  - 這部分和 home 的結果一致。
+
+其他（不在本任務的驗收）：
+
+- M1（home）：
+  - `Enter` 開詳細頁：`page=details open`，焦點在「接續播放」。
+  - `Esc`：`page=home back`。
+  - 播放：印 1 行 `error: 此平台沒有 Widevine CDM 的播放路徑，不能播放這個內容（REQ-XPL-030）`，exit 1。REQ-XPL-030 規定 Windows 版遇到要 CDM 的內容時，印 1 行錯誤後結束。lead 判定符合規定。錯誤改在畫面上顯示屬於介面改善，由 pm 另外登錄。
+- mfprobe T2（home，各 30 秒）：
+  - `--sl 2000`：`license ok level=SL2000`，exit 0。
+  - `--sl 3000`：`license ok level=SL3000` 之後是 `engine error 4 code=0x8004B821`，exit 1。
+  - winni 與 home 的結果相同。這項錯誤在 X1-windows-play 處理。
+- qa 沒有直接操作 winni 與 home。以上是 lead 的紀錄。

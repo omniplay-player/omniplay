@@ -31,6 +31,9 @@ STABLE = 3  # consecutive available samples (>= 0.4 s) before agent start
 START_GAP = 1.0  # s, after agent_pane_busy before checking the shell again
 clock = time.monotonic  # replaced in tests
 sleep = time.sleep
+# UTF-8 for herdr output and the std streams on every OS: the Windows default code page is not UTF-8.
+# A stray non-UTF-8 byte from herdr is replaced, not fatal.
+UTF8 = {"encoding": "utf-8", "errors": "replace"}
 
 
 class Fail(Exception):
@@ -38,7 +41,7 @@ class Fail(Exception):
 
 
 def herdr(*a, check=True):
-    r = subprocess.run(["herdr", *a], capture_output=True, text=True)
+    r = subprocess.run(["herdr", *a], capture_output=True, **UTF8)
     try:
         out = json.loads(r.stdout or r.stderr or "{}")
     except json.JSONDecodeError:
@@ -143,6 +146,9 @@ def run(label, name, cwd, handoff, issue, extra, created):
 
 
 def main():
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors=stream.errors)  # errors would reset to strict
     argv = sys.argv[1:]
     extra = argv[argv.index("--") + 1:] if "--" in argv else []
     argv = argv[:argv.index("--")] if "--" in argv else argv

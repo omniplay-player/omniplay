@@ -6,7 +6,10 @@
 import contextlib
 import importlib.util
 import io
+import os
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -90,6 +93,86 @@ def run(fake, *args):
         except SystemExit as e:
             code = e.code
     return out.getvalue(), code
+
+
+# Stands in for the herdr executable: raw UTF-8 bytes out. argv[1] picks the case.
+FAKE_HERDR = """import json, sys
+case, cmd = sys.argv[1], sys.argv[2:4]
+def out(o, stream=sys.stdout):
+    stream.buffer.write(json.dumps(o, ensure_ascii=False).encode("utf-8"))
+if cmd == ["tab", "create"]:
+    if case.startswith("error"):
+        out({"error": {"message": "無法建立分頁 ✓ 简"}}, sys.stderr if case == "error-stderr" else sys.stdout)
+    else:
+        out({"result": {"root_pane": {"pane_id": "w1A:pP1", "tab_id": "w1A:tT1"}}})
+elif cmd == ["pane", "process-info"]:
+    out({"result": {"process_info": {"shell_pid": 100, "foreground_process_group_id": 100,
+                                     "foreground_processes": [{"pid": 100, "name": "fish"}]}}})
+elif cmd == ["agent", "start"] and case == "trust":
+    out({"error": {"code": "agent_not_ready", "message": "逾時 ✓"}})
+elif cmd == ["pane", "read"]:
+    out({"result": {"text": "是否信任此資料夾？ ✓ Do you trust the files in this folder?"}})
+else:
+    if cmd == ["pane", "send-keys"]:
+        print("SENT", sys.argv[-1], file=open(__file__ + ".keys", "a"))
+    out({"result": {"type": "ok"}})
+"""
+
+# Runs agent_tab.py with herdr replaced by FAKE_HERDR. The default encoding is forced to cp950, so the
+# test fails on Linux too when an encoding is left out.
+RUNNER = """import importlib.util, locale, subprocess, sys
+script, fake, case, argv = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
+locale.getencoding = locale.getpreferredencoding = lambda *a: "cp950"
+sys.stdout.reconfigure(encoding="cp950")
+sys.stderr.reconfigure(encoding="cp950")
+spec = importlib.util.spec_from_file_location("agent_tab", script)
+tool = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(tool)
+real = subprocess.run
+def run(cmd, *a, **kw):
+    assert cmd[0] == "herdr", cmd
+    return real([sys.executable, fake, case, *cmd[1:]], *a, **kw)
+subprocess.run = run
+sys.argv = [script, *argv]
+tool.main()
+"""
+
+
+class Utf8(unittest.TestCase):
+    """TD-AGENTTAB-CP950: Chinese text is read and written right with PYTHONUTF8 and PYTHONIOENCODING unset."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        (self.dir / "herdr.py").write_text(FAKE_HERDR, encoding="utf-8")
+        (self.dir / "runner.py").write_text(RUNNER, encoding="utf-8")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def agent_tab(self, case, *argv):
+        env = {k: v for k, v in os.environ.items() if k not in ("PYTHONUTF8", "PYTHONIOENCODING")}
+        r = subprocess.run([sys.executable, "-X", "utf8=0", str(self.dir / "runner.py"), str(TOOL),
+                            str(self.dir / "herdr.py"), case, *argv], capture_output=True, env=env, timeout=60)
+        return r.returncode, r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")
+
+    def test_prints_cjk(self):
+        code, out, err = self.agent_tab("ok", "審查 ✓ 简", "nf-review", str(self.dir))
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(out.rstrip("\r\n"), "AGENT_TAB OK 審查 ✓ 简 nf-review w1A:pP1")
+
+    def test_reads_herdr_error(self):
+        for case in ("error", "error-stderr"):
+            with self.subTest(case):
+                code, out, err = self.agent_tab(case, "x", "nf-x", str(self.dir))
+                self.assertEqual(code, 1, out + err)
+                self.assertIn("AGENT_TAB FAIL herdr tab create: {'message': '無法建立分頁 ✓ 简'}", err)
+                self.assertNotIn("UnicodeDecodeError", err)
+
+    def test_reads_trust_screen(self):
+        code, out, err = self.agent_tab("trust", "x", "nf-x", str(self.dir))
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual((self.dir / "herdr.py.keys").read_text().split(), ["SENT", "down", "SENT", "enter"])
 
 
 class AgentTab(unittest.TestCase):

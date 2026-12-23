@@ -5,7 +5,7 @@
 ## v0.14.0 範圍
 
 - TD-WIN-TOOLFIX2（home，#503，PR #507）：0.13.0 切線後 review PASS，2026-12-24 列入目標任務。只有工具與 CI。其他候補在切線前 review PASS 時列入目標任務。
-- 候補（0.13.0 切線前沒有 review PASS，改 0.14.0 候補）：DEF-WHEEL-SLOW（design-242，#508，決定 157 與補充）、DEF-EP-UNRELEASED（含 UX-STYLE-DETAIL 剩下的部分）、UX-MYLIST-NF、UX-HOVERCARD-NF（決定 157，派工順序照這個）。UX-HOME-REFRESH（等 NF-OBS-REFRESH 與 REQ）、UX-DETAIL-LINKS（等 NF-OBS-LINKS 與 REQ）、UX-DETAIL-ANIM（等 NF-OBS-LINKS 的 A 節與 REQ）。TD-ROLES-FILE-HARDEN（home，#503 win-lead 建議的 3 項，2026-12-24 登錄）。不擋切線。
+- 候補（0.13.0 切線前沒有 review PASS，改 0.14.0 候補）：DEF-WHEEL-SLOW（design-242，#508，決定 157 與補充）、DEF-EP-UNRELEASED（含 UX-STYLE-DETAIL 剩下的部分）、UX-MYLIST-NF、UX-HOVERCARD-NF（決定 157，派工順序照這個）。UX-HOME-REFRESH（等 NF-OBS-REFRESH 與 REQ）、UX-DETAIL-LINKS（等 NF-OBS-LINKS 與 REQ）、UX-DETAIL-ANIM（等 NF-OBS-LINKS 的 A 節與 REQ）。TD-ROLES-FILE-HARDEN（home，#503 win-lead 建議的第 1、2 項，2026-12-24 登錄；第 3 項 lead 決定不做）、TD-HOOK-REPO-NAME（home，#503 第 4 項，2026-12-24 登錄）。不擋切線。
 - X1 線：重做 X1-WIN-T1E（記到 PlayReady，#463）→ X1-WIN-T3P → X1-windows-play。實測任務不列版本。
 - 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.13.0 promote 再切。只有工具的版本不切，等至少 1 個改執行檔的任務列入目標任務。
 

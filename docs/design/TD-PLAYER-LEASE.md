@@ -6,6 +6,7 @@
 ## 0. 摘要
 
 - 現況：只有 hook（`tools/hooks/display_guard.py`）在 agent 執行指令前檢查租約。hook 只做靜態解析，防得了誤用，防不了包裝腳本、alias、`bash -c` 變形。
+- 結論（lead 決定 172）：不實作。本文件留作研究紀錄。
 - 現有的 `OMNIPLAY_PLAY_ONLY`（DEF-LEASE-SVC-GUARD）只限制「已經有租約的那一次執行」可播哪個服務。沒有設變數時，所有服務都能播。所以 agent 不經 `nflease.py run` 直接執行播放器，播放器不會擋。
 - 建議：播放器在 agent 環境下（`CLAUDECODE` 有設），對真實服務的播放要求「這次執行是 `nflease.py run` 的子孫程序」，並在送出任何 Netflix 或 Disney+ 請求前檢查（推薦方案 B）。使用者自己的終端機沒有 `CLAUDECODE`，不受影響。
 - 安全上限要先說清楚：agent 和使用者是同一個 OS 帳號。刻意要繞過的 agent 一定繞得過（例如清掉環境變數）。本方案的目標是：擋掉誤用與包裝腳本，讓繞過變成「必須明確做的動作」，並且留下 log 可查。
@@ -79,7 +80,7 @@
 
 - agent 可以 `env -u CLAUDECODE` 後再執行。這是刻意繞過，hook 的字串比對也看得到 `CLAUDECODE` 字樣（可加進 hook 的拒絕清單，見第 6 節）。
 - 其他 agent 工具（非 Claude Code）不一定設 `CLAUDECODE`。本專案的 agent 都是 Claude Code，所以可行。[待確認] lead 在 swe 與 qa 的 pane 執行 `env`，確認有 `CLAUDECODE`。Windows（win-lead）也要確認。
-- 使用者在 agent 的對話裡請 agent 啟動 `omniplay-dev browse`（例如 `USER-BROWSE`、`USER-DSN` 任務）：agent 啟動的程序有 `CLAUDECODE`，所以要有租約。這正是決定 169 的做法（使用者播放期間，lead 發租約）。這個情況行為正確，不用另外處理。
+- 使用者在 agent 的對話裡請 agent 啟動 `omniplay-dev browse`（例如 `USER-BROWSE`、`USER-DSN` 任務）：agent 啟動的程序有 `CLAUDECODE`，方案 B 會要求租約。這會擋住使用者自己的播放，並占住唯一的 1 張租約。這是方案 B 的根本問題，和決定 169 的本意不符。讓使用者路徑免檢查的標記（例如另一個環境變數），agent 也能設，沒有防繞過的效果。本文件原本把這點寫成「行為正確」，已更正。
 
 ## 4. home（Windows）與本機（Linux）的差異（問題 4）
 
@@ -181,3 +182,11 @@
   - 祖先程序檢查在 Windows 較複雜：實作時用 Job Object 或 Toolhelp，要有單元測試。
   - 播放器與 `nflease.py` 版本不同步：用錯誤訊息引導，不靜默放行。
 - 待 lead 決定：結束碼、是否做 `lease-check` 指令、home 的證明用父程序鏈還是 Job Object、反引號規則何時放寬。
+
+## 10. lead 決定 172：不實作
+
+- 結論：TD-PLAYER-LEASE 不實作。本文件留作研究紀錄。
+- 理由：
+  - 使用者現在的播放程序是 agent 依使用者要求啟動的，環境有 `CLAUDECODE=1`。方案 B 會讓使用者自己的播放也要租約，占住唯一的 1 張租約（第 3 節最後一點）。
+  - 讓使用者路徑免檢查的標記，agent 也能設。沒有防繞過的效果。
+- 現況照舊：hook（`tools/hooks/display_guard.py`）繼續防誤用。`OMNIPLAY_PLAY_ONLY`（DEF-LEASE-SVC-GUARD）照舊。

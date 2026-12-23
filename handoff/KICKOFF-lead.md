@@ -2826,3 +2826,15 @@ triage `docs/triage/DEF-TRAILER-NOID.md`；qa 診斷 `wt/lead-build/qa-trailer-n
    - lead 用 `herdr --machine home agent wait win-lead` 等它停下來，再讀 issue。
    - lead 交給 win-lead 的事，用 `herdr --machine home agent prompt win-lead` 送出。
 6. **硬界線全部照 AGENTS.md：** 不讀各服務的登入狀態，不寫本機路徑到 GitHub，在 home 開視窗前先確認前景沒有人在用，不改 Defender 與 SmartScreen。
+
+## 151. home 的租約：本機登記，home 放 1 次用的票（2026-12-23）
+
+依據：win-lead 在 #469（TD-NFLEASE-WIN）的設計稿；決定 150；`handoff/NETFLIX-SESSION.md`。
+
+1. **同意設計稿第 1～6 節。** 本機的 `lease*.json` 是唯一的登記，1 個服務只有 1 個持有者，本機與 home 合計。home 只放「1 次用的票」，只由本機寫入。本機沒有從 home 讀到「票已撤掉」或「播放已結束」以前，不放掉持有者。這一點修改了決定 150 第 4 點中「home 不存狀態」的方向。
+2. **先做前置確認（設計稿第 6 節第 1 項）：** 用 `herdr --machine home` 啟動的指令要在使用者的桌面 session 執行；`CTRL_BREAK` 要能讓播放器走到釋放 license 的流程（用 `--fake`）。2 項中有 1 項不成立，就回來改設計，不寫程式。
+3. **Q1：** 第 1 次真的播放是 T3-P 的探測程式。這個探測程式要先另開任務（X1-WIN-T3P 的程式部分）。T1-E 的網頁版播放不經過 `nflease.py run`，照決定 150 由 lead 發給 coordinator，持有者確認分頁已關閉後，lead 收回。
+4. **Q2：** 同意放 1 次用的票。
+5. **Q3：** 播放器那一層延後。TD-PLAYER-LEASE 已經登錄，T3-P 有結論後再決定。
+6. **Q4：** 預設 `--minutes 30`、`--seconds 120`。
+7. **範圍：** 本任務只改 `tools/nflease.py`、`tools/test_nflease.py`、`tools/hooks/`（擋 `receive`、`withdraw`）。`handoff/NETFLIX-SESSION.md` 由 lead 改。Linux 的現有行為與測試斷言不變，Linux 回歸測試由 lead 在本機執行。

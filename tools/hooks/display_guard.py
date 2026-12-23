@@ -12,7 +12,7 @@ Player names: omniplay, omniplay-rc and the compatibility shells nfview, nfview-
     (`nflease.py run --service disney`); a target of unknown service (a variable, `xargs ... play`, an
     unclear URL) is refused under every lease (DEF-HOOK-SVC).
   - window only (tools/headless.sh of the main tree needed): `--fake`, `play --fake`,
-    test-video, test-play, test-audio, test-subs-render.
+    test-video, test-play, test-audio, test-subs-render, test-hls.
   - nothing: help, login, catalog and the other commands.
 A player run after `tools/nflease.py run [--service S]` in the same simple command needs no lease
 of that service (no --service: netflix).
@@ -21,8 +21,9 @@ stricter result wins, so the parser is never wider than main was. mpv and deskto
 captures (spectacle, grim, import -window root) also need tools/headless.sh.
 Windows (DEF-WIN-HOOKS, `WINDOWS`): the lease rules are the same, also for `omniplay.exe` in any
 case and with `\\` or `/`. There is no headless display: a command that opens a window (also
-`mfprobe`, `test-hls`) runs only when the user has been idle for IDLE_SECS. PowerShell commands go
+`mfprobe`) runs only when the user has been idle for IDLE_SECS. PowerShell commands go
 to `ps_scan`, which refuses what it cannot read for sure.
+A CR (`\r\n` or alone) is a line break before any parsing (TD-HOOKS-PS-EDGE): PowerShell ends a statement there.
 Tests: python3 -I -B tools/hooks/test_display_guard.py"""
 import json
 import os
@@ -35,8 +36,8 @@ from pathlib import Path
 WINDOWS = sys.platform == "win32"
 IDLE_SECS = 300
 NAME = re.compile(r"(omniplay|nfview|nfplay)(-rc)?")
-GUI_TESTS = {"test-video", "test-play", "test-audio", "test-subs-render"}
-WIN_GUI = {"mfprobe", "test-hls"}  # also open a window; checked on Windows only
+GUI_TESTS = {"test-video", "test-play", "test-audio", "test-subs-render", "test-hls"}
+WIN_GUI = {"mfprobe"}  # also opens a window; checked on Windows only
 OTHER_GUI = re.compile(r"^(\S*/)?mpv\b|\bspectacle\b|^grim\b|import\s+-window\s+root")
 # First words of commands that only read, copy or inspect a player file (never run it).
 NO_EXEC = {"rg", "grep", "git", "cat", "sed", "less", "head", "tail", "echo", "printf", "ls", "wc", "awk", "jq",
@@ -482,6 +483,11 @@ PS_PLAIN = {"get-childitem", "gci", "ls", "dir", "get-item", "gi", "get-itemprop
             "measure-object", "format-table", "format-list", "out-string", "out-null", "tee-object", "join-path",
             "split-path", "stop-process", "spps", "kill", "taskkill", "write-output", "write-host", "echo", "rg",
             "grep", "findstr"}
+# git options whose value is text (a message, a search pattern): it may name a player (TD-HOOKS-PS-EDGE).
+GIT_TEXT = {"-m", "--message", "--grep", "--author", "-S", "-G", "-e"}
+# git words that run a command they are given (also -c / --config-env: alias.x=!cmd, core.pager).
+GIT_RUN = {"bisect", "foreach", "difftool", "mergetool", "filter-branch", "rebase", "-x", "--exec", "--ext-diff",
+           "-c", "--config-env"}
 CARGO_PLAIN = {"build", "b", "check", "c", "test", "t", "clippy", "fmt", "doc", "tree", "metadata"}
 SCRIPT_FILE = re.compile(r"\.(ps1|psm1|bat|cmd|vbs|js|sh|py)[. ]*$", re.I)
 QUOTES = str.maketrans("\u2018\u2019\u201a\u201b\u201c\u201d\u201e", chr(39) * 4 + chr(34) * 3)
@@ -741,10 +747,14 @@ def ps_harmless(words):
     if first.quoted or re.search(r"[\\/$*?]", first):
         return False
     base = first.lower().removesuffix(".exe")
-    bare = [a for a in args if not a.quoted]
-    if base == "git":
-        return not any(a in ("bisect", "foreach", "difftool", "mergetool", "filter-branch", "rebase", "-x", "--exec",
-                             "--ext-diff") or a.startswith(("!", "-O", "--open-files-in-pager")) for a in bare)
+    if base == "git":  # quoted words too (TD-HOOKS-PS-EDGE); only the value of a GIT_TEXT option is text
+        for prev, a in zip(["", *args], args):
+            if prev in GIT_TEXT:
+                continue
+            if (a in GIT_RUN or a.startswith(("!", "-O", "--open-files-in-pager", "--config-env"))
+                    or (a.quoted and ps_mentions(a))):
+                return False
+        return True
     if base == "gh":
         return args[:1] not in (["alias"], ["extension"])
     if base == "cargo":
@@ -876,6 +886,7 @@ def decide(cmd, cwd, root, tool="Bash"):
     """None (allow) or (kind, reason) with kind "lease" or "display". The stricter of the parser
     (`scan`) and main's old regex rules (`old_rules`, Netflix only). Windows: `win_scan`, and the
     idle rule in place of headless.sh."""
+    cmd = cmd.replace("\r\n", "\n").replace("\r", "\n")  # a CR alone ends a PowerShell statement too
     if WINDOWS:
         window, lease = win_scan(cmd, tool)
     else:

@@ -48,6 +48,12 @@ class Hooks(unittest.TestCase):
                                           "tool_input": {"command": "# 播放測試\n& ./omniplay play 81205851"}})
         self.assertIn("租約", out["hookSpecificOutput"]["permissionDecisionReason"])
 
+    def test_display_guard_lone_cr(self):
+        """TD-HOOKS-PS-EDGE: a CR alone in the JSON command is a line break."""
+        out, _ = run("display_guard.py", {"tool_name": "PowerShell", "cwd": HERE,
+                                          "tool_input": {"command": "git status\romniplay play 81205851"}})
+        self.assertIn("租約", out["hookSpecificOutput"]["permissionDecisionReason"])
+
     def stop(self, text, *tool_cmds):
         entries = [{"type": "user", "message": {"content": text}}] + [
             {"type": "assistant", "message": {"content": [{"type": "tool_use", "input": {"command": c}}]}}

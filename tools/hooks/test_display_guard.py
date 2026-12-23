@@ -134,6 +134,22 @@ class NotPlayback(unittest.TestCase):
                 self.assertEqual(kind(c), "allow")
 
 
+class EdgeLinux(unittest.TestCase):
+    """TD-HOOKS-PS-EDGE (issue #470) on Linux: test-hls as the other test-* commands; a lone CR."""
+
+    def test_test_hls(self):
+        for c in ["omniplay test-hls cenc", "./target/release/omniplay test-hls cbcs 20",
+                  "cargo run --release --bin omniplay -- test-hls cenc"]:
+            with self.subTest(cmd=c):
+                self.assertEqual(kind(c), "display")
+                self.assertEqual(kind(f"{H} {c}"), "allow")
+
+    def test_lone_cr(self):
+        self.assertEqual(kind("git status\romniplay play 1"), "lease")
+        self.assertEqual(kind("git status\romniplay test-play 20"), "display")
+        self.assertEqual(kind("git status\r\nls"), "allow")
+
+
 class Substitution(unittest.TestCase):
     """$(...) in double quotes with headless.sh inside it: only the window rule, which the prefix meets."""
 
@@ -656,6 +672,25 @@ class Windows(unittest.TestCase):
         with mock.patch.object(g, "WINDOWS", False):
             self.assertIsNone(g.decide(f"{H} omniplay mfprobe", OTHER, ROOT))
             self.assertIsNone(g.decide("omniplay mfprobe", OTHER, ROOT))
+
+    # TD-HOOKS-PS-EDGE (issue #470)
+    def test_lone_cr(self):
+        for tool in ("Bash", "PowerShell"):
+            for c in ["git status\romniplay play 1", "git status\r.\\omniplay.exe play 1", "echo x\r\n& .\\omniplay.exe browse"]:
+                with self.subTest(tool=tool, cmd=c):
+                    self.assertEqual(self.kind(c, tool, 4000), "lease")
+        self.check(["git status\rcargo build -p omniplay"], "allow", ("PowerShell",))
+
+    def test_git_quoted_args(self):
+        self.check(["git -c 'alias.x=!omniplay play 1' x", 'git "-c" "core.pager=omniplay play 1" log',
+                    "git 'bisect' run .\\omniplay.exe", "git rebase '-x' 'omniplay play 1'",
+                    "git log 'omniplay play 1'", "git --config-env 'alias.x=E' x omniplay",
+                    "git -c 'alias.x=!omni''play play 1' x"], "lease", ("PowerShell",), idle=4000)
+
+    def test_git_message_allowed(self):
+        self.check(['git commit -m "omniplay play 1 修正" -- x', "git commit --message 'nfview browse; rebase' -- x",
+                    "git log --grep 'omniplay play'", "git grep -e 'omniplay.exe play' -- src",
+                    "git commit -m '!omniplay -x play' -- x"], "allow", ("PowerShell",))
 
     def test_idle_seconds(self):
         mock.patch.stopall()

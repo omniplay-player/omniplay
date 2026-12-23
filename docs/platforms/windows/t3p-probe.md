@@ -15,6 +15,7 @@ omniplay.exe mfprobe --netflix --fake [秒數]
 - 實測取得 license 後，在第 30～50 秒之間送 1 次 `CTRL_BREAK`（REQ-XPL-033 (5b)）。
 - 登入狀態：`%APPDATA%\omniplay\netflix\cookies.json`。Windows 版的 `login` 指令還不支援。
 - `--title`、`--config`、`--sl` 缺任何一個時不送請求。
+- PlayReady 的 key message 類型不是 `LICENSE_REQUEST` 時（例如 `INDIVIDUALIZATION_REQUEST`），不送 license 請求，印出類型名稱後結束。
 - `--sl`：key system 的等級。mfprobe 的公開測試內容在 `3000` 加聲音時失敗（`sl3000.md`）。
 
 ## 2. 設定檔

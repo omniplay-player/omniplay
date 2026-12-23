@@ -100,9 +100,39 @@ impl Config {
     }
 }
 
+/// The name of an `MF_MEDIAKEYSESSION_MESSAGETYPE` value (`None`: no type was given).
+pub fn message_type(kind: Option<i32>) -> String {
+    match kind {
+        Some(0) => "LICENSE_REQUEST".into(),
+        Some(1) => "LICENSE_RENEWAL".into(),
+        Some(2) => "LICENSE_RELEASE".into(),
+        Some(3) => "INDIVIDUALIZATION_REQUEST".into(),
+        Some(n) => format!("unknown({n})"),
+        None => "none".into(),
+    }
+}
+
+/// Only a `LICENSE_REQUEST` message goes into the license request: the server gets 1 request.
+pub fn license_request_only(kind: Option<i32>) -> Result<()> {
+    if kind != Some(0) {
+        bail!("key message type {}: only LICENSE_REQUEST is sent", message_type(kind));
+    }
+    Ok(())
+}
+
+/// The longest error text of the log, and of the license error line: it has to hold the code and
+/// message of the server's answer (REQ-XPL-033 (2)).
+const ERROR_MAX: usize = 400;
+const LICENSE_ERROR_MAX: usize = 2000;
+
 /// An error text for the log: no URL query, ESN, cookie or token (REQ-XPL-022). Error codes
 /// (`E123`, `CONCURRENT_STREAM_QUOTA_EXCEEDED_FAULT`) stay.
 pub fn safe_error(text: &str) -> String {
+    redact(text, ERROR_MAX)
+}
+
+/// `safe_error` with its own length limit; the cut comes after the redaction.
+fn redact(text: &str, max: usize) -> String {
     let text = crate::seek_index::redact_queries(text);
     let named = Regex::new(r#"(?i)(NetflixId|SecureNetflixId|nfvdid|authorization|bearer)([\\"':= ]+)[^\\"';,\s}]+"#).unwrap();
     let text = named.replace_all(&text, "$1$2<redacted>");
@@ -114,7 +144,7 @@ pub fn safe_error(text: &str) -> String {
         if s.starts_with("eyJ") || s.bytes().any(|b| b.is_ascii_digit()) { "<redacted>".to_string() } else { s.to_string() }
     });
     let text = text.replace("license ok", "license-ok").replace("license released", "license-released");
-    text.chars().filter(|c| !c.is_control()).take(400).collect()
+    text.chars().filter(|c| !c.is_control()).take(max).collect()
 }
 
 /// The steps of one probe run, in this order.
@@ -172,7 +202,7 @@ pub fn run<S: Steps>(s: &mut S, level: &str, stop: &AtomicBool, log: &mut dyn Fn
     let (license, link) = match s.license(&challenge) {
         Ok(x) => x,
         Err(e) => {
-            log(format!("[mfplay] license error code={}", safe_error(&format!("{e:#}"))));
+            log(format!("[mfplay] license error code={}", redact(&format!("{e:#}"), LICENSE_ERROR_MAX)));
             bail!("license request failed; no retry (REQ-XPL-033)");
         }
     };
@@ -302,6 +332,8 @@ mod tests {
         no_link: bool,
         stop_in_prepare: bool,
         stop_in_license: bool,
+        /// The type of the key message, checked in `prepare` as `mfnetflix` does.
+        message_type: Option<Option<i32>>,
         panic_in_play: bool,
         requests: u32,
         applied: u32,
@@ -313,6 +345,9 @@ mod tests {
         type Link = ();
         fn prepare(&mut self, _: &AtomicBool) -> Result<Vec<u8>> {
             self.stop_flag.fetch_or(self.stop_in_prepare, Ordering::SeqCst);
+            if let Some(kind) = self.message_type {
+                license_request_only(kind)?;
+            }
             Ok(b"CHALLENGE-BYTES".to_vec())
         }
         fn license(&mut self, _: &[u8]) -> Result<(Vec<u8>, Option<()>)> {
@@ -409,6 +444,36 @@ mod tests {
         r.unwrap();
         assert_eq!((s.requests, s.applied, s.releases), (1, 0, 1), "{log}");
         assert!(log.contains("license released"), "{log}");
+    }
+
+    #[test]
+    fn only_a_license_request_message_is_sent() {
+        for (kind, name) in [(Some(1), "LICENSE_RENEWAL"), (Some(2), "LICENSE_RELEASE"), (Some(3), "INDIVIDUALIZATION_REQUEST"), (Some(9), "unknown(9)"), (None, "none")] {
+            let mut s = Counted { message_type: Some(kind), ..Counted::default() };
+            let (r, log) = go(&mut s);
+            let e = safe_error(&r.unwrap_err().to_string());
+            assert!(e.contains(&format!("key message type {name}:")), "{e}");
+            assert_eq!((s.requests, s.releases), (0, 0), "{name}");
+            assert!(!log.contains("license ok") && !log.contains("license released"), "{log}");
+        }
+        let mut s = Counted { message_type: Some(Some(0)), ..Counted::default() };
+        go(&mut s).0.unwrap();
+        assert_eq!(s.requests, 1);
+    }
+
+    #[test]
+    fn license_error_line_is_long_and_redacted() {
+        // A secret across the 2000th character: redacted first, then cut.
+        let text: &'static str = format!("license request: {}NetflixId=SECRETVALUE {}END", "word ".repeat(300), "word ".repeat(200)).leak();
+        let mut s = Counted { license_error: Some(text), ..Counted::default() };
+        let (_, log) = go(&mut s);
+        let line = log.lines().find(|l| l.contains("license error code=")).unwrap();
+        let code = line.split_once("code=").unwrap().1;
+        assert_eq!(code.chars().count(), 2000);
+        assert!(code.contains("NetflixId=<redacted>") && !code.contains("SECRET"), "{code}");
+        let cut: &'static str = format!("{}NetflixId=SECRETVALUE", "x ".repeat(994)).leak();
+        let mut s = Counted { license_error: Some(cut), ..Counted::default() };
+        assert!(!go(&mut s).1.contains("SECR"));
     }
 
     #[test]

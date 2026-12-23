@@ -8,7 +8,7 @@
 
 use super::mfdash::{self, Level};
 use super::mfplay::{self, Media, Out, Player, Sink};
-use super::nfprobe::{Challenge, Config, Steps};
+use super::nfprobe::{self, Challenge, Config, Steps};
 use crate::msl::{self, Cookies, Msl, Site, SiteError};
 use crate::seek_index::{self, SegIndex};
 use anyhow::{anyhow, bail, Context, Result};
@@ -173,7 +173,11 @@ impl Steps for Netflix {
                 return Ok(Vec::new());
             }
             match player.step()? {
-                Out::Challenge(m) => break m,
+                Out::Challenge(m, kind) => {
+                    // Before the 1 license request: another type (individualization) ends here.
+                    nfprobe::license_request_only(kind)?;
+                    break m;
+                }
                 Out::Closed => bail!("window closed before the key message"),
                 _ => {}
             }
@@ -210,7 +214,7 @@ impl Steps for Netflix {
             }
             match player.step()? {
                 Out::Closed => return Ok(()),
-                Out::Challenge(_) => eprintln!("[mfplay] another key message: not sent (1 request only)"),
+                Out::Challenge(..) => eprintln!("[mfplay] another key message: not sent (1 request only)"),
                 _ => {}
             }
             if player.played().is_some_and(|p| p >= PLAY) {

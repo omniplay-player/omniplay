@@ -85,7 +85,8 @@ enum Ev {
     SourceOpen,
     SourceClose,
     BufferError(usize, i32),
-    KeyMessage(Vec<u8>),
+    /// The key message and its `MF_MEDIAKEYSESSION_MESSAGETYPE` (`None`: the callback without one).
+    KeyMessage(Vec<u8>, Option<i32>),
     KeyStatus,
     KeyError(u16, u32),
     Encrypted(usize),
@@ -150,7 +151,7 @@ struct SessionNotify(Sender<Ev>);
 
 impl IMFMediaKeySessionNotify_Impl for SessionNotify_Impl {
     fn KeyMessage(&self, _url: &BSTR, message: *const u8, cb: u32) {
-        self.message(message, cb);
+        self.message(message, cb, None);
     }
     fn KeyAdded(&self) {
         let _ = self.0.send(Ev::KeyStatus);
@@ -161,8 +162,8 @@ impl IMFMediaKeySessionNotify_Impl for SessionNotify_Impl {
 }
 
 impl IMFMediaKeySessionNotify2_Impl for SessionNotify_Impl {
-    fn KeyMessage2(&self, _kind: MF_MEDIAKEYSESSION_MESSAGETYPE, _url: &BSTR, message: *const u8, cb: u32) {
-        self.message(message, cb);
+    fn KeyMessage2(&self, kind: MF_MEDIAKEYSESSION_MESSAGETYPE, _url: &BSTR, message: *const u8, cb: u32) {
+        self.message(message, cb, Some(kind.0));
     }
     fn KeyStatusChange(&self) {
         let _ = self.0.send(Ev::KeyStatus);
@@ -170,14 +171,14 @@ impl IMFMediaKeySessionNotify2_Impl for SessionNotify_Impl {
 }
 
 impl SessionNotify_Impl {
-    fn message(&self, message: *const u8, cb: u32) {
+    fn message(&self, message: *const u8, cb: u32, kind: Option<i32>) {
         let bytes = if message.is_null() {
             Vec::new()
         } else {
             // SAFETY: the session passes `cb` readable bytes at `message` for this call.
             unsafe { std::slice::from_raw_parts(message, cb as usize) }.to_vec()
         };
-        let _ = self.0.send(Ev::KeyMessage(bytes));
+        let _ = self.0.send(Ev::KeyMessage(bytes, kind));
     }
 }
 
@@ -550,8 +551,8 @@ impl Sink {
 /// What 1 [`Player::step`] gives its caller.
 pub(super) enum Out {
     Nothing,
-    /// The session's key message: the challenge.
-    Challenge(Vec<u8>),
+    /// The session's key message (the challenge) and its type, as [`Ev::KeyMessage`].
+    Challenge(Vec<u8>, Option<i32>),
     /// The answer of the test probe's license thread.
     License(std::result::Result<Vec<u8>, String>),
     /// The user closed the window.
@@ -725,7 +726,7 @@ impl Player {
         }
         let mut out = Out::Nothing;
         match self.rx.recv_timeout(Duration::from_millis(15)) {
-            Ok(Ev::KeyMessage(msg)) => out = Out::Challenge(msg),
+            Ok(Ev::KeyMessage(msg, kind)) => out = Out::Challenge(msg, kind),
             Ok(Ev::License(r)) => out = Out::License(r),
             Ok(Ev::KeyStatus) => eprintln!("[mfplay] key status changed"),
             Ok(Ev::KeyError(code, sys)) => {
@@ -935,7 +936,8 @@ pub fn probe(opts: &Options) -> Result<()> {
     loop {
         match player.step()? {
             Out::Closed => break,
-            Out::Challenge(msg) => {
+            Out::Challenge(msg, kind) => {
+                eprintln!("[mfplay] key message type={}", super::nfprobe::message_type(kind));
                 eprintln!("{}", mfdash::line_len("challenge", msg.len()));
                 let (body, headers) = match mfdash::license_request(&msg) {
                     Ok(r) => r,

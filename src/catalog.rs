@@ -1426,6 +1426,18 @@ impl Catalog {
         Ok(m)
     }
 
+    /// Add title `id` to my list (`add`) or remove it (UX-MYLIST-NF): one GraphQL `AddToPlaylist`
+    /// or `RemoveFromPlaylist`. `trackId` is the `track_id` of the cached details of `id`, else
+    /// `null` (no extra request). Returns `add`.
+    pub fn set_in_list(&self, id: u64, add: bool) -> Res<bool> {
+        let track_id = self.lock().details.get(&id).and_then(|c| c.value.track_id);
+        let op = if add { ADD_LIST_OPERATION } else { REMOVE_LIST_OPERATION };
+        let text = self.persisted("list", op, &list_body(id, track_id, add))?;
+        check_list_answer(&text)?;
+        (self.log)(&format!("[catalog] list op={op} track_id={}", if track_id.is_some() { "yes" } else { "no" }));
+        Ok(add)
+    }
+
     /// The trailer items of `ids` (UX-TRAILER-LIST, lead decision 141 addendum): one GraphQL
     /// `DetailModalTrailers` with `videoIds` (the `supplemental_ids` of the `DetailModal`). Not
     /// cached. Logs one line of key names and counts (`parse_trailers`).
@@ -1993,6 +2005,46 @@ pub(crate) fn title_group_body(ids: &[String]) -> String {
         "extensions": {"persistedQuery": {"id": TITLE_GROUP_ID, "version": TITLE_GROUP_VERSION}}
     })
     .to_string()
+}
+
+/// GraphQL operation that adds a title to my list (UX-MYLIST-NF, docs/qa/NF-OBS-12E16.md item 16).
+pub(crate) const ADD_LIST_OPERATION: &str = "AddToPlaylist";
+/// Persisted query of `AddToPlaylist`: a constant of the web UI (NF-OBS-12E16 item 16). A new web
+/// UI build can drop it; the button then shows the error.
+pub(crate) const ADD_LIST_ID: &str = "f3ab760d-ce38-413a-b580-f97a5d22f242";
+/// GraphQL operation that removes a title from my list.
+pub(crate) const REMOVE_LIST_OPERATION: &str = "RemoveFromPlaylist";
+/// Persisted query of `RemoveFromPlaylist` (NF-OBS-12E16 item 16).
+pub(crate) const REMOVE_LIST_ID: &str = "c853d043-209a-48da-9f75-c33b61c1dc88";
+pub(crate) const LIST_VERSION: u32 = 102;
+
+/// JSON body of an `AddToPlaylist` (`add`) or `RemoveFromPlaylist` request for title `id`: the 3
+/// `variables` keys of the web UI (NF-OBS-12E16 item 16). `entityId` is `"Video:<id>"`.
+/// `enableEntityCapabilityStates` false as the other requests (lead decision 140) **[不確定]**:
+/// the value of this request is not observed. `trackId`: `Details.track_id` as a string (lead
+/// decision 157 item 3) **[不確定]**: qa did not fix its source; `None` is sent as `null`.
+pub(crate) fn list_body(id: u64, track_id: Option<u64>, add: bool) -> String {
+    let (op, qid) = if add { (ADD_LIST_OPERATION, ADD_LIST_ID) } else { (REMOVE_LIST_OPERATION, REMOVE_LIST_ID) };
+    json!({
+        "operationName": op,
+        "variables": {
+            "enableEntityCapabilityStates": false,
+            "entityId": format!("Video:{id}"),
+            "trackId": track_id.map(|t| t.to_string())
+        },
+        "extensions": {"persistedQuery": {"id": qid, "version": LIST_VERSION}}
+    })
+    .to_string()
+}
+
+/// A list write answer is a success when it is JSON and has no non-empty `errors` (HTTP 200 is
+/// checked by `Catalog::persisted`). The error text has no answer content.
+pub(crate) fn check_list_answer(text: &str) -> Res<()> {
+    let v: Value = serde_json::from_str(text).map_err(|_| CatalogError::Parse("list: GraphQL answer is not JSON".into()))?;
+    if v.get("errors").and_then(Value::as_array).is_some_and(|e| !e.is_empty()) {
+        return Err(CatalogError::Api("list: GraphQL error".into()));
+    }
+    Ok(())
 }
 
 /// GraphQL operation of the details data with the trailer id and the similar ids (lead decision
@@ -2711,6 +2763,12 @@ impl service::Source for Catalog {
     }
     fn detail_more(&self, id: &str) -> Res<DetailMore> {
         Catalog::detail_more(self, source_id(id)?)
+    }
+    fn list_supported(&self) -> bool {
+        true
+    }
+    fn set_in_list(&self, id: &str, add: bool) -> Res<bool> {
+        Catalog::set_in_list(self, source_id(id)?, add)
     }
     /// 我的清單 only (UX-NAV-MY). No request.
     fn pages(&self) -> Vec<service::NavPage> {
@@ -4545,6 +4603,74 @@ mod tests {
         t.cat.detail_more(83_162_991).unwrap();
         let sent = sent.lock().unwrap();
         assert_eq!(sent[before..].iter().map(|b| b["operationName"].as_str().unwrap()).collect::<Vec<_>>(), ["DetailModal"]);
+    }
+
+    /// UX-MYLIST-NF (issue #510 AC 2 to 5): `AddToPlaylist` and `RemoveFromPlaylist` requests
+    /// (operation, persisted query, variables, headers), `trackId` from the cached details or
+    /// null, one request per call, and the success and error answers.
+    #[test]
+    fn list_requests_and_answers() {
+        let sent = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let s2 = sent.clone();
+        let heads = Arc::new(Mutex::new(Vec::<Vec<(String, String)>>::new()));
+        let h2 = heads.clone();
+        let t = fake_gql(
+            move |b, h| {
+                s2.lock().unwrap().push(b.clone());
+                h2.lock().unwrap().push(h.iter().map(|(k, v)| (k.to_string(), v.clone())).collect());
+                Ok((200, json!({"data": {}}).to_string()))
+            },
+            |p| {
+                let id = p[0][1][0].as_u64().unwrap();
+                ok(json!({"videos": {id.to_string(): {
+                    "summary": atom(json!({"id": id, "type": "movie"})),
+                    "trackIds": atom(json!({"trackId_jaw": 14170286}))
+                }}}))
+            },
+        );
+        // Details not read yet: trackId null, no extra request.
+        assert_eq!(service::Source::set_in_list(&t.cat, "11111111", true), Ok(true));
+        assert_eq!(t.posts(), 1);
+        {
+            let sent = sent.lock().unwrap();
+            let b = &sent[0];
+            assert_eq!(b["operationName"], "AddToPlaylist");
+            assert_eq!(b["extensions"]["persistedQuery"], json!({"id": "f3ab760d-ce38-413a-b580-f97a5d22f242", "version": 102}));
+            assert_eq!(b["variables"], json!({"enableEntityCapabilityStates": false, "entityId": "Video:11111111", "trackId": null}));
+            let mut bk: Vec<&str> = b.as_object().unwrap().keys().map(String::as_str).collect();
+            bk.sort_unstable();
+            assert_eq!(bk, ["extensions", "operationName", "variables"]);
+            let h = &heads.lock().unwrap()[0];
+            assert!(h.iter().any(|(k, v)| k == "x-netflix.context.operation-name" && v == "AddToPlaylist"));
+            assert!(h.iter().any(|(k, v)| k == "Cookie" && v.contains(COOKIE_VAL)));
+        }
+        // Details read: trackId is its track id as a string.
+        t.cat.details(11111111).unwrap();
+        let before = t.posts();
+        assert_eq!(service::Source::set_in_list(&t.cat, "11111111", false), Ok(false));
+        assert_eq!(t.posts(), before + 1, "one request");
+        let sent = sent.lock().unwrap();
+        let b = &sent[1];
+        assert_eq!(b["operationName"], "RemoveFromPlaylist");
+        assert_eq!(b["extensions"]["persistedQuery"], json!({"id": "c853d043-209a-48da-9f75-c33b61c1dc88", "version": 102}));
+        assert_eq!(b["variables"], json!({"enableEntityCapabilityStates": false, "entityId": "Video:11111111", "trackId": "14170286"}));
+        drop(sent);
+        assert!(service::Source::list_supported(&t.cat));
+        // Not a video id: an error, no request.
+        let before = t.posts();
+        assert!(service::Source::set_in_list(&t.cat, "x", true).is_err());
+        assert_eq!(t.posts(), before);
+    }
+
+    #[test]
+    fn list_error_answers() {
+        for (code, body) in [(500, String::new()), (200, r#"{"errors":[{"message":"Secret"}]}"#.to_string()), (200, "<html>".to_string())] {
+            let b = body.clone();
+            let t = fake_gql(move |_, _| Ok((code, b.clone())), |p| panic!("{p:?}"));
+            let r = t.cat.set_in_list(5, true);
+            assert!(matches!(&r, Err(CatalogError::Api(m) | CatalogError::Parse(m)) if !m.contains("Secret")), "{code} {body}: {r:?}");
+        }
+        assert!(check_list_answer(r#"{"data":{},"errors":[]}"#).is_ok());
     }
 
     /// `DetailModalTrailers` answers: a bad id is left out, no picture or title is None; a

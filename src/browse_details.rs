@@ -190,6 +190,9 @@ pub struct Pick {
     pub season_no: u32,
     pub number: u32,
     pub resume: bool,
+    /// Made from the details' current episode (DEF-EPISODE-ROW-STALE): it follows a new read of
+    /// the details or the episodes, and the episode line shows it (`own_current_update`).
+    pub auto: bool,
 }
 
 /// The play starts at the bookmark (REQ-BRW-023 rule).
@@ -220,37 +223,41 @@ pub fn pick_episode(eps: &[Episode], current: Option<&str>) -> Option<EpPick> {
     })
 }
 
-/// The episode line's own episode (`DetailsState::own_current`), each time the details and the
-/// episodes of the shown season are loaded (`Model::settle_pick`, also after a new read).
-/// DEF-DSN-EPISODE-ROW, DEF-EPISODE-ROW-STALE: it is the play button's episode when that comes
-/// from the details' current episode `current` (`found` of `pick_episode`), with that episode's
-/// own bookmark:
-/// - `current` in the shown season: the pick, that is `current` or the episode after it when
-///   `current` is watched. The last episode of the season watched: the pick of the next season,
-///   when that season is loaded (`own_next`). The last episode of the show watched: it (the play
-///   button plays it again).
-/// - `current` in another season: kept (a season change).
-/// - No `current`: none.
-fn own_current_update(d: &mut DetailsState, current: Option<&crate::catalog::EpisodeRef>, found: Option<EpPick>) {
-    let Some(c) = current else {
+/// The play button's episode of `found` (`pick_episode` on the shown season). `auto`: it comes
+/// from the details' current episode (`Pick::auto`). None: no episodes.
+fn pick_of(d: &DetailsState, found: Option<EpPick>, auto: bool) -> Option<Pick> {
+    let at = |index: usize, resume: bool| {
+        let e = &d.episodes[index];
+        Pick { season: d.season, index, season_no: d.seasons.get(d.season).map_or(e.season, |s| s.number), number: e.number, resume, auto }
+    };
+    Some(match found? {
+        EpPick::At { index, resume } => at(index, resume),
+        EpPick::NextSeason => match d.seasons.get(d.season + 1) {
+            Some(s) => Pick { season: d.season + 1, index: 0, season_no: s.number, number: 1, resume: false, auto },
+            // The last episode of the show is watched: it again, from 0.
+            None => at(d.episodes.len() - 1, false),
+        },
+    })
+}
+
+/// The episode line's own episode (`DetailsState::own_current`, DEF-DSN-EPISODE-ROW,
+/// DEF-EPISODE-ROW-STALE): the episode of the pick when the pick comes from the details' current
+/// episode (`Pick::auto`) and the details still have one (`current`), with its own bookmark.
+/// The pick in another season than the shown one: the one found before is kept when it is the
+/// pick's episode (a season change), else none. No such pick: none.
+fn own_current_update(d: &mut DetailsState, current: bool) {
+    let Some(p) = d.pick.filter(|p| p.auto && current) else {
         d.own_current = None;
-        d.own_next = None;
         return;
     };
-    let index = match (d.episodes.iter().position(|e| e.id == c.id), found) {
-        (Some(_), Some(EpPick::At { index, .. })) => index,
-        (Some(_), Some(EpPick::NextSeason)) if d.season + 1 < d.seasons.len() => {
-            d.own_next = Some(d.season + 1);
-            return;
+    if p.season != d.season {
+        if !d.own_current.as_ref().is_some_and(|e| e.season == Some(p.season_no) && e.number == Some(p.number)) {
+            d.own_current = None;
         }
-        (Some(i), Some(EpPick::NextSeason)) => i,
-        (None, Some(EpPick::At { index, .. })) if d.own_next == Some(d.season) => index,
-        _ => return,
-    };
-    d.own_next = None;
-    let Some(e) = d.episodes.get(index) else { return };
-    let season = d.seasons.get(d.season).map_or(e.season, |s| s.number);
-    let ep = CurrentEp { id: e.id.clone(), season: Some(season).filter(|&n| n > 0), number: Some(e.number).filter(|&n| n > 0), title: e.title.clone(), runtime_s: e.runtime_s, bookmark_s: e.bookmark_s };
+        return;
+    }
+    let Some(e) = d.episodes.get(p.index) else { return };
+    let ep = CurrentEp { id: e.id.clone(), season: Some(p.season_no).filter(|&n| n > 0), number: Some(e.number).filter(|&n| n > 0), title: e.title.clone(), runtime_s: e.runtime_s, bookmark_s: e.bookmark_s };
     d.own_current = Some(ep);
 }
 
@@ -753,9 +760,12 @@ impl Model {
 
     /// The play button's episode of a show (REQ-UX-011), once the details and the episodes of
     /// the shown season are loaded. The first time only, the page may switch to another season
-    /// first: the season of the service's current episode, or the next season when the last
-    /// episode of this one is watched. The pick is made when that season is loaded. The episode
-    /// focus goes to the pick, so `Enter` plays it.
+    /// first: the season of the service's current episode, then the next season when the last
+    /// episode of that one is watched. The pick is made when that season is loaded. The episode
+    /// focus goes to the pick, so `Enter` plays it. A pick from the current episode
+    /// (`Pick::auto`) is made again after each new read of the details or the episodes while
+    /// the current episode is in the shown season (DEF-EPISODE-ROW-STALE): the same rule, on the
+    /// episodes as loaded (no new request), no focus change. Log `play pick ...` when it changes.
     pub(crate) fn settle_pick(&mut self, now: Instant) {
         let Some(d) = self.details.as_mut() else { return };
         if d.item.kind != Kind::Show || d.load != Load::Ready || d.ep_load != Some(Load::Ready) {
@@ -763,45 +773,49 @@ impl Model {
         }
         let current = d.data.as_ref().and_then(|x| x.current_episode.clone());
         let found = pick_episode(&d.episodes, current.as_ref().map(|c| c.id.as_str()));
-        own_current_update(d, current.as_ref(), found);
-        if d.pick.is_some() {
+        let here = current.as_ref().is_some_and(|c| d.episodes.iter().any(|e| e.id == c.id));
+        if let Some(old) = d.pick {
+            let new = pick_of(d, found, true).filter(|p| old.auto && here && *p != old);
+            if let Some(p) = new {
+                d.pick = Some(p);
+            }
+            own_current_update(d, current.is_some());
+            if let Some(p) = new {
+                self.log_pick(p, now);
+            }
             return;
         }
-        if std::mem::take(&mut d.auto_season) {
+        if d.auto_season {
             let to = current
                 .as_ref()
                 .and_then(|c| c.season)
                 .and_then(|n| d.seasons.iter().position(|s| s.number == n))
-                .filter(|&si| si != d.season && !d.episodes.iter().any(|e| Some(&e.id) == current.as_ref().map(|c| &c.id)))
+                .filter(|&si| si != d.season && !here)
                 .map(|si| (si, "current episode"))
                 .or_else(|| (found == Some(EpPick::NextSeason) && d.season + 1 < d.seasons.len()).then_some((d.season + 1, "next season")));
+            // After the season of the current episode, its next season may still come.
+            d.auto_season = to.is_some_and(|(_, why)| why == "current episode");
             if let Some((si, why)) = to {
+                d.auto_next = why == "next season" && here;
                 self.log(now, format!("play pick: season index={si} ({why})"));
                 self.select_season(si, now);
                 return;
             }
         }
-        let pick = match found {
-            Some(EpPick::At { index, resume }) => {
-                let e = &d.episodes[index];
-                Pick { season: d.season, index, season_no: d.seasons.get(d.season).map_or(e.season, |s| s.number), number: e.number, resume }
-            }
-            Some(EpPick::NextSeason) => match d.seasons.get(d.season + 1) {
-                Some(s) => Pick { season: d.season + 1, index: 0, season_no: s.number, number: 1, resume: false },
-                // The last episode of the show is watched: it again, from 0.
-                None => {
-                    let index = d.episodes.len() - 1;
-                    let e = &d.episodes[index];
-                    Pick { season: d.season, index, season_no: d.seasons.get(d.season).map_or(e.season, |s| s.number), number: e.number, resume: false }
-                }
-            },
-            None => return,
-        };
+        let auto = current.is_some() && (here || std::mem::take(&mut d.auto_next));
+        let Some(pick) = pick_of(d, found, auto) else { return };
         d.pick = Some(pick);
+        own_current_update(d, current.is_some());
         // The page opens at its top (design 4.4): the focus goes to the pick, no scroll.
         if pick.season == d.season {
             d.ep_focus = pick.index;
         }
+        self.log_pick(pick, now);
+    }
+
+    /// Log `play pick season=<n> episode=<n> id=<id> resume=<bool>` (id `-`: another season).
+    fn log_pick(&mut self, pick: Pick, now: Instant) {
+        let Some(d) = self.details.as_ref() else { return };
         let id = d.episodes.get(pick.index).filter(|_| pick.season == d.season).map_or("-".to_string(), |e| e.id.clone());
         let line = format!("play pick season={} episode={} id={id} resume={}", pick.season_no, pick.number, pick.resume);
         self.log(now, line);
@@ -2809,6 +2823,19 @@ mod tests {
         assert_eq!((p.season, p.index, p.number, p.resume), (0, 0, 1, false));
     }
 
+    /// DEF-EPISODE-ROW-STALE: the episode line shows the play button's episode (`d.pick`), with
+    /// the id `id`.
+    fn assert_pick_is_own(m: &Model, id: &str) {
+        let d = m.details.as_ref().unwrap();
+        let (p, e) = (d.pick.unwrap(), d.own_current.as_ref().unwrap());
+        assert!(p.auto);
+        assert_eq!((Some(p.season_no), Some(p.number)), (e.season, e.number));
+        assert_eq!(e.id, id);
+        if p.season == d.season {
+            assert_eq!(d.episodes[p.index].id, id);
+        }
+    }
+
     /// DEF-EPISODE-ROW-STALE (a): the current episode (season 1 episode 2) is watched: the episode
     /// line and the progress line show the next one, the play button's episode.
     #[test]
@@ -2821,7 +2848,7 @@ mod tests {
         assert!(watched(&d.episodes[1]));
         let p = d.pick.unwrap();
         assert_eq!((p.season, p.index, p.number, p.resume), (0, 2, 3, true));
-        assert_eq!(d.own_current.as_ref().map(|e| e.id.as_str()), Some("89203103"));
+        assert_pick_is_own(&m, "89203103");
         assert_eq!(m.details_episode().map(|e| e.0), Some("第 1 季第 3 集：第 3 集：細節 1-3".to_string()));
         let e = &d.episodes[2];
         assert_eq!(m.details_progress(), progress_line(e.bookmark_s, e.runtime_s));
@@ -2836,13 +2863,17 @@ mod tests {
         let cur = crate::catalog::EpisodeRef { id: "89203103".into(), season: Some(1) };
         let src = NoCurrent { f: &f, current: Some(cur) };
         let (mut m, t) = open_no_current(&f, &src, "89203");
-        assert_eq!(m.details.as_ref().unwrap().own_current.as_ref().map(|e| e.id.as_str()), Some("89203103"));
+        assert_pick_is_own(&m, "89203103");
         // The new read: episode 3 watched, episode 4 started (`episodes_done` then `settle_pick`).
         let d = m.details.as_mut().unwrap();
         d.episodes[2].bookmark_s = Some(2650);
         d.episodes[3].bookmark_s = Some(600);
         m.settle_pick(t);
         let d = m.details.as_ref().unwrap();
+        let p = d.pick.unwrap();
+        assert_eq!((p.season, p.index, p.number, p.resume), (0, 3, 4, true), "the play button follows");
+        assert_pick_is_own(&m, "89203104");
+        assert!(m.logs.iter().any(|l| l.contains("play pick season=1 episode=4 id=89203104 resume=true")));
         assert_eq!(d.own_current.as_ref().map(|e| (e.id.as_str(), e.bookmark_s)), Some(("89203104", Some(600))));
         assert_eq!(m.details_episode().map(|e| e.0), Some("第 1 季第 4 集：第 4 集：細節 1-4".to_string()));
         assert_eq!(m.details_progress(), progress_line(Some(600), Some(2700)));
@@ -2874,10 +2905,33 @@ mod tests {
         let d = m.details.as_ref().unwrap();
         let p = d.pick.unwrap();
         assert_eq!((d.season, p.season, p.index, p.number, p.resume), (1, 1, 0, 1, false));
-        assert_eq!(d.own_current.as_ref().map(|e| e.id.as_str()), Some("89203201"));
+        assert_pick_is_own(&m, "89203201");
         let want = "第 2 季第 1 集：第 1 集：細節 2-1".to_string();
         assert_eq!(m.details_episode().map(|e| e.0), Some(want));
         assert_eq!(m.details_progress(), None, "no bookmark yet");
+    }
+
+    /// DEF-EPISODE-ROW-STALE N1: back from a play only the details are read again; their current
+    /// episode moves from season 1 episode 3 to episode 4. With the episodes as loaded (no new
+    /// request), the play button and the episode line are episode 4.
+    #[test]
+    fn details_own_current_after_play() {
+        let f = fake();
+        let cur = |id: &str| crate::catalog::EpisodeRef { id: id.into(), season: Some(1) };
+        let src = NoCurrent { f: &f, current: Some(cur("89203103")) };
+        let (mut m, t) = open_no_current(&f, &src, "89203");
+        assert_pick_is_own(&m, "89203103");
+        m.after_play(t);
+        assert!(m.out.iter().all(|(j, _)| matches!(j, crate::browse::Job::Details(_))), "only the details: {:?}", m.out);
+        let src = NoCurrent { f: &f, current: Some(cur("89203104")) };
+        settle(&mut m, &src, t);
+        let d = m.details.as_ref().unwrap();
+        let p = d.pick.unwrap();
+        assert_eq!((p.season, p.index, p.number, p.resume), (0, 3, 4, false));
+        assert_pick_is_own(&m, "89203104");
+        assert_eq!(m.details_episode().map(|e| e.0), Some("第 1 季第 4 集：第 4 集：細節 1-4".to_string()));
+        assert_eq!(m.details_progress(), None, "episode 4 has no bookmark in the loaded episodes");
+        assert!(m.logs.iter().any(|l| l.contains("play pick season=1 episode=4 id=89203104 resume=false")));
     }
 
     /// REQ-UX-078, 012: the info lines and the right column; no data, no part (no space).

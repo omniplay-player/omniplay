@@ -12,7 +12,7 @@ Player names: omniplay, omniplay-rc and the compatibility shells nfview, nfview-
     (`nflease.py run --service disney`); a target of unknown service (a variable, `xargs ... play`, an
     unclear URL) is refused under every lease (DEF-HOOK-SVC).
   - window only (tools/headless.sh of the main tree needed): `--fake`, `play --fake`,
-    test-video, test-play, test-audio, test-subs-render.
+    test-video, test-play, test-audio, test-subs-render, test-hls.
   - nothing: help, login, catalog and the other commands.
 A player run after `tools/nflease.py run [--service S]` in the same simple command needs no lease
 of that service (no --service: netflix).
@@ -21,8 +21,9 @@ stricter result wins, so the parser is never wider than main was. mpv and deskto
 captures (spectacle, grim, import -window root) also need tools/headless.sh.
 Windows (DEF-WIN-HOOKS, `WINDOWS`): the lease rules are the same, also for `omniplay.exe` in any
 case and with `\\` or `/`. There is no headless display: a command that opens a window (also
-`mfprobe`, `test-hls`) runs only when the user has been idle for IDLE_SECS. PowerShell commands go
+`mfprobe`) runs only when the user has been idle for IDLE_SECS. PowerShell commands go
 to `ps_scan`, which refuses what it cannot read for sure.
+A CR (`\r\n` or alone) is a line break before any parsing (TD-HOOKS-PS-EDGE): PowerShell ends a statement there.
 Tests: python3 -I -B tools/hooks/test_display_guard.py"""
 import json
 import os
@@ -35,8 +36,8 @@ from pathlib import Path
 WINDOWS = sys.platform == "win32"
 IDLE_SECS = 300
 NAME = re.compile(r"(omniplay|nfview|nfplay)(-rc)?")
-GUI_TESTS = {"test-video", "test-play", "test-audio", "test-subs-render"}
-WIN_GUI = {"mfprobe", "test-hls"}  # also open a window; checked on Windows only
+GUI_TESTS = {"test-video", "test-play", "test-audio", "test-subs-render", "test-hls"}
+WIN_GUI = {"mfprobe"}  # also opens a window; checked on Windows only
 OTHER_GUI = re.compile(r"^(\S*/)?mpv\b|\bspectacle\b|^grim\b|import\s+-window\s+root")
 # First words of commands that only read, copy or inspect a player file (never run it).
 NO_EXEC = {"rg", "grep", "git", "cat", "sed", "less", "head", "tail", "echo", "printf", "ls", "wc", "awk", "jq",
@@ -435,6 +436,10 @@ def scan(cmd, depth=0):
             window, lease = window or w, lease | uncovered(l, under_lease(toks[:i]))
         if not strict and not no_exec(toks) and OTHER_GUI.search(" ".join(toks)):
             window = True
+        if not strict and first_word(toks) == "git":  # git is NO_EXEC, but a pager, alias or -c runs a command
+            rest = toks[[t.rsplit("/", 1)[-1] for t in toks].index("git") + 1:]
+            if git_runs(rest) and NAME.search(" ".join(git_args(rest))):
+                window, lease = True, lease | {ANY}
         inv = invocation(toks, strict)
         if inv:
             before = toks[:inv[2]]
@@ -482,6 +487,32 @@ PS_PLAIN = {"get-childitem", "gci", "ls", "dir", "get-item", "gi", "get-itemprop
             "measure-object", "format-table", "format-list", "out-string", "out-null", "tee-object", "join-path",
             "split-path", "stop-process", "spps", "kill", "taskkill", "write-output", "write-host", "echo", "rg",
             "grep", "findstr"}
+# git options whose value is text (a message, a search pattern): it may name a player (TD-HOOKS-PS-EDGE).
+GIT_TEXT = {"-m", "--message", "--grep", "--author", "-S", "-G", "-e"}
+# git words that run a command they are given (also -c / --config-env: alias.x=!cmd, core.pager).
+GIT_RUN = {"bisect", "foreach", "difftool", "mergetool", "filter-branch", "rebase", "-x", "--exec", "--ext-diff",
+           "-c", "--config-env"}
+PAGER_LONG = "--open-files-in-pager"
+
+
+def git_args(args):
+    """git's arguments without the text value of a GIT_TEXT option. A word that starts with - is no value:
+    -G, -e, -m, -S are also flags (`git grep -G -O<pager>`)."""
+    return [a for prev, a in zip(["", *args], args) if not (prev in GIT_TEXT and not a.startswith("-"))]
+
+
+def git_runs(args):
+    """True when git's arguments may run a command they are given (Linux `scan` and Windows `ps_harmless`):
+    GIT_RUN, an alias `!cmd`, --config-env, the pager option -O also in a group of short options (-iO<cmd>),
+    --open-files-in-pager and its abbreviations (--open, --op=<cmd>)."""
+    for a in git_args(args):
+        name = a.split("=", 1)[0]
+        if (a in GIT_RUN or a.startswith(("!", "--config-env")) or re.match(r"-[A-Za-z]*O", a)
+                or (len(name) >= 4 and PAGER_LONG.startswith(name))):
+            return True
+    return False
+
+
 CARGO_PLAIN = {"build", "b", "check", "c", "test", "t", "clippy", "fmt", "doc", "tree", "metadata"}
 SCRIPT_FILE = re.compile(r"\.(ps1|psm1|bat|cmd|vbs|js|sh|py)[. ]*$", re.I)
 QUOTES = str.maketrans("\u2018\u2019\u201a\u201b\u201c\u201d\u201e", chr(39) * 4 + chr(34) * 3)
@@ -660,9 +691,11 @@ def shell_text(words):
 
 def ps_mentions(cmd):
     """True when the line names a player anywhere (strings, brackets, comments), also in pieces
-    joined by quotes or a backtick (omni''play)."""
+    joined by quotes or a backtick (omni''play), or as the value of a short option (git grep -O<P>)."""
     text = cmd.translate(QUOTES)
-    return any(WIN_PLAYER.search(t) for t in (text, re.sub(r"[`'\"]", "", text)))
+    texts = (text, re.sub(r"[`'\"]", "", text))
+    glued = r"(?<![\w-])-[A-Za-z]*(?=omniplay|nfview|nfplay)"  # -O<P>, -lO<P>: the short options go
+    return any(WIN_PLAYER.search(u) for t in texts for u in (t, re.sub(glued, " ", t, flags=re.I)))
 
 
 def ps_plain(cmd):
@@ -741,10 +774,8 @@ def ps_harmless(words):
     if first.quoted or re.search(r"[\\/$*?]", first):
         return False
     base = first.lower().removesuffix(".exe")
-    bare = [a for a in args if not a.quoted]
-    if base == "git":
-        return not any(a in ("bisect", "foreach", "difftool", "mergetool", "filter-branch", "rebase", "-x", "--exec",
-                             "--ext-diff") or a.startswith(("!", "-O", "--open-files-in-pager")) for a in bare)
+    if base == "git":  # quoted words too (TD-HOOKS-PS-EDGE)
+        return not git_runs(args) and not any(a.quoted and ps_mentions(a) for a in git_args(args))
     if base == "gh":
         return args[:1] not in (["alias"], ["extension"])
     if base == "cargo":
@@ -876,6 +907,7 @@ def decide(cmd, cwd, root, tool="Bash"):
     """None (allow) or (kind, reason) with kind "lease" or "display". The stricter of the parser
     (`scan`) and main's old regex rules (`old_rules`, Netflix only). Windows: `win_scan`, and the
     idle rule in place of headless.sh."""
+    cmd = cmd.replace("\r\n", "\n").replace("\r", "\n")  # a CR alone ends a PowerShell statement too
     if WINDOWS:
         window, lease = win_scan(cmd, tool)
     else:
@@ -910,6 +942,10 @@ def decide(cmd, cwd, root, tool="Bash"):
         "它在私有的無頭 KWin 顯示上跑，仍用 GPU；聲音送到不出聲的 nfnull。不要截桌面的圖。")
 
 
+# On a hook error (TD-HOOKS-PS-EDGE, lead): refuse a command that may open a window or play, allow the rest.
+RISKY = re.compile(r"omniplay|nfview|nfplay|test-|mfprobe|headless", re.I)
+
+
 def main():
     sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
     from common import read_input, is_coordinator
@@ -917,12 +953,15 @@ def main():
     if is_coordinator(inp):
         return
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+    cmd = None
     try:
-        d = decide(inp.get("tool_input", {}).get("command", ""), inp.get("cwd", ""), root, inp.get("tool_name", "Bash"))
-    except Exception as e:
-        if not WINDOWS:
-            raise
-        d = "display", f"display_guard 檢查這個指令時出錯（{type(e).__name__}），先擋下。"  # a crash would allow it
+        cmd = inp.get("tool_input", {}).get("command", "")
+        d = decide(cmd, inp.get("cwd", ""), root, inp.get("tool_name", "Bash"))
+    except Exception as e:  # an exit code other than 0 and 2 would allow the command
+        if not RISKY.search(re.sub(r"[`'\"\\]", "", str(inp if cmd is None else cmd))):
+            return  # a hook error must not stop all work
+        print(f"display_guard：hook 內部錯誤，從嚴擋下（{type(e).__name__}）。", file=sys.stderr)
+        sys.exit(2)
     if d:
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                                  "permissionDecisionReason": d[1]}}, ensure_ascii=False))

@@ -1,17 +1,17 @@
 **版本：** 0.14.0
-**目標任務：** TD-WIN-TOOLFIX2 DEF-WHEEL-SLOW DEF-NF-PROFSW-PATH UX-MYLIST-NF UX-HOVERCARD-NF
+**目標任務：** TD-WIN-TOOLFIX2 UX-MYLIST-NF UX-HOVERCARD-NF
 **排除：** —
 
 ## v0.14.0 範圍
 
-- DEF-WHEEL-SLOW、DEF-NF-PROFSW-PATH（修正分支 `DEF-NF-PROFSW-PATH-redo`）：只為了讓 `tools/issue.py merge` 放行，列在上方「目標任務」行（platform `wt/lead-build/rc2-0130-platform-pm.md`，2026-12-24）。這 2 個是 0.13.0 的任務：合併到 main 後 pick 到 `release/v0.13.0`，出 v0.13.0-rc.2，不算 0.14.0 的內容。0.14.0 切線時不列入已切線表的任務欄，promote 也不檢查。
+- DEF-WHEEL-SLOW、DEF-NF-PROFSW-PATH（修正分支 `DEF-NF-PROFSW-PATH-redo`）：只為了讓 `tools/issue.py merge` 放行，列在上方「目標任務」行（platform `wt/lead-build/rc2-0130-platform-pm.md`，2026-12-24）。這 2 個是 0.13.0 的任務：合併到 main 後 pick 到 `release/v0.13.0`，出 v0.13.0-rc.2，不算 0.14.0 的內容。0.14.0 切線時不列入已切線表的任務欄，promote 也不檢查。 2026-12-24 2 個都已合併並隨 v0.13.0 出版，從目標任務行拿掉。
 - UX-MYLIST-NF（swe-244，#510，PR #513，決定 157）：Netflix 的我的清單加入與移出。2026-12-24 review PASS，列入目標任務。改執行檔。
 - UX-HOVERCARD-NF（design-245，#514，PR #517，決定 157）：Netflix 卡片展開照網頁版（`DetailModal`、類型、有進度的影集顯示目前集與進度）。2026-12-24 review PASS，列入目標任務。改執行檔。
 - TD-WIN-TOOLFIX2（home，#503，PR #507）：0.13.0 切線後 review PASS，2026-12-24 列入目標任務。只有工具與 CI。其他候補在切線前 review PASS 時列入目標任務。
 - 候補（0.13.0 切線前沒有 review PASS，改 0.14.0 候補）：DEF-EP-UNRELEASED（含 UX-STYLE-DETAIL 剩下的部分；決定 159 改等 NF-OBS-LINKS 的 E 節，集清單改用 GraphQL）。UX-HOME-REFRESH（等 NF-OBS-REFRESH 與 REQ）、UX-DETAIL-LINKS（等 NF-OBS-LINKS 與 REQ）、UX-DETAIL-ANIM（等 NF-OBS-LINKS 的 A 節與 REQ）。TD-ROLES-FILE-HARDEN（home，#503 win-lead 建議的第 1、2 項，2026-12-24 登錄；第 3 項 lead 決定不做）、TD-HOOK-REPO-NAME（#503 第 4 項，2026-12-24 改由本機 swe-246 做，#518，暫停中）、UX-KIND-LABEL-NF（2026-12-24 登錄，REQ-UX-004 sa 8dc2f7e4，排在 UX-HOVERCARD-NF 合併之後）。不擋切線。
 - Windows app（決定 160，home）：X1-WIN-UI-FAKE → X1-WIN-PLAY-TEST（0.14.0 候補）→ X1-windows-ui（X1-WIN-PLAY-TEST 合併後）→ X1-WIN-PKG（排最後）。TD-ROLES-FILE-HARDEN、TD-HOOK-REPO-NAME 排在 X1-WIN-UI-FAKE 之後。UX-MYLIST-NF 曾暫停，名額給 home；2026-12-24 恢復（swe-244 `--resume`）。切線前 review PASS 時列入目標任務。不擋切線。
 - X1 線：重做 X1-WIN-T1E（記到 PlayReady，#463）→ X1-WIN-T3P → X1-windows-play。實測任務不列版本。
-- 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.13.0 promote 再切。只有工具的版本不切，等至少 1 個改執行檔的任務列入目標任務。
+- 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.13.0 promote 再切。只有工具的版本不切，等至少 1 個改執行檔的任務列入目標任務。 2026-12-24 v0.13.0 已 promote。目標任務 3 個，UX-MYLIST-NF 改執行檔：TD-WIN-TOOLFIX2、UX-MYLIST-NF 已合併，等 UX-HOVERCARD-NF（PR #517）合併後切線。
 
 ## v0.13.0 範圍
 
@@ -150,7 +150,7 @@ Disney+ 集名列看完後換成下一集，使用說明的 Disney+ 進度，Win
 | 0.10.0 | `release/v0.10.0` @ main `0549f868` | DEF-EPISODE-ROW-STALE TD-USAGE-DSN-PROGRESS UX-WIN-CDM-ERROR X1-WIN-SL3000 | 正式版 `v0.10.0`（`0549f868`，同 v0.10.0-rc.1，2026-12-23），https://github.com/wusung/omniplay/releases/tag/v0.10.0。promote 檢查 4 個任務，都已判定 Done。驗收計畫 `handoff/RC-v0.10.0-pm.md` |
 | 0.11.0 | `release/v0.11.0` @ main `cb34ccc1` | TD-ISSUE-WINPATH DEF-WIN-HOOKS TD-HOOKS-PS-EDGE TD-NFLEASE-WIN X1-WIN-T3P-PROBE DEF-WIN-TEST-LOGO TD-ISSUE-UTF8 X1-WIN-T3P-ERRBODY TD-GITATTRIBUTES UX-DETAIL-WEBTEXT-NF DEF-TEST-PROGRESSBAR | 正式版 `v0.11.0`（`cb34ccc1`，同 v0.11.0-rc.1，2026-12-23），https://github.com/wusung/omniplay/releases/tag/v0.11.0。promote 檢查 11 個任務，都已判定 Done。驗收計畫 `handoff/RC-v0.11.0-pm.md` |
 | 0.12.0 | `release/v0.12.0` @ main `f0e67469` | TD-MERGE-DEBUG-TEST DEF-HOVERCARD-META | 正式版 `v0.12.0`（`f0e67469`，同 v0.12.0-rc.1，2026-12-23），https://github.com/wusung/omniplay/releases/tag/v0.12.0。promote 檢查 2 個任務，都已判定 Done。驗收計畫 `handoff/RC-v0.12.0-pm.md` |
-| 0.13.0 | `release/v0.13.0` @ main `e17f1cf9` | TD-AGENTTAB-CP950 TD-HOOKS-HOME-NOTIFY TD-WIN-CI-IMPL TD-WIN-TOOLFIX TD-ISSUE-VIEW-BODY DEF-NF-PROFSW-PATH DEF-RELOGIN-DETAIL DEF-WHEEL-SLOW | `v0.13.0-rc.1`（2026-12-24，報告 78269424，1132+30 passed），https://github.com/wusung/omniplay/releases/tag/v0.13.0-rc.1。promote 檢查本列 8 個任務。DEF-NF-PROFSW-PATH 在 rc.1 判定 Redo，修正 pick 到 release 分支後出 rc.2。DEF-WHEEL-SLOW 切線後 review PASS，pick 進 rc.2（pm，2026-12-24）。驗收計畫 `handoff/RC-v0.13.0-pm.md` `v0.13.0-rc.2`（2026-12-24，`release/v0.13.0` @ `0c4e0dbc`，pick DEF-WHEEL-SLOW 1b4f098f、DEF-NF-PROFSW-PATH ec48c62a，報告 af8feada，1140+30 passed），https://github.com/wusung/omniplay/releases/tag/v0.13.0-rc.2。 |
+| 0.13.0 | `release/v0.13.0` @ main `e17f1cf9` | TD-AGENTTAB-CP950 TD-HOOKS-HOME-NOTIFY TD-WIN-CI-IMPL TD-WIN-TOOLFIX TD-ISSUE-VIEW-BODY DEF-NF-PROFSW-PATH DEF-RELOGIN-DETAIL DEF-WHEEL-SLOW | 正式版 `v0.13.0`（`0c4e0dbc`，同 v0.13.0-rc.2，2026-12-24），https://github.com/wusung/omniplay/releases/tag/v0.13.0。rc.1 `e17f1cf9`（78269424）；rc.2 pick DEF-WHEEL-SLOW 1b4f098f、DEF-NF-PROFSW-PATH ec48c62a（af8feada）。promote 檢查 8 個任務，都已判定 Done。驗收計畫 `handoff/RC-v0.13.0-pm.md` |
 
 - promote 條件：rc 的每個任務都有寫明 `**版本：** <rc>` 的 qa 報告，backlog 狀態是 Done 或 Redo，changelog 有該版段落。main 上的 qa 報告不算。
 - promote 順序：`release.py` 要求舊版號線先出正式版。

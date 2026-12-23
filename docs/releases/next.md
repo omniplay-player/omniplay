@@ -195,7 +195,7 @@ Disney+ 集名列看完後換成下一集，使用說明的 Disney+ 進度，Win
 | 0.13.0 | `release/v0.13.0` @ main `e17f1cf9` | TD-AGENTTAB-CP950 TD-HOOKS-HOME-NOTIFY TD-WIN-CI-IMPL TD-WIN-TOOLFIX TD-ISSUE-VIEW-BODY DEF-NF-PROFSW-PATH DEF-RELOGIN-DETAIL DEF-WHEEL-SLOW | 正式版 `v0.13.0`（`0c4e0dbc`，同 v0.13.0-rc.2，2026-12-24），https://github.com/wusung/omniplay/releases/tag/v0.13.0。rc.1 `e17f1cf9`（78269424）；rc.2 pick DEF-WHEEL-SLOW 1b4f098f、DEF-NF-PROFSW-PATH ec48c62a（af8feada）。promote 檢查 8 個任務，都已判定 Done。驗收計畫 `handoff/RC-v0.13.0-pm.md` |
 | 0.14.0 | `release/v0.14.0` @ main `8c028fb5` | TD-WIN-TOOLFIX2 UX-MYLIST-NF UX-HOVERCARD-NF TD-HOOK-REPO-NAME | 正式版 `v0.14.0`（`8c028fb5`，同 v0.14.0-rc.1，2026-12-24），https://github.com/wusung/omniplay/releases/tag/v0.14.0。rc.1 報告 065a7ff5（1147+31 passed）。promote 檢查 4 個任務，都已判定 Done。驗收計畫 `handoff/RC-v0.14.0-pm.md` |
 | 0.15.0 | `release/v0.15.0` @ main `fc0977db` | UX-KIND-LABEL-NF | 正式版 `v0.15.0`（`fc0977db`，同 v0.15.0-rc.1，2026-12-24），https://github.com/wusung/omniplay/releases/tag/v0.15.0。rc.1 報告 9796953e（1148+31 passed）。promote 檢查 1 個任務，已判定 Done。驗收計畫 `handoff/RC-v0.15.0-pm.md` |
-| 0.16.0 | `release/v0.16.0` @ main `055ec553` | DEF-EP-UNRELEASED | `v0.16.0-rc.1`（2026-12-24，報告 919d3873，1158+31 passed），https://github.com/wusung/omniplay/releases/tag/v0.16.0-rc.1。promote 檢查本列 1 個任務。驗收計畫 `handoff/RC-v0.16.0-pm.md` |
+| 0.16.0 | `release/v0.16.0` @ main `055ec553` | DEF-EP-UNRELEASED | 正式版 `v0.16.0`（`055ec553`，同 v0.16.0-rc.1，2026-12-24），https://github.com/wusung/omniplay/releases/tag/v0.16.0。rc.1 報告 919d3873（1158+31 passed）。promote 檢查 1 個任務，已判定 Done。驗收計畫 `handoff/RC-v0.16.0-pm.md` |
 
 - promote 條件：rc 的每個任務都有寫明 `**版本：** <rc>` 的 qa 報告，backlog 狀態是 Done 或 Redo，changelog 有該版段落。main 上的 qa 報告不算。
 - promote 順序：`release.py` 要求舊版號線先出正式版。

@@ -563,11 +563,13 @@ mod tests {
         let (mut out, mut other) = (Vec::new(), false);
         for (k, events) in frames.into_iter().enumerate() {
             let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 720.0))), time: Some(k as f64 * 0.016), events, ..Default::default() };
-            let _ = ctx.run_ui(raw, |ui| {
+            let mut full = ctx.run_ui(raw, |ui| {
                 let r = ui.interact(bar, Id::unique("seek-bar"), Sense::click_and_drag());
                 out.push(seek_input(&r));
                 other |= ui.input(|i| other_button(&i.pointer));
             });
+            // No renderer here: drop the font atlas upload, or epaint's debug_assert panics.
+            full.textures_delta.clear();
         }
         (out, other)
     }

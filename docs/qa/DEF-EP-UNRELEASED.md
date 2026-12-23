@@ -5,7 +5,7 @@
 - **執行檔：** main `58b397c1` 用 `git archive` 取出後 build（32569904 bytes）。
 - **日期：** 2026-12-24
 - **版本：** v0.16.0-rc.1（`055ec553`）。`58b397c1` 與 `055ec553` 的 `src`、`tests` 相同。
-- **判定：** PASS（決定 166 的片尾位置除外，沒有驗證，見最後一節）。
+- **判定：** PASS。決定 166 的片尾位置在 v0.17.0-rc.1 實測（見「決定 166 實測」一節）。
 
 ## 方式（假資料）
 
@@ -45,7 +45,18 @@
   - 判定：PASS。
 - 3 次開詳細頁的執行都沒有 license 的行。
 
+## 決定 166 實測（2026-12-24 06:28，v0.17.0-rc.1）
+
+- 執行檔：`omniplay-rc`（v0.17.0-rc.1，`381227e2`）。`381227e2` 包含 `58b397c1`。
+- 方式：`tools/nflease.py run -- tools/headless.sh omniplay-rc browse`。在首頁「請繼續觀賞」選《德魯納酒店》（81205849），開詳細頁，按播放。播約 33 秒，按 Esc。
+- 播放的集：`play pick season=1 episode=1 id=81205851 resume=true`，`play start position id=81205851 start_s=2798 (bookmark)`。
+- 片尾位置：`[browse] t=14.282 credits id=81205851 source=falcor ms=449`，接著 `[ui] next: credits position 4417 s from the late read`。服務給的片尾位置是 4417 秒，等於這集的長度（4417 秒）。
+- 片頭位置：`[ui] skip intro: (none)`。這集沒有片頭位置，「跳過片頭」沒有出現。
+- 結束：`play end id=81205851 via=Esc license released report_ms=0 release_ms=481`。沒有 E123。
+- 書籤：播前 2798 秒，播後 2829 秒。
+- 判定：PASS。
+
 ## 沒有驗證的項目
 
-- 決定 166 的片尾位置（驗收計畫第 (4) 項）：片尾位置只在播放影集的「集」時讀取。這次的播放是電影（83162991，X1-WIN-T3P 的 E123 確認），log 沒有 `credits` 行，是預期的結果。只有單元測試 `late_credits_read`、`episode_credits_read_once` 通過（platform）。等 lead 指定 1 集再實測。
-- 集的片頭位置：PR #526 說明 GraphQL 路徑沒有片頭位置，「跳過片頭」可能不出現。電影這次是 `skip intro: (none)`，集沒有看。
+- 片尾位置在片尾之前的集：這次的集，服務給的片尾位置等於集的長度。片尾位置比長度短的集（「下一集」在片尾開始時出現）沒有實測。只有單元測試 `late_credits_read`、`episode_credits_read_once` 通過（platform）。
+- 第 1 次的播放是電影（83162991，X1-WIN-T3P 的 E123 確認），log 沒有 `credits` 行，是預期的結果。

@@ -759,6 +759,8 @@ impl Source for DisneyCatalog {
                     still: image(v, &["thumbnail", "tile"], "1.78", POSTER),
                     // **[不確定]** the episode's `visuals.description`, as for a title (UX-DETAILS).
                     synopsis: description(Some(v)),
+                    unreleased: false,
+                    avail_text: None,
                 })
             })
             .collect();

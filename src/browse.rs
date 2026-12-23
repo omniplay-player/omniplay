@@ -442,6 +442,9 @@ impl FakeSource {
                         intro_s: jrange(e, "intro_s"),
                         still: img(e, "still", 665, 375),
                         synopsis: e.get("synopsis").and_then(Value::as_str).map(str::to_string),
+                        // REQ-UX-071: `"unreleased": true`, and its text `"availability_text"`.
+                        unreleased: e.get("unreleased").and_then(Value::as_bool).unwrap_or(false),
+                        avail_text: Some(jstr(e, "availability_text")).filter(|s| !s.is_empty()),
                     })
                     .collect();
                 let season = Season { id: jid(s, "id").unwrap_or_else(|| "0".into()), number, short_name: jstr(s, "short_name"), episode_count: eps.len() as u32 };
@@ -2767,7 +2770,10 @@ impl Model {
                 let number = d.seasons[d.season].number;
                 let line = format!("page=episodes ready ms={} season={number} count={}", ms(now - d.ep_since), d.episodes.len());
                 let first = self.play_first.take_if(|(s, _, _)| *s == d.season);
+                // REQ-UX-071: the unreleased episodes of the season, once per read.
+                let unreleased = format!("episodes season={} unavailable={}", d.seasons[d.season].id, d.episodes.iter().filter(|e| e.unreleased).count());
                 self.log(now, line);
+                self.log(now, unreleased);
                 if let Some((_, ep, unattended)) = first {
                     self.request_play(Some(ep), now);
                     self.play_unattended = unattended;
@@ -3295,6 +3301,12 @@ impl Model {
                 self.log(now, "play: no episode to play yet");
                 return;
             };
+            // An unreleased episode does not play, no request, no change on the page (REQ-UX-071).
+            if e.unreleased {
+                let line = format!("episode unavailable id={}", e.id);
+                self.log(now, line);
+                return;
+            }
             let id = key(d.key.service, &e.id);
             if d.ep_focus != i {
                 d.ep_focus = i;
@@ -3363,7 +3375,7 @@ impl Model {
         let name = |i| details::season_name(d, i);
         Some(Episodes {
             season: name(d.season).unwrap_or_default(),
-            list: d.episodes.iter().map(|e| EpisodeItem { number: e.number, title: e.title.clone(), runtime_s: e.runtime_s }).collect(),
+            list: d.episodes.iter().map(|e| EpisodeItem { number: e.number, title: e.title.clone(), runtime_s: e.runtime_s, unreleased: e.unreleased_label() }).collect(),
             current,
             next_season: name(d.season + 1),
             credits_s: d.episodes[current].credits_offset_s,

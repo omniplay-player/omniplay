@@ -42,6 +42,9 @@ pub struct EpisodeItem {
     pub number: u32,
     pub title: String,
     pub runtime_s: Option<u32>,
+    /// Not playable yet (REQ-UX-071): the text where the length is (the service's, or 即將上線).
+    /// None: it can be played.
+    pub unreleased: Option<String>,
 }
 
 /// The episodes of the playing show (`ui::Config::episodes`).
@@ -63,10 +66,11 @@ pub struct Episodes {
 }
 
 impl Episodes {
-    /// The episode after the playing one, if any.
+    /// The episode after the playing one, if any. An unreleased one is no next episode: the
+    /// playing one is the last (REQ-UX-071).
     pub fn next(&self) -> Option<NextPick> {
         if self.current + 1 < self.list.len() {
-            Some(NextPick::Episode(self.current + 1))
+            self.list[self.current + 1].unreleased.is_none().then_some(NextPick::Episode(self.current + 1))
         } else {
             self.next_season.as_ref().map(|_| NextPick::NextSeason)
         }
@@ -445,6 +449,8 @@ impl Player {
                 if i == n.eps.current {
                     eprintln!("[ui] t={secs:.3} next: panel pick episode={} via={via} (playing; panel closed)", i + 1);
                     n.panel = None;
+                } else if n.eps.list.get(i).is_some_and(|e| e.unreleased.is_some()) {
+                    eprintln!("[ui] t={secs:.3} next: panel pick episode={} via={via} (not out yet; no change)", i + 1);
                 } else if i < n.eps.list.len() {
                     self.play_pick(NextPick::Episode(i), via, true);
                 }
@@ -588,7 +594,7 @@ fn draw_panel(ctx: &egui::Context, eps: &Episodes, mut hi: usize, scroll: bool, 
                     let mark = if i == eps.current { "（播放中）" } else { "" };
                     let p = ui.painter();
                     p.text(r.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, format!("{}　{}{mark}", e.number, e.title), FontId::proportional(FONT_EPISODE), Color32::WHITE);
-                    p.text(r.right_center() - Vec2::new(8.0, 0.0), Align2::RIGHT_CENTER, fmt_minutes(e.runtime_s), FontId::proportional(FONT_RUNTIME), DIM);
+                    p.text(r.right_center() - Vec2::new(8.0, 0.0), Align2::RIGHT_CENTER, e.unreleased.clone().unwrap_or_else(|| fmt_minutes(e.runtime_s)), FontId::proportional(FONT_RUNTIME), DIM);
                     if resp.clicked() {
                         act = Some(Act::Pick(i, "panel-click"));
                     }
@@ -659,7 +665,7 @@ mod tests {
     fn eps(n: usize, current: usize, next_season: bool) -> Episodes {
         Episodes {
             season: "第 1 季".into(),
-            list: (0..n).map(|i| EpisodeItem { number: i as u32 + 1, title: format!("第 {} 集", i + 1), runtime_s: Some(888) }).collect(),
+            list: (0..n).map(|i| EpisodeItem { number: i as u32 + 1, title: format!("第 {} 集", i + 1), runtime_s: Some(888), unreleased: None }).collect(),
             current,
             next_season: next_season.then(|| "第 2 季".into()),
             credits_s: Some(20),
@@ -674,6 +680,20 @@ mod tests {
         // Last episode of the season: the next season, else none (no button, no countdown).
         assert_eq!(eps(4, 3, true).next(), Some(NextPick::NextSeason));
         assert_eq!(eps(4, 3, false).next(), None);
+    }
+
+    /// REQ-UX-071: an unreleased next episode is no next episode: the playing one is the last
+    /// (no button, no countdown, `N` does nothing); the episode before it still has one.
+    #[test]
+    fn unreleased_next_is_last() {
+        let mut e = eps(4, 1, true);
+        e.list[2].unreleased = Some("即將上線".into());
+        e.list[3].unreleased = Some("即將上線".into());
+        assert_eq!(e.next(), None, "episode 3 is not out; the next season does not count");
+        e.current = 0;
+        assert_eq!(e.next(), Some(NextPick::Episode(1)));
+        e.current = 3;
+        assert_eq!(e.next(), Some(NextPick::NextSeason), "the last of the list: as before");
     }
 
     #[test]

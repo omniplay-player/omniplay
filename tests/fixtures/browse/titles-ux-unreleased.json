@@ -1,0 +1,10 @@
+{"titles": [
+{"id": 89951, "kind": "show", "title": "未上線測試影集", "synopsis": "虛構的測試影集，第 5、6 集還沒上線，用來檢查還沒上線的集（DEF-EP-UNRELEASED，REQ-UX-071）。第 5 集的進度指向還沒上線的集。", "year": 2026, "maturity": "普遍級", "runtime_s": null, "poster": "posters/p06.png", "backdrop": "backdrops/b0.png", "seasons": [{"id": 89961, "number": 1, "short_name": "第 1 季", "episodes": [
+{"id": 89950101, "number": 1, "title": "未上線測試 1-1", "runtime_s": 888, "credits_offset_s": 20, "still": "posters/p01.png", "synopsis": "虛構的第 1 集簡介。"},
+{"id": 89950102, "number": 2, "title": "未上線測試 1-2", "runtime_s": 888, "credits_offset_s": 20, "still": "posters/p02.png", "synopsis": "虛構的第 2 集簡介。"},
+{"id": 89950103, "number": 3, "title": "未上線測試 1-3", "runtime_s": 888, "credits_offset_s": 20, "still": "posters/p03.png", "synopsis": "虛構的第 3 集簡介。"},
+{"id": 89950104, "number": 4, "title": "未上線測試 1-4", "runtime_s": 888, "credits_offset_s": 20, "still": "posters/p04.png", "synopsis": "虛構的第 4 集簡介。"},
+{"id": 89950105, "number": 5, "title": "未上線測試 1-5", "runtime_s": 888, "bookmark_s": 300, "still": "posters/p05.png", "synopsis": "這段簡介不顯示。", "unreleased": true, "availability_text": "於 12 月 31 日上線"},
+{"id": 89950106, "number": 6, "title": "未上線測試 1-6", "runtime_s": 888, "still": "posters/p06.png", "synopsis": "這段簡介不顯示。", "unreleased": true}
+]}]}
+]}

@@ -371,7 +371,24 @@ pub struct Episode {
     pub still: Option<Image>,
     /// Synopsis of the episode (UX-DETAILS, REQ-UX-013). None: the service gave none.
     pub synopsis: Option<String>,
+    /// Listed, but not playable yet (REQ-UX-071): the service says not available or not playable.
+    /// False when the service gives no availability.
+    pub unreleased: bool,
+    /// The text of the service for the release (`availabilityDateMessaging`), only for an
+    /// unreleased episode. None: none given.
+    pub avail_text: Option<String>,
 }
+
+impl Episode {
+    /// What the line of an unreleased episode shows in the place of the length (REQ-UX-071):
+    /// the service's text, else "即將上線". None: the episode can be played.
+    pub fn unreleased_label(&self) -> Option<String> {
+        self.unreleased.then(|| self.avail_text.clone().unwrap_or_else(|| UNRELEASED_TEXT.to_string()))
+    }
+}
+
+/// The text of an unreleased episode that has no text from the service (REQ-UX-071).
+pub const UNRELEASED_TEXT: &str = "即將上線";
 
 /// The 3 values of Falcor `videos.<id>.postplay` that omniplay keeps (DEF-NEXT-START-POS,
 /// REQ-UX-036, `docs/catalog/api.md` 2.9). The other fields of the answer are not kept.
@@ -1250,36 +1267,30 @@ impl Catalog {
         Ok(d)
     }
 
+    /// The seasons of show `show_id` (REQ-UX-071, lead decision 163 item 1): one GraphQL
+    /// `PreviewModalEpisodeSelector`. `seasonCount` is the season count of the cached details
+    /// (`SEASON_COUNT_FALLBACK` without them). Cached by show.
     pub fn seasons(&self, show_id: u64) -> Res<Vec<Season>> {
-        let epoch = {
+        let (epoch, count) = {
             let st = self.lock();
             if let Some(c) = st.seasons.get(&show_id).filter(|c| self.fresh(c.at, TTL_DETAILS)) {
                 return Ok(c.value.clone());
             }
-            st.profile_epoch
+            (st.profile_epoch, st.details.get(&show_id).and_then(|c| c.value.season_count).filter(|&n| n > 0).unwrap_or(SEASON_COUNT_FALLBACK))
         };
-        let paths = [json!(["videos", show_id, "seasonList", {"from": 0, "to": PAGE - 1}, "summary"])];
-        let g = self.path_request("seasons", &paths)?;
-        let list = get_path(&g, &["videos", &show_id.to_string(), "seasonList"]);
-        let mut out = Vec::new();
-        for (i, node) in list.map(|l| list_refs(&g, l)).unwrap_or_default().into_iter().enumerate() {
-            let Some(sum) = field(&g, node, "summary") else { continue };
-            let Some(id) = num(sum.get("id")) else { continue };
-            let short_name = sum.get("shortName").and_then(Value::as_str).unwrap_or_default().to_string();
-            let digits: String = short_name.chars().skip_while(|c| !c.is_ascii_digit()).take_while(char::is_ascii_digit).collect();
-            out.push(Season {
-                id: id.to_string(),
-                number: digits.parse().unwrap_or(i as u32 + 1),
-                short_name,
-                episode_count: secs(sum.get("length")).unwrap_or(0),
-            });
-        }
+        let text = self.persisted("seasons", SEASONS_OPERATION, &seasons_body(show_id, count))?;
+        let out = parse_seasons(&text)?;
         self.store(epoch, |st, at| {
             st.seasons.insert(show_id, Cached { at, value: out.clone() });
         });
         Ok(out)
     }
 
+    /// The episodes of season `season_id` (REQ-UX-071, lead decision 163 item 1): from 0, one
+    /// GraphQL `PreviewModalEpisodeSelectorSeasonEpisodes` (30 episodes, one page). When its
+    /// `hasNextPage` is true the season is read with the Falcor paths (`episodes_falcor`), from 0
+    /// and on, and one line `[catalog] episodes season=<id> fallback=falcor` is logged. Cached by
+    /// season and start (a season switch sends one request).
     pub fn episodes(&self, season_id: u64, from: u32) -> Res<Page<Episode>> {
         let epoch = {
             let st = self.lock();
@@ -1288,6 +1299,27 @@ impl Catalog {
             }
             st.profile_epoch
         };
+        let page = if from == 0 {
+            let text = self.persisted("episodes", EPISODES_OPERATION, &episodes_body(season_id))?;
+            let (items, has_next) = parse_season_episodes(&text)?;
+            if has_next {
+                (self.log)(&format!("[catalog] episodes season={season_id} fallback=falcor"));
+                self.episodes_falcor(season_id, 0)?
+            } else {
+                Page { items, next: None }
+            }
+        } else {
+            self.episodes_falcor(season_id, from)?
+        };
+        self.store(epoch, |st, at| {
+            st.episodes.insert((season_id, from), Cached { at, value: page.clone() });
+        });
+        Ok(page)
+    }
+
+    /// One page of the episodes of a season with the Falcor paths (the way of a season with more
+    /// than 30 episodes, REQ-UX-071). The episodes have no availability: all can be played.
+    fn episodes_falcor(&self, season_id: u64, from: u32) -> Res<Page<Episode>> {
         let Some(to) = from.checked_add(PAGE - 1) else { return Ok(Page { items: Vec::new(), next: None }) };
         let range = json!({"from": from, "to": to});
         let paths = [
@@ -1314,13 +1346,11 @@ impl Catalog {
                 intro_s: None,
                 still: image(&g, v, "interestingMoment", POSTER),
                 synopsis: Some(str_field(&g, v, "synopsis")).filter(|s| !s.is_empty()),
+                unreleased: false,
+                avail_text: None,
             });
         }
-        let page = Page { items, next: if count >= PAGE as usize { from.checked_add(PAGE) } else { None } };
-        self.store(epoch, |st, at| {
-            st.episodes.insert((season_id, from), Cached { at, value: page.clone() });
-        });
-        Ok(page)
+        Ok(Page { items, next: if count >= PAGE as usize { from.checked_add(PAGE) } else { None } })
     }
 
     /// The current episode of each show of `ids` (UX-CARD, lead decision 112): one request,
@@ -1876,7 +1906,8 @@ fn list_entries<'a>(graph: &'a Value, list: &'a Value) -> Vec<(usize, &'a Value)
     out
 }
 
-/// The resolved values of a list (see `list_entries`).
+/// The resolved values of a list (see `list_entries`). Only the tests use it.
+#[cfg(test)]
 fn list_refs<'a>(graph: &'a Value, list: &'a Value) -> Vec<&'a Value> {
     list_entries(graph, list).into_iter().filter_map(|(_, v)| resolve(graph, v)).collect()
 }
@@ -2043,6 +2074,141 @@ pub(crate) fn title_group_body(ids: &[String]) -> String {
         "extensions": {"persistedQuery": {"id": TITLE_GROUP_ID, "version": TITLE_GROUP_VERSION}}
     })
     .to_string()
+}
+
+/// GraphQL operation of the season list of a show (REQ-UX-071, lead decision 163 item 1,
+/// docs/qa/NF-OBS-LINKS.md E1).
+pub(crate) const SEASONS_OPERATION: &str = "PreviewModalEpisodeSelector";
+/// Persisted query of `PreviewModalEpisodeSelector`: a constant of the web UI seen 2026-12-23
+/// (NF-OBS-LINKS E1). A new web UI build can drop it; the season list then fails to load.
+pub(crate) const SEASONS_ID: &str = "dbc3b274-d4f9-4811-aaf1-d082d3b936f2";
+/// GraphQL operation of the episodes of one season (NF-OBS-LINKS E1).
+pub(crate) const EPISODES_OPERATION: &str = "PreviewModalEpisodeSelectorSeasonEpisodes";
+/// Persisted query of `PreviewModalEpisodeSelectorSeasonEpisodes` (NF-OBS-LINKS E1).
+pub(crate) const EPISODES_ID: &str = "e2e58ffc-c4f1-47be-b7ab-2a9ae631d235";
+pub(crate) const EPISODES_VERSION: u32 = 102;
+/// `count` of the episode request: the web UI's page size (NF-OBS-LINKS E1).
+const EPISODES_COUNT: u32 = 30;
+/// `seasonCount` when the details of the show are not cached (so their season count is not
+/// known): more than any show has, the request lists the seasons that exist.
+const SEASON_COUNT_FALLBACK: u32 = 50;
+
+/// JSON body of a `PreviewModalEpisodeSelector` request: the 2 `variables` keys of the web UI
+/// (NF-OBS-LINKS E1), both numbers.
+pub(crate) fn seasons_body(show_id: u64, season_count: u32) -> String {
+    json!({
+        "operationName": SEASONS_OPERATION,
+        "variables": {"showId": show_id, "seasonCount": season_count},
+        "extensions": {"persistedQuery": {"id": SEASONS_ID, "version": EPISODES_VERSION}}
+    })
+    .to_string()
+}
+
+/// JSON body of a `PreviewModalEpisodeSelectorSeasonEpisodes` request: the 7 `variables` keys of
+/// the web UI (NF-OBS-LINKS E1). `opaqueImageFormat` is JPG, not the web UI's WEBP: the picture
+/// decoder has no WEBP (as `similars_body`).
+pub(crate) fn episodes_body(season_id: u64) -> String {
+    json!({
+        "operationName": EPISODES_OPERATION,
+        "variables": {
+            "seasonId": season_id,
+            "count": EPISODES_COUNT,
+            "enableEntityCapabilityStates": false,
+            "provideCanonicalEntityView": true,
+            "includeEntitlementLock": true,
+            "opaqueImageFormat": "JPG",
+            "artworkContext": {}
+        },
+        "extensions": {"persistedQuery": {"id": EPISODES_ID, "version": EPISODES_VERSION}}
+    })
+    .to_string()
+}
+
+/// The `data.videos[0]` node of a GraphQL answer; errors are an `Api` error, a missing node a
+/// `Parse` error. `what`: the request name for the messages (no body text in them).
+fn gql_video(what: &str, text: &str) -> Res<Value> {
+    let v: Value = serde_json::from_str(text).map_err(|_| CatalogError::Parse(format!("{what}: GraphQL answer is not JSON")))?;
+    if v.get("errors").and_then(Value::as_array).is_some_and(|e| !e.is_empty()) {
+        return Err(CatalogError::Api(format!("{what}: GraphQL error")));
+    }
+    v.pointer("/data/videos/0").filter(|n| n.is_object()).cloned().ok_or_else(|| CatalogError::Parse(format!("{what}: no data.videos[0]")))
+}
+
+/// The seasons of a `PreviewModalEpisodeSelector` answer: `data.videos[0].seasons.edges[].node`
+/// with `videoId`, `title` (the name, "第 N 季") and `episodes.totalCount`. The number is the
+/// first number of the name, else the position (as the Falcor `shortName` was read).
+pub(crate) fn parse_seasons(text: &str) -> Res<Vec<Season>> {
+    let video = gql_video("seasons", text)?;
+    let edges = video.pointer("/seasons/edges").and_then(Value::as_array).ok_or_else(|| CatalogError::Parse("seasons: no seasons.edges".into()))?;
+    let mut out = Vec::new();
+    for (i, edge) in edges.iter().enumerate() {
+        let Some(node) = edge.get("node") else { continue };
+        let Some(id) = num(node.get("videoId")) else { continue };
+        let short_name = node.get("title").and_then(Value::as_str).unwrap_or_default().to_string();
+        let digits: String = short_name.chars().skip_while(|c| !c.is_ascii_digit()).take_while(char::is_ascii_digit).collect();
+        out.push(Season {
+            id: id.to_string(),
+            number: digits.parse().unwrap_or(i as u32 + 1),
+            short_name,
+            episode_count: secs(node.pointer("/episodes/totalCount")).unwrap_or(0),
+        });
+    }
+    Ok(out)
+}
+
+/// The text of `availabilityDateMessaging` (REQ-UX-071): the type is not sure (text in item 12e of
+/// NF-OBS-12E16, an object in NF-OBS-LINKS E). Text: itself; an object: its `text`, `message`,
+/// `messaging`, `value` or `label` string, else its first string. Empty: None.
+fn availability_text(v: Option<&Value>) -> Option<String> {
+    let v = v?;
+    let text = match v {
+        Value::String(s) => Some(s.as_str()),
+        Value::Object(o) => ["text", "message", "messaging", "value", "label"]
+            .iter()
+            .find_map(|k| o.get(*k).and_then(Value::as_str))
+            .or_else(|| o.values().find_map(Value::as_str)),
+        _ => None,
+    };
+    text.map(str::trim).filter(|t| !t.is_empty()).map(str::to_string)
+}
+
+/// The episodes of a `PreviewModalEpisodeSelectorSeasonEpisodes` answer
+/// (`data.videos[0].episodes.edges[].node`, NF-OBS-LINKS E2) and its `pageInfo.hasNextPage`.
+/// An episode is playable when `isAvailable` and `isPlayable` are both true; a missing value
+/// counts as true (the service gave no state). No `creditsOffset` and no intro in this answer.
+pub(crate) fn parse_season_episodes(text: &str) -> Res<(Vec<Episode>, bool)> {
+    let video = gql_video("episodes", text)?;
+    let edges = video.pointer("/episodes/edges").and_then(Value::as_array).ok_or_else(|| CatalogError::Parse("episodes: no episodes.edges".into()))?;
+    let season = secs(video.get("number")).unwrap_or(0);
+    let has_next = video.pointer("/episodes/pageInfo/hasNextPage").and_then(Value::as_bool).unwrap_or(false);
+    let text_of = |x: Option<&Value>| x.and_then(|x| x.as_str().or_else(|| x.get("text").and_then(Value::as_str))).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let mut items = Vec::new();
+    for edge in edges {
+        let Some(node) = edge.get("node") else { continue };
+        let Some(id) = num(node.get("videoId")) else { continue };
+        let flag = |k: &str| node.get(k).and_then(Value::as_bool).unwrap_or(true);
+        let unreleased = !(flag("isAvailable") && flag("isPlayable"));
+        let still = node.get("artwork").and_then(|a| {
+            let url = a.get("url").and_then(Value::as_str).filter(|u| u.starts_with("https://"))?;
+            let dim = |k: &str, d: u32| a.get(k).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).unwrap_or(d);
+            Some(Image { url: url.to_string(), width: dim("width", POSTER.1), height: dim("height", POSTER.2) })
+        });
+        items.push(Episode {
+            id: id.to_string(),
+            season,
+            number: secs(node.get("number")).unwrap_or(0),
+            title: text_of(node.get("title")).unwrap_or_default(),
+            runtime_s: secs(node.get("runtimeSec")).filter(|&n| n > 0),
+            bookmark_s: secs(node.pointer("/bookmark/position")),
+            credits_offset_s: None,
+            intro_s: None,
+            still,
+            synopsis: text_of(node.get("contextualSynopsis")),
+            unreleased,
+            avail_text: if unreleased { availability_text(node.get("availabilityDateMessaging")) } else { None },
+        });
+    }
+    Ok((items, has_next))
 }
 
 /// GraphQL operation that adds a title to my list (UX-MYLIST-NF, docs/qa/NF-OBS-12E16.md item 16).
@@ -4253,21 +4419,133 @@ mod tests {
         assert!(t2.cat.current(&[5]).is_err());
     }
 
+    /// The answer of `PreviewModalEpisodeSelector` for the tests (NF-OBS-LINKS E2).
+    fn seasons_answer() -> String {
+        json!({"data": {"videos": [{"seasons": {"edges": [
+            {"node": {"videoId": 22222221, "title": "第 1 季", "episodes": {"totalCount": 8}}},
+            {"node": {"videoId": 22222222, "title": "特別篇", "episodes": {"totalCount": 10}}},
+            {"node": {"title": "no id"}}
+        ], "pageInfo": {"hasNextPage": false}}}]}})
+        .to_string()
+    }
+
+    /// The answer of `PreviewModalEpisodeSelectorSeasonEpisodes`: episode 1 can be played with a
+    /// bookmark, 2 is not out (text), 3 is not out (object text), 4 is not out (no text).
+    fn episodes_answer(has_next: bool) -> String {
+        let ep = |id: u64, n: u32, avail: bool, msg: Value| {
+            json!({"node": {"__typename": "Episode", "videoId": id, "number": n, "title": format!("Ep {n}"), "runtimeSec": 3000, "displayRuntimeSec": if avail { 3000 } else { 0 },
+                "artwork": {"url": "https://example.invalid/s.jpg", "width": 640, "height": 360},
+                "contextualSynopsis": {"text": format!("簡介 {n}")},
+                "bookmark": if n == 1 { json!({"position": 600}) } else { Value::Null },
+                "isAvailable": avail, "isPlayable": avail, "availabilityDateMessaging": msg}})
+        };
+        json!({"data": {"videos": [{"number": 1, "episodes": {"edges": [
+            ep(22222301, 1, true, Value::Null),
+            ep(22222302, 2, false, json!("於12月31日上線")),
+            ep(22222303, 3, false, json!({"text": "於1月7日上線", "other": 1})),
+            ep(22222304, 4, false, Value::Null),
+        ], "pageInfo": {"hasNextPage": has_next, "endCursor": "x"}}}]}})
+        .to_string()
+    }
+
+    /// REQ-UX-071, lead decision 163 item 1: the season list and the episode list are 2 GraphQL
+    /// requests with the persisted queries and `variables` keys of the web UI (NF-OBS-LINKS E1),
+    /// no Falcor request, one request per season (cache), and the availability of each episode.
     #[test]
-    fn seasons_and_episodes() {
-        let t = fake(|p| {
-            if p[0][0] == "videos" {
-                assert_eq!(p[0], json!(["videos", 22222220, "seasonList", {"from": 0, "to": 44}, "summary"]));
-                ok(json!({
-                    "videos": {"22222220": {"seasonList": {
-                        "0": rf(json!(["seasons", "22222221"])),
-                        "1": rf(json!(["seasons", "22222222"])),
-                        "2": {"$type": "sentinel"}}}},
-                    "seasons": {
-                        "22222221": {"summary": atom(json!({"id": 22222221, "shortName": "第 1 季", "length": 8}))},
-                        "22222222": {"summary": atom(json!({"id": 22222222, "shortName": "S2", "length": 10}))}}
-                }))
-            } else {
+    fn seasons_and_episodes_graphql() {
+        let t = fake_gql(
+            |b, h| {
+                let mut bk: Vec<&str> = b.as_object().unwrap().keys().map(String::as_str).collect();
+                bk.sort_unstable();
+                assert_eq!(bk, ["extensions", "operationName", "variables"]);
+                let mut keys: Vec<&str> = b["variables"].as_object().unwrap().keys().map(String::as_str).collect();
+                keys.sort_unstable();
+                assert!(h.iter().any(|(k, v)| *k == "x-netflix.context.operation-name" && v == b["operationName"].as_str().unwrap()));
+                match b["operationName"].as_str().unwrap() {
+                    "PreviewModalEpisodeSelector" => {
+                        assert_eq!(b["extensions"]["persistedQuery"], json!({"id": "dbc3b274-d4f9-4811-aaf1-d082d3b936f2", "version": 102}));
+                        assert_eq!(keys, ["seasonCount", "showId"]);
+                        assert_eq!(b["variables"]["showId"], json!(22222220));
+                        assert!(b["variables"]["seasonCount"].is_u64());
+                        Ok((200, seasons_answer()))
+                    }
+                    "PreviewModalEpisodeSelectorSeasonEpisodes" => {
+                        assert_eq!(b["extensions"]["persistedQuery"], json!({"id": "e2e58ffc-c4f1-47be-b7ab-2a9ae631d235", "version": 102}));
+                        assert_eq!(keys, ["artworkContext", "count", "enableEntityCapabilityStates", "includeEntitlementLock", "opaqueImageFormat", "provideCanonicalEntityView", "seasonId"]);
+                        assert_eq!(b["variables"]["seasonId"], json!(22222221));
+                        assert_eq!((&b["variables"]["count"], &b["variables"]["artworkContext"]), (&json!(30), &json!({})));
+                        assert_eq!((&b["variables"]["enableEntityCapabilityStates"], &b["variables"]["provideCanonicalEntityView"], &b["variables"]["includeEntitlementLock"]), (&json!(false), &json!(true), &json!(true)));
+                        Ok((200, episodes_answer(false)))
+                    }
+                    op => panic!("unexpected operation {op}"),
+                }
+            },
+            |p| panic!("no Falcor request: {p:?}"),
+        );
+        let s = t.cat.seasons(22222220).unwrap();
+        assert_eq!(
+            s,
+            vec![
+                Season { id: "22222221".into(), number: 1, short_name: "第 1 季".into(), episode_count: 8 },
+                Season { id: "22222222".into(), number: 2, short_name: "特別篇".into(), episode_count: 10 },
+            ]
+        );
+        let e = t.cat.episodes(22222221, 0).unwrap();
+        assert_eq!(e.next, None);
+        assert_eq!(
+            e.items[0],
+            Episode {
+                id: "22222301".into(),
+                season: 1,
+                number: 1,
+                title: "Ep 1".into(),
+                runtime_s: Some(3000),
+                bookmark_s: Some(600),
+                credits_offset_s: None,
+                intro_s: None,
+                still: Some(Image { url: "https://example.invalid/s.jpg".into(), width: 640, height: 360 }),
+                synopsis: Some("簡介 1".into()),
+                unreleased: false,
+                avail_text: None,
+            }
+        );
+        let got: Vec<(bool, Option<String>, Option<String>)> = e.items.iter().map(|x| (x.unreleased, x.avail_text.clone(), x.unreleased_label())).collect();
+        assert_eq!(
+            got,
+            [
+                (false, None, None),
+                (true, Some("於12月31日上線".into()), Some("於12月31日上線".into())),
+                (true, Some("於1月7日上線".into()), Some("於1月7日上線".into())),
+                (true, None, Some("即將上線".into())),
+            ]
+        );
+        assert_eq!(t.posts(), 2, "one request for the seasons, one for the season");
+        // The cache: the same season and show again send nothing.
+        t.cat.seasons(22222220).unwrap();
+        t.cat.episodes(22222221, 0).unwrap();
+        assert_eq!(t.posts(), 2);
+        assert!(!t.logs.lock().unwrap().iter().any(|l| l.contains("fallback")));
+    }
+
+    /// REQ-UX-071: `seasonCount` is the season count of the cached details of the show.
+    #[test]
+    fn seasons_body_keys() {
+        let b: Value = serde_json::from_str(&seasons_body(81000001, 8)).unwrap();
+        assert_eq!(b["variables"], json!({"showId": 81000001u64, "seasonCount": 8}));
+        let b: Value = serde_json::from_str(&episodes_body(81000002)).unwrap();
+        assert_eq!(b["variables"]["seasonId"], json!(81000002u64));
+    }
+
+    /// REQ-UX-071 (8): `hasNextPage` true: the season is read with the Falcor paths (from 0, and
+    /// the next pages), one log line `fallback=falcor`, the list shows as before.
+    #[test]
+    fn episodes_fall_back_to_falcor() {
+        let t = fake_gql(
+            |b, _| {
+                assert_eq!(b["operationName"], "PreviewModalEpisodeSelectorSeasonEpisodes");
+                Ok((200, episodes_answer(true)))
+            },
+            |p| {
                 assert_eq!(p[0], json!(["seasons", 22222221, "episodes", {"from": 0, "to": 44}, EPISODE_FIELDS]));
                 assert_eq!(p[1], json!(["seasons", 22222221, "episodes", {"from": 0, "to": 44}, "interestingMoment", "_665x375", "jpg"]));
                 ok(json!({
@@ -4279,15 +4557,7 @@ mod tests {
                         "22222302": {"title": atom(json!("Two")), "summary": atom(json!({"id": 22222302, "type": "episode", "season": 1, "episode": 2})),
                                      "runtime": atom(json!(3100)), "bookmarkPosition": atom(json!(-1))}}
                 }))
-            }
-        });
-        let s = t.cat.seasons(22222220).unwrap();
-        assert_eq!(
-            s,
-            vec![
-                Season { id: "22222221".into(), number: 1, short_name: "第 1 季".into(), episode_count: 8 },
-                Season { id: "22222222".into(), number: 2, short_name: "S2".into(), episode_count: 10 },
-            ]
+            },
         );
         let e = t.cat.episodes(22222221, 0).unwrap();
         assert_eq!(e.next, None);
@@ -4304,10 +4574,29 @@ mod tests {
                 intro_s: None,
                 still: Some(Image { url: "https://example.invalid/s.jpg".into(), width: 665, height: 375 }),
                 synopsis: Some("第 1 集簡介".into()),
+                unreleased: false,
+                avail_text: None,
             }
         );
         assert_eq!(e.items[1].synopsis, None, "no synopsis: None");
         assert_eq!((e.items[1].number, e.items[1].bookmark_s, e.items[1].credits_offset_s, e.items[1].still.clone()), (2, None, None, None));
+        assert_eq!(t.logs.lock().unwrap().iter().filter(|l| l.contains("episodes season=22222221 fallback=falcor")).count(), 1);
+        assert_eq!(t.posts(), 2);
+        t.cat.episodes(22222221, 0).unwrap();
+        assert_eq!(t.posts(), 2, "cached");
+    }
+
+    /// REQ-UX-071: an answer with an error, no node, or no state: errors for the first two; no
+    /// `isAvailable` and `isPlayable` is a playable episode.
+    #[test]
+    fn episodes_parse_edges() {
+        assert!(parse_season_episodes("not json").is_err());
+        assert!(parse_season_episodes(r#"{"errors":[{"message":"x"}],"data":null}"#).is_err());
+        assert!(parse_season_episodes(r#"{"data":{"videos":[]}}"#).is_err());
+        assert!(parse_seasons(r#"{"data":{"videos":[{}]}}"#).is_err());
+        let (items, next) = parse_season_episodes(r#"{"data":{"videos":[{"episodes":{"edges":[{"node":{"videoId":5,"number":1,"title":"t"}},{"node":{"videoId":6,"isAvailable":true,"isPlayable":false}}]}}]}}"#).unwrap();
+        assert!(!next);
+        assert_eq!(items.iter().map(|e| e.unreleased).collect::<Vec<_>>(), [false, true]);
     }
 
     /// UX-DETAIL-SIMILAR (issue #414 AC 1): the `VideoDetailsModalSimilars` request (operation,

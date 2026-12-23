@@ -2,6 +2,51 @@
 
 各版本的變更紀錄。每一版的段落在出版正式版前由 pm 寫入，格式見 `docs/workflow/release.md`。
 
+## v0.8.0
+
+詳細頁上方的大圖加高，鍵盤可以操作整個詳細頁。Disney+ 讀回觀看進度，詳細頁有預告。滾輪慣性中可以點選。第 1 版 Windows 建置。
+
+### 詳細頁
+
+- 大圖加高，片名、進度、按鈕疊在圖上。關閉鍵改成圓形 X（UX-DETAIL-HERO）。
+- 鍵盤焦點框改成白色實線，粗 2，圓角跟著按鈕形狀（UX-DETAIL-FOCUS）。
+- 類似影片卡片、選集卡片與季選單可以只用鍵盤操作。焦點移到看不到的卡片時，頁面會捲動（UX-DETAIL-KEYNAV）。
+
+### 選片畫面
+
+- 滾輪慣性還沒停時，按下不移動就放開算點擊：停止捲動，並開詳細頁或按下按鈕。拖曳與觸控板的慣性仍只停止捲動（DEF-FLING-CLICK）。
+
+### Disney+
+
+- 讀回觀看進度：播放鍵顯示「接續播放」並從書籤開始播放，首頁「繼續觀看」卡片有進度條（DSN-PROGRESS-READ）。
+- 詳細頁有預告區塊（UX-TRAILER-DSN）。
+
+### 播放租約
+
+- `nflease.py run --service S` 時，omniplay 拒絕播放其他服務，印 `[play] refused`，不送 license 請求（DEF-LEASE-SVC-GUARD）。
+
+### Windows
+
+- 第 1 版 Windows 建置（`x86_64-pc-windows-msvc`）。設定檔放在 `%APPDATA%\omniplay`。要 CDM 的內容印 1 行錯誤後結束（X1-windows-build）。
+- 探測工具 `mfplay`：Media Engine、PlayReady、DirectComposition。用 Microsoft 的公開測試內容在 SL2000 播出畫面與聲音（X1-windows-mfprobe）。
+
+### 未驗證的項目
+
+本版沒有實測這些項目，不擋正式版：
+
+- 詳細頁上方的圓角像素數、有進度時片名下方的間距（UX-DETAIL-HERO）。
+- 圓形關閉鍵沒有鍵盤焦點，照決定 145（UX-DETAIL-FOCUS）。
+- 詳細頁卡片的滑鼠停留與點選、評分鍵（UX-DETAIL-KEYNAV）。
+- Disney+ 集清單各集的進度（DSN-PROGRESS-READ）。
+
+### 已知問題
+
+- Disney+ 詳細頁的集名列沒有顯示「第 N 季第 M 集：集名」。播放與進度正確。修正在 0.9.0 候補（DEF-DSN-EPISODE-ROW）。
+- Windows 的 `mfplay` 在 SL3000 播放失敗（`0x8004B821`）。winni 與 home 都會重現。調查中（X1-WIN-SL3000）。
+- Windows 版播放失敗時程式結束，不在畫面上顯示錯誤（UX-WIN-CDM-ERROR）。
+- Netflix 選集部分卡片沒有圖片。修正已進 main，在 0.9.0（DEF-COLLECTION-IMG）。
+- Netflix 的季選單仍寫「第 N 季」（UX-DETAIL-WEBTEXT-NF）。
+
 ## v0.7.0
 
 詳細頁照網頁版補齊：資料、類似影片、選集、預告清單、集的列與文字。加了右鍵選單。程式收到 SIGTERM 時會結束。Netflix 暫停很久後可以接續播放。

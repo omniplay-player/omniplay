@@ -32,3 +32,4 @@
 ## 4. 進度
 
 - 2026-12-23 切線與 rc.1 完成（platform）。
+- 2026-12-23 qa 12740504（`wt/lead-build/qa-rc0100.md`）：4 個任務 PASS，都有 rc.1 版本行。X1-WIN-SL3000 判定 Done。changelog 寫好 v0.10.0 段落，請 platform promote。

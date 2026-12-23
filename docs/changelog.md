@@ -2,6 +2,32 @@
 
 各版本的變更紀錄。每一版的段落在出版正式版前由 pm 寫入，格式見 `docs/workflow/release.md`。
 
+## v0.10.0
+
+Disney+ 集名列在看完後換成下一集。Windows 版播放失敗時在畫面上顯示錯誤。Windows 探測工具找到 SL3000 失敗的原因。
+
+### Disney+
+
+- 目前這一集看完後，集名列換成下一集，進度用該集的書籤。本季最後一集看完後，換成下一季第 1 集（DEF-EPISODE-ROW-STALE）。
+- 使用說明更新 Disney+ 觀看進度的描述（TD-USAGE-DSN-PROGRESS）。
+
+### Windows
+
+- 播放要 CDM 的內容時，在畫面上顯示錯誤，按 `Esc` 回到選片畫面，程式不結束（UX-WIN-CDM-ERROR）。
+- `mfplay` 的 SL3000 失敗（`0x8004B821`）原因：測試片的影像與聲音共用 1 把金鑰，license 要求 SL3000。`--no-audio` 時 SL3000 可以播出影像（X1-WIN-SL3000，home 實測）。
+
+### 未驗證的項目
+
+本版沒有實測這些項目，不擋正式版：
+
+- UX-WIN-CDM-ERROR 的按鍵由程式注入，沒有用實體鍵盤與滑鼠操作。
+
+### 已知問題
+
+- 不帶參數的 `mfplay` 在 SL3000 加聲音時仍以 `0x8004B821` 結束。影像與聲音分開金鑰的做法在 X1-windows-play。
+- Windows 版還不能播放服務的內容（X1-WIN-T1E 重做、X1-WIN-T3P 未完成）。
+- Netflix 的季選單仍寫「第 N 季」（UX-DETAIL-WEBTEXT-NF）。
+
 ## v0.9.0
 
 詳細頁的關閉鍵跟著內容捲動。Netflix 選集卡片的圖片都能顯示。Disney+ 詳細頁顯示目前這一集。

@@ -13,6 +13,10 @@
 
 登入無效時，由 lead 開 pane 讓使用者執行 `nfplay login`。其他角色不要自己登入。
 
+不登出（lead 決定 161，2026-12-24）：網頁版觀察（9336）、T1-E 與其他瀏覽器實測做完時，不要登出 Netflix。不要點「登出」，也不要導向 `/SignOut`。只關視窗，刪除暫時 profile。理由：2 次登出後，omniplay 的登入在 1 分鐘內失效（[推論]）。
+
+home 的租約（lead 決定 161）：lead 一律用 `nflease.py grant <TaskID> <home pane> --machine home` 發票。win-lead 按播放前，先在 home 執行 `nflease.py status`，確認有票。只有文字通知、沒有票時，不播放。
+
 ## 測試用 title id
 
 - 81205851（之前 POC 用過，有 zh-Hant 字幕，1080p）

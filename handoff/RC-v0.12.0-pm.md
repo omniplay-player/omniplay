@@ -31,3 +31,4 @@
 ## 4. 進度
 
 - 2026-12-23 切線與 rc.1 完成（platform）。
+- 2026-12-23 qa：TD-MERGE-DEBUG-TEST 有 rc.1 版本行；DEF-HOVERCARD-META 假資料 PASS（91ac1a84），判定 Done。2 個任務都 Done。changelog 寫好 v0.12.0 段落，請 platform promote（`wt/lead-build/promote-0120-pm-platform.md`）。

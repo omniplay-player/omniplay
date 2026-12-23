@@ -2,6 +2,31 @@
 
 各版本的變更紀錄。每一版的段落在出版正式版前由 pm 寫入，格式見 `docs/workflow/release.md`。
 
+## v0.12.0
+
+選片畫面的卡片展開後，顯示分級、長度或季數與類型。合併關卡加跑 debug 編譯的測試。
+
+### 選片畫面
+
+- 卡片展開後，按鈕下面顯示分級、電影的長度或影集的季數、類型（最多 3 個）。v0.10.0 只顯示「影集」或「電影」。每部片第 1 次展開時讀 1 次 `details`，同一部片不再讀，滑鼠只是經過時不讀。讀到前照原本的文字，版面不變（DEF-HOVERCARD-META）。
+
+### 開發工具
+
+- CI 的 linux job 加跑 debug 編譯的 `cargo test`。`tools/issue.py merge` 合併前檢查目前 head 的 linux check，沒有通過就不合併（TD-MERGE-DEBUG-TEST）。
+
+### 未驗證的項目
+
+本版沒有實測這些項目，不擋正式版：
+
+- 卡片資訊用 Netflix 與 Disney+ 實際資料的結果。本版只用假資料。
+- Disney+ 有類型時的畫法。假資料與 Disney+ 的 `details` 都沒有類型。
+- 讀取失敗後，首頁重新載入前不再讀。只有單元測試。
+
+### 已知問題
+
+- Netflix 的卡片不顯示類型。類型只在較重的 `detail_more`，網頁版的類型來源等 NF-OBS-12E16 第 3 項。
+- 首頁直向的滾輪捲動比網頁版慢（DEF-WHEEL-SLOW）。
+
 ## v0.11.0
 
 Windows 版的探測模式可以向 Netflix 送 1 次 PlayReady license 請求。home 可以在本機的租約下執行。Windows 上的工具與 hook 處理中文、路徑與換行。季名照網頁版。

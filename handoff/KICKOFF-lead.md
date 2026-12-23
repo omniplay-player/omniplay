@@ -3119,3 +3119,22 @@ win-lead #463（05:36～05:37，home，main 055ec553）：1 次 license 請求�
 **決定 171 補充（使用者，2026-12-24，peer 轉達）**
 
 540p 以上的 profiles 嘗試不用再問使用者，由 lead 決定時機。條件：每次只送 1 次 license 請求；身分和實際相同（Windows、Edge、SL2000 不往上宣稱）。lead 排在 X1-windows-play 合併之後，結論通知 peer。
+
+**決定 172：TD-PLAYER-LEASE 不實作（2026-12-24，設計文件 PR #536）**
+
+設計文件推薦方案 B：`CLAUDECODE` 有設時，播放器要求這次執行是 `nflease.py run` 的子孫程序。lead 查證：使用者現在的播放程序（omniplay-dev browse）是 agent 依使用者要求啟動的，環境有 `CLAUDECODE=1`。所以方案 B 會讓使用者自己的播放也要租約。租約同一時間只有 1 張，使用者一直播就會擋住 qa 與 home 的實測。文件第 3 節把這個情況寫成「行為正確」，和決定 169 的本意不符（決定 169 是讓 agent 在使用者播放中也能測，不是讓使用者的播放占用租約）。
+
+任何讓使用者路徑免檢查的標記，agent 也能設，等於沒有防繞過的效果。成本（每條播放路徑加檢查、Windows 與 Linux 2 套證明）大於效益（只防刻意繞過；agent 刻意繞過本來就違反硬界線）。
+
+1. 不實作。hook 照舊防誤用。
+2. 設計文件補 1 節「lead 決定 172：不實作」，寫上面的理由，合併到 main 當研究紀錄。
+3. backlog 的 TD-PLAYER-LEASE 改成 Closed（不做），由 pm 處理。
+
+**決定 173：NF-OBS-DISNEY 結果的做法（2026-12-24）**
+
+來源：`docs/qa/NF-OBS-DISNEY.md`（6304f14f）。Disney+ 照 Disney+ 網頁版，不照 Netflix。
+
+1. 還沒上線的集（第 13 項）：Disney+ 網頁版沒有列出還沒上線的集，62 部片中沒有 `visuals.isUnavailable` 是 true 的集。omniplay 不另做 Disney+ 的標示。防備：`visuals.isUnavailable` 是 true 時，照 REQ-UX-071 當成不能播放（不畫上線文字，寫「即將上線」）。小改動，併入之後有碰 Disney+ 集清單的任務，不單獨開。
+2. 連結（UX-DETAIL-LINKS 的 Disney+ 部分）：網頁版的演員、類型是純文字，沒有 id。omniplay 的 Disney+ 名稱維持文字，不能點。REQ-UX-087 的 Disney+ [待觀察] 改成確定。
+3. 動畫（UX-DETAIL-ANIM 的 Disney+ 部分）：網頁版的詳細頁是整頁，只有約 200 ms 的淡入，沒有放大與縮回。omniplay 的 Disney+ 詳細頁照這個做。
+4. 頂端列（UX-NAV-GENRE 的 Disney+ 部分）：首頁、我的片單、電影（格狀，分頁）、影集（格狀，分頁）、原創系列、搜尋。電影與影集的格狀頁另登錄任務，請求名稱與欄位等補觀察（電影詳細頁也沒做完）。

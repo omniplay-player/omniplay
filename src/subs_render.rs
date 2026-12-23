@@ -90,6 +90,10 @@ pub fn install_fonts(ctx: &egui::Context) -> FontStatus {
     if let Some(n) = reg_name {
         defs.families.entry(FontFamily::Proportional).or_default().push(n.to_string());
     }
+    #[cfg(windows)]
+    if regular.is_some() {
+        add_fallbacks(&mut defs);
+    }
     ctx.set_fonts(defs);
 
     match regular {
@@ -97,6 +101,22 @@ pub fn install_fonts(ctx: &egui::Context) -> FontStatus {
         None => {
             eprintln!("warning: no CJK font found ({}); subtitles use the default font, CJK text shows as boxes", searched());
             FontStatus::Fallback
+        }
+    }
+}
+
+/// Windows: the system CJK font has no Hangul and few symbols, so add the fonts of
+/// `platform::windows::fallback_fonts` last in every family that has it.
+#[cfg(windows)]
+fn add_fallbacks(defs: &mut FontDefinitions) {
+    let dir = crate::platform::windows::fonts_dir(&|k| std::env::var_os(k));
+    for (i, path) in crate::platform::windows::fallback_fonts(&dir).into_iter().enumerate() {
+        let name = format!("subs-fallback-{i}");
+        if load(defs, &name, Face { path, index: 0 }).is_none() {
+            continue;
+        }
+        for family in [FontFamily::Name(FAMILY.into()), FontFamily::Name(FAMILY_BOLD.into()), FontFamily::Proportional] {
+            defs.families.entry(family).or_default().push(name.clone());
         }
     }
 }
@@ -444,6 +464,29 @@ mod tests {
         }
         for r in &placed {
             assert!(video().contains_rect(*r), "{r:?} outside {:?}", video());
+        }
+    }
+
+    /// X1-WIN-UI-FAKE: what Noto Sans CJK shows on Linux has a glyph on Windows too.
+    /// Not checked where the system has no such font files.
+    #[cfg(windows)]
+    #[test]
+    fn windows_fonts_cover_hangul_and_symbols() {
+        let dir = crate::platform::windows::fonts_dir(&|k| std::env::var_os(k));
+        if crate::platform::windows::cjk_font(&dir, false).is_none() || crate::platform::windows::fallback_fonts(&dir).len() < 2 {
+            eprintln!("skipped: fonts missing in {}", dir.display());
+            return;
+        }
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let mut out = ctx.run_ui(Default::default(), |_| {});
+        // No renderer takes the font atlas here.
+        out.textures_delta.clear();
+        for family in [FontFamily::Proportional, FontFamily::Name(FAMILY.into()), FontFamily::Name(FAMILY_BOLD.into())] {
+            let id = FontId::new(20.0, family);
+            for c in "繁简あア駅한국어♪♫✓✔▶".chars() {
+                assert!(ctx.fonts_mut(|f| f.has_glyph(&id, c)), "{c} in {id:?}");
+            }
         }
     }
 

@@ -1,5 +1,5 @@
 **版本：** 0.12.0
-**目標任務：** TD-MERGE-DEBUG-TEST
+**目標任務：** TD-MERGE-DEBUG-TEST DEF-HOVERCARD-META
 **排除：** —
 
 ## v0.12.0 範圍
@@ -7,9 +7,10 @@
 合併關卡加跑 debug 編譯的測試。
 
 - TD-MERGE-DEBUG-TEST（swe-238，#490，PR #491，lead 決定 153）：`tools/issue.py merge` 加跑 debug 的測試。0.11.0 切線後列入目標任務。
-- 候補：DEF-HOVERCARD-META（design-239，#496，決定 154，改執行檔）、DEF-WHEEL-SLOW（等 NF-OBS-12E16 第 9 項）、TD-AGENTTAB-CP950（home）、TD-HOOKS-HOME-NOTIFY（home，排在 TD-AGENTTAB-CP950 之後）。切線前 review PASS 時列入目標任務。不擋切線。
+- DEF-HOVERCARD-META（design-239，#496，PR #497，決定 154 與補充）：選片卡片顯示分級、長度或季數、類型（Netflix 不含類型）。切線前 review PASS，列入目標任務。
+- 候補：DEF-WHEEL-SLOW（等 NF-OBS-12E16 第 9 項）、TD-AGENTTAB-CP950（home）、TD-HOOKS-HOME-NOTIFY（home，排在 TD-AGENTTAB-CP950 之後）。切線前 review PASS 時列入目標任務。不擋切線。
 - X1 線：重做 X1-WIN-T1E（記到 PlayReady，#463）→ X1-WIN-T3P → X1-windows-play。實測任務不列版本。
-- 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.11.0 promote 再切。 v0.11.0 已 promote，TD-MERGE-DEBUG-TEST 已 Done（2026-12-23）。目前的目標任務與候補都只有工具，不在執行檔內，照 0.11.0 的做法先不切：等至少 1 個改執行檔的任務 review PASS 並列入目標任務後再切。
+- 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.11.0 promote 再切。 v0.11.0 已 promote，TD-MERGE-DEBUG-TEST 已 Done（2026-12-23）。目前的目標任務與候補都只有工具，不在執行檔內，照 0.11.0 的做法先不切：等至少 1 個改執行檔的任務 review PASS 並列入目標任務後再切。 2026-12-23 DEF-HOVERCARD-META 改執行檔，已列入目標任務：上方 2 個目標任務都合併後切線。
 
 ## v0.11.0 範圍
 

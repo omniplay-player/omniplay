@@ -3129,3 +3129,12 @@ win-lead #463（05:36～05:37，home，main 055ec553）：1 次 license 請求�
 1. 不實作。hook 照舊防誤用。
 2. 設計文件補 1 節「lead 決定 172：不實作」，寫上面的理由，合併到 main 當研究紀錄。
 3. backlog 的 TD-PLAYER-LEASE 改成 Closed（不做），由 pm 處理。
+
+**決定 173：NF-OBS-DISNEY 結果的做法（2026-12-24）**
+
+來源：`docs/qa/NF-OBS-DISNEY.md`（6304f14f）。Disney+ 照 Disney+ 網頁版，不照 Netflix。
+
+1. 還沒上線的集（第 13 項）：Disney+ 網頁版沒有列出還沒上線的集，62 部片中沒有 `visuals.isUnavailable` 是 true 的集。omniplay 不另做 Disney+ 的標示。防備：`visuals.isUnavailable` 是 true 時，照 REQ-UX-071 當成不能播放（不畫上線文字，寫「即將上線」）。小改動，併入之後有碰 Disney+ 集清單的任務，不單獨開。
+2. 連結（UX-DETAIL-LINKS 的 Disney+ 部分）：網頁版的演員、類型是純文字，沒有 id。omniplay 的 Disney+ 名稱維持文字，不能點。REQ-UX-087 的 Disney+ [待觀察] 改成確定。
+3. 動畫（UX-DETAIL-ANIM 的 Disney+ 部分）：網頁版的詳細頁是整頁，只有約 200 ms 的淡入，沒有放大與縮回。omniplay 的 Disney+ 詳細頁照這個做。
+4. 頂端列（UX-NAV-GENRE 的 Disney+ 部分）：首頁、我的片單、電影（格狀，分頁）、影集（格狀，分頁）、原創系列、搜尋。電影與影集的格狀頁另登錄任務，請求名稱與欄位等補觀察（電影詳細頁也沒做完）。

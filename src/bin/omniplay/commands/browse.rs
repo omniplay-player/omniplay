@@ -382,6 +382,15 @@ impl Source for DisneyLazy {
     fn card_modal(&self, id: &str) -> Res<Option<cat::DetailModal>> {
         self.catalog()?.card_modal(id)
     }
+    fn person(&self, id: u64) -> Result<cat::PersonPage, PageError> {
+        self.catalog().map_err(PageError::Failed)?.person(id)
+    }
+    fn genre(&self, id: u64, rows: usize, per_row: usize) -> Result<cat::GenrePage, PageError> {
+        self.catalog().map_err(PageError::Failed)?.genre(id, rows, per_row)
+    }
+    fn genre_more(&self, more: &cat::GenreMore, rows: usize, per_row: usize) -> Result<cat::GenrePage, PageError> {
+        self.catalog().map_err(PageError::Failed)?.genre_more(more, rows, per_row)
+    }
     /// `pin` is moved on; when the catalog cannot start, it is dropped (zeroed) here.
     fn switch_profile(&self, id: &str, pin: Option<Secret>) -> Result<(), ProfileError> {
         self.catalog()?.switch_profile(id, pin)
@@ -470,6 +479,13 @@ impl Source for AuthExpired {
         self.gate()?;
         self.inner.home(rows, per_row)
     }
+    fn page_events(&self) -> omniplay::service::PageEvents {
+        self.inner.page_events()
+    }
+    fn update_page(&self, event: omniplay::service::PageEvent, rows: usize, per_row: usize) -> Res<omniplay::service::PageUpdate> {
+        self.gate()?;
+        self.inner.update_page(event, rows, per_row)
+    }
     fn row_op(&self, old: &cat::Row, from: u32, rows: usize, per_row: usize) -> Res<cat::RowOutcome> {
         self.gate()?;
         self.inner.row_op(old, from, rows, per_row)
@@ -520,6 +536,18 @@ impl Source for AuthExpired {
     fn card_modal(&self, id: &str) -> Res<Option<cat::DetailModal>> {
         self.gate()?;
         self.inner.card_modal(id)
+    }
+    fn person(&self, id: u64) -> Result<cat::PersonPage, PageError> {
+        self.gate().map_err(PageError::Failed)?;
+        self.inner.person(id)
+    }
+    fn genre(&self, id: u64, rows: usize, per_row: usize) -> Result<cat::GenrePage, PageError> {
+        self.gate().map_err(PageError::Failed)?;
+        self.inner.genre(id, rows, per_row)
+    }
+    fn genre_more(&self, more: &cat::GenreMore, rows: usize, per_row: usize) -> Result<cat::GenrePage, PageError> {
+        self.gate().map_err(PageError::Failed)?;
+        self.inner.genre_more(more, rows, per_row)
     }
     fn list_supported(&self) -> bool {
         self.inner.list_supported()
@@ -632,6 +660,16 @@ impl Source for NetflixLogin {
     fn home(&self, rows: usize, per_row: usize) -> Res<cat::Home> {
         Source::home(self.catalog()?.as_ref(), rows, per_row)
     }
+    fn page_events(&self) -> omniplay::service::PageEvents {
+        // No connect: a login that is not started or expired has no events.
+        match &*self.live.lock().unwrap_or_else(|e| e.into_inner()) {
+            Some(Ok(l)) => Source::page_events(l.catalog.as_ref()),
+            _ => omniplay::service::PageEvents::default(),
+        }
+    }
+    fn update_page(&self, event: omniplay::service::PageEvent, rows: usize, per_row: usize) -> Res<omniplay::service::PageUpdate> {
+        Source::update_page(self.catalog()?.as_ref(), event, rows, per_row)
+    }
     fn row_op(&self, old: &cat::Row, from: u32, rows: usize, per_row: usize) -> Res<cat::RowOutcome> {
         Source::row_op(self.catalog()?.as_ref(), old, from, rows, per_row)
     }
@@ -672,6 +710,15 @@ impl Source for NetflixLogin {
     }
     fn card_modal(&self, id: &str) -> Res<Option<cat::DetailModal>> {
         Source::card_modal(self.catalog()?.as_ref(), id)
+    }
+    fn person(&self, id: u64) -> Result<cat::PersonPage, PageError> {
+        Source::person(self.catalog().map_err(PageError::Failed)?.as_ref(), id)
+    }
+    fn genre(&self, id: u64, rows: usize, per_row: usize) -> Result<cat::GenrePage, PageError> {
+        Source::genre(self.catalog().map_err(PageError::Failed)?.as_ref(), id, rows, per_row)
+    }
+    fn genre_more(&self, more: &cat::GenreMore, rows: usize, per_row: usize) -> Result<cat::GenrePage, PageError> {
+        Source::genre_more(self.catalog().map_err(PageError::Failed)?.as_ref(), more, rows, per_row)
     }
     /// No connect, no request: the 我的清單 button is shown also before the first use.
     fn list_supported(&self) -> bool {

@@ -836,12 +836,24 @@ pub mod about {
     pub const FONT_HEADING: f32 = 24.0;
     pub const HEADING_H: f32 = 35.0;
     pub const HEADING_GAP: f32 = 12.0;
+    /// Space between the lines of the section (UX-DETAIL-LINKS): directors, writers, cast,
+    /// genres, traits.
+    pub const LINE_GAP: f32 = 10.0;
     /// The cast line: label grey 160 (`detail::DIM`), names white, wrapped, no row limit.
     pub const FONT_LINE: f32 = 15.0;
     pub const LABEL: Color32 = Color32::from_gray(160);
     /// The keyboard focus ring of 更多: its corner radius (a link, REQ-STY-010). Its space around
     /// the text is `detail::FOCUS_GAP`.
     pub const MORE_RING_RADIUS: f32 = 2.0;
+}
+
+/// The person page (UX-DETAIL-LINKS, `docs/design/UX-DETAIL-LINKS.md` 3).
+pub mod person {
+    /// The heading (the person's name): space above, font, line height, space under.
+    pub const HEAD_TOP: f32 = 16.0;
+    pub const FONT_HEAD: f32 = 28.0;
+    pub const HEAD_H: f32 = 44.0;
+    pub const HEAD_GAP: f32 = 8.0;
 }
 
 pub mod profile {

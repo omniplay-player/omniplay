@@ -255,6 +255,8 @@ struct State {
     feed: Feed,
     reporter: Option<Reporter>,
     finished: bool,
+    /// The last pass the player gave (`PlayReport::last`).
+    last: Option<Snapshot>,
 }
 
 impl State {
@@ -299,7 +301,7 @@ pub struct PlayReport(Arc<Mutex<State>>);
 impl PlayReport {
     pub fn new(link: Link, title: Title) -> PlayReport {
         let start_ms = u64::from(title.start_s) * 1000;
-        PlayReport(Arc::new(Mutex::new(State { link, title, start_ms, feed: Feed::default(), reporter: None, finished: false })))
+        PlayReport(Arc::new(Mutex::new(State { link, title, start_ms, feed: Feed::default(), reporter: None, finished: false, last: None })))
     }
 
     /// Set the start position to the actual one, once the movie duration is known
@@ -313,6 +315,12 @@ impl PlayReport {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// The last state of the player with a position: where the play stopped (REQ-UX-089, the
+    /// local progress of the home). Stays after `end`.
+    pub fn last(&self) -> Option<Snapshot> {
+        self.lock().last
+    }
+
     /// Call on each player pass. Never waits on the network.
     pub fn tick(&self, s: Snapshot) {
         self.tick_at(s, Instant::now());
@@ -322,6 +330,9 @@ impl PlayReport {
         let mut g = self.lock();
         if g.finished {
             return;
+        }
+        if s.position_s.is_some() {
+            g.last = Some(s);
         }
         if let Target::Observer(f) = &g.link.target {
             return f(s);

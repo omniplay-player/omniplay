@@ -10,6 +10,7 @@ pub mod browse_anim;
 pub mod browse_details;
 pub mod browse_external;
 pub mod browse_home;
+pub mod browse_links;
 pub mod browse_nav;
 pub mod browse_profile;
 pub mod browse_relogin;

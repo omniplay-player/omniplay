@@ -38,7 +38,7 @@ pub struct NavState {
     /// The pages of each service (`Source::pages`).
     pages: BTreeMap<ServiceId, Vec<NavPage>>,
     /// The tabs not shown: the home while a page is shown, and the pages opened before.
-    parked: HashMap<Tab, HomeState>,
+    pub(crate) parked: HashMap<Tab, HomeState>,
     /// Services whose profile is not set yet (`Model::held`, `add_service`): not in any page.
     pub(crate) held: Vec<ServiceId>,
     /// The 瀏覽 menu of the top bar is open, with the keyboard highlight on this menu item
@@ -69,7 +69,7 @@ impl NavState {
 }
 
 /// An empty view state with one loading section per service of `services`.
-fn new_state(services: &[ServiceId], now: Instant) -> HomeState {
+pub(crate) fn new_state(services: &[ServiceId], now: Instant) -> HomeState {
     let sections = services.iter().map(|&service| Section { service, load: Load::Loading, since: now, expired: None }).collect();
     HomeState { sections, rows: Vec::new(), focus: 0, scroll: 0.0, top: 0, moved: false, view_h: crate::browse::VIEW_H, vis_cols: 5, row_h: crate::browse::ROW_H, head: Default::default() }
 }
@@ -99,7 +99,7 @@ impl Model {
     }
 
     /// Show `tab` in the home view; the state shown before waits in `NavState`.
-    fn switch_tab(&mut self, tab: Tab, now: Instant) -> bool {
+    pub(crate) fn switch_tab(&mut self, tab: Tab, now: Instant) -> bool {
         if self.nav.tab == tab {
             return false;
         }
@@ -184,6 +184,8 @@ impl Model {
     /// page goes (it loads again at its next visit). Replies of the pages in flight are
     /// dropped by their generation.
     pub(crate) fn nav_reset(&mut self, now: Instant) {
+        // The person and genre pages of the details links go first (UX-DETAIL-LINKS).
+        self.close_links(now);
         self.show_home_tab(now);
         if !self.nav.parked.is_empty() {
             self.nav.parked.clear();

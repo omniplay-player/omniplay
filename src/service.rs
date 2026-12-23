@@ -18,6 +18,45 @@ use crate::catalog::{CatalogError, Details, Episode, Home, Page, Row, RowOutcome
 
 pub type Res<T> = Result<T, CatalogError>;
 
+/// A page event of the home that the service decides on (REQ-UX-089, lead decision 164).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageEvent {
+    /// The user left the player (`PinotExitPlayerEventListener`): `UpdatePage`.
+    ExitPlayer,
+    /// The page's timeout came (`PinotTimeoutEventListener`): the whole page is read again.
+    Timeout,
+}
+
+impl PageEvent {
+    /// The name in the log lines `page update event=<name>` and `page refresh event=<name>`.
+    pub fn name(self) -> &'static str {
+        match self {
+            PageEvent::ExitPlayer => "exit-player",
+            PageEvent::Timeout => "timeout",
+        }
+    }
+}
+
+/// The events the home data of a service has now (`Source::page_events`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PageEvents {
+    /// The home data has an exit-player event with an action.
+    pub exit_player: bool,
+    /// Time to the earliest timeout event in the future. None: no such event.
+    pub timeout_in: Option<std::time::Duration>,
+}
+
+/// The result of `Source::update_page`.
+#[derive(Debug)]
+pub enum PageUpdate {
+    /// The service gave no new page: nothing changes.
+    Unchanged,
+    /// New rows for some rows of the home (same list ids); the other rows stay.
+    Modified(Home),
+    /// The page was read again: all rows.
+    Reloaded(Home),
+}
+
 /// The error of the default `Source::set_in_list` (the service has no my list).
 pub const LIST_UNSUPPORTED: &str = "my list: not supported by this service";
 
@@ -144,6 +183,9 @@ pub enum NavPage {
     New,
     My,
     Languages,
+    /// The page of a genre or a trait, opened from the details page (UX-DETAIL-LINKS): the key
+    /// of its view state (`Model::nav`). Not in `ALL`: no top bar item, no `Source::page`.
+    Genre,
 }
 
 impl NavPage {
@@ -157,6 +199,7 @@ impl NavPage {
             NavPage::New => "new",
             NavPage::My => "my",
             NavPage::Languages => "languages",
+            NavPage::Genre => "genre",
         }
     }
 
@@ -169,6 +212,7 @@ impl NavPage {
             // The page of 我的清單 (lead decision 106 point 3, REQ-UX-060): no 我的頁面 item.
             NavPage::My => "我的清單",
             NavPage::Languages => "按照語言瀏覽",
+            NavPage::Genre => "類型",
         }
     }
 }
@@ -330,6 +374,33 @@ pub trait Source: Send + Sync {
     /// another `Source` must pass this on.
     fn card_modal(&self, _id: &str) -> Res<Option<crate::catalog::DetailModal>> {
         Ok(None)
+    }
+    /// The person page of person `id` (UX-DETAIL-LINKS, REQ-UX-087 (1)): the name and the titles.
+    /// Asked for only when the user opens the link. Default: `Unsupported` (the service has no
+    /// person pages and its names are no links). A wrapper of another `Source` must pass this on.
+    fn person(&self, _id: u64) -> Result<crate::catalog::PersonPage, PageError> {
+        Err(PageError::Unsupported)
+    }
+    /// The genre page of genre `id` (a genre or a trait of the details page, REQ-UX-087 (2)): its
+    /// first `rows` rows with `per_row` titles each, and where the next rows are. Default:
+    /// `Unsupported`. A wrapper of another `Source` must pass this on.
+    fn genre(&self, _id: u64, _rows: usize, _per_row: usize) -> Result<crate::catalog::GenrePage, PageError> {
+        Err(PageError::Unsupported)
+    }
+    /// The next rows of a genre page (`FetchMoreSections`, REQ-UX-060 (1)), from `more` of the
+    /// page before. Default: `Unsupported`. A wrapper of another `Source` must pass this on.
+    fn genre_more(&self, _more: &crate::catalog::GenreMore, _rows: usize, _per_row: usize) -> Result<crate::catalog::GenrePage, PageError> {
+        Err(PageError::Unsupported)
+    }
+    /// The events of the home data now (REQ-UX-089). Sends no request. Default: none (Disney+).
+    /// A wrapper of another `Source` must pass this on.
+    fn page_events(&self) -> PageEvents {
+        PageEvents::default()
+    }
+    /// Run page event `event` (REQ-UX-089): `ExitPlayer` sends `UpdatePage`, `Timeout` reads the
+    /// page again. Default: nothing changes. A wrapper of another `Source` must pass this on.
+    fn update_page(&self, _event: PageEvent, _rows: usize, _per_row: usize) -> Res<PageUpdate> {
+        Ok(PageUpdate::Unchanged)
     }
 }
 

@@ -1651,8 +1651,21 @@ impl Catalog {
             }
         }
         (self.log)(&format!("[catalog] person titles={} name={}", ids.len(), if name.is_empty() { "no" } else { "yes" }));
-        let g = self.videos_graph("person", &ids, None)?;
-        Ok(PersonPage { name, items: self.titles_in("person", &g, &ids) })
+        // Titles and posters come from the `itemSummary` of the answer itself (lead decision 74:
+        // only the requests of the web UI). Only the ids the answer has no title or poster for
+        // go in one Falcor `videos` request.
+        let mut found: Vec<Option<TitleRef>> = ids.iter().map(|id| item_summary_title(&g, *id)).collect();
+        let missing: Vec<u64> = ids.iter().zip(&found).filter(|(_, f)| f.is_none()).map(|(id, _)| *id).collect();
+        (self.log)(&format!("[catalog] person itemSummary titles={} missing={}", ids.len() - missing.len(), missing.len()));
+        if !missing.is_empty() {
+            let more = self.videos_graph("person", &missing, None)?;
+            for (id, slot) in ids.iter().zip(found.iter_mut()) {
+                if slot.is_none() {
+                    *slot = parse_title(&more, &json!({"$type": "ref", "value": ["videos", id.to_string()]}));
+                }
+            }
+        }
+        Ok(PersonPage { name, items: found.into_iter().flatten().collect() })
     }
 
     /// The `categoryId` of genre `genre_id`: one `GetGenreUnifiedEntityId` per genre until a
@@ -1715,18 +1728,35 @@ impl Catalog {
                 listed.push((rank, r));
             }
         }
-        let mut ids: Vec<u64> = Vec::new();
+        // Cards the entities carry are used as they are; the other ids go in one `videos` request.
+        let card = |r: &pinot::RowSection, id: u64| {
+            r.cards.iter().find(|(i, _)| *i == id).map(|(_, c)| TitleRef {
+                id: id.to_string(),
+                kind: Kind::parse(Some(&c.kind.to_ascii_lowercase())),
+                title: c.title.clone(),
+                poster: Some(Image { url: c.poster.0.clone(), width: c.poster.1, height: c.poster.2 }),
+                runtime_s: None,
+                bookmark_s: None,
+            })
+        };
+        let mut missing: Vec<u64> = Vec::new();
         for (_, r) in &listed {
             for id in r.ids.iter().take(per_row) {
-                if !ids.contains(id) {
-                    ids.push(*id);
+                if card(r, *id).is_none() && !missing.contains(id) {
+                    missing.push(*id);
                 }
             }
         }
-        let g = self.videos_graph(what, &ids, None)?;
+        (self.log)(&format!("[catalog] {what} cards from answer, missing={}", missing.len()));
+        let g = if missing.is_empty() { Value::Null } else { self.videos_graph(what, &missing, None)? };
         let mut rows = Vec::new();
         for (rank, r) in listed {
-            let items = self.titles_in(what, &g, &r.ids[..r.ids.len().min(per_row)]);
+            let mut items = Vec::new();
+            for id in r.ids.iter().take(per_row) {
+                if let Some(t) = card(&r, *id).or_else(|| parse_title(&g, &json!({"$type": "ref", "value": ["videos", id.to_string()]}))) {
+                    items.push(t);
+                }
+            }
             if !items.is_empty() {
                 rows.push(Row { rank, id: RowId { generation: 0, list_id: r.id }, context: r.context, name: r.name, length: items.len(), items });
             }
@@ -2109,6 +2139,26 @@ fn image(g: &Value, v: &Value, kind: &str, (size, width, height): (&str, u32, u3
     let img = node.get(size).and_then(|s| resolve(g, s))?.get("jpg").and_then(|j| resolve(g, j))?;
     let url = img.get("url").and_then(Value::as_str)?;
     Some(Image { url: url.to_string(), width, height })
+}
+
+/// The card of video `id` from the `itemSummary` of a Falcor answer (the person page): title
+/// `title`, kind `type`, poster `boxArt.url` **[不確定]** (kodi `itemSummary.value`, not observed
+/// on the web UI answer). None when the title or the poster is missing: the caller asks `videos`.
+fn item_summary_title(g: &Value, id: u64) -> Option<TitleRef> {
+    let v = get_path(g, &["videos", &id.to_string()]).and_then(|n| resolve(g, n))?;
+    let sum = field(g, v, "itemSummary")?;
+    let title = sum.get("title").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty())?;
+    let art = sum.get("boxArt").or_else(|| sum.get("boxart")).and_then(|b| resolve(g, b))?;
+    let url = art.get("url").and_then(Value::as_str).filter(|u| !u.is_empty())?;
+    let dim = |k: &str, d: u32| art.get(k).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).unwrap_or(d);
+    Some(TitleRef {
+        id: id.to_string(),
+        kind: Kind::parse(sum.get("type").and_then(Value::as_str)),
+        title: title.to_string(),
+        poster: Some(Image { url: url.to_string(), width: dim("width", POSTER.1), height: dim("height", POSTER.2) }),
+        runtime_s: secs(field(g, v, "runtime")),
+        bookmark_s: None,
+    })
 }
 
 fn parse_title(g: &Value, entry: &Value) -> Option<TitleRef> {
@@ -5531,6 +5581,39 @@ mod tests {
         (200, json!({"data": {"page": {"id": page_id, "sections": {"edges": edges, "pageInfo": info}}}}).to_string())
     }
 
+    /// UX-DETAIL-LINKS (lead decision 74): the cards of a genre page come from the entities of
+    /// the `GetBrowsePage` answer; `videos` is asked only for the ids without title or poster.
+    #[test]
+    fn genre_page_cards_from_the_answer() {
+        let videos = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let vs = videos.clone();
+        let t = fake_gql(
+            |b, _| match b["operationName"].as_str().unwrap() {
+                "GetGenreUnifiedEntityId" => Ok((200, json!({"data": {"genres": [{"genreId": 5, "categoryId": "CAT-5"}]}}).to_string())),
+                _ => {
+                    let es = json!([
+                        {"node": {"unifiedEntity": {"__typename": "Movie", "videoId": 7001, "title": "From Answer", "boxart": {"url": "https://example.invalid/a/7001.jpg", "width": 342, "height": 192}}}},
+                        {"node": {"unifiedEntity": {"__typename": "Show", "videoId": 7002, "title": "No Poster"}}}
+                    ]);
+                    let edge = json!({"cursor": "C0", "node": {"__typename": "PinotCarouselSection", "id": "S1", "displayString": "Row", "entities": {"edges": es, "pageInfo": {"hasNextPage": false}}}});
+                    Ok((200, json!({"data": {"page": {"id": "P", "sections": {"edges": [edge], "pageInfo": {"hasNextPage": false}}}}}).to_string()))
+                }
+            },
+            move |p| {
+                vs.lock().unwrap().push(p[0].clone());
+                videos_answer(p)
+            },
+        );
+        let page = t.cat.genre(5, 20, 20).unwrap();
+        let items = &page.home.rows[0].items;
+        assert_eq!((items[0].title.as_str(), items[0].kind), ("From Answer", Kind::Movie));
+        assert_eq!(items[0].poster.as_ref().unwrap().url, "https://example.invalid/a/7001.jpg");
+        assert_eq!(items[1].title, "Title 7002", "no poster in the answer: from videos");
+        assert_eq!(*videos.lock().unwrap(), [json!(["videos", ["7002"], ITEM_FIELDS])]);
+        let log = t.logs.lock().unwrap().join("\n");
+        assert!(log.contains("cards from answer, missing=1") && !log.contains("From Answer"), "{log}");
+    }
+
     /// UX-DETAIL-LINKS (REQ-UX-087 (2), lead decision 163 addendum): a genre page. The
     /// `categoryId` comes from `GetGenreUnifiedEntityId` (`genreIds`), once for the genre; then
     /// `GetBrowsePage` with the keys of the web UI (`categoryId` a string, `pageSize` 40,
@@ -5637,10 +5720,11 @@ mod tests {
                         "0": {"$type": "ref", "value": ["videos", "6002"]}, "1": {"$type": "ref", "value": ["videos", "6001"]},
                         "2": {"$type": "ref", "value": ["videos", "6002"]}
                     }},
-                    "videos": {"6001": video(6001, "show"), "6002": video(6002, "movie")}
+                    "videos": {"6001": {}, "6002": {"itemSummary": atom(json!({"id": 6002, "type": "movie", "title": "Summary Title", "boxArt": {"url": "https://example.invalid/s/6002.jpg", "width": 342, "height": 192}}))}}
                 }))
             } else {
-                assert_eq!(p[0], json!(["videos", ["6002", "6001"], ITEM_FIELDS]));
+                // Only the id the answer has no itemSummary for.
+                assert_eq!(p[0], json!(["videos", ["6001"], ITEM_FIELDS]));
                 videos_answer(p)
             }
         });
@@ -5648,8 +5732,11 @@ mod tests {
         assert_eq!(page.name, "Secret Person");
         assert_eq!(page.items.iter().map(|i| (i.id.as_str(), i.kind)).collect::<Vec<_>>(), [("6002", Kind::Movie), ("6001", Kind::Show)], "the order of the answer, no repeat");
         assert!(page.items.iter().all(|i| i.poster.is_some()));
+        assert_eq!(page.items[0].title, "Summary Title", "from the itemSummary");
+        assert_eq!(page.items[1].title, "Title 6001", "from the videos request");
         assert_eq!(t.posts(), 2);
         let log = t.logs.lock().unwrap().join("\n");
+        assert!(log.contains("[catalog] person itemSummary titles=1 missing=1"), "{log}");
         assert!(log.contains("[catalog] person titles=2 name=yes") && !log.contains("Secret") && !log.contains("9000123"), "{log}");
         // No such person: an error, not an empty page.
         let t = fake(|_| ok(json!({"person": {}})));

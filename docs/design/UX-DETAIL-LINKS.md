@@ -72,7 +72,7 @@
 | 返回 | `Esc` 或返回鍵：回到點連結的那個詳細頁 |
 
 資料：Netflix 是 Falcor `POST /nq/website/memberapi/release/pathEvaluator`，`path` 有 2 個，和網頁版相同：
-`["person",<id>,["id","listId","name","requestId","trackIds"]]` 與 `["person",<id>,{"from":0,"to":48},["availability","episodeCount","inRemindMeList","itemSummary","queue","summary"]]`。回應 `jsonGraph.person.<id>` 的 `name` 是標題；`0` 到 `48` 是指向 `videos` 的參照，取參照的片子 id。片名與海報用首頁每頁都用的 Falcor `videos` 請求取得（1 次）。log 只印張數。
+`["person",<id>,["id","listId","name","requestId","trackIds"]]` 與 `["person",<id>,{"from":0,"to":48},["availability","episodeCount","inRemindMeList","itemSummary","queue","summary"]]`。回應 `jsonGraph.person.<id>` 的 `name` 是標題；`0` 到 `48` 是指向 `videos` 的參照，取參照的片子 id。片名與海報從同一份回應取（決定 74：只用網頁版的請求）：`jsonGraph.videos.<id>.itemSummary` 的 `title`、`type`、`boxArt.url` **[不確定]**（kodi 參考實作的欄位，網頁版回應沒有逐欄觀察）。回應缺其中任何一個欄位的片子，才用既有的 Falcor `videos` 請求補（只送缺的 id，1 次）。log：`person itemSummary titles=<n> missing=<n>`。
 
 ## 4. 類型頁（REQ-UX-087 (2)）
 
@@ -108,6 +108,8 @@
 - 設定檔切換、服務移除或加入：關掉全部連結頁（`close_links`）。
 - log：`details link kind=<person|genre|mood> index=<i>`（點選時）、`page=person open items=<n>`、`page=genre open rows=<n>`、`page=genre more`、`page=genre more ready rows=<n> total=<n>`、`page=<頁> back`。沒有名稱、類型名稱與編號。
 - `NFVIEW_UI_LAYOUT=1`：點連結時印 1 行 `[ui] detail link kind=<person|genre|mood> id=<數字 id>`（REQ-UX-087 驗收）。另有 `[ui] layout person ...`、詳細頁 layout 行的 `links_right=`、`links_about=`（每個連結：`<區>:<種類>:<id>@<矩形>:<焦點狀態>`）。
+
+類型頁的卡片同理：`GetBrowsePage` 與 `FetchMoreSections` 回應的 `unifiedEntity` 有 `title` 與 `boxart.url` 時（欄位名稱 **[不確定]**，其他請求的 `Movie`／`Show` 有這 2 個鍵）直接用。缺 `title` 或 `boxart.url` 的片子，才用既有的 `videos` 請求補。log：`cards from answer, missing=<n>`。
 
 ## 6. 鍵盤（REQ-UX-087 (5)）
 

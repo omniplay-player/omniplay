@@ -143,6 +143,21 @@ pub(crate) struct RowSection {
     pub more: bool,
     /// `totalCount` of the entities connection, when given.
     pub total: Option<usize>,
+    /// The cards the entities carry themselves (title and poster), by video id. Only entities
+    /// that have both. UX-DETAIL-LINKS: the genre page takes its cards from here and asks
+    /// `videos` only for the ids not in this list.
+    pub cards: Vec<(u64, EntityCard)>,
+}
+
+/// Title and poster of a unified entity of a `GetBrowsePage` / `FetchMoreSections` answer.
+/// Field names `title` and `boxart.url` **[不確定]**: seen as keys of the `Movie`/`Show`
+/// entities of other operations (docs/qa/UX-DETAIL-SIMILAR.md), not in these answers.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct EntityCard {
+    /// `__typename`.
+    pub kind: String,
+    pub title: String,
+    pub poster: (String, u32, u32),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -493,8 +508,25 @@ fn parse_row(cache: &Value, node: &Value) -> Result<RowSection, PinotError> {
             ids.push(id);
         }
     }
+    let mut cards = Vec::new();
+    for e in &entities {
+        let Some(u) = e.get("unifiedEntity") else { continue };
+        let Some(id) = video_id(cache, u) else { continue };
+        if cards.iter().any(|(i, _)| *i == id) {
+            continue;
+        }
+        let u = deref(cache, u);
+        let title = u.get("title").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty());
+        let art = u.get("boxart").map(|b| deref(cache, b));
+        let url = art.and_then(|b| b.get("url")).and_then(Value::as_str).filter(|x| !x.is_empty());
+        if let (Some(title), Some(url)) = (title, url) {
+            let dim = |k: &str, d: u32| art.and_then(|b| b.get(k)).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).unwrap_or(d);
+            cards.push((id, EntityCard { kind: typename(cache, u).to_string(), title: title.to_string(), poster: (url.to_string(), dim("width", 342), dim("height", 192)) }));
+        }
+    }
     let info = conn.get("pageInfo").map(|p| deref(cache, p));
     Ok(RowSection {
+        cards,
         name: node.get("displayString").and_then(Value::as_str).unwrap_or_default().to_string(),
         context: context(cache, node, &entities),
         more: info.and_then(|p| p.get("hasNextPage")).and_then(Value::as_bool).unwrap_or(false),

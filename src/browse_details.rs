@@ -469,12 +469,13 @@ enum Stop {
 
 impl Model {
     /// The current episode of the show of the details page, from the card cache (`cur`, lead
-    /// decision 112). None: a movie, not read yet, none, or the read failed.
+    /// decision 112), else the one the page found itself (`DetailsState::own_current`,
+    /// DEF-DSN-EPISODE-ROW). None: a movie, not read yet, none, or the read failed.
     fn details_current(&self) -> Option<&CurrentEp> {
         let d = self.details.as_ref().filter(|d| d.item.kind == Kind::Show)?;
         match self.cur.get(&d.key) {
             Some(Cur::Ready(Some(e))) => Some(e),
-            _ => None,
+            _ => d.own_current.as_ref(),
         }
     }
 
@@ -723,11 +724,23 @@ impl Model {
     /// focus goes to the pick, so `Enter` plays it.
     pub(crate) fn settle_pick(&mut self, now: Instant) {
         let Some(d) = self.details.as_mut() else { return };
-        if d.item.kind != Kind::Show || d.pick.is_some() || d.load != Load::Ready || d.ep_load != Some(Load::Ready) {
+        if d.item.kind != Kind::Show || d.load != Load::Ready || d.ep_load != Some(Load::Ready) {
             return;
         }
         let current = d.data.as_ref().and_then(|x| x.current_episode.clone());
         let found = pick_episode(&d.episodes, current.as_ref().map(|c| c.id.as_str()));
+        // DEF-DSN-EPISODE-ROW: keep the current episode when it is the pick, also after the pick
+        // (a new read of the details or of the episodes after a play): its bookmark may change.
+        if let (Some(c), Some(EpPick::At { index, .. })) = (&current, found)
+            && let Some(e) = d.episodes.get(index).filter(|e| e.id == c.id)
+        {
+            let season = d.seasons.get(d.season).map_or(e.season, |s| s.number);
+            let ep = CurrentEp { id: e.id.clone(), season: Some(season).filter(|&n| n > 0), number: Some(e.number).filter(|&n| n > 0), title: e.title.clone(), runtime_s: e.runtime_s, bookmark_s: e.bookmark_s };
+            d.own_current = Some(ep);
+        }
+        if d.pick.is_some() {
+            return;
+        }
         if std::mem::take(&mut d.auto_season) {
             let to = current
                 .as_ref()
@@ -2666,6 +2679,114 @@ mod tests {
         let (head, syn) = m.details_episode().unwrap();
         assert_eq!(head, "第 2 季第 2 集：第 2 集：細節 2-2");
         assert!(syn.unwrap().starts_with("虛構的第 2 季第 2 集簡介"));
+    }
+
+    /// A Disney+-like source over the fake (DEF-DSN-EPISODE-ROW): no `Source::current` (the
+    /// trait's empty list), and the details' `current_episode` set to `current` when given.
+    struct NoCurrent<'a> {
+        f: &'a FakeSource,
+        current: Option<crate::catalog::EpisodeRef>,
+    }
+
+    impl Source for NoCurrent<'_> {
+        fn home(&self, rows: usize, per_row: usize) -> crate::service::Res<crate::catalog::Home> {
+            self.f.home(rows, per_row)
+        }
+        fn row_op(&self, old: &crate::catalog::Row, from: u32, rows: usize, per_row: usize) -> crate::service::Res<crate::catalog::RowOutcome> {
+            self.f.row_op(old, from, rows, per_row)
+        }
+        fn details(&self, id: &str) -> crate::service::Res<Details> {
+            let mut d = self.f.details(id)?;
+            if self.current.is_some() {
+                d.current_episode = self.current.clone();
+            }
+            Ok(d)
+        }
+        fn seasons(&self, show_id: &str) -> crate::service::Res<Vec<crate::catalog::Season>> {
+            self.f.seasons(show_id)
+        }
+        fn episodes(&self, season_id: &str, from: u32) -> crate::service::Res<crate::catalog::Page<Episode>> {
+            self.f.episodes(season_id, from)
+        }
+        fn search(&self, term: &str, from: u32) -> crate::service::Res<crate::catalog::Page<TitleRef>> {
+            self.f.search(term, from)
+        }
+        fn continue_watching(&self) -> crate::service::Res<Option<crate::catalog::Row>> {
+            self.f.continue_watching()
+        }
+    }
+
+    /// Open `id` of the fake on the Disney+-like source `src` and load everything.
+    fn open_no_current(f: &FakeSource, src: &NoCurrent, id: &str) -> (Model, Instant) {
+        let (mut m, t) = ready(src, ServiceId::Disney);
+        m.open_details(ServiceId::Disney, test_title(f, id), t);
+        settle(&mut m, src, t);
+        (m, t)
+    }
+
+    /// DEF-DSN-EPISODE-ROW (a): no card current (Disney+), the details' current episode is
+    /// season 1 episode 3: the left column and the progress line show it, from the episodes.
+    #[test]
+    fn details_own_current() {
+        let f = fake();
+        let cur = crate::catalog::EpisodeRef { id: "89203103".into(), season: Some(1) };
+        let src = NoCurrent { f: &f, current: Some(cur) };
+        let (m, _) = open_no_current(&f, &src, "89203");
+        let d = m.details.as_ref().unwrap();
+        assert!(matches!(m.cur.get(&d.key), Some(Cur::Ready(None))), "card current found nothing");
+        let (head, syn) = m.details_episode().unwrap();
+        assert_eq!(head, "第 1 季第 3 集：第 3 集：細節 1-3");
+        assert!(syn.unwrap().starts_with("虛構的第 1 季第 3 集簡介"));
+        let e = &d.episodes[2];
+        assert_eq!((e.bookmark_s, e.runtime_s), (Some(900), Some(2700)));
+        assert_eq!(m.details_progress(), progress_line(e.bookmark_s, e.runtime_s));
+        assert!(m.details_progress().is_some());
+        assert!(m.logs.iter().any(|l| l.contains("play pick season=1 episode=3 id=89203103 resume=true")));
+    }
+
+    /// DEF-DSN-EPISODE-ROW (b): the current episode in season 2: the page switches to it and
+    /// shows it; back on season 1 it stays.
+    #[test]
+    fn details_own_current_other_season() {
+        let f = fake();
+        let cur = crate::catalog::EpisodeRef { id: "89203202".into(), season: Some(2) };
+        let src = NoCurrent { f: &f, current: Some(cur) };
+        let (mut m, t) = open_no_current(&f, &src, "89203");
+        let want = "第 2 季第 2 集：第 2 集：細節 2-2".to_string();
+        assert_eq!(m.details.as_ref().unwrap().season, 1);
+        assert_eq!(m.details_episode().map(|e| e.0), Some(want.clone()));
+        let progress = m.details_progress();
+        m.select_season(0, t);
+        settle(&mut m, &src, t);
+        let d = m.details.as_ref().unwrap();
+        assert_eq!((d.season, d.episodes[0].id.as_str()), (0, "89203101"));
+        assert_eq!(m.details_episode().map(|e| e.0), Some(want), "the same after a season change");
+        assert_eq!(m.details_progress(), progress);
+        // A new read of the details and the episodes (after a play) keeps it too.
+        m.after_play(t);
+        settle(&mut m, &src, t);
+        assert_eq!(m.details.as_ref().unwrap().own_current.as_ref().map(|e| e.id.as_str()), Some("89203202"));
+    }
+
+    /// DEF-DSN-EPISODE-ROW (c): no current episode (not watched): no episode line, the play
+    /// button picks episode 1 as before.
+    #[test]
+    fn details_own_current_none() {
+        let f = fake();
+        let src = NoCurrent { f: &f, current: None };
+        let (m, _) = open_no_current(&f, &src, "89204");
+        let d = m.details.as_ref().unwrap();
+        assert_eq!(d.own_current, None);
+        assert_eq!(m.details_episode(), None);
+        assert_eq!(m.details_progress(), None);
+        let p = d.pick.unwrap();
+        assert_eq!((p.season, p.index, p.number, p.resume), (0, 0, 1, false));
+        // A watched current episode is not the pick (the next one is): no episode line either.
+        let cur = crate::catalog::EpisodeRef { id: "89203101".into(), season: Some(1) };
+        let src = NoCurrent { f: &f, current: Some(cur) };
+        let (m, _) = open_no_current(&f, &src, "89203");
+        assert_eq!(m.details.as_ref().unwrap().own_current, None);
+        assert_eq!(m.details_episode(), None);
     }
 
     /// REQ-UX-078, 012: the info lines and the right column; no data, no part (no space).

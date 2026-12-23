@@ -51,3 +51,4 @@
 - 2026-12-24 DEF-NF-PROFSW-PATH 重派 swe-243（#504 重開，分支 DEF-NF-PROFSW-PATH-redo，決定 158）。
 - 2026-12-24 DEF-WHEEL-SLOW（PR #509）切線後 review PASS，pm 判定 pick 進 0.13.0 的 rc.2。
 - 2026-12-24 qa v0.13.0-rc.1（f10d7e65，`wt/lead-build/qa-rc0130.md`）：6 個 PASS，都有 rc.1 版本行。pm 判定 TD-HOOKS-HOME-NOTIFY、TD-WIN-CI-IMPL、TD-WIN-TOOLFIX、DEF-RELOGIN-DETAIL Done（TD-AGENTTAB-CP950、TD-ISSUE-VIEW-BODY 先前已 Done）。DEF-NF-PROFSW-PATH FAIL，等修正與 rc.2；DEF-WHEEL-SLOW 等 rc.2。rc.2 後 8 份報告都要加 rc.2 的版本行。
+- 2026-12-24 `next.md` 目標任務行加 DEF-WHEEL-SLOW、DEF-NF-PROFSW-PATH，讓 `issue.py merge` 放行（platform 要求）。合併後 platform 用 `tools/release.py pick 0.13.0 <sha>` pick 2 個，再出 rc.2。

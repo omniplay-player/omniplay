@@ -666,9 +666,10 @@ def shell_text(words):
 
 def ps_mentions(cmd):
     """True when the line names a player anywhere (strings, brackets, comments), also in pieces
-    joined by quotes or a backtick (omni''play)."""
+    joined by quotes or a backtick (omni''play), or as the value of a short option (git grep -O<P>)."""
     text = cmd.translate(QUOTES)
-    return any(WIN_PLAYER.search(t) for t in (text, re.sub(r"[`'\"]", "", text)))
+    texts = (text, re.sub(r"[`'\"]", "", text))
+    return any(WIN_PLAYER.search(u) for t in texts for u in (t, re.sub(r"(?<![\w-])-\w", " ", t)))
 
 
 def ps_plain(cmd):
@@ -749,7 +750,7 @@ def ps_harmless(words):
     base = first.lower().removesuffix(".exe")
     if base == "git":  # quoted words too (TD-HOOKS-PS-EDGE); only the value of a GIT_TEXT option is text
         for prev, a in zip(["", *args], args):
-            if prev in GIT_TEXT:
+            if prev in GIT_TEXT and not a.startswith("-"):  # -G, -e, -m, -S are also flags: `-G -O<pager>`
                 continue
             if (a in GIT_RUN or a.startswith(("!", "-O", "--open-files-in-pager", "--config-env"))
                     or (a.quoted and ps_mentions(a))):
@@ -921,6 +922,10 @@ def decide(cmd, cwd, root, tool="Bash"):
         "它在私有的無頭 KWin 顯示上跑，仍用 GPU；聲音送到不出聲的 nfnull。不要截桌面的圖。")
 
 
+# On a hook error (TD-HOOKS-PS-EDGE, lead): refuse a command that may open a window or play, allow the rest.
+RISKY = re.compile(r"omniplay|nfview|nfplay|test-|mfprobe|headless", re.I)
+
+
 def main():
     sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
     from common import read_input, is_coordinator
@@ -928,12 +933,14 @@ def main():
     if is_coordinator(inp):
         return
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+    cmd = inp.get("tool_input", {}).get("command", "")
     try:
-        d = decide(inp.get("tool_input", {}).get("command", ""), inp.get("cwd", ""), root, inp.get("tool_name", "Bash"))
-    except Exception as e:
-        if not WINDOWS:
-            raise
-        d = "display", f"display_guard 檢查這個指令時出錯（{type(e).__name__}），先擋下。"  # a crash would allow it
+        d = decide(cmd, inp.get("cwd", ""), root, inp.get("tool_name", "Bash"))
+    except Exception as e:  # an exit code other than 0 and 2 would allow the command
+        if not RISKY.search(re.sub(r"[`'\"\\]", "", str(cmd))):
+            return  # a hook error must not stop all work
+        print(f"display_guard：hook 內部錯誤，從嚴擋下（{type(e).__name__}）。", file=sys.stderr)
+        sys.exit(2)
     if d:
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                                  "permissionDecisionReason": d[1]}}, ensure_ascii=False))

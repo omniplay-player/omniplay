@@ -499,6 +499,32 @@ class Hook(unittest.TestCase):
         self.assertIsNone(self.run_hook("omniplay play 123", session_id=sid))
 
 
+class HookError(unittest.TestCase):
+    """TD-HOOKS-PS-EDGE (lead, PR #472): a parser exception refuses (exit 2) a command that names a player,
+    test-, mfprobe or headless; any other command is allowed. Linux and Windows."""
+
+    def run_broken(self, cmd, windows):
+        inp = json.dumps({"tool_name": "PowerShell" if windows else "Bash", "tool_input": {"command": cmd}, "cwd": OTHER})
+        code = (f"import sys; sys.path.insert(0, {HERE!r}); import display_guard as g; g.WINDOWS = {windows}\n"
+                "def broken(*a):\n    raise RuntimeError('mock')\n"
+                "g.scan = g.win_scan = broken; g.main()")
+        return subprocess.run([sys.executable, "-I", "-B", "-c", code], input=inp, capture_output=True, encoding="utf-8")
+
+    def test_risky_refused(self):
+        for windows in (False, True):
+            for c in ["omniplay play 1", "& .\\omni''play.exe browse", "x test-hls cenc", "y mfprobe", "tools/headless.sh z"]:
+                with self.subTest(windows=windows, cmd=c):
+                    r = self.run_broken(c, windows)
+                    self.assertEqual(r.returncode, 2, r.stderr)
+                    self.assertIn("hook 內部錯誤，從嚴擋下（RuntimeError）", r.stderr)
+
+    def test_other_allowed(self):
+        for windows in (False, True):
+            with self.subTest(windows=windows):
+                r = self.run_broken("cargo build --release", windows)
+                self.assertEqual((r.returncode, r.stdout), (0, ""), r.stderr)
+
+
 class Windows(unittest.TestCase):
     """DEF-WIN-HOOKS (issue #465): the Windows branch; the idle time is a mock."""
 
@@ -682,7 +708,8 @@ class Windows(unittest.TestCase):
         self.check(["git status\rcargo build -p omniplay"], "allow", ("PowerShell",))
 
     def test_git_quoted_args(self):
-        self.check(["git -c 'alias.x=!omniplay play 1' x", 'git "-c" "core.pager=omniplay play 1" log',
+        self.check(["git grep -G -O'omniplay play 1' x", 'git grep -G "-Oomniplay play 1" x',  # PR #472 review
+                    "git -c 'alias.x=!omniplay play 1' x", 'git "-c" "core.pager=omniplay play 1" log',
                     "git 'bisect' run .\\omniplay.exe", "git rebase '-x' 'omniplay play 1'",
                     "git log 'omniplay play 1'", "git --config-env 'alias.x=E' x omniplay",
                     "git -c 'alias.x=!omni''play play 1' x"], "lease", ("PowerShell",), idle=4000)

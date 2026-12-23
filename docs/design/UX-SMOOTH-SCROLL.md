@@ -6,6 +6,8 @@
 
 修改：DEF-WHEEL-INERTIA（issue #395，lead 決定 130 與補充）。整頁與詳細頁的直向滾輪改成有慣性（第 11 節）。其他捲動照第 2～4 節，不變。
 
+修改：DEF-WHEEL-SLOW（issue #508，lead 決定 157）。滾輪慣性取消，1 格 120 points、200 ms 內停下。第 11 節中的數值與規則以 `docs/design/DEF-WHEEL-SLOW.md` 為準。
+
 本任務只加捲動的動畫。下列規則不變：
 
 - 捲動的目標：直向滾輪的量（REQ-BRW-011），排的橫向每次 1 張（REQ-UX-053），排的箭頭每次 1 頁（REQ-UX-003），長選單捲到焦點（REQ-UX-054）。

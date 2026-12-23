@@ -37,20 +37,21 @@ const SPRING: f64 = 18.0;
 /// The animation ends (at the target) when the spring is this part of the largest step away.
 const STOP: f64 = 0.005;
 
-// Wheel inertia (DEF-WHEEL-INERTIA, lead decision 130, `docs/design/UX-SMOOTH-SCROLL.md`
-// section 11): the vertical wheel of the page and of the details page. Each notch adds its
-// distance to the target; the guide speeds up fast and slows down slowly, so it goes on a while
-// after the wheel stops. A notch the other way first stops the movement (at `WHEEL_ACC`), then
-// goes back by one notch. Points; the details page divides them by its line height.
+// The vertical wheel of the page and of the details page (DEF-WHEEL-SLOW, lead decision 157,
+// `docs/design/DEF-WHEEL-SLOW.md`; it replaces the wheel inertia of decision 130). Each notch
+// adds its distance to the target; the guide speeds up and slows down at the same rate, so one
+// notch from rest stops in about 200 ms and the last of many stops 200 ms after it. A notch the
+// other way first stops the movement (at `WHEEL_ACC`), then goes back by one notch. Points; the
+// details page divides them by its line height.
 
-/// One notch (`Line` unit) on the page, points.
-pub const WHEEL_NOTCH: f32 = 100.0;
+/// One notch (`Line` unit) on the page, points: one notch of a browser.
+pub const WHEEL_NOTCH: f32 = 120.0;
 /// The speed-up of a notch, and the stop of a notch the other way (points/s²).
-pub const WHEEL_ACC: f64 = 6500.0;
-/// The slow-down after it (points/s²): one notch from rest stops in about 0.75 s.
-pub const WHEEL_DEC: f64 = 400.0;
+pub const WHEEL_ACC: f64 = 19500.0;
+/// The slow-down after it (points/s²): the same, so a notch from rest stops in about 200 ms.
+pub const WHEEL_DEC: f64 = 19500.0;
 /// The speed limit of the wheel (points/s). A faster fling keeps its speed, not more.
-pub const WHEEL_VMAX: f64 = 2500.0;
+pub const WHEEL_VMAX: f64 = 4000.0;
 
 /// A `scroll_to` movement (`ScrollAnim::smooth`). Units of the user (points, columns, lines).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -322,6 +323,27 @@ impl ScrollAnim {
         }
         let stop = (s + sv * sv.abs() / (2.0 * WHEEL_ACC / unit as f64)) as f32;
         Some(if sv > 0.0 { stop.min(self.to) } else { stop.max(self.to) })
+    }
+
+    /// Where a wheel notch of `d` units (signed) starts (decision 157): the `base` of
+    /// `wheel_to` (`wheel_stop`, a notch the other way) and the point the notch adds to. On a
+    /// drag or touchpad fling the fling ends: the target is the farther of one notch from the
+    /// position and the point where `WHEEL_ACC` stops the fling (so no brake harder than the
+    /// limit); the other way, it stops first (`base`), then goes back one notch. Else the notch
+    /// adds to the target.
+    pub fn wheel_from(&self, d: f32, unit: f32, now: Instant) -> (Option<f32>, f32) {
+        let base = self.wheel_stop(d, unit, now);
+        if let Some(b) = base {
+            return (base, b);
+        }
+        if self.origin() != Some(Origin::Drag) {
+            return (None, self.to);
+        }
+        let [s, sv, ..] = self.lead(now).2;
+        let stop = (s + sv * sv.abs() / (2.0 * WHEEL_ACC / unit as f64)) as f32;
+        let one = self.pos(now) + d;
+        let to = if d > 0.0 { one.max(stop) } else { one.min(stop) };
+        (None, to - d)
     }
 
     /// Wheel inertia (DEF-WHEEL-INERTIA): to the new target `to` from the motion at `now`, on
@@ -1284,8 +1306,8 @@ mod tests {
     /// from where a notch the other way stops, else from the target; the target kept in
     /// `0..=end`. Returns the top speed of the plan.
     fn notch(a: &mut ScrollAnim, d: f32, end: f32, now: Instant) -> f32 {
-        let base = a.wheel_stop(d, 1.0, now);
-        let to = (base.unwrap_or(a.target()) + d).clamp(0.0, end);
+        let (base, from) = a.wheel_from(d, 1.0, now);
+        let to = (from + d).clamp(0.0, end);
         a.wheel_to(to, base, 1.0, now)
     }
 
@@ -1311,15 +1333,37 @@ mod tests {
         lines
     }
 
+    /// The largest acceleration (px/s²) of the same run, from the model's own speed at every
+    /// frame: no rounding of the log. The change of speed from frame to frame over the time.
+    fn exact_accel(mut a: ScrollAnim, notches: &[(u64, f32)], end: f32, frame_us: u64, t0: Instant) -> f64 {
+        let (mut k, mut prev, mut top) = (0, None::<f64>, 0.0f64);
+        for n in 0..(6_000_000 / frame_us) {
+            let now = t0 + Duration::from_micros(n * frame_us);
+            while k < notches.len() && t0 + Duration::from_millis(notches[k].0) <= now {
+                notch(&mut a, notches[k].1, end, now);
+                k += 1;
+            }
+            let v = a.motion(now).1 as f64;
+            if let Some(p) = prev {
+                top = top.max((v - p).abs() / (frame_us as f64 / 1e6));
+            }
+            prev = Some(v);
+            if k == notches.len() && !a.settle(now) {
+                break;
+            }
+        }
+        top
+    }
+
     /// The speeds (px/s) of neighbouring lines, as REQ-UX-068 (8) counts them.
     fn speeds(lines: &[(f64, f64, f64)]) -> Vec<f64> {
         lines.windows(2).map(|w| (w[1].1 - w[0].1) / (w[1].0 - w[0].0) * 1000.0).collect()
     }
 
-    /// REQ-UX-069 (12) (a), (b): one notch, 5 and 10 notches 33 ms apart, 5 notches 100 ms apart,
-    /// at 60, 50 and 144 frames per second. The total is the notches (100 px each), `pos` one way
-    /// only, never past the target; the acceleration at most 7500 px/s² (9000 in the REQ); the
-    /// speed at most `WHEEL_VMAX`. One notch: it goes on after the notch and stops within 2 s.
+    /// REQ-UX-069 (12) (a), (b), REQ-UX-068 (8): one notch, 5 and 10 notches 33 ms apart, 5
+    /// notches 100 ms apart, at 60, 50 and 144 frames per second. The total is the notches (120
+    /// px each), `pos` one way only, never past the target; the acceleration at most 20000
+    /// px/s²; the speed at most `WHEEL_VMAX`. It stops within 220 ms of the last notch.
     #[test]
     fn wheel_inertia_notches() {
         for frame_us in [16_667, 20_000, 6_944] {
@@ -1332,16 +1376,19 @@ mod tests {
                 assert_eq!((pos, target), (total, total), "{what}");
                 assert!(lines.windows(2).all(|w| w[1].1 >= w[0].1 && w[1].1 <= w[1].2), "{what}");
                 let acc = max_accel(&lines);
-                assert!(acc <= 7500.0, "{what}: {acc:.0} px/s²");
+                // The limit of REQ-UX-068 (8) on the model's own speeds: no rounding of the log.
+                let exact = exact_accel(ScrollAnim::at(0.0), &notches, 1e6, frame_us, Instant::now());
+                assert!(exact <= 20_000.0, "{what}: {exact:.0} px/s² (log: {acc:.0})");
                 let top = speeds(&lines).into_iter().fold(0.0, f64::max);
                 assert!(top <= WHEEL_VMAX, "{what}: {top:.0} px/s");
                 let last = ((n - 1) * gap) as f64;
                 eprintln!("{what}: total {pos} px, stop {ms:.1} ms ({:.1} after the last), top {top:.0} px/s, acc {acc:.0} px/s², {} lines", ms - last, lines.len());
+                // Decision 157: one notch from rest 200 ms (220 with the end threshold), many notches
+                // 300 ms after the last (600 px in 33 ms steps cannot stop sooner at 20000 px/s²).
+                let limit = if n == 1 { 220.0 } else { 300.0 };
+                assert!(ms - last <= limit, "{what}: stops {:.1} ms after the last", ms - last);
                 if n == 1 {
-                    assert!((600.0..=2000.0).contains(&ms), "{what}: {ms}");
-                    // It goes on after the notch: more than half the way after 150 ms.
-                    let at150 = lines.iter().find(|l| l.0 >= 150.0).unwrap().1;
-                    assert!(at150 < 50.0, "{what}: {at150}");
+                    assert!(lines.len() >= 8, "{what}: {} lines", lines.len());
                 }
             }
         }
@@ -1353,20 +1400,20 @@ mod tests {
     #[test]
     fn wheel_inertia_other_way() {
         for back in [150, 300, 700] {
-            let notches = [(0, 100.0), (33, 100.0), (66, 100.0), (99, 100.0), (132, 100.0), (back, -100.0)];
+            let notches = [(0, 120.0), (33, 120.0), (66, 120.0), (99, 120.0), (132, 120.0), (back, -120.0)];
             let lines = inertia_lines(ScrollAnim::at(1000.0), &notches, 1e6, 16_667, Instant::now());
             let v = speeds(&lines);
             let turn = v.iter().position(|&x| x < 0.0).expect("it goes back");
             let top = v.iter().map(|x| x.abs()).fold(0.0, f64::max);
-            assert!(v[..turn].iter().rev().take_while(|&&x| x > 0.0).count() > 0);
+            assert!(turn > 0 && v[0] > 0.0);
             assert!(v[turn..].iter().all(|&x| x <= 0.0), "{back}: once back, back only");
             assert!(lines.windows(2).all(|w| (w[1].1 - w[0].1).abs() <= top * (w[1].0 - w[0].0) / 1000.0 + 0.02));
             let acc = max_accel(&lines);
-            assert!(acc <= 7500.0, "{back}: {acc:.0}");
+            assert!(acc <= 20000.0, "{back}: {acc:.0}");
             let far = lines.iter().map(|l| l.1).fold(0.0, f64::max);
             assert!(far > 1000.0 + 50.0, "{back}: {far}");
             let &(ms, pos, _) = lines.last().unwrap();
-            assert!((pos - (far - 100.0)).abs() <= 1.0, "{back}: {pos} {far}");
+            assert!((pos - (far - 120.0)).abs() <= 3.0, "{back}: {pos} {far}");
             eprintln!("back at {back} ms: turns at {:.0} ms, far {far:.1}, ends {pos} at {ms:.0} ms, acc {acc:.0}", lines[turn].0);
         }
     }
@@ -1386,9 +1433,11 @@ mod tests {
         assert!(!a.running());
     }
 
-    /// Lead decision 130 補充, REQ-UX-069 (12) (g): a notch during a fling goes on at its speed
-    /// (no stop, no jump; each speed at least 80 % of the one before), not faster; it ends one
-    /// notch past the fling's end. A notch the other way: the speed goes down, no jump.
+    /// Lead decision 157 (supplement), REQ-UX-069 (12) (g): a notch during a drag or touchpad
+    /// fling ends the fling, `pos` with no jump, never past the target, the acceleration at most
+    /// 20000 px/s². The same way: the target is the farther of one notch from the position and
+    /// the point where `WHEEL_ACC` stops the fling; it stops within 300 ms. The other way: it
+    /// stops first, then goes one notch back, within 400 ms.
     #[test]
     fn wheel_during_fling() {
         let t0 = Instant::now();
@@ -1400,18 +1449,38 @@ mod tests {
             a
         };
         for at in [100, 400, 1000] {
-            let lines = inertia_lines(fling(), &[(at, 100.0)], 1e6, 16_667, t0);
-            let s = speeds(&lines);
-            let i = lines.iter().position(|l| l.0 >= at as f64).unwrap();
-            assert!(s[i - 2..i + 4].windows(2).all(|w| w[1] >= 0.8 * w[0] && w[1] > 0.0), "{at}: {:?}", &s[i - 2..i + 4]);
-            assert!(s[i..].iter().all(|&x| x <= s[i - 1] + 1.0), "{at}: not faster");
-            assert!(lines.windows(2).all(|w| w[1].1 >= w[0].1));
-            assert_eq!(lines.last().unwrap().1, 1600.0, "{at}");
-            let other = inertia_lines(fling(), &[(at, -100.0)], 1e6, 16_667, t0);
-            let s = speeds(&other);
-            assert!(s[i..i + 5].windows(2).all(|w| w[1] < w[0]), "{at}: slows down {:?}", &s[i - 2..i + 5]);
-            let top = s.iter().map(|x| x.abs()).fold(0.0, f64::max);
-            assert!(other.windows(2).all(|w| (w[1].1 - w[0].1).abs() <= top * (w[1].0 - w[0].0) / 1000.0 + 0.02));
+            let p0 = fling().pos(ms(t0, at)) as f64;
+            for d in [120.0, -120.0] {
+                let lines = inertia_lines(fling(), &[(at, d)], 1e6, 16_667, t0);
+                let s = speeds(&lines);
+                let i = lines.iter().position(|l| l.0 >= at as f64).unwrap();
+                let top = s.iter().map(|x| x.abs()).fold(0.0, f64::max);
+                assert!(lines.windows(2).all(|w| (w[1].1 - w[0].1).abs() <= top * (w[1].0 - w[0].0) / 1000.0 + 0.02), "{at}: no jump");
+                assert!(s[i - 1] > 0.0 && s[i] != 0.0, "{at}: not stopped first {:?}", &s[i - 2..i + 3]);
+                let &(end_ms, pos, target) = lines.last().unwrap();
+                assert!((pos - target).abs() <= 1.0, "{at}: {pos} {target}");
+                let after = end_ms - at as f64;
+                // The model's own speed at every frame, from the notch: the limit of 20000 px/s².
+                let mut a = fling();
+                notch(&mut a, d, 1e6, ms(t0, at));
+                let mut prev = a.motion(ms(t0, at)).1 as f64;
+                let mut acc = 0.0f64;
+                for k in 1..1500 {
+                    let v = a.motion(ms(t0, at) + Duration::from_micros(k * 16_667)).1 as f64;
+                    acc = acc.max((v - prev).abs() / 0.016_667);
+                    prev = v;
+                }
+                eprintln!("fling {v} px/s, notch {d} at {at} ms: from {p0:.1} to {pos:.1} ({:+.1}), stops {after:.0} ms after, speed {:.0} -> {:.0} px/s, acc {acc:.0} px/s²", pos - p0, s[i - 1], s[i]);
+                assert!(acc <= 20_000.0, "{at} {d}: {acc:.0} px/s²");
+                if d > 0.0 {
+                    let stop = p0 + s[i - 1] * s[i - 1] / (2.0 * WHEEL_ACC);
+                    assert!(pos >= (p0 + d as f64).max(stop) - 25.0, "{at}: farther of a notch and the brake point: {pos} {p0} {stop}");
+                    assert!(lines[i..].windows(2).all(|w| w[1].1 >= w[0].1 && w[1].1 <= target + 0.01), "{at}: only on, not past");
+                    assert!(after <= 300.0, "{at}: {after}");
+                } else {
+                    assert!(after <= 400.0, "{at}: {after}");
+                }
+            }
         }
     }
 

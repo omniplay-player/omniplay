@@ -403,13 +403,25 @@ OLD_READONLY = {"rg", "grep", "git", "cat", "sed", "less", "head", "tail", "echo
                 "fd", "find", "pgrep", "pkill", "kill"}
 OLD_GUI = re.compile(r"\b(omniplay|nfview)(-rc)?\b.*\b(test-video|test-play|test-audio|test-subs-render|play)\b"
                      r"|\bnfplay\b.*\b(play|test-play)\b|^(\S*/)?mpv\b|\bspectacle\b|^grim\b|import\s+-window\s+root")
+# TD-HOOK-REPO-NAME: gh and tools/issue.py only send the text they are given (a repo name `-R wusung/<repo>`, a
+# --body): old_rules does not read a segment that starts with them. gh is also in NO_EXEC (`scan`).
+OLD_TEXT_ONLY = re.compile(r"^(gh|(\S*/)?python3?(\s+-\S+)*\s+(\S*/)?tools/issue\.py)\s")
 OLD_LEASE = re.compile(r"\bnfplay(-rc)?\b\S*\s+(.*\s)?play\b|--bin\s+nfplay\b.*\splay\b")
+
+
+def reader_text(cmd):
+    """cmd without the heredoc bodies of lines whose commands only read text and print it to stdout
+    (`cat <<EOF`, TD-HOOK-REPO-NAME): prose there is no command. A `>` keeps the body: it may be a script file. `scan` still reads such a body as a script, line by line."""
+    def cut(m):
+        segs = segments(m.group(1))
+        return m.group(1) if segs and all(no_exec(t) for t in segs) and not SHELL_IN.search(m.group(1)) and ">" not in m.group(1) else m.group(0)
+    return HEREDOC.sub(cut, cmd)
 
 
 def old_rules(cmd):
     """(window, lease) of main's regex rules."""
     segs = [x.strip().lstrip("(").strip() for x in re.split(r"[;&|\n]+", cmd)]
-    segs = [x for x in segs if x and x.split()[0] not in OLD_READONLY]
+    segs = [x for x in segs if x and x.split()[0] not in OLD_READONLY and not OLD_TEXT_ONLY.match(x)]
     window = any(OLD_GUI.search(x) for x in segs)
     lease = any(OLD_LEASE.search(x) for x in segs) and "tools/nflease.py run" not in cmd
     return window, lease
@@ -496,7 +508,7 @@ PS_PLAIN = {"get-childitem", "gci", "ls", "dir", "get-item", "gi", "get-itemprop
             "popd", "pop-location", "select-object", "select", "where-object", "sort-object", "sort",
             "measure-object", "format-table", "format-list", "out-string", "out-null", "tee-object", "join-path",
             "split-path", "stop-process", "spps", "kill", "taskkill", "write-output", "write-host", "echo", "rg",
-            "grep", "findstr"}
+            "grep", "findstr", "head", "tail", "jq", "wc", "sleep", "start-sleep"}
 # git options whose value is text (a message, a search pattern): it may name a player (TD-HOOKS-PS-EDGE).
 GIT_TEXT = {"-m", "--message", "--grep", "--author", "-S", "-G", "-e"}
 # git words that run a command they are given (also -c / --config-env: alias.x=!cmd, core.pager).
@@ -526,7 +538,7 @@ def git_runs(args):
 CARGO_PLAIN = {"build", "b", "check", "c", "test", "t", "clippy", "fmt", "doc", "tree", "metadata"}
 SCRIPT_FILE = re.compile(r"\.(ps1|psm1|bat|cmd|vbs|js|sh|py)[. ]*$", re.I)
 QUOTES = str.maketrans("\u2018\u2019\u201a\u201b\u201c\u201d\u201e", chr(39) * 4 + chr(34) * 3)
-PS_TOKEN = re.compile(r"""(?P<space>[ \t\r,]+)|(?P<sep>[;\n|])|(?P<comment>(?<![^\s;|])\#[^\n]*)
+PS_TOKEN = re.compile(r"""(?P<space>[ \t\r,]+)|(?P<sep>&&|\|\||[;\n|])|(?P<comment>(?<![^\s;|])\#[^\n]*)
     |(?P<here>@'\r?\n.*?\n'@|@"\r?\n.*?\n"@)|(?P<single>'(?:[^']|'')*')|(?P<double>"(?:`.|""|[^"`])*")
     |(?P<redirect>[\d*]?>>?(?:&\d)?)|(?P<call>&)|(?P<assign>=)|(?P<other>[(){}<`'"])
     |(?P<bare>(?:[^\s;|,'"`(){}<>&=\#]|(?<=[^\s;|])\#)+)""", re.S | re.X)
@@ -608,6 +620,10 @@ def ps_parse(text):
                     table or (not words[0].quoted and words[0][:1] in ("$", "[") if words
                               else not quoted and cur[:1] in ("$", "["))):
                 words, cur, skip = [], None, False  # $x =, [type]$x =, $a, $b =, $x.p +=: the right side counts
+            elif text.startswith(("&&", "||"), i):  # PowerShell 7 pipeline chain: ends a statement
+                finish()
+                i += 2
+                continue
             elif c == "&":
                 if not words and cur is None:
                     called = True
@@ -900,7 +916,7 @@ def win_scan(cmd, tool):
     # As bash reads it, and with \ as a path separator (a Windows path): all count.
     for text in dict.fromkeys(t for n in (named, trimmed) for t in (n, re.sub(r"\\(?=[\w.~-])", "/", n))):
         w, l = scan(text)
-        ow, ol = old_rules(text)
+        ow, ol = old_rules(reader_text(text))
         window, lease = window or w or ow, lease | l | ({"netflix"} if ol else set())
         for toks in segments(text):
             for i, t in enumerate(toks):
@@ -942,7 +958,7 @@ def decide(cmd, cwd, root, tool="Bash"):
         window, lease = win_scan(cmd, tool)
     else:
         window, lease = scan(cmd)
-        ow, ol = old_rules(cmd)
+        ow, ol = old_rules(reader_text(cmd))
         window, lease = window or ow, lease | ({"netflix"} if ol else set())
     if lease:
         msg = "".join(LEASE_MSG[s](root) for s in (ANY, *SERVICES) if s in lease)

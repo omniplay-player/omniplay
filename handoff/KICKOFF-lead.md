@@ -3015,3 +3015,18 @@ qa（`wt/lead-build/qa-rc0130-rc2.md`）：詳細頁 1 格 136 px、217 ms 停�
 2. 詳細頁從靜止 1 格的停下時間改成 250 ms 內。以 20000 px/s² 的上限，136 px 的理論下限約 165 ms，加上收尾，217 ms 合理。整頁的 200 ms 不變。
 3. 撥動中反方向 1 格的位置容許差改成 ±3 px（不到 1 個畫格的移動量）。
 4. 不改程式。sa 改 REQ-UX-068、069 後，qa 用 rc.2 的同一個結果重新判定，不必出 rc.3。
+
+**決定 163：NF-OBS-LINKS 結果的做法（2026-12-24）**
+
+來源：`docs/qa/NF-OBS-LINKS.md`（b1a78329）。
+
+1. DEF-EP-UNRELEASED：集清單改用網頁版的 2 個 GraphQL 請求，取代 Falcor `pathEvaluator`（決定 159）。
+   - 季清單：`PreviewModalEpisodeSelector`（`showId`、`seasonCount`）。
+   - 1 季的集：`PreviewModalEpisodeSelectorSeasonEpisodes`。變數照網頁版送，`count` 30。依 `seasonId` 快取，切換季只送 1 次。
+   - 還沒上線：`isAvailable` 或 `isPlayable` 是 false。這種集不能播，畫上線日（`availabilityDateMessaging`），長度不畫（`displayRuntimeSec` 是 0）。
+   - 進度用 `bookmark.position`。
+   - 回應的 `hasNextPage` 是 true（1 季超過 30 集）時：分頁方式沒有觀察到。這一季改用現有的 Falcor 路徑，log 記 `fallback=falcor`。看到這種片子時，qa 補觀察。
+2. UX-DETAIL-LINKS：可行。演員、導演、編劇開人物頁（Falcor `person` 路徑）。類型與節目性質開類型頁（`GetBrowsePage`＋`FetchMoreSections`）。資料來自 `DetailModal` 的 `cast`、`directors`、`writers`、`genreTags`、`moodTags`。sa 依觀察寫 REQ。
+3. UX-DETAIL-ANIM：sa 依 A 節寫 REQ。時間是無頭 Chrome 的量測值，當參考。展開 300 ms 曲線 `cubic-bezier(0.25,0.1,0.35,1)`，關閉 510 ms 曲線 `cubic-bezier(0.55,0,1,0.45)`。背景變暗沒有量到，由 designer 決定。
+4. UX-NAV-GENRE：「節目」「電影」可行，和類型頁共用 `GetBrowsePage`。UX-NAV-NEW（最新熱門）與 UX-NAV-NOTIFY（通知鈴）的資料來源不確定，先不做，等補觀察。
+5. Disney+ 的部分等使用者在 9336 的瀏覽器登入 Disney+ 後再做。列入給使用者的批次項目。

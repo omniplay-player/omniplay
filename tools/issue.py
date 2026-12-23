@@ -20,7 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent           # main tree
 REPO = os.environ.get("NF_REPO", "wusung/omniplay")
-ROLES = json.loads(Path(os.environ.get("NF_ROLES_FILE", ROOT / "tools/hooks/roles.json")).read_text())
+ROLES = json.loads(Path(os.environ.get("NF_ROLES_FILE", ROOT / "tools/hooks/roles.json")).read_text(encoding="utf-8"))
 STATUSES = ("pending", "in-progress", "review", "merged", "done", "redo")
 FLAGS = ("hold", "urgent", "await-user")
 LABEL_COLORS = {"role": "1d76db", "status": "0e8a16", "agent": "d93f0b"}
@@ -58,13 +58,18 @@ def check_local_paths(text, what="body"):
     return text
 
 
+# UTF-8 on every OS for files, child processes and std streams: the Windows default code page is not
+# UTF-8 (#461, #481). A stray non-UTF-8 byte from a child is replaced, not fatal.
+UTF8 = {"encoding": "utf-8", "errors": "replace"}
+
+
 def die(msg):
     print(f"ISSUE FAIL {msg}")
     sys.exit(1)
 
 
 def run(cmd, cwd=None, check=True, inp=None):
-    r = subprocess.run(cmd, cwd=cwd or ROOT, capture_output=True, text=True, input=inp)
+    r = subprocess.run(cmd, cwd=cwd or ROOT, capture_output=True, input=inp, **UTF8)
     if check and r.returncode != 0:
         die(f"{' '.join(cmd[:4])}: {(r.stderr or r.stdout).strip()[:500]}")
     return r.stdout.strip()
@@ -79,7 +84,6 @@ def gh(*a, **kw):
 
 
 def body_of(path):
-    # UTF-8 on every OS: the Windows default code page is not UTF-8 (#461).
     if path == "-":
         if hasattr(sys.stdin, "reconfigure"):
             sys.stdin.reconfigure(encoding="utf-8")
@@ -254,7 +258,7 @@ def c_merge(a):
     task = branch.split("-swe")[0]
     plan = ROOT / "docs/releases/next.md"
     if plan.exists() and not a.force:
-        txt = plan.read_text()
+        txt = plan.read_text(encoding="utf-8")
         ver = re.search(r"^\*\*版本：\*\*\s*(\S+)", txt, re.M)
         targets = (re.search(r"^\*\*目標任務：\*\*\s*(.*)$", txt, re.M) or [None, ""])[1].split()
         cut = ver and run(["git", "rev-parse", "--verify", "-q", f"refs/heads/release/v{ver.group(1)}"], check=False)
@@ -266,12 +270,12 @@ def c_merge(a):
         wt.parent.mkdir(parents=True, exist_ok=True)
         run(["git", "worktree", "add", "-q", "--detach", str(wt), "origin/main"])
     run(["git", "checkout", "-q", "--detach", "origin/main"], cwd=wt)
-    r = subprocess.run(["git", "merge", "--no-ff", "-q", "-m", f"test merge {branch}", f"origin/{branch}"], cwd=wt, capture_output=True, text=True)
+    r = subprocess.run(["git", "merge", "--no-ff", "-q", "-m", f"test merge {branch}", f"origin/{branch}"], cwd=wt, capture_output=True, **UTF8)
     if r.returncode != 0:
         run(["git", "merge", "--abort"], cwd=wt, check=False)
         die(f"{branch} conflicts with main; swe must merge main into the branch")
     log = ROOT / f"docs/test-reports/.merge-PR-{a.pr}.log"
-    with open(log, "w") as f:
+    with open(log, "w", encoding="utf-8") as f:
         # lead decision 50: clippy warnings fail the merge.
         for cmd in (["cargo", "build", "--release", "--locked", "--bins"], ["cargo", "test", "--release", "--locked"],
                     ["cargo", "clippy", "--release", "--locked", "--all-targets", "--", "-D", "warnings"]):
@@ -282,7 +286,7 @@ def c_merge(a):
     # Merge locally (keeps the "Merge branch '<task>'" subject that tools/release.py reads), then push.
     # GitHub marks the PR merged once its head is in main; linked issues are closed explicitly.
     r = subprocess.run(["git", "merge", "--no-ff", "-q", "-m", f"Merge branch '{branch}'", "-m", f"PR #{a.pr}",
-                        f"origin/{branch}"], cwd=ROOT, capture_output=True, text=True)
+                        f"origin/{branch}"], cwd=ROOT, capture_output=True, **UTF8)
     if r.returncode != 0:
         run(["git", "merge", "--abort"], check=False)
         die(f"merging {branch} into the main tree failed: {(r.stderr or r.stdout).strip()[:300]}")
@@ -296,6 +300,9 @@ def c_merge(a):
 
 
 def main():
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors=stream.errors)  # errors would reset to strict
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     s = p.add_subparsers(dest="cmd", required=True)
     o = s.add_parser("open"); o.add_argument("task"); o.add_argument("--title", required=True)

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Tests of the local-path guard in tools/issue.py (issue #319, decision 116 addendum 8).
-A fake `run` stands in for gh, git and herdr; nothing is sent to GitHub. All names are made up.
+"""Tests of tools/issue.py: the local-path guard (issue #319, decision 116 addendum 8) and UTF-8 (#481).
+A fake `run` or a fake gh script stands in for gh, git and herdr; nothing is sent to GitHub.
+All names are made up.
 
   python3 -I tools/test_issue.py"""
 import contextlib
@@ -8,6 +9,8 @@ import importlib.util
 import io
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -63,6 +66,73 @@ def fake_run(calls):
             return json.dumps({"headRefOid": "a" * 40})
         return ""
     return run
+
+
+# Stands in for the gh executable: raw UTF-8 bytes out, the argv of each call saved as JSON.
+FAKE_GH = """import json, sys
+from pathlib import Path
+here = Path(__file__).parent
+with open(here / "calls.jsonl", "a", encoding="utf-8") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\\n")
+if "--comments" in sys.argv:
+    sys.stdout.buffer.write("留言：結果通過，測試完成 ✓\\n".encode("utf-8"))
+elif "title" in sys.argv:
+    sys.stdout.buffer.write('{"title": "[TASK-X] 中文標題 ✓"}'.encode("utf-8"))
+"""
+
+# Runs issue.py with gh replaced by FAKE_GH. The default encoding is forced to cp1252, so the test
+# fails on Linux too when an encoding is left out (on Windows the real default is not UTF-8 either).
+RUNNER = """import importlib.util, locale, subprocess, sys
+script, fake, argv = sys.argv[1], sys.argv[2], sys.argv[3:]
+locale.getencoding = locale.getpreferredencoding = lambda *a: "cp1252"
+sys.stdout.reconfigure(encoding="cp1252")
+sys.stderr.reconfigure(encoding="cp1252")
+spec = importlib.util.spec_from_file_location("issue", script)
+issue = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(issue)
+real = subprocess.run
+def run(cmd, *a, **kw):
+    assert cmd[0] == "gh", cmd
+    return real([sys.executable, fake, *cmd[1:]], *a, **kw)
+subprocess.run = run
+sys.argv = [script, *argv]
+issue.main()
+"""
+
+
+class Utf8(unittest.TestCase):
+    """#481: Chinese text is read and written right with PYTHONUTF8 and PYTHONIOENCODING unset."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        (self.dir / "gh.py").write_text(FAKE_GH, encoding="utf-8")
+        (self.dir / "runner.py").write_text(RUNNER, encoding="utf-8")
+        (self.dir / "roles.json").write_text('{"lead": "面板"}', encoding="utf-8")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def issue_py(self, *argv):
+        env = {k: v for k, v in os.environ.items() if k not in ("PYTHONUTF8", "PYTHONIOENCODING")}
+        env["NF_ROLES_FILE"] = str(self.dir / "roles.json")
+        r = subprocess.run([sys.executable, "-X", "utf8=0", str(self.dir / "runner.py"), str(ROOT / "tools/issue.py"),
+                            str(self.dir / "gh.py"), *argv], capture_output=True, env=env, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace"))
+        return r.stdout.decode("utf-8")
+
+    def calls(self):
+        return [json.loads(x) for x in (self.dir / "calls.jsonl").read_text(encoding="utf-8").splitlines()]
+
+    def test_view_prints_cjk(self):
+        self.assertIn("留言：結果通過，測試完成 ✓", self.issue_py("view", "7"))
+
+    def test_comment_sends_cjk(self):
+        body = self.dir / "body.md"
+        body.write_bytes("結果：通過 ✓\n".encode("utf-8"))
+        self.issue_py("comment", "7", "--role", "審查", "--body-file", str(body))
+        sent = self.calls()[0]
+        self.assertEqual(sent[sent.index("--body") + 1], "【審查】\n\n結果：通過 ✓\n")
 
 
 class Guard(unittest.TestCase):

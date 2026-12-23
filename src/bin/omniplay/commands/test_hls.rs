@@ -80,6 +80,8 @@ pub fn run(args: &[String]) -> Result<()> {
     if !inject.is_empty() {
         eprintln!("[test-hls] injecting decode errors at video fragments {inject:?}");
     }
+    // Without the CDM path (Windows): 1 error line, exit 1, as before (REQ-XPL-030).
+    omniplay::cdm::check_or_exit(&content);
     let (engine, view) = Engine::start(Options { limit_secs: secs, no_audio, inject_decode_err: inject, content })?;
 
     // Subtitle playlists: read in the ui's background thread. A track whose playlist cannot

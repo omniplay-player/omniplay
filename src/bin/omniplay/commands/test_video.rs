@@ -119,7 +119,7 @@ fn decode(tx: SyncSender<cdm::VideoFrame>, ctx: egui::Context, starved: Arc<Atom
 }
 
 fn decode_with(tx: &SyncSender<cdm::VideoFrame>, ctx: egui::Context, starved: Arc<AtomicBool>, stop: Arc<AtomicBool>, inject: &[u32]) -> Result<()> {
-    let mut c = cdm::Cdm::load(omniplay::DEFAULT_CDM, &omniplay::storage_dir())?;
+    let mut c = cdm::load_or_exit(omniplay::DEFAULT_CDM, &omniplay::storage_dir())?;
     let r = testcontent::license(&mut c).and_then(|()| {
         let r = stream(&mut c, tx, ctx, starved, stop, inject);
         // License end, as the engine logs it (REQ-PLAY-090; the proxy has no release request).

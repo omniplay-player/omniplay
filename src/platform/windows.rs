@@ -43,7 +43,30 @@ pub fn cache_home(get: Env) -> PathBuf {
 /// The one error line for content that needs the Widevine CDM (REQ-XPL-030, decision 54).
 pub const NO_CDM: &str = "error: 此平台沒有 Widevine CDM 的播放路徑，不能播放這個內容（REQ-XPL-030）";
 
-/// Content needs the CDM: print [`NO_CDM`] and exit 1. No libav fallback (decision 54).
+/// The message of the playback error screen in `browse` (UX-WIN-CDM-ERROR, REQ-XPL-030 (7a)):
+/// the program does not end, `Esc` goes back to the screen before the play.
+pub const NO_CDM_SCREEN: &str = "此平台不能播放這個內容：Windows 版沒有 Widevine CDM 的播放路徑。按 Esc 返回。";
+
+/// The error of `cdm::Cdm::load` in a build without the CDM path (Windows). `browse` shows
+/// [`NO_CDM_SCREEN`] and goes on; the other commands end with [`no_cdm`] (`cdm::load_or_exit`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoCdm;
+
+impl std::fmt::Display for NoCdm {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(NO_CDM.trim_start_matches("error: "))
+    }
+}
+
+impl std::error::Error for NoCdm {}
+
+/// Whether `e` is [`NoCdm`] (also with context added).
+pub fn is_no_cdm(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.is::<NoCdm>())
+}
+
+/// Content needs the CDM, in a command other than `browse`: print [`NO_CDM`] and exit 1.
+/// No libav fallback (decision 54).
 pub fn no_cdm() -> ! {
     eprintln!("{NO_CDM}");
     std::process::exit(1)
@@ -112,6 +135,18 @@ mod tests {
     use super::*;
     use std::ffi::OsString;
     use std::path::Component;
+
+    /// UX-WIN-CDM-ERROR: the error type, its text and the screen text.
+    #[test]
+    fn no_cdm_error() {
+        let e = anyhow::Error::new(NoCdm);
+        assert!(is_no_cdm(&e));
+        assert!(is_no_cdm(&e.context("play")), "found under a context");
+        assert!(!is_no_cdm(&anyhow::anyhow!("{NO_CDM}")), "the text alone is not the error");
+        assert_eq!(format!("error: {NoCdm}"), NO_CDM, "the same text as the 1 error line");
+        assert!(NO_CDM_SCREEN.contains("此平台不能播放這個內容"));
+        assert!(NO_CDM_SCREEN.contains("Esc"));
+    }
 
     fn env(vars: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<OsString> {
         move |k| vars.iter().find(|(n, _)| *n == k).map(|(_, v)| OsString::from(v))

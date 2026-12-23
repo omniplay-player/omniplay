@@ -143,7 +143,10 @@ pub fn run(args: &[String]) -> Result<()> {
         println!("[seek] audio track {i}: lang={} url={}", t.lang, t.url);
     }
     let no_audio = omniplay::userenv::flag(omniplay::userenv::NO_AUDIO);
-    let (engine, mut view) = Engine::start(Options { limit_secs: f64::INFINITY, no_audio, inject_decode_err: Vec::new(), content: content.source() })?;
+    let source = content.source();
+    // Without the CDM path (Windows): 1 error line, exit 1, as before (REQ-XPL-030).
+    omniplay::cdm::check_or_exit(&source);
+    let (engine, mut view) = Engine::start(Options { limit_secs: f64::INFINITY, no_audio, inject_decode_err: Vec::new(), content: source })?;
     let to_end = script.is_empty();
 
     let mut result = Ok(());

@@ -36,7 +36,7 @@ fn clock_monitor(pcm: Arc<Pcm>, stop: Arc<AtomicBool>) -> std::thread::JoinHandl
 pub fn run(args: &[String]) -> Result<()> {
     let limit: Option<f64> = args.first().map(|s| s.parse()).transpose()?;
 
-    let mut c = cdm::Cdm::load(DEFAULT_CDM, &storage_dir())?;
+    let mut c = cdm::load_or_exit(DEFAULT_CDM, &storage_dir())?;
     testcontent::license(&mut c)?;
 
     let mut r = std::io::BufReader::with_capacity(1 << 16, ureq::get(testcontent::AUDIO_EN).call()?.into_reader());

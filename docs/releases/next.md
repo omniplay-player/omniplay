@@ -13,7 +13,7 @@
   - Windows app（決定 160，home）：X1-windows-play（In Progress）、X1-windows-ui（前提滿足）→ X1-WIN-PKG。
   - 條件式：UX-NAV-GENRE（前提已滿足，REQ-UX-060）。UX-NAV-NEW、UX-NOTIFY 等 NF-OBS-NEXT 第 67 項。UX-NAV-DSN-GRID（等 NF-OBS-NEXT 第 70 項）。
   - review PASS 時列入目標任務。
-- 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.17.0 promote 再切。只有工具的版本不切，等至少 1 個改執行檔的任務列入目標任務。
+- 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.17.0 promote 再切。只有工具的版本不切，等至少 1 個改執行檔的任務列入目標任務。 2026-12-24 v0.17.0 已 promote。等 UX-DETAIL-LINKS 合併後切線。
 
 ## v0.17.0 範圍
 
@@ -209,7 +209,7 @@ Disney+ 集名列看完後換成下一集，使用說明的 Disney+ 進度，Win
 | 0.14.0 | `release/v0.14.0` @ main `8c028fb5` | TD-WIN-TOOLFIX2 UX-MYLIST-NF UX-HOVERCARD-NF TD-HOOK-REPO-NAME | 正式版 `v0.14.0`（`8c028fb5`，同 v0.14.0-rc.1，2026-12-24），https://github.com/wusung/omniplay/releases/tag/v0.14.0。rc.1 報告 065a7ff5（1147+31 passed）。promote 檢查 4 個任務，都已判定 Done。驗收計畫 `handoff/RC-v0.14.0-pm.md` |
 | 0.15.0 | `release/v0.15.0` @ main `fc0977db` | UX-KIND-LABEL-NF | 正式版 `v0.15.0`（`fc0977db`，同 v0.15.0-rc.1，2026-12-24），https://github.com/wusung/omniplay/releases/tag/v0.15.0。rc.1 報告 9796953e（1148+31 passed）。promote 檢查 1 個任務，已判定 Done。驗收計畫 `handoff/RC-v0.15.0-pm.md` |
 | 0.16.0 | `release/v0.16.0` @ main `055ec553` | DEF-EP-UNRELEASED | 正式版 `v0.16.0`（`055ec553`，同 v0.16.0-rc.1，2026-12-24），https://github.com/wusung/omniplay/releases/tag/v0.16.0。rc.1 報告 919d3873（1158+31 passed）。promote 檢查 1 個任務，已判定 Done。驗收計畫 `handoff/RC-v0.16.0-pm.md` |
-| 0.17.0 | `release/v0.17.0` @ main `381227e2` | X1-WIN-UI-FAKE X1-WIN-PLAY-TEST TD-ROLES-FILE-HARDEN UX-HOME-REFRESH | `v0.17.0-rc.1`（2026-12-24，報告 79171f66，1182+31 passed）。TD-PLAYER-LEASE 只有設計文件（Closed），不列入、不測。promote 檢查本列 4 個任務。驗收計畫 `handoff/RC-v0.17.0-pm.md` |
+| 0.17.0 | `release/v0.17.0` @ main `381227e2` | X1-WIN-UI-FAKE X1-WIN-PLAY-TEST TD-ROLES-FILE-HARDEN UX-HOME-REFRESH | 正式版 `v0.17.0`（`381227e2`，同 v0.17.0-rc.1，2026-12-24），https://github.com/wusung/omniplay/releases/tag/v0.17.0。rc.1 報告 79171f66（1182+31 passed）。promote 檢查 4 個任務，都已判定 Done。TD-PLAYER-LEASE 只有設計文件，不列入。驗收計畫 `handoff/RC-v0.17.0-pm.md` |
 
 - promote 條件：rc 的每個任務都有寫明 `**版本：** <rc>` 的 qa 報告，backlog 狀態是 Done 或 Redo，changelog 有該版段落。main 上的 qa 報告不算。
 - promote 順序：`release.py` 要求舊版號線先出正式版。

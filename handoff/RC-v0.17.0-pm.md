@@ -34,3 +34,4 @@
 - 2026-12-24 切線與 rc.1 完成（platform，main `381227e2`，報告 79171f66）。
 - 2026-12-24 qa UX-HOME-REFRESH Netflix 實測（`wt/lead-build/qa-home-refresh-netflix.md`）：REQ-UX-089 (7) PASS，(10) FAIL（`UpdatePage` `result=error`）。決定 166（DEF-EP-UNRELEASED 的片尾位置）PASS。pm 判定 (10) 不擋 promote，寫進 changelog 的已知問題，修正登錄 DEF-HOME-UPDATEPAGE（0.18.0 候補）。UX-HOME-REFRESH 的 Done 等 `docs/qa/UX-HOME-REFRESH.md`（rc.1 版本行、假資料項目）。
 - 2026-12-24 qa v0.17.0-rc.1（119541d9，`wt/lead-build/qa-rc0170-rc1.md`）：4 份報告都有 rc.1 版本行。X1-WIN-UI-FAKE、X1-WIN-PLAY-TEST、TD-ROLES-FILE-HARDEN PASS。UX-HOME-REFRESH 只有 Netflix (10) FAIL。pm 判定 4 個都 Done（(10) 照先前判定，記在 changelog 已知問題），寫 changelog 的 v0.17.0 段落，交 platform 在 `381227e2` promote。
+- 2026-12-24 platform promote 完成：tag v0.17.0 打在 `381227e2`（同 rc.1），main bdd65c7f，https://github.com/wusung/omniplay/releases/tag/v0.17.0。本計畫結束。

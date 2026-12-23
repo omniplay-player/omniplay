@@ -2753,3 +2753,24 @@ triage `docs/triage/DEF-TRAILER-NOID.md`；qa 診斷 `wt/lead-build/qa-trailer-n
 3. **不採 B、C：** B（自己寫 media source 加保護管理員）規模大、依賴沒有文件的 CLSID 與屬性；C（系統 MSE 加 `IMFContentDecryptionModule`）依查證資料接不起來。T2 若顯示做法 A 拿不到 SL3000 或不能播，lead 再評估 B。
 4. **REQ：** 請 sa 把 REQ-XPL-031 的「DRM 用系統的 PlayReady CDM（`IMFContentDecryptionModule`）」改成「Media Engine 的 EME（`IMFMediaKeys`）」，log 行與驗收條件不變。
 5. **測試內容：** Microsoft 公開的 Tears of Steel DASH（`test.playready.microsoft.com` 的 `tearsofsteel_4k.ism`），license 伺服器 `rightsmanager.asmx?cfg=(persist:false,sl:<2000 或 3000>)`。`persist:false` 與暫時工作階段一致。
+
+## 149. Windows 實測加開第 2 台電腦 home（2026-12-23）
+
+依據：使用者要求「把部分工作丟到 home space 去跑」（經另一個 session 轉達）；決定 147；winni 前景常有人使用，T1-E 在 07:32 因此暫停。home 是另一台 Windows 11 電腦，NVIDIA 顯示卡，有 herdr 與 Claude Code。
+
+1. **home 只做 Windows 原生的實測：**
+   - #443 的 (5) 與 M1。
+   - home 的 T0：Edge 的 Shaka 支援頁，記錄 `recommendation` 與 `.3000`。
+   - mfprobe 的 T2，`--sl 3000` 重跑 1 次。winni 的結果是 `0x8004B821`，home 的結果用來判斷這是不是電腦或顯示卡的差異。
+   - T1-E，之後的 T3-P 與 `X1-windows-play` 的實機測試。
+2. **開發不搬：** swe、design、review、合併、qa 報告照舊在本機做。理由：
+   - 租約工具 `tools/nflease.py` 與 hooks（畫面、路徑、回報）只在本機。
+   - Windows 版照決定 147 第 3 點，用 GitHub Actions 建置。
+   - swe 與 design 合計最多 2 個的上限不變。
+3. **誰執行：** 由已取得使用者授權的那個 session 經 herdr 或 ssh 操作 home。它可以在 home 開 1 個 Claude Code agent，只用來執行實測步驟與收 log。
+   - 這個 agent 不改程式碼、不 commit、不 push、不寫 GitHub。
+   - 這個 agent 不讀各服務的登入狀態。
+   - 結果交回那個 session，再轉給 lead。
+4. **開視窗的步驟：** 先確認 home 的前景沒有人在用。有人使用時暫停，不搶焦點。
+5. **Netflix 與 Disney+：** home 的播放算在同一份服務租約內。lead 照 T1-E 的方式發給 coordinator（`w1A:pCP`），播完由 lead 收回。本機有人播放 Netflix 時不發。
+6. **紀錄：** 每項結果寫明電腦名稱（home 或 winni）、Windows 組建號碼與顯示卡。winni 與 home 的結果不能互相代替。如果結論只在 1 台電腦成立，要寫明是哪 1 台。

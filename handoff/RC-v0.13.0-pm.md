@@ -11,6 +11,12 @@
 
 - DEF-NF-PROFSW-PATH 在 rc.1 判定 Redo（#504）：新路徑不再回 404，但切換到別的設定檔時服務拒絕（回應的 `status` 不是 `success`）。
 - lead 安排網頁版觀察（新端點回應的鍵名與 `status` 的值），再派修正。修正先進 main，platform pick 到 `release/v0.13.0`，出 rc.2。
+- 修正：swe-243，分支 `DEF-NF-PROFSW-PATH-redo`（#504，決定 158）。platform 步驟：
+  1. review PASS 後，照一般流程把 `DEF-NF-PROFSW-PATH-redo` 合併到 main。
+  2. 把修正的 commit cherry-pick 到 `release/v0.13.0`。只 pick 本修正，不 pick 0.14.0 的任務（例如 TD-WIN-TOOLFIX2）。
+  3. 執行 `python3 -I tools/release.py rc 0.13.0`，出 `v0.13.0-rc.2`。
+  4. 通知 pm 與 qa。
+- 沒有本修正，0.13.0 的設定檔切換是壞的。v0.13.0 不用 rc.1 promote，等 rc.2。
 - `tools/release.py promote` 檢查最新 rc 的版本行。出 rc.2 後，7 個任務的 `docs/qa/<ID>.md` 都要有 `**版本：** v0.13.0-rc.2`。rc.1 的驗收結果可以沿用，只要在 rc.2 重跑一行試播並加版本行。
 
 ## 3. 每個任務的驗收

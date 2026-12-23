@@ -4,8 +4,11 @@ or ps, and changes no file.
 
   python3 -I tools/test_patrol.py"""
 import importlib.util
+import os
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("patrol", ROOT / "tools/patrol.py")
@@ -160,6 +163,45 @@ class Kept(unittest.TestCase):
     def test_blocked_named(self):
         found, _, _ = run([ag("w1A:p8", "working"), ag("w1A:pD", "blocked", name="nf-qa")])
         self.assertEqual(found, ["BLOCKED w1A:pD nf-qa"])
+
+
+def fresh(**env):
+    """patrol.py loaded again with `env` set."""
+    with mock.patch.dict(os.environ, env):
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        return m
+
+
+class Machine(unittest.TestCase):
+    """TD-WIN-TOOLFIX: another workspace, Windows paths, a default encoding that is not UTF-8."""
+
+    def test_workspace_from_env(self):
+        with mock.patch.dict(os.environ):
+            os.environ.pop("NF_WORKSPACE", None)
+            self.assertEqual(fresh().WS, "w1A")
+        self.assertEqual(fresh(NF_WORKSPACE="w3").WS, "w3")
+
+    def test_windows_worktree_is_swe(self):
+        for cwd in ("D:\\p\\wt\\M5-swe-117", "D:\\p\\wt\\UX-design-3\\src", "D:/p/wt/M5-swe-117"):
+            self.assertTrue(patrol.is_swe(ag("w1A:pR", cwd=cwd)), cwd)
+        for cwd in ("D:\\p\\wt\\platform-merge", "D:\\p\\wt\\swe-notes", "D:\\p\\M5-swe-117"):
+            self.assertFalse(patrol.is_swe(ag("w1A:pR", cwd=cwd)), cwd)
+
+    def test_roles_and_backlog_are_utf8(self):
+        class Cp1252Path(type(Path())):
+            def read_text(self, encoding=None, errors=None):
+                return super().read_text(encoding or "cp1252", errors)
+        with tempfile.TemporaryDirectory() as d:
+            t = Path(d)
+            (t / "roles.json").write_bytes('{"lead": "面板"}'.encode("utf-8"))
+            (t / "tasks").mkdir()
+            (t / "tasks/backlog.md").write_bytes("| A-1 | 中文摘要 ✓ | Pending |\n".encode("utf-8"))
+            with mock.patch.object(patrol, "Path", Cp1252Path):
+                self.assertEqual(patrol.load_roles(t / "roles.json"), {"lead": "面板"})
+            with mock.patch.object(patrol, "ROOT", Cp1252Path(t)):
+                self.assertEqual(patrol.backlog_pending(set()), ["A-1"])
+            self.assertEqual(fresh(NF_ROLES_FILE=str(t / "roles.json")).load_roles(), {"lead": "面板"})
 
 
 class Lease(unittest.TestCase):

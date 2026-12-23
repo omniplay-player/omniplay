@@ -10,7 +10,7 @@ its own temporary directory. It runs on Linux and Windows; the other classes are
 machine and are skipped on Windows.
 
 Compatibility (REQ-MSV-031): `Compat` runs the same Netflix steps with the tool before M4
-(`git show ca562c4:tools/nflease.py`) and with this one, and compares the output (times, pids
+(`git show 3dcadcc2:tools/nflease.py`) and with this one, and compares the output (times, pids
 and paths replaced). It is skipped when git cannot show that file."""
 import contextlib
 import json
@@ -30,7 +30,7 @@ WIN = sys.platform == "win32"
 LINUX_ONLY = unittest.skipIf(WIN, "the side of lead's Linux machine (flock, /proc, sh)")
 ROOT = Path(__file__).resolve().parent.parent
 TOOL = ROOT / "tools/nflease.py"
-BASE = "ca562c4"  # main before M4
+BASE = "3dcadcc2"  # main before M4
 REAL = (Path.home() / ".local/state/nfplay").resolve()
 TOP = Path(os.environ.get("NF_LEASE_DIR") or tempfile.mkdtemp(prefix="nflease-test-")).resolve()
 if TOP == REAL or REAL in TOP.parents:
@@ -277,7 +277,7 @@ for w in sys.argv[1:]:
               file=sys.stderr, flush=True)
 """
 UB, COORD = "w1A:pZZ", ROLES["coordinator"]  # USER-BROWSE's pane (fake), coordinator
-OLD = "f318ced"  # main before NF-LEASE-TRIAL (the tool an old process still runs)
+OLD = "9c1df85a"  # main before NF-LEASE-TRIAL (the tool an old process still runs)
 
 
 @LINUX_ONLY

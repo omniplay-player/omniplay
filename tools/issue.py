@@ -182,7 +182,16 @@ def c_comment(a):
 
 
 def c_view(a):
-    print(gh("issue", "view", str(a.n), "--comments"))
+    """The issue body and every comment. Read as JSON: `gh issue view --comments` prints only the comments
+    when its output is not a terminal (#486)."""
+    i = json.loads(gh("issue", "view", str(a.n), "--json", "number,title,state,author,labels,body,comments"))
+    login = lambda x: (x.get("author") or {}).get("login") or "?"
+    text = lambda x: (x.get("body") or "").replace("\r\n", "\n").rstrip()
+    out = [f"title:\t{i['title']}", f"state:\t{i['state']}", f"author:\t{login(i)}",
+           f"labels:\t{', '.join(l['name'] for l in i['labels'])}", f"number:\t{i['number']}", "--", text(i)]
+    for c in i["comments"]:
+        out += ["", f"comment:\t{login(c)}\t{c.get('createdAt', '')}", "--", text(c)]
+    print("\n".join(out))
 
 
 def c_find_num(task):

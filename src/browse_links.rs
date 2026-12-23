@@ -104,6 +104,8 @@ struct GenreEntry {
     busy: bool,
     /// Rank of the next section (the rows keep their order).
     rank: usize,
+    /// The heading of the page: the name of the genre or trait link. Never logged.
+    name: String,
 }
 
 /// The link pages of a window (`Model::links`).
@@ -112,6 +114,8 @@ pub struct Links {
     serial: u64,
     /// The click whose request is in flight: its serial and the title of the details page.
     pending: Option<(u64, crate::service::TitleKey)>,
+    /// The name of the clicked link: the heading of the genre page. Never logged.
+    pending_name: String,
     pub persons: Vec<PersonState>,
     genres: Vec<GenreEntry>,
     /// The link of the last press, for the `[ui] detail link` line (`take_pressed`).
@@ -122,6 +126,11 @@ impl Links {
     /// The page at stack depth `depth` is a genre page.
     pub fn is_genre_at(&self, depth: usize) -> bool {
         self.genres.last().is_some_and(|g| g.depth == depth)
+    }
+
+    /// The heading of the genre page on top (its name), when the page on top is one.
+    pub fn genre_name(&self) -> Option<&str> {
+        self.genres.last().map(|g| g.name.as_str())
     }
 
     /// No link page is open.
@@ -157,7 +166,8 @@ impl Model {
         d.season_focus = false;
         d.card_focus = None;
         let key = d.key.clone();
-        let Some(link) = crate::browse_details::page_links(d).get(i).copied() else { return };
+        let Some((link, name)) = crate::browse_details::page_link_names(d).get(i).cloned() else { return };
+        self.links.pending_name = name;
         self.links.serial += 1;
         let serial = self.links.serial;
         self.links.pending = Some((serial, key.clone()));
@@ -320,7 +330,8 @@ impl Model {
         self.home.moved = false;
         self.scroll_to(0.0);
         let n = self.home.rows.len();
-        self.links.genres.push(GenreEntry { serial, service, depth: self.stack.len(), prev_tab, displaced, more: page.more, busy: false, rank });
+        let name = std::mem::take(&mut self.links.pending_name);
+        self.links.genres.push(GenreEntry { serial, service, depth: self.stack.len(), prev_tab, displaced, more: page.more, busy: false, rank, name });
         self.log(now, format!("page=genre open rows={n}"));
         self.log_focus(now);
     }
@@ -546,6 +557,7 @@ mod tests {
         assert_eq!(m.links.take_pressed().map(|l| (l.kind.name(), l.id)), Some(("genre", 8001)));
         settle(&mut m, &f, t);
         assert_eq!((m.page(), m.stack.len(), m.nav.tab, m.details.is_none()), (PageKind::Home, 3, Some(NavPage::Genre), true));
+        assert_eq!(m.links.genre_name(), Some("測試動作"), "the heading is the name of the link");
         let names = |m: &Model| m.home.rows.iter().map(|r| r.row.name.clone()).collect::<Vec<_>>();
         assert_eq!(names(&m), ["測試類型的熱門", "測試類型的新作", "測試類型的經典"]);
         assert!(m.home.rows.iter().all(|r| r.next.is_none()), "no row pages");
@@ -583,6 +595,7 @@ mod tests {
         let (mut m, t) = open(&f, "90101");
         m.link_press(6, t);
         assert_eq!(m.links.take_pressed().map(|l| (l.kind.name(), l.id)), Some(("mood", 8101)));
+        assert_eq!(m.links.pending_name, "測試性質一");
         settle(&mut m, &f, t);
         assert_eq!((m.page(), m.home.rows.len()), (PageKind::Home, 2));
         m.genre_check(t);

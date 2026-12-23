@@ -491,8 +491,13 @@ pub fn link_sets(d: &DetailsState) -> LinkSets {
 /// traits), then the 關於 section (directors, writers, the whole cast, genres, traits). Only the
 /// names with an id.
 pub fn page_links(d: &DetailsState) -> Vec<PageLink> {
+    page_link_names(d).into_iter().map(|(l, _)| l).collect()
+}
+
+/// `page_links` with the name of each link (the heading of the page it opens, never logged).
+pub fn page_link_names(d: &DetailsState) -> Vec<(PageLink, String)> {
     let s = link_sets(d);
-    let list = |v: &[Linked], kind: LinkKind| -> Vec<PageLink> { v.iter().filter_map(|l| Some(PageLink { kind, id: l.id? })).collect() };
+    let list = |v: &[Linked], kind: LinkKind| -> Vec<(PageLink, String)> { v.iter().filter_map(|l| Some((PageLink { kind, id: l.id? }, l.name.clone()))).collect() };
     let mut out = list(&s.cast[..s.cast.len().min(CAST_SHOWN)], LinkKind::Person);
     out.extend(list(&s.genres, LinkKind::Genre));
     out.extend(list(&s.traits, LinkKind::Mood));

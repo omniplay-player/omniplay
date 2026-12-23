@@ -7110,6 +7110,13 @@ impl App {
                 Line::Title(si) => {
                     // Plain text in the normal text colour (REQ-MSV-004, 062).
                     let service = h.sections[si].service;
+                    // A genre or trait page (UX-DETAIL-LINKS): the heading is its name, with no
+                    // service entries (profile, remove).
+                    if self.model.nav.tab == Some(NavPage::Genre) {
+                        let name = self.model.links.genre_name().unwrap_or_default();
+                        p.text(Pos2::new(area.left() + edge, y + SECTION_H / 2.0 - 8.0), Align2::LEFT_CENTER, name, FontId::proportional(crate::theme::person::FONT_HEAD), Color32::WHITE);
+                        continue;
+                    }
                     let r = p.text(Pos2::new(area.left() + edge, y + SECTION_H / 2.0), Align2::LEFT_CENTER, service.label(), FontId::proportional(FONT_SECTION_TITLE), Color32::WHITE);
                     // The switch entry of this service (REQ-PRF-013): its own menu.
                     let mut x = r.right() + 16.0;

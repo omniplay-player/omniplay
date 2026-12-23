@@ -1,0 +1,5 @@
+{"titles": [
+{"id": 89971, "kind": "movie", "title": "提醒測試電影 未上線", "synopsis": "虛構的電影，還沒上線，詳細頁有「提醒我」鈴鐺（UX-REMIND，REQ-UX-082）。", "year": 2027, "maturity": "普遍級", "runtime_s": 5400, "poster": "posters/p02.png", "backdrop": "backdrops/b0.png", "playable": false},
+{"id": 89972, "kind": "movie", "title": "提醒測試電影 已設定", "synopsis": "虛構的電影，還沒上線，已設定提醒（UX-REMIND）。", "year": 2027, "maturity": "普遍級", "runtime_s": 5400, "poster": "posters/p03.png", "backdrop": "backdrops/b1.png", "playable": false, "in_remind_list": true},
+{"id": 89973, "kind": "movie", "title": "提醒測試電影 已上線", "synopsis": "虛構的電影，已上線，詳細頁沒有鈴鐺（UX-REMIND）。", "year": 2025, "maturity": "普遍級", "runtime_s": 5400, "poster": "posters/p04.png", "backdrop": "backdrops/b0.png", "playable": true}
+]}

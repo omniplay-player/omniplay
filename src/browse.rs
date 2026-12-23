@@ -247,6 +247,8 @@ pub struct FakeSource {
     /// My list of each profile (index, 0 without profiles) after its first change (UX-MYLIST):
     /// the items of its `queue` row. In memory only, never written (REQ-CLI-063).
     lists: Mutex<HashMap<usize, Vec<TitleRef>>>,
+    /// The reminders set or taken off in this session, by title id (UX-REMIND). In memory only.
+    reminders: Mutex<HashMap<String, bool>>,
     /// Ids whose `DetailModal` the Netflix fake gave (UX-HOVERCARD-NF): the cache of the real
     /// catalog; the second read logs no request.
     modals: Mutex<HashSet<String>>,
@@ -523,6 +525,9 @@ impl FakeSource {
                         links,
                         // UX-DETAIL-HERO (REQ-UX-084): a PNG drawn for the test, 600x160.
                         logo: img(t, "logo", FAKE_LOGO_W, FAKE_LOGO_H),
+                        // UX-REMIND: `"playable": false` is a title not out yet; `"in_remind_list"`.
+                        playable: t.get("playable").and_then(Value::as_bool),
+                        in_remind_list: t.get("in_remind_list").and_then(Value::as_bool),
                     })
                 },
             };
@@ -576,7 +581,7 @@ impl FakeSource {
         }
         let billboard = if service == ServiceId::Netflix { Self::billboard(dir, &titles)? } else { None };
         let (persons, genres) = if service == ServiceId::Netflix { Self::link_pages(dir, &titles)? } else { Default::default() };
-        let mut src = FakeSource { titles, order, rows, profiles, pages, billboard, delay: Duration::ZERO, fail: Vec::new(), t0: Instant::now(), generation: AtomicU64::new(0), service, cache_base: None, lists: Mutex::new(HashMap::new()), modals: Mutex::new(HashSet::new()), persons, genres, page: FakePage::default(), loaded: Mutex::new(Instant::now()), updated: Mutex::new(HashMap::new()) };
+        let mut src = FakeSource { titles, order, rows, profiles, pages, billboard, delay: Duration::ZERO, fail: Vec::new(), t0: Instant::now(), generation: AtomicU64::new(0), service, cache_base: None, lists: Mutex::new(HashMap::new()), reminders: Mutex::new(HashMap::new()), modals: Mutex::new(HashSet::new()), persons, genres, page: FakePage::default(), loaded: Mutex::new(Instant::now()), updated: Mutex::new(HashMap::new()) };
         if dir.join("config.json").exists() {
             let c = read_json(dir, "config.json")?;
             if service == ServiceId::Netflix {
@@ -904,7 +909,11 @@ impl Source for FakeSource {
 
     fn details(&self, id: &str) -> Res<Details> {
         self.gate("details")?;
-        self.titles.get(id).map(|t| t.details.clone()).ok_or_else(|| CatalogError::Api(format!("no data for video {id}")))
+        let mut d = self.titles.get(id).map(|t| t.details.clone()).ok_or_else(|| CatalogError::Api(format!("no data for video {id}")))?;
+        if let Some(on) = self.reminders.lock().unwrap_or_else(|e| e.into_inner()).get(id) {
+            d.extra.in_remind_list = Some(*on);
+        }
+        Ok(d)
     }
 
     fn seasons(&self, show_id: &str) -> Res<Vec<Season>> {
@@ -1078,6 +1087,27 @@ impl Source for FakeSource {
         }
         eprintln!("[fake] list id={id} add={add} items={}", list.len());
         Ok(add)
+    }
+
+    /// The Netflix fake has reminders (UX-REMIND); the Disney+ fake has none.
+    fn remind_supported(&self) -> bool {
+        self.service == ServiceId::Netflix
+    }
+
+    /// Set the reminder of `id`, or take it off (UX-REMIND). In memory only. One line
+    /// `[fake] remind id=<id> add=<bool>` per call (one call is one request of a real catalog).
+    /// Failure window op: `remind`.
+    fn set_reminder(&self, id: &str, add: bool) -> Res<crate::service::Reminder> {
+        if !self.remind_supported() {
+            return Err(CatalogError::Api(crate::service::REMIND_UNSUPPORTED.into()));
+        }
+        self.gate("remind")?;
+        if !self.titles.contains_key(id) {
+            return Err(CatalogError::Api(format!("no data for video {id}")));
+        }
+        self.reminders.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string(), add);
+        eprintln!("[fake] remind id={id} add={add}");
+        Ok(crate::service::Reminder { on: add, in_list: None })
     }
 
     /// The `DetailModal` of the open card (UX-HOVERCARD-NF), Netflix fake only: one request
@@ -1295,6 +1325,13 @@ impl Source for Injected {
         self.gate("list")?;
         self.inner.set_in_list(id, add)
     }
+    fn remind_supported(&self) -> bool {
+        self.inner.remind_supported()
+    }
+    fn set_reminder(&self, id: &str, add: bool) -> Res<crate::service::Reminder> {
+        self.gate("list")?;
+        self.inner.set_reminder(id, add)
+    }
     fn detail_more(&self, id: &str) -> Res<crate::catalog::DetailMore> {
         self.gate("similars")?;
         self.inner.detail_more(id)
@@ -1342,6 +1379,9 @@ pub enum Job {
     /// Add `item` to my list (`add`) or remove it (UX-MYLIST, `Source::set_in_list`). Not in a
     /// lane, as `Current`: one per press of the button (the button waits for the reply).
     List { service: ServiceId, item: TitleRef, add: bool },
+    /// Set the reminder of `item` (`add`) or take it off (UX-REMIND, `Source::set_reminder`). As
+    /// `List`: not in a lane, one per press of the bell, in the slot of `List`.
+    Remind { service: ServiceId, item: TitleRef, add: bool },
     /// What the details page gets after its details (`Source::detail_more`): the trailer id
     /// (DEF-TRAILER-NOID) and the "類似影片" (UX-DETAIL-SIMILAR). Sent once the details are there.
     /// Its own lane; the generation of the details page.
@@ -1389,6 +1429,7 @@ impl Job {
             Job::Person { .. } => 13 + NavPage::ALL.len(),
             Job::Genre { .. } => 14 + NavPage::ALL.len(),
             Job::GenreMore { .. } => 15 + NavPage::ALL.len(),
+            Job::Remind { .. } => 16 + NavPage::ALL.len(),
         }
     }
 
@@ -1438,6 +1479,7 @@ impl Job {
             | Job::Genre { service: s, .. }
             | Job::GenreMore { service: s, .. }
             | Job::List { service: s, .. }
+            | Job::Remind { service: s, .. }
             | Job::PageUpdate { service: s, .. } => *s,
             Job::Details(k) | Job::Seasons(k) | Job::Episodes { season: k, .. } | Job::Similars(k) | Job::CardDetails(k) => k.service,
         }
@@ -1451,14 +1493,14 @@ impl Job {
             Job::Search { .. } => Slot::Search,
             Job::Page { .. } | Job::PageRow { .. } => Slot::Nav,
             Job::Current { .. } | Job::CardDetails(_) => Slot::Card,
-            Job::List { .. } => Slot::List,
+            Job::List { .. } | Job::Remind { .. } => Slot::List,
             Job::Person { .. } | Job::Genre { .. } | Job::GenreMore { .. } => Slot::Link,
         }
     }
 
     /// Runs at once, outside the lanes (`Loader::submit`).
     fn unqueued(&self) -> bool {
-        matches!(self, Job::Current { .. } | Job::List { .. } | Job::CardDetails(_))
+        matches!(self, Job::Current { .. } | Job::List { .. } | Job::Remind { .. } | Job::CardDetails(_))
     }
 }
 
@@ -1478,6 +1520,8 @@ pub enum Reply {
     Current(Res<Vec<(String, CurrentEp)>>),
     /// Whether the title is in my list after the change (UX-MYLIST).
     List(Res<bool>),
+    /// Whether the reminder is set after the change (UX-REMIND).
+    Remind(Res<crate::service::Reminder>),
     Similars(Res<crate::catalog::DetailMore>),
     /// What the open card shows of its title (UX-HOVERCARD-NF): the `DetailModal` of Netflix,
     /// else the details.
@@ -1510,6 +1554,7 @@ pub(crate) fn run_job(src: &dyn Source, job: &Job) -> Reply {
         Job::PageRow { row, from, .. } => Reply::Row(src.row_op(row, *from, HOME_ROWS, PER_ROW)),
         Job::Current { ids, .. } => Reply::Current(src.current(ids)),
         Job::List { item, add, .. } => Reply::List(src.set_in_list(&item.id, *add)),
+        Job::Remind { item, add, .. } => Reply::Remind(src.set_reminder(&item.id, *add)),
         Job::Similars(k) => Reply::Similars(src.detail_more(&k.id)),
         Job::Person { id, .. } => Reply::Person(src.person(*id)),
         Job::Genre { id, .. } => Reply::Genre(src.genre(*id, HOME_ROWS, PER_ROW)),
@@ -1535,6 +1580,7 @@ fn error_reply(job: &Job, e: CatalogError) -> Reply {
         Job::PageRow { .. } => Reply::Row(Err(e)),
         Job::Current { .. } => Reply::Current(Err(e)),
         Job::List { .. } => Reply::List(Err(e)),
+        Job::Remind { .. } => Reply::Remind(Err(e)),
         Job::Similars(_) => Reply::Similars(Err(e)),
         Job::CardDetails(_) => Reply::Card(Err(e)),
         Job::Person { .. } => Reply::Person(Err(PageError::Failed(e))),
@@ -1955,6 +2001,8 @@ pub struct DetailsState {
     pub auto_next: bool,
     /// The keyboard focus is on the 我的清單 button (`Tab`, UX-MYLIST): `Enter` presses it.
     pub list_focus: bool,
+    /// The keyboard focus is on the 提醒我 bell (`Tab`, UX-REMIND): `Enter` presses it.
+    pub remind_focus: bool,
     /// The keyboard focus is on the trailer item (`Tab`, UX-TRAILER-BTN): `Enter` plays it.
     pub trailer_focus: bool,
     /// Loaded for a direct play from the home page (DEF-PLAY-OPENS-DETAIL, lead decision 133):
@@ -2106,6 +2154,8 @@ pub struct Model {
     pub card_meta: HashMap<TitleKey, Meta>,
     /// My list (UX-MYLIST, `browse_home`): the services that have one, the changes in flight.
     pub lists: Lists,
+    /// The 提醒我 bell state (UX-REMIND, `browse_remind`).
+    pub reminders: crate::browse_remind::Reminders,
     /// The details pages under the shown one, oldest first (UX-DETAIL-SIMILAR: a "類似影片" card
     /// opens its details page over the one it is on). One per `PageKind::Details` of `stack`
     /// below the top; `back` brings the last one back.
@@ -2217,6 +2267,7 @@ impl Model {
             cur: HashMap::new(),
             card_meta: HashMap::new(),
             lists: Lists::default(),
+            reminders: Default::default(),
             details_prev: Vec::new(),
             anim: Default::default(),
             links: Default::default(),
@@ -2380,6 +2431,7 @@ impl Model {
     fn drop_list_replies(&mut self, service: ServiceId) {
         self.bump_key((Slot::List, Some(service)));
         self.lists.busy.retain(|k, _| k.service != service);
+        self.drop_reminders(service);
     }
 
     /// Drop every search reply in flight (search has one generation per service).
@@ -2453,6 +2505,7 @@ impl Model {
             (Job::GenreMore { service, serial, .. }, Reply::Genre(r)) => self.genre_more_done(service, serial, r, now),
             (Job::PageUpdate { service, event }, Reply::PageUpdate(r)) => self.page_update_done(service, event, r, now),
             (Job::List { service, item, add }, Reply::List(r)) => self.list_done(service, item, add, r, now),
+            (Job::Remind { service, item, add }, Reply::Remind(r)) => self.remind_done(service, item, add, r, now),
             (Job::Similars(k), Reply::Similars(mut r)) => {
                 self.collection_done(&k, &mut r, now);
                 self.detail_more_done(k, r, now)
@@ -3714,6 +3767,7 @@ impl Model {
             PageKind::Details if self.details.as_ref().is_some_and(|d| d.season_menu.is_some()) => self.season_menu_enter(now),
             PageKind::Details if self.details.as_ref().is_some_and(|d| d.season_focus) => self.season_menu_open(now),
             PageKind::Details if self.details.as_ref().is_some_and(|d| d.card_focus.is_some()) => self.card_enter(now),
+            PageKind::Details if self.details.as_ref().is_some_and(|d| d.row_focus() && d.remind_focus) => self.details_remind_press(now),
             PageKind::Details if self.details.as_ref().is_some_and(|d| d.list_focus) => self.details_list_press(now),
             PageKind::Details if self.details.as_ref().is_some_and(|d| d.trailer_focus) => self.trailer_press(now),
             PageKind::Details if self.details.as_ref().is_some_and(|d| d.more_focus) => self.more_press(now),
@@ -4053,6 +4107,7 @@ impl Model {
             own_current: None,
             auto_next: false,
             list_focus: false,
+            remind_focus: false,
             trailer_focus: false,
             direct,
             similar: crate::browse_similar::Similars::NotAsked,
@@ -4119,7 +4174,7 @@ impl Model {
                     return;
                 }
                 // The button row first (REQ-UX-079): on 我的清單, or no season to switch.
-                if d.list_focus || d.seasons.len() < 2 {
+                if d.list_focus || d.remind_focus || d.seasons.len() < 2 {
                     self.details_side(dir, now);
                     return;
                 }
@@ -5335,6 +5390,11 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
                 // My list (UX-MYLIST): no request.
                 if s.source.list_supported() {
                     model.lists.supported.insert(*id);
+                }
+                // The 提醒我 bell (UX-REMIND): no request.
+                if s.source.remind_supported() {
+                    model.reminders.supported.insert(*id);
+                    model.home.head.remind.insert(*id);
                 }
             }
             let art = Art { posters: None, poster_cfg: opts.posters, tex: HashMap::new(), frame: 0, loading: 0, shown: 0, was_loading: 0 };
@@ -7556,7 +7616,7 @@ impl App {
                 Some(Focus::Billboard(b)) => Some(b),
                 _ => None,
             };
-            pressed = home::draw_billboard(ui, area, r, bb, tex, focus);
+            pressed = home::draw_billboard(ui, area, r, bb, tex, focus, self.model.billboard_remind());
         }
         let mut clicked = None;
         let mut retry = false;
@@ -8282,6 +8342,14 @@ impl eframe::App for App {
                         let r = l.rect;
                         let line = format!("[ui] mylist details id={} button={} focus={} rect={:.0},{:.0},{:.0},{:.0}", d.key.id, l.button.name(), if l.focused { "mylist" } else { "play" }, r.left(), r.top(), r.width(), r.height());
                         self.layout("mylist-details", line);
+                    }
+                    if self.layout_log
+                        && let Some(l) = shown.remind
+                    {
+                        // The 提醒我 bell (UX-REMIND): its state, the keyboard focus, its place. No id.
+                        let r = l.rect;
+                        let line = format!("[ui] remind details button={} focus={} rect={:.0},{:.0},{:.0},{:.0}", l.button.name(), if l.focused { "remind" } else { "other" }, r.left(), r.top(), r.width(), r.height());
+                        self.layout("remind-details", line);
                     }
                 }
             });

@@ -556,6 +556,13 @@ impl Source for AuthExpired {
         self.gate()?;
         self.inner.set_in_list(id, add)
     }
+    fn remind_supported(&self) -> bool {
+        self.inner.remind_supported()
+    }
+    fn set_reminder(&self, id: &str, add: bool) -> Res<omniplay::service::Reminder> {
+        self.gate()?;
+        self.inner.set_reminder(id, add)
+    }
 }
 
 /// One Netflix login: the cookies, the `Site`, the catalog and the playback `Msl` (made at the
@@ -726,6 +733,13 @@ impl Source for NetflixLogin {
     }
     fn set_in_list(&self, id: &str, add: bool) -> Res<bool> {
         Source::set_in_list(self.catalog()?.as_ref(), id, add)
+    }
+    /// No connect, no request: the bell is shown also before the first use (UX-REMIND).
+    fn remind_supported(&self) -> bool {
+        true
+    }
+    fn set_reminder(&self, id: &str, add: bool) -> Res<omniplay::service::Reminder> {
+        Source::set_reminder(self.catalog()?.as_ref(), id, add)
     }
     /// UX-NAV-MY: no connect, no request (as `AuthExpired::pages`): the top bar shows 我的清單
     /// also before the first use and while the login is expired.

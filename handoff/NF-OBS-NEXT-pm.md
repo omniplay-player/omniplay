@@ -46,6 +46,7 @@
 | 64 | Netflix 季名：照 `wt/lead-build/season-name-obs-qa.md` 第 1～4 點（1 季與多季影集的季選單文字、`PreviewModalEpisodeSelector` 季物件的鍵名與型別、`DetailModal` 有沒有季名的鍵），結果寫 `docs/qa/NF-OBS-SN143.md`。要 9336，不播放 | lead 決定 143，2026-12-21 | lead（UX-DETAIL-WEBTEXT-NF 的前提） |
 | 65 | Netflix 詳細視窗的第 2 層：在詳細視窗點類似影片或選集卡片的資訊區（不點海報）開第 2 層時，暗色區底下是首頁還是上一層詳細視窗。文字記錄即可，不播放 | lead 決定 145 第 4 點，`wt/lead-build/qa-batch-1221.md` 第 6 項，2026-12-21（qa：omniplay 第 2 層底下是首頁） | lead、pm（網頁版底下是上一層時登錄缺陷） |
 | 66 | Netflix 設定檔 PIN（`profileLock`）：網頁版切到有 PIN 的設定檔時，送哪個請求（路徑與參數鍵名）。和 `docs/qa/NF-OBS-PROFSW.md` 一樣，只記路徑與鍵名，不記 PIN、帳號 id 與登入資料。沒有設有 PIN 的設定檔時，記「無法觀察」，不改帳號設定 | lead `wt/lead-build/profsw-pm.md`，2026-12-23（DEF-NF-PROFSW-PATH 沒有改 `profileLock` 路徑） | lead，pm（路徑不同時另登錄缺陷）。不急 |
+| 67 | Netflix 網頁版「最新熱門」頁與通知鈴的資料來源：開這 2 個時送哪些請求（請求名稱、persistedQuery id、變數的鍵名），回應的區塊結構（欄位名稱與 `__typename`）。只記名稱、鍵名與型別，不記帳號資料。不點卡片，不播放 | lead 決定 163 與補充（1b91c2a4、1d8d34cb，`wt/lead-build/links-163-pm-sa.md`，2026-12-24；觀察 `docs/qa/NF-OBS-LINKS.md` b1a78329）（NF-OBS-LINKS N 節沒有確定這 2 個的來源） | lead，sa。UX-NAV-NEW、UX-NOTIFY 的前提 |
 
 ## 選做（只開搜尋，不播放）
 
@@ -113,4 +114,4 @@
 - TD-NF-HOME-PINOT（PR #351）的 qa 帳號實測和第 18～27 項用同一次 Netflix 租約。
 - 只記版面、欄位名稱與數值。不截服務內容的畫面，不記帳號資料。
 - 觀察腳本在寫入檔案或印出前，就過濾 license 內容的值（例如 manifest 本文的 `common.challenge`、license 請求與回應的本文）。只記鍵名（lead 決定 127 第 3 點，2026-12-19）。
-- 第 1～5、7～9、11～66 項的結果出來前，這些項目對應的程式不改。
+- 第 1～5、7～9、11～67 項的結果出來前，這些項目對應的程式不改。

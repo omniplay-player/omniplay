@@ -39,3 +39,46 @@
 
 - 首頁載入後，網頁版送出 `/msl/playapi/cadmium/licensedmanifest/1` 與 `pbo_tokens` 的請求，這是首頁的預覽影片。這次沒有點海報，也沒有開 `/watch`。結束時轉到 about:blank，租約已歸還。
 - 下一步給 lead：把 `PROFILE_SWITCH_URL` 改成新的路徑。改了之後，用 1 次租約，以 `omniplay-dev` 確認切換到 #2 成功。docs/catalog/api.md 2.8.2 也要更新。PIN 的 `/api/shakti/mre/profileLock`（2.8.4）可能也搬了路徑 [不確定]，這次沒有觀察。
+
+## NF-OBS-PROFSW2：新切換端點的回應（2026-12-24 00:15）
+
+租約 NF-OBS-PROFSW2，00:15 歸還。9336 開 `/ProfilesGate`，切到第 1 個設定檔，再切回第 2 個。2 次都沒有 PIN，沒有播放，最後轉到 about:blank。
+
+### 1. 回應
+
+| 項目 | 結果 |
+|---|---|
+| 請求 | `GET /nq/website/memberapi/release/profiles/switch`，參數 `switchProfileGuid`、`_`、`authURL`。每次點選記到 2 次，都是 200 |
+| Content-Type | `application/json` |
+| 本文 | `{"isKids": false, "showOnRamp": false}`。只有這 2 個布林欄位，**沒有 `status`** |
+| Set-Cookie | 2 個 cookie：登入狀態的 `NetflixId` 與 `SecureNetflixId`。屬性有 `Domain`、`Expires`、`Path`、`HttpOnly`、`Secure`、`SameSite` |
+| 請求的 header 名稱 | 有 `x-netflix.request.client.user.guid`、`x-netflix.nq.stack`、`X-Netflix.esn`、`X-Netflix.esnPrefix`、`X-Netflix.clientType`、`X-Netflix.uiVersion`、`x-netflix.client.request.name`、`x-netflix.request.id`、`x-netflix.request.attempt`、`x-netflix.request.client.context` 等 |
+
+本文只讀到第 1 次請求的。其他 3 次在頁面重新載入後讀不到。
+
+### 2. 切換前後的 cookie（只比名稱與值有沒有變）
+
+切回第 2 個設定檔時，比較切換前的最後 1 個請求（GraphQL）與切換後的第 1 個請求（`/browse` 文件）：
+
+- 值改變：`NetflixId`、`SecureNetflixId`、`OptanonConsent`。
+- 新增：`profilesNewSession`（`/browse` 文件的回應設的）。
+- 其他 6 個 cookie 的值相同。
+- 切到第 1 個設定檔的那次比較沒有取到切換前的請求，沒有結果。
+
+### 3. 網頁收到回應後做的事
+
+- 點選後約 0.2 秒，頁面重新載入 `/browse`，網址是 `/browse`。
+- [推論] 網頁不看本文判定成功。切換靠 Set-Cookie 換掉的 `NetflixId` 與 `SecureNetflixId`，下一個 `/browse` 就是新的設定檔。
+
+### 4. 和 omniplay 比較（讀 `ccebc4ae` 的程式）
+
+- `switch_request` 在 200 之後要求本文有 `status: "success"`，否則回 `the service refused the profile`。新的本文沒有 `status`，所以一定失敗。這就是 DEF-NF-PROFSW-PATH 重做時的錯誤。
+- omniplay 不保存 Set-Cookie。`src/` 沒有讀 `Set-Cookie` 的程式。`Cookie` header 每次都用啟動時讀到的 `self.cookies`。
+- `switch_profile` 在切換請求之後重讀 `/browse`，確認 `profile_guid` 是新的設定檔，否則回 `the session kept another profile`。
+
+[推論] omniplay 要改 2 件事才會成功：
+
+1. 判定：HTTP 200，而且本文是 JSON 物件，就算成功。可以把有 `isKids` 這個鍵當作條件。舊的 `status: "success"` 可以保留為另一種成功。
+2. cookie：讀切換回應的 Set-Cookie，用新的 `NetflixId`、`SecureNetflixId` 換掉記憶體中的值，之後的請求（重讀 `/browse` 等）都用新的值。要不要寫回登入資料的檔案由 lead 決定。不寫回時，下次啟動又是舊的 session，要再切換 1 次。
+
+只做第 1 件時，重讀 `/browse` 可能仍然是舊的設定檔，會變成 `the session kept another profile`。

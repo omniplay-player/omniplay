@@ -3105,3 +3105,13 @@ qa（`wt/lead-build/qa-rc0130-rc2.md`）：詳細頁 1 格 136 px、217 ms 停�
 3. 不用 Netflix 租約的工作和觀察平行進行。需要租約的觀察排緊，租約之間不留空檔。
 4. 帳號 a 用量高時，lead 可以自行把卡住的 tab 切到帳號 c，不問使用者。
 5. 取代決定 168 第 1 點的 home 名額。
+
+**決定 171：X1-WIN-T3P 成功，Windows 的 Netflix 播放可行（2026-12-24）**
+
+win-lead #463（05:36～05:37，home，main 055ec553）：1 次 license 請求，Netflix 發了 PlayReady license，SL2000，960×540，`license released`。沒有重試、沒有改身分、沒有登出。本機使用者同時在播，兩邊都沒有 E123（本機 log 只有 1 次 keepAlive 網路錯誤，播放繼續）。
+
+1. X1-WIN-T3P：Done。(5c) 由 qa 下一次的 Netflix 實測確認（播 60 秒，沒有 E123）。
+2. X1-windows-play 的前提滿足，派給 home。參數照 #463 的表，不改：`drmType` playready、`drmVersion` 30、profiles 只用 T1-E 記到的 4 項、ESN 前綴 `NFCDIE-03-`、`browserName` edgeoss、Edge 的 UA（Windows NT 10.0）、`challenge` soap、SL2000。
+3. 身分（REQ-XPL-025）：宣稱的是 Windows 上的 Edge、SL2000，作業系統、裝置類型、安全等級都和實際相同。和 Linux 路線宣稱 Chrome 同一類，在決定 56 的範圍內。
+4. 解析度：這組 profiles 只有 432、540 兩種高度。更高解析度要再宣告 profiles，每改 1 次就是 1 次新的 license 嘗試。先不做，X1-windows-play 合併後另外決定。
+5. TD-PLAYER-LEASE：決定 151 Q3 的前提（T3-P 有結論）已滿足。先寫設計文件（不占開發名額），之後 lead 決定。

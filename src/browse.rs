@@ -3141,12 +3141,12 @@ impl Model {
             return None;
         }
         let current = d.episodes.iter().position(|e| key(d.key.service, &e.id) == req.id)?;
-        let name = details::season_name;
+        let name = |i| details::season_name(d, i);
         Some(Episodes {
-            season: d.seasons.get(d.season).map(name).unwrap_or_default(),
+            season: name(d.season).unwrap_or_default(),
             list: d.episodes.iter().map(|e| EpisodeItem { number: e.number, title: e.title.clone(), runtime_s: e.runtime_s }).collect(),
             current,
-            next_season: d.seasons.get(d.season + 1).map(name),
+            next_season: name(d.season + 1),
             credits_s: d.episodes[current].credits_offset_s,
             unattended,
         })

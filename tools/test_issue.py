@@ -30,6 +30,11 @@ BAD = {
     "win_scratchpad": "C:\\Users\\fakeuser\\AppData\\Local\\Temp\\claude\\x",
     "own_profile": FAKE_PROFILE + "\\x",
     "own_profile_slash": "d:/profiles/FAKEQ7/x",
+    "win_home_file_url": "file:///C:/Users/fakeuser/x",
+    "win_home_long_prefix": "\\\\?\\C:\\Users\\fakeuser\\x",
+    "win_home_device_prefix": "\\\\.\\C:\\Users\\fakeuser\\x",
+    "own_profile_file_url": "file:///D:/Profiles/fakeq7/x",
+    "own_profile_long_prefix": "\\\\?\\" + FAKE_PROFILE + "\\x",
 }
 GOOD = {"tilde": "~/x", "other_tmp": "/tmp/other/x", "file_name": "wide.png",
         "appdata": "%APPDATA%\\omniplay", "localappdata": "%LOCALAPPDATA%\\omniplay",

@@ -34,7 +34,8 @@ SECRET = re.compile(r"(NetflixId|SecureNetflixId|nfvdid)\s*[=:]\s*\"?[A-Za-z0-9%
 # Windows (decision 150): C:\Users\<name> or C:/Users/<name>, any drive and case; it covers the Claude Code
 # scratchpad under AppData\Local\Temp. Unexpanded %APPDATA%\x is not a local path.
 UNIX_BEFORE = r"(?<![A-Za-z0-9_.~-])"
-WIN_BEFORE = r"(?<![A-Za-z0-9_.~/\\-])"   # also not after / or \ (example.com/C:/Users/x)
+# After "/" only a URL path is let through (example.com/C:/Users/x); file:///C:/... and \\?\C:\... are blocked.
+WIN_BEFORE = r"(?<![A-Za-z0-9_.~-])(?<![A-Za-z0-9_.~-]/)"
 LOCAL_PATH = re.compile(UNIX_BEFORE + r"(?:/home/[^/\s]+|/tmp/claude-)"
                         + "|" + WIN_BEFORE + r"(?i:[A-Z]:[\\/]Users[\\/][^\\/\s]+)")
 

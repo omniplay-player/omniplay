@@ -96,6 +96,12 @@ pub fn run(args: &[String]) -> Result<()> {
     let expired = parse_expired(&std::env::var("NFVIEW_FAKE_AUTH_EXPIRED").unwrap_or_default());
     let mut services = Services::new();
     let mut auth = Auths::new();
+    // Windows (X1-WIN-PLAY-TEST): `--fake` plays the PlayReady test content through path B in a
+    // window of its own. Elsewhere the engine plays in the browse window.
+    #[cfg(windows)]
+    let external: Option<omniplay::browse_external::Player> = Some(Arc::new(omniplay::platform::windows::mfbrowse::start));
+    #[cfg(not(windows))]
+    let external: Option<omniplay::browse_external::Player> = None;
     let base = fake_cache.map_or_else(cat::cache_base, |c| c.join("catalog"));
     match fake {
         Some(dir) => {
@@ -189,7 +195,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let names: Vec<&str> = services.keys().map(|s| s.name()).collect();
     eprintln!("[browse] services {}", names.join(","));
     eprintln!("[browse] poster cache {}", posters.cache_dir.display());
-    let res = browse::run(services, Options { posters, title: "omniplay 瀏覽".into(), auth });
+    let res = browse::run(services, Options { posters, title: "omniplay 瀏覽".into(), auth, external });
     // The last Disney+ and Netflix end events go out before the program ends (at most 3 s
     // each, TD-NF-FINISH-WAIT).
     disney_play::wait_sent();

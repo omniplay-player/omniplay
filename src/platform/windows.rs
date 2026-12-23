@@ -9,10 +9,14 @@
 //! - CJK font: from `%WINDIR%\Fonts` (`cjk_font`); no fontconfig on Windows.
 //! - Path B (X1-windows-mfprobe, REQ-XPL-031): `mfdash` (portable: test content, MPD, log lines)
 //!   and `mfplay` (Windows only: Media Engine, MSE, EME, DirectComposition).
+//! - `browse --fake` playback (X1-WIN-PLAY-TEST): `mfbrowse` plays the test content with
+//!   `mfplay` in a window of its own.
 //! - Netflix probe (X1-WIN-T3P-PROBE, REQ-XPL-033): `nfprobe` (portable) and `mfnetflix`.
 
 use super::Env;
 
+#[cfg(windows)]
+pub mod mfbrowse;
 pub mod mfdash;
 #[cfg(windows)]
 pub mod mfnetflix;

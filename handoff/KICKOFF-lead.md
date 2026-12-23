@@ -2774,3 +2774,17 @@ triage `docs/triage/DEF-TRAILER-NOID.md`；qa 診斷 `wt/lead-build/qa-trailer-n
 4. **開視窗的步驟：** 先確認 home 的前景沒有人在用。有人使用時暫停，不搶焦點。
 5. **Netflix 與 Disney+：** home 的播放算在同一份服務租約內。lead 照 T1-E 的方式發給 coordinator（`w1A:pCP`），播完由 lead 收回。本機有人播放 Netflix 時不發。
 6. **紀錄：** 每項結果寫明電腦名稱（home 或 winni）、Windows 組建號碼與顯示卡。winni 與 home 的結果不能互相代替。如果結論只在 1 台電腦成立，要寫明是哪 1 台。
+- **決定 149 補充（2026-12-23）：擴大到 Windows 專用的開發任務。** 依據：使用者第 2 次要求「丟一些工作過去 space: home」；home 的 T2 也出現 `0x8004B821`，查這個錯誤要在 Windows 上反覆建置與執行。
+  1. **可以在 home 做：** 需要在 Windows 上反覆執行才能驗證的 swe 任務。第 1 個是 X1-WIN-SL3000：用 Microsoft 公開的 PlayReady 測試內容查 SL3000 的 `0x8004B821`，不送請求到任何串流服務。
+  2. **不在 home 做：** Linux 也能驗證的任務、review、合併、qa 報告、Netflix 與 Disney+ 的播放。這些照舊在本機做。
+  3. **名額：** home 的 swe 算在 swe 與 design 合計 2 個的名額內。
+  4. **前提：** 使用者在 home 準備 4 項。4 項都準備好之前，不派工到 home。
+     - 用 git clone 取得 repo。
+     - 安裝 Rust 的 MSVC 工具鏈與 Visual Studio Build Tools。Build Tools 的授權由使用者自己接受，改變了決定 147 第 3 點的前提。
+     - 在 home 用使用者自己的帳號執行 `gh auth login`。
+     - 安裝 Python 3，`tools/issue.py` 要用。
+  5. **流程：** 照 `docs/workflow/issues.md`：lead 開 issue，分支是 Task ID。
+     - 由獲得授權的 session 在 home 的 herdr 開 swe tab，送出「請執行 issue #N」。
+     - swe 用 `tools/issue.py pr` 開 PR。`--notify` 到不了本機的 pane，所以由那個 session 轉告 lead。
+     - review、合併、qa 照舊在本機做。Windows 的建置證據以 GitHub Actions 的 `windows` job 為準。
+  6. **硬界線全部不變。** home 的 swe 不讀各服務的登入狀態，不播 Netflix 與 Disney+，不寫本機路徑到 GitHub。開視窗前先確認 home 的前景沒有人在用。

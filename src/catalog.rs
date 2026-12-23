@@ -3991,6 +3991,8 @@ mod tests {
         assert!(t.cat.row_op(&before.rows[2], 2, 5, 2).is_ok(), "the old rows are not stale");
     }
 
+    /// The timeout, and an answer that says the page is not found: `/browse` is read again, a
+    /// new generation.
     #[test]
     fn update_page_reload() {
         let (t, _) = update_fake(vec![update_answer("PinotPageNotFoundResponse", None)]);

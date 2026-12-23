@@ -2877,3 +2877,17 @@ triage `docs/triage/DEF-TRAILER-NOID.md`；qa 診斷 `wt/lead-build/qa-trailer-n
    - 資料還沒回來時，先顯示現在的文字。資料回來後補上，卡片的高度不變。
 3. 介紹文字（synopsis）：REQ-UX-004 沒有寫，網頁版的展開卡片有沒有介紹還沒觀察過（[待觀察]）。本任務不做。觀察項目併進 NF-OBS-12E16，結果交給 sa。
 4. 派給本機的 design-239。
+
+**決定 154 補充（2026-12-23，design-239 的 Needs Clarification，issue #496）**
+
+design-239 查到：卡片展開時讀的是 `current` 節點（決定 112），不是詳細資料。這個請求沒有分級、季數、類型。Netflix 的類型只在 `detail_more`（GraphQL `DetailModal`）。第 2 點的前提不成立，改成下面的做法：
+
+1. 選 A：卡片開始展開時讀 1 次 `details`。這是詳細頁已經用的請求種類，不是新的種類。影集與電影都讀。規則和決定 112 相同：開始展開才讀，依片子 id 快取，滑鼠經過不讀，首頁重新載入前不再讀。catalog 的 1 小時快取照舊，之後開詳細頁不再送請求。
+2. 畫分級、季數（影集）、片長（電影）。
+3. 類型：
+   - Netflix 本任務不畫。不為了卡片讀 `detail_more`，它的請求較重。
+   - 網頁版展開卡片時送哪個請求、類型從哪裡來，併進 NF-OBS-12E16 第 3 項。結果回來後另開任務。
+   - Disney+ 的 `details` 有類型時就畫。
+4. REQ-UX-004 的請求數量要改成「每部片展開時多 1 次 `details`，同一部片只讀 1 次」，交給 sa。
+5. 範圍：`src/browse.rs` 可以新增 1 種卡片用的工作，或讓 `Job::Details` 不換掉詳細頁，由 design 選。`src/catalog.rs` 的請求內容不改。
+6. 季數的文字照 REQ-UX-004 的驗收（「N 季」）。

@@ -3,7 +3,7 @@
 ## 1. 切線與 rc
 
 - `release/v0.9.0` 從 main `bda335d7` 切線，沒有排除的任務。
-- `v0.9.0-rc.1`：build／test PASS（1127 passed）。`omniplay-rc` 指向 v0.9.0-rc.1。
+- `v0.9.0-rc.1` 的報告：`docs/releases/v0.9.0-rc.1.md`（main 307a1f78），build／test PASS（1127 passed）。`omniplay-rc` 指向 v0.9.0-rc.1。
 - promote 檢查 `docs/releases/next.md` 已切線表 0.9.0 列的 3 個任務。
 - 0.10.0 的任務在切線後合併到 main，不進 `release/v0.9.0`。
 

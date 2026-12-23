@@ -1,13 +1,14 @@
 **版本：** 0.10.0
-**目標任務：** DEF-EPISODE-ROW-STALE TD-USAGE-DSN-PROGRESS
+**目標任務：** DEF-EPISODE-ROW-STALE TD-USAGE-DSN-PROGRESS UX-WIN-CDM-ERROR
 **排除：** —
 
 ## v0.10.0 範圍
 
-Disney+ 集名列看完後換成下一集，使用說明的 Disney+ 進度。
+Disney+ 集名列看完後換成下一集，使用說明的 Disney+ 進度，Windows 版播放失敗時在畫面顯示錯誤。
 
 - DEF-EPISODE-ROW-STALE、TD-USAGE-DSN-PROGRESS（swe-233，#458，1 個 PR）：0.9.0 候補，切線前沒有 review PASS，改 0.10.0 目標任務。
-- 候補：UX-DETAIL-WEBTEXT-NF（0.9.0 候補，沒有派工）、UX-WIN-CDM-ERROR（design-232，#457，優先順序低）。切線前 review PASS 時列入目標任務。不擋切線。
+- UX-WIN-CDM-ERROR（design-232，#457，PR #460）：0.10.0 候補，切線前 review PASS，列入目標任務。home 實機驗收由 win-lead 做（決定 150）。
+- 候補：UX-DETAIL-WEBTEXT-NF（0.9.0 候補，沒有派工）。切線前 review PASS 時列入目標任務。不擋切線。
 - X1 線：home 的 T0 → X1-WIN-SL3000 → 重做 X1-WIN-T1E（記到 PlayReady）→ X1-WIN-T3P → X1-windows-play。實測與調查任務不列版本。
 - 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.9.0 promote 再切。
 

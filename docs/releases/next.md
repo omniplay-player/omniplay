@@ -1,13 +1,14 @@
 **版本：** 0.17.0
-**目標任務：** X1-WIN-UI-FAKE X1-WIN-PLAY-TEST
+**目標任務：** X1-WIN-UI-FAKE X1-WIN-PLAY-TEST TD-ROLES-FILE-HARDEN
 **排除：** —
 
 ## v0.17.0 範圍
 
 - X1-WIN-UI-FAKE（home，#511，PR #515）、X1-WIN-PLAY-TEST（home，#521，PR #523）：Windows app（決定 160）。home review PASS，CI 通過。0.16.0 切線後 review PASS，2026-12-24 列入目標任務。改執行檔。合併後 X1-windows-ui 可以開始。
+- TD-ROLES-FILE-HARDEN（home，#516，PR #519）：roles 檔 pane 值的長度與格式檢查，壞檔時用預設值並警告。2026-12-24 home review PASS，列入目標任務。只有工具。
 - 候補（0.16.0 切線前沒有 review PASS，改 0.17.0 候補）：
   - Netflix（決定 163、164）：UX-HOME-REFRESH（design-249，#527，REQ-UX-089；決定 168 追加播完回首頁的本機進度）、UX-DETAIL-LINKS（Netflix 部分，REQ-UX-087）、UX-DETAIL-ANIM（REQ-UX-088，排在 UX-DETAIL-LINKS 之後）。
-  - 工具：TD-HOOK-GUARD-FOLLOWUP（含決定 165）、TD-ROLES-FILE-HARDEN（home）。
+  - 工具：TD-HOOK-GUARD-FOLLOWUP（含決定 165）。
   - Windows app（決定 160，home）：X1-windows-ui（X1-WIN-PLAY-TEST 合併後）→ X1-WIN-PKG。
   - 條件式：UX-NAV-GENRE（前提已滿足，REQ-UX-060）。UX-NAV-NEW、UX-NOTIFY 等 NF-OBS-NEXT 第 67 項。Disney+ 的部分等使用者在 9336 登入 Disney+。
   - 切線前 review PASS 時列入目標任務。不擋切線。

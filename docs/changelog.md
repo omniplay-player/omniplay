@@ -2,6 +2,43 @@
 
 各版本的變更紀錄。每一版的段落在出版正式版前由 pm 寫入，格式見 `docs/workflow/release.md`。
 
+## v0.11.0
+
+Windows 版的探測模式可以向 Netflix 送 1 次 PlayReady license 請求。home 可以在本機的租約下執行。Windows 上的工具與 hook 處理中文、路徑與換行。季名照網頁版。
+
+### 詳細頁
+
+- Netflix 只有 1 季的影集，季名的位置寫片名，和網頁版相同。多季片用服務給的季名，沒有季名時才寫「第 N 季」（UX-DETAIL-WEBTEXT-NF）。
+
+### Windows
+
+- 探測模式取 manifest，再送 1 次 PlayReady license 請求。伺服器拒絕時不重試。收到 `CTRL_BREAK` 時先釋放 license 再結束（X1-WIN-T3P-PROBE）。
+- 探測模式的 license 請求失敗時，錯誤訊息保留回應內文的前 2000 字，遮蔽在截斷之前（X1-WIN-T3P-ERRBODY）。
+- home 用本機發的 1 次用的票執行播放，沒有租約時擋下（TD-NFLEASE-WIN）。
+
+### 開發工具
+
+- Windows 的 hook 會執行，沒有租約時擋下播放指令，cp950 的中文正確（DEF-WIN-HOOKS）。
+- hook 把單獨的 CR 當成換行，檢查 git 的 alias、pager 與 `-O` 中的播放指令，Linux 也檢查 `test-hls`（TD-HOOKS-PS-EDGE）。
+- `tools/issue.py` 擋 Windows 家目錄的完整路徑（TD-ISSUE-WINPATH），在 Windows 不設 `PYTHONUTF8` 也能讀寫中文（TD-ISSUE-UTF8）。
+- 加 `.gitattributes`（`eol=lf`）。Windows 用 `core.autocrlf=true` checkout 時，測試不再因換行失敗（TD-GITATTRIBUTES）。
+- `hero_logo_box` 測試在 Windows 通過（DEF-WIN-TEST-LOGO）。`progress_bar_left_button_only` 測試不再因機器而失敗（DEF-TEST-PROGRESSBAR）。
+
+### 未驗證的項目
+
+本版沒有實測這些項目，不擋正式版：
+
+- 探測模式真的向 Netflix 送 license 請求與釋放 license（REQ-XPL-033 (5c)），在 X1-WIN-T3P。
+- 2 台電腦之間的租約流程：有票時的播放、到期、收回，在 X1-WIN-T3P。
+- REQ-XPL-033 (5d) 只有單元測試。
+- 用 Netflix 帳號開單季影集的詳細頁，確認季名是片名（REQ-UX-013 的選做項目）。
+
+### 已知問題
+
+- Windows 版還不能播放服務的內容（X1-WIN-T1E 重做、X1-WIN-T3P 未完成）。
+- 探測模式啟動後 0.1 秒內收到 `CTRL_BREAK` 時，系統直接結束程序。這時還沒有送請求。
+- home 執行 `tools/agent_tab.py` 時有 cp950 解碼錯誤，tab 仍然開得成功（TD-AGENTTAB-CP950）。
+
 ## v0.10.0
 
 Disney+ 集名列在看完後換成下一集。Windows 版播放失敗時在畫面上顯示錯誤。Windows 探測工具找到 SL3000 失敗的原因。

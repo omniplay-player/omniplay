@@ -42,3 +42,4 @@
 
 - 2026-12-23 切線與 rc.1 完成（platform）。
 - 2026-12-23 qa a3f46626（`wt/lead-build/qa-rc0110.md`）：11 份報告都有 rc.1 版本行。Linux 範圍都 PASS。X1-WIN-T3P-ERRBODY、TD-GITATTRIBUTES、UX-DETAIL-WEBTEXT-NF、DEF-TEST-PROGRESSBAR 判定 Done。DEF-WIN-HOOKS、TD-NFLEASE-WIN、X1-WIN-T3P-PROBE、DEF-WIN-TEST-LOGO、TD-ISSUE-UTF8 判定保留，等 win-lead 的 home 結果（`wt/lead-build/rc0110-home-qa.md`）。結果回來、qa 補上 Windows 節後，pm 判定這 5 個，再寫 changelog、交 platform promote。
+- 2026-12-23 qa ba40725b（`wt/lead-build/qa-rc0110-home.md`）：5 份報告補上 win-lead 的 home 結果，都 PASS。5 個任務判定 Done，11 個任務都 Done。changelog 寫好 v0.11.0 段落，請 platform promote（`wt/lead-build/promote-0110-pm-platform.md`）。

@@ -11754,7 +11754,7 @@ mod tests {
         m.relogin_check("button", now);
         settle_auth(&mut m, &srcs, &auth, now);
         assert_eq!(m.relogin, None);
-        assert!(m.card_meta.get(&k).is_none());
+        assert!(!m.card_meta.contains_key(&k));
         m.want_card_details(ServiceId::Netflix, &t.id, now);
         settle_auth(&mut m, &srcs, &auth, now);
         assert!(matches!(m.card_meta.get(&k), Some(Meta::Ready(_))));

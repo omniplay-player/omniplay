@@ -90,7 +90,7 @@ elif "title" in sys.argv:
 
 # Runs issue.py with gh replaced by FAKE_GH. The default encoding is forced to cp1252, so the test
 # fails on Linux too when an encoding is left out (on Windows the real default is not UTF-8 either).
-RUNNER = """import importlib.util, locale, subprocess, sys
+RUNNER = """import importlib.util, json, locale, os, subprocess, sys
 script, fake, argv = sys.argv[1], sys.argv[2], sys.argv[3:]
 locale.getencoding = locale.getpreferredencoding = lambda *a: "cp1252"
 sys.stdout.reconfigure(encoding="cp1252")
@@ -100,6 +100,10 @@ issue = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(issue)
 real = subprocess.run
 def run(cmd, *a, **kw):
+    if cmd[0] == "herdr":  # never the real one
+        with open(os.path.join(os.path.dirname(fake), "herdr.jsonl"), "a", encoding="utf-8") as f:
+            f.write(json.dumps(cmd[1:]) + chr(10))
+        return subprocess.CompletedProcess(cmd, 0)
     assert cmd[0] == "gh", cmd
     return real([sys.executable, fake, *cmd[1:]], *a, **kw)
 subprocess.run = run
@@ -154,6 +158,52 @@ class Utf8(unittest.TestCase):
         self.issue_py("comment", "7", "--role", "審查", "--body-file", str(body))
         sent = self.calls()[0]
         self.assertEqual(sent[sent.index("--body") + 1], "【審查】\n\n結果：通過 ✓\n")
+
+
+class BadRolesFile(unittest.TestCase):
+    """TD-ROLES-FILE-HARDEN: a bad $NF_ROLES_FILE leaves the repo's panes, with a warning."""
+
+    REPO = json.loads((ROOT / "tools/hooks/roles.json").read_text(encoding="utf-8"))
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+        (self.dir / "gh.py").write_text(FAKE_GH, encoding="utf-8")
+        (self.dir / "runner.py").write_text(RUNNER, encoding="utf-8")
+        (self.dir / "body.md").write_text("ok", encoding="utf-8")
+
+    def notify(self, roles):
+        """`comment --notify lead`: (panes prompted, stderr). roles: the file; None: variable not set."""
+        log = self.dir / "herdr.jsonl"
+        log.unlink(missing_ok=True)
+        env = {k: v for k, v in os.environ.items() if k != "NF_ROLES_FILE"}
+        if roles is not None:
+            env["NF_ROLES_FILE"] = str(roles)
+        r = subprocess.run([sys.executable, str(self.dir / "runner.py"), str(ROOT / "tools/issue.py"),
+                            str(self.dir / "gh.py"), "comment", "7", "--role", "swe", "--body-file",
+                            str(self.dir / "body.md"), "--notify", "lead"], capture_output=True, env=env, timeout=60)
+        err = r.stderr.decode("utf-8", "replace")
+        self.assertEqual(r.returncode, 0, err)
+        return [json.loads(x)[2] for x in log.read_text(encoding="utf-8").splitlines()], err
+
+    def test_unset_and_good_file(self):
+        self.assertEqual(self.notify(None), ([self.REPO["lead"]], ""))
+        (self.dir / "good.json").write_text('{"lead": "w9:pL"}', encoding="utf-8")
+        self.assertEqual(self.notify(self.dir / "good.json"), (["w9:pL"], ""))
+
+    def test_bad_file(self):
+        files = {"missing": None, "cut": b"{", "bytes": bytes([255, 254, 0]), "list": b"[]", "no-key": b"{}",
+                 "number": b'{"lead": 5}', "text": b'{"lead": "a b; rm"}',
+                 "long": json.dumps({"lead": "w9:p" + "L" * 40000}).encode()}
+        for name, data in files.items():
+            with self.subTest(name):
+                if data is not None:
+                    (self.dir / name).write_bytes(data)
+                panes, err = self.notify(self.dir / name)
+                self.assertEqual(panes, [self.REPO["lead"]])
+                self.assertIn("WARN NF_ROLES_FILE: lead: ", err)
+                self.assertNotIn("LLLL", err)
 
 
 class Guard(unittest.TestCase):

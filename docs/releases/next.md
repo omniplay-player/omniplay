@@ -1,5 +1,5 @@
 **版本：** 0.19.0
-**目標任務：** UX-DETAIL-ANIM DEF-HOME-UPDATEPAGE DEF-GENRE-CATEGORYID UX-NAV-GENRE
+**目標任務：** UX-DETAIL-ANIM DEF-HOME-UPDATEPAGE DEF-GENRE-CATEGORYID UX-NAV-GENRE TD-HOOK-RM-VAR
 **排除：** —
 
 ## v0.19.0 範圍
@@ -7,11 +7,11 @@
 - UX-DETAIL-ANIM（design-252，#537，PR #542，REQ-UX-088，決定 163、173）：詳細頁的動畫（含 Disney+ 約 200 ms 淡入）。0.18.0 切線後 review PASS，2026-12-24 列入目標任務。改執行檔。
 - DEF-HOME-UPDATEPAGE（swe-253，#543，PR #544，REQ-UX-089 (10)）：第 1 步，`page update ... result=error` 加錯誤種類的 log。2026-12-24 review PASS，列入目標任務（lead 建議，診斷 log，不 pick 到 `release/v0.18.0`）。改執行檔。合併後 qa 用 Netflix 播 1 次取得錯誤種類，再決定第 2 步。
 - UX-NAV-GENRE（design-254，#545，PR #547，REQ-UX-060）：頂端列的「節目」「電影」用類型頁。2026-12-24 review PASS，列入目標任務。改執行檔。DEF-GENRE-CATEGORYID 合併後，PR 合併 main 再 review，之後才交 platform。
+- TD-HOOK-RM-VAR（swe-257，#551，PR #553，決定 177）：`rm` 變數路徑的 PreToolUse hook。2026-12-24 review PASS，列入目標任務。只有工具。
 - DEF-GENRE-CATEGORYID（UX-DETAIL-LINKS 的修正，2026-12-24）：v0.18.0-rc.1 類型頁 FAIL（`categoryId` 欄位推測錯），pm 判定 UX-DETAIL-LINKS Redo。前提：qa 的 NF-OBS-GENREID。只為了讓 `tools/issue.py merge` 放行，列在上方「目標任務」行。合併到 main 後 pick 到 `release/v0.18.0`，出 v0.18.0-rc.2，不算 0.19.0 的內容。0.19.0 切線時不列入已切線表的任務欄。
 - 候補（0.18.0 切線前沒有 review PASS，改 0.19.0 候補）：
   - 字幕：TD-VTT-TSMAP-LOG（home，#540，REQ-PLAY-053）。合併後 qa 量 Q-VTT-TSMAP。改執行檔。
   - 播放：TD-NF-MANIFEST-LOG（swe，lead 派工）：manifest log 印片頭欄位與 `audioTrackId` 的鍵名和型別。UX-SKIP-NF 的前提。改執行檔。
-  - 工具：TD-HOOK-RM-VAR（swe-257，#551，決定 177）：`rm` 變數路徑的 hook。只有工具。
   - 工具：TD-HOOK-GUARD-FOLLOWUP（home，#532，含決定 165）。
   - Windows app（決定 160，home）：X1-windows-play（In Progress）、X1-windows-ui（前提滿足）→ X1-WIN-PKG。
   - Netflix：UX-REMIND（design-256，#549，REQ-UX-082，決定 175）：還沒上線的片的鈴鐺。persisted query id 等 OBS-BATCH-1。改執行檔。

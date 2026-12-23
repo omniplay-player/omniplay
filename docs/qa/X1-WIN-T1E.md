@@ -21,7 +21,7 @@
 | 3. 播放 1 部電影 60 秒 | 完成。停在 82.7 秒 |
 | 4. 播放資訊（`Ctrl+Alt+Shift+D`） | 完成，見下表 |
 | 5. manifest 的 `drmType`、`drmVersion`、profiles、`esnAccessor` | 略過，沒有記錄 |
-| 6. 關分頁、歸還租約、確認 license 已釋放 | 用 `WM_CLOSE` 關閉整個 Edge 視窗，播放停在 82.7 秒。lead 收回租約。license 釋放待確認，見「license 釋放」一節 |
+| 6. 關分頁、歸還租約、確認 license 已釋放 | 用 `WM_CLOSE` 關閉整個 Edge 視窗，播放停在 82.7 秒。lead 收回租約。license 已釋放（用下 1 次 Netflix 播放確認），見「license 釋放」一節 |
 
 播放資訊（約 60 秒後）：
 
@@ -54,7 +54,6 @@
 
 1. PlayReady 的 KeySystem 與 profiles：沒有記到。
 2. 第 5 步的 manifest 欄位：沒有記錄。
-3. 第 6 步的 license 釋放：待下 1 次 Netflix 播放確認。
 
 lead 的下一步：
 
@@ -70,9 +69,11 @@ lead 的下一步：
   - 下 1 次播放可以是使用者的 omniplay-dev，或 qa 用 Netflix 租約的播放。
   - 這次播放的 `E123` 是 0 行，就判定 license 已釋放。
   - 出現 E123 時，qa 立刻通知 lead。
-- 結果：待確認。2026-12-23 08:41 查看時，T1-E 之後 Linux 上還沒有 Netflix 播放。
-  - 使用者的 omniplay-dev 最後 1 次開始播放在 T1-E 之前。
-  - `nflease.py` 的 Netflix 最後播放結束時間是 2026-12-22 21:03。
+- 結果：已釋放。
+  - 確認的播放：使用者的 omniplay-dev，2026-12-23 09:22:10 開始播放 81642115（81642096 的 1 集）。這是 T1-E 之後 Linux 上第 1 次送 license 請求的 Netflix 播放。
+  - log：`license request id=81642115`，接著 `license ok: 2 usable key(s)`，之後開始播放。
+  - 使用者的 log 整份 `E123` 是 0 行（09:38 查看）。
+  - qa 只讀使用者的 log，沒有操作使用者的程式。
 
 ## 其他
 

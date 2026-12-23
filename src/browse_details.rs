@@ -21,7 +21,7 @@
 //!   else the title's synopsis. A part without data is not drawn.
 //! - Episodes (REQ-UX-013, REQ-STY-007, UX-DETAIL-EPROWS): heading "集數", the season name at
 //!   the right (a drop-down list with 2 seasons or more; `season_name`: the service's name, else
-//!   "第 N 季"). Lines of 136 with no space between
+//!   the title for one season, else "第 N 季", lead decision 152). Lines of 136 with no space between
 //!   them, a line under each (and over the first); only the current episode's line has a
 //!   background. Each line: number, still (dark corner, progress bar), title, length and
 //!   synopsis. Under the mouse or the keyboard focus a round play mark on the still. The stills
@@ -292,9 +292,17 @@ pub fn season_menu(d: &DetailsState) -> bool {
     d.seasons.len() > 1
 }
 
-/// Name of a season (REQ-UX-013): the service's name (`short_name`), else "第 N 季".
-pub fn season_name(s: &crate::catalog::Season) -> String {
-    if s.short_name.is_empty() { format!("第 {} 季", s.number) } else { s.short_name.clone() }
+/// Name of season `i` of the page (REQ-UX-013, lead decision 152): the service's name
+/// (`short_name`); without it the title when the show has one season (the web page shows the
+/// title), else "第 N 季". None: no season `i`.
+pub fn season_name(d: &DetailsState, i: usize) -> Option<String> {
+    let s = d.seasons.get(i)?;
+    let title = d.data.as_ref().map_or(d.item.title.as_str(), |x| x.title.as_str());
+    Some(match () {
+        _ if !s.short_name.is_empty() => s.short_name.clone(),
+        _ if d.seasons.len() == 1 && !title.is_empty() => title.to_string(),
+        _ => format!("第 {} 季", s.number),
+    })
 }
 
 /// A button of the button row (REQ-UX-079).
@@ -1598,9 +1606,9 @@ fn content(ui: &mut egui::Ui, panel: Rect, top: f32, pg: &Page, tex: &mut dyn Fn
             "menu"
         }
         // One season: its name, not a menu (REQ-UX-013).
-        _ => match d.seasons.get(d.season) {
-            Some(s) => {
-                p.text(Pos2::new(content_right, hc), Align2::RIGHT_CENTER, season_name(s), FontId::proportional(FONT_SEASON), Color32::WHITE);
+        _ => match season_name(d, d.season) {
+            Some(name) => {
+                p.text(Pos2::new(content_right, hc), Align2::RIGHT_CENTER, name, FontId::proportional(FONT_SEASON), Color32::WHITE);
                 "name"
             }
             None => "-",
@@ -1691,7 +1699,7 @@ fn content(ui: &mut egui::Ui, panel: Rect, top: f32, pg: &Page, tex: &mut dyn Fn
 fn draw_season_menu(ui: &mut egui::Ui, r: Rect, d: &DetailsState) -> (Option<Hit>, Option<FocusRing>) {
     let mut hit = None;
     let resp = ui.interact(r, egui::Id::unique("details-season"), Sense::click());
-    let cur = d.seasons.get(d.season).map(season_name).unwrap_or_default();
+    let cur = season_name(d, d.season).unwrap_or_default();
     resp.widget_info(|| {
         let mut info = egui::WidgetInfo::new(egui::Role::ComboBox);
         info.current_text_value = Some(cur.clone());
@@ -1722,8 +1730,8 @@ fn draw_season_menu(ui: &mut egui::Ui, r: Rect, d: &DetailsState) -> (Option<Hit
             egui::Frame::menu(ui.style()).inner_margin(egui::Margin::same(SEASON_LIST_PAD as i8)).show(ui, |ui| {
                 ui.set_width(r.width() - 2.0 * SEASON_LIST_PAD);
                 ui.spacing_mut().item_spacing.y = 0.0;
-                for (i, s) in d.seasons.iter().enumerate() {
-                    let item = ui.add_sized([ui.available_width(), SEASON_ITEM_H], egui::Button::selectable(i == sel, egui::RichText::new(season_name(s)).size(FONT_SEASON)));
+                for i in 0..d.seasons.len() {
+                    let item = ui.add_sized([ui.available_width(), SEASON_ITEM_H], egui::Button::selectable(i == sel, egui::RichText::new(season_name(d, i).unwrap_or_default()).size(FONT_SEASON)));
                     if item.clicked() {
                         hit = Some(Hit::Season(i));
                     }
@@ -2086,8 +2094,9 @@ mod tests {
         assert!(!season_menu(m.details.as_ref().unwrap()));
     }
 
-    /// REQ-UX-013 (UX-DETAIL-WEBTEXT): the season name at the right of "集數" is the service's
-    /// name when the season has one, else "第 N 季". One season: plain text, no menu.
+    /// REQ-UX-013 (UX-DETAIL-WEBTEXT, lead decision 152): the season name at the right of
+    /// "集數" is the service's name when the season has one. One season without a name: the
+    /// title (as the web page), not "第 1 季". One season: plain text, no menu.
     #[test]
     fn season_name_from_data() {
         let f = fake();
@@ -2095,13 +2104,44 @@ mod tests {
         let ctx = egui::Context::default();
         open(&mut m, &f, "89204", t);
         let has = |texts: &[(String, Rect)], s: &str| texts.iter().any(|(x, _)| x == s);
+        // The text on the line of "集數" (the season name at the right).
+        let on_heading = |texts: &[(String, Rect)], s: &str| {
+            let h = texts.iter().find(|(x, _)| x == "集數").map(|(_, r)| r.center().y).expect("集數");
+            texts.iter().any(|(x, r)| x == s && (r.center().y - h).abs() < 20.0)
+        };
         let texts = frame(&ctx, &mut m, Vec::new(), t);
-        assert!(has(&texts, "集數") && has(&texts, "範例影集") && !has(&texts, "第 1 季"), "{texts:?}");
-        // No name in the data: "第 1 季".
+        assert!(on_heading(&texts, "範例影集") && !has(&texts, "第 1 季"), "{texts:?}");
+        // No name in the data, one season: the title.
         m.details.as_mut().unwrap().seasons[0].short_name.clear();
+        let title = "詳細頁測試影集 只有 1 季";
         let texts = frame(&ctx, &mut m, Vec::new(), t);
-        assert!(has(&texts, "第 1 季") && !has(&texts, "範例影集"), "{texts:?}");
-        assert_eq!(season_name(&m.details.as_ref().unwrap().seasons[0]), "第 1 季");
+        assert!(on_heading(&texts, title) && !has(&texts, "第 1 季") && !has(&texts, "範例影集"), "{texts:?}");
+        let d = m.details.as_ref().unwrap();
+        assert_eq!(season_name(d, 0).as_deref(), Some(title));
+        assert_eq!(season_name(d, 1), None);
+    }
+
+    /// REQ-UX-013 (lead decision 152): a show of 2 seasons or more uses the service's names; a
+    /// season without a name is "第 N 季" (in the menu), the other seasons keep their names.
+    #[test]
+    fn season_name_many_seasons() {
+        let f = fake();
+        let (mut m, t) = ready(&f, ServiceId::Netflix);
+        open(&mut m, &f, "89203", t);
+        let d = m.details.as_mut().unwrap();
+        d.seasons[0].short_name = "範例第一部".into();
+        d.seasons[1].short_name.clear();
+        let d = m.details.as_ref().unwrap();
+        assert!(season_menu(d));
+        assert_eq!(season_name(d, 0).as_deref(), Some("範例第一部"));
+        assert_eq!(season_name(d, 1).as_deref(), Some("第 2 季"));
+        // The menu button shows the same names.
+        let ctx = egui::Context::default();
+        let texts = frame(&ctx, &mut m, Vec::new(), t);
+        assert!(texts.iter().any(|(x, _)| x == "範例第一部"), "{texts:?}");
+        m.details.as_mut().unwrap().season = 1;
+        let texts = frame(&ctx, &mut m, Vec::new(), t);
+        assert!(texts.iter().any(|(x, _)| x == "第 2 季"), "{texts:?}");
     }
 
     /// Disney+ has no progress data: "播放", the first episode, no error.

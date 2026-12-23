@@ -479,6 +479,9 @@ pub enum CatalogError {
     StaleRow,
     Api(String),
     Parse(String),
+    /// `UpdatePage` failed. The value is the kind for the log: `network`, `http:<code>`,
+    /// `parse:<field>`, `graphql:<code>` or `videos`. No value of the answer.
+    PageUpdate(String),
 }
 
 impl std::fmt::Display for CatalogError {
@@ -489,6 +492,7 @@ impl std::fmt::Display for CatalogError {
             CatalogError::StaleRow => f.write_str("catalog: row expired, reload the home page"),
             CatalogError::Api(m) => write!(f, "catalog: API error: {m}"),
             CatalogError::Parse(m) => write!(f, "catalog: unexpected response: {m}"),
+            CatalogError::PageUpdate(k) => write!(f, "catalog: page update failed: {k}"),
         }
     }
 }
@@ -1899,11 +1903,18 @@ impl Catalog {
         };
         let body = pinot::update_page_body(&page_id, &version, &action);
         let headers = pinot::headers(&msl::read_site(&self.site), &self.cookies);
-        let (code, text) = inject_check().and_then(|()| self.http.post(catalog_gql::URL, &headers, &body)).map_err(|_| CatalogError::Network)?;
+        let (code, text) = inject_check().and_then(|()| self.http.post(catalog_gql::URL, &headers, &body)).map_err(|_| CatalogError::PageUpdate("network".into()))?;
         if code != 200 {
-            return Err(CatalogError::Api(format!("page update: HTTP {code}")));
+            return Err(CatalogError::PageUpdate(format!("http:{code}")));
         }
-        match pinot::parse_update_page(&text).map_err(|e| pinot_err("page update", e))? {
+        if let Some(k) = pinot::first_error_kind(&text) {
+            return Err(CatalogError::PageUpdate(format!("graphql:{k}")));
+        }
+        let kind = |e: PinotError| CatalogError::PageUpdate(match e {
+            PinotError::Field(n) => format!("parse:{n}"),
+            _ => "parse:other".into(),
+        });
+        match pinot::parse_update_page(&text).map_err(kind)? {
             pinot::UpdateAnswer::Unchanged => Ok(PageUpdate::Unchanged),
             pinot::UpdateAnswer::NotFound => self.reload_page(rows, per_row),
             pinot::UpdateAnswer::Modified { version, sections } => self.apply_modified(epoch, generation, version, sections, per_row),
@@ -1933,7 +1944,7 @@ impl Catalog {
                 }
             }
         }
-        let g = if new.is_empty() { Value::Null } else { self.videos_graph("home", &ids, None)? };
+        let g = if new.is_empty() { Value::Null } else { self.videos_graph("home", &ids, None).map_err(|_| CatalogError::PageUpdate("videos".into()))? };
         let mut st = self.lock();
         if !same(&st) {
             return Ok(PageUpdate::Unchanged);
@@ -4387,18 +4398,57 @@ mod tests {
         assert!(matches!(t.cat.update_page(PageEvent::ExitPlayer, 5, 2).unwrap(), PageUpdate::Unchanged));
     }
 
-    /// A failed request is an error, sent once, with no log line; the home stays.
+    /// Each failure is one error with its kind, sent once, with no log line; the home stays.
+    /// The kind has no value of the answer (`BODY-SECRET` is in the message and the path).
     #[test]
-    fn update_page_error() {
-        for answer in [Err("down".to_string()), Ok((500, String::new())), Ok((200, r#"{"errors":[{"message":"BODY-SECRET"}]}"#.to_string()))] {
+    fn update_page_error_kinds() {
+        let gql = |e: &str| json!({"errors": [{"message": "BODY-SECRET", "path": ["BODY-SECRET"], "extensions": e_ext(e)}]}).to_string();
+        fn e_ext(e: &str) -> Value {
+            if e.is_empty() { json!({}) } else { json!({"errorType": e, "classification": "Other"}) }
+        }
+        type Case = (Result<(u16, String), String>, &'static str);
+        let cases: Vec<Case> = vec![
+            (Err("down".to_string()), "network"),
+            (Ok((500, "BODY-SECRET".to_string())), "http:500"),
+            (Ok((200, "BODY-SECRET".to_string())), "parse:json"),
+            (Ok((200, json!({"data": {"other": 1}}).to_string())), "parse:data.updatePinotPage"),
+            (Ok((200, gql("BAD_REQUEST"))), "graphql:BAD_REQUEST"),
+            (Ok((200, gql(""))), "graphql:-"),
+        ];
+        for (answer, kind) in cases {
             let (t, bodies) = update_fake(vec![answer]);
             let before = t.cat.home(5, 2).unwrap();
-            assert!(t.cat.update_page(PageEvent::ExitPlayer, 5, 2).is_err());
+            let e = t.cat.update_page(PageEvent::ExitPlayer, 5, 2).unwrap_err();
+            assert_eq!(e, CatalogError::PageUpdate(kind.into()));
+            assert!(!e.to_string().contains("BODY-SECRET"));
             assert_eq!(bodies.lock().unwrap().len(), 1, "no retry");
             assert_eq!(t.cat.home(5, 2).unwrap(), before);
             assert_eq!(logged(&t, "page"), 0);
             assert_eq!(logged(&t, "BODY-SECRET"), 0);
         }
+    }
+
+    /// A `modifiedPage` whose videos cannot be read: kind `videos`.
+    #[test]
+    fn update_page_error_videos() {
+        let down = Arc::new(AtomicBool::new(false));
+        let d2 = down.clone();
+        let falcor = pinot_falcor(Arc::new(AtomicUsize::new(0)));
+        let answers = Mutex::new(vec![update_answer("PinotModifiedPageResponse", Some(("SEC-CW", &[90000012])))].into_iter());
+        let t = fake_gql(
+            move |b, _| match b["operationName"].as_str() {
+                Some("UpdatePage") => answers.lock().unwrap().next().expect("an answer"),
+                _ => Ok((200, crate::catalog_pinot::tests::fixture_more().to_string())),
+            },
+            move |p| if d2.load(Ordering::SeqCst) { Err("down".into()) } else { falcor(p) },
+        );
+        *t.page.lock().unwrap() = Some(events_page());
+        let before = t.cat.home(5, 2).unwrap();
+        down.store(true, Ordering::SeqCst);
+        let e = t.cat.update_page(PageEvent::ExitPlayer, 5, 2).unwrap_err();
+        assert_eq!(e, CatalogError::PageUpdate("videos".into()));
+        down.store(false, Ordering::SeqCst);
+        assert_eq!(t.cat.home(5, 2).unwrap(), before);
     }
 
     /// A failed read of the page keeps the old home: its rows and its row requests still work.

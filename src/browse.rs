@@ -2565,7 +2565,13 @@ impl Model {
             Err(_) => "error",
         };
         if event == PageEvent::ExitPlayer {
-            self.logs.push(format!("[{}] page update event={} result={result}", service.name(), event.name()));
+            let kind = match &r {
+                Err(CatalogError::PageUpdate(k)) => format!(" kind={k}"),
+                Err(CatalogError::Network) => " kind=network".to_string(),
+                Err(_) => " kind=other".to_string(),
+                Ok(_) => String::new(),
+            };
+            self.logs.push(format!("[{}] page update event={} result={result}{kind}", service.name(), event.name()));
         }
         match r {
             Ok(PageUpdate::Modified(h)) => self.rows_modified(service, h, now),
@@ -9915,7 +9921,7 @@ mod tests {
         m.page_event(ServiceId::Netflix, PageEvent::ExitPlayer);
         settle(&mut m, &src, t);
         let logs = m.take_logs();
-        assert_eq!(logs.iter().filter(|l| l.contains("page ")).collect::<Vec<_>>(), ["[netflix] page update event=exit-player result=error"]);
+        assert_eq!(logs.iter().filter(|l| l.contains("page ")).collect::<Vec<_>>(), ["[netflix] page update event=exit-player result=error kind=network"]);
         assert_eq!((0..m.home.rows.len()).map(|i| row_ids(&m, i)).collect::<Vec<_>>(), before);
     }
 

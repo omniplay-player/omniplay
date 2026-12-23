@@ -848,6 +848,17 @@ fn message_variable(msg: &str) -> Option<&str> {
     ok.then_some(name)
 }
 
+/// The kind of the first error of a GraphQL answer with a non-empty `errors`: the first of
+/// `errorType`, `classification` in its `extensions` (a name, else `-`). None when the answer has
+/// no errors. No `message` text and no other value.
+pub(crate) fn first_error_kind(text: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(text).ok()?;
+    let e = v.get("errors").and_then(Value::as_array)?.first()?;
+    let ext = e.get("extensions");
+    let k = ["errorType", "classification"].iter().find_map(|key| ext.and_then(|x| x.get(*key)).and_then(Value::as_str));
+    Some(k.map_or("-", name_or_mark).to_string())
+}
+
 /// The structure of the `errors` of a GraphQL answer, for the log line
 /// `[catalog] pinot errors: <this>` (lead decision 122):
 /// `n=<count> kinds=<kinds> paths=<first path segments>`, plus ` vars=<names>` when a `message`

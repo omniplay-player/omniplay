@@ -2994,3 +2994,15 @@ design-239 查到：卡片展開時讀的是 `current` 節點（決定 112），
    - 依據（[推論]，2 次時間相符）：win-lead 23:15 導向 `/SignOut`，本機 omniplay 約 23:16 起 not logged in；使用者 23:48 說「退出了」，本機 23:49 起 HTTP 401。
    - 規則寫進 `handoff/NETFLIX-SESSION.md`（lead 之後補）。qa 與 win-lead 立即照做。
 3. win-lead 23:18 的提議（不用租約、不連 Netflix，在暫時 profile 查 PlayReady 的能力條件）：同意，前景閒置時做。
+
+## 162. Windows 的 Netflix 播放路線（使用者決定，2026-12-24）
+
+使用者照 lead 的建議決定（peer 轉達）：
+
+1. 先做 1 次 PlayReady 條件檢查：不用租約、不連 Netflix，在 home 暫時 profile 的一般網頁執行。條件：`persistentState`、`distinctiveIdentifier`、robustness（150、2000、3000）、HEVC 與 AAC。
+2. 有任何條件不成立：Windows 的 Netflix 播放擱置（方向 3）。X1-WIN-T3P 與 X1-windows-play 改成取消或條件式，由 pm 登記。
+3. 全部成立：做 1 次 T3-P（1 次 license 請求）。
+   - 每個參數的依據寫在 #463：drmType、profiles（T1-E 記到的 playready 名稱）、ESN 前綴（NFCDIE-03，網頁版實際送的）、challenge 格式。
+   - 被拒時改走方向 3，結論註明「參數是推測的」。
+4. 不做方向 2（觀察官方 App）。
+5. T3-P 的票用 `grant --machine home`（決定 161）。收尾不登出。前景閒置時才開視窗。

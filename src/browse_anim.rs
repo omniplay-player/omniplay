@@ -22,6 +22,11 @@ pub const SCRIM_IN_MS: f32 = 200.0;
 pub const CENTRE_OPEN: f32 = 0.47;
 pub const CENTRE_CLOSE: f32 = 0.31;
 
+/// Disney+ (REQ-UX-088 (6)): the page only fades in, 200 ms, `ease-in-out`, at its place; it closes
+/// at once.
+pub const FADE_IN_MS: f32 = 200.0;
+pub const FADE_IN_CURVE: Bezier = Bezier(0.42, 0.0, 0.58, 1.0);
+
 /// `cubic-bezier(x1, y1, x2, y2)` of CSS: time `x` in 0..1 to progress.
 #[derive(Clone, Copy, Debug)]
 pub struct Bezier(pub f32, pub f32, pub f32, pub f32);
@@ -85,6 +90,8 @@ pub struct Frame {
 #[derive(Clone, Debug)]
 struct Run {
     dir: Dir,
+    /// A fade-in at the page's place, not the growth from a card (Disney+).
+    fade: bool,
     /// Set at the first frame, so that frame is at 0 ms.
     start: Option<Instant>,
     /// Rectangle at the start (none: the page's own, or the centre scale for an open).
@@ -142,7 +149,7 @@ impl Anim {
     }
 
     /// A page is opened (`Model::open_details`); `over`: over another details page.
-    pub fn begin_open(&mut self, over: bool) {
+    pub fn begin_open(&mut self, over: bool, fade: bool) {
         if !self.enabled {
             return;
         }
@@ -153,14 +160,20 @@ impl Anim {
         self.origins.push(from);
         self.last = None;
         self.closed = false;
-        self.run = Some(Run { dir: Dir::Open, start: None, from: from.map(|h| h.from), to: None, scrim0: 1.0 });
+        self.run = Some(Run { dir: Dir::Open, fade, start: None, from: from.map(|h| h.from), to: None, scrim0: 1.0 });
     }
 
     /// Esc, the close button, a click outside, or the back button. Returns whether the page stays
     /// for the close animation (the caller then does not pop it); the animation ends in
     /// `frame_end`.
-    pub fn begin_close(&mut self) -> bool {
+    pub fn begin_close(&mut self, fade: bool) -> bool {
         if !self.enabled {
+            return false;
+        }
+        // Disney+: no close animation, also not in its fade-in.
+        if fade {
+            self.run = None;
+            self.last = None;
             return false;
         }
         if self.closed || self.run.as_ref().is_some_and(|r| r.dir == Dir::Close) {
@@ -171,7 +184,7 @@ impl Anim {
         let from = self.last.filter(|_| open).map(|f| f.rect);
         let scrim0 = self.last.filter(|_| open).map_or(1.0, |f| f.scrim);
         let hint = self.origins.last().copied().flatten();
-        self.run = Some(Run { dir: Dir::Close, start: None, from, to: hint.map(|h| h.to), scrim0 });
+        self.run = Some(Run { dir: Dir::Close, fade: false, start: None, from, to: hint.map(|h| h.to), scrim0 });
         true
     }
 
@@ -186,12 +199,14 @@ impl Anim {
         let run = self.run.as_mut()?;
         let start = *run.start.get_or_insert(now);
         let (dur, curve) = match run.dir {
+            Dir::Open if run.fade => (FADE_IN_MS, FADE_IN_CURVE),
             Dir::Open => (OPEN_MS, OPEN_CURVE),
             Dir::Close => (CLOSE_MS, CLOSE_CURVE),
         };
         let ms = (now.saturating_duration_since(start).as_secs_f32() * 1e3).min(dur);
         let p = curve.ease(ms / dur);
         let (a, b, alpha, scrim) = match run.dir {
+            Dir::Open if run.fade => (panel, panel, p, p),
             Dir::Open => (run.from.unwrap_or_else(|| centred(panel, CENTRE_OPEN)), panel, 1.0, scrim_in(ms)),
             Dir::Close => {
                 let a = run.from.unwrap_or(panel);
@@ -327,7 +342,7 @@ mod tests {
         let mut a = on();
         let t0 = Instant::now();
         a.set_hint(Some(hint()));
-        a.begin_open(false);
+        a.begin_open(false, false);
         let f0 = a.step(t0, panel()).unwrap();
         assert_eq!(f0.rect, hint().from, "the first frame is at 0 ms: the card");
         assert_eq!(f0.alpha, 1.0);
@@ -349,7 +364,7 @@ mod tests {
         let mut a = on();
         let t0 = Instant::now();
         a.set_hint(Some(hint()));
-        a.begin_open(false);
+        a.begin_open(false, false);
         a.step(t0, panel());
         let f = a.step(at(t0, 150), panel()).unwrap();
         let (w0, w1) = (hint().from.width(), panel().width());
@@ -361,13 +376,13 @@ mod tests {
     fn open_without_a_card_scales_about_the_centre() {
         let mut a = on();
         let t0 = Instant::now();
-        a.begin_open(false);
+        a.begin_open(false, false);
         let c = panel().center();
         for ms in [0, 100, 200, 300] {
             let f = a.step(at(t0, ms), panel()).unwrap();
             assert!((f.rect.center() - c).length() < 0.01);
         }
-        a.begin_open(false);
+        a.begin_open(false, false);
         let f = a.step(at(t0, 0), panel()).unwrap();
         assert!((f.rect.width() / panel().width() - CENTRE_OPEN).abs() < 1e-4);
     }
@@ -377,11 +392,11 @@ mod tests {
         let mut a = on();
         let t0 = Instant::now();
         a.set_hint(Some(hint()));
-        a.begin_open(false);
+        a.begin_open(false, false);
         a.step(at(t0, 0), panel());
         a.step(at(t0, 300), panel());
         assert!(a.step(at(t0, 316), panel()).is_none());
-        assert!(a.begin_close());
+        assert!(a.begin_close(false));
         assert!(a.busy());
         let f0 = a.step(at(t0, 1000), panel()).unwrap();
         assert_eq!(f0.rect, panel());
@@ -404,23 +419,59 @@ mod tests {
         let mut a = on();
         let t0 = Instant::now();
         a.set_hint(Some(hint()));
-        a.begin_open(false);
+        a.begin_open(false, false);
         a.step(at(t0, 0), panel());
         let mid = a.step(at(t0, 150), panel()).unwrap();
-        assert!(a.begin_close());
+        assert!(a.begin_close(false));
         let f = a.step(at(t0, 166), panel()).unwrap();
         assert_eq!(f.rect, mid.rect, "the first close frame is the last open one");
         // A second Esc does not restart it.
-        assert!(a.begin_close());
+        assert!(a.begin_close(false));
         let g = a.step(at(t0, 182), panel()).unwrap();
         assert!(g.rect != f.rect);
     }
 
     #[test]
+    fn disney_fades_in_at_the_page_and_closes_at_once() {
+        let mut a = on();
+        let t0 = Instant::now();
+        a.set_hint(Some(hint()));
+        a.begin_open(false, true);
+        let mut alpha = -1.0;
+        let mut last = None;
+        for ms in (0..=200).step_by(16) {
+            let f = a.step(at(t0, ms), panel()).unwrap();
+            assert_eq!(f.rect, panel(), "no growth, no move");
+            assert!(f.alpha >= alpha, "alpha only grows");
+            alpha = f.alpha;
+            last = Some(f);
+        }
+        assert_eq!(a.step(at(t0, 208), panel()).unwrap().alpha, 1.0);
+        let _ = last;
+        assert!(a.step(at(t0, 224), panel()).is_none());
+        // Close: no animation.
+        assert!(!a.begin_close(true));
+        assert!(!a.busy());
+    }
+
+    #[test]
+    fn esc_in_a_disney_fade_closes_at_once() {
+        let mut a = on();
+        let t0 = Instant::now();
+        a.begin_open(false, true);
+        let f = a.step(at(t0, 0), panel()).unwrap();
+        assert_eq!(f.alpha, 0.0);
+        a.step(at(t0, 80), panel());
+        assert!(!a.begin_close(true), "the caller pops the page now");
+        assert!(a.step(at(t0, 96), panel()).is_none(), "no dir=close line");
+        assert!(!a.frame_end());
+    }
+
+    #[test]
     fn disabled_does_nothing() {
         let mut a = Anim::default();
-        a.begin_open(false);
-        assert!(!a.begin_close());
+        a.begin_open(false, false);
+        assert!(!a.begin_close(false));
         assert!(a.step(Instant::now(), panel()).is_none());
         assert!(!a.busy());
     }
@@ -428,9 +479,9 @@ mod tests {
     #[test]
     fn a_close_that_is_not_drawn_ends_at_once() {
         let mut a = on();
-        a.begin_open(false);
+        a.begin_open(false, false);
         assert!(!a.frame_end(), "an open that has not started waits");
-        assert!(a.begin_close());
+        assert!(a.begin_close(false));
         assert!(!a.frame_end(), "a close that has not started waits for its frame");
         let t0 = Instant::now();
         a.step(t0, panel());

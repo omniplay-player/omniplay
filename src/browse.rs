@@ -3585,7 +3585,7 @@ impl Model {
 
     pub fn open_details(&mut self, service: ServiceId, t: TitleRef, now: Instant) {
         let (id, show) = self.load_details(service, t, false, now);
-        self.anim.begin_open(self.page() == PageKind::Details);
+        self.anim.begin_open(self.page() == PageKind::Details, service == ServiceId::Disney);
         self.stack.push(PageKind::Details);
         self.log(now, format!("page=details open id={} kind={}", id.id, if show { "show" } else { "movie" }));
     }
@@ -3766,7 +3766,7 @@ impl Model {
     /// Esc or the back button. A details page first runs its close animation (UX-DETAIL-ANIM):
     /// `back_now` pops it when that is over.
     pub fn back(&mut self, now: Instant) {
-        if self.page() == PageKind::Details && self.stack.len() > 1 && self.details.as_ref().is_some_and(|d| !d.direct) && self.anim.begin_close() {
+        if self.page() == PageKind::Details && self.stack.len() > 1 && self.details.as_ref().is_some_and(|d| !d.direct) && self.anim.begin_close(self.details.as_ref().is_some_and(|d| d.key.service == ServiceId::Disney)) {
             return;
         }
         self.back_now(now);

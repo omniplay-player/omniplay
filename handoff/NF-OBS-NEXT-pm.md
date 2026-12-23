@@ -53,6 +53,7 @@
 | 72 | Netflix「依語言瀏覽」頁（`/browse/original-audio`，R-UXNAV O-5）：開頁時與改 3 個選擇（原音、配音或字幕；語言；排序）時送的請求名稱、persistedQuery `id`、`variables` 的鍵名；回應中格狀清單的欄位名稱與 `__typename`；選單的選項從哪個欄位來。只記名稱、鍵名與型別。不點卡片，不播放 | pm（UX-NAV-LANG 的前提，`docs/ux-flow/research-nav.md` O-5，2026-12-24） | lead（可不可行），sa（REQ-UX-060） 2026-12-24 OBS-BATCH-1 做完（`docs/qa/NF-OBS-BATCH1.md`，963498d4）。 |
 | 73 | Netflix 首頁卡片的圖（R-UXNAV O-7）：首頁卡片圖請求的 `artworkType`、尺寸與 `features` 的值（網頁程式的常數），`topContentTypeBadge` 是否控制服務自製內容的角標（比對 1 張自製片與 1 張非自製片的卡片：有沒有角標，圖的參數差在哪裡）。只記參數名稱與常數，不截圖。不播放 | pm（UX-CARD-ART 的前提，`docs/ux-flow/research-nav.md` 第 2.3 節，2026-12-24） | lead，sa（REQ-UX-063、064） 2026-12-24 OBS-BATCH-1 做完（`docs/qa/NF-OBS-BATCH1.md`，963498d4）。 |
 | 74 | Netflix 類型頁的 `GetGenreUnifiedEntityId`（persistedQuery `9a0eeda9-0276-4bf5-8325-104e2294fa33`）：從詳細頁點 1 個類型與 1 個節目性質（mood）。記錄 (1) `variables` 的鍵名與值的型別；(2) 回應 `data` 下到 `categoryId`（或對應欄位）的完整鍵路徑與型別、`__typename`；(3) 下一個 `GetBrowsePage` 的 `variables` 中用哪個值（只記鍵名，與「和 (2) 的值相同或不同」）。不記 id 的值以外的帳號資料。不播放 | pm（UX-DETAIL-LINKS v0.18.0-rc.1 FAIL：`genre category: field categoryId`，`wt/lead-build/qa-detail-links.md`，2026-12-24） | lead（DEF-GENRE-CATEGORYID 的前提，急）。2026-12-24 lead 已另發租約，qa 做 NF-OBS-GENREID（30 分鐘），不排進下面的批次 |
+| 75 | Netflix 提醒與「我的片單」：找 1 部還沒上線、`queue.inQueue` 是 false 的片。按鈴鐺加入提醒，記錄回應的 `isInPlaylist` 與之後的 `inQueue`；再按 1 次取消，記錄同樣的項目。結束時 `inQueue` 是 true 時，用網頁版的「從我的片單移除」還原；提醒也要取消。只記布林值與鍵名，不記 id。不播放 | lead `wt/lead-build/obs-batch1-lead.md`，2026-12-24 第 1 點（OBS-BATCH-1 無法確定提醒會不會加入片單） | lead（UX-REMIND 的片單處理） |
 
 ## 下一批（pm，2026-12-24）
 
@@ -91,6 +92,11 @@ lead 連續發租約。每批先做不播放的項目，再做要播放的項目
 3. 第 28 項 O5、O6：從「繼續觀看」播 1 次，30 秒內停止。和第 30 項同一次租約（lead 決定）。
 4. 第 21 項：卡片停留與詳細頁的自動預告。和第 30 項同一次租約。
 
+### 下一次 Netflix 網頁觀察
+
+- 第 75 項：提醒會不會把片加入「我的片單」。不播放。
+- 下一次播放（omniplay 或網頁）確認沒有 E123（OBS-BATCH-1 的網頁播放沒看到 license 釋放）。
+
 ### 每次 Netflix 播放都看的項目
 
 - omniplay 播完回首頁時，log 有 `page update ... result=error` 就記 `kind=` 的值，通知 lead（DEF-HOME-UPDATEPAGE，lead `wt/lead-build/updatepage-kind-lead.md`）。
@@ -113,12 +119,12 @@ lead 連續發租約。每批先做不播放的項目，再做要播放的項目
 | 10 | O-PP2：網頁版 `postplay` 的 Falcor call 送出的 3 個 `param` 的值。DEF-NEXT-START-POS Redo 要用，越早越好 | `docs/triage/DEF-NEXT-START-POS.md` 8.3 節 |
 | 11 | 開始播放時的載入畫面：是不是全畫面、底色、轉圈圖示的大小、位置與顏色、有沒有片名、返回鍵與文字、到播放畫面出現的時間。換下一集時有沒有同樣的畫面。只記數值，不截圖。細項 11a～11i 照 `handoff/UX-LOADING-sa.md`。2026-12-18 沒做：權限檢查擋下 qa 在網頁版播正片，等使用者決定（允許 qa、使用者自己看、先不做） | `handoff/USER-UX-LOADING.md`、REQ-UX-070（UX-LOADING） |
 | 14 | 換下一集時的音軌與字幕：在第 1 集把音軌換成不是預設的語言、開 1 種字幕，讓它自動換到下一集。記錄下一集開始時選到的音軌語言、字幕語言與開關。只記語言代碼。細項 14a～14e 照 `handoff/NEXT-AUDIO-sa.md` | `handoff/USER-NEXT-AUDIO.md`、REQ-PLAY-063（PLAY-NEXT-AUDIO 的字幕部分） |
-| 15 | 片頭的位置：播 1 部有片頭的影集，網頁版有沒有「跳過片頭」按鈕，出現與消失的時間。manifest 或其他回應中片頭區段的欄位名稱與型別（`docs/ux-flow/research.md` 第 7 節第 1、2 項：manifest 有沒有片頭位置、「略過介紹」對應什麼區段）。Disney+ 同樣的項目用 Disney+ 帳號另外做。只記欄位名稱、型別與時間 | `docs/ux-flow/research.md` 第 1、7 節（UX-SKIP-NF） 2026-12-24 OBS-BATCH-1 部分完成（按鈕時間有；manifest 經 MSL 加密，片頭欄位讀不到）（`docs/qa/NF-OBS-BATCH1.md`，963498d4）。 |
+| 15 | 片頭的位置：播 1 部有片頭的影集，網頁版有沒有「跳過片頭」按鈕，出現與消失的時間。manifest 或其他回應中片頭區段的欄位名稱與型別（`docs/ux-flow/research.md` 第 7 節第 1、2 項：manifest 有沒有片頭位置、「略過介紹」對應什麼區段）。Disney+ 同樣的項目用 Disney+ 帳號另外做。只記欄位名稱、型別與時間 | `docs/ux-flow/research.md` 第 1、7 節（UX-SKIP-NF） 2026-12-24 OBS-BATCH-1 部分完成（按鈕時間有；manifest 經 MSL 加密，片頭欄位讀不到）（`docs/qa/NF-OBS-BATCH1.md`，963498d4）。 網頁觀察結案（lead `wt/lead-build/obs-batch1-lead.md`，2026-12-24）：改從 omniplay 的 manifest 讀，見 TD-NF-MANIFEST-LOG。 |
 | 16 | 我的清單的寫入：網頁版加入與移出我的清單時，`AddToPlaylist`、`RemoveFromPlaylist` 的 persistedQuery `id` 與版本、`entityId` 的格式、`trackId` 和哪個回應的欄位相同。會改帳號資料：只用原本不在清單的片，做完移除。不用播放 | `docs/ux-flow/research.md` 第 7 節第 8 項（UX-MYLIST-NF） 2026-12-23 NF-OBS-12E16 做完（`docs/qa/NF-OBS-12E16.md`，決定 157）。 |
 | 29 | Netflix 開始播放時的預設音軌：(a) manifest 的音軌相關欄位（例如 `defaultTrackOrderList`、`isNative`），每條軌的語言代碼與順序，只記欄位名稱與語言代碼。(b) 網頁版第 1 次播 1 部片時選到的音軌，和設定檔語言設定的關係。(c) 把 1 部片換成不是預設的音軌，離開後從詳細頁重播：同一部片與另一部片的預設音軌各是什麼（服務端有沒有記住每部片或設定檔的選擇）。每部播 10 秒以內，每播完 1 部確認 license 已釋放 | `handoff/USER-AUDIO-DEFAULT.md`（NF-AUDIO-PREF），結果給 sa、lead |
 | 45 | 網頁版換音軌後的下一個 `event/1`：`audioTrackId` 是不是新音軌的 `new_track_id`。只記鍵名與「是或否」，不記值。網頁版播放，每部 10 秒以內，播完確認 license 已釋放，結束前把音軌換回原本的預設 | `wt/lead-build/audio-pref-obs-pm.md`（lead，issue #389，2026-12-19） (a) | lead，sa（NF-AUDIO-PREF 的後續；NF-AUDIO-PREF 不等這項） |
 | 46 | 網頁版換音軌的當下：有沒有送 `event/1` 以外的請求（例如設定檔偏好的請求）。有的話，記端點與鍵名。和第 45 項同一次播放 | `wt/lead-build/audio-pref-obs-pm.md`（lead，issue #389，2026-12-19） (b) | lead，sa（NF-AUDIO-PREF 的後續；NF-AUDIO-PREF 不等這項） |
-| 47 | 正片的 manifest：有沒有 `recommendedMedia.audioTrackId`。有的話，是不是等於音軌清單的第 1 條（只記「是或否」）。和第 45 項同一次播放 | `wt/lead-build/audio-pref-obs-pm.md`（lead，issue #389，2026-12-19） (c) | lead，sa（NF-AUDIO-PREF 的後續；NF-AUDIO-PREF 不等這項） 2026-12-24 OBS-BATCH-1 沒有做完（manifest 經 MSL 加密）（`docs/qa/NF-OBS-BATCH1.md`，963498d4）。 |
+| 47 | 正片的 manifest：有沒有 `recommendedMedia.audioTrackId`。有的話，是不是等於音軌清單的第 1 條（只記「是或否」）。和第 45 項同一次播放 | `wt/lead-build/audio-pref-obs-pm.md`（lead，issue #389，2026-12-19） (c) | lead，sa（NF-AUDIO-PREF 的後續；NF-AUDIO-PREF 不等這項） 2026-12-24 OBS-BATCH-1 沒有做完（manifest 經 MSL 加密）（`docs/qa/NF-OBS-BATCH1.md`，963498d4）。 網頁觀察結案（lead `wt/lead-build/obs-batch1-lead.md`，2026-12-24）：改從 omniplay 的 manifest 讀，見 TD-NF-MANIFEST-LOG。 |
 | 30 | Disney+ 同第 29 項的 (b)、(c)。併入 DSN-OBS-AUD，用第 21 項那次的 Disney+ 租約，不用 Netflix 租約。每部播 10 秒以內，每播完 1 部確認 license 已釋放 | `handoff/USER-AUDIO-DEFAULT.md`（DSN-OBS-AUD、DSN-AUDIO-PREF），結果給 sa、lead |
 | 69 | Q-VTT-TSMAP：Netflix `webvtt-lssdh-ios8` 字幕的 `X-TIMESTAMP-MAP`。用 omniplay（不是網頁版）播 1 部有這種字幕的片 30 秒以內，開字幕，記錄字幕檔的 `X-TIMESTAMP-MAP` 值與字幕出現時間和畫面對話的差（秒）。選已看完或沒看過的集（主要播放會改書籤），記錄播放前後的書籤。播完確認 license 已釋放 | lead 決定 170（2c92ae7a，`wt/lead-build/slots-170-pm.md`，2026-12-24），Q-VTT-TSMAP（REQ-PLAY-053） | pm 判定 Q-VTT-TSMAP；需要偏移時 lead 開修正任務。排在 DEF-EP-UNRELEASED 的 rc 驗收之後的下一次 Netflix 租約 |
 
@@ -164,6 +170,7 @@ lead 連續發租約。每批先做不播放的項目，再做要播放的項目
 - 選集（`titleGroup--container`）的卡片連資訊區也會直接播放：不點選集卡片的任何位置，只讀 DOM。類似影片的卡片只點展開鍵，點擊前先在 DOM 確認元素是展開鍵。每次點擊後 `location.pathname` 一變成 `/watch`，立刻轉到 about:blank 再回報（lead，`wt/lead-build/rc070-web-incident-lead.md`，2026-12-22）。
 - 第 65 項部分結論（2026-12-22）：網頁版點選集卡片直接播放，不開第 2 層，選集部分沒有網頁版可以參考。剩類似影片卡片，下次只點展開鍵確認。在那之前，第 2 層照現在的做法，不登錄缺陷（lead）。
 - TD-NF-HOME-PINOT（PR #351）的 qa 帳號實測和第 18～27 項用同一次 Netflix 租約。
+- 網頁播放前先記錄書籤。只選沒有進度的集，不選已看完的集（網頁版會從頭播，書籤會被改掉）。網頁播放停止後，下一次播放（omniplay 或網頁）確認沒有 E123，出現時通知 lead（lead `wt/lead-build/obs-batch1-lead.md`，2026-12-24 第 2 點）。
 - 只記版面、欄位名稱與數值。不截服務內容的畫面，不記帳號資料。
 - 觀察腳本在寫入檔案或印出前，就過濾 license 內容的值（例如 manifest 本文的 `common.challenge`、license 請求與回應的本文）。只記鍵名（lead 決定 127 第 3 點，2026-12-19）。
-- 第 1～5、7～9、11～74 項的結果出來前，這些項目對應的程式不改。
+- 第 1～5、7～9、11～75 項的結果出來前，這些項目對應的程式不改。

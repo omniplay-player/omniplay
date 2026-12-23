@@ -1,5 +1,5 @@
 **版本：** 0.11.0
-**目標任務：** TD-ISSUE-WINPATH DEF-WIN-HOOKS
+**目標任務：** TD-ISSUE-WINPATH DEF-WIN-HOOKS TD-HOOKS-PS-EDGE
 **排除：** —
 
 ## v0.11.0 範圍
@@ -8,7 +8,8 @@ home 寫 GitHub 的安全檢查與 hook。
 
 - TD-ISSUE-WINPATH（swe-234，#466，PR #467）：`issue.py` 擋 Windows 的家目錄路徑。0.10.0 切線後列入目標任務。
 - DEF-WIN-HOOKS（#465，PR #468）：切線前 review PASS，列入目標任務。
-- 候補：X1-WIN-T3P-PROBE（決定 151）、TD-NFLEASE-WIN（高優先，#469）、TD-HOOKS-PS-EDGE、DEF-WIN-TEST-LOGO（#462）、UX-DETAIL-WEBTEXT-NF（沒有派工）。切線前 review PASS 時列入目標任務。不擋切線。
+- TD-HOOKS-PS-EDGE（swe-235，#470，PR #472）：切線前 review PASS，列入目標任務。
+- 候補：X1-WIN-T3P-PROBE（決定 151）、TD-NFLEASE-WIN（高優先，#469）、DEF-WIN-TEST-LOGO（#462）、UX-DETAIL-WEBTEXT-NF（沒有派工）。切線前 review PASS 時列入目標任務。不擋切線。
 - X1 線：DEF-WIN-HOOKS → 重做 X1-WIN-T1E（記到 PlayReady，#463）→ X1-WIN-T3P → X1-windows-play。實測任務不列版本。
 - 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.10.0 promote 再切。v0.10.0 已 promote，TD-ISSUE-WINPATH 已 Done（2026-12-23）。目前的目標任務只有工具，不在執行檔內，所以 pm 決定先不切：等至少 1 個候補 review PASS 並列入目標任務後再切。
 

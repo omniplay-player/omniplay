@@ -95,7 +95,7 @@ lead 連續發租約。每批先做不播放的項目，再做要播放的項目
 
 ### 不用等觀察的任務
 
-- UX-REMIND：前提已滿足。REQ-UX-082（53ae7829）已寫，DEF-EP-UNRELEASED 已合併（58b397c1，v0.16.0）。可以用空出的本機名額派。
+- UX-REMIND：前提已滿足。REQ-UX-082（53ae7829）已寫，DEF-EP-UNRELEASED 已合併（58b397c1，v0.16.0）。可以用空出的本機名額派。 2026-12-24 已派（#549，design-256，決定 175）。`AddReminder`、`RemoveReminder` 的 persisted query id 由 qa 在第 1 批記錄（lead 已交 qa）。
 
 ## 選做（只開搜尋，不播放）
 

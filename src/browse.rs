@@ -1100,6 +1100,10 @@ pub enum Job {
     /// (DEF-TRAILER-NOID) and the "類似影片" (UX-DETAIL-SIMILAR). Sent once the details are there.
     /// Its own lane; the generation of the details page.
     Similars(TitleKey),
+    /// The details of a title for its open card (DEF-HOVERCARD-META, `Source::details`): rating,
+    /// seasons or length, genres. Not in a lane, as `Current`, and apart from `Details`: its
+    /// reply does not change the details page.
+    CardDetails(TitleKey),
 }
 
 /// Job kind, and the service for the kinds with one lane per service.
@@ -1123,6 +1127,7 @@ impl Job {
             Job::Current { .. } => 8 + NavPage::ALL.len(),
             Job::List { .. } => 9 + NavPage::ALL.len(),
             Job::Similars(_) => 10 + NavPage::ALL.len(),
+            Job::CardDetails(_) => 11 + NavPage::ALL.len(),
         }
     }
 
@@ -1169,7 +1174,7 @@ impl Job {
             | Job::PageRow { service: s, .. }
             | Job::Current { service: s, .. }
             | Job::List { service: s, .. } => *s,
-            Job::Details(k) | Job::Seasons(k) | Job::Episodes { season: k, .. } | Job::Similars(k) => k.service,
+            Job::Details(k) | Job::Seasons(k) | Job::Episodes { season: k, .. } | Job::Similars(k) | Job::CardDetails(k) => k.service,
         }
     }
 
@@ -1180,14 +1185,14 @@ impl Job {
             Job::Episodes { .. } => Slot::Episodes,
             Job::Search { .. } => Slot::Search,
             Job::Page { .. } | Job::PageRow { .. } => Slot::Nav,
-            Job::Current { .. } => Slot::Card,
+            Job::Current { .. } | Job::CardDetails(_) => Slot::Card,
             Job::List { .. } => Slot::List,
         }
     }
 
     /// Runs at once, outside the lanes (`Loader::submit`).
     fn unqueued(&self) -> bool {
-        matches!(self, Job::Current { .. } | Job::List { .. })
+        matches!(self, Job::Current { .. } | Job::List { .. } | Job::CardDetails(_))
     }
 }
 
@@ -1231,6 +1236,7 @@ pub(crate) fn run_job(src: &dyn Source, job: &Job) -> Reply {
         Job::Current { ids, .. } => Reply::Current(src.current(ids)),
         Job::List { item, add, .. } => Reply::List(src.set_in_list(&item.id, *add)),
         Job::Similars(k) => Reply::Similars(src.detail_more(&k.id)),
+        Job::CardDetails(k) => Reply::Details(src.details(&k.id)),
     }
 }
 
@@ -1247,6 +1253,7 @@ fn error_reply(job: &Job, e: CatalogError) -> Reply {
         Job::Current { .. } => Reply::Current(Err(e)),
         Job::List { .. } => Reply::List(Err(e)),
         Job::Similars(_) => Reply::Similars(Err(e)),
+        Job::CardDetails(_) => Reply::Details(Err(e)),
     }
 }
 
@@ -1780,6 +1787,9 @@ pub struct Model {
     /// The current episode of show cards (UX-CARD, lead decision 112), by title, until the home
     /// of the service loads again. Shared by the open cards and the "continue watching" row.
     pub cur: HashMap<TitleKey, Cur>,
+    /// The details of open cards (DEF-HOVERCARD-META, lead decision 154): read once per title
+    /// when its card starts to open, kept until the home of the service loads again.
+    pub card_meta: HashMap<TitleKey, Meta>,
     /// My list (UX-MYLIST, `browse_home`): the services that have one, the changes in flight.
     pub lists: Lists,
     /// The details pages under the shown one, oldest first (UX-DETAIL-SIMILAR: a "類似影片" card
@@ -1796,6 +1806,17 @@ pub enum Cur {
     /// None: the show has none.
     Ready(Option<CurrentEp>),
     /// The request failed: the card shows no progress and no episode (not asked again until the
+    /// home loads again).
+    Failed,
+}
+
+/// The details of an open card (`Model::card_meta`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Meta {
+    /// Asked for (`Job::CardDetails`).
+    Pending,
+    Ready(home::CardMeta),
+    /// The request failed: the card keeps its kind and length text (not asked again until the
     /// home loads again).
     Failed,
 }
@@ -1876,6 +1897,7 @@ impl Model {
             added: Vec::new(),
             nav: NavState::default(),
             cur: HashMap::new(),
+            card_meta: HashMap::new(),
             lists: Lists::default(),
             details_prev: Vec::new(),
         };
@@ -2105,6 +2127,7 @@ impl Model {
             (Job::Page { service, kind }, Reply::Page(r)) => self.page_done(service, kind, r, now),
             (Job::PageRow { service, index, from, .. }, Reply::Row(r)) => self.row_done(service, index, from, r, now),
             (Job::Current { service, ids }, Reply::Current(r)) => self.current_done(service, ids, r, now),
+            (Job::CardDetails(k), Reply::Details(r)) => self.card_details_done(k, r, now),
             (Job::List { service, item, add }, Reply::List(r)) => self.list_done(service, item, add, r, now),
             (Job::Similars(k), Reply::Similars(mut r)) => {
                 self.collection_done(&k, &mut r, now);
@@ -2398,6 +2421,7 @@ impl Model {
     /// shows of its "continue watching" rows without progress in the home data are asked for.
     fn home_current(&mut self, service: ServiceId, now: Instant) {
         self.cur.retain(|k, _| k.service != service);
+        self.card_meta.retain(|k, _| k.service != service);
         self.bump_key((Slot::Card, Some(service)));
         for ri in self.rows_of(service) {
             self.row_current(ri, 0, now);
@@ -2427,6 +2451,44 @@ impl Model {
         }
         self.log(now, format!("card current request service={} why={why} ids={}", service.name(), ids.len()));
         self.send(Job::Current { service, ids }, false);
+    }
+
+    /// The details of title `id` of `service` for its open card, once (DEF-HOVERCARD-META):
+    /// nothing when it has an entry. The log line has the id only (no title).
+    pub(crate) fn want_card_details(&mut self, service: ServiceId, id: &str, now: Instant) {
+        let k = key(service, id);
+        if self.card_meta.contains_key(&k) {
+            return;
+        }
+        self.card_meta.insert(k.clone(), Meta::Pending);
+        self.log(now, format!("card details request service={} id={id}", service.name()));
+        self.send(Job::CardDetails(k), false);
+    }
+
+    fn card_details_done(&mut self, k: TitleKey, r: Res<Details>, now: Instant) {
+        let service = k.service.name();
+        match r {
+            Ok(d) => {
+                let m = home::CardMeta::from_details(&d);
+                let seasons = m.seasons.map_or("-".to_string(), |n| n.to_string());
+                self.log(now, format!("card details ready service={service} id={} maturity={} seasons={seasons} genres={}", k.id, if m.maturity.is_some() { "yes" } else { "no" }, m.genres.len()));
+                self.card_meta.insert(k, Meta::Ready(m));
+            }
+            Err(e) => {
+                self.log(now, format!("card details failed service={service} id={} ({e})", k.id));
+                self.card_meta.insert(k, Meta::Failed);
+            }
+        }
+    }
+
+    /// The first text line of the open card of `t` (DEF-HOVERCARD-META): `card_line` with its
+    /// details when they came.
+    pub fn card_facts(&self, service: ServiceId, t: &TitleRef) -> home::CardLine {
+        let meta = match self.card_meta.get(&key(service, &t.id)) {
+            Some(Meta::Ready(m)) => Some(m),
+            _ => None,
+        };
+        home::card_line(t.kind, t.runtime_s, meta)
     }
 
     fn current_done(&mut self, service: ServiceId, ids: Vec<String>, r: Res<Vec<(String, CurrentEp)>>, now: Instant) {
@@ -6338,7 +6400,8 @@ impl App {
     /// stays while the mouse is on it. When the mouse leaves it, it shrinks back in `CARD_GROW`
     /// (`home::Closing`, only drawn); the mouse back on it while it shrinks: it grows again from
     /// its size, without the wait. When it starts to open, a show without an entry asks for its
-    /// current episode (one request, not for a mouse that only passes). Returns a click on the card.
+    /// current episode, and a title without an entry for its details (DEF-HOVERCARD-META): one
+    /// request each, not for a mouse that only passes. Returns a click on the card.
     fn hover_card(&mut self, ctx: &egui::Context, area: Rect, under: Option<home::Hover>, ok: bool, now: Instant) -> Option<(ServiceId, TitleRef, home::CardHit)> {
         /// What the card of `h` shows (`focus`: the keyboard focus of the full card).
         fn view(model: &Model, art: &mut Art, ctx: &egui::Context, h: &home::Hover, focus: Option<home::CardHit>) -> home::CardView {
@@ -6346,7 +6409,7 @@ impl App {
             home::CardView {
                 tex: h.item.poster.as_ref().and_then(|img| art.texture(ctx, &key(h.service, &h.item.id), img)),
                 title: h.item.title.clone(),
-                facts: home::facts_text(h.item.kind, h.item.runtime_s),
+                facts: model.card_facts(h.service, &h.item),
                 episode: ep.filter(|_| prog.is_some()).map(home::episode_text),
                 episode_pending: h.item.kind == Kind::Show && matches!(model.cur.get(&key(h.service, &h.item.id)), Some(Cur::Pending)),
                 progress: prog.map(|(f, w, t)| (f, home::minutes_text(w, t))),
@@ -6413,6 +6476,7 @@ impl App {
             if h.item.kind == Kind::Show {
                 self.model.want_current(h.service, vec![h.item.id.clone()], "card", now);
             }
+            self.model.want_card_details(h.service, &h.item.id, now);
         }
         let h = self.hover.clone()?;
         let v = view(&self.model, &mut self.art, ctx, &h, self.card_focus.filter(|_| h.full));
@@ -6458,6 +6522,9 @@ impl App {
             );
             let focus = v.focus.and_then(|f| rects.iter().find(|(b, _)| *b == f)).map_or("-".to_string(), |(b, x)| format!("{}:{}", b.name(), r(x.expand(th::CARD_FOCUS_GAP + th::FOCUS_W))));
             self.layout("card", format!("[ui] layout card row={} col={} card={} {} {style} focus={focus}", h.row, h.col, r(rect), btns.join(" ")));
+            // The first line under the buttons (DEF-HOVERCARD-META): rating, seasons or length,
+            // genres. No title.
+            self.layout("card-facts", format!("[ui] card facts id={} text={}", h.item.id, home::card_line_text(&v.facts)));
             // The 我的清單 button (UX-MYLIST): its state and the keyboard focus.
             let focus = v.focus.map_or("-", |f| f.name());
             let line = format!("[ui] mylist card id={} button={} focus={focus}", h.item.id, list.map_or("none", |b| b.name()));
@@ -12014,6 +12081,141 @@ mod tests {
         let reply = run_job(&f, &job);
         m.apply(Done { job, pgen, reply }, t);
         assert_eq!(m.cur.get(&TitleKey::netflix(89302)), None, "stale reply dropped");
+    }
+
+    // ---- DEF-HOVERCARD-META: rating, seasons or length, genres of the open card ----
+
+    /// The first card line of `id` of the "卡片測試" row (`card_line_text`).
+    fn card_line_of(m: &Model, id: &str) -> String {
+        let row = m.home.rows.iter().position(|r| r.row.name == "卡片測試").unwrap();
+        let item = m.home.rows[row].row.items.iter().find(|t| t.id == id).unwrap().clone();
+        home::card_line_text(&m.card_facts(ServiceId::Netflix, &item))
+    }
+
+    /// Lead decision 154 (A): one `details` per title when its card opens, the second open uses
+    /// the cache; shows and movies. Full data, no rating, 4 genres (3 shown). Before the reply
+    /// (being read) the card keeps its text. A new home drops the cache.
+    #[test]
+    fn card_details_once_and_home_clears() {
+        let f = fake();
+        let (mut m, t) = ready_model(&f);
+        m.want_card_details(ServiceId::Netflix, "89302", t);
+        assert_eq!(m.card_meta.get(&TitleKey::netflix(89302)), Some(&Meta::Pending));
+        assert_eq!(card_line_of(&m, "89302"), "影集", "being read: the text of before");
+        assert!(matches!(&m.out[..], [(Job::CardDetails(k), _)] if k.id == "89302"));
+        settle(&mut m, &f, t);
+        m.want_card_details(ServiceId::Netflix, "89302", t);
+        assert!(m.out.is_empty(), "cached: no request");
+        assert_eq!(card_logs(&m, "card details request service=netflix id=89302"), 1, "{:?}", m.logs);
+        assert_eq!(card_logs(&m, "card details ready service=netflix id=89302 maturity=yes seasons=2 genres=2"), 1, "{:?}", m.logs);
+        assert_eq!(card_line_of(&m, "89302"), "[普遍級]　2 季　測試冒險・測試劇情");
+        for id in ["89303", "89304", "89305", "89301"] {
+            m.want_card_details(ServiceId::Netflix, id, t);
+        }
+        settle(&mut m, &f, t);
+        assert_eq!(card_line_of(&m, "89303"), "[普遍級]　1 季　測試動作・測試懸疑・測試科幻", "3 genres at most");
+        assert_eq!(card_line_of(&m, "89304"), "[普遍級]　1 小時 40 分鐘　測試喜劇");
+        assert_eq!(card_line_of(&m, "89305"), "1 季", "no rating: left out, no blank");
+        assert_eq!(card_line_of(&m, "89301"), "[普遍級]　1 小時 30 分鐘");
+        assert_eq!(card_logs(&m, "card details request"), 5);
+        // No title in the log lines.
+        assert!(m.logs.iter().filter(|l| l.contains("card details")).all(|l| !l.contains("卡片測試")));
+        // The details page is not touched.
+        assert!(m.details.is_none() && m.page() == PageKind::Home);
+        m.send(Job::Home(ServiceId::Netflix), true);
+        settle(&mut m, &f, t);
+        assert!(m.card_meta.is_empty(), "the home came again: no cache");
+        m.want_card_details(ServiceId::Netflix, "89302", t);
+        assert_eq!(m.out.len(), 1);
+    }
+
+    /// A failed read: the card keeps its text, one log line without the title, not asked again.
+    /// A reply of an older home is dropped.
+    #[test]
+    fn card_details_failure_and_stale() {
+        let mut f = fake();
+        let (mut m, t) = ready_model(&f);
+        f.fail = vec![FakeFail { op: "details".into(), from: Duration::ZERO, to: Duration::from_secs(3600) }];
+        m.want_card_details(ServiceId::Netflix, "89302", t);
+        m.want_card_details(ServiceId::Netflix, "89304", t);
+        settle(&mut m, &f, t);
+        assert_eq!(m.card_meta.get(&TitleKey::netflix(89302)), Some(&Meta::Failed));
+        assert_eq!(card_line_of(&m, "89302"), "影集");
+        assert_eq!(card_line_of(&m, "89304"), "電影　1 小時 40 分鐘");
+        let fail: Vec<&String> = m.logs.iter().filter(|l| l.contains("card details failed service=netflix id=89302")).collect();
+        assert_eq!(fail.len(), 1);
+        assert!(!fail[0].contains("卡片測試"), "{}", fail[0]);
+        m.want_card_details(ServiceId::Netflix, "89302", t);
+        assert!(m.out.is_empty(), "not asked again");
+        // Stale: asked, then the home comes again before the reply.
+        f.fail.clear();
+        m.want_card_details(ServiceId::Netflix, "89303", t);
+        let (job, pgen) = m.out.pop().unwrap();
+        m.send(Job::Home(ServiceId::Netflix), true);
+        settle(&mut m, &f, t);
+        let reply = run_job(&f, &job);
+        m.apply(Done { job, pgen, reply }, t);
+        assert_eq!(m.card_meta.get(&TitleKey::netflix(89303)), None, "stale reply dropped");
+    }
+
+    /// One frame of the home card only (`App::hover_card`) with the mouse on `under`.
+    fn card_pass(app: &mut App, under: Option<home::Hover>, now: Instant) {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+        let area = Rect::from_min_max(Pos2::new(0.0, 80.0), screen.max);
+        let ctx = app.ctx.clone();
+        ctx.begin_pass(egui::RawInput { screen_rect: Some(screen), ..Default::default() });
+        app.hover_card(&ctx, area, under, true, now);
+        let mut out = ctx.end_pass();
+        out.textures_delta.clear();
+    }
+
+    /// REQ-UX-004 (4): the mouse passes over 5 cards (300 ms on each, under `CARD_WAIT`): no
+    /// details read. A card that opens reads them once; it opens again after it closed: no
+    /// second read. The open card shows them once they came.
+    #[test]
+    fn card_details_not_for_mouse_passing() {
+        let (mut app, _tx) = start_app();
+        settle(&mut app.model, &fake(), Instant::now());
+        let row = app.model.home.rows.iter().position(|r| r.row.name == "卡片測試").unwrap();
+        let items = app.model.home.rows[row].row.items.clone();
+        assert!(items.len() >= 5);
+        let hover = |col: usize, since: Instant| home::Hover {
+            row,
+            col,
+            service: ServiceId::Netflix,
+            item: items[col].clone(),
+            cw: false,
+            tile: Rect::from_min_size(Pos2::new(60.0 + 242.0 * col as f32, 300.0), Vec2::new(234.0, 132.0)),
+            since,
+            open: None,
+            full: false,
+        };
+        let reads = |app: &App| app.model.out.iter().filter(|(j, _)| matches!(j, Job::CardDetails(_))).count();
+        let t0 = Instant::now();
+        for col in 0..5 {
+            let t = at(t0, 300 * col as u64);
+            for ms in [0, 100, 200, 290] {
+                card_pass(&mut app, Some(hover(col, t)), at(t, ms));
+            }
+        }
+        card_pass(&mut app, None, at(t0, 1500));
+        assert_eq!(reads(&app), 0, "{:?}", app.model.logs);
+        assert_eq!(card_logs(&app.model, "card open start"), 0);
+        // The card of the show 89303 opens, twice.
+        let show = items.iter().position(|t| t.id == "89303").unwrap();
+        for k in 0..2 {
+            let t = at(t0, 3000 + 2000 * k);
+            for ms in [0, 200, 420, 700] {
+                card_pass(&mut app, Some(hover(show, t)), at(t, ms));
+            }
+            card_pass(&mut app, None, at(t, 800));
+            card_pass(&mut app, None, at(t, 1500));
+        }
+        assert_eq!(card_logs(&app.model, "card open start"), 2, "{:?}", app.model.logs);
+        assert_eq!(reads(&app), 1, "{:?}", app.model.out);
+        assert_eq!(card_logs(&app.model, "card details request service=netflix id=89303"), 1);
+        settle(&mut app.model, &fake(), Instant::now());
+        assert_eq!(card_line_of(&app.model, "89303"), "[普遍級]　1 季　測試動作・測試懸疑・測試科幻");
     }
 
     /// `Job::Current` runs at once, outside the lanes: none waits for or replaces another.

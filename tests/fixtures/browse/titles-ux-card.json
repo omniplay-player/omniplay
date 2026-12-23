@@ -91,6 +91,10 @@
       }
      ]
     }
+   ],
+   "genres": [
+    "測試冒險",
+    "測試劇情"
    ]
   },
   {
@@ -139,6 +143,12 @@
       }
      ]
     }
+   ],
+   "genres": [
+    "測試動作",
+    "測試懸疑",
+    "測試科幻",
+    "測試家庭"
    ]
   },
   {
@@ -150,7 +160,10 @@
    "maturity": "普遍級",
    "runtime_s": 6000,
    "poster": "posters/p06.png",
-   "backdrop": "backdrops/b0.png"
+   "backdrop": "backdrops/b0.png",
+   "genres": [
+    "測試喜劇"
+   ]
   },
   {
    "id": 89305,
@@ -158,7 +171,6 @@
    "title": "卡片測試影集 沒有目前這一集",
    "synopsis": "虛構的測試影集「卡片測試影集 沒有目前這一集」，用來檢查展開卡片的集名與進度（UX-CARD）。",
    "year": 2026,
-   "maturity": "普遍級",
    "runtime_s": null,
    "poster": "posters/p07.png",
    "backdrop": "backdrops/b1.png",

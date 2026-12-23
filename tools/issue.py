@@ -8,7 +8,7 @@
   issue.py find <TaskID>
   issue.py pr <N> --role swe --body-file F|- [--notify lead]      (run inside the task worktree)
   issue.py review <PR> PASS|FAIL --body-file F|-                  (notifies lead)
-  issue.py merge <PR> [--force]                                    (platform only)
+  issue.py merge <PR> [--force]                                    (platform only; needs the linux CI check)
 """
 import argparse
 import json
@@ -245,6 +245,26 @@ def latest_review(pr):
     return None, None, head
 
 
+def linux_ci(pr, reviewed):
+    """Decision 153: the merge needs the `linux` check (it runs the debug-build tests) to pass on the PR's
+    current head. Read from one `gh pr view` call, so the checks belong to the head it returns.
+    Returns None when it passed, else the reason. --force does not skip this."""
+    info = json.loads(gh("pr", "view", str(pr), "--json", "headRefOid,statusCheckRollup"))
+    if info["headRefOid"] != reviewed:
+        return f"PR #{pr} head {info['headRefOid'][:9]} changed after review of {reviewed[:9]}; review again"
+    head = reviewed[:9]
+    runs = [c for c in info.get("statusCheckRollup") or [] if c.get("__typename") == "CheckRun" and c.get("name") == "linux"]
+    if not runs:
+        return f"PR #{pr} head {head} has no linux check; push the branch and wait for CI"
+    running = [c.get("status") or "NONE" for c in runs if c.get("status") != "COMPLETED"]
+    if running:
+        return f"PR #{pr} head {head}: linux check is {running[0]}; 等 CI (wait for CI) and merge again"
+    bad = [c.get("conclusion") or "NONE" for c in runs if c.get("conclusion") != "SUCCESS"]
+    if bad:
+        return f"PR #{pr} head {head}: linux check {bad[0]}; fix it and push again"
+    return None
+
+
 def c_merge(a):
     info = json.loads(gh("pr", "view", str(a.pr), "--json", "headRefName,state,closingIssuesReferences"))
     if info["state"] != "OPEN":
@@ -255,6 +275,9 @@ def c_merge(a):
         die(f"PR #{a.pr} has no PASS review (latest: {verdict})")
     if reviewed != head:
         die(f"PR #{a.pr} head {head[:9]} changed after review of {reviewed[:9]}; review again")
+    ci = linux_ci(a.pr, head)
+    if ci:
+        die(ci)
     task = branch.split("-swe")[0]
     plan = ROOT / "docs/releases/next.md"
     if plan.exists() and not a.force:

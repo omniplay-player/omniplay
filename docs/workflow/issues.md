@@ -47,9 +47,13 @@ tools/issue.py merge <PR> [--force]
 - `review` 寫 PR 留言 `**Review：** PASS` 或 `FAIL`，同時通知 lead。PR 作者和 review 都是同一個 GitHub 帳號，所以不用 GitHub 的 Approve。
 - `merge` 只由 platform 執行。步驟：
   1. 確認 PR 最新的 review 留言是 PASS。
-  2. 在 `../wt/platform-merge` 把 PR 分支合併到最新的 `origin/main`，執行 `cargo build --release --locked`、`cargo test --release --locked`、`cargo clippy --release --locked --all-targets -- -D warnings`（lead 決定 50）。
-  3. 通過後在主 tree 執行 `git merge --no-ff`，合併訊息是 `Merge branch '<TaskID>'`（`tools/release.py` 依這個格式找任務），再 push main。
-  4. GitHub 看到 PR 的 commit 已在 main，就把 PR 標成已合併。`merge` 關閉對應的 issue，改成 `status:merged`、`role:qa`。
+  2. 確認 PR 目前 head commit 的 `linux` check 通過（lead 決定 153）。這個 check 也跑 debug 編譯的 `cargo test --locked`。`windows` check 不列入判定。
+     - check 失敗、還在跑或沒有 check：`merge` 拒絕，結束碼是 1。還在跑時，等 CI 跑完再執行一次。
+     - `--force` 不略過這項檢查。
+     - review 之後 head 改變：`merge` 拒絕，要重新 review。
+  3. 在 `../wt/platform-merge` 把 PR 分支合併到最新的 `origin/main`，執行 `cargo build --release --locked`、`cargo test --release --locked`、`cargo clippy --release --locked --all-targets -- -D warnings`（lead 決定 50）。
+  4. 通過後在主 tree 執行 `git merge --no-ff`，合併訊息是 `Merge branch '<TaskID>'`（`tools/release.py` 依這個格式找任務），再 push main。
+  5. GitHub 看到 PR 的 commit 已在 main，就把 PR 標成已合併。`merge` 關閉對應的 issue，改成 `status:merged`、`role:qa`。
   - 合併後 platform 刪除 swe 的 worktree（分支保留），也刪除該 swe 的 scratchpad 內的 build 輸出（lead 要求，2026-12-15，`/tmp` 是 32G 的 tmpfs）：
     - 位置：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-wt-<TaskID>-swe-N-netflix-linux-poc/`。
     - 刪除：暫存 build 目錄（`target/`、整份原始碼的 build 目錄）與 ELF 執行檔。log 與結果檔保留。

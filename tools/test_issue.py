@@ -274,5 +274,89 @@ class Guard(unittest.TestCase):
                     self.assert_blocked(e.exception.code, err.getvalue(), 2, what=what)
 
 
+class MergeCi(unittest.TestCase):
+    """Decision 153: merge reads the linux check of the PR's current head before the test merge.
+    A fake run stands in for gh and git; it stops at the first git fetch, so nothing is merged or pushed."""
+    HEAD = "b" * 40
+
+    class Fetched(Exception):
+        pass
+
+    def setUp(self):
+        self.calls = []
+        self.old = issue.run
+        issue.run = self.fake
+
+    def tearDown(self):
+        issue.run = self.old
+
+    def fake(self, cmd, cwd=None, check=True, inp=None):
+        self.calls.append(cmd)
+        s = " ".join(cmd)
+        if cmd[0] == "git":
+            if "fetch" in cmd:
+                raise self.Fetched()
+            return "c" * 40   # rev-parse: the release line is cut, so the target check lets any branch pass
+        self.assertEqual(cmd[0], "gh")
+        if "headRefName,state,closingIssuesReferences" in s:
+            return json.dumps({"headRefName": "TASK-X", "state": "OPEN", "closingIssuesReferences": []})
+        if "comments,headRefOid" in s:
+            body = f"**Review：** PASS\n**Head：** {self.HEAD}\n"
+            return json.dumps({"headRefOid": self.HEAD, "comments": [{"body": body}]})
+        if "headRefOid,statusCheckRollup" in s:
+            return json.dumps({"headRefOid": self.ci_head, "statusCheckRollup": self.rollup})
+        raise AssertionError(f"unexpected call {cmd}")
+
+    @staticmethod
+    def check(name, status, conclusion=""):
+        return {"__typename": "CheckRun", "name": name, "status": status, "conclusion": conclusion}
+
+    def merge(self, rollup, force=False, ci_head=None):
+        self.rollup, self.ci_head = rollup, ci_head or self.HEAD
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            try:
+                issue.c_merge(SimpleNamespace(pr=8, force=force))
+                return "returned", out.getvalue()
+            except self.Fetched:
+                return "fetched", out.getvalue()
+            except SystemExit as e:
+                self.assertNotEqual(e.code, 0)
+                return "refused", out.getvalue()
+
+    def assert_refused(self, result, *words):
+        self.assertEqual(result[0], "refused", result[1])
+        for w in words:
+            self.assertIn(w, result[1])
+        self.assertFalse(any(c[0] == "git" and "fetch" in c for c in self.calls), "no test merge after a refusal")
+
+    def test_pass_goes_on_to_test_merge(self):
+        # A failing windows check does not count.
+        self.assertEqual(self.merge([self.check("windows", "COMPLETED", "FAILURE"),
+                                     self.check("linux", "COMPLETED", "SUCCESS")])[0], "fetched")
+
+    def test_failure_is_refused(self):
+        self.assert_refused(self.merge([self.check("linux", "COMPLETED", "FAILURE"),
+                                        self.check("windows", "COMPLETED", "SUCCESS")]), "linux", "FAILURE")
+
+    def test_running_is_refused(self):
+        self.assert_refused(self.merge([self.check("linux", "IN_PROGRESS")]), "linux", "等 CI")
+
+    def test_no_linux_check_is_refused(self):
+        for rollup in ([], None, [self.check("windows", "COMPLETED", "SUCCESS")]):
+            with self.subTest(rollup=rollup):
+                self.calls.clear()
+                self.assert_refused(self.merge(rollup), "no linux check")
+
+    def test_force_still_checks(self):
+        self.assert_refused(self.merge([self.check("linux", "COMPLETED", "FAILURE")], force=True), "linux", "FAILURE")
+        self.calls.clear()
+        self.assert_refused(self.merge([self.check("linux", "QUEUED")], force=True), "等 CI")
+
+    def test_checks_of_a_newer_head_are_not_used(self):
+        self.assert_refused(self.merge([self.check("linux", "COMPLETED", "SUCCESS")], ci_head="d" * 40),
+                            "changed after review")
+
+
 if __name__ == "__main__":
     unittest.main()

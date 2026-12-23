@@ -73,7 +73,7 @@ lead 連續發租約。每批先做不播放的項目，再做要播放的項目
 
 5. 第 15 項：片頭的位置與「跳過片頭」按鈕。UX-SKIP-NF 的前提。網頁版播 1 部有片頭的影集，到片頭結束，播完確認 license 已釋放。
 6. 第 47 項（選做）：正片 manifest 的 `recommendedMedia.audioTrackId`。和第 5 項同一次播放。
-7. DEF-HOME-UPDATEPAGE 第 2 步的前提：用 main（`5ffbeac2` 以後）的 omniplay 從首頁播 1 部 30 秒，按 `Esc` 回首頁，記 `page update ... kind=` 的值。選看完或沒開始的集，記錄播放前後的書籤。
+7. DEF-HOME-UPDATEPAGE 第 2 步的前提：用 main（`5ffbeac2` 以後）的 omniplay 從首頁播 1 部 30 秒，按 `Esc` 回首頁，記 `page update ... kind=` 的值。選看完或沒開始的集，記錄播放前後的書籤。 2026-12-24 已先做（9159c43e，`result=unchanged`），這一批不用再做。
 
 不在這一批：第 69 項（Q-VTT-TSMAP）等 TD-VTT-TSMAP-LOG 合併後，用 main 的 omniplay 播，排下一次租約。
 
@@ -88,6 +88,10 @@ lead 連續發租約。每批先做不播放的項目，再做要播放的項目
 2. 第 30 項：預設音軌的 (b)、(c)。DSN-AUDIO-PREF 的前提（第 29 項 Netflix 部分已做）。
 3. 第 28 項 O5、O6：從「繼續觀看」播 1 次，30 秒內停止。和第 30 項同一次租約（lead 決定）。
 4. 第 21 項：卡片停留與詳細頁的自動預告。和第 30 項同一次租約。
+
+### 每次 Netflix 播放都看的項目
+
+- omniplay 播完回首頁時，log 有 `page update ... result=error` 就記 `kind=` 的值，通知 lead（DEF-HOME-UPDATEPAGE，lead `wt/lead-build/updatepage-kind-lead.md`）。
 
 ### 不用等觀察的任務
 

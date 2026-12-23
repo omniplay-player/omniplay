@@ -9,12 +9,12 @@
 - 候補（0.16.0 切線前沒有 review PASS，改 0.17.0 候補）：
   - Netflix（決定 163、164）：UX-HOME-REFRESH（design-249，#527，REQ-UX-089；決定 168 追加播完回首頁的本機進度）、UX-DETAIL-LINKS（Netflix 部分，REQ-UX-087）、UX-DETAIL-ANIM（REQ-UX-088，排在 UX-DETAIL-LINKS 之後）。
   - 工具：TD-HOOK-GUARD-FOLLOWUP（含決定 165）。
-  - Windows app（決定 160，home）：X1-windows-ui（X1-WIN-PLAY-TEST 合併後）→ X1-WIN-PKG。
+  - Windows app（決定 160，home）：X1-windows-ui（X1-WIN-PLAY-TEST 已合併，前提滿足，派 home）→ X1-WIN-PKG。
   - 條件式：UX-NAV-GENRE（前提已滿足，REQ-UX-060）。UX-NAV-NEW、UX-NOTIFY 等 NF-OBS-NEXT 第 67 項。Disney+ 的部分：使用者已在 9336 登入 Disney+（2026-12-24），等 NF-OBS-NEXT 第 68 項的觀察。
   - 切線前 review PASS 時列入目標任務。不擋切線。
 - 名額（決定 168，使用者決定）：本機 2 個、home 2 個，合計 4 個，取代決定 85。home 的任務（Windows app、TD-ROLES-FILE-HARDEN）和本機的任務可以同時進行。
 - X1 線：X1-WIN-T1E 失敗（#463）。X1-WIN-T3P 成功（決定 171，PlayReady license SL2000、540p），Done。X1-windows-play 前提滿足，派給 home，0.17.0 候補（切線前 review PASS 時列入目標任務，不擋切線）。更高解析度等 X1-windows-play 合併後 lead 決定。
-- 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.16.0 promote 再切。只有工具的版本不切，等至少 1 個改執行檔的任務列入目標任務。
+- 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.16.0 promote 再切。只有工具的版本不切，等至少 1 個改執行檔的任務列入目標任務。 2026-12-24 3 個目標任務都已合併（X1-WIN-UI-FAKE b8959f18、X1-WIN-PLAY-TEST 44137dc3、TD-ROLES-FILE-HARDEN 51e5a2ff，測試報告 4f2b7088）。等 v0.16.0 promote 後切線。
 
 ## v0.16.0 範圍
 

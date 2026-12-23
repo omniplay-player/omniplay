@@ -8,7 +8,7 @@ use crate::catalog_gql::{self, GqlError};
 use crate::catalog_pinot::{self as pinot, PinotError, PinotPage, SectionKind, Sections};
 use crate::msl::{self, Cookies, Site, SiteError};
 use crate::netinject::{self, Scope};
-use crate::service::{self, Profile, ProfileError, Secret, ServiceId};
+use crate::service::{self, PageEvent, PageEvents, PageUpdate, Profile, ProfileError, Secret, ServiceId};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -555,6 +555,8 @@ struct HomeFetch {
 struct PinotHome {
     generation: u64,
     page_id: String,
+    /// The page version and its events (REQ-UX-089).
+    meta: pinot::PageMeta,
     rows: HashMap<String, PinotRow>,
 }
 
@@ -839,6 +841,7 @@ impl Catalog {
     fn fetch_home_pinot(&self, rows: usize, per_row: usize) -> Result<HomeFetch, PinotFail> {
         let page = self.pinot_page()?;
         let page_id = page.page_id;
+        let meta = page.meta;
         let Sections { mut sections, mut end_cursor, mut has_next } = page.first;
         let listed = |s: &[pinot::Section]| s.iter().filter(|s| matches!(&s.kind, SectionKind::Row(r) if !r.ids.is_empty())).count();
         // Why the loop stopped before `rows` rows (an error only when no row came at all).
@@ -907,7 +910,7 @@ impl Catalog {
             hr.fetched = per_row;
         }
         let billboard = billboard_id.and_then(|id| self.billboard_of(&g, &json!({"$type": "ref", "value": ["videos", id.to_string()]})));
-        Ok(HomeFetch { rows: out, billboard, pinot: Some(PinotHome { generation: 0, page_id, rows: prows }) })
+        Ok(HomeFetch { rows: out, billboard, pinot: Some(PinotHome { generation: 0, page_id, meta, rows: prows }) })
     }
 
     /// The video id to show for a Pinot billboard entity: a movie or show as is, the show of a
@@ -1612,6 +1615,124 @@ impl Catalog {
             }
         }
         st.rows.retain(|(l, _), _| !cw.contains(l));
+    }
+
+    /// The events of the Pinot home now (REQ-UX-089). Sends no request. None of them when the home
+    /// came from `loco`.
+    pub fn page_events(&self) -> PageEvents {
+        let st = self.lock();
+        let Some(p) = st.pinot.as_ref().filter(|p| st.home.as_ref().is_some_and(|h| h.generation == p.generation)) else { return PageEvents::default() };
+        let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+        PageEvents { exit_player: p.meta.can_update(), timeout_in: p.meta.timeout_in(now_ms) }
+    }
+
+    /// Run page event `event` (REQ-UX-089). The log lines are the caller's.
+    pub fn update_page(&self, event: PageEvent, rows: usize, per_row: usize) -> Res<PageUpdate> {
+        match event {
+            PageEvent::Timeout => self.reload_page(rows, per_row),
+            PageEvent::ExitPlayer => self.update_page_exit(rows, per_row),
+        }
+    }
+
+    /// Read the home again, from `/browse` (not from a cache): the timeout event, and an
+    /// `UpdatePage` answer that says the page is not found. The cached details of the cards go too.
+    fn reload_page(&self, rows: usize, per_row: usize) -> Res<PageUpdate> {
+        {
+            let mut st = self.lock();
+            st.home = None;
+            st.pinot = None;
+            st.rows.clear();
+            st.details.clear();
+            st.modals.clear();
+        }
+        self.site.write().unwrap_or_else(|e| e.into_inner()).pinot = None;
+        Ok(PageUpdate::Reloaded(service::Source::home(self, rows, per_row)?))
+    }
+
+    /// `UpdatePage` after a playback. One request, no retry and no log line of its own: the caller
+    /// logs the result. A `modifiedPage` replaces the rows with the same section id.
+    fn update_page_exit(&self, rows: usize, per_row: usize) -> Res<PageUpdate> {
+        let (epoch, generation, page_id, version, action) = {
+            let st = self.lock();
+            let Some(p) = st.pinot.as_ref().filter(|p| st.home.as_ref().is_some_and(|h| h.generation == p.generation)) else { return Ok(PageUpdate::Unchanged) };
+            let (Some(v), Some(a)) = (p.meta.version.clone(), p.meta.exit_action.clone()) else { return Ok(PageUpdate::Unchanged) };
+            (st.profile_epoch, p.generation, p.page_id.clone(), v, a)
+        };
+        let body = pinot::update_page_body(&page_id, &version, &action);
+        let headers = pinot::headers(&msl::read_site(&self.site), &self.cookies);
+        let (code, text) = inject_check().and_then(|()| self.http.post(catalog_gql::URL, &headers, &body)).map_err(|_| CatalogError::Network)?;
+        if code != 200 {
+            return Err(CatalogError::Api(format!("page update: HTTP {code}")));
+        }
+        match pinot::parse_update_page(&text).map_err(|e| pinot_err("page update", e))? {
+            pinot::UpdateAnswer::Unchanged => Ok(PageUpdate::Unchanged),
+            pinot::UpdateAnswer::NotFound => self.reload_page(rows, per_row),
+            pinot::UpdateAnswer::Modified { version, sections } => self.apply_modified(epoch, generation, version, sections, per_row),
+        }
+    }
+
+    /// Replace the rows of the home that `sections` (of a `modifiedPage`) give again, by section id.
+    /// Returns the replaced rows. Nothing replaced, or the home changed meanwhile: `Unchanged`.
+    fn apply_modified(&self, epoch: u64, generation: u64, version: Option<String>, sections: Sections, per_row: usize) -> Res<PageUpdate> {
+        let same = |st: &State| st.profile_epoch == epoch && st.pinot.as_ref().is_some_and(|p| p.generation == generation) && st.home.as_ref().is_some_and(|h| h.generation == generation);
+        let new: Vec<pinot::RowSection> = {
+            let st = self.lock();
+            if !same(&st) {
+                return Ok(PageUpdate::Unchanged);
+            }
+            let known = &st.pinot.as_ref().expect("same").rows;
+            sections.sections.into_iter().filter_map(|s| match s.kind {
+                SectionKind::Row(r) if !r.ids.is_empty() && known.contains_key(&r.id) => Some(r),
+                _ => None,
+            }).collect()
+        };
+        let mut ids: Vec<u64> = Vec::new();
+        for r in &new {
+            for id in r.ids.iter().take(per_row) {
+                if !ids.contains(id) {
+                    ids.push(*id);
+                }
+            }
+        }
+        let g = if new.is_empty() { Value::Null } else { self.videos_graph("home", &ids, None)? };
+        let mut st = self.lock();
+        if !same(&st) {
+            return Ok(PageUpdate::Unchanged);
+        }
+        if let Some(p) = st.pinot.as_mut()
+            && version.is_some()
+        {
+            p.meta.version = version;
+        }
+        if new.is_empty() {
+            return Ok(PageUpdate::Unchanged);
+        }
+        let mut changed = Vec::new();
+        for r in new {
+            let items = self.titles_in("home", &g, &r.ids[..r.ids.len().min(per_row)]);
+            let length = r.total.unwrap_or(if r.more { r.ids.len() + PAGE as usize } else { r.ids.len() });
+            if let Some(hr) = st.home.as_mut().and_then(|h| h.rows.iter_mut().find(|x| x.row.id.list_id == r.id)) {
+                hr.row.name = r.name.clone();
+                hr.row.context = r.context.clone();
+                hr.row.length = length;
+                hr.row.items = items;
+                hr.fetched = per_row;
+                changed.push(hr.row.clone());
+            }
+            if let Some(pr) = st.pinot.as_mut().and_then(|p| p.rows.get_mut(&r.id)) {
+                pr.ids = r.ids;
+                pr.more = r.more;
+                pr.stale = false;
+            }
+        }
+        let ids: Vec<String> = changed.iter().map(|r| r.id.list_id.clone()).collect();
+        st.rows.retain(|(l, _), _| !ids.contains(l));
+        st.details.clear();
+        st.modals.clear();
+        if changed.is_empty() {
+            return Ok(PageUpdate::Unchanged);
+        }
+        Ok(PageUpdate::Modified(Home { generation, rows: changed, billboard: None }))
     }
 
     /// POST the paths to shakti (Falcor get); returns the `jsonGraph`.
@@ -2806,6 +2927,12 @@ impl service::Source for Catalog {
             self.invalidate_after_play(id);
         }
     }
+    fn page_events(&self) -> PageEvents {
+        Catalog::page_events(self)
+    }
+    fn update_page(&self, event: PageEvent, rows: usize, per_row: usize) -> Res<PageUpdate> {
+        Catalog::update_page(self, event, rows, per_row)
+    }
     fn profiles(&self) -> Result<Vec<Profile>, ProfileError> {
         Ok(Catalog::profiles(self)?)
     }
@@ -3718,6 +3845,129 @@ mod tests {
         assert_eq!(sent.lock().unwrap().len(), n + 1);
         assert_eq!(h.rows[0].items.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["60000", "60001"]);
         assert_eq!(t.cat.continue_watching().unwrap().unwrap().items.len(), 3);
+    }
+
+    // ---- REQ-UX-089: page events
+
+    /// The fixture page with an exit-player event on SEC-CW, a timeout event 1 hour from now and
+    /// the page version `v7`.
+    fn events_page() -> String {
+        let at = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64 + 3_600_000;
+        let ls = json!([
+            {"__typename": "PinotExitPlayerEventListener", "actions": [{"__typename": "PinotPageUpdateAction", "actionId": "ACT-1"}]},
+            {"__typename": "PinotTimeoutEventListener", "timestamp": at, "actions": [{"__typename": "PinotPageRefreshAction"}]}
+        ]);
+        let html = crate::catalog_pinot::tests::fixture_html();
+        let html = html.replacen("\"version\": 1, \"eventListeners\": []", &format!("\"version\": 1, \"eventListeners\": {ls}"), 1);
+        html.replacen("\"id\": \"PAGE-FAKE-1\", \"sections(", "\"id\": \"PAGE-FAKE-1\", \"version\": \"v7\", \"sections(", 1)
+    }
+
+    /// `UpdatePage` answers by call: `answers[i]` for the i-th one; the bodies sent.
+    fn update_fake(answers: Vec<Result<(u16, String), String>>) -> (T, Arc<Mutex<Vec<Value>>>) {
+        let bodies = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let (b2, answers) = (bodies.clone(), Mutex::new(answers.into_iter()));
+        let t = fake_gql(
+            move |b, _| match b["operationName"].as_str() {
+                Some("UpdatePage") => {
+                    b2.lock().unwrap().push(b.clone());
+                    answers.lock().unwrap().next().expect("an answer")
+                }
+                _ => Ok((200, crate::catalog_pinot::tests::fixture_more().to_string())),
+            },
+            pinot_falcor(Arc::new(AtomicUsize::new(0))),
+        );
+        *t.page.lock().unwrap() = Some(events_page());
+        (t, bodies)
+    }
+
+    fn update_answer(typename: &str, sections: Option<(&str, &[u64])>) -> Result<(u16, String), String> {
+        let mut node = json!({"__typename": typename});
+        if let Some((id, ids)) = sections {
+            let es: Vec<Value> = ids.iter().map(|i| json!({"node": {"__typename": "PinotContinueWatchingEntityTreatment", "unifiedEntity": {"__typename": "Movie", "videoId": i}}})).collect();
+            let sec = json!({"__typename": "PinotCarouselSection", "id": id, "displayString": id, "entities": {"edges": es, "pageInfo": {"hasNextPage": false}}});
+            node["modifiedPage"] = json!({"version": "v8", "sections": {"edges": [{"cursor": "C-01", "node": sec}], "pageInfo": {"hasNextPage": false}}});
+        }
+        Ok((200, json!({"data": {"updatePinotPage": node}}).to_string()))
+    }
+
+    #[test]
+    fn page_events_of_the_home() {
+        let (t, _) = update_fake(vec![]);
+        assert_eq!(t.cat.page_events(), PageEvents::default(), "no home yet");
+        t.cat.home(5, 2).unwrap();
+        let e = t.cat.page_events();
+        assert!(e.exit_player);
+        let d = e.timeout_in.expect("a timeout").as_secs();
+        assert!((3590..=3600).contains(&d), "{d}");
+        // The page without events: none.
+        let t = pinot_fake(|b| panic!("unexpected {b}")).0;
+        t.cat.home(5, 2).unwrap();
+        assert_eq!(t.cat.page_events(), PageEvents::default());
+    }
+
+    /// The request of `UpdatePage` has the page id, the version and the action id of the home
+    /// data; no `modifiedPage` leaves the home as it was; no log line comes from the catalog.
+    #[test]
+    fn update_page_unchanged() {
+        let (t, bodies) = update_fake(vec![update_answer("PinotUnchangedPageResponse", None)]);
+        let before = t.cat.home(5, 2).unwrap();
+        let r = t.cat.update_page(PageEvent::ExitPlayer, 5, 2).unwrap();
+        assert!(matches!(r, PageUpdate::Unchanged), "{r:?}");
+        let b = bodies.lock().unwrap()[0].clone();
+        assert_eq!(b["operationName"], "UpdatePage");
+        assert_eq!(b["variables"]["input"], json!({"pageId": "PAGE-FAKE-1", "pageVersion": "v7", "actionData": [{"actionId": "ACT-1"}]}));
+        assert_eq!(t.cat.home(5, 2).unwrap(), before);
+        assert_eq!(logged(&t, "page"), 0);
+    }
+
+    /// A `modifiedPage` replaces the row with the same section id, in the cache too; the other
+    /// rows stay; the version of the next request is the new one; the cached details go.
+    #[test]
+    fn update_page_modified_replaces_rows() {
+        let (t, bodies) = update_fake(vec![update_answer("PinotModifiedPageResponse", Some(("SEC-CW", &[90000012, 90000011]))), update_answer("PinotUnchangedPageResponse", None)]);
+        let before = t.cat.home(5, 2).unwrap();
+        let PageUpdate::Modified(h) = t.cat.update_page(PageEvent::ExitPlayer, 5, 2).unwrap() else { panic!("modified") };
+        assert_eq!((h.generation, h.rows.len()), (before.generation, 1));
+        assert_eq!((h.rows[0].id.list_id.as_str(), h.rows[0].rank), ("SEC-CW", before.rows[0].rank));
+        assert_eq!(h.rows[0].items.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["90000012", "90000011"]);
+        let now = t.cat.home(5, 2).unwrap();
+        assert_eq!(now.rows[0].items.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["90000012", "90000011"]);
+        assert_eq!(now.rows[1..], before.rows[1..], "the other rows stay");
+        assert_eq!(now.generation, before.generation);
+        t.cat.update_page(PageEvent::ExitPlayer, 5, 2).unwrap();
+        assert_eq!(bodies.lock().unwrap()[1]["variables"]["input"]["pageVersion"], "v8");
+        // A section the home does not have changes nothing.
+        let (t, _) = update_fake(vec![update_answer("PinotModifiedPageResponse", Some(("SEC-NEW", &[1])))]);
+        t.cat.home(5, 2).unwrap();
+        assert!(matches!(t.cat.update_page(PageEvent::ExitPlayer, 5, 2).unwrap(), PageUpdate::Unchanged));
+    }
+
+    /// A failed request is an error, sent once, with no log line; the home stays.
+    #[test]
+    fn update_page_error() {
+        for answer in [Err("down".to_string()), Ok((500, String::new())), Ok((200, r#"{"errors":[{"message":"BODY-SECRET"}]}"#.to_string()))] {
+            let (t, bodies) = update_fake(vec![answer]);
+            let before = t.cat.home(5, 2).unwrap();
+            assert!(t.cat.update_page(PageEvent::ExitPlayer, 5, 2).is_err());
+            assert_eq!(bodies.lock().unwrap().len(), 1, "no retry");
+            assert_eq!(t.cat.home(5, 2).unwrap(), before);
+            assert_eq!(logged(&t, "page"), 0);
+            assert_eq!(logged(&t, "BODY-SECRET"), 0);
+        }
+    }
+
+    /// The timeout, and an answer that says the page is not found: `/browse` is read again, a
+    /// new generation.
+    #[test]
+    fn update_page_reload() {
+        let (t, _) = update_fake(vec![update_answer("PinotPageNotFoundResponse", None)]);
+        let before = t.cat.home(5, 2).unwrap();
+        assert_eq!(t.browses.load(Ordering::SeqCst), 1);
+        let PageUpdate::Reloaded(h) = t.cat.update_page(PageEvent::Timeout, 5, 2).unwrap() else { panic!("reloaded") };
+        assert_eq!((t.browses.load(Ordering::SeqCst), h.generation), (2, before.generation + 1));
+        assert_eq!(h.rows.len(), before.rows.len());
+        let PageUpdate::Reloaded(h2) = t.cat.update_page(PageEvent::ExitPlayer, 5, 2).unwrap() else { panic!("reloaded") };
+        assert_eq!((t.browses.load(Ordering::SeqCst), h2.generation), (3, h.generation + 1));
     }
 
     /// A `/browse` page whose embedded sections are a billboard and `rows` carousels of 1 video,

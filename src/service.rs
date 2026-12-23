@@ -18,6 +18,45 @@ use crate::catalog::{CatalogError, Details, Episode, Home, Page, Row, RowOutcome
 
 pub type Res<T> = Result<T, CatalogError>;
 
+/// A page event of the home that the service decides on (REQ-UX-089, lead decision 164).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageEvent {
+    /// The user left the player (`PinotExitPlayerEventListener`): `UpdatePage`.
+    ExitPlayer,
+    /// The page's timeout came (`PinotTimeoutEventListener`): the whole page is read again.
+    Timeout,
+}
+
+impl PageEvent {
+    /// The name in the log lines `page update event=<name>` and `page refresh event=<name>`.
+    pub fn name(self) -> &'static str {
+        match self {
+            PageEvent::ExitPlayer => "exit-player",
+            PageEvent::Timeout => "timeout",
+        }
+    }
+}
+
+/// The events the home data of a service has now (`Source::page_events`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PageEvents {
+    /// The home data has an exit-player event with an action.
+    pub exit_player: bool,
+    /// Time to the earliest timeout event in the future. None: no such event.
+    pub timeout_in: Option<std::time::Duration>,
+}
+
+/// The result of `Source::update_page`.
+#[derive(Debug)]
+pub enum PageUpdate {
+    /// The service gave no new page: nothing changes.
+    Unchanged,
+    /// New rows for some rows of the home (same list ids); the other rows stay.
+    Modified(Home),
+    /// The page was read again: all rows.
+    Reloaded(Home),
+}
+
 /// The error of the default `Source::set_in_list` (the service has no my list).
 pub const LIST_UNSUPPORTED: &str = "my list: not supported by this service";
 
@@ -330,6 +369,16 @@ pub trait Source: Send + Sync {
     /// another `Source` must pass this on.
     fn card_modal(&self, _id: &str) -> Res<Option<crate::catalog::DetailModal>> {
         Ok(None)
+    }
+    /// The events of the home data now (REQ-UX-089). Sends no request. Default: none (Disney+).
+    /// A wrapper of another `Source` must pass this on.
+    fn page_events(&self) -> PageEvents {
+        PageEvents::default()
+    }
+    /// Run page event `event` (REQ-UX-089): `ExitPlayer` sends `UpdatePage`, `Timeout` reads the
+    /// page again. Default: nothing changes. A wrapper of another `Source` must pass this on.
+    fn update_page(&self, _event: PageEvent, _rows: usize, _per_row: usize) -> Res<PageUpdate> {
+        Ok(PageUpdate::Unchanged)
     }
 }
 

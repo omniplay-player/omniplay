@@ -2607,7 +2607,7 @@ impl Model {
             Some(Meta::Ready(m)) => Some(m),
             _ => None,
         };
-        home::card_line(t.kind, t.runtime_s, meta)
+        home::card_line(service, t.kind, t.runtime_s, meta)
     }
 
     /// The text lines of the open card (UX-HOVERCARD-NF, REQ-UX-004 (4)): a title with progress
@@ -2617,7 +2617,7 @@ impl Model {
     pub fn card_text(&self, service: ServiceId, t: &TitleRef, progress: bool) -> home::CardLine {
         let waits = t.kind == Kind::Show && matches!(self.cur.get(&key(service, &t.id)), Some(Cur::Pending));
         if progress || waits {
-            home::card_line(t.kind, t.runtime_s, None)
+            home::card_line(service, t.kind, t.runtime_s, None)
         } else {
             self.card_facts(service, t)
         }
@@ -12536,24 +12536,24 @@ mod tests {
         let (mut m, t) = ready_model(&f);
         m.want_card_details(ServiceId::Netflix, "89302", t);
         assert_eq!(m.card_meta.get(&TitleKey::netflix(89302)), Some(&Meta::Pending));
-        assert_eq!(card_line_of(&m, "89302"), "影集", "being read: the text of before");
+        assert_eq!(card_line_of(&m, "89302"), "節目", "being read: the text of before");
         assert!(matches!(&m.out[..], [(Job::CardDetails(k), _)] if k.id == "89302"));
         settle(&mut m, &f, t);
         m.want_card_details(ServiceId::Netflix, "89302", t);
         assert!(m.out.is_empty(), "cached: no request");
         assert_eq!(card_logs(&m, "card details request service=netflix id=89302"), 1, "{:?}", m.logs);
         assert_eq!(card_logs(&m, "card details ready service=netflix id=89302 maturity=yes seasons=yes hd=no genres=2"), 1, "{:?}", m.logs);
-        assert_eq!(card_line_of(&m, "89302"), "影集　[普遍級]　2 季");
+        assert_eq!(card_line_of(&m, "89302"), "節目　[普遍級]　2 季");
         assert_eq!(card_genres_of(&m, "89302"), "測試冒險・測試劇情");
         for id in ["89303", "89304", "89305", "89301"] {
             m.want_card_details(ServiceId::Netflix, id, t);
         }
         settle(&mut m, &f, t);
-        assert_eq!(card_line_of(&m, "89303"), "影集　[普遍級]　1 季");
+        assert_eq!(card_line_of(&m, "89303"), "節目　[普遍級]　1 季");
         assert_eq!(card_genres_of(&m, "89303"), "測試動作・測試懸疑・測試科幻", "3 genres at most");
         assert_eq!(card_line_of(&m, "89304"), "電影　[普遍級]　1 小時 40 分鐘");
         assert_eq!(card_genres_of(&m, "89304"), "測試喜劇");
-        assert_eq!(card_line_of(&m, "89305"), "影集　1 季", "no rating: left out, no blank");
+        assert_eq!(card_line_of(&m, "89305"), "節目　1 季", "no rating: left out, no blank");
         assert_eq!(card_line_of(&m, "89301"), "電影　[普遍級]　1 小時 30 分鐘");
         assert_eq!(card_genres_of(&m, "89301"), "", "no genres: no second line");
         assert_eq!(card_logs(&m, "card details request"), 5);
@@ -12579,7 +12579,7 @@ mod tests {
         m.want_card_details(ServiceId::Netflix, "89304", t);
         settle(&mut m, &f, t);
         assert_eq!(m.card_meta.get(&TitleKey::netflix(89302)), Some(&Meta::Failed));
-        assert_eq!(card_line_of(&m, "89302"), "影集");
+        assert_eq!(card_line_of(&m, "89302"), "節目");
         assert_eq!(card_line_of(&m, "89304"), "電影　1 小時 40 分鐘");
         let fail: Vec<&String> = m.logs.iter().filter(|l| l.contains("card details failed service=netflix id=89302")).collect();
         assert_eq!(fail.len(), 1);
@@ -12654,7 +12654,7 @@ mod tests {
         assert_eq!(reads(&app), 1, "{:?}", app.model.out);
         assert_eq!(card_logs(&app.model, "card details request service=netflix id=89303"), 1);
         settle(&mut app.model, &fake(), Instant::now());
-        assert_eq!(card_line_of(&app.model, "89303"), "影集　[普遍級]　1 季");
+        assert_eq!(card_line_of(&app.model, "89303"), "節目　[普遍級]　1 季");
         assert_eq!(card_genres_of(&app.model, "89303"), "測試動作・測試懸疑・測試科幻");
     }
 
@@ -12669,11 +12669,11 @@ mod tests {
         let show = m.home.rows[row].row.items.iter().find(|t| t.id == "89303").unwrap().clone();
         m.want_card_details(ServiceId::Netflix, "89303", t);
         m.want_current(ServiceId::Netflix, vec!["89303".into()], "card", t);
-        assert_eq!(m.card_text(ServiceId::Netflix, &show, false), home::card_line(Kind::Show, None, None), "current episode being read");
+        assert_eq!(m.card_text(ServiceId::Netflix, &show, false), home::card_line(ServiceId::Netflix, Kind::Show, None, None), "current episode being read");
         settle(&mut m, &f, t);
         let prog = m.card_progress(ServiceId::Netflix, &show, false, true).0.is_some();
         assert!(prog, "the show has progress");
-        assert_eq!(m.card_text(ServiceId::Netflix, &show, prog), home::card_line(Kind::Show, None, None), "progress: no rating, no genres");
+        assert_eq!(m.card_text(ServiceId::Netflix, &show, prog), home::card_line(ServiceId::Netflix, Kind::Show, None, None), "progress: no rating, no genres");
         let line = m.card_text(ServiceId::Netflix, &show, false);
         assert_eq!((line.rating.as_deref(), line.genres.as_str()), (Some("普遍級"), "測試動作・測試懸疑・測試科幻"));
     }

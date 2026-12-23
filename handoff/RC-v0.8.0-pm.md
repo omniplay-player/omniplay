@@ -60,3 +60,4 @@ rc.1 的 commit `9c0ecc6a` 就是 main 的 commit。用 main 在這個 commit �
 - 2026-12-22 第 2、3 節：7 個任務有 rc.1 版本行（qa 75e03d44，`wt/lead-build/qa-rc080-sec23.md`）。HERO、FOCUS、KEYNAV、FLING-CLICK、LEASE-SVC-GUARD（假資料）、X1-windows-mfprobe PASS。X1-windows-build Linux 範圍 PASS（run 51066909603，`omniplay.exe` 版本字串 9c0ecc6a），(4)(5) 等 winni，仍判定保留。
 - 第 4 節：DSN-PROGRESS-READ、UX-TRAILER-DSN 還沒有版本行，等 lead 通知 Disney+ 重新登入後用 1 次租約做。
 - 2026-12-23 第 4 節（qa dd8be9bc，`wt/lead-build/qa-rc080-sec4.md`）：UX-TRAILER-DSN、DEF-LEASE-SVC-GUARD Disney+ 帳號 PASS。DSN-PROGRESS-READ (6) 集名列 FAIL，其他一致；pm 判定 Done 附例外，集名列登錄 DEF-DSN-EPISODE-ROW（0.9.0 候補），寫進 changelog 已知問題。9 個任務剩 X1-windows-build (4)(5) 等 winni（可以和 X1-WIN-T1E 同一次補做）。
+- 2026-12-23 lead 決定 149：X1-windows-build 的 (5) 與 M1 可以在 home 做（紀錄寫明電腦名稱）。

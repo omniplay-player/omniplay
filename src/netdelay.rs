@@ -155,6 +155,11 @@ impl Source for Delayed {
         self.gate("similars");
         self.inner.detail_more(id)
     }
+    /// The open card's `DetailModal` (UX-HOVERCARD-NF): delayed as `detail_more`.
+    fn card_modal(&self, id: &str) -> Res<Option<crate::catalog::DetailModal>> {
+        self.gate("similars");
+        self.inner.card_modal(id)
+    }
     /// No request: no delay.
     fn list_supported(&self) -> bool {
         self.inner.list_supported()

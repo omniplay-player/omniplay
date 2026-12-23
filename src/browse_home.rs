@@ -1296,20 +1296,44 @@ fn length_text(runtime_s: Option<u32>) -> Option<String> {
     Some(if m >= 60 { format!("{} 小時 {} 分鐘", m / 60, m % 60) } else { format!("{m} 分鐘") })
 }
 
-/// What an open card shows of a title's details (DEF-HOVERCARD-META, REQ-UX-004 (4)): read
-/// once when the card starts to open (`Model::card_meta`).
+/// What an open card shows of a title's details (DEF-HOVERCARD-META, UX-HOVERCARD-NF,
+/// REQ-UX-004 (4)): read once when the card starts to open (`Model::card_meta`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct CardMeta {
     pub kind: Kind,
     pub maturity: Option<String>,
-    pub seasons: Option<u32>,
+    /// The seasons text of a show as the service gives it ("2 季", "迷你影集").
+    pub seasons: Option<String>,
     pub runtime_s: Option<u32>,
+    /// The title has a quality mark ("高畫質").
+    pub hd: bool,
     pub genres: Vec<String>,
 }
 
 impl CardMeta {
+    /// From the `details` (the services without a `DetailModal`, as Disney+).
     pub fn from_details(d: &crate::catalog::Details) -> Self {
-        CardMeta { kind: d.kind, maturity: d.maturity.clone(), seasons: d.season_count, runtime_s: d.runtime_s, genres: d.extra.genres.clone() }
+        CardMeta {
+            kind: d.kind,
+            maturity: d.maturity.clone(),
+            seasons: d.season_count.filter(|&n| n > 0).map(|n| format!("{n} 季")),
+            runtime_s: d.runtime_s,
+            hd: d.extra.quality.is_some(),
+            genres: d.extra.genres.clone(),
+        }
+    }
+
+    /// From the `DetailModal` (Netflix, UX-HOVERCARD-NF): `contentAdvisory.certificationValue`,
+    /// `numSeasonsLabel`, `displayRuntimeSec`, `playbackBadges` (`title_facts`) and the
+    /// displayable `moodTags` (`DetailModal::traits`) as the genres.
+    pub fn from_modal(m: &crate::catalog::DetailModal) -> Self {
+        let f = crate::catalog::title_facts(&m.entity);
+        let kind = match m.entity.get("__typename").and_then(|v| v.as_str()) {
+            Some("Show") => Kind::Show,
+            Some("Movie") => Kind::Movie,
+            _ => Kind::Unknown,
+        };
+        CardMeta { kind, maturity: f.maturity, seasons: f.kind_text, runtime_s: f.runtime_s, hd: f.quality.is_some(), genres: m.traits.clone() }
     }
 }
 
@@ -1320,39 +1344,46 @@ pub const CARD_GENRES: usize = 3;
 /// page).
 const CARD_META_GAP: f32 = crate::theme::detail::FACT_GAP;
 
-/// The first text line of an open card (DEF-HOVERCARD-META), left to right.
+/// The 2 text lines of an open card under the buttons (UX-HOVERCARD-NF), left to right.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CardLine {
+    /// The kind text ("影集", "電影"); without the details, `facts_text` with the length of a
+    /// movie.
+    pub kind: String,
     /// The rating, in a frame as on the details page. None: not drawn.
     pub rating: Option<String>,
-    /// "N 季" or the length of a movie; without the details, `facts_text`.
+    /// The seasons or the length of a movie. Empty: not drawn.
     pub facts: String,
-    /// Up to `CARD_GENRES` genres, "・" between, in white. Empty: not drawn.
+    /// The quality mark, in a frame. False: not drawn.
+    pub hd: bool,
+    /// Second line: up to `CARD_GENRES` genres, "・" between, in white. Empty: no second line.
     pub genres: String,
 }
 
-/// The first text line of an open card (DEF-HOVERCARD-META): rating, then "N 季" or the length
-/// of a movie, then the genres. An item without data is left out. Without `meta` (being read,
-/// or the read failed), or without any item: `facts_text` only.
+/// The text lines of an open card (UX-HOVERCARD-NF): kind, rating, seasons or the length of a
+/// movie, quality mark; then the genres. An item without data is left out. Without `meta` (being
+/// read, or the read failed), or without any item: `facts_text` only.
 pub fn card_line(kind: Kind, runtime_s: Option<u32>, meta: Option<&CardMeta>) -> CardLine {
-    let plain = || CardLine { facts: facts_text(kind, runtime_s), ..Default::default() };
+    let plain = || CardLine { kind: facts_text(kind, runtime_s), ..Default::default() };
     let Some(m) = meta else { return plain() };
-    let length = match m.kind {
-        Kind::Show => m.seasons.filter(|&n| n > 0).map(|n| format!("{n} 季")),
+    let kind = if m.kind == Kind::Unknown { kind } else { m.kind };
+    let facts = match kind {
+        Kind::Show => m.seasons.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
         _ => length_text(m.runtime_s.or(runtime_s)),
     };
     let rating = m.maturity.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
     let genres: Vec<&str> = m.genres.iter().map(|g| g.trim()).filter(|g| !g.is_empty()).take(CARD_GENRES).collect();
-    if rating.is_none() && length.is_none() && genres.is_empty() {
+    if rating.is_none() && facts.is_none() && genres.is_empty() && !m.hd {
         return plain();
     }
-    CardLine { rating, facts: length.unwrap_or_default(), genres: genres.join("・") }
+    CardLine { kind: if kind == Kind::Show { "影集" } else { "電影" }.to_string(), rating, facts: facts.unwrap_or_default(), hd: m.hd, genres: genres.join("・") }
 }
 
-/// The text of `line` for a log or a test: its parts, "　" between, the rating in [ ].
+/// The first line of `line` for a log or a test: its parts, "　" between, the rating in [ ].
 pub fn card_line_text(line: &CardLine) -> String {
     let rating = line.rating.as_ref().map(|r| format!("[{r}]"));
-    rating.into_iter().chain([line.facts.clone(), line.genres.clone()]).filter(|s| !s.is_empty()).collect::<Vec<_>>().join("　")
+    let hd = line.hd.then(|| "[高畫質]".to_string());
+    [Some(line.kind.clone()), rating, Some(line.facts.clone()), hd].into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("　")
 }
 
 /// Height of the part of the card under its picture, in a window `w` points wide (REQ-STY-005).
@@ -1559,34 +1590,48 @@ pub fn draw_card(ctx: &egui::Context, area: Rect, h: &Hover, v: &CardView, t: f3
         let p = body.painter().clone();
         let left = frame.left() + CARD_PAD;
         let width = frame.width() - 2.0 * CARD_PAD;
-        // One text line from `x`, centred in `CARD_LINE_H`; `genres` after it in white
-        // (REQ-STY-005 類型文字). Cut at the card's right side.
-        let line_at = |x: f32, y: f32, text: &str, genres: &str| {
-            let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), FontId::proportional(FONT_CARD_LINE), CARD_TEXT);
-            if !genres.is_empty() {
-                let sep = if text.is_empty() { "" } else { "　" };
-                job.append(&format!("{sep}{genres}"), 0.0, egui::TextFormat::simple(FontId::proportional(FONT_CARD_LINE), Color32::WHITE));
+        // One text line from `x`, centred in `CARD_LINE_H`, in `color`; returns where the next
+        // part starts (`CARD_META_GAP` after it). Cut at the card's right side.
+        let text_at = |x: f32, y: f32, text: &str, color: Color32| -> f32 {
+            if text.is_empty() {
+                return x;
             }
+            let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), FontId::proportional(FONT_CARD_LINE), color);
             job.wrap.max_width = (left + width - x).max(0.0);
             job.wrap.max_rows = 1;
             let g = ctx.fonts_mut(|f| f.layout_job(job));
-            p.galley(Pos2::new(x, y + (CARD_LINE_H - g.size().y) / 2.0), g, CARD_TEXT);
+            let w = g.size().x;
+            p.galley(Pos2::new(x, y + (CARD_LINE_H - g.size().y) / 2.0), g, color);
+            x + w + CARD_META_GAP
         };
-        let line = |y: f32, text: &str| line_at(left, y, text, "");
+        let line = |y: f32, text: &str| {
+            text_at(left, y, text, CARD_TEXT);
+        };
         let (facts_y, episode_y, progress_y) = card_line_tops(pic.bottom(), v.episode_line());
-        // The rating in a frame, as on the details page (`browse_details::draw_facts`).
-        let mut x = left;
-        if let Some(r) = &v.facts.rating {
+        // A text in a frame, as the rating on the details page (`browse_details::draw_facts`).
+        let badge_at = |x: f32, text: &str| -> f32 {
             use crate::theme::detail::{BADGE_PAD, BADGE_RING, FONT_BADGE, RADIUS_BADGE};
-            let g = p.layout_no_wrap(r.clone(), FontId::proportional(FONT_BADGE), Color32::WHITE);
+            let g = p.layout_no_wrap(text.to_string(), FontId::proportional(FONT_BADGE), Color32::WHITE);
             let size = g.size();
             let cy = facts_y + CARD_LINE_H / 2.0;
             let frame = Rect::from_min_size(Pos2::new(x, cy - size.y / 2.0 - 2.0), Vec2::new(size.x + 2.0 * BADGE_PAD, size.y + 4.0));
             p.rect_stroke(frame, RADIUS_BADGE, Stroke::new(1.0, BADGE_RING), StrokeKind::Inside);
             p.galley(Pos2::new(x + BADGE_PAD, cy - size.y / 2.0), g, Color32::WHITE);
-            x = frame.right() + CARD_META_GAP;
+            frame.right() + CARD_META_GAP
+        };
+        // Line 1: kind, rating frame, seasons or length, quality frame.
+        let mut x = text_at(left, facts_y, &v.facts.kind, CARD_TEXT);
+        if let Some(r) = &v.facts.rating {
+            x = badge_at(x, r);
         }
-        line_at(x, facts_y, &v.facts.facts, &v.facts.genres);
+        x = text_at(x, facts_y, &v.facts.facts, CARD_TEXT);
+        if v.facts.hd {
+            badge_at(x, "高畫質");
+        }
+        // Line 2: the genres, in the place of the episode line (a card with progress has none).
+        if !v.episode_line() {
+            text_at(left, episode_y, &v.facts.genres, Color32::WHITE);
+        }
         if let Some(e) = &v.episode {
             line(episode_y, e);
         }
@@ -1829,15 +1874,57 @@ mod tests {
             out.shapes.iter().for_each(|c| walk(&c.shape, &mut texts));
             (got.unwrap(), texts)
         };
-        let before = draw(&view(CardLine { facts: "影集".into(), ..Default::default() }));
-        let after = draw(&view(CardLine { rating: Some("13+".into()), facts: "2 季".into(), genres: "劇情・冒險".into() }));
+        let before = draw(&view(CardLine { kind: "影集".into(), ..Default::default() }));
+        let after = draw(&view(CardLine { kind: "影集".into(), rating: Some("13+".into()), facts: "2 季".into(), hd: true, genres: "劇情・冒險".into() }));
         assert_eq!(before.0, after.0, "same card and buttons");
         let y = |texts: &[(String, f32)], s: &str| texts.iter().find(|(t, _)| t.contains(s)).map(|(_, y)| *y).unwrap_or_else(|| panic!("{s} in {texts:?}"));
         for s in ["集名", "27 分鐘/64 分鐘"] {
             assert_eq!(y(&before.1, s), y(&after.1, s), "{s}");
         }
         let line = y(&before.1, "影集");
-        assert!((y(&after.1, "13+") - line).abs() < 1.0 && (y(&after.1, "2 季　劇情・冒險") - line).abs() < 1.0, "{:?}", after.1);
+        assert!((y(&after.1, "13+") - line).abs() < 1.0 && (y(&after.1, "2 季") - line).abs() < 1.0 && (y(&after.1, "高畫質") - line).abs() < 1.0, "{:?}", after.1);
+        assert!(after.1.iter().all(|(t, _)| !t.contains("劇情")), "a card with an episode line has no genres line: {:?}", after.1);
+    }
+
+    /// UX-HOVERCARD-NF (acceptance 2, 4): without progress the genres are the second line, in the
+    /// place of the episode line; the card, its buttons and the first line stay where they were.
+    #[test]
+    fn card_genres_second_line() {
+        let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+        let tile = Rect::from_min_size(Pos2::new(283.4, 486.0), Vec2::new(227.4, 127.9));
+        let h = hover_at(tile, Some(Instant::now()));
+        let draw = |facts: CardLine| {
+            let v = CardView { tex: None, title: "t".into(), facts, episode: None, episode_pending: false, progress: None, list: None, focus: None };
+            let ctx = egui::Context::default();
+            let mut got = None;
+            let mut out = None;
+            for _ in 0..2 {
+                let mut o = ctx.run_ui(egui::RawInput { screen_rect: Some(area), ..Default::default() }, |ui| {
+                    let (frame, _, _, rects) = draw_card(ui.ctx(), area, &h, &v, 1.0, true);
+                    got = Some((frame, rects));
+                });
+                o.textures_delta.clear();
+                out = Some(o);
+            }
+            let mut texts: Vec<(String, f32)> = Vec::new();
+            fn walk(s: &egui::Shape, out: &mut Vec<(String, f32)>) {
+                match s {
+                    egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.pos.y + t.galley.rect.center().y)),
+                    egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                    _ => {}
+                }
+            }
+            out.unwrap().shapes.iter().for_each(|c| walk(&c.shape, &mut texts));
+            (got.unwrap(), texts)
+        };
+        let before = draw(CardLine { kind: "影集".into(), ..Default::default() });
+        let after = draw(CardLine { kind: "影集".into(), rating: Some("13+".into()), facts: "2 季".into(), hd: false, genres: "劇情・冒險・動作".into() });
+        assert_eq!(before.0, after.0, "same card and buttons");
+        let y = |texts: &[(String, f32)], s: &str| texts.iter().find(|(t, _)| t.contains(s)).map(|(_, y)| *y).unwrap_or_else(|| panic!("{s} in {texts:?}"));
+        assert_eq!(y(&before.1, "影集"), y(&after.1, "影集"), "line 1 stays");
+        let second = y(&after.1, "劇情・冒險・動作") - y(&after.1, "影集");
+        assert!((second - CARD_LINE_H).abs() < 1.0, "line 2 is one line under line 1: {:?}", after.1);
+        assert!(after.1.iter().all(|(t, _)| !t.contains("高畫質")), "no quality mark without data");
     }
 
     /// DEF-DIALOG-SPEED redo (qa): the click counts by the `t` of the frame it is released in,
@@ -1848,7 +1935,7 @@ mod tests {
         let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
         let tile = Rect::from_min_size(Pos2::new(283.4, 486.0), Vec2::new(227.4, 127.9));
         let h = hover_at(tile, Some(Instant::now()));
-        let v = CardView { tex: None, title: "t".into(), facts: CardLine { facts: "電影".into(), ..Default::default() }, episode: None, episode_pending: false, progress: None, list: None, focus: None };
+        let v = CardView { tex: None, title: "t".into(), facts: CardLine { kind: "電影".into(), ..Default::default() }, episode: None, episode_pending: false, progress: None, list: None, focus: None };
         let (img, whole) = card_rects(tile, area, card_info_h(area.width()));
         let (pic, _, _) = card_frame(tile, img, whole, 0.9);
         let buttons = card_button_rects(whole, img.bottom(), false);
@@ -2540,24 +2627,44 @@ mod tests {
     /// item without data is left out; without the details (being read, failed) the text of before.
     #[test]
     fn card_line_parts() {
-        let meta = |kind, maturity: Option<&str>, seasons, runtime_s, genres: &[&str]| CardMeta { kind, maturity: maturity.map(str::to_string), seasons, runtime_s, genres: genres.iter().map(|g| g.to_string()).collect() };
+        let meta = |kind, maturity: Option<&str>, seasons: Option<&str>, runtime_s, genres: &[&str]| CardMeta { kind, maturity: maturity.map(str::to_string), seasons: seasons.map(str::to_string), runtime_s, hd: false, genres: genres.iter().map(|g| g.to_string()).collect() };
         let line = |kind, runtime_s, m: Option<&CardMeta>| card_line_text(&card_line(kind, runtime_s, m));
-        // Full data.
-        let show = meta(Kind::Show, Some("13+"), Some(2), None, &["劇情", "冒險"]);
-        assert_eq!(card_line(Kind::Show, None, Some(&show)), CardLine { rating: Some("13+".into()), facts: "2 季".into(), genres: "劇情・冒險".into() });
+        // Full data: kind, rating, seasons on line 1; the genres on line 2.
+        let show = meta(Kind::Show, Some("13+"), Some("2 季"), None, &["劇情", "冒險"]);
+        assert_eq!(card_line(Kind::Show, None, Some(&show)), CardLine { kind: "影集".into(), rating: Some("13+".into()), facts: "2 季".into(), hd: false, genres: "劇情・冒險".into() });
         let movie = meta(Kind::Movie, Some("16+"), None, Some(5400), &["動作", "懸疑", "科幻", "家庭"]);
-        assert_eq!(line(Kind::Movie, Some(5400), Some(&movie)), "[16+]　1 小時 30 分鐘　動作・懸疑・科幻", "3 genres at most");
+        assert_eq!(line(Kind::Movie, Some(5400), Some(&movie)), "電影　[16+]　1 小時 30 分鐘");
+        assert_eq!(card_line(Kind::Movie, Some(5400), Some(&movie)).genres, "動作・懸疑・科幻", "3 genres at most");
+        // The seasons text as the service gives it; the quality mark.
+        let mini = CardMeta { hd: true, ..meta(Kind::Show, Some("16+"), Some("迷你影集"), None, &[]) };
+        assert_eq!(line(Kind::Show, None, Some(&mini)), "影集　[16+]　迷你影集　[高畫質]");
         // Being read or failed: the text of before.
-        assert_eq!(card_line(Kind::Show, None, None), CardLine { facts: "影集".into(), ..Default::default() });
+        assert_eq!(card_line(Kind::Show, None, None), CardLine { kind: "影集".into(), ..Default::default() });
         assert_eq!(line(Kind::Movie, Some(2700), None), "電影　45 分鐘");
         // Missing items are left out.
-        assert_eq!(line(Kind::Show, None, Some(&meta(Kind::Show, None, Some(3), None, &[]))), "3 季");
-        assert_eq!(line(Kind::Show, None, Some(&meta(Kind::Show, Some(" "), Some(0), None, &["", "動畫"]))), "動畫");
-        assert_eq!(line(Kind::Movie, Some(2700), Some(&meta(Kind::Movie, Some("普遍級"), None, None, &[]))), "[普遍級]　45 分鐘", "the length of the home data");
+        assert_eq!(line(Kind::Show, None, Some(&meta(Kind::Show, None, Some("3 季"), None, &[]))), "影集　3 季");
+        let g = card_line(Kind::Show, None, Some(&meta(Kind::Show, Some(" "), Some(" "), None, &["", "動畫"])));
+        assert_eq!((card_line_text(&g).as_str(), g.genres.as_str()), ("影集", "動畫"));
+        assert_eq!(line(Kind::Movie, Some(2700), Some(&meta(Kind::Movie, Some("普遍級"), None, None, &[]))), "電影　[普遍級]　45 分鐘", "the length of the home data");
         // Nothing at all: the text of before.
         assert_eq!(line(Kind::Show, None, Some(&meta(Kind::Show, None, None, None, &[]))), "影集");
         // The kind of the details wins (DEF-DSN-SHOWKIND): a card that says movie for a show.
-        assert_eq!(line(Kind::Movie, Some(60), Some(&meta(Kind::Show, None, Some(4), None, &[]))), "4 季");
+        assert_eq!(line(Kind::Movie, Some(60), Some(&meta(Kind::Show, None, Some("4 季"), None, &[]))), "影集　4 季");
+        // A modal without `__typename`: the kind of the card.
+        assert_eq!(line(Kind::Show, None, Some(&meta(Kind::Unknown, None, Some("2 季"), None, &[]))), "影集　2 季");
+    }
+
+    /// UX-HOVERCARD-NF: a `DetailModal` entity gives the rating, the seasons text or the length,
+    /// the quality mark and the genres (`moodTags` as `traits`, in answer order).
+    #[test]
+    fn card_meta_from_modal() {
+        let m = |e: serde_json::Value, traits: &[&str]| crate::catalog::DetailModal { entity: e, traits: traits.iter().map(|t| t.to_string()).collect(), ..Default::default() };
+        let show = CardMeta::from_modal(&m(serde_json::json!({"__typename": "Show", "contentAdvisory": {"certificationValue": "16+"}, "numSeasonsLabel": "2 季", "playbackBadges": ["AUDIO_5_1", "HD"]}), &["懸疑", "刺激", "黑暗", "多的"]));
+        assert_eq!(card_line(Kind::Show, None, Some(&show)), CardLine { kind: "影集".into(), rating: Some("16+".into()), facts: "2 季".into(), hd: true, genres: "懸疑・刺激・黑暗".into() });
+        let movie = CardMeta::from_modal(&m(serde_json::json!({"__typename": "Movie", "displayRuntimeSec": 5400}), &[]));
+        assert_eq!(card_line_text(&card_line(Kind::Movie, None, Some(&movie))), "電影　1 小時 30 分鐘");
+        let none = CardMeta::from_modal(&m(serde_json::json!({}), &[]));
+        assert_eq!(card_line(Kind::Show, None, Some(&none)), card_line(Kind::Show, None, None));
     }
 
     /// REQ-STY-005: the open card is 1.5 times the tile's width, 16:9 picture, stays in the

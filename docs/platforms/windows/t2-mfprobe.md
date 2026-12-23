@@ -22,13 +22,15 @@
 
 ## 2. 參數
 
-`omniplay.exe mfprobe [秒數] [--sl 2000|3000]`
+`omniplay.exe mfprobe [秒數] [--sl 2000|3000] [--no-audio] [--license-sl 2000|3000]`
 
 | 參數 | 意思 |
 |---|---|
 | `秒數` | 執行的秒數。預設 60，最小 11 |
 | `--sl 3000` | 只試 SL3000。系統不支援時失敗 |
 | `--sl 2000` | 只試 SL2000 |
+| `--no-audio` | 診斷用。不建聲音的 SourceBuffer，不下載聲音。EME 設定不變。見 `sl3000.md` |
+| `--license-sl 2000\|3000` | 診斷用。只改 license URL 的 `sl`，key system 與 robustness 仍照 `--sl`。`license ok level=` 印的是 key system 的等級 |
 
 ## 3. 執行步驟（使用者在 winni）
 

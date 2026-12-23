@@ -9,7 +9,7 @@ is merged or has a PASS review on its current head. --force skips the PR check (
 working check). Before closing, the session id is appended to handoff/closed-agents.md so
 the conversation can be resumed:
   herdr agent start <name> --kind claude --pane <new pane> -- --resume <session id>
-The worktree is kept.
+The worktree is kept. Workspace: $NF_WORKSPACE (default w1A).
 """
 import json
 import os
@@ -20,14 +20,14 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-WS = "w1A"
+WS = os.environ.get("NF_WORKSPACE", "w1A")
 REPO = "wusung/omniplay"
 LOG = ROOT / "handoff/closed-agents.md"
 HERDR = os.environ.get("HERDR_BIN_PATH") or "herdr"
 
 
 def sh(*a):
-    r = subprocess.run(a, capture_output=True, text=True)
+    r = subprocess.run(a, capture_output=True, encoding="utf-8", errors="replace")
     return r.stdout if r.returncode == 0 else ""
 
 
@@ -43,7 +43,7 @@ def kind(a):
 
 def pr_done(a):
     """(ok, why) for a swe tab: its branch's PR is merged or PASS on the current head."""
-    m = re.search(r"/wt/([^/]+)/", a.get("cwd", "") + "/")
+    m = re.search(r"[\\/]wt[\\/]([^\\/]+)[\\/]", a.get("cwd", "") + "/")
     if not m:
         return False, "no worktree"
     branch = re.sub(r"-(swe|design)-\d+$", "", m.group(1))
@@ -83,13 +83,15 @@ def close(a, force):
     sid = (a.get("agent_session") or {}).get("value", "?")
     if not LOG.exists():
         LOG.write_text("# 已關閉的 agent tab\n\n要接續時：`herdr agent start <名稱> --kind claude --pane <pane> -- --resume <session id>`。worktree 保留。\n\n"
-                       "| 時間 | 名稱 | cwd | session id | 原因 |\n|---|---|---|---|---|\n")
-    with open(LOG, "a") as f:
+                       "| 時間 | 名稱 | cwd | session id | 原因 |\n|---|---|---|---|---|\n", encoding="utf-8")
+    with open(LOG, "a", encoding="utf-8") as f:
         f.write(f"| {time.strftime('%Y-%m-%d %H:%M')} | {a['name']} | {a.get('cwd', '')} | {sid} | {why} |\n")
     sh(HERDR, "tab", "close", a["tab_id"])
     print(f"CLOSED {a['name']} ({a['tab_id']}): {why}")
 
 
+for stream in (sys.stdout, sys.stderr):
+    stream.reconfigure(encoding="utf-8", errors=stream.errors)  # errors would reset to strict
 args = sys.argv[1:]
 if not args:
     print(__doc__)

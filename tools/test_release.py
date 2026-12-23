@@ -2,7 +2,8 @@
 """Tests of release.py (REQ-CLI-013, 056, 066; TD-ONEBIN-RMSHELL; DEF-RELEASE-RANGE) in a temporary root.
 Run: python3 -I -B tools/test_release.py
 Never touches ~/.local: OMNIPLAY_RELEASE_ROOT and XDG_DATA_HOME point every install, link and
-desktop entry into a temporary directory."""
+desktop entry into a temporary directory.
+Releases are made on Linux only: the tests of the release steps are skipped on Windows."""
 import contextlib
 import hashlib
 import importlib
@@ -20,6 +21,7 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 sys.path.insert(0, str(HERE))
+LINUX_ONLY = unittest.skipIf(sys.platform == "win32", "releases are made on Linux only (symlinks, sh)")
 # The fake omniplay records its arguments and exits with $FAKE_EXIT (default 0).
 FAKE = '#!/bin/sh\necho "$0 $*" >> "$FAKE_LOG"\necho "fake stderr line" >&2\nexit "${FAKE_EXIT:-0}"\n'
 # A 0.4.0 compatibility shell as release.py wrote it (first 2 lines verbatim).
@@ -88,6 +90,7 @@ class Install(unittest.TestCase):
                          (home / ".local/opt/omniplay", home / ".local/opt/nfplay", home / ".local/bin"))
         load(self.root)  # back to the temporary root
 
+    @LINUX_ONLY
     def test_rc_layout(self):
         b = build(self.t / "b1", ["omniplay", "nfpoc"])
         dest = self.r.install("v0.5.0-rc.1", b)
@@ -101,6 +104,7 @@ class Install(unittest.TestCase):
         with tarfile.open(self.r.tarball("v0.5.0-rc.1", dest)) as t:
             self.assertEqual(t.getnames(), ["omniplay"])
 
+    @LINUX_ONLY
     def test_next_rc_keeps_old_install(self):
         d1 = self.r.install("v0.5.0-rc.1", build(self.t / "b1", ["omniplay"]))
         self.r.link(d1, "-rc")
@@ -110,6 +114,7 @@ class Install(unittest.TestCase):
         self.assertEqual(os.readlink(self.root / "bin/omniplay-rc"), str(d2 / "omniplay"))
         self.assertEqual((d1 / "omniplay").read_text(), before)
 
+    @LINUX_ONLY
     def test_final_links(self):
         dest = self.r.install("v0.5.0-rc.1", build(self.t / "b1", ["omniplay"]))
         self.r.link(dest, "-rc")
@@ -142,6 +147,7 @@ class Install(unittest.TestCase):
                 (bindir / f"{n}{sfx}").chmod(0o755)
         return bindir
 
+    @LINUX_ONLY
     def test_shells_removed_rc_then_final(self):
         """TD-ONEBIN-RMSHELL AC 1: installing 0.5.0 over 0.4.0 removes the 4 shells."""
         bindir = self.put_040()
@@ -158,6 +164,7 @@ class Install(unittest.TestCase):
         self.assertEqual(os.readlink(bindir / "omniplay"), str(dest / "omniplay"))
         self.assertTrue((self.root / "v0.4.0-rc.1/omniplay").is_file(), "old install kept")
 
+    @LINUX_ONLY
     def test_old_links_removed(self):
         """nfview-rc, nfplay-rc as symlinks into the old install (v0.3.x): links removed, targets kept."""
         old = build(self.r.OLD_INSTALL / "v0.3.1-rc.1", ["nfview", "nfplay"])
@@ -174,6 +181,7 @@ class Install(unittest.TestCase):
         for n in ("nfview", "nfplay"):
             self.assertEqual((old / n).read_text(), FAKE)
 
+    @LINUX_ONLY
     def test_foreign_files_kept(self):
         """TD-ONEBIN-RMSHELL AC 2: same name, not written by release.py: kept, 1 warning line each."""
         bindir = self.put_040()
@@ -222,6 +230,7 @@ class Desktop(unittest.TestCase):
         with mock.patch.object(self.r.shutil, "which", which):
             return quiet(self.r.install_desktop, self.read)
 
+    @LINUX_ONLY
     def test_seven_files_twice(self):
         (self.data / "applications").mkdir(parents=True)
         (self.data / "applications/other.desktop").write_text("keep")
@@ -257,6 +266,7 @@ class Desktop(unittest.TestCase):
                 for svc in ("netflix", "disney", "youtube"):
                     self.assertNotIn(svc, l.lower())
 
+    @LINUX_ONLY
     def test_cache_tools_run_when_present(self):
         def which(tool):
             return f"/fake/{tool}"
@@ -265,6 +275,7 @@ class Desktop(unittest.TestCase):
         self.assertEqual(self.calls, [["/fake/gtk-update-icon-cache", "-q", "-t", "-f", str(self.data / "icons/hicolor")],
                                       ["/fake/update-desktop-database", "-q", str(self.data / "applications")]])
 
+    @LINUX_ONLY
     def test_cache_tool_failure_is_warning(self):
         with mock.patch.object(self.r.subprocess, "run", lambda a: subprocess.CompletedProcess(a, 1)):
             files, out = self.install(lambda tool: f"/fake/{tool}")
@@ -282,6 +293,7 @@ class Desktop(unittest.TestCase):
         os.environ.pop("XDG_DATA_HOME")
         self.assertEqual(self.r.data_home(), self.root / "share")
 
+    @LINUX_ONLY
     def test_exec_quoting(self):
         self.assertEqual(self.r.desktop_exec(Path("/a b/omniplay")), '"/a b/omniplay"')
         with self.assertRaises(SystemExit), contextlib.redirect_stdout(io.StringIO()):
@@ -298,7 +310,7 @@ class PlanTasks(unittest.TestCase):
             r.PLAN.write_text(
                 "| 版本 | 切線 | 任務 | 狀態 |\n|---|---|---|---|\n"
                 "| 0.3.1 | `hotfix/v0.3.1` | G6-SEEK-FIX2 TD-PSS-VULKAN | 正式版 |\n"
-                "| 0.4.0 | `release/v0.4.0` @ `526e24b` | D1-HLS UX-BAR | 已切線 |\n")
+                "| 0.4.0 | `release/v0.4.0` @ `526e24b` | D1-HLS UX-BAR | 已切線 |\n", encoding="utf-8")
             self.assertEqual(r.plan_tasks("0.4.0"), ["D1-HLS", "UX-BAR"])
             self.assertEqual(r.plan_tasks("0.3.1"), ["G6-SEEK-FIX2", "TD-PSS-VULKAN"])
             self.assertIsNone(r.plan_tasks("0.5.0"), "no row: promote uses the rc report")
@@ -335,7 +347,7 @@ class Range(unittest.TestCase):
         self.root = self.home / "opt"
         self.env = {**os.environ, **GIT_ENV, "HOME": str(self.home), "XDG_DATA_HOME": str(self.home / "share"),
                     "OMNIPLAY_RELEASE_ROOT": str(self.root), "RELEASE_PUBLISH": "0",
-                    "CARGO_LOG": str(self.cargo_log), "PATH": f"{fakebin}:{os.environ['PATH']}"}
+                    "CARGO_LOG": str(self.cargo_log), "PATH": f"{fakebin}{os.pathsep}{os.environ['PATH']}"}
         self.env.pop("NFPLAY_RELEASE_ROOT", None)
         self.git("init", "-q", "-b", "main")
         self.commit("start")
@@ -361,6 +373,8 @@ class Range(unittest.TestCase):
         self.git("merge", "-q", "--no-ff", "-m", f"Merge branch '{task}'", task)
 
     def release(self, *a):
+        if sys.platform != "win32":  # never the real cargo
+            self.assertEqual(Path(shutil.which("cargo", path=self.env["PATH"])), self.t / "fakebin/cargo")
         return subprocess.run([sys.executable, "-I", "tools/release.py", *a], cwd=self.repo, env=self.env,
                               capture_output=True, text=True)
 
@@ -370,6 +384,7 @@ class Range(unittest.TestCase):
                 "log": (self.repo / "docs/releases/v0.5.0-rc.1.log").exists(),
                 "cargo": self.cargo_log.exists()}
 
+    @LINUX_ONLY
     def test_stale_base_stops_before_build(self):
         """AC 1: base from another history (a stale local tag) -> rc stops before build; nothing left."""
         self.git("branch", "release/v0.5.0", "main")
@@ -390,13 +405,14 @@ class Range(unittest.TestCase):
             self.assertIn("RELEASE FAIL base v0.4.0 shares no history with", r.stdout)
         self.assertEqual(self.git("branch", "-l", "release/v0.6.0"), "", "cut stops before the branch")
 
+    @LINUX_ONLY
     def test_tasks_only_in_range_and_tilde_paths(self):
         """AC 1: base is an ancestor -> only the tasks after it; paths under HOME are written as ~/."""
         self.git("branch", "release/v0.5.0", "main")
         self.merge("NEXT-D")                                     # main after the cut: not in 0.5.0
         r = self.release("rc", "0.5.0")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        report = (self.repo / "docs/releases/v0.5.0-rc.1.md").read_text()
+        report = (self.repo / "docs/releases/v0.5.0-rc.1.md").read_text(encoding="utf-8")
         self.assertIn("\n- 任務（合併紀錄，相對 v0.4.0）：NEW-B NEW-C\n- 時間：", report)
         self.assertNotIn("合併紀錄（", report, "no next.md row: no reference lines")
         self.assertIn("\n- 安裝：`~/opt/v0.5.0-rc.1`，`~/opt/bin/omniplay-rc` 指向這版\n", report)
@@ -414,8 +430,9 @@ class Range(unittest.TestCase):
         (self.repo / "docs/releases").mkdir(parents=True, exist_ok=True)
         (self.repo / "docs/releases/next.md").write_text(
             "| 版本 | 切線 | 任務 | 狀態 |\n|---|---|---|---|\n"
-            f"| 0.5.0 | `release/v0.5.0` | {tasks} | 已切線 |\n")
+            f"| 0.5.0 | `release/v0.5.0` | {tasks} | 已切線 |\n", encoding="utf-8")
 
+    @LINUX_ONLY
     def test_tasks_from_next_md_row(self):
         """DEF-RELEASE-TASKMAP: a next.md row is the task line; merge log and differences for reference."""
         self.merge("NEW-B-redo")
@@ -423,12 +440,22 @@ class Range(unittest.TestCase):
         self.plan_row("NEW-B NEW-C PLAN-ONLY")
         r = self.release("rc", "0.5.0")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        report = (self.repo / "docs/releases/v0.5.0-rc.1.md").read_text()
+        report = (self.repo / "docs/releases/v0.5.0-rc.1.md").read_text(encoding="utf-8")
         self.assertIn("\n- 任務（next.md）：NEW-B NEW-C PLAN-ONLY\n"
                       "- 合併紀錄（相對 v0.4.0，只供參考）：NEW-B NEW-C NEW-B-redo\n"
                       "- 只在 next.md：PLAN-ONLY\n"
                       "- 只在合併紀錄：NEW-B-redo\n- 時間：", report)
         self.assertIn("  tasks: NEW-B NEW-C PLAN-ONLY  (qa:", r.stdout)
+
+    @LINUX_ONLY
+    def test_build_failure_without_handoff_dir(self):
+        """The triage file is written also when the tree has no handoff/ yet."""
+        (self.t / "fakebin/cargo").write_text("#!/bin/sh\nexit 1\n")
+        self.git("branch", "release/v0.5.0", "main")
+        r = self.release("rc", "0.5.0")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("RELEASE FAIL build/test failed", r.stdout)
+        self.assertTrue((self.repo / "handoff/RELEASE-fail-v0.5.0-rc.1-triage.md").is_file())
 
     def test_task_report_without_base(self):
         r = load(self.t / "root")
@@ -437,18 +464,20 @@ class Range(unittest.TestCase):
             self.assertEqual(r.task_report("0.5.0", "HEAD", None), ([], ["任務（合併紀錄，相對 開始）：-"]))
         m.assert_called_once_with("HEAD", None)
 
+    @LINUX_ONLY
     def test_log_paths_written_as_tilde(self):
         """DEF-RELEASE-TASKMAP (B): build output with HOME paths (line start and mid-line) -> ~/ in the log."""
         self.git("branch", "release/v0.5.0", "main")
         r = self.release("rc", "0.5.0")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        log = (self.repo / "docs/releases/v0.5.0-rc.1.log").read_text()
+        log = (self.repo / "docs/releases/v0.5.0-rc.1.log").read_text(encoding="utf-8")
         wt = "~/src/wt/release-v0.5.0/netflix-linux-poc"
         self.assertIn(f"   Compiling omniplay v0.5.0 ({wt})\n", log)
         self.assertIn("~/.cargo/registry: fake warning\n", log)
         self.assertIn(f"keep {self.home}x/sibling\n", log, "a sibling of HOME is not HOME")
         self.assertNotIn(str(self.home) + "/", log)
 
+    @LINUX_ONLY
     def test_base_with_picks_is_valid(self):
         """A final with picks (or a hotfix final) is not an ancestor of main but shares its history."""
         self.git("switch", "-q", "-c", "release/v0.4.0", "v0.4.0")
@@ -461,7 +490,38 @@ class Range(unittest.TestCase):
         self.assertIn("  tasks: NEW-B NEW-C  (qa:", r.stdout)
 
 
+# Runs a copy of release.py as if on Windows. Any child process is an error, so nothing is published.
+WIN_RUNNER = """import os, re, runpy, shutil, subprocess, sys, tarfile, time
+from pathlib import Path
+def refuse(*a, **k):
+    raise AssertionError(f"child process {a}")
+subprocess.run = subprocess.Popen = refuse
+sys.platform = "win32"
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
+
+class Windows(unittest.TestCase):
+    def test_every_command_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            t = Path(d)
+            (t / "tools").mkdir()
+            shutil.copy2(HERE / "release.py", t / "tools/release.py")
+            (t / "runner.py").write_text(WIN_RUNNER, encoding="utf-8")
+            env = {**os.environ, "RELEASE_PUBLISH": "0", "OMNIPLAY_RELEASE_ROOT": str(t / "root")}
+            before = tree(t)
+            for cmd in (["status"], ["cut", "0.5.0"], ["hotfix", "0.4.0"], ["pick", "0.5.0", "abc"],
+                        ["revert", "0.5.0", "abc"], ["rc", "0.5.0"], ["promote", "0.5.0"], ["abandon", "0.5.0", "x"]):
+                with self.subTest(cmd=cmd[0]):
+                    r = subprocess.run([sys.executable, "-I", "-B", str(t / "runner.py"), str(t / "tools/release.py"), *cmd],
+                                       env=env, capture_output=True, encoding="utf-8", errors="replace", timeout=60)
+                    self.assertEqual((r.returncode, r.stdout), (1, "RELEASE FAIL 出版只在 Linux 做\n"), r.stderr)
+            self.assertEqual(tree(t), before)
+
+
 class Tilde(unittest.TestCase):
+    @LINUX_ONLY
     def test_paths(self):
         r = load(Path(tempfile.gettempdir()) / "root")
         home = Path.home()

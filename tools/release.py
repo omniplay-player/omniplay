@@ -15,6 +15,8 @@ Usage (run from anywhere; operates on the main tree that contains this file):
   release.py abandon X.Y.Z <reason>      give up a line without a final (a newer line ships its tasks);
                                          recorded in docs/releases/abandoned.md, promote skips it
 
+Releases are made on Linux only: on Windows every command is RELEASE FAIL before anything is done.
+
 Env: RELEASE_PUBLISH=0 skips push and GitHub Release (for dry runs on a clone).
      OMNIPLAY_RELEASE_ROOT (old name NFPLAY_RELEASE_ROOT) overrides the install root
      (default ~/.local/opt/omniplay) and puts the links in <root>/bin instead of ~/.local/bin.
@@ -61,10 +63,12 @@ EXEC_LINE = "Exec=omniplay\n"                         # placeholder in the repo 
 PUBLISH = os.environ.get("RELEASE_PUBLISH", "1") != "0"
 VER = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 TASK = re.compile(r"Merge branch '([A-Za-z0-9][A-Za-z0-9_.-]*)'")
+# UTF-8 for files and child processes on every system: reports and the plan are Chinese.
+UTF8 = {"encoding": "utf-8", "errors": "replace"}
 
 
 def git(*a, cwd=ROOT, check=True):
-    r = subprocess.run(["git", *a], cwd=cwd, capture_output=True, text=True)
+    r = subprocess.run(["git", *a], cwd=cwd, capture_output=True, **UTF8)
     if check and r.returncode != 0:
         die(f"git {' '.join(a)}: {r.stderr.strip()}")
     return r.stdout.strip()
@@ -120,7 +124,7 @@ def worktree(v, b):
 def plan_field(name):
     if not PLAN.exists():
         return []
-    m = re.search(rf"^\*\*{name}：\*\*\s*(.*)$", PLAN.read_text(), re.M)
+    m = re.search(rf"^\*\*{name}：\*\*\s*(.*)$", PLAN.read_text(encoding="utf-8"), re.M)
     return m.group(1).split() if m and m.group(1).strip() not in ("", "—", "-") else []
 
 
@@ -129,7 +133,7 @@ def plan_tasks(v):
     Lead decision 109: promote checks only these, not research or tool merges."""
     if not PLAN.exists():
         return None
-    for line in PLAN.read_text().splitlines():
+    for line in PLAN.read_text(encoding="utf-8").splitlines():
         cells = [c.strip() for c in line.split("|")]
         if len(cells) > 4 and cells[1] == v:
             return [t for t in cells[3].split() if t not in ("-", "—")]
@@ -197,7 +201,7 @@ def task_report(v, rev, base):
 
 
 def backlog_status(task):
-    for line in BACKLOG.read_text().splitlines():
+    for line in BACKLOG.read_text(encoding="utf-8").splitlines():
         cells = [c.strip() for c in line.split("|")]
         if len(cells) > 3 and cells[1] == task:
             return cells[3]
@@ -207,18 +211,17 @@ def backlog_status(task):
 def changelog_section(tag):
     if not CHANGELOG.exists():
         return None
-    m = re.search(rf"^## {re.escape(tag)}\s*$(.*?)(?=^## |\Z)", CHANGELOG.read_text(), re.M | re.S)
+    m = re.search(rf"^## {re.escape(tag)}\s*$(.*?)(?=^## |\Z)", CHANGELOG.read_text(encoding="utf-8"), re.M | re.S)
     return m.group(1).strip() if m else None
 
 
 def run(cmd, cwd, log):
     """Run cmd, append its output to log line by line; every line goes through tilde_text()
     (the log is committed to the public repo)."""
-    with open(log, "a") as f:
+    with open(log, "a", encoding="utf-8") as f:
         f.write(tilde_text(f"$ {' '.join(cmd)}\n"))
         f.flush()
-        p = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                             text=True, errors="replace")
+        p = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **UTF8)
         for line in p.stdout:
             f.write(tilde_text(line))
             f.flush()
@@ -239,7 +242,7 @@ def gh_release(tag, notes, asset, prerelease):
     cmd = ["gh", "release", "create", tag, str(asset), "--title", tag, "--notes", notes, "--verify-tag"]
     if prerelease:
         cmd.append("--prerelease")
-    r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
+    r = subprocess.run(cmd, cwd=ROOT, capture_output=True, **UTF8)
     print(f"  GitHub Release: {(r.stdout or r.stderr).strip()}")
 
 
@@ -307,7 +310,7 @@ def cmd_pick(a):
             die(f"{sha} is not on main (fix main first, then pick)")
         parents = git("rev-list", "--parents", "-n1", full).split()[1:]
         args = ["cherry-pick", "-x"] + (["-m", "1"] if len(parents) > 1 else []) + [full]
-        r = subprocess.run(["git", *args], cwd=p, capture_output=True, text=True)
+        r = subprocess.run(["git", *args], cwd=p, capture_output=True, **UTF8)
         if r.returncode != 0:
             subprocess.run(["git", "cherry-pick", "--abort"], cwd=p)
             die(f"cherry-pick {sha} conflicts on {b}; write handoff/RELEASE-fail-v{v}-pick-triage.md")
@@ -342,13 +345,14 @@ def cmd_rc(a):
     tasks, task_lines = task_report(v, head, base)
     log = ROOT / f"docs/releases/{tag}.log"
     log.parent.mkdir(parents=True, exist_ok=True)
-    log.write_text(f"# {tag} build log, {b} @ {head}\n")
+    log.write_text(f"# {tag} build log, {b} @ {head}\n", encoding="utf-8")
     env_ok = run(["cargo", "build", "--release", "--locked", "--bins"], p, log) and run(["cargo", "test", "--release", "--locked", "--no-fail-fast"], p, log)
     if not env_ok:
         fail = ROOT / f"handoff/RELEASE-fail-{tag}-triage.md"
+        fail.parent.mkdir(parents=True, exist_ok=True)
         fail.write_text(
             f"**Task ID:** RELEASE-fail-{tag}\n**Assignee:** triage\n**Line:** {b} @ {head}\n"
-            f"**Log:** {tilde(log)}\n**Background:** release.py rc 的 build 或 test 失敗。修正先進 main，再由 platform pick 到本線重出 rc。\n\n## Reply\n")
+            f"**Log:** {tilde(log)}\n**Background:** release.py rc 的 build 或 test 失敗。修正先進 main，再由 platform pick 到本線重出 rc。\n\n## Reply\n", encoding="utf-8")
         die(f"build/test failed on {b} @ {head[:9]}; log {tilde(log)}; triage {tilde(fail)}")
     dest = install(tag, p / "target/release")
     links = link(dest, "-rc")
@@ -358,7 +362,7 @@ def cmd_rc(a):
     report.write_text(
         f"# {tag}\n\n- 線：{b}\n- commit：{head}\n- build／test：PASS（本機，log `docs/releases/{tag}.log`）\n"
         f"- 安裝：`{tilde(dest)}`，{'、'.join(f'`{tilde(LINKS / n)}`' for n in links)} 指向這版\n"
-        + "".join(f"- {line}\n" for line in task_lines) + f"- 時間：{time.strftime('%Y-%m-%d %H:%M:%S %z')}\n")
+        + "".join(f"- {line}\n" for line in task_lines) + f"- 時間：{time.strftime('%Y-%m-%d %H:%M:%S %z')}\n", encoding="utf-8")
     asset = tarball(tag, dest)
     publish(b, tag)
     notes = f"Release candidate {tag}.\n\n" + "".join(f"- {line}\n" for line in task_lines)
@@ -491,7 +495,7 @@ ABANDONED = ROOT / "docs/releases/abandoned.md"
 
 
 def abandoned():
-    return set(re.findall(r"^\| (v\d+\.\d+\.\d+) \|", ABANDONED.read_text(), re.M)) if ABANDONED.exists() else set()
+    return set(re.findall(r"^\| (v\d+\.\d+\.\d+) \|", ABANDONED.read_text(encoding="utf-8"), re.M)) if ABANDONED.exists() else set()
 
 
 def cmd_abandon(a):
@@ -504,8 +508,8 @@ def cmd_abandon(a):
     if f"v{v}" in abandoned():
         die(f"v{v} already abandoned")
     if not ABANDONED.exists():
-        ABANDONED.write_text("# 放棄的版號線\n\n不出正式版的版號線。任務由較新的版號線出貨。\n\n| 版號 | 時間 | 原因 |\n|---|---|---|\n")
-    with open(ABANDONED, "a") as f:
+        ABANDONED.write_text("# 放棄的版號線\n\n不出正式版的版號線。任務由較新的版號線出貨。\n\n| 版號 | 時間 | 原因 |\n|---|---|---|\n", encoding="utf-8")
+    with open(ABANDONED, "a", encoding="utf-8") as f:
         f.write(f"| v{v} | {time.strftime('%Y-%m-%d %H:%M')} | {reason} |\n")
     print(f"RELEASE ABANDONED v{v}; commit {ABANDONED.relative_to(ROOT)}")
 
@@ -527,7 +531,7 @@ def cmd_promote(a):
     tasks = plan_tasks(v)
     if tasks is None:
         report = (ROOT / f"docs/releases/{rc}.md")
-        tasks = re.search(r"^- 任務（.*?）：(.*)$", report.read_text(), re.M).group(1).split() if report.exists() else []
+        tasks = re.search(r"^- 任務（.*?）：(.*)$", report.read_text(encoding="utf-8"), re.M).group(1).split() if report.exists() else []
         tasks = [t for t in tasks if t != "-"]
     waits = []
     for t in tasks:
@@ -535,7 +539,7 @@ def cmd_promote(a):
         qa = ROOT / f"docs/qa/{t}.md"
         if st not in ("Done", "Redo"):
             waits.append(f"{t} backlog={st}")
-        elif not qa.exists() or f"**版本：** {rc}" not in qa.read_text():
+        elif not qa.exists() or f"**版本：** {rc}" not in qa.read_text(encoding="utf-8"):
             waits.append(f"{t} qa report has no **版本：** {rc}")
     if not changelog_section(f"v{v}"):
         waits.append(f"docs/changelog.md has no ## v{v}")
@@ -563,6 +567,10 @@ CMDS = {"status": cmd_status, "cut": cmd_cut, "hotfix": cmd_hotfix, "pick": cmd_
         "abandon": cmd_abandon}
 
 if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors=stream.errors)  # errors would reset to strict
+    if sys.platform == "win32":
+        die("出版只在 Linux 做")
     if len(sys.argv) < 2 or sys.argv[1] not in CMDS or (sys.argv[1] != "status" and len(sys.argv) < 3):
         print(__doc__)
         sys.exit(1)

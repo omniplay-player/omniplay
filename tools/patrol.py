@@ -13,22 +13,26 @@ does not matter (herdr names can be null). A swe tab is an agent whose name has 
 working directory is a swe worktree (../wt/<TaskID>-swe-<N>/). Each pane counts once. An open swe
 tab holds a slot also while its PR waits for review. Panes without an agent (a plain shell) are
 not agents and do not count.
+Workspace: $NF_WORKSPACE (default w1A). Roles: $NF_ROLES_FILE (default tools/hooks/roles.json).
 """
 import json
+import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-WS = "w1A"
+WS = os.environ.get("NF_WORKSPACE", "w1A")
 CAP = 2  # lead decision 85 (bceb8f1); an agent:urgent issue adds no slot (issue #212)
 SWE_NAME = re.compile(r"(^|[^a-z])(swe|design)-\d+$")  # design-N shares the swe slots (coordinator, 2026-12-17)
-SWE_CWD = re.compile(r"/wt/[^/]+-(swe|design)-\d+(/|$)")
+SWE_CWD = re.compile(r"[\\/]wt[\\/][^\\/]+-(swe|design)-\d+([\\/]|$)")
+UTF8 = {"encoding": "utf-8", "errors": "replace"}
 
 
-def load_roles(path=ROOT / "tools/hooks/roles.json"):
+def load_roles(path=Path(os.environ.get("NF_ROLES_FILE") or ROOT / "tools/hooks/roles.json")):
     try:
-        return json.loads(Path(path).read_text())
+        return json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
 
@@ -78,13 +82,13 @@ def bg_busy(a):
     """idle/done agents with a background shell (tests, lowload-queued measurements) are still busy."""
     if a["agent_status"] == "working":
         return True
-    scr = subprocess.run(["herdr", "pane", "read", a["pane_id"], "--source", "visible"], capture_output=True, text=True).stdout
+    scr = subprocess.run(["herdr", "pane", "read", a["pane_id"], "--source", "visible"], capture_output=True, **UTF8).stdout
     return bool(re.search(r"\b\d+ shells? (still )?running|· \d+ shells?\b", scr))
 
 
 def backlog_pending(held):
     status = {}
-    for line in (ROOT / "tasks/backlog.md").read_text().splitlines():
+    for line in (ROOT / "tasks/backlog.md").read_text(encoding="utf-8").splitlines():
         c = [x.strip() for x in line.split("|")]
         if len(c) > 3 and re.match(r"^[A-Z]+[0-9]*-?[A-Z0-9-]*$", c[1]) and c[1] != "ID":
             status[c[1]] = c[3]
@@ -94,7 +98,7 @@ def backlog_pending(held):
 def issue_flags():
     flags = {}  # label -> [(number, TaskID)]
     r = subprocess.run(["gh", "issue", "list", "-R", "wusung/omniplay", "--state", "open", "--limit", "200",
-                        "--json", "number,title,labels"], capture_output=True, text=True)
+                        "--json", "number,title,labels"], capture_output=True, **UTF8)
     for i in (json.loads(r.stdout) if r.returncode == 0 else []):
         m = re.match(r"\[([^\]]+)\]", i["title"])
         for l in i["labels"]:
@@ -106,7 +110,7 @@ def hung_tests():
     # Player tests on the headless display end in seconds; > 20 min means stuck (2026-12-15: two hung
     # tests held the lowload queue for 2.5 h while every agent looked "working").
     found = []
-    ps = subprocess.run(["ps", "-u", str(__import__("os").getuid()), "-o", "pid=,etimes=,args="], capture_output=True, text=True).stdout
+    ps = subprocess.run(["ps", "-u", str(__import__("os").getuid()), "-o", "pid=,etimes=,args="], capture_output=True, **UTF8).stdout
     for line in ps.splitlines():
         pid, secs, cmd = line.split(None, 2)
         if int(secs) < 1200 or not re.search(r"\b(omniplay|nfview|nfplay)(-rc)?\s+test-", cmd):
@@ -125,8 +129,10 @@ def hung_tests():
 
 
 def main():
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors=stream.errors)  # errors would reset to strict
     roles = load_roles()
-    agents = json.loads(subprocess.run(["herdr", "agent", "list"], capture_output=True, text=True).stdout)["result"]["agents"]
+    agents = json.loads(subprocess.run(["herdr", "agent", "list"], capture_output=True, **UTF8).stdout)["result"]["agents"]
     mine, lead, swe = classify(agents, roles)
     flags = issue_flags()
     held = {t for _, t in flags.get("agent:hold", [])}
@@ -136,8 +142,8 @@ def main():
             a["agent_status"] = "working"
     found, busy = evaluate(mine, lead, swe, pending, roles)
     found += [f"AWAIT-USER #{n} {t}" for n, t in flags.get("agent:await-user", [])]
-    found += lease_alerts(subprocess.run(["python3", "-I", str(ROOT / "tools/nflease.py"), "status"], capture_output=True, text=True).stdout)
-    cl = subprocess.run(["python3", "-I", str(ROOT / "tools/agent_close.py"), "--candidates"], capture_output=True, text=True).stdout
+    found += lease_alerts(subprocess.run(["python3", "-I", str(ROOT / "tools/nflease.py"), "status"], capture_output=True, **UTF8).stdout)
+    cl = subprocess.run(["python3", "-I", str(ROOT / "tools/agent_close.py"), "--candidates"], capture_output=True, **UTF8).stdout
     found += [l.replace("CLOSEABLE", "CLOSEABLE-TAB", 1) for l in cl.splitlines() if l.startswith("CLOSEABLE")]
     found += hung_tests()
     print("\n".join(found) or f"OK agents={len(mine)} working={len(busy)} swe={len(swe)}/{CAP} pending={len(pending)}")

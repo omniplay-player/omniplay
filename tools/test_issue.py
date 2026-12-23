@@ -74,8 +74,16 @@ from pathlib import Path
 here = Path(__file__).parent
 with open(here / "calls.jsonl", "a", encoding="utf-8") as f:
     f.write(json.dumps(sys.argv[1:]) + "\\n")
-if "--comments" in sys.argv:
-    sys.stdout.buffer.write("留言：結果通過，測試完成 ✓\\n".encode("utf-8"))
+if "number,title,state,author,labels,body,comments" in sys.argv:
+    comments = [{"author": {"login": "u1"}, "createdAt": "2026-01-01T00:00:00Z", "body": "留言：結果通過，測試完成 ✓\\r\\n第二行"},
+                {"author": None, "body": "第 2 則留言"}]
+    if "8" in sys.argv:
+        comments = []
+    sys.stdout.buffer.write(json.dumps({"number": 7, "title": "[TASK-X] 中文標題 ✓", "state": "OPEN", "author": {"login": "u0"},
+                                        "labels": [{"name": "role:swe"}], "body": "派工內文：第一行\\r\\n派工內文：第二行",
+                                        "comments": comments}, ensure_ascii=False).encode("utf-8"))
+elif "--comments" in sys.argv:
+    pass  # gh prints only the comments, so nothing for an issue without one (#486)
 elif "title" in sys.argv:
     sys.stdout.buffer.write('{"title": "[TASK-X] 中文標題 ✓"}'.encode("utf-8"))
 """
@@ -126,6 +134,19 @@ class Utf8(unittest.TestCase):
 
     def test_view_prints_cjk(self):
         self.assertIn("留言：結果通過，測試完成 ✓", self.issue_py("view", "7"))
+
+    def test_view_prints_body_and_every_comment(self):
+        """#486: stdout is a pipe here, as in an agent's tool call."""
+        out = self.issue_py("view", "7").replace("\r\n", "\n")
+        for want in ("title:\t[TASK-X] 中文標題 ✓\n", "state:\tOPEN\n", "labels:\trole:swe\n",
+                     "派工內文：第一行\n派工內文：第二行\n", "comment:\tu1\t2026-01-01T00:00:00Z\n",
+                     "留言：結果通過，測試完成 ✓\n第二行\n", "comment:\t?\t\n", "第 2 則留言"):
+            self.assertIn(want, out)
+        self.assertLess(out.index("派工內文"), out.index("留言：結果"))
+        self.assertLess(out.index("留言：結果"), out.index("第 2 則留言"))
+
+    def test_view_without_comments_prints_body(self):
+        self.assertIn("派工內文：第一行", self.issue_py("view", "8"))
 
     def test_comment_sends_cjk(self):
         body = self.dir / "body.md"

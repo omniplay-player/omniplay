@@ -354,7 +354,12 @@ pub struct Msl {
     site: Arc<RwLock<Site>>,
     agent: ureq::Agent,
     client: Client,
+    /// `keep_license_error_body`.
+    full_license_error: bool,
 }
+
+/// The characters of a reply body that an HTTP error keeps.
+const ERROR_BODY_MAX: usize = 300;
 
 fn concat_json(body: &str) -> Result<Vec<Value>> {
     serde_json::Deserializer::from_str(body)
@@ -368,7 +373,8 @@ fn msg_id() -> u64 {
 }
 
 /// POST one MSL message. `what` (handshake, manifest, license, release) names the request in errors.
-fn http_post(agent: &ureq::Agent, what: &str, url: &str, body: &str, c: &Cookies, user_agent: &str) -> Result<String> {
+/// An HTTP 4xx/5xx error keeps `body_max` characters of the reply, not redacted.
+fn http_post(agent: &ureq::Agent, what: &str, url: &str, body: &str, c: &Cookies, user_agent: &str, body_max: usize) -> Result<String> {
     // Test-only fault injection (`NFVIEW_INJECT_NET_ERR=..:msl`, REQ-PLAY-092): every MSL
     // request (handshake, manifest, license, release) fails like a network error, before sending.
     crate::netinject::check(crate::netinject::Scope::Msl).map_err(|e| anyhow!("{what} request failed: {e}"))?;
@@ -381,7 +387,7 @@ fn http_post(agent: &ureq::Agent, what: &str, url: &str, body: &str, c: &Cookies
         .send_string(body);
     match resp {
         Ok(r) => r.into_string().map_err(|e| net_err(what, e)),
-        Err(ureq::Error::Status(code, r)) => bail!("{what} request: HTTP {code}: {}", r.into_string().unwrap_or_default().chars().take(300).collect::<String>()),
+        Err(ureq::Error::Status(code, r)) => bail!("{what} request: HTTP {code}: {}", r.into_string().unwrap_or_default().chars().take(body_max).collect::<String>()),
         Err(e) => Err(net_err(what, e)),
     }
 }
@@ -429,7 +435,7 @@ impl Msl {
         });
         let body = format!("{header}{payload}");
         let agent = http_agent(HTTP_READ_TIMEOUT);
-        let resp = http_post(&agent, "handshake", EP_MANIFEST, &body, &cookies, &client.user_agent)?;
+        let resp = http_post(&agent, "handshake", EP_MANIFEST, &body, &cookies, &client.user_agent, ERROR_BODY_MAX)?;
         let objs = concat_json(&resp)?;
         let first = objs.first().ok_or_else(|| anyhow!("empty handshake response"))?;
         if let Some(e) = first.get("errordata").and_then(Value::as_str) {
@@ -449,7 +455,7 @@ impl Msl {
         let mastertoken = kr["mastertoken"].clone();
         let td: Value = serde_json::from_slice(&B64.decode(mastertoken["tokendata"].as_str().unwrap_or_default())?)?;
         let mt_seq = td["sequencenumber"].as_u64().unwrap_or(0);
-        Ok(Msl { esn, enc_key, sign_key, mastertoken, mt_seq, cookies, site, agent, client })
+        Ok(Msl { esn, enc_key, sign_key, mastertoken, mt_seq, cookies, site, agent, client, full_license_error: false })
     }
 
     /// Read lock on the shared site values. Do not hold it across a network request.
@@ -533,7 +539,8 @@ impl Msl {
         );
         let payload = json!({"payload": B64.encode(&penv), "signature": self.sign(&penv)});
         let body = format!("{header}{payload}");
-        let resp = http_post(&self.agent, what, &format!("{endpoint}{}", self.query(req_name)), &body, &self.cookies, &self.client.user_agent)?;
+        let body_max = if what == "license" && self.full_license_error { usize::MAX } else { ERROR_BODY_MAX };
+        let resp = http_post(&self.agent, what, &format!("{endpoint}{}", self.query(req_name)), &body, &self.cookies, &self.client.user_agent, body_max)?;
         let objs = concat_json(&resp)?;
         let first = objs.first().ok_or_else(|| anyhow!("empty MSL response"))?;
         if let Some(e) = first.get("errordata").and_then(Value::as_str) {
@@ -635,7 +642,7 @@ impl Msl {
         let id = (SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos() / 10) as u64;
         let body = crate::trailer::manifest_body(&self.base_params(trailer_id), trailer_id, &locale, id, &B64.encode(challenge));
         let agent = http_agent(HTTP_READ_TIMEOUT);
-        let resp = match http_post(&agent, "trailer manifest", &format!("{EP_TRAILER_MANIFEST}{q}"), &body.to_string(), &self.cookies, &self.client.user_agent) {
+        let resp = match http_post(&agent, "trailer manifest", &format!("{EP_TRAILER_MANIFEST}{q}"), &body.to_string(), &self.cookies, &self.client.user_agent, ERROR_BODY_MAX) {
             Ok(r) => r,
             // The status only: the reply body is not logged.
             Err(e) => bail!("{}", e.to_string().split(':').take(2).collect::<Vec<_>>().join(":")),
@@ -679,6 +686,13 @@ impl Msl {
         self.agent = ureq::AgentBuilder::new().timeout(total).build();
     }
 
+    /// For the Windows probe, which gets 1 license request: an HTTP error of `license` keeps
+    /// the whole reply body. It is not cut here, so that the caller redacts before it cuts
+    /// (`nfprobe` then keeps 2000 characters). Other requests are not changed.
+    pub fn keep_license_error_body(&mut self) {
+        self.full_license_error = true;
+    }
+
     /// Release the license so the account's concurrent-stream slot is freed.
     pub fn release(&self, href: &str, session_id: &str, xid: &str) -> Result<()> {
         let params = json!([{"url": href, "params": {"drmSessionId": session_id, "xid": xid}, "echo": "drmSessionId"}]);
@@ -717,7 +731,7 @@ mod tests {
         });
         let c = Cookies { netflix_id: "x".into(), secure_netflix_id: "y".into(), nfvdid: None };
         let t0 = std::time::Instant::now();
-        let r = http_post(&http_agent(Duration::from_secs(1)), "manifest", &format!("http://{addr}/msl"), "{}", &c, UA);
+        let r = http_post(&http_agent(Duration::from_secs(1)), "manifest", &format!("http://{addr}/msl"), "{}", &c, UA, ERROR_BODY_MAX);
         let dt = t0.elapsed();
         let e = format!("{:#}", r.unwrap_err());
         eprintln!("elapsed {dt:?}: {e}");
@@ -821,6 +835,7 @@ mod tests {
             site: shared.clone(),
             agent: http_agent(HTTP_READ_TIMEOUT),
             client: Client::linux(),
+            full_license_error: false,
         };
         assert!(m.query("manifest").contains("&uiversion=v1&"), "{}", m.query("manifest"));
         // What catalog::Catalog does after a 404: replace the shared Site under the write lock.
@@ -840,6 +855,57 @@ mod tests {
             site,
             agent: http_agent(Duration::from_secs(5)),
             client: Client::linux(),
+            full_license_error: false,
+        }
+    }
+
+    /// The error of 1 request that a local server answers with HTTP 400 and `reply`. Asserts
+    /// that no second request follows.
+    fn http_400(m: &Msl, what: &str, reply: &str) -> String {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let ep = format!("http://{}/msl", l.local_addr().unwrap());
+        let reply = format!("HTTP/1.1 400 Bad Request\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len());
+        let srv = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            // Read the whole request before the answer: an early close resets the connection.
+            let mut got = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = s.read(&mut buf).unwrap();
+                got.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&got);
+                if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                    let len: usize = head.to_ascii_lowercase().split("content-length:").nth(1).unwrap().lines().next().unwrap().trim().parse().unwrap();
+                    if body.len() >= len || n == 0 {
+                        break;
+                    }
+                }
+                assert!(n > 0, "request cut short");
+            }
+            s.write_all(reply.as_bytes()).unwrap();
+            l
+        });
+        let e = m.request(what, &ep, "license", "/x", json!([]), "").unwrap_err();
+        let l = srv.join().unwrap();
+        l.set_nonblocking(true).unwrap();
+        assert!(l.accept().is_err(), "{what} was sent twice");
+        format!("{e:#}")
+    }
+
+    #[test]
+    fn only_the_probe_license_error_keeps_the_whole_body() {
+        let html = fake_browse(json!({"esnAccessor": {"data": {"esn": "E"}}}));
+        let mut m = fake_msl(shared(Site::parse(&html, "u").unwrap()));
+        let reply = "r".repeat(5000);
+        let cut = |what: &str| format!("{what} request: HTTP 400: {}", "r".repeat(300));
+        for what in ["manifest", "license", "release", "event"] {
+            assert_eq!(http_400(&m, what, &reply), cut(what));
+        }
+        m.keep_license_error_body();
+        assert_eq!(http_400(&m, "license", &reply), format!("license request: HTTP 400: {reply}"));
+        for what in ["manifest", "release", "event"] {
+            assert_eq!(http_400(&m, what, &reply), cut(what));
         }
     }
 

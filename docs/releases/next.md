@@ -1,14 +1,15 @@
 **版本：** 0.13.0
-**目標任務：** TD-AGENTTAB-CP950 TD-HOOKS-HOME-NOTIFY
+**目標任務：** TD-AGENTTAB-CP950 TD-HOOKS-HOME-NOTIFY TD-WIN-CI-IMPL TD-WIN-TOOLFIX TD-ISSUE-VIEW-BODY
 **排除：** —
 
 ## v0.13.0 範圍
 
 - TD-AGENTTAB-CP950（#492，PR #493）、TD-HOOKS-HOME-NOTIFY（#494，PR #495）：home，切線前 review PASS，CI 通過，列入目標任務（lead 決定 155（c7cb2aa4，`wt/lead-build/home-155-pm-sa.md`，2026-12-23））。
 - 候補（0.12.0 切線前沒有 review PASS，改 0.13.0 候補）：DEF-WHEEL-SLOW（等 NF-OBS-12E16 第 9 項）。UX-HOME-REFRESH（2026-12-23 登錄，等 NF-OBS-REFRESH 與 REQ）、UX-DETAIL-LINKS（2026-12-23 登錄，等 NF-OBS-LINKS 與 REQ）、UX-DETAIL-ANIM（2026-12-23 登錄，等 NF-OBS-LINKS 的 A 節與 REQ）。切線前 review PASS 時列入目標任務。不擋切線。
-- 候補（決定 155，home）：TD-WIN-CI-IMPL、TD-WIN-TOOLFIX（排在 TD-WIN-CI-IMPL 之後）。切線前 review PASS 時列入目標任務。不擋切線。
+- TD-WIN-CI-IMPL（#498，PR #499）、TD-WIN-TOOLFIX（#500，PR #501）：home，切線前 review PASS，CI 通過，列入目標任務（lead `wt/lead-build/home-toolfix-pm.md`，2026-12-23）。合併順序：#499，再 #501。TD-ISSUE-VIEW-BODY（#486）由 PR #501 一起修好，列入目標任務，和 TD-WIN-TOOLFIX 一起判定。
+- 候補（home）：TD-WIN-TOOLFIX2（#500 win-lead 建議的 3 項，排在 TD-WIN-TOOLFIX 之後）。切線前 review PASS 時列入目標任務。不擋切線。
 - X1 線：重做 X1-WIN-T1E（記到 PlayReady，#463）→ X1-WIN-T3P → X1-windows-play。實測任務不列版本。
-- 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.12.0 promote 再切。只有工具的版本不切，等至少 1 個改執行檔的任務列入目標任務。 v0.12.0 已 promote（2026-12-23）。 目前的 2 個目標任務只有工具，先不切：等至少 1 個改執行檔的任務列入目標任務。
+- 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.12.0 promote 再切。只有工具的版本不切，等至少 1 個改執行檔的任務列入目標任務。 v0.12.0 已 promote（2026-12-23）。 目前的 5 個目標任務只有工具與 CI，先不切：等至少 1 個改執行檔的任務列入目標任務。
 
 ## v0.12.0 範圍
 

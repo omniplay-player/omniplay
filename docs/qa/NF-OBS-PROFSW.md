@@ -20,13 +20,13 @@
 | 回應的 Set-Cookie | 有 2 個，是登入狀態的 2 個 cookie（只看名稱） | — |
 | GraphQL | 不是 GraphQL，沒有 `operationName` 與 `persistedQuery` | — |
 
-- 舊的路徑已經不存在：在網頁的頁面中，用網頁自己的登入狀態，對 `/api/shakti/mre/profiles/switch` 送 1 次 GET（參數格式和 omniplay 相同，`switchProfileGuid` 是目前的設定檔），狀態碼 404。
+- 舊的路徑已經不存在。在網頁的頁面中，對 `/api/shakti/mre/profiles/switch` 送 1 次 GET，狀態碼 404。這個請求用網頁自己的登入狀態，參數格式和 omniplay 相同，`switchProfileGuid` 是目前的設定檔。
 - [不確定] 只改路徑，omniplay 就能切換。header 的名稱這次沒有記。回應本文也沒有讀，不知道還有沒有 `status: success`。
 
 ## 各項
 
 1. 開 `/browse`：直接出現首頁，7 排，沒有登入頁，也沒有選擇畫面。這個 Chrome 的登入仍然有效。
-2. 選擇畫面：用 `Page.navigate` 開 `/ProfilesGate`。網址變成 `/browse`，畫面是設定檔選擇畫面，有 5 個設定檔按鈕（`BUTTON`，`data-uia` 是 `profile-selector+…`，沒有 href）。
+2. 選擇畫面：用 `Page.navigate` 開 `/ProfilesGate`。網址變成 `/browse`，畫面是設定檔選擇畫面。畫面有 5 個設定檔按鈕（`BUTTON`，`data-uia` 是 `profile-selector+…`，沒有 href）。
 3. 點第 1 個設定檔，再開選擇畫面，點第 2 個設定檔（omniplay 用的設定檔）。最後停在第 2 個設定檔。2 次都沒有 PIN 輸入框。每次點選後：
    - 先送 1 次 `GET /nq/website/memberapi/release/profiles/switch`，狀態碼 200。
    - 約 0.2 秒後，`/browse` 文件重新載入，同時又記到 1 次同一個切換請求，狀態碼 200。[不確定] 這第 2 次是頁面重送，還是 CDP 記到 2 次。

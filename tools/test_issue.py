@@ -19,12 +19,21 @@ issue = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(issue)  # main() runs only as a script
 
 FAKE_HOME = "/srv/fakehome-q7"
+FAKE_PROFILE = "D:\\Profiles\\fakeq7"   # USERPROFILE outside C:\Users, so only the env check can catch it
 BAD = {
     "home": "/home/fakeuser/x",
     "own_home": FAKE_HOME + "/x",
     "scratchpad": "/tmp/claude-1000/x",
+    "win_home": "C:\\Users\\fakeuser\\x",
+    "win_home_slash": "C:/Users/fakeuser/x",
+    "win_home_case": "e:\\users\\fakeuser",
+    "win_scratchpad": "C:\\Users\\fakeuser\\AppData\\Local\\Temp\\claude\\x",
+    "own_profile": FAKE_PROFILE + "\\x",
+    "own_profile_slash": "d:/profiles/FAKEQ7/x",
 }
-GOOD = {"tilde": "~/x", "other_tmp": "/tmp/other/x", "file_name": "wide.png"}
+GOOD = {"tilde": "~/x", "other_tmp": "/tmp/other/x", "file_name": "wide.png",
+        "appdata": "%APPDATA%\\omniplay", "localappdata": "%LOCALAPPDATA%\\omniplay",
+        "userprofile_var": "%USERPROFILE%\\x"}
 
 
 def fake_run(calls):
@@ -54,18 +63,20 @@ def fake_run(calls):
 class Guard(unittest.TestCase):
     def setUp(self):
         self.calls = []
-        self.old = issue.run, issue.notify, os.environ.get("HOME")
+        self.old = issue.run, issue.notify, os.environ.get("HOME"), os.environ.get("USERPROFILE")
         issue.run = fake_run(self.calls)
         issue.notify = lambda role, text: self.calls.append(["herdr", role])
         os.environ["HOME"] = FAKE_HOME
+        os.environ["USERPROFILE"] = FAKE_PROFILE
         self.tmp = tempfile.TemporaryDirectory()
 
     def tearDown(self):
-        issue.run, issue.notify, home = self.old
-        if home is None:
-            os.environ.pop("HOME", None)
-        else:
-            os.environ["HOME"] = home
+        issue.run, issue.notify, *env = self.old
+        for name, value in zip(("HOME", "USERPROFILE"), env):
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
         self.tmp.cleanup()
 
     def body(self, text):
@@ -126,13 +137,52 @@ class Guard(unittest.TestCase):
                 self.assert_blocked(code, out, 1, what="title", secret="fix")
 
     def test_url_and_relative_paths_pass(self):
-        for text in ("https://example.com/home/page", "./home/x", "~/home/x", "src/tmp/claude-notes"):
+        for text in ("https://example.com/home/page", "./home/x", "~/home/x", "src/tmp/claude-notes",
+                     "https://example.com/C:/Users/x", "Users\\x", "see Users/x", "%APPDATA%\\omniplay\\x.toml",
+                     "%LOCALAPPDATA%\\omniplay", "C:\\Program Files\\x", FAKE_PROFILE + "2\\x"):
             with self.subTest(text=text):
                 self.assertEqual(issue.check_local_paths(text), text)
 
     def test_path_after_cjk_text_is_blocked(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             issue.check_local_paths("路徑/home/fakeuser/x")
+
+    def test_win_path_after_cjk_text_is_blocked(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            issue.check_local_paths("路徑C:\\Users\\fakeuser\\x")
+
+    def test_unset_or_root_userprofile_blocks_nothing_extra(self):
+        for value in (None, "", "C:\\", "/"):
+            with self.subTest(value=value):
+                if value is None:
+                    os.environ.pop("USERPROFILE", None)
+                else:
+                    os.environ["USERPROFILE"] = value
+                self.assertEqual(issue.check_local_paths("C:\\x and D:/y"), "C:\\x and D:/y")
+
+    def test_body_file_is_read_as_utf8(self):
+        # Stand in for Windows: a default encoding that is not UTF-8.
+        class Cp1252Path(type(Path())):
+            def read_text(self, encoding=None, errors=None):
+                return super().read_text(encoding or "cp1252", errors)
+        text = "結果：通過\n測試 12 項\n"
+        p = Path(self.tmp.name) / "zh.md"
+        p.write_bytes(text.encode("utf-8"))
+        old = issue.Path
+        issue.Path = Cp1252Path
+        try:
+            self.assertEqual(issue.body_of(str(p)), text)
+        finally:
+            issue.Path = old
+
+    def test_stdin_body_is_read_as_utf8(self):
+        text = "結果：通過\n"
+        old = issue.sys.stdin
+        issue.sys.stdin = io.TextIOWrapper(io.BytesIO(text.encode("utf-8")), encoding="cp1252")
+        try:
+            self.assertEqual(issue.body_of("-"), text)
+        finally:
+            issue.sys.stdin = old
 
     def test_own_home_prefix_of_other_dir_passes(self):
         self.assertEqual(issue.check_local_paths(FAKE_HOME + "2/x"), FAKE_HOME + "2/x")

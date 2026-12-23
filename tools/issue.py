@@ -31,14 +31,27 @@ SECRET = re.compile(r"(NetflixId|SecureNetflixId|nfvdid)\s*[=:]\s*\"?[A-Za-z0-9%
 # Decision 116 addendum 8: the repo is public, so no text sent to GitHub may hold a local home
 # directory or a scratchpad path. One check for every send; no rewrite, no override flag.
 # A path inside a URL or a relative path (example.com/home/x, ./home/x, ~/home/x) is not a local path.
-LOCAL_PATH = re.compile(r"(?<![A-Za-z0-9_.~-])(?:/home/[^/\s]+|/tmp/claude-)")
+# Windows (decision 150): C:\Users\<name> or C:/Users/<name>, any drive and case; it covers the Claude Code
+# scratchpad under AppData\Local\Temp. Unexpanded %APPDATA%\x is not a local path.
+UNIX_BEFORE = r"(?<![A-Za-z0-9_.~-])"
+WIN_BEFORE = r"(?<![A-Za-z0-9_.~/\\-])"   # also not after / or \ (example.com/C:/Users/x)
+LOCAL_PATH = re.compile(UNIX_BEFORE + r"(?:/home/[^/\s]+|/tmp/claude-)"
+                        + "|" + WIN_BEFORE + r"(?i:[A-Z]:[\\/]Users[\\/][^\\/\s]+)")
+
+
+def own_path(name, before, flags=0):
+    """The value of env var `name` as a pattern; \\ and / match each other. None when unset or a bare root."""
+    value = os.environ.get(name, "").rstrip("/\\")
+    if not re.search(r"[\\/][^\\/]", value):
+        return None
+    body = r"[\\/]".join(re.escape(p) for p in re.split(r"[\\/]", value))
+    return re.compile(before + body + r"(?![A-Za-z0-9_.-])", flags)
 
 
 def check_local_paths(text, what="body"):
-    home = os.environ.get("HOME", "").rstrip("/")
-    own = re.compile(r"(?<![A-Za-z0-9_.~-])" + re.escape(home) + r"(?![A-Za-z0-9_.-])") if len(home) > 1 else None
+    owns = [p for p in (own_path("HOME", UNIX_BEFORE), own_path("USERPROFILE", WIN_BEFORE, re.I)) if p]
     for i, line in enumerate(text.splitlines(), 1):
-        if LOCAL_PATH.search(line) or (own and own.search(line)):
+        if LOCAL_PATH.search(line) or any(p.search(line) for p in owns):
             print(f"issue.py: {what} has local path (line {i}): use ~/ or a file name", file=sys.stderr)
             sys.exit(1)
     return text
@@ -65,7 +78,13 @@ def gh(*a, **kw):
 
 
 def body_of(path):
-    text = sys.stdin.read() if path == "-" else Path(path).read_text()
+    # UTF-8 on every OS: the Windows default code page is not UTF-8 (#461).
+    if path == "-":
+        if hasattr(sys.stdin, "reconfigure"):
+            sys.stdin.reconfigure(encoding="utf-8")
+        text = sys.stdin.read()
+    else:
+        text = Path(path).read_text(encoding="utf-8")
     if not text.strip():
         die("empty body")
     if SECRET.search(text):

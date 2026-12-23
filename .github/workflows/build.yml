@@ -38,6 +38,8 @@ jobs:
           key: linux-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.lock') }}
       - run: cargo build --release --locked
       - run: cargo test --release --locked
+      # Decision 153: debug_assert! fails only in a debug build; tools/issue.py merge needs this job.
+      - run: cargo test --locked
       - run: cargo clippy --all-targets -- -D warnings
 
   windows:

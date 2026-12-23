@@ -12,7 +12,7 @@
   - 條件式：UX-NAV-GENRE（前提已滿足，REQ-UX-060）。UX-NAV-NEW、UX-NOTIFY 等 NF-OBS-NEXT 第 67 項。Disney+ 的部分等使用者在 9336 登入 Disney+。
   - 切線前 review PASS 時列入目標任務。不擋切線。
 - X1 線：重做 X1-WIN-T1E（記到 PlayReady，#463）→ X1-WIN-T3P → X1-windows-play（決定 162：先做 PlayReady 條件檢查）。實測任務不列版本。
-- 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.15.0 promote 再切。只有工具的版本不切，等至少 1 個改執行檔的任務列入目標任務。 2026-12-24 v0.15.0 已 promote。等 DEF-EP-UNRELEASED（決定 166 的修改再 review PASS）合併後切線。
+- 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.15.0 promote 再切。只有工具的版本不切，等至少 1 個改執行檔的任務列入目標任務。 2026-12-24 v0.15.0 已 promote。等 DEF-EP-UNRELEASED（決定 166 的修改再 review PASS）合併後切線。 2026-12-24 DEF-EP-UNRELEASED 合併（58b397c1，測試報告 e7bee728），pm 請 platform 切線（`wt/lead-build/cut-0160-pm-platform.md`）。
 
 ## v0.15.0 範圍
 

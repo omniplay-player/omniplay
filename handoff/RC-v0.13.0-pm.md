@@ -3,7 +3,8 @@
 ## 1. 切線與 rc
 
 - `release/v0.13.0` 從 main `e17f1cf9` 切線，沒有排除的任務。
-- `v0.13.0-rc.1` 的報告：`docs/releases/v0.13.0-rc.1.md`（78269424），build／test PASS（1132+30 passed）。`omniplay-rc` 指向 v0.13.0-rc.1。
+- `v0.13.0-rc.1` 的報告：`docs/releases/v0.13.0-rc.1.md`（78269424），build／test PASS（1132+30 passed）。rc.1 時 `omniplay-rc` 指向 v0.13.0-rc.1。
+- `v0.13.0-rc.2` 的報告：`docs/releases/v0.13.0-rc.2.md`（af8feada），`release/v0.13.0` @ `0c4e0dbc`，pick DEF-WHEEL-SLOW（1b4f098f）與 DEF-NF-PROFSW-PATH（ec48c62a），build／test PASS（1140+30 passed）。`omniplay-rc` 指向 v0.13.0-rc.2。
 - promote 檢查 `docs/releases/next.md` 已切線表 0.13.0 列的 8 個任務（DEF-WHEEL-SLOW 在切線後加入）。
 - 0.14.0 的任務在切線後合併到 main，不進 `release/v0.13.0`。
 
@@ -52,3 +53,4 @@
 - 2026-12-24 DEF-WHEEL-SLOW（PR #509）切線後 review PASS，pm 判定 pick 進 0.13.0 的 rc.2。
 - 2026-12-24 qa v0.13.0-rc.1（f10d7e65，`wt/lead-build/qa-rc0130.md`）：6 個 PASS，都有 rc.1 版本行。pm 判定 TD-HOOKS-HOME-NOTIFY、TD-WIN-CI-IMPL、TD-WIN-TOOLFIX、DEF-RELOGIN-DETAIL Done（TD-AGENTTAB-CP950、TD-ISSUE-VIEW-BODY 先前已 Done）。DEF-NF-PROFSW-PATH FAIL，等修正與 rc.2；DEF-WHEEL-SLOW 等 rc.2。rc.2 後 8 份報告都要加 rc.2 的版本行。
 - 2026-12-24 `next.md` 目標任務行加 DEF-WHEEL-SLOW、DEF-NF-PROFSW-PATH，讓 `issue.py merge` 放行（platform 要求）。合併後 platform 用 `tools/release.py pick 0.13.0 <sha>` pick 2 個，再出 rc.2。
+- 2026-12-24 rc.2 出版（platform，0c4e0dbc，報告 af8feada）。qa：8 份報告加 `**版本：** v0.13.0-rc.2`；DEF-WHEEL-SLOW 照第 3 節實測；DEF-NF-PROFSW-PATH 用 1 次租約實測切到設定檔 #2；其他 6 個沿用 rc.1 結果，在 rc.2 重跑一行試播。

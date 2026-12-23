@@ -160,6 +160,15 @@ impl Source for Delayed {
         self.gate("similars");
         self.inner.card_modal(id)
     }
+    /// No request: no delay.
+    fn list_supported(&self) -> bool {
+        self.inner.list_supported()
+    }
+    /// A catalog request (UX-MYLIST-NF): delayed as the others (op `list`).
+    fn set_in_list(&self, id: &str, add: bool) -> Res<bool> {
+        self.gate("list");
+        self.inner.set_in_list(id, add)
+    }
 }
 
 #[cfg(test)]
@@ -244,6 +253,12 @@ mod tests {
         fn detail_more(&self, id: &str) -> Res<crate::catalog::DetailMore> {
             Ok(more(id))
         }
+        fn list_supported(&self) -> bool {
+            true
+        }
+        fn set_in_list(&self, id: &str, add: bool) -> Res<bool> {
+            if id == "7" { Ok(add) } else { Err(CatalogError::Api(id.into())) }
+        }
     }
 
     fn more(id: &str) -> crate::catalog::DetailMore {
@@ -267,6 +282,22 @@ mod tests {
         assert_eq!(w.detail_more("7"), Ok(more("7")));
         assert!(at.elapsed() >= Duration::from_millis(20));
         assert_eq!(w.detail_more("1"), Ok(more("1")));
+    }
+
+    /// UX-MYLIST-NF: `list_supported` and `set_in_list` of a wrapped source are the inner values
+    /// (the defaults would hide the button); `set_in_list` waits, `list_supported` does not.
+    #[test]
+    fn list_passes_through() {
+        let src: Arc<dyn Source> = Arc::new(Fixed);
+        let d = Delay { start: 0.0, dur: 60.0, wait: Duration::from_millis(20), target: ServiceId::Netflix };
+        let w = wrap(ServiceId::Netflix, src, Some(&d), Instant::now());
+        let at = Instant::now();
+        assert!(w.list_supported());
+        assert!(at.elapsed() < Duration::from_millis(20));
+        assert_eq!(w.set_in_list("7", true), Ok(true));
+        assert!(at.elapsed() >= Duration::from_millis(20));
+        assert_eq!(w.set_in_list("7", false), Ok(false));
+        assert_eq!(w.set_in_list("1", true), Err(CatalogError::Api("1".into())));
     }
 
     fn current_ep() -> crate::catalog::CurrentEp {

@@ -442,6 +442,10 @@ trait Http: Send + Sync {
     fn post(&self, url: &str, headers: &[(&str, String)], body: &str) -> Result<(u16, String), String>;
     /// GET; returns the status code and, for 200, the body.
     fn get(&self, url: &str, headers: &[(&str, String)]) -> Result<(u16, String), String>;
+    /// GET; returns the status code, the body (for 200) and the `Set-Cookie` header values.
+    fn get_set_cookies(&self, url: &str, headers: &[(&str, String)]) -> Result<(u16, String, Vec<String>), String> {
+        self.get(url, headers).map(|(c, b)| (c, b, Vec::new()))
+    }
     /// Read `/browse` again.
     fn fetch_site(&self, cookies: &Cookies) -> Result<Site, SiteError>;
     /// GET the `/browse` HTML (the Pinot home, TD-NF-HOME-PINOT); same result as `get`.
@@ -484,6 +488,22 @@ impl Http for UreqHttp {
                 r.into_string().map(|b| (code, b)).map_err(|e| transport_msg(&e))
             }
             Err(ureq::Error::Status(code, _)) => Ok((code, String::new())),
+            Err(e) => Err(transport_msg(&e)),
+        }
+    }
+
+    fn get_set_cookies(&self, url: &str, headers: &[(&str, String)]) -> Result<(u16, String, Vec<String>), String> {
+        let mut req = self.agent.get(url);
+        for (k, v) in headers {
+            req = req.set(k, v);
+        }
+        match req.call() {
+            Ok(r) => {
+                let code = r.status();
+                let set: Vec<String> = r.all("set-cookie").into_iter().map(str::to_string).collect();
+                r.into_string().map(|b| (code, b, set)).map_err(|e| transport_msg(&e))
+            }
+            Err(ureq::Error::Status(code, _)) => Ok((code, String::new(), Vec::new())),
             Err(e) => Err(transport_msg(&e)),
         }
     }
@@ -617,6 +637,9 @@ impl Drop for BusyGuard<'_> {
 
 pub struct Catalog {
     cookies: Cookies,
+    /// The Netflix login data file: a profile switch writes the new session cookies back to it.
+    /// None: not written (the unit tests, so they never touch the user's file).
+    login_file: Option<PathBuf>,
     site: Arc<RwLock<Site>>,
     http: Box<dyn Http>,
     clock: Clock,
@@ -635,11 +658,12 @@ impl Catalog {
         let http = UreqHttp { agent: msl::http_agent(msl::HTTP_READ_TIMEOUT), browse_url: msl::BROWSE_URL.into() };
         let mut c = Self::with_parts(cookies, site, Box::new(http), Arc::new(Instant::now), Arc::new(|m| eprintln!("{m}")), RETRY_DELAYS.to_vec());
         c.cache_base = Some(cache_base());
+        c.login_file = Some(msl::config_dir().join("cookies.json"));
         c
     }
 
     fn with_parts(cookies: Cookies, site: Arc<RwLock<Site>>, http: Box<dyn Http>, clock: Clock, log: Log, retry: Vec<Duration>) -> Self {
-        Catalog { cookies, site, http, clock, log, retry, state: Mutex::new(State::default()), home_done: Condvar::new(), cache_base: None }
+        Catalog { cookies, login_file: None, site, http, clock, log, retry, state: Mutex::new(State::default()), home_done: Condvar::new(), cache_base: None }
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -1440,6 +1464,18 @@ impl Catalog {
         Ok(m)
     }
 
+    /// Add title `id` to my list (`add`) or remove it (UX-MYLIST-NF): one GraphQL `AddToPlaylist`
+    /// or `RemoveFromPlaylist`. `trackId` is the `track_id` of the cached details of `id`, else
+    /// `null` (no extra request). Returns `add`.
+    pub fn set_in_list(&self, id: u64, add: bool) -> Res<bool> {
+        let track_id = self.lock().details.get(&id).and_then(|c| c.value.track_id);
+        let op = if add { ADD_LIST_OPERATION } else { REMOVE_LIST_OPERATION };
+        let text = self.persisted("list", op, &list_body(id, track_id, add))?;
+        check_list_answer(&text)?;
+        (self.log)(&format!("[catalog] list op={op} track_id={}", if track_id.is_some() { "yes" } else { "no" }));
+        Ok(add)
+    }
+
     /// The trailer items of `ids` (UX-TRAILER-LIST, lead decision 141 addendum): one GraphQL
     /// `DetailModalTrailers` with `videoIds` (the `supplemental_ids` of the `DetailModal`). Not
     /// cached. Logs one line of key names and counts (`parse_trailers`).
@@ -1636,7 +1672,7 @@ impl Catalog {
     }
 
     /// Run `send` with the fault injection check; connection errors are retried 3 times.
-    fn with_retry(&self, what: &str, send: impl Fn() -> Result<(u16, String), String>) -> Res<(u16, String)> {
+    fn with_retry<T>(&self, what: &str, send: impl Fn() -> Result<T, String>) -> Res<T> {
         let attempts = self.retry.len() + 1;
         for i in 0..attempts {
             let r = inject_check().and_then(|()| send());
@@ -2007,6 +2043,46 @@ pub(crate) fn title_group_body(ids: &[String]) -> String {
         "extensions": {"persistedQuery": {"id": TITLE_GROUP_ID, "version": TITLE_GROUP_VERSION}}
     })
     .to_string()
+}
+
+/// GraphQL operation that adds a title to my list (UX-MYLIST-NF, docs/qa/NF-OBS-12E16.md item 16).
+pub(crate) const ADD_LIST_OPERATION: &str = "AddToPlaylist";
+/// Persisted query of `AddToPlaylist`: a constant of the web UI (NF-OBS-12E16 item 16). A new web
+/// UI build can drop it; the button then shows the error.
+pub(crate) const ADD_LIST_ID: &str = "f3ab760d-ce38-413a-b580-f97a5d22f242";
+/// GraphQL operation that removes a title from my list.
+pub(crate) const REMOVE_LIST_OPERATION: &str = "RemoveFromPlaylist";
+/// Persisted query of `RemoveFromPlaylist` (NF-OBS-12E16 item 16).
+pub(crate) const REMOVE_LIST_ID: &str = "c853d043-209a-48da-9f75-c33b61c1dc88";
+pub(crate) const LIST_VERSION: u32 = 102;
+
+/// JSON body of an `AddToPlaylist` (`add`) or `RemoveFromPlaylist` request for title `id`: the 3
+/// `variables` keys of the web UI (NF-OBS-12E16 item 16). `entityId` is `"Video:<id>"`.
+/// `enableEntityCapabilityStates` false as the other requests (lead decision 140) **[不確定]**:
+/// the value of this request is not observed. `trackId`: `Details.track_id` as a string (lead
+/// decision 157 item 3) **[不確定]**: qa did not fix its source; `None` is sent as `null`.
+pub(crate) fn list_body(id: u64, track_id: Option<u64>, add: bool) -> String {
+    let (op, qid) = if add { (ADD_LIST_OPERATION, ADD_LIST_ID) } else { (REMOVE_LIST_OPERATION, REMOVE_LIST_ID) };
+    json!({
+        "operationName": op,
+        "variables": {
+            "enableEntityCapabilityStates": false,
+            "entityId": format!("Video:{id}"),
+            "trackId": track_id.map(|t| t.to_string())
+        },
+        "extensions": {"persistedQuery": {"id": qid, "version": LIST_VERSION}}
+    })
+    .to_string()
+}
+
+/// A list write answer is a success when it is JSON and has no non-empty `errors` (HTTP 200 is
+/// checked by `Catalog::persisted`). The error text has no answer content.
+pub(crate) fn check_list_answer(text: &str) -> Res<()> {
+    let v: Value = serde_json::from_str(text).map_err(|_| CatalogError::Parse("list: GraphQL answer is not JSON".into()))?;
+    if v.get("errors").and_then(Value::as_array).is_some_and(|e| !e.is_empty()) {
+        return Err(CatalogError::Api("list: GraphQL error".into()));
+    }
+    Ok(())
 }
 
 /// GraphQL operation of the details data with the trailer id and the similar ids (lead decision
@@ -2552,15 +2628,34 @@ impl Catalog {
             );
             (url, self.profile_headers(&s, "*/*"))
         };
-        let (code, text) = self.with_retry("profile switch", || self.http.get(&url, &headers))?;
+        let (code, text, set_cookies) = self.with_retry("profile switch", || self.http.get_set_cookies(&url, &headers))?;
         match code {
             200 => {}
             c => return Err(CatalogError::Api(format!("profile switch: HTTP {c}")).into()),
         }
         let v: Value = serde_json::from_str(&text).map_err(|_| CatalogError::Parse("profile switch: response is not JSON".into()))?;
-        match v.get("status").and_then(Value::as_str) {
-            Some("success") => Ok(()),
-            _ => Err(CatalogError::Api("profile switch: the service refused the profile".into()).into()),
+        // Success: the web answer `{"isKids":..}` (2026-12-23), or the older `status: success`.
+        let ok = v.get("status").and_then(Value::as_str) == Some("success") || v.as_object().is_some_and(|o| o.contains_key("isKids"));
+        if !ok {
+            return Err(CatalogError::Api("profile switch: the service refused the profile".into()).into());
+        }
+        self.take_session_cookies(&set_cookies);
+        Ok(())
+    }
+
+    /// The switch answer carries the session of the new profile in `Set-Cookie`: replace the
+    /// `NetflixId` and `SecureNetflixId` in memory (all clones), then write them to the login
+    /// data file. A failed write is logged; the new values stay in use. Names only in the log.
+    fn take_session_cookies(&self, set_cookies: &[String]) {
+        let (nid, snid) = msl::session_set_cookies(set_cookies);
+        if nid.is_none() && snid.is_none() {
+            return;
+        }
+        self.cookies.set_session(nid.clone(), snid.clone());
+        (self.log)("[catalog] cookies NetflixId SecureNetflixId updated");
+        let Some(file) = &self.login_file else { return };
+        if let Err(reason) = msl::save_session_cookies(file, nid.as_deref(), snid.as_deref()) {
+            (self.log)(&format!("[catalog] cookie save failed reason={reason}"));
         }
     }
 }
@@ -2731,6 +2826,12 @@ impl service::Source for Catalog {
     fn card_modal(&self, id: &str) -> Res<Option<DetailModal>> {
         Catalog::detail_modal(self, source_id(id)?).map(Some)
     }
+    fn list_supported(&self) -> bool {
+        true
+    }
+    fn set_in_list(&self, id: &str, add: bool) -> Res<bool> {
+        Catalog::set_in_list(self, source_id(id)?, add)
+    }
     /// 我的清單 only (UX-NAV-MY). No request.
     fn pages(&self) -> Vec<service::NavPage> {
         PAGES.to_vec()
@@ -2748,14 +2849,14 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::mpsc::{channel, Receiver, Sender};
 
     const AUTH: &str = "AUTHURL-SECRET-0123";
     const COOKIE_VAL: &str = "COOKIE-SECRET-4567";
 
     fn cookies() -> Cookies {
-        Cookies { netflix_id: COOKIE_VAL.into(), secure_netflix_id: COOKIE_VAL.into(), nfvdid: None }
+        Cookies::new(COOKIE_VAL.into(), COOKIE_VAL.into(), None)
     }
 
     fn site(api: &str, build: &str) -> Site {
@@ -4604,6 +4705,74 @@ mod tests {
         assert_eq!(sent[before..].iter().map(|b| b["operationName"].as_str().unwrap()).collect::<Vec<_>>(), ["DetailModal"]);
     }
 
+    /// UX-MYLIST-NF (issue #510 AC 2 to 5): `AddToPlaylist` and `RemoveFromPlaylist` requests
+    /// (operation, persisted query, variables, headers), `trackId` from the cached details or
+    /// null, one request per call, and the success and error answers.
+    #[test]
+    fn list_requests_and_answers() {
+        let sent = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let s2 = sent.clone();
+        let heads = Arc::new(Mutex::new(Vec::<Vec<(String, String)>>::new()));
+        let h2 = heads.clone();
+        let t = fake_gql(
+            move |b, h| {
+                s2.lock().unwrap().push(b.clone());
+                h2.lock().unwrap().push(h.iter().map(|(k, v)| (k.to_string(), v.clone())).collect());
+                Ok((200, json!({"data": {}}).to_string()))
+            },
+            |p| {
+                let id = p[0][1][0].as_u64().unwrap();
+                ok(json!({"videos": {id.to_string(): {
+                    "summary": atom(json!({"id": id, "type": "movie"})),
+                    "trackIds": atom(json!({"trackId_jaw": 14170286}))
+                }}}))
+            },
+        );
+        // Details not read yet: trackId null, no extra request.
+        assert_eq!(service::Source::set_in_list(&t.cat, "11111111", true), Ok(true));
+        assert_eq!(t.posts(), 1);
+        {
+            let sent = sent.lock().unwrap();
+            let b = &sent[0];
+            assert_eq!(b["operationName"], "AddToPlaylist");
+            assert_eq!(b["extensions"]["persistedQuery"], json!({"id": "f3ab760d-ce38-413a-b580-f97a5d22f242", "version": 102}));
+            assert_eq!(b["variables"], json!({"enableEntityCapabilityStates": false, "entityId": "Video:11111111", "trackId": null}));
+            let mut bk: Vec<&str> = b.as_object().unwrap().keys().map(String::as_str).collect();
+            bk.sort_unstable();
+            assert_eq!(bk, ["extensions", "operationName", "variables"]);
+            let h = &heads.lock().unwrap()[0];
+            assert!(h.iter().any(|(k, v)| k == "x-netflix.context.operation-name" && v == "AddToPlaylist"));
+            assert!(h.iter().any(|(k, v)| k == "Cookie" && v.contains(COOKIE_VAL)));
+        }
+        // Details read: trackId is its track id as a string.
+        t.cat.details(11111111).unwrap();
+        let before = t.posts();
+        assert_eq!(service::Source::set_in_list(&t.cat, "11111111", false), Ok(false));
+        assert_eq!(t.posts(), before + 1, "one request");
+        let sent = sent.lock().unwrap();
+        let b = &sent[1];
+        assert_eq!(b["operationName"], "RemoveFromPlaylist");
+        assert_eq!(b["extensions"]["persistedQuery"], json!({"id": "c853d043-209a-48da-9f75-c33b61c1dc88", "version": 102}));
+        assert_eq!(b["variables"], json!({"enableEntityCapabilityStates": false, "entityId": "Video:11111111", "trackId": "14170286"}));
+        drop(sent);
+        assert!(service::Source::list_supported(&t.cat));
+        // Not a video id: an error, no request.
+        let before = t.posts();
+        assert!(service::Source::set_in_list(&t.cat, "x", true).is_err());
+        assert_eq!(t.posts(), before);
+    }
+
+    #[test]
+    fn list_error_answers() {
+        for (code, body) in [(500, String::new()), (200, r#"{"errors":[{"message":"Secret"}]}"#.to_string()), (200, "<html>".to_string())] {
+            let b = body.clone();
+            let t = fake_gql(move |_, _| Ok((code, b.clone())), |p| panic!("{p:?}"));
+            let r = t.cat.set_in_list(5, true);
+            assert!(matches!(&r, Err(CatalogError::Api(m) | CatalogError::Parse(m)) if !m.contains("Secret")), "{code} {body}: {r:?}");
+        }
+        assert!(check_list_answer(r#"{"data":{},"errors":[]}"#).is_ok());
+    }
+
     /// `DetailModalTrailers` answers: a bad id is left out, no picture or title is None; a
     /// GraphQL error, no `data.videos` or not JSON is an error without values.
     #[test]
@@ -5607,6 +5776,11 @@ mod tests {
         path_401: Arc<AtomicUsize>,
         hold_post: Hold,
         hold_site: Hold,
+        /// Answer of the switch request instead of the fixture, and its `Set-Cookie` values.
+        switch_answer: Arc<Mutex<Option<String>>>,
+        switch_cookies: Arc<Mutex<Vec<String>>>,
+        /// The switch answers well but the session keeps its profile.
+        switch_stuck: Arc<AtomicBool>,
     }
 
     /// One-shot hold of the next request: it sends on the first channel when it arrives, then
@@ -5693,11 +5867,18 @@ mod tests {
             let q = url.strip_prefix(&format!("{PROFILE_SWITCH_URL}?")).expect("switch URL");
             let guid = q.split('&').find_map(|kv| kv.strip_prefix("switchProfileGuid=")).unwrap();
             if PRF.contains(&guid) {
-                *self.current.lock().unwrap() = guid.to_string();
+                if !self.switch_stuck.load(Ordering::SeqCst) {
+                    *self.current.lock().unwrap() = guid.to_string();
+                }
                 Ok((200, fixture("switch_ok")))
             } else {
                 Ok((200, fixture("switch_error")))
             }
+        }
+        fn get_set_cookies(&self, url: &str, headers: &[(&str, String)]) -> Result<(u16, String, Vec<String>), String> {
+            let (code, body) = self.get(url, headers)?;
+            let body = self.switch_answer.lock().unwrap().clone().unwrap_or(body);
+            Ok((code, body, self.switch_cookies.lock().unwrap().clone()))
         }
         fn fetch_site(&self, _: &Cookies) -> Result<Site, SiteError> {
             self.sites.fetch_add(1, Ordering::SeqCst);
@@ -5728,6 +5909,9 @@ mod tests {
         path_401: Arc<AtomicUsize>,
         hold_post: Hold,
         hold_site: Hold,
+        switch_answer: Arc<Mutex<Option<String>>>,
+        switch_cookies: Arc<Mutex<Vec<String>>>,
+        switch_stuck: Arc<AtomicBool>,
     }
 
     impl P {
@@ -5753,7 +5937,13 @@ mod tests {
         let path_401 = Arc::new(AtomicUsize::new(0));
         let hold_post: Hold = Arc::default();
         let hold_site: Hold = Arc::default();
+        let switch_answer = Arc::new(Mutex::new(None));
+        let switch_cookies = Arc::new(Mutex::new(Vec::new()));
+        let switch_stuck = Arc::new(AtomicBool::new(false));
         let http = PFake {
+            switch_answer: switch_answer.clone(),
+            switch_cookies: switch_cookies.clone(),
+            switch_stuck: switch_stuck.clone(),
             current,
             reqs: reqs.clone(),
             sites: sites.clone(),
@@ -5772,7 +5962,7 @@ mod tests {
             Arc::new(move |m| l.lock().unwrap().push(m.to_string())),
             vec![Duration::from_millis(1); 3],
         );
-        P { cat, reqs, sites, logs, shared, pin_answer, site_fails, path_401, hold_post, hold_site }
+        P { cat, reqs, sites, logs, shared, pin_answer, site_fails, path_401, hold_post, hold_site, switch_answer, switch_cookies, switch_stuck }
     }
 
     fn secret(s: &str) -> Option<Secret> {
@@ -5986,6 +6176,174 @@ mod tests {
         assert_eq!(t.guid(), PRF[0]);
         assert_eq!(t.sites.load(Ordering::SeqCst), 0);
         assert!(t.cat.switch_profile("", None).is_err());
+    }
+
+    // ---- DEF-NF-PROFSW-PATH redo: the answer of the switch and its Set-Cookie ----
+
+    const NEW_NID: &str = "FAKE-NEW-NETFLIXID-0001";
+    const NEW_SNID: &str = "FAKE-NEW-SECURE-0002";
+    const WEB_ANSWER: &str = r#"{"isKids": false, "showOnRamp": false}"#;
+
+    fn web_cookies() -> Vec<String> {
+        vec![
+            format!("NetflixId={NEW_NID}; Domain=.netflix.com; Path=/; Expires=Wed, 01 Jan 2031 00:00:00 GMT; Secure; HttpOnly"),
+            format!("SecureNetflixId={NEW_SNID}; Domain=.netflix.com; Path=/; Secure; HttpOnly"),
+            "nfvdid=FAKE-OTHER; Path=/".into(),
+            "OtherCookie=1".into(),
+        ]
+    }
+
+    /// A temporary login data file with the fake old cookies, plus 2 other fields.
+    fn login_dir(name: &str) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("omniplay-profsw-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("cookies.json");
+        std::fs::write(&file, r#"{"NetflixId":"FAKE-OLD-1","SecureNetflixId":"FAKE-OLD-2","nfvdid":"FAKE-KEEP","extra":[1,2]}"#).unwrap();
+        (dir, file)
+    }
+
+    #[test]
+    fn switch_web_answer_replaces_and_saves_cookies() {
+        let (dir, file) = login_dir("save");
+        let mut t = pfake();
+        t.cat.login_file = Some(file.clone());
+        *t.switch_answer.lock().unwrap() = Some(WEB_ANSWER.into());
+        *t.switch_cookies.lock().unwrap() = web_cookies();
+        let n0 = t.reqs().len();
+        t.cat.switch_profile(PRF[1], None).unwrap();
+        assert_eq!(t.guid(), PRF[1]);
+        assert_eq!(t.sites.load(Ordering::SeqCst), 1, "/browse read once after the switch");
+        // Memory: the 2 session cookies are new, nfvdid is not taken from the answer.
+        assert_eq!(t.cat.cookies.header(), format!("NetflixId={NEW_NID}; SecureNetflixId={NEW_SNID}"));
+        // Every later request uses them.
+        t.cat.home(3, 2).unwrap();
+        let r = t.reqs();
+        assert!(r.len() > n0 + 1);
+        let sw = &r[n0];
+        assert_eq!(sw.header("Cookie"), Some(cookies().header().as_str()), "the switch itself used the old cookies");
+        for q in &r[n0 + 1..] {
+            let c = q.header("Cookie").expect("Cookie header");
+            assert!(c.contains(&format!("NetflixId={NEW_NID}")) && c.contains(&format!("SecureNetflixId={NEW_SNID}")), "{}", q.url);
+        }
+        // File: new values, other fields kept, mode 600, no temporary file left.
+        let v: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(v, json!({"NetflixId": NEW_NID, "SecureNetflixId": NEW_SNID, "nfvdid": "FAKE-KEEP", "extra": [1, 2]}));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temporary file");
+        // The log has names only: no value, no path.
+        let logs = t.logs.lock().unwrap().join("\n");
+        assert!(logs.contains("NetflixId SecureNetflixId updated"), "{logs}");
+        for bad in [NEW_NID, NEW_SNID, "FAKE-OLD", "FAKE-KEEP", dir.to_str().unwrap(), "cookies.json"] {
+            assert!(!logs.contains(bad), "{bad} in log: {logs}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn switch_answer_decides_success() {
+        for (body, ok) in [
+            (WEB_ANSWER, true),
+            (r#"{"isKids":true}"#, true),
+            (r#"{"isKids":null}"#, true),
+            (r#"{"status":"success"}"#, true),
+            (r#"{}"#, false),
+            (r#"{"showOnRamp":false}"#, false),
+            (r#"{"status":"error"}"#, false),
+            (r#"[{"isKids":false}]"#, false),
+            (r#""isKids""#, false),
+        ] {
+            let t = pfake();
+            *t.switch_answer.lock().unwrap() = Some(body.into());
+            *t.switch_cookies.lock().unwrap() = web_cookies();
+            let r = t.cat.switch_profile(PRF[1], None);
+            if ok {
+                assert_eq!(r, Ok(()), "{body}");
+                assert_eq!(t.cat.cookies.netflix_id(), NEW_NID, "{body}");
+            } else {
+                assert_eq!(r, Err(ProfileError::Failed(CatalogError::Api("profile switch: the service refused the profile".into()))), "{body}");
+                assert_eq!(t.cat.cookies.header(), cookies().header(), "refused: cookies unchanged: {body}");
+                assert_eq!(t.sites.load(Ordering::SeqCst), 0, "{body}");
+            }
+        }
+        // Not JSON, as before.
+        let t = pfake();
+        *t.switch_answer.lock().unwrap() = Some("<html>".into());
+        assert_eq!(t.cat.switch_profile(PRF[1], None), Err(ProfileError::Failed(CatalogError::Parse("profile switch: response is not JSON".into()))));
+    }
+
+    #[test]
+    fn switch_without_set_cookie_checks_the_profile() {
+        let (dir, file) = login_dir("nocookie");
+        let before = std::fs::read(&file).unwrap();
+        let mut t = pfake();
+        t.cat.login_file = Some(file.clone());
+        *t.switch_answer.lock().unwrap() = Some(WEB_ANSWER.into());
+        t.cat.switch_profile(PRF[1], None).unwrap();
+        assert_eq!(t.guid(), PRF[1]);
+        assert_eq!(t.cat.cookies.header(), cookies().header());
+        assert_eq!(std::fs::read(&file).unwrap(), before, "no Set-Cookie: file not written");
+        // The session kept the other profile: /browse shows it, so the switch fails.
+        let t = pfake();
+        *t.switch_answer.lock().unwrap() = Some(WEB_ANSWER.into());
+        t.switch_stuck.store(true, Ordering::SeqCst);
+        let e = t.cat.switch_profile(PRF[1], None).unwrap_err();
+        assert_eq!(e, ProfileError::Failed(CatalogError::Api("profile switch: the session kept another profile".into())));
+        assert_eq!(t.sites.load(Ordering::SeqCst), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cookie_save_failure_keeps_new_cookies_and_logs_the_kind() {
+        let dir = std::env::temp_dir().join(format!("omniplay-profsw-{}-nofile", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut t = pfake();
+        t.cat.login_file = Some(dir.join("cookies.json"));
+        *t.switch_answer.lock().unwrap() = Some(WEB_ANSWER.into());
+        *t.switch_cookies.lock().unwrap() = web_cookies();
+        t.cat.switch_profile(PRF[1], None).unwrap();
+        assert_eq!(t.guid(), PRF[1]);
+        assert_eq!(t.cat.cookies.netflix_id(), NEW_NID, "the new values stay in use");
+        let logs = t.logs.lock().unwrap().join("\n");
+        assert!(logs.contains("cookie save failed reason=read"), "{logs}");
+        for bad in [NEW_NID, NEW_SNID, dir.to_str().unwrap()] {
+            assert!(!logs.contains(bad), "{bad} in log: {logs}");
+        }
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "no file made");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// REQ-MSV-042: only an open re-login screen watches the login data file. The write after a
+    /// switch makes no request and no second switch or reload; a watch started after it sees no
+    /// change.
+    #[test]
+    fn cookie_save_causes_no_repeated_switch_or_reload() {
+        let (dir, file) = login_dir("mtime");
+        let mut t = pfake();
+        t.cat.login_file = Some(file.clone());
+        *t.switch_answer.lock().unwrap() = Some(WEB_ANSWER.into());
+        *t.switch_cookies.lock().unwrap() = web_cookies();
+        let n0 = t.reqs().len();
+        t.cat.switch_profile(PRF[1], None).unwrap();
+        let every = Duration::from_millis(30);
+        let watch = crate::browse_relogin::Watch::start(ServiceId::Netflix, file.clone(), every, Arc::new(|| {}));
+        std::thread::sleep(every * 4);
+        assert!(!watch.take_changed(), "a save before the watch is no change");
+        let r = t.reqs();
+        assert_eq!(r.len(), n0 + 1, "one switch request and nothing after the save");
+        assert_eq!(t.sites.load(Ordering::SeqCst), 1);
+        // Switching to the profile already current is no request, so no second save.
+        let m = std::fs::metadata(&file).unwrap().modified().unwrap();
+        t.cat.switch_profile(PRF[1], None).unwrap();
+        assert_eq!(t.reqs().len(), n0 + 1);
+        assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), m);
+        drop(watch);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

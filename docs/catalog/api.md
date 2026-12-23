@@ -739,11 +739,21 @@ id 清單不是空的時，送 1 個 shakti `pathEvaluator` 請求（1.4 節格�
 | 回應 | 參考實作的判定 | 位置 |
 |---|---|---|
 | JSON，`status` 是 `success` | 成功 | `nfsession/nfsession_ops.py:120` |
+| JSON 物件，有 `isKids` 鍵（2026-12-23 網頁版的回應，例如 `{"isKids": false, "showOnRamp": false}`，沒有 `status`） | 成功。本專案的判定（lead 決定 158） | NF-OBS-PROFSW2（`docs/qa/NF-OBS-PROFSW.md`） |
 | JSON，`status` 是 `error` | 失敗。錯誤訊息在 `message` | `session/http_requests.py:111-113`、`:214-216` |
 | JSON，`status` 是其他值 | 失敗。無法使用這個設定檔 | `nfsession/nfsession_ops.py:120-121` |
 | HTTP 401 | 失敗。guid 已失效，例如設定檔已刪除。參考實作不重新整理工作階段 | `nfsession/nfsession_ops.py:122-124`、`session/http_requests.py:104-109` |
 
-**[不確定]** 成功回應的其他欄位。原始碼只讀 `status`。
+本專案的判定：HTTP 200，本文是 JSON 物件，而且 `status` 是 `success` 或有 `isKids` 鍵，就算請求成功。其他回應一律是「拒絕」。
+
+切換靠回應的 `Set-Cookie`（2026-12-23 qa NF-OBS-PROFSW2）：回應換掉 `NetflixId` 與 `SecureNetflixId`。網頁收到回應後重新載入 `/browse`，就是新的設定檔。本專案收到成功回應後：
+
+1. 從 `Set-Cookie` 只取 `NetflixId`、`SecureNetflixId` 的值，換掉記憶體中的值（`msl::Cookies::set_session`）。catalog、`Msl` 與之後的每個 Netflix 請求都用新值。其他 cookie 不收。
+2. 把新值寫回登入資料檔（`cookies.json`）：同一個檔，mode 600，先寫同目錄的暫存檔再 rename，其他欄位照舊。寫回失敗時，記憶體中的新值照樣使用，log 寫 `cookie save failed reason=<read|parse|write|rename>`。
+3. 重讀 `/browse`，確認 `profile_guid` 是新的設定檔，否則回「the session kept another profile」。回應沒有 `Set-Cookie` 時也照這個確認。
+4. log 與錯誤訊息只寫 cookie 名稱與 `updated`，不寫值、不寫檔案路徑。
+
+寫回會改檔案的修改時間。重新登入畫面（REQ-MSV-042）只在畫面開著時檢查修改時間，切換時畫面沒有開，所以寫回不會觸發重新載入或第二次切換。
 
 切換成功後，參考實作做 4 件事（`nfsession/nfsession_ops.py:125-132`）：
 
@@ -1084,6 +1094,29 @@ log（只印鍵名與數目，不印 id 與片名）：
 - `[catalog] trailers n=<node 數> keys=<node 的鍵名> next=<yes|no>`：每次收到 `DetailModal`。
 - `[catalog] trailers videos n=<videos 數> playable=<列出的數目> keys=<第 1 個 video 的鍵名>`。
 - `[catalog] trailers failed (<錯誤>): the promoVideo item only`。
+
+### 2.x 我的清單的寫入（UX-MYLIST-NF）
+
+來源：`docs/qa/NF-OBS-12E16.md` 第 16 項。按下詳細頁的「＋」時送 1 次 GraphQL 請求。header 與其他網頁版 GraphQL 請求相同（`gql_headers`），`x-netflix.context.operation-name` 是 operationName。
+
+| 動作 | operationName | persistedQuery id | version |
+|---|---|---|---|
+| 加入 | `AddToPlaylist` | `f3ab760d-ce38-413a-b580-f97a5d22f242` | 102 |
+| 移除 | `RemoveFromPlaylist` | `c853d043-209a-48da-9f75-c33b61c1dc88` | 102 |
+
+variables（3 個鍵）：
+
+| 鍵 | 值 |
+|---|---|
+| `enableEntityCapabilityStates` | `false`，同其他請求（決定 140）。**[不確定]**：這個請求的網頁版值沒有觀察 |
+| `entityId` | `"Video:<id>"` |
+| `trackId` | 詳細頁已讀到的 `Details.track_id`（數字轉字串）。還沒讀到 `Details` 時是 `null`，不另外送請求。**[不確定]**：qa 沒有確定來源，由 qa 合併後實測 |
+
+回應：HTTP 200 而且沒有非空的 `errors` 算成功，回傳加入後的狀態。其他情況回錯誤，錯誤訊息不含回應內容。HTTP 401、404 時重讀 `/browse` 再試 1 次（同其他 GraphQL 請求）。
+
+log：`[catalog] list op=<operationName> track_id=<yes|no>`，不印 id。
+
+實際加入與移除會改帳號資料，要 qa 用租約實測（只用原本不在清單的片，做完移除）。
 
 ## 3. 觀看進度回報（B4）
 

@@ -2871,7 +2871,7 @@ mod tests {
             catalog_diag: String::new(),
             pinot: None,
         };
-        let cookies = crate::msl::Cookies { netflix_id: String::new(), secure_netflix_id: String::new(), nfvdid: None };
+        let cookies = crate::msl::Cookies::new(String::new(), String::new(), None);
         let nf = crate::catalog::Catalog::new(cookies, std::sync::Arc::new(std::sync::RwLock::new(site)));
         struct NoToken;
         impl crate::disney_catalog::AccessToken for NoToken {
@@ -2880,10 +2880,10 @@ mod tests {
             }
         }
         let ds = crate::disney_catalog::DisneyCatalog::new(HashMap::new(), crate::disney_catalog::Session::default(), Box::new(NoToken));
-        for src in [&nf as &dyn Source, &ds] {
-            assert!(!src.list_supported());
-            assert_eq!(src.set_in_list("1", true), Err(crate::catalog::CatalogError::Api(crate::service::LIST_UNSUPPORTED.into())));
-        }
+        // UX-MYLIST-NF: the Netflix catalog has a my list now; Disney+ has none.
+        assert!(nf.list_supported());
+        assert!(!ds.list_supported());
+        assert_eq!(ds.set_in_list("1", true), Err(crate::catalog::CatalogError::Api(crate::service::LIST_UNSUPPORTED.into())));
     }
 
     /// REQ-UX-051: `Tab` order of the card buttons, both ways, round.

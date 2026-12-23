@@ -515,6 +515,13 @@ impl Source for AuthExpired {
         self.gate()?;
         self.inner.card_modal(id)
     }
+    fn list_supported(&self) -> bool {
+        self.inner.list_supported()
+    }
+    fn set_in_list(&self, id: &str, add: bool) -> Res<bool> {
+        self.gate()?;
+        self.inner.set_in_list(id, add)
+    }
 }
 
 /// One Netflix login: the cookies, the `Site`, the catalog and the playback `Msl` (made at the
@@ -659,6 +666,13 @@ impl Source for NetflixLogin {
     }
     fn card_modal(&self, id: &str) -> Res<Option<cat::DetailModal>> {
         Source::card_modal(self.catalog()?.as_ref(), id)
+    }
+    /// No connect, no request: the 我的清單 button is shown also before the first use.
+    fn list_supported(&self) -> bool {
+        true
+    }
+    fn set_in_list(&self, id: &str, add: bool) -> Res<bool> {
+        Source::set_in_list(self.catalog()?.as_ref(), id, add)
     }
     /// UX-NAV-MY: no connect, no request (as `AuthExpired::pages`): the top bar shows 我的清單
     /// also before the first use and while the login is expired.
@@ -1022,6 +1036,25 @@ mod tests {
         assert!(g.home(1, 1).is_ok());
     }
 
+    /// UX-MYLIST-NF: `AuthExpired` passes `list_supported` and `set_in_list` on: the inner answer
+    /// when the login is fine, "not logged in" behind the gate (the default would be an error of
+    /// another kind).
+    #[test]
+    fn fake_auth_expired_passes_list() {
+        let dir = std::env::temp_dir().join(format!("omniplay-mylist-inject-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fixtures = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/browse");
+        let mut f = FakeSource::load(&fixtures).unwrap();
+        f.delay = Duration::ZERO;
+        let g = AuthExpired::new(ServiceId::Netflix, Arc::new(f), dir.join("none.json"));
+        assert!(g.list_supported(), "no request: also behind the gate");
+        assert_eq!(g.set_in_list("1", true), Err(CatalogError::NotLoggedIn("netflix")));
+        g.on.store(false, Ordering::SeqCst);
+        assert!(g.set_in_list("no-such-title", true).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     static EXPIRED_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     static NET_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     static ON_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -1056,6 +1089,10 @@ mod tests {
         // UX-NAV-MY: the pages need no login; the page gives the login error, no panic.
         assert_eq!(nf.pages(), [NavPage::My]);
         assert_eq!(nf.page(NavPage::My, 5, 5), Err(PageError::Failed(CatalogError::NotLoggedIn("netflix"))));
+        assert_eq!(n(), 1);
+        // UX-MYLIST-NF: passed on to the catalog (the default would be "not supported").
+        assert!(nf.list_supported());
+        assert_eq!(nf.set_in_list("1", true), Err(CatalogError::NotLoggedIn("netflix")));
         assert_eq!(n(), 1);
         nf.reload();
         assert_eq!(n(), 2);

@@ -2921,3 +2921,24 @@ design-239 查到：卡片展開時讀的是 `current` 節點（決定 112），
 3. 第 1～3 步（設旗標、`edge://gpu`、`requestMediaKeySystemAccess`）不需要租約。第 3 步不是 `false true` 就停止，不發租約。
 4. 租約：使用者回報第 3 步結果後，lead 發 `X1-WIN-T1E` 給 win-lead，20 分鐘。期間本機不發其他租約，本機的 NF-OBS 排在後面。
 5. 結果整理：win-lead 收使用者貼的 `[T1E]` 行與播放資訊，寫在 #463。貼到 GitHub 前，win-lead 用 `rg` 檢查沒有 `eyJ`、`Bearer`、完整 ESN、`netflixid`。
+
+## 157. NF-OBS-12E16 的結果與派工（2026-12-23）
+
+依據：qa `docs/qa/NF-OBS-12E16.md`（`wt/lead-build/qa-nf-obs-12e16.md`）。
+
+1. DEF-WHEEL-SLOW（第 9 項）：網頁版是瀏覽器原生捲動，沒有自己的滾輪處理。deltaY 120 捲 120 px，很快移完。
+   - 現況：1 格 100 points（`WHEEL_NOTCH`），停下的減速 400 points/s²，從靜止滾 1 格約 0.75 s 才停。使用者覺得慢的主因是這段拖長的減速。
+   - 改成：整頁與詳細頁的直向滾輪 1 格 120 points。每格在 200 ms 內移完並停下，動畫速度從 0 增加再減小，不超過目標（REQ-UX-068 的曲線規則不變）。連續轉時目標累加，速度連續，不一頓一頓。
+   - 決定 130 的「每格當成 1 次撥動、慢慢停下」對滾輪取消。觸控板雙指與拖曳的撥動慣性（REQ-UX-069）不變。排的橫向滾輪不變。
+   - 真實滾輪 1 格的 deltaY 是 [不確定]。使用者實測後仍覺得不對時，再調整 1 格的量。
+   - sa 改 REQ-UX-068、069 與決定表的「滾輪慣性」。派 design。
+2. DEF-EP-UNRELEASED（12e）：GraphQL `Episode` 節點的 `isAvailable`、`isPlayable` 判斷是否上線；未上線的集另有 `availabilityDateMessaging`（「於M月D日上線」）。沒有日期欄位，只顯示這段文字。
+   - swe 先查 omniplay 現在的集資料請求是 GraphQL 還是 Falcor。是 GraphQL 時，在現有請求加這 2 個欄位與 `availabilityDateMessaging`，不新增請求種類。是 Falcor 時，回報 Needs Clarification，不猜欄位名稱。
+   - 片長的位置改顯示上線日期文字，沒有簡介（12a～12c）。UX-STYLE-DETAIL 剩下的「還沒上線的集」樣式併入本任務，派 design。
+3. UX-MYLIST-NF（16）：`AddToPlaylist` f3ab760d-ce38-413a-b580-f97a5d22f242、`RemoveFromPlaylist` c853d043-209a-48da-9f75-c33b61c1dc88，version 102。variables：`enableEntityCapabilityStates`、`entityId`（`Video:<id>`）、`trackId`。
+   - `trackId` 的來源不確定。用卡片所在排的 trackId（首頁資料有時）。沒有時（詳細頁從搜尋進入等），先查 omniplay 已有的資料中有沒有，沒有就送 null 或省略並寫 [不確定]，由 qa 合併後實測。
+   - 會改帳號資料。swe 不送請求。qa 實測只用原本不在清單的片，做完移除。
+4. 卡片展開的 Netflix 類型（第 3 項）：網頁版展開卡片時送 `DetailModal`，類型來自 `moodTags[].displayName`，分級是 `contentAdvisory.certificationValue`，季數是 `numSeasonsLabel`。有進度的影集卡片改顯示目前集與進度，沒有分級與類型。網頁版沒有介紹文字。
+   - 決定 154 補充第 3 點（不為卡片讀 `detail_more`）改掉：卡片展開時照網頁版讀 `DetailModal`，取代決定 154 的 `details`。快取規則照決定 112。
+   - sa 依觀察改 REQ-UX-004，pm 登錄 UX-HOVERCARD-NF，派 design。
+5. 派工順序（本機 1 個名額，home 的名額給 TD-WIN-TOOLFIX2）：DEF-WHEEL-SLOW → DEF-EP-UNRELEASED → UX-MYLIST-NF → UX-HOVERCARD-NF。

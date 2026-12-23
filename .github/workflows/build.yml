@@ -64,28 +64,3 @@ jobs:
           path: target/release/omniplay.exe
           retention-days: 7
           if-no-files-found: error
-
-  tmp-toolfix:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Python tests (temporary, full history)
-        shell: bash
-        run: |
-          rc=0
-          for t in tools/test_*.py tools/hooks/test_*.py; do
-            echo "=== $t"; python3 -I -B "$t" -v > out.log 2>&1 || rc=1
-            grep -E "^(Ran |OK|FAILED|ERROR:|FAIL:|AssertionError)|skipped|Compat|old_process" out.log || true
-            grep -qE "^FAILED" out.log && cat out.log
-          done
-          exit $rc
-      - name: New tests against the old tools (temporary)
-        shell: bash
-        run: |
-          mkdir ../base && git archive ${{ github.event.pull_request.base.sha }} tools assets | tar -x -C ../base
-          cp tools/test_*.py ../base/tools/ && cd ../base
-          for n in agent_close issue patrol release; do
-            echo "=== $n"; python3 -I -B tools/test_$n.py 2>&1 | grep -E "^(Ran |OK|FAILED|ERROR:|FAIL:)" || true
-          done

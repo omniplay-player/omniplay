@@ -246,6 +246,9 @@ pub struct FakeSource {
     /// My list of each profile (index, 0 without profiles) after its first change (UX-MYLIST):
     /// the items of its `queue` row. In memory only, never written (REQ-CLI-063).
     lists: Mutex<HashMap<usize, Vec<TitleRef>>>,
+    /// Ids whose `DetailModal` the Netflix fake gave (UX-HOVERCARD-NF): the cache of the real
+    /// catalog; the second read logs no request.
+    modals: Mutex<HashSet<String>>,
 }
 
 /// `Row::context` of the my list row (the `queue` row of the home, UX-MYLIST).
@@ -530,7 +533,7 @@ impl FakeSource {
             }
         }
         let billboard = if service == ServiceId::Netflix { Self::billboard(dir, &titles)? } else { None };
-        let mut src = FakeSource { titles, order, rows, profiles, pages, billboard, delay: Duration::ZERO, fail: Vec::new(), t0: Instant::now(), generation: AtomicU64::new(0), service, cache_base: None, lists: Mutex::new(HashMap::new()) };
+        let mut src = FakeSource { titles, order, rows, profiles, pages, billboard, delay: Duration::ZERO, fail: Vec::new(), t0: Instant::now(), generation: AtomicU64::new(0), service, cache_base: None, lists: Mutex::new(HashMap::new()), modals: Mutex::new(HashSet::new()) };
         if dir.join("config.json").exists() {
             let c = read_json(dir, "config.json")?;
             if service == ServiceId::Netflix {
@@ -912,6 +915,37 @@ impl Source for FakeSource {
         Ok(add)
     }
 
+    /// The `DetailModal` of the open card (UX-HOVERCARD-NF), Netflix fake only: one request
+    /// (`[fake] detailmodal id=<id>`), once per title. The entity has the fields the card reads:
+    /// `contentAdvisory.certificationValue`, `numSeasonsLabel`, `displayRuntimeSec`,
+    /// `playbackBadges`; the genres come as `moodTags`. Failure window op: `similars`.
+    fn card_modal(&self, id: &str) -> Res<Option<crate::catalog::DetailModal>> {
+        if self.service != ServiceId::Netflix {
+            return Ok(None);
+        }
+        self.gate("similars")?;
+        if self.modals.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string()) {
+            eprintln!("[fake] detailmodal id={id}");
+        }
+        let Some(t) = self.titles.get(id) else { return Err(CatalogError::Api(format!("no data for video {id}"))) };
+        let d = &t.details;
+        let mut e = serde_json::json!({"__typename": if d.kind == Kind::Show { "Show" } else { "Movie" }});
+        if let Some(m) = &d.maturity {
+            e["contentAdvisory"] = serde_json::json!({"certificationValue": m});
+        }
+        if d.kind == Kind::Show {
+            if let Some(n) = d.season_count {
+                e["numSeasonsLabel"] = serde_json::json!(format!("{n} 季"));
+            }
+        } else if let Some(s) = d.runtime_s {
+            e["displayRuntimeSec"] = serde_json::json!(s);
+        }
+        if d.extra.quality.is_some() {
+            e["playbackBadges"] = serde_json::json!(["HD"]);
+        }
+        Ok(Some(crate::catalog::DetailModal { entity: e, traits: d.extra.genres.clone(), ..Default::default() }))
+    }
+
     /// After the details of title `id` (DEF-TRAILER-NOID, DEF-SIMILAR-IDS), as Netflix: one
     /// `DetailModal` (`[fake] detailmodal id=<id>`; the trailer id and the similar ids), then,
     /// when there are similar ids, one similars request (`[fake] similars id=<id> n=<n>`): each
@@ -922,7 +956,9 @@ impl Source for FakeSource {
     /// (the title group request: no 選集 section, the rest stays).
     fn detail_more(&self, id: &str) -> Res<crate::catalog::DetailMore> {
         self.gate("similars")?;
-        eprintln!("[fake] detailmodal id={id}");
+        if self.modals.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string()) {
+            eprintln!("[fake] detailmodal id={id}");
+        }
         let t = self.titles.get(id);
         let ids: Vec<&String> = t.into_iter().flat_map(|t| &t.similars).collect();
         let list: Vec<Similar> = ids
@@ -1069,6 +1105,10 @@ impl Source for Injected {
         self.gate("similars")?;
         self.inner.detail_more(id)
     }
+    fn card_modal(&self, id: &str) -> Res<Option<crate::catalog::DetailModal>> {
+        self.gate("similars")?;
+        self.inner.card_modal(id)
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1213,6 +1253,9 @@ pub enum Reply {
     /// Whether the title is in my list after the change (UX-MYLIST).
     List(Res<bool>),
     Similars(Res<crate::catalog::DetailMore>),
+    /// What the open card shows of its title (UX-HOVERCARD-NF): the `DetailModal` of Netflix,
+    /// else the details.
+    Card(Res<home::CardMeta>),
 }
 
 /// A finished request: the job, the generation it was sent with, and the result.
@@ -1236,7 +1279,11 @@ pub(crate) fn run_job(src: &dyn Source, job: &Job) -> Reply {
         Job::Current { ids, .. } => Reply::Current(src.current(ids)),
         Job::List { item, add, .. } => Reply::List(src.set_in_list(&item.id, *add)),
         Job::Similars(k) => Reply::Similars(src.detail_more(&k.id)),
-        Job::CardDetails(k) => Reply::Details(src.details(&k.id)),
+        Job::CardDetails(k) => Reply::Card(match src.card_modal(&k.id) {
+            Ok(Some(m)) => Ok(home::CardMeta::from_modal(&m)),
+            Ok(None) => src.details(&k.id).map(|d| home::CardMeta::from_details(&d)),
+            Err(e) => Err(e),
+        }),
     }
 }
 
@@ -1253,7 +1300,7 @@ fn error_reply(job: &Job, e: CatalogError) -> Reply {
         Job::Current { .. } => Reply::Current(Err(e)),
         Job::List { .. } => Reply::List(Err(e)),
         Job::Similars(_) => Reply::Similars(Err(e)),
-        Job::CardDetails(_) => Reply::Details(Err(e)),
+        Job::CardDetails(_) => Reply::Card(Err(e)),
     }
 }
 
@@ -2141,7 +2188,7 @@ impl Model {
             (Job::Page { service, kind }, Reply::Page(r)) => self.page_done(service, kind, r, now),
             (Job::PageRow { service, index, from, .. }, Reply::Row(r)) => self.row_done(service, index, from, r, now),
             (Job::Current { service, ids }, Reply::Current(r)) => self.current_done(service, ids, r, now),
-            (Job::CardDetails(k), Reply::Details(r)) => self.card_details_done(k, r, now),
+            (Job::CardDetails(k), Reply::Card(r)) => self.card_details_done(k, r, now),
             (Job::List { service, item, add }, Reply::List(r)) => self.list_done(service, item, add, r, now),
             (Job::Similars(k), Reply::Similars(mut r)) => {
                 self.collection_done(&k, &mut r, now);
@@ -2532,13 +2579,12 @@ impl Model {
         self.send(Job::CardDetails(k), false);
     }
 
-    fn card_details_done(&mut self, k: TitleKey, r: Res<Details>, now: Instant) {
+    fn card_details_done(&mut self, k: TitleKey, r: Res<home::CardMeta>, now: Instant) {
         let service = k.service.name();
         match r {
-            Ok(d) => {
-                let m = home::CardMeta::from_details(&d);
-                let seasons = m.seasons.map_or("-".to_string(), |n| n.to_string());
-                self.log(now, format!("card details ready service={service} id={} maturity={} seasons={seasons} genres={}", k.id, if m.maturity.is_some() { "yes" } else { "no" }, m.genres.len()));
+            Ok(m) => {
+                let yn = |b: bool| if b { "yes" } else { "no" };
+                self.log(now, format!("card details ready service={service} id={} maturity={} seasons={} hd={} genres={}", k.id, yn(m.maturity.is_some()), yn(m.seasons.is_some()), yn(m.hd), m.genres.len()));
                 self.card_meta.insert(k, Meta::Ready(m));
             }
             Err(CatalogError::NotLoggedIn(_)) => {
@@ -2562,6 +2608,19 @@ impl Model {
             _ => None,
         };
         home::card_line(t.kind, t.runtime_s, meta)
+    }
+
+    /// The text lines of the open card (UX-HOVERCARD-NF, REQ-UX-004 (4)): a title with progress
+    /// (`progress`) shows its episode and progress only, no rating and genres; a show waits for
+    /// its current episode (`Cur::Pending`), so that the lines do not change twice. Else
+    /// `card_facts`.
+    pub fn card_text(&self, service: ServiceId, t: &TitleRef, progress: bool) -> home::CardLine {
+        let waits = t.kind == Kind::Show && matches!(self.cur.get(&key(service, &t.id)), Some(Cur::Pending));
+        if progress || waits {
+            home::card_line(t.kind, t.runtime_s, None)
+        } else {
+            self.card_facts(service, t)
+        }
     }
 
     fn current_done(&mut self, service: ServiceId, ids: Vec<String>, r: Res<Vec<(String, CurrentEp)>>, now: Instant) {
@@ -6503,7 +6562,7 @@ impl App {
             home::CardView {
                 tex: h.item.poster.as_ref().and_then(|img| art.texture(ctx, &key(h.service, &h.item.id), img)),
                 title: h.item.title.clone(),
-                facts: model.card_facts(h.service, &h.item),
+                facts: model.card_text(h.service, &h.item, prog.is_some()),
                 episode: ep.filter(|_| prog.is_some()).map(home::episode_text),
                 episode_pending: h.item.kind == Kind::Show && matches!(model.cur.get(&key(h.service, &h.item.id)), Some(Cur::Pending)),
                 progress: prog.map(|(f, w, t)| (f, home::minutes_text(w, t))),
@@ -6618,7 +6677,7 @@ impl App {
             self.layout("card", format!("[ui] layout card row={} col={} card={} {} {style} focus={focus}", h.row, h.col, r(rect), btns.join(" ")));
             // The first line under the buttons (DEF-HOVERCARD-META): rating, seasons or length,
             // genres. No title.
-            self.layout("card-facts", format!("[ui] card facts id={} text={}", h.item.id, home::card_line_text(&v.facts)));
+            self.layout("card-facts", format!("[ui] card facts id={} text={} genres={}", h.item.id, home::card_line_text(&v.facts), v.facts.genres));
             // The 我的清單 button (UX-MYLIST): its state and the keyboard focus.
             let focus = v.focus.map_or("-", |f| f.name());
             let line = format!("[ui] mylist card id={} button={} focus={focus}", h.item.id, list.map_or("none", |b| b.name()));
@@ -12458,12 +12517,22 @@ mod tests {
         home::card_line_text(&m.card_facts(ServiceId::Netflix, &item))
     }
 
+    /// The second card line (the genres) of `id`.
+    fn card_genres_of(m: &Model, id: &str) -> String {
+        let row = m.home.rows.iter().position(|r| r.row.name == "卡片測試").unwrap();
+        let item = m.home.rows[row].row.items.iter().find(|t| t.id == id).unwrap().clone();
+        m.card_facts(ServiceId::Netflix, &item).genres
+    }
+
     /// Lead decision 154 (A): one `details` per title when its card opens, the second open uses
     /// the cache; shows and movies. Full data, no rating, 4 genres (3 shown). Before the reply
     /// (being read) the card keeps its text. A new home drops the cache.
     #[test]
     fn card_details_once_and_home_clears() {
-        let f = fake();
+        // `details` always fails: the Netflix card reads the `DetailModal`, not the details
+        // (UX-HOVERCARD-NF acceptance 1).
+        let mut f = fake();
+        f.fail = vec![FakeFail { op: "details".into(), from: Duration::ZERO, to: Duration::from_secs(3600) }];
         let (mut m, t) = ready_model(&f);
         m.want_card_details(ServiceId::Netflix, "89302", t);
         assert_eq!(m.card_meta.get(&TitleKey::netflix(89302)), Some(&Meta::Pending));
@@ -12473,16 +12542,20 @@ mod tests {
         m.want_card_details(ServiceId::Netflix, "89302", t);
         assert!(m.out.is_empty(), "cached: no request");
         assert_eq!(card_logs(&m, "card details request service=netflix id=89302"), 1, "{:?}", m.logs);
-        assert_eq!(card_logs(&m, "card details ready service=netflix id=89302 maturity=yes seasons=2 genres=2"), 1, "{:?}", m.logs);
-        assert_eq!(card_line_of(&m, "89302"), "[普遍級]　2 季　測試冒險・測試劇情");
+        assert_eq!(card_logs(&m, "card details ready service=netflix id=89302 maturity=yes seasons=yes hd=no genres=2"), 1, "{:?}", m.logs);
+        assert_eq!(card_line_of(&m, "89302"), "影集　[普遍級]　2 季");
+        assert_eq!(card_genres_of(&m, "89302"), "測試冒險・測試劇情");
         for id in ["89303", "89304", "89305", "89301"] {
             m.want_card_details(ServiceId::Netflix, id, t);
         }
         settle(&mut m, &f, t);
-        assert_eq!(card_line_of(&m, "89303"), "[普遍級]　1 季　測試動作・測試懸疑・測試科幻", "3 genres at most");
-        assert_eq!(card_line_of(&m, "89304"), "[普遍級]　1 小時 40 分鐘　測試喜劇");
-        assert_eq!(card_line_of(&m, "89305"), "1 季", "no rating: left out, no blank");
-        assert_eq!(card_line_of(&m, "89301"), "[普遍級]　1 小時 30 分鐘");
+        assert_eq!(card_line_of(&m, "89303"), "影集　[普遍級]　1 季");
+        assert_eq!(card_genres_of(&m, "89303"), "測試動作・測試懸疑・測試科幻", "3 genres at most");
+        assert_eq!(card_line_of(&m, "89304"), "電影　[普遍級]　1 小時 40 分鐘");
+        assert_eq!(card_genres_of(&m, "89304"), "測試喜劇");
+        assert_eq!(card_line_of(&m, "89305"), "影集　1 季", "no rating: left out, no blank");
+        assert_eq!(card_line_of(&m, "89301"), "電影　[普遍級]　1 小時 30 分鐘");
+        assert_eq!(card_genres_of(&m, "89301"), "", "no genres: no second line");
         assert_eq!(card_logs(&m, "card details request"), 5);
         // No title in the log lines.
         assert!(m.logs.iter().filter(|l| l.contains("card details")).all(|l| !l.contains("卡片測試")));
@@ -12501,7 +12574,7 @@ mod tests {
     fn card_details_failure_and_stale() {
         let mut f = fake();
         let (mut m, t) = ready_model(&f);
-        f.fail = vec![FakeFail { op: "details".into(), from: Duration::ZERO, to: Duration::from_secs(3600) }];
+        f.fail = vec![FakeFail { op: "similars".into(), from: Duration::ZERO, to: Duration::from_secs(3600) }];
         m.want_card_details(ServiceId::Netflix, "89302", t);
         m.want_card_details(ServiceId::Netflix, "89304", t);
         settle(&mut m, &f, t);
@@ -12581,7 +12654,28 @@ mod tests {
         assert_eq!(reads(&app), 1, "{:?}", app.model.out);
         assert_eq!(card_logs(&app.model, "card details request service=netflix id=89303"), 1);
         settle(&mut app.model, &fake(), Instant::now());
-        assert_eq!(card_line_of(&app.model, "89303"), "[普遍級]　1 季　測試動作・測試懸疑・測試科幻");
+        assert_eq!(card_line_of(&app.model, "89303"), "影集　[普遍級]　1 季");
+        assert_eq!(card_genres_of(&app.model, "89303"), "測試動作・測試懸疑・測試科幻");
+    }
+
+    /// UX-HOVERCARD-NF (acceptance 3): a title with progress shows no rating and genres, and a
+    /// show whose current episode is being read shows the text of before; without progress the
+    /// card has the data.
+    #[test]
+    fn card_text_progress_has_no_meta() {
+        let f = fake();
+        let (mut m, t) = ready_model(&f);
+        let row = m.home.rows.iter().position(|r| r.row.name == "卡片測試").unwrap();
+        let show = m.home.rows[row].row.items.iter().find(|t| t.id == "89303").unwrap().clone();
+        m.want_card_details(ServiceId::Netflix, "89303", t);
+        m.want_current(ServiceId::Netflix, vec!["89303".into()], "card", t);
+        assert_eq!(m.card_text(ServiceId::Netflix, &show, false), home::card_line(Kind::Show, None, None), "current episode being read");
+        settle(&mut m, &f, t);
+        let prog = m.card_progress(ServiceId::Netflix, &show, false, true).0.is_some();
+        assert!(prog, "the show has progress");
+        assert_eq!(m.card_text(ServiceId::Netflix, &show, prog), home::card_line(Kind::Show, None, None), "progress: no rating, no genres");
+        let line = m.card_text(ServiceId::Netflix, &show, false);
+        assert_eq!((line.rating.as_deref(), line.genres.as_str()), (Some("普遍級"), "測試動作・測試懸疑・測試科幻"));
     }
 
     /// `Job::Current` runs at once, outside the lanes: none waits for or replaces another.

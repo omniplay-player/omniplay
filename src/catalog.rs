@@ -581,6 +581,9 @@ struct State {
     home_busy: bool,
     rows: HashMap<(String, u32), Cached<Page<TitleRef>>>,
     details: HashMap<u64, Cached<Details>>,
+    /// `DetailModal` as read, for the open card and the details page (UX-HOVERCARD-NF): one
+    /// request per title in `TTL_DETAILS`. Trailers and collection are not in it.
+    modals: HashMap<u64, Cached<DetailModal>>,
     seasons: HashMap<u64, Cached<Vec<Season>>>,
     episodes: HashMap<(u64, u32), Cached<Page<Episode>>>,
     search: HashMap<(String, u32), Cached<Page<TitleRef>>>,
@@ -1415,14 +1418,25 @@ impl Catalog {
     }
 
     /// The GraphQL `DetailModal` of title `id` (DEF-TRAILER-NOID lead decision 138): the request
-    /// the web UI sends first when it opens a details page. Not cached. Logs one line of key names
-    /// (`parse_detail_modal`).
+    /// the web UI sends first when it opens a details page. Cached for `TTL_DETAILS` by title
+    /// (UX-HOVERCARD-NF: the open card and the details page share one request). Logs one line of
+    /// key names (`parse_detail_modal`) when it sends.
     pub fn detail_modal(&self, id: u64) -> Res<DetailModal> {
+        let epoch = {
+            let st = self.lock();
+            if let Some(c) = st.modals.get(&id).filter(|c| self.fresh(c.at, TTL_DETAILS)) {
+                return Ok(c.value.clone());
+            }
+            st.profile_epoch
+        };
         let text = self.persisted("detailmodal", DETAIL_MODAL_OPERATION, &detail_modal_body(id))?;
         let (m, diag) = parse_detail_modal(&text)?;
         (self.log)(&diag);
         (self.log)(&supplementals_diag(&m.entity));
         (self.log)(&right_diag(&m));
+        self.store(epoch, |st, at| {
+            st.modals.insert(id, Cached { at, value: m.clone() });
+        });
         Ok(m)
     }
 
@@ -2458,6 +2472,7 @@ impl Catalog {
         st.pinot = None;
         st.rows.clear();
         st.details.clear();
+        st.modals.clear();
         st.seasons.clear();
         st.episodes.clear();
         st.search.clear();
@@ -2711,6 +2726,10 @@ impl service::Source for Catalog {
     }
     fn detail_more(&self, id: &str) -> Res<DetailMore> {
         Catalog::detail_more(self, source_id(id)?)
+    }
+    /// The open card reads the `DetailModal` only (UX-HOVERCARD-NF); the details page reuses it.
+    fn card_modal(&self, id: &str) -> Res<Option<DetailModal>> {
+        Catalog::detail_modal(self, source_id(id)?).map(Some)
     }
     /// 我的清單 only (UX-NAV-MY). No request.
     fn pages(&self) -> Vec<service::NavPage> {
@@ -4428,8 +4447,9 @@ mod tests {
         assert_eq!((m.trailer_id.as_deref(), m.similars.map(|v| v.len())), (Some("81000001"), Ok(3)));
         assert_eq!(m.modal.map(|x| x.similar_ids), Some(want));
         // No similars: no similars request.
+        // (Another title: the `DetailModal` of the first is cached.)
         n.store(0, Ordering::SeqCst);
-        let m = t.cat.detail_more(83_162_991).unwrap();
+        let m = t.cat.detail_more(83_162_992).unwrap();
         assert_eq!((m.trailer_id.as_deref(), m.similars), (Some("81000001"), Ok(Vec::new())));
         assert_eq!(t.posts(), 3);
         assert!(t.logs.lock().unwrap().iter().any(|l| l == "[catalog] similars not sent: the DetailModal has no similars"));
@@ -4440,6 +4460,43 @@ mod tests {
         let f = fake_gql(|_, _| Ok((500, String::new())), |p| panic!("{p:?}"));
         assert_eq!(f.cat.detail_more(1), Err(CatalogError::Api("detailmodal: GraphQL HTTP 500".into())));
         assert_eq!(f.posts(), 1);
+    }
+
+    /// UX-HOVERCARD-NF (issue #514 AC 1, 5): the open card (`card_modal`) sends one `DetailModal`
+    /// and nothing else; the same title again, and the details page (`detail_more`) after it,
+    /// send no second one. Another title sends its own; a profile switch drops the cache.
+    #[test]
+    fn card_modal_cached_for_details_page() {
+        let sent = Arc::new(Mutex::new(Vec::<String>::new()));
+        let s2 = sent.clone();
+        let t = fake_gql(
+            move |b, _| {
+                s2.lock().unwrap().push(format!("{}:{}", b["operationName"].as_str().unwrap(), b["variables"]["unifiedEntityId"]));
+                match b["operationName"].as_str().unwrap() {
+                    "DetailModal" => Ok((200, detail_modal_answer(Some(json!({"id": 81000001})), 3).to_string())),
+                    _ => Ok((200, similars_answer(false).to_string())),
+                }
+            },
+            |p| panic!("no Falcor request: {p:?}"),
+        );
+        let ops = || sent.lock().unwrap().iter().map(|s| s.split(':').next().unwrap().to_string()).collect::<Vec<_>>();
+        let m = service::Source::card_modal(&t.cat, "83162991").unwrap().unwrap();
+        assert_eq!((ops(), m.similar_ids.len()), (vec!["DetailModal".to_string()], 3));
+        assert_eq!(service::Source::card_modal(&t.cat, "83162991").unwrap().map(|m| m.similar_ids), Some(m.similar_ids.clone()));
+        assert_eq!(ops().len(), 1, "the second open of the same title: no request");
+        let more = service::Source::detail_more(&t.cat, "83162991").unwrap();
+        assert_eq!(ops(), ["DetailModal", "VideoDetailsModalSimilars"], "the details page: no second DetailModal");
+        assert_eq!(more.trailer_id.as_deref(), Some("81000001"));
+        // The cache keeps the modal as read: the details page's trailers and collection are not in it.
+        assert!(service::Source::card_modal(&t.cat, "83162991").unwrap().unwrap().trailers.is_empty());
+        service::Source::card_modal(&t.cat, "83162992").unwrap();
+        assert_eq!(ops().len(), 3, "another title: its own request");
+        assert!(service::Source::card_modal(&t.cat, "x").is_err());
+        // A failed read is not cached.
+        let f = fake_gql(|_, _| Ok((500, String::new())), |p| panic!("{p:?}"));
+        assert!(service::Source::card_modal(&f.cat, "1").is_err());
+        assert!(service::Source::card_modal(&f.cat, "1").is_err());
+        assert_eq!(f.posts(), 2);
     }
 
     /// A `DetailModal` answer with `promoVideo` 82177340 and the `supplementalVideosList` nodes
@@ -4668,10 +4725,11 @@ mod tests {
         let lines: Vec<String> = t.logs.lock().unwrap().iter().filter(|l| l.contains("titlegroup")).cloned().collect();
         assert_eq!(lines, ["[catalog] titlegroup n=7 keys=__typename,latestYear,numSeasonsLabel,title,videoId"]);
         // A show and a movie in no series: no title group request.
-        for a in [detail_modal_group("Show", membership("TITLE")), detail_modal_group("Movie", json!([])), detail_modal_group("Movie", membership("OTHER"))] {
+        for (i, a) in [detail_modal_group("Show", membership("TITLE")), detail_modal_group("Movie", json!([])), detail_modal_group("Movie", membership("OTHER"))].into_iter().enumerate() {
             *answer.lock().unwrap() = a;
             sent.lock().unwrap().clear();
-            let m = t.cat.detail_more(83_162_991).unwrap();
+            // Another title each time: the `DetailModal` of a title is cached.
+            let m = t.cat.detail_more(83_162_992 + i as u64).unwrap();
             let ops: Vec<String> = sent.lock().unwrap().iter().map(|b| b["operationName"].as_str().unwrap().to_string()).collect();
             assert_eq!(ops, ["DetailModal"]);
             assert_eq!(m.modal.unwrap().collection, None);

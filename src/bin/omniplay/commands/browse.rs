@@ -373,6 +373,9 @@ impl Source for DisneyLazy {
     fn detail_more(&self, id: &str) -> Res<cat::DetailMore> {
         self.catalog()?.detail_more(id)
     }
+    fn card_modal(&self, id: &str) -> Res<Option<cat::DetailModal>> {
+        self.catalog()?.card_modal(id)
+    }
     /// `pin` is moved on; when the catalog cannot start, it is dropped (zeroed) here.
     fn switch_profile(&self, id: &str, pin: Option<Secret>) -> Result<(), ProfileError> {
         self.catalog()?.switch_profile(id, pin)
@@ -507,6 +510,10 @@ impl Source for AuthExpired {
     fn detail_more(&self, id: &str) -> Res<cat::DetailMore> {
         self.gate()?;
         self.inner.detail_more(id)
+    }
+    fn card_modal(&self, id: &str) -> Res<Option<cat::DetailModal>> {
+        self.gate()?;
+        self.inner.card_modal(id)
     }
 }
 
@@ -649,6 +656,9 @@ impl Source for NetflixLogin {
     }
     fn detail_more(&self, id: &str) -> Res<cat::DetailMore> {
         Source::detail_more(self.catalog()?.as_ref(), id)
+    }
+    fn card_modal(&self, id: &str) -> Res<Option<cat::DetailModal>> {
+        Source::card_modal(self.catalog()?.as_ref(), id)
     }
     /// UX-NAV-MY: no connect, no request (as `AuthExpired::pages`): the top bar shows 我的清單
     /// also before the first use and while the login is expired.

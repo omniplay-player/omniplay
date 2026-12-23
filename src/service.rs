@@ -324,6 +324,13 @@ pub trait Source: Send + Sync {
     fn detail_more(&self, _id: &str) -> Res<crate::catalog::DetailMore> {
         Ok(crate::catalog::DetailMore { modal: None, trailer_id: None, similars: Ok(Vec::new()) })
     }
+    /// What the open card of title `id` reads (UX-HOVERCARD-NF): the `DetailModal` alone, no
+    /// similars, trailers or title group, cached so that the details page does not send it again.
+    /// None: the service has none (the card then reads `details`, as Disney+). A wrapper of
+    /// another `Source` must pass this on.
+    fn card_modal(&self, _id: &str) -> Res<Option<crate::catalog::DetailModal>> {
+        Ok(None)
+    }
 }
 
 #[cfg(test)]

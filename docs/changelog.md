@@ -2,6 +2,35 @@
 
 各版本的變更紀錄。每一版的段落在出版正式版前由 pm 寫入，格式見 `docs/workflow/release.md`。
 
+## v0.9.0
+
+詳細頁的關閉鍵跟著內容捲動。Netflix 選集卡片的圖片都能顯示。Disney+ 詳細頁顯示目前這一集。
+
+### 詳細頁
+
+- 關閉鍵跟著內容捲動（UX-DETAIL-CLOSE-SCROLL）。
+
+### Netflix
+
+- 選集卡片的 WebP 圖片可以顯示。之前 1 部電影的 7 張卡片中有 3 張沒有圖片（DEF-COLLECTION-IMG）。
+
+### Disney+
+
+- 詳細頁的集名列顯示「第 N 季第 M 集：集名」與這一集的進度（DEF-DSN-EPISODE-ROW）。
+
+### 未驗證的項目
+
+本版沒有實測這些項目，不擋正式版：
+
+- Disney+ 集清單各集的進度（DSN-PROGRESS-READ）。
+
+### 已知問題
+
+- Disney+ 在同一個詳細頁看完目前這一集後，集名列仍是舊的那一集（DEF-EPISODE-ROW-STALE，0.10.0）。
+- Windows 的 `mfplay` 在 SL3000 播放失敗（`0x8004B821`），調查中（X1-WIN-SL3000）。
+- Windows 版播放失敗時程式結束，不在畫面上顯示錯誤（UX-WIN-CDM-ERROR）。
+- Netflix 的季選單仍寫「第 N 季」（UX-DETAIL-WEBTEXT-NF）。
+
 ## v0.8.0
 
 詳細頁上方的大圖加高，鍵盤可以操作整個詳細頁。Disney+ 讀回觀看進度，詳細頁有預告。滾輪慣性中可以點選。第 1 版 Windows 建置。

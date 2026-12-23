@@ -38,3 +38,4 @@
 ## 5. 進度
 
 - 2026-12-23 切線與 rc.1 完成（platform）。
+- 2026-12-23 qa d4218446（`wt/lead-build/qa-rc090.md`）：3 個任務 PASS，都有 rc.1 版本行。DEF-DSN-EPISODE-ROW 的 `found=0` 是預期結果，第 2 節那一條改以「集名列與進度行有值」判定。3 個都 Done，changelog 寫好 v0.9.0 段落，請 platform promote。

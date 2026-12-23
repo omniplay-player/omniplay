@@ -1,6 +1,15 @@
-**版本：** 0.9.0
-**目標任務：** UX-DETAIL-CLOSE-SCROLL DEF-COLLECTION-IMG DEF-DSN-EPISODE-ROW
+**版本：** 0.10.0
+**目標任務：** DEF-EPISODE-ROW-STALE TD-USAGE-DSN-PROGRESS
 **排除：** —
+
+## v0.10.0 範圍
+
+Disney+ 集名列看完後換成下一集，使用說明的 Disney+ 進度。
+
+- DEF-EPISODE-ROW-STALE、TD-USAGE-DSN-PROGRESS（swe-233，#458，1 個 PR）：0.9.0 候補，切線前沒有 review PASS，改 0.10.0 目標任務。
+- 候補：UX-DETAIL-WEBTEXT-NF（0.9.0 候補，沒有派工）、UX-WIN-CDM-ERROR（design-232，#457，優先順序低）。切線前 review PASS 時列入目標任務。不擋切線。
+- X1 線：home 的 T0 → X1-WIN-SL3000 → 重做 X1-WIN-T1E（記到 PlayReady）→ X1-WIN-T3P → X1-windows-play。實測與調查任務不列版本。
+- 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.9.0 promote 再切。
 
 ## v0.9.0 範圍
 
@@ -12,7 +21,7 @@
 - 候補：DEF-EPISODE-ROW-STALE、TD-USAGE-DSN-PROGRESS（PR #456 review 的 N1、N3）。切線前 review PASS 時列入目標任務。不擋切線。
 - X1 線：X1-WIN-T1E（使用者在 winni）→ X1-WIN-T3P → X1-windows-play、X1-windows-ui（條件式，T3-P 可行時）。實測任務不列版本。
 - 條件式任務照 0.6.0 線延續，不擋切線。
-- 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.8.0 promote 再切。v0.8.0 已 promote（2026-12-23），#456 合併後切線。
+- 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.8.0 promote 再切。2026-12-23 #456 合併後切線（main `bda335d7`）。
 
 ## v0.8.0 範圍
 
@@ -87,6 +96,7 @@
 | 0.6.0 | `release/v0.6.0` @ main `ac350aa6` | UX-STYLE-HOME UX-STYLE-PROFILE UX-SMOOTH-SCROLL UX-FLICK-SCROLL DEF-NAVBAR-HIGHLIGHT TD-NF-HOME-PINOT DEF-BACK-SHRINK TD-SUB-TWTERMS-LOG UX-ROW-PREFETCH DEF-NF-PINOT-NOCACHE DEF-NF-PINOT-GATE TD-LOADER-STALE DEF-NF-PINOT-FETCHMORE TD-NF-FETCHMORE-ID DEF-CARD-HOVER-JANK DEF-SEEK-SHRINK DEF-CARD-CLICK-THROUGH NF-AUDIO-PREF DOC-AUDIO-PREF-LIMIT DEF-WHEEL-SMOOTH DEF-WHEEL-INERTIA DEF-DIALOG-SPEED UX-LOADING DEF-PLAY-OPENS-DETAIL DEF-PLAY-DIRECT-EDGES DEF-BILLBOARD-UNAVAILABLE | 正式版 `v0.6.0`（`ac350aa6`，同 v0.6.0-rc.1，2026-12-21），https://github.com/wusung/omniplay/releases/tag/v0.6.0。promote 檢查 26 個任務，都已判定 Done。驗收計畫 `handoff/RC-v0.6.0-pm.md` |
 | 0.7.0 | `release/v0.7.0` @ main `db917099` | UX-CONTEXT-MENU-BROWSE UX-CONTEXT-MENU-PLAYER UX-DETAIL-FILL UX-TRAILER-BTN DEF-BROWSE-SIGTERM DEF-PLAY-SIGTERM-HIDDEN UX-DETAIL-FILL-NF UX-DETAIL-SIMILAR UX-DETAIL-COLLECTION UX-DETAIL-EPROWS UX-FLICK-SNAP DEF-TRAILER-NOID DEF-SIMILAR-IDS UX-DETAIL-COLLECTION-NF DEF-TRAILER-MANIFEST UX-TRAILER-LIST DEF-DETAIL-RIGHTCOL-NF UX-DETAIL-WEBTEXT DEF-PAUSE-EXPIRE | 正式版 `v0.7.0`（`db917099`，同 v0.7.0-rc.1，2026-12-22），https://github.com/wusung/omniplay/releases/tag/v0.7.0。promote 檢查 19 個任務，都已判定 Done。驗收計畫 `handoff/RC-v0.7.0-pm.md` |
 | 0.8.0 | `release/v0.8.0` @ main `9c0ecc6a` | UX-DETAIL-HERO UX-DETAIL-FOCUS UX-DETAIL-KEYNAV DEF-FLING-CLICK DSN-PROGRESS-READ UX-TRAILER-DSN X1-windows-build X1-windows-mfprobe DEF-LEASE-SVC-GUARD | 正式版 `v0.8.0`（`9c0ecc6a`，同 v0.8.0-rc.1，2026-12-23），https://github.com/wusung/omniplay/releases/tag/v0.8.0。promote 檢查 9 個任務，都已判定 Done。驗收計畫 `handoff/RC-v0.8.0-pm.md` |
+| 0.9.0 | `release/v0.9.0` @ main `bda335d7` | UX-DETAIL-CLOSE-SCROLL DEF-COLLECTION-IMG DEF-DSN-EPISODE-ROW | `v0.9.0-rc.1`（2026-12-23，build／test PASS，1127 passed），https://github.com/wusung/omniplay/releases/tag/v0.9.0-rc.1。promote 檢查本列 3 個任務。1 個已 Done，DEF-COLLECTION-IMG、DEF-DSN-EPISODE-ROW 判定保留。驗收計畫 `handoff/RC-v0.9.0-pm.md` |
 
 - promote 條件：rc 的每個任務都有寫明 `**版本：** <rc>` 的 qa 報告，backlog 狀態是 Done 或 Redo，changelog 有該版段落。main 上的 qa 報告不算。
 - promote 順序：`release.py` 要求舊版號線先出正式版。

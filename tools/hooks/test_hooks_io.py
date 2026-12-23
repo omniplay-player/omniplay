@@ -13,8 +13,14 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 
 
 def run(hook, inp, **env):
-    """(stdout JSON or None, stderr) of a hook. No test sends a real prompt: HERDR_BIN_PATH is no file."""
-    e = {**os.environ, "HERDR_BIN_PATH": os.path.join(HERE, "no-such-herdr"), "HERDR_PANE_ID": "?", **env}
+    """(stdout JSON or None, stderr) of a hook. No test sends a real prompt: HERDR_BIN_PATH is no file.
+    The user's own notify setting is hidden: no env var, and a home directory that does not exist."""
+    nohome = os.path.join(HERE, "no-such-home")
+    e = {**os.environ, "HERDR_BIN_PATH": os.path.join(HERE, "no-such-herdr"), "HERDR_PANE_ID": "?",
+         "HOME": nohome, "USERPROFILE": nohome}
+    for name in ("NF_HOOK_NOTIFY_PANE", "PYTHONUTF8", "PYTHONIOENCODING"):
+        e.pop(name, None)
+    e.update(env)
     r = subprocess.run([sys.executable, "-I", "-B", os.path.join(HERE, hook)], env=e, capture_output=True,
                        input=json.dumps(inp, ensure_ascii=False).encode("utf-8"), timeout=60)
     assert r.returncode == 0, r.stderr.decode("utf-8", "replace")
@@ -23,6 +29,71 @@ def run(hook, inp, **env):
 
 
 QUESTION = {"tool_input": {"questions": [{"question": "要用哪一個字幕？", "options": [{"label": "繁體中文"}]}]}}
+
+
+def pane_in(name):
+    with open(os.path.join(HERE, name), encoding="utf-8") as f:
+        d = json.load(f)
+    return d.get("coordinator") or d["pane"]
+
+
+class NotifyTarget(unittest.TestCase):
+    """TD-HOOKS-HOME-NOTIFY: NF_HOOK_NOTIFY_PANE, then ~/.config/omniplay/hooks.json, then the coordinator."""
+
+    def targets(self, config=None, **env):
+        """Run ask_guard and notify with a temporary home holding `config` (bytes; "dir" = a directory).
+        Returns (pane ask_guard sent to, its deny reason, pane notify sent to)."""
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, ".config", "omniplay", "hooks.json")
+            if config == "dir":
+                os.makedirs(path)
+            elif config is not None:
+                os.makedirs(os.path.dirname(path))
+                with open(path, "wb") as f:
+                    f.write(config)
+            env = {"HOME": d, "USERPROFILE": d, "XDG_RUNTIME_DIR": d, "NF_HOOK_DRYRUN": "1", **env}
+            out, err = run("ask_guard.py", QUESTION, **env)
+            self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
+            _, err2 = run("notify.py", {"notification_type": "permission_prompt", "message": "需要權限"}, **env)
+            self.assertIn("要用哪一個字幕？", err)
+            self.assertIn("【卡住】?（?）：需要權限", err2)
+            sent = [e.split("[dryrun] -> ", 1)[1].split(": ", 1)[0] for e in (err, err2)]
+            return sent[0], out["hookSpecificOutput"]["permissionDecisionReason"], sent[1]
+
+    def check(self, pane, *a, **kw):
+        ask, reason, note = self.targets(*a, **kw)
+        self.assertEqual((ask, note), (pane, pane))
+        self.assertIn(f"coordinator（{pane}）", reason)
+
+    def test_env(self):
+        self.check("w9:pE", NF_HOOK_NOTIFY_PANE="w9:pE")
+
+    def test_file(self):
+        self.check("w9:pF", b'{"notify_pane": "w9:pF"}')
+
+    def test_file_with_bom(self):
+        self.check("w9:pB", b'\xef\xbb\xbf{"notify_pane": "w9:pB"}')
+
+    def test_env_over_file(self):
+        self.check("w9:pE", b'{"notify_pane": "w9:pF"}', NF_HOOK_NOTIFY_PANE="w9:pE")
+
+    def test_empty_env_is_unset(self):
+        self.check("w9:pF", b'{"notify_pane": "w9:pF"}', NF_HOOK_NOTIFY_PANE="")
+
+    def test_not_set(self):
+        self.assertEqual(pane_in("coordinator.json"), pane_in("roles.json"))
+        self.check(pane_in("roles.json"))
+
+    def test_bad_file(self):
+        for config in ("dir", b"", b"{", b"\xff\xfe\x00", b"[]", b'"w9:pF"', b"{}", b'{"notify_pane": 5}',
+                       b'{"notify_pane": ""}', b'{"notify_pane": "a\\u0000b"}', b"[" * 100000):
+            with self.subTest(config=config if config == "dir" else config[:40]):
+                self.check(pane_in("roles.json"), config)
+
+    def test_configured_pane_without_herdr(self):
+        out, _ = run("ask_guard.py", QUESTION, NF_HOOK_NOTIFY_PANE="w9:pE")
+        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertIn("通知 coordinator 失敗", out["hookSpecificOutput"]["permissionDecisionReason"])
 
 
 class Hooks(unittest.TestCase):

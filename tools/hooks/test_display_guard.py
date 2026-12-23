@@ -855,5 +855,112 @@ class ExecutedProgramOnlyWindows(Windows):
                       ("lease", "display"))
 
 
+def doc(line, body, quote="'"):
+    return f"{line} <<{quote}EOF{quote}\n{body}\nEOF"
+
+
+class Followup:
+    """TD-HOOK-GUARD-FOLLOWUP (issue #532): the command lines of both test classes below."""
+
+    SINKS = ["cat", "python3 -I tools/issue.py comment 5 --body-file -", "python tools/issue.py pr 5 --body-file=-",
+             "PYTHONUTF8=1 python -X utf8 tools/issue.py comment 5 --role swe --body-file -",
+             "cd /x && gh issue comment 5 -R wusung/omniplay --body-file -",
+             "gh pr create --title 'a (b) > c' --body-file - 2>&1 | tail -3"]
+    PROSE = "see omniplay play 123 and omniplay browse"
+    RUN_LINE = "run omniplay play 123"
+    # the body is written to a file or reaches a program that may run it
+    NOT_INERT = ["cat > t.sh", "cat >> t.sh", "tee t.sh", "cat | tee t.sh", "sh", "bash", "bash -s",
+                 "herdr pane run w1", "ssh host", "cat | sh", "cat | ssh host", "cat | herdr pane run w1",
+                 "gh alias import -", "gh alias set x --shell -"]
+    GH_BLOCKED = ["gh alias set x '!omniplay play 1'", "gh alias set x 'omniplay browse'",
+                  "gh -R wusung/omniplay alias set x '!omniplay play 1'",
+                  "gh extension exec omniplay play 1", "gh ext exec omniplay browse"]
+    GH_ALLOWED = ["gh alias list", "gh alias set co 'pr checkout'", "gh extension list",
+                  "gh issue view 1 -R wusung/omniplay"]
+
+
+class FollowupLinux(Followup, unittest.TestCase):
+    def check(self, cmds, *want):
+        for c in cmds:
+            with self.subTest(cmd=c):
+                self.assertIn(kind(c), want)
+
+    def test_body_file_stdin(self):
+        self.check([doc(s, self.PROSE, q) for s in self.SINKS for q in ("'", "")], "allow")
+        # as cat: a line that starts with the player, and a substitution of an unquoted body
+        self.check([doc(s, "omniplay play 123") for s in self.SINKS], "lease")
+        self.check([doc(s, "run $(omniplay play 1)", "") for s in self.SINKS], "lease")
+        # without --body-file - the script reads nothing as text: as before
+        self.check([doc("python3 tools/issue.py comment 5", self.PROSE),
+                    doc("python3 other.py --body-file -", self.PROSE)], "display")
+
+    def test_gh_alias_and_extension(self):
+        self.check(self.GH_BLOCKED, "lease")
+        self.check([f"{H} {c}" for c in self.GH_BLOCKED], "lease")
+        self.check(self.GH_ALLOWED, "allow")
+
+    def test_write_file_stays_blocked(self):
+        self.check([doc("cat > t.sh", self.PROSE), doc("cat > /tmp/x.md", self.PROSE, "")], "display", "lease")
+        self.check([doc("cat", self.PROSE)], "allow")
+
+    def test_run_line(self):
+        self.check([doc(s, self.RUN_LINE, q) for s in self.SINKS for q in ("'", "")], "allow")
+        self.check([doc(s, self.RUN_LINE) for s in self.NOT_INERT], "lease")
+        self.check([doc("cat", self.RUN_LINE) + "\nsh t.sh", "x=$(" + doc("cat", self.RUN_LINE) + "\n); sh -c \"$x\"",
+                    "(" + doc("cat", self.RUN_LINE) + "\n) | sh", "{ " + doc("cat", self.RUN_LINE) + "\n} > t.sh",
+                    "cat <<'EOF' \\\n> t.sh\n" + self.RUN_LINE + "\nEOF",
+                    'sh -c "' + doc("cat", self.RUN_LINE) + '\n" > t.sh'], "lease")
+
+
+class FollowupWindows(Followup, unittest.TestCase):
+    """Windows: the Bash tool with heredocs, the PowerShell tool with here-strings."""
+
+    setUp = Windows.setUp
+    kind = Windows.kind
+    check = Windows.check
+
+    PS_SINKS = ["gh issue comment 5 -R wusung/omniplay --body-file -",
+                "python tools\\issue.py comment 5 --body-file -",
+                "python -X utf8 C:\\x\\tools\\issue.py pr 5 --body-file -"]
+    PS_NOT_INERT = ["Set-Content t.ps1", "Out-File t.txt", "Tee-Object t.cmd", "sh", "bash", "ssh host",
+                    "herdr pane run w1", "powershell -", "gh alias import -", "gh issue comment 5",
+                    "python other.py --body-file -"]
+
+    @staticmethod
+    def here(body, line):
+        return f"@'\n{body}\n'@ | {line}"
+
+    def test_body_file_stdin(self):
+        self.check([doc(s, self.PROSE) for s in self.SINKS], "allow", ("Bash",))
+        self.check([doc(s, "omniplay play 123") for s in self.SINKS], "lease", ("Bash",))
+        self.check([self.here(self.PROSE, s) for s in self.PS_SINKS], "allow", ("PowerShell",))
+        self.check([self.here(self.PROSE, s) for s in self.PS_NOT_INERT], "lease", ("PowerShell",))
+        # only a pipe sends the text; a further statement is judged as before
+        self.check([self.here(self.PROSE, self.PS_SINKS[0]) + "; .\\omniplay.exe play 1",
+                    self.here(self.PROSE, self.PS_SINKS[0]) + " | sh"], "lease", ("PowerShell",))
+
+    def test_gh_alias_and_extension(self):
+        self.check(self.GH_BLOCKED, "lease")
+        self.check(["gh extensions exec omniplay play 1"], "lease")
+        self.check(self.GH_ALLOWED, "allow")
+
+    def test_powershell_call_by_path(self):
+        for p in ["C:\\x\\target\\release\\omniplay.exe", ".\\omniplay.exe", "'C:\\x y\\omniplay.exe'"]:
+            self.check([f"& {p} browse", f"& {p} play 1"], "lease", ("PowerShell",), idle=4000)
+            self.check([f"& {p} test-play"], "display", ("PowerShell",))
+            self.check([f"& {p} test-play", f"& {p} --version"], "allow", ("PowerShell",), idle=4000)
+
+    def test_write_file_stays_blocked(self):
+        self.check([doc("cat > t.sh", self.PROSE)], "lease", ("PowerShell",))
+        self.check([doc("cat > t.sh", self.PROSE)], "display", ("Bash",))
+        self.check([doc("cat", self.PROSE)], "allow", ("Bash",))
+        self.check([f"@'\n{self.PROSE}\n'@ > t.sh"], "lease", ("PowerShell",))
+
+    def test_run_line(self):
+        self.check([doc(s, self.RUN_LINE) for s in self.SINKS], "allow", ("Bash",))
+        self.check([doc(s, self.RUN_LINE) for s in self.NOT_INERT], "lease", ("Bash",))
+        self.check([self.here(self.RUN_LINE, s) for s in self.PS_SINKS], "allow", ("PowerShell",))
+        self.check([self.here(self.RUN_LINE, s) for s in self.PS_NOT_INERT], "lease", ("PowerShell",))
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

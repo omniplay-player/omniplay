@@ -70,6 +70,7 @@
 | 46 | 網頁版換音軌的當下：有沒有送 `event/1` 以外的請求（例如設定檔偏好的請求）。有的話，記端點與鍵名。和第 45 項同一次播放 | `wt/lead-build/audio-pref-obs-pm.md`（lead，issue #389，2026-12-19） (b) | lead，sa（NF-AUDIO-PREF 的後續；NF-AUDIO-PREF 不等這項） |
 | 47 | 正片的 manifest：有沒有 `recommendedMedia.audioTrackId`。有的話，是不是等於音軌清單的第 1 條（只記「是或否」）。和第 45 項同一次播放 | `wt/lead-build/audio-pref-obs-pm.md`（lead，issue #389，2026-12-19） (c) | lead，sa（NF-AUDIO-PREF 的後續；NF-AUDIO-PREF 不等這項） |
 | 30 | Disney+ 同第 29 項的 (b)、(c)。併入 DSN-OBS-AUD，用第 21 項那次的 Disney+ 租約，不用 Netflix 租約。每部播 10 秒以內，每播完 1 部確認 license 已釋放 | `handoff/USER-AUDIO-DEFAULT.md`（DSN-OBS-AUD、DSN-AUDIO-PREF），結果給 sa、lead |
+| 69 | Q-VTT-TSMAP：Netflix `webvtt-lssdh-ios8` 字幕的 `X-TIMESTAMP-MAP`。用 omniplay（不是網頁版）播 1 部有這種字幕的片 30 秒以內，開字幕，記錄字幕檔的 `X-TIMESTAMP-MAP` 值與字幕出現時間和畫面對話的差（秒）。選已看完或沒看過的集（主要播放會改書籤），記錄播放前後的書籤。播完確認 license 已釋放 | lead 決定 170（2c92ae7a，`wt/lead-build/slots-170-pm.md`，2026-12-24），Q-VTT-TSMAP（REQ-PLAY-053） | pm 判定 Q-VTT-TSMAP；需要偏移時 lead 開修正任務。排在 DEF-EP-UNRELEASED 的 rc 驗收之後的下一次 Netflix 租約 |
 
 ## 預告片（R-UXTRAILER，2026-12-18）
 
@@ -115,4 +116,4 @@
 - TD-NF-HOME-PINOT（PR #351）的 qa 帳號實測和第 18～27 項用同一次 Netflix 租約。
 - 只記版面、欄位名稱與數值。不截服務內容的畫面，不記帳號資料。
 - 觀察腳本在寫入檔案或印出前，就過濾 license 內容的值（例如 manifest 本文的 `common.challenge`、license 請求與回應的本文）。只記鍵名（lead 決定 127 第 3 點，2026-12-19）。
-- 第 1～5、7～9、11～68 項的結果出來前，這些項目對應的程式不改。
+- 第 1～5、7～9、11～69 項的結果出來前，這些項目對應的程式不改。

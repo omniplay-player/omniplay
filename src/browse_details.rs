@@ -209,16 +209,21 @@ pub fn watched(e: &Episode) -> bool {
 /// season. Rule: the service's current episode (`current`, Netflix Falcor `current`) when it is
 /// in the list, else the last episode with a bookmark. When that one is watched, the episode
 /// after it (the next season after the last one). No such episode: the first one. None: no
-/// episodes. The rule is not checked against a real account yet (qa).
+/// episodes. The rule is not checked against a real account yet (qa). An unreleased episode
+/// (REQ-UX-071) is never the pick: a pick on one becomes the last episode that can be played
+/// (it again, from its own bookmark, when it is the watched one before). Nothing can be
+/// played: None.
 pub fn pick_episode(eps: &[Episode], current: Option<&str>) -> Option<EpPick> {
-    if eps.is_empty() {
-        return None;
-    }
+    let last_playable = eps.iter().rposition(|e| !e.unreleased)?;
+    let at = |i: usize| EpPick::At { index: i, resume: resumes(&eps[i]) };
     let found = current.and_then(|c| eps.iter().position(|e| e.id == c)).or_else(|| eps.iter().rposition(|e| e.bookmark_s.is_some_and(|b| b > 0)));
-    let Some(i) = found else { return Some(EpPick::At { index: 0, resume: false }) };
+    let Some(i) = found else { return Some(EpPick::At { index: eps.iter().position(|e| !e.unreleased).unwrap_or(0), resume: false }) };
     let i = if watched(&eps[i]) { i + 1 } else { i };
     Some(match eps.get(i) {
-        Some(e) => EpPick::At { index: i, resume: resumes(e) },
+        Some(e) if e.unreleased => at(last_playable),
+        Some(_) => at(i),
+        // The last episode is watched: the next season, unless the episodes after it are not out.
+        None if last_playable + 1 < eps.len() => at(last_playable),
         None => EpPick::NextSeason,
     })
 }
@@ -234,8 +239,9 @@ fn pick_of(d: &DetailsState, found: Option<EpPick>, auto: bool) -> Option<Pick> 
         EpPick::At { index, resume } => at(index, resume),
         EpPick::NextSeason => match d.seasons.get(d.season + 1) {
             Some(s) => Pick { season: d.season + 1, index: 0, season_no: s.number, number: 1, resume: false, auto },
-            // The last episode of the show is watched: it again, from 0.
-            None => at(d.episodes.len() - 1, false),
+            // The last episode of the show is watched: it again, from 0 (an unreleased one is
+            // not played, REQ-UX-071).
+            None => at(d.episodes.iter().rposition(|e| !e.unreleased).unwrap_or(d.episodes.len() - 1), false),
         },
     })
 }
@@ -1242,7 +1248,10 @@ fn draw_episode(ui: &egui::Ui, r: Rect, e: &Episode, img: Option<egui::TextureId
     };
     draw_still_shade(p, still);
     // Progress (REQ-UX-013): a bookmark and a length; full when watched.
+    let label = e.unreleased_label();
     let bar = match (e.bookmark_s.filter(|&b| b > 0), e.runtime_s.filter(|&r| r > 0)) {
+        // An unreleased episode has no progress bar (REQ-UX-071).
+        _ if label.is_some() => false,
         (Some(b), Some(rt)) => {
             let f = if watched(e) { 1.0 } else { (b as f32 / rt as f32).clamp(0.0, 1.0) };
             let track = Rect::from_min_size(Pos2::new(still.left(), still.bottom() - EP_BAR_H), Vec2::new(still.width(), EP_BAR_H));
@@ -1258,14 +1267,16 @@ fn draw_episode(ui: &egui::Ui, r: Rect, e: &Episode, img: Option<egui::TextureId
     let tx = still.right() + EP_TEXT_GAP;
     let right = r.right() - EP_TEXT_RIGHT;
     let top = r.top() + EP_TITLE_TOP;
-    let len = e.runtime_s.map_or(String::new(), |s| format!("{} 分鐘", s.div_ceil(60)));
+    // An unreleased episode (REQ-UX-071): the text of the service, or 即將上線, where the length
+    // is, in its size and colour; no synopsis. The line is drawn as the others (not dimmed).
+    let len = label.clone().unwrap_or_else(|| e.runtime_s.map_or(String::new(), |s| format!("{} 分鐘", s.div_ceil(60))));
     let lg = p.layout_no_wrap(len, FontId::proportional(FONT_EP_LEN), Color32::WHITE);
     p.galley(Pos2::new(right - lg.size().x, top), lg.clone(), Color32::WHITE);
     let mut tj = egui::text::LayoutJob::simple_singleline(e.title.clone(), FontId::proportional(FONT_EP_TITLE), Color32::WHITE);
     tj.wrap = egui::text::TextWrapping::truncate_at_width((right - lg.size().x - 12.0 - tx).max(40.0));
     let tg = ui.fonts_mut(|f| f.layout_job(tj));
     p.galley(Pos2::new(tx, top), tg, Color32::WHITE);
-    if let Some(syn) = e.synopsis.as_deref().filter(|s| !s.is_empty()) {
+    if let Some(syn) = e.synopsis.as_deref().filter(|s| !s.is_empty()).filter(|_| label.is_none()) {
         let mut sj = egui::text::LayoutJob::default();
         sj.append(syn, 0.0, egui::TextFormat { font_id: FontId::proportional(FONT_EP_SYNOPSIS), color: EP_SUB, line_height: Some(EP_SYNOPSIS_LINE), ..Default::default() });
         sj.wrap.max_width = (right - tx).max(80.0);
@@ -1661,7 +1672,9 @@ fn content(ui: &mut egui::Ui, panel: Rect, top: f32, pg: &Page, tex: &mut dyn Fn
                     hit = Some(Hit::Episode(i));
                 }
                 // The right-click menu of the episode (REQ-UX-075); not a click.
+                // An unreleased episode has no menu (REQ-UX-075 (3)).
                 if resp.secondary_clicked()
+                    && !e.unreleased
                     && let Some(p) = resp.interact_pointer_pos()
                 {
                     drag.right = Some((i, p));
@@ -1669,7 +1682,9 @@ fn content(ui: &mut egui::Ui, panel: Rect, top: f32, pg: &Page, tex: &mut dyn Fn
                 // The keyboard focus is in the list: not on 我的清單 or another part of the page.
                 let focused = i == d.ep_focus && !d.list_focus && d.row_focus();
                 if focused {
-                    drag.focus = Some((i, r.intersect(panel)));
+                    if !e.unreleased {
+                        drag.focus = Some((i, r.intersect(panel)));
+                    }
                     rings.push(FocusRing { element: "episode", outer: r, radius: Some(RADIUS_EP) });
                 }
                 let key = TitleKey::new(d.key.service, e.id.clone());
@@ -1931,7 +1946,7 @@ mod tests {
     }
 
     fn ep(id: &str, bookmark: Option<u32>) -> Episode {
-        Episode { id: id.into(), season: 1, number: 1, title: String::new(), runtime_s: Some(2700), bookmark_s: bookmark, credits_offset_s: Some(2580), intro_s: None, still: None, synopsis: None }
+        Episode { id: id.into(), season: 1, number: 1, title: String::new(), runtime_s: Some(2700), bookmark_s: bookmark, credits_offset_s: Some(2580), intro_s: None, still: None, synopsis: None, unreleased: false, avail_text: None }
     }
 
     /// The test title `id` of `titles-ux-details.json`, found by search.
@@ -3482,6 +3497,94 @@ mod tests {
         }
         // No ring: the field says so.
         assert_eq!(ring_text(&[]), "ring_at=- ring=-");
+    }
+
+    // ---- DEF-EP-UNRELEASED (REQ-UX-071): the episodes that are not out ----
+
+    /// The episodes with an availability state: 1 and 2 can be played, 3 is not out.
+    fn eps_with_unreleased(n_out: usize, n: usize) -> Vec<Episode> {
+        (0..n).map(|i| Episode { id: (i + 1).to_string(), number: i as u32 + 1, unreleased: i >= n_out, ..ep("", None) }).collect()
+    }
+
+    /// REQ-UX-071: the play button never picks an episode that is not out: a pick on one becomes the
+    /// last episode that can be played; the watched last episode before them is that one again.
+    #[test]
+    fn pick_skips_unreleased() {
+        let mut eps = eps_with_unreleased(4, 6);
+        // The bookmark is on episode 5 (not out): the last one that can be played, 4, from 0.
+        eps[4].bookmark_s = Some(300);
+        assert_eq!(pick_episode(&eps, None), Some(EpPick::At { index: 3, resume: false }));
+        // The service's current episode is 5: the same.
+        assert_eq!(pick_episode(&eps, Some("5")), Some(EpPick::At { index: 3, resume: false }));
+        // Episode 4 is started: it resumes.
+        eps[3].bookmark_s = Some(600);
+        eps[4].bookmark_s = None;
+        assert_eq!(pick_episode(&eps, None), Some(EpPick::At { index: 3, resume: true }));
+        // Episode 4 is watched (the next one is not out): 4 again, from 0, not the next season.
+        eps[3].bookmark_s = Some(2650);
+        assert_eq!(pick_episode(&eps, None), Some(EpPick::At { index: 3, resume: false }));
+        // All out and the last watched: the next season, as before.
+        let mut all = eps_with_unreleased(3, 3);
+        all[2].bookmark_s = Some(2650);
+        assert_eq!(pick_episode(&all, None), Some(EpPick::NextSeason));
+        // No bookmark: the first one. All not out: no pick.
+        assert_eq!(pick_episode(&eps_with_unreleased(2, 4), None), Some(EpPick::At { index: 0, resume: false }));
+        assert_eq!(pick_episode(&eps_with_unreleased(0, 3), None), None);
+    }
+
+    /// REQ-UX-071 (1), (2), (3), (6) with `titles-ux-unreleased.json`: 6 episodes, 5 and 6 not
+    /// out; the log of the season; a click or Enter on them plays nothing and logs; the play
+    /// button's episode is 4; the right-click menu is not for them (`draw` in the browse test).
+    #[test]
+    fn unreleased_episodes_page() {
+        let f = fake();
+        let (mut m, t) = ready(&f, ServiceId::Netflix);
+        let item = f.search("未上線測試", 0).unwrap().items.into_iter().find(|x| x.id == "89951").unwrap();
+        m.open_details(ServiceId::Netflix, item, t);
+        settle(&mut m, &f, t);
+        let d = m.details.as_ref().unwrap();
+        assert_eq!(d.episodes.len(), 6, "all listed, in order");
+        assert_eq!(d.episodes.iter().map(|e| e.unreleased).collect::<Vec<_>>(), [false, false, false, false, true, true]);
+        assert_eq!(d.episodes[4].unreleased_label().as_deref(), Some("於 12 月 31 日上線"));
+        assert_eq!(d.episodes[5].unreleased_label().as_deref(), Some("即將上線"));
+        assert!(m.logs.iter().any(|l| l.ends_with("episodes season=89961 unavailable=2")), "{:?}", m.logs);
+        // (3) The progress is on episode 5: the play button's episode is 4.
+        assert_eq!(d.pick.map(|p| (p.index, p.number)), Some((3, 4)));
+        assert_eq!(button(d), ("播放".to_string(), true));
+        // (2) Click on 5, Enter on 6.
+        let before = m.logs.len();
+        m.request_play(Some(4), t);
+        m.details.as_mut().unwrap().ep_focus = 5;
+        m.request_play(None, t);
+        assert_eq!(m.play, None);
+        let lines: Vec<&String> = m.logs[before..].iter().collect();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].ends_with("episode unavailable id=89950105") && lines[1].ends_with("episode unavailable id=89950106"), "{lines:?}");
+        assert!(!m.logs.iter().any(|l| l.contains("play request")));
+        // The play button plays 4.
+        m.request_play(Some(3), t);
+        assert_eq!(m.play.take().map(|r| r.id.id), Some("89950104".to_string()));
+        // (4) On the playing screen: episode 4's next episode is not out: no next, the panel marks 5, 6.
+        let req = crate::browse::PlayReq { id: TitleKey::new(ServiceId::Netflix, "89950104"), title: m.details.as_ref().unwrap().key.clone(), trailer: false };
+        let e = m.play_episodes(&req, 0).unwrap();
+        assert_eq!((e.current, e.next_season.clone(), e.next()), (3, None, None));
+        assert_eq!(e.list[4].unreleased.as_deref(), Some("於 12 月 31 日上線"));
+        assert_eq!(e.list[3].unreleased, None);
+    }
+
+    /// REQ-UX-071 (6): a season without availability fields: nothing is out of reach, `unavailable=0`.
+    #[test]
+    fn no_availability_fields_all_playable() {
+        let f = fake();
+        let (mut m, t) = ready(&f, ServiceId::Netflix);
+        m.open_details(ServiceId::Netflix, test_title_any(&f, "接力測試"), t);
+        settle(&mut m, &f, t);
+        assert!(m.details.as_ref().unwrap().episodes.iter().all(|e| !e.unreleased));
+        assert!(m.logs.iter().any(|l| l.ends_with("unavailable=0")), "{:?}", m.logs);
+    }
+
+    fn test_title_any(f: &FakeSource, term: &str) -> TitleRef {
+        f.search(term, 0).unwrap().items.into_iter().next().unwrap()
     }
 
     // ---- UX-DETAIL-KEYNAV (REQ-UX-085): the cards and the season list with the keyboard ----

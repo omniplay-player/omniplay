@@ -13,17 +13,22 @@
 //! - `browse --fake` playback (X1-WIN-PLAY-TEST): `mfbrowse` plays the test content with
 //!   `mfplay` in a window of its own.
 //! - Netflix probe (X1-WIN-T3P-PROBE, REQ-XPL-033): `nfprobe` (portable) and `mfnetflix`.
+//! - Netflix playback of `browse` (X1-windows-play, REQ-XPL-034): `nfsession` (portable: what
+//!   a playback holds and how it ends) and `mfcontent` (Windows only).
 
 use super::Env;
 
 #[cfg(windows)]
 pub mod mfbrowse;
+#[cfg(windows)]
+pub mod mfcontent;
 pub mod mfdash;
 #[cfg(windows)]
 pub mod mfnetflix;
 #[cfg(windows)]
 pub mod mfplay;
 pub mod nfprobe;
+pub mod nfsession;
 use std::path::{Path, PathBuf};
 
 fn var(get: Env, k: &str) -> Option<PathBuf> {
@@ -84,7 +89,7 @@ pub fn no_cdm() -> ! {
 /// The line for a command the Windows build does not run.
 pub const NOT_SUPPORTED: &str = "此平台不支援";
 
-/// Command gate of the Windows build until X1-windows-play (REQ-XPL-025): the other commands
+/// Command gate of the Windows build (REQ-XPL-025): the other commands
 /// send requests to the services with the Linux client identity, which would claim another
 /// operating system. `args`: the arguments main dispatches, after `subs_twterms::init` took
 /// its options. Only the command name counts here:
@@ -92,19 +97,14 @@ pub const NOT_SUPPORTED: &str = "此平台不支援";
 ///   (`browse`), `test-*` except `test-poster` (it downloads any URL, not needed on Windows),
 ///   `mfprobe` (the Microsoft PlayReady test server, REQ-XPL-031; `--netflix` asks Netflix as
 ///   Edge on Windows, REQ-XPL-033).
-/// - `browse` runs only in fake data mode: [`browse_supported`] after its options are parsed.
+/// - `browse` with the real account says Edge on Windows (`msl::Client::windows_edge`) and
+///   has Netflix only.
 pub fn supported(args: &[String]) -> bool {
     match args.first().map(String::as_str) {
         None | Some("--version" | "--help" | "-h" | "help" | "browse" | "mfprobe") => true,
         Some("test-poster") => false,
         Some(c) => c.starts_with("test-") || c.starts_with('-'),
     }
-}
-
-/// Browse gate of the Windows build: only fake data mode (REQ-XPL-025). `fake`: the `--fake`
-/// directory as `browse` parsed it, so an option value that reads `--fake` does not count.
-pub fn browse_supported(fake: Option<&Path>) -> bool {
-    fake.is_some()
 }
 
 /// CJK font files in `%WINDIR%\Fonts`, in order: regular file, its face index, bold file.
@@ -270,7 +270,7 @@ mod tests {
             &["help"],
             &["browse", "--fake", r"tests\fixtures\browse"],
             &["--fake", r"tests\fixtures\browse"],
-            // `browse` and no command pass here; `browse_supported` decides after the parse.
+            // With the real account: Netflix only, as Edge on Windows.
             &["browse"],
             &[],
             &["test-play", "20"],
@@ -280,12 +280,6 @@ mod tests {
         ] {
             assert!(supported(&args(a)), "{a:?}");
         }
-    }
-
-    #[test]
-    fn browse_only_fake() {
-        assert!(browse_supported(Some(Path::new(r"tests\fixtures\browse"))));
-        assert!(!browse_supported(None));
     }
 
     /// A temporary font directory with `files`: each one only a collection header with
@@ -345,7 +339,6 @@ mod tests {
 
     #[test]
     fn service_commands_not_supported() {
-        // `browse` without `--fake`: `browse_supported` (commands/browse.rs `windows_gate_*`).
         for a in [
             &["login", "netflix"][..],
             &["play", "80000000"],

@@ -604,6 +604,8 @@ pub(super) struct Player {
     ended: bool,
     /// Window style and rectangle from before full screen.
     windowed: Option<(isize, RECT)>,
+    /// The position to start at, set once the engine has the metadata.
+    start_at: Option<f64>,
     // Kept alive for the engine.
     _keys: IMFMediaKeys2,
     _manager: IMFDXGIDeviceManager,
@@ -699,6 +701,7 @@ impl Player {
             eos: false,
             ended: false,
             windowed: None,
+            start_at: None,
             _keys: keys,
             _manager: manager,
         })
@@ -755,8 +758,10 @@ impl Player {
             Ok(Ev::License(r)) => out = Out::License(r),
             Ok(Ev::KeyStatus) => eprintln!("[mfplay] key status changed"),
             Ok(Ev::KeyError(code, sys)) => {
-                eprintln!("{}", mfdash::line_license_error(&format!("{}/{}", code, mfdash::hresult_code(sys as i32))));
-                bail!("key error");
+                let code = format!("{}/{}", code, mfdash::hresult_code(sys as i32));
+                eprintln!("{}", mfdash::line_license_error(&code));
+                // The HRESULT tells a lost hardware context (`nfsession::hardware_reset`).
+                bail!("key error code={}", mfdash::hresult_code(sys as i32));
             }
             Ok(Ev::Encrypted(n)) => eprintln!("[mfplay] encrypted init data len={n}"),
             Ok(Ev::SourceOpen) => self.source_open()?,
@@ -817,6 +822,10 @@ impl Player {
                 Ok(h) => self.comp.show(h)?,
                 Err(e) => eprintln!("[mfplay] no swapchain yet code={}", mfdash::hresult_code(e.code().0)),
             }
+        }
+        if e == MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA && let Some(t) = self.start_at.take() {
+            // SAFETY: a plain call on the live engine.
+            unsafe { self.engine.SetCurrentTime(t) }.map_err(|e| hr("SetCurrentTime", e))?;
         }
         if e == MF_MEDIA_ENGINE_EVENT_PLAYING && self.playing_since.is_none() {
             eprintln!("[mfplay] playing");
@@ -888,6 +897,11 @@ impl Player {
             let _ = tx.send(Ev::License(r));
         });
         Ok(())
+    }
+
+    /// Start at `t` seconds: call before the first segments, then push those from `t` on.
+    pub(super) fn start_at(&mut self, t: f64) {
+        self.start_at = (t > 0.0).then_some(t);
     }
 
     pub(super) fn hwnd(&self) -> HWND {

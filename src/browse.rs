@@ -1630,11 +1630,15 @@ pub struct DetailsState {
     pub pick: Option<details::Pick>,
     /// The page may still switch once to the season of the pick (`settle_pick`).
     pub auto_season: bool,
-    /// The show's current episode as the page found it (DEF-DSN-EPISODE-ROW): the episode of
-    /// `Details::current_episode` in the loaded episodes, kept when the season changes
-    /// (`settle_pick`). The left column and the progress line use it when the card cache has
-    /// none (Disney+ has no `Source::current`). Never logged.
+    /// The show's current episode as the page found it (DEF-DSN-EPISODE-ROW): the play button's
+    /// episode when it comes from `Details::current_episode` (that episode, or the one after it
+    /// when it is watched, DEF-EPISODE-ROW-STALE), kept when the season changes; cleared when
+    /// the details have no current episode (`settle_pick`). The left column and the progress
+    /// line use it when the card cache has none (Disney+ has no `Source::current`). Never logged.
     pub own_current: Option<CurrentEp>,
+    /// The last episode of the current episode's season is watched (DEF-EPISODE-ROW-STALE): the
+    /// pick of this season index becomes `own_current` when its episodes are loaded.
+    pub own_next: Option<usize>,
     /// The keyboard focus is on the 我的清單 button (`Tab`, UX-MYLIST): `Enter` presses it.
     pub list_focus: bool,
     /// The keyboard focus is on the trailer item (`Tab`, UX-TRAILER-BTN): `Enter` plays it.
@@ -3376,6 +3380,7 @@ impl Model {
             pick: None,
             auto_season: true,
             own_current: None,
+            own_next: None,
             list_focus: false,
             trailer_focus: false,
             direct,

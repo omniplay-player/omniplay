@@ -1297,7 +1297,7 @@ tools/headless.sh ./target/release/omniplay browse --fake "$d"
   4. 沒有任何進度時，用第 1 季第 1 集。
 - 要播的集在其他季時，詳細頁開啟後自動切換到那一季。
 - 開啟詳細頁時，選集的焦點在要播的集。按 `Enter` 播放焦點所在的集。
-- 沒有進度資料的服務（Disney+），播放鍵照「沒有進度」顯示。
+- Disney+ 用服務的 `userState` 進度選集，規則和上面相同。詳細頁的左欄與進度行顯示要播的集。
 - log：記錄 `play pick season=<季> episode=<集> id=<集的 id> resume=<true|false>`。
 - Netflix 的「目前這一集」用目錄的 `current` 資料。這個規則還沒有用真實帳號確認。
 

@@ -725,12 +725,13 @@ id 清單不是空的時，送 1 個 shakti `pathEvaluator` 請求（1.4 節格�
 
 | 項目 | 值 |
 |---|---|
-| 方法與網址 | `GET https://www.netflix.com/api/shakti/mre/profiles/switch` |
+| 方法與網址 | `GET https://www.netflix.com/nq/website/memberapi/release/profiles/switch` |
 | 查詢參數 | `switchProfileGuid=<guid>`、`_=<現在時間，Unix 毫秒>`、`authURL=<authURL>` |
 | header | `Accept: */*`、`x-netflix.nq.stack: prod`、`x-netflix.request.client.user.guid: <切換前的設定檔 guid>`、cookie |
 | 本文 | 無 |
 
-- 網址用 `www.netflix.com`，不用 1.2 節的 `memberapi` 字首。
+- 網址用 `www.netflix.com`，路徑是 `/nq/website/memberapi/release/profiles/switch`。
+- 2026-12-23 qa NF-OBS-PROFSW：舊路徑 `/api/shakti/mre/profiles/switch` 回 404。新路徑參數照舊，沒有本文，回 200。`reactContext` 仍有 `authURL`。
 - header 的 guid 是切換前的值。參考實作在切換成功後才更新目前設定檔（`nfsession/nfsession_ops.py:130`）。
 
 回應：

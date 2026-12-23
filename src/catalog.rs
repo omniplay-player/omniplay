@@ -43,7 +43,7 @@ const EPISODE_FIELDS: [&str; 6] = ["title", "summary", "runtime", "bookmarkPosit
 const POSTER: (&str, u32, u32) = ("_665x375", 665, 375);
 const BACKDROP: (&str, u32, u32) = ("_1920x1080", 1920, 1080);
 /// Profile switch (docs/catalog/api.md 2.8.2). On www.netflix.com, not the `memberapi` prefix.
-const PROFILE_SWITCH_URL: &str = "https://www.netflix.com/api/shakti/mre/profiles/switch";
+const PROFILE_SWITCH_URL: &str = "https://www.netflix.com/nq/website/memberapi/release/profiles/switch";
 /// Profile PIN check (docs/catalog/api.md 2.8.4).
 const PROFILE_LOCK_URL: &str = "https://www.netflix.com/api/shakti/mre/profileLock";
 const QUERY: &str = "drmSystem=widevine&falcor_server=0.1.0&withSize=false&materialize=false\
@@ -5784,6 +5784,12 @@ mod tests {
         assert_eq!(r.len(), before + 1, "only the switch request (no PIN check)");
         assert_eq!(sw.method, "GET");
         assert!(sw.url.starts_with(&format!("{PROFILE_SWITCH_URL}?switchProfileGuid={}&_=", PRF[1])), "{}", sw.url);
+        assert!(
+            sw.url.starts_with("https://www.netflix.com/nq/website/memberapi/release/profiles/switch?switchProfileGuid="),
+            "{}",
+            sw.url
+        );
+        assert!(!sw.url.contains("/api/shakti/"), "{}", sw.url);
         assert!(sw.url.ends_with(&format!("&authURL={}", form_encode(&auth_of(PRF[0])))));
         assert_eq!(sw.guid(), PRF[0], "the guid header is the profile before the switch");
         assert_eq!(sw.header("x-netflix.nq.stack"), Some("prod"));

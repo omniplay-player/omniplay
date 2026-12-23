@@ -5,7 +5,7 @@ import json
 import sys
 import os as _os
 sys.path.insert(0, _os.path.dirname(_os.path.realpath(__file__)))
-from common import read_input, is_coordinator, who, notify_coordinator
+from common import read_input, is_coordinator, who, notify_coordinator, notify_pane
 
 ROLES = json.loads(open(_os.path.join(_os.path.dirname(_os.path.realpath(__file__)), "roles.json"), encoding="utf-8").read())
 
@@ -19,7 +19,7 @@ for q in qs:
     opts = " / ".join(o.get("label", "") for o in q.get("options", []))
     lines.append(f"{q.get('question', '')}（選項：{opts}）")
 sent = notify_coordinator(f"【上報使用者】{name}（{pane}）想問使用者：" + "；".join(lines))
-routed = (f"這個問題已經轉給 coordinator（{ROLES['coordinator']}），由 coordinator 問使用者後回覆你。" if sent
+routed = (f"這個問題已經轉給 coordinator（{notify_pane()}），由 coordinator 問使用者後回覆你。" if sent
           else "通知 coordinator 失敗，問題還沒有轉出，請照下面的方式寫下來。")
 reason = (
     f"依 AGENTS.md，agent 不直接問使用者。{routed}"

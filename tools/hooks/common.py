@@ -47,8 +47,28 @@ def herdr():
     return os.environ.get("HERDR_BIN_PATH") or "herdr"
 
 
+def notify_pane():
+    """The pane that ask_guard and notify prompt. The first one that is set wins:
+    1. env var NF_HOOK_NOTIFY_PANE
+    2. "notify_pane" in ~/.config/omniplay/hooks.json (%USERPROFILE% on Windows), e.g. {"notify_pane": "w3:pA"}
+    3. "pane" in coordinator.json (the coordinator of roles.json)
+    A missing, unreadable or malformed file, or a value that cannot be a pane id, counts as not set."""
+    pane = os.environ.get("NF_HOOK_NOTIFY_PANE")
+    if pane:
+        return pane
+    try:
+        path = Path.home() / ".config" / "omniplay" / "hooks.json"
+        if path.is_file():
+            pane = json.loads(path.read_text(encoding="utf-8-sig"))["notify_pane"]
+            if isinstance(pane, str) and pane and pane.isprintable():
+                return pane
+    except Exception:
+        pass  # the hook's deny must not depend on this file
+    return CONFIG["pane"]
+
+
 def notify_coordinator(text, key=None, every=300):
-    """Prompt the coordinator pane. `key` rate-limits repeats to one per `every` seconds.
+    """Prompt the coordinator pane, or the one set instead of it (notify_pane). `key` rate-limits repeats to one per `every` seconds.
     False: not sent (rate limit, or herdr failed: the caller's own decision must still happen)."""
     if key:
         try:
@@ -59,7 +79,7 @@ def notify_coordinator(text, key=None, every=300):
             f.touch()
         except OSError:
             pass  # no rate limit
-    return prompt(CONFIG["pane"], text)
+    return prompt(notify_pane(), text)
 
 
 def prompt(pane, text):

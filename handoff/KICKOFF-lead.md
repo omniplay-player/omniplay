@@ -2891,3 +2891,23 @@ design-239 查到：卡片展開時讀的是 `current` 節點（決定 112），
 4. REQ-UX-004 的請求數量要改成「每部片展開時多 1 次 `details`，同一部片只讀 1 次」，交給 sa。
 5. 範圍：`src/browse.rs` 可以新增 1 種卡片用的工作，或讓 `Job::Details` 不換掉詳細頁，由 design 選。`src/catalog.rs` 的請求內容不改。
 6. 季數的文字照 REQ-UX-004 的驗收（「N 季」）。
+
+## 155. home 的 Windows 工具與 CI 後續（2026-12-23）
+
+起因：使用者指示 home 恢復開工，Windows app 留在 home 開發（peer 轉達）。win-lead 的調查 TD-WIN-TOOLTESTS（#474）、TD-WIN-CI（#475）、TD-WIN-DRMAUDIT（#476）已回報，等 lead 決定。
+
+1. TD-AGENTTAB-CP950（PR #493）與 TD-HOOKS-HOME-NOTIFY（PR #495）在 home review PASS，CI linux、windows 都通過。交 platform 合併，請 pm 列為 0.13.0 目標任務。
+2. 新任務 TD-WIN-CI-IMPL（home，1 個名額）：照 #475 的草稿改 workflow。
+   - linux job 加跑全部 `tools/test_*.py`。
+   - windows job 加跑 Python 測試與 `cargo test`。`test_release.py` 在 workflow 排除，因為出版只在 Linux 做。
+   - 其他在 Windows 失敗的 Python 測試，先在 workflow 排除，並在 PR 列出排除清單。TD-WIN-TOOLFIX 修好後拿掉。
+   - windows job 仍不擋合併（決定 153 第 3 點），等排除清單清空後再決定。
+3. 新任務 TD-WIN-TOOLFIX（home，排在 TD-WIN-CI-IMPL 之後）：#474 建議的第 1、2、4、6 項。
+   - 第 5 項：`release.py` 在 Windows 直接 `RELEASE FAIL`，訊息寫「出版只在 Linux 做」。
+   - 第 3 項（nflease）：TD-NFLEASE-WIN（#473）已合併。swe 先在目前的 main 重跑 `test_nflease.py`，只修還失敗的部分。
+   - `ca562c4`、`f318ced` 的相容性測試在決定 116 改寫歷史後失效。改用改寫後對應的 commit，找不到就移除，在 PR 說明。
+4. TD-WIN-DRMAUDIT（#476）：
+   - 建議 2 交給 sa：REQ-XPL-032 改成「只拆 PlayReady 的外層封包取 challenge 與 HTTP 標頭，不解析 challenge 與 license 本體」。
+   - 建議 1 併入 X1-WIN-T3P 的 qa 步驟：播測試內容時記 `Get-Process mfpmp` 的結果，並截 1 張播放器視窗的圖（不截桌面）。
+   - `mfdash.rs:441` 的錯誤帶原始位元組：併入 TD-WIN-TOOLFIX 不適合（不是工具），先不做，T3-P 前由 lead 再看。
+5. X1-WIN-T1E：Console 觀察程式與改 Edge 旗標都要使用者同意。同意前 T1-E 不往下做。

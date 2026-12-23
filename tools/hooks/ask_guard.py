@@ -6,8 +6,10 @@ import sys
 import os as _os
 sys.path.insert(0, _os.path.dirname(_os.path.realpath(__file__)))
 from common import read_input, is_coordinator, who, notify_coordinator, notify_pane
+from notify_roles import override
 
 ROLES = json.loads(open(_os.path.join(_os.path.dirname(_os.path.realpath(__file__)), "roles.json"), encoding="utf-8").read())
+ROLES = override(ROLES)  # only for the panes named in the message
 
 inp = read_input()
 if is_coordinator(inp):

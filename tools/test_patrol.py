@@ -3,8 +3,13 @@
 or ps, and changes no file.
 
   python3 -I tools/test_patrol.py"""
+import contextlib
 import importlib.util
+import io
+import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -224,6 +229,37 @@ class Lease(unittest.TestCase):
         self.assertEqual([l.split(":")[0] for l in patrol.lease_alerts(status)],
                          ["LEASE UNRELEASED", "LEASE disney holder", "LEASE disney UNRELEASED", "LEASE trial BLOCKED",
                           "LEASE trial UNRELEASED", "LEASE disney trial BLOCKED", "LEASE disney trial UNRELEASED"])
+
+
+class Windows(unittest.TestCase):
+    """TD-WIN-TOOLFIX2: main() runs to the end without ps, /proc and os.getuid. herdr, gh and the other
+    tools are faked; nothing is sent."""
+
+    def test_main_on_windows(self):
+        calls = []
+
+        def fake(cmd, **kw):
+            calls.append(cmd)
+            if cmd[:3] == ["herdr", "agent", "list"]:
+                out = json.dumps({"result": {"agents": [ag("w1A:pX", "working")]}})
+            elif cmd[0] == "gh":
+                out = "[]"
+            else:  # nflease.py status, agent_close.py --candidates: run by this interpreter
+                self.assertEqual(cmd[:2], [sys.executable, "-I"], cmd)
+                out = ""
+            return subprocess.CompletedProcess(cmd, 0, out, "")
+
+        out, err = io.TextIOWrapper(io.BytesIO(), "utf-8"), io.TextIOWrapper(io.BytesIO(), "utf-8")
+        with mock.patch.object(patrol.sys, "platform", "win32"), mock.patch.object(patrol.subprocess, "run", fake), \
+                mock.patch.object(patrol, "load_roles", lambda: ROLES), \
+                mock.patch.object(patrol, "backlog_pending", lambda held: []), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            patrol.main()
+            out.flush()
+            err.flush()
+        self.assertIn("NO-LEAD w1A:p8", out.buffer.getvalue().decode("utf-8"))
+        self.assertIn("HUNG check is off on Windows", err.buffer.getvalue().decode("utf-8"))
+        self.assertFalse([c for c in calls if c[0] == "ps"])
 
 
 if __name__ == "__main__":

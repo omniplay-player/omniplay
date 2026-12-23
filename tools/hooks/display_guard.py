@@ -60,6 +60,10 @@ WRAPPER = re.compile(r"^(-.+|\d+[smh]|\$.+|[A-Z_][A-Z0-9_]*|env|timeout|nice|set
 SHELL_IN = re.compile(r"(^|[\s/;&|(])(ba|z|da)?sh\b[^<\n]*<<")
 
 ROLES = json.loads((Path(__file__).resolve().parent / "roles.json").read_text(encoding="utf-8"))  # panes: only in roles.json
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # python -I leaves it out
+from notify_roles import override
+
+NOTIFY = override(ROLES)  # only for the pane named in a deny message; no decision reads it
 
 
 def heredocs(cmd):
@@ -458,13 +462,13 @@ def scan(cmd, depth=0):
 LEASE_MSG = {
     "netflix": lambda root: (
         "使用者要求：Netflix license 只由 lead 發放，同一時間只能 1 個。播放或開啟帳號的瀏覽頁要先向 lead 申請租約"
-        f"（herdr agent prompt {ROLES['lead']} \"NETFLIX 申請 <TaskID>\"），收到核准後用 "
+        f"（herdr agent prompt {NOTIFY['lead']} \"NETFLIX 申請 <TaskID>\"），收到核准後用 "
         f"{root}/tools/nflease.py run -- {root}/tools/headless.sh omniplay play <id> 執行；播完執行 {root}/tools/nflease.py return。"
         f"lead 核准第 2 路試用時改用 {root}/tools/nflease.py run --slot trial -- ...，播完執行 {root}/tools/nflease.py return --slot trial。"
         "只有 lead 能執行 nflease.py grant／revoke。公開測試內容用 --fake 或 test-*，不需要租約。"),
     "disney": lambda root: (
         "Disney+ 的播放也要 lead 發放的租約，同一時間只能 1 個。先向 lead 申請 Disney+ 租約"
-        f"（herdr agent prompt {ROLES['lead']} \"DISNEY+ 申請 <TaskID>\"），收到核准後用 "
+        f"（herdr agent prompt {NOTIFY['lead']} \"DISNEY+ 申請 <TaskID>\"），收到核准後用 "
         f"{root}/tools/nflease.py run --service disney -- {root}/tools/headless.sh omniplay play <entity-id> 執行；"
         f"播完執行 {root}/tools/nflease.py return --service disney。"
         f"lead 核准第 2 路試用時改用 {root}/tools/nflease.py run --service disney --slot trial -- ...，播完執行 {root}/tools/nflease.py return --service disney --slot trial。"

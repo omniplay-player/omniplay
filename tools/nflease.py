@@ -68,6 +68,9 @@ and on the quota error; after NF_STOP_WAIT (30 s) its Job Object is terminated. 
 python are set by NF_HOME_ROOT (default Projects/omniplay, relative to the ssh login directory) and
 NF_HOME_PYTHON (python); NF_HOME_SSH replaces `ssh ... home`. NF_LEASE_ROLE=home|local overrides the
 platform (win32 = home) only together with NF_LEASE_DIR (tests).
+
+$NF_ROLES_FILE changes only who is prompted and the pane named in an "ask lead" hint. Who may
+grant, revoke or hold a lease comes from tools/hooks/roles.json alone.
 """
 import contextlib
 import ctypes
@@ -92,7 +95,11 @@ else:
     import fcntl
 
 ROOT = Path(__file__).resolve().parent.parent
-ROLES = json.loads((ROOT / "tools/hooks/roles.json").read_text(encoding="utf-8"))
+ROLES = json.loads((ROOT / "tools/hooks/roles.json").read_text(encoding="utf-8"))  # permission checks read only this
+sys.path.insert(0, str(ROOT / "tools/hooks"))  # python -I leaves it out
+from notify_roles import override
+
+NOTIFY = override(ROLES)  # $NF_ROLES_FILE: who gets a prompt and the pane in a hint; never who may do what
 STATE = Path(os.environ.get("NF_LEASE_DIR", Path.home() / ".local/state/nfplay"))
 # Per service: file name suffix, label of the herdr messages, name in errors, the log line of an
 # obtained license (D1-PLAY prints "[disney] license <N> bytes ..."; both print "license released").
@@ -277,8 +284,8 @@ def now():
 
 def alert(msg):
     """Tell lead and the coordinator, and print a warning."""
-    prompt(ROLES["lead"], msg)
-    prompt(ROLES["coordinator"], msg)
+    prompt(NOTIFY["lead"], msg)
+    prompt(NOTIFY["coordinator"], msg)
     print(f"LEASE WARN {msg}", file=sys.stderr)
 
 
@@ -429,7 +436,7 @@ def c_grant(a):
         why = t.get("unreleased") or f"{t['blocked']['reason']}: {t['blocked'].get('note', '')}"
         msg = f"{S['label']} 原路核准 {task}，但第 2 路有未解除的警示（{why}）。名額可能還被占住"
         print(f"LEASE WARN {msg}", file=sys.stderr)
-        prompt(ROLES["lead"], msg)
+        prompt(NOTIFY["lead"], msg)
     prompt(pane, f"{S['label']} 核准 {task}。播放指令：{ROOT}/tools/nflease.py run{opt()} -- {ROOT}/tools/headless.sh omniplay play <id>（rc 用 omniplay-rc）。"
                  f"一次一部，播完確認 license released。租約 {d['holder']['expires']} 到期，做完或到期一定要執行 {ROOT}/tools/nflease.py return{opt()}；lead 可隨時收回")
 
@@ -553,7 +560,7 @@ def c_return(a):
     d.pop("unreleased", None)
     save(d)
     print(f"returned {h['task']}")
-    prompt(ROLES["lead"], f"{S['label']} 歸還 {h['task']}（{h['pane']}）。{' '.join(a)}")
+    prompt(NOTIFY["lead"], f"{S['label']} 歸還 {h['task']}（{h['pane']}）。{' '.join(a)}")
 
 
 def return_trial(a):
@@ -565,10 +572,10 @@ def return_trial(a):
         if running("trial"):
             die("the trial playback is still running; wait for it to end (or lead revokes it)")
         if orphan():
-            die(f"the trial playback ended abnormally (no end record); the slot is blocked. Ask lead: herdr agent prompt {ROLES['lead']} \"{S['label']} 試用異常 {h['task']}\" (lead runs revoke{opt()} --slot trial)")
+            die(f"the trial playback ended abnormally (no end record); the slot is blocked. Ask lead: herdr agent prompt {NOTIFY['lead']} \"{S['label']} 試用異常 {h['task']}\" (lead runs revoke{opt()} --slot trial)")
         h = update(lambda d: [d.pop(k, None) for k in ("running", "running_pid", "running_start")] and d.pop("holder", None))
     print(f"returned {h['task']} (trial)")  # a block and an unreleased note stay until lead clears them
-    prompt(ROLES["lead"], f"{S['label']} 試用歸還 {h['task']}（{h['pane']}）。{' '.join(a)}")
+    prompt(NOTIFY["lead"], f"{S['label']} 試用歸還 {h['task']}（{h['pane']}）。{' '.join(a)}")
 
 
 def c_unblock(a):
@@ -604,7 +611,7 @@ def c_run(a):
     d = load()
     h = d.get("holder")
     if not h:
-        die(f"no lease; ask lead: herdr agent prompt {ROLES['lead']} \"{S['label']} 申請 <TaskID>\"")
+        die(f"no lease; ask lead: herdr agent prompt {NOTIFY['lead']} \"{S['label']} 申請 <TaskID>\"")
     if h.get("machine") == "home":
         die(f"lease is held by {h['task']} on home ({h['pane']}); it cannot run here")
     if h["pane"] != ME:
@@ -657,8 +664,8 @@ def c_run(a):
     update(fin)
     if bad:
         msg = f"{S['label']} 警告：{note}。名額可能被占住到伺服器逾時"
-        prompt(ROLES["lead"], msg)
-        prompt(ROLES["coordinator"], msg)
+        prompt(NOTIFY["lead"], msg)
+        prompt(NOTIFY["coordinator"], msg)
         print(f"LEASE WARN {msg}", file=sys.stderr)
     sys.exit(rc)
 
@@ -671,7 +678,7 @@ def run_trial(a):
         main, t = load("main"), load()
         h = t.get("holder")
         if not h:
-            die(f'no trial lease; ask lead: herdr agent prompt {ROLES["lead"]} "{S["label"]} 試用申請 <TaskID>"')
+            die(f'no trial lease; ask lead: herdr agent prompt {NOTIFY["lead"]} "{S["label"]} 試用申請 <TaskID>"')
         if h["pane"] != ME:
             die(f"trial lease is held by {h['task']} {h['pane']}, not you ({ME or '?'})")
         if expired(h):

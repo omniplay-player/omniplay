@@ -2158,7 +2158,7 @@ pub(crate) fn parse_seasons(text: &str) -> Res<Vec<Season>> {
 
 /// The text of `availabilityDateMessaging` (REQ-UX-071): the type is not sure (text in item 12e of
 /// NF-OBS-12E16, an object in NF-OBS-LINKS E). Text: itself; an object: its `text`, `message`,
-/// `messaging`, `value` or `label` string, else its first string. Empty: None.
+/// `messaging`, `value` or `label` string, else the first string of a key without a `__` start. Empty: None.
 fn availability_text(v: Option<&Value>) -> Option<String> {
     let v = v?;
     let text = match v {
@@ -2166,7 +2166,8 @@ fn availability_text(v: Option<&Value>) -> Option<String> {
         Value::Object(o) => ["text", "message", "messaging", "value", "label"]
             .iter()
             .find_map(|k| o.get(*k).and_then(Value::as_str))
-            .or_else(|| o.values().find_map(Value::as_str)),
+            // The first string of a key that is not a GraphQL meta key (`__typename`).
+            .or_else(|| o.iter().filter(|(k, _)| !k.starts_with("__")).find_map(|(_, v)| v.as_str())),
         _ => None,
     };
     text.map(str::trim).filter(|t| !t.is_empty()).map(str::to_string)
@@ -4584,6 +4585,32 @@ mod tests {
         assert_eq!(t.posts(), 2);
         t.cat.episodes(22222221, 0).unwrap();
         assert_eq!(t.posts(), 2, "cached");
+    }
+
+    /// Lead decision 166: `availabilityDateMessaging` as an object with `__typename` first: the text
+    /// of `text`, not the type name; without a known key, the first string of a key not starting
+    /// with `__`.
+    #[test]
+    fn availability_text_skips_meta_keys() {
+        let o = |s: &str| availability_text(Some(&serde_json::from_str::<Value>(s).unwrap()));
+        assert_eq!(o(r#"{"__typename":"DateMessaging","text":"於1月7日上線"}"#).as_deref(), Some("於1月7日上線"));
+        assert_eq!(o(r#"{"__typename":"DateMessaging","other":"於2月1日上線"}"#).as_deref(), Some("於2月1日上線"));
+        assert_eq!(o(r#"{"__typename":"DateMessaging"}"#), None);
+        assert_eq!(o(r#""於3月3日上線""#).as_deref(), Some("於3月3日上線"));
+    }
+
+    /// Lead decision 166: the credits position of an episode is read with the Falcor `details` of its
+    /// id, once: the second read is from the cache (no request).
+    #[test]
+    fn episode_credits_read_once() {
+        let t = fake(|p| {
+            let id = p[0][1][0].as_u64().unwrap();
+            ok(json!({"videos": {id.to_string(): {"title": atom(json!("x")), "summary": atom(json!({"id": id, "type": "episode"})), "creditsOffset": atom(json!(2880)), "runtime": atom(json!(3000))}}}))
+        });
+        assert_eq!(t.cat.details(22222301).unwrap().credits_offset_s, Some(2880));
+        let posts = t.posts();
+        assert_eq!(t.cat.details(22222301).unwrap().credits_offset_s, Some(2880));
+        assert_eq!(t.posts(), posts, "cached by id");
     }
 
     /// REQ-UX-071: an answer with an error, no node, or no state: errors for the first two; no

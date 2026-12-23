@@ -3379,6 +3379,7 @@ impl Model {
             current,
             next_season: name(d.season + 1),
             credits_s: d.episodes[current].credits_offset_s,
+            late_credits: Default::default(),
             unattended,
         })
     }
@@ -4623,6 +4624,9 @@ struct Flow {
     /// The postplay data of the episode that plays (REQ-UX-036), read on a worker thread after
     /// its player opened (`App::prefetch_postplay`).
     postplay: Arc<Mutex<PostplaySlot>>,
+    /// The credits slot of the episode that is starting, when its credits position is not known
+    /// (`App::start_work`, `App::prefetch_credits`).
+    late_credits: Option<(TitleKey, crate::player_next::LateCredits)>,
     /// The start of the last next-episode request (`App::next_start`): a retry after E123
     /// starts the same episode at the same position.
     next_start: Option<(TitleKey, u32)>,
@@ -4637,6 +4641,22 @@ struct Flow {
 struct PostplaySlot {
     play: u64,
     value: Option<Option<crate::catalog::PostPlay>>,
+}
+
+/// The credits position of episode `id` with the service's `details` (Netflix: the Falcor video
+/// request, cached by id in the catalog), put in `slot` (lead decision 166). Log
+/// `[browse] credits id=<id> source=falcor ms=<ms>`. A failure or no value: the slot stays empty
+/// (no countdown), the play goes on; one log line without the error text.
+fn read_credits(src: &dyn Source, id: &str, slot: &crate::player_next::LateCredits, t0: Instant) {
+    let at = Instant::now();
+    match src.details(id).map(|d| d.credits_offset_s.filter(|&c| c > 0)) {
+        Ok(Some(c)) => {
+            slot.set(c);
+            eprintln!("[browse] t={:.3} credits id={id} source=falcor ms={}", t0.elapsed().as_secs_f64(), ms(Instant::now() - at));
+        }
+        Ok(None) => eprintln!("[browse] t={:.3} credits id={id} source=falcor none", t0.elapsed().as_secs_f64()),
+        Err(_) => eprintln!("[browse] t={:.3} credits id={id} source=falcor failed", t0.elapsed().as_secs_f64()),
+    }
 }
 
 /// Text of the window focus for the logs (`None`: the window system did not say).
@@ -5026,7 +5046,7 @@ impl App {
     }
 
     /// The start work of `req` with the opener of its service.
-    fn start_work(&self, req: &PlayReq) -> Option<impl FnOnce(&AtomicBool) -> StartResult<Started> + Send + 'static> {
+    fn start_work(&mut self, req: &PlayReq) -> Option<impl FnOnce(&AtomicBool) -> StartResult<Started> + Send + 'static> {
         let svc = self.services.get(&req.id.service)?;
         let opener = if req.trailer { crate::trailer::opener(svc.trailer.clone()?, req.title.clone()) } else { svc.opener.clone()? };
         let mut title = self.model.play_title(req);
@@ -5034,7 +5054,11 @@ impl App {
             title.start_s = *s;
         }
         let carry = self.flow.carry.as_ref().filter(|(k, _)| *k == req.id).map(|(_, c)| c.clone());
-        let work = start_work(opener, req.id.clone(), title, self.model.bar_title(req), self.model.play_episodes(req, self.unattended), carry, self.model.play_intro(req), self.t0, req.log_id().to_string());
+        let episodes = self.model.play_episodes(req, self.unattended);
+        // Lead decision 166: no credits position (the GraphQL episode list has none): read it
+        // while the episode plays (`App::prefetch_credits`).
+        self.flow.late_credits = episodes.as_ref().filter(|e| e.credits_s.is_none()).map(|e| (req.id.clone(), e.late_credits.clone()));
+        let work = start_work(opener, req.id.clone(), title, self.model.bar_title(req), episodes, carry, self.model.play_intro(req), self.t0, req.log_id().to_string());
         let trailer = req.trailer;
         Some(move |c: &AtomicBool| {
             let r = work(c);
@@ -5094,6 +5118,18 @@ impl App {
         });
         if let Err(e) = r {
             eprintln!("[browse] postplay: none (no thread: {e})");
+        }
+    }
+
+    /// Read the credits position of the episode `req` that now plays, when it was not known at
+    /// the start (lead decision 166), on a worker thread (`read_credits`).
+    fn prefetch_credits(&mut self, req: &PlayReq) {
+        let Some((_, slot)) = self.flow.late_credits.take().filter(|(k, _)| *k == req.id) else { return };
+        let Some(src) = self.services.get(&req.id.service).map(|s| s.source.clone()) else { return };
+        let (id, t0) = (req.id.id.clone(), self.t0);
+        let r = std::thread::Builder::new().name("credits".into()).spawn(move || read_credits(src.as_ref(), &id, &slot, t0));
+        if let Err(e) = r {
+            eprintln!("[browse] credits: none (no thread: {e})");
         }
     }
 
@@ -5312,6 +5348,7 @@ impl App {
                         player.close_at_end();
                     } else {
                         self.prefetch_postplay(&req);
+                        self.prefetch_credits(&req);
                     }
                     self.mode = Mode::Playing(Box::new(Playing { player, engine: st.engine, req, report: st.report, license: st.license, audio_langs: st.audio_langs }));
                     self.transit_done(now);
@@ -10097,6 +10134,53 @@ mod tests {
         for bad in [r#"{"intro_s": [40, 10]}"#, r#"{"intro_s": [10]}"#, r#"{"intro_s": [1, 2, 3]}"#, r#"{"intro_s": "10-40"}"#, "{}"] {
             assert_eq!(jrange(&serde_json::from_str(bad).unwrap(), "intro_s"), None, "{bad}");
         }
+    }
+
+    /// Lead decision 166: `read_credits` reads the credits position of the episode with one
+    /// `details` call and fills the shared slot of the episode list; no value or a failure leaves
+    /// it empty (no countdown) and does not panic; a long episode without it keeps the 90 % rule.
+    #[test]
+    fn late_credits_read() {
+        struct One(std::sync::atomic::AtomicUsize, Res<Option<u32>>);
+        impl Source for One {
+            fn home(&self, _: usize, _: usize) -> Res<Home> {
+                Err(CatalogError::Network)
+            }
+            fn row_op(&self, _: &Row, _: u32, _: usize, _: usize) -> Res<RowOutcome> {
+                Err(CatalogError::Network)
+            }
+            fn details(&self, id: &str) -> Res<Details> {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let c = self.1.clone()?;
+                Ok(Details { id: id.into(), kind: Kind::Show, title: String::new(), synopsis: String::new(), year: None, maturity: None, runtime_s: None, season_count: None, episode_count: None, bookmark_s: None, credits_offset_s: c, intro_s: None, request_id: None, track_id: None, backdrop: None, current_episode: None, extra: Box::default() })
+            }
+            fn seasons(&self, _: &str) -> Res<Vec<Season>> {
+                Err(CatalogError::Network)
+            }
+            fn episodes(&self, _: &str, _: u32) -> Res<Page<Episode>> {
+                Err(CatalogError::Network)
+            }
+            fn search(&self, _: &str, _: u32) -> Res<Page<TitleRef>> {
+                Err(CatalogError::Network)
+            }
+            fn continue_watching(&self) -> Res<Option<Row>> {
+                Ok(None)
+            }
+        }
+        let t0 = Instant::now();
+        let slot = crate::player_next::LateCredits::default();
+        let eps = crate::player_next::Episodes { season: String::new(), list: Vec::new(), current: 0, next_season: None, credits_s: None, late_credits: slot.clone(), unattended: 0 };
+        let src = One(Default::default(), Ok(Some(2880)));
+        read_credits(&src, "89990101", &eps.late_credits, t0);
+        assert_eq!((src.0.load(std::sync::atomic::Ordering::SeqCst), slot.get()), (1, Some(2880)), "one read; the player's copy of the slot has it");
+        for r in [Ok(None), Ok(Some(0)), Err(CatalogError::Network)] {
+            let s = crate::player_next::LateCredits::default();
+            read_credits(&One(Default::default(), r), "1", &s, t0);
+            assert_eq!(s.get(), None, "no countdown, the play goes on");
+        }
+        // No credits position: the watched rule is 90 % of the runtime, no extra request.
+        assert_eq!(playreport::start_position_s(Some(2700), None, Some(3000)), 0);
+        assert_eq!(playreport::start_position_s(Some(2600), None, Some(3000)), 2600);
     }
 
     /// UX-NEXT: the test show of `titles-ux-next.json` (2 seasons of 4 episodes, credits at

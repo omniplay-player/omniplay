@@ -61,8 +61,32 @@ pub struct Episodes {
     pub next_season: Option<String>,
     /// End credits position of the playing episode, seconds (`creditsOffset`).
     pub credits_s: Option<u32>,
+    /// The credits position read after the play started, when `credits_s` was not known
+    /// (`LateCredits`, lead decision 166). Taken into `credits_s` by `watch_credits`.
+    pub late_credits: LateCredits,
     /// Episodes before this one that played to the countdown end with no input (REQ-UX-033).
     pub unattended: u32,
+}
+
+/// A credits position that a worker thread fills in while the episode plays (lead decision 166:
+/// the GraphQL episode list has no `creditsOffset`). Clones share the value. Two are always equal
+/// (the value is not part of what `Episodes` compares).
+#[derive(Clone, Debug, Default)]
+pub struct LateCredits(std::sync::Arc<std::sync::Mutex<Option<u32>>>);
+
+impl PartialEq for LateCredits {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl LateCredits {
+    pub fn set(&self, s: u32) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(s);
+    }
+    pub fn get(&self) -> Option<u32> {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
 }
 
 impl Episodes {
@@ -376,6 +400,12 @@ impl Player {
         let (paused, ended) = (self.view.is_paused(), self.view.ended());
         let secs = self.secs(now);
         let Some(n) = &mut self.next else { return };
+        if n.eps.credits_s.is_none()
+            && let Some(c) = n.eps.late_credits.get()
+        {
+            n.eps.credits_s = Some(c);
+            eprintln!("[ui] t={secs:.3} next: credits position {c} s from the late read");
+        }
         if n.eps.next().is_none() || n.pick.is_some() || n.asking.is_some() {
             return;
         }
@@ -669,6 +699,7 @@ mod tests {
             current,
             next_season: next_season.then(|| "第 2 季".into()),
             credits_s: Some(20),
+            late_credits: LateCredits::default(),
             unattended: 0,
         }
     }

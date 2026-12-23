@@ -1,5 +1,5 @@
 **版本：** 0.13.0
-**目標任務：** TD-AGENTTAB-CP950 TD-HOOKS-HOME-NOTIFY TD-WIN-CI-IMPL TD-WIN-TOOLFIX TD-ISSUE-VIEW-BODY
+**目標任務：** TD-AGENTTAB-CP950 TD-HOOKS-HOME-NOTIFY TD-WIN-CI-IMPL TD-WIN-TOOLFIX TD-ISSUE-VIEW-BODY DEF-NF-PROFSW-PATH
 **排除：** —
 
 ## v0.13.0 範圍
@@ -8,9 +8,10 @@
 - 候補（0.12.0 切線前沒有 review PASS，改 0.13.0 候補）：DEF-WHEEL-SLOW（等 NF-OBS-12E16 第 9 項）。UX-HOME-REFRESH（2026-12-23 登錄，等 NF-OBS-REFRESH 與 REQ）、UX-DETAIL-LINKS（2026-12-23 登錄，等 NF-OBS-LINKS 與 REQ）、UX-DETAIL-ANIM（2026-12-23 登錄，等 NF-OBS-LINKS 的 A 節與 REQ）。切線前 review PASS 時列入目標任務。不擋切線。
 - TD-WIN-CI-IMPL（#498，PR #499）、TD-WIN-TOOLFIX（#500，PR #501）：home，切線前 review PASS，CI 通過，列入目標任務（lead `wt/lead-build/home-toolfix-pm.md`，2026-12-23）。合併順序：#499，再 #501。TD-ISSUE-VIEW-BODY（#486）由 PR #501 一起修好，列入目標任務，和 TD-WIN-TOOLFIX 一起判定。
 - 候補（home）：TD-WIN-TOOLFIX2（#500 win-lead 建議的 3 項，排在 TD-WIN-TOOLFIX 之後）。切線前 review PASS 時列入目標任務。不擋切線。
+- DEF-NF-PROFSW-PATH（緊急，使用者被擋）：Netflix 設定檔切換改用網頁版的新路徑。改執行檔。2026-12-23 列入目標任務（lead `wt/lead-build/profsw-pm.md`，2026-12-23），review PASS 後立刻合併。
 - 候補（本機，改執行檔）：DEF-RELOGIN-DETAIL（2026-12-23 登錄，使用者回報，詳細頁遇到登入失效時沒有重新登入畫面，REQ-MSV-041、042）。review PASS 時列入目標任務，0.13.0 等它列入後切線。
 - X1 線：重做 X1-WIN-T1E（記到 PlayReady，#463）→ X1-WIN-T3P → X1-windows-play。實測任務不列版本。
-- 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.12.0 promote 再切。只有工具的版本不切，等至少 1 個改執行檔的任務列入目標任務。 v0.12.0 已 promote（2026-12-23）。 目前的 5 個目標任務只有工具與 CI，先不切：等至少 1 個改執行檔的任務列入目標任務。 預定等 DEF-RELOGIN-DETAIL review PASS 列入目標任務、全部目標任務合併後切線。
+- 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.12.0 promote 再切。只有工具的版本不切，等至少 1 個改執行檔的任務列入目標任務。 v0.12.0 已 promote（2026-12-23）。 目前的 5 個目標任務只有工具與 CI，先不切：等至少 1 個改執行檔的任務列入目標任務。 2026-12-23 改執行檔的 DEF-NF-PROFSW-PATH 列入目標任務：全部目標任務合併後立刻切線，不等 DEF-RELOGIN-DETAIL（緊急修正先出版）。DEF-RELOGIN-DETAIL 在切線前 review PASS 時一起列入，否則改下一版。
 
 ## v0.12.0 範圍
 

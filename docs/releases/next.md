@@ -5,7 +5,7 @@
 ## v0.13.0 範圍
 
 - 目標任務：還沒有。
-- 候補（0.12.0 切線前沒有 review PASS，改 0.13.0 候補）：DEF-WHEEL-SLOW（等 NF-OBS-12E16 第 9 項）、TD-AGENTTAB-CP950（home）、TD-HOOKS-HOME-NOTIFY（home，排在 TD-AGENTTAB-CP950 之後）。切線前 review PASS 時列入目標任務。不擋切線。
+- 候補（0.12.0 切線前沒有 review PASS，改 0.13.0 候補）：DEF-WHEEL-SLOW（等 NF-OBS-12E16 第 9 項）、TD-AGENTTAB-CP950（home）、TD-HOOKS-HOME-NOTIFY（home，排在 TD-AGENTTAB-CP950 之後）。UX-HOME-REFRESH（2026-12-23 登錄，等 NF-OBS-REFRESH 與 REQ）。切線前 review PASS 時列入目標任務。不擋切線。
 - X1 線：重做 X1-WIN-T1E（記到 PlayReady，#463）→ X1-WIN-T3P → X1-windows-play。實測任務不列版本。
 - 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.12.0 promote 再切。只有工具的版本不切，等至少 1 個改執行檔的任務列入目標任務。 v0.12.0 已 promote（2026-12-23）。
 

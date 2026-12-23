@@ -2953,3 +2953,14 @@ design-239 查到：卡片展開時讀的是 `current` 節點（決定 112），
 4. 拖曳慣性中轉滾輪，反方向：先以 20000 px/s² 煞停，再往反方向移 1 格。400 ms 內停下。
 5. 詳細頁 1 格維持 1 集的高度（92 px），不改成 120 px。理由：詳細頁以集為捲動單位，改成非整數集會讓停下的位置落在集的中間。
 6. sa 依本補充改 REQ-UX-068 (8) 與 REQ-UX-069。design 改曲線與測試，測試上限照上面的數字，不另外放寬。
+
+## 158. Netflix 設定檔切換的回應與 cookie（2026-12-24）
+
+依據：qa NF-OBS-PROFSW2（`docs/qa/NF-OBS-PROFSW.md`）。DEF-NF-PROFSW-PATH 重做 FAIL：新端點回 200 與 `{"isKids", "showOnRamp"}`，沒有 `status`。切換靠回應的 Set-Cookie 換掉 `NetflixId`、`SecureNetflixId`。
+
+1. 判定：HTTP 200，而且本文是含 `isKids` 鍵的 JSON 物件，就算請求成功。舊格式 `status: "success"` 也算成功。最後仍照現有做法重讀 `/browse` 確認 `profile_guid`。
+2. cookie：讀切換回應的 Set-Cookie，只取 `NetflixId`、`SecureNetflixId` 2 個，換掉記憶體中的值。之後的請求都用新值。
+3. 寫回登入資料檔：要寫回，用同一個檔（mode 600），先寫暫存檔再 rename。理由：網頁版切換後舊值可能失效 [不確定]；不寫回時，下次啟動可能讀到失效的值。只改這 2 個 cookie，其他欄位原樣保留。
+4. log 與錯誤訊息只寫 cookie 名稱與「已更新」，不寫值。測試用假的 cookie 值。
+5. 寫回會改登入資料檔的修改時間，重新登入畫面的檢查（REQ-MSV-042）會因此重新載入。swe 確認這不會造成重複切換或迴圈。
+6. DEF-NF-PROFSW-PATH 重派給本機 swe-243，分支 DEF-NF-PROFSW-PATH-redo。

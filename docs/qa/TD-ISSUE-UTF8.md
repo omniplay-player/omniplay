@@ -4,7 +4,7 @@
 - **合併 commit：** `5dd396c1`（0.11.0）
 - **版本：** v0.11.0-rc.1（`cb34ccc1`）
 - **日期：** 2026-12-23
-- **判定：** Linux 範圍 PASS。Windows 的項目等 win-lead 在 home 的紀錄。
+- **判定：** PASS（Linux 範圍與 home）
 
 ## Linux 的結果
 
@@ -20,4 +20,9 @@
 
 ## Windows（home）
 
-- 沒設 `PYTHONUTF8` 時讀中文：由 win-lead 在 home 用 `cb34ccc1` 確認，結果回來後補在本節。
+- 引用 issue #481 的 win-lead 留言。**電腦：** home（Windows 11，組建 22621），commit `cb34ccc1`，由 win-lead 在 2026-12-23 執行。qa 沒有在 Windows 執行。
+- 清掉 `PYTHONUTF8` 與 `PYTHONIOENCODING`，系統預設編碼是 cp950。
+- 讀：`issue.py view 474` 結束碼 0。輸出可以用嚴格的 UTF-8 解碼，沒有取代字元，和 `gh` 取得的全文一致。
+- 寫：win-lead 在同樣的環境用 `issue.py comment` 貼出本批留言，讀回的內文完整。
+- `test_issue.py`：13 個，OK。
+- **判定：** PASS（Linux 與 home）。

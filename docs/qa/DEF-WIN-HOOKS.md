@@ -8,7 +8,7 @@
   - 黑箱比對 `display_guard.decide` 的新舊版（合併前是 `fd1daa62^1`）。
   - 在 Linux 上把新版的 `WINDOWS` 設成 true、閒置時間用固定值，檢查 Windows 分支的判定。
 - **執行環境：** 主 tree 的 `tools/hooks/` 與 `.claude/settings.json`，和 `fd1daa62` 相同。指令只當作字串交給 `decide()`，沒有執行任何指令，沒有開視窗，沒有用租約。
-- **判定：** PASS（Linux 上能驗證的範圍）。home 上 hook 是否生效，由 win-lead 確認。
+- **判定：** PASS（Linux 與 home，home 的結果見「v0.11.0-rc.1 home 驗收」節）。
 
 ## 結果
 
@@ -81,5 +81,21 @@
   - `tools/hooks/test_display_guard.py`：`Ran 65 tests`，`OK`。
   - `tools/hooks/test_hooks_io.py`：`Ran 7 tests`，`OK`。
 - 單獨的 CR 加播放指令：TD-HOOKS-PS-EDGE 已修正，qa 在 `docs/qa/TD-HOOKS-PS-EDGE.md` 確認判定是 `lease`。
-- home 的項目由 win-lead 在 home 用 `cb34ccc1` 確認：4 個 hook 會執行、沒有租約時擋下、cp950 的中文、單獨的 CR。結果回來後補在下一節。
 - Linux 範圍的判定：PASS。
+
+## v0.11.0-rc.1 home 驗收（引用 issue #465 的 win-lead 留言）
+
+- **電腦：** home（Windows 11，組建 22621），commit `cb34ccc1`，由 win-lead 在 2026-12-23 執行。不播放，不送請求。qa 沒有在 Windows 執行。
+- 4 個 hook 都會執行：
+  - `display_guard`：擋下播放指令。
+  - `ask_guard`：擋下 `AskUserQuestion`。
+  - `stop_guard`：沒有回報就結束時回報問題。
+  - `notify`：停在權限詢問時建立限速標記。
+- 沒有租約時，Bash 的 `./<播放器>.exe play 80000000`：hook 擋下，指令沒有執行。
+- cp950：hook 的訊息在畫面與 transcript 都是正常中文。
+- 單獨的 CR：用 hook 的 JSON 輸入送 `git status<CR>` 加播放指令，Bash 與 PowerShell 的寫法都是 `deny`。對照的 `git status<CR>git log -1` 是 `allow`。指令沒有執行。
+- home 上 hook 測試 65 個與 7 個，OK。
+- **判定：** PASS（Linux 與 home）。
+- win-lead 另外看到的項目（不擋本版）：
+  - `tools/agent_tab.py` 在 home 印出 cp950 的 `UnicodeDecodeError`，tab 仍有開成功。
+  - `ask_guard`、`notify` 在 home 通知不到 coordinator。

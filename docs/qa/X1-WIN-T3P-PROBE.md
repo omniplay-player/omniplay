@@ -4,7 +4,7 @@
 - **合併 commit：** `d20b2932`（0.11.0）
 - **版本：** v0.11.0-rc.1（`cb34ccc1`）
 - **日期：** 2026-12-23
-- **判定：** Linux 範圍 PASS。Windows 的項目等 win-lead 在 home 的紀錄。
+- **判定：** PASS（Linux 範圍與 home）
 
 ## Linux 的結果
 
@@ -18,5 +18,17 @@
 
 ## Windows（home）
 
-- REQ-XPL-033 中不用送請求的項目，含 `CTRL_BREAK` 的 (5a)～(5e) 中可以用 `--fake` 驗的項目：由 win-lead 在 home 用 `cb34ccc1` 確認，結果回來後補在本節。
-- 要送 license 請求的項目移到 X1-WIN-T3P。
+引用 issue #471 的 win-lead 留言。**電腦：** home（Windows 11，組建 22621），commit `cb34ccc1`，由 win-lead 在 2026-12-23 執行。執行 `mfprobe --netflix --fake 60`，不送請求。qa 沒有在 Windows 執行。
+
+| 條目 | 結果 |
+|---|---|
+| (5a) `--fake` 播放中送 `CTRL_BREAK` | PASS：第 10.10 秒送出，0.29 秒後結束，結束碼 0 |
+| (5b) 收到訊號 → `license released` → 結束 | PASS（`--fake`）：log 依序是 `license ok level=fake`、`CTRL_BREAK or Ctrl-C received`、`interrupted`、`license released`、`end` |
+| (5c) 歸還後在 Linux 播 1 集 | 沒有驗，要實測 |
+| (5d) 沒取得 license 時不重試、不 release | 只有單元測試：`license_error_is_not_retried`、`stopped_before_the_request` 通過 |
+| (5e) 先 release 再結束 | PASS（讀程式）：Windows 路徑沒有 `process::exit` |
+
+- fake 的 log 中 `eyJ`、`Bearer`、`NetflixId` 都是 0 筆。
+- 啟動後 0.10 秒就送 `CTRL_BREAK` 時，處理器還沒裝好，系統直接終止程序（`0xC000013A`）。處理器在讀設定與送請求之前安裝，所以這時沒有 license 要釋放。
+- **沒有驗（移到 X1-WIN-T3P）：** 真的 license 釋放與 (5c)。
+- **判定：** PASS（Linux 與 home 的 `--fake` 項目）。

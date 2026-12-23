@@ -4,7 +4,7 @@
 - **合併 commit：** `156ad297`（0.11.0）
 - **版本：** v0.11.0-rc.1（`cb34ccc1`）
 - **日期：** 2026-12-23
-- **判定：** Linux 範圍 PASS。Windows 的項目等 win-lead 在 home 的紀錄。
+- **判定：** PASS（Linux 範圍與 home）
 
 ## Linux 的結果
 
@@ -17,5 +17,15 @@
 
 ## Windows（home）
 
-- 不播放的驗收項目：由 win-lead 在 home 用 `cb34ccc1` 確認，結果回來後補在本節。
-- 真的播放不在本任務，在 X1-WIN-T3P。
+引用 issue #469 的 win-lead 留言。**電腦：** home（Windows 11，組建 22621），commit `cb34ccc1`，由 win-lead 在 2026-12-23 執行。用暫時的 `NF_LEASE_DIR`，不播放。qa 沒有在 Windows 執行。
+
+| 項目 | 結果 |
+|---|---|
+| 沒有票時 `run`（Netflix 與 `--service disney`） | `LEASE FAIL no ticket`，結束碼 1，子指令沒有執行 |
+| home 上的 `grant`、`revoke`、`collect`、`confirm` | 拒絕：只在 lead 的電腦執行，結束碼 1 |
+| 在 pane 中執行 `receive` | 拒絕，結束碼 1 |
+| agent 用 Bash 執行 `receive`、用 PowerShell 執行 `withdraw` | hook 擋下 |
+| `test_nflease.py` | 48 個，OK，略過 34 個（Linux 專用） |
+
+- **沒有驗：** 2 台電腦之間的 `ssh` 與租約流程，有票時的播放、到期與收回。這些在 X1-WIN-T3P 實測，不擋本版。
+- **判定：** PASS（Linux 與 home 的不播放項目）。

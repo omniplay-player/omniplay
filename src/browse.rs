@@ -67,7 +67,7 @@ use crate::engine::{self, Engine};
 use crate::playreport::{self, PlayReport};
 use crate::poster::{self, Posters};
 pub use crate::service::{Res, Source};
-use crate::service::{NavPage, PageError, Profile, ProfileError, Secret, ServiceId, TitleKey};
+use crate::service::{NavPage, PageError, PageEvent, PageUpdate, Profile, ProfileError, Secret, ServiceId, TitleKey};
 use crate::subs_render;
 use crate::browse_details as details;
 use crate::browse_home::{self as home, BarHit, BarView, Focus, Head, Lists, Nav};
@@ -250,6 +250,25 @@ pub struct FakeSource {
     /// Ids whose `DetailModal` the Netflix fake gave (UX-HOVERCARD-NF): the cache of the real
     /// catalog; the second read logs no request.
     modals: Mutex<HashSet<String>>,
+    /// The page events of the Netflix fake (REQ-UX-089, `config.json` `page_events`, `update_page`).
+    page: FakePage,
+    /// When the fake home was read last: the timeout event is `timeout_s` after it.
+    loaded: Mutex<Instant>,
+    /// Rows changed by the fake `UpdatePage` answer: row index in `rows` -> items. Cleared when
+    /// the page is read again.
+    updated: Mutex<HashMap<usize, Vec<TitleRef>>>,
+}
+
+/// The fake page events (REQ-UX-089). `config.json`:
+/// `"page_events": {"exit_player": true, "timeout_s": 3600}` and, for the answer of `UpdatePage`,
+/// `"update_page": {"context": "continueWatching", "items": ["<id>", ...]}` (a `modifiedPage` that
+/// gives the first row with that context again, with these items). No `update_page`: the answer
+/// has no `modifiedPage`. A failing `UpdatePage` is the `fail` op `update`.
+#[derive(Default, Clone)]
+struct FakePage {
+    exit_player: bool,
+    timeout_s: Option<f64>,
+    modified: Option<(String, Vec<TitleRef>)>,
 }
 
 /// `Row::context` of the my list row (the `queue` row of the home, UX-MYLIST).
@@ -537,7 +556,7 @@ impl FakeSource {
             }
         }
         let billboard = if service == ServiceId::Netflix { Self::billboard(dir, &titles)? } else { None };
-        let mut src = FakeSource { titles, order, rows, profiles, pages, billboard, delay: Duration::ZERO, fail: Vec::new(), t0: Instant::now(), generation: AtomicU64::new(0), service, cache_base: None, lists: Mutex::new(HashMap::new()), modals: Mutex::new(HashSet::new()) };
+        let mut src = FakeSource { titles, order, rows, profiles, pages, billboard, delay: Duration::ZERO, fail: Vec::new(), t0: Instant::now(), generation: AtomicU64::new(0), service, cache_base: None, lists: Mutex::new(HashMap::new()), modals: Mutex::new(HashSet::new()), page: FakePage::default(), loaded: Mutex::new(Instant::now()), updated: Mutex::new(HashMap::new()) };
         if dir.join("config.json").exists() {
             let c = read_json(dir, "config.json")?;
             if service == ServiceId::Netflix {
@@ -554,8 +573,32 @@ impl FakeSource {
                 all.push(w);
             }
             src.fail = FakeFail::of(&all, service);
+            if service == ServiceId::Netflix {
+                src.page = Self::fake_page(&c, &src.titles)?;
+            }
         }
         Ok(src)
+    }
+
+    /// The page events of `config.json` (`FakePage`).
+    fn fake_page(c: &Value, titles: &HashMap<String, FakeTitle>) -> Result<FakePage> {
+        let mut page = FakePage::default();
+        if let Some(e) = c.get("page_events") {
+            page.exit_player = e.get("exit_player").and_then(Value::as_bool).unwrap_or(false);
+            page.timeout_s = e.get("timeout_s").and_then(Value::as_f64);
+        }
+        if let Some(u) = c.get("update_page") {
+            let items = u
+                .get("items")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(jid_value)
+                .map(|id| titles.get(&id).map(|t| t.item.clone()).ok_or_else(|| anyhow!("config.json: update_page: unknown title {id}")))
+                .collect::<Result<Vec<_>>>()?;
+            page.modified = Some((jstr(u, "context"), items));
+        }
+        Ok(page)
     }
 
     /// The billboard of `FAKE_HOME_UX` (UX-HOME): the title's poster item, synopsis and backdrop.
@@ -689,6 +732,18 @@ impl FakeSource {
         out
     }
 
+    /// `listed` of the home rows, with the items of the rows the fake `UpdatePage` changed.
+    fn home_listed(&self, rows: &[FakeRow]) -> Vec<(usize, FakeRow)> {
+        let updated = self.updated.lock().unwrap_or_else(|e| e.into_inner());
+        let mut v = self.listed(rows, true);
+        for (i, r) in v.iter_mut() {
+            if let Some(items) = updated.get(i) {
+                r.items = items.clone();
+            }
+        }
+        v
+    }
+
     /// The id of the fake session's current profile (P2), or `FAKE_PROFILE` without profiles:
     /// the catalog cache of a home goes to this profile (M5).
     pub fn current_profile(&self) -> String {
@@ -728,8 +783,9 @@ impl Source for FakeSource {
         self.gate("home")?;
         let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
         let (now_rows, _, _) = self.now_rows();
+        *self.loaded.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
         let rows = self
-            .listed(&now_rows, true)
+            .home_listed(&now_rows)
             .into_iter()
             .take(rows)
             .map(|(i, r)| Row {
@@ -764,7 +820,7 @@ impl Source for FakeSource {
             },
             None => (rows, id, true),
         };
-        let listed = self.listed(&rows, append);
+        let listed = if id.contains('-') { self.listed(&rows, append) } else { self.home_listed(&rows) };
         let Some((_, r)) = i.parse::<usize>().ok().and_then(|i| listed.iter().find(|(j, _)| *j == i)) else { return Err(CatalogError::StaleRow) };
         Ok(RowOutcome::Page(Self::page(&r.items, from, PAGE as usize)))
     }
@@ -809,7 +865,7 @@ impl Source for FakeSource {
     fn continue_watching(&self) -> Res<Option<Row>> {
         self.gate("continue")?;
         let (rows, _, _) = self.now_rows();
-        Ok(self.listed(&rows, true).into_iter().find(|(_, r)| r.context == "continueWatching").map(|(i, r)| Row {
+        Ok(self.home_listed(&rows).into_iter().find(|(_, r)| r.context == "continueWatching").map(|(i, r)| Row {
             rank: r.rank,
             id: self.row_id(i),
             context: r.context.clone(),
@@ -817,6 +873,34 @@ impl Source for FakeSource {
             length: r.items.len(),
             items: r.items.iter().take(PAGE as usize).cloned().collect(),
         }))
+    }
+
+    fn page_events(&self) -> crate::service::PageEvents {
+        let loaded = self.loaded.lock().unwrap_or_else(|e| e.into_inner()).elapsed();
+        let timeout_in = self.page.timeout_s.and_then(|s| Duration::try_from_secs_f64(s).ok()).and_then(|d| d.checked_sub(loaded)).filter(|d| !d.is_zero());
+        crate::service::PageEvents { exit_player: self.page.exit_player, timeout_in }
+    }
+
+    /// The fake `UpdatePage` (REQ-UX-089): no delay, so the answer is as fast as a real one. The
+    /// `fail` op `update` fails it. `Timeout` reads the page again (`home`).
+    fn update_page(&self, event: crate::service::PageEvent, rows: usize, per_row: usize) -> Res<crate::service::PageUpdate> {
+        let at = self.t0.elapsed();
+        if self.fail.iter().any(|f| (f.op == "update" || f.op == "all") && at >= f.from && at < f.to) {
+            eprintln!("[fake] update failed (injected) at {:.3}s", at.as_secs_f64());
+            return Err(CatalogError::Network);
+        }
+        if event == PageEvent::Timeout {
+            self.updated.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            self.modals.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            return Ok(PageUpdate::Reloaded(Source::home(self, rows, per_row)?));
+        }
+        let Some((context, items)) = &self.page.modified else { return Ok(PageUpdate::Unchanged) };
+        let (now_rows, _, _) = self.now_rows();
+        let Some((i, r)) = self.home_listed(&now_rows).into_iter().find(|(_, r)| &r.context == context) else { return Ok(PageUpdate::Unchanged) };
+        self.updated.lock().unwrap_or_else(|e| e.into_inner()).insert(i, items.clone());
+        self.modals.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        let row = Row { rank: r.rank, id: self.row_id(i), context: r.context, name: r.name, length: items.len(), items: items.iter().take(per_row).cloned().collect() };
+        Ok(PageUpdate::Modified(Home { generation: self.generation.load(Ordering::Relaxed), rows: vec![row], billboard: None }))
     }
 
     fn profiles(&self) -> Result<Vec<Profile>, ProfileError> {
@@ -1050,6 +1134,13 @@ impl Source for Injected {
         self.gate("home")?;
         self.inner.home(rows, per_row)
     }
+    fn page_events(&self) -> crate::service::PageEvents {
+        self.inner.page_events()
+    }
+    fn update_page(&self, event: crate::service::PageEvent, rows: usize, per_row: usize) -> Res<crate::service::PageUpdate> {
+        self.gate("update")?;
+        self.inner.update_page(event, rows, per_row)
+    }
     fn row_op(&self, old: &Row, from: u32, rows: usize, per_row: usize) -> Res<RowOutcome> {
         self.gate("row")?;
         self.inner.row_op(old, from, rows, per_row)
@@ -1148,6 +1239,10 @@ pub enum Job {
     /// seasons or length, genres. Not in a lane, as `Current`, and apart from `Details`: its
     /// reply does not change the details page.
     CardDetails(TitleKey),
+    /// A page event of the home (REQ-UX-089, `Source::update_page`): `UpdatePage` after a playback,
+    /// or the page read again at its timeout. The lane and generation of the home of `service`:
+    /// a home read that goes out after it drops its reply.
+    PageUpdate { service: ServiceId, event: PageEvent },
 }
 
 /// Job kind, and the service for the kinds with one lane per service.
@@ -1172,6 +1267,7 @@ impl Job {
             Job::List { .. } => 9 + NavPage::ALL.len(),
             Job::Similars(_) => 10 + NavPage::ALL.len(),
             Job::CardDetails(_) => 11 + NavPage::ALL.len(),
+            Job::PageUpdate { .. } => 12 + NavPage::ALL.len(),
         }
     }
 
@@ -1179,7 +1275,7 @@ impl Job {
     /// another page (details, search).
     fn tab(&self) -> Option<Tab> {
         match self {
-            Job::Home(_) | Job::Row { .. } | Job::Relogin(_) => Some(None),
+            Job::Home(_) | Job::Row { .. } | Job::Relogin(_) | Job::PageUpdate { .. } => Some(None),
             Job::Page { kind, .. } | Job::PageRow { kind, .. } => Some(Some(*kind)),
             _ => None,
         }
@@ -1200,7 +1296,7 @@ impl Job {
     /// one lane each. Row jobs do not use their lane in the `Loader`: they run by `ROW_JOBS`.
     fn lane(&self) -> Lane {
         match self {
-            Job::Home(s) | Job::Row { service: s, .. } | Job::Search { service: s, .. } | Job::Relogin(s) | Job::Page { service: s, .. } => (self.kind(), Some(*s)),
+            Job::Home(s) | Job::Row { service: s, .. } | Job::Search { service: s, .. } | Job::Relogin(s) | Job::Page { service: s, .. } | Job::PageUpdate { service: s, .. } => (self.kind(), Some(*s)),
             // The row lane of the service (the kind of `Job::Row`).
             Job::PageRow { service: s, .. } => (1, Some(*s)),
             _ => (self.kind(), None),
@@ -1217,14 +1313,15 @@ impl Job {
             | Job::Page { service: s, .. }
             | Job::PageRow { service: s, .. }
             | Job::Current { service: s, .. }
-            | Job::List { service: s, .. } => *s,
+            | Job::List { service: s, .. }
+            | Job::PageUpdate { service: s, .. } => *s,
             Job::Details(k) | Job::Seasons(k) | Job::Episodes { season: k, .. } | Job::Similars(k) | Job::CardDetails(k) => k.service,
         }
     }
 
     fn slot(&self) -> Slot {
         match self {
-            Job::Home(_) | Job::Row { .. } | Job::Relogin(_) => Slot::Home,
+            Job::Home(_) | Job::Row { .. } | Job::Relogin(_) | Job::PageUpdate { .. } => Slot::Home,
             Job::Details(_) | Job::Seasons(_) | Job::Similars(_) => Slot::Details,
             Job::Episodes { .. } => Slot::Episodes,
             Job::Search { .. } => Slot::Search,
@@ -1260,6 +1357,8 @@ pub enum Reply {
     /// What the open card shows of its title (UX-HOVERCARD-NF): the `DetailModal` of Netflix,
     /// else the details.
     Card(Res<home::CardMeta>),
+    /// The result of a page event of the home (REQ-UX-089).
+    PageUpdate(Res<PageUpdate>),
 }
 
 /// A finished request: the job, the generation it was sent with, and the result.
@@ -1283,6 +1382,7 @@ pub(crate) fn run_job(src: &dyn Source, job: &Job) -> Reply {
         Job::Current { ids, .. } => Reply::Current(src.current(ids)),
         Job::List { item, add, .. } => Reply::List(src.set_in_list(&item.id, *add)),
         Job::Similars(k) => Reply::Similars(src.detail_more(&k.id)),
+        Job::PageUpdate { event, .. } => Reply::PageUpdate(src.update_page(*event, HOME_ROWS, PER_ROW)),
         Job::CardDetails(k) => Reply::Card(match src.card_modal(&k.id) {
             Ok(Some(m)) => Ok(home::CardMeta::from_modal(&m)),
             Ok(None) => src.details(&k.id).map(|d| home::CardMeta::from_details(&d)),
@@ -1305,6 +1405,7 @@ fn error_reply(job: &Job, e: CatalogError) -> Reply {
         Job::List { .. } => Reply::List(Err(e)),
         Job::Similars(_) => Reply::Similars(Err(e)),
         Job::CardDetails(_) => Reply::Card(Err(e)),
+        Job::PageUpdate { .. } => Reply::PageUpdate(Err(e)),
     }
 }
 
@@ -2193,6 +2294,7 @@ impl Model {
             (Job::PageRow { service, index, from, .. }, Reply::Row(r)) => self.row_done(service, index, from, r, now),
             (Job::Current { service, ids }, Reply::Current(r)) => self.current_done(service, ids, r, now),
             (Job::CardDetails(k), Reply::Card(r)) => self.card_details_done(k, r, now),
+            (Job::PageUpdate { service, event }, Reply::PageUpdate(r)) => self.page_update_done(service, event, r, now),
             (Job::List { service, item, add }, Reply::List(r)) => self.list_done(service, item, add, r, now),
             (Job::Similars(k), Reply::Similars(mut r)) => {
                 self.collection_done(&k, &mut r, now);
@@ -2285,6 +2387,175 @@ impl Model {
                 self.log(now, format!("error page=home retry ({e})"));
             }
         }
+    }
+
+    // ---- page events (REQ-UX-089) ----
+
+    /// Run page event `event` of `service`'s home: one request. The timeout logs its line now
+    /// (`[<service>] page refresh event=timeout`); the exit-player line has the result, so it
+    /// comes with the reply (`page_update_done`). No row name in either.
+    pub fn page_event(&mut self, service: ServiceId, event: PageEvent) {
+        if event == PageEvent::Timeout {
+            self.logs.push(format!("[{}] page refresh event={}", service.name(), event.name()));
+        }
+        self.send(Job::PageUpdate { service, event }, false);
+    }
+
+    fn page_update_done(&mut self, service: ServiceId, event: PageEvent, r: Res<PageUpdate>, now: Instant) {
+        if self.section_mut(service).is_none() {
+            return;
+        }
+        let result = match &r {
+            Ok(PageUpdate::Unchanged) => "unchanged",
+            Ok(_) => "modified",
+            Err(_) => "error",
+        };
+        if event == PageEvent::ExitPlayer {
+            self.logs.push(format!("[{}] page update event={} result={result}", service.name(), event.name()));
+        }
+        match r {
+            Ok(PageUpdate::Modified(h)) => self.rows_modified(service, h, now),
+            Ok(PageUpdate::Reloaded(h)) => self.rows_reloaded(service, h, now),
+            Ok(PageUpdate::Unchanged) | Err(_) => {}
+        }
+    }
+
+    /// Back from a play: the progress the player knows (`pos_s`, the stop position; `ended`: the
+    /// play reached its end) goes into the home at once (REQ-UX-089 (7), lead decision 168 item 2).
+    /// Netflix only. The title's cards in all rows get the progress, a show's card the episode
+    /// that played (`cur`). The title moves to the first place of the "continue watching" row, or
+    /// is inserted there; no such row: none is added. Watched (`start_position_s` 0, or ended):
+    /// the bar is full. The card of a row keeps its place under the focus as in `rows_modified`.
+    /// Data of the service that comes later (`UpdatePage` rows, a page read again) replaces it.
+    /// Returns whether the home changed.
+    pub fn local_progress(&mut self, req: &PlayReq, pos_s: u32, ended: bool) -> bool {
+        let service = req.title.service;
+        if service != ServiceId::Netflix {
+            return false;
+        }
+        // Stopped within the first second: no progress to show (0 would read as watched).
+        if pos_s == 0 && !ended {
+            return false;
+        }
+        let tid = req.title.id.clone();
+        let episode = (req.id != req.title).then(|| self.details.as_ref().and_then(|d| d.episodes.iter().find(|e| key(d.key.service, &e.id) == req.id).cloned())).flatten();
+        let home_item = self.home.rows.iter().filter(|r| r.service == service).flat_map(|r| &r.row.items).find(|t| t.id == tid).cloned();
+        let item = home_item.or_else(|| self.details.as_ref().map(|d| d.item.clone()).filter(|i| i.id == tid));
+        let Some(item) = item else { return false };
+        let runtime = match (&episode, req.id != req.title) {
+            (Some(e), _) => e.runtime_s,
+            (None, true) => None,
+            (None, false) => item.runtime_s,
+        };
+        let start = playreport::start_position_s(Some(pos_s), None, runtime);
+        let done = ended || start == 0;
+        let bookmark = if done { runtime.or(Some(pos_s)) } else { Some(start) };
+        let range = self.rows_of(service);
+        let apply = |t: &mut TitleRef| {
+            t.bookmark_s = bookmark;
+            if runtime.is_some() {
+                t.runtime_s = runtime;
+            }
+        };
+        for ri in range.clone() {
+            self.home.rows[ri].row.items.iter_mut().filter(|t| t.id == tid).for_each(apply);
+        }
+        if let Some(e) = &episode {
+            self.cur.insert(key(service, &tid), Cur::Ready(Some(CurrentEp { id: e.id.clone(), season: Some(e.season), number: Some(e.number), title: e.title.clone(), runtime_s: e.runtime_s, bookmark_s: bookmark })));
+        }
+        let mut row = "none";
+        if let Some(cw) = range.clone().find(|&ri| self.home.rows[ri].row.context == CONTINUE) {
+            let rs = &mut self.home.rows[cw];
+            // The row keeps its column on the same card.
+            let kept = rs.row.items.get(rs.col).map(|t| t.id.clone());
+            let mut moved = match rs.row.items.iter().position(|t| t.id == tid) {
+                Some(i) => {
+                    row = "moved";
+                    rs.row.items.remove(i)
+                }
+                None => {
+                    row = "inserted";
+                    rs.row.length += 1;
+                    item
+                }
+            };
+            apply(&mut moved);
+            rs.row.items.insert(0, moved);
+            rs.next = (rs.row.items.len() < rs.row.length).then_some(rs.row.items.len() as u32);
+            if let Some(id) = kept {
+                match rs.row.items.iter().position(|t| t.id == id) {
+                    Some(c) => (rs.col, rs.left) = (c, rs.left.min(c)),
+                    None => (rs.col, rs.left) = (0, 0),
+                }
+            }
+        }
+        self.logs.push(format!("[{}] home progress local pos={pos_s} watched={} row={row}", service.name(), u8::from(done)));
+        true
+    }
+
+    /// New rows for some rows of `service` (the same list id): each is replaced where it is. The
+    /// focus and the scroll stay. In the row that has the focus, the focus stays on its card when
+    /// the card is in the new row, else it goes to the first card.
+    fn rows_modified(&mut self, service: ServiceId, home: Home, now: Instant) {
+        let range = self.rows_of(service);
+        let focus = self.home.focus;
+        let mut focus_moved = false;
+        for row in home.rows {
+            let Some(ri) = range.clone().find(|&i| self.home.rows[i].row.id.list_id == row.id.list_id) else { continue };
+            let old = &self.home.rows[ri];
+            let (col, left) = if ri == focus {
+                match old.row.items.get(old.col).and_then(|c| row.items.iter().position(|t| t.id == c.id)) {
+                    Some(c) => (c, old.left.min(c)),
+                    None => (0, 0),
+                }
+            } else {
+                (0, 0)
+            };
+            focus_moved |= ri == focus && col != old.col;
+            let n = row.items.len();
+            self.home.rows[ri] = RowState { service, next: (n < row.length).then_some(n as u32), row, loading: false, failed: false, col, left, asked: None, end_wait: false };
+        }
+        self.home_current(service, now);
+        if focus_moved {
+            self.log_focus(now);
+        }
+    }
+
+    /// The home of `service` was read again (the timeout): its rows replace the old ones. A row
+    /// that has the same cards keeps its column and scroll; the row with the focus keeps it on
+    /// its card, or on its first card (`rows_modified`).
+    fn rows_reloaded(&mut self, service: ServiceId, mut home: Home, now: Instant) {
+        let range = self.rows_of(service);
+        let ids = |r: &RowState| r.row.items.iter().map(|t| t.id.clone()).collect::<Vec<_>>();
+        let old: HashMap<String, (Vec<String>, usize, usize)> = self.home.rows[range].iter().map(|r| (r.row.id.list_id.clone(), (ids(r), r.col, r.left))).collect();
+        let focused = self.home.rows.get(self.home.focus).filter(|r| r.service == service).map(|r| (r.row.id.list_id.clone(), r.row.items.get(r.col).map(|t| t.id.clone())));
+        self.set_billboard(service, home.billboard.take(), now);
+        self.set_rows(service, home, None);
+        let range = self.rows_of(service);
+        for ri in range.clone() {
+            let rs = &mut self.home.rows[ri];
+            if let Some((_, col, left)) = old.get(&rs.row.id.list_id).filter(|(i, _, _)| *i == ids(rs)) {
+                (rs.col, rs.left) = (*col, *left);
+            }
+        }
+        if let Some((list, card)) = focused
+            && let Some(ri) = range.clone().find(|&i| self.home.rows[i].row.id.list_id == list)
+        {
+            self.home.focus = ri;
+            let rs = &mut self.home.rows[ri];
+            if !old.get(&list).is_some_and(|(i, _, _)| *i == ids(rs)) {
+                match card.and_then(|c| rs.row.items.iter().position(|t| t.id == c)) {
+                    Some(c) => (rs.col, rs.left) = (c, rs.left.min(c)),
+                    None => (rs.col, rs.left) = (0, 0),
+                }
+            }
+        }
+        let h = &mut self.home;
+        if range.contains(&h.focus) || h.focus >= h.rows.len() {
+            h.focus = h.focus.min(range.end.saturating_sub(1)).min(h.rows.len().saturating_sub(1));
+        }
+        self.home_current(service, now);
+        self.log_focus(now);
     }
 
     // ---- login expired (M5) ----
@@ -4703,6 +4974,13 @@ fn injected<T>(fail: bool, delay: Option<Duration>, work: impl FnOnce(&AtomicBoo
     }
 }
 
+/// The page events of one service's home (`Source::page_events`), with the time of the timeout.
+#[derive(Clone, Copy)]
+struct PageTimer {
+    exit_player: bool,
+    timeout_at: Option<Instant>,
+}
+
 struct App {
     model: Model,
     loader: Loader,
@@ -4722,6 +5000,9 @@ struct App {
     /// `Episodes::unattended` of the current play request (REQ-UX-033): `Model::play_unattended`,
     /// taken with the request. 0 after a cancelled or failed start.
     unattended: u32,
+    /// The page events of each service's home now (REQ-UX-089): read again after each home
+    /// answer and each page update.
+    events: HashMap<ServiceId, PageTimer>,
     x11: bool,
     /// The window close was asked for after Ctrl-C.
     closing: bool,
@@ -4875,6 +5156,7 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
                 attempt: 1,
                 reopen: Reopened::default(),
                 unattended: 0,
+            events: HashMap::new(),
                 x11: ui::is_x11(cc),
                 closing: false,
                 restore: None,
@@ -5496,6 +5778,8 @@ impl App {
     fn end_play(&mut self, via: &str) {
         let Mode::Playing(p) = std::mem::replace(&mut self.mode, Mode::Browse) else { return };
         let Playing { mut player, engine, req, report, license, audio_langs } = *p;
+        // Where the play stopped, before the report ends (REQ-UX-089, local progress).
+        let stopped = report.last();
         self.restore = player.take_fs_restore();
         // The episode to play next (UX-NEXT), after this engine is finished, with the audio and
         // subtitle choice of this one (REQ-PLAY-063).
@@ -5547,7 +5831,11 @@ impl App {
         if next.is_some() {
             self.model.after_play_next(now);
         } else {
+            if let Some(s) = stopped.filter(|_| !failed) {
+                self.model.local_progress(&req, s.position_s.unwrap_or(0.0).max(0.0) as u32, s.ended);
+            }
             self.model.after_play(now);
+            self.page_after_play(req.id.service, now);
         }
         self.unattended = 0;
         if let Some((n, carry)) = next {
@@ -5560,6 +5848,51 @@ impl App {
             self.transit_start(n, Some(carry), now);
         }
         self.flush();
+    }
+
+    /// Read the page events of `service` again (`Source::page_events`: no request).
+    fn sync_events(&mut self, service: ServiceId, now: Instant) {
+        let Some(svc) = self.services.get(&service) else { return };
+        let e = svc.source.page_events();
+        self.events.insert(service, PageTimer { exit_player: e.exit_player, timeout_at: e.timeout_in.map(|d| now + d) });
+    }
+
+    /// A timeout of a page that came while the browse view is shown: the page is read again
+    /// (REQ-UX-089 (2)). While a play runs nothing happens: `page_after_play` does it.
+    fn page_timers(&mut self, now: Instant) {
+        if !matches!(self.mode, Mode::Browse) {
+            return;
+        }
+        let mut due = Vec::new();
+        for (s, t) in self.events.iter_mut() {
+            match t.timeout_at {
+                Some(at) if at <= now => {
+                    t.timeout_at = None;
+                    due.push(*s);
+                }
+                Some(at) => self.ctx.request_repaint_after(at - now),
+                None => {}
+            }
+        }
+        for s in due {
+            self.model.page_event(s, PageEvent::Timeout);
+            self.flush();
+        }
+    }
+
+    /// Back from a play of `service` to the browse view (REQ-UX-089): the page timed out during
+    /// the play: it is read again. Else `UpdatePage` when the page has an exit-player event.
+    fn page_after_play(&mut self, service: ServiceId, now: Instant) {
+        let Some(t) = self.events.get_mut(&service) else { return };
+        let event = if t.timeout_at.is_some_and(|at| at <= now) {
+            t.timeout_at = None;
+            PageEvent::Timeout
+        } else if t.exit_player {
+            PageEvent::ExitPlayer
+        } else {
+            return;
+        };
+        self.model.page_event(service, event);
     }
 
     /// The window state for the transition logs: fullscreen, and focus.
@@ -7489,8 +7822,17 @@ impl eframe::App for App {
         let mut now = Instant::now();
         let waited = self.direct_wait();
         for d in self.loader.poll() {
+            // A home or a page update that came: its events are read again (REQ-UX-089).
+            let sync = match (&d.job, &d.reply) {
+                (Job::Home(s) | Job::Relogin(s), Reply::Home(Ok(_))) | (Job::PageUpdate { service: s, .. }, Reply::PageUpdate(Ok(_))) => Some(*s),
+                _ => None,
+            };
             self.model.apply(d, now);
+            if let Some(s) = sync {
+                self.sync_events(s, now);
+            }
         }
+        self.page_timers(now);
         // The details of a direct play failed: their page shows the error (`billboard_play_check`).
         if waited && !self.direct_wait() {
             self.loading_hide("error", now);
@@ -8077,6 +8419,7 @@ mod tests {
             attempt: 1,
             reopen: Reopened::default(),
             unattended: 0,
+            events: HashMap::new(),
             x11: false,
             closing: false,
             restore: None,
@@ -9253,6 +9596,249 @@ mod tests {
         settle(&mut m, src, t);
         assert_eq!(m.home.sections[0].load, Load::Ready);
         (m, t)
+    }
+
+    // ---- REQ-UX-089: page events
+
+    fn row_ids(m: &Model, ri: usize) -> Vec<String> {
+        m.home.rows[ri].row.items.iter().map(|t| t.id.clone()).collect()
+    }
+
+    /// `update_page` of the fake sends `UpdatePage` once and the answer decides: no `modifiedPage`
+    /// leaves rows, focus and scroll as they were; the log line has the result and no row name.
+    #[test]
+    fn page_update_unchanged() {
+        let src = fake();
+        let (mut m, t) = ready_model(&src);
+        m.home.focus = 2;
+        m.home.rows[2].col = 3;
+        let before: Vec<Vec<String>> = (0..m.home.rows.len()).map(|i| row_ids(&m, i)).collect();
+        m.take_logs();
+        m.page_event(ServiceId::Netflix, PageEvent::ExitPlayer);
+        settle(&mut m, &src, t);
+        let logs = m.take_logs();
+        assert_eq!(logs.iter().filter(|l| l.contains("page update")).collect::<Vec<_>>(), ["[netflix] page update event=exit-player result=unchanged"]);
+        assert_eq!((0..m.home.rows.len()).map(|i| row_ids(&m, i)).collect::<Vec<_>>(), before);
+        assert_eq!((m.home.focus, m.home.rows[2].col), (2, 3));
+    }
+
+    /// A `modifiedPage` gives the "continue watching" row again: its order is the answer's, the
+    /// other rows, the focus and the scroll stay, the card details cache goes. Focus on a card of
+    /// the new row: it follows the card; not in it: the first card.
+    #[test]
+    fn page_update_modified() {
+        let mut src = fake();
+        let (m0, _) = ready_model(&src);
+        let ids = row_ids(&m0, 0);
+        let new: Vec<TitleRef> = ids.iter().take(6).rev().map(|id| src.titles.get(id).unwrap().item.clone()).collect();
+        let want: Vec<String> = new.iter().map(|t| t.id.clone()).collect();
+        src.page.modified = Some(("continueWatching".into(), new));
+        let (mut m, t) = ready_model(&src);
+        m.home.focus = 3;
+        m.home.rows[3].col = 2;
+        m.home.rows[0].col = 4;
+        m.home.rows[0].left = 1;
+        m.card_meta.insert(key(ServiceId::Netflix, "81034"), Meta::Failed);
+        let others: Vec<Vec<String>> = (1..m.home.rows.len()).map(|i| row_ids(&m, i)).collect();
+        m.take_logs();
+        m.page_event(ServiceId::Netflix, PageEvent::ExitPlayer);
+        settle(&mut m, &src, t);
+        assert!(m.take_logs().contains(&"[netflix] page update event=exit-player result=modified".to_string()));
+        assert_eq!(row_ids(&m, 0), want);
+        assert_eq!((1..m.home.rows.len()).map(|i| row_ids(&m, i)).collect::<Vec<_>>(), others);
+        assert_eq!((m.home.focus, m.home.rows[3].col), (3, 2), "focus stays");
+        assert!(!m.card_meta.contains_key(&key(ServiceId::Netflix, "81034")), "details cache cleared");
+        // Focus in the replaced row: on the same card, else the first.
+        for (col, left) in [(4usize, 1usize), (0, 0)] {
+            let (mut m, t) = ready_model(&src);
+            (m.home.focus, m.home.rows[0].col, m.home.rows[0].left) = (0, col, left.min(col));
+            let card = m.home.rows[0].row.items[col].id.clone();
+            m.page_event(ServiceId::Netflix, PageEvent::ExitPlayer);
+            settle(&mut m, &src, t);
+            let at = want.iter().position(|w| *w == card);
+            assert_eq!((m.home.focus, m.home.rows[0].col), (0, at.unwrap_or(0)), "card {card}");
+        }
+        // A card that is not in the new row: the first card.
+        let (mut m, t) = ready_model(&src);
+        (m.home.focus, m.home.rows[0].col) = (0, 10);
+        m.page_event(ServiceId::Netflix, PageEvent::ExitPlayer);
+        settle(&mut m, &src, t);
+        assert_eq!((m.home.rows[0].col, m.home.rows[0].left), (0, 0));
+    }
+
+    /// A failed `UpdatePage` (`fail` op `update`): `result=error`, rows as they were, one line.
+    #[test]
+    fn page_update_error() {
+        let mut src = fake();
+        src.fail = vec![FakeFail { op: "update".into(), from: Duration::ZERO, to: Duration::from_secs(3600) }];
+        let (mut m, t) = ready_model(&src);
+        let before: Vec<Vec<String>> = (0..m.home.rows.len()).map(|i| row_ids(&m, i)).collect();
+        m.take_logs();
+        m.page_event(ServiceId::Netflix, PageEvent::ExitPlayer);
+        settle(&mut m, &src, t);
+        let logs = m.take_logs();
+        assert_eq!(logs.iter().filter(|l| l.contains("page ")).collect::<Vec<_>>(), ["[netflix] page update event=exit-player result=error"]);
+        assert_eq!((0..m.home.rows.len()).map(|i| row_ids(&m, i)).collect::<Vec<_>>(), before);
+    }
+
+    /// The timeout: one `page refresh` line, the rows are those of the data, a row with the same
+    /// cards keeps its scroll, the card details cache goes.
+    #[test]
+    fn page_refresh_timeout() {
+        let mut src = fake();
+        let (m0, _) = ready_model(&src);
+        let ids = row_ids(&m0, 0);
+        src.page.modified = Some(("continueWatching".into(), ids.iter().take(3).map(|id| src.titles.get(id).unwrap().item.clone()).collect()));
+        let (mut m, t) = ready_model(&src);
+        // A changed row (by `UpdatePage`), then the timeout gives the data's rows again.
+        m.page_event(ServiceId::Netflix, PageEvent::ExitPlayer);
+        settle(&mut m, &src, t);
+        assert_eq!(row_ids(&m, 0).len(), 3);
+        (m.home.focus, m.home.rows[2].col, m.home.rows[2].left) = (2, 3, 2);
+        m.card_meta.insert(key(ServiceId::Netflix, "81034"), Meta::Failed);
+        m.take_logs();
+        m.page_event(ServiceId::Netflix, PageEvent::Timeout);
+        settle(&mut m, &src, t);
+        let logs = m.take_logs();
+        assert_eq!(logs.iter().filter(|l| l.contains("page ")).collect::<Vec<_>>(), ["[netflix] page refresh event=timeout"]);
+        assert_eq!(row_ids(&m, 0), ids.iter().take(PER_ROW).cloned().collect::<Vec<_>>());
+        assert_eq!((m.home.focus, m.home.rows[2].col, m.home.rows[2].left), (2, 3, 2), "same cards: column and scroll stay");
+        assert!(!m.card_meta.contains_key(&key(ServiceId::Netflix, "81034")));
+    }
+
+    /// Back from a play: `UpdatePage` when the page has the exit-player event; the timeout
+    /// that came during the play first (the page is read again); no event, no request.
+    #[test]
+    fn page_after_play_picks_the_event() {
+        let (mut app, _tx) = start_app();
+        let now = Instant::now();
+        let jobs = |app: &mut App| std::mem::take(&mut app.model.out).into_iter().map(|(j, _)| j).collect::<Vec<_>>();
+        let job = |event| Job::PageUpdate { service: ServiceId::Netflix, event };
+        jobs(&mut app);
+        app.page_after_play(ServiceId::Netflix, now);
+        assert!(jobs(&mut app).is_empty(), "no events read yet");
+        app.events.insert(ServiceId::Netflix, PageTimer { exit_player: false, timeout_at: None });
+        app.page_after_play(ServiceId::Netflix, now);
+        assert!(jobs(&mut app).is_empty(), "no exit-player event, no timeout");
+        app.events.insert(ServiceId::Netflix, PageTimer { exit_player: true, timeout_at: Some(now + Duration::from_secs(60)) });
+        app.page_after_play(ServiceId::Netflix, now);
+        assert_eq!(jobs(&mut app), [job(PageEvent::ExitPlayer)]);
+        app.events.insert(ServiceId::Netflix, PageTimer { exit_player: true, timeout_at: Some(now) });
+        app.page_after_play(ServiceId::Netflix, now);
+        assert_eq!(jobs(&mut app), [job(PageEvent::Timeout)], "the timeout came during the play: the page is read again, no UpdatePage");
+        assert_eq!(app.events[&ServiceId::Netflix].timeout_at, None);
+    }
+
+    /// The timer reads the page again once, only while the browse view shows (not during a start).
+    #[test]
+    fn page_timer_fires_in_browse_only() {
+        let (mut app, _tx) = start_app();
+        let now = Instant::now();
+        app.events.insert(ServiceId::Netflix, PageTimer { exit_player: true, timeout_at: Some(now) });
+        app.start_play(play_req("7", "7"), now);
+        assert!(!matches!(app.mode, Mode::Browse));
+        app.page_timers(now);
+        assert_eq!(app.events[&ServiceId::Netflix].timeout_at, Some(now), "not while a play starts");
+        app.cancel_start("Esc", now);
+        app.page_timers(now);
+        assert_eq!(app.events[&ServiceId::Netflix].timeout_at, None);
+    }
+
+    fn play_of(id: &str) -> PlayReq {
+        PlayReq { id: TitleKey::new(ServiceId::Netflix, id), title: TitleKey::new(ServiceId::Netflix, id), trailer: false }
+    }
+
+    /// REQ-UX-089 (7): a title in the "continue watching" row moves to the first place; a title in
+    /// another row is inserted there; its cards in all rows get the stop position; watched: full
+    /// bar; the focus stays on its card; no such row: none is added.
+    #[test]
+    fn local_progress_moves_inserts_and_fills() {
+        let src = fake();
+        let (mut m, _) = ready_model(&src);
+        let cw = row_ids(&m, 0);
+        // Moved: the 3rd card of the row.
+        m.home.focus = 0;
+        m.home.rows[0].col = 1;
+        let kept = cw[1].clone();
+        assert!(!m.local_progress(&play_of(&cw[2]), 0, false), "no position, no change");
+        assert!(m.local_progress(&play_of(&cw[2]), 100, false));
+        assert!(m.take_logs().contains(&"[netflix] home progress local pos=100 watched=0 row=moved".to_string()));
+        let now = row_ids(&m, 0);
+        assert_eq!((now[0].as_str(), now.len()), (cw[2].as_str(), cw.len()));
+        assert_eq!(m.home.rows[0].row.items[now.iter().position(|i| *i == kept).unwrap()].id, kept);
+        assert_eq!(m.home.rows[0].col, now.iter().position(|i| *i == kept).unwrap(), "the column stays on its card");
+        let t = &m.home.rows[0].row.items[0];
+        assert_eq!(t.bookmark_s, Some(100));
+        // Inserted: a title of another row; its cards in the other rows get the progress too.
+        let other = row_ids(&m, 1).into_iter().find(|i| !row_ids(&m, 0).contains(i)).unwrap();
+        let len = m.home.rows[0].row.length;
+        assert!(m.local_progress(&play_of(&other), 60, false));
+        assert!(m.take_logs().contains(&"[netflix] home progress local pos=60 watched=0 row=inserted".to_string()));
+        assert_eq!((row_ids(&m, 0)[0].clone(), m.home.rows[0].row.length), (other.clone(), len + 1));
+        let marks: Vec<_> = m.home.rows.iter().flat_map(|r| &r.row.items).filter(|t| t.id == other).map(|t| t.bookmark_s).collect();
+        assert!(marks.len() >= 2 && marks.iter().all(|b| *b == Some(60)), "{marks:?}");
+        // Watched: the bar is full.
+        let rt = m.home.rows[0].row.items[0].runtime_s.unwrap();
+        assert!(m.local_progress(&play_of(&other), rt, true));
+        assert!(m.take_logs().contains(&format!("[netflix] home progress local pos={rt} watched=1 row=moved")));
+        assert_eq!(progress(&m.home.rows[0].row.items[0]), Some(1.0));
+        // Not Netflix: nothing.
+        let mut d = play_of(&other);
+        d.title = TitleKey::new(ServiceId::Disney, &other);
+        assert!(!m.local_progress(&d, 60, false));
+        // No "continue watching" row: none is added, the cards get the progress.
+        let ri = (0..m.home.rows.len()).find(|&i| m.home.rows[i].row.context == CONTINUE).unwrap();
+        m.home.rows.remove(ri);
+        let n = m.home.rows.len();
+        assert!(m.local_progress(&play_of(&other), 30, false));
+        assert!(m.take_logs().contains(&"[netflix] home progress local pos=30 watched=0 row=none".to_string()));
+        assert_eq!(m.home.rows.len(), n);
+    }
+
+    /// A show: the card shows the episode that played (season, number, title), its bookmark.
+    #[test]
+    fn local_progress_show_episode() {
+        let src = fake();
+        let (mut m, t) = ready_model(&src);
+        let show = m.home.rows[0].row.items[0].clone();
+        m.open_details(ServiceId::Netflix, show.clone(), t);
+        settle(&mut m, &src, t);
+        let ep = m.details.as_ref().unwrap().episodes.iter().find(|e| e.number == 5).cloned().expect("episode 5");
+        let req = PlayReq { id: TitleKey::new(ServiceId::Netflix, &ep.id), title: TitleKey::new(ServiceId::Netflix, &show.id), trailer: false };
+        assert!(m.local_progress(&req, 70, false));
+        assert!(m.take_logs().contains(&"[netflix] home progress local pos=70 watched=0 row=moved".to_string()));
+        let Some(Cur::Ready(Some(c))) = m.cur.get(&key(ServiceId::Netflix, &show.id)) else { panic!("current episode") };
+        assert_eq!((c.id.as_str(), c.season, c.number, c.bookmark_s), (ep.id.as_str(), Some(ep.season), Some(5), Some(70)));
+        assert_eq!(m.home.rows[0].row.items[0].bookmark_s, Some(70));
+    }
+
+    /// The local progress goes when the service's rows come: `UpdatePage` with a `modifiedPage`.
+    #[test]
+    fn local_progress_replaced_by_service_rows() {
+        let mut src = fake();
+        let (m0, _) = ready_model(&src);
+        let ids = row_ids(&m0, 0);
+        src.page.modified = Some((CONTINUE.into(), ids.iter().take(4).map(|id| src.titles.get(id).unwrap().item.clone()).collect()));
+        let (mut m, t) = ready_model(&src);
+        let other = row_ids(&m, 1).into_iter().find(|i| !ids.contains(i)).unwrap();
+        m.local_progress(&play_of(&other), 60, false);
+        assert_eq!(row_ids(&m, 0)[0], other);
+        m.page_event(ServiceId::Netflix, PageEvent::ExitPlayer);
+        settle(&mut m, &src, t);
+        assert_eq!(row_ids(&m, 0), ids.iter().take(4).cloned().collect::<Vec<_>>(), "the service's order, not the local one");
+    }
+
+    /// The events of the fake: from `config.json`; the timeout counts from the last home read.
+    #[test]
+    fn fake_page_events() {
+        let mut src = fake();
+        let e = src.page_events();
+        assert!(e.exit_player);
+        assert!(e.timeout_in.is_some_and(|d| d > Duration::from_secs(3000)));
+        src.page.timeout_s = Some(0.0);
+        assert_eq!(src.page_events().timeout_in, None, "a time that passed is no event");
+        src.page = FakePage::default();
+        assert_eq!(src.page_events(), crate::service::PageEvents::default());
     }
 
     #[test]

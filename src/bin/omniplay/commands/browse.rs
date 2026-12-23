@@ -470,6 +470,13 @@ impl Source for AuthExpired {
         self.gate()?;
         self.inner.home(rows, per_row)
     }
+    fn page_events(&self) -> omniplay::service::PageEvents {
+        self.inner.page_events()
+    }
+    fn update_page(&self, event: omniplay::service::PageEvent, rows: usize, per_row: usize) -> Res<omniplay::service::PageUpdate> {
+        self.gate()?;
+        self.inner.update_page(event, rows, per_row)
+    }
     fn row_op(&self, old: &cat::Row, from: u32, rows: usize, per_row: usize) -> Res<cat::RowOutcome> {
         self.gate()?;
         self.inner.row_op(old, from, rows, per_row)
@@ -631,6 +638,16 @@ impl NetflixLogin {
 impl Source for NetflixLogin {
     fn home(&self, rows: usize, per_row: usize) -> Res<cat::Home> {
         Source::home(self.catalog()?.as_ref(), rows, per_row)
+    }
+    fn page_events(&self) -> omniplay::service::PageEvents {
+        // No connect: a login that is not started or expired has no events.
+        match &*self.live.lock().unwrap_or_else(|e| e.into_inner()) {
+            Some(Ok(l)) => Source::page_events(l.catalog.as_ref()),
+            _ => omniplay::service::PageEvents::default(),
+        }
+    }
+    fn update_page(&self, event: omniplay::service::PageEvent, rows: usize, per_row: usize) -> Res<omniplay::service::PageUpdate> {
+        Source::update_page(self.catalog()?.as_ref(), event, rows, per_row)
     }
     fn row_op(&self, old: &cat::Row, from: u32, rows: usize, per_row: usize) -> Res<cat::RowOutcome> {
         Source::row_op(self.catalog()?.as_ref(), old, from, rows, per_row)

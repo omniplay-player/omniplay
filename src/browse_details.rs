@@ -2378,7 +2378,8 @@ mod tests {
         assert!((r.height() - 479.0 * 0.4).abs() < 0.01 && (r.width() - r.height()).abs() < 0.01, "{r:?}");
         let f = fake();
         let logo = |id: &str| f.details(&hero_title(&f, id).id).unwrap().extra.logo;
-        assert!(logo("89901").is_some_and(|l| l.url.ends_with("logos/l0.png") && (l.width, l.height) == (600, 160)));
+        // The url is a local path: compare components, not text (`\` on Windows).
+        assert!(logo("89901").is_some_and(|l| std::path::Path::new(&l.url).ends_with("logos/l0.png") && (l.width, l.height) == (600, 160)));
         assert!(logo("89902").is_some() && logo("89903").is_none());
     }
 

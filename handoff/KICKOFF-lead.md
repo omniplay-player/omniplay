@@ -2971,3 +2971,15 @@ design-239 查到：卡片展開時讀的是 `current` 節點（決定 112），
 2. 做法：集清單改用網頁版開詳細頁時送的 GraphQL `PreviewModalEpisodeSelectorSeasonEpisodes`（季的集清單）。這是取代現有的 Falcor 請求，不是另外加 1 種。`PreviewModalEpisodeSelector`（季清單）是否也換，看觀察結果決定。
 3. 前提：qa 記錄這 2 個 operation 的 persistedQuery id 與版本、variables 的鍵名、回應中集清單的路徑與 `Episode` 的欄位名稱（集數、名稱、長度、縮圖、進度、`isAvailable`、`isPlayable`、`availabilityDateMessaging`）、分頁方式。併入 NF-OBS-LINKS（同樣要開詳細視窗，不播放）。
 4. DEF-EP-UNRELEASED 等觀察後再派。本機名額先派 UX-MYLIST-NF。
+
+## 160. Windows app 本體先做不依賴 T1-E、T3-P 的部分（2026-12-24）
+
+起因：使用者 2 次問「有在開發 windows app 嗎」（peer 轉達）。home 目前只做工具與 CI，app 本體沒有人做。依使用者「agent 能做的事先做掉」，下列任務現在派到 home。
+
+1. X1-WIN-UI-FAKE（新）：`browse --fake` 在 Windows 的介面對齊 Linux 版：中文字型與後備字型、DPI 縮放、視窗（大小、全螢幕、最小寬度）、輸入（滾輪、觸控板、鍵盤、右鍵）。用 winni／home 的截圖與 Linux 的同一畫面比較，差異列表後修正。開視窗前確認前景沒有人在用。
+2. X1-WIN-PLAY-TEST（新）：Windows 版 browse 的播放流程接上 mfplay（路徑 B：Media Foundation＋PlayReady）。只用測試內容（mfprobe 用的 PlayReady 測試伺服器，SL2000）。播放、暫停、跳轉、結束、錯誤顯示（UX-WIN-CDM-ERROR 已做的部分沿用）。不送 Netflix 請求。
+3. X1-windows-ui：前提從「T3-P 可行時」改成「X1-WIN-PLAY-TEST 合併後」，用測試內容開發字幕、音軌切換、DirectComposition 的 UI 圖層。Netflix 的資料接上仍等 T3-P。
+4. X1-WIN-PKG（新，排最後）：Windows 版的打包（zip 與啟動方式，之後評估安裝程式）。
+5. X1-windows-play（Netflix 的 manifest、license）仍等 T1-E、T3-P。
+6. 名額：上限 2 個不變。本機 swe-244（UX-MYLIST-NF，剛開始）先暫停，名額給 home。順序：X1-WIN-UI-FAKE → X1-WIN-PLAY-TEST → X1-windows-ui → X1-WIN-PKG。TD-ROLES-FILE-HARDEN、TD-HOOK-REPO-NAME 排在 X1-WIN-UI-FAKE 之後，由 win-lead 依名額穿插。
+7. 硬界線不變：加密內容只走平台受保護管線；解碼後畫面與解密後音訊不離開程序；測試內容以外不播。

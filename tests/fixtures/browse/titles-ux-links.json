@@ -1,0 +1,363 @@
+{
+ "titles": [
+  {
+   "id": 90101,
+   "kind": "movie",
+   "title": "連結測試電影",
+   "synopsis": "虛構的電影「連結測試電影」的簡介，用來檢查詳細頁的連結（UX-DETAIL-LINKS）。",
+   "year": 2019,
+   "maturity": "13+",
+   "runtime_s": 6000,
+   "poster": "posters/p01.png",
+   "backdrop": "backdrops/b1.png",
+   "quality": "高畫質",
+   "cast": [
+    {
+     "name": "林測試",
+     "id": 7001
+    },
+    {
+     "name": "陳範例",
+     "id": 7002
+    },
+    {
+     "name": "王假名",
+     "id": 7003
+    },
+    {
+     "name": "張虛構",
+     "id": 7004
+    },
+    {
+     "name": "李模擬",
+     "id": 7005
+    },
+    {
+     "name": "黃樣本",
+     "id": 7006
+    },
+    {
+     "name": "吳替代",
+     "id": 7007
+    },
+    {
+     "name": "劉暫定",
+     "id": 7008
+    },
+    {
+     "name": "蔡示範",
+     "id": 7009
+    },
+    {
+     "name": "楊佔位",
+     "id": 7010
+    },
+    {
+     "name": "許假設",
+     "id": 7011
+    },
+    {
+     "name": "鄭草稿",
+     "id": 7012
+    },
+    {
+     "name": "謝末位",
+     "id": 7013
+    }
+   ],
+   "directors": [
+    {
+     "name": "導演測試",
+     "id": 7101
+    }
+   ],
+   "writers": [
+    {
+     "name": "編劇測試",
+     "id": 7102
+    }
+   ],
+   "genres": [
+    {
+     "name": "測試動作",
+     "id": 8001
+    },
+    {
+     "name": "測試懸疑",
+     "id": 8002
+    },
+    {
+     "name": "測試科幻",
+     "id": 8003
+    }
+   ],
+   "traits": [
+    {
+     "name": "測試性質一",
+     "id": 8101
+    },
+    {
+     "name": "測試性質二",
+     "id": 8102
+    }
+   ]
+  },
+  {
+   "id": 90102,
+   "kind": "show",
+   "title": "連結測試影集",
+   "synopsis": "虛構的影集「連結測試影集」的簡介，用來檢查詳細頁的連結（UX-DETAIL-LINKS）。",
+   "year": 2021,
+   "maturity": "16+",
+   "runtime_s": null,
+   "poster": "posters/p02.png",
+   "backdrop": "backdrops/b0.png",
+   "kind_text": "共 2 集",
+   "cast": [
+    {
+     "name": "林測試",
+     "id": 7001
+    },
+    {
+     "name": "陳範例",
+     "id": 7002
+    },
+    {
+     "name": "王假名",
+     "id": 7003
+    },
+    {
+     "name": "張虛構",
+     "id": 7004
+    },
+    {
+     "name": "李模擬",
+     "id": 7005
+    }
+   ],
+   "genres": [
+    {
+     "name": "測試動作",
+     "id": 8001
+    },
+    {
+     "name": "測試懸疑",
+     "id": 8002
+    }
+   ],
+   "traits": [
+    {
+     "name": "測試性質一",
+     "id": 8101
+    }
+   ],
+   "seasons": [
+    {
+     "id": 901021,
+     "number": 1,
+     "short_name": "第 1 季",
+     "episodes": [
+      {
+       "id": 90102101,
+       "number": 1,
+       "title": "連結測試 1-1",
+       "runtime_s": 1500,
+       "still": "posters/p02.png",
+       "synopsis": "虛構的第 1 季第 1 集簡介（UX-DETAIL-LINKS）。"
+      },
+      {
+       "id": 90102102,
+       "number": 2,
+       "title": "連結測試 1-2",
+       "runtime_s": 1500,
+       "still": "posters/p03.png",
+       "synopsis": "虛構的第 1 季第 2 集簡介（UX-DETAIL-LINKS）。"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": 90103,
+   "kind": "movie",
+   "title": "連結測試無編號",
+   "synopsis": "虛構的電影「連結測試無編號」的簡介，用來檢查詳細頁的連結（UX-DETAIL-LINKS）。",
+   "year": 2015,
+   "maturity": "普遍級",
+   "runtime_s": 5400,
+   "poster": "posters/p03.png",
+   "backdrop": "backdrops/b1.png",
+   "cast": [
+    "林測試",
+    "陳範例",
+    "王假名"
+   ],
+   "genres": [
+    "測試動作"
+   ],
+   "traits": [
+    "測試性質一"
+   ]
+  },
+  {
+   "id": 90111,
+   "kind": "movie",
+   "title": "連結作品一",
+   "synopsis": "虛構的電影「連結作品一」的簡介，用來檢查詳細頁的連結（UX-DETAIL-LINKS）。",
+   "year": 2000,
+   "maturity": "13+",
+   "runtime_s": 5400,
+   "poster": "posters/p04.png",
+   "backdrop": "backdrops/b0.png"
+  },
+  {
+   "id": 90112,
+   "kind": "show",
+   "title": "連結作品二",
+   "synopsis": "虛構的影集「連結作品二」的簡介，用來檢查詳細頁的連結（UX-DETAIL-LINKS）。",
+   "year": 2001,
+   "maturity": "13+",
+   "runtime_s": null,
+   "poster": "posters/p05.png",
+   "backdrop": "backdrops/b1.png",
+   "kind_text": "2 季",
+   "seasons": [
+    {
+     "id": 901121,
+     "number": 1,
+     "short_name": "第 1 季",
+     "episodes": [
+      {
+       "id": 90112101,
+       "number": 1,
+       "title": "連結測試 1-1",
+       "runtime_s": 1500,
+       "still": "posters/p02.png",
+       "synopsis": "虛構的第 1 季第 1 集簡介（UX-DETAIL-LINKS）。"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": 90113,
+   "kind": "movie",
+   "title": "連結作品三",
+   "synopsis": "虛構的電影「連結作品三」的簡介，用來檢查詳細頁的連結（UX-DETAIL-LINKS）。",
+   "year": 2002,
+   "maturity": "13+",
+   "runtime_s": 5400,
+   "poster": "posters/p06.png",
+   "backdrop": "backdrops/b0.png"
+  },
+  {
+   "id": 90114,
+   "kind": "show",
+   "title": "連結作品四",
+   "synopsis": "虛構的影集「連結作品四」的簡介，用來檢查詳細頁的連結（UX-DETAIL-LINKS）。",
+   "year": 2003,
+   "maturity": "13+",
+   "runtime_s": null,
+   "poster": "posters/p07.png",
+   "backdrop": "backdrops/b1.png",
+   "kind_text": "2 季",
+   "seasons": [
+    {
+     "id": 901141,
+     "number": 1,
+     "short_name": "第 1 季",
+     "episodes": [
+      {
+       "id": 90114101,
+       "number": 1,
+       "title": "連結測試 1-1",
+       "runtime_s": 1500,
+       "still": "posters/p02.png",
+       "synopsis": "虛構的第 1 季第 1 集簡介（UX-DETAIL-LINKS）。"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": 90115,
+   "kind": "movie",
+   "title": "連結作品五",
+   "synopsis": "虛構的電影「連結作品五」的簡介，用來檢查詳細頁的連結（UX-DETAIL-LINKS）。",
+   "year": 2004,
+   "maturity": "13+",
+   "runtime_s": 5400,
+   "poster": "posters/p08.png",
+   "backdrop": "backdrops/b0.png"
+  },
+  {
+   "id": 90116,
+   "kind": "show",
+   "title": "連結作品六",
+   "synopsis": "虛構的影集「連結作品六」的簡介，用來檢查詳細頁的連結（UX-DETAIL-LINKS）。",
+   "year": 2005,
+   "maturity": "13+",
+   "runtime_s": null,
+   "poster": "posters/p09.png",
+   "backdrop": "backdrops/b1.png",
+   "kind_text": "2 季",
+   "seasons": [
+    {
+     "id": 901161,
+     "number": 1,
+     "short_name": "第 1 季",
+     "episodes": [
+      {
+       "id": 90116101,
+       "number": 1,
+       "title": "連結測試 1-1",
+       "runtime_s": 1500,
+       "still": "posters/p02.png",
+       "synopsis": "虛構的第 1 季第 1 集簡介（UX-DETAIL-LINKS）。"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": 90117,
+   "kind": "movie",
+   "title": "連結作品七",
+   "synopsis": "虛構的電影「連結作品七」的簡介，用來檢查詳細頁的連結（UX-DETAIL-LINKS）。",
+   "year": 2006,
+   "maturity": "13+",
+   "runtime_s": 5400,
+   "poster": "posters/p10.png",
+   "backdrop": "backdrops/b0.png"
+  },
+  {
+   "id": 90118,
+   "kind": "show",
+   "title": "連結作品八",
+   "synopsis": "虛構的影集「連結作品八」的簡介，用來檢查詳細頁的連結（UX-DETAIL-LINKS）。",
+   "year": 2007,
+   "maturity": "13+",
+   "runtime_s": null,
+   "poster": "posters/p11.png",
+   "backdrop": "backdrops/b1.png",
+   "kind_text": "2 季",
+   "seasons": [
+    {
+     "id": 901181,
+     "number": 1,
+     "short_name": "第 1 季",
+     "episodes": [
+      {
+       "id": 90118101,
+       "number": 1,
+       "title": "連結測試 1-1",
+       "runtime_s": 1500,
+       "still": "posters/p02.png",
+       "synopsis": "虛構的第 1 季第 1 集簡介（UX-DETAIL-LINKS）。"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

@@ -151,6 +151,21 @@ pub(crate) struct RowSection {
     pub more: bool,
     /// `totalCount` of the entities connection, when given.
     pub total: Option<usize>,
+    /// The cards the entities carry themselves (title and poster), by video id. Only entities
+    /// that have both. UX-DETAIL-LINKS: the genre page takes its cards from here and asks
+    /// `videos` only for the ids not in this list.
+    pub cards: Vec<(u64, EntityCard)>,
+}
+
+/// Title and poster of a unified entity of a `GetBrowsePage` / `FetchMoreSections` answer.
+/// Field names `title` and `boxart.url` **[不確定]**: seen as keys of the `Movie`/`Show`
+/// entities of other operations (docs/qa/UX-DETAIL-SIMILAR.md), not in these answers.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct EntityCard {
+    /// `__typename`.
+    pub kind: String,
+    pub title: String,
+    pub poster: (String, u32, u32),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -569,8 +584,25 @@ fn parse_row(cache: &Value, node: &Value) -> Result<RowSection, PinotError> {
             ids.push(id);
         }
     }
+    let mut cards = Vec::new();
+    for e in &entities {
+        let Some(u) = e.get("unifiedEntity") else { continue };
+        let Some(id) = video_id(cache, u) else { continue };
+        if cards.iter().any(|(i, _)| *i == id) {
+            continue;
+        }
+        let u = deref(cache, u);
+        let title = u.get("title").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty());
+        let art = u.get("boxart").map(|b| deref(cache, b));
+        let url = art.and_then(|b| b.get("url")).and_then(Value::as_str).filter(|x| !x.is_empty());
+        if let (Some(title), Some(url)) = (title, url) {
+            let dim = |k: &str, d: u32| art.and_then(|b| b.get(k)).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).unwrap_or(d);
+            cards.push((id, EntityCard { kind: typename(cache, u).to_string(), title: title.to_string(), poster: (url.to_string(), dim("width", 342), dim("height", 192)) }));
+        }
+    }
     let info = conn.get("pageInfo").map(|p| deref(cache, p));
     Ok(RowSection {
+        cards,
         name: node.get("displayString").and_then(Value::as_str).unwrap_or_default().to_string(),
         context: context(cache, node, &entities),
         more: info.and_then(|p| p.get("hasNextPage")).and_then(Value::as_bool).unwrap_or(false),
@@ -707,6 +739,87 @@ pub(crate) fn parse_fetch_more(text: &str) -> Result<Sections, PinotError> {
     }
     let page = v.pointer("/data/page").filter(|p| p.is_object()).ok_or(PinotError::Field("data.page"))?;
     parse_sections(&Value::Null, arg_field(page, "sections").ok_or(PinotError::Field("sections"))?)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Genre pages (UX-DETAIL-LINKS, REQ-UX-087 (2), REQ-UX-060 (1)): `GetGenreUnifiedEntityId`, then
+// `GetBrowsePage`, then `FetchMoreSections` as the home. Source of the request keys and ids:
+// docs/qa/NF-OBS-LINKS.md L2 and N, lead decision 163.
+//
+// **[不確定]** qa recorded the keys of the requests, not the shape of the answers. Assumed here,
+// and to be checked by qa with the log lines of `Catalog::genre`:
+// - `GetGenreUnifiedEntityId`: the answer has a string `categoryId` somewhere under `data`
+//   (`parse_category_id` takes the first one in document order).
+// - `GetBrowsePage`: the answer has the page object, `data.page` (or `data.pinotBrowsePage`),
+//   with `id` and `sections`, as the answer of `FetchMoreSections` (`parse_browse_page`).
+// - The `variables` of `GetBrowsePage` are those of `FetchMoreSections` without `pageId` and
+//   `sectionsAfterCursor`, with `categoryId`, `sectionCount` and a null `sectionsAfterCursor`.
+// - `genreIds` of `GetGenreUnifiedEntityId` is a list of numbers.
+
+pub(crate) const GENRE_ENTITY_OPERATION: &str = "GetGenreUnifiedEntityId";
+pub(crate) const GENRE_ENTITY_ID: &str = "9a0eeda9-0276-4bf5-8325-104e2294fa33";
+pub(crate) const GENRE_ENTITY_VERSION: u32 = 102;
+pub(crate) const BROWSE_PAGE_OPERATION: &str = "GetBrowsePage";
+pub(crate) const BROWSE_PAGE_ID: &str = "45fea3f2-7662-4ecc-ad63-df2167acba79";
+pub(crate) const BROWSE_PAGE_VERSION: u32 = 102;
+
+/// JSON body of a `GetGenreUnifiedEntityId` request: `genreIds` with the one `genre_id`.
+pub(crate) fn genre_entity_body(genre_id: u64) -> String {
+    json!({
+        "operationName": GENRE_ENTITY_OPERATION,
+        "variables": {"genreIds": [genre_id]},
+        "extensions": {"persistedQuery": {"id": GENRE_ENTITY_ID, "version": GENRE_ENTITY_VERSION}}
+    })
+    .to_string()
+}
+
+/// The `categoryId` of a `GetGenreUnifiedEntityId` answer: the first string value of a key
+/// `categoryId` under `data`, in document order. A GraphQL error, or no such key, is an error.
+pub(crate) fn parse_category_id(text: &str) -> Result<String, PinotError> {
+    let v: Value = serde_json::from_str(text).map_err(|_| PinotError::Field("json"))?;
+    if v.get("errors").and_then(Value::as_array).is_some_and(|e| !e.is_empty()) {
+        return Err(PinotError::Errors);
+    }
+    fn find(v: &Value) -> Option<&str> {
+        match v {
+            Value::Object(o) => o.get("categoryId").and_then(Value::as_str).filter(|s| !s.is_empty()).or_else(|| o.values().find_map(find)),
+            Value::Array(a) => a.iter().find_map(find),
+            _ => None,
+        }
+    }
+    v.get("data").and_then(find).map(str::to_string).ok_or(PinotError::Field("categoryId"))
+}
+
+/// JSON body of a `GetBrowsePage` request for `category_id` (a string the service gave): the
+/// first `count` sections, each with up to `carousel` entities.
+pub(crate) fn browse_page_body(category_id: &str, count: usize, carousel: usize) -> String {
+    let mut vars: serde_json::Map<String, Value> = serde_json::from_str(FETCH_MORE_VARIABLES).expect("FETCH_MORE_VARIABLES is JSON");
+    vars.insert("categoryId".into(), json!(category_id));
+    vars.insert("sectionsAfterCursor".into(), Value::Null);
+    vars.insert("sectionCount".into(), json!(count));
+    vars.insert("carouselPageSize".into(), json!(carousel));
+    json!({
+        "operationName": BROWSE_PAGE_OPERATION,
+        "variables": vars,
+        "extensions": {"persistedQuery": {"id": BROWSE_PAGE_ID, "version": BROWSE_PAGE_VERSION}}
+    })
+    .to_string()
+}
+
+/// The page id and the sections of a `GetBrowsePage` answer (`data.page`, else
+/// `data.pinotBrowsePage`).
+pub(crate) fn parse_browse_page(text: &str) -> Result<(String, Sections), PinotError> {
+    let v: Value = serde_json::from_str(text).map_err(|_| PinotError::Field("json"))?;
+    if v.get("errors").and_then(Value::as_array).is_some_and(|e| !e.is_empty()) {
+        return Err(PinotError::Errors);
+    }
+    let page = ["/data/page", "/data/pinotBrowsePage"]
+        .iter()
+        .find_map(|p| v.pointer(p).filter(|p| p.is_object()))
+        .ok_or(PinotError::Field("data.page"))?;
+    let page_id = page.get("id").and_then(|v| v.as_str().map(str::to_string).or_else(|| v.as_u64().map(|n| n.to_string()))).ok_or(PinotError::Field("id"))?;
+    let sections = parse_sections(&Value::Null, arg_field(page, "sections").ok_or(PinotError::Field("sections"))?)?;
+    Ok((page_id, sections))
 }
 
 /// Keys of `errors[].extensions` that give the kind of a GraphQL error (lead decision 122).

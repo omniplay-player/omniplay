@@ -653,7 +653,7 @@ pub fn page_ref(kind: NavPage) -> Option<&'static str> {
         NavPage::Shows => Some("series"),
         NavPage::Movies => Some("movies"),
         NavPage::My => Some("watchlist"),
-        NavPage::New | NavPage::Languages => None,
+        NavPage::New | NavPage::Languages | NavPage::Genre => None,
     }
 }
 

@@ -55,11 +55,12 @@
 
 use crate::browse::{error_box, status, Cur, DetailsState, Dir, Load, Model};
 use crate::browse_home::{episode_text, minutes_text, ListButton};
-use crate::catalog::{CurrentEp, Details, Episode, Image, Kind};
+use crate::browse_links::{LinkKind, PageLink};
+use crate::catalog::{CurrentEp, Details, Episode, Image, Kind, Linked};
 use crate::playreport::start_position_s;
 use crate::browse_similar::Section;
 use crate::service::TitleKey;
-use crate::theme::about::{FONT_HEADING as ABOUT_FONT_HEADING, FONT_LINE as ABOUT_FONT_LINE, GAP_TOP as ABOUT_GAP_TOP, HEADING_GAP as ABOUT_HEADING_GAP, HEADING_H as ABOUT_HEADING_H, LABEL as ABOUT_LABEL, MORE_RING_RADIUS};
+use crate::theme::about::{FONT_HEADING as ABOUT_FONT_HEADING, FONT_LINE as ABOUT_FONT_LINE, GAP_TOP as ABOUT_GAP_TOP, HEADING_GAP as ABOUT_HEADING_GAP, HEADING_H as ABOUT_HEADING_H, LABEL as ABOUT_LABEL, MORE_RING_RADIUS, LINE_GAP as ABOUT_LINE_GAP};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use std::time::Instant;
 
@@ -451,6 +452,72 @@ pub fn cast_more(d: &DetailsState) -> bool {
     right_lists(d)[0].len() > CAST_SHOWN
 }
 
+/// The names of the page with their ids (UX-DETAIL-LINKS, REQ-UX-087): the names of
+/// `right_lists`, each with the id the same source gives it (the details, else the
+/// `DetailModal`), and the directors and writers of a movie. A name without an id is text.
+#[derive(Debug, Default, PartialEq)]
+pub struct LinkSets {
+    pub cast: Vec<Linked>,
+    pub genres: Vec<Linked>,
+    pub traits: Vec<Linked>,
+    pub directors: Vec<Linked>,
+    pub writers: Vec<Linked>,
+}
+
+/// `LinkSets` of the page. A show has no directors and writers (REQ-UX-080).
+pub fn link_sets(d: &DetailsState) -> LinkSets {
+    let Some(x) = d.data.as_ref() else { return LinkSets::default() };
+    let [cast, genres, traits] = right_lists(d);
+    let (e, m) = (&x.extra, d.modal.as_ref().map(|m| &m.links));
+    // The ids of the source the names came from: the details' own lists when they have names.
+    let pick = |names: &[String], own: &[Linked], modal: Option<&[Linked]>| -> Vec<Linked> {
+        let ids = if own.is_empty() { modal.unwrap_or(&[]) } else { own };
+        names.iter().enumerate().map(|(i, n)| Linked { name: n.clone(), id: ids.get(i).filter(|l| l.name == *n).and_then(|l| l.id) }).collect()
+    };
+    let own = &e.links;
+    let movie = x.kind != Kind::Show;
+    let credits = |own: &[Linked], modal: Option<&[Linked]>| if !movie { Vec::new() } else if own.is_empty() { modal.unwrap_or(&[]).to_vec() } else { own.to_vec() };
+    LinkSets {
+        cast: pick(cast, &own.cast, m.map(|l| &l.cast[..])),
+        genres: pick(genres, &own.genres, m.map(|l| &l.genres[..])),
+        traits: pick(traits, &own.traits, m.map(|l| &l.traits[..])),
+        directors: credits(&own.directors, m.map(|l| &l.directors[..])),
+        writers: credits(&own.writers, m.map(|l| &l.writers[..])),
+    }
+}
+
+/// The links of the page in the order of the keyboard focus and of `DetailsState::link_rects`
+/// (REQ-UX-087 (5)): the right column (the first `CAST_SHOWN` of the cast, the genres, the
+/// traits), then the 關於 section (directors, writers, the whole cast, genres, traits). Only the
+/// names with an id.
+pub fn page_links(d: &DetailsState) -> Vec<PageLink> {
+    page_link_names(d).into_iter().map(|(l, _)| l).collect()
+}
+
+/// `page_links` with the name of each link (the heading of the page it opens, never logged).
+pub fn page_link_names(d: &DetailsState) -> Vec<(PageLink, String)> {
+    let s = link_sets(d);
+    let list = |v: &[Linked], kind: LinkKind| -> Vec<(PageLink, String)> { v.iter().filter_map(|l| Some((PageLink { kind, id: l.id? }, l.name.clone()))).collect() };
+    let mut out = list(&s.cast[..s.cast.len().min(CAST_SHOWN)], LinkKind::Person);
+    out.extend(list(&s.genres, LinkKind::Genre));
+    out.extend(list(&s.traits, LinkKind::Mood));
+    out.extend(list(&s.directors, LinkKind::Person));
+    out.extend(list(&s.writers, LinkKind::Person));
+    out.extend(list(&s.cast, LinkKind::Person));
+    out.extend(list(&s.genres, LinkKind::Genre));
+    out.extend(list(&s.traits, LinkKind::Mood));
+    out
+}
+
+/// The `Tab` stops of the links (UX-DETAIL-LINKS): the links of the cast in the right column, the
+/// links of the right column in all, and all links of the page (`page_links` order).
+fn link_stops(d: &DetailsState) -> (usize, usize, usize) {
+    let s = link_sets(d);
+    let n = |v: &[Linked]| v.iter().filter(|l| l.id.is_some()).count();
+    let cast = n(&s.cast[..s.cast.len().min(CAST_SHOWN)]);
+    (cast, cast + n(&s.genres) + n(&s.traits), page_links(d).len())
+}
+
 /// The 選集 of the details page (REQ-UX-081): a movie's series with at least one card, from the
 /// `DetailModal` kept on the page (UX-DETAIL-COLLECTION-NF: not in the details, so a new read of
 /// the details after a play keeps it). A show's is not drawn, even with data; a failed request
@@ -517,6 +584,8 @@ enum Stop {
     Season,
     Trailer(usize),
     Card(Cards),
+    /// Link `i` of `page_links` (UX-DETAIL-LINKS, REQ-UX-087 (5)).
+    Link(usize),
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -560,6 +629,7 @@ impl Model {
     pub fn more_press(&mut self, now: Instant) {
         let Some(d) = self.details.as_mut().filter(|d| cast_more(d)) else { return };
         d.more_focus = true;
+        d.link_focus = None;
         d.list_focus = false;
         d.trailer_focus = false;
         if let Some(top) = d.fit.about_line(d.episodes.len()) {
@@ -578,14 +648,21 @@ impl Model {
         let has_list = self.list_button(&key).is_some();
         self.season_menu_close(now);
         let Some(d) = self.details.as_mut() else { return };
+        // The links of the right column come in reading order, 更多 after those of the cast; the
+        // links of the 關於 section are the last stops (UX-DETAIL-LINKS).
+        let (cast_links, right_links, all_links) = link_stops(d);
         let mut stops = vec![Stop::Play];
         stops.extend(has_list.then_some(Stop::List));
+        stops.extend((0..cast_links).map(Stop::Link));
         stops.extend(cast_more(d).then_some(Stop::More));
+        stops.extend((cast_links..right_links).map(Stop::Link));
         stops.extend(season_menu(d).then_some(Stop::Season));
         stops.extend((0..d.trailers.len()).map(Stop::Trailer));
         stops.extend([Cards::Collection, Cards::Similar].into_iter().filter(|&c| card_count(d, c) > 0).map(Stop::Card));
+        stops.extend((right_links..all_links).map(Stop::Link));
         let from = match d.card_focus {
             Some((c, _)) => Stop::Card(c),
+            None if d.link_focus.is_some() => Stop::Link(d.link_focus.unwrap_or(0)),
             None if d.season_focus => Stop::Season,
             None if d.more_focus => Stop::More,
             None if d.trailer_focus => Stop::Trailer(d.trailer_at),
@@ -598,7 +675,9 @@ impl Model {
         d.season_focus = to == Stop::Season;
         d.trailer_focus = false;
         d.card_focus = None;
+        d.link_focus = if let Stop::Link(i) = to { Some(i) } else { None };
         let line = match to {
+            Stop::Link(i) => format!("details focus=link index={i}"),
             Stop::Play => "details focus=play".to_string(),
             Stop::List => "details focus=mylist".to_string(),
             Stop::More => "details focus=more".to_string(),
@@ -760,8 +839,9 @@ impl Model {
         // The open season list under the button shows too.
         let list = d.season_menu.map_or(0.0, |_| season_list_h(d.seasons.len()));
         let season = d.fit.season.filter(|_| d.season_focus).map(|(y0, y1)| (y0, y1 + list));
-        let (y0, y1) = match (d.fit.trailer.filter(|_| d.trailer_focus), d.fit.more.filter(|_| d.more_focus), season, card) {
-            (Some(t), ..) | (None, Some(t), ..) | (None, None, Some(t), _) | (None, None, None, Some(t)) => t,
+        let link = d.link_focus.and_then(|i| d.link_rects.get(i)).copied().filter(|r| *r != (0.0, 0.0));
+        let (y0, y1) = match (link, d.fit.trailer.filter(|_| d.trailer_focus), d.fit.more.filter(|_| d.more_focus), season, card) {
+            (Some(t), ..) | (None, Some(t), ..) | (None, None, Some(t), ..) | (None, None, None, Some(t), _) | (None, None, None, None, Some(t)) => t,
             // The buttons are on the picture: the top.
             _ => (0.0, 0.0),
         };
@@ -884,6 +964,8 @@ enum Hit {
     Collection(usize),
     /// The 更多 link of the right column (REQ-UX-080).
     More,
+    /// Link `i` of the names of the page (`page_links`, UX-DETAIL-LINKS, REQ-UX-087).
+    Link(usize),
 }
 
 /// The 16:9 `uv` that covers `r` (cut at the top and bottom, or at the sides).
@@ -933,6 +1015,10 @@ pub struct EpDrag {
     /// Set to the current trailer item's rectangle when it is drawn (UX-TRAILER-BTN,
     /// UX-TRAILER-LIST, the layout line).
     pub trailer: Option<Rect>,
+    /// Top and bottom of each link of the page's names, from the content top, in the order of
+    /// `page_links` (UX-DETAIL-LINKS): `place_links` fills it; `draw_details` moves it to
+    /// `DetailsState::link_rects`.
+    pub links: Vec<(f32, f32)>,
 }
 
 /// Columns of the trailer items in a section `width` wide (`docs/design/UX-TRAILER-LIST.md`
@@ -1164,6 +1250,97 @@ fn tail_rect(g: &egui::Galley, n: usize, font: f32) -> Option<Rect> {
     r
 }
 
+/// A line of names of the page, `label：a, b, c` (UX-DETAIL-LINKS, REQ-UX-087): the layout job,
+/// and for each name with an id its place in the text (character range) and its link. The
+/// label is grey, the names white, `, ` between them, as the right column always was.
+fn names_job(label: &str, names: &[Linked], kind: LinkKind, font: f32, label_color: Color32) -> (egui::text::LayoutJob, Vec<LinkSpot>) {
+    let mut job = egui::text::LayoutJob::default();
+    let head = format!("{label}：");
+    let mut at = head.chars().count();
+    job.append(&head, 0.0, egui::TextFormat::simple(FontId::proportional(font), label_color));
+    let mut spots = Vec::new();
+    for (i, n) in names.iter().enumerate() {
+        if i > 0 {
+            job.append(", ", 0.0, egui::TextFormat::simple(FontId::proportional(font), Color32::WHITE));
+            at += 2;
+        }
+        let len = n.name.chars().count();
+        job.append(&n.name, 0.0, egui::TextFormat::simple(FontId::proportional(font), Color32::WHITE));
+        if let Some(id) = n.id {
+            spots.push(LinkSpot { range: (at, at + len), link: PageLink { kind, id } });
+        }
+        at += len;
+    }
+    (job, spots)
+}
+
+/// A link in a line of names: its characters `range` of the laid-out text.
+struct LinkSpot {
+    range: (usize, usize),
+    link: PageLink,
+}
+
+/// The rectangles of characters `a..b` of a laid-out text from the galley's origin, one for each
+/// row the range is on. None: the range is not wholly shown (cut by the row limit; the last
+/// shown character of a cut text is its ellipsis).
+fn range_rects(g: &egui::Galley, a: usize, b: usize) -> Option<Vec<Rect>> {
+    let total: usize = g.rows.iter().map(|r| r.row.glyphs.len()).sum();
+    if b > total.saturating_sub(g.elided as usize) {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut start = 0;
+    for placed in &g.rows {
+        let n = placed.row.glyphs.len();
+        let (lo, hi) = (a.max(start), b.min(start + n));
+        if lo < hi {
+            let r = placed.row.glyphs[lo - start..hi - start].iter().map(|gl| gl.logical_rect()).reduce(|x, y| x.union(y)).map(|r| r.translate(placed.pos.to_vec2()));
+            out.extend(r);
+        }
+        start += n + placed.ends_with_newline as usize;
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// The links of a laid-out line of names (`names_job`) placed at `origin` (UX-DETAIL-LINKS): one
+/// widget for each row of a link, the underline under the mouse, the focus ring of the keyboard
+/// focus (`DetailsState::link_focus`). Each link takes the next index (`EpDrag::links`: the
+/// order of `page_links`); a link that is cut by the row limit has (0, 0). `area`: `right` or
+/// `about`, for the layout line. A click is `Hit::Link`.
+#[allow(clippy::too_many_arguments)]
+fn place_links(ui: &mut egui::Ui, origin: Pos2, g: &egui::Galley, spots: &[LinkSpot], d: &DetailsState, top: f32, area: &str, drag: &mut EpDrag, hit: &mut Option<Hit>, rings: &mut Vec<FocusRing>, shown: &mut Vec<String>) {
+    let p = ui.painter().clone();
+    for spot in spots {
+        let i = drag.links.len();
+        let Some(rects) = range_rects(g, spot.range.0, spot.range.1) else {
+            drag.links.push((0.0, 0.0));
+            continue;
+        };
+        let rects: Vec<Rect> = rects.into_iter().map(|r| r.translate(origin.to_vec2())).collect();
+        let mut hovered = false;
+        for (k, r) in rects.iter().enumerate() {
+            let resp = ui.interact(*r, egui::Id::unique(("details-link", i, k)), Sense::click());
+            hovered |= resp.hovered();
+            if resp.clicked() {
+                *hit = Some(Hit::Link(i));
+            }
+        }
+        let all = rects.iter().skip(1).fold(rects[0], |a, r| a.union(*r));
+        let focused = d.link_focus == Some(i);
+        if hovered {
+            for r in &rects {
+                p.hline(r.x_range(), r.bottom() - 1.0, Stroke::new(1.0, Color32::WHITE));
+            }
+        }
+        if focused {
+            p.rect_stroke(all.expand(FOCUS_GAP), MORE_RING_RADIUS, Stroke::new(FOCUS_W, FOCUS), StrokeKind::Outside);
+            rings.push(FocusRing { element: "link", outer: all.expand(FOCUS_GAP + FOCUS_W), radius: Some(MORE_RING_RADIUS) });
+        }
+        drag.links.push((all.top() - top, all.bottom() - top));
+        shown.push(format!("{area}:{}:{}@{}:{}", spot.link.kind.name(), spot.link.id, rect_text(all), if focused { "focus" } else if hovered { "hover" } else { "-" }));
+    }
+}
+
 /// A keyboard focus ring drawn in a frame (`docs/design/UX-DETAIL-FOCUS.md` 4): the element,
 /// the ring's outer edge, its corner radius (None: a circle).
 struct FocusRing {
@@ -1311,6 +1488,7 @@ struct Page<'a> {
 /// close button with it (UX-DETAIL-CLOSE-SCROLL).
 pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn FnMut(&egui::Context, &TitleKey, &Image) -> Option<egui::TextureId>, ep_pos: f32, drag: &mut EpDrag, now: Instant) -> Shown {
     let mut shown = Shown { list: None, layout: None, title: None, smooth: false };
+    drag.links.clear();
     let Some(d) = m.details.as_ref() else { return shown };
     let page = Page {
         d,
@@ -1361,6 +1539,7 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
     }
     if let Some(d) = m.details.as_mut() {
         d.fit = fit;
+        d.link_rects = std::mem::take(&mut drag.links);
     }
     apply(m, hit, now, shown)
 }
@@ -1539,11 +1718,19 @@ fn content(ui: &mut egui::Ui, panel: Rect, top: f32, pg: &Page, tex: &mut dyn Fn
     let rw = (panel.right() - MARGIN - rx).max(80.0);
     let mut ry = body.top() + 16.0;
     let right = right_lines(d);
+    let sets = link_sets(d);
     let mut more = "-".to_string();
+    let mut link_parts = Vec::new();
     for (label, values) in &right {
-        let mut job = egui::text::LayoutJob::default();
-        job.append(&format!("{label}："), 0.0, egui::TextFormat::simple(FontId::proportional(FONT_RIGHT), DIM));
-        job.append(values, 0.0, egui::TextFormat::simple(FontId::proportional(FONT_RIGHT), Color32::WHITE));
+        // The names of the line as links (UX-DETAIL-LINKS, REQ-UX-087): the first `CAST_SHOWN`
+        // of the cast, all genres, all traits.
+        let (names, kind) = match *label {
+            "演員" => (&sets.cast[..sets.cast.len().min(CAST_SHOWN)], LinkKind::Person),
+            "類型" => (&sets.genres[..], LinkKind::Genre),
+            _ => (&sets.traits[..], LinkKind::Mood),
+        };
+        let (mut job, spots) = names_job(label, names, kind, FONT_RIGHT, DIM);
+        debug_assert_eq!(values.chars().count(), names.iter().map(|n| n.name.chars().count()).sum::<usize>() + 2 * names.len().saturating_sub(1));
         // 更多 after the first 3 of the cast (REQ-UX-080): white, italic, a link.
         let link = *label == "演員" && cast_more(d);
         if link {
@@ -1555,6 +1742,7 @@ fn content(ui: &mut egui::Ui, panel: Rect, top: f32, pg: &Page, tex: &mut dyn Fn
         let g = ui.fonts_mut(|f| f.layout_job(job));
         let origin = Pos2::new(rx, ry);
         p.galley(origin, g.clone(), Color32::WHITE);
+        place_links(ui, origin, &g, &spots, d, top, "right", drag, &mut hit, &mut rings, &mut link_parts);
         if let Some(r) = link.then(|| tail_rect(&g, 2, FONT_RIGHT)).flatten().map(|r| r.translate(origin.to_vec2())) {
             let resp = ui.interact(r, egui::Id::unique("details-more"), Sense::click());
             if resp.clicked() {
@@ -1576,6 +1764,7 @@ fn content(ui: &mut egui::Ui, panel: Rect, top: f32, pg: &Page, tex: &mut dyn Fn
     names.push(format!("episode={} right={}", if pg.episode.is_some() { "yes" } else { "no" }, if right.is_empty() { "-".to_string() } else { right.iter().map(|(l, _)| *l).collect::<Vec<_>>().join(",") }));
     layout.extend(names);
     layout.push(format!("more={more}"));
+    layout.push(format!("links_right={}", if link_parts.is_empty() { "-".to_string() } else { link_parts.join(";") }));
     let n = d.episodes.len();
     let content_right = panel.right() - MARGIN;
     // The sections under the episodes (design 4.3): each from `y`, its height added. New
@@ -1821,17 +2010,24 @@ fn below(
     layout.push(s.layout);
     y += s.height;
     // 關於《片名》 (REQ-UX-080): the last section, the whole cast.
-    y += draw_about(ui, panel, left, top, y, width, d, fit, layout);
+    y += draw_about(ui, panel, left, top, y, width, d, drag, hit, rings, fit, layout);
     y + PAGE_BOTTOM
 }
 
-/// The "關於《片名》" section from `y` (REQ-UX-080, design 4): heading, then "演員：" and the whole
-/// cast, wrapped. `top`: the content top. Returns its height; 0 without cast (no section).
-/// Sets `fit.about`.
+/// The "關於《片名》" section from `y` (REQ-UX-080, UX-DETAIL-LINKS design 4): heading, then the
+/// lines "導演：", "編劇：" (a movie), "演員：" (the whole cast), "類型：" and "節目性質：" (a movie:
+/// "電影性質："), each with its names as links (REQ-UX-087), wrapped. A line without names is not
+/// drawn. `top`: the content top. Returns its height; 0 without a line (no section). Sets
+/// `fit.about`.
 #[allow(clippy::too_many_arguments)]
-fn draw_about(ui: &mut egui::Ui, panel: Rect, left: f32, top: f32, y: f32, width: f32, d: &DetailsState, fit: &mut PageFit, layout: &mut Vec<String>) -> f32 {
-    let cast = right_lists(d)[0];
-    let Some(x) = d.data.as_ref().filter(|_| !cast.is_empty()) else {
+fn draw_about(ui: &mut egui::Ui, panel: Rect, left: f32, top: f32, y: f32, width: f32, d: &DetailsState, drag: &mut EpDrag, hit: &mut Option<Hit>, rings: &mut Vec<FocusRing>, fit: &mut PageFit, layout: &mut Vec<String>) -> f32 {
+    let sets = link_sets(d);
+    let traits = if d.data.as_ref().is_some_and(|x| x.kind == Kind::Show) { "節目性質" } else { "電影性質" };
+    let lines: Vec<(&str, &[Linked], LinkKind)> = [("導演", &sets.directors[..], LinkKind::Person), ("編劇", &sets.writers[..], LinkKind::Person), ("演員", &sets.cast[..], LinkKind::Person), ("類型", &sets.genres[..], LinkKind::Genre), (traits, &sets.traits[..], LinkKind::Mood)]
+        .into_iter()
+        .filter(|(_, v, _)| !v.is_empty())
+        .collect();
+    let Some(x) = d.data.as_ref().filter(|_| !lines.is_empty()) else {
         layout.push("about=-".into());
         return 0.0;
     };
@@ -1841,18 +2037,23 @@ fn draw_about(ui: &mut egui::Ui, panel: Rect, left: f32, top: f32, y: f32, width
     job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(40.0));
     let g = ui.fonts_mut(|f| f.layout_job(job));
     p.galley(Pos2::new(left, head + (ABOUT_HEADING_H - g.size().y) / 2.0), g, Color32::WHITE);
-    let mut job = egui::text::LayoutJob::default();
-    job.append("演員：", 0.0, egui::TextFormat::simple(FontId::proportional(ABOUT_FONT_LINE), ABOUT_LABEL));
-    job.append(&cast.join(", "), 0.0, egui::TextFormat::simple(FontId::proportional(ABOUT_FONT_LINE), Color32::WHITE));
-    job.wrap.max_width = width.max(80.0);
-    let g = ui.fonts_mut(|f| f.layout_job(job));
-    let ly = head + ABOUT_HEADING_H + ABOUT_HEADING_GAP;
-    let h = g.size().y;
-    p.galley(Pos2::new(left, ly), g, Color32::WHITE);
-    let section = Rect::from_min_max(Pos2::new(left, head), Pos2::new(left + width, ly + h));
+    let mut ly = head + ABOUT_HEADING_H + ABOUT_HEADING_GAP;
+    let mut parts = Vec::new();
+    for (i, (label, names, kind)) in lines.iter().enumerate() {
+        let (mut job, spots) = names_job(label, names, *kind, ABOUT_FONT_LINE, ABOUT_LABEL);
+        job.wrap.max_width = width.max(80.0);
+        let g = ui.fonts_mut(|f| f.layout_job(job));
+        let origin = Pos2::new(left, ly);
+        p.galley(origin, g.clone(), Color32::WHITE);
+        place_links(ui, origin, &g, &spots, d, top, "about", drag, hit, rings, &mut parts);
+        ly += g.size().y + if i + 1 < lines.len() { ABOUT_LINE_GAP } else { 0.0 };
+    }
+    let section = Rect::from_min_max(Pos2::new(left, head), Pos2::new(left + width, ly));
     fit.about = Some(head - top);
-    layout.push(format!("about={}:cast={}", rect_text(section), cast.len()));
-    ABOUT_GAP_TOP + ABOUT_HEADING_H + ABOUT_HEADING_GAP + h
+    layout.push(format!("about={}:cast={}", rect_text(section), sets.cast.len()));
+    layout.push(format!("about_lines={}", lines.iter().map(|(l, v, _)| format!("{l}:{}", v.len())).collect::<Vec<_>>().join(",")));
+    layout.push(format!("links_about={}", if parts.is_empty() { "-".to_string() } else { parts.join(";") }));
+    ly - y
 }
 
 /// Act on `hit` after the drawing. Returns `shown`.
@@ -1861,6 +2062,7 @@ fn apply(m: &mut Model, hit: Option<Hit>, now: Instant, shown: Shown) -> Shown {
     // the cards (REQ-UX-085 (6): the mouse as before), and closes the season list.
     if !matches!(hit, None | Some(Hit::More) | Some(Hit::Close) | Some(Hit::SeasonMenuClose)) && let Some(d) = m.details.as_mut() {
         d.more_focus = false;
+        d.link_focus = None;
         if !matches!(hit, Some(Hit::Season(_)) | Some(Hit::SeasonMenu)) {
             d.season_focus = false;
         }
@@ -1895,6 +2097,7 @@ fn apply(m: &mut Model, hit: Option<Hit>, now: Instant, shown: Shown) -> Shown {
         }
         Some(Hit::Similar(i)) => m.similar_open(i, now),
         Some(Hit::Collection(i)) => m.collection_play(i, now),
+        Some(Hit::Link(i)) => m.link_press(i, now),
         Some(Hit::More) => {
             m.more_press(now);
             return Shown { smooth: true, ..shown };
@@ -3927,4 +4130,128 @@ mod tests {
         assert_eq!(m.page(), PageKind::Details, "not closed by the old place: {:?}", &m.logs[from..]);
     }
 
+
+    // ---- UX-DETAIL-LINKS (REQ-UX-087, docs/design/UX-DETAIL-LINKS.md) ----
+
+    fn linked(name: &str, id: Option<u64>) -> Linked {
+        Linked { name: name.into(), id }
+    }
+
+    /// `job` laid out by egui (the places of its characters; the glyphs are those of the default
+    /// fonts, so only the geometry is checked).
+    fn lay_out(job: egui::text::LayoutJob) -> std::sync::Arc<egui::Galley> {
+        let ctx = egui::Context::default();
+        ctx.begin_pass(egui::RawInput::default());
+        let g = ctx.root_ui(|ui| ui.fonts_mut(|f| f.layout_job(job)));
+        ctx.end_pass().textures_delta.clear();
+        g
+    }
+
+    /// The text and the places of a line of names: a label, then `a, b, c`; only the names with
+    /// an id have a place (a link), `, ` is not a part of a link.
+    #[test]
+    fn names_line_spots() {
+        let names = [linked("甲乙丙", Some(11)), linked("丁戊", None), linked("己庚辛壬", Some(13))];
+        let (job, spots) = names_job("演員", &names, LinkKind::Person, 15.0, DIM);
+        assert_eq!(job.text, "演員：甲乙丙, 丁戊, 己庚辛壬");
+        let chars: Vec<char> = job.text.chars().collect();
+        let spans: Vec<(String, PageLink)> = spots.iter().map(|s| (chars[s.range.0..s.range.1].iter().collect(), s.link)).collect();
+        assert_eq!(spans, [("甲乙丙".to_string(), PageLink { kind: LinkKind::Person, id: 11 }), ("己庚辛壬".to_string(), PageLink { kind: LinkKind::Person, id: 13 })]);
+        // One row: each link has one rectangle, in order, apart from the other.
+        let mut wide = job.clone();
+        wide.wrap.max_width = 600.0;
+        let g = lay_out(wide);
+        let a = range_rects(&g, spots[0].range.0, spots[0].range.1).unwrap();
+        let b = range_rects(&g, spots[1].range.0, spots[1].range.1).unwrap();
+        assert_eq!((a.len(), b.len()), (1, 1));
+        assert!(a[0].right() < b[0].left() && (a[0].top() - b[0].top()).abs() < 0.5 && a[0].width() > 20.0);
+        // Narrow: the last name wraps to a second row: 2 rectangles on 2 rows.
+        let mut narrow = job.clone();
+        narrow.wrap.max_width = 60.0;
+        let g = lay_out(narrow);
+        assert!(g.rows.len() >= 2);
+        let b = range_rects(&g, spots[1].range.0, spots[1].range.1).unwrap();
+        assert!(b.iter().all(|r| r.width() > 0.0) && b.iter().map(|r| r.top() as i32).collect::<std::collections::BTreeSet<_>>().len() == b.len());
+        // A row limit cuts the text: the names under the cut have no place.
+        let mut cut = job;
+        cut.wrap.max_width = 60.0;
+        cut.wrap.max_rows = 1;
+        let g = lay_out(cut);
+        assert!(g.elided);
+        assert!(range_rects(&g, spots[1].range.0, spots[1].range.1).is_none());
+        assert!(range_rects(&g, 0, 3).is_some(), "the label is shown");
+    }
+
+    /// The page's link rectangles (`DetailsState::link_rects`) after a frame: one for each
+    /// `page_links` entry, in the order of the page, none outside the page.
+    #[test]
+    fn link_rects_follow_page_links() {
+        let f = fake();
+        let t = Instant::now();
+        let (mut m, _) = ready(&f, ServiceId::Netflix);
+        let item = f.search("連結測試", 0).unwrap().items.into_iter().find(|x| x.id == "90101").unwrap();
+        m.open_details(ServiceId::Netflix, item, t);
+        settle(&mut m, &f, t);
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+        let area = Rect::from_min_max(Pos2::new(0.0, 80.0), screen.max);
+        let frame = |m: &mut Model, events: Vec<egui::Event>| {
+            ctx.begin_pass(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() });
+            let mut layout = None;
+            ctx.root_ui(|ui| {
+                let mut drag = EpDrag { clicks: true, ..Default::default() };
+                layout = draw_details(ui, area, m, &mut |_, _, _| None, 0.0, &mut drag, t).layout;
+            });
+            ctx.end_pass().textures_delta.clear();
+            layout.unwrap_or_default()
+        };
+        let layout = frame(&mut m, vec![]);
+        let d = m.details.as_ref().unwrap();
+        let n = page_links(d).len();
+        assert_eq!((n, d.link_rects.len()), (28, 28), "{layout}");
+        let right = &d.link_rects[..8];
+        assert!(right.iter().all(|r| r.1 > r.0 && r.0 > 0.0), "the right column is in view: {right:?}");
+        // The cast of the right column, the genres and the traits are on 3 lines, top to bottom.
+        assert!(right[0].0 < right[3].0 && right[3].0 < right[6].0, "{right:?}");
+        // 關於 comes under the right column; the director first.
+        let about = &d.link_rects[8..];
+        assert!(about.iter().all(|r| r.0 > right[7].1), "{about:?}");
+        assert!(about.windows(2).all(|w| w[0].0 <= w[1].0), "in page order");
+        assert!(layout.contains("links_right=right:person:7001@") && layout.contains("links_about=about:person:7101@"), "{layout}");
+        assert!(layout.contains("about_lines=導演:1,編劇:1,演員:13,類型:3,電影性質:2"), "{layout}");
+        // The keyboard focus draws a ring on the link.
+        m.details.as_mut().unwrap().link_focus = Some(1);
+        let layout = frame(&mut m, vec![]);
+        assert!(layout.contains("ring_at=link:"), "{layout}");
+        assert!(layout.contains(":focus") && layout.matches(":focus").count() == 1, "{layout}");
+        // A title with names without an id: no links, the lines are still there as text.
+        let item = f.search("連結測試", 0).unwrap().items.into_iter().find(|x| x.id == "90103").unwrap();
+        m.back(t);
+        m.open_details(ServiceId::Netflix, item, t);
+        settle(&mut m, &f, t);
+        let layout = frame(&mut m, vec![]);
+        assert!(m.details.as_ref().unwrap().link_rects.is_empty());
+        assert!(layout.contains("links_right=- ") && layout.contains("links_about=-"), "{layout}");
+        assert!(layout.contains("about_lines=演員:3,類型:1,電影性質:1"), "{layout}");
+    }
+
+    /// REQ-UX-087 (6): the ids of the `DetailModal` of Netflix make links too, and the names
+    /// stay those of the details when it has none.
+    #[test]
+    fn link_sets_from_detail_modal() {
+        let f = fake();
+        let (mut m, t) = ready(&f, ServiceId::Netflix);
+        let item = f.search("連結測試", 0).unwrap().items.into_iter().find(|x| x.id == "90101").unwrap();
+        m.open_details(ServiceId::Netflix, item, t);
+        settle(&mut m, &f, t);
+        let d = m.details.as_mut().unwrap();
+        // As Netflix: the details have no lists, the `DetailModal` has them with ids.
+        let own = std::mem::take(&mut d.data.as_mut().unwrap().extra);
+        let links = own.links.clone();
+        d.modal = Some(crate::catalog::DetailModal { cast: own.cast.clone(), genres: own.genres.clone(), traits: own.traits.clone(), links, ..Default::default() });
+        let s = link_sets(d);
+        assert_eq!((s.cast.len(), s.genres.len(), s.traits.len()), (13, 3, 2));
+        assert!(s.cast.iter().chain(&s.genres).chain(&s.traits).all(|l| l.id.is_some()));
+        assert_eq!(page_links(d).len(), 8 + 20, "the director and the writer of the modal too");
+    }
 }

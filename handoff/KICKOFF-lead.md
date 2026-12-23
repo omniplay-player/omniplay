@@ -2838,3 +2838,17 @@ triage `docs/triage/DEF-TRAILER-NOID.md`；qa 診斷 `wt/lead-build/qa-trailer-n
 5. **Q3：** 播放器那一層延後。TD-PLAYER-LEASE 已經登錄，T3-P 有結論後再決定。
 6. **Q4：** 預設 `--minutes 30`、`--seconds 120`。
 7. **範圍：** 本任務只改 `tools/nflease.py`、`tools/test_nflease.py`、`tools/hooks/`（擋 `receive`、`withdraw`）。`handoff/NETFLIX-SESSION.md` 由 lead 改。Linux 的現有行為與測試斷言不變，Linux 回歸測試由 lead 在本機執行。
+
+## 152. Netflix 的季名：用服務給的季名，單季片寫片名（2026-12-23）
+
+依據：qa NF-OBS 第 64b 項（`docs/qa/NF-OBS-SN143.md`，c9739c83）。
+
+1. 網頁版季選單的文字就是季 node 的 `title`。多季片是「第 1 季」等，單季片是片名。
+2. omniplay 讀的 `shortName`：多季片和網頁的 `title` 逐字相同；單季片是空字串。
+3. 決定：
+   - 多季片：照舊用 `shortName`。不另加網頁版不會送的請求（決定 74）。
+   - 單季片：`shortName` 是空字串時，季名的位置寫片名，和網頁版「集數」右邊的文字相同。
+   - 多季片的 `shortName` 是空字串時，才寫「第 N 季」（REQ-UX-013）。
+4. UX-DETAIL-WEBTEXT-NF 派給 design。範圍：季名的選擇規則、假資料測試（多季、單季、多季缺季名 3 種）、`docs/usage.md`。不改 `src/catalog.rs` 的請求。
+5. 第 64 項「回應中沒有值是『第 1 季』的鍵」不正確，以第 64b 項為準。
+6. 名額：本機名額借給 home。home 的 2 個任務有 1 個結束後，再派本任務。

@@ -45,6 +45,12 @@ pub struct Options {
     pub secs: u64,
     /// Only this level (`--sl`); `None`: SL3000, else SL2000.
     pub level: Option<Level>,
+    /// `--no-audio` (diagnostic): no audio source buffer, no audio download. The key system
+    /// configuration stays the same.
+    pub no_audio: bool,
+    /// `--license-sl` (diagnostic): the `sl` of the license URL only; `None`: the level of the
+    /// key system.
+    pub license_sl: Option<Level>,
 }
 
 /// When the size line is printed: 10 s of playback (REQ-XPL-031).
@@ -548,15 +554,15 @@ pub fn probe(opts: &Options) -> Result<()> {
     let agent = mfdash::agent();
     eprintln!("[mfplay] content={}", mfdash::MPD_URL);
     let mpd = String::from_utf8(mfdash::fetch(&agent, mfdash::MPD_URL).context("MPD")?).context("MPD text")?;
-    let m = mfdash::parse_mpd(&mpd, mfdash::MPD_URL, mfdash::MAX_HEIGHT)?;
+    let mut m = mfdash::parse_mpd(&mpd, mfdash::MPD_URL, mfdash::MAX_HEIGHT)?;
     eprintln!("[mfplay] video {} {}x{} {} bit/s", m.video.mime, m.video.width, m.video.height, m.video.bandwidth);
     if let Some(a) = &m.audio {
         eprintln!("[mfplay] audio {} {} bit/s", a.mime, a.bandwidth);
     }
     let vinit = mfdash::fetch(&agent, &m.video.init).context("video init segment")?;
     let ainit = match &m.audio {
-        Some(a) => Some(mfdash::fetch(&agent, &a.init).context("audio init segment")?),
-        None => None,
+        Some(a) if !opts.no_audio => Some(mfdash::fetch(&agent, &a.init).context("audio init segment")?),
+        _ => None,
     };
     let pssh = match mfdash::playready_pssh(&vinit) {
         Some(p) => p,
@@ -569,7 +575,13 @@ pub fn probe(opts: &Options) -> Result<()> {
         None => Level::TRY_ORDER.to_vec(),
     };
     let (keys, level) = media_keys(&levels, &m)?;
-    eprintln!("[mfplay] la_url {}", mfdash::license_cfg(level));
+    let license_level = opts.license_sl.unwrap_or(level);
+    eprintln!("[mfplay] la_url {}", mfdash::license_cfg(license_level));
+    // After the key system: its configuration keeps the audio capability.
+    if opts.no_audio {
+        m.audio = None;
+        eprintln!("[mfplay] audio off");
+    }
 
     let (tx, rx) = channel::<Ev>();
     let session_notify: IMFMediaKeySessionNotify2 = SessionNotify(tx.clone()).into();
@@ -651,7 +663,7 @@ pub fn probe(opts: &Options) -> Result<()> {
         download(1, a, init, secs, tx.clone());
     }
     let n_tracks = if m.audio.is_some() { 2 } else { 1 };
-    let la = mfdash::license_url(level);
+    let la = mfdash::license_url(license_level);
 
     let result: Result<()> = 'run: loop {
         // Window messages.

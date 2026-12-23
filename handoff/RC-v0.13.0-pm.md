@@ -40,3 +40,4 @@
 
 - 2026-12-24 切線與 rc.1 完成（platform，main `e17f1cf9`，報告 78269424）。
 - 2026-12-24 DEF-NF-PROFSW-PATH 在 rc.1 前的 main 實測 FAIL，pm 判定 Redo，等修正與 rc.2。
+- 2026-12-24 DEF-NF-PROFSW-PATH 重派 swe-243（#504 重開，分支 DEF-NF-PROFSW-PATH-redo，決定 158）。

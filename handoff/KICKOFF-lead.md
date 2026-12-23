@@ -3056,3 +3056,13 @@ qa（`wt/lead-build/qa-rc0130-rc2.md`）：詳細頁 1 格 136 px、217 ms 停�
    - heredoc 交給不執行內文的程式時放行：沒有 `>` 的 cat 類、`tools/issue.py ... --body-file -`、`gh ... --body-file -`。和第 1 項用同一個判斷。
    - heredoc 寫進檔案（`>`、`tee`），或交給 shell（`sh`、`bash`、`herdr pane run`、`ssh`）時，維持擋下。
 3. 每種情況各加放行或擋下的測試。
+
+**決定 166：DEF-EP-UNRELEASED 的片尾位置（2026-12-24，PR #526 review 備註）**
+
+網頁版的 `Episode` 沒有 `creditsOffset`。改用 GraphQL 後，Netflix 的集 `credits_offset_s` 都是 None。影響：片尾倒數與下一集按鈕（REQ-UX-031）不出現；看完判定改用「90 % 長度」的規則。前者是使用者看得到的退步，合併前在同一個 PR 修。
+
+1. 開始播放 1 集、這集的 `credits_offset_s` 是 None 時，在背景用現有的 Falcor 影片請求讀這 1 集的 `creditsOffset`（欄位照 `Details` 現有的寫法，不加新的請求種類）。依集 id 快取。資料回來後補進 `player_next` 的 `credits_s`。讀取失敗時沒有倒數，播放照常。log 印 `[browse] credits id=<集 id> source=falcor ms=<毫秒>`。
+2. 看完判定（集清單、播放鍵、`next_start`）：沒有 `creditsOffset` 時用現有的 90 % 規則，不另送請求。
+3. `availability_text`：物件取文字時，略過 `__` 開頭的鍵（例如 `__typename`）。
+4. 季清單的 GraphQL 失敗時不退回 Falcor，照錯誤處理（重試鍵）。
+5. 版本：0.15.0 已切線，本任務排 0.16.0，由 pm 判定。

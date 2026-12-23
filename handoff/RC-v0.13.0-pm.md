@@ -4,7 +4,7 @@
 
 - `release/v0.13.0` 從 main `e17f1cf9` 切線，沒有排除的任務。
 - `v0.13.0-rc.1` 的報告：`docs/releases/v0.13.0-rc.1.md`（78269424），build／test PASS（1132+30 passed）。`omniplay-rc` 指向 v0.13.0-rc.1。
-- promote 檢查 `docs/releases/next.md` 已切線表 0.13.0 列的 7 個任務。
+- promote 檢查 `docs/releases/next.md` 已切線表 0.13.0 列的 8 個任務（DEF-WHEEL-SLOW 在切線後加入）。
 - 0.14.0 的任務在切線後合併到 main，不進 `release/v0.13.0`。
 
 ## 2. rc.2
@@ -13,11 +13,12 @@
 - lead 安排網頁版觀察（新端點回應的鍵名與 `status` 的值），再派修正。修正先進 main，platform pick 到 `release/v0.13.0`，出 rc.2。
 - 修正：swe-243，分支 `DEF-NF-PROFSW-PATH-redo`（#504，決定 158）。platform 步驟：
   1. review PASS 後，照一般流程把 `DEF-NF-PROFSW-PATH-redo` 合併到 main。
-  2. 把修正的 commit cherry-pick 到 `release/v0.13.0`。只 pick 本修正，不 pick 0.14.0 的任務（例如 TD-WIN-TOOLFIX2）。
+  2. 把修正的 commit cherry-pick 到 `release/v0.13.0`。只 pick 本修正與 DEF-WHEEL-SLOW，不 pick 0.14.0 的任務（例如 TD-WIN-TOOLFIX2）。
   3. 執行 `python3 -I tools/release.py rc 0.13.0`，出 `v0.13.0-rc.2`。
   4. 通知 pm 與 qa。
 - 沒有本修正，0.13.0 的設定檔切換是壞的。v0.13.0 不用 rc.1 promote，等 rc.2。
-- `tools/release.py promote` 檢查最新 rc 的版本行。出 rc.2 後，7 個任務的 `docs/qa/<ID>.md` 都要有 `**版本：** v0.13.0-rc.2`。rc.1 的驗收結果可以沿用，只要在 rc.2 重跑一行試播並加版本行。
+- DEF-WHEEL-SLOW（PR #509，切線後 review PASS，使用者回報的缺陷）也進 rc.2：PR #509 照一般流程合併到 main，再 cherry-pick 它的 commit 到 `release/v0.13.0`。2 個修正哪個先合併都可以；2 個都 pick 後才出 rc.2。
+- `tools/release.py promote` 檢查最新 rc 的版本行。出 rc.2 後，8 個任務的 `docs/qa/<ID>.md` 都要有 `**版本：** v0.13.0-rc.2`。rc.1 的驗收結果可以沿用，只要在 rc.2 重跑一行試播並加版本行。
 
 ## 3. 每個任務的驗收
 
@@ -34,6 +35,7 @@
 | TD-WIN-CI-IMPL | #498 | Merged | qa 報告還沒提交。確認 CI 的 linux job 跑 Python 測試、windows job 跑 Python 測試與 `cargo test`，加版本行。Windows 由 win-lead 確認 |
 | TD-WIN-TOOLFIX | #500 | Merged | qa 報告還沒提交。在 release 分支跑 #474 第 1、2、4、5、6 項相關的測試，加版本行。Windows 由 win-lead 確認 |
 | DEF-RELOGIN-DETAIL | #502 | Merged | 照 REQ-MSV-041、042，用 `omniplay-rc` 與 REQ-MSV-040 的注入點：詳細頁、選集、卡片展開、首頁重讀遇到 not logged in 時都開同一個重新登入畫面；重新登入後回到原本的詳細頁並重讀。不用真實帳號 |
+| DEF-WHEEL-SLOW | #508 | review PASS | 等 rc.2。照 REQ-UX-068、069（sa be18116e）：整頁滾輪 1 格 120 px、詳細頁 1 格 92 px；從靜止轉 1 格 200 ms 內停下，連續轉多格最後 1 格之後 300 ms 內停下，加速度上限 20000 px/s²；滾輪沒有慣性；觸控板與拖曳的撥動慣性不變 |
 | DEF-NF-PROFSW-PATH | #504 | Redo | 等 rc.2。用 1 次租約，切到設定檔 #2，log 有送出切換請求且成功 |
 
 ## 4. pm 的判定
@@ -47,3 +49,4 @@
 - 2026-12-24 切線與 rc.1 完成（platform，main `e17f1cf9`，報告 78269424）。
 - 2026-12-24 DEF-NF-PROFSW-PATH 在 rc.1 前的 main 實測 FAIL，pm 判定 Redo，等修正與 rc.2。
 - 2026-12-24 DEF-NF-PROFSW-PATH 重派 swe-243（#504 重開，分支 DEF-NF-PROFSW-PATH-redo，決定 158）。
+- 2026-12-24 DEF-WHEEL-SLOW（PR #509）切線後 review PASS，pm 判定 pick 進 0.13.0 的 rc.2。

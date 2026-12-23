@@ -5015,6 +5015,10 @@ impl App {
 
     /// Stop the external player (its session closes) and go back to the page before the play.
     fn end_external(&mut self, via: &str, now: Instant) {
+        // Any other mode stays: `replace` would drop it (a start, so never cancelled).
+        if !matches!(self.mode, Mode::External(_)) {
+            return;
+        }
         let Mode::External(x) = std::mem::replace(&mut self.mode, Mode::Browse) else { return };
         let External { req, session, failed, .. } = *x;
         drop(session);
@@ -7335,8 +7339,9 @@ impl eframe::App for App {
     fn on_exit(&mut self) {
         let now = Instant::now();
         self.cancel_start("exit", now);
-        self.end_play("exit");
+        // Before `end_play`, which drops any mode but `Playing`.
         self.end_external("exit", now);
+        self.end_play("exit");
         self.join_pending();
     }
 
@@ -8016,6 +8021,20 @@ mod tests {
         fn drop(&mut self) {
             self.1.store(true, Ordering::SeqCst);
         }
+    }
+
+    /// Ctrl-C while the title starts runs `end_external` before `cancel_start`: it leaves every
+    /// other mode as it is, so the start is still cancelled and joined (DEF-BROWSE-CTRLC).
+    #[test]
+    fn end_external_keeps_other_modes() {
+        let (mut app, tx) = start_app();
+        app.start_play(play_req("1", "1"), Instant::now());
+        app.end_external("Ctrl-C", Instant::now());
+        assert!(matches!(app.mode, Mode::Starting(_)), "the start is still there");
+        drop(tx);
+        app.cancel_start("Ctrl-C", Instant::now());
+        app.join_pending();
+        assert!(!starting(&app));
     }
 
     /// X1-WIN-PLAY-TEST: with an external player no opener runs. Its end goes back to the

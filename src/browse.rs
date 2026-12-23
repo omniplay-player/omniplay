@@ -5997,27 +5997,26 @@ impl App {
         self.flick.dragging() || self.scroll.page.flinging() || self.scroll.ep.flinging() || self.scroll.rows.iter().any(|a| a.flinging())
     }
 
-    /// The vertical wheel (DEF-WHEEL-INERTIA, lead decision 130, `docs/design/UX-SMOOTH-SCROLL.md`
-    /// section 11): `s` (the page or the episode list) `d` of its units forward (points, lines).
-    /// Each notch adds to the target and the movement goes on a while (wheel inertia); a notch
-    /// the other way first stops it, then goes back from there. A fling goes on, not stopped.
+    /// The vertical wheel (DEF-WHEEL-SLOW, lead decision 157, `docs/design/DEF-WHEEL-SLOW.md`):
+    /// `s` (the page or the episode list) `d` of its units forward (points, lines). Each notch
+    /// adds to the target and the movement stops in 200 ms; a notch the other way first stops
+    /// it, then goes back from there. A drag or touchpad fling ends: one notch from where it is,
+    /// at its speed.
     fn wheel_inertia(&mut self, s: crate::browse_scroll::Scroller, d: f32, now: Instant) {
         use crate::browse_scroll::Scroller;
         let unit = self.flick_unit(s);
         let Some(a) = self.flick_anim(s) else { return };
         let base = a.wheel_stop(d, unit, now);
-        let from = base.unwrap_or(a.target());
+        // A drag or touchpad fling ends: one notch from where it is (decision 157). Else from
+        // the target: the notches add up.
+        let from = base.unwrap_or(if a.origin() == Some(crate::browse_scroll::Origin::Drag) { a.pos(now) } else { a.target() });
         let to = match s {
             Scroller::Page => self.model.wheel_scroll_from(from, d, now),
             Scroller::Ep => self.model.wheel_ep(from + d, now),
             Scroller::Row(_) => return,
         };
         let Some(a) = self.flick_anim(s) else { return };
-        let top = a.wheel_to(to, base, unit, now);
-        if self.layout_log && top > 0.0 {
-            let t = self.secs(now);
-            eprintln!("[ui] fling v={top:.0} src=wheel t={t:.3} last={t:.3}");
-        }
+        a.wheel_to(to, base, unit, now);
     }
 
     /// One focus step per wheel notch: vertical between rows, horizontal (or Shift) in a row.
@@ -7995,7 +7994,7 @@ mod tests {
         assert_eq!(wheel(&mut app, egui::MouseWheelUnit::Line, Vec2::new(0.0, -1.0), true), (0, 3));
         assert_eq!(wheel(&mut app, egui::MouseWheelUnit::Line, Vec2::new(0.0, 1.0), true), (0, 2));
         assert_eq!(wheel(&mut app, egui::MouseWheelUnit::Line, Vec2::new(0.0, -1.0), false), (0, 2));
-        assert_eq!(app.model.home.scroll, 100.0, "1 line: 1 notch, 100 points down");
+        assert_eq!(app.model.home.scroll, 120.0, "1 line: 1 notch, 120 points down");
         assert_eq!(wheel(&mut app, egui::MouseWheelUnit::Line, Vec2::new(0.0, 1.0), false), (0, 2));
         assert_eq!(app.model.home.scroll, 0.0);
     }
@@ -8009,9 +8008,8 @@ mod tests {
         app.ctx.end_pass().textures_delta.clear();
     }
 
-    /// The vertical wheel with inertia (DEF-WHEEL-INERTIA, lead decision 130): the target is 1
-    /// notch down at once, the drawn position goes on after the notch and gets there within 2 s,
-    /// only down. 3 notches add up with no jump back; one up while it moves stops it first, then
+    /// The vertical wheel (DEF-WHEEL-SLOW, lead decision 157): the target is 1 notch (120
+    /// points) down at once, the drawn position gets there within 200 ms, only down. 3 notches add up with no jump back; one up while it moves stops it first, then
     /// goes back 1 notch from there. A change outside the input (a data reload) jumps.
     #[test]
     fn wheel_moves_smoothly() {
@@ -8030,7 +8028,8 @@ mod tests {
             assert!(p >= last && p <= N);
             last = p;
         }
-        assert!(app.scroll.page.pos(t0 + Duration::from_millis(300)) < N * 0.8, "it goes on after the notch");
+        assert!(app.scroll.page.pos(t0 + Duration::from_millis(100)) < N * 0.8, "it takes its time");
+        assert_eq!(app.scroll.page.pos(t0 + Duration::from_millis(210)), N, "stopped within 220 ms");
         assert_eq!(app.scroll.page.pos(t0 + Duration::from_secs(2)), N);
         // 3 notches within 100 ms: 3 notches in all, no jump back.
         let t1 = t0 + Duration::from_secs(3);
@@ -8043,7 +8042,7 @@ mod tests {
         }
         assert_eq!(app.scroll.page.target(), 4.0 * N);
         // One up while it moves: on down to a stop, then up 1 notch from there.
-        let t2 = t1 + Duration::from_millis(300);
+        let t2 = t1 + Duration::from_millis(100);
         let mid = app.scroll.page.pos(t2);
         assert!(mid > N && mid < 4.0 * N, "{mid}");
         scroll_pass(&mut app, vec![notch(1.0)], t2);
@@ -8056,8 +8055,8 @@ mod tests {
             far = far.max(p);
             last = p;
         }
-        assert!(far > mid && far < mid + 30.0, "{mid} {far}");
-        assert!((to - (far - N)).abs() < 2.0, "{to} {far}");
+        assert!(far > mid && far < mid + 150.0, "{mid} {far}");
+        assert!((to - (far - N)).abs() < 4.0, "{to} {far}");
         assert_eq!(last, to);
         // Not by the input (e.g. lines above came in): a jump.
         let t3 = t2 + Duration::from_secs(3);
@@ -8079,26 +8078,27 @@ mod tests {
         for k in 0..5 {
             scroll_pass(&mut app, vec![down.clone()], at(t0, 33 * k));
         }
-        let t = at(t0, 400);
+        let t = at(t0, 160);
         let p = app.scroll.page.pos(t);
-        assert!(app.scroll.page.flinging() && p > 0.0 && p < 500.0);
+        assert!(app.scroll.page.flinging() && p > 0.0 && p < 600.0, "{p}");
         let key = Event::Key { key: Key::ArrowRight, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
         scroll_pass(&mut app, vec![key], t);
-        assert!(!app.scroll.page.running());
-        assert_eq!((app.scroll.page.pos(at(t, 500)), app.model.home.scroll), (p, p));
+        // The key stops the wheel animation where it is (it may then scroll its focus into view).
+        assert!(!app.scroll.page.flinging());
+        assert!(logged(&app, "fling stop src=wheel"), "{:?}", app.model.logs);
         // Again, a press on a card stops it; its release opens nothing.
         let t = at(t, 1000);
         scroll_pass(&mut app, vec![down.clone()], t);
-        let p = app.scroll.page.pos(at(t, 200));
-        scroll_pass(&mut app, vec![moved(600.0, 450.0), button(600.0, 450.0, true)], at(t, 200));
+        let p = app.scroll.page.pos(at(t, 100));
+        scroll_pass(&mut app, vec![moved(600.0, 450.0), button(600.0, 450.0, true)], at(t, 100));
         assert!(!app.scroll.page.running());
         assert_eq!(app.model.home.scroll, p);
-        scroll_pass(&mut app, vec![button(600.0, 450.0, false)], at(t, 250));
+        scroll_pass(&mut app, vec![button(600.0, 450.0, false)], at(t, 150));
         assert!(!app.flick.no_click, "a wheel fling: the release clicks (DEF-FLING-CLICK)");
         // Sideways: one card, no inertia (REQ-UX-053).
         let right = Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: Vec2::new(-1.0, 0.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Modifiers::NONE };
         let before = app.model.home.rows[app.model.home.focus].col;
-        scroll_pass(&mut app, vec![right], at(t, 400));
+        scroll_pass(&mut app, vec![right], at(t, 300));
         assert_eq!(app.model.home.rows[app.model.home.focus].col, before + 1);
         assert!(app.scroll.rows.iter().all(|a| !a.flinging()));
     }
@@ -8167,11 +8167,11 @@ mod tests {
         let t0 = Instant::now();
         ui_pass(&mut app, vec![], t0);
         ui_pass(&mut app, vec![notch_down()], t0);
-        let t = at(t0, 200);
+        let t = at(t0, 100);
         assert!(app.scroll.page.flinging());
         let (p, id) = home_card(&mut app, t);
         let at_press = app.scroll.page.pos(t);
-        assert!(at_press > 0.0 && at_press < 100.0, "{at_press}");
+        assert!(at_press > 0.0 && at_press < 120.0, "{at_press}");
         ui_pass(&mut app, vec![moved(p.x, p.y), button(p.x, p.y, true)], t);
         assert!(!app.scroll.page.flinging() && !app.scroll.page.running(), "it stops at the press");
         assert_eq!((app.scroll.page.pos(at(t, 300)), app.model.home.scroll), (at_press, at_press));
@@ -8376,9 +8376,9 @@ mod tests {
         assert_eq!(req.id.id, want, "the episode pressed, not the one under the release");
     }
 
-    /// Lead decision 130 補充: a wheel notch during a fling of the page goes on at the fling's
-    /// speed (not stopped), the target 1 notch past the fling's end. The other way: it slows
-    /// down, no jump.
+    /// Lead decision 157: a wheel notch during a drag fling of the page ends the fling: the
+    /// target is 1 notch from where it is (not from the fling's end), no jump, the speed goes
+    /// on, it stops within 220 ms. The other way: no jump, the speed goes down.
     #[test]
     fn wheel_during_page_fling() {
         use crate::browse_scroll::WHEEL_NOTCH as N;
@@ -8387,18 +8387,18 @@ mod tests {
             let t0 = Instant::now();
             let t = drag_by(&mut app, 600.0, 650.0, 0.0, -30.0, 10, t0);
             scroll_pass(&mut app, vec![button(600.0, 350.0, false)], t);
-            let end = app.scroll.page.target();
             let tw = at(t, 300);
             let p1 = app.scroll.page.pos(tw);
             let v0 = (app.scroll.page.pos(at(tw, 1)) - p1) / 0.001;
             let notch = Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: Vec2::new(0.0, dy), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Modifiers::NONE };
             scroll_pass(&mut app, vec![notch], tw);
-            assert!(app.scroll.page.flinging(), "{dy}: not stopped");
             assert_eq!(app.scroll.page.pos(tw), p1, "{dy}: no jump");
             let v1 = (app.scroll.page.pos(at(tw, 17)) - app.scroll.page.pos(at(tw, 1))) / 0.016;
+            eprintln!("notch {dy} at {p1:.1}: target {:.1}, speed {v0:.0} -> {v1:.0} px/s", app.scroll.page.target());
             if dy < 0.0 {
-                assert_eq!(app.scroll.page.target(), end + N);
+                assert!((app.scroll.page.target() - (p1 + N)).abs() <= 1.0, "1 notch from where it is");
                 assert!(v1 >= 0.8 * v0 && v1 <= v0 + 1.0, "{v0} {v1}");
+                assert_eq!(app.scroll.page.pos(at(tw, 220)), app.scroll.page.target(), "stops within 220 ms");
             } else {
                 assert!(v1 > 0.0 && v1 < v0, "{v0} {v1}");
             }
@@ -8428,7 +8428,7 @@ mod tests {
         let d = app.model.details.as_ref().unwrap();
         assert_eq!((d.ep_top, d.ep_focus), (1, 1), "the focus stays in view");
         assert!(app.scroll.ep.flinging());
-        assert!(app.scroll.ep.pos(at(t0, 300)) < 0.8);
+        assert!(app.scroll.ep.pos(at(t0, 100)) < 0.8);
         assert_eq!(app.scroll.ep.pos(at(t0, 2000)), 1.0);
     }
 

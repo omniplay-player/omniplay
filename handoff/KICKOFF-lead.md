@@ -3048,3 +3048,11 @@ qa（`wt/lead-build/qa-rc0130-rc2.md`）：詳細頁 1 格 136 px、217 ms 停�
 3. 視窗重新取得焦點時不重讀。網頁版只處理已到時間的計時事件，和第 1 點相同。
 4. 觀察結果：網頁版播完回來 20 秒內與重新載入後，「請繼續觀賞」都不變。所以照網頁版做時，播完回來通常看不到變化。這點轉告使用者。
 5. 解析 `eventListeners` 的現有程式在 `src/catalog_pinot.rs`。Disney+ 照現狀。
+
+**決定 165：TD-HOOK-GUARD-FOLLOWUP 第 4、5 項（2026-12-24，qa b856adc2）**
+
+1. 第 4 項（`cat > 檔 <<EOF` 寫檔，內文有播放器名稱與 play）：維持擋下。寫成的檔案可能是之後會執行的腳本。要寫這種文字時用 Write 工具。
+2. 第 5 項（heredoc 內文某行開頭是 `run <播放器> play`）：
+   - heredoc 交給不執行內文的程式時放行：沒有 `>` 的 cat 類、`tools/issue.py ... --body-file -`、`gh ... --body-file -`。和第 1 項用同一個判斷。
+   - heredoc 寫進檔案（`>`、`tee`），或交給 shell（`sh`、`bash`、`herdr pane run`、`ssh`）時，維持擋下。
+3. 每種情況各加放行或擋下的測試。

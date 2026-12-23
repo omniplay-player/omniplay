@@ -35,3 +35,4 @@
 
 - 2026-12-24 切線與 rc.1 完成（platform，main `8c028fb5`，報告 065a7ff5）。pm 從 rc 報告得知，記錄切線。
 - 2026-12-24 qa v0.14.0-rc.1（b856adc2，`wt/lead-build/qa-rc0140-rc1.md`）：4 個 PASS，都有 rc.1 版本行。pm 判定 UX-HOVERCARD-NF、TD-WIN-TOOLFIX2、TD-HOOK-REPO-NAME Done（UX-MYLIST-NF 先前已 Done）。changelog 寫好 v0.14.0 段落，請 platform promote（`wt/lead-build/promote-0140-pm-platform.md`）。
+- 2026-12-24 platform promote 完成：tag v0.14.0 打在 `8c028fb5`（同 rc.1），main 64458d3d，https://github.com/wusung/omniplay/releases/tag/v0.14.0。本計畫結束。

@@ -1,5 +1,5 @@
 **版本：** 0.17.0
-**目標任務：** X1-WIN-UI-FAKE X1-WIN-PLAY-TEST TD-ROLES-FILE-HARDEN TD-PLAYER-LEASE
+**目標任務：** X1-WIN-UI-FAKE X1-WIN-PLAY-TEST TD-ROLES-FILE-HARDEN TD-PLAYER-LEASE UX-HOME-REFRESH
 **排除：** —
 
 ## v0.17.0 範圍
@@ -7,8 +7,9 @@
 - X1-WIN-UI-FAKE（home，#511，PR #515）、X1-WIN-PLAY-TEST（home，#521，PR #523）：Windows app（決定 160）。home review PASS，CI 通過。0.16.0 切線後 review PASS，2026-12-24 列入目標任務。改執行檔。合併後 X1-windows-ui 可以開始。
 - TD-ROLES-FILE-HARDEN（home，#516，PR #519）：roles 檔 pane 值的長度與格式檢查，壞檔時用預設值並警告。2026-12-24 home review PASS，列入目標任務。只有工具。
 - TD-PLAYER-LEASE（design-251，#533，PR #536，只有設計文件）：決定 172 不實作，backlog 是 Closed。只為了讓 `tools/issue.py merge` 放行，列在上方「目標任務」行，把文件合併到 main 當研究紀錄。0.17.0 切線時不列入已切線表的任務欄，promote 也不檢查。
+- UX-HOME-REFRESH（design-249，#527，PR #531，REQ-UX-089，決定 164、168）：首頁照網頁版的事件更新，播完回首頁用本機進度更新。2026-12-24 review PASS，列入目標任務。改執行檔。
 - 候補（0.16.0 切線前沒有 review PASS，改 0.17.0 候補）：
-  - Netflix（決定 163、164）：UX-HOME-REFRESH（design-249，#527，REQ-UX-089；決定 168 追加播完回首頁的本機進度）、UX-DETAIL-LINKS（Netflix 部分，REQ-UX-087）、UX-DETAIL-ANIM（REQ-UX-088，排在 UX-DETAIL-LINKS 之後）。
+  - Netflix（決定 163、164）：UX-DETAIL-LINKS（Netflix 部分，REQ-UX-087）、UX-DETAIL-ANIM（REQ-UX-088，排在 UX-DETAIL-LINKS 之後）。
   - 工具：TD-HOOK-GUARD-FOLLOWUP（含決定 165）。
   - Windows app（決定 160，home）：X1-windows-ui（X1-WIN-PLAY-TEST 已合併，前提滿足，派 home）→ X1-WIN-PKG。
   - 條件式：UX-NAV-GENRE（前提已滿足，REQ-UX-060）。UX-NAV-NEW、UX-NOTIFY 等 NF-OBS-NEXT 第 67 項。Disney+ 的部分（決定 173）：連結維持文字不做；詳細頁動畫併入 UX-DETAIL-ANIM（約 200 ms 淡入）；電影、影集格狀頁另登錄 UX-NAV-DSN-GRID（條件式，等 NF-OBS-NEXT 第 70 項）。Disney+ 集清單的 `visuals.isUnavailable` 防備（REQ-UX-071，sa f0e6914d）併入之後碰 Disney+ 集清單的任務。TD-PLAYER-LEASE 不實作（決定 172，Closed）。

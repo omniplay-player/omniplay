@@ -62,3 +62,4 @@ rc.1 的 commit `9c0ecc6a` 就是 main 的 commit。用 main 在這個 commit �
 - 2026-12-23 第 4 節（qa dd8be9bc，`wt/lead-build/qa-rc080-sec4.md`）：UX-TRAILER-DSN、DEF-LEASE-SVC-GUARD Disney+ 帳號 PASS。DSN-PROGRESS-READ (6) 集名列 FAIL，其他一致；pm 判定 Done 附例外，集名列登錄 DEF-DSN-EPISODE-ROW（0.9.0 候補），寫進 changelog 已知問題。9 個任務剩 X1-windows-build (4)(5) 等 winni（可以和 X1-WIN-T1E 同一次補做）。
 - 2026-12-23 lead 決定 149：X1-windows-build 的 (5) 與 M1 可以在 home 做（紀錄寫明電腦名稱）。
 - 2026-12-23 X1-windows-build Done（qa 030550cf，(4) winni、(5) home）。9 個任務都 Done，changelog 寫好 v0.8.0 段落，請 platform promote。
+- 2026-12-23 platform promote 完成：tag v0.8.0 打在 `9c0ecc6a`（同 rc.1），main push 到 6b955bd7，https://github.com/wusung/omniplay/releases/tag/v0.8.0。本計畫結束。

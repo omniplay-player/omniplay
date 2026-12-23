@@ -1,5 +1,5 @@
 **版本：** 0.9.0
-**目標任務：** UX-DETAIL-CLOSE-SCROLL DEF-COLLECTION-IMG
+**目標任務：** UX-DETAIL-CLOSE-SCROLL DEF-COLLECTION-IMG DEF-DSN-EPISODE-ROW
 **排除：** —
 
 ## v0.9.0 範圍
@@ -8,11 +8,11 @@
 
 - UX-DETAIL-CLOSE-SCROLL（design-229，#451）、DEF-COLLECTION-IMG（swe-230，#452）：0.8.0 候補，切線前沒有 review PASS，改 0.9.0 目標任務。
 - 候補：UX-DETAIL-WEBTEXT-NF（0.8.0 候補，切線前沒有派工，改 0.9.0 候補）。NF-OBS 第 64 項已做（`docs/qa/NF-OBS-SN143.md`），做法由 lead 決定。切線前 review PASS 時列入目標任務。不擋切線。
-- 候補：DEF-DSN-EPISODE-ROW（v0.8.0-rc.1 第 4 節找到，先交 triage）。切線前 review PASS 時列入目標任務。不擋切線。
+- DEF-DSN-EPISODE-ROW（swe-231，#455，PR #456）：0.9.0 候補，切線前 review PASS，列入目標任務。v0.8.0 promote 後合併。
 - 候補：DEF-EPISODE-ROW-STALE、TD-USAGE-DSN-PROGRESS（PR #456 review 的 N1、N3）。切線前 review PASS 時列入目標任務。不擋切線。
 - X1 線：X1-WIN-T1E（使用者在 winni）→ X1-WIN-T3P → X1-windows-play、X1-windows-ui（條件式，T3-P 可行時）。實測任務不列版本。
 - 條件式任務照 0.6.0 線延續，不擋切線。
-- 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.8.0 promote 再切。
+- 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.8.0 promote 再切。v0.8.0 已 promote（2026-12-23），#456 合併後切線。
 
 ## v0.8.0 範圍
 
@@ -86,7 +86,7 @@
 | 0.5.0 | `release/v0.5.0` @ main `0121c5a4` | DEF-DEBUG-SHOT-TEST TD-DSN-LOGIN-INPUT TD-NF-FINISH-WAIT DEF-SUB-MENU-CLOSE-POS DEF-BRW-VWHEEL DEF-SCRIPT-TAP-REPAINT DEF-RELOGIN-Q TD-MSV-LAZY Y-SABR Y-JSC Y-BGPROTO G6-SEEK-NFLOW TD-ONEBIN-RMSHELL UX-WINDRAG UX-PLAYFLOW TD-SUB-TWTERMS UX-NAV-BAR UX-NAV-DSN UX-NAV-BAR2 UX-NAV-MY UX-DETAILS UX-CARD UX-HOME UX-SKIP UX-MYLIST UX-SPEED DOC-USAGE-STILL DEF-DSN-PROGRESS-400 DEF-PLAY-END-MOVIE DEF-NF-WEB-ORDER-SEARCH DEF-NEXT-START-POS TD-UI-THEME DEF-DSN-EPNUM PLAY-VOLUME-REMEMBER UX-STYLE-PLAYER DEF-FAKE-SERVICES-WRITE PLAY-NEXT-AUDIO BRAND-ORBIT TD-SCRUB-USERNAME PLAY-BUFFER-BAR PUB-REPO DEF-NAVBAR-HIGHLIGHT DEF-BACK-SHRINK | 正式版 `v0.5.0`（`d5867fa3`，同 v0.5.0-rc.3，2026-12-21），https://github.com/wusung/omniplay/releases/tag/v0.5.0。promote 檢查 43 個任務，都已判定 Done。驗收計畫 `handoff/RC-v0.5.0-pm.md` |
 | 0.6.0 | `release/v0.6.0` @ main `ac350aa6` | UX-STYLE-HOME UX-STYLE-PROFILE UX-SMOOTH-SCROLL UX-FLICK-SCROLL DEF-NAVBAR-HIGHLIGHT TD-NF-HOME-PINOT DEF-BACK-SHRINK TD-SUB-TWTERMS-LOG UX-ROW-PREFETCH DEF-NF-PINOT-NOCACHE DEF-NF-PINOT-GATE TD-LOADER-STALE DEF-NF-PINOT-FETCHMORE TD-NF-FETCHMORE-ID DEF-CARD-HOVER-JANK DEF-SEEK-SHRINK DEF-CARD-CLICK-THROUGH NF-AUDIO-PREF DOC-AUDIO-PREF-LIMIT DEF-WHEEL-SMOOTH DEF-WHEEL-INERTIA DEF-DIALOG-SPEED UX-LOADING DEF-PLAY-OPENS-DETAIL DEF-PLAY-DIRECT-EDGES DEF-BILLBOARD-UNAVAILABLE | 正式版 `v0.6.0`（`ac350aa6`，同 v0.6.0-rc.1，2026-12-21），https://github.com/wusung/omniplay/releases/tag/v0.6.0。promote 檢查 26 個任務，都已判定 Done。驗收計畫 `handoff/RC-v0.6.0-pm.md` |
 | 0.7.0 | `release/v0.7.0` @ main `db917099` | UX-CONTEXT-MENU-BROWSE UX-CONTEXT-MENU-PLAYER UX-DETAIL-FILL UX-TRAILER-BTN DEF-BROWSE-SIGTERM DEF-PLAY-SIGTERM-HIDDEN UX-DETAIL-FILL-NF UX-DETAIL-SIMILAR UX-DETAIL-COLLECTION UX-DETAIL-EPROWS UX-FLICK-SNAP DEF-TRAILER-NOID DEF-SIMILAR-IDS UX-DETAIL-COLLECTION-NF DEF-TRAILER-MANIFEST UX-TRAILER-LIST DEF-DETAIL-RIGHTCOL-NF UX-DETAIL-WEBTEXT DEF-PAUSE-EXPIRE | 正式版 `v0.7.0`（`db917099`，同 v0.7.0-rc.1，2026-12-22），https://github.com/wusung/omniplay/releases/tag/v0.7.0。promote 檢查 19 個任務，都已判定 Done。驗收計畫 `handoff/RC-v0.7.0-pm.md` |
-| 0.8.0 | `release/v0.8.0` @ main `9c0ecc6a` | UX-DETAIL-HERO UX-DETAIL-FOCUS UX-DETAIL-KEYNAV DEF-FLING-CLICK DSN-PROGRESS-READ UX-TRAILER-DSN X1-windows-build X1-windows-mfprobe DEF-LEASE-SVC-GUARD | `v0.8.0-rc.1`（2026-12-22，`docs/releases/v0.8.0-rc.1.md`，report 5d8c63a4），https://github.com/wusung/omniplay/releases/tag/v0.8.0-rc.1。promote 檢查本列 9 個任務。9 個都 Done（2026-12-23），changelog 有 v0.8.0 段落。驗收計畫 `handoff/RC-v0.8.0-pm.md` |
+| 0.8.0 | `release/v0.8.0` @ main `9c0ecc6a` | UX-DETAIL-HERO UX-DETAIL-FOCUS UX-DETAIL-KEYNAV DEF-FLING-CLICK DSN-PROGRESS-READ UX-TRAILER-DSN X1-windows-build X1-windows-mfprobe DEF-LEASE-SVC-GUARD | 正式版 `v0.8.0`（`9c0ecc6a`，同 v0.8.0-rc.1，2026-12-23），https://github.com/wusung/omniplay/releases/tag/v0.8.0。promote 檢查 9 個任務，都已判定 Done。驗收計畫 `handoff/RC-v0.8.0-pm.md` |
 
 - promote 條件：rc 的每個任務都有寫明 `**版本：** <rc>` 的 qa 報告，backlog 狀態是 Done 或 Redo，changelog 有該版段落。main 上的 qa 報告不算。
 - promote 順序：`release.py` 要求舊版號線先出正式版。

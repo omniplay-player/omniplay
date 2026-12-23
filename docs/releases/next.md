@@ -10,7 +10,7 @@ home 寫 GitHub 的安全檢查與 hook。
 - DEF-WIN-HOOKS（#465，PR #468）：切線前 review PASS，列入目標任務。
 - TD-HOOKS-PS-EDGE（swe-235，#470，PR #472）：切線前 review PASS，列入目標任務。
 - home 的 6 個 PR 切線前 review PASS，列入目標任務（lead `wt/lead-build/home-prs-1-pm.md`，2026-12-23）：TD-NFLEASE-WIN（#469，PR #473）、X1-WIN-T3P-PROBE（#471，PR #477）、DEF-WIN-TEST-LOGO（#462，PR #478）、TD-ISSUE-UTF8（#481，PR #482）、X1-WIN-T3P-ERRBODY（#479，PR #483，PR #477 先合併）、TD-GITATTRIBUTES（#480，PR #484）。
-- 候補：UX-DETAIL-WEBTEXT-NF（決定 152 已定做法，可派工，等名額）。切線前 review PASS 時列入目標任務。不擋切線。
+- 候補：UX-DETAIL-WEBTEXT-NF（決定 152，design-236，#485）。切線前 review PASS 時列入目標任務。不擋切線。
 - X1 線：DEF-WIN-HOOKS → 重做 X1-WIN-T1E（記到 PlayReady，#463）→ X1-WIN-T3P → X1-windows-play。實測任務不列版本。
 - 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.10.0 promote 再切。v0.10.0 已 promote，TD-ISSUE-WINPATH 已 Done（2026-12-23）。目前的目標任務只有工具，不在執行檔內，所以 pm 決定先不切：等至少 1 個候補 review PASS 並列入目標任務後再切。 2026-12-23 X1-WIN-T3P-PROBE 與 X1-WIN-T3P-ERRBODY 改執行檔，已列入目標任務：上方 9 個目標任務都合併後切線。
 

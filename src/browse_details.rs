@@ -1499,26 +1499,41 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
         band: ep_band(ui.ctx().content_rect().width()),
         hero: hero_band(ui.ctx().content_rect().width()),
     };
-    // The dark layer: a click on it closes the page. The panel takes the clicks on it.
-    let mut hit = None;
-    ui.painter().rect_filled(area, 0.0, SCRIM);
-    if ui.interact(area, layer_id(), Sense::click()).clicked() {
-        hit = Some(Hit::Close);
-    }
     // The panel (REQ-STY-006): the band's width, centred, `PANEL_TOP` under the content top.
     let w = (area.width() - 2.0 * MARGIN).clamp(320.0, page.hero.panel_w);
     // Whole pixels: the picture shade (a mesh) and the picture then cover the same columns.
     let left = (area.center().x - w / 2.0).round();
     let panel = Rect::from_min_max(Pos2::new(left, area.top() + PANEL_TOP), Pos2::new(left + w, area.bottom()));
-    ui.interact(panel, panel_id(), Sense::click());
-    ui.painter_at(panel).rect_filled(panel, RADIUS_PANEL, PANEL_BG);
-    if d.load == Load::Ready {
+    // The open or close transition (UX-DETAIL-ANIM): the panel and its content on a layer of their
+    // own, scaled to the rectangle of the frame and clipped to it.
+    let run = m.anim.step(now, panel);
+    // The dark layer: a click on it closes the page. The panel takes the clicks on it.
+    let mut hit = None;
+    ui.painter().rect_filled(area, 0.0, SCRIM.gamma_multiply(run.map_or(1.0, |f| f.scrim)));
+    if ui.interact(area, layer_id(), Sense::click()).clicked() {
+        hit = Some(Hit::Close);
+    }
+    let anim_layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("details-anim"));
+    let mut anim_ui;
+    let (pui, view, scale): (&mut egui::Ui, Rect, f32) = match run {
+        Some(f) => {
+            let s = f.rect.width() / panel.width();
+            anim_ui = ui.new_child(egui::UiBuilder::new().layer_id(anim_layer).max_rect(area));
+            anim_ui.set_opacity(f.alpha);
+            // The rectangle of the frame, seen from the panel (before the scale).
+            (&mut anim_ui, Rect::from_min_size(panel.min, Vec2::new(panel.width(), f.rect.height() / s)).intersect(panel), s)
+        }
+        None => (ui, panel, 1.0),
+    };
+    pui.interact(panel, panel_id(), Sense::click());
+    pui.painter_at(view).rect_filled(panel, RADIUS_PANEL, PANEL_BG);
+    if d.load == Load::Ready && run.is_none() {
         drag.list = Some(panel);
     }
     let off = d.fit.off(ep_pos, d.episodes.len());
     // The content: drawn and clicked only inside the panel.
-    let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(panel));
-    cui.set_clip_rect(panel.intersect(ui.clip_rect()));
+    let mut cui = pui.new_child(egui::UiBuilder::new().max_rect(panel));
+    cui.set_clip_rect(view.intersect(pui.clip_rect()));
     let (body_hit, fit) = content(&mut cui, panel, panel.top() - off, &page, tex, drag, &mut shown);
     // A drag of the page (UX-FLICK-SCROLL) drops the clicks of its content.
     hit = body_hit.filter(|_| drag.clicks).or(hit);
@@ -1540,6 +1555,13 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
     if let Some(d) = m.details.as_mut() {
         d.fit = fit;
         d.link_rects = std::mem::take(&mut drag.links);
+    }
+    if let Some(f) = run {
+        // No click in a run; the frame after this one comes at once.
+        hit = None;
+        let at = f.rect.min.to_vec2() - panel.min.to_vec2() * scale;
+        ui.ctx().transform_layer_shapes(anim_layer, egui::emath::TSTransform::new(at, scale));
+        ui.ctx().request_repaint();
     }
     apply(m, hit, now, shown)
 }
@@ -2220,6 +2242,38 @@ mod tests {
         // No progress data (Disney+: all None): the first episode, no error.
         let eps: Vec<Episode> = (1..4).map(|i| Episode { bookmark_s: None, credits_offset_s: None, ..ep(&i.to_string(), None) }).collect();
         assert_eq!(pick_episode(&eps, None), Some(EpPick::At { index: 0, resume: false }));
+    }
+
+    /// UX-DETAIL-ANIM: `back` keeps the page for its close animation; the app pops it at the end of
+    /// the last frame. Without the animation (the other tests) `back` pops at once.
+    #[test]
+    fn close_waits_for_the_animation() {
+        let f = fake();
+        let (mut m, t) = ready(&f, ServiceId::Netflix);
+        m.anim.enable(false);
+        open(&mut m, &f, "89201", t);
+        assert_eq!(m.page(), PageKind::Details);
+        // The open runs; Esc in it turns into the close.
+        let panel = Rect::from_min_size(Pos2::new(100.0, 32.0), Vec2::new(800.0, 600.0));
+        assert!(m.anim.step(t, panel).is_some());
+        m.escape(t);
+        assert_eq!(m.page(), PageKind::Details, "the page stays for the close");
+        assert!(m.anim.busy());
+        let mut at = t;
+        let mut popped = false;
+        for _ in 0..100 {
+            assert!(m.anim.step(at, panel).is_some());
+            at += Duration::from_millis(16);
+            if m.anim.frame_end() {
+                popped = true;
+                break;
+            }
+            assert_eq!(m.page(), PageKind::Details);
+        }
+        assert!(popped, "the close ends after its last frame");
+        m.back_now(at);
+        assert_eq!(m.page(), PageKind::Home);
+        assert!(m.details.is_none());
     }
 
     #[test]

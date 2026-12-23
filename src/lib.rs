@@ -6,6 +6,7 @@ pub mod atempo;
 pub mod audio;
 pub mod bench;
 pub mod browse;
+pub mod browse_anim;
 pub mod browse_details;
 pub mod browse_external;
 pub mod browse_home;

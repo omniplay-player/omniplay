@@ -2110,6 +2110,8 @@ pub struct Model {
     /// opens its details page over the one it is on). One per `PageKind::Details` of `stack`
     /// below the top; `back` brings the last one back.
     pub details_prev: Vec<DetailsState>,
+    /// The open and close transition of the details page (UX-DETAIL-ANIM).
+    pub anim: crate::browse_anim::Anim,
     /// The person and genre pages opened from details pages (UX-DETAIL-LINKS, `browse_links`).
     pub links: crate::browse_links::Links,
 }
@@ -2216,6 +2218,7 @@ impl Model {
             card_meta: HashMap::new(),
             lists: Lists::default(),
             details_prev: Vec::new(),
+            anim: Default::default(),
             links: Default::default(),
         };
         // Held services have no profile yet: no page of theirs opens before `load_service`.
@@ -2869,7 +2872,7 @@ impl Model {
                     let range = self.rows_of(service);
                     let t = self.home.rows[range].iter().flat_map(|r| r.row.items.iter()).find(|x| x.id == t.id).cloned().unwrap_or(t);
                     while self.page() != PageKind::Home {
-                        self.back(now);
+                        self.back_now(now);
                     }
                     self.open_details(service, t, now);
                     self.play_when_ready = self.details.as_ref().map(|d| d.key.clone());
@@ -4016,6 +4019,7 @@ impl Model {
 
     pub fn open_details(&mut self, service: ServiceId, t: TitleRef, now: Instant) {
         let (id, show) = self.load_details(service, t, false, now);
+        self.anim.begin_open(self.page() == PageKind::Details, service == ServiceId::Disney);
         self.stack.push(PageKind::Details);
         self.log(now, format!("page=details open id={} kind={}", id.id, if show { "show" } else { "movie" }));
     }
@@ -4200,8 +4204,17 @@ impl Model {
         self.search.last_edit = Some(now);
     }
 
-    /// Esc or the back button.
+    /// Esc or the back button. A details page first runs its close animation (UX-DETAIL-ANIM):
+    /// `back_now` pops it when that is over.
     pub fn back(&mut self, now: Instant) {
+        if self.page() == PageKind::Details && self.stack.len() > 1 && self.details.as_ref().is_some_and(|d| !d.direct) && self.anim.begin_close(self.details.as_ref().is_some_and(|d| d.key.service == ServiceId::Disney)) {
+            return;
+        }
+        self.back_now(now);
+    }
+
+    /// `back` without the animation.
+    pub fn back_now(&mut self, now: Instant) {
         if self.stack.len() < 2 {
             return;
         }
@@ -4212,6 +4225,7 @@ impl Model {
             PageKind::Details => {
                 self.bump(Slot::Details);
                 self.bump(Slot::Episodes);
+                self.anim.pop_origin();
                 self.details = None;
                 self.play_when_ready = None;
                 // The details page under it (UX-DETAIL-SIMILAR) comes back as it was.
@@ -5314,6 +5328,7 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
             }
             let enabled = set.enabled();
             let mut model = Model::held(&enabled, &enabled, now);
+            model.anim.enable(std::env::var("NFVIEW_UI_LAYOUT").is_ok_and(|v| v == "1"));
             // The top bar pages of each service (UX-NAV-BAR): no request.
             for (id, s) in &services {
                 model.set_pages(*id, s.source.pages());
@@ -6949,7 +6964,11 @@ impl App {
         if !(page == PageKind::Search && field_focused) {
             keys.extend([Key::ArrowLeft, Key::ArrowRight, Key::Slash, Key::Q, Key::L]);
         }
-        let hit: Vec<Key> = keys.into_iter().filter(|k| take(*k)).collect();
+        let mut hit: Vec<Key> = keys.into_iter().filter(|k| take(*k)).collect();
+        // A details page opens or closes: no key but Esc (and Q) does anything (REQ-UX-088 (5)).
+        if page == PageKind::Details && self.model.anim.busy() {
+            hit.retain(|k| matches!(k, Key::Escape | Key::Q));
+        }
         for k in hit {
             // The 瀏覽 menu takes the arrows, Enter and Esc only: another key closes it first,
             // then does what it does (review F2 of #271).
@@ -7728,6 +7747,18 @@ impl App {
             let f = focus_ring.map_or("-".to_string(), |r| format!("{:.0},{:.0},{:.0},{:.0} ring={:.0}:{} radius={:.0}", r.left(), r.top(), r.width(), r.height(), crate::theme::home::FOCUS_W, c(crate::theme::home::FOCUS), band.radius_card));
             self.layout("focus-tile", format!("[ui] layout focus tile={f}"));
         }
+        // The card a details page opens from and closes to (UX-DETAIL-ANIM): the open card and
+        // its tile, else the tile, else the tile with the keyboard focus. Taken before
+        // `hover_card`, which closes the card of a press. Not under a details page.
+        // A genre page (a `Home` entry of the stack) has no card to open from: centre scale (REQ-UX-088 (4)).
+        let hint = (self.model.page() != PageKind::Details && !self.model.links.is_genre_at(self.model.stack.len()))
+            .then(|| match (self.card_rect, self.hover.as_ref().map(|h| h.tile)) {
+                (Some(c), Some(t)) => Some(crate::browse_anim::Hint { from: c, to: t }),
+                (None, Some(t)) => Some(crate::browse_anim::Hint { from: t, to: t }),
+                _ => focus_ring.map(|r| crate::browse_anim::Hint { from: r, to: r }),
+            })
+            .flatten();
+        self.model.anim.set_hint(hint);
         let mut card = self.hover_card(ui.ctx(), area, under, hover_ok, now);
         if self.card_eats(ui.ctx(), now) {
             // A click on the growing card: no tile, billboard or row arrow under it.
@@ -8168,6 +8199,8 @@ impl eframe::App for App {
                 PageKind::Details => self.model.stack.iter().rev().nth(1).copied().unwrap_or(PageKind::Home),
                 p => p,
             };
+            // The card of the home page sets it again (`draw_home`): none for a search page.
+            self.model.anim.set_hint(None);
             ui.scope(|ui| {
                 // Under the re-login screen the page takes no clicks.
                 if relogin {
@@ -8316,6 +8349,11 @@ impl eframe::App for App {
         }
         self.art.was_loading = loading;
         self.art.end_frame();
+        // The close of the details page ran to its end: the page goes.
+        if self.model.anim.frame_end() {
+            self.model.back_now(now);
+            self.ctx.request_repaint();
+        }
         // A scroll animation runs: the next frame now; none once it ended (idle CPU).
         if self.scroll.settle(now) {
             self.ctx.request_repaint();

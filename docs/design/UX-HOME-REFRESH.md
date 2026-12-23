@@ -41,11 +41,11 @@
 
 ## 整頁重讀（`Catalog::reload_page`）
 
-計時事件與「找不到」使用。丟掉首頁快取、Pinot 排、起始頁，再讀 `/browse`。世代加 1。
+計時事件與「找不到」使用。讀 `/browse`，成功後才換掉首頁快取、Pinot 排與卡片詳細資料快取，世代加 1。讀取失敗時，原本的首頁資料放回去（世代不變，舊的排仍有效），回傳錯誤，畫面不動。
 
 ## 畫面（`src/browse.rs`）
 
-新的工作 `Job::PageUpdate { service, event }`，回覆 `Reply::PageUpdate(Res<PageUpdate>)`。和首頁同一個 lane 與世代：之後送出的首頁讀取會讓它的回覆被丟掉。
+新的工作 `Job::PageUpdate { service, event }`，回覆 `Reply::PageUpdate(Res<PageUpdate>)`。`Job::kind` 是獨立的值，有自己的 lane（每個服務 1 條），和首頁讀取不排在同一條。世代（`Slot::Home`）和首頁共用：之後送出的首頁讀取會讓它的回覆被丟掉。
 
 `PageUpdate` 有 3 種：
 

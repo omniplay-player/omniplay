@@ -9559,6 +9559,23 @@ mod tests {
         assert_eq!(m.home.rows.len(), n);
     }
 
+    /// A show: the card shows the episode that played (season, number, title), its bookmark.
+    #[test]
+    fn local_progress_show_episode() {
+        let src = fake();
+        let (mut m, t) = ready_model(&src);
+        let show = m.home.rows[0].row.items[0].clone();
+        m.open_details(ServiceId::Netflix, show.clone(), t);
+        settle(&mut m, &src, t);
+        let ep = m.details.as_ref().unwrap().episodes.iter().find(|e| e.number == 5).cloned().expect("episode 5");
+        let req = PlayReq { id: TitleKey::new(ServiceId::Netflix, &ep.id), title: TitleKey::new(ServiceId::Netflix, &show.id), trailer: false };
+        assert!(m.local_progress(&req, 70, false));
+        assert!(m.take_logs().contains(&"[netflix] home progress local pos=70 watched=0 row=moved".to_string()));
+        let Some(Cur::Ready(Some(c))) = m.cur.get(&key(ServiceId::Netflix, &show.id)) else { panic!("current episode") };
+        assert_eq!((c.id.as_str(), c.season, c.number, c.bookmark_s), (ep.id.as_str(), Some(ep.season), Some(5), Some(70)));
+        assert_eq!(m.home.rows[0].row.items[0].bookmark_s, Some(70));
+    }
+
     /// The local progress goes when the service's rows come: `UpdatePage` with a `modifiedPage`.
     #[test]
     fn local_progress_replaced_by_service_rows() {

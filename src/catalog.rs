@@ -1635,18 +1635,32 @@ impl Catalog {
     }
 
     /// Read the home again, from `/browse` (not from a cache): the timeout event, and an
-    /// `UpdatePage` answer that says the page is not found. The cached details of the cards go too.
+    /// `UpdatePage` answer that says the page is not found. The old home stays until the new one
+    /// is read: a failed read puts it back (no `StaleRow`). On success the cached details of the
+    /// cards go too.
     fn reload_page(&self, rows: usize, per_row: usize) -> Res<PageUpdate> {
-        {
+        let (old_home, old_pinot, epoch) = {
             let mut st = self.lock();
-            st.home = None;
-            st.pinot = None;
-            st.rows.clear();
-            st.details.clear();
-            st.modals.clear();
-        }
+            (st.home.take(), st.pinot.take(), st.profile_epoch)
+        };
         self.site.write().unwrap_or_else(|e| e.into_inner()).pinot = None;
-        Ok(PageUpdate::Reloaded(service::Source::home(self, rows, per_row)?))
+        match service::Source::home(self, rows, per_row) {
+            Ok(h) => {
+                let mut st = self.lock();
+                st.rows.clear();
+                st.details.clear();
+                st.modals.clear();
+                Ok(PageUpdate::Reloaded(h))
+            }
+            Err(e) => {
+                let mut st = self.lock();
+                if st.profile_epoch == epoch && st.home.is_none() {
+                    st.home = old_home;
+                    st.pinot = old_pinot;
+                }
+                Err(e)
+            }
+        }
     }
 
     /// `UpdatePage` after a playback. One request, no retry and no log line of its own: the caller
@@ -3958,6 +3972,27 @@ mod tests {
 
     /// The timeout, and an answer that says the page is not found: `/browse` is read again, a
     /// new generation.
+    /// A failed read of the page keeps the old home: its rows and its row requests still work.
+    #[test]
+    fn update_page_reload_failure_keeps_home() {
+        let down = Arc::new(AtomicBool::new(false));
+        let (d1, d2) = (down.clone(), down.clone());
+        let falcor = pinot_falcor(Arc::new(AtomicUsize::new(0)));
+        let t = fake_gql(
+            move |b, _| if d1.load(Ordering::SeqCst) { Err("down".into()) } else { let _ = b; Ok((200, crate::catalog_pinot::tests::fixture_more().to_string())) },
+            move |p| if d2.load(Ordering::SeqCst) { Err("down".into()) } else { falcor(p) },
+        );
+        *t.page.lock().unwrap() = Some(events_page());
+        let before = t.cat.home(5, 2).unwrap();
+        down.store(true, Ordering::SeqCst);
+        *t.page.lock().unwrap() = Some("<html>no data</html>".to_string());
+        assert!(t.cat.update_page(PageEvent::Timeout, 5, 2).is_err());
+        down.store(false, Ordering::SeqCst);
+        assert_eq!(t.cat.home(5, 2).unwrap(), before, "the home is the old one, same generation");
+        assert!(t.cat.page_events().exit_player);
+        assert!(t.cat.row_op(&before.rows[2], 2, 5, 2).is_ok(), "the old rows are not stale");
+    }
+
     #[test]
     fn update_page_reload() {
         let (t, _) = update_fake(vec![update_answer("PinotPageNotFoundResponse", None)]);

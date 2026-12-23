@@ -565,6 +565,49 @@ class Windows(unittest.TestCase):
                     "Get-Item .\\target\\release\\omniplay.exe", "& $py -I C:\\x\\omniplay\\tools\\issue.py view 1",
                     "git commit -m @'\nomniplay play 1\n'@", "$env:PYTHONUTF8 = '1'"], "allow", ("PowerShell",))
 
+    # PR #468 review 1 (head 9bae98c6)
+    def test_typed_and_multiple_assignment(self):
+        self.check(["[string]$x = .\\omniplay.exe play 1", "$a, $b = .\\omniplay.exe play 1",
+                    "${x} = .\\omniplay.exe play 1", "$x.Prop=.\\omniplay.exe play 1", "$x['k'] += .\\omniplay.exe play 1",
+                    "[void]($x = .\\omniplay.exe play 1)", "$h = @{ a = .\\omniplay.exe play 1 }"],
+                   "lease", ("PowerShell",), idle=4000)
+
+    def test_string_piped_to_shell(self):
+        self.check(["'omniplay play 1' | cmd", "'omniplay play 1' | powershell -", "'omniplay play 1' | bash",
+                    "'omniplay play 1' |\n pwsh", "$c = 'omniplay play 1'; $c | cmd",
+                    "Write-Output 'omniplay play 1' | cmd.exe", "'omniplay play 1' | python -",
+                    "Get-Item .\\omniplay.exe | ForEach-Object { & $_ play 1 }"], "lease", ("PowerShell",), idle=4000)
+        self.check(["echo 'omniplay play 1' | powershell -"], "lease", ("Bash",), idle=4000)
+
+    def test_launcher_parameter_with_colon(self):
+        self.check(["Start-Process -FilePath:omniplay", "Start-Process -FilePath:omniplay.exe -Wait",
+                    "saps -FilePath:'omniplay'"], "lease", ("PowerShell",), idle=4000)
+
+    def test_directory_assignment_is_data(self):
+        for c in ['$repo="C:\\x\\omniplay"', "$repo='C:\\x\\omniplay'; cargo build", '$repo = "C:\\x\\omniplay"',
+                  '[string]$repo="C:\\x\\omniplay"; git -C $repo log -1']:
+            self.check([c], "allow", ("PowerShell",))
+
+    def test_trailing_dot_or_space(self):
+        self.check([".\\omniplay.exe. play 1", "& '.\\omniplay.exe ' play 1", "& '.\\omniplay.exe. .' play 1",
+                    "OmniPlay.EXE.. browse"], "lease", ("PowerShell",), idle=4000)
+        self.check(["./omniplay.exe. play 1", "'C:\\x\\omniplay.exe ' play 1", '"./omniplay.exe. " play 1',
+                    "omniplay. play 1"], "lease", ("Bash",), idle=4000)
+
+    def test_default_deny(self):
+        """A statement with a player name that is not surely harmless is refused."""
+        self.check(["foo.exe .\\omniplay.exe", "return .\\omniplay.exe", "conhost omniplay", ".\\run.ps1 omniplay",
+                    "python regress.py --bin .\\omniplay.exe", "wsl ./omniplay.exe",
+                    "Get-Item .\\omniplay.exe | Invoke-Item"], "lease", ("PowerShell",), idle=4000)
+
+    def test_everyday_commands(self):
+        self.check(["git log --grep omniplay | Select-Object -First 3", "gh pr view 1 --repo x/omniplay",
+                    "cargo test -p omniplay 2>&1 | Tee-Object log.txt", "python tools\\issue.py pr 1 --title 'omniplay play'",
+                    "Get-ChildItem target -Recurse | Where-Object Name -eq omniplay.exe",
+                    "if (Test-Path .\\target\\release\\omniplay.exe) { Write-Host ok }",
+                    "taskkill /IM omniplay.exe", "Join-Path $d omniplay.exe", 'powershell -c "git log --grep omniplay"',
+                    "bash -c 'cargo build -p omniplay'"], "allow", ("PowerShell",))
+
     def test_linux_unchanged(self):
         with mock.patch.object(g, "WINDOWS", False):
             self.assertIsNone(g.decide(f"{H} omniplay mfprobe", OTHER, ROOT))

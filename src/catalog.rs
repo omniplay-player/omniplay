@@ -30,7 +30,22 @@ const FETCH_MORE_MAX: usize = 3;
 /// `context` of the home row of 我的清單 (UX-NAV-MY).
 const QUEUE: &str = "queue";
 /// The top bar pages of the Netflix catalog (UX-NAV-MY, `Source::pages`).
-pub const PAGES: [service::NavPage; 1] = [service::NavPage::My];
+pub const PAGES: [service::NavPage; 3] = [service::NavPage::Shows, service::NavPage::Movies, service::NavPage::My];
+
+/// The genre of the 節目 page (`/browse/genre/83`) and of the 電影 page (UX-NAV-GENRE, lead
+/// decision 163 point 4). The movie genre is **[不確定]**: not recorded by qa, 34399 until a
+/// check of its address. The pages are genre pages (`Catalog::feed`).
+pub(crate) const GENRE_SHOWS: u64 = 83;
+pub(crate) const GENRE_MOVIES: u64 = 34399;
+
+/// The genre a top bar page is (`Source::feed`). None: the page is not a genre page.
+fn feed_genre(kind: service::NavPage) -> Option<u64> {
+    match kind {
+        service::NavPage::Shows => Some(GENRE_SHOWS),
+        service::NavPage::Movies => Some(GENRE_MOVIES),
+        _ => None,
+    }
+}
 const TTL_HOME: Duration = Duration::from_secs(10 * 60);
 const TTL_DETAILS: Duration = Duration::from_secs(60 * 60);
 const TTL_SEARCH: Duration = Duration::from_secs(15 * 60);
@@ -360,6 +375,22 @@ pub struct GenreMore {
 pub struct GenrePage {
     pub home: Home,
     pub more: Option<GenreMore>,
+}
+
+/// A genre of the 類型 menu of the 節目 and 電影 pages (UX-NAV-GENRE, `GetGenreSubgenres`): the
+/// `genreId` for `Source::genre` and the name for the menu item. The name is never logged.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Subgenre {
+    pub id: u64,
+    pub name: String,
+}
+
+/// A top bar page that is a genre page (UX-NAV-GENRE, `Source::feed`): the rows and the billboard
+/// of the first sections, where the next ones are, and the genres of the 類型 menu.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FeedPage {
+    pub page: GenrePage,
+    pub genres: Vec<Subgenre>,
 }
 
 /// A series membership of a `DetailModal` (`titleGroupMemberships[0]`): its `title` (the heading
@@ -1700,7 +1731,12 @@ impl Catalog {
     /// is where `FetchMoreSections` goes on. Not cached. Logs counts only.
     pub fn genre(&self, genre_id: u64, _rows: usize, per_row: usize) -> Res<GenrePage> {
         let category = self.category_id(genre_id)?;
-        let body = pinot::browse_page_body(&category, pinot::SECTION_COUNT, pinot::CAROUSEL_PAGE_SIZE);
+        self.genre_of(&category, per_row, false)
+    }
+
+    /// The first sections of the genre page of `category`, with the billboard when `billboard`.
+    fn genre_of(&self, category: &str, per_row: usize, billboard: bool) -> Res<GenrePage> {
+        let body = pinot::browse_page_body(category, pinot::SECTION_COUNT, pinot::CAROUSEL_PAGE_SIZE);
         let text = self.persisted("genre page", pinot::BROWSE_PAGE_OPERATION, &body)?;
         let (page_id, sections) = pinot::parse_browse_page(&text).map_err(|e| {
             if e == PinotError::Errors {
@@ -1708,27 +1744,56 @@ impl Catalog {
             }
             CatalogError::Parse(format!("genre page: {e}"))
         })?;
-        self.genre_rows("genre page", page_id, sections, per_row)
+        self.genre_rows("genre page", page_id, sections, per_row, billboard)
+    }
+
+    /// The page of genre `genre_id` as a top bar page (UX-NAV-GENRE, REQ-UX-060 (1)): the genre
+    /// page with its billboard (the one `GetBrowsePage` gives, its title from the same Falcor
+    /// request), and the genres of the 類型 menu (`GetGenreSubgenres`). A menu that fails is
+    /// empty, one log line; the page is shown without it.
+    pub fn feed(&self, genre_id: u64, per_row: usize) -> Res<FeedPage> {
+        let category = self.category_id(genre_id)?;
+        let page = self.genre_of(&category, per_row, true)?;
+        let genres = match self.persisted("genre subgenres", pinot::SUBGENRES_OPERATION, &pinot::subgenres_body(&category)).and_then(|text| {
+            pinot::parse_subgenres(&text).map_err(|e| {
+                if e == PinotError::Errors {
+                    (self.log)(&format!("[catalog] pinot errors: {}", pinot::errors_diag(&text)));
+                }
+                CatalogError::Parse(format!("genre subgenres: {e}"))
+            })
+        }) {
+            Ok(g) => g,
+            Err(e) => {
+                (self.log)(&format!("[catalog] genre subgenres failed ({e})"));
+                Vec::new()
+            }
+        };
+        (self.log)(&format!("[catalog] genre subgenres n={}", genres.len()));
+        Ok(FeedPage { page, genres: genres.into_iter().map(|(id, name)| Subgenre { id, name }).collect() })
     }
 
     /// The next rows of a genre page: one `FetchMoreSections` (`sectionCount` 8) after `more`.
     pub fn genre_more(&self, more: &GenreMore, _rows: usize, per_row: usize) -> Res<GenrePage> {
         let sections = self.fetch_more(&more.page_id, &more.after, pinot::SECTION_COUNT, pinot::CAROUSEL_PAGE_SIZE).map_err(|e| CatalogError::Parse(format!("genre sections: {e}")))?;
-        self.genre_rows("genre sections", more.page_id.clone(), sections, per_row)
+        self.genre_rows("genre sections", more.page_id.clone(), sections, per_row, false)
     }
 
     /// The rows of `sections` that have videos, with the titles of their first `per_row` videos
     /// (one Falcor `videos` request), and the cursor of the next sections. The rows never page
     /// (`length` is the titles given): a genre row shows what the answer had.
-    fn genre_rows(&self, what: &str, page_id: String, sections: Sections, per_row: usize) -> Res<GenrePage> {
+    fn genre_rows(&self, what: &str, page_id: String, sections: Sections, per_row: usize, billboard: bool) -> Res<GenrePage> {
         let per_row = per_row.clamp(1, PAGE as usize);
         let mut listed = Vec::new();
+        let (mut billboard_id, mut billboard_seen) = (None, false);
         for (rank, s) in sections.sections.into_iter().enumerate() {
-            if let SectionKind::Row(r) = s.kind
-                && !r.ids.is_empty()
-                && !listed.iter().any(|(_, x): &(usize, pinot::RowSection)| x.id == r.id)
-            {
-                listed.push((rank, r));
+            match s.kind {
+                SectionKind::Row(r) if !r.ids.is_empty() && !listed.iter().any(|(_, x): &(usize, pinot::RowSection)| x.id == r.id) => listed.push((rank, r)),
+                // The first billboard section of the page, as the home.
+                SectionKind::Billboard(p) if billboard && !billboard_seen => {
+                    billboard_seen = true;
+                    billboard_id = p.and_then(|p| self.promoted_id(&p));
+                }
+                _ => {}
             }
         }
         // Cards the entities carry are used as they are; the other ids go in one `videos` request.
@@ -1751,7 +1816,8 @@ impl Catalog {
             }
         }
         (self.log)(&format!("[catalog] {what} cards from answer, missing={}", missing.len()));
-        let g = if missing.is_empty() { Value::Null } else { self.videos_graph(what, &missing, None)? };
+        let g = if missing.is_empty() && billboard_id.is_none() { Value::Null } else { self.videos_graph(what, &missing, billboard_id)? };
+        let billboard = billboard_id.and_then(|id| self.billboard_of(&g, &json!({"$type": "ref", "value": ["videos", id.to_string()]})));
         let mut rows = Vec::new();
         for (rank, r) in listed {
             let mut items = Vec::new();
@@ -1766,7 +1832,7 @@ impl Catalog {
         }
         let more = sections.end_cursor.filter(|_| sections.has_next).map(|after| GenreMore { page_id, after });
         (self.log)(&format!("[catalog] {what} rows={} more={}", rows.len(), if more.is_some() { "yes" } else { "no" }));
-        Ok(GenrePage { home: Home { generation: 0, rows, billboard: None }, more })
+        Ok(GenrePage { home: Home { generation: 0, rows, billboard }, more })
     }
 
     /// The `continueWatching` row of the current home (fetched if needed), with its first page.
@@ -3404,9 +3470,16 @@ impl service::Source for Catalog {
     fn genre_more(&self, more: &GenreMore, rows: usize, per_row: usize) -> Result<GenrePage, service::PageError> {
         Ok(Catalog::genre_more(self, more, rows, per_row)?)
     }
-    /// 我的清單 only (UX-NAV-MY). No request.
+    /// 節目, 電影 (UX-NAV-GENRE) and 我的清單 (UX-NAV-MY). No request.
     fn pages(&self) -> Vec<service::NavPage> {
         PAGES.to_vec()
+    }
+    /// 節目 and 電影 are genre pages (UX-NAV-GENRE): `Catalog::feed`.
+    fn feed(&self, kind: service::NavPage, _rows: usize, per_row: usize) -> Result<FeedPage, service::PageError> {
+        match feed_genre(kind) {
+            Some(id) => Ok(Catalog::feed(self, id, per_row)?),
+            None => Err(service::PageError::Unsupported),
+        }
     }
     fn page(&self, kind: service::NavPage, rows: usize, per_row: usize) -> Result<Home, service::PageError> {
         match kind {
@@ -5987,6 +6060,100 @@ mod tests {
         assert!(p.home.rows.is_empty() && p.more.is_none());
     }
 
+    /// UX-NAV-GENRE (REQ-UX-060 (1), AC (8)): 節目 and 電影 are genre pages. The requests are
+    /// `GetGenreUnifiedEntityId`, `GetBrowsePage`, `GetGenreSubgenres` and `FetchMoreSections`
+    /// only (GraphQL); the keys of `variables` are the web UI's. The billboard of the page comes
+    /// in the Falcor `videos` request of its titles (no extra request). The genre ids are 83
+    /// and 34399. No name, id or cursor in the log.
+    #[test]
+    fn feed_pages_requests_billboard_and_menu() {
+        let sent = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let s = sent.clone();
+        let videos = Arc::new(Mutex::new(Vec::<Vec<Value>>::new()));
+        let vs = videos.clone();
+        let t = fake_gql(
+            move |b, _| {
+                s.lock().unwrap().push(b.clone());
+                match b["operationName"].as_str().unwrap() {
+                    "GetGenreUnifiedEntityId" => {
+                        let id = b["variables"]["genreIds"][0].as_u64().unwrap();
+                        Ok((200, json!({"data": {"genres": [{"genreId": id, "categoryId": format!("SECRETCAT-{id}")}]}}).to_string()))
+                    }
+                    "GetBrowsePage" => {
+                        let (_, text) = browse_page_answer("SECRETPAGE", &[("S1", "Row One", &[5001, 5002]), ("S2", "Row Two", &[5003])], Some("SECRETCURSOR"));
+                        let mut v: Value = serde_json::from_str(&text).unwrap();
+                        let edges = v["data"]["page"]["sections"]["edges"].as_array_mut().unwrap();
+                        edges.insert(0, json!({"cursor": "B-0", "node": {"__typename": "PinotSingleItemSection", "id": "BB", "entity": {"promotedEntity": {"__typename": "Show", "videoId": 5009}}}}));
+                        Ok((200, v.to_string()))
+                    }
+                    "GetGenreSubgenres" => Ok((
+                        200,
+                        json!({"data": {"genre": {"subgenres": {"edges": [
+                            {"node": {"genreId": 1001, "name": "Alpha Genre"}},
+                            {"node": {"genreId": 1002, "name": "Beta Genre"}},
+                            {"node": {"genreId": 1001, "name": "Alpha Genre"}}
+                        ]}}}})
+                        .to_string(),
+                    )),
+                    other => panic!("unexpected {other}"),
+                }
+            },
+            move |p| {
+                vs.lock().unwrap().push(p.to_vec());
+                videos_answer(p)
+            },
+        );
+        let f = service::Source::feed(&t.cat, service::NavPage::Shows, 8, 20).unwrap();
+        let ops: Vec<String> = sent.lock().unwrap().iter().map(|b| b["operationName"].as_str().unwrap().to_string()).collect();
+        assert_eq!(ops, ["GetGenreUnifiedEntityId", "GetBrowsePage", "GetGenreSubgenres"]);
+        let sent = sent.lock().unwrap();
+        assert_eq!(sent[0]["variables"], json!({"genreIds": [83]}));
+        let keys = |v: &Value| -> Vec<String> {
+            let mut k: Vec<String> = v["variables"].as_object().unwrap().keys().cloned().collect();
+            k.sort();
+            k
+        };
+        // The keys of the web UI's `GetBrowsePage` (the persisted query of NF-OBS-LINKS N).
+        assert_eq!(sent[1]["variables"]["categoryId"], json!("SECRETCAT-83"));
+        assert_eq!((&sent[1]["variables"]["pageSize"], &sent[1]["variables"]["sectionCount"], &sent[1]["variables"]["sectionsAfterCursor"]), (&json!(40), &json!(8), &Value::Null));
+        assert!(sent[1]["variables"].get("pageId").is_none());
+        assert_eq!(sent[1]["extensions"]["persistedQuery"]["id"], json!("45fea3f2-7662-4ecc-ad63-df2167acba79"));
+        assert_eq!(keys(&sent[2]), ["categoryFilter"]);
+        assert_eq!(sent[2]["extensions"]["persistedQuery"]["id"], json!("563f7889-6145-41c4-a335-d3928c9edabd"));
+        // Rows, the billboard (its title from the same `videos` request), the menu.
+        assert_eq!(f.page.home.rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["Row One", "Row Two"]);
+        assert_eq!(f.page.home.billboard.as_ref().map(|b| b.item.id.as_str()), Some("5009"));
+        assert_eq!(videos.lock().unwrap().len(), 1, "one Falcor request for the rows and the billboard");
+        assert_eq!(f.genres, [Subgenre { id: 1001, name: "Alpha Genre".into() }, Subgenre { id: 1002, name: "Beta Genre".into() }]);
+        assert!(f.page.more.is_some());
+        let log = t.logs.lock().unwrap().join("\n");
+        assert!(log.contains("[catalog] genre subgenres n=2"), "{log}");
+        for secret in ["SECRET", "Row One", "Alpha", "1001"] {
+            assert!(!log.contains(secret), "{secret}: {log}");
+        }
+        drop(sent);
+        // 電影 is another genre; the page without a billboard section has none; the menu that
+        // fails is empty and the page stays (one log line).
+        let t = fake_gql(
+            |b, _| match b["operationName"].as_str().unwrap() {
+                "GetGenreUnifiedEntityId" => {
+                    assert_eq!(b["variables"], json!({"genreIds": [34399]}));
+                    Ok((200, json!({"data": {"genres": [{"categoryId": "C-1"}]}}).to_string()))
+                }
+                "GetBrowsePage" => Ok(browse_page_answer("P", &[("S1", "Row", &[5001])], None)),
+                _ => Ok((200, json!({"errors": [{"message": "Secret", "extensions": {"code": "BAD"}}]}).to_string())),
+            },
+            videos_answer,
+        );
+        let f = service::Source::feed(&t.cat, service::NavPage::Movies, 8, 20).unwrap();
+        assert!(f.page.home.billboard.is_none() && f.genres.is_empty() && f.page.more.is_none());
+        assert_eq!(f.page.home.rows.len(), 1);
+        let log = t.logs.lock().unwrap().join("\n");
+        assert!(log.contains("[catalog] genre subgenres failed") && !log.contains("Secret"), "{log}");
+        // The other pages are not genre pages.
+        assert_eq!(service::Source::feed(&t.cat, service::NavPage::My, 8, 20).map(|_| ()), Err(service::PageError::Unsupported));
+    }
+
     /// UX-DETAIL-LINKS (REQ-UX-087 (1)): the person page. The 2 `person` paths of the web UI
     /// (docs/qa/NF-OBS-LINKS.md L2), then the titles of the videos it lists in one `videos`
     /// request. The name and the ids never reach the log.
@@ -6257,7 +6424,7 @@ mod tests {
             assert!(is_home(p), "only the home is asked for");
             ok(home_graph(LISTS))
         });
-        assert_eq!(Source::pages(&t.cat), [NavPage::My]);
+        assert_eq!(Source::pages(&t.cat), [NavPage::Shows, NavPage::Movies, NavPage::My]);
         assert_eq!(t.posts(), 0, "pages sends no request");
         let home = Source::home(&t.cat, 10, 20).unwrap();
         assert_eq!(t.posts(), 1);

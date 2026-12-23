@@ -5,10 +5,13 @@ import os
 import subprocess
 import sys
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
 import display_guard as g  # noqa: E402
+
+g.WINDOWS = False  # the tests up to `Windows` are of the Linux rules, on every platform
 
 ROOT = os.path.dirname(os.path.dirname(HERE))
 H = f"{ROOT}/tools/headless.sh"
@@ -454,7 +457,8 @@ class Hook(unittest.TestCase):
 
     def run_hook(self, cmd, **extra):
         inp = json.dumps({"tool_input": {"command": cmd}, "cwd": OTHER, **extra})
-        r = subprocess.run([sys.executable, "-I", "-B", f"{HERE}/display_guard.py"], input=inp, capture_output=True, text=True)
+        linux = f"import sys; sys.path.insert(0, {HERE!r}); import display_guard as g; g.WINDOWS = False; g.main()"
+        r = subprocess.run([sys.executable, "-I", "-B", "-c", linux], input=inp, capture_output=True, encoding="utf-8")
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout)["hookSpecificOutput"] if r.stdout.strip() else None
 
@@ -477,6 +481,186 @@ class Hook(unittest.TestCase):
         with open(f"{HERE}/coordinator.json") as f:
             sid = json.load(f)["session_id"]
         self.assertIsNone(self.run_hook("omniplay play 123", session_id=sid))
+
+
+class Windows(unittest.TestCase):
+    """DEF-WIN-HOOKS (issue #465): the Windows branch; the idle time is a mock."""
+
+    def setUp(self):
+        for name, value in (("WINDOWS", True), ("idle_seconds", lambda: 0)):
+            p = mock.patch.object(g, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def kind(self, cmd, tool="Bash", idle=0):
+        with mock.patch.object(g, "idle_seconds", lambda: idle):
+            d = g.decide(cmd, ROOT, ROOT, tool)
+        return d[0] if d else "allow"
+
+    def check(self, cmds, want, tools=("Bash", "PowerShell"), idle=0):
+        for tool in tools:
+            for c in cmds:
+                with self.subTest(tool=tool, cmd=c):
+                    self.assertEqual(self.kind(c, tool, idle), want)
+
+    def test_idle(self):
+        for tool in ("Bash", "PowerShell"):
+            for c in ["./omniplay.exe test-play 20", "omniplay.exe mfprobe", "omniplay.exe test-hls cenc",
+                      "omniplay.exe --fake tests/fixtures/browse"]:
+                for idle, want in [(0, "display"), (299, "display"), (299.9, "display"), (300, "allow"),
+                                   (4000, "allow"), (None, "display")]:
+                    with self.subTest(tool=tool, cmd=c, idle=idle):
+                        self.assertEqual(self.kind(c, tool, idle), want)
+
+    def test_headless_prefix_does_not_count(self):
+        self.check([f"{H} omniplay test-play"], "display", ("Bash",))
+
+    def test_message(self):
+        d = g.decide("omniplay.exe mfprobe", ROOT, ROOT)
+        self.assertIn("等前景沒有人使用", d[1])
+        self.assertNotIn("headless.sh", d[1])
+        self.assertNotIn("headless.sh", g.decide("omniplay.exe play 1", ROOT, ROOT)[1])
+
+    def test_lease_bash(self):
+        self.check(["omniplay.exe play 81205851", "OmniPlay.EXE play 81205851", "./target/release/omniplay.exe browse",
+                    "omniplay.exe", "'C:\\x y\\omniplay.exe' play 1", ".\\target\\release\\omniplay.exe play 1",
+                    "target\\release\\OMNIPLAY play 1", "C:/x/omniplay-rc.exe browse",
+                    "powershell -NoProfile -Command \"& .\\omniplay.exe play 1\"", "cmd //c omniplay.exe play 1",
+                    "pwsh -c 'Start-Process omniplay.exe'", "powershell -EncodedCommand AAAA"],
+                   "lease", ("Bash",), idle=4000)
+
+    def test_lease_powershell(self):
+        self.check(["& .\\omniplay.exe play 81205851", ".\\OmniPlay.EXE play 81205851", "omniplay play 1",
+                    "& 'C:\\x y\\omniplay.exe' browse", "& \"C:/x/omniplay.exe\"", ". .\\omniplay.exe play 1",
+                    "& .\\omni`play.exe play 1", "& .\\omni''play.exe play 1", "& .\\omniplay.exe `\n play 1",
+                    "cd C:\\x; .\\omniplay.exe play 1 2>&1 | Select-Object -First 5", "$o = & .\\omniplay.exe play 1",
+                    "$o=.\\omniplay.exe play 1", "if ($true) { .\\omniplay.exe browse }",
+                    "& .\\omniplay.exe play $id", "& .\\omniplay.exe play (Get-Content id.txt)",
+                    "& .\\omniplay.exe @a", "& .\\omniplay.exe --% play 1",
+                    "Start-Process .\\omniplay.exe -ArgumentList 'play','1'", "saps omniplay play,1",
+                    "Set-Alias p .\\omniplay.exe; p play 1", "$p = '.\\omniplay.exe'; & $p play 1",
+                    "$p = '.\\omniplay.exe'; & $p", "& $exe play 1", "& ('omni' + 'play') play 1",
+                    "& .\\omni*.exe play 1", "iex '.\\omniplay.exe play 1'", "'omniplay play 1' | iex",
+                    "@'\nomniplay play 1\n'@ | Invoke-Expression", "cmd /c omniplay.exe play 1",
+                    "cmd /c \"omniplay.exe play 1\"", "powershell -Command \"omniplay play 1\"",
+                    "bash -c 'omniplay play 1'", "python -c \"import os; os.system('omniplay play 1')\"",
+                    "[Diagnostics.Process]::Start('.\\omniplay.exe', 'play 1')", "Write-Output \"$(omniplay play 1)\"",
+                    "cargo run --release --bin omniplay -- play 1", "cargo run -- play 1",
+                    "& .\\omniplay.exe play 1 '", "# 中文註解\n& .\\omniplay.exe play 1 # 播放"],
+                   "lease", ("PowerShell",), idle=4000)
+
+    def test_with_lease(self):
+        for tool in ("Bash", "PowerShell"):
+            c = "python -I tools/nflease.py run -- ./omniplay.exe play 81205851"
+            with self.subTest(tool=tool):
+                self.assertEqual(self.kind(c, tool, 4000), "allow")
+                self.assertEqual(self.kind(c, tool, 10), "display")
+                self.assertEqual(self.kind(c.replace("run --", "run --service disney --"), tool, 4000), "lease")
+
+    def test_not_playback(self):
+        self.check(["cargo build --release", "cargo test -p omniplay", "cd C:/x/omniplay; git log -1",
+                    "git commit -m 'omniplay play 123' -- x", "omniplay.exe --version", "omniplay.exe login netflix",
+                    "rg -n 'omniplay play' docs", "python -I tools/issue.py view 465", "echo 中文"], "allow")
+        self.check(["Set-Location C:\\x\\omniplay; cargo build", "Get-Process omniplay | Stop-Process",
+                    "Get-Item .\\target\\release\\omniplay.exe", "& $py -I C:\\x\\omniplay\\tools\\issue.py view 1",
+                    "git commit -m @'\nomniplay play 1\n'@", "$env:PYTHONUTF8 = '1'"], "allow", ("PowerShell",))
+
+    # PR #468 review 1 (head 9bae98c6)
+    def test_typed_and_multiple_assignment(self):
+        self.check(["[string]$x = .\\omniplay.exe play 1", "$a, $b = .\\omniplay.exe play 1",
+                    "${x} = .\\omniplay.exe play 1", "$x.Prop=.\\omniplay.exe play 1", "$x['k'] += .\\omniplay.exe play 1",
+                    "[void]($x = .\\omniplay.exe play 1)", "$h = @{ a = .\\omniplay.exe play 1 }"],
+                   "lease", ("PowerShell",), idle=4000)
+
+    def test_string_piped_to_shell(self):
+        self.check(["'omniplay play 1' | cmd", "'omniplay play 1' | powershell -", "'omniplay play 1' | bash",
+                    "'omniplay play 1' |\n pwsh", "$c = 'omniplay play 1'; $c | cmd",
+                    "Write-Output 'omniplay play 1' | cmd.exe", "'omniplay play 1' | python -",
+                    "Get-Item .\\omniplay.exe | ForEach-Object { & $_ play 1 }"], "lease", ("PowerShell",), idle=4000)
+        self.check(["echo 'omniplay play 1' | powershell -"], "lease", ("Bash",), idle=4000)
+
+    def test_launcher_parameter_with_colon(self):
+        self.check(["Start-Process -FilePath:omniplay", "Start-Process -FilePath:omniplay.exe -Wait",
+                    "saps -FilePath:'omniplay'"], "lease", ("PowerShell",), idle=4000)
+
+    def test_directory_assignment_is_data(self):
+        for c in ['$repo="C:\\x\\omniplay"', "$repo='C:\\x\\omniplay'; cargo build", '$repo = "C:\\x\\omniplay"',
+                  '[string]$repo="C:\\x\\omniplay"; git -C $repo log -1']:
+            self.check([c], "allow", ("PowerShell",))
+
+    def test_trailing_dot_or_space(self):
+        self.check([".\\omniplay.exe. play 1", "& '.\\omniplay.exe ' play 1", "& '.\\omniplay.exe. .' play 1",
+                    "OmniPlay.EXE.. browse"], "lease", ("PowerShell",), idle=4000)
+        self.check(["./omniplay.exe. play 1", "'C:\\x\\omniplay.exe ' play 1", '"./omniplay.exe. " play 1',
+                    "omniplay. play 1"], "lease", ("Bash",), idle=4000)
+
+    def test_default_deny(self):
+        """A statement with a player name that is not surely harmless is refused."""
+        self.check(["foo.exe .\\omniplay.exe", "return .\\omniplay.exe", "conhost omniplay", ".\\run.ps1 omniplay",
+                    "python regress.py --bin .\\omniplay.exe", "wsl ./omniplay.exe",
+                    "Get-Item .\\omniplay.exe | Invoke-Item"], "lease", ("PowerShell",), idle=4000)
+
+    def test_everyday_commands(self):
+        self.check(["git log --grep omniplay | Select-Object -First 3", "gh pr view 1 --repo x/omniplay",
+                    "cargo test -p omniplay 2>&1 | Tee-Object log.txt", "python tools\\issue.py pr 1 --title 'omniplay play'",
+                    "Get-ChildItem target -Recurse | Where-Object Name -eq omniplay.exe",
+                    "taskkill /IM omniplay.exe", "Join-Path $d omniplay.exe"], "allow", ("PowerShell",))
+
+    # PR #468 review 2 (head 1f3104e7)
+    def test_bracket_assignment(self):
+        self.check(["($x) = .\\omniplay.exe play 1", "($a, $b) = .\\omniplay.exe play 1"],
+                   "lease", ("PowerShell",), idle=4000)
+
+    def test_method_call_and_hashtable(self):
+        self.check(["(New-Object -ComObject WScript.Shell).Run('.\\omniplay.exe play 1')",
+                    "$sh.Run('.\\omniplay.exe play 1')",
+                    "$ExecutionContext.InvokeCommand.InvokeScript('.\\omniplay.exe play 1')",
+                    "Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments "
+                    "@{CommandLine='.\\omniplay.exe play 1'}"], "lease", ("PowerShell",), idle=4000)
+
+    def test_script_file(self):
+        self.check(["Set-Content x.ps1 '.\\omniplay.exe play 1'; powershell -File x.ps1",
+                    "echo '.\\omniplay.exe play 1' > x.ps1; powershell -File x.ps1",
+                    "echo 'omniplay play 1' | Tee-Object x.cmd"], "lease", ("PowerShell",), idle=4000)
+
+    def test_review_2_false_refusals(self):
+        self.check(["herdr agent prompt w1A:pC '.\\omniplay.exe 已合併'",
+                    "python -X utf8 tools\\issue.py comment 1 --title 'omniplay 播放'"], "allow", ("PowerShell",))
+        # accepted by win-lead: still refused
+        self.check(["& { git status }; Get-Item target\\release\\omniplay.exe"], "lease", ("PowerShell",))
+
+    def test_allowlist(self):
+        """A line that names a player: plain harmless commands, or one direct call."""
+        self.check(["git status; Get-Item .\\omniplay.exe | Select-Object Length",
+                    "cargo build --release 2>&1 | Select-String omniplay > build.log",
+                    "cd C:\\x\\omniplay\ncargo test -p omniplay", "git commit -m 'fix (omniplay) a = b & c'"],
+                   "allow", ("PowerShell",))
+        self.check(["if (Test-Path .\\omniplay.exe) { Write-Host ok }", 'powershell -c "git log --grep omniplay"',
+                    "bash -c 'cargo build -p omniplay'", 'git commit -m "$(omniplay play 1)"',
+                    "git bisect run .\\omniplay.exe", "git -c alias.x=omniplay x", "gh alias set x omniplay",
+                    "cargo run -p omniplay", "herdr pane run w1 '.\\omniplay.exe play 1'",
+                    "python tools\\other.py omniplay", "rg --pre omniplay x", ".\\git.ps1 omniplay",
+                    "$env:GIT_PAGER='omniplay play 1'; git log", "git status; .\\omniplay.exe test-play",
+                    "& git log --grep omniplay", "git grep -O.\\omniplay.exe x"], "lease", ("PowerShell",), idle=4000)
+
+    def test_direct_call(self):
+        for c, idle, want in [(".\\omniplay.exe test-play 20", 299, "display"),
+                              ("& .\\omniplay.exe test-play 20 2>&1 > o.log", 300, "allow"),
+                              ("& 'C:\\x y\\omniplay.exe' --version # 版本", 0, "allow")]:
+            with self.subTest(cmd=c):
+                self.assertEqual(self.kind(c, "PowerShell", idle), want)
+        d = g.decide("iex 'omniplay play 1'", ROOT, ROOT, "PowerShell")
+        self.assertIn("請改成單純的指令", d[1])
+
+    def test_linux_unchanged(self):
+        with mock.patch.object(g, "WINDOWS", False):
+            self.assertIsNone(g.decide(f"{H} omniplay mfprobe", OTHER, ROOT))
+            self.assertIsNone(g.decide("omniplay mfprobe", OTHER, ROOT))
+
+    def test_idle_seconds(self):
+        mock.patch.stopall()
+        s = g.idle_seconds()
+        self.assertTrue(s is None or s >= 0)
 
 
 if __name__ == "__main__":

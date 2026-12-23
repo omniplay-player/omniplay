@@ -86,6 +86,7 @@ use crate::theme::browse::{
 };
 use anyhow::{anyhow, bail, Context as _, Result};
 use eframe::egui::{self, Align2, Color32, Event, FontId, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, TextureHandle, Vec2};
+use crate::browse_external as external;
 use eframe::egui_wgpu::{self, wgpu};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -4558,6 +4559,18 @@ enum Mode {
     /// The loading screen while the title starts (REQ-UX-070).
     Starting(Starter<Started>),
     Playing(Box<Playing>),
+    /// The title plays in a window of the platform (`Options::external`).
+    External(Box<External>),
+}
+
+/// Playback in a window of the platform (X1-WIN-PLAY-TEST, `browse_external`).
+struct External {
+    req: PlayReq,
+    session: Box<dyn external::Session>,
+    /// The player has its first frame.
+    playing: bool,
+    /// The error screen: the player has ended with this message.
+    failed: Option<String>,
 }
 
 /// The transition to the next episode (REQ-UX-035, lead decision 88): from the close of the
@@ -4613,6 +4626,8 @@ pub(crate) fn reopen_start_s(pos: Option<f64>) -> u32 {
 /// Next-episode transition state of the window.
 #[derive(Default)]
 struct Flow {
+    /// `Options::external`.
+    external: Option<external::Player>,
     transit: Option<Transit>,
     /// Draws of the details page and of its episode list since the window opened (the
     /// transition logs how many happened during it: REQ-UX-035 wants 0).
@@ -4792,6 +4807,9 @@ pub struct Options {
     /// Login hooks per service (M5): catalog cache, re-login screen. A service without them
     /// shows a not-logged-in home as an error.
     pub auth: Auths,
+    /// Play in a window of the platform instead of this window (`browse --fake` on Windows,
+    /// X1-WIN-PLAY-TEST). None: the engine plays in this window.
+    pub external: Option<external::Player>,
 }
 
 /// Open the browse window and run until it closes. The home page has one section per service
@@ -4873,7 +4891,7 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
                 profiles: Profiles::new(&enabled, crate::userenv::services_file()),
                 profile_worker,
                 set,
-                flow: Flow::default(),
+                flow: Flow { external: opts.external, ..Flow::default() },
                 hover: None,
                 card_rect: None,
                 card_closing: None,
@@ -4997,7 +5015,7 @@ impl App {
     /// start has not been joined. Runs after each change of these (DEF-BROWSE-CTRLC); the
     /// flag is set before a start thread is made (`spawn_start`).
     fn sync_starting(&self) {
-        let on = matches!(self.mode, Mode::Starting(_) | Mode::Waiting(_)) || !self.pending.is_empty();
+        let on = matches!(self.mode, Mode::Starting(_) | Mode::Waiting(_) | Mode::External(_)) || !self.pending.is_empty();
         self.starting.store(on, Ordering::SeqCst);
     }
 
@@ -5030,6 +5048,9 @@ impl App {
         if self.services.get(&req.id.service).is_some_and(|s| if req.trailer { s.trailer.is_none() } else { s.opener.is_none() }) {
             return self.not_wired(req, now);
         }
+        if let Some(start) = self.flow.external.clone() {
+            return self.start_external(start, req, now);
+        }
         self.attempt = 1;
         self.reopen = Reopened::default();
         self.say(now, format!("play service={} id={}", req.id.service.name(), req.log_id()));
@@ -5043,6 +5064,108 @@ impl App {
             self.say(now, format!("play start test action id={} fail={fail} delay_ms={}", req.log_id(), delay.map_or(0, |d| d.as_millis())));
         }
         self.spawn_start(req, now, injected(fail, delay, work));
+    }
+
+    /// Start `req` in a window of the platform (`Options::external`): no opener, no engine.
+    fn start_external(&mut self, start: external::Player, req: PlayReq, now: Instant) {
+        self.say(now, format!("play service={} id={} external", req.id.service.name(), req.log_id()));
+        let req_start = external::Start { title: self.model.bar_title(&req).text(), fullscreen: self.window_state().0 };
+        let wake_ctx = self.ctx.clone();
+        let session = start(req_start, Arc::new(move || wake_ctx.request_repaint()));
+        self.mode = Mode::External(Box::new(External { req, session, playing: false, failed: None }));
+        self.sync_starting();
+    }
+
+    /// The events of the external player. Runs from `logic`, so also while this window is
+    /// hidden under the player window.
+    fn poll_external(&mut self, now: Instant) {
+        loop {
+            let Mode::External(x) = &mut self.mode else { return };
+            let Some(e) = x.session.poll() else { return };
+            match e {
+                external::Event::Playing => {
+                    x.playing = true;
+                    let line = format!("playing id={} title={}", x.req.log_id(), x.req.title.id);
+                    self.say(now, line);
+                    self.art.free();
+                    self.loading_hide("playing", now);
+                    self.transit_done(now);
+                }
+                external::Event::Ended(via) => self.end_external(via, now),
+                external::Event::Failed(msg) => {
+                    x.failed = Some(msg.clone());
+                    let line = format!("play error id={} ({msg})", x.req.log_id());
+                    self.say(now, line);
+                    self.loading_hide("error", now);
+                    self.transit_done(now);
+                }
+            }
+            self.ctx.request_repaint();
+        }
+    }
+
+    /// Stop the external player (its session closes) and go back to the page before the play.
+    fn end_external(&mut self, via: &str, now: Instant) {
+        // Any other mode stays: `replace` would drop it (a start, so never cancelled).
+        if !matches!(self.mode, Mode::External(_)) {
+            return;
+        }
+        let Mode::External(x) = std::mem::replace(&mut self.mode, Mode::Browse) else { return };
+        let External { req, session, failed, .. } = *x;
+        drop(session);
+        self.loading_hide("cancel", now);
+        self.unattended = 0;
+        self.say(now, format!("play end id={} via={via}", req.log_id()));
+        self.sync_starting();
+        // The program ends: no new catalog request.
+        if matches!(via, "exit" | "Ctrl-C") {
+            return;
+        }
+        if req.trailer {
+            self.model.trailer_end(if failed.is_some() { "error" } else { crate::trailer::end_reason(via) });
+            for l in self.model.take_logs() {
+                eprintln!("{l}");
+            }
+            self.model.trailer_back(now);
+        } else {
+            if let Some(svc) = self.services.get(&req.id.service) {
+                svc.source.after_play(&req.id.id);
+            }
+            self.model.after_play(now);
+        }
+        self.flush();
+    }
+
+    /// The browse window while the external player is open: its keys go to the player once it
+    /// plays. `Esc` or `Q` cancels while it loads, and leaves the error screen after a failure.
+    fn external_frame(&mut self, ui: &mut egui::Ui, now: Instant) {
+        let keys: Vec<Key> = external::KEYS.into_iter().filter(|k| self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, *k))).collect();
+        let Mode::External(x) = &mut self.mode else { return };
+        let mut back = None;
+        for k in keys {
+            // While it loads and on the error screen the player takes no command: stop here.
+            if x.playing && x.failed.is_none() {
+                if let Some(c) = external::command(k) {
+                    x.session.send(c);
+                }
+            } else if matches!(k, Key::Escape | Key::Q) {
+                back = Some(if k == Key::Q { "Q" } else { "Esc" });
+            }
+        }
+        let full = ui.max_rect();
+        ui.painter().rect_filled(full, 0.0, Color32::BLACK);
+        match &x.failed {
+            Some(m) => ui::draw_message(ui, m),
+            None if x.playing => ui::draw_message(ui, "正在播放視窗中播放。按 Esc 返回。"),
+            None => ui::paint_loading(ui, full, true),
+        }
+        if let Some((t, _)) = self.script.front() {
+            self.ctx.request_repaint_after((self.t0 + *t).saturating_duration_since(now));
+        }
+        if let Some(via) = back {
+            self.end_external(via, now);
+            self.ctx.request_repaint();
+        }
     }
 
     /// The start work of `req` with the opener of its service.
@@ -5608,6 +5731,7 @@ impl App {
         if matches!(self.mode, Mode::Playing(_)) {
             self.end_play("Ctrl-C");
         }
+        self.end_external("Ctrl-C", now);
         self.cancel_start("Ctrl-C", now);
         self.join_pending();
         // After the release: its own time.
@@ -7307,7 +7431,7 @@ impl App {
 
 impl eframe::App for App {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        if matches!(self.mode, Mode::Playing(_)) { ui::CLEAR } else { BG.to_normalized_gamma_f32() }
+        if matches!(self.mode, Mode::Playing(_) | Mode::External(_)) { ui::CLEAR } else { BG.to_normalized_gamma_f32() }
     }
 
     /// Also while the window is hidden (minimized or covered): then eframe runs no `ui`, but
@@ -7316,12 +7440,15 @@ impl eframe::App for App {
     /// DEF-PLAY-SIGTERM-HIDDEN).
     fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.check_interrupt(Instant::now());
+        self.poll_external(Instant::now());
     }
 
     /// The window closes (Ctrl-C, `Q`, or the window manager): no engine may be left running.
     fn on_exit(&mut self) {
         let now = Instant::now();
         self.cancel_start("exit", now);
+        // Before `end_play`, which drops any mode but `Playing`.
+        self.end_external("exit", now);
         self.end_play("exit");
         self.join_pending();
     }
@@ -7396,6 +7523,9 @@ impl eframe::App for App {
             }
         }
         self.check_interrupt(now);
+        if matches!(self.mode, Mode::External(_)) {
+            return self.external_frame(ui, now);
+        }
         self.sync_profiles(now);
         if let Some(e) = self.model.next_failed.take()
             && self.flow.transit.is_some()
@@ -7983,6 +8113,63 @@ mod tests {
 
     fn starting(app: &App) -> bool {
         app.starting.load(Ordering::SeqCst)
+    }
+
+    /// A player that gives the events of `0` in order; dropped: `1` is set.
+    struct FakeExternal(VecDeque<external::Event>, Arc<AtomicBool>);
+
+    impl external::Session for FakeExternal {
+        fn poll(&mut self) -> Option<external::Event> {
+            self.0.pop_front()
+        }
+        fn send(&mut self, _c: external::Command) {}
+    }
+
+    impl Drop for FakeExternal {
+        fn drop(&mut self) {
+            self.1.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Ctrl-C while the title starts runs `end_external` before `cancel_start`: it leaves every
+    /// other mode as it is, so the start is still cancelled and joined (DEF-BROWSE-CTRLC).
+    #[test]
+    fn end_external_keeps_other_modes() {
+        let (mut app, tx) = start_app();
+        app.start_play(play_req("1", "1"), Instant::now());
+        app.end_external("Ctrl-C", Instant::now());
+        assert!(matches!(app.mode, Mode::Starting(_)), "the start is still there");
+        drop(tx);
+        app.cancel_start("Ctrl-C", Instant::now());
+        app.join_pending();
+        assert!(!starting(&app));
+    }
+
+    /// X1-WIN-PLAY-TEST: with an external player no opener runs. Its end goes back to the
+    /// browse window; a failure stays on the error screen with the player kept until `Esc`.
+    #[test]
+    fn external_player_start_end_and_error() {
+        for (events, failed) in [
+            (vec![external::Event::Playing, external::Event::Ended("ended")], false),
+            (vec![external::Event::Failed("m".into())], true),
+        ] {
+            let (mut app, _tx, entered) = gated_app();
+            let closed = Arc::new(AtomicBool::new(false));
+            let (c, ev) = (closed.clone(), events.clone());
+            app.flow.external = Some(Arc::new(move |_, _| Box::new(FakeExternal(ev.clone().into(), c.clone())) as Box<dyn external::Session>));
+            app.start_play(play_req("1", "1"), Instant::now());
+            assert!(matches!(app.mode, Mode::External(_)));
+            assert!(starting(&app), "Ctrl-C waits for the player to close");
+            app.poll_external(Instant::now());
+            assert!(entered.try_recv().is_err(), "the opener did not run");
+            if failed {
+                assert!(matches!(&app.mode, Mode::External(x) if x.failed.as_deref() == Some("m")));
+                app.end_external("Esc", Instant::now());
+            }
+            assert!(matches!(app.mode, Mode::Browse));
+            assert!(closed.load(Ordering::SeqCst));
+            assert!(!starting(&app));
+        }
     }
 
     /// Poll the start until it has ended (opened, failed or cancelled).

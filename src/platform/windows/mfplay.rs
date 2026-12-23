@@ -18,12 +18,13 @@
 
 use super::mfdash::{self, Level, Manifest, Track};
 use anyhow::{anyhow, bail, Context, Result};
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::mem::ManuallyDrop;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, PROPERTYKEY, RECT, S_OK, WPARAM};
+use windows::Win32::Foundation::{ERROR_CLASS_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, PROPERTYKEY, RECT, S_OK, WPARAM};
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1};
 use windows::Win32::Graphics::Direct3D11::{D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device, ID3D11Multithread};
 use windows::Win32::Graphics::DirectComposition::{DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual};
@@ -365,11 +366,24 @@ pub(super) fn media_keys(levels: &[Level], m: &Media) -> Result<(IMFMediaKeys2, 
 
 // ---------------------------------------------------------------- window, device, composition
 
-static CLOSED: AtomicBool = AtomicBool::new(false);
+// Of the window of this thread (1 player per thread).
+thread_local! {
+    static CLOSED: Cell<bool> = const { Cell::new(false) };
+    static RESIZED: Cell<bool> = const { Cell::new(false) };
+    /// Virtual key codes of the key presses (no auto repeat).
+    static PRESSED: RefCell<Vec<u16>> = const { RefCell::new(Vec::new()) };
+}
 
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == WM_SIZE {
+        RESIZED.set(true);
+    }
+    // Bit 30 of `lp`: the key was already down.
+    if msg == WM_KEYDOWN && lp.0 & (1 << 30) == 0 {
+        PRESSED.with_borrow_mut(|k| k.push(wp.0 as u16));
+    }
     if msg == WM_DESTROY {
-        CLOSED.store(true, Ordering::SeqCst);
+        CLOSED.set(true);
         // SAFETY: posts WM_QUIT to this thread's queue.
         unsafe { PostQuitMessage(0) };
         return LRESULT(0);
@@ -393,7 +407,8 @@ fn create_window(w: i32, h: i32, title: &str) -> Result<HWND> {
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
             ..Default::default()
         };
-        if RegisterClassW(&wc) == 0 {
+        // A second player of this process finds the class of the first one.
+        if RegisterClassW(&wc) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
             bail!("RegisterClassW failed");
         }
         let mut r = RECT { left: 0, top: 0, right: w, bottom: h };
@@ -586,6 +601,9 @@ pub(super) struct Player {
     playing_since: Option<Instant>,
     size_done: bool,
     eos: bool,
+    ended: bool,
+    /// Window style and rectangle from before full screen.
+    windowed: Option<(isize, RECT)>,
     // Kept alive for the engine.
     _keys: IMFMediaKeys2,
     _manager: IMFDXGIDeviceManager,
@@ -595,6 +613,8 @@ impl Player {
     /// A temporary key session (REQ-XPL-032) with the init data `pssh`, and the engine with
     /// its MSE source. The challenge comes as [`Out::Challenge`].
     pub fn new(keys: IMFMediaKeys2, media: Media, pssh: &[u8], title: &str) -> Result<Player> {
+        CLOSED.set(false);
+        PRESSED.with_borrow_mut(Vec::clear);
         let (tx, rx) = channel::<Ev>();
         let session_notify: IMFMediaKeySessionNotify2 = SessionNotify(tx.clone()).into();
         // SAFETY: a temporary session; the keys keep their reference to the notify.
@@ -677,6 +697,8 @@ impl Player {
             playing_since: None,
             size_done: false,
             eos: false,
+            ended: false,
+            windowed: None,
             _keys: keys,
             _manager: manager,
         })
@@ -720,7 +742,10 @@ impl Player {
                 DispatchMessageW(&msg);
             }
         }
-        if CLOSED.load(Ordering::SeqCst) {
+        if RESIZED.take() {
+            self.fit();
+        }
+        if CLOSED.get() {
             eprintln!("[mfplay] window closed");
             return Ok(Out::Closed);
         }
@@ -799,6 +824,7 @@ impl Player {
         }
         if e == MF_MEDIA_ENGINE_EVENT_ENDED {
             eprintln!("[mfplay] ended");
+            self.ended = true;
         }
         Ok(())
     }
@@ -840,6 +866,168 @@ impl Player {
             eprintln!("{}", mfdash::line_size(cx, cy));
             self.size_done = true;
         }
+    }
+}
+
+/// Interactive playback (`mfbrowse`): the probe does not use these.
+impl Player {
+    /// Post the license request of the key message `msg` to the test server, on a thread; the
+    /// answer comes as [`Out::License`].
+    pub(super) fn request_license(&self, msg: &[u8], url: String) -> Result<()> {
+        eprintln!("{}", mfdash::line_len("challenge", msg.len()));
+        let (body, headers) = match mfdash::license_request(msg) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("{}", mfdash::line_license_error("key-message"));
+                return Err(e);
+            }
+        };
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let r = mfdash::post_license(&mfdash::agent(), &url, &body, &headers);
+            let _ = tx.send(Ev::License(r));
+        });
+        Ok(())
+    }
+
+    pub(super) fn hwnd(&self) -> HWND {
+        self.hwnd
+    }
+
+    /// The key presses since the last call.
+    pub(super) fn pressed(&self) -> Vec<u16> {
+        PRESSED.with_borrow_mut(std::mem::take)
+    }
+
+    /// Queue 1 segment of track `i` (0 video, 1 audio); `None`: the track has no more.
+    pub(super) fn push(&mut self, i: usize, data: Option<Vec<u8>>) {
+        match (self.feeds[i].as_mut(), data) {
+            (Some(f), Some(d)) => f.queue.push_back(d),
+            (Some(f), None) => f.done = true,
+            (None, d) => self.pending[i].push_back(d),
+        }
+    }
+
+    /// Track `i` takes another segment: its queue is empty and less than AHEAD s are buffered.
+    pub(super) fn wants(&self, i: usize) -> bool {
+        let now = self.time();
+        self.feeds[i].as_ref().is_some_and(|f| !f.done && f.queue.is_empty() && (f.appended == 0 || buffered_end(&f.sb, now) <= now + AHEAD))
+    }
+
+    pub(super) fn time(&self) -> f64 {
+        // SAFETY: a query on the live engine.
+        unsafe { self.engine.GetCurrentTime() }
+    }
+
+    /// Frames the engine has shown and dropped: counts only, no picture.
+    pub(super) fn frames(&self) -> (u32, u32) {
+        let count = |id: MF_MEDIA_ENGINE_STATISTIC| {
+            // SAFETY: a number from the live engine.
+            unsafe { self.ex.GetStatistics(id) }.ok().and_then(|v| u32::try_from(&v).ok()).unwrap_or(0)
+        };
+        (count(MF_MEDIA_ENGINE_STATISTIC_FRAMES_RENDERED), count(MF_MEDIA_ENGINE_STATISTIC_FRAMES_DROPPED))
+    }
+
+    pub(super) fn is_paused(&self) -> bool {
+        // SAFETY: a query on the live engine.
+        unsafe { self.engine.IsPaused() }.as_bool()
+    }
+
+    pub(super) fn ended(&self) -> bool {
+        self.ended
+    }
+
+    pub(super) fn set_paused(&self, paused: bool) {
+        // SAFETY: plain calls on the live engine.
+        let r = unsafe { if paused { self.engine.Pause() } else { self.engine.Play() } };
+        if let Err(e) = r {
+            eprintln!("[mfplay] pause or play failed code={}", mfdash::hresult_code(e.code().0));
+        }
+    }
+
+    pub(super) fn set_muted(&self, muted: bool) {
+        // SAFETY: a plain call on the live engine. The system volume is not changed.
+        let _ = unsafe { self.engine.SetMuted(muted) };
+    }
+
+    /// Drop the queued segments and go to `t`; the caller then pushes the segments from `t` on.
+    pub(super) fn seek(&mut self, t: f64) -> Result<()> {
+        for f in self.feeds.iter_mut().flatten() {
+            // SAFETY: calls on the live source buffer. Abort drops an append under way.
+            unsafe {
+                if f.sb.GetUpdating().as_bool() {
+                    let _ = f.sb.Abort();
+                }
+            }
+            f.queue.clear();
+            f.done = false;
+        }
+        self.eos = false;
+        self.ended = false;
+        // SAFETY: a plain call on the live engine.
+        unsafe { self.engine.SetCurrentTime(t) }.map_err(|e| hr("SetCurrentTime", e))
+    }
+
+    /// Remove what was played more than `keep` s ago.
+    pub(super) fn trim(&mut self, keep: f64) {
+        let end = self.time() - keep;
+        // After the end of the stream a remove would open the source again.
+        if end <= 0.0 || self.eos {
+            return;
+        }
+        for f in self.feeds.iter().flatten() {
+            // SAFETY: calls on the live source buffer, only while it is idle.
+            unsafe {
+                if !f.sb.GetUpdating().as_bool() && f.sb.GetBuffered().is_ok_and(|r| r.GetLength() > 0 && r.GetStart(0).is_ok_and(|a| a < end)) {
+                    let _ = f.sb.Remove(0.0, end);
+                }
+            }
+        }
+    }
+
+    /// The picture fills the window (the engine keeps the aspect ratio; black borders).
+    fn fit(&mut self) {
+        let r = client_rect(self.hwnd);
+        if r.right <= 0 || r.bottom <= 0 {
+            return;
+        }
+        let black = MFARGB { rgbBlue: 0, rgbGreen: 0, rgbRed: 0, rgbAlpha: 255 };
+        // SAFETY: the engine's own swap chain; before it exists the call only fails.
+        let done = unsafe { self.ex.UpdateVideoStream(None, Some(&r), Some(&black)) };
+        if done.is_ok() {
+            eprintln!("[mfplay] video area {}x{}", r.right, r.bottom);
+        }
+    }
+
+    pub(super) fn is_fullscreen(&self) -> bool {
+        self.windowed.is_some()
+    }
+
+    /// Borderless over the monitor of the window, and back.
+    pub(super) fn set_fullscreen(&mut self, on: bool) {
+        if on == self.is_fullscreen() {
+            return;
+        }
+        // SAFETY: style and position of our live window.
+        unsafe {
+            if on {
+                let mut old = RECT::default();
+                let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+                let monitor = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
+                if GetWindowRect(self.hwnd, &mut old).is_err() || !GetMonitorInfoW(monitor, &mut mi).as_bool() {
+                    return;
+                }
+                let style = GetWindowLongPtrW(self.hwnd, GWL_STYLE);
+                self.windowed = Some((style, old));
+                SetWindowLongPtrW(self.hwnd, GWL_STYLE, (WS_POPUP | WS_VISIBLE).0 as isize);
+                let m = mi.rcMonitor;
+                let _ = SetWindowPos(self.hwnd, Some(HWND_TOP), m.left, m.top, m.right - m.left, m.bottom - m.top, SWP_FRAMECHANGED);
+            } else if let Some((style, r)) = self.windowed.take() {
+                SetWindowLongPtrW(self.hwnd, GWL_STYLE, style);
+                let _ = SetWindowPos(self.hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED | SWP_NOZORDER);
+            }
+        }
+        eprintln!("[mfplay] fullscreen {}", if on { "on" } else { "off" });
     }
 }
 

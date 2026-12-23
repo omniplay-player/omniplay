@@ -3157,3 +3157,18 @@ win-lead #463（05:36～05:37，home，main 055ec553）：1 次 license 請求�
 3. 「還沒上線」：詳細頁與主打區都用 Falcor `availability.isPlayable` 是 false（`Availability.playable`、`Billboard.playable`）。`isPlayable` 沒有值時當作已上線，不顯示鈴鐺。季的 id 不適用（REQ-UX-001）。
 4. 目前的狀態用回應的 `isInRemindMeList`。詳細資料沒有這個欄位時，當作沒有設定。
 5. UX-REMIND 是 UI 加請求的任務，派給 design-N（AGENTS.md）。
+
+**決定 176：最新熱門、通知、依語言瀏覽、卡片圖的資料來源（2026-12-24，NF-OBS-BATCH1）**
+
+來源：`docs/qa/NF-OBS-BATCH1.md`（963498d4）第 67、72、73 項。網頁版這 3 頁的第 1 份資料都在頁面內建的快取（`netflix.reactContext`、`netflix.falcorCache`），不另送請求。omniplay 已經會 GET `/browse` 並解析 `reactContext`（`msl::react_context`），所以照網頁版的做法：GET 頁面，解析頁面內的快取，之後的請求照網頁版送。
+
+1. **UX-NAV-NEW（最新熱門）**：GET `/latest`，從 `falcorCache` 的 `lolomoByCategory.comingSoon` 取各排的 loco id，前 4 排用快取的內容。往下捲送 Falcor `locos` 的 3 個 `path`，格式照觀察。觀察的條件已滿足，可以派工。`CLCSInterstitialLolomo` 不送：omniplay 用不到它的回應。
+2. **UX-NOTIFY（通知鈴）**：從 GET `/browse` 頁面的 `reactContext.models.graphql.data` 取 `ROOT_QUERY.notifications(…)`。按鈴不送請求。未讀照 `isRead`。點 1 個通知：`trackingInfo.titleId` 有值時開那部片的詳細頁，沒有值時不動作。不送「已讀」請求，網頁版也沒有送。通知的文字與圖片照原樣顯示。
+3. **UX-NAV-LANG（依語言瀏覽）**：GET `/browse/original-audio`，從頁面取 2 個選單的選項。選項是連結 `/browse/<original-audio|audio|subtitles>/<genre id>/<語言代碼>`，從連結解析 genre id 與語言代碼。選單的文字用連結的文字。
+   - 改選項：GET 該連結的頁面，取得同樣的選單與第 1 份 `genres.<id>.su`。之後往下捲送 Falcor `genres.<id>.su`，每次 49 項。
+   - 選項是不是在伺服器送的 HTML 裡（不是 JS 之後產生的）**[待觀察]**。qa 下一次 Netflix 網頁觀察時，用 `curl` 以外的方式確認：在 CDP 取頁面原始 HTML（`Network.getResponseBody`），搜尋這種連結。不在 HTML 裡時，記錄選項在 `reactContext` 或 `falcorCache` 的位置。swe 先用假資料實作解析，位置確定後再接上。
+4. **UX-CARD-ART（卡片圖）**：卡片圖的參數照網頁版：`artworkType` `SDP`，`dimension` 342×192 與 665×375，`features` `{"enableLockBadgeChecks":true,"fallbackStrategy":"STILL"}`。
+   - 服務的角標和片名字樣在圖片本身，沒有獨立欄位，所以不能選「沒有角標的版本」。REQ-UX-064 的版本選擇在 Netflix 取消，照網頁版顯示同一張圖。圖是服務提供的內容，不算 omniplay 介面使用商標。
+   - 卡片圖已經有片名字樣，所以卡片上不另外疊片名圖。這樣也解決 `docs/ux-flow/research-nav.md` 第 2.3 節「片名出現 2 次」的問題。
+   - 主打區照現有的 `LOGO_UNBRANDED_STACKED`，不改。
+5. 以上 4 個任務都是 UI 加資料，派給 design-N。順序由 pm 排。

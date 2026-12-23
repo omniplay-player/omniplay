@@ -64,3 +64,17 @@
   - s2：檢查的時間比 `Enter` 晚，詳細頁開啟後才檢查，檢查腳本結束了 omniplay。log 和 s3 相同。
   - s3：完成，結果如上表。
 - 3 次的 `play request`、`license request`、`E123`、`Quota` 都是 0 行。截圖判讀後已刪除。
+
+## v0.10.0-rc.1 重測
+
+- **版本：** v0.10.0-rc.1（`0549f868`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（32514192 bytes，sha256 開頭 `196fb05448e000a6`，`--version` 印 `omniplay 0.1.0 (0549f868)`）
+- **日期：** 2026-12-23 09:55
+- **方式：** `handoff/RC-v0.10.0-pm.md` 第 2 節。用 rc.1 重跑 1 次假資料的 A 組（驗收 (a)），假資料、步驟與上方相同。`tests/fixtures` 在 `b2af9aa0` 到 `0549f868` 之間沒有改動。
+- **判定：** PASS。
+- 結果和 main `b2af9aa0` 相同：
+  - `play pick season=2 episode=4 … resume=true`。
+  - 版面行 `progress=0.200:5 分鐘/25 分鐘`，`episode=yes`。
+  - 截圖：集名列「第 2 季第 4 集：第 4 集」，播放鍵「接續播放」。判讀後已刪除。
+- 結束碼 0，`panic`、`unknown action`、`script: bad` 都是 0 行。
+- Disney+ 帳號的結果引用上方「Disney+ 帳號」一節（commit `9356e23a`，main `b2af9aa0`）。`b2af9aa0` 到 `0549f868` 之間，`src/` 只改了 `mfprobe.rs` 與 `platform/windows/mfplay.rs`（Windows 建置用）。

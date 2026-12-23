@@ -82,3 +82,18 @@
 ## 其他
 
 - 測試報告的 3 個 review 註記（Windows 的工具錯誤文字變成 `Error:`、`test-play` 的 `playback stopped`、結束碼都是 1）沒有在 Linux 上實測。
+
+## v0.10.0-rc.1 重測
+
+- **版本：** v0.10.0-rc.1（`0549f868`）
+- **執行檔：** `~/.local/bin/omniplay-rc`（32514192 bytes，sha256 開頭 `196fb05448e000a6`，`--version` 印 `omniplay 0.1.0 (0549f868)`）
+- **日期：** 2026-12-23 09:55
+- **方式：** `handoff/RC-v0.10.0-pm.md` 第 2 節。
+- **判定：** PASS。
+
+| 項目 | 結果 |
+|---|---|
+| Linux：`browse --fake` 播放、`Esc`、`Q` | 步驟和上方相同。`play request id=89801`，`path=cdm scheme=cenc`，`play end … via=Esc license released`。之後依序是 `page=details back from play`、`page=search back`、`page=home back`，最後 `quit via=Q`。結束碼 0，`panic` 0 行 |
+| Windows 錯誤畫面的程式 | `git diff 33c61dff 0549f868` 中，`src/cdm.rs`、`src/platform/windows.rs`、`src/engine.rs` 都沒有改動。`src/` 的改動只有 `browse.rs`、`browse_details.rs`（DEF-EPISODE-ROW-STALE）與 `mfprobe.rs`、`platform/windows/mfplay.rs`（X1-WIN-SL3000） |
+| Windows (7a)～(7d) | 依上一列，引用上方「home 實機驗收」（commit `ddf34a7e`）。不需要 win-lead 重跑 |
+| Windows 建置 | main `0549f868` 的 Actions run 51220841043：`linux` 與 `windows` 都是 success |

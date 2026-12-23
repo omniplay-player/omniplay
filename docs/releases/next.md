@@ -1,6 +1,18 @@
-**版本：** 0.17.0
-**目標任務：** X1-WIN-UI-FAKE X1-WIN-PLAY-TEST TD-ROLES-FILE-HARDEN UX-HOME-REFRESH
+**版本：** 0.18.0
+**目標任務：** —
 **排除：** —
+
+## v0.18.0 範圍
+
+- 目標任務：還沒有。0.17.0 切線後 review PASS 的任務列入。
+- 候補（0.17.0 切線前沒有 review PASS，改 0.18.0 候補）：
+  - Netflix（決定 163、164）：UX-DETAIL-LINKS（design-250，#528，REQ-UX-087）、UX-DETAIL-ANIM（design-252，#537，REQ-UX-088）。
+  - 字幕：TD-VTT-TSMAP-LOG（home，#540，REQ-PLAY-053）。合併後 qa 量 Q-VTT-TSMAP。改執行檔。
+  - 工具：TD-HOOK-GUARD-FOLLOWUP（home，#532，含決定 165）。
+  - Windows app（決定 160，home）：X1-windows-play（In Progress）、X1-windows-ui（前提滿足）→ X1-WIN-PKG。
+  - 條件式：UX-NAV-GENRE（前提已滿足，REQ-UX-060）。UX-NAV-NEW、UX-NOTIFY 等 NF-OBS-NEXT 第 67 項。UX-NAV-DSN-GRID（等 NF-OBS-NEXT 第 70 項）。
+  - review PASS 時列入目標任務。
+- 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.17.0 promote 再切。只有工具的版本不切，等至少 1 個改執行檔的任務列入目標任務。
 
 ## v0.17.0 範圍
 
@@ -17,7 +29,7 @@
   - 切線前 review PASS 時列入目標任務。不擋切線。
 - 名額（決定 168，使用者決定）：本機 2 個、home 2 個，合計 4 個，取代決定 85。home 的任務（Windows app、TD-ROLES-FILE-HARDEN）和本機的任務可以同時進行。
 - X1 線：X1-WIN-T1E 失敗（#463）。X1-WIN-T3P 成功（決定 171，PlayReady license SL2000、540p），Done。X1-windows-play 前提滿足，派給 home，0.17.0 候補（切線前 review PASS 時列入目標任務，不擋切線）。更高解析度等 X1-windows-play 合併後 lead 決定。
-- 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.16.0 promote 再切。只有工具的版本不切，等至少 1 個改執行檔的任務列入目標任務。 2026-12-24 3 個目標任務都已合併（X1-WIN-UI-FAKE b8959f18、X1-WIN-PLAY-TEST 44137dc3、TD-ROLES-FILE-HARDEN 51e5a2ff，測試報告 4f2b7088）。等 v0.16.0 promote 後切線。 2026-12-24 UX-HOME-REFRESH 合併（ca73e98f），4 個目標任務都已合併。
+- 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.16.0 promote 再切。只有工具的版本不切，等至少 1 個改執行檔的任務列入目標任務。 2026-12-24 3 個目標任務都已合併（X1-WIN-UI-FAKE b8959f18、X1-WIN-PLAY-TEST 44137dc3、TD-ROLES-FILE-HARDEN 51e5a2ff，測試報告 4f2b7088）。等 v0.16.0 promote 後切線。 2026-12-24 UX-HOME-REFRESH 合併（ca73e98f），4 個目標任務都已合併。 2026-12-24 v0.16.0 promote 後切線（main `381227e2`），rc.1 報告 79171f66。
 
 ## v0.16.0 範圍
 
@@ -196,6 +208,7 @@ Disney+ 集名列看完後換成下一集，使用說明的 Disney+ 進度，Win
 | 0.14.0 | `release/v0.14.0` @ main `8c028fb5` | TD-WIN-TOOLFIX2 UX-MYLIST-NF UX-HOVERCARD-NF TD-HOOK-REPO-NAME | 正式版 `v0.14.0`（`8c028fb5`，同 v0.14.0-rc.1，2026-12-24），https://github.com/wusung/omniplay/releases/tag/v0.14.0。rc.1 報告 065a7ff5（1147+31 passed）。promote 檢查 4 個任務，都已判定 Done。驗收計畫 `handoff/RC-v0.14.0-pm.md` |
 | 0.15.0 | `release/v0.15.0` @ main `fc0977db` | UX-KIND-LABEL-NF | 正式版 `v0.15.0`（`fc0977db`，同 v0.15.0-rc.1，2026-12-24），https://github.com/wusung/omniplay/releases/tag/v0.15.0。rc.1 報告 9796953e（1148+31 passed）。promote 檢查 1 個任務，已判定 Done。驗收計畫 `handoff/RC-v0.15.0-pm.md` |
 | 0.16.0 | `release/v0.16.0` @ main `055ec553` | DEF-EP-UNRELEASED | 正式版 `v0.16.0`（`055ec553`，同 v0.16.0-rc.1，2026-12-24），https://github.com/wusung/omniplay/releases/tag/v0.16.0。rc.1 報告 919d3873（1158+31 passed）。promote 檢查 1 個任務，已判定 Done。驗收計畫 `handoff/RC-v0.16.0-pm.md` |
+| 0.17.0 | `release/v0.17.0` @ main `381227e2` | X1-WIN-UI-FAKE X1-WIN-PLAY-TEST TD-ROLES-FILE-HARDEN UX-HOME-REFRESH | `v0.17.0-rc.1`（2026-12-24，報告 79171f66，1182+31 passed）。TD-PLAYER-LEASE 只有設計文件（Closed），不列入、不測。promote 檢查本列 4 個任務。驗收計畫 `handoff/RC-v0.17.0-pm.md` |
 
 - promote 條件：rc 的每個任務都有寫明 `**版本：** <rc>` 的 qa 報告，backlog 狀態是 Done 或 Redo，changelog 有該版段落。main 上的 qa 報告不算。
 - promote 順序：`release.py` 要求舊版號線先出正式版。

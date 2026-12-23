@@ -3138,3 +3138,12 @@ win-lead #463（05:36～05:37，home，main 055ec553）：1 次 license 請求�
 2. 連結（UX-DETAIL-LINKS 的 Disney+ 部分）：網頁版的演員、類型是純文字，沒有 id。omniplay 的 Disney+ 名稱維持文字，不能點。REQ-UX-087 的 Disney+ [待觀察] 改成確定。
 3. 動畫（UX-DETAIL-ANIM 的 Disney+ 部分）：網頁版的詳細頁是整頁，只有約 200 ms 的淡入，沒有放大與縮回。omniplay 的 Disney+ 詳細頁照這個做。
 4. 頂端列（UX-NAV-GENRE 的 Disney+ 部分）：首頁、我的片單、電影（格狀，分頁）、影集（格狀，分頁）、原創系列、搜尋。電影與影集的格狀頁另登錄任務，請求名稱與欄位等補觀察（電影詳細頁也沒做完）。
+
+**決定 174：類型頁的 categoryId 照網頁版自己組（2026-12-24，NF-OBS-GENREID）**
+
+來源：`docs/qa/NF-OBS-GENREID.md`（ac9e90d1）。網頁版的 `categoryId` 是用戶端組的字串 `genre-<genreId>`，`GetBrowsePage` 最先送；`GetGenreUnifiedEntityId` 的回應沒有 `categoryId`。取代決定 163 補充的「不自己組 `categoryId` 字串」。
+
+1. `categoryId` = `genre-<genreId>`，類型與節目性質相同。先送 `GetBrowsePage`。不送 `GetGenreUnifiedEntityId`（omniplay 用不到它的回應，少送 1 種請求）。`GetGenreSubgenres` 只在需要「類型」選單時送（UX-NAV-GENRE）。
+2. `GetBrowsePage` 的 `variables` 補網頁版有、omniplay 少的 2 個鍵：`channelsCardV2Enabled`、`options`，值照觀察報告。
+3. 右欄與「關於」區塊的節目性質只顯示 `isMood` 是 true 的項目（觀察：個數相符，沒有逐項對照 id）。
+4. 修正任務 DEF-GENRE-CATEGORYID，合併到 main 後 pick 到 `release/v0.18.0`。UX-NAV-GENRE（#545）用同一個函式。

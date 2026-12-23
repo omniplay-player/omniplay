@@ -2964,3 +2964,10 @@ design-239 查到：卡片展開時讀的是 `current` 節點（決定 112），
 4. log 與錯誤訊息只寫 cookie 名稱與「已更新」，不寫值。測試用假的 cookie 值。
 5. 寫回會改登入資料檔的修改時間，重新登入畫面的檢查（REQ-MSV-042）會因此重新載入。swe 確認這不會造成重複切換或迴圈。
 6. DEF-NF-PROFSW-PATH 重派給本機 swe-243，分支 DEF-NF-PROFSW-PATH-redo。
+
+## 159. DEF-EP-UNRELEASED 的集資料請求（2026-12-24）
+
+1. omniplay 現在的集清單用 Falcor `pathEvaluator`（`src/catalog.rs` `episodes`）。REQ-UX-071 的欄位只在 GraphQL `Episode` 節點觀察到，Falcor 有沒有同樣的資料不知道，不猜（決定 74）。
+2. 做法：集清單改用網頁版開詳細頁時送的 GraphQL `PreviewModalEpisodeSelectorSeasonEpisodes`（季的集清單）。這是取代現有的 Falcor 請求，不是另外加 1 種。`PreviewModalEpisodeSelector`（季清單）是否也換，看觀察結果決定。
+3. 前提：qa 記錄這 2 個 operation 的 persistedQuery id 與版本、variables 的鍵名、回應中集清單的路徑與 `Episode` 的欄位名稱（集數、名稱、長度、縮圖、進度、`isAvailable`、`isPlayable`、`availabilityDateMessaging`）、分頁方式。併入 NF-OBS-LINKS（同樣要開詳細視窗，不播放）。
+4. DEF-EP-UNRELEASED 等觀察後再派。本機名額先派 UX-MYLIST-NF。

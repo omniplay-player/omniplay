@@ -3034,3 +3034,17 @@ qa（`wt/lead-build/qa-rc0130-rc2.md`）：詳細頁 1 格 136 px、217 ms 停�
 **決定 163 補充（2026-12-24，sa 20f9dbf2 的問題）**
 
 類型頁的 `categoryId` 怎麼從 `genreId` 取得：照網頁版，先送 `GetGenreUnifiedEntityId`（`9a0eeda9-0276-4bf5-8325-104e2294fa33`，變數 `genreIds`），從回應取 `categoryId`，再送 `GetBrowsePage`。依 `genreId` 快取。回應的欄位沒有觀察到，實作的 swe 或 designer 先用假資料，qa 實測時補記欄位名稱。不自己組 `categoryId` 字串。
+
+**決定 164：UX-HOME-REFRESH 的做法（2026-12-24）**
+
+來源：`docs/qa/NF-OBS-REFRESH.md`（dfc6de84）。網頁版首頁沒有定時重讀。首頁資料帶 `eventListeners`，事件發生時由服務決定要不要換新頁面。
+
+1. 照網頁版的機制做，不自己加重讀時機：
+   - 從播放回到首頁：依首頁資料的 `ExitPlayer` 事件送 1 次 `UpdatePage`（mutation，`pageId`、`pageVersion`、`actionData[{actionId}]`）。回應有 `modifiedPage` 時才換掉對應的排，沒有就不動。
+   - `Timeout` 事件（約 12 小時）：到時間整頁重讀（`PinotPageRefreshAction`）。
+   - 其他事件（`ServerNotification` 等）先不做。
+   - 現有的 4 種重讀時機不變。
+2. 不做閒置 30 分鐘回到設定檔選擇（`profileIdleTimeout`）。這是網頁版共用裝置的保護，omniplay 是單機程式。
+3. 視窗重新取得焦點時不重讀。網頁版只處理已到時間的計時事件，和第 1 點相同。
+4. 觀察結果：網頁版播完回來 20 秒內與重新載入後，「請繼續觀賞」都不變。所以照網頁版做時，播完回來通常看不到變化。這點轉告使用者。
+5. 解析 `eventListeners` 的現有程式在 `src/catalog_pinot.rs`。Disney+ 照現狀。

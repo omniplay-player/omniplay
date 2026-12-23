@@ -1280,10 +1280,20 @@ pub fn episode_text(c: &crate::catalog::CurrentEp) -> String {
     }
 }
 
-/// Kind and length of a card: "電影　1 小時 30 分鐘", "電影　45 分鐘", "影集".
-pub fn facts_text(kind: Kind, runtime_s: Option<u32>) -> String {
+/// The kind word of a card (UX-KIND-LABEL-NF): a Netflix show says "節目", a Disney+ show
+/// "影集", a movie "電影".
+fn kind_word(service: ServiceId, kind: Kind) -> &'static str {
+    match (kind, service) {
+        (Kind::Show, ServiceId::Netflix) => "節目",
+        (Kind::Show, _) => "影集",
+        _ => "電影",
+    }
+}
+
+/// Kind and length of a card: "電影　1 小時 30 分鐘", "電影　45 分鐘", "節目" (Disney+: "影集").
+pub fn facts_text(service: ServiceId, kind: Kind, runtime_s: Option<u32>) -> String {
     match (kind, length_text(runtime_s)) {
-        (Kind::Show, _) => "影集".to_string(),
+        (Kind::Show, _) => kind_word(service, kind).to_string(),
         (_, None) => "電影".to_string(),
         (_, Some(l)) => format!("電影　{l}"),
     }
@@ -1347,7 +1357,7 @@ const CARD_META_GAP: f32 = crate::theme::detail::FACT_GAP;
 /// The 2 text lines of an open card under the buttons (UX-HOVERCARD-NF), left to right.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CardLine {
-    /// The kind text ("影集", "電影"); without the details, `facts_text` with the length of a
+    /// The kind text ("節目", "影集", "電影"); without the details, `facts_text` with the length of a
     /// movie.
     pub kind: String,
     /// The rating, in a frame as on the details page. None: not drawn.
@@ -1363,8 +1373,8 @@ pub struct CardLine {
 /// The text lines of an open card (UX-HOVERCARD-NF): kind, rating, seasons or the length of a
 /// movie, quality mark; then the genres. An item without data is left out. Without `meta` (being
 /// read, or the read failed), or without any item: `facts_text` only.
-pub fn card_line(kind: Kind, runtime_s: Option<u32>, meta: Option<&CardMeta>) -> CardLine {
-    let plain = || CardLine { kind: facts_text(kind, runtime_s), ..Default::default() };
+pub fn card_line(service: ServiceId, kind: Kind, runtime_s: Option<u32>, meta: Option<&CardMeta>) -> CardLine {
+    let plain = || CardLine { kind: facts_text(service, kind, runtime_s), ..Default::default() };
     let Some(m) = meta else { return plain() };
     let kind = if m.kind == Kind::Unknown { kind } else { m.kind };
     let facts = match kind {
@@ -1376,7 +1386,7 @@ pub fn card_line(kind: Kind, runtime_s: Option<u32>, meta: Option<&CardMeta>) ->
     if rating.is_none() && facts.is_none() && genres.is_empty() && !m.hd {
         return plain();
     }
-    CardLine { kind: if kind == Kind::Show { "影集" } else { "電影" }.to_string(), rating, facts: facts.unwrap_or_default(), hd: m.hd, genres: genres.join("・") }
+    CardLine { kind: kind_word(service, kind).to_string(), rating, facts: facts.unwrap_or_default(), hd: m.hd, genres: genres.join("・") }
 }
 
 /// The first line of `line` for a log or a test: its parts, "　" between, the rating in [ ].
@@ -2617,10 +2627,10 @@ mod tests {
         assert_eq!(episode_text(&ep(Some(2), None, "集名")), "第 2 季：集名");
         assert_eq!(episode_text(&ep(None, None, "集名")), "集名");
         assert_eq!(episode_text(&ep(Some(1), Some(3), "")), "第 1 季第 3 集");
-        assert_eq!(facts_text(Kind::Movie, Some(5400)), "電影　1 小時 30 分鐘");
-        assert_eq!(facts_text(Kind::Movie, Some(2700)), "電影　45 分鐘");
-        assert_eq!(facts_text(Kind::Movie, None), "電影");
-        assert_eq!(facts_text(Kind::Show, Some(10)), "影集");
+        assert_eq!(facts_text(ServiceId::Netflix, Kind::Movie, Some(5400)), "電影　1 小時 30 分鐘");
+        assert_eq!(facts_text(ServiceId::Netflix, Kind::Movie, Some(2700)), "電影　45 分鐘");
+        assert_eq!(facts_text(ServiceId::Netflix, Kind::Movie, None), "電影");
+        assert_eq!(facts_text(ServiceId::Netflix, Kind::Show, Some(10)), "節目");
     }
 
     /// DEF-HOVERCARD-META (REQ-UX-004 (4)): rating, "N 季" or the length, up to 3 genres; an
@@ -2628,30 +2638,40 @@ mod tests {
     #[test]
     fn card_line_parts() {
         let meta = |kind, maturity: Option<&str>, seasons: Option<&str>, runtime_s, genres: &[&str]| CardMeta { kind, maturity: maturity.map(str::to_string), seasons: seasons.map(str::to_string), runtime_s, hd: false, genres: genres.iter().map(|g| g.to_string()).collect() };
-        let line = |kind, runtime_s, m: Option<&CardMeta>| card_line_text(&card_line(kind, runtime_s, m));
+        let line = |kind, runtime_s, m: Option<&CardMeta>| card_line_text(&card_line(ServiceId::Netflix, kind, runtime_s, m));
         // Full data: kind, rating, seasons on line 1; the genres on line 2.
         let show = meta(Kind::Show, Some("13+"), Some("2 季"), None, &["劇情", "冒險"]);
-        assert_eq!(card_line(Kind::Show, None, Some(&show)), CardLine { kind: "影集".into(), rating: Some("13+".into()), facts: "2 季".into(), hd: false, genres: "劇情・冒險".into() });
+        assert_eq!(card_line(ServiceId::Netflix, Kind::Show, None, Some(&show)), CardLine { kind: "節目".into(), rating: Some("13+".into()), facts: "2 季".into(), hd: false, genres: "劇情・冒險".into() });
         let movie = meta(Kind::Movie, Some("16+"), None, Some(5400), &["動作", "懸疑", "科幻", "家庭"]);
         assert_eq!(line(Kind::Movie, Some(5400), Some(&movie)), "電影　[16+]　1 小時 30 分鐘");
-        assert_eq!(card_line(Kind::Movie, Some(5400), Some(&movie)).genres, "動作・懸疑・科幻", "3 genres at most");
+        assert_eq!(card_line(ServiceId::Netflix, Kind::Movie, Some(5400), Some(&movie)).genres, "動作・懸疑・科幻", "3 genres at most");
         // The seasons text as the service gives it; the quality mark.
         let mini = CardMeta { hd: true, ..meta(Kind::Show, Some("16+"), Some("迷你影集"), None, &[]) };
-        assert_eq!(line(Kind::Show, None, Some(&mini)), "影集　[16+]　迷你影集　[高畫質]");
+        assert_eq!(line(Kind::Show, None, Some(&mini)), "節目　[16+]　迷你影集　[高畫質]");
         // Being read or failed: the text of before.
-        assert_eq!(card_line(Kind::Show, None, None), CardLine { kind: "影集".into(), ..Default::default() });
+        assert_eq!(card_line(ServiceId::Netflix, Kind::Show, None, None), CardLine { kind: "節目".into(), ..Default::default() });
         assert_eq!(line(Kind::Movie, Some(2700), None), "電影　45 分鐘");
         // Missing items are left out.
-        assert_eq!(line(Kind::Show, None, Some(&meta(Kind::Show, None, Some("3 季"), None, &[]))), "影集　3 季");
-        let g = card_line(Kind::Show, None, Some(&meta(Kind::Show, Some(" "), Some(" "), None, &["", "動畫"])));
-        assert_eq!((card_line_text(&g).as_str(), g.genres.as_str()), ("影集", "動畫"));
+        assert_eq!(line(Kind::Show, None, Some(&meta(Kind::Show, None, Some("3 季"), None, &[]))), "節目　3 季");
+        let g = card_line(ServiceId::Netflix, Kind::Show, None, Some(&meta(Kind::Show, Some(" "), Some(" "), None, &["", "動畫"])));
+        assert_eq!((card_line_text(&g).as_str(), g.genres.as_str()), ("節目", "動畫"));
         assert_eq!(line(Kind::Movie, Some(2700), Some(&meta(Kind::Movie, Some("普遍級"), None, None, &[]))), "電影　[普遍級]　45 分鐘", "the length of the home data");
         // Nothing at all: the text of before.
-        assert_eq!(line(Kind::Show, None, Some(&meta(Kind::Show, None, None, None, &[]))), "影集");
+        assert_eq!(line(Kind::Show, None, Some(&meta(Kind::Show, None, None, None, &[]))), "節目");
         // The kind of the details wins (DEF-DSN-SHOWKIND): a card that says movie for a show.
-        assert_eq!(line(Kind::Movie, Some(60), Some(&meta(Kind::Show, None, Some("4 季"), None, &[]))), "影集　4 季");
+        assert_eq!(line(Kind::Movie, Some(60), Some(&meta(Kind::Show, None, Some("4 季"), None, &[]))), "節目　4 季");
         // A modal without `__typename`: the kind of the card.
-        assert_eq!(line(Kind::Show, None, Some(&meta(Kind::Unknown, None, Some("2 季"), None, &[]))), "影集　2 季");
+        assert_eq!(line(Kind::Show, None, Some(&meta(Kind::Unknown, None, Some("2 季"), None, &[]))), "節目　2 季");
+    }
+
+    /// UX-KIND-LABEL-NF: a Netflix show says "節目", a Netflix movie "電影", a Disney+ show "影集".
+    #[test]
+    fn kind_word_per_service() {
+        let show = CardMeta { kind: Kind::Show, maturity: None, seasons: Some("2 季".into()), runtime_s: None, hd: false, genres: vec![] };
+        assert_eq!(card_line_text(&card_line(ServiceId::Netflix, Kind::Show, None, Some(&show))), "節目　2 季");
+        assert_eq!(card_line_text(&card_line(ServiceId::Netflix, Kind::Movie, Some(5400), None)), "電影　1 小時 30 分鐘");
+        assert_eq!(card_line_text(&card_line(ServiceId::Disney, Kind::Show, None, Some(&show))), "影集　2 季");
+        assert_eq!(card_line_text(&card_line(ServiceId::Disney, Kind::Show, None, None)), "影集");
     }
 
     /// UX-HOVERCARD-NF: a `DetailModal` entity gives the rating, the seasons text or the length,
@@ -2660,11 +2680,11 @@ mod tests {
     fn card_meta_from_modal() {
         let m = |e: serde_json::Value, traits: &[&str]| crate::catalog::DetailModal { entity: e, traits: traits.iter().map(|t| t.to_string()).collect(), ..Default::default() };
         let show = CardMeta::from_modal(&m(serde_json::json!({"__typename": "Show", "contentAdvisory": {"certificationValue": "16+"}, "numSeasonsLabel": "2 季", "playbackBadges": ["AUDIO_5_1", "HD"]}), &["懸疑", "刺激", "黑暗", "多的"]));
-        assert_eq!(card_line(Kind::Show, None, Some(&show)), CardLine { kind: "影集".into(), rating: Some("16+".into()), facts: "2 季".into(), hd: true, genres: "懸疑・刺激・黑暗".into() });
+        assert_eq!(card_line(ServiceId::Netflix, Kind::Show, None, Some(&show)), CardLine { kind: "節目".into(), rating: Some("16+".into()), facts: "2 季".into(), hd: true, genres: "懸疑・刺激・黑暗".into() });
         let movie = CardMeta::from_modal(&m(serde_json::json!({"__typename": "Movie", "displayRuntimeSec": 5400}), &[]));
-        assert_eq!(card_line_text(&card_line(Kind::Movie, None, Some(&movie))), "電影　1 小時 30 分鐘");
+        assert_eq!(card_line_text(&card_line(ServiceId::Netflix, Kind::Movie, None, Some(&movie))), "電影　1 小時 30 分鐘");
         let none = CardMeta::from_modal(&m(serde_json::json!({}), &[]));
-        assert_eq!(card_line(Kind::Show, None, Some(&none)), card_line(Kind::Show, None, None));
+        assert_eq!(card_line(ServiceId::Netflix, Kind::Show, None, Some(&none)), card_line(ServiceId::Netflix, Kind::Show, None, None));
     }
 
     /// REQ-STY-005: the open card is 1.5 times the tile's width, 16:9 picture, stays in the

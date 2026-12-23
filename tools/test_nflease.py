@@ -12,6 +12,7 @@ machine and are skipped on Windows.
 Compatibility (REQ-MSV-031): `Compat` runs the same Netflix steps with the tool before M4
 (`git show ca562c4:tools/nflease.py`) and with this one, and compares the output (times, pids
 and paths replaced). It is skipped when git cannot show that file."""
+import contextlib
 import json
 import os
 import re
@@ -1098,6 +1099,27 @@ for w in sys.argv[1:]:
               file=sys.stderr, flush=True)
 """
 HP = "w9:p1"  # the holder's pane on home
+# The home tool with a player start that takes long and then fails: <starting> <go> <keep|lost> <tool> args.
+# `lost` removes the revoke mark just before the failure.
+FAKE_SLOW_START = """import json, os, runpy, subprocess, sys, time
+from pathlib import Path
+starting, go, mode, tool = sys.argv[1:5]
+
+def popen(*a, **k):
+    Path(starting).write_text("")
+    while not os.path.exists(go):
+        time.sleep(0.05)
+    if mode == "lost":
+        f = Path(os.environ["NF_LEASE_DIR"]) / "ticket-netflix.json"
+        t = json.loads(f.read_text(encoding="utf-8"))
+        del t["revoke"]
+        f.write_text(json.dumps(t), encoding="utf-8")
+    raise OSError("fake start failure")
+
+subprocess.Popen = popen
+sys.argv = [tool, *sys.argv[5:]]
+runpy.run_path(tool, run_name="__main__")
+"""
 
 
 def alive(pid):
@@ -1280,7 +1302,7 @@ class Home(unittest.TestCase):
         self.assertIn("still runs on home; holder kept", out)
         self.assertIn("holder", self.local())
         rc, out, err = self.lead("revoke", "test")
-        self.assertEqual((rc, out), (0, f"revoked QA-H from home {HP}: ticket ended, license released\n"), err)
+        self.assertEqual((rc, out), (0, f"revoked QA-H from home {HP}: ticket ended, license released, stopped: revoked: test\n"), err)
         out, err = p.communicate(timeout=30)
         self.assertIn("stopping the playback (revoked: test)", err)
         self.assertFalse(alive(pid))
@@ -1383,6 +1405,56 @@ class Home(unittest.TestCase):
         rc, out, _ = self.lead("grant", "QA-H2", HP, "--machine", "home")
         self.assertEqual(rc, 1)
         self.assertRegex(out, r"previous playback ended \d+ s ago")
+
+    def test_13_start_fails_while_revoked(self):
+        """Review #473: the player cannot start while `revoke` runs. `keep`: the mark survives the
+        failed start. `lost`: home says `ready` again, so `revoke` withdraws once more."""
+        for mode in ("keep", "lost"):
+            with self.subTest(mode=mode):
+                starting, go = self.dir / f"starting-{mode}", self.dir / f"go-{mode}"
+                (self.dir / "slow.py").write_text(FAKE_SLOW_START, encoding="utf-8")
+                self.grant(task=f"QA-{mode}")
+                cmd, env = self.tool("home", self.play(), HP)
+                cmd[2:3] = [str(self.dir / "slow.py"), str(starting), str(go), mode, str(TOOL)]
+                run = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                self.addCleanup(lambda p=run: (p.poll() is None and p.kill(), p.communicate()))
+                self.wait_until(starting.exists)
+                cmd, env = self.tool("local", ["revoke", "test"], LEAD)
+                revoke = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8",
+                                          errors="replace")
+                self.addCleanup(lambda p=revoke: (p.poll() is None and p.kill(), p.communicate()))
+                self.wait_until(lambda: self.ticket().get("revoke"))
+                go.write_text("")
+                out, err = revoke.communicate(timeout=60)
+                self.assertEqual((revoke.returncode, out), (0, f"revoked QA-{mode} from home {HP}: ticket revoked, not used\n"), err)
+                self.assertIn(b"cannot start", run.communicate(timeout=30)[0])
+                self.assertEqual(self.ticket()["state"], "revoked")
+                self.assertNotIn("holder", self.local())
+                self.assertIn("is revoked", self.home(*self.play())[1])
+
+    def wait_until(self, ok):
+        for _ in range(200):
+            with contextlib.suppress(OSError, ValueError):
+                if ok():
+                    return
+            time.sleep(0.05)
+        self.fail("timed out")
+
+    def test_14_report_marks_delivered(self):
+        """Review #473: the reply of `receive` was lost, `report` saw the ticket, then it vanished."""
+        (self.dir / "mute").write_text("")
+        self.assertEqual(self.lead("grant", "QA-H", HP, "--machine", "home")[0], 1)
+        (self.dir / "mute").unlink()
+        self.assertNotIn("delivered", self.local()["holder"])
+        p, _ = self.bg("ok", "wait=8", "rel")
+        self.assertEqual(self.lead("collect")[0], 1)  # still runs
+        self.assertTrue(self.local()["holder"]["delivered"])
+        p.communicate(timeout=30)
+        (self.dir / "home/ticket-netflix.json").unlink()
+        rc, out, err = self.lead("collect")
+        self.assertEqual(rc, 0, out + err)
+        self.assertNotIn("holder", self.local())
+        self.assertIn("license unverified", self.local()["home_unreleased"])
 
 
 if __name__ == "__main__":

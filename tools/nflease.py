@@ -877,7 +877,8 @@ def settle(h, t, how):
     gone = h.get("delivered") and t.get("known") is False
     if release(h, res, "home lost the ticket; license unverified" if gone else None):
         print(f"{how} {h['task']} from home {h['pane']}: ticket {t['state']}"
-              + (f", license {res['license']}" if res else ", not used"))
+              + (f", license {res['license']}" if res else ", not used")
+              + (f", stopped: {res['stopped']}" if res and res.get("stopped") else ""))
     else:
         print(f"the holder of {h['task']} was already released")
 
@@ -886,8 +887,16 @@ def home_report(h):
     r = home_call("report", {"grant_id": h["grant_id"]})
     if r is None or not r.get("ok"):
         return None
+    if r["state"] != "none":
+        delivered(h)  # also when the reply of `receive` was lost
     seen_home(h, r["state"])
     return r
+
+
+def delivered(h):
+    """Home has the ticket of this grant: from now on a missing ticket is not an unused one."""
+    h["delivered"] = True
+    seen_home(h, h.get("home_state", "unknown"), delivered=True)
 
 
 def c_collect(a):
@@ -927,13 +936,23 @@ def revoke_home(a, h):
             return
         die("home is unreachable; the holder is kept"
             + (f". revoke --force is possible after {hms(late)}" if time.time() <= late else ". Then: revoke --force"))
+    if r.get("known"):
+        delivered(h)
     end = time.time() + REVOKE_WAIT
-    while r["state"] == "running" and time.time() < end:
-        time.sleep(1)
-        r = home_report(h) or r
-    if r["state"] == "running":
-        seen_home(h, "running")
-        die(f"the playback of {h['task']} still runs on home after {int(REVOKE_WAIT)} s; holder kept, run collect later")
+    while True:
+        if r["state"] == "running" and time.time() < end:
+            time.sleep(1)
+            r = home_report(h) or r
+        elif r["state"] == "ready":  # its start failed: the ticket can still play, take it back
+            w = home_call("withdraw", {"grant_id": h["grant_id"], "reason": reason})
+            if w is None or not w.get("ok"):
+                break
+            r = w
+        else:
+            break
+    if r["state"] not in ("ended", "returned", "revoked", "none"):  # it runs or can still run
+        seen_home(h, r["state"])
+        die(f"the ticket of {h['task']} is still {r['state']} on home; holder kept, run collect later")
     settle(h, r, "revoked")
     prompt_home(h["pane"], f"{S['label']} 租約 {h['task']} 已收回（{reason}）。停止播放")
 
@@ -1172,8 +1191,9 @@ def h_run(a):
     try:
         p, interrupt, kill = start_player(a)
     except OSError as e:
-        with tickets():
-            t["state"] = "ready"  # nothing ran
+        with tickets():  # read again: a `withdraw` may have marked the ticket meanwhile
+            t = read_ticket()
+            t["state"] = "revoked" if t.get("revoke") else "ready"  # nothing ran
             write_json(tpath(), t)
         die(f"cannot start {a[0]}: {e}")
     seen = {"ok": False, "released": False, "quota": False}

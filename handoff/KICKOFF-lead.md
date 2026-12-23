@@ -2803,3 +2803,26 @@ triage `docs/triage/DEF-TRAILER-NOID.md`；qa 診斷 `wt/lead-build/qa-trailer-n
      - worktree 放在 home 的 repo 旁邊的 `wt\<TaskID>-<角色>-N\`。
      - `issue.py --notify` 到不了本機，所以 lead 用 `herdr --machine home agent wait` 等它完成。
      - 硬界線全部照 AGENTS.md。home 的 agent 也不讀各服務的登入狀態，不寫本機路徑到 GitHub。
+
+## 150. home 設 1 個 Windows lead（2026-12-23）
+
+依據：使用者要求「讓 home 自己有一個 lead，負責 windows 相關事情。這邊只要等結果就好」；決定 147、149 與補充。
+
+1. **win-lead：** 在 home 的 herdr 開 1 個 Claude Code agent，名稱 `win-lead`。它負責 Windows 線（X1-*、UX-WIN-*）的技術決策、派工與實機驗收：
+   - X1-WIN-SL3000、home 的 T0、T1-E 重做的準備、T3-P 的準備、X1-windows-play、X1-windows-ui。
+   - UX-WIN-CDM-ERROR 合併後的 home 實機驗收 (7a)～(7d)。
+2. **名額：** swe 與 design 合計 2 個的上限不變（決定 85）。home 固定分到 1 個，本機 1 個。本機現有的 2 個任務做完 1 個以前，home 不開 swe。
+3. **win-lead 可以做：**
+   - 用 `tools/issue.py` 開 issue、留言。
+   - 在 home 建 worktree，開 swe 或 design tab。
+   - 在 home 開 review tab，只能讀，判定用 `issue.py review`。
+   - 寫 Windows 線的技術決策：記在該任務的 issue，標「win-lead 決定」。lead 需要時再收進本檔。
+4. **win-lead 不能做（留在本機）：**
+   - 合併與 push：只有 platform。review PASS 後，win-lead 在 issue 留言，lead 交 platform。
+   - 發 Netflix 與 Disney+ 的租約：只有 lead。T1-E、T3-P 這類要播放的步驟，win-lead 在 issue 留言申請，lead 發給 coordinator（`w1A:pCP`），由 win-lead 執行，做完在 issue 回報，lead 收回。
+   - backlog 與 REQ：只由 pm、sa 修改。win-lead 的需要寫在 issue，由 lead 轉交。
+5. **溝通：** home 到不了本機的 pane。
+   - win-lead 的結果與請求一律寫在 GitHub issue（`issue.py comment`），標題是 Task ID。
+   - lead 用 `herdr --machine home agent wait win-lead` 等它停下來，再讀 issue。
+   - lead 交給 win-lead 的事，用 `herdr --machine home agent prompt win-lead` 送出。
+6. **硬界線全部照 AGENTS.md：** 不讀各服務的登入狀態，不寫本機路徑到 GitHub，在 home 開視窗前先確認前景沒有人在用，不改 Defender 與 SmartScreen。

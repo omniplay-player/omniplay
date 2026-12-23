@@ -1,6 +1,13 @@
-**版本：** 0.12.0
-**目標任務：** TD-MERGE-DEBUG-TEST DEF-HOVERCARD-META
+**版本：** 0.13.0
+**目標任務：** —
 **排除：** —
+
+## v0.13.0 範圍
+
+- 目標任務：還沒有。
+- 候補（0.12.0 切線前沒有 review PASS，改 0.13.0 候補）：DEF-WHEEL-SLOW（等 NF-OBS-12E16 第 9 項）、TD-AGENTTAB-CP950（home）、TD-HOOKS-HOME-NOTIFY（home，排在 TD-AGENTTAB-CP950 之後）。切線前 review PASS 時列入目標任務。不擋切線。
+- X1 線：重做 X1-WIN-T1E（記到 PlayReady，#463）→ X1-WIN-T3P → X1-windows-play。實測任務不列版本。
+- 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.12.0 promote 再切。只有工具的版本不切，等至少 1 個改執行檔的任務列入目標任務。
 
 ## v0.12.0 範圍
 
@@ -10,7 +17,7 @@
 - DEF-HOVERCARD-META（design-239，#496，PR #497，決定 154 與補充）：選片卡片顯示分級、長度或季數、類型（Netflix 不含類型）。切線前 review PASS，列入目標任務。
 - 候補：DEF-WHEEL-SLOW（等 NF-OBS-12E16 第 9 項）、TD-AGENTTAB-CP950（home）、TD-HOOKS-HOME-NOTIFY（home，排在 TD-AGENTTAB-CP950 之後）。切線前 review PASS 時列入目標任務。不擋切線。
 - X1 線：重做 X1-WIN-T1E（記到 PlayReady，#463）→ X1-WIN-T3P → X1-windows-play。實測任務不列版本。
-- 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.11.0 promote 再切。 v0.11.0 已 promote，TD-MERGE-DEBUG-TEST 已 Done（2026-12-23）。目前的目標任務與候補都只有工具，不在執行檔內，照 0.11.0 的做法先不切：等至少 1 個改執行檔的任務 review PASS 並列入目標任務後再切。 2026-12-23 DEF-HOVERCARD-META 改執行檔，已列入目標任務：上方 2 個目標任務都合併後切線。 2026-12-23 2 個目標任務都已合併到 main（DEF-HOVERCARD-META 6d38489d，測試報告 75dd389f），pm 請 platform 切線（`wt/lead-build/cut-0120-pm-platform.md`）。
+- 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.11.0 promote 再切。 v0.11.0 已 promote，TD-MERGE-DEBUG-TEST 已 Done（2026-12-23）。目前的目標任務與候補都只有工具，不在執行檔內，照 0.11.0 的做法先不切：等至少 1 個改執行檔的任務 review PASS 並列入目標任務後再切。 2026-12-23 DEF-HOVERCARD-META 改執行檔，已列入目標任務：上方 2 個目標任務都合併後切線。 2026-12-23 2 個目標任務都已合併到 main（DEF-HOVERCARD-META 6d38489d，測試報告 75dd389f），pm 請 platform 切線（`wt/lead-build/cut-0120-pm-platform.md`）。2026-12-23 切線（main `f0e67469`）。
 
 ## v0.11.0 範圍
 
@@ -125,6 +132,7 @@ Disney+ 集名列看完後換成下一集，使用說明的 Disney+ 進度，Win
 | 0.9.0 | `release/v0.9.0` @ main `bda335d7` | UX-DETAIL-CLOSE-SCROLL DEF-COLLECTION-IMG DEF-DSN-EPISODE-ROW | 正式版 `v0.9.0`（`bda335d7`，同 v0.9.0-rc.1，2026-12-23），https://github.com/wusung/omniplay/releases/tag/v0.9.0。promote 檢查 3 個任務，都已判定 Done。驗收計畫 `handoff/RC-v0.9.0-pm.md` |
 | 0.10.0 | `release/v0.10.0` @ main `0549f868` | DEF-EPISODE-ROW-STALE TD-USAGE-DSN-PROGRESS UX-WIN-CDM-ERROR X1-WIN-SL3000 | 正式版 `v0.10.0`（`0549f868`，同 v0.10.0-rc.1，2026-12-23），https://github.com/wusung/omniplay/releases/tag/v0.10.0。promote 檢查 4 個任務，都已判定 Done。驗收計畫 `handoff/RC-v0.10.0-pm.md` |
 | 0.11.0 | `release/v0.11.0` @ main `cb34ccc1` | TD-ISSUE-WINPATH DEF-WIN-HOOKS TD-HOOKS-PS-EDGE TD-NFLEASE-WIN X1-WIN-T3P-PROBE DEF-WIN-TEST-LOGO TD-ISSUE-UTF8 X1-WIN-T3P-ERRBODY TD-GITATTRIBUTES UX-DETAIL-WEBTEXT-NF DEF-TEST-PROGRESSBAR | 正式版 `v0.11.0`（`cb34ccc1`，同 v0.11.0-rc.1，2026-12-23），https://github.com/wusung/omniplay/releases/tag/v0.11.0。promote 檢查 11 個任務，都已判定 Done。驗收計畫 `handoff/RC-v0.11.0-pm.md` |
+| 0.12.0 | `release/v0.12.0` @ main `f0e67469` | TD-MERGE-DEBUG-TEST DEF-HOVERCARD-META | `v0.12.0-rc.1`（2026-12-23，`docs/releases/v0.12.0-rc.1.md`，report 2d2b500d，1155 passed），https://github.com/wusung/omniplay/releases/tag/v0.12.0-rc.1。promote 檢查本列 2 個任務。TD-MERGE-DEBUG-TEST 已 Done，DEF-HOVERCARD-META 等 qa。驗收計畫 `handoff/RC-v0.12.0-pm.md` |
 
 - promote 條件：rc 的每個任務都有寫明 `**版本：** <rc>` 的 qa 報告，backlog 狀態是 Done 或 Redo，changelog 有該版段落。main 上的 qa 報告不算。
 - promote 順序：`release.py` 要求舊版號線先出正式版。

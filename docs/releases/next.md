@@ -11,12 +11,13 @@
 - 候補（0.16.0 切線前沒有 review PASS，改 0.17.0 候補）：
   - Netflix（決定 163、164）：UX-DETAIL-LINKS（Netflix 部分，REQ-UX-087）、UX-DETAIL-ANIM（REQ-UX-088，排在 UX-DETAIL-LINKS 之後）。
   - 工具：TD-HOOK-GUARD-FOLLOWUP（含決定 165）。
+  - 字幕：TD-VTT-TSMAP-LOG（home，#540，REQ-PLAY-053）：字幕表頭與前 3 句時間的 log，不改字幕時間。合併後 qa 量 Q-VTT-TSMAP。改執行檔。
   - Windows app（決定 160，home）：X1-windows-ui（X1-WIN-PLAY-TEST 已合併，前提滿足，派 home）→ X1-WIN-PKG。
   - 條件式：UX-NAV-GENRE（前提已滿足，REQ-UX-060）。UX-NAV-NEW、UX-NOTIFY 等 NF-OBS-NEXT 第 67 項。Disney+ 的部分（決定 173）：連結維持文字不做；詳細頁動畫併入 UX-DETAIL-ANIM（約 200 ms 淡入）；電影、影集格狀頁另登錄 UX-NAV-DSN-GRID（條件式，等 NF-OBS-NEXT 第 70 項）。Disney+ 集清單的 `visuals.isUnavailable` 防備（REQ-UX-071，sa f0e6914d）併入之後碰 Disney+ 集清單的任務。TD-PLAYER-LEASE 不實作（決定 172，Closed）。
   - 切線前 review PASS 時列入目標任務。不擋切線。
 - 名額（決定 168，使用者決定）：本機 2 個、home 2 個，合計 4 個，取代決定 85。home 的任務（Windows app、TD-ROLES-FILE-HARDEN）和本機的任務可以同時進行。
 - X1 線：X1-WIN-T1E 失敗（#463）。X1-WIN-T3P 成功（決定 171，PlayReady license SL2000、540p），Done。X1-windows-play 前提滿足，派給 home，0.17.0 候補（切線前 review PASS 時列入目標任務，不擋切線）。更高解析度等 X1-windows-play 合併後 lead 決定。
-- 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.16.0 promote 再切。只有工具的版本不切，等至少 1 個改執行檔的任務列入目標任務。 2026-12-24 3 個目標任務都已合併（X1-WIN-UI-FAKE b8959f18、X1-WIN-PLAY-TEST 44137dc3、TD-ROLES-FILE-HARDEN 51e5a2ff，測試報告 4f2b7088）。等 v0.16.0 promote 後切線。
+- 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.16.0 promote 再切。只有工具的版本不切，等至少 1 個改執行檔的任務列入目標任務。 2026-12-24 3 個目標任務都已合併（X1-WIN-UI-FAKE b8959f18、X1-WIN-PLAY-TEST 44137dc3、TD-ROLES-FILE-HARDEN 51e5a2ff，測試報告 4f2b7088）。等 v0.16.0 promote 後切線。 2026-12-24 UX-HOME-REFRESH 合併（ca73e98f），4 個目標任務都已合併。
 
 ## v0.16.0 範圍
 

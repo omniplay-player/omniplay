@@ -2773,10 +2773,10 @@ mod tests {
             }
         }
         let ds = crate::disney_catalog::DisneyCatalog::new(HashMap::new(), crate::disney_catalog::Session::default(), Box::new(NoToken));
-        for src in [&nf as &dyn Source, &ds] {
-            assert!(!src.list_supported());
-            assert_eq!(src.set_in_list("1", true), Err(crate::catalog::CatalogError::Api(crate::service::LIST_UNSUPPORTED.into())));
-        }
+        // UX-MYLIST-NF: the Netflix catalog has a my list now; Disney+ has none.
+        assert!(nf.list_supported());
+        assert!(!ds.list_supported());
+        assert_eq!(ds.set_in_list("1", true), Err(crate::catalog::CatalogError::Api(crate::service::LIST_UNSUPPORTED.into())));
     }
 
     /// REQ-UX-051: `Tab` order of the card buttons, both ways, round.

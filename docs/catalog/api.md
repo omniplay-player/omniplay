@@ -1095,6 +1095,29 @@ log（只印鍵名與數目，不印 id 與片名）：
 - `[catalog] trailers videos n=<videos 數> playable=<列出的數目> keys=<第 1 個 video 的鍵名>`。
 - `[catalog] trailers failed (<錯誤>): the promoVideo item only`。
 
+### 2.x 我的清單的寫入（UX-MYLIST-NF）
+
+來源：`docs/qa/NF-OBS-12E16.md` 第 16 項。按下詳細頁的「＋」時送 1 次 GraphQL 請求。header 與其他網頁版 GraphQL 請求相同（`gql_headers`），`x-netflix.context.operation-name` 是 operationName。
+
+| 動作 | operationName | persistedQuery id | version |
+|---|---|---|---|
+| 加入 | `AddToPlaylist` | `f3ab760d-ce38-413a-b580-f97a5d22f242` | 102 |
+| 移除 | `RemoveFromPlaylist` | `c853d043-209a-48da-9f75-c33b61c1dc88` | 102 |
+
+variables（3 個鍵）：
+
+| 鍵 | 值 |
+|---|---|
+| `enableEntityCapabilityStates` | `false`，同其他請求（決定 140）。**[不確定]**：這個請求的網頁版值沒有觀察 |
+| `entityId` | `"Video:<id>"` |
+| `trackId` | 詳細頁已讀到的 `Details.track_id`（數字轉字串）。還沒讀到 `Details` 時是 `null`，不另外送請求。**[不確定]**：qa 沒有確定來源，由 qa 合併後實測 |
+
+回應：HTTP 200 而且沒有非空的 `errors` 算成功，回傳加入後的狀態。其他情況回錯誤，錯誤訊息不含回應內容。HTTP 401、404 時重讀 `/browse` 再試 1 次（同其他 GraphQL 請求）。
+
+log：`[catalog] list op=<operationName> track_id=<yes|no>`，不印 id。
+
+實際加入與移除會改帳號資料，要 qa 用租約實測（只用原本不在清單的片，做完移除）。
+
 ## 3. 觀看進度回報（B4）
 
 ### 3.1 端點與請求

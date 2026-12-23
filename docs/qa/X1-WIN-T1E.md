@@ -21,7 +21,7 @@
 | 3. 播放 1 部電影 60 秒 | 完成。停在 82.7 秒 |
 | 4. 播放資訊（`Ctrl+Alt+Shift+D`） | 完成，見下表 |
 | 5. manifest 的 `drmType`、`drmVersion`、profiles、`esnAccessor` | 略過，沒有記錄 |
-| 6. 關分頁、歸還租約、確認 license 已釋放 | lead 收回租約。紀錄中沒有 license 釋放的確認 |
+| 6. 關分頁、歸還租約、確認 license 已釋放 | 用 `WM_CLOSE` 關閉整個 Edge 視窗，播放停在 82.7 秒。lead 收回租約。license 釋放待確認，見「license 釋放」一節 |
 
 播放資訊（約 60 秒後）：
 
@@ -54,13 +54,25 @@
 
 1. PlayReady 的 KeySystem 與 profiles：沒有記到。
 2. 第 5 步的 manifest 欄位：沒有記錄。
-3. 第 6 步的 license 釋放：紀錄中沒有確認。
+3. 第 6 步的 license 釋放：待下 1 次 Netflix 播放確認。
 
 lead 的下一步：
 
 - (a) home 的 T0：用暫時的 profile 加 CDP，查 `com.microsoft.playready.recommendation` 與 `.3000`。另確認使用者 profile 的圖形加速，以及 `edge://gpu` 的 Video Decode。
 - (b) X1-WIN-SL3000：查 `0x8004B821`。修好或找到原因後，看 Edge 會不會改選 PlayReady。
 - (c) (a) 確認使用者 profile 能用 PlayReady 之後，用 1 部沒有進度的片重做 T1-E，記錄 PlayReady 的 KeySystem 與 profiles。
+
+## license 釋放（第 6 步）
+
+- home 關閉 Edge 視窗後，沒有再操作 Netflix。
+- 網頁播放器在頁面關閉時會不會送 release，沒有紀錄可以證明 **[不確定]**。
+- 確認方式（lead 決定）：看 T1-E 之後 Linux 上的下 1 次 Netflix 播放。
+  - 下 1 次播放可以是使用者的 omniplay-dev，或 qa 用 Netflix 租約的播放。
+  - 這次播放的 `E123` 是 0 行，就判定 license 已釋放。
+  - 出現 E123 時，qa 立刻通知 lead。
+- 結果：待確認。2026-12-23 08:41 查看時，T1-E 之後 Linux 上還沒有 Netflix 播放。
+  - 使用者的 omniplay-dev 最後 1 次開始播放在 T1-E 之前。
+  - `nflease.py` 的 Netflix 最後播放結束時間是 2026-12-22 21:03。
 
 ## 其他
 

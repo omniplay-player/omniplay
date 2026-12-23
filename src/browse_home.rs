@@ -2764,7 +2764,7 @@ mod tests {
             catalog_diag: String::new(),
             pinot: None,
         };
-        let cookies = crate::msl::Cookies { netflix_id: String::new(), secure_netflix_id: String::new(), nfvdid: None };
+        let cookies = crate::msl::Cookies::new(String::new(), String::new(), None);
         let nf = crate::catalog::Catalog::new(cookies, std::sync::Arc::new(std::sync::RwLock::new(site)));
         struct NoToken;
         impl crate::disney_catalog::AccessToken for NoToken {

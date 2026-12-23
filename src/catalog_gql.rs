@@ -858,7 +858,7 @@ mod tests {
     }
 
     fn test_cookies() -> Cookies {
-        Cookies { netflix_id: "NID".into(), secure_netflix_id: "SNID".into(), nfvdid: None }
+        Cookies::new("NID".into(), "SNID".into(), None)
     }
 
     fn value<'a>(h: &'a [(&str, String)], name: &str) -> &'a str {

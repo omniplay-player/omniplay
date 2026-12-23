@@ -1102,7 +1102,7 @@ pub(crate) mod tests {
             catalog_diag: String::new(),
             pinot: None,
         };
-        let cookies = Cookies { netflix_id: "NID".into(), secure_netflix_id: "SNID".into(), nfvdid: None };
+        let cookies = Cookies::new("NID".into(), "SNID".into(), None);
         let h = headers(&site, &cookies);
         let get = |k: &str| h.iter().find(|(n, _)| *n == k).map(|(_, v)| v.as_str());
         assert_eq!(get("x-netflix.context.operation-name"), Some("FetchMoreSections"));

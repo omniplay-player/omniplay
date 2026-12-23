@@ -8,6 +8,7 @@
 - 候補（0.17.0 切線前沒有 review PASS，改 0.18.0 候補）：
   - Netflix（決定 163、164）：UX-DETAIL-LINKS（design-250，#528，REQ-UX-087）、UX-DETAIL-ANIM（design-252，#537，REQ-UX-088）。
   - 字幕：TD-VTT-TSMAP-LOG（home，#540，REQ-PLAY-053）。合併後 qa 量 Q-VTT-TSMAP。改執行檔。
+  - 首頁：DEF-HOME-UPDATEPAGE（swe，REQ-UX-089 (10)）：`UpdatePage` 回 error 的原因。先加錯誤種類的 log，qa 再播 1 次後修。改執行檔。
   - 工具：TD-HOOK-GUARD-FOLLOWUP（home，#532，含決定 165）。
   - Windows app（決定 160，home）：X1-windows-play（In Progress）、X1-windows-ui（前提滿足）→ X1-WIN-PKG。
   - 條件式：UX-NAV-GENRE（前提已滿足，REQ-UX-060）。UX-NAV-NEW、UX-NOTIFY 等 NF-OBS-NEXT 第 67 項。UX-NAV-DSN-GRID（等 NF-OBS-NEXT 第 70 項）。

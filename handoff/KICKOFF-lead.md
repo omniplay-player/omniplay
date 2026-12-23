@@ -2911,3 +2911,13 @@ design-239 查到：卡片展開時讀的是 `current` 節點（決定 112），
    - 建議 1 併入 X1-WIN-T3P 的 qa 步驟：播測試內容時記 `Get-Process mfpmp` 的結果，並截 1 張播放器視窗的圖（不截桌面）。
    - `mfdash.rs:441` 的錯誤帶原始位元組：併入 TD-WIN-TOOLFIX 不適合（不是工具），先不做，T3-P 前由 lead 再看。
 5. X1-WIN-T1E：Console 觀察程式與改 Edge 旗標都要使用者同意。同意前 T1-E 不往下做。
+
+## 156. T1-E 重做使用 Console 觀察程式（2026-12-23）
+
+起因：使用者同意 #463 win-lead 提案的 Console 觀察程式（peer 轉達）。
+
+1. 範圍（使用者的條件）：只在 home 的 Edge、只用暫時 profile `$env:TEMP\t1e-edge`。winni 與日常 profile 不用。只印白名單欄位；不印 cookie、token、金鑰；ESN 只印前 2 段。
+2. 步驟照 #463（2026-12-23 10:12Z 的留言）。登入、播放由使用者操作。播完登出，刪除暫時 profile。
+3. 第 1～3 步（設旗標、`edge://gpu`、`requestMediaKeySystemAccess`）不需要租約。第 3 步不是 `false true` 就停止，不發租約。
+4. 租約：使用者回報第 3 步結果後，lead 發 `X1-WIN-T1E` 給 win-lead，20 分鐘。期間本機不發其他租約，本機的 NF-OBS 排在後面。
+5. 結果整理：win-lead 收使用者貼的 `[T1E]` 行與播放資訊，寫在 #463。貼到 GitHub 前，win-lead 用 `rg` 檢查沒有 `eyJ`、`Bearer`、完整 ESN、`netflixid`。

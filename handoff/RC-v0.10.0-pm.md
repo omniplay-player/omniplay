@@ -33,3 +33,4 @@
 
 - 2026-12-23 切線與 rc.1 完成（platform）。
 - 2026-12-23 qa 12740504（`wt/lead-build/qa-rc0100.md`）：4 個任務 PASS，都有 rc.1 版本行。X1-WIN-SL3000 判定 Done。changelog 寫好 v0.10.0 段落，請 platform promote。
+- 2026-12-23 platform promote 完成：tag v0.10.0 打在 `0549f868`（同 rc.1），main push 到 243d4966，https://github.com/wusung/omniplay/releases/tag/v0.10.0。本計畫結束。

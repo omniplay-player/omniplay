@@ -107,7 +107,16 @@
 - 網頁版第 1 個選單的順序是原音、配音、字幕（`/browse/original-audio`、`/browse/audio`、`/browse/subtitles`）。qa 記錄的 3 個 id 由小到大（81555714 < 81586477 < 81586478），推測和選單同序。
 - 快取的資料裡沒有種類的名稱：qa 只記錄了 `subgenres`，沒有記錄這 3 個 genre 的 `name`。有 `name` 時，依 `name` 判斷比依 id 的順序可靠，qa 實測時一併記錄。
 
-這個對應沒有被資料證明。qa 用 Netflix 實測：選「配音」「字幕」時，語言選單與卡片和網頁版相同。不符時只改 `parse_page` 的排序一處。
+這個對應沒有被資料證明。qa 用 Netflix 實測，步驟如下：
+
+1. 開 omniplay 的「按照語言瀏覽」頁。log 的 `languages page items=<n> kinds=3 options=<n>` 確認讀到 3 個種類。
+2. 在網頁版開 `/browse/original-audio`、`/browse/audio`、`/browse/subtitles`，各打開語言選單，記下前 5 項的文字與總數。
+3. 在 omniplay 依序選「原音」「配音」「字幕」，打開語言選單，對照第 2 步：前 5 項的文字與總數要相同。
+4. 各選 1 個語言，卡片的前 5 張片名要和網頁版同一語言的清單相同。
+5. 任何一項不同：記下實際的對應（omniplay 的哪個種類是哪個 genre id，可從選語言時 Falcor 請求的 `path` 取得），lead 改 `parse_page` 的排序。
+6. 順便記錄這 3 個 genre 在 `falcorCache` 裡有沒有 `name`。有的話，改依 `name` 判斷。
+
+不符時只改 `parse_page` 的排序一處。
 
 log 只印數量：`[catalog] languages page items=<n> kinds=<n> options=<n>`、`[catalog] languages items=<n> from=<n>`、`page=languages ready ms=<ms> service=<名稱> items=<n> kinds=<n> more=<yes|no>`、`page=languages more ready items=<n> total=<n>`、`page=languages pick ready items=<n>`、`menu=<kind|language> open items=<n>`、`menu=<kind|language> pick index=<i>`。不印片名、語言名稱、genre id。
 

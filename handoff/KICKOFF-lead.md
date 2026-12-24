@@ -3355,3 +3355,15 @@ lead 重啟後的步驟（取代對話記憶）：
 5. 我的片單、搜尋：交錯後加「全部｜Netflix｜Disney+」篩選。服務名稱只用純文字。
 6. 模式存在 `settings.json`。拆開模式就是現在的畫面。
 7. 拆任務：sa 寫 REQ 後，pm 拆成 TD-PLAY-HISTORY（swe）與 UX-MERGED-*（design-N）。版號由 pm 定。
+
+**決定 189：Windows 線優先（2026-12-24，使用者要求加速 Windows 版）**
+
+使用者定的順序：Windows 線排在 0.20.0 的 UI 候補前面。交辦見 `wt/lead-build/win-priority-189.md`。
+1. 排序：pm 把 queue-home 與 queue-local 的 Windows 項目排在 UI 候補（UX-MERGED-* 等）前面。本機名額有空、home 名額滿時，不需要 Windows 實機的 Windows 項目（例如 `cargo check --target x86_64-pc-windows-msvc` 能驗的部分、文件）可以派本機。
+2. home 名額用滿（4 個）。#575、#576、#529 同時派。#576 第 3 項（`switch_audio`）和 #575 改同一段供給程式時，第 3 項等 #575 合併後做，其他 4 項先做。其他重疊依決定 186：後合併的一方解衝突。
+3. X1-WIN-PKG 不等 X1-windows-play。pm 現在寫內文並派工。
+4. 審查插隊：platform 先處理 Windows 的 PR（#595、#556），再處理其他 PR。
+5. home 的 Netflix 票：#590 合併後由 coordinator 依決定 184 直接發，不經 lead。合併前 lead 收到申請就發，不排隊。試播失敗要重試時：前一張票沒有送出 license 請求，或 license 已確認釋放，就直接 revoke 再 grant，不重新申請。
+6. 驗收時段：home 與 winni 的使用者 17:00～22:00 用電腦。需要開視窗的驗收排在這段時間以外。這段時間內只做不開視窗的工作（build、單元測試、log 分析）。
+7. Windows 缺口由 pm 補進 queue-home：自動更新、Disney+ 在 Windows 播放（先做可行性：路徑 B 與 REQ-XPL-025，需 lead）、安裝說明。
+8. PlayReady 公開測試片（Microsoft 公開測試 license 伺服器）屬於公開測試內容，走受保護管線（路徑 2），不碰服務帳號，在硬界線內，不需要租約。#575 要不要用它重現，由 win-lead 依決定 150 決定。

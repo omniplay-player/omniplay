@@ -3290,3 +3290,20 @@ qa 實測：「電影」頁上方是 Netflix 的區段，Disney+ 的格狀頁在
 4. 沒有瀏覽器、CDP 連不上或逾時（5 分鐘）時，改成補充第 2 點的貼網址方式。
 5. 這是登入視窗，依 `handoff/CREDENTIALS.md` 的例外開在使用者桌面，不用 `tools/headless.sh`。開發測試只用假的 CDP 端點，不連 Disney+。
 6. （sa 預設，lead 確認）omniplay 自己啟動的瀏覽器，取得 `code` 後連同它的 profile 程序一起結束。用 `--cdp` 連到現有的 Chrome 時，只關自己開的分頁，不結束瀏覽器。
+
+**決定 184：持續自動推進，拆分 lead 的工作（2026-12-24，使用者核准「拆開吧」）**
+
+流程正本：`docs/process/autoflow.md`。重點：
+1. 佇列：`tasks/queue-local.md`、`tasks/queue-home.md`，pm 維護。只有 `ready` 的項目可以派，每個佇列保持 2 個以上。
+2. 派工：本機由 coordinator 依佇列派（AGENTS.md 中 coordinator「不派開發任務」這條改掉）。home 由 win-lead 自己接佇列，可以自己開 swe。
+3. 審查：PR 通知 platform。platform 開審查 tab、處理判定、PASS 就合併。高風險 PR（登入、CDM、license、MSL、加密路徑、nflease、hooks）先請 lead 寫審查重點。
+4. 合併 main 後的重審：platform 用 range-diff 比對，只有非預期差異才開審查 tab。
+5. tab：審查判定送出後立刻關；swe 開 PR 後就關，退回時 `--resume`。
+6. 租約：符合 6.1 節的條件時自己領。工具（TD-AUTOFLOW-TOOLS）完成前仍向 lead 申請，lead 符合條件就直接發。
+7. 交辦：`tasks/inflight.md`（coordinator 維護）。lead 重啟時先讀它、`gh issue list`、`gh pr list`。
+8. lead 保留：技術決策、「需 lead」任務的技術段落、高風險 PR 的審查重點、出版的技術判斷、登入資料、租約例外。
+
+lead 重啟後的步驟（取代對話記憶）：
+1. 讀 `tasks/inflight.md`、`tasks/queue-*.md` 中狀態是「需 lead」的項目。
+2. `gh issue list --label status:review`、`gh pr list`：只處理高風險 PR 的審查重點。
+3. 讀 `wt/lead-build/` 中最新的 `*-req.md`、`*-lead.md`，處理沒有 Reply 的檔。

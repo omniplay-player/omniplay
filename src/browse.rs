@@ -72,6 +72,7 @@ use crate::subs_render;
 use crate::browse_details as details;
 use crate::browse_home::{self as home, BarHit, BarView, Focus, Head, Lists, Nav};
 use crate::browse_nav::{NavState, Tab};
+use crate::browse_notify as notify;
 use crate::browse_profile::{self as profile, MenuKey, Profiles};
 use crate::browse_services::{self as svcset, Change, ServiceSet, SetKey};
 use crate::{nfsource, ui};
@@ -263,6 +264,8 @@ pub struct FakeSource {
     feeds: HashMap<u64, FakeFeed>,
     /// The page events of the Netflix fake (REQ-UX-089, `config.json` `page_events`, `update_page`).
     page: FakePage,
+    /// The notifications of the Netflix fake (UX-NOTIFY, `FAKE_NOTIFICATIONS`). None: no file.
+    notifications: Option<Vec<crate::catalog_pinot::Notification>>,
     /// When the fake home was read last: the timeout event is `timeout_s` after it.
     loaded: Mutex<Instant>,
     /// Rows changed by the fake `UpdatePage` answer: row index in `rows` -> items. Cleared when
@@ -372,6 +375,8 @@ const FAKE_HOME: &str = "home.json";
 /// through the same mapping as Pinot (`catalog_pinot::promoted_entity`), `availability` through
 /// `catalog::availability`.
 pub const FAKE_HOME_UX: &str = "home-ux.json";
+/// The notifications of the Netflix fake (UX-NOTIFY), when the fake dir has the file.
+pub const FAKE_NOTIFICATIONS: &str = "notifications.json";
 /// `billboard` values for `FAKE_HOME_UX` to test the billboard of a season and of a title that is
 /// not out yet (DEF-BILLBOARD-UNAVAILABLE). Not read by the fake itself.
 pub const FAKE_BILLBOARD_VARIANTS: &str = "billboard-variants.json";
@@ -591,7 +596,8 @@ impl FakeSource {
         }
         let billboard = if service == ServiceId::Netflix { Self::billboard(dir, &titles)? } else { None };
         let (persons, genres, feeds) = if service == ServiceId::Netflix { Self::link_pages(dir, &titles)? } else { Default::default() };
-        let mut src = FakeSource { titles, order, rows, profiles, pages, billboard, delay: Duration::ZERO, fail: Vec::new(), t0: Instant::now(), generation: AtomicU64::new(0), service, cache_base: None, lists: Mutex::new(HashMap::new()), reminders: Mutex::new(HashMap::new()), modals: Mutex::new(HashSet::new()), persons, genres, feeds, page: FakePage::default(), loaded: Mutex::new(Instant::now()), updated: Mutex::new(HashMap::new()) };
+        let notifications = if service == ServiceId::Netflix { Self::fake_notifications(dir, &std::env::var("NFVIEW_FAKE_NOTIFICATIONS").unwrap_or_else(|_| FAKE_NOTIFICATIONS.to_string()))? } else { None };
+        let mut src = FakeSource { titles, order, rows, profiles, pages, billboard, delay: Duration::ZERO, fail: Vec::new(), t0: Instant::now(), generation: AtomicU64::new(0), service, cache_base: None, lists: Mutex::new(HashMap::new()), reminders: Mutex::new(HashMap::new()), modals: Mutex::new(HashSet::new()), persons, genres, feeds, page: FakePage::default(), notifications, loaded: Mutex::new(Instant::now()), updated: Mutex::new(HashMap::new()) };
         if dir.join("config.json").exists() {
             let c = read_json(dir, "config.json")?;
             if service == ServiceId::Netflix {
@@ -613,6 +619,33 @@ impl FakeSource {
             }
         }
         Ok(src)
+    }
+
+    /// The notifications of the Netflix fake (UX-NOTIFY): the file `FAKE_NOTIFICATIONS`, or the
+    /// file `NFVIEW_FAKE_NOTIFICATIONS` names (a file name in `dir`, to test other data). None:
+    /// no such file. `{"notifications": [{"id", "isRead", "header", "body", "image" (a file),
+    /// "titleId" (a number or none)}]}`, in the order shown.
+    fn fake_notifications(dir: &Path, name: &str) -> Result<Option<Vec<crate::catalog_pinot::Notification>>> {
+        if name.contains(['/', '\\']) || !dir.join(name).exists() {
+            return Ok(None);
+        }
+        let list = read_json(dir, name)?;
+        let items = list.get("notifications").and_then(Value::as_array).ok_or_else(|| anyhow!("{name}: no notifications"))?;
+        items
+            .iter()
+            .map(|n| {
+                let image = n.get("image").and_then(Value::as_str).map(|p| Image { url: dir.join(p).to_string_lossy().into_owned(), width: crate::catalog_pinot::NOTIFICATION_IMAGE.0, height: crate::catalog_pinot::NOTIFICATION_IMAGE.1 });
+                Ok(crate::catalog_pinot::Notification {
+                    id: jid(n, "id").ok_or_else(|| anyhow!("{name}: notification without id"))?,
+                    is_read: n.get("isRead").and_then(Value::as_bool).unwrap_or(false),
+                    header: jstr(n, "header"),
+                    body: jstr(n, "body"),
+                    image,
+                    title_id: ju64(n, "titleId"),
+                })
+            })
+            .collect::<Result<Vec<_>>>()
+            .map(Some)
     }
 
     /// The page events of `config.json` (`FakePage`).
@@ -985,6 +1018,10 @@ impl Source for FakeSource {
         }))
     }
 
+    fn notifications(&self) -> Option<Vec<crate::catalog_pinot::Notification>> {
+        self.notifications.clone()
+    }
+
     fn page_events(&self) -> crate::service::PageEvents {
         let loaded = self.loaded.lock().unwrap_or_else(|e| e.into_inner()).elapsed();
         let timeout_in = self.page.timeout_s.and_then(|s| Duration::try_from_secs_f64(s).ok()).and_then(|d| d.checked_sub(loaded)).filter(|d| !d.is_zero());
@@ -1308,6 +1345,9 @@ impl Source for Injected {
     }
     fn page_events(&self) -> crate::service::PageEvents {
         self.inner.page_events()
+    }
+    fn notifications(&self) -> Option<Vec<crate::catalog_pinot::Notification>> {
+        self.inner.notifications()
     }
     fn update_page(&self, event: crate::service::PageEvent, rows: usize, per_row: usize) -> Res<crate::service::PageUpdate> {
         self.gate("update")?;
@@ -2223,6 +2263,8 @@ pub struct Model {
     pub anim: crate::browse_anim::Anim,
     /// The person and genre pages opened from details pages (UX-DETAIL-LINKS, `browse_links`).
     pub links: crate::browse_links::Links,
+    /// The notification bell and its list (UX-NOTIFY).
+    pub notify: crate::browse_notify::Notify,
 }
 
 /// The current episode of a show card (`Model::cur`).
@@ -2330,6 +2372,7 @@ impl Model {
             details_prev: Vec::new(),
             anim: Default::default(),
             links: Default::default(),
+            notify: Default::default(),
         };
         // Held services have no profile yet: no page of theirs opens before `load_service`.
         m.nav.held = held.iter().copied().filter(|s| list.contains(s)).collect();
@@ -4630,6 +4673,9 @@ pub struct Opened {
     pub source: nfsource::Source,
     pub cfg: ui::Config,
     pub link: playreport::Link,
+    /// Disney+: where the default audio language came from (`disney_play::default_audio`), for
+    /// the `[disney] audio default` line. None: no such line (Netflix, trailers, test content).
+    pub audio_source: Option<&'static str>,
 }
 
 /// Opens a title of its service for playback (`netflix::open_title`, `disney_play::open`, or the
@@ -4779,6 +4825,9 @@ fn start_work(
         let mut content = opened.source;
         content.license = license.track(content.license, t0, id);
         let tracks = carry.map(|c| carry_audio(&mut content.audio, c));
+        if let Some(line) = opened.audio_source.map(|s| audio_default_line(s, tracks.as_ref(), &content.audio)) {
+            eprintln!("{line}");
+        }
         let audio_langs = content.audio.iter().map(|a| a.lang.clone()).collect();
         let opts = engine::Options { limit_secs: f64::INFINITY, no_audio, inject_decode_err: Vec::new(), content };
         let (engine, mut view) = Engine::start(opts).map_err(|e| {
@@ -4794,6 +4843,14 @@ fn start_work(
         report.clamp_start(view.duration());
         Ok(Started { engine, view, cfg: opened.cfg, report, license, audio_langs, tracks, intro })
     }
+}
+
+/// The `[disney] audio default` line (DSN-AUDIO-PREF): the carried language of the episode before
+/// when it matched (`source=next`, REQ-PLAY-063), else the default of `default_audio` (`source`).
+/// `audio`: the tracks after the carry, the first one is what the engine starts with.
+fn audio_default_line(source: &str, tracks: Option<&crate::player_next::NextTracks>, audio: &[nfsource::AudioSource]) -> String {
+    let lang = audio.first().map_or("-", |a| a.lang.as_str());
+    crate::disney_play::audio_line(lang, if tracks.is_some_and(|t| t.audio_match) { "next" } else { source })
 }
 
 /// The audio track of the carried choice (`player_next::pick_audio`) goes first in `audio`: the
@@ -5665,7 +5722,7 @@ impl App {
     /// Start `req` in a window of the platform (`Options::external`): no opener, no engine.
     fn start_external(&mut self, start: external::Player, req: PlayReq, now: Instant) {
         self.say(now, format!("play service={} id={} external", req.id.service.name(), req.log_id()));
-        let req_start = external::Start { title: self.model.bar_title(&req).text(), fullscreen: self.window_state().0 };
+        let req_start = external::Start { title: self.model.bar_title(&req).text(), fullscreen: self.window_state().0, play: self.model.play_title(&req) };
         let wake_ctx = self.ctx.clone();
         let session = start(req_start, Arc::new(move || wake_ctx.request_repaint()));
         self.mode = Mode::External(Box::new(External { req, session, playing: false, failed: None }));
@@ -6169,6 +6226,17 @@ impl App {
         let Some(svc) = self.services.get(&service) else { return };
         let e = svc.source.page_events();
         self.events.insert(service, PageTimer { exit_player: e.exit_player, timeout_at: e.timeout_in.map(|d| now + d) });
+    }
+
+    /// Read the notifications of `service` again (`Source::notifications`: no request). Only
+    /// Netflix has a bell.
+    fn sync_notify(&mut self, service: ServiceId, now: Instant) {
+        if service != ServiceId::Netflix {
+            return;
+        }
+        let Some(svc) = self.services.get(&service) else { return };
+        let list = svc.source.notifications();
+        self.model.notify_set(list, now);
     }
 
     /// A timeout of a page that came while the browse view is shown: the page is read again
@@ -7096,6 +7164,10 @@ impl App {
             if self.model.nav.menu.is_some() && closes_menu(k) {
                 self.model.menu_close("key", now);
             }
+            // The notification list takes the same keys (UX-NOTIFY): another key closes it first.
+            if self.model.notify_is_open() && closes_menu(k) {
+                self.model.notify_close("key", now);
+            }
             // The 類型 menu of the 節目 and 電影 pages takes the same keys (UX-NAV-GENRE).
             if self.model.feed_menu_open() && closes_menu(k) {
                 self.model.feed_menu_close("key", now);
@@ -7117,6 +7189,8 @@ impl App {
             match k {
                 // The focused button of the open card (`Tab`, UX-MYLIST).
                 Key::Enter if page == PageKind::Home && self.card_focus.is_some() && self.card_full() => self.card_enter(now),
+                // The notification list stays open: Enter opens the highlighted notification.
+                Key::Enter if self.model.notify_sticky() => self.model.notify_enter(now),
                 // The 瀏覽 menu is open: Enter opens its highlighted item (UX-NAV-BAR2).
                 Key::Enter if self.model.nav.menu.is_some() => {
                     if let Some(n) = self.model.menu_pick(now) {
@@ -7133,6 +7207,8 @@ impl App {
                 // Every service removed: Enter opens the add screen (REQ-MSV-053).
                 Key::Enter if page == PageKind::Home && self.model.home.sections.is_empty() => self.open_set(None, now),
                 Key::Enter => self.model.enter(now),
+                // The notification list closes first (UX-NOTIFY, REQ-UX-061 (5)).
+                Key::Escape if self.model.notify_close("esc", now) => {}
                 // An open season list closes first; the page stays (REQ-UX-085 (4)).
                 Key::Escape if self.model.season_menu_close(now) => {}
                 // Closes the 瀏覽 menu; on the home view (the home or a page) stays (REQ-UX-060 (6)).
@@ -7179,6 +7255,9 @@ impl App {
             self.hwheel = 0.0;
             self.hwheel_at = at;
         }
+        // The wheel over the notification list scrolls the list (UX-NOTIFY), not the page.
+        let over_list = self.model.notify.panel().zip(self.ctx.pointer_hover_pos()).is_some_and(|(r, p)| r.contains(p));
+        let (dy, dx, py) = if over_list { (0.0, 0.0, 0.0) } else { (dy, dx, py) };
         if page != PageKind::Search && (dy != 0.0 || dx != 0.0) {
             if dx.abs() > dy.abs() {
                 // Same as vertical, and a change of direction starts again from 0 (smooth
@@ -7278,7 +7357,7 @@ impl App {
             PageKind::Person => self.model.links.person().is_some_and(|p| p.top > 0),
             PageKind::Details => false,
         };
-        let v = BarView { back, page: home::bar_page(&self.model.stack), profiles: self.profile_target().is_some(), focus, tab: self.model.nav.tab, layout: self.model.bar_layout(), menu: self.model.nav.menu, scrolled, reserve };
+        let v = BarView { back, page: home::bar_page(&self.model.stack), profiles: self.profile_target().is_some(), focus, tab: self.model.nav.tab, layout: self.model.bar_layout(), menu: self.model.nav.menu, scrolled, reserve, notify_unread: self.model.notify_unread(), notify_open: self.model.notify_is_open() };
         let (hit, items) = home::draw_bar(ui, r, &v);
         if self.layout_log {
             let f = |r: Rect| format!("{:.0},{:.0},{:.0},{:.0}", r.left(), r.top(), r.width(), r.height());
@@ -7314,6 +7393,68 @@ impl App {
                 self.open_set(None, now);
             }
         }
+        self.notify_bar(ui.ctx(), r, &items, now);
+    }
+
+    /// The notification list (UX-NOTIFY, REQ-UX-061) under the bell of the bar `r`: the mouse on
+    /// the bell opens it, a click outside closes the one that stays. The list is drawn over the
+    /// page, in a layer of its own. `items`: the drawn bar items.
+    fn notify_bar(&mut self, ctx: &egui::Context, r: Rect, items: &[home::BarItem], now: Instant) {
+        let Some(bell) = items.iter().find(|i| i.name == "notify") else {
+            // No bell (none on this page, or the bar is too narrow): no list.
+            self.model.notify_close("no-bell", now);
+            return;
+        };
+        let (bell_rect, over_bell) = (bell.rect, bell.hovered);
+        let pointer = ctx.pointer_hover_pos();
+        let panel = self.model.notify.panel();
+        let in_list = panel.zip(pointer).is_some_and(|(p, m)| p.contains(m) || notify::gap_rect(bell_rect, p).contains(m));
+        if let Some(wait) = self.model.notify_hover(over_bell, in_list, now) {
+            ctx.request_repaint_after(wait);
+        }
+        let mut open = self.model.notify_is_open();
+        if self.layout_log {
+            let line = format!(
+                "[ui] layout notify bell={:.0},{:.0},{:.0},{:.0} dot={} count={}",
+                bell_rect.left(),
+                bell_rect.top(),
+                bell_rect.width(),
+                bell_rect.height(),
+                self.model.notify_unread(),
+                self.model.notify.list().map_or(0, <[_]>::len)
+            );
+            self.layout("notify", line);
+        }
+        if !open {
+            return;
+        }
+        let list = self.model.notify.list().map(<[_]>::to_vec).unwrap_or_default();
+        let reveal = self.model.notify_take_reveal();
+        let art = &mut self.art;
+        let out = notify::draw_panel(
+            ctx,
+            bell_rect,
+            r.union(ctx.content_rect()),
+            &list,
+            self.model.notify_sel(),
+            reveal,
+            self.model.notify.serial(),
+            &mut |n| n.image.as_ref().and_then(|img| art.texture(ctx, &TitleKey::new(ServiceId::Netflix, format!("notify-{}", n.id)), img)),
+        );
+        self.model.notify_drawn(out.rect);
+        if self.layout_log {
+            let line = format!("[ui] layout notify panel={:.0},{:.0},{:.0},{:.0} rows={}", out.rect.left(), out.rect.top(), out.rect.width(), out.rect.height(), list.len());
+            self.layout("notify-panel", line);
+        }
+        if let Some(i) = out.clicked {
+            self.model.notify_activate(i, "click", now);
+            open = self.model.notify_is_open();
+        }
+        // A press outside the bell and the list closes a list that stays.
+        let outside = ctx.input(|i| i.pointer.primary_pressed() && i.pointer.interact_pos().is_some_and(|p| !bell_rect.contains(p) && !out.rect.contains(p)));
+        if open && outside && self.model.notify_sticky() {
+            self.model.notify_close("outside", now);
+        }
     }
 
     /// A top bar item (click or `Enter`): each goes to the home page first. 瀏覽 opens or closes
@@ -7332,6 +7473,7 @@ impl App {
             }
             Nav::Page(kind) => self.model.open_page(kind, now),
             Nav::MyList => self.model.notice = Some((home::MYLIST_LATER.to_string(), now)),
+            Nav::Notify => self.model.notify_press(via, now),
             Nav::Search => self.model.nav_search(now),
             Nav::Profile => {
                 let target = self.model.nav_profile(|s| self.profiles.supported(s), now);
@@ -7652,7 +7794,7 @@ impl App {
         let mut row_tops = Vec::new();
         // A card opens only for the mouse on the home rows of this page (REQ-UX-004), not while
         // a drag or fling moves them (UX-FLICK-SCROLL).
-        let hover_ok = ui.is_enabled() && self.model.page() != PageKind::Search && self.model.nav.menu.is_none() && !self.model.feed_menu_open() && matches!(self.mode, Mode::Browse) && !self.flicking() && !self.ctxmenu.is_open();
+        let hover_ok = ui.is_enabled() && self.model.page() != PageKind::Search && self.model.nav.menu.is_none() && !self.model.feed_menu_open() && !self.model.notify_is_open() && matches!(self.mode, Mode::Browse) && !self.flicking() && !self.ctxmenu.is_open();
         // Drags start on this area, sideways on a row's cards (UX-FLICK-SCROLL).
         self.flick.area = Some(area);
         self.flick.step = tile.x + gap;
@@ -8282,6 +8424,7 @@ impl eframe::App for App {
             self.model.apply(d, now);
             if let Some(s) = sync {
                 self.sync_events(s, now);
+                self.sync_notify(s, now);
             }
         }
         self.page_timers(now);
@@ -8776,6 +8919,24 @@ mod tests {
         r = Reopened { used: true, starting: true };
         assert_eq!(r.player_round(), Some(true), "the reopen start logs its result");
         assert_eq!(r.player_round(), Some(false), "a retry after the reopen: no second reopen");
+    }
+
+    /// DSN-AUDIO-PREF (e): the episode before played `ko`, the profile says `cmn-TW`: `source=next`.
+    /// Without a carry (or no match) the source of `default_audio` stays.
+    #[test]
+    fn disney_audio_next_line() {
+        use crate::player_next::{AudioKind, AudioPick, Carry, SubPick};
+        let mut a: Vec<nfsource::AudioSource> = ["cmn-TW", "ko", "en"]
+            .iter()
+            .map(|l| nfsource::AudioSource { lang: l.to_string(), name: l.to_string(), track: nfsource::Track { url: format!("https://example.invalid/{l}"), sidx: None } })
+            .collect();
+        let carry = Carry { audio: Some(AudioPick { lang: "ko".into(), kind: AudioKind::Regular }), subs: SubPick::Off };
+        let t = carry_audio(&mut a, carry);
+        assert_eq!(audio_default_line("profile", Some(&t), &a), "[disney] audio default lang=ko source=next");
+        let mut a2 = a.clone();
+        let t = carry_audio(&mut a2, Carry { audio: Some(AudioPick { lang: "fr".into(), kind: AudioKind::Regular }), subs: SubPick::Off });
+        assert_eq!(audio_default_line("profile", Some(&t), &a2), "[disney] audio default lang=ko source=profile");
+        assert_eq!(audio_default_line("en", None, &a), "[disney] audio default lang=ko source=en");
     }
 
     /// REQ-PLAY-063: the carried audio language goes first (the engine starts with `audio[0]`);
@@ -10347,6 +10508,25 @@ mod tests {
         assert_eq!(src.page_events().timeout_in, None, "a time that passed is no event");
         src.page = FakePage::default();
         assert_eq!(src.page_events(), crate::service::PageEvents::default());
+    }
+
+    /// The notifications of the fake (UX-NOTIFY): the default file, the 9 and the read ones, and a
+    /// dir or a name without a file (no notifications, no bell).
+    #[test]
+    fn fake_notifications_load() {
+        let dir = fixtures();
+        let ids = |name: &str| FakeSource::fake_notifications(&dir, name).unwrap().map(|l| l.iter().map(|n| (n.is_read, n.title_id)).collect::<Vec<_>>());
+        assert_eq!(ids(FAKE_NOTIFICATIONS), Some(vec![(false, Some(81000)), (false, Some(81001)), (false, None)]));
+        assert_eq!(ids("notifications-9.json").map(|l| l.len()), Some(9));
+        assert_eq!(ids("notifications-read.json").map(|l| l.iter().all(|n| n.0)), Some(true));
+        assert_eq!(ids("none.json"), None);
+        assert_eq!(ids("../titles.json"), None, "a file name only");
+        let all = FakeSource::fake_notifications(&dir, FAKE_NOTIFICATIONS).unwrap().unwrap();
+        assert!(all.iter().all(|n| n.image.as_ref().is_some_and(|i| std::path::Path::new(&i.url).exists())), "the pictures are files of the fixture");
+        // The source gives them without a request, and the Disney+ fake has none.
+        let src = FakeSource::load(&dir).unwrap();
+        assert_eq!(Source::notifications(&src).map(|l| l.len()), Some(3));
+        assert_eq!(Source::notifications(&FakeSource::load_disney(&dir).unwrap().unwrap()), None);
     }
 
     #[test]

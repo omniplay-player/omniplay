@@ -1,6 +1,6 @@
 # 交辦中的名額（`docs/process/autoflow.md` 第 7 節）
 
-coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：2026-12-24 18:20（coordinator）。
+coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：2026-12-24 18:23（coordinator）。
 
 | 機器 | tab | 角色 | TaskID | issue | PR | 狀態 | session |
 |---|---|---|---|---|---|---|---|
@@ -21,6 +21,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | design-265 | UX-RELOGIN-VISIBLE-R2 | #565 | #623 | 已開 PR，待 platform 審查（0.20.0） | 5a87ae61-cf6c-4159-bfdd-9c73d27cf1ef |
 | 本機 | （已關） | swe-286 | UX-SKIP-NF | #619 | #622 | 已開 PR，待 platform 審查 | d0434727-243e-4182-add7-44292353bf04 |
 | 本機 | w1A:pW5 | swe-287 | X1-WIN-PKG | #624 | — | 執行中（決定 189，cargo 1/2） | 957d56af-3453-4a02-8d9b-dd8c08c95462 |
+| 本機 | w1A:pW6 | swe-288（`py`） | X1-WIN-DSN-FEAS 第 1 步 | #627 | — | 執行中（決定 189，py 1/2） | 33a8c0bd-f1f2-44b3-a515-7f6491711561 |
 | 本機 | （已關） | swe-281 | TD-DSN-TOKEN-SELFWRITE | #607 | #610 | 已開 PR，待 platform 審查（高風險：登入資料寫檔） | c8d9c6aa-806a-4038-82b9-933f632e8251 |
 | 本機 | （已關） | design-282（`py`） | UX-MOCKUP-MERGED | #608 | #609 | 第 2 版與 triage 標示已更新（24e6f86c），等使用者回饋 | c9ddfecb-18c6-491c-ad83-89d1b45c9a88 |
 | 本機 | （已關） | design-256 | UX-REMIND | #549 | #554 | 已合併 main（43869c42），待 platform 合併 | f1b4e5eb-0201-4fd9-9fde-bead477b19fb |

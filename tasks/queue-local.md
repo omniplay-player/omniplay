@@ -39,7 +39,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 16 | TD-PLAY-HISTORY | swe | PR #618 已開，交 platform | #612 | — |
 | 24 | X1-WIN-PKG | swe | 進行中（swe-287，基底 origin/main） | #624 | — |
 | 25 | X1-WIN-INSTALL-DOC | py | blocked: #624 review PASS（決定 186 可從其分支開工）；issue 待開 | 待開 | #624 |
-| 26 | X1-WIN-DSN-FEAS（第 1 步） | py | 進行中（swe-288，py，基底 origin/main） | #627 | — |
+| 26 | X1-WIN-DSN-FEAS（第 1 步） | py | PR #629 已開（swe-288 已關 tab），交 platform。第 2 步在 home 佇列第 10 列 | #627 | — |
 | 27 | X1-WIN-RELEASE-EXE | py | blocked：#624（PR #626）review PASS 後 ready，從 X1-WIN-PKG 分支開工（兩者都改 `build.yml`，決定 186）。lead 已決定 artifact 來源（#628） | #628 | #624 |
 | 17 | UX-MERGED-MODE | design | PR #620 已修正（head 69f16017，design-284 已關 tab），等 platform 重審。review PASS 後 PAGES、HOME、LIST 可以開工 | #613 | — |
 | 18 | UX-MERGED-HOME | design | blocked: #613（UX-MERGED-MODE）與 #612（TD-PLAY-HISTORY）都 review PASS（決定 186 可從其分支開工）；改 `gen-disney.py` 加 Disney+ 繼續觀看排 | #614 | #613、#612 |
@@ -61,3 +61,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-24 lead：UX-RELOGIN-VISIBLE 開回原作者，ready。和 UX-MERGED-MODE（PR #620）都改 `src/browse_home.rs`，後合併的一方解衝突（決定 186）。
 2026-12-24 pm（決定 189）：Windows 項目排在 UI 候補前面。派工順序：X1-WIN-PKG（24）→ UX-MERGED-*（17～20）。X1-WIN-INSTALL-DOC（25，py）在 #624 review PASS 後 ready。
 2026-12-24 pm：py 名額新增 X1-WIN-DSN-FEAS 第 1 步（26，ready）與 X1-WIN-RELEASE-EXE（27，blocked）。派工順序：X1-WIN-DSN-FEAS（26）先於 UX-MERGED-*。
+2026-12-24 pm：py 0/2，沒有 ready。X1-WIN-INSTALL-DOC（25）與 X1-WIN-RELEASE-EXE（27）都等 #624（PR #626）review PASS，PASS 後立即 ready。

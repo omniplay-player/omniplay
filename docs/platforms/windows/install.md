@@ -17,7 +17,7 @@ Windows 版的 zip 只由 CI 打包。不要在自己的電腦上打包。
 
 1. 從 GitHub Actions 取得 artifact：
    1. 登入 GitHub。下載 artifact 要登入。
-   2. 開啟 `wusung/omniplay` 的 Actions 頁面，選要用的 run。
+   2. 開啟 `omniplay-player/omniplay` 的 Actions 頁面，選要用的 run。
    3. 在 Artifacts 區下載 `omniplay-windows-zip`。
    4. 解開下載的檔案，裡面是 omniplay 的 zip。
 2. 正式版的 GitHub Release 也會附上同一個 zip。這要等 X1-WIN-RELEASE-EXE 完成。**目前還沒有**。

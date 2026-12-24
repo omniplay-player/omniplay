@@ -243,6 +243,12 @@ pub struct DetailsExtra {
     /// service gives one yet (the source is lead decision 144's second part); the fake reads
     /// `logo`.
     pub logo: Option<Image>,
+    /// Falcor `availability.isPlayable` of the title (UX-REMIND, lead decision 175). `Some(false)`:
+    /// not out yet, the page has the 提醒我 bell. None: not given, the title is taken as out.
+    pub playable: Option<bool>,
+    /// Falcor `inRemindMeList` (UX-REMIND, lead decision 175 item 4). None: not given, taken as
+    /// not set.
+    pub in_remind_list: Option<bool>,
 }
 
 /// The "《系列名》選集" section of a movie (UX-DETAIL-COLLECTION, REQ-UX-081): the heading as the
@@ -1339,7 +1345,7 @@ impl Catalog {
         };
         let fields = [
             "title", "summary", "synopsis", "releaseYear", "maturity", "runtime", "seasonCount", "episodeCount",
-            "bookmarkPosition", "creditsOffset", "requestId", "trackIds", "numSeasonsLabel", "delivery",
+            "bookmarkPosition", "creditsOffset", "requestId", "trackIds", "numSeasonsLabel", "delivery", "inRemindMeList",
         ];
         // `current`: the show's current episode (UX-DETAILS). **[不確定]** The web client asks for
         // `["videos",<id>,"current",...]` (docs/qa/R-UXDATA-obs.md line 109); its `summary` is
@@ -1348,6 +1354,8 @@ impl Catalog {
             json!(["videos", [id], fields]),
             json!(["videos", [id], "boxarts", BACKDROP.0, "jpg"]),
             json!(["videos", [id], "current", "summary"]),
+            // UX-REMIND (lead decision 175 item 3): `isPlayable` false is a title not out yet.
+            json!(["videos", [id], "availability"]),
         ];
         let g = self.path_request("details", &paths)?;
         let v = g
@@ -1384,6 +1392,8 @@ impl Catalog {
                 kind_text: facts.kind_text,
                 quality: facts.quality,
                 maturity_reason: facts.maturity_reason,
+                playable: availability(v).map(|a| a.playable),
+                in_remind_list: field(&g, v, "inRemindMeList").and_then(flag_value),
                 ..Default::default()
             }),
         };
@@ -1631,6 +1641,22 @@ impl Catalog {
         check_list_answer(&text)?;
         (self.log)(&format!("[catalog] list op={op} track_id={}", if track_id.is_some() { "yes" } else { "no" }));
         Ok(add)
+    }
+
+    /// Set the reminder of title `id` (`add`) or take it off (UX-REMIND, REQ-UX-082): one GraphQL
+    /// `AddReminder` or `RemoveReminder`, with the same `variables` as the list requests (lead
+    /// decision 175 item 1). Returns the `isInRemindMeList` and `isInPlaylist` of the answer. The cached
+    /// details of `id` take the new state. The log line has no id and no title.
+    pub fn set_reminder(&self, id: u64, add: bool) -> Res<service::Reminder> {
+        let track_id = self.lock().details.get(&id).and_then(|c| c.value.track_id);
+        let op = if add { ADD_REMINDER_OPERATION } else { REMOVE_REMINDER_OPERATION };
+        let text = self.persisted("remind", op, &reminder_body(id, track_id, add))?;
+        let ans = parse_reminder_answer(&text, add)?;
+        (self.log)(&format!("[catalog] reminder op={op} track_id={}", if track_id.is_some() { "yes" } else { "no" }));
+        if let Some(c) = self.lock().details.get_mut(&id) {
+            c.value.extra.in_remind_list = Some(ans.on);
+        }
+        Ok(ans)
     }
 
     /// The trailer items of `ids` (UX-TRAILER-LIST, lead decision 141 addendum): one GraphQL
@@ -2738,6 +2764,54 @@ pub(crate) fn check_list_answer(text: &str) -> Res<()> {
     Ok(())
 }
 
+/// GraphQL operation that sets the reminder of a title not out yet (UX-REMIND, REQ-UX-082,
+/// docs/qa/NF-OBS-1219.md item 38).
+pub(crate) const ADD_REMINDER_OPERATION: &str = "AddReminder";
+/// Persisted query of `AddReminder`: a constant of the web UI (docs/qa/NF-OBS-BATCH1.md). A new
+/// web UI build can drop it; the bell then shows the error.
+pub(crate) const ADD_REMINDER_ID: &str = "f207ca26-730b-46d5-955c-cbbe1b8c98cf";
+/// GraphQL operation that takes the reminder off.
+pub(crate) const REMOVE_REMINDER_OPERATION: &str = "RemoveReminder";
+/// Persisted query of `RemoveReminder` (docs/qa/NF-OBS-BATCH1.md): as `ADD_REMINDER_ID`.
+pub(crate) const REMOVE_REMINDER_ID: &str = "9068e090-bcd4-40ef-97cb-4503f8573a72";
+
+/// JSON body of an `AddReminder` (`add`) or `RemoveReminder` request for title `id`: the keys and
+/// the `variables` values of `list_body` (lead decision 175 item 1, observed). Nothing else is
+/// sent; the web UI's `UpdatePage` after each press is not sent (decision 164).
+pub(crate) fn reminder_body(id: u64, track_id: Option<u64>, add: bool) -> String {
+    let (op, qid) = if add { (ADD_REMINDER_OPERATION, ADD_REMINDER_ID) } else { (REMOVE_REMINDER_OPERATION, REMOVE_REMINDER_ID) };
+    json!({
+        "operationName": op,
+        "variables": {
+            "enableEntityCapabilityStates": false,
+            "entityId": format!("Video:{id}"),
+            "trackId": track_id.map(|t| t.to_string())
+        },
+        "extensions": {"persistedQuery": {"id": qid, "version": LIST_VERSION}}
+    })
+    .to_string()
+}
+
+/// A boolean, or an atom `{"value": <bool>}` of a Falcor graph.
+fn flag_value(v: &Value) -> Option<bool> {
+    v.as_bool().or_else(|| v.get("value").and_then(Value::as_bool))
+}
+
+/// The state after a reminder write: `isInRemindMeList` and `isInPlaylist` of
+/// `data.addUnifiedEntityToRemindMe` (`add`) or `data.removeUnifiedEntityFromRemindMe`. A missing
+/// `isInRemindMeList` is the asked state; a missing `isInPlaylist` is None. A GraphQL error is an
+/// error; its text has no answer content.
+pub(crate) fn parse_reminder_answer(text: &str, add: bool) -> Res<service::Reminder> {
+    check_list_answer(text).map_err(|e| match e {
+        CatalogError::Parse(_) => CatalogError::Parse("reminder: GraphQL answer is not JSON".into()),
+        _ => CatalogError::Api("reminder: GraphQL error".into()),
+    })?;
+    let v: Value = serde_json::from_str(text).map_err(|_| CatalogError::Parse("reminder: GraphQL answer is not JSON".into()))?;
+    let node = v.get("data").and_then(|d| d.get(if add { "addUnifiedEntityToRemindMe" } else { "removeUnifiedEntityFromRemindMe" }));
+    let flag = |k: &str| node.and_then(|n| n.get(k)).and_then(Value::as_bool);
+    Ok(service::Reminder { on: flag("isInRemindMeList").unwrap_or(add), in_list: flag("isInPlaylist") })
+}
+
 /// GraphQL operation of the details data with the trailer id and the similar ids (lead decision
 /// 138, docs/qa/NF-OBS-DM138.md item 1).
 pub(crate) const DETAIL_MODAL_OPERATION: &str = "DetailModal";
@@ -3532,6 +3606,12 @@ impl service::Source for Catalog {
     }
     fn set_in_list(&self, id: &str, add: bool) -> Res<bool> {
         Catalog::set_in_list(self, source_id(id)?, add)
+    }
+    fn remind_supported(&self) -> bool {
+        true
+    }
+    fn set_reminder(&self, id: &str, add: bool) -> Res<service::Reminder> {
+        Catalog::set_reminder(self, source_id(id)?, add)
     }
     fn person(&self, id: u64) -> Result<PersonPage, service::PageError> {
         Ok(Catalog::person(self, id)?)
@@ -4860,7 +4940,7 @@ mod tests {
     #[test]
     fn details_extra_netflix() {
         let t = fake(|p| {
-            assert_eq!(p.len(), 3, "same 3 paths");
+            assert_eq!(p.len(), 4, "same 4 paths (availability, UX-REMIND)");
             let fields: Vec<&str> = p[0][2].as_array().unwrap().iter().filter_map(Value::as_str).collect();
             assert!(fields.contains(&"numSeasonsLabel") && fields.contains(&"delivery"), "{fields:?}");
             assert_eq!(p[2], json!(["videos", [81205851], "current", "summary"]));
@@ -5093,7 +5173,7 @@ mod tests {
     #[test]
     fn details_current_episode() {
         let t = fake(|p| {
-            assert_eq!(p.len(), 3);
+            assert_eq!(p.len(), 4, "details, backdrop, current, availability (UX-REMIND)");
             let id = p[0][1][0].as_u64().unwrap();
             assert_eq!(p[2], json!(["videos", [id], "current", "summary"]));
             let mut v = json!({"title": atom(json!("影集")), "summary": atom(json!({"id": id, "type": if id == 1 { "movie" } else { "show" }}))});
@@ -5874,6 +5954,89 @@ mod tests {
             assert!(matches!(&r, Err(CatalogError::Api(m) | CatalogError::Parse(m)) if !m.contains("Secret")), "{code} {body}: {r:?}");
         }
         assert!(check_list_answer(r#"{"data":{},"errors":[]}"#).is_ok());
+    }
+
+    /// UX-REMIND (REQ-UX-082, lead decision 175): `AddReminder` and `RemoveReminder` requests: the
+    /// 3 keys of the body and the 3 `variables` keys, nothing else; `trackId` from the cached
+    /// details or null; the state of the answer; the log line has no id.
+    #[test]
+    fn reminder_requests_and_answers() {
+        let sent = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let s2 = sent.clone();
+        let t = fake_gql(
+            move |b, _| {
+                s2.lock().unwrap().push(b.clone());
+                let on = b["operationName"] == "AddReminder";
+                let k = if on { "addUnifiedEntityToRemindMe" } else { "removeUnifiedEntityFromRemindMe" };
+                Ok((200, json!({"data": {k: {"isInRemindMeList": on, "isInPlaylist": true}}}).to_string()))
+            },
+            |p| {
+                let id = p[0][1][0].as_u64().unwrap();
+                ok(json!({"videos": {id.to_string(): {
+                    "summary": atom(json!({"id": id, "type": "movie"})),
+                    "trackIds": atom(json!({"trackId_jaw": 14170286})),
+                    "availability": atom(json!({"isPlayable": false})),
+                    "inRemindMeList": atom(json!(false))
+                }}}))
+            },
+        );
+        assert!(service::Source::remind_supported(&t.cat));
+        assert_eq!(service::Source::set_reminder(&t.cat, "11111111", true), Ok(service::Reminder { on: true, in_list: Some(true) }));
+        assert_eq!(t.posts(), 1);
+        assert_eq!(sent.lock().unwrap()[0]["extensions"]["persistedQuery"], json!({"id": "f207ca26-730b-46d5-955c-cbbe1b8c98cf", "version": 102}));
+        {
+            let sent = sent.lock().unwrap();
+            let b = &sent[0];
+            assert_eq!(b["operationName"], "AddReminder");
+            assert_eq!(b["variables"], json!({"enableEntityCapabilityStates": false, "entityId": "Video:11111111", "trackId": null}));
+            let mut bk: Vec<&str> = b.as_object().unwrap().keys().map(String::as_str).collect();
+            bk.sort_unstable();
+            assert_eq!(bk, ["extensions", "operationName", "variables"]);
+            let mut vk: Vec<&str> = b["variables"].as_object().unwrap().keys().map(String::as_str).collect();
+            vk.sort_unstable();
+            assert_eq!(vk, ["enableEntityCapabilityStates", "entityId", "trackId"]);
+        }
+        // Details read: the state and the track id; the reminder changes the cached state.
+        let d = t.cat.details(11111111).unwrap();
+        assert_eq!((d.extra.playable, d.extra.in_remind_list), (Some(false), Some(false)));
+        assert_eq!(service::Source::set_reminder(&t.cat, "11111111", true).map(|r| r.on), Ok(true));
+        assert_eq!(t.cat.details(11111111).unwrap().extra.in_remind_list, Some(true));
+        assert_eq!(service::Source::set_reminder(&t.cat, "11111111", false).map(|r| r.on), Ok(false));
+        assert_eq!(t.cat.details(11111111).unwrap().extra.in_remind_list, Some(false));
+        let sent = sent.lock().unwrap();
+        assert_eq!(sent[2]["operationName"], "RemoveReminder");
+        assert_eq!(sent[2]["extensions"]["persistedQuery"], json!({"id": "9068e090-bcd4-40ef-97cb-4503f8573a72", "version": 102}));
+        assert_eq!(sent[2]["variables"]["trackId"], "14170286");
+        assert!(t.logs.lock().unwrap().iter().filter(|l| l.starts_with("[catalog] reminder op=")).all(|l| !l.contains("11111111")));
+    }
+
+    /// UX-REMIND: the state of an answer; a missing `isInRemindMeList` is the asked state; an error
+    /// answer or a bad one is an error without answer content.
+    #[test]
+    fn reminder_answer_parse() {
+        let r = |on, in_list| service::Reminder { on, in_list };
+        let add = r#"{"data":{"addUnifiedEntityToRemindMe":{"isInRemindMeList":true,"isInPlaylist":true}}}"#;
+        assert_eq!(parse_reminder_answer(add, true), Ok(r(true, Some(true))));
+        let rem = r#"{"data":{"removeUnifiedEntityFromRemindMe":{"isInRemindMeList":false,"isInPlaylist":false}}}"#;
+        assert_eq!(parse_reminder_answer(rem, false), Ok(r(false, Some(false))));
+        // The other operation's node, or no values: the asked state, no list state.
+        assert_eq!(parse_reminder_answer(rem, true), Ok(r(true, None)));
+        assert_eq!(parse_reminder_answer(r#"{"data":{}}"#, true), Ok(r(true, None)));
+        for bad in [r#"{"errors":[{"message":"Secret"}]}"#, "<html>"] {
+            let r = parse_reminder_answer(bad, true);
+            assert!(matches!(&r, Err(CatalogError::Api(m) | CatalogError::Parse(m)) if !m.contains("Secret")), "{r:?}");
+        }
+    }
+
+    /// UX-REMIND: no `availability` and no `inRemindMeList` in the details: out, not set.
+    #[test]
+    fn details_without_reminder_fields() {
+        let t = fake_gql(|_, _| Ok((200, "{}".into())), |p| {
+            let id = p[0][1][0].as_u64().unwrap();
+            ok(json!({"videos": {id.to_string(): {"summary": atom(json!({"id": id, "type": "movie"}))}}}))
+        });
+        let d = t.cat.details(5).unwrap();
+        assert_eq!((d.extra.playable, d.extra.in_remind_list), (None, None));
     }
 
     /// `DetailModalTrailers` answers: a bad id is left out, no picture or title is None; a

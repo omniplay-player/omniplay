@@ -17,6 +17,7 @@ pub mod browse_nav;
 pub mod browse_notify;
 pub mod browse_profile;
 pub mod browse_relogin;
+pub mod browse_remind;
 pub mod browse_scroll;
 pub mod browse_services;
 pub mod browse_similar;

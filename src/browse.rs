@@ -4798,7 +4798,7 @@ fn start_work(
         let mut content = opened.source;
         content.license = license.track(content.license, t0, id);
         let tracks = carry.map(|c| carry_audio(&mut content.audio, c));
-        if let Some(line) = opened.audio_source.map(|s| audio_default_line(s, tracks.as_ref(), &content.audio)) {
+        if let Some(line) = opened.audio_source.map(|s| crate::disney_play::audio_default_line(s, tracks.as_ref(), &content.audio)) {
             eprintln!("{line}");
         }
         let audio_langs = content.audio.iter().map(|a| a.lang.clone()).collect();
@@ -4816,14 +4816,6 @@ fn start_work(
         report.clamp_start(view.duration());
         Ok(Started { engine, view, cfg: opened.cfg, report, license, audio_langs, tracks, intro })
     }
-}
-
-/// The `[disney] audio default` line (DSN-AUDIO-PREF): the carried language of the episode before
-/// when it matched (`source=next`, REQ-PLAY-063), else the default of `default_audio` (`source`).
-/// `audio`: the tracks after the carry, the first one is what the engine starts with.
-fn audio_default_line(source: &str, tracks: Option<&crate::player_next::NextTracks>, audio: &[nfsource::AudioSource]) -> String {
-    let lang = audio.first().map_or("-", |a| a.lang.as_str());
-    crate::disney_play::audio_line(lang, if tracks.is_some_and(|t| t.audio_match) { "next" } else { source })
 }
 
 /// The audio track of the carried choice (`player_next::pick_audio`) goes first in `audio`: the
@@ -8927,6 +8919,7 @@ mod tests {
             .collect();
         let carry = Carry { audio: Some(AudioPick { lang: "ko".into(), kind: AudioKind::Regular }), subs: SubPick::Off };
         let t = carry_audio(&mut a, carry);
+        use crate::disney_play::audio_default_line;
         assert_eq!(audio_default_line("profile", Some(&t), &a), "[disney] audio default lang=ko source=next");
         let mut a2 = a.clone();
         let t = carry_audio(&mut a2, Carry { audio: Some(AudioPick { lang: "fr".into(), kind: AudioKind::Regular }), subs: SubPick::Off });

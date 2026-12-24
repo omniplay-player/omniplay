@@ -1,6 +1,6 @@
 # 交辦中的名額（`docs/process/autoflow.md` 第 7 節）
 
-coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：2026-12-24 22:31（coordinator）。
+coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：2026-12-24 22:32（coordinator）。
 
 | 機器 | tab | 角色 | TaskID | issue | PR | 狀態 | session |
 |---|---|---|---|---|---|---|---|
@@ -48,5 +48,6 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | design-267 | UX-NAV-LANG | #574 | #578 | 已更新（2e85cb9e），待 platform 重審 | 7082b8d6-3014-40ca-b94c-6c4430cce8f4 |
 | 本機 | — | platform | 合併佇列 | — | #577、#579（0.19.0 pick）、#563、#554、#580 | 已交 platform | — |
 | 本機 | w1A:pX0 | swe-309 | DEF-HOME-UPDATEPAGE-2 | #676 | — | 執行中（0.20.0，cargo 1/2） | 1552f27f-d13d-4616-996a-50b567d79d8d |
+| 本機 | w1A:pY1 | design-310 | UX-MERGED-LIST | #615 | — | 執行中（基底 origin/UX-MERGED-HOME，決定 186；0.21.0；cargo 2/2） | 617ab8e4-e465-41e4-b909-dd76f1c513ba |
 | home | w3:pA | win-lead | X1-windows-play 試驗 | #534 | — | Netflix 租約到 12:20 | — |
 | home | — | swe | UX-CARD-ART 合併 main | #552 | #556 | 退回：合併 main 後 cargo test 編譯失敗（f8c6d880），已轉 win-lead 派 | — |

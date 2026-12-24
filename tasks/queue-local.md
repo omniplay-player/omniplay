@@ -49,7 +49,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 33 | TD-CI-RELEASE-LINUX | py | 移到 `tasks/queue-home.md`（lead：本機負載高，py、CI 任務排 home） | #655 | #650、#648 PASS、#661 |
 | 38 | TD-CI-REGRESS-INDEX-JOB | py | 進行中（swe-301，py，基底 origin/TD-CI-REGRESS-NOCDM） | #654 | #652 合併 |
 | 34 | X1-WIN-AUTOUPDATE | swe | 進行中（swe-295，cargo，基底 origin/main） | #644 | — |
-| 35 | TD-RELEASE-WIN-LEGACY | py | 進行中（swe-296，py，基底 origin/main） | #647 | — |
+| 35 | TD-RELEASE-WIN-LEGACY | py | Merged（05696e41） | #647 | — |
 | 36 | UX-SKIP-RECAP-NF | design | 進行中（design-297，cargo，基底 origin/main） | #649 | — |
 | 37 | DEF-TEST-RELOGIN-WATCH | swe | PR #658 已開（swe-299），交 platform | #653 | — |
 | 39 | TD-ROLES-PLATFORM-MERGE | py | 進行中（swe-300，py，基底 origin/main） | #656 | — |

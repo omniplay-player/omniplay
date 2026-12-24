@@ -80,3 +80,4 @@
 - 2026-12-24 lead 判讀（`wt/lead-build/rc0190-rc4-lead.md`）：DEF-DSN-NOPLAYBACK (1)、DEF-DSN-IDENTITY-REFRESH 第 1～5、7 點、UX-DETAIL-ANIM (6) 不擋 promote。pm 判定 Done 附例外，列在 changelog v0.19.0 的「未驗證的項目」。重測結果之後補在 qa 報告，不重出 rc。
   - changelog 的 v0.19.0 段落已寫入。
   - promote 只剩 2 項：X1-windows-play（win-lead 用 rc.4 驗收，22:00 以後或明天 17:00 前）、#650（TD-RELEASE-WIN-LEGACY）合併。2 項都好了 pm 通知 platform-merge promote。
+- 2026-12-24 #650 已合併（05696e41）。`promote 0.19.0 --check`（`RELEASE_PUBLISH=0`）：`windows assets skipped: v0.19.0 predates tag-triggered CI`，`WAIT X1-windows-play backlog=Merged`。promote 只等 X1-windows-play。

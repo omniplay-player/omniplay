@@ -515,16 +515,17 @@ case "$1 $2" in
 "run download")
   [ "$GH_MODE" = expired ] && { echo "artifact expired" >&2; exit 1; }
   while [ $# -gt 0 ]; do [ "$1" = -D ] && d="$2"; shift; done
-  mkdir -p "$d/omniplay-windows" "$d/omniplay-windows-zip"
+  mkdir -p "$d/omniplay-windows" "$d/omniplay-windows-zip" "$d/omniplay-linux-tar"
   printf 'EXE' > "$d/omniplay-windows/omniplay.exe"
-  printf 'ZIP' > "$d/omniplay-windows-zip/omniplay-windows-abcdef12.zip";;
+  printf 'ZIP' > "$d/omniplay-windows-zip/omniplay-windows-abcdef12.zip"
+  printf 'TAR' > "$d/omniplay-linux-tar/omniplay-linux-x86_64-abcdef12.tar.gz";;
 esac
 """
 
 
 @LINUX_ONLY
-class WindowsAssets(unittest.TestCase):
-    """X1-WIN-RELEASE-EXE: promote fetches the CI exe and zip with a fake gh."""
+class CiAssets(unittest.TestCase):
+    """X1-WIN-RELEASE-EXE: promote fetches the CI exe, zip and tar.gz with a fake gh."""
     SHA = "a" * 40
 
     def setUp(self):
@@ -542,7 +543,7 @@ class WindowsAssets(unittest.TestCase):
             r = load(self.t / "root")
             out = self.t / "out"
             out.mkdir(exist_ok=True)
-            return r.windows_assets("0.5.0", self.SHA, out)
+            return r.ci_assets("0.5.0", self.SHA, out)
 
     def log(self):
         p = self.t / "gh.log"
@@ -551,10 +552,13 @@ class WindowsAssets(unittest.TestCase):
     def test_artifact_found(self):
         files, problems = self.fetch("ok")
         self.assertEqual(problems, [])
-        self.assertEqual([f.name for f in files], ["omniplay-windows-0.5.0.exe", "omniplay-windows-0.5.0.zip", "SHA256SUMS"])
-        sums = files[2].read_text().splitlines()
+        self.assertEqual([f.name for f in files], ["omniplay-windows-0.5.0.exe", "omniplay-windows-0.5.0.zip", "omniplay-linux-0.5.0.tar.gz", "SHA256SUMS"])
+        sums = files[3].read_text().splitlines()
         self.assertEqual(sums, [f"{hashlib.sha256(b'EXE').hexdigest()}  omniplay-windows-0.5.0.exe",
-                                f"{hashlib.sha256(b'ZIP').hexdigest()}  omniplay-windows-0.5.0.zip"])
+                                f"{hashlib.sha256(b'ZIP').hexdigest()}  omniplay-windows-0.5.0.zip",
+                                f"{hashlib.sha256(b'TAR').hexdigest()}  omniplay-linux-0.5.0.tar.gz"])
+        self.assertEqual(len(sums), 3)
+        self.assertIn("-n omniplay-linux-tar", self.log())
         self.assertIn(f"--commit {self.SHA} --workflow build.yml --status success", self.log())
 
     def test_artifact_missing(self):
@@ -577,7 +581,7 @@ class WindowsAssets(unittest.TestCase):
     def test_publish_off_does_not_call_gh(self):
         files, problems = self.fetch("ok", publish="0")
         self.assertEqual(problems, [])
-        self.assertEqual([f.name for f in files], ["omniplay-windows-0.5.0.exe", "omniplay-windows-0.5.0.zip", "SHA256SUMS"])
+        self.assertEqual([f.name for f in files], ["omniplay-windows-0.5.0.exe", "omniplay-windows-0.5.0.zip", "omniplay-linux-0.5.0.tar.gz", "SHA256SUMS"])
         self.assertEqual(self.log(), "")
 
 

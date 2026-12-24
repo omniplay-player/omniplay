@@ -10,7 +10,7 @@ Usage (run from anywhere; operates on the main tree that contains this file):
   release.py revert X.Y.Z <sha>...       revert commits on the line (exclusion after cut)
   release.py rc X.Y.Z                    build + test on the line; PASS -> tag vX.Y.Z-rc.N, install, report
   release.py promote X.Y.Z [--check]     final tag on the latest rc commit when every task is judged and CI built the
-                                         Windows exe and zip for that commit (attached with SHA256SUMS; rc has none);
+                                         Windows exe and zip and the Linux tar.gz for that commit (attached with SHA256SUMS; rc has none);
                                          links ~/.local/bin/omniplay to it.
                                          Tasks: the X.Y.Z row of the version table in next.md (else the rc report)
   release.py abandon X.Y.Z <reason>      give up a line without a final (a newer line ships its tasks);
@@ -490,11 +490,12 @@ def rc_dir(rc):
     die(f"rc {rc} is not installed in {tilde(INSTALL)}")
 
 
-def windows_assets(v, commit, out):
-    """Fetch the Windows exe and zip built by CI for `commit`; write omniplay-windows-<v>.exe/.zip
-    and SHA256SUMS into `out`. Return (file paths, problems). Only downloads (X1-WIN-RELEASE-EXE)."""
+def ci_assets(v, commit, out):
+    """Fetch the Windows exe and zip and the Linux tar.gz built by CI for `commit`; write
+    omniplay-windows-<v>.exe/.zip, omniplay-linux-<v>.tar.gz and SHA256SUMS into `out`.
+    Return (file paths, problems). Only downloads (X1-WIN-RELEASE-EXE, TD-LINUX-PKG)."""
     fix = f"fix: gh workflow run build.yml --ref v{v}-rc.N (rc tag), wait for success, run promote again"
-    names = [f"omniplay-windows-{v}.exe", f"omniplay-windows-{v}.zip"]
+    names = [f"omniplay-windows-{v}.exe", f"omniplay-windows-{v}.zip", f"omniplay-linux-{v}.tar.gz"]
     if not PUBLISH:
         return [out / n for n in names] + [out / "SHA256SUMS"], []
 
@@ -516,16 +517,17 @@ def windows_assets(v, commit, out):
     run_id = str(runs[0]["databaseId"])
     dl = out / "dl"
     dl.mkdir(parents=True, exist_ok=True)
-    r = gh("run", "download", run_id, "-n", "omniplay-windows", "-n", "omniplay-windows-zip", "-D", str(dl))
+    r = gh("run", "download", run_id, "-n", "omniplay-windows", "-n", "omniplay-windows-zip", "-n", "omniplay-linux-tar", "-D", str(dl))
     if r.returncode != 0:
         return [], [f"artifact download from run {run_id} failed (expired after 7 days?); {fix}"]
     exe = dl / "omniplay-windows" / "omniplay.exe"
     zips = list((dl / "omniplay-windows-zip").glob("*.zip"))
-    if not exe.is_file() or len(zips) != 1:
-        return [], [f"run {run_id}: expected omniplay.exe and 1 zip in the artifacts; {fix}"]
-    files = [out / names[0], out / names[1]]
-    shutil.copy2(exe, files[0])
-    shutil.copy2(zips[0], files[1])
+    tars = list((dl / "omniplay-linux-tar").glob("*.tar.gz"))
+    if not exe.is_file() or len(zips) != 1 or len(tars) != 1:
+        return [], [f"run {run_id}: expected omniplay.exe, 1 zip and 1 tar.gz in the artifacts; {fix}"]
+    files = [out / n for n in names]
+    for src, dst in zip((exe, zips[0], tars[0]), files):
+        shutil.copy2(src, dst)
     sums = out / "SHA256SUMS"
     sums.write_text("".join(f"{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.name}\n" for f in files), encoding="utf-8")
     return files + [sums], []
@@ -593,7 +595,7 @@ def cmd_promote(a):
     commit = git("rev-parse", f"{rc}^{{commit}}")
     out = Path(tempfile.mkdtemp(prefix="omniplay-promote-"))
     try:
-        win, problems = windows_assets(v, commit, out)
+        win, problems = ci_assets(v, commit, out)
         waits += problems
         if waits:
             print(f"PROMOTE WAIT v{v} ({rc}):")
@@ -613,13 +615,12 @@ def cmd_promote(a):
 def finish_promote(v, rc, commit, win):
     dest = rc_dir(rc)
     git("tag", "-a", f"v{v}", "-m", f"v{v}", commit)
-    asset = tarball(f"v{v}", dest)
     links = link(dest, "")
     install_desktop(lambda rel: git_bytes(f"{commit}:{rel}"))
     publish(f"v{v}")
     if not PUBLISH:
-        print(f"  (RELEASE_PUBLISH=0) would attach: {asset.name} {' '.join(f.name for f in win)}")
-    gh_release(f"v{v}", changelog_section(f"v{v}"), [asset, *win], False)
+        print(f"  (RELEASE_PUBLISH=0) would attach: {' '.join(f.name for f in win)}")
+    gh_release(f"v{v}", changelog_section(f"v{v}"), win, False)
     print(f"RELEASE FINAL v{v} @ {commit[:9]} (same commit as {rc})" + (f"; links {' '.join(links)} -> {tilde(dest)}" if links else ""))
 
 

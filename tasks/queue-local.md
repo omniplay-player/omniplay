@@ -6,7 +6,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 |---|---|---|---|---|---|
 | 1 | UX-NAV-GENRE-R3 | swe | PR #585 已開（swe-269 已關 tab），交 platform。0.19.0 修正，合併後 pick | #545 | — |
 | 2 | UX-NAV-SVC-SWITCH | design | PR #583 已開（design-268 已關 tab），交 platform | #581 | — |
-| 3 | TD-AUTOFLOW-TOOLS | py | 進行中（swe-270） | #582 | — |
+| 3 | TD-AUTOFLOW-TOOLS | py | PR #590 已開（swe-270 已關 tab），交 platform | #582 | — |
 | 4 | TD-HOOK-RM-VAR-FIX | py | 進行中（swe-271） | #584 | — |
 | 5 | TD-NF-MANIFEST-LOG | swe | 進行中（swe-272） | #586 | — |
 | 6 | UX-NAV-LANG | design | 進行中（design-267 開回，合併 origin/UX-NAV-NEW 與 main） | #574 | — |
@@ -16,3 +16,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-24 pm：backlog 沒有 pm 能直接寫成 ready 的 swe／design 任務，剩下的都要 lead 的技術段落。請 lead 依序補：TD-NF-MANIFEST-LOG（解開 UX-SKIP-NF）→ UX-RATING-NF → UX-REMIND-BILLBOARD。
 2026-12-24 lead 開 issue：TD-NF-MANIFEST-LOG #586（ready）、UX-REMIND-BILLBOARD #588（等 PR #554）。UX-RATING-NF 仍需 lead。
 2026-12-24 lead：UX-RATING-NF 開 issue #589（ready）；UX-NAV-LANG 不等 #563，改 ready。
+2026-12-24 pm：backlog 沒有 `py` 角色（只改 Python 或文件）的 Pending 任務，py 名額先空著。有新的工具或文件任務時補進來。

@@ -7,8 +7,8 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 | 1 | UX-CARD-ART 合併 main | swe | ready（PR #556 合併 main 後測試編譯失敗，platform 退回作者，見 #552。決定 189 優先） | #552 | — |
 | 2 | X1-windows-play 試驗 | win-lead | ready（Netflix 租約已發，home，到 12:20）。正式驗收等 0.19.0 最終 rc | #534 | — |
 | 3 | DEF-WIN-SEEK-STALL | swe | 進行中（home swe；修正 13d88c8e，未加密片沒有重現停滯，07:11 起等 win-lead 決定可否用 PlayReady 測試片重現，決定 189 第 8 點交 win-lead 決定） | #575 | — |
-| 4 | TD-WIN-PLAYER-FOLLOWUP | swe | ready（inflight 沒有對應的 swe，issue 沒有開工留言。決定 189：和 #575 同時派；第 3 項 `switch_audio` 等 #575 合併） | #576 | — |
-| 5 | TD-WIN-PLAY-VERIFY | swe | ready（inflight 沒有對應的 swe，issue 沒有開工留言。決定 189：和 #575 同時派） | #529 | — |
+| 4 | TD-WIN-PLAYER-FOLLOWUP | swe | PR #630 審查中（第 1、2、4、5 項）。第 3 項 `switch_audio` 等 #575 合併後另做；PR 有 `Closes #576`，合併後 pm 重新開啟 | #576 | — |
+| 5 | TD-WIN-PLAY-VERIFY | swe | PR #631 審查中 | #529 | — |
 | 7 | X1-WIN-NF-TRACKS | win-lead | 調查已交 PR #595（只改文件），platform 優先審（決定 189）。字幕修法要改 profiles，等 lead 決定後由 win-lead 開修正任務 | #594 | — |
 | 8 | X1-WIN-PKG | swe | 移到 `tasks/queue-local.md`（CI 可驗，home 名額已滿，決定 189 第 1 點） | #624 | X1-windows-ui 已合併 |
 | 9 | DEF-WIN-APPEND-QUOTA | swe | blocked: #575 合併（同一段供給程式） | #625 | #575 |

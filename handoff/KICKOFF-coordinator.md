@@ -16,8 +16,8 @@
 重啟後先讀這 4 項：
 
 - `tasks/inflight.md`
-- `gh issue list -R wusung/omniplay --label status:in-progress`、`--label status:review`
-- `gh pr list -R wusung/omniplay`
+- `gh issue list -R omniplay-player/omniplay --label status:in-progress`、`--label status:review`
+- `gh pr list -R omniplay-player/omniplay`
 - 本檔
 
 ### 派本機名額
@@ -51,8 +51,7 @@
 ### 待辦
 
 - （已完成）design-267 已於 2026-12-24 12:20 開回。
-- py 名額空出時依序派：TD-CI-REGRESS-NOCDM #634。
-- cargo 名額空出時派：X1-WIN-AUTOUPDATE #644（基底 `origin/main`，排在 UX-MERGED-* 前面）。
+- #647（PR #650）合併後，用 `--resume` 開回 swe-294（session 918f8324-8477-4a39-94f7-2c03f39d00e5，worktree `../wt/TD-LINUX-PKG-swe-294`）修 PR #648。
 
 ### home 的租約票（lead，2026-12-24）
 

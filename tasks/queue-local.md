@@ -4,7 +4,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 
 | 順序 | TaskID | 角色 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|
-| 0 | UX-MOCKUP-MERGED | py（design） | ready（使用者要求優先，排第 1） | #608 | — |
+| 0 | UX-MOCKUP-MERGED | py（design） | 進行中（design-282，基底 origin/main） | #608 | — |
 | 1 | UX-NAV-GENRE-R3 | swe | PR #585 已開（swe-269 已關 tab），交 platform。0.19.0 修正，合併後 pick | #545 | — |
 | 2 | UX-NAV-SVC-SWITCH | design | PR #583 已開（design-268 已關 tab），交 platform | #581 | — |
 | 3 | TD-AUTOFLOW-TOOLS | py | PR #590 已開（swe-270 已關 tab），交 platform | #582 | — |

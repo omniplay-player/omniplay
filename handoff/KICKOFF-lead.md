@@ -3430,3 +3430,7 @@ CI/CD 盡量在 GitHub Actions 跑（public repo 免費）。本機留給必須�
 **決定 194 補充（2026-12-24，使用者決定）：mxl 與 x1 不做 GitHub 操作**
 
 mxl、x1 不裝 GitHub token，不執行 gh 與 `tools/issue.py`，不 push、不開 PR、不留言。遠端 agent 只在 worktree commit，結果寫在 `REPORT.md`。coordinator 經 `herdr --machine` 派工、讀回報告代貼 issue、用 `git fetch ssh://...` 取回分支，在本機執行 `issue.py pr`。x1 的任務內容由 win-lead 定，傳送與取回由 coordinator 做。x1 上別的專案的 gh 設定不動。細節在 autoflow 第 9 節第 3 點。TD-ISSUE-NOTIFY-NONE 不需要了。
+
+**決定 194 補充 2（2026-12-24，使用者指示）：只用 home，mxl 與 x1 先不用**
+
+撤回 mxl、x1 的分工（含補充 1 的 GitHub 取回流程）。遠端工作維持在 home，4 個名額用滿；本機負載高時，py、文件、CI workflow 任務也派 home。winni 照舊只做 Windows 驗收。mxl 已裝的 rustup 與 clone 留著不動，不再派工。TD-AGENT-TAB-MACHINE 取消。autoflow 第 9 節已改寫。

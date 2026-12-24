@@ -192,26 +192,16 @@ TD-AUTOFLOW-TOOLS（角色 `py`，lead 寫技術段落）：
 2. `tools/nflease.py grant --self`：只給本機的 qa。coordinator 可以代發 home 的票（`--machine home`）。程式檢查第 6.1 節的 2 個條件：沒有其他持有者、30 分鐘以內。發出時寫 log，通知 lead。
 3. `tools/issue.py pr` 的 `--notify` 預設改成 platform。
 
-## 9. 多台機器（決定 194）
+## 9. 機器（決定 194，2026-12-24 使用者改成只用 home）
 
-使用者授權 4 台機器加本機。登入資料與租約規則照舊：Netflix、Disney+ 租約各 1 個；cookie 只由使用者複製；不登出。
+使用者指示：遠端工作維持在 home。mxl 與 x1 先不用，不派工、不裝工具。登入資料與租約規則照舊。
 
 | 機器 | 做什麼 | 不做什麼 | 名額 | 誰派 |
 |---|---|---|---|---|
 | 本機 | 常駐角色、qa 的真實播放、需要 CDM 或帳號的 swe、design（`tools/headless.sh`） | — | cargo 2、py 2 | coordinator |
-| mxl（Linux） | 不需要 CDM 與帳號的 swe、py 任務。驗證靠 PR 的 CI 與單元測試 | 不放任何服務的登入資料，不播放，不下載 CDM，不跑開視窗的測試（沒有 `headless.sh` 的環境前不派 design） | 2（先 2 個，看 mxl 的 load 再調） | coordinator（`herdr --machine mxl`） |
-| home（Windows） | Windows 線的開發與實機驗收 | 不 build linux-gnu | 4 | win-lead |
-| x1（Windows） | Windows target 的開發與測試，和 home 同一條線 | 不 build linux-gnu（使用者規定） | 上線並探測後由 win-lead 定，先 2 | win-lead |
+| home（Windows） | Windows 線的開發與實機驗收。本機負載高時，不需要 CDM、帳號的 py、文件、CI workflow 任務也派到這裡 | 不 build linux-gnu | 4，保持用滿 | win-lead |
 | winni（Windows，別人的電腦） | 只做 Windows 版驗收：安裝 CI 產出的 zip、`--fake`、租約下的實機播放 | 不裝 cargo、claude 或其他開發工具；可用記憶體少於 4 GB 時不執行 | — | win-lead |
 
-1. **mxl 的資源上限：** cargo 一律用 `nice -n 19`，`CARGO_BUILD_JOBS=8`，並用 `systemd-run --user --scope -p CPUQuota=800% -p MemoryMax=32G` 包起來。mxl 的 load 超過 48 時不開新的 swe。mxl 上的其他服務容器不動。
-2. **mxl 的 repo：** 獨立 clone（`omniplay-player/omniplay`），每個任務 1 個 worktree、自己的 target（決定 185）。fake 測試照例用暫時的 HOME 與 XDG 變數。做完清 target。
-3. **mxl 與 x1 不做 GitHub 操作（使用者決定）：** 不裝 GitHub token，不執行 gh、`tools/issue.py`，不 push，不開 PR，不在 issue 留言。x1 上別的專案的 gh 設定不動。
-   - **派工：** coordinator 用 `herdr --machine <機器>` 開 tab，把 issue 內文寫成檔案傳到遠端（`scp`），prompt 寫「請執行 <檔案>」。遠端 agent 只在自己的 worktree commit。
-   - **回報：** 遠端 agent 把結果寫在 worktree 的 `REPORT.md`（不 commit），做完後閒置。coordinator 背景等 tab 閒置，讀回 `REPORT.md`，代貼到 issue。
-   - **取回 commit：** coordinator 在本機的 worktree 執行 `git fetch ssh://<機器>/<遠端 worktree 路徑> <分支>:<分支>`，確認只有這個任務的 commit（`git log origin/main..<分支>`）後，在本機執行 `tools/issue.py pr <N> --body-file <REPORT.md 轉成的內文>`（push 分支、開 PR、通知 platform）。
-   - **FAIL 退回：** platform 照常在 issue 寫要修的項目。coordinator 把留言轉成檔案傳回遠端，同一個 tab（或 `--resume`）修完，再取回、再執行 `issue.py pr`。
-   - **x1：** win-lead 定 x1 做哪些任務、寫 issue 內文。傳送、取回、開 PR 由本機的 coordinator 做（本機能 `ssh x1`）。
-4. **佇列：** pm 在 `tasks/queue-local.md` 加「機器」欄（`本機`／`mxl`／`都可`）。不需要 CDM、帳號、畫面檢查的 swe 與 py 任務標 `mxl` 或 `都可`，本機負載高時優先派 mxl。Windows 項目照舊在 `tasks/queue-home.md`，win-lead 分給 home 與 x1。
-5. **winni 與 home 的時段：** 17:00～22:00 有人用，開視窗或播放前確認前景閒置 5 分鐘以上（第 6.1 節第 6 點）。winni 只在驗收時才用。
-
+1. **mxl、x1：** 不使用。mxl 上 coordinator 先前裝的 rustup 與 clone 留著不動，不再派工、不再安裝。要恢復使用時由使用者決定，lead 再寫分工。
+2. **佇列：** `tasks/queue-local.md` 不用「機器」欄的 `mxl`。可以在 home 做的項目照決定 189 排進 `tasks/queue-home.md`。
+3. **winni 與 home 的時段：** 17:00～22:00 有人用，開視窗或播放前確認前景閒置 5 分鐘以上（第 6.1 節第 6 點）。winni 只在驗收時才用。

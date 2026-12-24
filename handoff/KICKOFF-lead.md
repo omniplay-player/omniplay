@@ -3422,3 +3422,7 @@ CI/CD 盡量在 GitHub Actions 跑（public repo 免費）。本機留給必須�
 **決定 191 補充（2026-12-24）：PR 內文不用貼 CI 連結**
 
 #651、#664 都因為「PR 內文缺 CI 連結」被判 FAIL，程式沒有問題，多跑 1 輪退回與重審。CI 結果在 PR 上本來就看得到。改成：審查者自己執行 `gh pr checks <PR>`，把輸出貼在判定裡，內文沒有 CI 連結不算 FAIL（autoflow 第 4.4 節第 2 點）。已開的 issue 驗收若寫了「PR 內文貼 CI」，照這條處理，不用改 issue。
+
+**決定 194：多台機器分工（2026-12-24，使用者授權 x1、mxl、home、winni）**
+
+規則寫在 `docs/process/autoflow.md` 第 9 節。要點：mxl 做不需要 CDM 與帳號的 swe、py 任務（先 2 個名額，nice 加 cgroup 上限，不放登入資料、不播放）；home 與 x1 做 Windows 線（x1 不 build linux-gnu，上線後由 win-lead 定名額）；winni 只做 Windows 驗收，不裝開發工具。佇列加「機器」欄，由 pm 標。mxl 的回報經 issue，coordinator 等 tab 閒置後轉 platform。

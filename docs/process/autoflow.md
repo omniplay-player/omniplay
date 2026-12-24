@@ -191,3 +191,22 @@ TD-AUTOFLOW-TOOLS（角色 `py`，lead 寫技術段落）：
 1. `tools/rereview.py <PR>`：算出舊 head 與新 head 的 range-diff，分成「只有 main」與「有作者改動」2 種，印出摘要。
 2. `tools/nflease.py grant --self`：只給本機的 qa。coordinator 可以代發 home 的票（`--machine home`）。程式檢查第 6.1 節的 2 個條件：沒有其他持有者、30 分鐘以內。發出時寫 log，通知 lead。
 3. `tools/issue.py pr` 的 `--notify` 預設改成 platform。
+
+## 9. 多台機器（決定 194）
+
+使用者授權 4 台機器加本機。登入資料與租約規則照舊：Netflix、Disney+ 租約各 1 個；cookie 只由使用者複製；不登出。
+
+| 機器 | 做什麼 | 不做什麼 | 名額 | 誰派 |
+|---|---|---|---|---|
+| 本機 | 常駐角色、qa 的真實播放、需要 CDM 或帳號的 swe、design（`tools/headless.sh`） | — | cargo 2、py 2 | coordinator |
+| mxl（Linux） | 不需要 CDM 與帳號的 swe、py 任務。驗證靠 PR 的 CI 與單元測試 | 不放任何服務的登入資料，不播放，不下載 CDM，不跑開視窗的測試（沒有 `headless.sh` 的環境前不派 design） | 2（先 2 個，看 mxl 的 load 再調） | coordinator（`herdr --machine mxl`） |
+| home（Windows） | Windows 線的開發與實機驗收 | 不 build linux-gnu | 4 | win-lead |
+| x1（Windows） | Windows target 的開發與測試，和 home 同一條線 | 不 build linux-gnu（使用者規定） | 上線並探測後由 win-lead 定，先 2 | win-lead |
+| winni（Windows，別人的電腦） | 只做 Windows 版驗收：安裝 CI 產出的 zip、`--fake`、租約下的實機播放 | 不裝 cargo、claude 或其他開發工具；可用記憶體少於 4 GB 時不執行 | — | win-lead |
+
+1. **mxl 的資源上限：** cargo 一律用 `nice -n 19`，`CARGO_BUILD_JOBS=8`，並用 `systemd-run --user --scope -p CPUQuota=800% -p MemoryMax=32G` 包起來。mxl 的 load 超過 48 時不開新的 swe。mxl 上的其他服務容器不動。
+2. **mxl 的 repo：** 獨立 clone（`omniplay-player/omniplay`），每個任務 1 個 worktree、自己的 target（決定 185）。fake 測試照例用暫時的 HOME 與 XDG 變數。做完清 target。
+3. **mxl 的回報：** mxl 看不到本機的 herdr pane。swe 用 `issue.py pr --notify none` 開 PR，在 issue 留言。coordinator 開 tab 時背景等 `herdr --machine mxl` 的 tab 閒置，收到後通知 platform、關 tab。
+4. **佇列：** pm 在 `tasks/queue-local.md` 加「機器」欄（`本機`／`mxl`／`都可`）。不需要 CDM、帳號、畫面檢查的 swe 與 py 任務標 `mxl` 或 `都可`，本機負載高時優先派 mxl。Windows 項目照舊在 `tasks/queue-home.md`，win-lead 分給 home 與 x1。
+5. **winni 與 home 的時段：** 17:00～22:00 有人用，開視窗或播放前確認前景閒置 5 分鐘以上（第 6.1 節第 6 點）。winni 只在驗收時才用。
+

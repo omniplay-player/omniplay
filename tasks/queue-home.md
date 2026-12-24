@@ -13,7 +13,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 | 8 | X1-WIN-PKG | swe | 移到 `tasks/queue-local.md`（CI 可驗，home 名額已滿，決定 189 第 1 點） | #624 | X1-windows-ui 已合併 |
 | 9 | DEF-WIN-APPEND-QUOTA | swe | blocked: #575 合併（同一段供給程式） | #625 | #575 |
 | 10 | X1-WIN-DSN-FEAS | win-lead | 需 lead：Disney+ 在 Windows 的可行性（路徑 B、REQ-XPL-025），lead 寫技術段落後 ready | 待開 | — |
-| 11 | X1-WIN-AUTOUPDATE | swe | 需 lead：做法與更新來源；sa 寫 REQ | 待開 | X1-WIN-PKG 合併 |
+| 11 | X1-WIN-AUTOUPDATE | swe | REQ 已寫（REQ-XPL-037～039，sa b3628adc）；做法已定（lead `wt/lead-build/win-autoupdate-tech.md`） | 待開 | X1-WIN-PKG 合併、X1-WIN-RELEASE-EXE 合併（REQ-XPL-036） |
 | — | X1-WIN-SL3000 | win-lead | 暫停：mfprobe 引擎錯誤 4。win-lead 把目前的結果寫進文件後停止，不再嘗試，等 lead 重新排 | — | — |
 2026-12-24 pm：DEF-DSN-PASSWORD-LOGIN（#602）移到 `tasks/queue-local.md`（lead，home 佇列較滿）。第 9 項 TD-DSN-TOKEN-SELFWRITE 仍等它合併。
 2026-12-24 pm：TD-DSN-TOKEN-SELFWRITE（#607）移到 `tasks/queue-local.md`（lead，基底 origin/main）。

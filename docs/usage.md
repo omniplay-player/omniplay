@@ -355,6 +355,32 @@ token 的位置：
 - 用舊版帶入的登入照舊換新。要改用新的換新方式，重新執行 1 次 `--from-browser`。
 - 測試換新時，設 `OMNIPLAY_DISNEY_TEST_EXPIRES_IN=<秒>`。程式收到的 access token 最多只算這麼多秒。只用在測試。
 
+### 2.2 YouTube
+
+`omniplay login youtube` 用瀏覽器的 cookie 登入（REQ-YT-025）。你把已登入的 YouTube 分頁送出的 `Cookie` 請求標頭貼給程式。
+
+步驟：
+
+1. 在瀏覽器登入 YouTube。
+2. 開發人員工具的 Network 頁，點任一個 `youtube.com` 的請求，複製 request header 的 `Cookie` 整行。
+3. 執行 `omniplay login youtube`，貼上，按 Enter。輸入時不顯示字元。
+
+結果：
+
+- 程式把 cookie 存到 `$XDG_CONFIG_HOME/omniplay/youtube/cookies`，沒設 `XDG_CONFIG_HOME` 時是 `~/.config/omniplay/youtube/cookies`。目錄權限是 700，檔案權限是 600。
+- 程式先寫暫存檔再 `rename`，寫入失敗時不留下半個檔案。
+- stderr 只印 cookie 的名稱與數量，不印值。
+- 輸入可以有開頭的 `Cookie:`，程式會去掉。
+
+檢查：輸入要有登入後才有的 cookie `SAPISID` 或 `__Secure-3PAPISID`。沒有時程式不存檔，印 `這不是登入後的 cookie`，結束碼是 1。
+
+注意：
+
+- 程式不從命令列參數或環境變數接受 cookie。
+- cookie 的值不可截圖，也不可貼到終端機以外的地方。
+
+登出：`omniplay logout youtube` 刪除 cookie 檔。沒有檔案時也正常結束，結束碼是 0。
+
 ## 3. 播放
 
 指令：

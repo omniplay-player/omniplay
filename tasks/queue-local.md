@@ -37,10 +37,10 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-24 lead：UX-MOCKUP-MERGED（使用者要求優先，design-N，py 名額）排第 1，pm 開 issue #608；TD-DSN-TOKEN-SELFWRITE 移來本機，issue #607，基底 origin/main，已派 swe-281。
 2026-12-24 pm：沒有 ready。下一個候選是 UX-SKIP-NF：TD-NF-MANIFEST-LOG 已合併（4ac3de72），等 qa 用 main 播 1 集取得 `[nfmanifest]` 結果，lead 再寫技術段落。
 | 16 | TD-PLAY-HISTORY | swe | PR #618 review PASS（0.21.0，等 0.20.0 切線後合併） | #612 | — |
-| 24 | X1-WIN-PKG | swe | 進行中（swe-287，基底 origin/main） | #624 | — |
-| 25 | X1-WIN-INSTALL-DOC | py | blocked: #624 review PASS（決定 186 可從其分支開工）；issue 待開 | 待開 | #624 |
+| 24 | X1-WIN-PKG | swe | PR #626 review PASS（swe-287），交 platform（0.20.0） | #624 | — |
+| 25 | X1-WIN-INSTALL-DOC | py | ready（基底 `origin/X1-WIN-PKG`，#626 已 review PASS） | #638 | #624 |
 | 26 | X1-WIN-DSN-FEAS（第 1 步） | py | PR #629 已開（swe-288 已關 tab），交 platform。第 2 步在 home 佇列第 10 列 | #627 | — |
-| 27 | X1-WIN-RELEASE-EXE | py | blocked：#624（PR #626）review PASS 後 ready，從 X1-WIN-PKG 分支開工（兩者都改 `build.yml`，決定 186）。lead 已決定 artifact 來源（#628） | #628 | #624 |
+| 27 | X1-WIN-RELEASE-EXE | py | ready（基底 `origin/X1-WIN-PKG`，#626 已 review PASS；artifact 來源已由 lead 決定，見 #628） | #628 | #624 |
 | 28 | TD-LINUX-PKG | py | blocked：#628（X1-WIN-RELEASE-EXE）合併；issue 待開。排在 Windows 項目之後 | 待開 | #628 |
 | 29 | TD-CI-MERGE-FLOW | py | 進行中（swe-289，py，基底 origin/main） | #632 | — |
 | 30 | TD-CI-ARCH-BUILD | py | 進行中（swe-290，py，基底 origin/main） | #633 | — |
@@ -69,3 +69,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-24 pm：py 名額新增 X1-WIN-DSN-FEAS 第 1 步（26，ready）與 X1-WIN-RELEASE-EXE（27，blocked）。派工順序：X1-WIN-DSN-FEAS（26）先於 UX-MERGED-*。
 2026-12-24 pm：py 0/2，沒有 ready。X1-WIN-INSTALL-DOC（25）與 X1-WIN-RELEASE-EXE（27）都等 #624（PR #626）review PASS，PASS 後立即 ready。
 2026-12-24 pm（決定 191）：py 名額的派工順序：X1-WIN-INSTALL-DOC（25）、X1-WIN-RELEASE-EXE（27）ready 時先派；之後 TD-CI-MERGE-FLOW（29）→ TD-CI-ARCH-BUILD（30）→ TD-REREVIEW-WARN（31）→ TD-CI-REGRESS-NOCDM（32）。cargo 名額照舊：Windows 項目先於 UX-MERGED-*。
+2026-12-24 pm：#626 review PASS。py 的下 2 個：X1-WIN-RELEASE-EXE（27）→ X1-WIN-INSTALL-DOC（25），都從 `origin/X1-WIN-PKG` 開工；之後 TD-REREVIEW-WARN（31）→ TD-CI-REGRESS-NOCDM（32）。

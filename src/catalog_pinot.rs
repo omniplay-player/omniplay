@@ -843,12 +843,12 @@ pub(crate) const SUBGENRES_ID: &str = "563f7889-6145-41c4-a335-d3928c9edabd";
 pub(crate) const SUBGENRES_VERSION: u32 = 102;
 
 /// JSON body of a `GetGenreSubgenres` request for `category_id` (UX-NAV-GENRE, the 類型 menu of
-/// the 節目 and 電影 pages). The one variable is `categoryFilter`, as the web UI; its value is the
-/// `categoryId` string **[不確定]** (qa recorded the key, not the value).
+/// the 節目 and 電影 pages). The `variables` are those of the web UI (qa, NF-OBS-GENREID):
+/// `{"options":{"aroGalleryEnabled":true,"categoryFilter":["<categoryId>"]}}`.
 pub(crate) fn subgenres_body(category_id: &str) -> String {
     json!({
         "operationName": SUBGENRES_OPERATION,
-        "variables": {"categoryFilter": category_id},
+        "variables": {"options": {"aroGalleryEnabled": true, "categoryFilter": [category_id]}},
         "extensions": {"persistedQuery": {"id": SUBGENRES_ID, "version": SUBGENRES_VERSION}}
     })
     .to_string()
@@ -1638,7 +1638,7 @@ pub(crate) mod tests {
     fn subgenres_body_and_parse() {
         let b: Value = serde_json::from_str(&subgenres_body("CAT-1")).unwrap();
         assert_eq!(b["operationName"], "GetGenreSubgenres");
-        assert_eq!(b["variables"], json!({"categoryFilter": "CAT-1"}));
+        assert_eq!(b["variables"], json!({"options": {"aroGalleryEnabled": true, "categoryFilter": ["CAT-1"]}}));
         assert_eq!(b["extensions"]["persistedQuery"]["id"], "563f7889-6145-41c4-a335-d3928c9edabd");
         let text = json!({"data": {"a": [{"genreId": 7, "displayName": "Seven"}, {"x": {"genreId": "8", "name": "Eight"}}, {"genreId": 7, "name": "Again"}, {"genreId": 9}, {"name": "No id"}]}}).to_string();
         assert_eq!(parse_subgenres(&text), Ok(vec![(7, "Seven".to_string()), (8, "Eight".to_string())]));

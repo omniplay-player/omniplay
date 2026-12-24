@@ -5,18 +5,18 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 順序 | TaskID | 角色 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|
 | 0 | UX-MOCKUP-MERGED | py（design） | Done（7f41ebe5） | #608 | — |
-| 1 | UX-NAV-GENRE-R3 | swe | PR #585 review PASS，交 platform 合併。0.19.0 修正，合併後 pick | #545 | — |
-| 2 | UX-NAV-SVC-SWITCH | design | PR #583 review PASS，交 platform（0.20.0） | #581 | — |
-| 3 | TD-AUTOFLOW-TOOLS | py | PR #590 review PASS，交 platform（0.20.0） | #582 | — |
+| 1 | UX-NAV-GENRE-R3 | swe | Merged（ed96e02d），已 pick 043bc511，v0.19.0-rc.4 | #545 | — |
+| 2 | UX-NAV-SVC-SWITCH | design | PR #583 review PASS 後和 main 衝突，退回 design-268 合併 main | #581 | — |
+| 3 | TD-AUTOFLOW-TOOLS | py | Merged（f5ce1736） | #582 | — |
 | 4 | TD-HOOK-RM-VAR-FIX | py | Merged（8cbf21a1） | #584 | — |
 | 5 | TD-NF-MANIFEST-LOG | swe | Merged（4ac3de72） | #586 | — |
 | 6 | UX-NAV-LANG | design | Merged（2188b27e） | #574 | — |
 | 7 | TD-DEV-PROFILE-SIZE | swe | Merged（1c5a97db） | #596 | — |
-| 8 | DEF-DSN-EXTXMAP-LIMIT | swe | PR #597 review PASS，交 platform（0.20.0） | #591 | — |
+| 8 | DEF-DSN-EXTXMAP-LIMIT | swe | PR #597 review PASS 後和 main 衝突，退回 swe-273 | #591 | — |
 | 9 | DEF-PLAY-ERRMSG-CAUSE | swe | Merged（b3e1f54f） | #592 | — |
 | 10 | UX-RATING-NF | swe | PR #605，swe-276 開回修 clippy | #589 | — |
 | 11 | UX-REMIND-BILLBOARD | design | Merged（6fa3392a） | #588 | #554 |
-| 12 | TD-AGENTCLOSE-FAILHEAD | py | PR #600 review PASS，交 platform（0.20.0） | #598 | — |
+| 12 | TD-AGENTCLOSE-FAILHEAD | py | Merged（9129feb3） | #598 | — |
 | 13 | TD-HOOK-RMDIR | py | Merged（ba084e4b） | #599 | — |
 | 14 | DEF-DSN-PASSWORD-LOGIN | swe | PR #606 已開（swe-279 已關 tab），交 platform | #602 | — |
 | 15 | TD-DSN-TOKEN-SELFWRITE | swe | Merged（68ba359d） | #607 | — |
@@ -39,10 +39,10 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 16 | TD-PLAY-HISTORY | swe | PR #618 review PASS（0.21.0，等 0.20.0 切線後合併） | #612 | — |
 | 24 | X1-WIN-PKG | swe | PR #626 review PASS（swe-287），交 platform（0.20.0） | #624 | — |
 | 25 | X1-WIN-INSTALL-DOC | py | ready（基底 `origin/X1-WIN-PKG`，#626 已 review PASS） | #638 | #624 |
-| 26 | X1-WIN-DSN-FEAS（第 1 步） | py | PR #629 已開（swe-288 已關 tab），交 platform。第 2 步在 home 佇列第 10 列 | #627 | — |
+| 26 | X1-WIN-DSN-FEAS（第 1 步） | py | 第 1 步 Merged（c43252d4）。第 2 步在 home 佇列第 10 列 | #627 | — |
 | 27 | X1-WIN-RELEASE-EXE | py | ready（基底 `origin/X1-WIN-PKG`，#626 已 review PASS；artifact 來源已由 lead 決定，見 #628） | #628 | #624 |
 | 28 | TD-LINUX-PKG | py | blocked：#628（X1-WIN-RELEASE-EXE）合併；issue 待開。排在 Windows 項目之後 | 待開 | #628 |
-| 29 | TD-CI-MERGE-FLOW | py | 進行中（swe-289，py，基底 origin/main） | #632 | — |
+| 29 | TD-CI-MERGE-FLOW | py | PR #639 和 main 衝突（#590 的 `build_parser()`），退回 swe-289 | #632 | — |
 | 30 | TD-CI-ARCH-BUILD | py | 進行中（swe-290，py，基底 origin/main） | #633 | — |
 | 31 | TD-REREVIEW-WARN | py | ready（基底 `origin/TD-AUTOFLOW-TOOLS`，#590 已 review PASS） | #636 | #590 PASS |
 | 32 | TD-CI-REGRESS-NOCDM | py | ready（只查與寫文件） | #634 | — |

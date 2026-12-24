@@ -19,7 +19,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 12 | TD-AGENTCLOSE-FAILHEAD | py | PR #600 已開，交 platform | #598 | — |
 | 13 | TD-HOOK-RMDIR | py | Merged（ba084e4b） | #599 | — |
 | 14 | DEF-DSN-PASSWORD-LOGIN | swe | PR #606 已開（swe-279 已關 tab），交 platform | #602 | — |
-| 15 | TD-DSN-TOKEN-SELFWRITE | swe | PR #610 已開（swe-281 已關 tab），交 platform | #607 | — |
+| 15 | TD-DSN-TOKEN-SELFWRITE | swe | Merged（68ba359d） | #607 | — |
 
 2026-12-24 pm：backlog 沒有 pm 能直接寫成 ready 的 swe／design 任務，剩下的都要 lead 的技術段落。請 lead 依序補：TD-NF-MANIFEST-LOG（解開 UX-SKIP-NF）→ UX-RATING-NF → UX-REMIND-BILLBOARD。
 2026-12-24 lead 開 issue：TD-NF-MANIFEST-LOG #586（ready）、UX-REMIND-BILLBOARD #588（等 PR #554）。UX-RATING-NF 仍需 lead。

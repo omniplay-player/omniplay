@@ -3,6 +3,10 @@
 //! Prints key paths and types only. A value is printed for numbers, and for the strings of
 //! `audioTrackId` / `defaultTrack` when they are short and made of safe characters. Nothing else
 //! (URLs, keys, tokens, other strings, object contents) is ever printed.
+//!
+//! Depth: every object and every array is one level (an array is 1 level, written `[]`).
+//! Path segments (key names) are printed only when they are 1..=40 chars of `[A-Za-z0-9_-]`;
+//! any other segment is written as `?`. A whole path is cut at 200 chars.
 
 use serde_json::Value;
 
@@ -12,6 +16,9 @@ const KEYS: [&str; 9] = ["intro", "credit", "recap", "skip", "marker", "offset",
 const MAX_DEPTH: usize = 4;
 /// Most field lines; more matches are only counted.
 const MAX_LINES: usize = 40;
+/// Longest path segment and longest whole path that are printed.
+const MAX_SEGMENT_LEN: usize = 40;
+const MAX_PATH_LEN: usize = 200;
 /// Longest `audioTrackId` / `defaultTrack` string that is printed.
 const MAX_VALUE_LEN: usize = 80;
 
@@ -40,6 +47,12 @@ fn safe_id(s: &str) -> bool {
     s.len() <= MAX_VALUE_LEN && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | ';' | '.' | '_' | '-'))
 }
 
+/// A key name as a path segment: itself if it is plain, else `?`.
+fn segment(key: &str) -> String {
+    let ok = !key.is_empty() && key.len() <= MAX_SEGMENT_LEN && key.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'));
+    if ok { key.to_string() } else { "?".to_string() }
+}
+
 fn walk(v: &Value, path: &str, depth: usize, out: &mut Vec<String>) {
     match v {
         Value::Object(map) => {
@@ -47,7 +60,9 @@ fn walk(v: &Value, path: &str, depth: usize, out: &mut Vec<String>) {
                 return;
             }
             for (k, child) in map {
-                let p = if path.is_empty() { k.clone() } else { format!("{path}.{k}") };
+                let seg = segment(k);
+                let mut p = if path.is_empty() { seg } else { format!("{path}.{seg}") };
+                p.truncate(MAX_PATH_LEN);
                 if matches(k) {
                     out.push(field_line(k, &p, child));
                 }
@@ -121,6 +136,40 @@ mod tests {
         assert!(!l.contains("http") && !l.contains("secret") && !l.contains("token"), "{l}");
         assert!(!l.contains("has space"), "{l}");
         assert!(!l.contains("key=a.b.c.d.intro"), "depth 5 must not print: {l}");
+    }
+
+    #[test]
+    fn unsafe_path_segments_are_hidden() {
+        let m = json!({
+            "https://evil.example/?token=abc": {"intro": 5},
+            "intro?x=1": 6,
+            "skip/a": 7,
+            "marker\nline2\nline3": 8,
+            "ok": {"introWithAVeryLongNameThatGoesOnAndOnAndOnForever": 9},
+        });
+        let lines = shape_lines(&m);
+        let l = lines.join("\n");
+        assert!(!l.contains("http") && !l.contains("token") && !l.contains("evil"), "{l}");
+        for x in &lines {
+            let key = x.split("key=").nth(1).unwrap().split(' ').next().unwrap();
+            assert!(key.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '?' | '[' | ']')), "{x}");
+        }
+        assert!(l.contains("key=?.intro type=number value=5"), "{l}");
+        assert!(l.contains("key=? type=number value=6"), "{l}");
+        assert_eq!(l.matches('\n').count(), lines.len() - 1, "{l}");
+    }
+
+    #[test]
+    fn path_is_cut_at_200() {
+        let seg = "intro".repeat(8); // 40 chars
+        let mut v = json!({ seg.clone(): 1 });
+        for _ in 0..3 {
+            v = json!({ seg.clone(): v });
+        }
+        for l in shape_lines(&v) {
+            let key = l.split("key=").nth(1).unwrap().split(' ').next().unwrap();
+            assert!(key.len() <= 200, "{l}");
+        }
     }
 
     #[test]

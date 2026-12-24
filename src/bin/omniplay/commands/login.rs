@@ -1,13 +1,15 @@
-//! login <service>: user types credentials in the terminal (TD-RENAME-CLI, REQ-CLI-052).
+//! login <service>: log in from the terminal (TD-RENAME-CLI, REQ-CLI-052).
 //! `netflix`: `netflix::login` (hidden prompts, writes only the login data file, REQ-CLI-001).
-//! `disney`: `disney_auth::login` (email, then hidden password or 6-digit code; D1-LOGIN).
+//! `disney [--cdp <host:port>]`: `disney_login_browser::login`, a browser-assisted login: the
+//! user logs in at a browser window, the program reads the result over CDP (REQ-DSN-030, lead
+//! decision 182). No browser or no result: the user pastes the URL after the login.
 //! `disney --from-browser`: `disney_auth::login_from_browser` (hidden prompt for the web
 //! `refreshToken` value; D1-LOGIN-BROWSER, REQ-DSN-032). A Disney+ failure prints one line on
 //! stderr and exits 1 (human verification: `需要在網頁版登入`); Ctrl-C exits 130.
 //! `--help`: the usage on stdout. No service, an unknown one or an unknown option: the usage on
 //! stderr, exit code 2.
 use anyhow::Result;
-use omniplay::disney_auth;
+use omniplay::{disney_auth, disney_login_browser};
 
 /// Services that have a login.
 const SERVICES: &[&str] = &["netflix", "disney"];
@@ -17,7 +19,8 @@ const USAGE_EXIT: i32 = 2;
 pub fn run(args: &[String]) -> Result<()> {
     match args {
         [s] if s == "netflix" => omniplay::netflix::login(),
-        [s] if s == "disney" => disney(disney_auth::login()),
+        [s] if s == "disney" => disney(disney_login_browser::login(None)),
+        [s, o, addr] if s == "disney" && o == "--cdp" => disney(disney_login_browser::login(Some(addr))),
         [s, o] if s == "disney" && o == "--from-browser" => disney(disney_auth::login_from_browser()),
         [h] if h == "--help" || h == "-h" => {
             println!("{}", usage());
@@ -37,7 +40,10 @@ pub fn run(args: &[String]) -> Result<()> {
 
 /// Usage line: the services, then the Disney+ option (REQ-DSN-033).
 fn usage() -> String {
-    format!("usage: omniplay login <service>; services: {}\n       omniplay login disney --from-browser  paste the web refreshToken value", SERVICES.join(", "))
+    format!(
+        "usage: omniplay login <service>; services: {}\n       omniplay login disney [--cdp <host:port>]  log in at a browser window (--cdp: use a Chrome that is already running)\n       omniplay login disney --from-browser  paste the web refreshToken value",
+        SERVICES.join(", ")
+    )
 }
 
 /// Disney+ result: the error on stderr, then exit with `exit_code`.
@@ -64,6 +70,8 @@ mod tests {
         let u = usage();
         assert!(u.starts_with("usage: omniplay login <service>; services: netflix, disney\n"));
         assert!(u.contains("omniplay login disney --from-browser"));
+        assert!(u.contains("omniplay login disney [--cdp <host:port>]"));
+        assert!(!u.contains("password"));
     }
 
     #[test]

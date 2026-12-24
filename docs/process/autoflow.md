@@ -106,6 +106,40 @@ git range-diff <舊 base>..<舊 head> <新 base>..<新 head>
 2. 前提合併到 main 後，作者把最新 `origin/main` 合併進來，再開 PR。開 PR 時和 main 沒有衝突。
 3. 前提 PR 還沒 PASS 時，不用它當基底。改的檔案不同時，直接從 `origin/main` 開工，後合併的一方解衝突。
 
+### 4.4 CI 優先（決定 191）
+
+使用者的原則：CI/CD 盡量在 GitHub Actions 跑。本機留給必須真的播放的測試。
+
+1. 測試結果的依據是 PR 的 CI（linux job 必過；改到 `src/platform/windows/` 或 `.github/workflows/` 時 windows job 也必過）。
+2. swe、design 在本機只做：
+   - `cargo check`、`cargo clippy`。
+   - 自己改的模組的單一測試（`cargo test <名稱>`，debug）。
+   - 要執行程式看畫面時，才做 debug build（`tools/headless.sh`）。
+   - 不在本機跑完整的 `cargo test --release` 與 release build。PR 內文不用貼 CI 的連結與結果（決定 191 補充）：審查者自己執行 `gh pr checks <PR>`，把輸出貼在判定裡。內文沒有 CI 連結不算 FAIL。
+3. review 引用 CI 結果，不在本機重跑。
+4. platform 合併：
+   - PR head 已含最新 main，且這個 head 的 CI 通過：直接合併。
+   - 否則在 `../wt/platform-merge` 把 main 合併進功能分支，只跑 `cargo check`，push 功能分支，等這個 head 的 CI 通過再合併。機械式衝突的解法也照這個流程。
+   - 只有改到播放、解碼、CDM 路徑的 PR（`src/engine*`、`src/cdm*`、`src/decode*`、`src/audio*`、`src/video*`、`src/testcontent.rs`）才在本機跑 regress。
+   - `tools/issue.py merge` 改成這個流程之前（TD-CI-MERGE-FLOW），照現在的工具做，但不另外跑工具以外的 build。
+5. 本機保留：
+   - 需要 Netflix 或 Disney+ 帳號、租約、license 的實測。
+   - 需要 CDM 的播放（Sintel 的 `test-play`、`test-audio`，regress 的這 2 項）。
+   - 要看畫面或聽聲音的檢查。
+6. rc 與正式版的執行檔：TD-CI-ARCH-BUILD 完成後，`tools/release.py` 從 tag commit 的 CI artifact 下載（做法同 #628），不在本機 build。完成前照現在的做法。
+7. CI 的限制（public repo）：
+   - workflow 不引用 `secrets.`，不用 `pull_request_target`，`permissions` 維持 `contents: read`。
+   - 不下載 CDM，不連任何串流服務，不放需要帳號的測試。
+   - log 與 artifact 不可以有 cookie、token、ESN、license 資料。
+8. `cargo fmt --check` 暫不加：現在有 5323 處格式差異，一次格式化會讓所有開著的分支衝突。等 lead 另定時機。
+
+### 4.5 合併加速（決定 192）
+
+1. 不用 GitHub auto-merge 與 branch protection（理由見決定 192）。
+2. 重審：review 後只多 1 個乾淨的合併 main commit 時不重審（#632 驗收 3）。其他情況先用 `tools/rereview.py`，只有作者改了自己的程式才開審查 tab。
+3. 分工：`platform` 管審查，`platform-merge` 管合併、push、pick、出版。只有 `platform-merge` push。PASS 後 platform prompt platform-merge「PR #N PASS，head <sha>」。
+4. 派工避開同檔：2 個 ready 項目改同一個主要檔案時不同時派，後一個依第 4.3 節從前一個的分支開工，或排到後面。
+
 ## 5. tab 的生命週期
 
 1. 審查 tab：判定送出後立刻關（platform）。

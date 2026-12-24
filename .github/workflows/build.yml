@@ -1,12 +1,16 @@
 # Linux: build, test, clippy, Python tool tests. Windows: build, test, Python tool tests.
-# The Windows job does not block a merge (decisions 153, 155).
+# The arch job builds the release binary in an Arch Linux container (decision 191).
+# The Windows and arch jobs do not block a merge (decisions 153, 155).
 # No secrets, no CDM download, no service requests, no tests that open a window.
 name: build
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'release/v*']
+    tags: ['v*']
   pull_request:
+  merge_group:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -55,6 +59,37 @@ jobs:
           done
           exit $rc
 
+  arch:
+    runs-on: ubuntu-latest
+    container: archlinux
+    steps:
+      - name: System packages (libav, ALSA, clang for bindgen, rustup)
+        run: |
+          pacman -Syu --noconfirm --needed base-devel git ffmpeg alsa-lib clang pkgconf rustup
+      - uses: actions/checkout@v4
+      - name: Let build.rs read the commit id (checkout owner differs in the container)
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: arch-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.lock') }}
+      - run: cargo build --release --locked --bins
+      - name: Library versions
+        run: pacman -Q ffmpeg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: omniplay-arch
+          path: target/release/omniplay
+          retention-days: 7
+          if-no-files-found: error
+
   windows:
     runs-on: windows-latest
     steps:
@@ -75,6 +110,33 @@ jobs:
         with:
           name: omniplay-windows
           path: target/release/omniplay.exe
+          retention-days: 7
+          if-no-files-found: error
+      - name: Zip package (omniplay-windows-zip)
+        shell: pwsh
+        run: |
+          $short = (git rev-parse --short=8 HEAD).Trim()
+          $stage = Join-Path $env:RUNNER_TEMP 'pkg'
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          Copy-Item target/release/omniplay.exe $stage
+          Copy-Item assets/windows/README.txt $stage
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $zip = "dist/omniplay-windows-$short.zip"
+          Compress-Archive -Path "$stage/*" -DestinationPath $zip
+          # Unpack and check the packed exe reports this commit.
+          $chk = Join-Path $env:RUNNER_TEMP 'chk'
+          Expand-Archive $zip -DestinationPath $chk
+          Get-ChildItem $chk | Format-Table Name, Length
+          $names = (Get-ChildItem $chk | Sort-Object Name | ForEach-Object Name) -join ','
+          if ($names -ne 'omniplay.exe,README.txt') { throw "unexpected zip content: $names" }
+          $out = (& "$chk/omniplay.exe" --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0) { throw "--version exit code $LASTEXITCODE" }
+          Write-Host $out
+          if ($out -notmatch "\($short\)") { throw "commit mismatch: expected $short, got: $out" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: omniplay-windows-zip
+          path: dist/*.zip
           retention-days: 7
           if-no-files-found: error
       # After the upload, so a failed test still leaves the exe.

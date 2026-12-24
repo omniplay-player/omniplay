@@ -3355,3 +3355,70 @@ lead 重啟後的步驟（取代對話記憶）：
 5. 我的片單、搜尋：交錯後加「全部｜Netflix｜Disney+」篩選。服務名稱只用純文字。
 6. 模式存在 `settings.json`。拆開模式就是現在的畫面。
 7. 拆任務：sa 寫 REQ 後，pm 拆成 TD-PLAY-HISTORY（swe）與 UX-MERGED-*（design-N）。版號由 pm 定。
+
+**決定 189：Windows 線優先（2026-12-24，使用者要求加速 Windows 版）**
+
+使用者定的順序：Windows 線排在 0.20.0 的 UI 候補前面。交辦見 `wt/lead-build/win-priority-189.md`。
+1. 排序：pm 把 queue-home 與 queue-local 的 Windows 項目排在 UI 候補（UX-MERGED-* 等）前面。本機名額有空、home 名額滿時，不需要 Windows 實機的 Windows 項目（例如 `cargo check --target x86_64-pc-windows-msvc` 能驗的部分、文件）可以派本機。
+2. home 名額用滿（4 個）。#575、#576、#529 同時派。#576 第 3 項（`switch_audio`）和 #575 改同一段供給程式時，第 3 項等 #575 合併後做，其他 4 項先做。其他重疊依決定 186：後合併的一方解衝突。
+3. X1-WIN-PKG 不等 X1-windows-play。pm 現在寫內文並派工。
+4. 審查插隊：platform 先處理 Windows 的 PR（#595、#556），再處理其他 PR。
+5. home 的 Netflix 票：#590 合併後由 coordinator 依決定 184 直接發，不經 lead。合併前 lead 收到申請就發，不排隊。試播失敗要重試時：前一張票沒有送出 license 請求，或 license 已確認釋放，就直接 revoke 再 grant，不重新申請。
+6. 驗收時段：home 與 winni 的使用者 17:00～22:00 用電腦。需要開視窗的驗收排在這段時間以外。這段時間內只做不開視窗的工作（build、單元測試、log 分析）。
+7. Windows 缺口由 pm 補進 queue-home：自動更新、Disney+ 在 Windows 播放（先做可行性：路徑 B 與 REQ-XPL-025，需 lead）、安裝說明。
+8. PlayReady 公開測試片（Microsoft 公開測試 license 伺服器）屬於公開測試內容，走受保護管線（路徑 2），不碰服務帳號，在硬界線內，不需要租約。#575 要不要用它重現，由 win-lead 依決定 150 決定。
+
+**決定 190：Windows 版 Netflix 的音軌與字幕（2026-12-24，X1-WIN-NF-TRACKS 調查，PR #595）**
+
+1. 分 2 個修正任務，由 win-lead 寫 issue 內文、pm 登錄。
+   - X1-WIN-NF-AUDIO：調查文件的修法 A（接上音軌清單）加診斷 log（只印數量）。不改任何請求內容，先做。
+   - X1-WIN-NF-SUBS：修法 B1。前提是 X1-WIN-NF-AUDIO 合併，並且實機測過 4 項 profiles 的清單數量。2 個任務改同一段程式，依序做。
+2. 核准 B1：`WINDOWS_PROFILES` 加 `webvtt-lssdh-ios8`，變成 5 項。理由：
+   - 這是字幕格式的宣告，不是身分資訊。UA、ESN 字首、`browserName`、`drmType`、`drmVersion`、安全等級都不變。
+   - 本程式實際能解析、能畫 WebVTT。Linux 版的網頁用戶端已經宣告同一項。在 REQ-XPL-025 的範圍內。
+   - 這是決定 171 第 2 點說的「另外決定」。sa 改 REQ-XPL-034 的 profiles 清單與驗收 (6)、(7)。
+3. B1 的實機驗證（Netflix 租約，win-lead）：只送 1 次 license 請求。manifest 或 license 被拒時，不重試、不改其他項目，退回 4 項 profiles，Windows 版字幕判定「目前不支援」，回報 lead。B2（`imsc1.1` 加 TTML 解析）要 lead 另外決定。
+4. 不改 `showAllSubDubTracks`。
+5. PR #595 只有文件，照一般流程審查與合併，不等這 2 個任務。
+
+**決定 191：CI 優先（2026-12-24，使用者的原則，peer 轉達）**
+
+CI/CD 盡量在 GitHub Actions 跑（public repo 免費）。本機留給必須真的播放的測試，以降低本機負載（長期 load 約 13）與 target 的磁碟用量。規則寫在 `docs/process/autoflow.md` 第 4.4 節。要點：
+1. 測試結果看 PR 的 CI。swe、design 本機只做 `cargo check`、clippy、單一測試、必要的 debug build。review 引用 CI，不重跑。
+2. platform 合併：head 含最新 main 且 CI 通過就合併；否則合併 main、`cargo check`、push 功能分支、等 CI。regress 只在改到播放、解碼、CDM 路徑時本機跑。
+3. 本機保留：帳號、租約、license 的實測；需要 CDM 的播放；看畫面、聽聲音的檢查。
+4. 不加 `cargo fmt --check`（5323 處差異，會讓所有分支衝突），時機另定。
+5. 本機的 Linux 是 CachyOS，Ubuntu runner 建的執行檔連結不同版本的 libav，不能直接在本機用。所以 rc 與 regress 要用的執行檔，要在 CI 用 Arch Linux 容器建（TD-CI-ARCH-BUILD）。做完前，rc 照舊在本機 build。
+6. pm 登錄的任務：TD-CI-MERGE-FLOW（`tools/issue.py merge` 改成 push 後等 CI）、TD-CI-ARCH-BUILD（linux job 加 Arch 容器的 release build 與 artifact）、TD-CI-RELEASE-LINUX（`tools/release.py rc`、`promote` 下載 CI artifact，前提 TD-CI-ARCH-BUILD 與 #628）、TD-CI-REGRESS-NOCDM（regress 中不需要 CDM 的項目搬到 CI，swe 先查哪些項目不需要 CDM）。TD-LINUX-PKG 照 `wt/lead-build/ci-pkg-191.md`。
+7. 硬界線不變：CI 不碰 cookie、token、ESN、license，不下載 CDM，不放需要帳號的測試。
+
+**決定 192：合併加速（2026-12-24，使用者問 platform 開 agent team 能否加速，peer 轉達）**
+
+審查已經平行（platform 同時審 9 個 PR），瓶頸在合併是序列的，而且每合併 1 個，其他 PR 要合併 main、重跑 CI、重審。platform 的 context 也接近滿。
+1. 不開 GitHub auto-merge 與 branch protection（目前）。理由：
+   - 主 tree 的 main 有其他角色還沒 push 的 commit（pm、sa、lead），由 platform 一起 push。GitHub 在伺服器端合併後，本機 main 會分岔。
+   - `issue.py merge` 還做目標任務放行（`next.md`）、關 issue、測試報告、通知，auto-merge 不會做。
+   - 不設「必須是最新 main」時，CI 測的是舊的合併結果，main 可能壞掉；設了又要每次手動更新分支，省不了時間。
+   - merge queue 要把 repo 移到 organization，這是使用者的決定，目前不提。
+2. 重審自動化：TD-CI-MERGE-FLOW（#632）驗收 3 讓「review 後只多 1 個乾淨的合併 main commit」不用重審；其他情況先用 `tools/rereview.py`，只有作者改了自己的程式才開審查 tab。platform 從現在起照這個做，不等工具合併。
+3. platform 拆成 2 個 session（coordinator 開 tab、改 AGENTS.md）：
+   - `platform`（審查）：收 PR 通知、開審查 tab、處理判定、FAIL 退回、重審比對。
+   - `platform-merge`（合併）：`issue.py merge`、push、pick、`release.py`、測試報告、清 worktree。只有它 push。
+   - 交接：platform 在 PASS 後 prompt platform-merge「PR #N PASS，head <sha>」。
+4. 派工避開同檔：pm 排佇列時，2 個 ready 項目改同一個主要檔案（例如 `src/browse_home.rs`、`src/browse.rs` 同一區）時，不同時派。後一個等前一個 PASS 後從它的分支開工（決定 186），或排到後面。
+
+**決定 193：repo 移到組織 omniplay-player，改用 merge queue（2026-12-24，使用者核准，peer 執行移轉）**
+
+取代決定 192 第 1 點（不開 auto-merge）。merge queue 用最新的 main 重測合併結果，解決了「CI 測的是舊的合併結果」的問題。
+1. 新位置 `omniplay-player/omniplay`（public），main `e6a5e406`。舊網址會轉址。本機主 tree、所有 worktree 與 `../wt/platform-merge` 的 origin 已改成新網址（lead，git config）。home 的 clone 由 win-lead 改。
+2. 順序：
+   a. TD-MERGE-GROUP（py）：`build.yml` 加 `merge_group:` 觸發。沒有這個觸發，merge queue 裡的必過 check 永遠不會跑。照現在的流程合併。
+   b. lead 設 main 的 ruleset：必過 check `linux`；開 merge queue（合併方式 merge commit）；bypass 只有 Repository admin 角色（platform-merge 用的帳號），讓各角色在主 tree commit 的 `docs/`、`tasks/`、`handoff/` 照舊由 platform-merge 直接 push。`windows` 不設必過（ruleset 不能依路徑決定，改 Windows 程式時 platform 照 autoflow 4.4 人工確認）。
+   c. TD-MERGE-QUEUE（py）：`tools/issue.py merge` 改成 `gh pr merge --merge --auto` 送進佇列；合併事件後做關 issue、測試報告、通知、清 worktree。主 tree 用 `git pull --ff-only` 同步；本機 main 有未 push 的 commit 時先 push（bypass）再同步，push 被拒時 `git pull --rebase`（只重排還沒 push 的本機 commit）再 push。
+3. #639（TD-CI-MERGE-FLOW）的 `--update`、tree 比對被 merge queue 取代。#639 不合併，關閉 PR；有用的部分（CI 對到 head SHA 的判斷、regress 提示）併進 TD-MERGE-QUEUE。
+4. TD-ORG-PATHS（py）：tools 與文件裡的 `wusung/omniplay` 改成新路徑（範圍見 `wt/lead-build/slot-fill-2.md`）。舊網址轉址期間不急，但要在 TD-MERGE-QUEUE 之前合併。
+5. 合併從現在起恢復（照現在的流程），ruleset 設好前不變。
+
+**決定 191 補充（2026-12-24）：PR 內文不用貼 CI 連結**
+
+#651、#664 都因為「PR 內文缺 CI 連結」被判 FAIL，程式沒有問題，多跑 1 輪退回與重審。CI 結果在 PR 上本來就看得到。改成：審查者自己執行 `gh pr checks <PR>`，把輸出貼在判定裡，內文沒有 CI 連結不算 FAIL（autoflow 第 4.4 節第 2 點）。已開的 issue 驗收若寫了「PR 內文貼 CI」，照這條處理，不用改 issue。

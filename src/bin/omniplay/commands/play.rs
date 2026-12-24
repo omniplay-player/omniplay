@@ -227,9 +227,9 @@ fn run_netflix(id: u64, opacity: u8) -> Result<()> {
     eprintln!("handshake ok");
     exit_if_interrupted();
     let since = Instant::now();
-    let (source, title, ids) = netflix::open_title(msl.clone(), id).map_err(|e| user_error(e.detail, e.message))?;
+    let (source, title, ids, intro, recap) = netflix::open_title(msl.clone(), id).map_err(|e| user_error(e.detail, e.message))?;
     exit_if_interrupted();
-    let cfg = ui_config(&title, audio_names(&source), opacity);
+    let cfg = ui::Config { intro, recap, ..ui_config(&title, audio_names(&source), opacity) };
     // No catalog here: no bookmark (start at 0), no track id or request id (B4-WIRE).
     let new_report = move |msl: Arc<Msl>, ids| PlayReport::new(Link::netflix(msl, ids, ui_version.clone()), Title { video_id: id, ..Title::default() });
     let report = new_report(msl.clone(), ids);
@@ -239,11 +239,11 @@ fn run_netflix(id: u64, opacity: u8) -> Result<()> {
     let restart: Restart = Arc::new(move |cancelled| {
         // The old engine is finished: its `stop` goes out before the new `start`.
         events::wait_sent();
-        let (source, title, ids) = netflix::open_title(msl.clone(), id).map_err(|e| user_error(e.detail, e.message).to_string())?;
+        let (source, title, ids, intro, recap) = netflix::open_title(msl.clone(), id).map_err(|e| user_error(e.detail, e.message).to_string())?;
         if cancelled.load(Ordering::SeqCst) {
             return Err("cancelled".into());
         }
-        let cfg = ui_config(&title, audio_names(&source), opacity);
+        let cfg = ui::Config { intro, recap, ..ui_config(&title, audio_names(&source), opacity) };
         start(source, cfg, new_report(msl.clone(), ids), &cur).map_err(|e| e.to_string())
     });
     play(title.movie_id, source, cfg, report, since, restart, current)
@@ -379,6 +379,8 @@ pub fn ui_config(title: &nfsource::NfTitle, audio: Vec<String>, opacity: u8) -> 
         test_content: false,
         exit_on_error: false,
         episodes: None,
+        intro: None,
+        recap: None,
     }
 }
 
@@ -393,7 +395,7 @@ pub fn fake_config(title: String, audio: Vec<String>, opacity: u8) -> ui::Config
             Vec::new()
         }
     };
-    ui::Config { title, bar_title: ui::BarTitle::movie("Sintel"), subs: Vec::new(), subs_later: Some(Box::new(list)), sub_lang: env_sub_lang(), audio, sub_bg_opacity: opacity, test_content: true, exit_on_error: false, episodes: None }
+    ui::Config { title, bar_title: ui::BarTitle::movie("Sintel"), subs: Vec::new(), subs_later: Some(Box::new(list)), sub_lang: env_sub_lang(), audio, sub_bg_opacity: opacity, test_content: true, exit_on_error: false, episodes: None, intro: None, recap: None }
 }
 
 /// Log the detail, return the Chinese message for the user.

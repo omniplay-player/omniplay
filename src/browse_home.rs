@@ -219,6 +219,8 @@ pub fn bar_layout(items: &[Nav], room: f32) -> BarLayout {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BbButton {
     Play,
+    /// 提醒我 (UX-REMIND, REQ-UX-082): only on a title that is not out yet, left of 更多資訊.
+    Remind,
     Info,
 }
 
@@ -226,6 +228,7 @@ impl BbButton {
     pub fn name(self) -> &'static str {
         match self {
             BbButton::Play => "play",
+            BbButton::Remind => "remind",
             BbButton::Info => "info",
         }
     }
@@ -236,6 +239,8 @@ impl BbButton {
 pub enum Focus {
     Nav(Nav),
     Billboard(BbButton),
+    /// An item of the service switch of the page (UX-NAV-SVC-SWITCH, `browse_switch`).
+    Switch(ServiceId),
 }
 
 /// The billboard and the focus above the rows (part of `HomeState`).
@@ -257,6 +262,9 @@ pub struct Head {
     /// the page, `DetailsState::direct`) have what a play needs. The `&str` is the entry for the
     /// log (`billboard` or `card`).
     pub play_pending: Option<(TitleKey, &'static str)>,
+    /// The services whose `Source::remind_supported` is true: the billboard of a title that is
+    /// not out yet has the 提醒我 button (UX-REMIND).
+    pub remind: BTreeSet<ServiceId>,
 }
 
 impl Head {
@@ -266,12 +274,14 @@ impl Head {
     }
 
     /// The buttons of the billboard on the page: 更多資訊 only when the title is not playable
-    /// (`Billboard::playable`, DEF-BILLBOARD-UNAVAILABLE).
-    pub fn buttons(&self) -> &'static [BbButton] {
+    /// (`Billboard::playable`, DEF-BILLBOARD-UNAVAILABLE), with 提醒我 on its left when the
+    /// service has reminders (UX-REMIND, REQ-UX-001).
+    pub fn buttons(&self) -> Vec<BbButton> {
         match self.shown() {
-            Some((_, b)) if b.playable == Some(false) => &[BbButton::Info],
-            Some(_) => &[BbButton::Play, BbButton::Info],
-            None => &[],
+            Some((s, b)) if b.playable == Some(false) && self.remind.contains(&s) => vec![BbButton::Remind, BbButton::Info],
+            Some((_, b)) if b.playable == Some(false) => vec![BbButton::Info],
+            Some(_) => vec![BbButton::Play, BbButton::Info],
+            None => Vec::new(),
         }
     }
 }
@@ -347,19 +357,47 @@ impl Model {
         // The bar of an expired section (UX-RELOGIN-VISIBLE): Up from the first row of the
         // section goes to its button; from the button Down goes back, Up goes on above.
         if let Some(s) = self.home.head.bar {
+            // A section without rows (expired, no cache) has the bar as its only line: the focus
+            // stays on the last row of the section above, and Up goes back to it.
+            let alone = self.rows_of(s).is_empty();
             match dir {
-                Dir::Down => {
+                Dir::Down if !alone => {
                     self.home.head.bar = None;
                     self.ensure_visible();
                     self.log(now, format!("focus bar-relogin={} off", s.name()));
                     return true;
                 }
-                Dir::Left | Dir::Right => return true,
+                Dir::Up if alone => {
+                    self.home.head.bar = None;
+                    self.ensure_visible();
+                    self.log(now, format!("focus bar-relogin={} off", s.name()));
+                    return true;
+                }
                 Dir::Up => {
                     self.home.head.bar = None;
                     return false;
                 }
+                _ => return true,
             }
+        }
+        // Down from the last row of a section to the bar of the next section when it has no
+        // rows (expired, no cache): else the bar is below the last row and the keys never reach
+        // it (UX-RELOGIN-VISIBLE, qa (a)).
+        if dir == Dir::Down
+            && self.home.head.focus.is_none()
+            && let Some(rs) = self.home.rows.get(self.home.focus)
+            && self.rows_of(rs.service).end == self.home.focus + 1
+            && let Some(i) = self.home.sections.iter().position(|x| x.service == rs.service)
+            && let Some(next) = self.home.sections.get(i + 1)
+            && next.expired.is_some()
+            && self.rows_of(next.service).is_empty()
+        {
+            let s = next.service;
+            self.home.head.bar = Some(s);
+            // The bar is the last line of the page: scroll to the end.
+            self.scroll_to(f32::MAX);
+            self.log(now, format!("focus bar-relogin={}", s.name()));
+            return true;
         }
         if dir == Dir::Up
             && self.home.head.focus.is_none()
@@ -379,8 +417,10 @@ impl Model {
         let bb = !buttons.is_empty();
         let first = |bb: bool| if bb { Some(Focus::Billboard(buttons[0])) } else { None };
         let bar = self.bar_layout().shown;
+        // The service switch of the page, between the top bar and the billboard.
+        let switch = self.switch_selected().map(Focus::Switch);
         let next = match (self.home.head.focus, dir) {
-            (None, Dir::Up) if self.home.focus == self.first_row() => first(bb).or(Some(Focus::Nav(bar[0]))),
+            (None, Dir::Up) if self.home.focus == self.first_row() => first(bb).or(switch).or(Some(Focus::Nav(bar[0]))),
             (None, _) => return false,
             (Some(Focus::Nav(n)), Dir::Left | Dir::Right) => {
                 // An item that went into the menu (the window got narrower): from 瀏覽.
@@ -389,10 +429,13 @@ impl Model {
                 Some(Focus::Nav(bar[i]))
             }
             (Some(Focus::Nav(n)), Dir::Up) => Some(Focus::Nav(n)),
-            (Some(Focus::Nav(_)), Dir::Down) => first(bb),
+            (Some(Focus::Nav(_)), Dir::Down) => switch.or(first(bb)),
+            (Some(Focus::Switch(s)), Dir::Left | Dir::Right) => self.switch_neighbour(s, dir).map(Focus::Switch).or(switch),
+            (Some(Focus::Switch(_)), Dir::Up) => Some(Focus::Nav(bar[0])),
+            (Some(Focus::Switch(_)), Dir::Down) => first(bb),
             (Some(Focus::Billboard(_)), Dir::Left) => first(bb),
             (Some(Focus::Billboard(_)), Dir::Right) => buttons.last().map(|b| Focus::Billboard(*b)),
-            (Some(Focus::Billboard(_)), Dir::Up) => Some(Focus::Nav(bar[0])),
+            (Some(Focus::Billboard(_)), Dir::Up) => switch.or(Some(Focus::Nav(bar[0]))),
             (Some(Focus::Billboard(_)), Dir::Down) => None,
         };
         self.home.head.focus = next;
@@ -405,6 +448,7 @@ impl Model {
         match next {
             Some(Focus::Nav(n)) => self.log(now, format!("focus bar={}", n.name())),
             Some(Focus::Billboard(b)) => self.log(now, format!("focus billboard={}", b.name())),
+            Some(Focus::Switch(s)) => self.log(now, format!("focus switch={}", s.name())),
             None => self.log_focus(now),
         }
         true
@@ -416,6 +460,10 @@ impl Model {
         let Some((service, item)) = self.home.head.shown().map(|(s, bb)| (s, bb.item.clone())) else { return };
         if !self.home.head.buttons().contains(&b) {
             return;
+        }
+        if b == BbButton::Remind {
+            // No id in the log line (UX-REMIND).
+            return self.remind_press(service, &item, "billboard", now);
         }
         self.log(now, format!("billboard {} id={}", b.name(), item.id));
         self.open_then_play(service, item, b == BbButton::Play, "billboard", now);
@@ -440,6 +488,7 @@ impl Model {
         self.log(now, format!("card {} id={}", b.name(), item.id));
         match b {
             CardHit::MyList => self.list_press(service, &item, "card", now),
+            CardHit::Thumb => self.thumb_press(service, &item, "card", now),
             CardHit::Play | CardHit::Picture => self.open_then_play(service, item, true, "card", now),
             CardHit::Info | CardHit::Open => self.open_then_play(service, item, false, "card", now),
         }
@@ -827,7 +876,7 @@ pub fn draw_bar(ui: &mut egui::Ui, r: Rect, v: &BarView) -> (Option<BarHit>, Vec
 
 /// The billboard in `r` (REQ-UX-001). `tex`: the backdrop texture when it is ready. Returns the
 /// button clicked.
-pub fn draw_billboard(ui: &mut egui::Ui, clip: Rect, r: Rect, b: &Billboard, tex: Option<egui::TextureId>, focus: Option<BbButton>) -> Option<BbButton> {
+pub fn draw_billboard(ui: &mut egui::Ui, clip: Rect, r: Rect, b: &Billboard, tex: Option<egui::TextureId>, focus: Option<BbButton>, remind: Option<crate::browse_remind::RemindButton>) -> Option<BbButton> {
     let p = ui.painter_at(clip.intersect(r));
     match tex {
         Some(tex) => {
@@ -874,8 +923,13 @@ pub fn draw_billboard(ui: &mut egui::Ui, clip: Rect, r: Rect, b: &Billboard, tex
     let by = r.bottom() - 64.0;
     let mut hit = None;
     let mut x = left;
-    let buttons: &[(BbButton, &str, f32)] = if b.playable == Some(false) { &[(BbButton::Info, "更多資訊", 140.0)] } else { &[(BbButton::Play, "播放", 120.0), (BbButton::Info, "更多資訊", 140.0)] };
-    for &(btn, label, w) in buttons {
+    let info = (BbButton::Info, "更多資訊", 140.0);
+    let buttons: Vec<(BbButton, &str, f32)> = match (b.playable == Some(false), remind) {
+        (true, Some(rb)) => vec![(BbButton::Remind, rb.label(), 140.0), info],
+        (true, None) => vec![info],
+        (false, _) => vec![(BbButton::Play, "播放", 120.0), info],
+    };
+    for (btn, label, w) in buttons {
         let br = Rect::from_min_size(Pos2::new(x, by), Vec2::new(w, 40.0));
         if ui.put(br, egui::Button::new(egui::RichText::new(label).size(FONT_BILLBOARD_BUTTON))).clicked() {
             hit = Some(btn);
@@ -924,6 +978,105 @@ pub fn draw_rank(p: &egui::Painter, tile: Rect, n: usize) {
     let r = Rect::from_min_size(tile.min + Vec2::new(6.0, 6.0), g.size() + Vec2::new(16.0, 4.0));
     p.rect_filled(r, RADIUS_RANK, RANK_BG);
     p.galley(r.center() - g.size() / 2.0, g, Color32::WHITE);
+}
+
+// ---------------------------------------------------------------------------------------------
+// 讚 (UX-RATING-NF, REQ-UX-008)
+
+/// Text of the 讚 button while the title is not rated, and the text drawn in it.
+pub const THUMB_UP_TEXT: &str = "讚";
+/// Text of the 讚 button while the title is rated 讚.
+pub const THUMB_DONE_TEXT: &str = "已按讚";
+
+/// 讚 state of the browse window (`Model::thumbs`).
+#[derive(Default)]
+pub struct Thumbs {
+    /// The services whose `Source::thumb_supported` is true (set at the start).
+    pub supported: BTreeSet<ServiceId>,
+    /// Changes sent and not answered yet, with the time of the press.
+    pub busy: HashMap<TitleKey, Instant>,
+    /// Whether a title is rated 讚, as the last `DetailModal` or the last answer said. A title
+    /// that is not here is not rated.
+    pub up: HashMap<TitleKey, bool>,
+}
+
+/// The state of the 讚 button of a title.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ThumbButton {
+    pub up: bool,
+    /// A change was sent: the button waits for the reply.
+    pub busy: bool,
+}
+
+impl ThumbButton {
+    /// The text of the button: 已按讚 while rated, else 讚.
+    pub fn label(self) -> &'static str {
+        if self.up { THUMB_DONE_TEXT } else { THUMB_UP_TEXT }
+    }
+}
+
+impl Model {
+    /// The 讚 button of `key`. None: the service has no rating (no button).
+    pub fn thumb_button(&self, key: &TitleKey) -> Option<ThumbButton> {
+        if !self.thumbs.supported.contains(&key.service) {
+            return None;
+        }
+        Some(ThumbButton { up: self.thumbs.up.get(key).copied().unwrap_or(false), busy: self.thumbs.busy.contains_key(key) })
+    }
+
+    /// Keep the rating a `DetailModal` or a card read (`rating`: `thumbRating`). Not while a change
+    /// of the title is in flight (its answer sets it). None: nothing.
+    pub(crate) fn thumb_seen(&mut self, key: &TitleKey, up: Option<bool>) {
+        if let Some(up) = up.filter(|_| !self.thumbs.busy.contains_key(key)) {
+            self.thumbs.up.insert(key.clone(), up);
+        }
+    }
+
+    /// A press of the 讚 button of `item` (`via`: `details` or `card`): rate it 讚, or take the
+    /// rating back when it is rated. One request; none while one for the title is in flight.
+    pub fn thumb_press(&mut self, service: ServiceId, item: &TitleRef, via: &str, now: Instant) {
+        let key = TitleKey::new(service, item.id.clone());
+        let Some(b) = self.thumb_button(&key) else {
+            self.log(now, format!("thumb press id={} via={via}: no rating", item.id));
+            return;
+        };
+        if b.busy {
+            self.log(now, format!("thumb press id={} via={via}: busy", item.id));
+            return;
+        }
+        let up = !b.up;
+        self.thumbs.busy.insert(key, now);
+        self.log(now, format!("thumb send id={} up={up} via={via}", item.id));
+        self.send(Job::Thumb { service, item: item.clone(), up }, false);
+    }
+
+    /// The 讚 button of the details page pressed (click).
+    pub(crate) fn details_thumb_press(&mut self, now: Instant) {
+        let Some((service, item)) = self.details.as_ref().map(|d| (d.key.service, d.item.clone())) else { return };
+        self.thumb_press(service, &item, "details", now);
+    }
+
+    /// The reply of a `Job::Thumb`: on success the button shows what the answer says, else one
+    /// line of error at the bottom and the button as before.
+    pub(crate) fn thumb_done(&mut self, service: ServiceId, item: TitleRef, up: bool, r: Res<bool>, now: Instant) {
+        let key = TitleKey::new(service, item.id.clone());
+        let ms = self.thumbs.busy.remove(&key).map_or(0, |t| now.saturating_duration_since(t).as_millis());
+        match r {
+            Ok(is_up) => {
+                self.log(now, format!("thumb done id={} up={up} rated={is_up} ms={ms}", item.id));
+                self.thumbs.up.insert(key, is_up);
+            }
+            Err(e) => {
+                self.log(now, format!("error thumb id={} up={up} ms={ms} ({e})", item.id));
+                if matches!(e, CatalogError::NotLoggedIn(_)) {
+                    self.mark_expired(service, "thumb", now);
+                    self.notice = Some(("讚沒有更新：登入已失效".to_string(), now));
+                } else {
+                    self.notice = Some((format!("讚沒有更新：{e}"), now));
+                }
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1026,9 +1179,7 @@ impl Model {
         match r {
             Ok(in_list) => {
                 self.log(now, format!("list done id={} add={add} in_list={in_list} ms={ms}", item.id));
-                for tab in [None, Some(NavPage::My)] {
-                    self.with_tab(tab, |m| m.list_rows(tab, service, &item, in_list, now));
-                }
+                self.list_answer_rows(service, &item, in_list, now);
             }
             Err(e) => {
                 self.log(now, format!("error list id={} add={add} ms={ms} ({e})", item.id));
@@ -1040,6 +1191,13 @@ impl Model {
                     self.notice = Some((format!("我的清單沒有更新：{e}"), now));
                 }
             }
+        }
+    }
+
+    /// `list_rows` for the home and the 我的清單 page (the answer of a list change).
+    pub(crate) fn list_answer_rows(&mut self, service: ServiceId, item: &TitleRef, in_list: bool, now: Instant) {
+        for tab in [None, Some(NavPage::My)] {
+            self.with_tab(tab, |m| m.list_rows(tab, service, item, in_list, now));
         }
     }
 
@@ -1156,6 +1314,53 @@ pub fn progress_rect(tile: Rect) -> Rect {
     Rect::from_min_size(Pos2::new(tile.center().x - w / 2.0, tile.bottom() - PROGRESS_BOTTOM - PROGRESS_H), Vec2::new(w, PROGRESS_H))
 }
 
+/// What a home card shows for its title (UX-CARD-ART, REQ-UX-063).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CardTitle {
+    /// Nothing: the picture has the title on it (Netflix, lead decision 176 point 4).
+    None,
+    /// The title's own logo over the bottom of the picture.
+    Logo,
+    /// The title as text in the interface font: no logo (or no picture at all).
+    Text,
+}
+
+impl CardTitle {
+    pub fn name(self) -> &'static str {
+        match self {
+            CardTitle::None => "none",
+            CardTitle::Logo => "logo",
+            CardTitle::Text => "text",
+        }
+    }
+}
+
+/// The title of a card (REQ-UX-063): Netflix with a picture shows none, any other service shows
+/// the logo over the picture, and the text where there is no logo. A card without a picture
+/// shows its logo or its text on the grey box. Never both a logo and text.
+pub fn card_title(service: ServiceId, has_picture: bool, has_logo: bool) -> CardTitle {
+    match (service == ServiceId::Netflix && has_picture, has_logo) {
+        (true, _) => CardTitle::None,
+        (false, true) => CardTitle::Logo,
+        (false, false) => CardTitle::Text,
+    }
+}
+
+/// Where the title logo of a card goes: over the bottom of picture `card`, left aligned, at most
+/// `LOGO_W` of the card wide and `LOGO_H` of it high, the aspect ratio `w:h` of the picture
+/// kept (nothing cropped). `above`: the bottom of the space is this y (the top of the progress
+/// bar); None: `LOGO_PAD` of the card height from the bottom.
+pub const LOGO_W: f32 = 0.6;
+pub const LOGO_H: f32 = 0.3;
+pub const LOGO_PAD: f32 = 0.06;
+pub fn logo_rect(card: Rect, w: f32, h: f32, above: Option<f32>) -> Rect {
+    let pad = card.height() * LOGO_PAD;
+    let bottom = above.map_or(card.bottom() - pad, |y| y - pad / 2.0);
+    let k = (card.width() * LOGO_W / w.max(1.0)).min(card.height() * LOGO_H / h.max(1.0));
+    let size = Vec2::new(w * k, h * k);
+    Rect::from_min_size(Pos2::new(card.left() + pad, bottom - size.y), size)
+}
+
 /// The progress bar `r` with `f` (0 to 1) watched: grey track, white watched part, square ends.
 pub fn draw_progress(p: &egui::Painter, r: Rect, f: f32) {
     p.rect_filled(r, 0.0, TRACK);
@@ -1173,6 +1378,8 @@ pub fn rounded_image(p: &egui::Painter, tex: egui::TextureId, r: Rect, radius: i
 pub enum CardHit {
     Play,
     MyList,
+    /// 讚 (UX-RATING-NF).
+    Thumb,
     Info,
     /// A click on the card outside the buttons and the picture: as a click on the tile (the
     /// details page).
@@ -1186,6 +1393,7 @@ impl CardHit {
         match self {
             CardHit::Play => "play",
             CardHit::MyList => "mylist",
+            CardHit::Thumb => "thumb",
             CardHit::Info => "info",
             CardHit::Open => "open",
             CardHit::Picture => "picture",
@@ -1306,6 +1514,8 @@ pub struct CardView {
     pub progress: Option<(f32, String)>,
     /// The 我的清單 button (UX-MYLIST). None: the service has no my list, no button.
     pub list: Option<ListButton>,
+    /// The 讚 button (UX-RATING-NF). None: the service has no rating, no button.
+    pub thumb: Option<ThumbButton>,
     /// The button with the keyboard focus (`Tab`, REQ-UX-051).
     pub focus: Option<CardHit>,
 }
@@ -1318,8 +1528,17 @@ impl CardView {
 }
 
 /// The buttons of the open card, in `Tab` order: 我的清單 only with `list` (UX-MYLIST).
-pub fn card_buttons(list: bool) -> Vec<CardHit> {
-    if list { vec![CardHit::Play, CardHit::MyList, CardHit::Info] } else { vec![CardHit::Play, CardHit::Info] }
+/// 讚 only with `thumb` (UX-RATING-NF), after 我的清單.
+pub fn card_buttons(list: bool, thumb: bool) -> Vec<CardHit> {
+    let mut v = vec![CardHit::Play];
+    if list {
+        v.push(CardHit::MyList);
+    }
+    if thumb {
+        v.push(CardHit::Thumb);
+    }
+    v.push(CardHit::Info);
+    v
 }
 
 /// `Tab` on the open card: the next button of `buttons` after `focus` (`back`: the one before),
@@ -1399,6 +1618,9 @@ pub struct CardMeta {
     /// The title has a quality mark ("高畫質").
     pub hd: bool,
     pub genres: Vec<String>,
+    /// The title is rated 讚 (`DetailModal::thumb_rating`). None: not read (the service has no
+    /// rating, or the answer has none).
+    pub thumb: Option<bool>,
 }
 
 impl CardMeta {
@@ -1411,6 +1633,7 @@ impl CardMeta {
             runtime_s: d.runtime_s,
             hd: d.extra.quality.is_some(),
             genres: d.extra.genres.clone(),
+            thumb: None,
         }
     }
 
@@ -1424,7 +1647,7 @@ impl CardMeta {
             Some("Movie") => Kind::Movie,
             _ => Kind::Unknown,
         };
-        CardMeta { kind, maturity: f.maturity, seasons: f.kind_text, runtime_s: f.runtime_s, hd: f.quality.is_some(), genres: m.traits.clone() }
+        CardMeta { kind, maturity: f.maturity, seasons: f.kind_text, runtime_s: f.runtime_s, hd: f.quality.is_some(), genres: m.traits.clone(), thumb: m.thumb_rating.as_deref().map(|r| r == crate::catalog::THUMB_UP) }
     }
 }
 
@@ -1545,11 +1768,11 @@ pub fn card_line_tops(pic_bottom: f32, episode_line: bool) -> (f32, f32, f32) {
 /// The buttons of the full card `whole` whose picture ends at `pic_bottom` (REQ-STY-005): play
 /// (34) then 我的清單 (38) from the left, `CARD_BTN_GAP` apart, centred on one line; 更多資訊 (38)
 /// at the right end.
-pub fn card_button_rects(whole: Rect, pic_bottom: f32, list: bool) -> Vec<(CardHit, Rect)> {
+pub fn card_button_rects(whole: Rect, pic_bottom: f32, list: bool, thumb: bool) -> Vec<(CardHit, Rect)> {
     let top = pic_bottom + CARD_PAD;
     let cy = top + CARD_BTN / 2.0;
     let mut x = whole.left() + CARD_PAD;
-    card_buttons(list)
+    card_buttons(list, thumb)
         .into_iter()
         .map(|b| {
             let r = match b {
@@ -1573,10 +1796,14 @@ pub fn card_button_rects(whole: Rect, pic_bottom: f32, list: bool) -> Vec<(CardH
 /// `full`: None, a card that shrinks: only drawn, no click and no hover. `Some(false)`, the card
 /// grows: it takes the press and the release (the same id all along), but no hover look; the
 /// caller judges the click by the `t` of the frame it is released in (`card_live`).
-fn card_button(ui: &mut egui::Ui, r: Rect, hit: CardHit, id: egui::Id, list: Option<ListButton>, focused: bool, full: Option<bool>) -> bool {
+fn card_button(ui: &mut egui::Ui, r: Rect, hit: CardHit, id: egui::Id, (list, thumb): (Option<ListButton>, Option<ThumbButton>), focused: bool, full: Option<bool>) -> bool {
     let resp = full.is_some().then(|| ui.interact(r, id, Sense::click()));
     let full = full == Some(true);
     let resp = match (resp, list.filter(|_| hit == CardHit::MyList && full)) {
+        (Some(resp), Some(b)) => Some(resp.on_hover_text(b.label())),
+        (resp, _) => resp,
+    };
+    let resp = match (resp, thumb.filter(|_| hit == CardHit::Thumb && full)) {
         (Some(resp), Some(b)) => Some(resp.on_hover_text(b.label())),
         (resp, _) => resp,
     };
@@ -1594,7 +1821,11 @@ fn card_button(ui: &mut egui::Ui, r: Rect, hit: CardHit, id: egui::Id, list: Opt
         p.circle_stroke(c, rad - 1.0, Stroke::new(2.0, if hovered { Color32::WHITE } else { CARD_BTN_RING }));
         CARD_BTN_ICON
     };
-    let ink = if list.is_some_and(|b| b.busy) { CARD_BTN_RING } else { ink };
+    let busy = match hit {
+        CardHit::Thumb => thumb.is_some_and(|b| b.busy),
+        _ => list.is_some_and(|b| b.busy),
+    };
+    let ink = if busy { CARD_BTN_RING } else { ink };
     let s = Stroke::new(2.0, ink);
     // The icon in the button less its padding (38 − 2 × 8).
     let d = (CARD_BTN / 2.0 - CARD_BTN_PAD) * 0.7;
@@ -1606,6 +1837,15 @@ fn card_button(ui: &mut egui::Ui, r: Rect, hit: CardHit, id: egui::Id, list: Opt
         CardHit::MyList if list.is_some_and(|b| b.in_list) => {
             p.line_segment([Pos2::new(c.x - d, c.y), Pos2::new(c.x - d * 0.25, c.y + d * 0.7)], s);
             p.line_segment([Pos2::new(c.x - d * 0.25, c.y + d * 0.7), Pos2::new(c.x + d, c.y - d * 0.7)], s);
+        }
+        CardHit::Thumb => {
+            // 讚 as text in the ring; a filled disc under it once rated (UX-RATING-NF).
+            let up = thumb.is_some_and(|b| b.up);
+            if up {
+                p.circle_filled(c, rad - 3.0, CARD_BTN_ICON);
+            }
+            let color = if up { CARD_BTN_BG } else { ink };
+            p.text(c, egui::Align2::CENTER_CENTER, THUMB_UP_TEXT, FontId::proportional(d * 1.5), color);
         }
         CardHit::MyList => {
             p.line_segment([Pos2::new(c.x - d, c.y), Pos2::new(c.x + d, c.y)], s);
@@ -1670,8 +1910,8 @@ pub fn draw_card(ctx: &egui::Context, area: Rect, h: &Hover, v: &CardView, t: f3
         let mut body = ui.new_child(egui::UiBuilder::new().max_rect(frame));
         body.set_clip_rect(frame.intersect(area));
         body.multiply_opacity(alpha);
-        for (b, r) in card_button_rects(frame, pic.bottom(), v.list.is_some()) {
-            if card_button(&mut body, r, b, egui::Id::unique(("home-card-btn", b.name(), live)), v.list, full && v.focus == Some(b), live.then_some(full)) && full {
+        for (b, r) in card_button_rects(frame, pic.bottom(), v.list.is_some(), v.thumb.is_some()) {
+            if card_button(&mut body, r, b, egui::Id::unique(("home-card-btn", b.name(), live)), (v.list, v.thumb), full && v.focus == Some(b), live.then_some(full)) && full {
                 hit = Some(b);
             }
             if full {
@@ -1751,7 +1991,7 @@ mod tests {
         let tile = Rect::from_min_size(Pos2::new(282.0, 520.0), Vec2::new(234.0, 132.0));
         let (img, whole) = card_rects(tile, Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 900.0)), 132.0);
         let (pic, frame, _) = card_frame(tile, img, whole, 0.6);
-        let play = card_button_rects(frame, pic.bottom(), true)[0].1;
+        let play = card_button_rects(frame, pic.bottom(), true, false)[0].1;
         // The play button, where it lies over the tile on the left, and the gap between 2 tiles.
         for p in [play.center(), Pos2::new(frame.left() + 2.0, play.center().y), Pos2::new(tile.left() - 4.0, tile.center().y)] {
             assert!(frame.contains(p), "{p:?} in {frame:?}");
@@ -1766,7 +2006,7 @@ mod tests {
         // The full card: its buttons and body; outside it, the page.
         let (pic, full, _) = card_frame(tile, img, whole, 1.0);
         assert_eq!(full, whole);
-        for (_, r) in card_button_rects(whole, pic.bottom(), true) {
+        for (_, r) in card_button_rects(whole, pic.bottom(), true, false) {
             assert_eq!(card_click(r.center(), whole, true), CardClick::Card);
         }
         assert_eq!(card_click(pic.center(), whole, true), CardClick::Card);
@@ -1800,7 +2040,7 @@ mod tests {
 
     /// A hover on a tile at `tile`, the card opened at `open` (DEF-DIALOG-SPEED tests).
     fn hover_at(tile: Rect, open: Option<Instant>) -> Hover {
-        let item = crate::catalog::TitleRef { id: "1".into(), kind: Kind::Movie, title: String::new(), poster: None, runtime_s: None, bookmark_s: None };
+        let item = crate::catalog::TitleRef { id: "1".into(), kind: Kind::Movie, title: String::new(), poster: None, runtime_s: None, bookmark_s: None, logo: None };
         Hover { row: 0, col: 1, service: ServiceId::Netflix, item, cw: false, tile, since: Instant::now(), open, full: false }
     }
 
@@ -1939,7 +2179,7 @@ mod tests {
         let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
         let tile = Rect::from_min_size(Pos2::new(283.4, 486.0), Vec2::new(227.4, 127.9));
         let h = hover_at(tile, Some(Instant::now()));
-        let view = |facts: CardLine| CardView { tex: None, title: "t".into(), facts, episode: Some("第 1 季第 3 集：集名".into()), episode_pending: false, progress: Some((0.4, "27 分鐘/64 分鐘".into())), list: None, focus: None };
+        let view = |facts: CardLine| CardView { tex: None, title: "t".into(), facts, episode: Some("第 1 季第 3 集：集名".into()), episode_pending: false, progress: Some((0.4, "27 分鐘/64 分鐘".into())), list: None, thumb: None, focus: None };
         let draw = |v: &CardView| {
             let ctx = egui::Context::default();
             let mut got = None;
@@ -1985,7 +2225,7 @@ mod tests {
         let tile = Rect::from_min_size(Pos2::new(283.4, 486.0), Vec2::new(227.4, 127.9));
         let h = hover_at(tile, Some(Instant::now()));
         let draw = |facts: CardLine| {
-            let v = CardView { tex: None, title: "t".into(), facts, episode: None, episode_pending: false, progress: None, list: None, focus: None };
+            let v = CardView { tex: None, title: "t".into(), facts, episode: None, episode_pending: false, progress: None, list: None, thumb: None, focus: None };
             let ctx = egui::Context::default();
             let mut got = None;
             let mut out = None;
@@ -2026,10 +2266,10 @@ mod tests {
         let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
         let tile = Rect::from_min_size(Pos2::new(283.4, 486.0), Vec2::new(227.4, 127.9));
         let h = hover_at(tile, Some(Instant::now()));
-        let v = CardView { tex: None, title: "t".into(), facts: CardLine { kind: "電影".into(), ..Default::default() }, episode: None, episode_pending: false, progress: None, list: None, focus: None };
+        let v = CardView { tex: None, title: "t".into(), facts: CardLine { kind: "電影".into(), ..Default::default() }, episode: None, episode_pending: false, progress: None, list: None, thumb: None, focus: None };
         let (img, whole) = card_rects(tile, area, card_info_h(area.width()));
         let (pic, _, _) = card_frame(tile, img, whole, 0.9);
-        let buttons = card_button_rects(whole, img.bottom(), false);
+        let buttons = card_button_rects(whole, img.bottom(), false, false);
         let p = at(pic, &buttons);
         let button = |pressed| Event::PointerButton { pos: p, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
         let ctx = egui::Context::default();
@@ -2091,6 +2331,7 @@ mod tests {
             episode_pending,
             progress: Some((0.3, minutes_text(600, 3540))),
             list: None,
+            thumb: None,
             focus: None,
         };
         let y = |v: &CardView| card_line_tops(500.0, v.episode_line()).2;
@@ -2103,6 +2344,7 @@ mod tests {
     }
     use crate::browse::{run_job, Done, FakeSource, Source, FAKE_HOME_UX, PER_ROW};
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn fixtures() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/browse")
@@ -2120,8 +2362,11 @@ mod tests {
     }
 
     /// A copy of the fixture JSON files (no images) without `FAKE_HOME_UX`: the fake as on main.
+    /// A new folder on each call: tests run in parallel and two may ask for the same `name`.
     fn plain_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("browse-home-{name}-{}", std::process::id()));
+        static SEQ: AtomicUsize = AtomicUsize::new(0);
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("browse-home-{name}-{}-{seq}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         for e in std::fs::read_dir(fixtures()).unwrap() {
@@ -2504,6 +2749,54 @@ mod tests {
         assert_eq!(m.home.head.focus, Some(Focus::Nav(Nav::Home)), "no billboard to focus");
     }
 
+    /// REQ-UX-001 (UX-REMIND): a billboard title not out yet has 提醒我 left of 更多資訊 when the
+    /// service has reminders; a press sends one request and the text changes; no id in the log.
+    #[test]
+    fn billboard_remind_button() {
+        let f = variant("not_playable");
+        let (mut m, t) = ready(&f);
+        assert_eq!(m.home.head.buttons(), [BbButton::Info], "no reminders: 更多資訊 only");
+        assert!(m.billboard_remind().is_none());
+        m.home.head.remind.insert(ServiceId::Netflix);
+        m.reminders.supported.insert(ServiceId::Netflix);
+        assert_eq!(m.home.head.buttons(), [BbButton::Remind, BbButton::Info]);
+        assert_eq!(m.billboard_remind().unwrap().label(), crate::browse_remind::REMIND_ADD);
+        // `→` from the first button goes to 更多資訊; `Enter` on 提醒我 presses it.
+        assert!(m.head_key(Dir::Up, t));
+        assert_eq!(m.home.head.focus, Some(Focus::Billboard(BbButton::Remind)));
+        m.billboard_press(BbButton::Remind, t);
+        m.billboard_press(BbButton::Remind, t);
+        assert!(matches!(m.out.as_slice(), [(Job::Remind { add: true, .. }, _)]), "{:?}", m.out);
+        settle(&mut m, &f, t);
+        assert_eq!(m.billboard_remind().unwrap().label(), crate::browse_remind::REMIND_ON);
+        assert_eq!((m.page(), m.play.is_none(), m.details.is_none()), (PageKind::Home, true, true));
+        assert!(!m.logs.iter().any(|l| l.contains("remind") && l.contains("81005")), "{:?}", m.logs);
+        m.billboard_press(BbButton::Remind, t);
+        assert!(matches!(m.out.as_slice(), [(Job::Remind { add: false, .. }, _)]));
+        // A playable billboard has no 提醒我.
+        m.home.head.billboards.values_mut().for_each(|b| b.playable = None);
+        assert_eq!(m.home.head.buttons(), [BbButton::Play, BbButton::Info]);
+    }
+
+    /// REQ-UX-082 (UX-REMIND-BILLBOARD): the bell of the billboard starts as `inRemindMeList`
+    /// says; false or no field: 提醒我.
+    #[test]
+    fn billboard_remind_first_state() {
+        for (name, label) in [("not_playable_remind_on", crate::browse_remind::REMIND_ON), ("not_playable_remind_off", crate::browse_remind::REMIND_ADD), ("not_playable", crate::browse_remind::REMIND_ADD)] {
+            let f = variant(name);
+            let (mut m, t) = ready(&f);
+            m.home.head.remind.insert(ServiceId::Netflix);
+            m.reminders.supported.insert(ServiceId::Netflix);
+            assert_eq!(m.billboard_remind().unwrap().label(), label, "{name}");
+            if name == "not_playable_remind_on" {
+                // A press takes the reminder off.
+                m.billboard_press(BbButton::Remind, t);
+                m.billboard_press(BbButton::Remind, t);
+                assert!(matches!(m.out.as_slice(), [(Job::Remind { add: false, .. }, _)]), "{:?}", m.out);
+            }
+        }
+    }
+
     /// A title that is not out yet (`playable == Some(false)`): 更多資訊 only; the focus and
     /// `Enter` stay on it; no play request.
     #[test]
@@ -2594,7 +2887,7 @@ mod tests {
         let f = fake();
         let (mut m, t) = ready(&f);
         let show = f.home(5, 5).unwrap().rows.iter().flat_map(|r| r.items.clone()).find(|i| i.kind == Kind::Show).unwrap();
-        m.home.head.billboards.insert(ServiceId::Netflix, Billboard { item: show.clone(), synopsis: String::new(), backdrop: None, playable: None });
+        m.home.head.billboards.insert(ServiceId::Netflix, Billboard { item: show.clone(), synopsis: String::new(), backdrop: None, playable: None, in_remind_list: None });
         m.billboard_press(BbButton::Play, t);
         // Details first, then seasons and episodes: the play comes with the episodes.
         let mut seen_details_without_play = false;
@@ -2720,7 +3013,7 @@ mod tests {
     /// item without data is left out; without the details (being read, failed) the text of before.
     #[test]
     fn card_line_parts() {
-        let meta = |kind, maturity: Option<&str>, seasons: Option<&str>, runtime_s, genres: &[&str]| CardMeta { kind, maturity: maturity.map(str::to_string), seasons: seasons.map(str::to_string), runtime_s, hd: false, genres: genres.iter().map(|g| g.to_string()).collect() };
+        let meta = |kind, maturity: Option<&str>, seasons: Option<&str>, runtime_s, genres: &[&str]| CardMeta { kind, maturity: maturity.map(str::to_string), seasons: seasons.map(str::to_string), runtime_s, hd: false, genres: genres.iter().map(|g| g.to_string()).collect(), thumb: None };
         let line = |kind, runtime_s, m: Option<&CardMeta>| card_line_text(&card_line(ServiceId::Netflix, kind, runtime_s, m));
         // Full data: kind, rating, seasons on line 1; the genres on line 2.
         let show = meta(Kind::Show, Some("13+"), Some("2 季"), None, &["劇情", "冒險"]);
@@ -2750,7 +3043,7 @@ mod tests {
     /// UX-KIND-LABEL-NF: a Netflix show says "節目", a Netflix movie "電影", a Disney+ show "影集".
     #[test]
     fn kind_word_per_service() {
-        let show = CardMeta { kind: Kind::Show, maturity: None, seasons: Some("2 季".into()), runtime_s: None, hd: false, genres: vec![] };
+        let show = CardMeta { kind: Kind::Show, maturity: None, seasons: Some("2 季".into()), runtime_s: None, hd: false, genres: vec![], thumb: None };
         assert_eq!(card_line_text(&card_line(ServiceId::Netflix, Kind::Show, None, Some(&show))), "節目　2 季");
         assert_eq!(card_line_text(&card_line(ServiceId::Netflix, Kind::Movie, Some(5400), None)), "電影　1 小時 30 分鐘");
         assert_eq!(card_line_text(&card_line(ServiceId::Disney, Kind::Show, None, Some(&show))), "影集　2 季");
@@ -2796,13 +3089,70 @@ mod tests {
             let (_, whole) = card_rects(Rect::from_min_size(Pos2::new(l, 200.0), t), area, info);
             assert!((whole.left() - l).abs() < 1e-3);
             // Buttons: play 34, the others 38, 8 apart, one centre line.
-            let b = card_button_rects(whole, whole.top() + whole.width() * 9.0 / 16.0, true);
+            let b = card_button_rects(whole, whole.top() + whole.width() * 9.0 / 16.0, true, false);
             assert_eq!(b.iter().map(|(h, _)| *h).collect::<Vec<_>>(), [CardHit::Play, CardHit::MyList, CardHit::Info]);
             assert_eq!((b[0].1.width(), b[1].1.width(), b[2].1.width()), (34.0, 38.0, 38.0));
             assert!((b[1].1.left() - b[0].1.right() - 8.0).abs() < 1e-3);
             assert!((b[0].1.center().y - b[2].1.center().y).abs() < 1e-3);
             assert!(whole.contains_rect(b[2].1));
         }
+    }
+
+    // ---- 讚 (UX-RATING-NF) ----
+
+    /// REQ-UX-008: press 讚 on a card, the button says 已按讚 after the reply; press again, it says 讚.
+    /// One request each; a press while one is in flight sends nothing; the fake keeps the state
+    /// (its card read says so); a failed press leaves the button and shows one line.
+    #[test]
+    fn thumb_press_and_back() {
+        let f = fake();
+        let (mut m, t) = ready(&f);
+        assert!(f.thumb_supported());
+        m.thumbs.supported.insert(ServiceId::Netflix);
+        let item = not_listed(&m);
+        let key = TitleKey::new(ServiceId::Netflix, item.id.clone());
+        let b = m.thumb_button(&key).unwrap();
+        assert_eq!((b, b.label()), (ThumbButton { up: false, busy: false }, "讚"));
+        m.card_press(ServiceId::Netflix, item.clone(), CardHit::Thumb, t);
+        assert!(matches!(m.out.as_slice(), [(Job::Thumb { up: true, .. }, _)]), "{:?}", m.out);
+        assert!(m.thumb_button(&key).unwrap().busy);
+        m.thumb_press(ServiceId::Netflix, &item, "card", t);
+        assert_eq!(m.out.len(), 1);
+        assert!(logged(&m, &format!("thumb press id={} via=card: busy", item.id)));
+        settle(&mut m, &f, t);
+        let b = m.thumb_button(&key).unwrap();
+        assert_eq!((b, b.label()), (ThumbButton { up: true, busy: false }, "已按讚"));
+        assert!(logged(&m, &format!("thumb done id={} up=true rated=true", item.id)));
+        assert!(f.card_modal(&item.id).unwrap().unwrap().thumb_rating.as_deref() == Some("THUMBS_UP"));
+        m.card_press(ServiceId::Netflix, item.clone(), CardHit::Thumb, t);
+        assert!(matches!(m.out.as_slice(), [(Job::Thumb { up: false, .. }, _)]));
+        settle(&mut m, &f, t);
+        assert_eq!(m.thumb_button(&key).unwrap().label(), "讚");
+        // A failure: the button as before, one line.
+        let mut bad = fake();
+        bad.fail = vec![crate::browse::FakeFail { op: "thumb".into(), from: std::time::Duration::ZERO, to: std::time::Duration::from_secs(3600) }];
+        m.card_press(ServiceId::Netflix, item.clone(), CardHit::Thumb, t);
+        settle(&mut m, &bad, t);
+        assert_eq!(m.thumb_button(&key).unwrap(), ThumbButton { up: false, busy: false });
+        assert!(m.notice.as_ref().is_some_and(|(s, _)| s.starts_with("讚沒有更新")), "{:?}", m.notice);
+        // The rating a read says is kept, not while a change is in flight.
+        m.thumb_seen(&key, Some(true));
+        assert!(m.thumb_button(&key).unwrap().up);
+        m.thumbs.busy.insert(key.clone(), t);
+        m.thumb_seen(&key, Some(false));
+        assert!(m.thumb_button(&key).unwrap().up);
+    }
+
+    /// UX-RATING-NF: no 讚 button for a service without a rating (Disney+).
+    #[test]
+    fn thumb_not_for_disney() {
+        let ds = FakeSource::load_disney(&fixtures()).unwrap().unwrap();
+        assert!(!ds.thumb_supported());
+        assert_eq!(ds.set_thumb("1", true), Err(crate::catalog::CatalogError::Api(crate::service::THUMB_UNSUPPORTED.into())));
+        let m = Model::new(&[ServiceId::Disney], Instant::now());
+        assert!(m.thumb_button(&TitleKey::new(ServiceId::Disney, String::from("1"))).is_none());
+        assert_eq!(card_buttons(true, true), [CardHit::Play, CardHit::MyList, CardHit::Thumb, CardHit::Info]);
+        assert_eq!(card_buttons(false, false), [CardHit::Play, CardHit::Info]);
     }
 
     // ---- my list (UX-MYLIST) ----
@@ -2956,7 +3306,7 @@ mod tests {
         m.list_press(ServiceId::Netflix, &item, "card", t);
         assert!(m.out.is_empty());
         assert!(logged(&m, "no my list"));
-        assert_eq!(card_buttons(false), [CardHit::Play, CardHit::Info]);
+        assert_eq!(card_buttons(false, false), [CardHit::Play, CardHit::Info]);
         // The real catalogs: the default methods, no request.
         let site = crate::msl::Site {
             esn: String::new(),
@@ -2992,7 +3342,7 @@ mod tests {
     /// REQ-UX-051: `Tab` order of the card buttons, both ways, round.
     #[test]
     fn card_tab_order() {
-        let all = card_buttons(true);
+        let all = card_buttons(true, false);
         assert_eq!(all, [CardHit::Play, CardHit::MyList, CardHit::Info]);
         let mut f = None;
         let mut seen = Vec::new();
@@ -3003,8 +3353,39 @@ mod tests {
         assert_eq!(seen, [CardHit::Play, CardHit::MyList, CardHit::Info, CardHit::Play]);
         assert_eq!(card_tab(&all, None, true), Some(CardHit::Info));
         assert_eq!(card_tab(&all, Some(CardHit::Play), true), Some(CardHit::Info));
-        assert_eq!(card_tab(&card_buttons(false), Some(CardHit::Play), false), Some(CardHit::Info));
+        assert_eq!(card_tab(&card_buttons(false, false), Some(CardHit::Play), false), Some(CardHit::Info));
         assert_eq!(card_tab(&[], None, false), None);
     }
 
+    /// UX-CARD-ART (REQ-UX-063): Netflix with a picture shows no title on the card; the other
+    /// services show the logo, else the text; no picture: logo or text. Never a logo and text.
+    #[test]
+    fn card_title_rules() {
+        use CardTitle::{Logo, None as No, Text};
+        assert_eq!(card_title(ServiceId::Netflix, true, false), No);
+        assert_eq!(card_title(ServiceId::Netflix, true, true), No, "Netflix ignores a logo");
+        assert_eq!(card_title(ServiceId::Netflix, false, false), Text);
+        assert_eq!(card_title(ServiceId::Disney, true, true), Logo);
+        assert_eq!(card_title(ServiceId::Disney, true, false), Text);
+        assert_eq!(card_title(ServiceId::Disney, false, true), Logo);
+        assert_eq!(card_title(ServiceId::Disney, false, false), Text);
+    }
+
+    /// The logo keeps its aspect ratio, stays in the card, is left aligned in the lower part and
+    /// sits above the progress bar when there is one.
+    #[test]
+    fn logo_rect_in_card() {
+        let card = Rect::from_min_size(Pos2::new(100.0, 50.0), Vec2::new(320.0, 180.0));
+        for (w, h) in [(600.0, 160.0), (200.0, 200.0), (100.0, 400.0)] {
+            let r = logo_rect(card, w, h, None);
+            assert!(card.contains_rect(r), "{r:?}");
+            assert!(((r.width() / r.height()) / (w / h) - 1.0).abs() < 1e-4, "{r:?}");
+            assert!(r.width() <= card.width() * LOGO_W + 0.01 && r.height() <= card.height() * LOGO_H + 0.01);
+            assert!((card.bottom() - r.bottom() - card.height() * LOGO_PAD).abs() < 0.01);
+            assert!(r.left() < card.center().x);
+        }
+        let bar = progress_rect(card);
+        let r = logo_rect(card, 600.0, 160.0, Some(bar.top()));
+        assert!(r.bottom() < bar.top() && card.contains_rect(r), "{r:?} {bar:?}");
+    }
 }

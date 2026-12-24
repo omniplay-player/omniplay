@@ -4,22 +4,22 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 
 | 順序 | TaskID | 角色 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|
-| 0 | UX-MOCKUP-MERGED | py（design） | PR #609 已更新（design-282 已關 tab），交 platform | #608 | — |
-| 1 | UX-NAV-GENRE-R3 | swe | PR #585 已開（swe-269 已關 tab），交 platform。0.19.0 修正，合併後 pick | #545 | — |
-| 2 | UX-NAV-SVC-SWITCH | design | PR #583 已開（design-268 已關 tab），交 platform | #581 | — |
-| 3 | TD-AUTOFLOW-TOOLS | py | PR #590 已開（swe-270 已關 tab），交 platform | #582 | — |
+| 0 | UX-MOCKUP-MERGED | py（design） | Done（7f41ebe5） | #608 | — |
+| 1 | UX-NAV-GENRE-R3 | swe | Merged（ed96e02d），已 pick 043bc511，v0.19.0-rc.4 | #545 | — |
+| 2 | UX-NAV-SVC-SWITCH | design | Merged（e6a5e406） | #581 | — |
+| 3 | TD-AUTOFLOW-TOOLS | py | Merged（f5ce1736） | #582 | — |
 | 4 | TD-HOOK-RM-VAR-FIX | py | Merged（8cbf21a1） | #584 | — |
-| 5 | TD-NF-MANIFEST-LOG | swe | Merged（4ac3de72，PR #593） | #586 | — |
+| 5 | TD-NF-MANIFEST-LOG | swe | Merged（4ac3de72） | #586 | — |
 | 6 | UX-NAV-LANG | design | Merged（2188b27e） | #574 | — |
-| 7 | TD-DEV-PROFILE-SIZE | swe | PR #601 已開，交 platform | #596 | — |
-| 8 | DEF-DSN-EXTXMAP-LIMIT | swe | PR #597 已開，交 platform | #591 | — |
-| 9 | DEF-PLAY-ERRMSG-CAUSE | swe | PR #604 已開（swe-277 已關 tab），交 platform | #592 | — |
-| 10 | UX-RATING-NF | swe | PR #605 已更新（swe-276 已關 tab），交 platform | #589 | — |
-| 11 | UX-REMIND-BILLBOARD | design | PR #611 已開（design-280 已關 tab），交 platform。合併順序：#554 先 | #588 | #554 |
-| 12 | TD-AGENTCLOSE-FAILHEAD | py | PR #600 已開，交 platform | #598 | — |
+| 7 | TD-DEV-PROFILE-SIZE | swe | Merged（1c5a97db） | #596 | — |
+| 8 | DEF-DSN-EXTXMAP-LIMIT | swe | PR #597 review PASS 後和 main 衝突，退回 swe-273 | #591 | — |
+| 9 | DEF-PLAY-ERRMSG-CAUSE | swe | Merged（b3e1f54f） | #592 | — |
+| 10 | UX-RATING-NF | swe | PR #605，swe-276 開回修 clippy | #589 | — |
+| 11 | UX-REMIND-BILLBOARD | design | Merged（6fa3392a） | #588 | #554 |
+| 12 | TD-AGENTCLOSE-FAILHEAD | py | Merged（9129feb3） | #598 | — |
 | 13 | TD-HOOK-RMDIR | py | Merged（ba084e4b） | #599 | — |
 | 14 | DEF-DSN-PASSWORD-LOGIN | swe | PR #606 已開（swe-279 已關 tab），交 platform | #602 | — |
-| 15 | TD-DSN-TOKEN-SELFWRITE | swe | PR #610 已開（swe-281 已關 tab），交 platform | #607 | — |
+| 15 | TD-DSN-TOKEN-SELFWRITE | swe | Merged（68ba359d） | #607 | — |
 
 2026-12-24 pm：backlog 沒有 pm 能直接寫成 ready 的 swe／design 任務，剩下的都要 lead 的技術段落。請 lead 依序補：TD-NF-MANIFEST-LOG（解開 UX-SKIP-NF）→ UX-RATING-NF → UX-REMIND-BILLBOARD。
 2026-12-24 lead 開 issue：TD-NF-MANIFEST-LOG #586（ready）、UX-REMIND-BILLBOARD #588（等 PR #554）。UX-RATING-NF 仍需 lead。
@@ -36,11 +36,61 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-24 pm：cargo 1/2、py 0/2，沒有 ready。可以補的只有 TD-DSN-TOKEN-SELFWRITE（home 佇列，等 DEF-DSN-PASSWORD-LOGIN）：已問 lead 能否移來本機，以 origin/DEF-DSN-PASSWORD-LOGIN 為基底，並寫技術段落（改到登入資料，需 lead）。
 2026-12-24 lead：UX-MOCKUP-MERGED（使用者要求優先，design-N，py 名額）排第 1，pm 開 issue #608；TD-DSN-TOKEN-SELFWRITE 移來本機，issue #607，基底 origin/main，已派 swe-281。
 2026-12-24 pm：沒有 ready。下一個候選是 UX-SKIP-NF：TD-NF-MANIFEST-LOG 已合併（4ac3de72），等 qa 用 main 播 1 集取得 `[nfmanifest]` 結果，lead 再寫技術段落。
-| 16 | TD-PLAY-HISTORY | swe | 進行中（swe-283，基底 origin/main） | #612 | — |
-| 17 | UX-MERGED-MODE | design | 需 lead（Scope：新增設定畫面的檔案） | #613 | — |
-| 18 | UX-MERGED-HOME | design | 需 lead（Scope、交錯函式放哪、Disney+ 繼續觀看假資料）、blocked: UX-MERGED-MODE、TD-PLAY-HISTORY | #614 | #613、#612 |
-| 19 | UX-MERGED-LIST | design | 需 lead（Scope、2 個服務都有結果的搜尋假資料）、blocked: UX-MERGED-MODE | #615 | #613 |
-| 20 | UX-MERGED-PAGES | design | 需 lead（Scope）、blocked: UX-MERGED-MODE、PR #583 | #616 | #613、#583 |
+| 16 | TD-PLAY-HISTORY | swe | PR #618 review PASS（0.21.0，等 0.20.0 切線後合併） | #612 | — |
+| 24 | X1-WIN-PKG | swe | Merged（133bce37） | #624 | — |
+| 25 | X1-WIN-INSTALL-DOC | py | Merged（ac6d23ec） | #638 | #624 |
+| 26 | X1-WIN-DSN-FEAS（第 1 步） | py | 第 1 步 Merged（c43252d4）。第 2 步在 home 佇列第 10 列 | #627 | — |
+| 27 | X1-WIN-RELEASE-EXE | py | Merged（afaf612e） | #628 | #624 |
+| 28 | TD-LINUX-PKG | py | 進行中（swe-294，py，基底 origin/main，含 X1-WIN-RELEASE-EXE） | #645 | #641 PASS |
+| 29 | TD-CI-MERGE-FLOW | py | Closed（決定 193，被 merge queue 取代；PR #639 關閉） | #632 | — |
+| 30 | TD-CI-ARCH-BUILD | py | Merged（e5d672b3） | #633 | — |
+| 31 | TD-REREVIEW-WARN | py | 進行中（swe-293，py，基底 origin/main） | #636 | #590 PASS |
+| 32 | TD-CI-REGRESS-NOCDM | py | PR #652 review PASS，交 platform-merge | #634 | — |
+| 33 | TD-CI-RELEASE-LINUX | py | 移到 `tasks/queue-home.md`（lead：本機負載高，py、CI 任務排 home） | #655 | #650、#648 PASS、#661 |
+| 38 | TD-CI-REGRESS-INDEX-JOB | py | 進行中（swe-301，py，基底 origin/TD-CI-REGRESS-NOCDM） | #654 | #652 合併 |
+| 34 | X1-WIN-AUTOUPDATE | swe | 進行中（swe-295，cargo，基底 origin/main） | #644 | — |
+| 35 | TD-RELEASE-WIN-LEGACY | py | Merged（05696e41） | #647 | — |
+| 36 | UX-SKIP-RECAP-NF | design | 進行中（design-297，cargo，基底 origin/main） | #649 | — |
+| 37 | DEF-TEST-RELOGIN-WATCH | swe | PR #658 review PASS，交 platform-merge | #653 | — |
+| 39 | TD-ROLES-PLATFORM-MERGE | py | 進行中（swe-300，py，基底 origin/main） | #656 | — |
+| 42 | TD-MERGE-GROUP | py | Merged（3c7ad86b） | #661 | — |
+| 40 | TD-ORG-PATHS | py | 進行中（swe-303，py，基底 origin/main；改排 home 前已派） | #659 | — |
+| 41 | TD-MERGE-QUEUE | py | 移到 `tasks/queue-home.md`（第 17 列，#666） | 待開 | 移轉、ruleset |
+| 43 | DEF-RELOGIN-POLL-RACE | swe | 進行中（swe-306，cargo，基底 origin/DEF-TEST-RELOGIN-WATCH） | #668 | #658 PASS |
+| 17 | UX-MERGED-MODE | design | PR #620 review PASS（head 69f16017）。pm 決定移進 0.20.0（#651 的開關依賴它），交 platform-merge | #613 | — |
+| 18 | UX-MERGED-HOME | design | PR #665 已開（design-304），交 platform。0.21.0，合併等 0.20.0 切線 | #614 | #613、#612 |
+| 19 | UX-MERGED-LIST | design | blocked：UX-MERGED-HOME review PASS 後從它的分支開工（2 個都改 `gen-disney.py`，決定 192 第 4 點） | #615 | #613、#614 |
+| 20 | UX-MERGED-PAGES | design | 進行中（design-305，cargo，基底 origin/UX-MERGED-MODE） | #616 | #613 |
+| 21 | TD-TEST-TWTERMS-SPEED | swe | Merged（d68b28c7） | #617 | — |
+| 22 | UX-SKIP-NF | swe | Merged（53810fce） | #619 | — |
+| 23 | UX-RELOGIN-VISIBLE-R2 | design | PR #623 已開（design-265 已關 tab），交 platform | #565 | — |
 2026-12-24 pm：本機 cargo 0/2、py 0/2 全空，沒有 ready。已請 lead 先寫 TD-PLAY-HISTORY 的技術段落（和 sa 的 REQ 並行）。
 2026-12-24 lead 開 TD-PLAY-HISTORY issue #612，ready。
 2026-12-24 pm 依決定 188 拆 UX-MERGED-MODE #613、HOME #614、LIST #615、PAGES #616（0.21.0），內文的行為與驗收已寫，Scope 等 lead 補。lead 補完 #613 後改 ready。
+2026-12-24 lead 補 #613 技術段落，UX-MERGED-MODE ready。#614～#616 的 Scope 與假資料 lead 接著補。
+2026-12-24 lead 補 #614～#616 技術段落（issue 留言）。前提都是 review PASS，不是合併；PASS 後改 ready。
+2026-12-24 lead：TD-TEST-TWTERMS-SPEED #617（platform 回報的不穩定測試），ready，0.20.0。
+2026-12-24 TD-NF-MANIFEST-LOG qa PASS。UX-SKIP-NF 的前提滿足，等 lead 寫技術段落、開 issue 後排進來。
+2026-12-24 lead 開 UX-SKIP-NF #619，ready，0.20.0。
+2026-12-24 pm：沒有 ready。PR #620（UX-MERGED-MODE）review PASS 後，PAGES 馬上 ready；#618（TD-PLAY-HISTORY）也 PASS 後 HOME ready。已請 platform 先審 #620、#618。
+2026-12-24 UX-RELOGIN-VISIBLE qa FAIL，pm 判定 Redo，修正 R2 等 lead 的技術段落。
+2026-12-24 lead：UX-RELOGIN-VISIBLE 開回原作者，ready。和 UX-MERGED-MODE（PR #620）都改 `src/browse_home.rs`，後合併的一方解衝突（決定 186）。
+2026-12-24 pm（決定 189）：Windows 項目排在 UI 候補前面。派工順序：X1-WIN-PKG（24）→ UX-MERGED-*（17～20）。X1-WIN-INSTALL-DOC（25，py）在 #624 review PASS 後 ready。
+2026-12-24 pm：py 名額新增 X1-WIN-DSN-FEAS 第 1 步（26，ready）與 X1-WIN-RELEASE-EXE（27，blocked）。派工順序：X1-WIN-DSN-FEAS（26）先於 UX-MERGED-*。
+2026-12-24 pm：py 0/2，沒有 ready。X1-WIN-INSTALL-DOC（25）與 X1-WIN-RELEASE-EXE（27）都等 #624（PR #626）review PASS，PASS 後立即 ready。
+2026-12-24 pm（決定 191）：py 名額的派工順序：X1-WIN-INSTALL-DOC（25）、X1-WIN-RELEASE-EXE（27）ready 時先派；之後 TD-CI-MERGE-FLOW（29）→ TD-CI-ARCH-BUILD（30）→ TD-REREVIEW-WARN（31）→ TD-CI-REGRESS-NOCDM（32）。cargo 名額照舊：Windows 項目先於 UX-MERGED-*。
+2026-12-24 pm：#626 review PASS。py 的下 2 個：X1-WIN-RELEASE-EXE（27）→ X1-WIN-INSTALL-DOC（25），都從 `origin/X1-WIN-PKG` 開工；之後 TD-REREVIEW-WARN（31）→ TD-CI-REGRESS-NOCDM（32）。
+2026-12-24 pm：py 只剩 1 個 ready（TD-CI-REGRESS-NOCDM #634），cargo 沒有 ready（UX-MERGED-* 等 #620，Windows 項目都要實機）。已請 lead 判斷能否把不需要 Windows 實機的項目（例如 X1-WIN-NF-AUDIO 的診斷 log）排本機，或補新任務。
+2026-12-24 lead 補本機佇列（`wt/lead-build/local-queue-fill.md`）：X1-WIN-AUTOUPDATE #644（cargo，34，排在 UX-MERGED-* 前面）、TD-LINUX-PKG #645（py，28）ready。X1-WIN-NF-AUDIO 不移：win-lead 已在 home 做完，PR #643 審查中。py 順序：TD-LINUX-PKG（28）→ TD-CI-REGRESS-NOCDM（32）。
+2026-12-24 pm：cargo 1/2 空出，沒有 ready。候選都缺前提：UX-MERGED-*（#620 重審）、X1-WIN-NF-SUBS（#643 合併與實機數量）、UX-SKIP-RECAP-NF（sa 的 REQ、lead 確認種類值）。已請 lead 補 cargo 任務，並請 sa 評估 UX-SKIP-RECAP-NF 的 REQ。
+2026-12-24 pm：TD-RELEASE-WIN-LEGACY #647（35）排 py 第 1 個（lead，v0.19.0 promote 的前提）。UX-SKIP-RECAP-NF（36）等 sa 的 REQ，之後是 cargo 的下一個。
+2026-12-24 pm：py 1/2 空出，沒有 ready。TD-CI-RELEASE-LINUX 的 rc 流程已請 lead 決定。
+2026-12-24 lead：DEF-TEST-RELOGIN-WATCH #653（cargo，37）ready；TD-CI-REGRESS-INDEX-JOB #654（py，38）等 #652 合併。py 仍沒有 ready（TD-CI-RELEASE-LINUX 等 lead 定 rc 流程）。
+2026-12-24 pm（決定 192 第 4 點，autoflow 第 4.5 節）：同一個主要檔案的項目不同時派。目前 `tools/release.py`：#650、#648 審查中，TD-CI-RELEASE-LINUX（#655）排在它們後面。`src/browse.rs` 系列：UX-SKIP-RECAP-NF（design-297）進行中，UX-MERGED-* 解開時要避開同一區。
+2026-12-24 pm：cargo 1/2 空出，沒有 ready。UX-MERGED-HOME、LIST、PAGES 等 #620 重審：判定 FAIL（06:40）後作者 07:07 用說明回覆、沒有改程式，到現在沒有重審，已請 platform 先審 #620。也已請 lead 補 cargo 任務。
+2026-12-24 lead（`wt/lead-build/slot-fill-2.md`）：cargo 這次不補，空 1 個到 #620 重審或 #643 合併（合併因 repo 移轉暫停）為止，不為填名額開新任務。py：移轉後 TD-ORG-PATHS（40）ready，TD-MERGE-QUEUE（41）等 lead 的技術段落。
+2026-12-24 lead 決定 193：repo 移到 `omniplay-player/omniplay`，改用 merge queue。py 順序：TD-MERGE-GROUP（42）→ TD-ORG-PATHS（40）。#632 關閉。
+2026-12-24 lead：本機負載高。py、文件、CI workflow 任務改排 home：TD-MERGE-GROUP、TD-ORG-PATHS、TD-CI-RELEASE-LINUX、TD-MERGE-QUEUE 移到 queue-home。已派的 swe-300（#656）、swe-301（#654）照舊做完。本機 py 名額不再補，cargo 照 lead 不補。
+2026-12-24 #620 重審 PASS：cargo ready 2 個，HOME（18）→ PAGES（20）；LIST（19）等 HOME PASS。3 項都是 0.21.0，合併等 0.20.0 切線。`src/browse.rs` 的接線和 UX-SKIP-RECAP-NF（design-297）不同區。
+2026-12-24 pm：UX-MERGED-MODE 移進 0.20.0（#651 X1-WIN-AUTOUPDATE 的開關在它的設定畫面）。HOME、LIST、PAGES 仍是 0.21.0，合併等 0.20.0 切線；從 `origin/UX-MERGED-MODE` 開工不變。
+2026-12-24 pm：cargo 1/2 空出。照 lead（`wt/lead-build/slot-fill-2.md`）不為填名額開新任務。下一個是 UX-MERGED-LIST（#615），等 #665 review PASS 後從 UX-MERGED-HOME 分支開工；X1-WIN-NF-SUBS 等 #643（還沒有審查判定）；DEF-WIN-APPEND-QUOTA 等 #575。

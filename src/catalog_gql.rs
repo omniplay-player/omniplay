@@ -811,7 +811,7 @@ mod tests {
     }
 
     fn title(id: u64, kind: Kind) -> TitleRef {
-        TitleRef { id: id.to_string(), kind, title: format!("T{id}"), poster: None, runtime_s: None, bookmark_s: None }
+        TitleRef { id: id.to_string(), kind, title: format!("T{id}"), poster: None, runtime_s: None, bookmark_s: None, logo: None }
     }
 
     #[test]

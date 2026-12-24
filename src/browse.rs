@@ -254,6 +254,10 @@ pub struct FakeSource {
     /// My list of each profile (index, 0 without profiles) after its first change (UX-MYLIST):
     /// the items of its `queue` row. In memory only, never written (REQ-CLI-063).
     lists: Mutex<HashMap<usize, Vec<TitleRef>>>,
+    /// Ids rated 讚 in the Netflix fake after a press (UX-RATING-NF). In memory only.
+    thumbs: Mutex<HashSet<String>>,
+    /// The reminders set or taken off in this session, by title id (UX-REMIND). In memory only.
+    reminders: Mutex<HashMap<String, bool>>,
     /// Ids whose `DetailModal` the Netflix fake gave (UX-HOVERCARD-NF): the cache of the real
     /// catalog; the second read logs no request.
     modals: Mutex<HashSet<String>>,
@@ -332,7 +336,8 @@ fn ju32(v: &Value, k: &str) -> Option<u32> {
     ju64(v, k).and_then(|n| u32::try_from(n).ok())
 }
 
-/// A `[start, end]` pair of seconds with start < end (`intro_s`, UX-SKIP). Else None.
+/// A `[start, end]` pair of seconds with start < end (`intro_s`, UX-SKIP; `recap_s`,
+/// UX-SKIP-RECAP-NF). Else None.
 fn jrange(v: &Value, k: &str) -> Option<(u32, u32)> {
     let a = v.get(k)?.as_array()?;
     let n = |i: usize| a.get(i).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
@@ -520,6 +525,7 @@ impl FakeSource {
                         bookmark_s: ju32(e, "bookmark_s"),
                         credits_offset_s: ju32(e, "credits_offset_s"),
                         intro_s: jrange(e, "intro_s"),
+                        recap_s: jrange(e, "recap_s"),
                         still: img(e, "still", 665, 375),
                         synopsis: e.get("synopsis").and_then(Value::as_str).map(str::to_string),
                         // REQ-UX-071: `"unreleased": true`, and its text `"availability_text"`.
@@ -543,6 +549,7 @@ impl FakeSource {
                 bookmark_s: ju32(t, "bookmark_s"),
                 credits_offset_s: ju32(t, "credits_offset_s"),
                 intro_s: jrange(t, "intro_s"),
+                recap_s: jrange(t, "recap_s"),
                 request_id: None,
                 track_id: None,
                 backdrop: img(t, "backdrop", 1920, 1080),
@@ -578,10 +585,25 @@ impl FakeSource {
                         links,
                         // UX-DETAIL-HERO (REQ-UX-084): a PNG drawn for the test, 600x160.
                         logo: img(t, "logo", FAKE_LOGO_W, FAKE_LOGO_H),
+                        // UX-REMIND: `"playable": false` is a title not out yet; `"in_remind_list"`.
+                        playable: t.get("playable").and_then(Value::as_bool),
+                        in_remind_list: t.get("in_remind_list").and_then(Value::as_bool),
                     })
                 },
             };
-            let item = TitleRef { id: id.clone(), kind: card_kind, title, poster: img(t, "poster", 665, 375), runtime_s, bookmark_s: None };
+            // UX-CARD-ART (REQ-UX-063, 064): the card's title logo, `title_logo` (no badge) and
+            // `title_logo_badged` (with the service badge). Netflix has none: its card picture
+            // has the title on it (lead decision 176 point 4), so it has no version choice.
+            let logo = (service != ServiceId::Netflix)
+                .then(|| {
+                    let versions: Vec<(Image, bool)> = [("title_logo_badged", true), ("title_logo", false)]
+                        .into_iter()
+                        .filter_map(|(k, badged)| img(t, k, FAKE_LOGO_W, FAKE_LOGO_H).map(|i| (i, badged)))
+                        .collect();
+                    crate::catalog::pick_unbadged(&versions).cloned()
+                })
+                .flatten();
+            let item = TitleRef { id: id.clone(), kind: card_kind, title, poster: img(t, "poster", 665, 375), runtime_s, bookmark_s: None, logo };
             order.push(id.clone());
             let content = t.get("content").and_then(Value::as_str).map(str::to_string);
             // `trailer` (one item, id only) or `trailers` (UX-TRAILER-LIST: a list with titles).
@@ -635,7 +657,7 @@ impl FakeSource {
         let latest = if service == ServiceId::Netflix && dir.join(FAKE_LATEST).exists() { Some(Self::home_rows(dir, FAKE_LATEST, &titles)?) } else { None };
         let lang = if service == ServiceId::Netflix && dir.join(FAKE_LANGUAGES).exists() { Some(Self::load_lang(dir, &titles)?) } else { None };
         let notifications = if service == ServiceId::Netflix { Self::fake_notifications(dir, &std::env::var("NFVIEW_FAKE_NOTIFICATIONS").unwrap_or_else(|_| FAKE_NOTIFICATIONS.to_string()))? } else { None };
-        let mut src = FakeSource { titles, order, rows, profiles, pages, grids, billboard, delay: Duration::ZERO, fail: Vec::new(), t0: Instant::now(), generation: AtomicU64::new(0), service, cache_base: None, lists: Mutex::new(HashMap::new()), modals: Mutex::new(HashSet::new()), persons, genres, feeds, latest, lang, page: FakePage::default(), notifications, loaded: Mutex::new(Instant::now()), updated: Mutex::new(HashMap::new()) };
+        let mut src = FakeSource { titles, order, rows, profiles, pages, grids, billboard, delay: Duration::ZERO, fail: Vec::new(), t0: Instant::now(), generation: AtomicU64::new(0), service, cache_base: None, lists: Mutex::new(HashMap::new()), thumbs: Mutex::new(HashSet::new()), reminders: Mutex::new(HashMap::new()), modals: Mutex::new(HashSet::new()), persons, genres, feeds, latest, lang, page: FakePage::default(), notifications, loaded: Mutex::new(Instant::now()), updated: Mutex::new(HashMap::new()) };
         if dir.join("config.json").exists() {
             let c = read_json(dir, "config.json")?;
             if service == ServiceId::Netflix {
@@ -768,7 +790,7 @@ impl FakeSource {
             },
         };
         let t = titles.get(&id).ok_or_else(|| anyhow!("{FAKE_HOME_UX}: unknown billboard title {id}"))?;
-        Ok(Some(Box::new(Billboard { item: t.item.clone(), synopsis: t.details.synopsis.clone(), backdrop: t.details.backdrop.clone(), playable })))
+        Ok(Some(Box::new(Billboard { item: t.item.clone(), synopsis: t.details.synopsis.clone(), backdrop: t.details.backdrop.clone(), playable, in_remind_list: b.get("inRemindMeList").and_then(Value::as_bool) })))
     }
 
     /// The rows of `home_file`, with titles of `titles`. `FAKE_HOME` gets the rows of
@@ -1128,7 +1150,11 @@ impl Source for FakeSource {
 
     fn details(&self, id: &str) -> Res<Details> {
         self.gate("details")?;
-        self.titles.get(id).map(|t| t.details.clone()).ok_or_else(|| CatalogError::Api(format!("no data for video {id}")))
+        let mut d = self.titles.get(id).map(|t| t.details.clone()).ok_or_else(|| CatalogError::Api(format!("no data for video {id}")))?;
+        if let Some(on) = self.reminders.lock().unwrap_or_else(|e| e.into_inner()).get(id) {
+            d.extra.in_remind_list = Some(*on);
+        }
+        Ok(d)
     }
 
     fn seasons(&self, show_id: &str) -> Res<Vec<Season>> {
@@ -1308,6 +1334,48 @@ impl Source for FakeSource {
         Ok(add)
     }
 
+    /// The Netflix fake has reminders (UX-REMIND); the Disney+ fake has none.
+    fn remind_supported(&self) -> bool {
+        self.service == ServiceId::Netflix
+    }
+
+    /// Set the reminder of `id`, or take it off (UX-REMIND). In memory only. One line
+    /// `[fake] remind id=<id> add=<bool>` per call (one call is one request of a real catalog).
+    /// Failure window op: `remind`.
+    fn set_reminder(&self, id: &str, add: bool) -> Res<crate::service::Reminder> {
+        if !self.remind_supported() {
+            return Err(CatalogError::Api(crate::service::REMIND_UNSUPPORTED.into()));
+        }
+        self.gate("remind")?;
+        if !self.titles.contains_key(id) {
+            return Err(CatalogError::Api(format!("no data for video {id}")));
+        }
+        self.reminders.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string(), add);
+        eprintln!("[fake] remind id={id} add={add}");
+        Ok(crate::service::Reminder { on: add, in_list: None })
+    }
+
+    /// The Netflix fake has a rating (UX-RATING-NF); the Disney+ fake has none.
+    fn thumb_supported(&self) -> bool {
+        self.service == ServiceId::Netflix
+    }
+
+    /// Rate `id` 讚 or take it back (UX-RATING-NF). In memory only. One line
+    /// `[fake] thumb id=<id> up=<bool>` per call. Failure window op: `thumb`.
+    fn set_thumb(&self, id: &str, up: bool) -> Res<bool> {
+        if !self.thumb_supported() {
+            return Err(CatalogError::Api(crate::service::THUMB_UNSUPPORTED.into()));
+        }
+        self.gate("thumb")?;
+        if !self.titles.contains_key(id) {
+            return Err(CatalogError::Api(format!("no data for video {id}")));
+        }
+        let mut set = self.thumbs.lock().unwrap_or_else(|e| e.into_inner());
+        if up { set.insert(id.to_string()) } else { set.remove(id) };
+        eprintln!("[fake] thumb id={id} up={up}");
+        Ok(up)
+    }
+
     /// The `DetailModal` of the open card (UX-HOVERCARD-NF), Netflix fake only: one request
     /// (`[fake] detailmodal id=<id>`), once per title. The entity has the fields the card reads:
     /// `contentAdvisory.certificationValue`, `numSeasonsLabel`, `displayRuntimeSec`,
@@ -1336,7 +1404,8 @@ impl Source for FakeSource {
         if d.extra.quality.is_some() {
             e["playbackBadges"] = serde_json::json!(["HD"]);
         }
-        Ok(Some(crate::catalog::DetailModal { entity: e, traits: d.extra.genres.clone(), ..Default::default() }))
+        let thumb_rating = Some(if self.thumbs.lock().unwrap_or_else(|e| e.into_inner()).contains(id) { "THUMBS_UP" } else { "THUMBS_UNRATED" }.to_string());
+        Ok(Some(crate::catalog::DetailModal { entity: e, traits: d.extra.genres.clone(), thumb_rating, ..Default::default() }))
     }
     /// The person page (UX-DETAIL-LINKS): the name and titles of `person-<id>.json`. Failure window
     /// op: `person`. No file: an error, as the real catalog for an id it does not know.
@@ -1470,6 +1539,9 @@ impl Source for FakeSource {
             let m = modal.get_or_insert_with(Default::default);
             m.trailer_id = trailer_id.clone();
             m.trailers = t.trailers.iter().map(|(x, _)| x.clone()).collect();
+        }
+        if self.thumbs.lock().unwrap_or_else(|e| e.into_inner()).contains(id) {
+            modal.get_or_insert_with(Default::default).thumb_rating = Some("THUMBS_UP".to_string());
         }
         Ok(crate::catalog::DetailMore { modal, trailer_id, similars: Ok(list) })
     }
@@ -1611,6 +1683,20 @@ impl Source for Injected {
         self.gate("list")?;
         self.inner.set_in_list(id, add)
     }
+    fn remind_supported(&self) -> bool {
+        self.inner.remind_supported()
+    }
+    fn set_reminder(&self, id: &str, add: bool) -> Res<crate::service::Reminder> {
+        self.gate("list")?;
+        self.inner.set_reminder(id, add)
+    }
+    fn thumb_supported(&self) -> bool {
+        self.inner.thumb_supported()
+    }
+    fn set_thumb(&self, id: &str, up: bool) -> Res<bool> {
+        self.gate("thumb")?;
+        self.inner.set_thumb(id, up)
+    }
     fn detail_more(&self, id: &str) -> Res<crate::catalog::DetailMore> {
         self.gate("similars")?;
         self.inner.detail_more(id)
@@ -1664,6 +1750,12 @@ pub enum Job {
     /// Add `item` to my list (`add`) or remove it (UX-MYLIST, `Source::set_in_list`). Not in a
     /// lane, as `Current`: one per press of the button (the button waits for the reply).
     List { service: ServiceId, item: TitleRef, add: bool },
+    /// Rate `item` 讚 (`up`) or take the rating back (UX-RATING-NF, `Source::set_thumb`). Not in a
+    /// lane, as `List`.
+    Thumb { service: ServiceId, item: TitleRef, up: bool },
+    /// Set the reminder of `item` (`add`) or take it off (UX-REMIND, `Source::set_reminder`). As
+    /// `List`: not in a lane, one per press of the bell, in the slot of `List`.
+    Remind { service: ServiceId, item: TitleRef, add: bool },
     /// What the details page gets after its details (`Source::detail_more`): the trailer id
     /// (DEF-TRAILER-NOID) and the "類似影片" (UX-DETAIL-SIMILAR). Sent once the details are there.
     /// Its own lane; the generation of the details page.
@@ -1710,15 +1802,17 @@ impl Job {
             Job::PageUpdate { .. } => 12 + NavPage::ALL.len(),
             Job::Person { .. } => 13 + NavPage::ALL.len(),
             Job::Genre { .. } => 14 + NavPage::ALL.len(),
+            Job::Thumb { .. } => 19 + NavPage::ALL.len(),
             Job::GenreMore { .. } => 15 + NavPage::ALL.len(),
             Job::PageMore { .. } => 16 + NavPage::ALL.len(),
             Job::GridSet { .. } => 17 + NavPage::ALL.len(),
+            Job::Remind { .. } => 18 + NavPage::ALL.len(),
         }
     }
 
     /// The tab of the home view whose state the reply changes (UX-NAV-BAR). None: a job of
     /// another page (details, search).
-    fn tab(&self) -> Option<Tab> {
+    pub(crate) fn tab(&self) -> Option<Tab> {
         match self {
             Job::Home(_) | Job::Row { .. } | Job::Relogin(_) | Job::PageUpdate { .. } => Some(None),
             Job::Page { kind, .. } | Job::PageRow { kind, .. } | Job::PageMore { kind, .. } | Job::GridSet { kind, .. } => Some(Some(*kind)),
@@ -1760,10 +1854,12 @@ impl Job {
             | Job::PageMore { service: s, .. }
             | Job::GridSet { service: s, .. }
             | Job::Current { service: s, .. }
+            | Job::Thumb { service: s, .. }
             | Job::Person { service: s, .. }
             | Job::Genre { service: s, .. }
             | Job::GenreMore { service: s, .. }
             | Job::List { service: s, .. }
+            | Job::Remind { service: s, .. }
             | Job::PageUpdate { service: s, .. } => *s,
             Job::Details(k) | Job::Seasons(k) | Job::Episodes { season: k, .. } | Job::Similars(k) | Job::CardDetails(k) => k.service,
         }
@@ -1777,14 +1873,14 @@ impl Job {
             Job::Search { .. } => Slot::Search,
             Job::Page { .. } | Job::PageRow { .. } | Job::PageMore { .. } | Job::GridSet { .. } => Slot::Nav,
             Job::Current { .. } | Job::CardDetails(_) => Slot::Card,
-            Job::List { .. } => Slot::List,
+            Job::List { .. } | Job::Thumb { .. } | Job::Remind { .. } => Slot::List,
             Job::Person { .. } | Job::Genre { .. } | Job::GenreMore { .. } => Slot::Link,
         }
     }
 
     /// Runs at once, outside the lanes (`Loader::submit`).
     fn unqueued(&self) -> bool {
-        matches!(self, Job::Current { .. } | Job::List { .. } | Job::CardDetails(_))
+        matches!(self, Job::Current { .. } | Job::List { .. } | Job::Thumb { .. } | Job::Remind { .. } | Job::CardDetails(_))
     }
 }
 
@@ -1805,12 +1901,16 @@ pub enum Reply {
     /// The cards of a tab of a grid page (`Source::grid_set`).
     GridSet(Result<crate::disney_grid::GridSet, PageError>),
     /// The home of a service whose login expired (M5): its catalog cache, when there is one
+    Thumb(Res<bool>),
     /// not older than 7 days.
     Expired(Option<Cached>),
     Current(Res<Vec<(String, CurrentEp)>>),
     /// Whether the title is in my list after the change (UX-MYLIST).
     List(Res<bool>),
-    Similars(Res<crate::catalog::DetailMore>),
+    /// Whether the reminder is set after the change (UX-REMIND).
+    Remind(Res<crate::service::Reminder>),
+    /// Boxed: `DetailMore` is the largest reply (clippy `large_enum_variant`).
+    Similars(Res<Box<crate::catalog::DetailMore>>),
     /// What the open card shows of its title (UX-HOVERCARD-NF): the `DetailModal` of Netflix,
     /// else the details.
     Card(Res<home::CardMeta>),
@@ -1852,7 +1952,9 @@ pub(crate) fn run_job(src: &dyn Source, job: &Job) -> Reply {
         Job::PageRow { row, from, .. } => Reply::Row(src.row_op(row, *from, HOME_ROWS, PER_ROW)),
         Job::Current { ids, .. } => Reply::Current(src.current(ids)),
         Job::List { item, add, .. } => Reply::List(src.set_in_list(&item.id, *add)),
-        Job::Similars(k) => Reply::Similars(src.detail_more(&k.id)),
+        Job::Thumb { item, up, .. } => Reply::Thumb(src.set_thumb(&item.id, *up)),
+        Job::Remind { item, add, .. } => Reply::Remind(src.set_reminder(&item.id, *add)),
+        Job::Similars(k) => Reply::Similars(src.detail_more(&k.id).map(Box::new)),
         Job::Person { id, .. } => Reply::Person(src.person(*id)),
         Job::Genre { id, .. } => Reply::Genre(src.genre(*id, HOME_ROWS, PER_ROW)),
         Job::GenreMore { more, .. } => Reply::Genre(src.genre_more(more, HOME_ROWS, PER_ROW)),
@@ -1870,6 +1972,7 @@ fn error_reply(job: &Job, e: CatalogError) -> Reply {
         Job::Home(_) | Job::Relogin(_) => Reply::Home(Err(e)),
         Job::Row { .. } => Reply::Row(Err(e)),
         Job::Details(_) => Reply::Details(Err(e)),
+        Job::Thumb { .. } => Reply::Thumb(Err(e)),
         Job::Seasons(_) => Reply::Seasons(Err(e)),
         Job::Episodes { .. } => Reply::Episodes(Err(e)),
         Job::Search { .. } => Reply::Search(Err(e)),
@@ -1878,6 +1981,7 @@ fn error_reply(job: &Job, e: CatalogError) -> Reply {
         Job::PageRow { .. } => Reply::Row(Err(e)),
         Job::Current { .. } => Reply::Current(Err(e)),
         Job::List { .. } => Reply::List(Err(e)),
+        Job::Remind { .. } => Reply::Remind(Err(e)),
         Job::Similars(_) => Reply::Similars(Err(e)),
         Job::CardDetails(_) => Reply::Card(Err(e)),
         Job::Person { .. } => Reply::Person(Err(PageError::Failed(e))),
@@ -2265,6 +2369,8 @@ pub struct HomeState {
     pub grid_h: f32,
     /// Billboard and the focus above the rows (UX-HOME, `browse_home`).
     pub head: Head,
+    /// The service switch of a page of 2 services or more (UX-NAV-SVC-SWITCH, `browse_switch`).
+    pub switch: Option<crate::browse_switch::Switch>,
 }
 
 pub struct DetailsState {
@@ -2301,6 +2407,8 @@ pub struct DetailsState {
     pub auto_next: bool,
     /// The keyboard focus is on the 我的清單 button (`Tab`, UX-MYLIST): `Enter` presses it.
     pub list_focus: bool,
+    /// The keyboard focus is on the 提醒我 bell (`Tab`, UX-REMIND): `Enter` presses it.
+    pub remind_focus: bool,
     /// The keyboard focus is on the trailer item (`Tab`, UX-TRAILER-BTN): `Enter` plays it.
     pub trailer_focus: bool,
     /// Loaded for a direct play from the home page (DEF-PLAY-OPENS-DETAIL, lead decision 133):
@@ -2449,6 +2557,7 @@ pub struct Model {
     profile_wait: Vec<ServiceId>,
     /// Services added back (M6) whose first home has not come yet: an expired one opens the
     /// re-login screen (REQ-MSV-052).
+    pub thumbs: home::Thumbs,
     added: Vec<ServiceId>,
     /// The top bar pages (UX-NAV-BAR, `browse_nav`).
     pub nav: NavState,
@@ -2463,6 +2572,8 @@ pub struct Model {
     pub card_meta: HashMap<TitleKey, Meta>,
     /// My list (UX-MYLIST, `browse_home`): the services that have one, the changes in flight.
     pub lists: Lists,
+    /// The 提醒我 bell state (UX-REMIND, `browse_remind`).
+    pub reminders: crate::browse_remind::Reminders,
     /// The details pages under the shown one, oldest first (UX-DETAIL-SIMILAR: a "類似影片" card
     /// opens its details page over the one it is on). One per `PageKind::Details` of `stack`
     /// below the top; `back` brings the last one back.
@@ -2560,7 +2671,7 @@ impl Model {
         let mut m = Model {
             t0: now,
             stack: vec![PageKind::Home],
-            home: HomeState { sections, rows: Vec::new(), focus: 0, scroll: 0.0, top: 0, moved: false, view_h: VIEW_H, vis_cols: 5, row_h: ROW_H, grid_h: GRID_H, head: Head::default() },
+            home: HomeState { sections, rows: Vec::new(), focus: 0, scroll: 0.0, top: 0, moved: false, view_h: VIEW_H, vis_cols: 5, row_h: ROW_H, grid_h: GRID_H, head: Head::default(), switch: None },
             details: None,
             search: SearchState::new(),
             gens: HashMap::new(),
@@ -2572,6 +2683,7 @@ impl Model {
             ui_layout: std::env::var("NFVIEW_UI_LAYOUT").is_ok_and(|v| v == "1"),
             play: None,
             notice: None,
+            thumbs: home::Thumbs::default(),
             play_only: crate::playguard::from_env(),
             play_first: None,
             next_failed: None,
@@ -2586,6 +2698,7 @@ impl Model {
             cur: HashMap::new(),
             card_meta: HashMap::new(),
             lists: Lists::default(),
+            reminders: Default::default(),
             details_prev: Vec::new(),
             anim: Default::default(),
             links: Default::default(),
@@ -2770,6 +2883,8 @@ impl Model {
     fn drop_list_replies(&mut self, service: ServiceId) {
         self.bump_key((Slot::List, Some(service)));
         self.lists.busy.retain(|k, _| k.service != service);
+        self.thumbs.busy.retain(|k, _| k.service != service);
+        self.drop_reminders(service);
     }
 
     /// Drop every search reply in flight (search has one generation per service).
@@ -2815,18 +2930,18 @@ impl Model {
         // Replies for the home or a page go to the state of their tab, shown or not (UX-NAV-BAR).
         match d.job.tab() {
             Some(tab) if tab != self.nav.tab => {
-                if self.with_tab(tab, |m| m.dispatch(d, now)).is_none() {
+                if self.with_tab(tab, |m| m.dispatch_page(d, now)).is_none() {
                     self.log(now, "drop reply of a page not loaded");
                 }
             }
-            _ => self.dispatch(d, now),
+            _ => self.dispatch_page(d, now),
         }
         self.sync_expired();
         self.after_relogin(now);
         self.billboard_play_check(now);
     }
 
-    fn dispatch(&mut self, d: Done, now: Instant) {
+    pub(crate) fn dispatch(&mut self, d: Done, now: Instant) {
         match (d.job, d.reply) {
             (Job::Home(service), Reply::Home(r)) => self.home_done(service, r, now),
             (Job::Home(service), Reply::Expired(c)) => self.expired_done(service, c, now),
@@ -2834,6 +2949,7 @@ impl Model {
             (Job::Row { service, index, from, .. }, Reply::Row(r)) => self.row_done(service, index, from, r, now),
             (Job::Details(_), Reply::Details(r)) => self.details_done(r, now),
             (Job::Seasons(_), Reply::Seasons(r)) => self.seasons_done(r, now),
+            (Job::Thumb { service, item, up }, Reply::Thumb(r)) => self.thumb_done(service, item, up, r, now),
             (Job::Episodes { season, from }, Reply::Episodes(r)) => self.episodes_done(season, from, r, now),
             (Job::Search { service, term }, Reply::Search(r)) => self.search_done(service, term, r, now),
             (Job::Page { service, kind }, Reply::Page(r)) => self.page_done(service, kind, r, now),
@@ -2849,7 +2965,9 @@ impl Model {
             (Job::GenreMore { service, serial, .. }, Reply::Genre(r)) => self.genre_more_done(service, serial, r, now),
             (Job::PageUpdate { service, event }, Reply::PageUpdate(r)) => self.page_update_done(service, event, r, now),
             (Job::List { service, item, add }, Reply::List(r)) => self.list_done(service, item, add, r, now),
-            (Job::Similars(k), Reply::Similars(mut r)) => {
+            (Job::Remind { service, item, add }, Reply::Remind(r)) => self.remind_done(service, item, add, r, now),
+            (Job::Similars(k), Reply::Similars(r)) => {
+                let mut r = r.map(|b| *b);
                 self.collection_done(&k, &mut r, now);
                 self.detail_more_done(k, r, now)
             }
@@ -3496,6 +3614,7 @@ impl Model {
             Ok(m) => {
                 let yn = |b: bool| if b { "yes" } else { "no" };
                 self.log(now, format!("card details ready service={service} id={} maturity={} seasons={} hd={} genres={}", k.id, yn(m.maturity.is_some()), yn(m.seasons.is_some()), yn(m.hd), m.genres.len()));
+                self.thumb_seen(&k, m.thumb);
                 self.card_meta.insert(k, Meta::Ready(m));
             }
             Err(CatalogError::NotLoggedIn(_)) => {
@@ -4256,6 +4375,7 @@ impl Model {
             PageKind::Details if self.details.as_ref().is_some_and(|d| d.season_menu.is_some()) => self.season_menu_enter(now),
             PageKind::Details if self.details.as_ref().is_some_and(|d| d.season_focus) => self.season_menu_open(now),
             PageKind::Details if self.details.as_ref().is_some_and(|d| d.card_focus.is_some()) => self.card_enter(now),
+            PageKind::Details if self.details.as_ref().is_some_and(|d| d.row_focus() && d.remind_focus) => self.details_remind_press(now),
             PageKind::Details if self.details.as_ref().is_some_and(|d| d.list_focus) => self.details_list_press(now),
             PageKind::Details if self.details.as_ref().is_some_and(|d| d.trailer_focus) => self.trailer_press(now),
             PageKind::Details if self.details.as_ref().is_some_and(|d| d.more_focus) => self.more_press(now),
@@ -4372,6 +4492,15 @@ impl Model {
             return d.data.as_ref()?.intro_s;
         }
         d.episodes.iter().find(|e| key(d.key.service, &e.id) == req.id)?.intro_s
+    }
+
+    /// The recap of `req` (UX-SKIP-RECAP-NF, REQ-UX-037): as `play_intro`, `recap_s`.
+    pub fn play_recap(&self, req: &PlayReq) -> Option<(u32, u32)> {
+        let d = self.details.as_ref()?;
+        if req.id == req.title {
+            return d.data.as_ref()?.recap_s;
+        }
+        d.episodes.iter().find(|e| key(d.key.service, &e.id) == req.id)?.recap_s
     }
 
     /// The player closed with an episode to play (UX-NEXT): play it like a pick on this page.
@@ -4595,6 +4724,7 @@ impl Model {
             own_current: None,
             auto_next: false,
             list_focus: false,
+            remind_focus: false,
             trailer_focus: false,
             direct,
             similar: crate::browse_similar::Similars::NotAsked,
@@ -4661,7 +4791,7 @@ impl Model {
                     return;
                 }
                 // The button row first (REQ-UX-079): on 我的清單, or no season to switch.
-                if d.list_focus || d.seasons.len() < 2 {
+                if d.list_focus || d.remind_focus || d.seasons.len() < 2 {
                     self.details_side(dir, now);
                     return;
                 }
@@ -5223,8 +5353,10 @@ pub struct Started {
     audio_langs: Vec<String>,
     /// The choice carried from the episode before (REQ-PLAY-063), for `Player::carry_tracks`.
     tracks: Option<crate::player_next::NextTracks>,
-    /// The intro of the title (UX-SKIP), for `Player::set_intro`.
+    /// The intro of the title (UX-SKIP), for `Player::set_skips`.
     intro: Option<(u32, u32)>,
+    /// The recap of the title (UX-SKIP-RECAP-NF), for `Player::set_skips`.
+    recap: Option<(u32, u32)>,
 }
 
 /// Log line with the browse time base, printed at once (worker threads).
@@ -5238,7 +5370,7 @@ fn log_at(t0: Instant, msg: impl AsRef<str>) {
 /// state of an earlier playback); finished here when no engine starts.
 /// `episodes`: `ui::Config::episodes` of the playing screen (UX-NEXT).
 /// `carry`: the next episode of a show starts with the choice of the episode before
-/// (REQ-PLAY-063, `carry_audio`). `intro`: `Started::intro` (UX-SKIP).
+/// (REQ-PLAY-063, `carry_audio`). `intro`, `recap`: `Started::intro`, `Started::recap` (UX-SKIP).
 #[allow(clippy::too_many_arguments)]
 fn start_work(
     opener: Opener,
@@ -5248,6 +5380,7 @@ fn start_work(
     episodes: Option<crate::player_next::Episodes>,
     carry: Option<crate::player_next::Carry>,
     intro: Option<(u32, u32)>,
+    recap: Option<(u32, u32)>,
     t0: Instant,
     log_id: String,
 ) -> impl FnOnce(&AtomicBool) -> StartResult<Started> + Send + 'static {
@@ -5257,6 +5390,9 @@ fn start_work(
         let mut opened = opener(&key).map_err(|e| e.to_string())?;
         opened.cfg.bar_title = bar;
         opened.cfg.episodes = episodes;
+        // The catalog's intro wins; else the one the service gave (Netflix manifest, UX-SKIP-NF).
+        let intro = intro.or(opened.cfg.intro);
+        let recap = recap.or(opened.cfg.recap);
         let report = PlayReport::new(opened.link, title);
         if cancelled.load(Ordering::SeqCst) {
             report.end();
@@ -5283,7 +5419,7 @@ fn start_work(
         }
         // The actual start: the engine clamps the seek to the movie (review N6).
         report.clamp_start(view.duration());
-        Ok(Started { engine, view, cfg: opened.cfg, report, license, audio_langs, tracks, intro })
+        Ok(Started { engine, view, cfg: opened.cfg, report, license, audio_langs, tracks, intro, recap })
     }
 }
 
@@ -5955,6 +6091,15 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
                 if s.source.list_supported() {
                     model.lists.supported.insert(*id);
                 }
+                // The 提醒我 bell (UX-REMIND): no request.
+                if s.source.remind_supported() {
+                    model.reminders.supported.insert(*id);
+                    model.home.head.remind.insert(*id);
+                }
+                // 讚 (UX-RATING-NF): no request.
+                if s.source.thumb_supported() {
+                    model.thumbs.supported.insert(*id);
+                }
             }
             // Only Disney+: its login data is replaced by `omniplay login disney` while the window
             // runs (DEF-DSN-NOPLAYBACK). The Netflix profile flow is as before.
@@ -6290,7 +6435,7 @@ impl App {
         // Lead decision 166: no credits position (the GraphQL episode list has none): read it
         // while the episode plays (`App::prefetch_credits`).
         self.flow.late_credits = episodes.as_ref().filter(|e| e.credits_s.is_none()).map(|e| (req.id.clone(), e.late_credits.clone()));
-        let work = start_work(opener, req.id.clone(), title, self.model.bar_title(req), episodes, carry, self.model.play_intro(req), self.t0, req.log_id().to_string());
+        let work = start_work(opener, req.id.clone(), title, self.model.bar_title(req), episodes, carry, self.model.play_intro(req), self.model.play_recap(req), self.t0, req.log_id().to_string());
         let trailer = req.trailer;
         Some(move |c: &AtomicBool| {
             let r = work(c);
@@ -6575,7 +6720,7 @@ impl App {
                     if let Some(t) = st.tracks {
                         player.carry_tracks(t);
                     }
-                    player.set_intro(st.intro);
+                    player.set_skips(st.intro, st.recap);
                     if req.trailer {
                         player.close_at_end();
                     } else {
@@ -7725,6 +7870,7 @@ impl App {
                 Key::Enter if page == PageKind::Home && self.model.home.head.focus.is_some() => match self.model.home.head.focus {
                     Some(Focus::Nav(n)) => self.nav(n, "enter", now),
                     Some(Focus::Billboard(b)) => self.model.billboard_press(b, now),
+                    Some(Focus::Switch(s)) => self.model.switch_to(s, now),
                     None => {}
                 },
                 // Every service removed: Enter opens the add screen (REQ-MSV-053).
@@ -8011,20 +8157,36 @@ impl App {
         }
     }
 
-    /// A tile: its picture, or without one the title on a grey box (REQ-UX-063: the picture has
-    /// the title on it, so no title text under it). `bar`: the progress bar. `home`: the corner
-    /// radius of a home card (REQ-STY-003), whose progress bar is inside the picture
-    /// (REQ-STY-004); None: a search tile, the bar under the picture. `focused`: the keyboard
-    /// focus ring (REQ-STY-010).
+    /// A tile: its picture, and its title by `home::card_title` (UX-CARD-ART, REQ-UX-063): none
+    /// on a Netflix picture (the picture has the title on it), the title's logo over the bottom
+    /// of the picture of another service, else the title as text on a band (on a grey box when
+    /// there is no picture). `bar`: the progress bar. `home`: the corner radius of a home card
+    /// (REQ-STY-003), whose progress bar is inside the picture (REQ-STY-004); None: a search tile,
+    /// the bar under the picture. `focused`: the keyboard focus ring (REQ-STY-010).
     #[allow(clippy::too_many_arguments)]
-    fn tile(art: &mut Art, ui: &mut egui::Ui, clip: Rect, r: Rect, service: ServiceId, t: &TitleRef, bar: Option<f32>, focused: bool, home: Option<f32>, id: egui::Id) -> egui::Response {
+    fn tile(art: &mut Art, ui: &mut egui::Ui, clip: Rect, r: Rect, service: ServiceId, t: &TitleRef, bar: Option<f32>, focused: bool, home: Option<f32>, id: egui::Id) -> (egui::Response, home::CardTitle) {
         let p = ui.painter_at(clip);
         let radius = home.unwrap_or(RADIUS_TILE);
         let tex = t.poster.as_ref().and_then(|img| art.texture(ui.ctx(), &key(service, &t.id), img));
+        let kind = home::card_title(service, t.poster.is_some(), t.logo.is_some());
         match tex {
             Some(tex) => home::rounded_image(&p, tex, r, radius),
             None => {
                 p.rect_filled(r, radius, TILE_BG);
+            }
+        }
+        match kind {
+            home::CardTitle::None => {}
+            home::CardTitle::Logo => {
+                // Over the bottom of the picture, above the progress bar; the picture as it is.
+                if let Some(img) = t.logo.as_ref()
+                    && let Some(lt) = art.texture(ui.ctx(), &key(service, &t.id), img)
+                {
+                    let above = bar.map(|_| home::progress_rect(r).top()).filter(|_| home.is_some());
+                    p.with_clip_rect(r.intersect(clip)).image(lt, home::logo_rect(r, img.width as f32, img.height as f32, above), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                }
+            }
+            home::CardTitle::Text => {
                 let band = Rect::from_min_max(Pos2::new(r.left(), r.bottom() - 26.0), r.max);
                 let r8 = radius.round() as u8;
                 p.rect_filled(band, egui::CornerRadius { nw: 0, ne: 0, sw: r8, se: r8 }, TILE_BAND);
@@ -8044,7 +8206,7 @@ impl App {
         if focused {
             home::focus_ring(&p, r, radius);
         }
-        ui.interact(r.intersect(clip), id, Sense::click())
+        (ui.interact(r.intersect(clip), id, Sense::click()), kind)
     }
 
     /// `NFVIEW_UI_LAYOUT=1`: print `line` when it differs from the last line of its `kind`.
@@ -8075,6 +8237,7 @@ impl App {
                 episode_pending: h.item.kind == Kind::Show && matches!(model.cur.get(&key(h.service, &h.item.id)), Some(Cur::Pending)),
                 progress: prog.map(|(f, w, t)| (f, home::minutes_text(w, t))),
                 list: model.list_button(&key(h.service, &h.item.id)),
+                thumb: model.thumb_button(&key(h.service, &h.item.id)),
                 focus,
             }
         }
@@ -8221,8 +8384,9 @@ impl App {
     /// button (REQ-UX-051).
     fn card_tab(&mut self, back: bool, now: Instant) {
         let Some(h) = self.hover.as_ref() else { return };
-        let list = self.model.list_button(&key(h.service, &h.item.id)).is_some();
-        self.card_focus = home::card_tab(&home::card_buttons(list), self.card_focus, back);
+        let k = key(h.service, &h.item.id);
+        let (list, thumb) = (self.model.list_button(&k).is_some(), self.model.thumb_button(&k).is_some());
+        self.card_focus = home::card_tab(&home::card_buttons(list, thumb), self.card_focus, back);
         let line = format!("card focus id={} button={}", h.item.id, self.card_focus.map_or("-", |b| b.name()));
         self.model.log(now, line);
     }
@@ -8306,6 +8470,28 @@ impl App {
             }
             return;
         }
+        // The service switch of a page with 2 services or more: a strip at the top of the page
+        // area that does not scroll (UX-NAV-SVC-SWITCH). The page is under it.
+        let mut switch_hit = None;
+        let area = match self.model.switch_items() {
+            Some(items) => {
+                let strip = Rect::from_min_size(area.min, Vec2::new(area.width(), crate::theme::switch::STRIP_H));
+                let selected = self.model.switch_selected().unwrap_or(items[0]);
+                let focus = match self.model.home.head.focus {
+                    Some(Focus::Switch(s)) => Some(s),
+                    _ => None,
+                };
+                let edge = crate::theme::home::band_style(area.width()).left;
+                let out = crate::browse_switch::draw(ui, strip, area.left() + edge, &items, selected, focus);
+                switch_hit = out.hit;
+                if self.layout_log {
+                    let rects: Vec<String> = out.rects.iter().map(|r| format!("{:.0},{:.0},{:.0},{:.0}", r.left(), r.top(), r.width(), r.height())).collect();
+                    self.layout("switch", format!("[ui] layout switch items={} sel={} strip={:.0},{:.0},{:.0},{:.0} rects={}", items.len(), items.iter().position(|s| *s == selected).unwrap_or(0), strip.left(), strip.top(), strip.width(), strip.height(), rects.join(";")));
+                }
+                Rect::from_min_max(Pos2::new(area.left(), strip.bottom()), area.max)
+            }
+            None => area,
+        };
         // The grid page (UX-NAV-LANG): its cards are rows of as many cards as the window shows.
         self.model.home.vis_cols = home::card_size(area.width()).1;
         self.model.lang_sync();
@@ -8323,6 +8509,8 @@ impl App {
         let row_h = h.row_h;
         let mut titles = Vec::new();
         let mut bars = Vec::new();
+        // Home cards in view by title kind (none, logo, text; UX-CARD-ART), for the layout log.
+        let mut card_titles = [0usize; 3];
         let mut expired_bars = Vec::new();
         let mut focus_ring = None;
         let mut row_tops = Vec::new();
@@ -8359,7 +8547,7 @@ impl App {
                 Some(Focus::Billboard(b)) => Some(b),
                 _ => None,
             };
-            pressed = home::draw_billboard(ui, area, r, bb, tex, focus);
+            pressed = home::draw_billboard(ui, area, r, bb, tex, focus, self.model.billboard_remind());
         }
         let mut clicked = None;
         let mut retry = false;
@@ -8563,7 +8751,8 @@ impl App {
                             break;
                         }
                         let r = Rect::from_min_size(Pos2::new(x, ty), tile);
-                        let focused = h.head.focus.is_none() && ri == h.focus && ci == rs.col;
+                        // One focus: not on a card while it is on a "重新登入" button.
+                        let focused = h.head.focus.is_none() && h.head.bar.is_none() && ri == h.focus && ci == rs.col;
                         let t = &rs.row.items[ci];
                         let bar = self.model.card_progress(rs.service, t, cw, false).0.map(|w| w.0);
                         if let Some(f) = bar.filter(|_| self.layout_log && r.right() <= area.right()) {
@@ -8573,7 +8762,10 @@ impl App {
                         if focused {
                             focus_ring = Some(r);
                         }
-                        let resp = Self::tile(&mut self.art, ui, area, r, rs.service, t, bar, focused, Some(band.radius_card), egui::Id::unique(("tile", ri, ci)));
+                        let (resp, title_kind) = Self::tile(&mut self.art, ui, area, r, rs.service, t, bar, focused, Some(band.radius_card), egui::Id::unique(("tile", ri, ci)));
+                        if r.right() <= area.right() && r.left() >= area.left() {
+                            card_titles[title_kind as usize] += 1;
+                        }
                         if resp.clicked() {
                             clicked = Some((ri, ci));
                         }
@@ -8695,6 +8887,9 @@ impl App {
         if let Some((s, i)) = grid_hit {
             self.model.grid_select(s, i, now);
         }
+        if let Some(s) = switch_hit {
+            self.model.switch_to(s, now);
+        }
         if let Some(s) = genre_toggle {
             self.model.feed_menu_toggle(s, now);
         }
@@ -8725,6 +8920,7 @@ impl App {
                 titles.join(",")
             );
             self.layout("home", line);
+            self.layout("card-title", format!("[ui] layout card-title none={} logo={} text={}", card_titles[0], card_titles[1], card_titles[2]));
             let c = |c: Color32| rgba(c);
             if !expired_bars.is_empty() {
                 self.layout("expired", format!("[ui] layout expired bars={} bg={} edge={}", expired_bars.join(";"), c(EXPIRED_BG), c(EXPIRED_EDGE)));
@@ -8860,7 +9056,7 @@ impl App {
                     for i in r * s.cols..((r + 1) * s.cols).min(grp.results.len()) {
                         let t = Rect::from_min_size(Pos2::new(left + (i % s.cols) as f32 * (TILE_W + GAP), y), Vec2::new(TILE_W, TILE_H));
                         let focused = s.focus == Some((g, i));
-                        let resp = Self::tile(&mut self.art, ui, res, t, grp.service, &grp.results[i], progress(&grp.results[i]), focused, None, egui::Id::unique(("result", g, i)));
+                        let (resp, _) = Self::tile(&mut self.art, ui, res, t, grp.service, &grp.results[i], progress(&grp.results[i]), focused, None, egui::Id::unique(("result", g, i)));
                         if resp.clicked() {
                             open = Some((g, i));
                         }
@@ -8918,7 +9114,7 @@ impl App {
             for i in line * p.cols..((line + 1) * p.cols).min(p.items.len()) {
                 let t = Rect::from_min_size(Pos2::new(left + (i % p.cols) as f32 * (TILE_W + GAP), y), Vec2::new(TILE_W, TILE_H));
                 let focused = p.focus == i;
-                let resp = Self::tile(&mut self.art, ui, res, t, service, &p.items[i], progress(&p.items[i]), focused, None, egui::Id::unique(("person-tile", i)));
+                let (resp, _) = Self::tile(&mut self.art, ui, res, t, service, &p.items[i], progress(&p.items[i]), focused, None, egui::Id::unique(("person-tile", i)));
                 if resp.clicked() {
                     open = Some(i);
                 }
@@ -9283,6 +9479,14 @@ impl eframe::App for App {
                         let line = format!("[ui] mylist details id={} button={} focus={} rect={:.0},{:.0},{:.0},{:.0}", d.key.id, l.button.name(), if l.focused { "mylist" } else { "play" }, r.left(), r.top(), r.width(), r.height());
                         self.layout("mylist-details", line);
                     }
+                    if self.layout_log
+                        && let Some(l) = shown.remind
+                    {
+                        // The 提醒我 bell (UX-REMIND): its state, the keyboard focus, its place. No id.
+                        let r = l.rect;
+                        let line = format!("[ui] remind details button={} focus={} rect={:.0},{:.0},{:.0},{:.0}", l.button.name(), if l.focused { "remind" } else { "other" }, r.left(), r.top(), r.width(), r.height());
+                        self.layout("remind-details", line);
+                    }
                 }
             });
             self.sync_profiles(now);
@@ -9390,7 +9594,7 @@ impl eframe::App for App {
 
 /// A press on the open card that leaves it open: 我的清單, and the direct plays (播放, the picture).
 fn keeps_card(b: home::CardHit) -> bool {
-    matches!(b, home::CardHit::MyList | home::CardHit::Play | home::CardHit::Picture)
+    matches!(b, home::CardHit::MyList | home::CardHit::Thumb | home::CardHit::Play | home::CardHit::Picture)
 }
 
 /// A key that closes the open 瀏覽 menu before it runs: all but the arrows, Enter and Esc.
@@ -9665,6 +9869,43 @@ mod tests {
 
     fn fixtures() -> std::path::PathBuf {
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/browse")
+    }
+
+    /// `Job::kind` is different for every kind of job (the lanes and the generations use it):
+    /// UX-REMIND and UX-NAV-GENRE each took the next value once.
+    #[test]
+    fn job_kinds_are_unique() {
+        let (s, k) = (ServiceId::Netflix, NavPage::ALL[0]);
+        let item = TitleRef { id: "1".into(), kind: Kind::Movie, title: String::new(), poster: None, runtime_s: None, bookmark_s: None, logo: None };
+        let row = Row { rank: 0, id: RowId { generation: 0, list_id: String::new() }, context: String::new(), name: String::new(), length: 0, items: Vec::new() };
+        let more = || crate::catalog::GenreMore { page_id: String::new(), after: String::new() };
+        let key = || TitleKey::new(s, "1");
+        let jobs = vec![
+            Job::Home(s),
+            Job::Row { service: s, index: 0, row: row.clone(), from: 0 },
+            Job::Details(key()),
+            Job::Seasons(key()),
+            Job::Episodes { season: key(), from: 0 },
+            Job::Search { service: s, term: String::new() },
+            Job::Relogin(s),
+            Job::PageRow { service: s, kind: k, index: 0, row, from: 0 },
+            Job::Page { service: s, kind: k },
+            Job::PageMore { service: s, kind: k, more: more() },
+            Job::GridSet { service: s, kind: k, tab: 0, set: crate::disney_grid::GridSetRef { id: String::new(), params: Vec::new() }, after: None },
+            Job::Current { service: s, ids: Vec::new() },
+            Job::List { service: s, item: item.clone(), add: true },
+            Job::Remind { service: s, item, add: true },
+            Job::Similars(key()),
+            Job::CardDetails(key()),
+            Job::PageUpdate { service: s, event: PageEvent::ExitPlayer },
+            Job::Person { service: s, id: 1, serial: 0 },
+            Job::Genre { service: s, id: 1, serial: 0 },
+            Job::GenreMore { service: s, more: more(), serial: 0 },
+        ];
+        let mut kinds: Vec<usize> = jobs.iter().map(Job::kind).collect();
+        kinds.sort_unstable();
+        kinds.dedup();
+        assert_eq!(kinds.len(), jobs.len(), "{kinds:?}");
     }
 
     fn fake() -> FakeSource {
@@ -12286,6 +12527,32 @@ mod tests {
         }
     }
 
+    /// UX-SKIP-RECAP-NF: the recap of `titles-ux-skip-recap.json` reaches the playing screen
+    /// (`play_recap`): the movie and episodes 1 and 2 have one (5-35 s), episode 3 and the
+    /// intro-only titles of `titles-ux-skip.json` have none; episode 1 also has an intro.
+    #[test]
+    fn skip_recap_from_fixture() {
+        let f = fake();
+        let hits = f.search("前情測試", 0).unwrap().items;
+        let ids: Vec<&str> = hits.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids.len(), 2, "{ids:?}");
+        let (mut m, t) = ready_model(&f);
+        m.open_details(ServiceId::Netflix, hits.iter().find(|h| h.id == "89611").unwrap().clone(), t);
+        settle(&mut m, &f, t);
+        assert_eq!(m.play_recap(&play_req("89611", "89611")), Some((5, 35)));
+        assert_eq!(m.play_intro(&play_req("89611", "89611")), None);
+        m.back(t);
+        m.open_details(ServiceId::Netflix, hits.iter().find(|h| h.id == "89612").unwrap().clone(), t);
+        settle(&mut m, &f, t);
+        let ep = |n: &str| play_req(n, "89612");
+        assert_eq!((m.play_recap(&ep("89612101")), m.play_intro(&ep("89612101"))), (Some((5, 35)), Some((10, 40))));
+        assert_eq!((m.play_recap(&ep("89612102")), m.play_intro(&ep("89612102"))), (Some((5, 35)), None));
+        assert_eq!((m.play_recap(&ep("89612103")), m.play_intro(&ep("89612103"))), (None, None));
+        for bad in [r#"{"recap_s": [35, 5]}"#, r#"{"recap_s": [5]}"#, r#"{"recap_s": "5-35"}"#, "{}"] {
+            assert_eq!(jrange(&serde_json::from_str(bad).unwrap(), "recap_s"), None, "{bad}");
+        }
+    }
+
     /// Lead decision 166: `read_credits` reads the credits position of the episode with one
     /// `details` call and fills the shared slot of the episode list; no value or a failure leaves
     /// it empty (no countdown) and does not panic; a long episode without it keeps the 90 % rule.
@@ -12302,7 +12569,7 @@ mod tests {
             fn details(&self, id: &str) -> Res<Details> {
                 self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 let c = self.1.clone()?;
-                Ok(Details { id: id.into(), kind: Kind::Show, title: String::new(), synopsis: String::new(), year: None, maturity: None, runtime_s: None, season_count: None, episode_count: None, bookmark_s: None, credits_offset_s: c, intro_s: None, request_id: None, track_id: None, backdrop: None, current_episode: None, extra: Box::default() })
+                Ok(Details { id: id.into(), kind: Kind::Show, title: String::new(), synopsis: String::new(), year: None, maturity: None, runtime_s: None, season_count: None, episode_count: None, bookmark_s: None, credits_offset_s: c, intro_s: None, recap_s: None, request_id: None, track_id: None, backdrop: None, current_episode: None, extra: Box::default() })
             }
             fn seasons(&self, _: &str) -> Res<Vec<Season>> {
                 Err(CatalogError::Network)
@@ -14780,7 +15047,7 @@ mod tests {
         let fail: Vec<&String> = m.logs.iter().filter(|l| l.contains("card current failed")).collect();
         assert_eq!(fail.len(), 1);
         assert!(!fail[0].contains("卡片測試"), "{}", fail[0]);
-        let show = TitleRef { id: "89303".into(), kind: Kind::Show, title: String::new(), poster: None, runtime_s: None, bookmark_s: None };
+        let show = TitleRef { id: "89303".into(), kind: Kind::Show, title: String::new(), poster: None, runtime_s: None, bookmark_s: None, logo: None };
         assert_eq!(m.card_progress(ServiceId::Netflix, &show, false, true), (None, None));
         m.want_current(ServiceId::Netflix, vec!["89303".into()], "card", t);
         assert!(m.out.is_empty());
@@ -15095,6 +15362,31 @@ mod tests {
         assert!(!app.starting_screen() && app.model.details.is_none() && app.model.page() == PageKind::Home);
         assert!(app.model.logs.iter().any(|l| l.contains(&format!("play direct cancel id={}", item.id))));
     }
+
+
+    /// UX-CARD-ART (REQ-UX-063, 064): the card title logo of the fake. Disney+: the version
+    /// without a badge when there are 2, the badged one as it is when it is the only one, none
+    /// when there is no file (text). Netflix: none, whatever the file has.
+    #[test]
+    fn card_logo_versions() {
+        let d = disney_fake();
+        let logo = |id: &str| d.titles.get(id).and_then(|t| t.item.logo.clone());
+        // As `load_disney`: the canonical fixture dir (Windows adds `\\?\`), then the file's path.
+        let base = fixtures().canonicalize().unwrap();
+        let id = |n: u32| format!("entity-00000000-0000-4000-8000-{n:012}");
+        assert_eq!(logo(&id(1)).unwrap().url, base.join("logos/l0.png").to_string_lossy());
+        assert_eq!(logo(&id(2)).unwrap().url, base.join("logos/l1.png").to_string_lossy(), "no badge wins");
+        let only = logo(&id(3)).unwrap();
+        assert_eq!(only.url, base.join("logos/l2.png").to_string_lossy());
+        // As downloaded: the picture file is used as it is; the drawing keeps its ratio (home tests).
+        assert!(std::fs::metadata(&only.url).unwrap().len() > 0);
+        assert_ne!(std::fs::read(base.join("logos/l2.png")).unwrap(), std::fs::read(base.join("logos/l0.png")).unwrap());
+        assert!(logo(&id(4)).is_none());
+        // Netflix: 81000 has a `title_logo` in its file; the card has none (no version program).
+        let n = fake();
+        assert!(n.titles.get("81000").is_some_and(|t| t.item.logo.is_none()));
+    }
+
     // ---- UX-RELOGIN-VISIBLE: the "登入已失效" bar ----
 
     fn deliver(m: &mut Model, job: Job, reply: Reply, now: Instant) {
@@ -15215,6 +15507,49 @@ mod tests {
         assert_eq!(m.relogin.as_ref().map(|r| (r.service, r.title.is_none(), r.from)), Some((ds, true, ReloginFrom::Home)));
         assert_eq!(m.home.head.bar, None);
         assert!(m.logs.iter().any(|l| l.contains("relogin open service=disney id=- from=Home")));
+    }
+
+    /// qa (a) of UX-RELOGIN-VISIBLE: Disney+ expired with no cache and Netflix with many rows. The
+    /// Disney+ bar is the last line of the page, after the Netflix rows, in the layout once they
+    /// are loaded. `Down` from the last Netflix row moves to its button and scrolls to it; `Enter`
+    /// opens the re-login screen; `Up` goes back to the row. The cards show no focus while the
+    /// button has it (`head.bar`).
+    #[test]
+    fn bar_after_many_rows_is_reached_with_the_keys() {
+        let ds = ServiceId::Disney;
+        let dir = m5_dir("barlast");
+        let (srcs, _d, auth) = m5_setup(&dir, Arc::new(AtomicBool::new(false)));
+        let now = Instant::now();
+        let mut m = Model::new(&[ServiceId::Netflix, ds], now);
+        settle_auth(&mut m, &srcs, &auth, now);
+        m.home.view_h = 600.0;
+        let nf = m.rows_of(ServiceId::Netflix);
+        assert!(nf.len() >= 5, "many Netflix rows: {}", nf.len());
+        assert!(m.rows_of(ds).is_empty() && m.expired(ds) == Some(Expired { fetched: None }));
+        let si = m.home.sections.iter().position(|s| s.service == ds).unwrap();
+        let lay = home_layout(&m);
+        let (last_row_y, bar_y) = (lay.iter().rev().find(|(l, _)| matches!(l, Line::Row(_))).unwrap().1, lay.iter().find(|(l, _)| *l == Line::Expired(si)).expect("the bar in the layout").1);
+        assert!(bar_y > last_row_y);
+        // Down to the last Netflix row, one more Down: the button.
+        m.home.focus = 0;
+        for _ in 0..nf.len() {
+            assert!(m.home.head.bar.is_none());
+            if !m.head_key(Dir::Down, now) {
+                m.move_focus(Dir::Down, now);
+            }
+        }
+        assert_eq!((m.home.head.bar, m.home.focus), (Some(ds), nf.end - 1));
+        // The bar is in view.
+        let (s, v) = (m.home.scroll, m.home.view_h);
+        assert!(bar_y >= s && bar_y + EXPIRED_BAR_H <= s + v + 1.0, "bar {bar_y} in view {s}..{}", s + v);
+        // Down does nothing more; Up goes back to the row; Down again; Enter opens the screen.
+        assert!(m.head_key(Dir::Down, now));
+        assert_eq!(m.home.head.bar, Some(ds));
+        assert!(m.head_key(Dir::Up, now));
+        assert_eq!((m.home.head.bar, m.home.focus), (None, nf.end - 1));
+        assert!(m.head_key(Dir::Down, now));
+        m.enter(now);
+        assert_eq!(m.relogin.as_ref().map(|r| (r.service, r.title.is_none())), Some((ds, true)));
     }
 
     /// REQ-MSV-043 (i): from the bar, the re-login with a good login: the bar goes, no play starts.

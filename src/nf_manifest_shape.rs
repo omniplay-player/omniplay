@@ -22,6 +22,10 @@ const MAX_PATH_LEN: usize = 200;
 /// Longest `audioTrackId` / `defaultTrack` string that is printed.
 const MAX_VALUE_LEN: usize = 80;
 
+/// Paths below this prefix are all reported, not only the `KEYS` ones (UX-SKIP-NF): the `type`
+/// string of a time code annotation tells which one is the intro. The value rule is the track one.
+const ANNOTATION_PREFIX: &str = "timecodeAnnotations[].";
+
 fn matches(key: &str) -> bool {
     let k = key.to_ascii_lowercase();
     KEYS.iter().any(|p| k.contains(p))
@@ -63,8 +67,9 @@ fn walk(v: &Value, path: &str, depth: usize, out: &mut Vec<String>) {
                 let seg = segment(k);
                 let mut p = if path.is_empty() { seg } else { format!("{path}.{seg}") };
                 p.truncate(MAX_PATH_LEN);
-                if matches(k) {
-                    out.push(field_line(k, &p, child));
+                let annotation = p.starts_with(ANNOTATION_PREFIX);
+                if annotation || matches(k) {
+                    out.push(field_line(k, &p, child, annotation));
                 }
                 walk(child, &p, depth + 1, out);
             }
@@ -82,11 +87,11 @@ fn walk(v: &Value, path: &str, depth: usize, out: &mut Vec<String>) {
     }
 }
 
-fn field_line(key: &str, path: &str, v: &Value) -> String {
+fn field_line(key: &str, path: &str, v: &Value, annotation: bool) -> String {
     let mut line = format!("[nfmanifest] key={path} type={}", type_name(v));
     match v {
         Value::Number(n) => line.push_str(&format!(" value={n}")),
-        Value::String(s) if is_track_key(key) => {
+        Value::String(s) if annotation || is_track_key(key) => {
             if safe_id(s) {
                 line.push_str(&format!(" value={s}"));
             } else {
@@ -190,6 +195,27 @@ mod tests {
     fn long_track_id_is_hidden() {
         let m = json!({"audioTrackId": "a".repeat(81)});
         assert_eq!(shape_lines(&m), vec!["[nfmanifest] key=audioTrackId type=string value=?"]);
+    }
+
+    #[test]
+    fn time_code_annotations_print_every_key() {
+        let m = json!({
+            "timecodeAnnotations": [
+                {"type": "skip_credits", "startOffsetMs": 1000, "endOffsetMs": 61500, "label": "has space", "u": "https://x.example/a"},
+                {"type": "recap", "extra": {"deep": true}},
+            ],
+            "other": {"name": "plain", "n": 5},
+        });
+        let l = shape_lines(&m).join("\n");
+        assert!(l.contains("key=timecodeAnnotations[].type type=string value=skip_credits"), "{l}");
+        assert!(l.contains("key=timecodeAnnotations[].type type=string value=recap"), "{l}");
+        assert!(l.contains("key=timecodeAnnotations[].startOffsetMs type=number value=1000"), "{l}");
+        assert!(l.contains("key=timecodeAnnotations[].label type=string value=?"), "{l}");
+        assert!(l.contains("key=timecodeAnnotations[].u type=string value=?"), "{l}");
+        assert!(l.contains("key=timecodeAnnotations[].extra.deep type=bool"), "{l}");
+        assert!(!l.contains("has space") && !l.contains("http"), "{l}");
+        // Other paths are as before: `other.name` and `other.n` match no key.
+        assert!(!l.contains("key=other"), "{l}");
     }
 
     #[test]

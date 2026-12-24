@@ -1,21 +1,45 @@
 # 交辦中的名額（`docs/process/autoflow.md` 第 7 節）
 
-coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：2026-12-24 16:00（coordinator）。
+coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：2026-12-24 20:38（coordinator）。
 
 | 機器 | tab | 角色 | TaskID | issue | PR | 狀態 | session |
 |---|---|---|---|---|---|---|---|
 | 本機 | （已關） | swe-269 | UX-NAV-GENRE-R3 | #545 | #585 | 已開 PR，待 platform 審查 | 311282c9-8d0a-4c82-88f9-824d22c918d2 |
-| 本機 | （已關） | design-268 | UX-NAV-SVC-SWITCH | #581 | #583 | 已開 PR，待 platform 審查 | 5cc15a82-cb4c-4f16-b770-48c73c73a8d6 |
-| 本機 | （已關） | swe-270（`py`） | TD-AUTOFLOW-TOOLS | #582 | #590 | 已修（95d9b7dd），待 platform 重審 | a8f086f0-2420-4a98-a188-3455090c1fd5 |
+| 本機 | （已關） | design-268 | UX-NAV-SVC-SWITCH | #581 | #583 | 已合併 main（head bcdbe5a8），待 platform 重審或合併 | 5cc15a82-cb4c-4f16-b770-48c73c73a8d6 |
+| 本機 | （已關） | swe-270（`py`） | TD-AUTOFLOW-TOOLS | #582 | #590 | 已補測試（7188b62c），待 platform 重審 | a8f086f0-2420-4a98-a188-3455090c1fd5 |
 | 本機 | （已關） | swe-271（`py`） | TD-HOOK-RM-VAR-FIX | #584 | #587 | 已開 PR，待 platform 審查 | 83af0e67-7949-44a1-a1e0-7237cd529f9a |
 | 本機 | （已關） | swe-272 | TD-NF-MANIFEST-LOG | #586 | #593 | FAIL 後已修（12:30），待 platform 重審 | 158a214f-54b7-4c95-9f18-09417f7d7962 |
-| 本機 | （已關） | swe-273 | DEF-DSN-EXTXMAP-LIMIT | #591 | #597 | 已開 PR，待 platform 審查 | a905c01d-2161-4385-b1a1-48ede6696e3c |
+| 本機 | （已關） | swe-273 | DEF-DSN-EXTXMAP-LIMIT | #591 | #597 | 已合併 main 並改 Unsupported（head b32de1c6），待 platform 重審或合併 | a905c01d-2161-4385-b1a1-48ede6696e3c |
 | 本機 | （已關） | swe-274 | TD-DEV-PROFILE-SIZE | #596 | #601 | 已開 PR，待 platform 審查 | a0635049-274e-4b7e-a357-2b1e8b802d67 |
-| 本機 | （已關） | swe-276 | UX-RATING-NF | #589 | #605 | 已合併 main（fb20ebd3），待 platform 重審 | db4f167a-1361-495e-a933-251e1c6809f6 |
+| 本機 | （已關） | swe-276 | UX-RATING-NF | #589 | #605 | clippy 已修（8e1ce33f），待 platform 重審 | db4f167a-1361-495e-a933-251e1c6809f6 |
 | 本機 | （已關） | swe-277 | DEF-PLAY-ERRMSG-CAUSE | #592 | #604 | 已開 PR，待 platform 審查 | 083b3d44-1fdc-4dcb-9710-c9aba803a9fd |
-| 本機 | （已關） | swe-279 | DEF-DSN-PASSWORD-LOGIN | #602 | #606 | 已開 PR，待 platform 審查（高風險：登入） | 072ea068-cdbc-455c-b87d-963d93b14cb4 |
-| 本機 | （已關） | design-280 | UX-REMIND-BILLBOARD | #588 | #611 | 已開 PR，待 platform 審查 | 6875a04e-0f2a-490b-acec-ff21a6989732 |
-| 本機 | w1A:pVE | swe-283 | TD-PLAY-HISTORY | #612 | — | 開發中（基底 origin/main） | 2e64a179-8133-442c-9129-090b66a9c90b |
+| 本機 | （已關） | swe-279 | DEF-DSN-PASSWORD-LOGIN | #602 | #606 | CI 修正已推（5b562d16），待 platform 審查 | 072ea068-cdbc-455c-b87d-963d93b14cb4 |
+| 本機 | （已關） | design-280 | UX-REMIND-BILLBOARD | #588 | #611 | 已合併 main（013cf6f2），待 platform 重審 | 6875a04e-0f2a-490b-acec-ff21a6989732 |
+| 本機 | （已關） | swe-283 | TD-PLAY-HISTORY | #612 | #618 | 已開 PR，待 platform 審查 | 2e64a179-8133-442c-9129-090b66a9c90b |
+| 本機 | （已關） | swe-285 | TD-TEST-TWTERMS-SPEED | #617 | #621 | 已開 PR，待 platform 審查 | a21df067-8228-4c70-8bfa-021c911eca03 |
+| 本機 | （已關） | design-284 | UX-MERGED-MODE | #613 | #620 | FAIL 已修（69f16017），待 platform 重審 | 40e21b9d-b80b-4643-aace-25ce58ceeeba |
+| 本機 | （已關） | design-265 | UX-RELOGIN-VISIBLE-R2 | #565 | #623 | 已開 PR，待 platform 審查（0.20.0） | 5a87ae61-cf6c-4159-bfdd-9c73d27cf1ef |
+| 本機 | （已關） | swe-286 | UX-SKIP-NF | #619 | #622 | 已開 PR，待 platform 審查 | d0434727-243e-4182-add7-44292353bf04 |
+| 本機 | （已關） | swe-287 | X1-WIN-PKG | #624 | #626 | review PASS，待 platform 合併（決定 189 優先） | 957d56af-3453-4a02-8d9b-dd8c08c95462 |
+| 本機 | （已關） | swe-288（`py`） | X1-WIN-DSN-FEAS 第 1 步 | #627 | #629 | 已開 PR，待 platform 審查（設定檔有 PlayReady 端點，未排除路徑 B；第 2 步歸 win-lead） | 33a8c0bd-f1f2-44b3-a515-7f6491711561 |
+| 本機 | （已關） | swe-289（`py`） | TD-CI-MERGE-FLOW | #632 | #639 | #632 已關閉（被 merge queue 取代，決定 193） | d72f8078-84eb-460e-9d95-4a4287d028f2 |
+| 本機 | （已關） | swe-290（`py`） | TD-CI-ARCH-BUILD | #633 | #637 | 已合併 main（head 60f70b07，CI arch、linux、windows 過），待 platform 審查 | 9eff690a-52ca-4b08-ba1e-8611e183bf26 |
+| 本機 | （已關） | swe-291（`py`） | X1-WIN-RELEASE-EXE | #628 | #641 | 已合併 | 9b70ee27-c3b5-479d-b88c-5e4f4e0fa4c4 |
+| 本機 | （已關） | swe-292（`py`） | X1-WIN-INSTALL-DOC | #638 | #642 | 已開 PR（已合併 main，CI linux、windows 過），待 platform 審查 | adde9eb0-e34b-4466-8e12-638d53e5f73d |
+| 本機 | （已關） | swe-293（`py`） | TD-REREVIEW-WARN | #636 | #646 | 已開 PR（CI linux、windows 過），待 platform 審查 | 9a49e401-a54c-42b3-bae6-01bc6fa811df |
+| 本機 | （已關） | swe-294（`py`） | TD-LINUX-PKG | #645 | #648 | platform 退回（照 lead 決定修改）；swe-294 要等 #647（PR #650）合併後合併 main 再修，屆時 coordinator --resume 開回 | 918f8324-8477-4a39-94f7-2c03f39d00e5 |
+| 本機 | （已關） | swe-295 | X1-WIN-AUTOUPDATE | #644 | #651 | FAIL 後已修（head 4fc07e08）；重審暫緩，#620 合併後 platform 通知，coordinator --resume 開回加設定列 | 37f6d078-2a4f-480f-810f-925431e4ab7b |
+| 本機 | （已關） | swe-296（`py`） | TD-RELEASE-WIN-LEGACY | #647 | #650 | 已開 PR，待 platform 審查（v0.19.0 promote 的前提） | dd828e47-174a-43a5-a4f3-a7101a98ed7e |
+| 本機 | （已關） | design-297 | UX-SKIP-RECAP-NF | #649 | #662 | 已開 PR，待 platform 審查 | 5447a23d-0057-4145-a934-8e2c3588513d |
+| 本機 | （已關） | swe-299 | DEF-TEST-RELOGIN-WATCH | #653 | #658 | 已開 PR，CI pending；驗收要 linux 連續 3 次通過，尚未湊滿 | 86918da6-5023-4058-a665-0c991411d3c7 |
+| 本機 | （已關） | swe-300（`py`） | TD-ROLES-PLATFORM-MERGE | #656 | #657 | 已開 PR，待 platform 審查（改 tools/hooks/，需 lead 審查重點） | b7cdf2dc-616d-4edb-9f1e-96bff1a12aa9 |
+| 本機 | （已關） | swe-301（`py`） | TD-CI-REGRESS-INDEX-JOB | #654 | #660 | 已合併 main（head d4492a85），待 platform 審查（基準檔第 1 次 CI 驗證） | ddf13a61-3a96-4dd6-acab-d23513cfb3ff |
+| 本機 | （已關） | swe-302（`py`） | TD-MERGE-GROUP | #661 | #663 | 已開 PR（含 merge_group 與 release/v*），待 platform 審查 | a6be726c-e24e-4498-a6a0-60bc8c009c4b |
+| 本機 | （已關） | swe-303（`py`） | TD-ORG-PATHS | #659 | #664 | 已開 PR（8 個檔案改 repo 名稱），待 platform 審查 | f9c8a514-c046-47a7-8bdd-2cab477296e4 |
+| 本機 | （已關） | design-304 | UX-MERGED-HOME | #614 | #665 | 暫緩：基底 #620 未合併、和 main 衝突（browse.rs、browse_nav.rs）；#620 合併後 coordinator --resume 開回合併 main 再送 | d5627c4b-73e9-4333-95a5-4e344d1a42f7 |
+| 本機 | （已關） | design-305 | UX-MERGED-PAGES | #616 | #667 | 暫緩：基底 #620 未合併、和 main 衝突（browse_home.rs）；#620 合併後 coordinator --resume 開回合併 main 再送 | b7911390-0b43-49b2-9eb4-1e3cdd1e48ed |
+| 本機 | （已關） | swe-306 | DEF-RELOGIN-POLL-RACE | #668 | #669 | 已開 PR，待 platform 審查（基底 #658 分支，#658 合併後先合併 main） | 1a97798f-7135-4dd2-90d5-a42a8da08e67 |
+| 本機 | （已關） | swe-298（`py`） | TD-CI-REGRESS-NOCDM | #634 | #652 | 已合併 | b3127395-5b8d-48c0-94c7-c87853550284 |
 | 本機 | （已關） | swe-281 | TD-DSN-TOKEN-SELFWRITE | #607 | #610 | 已開 PR，待 platform 審查（高風險：登入資料寫檔） | c8d9c6aa-806a-4038-82b9-933f632e8251 |
 | 本機 | （已關） | design-282（`py`） | UX-MOCKUP-MERGED | #608 | #609 | 第 2 版與 triage 標示已更新（24e6f86c），等使用者回饋 | c9ddfecb-18c6-491c-ad83-89d1b45c9a88 |
 | 本機 | （已關） | design-256 | UX-REMIND | #549 | #554 | 已合併 main（43869c42），待 platform 合併 | f1b4e5eb-0201-4fd9-9fde-bead477b19fb |
@@ -24,4 +48,4 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | design-267 | UX-NAV-LANG | #574 | #578 | 已更新（2e85cb9e），待 platform 重審 | 7082b8d6-3014-40ca-b94c-6c4430cce8f4 |
 | 本機 | — | platform | 合併佇列 | — | #577、#579（0.19.0 pick）、#563、#554、#580 | 已交 platform | — |
 | home | w3:pA | win-lead | X1-windows-play 試驗 | #534 | — | Netflix 租約到 12:20 | — |
-| home | — | swe | UX-CARD-ART 合併 main | #552 | #556 | 退回合併 main | — |
+| home | — | swe | UX-CARD-ART 合併 main | #552 | #556 | 退回：合併 main 後 cargo test 編譯失敗（f8c6d880），已轉 win-lead 派 | — |

@@ -495,6 +495,8 @@ pub fn config(audio: Vec<String>, opacity: u8, test_content: bool) -> ui::Config
         test_content,
         exit_on_error: false,
         episodes: None,
+        intro: None,
+        recap: None,
     }
 }
 
@@ -568,6 +570,8 @@ impl Model {
                 d.trailers = if list.is_empty() { m.trailer_id.map(crate::catalog::Trailer::id_only).into_iter().collect() } else { list };
                 d.trailer_at = 0;
                 d.modal = m.modal;
+                let up = d.modal.as_ref().and_then(|x| x.thumb_rating.as_deref()).map(|r| r == crate::catalog::THUMB_UP);
+                self.thumb_seen(&key, up);
                 self.trailer_detail_log();
                 self.similars_done(key, m.similars, now);
             }

@@ -2,5 +2,7 @@
  "season_show_ref": {"entity": {"__typename": "Season", "videoId": 91011, "seasonNumber": 2, "show": {"__ref": "Show:{\"videoId\":81001}"}}},
  "season_show_inline": {"entity": {"__typename": "Season", "videoId": 91011, "seasonNumber": 2, "parent": {"__typename": "Show", "videoId": 81001}}},
  "season_no_show": {"entity": {"__typename": "Season", "videoId": 91011, "seasonNumber": 2}},
- "not_playable": {"entity": {"__typename": "Movie", "videoId": 81005}, "availability": {"$type": "atom", "value": {"isPlayable": false, "unplayableCause": "NOT_AVAILABLE_FOR_ED"}}}
+ "not_playable": {"entity": {"__typename": "Movie", "videoId": 81005}, "availability": {"$type": "atom", "value": {"isPlayable": false, "unplayableCause": "NOT_AVAILABLE_FOR_ED"}}},
+ "not_playable_remind_on": {"entity": {"__typename": "Movie", "videoId": 81005}, "availability": {"$type": "atom", "value": {"isPlayable": false, "unplayableCause": "NOT_AVAILABLE_FOR_ED"}}, "inRemindMeList": true},
+ "not_playable_remind_off": {"entity": {"__typename": "Movie", "videoId": 81005}, "availability": {"$type": "atom", "value": {"isPlayable": false, "unplayableCause": "NOT_AVAILABLE_FOR_ED"}}, "inRemindMeList": false}
 }

@@ -854,36 +854,32 @@ pub(crate) fn subgenres_body(category_id: &str) -> String {
     .to_string()
 }
 
-/// The genres of a `GetGenreSubgenres` answer: every object under `data` with a numeric
-/// `genreId` and a name (`name`, else `displayName`, `title` or `displayString`), in document
-/// order, each id once. **[不確定]** the shape of the answer. A GraphQL error is an error; no
-/// genre is an empty list (the page shows no menu).
-pub(crate) fn parse_subgenres(text: &str) -> Result<Vec<(u64, String)>, PinotError> {
+/// The genres of a `GetGenreSubgenres` answer and the number of entries skipped (UX-NAV-GENRE-R3).
+/// Only `data.navigationMenuCategories[].subGenres[]` is read (the page's own genre,
+/// `navigationMenuCategories[].id`, is not a sub genre). An entry is `id` (`genre-<n>`) and a
+/// non-empty `title`; any other entry is skipped. Document order, each id once. A GraphQL error is
+/// an error; no entry is an empty list (the page shows no menu).
+pub(crate) fn parse_subgenres(text: &str) -> Result<(Vec<(u64, String)>, usize), PinotError> {
     let v: Value = serde_json::from_str(text).map_err(|_| PinotError::Field("json"))?;
     if v.get("errors").and_then(Value::as_array).is_some_and(|e| !e.is_empty()) {
         return Err(PinotError::Errors);
     }
-    fn walk(v: &Value, out: &mut Vec<(u64, String)>) {
-        match v {
-            Value::Object(o) => {
-                let id = o.get("genreId").and_then(|g| g.as_u64().or_else(|| g.as_str().and_then(|s| s.parse().ok())));
-                let name = ["name", "displayName", "title", "displayString"].iter().find_map(|k| o.get(*k).and_then(Value::as_str)).filter(|n| !n.is_empty());
-                if let (Some(id), Some(name)) = (id, name)
-                    && !out.iter().any(|(i, _)| *i == id)
-                {
+    let mut out: Vec<(u64, String)> = Vec::new();
+    let mut skipped = 0;
+    let cats = v.pointer("/data/navigationMenuCategories").and_then(Value::as_array).into_iter().flatten();
+    for sub in cats.filter_map(|c| c.get("subGenres").and_then(Value::as_array)).flatten() {
+        let id = sub.get("id").and_then(Value::as_str).and_then(|s| s.strip_prefix("genre-")).and_then(|n| n.parse::<u64>().ok());
+        let name = sub.get("title").and_then(Value::as_str).filter(|n| !n.is_empty());
+        match (id, name) {
+            (Some(id), Some(name)) => {
+                if !out.iter().any(|(i, _)| *i == id) {
                     out.push((id, name.to_string()));
                 }
-                o.values().for_each(|c| walk(c, out));
             }
-            Value::Array(a) => a.iter().for_each(|c| walk(c, out)),
-            _ => {}
+            _ => skipped += 1,
         }
     }
-    let mut out = Vec::new();
-    if let Some(d) = v.get("data") {
-        walk(d, &mut out);
-    }
-    Ok(out)
+    Ok((out, skipped))
 }
 
 /// The page id and the sections of a `GetBrowsePage` answer (`data.page`, else
@@ -1633,6 +1629,20 @@ pub(crate) mod tests {
         }
     }
 
+    /// UX-CARD-ART (REQ-UX-063, lead decision 176 point 4): the card picture request of the home
+    /// is the web UI's: `SDP`, 342x192 and 665x375, `enableLockBadgeChecks` and
+    /// `fallbackStrategy` `STILL` (docs/qa/NF-OBS-BATCH1.md item 73). There is no version choice.
+    #[test]
+    fn card_picture_params_are_the_web_ui() {
+        let body: Value = serde_json::from_str(&fetch_more_body("page", "cursor", SECTION_COUNT, CAROUSEL_PAGE_SIZE)).unwrap();
+        let vars = &body["variables"];
+        let features = json!({"enableLockBadgeChecks": true, "fallbackStrategy": "STILL"});
+        assert_eq!(vars["imageParamsForStandardBoxart"], json!({"artworkType": "SDP", "dimension": {"height": 192, "width": 342}, "features": features}));
+        assert_eq!(vars["imageParamsForStandardBoxartHighRes"], json!({"artworkType": "SDP", "dimension": {"height": 375, "width": 665}, "features": features}));
+        // The title logo of the billboard stays LOGO_UNBRANDED_STACKED (the billboard is not changed).
+        assert_eq!(vars["imageParamsForBillboardLogo"]["artworkType"], "LOGO_UNBRANDED_STACKED");
+    }
+
     /// UX-NAV-GENRE: the genres of a `GetGenreSubgenres` answer, in document order, each once.
     #[test]
     fn subgenres_body_and_parse() {
@@ -1640,9 +1650,20 @@ pub(crate) mod tests {
         assert_eq!(b["operationName"], "GetGenreSubgenres");
         assert_eq!(b["variables"], json!({"options": {"aroGalleryEnabled": true, "categoryFilter": ["CAT-1"]}}));
         assert_eq!(b["extensions"]["persistedQuery"]["id"], "563f7889-6145-41c4-a335-d3928c9edabd");
-        let text = json!({"data": {"a": [{"genreId": 7, "displayName": "Seven"}, {"x": {"genreId": "8", "name": "Eight"}}, {"genreId": 7, "name": "Again"}, {"genreId": 9}, {"name": "No id"}]}}).to_string();
-        assert_eq!(parse_subgenres(&text), Ok(vec![(7, "Seven".to_string()), (8, "Eight".to_string())]));
-        assert_eq!(parse_subgenres(r#"{"data":{}}"#), Ok(Vec::new()));
+        let text = json!({"data": {"navigationMenuCategories": [{
+            "id": "genre-83", "title": "Page",
+            "subGenres": [
+                {"id": "genre-7", "title": "Seven", "unifiedEntityId": "Genre:7"},
+                {"id": "genre-8", "title": "Eight", "unifiedEntityId": "Genre:8"},
+                {"id": "genre-7", "title": "Again"},
+                {"id": "lolomo-9", "title": "Other"},
+                {"id": "genre-x", "title": "Bad"},
+                {"id": "genre-10", "title": ""}
+            ]}]}})
+        .to_string();
+        assert_eq!(parse_subgenres(&text), Ok((vec![(7, "Seven".to_string()), (8, "Eight".to_string())], 3)));
+        assert_eq!(parse_subgenres(r#"{"data":{"navigationMenuCategories":[{"id":"genre-83","subGenres":[]}]}}"#), Ok((Vec::new(), 0)));
+        assert_eq!(parse_subgenres(r#"{"data":{}}"#), Ok((Vec::new(), 0)));
         assert_eq!(parse_subgenres(r#"{"errors":[{"message":"x"}]}"#), Err(PinotError::Errors));
         assert_eq!(parse_subgenres("<html>"), Err(PinotError::Field("json")));
     }

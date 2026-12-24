@@ -66,17 +66,122 @@ from notify_roles import override
 NOTIFY = override(ROLES)  # only for the pane named in a deny message; no decision reads it
 
 
-def heredocs(cmd):
+# The delimiter word after << or <<- (quotes and backslashes included).
+DELIMITER = re.compile(r"""-?[ \t]*((?:\\.|'[^'\n]*'|"[^"\n]*"|[^\s;&|<>()'"\\`])+)""")
+
+
+def operators_only(cmd):
+    """cmd (same length) with `_` in place of every `<<` that bash does not read as the heredoc operator
+    (TD-HOOK-GUARD-HERESTR): a here-string `<<<`, in quotes, in a comment, after a backslash, a shift in
+    `((...))`. `"$(cat <<EOF ...)"` is an operator. Heredoc bodies stay as they are, their quotes not read."""
+    out, pending, i, n = list(cmd), [], 0, len(cmd)
+    stack = [["", 0]]  # [what closes this level, open parentheses]: "" top, ")", "`", '"', "'", "$'", "))"
+    while i < n:
+        top = stack[-1]
+        close, c, two = top[0], cmd[i], cmd[i:i + 2]
+        code = close in ("", ")", "`")
+        if c == "\\" and close != "'":
+            if two == "\\<" and cmd.startswith("<<", i + 1):
+                out[i + 1] = "_"
+            i += 2
+            continue
+        if close in ("'", "$'"):
+            if c == "'":
+                stack.pop()
+        elif c == "`":
+            stack.pop() if close == "`" else stack.append(["`", 0])
+        elif cmd.startswith("$((", i) or (code and two == "((" and (not i or cmd[i - 1] in COMMENT_AFTER)):
+            stack.append(["))", 0])
+            i += 3 if c == "$" else 2
+            continue
+        elif two == "$(":
+            stack.append([")", 0])
+            i += 2
+            continue
+        elif close == '"':
+            if c == '"':
+                stack.pop()
+        elif two == "$'":
+            stack.append(["$'", 0])
+            i += 2
+            continue
+        elif c in "'\"":
+            stack.append([c, 0])
+        elif c == "(":
+            top[1] += 1
+        elif c == ")":
+            if top[1]:
+                top[1] -= 1
+            elif close == ")" or (close == "))" and two == "))"):
+                stack.pop()
+                i += len(close)
+                continue
+        elif code and c == "#" and (not i or cmd[i - 1] in COMMENT_AFTER):
+            j = cmd.find("\n", i)
+            j = n if j < 0 else j
+            out[i:j] = cmd[i:j].replace("<", "_")
+            i = j
+            continue
+        elif code and cmd.startswith("<<<", i):
+            out[i:i + 3] = "___"
+            i += 3
+            continue
+        elif code and two == "<<":
+            m = DELIMITER.match(cmd, i + 2)
+            if m:
+                pending.append((re.sub(r"""['"\\]""", "", m[1]), cmd[i + 2] == "-"))
+                i = m.end()
+                continue
+            i += 2
+            continue
+        elif code and c == "\n" and pending:
+            i += 1
+            for word, tabs in pending:
+                while i < n:
+                    j = cmd.find("\n", i)
+                    j = n if j < 0 else j
+                    line, i = cmd[i:j], j + 1
+                    if (line.lstrip("\t") if tabs else line) == word:
+                        break
+            pending = []
+            continue
+        if two == "<<":  # in quotes or in arithmetic
+            out[i:i + 2] = "__"
+            i += 2
+            continue
+        i += 1
+    return "".join(out)
+
+
+def heredoc_sub(cut, cmd, real):
+    """HEREDOC.sub(cut, cmd). real: only a `<<` operator starts a heredoc (`operators_only`); `cut` then
+    gets the match in the masked text, and its groups are read from cmd by position."""
+    masked = operators_only(cmd) if real else cmd
+    out, pos = [], 0
+    for m in HEREDOC.finditer(masked):
+        out += [cmd[pos:m.start()], cut(lambda g: cmd[m.start(g):m.end(g)])]
+        pos = m.end()
+    return "".join(out) + cmd[pos:]
+
+
+def heredocs(cmd, real=False):
     """(command text without heredoc bodies, [(body, quoted)]). A body that a shell reads stays in the text.
     quoted (<<'EOF'): the body is literal; else `...` and $(...) in it run while the heredoc is read."""
     bodies = []
 
-    def cut(m):
-        if SHELL_IN.search(m.group(1)):
-            return m.group(0)
-        bodies.append((m.group(3), re.search(r"<<-?\s*['\"]", m.group(1)) is not None))
-        return m.group(1)
-    return HEREDOC.sub(cut, cmd), bodies
+    def cut(group):
+        if SHELL_IN.search(group(1)):
+            return group(0)
+        bodies.append((group(3), re.search(r"<<-?\s*['\"]", group(1)) is not None))
+        return group(1)
+    return heredoc_sub(cut, cmd, real), bodies
+
+
+def readings(cmd):
+    """The ways to cut the heredocs of cmd: as before TD-HOOK-GUARD-HERESTR, and with real operators only when
+    that differs. Callers take the stricter result of both, so `operators_only` can only add refusals."""
+    old, real = heredocs(cmd), heredocs(cmd, True)
+    return [old] if old == real else [old, real]
 
 
 # Shapes whose stdin text no program runs (TD-HOOK-GUARD-FOLLOWUP, lead decision 165). An allow list: the
@@ -470,15 +575,23 @@ OLD_TEXT_ONLY = re.compile(r"^(gh(?!(\s+(-R|--repo)\s+\S+)*\s+(alias|extension|e
 OLD_LEASE = re.compile(r"\bnfplay(-rc)?\b\S*\s+(.*\s)?play\b|--bin\s+nfplay\b.*\splay\b")
 
 
-def reader_text(cmd):
+def reader_text(cmd, real=False):
     """cmd without the heredoc bodies of lines whose commands only read text and print it to stdout
     (`cat <<EOF`, TD-HOOK-REPO-NAME), and all bodies when `inert_bodies`: prose there is no command. A `>` keeps the body: it may be a script file. `scan` still reads such a body as a script, line by line."""
     if inert_bodies(cmd):
         return cmd.partition("\n")[0]
-    def cut(m):
-        segs = segments(m.group(1))
-        return m.group(1) if segs and all(no_exec(t) for t in segs) and not SHELL_IN.search(m.group(1)) and ">" not in m.group(1) else m.group(0)
-    return HEREDOC.sub(cut, cmd)
+    def cut(group):
+        line = group(1)
+        segs = segments(line)
+        return line if segs and all(no_exec(t) for t in segs) and not SHELL_IN.search(line) and ">" not in line else group(0)
+    return heredoc_sub(cut, cmd, real)
+
+
+def old_rules_read(cmd):
+    """`old_rules` of both readings of the heredocs (`readings`), the stricter result."""
+    texts = dict.fromkeys((reader_text(cmd), reader_text(cmd, True)))
+    window, lease = zip(*map(old_rules, texts))
+    return any(window), any(lease)
 
 
 def old_rules(cmd):
@@ -494,7 +607,15 @@ def scan(cmd, depth=0):
     """(window, services whose lease is needed) of a whole command line. `sh -c '<cmd>'`, `eval ...`,
     $(...) and `...` are scanned too. A lease covers only its own service (`nflease.py run --service S`)."""
     window, lease = False, set()
-    text, bodies = heredocs(cmd)
+    for text, bodies in readings(cmd):
+        w, l = scan_reading(cmd, text, bodies, depth)
+        window, lease = window or w, lease | l
+    return window, lease
+
+
+def scan_reading(cmd, text, bodies, depth):
+    """`scan` with one reading of the heredocs: text without the bodies, and the bodies."""
+    window, lease = False, set()
     subs = substitutions(text) if depth < 3 else []
     for inner, prefix, _ in subs + [x for b, quoted in bodies if not quoted and depth < 3 for x in substitutions(b, False)]:
         w, l = scan(inner, depth + 1)
@@ -989,7 +1110,7 @@ def win_scan(cmd, tool):
     # As bash reads it, and with \ as a path separator (a Windows path): all count.
     for text in dict.fromkeys(t for n in (named, trimmed) for t in (n, re.sub(r"\\(?=[\w.~-])", "/", n))):
         w, l = scan(text)
-        ow, ol = old_rules(reader_text(text))
+        ow, ol = old_rules_read(text)
         window, lease = window or w or ow, lease | l | ({"netflix"} if ol else set())
         for toks in segments(text):
             for i, t in enumerate(toks):
@@ -1008,7 +1129,7 @@ def lead_only_call(cmd, tool, depth=0):
     if tool == "PowerShell":
         stmts = [w for _, w in ps_parse(cmd) if ps_name(w[0]) not in NO_EXEC | PS_PLAIN]
     else:
-        stmts = [w for w in segments(heredocs(cmd)[0]) if not no_exec(w)]
+        stmts = [w for text, _ in readings(cmd) for w in segments(text) if not no_exec(w)]
     for words in stmts:
         for i, w in enumerate(words):
             if (w.lower().rstrip(". ").endswith("nflease.py")
@@ -1031,7 +1152,7 @@ def decide(cmd, cwd, root, tool="Bash"):
         window, lease = win_scan(cmd, tool)
     else:
         window, lease = scan(cmd)
-        ow, ol = old_rules(reader_text(cmd))
+        ow, ol = old_rules_read(cmd)
         window, lease = window or ow, lease | ({"netflix"} if ol else set())
     if lease:
         msg = "".join(LEASE_MSG[s](root) for s in (ANY, *SERVICES) if s in lease)

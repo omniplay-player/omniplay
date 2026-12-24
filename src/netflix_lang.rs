@@ -583,7 +583,7 @@ mod tests {
     fn cursor_and_the_end_of_a_list() {
         assert_eq!(parse_cursor(&cursor(107548, 49)), Some((107548, 49)));
         assert_eq!(parse_cursor(&GenreMore { page_id: "locos:x".into(), after: "4".into() }), None);
-        let cards = |n: u64| (0..n).map(|i| TitleRef { id: i.to_string(), kind: crate::catalog::Kind::Movie, title: String::new(), poster: None, runtime_s: None, bookmark_s: None }).collect::<Vec<_>>();
+        let cards = |n: u64| (0..n).map(|i| TitleRef { id: i.to_string(), kind: crate::catalog::Kind::Movie, title: String::new(), poster: None, runtime_s: None, bookmark_s: None, logo: None }).collect::<Vec<_>>();
         // A full request may have more after it; a short one, or none, ends the list.
         assert_eq!(reply(7, 0, cards(49)).more, Some(cursor(7, 49)));
         assert_eq!(reply(7, 49, cards(48)).more, Some(cursor(7, 97)));

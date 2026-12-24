@@ -23,6 +23,16 @@
 - 按鍵腳本：送按鍵之前，先在 log 確認是預期的頁面，例如 `page=home ready`。看到設定檔選單、PIN、登入畫面時，停下回報，不送按鍵（lead 決定，`disney-profile-lead.md`）。
 - 會改帳號資料的觀察，操作前先記下片子 id。
 
+## 決定 191 之後（CI 優先，2026-12-24 起）
+
+- 規則見 `docs/process/autoflow.md` 第 4.4 節與 `handoff/KICKOFF-lead.md` 的決定 191。
+- qa 的實測不變。帳號、租約、license 的實測與看畫面的檢查留在本機。
+- 單元測試結果看 PR 的 CI 與 platform 測試報告。qa 不在本機重跑 `cargo test --release`。報告裡寫 CI 的 run 與 job 結果。
+- 本機 build 只在要實際執行時做：帳號實測、假資料的畫面檢查、需要 CDM 的播放。
+- rc 執行檔的來源：
+  - TD-CI-RELEASE-LINUX 完成前：照現在的做法，`omniplay-rc` 是本機 build。
+  - 完成後：`omniplay-rc` 是 CI 的 Arch 容器建的產物。報告的版本行寫 rc 的 tag 與 commit。
+
 ## v0.19.0 最終 rc 待辦
 
 - 最終 rc 是 UX-NAV-GENRE-R3 pick 後的 rc。pm 通知後，確認 `omniplay-rc` 指向它。

@@ -75,3 +75,19 @@
 - 選 1 部有這個語言的音軌、沒有進度的片播放，預期 `source=profile`。
 - A 片（`entity-367ee1b6-…`）在 13:16 的詳細頁有「繼續觀賞」，現在有進度，不能用。
 - 讀不到 #2 的語言時，只記錄 `source`，不判 FAIL。驗收依據是 `cargo test` 的 (a)～(f)，加上命令列印出的 log 行。
+
+## v0.19.0-rc.4 驗收（最終 rc）
+
+- **版本：** v0.19.0-rc.4
+- **執行檔：** `omniplay-rc`，`omniplay 0.1.0 (043bc511)`。rc.3 到 rc.4 只改 `src/catalog.rs`、`src/catalog_pinot.rs`（UX-NAV-GENRE-R3）。預設音軌的程式碼和 rc.3 相同。
+- **租約：** RC0190-RC4-DSN（Disney+），2026-12-24。設定檔維持 #2，沒有切換，沒有輸入 PIN。
+
+| 項目 | 結果 | 判定 |
+|---|---|---|
+| browse 路徑印預設音軌的 log | 第 3 次 browse 播 `entity-bab75bd2-…`：`[disney] audio default lang=cmn source=fallback` | PASS |
+| 命令列路徑印預設音軌的 log | rc.3 試驗：`[disney] audio default lang=en source=en`（同 1 份程式碼） | PASS |
+| `source=profile` | 這次是 `source=fallback`。網頁版的設定檔 #2 的語言沒有讀（沒有開網頁），所以不能判斷應該是哪個值 | 不能判定 |
+| 單元測試 (a)～(f) | 照決定 191 不在本機重跑。依據是 platform 的 rc 報告 `docs/releases/v0.19.0-rc.4.md`（build／test PASS） | PASS |
+
+- 照 lead 決定（`handoff/RC-v0.19.0-pm.md` 第 5 節）：讀不到設定檔 #2 的語言時，只記錄 `source`，不判 FAIL。驗收依據是單元測試與印出的 log 行，pm 判定時註明。
+- **判定：** PASS（log 行與單元測試）。`source=profile` 沒有確認到。

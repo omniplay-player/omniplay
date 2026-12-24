@@ -880,6 +880,25 @@ pub mod genre_menu {
     pub const PAD: f32 = 4.0;
 }
 
+/// The service switch of the 節目, 電影 and 我的清單 pages (UX-NAV-SVC-SWITCH,
+/// `docs/design/UX-NAV-SVC-SWITCH.md` section 2). Logical points.
+pub mod switch {
+    use eframe::egui::Color32;
+
+    /// The strip of the switch above the page: its height. The page starts under it.
+    pub const STRIP_H: f32 = 56.0;
+    /// The pill that holds the items: its height, corner radius, and the space round the items.
+    pub const H: f32 = 40.0;
+    pub const RADIUS: f32 = 20.0;
+    pub const INSET: f32 = 4.0;
+    /// An item: space left and right of its label, space between two items, label font.
+    pub const PAD_X: f32 = 22.0;
+    pub const GAP: f32 = 4.0;
+    pub const FONT: f32 = 16.0;
+    /// The line under the strip (the page edge): none, a plain colour for the separation.
+    pub const LINE: Color32 = Color32::from_rgba_premultiplied(26, 26, 26, 26);
+}
+
 /// The 按照語言瀏覽 page (UX-NAV-LANG, `docs/design/UX-NAV-LANG.md` 2, 3): 2 menu buttons after
 /// the heading (the first has the size of the 類型 button, `genre_menu`), and a grid of cards.
 pub mod lang_grid {
@@ -1543,6 +1562,8 @@ pub mod player_skip {
     // --- 尺寸與間距 ---
     /// Button size.
     pub const SIZE: egui::Vec2 = egui::Vec2::new(180.0, 40.0);
+    /// Size of the recap button (UX-SKIP-RECAP-NF): the same height, wide enough for its label.
+    pub const SIZE_RECAP: egui::Vec2 = egui::Vec2::new(228.0, 40.0);
     /// Outline width.
     pub const STROKE: f32 = 2.0;
     /// Corner radius.

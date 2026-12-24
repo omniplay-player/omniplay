@@ -6,7 +6,7 @@
   flags (agent:X): hold = do not dispatch, urgent = jump the queue (+1 swe slot), await-user = needs the user
   issue.py view <N>
   issue.py find <TaskID>
-  issue.py pr <N> --role swe --body-file F|- [--notify lead]      (run inside the task worktree)
+  issue.py pr <N> --role swe --body-file F|- [--notify platform|lead]  (default platform; run inside the task worktree)
   issue.py review <PR> PASS|FAIL --body-file F|-                  (notifies lead)
   issue.py merge <PR> [--force]                                    (platform only; needs the linux CI check)
 """
@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent           # main tree
-REPO = os.environ.get("NF_REPO", "wusung/omniplay")
+REPO = os.environ.get("NF_REPO", "omniplay-player/omniplay")
 sys.path.insert(0, str(ROOT / "tools/hooks"))  # python -I leaves it out
 from notify_roles import override
 
@@ -235,7 +235,7 @@ def c_pr(a):
     set_labels(a.n, role="review", status="review")
     print(f"PR #{pr} for issue #{a.n} ({branch})")
     if a.notify:
-        notify(a.notify, f"issue #{a.n}（{task}）PR #{pr} 已送審。請安排 review")
+        notify(a.notify, f"issue #{a.n}（{task}）PR #{pr} 已送審。" + ("請安排 review" if a.notify == "lead" else "請處理（重審比對或合併）"))
 
 
 def c_review(a):
@@ -335,10 +335,7 @@ def c_merge(a):
     print(f"MERGED PR #{a.pr} ({branch}) as {sha}; pushed main; build/test/clippy log {log}")
 
 
-def main():
-    for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
-            stream.reconfigure(encoding="utf-8", errors=stream.errors)  # errors would reset to strict
+def build_parser():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     s = p.add_subparsers(dest="cmd", required=True)
     o = s.add_parser("open"); o.add_argument("task"); o.add_argument("--title", required=True)
@@ -350,10 +347,17 @@ def main():
     v = s.add_parser("view"); v.add_argument("n", type=int)
     f = s.add_parser("find"); f.add_argument("task")
     r = s.add_parser("pr"); r.add_argument("n", type=int); r.add_argument("--role", default="swe")
-    r.add_argument("--body-file", required=True); r.add_argument("--notify")
+    r.add_argument("--body-file", required=True); r.add_argument("--notify", default="platform")
     rv = s.add_parser("review"); rv.add_argument("pr", type=int); rv.add_argument("verdict"); rv.add_argument("--body-file", required=True)
     m = s.add_parser("merge"); m.add_argument("pr", type=int); m.add_argument("--force", action="store_true")
-    a = p.parse_args()
+    return p
+
+
+def main():
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors=stream.errors)  # errors would reset to strict
+    a = build_parser().parse_args()
     {"open": c_open, "comment": c_comment, "view": c_view, "find": c_find, "pr": c_pr, "review": c_review, "merge": c_merge}[a.cmd](a)
 
 

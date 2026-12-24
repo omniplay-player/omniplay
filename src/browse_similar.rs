@@ -343,7 +343,7 @@ mod tests {
     use std::time::Duration;
 
     fn card(kind: Kind, runtime: Option<u32>, facts: TitleFacts) -> Similar {
-        Similar { item: TitleRef { id: "1".into(), kind, title: "t".into(), poster: None, runtime_s: runtime, bookmark_s: None }, facts, synopsis: None }
+        Similar { item: TitleRef { id: "1".into(), kind, title: "t".into(), poster: None, runtime_s: runtime, bookmark_s: None, logo: None }, facts, synopsis: None }
     }
 
     #[test]

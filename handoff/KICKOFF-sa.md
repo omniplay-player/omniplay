@@ -26,6 +26,7 @@ sa 的工作：
    - 寫在 `docs/requirements/<主題>.md`。每條有 REQ-ID、可量測的驗收條件、里程碑（TaskID）。
    - UX 流程只照 qa 的觀察紀錄寫。轉述的內容標 [待觀察]。不確定的事實標 [不確定]。sa 自己定的預設值標 [sa 預設，待 lead 確認]，lead 確認後改成「lead 確認（決定 N）」。
    - 寫明出處：lead 決定的編號、qa 報告的檔名與項目。不要寫「使用者要求」，除非決定本身這樣寫。
+   - 驗收條件照 `docs/process/autoflow.md` 第 4.4 節（CI 優先，決定 191）寫：單元測試、build、clippy、假資料與注入的檢查，以 PR 的 CI 結果為依據。本機的實測只留 5 種：要帳號、要租約、要 license、要 CDM 播放、要看畫面或聽聲音。CI 不放需要帳號、CDM 或串流服務的測試。
    - 用 `node ~/.claude/skills/sttc/scripts/sttc_lint.mjs <檔>` 檢查，修到 0 個 finding。
    - 用 `rg -c` 搜尋家目錄與 Claude 暫存目錄的絕對路徑字首，沒有結果（repo 是公開的）。
 3. commit：

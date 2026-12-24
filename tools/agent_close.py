@@ -6,7 +6,8 @@
 
 A tab can be closed when it is not working, it is a review tab, or it is a swe/design tab
 whose branch has a PR (open or merged; lead decision 184, docs/process/autoflow.md section 5:
-close after the PR is opened, reopen with --resume on FAIL). --force skips the PR check (not the
+close after the PR is opened, reopen with --resume on FAIL; a FAIL review stays refused
+until the PR head differs from the reviewed head). --force skips the PR check (not the
 working check). Before closing, the session id is appended to handoff/closed-agents.md so
 the conversation can be resumed:
   herdr agent start <name> --kind claude --pane <new pane> -- --resume <session id>
@@ -23,7 +24,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 WS = os.environ.get("NF_WORKSPACE", "w1A")
-REPO = "wusung/omniplay"
+REPO = "omniplay-player/omniplay"
 LOG = ROOT / "handoff/closed-agents.md"
 HERDR = os.environ.get("HERDR_BIN_PATH") or "herdr"
 
@@ -57,11 +58,17 @@ def pr_done(a):
     if p["state"] == "MERGED":
         return True, f"PR #{p['number']} merged"
     for c in reversed(p["comments"]):
-        v = re.search(r"\*\*Review：\*\* (PASS|FAIL)\s*\n\*\*Head：\*\* ([0-9a-f]{40})", c["body"])
+        v = re.search(r"\*\*Review：\*\* (PASS|FAIL)(?:\s*\n\*\*Head：\*\* ([0-9a-f]{40}))?", c["body"])
         if v:
-            if v.group(1) == "PASS" and v.group(2) == p["headRefOid"]:
-                return True, f"PR #{p['number']} PASS"
-            return False, f"PR #{p['number']} latest review {v.group(1)}"
+            verdict, head = v.group(1), v.group(2)
+            n = p["number"]
+            if not head or not p.get("headRefOid"):
+                return False, f"PR #{n} latest review {verdict}, head unreadable"
+            if verdict == "PASS" and head == p["headRefOid"]:
+                return True, f"PR #{n} PASS"
+            if verdict == "FAIL" and head != p["headRefOid"]:
+                return True, f"FAIL on {head[:8]}, PR head now {p['headRefOid'][:8]}"
+            return False, f"PR #{n} latest review {verdict}"
     return True, f"PR #{p['number']} open"  # decision 184: close once the PR exists
 
 

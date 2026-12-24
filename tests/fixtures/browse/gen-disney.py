@@ -51,8 +51,13 @@ for i, name in enumerate(names):
         t["runtime_s"] = 5400 + 60 * i
     titles.append(t)
 
+# "繼續觀看" (UX-MERGED-HOME): 4 movies with a bookmark; progress is [bookmark_s, runtime_s].
+cw = (2, 5, 4, 8)
+progress = {eid(n): [bm, 5400 + 60 * (n - 1)] for n, bm in zip(cw, (1200, 2400, 600, 3000))}
+
 home = {
     "rows": [
+        {"rank": 0, "context": "continueWatching", "name": "繼續觀看", "items": [eid(n) for n in cw], "progress": progress},
         {"rank": 1, "context": "featured", "name": "精選推薦", "items": [eid(n) for n in (1, 2, 3, 4, 5, 6, 7)]},
         {"rank": 2, "context": "newMovies", "name": "新上架電影", "items": [eid(n) for n in (2, 4, 6, 8, 10, 12, 1)]},
         {"rank": 5, "context": "series", "name": "影集", "items": [eid(n) for n in (3, 7, 11)]},

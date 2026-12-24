@@ -2439,7 +2439,8 @@ mod tests {
     fn disney_no_progress() {
         let d = FakeSource::load_disney(&fixtures()).unwrap().unwrap();
         let (mut m, t) = ready(&d, ServiceId::Disney);
-        let rows: Vec<TitleRef> = m.home.rows.iter().flat_map(|r| r.row.items.clone()).collect();
+        // The "繼續觀看" row of the fake has progress (UX-MERGED-HOME); this test is about titles without.
+        let rows: Vec<TitleRef> = m.home.rows.iter().filter(|r| r.row.context != "continueWatching").flat_map(|r| r.row.items.clone()).collect();
         for kind in [Kind::Movie, Kind::Show] {
             let item = rows.iter().find(|i| i.kind == kind).unwrap().clone();
             m.open_details(ServiceId::Disney, item, t);

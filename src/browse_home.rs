@@ -1114,7 +1114,7 @@ impl Model {
                 let row = Row { rank, id: RowId { generation, list_id: format!("mylist-{}", service.name()) }, context: LIST_CONTEXT.into(), name: NavPage::My.label().into(), length: 1, items: vec![item.clone()] };
                 let anchor = self.anchor();
                 let had = !self.home.rows.is_empty();
-                self.home.rows.insert(at, RowState { service, row, next: None, loading: false, failed: false, col: 0, left: 0, asked: None, end_wait: false });
+                self.home.rows.insert(at, RowState { service, row, next: None, loading: false, failed: false, col: 0, left: 0, asked: None, end_wait: false, svc: Vec::new() });
                 if had && self.home.focus >= at {
                     self.home.focus += 1;
                 }
@@ -1738,6 +1738,307 @@ pub fn draw_card(ctx: &egui::Context, area: Rect, h: &Hover, v: &CardView, t: f3
         }
     });
     (frame, alpha, hit, rects)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Merged rows of the merged home (UX-MERGED-HOME, REQ-MSV-071, 072; design: `docs/design/UX-MERGED-HOME.md`)
+//
+// `HomeState::rows` always holds, as before, the rows the services gave: the loaders, the replies
+// and the progress updates work on them. In the merged home the rows of one kind of both services
+// (`MERGED`) are taken out and 1 merged row takes the place of the first of them (`Model::mix`).
+// Before anything changes rows, the merged rows go back (`Model::unmix`); after it they are made
+// again from the rows (`Model::sync_mix`). No request is added.
+
+/// The merged rows: name, `context` of the Netflix row, `context` of the Disney+ row (REQ-MSV-072
+/// table, `docs/requirements/multi-service.md` 13.1). Rows are found by `context`, not by name.
+const MERGED: &[(&str, &str, &str)] = &[("繼續觀看", "continueWatching", "continueWatching"), ("熱門", "trendingNow", "featured"), ("新上架", "newRelease", "newMovies")];
+
+/// How long the cards of a merged row show before they stay in place for the cards that come later.
+const MIX_GRACE: std::time::Duration = std::time::Duration::from_millis(1000);
+
+/// Font size of the plain source name on a card of a merged row.
+const FONT_SOURCE_TAG: f32 = 11.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Slot {
+    /// A row of the services as it was: its place among them.
+    Src(usize),
+    /// A merged row made from the rows `a` (Netflix) and `b` (Disney+).
+    Mixed { name: &'static str, a: Option<usize>, b: Option<usize> },
+}
+
+impl Slot {
+    /// The place of the first row this slot stands for.
+    fn first(self) -> usize {
+        match self {
+            Slot::Src(i) => i,
+            Slot::Mixed { a, b, .. } => a.or(b).unwrap_or(0),
+        }
+    }
+
+    fn has(self, o: usize) -> bool {
+        match self {
+            Slot::Src(i) => i == o,
+            Slot::Mixed { a, b, .. } => a == Some(o) || b == Some(o),
+        }
+    }
+}
+
+struct Mix {
+    /// What each row of `HomeState::rows` is.
+    slots: Vec<Slot>,
+    /// The rows of the services that went into merged rows, with their place.
+    parked: Vec<(usize, RowState)>,
+}
+
+/// What a merged row keeps when it goes back and comes again: its place, its cards (so the shown
+/// ones stay where they are) and the card of its column.
+struct Memo {
+    col: usize,
+    left: usize,
+    order: Vec<(ServiceId, String)>,
+    card: Option<(ServiceId, String)>,
+}
+
+#[derive(Default)]
+pub struct MixState {
+    cur: Option<Mix>,
+    memo: HashMap<&'static str, Memo>,
+    /// The play history is read again (a play ended): the "continue watching" row is sorted anew.
+    pub resort: bool,
+    /// The last `merged row` line of each row (a line only when it changes).
+    logged: HashMap<&'static str, (usize, usize, usize, usize)>,
+    /// When each merged row first showed. The cards that showed longer than `MIX_GRACE` stay in
+    /// place when more come (REQ-MSV-072); before that, the cards of a service that comes a
+    /// moment later are interleaved as if both came together (REQ-MSV-072 (1)).
+    pub since: HashMap<&'static str, Instant>,
+    /// Tests: the history file. None: `play_history::path()`.
+    pub history: Option<std::path::PathBuf>,
+}
+
+impl MixState {
+    /// Row `ri` of `HomeState::rows` is a merged row.
+    pub fn is_mixed(&self, ri: usize) -> bool {
+        self.cur.as_ref().is_some_and(|m| matches!(m.slots.get(ri), Some(Slot::Mixed { .. })))
+    }
+}
+
+/// The cards of a merged row, in order (pure; `prev`: the order shown before).
+/// - `a`: the cards of Netflix, `b`: of Disney+. Each service keeps its own order.
+/// - "Continue watching" (`cw`): the cards in the play history first, newest play first, then the
+///   others 1:1 (`merge::interleave`, REQ-MSV-071). A service that comes later puts its cards in
+///   by the same rule. Else the shown cards stay where they are and the new ones follow,
+///   interleaved (`merge::append_interleaved`, REQ-MSV-072).
+///
+/// Returns the cards and the number of cards at the front that the history sorted.
+fn merge_cards(cw: bool, a: Vec<(ServiceId, TitleRef)>, b: Vec<(ServiceId, TitleRef)>, prev: &[(ServiceId, String)], at: &dyn Fn(ServiceId, &str) -> Option<u64>, resort: bool) -> (Vec<(ServiceId, TitleRef)>, usize) {
+    let services: BTreeSet<ServiceId> = a.iter().chain(&b).map(|c| c.0).collect();
+    let stable = !prev.is_empty() && (!cw || (!resort && services.iter().all(|s| prev.iter().any(|p| p.0 == *s))));
+    let cards = if stable {
+        let mut pool: Vec<(ServiceId, TitleRef)> = a.into_iter().chain(b).collect();
+        let mut out = Vec::with_capacity(pool.len());
+        for (s, id) in prev {
+            if let Some(p) = pool.iter().position(|(ps, t)| ps == s && t.id == *id) {
+                out.push(pool.remove(p));
+            }
+        }
+        let (na, nb): (Vec<_>, Vec<_>) = pool.into_iter().partition(|c| c.0 == ServiceId::Netflix);
+        crate::merge::append_interleaved(&mut out, na, nb);
+        out
+    } else if cw {
+        let (mut seen, rest): (Vec<_>, Vec<_>) = a.into_iter().chain(b).partition(|c| at(c.0, &c.1.id).is_some());
+        // The sort is stable: the same time keeps Netflix first.
+        seen.sort_by_key(|c| std::cmp::Reverse(at(c.0, &c.1.id)));
+        let (ra, rb): (Vec<_>, Vec<_>) = rest.into_iter().partition(|c| c.0 == ServiceId::Netflix);
+        let mut out = seen;
+        out.extend(crate::merge::interleave(ra, rb));
+        out
+    } else {
+        crate::merge::interleave(a, b)
+    };
+    let local = if cw { cards.iter().take_while(|c| at(c.0, &c.1.id).is_some()).count() } else { 0 };
+    (cards, local)
+}
+
+impl Model {
+    /// Row `ri` is a merged row (UX-MERGED-HOME).
+    pub fn mixed_row(&self, ri: usize) -> bool {
+        self.home.mix.is_mixed(ri)
+    }
+
+    /// Rows of `service` went into merged rows: the section has no row of its own left.
+    pub(crate) fn mixed_service(&self, service: ServiceId) -> bool {
+        self.home.mix.cur.as_ref().is_some_and(|m| m.parked.iter().any(|(_, r)| r.service == service))
+    }
+
+    /// A play ended: the "continue watching" row reads the play history again (REQ-MSV-071).
+    pub fn replay_sort(&mut self) {
+        self.home.mix.resort = true;
+        self.unmix();
+    }
+
+    /// Make the merged rows when the merged home shows, take them back when it does not.
+    pub(crate) fn sync_mix(&mut self) {
+        let want = self.merged_home() && !self.home.rows.is_empty();
+        match (want, self.home.mix.cur.is_some()) {
+            (true, false) => self.mix(),
+            (false, true) => self.unmix(),
+            _ => {}
+        }
+    }
+
+    /// Put the rows of the services back in place of the merged rows. The focus and the first row
+    /// in view stay on the same rows.
+    pub(crate) fn unmix(&mut self) {
+        let Some(mix) = self.home.mix.cur.take() else { return };
+        if mix.slots.len() != self.home.rows.len() {
+            // The rows were replaced behind the merged rows (a new profile): nothing to give back.
+            return;
+        }
+        let anchor = self.anchor();
+        let (focus, top) = (self.home.focus, self.home.top);
+        let count = mix.slots.iter().filter(|s| matches!(s, Slot::Src(_))).count() + mix.parked.len();
+        let mut back: Vec<Option<RowState>> = (0..count).map(|_| None).collect();
+        for (slot, rs) in mix.slots.iter().zip(std::mem::take(&mut self.home.rows)) {
+            match *slot {
+                Slot::Src(o) => back[o] = Some(rs),
+                Slot::Mixed { name, .. } => {
+                    let card = rs.row.items.get(rs.col).map(|t| (rs.service_at(rs.col), t.id.clone()));
+                    let order = rs.row.items.iter().enumerate().map(|(i, t)| (rs.service_at(i), t.id.clone())).collect();
+                    self.home.mix.memo.insert(name, Memo { col: rs.col, left: rs.left, order, card });
+                }
+            }
+        }
+        for (o, rs) in mix.parked {
+            back[o] = Some(rs);
+        }
+        self.home.rows = back.into_iter().flatten().collect();
+        let last = self.home.rows.len().saturating_sub(1);
+        let to = |i: usize| mix.slots.get(i).map_or(i, |s| s.first()).min(last);
+        self.home.focus = to(focus);
+        self.home.top = to(top);
+        self.restore(anchor.map(|(r, off)| (to(r), off)));
+    }
+
+    /// Take the rows of `MERGED` out and put 1 merged row in place of the first of each kind
+    /// (the "continue watching" row at the top). The rows are kept for `unmix`.
+    fn mix(&mut self) {
+        if self.home.mix.cur.is_some() || self.home.rows.is_empty() {
+            return;
+        }
+        let anchor = self.anchor();
+        let (focus, top) = (self.home.focus, self.home.top);
+        let history = crate::play_history::load(&self.home.mix.history.clone().unwrap_or_else(crate::play_history::path));
+        let at = |s: ServiceId, id: &str| history.items.iter().find(|i| i.service == s.name() && i.title == id).map(|i| i.at);
+        let resort = std::mem::take(&mut self.home.mix.resort);
+        let vc = self.home.vis_cols.max(1);
+        let rows = std::mem::take(&mut self.home.rows);
+        // The first row of each service with the `context`; only that one is merged.
+        let find = |s: ServiceId, ctx: &str| rows.iter().position(|r| r.service == s && r.row.context == ctx);
+        let mut built: Vec<(usize, Slot, RowState)> = Vec::new();
+        let mut lines = Vec::new();
+        for &(name, nf, ds) in MERGED {
+            let (a, b) = (find(ServiceId::Netflix, nf), find(ServiceId::Disney, ds));
+            let Some(first) = a.or(b) else { continue };
+            let cards_of = |o: Option<usize>| o.map_or_else(Vec::new, |o| rows[o].row.items.iter().enumerate().map(|(i, t)| (rows[o].service_at(i), t.clone())).collect::<Vec<_>>());
+            let memo = self.home.mix.memo.get(name);
+            let settled = self.home.mix.since.entry(name).or_insert_with(Instant::now).elapsed() >= MIX_GRACE;
+            let prev: &[(ServiceId, String)] = memo.filter(|_| settled).map_or(&[], |m| &m.order);
+            let (cards, local) = merge_cards(name == MERGED[0].0, cards_of(a), cards_of(b), prev, &at, resort);
+            let src = |o: Option<usize>| o.map(|o| &rows[o]);
+            let length = src(a).map_or(0, |r| r.row.length) + src(b).map_or(0, |r| r.row.length);
+            let (n, d) = (cards.iter().filter(|c| c.0 == ServiceId::Netflix).count(), cards.iter().filter(|c| c.0 == ServiceId::Disney).count());
+            let any = |f: &dyn Fn(&RowState) -> bool| src(a).is_some_and(f) || src(b).is_some_and(f);
+            let col_at = memo.and_then(|m| m.card.as_ref()).and_then(|(s, id)| cards.iter().position(|c| c.0 == *s && c.1.id == *id));
+            let col = col_at.or(memo.map(|m| m.col)).unwrap_or(0).min(cards.len().saturating_sub(1));
+            let mut left = memo.map_or(0, |m| m.left).min(col);
+            if col >= left + vc {
+                left = col + 1 - vc;
+            }
+            let (svc, items): (Vec<ServiceId>, Vec<TitleRef>) = cards.into_iter().unzip();
+            let base = &rows[first];
+            let row = Row { rank: base.row.rank, id: RowId { generation: base.row.id.generation, list_id: format!("merged-{name}") }, context: base.row.context.clone(), name: name.to_string(), length: length.max(items.len()), items };
+            let next = (row.items.len() < row.length && any(&|r| r.next.is_some())).then_some(row.items.len() as u32);
+            let rs = RowState { service: base.service, row, next, loading: any(&|r| r.loading), failed: any(&|r| r.failed), col, left, asked: None, end_wait: false, svc };
+            lines.push((name, (n, d, local, rs.row.items.len())));
+            built.push((first, Slot::Mixed { name, a, b }, rs));
+        }
+        let mut display: Vec<(Slot, RowState)> = Vec::new();
+        let mut parked = Vec::new();
+        let slots: Vec<Slot> = built.iter().map(|b| b.1).collect();
+        let mut built: Vec<Option<(usize, Slot, RowState)>> = built.into_iter().map(Some).collect();
+        for (o, rs) in rows.into_iter().enumerate() {
+            match slots.iter().position(|s| s.has(o)) {
+                Some(k) => {
+                    parked.push((o, rs));
+                    if let Some((_, slot, mixed)) = built[k].take_if(|b| b.0 == o) {
+                        display.push((slot, mixed));
+                    }
+                }
+                None => display.push((Slot::Src(o), rs)),
+            }
+        }
+        // The "continue watching" row is the first row of the page when Netflix has one: the
+        // rows of Netflix are the first of the page, so the rows stay in order of service.
+        if let Some(i) = display.iter().position(|(s, _)| matches!(s, Slot::Mixed { name, a: Some(_), .. } if *name == MERGED[0].0)) {
+            let cw = display.remove(i);
+            display.insert(0, cw);
+        }
+        let (slots, rows): (Vec<Slot>, Vec<RowState>) = display.into_iter().unzip();
+        let last = slots.len().saturating_sub(1);
+        let to = |o: usize| slots.iter().position(|s| s.has(o)).unwrap_or(o).min(last);
+        let (focus, top, anchor) = (to(focus), to(top), anchor.map(|(r, off)| (to(r), off)));
+        self.home.rows = rows;
+        self.home.mix.cur = Some(Mix { slots, parked });
+        self.home.focus = focus;
+        self.home.top = top;
+        self.restore(anchor);
+        for (name, sig) in lines {
+            if self.home.mix.logged.insert(name, sig) != Some(sig) {
+                self.logs.push(format!("[ui] merged row name={name} netflix={} disney={} local={} cards={}", sig.0, sig.1, sig.2, sig.3));
+            }
+        }
+    }
+
+    /// The right end of merged row `i` came near (arrows, keys, drag): ask each service for the
+    /// next page of its own row, as when the rows are apart. The merged row grows when the
+    /// pages come (`apply`).
+    pub(crate) fn mixed_more(&mut self, i: usize, now: Instant) {
+        let vc = self.home.vis_cols.max(1);
+        let Some(Slot::Mixed { a, b, .. }) = self.home.mix.cur.as_ref().and_then(|m| m.slots.get(i).copied()) else { return };
+        let Some(r) = self.home.rows.get(i) else { return };
+        let retry = !r.failed;
+        if !crate::browse::prefetch(r.left, vc, r.row.items.len(), r.next.is_some(), r.loading || r.failed) {
+            return;
+        }
+        self.unmix();
+        for o in [a, b].into_iter().flatten() {
+            let Some(rs) = self.home.rows.get_mut(o) else { continue };
+            if retry {
+                rs.failed = false;
+            }
+            if rs.next.is_none() {
+                continue;
+            }
+            // The view of a merged row reaches its end: so does the source row.
+            rs.left = rs.row.items.len().saturating_sub(vc);
+            self.maybe_more(o, now);
+            if let Some(rs) = self.home.rows.get_mut(o) {
+                rs.left = 0;
+            }
+        }
+        self.sync_mix();
+    }
+}
+
+/// The plain source name on a card of a merged row: top left, in white on a dark chip. No logo, no
+/// brand colour (REQ-MSV-004).
+pub fn source_tag(p: &egui::Painter, tile: Rect, service: ServiceId) {
+    let g = p.layout_no_wrap(service.label().to_string(), FontId::proportional(FONT_SOURCE_TAG), Color32::WHITE);
+    let pad = Vec2::new(5.0, 2.0);
+    let r = Rect::from_min_size(tile.left_top() + Vec2::splat(6.0), g.size() + pad * 2.0);
+    p.rect_filled(r, 3.0, Color32::from_black_alpha(190));
+    p.galley(r.min + pad, g, Color32::WHITE);
 }
 
 #[cfg(test)]

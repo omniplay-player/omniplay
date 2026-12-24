@@ -71,7 +71,7 @@ impl NavState {
 /// An empty view state with one loading section per service of `services`.
 pub(crate) fn new_state(services: &[ServiceId], now: Instant) -> HomeState {
     let sections = services.iter().map(|&service| Section { service, load: Load::Loading, since: now, expired: None }).collect();
-    HomeState { sections, rows: Vec::new(), focus: 0, scroll: 0.0, top: 0, moved: false, view_h: crate::browse::VIEW_H, vis_cols: 5, row_h: crate::browse::ROW_H, grid_h: crate::browse::GRID_H, head: Default::default() }
+    HomeState { sections, rows: Vec::new(), focus: 0, scroll: 0.0, top: 0, moved: false, view_h: crate::browse::VIEW_H, vis_cols: 5, row_h: crate::browse::ROW_H, grid_h: crate::browse::GRID_H, head: Default::default(), mix: Default::default() }
 }
 
 impl Model {

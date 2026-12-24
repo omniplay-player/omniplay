@@ -1,6 +1,6 @@
 # 交辦中的名額（`docs/process/autoflow.md` 第 7 節）
 
-coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：2026-12-24 23:52（coordinator）。
+coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：2026-12-24 23:56（coordinator）。
 
 | 機器 | tab | 角色 | TaskID | issue | PR | 狀態 | session |
 |---|---|---|---|---|---|---|---|
@@ -51,5 +51,6 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | design-310 | UX-MERGED-LIST | #615 | #684 | 已開 PR，待 platform 審查（基底 #665 分支；Scope 外另改 browse_home.rs、browse_nav.rs、browse_switch.rs；0.21.0） | 617ab8e4-e465-41e4-b909-dd76f1c513ba |
 | 本機 | （已關） | swe-311 | DEF-VERSION-SOURCE | #691 | #695 | 已開 PR，待 platform 審查（0.20.0 最小集合；cut 會加版號 commit，由 platform-merge push） | d00a7df7-dcca-4ae0-9f2b-a74530d13c2d |
 | 本機 | （已關） | swe-312（`py`） | DEF-WIN-PKG-DEMO | #687 | #693 | 已開 PR，待 platform 審查（0.20.0 最小集合；驗收 5 由 win-lead 在 winni 合併後做） | 82158155-2847-4a9b-b6ff-1d1a37232341 |
+| 本機 | w1A:pY7 | swe-313 | DEF-CARD-RELOGIN | #677 | — | 執行中（基底 origin/UX-MERGED-LIST，決定 186；cargo 1/2） | 8e0c368d-e0cf-45d8-af58-36718c7051be |
 | home | w3:pA | win-lead | X1-windows-play 試驗 | #534 | — | Netflix 租約到 12:20 | — |
 | home | — | swe | UX-CARD-ART 合併 main | #552 | #556 | 退回：合併 main 後 cargo test 編譯失敗（f8c6d880），已轉 win-lead 派 | — |

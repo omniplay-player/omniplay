@@ -1,12 +1,14 @@
 #!/bin/bash
 # Sintel regression run: 3 omniplay test commands, fixed result fields, optional comparison to a base file.
 #
-#   tools/regress.sh [--bin <omniplay path>] [--out <result file>] [--base <base file>]
+#   tools/regress.sh [--bin <omniplay path>] [--out <result file>] [--base <base file>] [--only index]
 #
 #   --bin   player to test. Default: main tree ./target/release/omniplay. For an rc: ~/.local/bin/omniplay-rc
 #   --out   result file. Default: regress-<UTC time>.txt in the current directory.
 #           Raw command output goes to <out>.log.
 #   --base  earlier result file. Each compared field prints PASS or DIFF, then one summary line.
+#   --only index  run and compare only test-index (index.* fields). Needs no CDM, window, audio device or
+#           headless.sh, so it runs on a CI runner. The result file has no play.* and audio.* lines.
 #
 # Commands (sequential, never parallel; all through the MAIN tree headless.sh, so no desktop window
 # and audio goes to the silent nfnull sink):
@@ -49,19 +51,21 @@ HEADLESS=$MAIN/tools/headless.sh
 BIN=$MAIN/target/release/omniplay
 OUT=regress-$(date -u +%Y%m%dT%H%M%SZ).txt
 BASE=
+ONLY=
 
-usage() { sed -n 2,9p "$0" >&2; exit 2; }
+usage() { sed -n 2,12p "$0" >&2; exit 2; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --bin) BIN=${2:?}; shift 2 ;;
     --out) OUT=${2:?}; shift 2 ;;
     --base) BASE=${2:?}; shift 2 ;;
+    --only) ONLY=${2:?}; [ "$ONLY" = index ] || usage; shift 2 ;;
     *) usage ;;
   esac
 done
 [ -x "$BIN" ] || { echo "regress: not executable: $BIN" >&2; exit 2; }
 [ -z "$BASE" ] || [ -r "$BASE" ] || { echo "regress: cannot read base: $BASE" >&2; exit 2; }
-[ -x "$HEADLESS" ] || { echo "regress: missing $HEADLESS" >&2; exit 2; }
+[ "$ONLY" = index ] || [ -x "$HEADLESS" ] || { echo "regress: missing $HEADLESS" >&2; exit 2; }
 
 LOG=$OUT.log
 TMP=$(mktemp -d)
@@ -85,7 +89,8 @@ commit_of() {
 run() {  # run <name> <args...>: output to $TMP/<name>.txt and the log, exit code to $TMP/<name>.exit
   local name=$1; shift
   echo "regress: $name: $BIN $*" >&2
-  "$HEADLESS" "$BIN" "$@" >"$TMP/$name.txt" 2>&1
+  if [ "$ONLY" = index ]; then "$BIN" "$@" >"$TMP/$name.txt" 2>&1
+  else "$HEADLESS" "$BIN" "$@" >"$TMP/$name.txt" 2>&1; fi
   echo $? >"$TMP/$name.exit"
   { echo "===== $name: $BIN $*  (exit $(cat "$TMP/$name.exit"))"; cat "$TMP/$name.txt"; } >>"$LOG"
 }
@@ -95,12 +100,15 @@ if awk -v l="$LOAD_START" 'BEGIN { exit !(l >= 4) }'; then
   echo "regress: WARNING load_start=$LOAD_START (>= 4); timing fields may exceed their rules" >&2
 fi
 : >"$LOG"
-run play test-play 30
-run audio test-audio 20
+if [ "$ONLY" != index ]; then
+  run play test-play 30
+  run audio test-audio 20
+fi
 run index test-index video
 LOAD_END=$(load1)
 
 P=$TMP/play.txt A=$TMP/audio.txt I=$TMP/index.txt
+TESTS="play audio index"; [ "$ONLY" = index ] && TESTS=index
 TFDT=$(sed -nE 's/^tfdt: ([0-9]+)\/([0-9]+) match.*/\1 \2/p' "$I" | head -n1)
 if [ -z "$TFDT" ]; then TFDT=missing
 else read -r a b <<<"$TFDT"; if [ "$a" = "$b" ]; then TFDT=ok; else TFDT=$((b - a)); fi
@@ -113,17 +121,19 @@ R206=$(grab "$I" '.*range requests: [0-9]+ \(([^)]*)\).*')
   echo "commit=$(commit_of "$BIN")"
   echo "load_start=$LOAD_START"
   echo "load_end=$LOAD_END"
-  echo "play.exit=$(cat "$TMP/play.exit")"
-  echo "play.frames=$(grab "$P" '^frames: shown=([0-9]+).*')"
-  echo "play.dropped_pct=$(grab "$P" '^frames: .*dropped=[0-9]+ \(([0-9.]+)%\).*')"
-  echo "play.p95_err_ms=$(grab "$P" '^sync \(pts - clock.*p95\|err\|=([0-9.]+)ms.*')"
-  echo "play.nonmono=$(grab "$P" '^cdm: nonmono=([0-9]+).*')"
-  echo "audio.exit=$(cat "$TMP/audio.exit")"
-  echo "audio.samples=$(grab "$A" '^samples=([0-9]+) .*')"
-  echo "audio.diff_ms=$(grab "$A" '^samples=.* diff=([-+]?[0-9.]+)ms.*')"
-  echo "audio.peak=$(grab "$A" '^level: peak=([0-9.]+).*')"
-  echo "audio.rms=$(grab "$A" '^level: .*rms=([0-9.]+).*')"
-  echo "audio.clock_max_ms=$(grab "$A" '^clock: max \|Pcm::clock\(\) - wall\| = ([0-9.]+)ms.*')"
+  if [ "$ONLY" != index ]; then
+    echo "play.exit=$(cat "$TMP/play.exit")"
+    echo "play.frames=$(grab "$P" '^frames: shown=([0-9]+).*')"
+    echo "play.dropped_pct=$(grab "$P" '^frames: .*dropped=[0-9]+ \(([0-9.]+)%\).*')"
+    echo "play.p95_err_ms=$(grab "$P" '^sync \(pts - clock.*p95\|err\|=([0-9.]+)ms.*')"
+    echo "play.nonmono=$(grab "$P" '^cdm: nonmono=([0-9]+).*')"
+    echo "audio.exit=$(cat "$TMP/audio.exit")"
+    echo "audio.samples=$(grab "$A" '^samples=([0-9]+) .*')"
+    echo "audio.diff_ms=$(grab "$A" '^samples=.* diff=([-+]?[0-9.]+)ms.*')"
+    echo "audio.peak=$(grab "$A" '^level: peak=([0-9.]+).*')"
+    echo "audio.rms=$(grab "$A" '^level: .*rms=([0-9.]+).*')"
+    echo "audio.clock_max_ms=$(grab "$A" '^clock: max \|Pcm::clock\(\) - wall\| = ([0-9.]+)ms.*')"
+  fi
   echo "index.exit=$(cat "$TMP/index.exit")"
   echo "index.fragments=$(grab "$I" '^video: .*fragments=([0-9]+).*')"
   echo "index.duration=$(grab "$I" '^duration: index=.* ([a-zA-Z]+)$')"
@@ -134,7 +144,7 @@ R206=$(grab "$I" '.*range requests: [0-9]+ \(([^)]*)\).*')
 cat "$OUT"
 
 FAILED=0
-for n in play audio index; do
+for n in $TESTS; do
   [ "$(cat "$TMP/$n.exit")" = 0 ] || { echo "regress: $n failed (exit $(cat "$TMP/$n.exit")), see $LOG" >&2; FAILED=1; }
 done
 
@@ -154,6 +164,7 @@ if [ -n "$BASE" ]; then
     else echo "DIFF $name base=$b now=$n rule=$rule"; DIFFS=$((DIFFS + 1))
     fi
   }
+  if [ "$ONLY" != index ]; then
   check play.exit exact exact
   check play.frames '|now-base|<=2%' 'n - b <= 0.02 * b && b - n <= 0.02 * b'
   check play.dropped_pct '<=base+0.5,<1' 'n <= b + 0.5 && n < 1'
@@ -164,6 +175,7 @@ if [ -n "$BASE" ]; then
   check audio.diff_ms '|now-base|<=5' 'n - b <= 5 && b - n <= 5'
   check audio.peak exact exact
   check audio.rms exact exact
+  fi
   check index.exit exact exact
   check index.fragments exact exact
   check index.duration exact exact

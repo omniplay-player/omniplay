@@ -12,7 +12,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 | 7 | X1-WIN-NF-TRACKS | win-lead | 調查已交 PR #595（只改文件），platform 優先審（決定 189）。字幕修法要改 profiles，等 lead 決定後由 win-lead 開修正任務 | #594 | — |
 | 8 | X1-WIN-PKG | swe | 移到 `tasks/queue-local.md`（CI 可驗，home 名額已滿，決定 189 第 1 點） | #624 | X1-windows-ui 已合併 |
 | 9 | DEF-WIN-APPEND-QUOTA | swe | blocked: #575 合併（同一段供給程式） | #625 | #575 |
-| 10 | X1-WIN-DSN-FEAS | win-lead | blocked：第 1 步（本機 py，#627）的 PR 結論是有 PlayReady 端點時，win-lead 做第 2 步 Edge 觀察（Disney+ 租約向 lead 申請，17:00～22:00 以外） | #627 | #627 第 1 步 |
+| 10 | X1-WIN-DSN-FEAS | win-lead | ready（第 2 步）：第 1 步 PR #629 結論是公開設定有 PlayReady 端點，路徑 B 沒有被排除。win-lead 做 Edge 觀察 T1-D：Disney+ 租約向 lead 申請，排在 17:00～22:00 以外。#627 合併時會被關閉，pm 會重新開啟給第 2 步用 | #627 | #629 合併 |
 | 11 | X1-WIN-AUTOUPDATE | swe | blocked：REQ 已寫並經 lead 確認（REQ-XPL-037～039，sa b3628adc）；做法已定（lead `wt/lead-build/win-autoupdate-tech.md`）。等前提合併後 pm 開 issue | 待開 | X1-WIN-PKG 合併、X1-WIN-RELEASE-EXE 合併（REQ-XPL-036，#628） |
 | 12 | X1-WIN-NF-AUDIO | swe | ready（決定 190：win-lead 寫 issue 內文後派，排在 #576、#529 之後的第 1 個） | 待開（win-lead） | — |
 | 13 | X1-WIN-NF-SUBS | swe | blocked：X1-WIN-NF-AUDIO 合併並實機測過清單數量；win-lead 寫內文（REQ-XPL-034 已改，b3628adc） | 待開（win-lead） | X1-WIN-NF-AUDIO |

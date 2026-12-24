@@ -79,82 +79,50 @@ def heredocs(cmd):
     return HEREDOC.sub(cut, cmd), bodies
 
 
-# Commands that may stand beside a heredoc whose body no program runs (`inert_bodies`).
-BODY_READERS = {"cat", "head", "tail", "grep", "wc", "jq", "ls", "cd", "echo", "sleep", "export"}
-ISSUE_PY = re.compile(r"(^|/)tools/issue\.py$")
-
-
-def body_file_stdin(args):
-    return "--body-file=-" in args or ("--body-file", "-") in zip(args, args[1:])
-
-
-def body_sink(toks):
-    """True for `gh ... --body-file -` and `tools/issue.py ... --body-file -`: stdin is sent as text."""
-    words = list(toks)
-    while words and ASSIGN.match(words[0]):
-        words.pop(0)
-    if not words or not body_file_stdin(words):
-        return False
-    base = words[0].rsplit("/", 1)[-1].lower().removesuffix(".exe")
-    if base == "gh":
-        return not gh_runs(words)
-    if base in ("python", "python3", "py"):
-        words.pop(0)
-        while words and words[0] in ("-I", "-B", "-u", "-X", "-Xutf8"):
-            if words.pop(0) == "-X" and (not words or words.pop(0) != "utf8"):
-                return False
-    return bool(words) and ISSUE_PY.search(words[0].replace("\\", "/")) is not None
-
-
-HEREDOC_OP = re.compile(r"""<<-?[ \t]*(?:'\w+'|"\w+"|\w+)(?=[ \t\n;&|]|$)""")
-
-
-def plain_shell(text, heredoc_count):
-    """True when `text` (a command without its heredoc bodies) is surely free of redirects to a file, groups,
-    substitutions, variables, escapes and comments, and its `<<` operators are exactly the `heredoc_count`
-    bodies taken out (none quoted, no `<<<`), each on a line that ends outside quotes. Read one character at
-    a time: a quote in a comment or in the other kind of quotes pairs with nothing. Unsure: False."""
-    text = re.sub(r"[12]?>&[12]|2>[ \t]*/dev/null", "", text)
-    i, quote, pending, found = 0, "", False, 0
-    while i < len(text):
-        c = text[i]
-        if text.startswith("<<", i):
-            m = None if quote else HEREDOC_OP.match(text, i)
-            if not m:
-                return False
-            pending, found, i = True, found + 1, m.end()
-            continue
-        if c == "\n" and pending:
-            if quote:
-                return False
-            pending = False
-        if quote == "'":
-            quote = "" if c == "'" else quote
-        elif quote == '"':
-            if c == "`" or text.startswith("$(", i):
-                return False
-            if c == "\\":
-                i += 1
-                if text[i:i + 1] in ('"', "$", "`", "\n"):
-                    return False
-            elif c == '"':
-                quote = ""
-        elif c in "'\"":
-            quote = c
-        elif c in ">(){}`$\\#":
-            return False
-        i += 1
-    return not quote and found == heredoc_count
+# Shapes whose stdin text no program runs (TD-HOOK-GUARD-FOLLOWUP, lead decision 165). An allow list: the
+# whole command must match one; every other command is scanned as if this list did not exist. Do not widen
+# a piece to take in one more command without reading what bash / PowerShell do with every string it matches.
+#   Bash: [cd DIR && ] SINK <<'EOF' [2>&1] [| head -N | tail -N]  \n  body  \n  EOF   (nothing else)
+#   SINK: cat | gh issue|pr comment|create|edit|review ... --body-file - |
+#         [PYTHONUTF8=1] python [-I -B -u -X utf8] .../tools/issue.py open|comment|pr|review ... --body-file -
+# A quoted word holds no newline; in "..." also no $, backtick or backslash. A bare word: _BARE only.
+_BARE = r"[A-Za-z0-9_./:=,@+~-]+"
+# One bare character per repeat: `(?:x+|...)+` backtracks without end on a line that does not match.
+_WORD = rf"""(?:{_BARE[:-1]}|'[^'\n]*'|"[^"$`\\\n]*")+"""
+_ARGS = rf"(?:[ \t]+{_WORD})*?"
+_BODY_FILE = r"[ \t]+--body-file(?:[ \t]+|=)-"
+_GH = (rf"gh(?:[ \t]+-R[ \t]+{_BARE})?[ \t]+(?:issue|pr)[ \t]+(?:comment|create|edit|review)"
+       rf"{_ARGS}{_BODY_FILE}{_ARGS}")
+_ISSUE_PY = (r"(?:PYTHONUTF8=1[ \t]+)?(?:python3?|py)(?:[ \t]+(?:-I|-B|-u|-X[ \t]*utf8))*"
+             r"""[ \t]+(?P<q>["']?)(?:[A-Za-z0-9_.:~/-]*/)?tools/issue\.py(?P=q)"""
+             rf"[ \t]+(?:open|comment|pr|review){_ARGS}{_BODY_FILE}{_ARGS}")
+INERT_LINE = re.compile(
+    rf"(?:cd[ \t]+{_WORD}[ \t]*&&[ \t]*)?(?:cat|{_GH}|{_ISSUE_PY})"
+    r"""[ \t]*<<[ \t]*(?P<quote>['"]?)(?P<end>EOF|EOT|END|BODY|MD)(?P=quote)"""
+    r"(?:[ \t]+2>&1)?(?:[ \t]*\|[ \t]*(?:head|tail)(?:[ \t]+-n)?[ \t]+-?\d+)?[ \t]*")
+# PowerShell: @'  body  '@ | SINK [2>&1], nothing else. SINK: gh or tools\issue.py as above, `--body-file -`.
+_PS_WORD = r"""(?:[A-Za-z0-9_./\\:~-]+|'[^'\n]*'|"[^"$`\n]*")"""
+_PS_ARGS = rf"(?:[ \t]+{_PS_WORD})*?"
+_PS_BODY_FILE = r"[ \t]+--body-file[ \t]+-"
+PS_INERT = re.compile(
+    r"\s*@'\n(?:(?!'@)[^\n]*\n)*'@[ \t]*\|[ \t]*"
+    rf"(?:gh(?:[ \t]+-R[ \t]+{_PS_WORD})?[ \t]+(?:issue|pr)[ \t]+(?:comment|create|edit|review)"
+    r"|(?:python3?|py)(?:[ \t]+(?:-I|-B|-u|-X[ \t]+utf8))*[ \t]+(?:[A-Za-z0-9_.:~\\/-]*[\\/])?tools[\\/]issue\.py"
+    r"[ \t]+(?:open|comment|pr|review))"
+    rf"{_PS_ARGS}{_PS_BODY_FILE}{_PS_ARGS}(?:[ \t]+2>&1)?\s*")
 
 
 def inert_bodies(cmd):
-    """True when no program can run a heredoc body of cmd (TD-HOOK-GUARD-FOLLOWUP, lead decision 165): the
-    text outside the bodies is `plain_shell`, and every command in it is a BODY_READERS command or a
-    `body_sink`."""
-    text, bodies = heredocs(cmd)
-    if not bodies or not plain_shell(text, len(bodies)):
+    """True when cmd is exactly one INERT_LINE, its heredoc body and the end line, as bash reads them: the body
+    ends at the first line equal to the delimiter, and only empty lines follow. With an unquoted delimiter the
+    body also has no $, backtick or backslash (bash runs substitutions there and joins lines)."""
+    first, _, rest = cmd.partition("\n")
+    m = INERT_LINE.fullmatch(first)
+    lines = rest.split("\n")
+    if not m or m["end"] not in lines:
         return False
-    return all(first_word(t) in BODY_READERS or body_sink(t) for t in segments(text))
+    i = lines.index(m["end"])
+    return not any(lines[i + 1:]) and (bool(m["quote"]) or not re.search(r"[$`\\]", "\n".join(lines[:i])))
 
 
 # A # after one of these (or at the start) starts a comment. Not after ( or ): `$((1))#x`, `$(a)#x`,
@@ -506,7 +474,7 @@ def reader_text(cmd):
     """cmd without the heredoc bodies of lines whose commands only read text and print it to stdout
     (`cat <<EOF`, TD-HOOK-REPO-NAME), and all bodies when `inert_bodies`: prose there is no command. A `>` keeps the body: it may be a script file. `scan` still reads such a body as a script, line by line."""
     if inert_bodies(cmd):
-        return heredocs(cmd)[0]
+        return cmd.partition("\n")[0]
     def cut(m):
         segs = segments(m.group(1))
         return m.group(1) if segs and all(no_exec(t) for t in segs) and not SHELL_IN.search(m.group(1)) and ">" not in m.group(1) else m.group(0)
@@ -539,8 +507,8 @@ def scan(cmd, depth=0):
     lines += [p.strip().lstrip("(").split() for b, quoted in bodies if not quoted and depth < 3
               for p in re.split(r"[;&|\n]+", mask(b, substitutions(b, False)))]
     # A body that no program runs: a line `run <player> ...` is prose (decision 165). Only for the whole command
-    # line (depth 0): an inner command may have its output written to a file.
-    inert = depth == 0 and inert_bodies(cmd) and not any(not q and substitutions(b, False) for b, q in bodies)
+    # (depth 0): an inner command may have its output written to a file.
+    inert = depth == 0 and inert_bodies(cmd)
     words = [(t, False) for t in segments(text)] + [(t, True) for t in lines if t and not (inert and t[0] == "run")]
     if subs:
         words += [(t, False) for t in segments(mask(text, subs))]
@@ -930,19 +898,8 @@ def ps_strict(cmd):
     `python tools/nflease.py run ... --`; (2) a line of harmless plain commands and string
     assignments. Everything else: unknown service (ANY), refused."""
     refused = True, {ANY}
-    # `@'...'@ | gh ... --body-file -` (or tools/issue.py): the here-string is sent as text, like a heredoc.
-    # The first token must be the here-string, and the next one the pipe: nothing runs between them.
-    text = cmd.translate(QUOTES)
-    here = PS_TOKEN.match(text, re.match(r"\s*", text).end())
-    piped = here and here.lastgroup == "here" and here.group().startswith("@'") and re.compile(
-        r"[ \t\r]*\|(?!\|)").match(text, here.end())
-    if piped:
-        rest = ps_plain(text[piped.end():].lstrip())
-        if rest and rest[0]:
-            stmts = rest[0]
-            if body_sink([w.replace("\\", "/") for w in stmts[0][1]]) and all(
-                    not called and ps_harmless(words) for called, words in stmts):
-                return False, set()
+    if PS_INERT.fullmatch(cmd.translate(QUOTES)):  # the here-string is sent as text, like a heredoc
+        return False, set()
     plain = ps_plain(cmd)
     if plain is None:
         return refused

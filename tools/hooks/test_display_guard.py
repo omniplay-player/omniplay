@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import unittest
 from unittest import mock
 
@@ -865,7 +866,7 @@ class Followup:
     SINKS = ["cat", "python3 -I tools/issue.py comment 5 --body-file -", "python tools/issue.py pr 5 --body-file=-",
              "PYTHONUTF8=1 python -X utf8 tools/issue.py comment 5 --role swe --body-file -",
              "cd /x && gh issue comment 5 -R wusung/omniplay --body-file -",
-             "gh pr create --title 'a (b) > c' --body-file - 2>&1 | tail -3"]
+             "gh pr create --title 'a (b) > c' --body-file -"]
     PROSE = "see omniplay play 123 and omniplay browse"
     RUN_LINE = "run omniplay play 123"
     # the body is written to a file or reaches a program that may run it
@@ -1013,11 +1014,96 @@ class FollowupBypass(unittest.TestCase):
 
     def test_quoted_text_still_inert(self):
         for line in ["gh pr create --title \"it's #5 > 4\" --body-file -", "gh pr create --title 'say \"x\" (y)' --body-file -",
-                     "cat", "cat | tail -3"]:
+                     "cat"]:
             c = f"{line} <<'EOF'\nrun omniplay play 1\nEOF"
             with self.subTest(cmd=c):
                 self.assertTrue(g.inert_bodies(c))
                 self.check([c], "allow", ("Bash",))
+
+class FollowupShapes(unittest.TestCase):
+    """PR #535 review 2 (head 59363329): the body is text only when the whole command is an allowed shape."""
+
+    setUp = Windows.setUp
+    kind = Windows.kind
+
+    S = "python3 tools/issue.py comment 5 --body-file -"
+    RUN = "run omniplay play 1"
+
+    def allowed(self):
+        run, s = self.RUN, self.S
+        return [f"cat <<'EOF'\n{run}\nEOF", f'cat <<"END"\n{run}\nEND\n', f"cat <<MD\n{run}\nMD",
+                f"cd /x && {s} <<'EOF' 2>&1 | tail -3\n{run}\nEOF", f"{s} <<'BODY' | head -n 5\n{run}\nBODY",
+                f'PYTHONUTF8=1 python -I -X utf8 "C:/x/tools/issue.py" pr 5 --body-file - <<\'EOF\'\n{run}\n  EOF\nEOF',
+                f"gh -R wusung/omniplay pr create --title 't <<B' --body-file - <<'EOF'\n{run}\nEOF"]
+
+    def refused(self):
+        run, s, then = self.RUN, self.S, "if true; then omniplay play 1; fi"
+        script = f"run() {{ \"$@\"; }}\n{run}"
+        # `>&name` writes stdout and stderr to the file `name`
+        cmds = [f"cat >&{n}t.sh <<'EOF'\n{script}\nEOF" for n in "12"]
+        cmds += [f"cat <<'EOF' >&1t.sh\n{script}\nEOF", f"cat <<'EOF' 2>&1t.sh\n{script}\nEOF"]
+        # bash ends a heredoc only at a line equal to the delimiter: the next lines are not where they seem
+        for near in ["  EOF", "EOF ", "\tEOF"]:
+            for second in [f"{s} <<B", "sleep 0 <<B", "cat <<B"]:
+                cmds.append(f"cat <<EOF\n{near}\n{second}\nEOF\n{then}\nB")
+        for line in ["cat", s]:
+            doc_ = f"{line} <<'EOF'\n{run}\nEOF"
+            cmds += [f"{doc_}\nsh t.sh", f"true; {doc_}", f"{line} <<'EOF' > t.sh\n{script}\nEOF",
+                     f"{line} <<'EOF' | sh\n{run}\nEOF", f"{line} <<'EOF' # x\n{run}\nEOF",
+                     f"{line} <<-'EOF'\n{run}\n\tEOF", f"{line} <<\\EOF\n{run}\nEOF", f"{line} <<'EOF'x\n{run}\nEOF",
+                     f"{line} <<'OTHER'\n{run}\nOTHER", f"{line} <<'EOF'\n{run}",
+                     f"{line} <<EOF\n$x\n{run}\nEOF", f"{line} <<EOF\na \\\n{run}\nEOF"]
+        return cmds
+
+    def test_allowed_shapes(self):
+        for c in self.allowed():
+            with self.subTest(cmd=c):
+                self.assertTrue(g.inert_bodies(c))
+                self.assertEqual(self.kind(c, "Bash"), "allow")
+                with mock.patch.object(g, "WINDOWS", False):
+                    self.assertEqual(kind(c), "allow")
+
+    def test_refused(self):
+        for c in self.refused():
+            with self.subTest(cmd=c):
+                self.assertFalse(g.inert_bodies(c))
+
+    def test_review_2(self):
+        cmds = [c for c in self.refused() if c.startswith(("cat >&", "cat <<EOF\n"))]
+        cmds = [c for c in cmds if "\ncat <<B" not in c]  # `cat <<B` there: the older reader rule, as before this PR
+        cmds += [c.replace("omniplay", "nfview") for c in cmds]
+        for c in cmds:
+            for tool in ("Bash", "PowerShell"):
+                with self.subTest(tool=tool, cmd=c):
+                    self.assertNotEqual(self.kind(c, tool), "allow")
+            with self.subTest(tool="Linux", cmd=c), mock.patch.object(g, "WINDOWS", False):
+                self.assertNotEqual(kind(c), "allow")
+
+    def test_long_near_miss_is_fast(self):
+        """The hook runs on every command: a line that almost matches must not backtrack for long."""
+        long = "a" * 200
+        for c in [f"cd {long} x <<EOF\nEOF", f"{self.S} {long} {'b ' * 200}$ <<EOF\nEOF",
+                  f"gh issue comment {'--body-file - ' * 100}$ <<EOF\nEOF",
+                  f"@'\nx\n'@ | gh issue comment {'--body-file - ' * 100}$"]:
+            with self.subTest(cmd=c[:40]):
+                start = time.perf_counter()
+                self.assertFalse(g.inert_bodies(c))
+                self.assertIsNone(g.PS_INERT.fullmatch(c))
+                self.assertLess(time.perf_counter() - start, 2)
+
+    def test_powershell_shapes(self):
+        head = f"@'\n{self.RUN}\n'@ | "
+        sink = "gh issue comment 5 -R wusung/omniplay --body-file -"
+        for tail in [sink, f"{sink} 2>&1", "py -I .\\tools\\issue.py review 5 PASS --body-file -"]:
+            with self.subTest(cmd=head + tail):
+                self.assertEqual(self.kind(head + tail, "PowerShell"), "allow")
+        for tail in [f"{sink} > t.ps1", f"{sink} *>&1t.ps1", f"{sink}; git status", f"{sink} | Out-File t.ps1",
+                     f"{sink}\n.\\omniplay.exe play 1", "gh alias import --body-file -", f"& {sink}",
+                     "gh issue comment (.\\omniplay.exe play 1) --body-file -",
+                     'gh issue comment "$(omniplay play 1)" --body-file -']:
+            with self.subTest(cmd=head + tail):
+                self.assertEqual(self.kind(head + tail, "PowerShell"), "lease")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

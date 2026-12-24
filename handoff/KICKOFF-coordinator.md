@@ -51,6 +51,7 @@
 ### 待辦
 
 - （已完成）design-267 已於 2026-12-24 12:20 開回。
+- cargo 名額空出時派：DEF-TEST-RELOGIN-WATCH #653（基底 `origin/main`）。
 
 ### home 的租約票（lead，2026-12-24）
 

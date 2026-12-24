@@ -51,7 +51,8 @@
 ### 待辦
 
 - （已完成）design-267 已於 2026-12-24 12:20 開回。
-- py 名額空出時依序派：TD-CI-REGRESS-NOCDM #634。
+- py 名額空出時依序派：TD-LINUX-PKG #645（基底 `origin/X1-WIN-RELEASE-EXE`，若 #641 已合併改 `origin/main`）→ TD-CI-REGRESS-NOCDM #634。
+- cargo 名額空出時派：X1-WIN-AUTOUPDATE #644（基底 `origin/main`，排在 UX-MERGED-* 前面）。
 
 ### home 的租約票（lead，2026-12-24）
 

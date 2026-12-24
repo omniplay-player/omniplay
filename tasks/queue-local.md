@@ -46,7 +46,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 30 | TD-CI-ARCH-BUILD | py | 進行中（swe-290，py，基底 origin/main） | #633 | — |
 | 31 | TD-REREVIEW-WARN | py | 進行中（swe-293，py，基底 origin/main） | #636 | #590 PASS |
 | 32 | TD-CI-REGRESS-NOCDM | py | 進行中（swe-298，py，基底 origin/main） | #634 | — |
-| 33 | TD-CI-RELEASE-LINUX | py | blocked：TD-CI-ARCH-BUILD（#633）合併；#628 已合併。issue 待開 | 待開 | #633 |
+| 33 | TD-CI-RELEASE-LINUX | py | 需 lead：#637 已 review PASS（決定 186 可從其分支開工），但 rc 改用 CI artifact 後的流程（先打 tag 或先跑 CI）要 lead 決定。決定後 pm 開 issue，排 py 第 1 個 | 待開 | #633 |
 | 34 | X1-WIN-AUTOUPDATE | swe | 進行中（swe-295，cargo，基底 origin/main） | #644 | — |
 | 35 | TD-RELEASE-WIN-LEGACY | py | 進行中（swe-296，py，基底 origin/main） | #647 | — |
 | 36 | UX-SKIP-RECAP-NF | design | 進行中（design-297，cargo，基底 origin/main） | #649 | — |
@@ -78,3 +78,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-24 lead 補本機佇列（`wt/lead-build/local-queue-fill.md`）：X1-WIN-AUTOUPDATE #644（cargo，34，排在 UX-MERGED-* 前面）、TD-LINUX-PKG #645（py，28）ready。X1-WIN-NF-AUDIO 不移：win-lead 已在 home 做完，PR #643 審查中。py 順序：TD-LINUX-PKG（28）→ TD-CI-REGRESS-NOCDM（32）。
 2026-12-24 pm：cargo 1/2 空出，沒有 ready。候選都缺前提：UX-MERGED-*（#620 重審）、X1-WIN-NF-SUBS（#643 合併與實機數量）、UX-SKIP-RECAP-NF（sa 的 REQ、lead 確認種類值）。已請 lead 補 cargo 任務，並請 sa 評估 UX-SKIP-RECAP-NF 的 REQ。
 2026-12-24 pm：TD-RELEASE-WIN-LEGACY #647（35）排 py 第 1 個（lead，v0.19.0 promote 的前提）。UX-SKIP-RECAP-NF（36）等 sa 的 REQ，之後是 cargo 的下一個。
+2026-12-24 pm：py 1/2 空出，沒有 ready。TD-CI-RELEASE-LINUX 的 rc 流程已請 lead 決定。

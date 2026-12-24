@@ -3290,3 +3290,68 @@ qa 實測：「電影」頁上方是 Netflix 的區段，Disney+ 的格狀頁在
 4. 沒有瀏覽器、CDP 連不上或逾時（5 分鐘）時，改成補充第 2 點的貼網址方式。
 5. 這是登入視窗，依 `handoff/CREDENTIALS.md` 的例外開在使用者桌面，不用 `tools/headless.sh`。開發測試只用假的 CDP 端點，不連 Disney+。
 6. （sa 預設，lead 確認）omniplay 自己啟動的瀏覽器，取得 `code` 後連同它的 profile 程序一起結束。用 `--cdp` 連到現有的 Chrome 時，只關自己開的分頁，不結束瀏覽器。
+
+**決定 184：持續自動推進，拆分 lead 的工作（2026-12-24，使用者核准「拆開吧」）**
+
+流程正本：`docs/process/autoflow.md`。重點：
+1. 佇列：`tasks/queue-local.md`、`tasks/queue-home.md`，pm 維護。只有 `ready` 的項目可以派，每個佇列保持 2 個以上。
+2. 派工：本機由 coordinator 依佇列派（AGENTS.md 中 coordinator「不派開發任務」這條改掉）。home 由 win-lead 自己接佇列，可以自己開 swe。
+3. 審查：PR 通知 platform。platform 開審查 tab、處理判定、PASS 就合併。高風險 PR（登入、CDM、license、MSL、加密路徑、nflease、hooks）先請 lead 寫審查重點。
+4. 合併 main 後的重審：platform 用 range-diff 比對，只有非預期差異才開審查 tab。
+5. tab：審查判定送出後立刻關；swe 開 PR 後就關，退回時 `--resume`。
+6. 租約：符合 6.1 節的條件時自己領。工具（TD-AUTOFLOW-TOOLS）完成前仍向 lead 申請，lead 符合條件就直接發。
+7. 交辦：`tasks/inflight.md`（coordinator 維護）。lead 重啟時先讀它、`gh issue list`、`gh pr list`。
+8. lead 保留：技術決策、「需 lead」任務的技術段落、高風險 PR 的審查重點、出版的技術判斷、登入資料、租約例外。
+
+lead 重啟後的步驟（取代對話記憶）：
+1. 讀 `tasks/inflight.md`、`tasks/queue-*.md` 中狀態是「需 lead」的項目。
+2. `gh issue list --label status:review`、`gh pr list`：只處理高風險 PR 的審查重點。
+3. 讀 `wt/lead-build/` 中最新的 `*-req.md`、`*-lead.md`，處理沒有 Reply 的檔。
+
+**決定 185：worktree 的 target 占滿 /home（2026-12-24，/home 剩 19 GB）**
+
+每個 worktree 各有一份 6～8 GB 的 debug target。
+
+1. **不共用 `CARGO_TARGET_DIR`。** 原因：
+   - cargo 對同一個 target 目錄加鎖，2 個 worktree 同時 build 會互相等待，等於少 1 個名額。
+   - 不同分支輪流 build 同一個 target，會反覆重編，也出過拿到舊執行檔的錯（見 lead 的記憶「Build from fixed commit」）。
+   - 編譯快取已經有 sccache，重建的成本不高。
+2. **只有正在工作的 worktree 保留 target：**
+   - 作者開 PR、tab 關掉時，coordinator 刪掉這個 worktree 的 `target/`（worktree 保留）。退回修正時用 `--resume` 開回，重新 build。
+   - home 修的 PR（本機 worktree 不再 build）同樣刪掉。
+   - platform 合併並清 worktree 時照舊整個刪掉。`platform-merge` 保留。
+3. **縮小 debug target：** TD-DEV-PROFILE-SIZE。`Cargo.toml` 加 `[profile.dev] debug = "line-tables-only"` 與 `[profile.dev.package."*"] debug = false`。backtrace 仍有行號。預估每份 target 小一半以上，PR 內文附改前改後的 `du -sh target`。
+4. 刪 target 只用絕對路徑或 `"${W:?}"/target`，不刪 `target` 以外的東西。
+
+**決定 186：合併節流與以前提分支開工（2026-12-24）**
+
+寫進 `docs/process/autoflow.md` 第 4.2、4.3 節：
+1. 只改 tools、docs、tasks、handoff 的 PR 不跑 cargo 與 regress，只跑 Python 測試與 CI。
+2. regress 用決定 79 的門檻，不長時間等低負載。0.x 修正先合併。
+3. 前提 PR 已 review PASS 時，後續任務可以用前提的分支為基底開工。前提沒 PASS 時，改的檔案不同就從 main 開工。
+
+**決定 107 補充 2（決定 187）：結構初始值 2 邊各加不同欄位，算機械式衝突（2026-12-24，platform 提案）**
+
+`src/browse.rs` 的 `FakeSource { ... }` 初始值這 1 行，今天讓 #563、#554、#605 各衝突 1～2 次。每個 PR 各加 1 個欄位。
+
+第 5 種機械式衝突，由 platform 解，不退回作者。條件全部符合才算：
+1. 衝突只在同一個結構初始值（`Name { a, b: x, ... }`），或同一個結構定義的欄位清單。
+2. 2 邊都只「新增」欄位，名稱不同。沒有刪除欄位，也沒有改既有欄位的值。
+3. 解法：取聯集，2 邊新增的欄位都保留，照原本的排列方式（加在原本加的位置，不重排其他欄位）。
+4. 解完後 build、test、clippy、regress 都通過。缺欄位或重複欄位會在 build 失敗，失敗就退回作者。
+5. 合併訊息寫 `<TaskID>: merge main (mechanical conflict: <檔案> struct init)`，PR 留言列出 2 邊各加的欄位名稱。重審照 autoflow 4.1（range-diff），platform 可以自己寫判定。
+
+其他衝突照舊退回作者。`AGENTS.md` 流程第 9 步由 coordinator 同步成 5 種。
+
+**決定 188：整合介面（合併／拆開模式）的做法（2026-12-24，使用者勾選 UX-MOCKUP-MERGED）**
+
+使用者的選擇（`wt/lead-build/mockups/confirmations/UX-MOCKUP-MERGED-20261224-134837.json`）：要模式切換，放在設定畫面，預設「合併」並記住上次的選擇；繼續觀看、首頁同類排、我的片單、搜尋都要合併；節目、電影頁在拆開模式用服務切換（REQ-UX-091），合併模式混合。
+
+做法：
+1. 合併只改畫面，不加請求。各服務照現在的請求取得資料，合併在本程序內做。
+2. 排序一律「各服務保留服務給的順序，再 1:1 交錯」。不用時間戳記，所以不需要 triage 的帳號觀察 O1～O4（`docs/triage/UX-MERGED-DATA.md`）。
+3. 繼續觀看另加：omniplay 播過的片依本機最後播放時間排最前面，其餘再交錯。本機播放紀錄是新功能，另開任務（TD-PLAY-HISTORY）：只存服務、片 id、最後播放時間（unix 秒），存在 omniplay 的資料目錄，不存內容、不存登入資料、不送出。
+4. 首頁：同類排（例如「熱門」「新上架」）混成 1 排，其他排照現在。同類的對照表由 sa 依假資料與觀察紀錄定在 REQ，對照不到的排不合併。
+5. 我的片單、搜尋：交錯後加「全部｜Netflix｜Disney+」篩選。服務名稱只用純文字。
+6. 模式存在 `settings.json`。拆開模式就是現在的畫面。
+7. 拆任務：sa 寫 REQ 後，pm 拆成 TD-PLAY-HISTORY（swe）與 UX-MERGED-*（design-N）。版號由 pm 定。

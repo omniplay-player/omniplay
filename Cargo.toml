@@ -83,3 +83,11 @@ webkit2gtk = { version = "3.1.0", features = ["v2_40"], optional = true }
 bindgen = "0.73.2"
 cc = "1.14.0"
 pkg-config = "0.3.34"
+
+# Smaller debug target (lead decision 185): keep file and line for backtraces,
+# drop full debug info, and none for dependencies.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

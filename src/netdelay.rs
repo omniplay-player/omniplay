@@ -211,6 +211,15 @@ impl Source for Delayed {
         self.gate("list");
         self.inner.set_in_list(id, add)
     }
+    /// No request: no delay.
+    fn remind_supported(&self) -> bool {
+        self.inner.remind_supported()
+    }
+    /// A catalog request (UX-REMIND): delayed as the others (op `list`).
+    fn set_reminder(&self, id: &str, add: bool) -> Res<crate::service::Reminder> {
+        self.gate("list");
+        self.inner.set_reminder(id, add)
+    }
 }
 
 #[cfg(test)]

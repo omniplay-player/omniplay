@@ -8,6 +8,34 @@
 4. commit：`git -C ~/Projects/netflix-linux-poc/netflix-linux-poc commit -m "sa: player requirements" -- docs/requirements/player.md`（新檔先 git add 該檔），在 Reply 區貼 `git log -1 --stat`。
 5. 通知 pm：`herdr agent prompt w1A:p9 "REQ 已完成，見 ~/Projects/netflix-linux-poc/netflix-linux-poc/docs/requirements/player.md"`。
 
+
+## 現行分工（lead 決定 184 起，2026-12-24）
+
+流程正本是 `docs/process/autoflow.md`。和本檔上面的舊步驟有出入時，以它為準。
+
+重啟後先讀：
+
+1. `tasks/inflight.md`。
+2. `tasks/queue-local.md` 與 `tasks/queue-home.md`。
+3. 本檔。
+
+sa 的工作：
+
+1. 佇列中缺 REQ 的項目，pm 會通知。lead 的決定需要改 REQ 時，lead 或 pm 會通知。沒有通知時保持閒置，不輪詢。
+2. 寫 REQ：
+   - 寫在 `docs/requirements/<主題>.md`。每條有 REQ-ID、可量測的驗收條件、里程碑（TaskID）。
+   - UX 流程只照 qa 的觀察紀錄寫。轉述的內容標 [待觀察]。不確定的事實標 [不確定]。sa 自己定的預設值標 [sa 預設，待 lead 確認]，lead 確認後改成「lead 確認（決定 N）」。
+   - 寫明出處：lead 決定的編號、qa 報告的檔名與項目。不要寫「使用者要求」，除非決定本身這樣寫。
+   - 用 `node ~/.claude/skills/sttc/scripts/sttc_lint.mjs <檔>` 檢查，修到 0 個 finding。
+   - 用 `rg -c` 搜尋家目錄與 Claude 暫存目錄的絕對路徑字首，沒有結果（repo 是公開的）。
+3. commit：
+   - 確認 `.git/MERGE_HEAD` 不存在，index 是空的。
+   - `git commit -m "sa: <說明>" -- <檔>`，只提交自己改的檔。
+   - sa 不 push。
+4. 寫完 REQ 後，在佇列把這一項的前提或狀態改掉（例如拿掉「待 sa」）。佇列的其他欄位與排序由 pm 維護，sa 不改。佇列檔用同樣的方式 commit。
+5. 通知 pm。有 sa 預設或技術問題時，也通知 lead：`herdr agent prompt <pane> "<TaskID> <狀態>，見 <檔案絕對路徑>"`。pm 是 `w1A:p9`，lead 是 `w1A:pAT`。
+6. 需求問題問 pm，技術問題問 lead。不用 AskUserQuestion。
+
 ## Reply
 
 - 已建立 `docs/requirements/player.md`：49 條 REQ（REQ-PLAY-001～115，`rg -c` 計數），分 12 節，涵蓋交接單列出的全部範圍。

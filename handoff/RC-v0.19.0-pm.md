@@ -5,12 +5,13 @@
 - `release/v0.19.0` 從 main `11e2cae1` 切線。
 - `v0.19.0-rc.1` 的報告：`docs/releases/v0.19.0-rc.1.md`（52bf3405），build／test PASS。
 - promote 檢查 `docs/releases/next.md` 已切線表 0.19.0 列的 11 個任務。
-- 0.19.0 的修正有 5 個。修正先進 main，再 pick 到 `release/v0.19.0`：
+- 0.19.0 的修正有 6 個（第 6 個是 rc.2 試驗後加的）。修正先進 main，再 pick 到 `release/v0.19.0`：
   1. UX-NAV-GENRE-R2：已 pick（dd6c462a）。
   2. TD-DSN-REFRESH-LOG：已 pick（a4c51ba6）。
   3. DEF-DSN-NOPLAYBACK：已 pick（c5a09d51，main 合併 3fc0ce97）。
-  4. DSN-AUDIO-PREF-R2：home 修正中（#559）。
-  5. DEF-DSN-IDENTITY-REFRESH：等 #568 之後由 home 做（#569）。
+  4. DSN-AUDIO-PREF-R2：已 pick（8af936d4）。
+  5. DEF-DSN-IDENTITY-REFRESH：已 pick（f72fd1ef，main b4c93890）。
+  6. UX-NAV-GENRE-R3：swe-269 修正中（#545 重開）。
 - 0.20.0 的任務（UX-REMIND、UX-CARD-ART 等）在切線後合併到 main，不進 `release/v0.19.0`。
 
 ## 2. 驗收的時機
@@ -19,8 +20,8 @@
 
 1. rc.1 不做正式驗收。原因：rc.1 沒有 5 個修正中的 3 個，之後的 rc 出版時，rc.1 的報告不算數。
 2. platform 照計畫在 DEF-DSN-NOPLAYBACK pick 後出 rc.2。
-3. 5 個修正都 pick 之前的 rc，qa 可以先試驗已 pick 的修正，提早發現失敗。這不是正式驗收。
-4. 5 個修正都 pick 後的 rc 是最終 rc。pm 通知 qa 後，qa 用它驗收第 3 節的 11 個任務。
+3. 修正都 pick 之前的 rc，qa 可以先試驗已 pick 的修正，提早發現失敗。這不是正式驗收。
+4. 第 1 節的修正都 pick 後的 rc 是最終 rc。pm 通知 qa 後，qa 用它驗收第 3 節的 11 個任務。
 5. 執行檔用 `~/.local/bin/omniplay-rc`。先確認它指向該 rc。
 6. 視窗一律用 `tools/headless.sh`。`--fake` 的執行設暫時的 `HOME`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME`。
 7. Netflix 與 Disney+ 的實測向 lead 申請租約。同一時間只播一部，播完確認 license 已釋放。
@@ -39,7 +40,7 @@
 | TD-VTT-TSMAP-LOG | #540 | Merged | 照 `docs/qa/TD-VTT-TSMAP-LOG.md`（main PASS）：字幕表頭與前 3 句時間的 log |
 | UX-NOTIFY | #555 | Merged | 照 `docs/qa/UX-NOTIFY.md`（main PASS，假資料與 Netflix 滑鼠操作）。報告加 rc 的版本行 |
 | DSN-AUDIO-PREF | #559 | In Progress | 含修正 R2。CLI 路徑也要有預設音軌的 log（rc.1 前的 FAIL 項目）。Disney+ 實測要租約 |
-| DEF-DSN-NOPLAYBACK | #567 | In Progress | Disney+ 從首頁卡片播放成功，不出現 `[play] NoPlayback`。browse 執行中重新登入後也能播 |
+| DEF-DSN-NOPLAYBACK | #567 | Merged | Disney+ 從首頁卡片播放成功，不出現 `[play] NoPlayback`（選沒有超過 `EXT-X-MAP` 上限的片）。browse 執行中重新登入後也能播：qa 通知 lead，lead 開 pane 讓使用者在 browse 執行中跑 `omniplay login disney --from-browser`，qa 再播 1 次 |
 | TD-DSN-REFRESH-LOG | #568 | In Progress | 照 issue 的驗收條件：Disney+ token 更新的 log |
 | DEF-DSN-IDENTITY-REFRESH | #569 | Pending | 照 issue 與 REQ-MSV-040～043：身分更新後狀態正確 |
 
@@ -54,3 +55,11 @@
 - 2026-12-24 切線（main `11e2cae1`）與 rc.1 完成（platform，報告 52bf3405）。rc.1 第 1 次 build 因高負載計時測試失敗，第 2 次 PASS。
 - 2026-12-24 已 pick UX-NAV-GENRE-R2（dd6c462a）、TD-DSN-REFRESH-LOG（a4c51ba6）。DEF-DSN-NOPLAYBACK 合併後出 rc.2。
 - 2026-12-24 v0.19.0-rc.2 出版（c5a09d51，報告 30f49696）。5 個修正已 pick 3 個。還缺 DSN-AUDIO-PREF-R2、DEF-DSN-IDENTITY-REFRESH，rc.2 不是最終 rc，不做正式驗收。qa 可以用 rc.2 先試驗 DEF-DSN-NOPLAYBACK（Disney+ 從首頁卡片播放，要租約）與 UX-NAV-GENRE (8)（Netflix，不播放），提早發現失敗。
+- 2026-12-24 qa 用 rc.2 試驗 UX-NAV-GENRE (8) FAIL（回應是 `navigationMenuCategories[].subGenres[]`，`id` 是 `genre-<n>`）。pm 判定 Redo，lead 派 swe-269 修 UX-NAV-GENRE-R3（#545 重開），pick 到 `release/v0.19.0`。最終 rc 還差 3 個：DSN-AUDIO-PREF-R2（#559）、DEF-DSN-IDENTITY-REFRESH（#569）、UX-NAV-GENRE-R3（#545）。
+- 2026-12-24 qa 用 rc.2 試驗 DEF-DSN-NOPLAYBACK（`docs/qa/DEF-DSN-NOPLAYBACK.md`）：不再出現 `NoPlayback`。片子因為 `EXT-X-MAP` 超過上限沒播成，和本任務無關，另登錄 DEF-DSN-EXTXMAP-LIMIT（0.20.0 候補，不擋 v0.19.0）。最終 rc 選另 1 部片重驗；「重新登入後也能播」要使用者操作，由 lead 安排。UX-NAV-GENRE-R2 的試驗 FAIL 已由 R3 處理（PR #585）。
+- 2026-12-24 DSN-AUDIO-PREF-R2（8af936d4）、DEF-DSN-IDENTITY-REFRESH（f72fd1ef）已 pick 到 `release/v0.19.0`。最終 rc 只差 UX-NAV-GENRE-R3（PR #585）。
+- 2026-12-24 v0.19.0-rc.3 出版（f72fd1ef，`docs/releases/v0.19.0-rc.3.md`），含 DSN-AUDIO-PREF-R2 與 DEF-DSN-IDENTITY-REFRESH。不是最終 rc：UX-NAV-GENRE-R3（PR #585）的審查判定送不出去（auto mode 擋下），coordinator 處理中。qa 可以用 rc.3 先試驗 DSN-AUDIO-PREF（CLI 路徑的預設音軌 log，Disney+ 要租約）與 DEF-DSN-IDENTITY-REFRESH，不是正式驗收。
+- 2026-12-24 qa 用 rc.3 試驗（8b6e9b04）：沒有 FAIL。DSN-AUDIO-PREF：命令列播放會印 `[disney] audio default`，格式正確；這次的設定檔 #2 得到 `source=en`，`source=profile` 沒確認到。DEF-DSN-IDENTITY-REFRESH：舊登入資料照舊可以用（第 6 點）；第 1～5、7 點沒有可以觀察的事件。
+- 最終 rc 有 3 個項目要使用者操作，pm 請 lead 安排在同一段時間做完（(3) 不需要使用者）：(1) DEF-DSN-NOPLAYBACK：browse 執行中跑 `omniplay login disney --from-browser`，再播 1 次；(2) DEF-DSN-IDENTITY-REFRESH：用新的 `identity` 登入資料播 1 次，播放時間要超過 access token 的效期，看 `refresh source=identity`；(3) DSN-AUDIO-PREF：設定檔維持 #2，不切換、不輸入 PIN。(1) 的登入就是 (2) 的登入。
+- 2026-12-24 lead 決定（`wt/lead-build/qa-rc0190-rc3-lease-req.md`「lead 決定（設定檔）」）：DSN-AUDIO-PREF 驗 `source=profile` 的做法：(a) 網頁版目前設定檔是 #2 時，從 `me` 只讀 `languagePreferences` 的語言代碼，不是 #2 時不切換；(b) 選 1 部有該語言音軌、沒有進度的片播放（`cmn-TW` 時可用 `entity-367ee1b6-…`，先確認沒有進度）；(c) 預期 log 印 `source=profile`；(d) 讀不到 #2 的語言時只記錄 `source`，不判 FAIL，驗收依據改成 `cargo test` 的 (a)～(f) 加命令列印出的 log 行，pm 判定時註明。IDENTITY-REFRESH 的重新登入由 lead 安排使用者。
+- 2026-12-24 lead 排好最終 rc 的使用者操作（`wt/lead-build/rc0190-final-user-session.md`）：使用者只登入 1 次（`omniplay-rc login disney --from-browser`）。順序：最終 rc 出版 → qa 領租約開 browse → 通知 lead → 使用者登入 → qa 在同一個 browse 播 1 部，完成 DEF-DSN-NOPLAYBACK (1) → qa 每 20 分鐘開 browse 5 分鐘看 `refresh source=identity status=ok`，最多 4 小時，出現後再播 1 部，完成 DEF-DSN-IDENTITY-REFRESH (2)。(2) 最多要 4 小時，promote 可能因此延後。使用者不方便時 (1) (2) 延後，其他 9 個任務照常驗，pm 判定時註明。

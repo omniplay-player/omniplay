@@ -55,6 +55,7 @@
 
 use crate::browse::{error_box, status, Cur, DetailsState, Dir, Load, Model};
 use crate::browse_home::{episode_text, minutes_text, ListButton};
+use crate::browse_remind::RemindButton;
 use crate::browse_links::{LinkKind, PageLink};
 use crate::catalog::{CurrentEp, Details, Episode, Image, Kind, Linked};
 use crate::playreport::start_position_s;
@@ -316,6 +317,8 @@ pub fn season_name(d: &DetailsState, i: usize) -> Option<String> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowButton {
     Play,
+    /// 提醒我 (UX-REMIND, REQ-UX-082): only on a title that is not out yet.
+    Remind,
     MyList,
     Rate,
 }
@@ -324,6 +327,7 @@ impl RowButton {
     fn name(self) -> &'static str {
         match self {
             RowButton::Play => "play",
+            RowButton::Remind => "remind",
             RowButton::MyList => "mylist",
             RowButton::Rate => "rate",
         }
@@ -333,10 +337,14 @@ impl RowButton {
 /// REQ-UX-008: no service has a rating yet, so the row has no 評分 button.
 const RATE: bool = false;
 
-/// The buttons of the row, left to right: play, then 我的清單 (`list`) and 評分 (`rate`) when the
-/// service has them. The bell and the trailer sound button are not made (REQ-UX-079, 009).
-pub fn row_buttons(list: bool, rate: bool) -> Vec<RowButton> {
+/// The buttons of the row, left to right: play, then the 提醒我 bell (`remind`, a title not out
+/// yet, REQ-UX-082), 我的清單 (`list`) and 評分 (`rate`) when the service has them. The trailer
+/// sound button is not made (REQ-UX-079, 009).
+pub fn row_buttons(remind: bool, list: bool, rate: bool) -> Vec<RowButton> {
     let mut v = vec![RowButton::Play];
+    if remind {
+        v.push(RowButton::Remind);
+    }
     if list {
         v.push(RowButton::MyList);
     }
@@ -575,10 +583,22 @@ pub fn season_list_h(n: usize) -> f32 {
     SEASON_MENU_GAP + 2.0 * SEASON_LIST_PAD + n as f32 * SEASON_ITEM_H + 2.0
 }
 
+/// The button of the row that has the keyboard focus (`DetailsState::list_focus`, `remind_focus`).
+fn row_current(d: &DetailsState) -> RowButton {
+    if d.remind_focus {
+        RowButton::Remind
+    } else if d.list_focus {
+        RowButton::MyList
+    } else {
+        RowButton::Play
+    }
+}
+
 /// A stop of `Tab` on the details page (REQ-UX-085 (1)), in page order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stop {
     Play,
+    Remind,
     List,
     More,
     Season,
@@ -631,6 +651,7 @@ impl Model {
         d.more_focus = true;
         d.link_focus = None;
         d.list_focus = false;
+        d.remind_focus = false;
         d.trailer_focus = false;
         if let Some(top) = d.fit.about_line(d.episodes.len()) {
             d.ep_top = top;
@@ -646,12 +667,14 @@ impl Model {
     pub fn details_tab_next(&mut self, now: Instant) {
         let Some(key) = self.details.as_ref().map(|d| d.key.clone()) else { return };
         let has_list = self.list_button(&key).is_some();
+        let has_remind = self.remind_button(&key).is_some();
         self.season_menu_close(now);
         let Some(d) = self.details.as_mut() else { return };
         // The links of the right column come in reading order, 更多 after those of the cast; the
         // links of the 關於 section are the last stops (UX-DETAIL-LINKS).
         let (cast_links, right_links, all_links) = link_stops(d);
         let mut stops = vec![Stop::Play];
+        stops.extend(has_remind.then_some(Stop::Remind));
         stops.extend(has_list.then_some(Stop::List));
         stops.extend((0..cast_links).map(Stop::Link));
         stops.extend(cast_more(d).then_some(Stop::More));
@@ -666,11 +689,13 @@ impl Model {
             None if d.season_focus => Stop::Season,
             None if d.more_focus => Stop::More,
             None if d.trailer_focus => Stop::Trailer(d.trailer_at),
+            None if d.remind_focus => Stop::Remind,
             None if d.list_focus => Stop::List,
             None => Stop::Play,
         };
         let to = stops.iter().position(|s| *s == from).map_or(Stop::Play, |i| stops[(i + 1) % stops.len()]);
         d.list_focus = to == Stop::List;
+        d.remind_focus = to == Stop::Remind;
         d.more_focus = to == Stop::More;
         d.season_focus = to == Stop::Season;
         d.trailer_focus = false;
@@ -680,6 +705,7 @@ impl Model {
             Stop::Link(i) => format!("details focus=link index={i}"),
             Stop::Play => "details focus=play".to_string(),
             Stop::List => "details focus=mylist".to_string(),
+            Stop::Remind => "details focus=remind".to_string(),
             Stop::More => "details focus=more".to_string(),
             Stop::Season => "details focus=season".to_string(),
             // The first item as UX-TRAILER-BTN (`details focus=trailer`), the others with their index.
@@ -804,19 +830,20 @@ impl Model {
     /// ends stay. Log `details focus=<button>` as `Tab` does.
     pub(crate) fn details_side(&mut self, dir: Dir, now: Instant) {
         let Some(key) = self.details.as_ref().map(|d| d.key.clone()) else { return };
-        let buttons = row_buttons(self.list_button(&key).is_some(), RATE);
+        let buttons = row_buttons(self.remind_button(&key).is_some(), self.list_button(&key).is_some(), RATE);
         let Some(d) = self.details.as_mut() else { return };
         // The trailer item and 更多 are not on the row (UX-TRAILER-BTN, REQ-UX-080): `Tab` leaves
         // them.
         if !d.row_focus() {
             return;
         }
-        let from = if d.list_focus { RowButton::MyList } else { RowButton::Play };
+        let from = row_current(d);
         let to = row_step(&buttons, from, dir == Dir::Right);
         if to == from {
             return;
         }
         d.list_focus = to == RowButton::MyList;
+        d.remind_focus = to == RowButton::Remind;
         self.log(now, format!("details focus={}", to.name()));
         self.details_reveal(now);
     }
@@ -949,6 +976,8 @@ enum Hit {
     /// The picture at the top: as the play button (UX-CLICK-PLAY, NF-OBS-1220 item 52).
     Picture,
     List,
+    /// The 提醒我 bell (UX-REMIND).
+    Remind,
     /// A season of the open season list (REQ-UX-085 (4)).
     Season(usize),
     /// The season drop-down button: the list opens or closes.
@@ -998,6 +1027,13 @@ pub fn no_hand(id: egui::Id) -> bool {
 pub struct ListShown {
     pub rect: Rect,
     pub button: ListButton,
+    pub focused: bool,
+}
+
+/// The 提醒我 bell of a drawn details page, for the `NFVIEW_UI_LAYOUT` line (UX-REMIND).
+pub struct RemindShown {
+    pub rect: Rect,
+    pub button: RemindButton,
     pub focused: bool,
 }
 
@@ -1126,6 +1162,7 @@ fn draw_trailers(
 /// or episode name, REQ-UX-077 to 079 checks, REQ-STY-007).
 pub struct Shown {
     pub list: Option<ListShown>,
+    pub remind: Option<RemindShown>,
     pub layout: Option<String>,
     /// The kind of title on the picture once the details are loaded (REQ-UX-084): `logo` or
     /// `text`, for the `[ui] detail title` line.
@@ -1174,6 +1211,37 @@ fn draw_round(p: &egui::Painter, r: Rect, hovered: bool, check: bool) {
     } else {
         p.line_segment([c + Vec2::new(-7.0, 0.0), c + Vec2::new(7.0, 0.0)], s);
         p.line_segment([c + Vec2::new(0.0, -7.0), c + Vec2::new(0.0, 7.0)], s);
+    }
+}
+
+/// The 提醒我 bell in `r` (UX-REMIND, REQ-UX-082): a round button as the others, a plain bell
+/// (neutral, not the icon of a service, REQ-UX-050): a dome with a rim and a clapper. `on`: the
+/// reminder is set, the bell is filled in the icon colour with a small dot at its top right.
+fn draw_bell(p: &egui::Painter, r: Rect, hovered: bool, on: bool) {
+    let c = r.center();
+    p.circle_filled(c, ROUND / 2.0, if hovered { ROUND_BG_HOVER } else { ROUND_BG });
+    p.circle_stroke(c, ROUND / 2.0 - 1.0, Stroke::new(2.0, ROUND_RING));
+    let s = Stroke::new(2.0, ROUND_ICON);
+    // The dome: a half circle on the rim, with the sides down to it.
+    let (top, rim) = (c.y - 6.0, c.y + 5.0);
+    let rad = 6.0;
+    let mut pts = vec![Pos2::new(c.x - rad, rim)];
+    pts.push(Pos2::new(c.x - rad, top + rad));
+    for i in 0..=8 {
+        let a = std::f32::consts::PI * (1.0 + i as f32 / 8.0);
+        pts.push(Pos2::new(c.x + rad * a.cos(), top + rad + rad * a.sin()));
+    }
+    pts.push(Pos2::new(c.x + rad, rim));
+    if on {
+        p.add(egui::Shape::convex_polygon(pts.clone(), ROUND_ICON, s));
+    } else {
+        p.add(egui::Shape::line(pts, s));
+    }
+    // The rim and the clapper.
+    p.line_segment([Pos2::new(c.x - rad - 2.0, rim), Pos2::new(c.x + rad + 2.0, rim)], s);
+    p.circle_filled(Pos2::new(c.x, rim + 4.0), 1.8, ROUND_ICON);
+    if on {
+        p.circle_filled(c + Vec2::new(rad + 2.0, -rad - 1.0), 3.0, ROUND_ICON);
     }
 }
 
@@ -1472,6 +1540,7 @@ fn draw_episode(ui: &egui::Ui, r: Rect, e: &Episode, img: Option<egui::TextureId
 struct Page<'a> {
     d: &'a DetailsState,
     list: Option<ListButton>,
+    remind: Option<RemindButton>,
     progress: Option<(f32, String)>,
     episode: Option<(String, Option<String>)>,
     /// The id of the current episode (REQ-UX-067): its line has a background (REQ-STY-007).
@@ -1487,12 +1556,13 @@ struct Page<'a> {
 /// UX-DETAIL-EPROWS; `DetailsState::ep_top` is the target). The panel content scrolls, the
 /// close button with it (UX-DETAIL-CLOSE-SCROLL).
 pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn FnMut(&egui::Context, &TitleKey, &Image) -> Option<egui::TextureId>, ep_pos: f32, drag: &mut EpDrag, now: Instant) -> Shown {
-    let mut shown = Shown { list: None, layout: None, title: None, smooth: false };
+    let mut shown = Shown { list: None, remind: None, layout: None, title: None, smooth: false };
     drag.links.clear();
     let Some(d) = m.details.as_ref() else { return shown };
     let page = Page {
         d,
         list: m.list_button(&d.key),
+        remind: m.remind_button(&d.key),
         progress: m.details_progress(),
         episode: m.details_episode(),
         current: m.details_current().map(|e| e.id.clone()),
@@ -1640,9 +1710,9 @@ fn content(ui: &mut egui::Ui, panel: Rect, top: f32, pg: &Page, tex: &mut dyn Fn
         }
         let lg = p.layout_no_wrap(label, FontId::proportional(FONT_PLAY), PLAY_FG);
         let play_w = (PLAY_PAD + PLAY_ICON + BUTTON_GAP + lg.size().x + PLAY_PAD).max(PLAY_MIN_W);
-        let kinds = row_buttons(pg.list.is_some(), RATE);
+        let kinds = row_buttons(pg.remind.is_some(), pg.list.is_some(), RATE);
         let rects = row_rects(hl, row_top, play_w, &kinds);
-        let focus = if d.list_focus { RowButton::MyList } else { RowButton::Play };
+        let focus = row_current(d);
         let mut parts = Vec::new();
         for (k, r) in kinds.iter().zip(&rects) {
             let resp = ui.interact(*r, egui::Id::unique(("details-button", k.name())), Sense::click());
@@ -1657,6 +1727,15 @@ fn content(ui: &mut egui::Ui, panel: Rect, top: f32, pg: &Page, tex: &mut dyn Fn
                     if clicked && can {
                         hit = Some(Hit::Play);
                     }
+                }
+                RowButton::Remind => {
+                    let Some(rb) = pg.remind else { continue };
+                    draw_bell(&p, *r, hovered, rb.on);
+                    resp.on_hover_text(rb.label());
+                    if clicked {
+                        hit = Some(Hit::Remind);
+                    }
+                    shown.remind = Some(RemindShown { rect: *r, button: rb, focused: focus == RowButton::Remind });
                 }
                 RowButton::MyList => {
                     let Some(lb) = pg.list else { continue };
@@ -1891,7 +1970,7 @@ fn content(ui: &mut egui::Ui, panel: Rect, top: f32, pg: &Page, tex: &mut dyn Fn
                     drag.right = Some((i, p));
                 }
                 // The keyboard focus is in the list: not on 我的清單 or another part of the page.
-                let focused = i == d.ep_focus && !d.list_focus && d.row_focus();
+                let focused = i == d.ep_focus && !d.list_focus && !d.remind_focus && d.row_focus();
                 if focused {
                     if !e.unreleased {
                         drag.focus = Some((i, r.intersect(panel)));
@@ -2103,6 +2182,7 @@ fn apply(m: &mut Model, hit: Option<Hit>, now: Instant, shown: Shown) -> Shown {
             m.play_button(now);
         }
         Some(Hit::List) => m.details_list_press(now),
+        Some(Hit::Remind) => m.details_remind_press(now),
         Some(Hit::Season(i)) => m.season_pick(i, now),
         Some(Hit::SeasonMenu) => {
             if !m.season_menu_close(now) {
@@ -3301,10 +3381,10 @@ mod tests {
     #[test]
     fn button_row() {
         use RowButton::*;
-        assert_eq!(row_buttons(true, true), vec![Play, MyList, Rate]);
-        assert_eq!(row_buttons(false, true), vec![Play, Rate]);
-        assert_eq!(row_buttons(true, false), vec![Play, MyList]);
-        assert_eq!(row_buttons(false, false), vec![Play]);
+        assert_eq!(row_buttons(false, true, true), vec![Play, MyList, Rate]);
+        assert_eq!(row_buttons(false, false, true), vec![Play, Rate]);
+        assert_eq!(row_buttons(false, true, false), vec![Play, MyList]);
+        assert_eq!(row_buttons(false, false, false), vec![Play]);
         let all = row_rects(100.0, 50.0, 124.0, &[Play, MyList, Rate]);
         assert_eq!(all[0], Rect::from_min_size(Pos2::new(100.0, 50.0), Vec2::new(124.0, BUTTON_H)));
         assert_eq!((all[1].left(), all[1].width(), all[1].center().y), (124.0 + 100.0 + BUTTON_GAP, ROUND, all[0].center().y));
@@ -3380,6 +3460,139 @@ mod tests {
         click(&ctx, &mut m, close, t);
         assert_eq!((m.page(), m.play.as_ref()), (PageKind::Home, None));
         assert!(!m.logs.iter().any(|l| l.contains("play request") || l.contains("details picture")), "{:?}", m.logs);
+    }
+
+    /// The test title `id` of `titles-ux-remind.json`, found by search.
+    fn remind_title(f: &FakeSource, id: &str) -> TitleRef {
+        f.search("提醒測試", 0).unwrap().items.into_iter().find(|t| t.id == id).unwrap()
+    }
+
+    fn remind_page(f: &FakeSource, id: &str, t: Instant) -> Model {
+        let (mut m, _) = ready(f, ServiceId::Netflix);
+        m.lists.supported.insert(ServiceId::Netflix);
+        m.reminders.supported.insert(ServiceId::Netflix);
+        m.open_details(ServiceId::Netflix, remind_title(f, id), t);
+        settle(&mut m, f, t);
+        m
+    }
+
+    fn row_names(line: &str) -> Vec<String> {
+        field(line, "buttons=").split(';').map(|p| p.split(':').next().unwrap_or("").to_string()).collect()
+    }
+
+    fn logged_all(m: &Model, needle: &str) -> usize {
+        m.logs.iter().filter(|l| l.contains(needle)).count()
+    }
+
+    /// REQ-UX-082 (1): a title not out yet has the bell between play and 我的清單; a title that is
+    /// out has none (also no value of `isPlayable`, and a service without reminders).
+    #[test]
+    fn remind_bell_only_when_not_out() {
+        let f = fake();
+        let t = Instant::now();
+        let ctx = egui::Context::default();
+        let mut m = remind_page(&f, "89971", t);
+        let (_, _, line) = frame_at(&ctx, &mut m, Vec2::new(1280.0, 720.0), t);
+        assert_eq!(row_names(&line), ["play", "remind", "mylist"], "{line}");
+        assert_eq!(m.remind_button(&m.details.as_ref().unwrap().key.clone()), Some(RemindButton { on: false, busy: false }));
+        let mut m = remind_page(&f, "89973", t);
+        let (_, _, line) = frame_at(&ctx, &mut m, Vec2::new(1280.0, 720.0), t);
+        assert_eq!(row_names(&line), ["play", "mylist"], "out: no bell {line}");
+        // No `isPlayable` (the title of another fixture): out, no bell.
+        let (mut m, _) = ready(&f, ServiceId::Netflix);
+        m.reminders.supported.insert(ServiceId::Netflix);
+        let item = m.home.rows.iter().flat_map(|r| &r.row.items).find(|x| x.kind == Kind::Movie).unwrap().clone();
+        m.open_details(ServiceId::Netflix, item, t);
+        settle(&mut m, &f, t);
+        assert!(m.remind_button(&m.details.as_ref().unwrap().key.clone()).is_none());
+        // A service without reminders (REQ-UX-082 (4)): no bell on a title not out yet.
+        let mut m = remind_page(&f, "89971", t);
+        m.reminders.supported.clear();
+        let (_, _, line) = frame_at(&ctx, &mut m, Vec2::new(1280.0, 720.0), t);
+        assert_eq!(row_names(&line), ["play", "mylist"], "{line}");
+        assert!(!FakeSource::load_disney(&fixtures()).unwrap().unwrap().remind_supported());
+    }
+
+    /// REQ-UX-082 (2): a press sets the reminder (text 已設定提醒), a second press takes it off; one
+    /// request each, none while one is in flight; the log has no id and no title.
+    #[test]
+    fn remind_press_toggles() {
+        let f = fake();
+        let t = Instant::now();
+        let mut m = remind_page(&f, "89971", t);
+        let key = m.details.as_ref().unwrap().key.clone();
+        assert_eq!(m.remind_button(&key).unwrap().label(), crate::browse_remind::REMIND_ADD);
+        m.details_remind_press(t);
+        m.details_remind_press(t);
+        assert!(matches!(m.out.as_slice(), [(crate::browse::Job::Remind { add: true, .. }, _)]), "{:?}", m.out);
+        assert!(m.remind_button(&key).unwrap().busy);
+        settle(&mut m, &f, t);
+        assert_eq!(m.remind_button(&key), Some(RemindButton { on: true, busy: false }));
+        assert_eq!(m.remind_button(&key).unwrap().label(), crate::browse_remind::REMIND_ON);
+        m.details_remind_press(t);
+        assert!(matches!(m.out.as_slice(), [(crate::browse::Job::Remind { add: false, .. }, _)]), "{:?}", m.out);
+        settle(&mut m, &f, t);
+        assert_eq!(m.remind_button(&key).unwrap().label(), crate::browse_remind::REMIND_ADD);
+        assert_eq!((logged_all(&m, "remind send add=true"), logged_all(&m, "remind done add=true on=true"), logged_all(&m, "remind send add=false")), (1, 1, 1));
+        assert!(!m.logs.iter().any(|l| l.contains("remind") && (l.contains("89971") || l.contains("提醒測試"))), "{:?}", m.logs);
+        // The details read again (the fake keeps the state): the same state.
+        m.details_remind_press(t);
+        settle(&mut m, &f, t);
+        assert_eq!(f.details("89971").unwrap().extra.in_remind_list, Some(true));
+        // A title already set: the first state is set.
+        let m = remind_page(&f, "89972", t);
+        assert_eq!(m.remind_button(&m.details.as_ref().unwrap().key.clone()).unwrap().label(), crate::browse_remind::REMIND_ON);
+    }
+
+    /// REQ-UX-082 (3): a failed request leaves the state, shows one line, logs one line without id.
+    #[test]
+    fn remind_failure_restores() {
+        let mut f = fake();
+        f.fail.push(crate::browse::FakeFail { op: "remind".into(), from: Duration::ZERO, to: Duration::from_secs(3600) });
+        let t = Instant::now();
+        let mut m = remind_page(&f, "89971", t);
+        let key = m.details.as_ref().unwrap().key.clone();
+        m.details_remind_press(t);
+        settle(&mut m, &f, t);
+        assert_eq!(m.remind_button(&key), Some(RemindButton { on: false, busy: false }));
+        assert_eq!(logged_all(&m, "error remind add=true"), 1, "{:?}", m.logs);
+        assert!(m.notice.as_ref().is_some_and(|(s, _)| s.starts_with("提醒沒有更新")));
+        assert!(!m.logs.iter().any(|l| l.contains("remind") && (l.contains("89971") || l.contains("提醒測試"))), "{:?}", m.logs);
+        // The next press is taken (not busy).
+        m.details_remind_press(t);
+        assert_eq!(m.out.len(), 1);
+    }
+
+    /// REQ-UX-082 (5): `Tab` goes play, the bell, 我的清單; `←` `→` move on the row; `Enter` on the
+    /// bell presses it, as a click does.
+    #[test]
+    fn remind_bell_keys_and_click() {
+        let f = fake();
+        let t = Instant::now();
+        let mut m = remind_page(&f, "89971", t);
+        m.details_tab_next(t);
+        assert!(m.details.as_ref().unwrap().remind_focus && !m.details.as_ref().unwrap().list_focus);
+        assert!(logged_all(&m, "details focus=remind") == 1);
+        m.details_tab_next(t);
+        assert!(!m.details.as_ref().unwrap().remind_focus && m.details.as_ref().unwrap().list_focus);
+        m.move_focus(Dir::Left, t);
+        assert!(m.details.as_ref().unwrap().remind_focus, "← from 我的清單 to the bell");
+        m.move_focus(Dir::Left, t);
+        assert!(!m.details.as_ref().unwrap().remind_focus, "← to play");
+        m.move_focus(Dir::Right, t);
+        assert!(m.details.as_ref().unwrap().remind_focus);
+        m.enter(t);
+        assert!(matches!(m.out.as_slice(), [(crate::browse::Job::Remind { add: true, .. }, _)]), "{:?}", m.out);
+        settle(&mut m, &f, t);
+        assert_eq!(m.page(), PageKind::Details);
+        assert!(m.play.is_none());
+        // A click on the bell: the same request.
+        let ctx = egui::Context::default();
+        let (_, _, line) = frame_at(&ctx, &mut m, Vec2::new(1280.0, 720.0), t);
+        let bell = layout_rect(field(&line, "buttons=").split(';').find(|p| p.starts_with("remind:")).unwrap().trim_start_matches("remind:"));
+        click(&ctx, &mut m, bell.center(), t);
+        assert!(matches!(m.out.as_slice(), [(crate::browse::Job::Remind { add: false, .. }, _)]), "{:?}", m.out);
+        assert!(m.play.is_none());
     }
 
     fn noep() -> FakeSource {
@@ -4042,7 +4255,7 @@ mod tests {
         let f = fake();
         let (mut m, t) = keynav_open(&f, "89851");
         let click = |m: &mut Model, h: Hit| {
-            apply(m, Some(h), t, Shown { list: None, layout: None, title: None, smooth: false });
+            apply(m, Some(h), t, Shown { list: None, remind: None, layout: None, title: None, smooth: false });
         };
         let menu = |m: &Model| m.details.as_ref().unwrap().season_menu;
         // The button opens the list (the shown season highlighted), and closes it again.

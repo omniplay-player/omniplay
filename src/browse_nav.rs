@@ -418,6 +418,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// UX-NAV-LANG, REQ-UX-060 (7): without the page file of 按照語言瀏覽 the item is not in the bar,
+    /// whatever `languages.json` says, and nothing fails.
+    #[test]
+    fn languages_page_file_removed_hides_item() {
+        let dir = fixtures_without(&[&fake_page_file(ServiceId::Netflix, NavPage::Languages)], "languages");
+        assert!(dir.join("languages.json").exists());
+        let srcs = sources(&dir);
+        let (m, _) = ready(&srcs);
+        assert_eq!(m.nav_pages(), [NavPage::Shows, NavPage::Movies, NavPage::New, NavPage::My]);
+        assert!(!Nav::items(&m.nav_pages()).contains(&Nav::Page(NavPage::Languages)));
+        assert!(!m.failed() && !m.logs.iter().any(|l| l.contains("error")), "{:?}", m.logs);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn page_sections_of_supporting_services_only() {
         let srcs = sources(&fixtures());
@@ -440,7 +454,10 @@ mod tests {
         settle(&mut m, &srcs, t);
         assert_eq!(m.home.sections.iter().map(|s| s.service).collect::<Vec<_>>(), [ServiceId::Netflix]);
         assert!(m.home.sections.iter().all(|s| s.load == Load::Ready));
-        assert_eq!(row_names(&m), file_rows("page-languages.json").into_iter().map(|n| (ServiceId::Netflix, n)).collect::<Vec<_>>());
+        // The page is the grid of `languages.json` (UX-NAV-LANG): its first 49 cards, in rows of the home view.
+        let lang = m.lang_view().expect("the grid page");
+        assert_eq!((lang.items.len(), lang.kinds.len()), (49, 3));
+        assert_eq!(m.home.rows.iter().map(|r| r.row.items.len()).sum::<usize>(), 49);
         // The home is as it was, and 節目 shows again without a request.
         m.show_home_tab(t);
         assert_eq!(row_names(&m), home);
@@ -452,7 +469,8 @@ mod tests {
 
     #[test]
     fn page_rows_load_more_into_their_page() {
-        let srcs = sources(&fixtures());
+        // Without `languages.json` 按照語言瀏覽 is the rows of its page file (UX-NAV-LANG).
+        let srcs = sources(&fixtures_without(&["languages.json"], "rows"));
         let (mut m, t) = ready(&srcs);
         m.open_page(NavPage::Languages, t);
         settle(&mut m, &srcs, t);
@@ -611,6 +629,7 @@ mod tests {
         assert!(matches!(m.out.as_slice(), [(Job::Page { kind: NavPage::New, service: ServiceId::Netflix }, _)]));
         settle(&mut m, &srcs, t);
         assert!(!m.failed());
-        assert_eq!(row_names(&m).len(), file_rows("page-new.json").len());
+        // 最新熱門 is the page of `/latest` (UX-NAV-NEW): the first rows of `latest.json` are its page.
+        assert_eq!(row_names(&m).len(), crate::netflix_latest::CACHED_ROWS.min(file_rows("latest.json").len()));
     }
 }

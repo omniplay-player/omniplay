@@ -383,6 +383,7 @@ fn screen(fakes: Fakes, req: &ext::Start, style: &Style, player: &mut Player, du
         test_content: false,
         exit_on_error: false,
         episodes: None,
+        intro: None,
     };
     let mut screen = ui::Player::over(Box::new(Remote(shared.clone())), cfg, overlay.ctx());
     screen.set_loading();

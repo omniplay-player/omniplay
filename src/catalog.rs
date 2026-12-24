@@ -325,6 +325,9 @@ pub struct DetailModal {
     /// `links.cast` is `cast` and `links.genres` is `genres`, entry for entry; `links.traits` has
     /// the `moodTags[]` with `isMood` true, as `traits`. Never logged.
     pub links: DetailLinks,
+    /// `thumbRating` of the entity (UX-RATING-NF), e.g. `THUMBS_UP`, `THUMBS_UNRATED`. None: the
+    /// key is missing or not a string; the page takes it as not rated. Never logged.
+    pub thumb_rating: Option<String>,
 }
 
 /// A name of the details page that may link to a page of its service (UX-DETAIL-LINKS,
@@ -1605,6 +1608,21 @@ impl Catalog {
         Ok(add)
     }
 
+    /// Set the thumb rating of title `id` to 讚 (`up`) or to none (UX-RATING-NF): one GraphQL
+    /// `SetEntityThumbRating`. `trackId` is the `track_id` of the cached details of `id` as a
+    /// number, else `null` (no extra request). Returns whether the title is rated 讚 after the
+    /// call, as the answer says (`check_thumb_answer`). The cached `DetailModal` follows.
+    pub fn set_thumb(&self, id: u64, up: bool) -> Res<bool> {
+        let track_id = self.lock().details.get(&id).and_then(|c| c.value.track_id);
+        let text = self.persisted("thumb", THUMB_OPERATION, &thumb_body(id, track_id, up))?;
+        let now_up = check_thumb_answer(&text, up)?;
+        if let Some(c) = self.lock().modals.get_mut(&id) {
+            c.value.thumb_rating = Some(if now_up { THUMB_UP } else { THUMB_UNRATED }.to_string());
+        }
+        (self.log)(&format!("[catalog] thumb rating={} track_id={}", if now_up { "UP" } else { "UNRATED" }, if track_id.is_some() { "yes" } else { "no" }));
+        Ok(now_up)
+    }
+
     /// The trailer items of `ids` (UX-TRAILER-LIST, lead decision 141 addendum): one GraphQL
     /// `DetailModalTrailers` with `videoIds` (the `supplemental_ids` of the `DetailModal`). Not
     /// cached. Logs one line of key names and counts (`parse_trailers`).
@@ -2663,6 +2681,45 @@ pub(crate) fn check_list_answer(text: &str) -> Res<()> {
     Ok(())
 }
 
+/// GraphQL operation that sets the thumb rating of a title (UX-RATING-NF, docs/qa/NF-OBS-BATCH1.md
+/// item 71).
+pub(crate) const THUMB_OPERATION: &str = "SetEntityThumbRating";
+/// Persisted query of `SetEntityThumbRating`: a constant of the web UI. A new web UI build can
+/// drop it; the button then shows the error.
+pub(crate) const THUMB_ID: &str = "41504e1e-dbdf-4ef9-9883-ddcca93eed94";
+pub(crate) const THUMB_VERSION: u32 = 102;
+/// The `rating` values this client sends. 不喜歡 and 超讚 are not observed, so not sent.
+pub(crate) const THUMB_UP: &str = "THUMBS_UP";
+pub(crate) const THUMB_UNRATED: &str = "THUMBS_UNRATED";
+
+/// JSON body of a `SetEntityThumbRating` request for title `id`: the 4 `variables` keys of the web
+/// UI. `entityId` is `"Video:<id>"`; `rating` is `THUMBS_UP` (`up`) or `THUMBS_UNRATED`; `trackId`
+/// is a JSON number (not a string as in `list_body`, as observed), `null` when unknown.
+pub(crate) fn thumb_body(id: u64, track_id: Option<u64>, up: bool) -> String {
+    json!({
+        "operationName": THUMB_OPERATION,
+        "variables": {
+            "enableEntityCapabilityStates": false,
+            "entityId": format!("Video:{id}"),
+            "rating": if up { THUMB_UP } else { THUMB_UNRATED },
+            "trackId": track_id
+        },
+        "extensions": {"persistedQuery": {"id": THUMB_ID, "version": THUMB_VERSION}}
+    })
+    .to_string()
+}
+
+/// A thumb write answer is a success when it is JSON and has no non-empty `errors`. Returns
+/// whether the title is rated 讚 after it: `data.setEntityThumbRating.entity.thumbRating`, or
+/// `up` (what was asked) when the answer has no such string. The error text has no answer content.
+pub(crate) fn check_thumb_answer(text: &str, up: bool) -> Res<bool> {
+    let v: Value = serde_json::from_str(text).map_err(|_| CatalogError::Parse("thumb: GraphQL answer is not JSON".into()))?;
+    if v.get("errors").and_then(Value::as_array).is_some_and(|e| !e.is_empty()) {
+        return Err(CatalogError::Api("thumb: GraphQL error".into()));
+    }
+    Ok(v.pointer("/data/setEntityThumbRating/entity/thumbRating").and_then(Value::as_str).map_or(up, |r| r == THUMB_UP))
+}
+
 /// GraphQL operation of the details data with the trailer id and the similar ids (lead decision
 /// 138, docs/qa/NF-OBS-DM138.md item 1).
 pub(crate) const DETAIL_MODAL_OPERATION: &str = "DetailModal";
@@ -2753,7 +2810,7 @@ pub(crate) fn parse_detail_modal(text: &str) -> Res<(DetailModal, String)> {
     };
     let names = |l: &[Linked]| l.iter().map(|x| x.name.clone()).collect::<Vec<String>>();
     let (cast, genres, traits) = (names(&links.cast), names(&links.genres), names(&links.traits));
-    Ok((DetailModal { trailer_id, similar_ids, supplemental_ids, trailers: Vec::new(), entity: e.clone(), title_group, collection: None, cast, genres, traits, links }, diag))
+    Ok((DetailModal { trailer_id, similar_ids, supplemental_ids, trailers: Vec::new(), entity: e.clone(), title_group, collection: None, cast, genres, traits, links, thumb_rating: e.get("thumbRating").and_then(Value::as_str).map(str::to_string) }, diag))
 }
 
 /// The `moodTags[]` of a `DetailModal` entity, in answer order.
@@ -3457,6 +3514,12 @@ impl service::Source for Catalog {
     }
     fn set_in_list(&self, id: &str, add: bool) -> Res<bool> {
         Catalog::set_in_list(self, source_id(id)?, add)
+    }
+    fn thumb_supported(&self) -> bool {
+        true
+    }
+    fn set_thumb(&self, id: &str, up: bool) -> Res<bool> {
+        Catalog::set_thumb(self, source_id(id)?, up)
     }
     fn person(&self, id: u64) -> Result<PersonPage, service::PageError> {
         Ok(Catalog::person(self, id)?)
@@ -5778,6 +5841,84 @@ mod tests {
             assert!(matches!(&r, Err(CatalogError::Api(m) | CatalogError::Parse(m)) if !m.contains("Secret")), "{code} {body}: {r:?}");
         }
         assert!(check_list_answer(r#"{"data":{},"errors":[]}"#).is_ok());
+    }
+
+    /// UX-RATING-NF: the `SetEntityThumbRating` request (operation, persisted query, the 4
+    /// `variables` keys, `trackId` a number or null, the headers) and the state of the answer.
+    #[test]
+    fn thumb_requests_and_answers() {
+        let sent: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let heads = Arc::new(Mutex::new(Vec::<Vec<(String, String)>>::new()));
+        let (s2, h2) = (sent.clone(), heads.clone());
+        let t = fake_gql(
+            move |b, h| {
+                let v = b.clone();
+                let rating = v["variables"]["rating"].clone();
+                s2.lock().unwrap().push(v);
+                h2.lock().unwrap().push(h.iter().map(|(k, v)| (k.to_string(), v.clone())).collect());
+                Ok((200, json!({"data": {"setEntityThumbRating": {"entity": {"thumbRating": rating}}}}).to_string()))
+            },
+            |p| {
+                let id = p[0][1][0].as_u64().unwrap();
+                ok(json!({"videos": {id.to_string(): {
+                    "summary": atom(json!({"id": id, "type": "movie"})),
+                    "trackIds": atom(json!({"trackId_jaw": 14170286}))
+                }}}))
+            },
+        );
+        // Details not read yet: trackId null, no extra request.
+        assert_eq!(service::Source::set_thumb(&t.cat, "11111111", true), Ok(true));
+        assert_eq!(t.posts(), 1);
+        {
+            let sent = sent.lock().unwrap();
+            let b = &sent[0];
+            assert_eq!(b["operationName"], "SetEntityThumbRating");
+            assert_eq!(b["extensions"]["persistedQuery"], json!({"id": "41504e1e-dbdf-4ef9-9883-ddcca93eed94", "version": 102}));
+            assert_eq!(b["variables"], json!({"enableEntityCapabilityStates": false, "entityId": "Video:11111111", "rating": "THUMBS_UP", "trackId": null}));
+            assert_eq!(b["variables"].as_object().unwrap().len(), 4);
+            let h = &heads.lock().unwrap()[0];
+            assert!(h.iter().any(|(k, v)| k == "x-netflix.context.operation-name" && v == "SetEntityThumbRating"));
+            assert!(h.iter().any(|(k, v)| k == "Cookie" && v.contains(COOKIE_VAL)));
+        }
+        // Details read: trackId is its track id as a number.
+        t.cat.details(11111111).unwrap();
+        assert_eq!(service::Source::set_thumb(&t.cat, "11111111", false), Ok(false));
+        let sent = sent.lock().unwrap();
+        assert_eq!(sent[1]["variables"], json!({"enableEntityCapabilityStates": false, "entityId": "Video:11111111", "rating": "THUMBS_UNRATED", "trackId": 14170286}));
+        drop(sent);
+        assert!(service::Source::thumb_supported(&t.cat));
+        // Not a video id: an error, no request.
+        let before = t.posts();
+        assert!(service::Source::set_thumb(&t.cat, "x", true).is_err());
+        assert_eq!(t.posts(), before);
+    }
+
+    #[test]
+    fn thumb_answers() {
+        for (code, body) in [(500, String::new()), (200, r#"{"errors":[{"message":"Secret"}]}"#.to_string()), (200, "<html>".to_string())] {
+            let b = body.clone();
+            let t = fake_gql(move |_, _| Ok((code, b.clone())), |p| panic!("{p:?}"));
+            let r = t.cat.set_thumb(5, true);
+            assert!(matches!(&r, Err(CatalogError::Api(m) | CatalogError::Parse(m)) if !m.contains("Secret")), "{code} {body}: {r:?}");
+        }
+        assert_eq!(check_thumb_answer(r#"{"data":{},"errors":[]}"#, true), Ok(true));
+        assert_eq!(check_thumb_answer(r#"{"data":{}}"#, false), Ok(false));
+        let a = |r: &str| json!({"data": {"setEntityThumbRating": {"entity": {"thumbRating": r}}}}).to_string();
+        assert_eq!(check_thumb_answer(&a("THUMBS_UP"), false), Ok(true), "the answer wins");
+        assert_eq!(check_thumb_answer(&a("THUMBS_UNRATED"), true), Ok(false));
+        assert!(matches!(check_thumb_answer("<html>", true), Err(CatalogError::Parse(_))));
+        assert!(matches!(check_thumb_answer(r#"{"errors":[{"message":"x"}]}"#, true), Err(CatalogError::Api(_))));
+    }
+
+    /// UX-RATING-NF: `DetailModal::thumb_rating` is the `thumbRating` string of the entity.
+    #[test]
+    fn detail_modal_thumb_rating() {
+        let mut v = detail_modal_answer(None, 0);
+        assert_eq!(parse_detail_modal(&v.to_string()).unwrap().0.thumb_rating, None);
+        v["data"]["unifiedEntities"][0]["thumbRating"] = json!("THUMBS_UP");
+        assert_eq!(parse_detail_modal(&v.to_string()).unwrap().0.thumb_rating.as_deref(), Some("THUMBS_UP"));
+        v["data"]["unifiedEntities"][0]["thumbRating"] = json!(3);
+        assert_eq!(parse_detail_modal(&v.to_string()).unwrap().0.thumb_rating, None);
     }
 
     /// `DetailModalTrailers` answers: a bad id is left out, no picture or title is None; a

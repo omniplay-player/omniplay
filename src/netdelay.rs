@@ -211,6 +211,15 @@ impl Source for Delayed {
         self.gate("list");
         self.inner.set_in_list(id, add)
     }
+    /// No request: no delay.
+    fn thumb_supported(&self) -> bool {
+        self.inner.thumb_supported()
+    }
+    /// A catalog request (UX-RATING-NF): delayed as the others (op `thumb`).
+    fn set_thumb(&self, id: &str, up: bool) -> Res<bool> {
+        self.gate("thumb");
+        self.inner.set_thumb(id, up)
+    }
 }
 
 #[cfg(test)]

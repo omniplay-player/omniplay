@@ -609,6 +609,13 @@ impl Source for AuthExpired {
         self.gate()?;
         self.inner.set_in_list(id, add)
     }
+    fn thumb_supported(&self) -> bool {
+        self.inner.thumb_supported()
+    }
+    fn set_thumb(&self, id: &str, up: bool) -> Res<bool> {
+        self.gate()?;
+        self.inner.set_thumb(id, up)
+    }
 }
 
 /// One Netflix login: the cookies, the `Site`, the catalog and the playback `Msl` (made at the
@@ -786,6 +793,13 @@ impl Source for NetflixLogin {
     }
     fn set_in_list(&self, id: &str, add: bool) -> Res<bool> {
         Source::set_in_list(self.catalog()?.as_ref(), id, add)
+    }
+    /// No connect, no request, as `list_supported` (UX-RATING-NF).
+    fn thumb_supported(&self) -> bool {
+        true
+    }
+    fn set_thumb(&self, id: &str, up: bool) -> Res<bool> {
+        Source::set_thumb(self.catalog()?.as_ref(), id, up)
     }
     /// UX-NAV-MY: no connect, no request (as `AuthExpired::pages`): the top bar shows 我的清單
     /// also before the first use and while the login is expired.

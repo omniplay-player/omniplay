@@ -60,6 +60,9 @@ pub enum PageUpdate {
 /// The error of the default `Source::set_in_list` (the service has no my list).
 pub const LIST_UNSUPPORTED: &str = "my list: not supported by this service";
 
+/// The error of the default `Source::set_thumb` (the service has no rating).
+pub const THUMB_UNSUPPORTED: &str = "thumb rating: not supported by this service";
+
 /// A streaming service.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ServiceId {
@@ -377,6 +380,18 @@ pub trait Source: Send + Sync {
     /// error (`LIST_UNSUPPORTED`), no request. A wrapper of another `Source` must pass this on.
     fn set_in_list(&self, _id: &str, _add: bool) -> Res<bool> {
         Err(CatalogError::Api(LIST_UNSUPPORTED.into()))
+    }
+    /// The service can rate a title 讚 (UX-RATING-NF, REQ-UX-008). Sends no request. False: the
+    /// browse pages show no 讚 button. Default: false. A wrapper of another `Source` must pass
+    /// this on.
+    fn thumb_supported(&self) -> bool {
+        false
+    }
+    /// Rate title `id` 讚 (`up`) or take the rating back: one request, sent only when the user
+    /// presses the button. Returns whether the title is rated 讚 after the call. Default: an
+    /// error (`THUMB_UNSUPPORTED`), no request. A wrapper of another `Source` must pass this on.
+    fn set_thumb(&self, _id: &str, _up: bool) -> Res<bool> {
+        Err(CatalogError::Api(THUMB_UNSUPPORTED.into()))
     }
     /// What the details page of title `id` gets after its details, sent once per page (not for a
     /// direct play): the trailer id (UX-TRAILER-BTN) and the "類似影片" (UX-DETAIL-SIMILAR,

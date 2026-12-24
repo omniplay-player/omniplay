@@ -253,6 +253,8 @@ pub struct FakeSource {
     /// My list of each profile (index, 0 without profiles) after its first change (UX-MYLIST):
     /// the items of its `queue` row. In memory only, never written (REQ-CLI-063).
     lists: Mutex<HashMap<usize, Vec<TitleRef>>>,
+    /// Ids rated 讚 in the Netflix fake after a press (UX-RATING-NF). In memory only.
+    thumbs: Mutex<HashSet<String>>,
     /// Ids whose `DetailModal` the Netflix fake gave (UX-HOVERCARD-NF): the cache of the real
     /// catalog; the second read logs no request.
     modals: Mutex<HashSet<String>>,
@@ -609,7 +611,7 @@ impl FakeSource {
         let billboard = if service == ServiceId::Netflix { Self::billboard(dir, &titles)? } else { None };
         let (persons, genres, feeds) = if service == ServiceId::Netflix { Self::link_pages(dir, &titles)? } else { Default::default() };
         let notifications = if service == ServiceId::Netflix { Self::fake_notifications(dir, &std::env::var("NFVIEW_FAKE_NOTIFICATIONS").unwrap_or_else(|_| FAKE_NOTIFICATIONS.to_string()))? } else { None };
-        let mut src = FakeSource { titles, order, rows, profiles, pages, grids, billboard, delay: Duration::ZERO, fail: Vec::new(), t0: Instant::now(), generation: AtomicU64::new(0), service, cache_base: None, lists: Mutex::new(HashMap::new()), modals: Mutex::new(HashSet::new()), persons, genres, feeds, page: FakePage::default(), notifications, loaded: Mutex::new(Instant::now()), updated: Mutex::new(HashMap::new()) };
+        let mut src = FakeSource { titles, order, rows, profiles, pages, grids, billboard, delay: Duration::ZERO, fail: Vec::new(), t0: Instant::now(), generation: AtomicU64::new(0), service, cache_base: None, lists: Mutex::new(HashMap::new()), thumbs: Mutex::new(HashSet::new()), modals: Mutex::new(HashSet::new()), persons, genres, feeds, page: FakePage::default(), notifications, loaded: Mutex::new(Instant::now()), updated: Mutex::new(HashMap::new()) };
         if dir.join("config.json").exists() {
             let c = read_json(dir, "config.json")?;
             if service == ServiceId::Netflix {
@@ -1191,6 +1193,27 @@ impl Source for FakeSource {
         Ok(add)
     }
 
+    /// The Netflix fake has a rating (UX-RATING-NF); the Disney+ fake has none.
+    fn thumb_supported(&self) -> bool {
+        self.service == ServiceId::Netflix
+    }
+
+    /// Rate `id` 讚 or take it back (UX-RATING-NF). In memory only. One line
+    /// `[fake] thumb id=<id> up=<bool>` per call. Failure window op: `thumb`.
+    fn set_thumb(&self, id: &str, up: bool) -> Res<bool> {
+        if !self.thumb_supported() {
+            return Err(CatalogError::Api(crate::service::THUMB_UNSUPPORTED.into()));
+        }
+        self.gate("thumb")?;
+        if !self.titles.contains_key(id) {
+            return Err(CatalogError::Api(format!("no data for video {id}")));
+        }
+        let mut set = self.thumbs.lock().unwrap_or_else(|e| e.into_inner());
+        if up { set.insert(id.to_string()) } else { set.remove(id) };
+        eprintln!("[fake] thumb id={id} up={up}");
+        Ok(up)
+    }
+
     /// The `DetailModal` of the open card (UX-HOVERCARD-NF), Netflix fake only: one request
     /// (`[fake] detailmodal id=<id>`), once per title. The entity has the fields the card reads:
     /// `contentAdvisory.certificationValue`, `numSeasonsLabel`, `displayRuntimeSec`,
@@ -1219,7 +1242,8 @@ impl Source for FakeSource {
         if d.extra.quality.is_some() {
             e["playbackBadges"] = serde_json::json!(["HD"]);
         }
-        Ok(Some(crate::catalog::DetailModal { entity: e, traits: d.extra.genres.clone(), ..Default::default() }))
+        let thumb_rating = Some(if self.thumbs.lock().unwrap_or_else(|e| e.into_inner()).contains(id) { "THUMBS_UP" } else { "THUMBS_UNRATED" }.to_string());
+        Ok(Some(crate::catalog::DetailModal { entity: e, traits: d.extra.genres.clone(), thumb_rating, ..Default::default() }))
     }
     /// The person page (UX-DETAIL-LINKS): the name and titles of `person-<id>.json`. Failure window
     /// op: `person`. No file: an error, as the real catalog for an id it does not know.
@@ -1345,6 +1369,9 @@ impl Source for FakeSource {
             let m = modal.get_or_insert_with(Default::default);
             m.trailer_id = trailer_id.clone();
             m.trailers = t.trailers.iter().map(|(x, _)| x.clone()).collect();
+        }
+        if self.thumbs.lock().unwrap_or_else(|e| e.into_inner()).contains(id) {
+            modal.get_or_insert_with(Default::default).thumb_rating = Some("THUMBS_UP".to_string());
         }
         Ok(crate::catalog::DetailMore { modal, trailer_id, similars: Ok(list) })
     }
@@ -1486,6 +1513,13 @@ impl Source for Injected {
         self.gate("list")?;
         self.inner.set_in_list(id, add)
     }
+    fn thumb_supported(&self) -> bool {
+        self.inner.thumb_supported()
+    }
+    fn set_thumb(&self, id: &str, up: bool) -> Res<bool> {
+        self.gate("thumb")?;
+        self.inner.set_thumb(id, up)
+    }
     fn detail_more(&self, id: &str) -> Res<crate::catalog::DetailMore> {
         self.gate("similars")?;
         self.inner.detail_more(id)
@@ -1539,6 +1573,9 @@ pub enum Job {
     /// Add `item` to my list (`add`) or remove it (UX-MYLIST, `Source::set_in_list`). Not in a
     /// lane, as `Current`: one per press of the button (the button waits for the reply).
     List { service: ServiceId, item: TitleRef, add: bool },
+    /// Rate `item` 讚 (`up`) or take the rating back (UX-RATING-NF, `Source::set_thumb`). Not in a
+    /// lane, as `List`.
+    Thumb { service: ServiceId, item: TitleRef, up: bool },
     /// What the details page gets after its details (`Source::detail_more`): the trailer id
     /// (DEF-TRAILER-NOID) and the "類似影片" (UX-DETAIL-SIMILAR). Sent once the details are there.
     /// Its own lane; the generation of the details page.
@@ -1588,6 +1625,7 @@ impl Job {
             Job::GenreMore { .. } => 15 + NavPage::ALL.len(),
             Job::PageMore { .. } => 16 + NavPage::ALL.len(),
             Job::GridSet { .. } => 17 + NavPage::ALL.len(),
+            Job::Thumb { .. } => 18 + NavPage::ALL.len(),
         }
     }
 
@@ -1639,6 +1677,7 @@ impl Job {
             | Job::Genre { service: s, .. }
             | Job::GenreMore { service: s, .. }
             | Job::List { service: s, .. }
+            | Job::Thumb { service: s, .. }
             | Job::PageUpdate { service: s, .. } => *s,
             Job::Details(k) | Job::Seasons(k) | Job::Episodes { season: k, .. } | Job::Similars(k) | Job::CardDetails(k) => k.service,
         }
@@ -1652,14 +1691,14 @@ impl Job {
             Job::Search { .. } => Slot::Search,
             Job::Page { .. } | Job::PageRow { .. } | Job::PageMore { .. } | Job::GridSet { .. } => Slot::Nav,
             Job::Current { .. } | Job::CardDetails(_) => Slot::Card,
-            Job::List { .. } => Slot::List,
+            Job::List { .. } | Job::Thumb { .. } => Slot::List,
             Job::Person { .. } | Job::Genre { .. } | Job::GenreMore { .. } => Slot::Link,
         }
     }
 
     /// Runs at once, outside the lanes (`Loader::submit`).
     fn unqueued(&self) -> bool {
-        matches!(self, Job::Current { .. } | Job::List { .. } | Job::CardDetails(_))
+        matches!(self, Job::Current { .. } | Job::List { .. } | Job::Thumb { .. } | Job::CardDetails(_))
     }
 }
 
@@ -1685,6 +1724,7 @@ pub enum Reply {
     Current(Res<Vec<(String, CurrentEp)>>),
     /// Whether the title is in my list after the change (UX-MYLIST).
     List(Res<bool>),
+    Thumb(Res<bool>),
     Similars(Res<crate::catalog::DetailMore>),
     /// What the open card shows of its title (UX-HOVERCARD-NF): the `DetailModal` of Netflix,
     /// else the details.
@@ -1727,6 +1767,7 @@ pub(crate) fn run_job(src: &dyn Source, job: &Job) -> Reply {
         Job::PageRow { row, from, .. } => Reply::Row(src.row_op(row, *from, HOME_ROWS, PER_ROW)),
         Job::Current { ids, .. } => Reply::Current(src.current(ids)),
         Job::List { item, add, .. } => Reply::List(src.set_in_list(&item.id, *add)),
+        Job::Thumb { item, up, .. } => Reply::Thumb(src.set_thumb(&item.id, *up)),
         Job::Similars(k) => Reply::Similars(src.detail_more(&k.id)),
         Job::Person { id, .. } => Reply::Person(src.person(*id)),
         Job::Genre { id, .. } => Reply::Genre(src.genre(*id, HOME_ROWS, PER_ROW)),
@@ -1753,6 +1794,7 @@ fn error_reply(job: &Job, e: CatalogError) -> Reply {
         Job::PageRow { .. } => Reply::Row(Err(e)),
         Job::Current { .. } => Reply::Current(Err(e)),
         Job::List { .. } => Reply::List(Err(e)),
+        Job::Thumb { .. } => Reply::Thumb(Err(e)),
         Job::Similars(_) => Reply::Similars(Err(e)),
         Job::CardDetails(_) => Reply::Card(Err(e)),
         Job::Person { .. } => Reply::Person(Err(PageError::Failed(e))),
@@ -2335,6 +2377,7 @@ pub struct Model {
     pub card_meta: HashMap<TitleKey, Meta>,
     /// My list (UX-MYLIST, `browse_home`): the services that have one, the changes in flight.
     pub lists: Lists,
+    pub thumbs: home::Thumbs,
     /// The details pages under the shown one, oldest first (UX-DETAIL-SIMILAR: a "類似影片" card
     /// opens its details page over the one it is on). One per `PageKind::Details` of `stack`
     /// below the top; `back` brings the last one back.
@@ -2457,6 +2500,7 @@ impl Model {
             cur: HashMap::new(),
             card_meta: HashMap::new(),
             lists: Lists::default(),
+            thumbs: home::Thumbs::default(),
             details_prev: Vec::new(),
             anim: Default::default(),
             links: Default::default(),
@@ -2641,6 +2685,7 @@ impl Model {
     fn drop_list_replies(&mut self, service: ServiceId) {
         self.bump_key((Slot::List, Some(service)));
         self.lists.busy.retain(|k, _| k.service != service);
+        self.thumbs.busy.retain(|k, _| k.service != service);
     }
 
     /// Drop every search reply in flight (search has one generation per service).
@@ -2720,6 +2765,7 @@ impl Model {
             (Job::GenreMore { service, serial, .. }, Reply::Genre(r)) => self.genre_more_done(service, serial, r, now),
             (Job::PageUpdate { service, event }, Reply::PageUpdate(r)) => self.page_update_done(service, event, r, now),
             (Job::List { service, item, add }, Reply::List(r)) => self.list_done(service, item, add, r, now),
+            (Job::Thumb { service, item, up }, Reply::Thumb(r)) => self.thumb_done(service, item, up, r, now),
             (Job::Similars(k), Reply::Similars(mut r)) => {
                 self.collection_done(&k, &mut r, now);
                 self.detail_more_done(k, r, now)
@@ -3367,6 +3413,7 @@ impl Model {
             Ok(m) => {
                 let yn = |b: bool| if b { "yes" } else { "no" };
                 self.log(now, format!("card details ready service={service} id={} maturity={} seasons={} hd={} genres={}", k.id, yn(m.maturity.is_some()), yn(m.seasons.is_some()), yn(m.hd), m.genres.len()));
+                self.thumb_seen(&k, m.thumb);
                 self.card_meta.insert(k, Meta::Ready(m));
             }
             Err(CatalogError::NotLoggedIn(_)) => {
@@ -5733,6 +5780,10 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
                 if s.source.list_supported() {
                     model.lists.supported.insert(*id);
                 }
+                // 讚 (UX-RATING-NF): no request.
+                if s.source.thumb_supported() {
+                    model.thumbs.supported.insert(*id);
+                }
             }
             // Only Disney+: its login data is replaced by `omniplay login disney` while the window
             // runs (DEF-DSN-NOPLAYBACK). The Netflix profile flow is as before.
@@ -7803,6 +7854,7 @@ impl App {
                 episode_pending: h.item.kind == Kind::Show && matches!(model.cur.get(&key(h.service, &h.item.id)), Some(Cur::Pending)),
                 progress: prog.map(|(f, w, t)| (f, home::minutes_text(w, t))),
                 list: model.list_button(&key(h.service, &h.item.id)),
+                thumb: model.thumb_button(&key(h.service, &h.item.id)),
                 focus,
             }
         }
@@ -7949,8 +8001,9 @@ impl App {
     /// button (REQ-UX-051).
     fn card_tab(&mut self, back: bool, now: Instant) {
         let Some(h) = self.hover.as_ref() else { return };
-        let list = self.model.list_button(&key(h.service, &h.item.id)).is_some();
-        self.card_focus = home::card_tab(&home::card_buttons(list), self.card_focus, back);
+        let k = key(h.service, &h.item.id);
+        let (list, thumb) = (self.model.list_button(&k).is_some(), self.model.thumb_button(&k).is_some());
+        self.card_focus = home::card_tab(&home::card_buttons(list, thumb), self.card_focus, back);
         let line = format!("card focus id={} button={}", h.item.id, self.card_focus.map_or("-", |b| b.name()));
         self.model.log(now, line);
     }
@@ -9036,7 +9089,7 @@ impl eframe::App for App {
 
 /// A press on the open card that leaves it open: 我的清單, and the direct plays (播放, the picture).
 fn keeps_card(b: home::CardHit) -> bool {
-    matches!(b, home::CardHit::MyList | home::CardHit::Play | home::CardHit::Picture)
+    matches!(b, home::CardHit::MyList | home::CardHit::Thumb | home::CardHit::Play | home::CardHit::Picture)
 }
 
 /// A key that closes the open 瀏覽 menu before it runs: all but the arrows, Enter and Esc.

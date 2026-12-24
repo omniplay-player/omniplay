@@ -54,7 +54,7 @@
 //! - Neutral colours and text only (REQ-UX-050).
 
 use crate::browse::{error_box, status, Cur, DetailsState, Dir, Load, Model};
-use crate::browse_home::{episode_text, minutes_text, ListButton};
+use crate::browse_home::{episode_text, minutes_text, ListButton, ThumbButton};
 use crate::browse_links::{LinkKind, PageLink};
 use crate::catalog::{CurrentEp, Details, Episode, Image, Kind, Linked};
 use crate::playreport::start_position_s;
@@ -329,9 +329,6 @@ impl RowButton {
         }
     }
 }
-
-/// REQ-UX-008: no service has a rating yet, so the row has no 評分 button.
-const RATE: bool = false;
 
 /// The buttons of the row, left to right: play, then 我的清單 (`list`) and 評分 (`rate`) when the
 /// service has them. The bell and the trailer sound button are not made (REQ-UX-079, 009).
@@ -804,7 +801,8 @@ impl Model {
     /// ends stay. Log `details focus=<button>` as `Tab` does.
     pub(crate) fn details_side(&mut self, dir: Dir, now: Instant) {
         let Some(key) = self.details.as_ref().map(|d| d.key.clone()) else { return };
-        let buttons = row_buttons(self.list_button(&key).is_some(), RATE);
+        // The 讚 button takes the mouse only (UX-RATING-NF): `←` `→` stay on play and 我的清單.
+        let buttons = row_buttons(self.list_button(&key).is_some(), false);
         let Some(d) = self.details.as_mut() else { return };
         // The trailer item and 更多 are not on the row (UX-TRAILER-BTN, REQ-UX-080): `Tab` leaves
         // them.
@@ -949,6 +947,8 @@ enum Hit {
     /// The picture at the top: as the play button (UX-CLICK-PLAY, NF-OBS-1220 item 52).
     Picture,
     List,
+    /// The 讚 button (UX-RATING-NF).
+    Thumb,
     /// A season of the open season list (REQ-UX-085 (4)).
     Season(usize),
     /// The season drop-down button: the list opens or closes.
@@ -1175,6 +1175,20 @@ fn draw_round(p: &egui::Painter, r: Rect, hovered: bool, check: bool) {
         p.line_segment([c + Vec2::new(-7.0, 0.0), c + Vec2::new(7.0, 0.0)], s);
         p.line_segment([c + Vec2::new(0.0, -7.0), c + Vec2::new(0.0, 7.0)], s);
     }
+}
+
+/// The 讚 button of the row: the round button with the text 讚; rated, the ring is filled and the
+/// text is dark (UX-RATING-NF). Dimmed while a change is in flight.
+fn draw_thumb(p: &egui::Painter, r: Rect, hovered: bool, b: ThumbButton) {
+    let c = r.center();
+    p.circle_filled(c, ROUND / 2.0, if hovered { ROUND_BG_HOVER } else { ROUND_BG });
+    p.circle_stroke(c, ROUND / 2.0 - 1.0, Stroke::new(2.0, ROUND_RING));
+    let ink = if b.up { ROUND_BG } else { ROUND_ICON };
+    if b.up {
+        p.circle_filled(c, ROUND / 2.0 - 4.0, ROUND_ICON);
+    }
+    let ink = if b.busy { ROUND_RING } else { ink };
+    p.text(c, egui::Align2::CENTER_CENTER, crate::browse_home::THUMB_UP_TEXT, FontId::proportional(ROUND * 0.45), ink);
 }
 
 /// The round close button in `r` (REQ-STY-011 (5), design 1.5): a circle and an X.
@@ -1472,6 +1486,7 @@ fn draw_episode(ui: &egui::Ui, r: Rect, e: &Episode, img: Option<egui::TextureId
 struct Page<'a> {
     d: &'a DetailsState,
     list: Option<ListButton>,
+    thumb: Option<ThumbButton>,
     progress: Option<(f32, String)>,
     episode: Option<(String, Option<String>)>,
     /// The id of the current episode (REQ-UX-067): its line has a background (REQ-STY-007).
@@ -1493,6 +1508,7 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
     let page = Page {
         d,
         list: m.list_button(&d.key),
+        thumb: m.thumb_button(&d.key),
         progress: m.details_progress(),
         episode: m.details_episode(),
         current: m.details_current().map(|e| e.id.clone()),
@@ -1640,7 +1656,7 @@ fn content(ui: &mut egui::Ui, panel: Rect, top: f32, pg: &Page, tex: &mut dyn Fn
         }
         let lg = p.layout_no_wrap(label, FontId::proportional(FONT_PLAY), PLAY_FG);
         let play_w = (PLAY_PAD + PLAY_ICON + BUTTON_GAP + lg.size().x + PLAY_PAD).max(PLAY_MIN_W);
-        let kinds = row_buttons(pg.list.is_some(), RATE);
+        let kinds = row_buttons(pg.list.is_some(), pg.thumb.is_some());
         let rects = row_rects(hl, row_top, play_w, &kinds);
         let focus = if d.list_focus { RowButton::MyList } else { RowButton::Play };
         let mut parts = Vec::new();
@@ -1667,8 +1683,15 @@ fn content(ui: &mut egui::Ui, panel: Rect, top: f32, pg: &Page, tex: &mut dyn Fn
                     }
                     shown.list = Some(ListShown { rect: *r, button: lb, focused: d.list_focus });
                 }
-                // REQ-UX-008: not shown before a service has a rating (`RATE`).
-                RowButton::Rate => draw_round(&p, *r, hovered, false),
+                // REQ-UX-008: 讚, only for a service with a rating (UX-RATING-NF).
+                RowButton::Rate => {
+                    let Some(tb) = pg.thumb else { continue };
+                    draw_thumb(&p, *r, hovered, tb);
+                    resp.on_hover_text(tb.label());
+                    if clicked && !tb.busy {
+                        hit = Some(Hit::Thumb);
+                    }
+                }
             }
             parts.push(format!("{}:{}", k.name(), rect_text(*r)));
         }
@@ -2103,6 +2126,7 @@ fn apply(m: &mut Model, hit: Option<Hit>, now: Instant, shown: Shown) -> Shown {
             m.play_button(now);
         }
         Some(Hit::List) => m.details_list_press(now),
+        Some(Hit::Thumb) => m.details_thumb_press(now),
         Some(Hit::Season(i)) => m.season_pick(i, now),
         Some(Hit::SeasonMenu) => {
             if !m.season_menu_close(now) {
@@ -2981,6 +3005,33 @@ mod tests {
         assert_eq!(m.play.take(), Some(button), "the picture plays the same");
         assert!(m.logs.iter().any(|l| l.contains("details picture id=")));
         assert_eq!(m.page(), PageKind::Details);
+    }
+
+    /// UX-RATING-NF: the details page has a 讚 button after 我的清單 only for a service with a rating;
+    /// a press sends one request and the button says 已按讚; `←` `→` do not reach it.
+    #[test]
+    fn thumb_button_on_details() {
+        let f = fake();
+        let (mut m, t) = ready(&f, ServiceId::Netflix);
+        let item = m.home.rows.iter().flat_map(|r| &r.row.items).find(|t| t.kind == crate::catalog::Kind::Movie).unwrap().clone();
+        m.open_details(ServiceId::Netflix, item, t);
+        settle(&mut m, &f, t);
+        let key = m.details.as_ref().unwrap().key.clone();
+        assert_eq!(m.thumb_button(&key), None, "no rating: no button");
+        m.thumbs.supported.insert(ServiceId::Netflix);
+        m.lists.supported.insert(ServiceId::Netflix);
+        let ctx = egui::Context::default();
+        frame(&ctx, &mut m, Vec::new(), t);
+        assert_eq!(row_buttons(true, true), vec![RowButton::Play, RowButton::MyList, RowButton::Rate]);
+        m.details_thumb_press(t);
+        assert!(matches!(m.out.as_slice(), [(crate::browse::Job::Thumb { up: true, .. }, _)]), "{:?}", m.out);
+        m.details_thumb_press(t);
+        assert_eq!(m.out.len(), 1, "busy: no second request");
+        settle(&mut m, &f, t);
+        assert_eq!(m.thumb_button(&key).map(|b| b.label()), Some("已按讚"));
+        m.details_side(Dir::Right, t);
+        m.details_side(Dir::Right, t);
+        assert!(m.details.as_ref().unwrap().list_focus, "the keys stop at 我的清單");
     }
 
     /// REQ-UX-007, 051: `Tab` puts the focus on the 我的清單 button, `Enter` presses it (one

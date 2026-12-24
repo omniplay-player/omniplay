@@ -14124,7 +14124,8 @@ mod tests {
     fn card_logo_versions() {
         let d = disney_fake();
         let logo = |id: &str| d.titles.get(id).and_then(|t| t.item.logo.clone());
-        let base = fixtures();
+        // As `load_disney`: the canonical fixture dir (Windows adds `\\?\`), then the file's path.
+        let base = fixtures().canonicalize().unwrap();
         let id = |n: u32| format!("entity-00000000-0000-4000-8000-{n:012}");
         assert_eq!(logo(&id(1)).unwrap().url, base.join("logos/l0.png").to_string_lossy());
         assert_eq!(logo(&id(2)).unwrap().url, base.join("logos/l1.png").to_string_lossy(), "no badge wins");

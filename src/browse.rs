@@ -5795,6 +5795,8 @@ struct App {
     profile_worker: profile::Worker,
     /// Removed services and the remove and add screens (M6, `browse_services`).
     set: ServiceSet,
+    /// Windows self-update (X1-WIN-AUTOUPDATE): the check, the download, the replace.
+    upd: crate::update::Updater,
     /// The transition to the next episode (REQ-UX-035).
     flow: Flow,
     /// The home tile under the mouse and its card (UX-CARD, `hover_card`).
@@ -5893,6 +5895,7 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
             let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || wake_ctx.request_repaint());
             let mut loader = Loader::new(sources(&services), wake.clone());
             loader.set_auth(opts.auth.clone());
+            let wake_for_update = wake.clone();
             let profile_worker = profile::Worker::new(sources(&services), wake);
             interrupt::set_ctx(ctx.clone());
             let now = Instant::now();
@@ -5954,6 +5957,7 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
                 profiles: Profiles::new(&enabled, crate::userenv::services_file()),
                 profile_worker,
                 set,
+                upd: crate::update::Updater::start(wake_for_update),
                 flow: Flow { external: opts.external, ..Flow::default() },
                 hover: None,
                 card_rect: None,
@@ -7589,9 +7593,23 @@ impl App {
         }
         if page == PageKind::Home {
             keys.extend([Key::P, Key::Delete, Key::A]);
+            if self.upd.active() {
+                keys.push(Key::U);
+            }
         }
         if !(page == PageKind::Search && field_focused) {
             keys.extend([Key::ArrowLeft, Key::ArrowRight, Key::Slash, Key::Q, Key::L]);
+        }
+        // Shift+U: the 檢查新版 switch of the settings (REQ-XPL-037), where the update runs.
+        if page == PageKind::Home && self.upd.active() && self.ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::U)) {
+            let on = !self.upd.enabled();
+            let saved = self.upd.set_enabled(on);
+            let msg = match (saved, on) {
+                (false, _) => "無法寫入設定檔，檢查新版的開關沒有改變。",
+                (true, true) => "檢查新版：開",
+                (true, false) => "檢查新版：關",
+            };
+            self.model.notice = Some((msg.to_string(), now));
         }
         let mut hit: Vec<Key> = keys.into_iter().filter(|k| take(*k)).collect();
         // A details page opens or closes: no key but Esc (and Q) does anything (REQ-UX-088 (5)).
@@ -7657,6 +7675,7 @@ impl App {
                 Key::Slash if page == PageKind::Home => self.model.open_search(now),
                 Key::L if page == PageKind::Home => self.model.relogin_key(now),
                 Key::P => self.open_profiles(self.profile_target()),
+                Key::U => self.upd.request_download(),
                 Key::Delete => {
                     if let Some(s) = self.remove_target() {
                         self.open_set(Some(s), now);
@@ -8937,6 +8956,10 @@ impl eframe::App for App {
     fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.check_interrupt(Instant::now());
         self.poll_external(Instant::now());
+        // A finished download is put in place on the browse screen, not while a play runs.
+        if self.upd.tick(!matches!(self.mode, Mode::Browse), &crate::update::Updater::replace_self) {
+            self.ctx.request_repaint();
+        }
     }
 
     /// The window closes (Ctrl-C, `Q`, or the window manager): no engine may be left running.
@@ -9241,6 +9264,18 @@ impl eframe::App for App {
             } else {
                 self.model.notice = None;
             }
+        }
+        // The update line (REQ-XPL-038): only on the browse screen, not in a transition.
+        if matches!(self.mode, Mode::Browse)
+            && !transit
+            && !starting
+            && let Some(line) = self.upd.line()
+        {
+            let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("browse-update")));
+            let g = p.layout(line, FontId::proportional(FONT_NOTICE), Color32::WHITE, area.width() * 0.8);
+            let r = Rect::from_center_size(Pos2::new(area.center().x, area.bottom() - 108.0), g.size() + Vec2::new(32.0, 20.0));
+            p.rect_filled(r, RADIUS_NOTICE, NOTICE_BG);
+            p.galley(r.min + Vec2::new(16.0, 10.0), g, Color32::WHITE);
         }
         // Visible poster state changes (evidence for REQ-BRW-040).
         let (loading, shown) = (self.art.loading, self.art.shown);
@@ -9675,6 +9710,7 @@ mod tests {
             watch: None,
             login_watch: profile::LoginWatch::default(),
             set: ServiceSet::load(&[ServiceId::Netflix], std::env::temp_dir().join("browse-start-app-none/services.json")),
+            upd: crate::update::Updater::inert(),
             flow: Flow::default(),
             hover: None,
             card_rect: None,

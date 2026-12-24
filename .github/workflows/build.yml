@@ -108,6 +108,10 @@ jobs:
           if-no-files-found: error
       # After the upload, so a failed test still leaves the exe.
       - run: cargo test --release --locked
+      # REQ-XPL-038 (3), REQ-XPL-039 (1): check, download, compare, rename on local files (no network);
+      # then a wrong hash leaves no exe in the download folder.
+      - name: Update flow with a fake release
+        run: cargo test --release --locked --lib update::tests::fake_release_flow -- --exact --nocapture
       - name: Python tool tests
         if: ${{ !cancelled() }}
         shell: bash

@@ -49,7 +49,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 31 | TD-REREVIEW-WARN | py | — | Merged（a3f06b62） | #636 | #590 PASS |
 | 32 | TD-CI-REGRESS-NOCDM | py | — | Merged（f0a638f4），只有文件，Done | #634 | — |
 | 46 | DEF-HOME-UPDATEPAGE-2 | swe | — | Merged（0a5b894f），qa main 實測 PASS（b2ada377），0.20.0 rc 時判定 | #676 | — |
-| 47 | DEF-CARD-RELOGIN | swe | `src/browse.rs`（卡片展開、relogin） | blocked：UX-MERGED-LIST（第 19 列，本機線）review PASS 後從 `origin/UX-MERGED-LIST` 開工（同改 `src/browse.rs`）。跨平台，0.21.0 | #677 | #615 PASS |
+| 47 | DEF-CARD-RELOGIN | swe | `src/browse.rs`（卡片展開、relogin） | ready（cargo，基底 `origin/UX-MERGED-LIST`，#684 review PASS）。跨平台，0.21.0。之後第 48、50 列依序 | #677 | — |
 | 48 | DEF-SEARCH-RELOGIN-MSG | swe | `src/browse.rs`（`relogin_cancel`） | blocked：DEF-CARD-RELOGIN review PASS 後從 `origin/DEF-CARD-RELOGIN` 開工（同處，決定 192 第 4 點）。跨平台，0.21.0 | #678 | #677 PASS |
 | 51 | DEF-VERSION-SOURCE | swe | `tools/release.py`、`Cargo.toml`、`Cargo.lock`、`src/update.rs`（只加測試） | 進行中（swe-311，cargo，基底 origin/main，擋 0.20.0 切線） | #691 | — |
 | 49 | DEF-WIN-PKG-DEMO | py | `.github/workflows/build.yml`（Windows 打包步驟） | 進行中（swe-312，py，基底 origin/main，擋 0.20.0 切線） | #687 | — |
@@ -68,9 +68,9 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 45 | TD-ISSUE-NOTIFY-NONE | py | — | Cancelled（決定 194 補充，mxl 不做 GitHub 操作） | #670 | — |
 | 43 | DEF-RELOGIN-POLL-RACE | swe | — | Merged（8051e2ab） | #668 | #658 PASS |
 | 17 | UX-MERGED-MODE | design | — | Merged（6b7ff487），0.20.0 | #613 | — |
-| 18 | UX-MERGED-HOME | design | `src/browse*.rs`、`gen-disney.py`、`docs/usage.md` | PR #665 重審 PASS（head ee145206）。0.21.0，等 0.20.0 切線；合併順序 #618 → #665 → #667 | #614 | #613、#612 |
-| 19 | UX-MERGED-LIST | design | `src/browse.rs`、`src/browse_nav.rs`、`gen-disney.py` | PR #684 已開（design-310）。PASS 後第 47 列從它的分支開工。0.21.0，合併等 0.20.0 切線 | #615 | #613、#614 |
-| 20 | UX-MERGED-PAGES | design | `src/browse*.rs`、`docs/usage.md` | PR #667 review PASS（head 8c82d85d）。0.21.0，等 0.20.0 切線；#665 先合併，之後再合併 main（`docs/usage.md`、`browse.rs`） | #616 | #613 |
+| 18 | UX-MERGED-HOME | design | `src/browse*.rs`、`gen-disney.py`、`docs/usage.md` | PR #665 重審 PASS（head ee145206）。0.21.0，等 0.20.0 切線；合併順序 #618 → #665 → #684 → #667 | #614 | #613、#612 |
+| 19 | UX-MERGED-LIST | design | `src/browse.rs`、`src/browse_nav.rs`、`gen-disney.py` | PR #684 review PASS（head 0e31c9ed）。0.21.0，等 0.20.0 切線；合併順序 #618 → #665 → #684 → #667 | #615 | #613、#614 |
+| 20 | UX-MERGED-PAGES | design | `src/browse*.rs`、`docs/usage.md` | PR #667 review PASS（head 8c82d85d）。0.21.0，等 0.20.0 切線；排在 #684 之後合併，合併前再合併 main | #616 | #613 |
 | 21 | TD-TEST-TWTERMS-SPEED | swe | — | Merged（d68b28c7） | #617 | — |
 | 22 | UX-SKIP-NF | swe | — | Merged（53810fce） | #619 | — |
 | 23 | UX-RELOGIN-VISIBLE-R2 | design | — | Merged（63dc754e） | #565 | — |

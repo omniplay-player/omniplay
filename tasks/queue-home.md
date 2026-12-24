@@ -28,7 +28,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 | 20 | DOC-0200-USAGE | py（文件） | `docs/usage.md`（只新增段落） | PR #681 已開 | #674 | PR #620、#651、#662 已合併 |
 | 21 | TD-CI-WIN-CLIPPY | swe | `build.yml`（windows job）、`src/platform/windows/*` | blocked：本機線的 DEF-WIN-PKG-DEMO（#687）review PASS 後從 `origin/DEF-WIN-PKG-DEMO` 開工（同改 `build.yml` 的 windows job；它本身從 #679 的分支開工）。0.21.0 | #673 | #687 PASS |
 | 22 | UX-SKIP-WEB-RULES | design | `src/player_skip.rs`（控制列顯示狀態只讀） | PR #683 已開。看畫面的驗收由 qa 在 0.20.0 rc 的 Linux 上做（win-lead） | #680 | — |
-| 23 | UX-DETAIL-DSN | design | `src/browse_details.rs`、`src/disney_catalog.rs`（另有 `src/catalog.rs` 加欄位、`src/browse.rs` 只改假資料 extra 區塊、`gen-disney.py`） | blocked：技術段落已齊。#684（UX-MERGED-LIST，本機線）同改 `browse_details.rs`、`browse.rs`、`gen-disney.py`，review PASS 後從 `origin/UX-MERGED-LIST` 開工（決定 192 第 4 點）。0.21.0 | #686 | #684 PASS |
+| 23 | UX-DETAIL-DSN | design | `src/browse_details.rs`、`src/disney_catalog.rs`（另有 `src/catalog.rs` 加欄位、`src/browse.rs` 只改假資料 extra 區塊、`gen-disney.py`） | ready（#684 review PASS）：基底 `origin/UX-MERGED-LIST`（決定 186）。`src/browse.rs` 只改假資料 extra 區塊，和本機線 #677 重疊時算機械式衝突（lead）。0.21.0 | #686 | — |
 | 24 | UX-DETAIL-DSN-WATCHLIST | design | — | Cancelled（決定 196 第 1 點） | 待開 | — |
 | 25 | UX-WINDOW-STATE | swe | — | 移到 `tasks/queue-local.md` 第 50 列（要改 `src/browse.rs` 的呼叫點，`src/browse.rs` 只給本機線） | #688 | — |
 | — | X1-WIN-SL3000 | win-lead | 暫停：mfprobe 引擎錯誤 4。win-lead 把目前的結果寫進文件後停止，不再嘗試，等 lead 重新排 | — | — |

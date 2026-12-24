@@ -54,7 +54,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-313 | DEF-CARD-RELOGIN | #677 | #696 | 已開 PR，待 platform 審查（基底 #684 分支；只改 browse.rs） | 8e0c368d-e0cf-45d8-af58-36718c7051be |
 | 本機 | （已關） | swe-334 | Y-LOGIN | #698 | #705 | 已開 PR，待 platform 審查（高風險 login，review 前需 lead 審查重點；Scope 外多改 commands/mod.rs 1 行） | 4fa863ce-0e6c-4dff-a4ca-4c419abb8073 |
 | 本機 | （已關） | design-314（示意稿） | UX-MOCKUP-YT | #699 | #701 | 已開 PR，示意稿已 xdg-open 給使用者（127.0.0.1:18760/p/netflix-linux-poc/UX-MOCKUP-YT.html），等使用者送出表單；結果由 coordinator 交 sa 與 lead（mockup-confirm 未登記通知對象） | f212624d-8ba8-40ae-bbb3-3c55230b5b5b |
-| 本機 | `w1A:pYC` | swe-335 | DEF-SEARCH-RELOGIN-MSG | #678 | — | 進行中（cargo，基底 origin/DEF-CARD-RELOGIN；只改 browse.rs） | aeadc116-deef-4229-bfe6-661d1c8d04a9 |
+| 本機 | （已關） | swe-335 | DEF-SEARCH-RELOGIN-MSG | #678 | #706 | 已開 PR，待 platform 審查（基底 #696 分支；只改 browse.rs） | aeadc116-deef-4229-bfe6-661d1c8d04a9 |
 | 本機 | `w1A:pYE` | swe-336 | Y-PLAY-SABR | #703 | — | 進行中（cargo，基底 origin/main；風險高，regress 要跑） | aa726a31-b2a5-4492-8b34-20b073e3d0cd |
 | home | w3:pA | win-lead | X1-windows-play 試驗 | #534 | — | Netflix 租約到 12:20 | — |
 | home | — | swe | UX-CARD-ART 合併 main | #552 | #556 | 退回：合併 main 後 cargo test 編譯失敗（f8c6d880），已轉 win-lead 派 | — |

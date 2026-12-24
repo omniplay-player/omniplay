@@ -53,3 +53,24 @@
 - 原因推測：子類型的請求也送了 `options`，伺服器不接受這個變數（`ValidationError`，`vars=options`）。DEF-GENRE-CATEGORYID-R2 為類型頁加上 `options` 後才出現 [不確定]。
 - 2 次執行都沒有 manifest、license、`E123` 的行。
 - Disney+ 這一側：`error page=shows service=disney retry (catalog: not logged in …)`。omniplay 的 Disney+ 登入已失效，和本任務無關。
+
+## v0.19.0-rc.2 試驗（不是正式驗收）
+
+- **執行檔：** `omniplay-rc`，`omniplay 0.1.0 (c5a09d51)`。內含 UX-NAV-GENRE-R2。
+- **租約：** RC0190-RC2（Netflix），2026-12-24。執行 1 次 `tools/nflease.py run`，11:41 歸還。不播放。
+- **結果：** FAIL。
+  - 節目頁與電影頁都沒有 GraphQL 錯誤，`BAD_REQUEST` 已經沒有了。
+  - 2 頁都是 `genre subgenres n=0`、`genres=0`，沒有「類型」選單。
+- **原因（網頁觀察，9336，CDP 只讀）：** `GetGenreSubgenres` 的回應（狀態 200）結構如下，只記錄鍵、型別與格式：
+
+| 路徑 | 型別或格式 |
+|---|---|
+| `data.navigationMenuCategories[]` | 陣列，1 個元素（`__typename` 是 `NavigationMenuCategory`） |
+| `…[].id` | 字串，格式 `<英文>-<數字>` |
+| `…[].title`、`…[].unifiedEntityId` | 字串；`unifiedEntityId` 的格式是 `<英文>:<數字>` |
+| `…[].subGenres[]` | 陣列，節目頁 24 個 |
+| `…[].subGenres[].id` | 字串，格式 `<英文>-<數字>` |
+| `…[].subGenres[].title` | 字串 |
+| `…[].subGenres[].unifiedEntityId` | 字串，格式 `<英文>:<數字>` |
+
+- rc.2 的 `parse_subgenres` 只找有 `genreId` 鍵的物件。回應裡沒有 `genreId`，數字在 `id` 的字首後面（推測是 `genre-<數字>`）[不確定]，所以 1 個也沒有解析到。

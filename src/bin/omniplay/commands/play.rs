@@ -179,6 +179,15 @@ fn guard(only: Option<&str>, t: &Target) -> Result<(), omniplay::playguard::Refu
     omniplay::playguard::check(only, service.name())
 }
 
+/// The parts of an opened Disney+ title for `play`. `log` gets the `[disney] audio default` line
+/// (REQ-DSN-017), the same as from `browse`; a title without `audio_source` has none.
+fn disney_parts(o: omniplay::browse::Opened, log: impl FnOnce(String)) -> (nfsource::Source, ui::Config, PlayReport) {
+    if let Some(s) = o.audio_source {
+        log(disney_play::audio_default_line(s, None, &o.source.audio));
+    }
+    (o.source, o.cfg, PlayReport::new(o.link, Title::default()))
+}
+
 fn run_disney(t: disney_play::TitleRef, opacity: u8) -> Result<()> {
     eprintln!("[play] service=disney title {} ({})", t.id(), t.kind());
     let net: Arc<dyn disney_play::Net> = Arc::new(disney_play::UreqNet::new());
@@ -189,7 +198,7 @@ fn run_disney(t: disney_play::TitleRef, opacity: u8) -> Result<()> {
     // The same steps again after a retry: a new playback session id and progress reports.
     let open = Arc::new(move |account: &Arc<disney_play::Account>| -> Result<(nfsource::Source, ui::Config, PlayReport)> {
         let o = disney_open::open(account, &t, opacity, &playlists)?;
-        Ok((o.source, o.cfg, PlayReport::new(o.link, Title::default())))
+        Ok(disney_parts(o, |line| eprintln!("{line}")))
     });
     let (source, cfg, report) = open(&account)?;
     exit_if_interrupted();
@@ -563,6 +572,23 @@ mod tests {
                 other => panic!("{arg}: {other:?}"),
             }
         }
+    }
+
+    /// DSN-AUDIO-PREF-R2: `play` logs the default audio line of an opened Disney+ title once; a
+    /// title without `audio_source` (trailer) has no line.
+    #[test]
+    fn disney_audio_line_from_play() {
+        let lines = |audio_source| {
+            let mut source = testcontent::sintel().source();
+            source.audio[0].lang = "cmn-TW".into();
+            let cfg = omniplay::trailer::config(Vec::new(), 0, true);
+            let o = omniplay::browse::Opened { source, cfg, link: Link::fake(), audio_source };
+            let mut lines = Vec::new();
+            disney_parts(o, |l| lines.push(l));
+            lines
+        };
+        assert_eq!(lines(Some("profile")), ["[disney] audio default lang=cmn-TW source=profile"]);
+        assert!(lines(None).is_empty());
     }
 
     /// The error line does not show the query or fragment of the argument.

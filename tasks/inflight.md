@@ -60,5 +60,6 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-338 | DEF-CARD-RELOGIN-LATE | #704 | #710 | CI 修正已推（既有測試 2 處沒設展開中卡片，斷言未放寬），待 platform 審查 | 09a999f9-9a58-4f6a-accc-362dece8a58e |
 | 本機 | （已關） | swe-339 | Y-CATALOG | #700 | #711 | CI 修正已推（unix 專用測試加 #[cfg(unix)]，Windows 跑其他 3 個），待 platform 審查 | 1b6f2347-1df8-400a-a076-6a54001b5c41 |
 | 本機 | `w1A:pY0` | swe-340 | UX-WINDOW-STATE | #688 | — | 進行中（cargo，基底 origin/DEF-CARD-RELOGIN-LATE；browse.rs 與 ui.rs 只加呼叫點） | c5fb8db6-d370-488f-9765-99220cf1df7c |
+| 本機 | `w1A:pZ1` | swe-341 | Y-PLAY-WIRE | #709 | — | 進行中（cargo，基底 origin/Y-PLAY + merge origin/Y-PLAY-SABR，lib.rs 衝突交 swe 解；qa 實測要 U2） | 2cc67d5f-7931-442b-9e7f-672292c24c47 |
 | home | w3:pA | win-lead | X1-windows-play 試驗 | #534 | — | Netflix 租約到 12:20 | — |
 | home | — | swe | UX-CARD-ART 合併 main | #552 | #556 | 退回：合併 main 後 cargo test 編譯失敗（f8c6d880），已轉 win-lead 派 | — |

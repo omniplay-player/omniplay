@@ -3438,3 +3438,12 @@ mxl、x1 不裝 GitHub token，不執行 gh 與 `tools/issue.py`，不 push、�
 **決定 195：本機線與 home 線並行（2026-12-24，使用者指示）**
 
 2 條線同時開工、各自用滿名額。本機線：Linux 專屬（Widevine CDM、Wayland、PipeWire、Linux 播放與驗收、Disney+ 播放修正、需要 Linux 帳號實測），cargo 2、py 另計。home 線：Windows 線全部與跨平台（UI、合併模式、資料解析、py 工具、文件、CI），4 個名額，win-lead 自己派。各用自己的佇列，pm 依「需不需要 Linux」分流，每條線 ready 不少於名額數。同一個檔案不給 2 條線同時改（佇列加「主要檔案」欄）。一條線卡住時另一條線照常跑。寫在 autoflow 第 9 節第 6 點。qa 的驗收（含 UI 的假資料驗收）仍在本機。
+
+**決定 196：Disney+ 詳細頁的「＋」不做；右欄列全部 credits 組（2026-12-24）**
+
+依據：`docs/qa/NF-OBS-DSN-DETAIL.md`（321e590c）第 78～80 項。
+
+1. **「＋」（REQ-UX-095）不做。** 網頁版的片單寫入走 `POST /envelope` 的事件（遙測管線，本文帶 `action_info_block`、`page_info_block`、時間戳），不是專用的 API。要做就得自己組遙測事件，內容（`event_type`、info block 的值）也還沒觀察。這和決定 128（不為功能送遙測請求）相同。Disney+ 詳細頁不顯示「＋」，不送任何片單寫入。UX-DETAIL-DSN-WATCHLIST 取消。日後觀察到專用的片單 API 時再議。
+2. **右欄（REQ-UX-093）列全部 credits 組。** `credits[]` 沒有角色鍵，只有 `heading` 文字（帶全形冒號，順序導演→主演）。不靠 `heading` 文字比對（換語言就失效）。右欄每組 1 行：`heading` 原文加前 3 個名字，多於 3 個接「更多」，最多 2 行。「關於」區塊列全部組。
+3. **畫質標記（REQ-UX-092）：** 讀 `metastringParts.audioVisual.flags[]`，只顯示 1 個解析度標記：有 `uhd` 用它，否則 `hd`，文字用該項的 `tts`。其他標記（HDR、音效、字幕、口述影像）不顯示。`advisories[]` 有項目時才顯示內容說明。
+4. **影集的補觀察不換設定檔。** 下次 Disney+ 觀察時，用目前的設定檔搜尋 1 部看得到的影集（普遍級或保護級）。找不到就不補；影集的 `credits` 與 `standard_art` 先照電影的結構寫，不擋 #686。

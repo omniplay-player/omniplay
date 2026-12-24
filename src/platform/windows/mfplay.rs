@@ -25,8 +25,8 @@ use std::collections::VecDeque;
 use std::mem::ManuallyDrop;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::{ERROR_CLASS_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, PROPERTYKEY, RECT, S_OK, WPARAM};
-use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
+use windows::Win32::Foundation::{ERROR_CLASS_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT, PROPERTYKEY, RECT, S_OK, WPARAM};
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect, MonitorFromWindow};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1};
 use windows::Win32::Graphics::Direct3D11::{D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device, ID3D11Multithread};
 use windows::Win32::Graphics::DirectComposition::{DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual};
@@ -38,7 +38,7 @@ use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, Co
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Variant::{VT_BSTR, VT_UNKNOWN, VT_VARIANT, VT_VECTOR};
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, PSCreateMemoryPropertyStore};
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL, VK_MENU, VK_SHIFT};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, BSTR, GUID, IUnknown, Interface, OutRef, PCWSTR, Ref, implement, w};
@@ -390,6 +390,19 @@ fn modifiers() -> Modifiers {
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if msg == WM_SIZE {
         RESIZED.set(true);
+    }
+    if msg == WM_GETMINMAXINFO {
+        // SAFETY: queries on our window; `lp` points at the MINMAXINFO of this message.
+        unsafe {
+            let dpi = GetDpiForWindow(hwnd);
+            let (w, h) = mfmedia::min_client(dpi);
+            let mut r = RECT { left: 0, top: 0, right: w, bottom: h };
+            // Full screen (`WS_POPUP`) has no frame: the style of now says so.
+            let style = WINDOW_STYLE(GetWindowLongPtrW(hwnd, GWL_STYLE) as u32);
+            let _ = AdjustWindowRectExForDpi(&mut r, style, false, WS_EX_NOREDIRECTIONBITMAP, dpi);
+            (*(lp.0 as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: r.right - r.left, y: r.bottom - r.top };
+        }
+        return LRESULT(0);
     }
     if matches!(msg, WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP | WM_SETFOCUS | WM_KILLFOCUS | WM_MOUSEMOVE | WM_MOUSEWHEEL)
         || matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONDOWN | WM_MBUTTONUP | mfmedia::WM_MOUSELEAVE)
@@ -1188,6 +1201,25 @@ impl Player {
         self.windowed.is_some()
     }
 
+    /// Put the window at `at` (`None`: where it is), moved and if needed shrunk into the work
+    /// area of that monitor, so the control bar is on the screen.
+    pub(super) fn place(&self, at: Option<RECT>) {
+        // SAFETY: queries and position of our live window.
+        unsafe {
+            let mut r = at.unwrap_or_default();
+            if at.is_none() && GetWindowRect(self.hwnd, &mut r).is_err() {
+                return;
+            }
+            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            if GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() {
+                let w = mi.rcWork;
+                let [left, top, right, bottom] = mfmedia::fit_into([r.left, r.top, r.right, r.bottom], [w.left, w.top, w.right, w.bottom]);
+                r = RECT { left, top, right, bottom };
+            }
+            let _ = SetWindowPos(self.hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER);
+        }
+    }
+
     /// Borderless over the monitor of the window, and back.
     pub(super) fn set_fullscreen(&mut self, on: bool) {
         if on == self.is_fullscreen() {
@@ -1195,6 +1227,10 @@ impl Player {
         }
         // SAFETY: style and position of our live window.
         unsafe {
+            // `F` of the browse window while minimized: the rectangle to keep is the restored one.
+            if IsIconic(self.hwnd).as_bool() {
+                let _ = ShowWindow(self.hwnd, SW_RESTORE);
+            }
             if on {
                 let mut old = RECT::default();
                 let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };

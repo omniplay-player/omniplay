@@ -8,6 +8,7 @@
 //! the license are opaque bytes, never written or logged; errors go through `safe_error`.
 
 use super::mfdash::{self, Level, Track};
+use super::mfmedia::{Fakes, TEST_FAKES};
 use super::mfnetflix::{avc_codec, init_data, Stream};
 use super::mfplay::{Media, Player};
 use super::nfprobe::{self, safe_error};
@@ -47,6 +48,10 @@ pub(super) trait Content {
     /// The key message of the session. True: the license is in the session now; false: it
     /// comes later (`Out::License`) or nothing was sent.
     fn key_message(&mut self, player: &mut Player, msg: &[u8], kind: Option<i32>, level: Level, stopped: &dyn Fn() -> bool) -> Result<bool>;
+    /// Fake subtitle and audio entries of the screen: the test content only.
+    fn fakes(&self) -> Fakes {
+        Fakes::default()
+    }
     /// The player state, once it plays.
     fn tick(&mut self, _s: Snapshot) {}
     /// The key session is over: report the stop and release. `woke`: after a sleep.
@@ -103,6 +108,10 @@ impl Segments for Failing {
 }
 
 impl Content for Test {
+    fn fakes(&self) -> Fakes {
+        TEST_FAKES
+    }
+
     fn open(&mut self, _at: f64, _again: bool, step: &mut &'static str, _stopped: &dyn Fn() -> bool) -> Result<Option<Opened>> {
         *step = "讀取影片清單";
         let agent = mfdash::agent();
@@ -311,5 +320,21 @@ impl Content for Netflix {
         }
         // The next key session of this playback holds its own.
         self.held = Held::new(self.busy.clone());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// REQ-XPL-035: the fake entries are for `browse --fake`; a Netflix playback shows none.
+    /// Neither content sends a request to say so.
+    #[test]
+    fn netflix_has_no_fake_tracks() {
+        let login: Login = Arc::new(|| bail!("no login in a test"));
+        let nf = Netflix::new(login, playreport::Title::default(), Arc::new(AtomicBool::new(false)));
+        assert_eq!(nf.fakes(), Fakes::default());
+        assert!(nf.fakes().audio.is_empty() && nf.fakes().subs.is_empty());
+        assert_eq!(Test.fakes(), TEST_FAKES);
     }
 }

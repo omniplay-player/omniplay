@@ -255,7 +255,12 @@ impl Model {
                 self.links.persons.push(PersonState { service, name: p.name, items: p.items, focus: 0, top: 0, cols: 5, view_lines: 3 });
                 self.log(now, format!("page=person open items={n}"));
             }
-            Err(e) => self.log(now, format!("error page=person ({e})")),
+            Err(e) => {
+                if matches!(e, PageError::Failed(crate::catalog::CatalogError::NotLoggedIn(_))) {
+                    self.mark_expired(service, "page", now);
+                }
+                self.log(now, format!("error page=person ({e})"));
+            }
         }
     }
 
@@ -324,6 +329,9 @@ impl Model {
         let page = match r {
             Ok(p) => p,
             Err(e) => {
+                if matches!(e, PageError::Failed(crate::catalog::CatalogError::NotLoggedIn(_))) {
+                    self.mark_expired(service, "page", now);
+                }
                 self.log(now, format!("error page=genre ({e})"));
                 return;
             }
@@ -416,6 +424,9 @@ impl Model {
             }
             Err(e) => {
                 g.more = None;
+                if matches!(e, PageError::Failed(crate::catalog::CatalogError::NotLoggedIn(_))) {
+                    self.mark_expired(service, "page", now);
+                }
                 self.log(now, format!("error page=genre more ({e})"));
             }
         }
@@ -603,6 +614,26 @@ mod tests {
         assert!(m.home.rows.len() > 1 && m.home.rows.len() != 6 && m.home.rows[0].row.name != "測試類型的熱門", "the home state is back");
         m.escape(t);
         assert_eq!(m.stack.len(), 1);
+    }
+
+    /// UX-RELOGIN-VISIBLE: the genre page of a link says "not logged in": the page does not open,
+    /// the section goes to the expired state (no screen, no request, the titles stay, one log
+    /// line), and the details page stays.
+    #[test]
+    fn genre_not_logged_in_marks_the_section() {
+        let f = fake();
+        let (mut m, t) = open(&f, "90101");
+        let titles: Vec<String> = m.home.rows.iter().map(|r| r.row.name.clone()).collect();
+        m.link_press(3, t);
+        let (job, pgen) = m.out.pop().unwrap();
+        assert!(matches!(job, Job::Genre { .. }));
+        let reply = crate::browse::Reply::Genre(Err(PageError::Failed(crate::catalog::CatalogError::NotLoggedIn("netflix"))));
+        m.apply(Done { job, pgen, reply }, t);
+        assert_eq!((m.page(), m.nav.tab), (PageKind::Details, None));
+        assert!(m.expired(ServiceId::Netflix).is_some());
+        assert!(m.relogin.is_none() && m.out.is_empty(), "{:?}", m.out);
+        assert_eq!(m.home.rows.iter().map(|r| r.row.name.clone()).collect::<Vec<_>>(), titles);
+        assert_eq!(logged(&m, "login expired service=netflix part=page"), 1, "{:?}", m.logs);
     }
 
     /// REQ-UX-087 (2): a trait opens the same kind of page; it has no more sections, so a scroll

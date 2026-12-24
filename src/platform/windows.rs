@@ -12,6 +12,8 @@
 //!   and `mfplay` (Windows only: Media Engine, MSE, EME, DirectComposition).
 //! - `browse --fake` playback (X1-WIN-PLAY-TEST): `mfbrowse` plays the test content with
 //!   `mfplay` in a window of its own.
+//! - UI layer of that window (X1-windows-ui, REQ-XPL-035): `mfmedia` (portable: the engine as
+//!   the playback screen sees it, window messages, fake tracks) and `mfoverlay`.
 //! - Netflix probe (X1-WIN-T3P-PROBE, REQ-XPL-033): `nfprobe` (portable) and `mfnetflix`.
 //! - Netflix playback of `browse` (X1-windows-play, REQ-XPL-034): `nfsession` (portable: what
 //!   a playback holds and how it ends) and `mfcontent` (Windows only).
@@ -23,8 +25,11 @@ pub mod mfbrowse;
 #[cfg(windows)]
 pub mod mfcontent;
 pub mod mfdash;
+pub mod mfmedia;
 #[cfg(windows)]
 pub mod mfnetflix;
+#[cfg(windows)]
+pub mod mfoverlay;
 #[cfg(windows)]
 pub mod mfplay;
 pub mod nfprobe;

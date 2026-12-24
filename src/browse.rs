@@ -78,9 +78,10 @@ use crate::browse_services::{self as svcset, Change, ServiceSet, SetKey};
 use crate::{nfsource, ui};
 use crate::theme::browse::{
     ACCENT, BG, DIM, FONT_ERROR, FONT_NOTICE, FONT_RELOGIN_BUTTON, FONT_RETRY_BUTTON, FONT_ROW_COUNT, FONT_ROW_PLACEHOLDER, 
-    FONT_SEARCH_FIELD, FONT_SEARCH_GROUP_TITLE, FONT_SEARCH_STATUS, FONT_SECTION_NOTE, FONT_SECTION_STATUS, FONT_SECTION_TITLE,
+    FONT_SEARCH_FIELD, FONT_SEARCH_GROUP_TITLE, FONT_SEARCH_STATUS, FONT_SECTION_STATUS, FONT_SECTION_TITLE,
+    EXPIRED_BAR_BOX_H, EXPIRED_BAR_H, EXPIRED_BG, EXPIRED_BUTTON, EXPIRED_EDGE, EXPIRED_PAD, EXPIRED_RADIUS, FONT_EXPIRED_NOTE, FONT_EXPIRED_TITLE,
     FONT_STATUS, FONT_TILE_TITLE, FONT_TRANSIT_BUTTON, FONT_TRANSIT_ERROR, FONT_TRANSIT_HINT, FONT_TRANSIT_TITLE, GAP, MARGIN,
-    NOTICE_BG, PAGE_PAD, PROFILE_BUTTON_W, RADIUS_NOTICE, RADIUS_PROGRESS, RADIUS_TILE, RADIUS_TRANSIT_BUTTON, RELOGIN_BUTTON,
+    NOTICE_BG, PAGE_PAD, PROFILE_BUTTON_W, RADIUS_NOTICE, RADIUS_PROGRESS, RADIUS_TILE, RADIUS_TRANSIT_BUTTON,
     RETRY_BUTTON, ROW_PLACEHOLDER_BG, SEARCH_FIELD_H, SEARCH_FIELD_MAX_W, SEARCH_STATUS_H, SECTION_BOX_H, SECTION_H, SELECTION_BG,
     TILE_BAND, TILE_BG, TILE_H, TILE_W, TOP_BAR, TRACK, TRANSIT_BUTTON, TRANSIT_BUTTON_H, TRANSIT_BUTTON_HOVER,
     TRANSIT_BUTTON_W, WIDGET_ACTIVE, WIDGET_HOVERED, WIDGET_INACTIVE, WINDOW_FILL,
@@ -266,6 +267,9 @@ pub struct FakeSource {
     /// billboard (`"billboard": <title id>`) and the genres of the 類型 menu (`"genres":
     /// [{"id", "name"}]`).
     feeds: HashMap<u64, FakeFeed>,
+    /// The rows of the 最新熱門 page of the Netflix fake (UX-NAV-NEW, `latest.json`): the first
+    /// `catalog::netflix_latest::CACHED_ROWS` come with the page, the others with one request.
+    latest: Option<Vec<FakeRow>>,
     /// The page events of the Netflix fake (REQ-UX-089, `config.json` `page_events`, `update_page`).
     page: FakePage,
     /// The notifications of the Netflix fake (UX-NOTIFY, `FAKE_NOTIFICATIONS`). None: no file.
@@ -346,6 +350,11 @@ fn jid_value(v: &Value) -> Option<String> {
 fn jid(v: &Value, k: &str) -> Option<String> {
     v.get(k).and_then(jid_value)
 }
+
+/// The rows of the 最新熱門 page of the Netflix fake (UX-NAV-NEW); the format of a page file.
+pub const FAKE_LATEST: &str = "latest.json";
+/// `GenreMore::page_id` of the rows after the first ones of the fake 最新熱門 page.
+const FAKE_LATEST_MORE: &str = "locos:fake";
 
 /// The billboard and the 類型 menu of a fake genre page that is a top bar page (`FakeSource::feeds`).
 struct FakeFeed {
@@ -612,8 +621,9 @@ impl FakeSource {
         let grids = if service == ServiceId::Disney { Self::grid_pages(dir, &titles)? } else { BTreeMap::new() };
         let billboard = if service == ServiceId::Netflix { Self::billboard(dir, &titles)? } else { None };
         let (persons, genres, feeds) = if service == ServiceId::Netflix { Self::link_pages(dir, &titles)? } else { Default::default() };
+        let latest = if service == ServiceId::Netflix && dir.join(FAKE_LATEST).exists() { Some(Self::home_rows(dir, FAKE_LATEST, &titles)?) } else { None };
         let notifications = if service == ServiceId::Netflix { Self::fake_notifications(dir, &std::env::var("NFVIEW_FAKE_NOTIFICATIONS").unwrap_or_else(|_| FAKE_NOTIFICATIONS.to_string()))? } else { None };
-        let mut src = FakeSource { titles, order, rows, profiles, pages, grids, billboard, delay: Duration::ZERO, fail: Vec::new(), t0: Instant::now(), generation: AtomicU64::new(0), service, cache_base: None, lists: Mutex::new(HashMap::new()), reminders: Mutex::new(HashMap::new()), modals: Mutex::new(HashSet::new()), persons, genres, feeds, page: FakePage::default(), notifications, loaded: Mutex::new(Instant::now()), updated: Mutex::new(HashMap::new()) };
+        let mut src = FakeSource { titles, order, rows, profiles, pages, grids, billboard, delay: Duration::ZERO, fail: Vec::new(), t0: Instant::now(), generation: AtomicU64::new(0), service, cache_base: None, lists: Mutex::new(HashMap::new()), reminders: Mutex::new(HashMap::new()), modals: Mutex::new(HashSet::new()), persons, genres, feeds, latest, page: FakePage::default(), notifications, loaded: Mutex::new(Instant::now()), updated: Mutex::new(HashMap::new()) };
         if dir.join("config.json").exists() {
             let c = read_json(dir, "config.json")?;
             if service == ServiceId::Netflix {
@@ -934,6 +944,38 @@ impl FakeSource {
     /// Sections `batch` of genre `id` (0: the first page); `more` points to the next batch.
     fn genre_batch(&self, id: u64, batch: usize) -> Result<crate::catalog::GenrePage, PageError> {
         self.genre_batch_of(id, batch, "genre")
+    }
+
+    /// The 最新熱門 page of the Netflix fake (UX-NAV-NEW): the page file `page-new.json` is the
+    /// page; `latest.json` gives its rows, as the `falcorCache` of `/latest` and the Falcor
+    /// request do. One line for the page read (`[fake] latest page get rows=<n>`), as the one GET
+    /// of the real catalog. No billboard and no 類型 menu. Without the file or without the page
+    /// file: `Unsupported`. Failure window op: `page`.
+    fn feed_latest(&self) -> Result<crate::catalog::FeedPage, PageError> {
+        let (Some(all), true) = (&self.latest, self.pages.contains_key(&NavPage::New)) else { return Err(PageError::Unsupported) };
+        self.gate("page")?;
+        let cached = crate::netflix_latest::CACHED_ROWS.min(all.len());
+        eprintln!("[fake] latest page get rows={cached}");
+        let more = (all.len() > cached).then(|| crate::catalog::GenreMore { page_id: FAKE_LATEST_MORE.into(), after: cached.to_string() });
+        let rows = self.latest_rows(0, cached);
+        Ok(crate::catalog::FeedPage { page: crate::catalog::GenrePage { home: Home { generation: 0, rows, billboard: None }, more }, genres: Vec::new() })
+    }
+
+    /// The rows after the first ones of the 最新熱門 page: the Falcor request of the web page
+    /// (`[fake] latest locos path from=4 to=50 rows=<n>`).
+    fn latest_more(&self) -> Result<crate::catalog::GenrePage, PageError> {
+        let all = self.latest.as_ref().ok_or_else(|| CatalogError::Api("latest: no such page".into()))?;
+        self.gate("page")?;
+        let from = crate::netflix_latest::CACHED_ROWS.min(all.len());
+        let rows = self.latest_rows(from, all.len().min(crate::netflix_latest::LAST_RANK + 1));
+        eprintln!("[fake] latest locos path from={from} to={} rows={}", crate::netflix_latest::LAST_RANK, rows.len());
+        Ok(crate::catalog::GenrePage { home: Home { generation: 0, rows, billboard: None }, more: None })
+    }
+
+    /// Rows `from..to` of `latest.json`.
+    fn latest_rows(&self, from: usize, to: usize) -> Vec<Row> {
+        let all = self.latest.as_deref().unwrap_or_default();
+        all[from..to].iter().enumerate().map(|(i, r)| Row { rank: from + i, id: RowId { generation: 0, list_id: format!("fake-latest-{}", from + i) }, context: r.context.clone(), name: r.name.clone(), length: r.items.len(), items: r.items.clone() }).collect()
     }
 
     /// `genre_batch` whose failure window op is `op`.
@@ -1317,6 +1359,7 @@ impl Source for FakeSource {
         let id = match kind {
             NavPage::Shows => crate::catalog::GENRE_SHOWS,
             NavPage::Movies => crate::catalog::GENRE_MOVIES,
+            NavPage::New => return self.feed_latest(),
             _ => return Err(PageError::Unsupported),
         };
         if self.service != ServiceId::Netflix || !self.genres.contains_key(&id) {
@@ -1329,6 +1372,9 @@ impl Source for FakeSource {
     }
 
     fn genre_more(&self, more: &crate::catalog::GenreMore, _rows: usize, _per_row: usize) -> Result<crate::catalog::GenrePage, PageError> {
+        if more.page_id == FAKE_LATEST_MORE {
+            return self.latest_more();
+        }
         let id = more.page_id.strip_prefix("fake-genre-").and_then(|n| n.parse().ok()).ok_or_else(|| CatalogError::Api("genre: bad cursor".into()))?;
         self.genre_batch(id, more.after.parse().map_err(|_| CatalogError::Api("genre: bad cursor".into()))?)
     }
@@ -2363,6 +2409,12 @@ pub struct Model {
     pub relogin: Option<Relogin>,
     /// Play this title once its details page is ready (after a re-login, REQ-MSV-043).
     pub play_when_ready: Option<TitleKey>,
+    /// Services whose profile flow must run again after a re-login (DEF-DSN-NOPLAYBACK): the new
+    /// login may be of another profile than the chosen one. Taken by the app (`take_reprofile`).
+    reprofile: Vec<ServiceId>,
+    /// Services whose profile flow runs again (the app set it): the title picked at the re-login
+    /// screen waits for the flow (`play_if_waiting`, `profile_settled`).
+    profile_wait: Vec<ServiceId>,
     /// Services added back (M6) whose first home has not come yet: an expired one opens the
     /// re-login screen (REQ-MSV-052).
     added: Vec<ServiceId>,
@@ -2388,6 +2440,12 @@ pub struct Model {
     pub links: crate::browse_links::Links,
     /// The notification bell and its list (UX-NOTIFY).
     pub notify: crate::browse_notify::Notify,
+    /// The services whose login expired (REQ-MSV-040): at the start, or when a request after
+    /// the start said "not logged in". Their sections, in every tab, show the "登入已失效" bar.
+    /// Cleared when the home of the service comes again.
+    pub lost: std::collections::BTreeSet<ServiceId>,
+    /// Services that were logged in again in this reply (`after_relogin` runs after it).
+    relogged: Vec<ServiceId>,
 }
 
 /// The current episode of a show card (`Model::cur`).
@@ -2487,6 +2545,8 @@ impl Model {
             play_unattended: 0,
             relogin: None,
             play_when_ready: None,
+            reprofile: Vec::new(),
+            profile_wait: Vec::new(),
             added: Vec::new(),
             nav: NavState::default(),
             cur: HashMap::new(),
@@ -2497,6 +2557,8 @@ impl Model {
             anim: Default::default(),
             links: Default::default(),
             notify: Default::default(),
+            lost: Default::default(),
+            relogged: Vec::new(),
         };
         // Held services have no profile yet: no page of theirs opens before `load_service`.
         m.nav.held = held.iter().copied().filter(|s| list.contains(s)).collect();
@@ -2504,6 +2566,24 @@ impl Model {
             m.send(Job::Home(s), true);
         }
         m
+    }
+
+    /// The services whose profile flow must run again (after a re-login).
+    pub fn take_reprofile(&mut self) -> Vec<ServiceId> {
+        std::mem::take(&mut self.reprofile)
+    }
+
+    /// The profile flow of `service` runs again: a title picked at the re-login screen plays
+    /// after `profile_settled`.
+    pub fn profile_wait(&mut self, service: ServiceId) {
+        if !self.profile_wait.contains(&service) {
+            self.profile_wait.push(service);
+        }
+    }
+
+    /// The profile flow of `service` is over (its home loads again).
+    pub fn profile_settled(&mut self, service: ServiceId) {
+        self.profile_wait.retain(|s| *s != service);
     }
 
     /// Load the home section of `service` (a held one, or again after a profile switch).
@@ -2709,6 +2789,8 @@ impl Model {
             }
             _ => self.dispatch(d, now),
         }
+        self.sync_expired();
+        self.after_relogin(now);
         self.billboard_play_check(now);
     }
 
@@ -2784,6 +2866,7 @@ impl Model {
         self.added.retain(|s| *s != service);
         match r {
             Ok(mut h) => {
+                self.lost.remove(&service);
                 let was_empty = self.home.rows.is_empty();
                 let focus = self.home.focus;
                 self.set_billboard(service, h.billboard.take(), now);
@@ -2862,6 +2945,7 @@ impl Model {
         match r {
             Ok(PageUpdate::Modified(h)) => self.rows_modified(service, h, now),
             Ok(PageUpdate::Reloaded(h)) => self.rows_reloaded(service, h, now),
+            Err(CatalogError::NotLoggedIn(_)) => self.mark_expired(service, "update", now),
             Ok(PageUpdate::Unchanged) | Err(_) => {}
         }
     }
@@ -3006,9 +3090,73 @@ impl Model {
 
     // ---- login expired (M5) ----
 
+    /// The section of `service` in the shown state is expired.
+    pub(crate) fn expired_section(&self, service: ServiceId) -> bool {
+        self.home.sections.iter().any(|s| s.service == service && s.expired.is_some())
+    }
+
     /// The expired state of the section of `service`.
     pub fn expired(&self, service: ServiceId) -> Option<Expired> {
         self.home_tab().sections.iter().find(|s| s.service == service).and_then(|s| s.expired)
+    }
+
+    /// A request of `service` after the start said "not logged in" (REQ-MSV-040 (2)): every
+    /// section of the service goes to the expired state (`sync_expired`, after the reply). Only
+    /// the state changes: no screen opens, nothing is asked, the titles stay. One log line, the
+    /// first time; `part` is the kind of the request. No timer asks for the login (REQ-MSV-040 (5)).
+    pub(crate) fn mark_expired(&mut self, service: ServiceId, part: &str, now: Instant) {
+        if self.lost.insert(service) {
+            self.log(now, format!("login expired service={} part={part}", service.name()));
+        }
+    }
+
+    /// Every section of an expired service in every tab shows the bar (a section that loads
+    /// keeps loading; a failed one has nothing to show but the bar).
+    fn sync_expired(&mut self) {
+        if self.lost.is_empty() {
+            return;
+        }
+        let lost = &self.lost;
+        let states = std::iter::once(&mut self.home).chain(self.nav.parked.values_mut());
+        for st in states {
+            for sec in st.sections.iter_mut().filter(|s| lost.contains(&s.service) && s.expired.is_none()) {
+                sec.expired = Some(Expired { fetched: None });
+                if matches!(sec.load, Load::Failed(_)) {
+                    sec.load = Load::Ready;
+                }
+            }
+        }
+    }
+
+    /// After a good re-login (`relogin_done`): the pages of the service in the other tabs read
+    /// again, at their next visit; the shown one now (REQ-MSV-043). The bar goes with the state.
+    fn after_relogin(&mut self, now: Instant) {
+        for service in std::mem::take(&mut self.relogged) {
+            let stale = |st: &HomeState| st.sections.iter().any(|s| s.service == service && s.expired.is_some());
+            let drop: Vec<Tab> = self.nav.parked.iter().filter(|(t, st)| t.is_some_and(|k| k != NavPage::Genre) && stale(st)).map(|(t, _)| *t).collect();
+            for t in drop {
+                self.nav.parked.remove(&t);
+                self.log(now, format!("page={} dropped after relogin service={}", t.map_or("home", NavPage::name), service.name()));
+            }
+            for st in self.nav.parked.values_mut() {
+                for sec in st.sections.iter_mut().filter(|s| s.service == service) {
+                    sec.expired = None;
+                }
+            }
+            if stale(&self.home)
+                && let Some(kind) = self.nav.tab.filter(|k| *k != NavPage::Genre)
+                && let Some(sec) = self.home.sections.iter_mut().find(|s| s.service == service)
+            {
+                sec.expired = None;
+                sec.load = Load::Loading;
+                sec.since = now;
+                self.log(now, format!("page={} reload after relogin service={}", kind.name(), service.name()));
+                self.send(Job::Page { service, kind }, false);
+            }
+            for sec in self.home.sections.iter_mut().filter(|s| s.service == service) {
+                sec.expired = None;
+            }
+        }
     }
 
     /// The home of `service` said "not logged in" (REQ-MSV-040): the section shows the cached
@@ -3028,6 +3176,9 @@ impl Model {
         if was_empty || !self.home.moved {
             self.home.focus = 0;
             self.scroll_to(0.0);
+        }
+        if self.lost.insert(service) {
+            self.log(now, format!("login expired service={} part=start", service.name()));
         }
         let n = self.rows_of(service).len();
         let cache = fetched.map_or("none".to_string(), |t| format!("fetched={t} ({})", catalog_cache::local_text(t)));
@@ -3137,7 +3288,10 @@ impl Model {
         match r {
             Ok(h) => {
                 self.home_done(service, Ok(h), now);
+                self.relogged.push(service);
                 self.log(now, format!("relogin ok service={}", service.name()));
+                // The new login may be of another profile: the app runs the profile flow again.
+                self.reprofile.push(service);
                 if !open {
                     return;
                 }
@@ -3175,7 +3329,7 @@ impl Model {
     /// After a re-login: play the title of the details page once it can play.
     fn play_if_waiting(&mut self, now: Instant) {
         let Some(d) = self.details.as_ref() else { return };
-        if self.play_when_ready.as_ref() != Some(&d.key) {
+        if self.play_when_ready.as_ref() != Some(&d.key) || self.profile_wait.contains(&d.key.service) {
             return;
         }
         let ready = if d.item.kind == Kind::Show { d.ep_load == Some(Load::Ready) } else { d.load == Load::Ready };
@@ -3242,8 +3396,13 @@ impl Model {
                 self.log_focus(now);
             }
             Err(e) => {
+                let expired = matches!(e, CatalogError::NotLoggedIn(_));
+                if expired {
+                    self.mark_expired(service, "row", now);
+                }
                 if let Some((_, rs)) = self.service_row(service, index) {
-                    rs.failed = true;
+                    // The titles stay; a login that expired is not a row to try again.
+                    rs.failed = !expired;
                 }
                 self.log(now, format!("error page=home row={gi} ({e})"));
             }
@@ -3312,6 +3471,7 @@ impl Model {
                 // No screen from a background read: it opens when the user opens the details
                 // page of the card (DEF-RELOGIN-DETAIL).
                 self.log(now, format!("card details login expired service={service} id={} (no screen)", k.id));
+                self.mark_expired(k.service, "card", now);
                 self.card_meta.insert(k, Meta::Failed);
             }
             Err(e) => {
@@ -3355,6 +3515,9 @@ impl Model {
                 self.log(now, format!("card current ready service={} ids={} found={found}", service.name(), ids.len()));
             }
             Err(e) => {
+                if matches!(e, CatalogError::NotLoggedIn(_)) {
+                    self.mark_expired(service, "card", now);
+                }
                 for id in ids.iter() {
                     self.cur.insert(key(service, id), Cur::Failed);
                 }
@@ -3576,6 +3739,7 @@ impl Model {
         let h = &mut self.home;
         h.moved = true;
         h.head.focus = None;
+        h.head.bar = None;
         match dir {
             Dir::Up => h.focus = h.focus.saturating_sub(1),
             Dir::Down => h.focus = (h.focus + 1).min(h.rows.len() - 1),
@@ -3620,11 +3784,15 @@ impl Model {
             let y = lay[i].1;
             let (s, v) = (self.home.scroll, self.home.view_h);
             if y < s {
-                let block = match i.checked_sub(1).map(|j| lay[j]) {
+                // The first line of a section: its title goes with it, over its expired bar and
+                // tab bar (UX-RELOGIN-VISIBLE, UX-NAV-DSN-GRID).
+                let mut j = i;
+                while j > 0 && matches!(lay[j - 1].0, Line::Expired(_) | Line::Tabs(_)) {
+                    j -= 1;
+                }
+                let block = match j.checked_sub(1).map(|k| lay[k]) {
                     _ if f == 0 => 0.0,
                     Some((Line::Title(_), ty)) => ty,
-                    // The first line of a grid: its tab bar and title go with it.
-                    Some((Line::Tabs(_), _)) => i.checked_sub(2).map_or(y, |j| lay[j].1),
                     _ => y,
                 };
                 self.scroll_to(block);
@@ -3965,6 +4133,10 @@ impl Model {
     pub fn enter(&mut self, now: Instant) {
         if self.relogin.is_some() {
             self.relogin_check("enter", now);
+            return;
+        }
+        if let Some(s) = self.home.head.bar.take().filter(|_| self.page() == PageKind::Home) {
+            self.open_relogin(s, None, now);
             return;
         }
         if self.page() == PageKind::Home && self.home.rows.is_empty() && self.home.sections.iter().any(|s| s.expired.is_some()) {
@@ -4693,6 +4865,8 @@ pub enum Line {
     Title(usize),
     /// Section `i` has no rows: loading, failed or empty.
     Status(usize),
+    /// The "登入已失效" bar of the expired section `i`, under its title (UX-RELOGIN-VISIBLE).
+    Expired(usize),
     /// The tab bar of the grid page of section `i` (UX-NAV-DSN-GRID).
     Tabs(usize),
     /// Row `i` of `HomeState::rows`.
@@ -4706,6 +4880,7 @@ impl Line {
         match self {
             Line::Title(_) => SECTION_H,
             Line::Status(_) => SECTION_BOX_H,
+            Line::Expired(_) => EXPIRED_BAR_H,
             Line::Tabs(_) => crate::theme::grid::TABS_H,
             Line::Row(r) => m.row_height(r),
         }
@@ -4722,11 +4897,16 @@ pub fn home_layout(m: &Model) -> Vec<(Line, f32)> {
     for (si, sec) in h.sections.iter().enumerate() {
         let range = m.rows_of(sec.service);
         let mut lines = vec![Line::Title(si)];
+        // An expired section has the bar under its title, with or without rows; the bar also
+        // says what a status line would (UX-RELOGIN-VISIBLE).
+        if sec.expired.is_some() {
+            lines.push(Line::Expired(si));
+        }
         // A grid page: the tab bar is under the title, also while the tab has no card.
         if h.head.grids.contains_key(&sec.service) {
             lines.push(Line::Tabs(si));
         }
-        if range.is_empty() {
+        if range.is_empty() && sec.expired.is_none() {
             lines.push(Line::Status(si));
         }
         lines.extend(range.map(Line::Row));
@@ -4966,7 +5146,7 @@ fn start_work(
         let mut content = opened.source;
         content.license = license.track(content.license, t0, id);
         let tracks = carry.map(|c| carry_audio(&mut content.audio, c));
-        if let Some(line) = opened.audio_source.map(|s| audio_default_line(s, tracks.as_ref(), &content.audio)) {
+        if let Some(line) = opened.audio_source.map(|s| crate::disney_play::audio_default_line(s, tracks.as_ref(), &content.audio)) {
             eprintln!("{line}");
         }
         let audio_langs = content.audio.iter().map(|a| a.lang.clone()).collect();
@@ -4984,14 +5164,6 @@ fn start_work(
         report.clamp_start(view.duration());
         Ok(Started { engine, view, cfg: opened.cfg, report, license, audio_langs, tracks, intro })
     }
-}
-
-/// The `[disney] audio default` line (DSN-AUDIO-PREF): the carried language of the episode before
-/// when it matched (`source=next`, REQ-PLAY-063), else the default of `default_audio` (`source`).
-/// `audio`: the tracks after the carry, the first one is what the engine starts with.
-fn audio_default_line(source: &str, tracks: Option<&crate::player_next::NextTracks>, audio: &[nfsource::AudioSource]) -> String {
-    let lang = audio.first().map_or("-", |a| a.lang.as_str());
-    crate::disney_play::audio_line(lang, if tracks.is_some_and(|t| t.audio_match) { "next" } else { source })
 }
 
 /// The audio track of the carried choice (`player_next::pick_audio`) goes first in `audio`: the
@@ -5529,6 +5701,9 @@ struct App {
     auth: Auths,
     /// The login data file check while the re-login screen is open (REQ-MSV-042).
     watch: Option<Watch>,
+    /// The login data file of Disney+ replaced by another program while the window runs
+    /// (DEF-DSN-NOPLAYBACK).
+    login_watch: profile::LoginWatch,
     /// Profile menus (P2, `browse_profile`).
     profiles: Profiles,
     profile_worker: profile::Worker,
@@ -5656,6 +5831,13 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
                     model.home.head.remind.insert(*id);
                 }
             }
+            // Only Disney+: its login data is replaced by `omniplay login disney` while the window
+            // runs (DEF-DSN-NOPLAYBACK). The Netflix profile flow is as before.
+            let login_watch = {
+                let ctx = ctx.clone();
+                let files = opts.auth.iter().filter(|(s, _)| **s == ServiceId::Disney).map(|(s, a)| (*s, a.file.clone())).collect::<Vec<_>>();
+                profile::LoginWatch::start(files, Arc::new(move || ctx.request_repaint()))
+            };
             let art = Art { posters: None, poster_cfg: opts.posters, tex: HashMap::new(), frame: 0, loading: 0, shown: 0, was_loading: 0 };
             Ok(Box::new(App {
                 // Each home loads once the profile of its service is set (P2).
@@ -5680,6 +5862,7 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
                 wheel: 0.0,
                 hwheel: 0.0,
                 hwheel_at: (PageKind::Home, 0),
+                login_watch,
                 auth: opts.auth,
                 watch: None,
                 profiles: Profiles::new(&enabled, crate::userenv::services_file()),
@@ -5885,7 +6068,13 @@ impl App {
                     self.loading_hide("playing", now);
                     self.transit_done(now);
                 }
-                external::Event::Ended(via) => self.end_external(via, now),
+                external::Event::Ended(via) => {
+                    self.end_external(via, now);
+                    // `Q` on the post-play screen ends the program, as in this window.
+                    if after_close(via) == AfterClose::Quit {
+                        self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                }
                 external::Event::Failed(msg) => {
                     x.failed = Some(msg.clone());
                     let line = format!("play error id={} ({msg})", x.req.log_id());
@@ -6601,16 +6790,40 @@ impl App {
     /// Profile replies in, profile requests out; homes to load or reload (P2).
     fn sync_profiles(&mut self, now: Instant) {
         for r in self.profile_worker.poll() {
+            // A switch rewrites the login data file: it is not a replacement by another program.
+            if let profile::Reply::Switched { service, .. } = &r {
+                self.login_watch.rebase(*service);
+            }
             self.profiles.reply(r);
+        }
+        // The login was replaced (re-login done, or another program wrote the file): list the
+        // profiles again and switch back to the remembered one before the home loads again.
+        let mut again = self.model.take_reprofile();
+        for s in self.login_watch.poll() {
+            // The re-login screen has its own check (`relogin_screen`).
+            if self.model.relogin.as_ref().is_some_and(|r| r.service == s) {
+                self.login_watch.rebase(s);
+            } else if !again.contains(&s) {
+                self.model.log(now, format!("login file replaced service={}", s.name()));
+                again.push(s);
+            }
+        }
+        for s in again {
+            self.login_watch.rebase(s);
+            if self.profiles.recheck(s) {
+                self.model.profile_wait(s);
+            }
         }
         self.profiles.tick(now);
         for r in self.profiles.reqs.drain(..) {
             self.profile_worker.run(r);
         }
         for s in std::mem::take(&mut self.profiles.ready) {
+            self.model.profile_settled(s);
             self.model.load_service(s, now);
         }
         for s in std::mem::take(&mut self.profiles.changed) {
+            self.model.profile_settled(s);
             self.model.profile_changed(s, now);
         }
         for l in std::mem::take(&mut self.profiles.logs) {
@@ -7932,6 +8145,7 @@ impl App {
         let row_h = h.row_h;
         let mut titles = Vec::new();
         let mut bars = Vec::new();
+        let mut expired_bars = Vec::new();
         let mut focus_ring = None;
         let mut row_tops = Vec::new();
         // A card opens only for the mouse on the home rows of this page (REQ-UX-004), not while
@@ -8043,12 +8257,33 @@ impl App {
                     if rb.clicked() {
                         remove = Some(service);
                     }
-                    let note_x = rb.rect.right() + 16.0;
-                    // Expired with a cache (REQ-MSV-040): the notice and the cache fetch time.
-                    if let Some(Expired { fetched: Some(t) }) = h.sections[si].expired {
-                        let note = format!("登入已失效　目錄取得時間 {}　按 Enter 或 L 重新登入", catalog_cache::local_text(t));
-                        p.text(Pos2::new(note_x, y + SECTION_H / 2.0), Align2::LEFT_CENTER, note, FontId::proportional(FONT_SECTION_NOTE), DIM);
+                }
+                Line::Expired(si) => {
+                    // The "登入已失效" bar (REQ-MSV-040, UX-RELOGIN-VISIBLE): plain grey, the
+                    // plain service name only, with the button at its right end.
+                    let sec = &h.sections[si];
+                    let bar = Rect::from_min_size(Pos2::new(area.left() + edge, y + 4.0), Vec2::new((area.width() - 2.0 * edge).max(EXPIRED_BUTTON.x + 2.0 * EXPIRED_PAD), EXPIRED_BAR_BOX_H));
+                    p.rect_filled(bar, EXPIRED_RADIUS, EXPIRED_BG);
+                    p.rect_stroke(bar, EXPIRED_RADIUS, Stroke::new(1.0, EXPIRED_EDGE), StrokeKind::Inside);
+                    let cy = bar.center().y;
+                    let t = p.text(Pos2::new(bar.left() + EXPIRED_PAD, cy), Align2::LEFT_CENTER, "登入已失效", FontId::proportional(FONT_EXPIRED_TITLE), Color32::WHITE);
+                    let note = match sec.expired {
+                        Some(Expired { fetched: Some(t) }) => format!("目錄取得時間 {}", catalog_cache::local_text(t)),
+                        _ if self.model.rows_of(sec.service).is_empty() => format!("請重新登入 {}", sec.service.label()),
+                        _ => String::new(),
+                    };
+                    if !note.is_empty() {
+                        p.text(Pos2::new(t.right() + 16.0, cy), Align2::LEFT_CENTER, note, FontId::proportional(FONT_EXPIRED_NOTE), DIM);
                     }
+                    let b = Rect::from_min_size(Pos2::new(bar.right() - EXPIRED_PAD - EXPIRED_BUTTON.x, cy - EXPIRED_BUTTON.y / 2.0), EXPIRED_BUTTON);
+                    if ui.put(b, egui::Button::new(egui::RichText::new("重新登入（L）").size(FONT_RELOGIN_BUTTON))).clicked() {
+                        relogin = Some(sec.service);
+                    }
+                    // The keyboard focus on the button (Up from the first row of the section).
+                    if h.head.bar == Some(sec.service) && h.head.focus.is_none() {
+                        p.rect_stroke(b.expand(2.0), RADIUS_TRANSIT_BUTTON, Stroke::new(crate::theme::home::FOCUS_W, ACCENT), StrokeKind::Outside);
+                    }
+                    expired_bars.push(format!("{}@{:.0},{:.0},{:.0},{:.0},btn={:.0},{:.0},{:.0},{:.0}", sec.service.name(), bar.left(), bar.top(), bar.width(), bar.height(), b.left(), b.top(), b.width(), b.height()));
                 }
                 Line::Tabs(si) => {
                     let service = h.sections[si].service;
@@ -8071,15 +8306,6 @@ impl App {
                         p.text(Pos2::new(area.left() + edge, y + 20.0), Align2::LEFT_CENTER, msg, FontId::proportional(FONT_SECTION_STATUS), DIM);
                     };
                     let sec = &h.sections[si];
-                    if sec.expired.is_some() {
-                        // Expired without a cache: the login prompt and the button only.
-                        line(&format!("請重新登入 {}", sec.service.label()));
-                        let b = Rect::from_min_size(Pos2::new(area.left() + edge, y + 44.0), RELOGIN_BUTTON);
-                        if ui.put(b, egui::Button::new(egui::RichText::new("重新登入（L）").size(FONT_RELOGIN_BUTTON))).clicked() {
-                            relogin = Some(sec.service);
-                        }
-                        continue;
-                    }
                     match &sec.load {
                         Load::Loading => line("載入中…"),
                         Load::Failed(m) => {
@@ -8253,6 +8479,9 @@ impl App {
             );
             self.layout("home", line);
             let c = |c: Color32| rgba(c);
+            if !expired_bars.is_empty() {
+                self.layout("expired", format!("[ui] layout expired bars={} bg={} edge={}", expired_bars.join(";"), c(EXPIRED_BG), c(EXPIRED_EDGE)));
+            }
             self.layout("progress", format!("[ui] layout progress track={} watched={} bars={}", c(crate::theme::home::TRACK), c(crate::theme::home::WATCHED), if bars.is_empty() { "-".to_string() } else { bars.join(",") }));
             let f = focus_ring.map_or("-".to_string(), |r| format!("{:.0},{:.0},{:.0},{:.0} ring={:.0}:{} radius={:.0}", r.left(), r.top(), r.width(), r.height(), crate::theme::home::FOCUS_W, c(crate::theme::home::FOCUS), band.radius_card));
             self.layout("focus-tile", format!("[ui] layout focus tile={f}"));
@@ -9121,6 +9350,7 @@ mod tests {
             .collect();
         let carry = Carry { audio: Some(AudioPick { lang: "ko".into(), kind: AudioKind::Regular }), subs: SubPick::Off };
         let t = carry_audio(&mut a, carry);
+        use crate::disney_play::audio_default_line;
         assert_eq!(audio_default_line("profile", Some(&t), &a), "[disney] audio default lang=ko source=next");
         let mut a2 = a.clone();
         let t = carry_audio(&mut a2, Carry { audio: Some(AudioPick { lang: "fr".into(), kind: AudioKind::Regular }), subs: SubPick::Off });
@@ -9292,6 +9522,7 @@ mod tests {
             hwheel_at: (PageKind::Home, 0),
             auth: Auths::new(),
             watch: None,
+            login_watch: profile::LoginWatch::default(),
             set: ServiceSet::load(&[ServiceId::Netflix], std::env::temp_dir().join("browse-start-app-none/services.json")),
             flow: Flow::default(),
             hover: None,
@@ -9475,6 +9706,61 @@ mod tests {
         assert!(app.model.details.as_ref().unwrap().row_focus() && !app.model.details.as_ref().unwrap().list_focus);
         key_pass(&mut app, Key::Escape);
         assert_eq!(app.model.page(), PageKind::Home);
+    }
+
+    /// Run `sync_profiles` until `done` holds (the profile worker answers on its threads).
+    fn sync_until(app: &mut App, what: &str, done: impl Fn(&App) -> bool) {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !done(app) {
+            assert!(Instant::now() < end, "{what}: {:?}", app.model.logs);
+            app.sync_profiles(Instant::now());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// DEF-DSN-NOPLAYBACK 3: after a re-login the app runs the profile flow again, and the picked
+    /// title waits for it; a login data file replaced by another program does the same, and the
+    /// window's own write does not.
+    #[test]
+    fn relogin_and_replaced_login_run_the_profile_flow() {
+        let nf = ServiceId::Netflix;
+        let (mut app, _tx) = start_app();
+        let dir = std::env::temp_dir().join(format!("omniplay-reprofile-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        app.profiles = Profiles::new(&[nf], dir.join("services.json"));
+        sync_until(&mut app, "first menu", |a| a.profiles.menu.is_some());
+        app.profiles.key(profile::MenuKey::Enter);
+        sync_until(&mut app, "chosen", |a| a.profiles.current(nf).is_some() && a.profiles.menu.is_none());
+        let chosen = app.profiles.current(nf);
+        let logged = |app: &App, l: &str| app.model.logs.iter().filter(|x| x.contains(l)).count();
+
+        // M5: the re-login succeeded.
+        app.model.reprofile.push(nf);
+        app.sync_profiles(Instant::now());
+        assert!(app.model.profile_wait.contains(&nf), "the picked title waits");
+        assert_eq!(logged(&app, "relogin: recheck"), 1);
+        sync_until(&mut app, "flow over", |a| a.model.profile_wait.is_empty());
+        assert_eq!(app.profiles.current(nf), chosen, "switched back to the remembered profile");
+        assert_eq!(logged(&app, "remembered #"), 1, "the remembered profile was used");
+
+        // Another program replaced the login data file.
+        let file = dir.join("login.json");
+        std::fs::write(&file, "fake-login-data").unwrap();
+        assert!(file.exists());
+        app.login_watch = profile::LoginWatch::new([(nf, file.clone())]);
+        app.sync_profiles(Instant::now());
+        assert_eq!(logged(&app, "login file replaced"), 0);
+        let t = browse_relogin::mtime(&file).unwrap() + Duration::from_secs(10);
+        std::fs::OpenOptions::new().write(true).open(&file).unwrap().set_modified(t).unwrap();
+        app.sync_profiles(Instant::now());
+        assert_eq!(logged(&app, "login file replaced service=netflix"), 1);
+        assert_eq!(logged(&app, "relogin: recheck"), 2);
+        sync_until(&mut app, "flow over again", |a| a.model.profile_wait.is_empty());
+        // The same file again: no second flow.
+        app.sync_profiles(Instant::now());
+        assert_eq!(logged(&app, "login file replaced"), 1);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// `Q` on the re-login screen asks the window to close (Netflix and Disney+).
@@ -13589,9 +13875,13 @@ mod tests {
         assert_eq!(m.relogin, None);
         assert!(matches!(m.card_meta.get(&k), Some(Meta::Failed)));
         assert!(m.logs.iter().any(|l| l.contains("card details login expired")));
+        // The section is expired now (UX-RELOGIN-VISIBLE): a click on its title opens the
+        // screen at once, with the title to play after the login.
+        assert!(m.expired(ServiceId::Netflix).is_some());
         m.click_home(row, col, now);
         settle_auth(&mut m, &srcs, &auth, now);
-        assert_eq!(m.relogin.as_ref().map(|r| r.from), Some(ReloginFrom::Details));
+        let r = m.relogin.as_ref().unwrap();
+        assert_eq!((r.from, r.title.as_ref().map(|t| t.id.clone())), (ReloginFrom::Home, Some(t.id.clone())));
     }
 
     /// REQ-MSV-040: a cache not older than 7 days: the section lists the cached titles and is
@@ -13674,8 +13964,15 @@ mod tests {
         // The login data was updated: the reload ends the expiry.
         lift.store(true, Ordering::SeqCst);
         m.relogin_check("mtime", now);
+        // DEF-DSN-NOPLAYBACK: the app runs the profile flow again (it set `profile_wait`).
+        m.profile_wait(ServiceId::Disney);
         settle_auth(&mut m, &srcs, &auth, now);
         assert!(!d.on.load(Ordering::SeqCst));
+        assert_eq!(m.take_reprofile(), [ServiceId::Disney], "a successful re-login asks for the profile flow");
+        assert!(m.take_reprofile().is_empty());
+        assert!(m.play.is_none() && m.play_when_ready.is_some(), "the picked title waits for the profile flow");
+        m.profile_settled(ServiceId::Disney);
+        m.play_if_waiting(now);
         assert_eq!(m.relogin, None);
         assert_eq!(m.expired(ServiceId::Disney), None);
         assert!(m.home.rows[m.rows_of(ServiceId::Disney)].iter().all(|r| r.row.context != catalog_cache::CONTEXT));
@@ -14554,5 +14851,170 @@ mod tests {
         scroll_pass(&mut app, vec![esc], Instant::now());
         assert!(!app.starting_screen() && app.model.details.is_none() && app.model.page() == PageKind::Home);
         assert!(app.model.logs.iter().any(|l| l.contains(&format!("play direct cancel id={}", item.id))));
+    }
+    // ---- UX-RELOGIN-VISIBLE: the "登入已失效" bar ----
+
+    fn deliver(m: &mut Model, job: Job, reply: Reply, now: Instant) {
+        let pgen = m.generation(Model::gen_key(&job));
+        m.apply(Done { job, pgen, reply }, now);
+    }
+
+    fn expired_lines(m: &Model, s: ServiceId) -> usize {
+        m.logs.iter().filter(|l| l.contains(&format!("login expired service={} part=", s.name()))).count()
+    }
+
+    fn svc_ids(m: &Model, s: ServiceId) -> Vec<Vec<String>> {
+        m.home.rows[m.rows_of(s)].iter().map(|r| r.row.items.iter().map(|t| t.id.clone()).collect()).collect()
+    }
+
+    /// REQ-MSV-040 (2), AC 2: a request of a kind that opened nothing before (card details, card
+    /// current episode, row, my list) says "not logged in": the section goes to the expired state
+    /// (no cache time), no screen, no request, the titles stay, one log line for the service.
+    #[test]
+    fn any_request_not_logged_in_marks_the_section() {
+        let ds = ServiceId::Disney;
+        let nli = || CatalogError::NotLoggedIn("disney");
+        for part in ["card", "current", "row", "list"] {
+            let (srcs, auth) = relogin_once(ds, &[]);
+            let (mut m, now) = ready_both(&srcs, &auth);
+            assert_eq!((m.expired(ds), m.expired(ServiceId::Netflix)), (None, None), "{part}");
+            let before = svc_ids(&m, ds);
+            let item = m.home.rows[m.rows_of(ds).start].row.items[0].clone();
+            m.logs.clear();
+            let ok = |m: &mut Model, tag: &str| {
+                assert_eq!(m.expired(ds), Some(Expired { fetched: None }), "{tag}");
+                assert_eq!(m.expired(ServiceId::Netflix), None, "{tag}");
+                assert!(m.relogin.is_none() && m.out.is_empty(), "{tag}: no screen, no request: {:?}", m.out);
+                assert_eq!(svc_ids(m, ds), before, "{tag}: the titles stay");
+                assert_eq!(expired_lines(m, ds), 1, "{tag}: {:?}", m.logs);
+            };
+            match part {
+                "card" => deliver(&mut m, Job::CardDetails(key(ds, &item.id)), Reply::Card(Err(nli())), now),
+                "current" => deliver(&mut m, Job::Current { service: ds, ids: vec![item.id.clone()] }, Reply::Current(Err(nli())), now),
+                "row" => {
+                    let row = m.home.rows[m.rows_of(ds).start].row.clone();
+                    deliver(&mut m, Job::Row { service: ds, index: 0, row, from: 0 }, Reply::Row(Err(nli())), now);
+                    assert!(m.home.rows[m.rows_of(ds).start..m.rows_of(ds).end].iter().all(|r| !r.failed), "the row is not marked failed");
+                }
+                _ => deliver(&mut m, Job::List { service: ds, item: item.clone(), add: true }, Reply::List(Err(nli())), now),
+            }
+            ok(&mut m, part);
+            // A later request that says it again: no new line (REQ-MSV-040 (6)).
+            deliver(&mut m, Job::CardDetails(key(ds, "other")), Reply::Card(Err(nli())), now);
+            ok(&mut m, part);
+        }
+    }
+
+    /// A "not logged in" of the other kinds (network, other errors) does not change the state.
+    #[test]
+    fn other_errors_do_not_expire() {
+        let ds = ServiceId::Disney;
+        let (srcs, auth) = relogin_once(ds, &[]);
+        let (mut m, now) = ready_both(&srcs, &auth);
+        let item = m.home.rows[m.rows_of(ds).start].row.items[0].clone();
+        deliver(&mut m, Job::CardDetails(key(ds, &item.id)), Reply::Card(Err(CatalogError::Network)), now);
+        assert_eq!((m.expired(ds), m.lost.len()), (None, 0));
+    }
+
+    /// The layout: an expired section has the bar under its title, with and without rows, with
+    /// no status line; a section that is not expired has none.
+    #[test]
+    fn expired_bar_in_the_layout() {
+        let ds = ServiceId::Disney;
+        let (srcs, auth) = relogin_once(ds, &[]);
+        let (mut m, now) = ready_both(&srcs, &auth);
+        let lines = |m: &Model| home_layout(m).into_iter().collect::<Vec<_>>();
+        assert!(!lines(&m).iter().any(|(l, _)| matches!(l, Line::Expired(_))));
+        let before = lines(&m);
+        let item = m.home.rows[m.rows_of(ds).start].row.items[0].clone();
+        deliver(&mut m, Job::CardDetails(key(ds, &item.id)), Reply::Card(Err(CatalogError::NotLoggedIn("disney"))), now);
+        let after = lines(&m);
+        let si = m.home.sections.iter().position(|s| s.service == ds).unwrap();
+        let at = after.iter().position(|(l, _)| *l == Line::Expired(si)).expect("the bar");
+        assert_eq!(after[at - 1].0, Line::Title(si));
+        assert!(matches!(after[at + 1].0, Line::Row(_)));
+        assert_eq!(after[at + 1].1 - after[at].1, EXPIRED_BAR_H);
+        assert_eq!(after.len(), before.len() + 1);
+        // No rows (start, no cache): the bar, and no status line.
+        let dir = m5_dir("barnorows");
+        let (srcs, _d, auth) = m5_setup(&dir, Arc::new(AtomicBool::new(false)));
+        let mut m = Model::new(&[ServiceId::Netflix, ServiceId::Disney], now);
+        settle_auth(&mut m, &srcs, &auth, now);
+        let si = m.home.sections.iter().position(|s| s.service == ds).unwrap();
+        let l: Vec<Line> = lines(&m).into_iter().map(|(l, _)| l).collect();
+        let at = l.iter().position(|x| *x == Line::Expired(si)).expect("the bar");
+        assert_eq!(l[at - 1], Line::Title(si));
+        assert!(!l.contains(&Line::Status(si)));
+    }
+
+    /// REQ-MSV-040 (b), AC 3: Up from the first row of the expired section puts the focus on its
+    /// button; Enter opens the re-login screen of the service, without a title. Down goes back
+    /// to the row. Up on the first row of a section that is not expired does not stop there.
+    #[test]
+    fn keyboard_reaches_the_bar_button() {
+        let ds = ServiceId::Disney;
+        let (srcs, auth) = relogin_once(ds, &[]);
+        let (mut m, now) = ready_both(&srcs, &auth);
+        let first = m.rows_of(ds).start;
+        m.home.focus = first;
+        assert!(!m.head_key(Dir::Up, now) || m.home.head.bar.is_none(), "not expired: no stop on a bar");
+        m.home.head.focus = None;
+        m.home.focus = first;
+        let item = m.home.rows[first].row.items[0].clone();
+        deliver(&mut m, Job::CardDetails(key(ds, &item.id)), Reply::Card(Err(CatalogError::NotLoggedIn("disney"))), now);
+        assert!(m.head_key(Dir::Up, now));
+        assert_eq!((m.home.head.bar, m.home.focus), (Some(ds), first));
+        // Down: back on the row.
+        assert!(m.head_key(Dir::Down, now));
+        assert_eq!((m.home.head.bar, m.home.focus), (None, first));
+        assert!(m.head_key(Dir::Up, now));
+        m.enter(now);
+        assert_eq!(m.relogin.as_ref().map(|r| (r.service, r.title.is_none(), r.from)), Some((ds, true, ReloginFrom::Home)));
+        assert_eq!(m.home.head.bar, None);
+        assert!(m.logs.iter().any(|l| l.contains("relogin open service=disney id=- from=Home")));
+    }
+
+    /// REQ-MSV-043 (i): from the bar, the re-login with a good login: the bar goes, no play starts.
+    #[test]
+    fn relogin_from_the_bar_clears_it() {
+        let ds = ServiceId::Disney;
+        let dir = m5_dir("barflow");
+        let lift = Arc::new(AtomicBool::new(true));
+        let (srcs, d, auth) = m5_setup(&dir, lift);
+        // The login is good at the start, expires later.
+        d.on.store(false, Ordering::SeqCst);
+        let now = Instant::now();
+        let mut m = Model::new(&[ServiceId::Netflix, ds], now);
+        settle_auth(&mut m, &srcs, &auth, now);
+        assert_eq!(m.expired(ds), None);
+        let item = m.home.rows[m.rows_of(ds).start].row.items[0].clone();
+        deliver(&mut m, Job::CardDetails(key(ds, &item.id)), Reply::Card(Err(CatalogError::NotLoggedIn("disney"))), now);
+        assert!(m.expired(ds).is_some());
+        d.on.store(true, Ordering::SeqCst);
+        m.open_relogin(ds, None, now);
+        m.relogin_check("button", now);
+        settle_auth(&mut m, &srcs, &auth, now);
+        assert_eq!(m.expired(ds), None);
+        assert!(m.relogin.is_none() && m.play.is_none() && m.lost.is_empty());
+        assert_eq!(m.page(), PageKind::Home);
+        assert!(m.logs.iter().any(|l| l.contains("relogin ok service=disney")));
+        // A request that says "not logged in" later: the line again.
+        m.logs.clear();
+        deliver(&mut m, Job::CardDetails(key(ds, "again")), Reply::Card(Err(CatalogError::NotLoggedIn("disney"))), now);
+        assert_eq!(expired_lines(&m, ds), 1);
+    }
+
+    /// REQ-MSV-040 (5), (j): no timer, no request for the state: the expired state comes from a
+    /// reply only.
+    #[test]
+    fn expired_state_asks_for_nothing() {
+        let ds = ServiceId::Disney;
+        let (srcs, auth) = relogin_once(ds, &[]);
+        let (mut m, now) = ready_both(&srcs, &auth);
+        let item = m.home.rows[m.rows_of(ds).start].row.items[0].clone();
+        deliver(&mut m, Job::CardDetails(key(ds, &item.id)), Reply::Card(Err(CatalogError::NotLoggedIn("disney"))), now);
+        m.out.clear();
+        m.apply(Done { job: Job::CardDetails(key(ds, "x")), pgen: 0, reply: Reply::Card(Err(CatalogError::Network)) }, now + Duration::from_secs(3600));
+        assert!(m.out.is_empty());
     }
 }

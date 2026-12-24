@@ -47,7 +47,7 @@
 
 use crate::browse::{Dir, Job, Load, Model, PageKind, RowState, LIST_CONTEXT};
 use crate::browse_nav::Tab;
-use crate::catalog::{Billboard, Kind, Row, RowId, TitleRef};
+use crate::catalog::{Billboard, CatalogError, Kind, Row, RowId, TitleRef};
 use crate::service::{NavPage, Res, ServiceId, TitleKey};
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -253,6 +253,9 @@ pub struct Head {
     pub grids: BTreeMap<ServiceId, crate::browse_grid::Grid>,
     /// None: the focus is on the rows.
     pub focus: Option<Focus>,
+    /// The keyboard focus is on the "重新登入" button of the bar of this expired section, just
+    /// above its first row (Up from that row; Enter opens the re-login screen, UX-RELOGIN-VISIBLE).
+    pub bar: Option<ServiceId>,
     /// "播放" of the billboard or the card: play this title once its details (loaded without
     /// the page, `DetailsState::direct`) have what a play needs. The `&str` is the entry for the
     /// log (`billboard` or `card`).
@@ -348,6 +351,37 @@ impl Model {
         }
         if self.page() != PageKind::Home {
             return false;
+        }
+        // The bar of an expired section (UX-RELOGIN-VISIBLE): Up from the first row of the
+        // section goes to its button; from the button Down goes back, Up goes on above.
+        if let Some(s) = self.home.head.bar {
+            match dir {
+                Dir::Down => {
+                    self.home.head.bar = None;
+                    self.ensure_visible();
+                    self.log(now, format!("focus bar-relogin={} off", s.name()));
+                    return true;
+                }
+                Dir::Left | Dir::Right => return true,
+                Dir::Up => {
+                    self.home.head.bar = None;
+                    return false;
+                }
+            }
+        }
+        if dir == Dir::Up
+            && self.home.head.focus.is_none()
+            && let Some(rs) = self.home.rows.get(self.home.focus)
+            && self.expired_section(rs.service)
+            && self.rows_of(rs.service).start == self.home.focus
+        {
+            let s = rs.service;
+            self.home.head.bar = Some(s);
+            if let Some(&(_, y)) = crate::browse::home_layout(self).iter().find(|(l, _)| matches!(l, crate::browse::Line::Title(i) if self.home.sections[*i].service == s)) {
+                self.scroll_to(y);
+            }
+            self.log(now, format!("focus bar-relogin={}", s.name()));
+            return true;
         }
         let buttons = self.home.head.buttons();
         let bb = !buttons.is_empty();
@@ -1013,7 +1047,13 @@ impl Model {
             }
             Err(e) => {
                 self.log(now, format!("error list id={} add={add} ms={ms} ({e})", item.id));
-                self.notice = Some((format!("我的清單沒有更新：{e}"), now));
+                // A login that expired: the bar says it (REQ-MSV-040 (2)); no English text.
+                if matches!(e, CatalogError::NotLoggedIn(_)) {
+                    self.mark_expired(service, "list", now);
+                    self.notice = Some(("我的清單沒有更新：登入已失效".to_string(), now));
+                } else {
+                    self.notice = Some((format!("我的清單沒有更新：{e}"), now));
+                }
             }
         }
     }

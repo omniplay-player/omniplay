@@ -3248,3 +3248,84 @@ win-lead #463（05:36～05:37，home，main 055ec553）：1 次 license 請求�
    - 結果是「有 `code`」時，DEF-DSN-PASSWORD-LOGIN 改成瀏覽器輔助登入，派 swe。結果是「沒有」時，`--from-browser` 是唯一的登入方法。
 4. **不送 `POST /device/authorize`。** 網頁版本身不用裝置碼。瀏覽器輔助登入可行時，不需要它。之後要做時，另行決定。
 5. `docs/usage.md` 的「密碼登入修好前」由 pm 併進 DEF-DSN-PASSWORD-LOGIN 改寫：密碼登入不會修好，改用 `--from-browser`。
+
+**決定 183：同一頁有 2 個服務時，用服務切換，不上下堆疊（2026-12-24，`docs/qa/UX-NAV-DSN-GRID.md`）**
+
+qa 實測：「電影」頁上方是 Netflix 的區段，Disney+ 的格狀頁在最下面。Netflix 往下捲會一直載入更多排（最多約 48 排），格狀頁一直被往下推，真的帳號上點不到 Disney+ 的分頁。這不是格狀頁本身的問題，是多服務頁面上下堆疊的版面問題。凡是排在會無限載入的區段後面的服務，都到不了。
+
+1. **不符合 REQ-UX-090 的用意。** 格狀頁要能操作，現在的版面做不到。
+2. **做法：** 頂端列的頁面（節目、電影，及其他同時有 2 個服務區段的頁面）有 2 個以上服務時，頁首加服務切換。
+   - 一次只顯示 1 個服務的內容。服務名稱只用純文字，當作來源標示，不用標誌與品牌配色。
+   - 預設是首頁服務順序的第 1 個。本次執行中記住每頁最後選的服務。
+   - 切換時保留已載入的內容與捲動位置，切回來不重送請求（和決定 179 的分頁相同）。
+   - 只有 1 個服務時不顯示切換。
+3. **一起修：** 格狀頁切換分頁後，焦點移到這個分頁的第 1 張卡片（設計文件第 3 節已寫，程式沒做）。
+4. **任務：** 新任務 UX-NAV-SVC-SWITCH，派 design-N。sa 寫 REQ（含適用哪些頁面），pm 排序，建議 0.20.0。
+5. **UX-NAV-DSN-GRID：** 格狀頁本身的假資料 (1)～(8) 與 Disney+ 的分頁數、第 1 個分頁都 PASS。(10) 剩下的「第 2 個分頁捲到底」與 `after` 的核對，改在 UX-NAV-SVC-SWITCH 合併後由 qa 補測。判定由 pm 決定。
+6. **REQ-UX-090 的游標位置：** 網頁版的游標在回應的 `data.set.cursorPagination.next`，不在 `pagination` 下。網頁版 3 次 `after` 都等於它。sa 拿掉 [不確定]，寫明這個位置。
+
+**決定 182 補充：瀏覽器輔助登入的實測結果（2026-12-24，使用者手動 1 次）**
+
+腳本（`wt/lead-build/dsn-relay-test/`）的結果：主機 `www.disneyplus.com`，路徑 `/identity/login/passkey`，有 `code`（在 query），`state` 相同，參數名稱 `code`、`flow_data`、`state`。
+
+1. 中繼頁轉址後保留 `code` 與 `state`。瀏覽器輔助登入可行（triage 文件 7.2）。
+2. DEF-DSN-PASSWORD-LOGIN 改做瀏覽器輔助登入：
+   - `omniplay login disney` 印出授權網址（自己的 PKCE 與 `state`），使用者在自己的瀏覽器登入，把登入後的網址貼回終端機，輸入不顯示。
+   - 比對 `state`，用 `code` 與 `code_verifier` 向 `login.disney.com/token` 換 token（`grant_type=authorization_code`），之後照 DEF-DSN-IDENTITY-REFRESH 的方式存檔與換新。
+   - 終端機輸入密碼的流程拿掉。`--from-browser` 保留，當作第 2 種方法。
+   - 不印 `code`、token。網址只在記憶體中解析。
+   - UX-RELOGIN-VISIBLE 的重新登入畫面，Disney+ 的第 1 個方法改成這個指令。這一項放在本任務。
+3. 和 DEF-DSN-IDENTITY-REFRESH（#569）改同一段程式碼。#569 合併後才派，派給 home。
+
+**決定 182 補充 2：瀏覽器輔助登入改由 omniplay 經 CDP 開瀏覽器、自己讀結果（2026-12-24，lead 的技術決定。起因是 lead 誤讀使用者的一句話，使用者已說明不是這個意思；做法本身保留）**
+
+取代補充第 2 點「使用者貼回網址」的主流程：
+1. `omniplay login disney` 經 CDP 在瀏覽器開授權網址，使用者只在這個視窗登入。
+   - 有 `--cdp <host:port>` 時，用現有的 Chrome（開發機是 9336，profile `~/.cache/omniplay/nf-web/chrome`）開 1 個新分頁。
+   - 沒有時，啟動系統的 Chrome 或 Chromium，用 omniplay 自己的 profile 目錄與 `--remote-debugging-pipe`。
+2. omniplay 用 CDP 監看這個分頁的導覽，網址變成 `www.disneyplus.com/identity/login/passkey` 且有 `code` 時，在記憶體中取出 `code` 與 `state`，關閉這個分頁，再換 token。
+   - 這個網址的頁面沒有我們的 `code_verifier`，換不到 token，不會用掉 `code`。
+   - 只監看自己開的分頁，不讀 cookie、storage 或其他分頁。
+3. 「讀內容」由 omniplay 程式做，agent 不讀、不印 `code` 或 token（硬界線不變）。log 只印 `[disney] login browser step=<open|code|token> ok=<0|1>`。
+4. 沒有瀏覽器、CDP 連不上或逾時（5 分鐘）時，改成補充第 2 點的貼網址方式。
+5. 這是登入視窗，依 `handoff/CREDENTIALS.md` 的例外開在使用者桌面，不用 `tools/headless.sh`。開發測試只用假的 CDP 端點，不連 Disney+。
+6. （sa 預設，lead 確認）omniplay 自己啟動的瀏覽器，取得 `code` 後連同它的 profile 程序一起結束。用 `--cdp` 連到現有的 Chrome 時，只關自己開的分頁，不結束瀏覽器。
+
+**決定 184：持續自動推進，拆分 lead 的工作（2026-12-24，使用者核准「拆開吧」）**
+
+流程正本：`docs/process/autoflow.md`。重點：
+1. 佇列：`tasks/queue-local.md`、`tasks/queue-home.md`，pm 維護。只有 `ready` 的項目可以派，每個佇列保持 2 個以上。
+2. 派工：本機由 coordinator 依佇列派（AGENTS.md 中 coordinator「不派開發任務」這條改掉）。home 由 win-lead 自己接佇列，可以自己開 swe。
+3. 審查：PR 通知 platform。platform 開審查 tab、處理判定、PASS 就合併。高風險 PR（登入、CDM、license、MSL、加密路徑、nflease、hooks）先請 lead 寫審查重點。
+4. 合併 main 後的重審：platform 用 range-diff 比對，只有非預期差異才開審查 tab。
+5. tab：審查判定送出後立刻關；swe 開 PR 後就關，退回時 `--resume`。
+6. 租約：符合 6.1 節的條件時自己領。工具（TD-AUTOFLOW-TOOLS）完成前仍向 lead 申請，lead 符合條件就直接發。
+7. 交辦：`tasks/inflight.md`（coordinator 維護）。lead 重啟時先讀它、`gh issue list`、`gh pr list`。
+8. lead 保留：技術決策、「需 lead」任務的技術段落、高風險 PR 的審查重點、出版的技術判斷、登入資料、租約例外。
+
+lead 重啟後的步驟（取代對話記憶）：
+1. 讀 `tasks/inflight.md`、`tasks/queue-*.md` 中狀態是「需 lead」的項目。
+2. `gh issue list --label status:review`、`gh pr list`：只處理高風險 PR 的審查重點。
+3. 讀 `wt/lead-build/` 中最新的 `*-req.md`、`*-lead.md`，處理沒有 Reply 的檔。
+
+**決定 185：worktree 的 target 占滿 /home（2026-12-24，/home 剩 19 GB）**
+
+每個 worktree 各有一份 6～8 GB 的 debug target。
+
+1. **不共用 `CARGO_TARGET_DIR`。** 原因：
+   - cargo 對同一個 target 目錄加鎖，2 個 worktree 同時 build 會互相等待，等於少 1 個名額。
+   - 不同分支輪流 build 同一個 target，會反覆重編，也出過拿到舊執行檔的錯（見 lead 的記憶「Build from fixed commit」）。
+   - 編譯快取已經有 sccache，重建的成本不高。
+2. **只有正在工作的 worktree 保留 target：**
+   - 作者開 PR、tab 關掉時，coordinator 刪掉這個 worktree 的 `target/`（worktree 保留）。退回修正時用 `--resume` 開回，重新 build。
+   - home 修的 PR（本機 worktree 不再 build）同樣刪掉。
+   - platform 合併並清 worktree 時照舊整個刪掉。`platform-merge` 保留。
+3. **縮小 debug target：** TD-DEV-PROFILE-SIZE。`Cargo.toml` 加 `[profile.dev] debug = "line-tables-only"` 與 `[profile.dev.package."*"] debug = false`。backtrace 仍有行號。預估每份 target 小一半以上，PR 內文附改前改後的 `du -sh target`。
+4. 刪 target 只用絕對路徑或 `"${W:?}"/target`，不刪 `target` 以外的東西。
+
+**決定 186：合併節流與以前提分支開工（2026-12-24）**
+
+寫進 `docs/process/autoflow.md` 第 4.2、4.3 節：
+1. 只改 tools、docs、tasks、handoff 的 PR 不跑 cargo 與 regress，只跑 Python 測試與 CI。
+2. regress 用決定 79 的門檻，不長時間等低負載。0.x 修正先合併。
+3. 前提 PR 已 review PASS 時，後續任務可以用前提的分支為基底開工。前提沒 PASS 時，改的檔案不同就從 main 開工。

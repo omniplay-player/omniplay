@@ -134,6 +134,9 @@ pub enum PlayError {
     Unavailable,
     /// The title page has no playback action (triage DEF-DSN-DEEPLINK 7.4).
     NoPlayback,
+    /// The profile of the login data differs from the profile the browse window chose
+    /// (DEF-DSN-NOPLAYBACK): another program replaced the login. No request is sent.
+    ProfileChanged,
 }
 
 impl fmt::Display for PlayError {
@@ -146,6 +149,7 @@ impl fmt::Display for PlayError {
             PlayError::NotEntitled => "目前的方案不能播放這部片。",
             PlayError::Unavailable => "服務暫時無法使用，已停止播放。請稍後再重新播放。",
             PlayError::NoPlayback => "這個片名沒有播放動作。",
+            PlayError::ProfileChanged => "設定檔已改變，請重新選擇設定檔。",
         })
     }
 }
@@ -501,6 +505,57 @@ pub struct Account {
     app_id: String,
     /// The progress `subscriptionId`: asked once per program (`subscription_id`).
     subscription: std::sync::OnceLock<Option<String>>,
+    /// The profile the browse window chose (DEF-DSN-NOPLAYBACK). Not set: no check.
+    browse: std::sync::OnceLock<Arc<BrowseProfile>>,
+}
+
+/// The profile the browse window chose for the account, kept by the browse window's catalog
+/// (`set_list`, `set_current`) and read before a playback (`Account::playback`): when the
+/// profile of the login data is another one (the login was replaced by another program), the
+/// playback stops before `getPage`. Logs name a profile as `#n` only (no id).
+#[derive(Default)]
+pub struct BrowseProfile {
+    state: Mutex<BrowseState>,
+}
+
+#[derive(Default)]
+struct BrowseState {
+    ids: Vec<String>,
+    current: Option<String>,
+}
+
+impl BrowseProfile {
+    fn lock(&self) -> std::sync::MutexGuard<'_, BrowseState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The profile ids in the order of the list (for the `#n` of the log).
+    pub fn set_list(&self, ids: Vec<String>) {
+        self.lock().ids = ids;
+    }
+
+    /// The profile the browse window switched to.
+    pub fn set_current(&self, id: &str) {
+        self.lock().current = Some(id.to_string());
+    }
+
+    /// The log line when the profile of the token (`token`) is not the chosen one, else None.
+    /// No profile chosen, or the answer has no profile: no check.
+    fn mismatch(&self, token: Option<&str>) -> Option<String> {
+        let st = self.lock();
+        let (cur, tok) = (st.current.as_deref()?, token?);
+        if cur == tok {
+            return None;
+        }
+        let no = |id: &str| st.ids.iter().position(|p| p == id).map_or("#?".to_string(), |i| format!("#{}", i + 1));
+        Some(format!("[disney] play profile token={} browse={}", no(tok), no(cur)))
+    }
+}
+
+/// The log line of a title page without a playback action: the action types only
+/// (`disney_catalog::action_types`), no id.
+fn no_playback_line(page: &Value) -> String {
+    format!("[disney] getPage no playback action types={}", crate::disney_catalog::action_types(page))
 }
 
 /// What `getDeeplink` (and `getPage`) give for the progress reports of one playback (triage
@@ -590,7 +645,12 @@ impl Account {
     }
 
     pub fn from_parts(net: Arc<dyn Net>, web: WebClient, auth: Endpoints, play: PlayEndpoints, path: &Path, now: fn() -> u64) -> Account {
-        Account { net, web, auth, play, path: path.to_path_buf(), now, token_lock: Mutex::new(()), app_id: UNKNOWN_DEVICE.into(), subscription: std::sync::OnceLock::new() }
+        Account { net, web, auth, play, path: path.to_path_buf(), now, token_lock: Mutex::new(()), app_id: UNKNOWN_DEVICE.into(), subscription: std::sync::OnceLock::new(), browse: std::sync::OnceLock::new() }
+    }
+
+    /// Tell the account the profile the browse window chose (once; a later call is ignored).
+    pub fn set_browse_profile(&self, b: Arc<BrowseProfile>) {
+        let _ = self.browse.set(b);
     }
 
     /// Run `f` on a `disney_auth::Session` of the login data file.
@@ -686,7 +746,10 @@ impl Account {
         let find = |kind: &str, key: &str| {
             actions.iter().filter(|a| a.get("type").and_then(Value::as_str) == Some(kind)).find_map(|a| a.get(key).and_then(Value::as_str)).filter(|s| !s.is_empty())
         };
-        let id = find("playback", "deeplinkId").or_else(|| find("playbackDeeplink", "refId")).ok_or(PlayError::NoPlayback)?;
+        let Some(id) = find("playback", "deeplinkId").or_else(|| find("playbackDeeplink", "refId")) else {
+            eprintln!("{}", no_playback_line(v.pointer("/data/page").unwrap_or(&Value::Null)));
+            return Err(PlayError::NoPlayback.into());
+        };
         Ok((id.to_string(), str_at(&v, "/data/page/personalization/pid")))
     }
 
@@ -791,6 +854,11 @@ impl Account {
         let me = self.me()?;
         if !me.ad_free {
             return Err(PlayError::AdPlan.into());
+        }
+        // The login data was replaced by another profile: no `getPage` (DEF-DSN-NOPLAYBACK).
+        if let Some(line) = self.browse.get().and_then(|b| b.mismatch(me.profile_id.as_deref())) {
+            eprintln!("{line}");
+            return Err(PlayError::ProfileChanged.into());
         }
         let target = self.playback_target(t)?;
         eprintln!("{}", kind_line(false));
@@ -1495,7 +1563,8 @@ pub struct Opened {
     pub subs: Vec<(String, bool, String)>,
     pub progress: Arc<Progress>,
     /// Where the default audio language came from (`default_audio`, `profile`, `en` or
-    /// `fallback`); None for a trailer. `browse::start_work` logs it (`audio_line`).
+    /// `fallback`); None for a trailer. `browse::start_work` and the play command
+    /// log it (`audio_default_line`).
     pub audio_source: Option<&'static str>,
 }
 
@@ -1599,6 +1668,14 @@ pub fn default_audio(audio: &mut Vec<crate::nfsource::AudioSource>, profile: Opt
 /// The log line of the default audio (no title, no profile name).
 pub fn audio_line(lang: &str, source: &str) -> String {
     format!("[disney] audio default lang={lang} source={source}")
+}
+
+/// The `[disney] audio default` line (DSN-AUDIO-PREF): the carried language of the episode before
+/// when it matched (`source=next`, REQ-PLAY-063), else the default of `default_audio` (`source`).
+/// `audio`: the tracks after the carry, the first one is what the engine starts with.
+pub fn audio_default_line(source: &str, tracks: Option<&crate::player_next::NextTracks>, audio: &[crate::nfsource::AudioSource]) -> String {
+    let lang = audio.first().map_or("-", |a| a.lang.as_str());
+    audio_line(lang, if tracks.is_some_and(|t| t.audio_match) { "next" } else { source })
 }
 
 #[cfg(test)]
@@ -1946,6 +2023,67 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// The `EntitledGraphMeQuery` answer of a no-ads account whose active profile is `profile`.
+    fn me_with_profile(profile: &str) -> Vec<u8> {
+        json!({"data": {"me": {"account": {"id": "fake-account-1", "activeProfile": {"id": profile}},
+            "activeSession": {"sessionId": "fake-session-1", "entitlements": ["DISNEY_PLUS", "DISNEY_PLUS_NO_ADS"]}}}})
+        .to_string()
+        .into_bytes()
+    }
+
+    /// DEF-DSN-NOPLAYBACK: the log line of a page without a playback action has the action
+    /// types and no id, whatever the actions carry.
+    #[test]
+    fn no_playback_line_has_types_not_ids() {
+        let page = json!({"id": "FAKEPAGE-91", "actions": [
+            {"type": "trailer", "resourceId": "FAKERES-92"},
+            {"type": "modifySaves", "pageId": "FAKEPAGE-93"},
+            {"type": "bad id/1", "deeplinkId": "FAKEDL-94"}]});
+        let line = no_playback_line(&page);
+        assert_eq!(line, "[disney] getPage no playback action types=trailer,modifySaves,badid1");
+        assert_eq!(line.matches("FAKE").count(), 0, "{line}");
+        assert!(no_playback_line(&Value::Null).ends_with("types=-"));
+    }
+
+    /// DEF-DSN-NOPLAYBACK: the profile of the token is not the one the browse window chose:
+    /// `ProfileChanged`, only the account query is sent (no `getPage`), and the log line has
+    /// `#n` numbers only. The same profile, or no chosen profile, plays on.
+    #[test]
+    fn playback_stops_when_token_profile_differs() {
+        let dir = tmp();
+        let list = || vec!["FAKEPRF-A".to_string(), "FAKEPRF-B".to_string(), "FAKEPRF-C".to_string()];
+        let b = Arc::new(BrowseProfile::default());
+        b.set_list(list());
+        b.set_current("FAKEPRF-B");
+        assert_eq!(b.mismatch(Some("FAKEPRF-C")).as_deref(), Some("[disney] play profile token=#3 browse=#2"));
+        assert_eq!(b.mismatch(Some("FAKEPRF-OTHER")).as_deref(), Some("[disney] play profile token=#? browse=#2"));
+        assert_eq!(b.mismatch(Some("FAKEPRF-B")), None);
+        assert_eq!(b.mismatch(None), None);
+
+        let net = Fake::new(vec![("operationName=EntitledGraphMeQuery", 200, me_with_profile("FAKEPRF-C"))]);
+        let acc = account(net.clone(), &dir);
+        acc.set_browse_profile(b.clone());
+        let e = acc.playback_url(&entity(), "sid").unwrap_err();
+        assert_eq!(e.downcast_ref::<PlayError>(), Some(&PlayError::ProfileChanged));
+        assert_eq!(e.to_string(), "設定檔已改變，請重新選擇設定檔。");
+        assert_eq!(net.names(), ["me"]);
+
+        // The same profile: the page is asked (no playback action here: `NoPlayback`).
+        let net = Fake::new(vec![("operationName=EntitledGraphMeQuery", 200, me_with_profile("FAKEPRF-B")), ("/page/", 200, page_with(json!([])))]);
+        let acc = account(net.clone(), &dir);
+        acc.set_browse_profile(b);
+        let e = acc.playback_url(&entity(), "sid").unwrap_err();
+        assert_eq!(e.downcast_ref::<PlayError>(), Some(&PlayError::NoPlayback));
+        assert_eq!(net.names(), ["me", "page"]);
+
+        // No profile chosen by the browse window: no check.
+        let net = Fake::new(vec![("operationName=EntitledGraphMeQuery", 200, me_with_profile("FAKEPRF-C")), ("/page/", 200, page_with(json!([])))]);
+        let e = account(net.clone(), &dir).playback_url(&entity(), "sid").unwrap_err();
+        assert_eq!(e.downcast_ref::<PlayError>(), Some(&PlayError::NoPlayback));
+        assert_eq!(net.names(), ["me", "page"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// DEF-DSN-DEEPLINK 7.5 case 5: a catalog episode id (a bare `deeplinkId`) asks
     /// `getDeeplink` directly with it.
     #[test]
@@ -2018,7 +2156,7 @@ mod tests {
         for v in [None, Some(""), Some("quota"), Some("disney:x"), Some("netflix:quota")] {
             assert_eq!(parse_fake(v), None, "{v:?}");
         }
-        for e in [PlayError::Quota, PlayError::Region, PlayError::Auth, PlayError::AdPlan, PlayError::NoPlayback] {
+        for e in [PlayError::Quota, PlayError::Region, PlayError::Auth, PlayError::AdPlan, PlayError::NoPlayback, PlayError::ProfileChanged] {
             let m = e.to_string();
             assert!(!m.contains("Disney") && !m.contains('+'), "{m}");
         }

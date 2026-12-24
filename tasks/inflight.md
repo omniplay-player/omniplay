@@ -36,7 +36,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-301（`py`） | TD-CI-REGRESS-INDEX-JOB | #654 | #660 | 已合併 main（head d4492a85），待 platform 審查（基準檔第 1 次 CI 驗證） | ddf13a61-3a96-4dd6-acab-d23513cfb3ff |
 | 本機 | （已關） | swe-302（`py`） | TD-MERGE-GROUP | #661 | #663 | 已開 PR（含 merge_group 與 release/v*），待 platform 審查 | a6be726c-e24e-4498-a6a0-60bc8c009c4b |
 | 本機 | （已關） | swe-303（`py`） | TD-ORG-PATHS | #659 | #664 | 已開 PR（8 個檔案改 repo 名稱），待 platform 審查 | f9c8a514-c046-47a7-8bdd-2cab477296e4 |
-| 本機 | （已關） | design-304 | UX-MERGED-HOME | #614 | #665 | 已開 PR，待 platform 審查（MIX_GRACE 規則需 lead 確認；0.21.0） | d5627c4b-73e9-4333-95a5-4e344d1a42f7 |
+| 本機 | （已關） | design-304 | UX-MERGED-HOME | #614 | #665 | 暫緩：基底 #620 未合併、和 main 衝突（browse.rs、browse_nav.rs）；#620 合併後 coordinator --resume 開回合併 main 再送 | d5627c4b-73e9-4333-95a5-4e344d1a42f7 |
 | 本機 | w1A:pXF | design-305 | UX-MERGED-PAGES | #616 | — | 執行中（基底 origin/UX-MERGED-MODE，決定 186；0.21.0；cargo 2/2） | b7911390-0b43-49b2-9eb4-1e3cdd1e48ed |
 | 本機 | （已關） | swe-298（`py`） | TD-CI-REGRESS-NOCDM | #634 | #652 | 已合併 | b3127395-5b8d-48c0-94c7-c87853550284 |
 | 本機 | （已關） | swe-281 | TD-DSN-TOKEN-SELFWRITE | #607 | #610 | 已開 PR，待 platform 審查（高風險：登入資料寫檔） | c8d9c6aa-806a-4038-82b9-933f632e8251 |

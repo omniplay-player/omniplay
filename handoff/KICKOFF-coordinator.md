@@ -51,6 +51,7 @@
 ### 待辦
 
 - （已完成）design-267 已於 2026-12-24 12:20 開回。
+- #620 合併後也開回 design-304（session d5627c4b-73e9-4333-95a5-4e344d1a42f7，worktree `../wt/UX-MERGED-HOME-design-304`）合併 main、解 browse.rs、browse_nav.rs 衝突，更新 PR #665。
 - #620 合併後（platform 通知），用 `--resume` 開回 swe-295（session 37f6d078-2a4f-480f-810f-925431e4ab7b，worktree `../wt/X1-WIN-AUTOUPDATE-swe-295`）在設定畫面加「檢查新版」列，更新 PR #651。LIST #615 等 HOME PASS。
 - #647（PR #650）合併後，用 `--resume` 開回 swe-294（session 918f8324-8477-4a39-94f7-2c03f39d00e5，worktree `../wt/TD-LINUX-PKG-swe-294`）修 PR #648。
 

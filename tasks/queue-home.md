@@ -2,26 +2,28 @@
 
 pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做完 1 項就接下一項，名額 4 個。
 
-| 順序 | TaskID | 角色 | 狀態 | issue | 前提 |
-|---|---|---|---|---|---|
-| 1 | UX-CARD-ART 合併 main | swe | Merged（aeb596fe，PR #556） | #552 | — |
-| 2 | X1-windows-play 試驗 | win-lead | 補測 (1)、(2)：今晚 22:00 後 coordinator 發 30 分鐘票（lead，#534）。(4) 列 v0.19.0 例外，見第 18 列 | #534 | — |
-| 3 | DEF-WIN-SEEK-STALL | swe | 進行中（home swe；修正 13d88c8e，未加密片沒有重現停滯，07:11 起等 win-lead 決定可否用 PlayReady 測試片重現，決定 189 第 8 點交 win-lead 決定） | #575 | — |
-| 4 | TD-WIN-PLAYER-FOLLOWUP | swe | PR #630 審查中（第 1、2、4、5 項）。第 3 項 `switch_audio` 等 #575 合併後另做；PR 有 `Closes #576`，合併後 pm 重新開啟 | #576 | — |
-| 5 | TD-WIN-PLAY-VERIFY | swe | PR #631 審查中 | #529 | — |
-| 7 | X1-WIN-NF-TRACKS | win-lead | Merged（a1d4fde8，PR #595），只有文件，Done。字幕修正見第 13 列 | #594 | — |
-| 8 | X1-WIN-PKG | swe | 移到 `tasks/queue-local.md`（CI 可驗，home 名額已滿，決定 189 第 1 點） | #624 | X1-windows-ui 已合併 |
-| 9 | DEF-WIN-APPEND-QUOTA | swe | blocked: #575 合併（同一段供給程式） | #625 | #575 |
-| 10 | X1-WIN-DSN-FEAS | win-lead | ready（第 2 步，第 1 步 PASS）：明天 17:00 前或今天 22:00 後，使用者自己在 home 的 Edge 登入 Disney+；開始前 win-lead prompt lead 領 Disney+ 租約；照 #627 lead 留言多記 `/v7/playback/{scenario}` 的 DRM 與解析度欄位。#629 合併時 #627 會被關閉，pm 重新開啟 | #627 | #629 合併 |
-| 11 | X1-WIN-AUTOUPDATE | swe | 移到 `tasks/queue-local.md`（lead，本機 cargo，#644） | #644 | — |
-| 12 | X1-WIN-NF-AUDIO | swe | PR #643 審查中（home swe，CI pass）。合併後 win-lead 用租約實機測 REQ-XPL-035 (3) | #640 | — |
-| 13 | X1-WIN-NF-SUBS | swe | blocked：X1-WIN-NF-AUDIO 合併並實機測過清單數量；win-lead 寫內文（REQ-XPL-034 已改，b3628adc） | 待開（win-lead） | X1-WIN-NF-AUDIO |
-| 14 | TD-MERGE-GROUP | swe | Merged（3c7ad86b，本機 swe-302） | #661 | — |
-| 15 | TD-ORG-PATHS | swe | Merged（d8ff05fc，本機 swe-303） | #659 | — |
-| 16 | TD-CI-RELEASE-LINUX | swe | ready（決定 194 補充 2 排回 home；基底 origin/TD-LINUX-PKG（決定 186）；和第 17 列都改 `release.py`，後合併的一方解衝突） | #655 | #648 PASS |
-| 17 | TD-MERGE-QUEUE | swe | ready（決定 194 補充 2 排回 home；#664 已合併、#648 review PASS；基底 origin/TD-LINUX-PKG） | #666 | #664 合併、#648 PASS |
-| 18 | X1-WIN-SLEEP-TEST | win-lead | ready（使用者同意的時段，不在 17:00～22:00；需要 Netflix 租約；用喚醒排程；0.20.0） | #672 | — |
-| 19 | UX-MERGED-LIST | design | blocked：UX-MERGED-HOME（PR #665，本機 design-304 修改中）review PASS 後從 `origin/UX-MERGED-HOME` 開工（同改 `gen-disney.py`，決定 192 第 4 點）。0.21.0，合併等 0.20.0 切線 | #615 | #614 PASS |
+「主要檔案」欄（決定 195，autoflow 第 9 節第 6 點）：本機線與 home 線並行，home 的 ready 不少於 4 項。需要 Linux（CDM、Wayland、PipeWire、Linux 播放、Linux 帳號實測）的任務排本機線，其他排 home 線。同一個檔案不給 2 條線同時改：另一條線在改的檔案，排在後面或從它的分支開工（決定 186）。已結束的列寫 `—`。
+
+| 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
+|---|---|---|---|---|---|---|
+| 1 | UX-CARD-ART 合併 main | swe | — | Merged（aeb596fe，PR #556） | #552 | — |
+| 2 | X1-windows-play 試驗 | win-lead | —（實機） | 補測 (1)、(2)：今晚 22:00 後 coordinator 發 30 分鐘票（lead，#534）。(4) 列 v0.19.0 例外，見第 18 列 | #534 | — |
+| 3 | DEF-WIN-SEEK-STALL | swe | `src/platform/windows/mfbrowse.rs` | 進行中（home swe；修正 13d88c8e，未加密片沒有重現停滯，07:11 起等 win-lead 決定可否用 PlayReady 測試片重現，決定 189 第 8 點交 win-lead 決定） | #575 | — |
+| 4 | TD-WIN-PLAYER-FOLLOWUP | swe | `src/platform/windows/mf*.rs`、`nfsession.rs` | PR #630 審查中（第 1、2、4、5 項）。第 3 項 `switch_audio` 等 #575 合併後另做；PR 有 `Closes #576`，合併後 pm 重新開啟 | #576 | — |
+| 5 | TD-WIN-PLAY-VERIFY | swe | `src/platform/windows/mf*.rs` | PR #631 審查中 | #529 | — |
+| 7 | X1-WIN-NF-TRACKS | win-lead | — | Merged（a1d4fde8，PR #595），只有文件，Done。字幕修正見第 13 列 | #594 | — |
+| 8 | X1-WIN-PKG | swe | — | 移到 `tasks/queue-local.md`（CI 可驗，home 名額已滿，決定 189 第 1 點） | #624 | X1-windows-ui 已合併 |
+| 9 | DEF-WIN-APPEND-QUOTA | swe | `src/platform/windows/mfbrowse.rs` | blocked: #575 合併（同一段供給程式） | #625 | #575 |
+| 10 | X1-WIN-DSN-FEAS | win-lead | —（實機觀察，文件） | ready（第 2 步，第 1 步 PASS）：明天 17:00 前或今天 22:00 後，使用者自己在 home 的 Edge 登入 Disney+；開始前 win-lead prompt lead 領 Disney+ 租約；照 #627 lead 留言多記 `/v7/playback/{scenario}` 的 DRM 與解析度欄位。#629 合併時 #627 會被關閉，pm 重新開啟 | #627 | #629 合併 |
+| 11 | X1-WIN-AUTOUPDATE | swe | — | 移到 `tasks/queue-local.md`（lead，本機 cargo，#644） | #644 | — |
+| 12 | X1-WIN-NF-AUDIO | swe | `src/platform/windows/mf*.rs` | PR #643 審查中（home swe，CI pass）。合併後 win-lead 用租約實機測 REQ-XPL-035 (3) | #640 | — |
+| 13 | X1-WIN-NF-SUBS | swe | `src/msl.rs`（`WINDOWS_PROFILES`） | blocked：X1-WIN-NF-AUDIO 合併並實機測過清單數量；win-lead 寫內文（REQ-XPL-034 已改，b3628adc） | 待開（win-lead） | X1-WIN-NF-AUDIO |
+| 14 | TD-MERGE-GROUP | swe | — | Merged（3c7ad86b，本機 swe-302） | #661 | — |
+| 15 | TD-ORG-PATHS | swe | — | Merged（d8ff05fc，本機 swe-303） | #659 | — |
+| 16 | TD-CI-RELEASE-LINUX | swe | `tools/release.py`、`build.yml` | ready（決定 194 補充 2 排回 home；基底 origin/TD-LINUX-PKG（決定 186）；和第 17 列都改 `release.py`，後合併的一方解衝突） | #655 | #648 PASS |
+| 17 | TD-MERGE-QUEUE | swe | `tools/issue.py`、`tools/release.py` | ready（決定 194 補充 2 排回 home；#664 已合併、#648 review PASS；基底 origin/TD-LINUX-PKG） | #666 | #664 合併、#648 PASS |
+| 18 | X1-WIN-SLEEP-TEST | win-lead | —（實機） | ready（使用者同意的時段，不在 17:00～22:00；需要 Netflix 租約；用喚醒排程；0.20.0） | #672 | — |
+| 19 | UX-MERGED-LIST | design | `src/browse*.rs`、`gen-disney.py` | blocked：UX-MERGED-HOME（PR #665，本機 design-304 修改中）review PASS 後從 `origin/UX-MERGED-HOME` 開工（同改 `gen-disney.py`，決定 192 第 4 點）。0.21.0，合併等 0.20.0 切線 | #615 | #614 PASS |
 | — | X1-WIN-SL3000 | win-lead | 暫停：mfprobe 引擎錯誤 4。win-lead 把目前的結果寫進文件後停止，不再嘗試，等 lead 重新排 | — | — |
 2026-12-24 pm：DEF-DSN-PASSWORD-LOGIN（#602）移到 `tasks/queue-local.md`（lead，home 佇列較滿）。第 9 項 TD-DSN-TOKEN-SELFWRITE 仍等它合併。
 2026-12-24 pm：TD-DSN-TOKEN-SELFWRITE（#607）移到 `tasks/queue-local.md`（lead，基底 origin/main）。

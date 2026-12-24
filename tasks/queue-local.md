@@ -41,7 +41,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 25 | X1-WIN-INSTALL-DOC | py | 進行中（swe-292，py，基底 origin/X1-WIN-PKG，已在 main 133bce37） | #638 | #624 |
 | 26 | X1-WIN-DSN-FEAS（第 1 步） | py | 第 1 步 Merged（c43252d4）。第 2 步在 home 佇列第 10 列 | #627 | — |
 | 27 | X1-WIN-RELEASE-EXE | py | 進行中（swe-291，py，基底 origin/X1-WIN-PKG） | #628 | #624 |
-| 28 | TD-LINUX-PKG | py | ready（基底 `origin/X1-WIN-RELEASE-EXE`，PR #641 已 review PASS，決定 186） | #645 | #641 PASS |
+| 28 | TD-LINUX-PKG | py | 進行中（swe-294，py，基底 origin/main，含 X1-WIN-RELEASE-EXE） | #645 | #641 PASS |
 | 29 | TD-CI-MERGE-FLOW | py | PR #639 和 main 衝突（#590 的 `build_parser()`），退回 swe-289 | #632 | — |
 | 30 | TD-CI-ARCH-BUILD | py | 進行中（swe-290，py，基底 origin/main） | #633 | — |
 | 31 | TD-REREVIEW-WARN | py | 進行中（swe-293，py，基底 origin/main） | #636 | #590 PASS |

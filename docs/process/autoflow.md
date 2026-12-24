@@ -95,7 +95,7 @@ git range-diff <舊 base>..<舊 head> <新 base>..<新 head>
 ## 5. tab 的生命週期
 
 1. 審查 tab：判定送出後立刻關（platform）。
-2. swe、design tab：開 PR 後就關（作者的最後 1 步是 `issue.py pr`，之後由 coordinator 或 win-lead 關）。worktree 保留。
+2. swe、design tab：開 PR 後就關（作者的最後 1 步是 `issue.py pr`，之後由 coordinator 或 win-lead 關）。worktree 保留，coordinator 同時刪掉它的 `target/`（決定 185）。
 3. 退回修正時，用 `--resume` 開回原本的 tab。
 4. 關 tab 一律用 `tools/agent_close.py`。沒有 agent 名稱時，先把 session id 記進 `handoff/closed-agents.md`，再用精確的 tab id 關。
 

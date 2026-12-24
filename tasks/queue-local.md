@@ -14,7 +14,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 7 | TD-DEV-PROFILE-SIZE | swe | Merged（1c5a97db） | #596 | — |
 | 8 | DEF-DSN-EXTXMAP-LIMIT | swe | PR #597 已開，交 platform | #591 | — |
 | 9 | DEF-PLAY-ERRMSG-CAUSE | swe | Merged（b3e1f54f） | #592 | — |
-| 10 | UX-RATING-NF | swe | PR #605 已更新（swe-276 已關 tab），交 platform | #589 | — |
+| 10 | UX-RATING-NF | swe | PR #605，swe-276 開回修 clippy | #589 | — |
 | 11 | UX-REMIND-BILLBOARD | design | PR #611，交 platform。前提 #554 已合併（6393f8d6） | #588 | #554 |
 | 12 | TD-AGENTCLOSE-FAILHEAD | py | PR #600 已開，交 platform | #598 | — |
 | 13 | TD-HOOK-RMDIR | py | Merged（ba084e4b） | #599 | — |
@@ -43,7 +43,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 20 | UX-MERGED-PAGES | design | blocked: #613 review PASS（決定 186 可從其分支開工） | #616 | #613 |
 | 21 | TD-TEST-TWTERMS-SPEED | swe | Merged（d68b28c7） | #617 | — |
 | 22 | UX-SKIP-NF | swe | 進行中（swe-286，基底 origin/main） | #619 | — |
-| 23 | UX-RELOGIN-VISIBLE-R2 | design | 進行中（design-265 開回，分支 UX-RELOGIN-VISIBLE-R2） | #565 | — |
+| 23 | UX-RELOGIN-VISIBLE-R2 | design | PR #623 已開（design-265 已關 tab），交 platform | #565 | — |
 2026-12-24 pm：本機 cargo 0/2、py 0/2 全空，沒有 ready。已請 lead 先寫 TD-PLAY-HISTORY 的技術段落（和 sa 的 REQ 並行）。
 2026-12-24 lead 開 TD-PLAY-HISTORY issue #612，ready。
 2026-12-24 pm 依決定 188 拆 UX-MERGED-MODE #613、HOME #614、LIST #615、PAGES #616（0.21.0），內文的行為與驗收已寫，Scope 等 lead 補。lead 補完 #613 後改 ready。

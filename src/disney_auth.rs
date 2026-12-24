@@ -445,10 +445,13 @@ fn save_login(path: &Path, t: &Tokens, identity: Option<Identity>) -> Result<()>
         std::io::Write::write_all(&mut f, body.to_string().as_bytes())?;
         f.sync_all()?;
     }
+    // The rename, the read of the time and the record happen under 1 lock, so that
+    // `external_change` never sees the new time before the record (DEF-TEST-RELOGIN-WATCH).
+    let mut own = OWN_WRITES.lock().unwrap_or_else(|e| e.into_inner());
     std::fs::rename(&tmp, path).context("write the Disney+ login data")?;
     // Only the modification time is read, never the content (TD-DSN-TOKEN-SELFWRITE).
     if let Ok(m) = std::fs::metadata(path).and_then(|m| m.modified()) {
-        OWN_WRITES.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf(), m);
+        own.insert(path.to_path_buf(), m);
     }
     Ok(())
 }
@@ -461,6 +464,16 @@ static OWN_WRITES: Mutex<BTreeMap<PathBuf, SystemTime>> = Mutex::new(BTreeMap::n
 /// re-login (TD-DSN-TOKEN-SELFWRITE).
 pub fn own_write(path: &Path) -> Option<SystemTime> {
     OWN_WRITES.lock().unwrap_or_else(|e| e.into_inner()).get(path).copied()
+}
+
+/// The current modification time of `path`, and whether it differs from `last` by something
+/// other than this program's own `save_login`. The time is read under the lock of `save_login`,
+/// so a write in progress is never taken for an external one. Only the time is read.
+pub fn external_change(path: &Path, last: Option<SystemTime>) -> (Option<SystemTime>, bool) {
+    let own = OWN_WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    let now = std::fs::metadata(path).ok().and_then(|m| m.modified().ok());
+    let external = now != last && !(now.is_some() && now == own.get(path).copied());
+    (now, external)
 }
 
 // ---------------------------------------------------------------- MyDisney identity token

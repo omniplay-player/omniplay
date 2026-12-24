@@ -9,7 +9,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 3 | TD-AUTOFLOW-TOOLS | py | 進行中（swe-270） | #582 | — |
 | 4 | TD-HOOK-RM-VAR-FIX | py | 進行中（swe-271） | #584 | — |
 | 5 | TD-NF-MANIFEST-LOG | swe | 進行中（swe-272） | #586 | — |
-| 6 | UX-NAV-LANG | design | ready：用 `--resume` 開回 design-267，先合併 origin/UX-NAV-NEW 再合併 main（lead，#574 留言） | #574 | — |
+| 6 | UX-NAV-LANG | design | 進行中（design-267 開回，合併 origin/UX-NAV-NEW 與 main） | #574 | — |
 | 7 | UX-RATING-NF | swe | ready | #589 | — |
 | 8 | UX-REMIND-BILLBOARD | design | blocked: PR #554 合併後（做法：主打區 Falcor 多讀 `inRemindMeList`） | #588 | #554 |
 

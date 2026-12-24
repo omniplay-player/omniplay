@@ -3380,3 +3380,14 @@ lead 重啟後的步驟（取代對話記憶）：
 3. B1 的實機驗證（Netflix 租約，win-lead）：只送 1 次 license 請求。manifest 或 license 被拒時，不重試、不改其他項目，退回 4 項 profiles，Windows 版字幕判定「目前不支援」，回報 lead。B2（`imsc1.1` 加 TTML 解析）要 lead 另外決定。
 4. 不改 `showAllSubDubTracks`。
 5. PR #595 只有文件，照一般流程審查與合併，不等這 2 個任務。
+
+**決定 191：CI 優先（2026-12-24，使用者的原則，peer 轉達）**
+
+CI/CD 盡量在 GitHub Actions 跑（public repo 免費）。本機留給必須真的播放的測試，以降低本機負載（長期 load 約 13）與 target 的磁碟用量。規則寫在 `docs/process/autoflow.md` 第 4.4 節。要點：
+1. 測試結果看 PR 的 CI。swe、design 本機只做 `cargo check`、clippy、單一測試、必要的 debug build。review 引用 CI，不重跑。
+2. platform 合併：head 含最新 main 且 CI 通過就合併；否則合併 main、`cargo check`、push 功能分支、等 CI。regress 只在改到播放、解碼、CDM 路徑時本機跑。
+3. 本機保留：帳號、租約、license 的實測；需要 CDM 的播放；看畫面、聽聲音的檢查。
+4. 不加 `cargo fmt --check`（5323 處差異，會讓所有分支衝突），時機另定。
+5. 本機的 Linux 是 CachyOS，Ubuntu runner 建的執行檔連結不同版本的 libav，不能直接在本機用。所以 rc 與 regress 要用的執行檔，要在 CI 用 Arch Linux 容器建（TD-CI-ARCH-BUILD）。做完前，rc 照舊在本機 build。
+6. pm 登錄的任務：TD-CI-MERGE-FLOW（`tools/issue.py merge` 改成 push 後等 CI）、TD-CI-ARCH-BUILD（linux job 加 Arch 容器的 release build 與 artifact）、TD-CI-RELEASE-LINUX（`tools/release.py rc`、`promote` 下載 CI artifact，前提 TD-CI-ARCH-BUILD 與 #628）、TD-CI-REGRESS-NOCDM（regress 中不需要 CDM 的項目搬到 CI，swe 先查哪些項目不需要 CDM）。TD-LINUX-PKG 照 `wt/lead-build/ci-pkg-191.md`。
+7. 硬界線不變：CI 不碰 cookie、token、ESN、license，不下載 CDM，不放需要帳號的測試。

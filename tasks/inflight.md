@@ -57,7 +57,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-335 | DEF-SEARCH-RELOGIN-MSG | #678 | #706 | 已開 PR，待 platform 審查（基底 #696 分支；只改 browse.rs） | aeadc116-deef-4229-bfe6-661d1c8d04a9 |
 | 本機 | （已關） | swe-336 | Y-PLAY-SABR | #703 | #707 | CI 修正已推（redirect 測試逾時根因：seek 時提早放棄舊回應），待 platform 審查；regress 由 platform-merge 跑 | aa726a31-b2a5-4492-8b34-20b073e3d0cd |
 | 本機 | `w1A:pYQ` | swe-337 | Y-PLAY | #702 | #708 | review 前退回（lead：iframe_api 不採用，改輔助程序交回 PLAYER_JS_URL），platform 已 --resume；cargo 暫時 3 個 | 6ff5a16c-5ff8-465f-90b7-6752e63f8c9b |
-| 本機 | `w1A:pYN` | swe-338 | DEF-CARD-RELOGIN-LATE | #704 | — | 進行中（cargo，基底 origin/DEF-SEARCH-RELOGIN-MSG，merge-base 檢查 0；只改 browse.rs） | 09a999f9-9a58-4f6a-accc-362dece8a58e |
+| 本機 | （已關） | swe-338 | DEF-CARD-RELOGIN-LATE | #704 | #710 | 已開 PR，待 platform 審查（基底 #706 分支；只改 browse.rs；qa「取消後卡片立刻重開」無紀錄，未改） | 09a999f9-9a58-4f6a-accc-362dece8a58e |
 | 本機 | `w1A:pYP` | swe-339 | Y-CATALOG | #700 | — | 進行中（cargo，基底 origin/Y-LOGIN；browse.rs 只加 ServiceId::YouTube 分支，lead 判斷可和 #704 並行） | 1b6f2347-1df8-400a-a076-6a54001b5c41 |
 | home | w3:pA | win-lead | X1-windows-play 試驗 | #534 | — | Netflix 租約到 12:20 | — |
 | home | — | swe | UX-CARD-ART 合併 main | #552 | #556 | 退回：合併 main 後 cargo test 編譯失敗（f8c6d880），已轉 win-lead 派 | — |

@@ -1,6 +1,6 @@
 # 交辦中的名額（`docs/process/autoflow.md` 第 7 節）
 
-coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：2026-12-24 19:17（coordinator）。
+coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：2026-12-24 19:18（coordinator）。
 
 | 機器 | tab | 角色 | TaskID | issue | PR | 狀態 | session |
 |---|---|---|---|---|---|---|---|
@@ -9,7 +9,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-270（`py`） | TD-AUTOFLOW-TOOLS | #582 | #590 | 已補測試（7188b62c），待 platform 重審 | a8f086f0-2420-4a98-a188-3455090c1fd5 |
 | 本機 | （已關） | swe-271（`py`） | TD-HOOK-RM-VAR-FIX | #584 | #587 | 已開 PR，待 platform 審查 | 83af0e67-7949-44a1-a1e0-7237cd529f9a |
 | 本機 | （已關） | swe-272 | TD-NF-MANIFEST-LOG | #586 | #593 | FAIL 後已修（12:30），待 platform 重審 | 158a214f-54b7-4c95-9f18-09417f7d7962 |
-| 本機 | w1A:pW9 | swe-273 | DEF-DSN-EXTXMAP-LIMIT | #591 | #597 | review PASS，和 main 衝突，platform 已開回合併 main 並改 Unsupported | a905c01d-2161-4385-b1a1-48ede6696e3c |
+| 本機 | （已關） | swe-273 | DEF-DSN-EXTXMAP-LIMIT | #591 | #597 | 已合併 main 並改 Unsupported（head b32de1c6），待 platform 重審或合併 | a905c01d-2161-4385-b1a1-48ede6696e3c |
 | 本機 | （已關） | swe-274 | TD-DEV-PROFILE-SIZE | #596 | #601 | 已開 PR，待 platform 審查 | a0635049-274e-4b7e-a357-2b1e8b802d67 |
 | 本機 | （已關） | swe-276 | UX-RATING-NF | #589 | #605 | clippy 已修（8e1ce33f），待 platform 重審 | db4f167a-1361-495e-a933-251e1c6809f6 |
 | 本機 | （已關） | swe-277 | DEF-PLAY-ERRMSG-CAUSE | #592 | #604 | 已開 PR，待 platform 審查 | 083b3d44-1fdc-4dcb-9710-c9aba803a9fd |
@@ -28,6 +28,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-292（`py`） | X1-WIN-INSTALL-DOC | #638 | #642 | 已開 PR（已合併 main，CI linux、windows 過），待 platform 審查 | adde9eb0-e34b-4466-8e12-638d53e5f73d |
 | 本機 | w1A:pWK | swe-293（`py`） | TD-REREVIEW-WARN | #636 | — | 執行中（基底 origin/main；py 2/2） | 9a49e401-a54c-42b3-bae6-01bc6fa811df |
 | 本機 | w1A:pWM | swe-294（`py`） | TD-LINUX-PKG | #645 | — | 執行中（#641 已合併，基底 origin/main；py 2/2） | 918f8324-8477-4a39-94f7-2c03f39d00e5 |
+| 本機 | w1A:pWP | swe-295 | X1-WIN-AUTOUPDATE | #644 | — | 執行中（決定 189，cargo） | 37f6d078-2a4f-480f-810f-925431e4ab7b |
 | 本機 | （已關） | swe-281 | TD-DSN-TOKEN-SELFWRITE | #607 | #610 | 已開 PR，待 platform 審查（高風險：登入資料寫檔） | c8d9c6aa-806a-4038-82b9-933f632e8251 |
 | 本機 | （已關） | design-282（`py`） | UX-MOCKUP-MERGED | #608 | #609 | 第 2 版與 triage 標示已更新（24e6f86c），等使用者回饋 | c9ddfecb-18c6-491c-ad83-89d1b45c9a88 |
 | 本機 | （已關） | design-256 | UX-REMIND | #549 | #554 | 已合併 main（43869c42），待 platform 合併 | f1b4e5eb-0201-4fd9-9fde-bead477b19fb |

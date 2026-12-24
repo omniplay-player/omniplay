@@ -1,6 +1,6 @@
 # 交辦中的名額（`docs/process/autoflow.md` 第 7 節）
 
-coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：2026-12-24 19:44（coordinator）。
+coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：2026-12-24 19:46（coordinator）。
 
 | 機器 | tab | 角色 | TaskID | issue | PR | 狀態 | session |
 |---|---|---|---|---|---|---|---|
@@ -33,7 +33,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | w1A:pWV | design-297 | UX-SKIP-RECAP-NF | #649 | — | 執行中（cargo 2/2） | 5447a23d-0057-4145-a934-8e2c3588513d |
 | 本機 | （已關） | swe-299 | DEF-TEST-RELOGIN-WATCH | #653 | #658 | 已開 PR，CI pending；驗收要 linux 連續 3 次通過，尚未湊滿 | 86918da6-5023-4058-a665-0c991411d3c7 |
 | 本機 | （已關） | swe-300（`py`） | TD-ROLES-PLATFORM-MERGE | #656 | #657 | 已開 PR，待 platform 審查（改 tools/hooks/，需 lead 審查重點） | b7cdf2dc-616d-4edb-9f1e-96bff1a12aa9 |
-| 本機 | w1A:pX7 | swe-301（`py`） | TD-CI-REGRESS-INDEX-JOB | #654 | — | 執行中（基底 origin/TD-CI-REGRESS-NOCDM，決定 186；py 1/2） | ddf13a61-3a96-4dd6-acab-d23513cfb3ff |
+| 本機 | （已關） | swe-301（`py`） | TD-CI-REGRESS-INDEX-JOB | #654 | #660 | 已開 PR，待 platform 審查（基底 #652 分支，#652 合併後先合併 main；基準檔第 1 次 CI 驗證） | ddf13a61-3a96-4dd6-acab-d23513cfb3ff |
 | 本機 | （已關） | swe-298（`py`） | TD-CI-REGRESS-NOCDM | #634 | #652 | 已開 PR，待 platform 審查；lead 要決定 CI 能否下載公開 Sintel 檔 | b3127395-5b8d-48c0-94c7-c87853550284 |
 | 本機 | （已關） | swe-281 | TD-DSN-TOKEN-SELFWRITE | #607 | #610 | 已開 PR，待 platform 審查（高風險：登入資料寫檔） | c8d9c6aa-806a-4038-82b9-933f632e8251 |
 | 本機 | （已關） | design-282（`py`） | UX-MOCKUP-MERGED | #608 | #609 | 第 2 版與 triage 標示已更新（24e6f86c），等使用者回饋 | c9ddfecb-18c6-491c-ad83-89d1b45c9a88 |

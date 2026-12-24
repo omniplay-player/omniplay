@@ -631,10 +631,11 @@ impl LoginWatch {
             if f.watch.as_ref().is_some_and(|w| !w.take_changed()) {
                 continue;
             }
-            let now = browse_relogin::mtime(&f.file);
+            // The time is read and compared with the own write under 1 lock (DEF-RELOGIN-POLL-RACE).
+            let (now, external) = crate::disney_auth::external_change(&f.file, f.mtime);
             if now != f.mtime {
                 f.mtime = now;
-                if now.is_some() && now == crate::disney_auth::own_write(&f.file) {
+                if !external {
                     eprintln!("[relogin] service={} login file written by this program, skipped", s.name());
                     continue;
                 }
@@ -1625,6 +1626,23 @@ mod tests {
         touch(&file, 7);
         assert_eq!(w.poll(), vec![ServiceId::Disney], "external write");
         assert!(w.poll().is_empty());
+        let _ = std::fs::remove_dir_all(file.parent().unwrap().parent().unwrap());
+    }
+
+    /// DEF-RELOGIN-POLL-RACE: without a `Watch`, `poll` skips this program's own write and
+    /// reports an external change of the time.
+    #[test]
+    fn poll_without_watch_uses_external_change() {
+        let file = login_file("poll-race");
+        let tokens = crate::disney_auth::Tokens { access: crate::disney_auth::Secret::new("a"), refresh: crate::disney_auth::Secret::new("r"), expires_at: 1 };
+        crate::disney_auth::save_tokens(&file, &tokens).unwrap();
+        let old = SystemTime::now() - Duration::from_secs(100);
+        std::fs::OpenOptions::new().write(true).open(&file).unwrap().set_modified(old).unwrap();
+        let mut w = LoginWatch::new([(ServiceId::Disney, file.clone())]);
+        crate::disney_auth::save_tokens(&file, &tokens).unwrap();
+        assert!(w.poll().is_empty(), "own write");
+        touch(&file, 9);
+        assert_eq!(w.poll(), vec![ServiceId::Disney], "external time");
         let _ = std::fs::remove_dir_all(file.parent().unwrap().parent().unwrap());
     }
 

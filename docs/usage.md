@@ -74,6 +74,15 @@ Windows 版的中文字型（字幕與介面共用）：
 - Windows 上建置：在 repo 根目錄執行 `cargo build --release --locked`。不需要 libav 與 pkg-config。
 - Linux 上檢查：執行 `cargo check --target x86_64-pc-windows-gnu --all-targets`。先執行 `rustup target add x86_64-pc-windows-gnu`，再安裝 mingw-w64。
 
+#### Windows 版的下載與自動更新
+
+- 在哪裡下載：0.20.0 起，正式版的 GitHub Release 附上 `omniplay-windows-<版號>.exe`、`omniplay-windows-<版號>.zip` 與 `SHA256SUMS`。候選版（rc）不附。
+- 怎麼更新：有新版時，選片畫面下方顯示「有新版 <版號>　按 U 下載更新」。在首頁按 `U`，程式下載新版並比對 SHA256。
+- 會看到什麼：下載時顯示「正在下載新版 <版號>…」。替換完成後顯示「已更新到 <版號>，請重新啟動 omniplay」。播放中不替換執行檔。
+- 失敗時：畫面顯示「更新失敗：下載的檔案沒有通過檢查，沒有更新。」，或「無法自動更新：請從 GitHub Release 下載新版 exe，關閉 omniplay 後手動取代。」。
+- `SHA256SUMS` 和 exe 來自同一個 release。比對只能發現下載損壞，不能發現 release 被竄改。
+- 安裝步驟與 SmartScreen 警告見 `docs/platforms/windows/install.md`。
+
 ### 1.3 候選版與正式版
 
 `tools/release.py rc` 出候選版時，把 `omniplay` 裝到 `~/.local/opt/omniplay/vX.Y.Z-rc.N/`。它也更新連結 `~/.local/bin/omniplay-rc`，指向最新的候選版。
@@ -848,6 +857,20 @@ XDG_CONFIG_HOME=$(mktemp -d) tools/headless.sh ./target/release/omniplay browse 
 - 只有 1 個服務時，設定畫面沒有這個選擇。
 - 啟動與每次切換，終端機印 `[ui] view mode=<merged 或 split> source=<default、settings 或 switch>`。
 - 這一版的合併只改首頁的服務分區。節目、電影、我的清單與搜尋頁在 2 種模式相同。
+
+#### 檢查新版（只有 Windows 版）
+
+Windows 版的設定畫面有「檢查新版」開關。Linux 版與 `--fake` 模式沒有這個開關，也不檢查新版。
+
+1. 在首頁按 `P`，再按 `S`，開啟設定畫面。
+2. 按 `U`，或用滑鼠點「開」或「關」的按鈕。按鈕顯示目前的狀態。
+3. 按 `Esc` 關閉設定畫面。
+
+- 預設是開。開的時候，`browse` 啟動後在背景查 GitHub 的最新正式版，每 24 小時最多 1 次。
+- 關的時候，程式不送這個請求。重新開啟後，下次啟動時才檢查。
+- 選擇存在 `settings.json` 的 `update_check`。
+- 檢查失敗時，畫面不顯示錯誤，終端機印 `[update] check failed`。
+- 有新版時的下載步驟見 1.2 節「Windows 版的下載與自動更新」。
 
 ### 4.10 登入失效與重新登入
 

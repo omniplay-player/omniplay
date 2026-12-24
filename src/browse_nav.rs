@@ -611,6 +611,7 @@ mod tests {
         assert!(matches!(m.out.as_slice(), [(Job::Page { kind: NavPage::New, service: ServiceId::Netflix }, _)]));
         settle(&mut m, &srcs, t);
         assert!(!m.failed());
-        assert_eq!(row_names(&m).len(), file_rows("page-new.json").len());
+        // 最新熱門 is the page of `/latest` (UX-NAV-NEW): the first rows of `latest.json` are its page.
+        assert_eq!(row_names(&m).len(), crate::netflix_latest::CACHED_ROWS.min(file_rows("latest.json").len()));
     }
 }

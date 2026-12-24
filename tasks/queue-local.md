@@ -40,7 +40,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 24 | X1-WIN-PKG | swe | 進行中（swe-287，基底 origin/main） | #624 | — |
 | 25 | X1-WIN-INSTALL-DOC | py | blocked: #624 review PASS（決定 186 可從其分支開工）；issue 待開 | 待開 | #624 |
 | 26 | X1-WIN-DSN-FEAS（第 1 步） | py | ready（只讀公開設定、寫文件，不改程式，不用帳號與租約） | #627 | — |
-| 27 | X1-WIN-RELEASE-EXE | py | blocked：REQ-XPL-036 已確認；等 #624 review PASS，與 lead 回答 release 分支沒有 CI artifact 的問題（#628 最後一段） | #628 | #624 |
+| 27 | X1-WIN-RELEASE-EXE | py | blocked：#624（PR #626）review PASS 後 ready，從 X1-WIN-PKG 分支開工（兩者都改 `build.yml`，決定 186）。lead 已決定 artifact 來源（#628） | #628 | #624 |
 | 17 | UX-MERGED-MODE | design | PR #620 已修正（head 69f16017，design-284 已關 tab），等 platform 重審。review PASS 後 PAGES、HOME、LIST 可以開工 | #613 | — |
 | 18 | UX-MERGED-HOME | design | blocked: #613（UX-MERGED-MODE）與 #612（TD-PLAY-HISTORY）都 review PASS（決定 186 可從其分支開工）；改 `gen-disney.py` 加 Disney+ 繼續觀看排 | #614 | #613、#612 |
 | 19 | UX-MERGED-LIST | design | blocked: #613 review PASS，且排在 UX-MERGED-HOME 之後（兩者都改 `gen-disney.py`，依序做）；加 3 部含「海」的片 | #615 | #613、#614 |

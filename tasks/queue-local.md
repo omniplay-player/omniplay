@@ -50,6 +50,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 34 | X1-WIN-AUTOUPDATE | swe | 進行中（swe-295，cargo，基底 origin/main） | #644 | — |
 | 35 | TD-RELEASE-WIN-LEGACY | py | 進行中（swe-296，py，基底 origin/main） | #647 | — |
 | 36 | UX-SKIP-RECAP-NF | design | 進行中（design-297，cargo，基底 origin/main） | #649 | — |
+| 37 | DEF-TEST-RELOGIN-WATCH | swe | 需 lead：判斷只修測試或修自己寫入的判斷，寫技術段落後 pm 開 issue | 待開 | — |
 | 17 | UX-MERGED-MODE | design | PR #620 已修正（head 69f16017，design-284 已關 tab），等 platform 重審。review PASS 後 PAGES、HOME、LIST 可以開工 | #613 | — |
 | 18 | UX-MERGED-HOME | design | blocked: #612 已 review PASS；還差 #613（PR #620）review PASS（決定 186 可從其分支開工）；改 `gen-disney.py` 加 Disney+ 繼續觀看排 | #614 | #613、#612 |
 | 19 | UX-MERGED-LIST | design | blocked: #613 review PASS，且排在 UX-MERGED-HOME 之後（兩者都改 `gen-disney.py`，依序做）；加 3 部含「海」的片 | #615 | #613、#614 |

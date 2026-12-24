@@ -74,8 +74,8 @@ use crate::browse_home::{self as home, BarHit, BarView, Focus, Head, Lists, Nav}
 use crate::browse_nav::{NavState, Tab};
 use crate::browse_notify as notify;
 use crate::browse_profile::{self as profile, MenuKey, Profiles};
-use crate::browse_settings as bset;
 use crate::browse_services::{self as svcset, Change, ServiceSet, SetKey};
+use crate::browse_settings as bset;
 use crate::{nfsource, ui};
 use crate::theme::browse::{
     ACCENT, BG, DIM, FONT_ERROR, FONT_NOTICE, FONT_RELOGIN_BUTTON, FONT_RETRY_BUTTON, FONT_ROW_COUNT, FONT_ROW_PLACEHOLDER, 

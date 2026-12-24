@@ -86,3 +86,4 @@
 - 2026-12-24 qa a4dd33c2：(5) 改 PASS，3 個搜尋結果寫進報告與 #534。`NetflixId=` 字面筆數與 (6) profiles 由 win-lead 補測時交回。仍等 (1)(2)(6) 與 lead 對 (4) 的決定。
 - 2026-12-24 lead（#534）：(6) 判 PASS（單元測試 `windows_client_values`、rc.4 CI）；(4) 列 v0.19.0 例外，補測 X1-WIN-SLEEP-TEST（#672，0.20.0），changelog「未驗證的項目」已加。X1-windows-play 只等 (1)、(2) 補測。
 - 2026-12-24 X1-windows-play rc.4 補測（9eb4b098）：(1)(2)(3)(5) PASS，(6) 依 lead 判 PASS。pm 判定 Done，附 lead 的 2 個例外：(4) 睡眠（#672）、聲音（#529 之後驗）。changelog「未驗證的項目」已加聲音。通知 platform-merge promote v0.19.0。
+- 2026-12-24 platform-merge promote v0.19.0（tag v0.19.0，043bc511，同 rc.4）。Release 只附 `omniplay-v0.19.0-x86_64-linux.tar.gz`，沒有 Windows 檔案（pm 用 `gh release view` 確認），REQ-XPL-036 (6) 成立。本版結束。

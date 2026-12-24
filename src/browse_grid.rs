@@ -181,11 +181,17 @@ impl Model {
                     g.tabs[tab].more = false;
                 }
                 self.log(now, format!("error page={} grid set tab={tab} ({e})", kind.name()));
+                // A login that expired: the bar of the section, not an error box
+                // (UX-RELOGIN-VISIBLE, REQ-MSV-040 (3)); as `page_done`.
+                let expired = matches!(e, PageError::Failed(crate::catalog::CatalogError::NotLoggedIn(_)));
+                if expired {
+                    self.mark_expired(service, "page", now);
+                }
                 if first {
                     // Nothing to show: the page fails, with the retry button (`Model::retry`).
                     self.home.head.grids.remove(&service);
                     if let Some(sec) = self.home.sections.iter_mut().find(|s| s.service == service) {
-                        sec.load = Load::Failed(e.to_string());
+                        sec.load = if expired { Load::Ready } else { Load::Failed(e.to_string()) };
                     }
                 }
             }
@@ -446,6 +452,43 @@ mod tests {
 
     fn sets(jobs: &[Job]) -> Vec<(usize, bool)> {
         jobs.iter().filter_map(|j| if let Job::GridSet { tab, after, .. } = j { Some((*tab, after.is_some())) } else { None }).collect()
+    }
+
+    /// UX-RELOGIN-VISIBLE (REQ-MSV-040 (3)): the first batch of a grid page says "not logged in":
+    /// the section is expired in every tab, with no `Load::Failed` (no error box), no screen,
+    /// no request, one log line; a later reply of the same kind adds no line.
+    #[test]
+    fn grid_set_not_logged_in_is_the_expired_bar() {
+        let srcs = sources();
+        let t = Instant::now();
+        let services: Vec<ServiceId> = srcs.keys().copied().collect();
+        let mut m = Model::new(&services, t);
+        for (s, src) in &srcs {
+            m.set_pages(*s, src.pages());
+        }
+        settle(&mut m, &srcs, t);
+        m.open_page(NavPage::Movies, t);
+        let nli = || crate::browse::Reply::GridSet(Err(PageError::Failed(crate::catalog::CatalogError::NotLoggedIn("disney"))));
+        let mut grid_sets = Vec::new();
+        while !m.out.is_empty() {
+            for (job, pgen) in std::mem::take(&mut m.out) {
+                if matches!(job, Job::GridSet { .. }) {
+                    grid_sets.push(job.clone());
+                    m.apply(Done { job, pgen, reply: nli() }, t);
+                } else {
+                    let reply = run_job(srcs[&job.service()].as_ref(), &job);
+                    m.apply(Done { job, pgen, reply }, t);
+                }
+            }
+        }
+        assert_eq!(grid_sets.len(), 1, "{grid_sets:?}");
+        let sec = m.home.sections.iter().find(|s| s.service == ServiceId::Disney).unwrap();
+        assert_eq!((sec.load.clone(), sec.expired.is_some()), (Load::Ready, true));
+        assert!(!m.failed(), "no error box, no retry");
+        assert!(m.relogin.is_none() && m.out.is_empty(), "{:?}", m.out);
+        assert!(m.home_tab().sections.iter().any(|s| s.service == ServiceId::Disney && s.expired.is_some()));
+        let n = m.logs.iter().filter(|l| l.contains("login expired service=disney part=page")).count();
+        assert_eq!(n, 1, "{:?}", m.logs);
     }
 
     /// REQ-UX-090 (1): 3 tabs, the first one selected with its 31 cards, in lines of `vis_cols`.

@@ -13,7 +13,7 @@ use crate::catalog::CatalogError;
 use crate::service::ServiceId;
 use crate::theme::relogin::{
     CANCEL_BUTTON_SIZE, CHECK_BUTTON_SIZE, FONT_BODY, FONT_BUTTON, FONT_COMMAND, FONT_STATUS, FONT_TITLE, LINE_GAP, OVERLAY_BG,
-    PANEL_BG, PANEL_H, PANEL_MAX_W, PANEL_PAD_TOP, PANEL_PAD_X, PANEL_RADIUS, TEXT_BODY, TEXT_STATUS,
+    PANEL_BG, PANEL_H, PANEL_MAX_W, PANEL_PAD_TOP, PANEL_PAD_X, PANEL_RADIUS, STEP_PITCH, TEXT_BODY, TEXT_STATUS,
 };
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Vec2};
 use std::collections::BTreeMap;
@@ -49,9 +49,49 @@ pub fn mtime(file: &Path) -> Option<SystemTime> {
 /// The login command of `service`, taken from the not-logged-in message of the catalog
 /// (`CatalogError::NotLoggedIn`): the text between the backquotes, for example
 /// `omniplay login disney` (REQ-CLI-002).
-pub fn login_command(service: ServiceId) -> String {
+fn catalog_command(service: ServiceId) -> String {
     let msg = CatalogError::NotLoggedIn(service.name()).to_string();
     msg.split('`').nth(1).unwrap_or_default().to_string()
+}
+
+/// One way to log in again, as the screen lists it (REQ-MSV-041, lead decision 181 point 3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Method {
+    /// The line above the command.
+    pub intro: &'static str,
+    pub command: String,
+    /// Numbered steps under the command (none for a plain command).
+    pub steps: &'static [&'static str],
+    /// A note under the command: the method may fail.
+    pub note: Option<&'static str>,
+}
+
+/// The steps of `omniplay login disney --from-browser` (`docs/usage.md`, 從瀏覽器帶入登入).
+const FROM_BROWSER_STEPS: &[&str] = &["1. 先在 Chrome 登入 Disney+ 的網頁版。", "2. 在終端機執行上面的指令。", "3. 貼上網頁版的 refresh token。步驟見 docs/usage.md。"];
+
+/// The login methods of `service`, the one to use first at the top. Disney+: the password login
+/// does not work now (known issue, lead decision 182), so `--from-browser` is the first method.
+pub fn methods(service: ServiceId) -> Vec<Method> {
+    let command = catalog_command(service);
+    match service {
+        ServiceId::Disney => vec![
+            Method { intro: "方法 1（建議）：用網頁版的登入狀態", command: format!("{command} --from-browser"), steps: FROM_BROWSER_STEPS, note: None },
+            Method { intro: "方法 2：用密碼登入", command, steps: &[], note: Some("目前可能失敗，是已知問題。") },
+        ],
+        _ => vec![Method { intro: "在終端機執行下面的指令，照提示登入：", command, steps: &[], note: None }],
+    }
+}
+
+/// The first login command of `service` (the one the not-logged-in message of the start names).
+pub fn login_command(service: ServiceId) -> String {
+    methods(service).remove(0).command
+}
+
+/// Height of the panel of `service`: it grows with the lines of its methods.
+fn panel_h(service: ServiceId) -> f32 {
+    let lines: f32 = methods(service).iter().map(|m| 2.0 + m.steps.len() as f32 + u8::from(m.note.is_some()) as f32).sum();
+    // The base panel has 3 lines (title, instruction, command) and fits 1 method of 2 lines.
+    PANEL_H + (lines - 2.0).max(0.0) * STEP_PITCH
 }
 
 /// Checks the modification time of a login data file every `every` on its own thread, until
@@ -124,7 +164,7 @@ pub enum Action {
 pub fn draw(ui: &mut egui::Ui, area: Rect, service: ServiceId, status: &str) -> Action {
     let p = ui.painter_at(area);
     p.rect_filled(area, 0.0, OVERLAY_BG);
-    let r = Rect::from_center_size(area.center(), Vec2::new(area.width().min(PANEL_MAX_W), PANEL_H));
+    let r = Rect::from_center_size(area.center(), Vec2::new(area.width().min(PANEL_MAX_W), panel_h(service).min(area.height())));
     p.rect_filled(r, PANEL_RADIUS, PANEL_BG);
     let x = r.left() + PANEL_PAD_X;
     let mut y = r.top() + PANEL_PAD_TOP;
@@ -135,8 +175,16 @@ pub fn draw(ui: &mut egui::Ui, area: Rect, service: ServiceId, status: &str) -> 
     };
     // The plain service name in the login prompt only (REQ-MSV-062).
     line(format!("請重新登入 {}", service.label()), FONT_TITLE, Color32::WHITE, false);
-    line("在終端機執行下面的指令，照提示登入：".into(), FONT_BODY, TEXT_BODY, false);
-    line(login_command(service), FONT_COMMAND, Color32::WHITE, true);
+    for m in methods(service) {
+        line(m.intro.into(), FONT_BODY, TEXT_BODY, false);
+        line(m.command, FONT_COMMAND, Color32::WHITE, true);
+        for s in m.steps {
+            line((*s).into(), FONT_STATUS, TEXT_BODY, false);
+        }
+        if let Some(n) = m.note {
+            line(n.into(), FONT_STATUS, TEXT_STATUS, false);
+        }
+    }
     line(status.to_string(), FONT_STATUS, TEXT_STATUS, false);
     let by = r.bottom() - 64.0;
     let check = Rect::from_min_size(Pos2::new(x, by), CHECK_BUTTON_SIZE);
@@ -158,7 +206,24 @@ mod tests {
     #[test]
     fn login_commands() {
         assert_eq!(login_command(ServiceId::Netflix), "omniplay login netflix");
-        assert_eq!(login_command(ServiceId::Disney), "omniplay login disney");
+        // Disney+: the browser method first (the password login does not work now).
+        assert_eq!(login_command(ServiceId::Disney), "omniplay login disney --from-browser");
+    }
+
+    /// REQ-MSV-041: Disney+ lists `--from-browser` with 3 steps, then the password login with a
+    /// note that it may fail; Netflix has its one command, no steps, no note.
+    #[test]
+    fn login_methods() {
+        let d = methods(ServiceId::Disney);
+        assert_eq!(d.iter().map(|m| m.command.as_str()).collect::<Vec<_>>(), ["omniplay login disney --from-browser", "omniplay login disney"]);
+        assert_eq!((d[0].steps.len(), d[0].note), (3, None));
+        assert!(d[1].steps.is_empty() && d[1].note.is_some_and(|n| n.contains("失敗")));
+        let n = methods(ServiceId::Netflix);
+        assert_eq!(n.len(), 1);
+        assert_eq!((n[0].command.as_str(), n[0].steps.len(), n[0].note), ("omniplay login netflix", 0, None));
+        // The Netflix panel keeps its size; the Disney+ one is taller and fits a small window.
+        assert_eq!(panel_h(ServiceId::Netflix), PANEL_H);
+        assert!(panel_h(ServiceId::Disney) > PANEL_H);
     }
 
     /// A temporary login file: a change of its modification time is found within 2 checks; no

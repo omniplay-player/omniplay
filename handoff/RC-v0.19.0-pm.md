@@ -8,7 +8,7 @@
 - 0.19.0 的修正有 5 個。修正先進 main，再 pick 到 `release/v0.19.0`：
   1. UX-NAV-GENRE-R2：已 pick（dd6c462a）。
   2. TD-DSN-REFRESH-LOG：已 pick（a4c51ba6）。
-  3. DEF-DSN-NOPLAYBACK：PR #573 review PASS，合併後只 pick f78723d8。
+  3. DEF-DSN-NOPLAYBACK：已 pick（c5a09d51，main 合併 3fc0ce97）。
   4. DSN-AUDIO-PREF-R2：home 修正中（#559）。
   5. DEF-DSN-IDENTITY-REFRESH：等 #568 之後由 home 做（#569）。
 - 0.20.0 的任務（UX-REMIND、UX-CARD-ART 等）在切線後合併到 main，不進 `release/v0.19.0`。
@@ -53,3 +53,4 @@
 
 - 2026-12-24 切線（main `11e2cae1`）與 rc.1 完成（platform，報告 52bf3405）。rc.1 第 1 次 build 因高負載計時測試失敗，第 2 次 PASS。
 - 2026-12-24 已 pick UX-NAV-GENRE-R2（dd6c462a）、TD-DSN-REFRESH-LOG（a4c51ba6）。DEF-DSN-NOPLAYBACK 合併後出 rc.2。
+- 2026-12-24 v0.19.0-rc.2 出版（c5a09d51，報告 30f49696）。5 個修正已 pick 3 個。還缺 DSN-AUDIO-PREF-R2、DEF-DSN-IDENTITY-REFRESH，rc.2 不是最終 rc，不做正式驗收。qa 可以用 rc.2 先試驗 DEF-DSN-NOPLAYBACK（Disney+ 從首頁卡片播放，要租約）與 UX-NAV-GENRE (8)（Netflix，不播放），提早發現失敗。

@@ -177,12 +177,14 @@ pub mod browse {
     pub const FONT_TILE_TITLE: f32 = 15.0;
     /// Home section title (service name).
     pub const FONT_SECTION_TITLE: f32 = 22.0;
-    /// Home section note (expired login with cache).
-    pub const FONT_SECTION_NOTE: f32 = 17.0;
+    /// Expired-login bar: the "登入已失效" text (UX-RELOGIN-VISIBLE).
+    pub const FONT_EXPIRED_TITLE: f32 = 18.0;
+    /// Expired-login bar: the cache fetch time and the service prompt, beside the title.
+    pub const FONT_EXPIRED_NOTE: f32 = 15.0;
     /// Home section status line (loading, empty, error, login prompt).
     pub const FONT_SECTION_STATUS: f32 = 18.0;
-    /// Home section "重新登入（L）" button label.
-    pub const FONT_RELOGIN_BUTTON: f32 = 18.0;
+    /// Expired-login bar "重新登入（L）" button label.
+    pub const FONT_RELOGIN_BUTTON: f32 = 16.0;
     /// Home row rank and item count (debug line at the right).
     pub const FONT_ROW_COUNT: f32 = 13.0;
     /// Placeholder tile text of a row ("載入中…", "載入失敗").
@@ -235,8 +237,21 @@ pub mod browse {
     pub const TRANSIT_BUTTON_H: f32 = 40.0;
     /// Home section title: width of the profile switch button.
     pub const PROFILE_BUTTON_W: f32 = 220.0;
-    /// Home section status box: "重新登入（L）" button size.
-    pub const RELOGIN_BUTTON: egui::Vec2 = egui::Vec2::new(160.0, 40.0);
+    /// Expired-login bar (UX-RELOGIN-VISIBLE): the line under a section title, its height; the bar
+    /// is 8 points lower, 4 above and 4 below.
+    pub const EXPIRED_BAR_H: f32 = 52.0;
+    /// Expired-login bar: the height of the bar itself.
+    pub const EXPIRED_BAR_BOX_H: f32 = 44.0;
+    /// Expired-login bar: "重新登入（L）" button size, at the right end of the bar.
+    pub const EXPIRED_BUTTON: egui::Vec2 = egui::Vec2::new(144.0, 32.0);
+    /// Expired-login bar: left and right padding inside the bar.
+    pub const EXPIRED_PAD: f32 = 16.0;
+    /// Expired-login bar: fill, plain grey (no service colour).
+    pub const EXPIRED_BG: Color32 = Color32::from_gray(48);
+    /// Expired-login bar: outline.
+    pub const EXPIRED_EDGE: Color32 = Color32::from_gray(96);
+    /// Expired-login bar: radius.
+    pub const EXPIRED_RADIUS: f32 = 6.0;
     /// Search text field maximum width.
     pub const SEARCH_FIELD_MAX_W: f32 = 640.0;
     /// Search text field height.
@@ -1120,6 +1135,8 @@ pub mod relogin {
     pub const PANEL_MAX_W: f32 = 640.0;
     /// Height of the re-login panel.
     pub const PANEL_H: f32 = 300.0;
+    /// Line pitch of a step or note line (16 pt text) of a login method; the panel grows by it.
+    pub const STEP_PITCH: f32 = 34.0;
     /// Size of the 重新檢查（Enter） button.
     pub const CHECK_BUTTON_SIZE: egui::Vec2 = egui::Vec2::new(180.0, 40.0);
     /// Size of the 取消（Esc） button.

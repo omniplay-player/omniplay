@@ -20,7 +20,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | design-284 | UX-MERGED-MODE | #613 | #620 | FAIL 已修（69f16017），待 platform 重審 | 40e21b9d-b80b-4643-aace-25ce58ceeeba |
 | 本機 | （已關） | design-265 | UX-RELOGIN-VISIBLE-R2 | #565 | #623 | 已開 PR，待 platform 審查（0.20.0） | 5a87ae61-cf6c-4159-bfdd-9c73d27cf1ef |
 | 本機 | （已關） | swe-286 | UX-SKIP-NF | #619 | #622 | 已開 PR，待 platform 審查 | d0434727-243e-4182-add7-44292353bf04 |
-| 本機 | （已關） | swe-287 | X1-WIN-PKG | #624 | #626 | 已開 PR（CI linux、windows 過），待 platform 審查（決定 189 優先） | 957d56af-3453-4a02-8d9b-dd8c08c95462 |
+| 本機 | （已關） | swe-287 | X1-WIN-PKG | #624 | #626 | review PASS，待 platform 合併（決定 189 優先） | 957d56af-3453-4a02-8d9b-dd8c08c95462 |
 | 本機 | （已關） | swe-288（`py`） | X1-WIN-DSN-FEAS 第 1 步 | #627 | #629 | 已開 PR，待 platform 審查（設定檔有 PlayReady 端點，未排除路徑 B；第 2 步歸 win-lead） | 33a8c0bd-f1f2-44b3-a515-7f6491711561 |
 | 本機 | w1A:pWA | swe-289（`py`） | TD-CI-MERGE-FLOW | #632 | — | 執行中（決定 191，py 1/2） | d72f8078-84eb-460e-9d95-4a4287d028f2 |
 | 本機 | w1A:pWC | swe-290（`py`） | TD-CI-ARCH-BUILD | #633 | — | 執行中（決定 191，py 2/2） | 9eff690a-52ca-4b08-ba1e-8611e183bf26 |

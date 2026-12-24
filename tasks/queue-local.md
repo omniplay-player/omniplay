@@ -13,7 +13,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 7 | TD-DEV-PROFILE-SIZE | swe | 進行中（swe-274） | #596 | — |
 | 8 | DEF-DSN-EXTXMAP-LIMIT | swe | 進行中（swe-273） | #591 | — |
 | 9 | DEF-PLAY-ERRMSG-CAUSE | swe | blocked: 和 #591 改同檔，DEF-DSN-EXTXMAP-LIMIT 合併後派 | #592 | #591 |
-| 10 | UX-RATING-NF | swe | ready | #589 | — |
+| 10 | UX-RATING-NF | swe | 進行中（swe-276） | #589 | — |
 | 11 | UX-REMIND-BILLBOARD | design | blocked: PR #554 合併後（做法：主打區 Falcor 多讀 `inRemindMeList`） | #588 | #554 |
 | 12 | TD-AGENTCLOSE-FAILHEAD | py | 進行中（swe-275） | #598 | — |
 | 13 | TD-HOOK-RMDIR | py | blocked: PR #587（TD-HOOK-RM-VAR-FIX）合併後，改同一個 `rm_guard.py` | #599 | #587 |

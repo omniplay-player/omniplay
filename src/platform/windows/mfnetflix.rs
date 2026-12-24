@@ -165,7 +165,7 @@ impl Steps for Netflix {
             return Ok(Vec::new());
         }
         let (keys, _) = mfplay::media_keys(&[self.level], &media)?;
-        let mut player = Player::new(keys, media, &pssh, "omniplay mfprobe")?;
+        let mut player = Player::new(keys, media, Some(&pssh), "omniplay mfprobe")?;
         video.download(agent.clone(), 0, player.sink());
         audio.download(agent, 1, player.sink());
         let start = Instant::now();

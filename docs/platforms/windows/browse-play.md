@@ -38,12 +38,13 @@ UI 圖層用的是 Linux 版的播放畫面（`ui::Player`），所以控制列�
 |---|---|
 | `OMNIPLAY_NO_AUDIO=1` | 播放器一直靜音 |
 | `NFVIEW_WIN_PLAY_FAIL=mpd\|license\|segment` | 讓該步驟失敗，不送那個請求，用來看錯誤畫面 |
+| `NFVIEW_WIN_PLAY_CLEAR=1` | 只在 `browse --fake` 生效。改播未加密的公開測試片（Axinom `v7-Clear`，Tears of Steel），走同一個播放器，不送 license 請求。給截圖看比例、黑邊與 WASAPI loopback 用 |
 | `NFVIEW_WIN_PLAYER_SCRIPT` | 在播放器執行 `NFVIEW_UI_SCRIPT` 的動作（`key=`、`menu=`、`sub=`、`track=`、`seek=`、`move=`、`tap=`），時間從播放器開啟起算。不存截圖 |
 | `NFVIEW_UI_LAYOUT=1` | 印控制列、字幕、影片矩形的 `[ui] layout` 行 |
 
 ## log
 
-播放器的行以 `[mfplay]` 開頭，畫面的行以 `[ui]` 開頭。播放中每 5 秒一行 `position t=<秒> paused=<true|false> frames=<已顯示> dropped=<丟棄> ui_frames=<UI 圖層已呈現>`，影格數由 Media Engine 統計，跳轉後歸零。切換音軌印 `audio switch track=<名稱> t=<秒>`，位置重新前進時印 `audio switch resumed ms=<毫秒> moved=<位置變化秒>`，跳轉後印 `seek resumed`。建立畫面時印 `test tracks audio=<數> subs=<數>`。受保護的畫面在截圖中是黑色，畫面要用眼睛確認。
+播放器的行以 `[mfplay]` 開頭，畫面的行以 `[ui]` 開頭。播放中每 5 秒一行 `position t=<秒> paused=<true|false> frames=<已顯示> dropped=<丟棄> ui_frames=<UI 圖層已呈現>`，影格數由 Media Engine 統計，跳轉後歸零。切換音軌印 `audio switch track=<名稱> t=<秒>`，位置重新前進時印 `audio switch resumed ms=<毫秒> moved=<位置變化秒>`，跳轉後印 `seek resumed`。`position` 行後面接 1 行 `audio segments=<數> samples=<數> buffered=<起>-<訖> t=<秒> has_audio=<bool> muted=<bool> volume=<0.00>`：已送入音訊 `SourceBuffer` 的分段數與樣本數（AAC 影格，讀分段的 `trun` 標頭）、含目前位置的緩衝範圍（沒有時是 `none`）、引擎的靜音與音量（按 `M` 是 `volume=0.00`，`muted` 只由 `OMNIPLAY_NO_AUDIO` 決定）。通過條件見 issue #529。這些只證明音訊有送進播放器，不能證明有聲音。建立畫面時印 `test tracks audio=<數> subs=<數>`。受保護的畫面在截圖中是黑色，畫面要用眼睛確認。
 
 ## Netflix 播放（X1-windows-play，REQ-XPL-034）
 

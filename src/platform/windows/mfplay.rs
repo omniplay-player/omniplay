@@ -663,6 +663,8 @@ pub(super) struct Player {
     windowed: Option<(isize, RECT)>,
     /// The position to start at, set once the engine has the metadata.
     start_at: Option<f64>,
+    /// Counts of the appended audio segments ([`Player::audio_stats`]).
+    audio: mfdash::AudioStats,
     // Kept alive for the engine.
     _keys: IMFMediaKeys2,
     _manager: IMFDXGIDeviceManager,
@@ -670,8 +672,9 @@ pub(super) struct Player {
 
 impl Player {
     /// A temporary key session (REQ-XPL-032) with the init data `pssh`, and the engine with
-    /// its MSE source. The challenge comes as [`Out::Challenge`].
-    pub fn new(keys: IMFMediaKeys2, media: Media, pssh: &[u8], title: &str) -> Result<Player> {
+    /// its MSE source. The challenge comes as [`Out::Challenge`]. `pssh` `None` (clear test
+    /// content): no request is made, so no challenge comes.
+    pub fn new(keys: IMFMediaKeys2, media: Media, pssh: Option<&[u8]>, title: &str) -> Result<Player> {
         CLOSED.set(false);
         INPUT.with_borrow_mut(Vec::clear);
         CURSOR.set(CursorIcon::Default);
@@ -738,7 +741,9 @@ impl Player {
         eme.SetMediaKeys(&keys1).map_err(|e| hr("SetMediaKeys", e))?;
         engine.SetSource(&BSTR::from(MSE_URL)).map_err(|e| hr("SetSource", e))?;
         // The challenge: the session's KeyMessage.
-        session.GenerateRequest(&BSTR::from("cenc"), pssh).map_err(|e| hr("GenerateRequest", e))?;
+        if let Some(pssh) = pssh {
+            session.GenerateRequest(&BSTR::from("cenc"), pssh).map_err(|e| hr("GenerateRequest", e))?;
+        }
     }
 
 
@@ -760,6 +765,7 @@ impl Player {
             ended: false,
             windowed: None,
             start_at: None,
+            audio: mfdash::AudioStats::default(),
             _keys: keys,
             _manager: manager,
         })
@@ -913,6 +919,9 @@ impl Player {
                     bail!("Append track {i} code={}", mfdash::hresult_code(e.code().0));
                 }
                 f.appended += 1;
+                if i == 1 {
+                    self.audio.appended(&d);
+                }
             }
         }
         let n_tracks = if self.media.audio.is_some() { 2 } else { 1 };
@@ -1113,6 +1122,22 @@ impl Player {
         (count(MF_MEDIA_ENGINE_STATISTIC_FRAMES_RENDERED), count(MF_MEDIA_ENGINE_STATISTIC_FRAMES_DROPPED))
     }
 
+    /// What is known of the audio given to the engine: counts, the buffered range and the
+    /// engine's settings. No sample of the protected pipeline comes here.
+    pub(super) fn audio_stats(&self) -> mfdash::AudioStats {
+        let now = self.time();
+        // SAFETY: queries on the live engine, the source buffer and its range object.
+        unsafe {
+            let buffered = self.feeds[1].as_ref().and_then(|f| f.sb.GetBuffered().ok()).and_then(|r| {
+                (0..r.GetLength()).find_map(|i| match (r.GetStart(i), r.GetEnd(i)) {
+                    (Ok(a), Ok(b)) if a <= now + 0.5 && b >= now => Some((a, b)),
+                    _ => None,
+                })
+            });
+            mfdash::AudioStats { buffered, has_audio: self.engine.HasAudio().as_bool(), muted: self.engine.GetMuted().as_bool(), volume: self.engine.GetVolume(), ..self.audio }
+        }
+    }
+
     pub(super) fn is_paused(&self) -> bool {
         // SAFETY: a query on the live engine.
         unsafe { self.engine.IsPaused() }.as_bool()
@@ -1295,7 +1320,7 @@ pub fn probe(opts: &Options) -> Result<()> {
         media.audio = None;
         eprintln!("[mfplay] audio off");
     }
-    let mut player = Player::new(keys, media, &pssh, "omniplay mfprobe (PlayReady test content)")?;
+    let mut player = Player::new(keys, media, Some(&pssh), "omniplay mfprobe (PlayReady test content)")?;
 
     let secs = opts.secs as f64;
     let mut license_ok = false;

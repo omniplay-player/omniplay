@@ -1,0 +1,107 @@
+{
+  "project": "netflix-linux-poc",
+  "mockup": "UX-MOCKUP-YT",
+  "from": "designer",
+  "page": "/p/netflix-linux-poc/UX-MOCKUP-YT.html",
+  "title": "UX-MOCKUP-YT 影片服務畫面示意稿（5 版）",
+  "items": [
+    {
+      "key": "version",
+      "label": "1. 整體版本",
+      "type": "single",
+      "selected": [
+        {
+          "value": "V2",
+          "label": "版本 2　網頁式格狀"
+        }
+      ],
+      "note": ""
+    },
+    {
+      "key": "mix_home",
+      "label": "2. 混用：首頁或推薦",
+      "type": "single",
+      "selected": [],
+      "note": ""
+    },
+    {
+      "key": "mix_search",
+      "label": "3. 混用：搜尋結果",
+      "type": "single",
+      "selected": [],
+      "note": ""
+    },
+    {
+      "key": "mix_watch",
+      "label": "4. 混用：影片詳情與播放頁",
+      "type": "single",
+      "selected": [],
+      "note": ""
+    },
+    {
+      "key": "mix_subs",
+      "label": "5. 混用：訂閱與播放清單",
+      "type": "single",
+      "selected": [],
+      "note": ""
+    },
+    {
+      "key": "mix_ad",
+      "label": "6. 混用：廣告播放畫面",
+      "type": "single",
+      "selected": [],
+      "note": ""
+    },
+    {
+      "key": "merge",
+      "label": "7. 和合併模式的關係",
+      "type": "single",
+      "selected": [
+        {
+          "value": "M2",
+          "label": "M2　獨立分頁"
+        }
+      ],
+      "note": ""
+    },
+    {
+      "key": "extras",
+      "label": "8. 播放頁顯示哪些（可複選）",
+      "type": "multi",
+      "selected": [
+        {
+          "value": "chapters",
+          "label": "章節（影片有章節時）"
+        },
+        {
+          "value": "comments",
+          "label": "留言（預設收合，點開才載入）"
+        },
+        {
+          "value": "related",
+          "label": "推薦的其他影片"
+        },
+        {
+          "value": "desc",
+          "label": "影片說明文字"
+        }
+      ],
+      "note": ""
+    },
+    {
+      "key": "other",
+      "label": "其他意見",
+      "type": "note",
+      "selected": [],
+      "note": ""
+    }
+  ],
+  "submittedAt": "2026-12-24T22:20:25.596Z",
+  "notified": [
+    {
+      "name": "lead",
+      "ok": false,
+      "error": "找不到 herdr 分頁 netflix-poc/lead（查了 session：alpha、delta、epsilon、gamma、zeta）"
+    }
+  ]
+}

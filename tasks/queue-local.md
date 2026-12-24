@@ -10,7 +10,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 3 | TD-AUTOFLOW-TOOLS | py | PR #590 已開（swe-270 已關 tab），交 platform | #582 | — |
 | 4 | TD-HOOK-RM-VAR-FIX | py | Merged（8cbf21a1） | #584 | — |
 | 5 | TD-NF-MANIFEST-LOG | swe | PR #593 已開，交 platform | #586 | — |
-| 6 | UX-NAV-LANG | design | PR #578 已更新（design-267 已關 tab），交 platform | #574 | — |
+| 6 | UX-NAV-LANG | design | Merged（2188b27e） | #574 | — |
 | 7 | TD-DEV-PROFILE-SIZE | swe | PR #601 已開，交 platform | #596 | — |
 | 8 | DEF-DSN-EXTXMAP-LIMIT | swe | PR #597 已開，交 platform | #591 | — |
 | 9 | DEF-PLAY-ERRMSG-CAUSE | swe | PR #604 已開（swe-277 已關 tab），交 platform | #592 | — |

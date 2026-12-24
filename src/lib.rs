@@ -43,6 +43,7 @@ pub mod mp4;
 pub mod msl;
 pub mod netdelay;
 pub mod netflix;
+pub mod netflix_lang;
 pub mod netflix_latest;
 pub mod netinject;
 pub mod nfsource;

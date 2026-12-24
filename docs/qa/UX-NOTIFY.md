@@ -55,5 +55,8 @@
 | 點第 1 則 | `notify click index=0 via=click open=details`，同一刻 `page=details open id=83138194`。詳細頁讀回後 `kind=show`，0.216 秒 `ready` | PASS |
 
 - 第 1 則的 `titleId` 不在 log 裡（log 只印數量），所以不能直接比對 id。詳細頁正常開啟，有 12 集。
-- 第 2 次執行要用按鍵開清單，沒有做成：Disney+ 剛重新登入，記住的設定檔要 PIN，開頭出現 Disney+ 的設定檔選單，按鍵落在選單上。這次執行把 omniplay 記住的 Disney+ 設定檔切到 #3，已回報 lead。按鍵操作只有假資料的結果（上面的 (5)）。
+- 第 2 次執行要用按鍵開清單，沒有做成：
+  - Disney+ 剛重新登入，記住的設定檔要 PIN。開頭出現 Disney+ 的設定檔選單，按鍵落在選單上。
+  - 這次執行把 omniplay 記住的 Disney+ 設定檔切到 #3，已回報 lead。
+  - 按鍵操作只有假資料的結果（上面的 (5)）。
 - 2 次執行都沒有 manifest、license、`E123` 的行。

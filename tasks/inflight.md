@@ -1,6 +1,6 @@
 # 交辦中的名額（`docs/process/autoflow.md` 第 7 節）
 
-coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：2026-12-24 19:25（coordinator）。
+coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：2026-12-24 19:27（coordinator）。
 
 | 機器 | tab | 角色 | TaskID | issue | PR | 狀態 | session |
 |---|---|---|---|---|---|---|---|
@@ -23,7 +23,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-287 | X1-WIN-PKG | #624 | #626 | review PASS，待 platform 合併（決定 189 優先） | 957d56af-3453-4a02-8d9b-dd8c08c95462 |
 | 本機 | （已關） | swe-288（`py`） | X1-WIN-DSN-FEAS 第 1 步 | #627 | #629 | 已開 PR，待 platform 審查（設定檔有 PlayReady 端點，未排除路徑 B；第 2 步歸 win-lead） | 33a8c0bd-f1f2-44b3-a515-7f6491711561 |
 | 本機 | （已關） | swe-289（`py`） | TD-CI-MERGE-FLOW | #632 | #639 | FAIL 後已修（head e141fae7），待 platform 重審 | d72f8078-84eb-460e-9d95-4a4287d028f2 |
-| 本機 | w1A:pWN | swe-290（`py`） | TD-CI-ARCH-BUILD | #633 | #637 | 和 main 衝突，platform 已開回合併 main | 9eff690a-52ca-4b08-ba1e-8611e183bf26 |
+| 本機 | （已關） | swe-290（`py`） | TD-CI-ARCH-BUILD | #633 | #637 | 已合併 main（head 60f70b07，CI arch、linux、windows 過），待 platform 審查 | 9eff690a-52ca-4b08-ba1e-8611e183bf26 |
 | 本機 | （已關） | swe-291（`py`） | X1-WIN-RELEASE-EXE | #628 | #641 | 已合併 | 9b70ee27-c3b5-479d-b88c-5e4f4e0fa4c4 |
 | 本機 | （已關） | swe-292（`py`） | X1-WIN-INSTALL-DOC | #638 | #642 | 已開 PR（已合併 main，CI linux、windows 過），待 platform 審查 | adde9eb0-e34b-4466-8e12-638d53e5f73d |
 | 本機 | （已關） | swe-293（`py`） | TD-REREVIEW-WARN | #636 | #646 | 已開 PR（CI linux、windows 過），待 platform 審查 | 9a49e401-a54c-42b3-bae6-01bc6fa811df |
@@ -31,6 +31,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | w1A:pWP | swe-295 | X1-WIN-AUTOUPDATE | #644 | — | 執行中（決定 189，cargo） | 37f6d078-2a4f-480f-810f-925431e4ab7b |
 | 本機 | （已關） | swe-296（`py`） | TD-RELEASE-WIN-LEGACY | #647 | #650 | 已開 PR，待 platform 審查（v0.19.0 promote 的前提） | dd828e47-174a-43a5-a4f3-a7101a98ed7e |
 | 本機 | w1A:pWV | design-297 | UX-SKIP-RECAP-NF | #649 | — | 執行中（cargo 2/2） | 5447a23d-0057-4145-a934-8e2c3588513d |
+| 本機 | w1A:pWW | swe-298（`py`） | TD-CI-REGRESS-NOCDM | #634 | — | 執行中（只查與寫文件；py 2/2） | b3127395-5b8d-48c0-94c7-c87853550284 |
 | 本機 | （已關） | swe-281 | TD-DSN-TOKEN-SELFWRITE | #607 | #610 | 已開 PR，待 platform 審查（高風險：登入資料寫檔） | c8d9c6aa-806a-4038-82b9-933f632e8251 |
 | 本機 | （已關） | design-282（`py`） | UX-MOCKUP-MERGED | #608 | #609 | 第 2 版與 triage 標示已更新（24e6f86c），等使用者回饋 | c9ddfecb-18c6-491c-ad83-89d1b45c9a88 |
 | 本機 | （已關） | design-256 | UX-REMIND | #549 | #554 | 已合併 main（43869c42），待 platform 合併 | f1b4e5eb-0201-4fd9-9fde-bead477b19fb |

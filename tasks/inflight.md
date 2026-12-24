@@ -53,7 +53,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-312（`py`） | DEF-WIN-PKG-DEMO | #687 | #693 | 已開 PR，待 platform 審查（0.20.0 最小集合；驗收 5 由 win-lead 在 winni 合併後做） | 82158155-2847-4a9b-b6ff-1d1a37232341 |
 | 本機 | （已關） | swe-313 | DEF-CARD-RELOGIN | #677 | #696 | 已開 PR，待 platform 審查（基底 #684 分支；只改 browse.rs） | 8e0c368d-e0cf-45d8-af58-36718c7051be |
 | 本機 | （已關） | swe-334 | Y-LOGIN | #698 | #705 | 已開 PR，待 platform 審查（高風險 login，review 前需 lead 審查重點；Scope 外多改 commands/mod.rs 1 行） | 4fa863ce-0e6c-4dff-a4ca-4c419abb8073 |
-| 本機 | `w1A:pYG` | design-314（示意稿） | UX-MOCKUP-YT | #699 | #701 | review FAIL 退回（只缺使用者選擇結果檔名；使用者尚未送出表單），platform 已 --resume，等表單結果 | f212624d-8ba8-40ae-bbb3-3c55230b5b5b |
+| 本機 | （已關） | design-314（示意稿） | UX-MOCKUP-YT | #699 | #701 | 已更新（使用者選 V2 網頁式格狀、M2 獨立分頁；結果檔已 commit），待 platform 重審；sa 已收到寫 Y-UI REQ | f212624d-8ba8-40ae-bbb3-3c55230b5b5b |
 | 本機 | （已關） | swe-335 | DEF-SEARCH-RELOGIN-MSG | #678 | #706 | 已開 PR，待 platform 審查（基底 #696 分支；只改 browse.rs） | aeadc116-deef-4229-bfe6-661d1c8d04a9 |
 | 本機 | （已關） | swe-336 | Y-PLAY-SABR | #703 | #707 | 已更新（ProviderGuard 關未接手的 provider；track 各自關閉），待 platform 重審；regress 由 platform-merge 跑 | aa726a31-b2a5-4492-8b34-20b073e3d0cd |
 | 本機 | （已關） | swe-337 | Y-PLAY | #702 | #708 | 已更新（PLAYER_JS_URL 由輔助程序交回，刪 iframe_api），待 platform 審查；讀真網頁由 qa 實測 | 6ff5a16c-5ff8-465f-90b7-6752e63f8c9b |

@@ -55,6 +55,7 @@
 | 播放統計 | 回應中 `playbackTracking` 列出的網址（`/api/stats/playback`、`/api/stats/watchtime`） | Y-PLAY |
 | 選片資料 | `POST /youtubei/v1/browse`、`/youtubei/v1/search`、`/youtubei/v1/next` | Y-CATALOG |
 | 字幕 | `GET /api/timedtext`（帶 PO token） | Y-SUBS |
+| 縮圖 | `GET` 回應中的圖片網址（`i.ytimg.com` 等回應指定的主機），不帶 cookie | Y-UI |
 
 - 播放統計照網頁用戶端送，值來自實際的播放狀態。服務靠它判斷播放是否正常。不送時，服務可能判定異常。
 - 不送 `log_event` 等遙測請求，比照決定 128 與 196。T5 證實略過時需要時，lead 另外決定。

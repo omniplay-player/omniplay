@@ -756,7 +756,7 @@ impl FakeSource {
             },
         };
         let t = titles.get(&id).ok_or_else(|| anyhow!("{FAKE_HOME_UX}: unknown billboard title {id}"))?;
-        Ok(Some(Box::new(Billboard { item: t.item.clone(), synopsis: t.details.synopsis.clone(), backdrop: t.details.backdrop.clone(), playable })))
+        Ok(Some(Box::new(Billboard { item: t.item.clone(), synopsis: t.details.synopsis.clone(), backdrop: t.details.backdrop.clone(), playable, in_remind_list: b.get("inRemindMeList").and_then(Value::as_bool) })))
     }
 
     /// The rows of `home_file`, with titles of `titles`. `FAKE_HOME` gets the rows of

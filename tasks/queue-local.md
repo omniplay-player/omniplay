@@ -50,7 +50,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 32 | TD-CI-REGRESS-NOCDM | py | — | Merged（f0a638f4），只有文件，Done | #634 | — |
 | 46 | DEF-HOME-UPDATEPAGE-2 | swe | — | Merged（0a5b894f），qa main 實測 PASS（b2ada377），0.20.0 rc 時判定 | #676 | — |
 | 47 | DEF-CARD-RELOGIN | swe | `src/browse.rs`（卡片展開、relogin） | PR #696 review PASS（head b10d7e3f）。0.21.0，等 0.20.0 切線，排 #684 之後合併 | #677 | — |
-| 48 | DEF-SEARCH-RELOGIN-MSG | swe | `src/browse.rs`（`relogin_cancel`） | ready：基底 `origin/DEF-CARD-RELOGIN`（#696 PASS，決定 186）。跨平台，0.21.0 | #678 | #677 PASS |
+| 48 | DEF-SEARCH-RELOGIN-MSG | swe | `src/browse.rs`（`relogin_cancel`） | 進行中（swe-335，cargo，基底 origin/DEF-CARD-RELOGIN）。0.21.0 | #678 | #677 PASS |
 | 51 | DEF-VERSION-SOURCE | swe | — | Merged（75693495）。rc 時檢查 --version 印 0.20.0 | #691 | — |
 | 49 | DEF-WIN-PKG-DEMO | py | — | Merged（cb761d43）。條件 5 待 win-lead 在 winni 驗 | #687 | — |
 | 50 | UX-WINDOW-STATE | swe | 新 `src/window_state.rs`、`src/settings.rs`、`src/app_window.rs`、`src/browse.rs` 與 `src/ui.rs`（只加呼叫點）、`src/platform/windows.rs`、`mfplay.rs` | blocked：`src/browse.rs` 的順序 19 → 47 → 48 → 本任務。#678 review PASS 後從 `origin/DEF-SEARCH-RELOGIN-MSG` 開工。0.21.0 | #688 | #678 PASS |
@@ -62,7 +62,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 57 | UX-MOCKUP-YT | design（py） | `docs/design/UX-MOCKUP-YT*` | ready。派工照決定 198：專用 designer tab，`/frontend-design:frontend-design`。不佔 cargo 名額 | #699 | — |
 | 58 | Y-UI | design | 依示意稿（`src/browse*.rs`） | blocked：UX-MOCKUP-YT 使用者確認、Y-CATALOG 合併、sa 的 REQ | 待開 | UX-MOCKUP-YT、Y-CATALOG |
 | 59 | Y-PLAY-SABR | swe | 新 `src/youtube_media.rs`、`src/engine.rs`、`src/nfsource.rs` | ready（前提無，可和 Y-PLAY 同時做）。風險高，regress 要跑。0.21.0 | #703 | — |
-| 60 | DEF-CARD-RELOGIN-LATE | swe | `src/browse.rs`（卡片 details 回覆、relogin） | blocked：#678 PASS 後從 `origin/DEF-SEARCH-RELOGIN-MSG` 開工（同處，決定 186、192 第 4 點）。0.21.0 | #704 | #678 PASS |
+| 60 | DEF-CARD-RELOGIN-LATE | swe | `src/browse.rs`（卡片 details 回覆、relogin） | blocked：#678 PASS 後開工。分支一定要含 `origin/DEF-CARD-RELOGIN`：先查 `git merge-base --is-ancestor origin/DEF-CARD-RELOGIN origin/DEF-SEARCH-RELOGIN-MSG`，0 時從 `origin/DEF-SEARCH-RELOGIN-MSG`，不是 0 時從 `origin/DEF-CARD-RELOGIN`（lead）。0.21.0 | #704 | #678 PASS |
 | 44 | TD-AGENT-TAB-MACHINE | py | — | Cancelled（決定 194 補充 2，mxl、x1 不使用） | #671 | — |
 | 33 | TD-CI-RELEASE-LINUX | py | — | 移到 `tasks/queue-home.md` 第 16 列（決定 194 補充 2） | #655 | #650、#648 PASS、#661 |
 | 38 | TD-CI-REGRESS-INDEX-JOB | py | — | Merged（7a736333） | #654 | #652 合併 |

@@ -96,8 +96,15 @@ pub fn run(args: &[String]) -> Result<()> {
     #[allow(unused_mut)]
     let mut external: Option<omniplay::browse_external::Player> = None;
     #[cfg(windows)]
+    let style = {
+        use omniplay::platform::windows::mfbrowse;
+        mfbrowse::Style { sub_lang: super::play::env_sub_lang(), sub_bg_opacity: opacity }
+    };
+    #[cfg(windows)]
     if fake.is_some() {
-        external = Some(Arc::new(omniplay::platform::windows::mfbrowse::start));
+        use omniplay::platform::windows::mfbrowse;
+        let style = style.clone();
+        external = Some(Arc::new(move |req, wake| mfbrowse::start(req, wake, style.clone())));
     }
     let base = fake_cache.map_or_else(cat::cache_base, |c| c.join("catalog"));
     match fake {
@@ -153,7 +160,7 @@ pub fn run(args: &[String]) -> Result<()> {
                     let (msl, site) = live_msl(&nf)?;
                     let ui_version = msl::read_site(&site).ui_version.clone();
                     Ok((msl, ui_version))
-                })));
+                }), style));
             }
             services.insert(ServiceId::Netflix, Service { source: nf.clone(), opener: Some(opener), trailer });
             auth.insert(ServiceId::Netflix, Auth { file: netflix_login_file(), reload: Arc::new(move || nf.reload()), cache_dir: remembered_cache(&base, ServiceId::Netflix) });

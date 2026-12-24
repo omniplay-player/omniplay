@@ -5825,7 +5825,13 @@ impl App {
                     self.loading_hide("playing", now);
                     self.transit_done(now);
                 }
-                external::Event::Ended(via) => self.end_external(via, now),
+                external::Event::Ended(via) => {
+                    self.end_external(via, now);
+                    // `Q` on the post-play screen ends the program, as in this window.
+                    if after_close(via) == AfterClose::Quit {
+                        self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                }
                 external::Event::Failed(msg) => {
                     x.failed = Some(msg.clone());
                     let line = format!("play error id={} ({msg})", x.req.log_id());

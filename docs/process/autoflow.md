@@ -205,3 +205,5 @@ TD-AUTOFLOW-TOOLS（角色 `py`，lead 寫技術段落）：
 1. **mxl、x1：** 不使用。mxl 上 coordinator 先前裝的 rustup 與 clone 留著不動，不再派工、不再安裝。要恢復使用時由使用者決定，lead 再寫分工。
 2. **佇列：** `tasks/queue-local.md` 不用「機器」欄的 `mxl`。可以在 home 做的項目照決定 189 排進 `tasks/queue-home.md`。
 3. **winni 與 home 的時段：** 17:00～22:00 有人用，開視窗或播放前確認前景閒置 5 分鐘以上（第 6.1 節第 6 點）。winni 只在驗收時才用。
+4. **home 名額用滿：** queue-home 的 `ready` 少於 4 項時，pm 從本機佇列移跨平台的任務過去。跨平台是指不需要 Linux 的 CDM、Wayland、PipeWire，也不需要帳號的任務：UI（design-N，例如 UX-MERGED-*）、py、文件、CI workflow。win-lead 的名額一空就從 queue-home 補，不等通知。
+5. **home 播 Netflix 時：** 只停會和播放搶 GPU 或開視窗的工作（headless 截圖、其他播放、GPU 測試）。不開視窗的工作（編輯、`cargo check`、build、單元測試）照常跑，build 用低優先權（PowerShell `Start-Process -Priority BelowNormal` 或等同的做法）。不要整個 swe 都停。

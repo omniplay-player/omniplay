@@ -47,7 +47,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 31 | TD-REREVIEW-WARN | py | 進行中（swe-293，py，基底 origin/main） | #636 | #590 PASS |
 | 32 | TD-CI-REGRESS-NOCDM | py | PR #652 review PASS，交 platform-merge | #634 | — |
 | 33 | TD-CI-RELEASE-LINUX | py | blocked（決定 192 第 4 點，同檔）：`tools/release.py` 的 PR #650、#648 review PASS 後從其分支開工，或合併後從 origin/main。內文已齊 | #655 | #650、#648 PASS |
-| 38 | TD-CI-REGRESS-INDEX-JOB | py | ready（py；基底 `origin/TD-CI-REGRESS-NOCDM`，PR #652 已 review PASS）。`build.yml` 只加新 job 與檔頭註解，和 #648、#651 改的 job 不同區 | #654 | #652 合併 |
+| 38 | TD-CI-REGRESS-INDEX-JOB | py | 進行中（swe-301，py，基底 origin/TD-CI-REGRESS-NOCDM） | #654 | #652 合併 |
 | 34 | X1-WIN-AUTOUPDATE | swe | 進行中（swe-295，cargo，基底 origin/main） | #644 | — |
 | 35 | TD-RELEASE-WIN-LEGACY | py | 進行中（swe-296，py，基底 origin/main） | #647 | — |
 | 36 | UX-SKIP-RECAP-NF | design | 進行中（design-297，cargo，基底 origin/main） | #649 | — |

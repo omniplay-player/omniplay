@@ -22,9 +22,9 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
 /// The only API URL (REQ-XPL-037).
-pub const API_URL: &str = "https://api.github.com/repos/wusung/omniplay/releases/latest";
+pub const API_URL: &str = "https://api.github.com/repos/omniplay-player/omniplay/releases/latest";
 /// The release files are under this URL.
-pub const ASSET_PREFIX: &str = "https://github.com/wusung/omniplay/releases/download/";
+pub const ASSET_PREFIX: &str = "https://github.com/omniplay-player/omniplay/releases/download/";
 /// `settings.json` fields.
 pub const CHECK: &str = "update_check";
 pub const CHECKED_AT: &str = "update_checked_at";
@@ -68,7 +68,7 @@ impl HttpNet {
     }
 
     fn with_rule(allow: fn(&str) -> bool) -> HttpNet {
-        let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(10)).timeout_read(Duration::from_secs(30)).user_agent(&user_agent()).build();
+        let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(10)).timeout_read(Duration::from_secs(30)).redirects(0).user_agent(&user_agent()).build();
         HttpNet { agent, allow }
     }
 }
@@ -84,10 +84,26 @@ impl Net for HttpNet {
         if !(self.allow)(url) {
             return Err("url not allowed".to_string());
         }
-        let r = self.agent.get(url).call().map_err(|e| match e {
-            ureq::Error::Status(c, _) => format!("http {c}"),
-            ureq::Error::Transport(_) => "transport".to_string(),
-        })?;
+        // Redirects by hand: only to https (GitHub sends release files to its CDN). No http, no
+        // fall back from https to http. The agent follows none.
+        let mut cur = url.to_string();
+        let mut r = None;
+        for _ in 0..5 {
+            let resp = self.agent.get(&cur).call().map_err(|e| match e {
+                ureq::Error::Status(c, _) => format!("http {c}"),
+                ureq::Error::Transport(_) => "transport".to_string(),
+            })?;
+            if !(300..400).contains(&resp.status()) {
+                r = Some(resp);
+                break;
+            }
+            let next = resp.header("location").map(str::to_string).ok_or_else(|| "redirect".to_string())?;
+            if !next.starts_with("https://") {
+                return Err("redirect not https".to_string());
+            }
+            cur = next;
+        }
+        let r = r.ok_or_else(|| "too many redirects".to_string())?;
         let mut out = Vec::new();
         std::io::Read::read_to_end(&mut std::io::Read::take(r.into_reader(), MAX_BYTES + 1), &mut out).map_err(|_| "read".to_string())?;
         if out.len() as u64 > MAX_BYTES {
@@ -518,7 +534,7 @@ mod tests {
         assert!(url_allowed(&url("SHA256SUMS")));
         assert!(!url_allowed("https://example.com/omniplay.exe"));
         assert!(!url_allowed("https://api.github.com/user"));
-        assert!(!url_allowed("http://github.com/wusung/omniplay/releases/download/x"));
+        assert!(!url_allowed("http://github.com/omniplay-player/omniplay/releases/download/x"));
         assert_eq!(HttpNet::new().get("https://example.com/").err().as_deref(), Some("url not allowed"));
     }
 

@@ -7602,17 +7602,6 @@ impl App {
         if !(page == PageKind::Search && field_focused) {
             keys.extend([Key::ArrowLeft, Key::ArrowRight, Key::Slash, Key::Q, Key::L]);
         }
-        // Shift+U: the 檢查新版 switch of the settings (REQ-XPL-037), where the update runs.
-        if page == PageKind::Home && self.upd.active() && self.ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::U)) {
-            let on = !self.upd.enabled();
-            let saved = self.upd.set_enabled(on);
-            let msg = match (saved, on) {
-                (false, _) => "無法寫入設定檔，檢查新版的開關沒有改變。",
-                (true, true) => "檢查新版：開",
-                (true, false) => "檢查新版：關",
-            };
-            self.model.notice = Some((msg.to_string(), now));
-        }
         let mut hit: Vec<Key> = keys.into_iter().filter(|k| take(*k)).collect();
         // A details page opens or closes: no key but Esc (and Q) does anything (REQ-UX-088 (5)).
         if page == PageKind::Details && self.model.anim.busy() {

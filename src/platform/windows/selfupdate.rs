@@ -105,6 +105,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// Step 2 fails (the new file is missing): `exe` has its content, no `.old` and no `.new`.
+    #[test]
+    fn put_failure_restores_exe() {
+        let d = dir("put-fail");
+        let exe = d.join("omniplay.exe");
+        std::fs::write(&exe, b"old").unwrap();
+        assert_eq!(replace(&exe, &d.join("missing.exe")), Err(MANUAL_HELP.to_string()));
+        assert_eq!(std::fs::read(&exe).unwrap(), b"old");
+        assert!(!old_path(&exe).exists());
+        assert!(!d.join("omniplay.exe.new").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn missing_exe_fails_with_help() {
         let d = dir("missing");

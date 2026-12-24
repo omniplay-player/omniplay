@@ -55,8 +55,8 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 49 | DEF-WIN-PKG-DEMO | py | — | Merged（cb761d43）。條件 5 待 win-lead 在 winni 驗 | #687 | — |
 | 50 | UX-WINDOW-STATE | swe | 新 `src/window_state.rs`、`src/settings.rs`、`src/app_window.rs`、`src/browse.rs` 與 `src/ui.rs`（只加呼叫點）、`src/platform/windows.rs`、`mfplay.rs` | blocked：`src/browse.rs` 的順序 19 → 47 → 48 → 本任務。#678 review PASS 後從 `origin/DEF-SEARCH-RELOGIN-MSG` 開工。0.21.0 | #688 | #678 PASS |
 | 52 | Y-LOGIN | swe | 新 `src/youtube_login.rs`、`src/bin/omniplay/commands/login.rs`、`docs/usage.md` | PR #705 review PASS（head 6a4b2b07）。0.21.0，切線後合併，獨立 | #698 | — |
-| 53 | Y-PLAY | swe | 新 `src/youtube_play.rs`、`src/youtube_bg.rs`、`src/bin/omniplay-ytbg/main.rs`、新 `commands/yt_play.rs` | PR #708：作者改 `iframe_api` → 輔助程序交回 `PLAYER_JS_URL` 後再送 review（lead）。0.21.0 | #702 | Y-LOGIN |
-| 54 | Y-CATALOG | swe | 新 `src/youtube_catalog.rs`、`src/service.rs`（`ServiceId` 分支會改到多檔，含 `src/browse.rs`） | 進行中（swe-339，cargo，基底 origin/Y-LOGIN）。`src/browse.rs` 只加 `ServiceId::YouTube` 的分支（lead：和 #704 衝突範圍小）。0.21.0 | #700 | Y-LOGIN |
+| 53 | Y-PLAY | swe | 新 `src/youtube_play.rs`、`src/youtube_bg.rs`、`src/bin/omniplay-ytbg/main.rs`、新 `commands/yt_play.rs` | PR #708 review PASS（head 57d2bdb6）。0.21.0，切線後排 #705 之後合併 | #702 | Y-LOGIN |
+| 54 | Y-CATALOG | swe | 新 `src/youtube_catalog.rs`、`src/service.rs`（`ServiceId` 分支會改到多檔，含 `src/browse.rs`） | PR #711 審查中（swe-339 已交 PR）。0.21.0，切線後排 #705 之後合併 | #700 | Y-LOGIN |
 | 55 | Y-ADS-PLAY | swe | 新 `src/youtube_ads.rs` | blocked：Y-PLAY 合併、T2、T4、T6、lead 的技術段落（需 lead） | 待開 | Y-PLAY |
 | 56 | Y-SUBS | swe | `src/youtube_play.rs` 以外的新檔 | blocked：Y-PLAY 合併 | 待開 | Y-PLAY |
 | 57 | UX-MOCKUP-YT | design（py） | `docs/design/UX-MOCKUP-YT*` | ready。派工照決定 198：專用 designer tab，`/frontend-design:frontend-design`。不佔 cargo 名額 | #699 | — |
